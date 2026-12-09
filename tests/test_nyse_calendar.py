@@ -32,3 +32,13 @@ def test_no_juneteenth_before_2022_and_special_closures():
     assert not any(d.month == 6 and d.day in (18, 19, 20) for d in holidays(2021))
     assert date(2012, 10, 29) in holidays(2012)
     assert date(2025, 1, 9) in holidays(2025)
+
+
+def test_month_sessions():
+    from veyra.qa.nyse_calendar import last_session_of_month, next_session
+
+    assert last_session_of_month(2024, 3) == date(2024, 3, 28)  # Good Friday 3/29
+    assert last_session_of_month(2024, 12) == date(2024, 12, 31)
+    assert last_session_of_month(2026, 1) == date(2026, 1, 30)  # 1/31 is a Saturday
+    assert next_session(date(2024, 12, 31)) == date(2025, 1, 2)
+    assert next_session(date(2012, 10, 26)) == date(2012, 10, 31)  # Hurricane Sandy

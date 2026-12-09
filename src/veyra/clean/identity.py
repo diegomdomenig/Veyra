@@ -472,8 +472,8 @@ def find_links(seg: pl.DataFrame, max_di: int, exd_pairs: pl.DataFrame) -> pl.Da
     forced = (
         cand.filter((pl.col("evidence") >= 1.5) & ~pl.col("conflict"))
         .join(exd_pairs, left_on="seg_id_a", right_on="exd_seg_id")
-        .sort("evidence", descending=True)
-        .unique("seg_id_a", keep="first")
+        .sort(["evidence", "seg_id_b"], descending=[True, False])
+        .unique("seg_id_a", keep="first", maintain_order=True)
         .join(
             seg.select(pl.col("seg_id").alias("parent_seg_id"), pl.col("end_di").alias("p_end_di")),
             on="parent_seg_id",
@@ -485,6 +485,7 @@ def find_links(seg: pl.DataFrame, max_di: int, exd_pairs: pl.DataFrame) -> pl.Da
             pl.col("parent_seg_id").alias("seg_id_a"),
             "seg_id_b",
             pl.lit(1000.0).alias("score"),
+            pl.lit(float("inf")).alias("tail_dv_a"),
             pl.lit("ex_distribution").alias("link_reason"),
         )
     )
@@ -493,8 +494,18 @@ def find_links(seg: pl.DataFrame, max_di: int, exd_pairs: pl.DataFrame) -> pl.Da
         # A hard identity conflict needs an event or unambiguous price continuity.
         & (pl.col("ev_match") | pl.col("price_cont") | ~pl.col("conflict"))
         & ~pl.col("seg_id_a").is_in(exd_pairs["exd_seg_id"].implode())
-    ).select("seg_id_a", "seg_id_b", pl.col("score").cast(pl.Float64), "link_reason")
-    cand = pl.concat([forced.cast(cand.schema), cand]).sort("score", descending=True)
+    ).select(
+        "seg_id_a",
+        "seg_id_b",
+        pl.col("score").cast(pl.Float64),
+        pl.col("tail_dv_a").cast(pl.Float64).fill_null(0.0),
+        "link_reason",
+    )
+    # A total order, so equal scores resolve the same way on every run: the busier
+    # predecessor wins (a stock over its own warrant or unit line), then segment order.
+    cand = pl.concat([forced.cast(cand.schema), cand]).sort(
+        ["score", "tail_dv_a", "seg_id_a", "seg_id_b"], descending=[True, True, False, False]
+    )
 
     used_a: set[int] = set()
     used_b: set[int] = set()
@@ -628,8 +639,9 @@ def exdist_parents(bars: pl.DataFrame, seg: pl.DataFrame) -> pl.DataFrame:
         .filter(pl.col("factor").is_between(SPINOFF_MIN, SPINOFF_MAX))
     )
     best = cand.sort(
-        ["cik_eq", "prefix", "name_score", "factor"], descending=[True, True, True, False]
-    ).unique("exd_seg_id", keep="first")
+        ["cik_eq", "prefix", "name_score", "factor", "parent_seg_id"],
+        descending=[True, True, True, False, False],
+    ).unique("exd_seg_id", keep="first", maintain_order=True)
     log.info("identity: %d ex-distribution lines, %d paired with a parent", exd.height, best.height)
     return best.select(list(schema)).cast(schema)
 
@@ -662,7 +674,7 @@ def spinoff_adjustments(
         best.select("security_id", "e", "factor", "exd_ticker", "p_ticker")
         .join(sec_bars, on="security_id")
         .filter(pl.col("date") > pl.col("e"))
-        .sort("date")
+        .sort("date", "exd_ticker")  # two ex-distribution lines on one day: first by ticker
         .group_by("security_id", "e", maintain_order=True)
         .first()
     )
@@ -689,9 +701,13 @@ def _infer_type(row: dict) -> tuple[str, str]:
     t_rel, t_any, name, ticker = row["type_reliable"], row["type_any"], row["name"], row["ticker"]
     if names.is_test_ticker(ticker):
         return "TEST", "ticker_pattern"
-    if t_rel:
-        return t_rel, "snapshot_2016+"
     from_name = names.type_from_name(name)
+    if t_rel:
+        # A few delisted ADRs carry a CS label in the 2016 snapshots; an explicit
+        # "ADR"/"ADS" in the name wins.
+        if t_rel == "CS" and from_name == "ADRC":
+            return "ADRC", "name_pattern_over_cs"
+        return t_rel, "snapshot_2016+"
     if t_any and t_any != "INDEX":
         # Old CS labels are fine, but old records label many funds/ADRs poorly.
         if t_any == "CS" and from_name in ("ETF", "ETN", "ADRC"):

@@ -77,3 +77,21 @@ def holidays_between(start: date, end: date) -> dict[date, str]:
     for y in range(start.year, end.year + 1):
         out.update({d: n for d, n in holidays(y).items() if start <= d <= end})
     return out
+
+
+def is_session(d: date) -> bool:
+    return d.weekday() < 5 and d not in holidays(d.year)
+
+
+def last_session_of_month(year: int, month: int) -> date:
+    d = date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)
+    while not is_session(d):
+        d -= timedelta(days=1)
+    return d
+
+
+def next_session(d: date) -> date:
+    d += timedelta(days=1)
+    while not is_session(d):
+        d += timedelta(days=1)
+    return d

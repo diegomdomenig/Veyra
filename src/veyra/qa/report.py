@@ -350,6 +350,7 @@ def write_report(path: Path | None = None) -> Path:
         f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M')} from `{config.RAW_DIR}`.\n",
     ]
     from veyra.qa.clean_report import section_clean
+    from veyra.qa.universe_report import section_universe
 
     for fn in (
         section_grouped_daily,
@@ -357,6 +358,7 @@ def write_report(path: Path | None = None) -> Path:
         section_corporate_actions,
         section_financials,
         section_clean,
+        section_universe,
     ):
         log.info("qa: %s", fn.__name__)
         parts.append(fn())

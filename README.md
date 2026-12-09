@@ -66,17 +66,23 @@ continues (KFT→MDLZ via MDLZV), with the factor parent_close / ex_distribution
 **How returns are built.** `ret = (close_clean × split_factor + dividend) / prev_close_clean − 1`.
 - `split_factor` combines Massive splits (spinoffs show up as fractional splits), derived
   spinoff factors, and inferred splits Massive is missing (a round ratio, no reversal, normal
-  dollar volume; e.g. GOOG 2014-04-03).
+  dollar volume, both prices above $0.10; e.g. GOOG 2014-04-03).
+- A split or dividend dated inside a trading pause applies to the first bar after it (FNSR's
+  2009 reverse split fell in a month without bars).
 - Split records the prices contradict are rejected (e.g. TOT scrip dividends recorded as 1→91.6).
-- Bad closes are repaired: reverting spikes, or a close that is the outlier against both the
-  previous close and VWAP (WB closed at $0.01 on 2008-09-29). VWAP includes after-hours trading,
-  so it never overrides a close that agrees with the previous close (ITCI 2016-09-28).
+- Bad closes are repaired: reverting spikes (SIRI printed $25.55 for one day in 2007), or a
+  close that is the outlier against both the previous close and VWAP (WB closed at $0.01 on
+  2008-09-29). A spike that the day's VWAP followed is real and kept (meme squeezes, UPL
+  2016-02-19). VWAP includes after-hours trading, so it never overrides a close that agrees
+  with the previous close (ITCI 2016-09-28).
 - Dividends are USD cash per share on the ex-date bar; large ones the price contradicts are
   rejected.
 
-**Validation (reports/validation.md):** 39 of 40 sampled liquid stocks match Massive's
-`adjusted=true` series on every day (the 40th differs on one repaired bad close). Cumulative
-dividend factors match Massive's `historical_adjustment_factor` to about 1e-7.
+**Validation (reports/validation.md):** 38 of 40 sampled liquid stocks match Massive's
+`adjusted=true` series on every day. The two others differ where ours is the better series:
+SIRI's one-day bad print, and VSH's 2010 spinoff, which Massive's split-only adjustment
+ignores. Cumulative dividend factors match Massive's `historical_adjustment_factor` to about
+1e-7. Rebuilding twice gives bit-identical output.
 
 **Limitations the backtest must respect.**
 - `ret_suspect`: moves beyond 5x either way that nothing explains. Some are real (LEH, biotech
@@ -88,7 +94,48 @@ dividend factors match Massive's `historical_adjustment_factor` to about 1e-7.
 - Some links can't be inferred (ticker change with a CIK change and a >8% overnight move), so
   such a company appears as two securities.
 - Inferred types follow Massive's post-2016 labels, which have occasional errors (e.g. DHC, a
-  REIT, is labelled FUND).
+  REIT, is labelled FUND). A name that says ADR/ADS overrides a CS label.
+
+## Universe (Phase 3)
+
+```sh
+uv run veyra universe            # ~10s -> data/universe/top1000.parquet
+uv run veyra universe --check    # also proves no month changes when future bars are removed
+```
+
+At the close of the last session of each month (the **formation date**), every eligible common
+stock is ranked by its median daily dollar volume over the last 60 sessions. The chosen 1000
+are the universe for **every session of the following month**: a signal computed on day d may
+only trade names that are members on day d.
+
+Eligible at formation:
+- `type == "CS"` in the security master. ADRs, ETFs, funds, preferreds, units, warrants and
+  rights are out. REITs, MLP units and US-listed foreign ordinary shares are CS and stay in.
+- That day's ticker has no non-common suffix (lower-case `pA`/`w`, or `.U`/`.WS`/`.P`);
+  share classes such as BRK.B and BF.B stay in.
+- Traded on the formation date, with a close of at least $5.
+- Traded on at least 50 of the last 60 sessions and 240 of the last 252 (about a year of
+  history, so the first universe is formed on 2004-12-31).
+- No `ret_suspect` bar in the last 60 sessions.
+
+Members keep their seat while they rank within 1200; the remaining seats go to the best-ranked
+newcomers, so the universe always has exactly 1000 names. About 11 names change per month.
+
+```python
+from veyra import universe
+universe.load()                  # every candidate per formation date: stats, reason, rank, member
+universe.members(date(2020, 3, 2))  # the 1000 tradable on that session
+universe.daily()                 # (date, security_id, formation_date) for every member-session
+```
+
+Notes for research:
+- A member can stop trading mid-month (about 40 a year: mergers, delistings). Its last bar is
+  its last return; there is no delisting return.
+- Both classes of one company can be members (GOOG/GOOGL, BRK.A/BRK.B); treat them as one
+  company where that matters (pairs, sector neutrality).
+- Point-in-time scope: the universe step uses only bars up to each formation date (`--check`).
+  The clean layer it reads was built from full history in two harmless ways: security IDs and
+  types are labels decided with hindsight, and a repaired bad close used the next day's close.
 
 ## Known data issues (verified against the API, 2026-12-09)
 
@@ -116,8 +163,8 @@ dividend factors match Massive's `historical_adjustment_factor` to about 1e-7.
 
 ## Decisions
 
-- Universe: point-in-time **top 1000** by trailing dollar volume, recalculated monthly, with a
-  buffer band.
+- Universe: point-in-time **top 1000 US common stocks** (no ADRs) by trailing dollar volume,
+  recalculated monthly, with a buffer band (keep while ranked within 1200).
 - Prices from grouped daily via the REST API (not flat files).
 - Total-return series built from splits plus dividends.
 
@@ -125,7 +172,7 @@ dividend factors match Massive's `historical_adjustment_factor` to about 1e-7.
 
 1. **Raw layer**: download and run quality checks. (done)
 2. **Security master + clean prices**: permanent security IDs, adjustment factors, total returns. (done)
-3. **Point-in-time universe**: monthly top-1000 membership table.
+3. **Point-in-time universe**: monthly top-1000 membership table. (done)
 4. **Research**: returns matrix, industry groups, PCA residual and pairs signals, vectorized
    backtester with costs.
 5. Event-driven backtest, then paper trading.

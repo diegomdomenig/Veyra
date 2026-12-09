@@ -1,6 +1,6 @@
 # Veyra raw data quality report
 
-Generated 2026-12-09 14:48 from `C:\Users\diego\Documents\Dev\Veyra\data\raw`.
+Generated 2026-12-09 15:21 from `C:\Users\diego\Documents\Dev\Veyra\data\raw`.
 
 ## Grouped daily bars (unadjusted)
 
@@ -268,7 +268,7 @@ Rows with null ticker: 310,914 (39%); join on CIK.
 
 ## Clean layer: security master
 
-- 36,080 securities from 41,291 ticker segments; 4,704 securities span more than one ticker.
+- 36,074 securities from 41,291 ticker segments; 4,704 securities span more than one ticker.
 
 
 ### Segment breaks (a reused ticker starts a new security)
@@ -285,10 +285,10 @@ Rows with null ticker: 310,914 (39%); join on CIK.
 | link_reason | len |
 |---|---|
 | same_cik | 2,422 |
-| price_continuity | 1,042 |
+| price_continuity | 1,045 |
 | same_figi | 973 |
 | figi_event | 394 |
-| name_match | 377 |
+| name_match | 380 |
 | ex_distribution | 3 |
 
 
@@ -296,26 +296,26 @@ Rows with null ticker: 310,914 (39%); join on CIK.
 
 | type | type_source | len |
 |---|---|---|
-| CS | snapshot_2016+ | 9,461 |
+| CS | snapshot_2016+ | 9,393 |
 | ETF | snapshot_2016+ | 7,267 |
 | CS | default_named | 4,472 |
 | UNKNOWN | none | 2,146 |
-| WARRANT | snapshot_2016+ | 2,046 |
-| CS | snapshot_pre2016 | 1,834 |
-| UNIT | snapshot_2016+ | 1,303 |
+| WARRANT | snapshot_2016+ | 2,033 |
+| CS | snapshot_pre2016 | 1,835 |
+| UNIT | snapshot_2016+ | 1,355 |
 | SP | snapshot_pre2016 | 1,286 |
 | PFD | snapshot_2016+ | 1,038 |
 | ADRC | snapshot_2016+ | 640 |
 | FUND | snapshot_2016+ | 567 |
 | PFD | snapshot_pre2016 | 524 |
 | SP | snapshot_2016+ | 509 |
-| RIGHT | snapshot_2016+ | 417 |
+| RIGHT | snapshot_2016+ | 423 |
 | PFD | name_pattern | 405 |
-| ADRC | name_pattern | 394 |
+| ADRC | name_pattern | 393 |
 | ETF | snapshot_index_label | 341 |
-| WARRANT | name_pattern | 301 |
-| ETN | snapshot_2016+ | 271 |
-| WARRANT | snapshot_pre2016 | 136 |
+| WARRANT | name_pattern | 302 |
+| ETN | snapshot_2016+ | 272 |
+| WARRANT | snapshot_pre2016 | 135 |
 | ETS | snapshot_2016+ | 134 |
 | TEST | ticker_pattern | 103 |
 | ETV | snapshot_2016+ | 97 |
@@ -327,28 +327,28 @@ Rows with null ticker: 310,914 (39%); join on CIK.
 
 | date | CS_trading | ADRC_trading | ETF_trading | CS_dv_ge_20M | unknown_or_test |
 |---|---|---|---|---|---|
-| 2004-12-31 | 5,759 | 385 | 189 | 499 | 19 |
-| 2005-12-30 | 5,780 | 384 | 237 | 655 | 13 |
-| 2006-12-29 | 5,747 | 373 | 363 | 788 | 19 |
-| 2007-12-31 | 5,689 | 329 | 577 | 951 | 15 |
-| 2008-12-31 | 5,343 | 319 | 682 | 813 | 24 |
-| 2009-12-31 | 4,951 | 308 | 777 | 691 | 5 |
-| 2010-12-31 | 4,812 | 325 | 885 | 729 | 4 |
-| 2011-12-30 | 4,703 | 328 | 1,036 | 737 | 4 |
-| 2012-12-31 | 4,566 | 324 | 1,148 | 963 | 10 |
-| 2013-12-31 | 4,602 | 323 | 1,213 | 1,017 | 26 |
-| 2014-12-31 | 4,740 | 326 | 1,304 | 1,108 | 32 |
-| 2015-12-31 | 4,739 | 332 | 1,422 | 1,089 | 32 |
-| 2016-12-30 | 4,545 | 332 | 1,629 | 1,093 | 4 |
-| 2017-12-29 | 4,530 | 345 | 1,779 | 1,210 | 1 |
-| 2018-12-31 | 4,587 | 357 | 2,002 | 1,229 | 2 |
-| 2019-12-31 | 4,535 | 375 | 2,142 | 1,264 | 0 |
-| 2020-12-31 | 4,836 | 403 | 2,253 | 1,414 | 0 |
-| 2021-12-31 | 5,647 | 432 | 2,599 | 1,347 | 0 |
-| 2022-12-30 | 5,589 | 406 | 2,890 | 1,258 | 0 |
-| 2023-12-29 | 5,242 | 400 | 3,215 | 1,398 | 0 |
-| 2024-12-31 | 5,113 | 381 | 3,719 | 1,585 | 0 |
-| 2025-12-31 | 5,164 | 368 | 4,575 | 1,702 | 0 |
+| 2004-12-31 | 5,754 | 391 | 189 | 499 | 19 |
+| 2005-12-30 | 5,773 | 390 | 237 | 656 | 13 |
+| 2006-12-29 | 5,743 | 380 | 363 | 788 | 19 |
+| 2007-12-31 | 5,684 | 336 | 577 | 951 | 15 |
+| 2008-12-31 | 5,337 | 327 | 682 | 814 | 24 |
+| 2009-12-31 | 4,945 | 316 | 777 | 691 | 5 |
+| 2010-12-31 | 4,803 | 337 | 885 | 728 | 4 |
+| 2011-12-30 | 4,691 | 342 | 1,036 | 737 | 4 |
+| 2012-12-31 | 4,554 | 338 | 1,147 | 962 | 10 |
+| 2013-12-31 | 4,590 | 337 | 1,213 | 1,015 | 26 |
+| 2014-12-31 | 4,727 | 340 | 1,304 | 1,108 | 32 |
+| 2015-12-31 | 4,728 | 346 | 1,422 | 1,089 | 32 |
+| 2016-12-30 | 4,543 | 332 | 1,628 | 1,094 | 4 |
+| 2017-12-29 | 4,525 | 346 | 1,778 | 1,210 | 1 |
+| 2018-12-31 | 4,586 | 358 | 2,001 | 1,229 | 2 |
+| 2019-12-31 | 4,532 | 376 | 2,139 | 1,264 | 0 |
+| 2020-12-31 | 4,816 | 404 | 2,251 | 1,414 | 0 |
+| 2021-12-31 | 5,638 | 433 | 2,597 | 1,347 | 0 |
+| 2022-12-30 | 5,584 | 407 | 2,890 | 1,258 | 0 |
+| 2023-12-29 | 5,241 | 400 | 3,215 | 1,398 | 0 |
+| 2024-12-31 | 5,112 | 381 | 3,719 | 1,585 | 0 |
+| 2025-12-31 | 5,163 | 368 | 4,576 | 1,702 | 0 |
 | 2026-12-08 | 5,154 | 374 | 5,637 | 1,821 | 18 |
 
 
@@ -356,10 +356,10 @@ Rows with null ticker: 310,914 (39%); join on CIK.
 
 | event | all | liquid_(dv>=$20M) |
 |---|---|---|
-| bad closes repaired | 3,914 | 153 |
-| inferred splits | 586 | 24 |
-| Massive split records rejected | 66 | 11 |
-| suspect returns (>5x, unexplained) | 2,284 | 355 |
+| bad closes repaired | 1,840 | 57 |
+| inferred splits | 197 | 24 |
+| Massive split records rejected | 68 | 11 |
+| suspect returns (>5x, unexplained) | 2,224 | 352 |
 | dividends rejected (contradicted by the price) | 25 | 2 |
 | derived spinoff factors | 151 | 114 |
 
@@ -465,3 +465,72 @@ Suspect returns on liquid names (not corrected; downstream must not hold positio
 
 
 _Cross-sectional checks use bars from 2004-01-02 on; `veyra validate` compares against Massive's own adjusted series (reports/validation.md)._
+
+## Universe: top 1000 US common stocks
+
+- 264 monthly formations, 2004-12-31 to 2026-11-30; 2,895 securities were members at some point.
+- Rules: type CS, close >= $5, >= 50/60 and >= 240/252 sessions traded, no suspect return in 60 sessions; ranked by 60-session median dollar volume; members stay while ranked <= 1200.
+
+
+### By year
+
+`adv_share` is the members' share of all eligible dollar volume. Exits: `no_bar` = stopped trading (merger, delisting, halt); `rule` = became ineligible (mostly price < $5); `rank` = fell below the buffer.
+
+| year | eligible_dec | min_adv_$m_dec | adv_share_dec | entries | exit_no_bar | exit_rank | exit_rule |
+|---|---|---|---|---|---|---|---|
+| 2005 | 3,863 | 10.4 | 0.9 | 167 | 55 | 90 | 22 |
+| 2006 | 4,015 | 12.9 | 0.896 | 187 | 64 | 105 | 18 |
+| 2007 | 3,781 | 15.7 | 0.916 | 185 | 89 | 87 | 9 |
+| 2008 | 2,883 | 10.4 | 0.948 | 237 | 40 | 87 | 110 |
+| 2009 | 3,183 | 10.4 | 0.931 | 130 | 17 | 65 | 48 |
+| 2010 | 3,318 | 11.5 | 0.926 | 115 | 34 | 60 | 21 |
+| 2011 | 3,117 | 12.2 | 0.929 | 109 | 41 | 45 | 23 |
+| 2012 | 3,134 | 10.7 | 0.93 | 100 | 33 | 46 | 21 |
+| 2013 | 3,377 | 16.3 | 0.908 | 101 | 27 | 54 | 20 |
+| 2014 | 3,357 | 19.7 | 0.904 | 115 | 29 | 63 | 23 |
+| 2015 | 3,308 | 18.1 | 0.908 | 145 | 64 | 53 | 28 |
+| 2016 | 3,305 | 19.7 | 0.903 | 137 | 50 | 61 | 26 |
+| 2017 | 3,271 | 20.6 | 0.9 | 109 | 50 | 44 | 15 |
+| 2018 | 3,103 | 23.2 | 0.921 | 112 | 43 | 55 | 14 |
+| 2019 | 3,174 | 20.2 | 0.912 | 105 | 37 | 52 | 16 |
+| 2020 | 3,339 | 24.4 | 0.927 | 135 | 35 | 69 | 31 |
+| 2021 | 3,570 | 29 | 0.926 | 123 | 28 | 81 | 14 |
+| 2022 | 3,373 | 25.1 | 0.926 | 137 | 39 | 60 | 38 |
+| 2023 | 3,325 | 27.6 | 0.932 | 96 | 33 | 37 | 26 |
+| 2024 | 3,302 | 33.4 | 0.929 | 85 | 19 | 50 | 16 |
+| 2025 | 3,278 | 48.3 | 0.929 | 113 | 32 | 65 | 16 |
+| 2026 | 3,131 | 56.8 | 0.928 | 129 | 29 | 70 | 30 |
+
+
+### Why members left (all months)
+
+| why | len |
+|---|---|
+| rank | 1,399 |
+| no_bar | 888 |
+| price | 572 |
+| suspect_return | 11 |
+| thin_trading | 1 |
+| history | 1 |
+
+
+### Exclusions at the latest formation (2026-11-30)
+
+| reason | len |
+|---|---|
+| eligible | 3,131 |
+| price | 1,623 |
+| history | 382 |
+| suspect_return | 5 |
+| thin_trading | 2 |
+| ticker_suffix | 1 |
+
+
+### Share classes of one company in the same month
+
+Both classes are kept (e.g. GOOG/GOOGL); research code should treat them as one company where that matters.
+
+| cik | ticker |
+|---|---|
+| 0001652044 | GOOGL, GOOG |
+| 0001067983 | BRK.B, BRK.A |

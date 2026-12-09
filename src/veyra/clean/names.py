@@ -109,7 +109,7 @@ _TYPE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             r"|\bFIRST TRUST\b.*\bFUND\b|\bGUGGENHEIM\b.*\bETF|\bUNITED STATES (OIL|NATURAL GAS)\b"
         ),
     ),
-    ("ADRC", re.compile(r"\bADR\b|\bADS\b|\bAMERICAN DEPOSIT(A|O)RY\b|\bSPON(SORED)? ADR")),
+    ("ADRC", re.compile(r"\bADR\b|\bADS\b(?!-)|\bAMERICAN DEPOSIT(A|O)RY\b|\bSPON(SORED)? ADR")),
     ("PFD", re.compile(r"\bPFD\b|\bPREFERRED\b|\bPREF\b|\bDEP(OSITARY)? SH(ARE)?S?\b.*%|%")),
     ("WARRANT", re.compile(r"\bWARRANTS?\b|\bWTS?\b")),
     ("RIGHT", re.compile(r"\bRIGHTS?\b")),

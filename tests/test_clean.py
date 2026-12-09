@@ -24,6 +24,8 @@ def test_names_similar():
         ("BAIDU INC SPON ADR RPTNG ORD SHS", "ADRC"),
         ("APPLE INC", None),
         ("NORTHERN TRUST CORP", None),  # a bank, not a fund
+        ("QIHOO 360 TECHNOLOGY CO LTD ADS RPSTG 3 CL A SHS", "ADRC"),
+        ("ADS-TEC ENERGY PLC Ordinary Shares", None),
     ],
 )
 def test_type_from_name(name, expected):
@@ -89,6 +91,38 @@ def test_real_crash_is_not_repaired():
     # A -60% day that sticks is real, not a bad print.
     out = prices._repair_bad_closes(_series([10.0, 10.0, 4.0, 4.1, 3.9]))
     assert not out["bad_close"].any()
+
+
+def test_spike_confirmed_by_vwap_is_real():
+    # UPL 2016-02-19: 0.389 -> 0.198 -> 0.360 on double volume, VWAP 0.235 went down too.
+    df = _series([0.65, 0.3893, 0.1983, 0.3598], vwaps=[0.64, 0.4405, 0.2347, 0.3096])
+    out = prices._repair_bad_closes(df)
+    assert not out["bad_close"].any()
+
+
+def test_split_matched_across_trading_pause():
+    """FNSR: 1:8 reverse split dated 2009-09-28; no bars from 09-26 to 10-25."""
+    bars = pl.DataFrame(
+        {
+            "ticker": ["FNSR"] * 3 + ["OLD"] * 2,
+            "date": [
+                date(2009, 9, 24), date(2009, 9, 25), date(2009, 10, 26),
+                date(2009, 1, 2), date(2009, 3, 2),
+            ],
+            "security_id": ["F"] * 3 + ["O1", "O2"],
+        }
+    )  # fmt: skip
+    events = pl.DataFrame(
+        {
+            "ticker": ["FNSR", "OLD"],
+            "event_date": [date(2009, 9, 28), date(2009, 1, 20)],
+            "k": [0.125, 0.5],
+        }
+    )
+    out, unmatched = prices._asof_to_bars(events, bars, ["k"])
+    assert out.select("ticker", "bar_date").rows() == [("FNSR", date(2009, 10, 26))]
+    # OLD stopped trading weeks before its event, and the next bar is another security.
+    assert unmatched == 1
 
 
 def test_infer_missing_split():
@@ -218,3 +252,26 @@ def test_sideline_loses_to_real_history(monkeypatch):
     )
     links = identity.find_links(_segs(kft, mdlzv, mdlz), max_di=300, exd_pairs=exd)
     assert links.select("prev_seg", "seg_id", "link_reason").rows() == [(0, 2, "ex_distribution")]
+
+
+def test_equal_evidence_goes_to_busier_line(monkeypatch):
+    """A SPAC's shares and warrants share a CIK with the merged company: the shares win."""
+    monkeypatch.setattr(
+        identity,
+        "event_changes",
+        lambda: pl.DataFrame(
+            schema={
+                "old_ticker": pl.String,
+                "new_ticker": pl.String,
+                "change_date": pl.Date,
+                "composite_figi": pl.String,
+            }
+        ),
+    )
+    warrant = _seg(0, "AACT.WS", 0, 100, 100, cik="1", name="ARES ACQUISITION", last_close=0.5)
+    shares = _seg(1, "AACT", 0, 100, 100, cik="1", name="ARES ACQUISITION")
+    merged = _seg(2, "KDK", 101, 200, 100, cik="1", name="KODIAK AI", first_open=20.0)
+    warrant["tail_dv"], shares["tail_dv"] = 1e5, 1e7
+    for order in ([warrant, shares, merged], [merged, shares, warrant]):
+        links = identity.find_links(_segs(*order), max_di=300, exd_pairs=EMPTY_EXD)
+        assert links.select("prev_seg", "seg_id").rows() == [(1, 2)]

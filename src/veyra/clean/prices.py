@@ -36,6 +36,7 @@ BARS_DIR = identity.CLEAN_DIR / "bars"
 EVENTS_PATH = identity.CLEAN_DIR / "price_events.parquet"
 
 ASOF_DAYS = 7  # a corporate action dated on a non-trading day applies to the next bar
+ASOF_GAP_DAYS = 60  # ... or, if the stock traded just before it and then paused, the next bar
 SPIKE = math.log(1.75)  # a reverting move this large is a bad print
 SPIKE_NET = math.log(1.25)  # ... if it nets out to less than this over two days
 VWAP_BAD = math.log(2.0)  # close this far from VWAP, contradicted by the next close
@@ -44,6 +45,7 @@ INFER_MIN = math.log(1.8)  # smallest move considered for an inferred split
 INFER_TOL = math.log(1.015)  # ratio must be within 1.5% of a round split ratio
 INFER_REVERT = math.log(1.4)  # ... and the next bar must not undo it
 INFER_DV_MAX = 3.0  # ... and dollar volume must look normal (a crash spikes it)
+INFER_MIN_PRICE = 0.10  # ... and both prices above a dime (penny warrants move a tick at a time)
 DIV_CHECK_YIELD = 0.25  # dividends above 25% of the price must be confirmed by the price ...
 DIV_REJECT_WITH = math.log(1.5)  # ... i.e. not turn the day into a >1.5x move
 SPLIT_REJECT_WITH = math.log(3.0)  # a split record that creates a >3x move ...
@@ -85,16 +87,43 @@ def load_bars() -> pl.DataFrame:
 def _asof_to_bars(
     events: pl.DataFrame, bars: pl.DataFrame, value_cols: list[str]
 ) -> tuple[pl.DataFrame, int]:
-    """Move (ticker, event_date, values...) onto the first bar of that ticker on/after the date."""
+    """Move (ticker, event_date, values...) onto the first bar of that ticker on/after the date:
+    within ASOF_DAYS, or within ASOF_GAP_DAYS when the same security traded in the ASOF_DAYS
+    before the event and then paused (FNSR's 2009 reverse split fell in a month without bars).
+    """
     keys = bars.select("ticker", pl.col("date").alias("bar_date"), "security_id").sort("bar_date")
-    out = events.sort("event_date").join_asof(
-        keys,
-        left_on="event_date",
-        right_on="bar_date",
-        by="ticker",
-        strategy="forward",
-        check_sortedness=False,
-        tolerance=f"{ASOF_DAYS}d",
+    prev = keys.select(
+        "ticker",
+        pl.col("bar_date").alias("prev_bar"),
+        pl.col("security_id").alias("prev_sid"),
+        (pl.col("bar_date") + pl.duration(days=1)).alias("_after"),
+    )
+    out = (
+        events.sort("event_date")
+        .join_asof(
+            keys,
+            left_on="event_date",
+            right_on="bar_date",
+            by="ticker",
+            strategy="forward",
+            check_sortedness=False,
+            tolerance=f"{ASOF_GAP_DAYS}d",
+        )
+        .join_asof(  # last bar strictly before the event date
+            prev.sort("_after"),
+            left_on="event_date",
+            right_on="_after",
+            by="ticker",
+            strategy="backward",
+            check_sortedness=False,
+        )
+    )
+    near = (pl.col("bar_date") - pl.col("event_date")).dt.total_days() <= ASOF_DAYS
+    paused = (pl.col("prev_sid") == pl.col("security_id")) & (
+        (pl.col("event_date") - pl.col("prev_bar")).dt.total_days() <= ASOF_DAYS
+    )
+    out = out.with_columns(
+        pl.when((near | paused).fill_null(False)).then(pl.col("bar_date")).alias("bar_date")
     )
     unmatched = out.filter(pl.col("bar_date").is_null()).height
     return out.drop_nulls("bar_date").select(
@@ -117,7 +146,8 @@ def load_split_events(bars: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
         .unique(["ticker", "event_date", "k"])
     )
     s, unmatched = _asof_to_bars(s.select("ticker", "event_date", "k"), bars, ["k"])
-    cands = s.group_by("security_id", "bar_date").agg(pl.col("k"))
+    # Sorted, so the choice among unverifiable records (a first bar) is the same every run.
+    cands = s.group_by("security_id", "bar_date").agg(pl.col("k").sort())
     return cands, {"split_records_unmatched": unmatched}
 
 
@@ -133,10 +163,10 @@ def load_dividend_events(bars: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
         # Exact duplicates are the same payment; different payments on one day are summed.
         .unique(["ticker", "event_date", "cash_amount", "distribution_type"])
         .group_by("ticker", "event_date")
-        .agg(pl.col("cash_amount").sum().alias("dividend"))
+        .agg(pl.col("cash_amount").sort().sum().alias("dividend"))  # sorted: exact same sum
     )
     d, unmatched = _asof_to_bars(d, bars, ["dividend"])
-    d = d.group_by("security_id", "bar_date").agg(pl.col("dividend").sum())
+    d = d.group_by("security_id", "bar_date").agg(pl.col("dividend").sort().sum())
     return d, {"dividends_non_usd_skipped": non_usd, "dividend_records_unmatched": unmatched}
 
 
@@ -341,8 +371,15 @@ def _repair_bad_closes(df: pl.DataFrame) -> pl.DataFrame:
     a = (pl.col("close") * pl.col("k") / pl.col("prev_close")).log()  # move into this bar
     b = (close_next * k_next / pl.col("close")).log()  # move out of it
     vw_in = (pl.col("vwap") * pl.col("k") / pl.col("prev_close")).log()
+    # A reverting spike is a bad print unless the day's VWAP went there too: one stray trade
+    # does not move VWAP, a real crash-and-rebound does (UPL 2016-02-19).
+    vwap_follows = (pl.col("close") / pl.col("vwap")).log().abs() < vw_in.abs() / 2
     spike = (
-        (a.abs() > SPIKE) & (b.abs() > SPIKE) & (a.sign() != b.sign()) & ((a + b).abs() < SPIKE_NET)
+        (a.abs() > SPIKE)
+        & (b.abs() > SPIKE)
+        & (a.sign() != b.sign())
+        & ((a + b).abs() < SPIKE_NET)
+        & ~vwap_follows.fill_null(False)
     )
     # Close far from VWAP, and the next close sides with VWAP, not with the close.
     # Massive's daily VWAP includes extended hours, so after-hours news can drag VWAP far from
@@ -396,6 +433,7 @@ def _infer_splits(df: pl.DataFrame) -> pl.DataFrame:
         & (pl.col("_near_split") == 0)
         & (pl.col("_next_ratio").log().abs() < INFER_REVERT).fill_null(True)
         & (pl.col("_dv_rel") < INFER_DV_MAX).fill_null(False)
+        & (pl.min_horizontal(pl.col("close_clean"), prev_clean) >= INFER_MIN_PRICE)
         & ((pl.col("_vw_ratio") / pl.col("_ratio")).log().abs() < math.log(1.15)).fill_null(True)
     ).fill_null(False)
     df = df.with_columns(cand.alias("_cand"))

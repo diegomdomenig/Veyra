@@ -51,6 +51,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="identity = security master + ticker map; prices = clean bars + total returns",
     )
 
+    uni = sub.add_parser("universe", help="build the point-in-time monthly top-N universe")
+    uni.add_argument("--size", type=int, default=1000)
+    uni.add_argument("--buffer", type=int, default=None, help="default: 1.2 x size")
+    uni.add_argument(
+        "--check",
+        action="store_true",
+        help="also rebuild from truncated data and confirm no month changes (point-in-time)",
+    )
+
     val = sub.add_parser("validate", help="check the clean layer against Massive adjusted data")
     val.add_argument("--n", type=int, default=40, help="number of securities to sample")
 
@@ -104,6 +113,14 @@ def main(argv: list[str] | None = None) -> None:
             out["identity"] = identity.build()
         if args.target in ("prices", "all"):
             out["prices"] = prices.build()
+        print(json.dumps(out, indent=2, default=str))
+    elif args.command == "universe":
+        from veyra import universe
+
+        buffer = args.buffer or round(args.size * 1.2)
+        out = {"universe": universe.build(args.size, buffer)}
+        if args.check:
+            out["point_in_time_check"] = universe.check_point_in_time(args.size, buffer)
         print(json.dumps(out, indent=2, default=str))
     elif args.command == "validate":
         from veyra.clean import validate
