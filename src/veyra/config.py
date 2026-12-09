@@ -1,0 +1,42 @@
+"""Project paths and settings."""
+
+from __future__ import annotations
+
+import os
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(PROJECT_ROOT / ".env")
+
+DATA_DIR = Path(os.environ.get("VEYRA_DATA_DIR", PROJECT_ROOT / "data"))
+RAW_DIR = DATA_DIR / "raw"
+REPORTS_DIR = PROJECT_ROOT / "reports"
+
+MASSIVE_BASE_URL = "https://api.massive.com"
+
+# Earliest date with daily bars on Massive (verified: 2003 returns nothing, 2004-01-02 does).
+HISTORY_START = date(2004, 1, 1)
+
+NY = ZoneInfo("America/New_York")
+
+
+def api_key() -> str:
+    key = os.environ.get("MASSIVE_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("MASSIVE_API_KEY is not set (expected in .env at the project root)")
+    return key
+
+
+def last_complete_session() -> date:
+    """Latest date whose daily bars are final.
+
+    Massive marks daily files final around 11:00 ET the next day, so before 11:00 ET we step
+    back two days, otherwise one.
+    """
+    now = datetime.now(NY)
+    back = 1 if now.hour >= 11 else 2
+    return now.date() - timedelta(days=back)

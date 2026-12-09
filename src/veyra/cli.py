@@ -1,0 +1,120 @@
+"""Command line entry point: ``uv run veyra <command>``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from datetime import date
+
+from veyra import config
+
+
+def _date(s: str) -> date:
+    return date.fromisoformat(s)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="veyra", description="Veyra stat-arb research tooling")
+    p.add_argument("-v", "--verbose", action="store_true")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    ing = sub.add_parser("ingest", help="download raw data from Massive")
+    isub = ing.add_subparsers(dest="dataset", required=True)
+
+    gd = isub.add_parser("grouped-daily", help="daily bars for all US stocks, one call per date")
+    gd.add_argument("--start", type=_date, default=config.HISTORY_START)
+    gd.add_argument("--end", type=_date, default=None, help="default: last complete session")
+    gd.add_argument("--workers", type=int, default=16)
+    gd.add_argument("--refresh-days", type=int, default=5)
+    gd.add_argument("--force", action="store_true", help="re-download dates already on disk")
+
+    ts = isub.add_parser("tickers-snapshots", help="point-in-time ticker lists at month-ends")
+    ts.add_argument("--workers", type=int, default=8)
+    ts.add_argument("--force", action="store_true")
+
+    isub.add_parser("tickers-master", help="all current tickers, active and inactive")
+    isub.add_parser("corporate-actions", help="splits and dividends")
+    isub.add_parser("financials", help="income statements, balance sheets, cash flows")
+    isub.add_parser("filings", help="SEC 10-K/10-Q filing index (original filing dates)")
+
+    ev = isub.add_parser("events", help="ticker-change events by composite FIGI")
+    ev.add_argument("--workers", type=int, default=16)
+    ev.add_argument("--force", action="store_true")
+
+    isub.add_parser("all", help="run every dataset in dependency order")
+
+    bld = sub.add_parser("build", help="build the clean layer from raw data (Phase 2)")
+    bld.add_argument(
+        "target",
+        choices=["identity", "prices", "all"],
+        help="identity = security master + ticker map; prices = clean bars + total returns",
+    )
+
+    val = sub.add_parser("validate", help="check the clean layer against Massive adjusted data")
+    val.add_argument("--n", type=int, default=40, help="number of securities to sample")
+
+    sub.add_parser("qa", help="write the data quality report to reports/")
+    return p
+
+
+def run_ingest(args: argparse.Namespace) -> dict:
+    from veyra.ingest import bulk, events, grouped_daily, tickers
+
+    ds = args.dataset
+    if ds == "grouped-daily":
+        return grouped_daily.ingest(
+            args.start, args.end, args.workers, args.force, args.refresh_days
+        )
+    if ds == "tickers-snapshots":
+        return tickers.ingest_snapshots(args.workers, args.force)
+    if ds == "tickers-master":
+        return tickers.ingest_master()
+    if ds in bulk.GROUPS:
+        return bulk.ingest_group(ds)
+    if ds == "events":
+        return events.ingest(args.workers, args.force)
+    if ds == "all":
+        out = {"grouped_daily": grouped_daily.ingest()}
+        out["tickers_snapshots"] = tickers.ingest_snapshots()
+        out["tickers_master"] = tickers.ingest_master()
+        for group in bulk.GROUPS:
+            out[group] = bulk.ingest_group(group)
+        out["events"] = events.ingest()
+        return out
+    raise ValueError(ds)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    # httpx logs every request at INFO; keep that out of normal output.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    if args.command == "ingest":
+        print(json.dumps(run_ingest(args), indent=2, default=str))
+    elif args.command == "build":
+        from veyra.clean import identity, prices
+
+        out = {}
+        if args.target in ("identity", "all"):
+            out["identity"] = identity.build()
+        if args.target in ("prices", "all"):
+            out["prices"] = prices.build()
+        print(json.dumps(out, indent=2, default=str))
+    elif args.command == "validate":
+        from veyra.clean import validate
+
+        print(f"wrote {validate.write_report(args.n)}")
+    elif args.command == "qa":
+        from veyra.qa import report
+
+        path = report.write_report()
+        print(f"wrote {path}")
+
+
+if __name__ == "__main__":
+    main()

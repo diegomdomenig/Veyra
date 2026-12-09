@@ -1,0 +1,220 @@
+from datetime import date, timedelta
+
+import polars as pl
+import pytest
+
+from veyra.clean import identity, names, prices
+
+# --------------------------------------------------------------------------- names
+
+
+def test_names_similar():
+    assert names.names_similar("GOOGLE INC", "GOOGLE INC CLASS C")
+    assert names.names_similar("Waste Management, Inc.", "WASTE MANAGEMENT INC(NEW)")
+    assert not names.names_similar("QWEST COMMUNICATIONS INTL", "QUINTILES TRANSNATIONAL")
+    assert not names.names_similar("FIRST BANCORP", "FIRST SOLAR INC")
+    assert names.names_similar(None, "X") is None
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("SPDR S&P 500 ETF TRUST", "ETF"),
+        ("POWERSHARES QQQ TR UNIT SER 1", "ETF"),
+        ("BAIDU INC SPON ADR RPTNG ORD SHS", "ADRC"),
+        ("APPLE INC", None),
+        ("NORTHERN TRUST CORP", None),  # a bank, not a fund
+    ],
+)
+def test_type_from_name(name, expected):
+    assert names.type_from_name(name) == expected
+
+
+def test_ticker_flags():
+    assert names.is_test_ticker("ZVZZT") and names.is_test_ticker("AAZST")
+    assert not names.is_test_ticker("ZM")
+    assert names.has_class_suffix("BACpL") and not names.has_class_suffix("BRK.B")
+
+
+# --------------------------------------------------------------------------- price helpers
+
+
+def test_pick_split_resolves_conflicts_with_price():
+    # Price fell ~10x: the 1-for-10 forward split explains it, the reverse split does not.
+    assert prices._pick_split(0.1, [10.0, 1 / 3]) == 10.0
+    assert prices._pick_split(None, [2.0]) == 2.0
+    assert prices._pick_split(0.5, None) == 1.0
+
+
+def test_nearest_nice():
+    assert prices._nearest_nice(1135.1 / 569.74) == 2.0  # GOOG 2014-04-03
+    assert prices._nearest_nice(1 / 10.05) == pytest.approx(0.1)
+    assert prices._nearest_nice(1.7) is None
+
+
+def _series(closes, vwaps=None, start=date(2020, 1, 1)):
+    n = len(closes)
+    return pl.DataFrame(
+        {
+            "security_id": ["S"] * n,
+            "date": [start + timedelta(days=i) for i in range(n)],
+            "close": closes,
+            "vwap": vwaps or closes,
+            "volume": [1000.0] * n,
+            "k": [1.0] * n,
+        }
+    ).with_columns(pl.col("close").shift(1).over("security_id").alias("prev_close"))
+
+
+def test_repair_spike_and_vwap_bad_close():
+    # Day 2 is a reverting spike (25.55 between ~10s); day 4 prints 0.01 with VWAP 9.9.
+    df = _series([10.0, 10.2, 25.55, 10.3, 0.01, 10.1], vwaps=[10.0, 10.2, 10.25, 10.3, 9.9, 10.1])
+    out = prices._repair_bad_closes(df)
+    assert out["bad_close"].to_list() == [False, False, True, False, True, False]
+    assert out["close_clean"][2] == pytest.approx(10.25)
+    assert out["close_clean"][4] == pytest.approx(9.9)
+
+
+def test_after_hours_vwap_does_not_override_correct_close():
+    # ITCI 2016-09-28: correct 4pm close 42.35; after-hours crash drags VWAP to 16.46;
+    # the next session confirms the crash. The close must stay 42.35.
+    df = _series([41.5, 41.52, 42.35, 15.42, 15.24], vwaps=[41.5, 41.4, 16.46, 15.5, 15.3])
+    out = prices._repair_bad_closes(df)
+    assert not out["bad_close"].any()
+    assert out["close_clean"][2] == 42.35
+    assert not prices._infer_splits(out)["split_inferred"].any()
+
+
+def test_real_crash_is_not_repaired():
+    # A -60% day that sticks is real, not a bad print.
+    out = prices._repair_bad_closes(_series([10.0, 10.0, 4.0, 4.1, 3.9]))
+    assert not out["bad_close"].any()
+
+
+def test_infer_missing_split():
+    closes = [100.0] * 25 + [50.2, 50.5, 49.8]  # unrecorded 2-for-1 with normal volume
+    df = prices._repair_bad_closes(_series(closes))
+    out = prices._infer_splits(df)
+    assert out["split_inferred"].to_list()[25]
+    assert out["split_factor"][25] == 2.0
+    assert out["split_inferred"].sum() == 1
+
+
+# --------------------------------------------------------------------------- identity
+
+
+def _seg(
+    seg_id,
+    ticker,
+    start_di,
+    end_di,
+    n_bars,
+    cik=None,
+    name=None,
+    figi=None,
+    first_open=10.0,
+    last_close=10.0,
+):
+    base = date(2020, 1, 1)
+    return {
+        "seg_id": seg_id,
+        "ticker": ticker,
+        "start_di": start_di,
+        "end_di": end_di,
+        "start_date": base + timedelta(days=start_di),
+        "end_date": base + timedelta(days=end_di),
+        "n_bars": n_bars,
+        "name": name,
+        "cik": cik,
+        "composite_figi": figi,
+        "share_class_figi": None,
+        "first_open": first_open,
+        "last_close": last_close,
+        "head_dv": 1e7,
+        "tail_dv": 1e7,
+    }
+
+
+def _segs(*rows):
+    return pl.DataFrame(list(rows)).with_columns(
+        pl.col("seg_id").cast(pl.UInt32),
+        pl.col("start_di").cast(pl.UInt32),
+        pl.col("end_di").cast(pl.UInt32),
+        pl.col("n_bars").cast(pl.UInt32),
+    )
+
+
+EMPTY_EXD = pl.DataFrame(schema={"exd_seg_id": pl.UInt32, "parent_seg_id": pl.UInt32})
+
+
+def test_links_ticker_change_by_cik(monkeypatch):
+    monkeypatch.setattr(
+        identity,
+        "event_changes",
+        lambda: pl.DataFrame(
+            schema={
+                "old_ticker": pl.String,
+                "new_ticker": pl.String,
+                "change_date": pl.Date,
+                "composite_figi": pl.String,
+            }
+        ),
+    )
+    seg = _segs(
+        _seg(0, "SUNW", 0, 100, 100, cik="709519", name="SUN MICROSYSTEMS INC"),
+        _seg(1, "JAVA", 101, 200, 100, cik="709519", name="SUN MICROSYSTEMS INC COM (NEW)"),
+        _seg(2, "XYZ", 101, 200, 100, cik="999", name="UNRELATED CORP", first_open=55.0),
+    )
+    links = identity.find_links(seg, max_di=300, exd_pairs=EMPTY_EXD)
+    assert links.select("prev_seg", "seg_id").rows() == [(0, 1)]
+
+
+def test_price_continuity_overrides_cik_conflict_only_when_unique(monkeypatch):
+    monkeypatch.setattr(
+        identity,
+        "event_changes",
+        lambda: pl.DataFrame(
+            schema={
+                "old_ticker": pl.String,
+                "new_ticker": pl.String,
+                "change_date": pl.Date,
+                "composite_figi": pl.String,
+            }
+        ),
+    )
+    rimm = _seg(0, "RIMM", 0, 100, 100, cik="1", name="RESEARCH IN MOTION", last_close=13.0)
+    bbry = _seg(1, "BBRY", 101, 200, 100, cik="2", name="BLACKBERRY", first_open=13.7)
+    links = identity.find_links(_segs(rimm, bbry), max_di=300, exd_pairs=EMPTY_EXD)
+    assert links["link_reason"].to_list() == ["price_continuity"]
+    # A second, equally plausible newcomer makes it ambiguous: no link.
+    other = _seg(2, "OTHR", 101, 200, 100, cik="3", name="OTHER", first_open=13.2)
+    links = identity.find_links(_segs(rimm, bbry, other), max_di=300, exd_pairs=EMPTY_EXD)
+    assert links.height == 0
+
+
+def test_sideline_loses_to_real_history(monkeypatch):
+    monkeypatch.setattr(
+        identity,
+        "event_changes",
+        lambda: pl.DataFrame(
+            schema={
+                "old_ticker": pl.String,
+                "new_ticker": pl.String,
+                "change_date": pl.Date,
+                "composite_figi": pl.String,
+            }
+        ),
+    )
+    kft = _seg(0, "KFT", 0, 100, 100, cik="1103982", name="KRAFT FOODS INC", last_close=42.5)
+    mdlzv = _seg(
+        1, "MDLZV", 90, 100, 11, cik="1103982", name="MONDELEZ INTL EX-DISTRIB", last_close=27.9
+    )
+    mdlz = _seg(
+        2, "MDLZ", 101, 200, 100, cik="1103982", name="MONDELEZ INTERNATIONAL", first_open=28.4
+    )
+    exd = pl.DataFrame(
+        {"exd_seg_id": [1], "parent_seg_id": [0]},
+        schema={"exd_seg_id": pl.UInt32, "parent_seg_id": pl.UInt32},
+    )
+    links = identity.find_links(_segs(kft, mdlzv, mdlz), max_di=300, exd_pairs=exd)
+    assert links.select("prev_seg", "seg_id", "link_reason").rows() == [(0, 2, "ex_distribution")]

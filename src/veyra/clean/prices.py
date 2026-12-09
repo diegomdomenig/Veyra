@@ -1,0 +1,504 @@
+"""Clean daily bars keyed by security, with split/dividend-adjusted total returns.
+
+For each bar (security, date):
+- ``close`` and the other OHLCV fields are the raw, unadjusted values.
+- ``close_clean`` is ``close`` with bad prints repaired (see ``_bad_close``).
+- ``split_factor`` is the number of new shares per old share taking effect on this bar:
+  Massive splits (spinoffs appear there as fractional splits), derived spinoff factors from
+  ex-distribution lines, and inferred splits Massive is missing (e.g. GOOG on 2014-04-03).
+- ``dividend`` is the USD cash per share going ex on this bar.
+- ``ret = (close_clean * split_factor + dividend) / prev_close_clean - 1``: the total return
+  from the previous bar of the same security. ``ret_price`` excludes the dividend.
+- ``tr_index`` = cumulative product of (1 + ret), starting at 1 on the first bar. Only past
+  data goes into it, so it is safe for point-in-time use.
+- ``ret_suspect`` flags moves beyond 5x either way that no corporate action explains: real
+  (biotech, meme spikes, collapses) or an unrecorded share exchange (bankruptcy emergence).
+  Downstream code should not hold positions across them.
+
+Raw dollar volume (``dollar_volume = vwap * volume``) needs no adjustment.
+Layout: ``data/clean/bars/YYYY/part-N.parquet``; read with ``scan()``.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+
+import polars as pl
+
+from veyra.clean import identity
+from veyra.ingest import bulk, grouped_daily
+from veyra.ingest.storage import write_parquet_atomic
+
+log = logging.getLogger(__name__)
+
+BARS_DIR = identity.CLEAN_DIR / "bars"
+EVENTS_PATH = identity.CLEAN_DIR / "price_events.parquet"
+
+ASOF_DAYS = 7  # a corporate action dated on a non-trading day applies to the next bar
+SPIKE = math.log(1.75)  # a reverting move this large is a bad print
+SPIKE_NET = math.log(1.25)  # ... if it nets out to less than this over two days
+VWAP_BAD = math.log(2.0)  # close this far from VWAP, contradicted by the next close
+REPAIR_VWAP_OK = math.log(1.5)
+INFER_MIN = math.log(1.8)  # smallest move considered for an inferred split
+INFER_TOL = math.log(1.015)  # ratio must be within 1.5% of a round split ratio
+INFER_REVERT = math.log(1.4)  # ... and the next bar must not undo it
+INFER_DV_MAX = 3.0  # ... and dollar volume must look normal (a crash spikes it)
+DIV_CHECK_YIELD = 0.25  # dividends above 25% of the price must be confirmed by the price ...
+DIV_REJECT_WITH = math.log(1.5)  # ... i.e. not turn the day into a >1.5x move
+SPLIT_REJECT_WITH = math.log(3.0)  # a split record that creates a >3x move ...
+SPLIT_REJECT_WITHOUT = math.log(1.5)  # ... on a day that is normal (<1.5x) without it is wrong
+SUSPECT = math.log(5.0)  # unexplained moves beyond 5x either way are flagged ret_suspect
+
+# Integer ratios only: fractional ratios (3:2, 5:2) are too easily confused with real moves
+# (ITCI 2016 fell to 1/2.5 of its price on trial results).
+NICE_RATIOS = [
+    float(n) for n in (2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50, 100, 200, 1000)
+]
+
+
+# --------------------------------------------------------------------------- inputs
+
+
+def load_bars() -> pl.DataFrame:
+    tmap = identity.load_ticker_map().select("security_id", "ticker", "start_date", "end_date")
+    bars = (
+        pl.scan_parquet(grouped_daily.DIR / "*" / "*.parquet")
+        .select("date", "ticker", "open", "high", "low", "close", "volume", "vwap", "transactions")
+        .collect()
+        .sort("date")
+    )
+    bars = bars.join_asof(
+        tmap.sort("start_date"),
+        left_on="date",
+        right_on="start_date",
+        by="ticker",
+        strategy="backward",
+        check_sortedness=False,
+    )
+    missing = bars.filter(pl.col("security_id").is_null() | (pl.col("date") > pl.col("end_date")))
+    if missing.height:
+        raise RuntimeError(f"{missing.height} bars not covered by the ticker map; rebuild identity")
+    return bars.drop("start_date", "end_date").sort("security_id", "date")
+
+
+def _asof_to_bars(
+    events: pl.DataFrame, bars: pl.DataFrame, value_cols: list[str]
+) -> tuple[pl.DataFrame, int]:
+    """Move (ticker, event_date, values...) onto the first bar of that ticker on/after the date."""
+    keys = bars.select("ticker", pl.col("date").alias("bar_date"), "security_id").sort("bar_date")
+    out = events.sort("event_date").join_asof(
+        keys,
+        left_on="event_date",
+        right_on="bar_date",
+        by="ticker",
+        strategy="forward",
+        check_sortedness=False,
+        tolerance=f"{ASOF_DAYS}d",
+    )
+    unmatched = out.filter(pl.col("bar_date").is_null()).height
+    return out.drop_nulls("bar_date").select(
+        "security_id", "ticker", "event_date", "bar_date", *value_cols
+    ), unmatched
+
+
+def load_split_events(bars: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+    """Per (security, bar_date): candidate split factors from Massive. Duplicates are dropped;
+    conflicting records on one day are resolved later against the observed price ratio."""
+    s = (
+        pl.read_parquet(
+            bulk.path_for("splits"), columns=["ticker", "execution_date", "split_from", "split_to"]
+        )
+        .with_columns(
+            pl.col("execution_date").str.to_date(strict=False).alias("event_date"),
+            (pl.col("split_to") / pl.col("split_from")).alias("k"),
+        )
+        .filter(pl.col("k").is_finite() & (pl.col("k") > 0) & (pl.col("k") != 1))
+        .unique(["ticker", "event_date", "k"])
+    )
+    s, unmatched = _asof_to_bars(s.select("ticker", "event_date", "k"), bars, ["k"])
+    cands = s.group_by("security_id", "bar_date").agg(pl.col("k"))
+    return cands, {"split_records_unmatched": unmatched}
+
+
+def load_dividend_events(bars: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+    d = pl.read_parquet(
+        bulk.path_for("dividends"),
+        columns=["ticker", "ex_dividend_date", "cash_amount", "currency", "distribution_type"],
+    )
+    non_usd = d.filter(pl.col("currency") != "USD").height
+    d = (
+        d.filter(pl.col("currency") == "USD")
+        .with_columns(pl.col("ex_dividend_date").str.to_date(strict=False).alias("event_date"))
+        # Exact duplicates are the same payment; different payments on one day are summed.
+        .unique(["ticker", "event_date", "cash_amount", "distribution_type"])
+        .group_by("ticker", "event_date")
+        .agg(pl.col("cash_amount").sum().alias("dividend"))
+    )
+    d, unmatched = _asof_to_bars(d, bars, ["dividend"])
+    d = d.group_by("security_id", "bar_date").agg(pl.col("dividend").sum())
+    return d, {"dividends_non_usd_skipped": non_usd, "dividend_records_unmatched": unmatched}
+
+
+# --------------------------------------------------------------------------- per-security logic
+
+
+def _pick_split(ratio: float | None, cands: list[float] | None) -> float:
+    """Among conflicting split records for one day, pick what best explains the price move."""
+    if not cands:
+        return 1.0
+    if len(cands) == 1 or ratio is None or not ratio > 0:
+        return cands[0]
+    options = set(cands) | {math.prod(cands)}
+    return min(options, key=lambda k: abs(math.log(ratio * k)))
+
+
+def _nearest_nice(x: float) -> float | None:
+    """x is old/new price; return the round split ratio within tolerance, else None."""
+    for n in NICE_RATIOS:
+        for k in (n, 1.0 / n):
+            if abs(math.log(x / k)) < INFER_TOL:
+                return k
+    return None
+
+
+N_PARTITIONS = 8  # securities are independent; process them in chunks to bound memory
+
+
+def build() -> dict[str, int]:
+    log.info("prices: loading bars")
+    bars = load_bars()
+    split_cands, s_stats = load_split_events(bars)
+    divs, d_stats = load_dividend_events(bars)
+    derived = (
+        pl.read_parquet(identity.ADJUSTMENTS_PATH)
+        .select(
+            "security_id", pl.col("date").alias("bar_date"), pl.col("factor").alias("k_derived")
+        )
+        .group_by("security_id", "bar_date")
+        .agg(pl.col("k_derived").product())
+    )
+
+    parts = bars.with_columns(
+        (pl.col("security_id").hash(seed=0) % N_PARTITIONS).alias("_p")
+    ).partition_by("_p", include_key=False)
+    del bars
+
+    BARS_DIR.mkdir(parents=True, exist_ok=True)
+    for old in BARS_DIR.glob("*/*.parquet"):
+        old.unlink()
+    stats: dict[str, int] = {**s_stats, **d_stats}
+    event_logs = []
+    while parts:
+        i = N_PARTITIONS - len(parts)
+        part = parts.pop()
+        log.info("prices: partition %d/%d (%d bars)", i + 1, N_PARTITIONS, part.height)
+        df = _process(part, split_cands, divs, derived)
+        _write(df, part_no=i)
+        event_logs.append(_event_log(df))
+        for k, v in _stats(df).items():
+            stats[k] = stats.get(k, 0) + v
+        del df, part
+    write_parquet_atomic(pl.concat(event_logs).sort("date"), EVENTS_PATH)
+    log.info("prices: %s", stats)
+    return stats
+
+
+def _stats(df: pl.DataFrame) -> dict[str, int]:
+    return {
+        "bars": df.height,
+        "securities": df["security_id"].n_unique(),
+        "massive_split_days": df.filter(pl.col("k_api") != 1).height,
+        "massive_splits_rejected": df.filter(pl.col("split_rejected")).height,
+        "ret_suspect": df.filter(pl.col("ret_suspect")).height,
+        "derived_spinoff_days": df.filter(pl.col("k_derived") != 1).height,
+        "inferred_splits": df.filter(pl.col("split_inferred")).height,
+        "bad_closes_repaired": df.filter(pl.col("bad_close")).height,
+        "dividend_days": df.filter(pl.col("dividend") > 0).height,
+        "dividends_dropped": df.filter(pl.col("dividend_dropped")).height,
+    }
+
+
+def _process(
+    bars: pl.DataFrame, split_cands: pl.DataFrame, divs: pl.DataFrame, derived: pl.DataFrame
+) -> pl.DataFrame:
+    df = (
+        bars.join(
+            split_cands.rename({"bar_date": "date", "k": "k_cands"}),
+            on=["security_id", "date"],
+            how="left",
+        )
+        .join(divs.rename({"bar_date": "date"}), on=["security_id", "date"], how="left")
+        .join(derived.rename({"bar_date": "date"}), on=["security_id", "date"], how="left")
+        .sort("security_id", "date")
+        .with_columns(
+            pl.col("dividend").fill_null(0.0),
+            pl.col("k_derived").fill_null(1.0),
+            pl.col("close").shift(1).over("security_id").alias("prev_close"),
+        )
+    )
+
+    # 1) Massive splits. Conflicting records on one day (rare) are resolved against the
+    #    observed price ratio, in Python, on those rows only.
+    df = df.with_columns(
+        pl.when(pl.col("k_cands").is_null())
+        .then(1.0)
+        .otherwise(pl.col("k_cands").list.first())
+        .alias("k_api")
+    )
+    conflicts = df.filter(pl.col("k_cands").list.len() > 1).select(
+        "security_id", "date", "close", "prev_close", "k_cands"
+    )
+    if conflicts.height:
+        fixed = pl.DataFrame(
+            {
+                "security_id": conflicts["security_id"],
+                "date": conflicts["date"],
+                "k_fix": [
+                    _pick_split(c / p if c and p else None, ks)
+                    for c, p, ks in conflicts.select("close", "prev_close", "k_cands").iter_rows()
+                ],
+            }
+        )
+        df = (
+            df.join(fixed, on=["security_id", "date"], how="left")
+            .with_columns(pl.coalesce("k_fix", "k_api").alias("k_api"))
+            .drop("k_fix")
+        )
+    # Reject split records the prices contradict: applying the factor would turn a normal day
+    # into a huge move (e.g. TOT scrip dividends recorded as 1 -> 91.6 instead of 91.6 -> 92.6,
+    # or a record dated weeks before the price actually changes).
+    r_raw = (pl.col("close") / pl.col("prev_close")).log()
+    reject = (
+        (pl.col("k_api") != 1)
+        & ((r_raw + pl.col("k_api").log()).abs() > SPLIT_REJECT_WITH)
+        & (r_raw.abs() < SPLIT_REJECT_WITHOUT)
+    ).fill_null(False)
+    df = (
+        df.sort("security_id", "date")
+        .with_columns(reject.alias("split_rejected"))
+        .with_columns(
+            pl.when(pl.col("split_rejected")).then(1.0).otherwise(pl.col("k_api")).alias("k_api")
+        )
+        .with_columns((pl.col("k_api") * pl.col("k_derived")).alias("k"))
+        .drop("k_cands")
+    )
+
+    # 2) Bad closes, judged on split-adjusted moves around each bar.
+    df = _repair_bad_closes(df)
+
+    # 3) Inferred splits on the repaired series.
+    df = _infer_splits(df)
+
+    # 4) Dividends: reject large amounts the price contradicts. A real special dividend shows
+    #    up as an ex-date price drop of about the same size; a unit error does not.
+    prev_clean = pl.col("close_clean").shift(1).over("security_id")
+    df = df.with_columns(prev_clean.alias("prev_clean"))
+    r_with = (
+        (pl.col("close_clean") * pl.col("split_factor") + pl.col("dividend")) / pl.col("prev_clean")
+    ).log()
+    r_without = (pl.col("close_clean") * pl.col("split_factor") / pl.col("prev_clean")).log()
+    div_bad = (
+        (pl.col("dividend") > DIV_CHECK_YIELD * pl.col("prev_clean"))
+        & (r_with.abs() > DIV_REJECT_WITH)
+        & (r_without.abs() < r_with.abs())
+    ).fill_null(False)
+    df = df.with_columns(div_bad.alias("dividend_dropped")).with_columns(
+        pl.when(pl.col("dividend_dropped"))
+        .then(0.0)
+        .otherwise(pl.col("dividend"))
+        .alias("dividend")
+    )
+
+    # 5) Returns.
+    df = df.with_columns(
+        (
+            (pl.col("close_clean") * pl.col("split_factor") + pl.col("dividend"))
+            / pl.col("prev_clean")
+            - 1
+        ).alias("ret"),
+        (pl.col("close_clean") * pl.col("split_factor") / pl.col("prev_clean") - 1).alias(
+            "ret_price"
+        ),
+        (pl.col("date") - pl.col("date").shift(1).over("security_id"))
+        .dt.total_days()
+        .alias("gap_cal_days"),
+        (pl.coalesce("vwap", "close_clean") * pl.col("volume")).alias("dollar_volume"),
+    ).with_columns(
+        # Moves this large with no corporate action to explain them are either real (biotech,
+        # meme spikes, collapses) or unrecorded share exchanges (bankruptcy emergence: WLL
+        # 2020, WOLF 2025). The data cannot tell which; downstream code decides.
+        ((1 + pl.col("ret")).log().abs() > SUSPECT).fill_null(False).alias("ret_suspect"),
+        (1 + pl.col("ret").fill_null(0.0)).cum_prod().over("security_id").alias("tr_index"),
+        pl.col("split_factor").cum_prod().over("security_id").alias("split_cum"),
+    )
+    return df
+
+
+def _repair_bad_closes(df: pl.DataFrame) -> pl.DataFrame:
+    k_next = pl.col("k").shift(-1).over("security_id")
+    close_next = pl.col("close").shift(-1).over("security_id")
+    a = (pl.col("close") * pl.col("k") / pl.col("prev_close")).log()  # move into this bar
+    b = (close_next * k_next / pl.col("close")).log()  # move out of it
+    vw_in = (pl.col("vwap") * pl.col("k") / pl.col("prev_close")).log()
+    spike = (
+        (a.abs() > SPIKE) & (b.abs() > SPIKE) & (a.sign() != b.sign()) & ((a + b).abs() < SPIKE_NET)
+    )
+    # Close far from VWAP, and the next close sides with VWAP, not with the close.
+    # Massive's daily VWAP includes extended hours, so after-hours news can drag VWAP far from
+    # a correct 4pm close (ITCI 2016-09-28). Only distrust the close when it is the outlier
+    # relative to the previous close, not the VWAP (WB 2008-09-29 printed $0.01).
+    vwap_bad = (
+        pl.col("vwap").is_not_null()
+        & ((pl.col("close") / pl.col("vwap")).log().abs() > VWAP_BAD)
+        & (a.abs() > vw_in.abs())
+        & (
+            pl.when(close_next.is_not_null())
+            .then(
+                (close_next * k_next / pl.col("vwap")).log().abs()
+                < (close_next * k_next / pl.col("close")).log().abs()
+            )
+            .otherwise(vw_in.abs() < a.abs() / 2)
+        )
+    )
+    bad = (spike | vwap_bad).fill_null(False) | (pl.col("close") <= 0)
+    repaired = (
+        pl.when(vwap_bad | (vw_in.abs() < REPAIR_VWAP_OK))
+        .then(pl.col("vwap"))
+        .otherwise(pl.col("prev_close") / pl.col("k"))
+    )
+    return df.with_columns(bad.alias("bad_close")).with_columns(
+        pl.when(pl.col("bad_close")).then(repaired).otherwise(pl.col("close")).alias("close_clean")
+    )
+
+
+def _infer_splits(df: pl.DataFrame) -> pl.DataFrame:
+    prev_clean = pl.col("close_clean").shift(1).over("security_id")
+    next_clean = pl.col("close_clean").shift(-1).over("security_id")
+    k_next = pl.col("k").shift(-1).over("security_id")
+    dv = pl.coalesce("vwap", "close") * pl.col("volume")
+    df = df.with_columns(
+        (pl.col("close_clean") * pl.col("k") / prev_clean).alias("_ratio"),
+        (dv / dv.shift(1).rolling_median(20, min_samples=5).over("security_id")).alias("_dv_rel"),
+        (next_clean * k_next / pl.col("close_clean")).alias("_next_ratio"),
+        (pl.col("vwap") * pl.col("k") / pl.col("vwap").shift(1).over("security_id")).alias(
+            "_vw_ratio"
+        ),
+        # No Massive split or derived factor within 3 bars either side.
+        (pl.col("k") != 1)
+        .cast(pl.Int8)
+        .rolling_max(7, center=True, min_samples=1)
+        .over("security_id")
+        .alias("_near_split"),
+    )
+    cand = (
+        (pl.col("_ratio").log().abs() > INFER_MIN)
+        & (pl.col("_near_split") == 0)
+        & (pl.col("_next_ratio").log().abs() < INFER_REVERT).fill_null(True)
+        & (pl.col("_dv_rel") < INFER_DV_MAX).fill_null(False)
+        & ((pl.col("_vw_ratio") / pl.col("_ratio")).log().abs() < math.log(1.15)).fill_null(True)
+    ).fill_null(False)
+    df = df.with_columns(cand.alias("_cand"))
+    picks = (
+        df.filter(pl.col("_cand"))
+        .select(
+            "security_id",
+            "date",
+            pl.col("_ratio")
+            .map_elements(
+                lambda r: _nearest_nice(1.0 / r) if r and r > 0 else None, return_dtype=pl.Float64
+            )
+            .alias("k_inferred"),
+        )
+        .drop_nulls("k_inferred")
+    )
+    df = (
+        df.join(picks, on=["security_id", "date"], how="left")
+        .with_columns(
+            pl.col("k_inferred").is_not_null().alias("split_inferred"),
+            (pl.col("k") * pl.col("k_inferred").fill_null(1.0)).alias("split_factor"),
+        )
+        .drop("_ratio", "_dv_rel", "_next_ratio", "_vw_ratio", "_near_split", "_cand")
+        .sort("security_id", "date")
+    )
+    return df
+
+
+# --------------------------------------------------------------------------- output
+
+
+OUT_COLS = [
+    "date",
+    "security_id",
+    "ticker",
+    "open",
+    "high",
+    "low",
+    "close",
+    "close_clean",
+    "vwap",
+    "volume",
+    "transactions",
+    "dollar_volume",
+    "split_factor",
+    "split_inferred",
+    "dividend",
+    "ret",
+    "ret_price",
+    "ret_suspect",
+    "gap_cal_days",
+    "bad_close",
+    "tr_index",
+    "split_cum",
+]
+
+
+def _write(df: pl.DataFrame, part_no: int) -> None:
+    """Layout: data/clean/bars/YYYY/part-N.parquet (one part per security partition)."""
+    out = df.select(OUT_COLS).with_columns(pl.col("date").dt.year().alias("_y"))
+    for (year,), part in out.group_by("_y"):
+        write_parquet_atomic(
+            part.drop("_y").sort("date", "security_id"),
+            BARS_DIR / f"{year}" / f"part-{part_no}.parquet",
+        )
+
+
+def _event_log(df: pl.DataFrame) -> pl.DataFrame:
+    """Every non-routine adjustment, for review."""
+    return (
+        df.filter(
+            pl.col("bad_close")
+            | pl.col("split_inferred")
+            | pl.col("dividend_dropped")
+            | pl.col("split_rejected")
+            | pl.col("ret_suspect")
+            | (pl.col("k_derived") != 1)
+            | (pl.col("k_api") != 1)
+        )
+        .select(
+            "date",
+            "security_id",
+            "ticker",
+            "prev_close",
+            "close",
+            "close_clean",
+            "vwap",
+            "k_api",
+            "k_derived",
+            "k_inferred",
+            "split_factor",
+            "bad_close",
+            "split_inferred",
+            "split_rejected",
+            "dividend_dropped",
+            "ret_suspect",
+            "ret",
+            (pl.col("close") * pl.col("volume")).alias("raw_dv"),
+        )
+        .sort("date")
+    )
+
+
+def scan() -> pl.LazyFrame:
+    """Lazy view over all clean bars."""
+    return pl.scan_parquet(BARS_DIR / "*" / "*.parquet")
