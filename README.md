@@ -189,6 +189,52 @@ Notes for research:
   The clean layer it reads was built from full history in two harmless ways: security IDs and
   types are labels decided with hindsight, and a repaired bad close used the next day's close.
 
+## Research and backtests (Phase 4)
+
+```sh
+uv run veyra backtest                    # development period 2005-2021 -> reports/backtest_dev.md
+uv run veyra backtest --only pca pairs   # selected configurations
+uv run veyra backtest --holdout          # 2022+ holdout, headline strategies only (logged)
+```
+
+**Development and holdout.** Development runs never load data after 2021-12-31. 2022 onwards
+is a holdout: `--holdout` runs only the headline strategies (`HEADLINE` in
+`veyra/research/report.py`), writes `reports/backtest_holdout.md` and appends to
+`reports/holdout_log.md`. Run it once, after the strategies are fixed; tuning after looking at
+it makes it in-sample.
+
+**Panel** (`veyra.research.panel`): dense session × security arrays of total returns, log
+total-return index, dollar volume and membership for every security that was ever a member.
+One line per company: where two classes are members (GOOG/GOOGL), only the better-ranked one
+is traded. Industry is the 2-digit SIC as of the formation date.
+
+**Strategies.**
+- `pca` (`veyra.research.pca`): residual mean reversion after Avellaneda and Lee (2010). Each
+  day: 15 principal components of the members' 252-session return correlations; each stock's
+  last 60 returns regressed on them; the cumulative residual fitted as an Ornstein-Uhlenbeck
+  process; trade the s-score (open at ±1.25, close at -0.5 / +0.75), only where the residual
+  reverts within about 30 sessions. Equal weights, half long and half short. Variants hedge
+  each position with the market factor or with all 15 factors, as in the paper.
+- `pairs` (`veyra.research.pairs`): at each month-end, pairs within a 2-digit SIC industry
+  with return correlation ≥ 0.5 and an Engle-Granger ADF statistic ≤ -3.34 on the log
+  total-return indices, half-life 3-40 sessions; the best 100, each stock in at most two.
+  Trade the spread's z-score the next month: open at ±2, close at 0.5, stop at 4. Two classes
+  of one company are never paired.
+
+**Backtest** (`veyra.research.backtest`): weights decided at close t trade at close t (the
+default, chosen for this project) or at close t+1 (`lag=1`, reported alongside). Costs are
+5 bps per side on traded value plus 50 bps a year on the short book; turnover is measured
+against the book after the day's drift. Returns are on capital equal to gross exposure 1.
+
+**Development results (2005-2021, reports/backtest_dev.md).** Before costs both strategies
+have a small edge: Sharpe 0.71 for `pca` and 0.58 for `pairs` at 0 bps. They trade about
+25% of the book a day (average holding about a week), so at 5 bps per side the net Sharpe is
+-0.43 and -0.12; it breaks even near 3 bps. Hedging with the factors, as in the paper, makes it
+worse (more turnover). Trading one close later lowers every Sharpe by about 0.3-0.4, so most
+of the edge is in the first day. The two strategies correlate at 0.2; a 50/50 blend does not
+rescue them. Volatility is low (3-4% a year at gross exposure 1) because the book is spread
+over about 190 names a side. The holdout has not been run.
+
 ## Known data issues (verified against the API, 2026-12-09)
 
 - **Historical `market_cap` from ticker details is wrong**: it multiplies an unadjusted
@@ -227,5 +273,5 @@ Notes for research:
 2. **Security master + clean prices**: permanent security IDs, adjustment factors, total returns. (done)
 3. **Point-in-time universe**: monthly top-1000 membership table. (done)
 4. **Research**: returns matrix, industry groups, PCA residual and pairs signals, vectorized
-   backtester with costs.
+   backtester with costs. (framework done; the textbook signals do not survive 5 bps costs)
 5. Event-driven backtest, then paper trading.

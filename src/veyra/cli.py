@@ -70,6 +70,15 @@ def build_parser() -> argparse.ArgumentParser:
     val.add_argument("--n", type=int, default=40, help="number of securities to sample")
 
     sub.add_parser("qa", help="write the data quality report to reports/")
+
+    bk = sub.add_parser("backtest", help="run the Phase 4 strategies and write the report")
+    bk.add_argument(
+        "--holdout",
+        action="store_true",
+        help="run the headline strategies on the 2022+ holdout (logged in reports/)",
+    )
+    bk.add_argument("--only", nargs="+", default=None, help="configurations to run (dev only)")
+    bk.add_argument("--workers", type=int, default=None)
     return p
 
 
@@ -135,6 +144,10 @@ def main(argv: list[str] | None = None) -> None:
         from veyra.clean import validate
 
         print(f"wrote {validate.write_report(args.n)}")
+    elif args.command == "backtest":
+        from veyra.research import report as research_report
+
+        print(f"wrote {research_report.run(args.holdout, args.workers, args.only)}")
     elif args.command == "qa":
         from veyra.qa import report
 
