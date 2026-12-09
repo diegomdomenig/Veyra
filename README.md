@@ -23,6 +23,7 @@ uv run veyra ingest corporate-actions  # splits, dividends
 uv run veyra ingest financials         # income statements, balance sheets, cash flows (~2009+)
 uv run veyra ingest filings            # SEC 10-K/10-Q index: original filing dates
 uv run veyra ingest events             # ticker changes (e.g. FB → META), keyed by composite FIGI
+uv run veyra ingest ticker-details     # point-in-time SIC, list date, name, shares (~1h first run)
 uv run veyra ingest all                # everything, in dependency order
 uv run veyra qa                        # writes reports/data_quality.md
 ```
@@ -63,6 +64,31 @@ from FIGI events, the same FIGI or CIK, the same name, or unambiguous price cont
 next day (RIMM→BBRY, YHOO→AABA). Spinoff parents continue where their ex-distribution line
 continues (KFT→MDLZ via MDLZV), with the factor parent_close / ex_distribution_close.
 
+**Spinoffs from ex-distribution lines.** A line (named "...EX-DISTRIBUTION", or an unnamed
+ticker ending in V) is paired with its parent by CIK, name, or ticker (the parent's plus a
+`V`/`w`/`VV`/`IV` suffix: DISw→DIS, ADPVV→ADP). The factor is applied only where the parent's
+own price drops by about that much (within 0.15 in log terms), on the first bar after the line
+ends; a factor of at least 1.2 may land up to 5 bars later (MIDD 2026). A bare ticker prefix
+is not evidence: unnamed `...V` lines are often the spun-off company's when-issued shares
+(LITEV, SNDKV), and pairing them with C, L, T or V invented returns of +80% to +340% on those
+names. 81 spinoff factors pass; 72 candidate pairs are rejected.
+
+**Ticker changes.** Massive's ticker events (by composite FIGI) are the strongest link evidence
+(FB→META, ANTM→ELV, SQ→XYZ). Three more cases are handled:
+- *Renamed and renamed back*: Fiserv traded as FI from 2023-06 to 2025-11, then as FISV again;
+  Nasdaq's temporary fifth letters do the same for a few weeks (AGEN→AGEND after a reverse
+  split→AGEN, ANSL→ANSLE as a late filer). The hole in the main ticker's history is cut and
+  chained through the temporary ticker when both share a FIGI, or a CIK and a ticker prefix.
+- *Corporate actions under the current ticker*: Massive files many historical splits and
+  dividends under the company's present ticker (ArcBest's 2004-2013 dividends are under ARCB,
+  though it traded as ABFS). Actions are matched through the security: the ticker's own
+  segment, else the security that later carries the ticker, but only into a period with no
+  records of its own (MCHB's 2012 dividends are the old Mechanics Bank's, not HomeStreet's).
+- *Look-alike successors*: price continuity never links into a new listing, i.e. a segment
+  whose `list_date` in Massive's ticker details is its first bar (Bankrate was taken private
+  the day before Apellis listed at the same price). Massive's historical CIKs are too noisy
+  to settle this on their own.
+
 **How returns are built.** `ret = (close_clean × split_factor + dividend) / prev_close_clean − 1`.
 - `split_factor` combines Massive splits (spinoffs show up as fractional splits), derived
   spinoff factors, and inferred splits Massive is missing (a round ratio, no reversal, normal
@@ -80,8 +106,10 @@ continues (KFT→MDLZ via MDLZV), with the factor parent_close / ex_distribution
 
 **Validation (reports/validation.md):** 38 of 40 sampled liquid stocks match Massive's
 `adjusted=true` series on every day. The two others differ where ours is the better series:
-SIRI's one-day bad print, and VSH's 2010 spinoff, which Massive's split-only adjustment
-ignores. Cumulative dividend factors match Massive's `historical_adjustment_factor` to about
+WDC's 2025 Sandisk spinoff, which Massive's split-only adjustment ignores, and BF.B, whose
+splits we apply where the raw prices drop (2:1 on 2016-08-19: $99.65 → $50.40) while
+Massive's adjusted BF.B series does not. (Earlier samples: SIRI's one-day bad print, VSH's
+2010 spinoff.) Cumulative dividend factors match Massive's `historical_adjustment_factor` to about
 1e-7. Rebuilding twice gives bit-identical output.
 
 **Limitations the backtest must respect.**
@@ -91,8 +119,16 @@ ignores. Cumulative dividend factors match Massive's `historical_adjustment_fact
   positions across them.
 - No delisting returns: a security's last bar is its last regular-session close; OTC trading
   after delisting is not in the data (grouped daily excludes OTC).
+- Unrecorded corporate actions below the 5x threshold are not flagged. Among universe members
+  (5.5M member-days) 262 daily returns exceed ±50%; most are real (LEH, FNM, BSC, GME, AMC),
+  but some are artifacts: spinoffs neither Massive nor an ex-distribution line records (ITT
+  2011-11-01), a ticker that passed to a spun-off or merged company (ENR 2015, IR 2020, CZR
+  2020, JNS→JHG 2017), and a missing split (HANS 2006). Check large moves before trusting them.
 - Some links can't be inferred (ticker change with a CIK change and a >8% overnight move), so
-  such a company appears as two securities.
+  such a company appears as two securities. UTX→RTX (2020) is one on purpose: Carrier and
+  Otis were spun off the same day and Massive has no adjustment for it, so linking would
+  create a false -42% return. Mergers into a newly listed entity (WWE→TKO) also start a new
+  security.
 - Inferred types follow Massive's post-2016 labels, which have occasional errors (e.g. DHC, a
   REIT, is labelled FUND). A name that says ADR/ADS overrides a CS label.
 
@@ -109,8 +145,24 @@ are the universe for **every session of the following month**: a signal computed
 only trade names that are members on day d.
 
 Eligible at formation:
-- `type == "CS"` in the security master. ADRs, ETFs, funds, preferreds, units, warrants and
-  rights are out. REITs, MLP units and US-listed foreign ordinary shares are CS and stay in.
+- `type == "CS"` in the security master, and, as of the formation date, not an ADR and not
+  typed as anything other than a common stock in Massive's ticker details (funds and BDCs,
+  ETFs, preferreds, notes and warrants are out; `UNIT` is tolerated because Massive still
+  labels KKR & Co. Inc. a unit in 2018-2020). Massive only types ADRs from 2016-10-31, so
+  earlier months use the name ("TEVA PHARMACEUTCL INDS ADR", "TOTAL S.A. ADS (REPTG ...)") and,
+  for an ADR that was still listed in 2016-10 (AstraZeneca, "ASTRAZENECA PLC"), its first
+  reliable type. That back-fill is the universe's one input from after the formation date: it
+  corrects a gap in Massive's data, not a fact unknown at the time. ADRs that delisted before
+  2016-10 and never said "ADR" in their name are missed. Companies that replaced their ADRs
+  with ordinary shares enter from then (AngloGold Ashanti 2023-09, AstraZeneca 2026-02).
+  US-listed foreign ordinary shares (Canadian and other direct listings) are CS and stay in.
+- Not a REIT (SIC 6798) and not a publicly traded partnership or other pass-through vehicle
+  (MLPs, LLC units, royalty trusts, Canadian income trusts; recognised by name), both as of
+  the formation date from Massive's ticker details. A partnership stays one until a later name
+  marks a corporation, since Massive drops the "L.P." for years at a time ("Enterprise
+  Products Partners", 2016-2019). Companies that converted move with their status: Equinix
+  counts as a REIT from 2015, American Tower from 2012, Blackstone, KKR, Ares and Apollo stop
+  being partnerships when they became corporations (2018-2019).
 - That day's ticker has no non-common suffix (lower-case `pA`/`w`, or `.U`/`.WS`/`.P`);
   share classes such as BRK.B and BF.B stay in.
 - Traded on the formation date, with a close of at least $5.
@@ -163,8 +215,9 @@ Notes for research:
 
 ## Decisions
 
-- Universe: point-in-time **top 1000 US common stocks** (no ADRs) by trailing dollar volume,
-  recalculated monthly, with a buffer band (keep while ranked within 1200).
+- Universe: point-in-time **top 1000 US common stocks** (no ADRs, funds, REITs or
+  partnerships) by trailing dollar volume, recalculated monthly, with a buffer band (keep
+  while ranked within 1200).
 - Prices from grouped daily via the REST API (not flat files).
 - Total-return series built from splits plus dividends.
 

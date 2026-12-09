@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from datetime import date
 
 import polars as pl
@@ -48,7 +49,17 @@ LINK_MAX_GAP = 5  # trading days
 SIDELINE_BARS = 40  # segments shorter than this are side lines (when-issued, units, ...)
 PRICE_CONT_TOL = 0.08  # next-day open within 8% of last close
 PRICE_CONT_DV = 4.0  # dollar volume within 4x
+NEW_LISTING_DAYS = 7  # a list_date this close to a segment's first bar marks a new listing
 SPINOFF_MIN, SPINOFF_MAX = 1.01, 10.0  # sane range for parent / ex-distribution price
+# The parent's own drop on the effective day, prev_close / close, must agree with the factor
+# within this log distance, or the pairing or the date is wrong.
+SPINOFF_PRICE_TOL = 0.15
+SPINOFF_WINDOW = 5  # bars after the line's last day in which the parent's drop is looked for
+# A factor this large is a drop that market noise does not produce: needed to place a factor
+# after the first bar, and, with a close match, to accept a pair found only by ticker prefix
+# (PNK and PNKZV).
+SPINOFF_CLEAR_MIN = 1.2
+SPINOFF_PREFIX_TOL = 0.05
 RELIABLE_TYPE_FROM = date(2016, 1, 1)  # snapshot `type` is unreliable before this
 
 OBS_COLS = [
@@ -360,10 +371,111 @@ def event_changes() -> pl.DataFrame:
     )
 
 
-def find_links(seg: pl.DataFrame, max_di: int, exd_pairs: pl.DataFrame) -> pl.DataFrame:
-    """Link segments into chains. ``exd_pairs`` (exd_seg_id, parent_seg_id) are ex-distribution
-    lines and their parents: the parent continues wherever the ex-distribution line continues
-    (KFT -> MDLZ, via MDLZV), and the ex-distribution line itself gets no successor."""
+def find_interleaved(bars: pl.DataFrame, seg: pl.DataFrame) -> pl.DataFrame:
+    """Holes in a ticker's history filled by another ticker of the same security.
+
+    FISV traded as FI from 2023-06 to 2025-11 and then as FISV again; Nasdaq's temporary fifth
+    letters do the same for a few weeks (AGEN -> AGEND after a reverse split -> AGEN). Both
+    sides look like one continuous FISV segment with a hole, plus a separate FI. Returns
+    (ticker, date, t2, gap_lo, gap_hi, s2, e2): cut ``ticker`` at ``date`` (the first bar after
+    the hole) and chain it through ``t2``'s segment [s2, e2].
+
+    Same security means the same composite FIGI, or the same CIK when one ticker extends the
+    other (CIK alone also matches a company's preferreds and other classes)."""
+    schema = {
+        "ticker": pl.String,
+        "date": pl.Date,
+        "t2": pl.String,
+        "gap_lo": pl.UInt32,
+        "gap_hi": pl.UInt32,
+        "s2": pl.UInt32,
+        "e2": pl.UInt32,
+        "via": pl.String,
+        "n2": pl.UInt32,
+    }
+    holes = (
+        bars.select("ticker", "date", "di")
+        .with_columns(pl.col("di").shift(1).over("ticker").alias("gap_lo"))
+        .filter((pl.col("di") - pl.col("gap_lo")) > 2)
+        .rename({"di": "gap_hi"})
+        .join(seg.select("ticker", "start_di", "end_di", "composite_figi", "cik"), on="ticker")
+        .filter((pl.col("start_di") <= pl.col("gap_lo")) & (pl.col("end_di") >= pl.col("gap_hi")))
+        .drop("start_di", "end_di")
+    )
+    fill = seg.select(
+        pl.col("ticker").alias("t2"),
+        pl.col("start_di").alias("s2"),
+        pl.col("end_di").alias("e2"),
+        pl.col("n_bars").alias("n2"),
+        "composite_figi",
+        "cik",
+    )
+    tight = (
+        (pl.col("t2") != pl.col("ticker"))
+        & (pl.col("s2") > pl.col("gap_lo"))
+        & (pl.col("e2") < pl.col("gap_hi"))
+        & (pl.col("s2") - pl.col("gap_lo") <= LINK_MAX_GAP)
+        & (pl.col("gap_hi") - pl.col("e2") <= LINK_MAX_GAP)
+    )
+    prefix = pl.col("t2").str.starts_with(pl.col("ticker")) | pl.col("ticker").str.starts_with(
+        pl.col("t2")
+    )
+    by_figi = (
+        holes.filter(pl.col("composite_figi").is_not_null())
+        .join(fill.drop("cik").filter(pl.col("composite_figi").is_not_null()), on="composite_figi")
+        .filter(tight)
+        .with_columns(pl.lit("figi").alias("via"))
+    )
+    by_cik = (
+        holes.filter(pl.col("cik").is_not_null())
+        .join(fill.drop("composite_figi").filter(pl.col("cik").is_not_null()), on="cik")
+        .filter(tight & prefix)
+        .with_columns(pl.lit("cik").alias("via"))
+    )
+    cols = list(schema)
+    out = (
+        pl.concat([by_figi.select(cols), by_cik.select(cols)])
+        # One filler per hole: FIGI evidence first, then the longest line.
+        .sort(["ticker", "date", "via", "n2", "t2"], descending=[False, False, True, True, False])
+        .unique(["ticker", "date"], keep="first", maintain_order=True)
+    )
+    log.info("identity: %d ticker histories interleaved with another ticker", out.height)
+    return out.cast(schema)
+
+
+def interleaved_links(seg: pl.DataFrame, inter: pl.DataFrame) -> pl.DataFrame:
+    """Forced links before -> filler -> after, as segment ids, for ``find_interleaved`` rows
+    once the holes have been cut."""
+    schema = {"seg_id_a": pl.UInt32, "seg_id_b": pl.UInt32}
+    if inter.is_empty():
+        return pl.DataFrame(schema=schema)
+    k = seg.select("seg_id", "ticker", "start_di", "end_di")
+    before = inter.join(
+        k.rename({"seg_id": "a", "end_di": "gap_lo"}).drop("start_di"), on=["ticker", "gap_lo"]
+    )
+    mid = before.join(
+        k.rename({"seg_id": "m", "ticker": "t2", "start_di": "s2", "end_di": "e2"}),
+        on=["t2", "s2", "e2"],
+    )
+    full = mid.join(
+        k.rename({"seg_id": "b", "start_di": "gap_hi"}).drop("end_di"), on=["ticker", "gap_hi"]
+    )
+    return (
+        pl.concat(
+            [
+                full.select(pl.col("a").alias("seg_id_a"), pl.col("m").alias("seg_id_b")),
+                full.select(pl.col("m").alias("seg_id_a"), pl.col("b").alias("seg_id_b")),
+            ]
+        )
+        .unique()
+        .sort("seg_id_a", "seg_id_b")
+        .cast(schema)
+    )
+
+
+def _link_candidates(seg: pl.DataFrame, max_di: int) -> pl.DataFrame:
+    """Every (a, b) pair where segment b starts 1..LINK_MAX_GAP sessions after a ends, with
+    the identity comparison of the two and whether a FIGI ticker-change event connects them."""
     ends = seg.filter(pl.col("end_di") < max_di)
     starts = seg.filter(pl.col("start_di") > 0)
     cols = [
@@ -414,15 +526,13 @@ def find_links(seg: pl.DataFrame, max_di: int, exd_pairs: pl.DataFrame) -> pl.Da
         "_b",
     )
 
-    def eq(c: str) -> pl.Expr:
-        return (pl.col(f"{c}_a") == pl.col(f"{c}_b")).fill_null(False)
+    return cand
 
-    def ne(c: str) -> pl.Expr:
-        return (pl.col(f"{c}_a") != pl.col(f"{c}_b")).fill_null(False)
 
-    # Price continuity: the new line opens near the old line's last close with similar dollar
-    # volume, on the very next trading day. Only trusted when the pair is unambiguous.
-    price_ok = (
+def _price_ok() -> pl.Expr:
+    """The new line opens near the old line's last close with similar dollar volume, on the
+    very next trading day."""
+    return (
         (pl.col("gap") == 1)
         & (
             (pl.col("first_open_b") / pl.col("last_close_a")).log().abs()
@@ -432,6 +542,59 @@ def find_links(seg: pl.DataFrame, max_di: int, exd_pairs: pl.DataFrame) -> pl.Da
         & (pl.col("n_bars_a") >= SIDELINE_BARS)
         & (pl.col("n_bars_b") >= 5)
     ).fill_null(False)
+
+
+def price_continuity_starts(seg: pl.DataFrame, max_di: int) -> pl.DataFrame:
+    """(ticker, date) of every segment start that price continuity could link into: the
+    listings whose ticker details ``find_links`` needs."""
+    return (
+        _link_candidates(seg, max_di)
+        .filter(_price_ok())
+        .select(pl.col("ticker_b").alias("ticker"), pl.col("start_date_b").alias("date"))
+        .unique()
+        .sort("ticker", "date")
+    )
+
+
+def find_links(
+    seg: pl.DataFrame,
+    max_di: int,
+    exd_pairs: pl.DataFrame,
+    interleaved: pl.DataFrame | None = None,
+    listings: pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """Link segments into chains. ``exd_pairs`` (exd_seg_id, parent_seg_id) are ex-distribution
+    lines and their parents: the parent continues wherever the ex-distribution line continues
+    (KFT -> MDLZ, via MDLZV), and the ex-distribution line itself gets no successor.
+    ``interleaved`` (seg_id_a, seg_id_b) are links that must be made (see
+    ``interleaved_links``). ``listings`` (ticker, date, list_date) from Massive's ticker
+    details tell a new listing from a renamed company: price continuity never links into a
+    new listing (Bankrate was taken private the day before Apellis listed at the same
+    price)."""
+    cand = _link_candidates(seg, max_di)
+
+    def eq(c: str) -> pl.Expr:
+        return (pl.col(f"{c}_a") == pl.col(f"{c}_b")).fill_null(False)
+
+    def ne(c: str) -> pl.Expr:
+        return (pl.col(f"{c}_a") != pl.col(f"{c}_b")).fill_null(False)
+
+    # Price continuity: only trusted when the pair is unambiguous, and never into a new listing.
+    price_ok = _price_ok()
+    if listings is not None and listings.height:
+        cand = cand.join(
+            listings.select(
+                pl.col("ticker").alias("ticker_b"),
+                pl.col("date").alias("start_date_b"),
+                "list_date",
+            ),
+            on=["ticker_b", "start_date_b"],
+            how="left",
+        )
+        new_listing = (
+            (pl.col("list_date") - pl.col("start_date_b")).dt.total_days().abs() <= NEW_LISTING_DAYS
+        ).fill_null(False)
+        price_ok = price_ok & ~new_listing
     cand = cand.with_columns(price_ok.alias("price_ok")).with_columns(
         (
             pl.col("price_ok")
@@ -503,6 +666,19 @@ def find_links(seg: pl.DataFrame, max_di: int, exd_pairs: pl.DataFrame) -> pl.Da
     )
     # A total order, so equal scores resolve the same way on every run: the busier
     # predecessor wins (a stock over its own warrant or unit line), then segment order.
+    if interleaved is not None and interleaved.height:
+        forced = pl.concat(
+            [
+                forced.cast(cand.schema),
+                interleaved.select(
+                    "seg_id_a",
+                    "seg_id_b",
+                    pl.lit(1000.0).alias("score"),
+                    pl.lit(float("inf")).alias("tail_dv_a"),
+                    pl.lit("interleaved").alias("link_reason"),
+                ).cast(cand.schema),
+            ]
+        )
     cand = pl.concat([forced.cast(cand.schema), cand]).sort(
         ["score", "tail_dv_a", "seg_id_a", "seg_id_b"], descending=[True, True, False, False]
     )
@@ -563,6 +739,11 @@ def assign_securities(seg: pl.DataFrame, links: pl.DataFrame) -> pl.DataFrame:
 
 
 EX_DISTRIBUTION = r"(?i)EX[- ]?DISTRIB"
+# Words that mark the line itself, dropped before comparing its name with the parent's.
+_EXD_WORDS = re.compile(
+    r"(?i)\bEX[- ]?DIST\w*|\bW\.?\s?I\.?(?=\W|$)|\bWHEN[- ]?ISSUED\b|\bSPIN[- ]?OFF\b"
+    r"|\bCOM(?:MON)?\b|\bSTK\b|\bSTOCK\b|\bSHARES\b"
+)
 
 
 def exdist_parents(bars: pl.DataFrame, seg: pl.DataFrame) -> pl.DataFrame:
@@ -573,7 +754,14 @@ def exdist_parents(bars: pl.DataFrame, seg: pl.DataFrame) -> pl.DataFrame:
     2012. On their last common day e, parent_close / ex_distribution_close is the value of the
     distribution per parent share, expressed as a price factor.
 
-    Returns (exd_seg_id, parent_seg_id, e, factor, exd_ticker, p_ticker).
+    A parent qualifies by CIK, by name, by ticker (the line's ticker is the parent's plus a
+    ``V``/``w``/``VV``/``IV`` suffix: DISw for DIS, ADPVV for ADP, HONIV for HON), or weakly
+    by a ticker prefix (PNKZV for PNK). Weak pairs need stronger price confirmation in
+    ``spinoff_adjustments``. A bare prefix is not enough: unnamed ``...V`` lines are often the
+    spun-off company's own when-issued shares (LITEV, SNDKV), and one-letter parents (C, L, T)
+    prefix everything.
+
+    Returns (exd_seg_id, parent_seg_id, e, factor, exd_ticker, p_ticker, strong).
     """
     schema = {
         "exd_seg_id": pl.UInt32,
@@ -582,6 +770,7 @@ def exdist_parents(bars: pl.DataFrame, seg: pl.DataFrame) -> pl.DataFrame:
         "factor": pl.Float64,
         "exd_ticker": pl.String,
         "p_ticker": pl.String,
+        "strong": pl.Boolean,
     }
     is_exd = (pl.col("n_bars") < SIDELINE_BARS) & (
         pl.col("name").str.contains(EX_DISTRIBUTION).fill_null(False)
@@ -612,22 +801,33 @@ def exdist_parents(bars: pl.DataFrame, seg: pl.DataFrame) -> pl.DataFrame:
         & (pl.col("p_ticker") != pl.col("exd_ticker"))
     )
     tok = {
-        n: names.name_tokens(n) for n in set(cand["exd_name"].to_list() + cand["p_name"].to_list())
+        n: names.name_tokens(_EXD_WORDS.sub(" ", n) if n else n)
+        for n in set(cand["exd_name"].to_list() + cand["p_name"].to_list())
     }
 
     def jacc(a: str | None, b: str | None) -> float:
         ta, tb = tok.get(a, frozenset()), tok.get(b, frozenset())
         return len(ta & tb) / len(ta | tb) if ta and tb else 0.0
 
-    cand = cand.with_columns(
-        pl.Series(
-            "name_score",
-            [jacc(a, b) for a, b in cand.select("exd_name", "p_name").rows()],
-            dtype=pl.Float64,
-        ),
-        (pl.col("exd_cik") == pl.col("p_cik")).fill_null(False).alias("cik_eq"),
-        pl.col("exd_ticker").str.starts_with(pl.col("p_ticker")).alias("prefix"),
-    ).filter(pl.col("cik_eq") | (pl.col("name_score") >= 0.5) | pl.col("prefix"))
+    cand = (
+        cand.with_columns(
+            pl.Series(
+                "name_score",
+                [jacc(a, b) for a, b in cand.select("exd_name", "p_name").rows()],
+                dtype=pl.Float64,
+            ),
+            (pl.col("exd_cik") == pl.col("p_cik")).fill_null(False).alias("cik_eq"),
+            (
+                (pl.col("exd_ticker").str.replace(r"(?:V|w)$", "") == pl.col("p_ticker"))
+                | (pl.col("exd_ticker").str.replace(r"(?:VV|IV)$", "") == pl.col("p_ticker"))
+            ).alias("base_eq"),
+            pl.col("exd_ticker").str.starts_with(pl.col("p_ticker")).alias("prefix"),
+        )
+        .with_columns(
+            (pl.col("cik_eq") | pl.col("base_eq") | (pl.col("name_score") >= 0.5)).alias("strong")
+        )
+        .filter(pl.col("strong") | pl.col("prefix"))
+    )
     pclose = bars.select(
         pl.col("ticker").alias("p_ticker"),
         pl.col("date").alias("e"),
@@ -639,8 +839,8 @@ def exdist_parents(bars: pl.DataFrame, seg: pl.DataFrame) -> pl.DataFrame:
         .filter(pl.col("factor").is_between(SPINOFF_MIN, SPINOFF_MAX))
     )
     best = cand.sort(
-        ["cik_eq", "prefix", "name_score", "factor", "parent_seg_id"],
-        descending=[True, True, True, False, False],
+        ["strong", "cik_eq", "base_eq", "name_score", "factor", "parent_seg_id"],
+        descending=[True, True, True, True, False, False],
     ).unique("exd_seg_id", keep="first", maintain_order=True)
     log.info("identity: %d ex-distribution lines, %d paired with a parent", exd.height, best.height)
     return best.select(list(schema)).cast(schema)
@@ -649,8 +849,15 @@ def exdist_parents(bars: pl.DataFrame, seg: pl.DataFrame) -> pl.DataFrame:
 def spinoff_adjustments(
     bars: pl.DataFrame, segs: pl.DataFrame, exd_pairs: pl.DataFrame, split_days: pl.DataFrame
 ) -> pl.DataFrame:
-    """Turn ex-distribution pairs into price factors on the parent security's first bar after
-    e, unless Massive already records a split/spinoff there."""
+    """Turn ex-distribution pairs into price factors on the parent security, unless Massive
+    already records a split/spinoff there.
+
+    The factor goes on the parent's first bar after e whose own drop, prev_close / close,
+    agrees with it (``SPINOFF_PRICE_TOL``). A large factor may land up to ``SPINOFF_WINDOW``
+    bars later: the ex-distribution line sometimes stops a few sessions before the parent goes
+    ex (TXI in 2005, MIDD in 2026). A pair whose
+    factor matches no drop is dropped: either the pairing or the line's prices are wrong, and
+    a factor where the price did not move would invent a return."""
     schema = {
         "security_id": pl.String,
         "date": pl.Date,
@@ -666,18 +873,47 @@ def spinoff_adjustments(
     sec_bars = (
         segs.filter(pl.col("security_id").is_in(best["security_id"].implode()))
         .select("security_id", "ticker", "start_date", "end_date")
-        .join(bars.select("ticker", "date"), on="ticker")
+        .join(bars.select("ticker", "date", "close"), on="ticker")
         .filter(pl.col("date").is_between(pl.col("start_date"), pl.col("end_date")))
-        .select("security_id", "ticker", "date")
+        .sort("security_id", "date")
+        .with_columns(pl.col("close").shift(1).over("security_id").alias("prev_close"))
+        .select("security_id", "ticker", "date", "close", "prev_close")
     )
-    eff = (
-        best.select("security_id", "e", "factor", "exd_ticker", "p_ticker")
+    cand = (
+        best.select("security_id", "e", "factor", "exd_ticker", "p_ticker", "strong")
         .join(sec_bars, on="security_id")
         .filter(pl.col("date") > pl.col("e"))
-        .sort("date", "exd_ticker")  # two ex-distribution lines on one day: first by ticker
+        .sort("security_id", "e", "exd_ticker", "date")
+        .with_columns(pl.int_range(pl.len()).over("security_id", "e", "exd_ticker").alias("k"))
+        .filter(pl.col("k") < SPINOFF_WINDOW)
+        .with_columns(
+            (pl.col("prev_close") / pl.col("close") / pl.col("factor")).log().abs().alias("dev")
+        )
+    )
+    clear = pl.col("factor") >= SPINOFF_CLEAR_MIN
+    confirmed = (
+        pl.when(pl.col("strong"))
+        .then((pl.col("dev") <= SPINOFF_PRICE_TOL) & ((pl.col("k") == 0) | clear))
+        # A prefix pair must match closely, on the first bar.
+        .otherwise((pl.col("k") == 0) & (pl.col("dev") <= SPINOFF_PREFIX_TOL) & clear)
+    )
+    # Two ex-distribution lines for one parent and day: the first by ticker that is confirmed.
+    eff = (
+        cand.filter(confirmed.fill_null(False))
         .group_by("security_id", "e", maintain_order=True)
         .first()
     )
+    rejected = (
+        cand.join(eff.select("security_id", "e"), on=["security_id", "e"], how="anti")
+        .group_by("security_id", "e", "exd_ticker", "p_ticker", "factor")
+        .agg(pl.col("dev").min())
+        .sort("e", "security_id", "exd_ticker")
+    )
+    for r in rejected.iter_rows(named=True):
+        log.debug(
+            "identity: spinoff %s / %s on %s rejected: factor %.3f, closest price drop off by %.3f",
+            r["p_ticker"], r["exd_ticker"], r["e"], r["factor"], r["dev"] or float("nan"),
+        )  # fmt: skip
     # Skip when Massive already has a split/spinoff record near the effective bar.
     near_split = (
         eff.join(split_days.rename({"date": "split_date"}), on="ticker")
@@ -693,7 +929,11 @@ def spinoff_adjustments(
         pl.lit("ex_distribution").alias("source"),
         pl.format("{} / {} on {}", "p_ticker", "exd_ticker", "e").alias("detail"),
     )
-    log.info("identity: %d spinoff factors from ex-distribution lines", out.height)
+    log.info(
+        "identity: %d spinoff factors from ex-distribution lines (%d rejected on price)",
+        out.height,
+        rejected.height,
+    )
     return out.cast(schema)
 
 
@@ -759,20 +999,53 @@ def build_master(segs: pl.DataFrame, data_end: date) -> pl.DataFrame:
     return master
 
 
-def build() -> dict[str, int]:
+def _segments(
+    bars: pl.DataFrame, obs: pl.DataFrame, splits: pl.DataFrame
+) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+    """(breaks, segments with identity, interleaved holes)."""
+    breaks = find_breaks(bars, obs, splits)
+    seg = segment_identity(build_segments(bars, breaks), obs)
+    inter = find_interleaved(bars, seg)
+    if inter.height:
+        breaks = (
+            pl.concat(
+                [
+                    breaks,
+                    inter.select("ticker", "date", pl.lit("interleaved").alias("break_reason")),
+                ]
+            )
+            .group_by("ticker", "date")
+            .agg(pl.col("break_reason").sort().str.join("+"))
+        )
+        seg = segment_identity(build_segments(bars, breaks), obs)
+    return breaks, seg, inter
+
+
+def _inputs() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
     cal = load_calendar()
+    log.info("identity: loading bars")
+    return cal, load_bar_keys(cal), load_observations(cal["date"].max()), load_split_days()
+
+
+def listing_requests() -> pl.DataFrame:
+    """(ticker, date) segment starts whose ticker details ``build`` uses (see find_links)."""
+    cal, bars, obs, splits = _inputs()
+    _, seg, _ = _segments(bars, obs, splits)
+    return price_continuity_starts(seg, cal.height - 1)
+
+
+def build() -> dict[str, int]:
+    from veyra.ingest import details
+
+    cal, bars, obs, splits = _inputs()
     data_end = cal["date"].max()
     max_di = cal.height - 1
-    log.info("identity: loading bars")
-    bars = load_bar_keys(cal)
-    obs = load_observations(data_end)
-    splits = load_split_days()
-
-    breaks = find_breaks(bars, obs, splits)
-    seg = build_segments(bars, breaks)
-    seg = segment_identity(seg, obs)
+    breaks, seg, inter = _segments(bars, obs, splits)
+    listings = details.load_listings()
+    if listings is None:
+        log.warning("identity: no listing details; run `veyra ingest ticker-details`")
     exd_pairs = exdist_parents(bars, seg)
-    links = find_links(seg, max_di, exd_pairs)
+    links = find_links(seg, max_di, exd_pairs, interleaved_links(seg, inter), listings)
     segs = assign_securities(seg, links)
     adjustments = spinoff_adjustments(bars, segs, exd_pairs, splits)
     del bars

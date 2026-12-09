@@ -6,8 +6,9 @@ from veyra import universe as U
 
 
 def _stats(rows):
-    """rows: (formation_date, security_id, ticker, close, adv, adv_bars, history_bars, suspect)"""
-    return pl.DataFrame(
+    """rows: (formation_date, security_id, ticker, close, adv, adv_bars, history_bars, suspect,
+    sic_code, pit_name, pit_type, adr_before_typed)"""
+    df = pl.DataFrame(
         rows,
         schema={
             "formation_date": pl.Date,
@@ -18,13 +19,21 @@ def _stats(rows):
             "adv_bars": pl.Int32,
             "history_bars": pl.Int32,
             "suspect_recent": pl.Boolean,
+            "sic_code": pl.String,
+            "pit_name": pl.String,
+            "pit_type": pl.String,
+            "adr_before_typed": pl.Boolean,
         },
         orient="row",
     )
+    return U.flag_partnerships(df.with_columns(pl.col("pit_name").alias("details_name")))
 
 
-def _row(f, sid, adv, close=20.0, ticker=None, adv_bars=60, hist=252, suspect=False):
-    return (f, sid, ticker or sid, close, adv, adv_bars, hist, suspect)
+def _row(
+    f, sid, adv, close=20.0, ticker=None, adv_bars=60, hist=252, suspect=False, sic="3571",
+    name="Some Corp", typ="CS", adr_early=False,
+):  # fmt: skip
+    return (f, sid, ticker or sid, close, adv, adv_bars, hist, suspect, sic, name, typ, adr_early)
 
 
 F1, F2, F3 = date(2020, 1, 31), date(2020, 2, 28), date(2020, 3, 31)
@@ -43,6 +52,14 @@ def test_exclusion_rules_and_rank():
                 _row(F1, "BRKa", 99e6, ticker="BRKpA"),
                 _row(F1, "VALEP", 99e6, ticker="VALE.P"),
                 _row(F1, "BRKB", 1e6, ticker="BRK.B"),
+                _row(F1, "O", 99e6, sic="6798", name="REALTY INCOME CORP"),
+                _row(F1, "EPD", 99e6, sic="4922", name="ENTERPRISE PRODS PARTNERS L P"),
+                _row(F1, "AZN", 99e6, name="AstraZeneca PLC", typ="ADRC"),
+                _row(F1, "TEVA", 99e6, name="TEVA PHARMACEUTCL INDS ADR", typ=None),
+                _row(F1, "AZN26", 99e6, name="AstraZeneca PLC", adr_early=True),
+                _row(F1, "BDC", 99e6, name="Goldman Sachs BDC, Inc.", typ="FUND"),
+                _row(F1, "KKR", 7e6, name="KKR & Co. Inc. Class A Common Stock", typ="UNIT"),
+                _row(date(2015, 1, 30), "AZN15", 99e6, name="ASTRAZENECA PLC", adr_early=True),
             ]
         )
     )
@@ -57,12 +74,20 @@ def test_exclusion_rules_and_rank():
         "BRKa": "ticker_suffix",
         "VALEP": "ticker_suffix",
         "BRKB": None,
+        "O": "reit",
+        "EPD": "partnership",
+        "AZN": "adr",  # typed ADRC that month
+        "TEVA": "adr",  # by name
+        "AZN26": None,  # typed CS that month; the back-filled ADR type applies only before 2016-10
+        "BDC": "not_common",
+        "KKR": None,  # Massive still types KKR & Co. Inc. as a unit in 2018-2020
+        "AZN15": "adr",  # before Massive typed ADRs
     }
-    assert dict(r.filter("eligible").select("security_id", "rank").rows()) == {
-        "A": 1,
-        "B": 2,
-        "BRKB": 3,
-    }
+    assert dict(
+        r.filter(pl.col("eligible") & (pl.col("formation_date") == F1))
+        .select("security_id", "rank")
+        .rows()
+    ) == {"AZN26": 1, "A": 2, "B": 3, "KKR": 4, "BRKB": 5}
 
 
 def test_buffer_keeps_incumbents_and_fills_to_size():
@@ -127,3 +152,112 @@ def test_formation_dates_skip_unfinished_month():
     # Data ending on a month's last session completes that month.
     f = U.formation_dates(cal.head(4))
     assert f["formation_date"].to_list()[-1] == date(2024, 4, 30)
+
+
+def test_partnership_names():
+    def hit(n):
+        return bool(pl.Series([n]).str.contains(U.PARTNERSHIP_NAME)[0])
+
+    for n in [
+        "ENTERPRISE PRODS PARTNERS L P",
+        "Enterprise Products Partners L.P.",
+        "Energy Transfer LP Common Units",
+        "MPLX LP",
+        "KINDER MORGAN ENER PNTRS L.P.",
+        "THE BLACKSTONE GROUP L.P. COM UNITS RPTG LTD PTNR INTERESTS",
+        "Plains All American Pipeline, L.P. Common Units representing Limited Partner Interests",
+        "EL PASO PIPELINE PARTNERS, L.P. COM UNITS REPSTG LTD PART",
+    ]:
+        assert hit(n), n
+    for n in [
+        "LINN ENERGY LLC COM UTS REP LTD LIABILITY CO INTS",
+        "APOLLO GLOBAL MGMT LLC CL A RPSTG CL A LTD LIABILITY CO",
+        "SAN JUAN BASIN ROYALTY TR",
+        "Cross Timbers Royalty Trust",
+        "HUGOTON ROYALTY TST UBI",
+        "PRECISION DRILLING TR UNIT",
+        "ENERPLUS RESOURCES FD TRUST UTS",
+        "HARVEST ENERGY TR-TR UNITS (CDA)",
+    ]:
+        assert hit(n), n
+    for n in [
+        "UNIT CORPORATION",
+        "Northern Trust Corp",
+        "Extended Stay America, Inc. Paired Share Unit",
+        "Macquarie Infrastructure Company LLC",
+        "LPL Financial Holdings Inc.",
+        "Blackstone Inc.",
+        "Evercore Partners Inc.",
+        "HELP Systems",
+        "Alpha & Omega Semiconductor",
+        "Kinder Morgan, Inc.",
+    ]:
+        assert not hit(n), n
+
+
+def test_partnership_persists_until_a_corporate_name():
+    rows = [
+        # Massive drops the "L P" for a few years; the partnership stays one.
+        (date(2016, 9, 30), "EPD", "ENTERPRISE PRODS PARTNERS L P"),
+        (date(2016, 10, 31), "EPD", "Enterprise Products Partners"),
+        (date(2019, 7, 31), "EPD", "Enterprise Products Partners"),
+        # Blackstone converts to a corporation in 2019.
+        (date(2019, 6, 28), "BX", "The Blackstone Group Lp"),
+        (date(2019, 7, 31), "BX", "The Blackstone Group Inc."),
+        # A fallback name (no ticker details that month) does not end a partnership.
+        (date(2014, 6, 30), "ARES", "ARES MGMT L.P. COM UNIT REPSTG LTD PARTNER INTS (DE)"),
+        (date(2014, 7, 31), "ARES", None),
+        (date(2018, 11, 30), "ARES", "Ares Management Corporation"),
+        (date(2020, 1, 31), "PLAIN", "Enterprise Products Partners"),
+    ]
+    df = pl.DataFrame(
+        rows, schema=["formation_date", "security_id", "details_name"], orient="row"
+    ).with_columns(
+        pl.when(pl.col("security_id") == "ARES")
+        .then(
+            pl.coalesce("details_name", pl.lit("Ares Management Corporation Class A Common Stock"))
+        )
+        .otherwise(pl.col("details_name"))
+        .alias("pit_name")
+    )
+    got = U.flag_partnerships(df).sort("security_id", "formation_date")
+    assert got.select("security_id", "formation_date", "partnership").rows() == [
+        ("ARES", date(2014, 6, 30), True),
+        ("ARES", date(2014, 7, 31), True),
+        ("ARES", date(2018, 11, 30), False),
+        ("BX", date(2019, 6, 28), True),
+        ("BX", date(2019, 7, 31), False),
+        ("EPD", date(2016, 9, 30), True),
+        ("EPD", date(2016, 10, 31), True),
+        ("EPD", date(2019, 7, 31), True),
+        ("PLAIN", date(2020, 1, 31), False),
+    ]
+
+
+def test_adr_names():
+    def hit(n):
+        return bool(pl.Series([n]).str.contains(U.ADR_NAME)[0])
+
+    for n in [
+        "TEVA PHARMACEUTCL INDS ADR",
+        "TOTAL S.A. ADS (REPTG 1/2 OF A SH)",
+        "ANGLOGOLD ASHANTI LIMITEDADS (EA REPTG ONE ORD)",
+        "CADBURY SCHWEPPES PLC ADS(RP 4",
+        "CNINSURE INC SPON ADR",
+        "EDP-ELECT DE PORTUGAL S A (REPTG 10 ORD)",
+        "WUXI PHARMATECH, CAYMAN INC REPSTG 8 ORD SHS",
+        "HANSON PLC (HOLDING COMPANY) EA REPTG 5 ORD SHS",
+        "Opera Limited American Depositary Shares",
+        "Puyi Inc. American Depository Shares",
+    ]:
+        assert hit(n), n
+    for n in [
+        "ADS-TEC Energy plc",
+        "AcuityAds Holdings Inc. Common Shares",
+        "Crossroads Systems, Inc.",
+        "Teads Holding Co. Common Stock",
+        "Fifth Third Bancorp Depositary Sh Repstg 1/250th Int Perp Co",
+        "B&G FOODS INC ENHANCED INCOME SEC REPSTG 1 CL A & 1",
+        "RPM International Inc.",
+    ]:
+        assert not hit(n), n

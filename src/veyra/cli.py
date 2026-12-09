@@ -42,6 +42,12 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--workers", type=int, default=16)
     ev.add_argument("--force", action="store_true")
 
+    td = isub.add_parser(
+        "ticker-details", help="point-in-time SIC, list date, shares: month-ends + listings"
+    )
+    td.add_argument("--workers", type=int, default=32)
+    td.add_argument("--force", action="store_true")
+
     isub.add_parser("all", help="run every dataset in dependency order")
 
     bld = sub.add_parser("build", help="build the clean layer from raw data (Phase 2)")
@@ -68,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run_ingest(args: argparse.Namespace) -> dict:
-    from veyra.ingest import bulk, events, grouped_daily, tickers
+    from veyra.ingest import bulk, details, events, grouped_daily, tickers
 
     ds = args.dataset
     if ds == "grouped-daily":
@@ -83,6 +89,8 @@ def run_ingest(args: argparse.Namespace) -> dict:
         return bulk.ingest_group(ds)
     if ds == "events":
         return events.ingest(args.workers, args.force)
+    if ds == "ticker-details":
+        return details.ingest(args.workers, args.force)
     if ds == "all":
         out = {"grouped_daily": grouped_daily.ingest()}
         out["tickers_snapshots"] = tickers.ingest_snapshots()
@@ -90,6 +98,7 @@ def run_ingest(args: argparse.Namespace) -> dict:
         for group in bulk.GROUPS:
             out[group] = bulk.ingest_group(group)
         out["events"] = events.ingest()
+        out["ticker_details"] = details.ingest()
         return out
     raise ValueError(ds)
 

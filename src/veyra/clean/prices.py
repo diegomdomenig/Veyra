@@ -84,56 +84,105 @@ def load_bars() -> pl.DataFrame:
     return bars.drop("start_date", "end_date").sort("security_id", "date")
 
 
+def _resolve_security(events: pl.DataFrame, tmap: pl.DataFrame) -> pl.DataFrame:
+    """(_eid, ticker, event_date) -> (_eid, security_id, via).
+
+    Usually the ticker's own segment around the date (``via = "ticker"``; the nearest one when
+    a reused symbol has two). Massive also files many historical actions under the company's
+    *current* ticker (ArcBest's 2004-2013 dividends are under ARCB, though it traded as ABFS):
+    those go to the security that later carries the ticker and was trading on the date
+    (``via = "current_ticker"``), if exactly one did, and only into a ticker period with no
+    records of its own. Otherwise a reverse merger imports the other party's history: MCHB's
+    2012 dividends are the old Mechanics Bank's, not HomeStreet's, which became MCHB in 2025."""
+    seg = tmap.select("security_id", "ticker", "start_date", "end_date")
+
+    def near(lo: str, hi: str) -> pl.Expr:
+        return (pl.col("event_date") >= pl.col(lo) - pl.duration(days=ASOF_DAYS)) & (
+            pl.col("event_date") <= pl.col(hi) + pl.duration(days=ASOF_GAP_DAYS)
+        )
+
+    dist = (
+        pl.when(pl.col("event_date") < pl.col("start_date"))
+        .then((pl.col("start_date") - pl.col("event_date")).dt.total_days())
+        .when(pl.col("event_date") > pl.col("end_date"))
+        .then((pl.col("event_date") - pl.col("end_date")).dt.total_days())
+        .otherwise(0)
+    )
+    own = (
+        events.join(seg, on="ticker")
+        .filter(near("start_date", "end_date"))
+        .with_columns(dist.alias("_dist"))
+        .sort("_eid", "_dist", "start_date")
+        .unique("_eid", keep="first", maintain_order=True)
+        .select("_eid", "security_id", "start_date", pl.lit("ticker").alias("via"))
+    )
+    rest = events.join(own, on="_eid", how="anti")
+    has_own = own.select("security_id", "start_date").unique()
+    holders = seg.select("ticker", "security_id").unique()
+    later = (
+        rest.join(holders, on="ticker")
+        .join(seg.drop("ticker"), on="security_id")
+        .filter(near("start_date", "end_date"))
+        .select("_eid", "security_id", "start_date")
+        .unique()
+        .filter(pl.len().over("_eid") == 1)
+        .join(has_own, on=["security_id", "start_date"], how="anti")
+        .with_columns(pl.lit("current_ticker").alias("via"))
+    )
+    return pl.concat([own, later]).drop("start_date")
+
+
 def _asof_to_bars(
-    events: pl.DataFrame, bars: pl.DataFrame, value_cols: list[str]
-) -> tuple[pl.DataFrame, int]:
-    """Move (ticker, event_date, values...) onto the first bar of that ticker on/after the date:
-    within ASOF_DAYS, or within ASOF_GAP_DAYS when the same security traded in the ASOF_DAYS
-    before the event and then paused (FNSR's 2009 reverse split fell in a month without bars).
-    """
-    keys = bars.select("ticker", pl.col("date").alias("bar_date"), "security_id").sort("bar_date")
+    events: pl.DataFrame, bars: pl.DataFrame, tmap: pl.DataFrame, value_cols: list[str]
+) -> tuple[pl.DataFrame, dict]:
+    """Move (ticker, event_date, values...) onto a security's bar: its first bar on/after the
+    date, within ASOF_DAYS, or within ASOF_GAP_DAYS when it traded in the ASOF_DAYS before the
+    event and then paused (FNSR's 2009 reverse split fell in a month without bars). Matching
+    goes through the security, so an action dated during a temporary ticker (AGEN's 2011
+    reverse split, traded as AGEND) lands on that ticker's bar."""
+    ev = events.with_row_index("_eid")
+    sec = _resolve_security(ev.select("_eid", "ticker", "event_date"), tmap)
+    keys = bars.select("security_id", pl.col("date").alias("bar_date")).sort("bar_date")
     prev = keys.select(
-        "ticker",
+        "security_id",
         pl.col("bar_date").alias("prev_bar"),
-        pl.col("security_id").alias("prev_sid"),
         (pl.col("bar_date") + pl.duration(days=1)).alias("_after"),
     )
     out = (
-        events.sort("event_date")
+        ev.join(sec, on="_eid")
+        .sort("event_date")
         .join_asof(
             keys,
             left_on="event_date",
             right_on="bar_date",
-            by="ticker",
+            by="security_id",
             strategy="forward",
             check_sortedness=False,
             tolerance=f"{ASOF_GAP_DAYS}d",
         )
-        .join_asof(  # last bar strictly before the event date
+        .join_asof(  # the security's last bar strictly before the event date
             prev.sort("_after"),
             left_on="event_date",
             right_on="_after",
-            by="ticker",
+            by="security_id",
             strategy="backward",
             check_sortedness=False,
         )
     )
     near = (pl.col("bar_date") - pl.col("event_date")).dt.total_days() <= ASOF_DAYS
-    paused = (pl.col("prev_sid") == pl.col("security_id")) & (
-        (pl.col("event_date") - pl.col("prev_bar")).dt.total_days() <= ASOF_DAYS
-    )
-    out = out.with_columns(
-        pl.when((near | paused).fill_null(False)).then(pl.col("bar_date")).alias("bar_date")
-    )
-    unmatched = out.filter(pl.col("bar_date").is_null()).height
-    return out.drop_nulls("bar_date").select(
-        "security_id", "ticker", "event_date", "bar_date", *value_cols
-    ), unmatched
+    paused = (pl.col("event_date") - pl.col("prev_bar")).dt.total_days() <= ASOF_DAYS
+    out = out.filter((near | paused).fill_null(False) & pl.col("bar_date").is_not_null())
+    stats = {
+        "unmatched": ev.height - out.height,
+        "via_current_ticker": out.filter(pl.col("via") == "current_ticker").height,
+    }
+    return out.select("security_id", "ticker", "event_date", "bar_date", *value_cols), stats
 
 
-def load_split_events(bars: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
-    """Per (security, bar_date): candidate split factors from Massive. Duplicates are dropped;
-    conflicting records on one day are resolved later against the observed price ratio."""
+def load_split_events(bars: pl.DataFrame, tmap: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+    """Per (security, bar_date): candidate split factors from Massive. Duplicates (also the
+    same split filed under an old and a new ticker) are dropped; conflicting records on one
+    day are resolved later against the observed price ratio."""
     s = (
         pl.read_parquet(
             bulk.path_for("splits"), columns=["ticker", "execution_date", "split_from", "split_to"]
@@ -143,15 +192,19 @@ def load_split_events(bars: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
             (pl.col("split_to") / pl.col("split_from")).alias("k"),
         )
         .filter(pl.col("k").is_finite() & (pl.col("k") > 0) & (pl.col("k") != 1))
-        .unique(["ticker", "event_date", "k"])
+        .select("ticker", "event_date", "k")
     )
-    s, unmatched = _asof_to_bars(s.select("ticker", "event_date", "k"), bars, ["k"])
+    s, st = _asof_to_bars(s, bars, tmap, ["k"])
+    s = s.unique(["security_id", "event_date", "k"])
     # Sorted, so the choice among unverifiable records (a first bar) is the same every run.
     cands = s.group_by("security_id", "bar_date").agg(pl.col("k").sort())
-    return cands, {"split_records_unmatched": unmatched}
+    return cands, {
+        "split_records_unmatched": st["unmatched"],
+        "split_records_via_current_ticker": st["via_current_ticker"],
+    }
 
 
-def load_dividend_events(bars: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+def load_dividend_events(bars: pl.DataFrame, tmap: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
     d = pl.read_parquet(
         bulk.path_for("dividends"),
         columns=["ticker", "ex_dividend_date", "cash_amount", "currency", "distribution_type"],
@@ -160,14 +213,21 @@ def load_dividend_events(bars: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
     d = (
         d.filter(pl.col("currency") == "USD")
         .with_columns(pl.col("ex_dividend_date").str.to_date(strict=False).alias("event_date"))
-        # Exact duplicates are the same payment; different payments on one day are summed.
-        .unique(["ticker", "event_date", "cash_amount", "distribution_type"])
-        .group_by("ticker", "event_date")
+        .select("ticker", "event_date", "cash_amount", "distribution_type")
+    )
+    d, st = _asof_to_bars(d, bars, tmap, ["cash_amount", "distribution_type"])
+    d = (
+        # Exact duplicates are the same payment (also when filed under an old and a new
+        # ticker); different payments on one day are summed.
+        d.unique(["security_id", "event_date", "cash_amount", "distribution_type"])
+        .group_by("security_id", "bar_date")
         .agg(pl.col("cash_amount").sort().sum().alias("dividend"))  # sorted: exact same sum
     )
-    d, unmatched = _asof_to_bars(d, bars, ["dividend"])
-    d = d.group_by("security_id", "bar_date").agg(pl.col("dividend").sort().sum())
-    return d, {"dividends_non_usd_skipped": non_usd, "dividend_records_unmatched": unmatched}
+    return d, {
+        "dividends_non_usd_skipped": non_usd,
+        "dividend_records_unmatched": st["unmatched"],
+        "dividend_records_via_current_ticker": st["via_current_ticker"],
+    }
 
 
 # --------------------------------------------------------------------------- per-security logic
@@ -198,8 +258,9 @@ N_PARTITIONS = 8  # securities are independent; process them in chunks to bound 
 def build() -> dict[str, int]:
     log.info("prices: loading bars")
     bars = load_bars()
-    split_cands, s_stats = load_split_events(bars)
-    divs, d_stats = load_dividend_events(bars)
+    tmap = identity.load_ticker_map()
+    split_cands, s_stats = load_split_events(bars, tmap)
+    divs, d_stats = load_dividend_events(bars, tmap)
     derived = (
         pl.read_parquet(identity.ADJUSTMENTS_PATH)
         .select(

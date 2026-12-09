@@ -100,6 +100,12 @@ def test_spike_confirmed_by_vwap_is_real():
     assert not out["bad_close"].any()
 
 
+def _tmap(*rows):
+    return pl.DataFrame(
+        rows, schema=["security_id", "ticker", "start_date", "end_date"], orient="row"
+    )
+
+
 def test_split_matched_across_trading_pause():
     """FNSR: 1:8 reverse split dated 2009-09-28; no bars from 09-26 to 10-25."""
     bars = pl.DataFrame(
@@ -112,6 +118,11 @@ def test_split_matched_across_trading_pause():
             "security_id": ["F"] * 3 + ["O1", "O2"],
         }
     )  # fmt: skip
+    tmap = _tmap(
+        ("F", "FNSR", date(2009, 9, 24), date(2009, 10, 26)),
+        ("O1", "OLD", date(2009, 1, 2), date(2009, 1, 2)),
+        ("O2", "OLD", date(2009, 3, 2), date(2009, 3, 2)),
+    )
     events = pl.DataFrame(
         {
             "ticker": ["FNSR", "OLD"],
@@ -119,10 +130,70 @@ def test_split_matched_across_trading_pause():
             "k": [0.125, 0.5],
         }
     )
-    out, unmatched = prices._asof_to_bars(events, bars, ["k"])
+    out, st = prices._asof_to_bars(events, bars, tmap, ["k"])
     assert out.select("ticker", "bar_date").rows() == [("FNSR", date(2009, 10, 26))]
     # OLD stopped trading weeks before its event, and the next bar is another security.
-    assert unmatched == 1
+    assert st["unmatched"] == 1
+
+
+def test_events_follow_the_security():
+    """AGEN's reverse split is filed under AGEN but traded as AGEND that day; ArcBest's 2008
+    dividend is filed under ARCB, the ticker it adopted in 2014."""
+    bars = pl.DataFrame(
+        {
+            "ticker": ["AGEN", "AGEND", "AGEN", "ABFS", "ARCB"],
+            "date": [
+                date(2011, 9, 30), date(2011, 10, 3), date(2011, 10, 12),
+                date(2008, 2, 5), date(2014, 6, 2),
+            ],
+            "security_id": ["A", "A", "A", "B", "B"],
+        }
+    )  # fmt: skip
+    tmap = _tmap(
+        ("A", "AGEN", date(2004, 1, 2), date(2011, 9, 30)),
+        ("A", "AGEND", date(2011, 10, 3), date(2011, 10, 11)),
+        ("A", "AGEN", date(2011, 10, 12), date(2026, 1, 2)),
+        ("B", "ABFS", date(2004, 1, 2), date(2014, 5, 30)),
+        ("B", "ARCB", date(2014, 6, 2), date(2026, 1, 2)),
+    )
+    events = pl.DataFrame(
+        {
+            "ticker": ["AGEN", "ARCB"],
+            "event_date": [date(2011, 10, 3), date(2008, 2, 5)],
+            "v": [1 / 6, 0.15],
+        }
+    )
+    out, st = prices._asof_to_bars(events, bars, tmap, ["v"])
+    assert sorted(out.select("security_id", "bar_date").rows()) == [
+        ("A", date(2011, 10, 3)),
+        ("B", date(2008, 2, 5)),
+    ]
+    assert st == {"unmatched": 0, "via_current_ticker": 1}
+
+
+def test_current_ticker_records_never_override_own_records():
+    """HomeStreet (HMST) became MCHB in 2025; MCHB's 2012 records are another company's."""
+    bars = pl.DataFrame(
+        {
+            "ticker": ["HMST", "HMST", "MCHB"],
+            "date": [date(2012, 3, 7), date(2012, 5, 23), date(2025, 9, 2)],
+            "security_id": ["H"] * 3,
+        }
+    )
+    tmap = _tmap(
+        ("H", "HMST", date(2012, 2, 10), date(2025, 8, 29)),
+        ("H", "MCHB", date(2025, 9, 2), date(2026, 1, 2)),
+    )
+    events = pl.DataFrame(
+        {
+            "ticker": ["HMST", "MCHB"],
+            "event_date": [date(2012, 5, 23), date(2012, 3, 7)],
+            "v": [0.11, 85.0],
+        }
+    )
+    out, st = prices._asof_to_bars(events, bars, tmap, ["v"])
+    assert out["v"].to_list() == [0.11]
+    assert st == {"unmatched": 1, "via_current_ticker": 0}
 
 
 def test_infer_missing_split():
@@ -224,6 +295,35 @@ def test_price_continuity_overrides_cik_conflict_only_when_unique(monkeypatch):
     other = _seg(2, "OTHR", 101, 200, 100, cik="3", name="OTHER", first_open=13.2)
     links = identity.find_links(_segs(rimm, bbry, other), max_di=300, exd_pairs=EMPTY_EXD)
     assert links.height == 0
+    # BBRY's ticker details say it was listed long ago: still a rename, still linked.
+    listings = pl.DataFrame(
+        {"ticker": ["BBRY"], "date": [bbry["start_date"]], "list_date": [date(1999, 2, 4)]}
+    )
+    links = identity.find_links(_segs(rimm, bbry), 300, EMPTY_EXD, listings=listings)
+    assert links["link_reason"].to_list() == ["price_continuity"]
+
+
+def test_price_continuity_never_links_into_a_new_listing(monkeypatch):
+    """Bankrate went private on 2017-11-08; Apellis listed on 11-09 at about the same price."""
+    monkeypatch.setattr(
+        identity,
+        "event_changes",
+        lambda: pl.DataFrame(
+            schema={
+                "old_ticker": pl.String,
+                "new_ticker": pl.String,
+                "change_date": pl.Date,
+                "composite_figi": pl.String,
+            }
+        ),
+    )
+    rate = _seg(0, "RATE", 0, 100, 100, cik="1", name="BANKRATE", last_close=14.0)
+    apls = _seg(1, "APLS", 101, 200, 100, cik="2", name="APELLIS", first_open=14.5)
+    listings = pl.DataFrame(
+        {"ticker": ["APLS"], "date": [apls["start_date"]], "list_date": [apls["start_date"]]}
+    )
+    assert identity.find_links(_segs(rate, apls), 300, EMPTY_EXD).height == 1
+    assert identity.find_links(_segs(rate, apls), 300, EMPTY_EXD, listings=listings).height == 0
 
 
 def test_sideline_loses_to_real_history(monkeypatch):
@@ -275,3 +375,45 @@ def test_equal_evidence_goes_to_busier_line(monkeypatch):
     for order in ([warrant, shares, merged], [merged, shares, warrant]):
         links = identity.find_links(_segs(*order), max_di=300, exd_pairs=EMPTY_EXD)
         assert links.select("prev_seg", "seg_id").rows() == [(1, 2)]
+
+
+def test_spinoff_needs_a_matching_parent_and_price_drop():
+    base = date(2020, 1, 1)
+    seg = _segs(
+        _seg(1, "D", 0, 100, 100, cik="1", name="Dominion Energy Inc"),
+        _seg(2, "DIS", 0, 100, 100, cik="2", name="The Walt Disney Company"),
+        _seg(
+            3,
+            "DISw",
+            40,
+            50,
+            7,
+            cik="3",
+            name="WALT DISNEY COMPANY EX DISTRIBUTION WI",
+            last_close=20.0,
+        ),  # fmt: skip
+        _seg(4, "L", 0, 100, 100, cik="4", name="Loews Corp"),
+        # Unnamed when-issued line of a spun-off company, not an ex-distribution line of L.
+        _seg(5, "LITEV", 40, 50, 5, last_close=25.0),
+    )
+    closes = {
+        "D": [82.0, 82.0, 82.5, 83.0, 83.0],
+        # The line's last day is day 50; Disney only goes ex on day 52.
+        "DIS": [34.0, 34.2, 20.3, 20.4, 20.5],
+        "L": [40.0, 40.1, 40.2, 40.0, 40.3],
+    }
+    bars = pl.DataFrame(
+        [
+            {"ticker": t, "date": base + timedelta(days=50 + i), "close": c}
+            for t, cs in closes.items()
+            for i, c in enumerate(cs)
+        ]
+    )
+    pairs = identity.exdist_parents(bars, seg)
+    got = dict(zip(pairs["exd_ticker"], pairs["p_ticker"], strict=True))
+    assert got["DISw"] == "DIS"  # the ticker prefix D loses to the exact parent DIS
+    segs = seg.with_columns(pl.col("ticker").alias("security_id"))
+    no_splits = pl.DataFrame(schema={"ticker": pl.String, "date": pl.Date})
+    adj = identity.spinoff_adjustments(bars, segs, pairs, no_splits)
+    assert adj.select("security_id", "date").rows() == [("DIS", base + timedelta(days=52))]
+    assert adj["factor"][0] == pytest.approx(34.0 / 20.0)

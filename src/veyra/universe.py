@@ -7,8 +7,11 @@ following month: a signal computed on day d may only trade names that are member
 
 Eligibility at formation:
 - security type CS (from the clean security master; ADRs, ETFs, funds, preferreds, units,
-  warrants and rights are excluded), and the ticker that day has no non-common suffix
-  (lower-case ``pA``/``w``, or ``.U``/``.WS``/``.P``; share classes like BRK.B are kept);
+  warrants and rights are excluded) and, as of the formation date, not an ADR, not typed as
+  something other than a common stock, not a REIT (SIC 6798) and not a publicly traded
+  partnership or other pass-through vehicle (by name); the ticker that day has no non-common
+  suffix (lower-case ``pA``/``w``, or ``.U``/``.WS``/``.P``; share classes like BRK.B are
+  kept);
 - a bar on the formation date with a close of at least $5 (raw, not split-adjusted);
 - traded on at least 50 of the last 60 sessions and 240 of the last 252 (about a year of
   history, needed to estimate betas and pair relationships);
@@ -28,6 +31,7 @@ import polars as pl
 
 from veyra import config
 from veyra.clean import identity, prices
+from veyra.ingest import details
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.qa import nyse_calendar
 
@@ -48,6 +52,35 @@ SUSPECT_WINDOW = 60  # sessions
 # (pA preferred, w when-issued, r rights) and dotted ones (.U units, .WS warrants, .P
 # preferred, .R rights, .CL called). Share classes such as BRK.B or BF.A are kept.
 NON_COMMON_TICKER = r"[a-z]|\.(U|UN|WS|WT|P|PR|R|RT|CL)$"
+REIT_SIC = "6798"  # SIC "Real Estate Investment Trusts", as of the formation date
+# Ticker details give a point-in-time security type, but before this month-end Massive types
+# ADRs as CS (or leaves the type empty); from it on, ADRs are typed ADRC/ADRP.
+TYPE_RELIABLE_FROM = date(2016, 10, 31)
+# Point-in-time types that are kept. UNIT is kept because Massive still labels some converted
+# partnerships as units (KKR & Co. Inc., 2018-2020); real units fail the other rules.
+COMMON_TYPES = ("CS", "UNIT")
+# ADRs recognised by name, needed before TYPE_RELIABLE_FROM: "TEVA PHARMACEUTCL INDS ADR",
+# "TOTAL S.A. ADS (REPTG 1/2 OF A SH)", "ANGLOGOLD ASHANTI LIMITEDADS (EA REPTG ONE ORD)",
+# "CNINSURE INC SPON ADR", "EDP-ELECT DE PORTUGAL S A (REPTG 10 ORD)".
+ADR_NAME = (
+    r"(?i)\bADRS?\b|\bADSS?\b(?:[^-]|$)|LIMITEDADS\b|\bAMERICAN DEPOSIT[AO]RY\b"
+    r"|\bSPON(?:SORED)? AD[RS]|\bRE?P[A-Z]*\.? \(?(?:ONE|\d+(?:/\d+)?)(?: OF A)? (?:ORD|PFD|SH)"
+)
+# Publicly traded partnerships (MLPs and others issuing K-1s) and other pass-through vehicles
+# (LLC units, royalty trusts, Canadian income trusts, income deposit securities), recognised by
+# their name as of the formation date: "ENTERPRISE PRODS PARTNERS L P", "Energy Transfer LP
+# Common Units", "THE BLACKSTONE GROUP L.P. COM UNITS RPTG LTD PTNR INTERESTS" (until 2019),
+# "LINN ENERGY LLC COM UTS REP LTD LIABILITY CO INTS", "APOLLO GLOBAL MGMT LLC CL A RPSTG CL A
+# LTD LIABILITY CO" (until 2019), "SAN JUAN BASIN ROYALTY TR", "PRECISION DRILLING TR UNIT".
+PARTNERSHIP_NAME = (
+    r"(?i)\bL\.?\s?P\.?(?:$|[\s,)])|\bLIMITED PARTNERSHIP\b|\bLTD\.? PART|\bPTNR\b"
+    r"|\bCOMMON UNITS\b|\bUNITS REPRESENTING\b|\bLIMITED PARTNER\b"
+    r"|\bLTD\.? LIAB|\bLIMITED LIABILITY COMPANY INT|\bUTS\b|\bUBI\b"
+    r"|\bTR(?:UST)?\.? UNITS?\b|\bTR-TR UNITS\b|\bROYALTY (?:TR|TRUST|TST)\b"
+)
+# Massive sometimes drops the "L.P." for a while ("Enterprise Products Partners", 2016-2019),
+# so a partnership stays one until a later name marks a corporation ("KKR & Co. Inc.").
+CORPORATION_NAME = r"(?i)\b(?:INC|INCORPORATED|CORP|CORPORATION|PLC|LTD|LIMITED|N\.V|S\.A|AG|SE)\b"
 
 
 def path(size: int = SIZE) -> Path:
@@ -121,6 +154,18 @@ def exclusion_reason() -> pl.Expr:
     return (
         pl.when(pl.col("ticker").str.contains(NON_COMMON_TICKER))
         .then(pl.lit("ticker_suffix"))
+        .when(
+            pl.col("pit_type").str.starts_with("ADR").fill_null(False)
+            | pl.col("pit_name").str.contains(ADR_NAME).fill_null(False)
+            | (pl.col("adr_before_typed") & (pl.col("formation_date") < TYPE_RELIABLE_FROM))
+        )
+        .then(pl.lit("adr"))
+        .when(pl.col("pit_type").is_not_null() & ~pl.col("pit_type").is_in(COMMON_TYPES))
+        .then(pl.lit("not_common"))
+        .when(pl.col("sic_code") == REIT_SIC)
+        .then(pl.lit("reit"))
+        .when(pl.col("partnership"))
+        .then(pl.lit("partnership"))
         .when(pl.col("close").is_null() | (pl.col("close") < MIN_PRICE))
         .then(pl.lit("price"))
         .when(pl.col("history_bars") < HISTORY_MIN_BARS)
@@ -138,7 +183,10 @@ def candidates(
     cal: pl.DataFrame, forms: pl.DataFrame, master: pl.DataFrame, end: date | None = None
 ) -> pl.DataFrame:
     """Every security of an allowed type that traded on a formation date, with its stats,
-    exclusion reason and rank among the eligible. ``end`` hides bars after that date."""
+    exclusion reason and rank among the eligible. ``end`` hides bars after that date.
+
+    SIC code, name and type come from Massive's ticker details as of the formation date (the
+    month-end download in ``ingest.details``); without them, the latest name is used."""
     ids = master.filter(pl.col("type").is_in(TYPES)).select("security_id", "cik", "name")
     lf = prices.scan()
     if end is not None:
@@ -154,7 +202,65 @@ def candidates(
         .rename({"close_clean": "close"})
         .collect()
     )
-    return rank(stats.join(ids, on="security_id", how="left"))
+    pit = details.scan_monthly().select(
+        "ticker",
+        pl.col("date").alias("formation_date"),
+        "sic_code",
+        pl.col("name").alias("details_name"),
+        pl.col("type").alias("pit_type"),
+    )
+    stats = (
+        stats.join(ids, on="security_id", how="left")
+        .join(pit.collect(), on=["ticker", "formation_date"], how="left")
+        .with_columns(pl.coalesce("details_name", "name").alias("pit_name"))
+        .join(adrs_before_typed(identity.load_ticker_map()), on="security_id", how="left")
+        .with_columns(pl.col("adr_before_typed").fill_null(False))
+        .pipe(flag_partnerships)
+        .drop("details_name")
+    )
+    return rank(stats)
+
+
+def adrs_before_typed(tmap: pl.DataFrame) -> pl.DataFrame:
+    """Securities whose first ticker-details type from ``TYPE_RELIABLE_FROM`` on is an ADR.
+
+    Before that month Massive types ADRs as common stock, so an ADR such as AstraZeneca
+    ("ASTRAZENECA PLC") cannot be told apart from an ordinary share. Being an ADR is a
+    property of the listing that was known at the time, so the first reliable type is applied
+    to the earlier months. This is the one input of the universe taken from after the
+    formation date."""
+    obs = (
+        details.scan_monthly()
+        .filter(
+            pl.col("found") & (pl.col("date") >= TYPE_RELIABLE_FROM) & pl.col("type").is_not_null()
+        )
+        .select("ticker", "date", "type")
+        .collect()
+    )
+    return (
+        obs.join(tmap.select("security_id", "ticker", "start_date", "end_date"), on="ticker")
+        .filter(pl.col("date").is_between("start_date", "end_date"))
+        .sort("security_id", "date")
+        .group_by("security_id", maintain_order=True)
+        .agg(pl.col("type").first())
+        .filter(pl.col("type").str.starts_with("ADR"))
+        .select("security_id", pl.lit(True).alias("adr_before_typed"))
+    )
+
+
+def flag_partnerships(stats: pl.DataFrame) -> pl.DataFrame:
+    """Add ``partnership``: the name as of the formation date marks a partnership, or an
+    earlier one did and no name since has marked a corporation. Uses only names up to each
+    formation date."""
+    lp = pl.col("pit_name").str.contains(PARTNERSHIP_NAME).fill_null(False)
+    corp = pl.col("details_name").str.contains(CORPORATION_NAME).fill_null(False)
+    state = pl.when(lp).then(True).when(corp).then(False).otherwise(None)
+    return stats.with_columns(
+        state.forward_fill()
+        .over("security_id", order_by="formation_date")
+        .fill_null(False)
+        .alias("partnership")
+    )
 
 
 def rank(stats: pl.DataFrame) -> pl.DataFrame:
@@ -223,6 +329,9 @@ OUT_COLS = [
     "ticker",
     "cik",
     "name",
+    "sic_code",
+    "pit_type",
+    "pit_name",
     "close",
     "adv",
     "adv_bars",
