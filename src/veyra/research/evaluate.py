@@ -2,12 +2,16 @@
 
 Pipeline for an alpha's raw score (T, N):
 1. restrict to the tradable universe (members, one line per company) and rank each session;
-2. neutralise: demean within 2-digit SIC (``industry``) or overall (``market``);
+2. neutralise: demean within 2-digit SIC (``industry``) or overall (``market``); with
+   ``+style`` also regress out beta, volatility and size, or with ``+style:<set>`` another
+   factor set (``veyra.research.risk``);
 3. smooth with an EWMA of half-life h (h = 0 means none), re-neutralise, scale to gross 1
    (half long, half short): these are the target weights, traded at the same close;
 4. backtest at the headline 5 bps per side (and with the name-level cost model, and with a
    one-session lag), and measure the rank IC of the unsmoothed score against returns 1..20
-   sessions ahead.
+   sessions ahead;
+5. attribute the daily P&L to the market and style factor returns (R², correlations, and the
+   Sharpe of what the factors do not explain).
 
 Only the window being evaluated is reported, and forward returns past its end are not used,
 so an in-sample run never sees pseudo-holdout returns. Every evaluation is appended to the
@@ -28,7 +32,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import backtest, ops, stats
+from veyra.research import backtest, ops, risk, stats
 from veyra.research.alphas import Alpha, Ctx
 from veyra.research.panel import WINDOWS, Panel
 
@@ -61,25 +65,38 @@ class Evaluation:
 # --------------------------------------------------------------------------- building blocks
 
 
-def neutralise(x: np.ndarray, univ: np.ndarray, sic: np.ndarray, neutral: str) -> np.ndarray:
-    m = univ & np.isfinite(x)
-    if neutral == "industry":
-        return ops.cs_demean(x, m, sic)
-    if neutral == "market":
-        return ops.cs_demean(x, m)
-    raise ValueError(f"unknown neutralisation {neutral!r}")
+def parse_neutral(neutral: str) -> tuple[str, tuple[str, ...]]:
+    """``"industry"``, ``"market"``, or either followed by ``+style`` (the default factor
+    set), ``+style:<set>`` or ``+style:<style>,<style>`` -> (base, styles)."""
+    base, plus, rest = neutral.partition("+")
+    if base not in ("industry", "market"):
+        raise ValueError(f"unknown neutralisation {neutral!r}")
+    if not plus:
+        return base, ()
+    kind, _, spec = rest.partition(":")
+    if kind != "style":
+        raise ValueError(f"unknown neutralisation {neutral!r}")
+    return base, risk.factor_set(spec)
+
+
+def neutralise(x: np.ndarray, ctx: Ctx, neutral: str) -> np.ndarray:
+    base, styles = parse_neutral(neutral)
+    if styles:
+        return risk.neutralise(x, ctx, base, styles)
+    m = ctx.univ & np.isfinite(x)
+    return ops.cs_demean(x, m, ctx.sic) if base == "industry" else ops.cs_demean(x, m)
 
 
 def prepare(raw: np.ndarray, ctx: Ctx, neutral: str) -> np.ndarray:
     """Universe-restricted, ranked and neutralised score; NaN outside the universe."""
     m = ctx.univ & np.isfinite(raw)
-    return neutralise(ops.cs_rank(raw, m), ctx.univ, ctx.sic, neutral)
+    return neutralise(ops.cs_rank(raw, m), ctx, neutral)
 
 
 def weights(x: np.ndarray, ctx: Ctx, neutral: str, halflife: float) -> np.ndarray:
     s = ops.ewm(x, halflife) if halflife else x
     s = np.where(ctx.univ, s, np.nan)
-    return ops.cs_scale(neutralise(s, ctx.univ, ctx.sic, neutral), 1.0)
+    return ops.cs_scale(neutralise(s, ctx, neutral), 1.0)
 
 
 def rank_ic(x: np.ndarray, fwd: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
@@ -223,6 +240,8 @@ def evaluate(
         ic = rank_ic(x[rows], fwd1, (liq >= a_) & (liq < b_))
         by_size[name] = float(np.nanmean(ic))
 
+    attribution = risk.attribute(wr_best.gross, wr_best.net, risk.factor_returns(ctx)[rows])
+
     pos_years = float(np.mean([r["ic"] > 0 for r in by_year])) if by_year else float("nan")
     summary = {
         "ic_mean": ic_mean,
@@ -242,6 +261,7 @@ def evaluate(
         "long_leg_ann": float(long_leg.mean() * ANN),
         "short_leg_ann": float(short_leg.mean() * ANN),
         "beta": best["beta"],
+        **attribution,
     }
     pnl = pl.DataFrame(pnl_cols).with_columns(pl.col("date").cast(pl.Date))
     pnl = pnl.with_columns(

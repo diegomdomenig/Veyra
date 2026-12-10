@@ -56,7 +56,7 @@ def rev_resid_5d(p, c):
 @alpha(
     "rev_ind_hedged_21d", "A", "A2",
     "Within-industry 1-month reversal plus 1-month industry momentum (lambda = 1)",
-    neutral="market", horizon="1m",
+    neutral="market+style", horizon="1m",
 )  # fmt: skip
 def rev_ind_hedged_21d(p, c):
     rel = ops.ts_sum(c.rel_lr, 21, 17)

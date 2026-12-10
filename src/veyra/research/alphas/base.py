@@ -27,9 +27,11 @@ class Alpha:
     idea: str  # catalogue id(s), e.g. "A1"
     description: str
     fn: Callable[[Panel, Ctx], np.ndarray] = field(repr=False)
-    # Neutralisation applied by the evaluator: "industry" demeans within 2-digit SIC (default);
-    # "market" only demeans, for alphas whose bet is on industries themselves.
-    neutral: str = "industry"
+    # Neutralisation applied by the evaluator: "industry" demeans within 2-digit SIC; "market"
+    # only demeans, for alphas whose bet is on industries themselves. "+style" also regresses
+    # out beta, volatility and size (veyra.research.risk), the library default since
+    # 2026-12-10: it helped momentum and low-risk alphas and made the library less redundant.
+    neutral: str = "industry+style"
     horizon: str = ""
 
 
@@ -37,7 +39,7 @@ REGISTRY: dict[str, Alpha] = {}
 
 
 def alpha(
-    name: str, family: str, idea: str, description: str, neutral: str = "industry",
+    name: str, family: str, idea: str, description: str, neutral: str = "industry+style",
     horizon: str = "",
 ):  # fmt: skip
     def deco(fn):
@@ -47,6 +49,17 @@ def alpha(
         return fn
 
     return deco
+
+
+# Alphas whose P&L is mostly the momentum style factor (correlation 0.6-0.9 with it, R² 0.7-0.9
+# in 2012-2019; see reports/alpha_library.md). They stay registered and evaluated, but only
+# the representative enters combinations, so momentum is not counted eight times. The
+# representative was chosen on in-sample results (best net Sharpe), itself a selection.
+REDUNDANT_OF: dict[str, str] = {
+    n: "mom_id_12m"
+    for n in ("mom_12_1", "mom_resid", "frog", "hi52", "trade_size", "abn_volume",
+              "amihud_chg", "mom_on_12m")
+}  # fmt: skip
 
 
 def get(name: str) -> Alpha:

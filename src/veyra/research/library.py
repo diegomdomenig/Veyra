@@ -5,8 +5,16 @@
   Each alpha's prepared (ranked, neutralised) score is saved to ``data/research/scores/`` so
   combinations can be built without recomputing.
 - ``report(window)`` writes ``reports/alpha_library.md``: every alpha side by side, deflated
-  Sharpe against the number of trials, P&L correlations, and equal-weight combinations
-  (of P&L streams, and of the signals themselves so that trades net out).
+  Sharpe against the number of trials, style attribution, P&L correlations, and equal-weight
+  combinations (of P&L streams, and of the signals themselves so that trades net out).
+- Alphas are style-neutral by default (beta, volatility and size regressed out, see
+  ``veyra.research.risk``). ``variant`` evaluates and reports another version of every alpha
+  instead: ``"plain"`` (named ``<alpha>.plain``, industry or market neutral only) or a factor
+  set such as ``"barra"`` (``<alpha>.barra``, neutral to every style factor) or an explicit
+  list such as ``"beta,size"``. Each variant gets its own ``reports/alpha_library_<v>.md``,
+  comparing every alpha with its default version; the main report compares the default with
+  the plain variant.
+- Combinations leave out alphas listed in ``REDUNDANT_OF`` (near-copies of momentum).
 
 The pseudo-holdout window ("ph") may only be evaluated with ``allow_ph=True``; each such run
 is appended to ``reports/pseudo_holdout_log.md``.
@@ -14,6 +22,7 @@ is appended to ``reports/pseudo_holdout_log.md``.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -24,8 +33,8 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import evaluate, ops, panel, stats
-from veyra.research.alphas import REGISTRY, Alpha, Ctx, get
+from veyra.research import evaluate, ops, panel, risk, stats
+from veyra.research.alphas import REDUNDANT_OF, REGISTRY, Alpha, Ctx, get
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +43,7 @@ ALPHA_REPORTS = config.REPORTS_DIR / "alphas"
 LIBRARY_REPORT = config.REPORTS_DIR / "alpha_library.md"
 PH_LOG = config.REPORTS_DIR / "pseudo_holdout_log.md"
 WARMUP = 300  # sessions of look-back computed before the first evaluated session
+PLAIN = "plain"
 
 _P: panel.Panel | None = None
 _CTX: Ctx | None = None
@@ -51,19 +61,48 @@ def _setup() -> tuple[panel.Panel, Ctx, dict]:
     return _P, _CTX, _CM
 
 
-def _work(name: str, window: str) -> evaluate.Evaluation:
+def suffix(v: str | None) -> str:
+    """Name suffix of a variant: "" for the default, ".plain", ".barra", ".beta-size"."""
+    return "." + v.replace(",", "-").replace(" ", "") if v else ""
+
+
+def _neutral(base: str, v: str | None) -> str:
+    if not v:
+        return f"{base}+style"
+    if v == PLAIN:
+        return base
+    risk.factor_set(v)  # validates
+    return f"{base}+style:{v}"
+
+
+def variant(a: Alpha, v: str | None) -> Alpha:
+    """The alpha itself (``v`` None), its plain variant (``"plain"``) or its variant
+    neutral to the factor set ``v``."""
+    if not v:
+        return a
+    base = a.neutral.partition("+")[0]
+    return dataclasses.replace(a, name=a.name + suffix(v), neutral=_neutral(base, v))
+
+
+def _work(name: str, window: str, v: str | None = None) -> evaluate.Evaluation:
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
     p, ctx, cm = _setup()
-    a = get(name)
+    a = variant(get(name), v)
     raw = a.fn(p, ctx)
     ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw)
     SCORES_DIR.mkdir(parents=True, exist_ok=True)
     x = evaluate.prepare(raw, ctx, a.neutral).astype(np.float32)
-    np.save(SCORES_DIR / f"{name}.npy", x)
+    np.save(SCORES_DIR / f"{a.name}.npy", x)
     return ev
 
 
-def run(names: list[str] | None, window: str = "is", workers: int = 6, allow_ph: bool = False):
+def run(
+    names: list[str] | None,
+    window: str = "is",
+    workers: int = 6,
+    allow_ph: bool = False,
+    v: str | None = None,
+):
     if window == "ph" and not allow_ph:
         raise PermissionError("the pseudo-holdout is opened only for finalists (allow_ph=True)")
     names = names if names else sorted(REGISTRY)
@@ -72,11 +111,11 @@ def run(names: list[str] | None, window: str = "is", workers: int = 6, allow_ph:
     out = []
     if workers <= 1 or len(names) == 1:
         for n in names:
-            out.append(_work(n, window))
+            out.append(_work(n, window, v))
     else:
         os.environ["OPENBLAS_NUM_THREADS"] = "2"
         with ProcessPoolExecutor(max_workers=min(workers, len(names))) as ex:
-            futs = {ex.submit(_work, n, window): n for n in names}
+            futs = {ex.submit(_work, n, window, v): n for n in names}
             for f in as_completed(futs):
                 out.append(f.result())
     for ev in sorted(out, key=lambda e: e.alpha.name):
@@ -146,6 +185,18 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         f"| beta to the equal-weighted market | {_f(s['beta'])} |",
         f"| universe coverage | {_f(s['coverage'], 0, True)} |",
         "",
+        "## Style attribution (daily gross P&L of the best half-life)",
+        "",
+        "Correlation of the P&L with each factor's daily return (market = equal-weighted "
+        "members; styles = within-industry cross-sectional regression returns), the share of "
+        "P&L variance the factors explain, and the net Sharpe of what they do not explain.",
+        "",
+        "| " + " | ".join(risk.FACTORS) + " | R² | Sharpe net, residual |",
+        "|---|" + "---|" * (len(risk.FACTORS) + 1),
+        "| "
+        + " | ".join(_f(s.get(f"corr_{k}")) for k in risk.FACTORS)
+        + f" | {_f(s.get('style_r2'))} | {_f(s.get('sharpe_resid_net'))} |",
+        "",
         "## Smoothing (EWMA half-life of the score)",
         "",
         "| half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |",
@@ -208,7 +259,9 @@ def _combo_sharpe(M: np.ndarray) -> float:
     return float(c.mean() / c.std(ddof=1) * np.sqrt(evaluate.ANN))
 
 
-def signal_combo(names: list[str], window: str = "is") -> evaluate.Evaluation:
+def signal_combo(
+    names: list[str], window: str = "is", neutral: str = "industry+style", suffix: str = ""
+) -> evaluate.Evaluation:
     """Equal-weight combination of the prepared scores (z-scored per session), evaluated as
     one alpha: trades of different signals net out before costs."""
     p, ctx, cm = _setup()
@@ -222,18 +275,23 @@ def signal_combo(names: list[str], window: str = "is") -> evaluate.Evaluation:
         n += ok
     raw = np.where(n > 0, acc / np.maximum(n, 1), np.nan)
     a = Alpha(
-        name=f"combo_{len(names)}", family="combo", idea="-",
+        name=f"combo_{len(names)}{suffix}", family="combo", idea="-",
         description="Equal-weight combination of: " + ", ".join(names),
-        fn=lambda p_, c_: raw, neutral="industry",
+        fn=lambda p_, c_: raw, neutral=neutral,
     )  # fmt: skip
     return evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw)
 
 
-def report(window: str = "is") -> str:
+def report(window: str = "is", v: str | None = None) -> str:
     summ_path = evaluate.REGISTRY_DIR / f"summary_{window}.parquet"
     if not summ_path.exists():
         raise FileNotFoundError("no evaluations yet: run `veyra alpha eval` first")
-    summ = pl.read_parquet(summ_path).filter(pl.col("alpha").is_in(list(REGISTRY)))
+    all_summ = pl.read_parquet(summ_path)
+    sfx = suffix(v)
+    wanted = {a + sfx for a in REGISTRY}
+    summ = all_summ.filter(pl.col("alpha").is_in(list(wanted)))
+    if summ.is_empty():
+        raise FileNotFoundError(f"no evaluations of the {v or 'default'} variants yet")
     names = summ.sort("family", "alpha")["alpha"].to_list()
 
     tr = evaluate.trials(window)
@@ -248,8 +306,9 @@ def report(window: str = "is") -> str:
     dsr = {n: stats.deflated_sharpe(N[:, i], n_trials, sr_var) for i, n in enumerate(names)}
 
     rows = summ.sort("sharpe_net", descending=True)
+    title = f"Alpha library, {v} variants" if v else "Alpha library"
     L = [
-        "# Alpha library",
+        f"# {title}",
         "",
         f"Window: **{window}** ({net['date'].min()} to {net['date'].max()}). Same-close "
         "execution, gross exposure 1, ranked and neutralised within the top-1000 universe "
@@ -259,12 +318,36 @@ def report(window: str = "is") -> str:
         "The cost-model column uses name-level spread and square-root impact at $100M "
         "(see `research/costs.py`; spreads are provisional until calibrated on quotes).",
         "",
+    ]
+    if v == PLAIN:
+        L += [
+            "Each alpha here is only industry- (or market-) neutral, without the style "
+            "neutralisation the library uses by default.",
+            "",
+        ]
+    elif v:
+        L += [
+            "Each alpha's score is industry- (or market-) neutral with these style factors "
+            f"regressed out every session: {', '.join(risk.factor_set(v))} "
+            "(`veyra.research.risk`).",
+            "",
+        ]
+    else:
+        L += [
+            "Each alpha's score is industry- (or market-) neutral with beta, volatility and "
+            "size (log dollar volume) also regressed out every session "
+            "(`veyra.research.risk`). Momentum and reversal are left in on purpose.",
+            "",
+        ]
+    L += [
         f"Trials so far in this window: **{n_trials}** (alpha configurations x half-lives). "
         "DSR is the deflated Sharpe: the probability that the alpha's net Sharpe beats the "
-        "best of that many zero-skill trials; the protocol asks for > 0.95.",
+        "best of that many zero-skill trials; the protocol asks for > 0.95. R² is the share "
+        "of daily gross P&L variance explained by the market and all the style factors; SR "
+        "resid is the net Sharpe of what they leave unexplained.",
         "",
-        "| alpha | idea | IC x100 | IC t | IC+ yrs | h | turnover | SR gross h0 | SR gross | **SR net** | SR lag1 | SR model | DSR |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| alpha | idea | IC x100 | IC t | IC+ yrs | h | turnover | SR gross h0 | SR gross | **SR net** | SR lag1 | SR model | R² | SR resid | DSR |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows.iter_rows(named=True):
         L.append(
@@ -272,7 +355,24 @@ def report(window: str = "is") -> str:
             f"{_f(r['ic_t_nw'], 1)} | {_f(r['ic_pos_years'], 0, True)} | {r['halflife']:g} | "
             f"{_f(r['turnover'], 1, True)} | {_f(r['sharpe_gross_h0'])} | {_f(r['sharpe_gross'])} | "
             f"**{_f(r['sharpe_net'])}** | {_f(r['sharpe_net_lag1'])} | {_f(r['sharpe_net_model'])} | "
-            f"{_f(dsr[r['alpha']])} |"
+            f"{_f(r.get('style_r2'))} | {_f(r.get('sharpe_resid_net'))} | {_f(dsr[r['alpha']])} |"
+        )
+
+    # style attribution
+    L += [
+        "",
+        "## Style attribution",
+        "",
+        "Correlation of each alpha's daily gross P&L with the factor returns.",
+        "",
+        "| alpha | " + " | ".join(risk.FACTORS) + " | R² |",
+        "|---|" + "---|" * (len(risk.FACTORS) + 1),
+    ]
+    for r in summ.sort("family", "alpha").iter_rows(named=True):
+        L.append(
+            f"| {r['alpha']} | "
+            + " | ".join(_f(r.get(f"corr_{k}")) for k in risk.FACTORS)
+            + f" | {_f(r.get('style_r2'))} |"
         )
 
     # correlations of gross P&L
@@ -292,11 +392,23 @@ def report(window: str = "is") -> str:
         f"Mean pairwise correlation: {off.mean():.2f}; median |corr|: {np.median(np.abs(off)):.2f}.",
     ]
 
-    # combinations
+    if not v:
+        L += _comparison(all_summ, window, names, PLAIN, "plain", "default")
+    else:
+        default = [n.removesuffix(sfx) for n in names]
+        L += _comparison(all_summ, window, default, v, "default", v, swap=True)
+
+    # combinations: one representative per redundant cluster
+    names = [n for n in names if n.removesuffix(sfx) not in REDUNDANT_OF]
+    keep = [i for i, n in enumerate(gross.select(pl.exclude("date")).columns) if n in names]
+    G, N = G[:, keep], N[:, keep]
     pos = [n for n in names if summ.filter(pl.col("alpha") == n)["ic_t_nw"][0] > 2]
     L += [
         "",
         "## Combinations (equal weight, in-sample selection where noted)",
+        "",
+        f"Momentum near-copies are left out ({', '.join(sorted(REDUNDANT_OF))}); "
+        f"{sorted(set(REDUNDANT_OF.values()))[0]} represents them.",
         "",
         "| combination | names | Sharpe gross | Sharpe net |",
         "|---|---|---|---|",
@@ -311,14 +423,16 @@ def report(window: str = "is") -> str:
     combos = {"all alphas": names}
     if len(pos) >= 2:
         combos["IC t > 2 (selected in-sample)"] = pos
+    neutral = _neutral("industry", v)
     for label, members in combos.items():
-        ev = signal_combo(members, window)
+        ev = signal_combo(members, window, neutral, sfx)
         evaluate.record(ev)
         s = ev.summary
         L.append(
             f"| Signals averaged, {label} | {len(members)} | {_f(s['sharpe_gross'])} | "
             f"{_f(s['sharpe_net'])} (h={s['halflife']:g}, turnover {_f(s['turnover'], 1, True)}, "
-            f"model {_f(s['sharpe_net_model'])}) |"
+            f"model {_f(s['sharpe_net_model'])}, R² {_f(s.get('style_r2'))}, "
+            f"resid {_f(s.get('sharpe_resid_net'))}) |"
         )
     L += [
         "",
@@ -326,9 +440,58 @@ def report(window: str = "is") -> str:
         "breadth buys after costs. Selection by in-sample IC t makes the second rows optimistic.",
         "",
     ]
-    LIBRARY_REPORT.parent.mkdir(parents=True, exist_ok=True)
-    LIBRARY_REPORT.write_text("\n".join(L), encoding="utf-8")
-    return str(LIBRARY_REPORT)
+    out = config.REPORTS_DIR / f"alpha_library_{sfx[1:]}.md" if v else LIBRARY_REPORT
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(L), encoding="utf-8")
+    return str(out)
+
+
+def _comparison(
+    all_summ: pl.DataFrame,
+    window: str,
+    names: list[str],
+    v: str,
+    label_a: str,
+    label_b: str,
+    swap: bool = False,
+) -> list[str]:
+    """Each alpha in ``names`` against its variant ``v``. Columns show version a then b:
+    the variant first (``swap=False``) or the alpha as named first (``swap=True``)."""
+    rows = {r["alpha"]: r for r in all_summ.iter_rows(named=True)}
+    pairs = [(n + suffix(v), n) for n in names if n + suffix(v) in rows and n in rows]
+    if swap:
+        pairs = [(n, w) for w, n in pairs]
+    if not pairs:
+        return []
+    a_, b_ = label_a, label_b
+    L = [
+        "",
+        f"## Each alpha: {a_} against {b_}",
+        "",
+        f"| alpha | IC t, {a_} | IC t, {b_} | SR gross, {a_} | SR gross, {b_} | SR net, {a_} | "
+        f"SR net, {b_} | R², {a_} | R², {b_} | P&L corr |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    ga = _load_pnl(window, [a for a, _ in pairs], "gross_best")
+    gb = _load_pnl(window, [b for _, b in pairs], "gross_best")
+    both = ga.join(gb, on="date", how="inner")
+    for a, b in sorted(pairs, key=lambda x: -(rows[x[1]]["sharpe_net"] or -9)):
+        ra, rb = rows[a], rows[b]
+        c = float(np.corrcoef(both[a].to_numpy(), both[b].to_numpy())[0, 1])
+        L.append(
+            f"| {b} | {_f(ra['ic_t_nw'], 1)} | {_f(rb['ic_t_nw'], 1)} | {_f(ra['sharpe_gross'])} | "
+            f"{_f(rb['sharpe_gross'])} | {_f(ra['sharpe_net'])} | **{_f(rb['sharpe_net'])}** | "
+            f"{_f(ra.get('style_r2'))} | {_f(rb.get('style_r2'))} | {c:.2f} |"
+        )
+    med = []
+    for frame in (ga, gb):
+        C = np.corrcoef(frame.select(pl.exclude("date")).to_numpy().T)
+        med.append(np.median(np.abs(C[np.triu_indices(len(pairs), 1)])))
+    L += [
+        "",
+        f"Median |correlation| between alphas' gross P&L: {med[0]:.2f} {a_}, {med[1]:.2f} {b_}.",
+    ]
+    return L
 
 
 def summary_json(window: str = "is") -> str:

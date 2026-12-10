@@ -8,7 +8,7 @@ from datetime import date
 import numpy as np
 import pytest
 
-from veyra.research import backtest, evaluate, ops, stats
+from veyra.research import backtest, evaluate, library, ops, risk, stats
 from veyra.research.alphas import Alpha, Ctx
 from veyra.research.panel import Panel
 
@@ -22,10 +22,13 @@ def _panel(T: int = 400, N: int = 120, ret: np.ndarray | None = None) -> Panel:
     r = RNG.normal(0, 0.02, (T, N)) if ret is None else ret
     member = np.ones((T, N), bool)
     sic2 = np.tile((np.arange(N) % 6 + 20).astype(np.int16), (T, 1))
+    logp = np.cumsum(np.log1p(r), 0)
     return Panel(
-        dates=dates, ids=[f"S{i}" for i in range(N)], ret=r, logp=np.cumsum(np.log1p(r), 0),
+        dates=dates, ids=[f"S{i}" for i in range(N)], ret=r, logp=logp,
         dv=np.full((T, N), 1e8), suspect=np.zeros((T, N), bool), member=member,
         primary=member.copy(), sic2=sic2, cik=[None] * N, formation=np.zeros(T, bool),
+        close=(50 * np.exp(logp)).astype(np.float32), split=np.ones((T, N), np.float32),
+        div=np.zeros((T, N), np.float32),
     )  # fmt: skip
 
 
@@ -170,3 +173,104 @@ def test_newey_west_matches_plain_t_for_iid():
     x = RNG.normal(0.1, 1, 5000)
     plain = x.mean() / (x.std(ddof=1) / np.sqrt(len(x)))
     assert stats.newey_west_t(x, 0) == pytest.approx(plain, rel=1e-3)
+
+
+# --------------------------------------------------------------------------- style risk
+
+
+def test_style_neutral_scores_carry_no_style_or_industry():
+    p = _panel()
+    p.dv = np.exp(RNG.normal(18, 1, (1, p.N))) * np.exp(RNG.normal(0, 0.1, p.ret.shape))
+    ctx = Ctx(p)
+    exp = {s: risk.exposure(ctx, s) for s in risk.NEUTRAL_STYLES}
+    raw = 2 * exp["beta"] - exp["size"] + RNG.normal(size=p.ret.shape)
+    x = evaluate.prepare(raw, ctx, "industry+style")
+    t = 300
+    ok = np.isfinite(x[t])
+    for e in exp.values():
+        assert abs(np.corrcoef(x[t, ok], e[t, ok])[0, 1]) < 1e-8
+    for g in np.unique(p.sic2):
+        assert abs(x[t, ok & (p.sic2[t] == g)].sum()) < 1e-8
+
+
+def test_factor_returns_recover_a_planted_style_premium():
+    p = _panel(T=400, N=300)
+    p.dv = np.exp(RNG.normal(18, 1, (1, p.N))) * np.ones(p.ret.shape)
+    size_prev = ops.delay(risk.exposure(Ctx(p), "size"), 1)
+    ret = p.ret + 0.002 * np.nan_to_num(size_prev)  # size pays 20 bps per z per day
+    p2 = _panel(T=400, N=300, ret=ret)
+    p2.dv = p.dv  # same size exposure
+    ctx2 = Ctx(p2)
+    F = risk.factor_returns(ctx2)
+    j = risk.FACTORS.index("size")
+    assert np.nanmean(F[300:, j]) == pytest.approx(0.002, abs=5e-4)
+    att = risk.attribute(F[300:, j], F[300:, j], F[300:])
+    assert att["style_r2"] > 0.99 and att["corr_size"] > 0.99
+
+
+def test_factor_sets_and_neutral_strings():
+    assert risk.factor_set(None) == risk.FACTOR_SETS["core"] == ("beta", "vol", "size")
+    assert risk.factor_set("barra") == tuple(x for x in risk.STYLES if x != "vol")
+    assert risk.factor_set("beta, size") == ("beta", "size")
+    with pytest.raises(ValueError):
+        risk.factor_set("beta,value")
+    assert evaluate.parse_neutral("industry") == ("industry", ())
+    assert evaluate.parse_neutral("market+style:barra") == ("market", risk.FACTOR_SETS["barra"])
+    with pytest.raises(ValueError):
+        evaluate.parse_neutral("industry+sector")
+    a = _alpha(lambda p_, c_: None, neutral="market+style")
+    assert library.variant(a, None) is a
+    assert library.variant(a, "plain").neutral == "market"
+    assert library.variant(a, "barra").neutral == "market+style:barra"
+    assert library.variant(a, "beta,size").name == "t.beta-size"
+
+
+def _rich_panel(T: int = 900, N: int = 60) -> Panel:
+    p = _panel(T, N)
+    p.dv = np.exp(RNG.normal(18, 1, (1, N)) + RNG.normal(0, 0.2, (T, N)))
+    p.div = np.where(RNG.random((T, N)) < 0.016, 0.5, 0.0).astype(np.float32)
+    return p
+
+
+def test_style_exposures_do_not_look_ahead():
+    p = _rich_panel()
+    base = {s: risk.exposure(Ctx(p), s) for s in risk.STYLES}
+    q = _rich_panel()
+    for f in ("ret", "logp", "dv", "suspect", "member", "primary", "sic2", "close", "split", "div"):
+        setattr(q, f, getattr(p, f).copy())
+    cut = 800
+    q.ret[cut:] = RNG.normal(0, 0.05, q.ret[cut:].shape)
+    q.dv[cut:] *= 3
+    q.div[cut:] = 2.0
+    q.close[cut:] *= 2
+    ctx = Ctx(q)
+    for s in risk.STYLES:
+        np.testing.assert_array_equal(risk.exposure(ctx, s)[:cut], base[s][:cut], err_msg=s)
+        assert np.abs(base[s][cut - 1]).sum() > 0, s  # every style is populated by then
+
+
+def test_dividend_yield_is_rebased_for_splits():
+    p = _panel(T=400, N=3)
+    p.close[:] = 100.0
+    p.div[:] = 0.0
+    p.div[[100, 163, 226], 0] = 1.0  # $1 a quarter before a 2:1 split
+    p.split[250, 0] = 2.0
+    p.close[250:, 0] = 50.0
+    p.div[289, 0] = 0.5  # the same dividend per new share
+    dy = risk._trailing_dividends(Ctx(p)) / p.close
+    assert dy[300, 0] == pytest.approx(4 * 0.5 / 50)  # 4%, not 7% from unadjusted cents
+
+
+def test_barra_neutral_scores_carry_no_style():
+    p = _rich_panel(T=900, N=200)
+    ctx = Ctx(p)
+    exp = {s: risk.exposure(ctx, s) for s in risk.STYLES}
+    raw = exp["mom"] - exp["divyld"] + 0.5 * exp["nlsize"] + RNG.normal(size=p.ret.shape)
+    x = evaluate.prepare(raw, ctx, "industry+style:barra")
+    t = 850
+    ok = np.isfinite(x[t])
+    for name in risk.FACTOR_SETS["barra"]:
+        assert abs(np.corrcoef(x[t, ok], exp[name][t, ok])[0, 1]) < 1e-8, name
+    for name, others in risk.ORTHOGONAL_TO.items():  # as in Barra, after clipping
+        for o in others:
+            assert abs(np.corrcoef(exp[name][t], exp[o][t])[0, 1]) < 1e-8, (name, o)

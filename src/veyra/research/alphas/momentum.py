@@ -30,7 +30,7 @@ def mom_resid(p, c):
 
 @alpha(
     "mom_ind_12_1", "C", "C3", "Industry 12-1 month return (equal-weighted members)",
-    neutral="market", horizon="1-6m",
+    neutral="market+style", horizon="1-6m",
 )  # fmt: skip
 def mom_ind_12_1(p, c):
     return c.group_mean(_skip_sum(c.lr))
@@ -38,7 +38,7 @@ def mom_ind_12_1(p, c):
 
 @alpha(
     "mom_ind_1m", "C", "C3", "Industry 1-month return (industries continue at 1 month)",
-    neutral="market", horizon="1m",
+    neutral="market+style", horizon="1m",
 )  # fmt: skip
 def mom_ind_1m(p, c):
     return ops.ts_sum(c.ind_lr, 21, 17)

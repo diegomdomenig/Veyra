@@ -92,7 +92,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="evaluate on 2020-2021 instead of 2012-2019 (finalists only; logged in reports/)",
     )
     ae.add_argument("--no-report", action="store_true", help="skip the library report")
-    asub.add_parser("report", help="rewrite reports/alpha_library.md from the registry")
+    variant_help = (
+        "a variant of every alpha instead of the default: 'plain' (industry or market "
+        "neutral only), a factor set ('core', 'barra') or a list of styles ('beta,size')"
+    )
+    ae.add_argument("--variant", default=None, help=variant_help)
+    ar = asub.add_parser("report", help="rewrite reports/alpha_library.md from the registry")
+    ar.add_argument("--variant", default=None, help=variant_help)
     return p
 
 
@@ -171,11 +177,11 @@ def main(argv: list[str] | None = None) -> None:
             for a in sorted(REGISTRY.values(), key=lambda a: (a.family, a.name)):
                 print(f"{a.name:22s} {a.family} {a.idea:10s} {a.description}")
         elif args.action == "eval":
-            library.run(args.names, window, args.workers, allow_ph=window == "ph")
+            library.run(args.names, window, args.workers, window == "ph", args.variant)
             if not args.no_report and window == "is":
-                print(f"wrote {library.report(window)}")
+                print(f"wrote {library.report(window, args.variant)}")
         elif args.action == "report":
-            print(f"wrote {library.report(window)}")
+            print(f"wrote {library.report(window, args.variant)}")
     elif args.command == "qa":
         from veyra.qa import report
 

@@ -243,6 +243,8 @@ uv run veyra alpha eval                       # every alpha on 2012-2019 -> repo
 uv run veyra alpha eval rev_5d mom_12_1       # selected alphas
 uv run veyra alpha report                     # reports/alpha_library.md from the registry
 uv run veyra alpha eval NAME --pseudo-holdout # 2020-2021, finalists only (logged)
+uv run veyra alpha eval --variant plain       # industry-neutral only -> reports/alpha_library_plain.md
+uv run veyra alpha eval --variant barra       # neutral to every style factor -> reports/alpha_library_barra.md
 ```
 
 **Splits.** In-sample is 2012-2019 (earlier sessions are warm-up history only), the
@@ -271,6 +273,25 @@ Sharpe, turnover, the one-day-late Sharpe, Sharpe under the size-dependent cost 
 tercile. Every run is a trial in `data/research/registry/`, and the deflated Sharpe in
 `reports/alpha_library.md` counts all of them. The library report also shows the correlation
 of the alphas' returns and evaluates combinations of the signals.
+
+**Style risk** (`veyra.research.risk`): Barra-style exposures known at each close, z-scored
+across the universe: beta (252 sessions), total volatility (63), residual volatility
+(orthogonal to beta and size), size (log 63-session dollar volume, a size-and-liquidity proxy
+until we have reliable share counts), non-linear size, 12-1 momentum, 5-session reversal,
+long-term reversal (3 years to 1 year ago), liquidity trend (21- over 252-session dollar
+volume) and dividend yield (trailing year, rebased for splits). Value, earnings yield,
+leverage and growth join when point-in-time fundamentals do. Factor returns come from daily
+within-industry cross-sectional regressions; every evaluation reports how much of the alpha's
+P&L the market and these factors explain (R²) and the net Sharpe of the rest.
+
+**Neutralisation is a choice of factor set.** Since 2026-12-10 every alpha is neutral to
+industry plus the `core` set (beta, volatility, size) by default; momentum and reversal are
+left in, since many alphas are built on them. `--variant` evaluates every alpha another way,
+as `<alpha>.<variant>`: `plain` (industry or market only), `barra` (every style above except
+total volatility), or a list such as `beta,size,divyld`. An alpha can also set its own, e.g.
+`neutral="industry+style:barra"`. Eight alphas that turned out to be near-copies of momentum
+stay in the library but are left out of combinations (`REDUNDANT_OF` in
+`veyra/research/alphas/base.py`).
 
 ## Known data issues (verified against the API, 2026-12-09)
 
