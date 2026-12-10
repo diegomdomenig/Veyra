@@ -1,0 +1,233 @@
+"""Point-in-time fundamentals: first-reported values, quarter derivation, availability."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+import numpy as np
+import polars as pl
+import pytest
+
+from veyra.research.panel import Panel
+from veyra.sec import fundamentals as F
+
+CIK = "0000000042"
+
+
+def _fact(start, end, val, filed, form="10-Q", accn="a"):
+    f = {"end": end, "val": val, "filed": filed, "form": form, "accn": accn}
+    if start:
+        f["start"] = start
+    return f
+
+
+def _doc() -> dict:
+    usd = lambda *fs: {"units": {"USD": list(fs)}}  # noqa: E731
+    return {
+        "facts": {
+            "us-gaap": {
+                # income statement: quarters reported directly; FY in the 10-K
+                "Revenues": usd(
+                    _fact("2015-01-01", "2015-03-31", 100, "2015-05-01"),
+                    _fact("2015-04-01", "2015-06-30", 110, "2015-08-01"),
+                    _fact("2015-07-01", "2015-09-30", 120, "2015-11-02"),
+                    _fact("2015-01-01", "2015-12-31", 460, "2016-02-20", "10-K"),
+                    # restated a year later in a comparative column: must not replace
+                    _fact("2015-01-01", "2015-03-31", 90, "2016-05-01"),
+                    _fact("2015-01-01", "2015-03-31", 1, "2015-04-01", form="8-K"),
+                ),
+                # cash flows: year-to-date only
+                "NetCashProvidedByUsedInOperatingActivities": usd(
+                    _fact("2015-01-01", "2015-03-31", 10, "2015-05-01"),
+                    _fact("2015-01-01", "2015-06-30", 25, "2015-08-01"),
+                    _fact("2015-01-01", "2015-09-30", 45, "2015-11-02"),
+                    _fact("2015-01-01", "2015-12-31", 70, "2016-02-20", "10-K"),
+                ),
+                "Assets": usd(_fact(None, "2015-12-31", 1000, "2016-02-20", "10-K")),
+            },
+            "dei": {
+                "EntityCommonStockSharesOutstanding": {
+                    "units": {"shares": [_fact(None, "2016-02-15", 50, "2016-02-20", "10-K")]}
+                }
+            },
+        }
+    }
+
+
+@pytest.fixture
+def fund() -> pl.DataFrame:
+    facts = F.to_frame(F.parse_document(_doc(), CIK))
+    assert "8-K" not in facts["form"].to_list()
+    return F.build(facts, write=False)
+
+
+def _get(fund, item, end):
+    r = fund.filter((pl.col("item") == item) & (pl.col("end") == date.fromisoformat(end)))
+    assert r.height == 1, (item, end, r)
+    return r.row(0, named=True)
+
+
+def test_first_reported_values_and_quarter_derivation(fund):
+    assert _get(fund, "revenue_q", "2015-03-31")["value"] == 100  # not the restated 90
+    q4 = _get(fund, "revenue_q", "2015-12-31")
+    assert q4["value"] == 460 - (100 + 110 + 120) == 130  # FY minus nine months
+    assert q4["filed"] == date(2016, 2, 20)
+    assert [_get(fund, "cfo_q", e)["value"] for e in
+            ("2015-03-31", "2015-06-30", "2015-09-30", "2015-12-31")] == [10, 15, 20, 25]  # fmt: skip
+    t = _get(fund, "revenue_ttm", "2015-12-31")
+    assert t["value"] == 460 and t["avail"] == date(2016, 2, 21)
+    assert _get(fund, "assets", "2015-12-31")["value"] == 1000
+
+
+def test_gross_profit_from_revenue_minus_cost_where_not_tagged():
+    q = pl.DataFrame(
+        {"cik": [CIK] * 5, "item": ["revenue", "cogs", "revenue", "cogs", "gross_profit"],
+         "end": [date(2015, 3, 31)] * 2 + [date(2015, 6, 30)] * 3,
+         "value": [100.0, 60.0, 110.0, 70.0, 45.0],
+         "filed": [date(2015, 5, 1), date(2015, 5, 3)] + [date(2015, 8, 1)] * 3}
+    )  # fmt: skip
+    gp = F.gross_profit_fallback(q).filter(pl.col("item") == "gross_profit").sort("end")
+    assert gp["value"].to_list() == [40.0, 45.0]  # derived; the tagged value is kept
+    assert gp["filed"][0] == date(2015, 5, 3)  # known once both parts are
+
+
+def _panel(dates: list[str], split_at: int | None = None, dv: float = 5.0) -> Panel:
+    d = np.array(dates, dtype="datetime64[D]")
+    T, N = len(d), 1
+    split = np.ones((T, N), np.float32)
+    if split_at is not None:
+        split[split_at] = 2.0
+    close = np.full((T, N), 10.0, np.float32)
+    z = np.zeros((T, N))
+    return Panel(
+        dates=d, ids=["S"], ret=z, logp=z, dv=np.full((T, N), dv), suspect=z.astype(bool),
+        member=np.ones((T, N), bool), primary=np.ones((T, N), bool),
+        sic2=np.zeros((T, N), np.int16), cik=["42"], formation=np.zeros(T, bool),
+        close=close, split=split,
+    )  # fmt: skip
+
+
+def test_values_appear_the_session_after_filing_and_go_stale(fund):
+    p = _panel(["2016-02-19", "2016-02-22", "2016-11-01", "2017-06-01"])
+    v, since = F.asof(fund, "revenue_ttm", p.dates, p.cik)
+    # 2015-09-30 TTM is not complete (no 2014 quarters), so before the 10-K nothing is known
+    assert np.isnan(v[0, 0])
+    assert v[1, 0] == 460 and since[1, 0] == 1  # filed Friday 2016-02-20 -> Monday
+    assert v[2, 0] == 460
+    assert np.isnan(v[3, 0])  # period ended more than 500 days earlier
+
+
+def test_late_report_of_an_old_period_does_not_replace_a_newer_one():
+    obs = pl.DataFrame(
+        {"cik": [CIK] * 2, "item": ["x"] * 2, "end": [date(2016, 3, 31), date(2015, 12, 31)],
+         "value": [2.0, 1.0], "filed": [date(2016, 5, 1), date(2016, 6, 1)]}
+    ).with_columns((pl.col("filed") + pl.duration(days=1)).alias("avail"))  # fmt: skip
+    v, _ = F.asof(obs, "x", np.array(["2016-05-10", "2016-06-10"], dtype="datetime64[D]"), ["42"])
+    assert v[:, 0].tolist() == [2.0, 2.0]
+
+
+def test_market_cap_carries_shares_through_a_split(fund):
+    p = _panel(["2016-02-22", "2016-03-01", "2016-03-02"], split_at=2)
+    mc = F.line_market_cap(p, fund)
+    assert mc[0, 0] == 50 * 10
+    assert mc[2, 0] == 100 * 10  # 2:1 split: twice the shares at the (unchanged here) close
+
+
+@pytest.mark.parametrize("wrong", ["shares_bs", "shares_wavg"])
+def test_share_count_tagged_in_thousands_is_skipped(wrong):
+    right = "shares_wavg" if wrong == "shares_bs" else "shares_out"
+    obs = pl.DataFrame(
+        {"cik": [CIK] * 2, "item": [wrong, right], "end": [date(2016, 3, 31)] * 2,
+         "value": [5_000.0, 5_000_000.0], "filed": [date(2016, 5, 1)] * 2}
+    ).with_columns((pl.col("filed") + pl.duration(days=1)).alias("avail"))  # fmt: skip
+    p = _panel(["2016-05-10"], dv=250_000.0)  # 0.5% a day of the right figure, 500% of the wrong
+    assert F.line_market_cap(p, obs)[0, 0] == 5_000_000 * 10
+
+
+def test_company_market_cap_comes_from_a_credible_line():
+    """Two classes of one company; shares are reported in A-class units. Priced at B the
+    figure is 1000x too small (turnover implausible), so B gets the company value from A."""
+    obs = pl.DataFrame(
+        {"cik": [CIK], "item": ["shares_wavg"], "end": [date(2016, 3, 31)],
+         "value": [1_000_000.0], "filed": [date(2016, 5, 1)]}
+    ).with_columns((pl.col("filed") + pl.duration(days=1)).alias("avail"))  # fmt: skip
+    d = np.array(["2016-05-10"], dtype="datetime64[D]")
+    close = np.array([[150_000.0, 150.0]])
+    dv = np.array([[1e8, 4e8]])  # A turns over 0.07%/day; B at its own price would be 267%
+    p = Panel(
+        dates=d, ids=["A", "B"], ret=np.zeros((1, 2)), logp=np.zeros((1, 2)), dv=dv,
+        suspect=np.zeros((1, 2), bool), member=np.ones((1, 2), bool),
+        primary=np.array([[False, True]]), sic2=np.zeros((1, 2), np.int16), cik=["42", "42"],
+        formation=np.zeros(1, bool), close=close, split=np.ones((1, 2)),
+    )  # fmt: skip
+    line = F.line_market_cap(p, obs, [["42"], ["42"]])
+    assert line[0, 0] == 1.5e11 and np.isnan(line[0, 1])
+    assert F.market_cap(p, obs, [["42"], ["42"]])[0].tolist() == [1.5e11, 1.5e11]
+
+
+@pytest.mark.parametrize(
+    ("ours", "edgar", "same"),
+    [
+        (["DENTSPLY INTERNATIONAL INC"], ["DANAHER CORP /DE/"], False),
+        (["L-3 COMMUNICATIONS HLDGS INC"], ["JETBLUE AIRWAYS CORP"], False),
+        (["Fifth Third Bancorp"], ["COMERICA INC /NEW/"], False),
+        (["CIGNA CORP"], ["Cigna Holding Co", "CIGNA CORP"], True),
+        (["PG&E CORPORATION (HOLDING CO.)"], ["PG&E CORP"], True),
+        (["M B N A CORP"], ["MBNA CORP"], True),
+        (["AVAGO TECH LTD ORD SHS (SG)"], ["Broadcom Ltd", "Avago Technologies Ltd"], True),
+        (["Bank of America Corporation"], ["BANK OF AMERICA CORP /DE/"], True),
+        (["GEN ELEC CO"], ["GENERAL ELECTRIC CO"], True),
+        (["M AND T BANK CORP"], ["M&T BANK CORP"], True),
+        (["3M Company"], ["3M CO"], True),
+        (["AMERICAN INTL GROUP INC COM STK NEW"], ["AMERICAN INTERNATIONAL GROUP INC"], True),
+        (["American International Group, Inc."], ["AMERICAN INTERNATIONAL GROUP INC"], True),
+        (["XL CAPITAL LTD CL-A"], ["XL CAPITAL LTD"], True),
+        (["US BANCORP"], ["US BANCORP \\DE\\"], True),
+        (["MONSTER WORLDWIDE INC"], ["MORGAN STANLEY"], False),
+        (["MEREDITH CORP"], ["KOCH INDUSTRIES INC"], False),
+        (["AMERICAN EXPRESS CO"], ["AMERICAN ELECTRIC POWER CO INC"], False),
+        (["HEALTH MGMT ASSOC INC CL-A"], ["HEALTH MANAGEMENT ASSOCIATES, INC"], True),
+        (["QUICKSILVER,INC."], ["QUIKSILVER INC"], True),
+        (["QUICKSILVER RESOURCES INC"], ["QUIKSILVER INC"], False),
+        (["ALMOST FAMILY INC"], ["AMERICAN EAGLE OUTFITTERS INC"], False),
+    ],
+)
+def test_cik_names_must_match(ours, edgar, same):
+    from veyra.sec.ciks import names_match
+
+    assert names_match(ours, edgar) is same
+
+
+def test_sue_is_the_seasonal_change_over_its_past_volatility():
+    ends = pl.date_range(date(2013, 3, 31), date(2016, 3, 31), "1q", eager=True)
+    ends = [e.replace(day=28) if e.month == 2 else e for e in ends]  # quarter ends
+    ends = [date(e.year, e.month, 30 if e.month in (6, 9) else 31) for e in ends]
+    vals = [1.0, 1.0, 1.0, 1.0, 1.1, 1.0, 1.2, 1.0, 1.2, 1.2, 1.2, 1.2, 2.0]
+    q = pl.DataFrame(
+        {"cik": CIK, "item": "eps", "end": ends, "value": vals,
+         "filed": [e + timedelta(days=40) for e in ends]}
+    )  # fmt: skip
+    s = F.surprises(q).sort("end")
+    d = np.array(vals[4:]) - np.array(vals[:-4])  # 0.1, 0, 0.2, 0, 0.1, 0.2, 0, 0.2, 0.8
+    sd = np.std(d[-9:-1][-8:], ddof=1)
+    assert s["item"][0] == "eps_sue"
+    assert s["value"][-1] == pytest.approx(0.8 / sd)
+    assert s["filed"][-1] == ends[-1] + timedelta(days=40)
+    assert s.height == len(d) - 4  # needs 4 earlier changes
+
+
+def test_predecessor_filings_count_only_while_it_was_the_securitys_cik():
+    """The old entity goes on filing as another company after the ticker moves on."""
+    old, new = "0000000001", "0000000002"
+    obs = pl.DataFrame(
+        {"cik": [old, new, old], "item": ["x"] * 3,
+         "end": [date(2016, 6, 30), date(2016, 12, 31), date(2017, 3, 31)],
+         "value": [1.0, 2.0, 99.0],
+         "filed": [date(2016, 8, 1), date(2017, 2, 1), date(2017, 5, 1)]}
+    ).with_columns((pl.col("filed") + pl.duration(days=1)).alias("avail"))  # fmt: skip
+    dates = np.array(["2016-09-01", "2017-03-01", "2017-06-01"], dtype="datetime64[D]")
+    bounds = [[(old, date(2004, 1, 1), date(2017, 3, 31)), (new, None, None)]]
+    v, _ = F.asof(obs, "x", dates, bounds)
+    assert v[:, 0].tolist() == [1.0, 2.0, 2.0]  # not the old entity's 99
+    v, _ = F.asof(obs, "x", dates, [[old, new]])
+    assert v[2, 0] == 99.0  # what an unbounded merge would have done

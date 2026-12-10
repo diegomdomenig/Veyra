@@ -1,0 +1,253 @@
+"""Every CIK a security has filed under.
+
+A security keeps its ticker when its issuer reorganises under a new holding company (Google
+into Alphabet in 2015, Cigna in 2018, BlackRock in 2024), but SEC filings move to the new
+entity's CIK. The security master holds only the latest CIK, so history would be lost. The
+monthly ticker snapshots and ticker details record the CIK as of each month; joined to the
+ticker map's date ranges (which keep reused tickers apart), they give each security's CIKs.
+
+Those CIKs are often wrong: XRAY carried Danaher's CIK for twelve years, Symantec a shell
+company's, L-3 JetBlue's. So a CIK is kept only when
+
+- it is the master CIK or was seen in at least ``MIN_MONTHS`` monthly records, and
+- a distinctive word of the security's name in those months appears in one of the CIK's
+  EDGAR names, current or former (``data.sec.gov/submissions``, cached raw under
+  ``data/raw/sec/submissions``). Old Cigna (now "Cigna Holding Co") matches CIGNA;
+  Danaher does not match Dentsply.
+
+``veyra.sec.fundamentals.asof`` merges the filings of all of a security's CIKs: the latest
+reported period wins, so a successor's filings continue the predecessor's.
+"""
+
+from __future__ import annotations
+
+import glob
+import gzip
+import json
+import logging
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from difflib import SequenceMatcher
+
+import polars as pl
+
+from veyra import config
+from veyra.ingest.storage import write_parquet_atomic
+
+log = logging.getLogger(__name__)
+
+PATH = config.DATA_DIR / "clean" / "sec" / "security_ciks.parquet"
+SUBMISSIONS_DIR = config.RAW_DIR / "sec" / "submissions"
+MIN_MONTHS = 3
+
+# words too common in company names to identify one
+_STOP = """
+    THE AND OF FOR INC INCORPORATED CORP CORPORATION CO COMPANY COS LTD LIMITED PLC LLC LP
+    NV SA AG SE AB HOLDINGS HOLDING GROUP INTERNATIONAL INTL GLOBAL WORLDWIDE NEW CLASS
+    COMMON STOCK SHARES SHARE ORDINARY ADR DEPOSITARY TRUST FUND BANCORP BANCSHARES BANK
+    BANKS FINANCIAL FINANCE CAPITAL PARTNERS ENERGY AMERICAN AMERICA NATIONAL FIRST UNITED
+    GENERAL SERVICES SERVICE SYSTEMS TECHNOLOGIES TECHNOLOGY RESOURCES INDUSTRIES
+    ENTERPRISES PROPERTIES REALTY INVESTMENT INVESTMENTS MANAGEMENT SOLUTIONS BRANDS PRODUCTS
+    COMMUNICATIONS HEALTH THERAPEUTICS PHARMACEUTICALS STORES PETROLEUM OIL GAS POWER
+    ELECTRIC MEDICAL INSURANCE INDUSTRIAL INTERNATIONALE DEL DE LA"""
+STOPWORDS = frozenset(_STOP.split())
+
+
+def _norm(col: str) -> pl.Expr:
+    c = pl.col(col).cast(pl.String).str.strip_chars()
+    return pl.when(c.str.contains(r"^\d{1,10}$")).then(c.str.zfill(10)).otherwise(None)
+
+
+# legal forms and share descriptions: not part of what a company is called
+_LEGAL = """
+    INC INCORPORATED CORP CORPORATION CO COMPANY COS LTD LIMITED PLC LLC LP NV SA AG SE AB
+    THE NEW OLD COM COMMON STK STOCK ORD SHS SHARES ORDINARY DEPOSITARY ADR ADS HOLDING
+    HOLDINGS HLDGS HLDG DEL DE AND"""
+LEGAL = frozenset(_LEGAL.split())
+
+
+def words(name: str | None) -> list[str]:
+    """A company name's words without parentheticals, state suffixes (/DE/), share classes
+    ("CL-A") and legal forms. "&" and "AND" separate words, so M&T and M AND T agree."""
+    if not name:
+        return []
+    s = name.upper().replace("&", " ").replace("'", "")
+    s = re.sub(r"\(.*?\)|[/\\][A-Z]{2,3}[/\\]?", " ", s)
+    s = re.sub(r"\b(CL|CLASS|SER|SERIES)\b[ -]?[A-Z]?\b", " ", s)
+    return [w for w in re.split(r"[^A-Z0-9]+", s) if w and w not in LEGAL]
+
+
+def tokens(name: str | None) -> set[str]:
+    """Distinctive words of a company name (``STOPWORDS`` and words under 3 letters out)."""
+    return {w for w in words(name) if len(w) >= 3 and w not in STOPWORDS}
+
+
+def _same_name(a: str, b: str) -> bool:
+    wa, wb = words(a), words(b)
+    if not wa or not wb:
+        return False
+    ca, cb = "".join(wa), "".join(wb)
+    if len(ca) >= 2 and ca == cb:  # BANK OF AMERICA, 3M, M&T BANK, PG&E
+        return True
+    if tokens(a) & tokens(b):  # a distinctive word in common: CIGNA, DENTSPLY
+        return True
+    if len(ca) >= 8 and SequenceMatcher(None, ca, cb).ratio() >= 0.9:  # QUI(C)KSILVER
+        return True
+    # word by word abbreviations: GEN ELEC, HEALTH MGMT ASSOC, GLOBAL INDS
+    return (
+        len(wa) == len(wb)
+        and len(ca) >= 4
+        and all(_abbrev(x, y) or _abbrev(y, x) for x, y in zip(wa, wb, strict=True))
+    )
+
+
+def _abbrev(short: str, long: str) -> bool:
+    """``short`` abbreviates ``long``: same first letter, its letters in order in ``long``."""
+    if short == long:
+        return True
+    if not short or short[0] != long[0] or len(short) >= len(long):
+        return False
+    it = iter(long)
+    return all(ch in it for ch in short)
+
+
+def names_match(a: list[str], b: list[str]) -> bool:
+    """Whether any name in ``a`` is the same company name as any in ``b``."""
+    return any(_same_name(x, y) for x in a for y in b)
+
+
+def _monthly() -> pl.DataFrame:
+    frames = []
+    for f in sorted(glob.glob(str(config.RAW_DIR / "tickers_snapshots" / "*.parquet"))):
+        frames.append(
+            pl.read_parquet(f, columns=["ticker", "name", "cik", "snapshot_date"]).rename(
+                {"snapshot_date": "date"}
+            )
+        )
+    for f in sorted(glob.glob(str(config.RAW_DIR / "ticker_details" / "monthly" / "*.parquet"))):
+        frames.append(pl.read_parquet(f, columns=["ticker", "name", "cik", "date"]))
+    return (
+        pl.concat(frames, how="diagonal_relaxed")
+        .with_columns(_norm("cik").alias("cik"))
+        .drop_nulls(["ticker", "cik", "date"])
+        .unique()
+    )
+
+
+def _fetch_names(client, cik: str) -> list[str]:
+    from veyra.sec.client import NotFound, submissions_url
+
+    path = SUBMISSIONS_DIR / f"CIK{cik}.json.gz"
+    if not path.exists():
+        try:
+            body = client.get_bytes(submissions_url(cik))
+        except NotFound:
+            body = b"{}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(gzip.compress(body))
+        tmp.replace(path)
+    with gzip.open(path, "rb") as fh:
+        doc = json.loads(fh.read())
+    return [doc.get("name") or ""] + [f.get("name") or "" for f in doc.get("formerNames") or []]
+
+
+def edgar_names(ciks: list[str], workers: int = 8) -> dict[str, list[str]]:
+    """Current and former EDGAR names of each CIK."""
+    from veyra.sec.client import SecClient
+
+    with SecClient() as client, ThreadPoolExecutor(max_workers=workers) as ex:
+        return dict(zip(ciks, ex.map(lambda c: _fetch_names(client, c), ciks), strict=True))
+
+
+def _members() -> list[str]:
+    """Securities that were ever universe members: the only ones fundamentals are used for."""
+    u = pl.read_parquet(config.DATA_DIR / "universe" / "top1000.parquet",
+                        columns=["security_id", "member"])  # fmt: skip
+    return u.filter(pl.col("member"))["security_id"].unique().to_list()
+
+
+def build() -> pl.DataFrame:
+    """CIKs of every security that was ever a universe member."""
+    tm = pl.read_parquet(
+        config.DATA_DIR / "clean" / "ticker_map.parquet",
+        columns=["security_id", "ticker", "start_date", "end_date"],
+    )
+    seen = (
+        _monthly()
+        .join(tm, on="ticker")
+        .filter(pl.col("date").is_between(pl.col("start_date"), pl.col("end_date")))
+        .group_by("security_id", "cik")
+        .agg(
+            pl.col("date").n_unique().alias("months"),
+            pl.col("date").min().alias("first"),
+            pl.col("date").max().alias("last"),
+            pl.col("name").drop_nulls().unique().alias("names"),
+        )
+    )
+    master = (
+        pl.read_parquet(
+            config.DATA_DIR / "clean" / "security_master.parquet", columns=["security_id", "cik"]
+        )
+        .with_columns(_norm("cik").alias("cik"))
+        .drop_nulls()
+        .with_columns(pl.lit(True).alias("master"))
+    )
+    cand = (
+        seen.join(master, on=["security_id", "cik"], how="full", coalesce=True)
+        .with_columns(pl.col("master").fill_null(False), pl.col("months").fill_null(0))
+        .filter(pl.col("master") | (pl.col("months") >= MIN_MONTHS))
+        .filter(pl.col("security_id").is_in(_members()))
+    )
+    allc = sorted(cand["cik"].unique().to_list())
+    log.info("security CIKs: checking the EDGAR names of %d CIKs", len(allc))
+    names = edgar_names(allc)
+    # a master CIK seen in no monthly record (so no name to check) is kept
+    ok = [
+        (m and not ns) or names_match(ns or [], names[c])
+        for c, m, ns in cand.select("cik", "master", "names").iter_rows()
+    ]
+    out = cand.with_columns(pl.Series("name_ok", ok)).sort("security_id", "first")
+    rej = out.filter(~pl.col("name_ok"))
+    log.info("security CIKs: %d rejected on name (%d master)", rej.height,
+             rej["master"].sum())  # fmt: skip
+    out = out.filter(pl.col("name_ok")).drop("name_ok")
+    write_parquet_atomic(out, PATH)
+    return out
+
+
+BEFORE_DAYS = 92  # a predecessor's filings are used from this long before its first month
+AFTER_DAYS = 120  # ... until this long after its last month (its final 10-K)
+
+
+def for_ids(ids: list[str]) -> list[list[tuple[str, date | None, date | None]]]:
+    """CIKs of each security, in ``ids`` order, as (cik, first, last) availability bounds:
+    the master CIK unbounded, any other CIK only around the months it was the security's
+    (``BEFORE_DAYS``, ``AFTER_DAYS``), since a predecessor can go on filing as another
+    company (Alcoa Inc. became Arconic when Alcoa Corp. took the AA ticker).
+
+    Securities among ``ids`` that share a master CIK (lines of one company) pool their CIK
+    histories: the snapshots know Google Inc.'s CIK only for GOOG, not for GOOGL. Only
+    ``ids`` pool, so a preferred share of an acquired company does not lend the acquirer
+    its CIK."""
+    df = pl.read_parquet(PATH) if PATH.exists() else build()
+    df = df.filter(pl.col("security_id").is_in(ids))
+    master = df.filter(pl.col("master")).select("security_id", pl.col("cik").alias("company"))
+    df = df.join(master, on="security_id", how="left").with_columns(
+        pl.col("company").fill_null(pl.col("security_id"))
+    )
+    pooled = df.group_by("company", "cik").agg(
+        pl.col("master").any(),
+        (pl.col("first").min() - timedelta(days=BEFORE_DAYS)).alias("lo"),
+        (pl.col("last").max() + timedelta(days=AFTER_DAYS)).alias("hi"),
+    )
+    by = df.select("security_id", "company").unique().join(pooled, on="company")
+    m: dict[str, set[tuple]] = {}
+    for sid, cik, is_master, lo, hi in by.select(
+        "security_id", "cik", "master", "lo", "hi"
+    ).iter_rows():
+        m.setdefault(sid, set()).add(
+            (cik, None, None) if is_master or lo is None else (cik, lo, hi)
+        )
+    return [sorted(m.get(i, ()), key=lambda t: t[0]) for i in ids]

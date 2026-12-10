@@ -108,6 +108,9 @@ def run(
     names = names if names else sorted(REGISTRY)
     for n in names:
         get(n)
+    from veyra.research import fund
+
+    fund.build(panel.cached())  # lay fundamentals on the panel once, before the workers start
     out = []
     if workers <= 1 or len(names) == 1:
         for n in names:
@@ -335,7 +338,7 @@ def report(window: str = "is", v: str | None = None) -> str:
     else:
         L += [
             "Each alpha's score is industry- (or market-) neutral with beta, volatility and "
-            "size (log dollar volume) also regressed out every session "
+            "size (log market cap from EDGAR share counts) also regressed out every session "
             "(`veyra.research.risk`). Momentum and reversal are left in on purpose.",
             "",
         ]

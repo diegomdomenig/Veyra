@@ -15,6 +15,25 @@ from veyra.research.panel import Panel
 RNG = np.random.default_rng(7)
 
 
+def _fund(p: Panel) -> dict[str, np.ndarray]:
+    """Fundamentals for a synthetic panel: market cap at 1% daily turnover, and accounts
+    that drift slowly (the same for any panel of this shape)."""
+    rng = np.random.default_rng(7)
+    T, N = p.ret.shape
+
+    def drift(level: float, scale: float) -> np.ndarray:
+        x = level * np.exp(rng.normal(0, scale, (1, N)) + np.cumsum(rng.normal(0, 0.01, (T, N)), 0))
+        return np.repeat(x[::63], 63, axis=0)[:T]  # a new value each quarter
+
+    mcap = p.dv * 100.0
+    assets = drift(1e9, 1.0)
+    return {
+        "mcap": mcap, "assets": assets, "equity": assets * drift(0.4, 0.3),
+        "liabilities": assets * drift(0.6, 0.2), "revenue_ttm": assets * drift(0.8, 0.5),
+        "net_income_ttm": assets * drift(0.05, 0.5), "cfo_ttm": assets * drift(0.08, 0.5),
+    }  # fmt: skip
+
+
 def _panel(T: int = 400, N: int = 120, ret: np.ndarray | None = None) -> Panel:
     dates = np.arange(np.datetime64("2011-06-01"), np.datetime64("2011-06-01") + T).astype(
         "datetime64[D]"
@@ -109,7 +128,9 @@ def test_evaluator_finds_a_planted_signal(windows):
     sig = RNG.normal(0, 1, (T, N))
     r[1:] += 0.004 * sig[:-1]  # today's signal predicts tomorrow's return
     p = _panel(T, N, r)
-    ev = evaluate.evaluate(_alpha(lambda p_, c_: sig), p, Ctx(p), "is", halflives=(0,))
+    ev = evaluate.evaluate(
+        _alpha(lambda p_, c_: sig), p, Ctx(p, fund=_fund(p)), "is", halflives=(0,)
+    )
     assert ev.summary["ic_mean"] > 0.1
     assert ev.summary["sharpe_gross"] > 3
     assert ev.decay[0] > 5 * abs(ev.decay[3])  # one-session signal: no IC at longer horizons
@@ -119,10 +140,14 @@ def test_future_return_shows_huge_ic_and_noise_shows_none(windows):
     p = _panel()
     fut = np.full(p.ret.shape, np.nan)
     fut[:-1] = p.ret[1:]  # the leak: tomorrow's return
-    ev = evaluate.evaluate(_alpha(lambda p_, c_: fut), p, Ctx(p), "is", halflives=(0,))
+    ev = evaluate.evaluate(
+        _alpha(lambda p_, c_: fut), p, Ctx(p, fund=_fund(p)), "is", halflives=(0,)
+    )
     assert ev.summary["ic_mean"] > 0.9
     noise = RNG.normal(size=p.ret.shape)
-    ev = evaluate.evaluate(_alpha(lambda p_, c_: noise), p, Ctx(p), "is", halflives=(0,))
+    ev = evaluate.evaluate(
+        _alpha(lambda p_, c_: noise), p, Ctx(p, fund=_fund(p)), "is", halflives=(0,)
+    )
     assert abs(ev.summary["ic_mean"]) < 0.02
     assert abs(ev.summary["ic_t_nw"]) < 3
 
@@ -135,7 +160,7 @@ def test_forward_returns_stop_at_the_window_end():
 
 def test_weights_are_neutral_and_unit_gross(windows):
     p = _panel()
-    ctx = Ctx(p)
+    ctx = Ctx(p, fund=_fund(p))
     x = evaluate.prepare(RNG.normal(size=p.ret.shape), ctx, "industry")
     w = evaluate.weights(x, ctx, "industry", 5)
     np.testing.assert_allclose(np.abs(w[10:]).sum(1), 1.0)
@@ -181,7 +206,7 @@ def test_newey_west_matches_plain_t_for_iid():
 def test_style_neutral_scores_carry_no_style_or_industry():
     p = _panel()
     p.dv = np.exp(RNG.normal(18, 1, (1, p.N))) * np.exp(RNG.normal(0, 0.1, p.ret.shape))
-    ctx = Ctx(p)
+    ctx = Ctx(p, fund=_fund(p))
     exp = {s: risk.exposure(ctx, s) for s in risk.NEUTRAL_STYLES}
     raw = 2 * exp["beta"] - exp["size"] + RNG.normal(size=p.ret.shape)
     x = evaluate.prepare(raw, ctx, "industry+style")
@@ -196,11 +221,11 @@ def test_style_neutral_scores_carry_no_style_or_industry():
 def test_factor_returns_recover_a_planted_style_premium():
     p = _panel(T=400, N=300)
     p.dv = np.exp(RNG.normal(18, 1, (1, p.N))) * np.ones(p.ret.shape)
-    size_prev = ops.delay(risk.exposure(Ctx(p), "size"), 1)
+    size_prev = ops.delay(risk.exposure(Ctx(p, fund=_fund(p)), "size"), 1)
     ret = p.ret + 0.002 * np.nan_to_num(size_prev)  # size pays 20 bps per z per day
     p2 = _panel(T=400, N=300, ret=ret)
     p2.dv = p.dv  # same size exposure
-    ctx2 = Ctx(p2)
+    ctx2 = Ctx(p2, fund=_fund(p2))
     F = risk.factor_returns(ctx2)
     j = risk.FACTORS.index("size")
     assert np.nanmean(F[300:, j]) == pytest.approx(0.002, abs=5e-4)
@@ -210,7 +235,8 @@ def test_factor_returns_recover_a_planted_style_premium():
 
 def test_factor_sets_and_neutral_strings():
     assert risk.factor_set(None) == risk.FACTOR_SETS["core"] == ("beta", "vol", "size")
-    assert risk.factor_set("barra") == tuple(x for x in risk.STYLES if x != "vol")
+    assert risk.factor_set("barra") == tuple(x for x in risk.STYLES if x not in ("vol", "dvsize"))
+    assert set(risk.FACTOR_SETS["fund"]) <= set(risk.FACTOR_SETS["barra"])
     assert risk.factor_set("beta, size") == ("beta", "size")
     with pytest.raises(ValueError):
         risk.factor_set("beta,value")
@@ -234,7 +260,7 @@ def _rich_panel(T: int = 900, N: int = 60) -> Panel:
 
 def test_style_exposures_do_not_look_ahead():
     p = _rich_panel()
-    base = {s: risk.exposure(Ctx(p), s) for s in risk.STYLES}
+    base = {s: risk.exposure(Ctx(p, fund=_fund(p)), s) for s in risk.STYLES}
     q = _rich_panel()
     for f in ("ret", "logp", "dv", "suspect", "member", "primary", "sic2", "close", "split", "div"):
         setattr(q, f, getattr(p, f).copy())
@@ -243,7 +269,7 @@ def test_style_exposures_do_not_look_ahead():
     q.dv[cut:] *= 3
     q.div[cut:] = 2.0
     q.close[cut:] *= 2
-    ctx = Ctx(q)
+    ctx = Ctx(q, fund=_fund(q))
     for s in risk.STYLES:
         np.testing.assert_array_equal(risk.exposure(ctx, s)[:cut], base[s][:cut], err_msg=s)
         assert np.abs(base[s][cut - 1]).sum() > 0, s  # every style is populated by then
@@ -257,13 +283,13 @@ def test_dividend_yield_is_rebased_for_splits():
     p.split[250, 0] = 2.0
     p.close[250:, 0] = 50.0
     p.div[289, 0] = 0.5  # the same dividend per new share
-    dy = risk._trailing_dividends(Ctx(p)) / p.close
+    dy = risk._trailing_dividends(Ctx(p, fund=_fund(p))) / p.close
     assert dy[300, 0] == pytest.approx(4 * 0.5 / 50)  # 4%, not 7% from unadjusted cents
 
 
 def test_barra_neutral_scores_carry_no_style():
     p = _rich_panel(T=900, N=200)
-    ctx = Ctx(p)
+    ctx = Ctx(p, fund=_fund(p))
     exp = {s: risk.exposure(ctx, s) for s in risk.STYLES}
     raw = exp["mom"] - exp["divyld"] + 0.5 * exp["nlsize"] + RNG.normal(size=p.ret.shape)
     x = evaluate.prepare(raw, ctx, "industry+style:barra")

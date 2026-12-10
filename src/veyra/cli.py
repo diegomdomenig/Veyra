@@ -80,6 +80,13 @@ def build_parser() -> argparse.ArgumentParser:
     bk.add_argument("--only", nargs="+", default=None, help="configurations to run (dev only)")
     bk.add_argument("--workers", type=int, default=None)
 
+    sec = sub.add_parser("sec", help="SEC EDGAR: point-in-time fundamentals")
+    ssub = sec.add_subparsers(dest="action", required=True)
+    sf = ssub.add_parser("facts", help="map securities to CIKs; download XBRL company facts")
+    sf.add_argument("--refresh", action="store_true", help="download again files we have")
+    ssub.add_parser("build", help="extract facts and build point-in-time fundamentals")
+    ssub.add_parser("all", help="facts, then build")
+
     al = sub.add_parser("alpha", help="alpha library: evaluate alphas and write reports")
     asub = al.add_subparsers(dest="action", required=True)
     asub.add_parser("list", help="list registered alphas")
@@ -168,6 +175,21 @@ def main(argv: list[str] | None = None) -> None:
         from veyra.research import report as research_report
 
         print(f"wrote {research_report.run(args.holdout, args.workers, args.only)}")
+    elif args.command == "sec":
+        from veyra.sec import ciks, facts, fundamentals
+
+        if args.action in ("facts", "all"):
+            c = ciks.build()
+            print(f"security CIKs: {c.height} pairs, {c['security_id'].n_unique()} securities")
+            print(facts.download(refresh=getattr(args, "refresh", False)))
+        if args.action in ("build", "all"):
+            fundamentals.extract()
+            df = fundamentals.build()
+            print(f"fundamentals: {df.height} observations, {df['cik'].n_unique()} companies")
+            from veyra.research import fund, panel
+
+            fund.build(panel.cached())
+            print(f"laid {len(fund.ITEMS)} items on the research panel")
     elif args.command == "alpha":
         from veyra.research import library
         from veyra.research.alphas import REGISTRY

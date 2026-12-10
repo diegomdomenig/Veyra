@@ -31,6 +31,18 @@ def api_key() -> str:
     return key
 
 
+def sec_user_agent() -> str:
+    """The User-Agent SEC requires on automated EDGAR requests: a name and a contact email.
+    Set by the user in .env as SEC_USER_AGENT; never hard-coded or logged."""
+    ua = os.environ.get("SEC_USER_AGENT", "").strip()
+    if not ua or "@" not in ua:
+        raise RuntimeError(
+            "SEC_USER_AGENT is not set: add a line like 'SEC_USER_AGENT=Veyra research "
+            "you@example.com' to .env (SEC asks automated clients for a contact email)"
+        )
+    return ua
+
+
 def last_complete_session() -> date:
     """Latest date whose daily bars are final.
 

@@ -1,0 +1,73 @@
+"""Point-in-time fundamentals on the research panel.
+
+Each item of ``veyra.sec.fundamentals`` laid on the panel's (T, N) grid: at each session the
+value of the latest period whose filing was available by then (see that module), on every
+CIK the security has filed under. ``mcap`` is the company's market capitalisation.
+
+Arrays are cached as ``data/research/fund_v<V>_<last date>_<N>/<item>.npy`` (float32) and
+rebuilt when the SEC tables they come from are newer, so worker processes load them instead
+of recomputing.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import numpy as np
+
+from veyra import config
+
+log = logging.getLogger(__name__)
+
+CACHE_VERSION = 2  # bump when the way items are laid on the panel changes
+
+# flows are trailing twelve months unless named _q; stocks are the latest balance sheet
+ITEMS = (
+    "mcap",
+    "equity", "assets", "liabilities", "lt_debt", "cash", "current_assets",
+    "current_liabilities", "inventory", "receivables", "ppe",
+    "revenue_ttm", "cogs_ttm", "gross_profit_ttm", "op_income_ttm", "net_income_ttm",
+    "cfo_ttm", "capex_ttm", "rnd_ttm", "sga_ttm", "dividends_paid_ttm",
+    "revenue_q", "net_income_q", "eps_q", "eps_sue", "revenue_sue",
+)  # fmt: skip
+
+
+def _dir(p) -> Path:
+    tag = f"{np.datetime_as_string(p.dates[-1], unit='D')}_{len(p.ids)}"
+    return config.DATA_DIR / "research" / f"fund_v{CACHE_VERSION}_{tag}"
+
+
+def _sources() -> list[Path]:
+    from veyra.sec import ciks, fundamentals
+
+    return [fundamentals.FUND_PATH, ciks.PATH]
+
+
+def _fresh(path: Path) -> bool:
+    if not path.exists():
+        return False
+    t = path.stat().st_mtime
+    return all(not s.exists() or s.stat().st_mtime <= t for s in _sources())
+
+
+def load(p, items: list[str] | tuple[str, ...]) -> dict[str, np.ndarray]:
+    """(T, N) float64 arrays of ``items`` for panel ``p``, NaN where unknown."""
+    d = _dir(p)
+    todo = [it for it in items if not _fresh(d / f"{it}.npy")]
+    if todo:
+        from veyra.sec import fundamentals
+
+        log.info("fundamentals: laying %d items on the panel", len(todo))
+        arrs = fundamentals.panel_arrays(p, todo)
+        d.mkdir(parents=True, exist_ok=True)
+        for it, a in arrs.items():
+            tmp = d / f"{it}.tmp.npy"
+            np.save(tmp, a.astype(np.float32))
+            tmp.replace(d / f"{it}.npy")
+    return {it: np.load(d / f"{it}.npy").astype(np.float64) for it in items}
+
+
+def build(p) -> None:
+    """Lay every item on the panel (``veyra sec build`` calls this)."""
+    load(p, ITEMS)

@@ -9,22 +9,33 @@ Barra USE4 style descriptors where our data allows:
 - ``resvol``: log 63-session volatility of residual returns (return minus the previous
   session's beta times the market return), orthogonalised to beta and size as in Barra.
   Total volatility is 0.97 correlated with it, so ``barra`` uses ``resvol`` and not ``vol``;
-- ``size``: log 63-session mean dollar volume. Market capitalisation needs share counts we
-  do not have reliably before 2016, so this is a size-and-liquidity proxy until EDGAR
-  fundamentals arrive;
+- ``size``: log market capitalisation from EDGAR share counts (``veyra.research.fund``).
+  Where it is unknown (about 9% of members: foreign filers, some multi-class companies) it
+  is imputed from that session's cross-sectional fit of log market cap on log dollar volume;
+- ``dvsize``: log 63-session mean dollar volume, the size proxy used before EDGAR data;
 - ``nlsize``: non-linear size, the cube of ``size`` orthogonalised to ``size`` (mid caps
   against both ends);
+- ``liquidity``: log share turnover, 63-session mean dollar volume over market cap,
+  orthogonalised to ``size`` (0 where market cap is imputed);
 - ``mom``: log return from t-251 to t-21 (12-1 momentum);
 - ``rev``: log return over the last 5 sessions;
 - ``ltrev``: log return from t-755 to t-252 (long-term reversal);
 - ``liqtrend``: log of 21- over 252-session mean dollar volume (rising or fading trading);
 - ``divyld``: dividends paid over the last 252 sessions, in today's shares, over today's
-  close.
+  close;
+- ``btop``: book equity over market cap;
+- ``eyield``: trailing-twelve-month earnings and operating cash flow over market cap (the
+  mean of the two yields where both are known);
+- ``leverage``: liabilities over assets (assets minus equity where liabilities are not
+  tagged);
+- ``growth``: log change of trailing-twelve-month revenue from a year (252 sessions) earlier.
 
-Value, earnings yield, leverage and growth join when point-in-time fundamentals do.
+Fundamental styles are 0 (average) where the company's filings do not give them.
 
 ``FACTOR_SETS`` names the sets a score can be neutralised to. ``core`` (beta, volatility,
-size) is the library default; ``barra`` is every style above except total ``vol``. Neutralisation is chosen with
+size) is the library default; ``core_dv`` is the core set before EDGAR data (dollar-volume
+size); ``fund`` the fundamental styles; ``barra`` every style except total ``vol`` and
+``dvsize``. Neutralisation is chosen with
 the evaluator's ``neutral`` string: ``"industry+style"`` uses ``core``,
 ``"industry+style:barra"`` a named set, ``"industry+style:beta,size"`` an explicit list (and
 ``market`` in place of ``industry`` for alphas that bet on industries).
@@ -40,22 +51,33 @@ return as the first column. ``attribute`` regresses an alpha's daily P&L on all 
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from veyra.research import ops
 from veyra.research.alphas import Ctx
 
-STYLES = ("beta", "vol", "resvol", "size", "nlsize", "mom", "rev", "ltrev", "liqtrend", "divyld")
+STYLES = (
+    "beta", "vol", "resvol", "size", "dvsize", "nlsize", "liquidity", "mom", "rev", "ltrev",
+    "liqtrend", "divyld", "btop", "eyield", "leverage", "growth",
+)  # fmt: skip
 FACTOR_SETS: dict[str, tuple[str, ...]] = {
     "core": ("beta", "vol", "size"),
-    "barra": tuple(x for x in STYLES if x != "vol"),
+    "core_dv": ("beta", "vol", "dvsize"),
+    "fund": ("btop", "eyield", "leverage", "growth"),
+    "barra": tuple(x for x in STYLES if x not in ("vol", "dvsize")),
 }
 DEFAULT_SET = "core"
 NEUTRAL_STYLES = FACTOR_SETS[DEFAULT_SET]
 ATTRIBUTION = FACTOR_SETS["barra"]
 FACTORS = ("mkt", *ATTRIBUTION)
 # styles orthogonalised to others after standardising, as Barra does
-ORTHOGONAL_TO: dict[str, tuple[str, ...]] = {"nlsize": ("size",), "resvol": ("beta", "size")}
+ORTHOGONAL_TO: dict[str, tuple[str, ...]] = {
+    "nlsize": ("size",),
+    "resvol": ("beta", "size"),
+    "liquidity": ("size",),
+}
 CLIP = 3.0
 
 
@@ -88,9 +110,50 @@ def _log_pos(x: np.ndarray) -> np.ndarray:
 def _trailing_dividends(ctx: Ctx, w: int = 252) -> np.ndarray:
     """Cash dividends over the last w sessions per share as of today (rebased for splits)."""
     p = ctx.p
-    logsplit = np.cumsum(np.nan_to_num(np.log(np.where(p.split > 0, p.split, 1.0))), axis=0)
+    split = p.split.astype(np.float64)
+    logsplit = np.cumsum(np.log(np.where(split > 0, split, 1.0)), axis=0)
     paid = np.nan_to_num(p.div.astype(np.float64)) * np.exp(logsplit)
     return ops.ts_sum(paid, w, 1) * np.exp(-logsplit)
+
+
+def _log_mcap(ctx: Ctx) -> np.ndarray:
+    """Log market cap; where unknown, the session's cross-sectional fit on log dollar
+    volume (over members with both)."""
+    lm = _log_pos(ctx.fund("mcap"))
+    ldv = _log_pos(ctx.dv_mean(63))
+    out = lm.copy()
+    for t in range(lm.shape[0]):
+        u = ctx.univ[t] & np.isfinite(ldv[t])
+        both = u & np.isfinite(lm[t])
+        miss = u & ~np.isfinite(lm[t])
+        if both.sum() < 30 or not miss.any():
+            continue
+        b, a = np.polyfit(ldv[t, both], lm[t, both], 1)
+        out[t, miss] = a + b * ldv[t, miss]
+    return out
+
+
+def _ratio(num: np.ndarray, den: np.ndarray) -> np.ndarray:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(den > 0, num / den, np.nan)
+
+
+def _fundamental(ctx: Ctx, name: str) -> np.ndarray:
+    f = ctx.fund
+    if name == "btop":
+        return _ratio(f("equity"), f("mcap"))
+    if name == "eyield":
+        ys = np.stack([_ratio(f("net_income_ttm"), f("mcap")), _ratio(f("cfo_ttm"), f("mcap"))])
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN means
+            return np.nanmean(ys, axis=0)
+    if name == "leverage":
+        liab = np.where(np.isfinite(f("liabilities")), f("liabilities"), f("assets") - f("equity"))
+        return _ratio(liab, f("assets"))
+    if name == "growth":
+        rev = f("revenue_ttm")
+        return _log_pos(_ratio(rev, ops.delay(rev, 252)))
+    raise ValueError(f"unknown fundamental style {name!r}")
 
 
 def _raw(ctx: Ctx, name: str) -> np.ndarray:
@@ -102,7 +165,11 @@ def _raw(ctx: Ctx, name: str) -> np.ndarray:
         resid = ctx.p.ret - ops.delay(ctx.beta, 1) * ctx.mkt[:, None]
         return _log_pos(ops.ts_std(resid, 63))
     if name == "size":
+        return ctx.get("log_mcap", lambda: _log_mcap(ctx))
+    if name == "dvsize":
         return _log_pos(ctx.dv_mean(63))
+    if name == "liquidity":
+        return _log_pos(ctx.dv_mean(63)) - ctx.get("log_mcap", lambda: _log_mcap(ctx))
     if name == "nlsize":
         return exposure(ctx, "size") ** 3
     if name == "mom":
@@ -117,6 +184,8 @@ def _raw(ctx: Ctx, name: str) -> np.ndarray:
         close = ctx.p.close.astype(np.float64)
         with np.errstate(divide="ignore", invalid="ignore"):
             return np.where(close > 0, _trailing_dividends(ctx) / close, np.nan)
+    if name in ("btop", "eyield", "leverage", "growth"):
+        return _fundamental(ctx, name)
     raise ValueError(f"unknown style {name!r}")
 
 

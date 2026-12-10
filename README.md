@@ -8,6 +8,8 @@ Statistical arbitrage research on US equities, using daily data from [Massive.co
 ```sh
 uv sync
 # .env at the project root must contain MASSIVE_API_KEY=...
+# and, for SEC EDGAR, SEC_USER_AGENT="<name> <email>" (the SEC asks automated clients for a
+# contact; no account is needed)
 ```
 
 ## Data pipeline (Phase 1: raw layer)
@@ -276,11 +278,13 @@ of the alphas' returns and evaluates combinations of the signals.
 
 **Style risk** (`veyra.research.risk`): Barra-style exposures known at each close, z-scored
 across the universe: beta (252 sessions), total volatility (63), residual volatility
-(orthogonal to beta and size), size (log 63-session dollar volume, a size-and-liquidity proxy
-until we have reliable share counts), non-linear size, 12-1 momentum, 5-session reversal,
-long-term reversal (3 years to 1 year ago), liquidity trend (21- over 252-session dollar
-volume) and dividend yield (trailing year, rebased for splits). Value, earnings yield,
-leverage and growth join when point-in-time fundamentals do. Factor returns come from daily
+(orthogonal to beta and size), size (log market cap from EDGAR share counts, imputed from
+dollar volume where unknown), non-linear size, liquidity (share turnover, orthogonal to
+size), 12-1 momentum, 5-session reversal, long-term reversal (3 years to 1 year ago),
+liquidity trend (21- over 252-session dollar volume), dividend yield (trailing year, rebased
+for splits), and from EDGAR fundamentals book-to-price, earnings yield (earnings and cash
+flow), leverage (liabilities / assets) and growth (one-year revenue growth). `dvsize` keeps
+the old dollar-volume size proxy (`core_dv` is the core set with it). Factor returns come from daily
 within-industry cross-sectional regressions; every evaluation reports how much of the alpha's
 P&L the market and these factors explain (R²) and the net Sharpe of the rest.
 
@@ -289,9 +293,53 @@ industry plus the `core` set (beta, volatility, size) by default; momentum and r
 left in, since many alphas are built on them. `--variant` evaluates every alpha another way,
 as `<alpha>.<variant>`: `plain` (industry or market only), `barra` (every style above except
 total volatility), or a list such as `beta,size,divyld`. An alpha can also set its own, e.g.
-`neutral="industry+style:barra"`. Eight alphas that turned out to be near-copies of momentum
+`neutral="industry+style:barra"`. The `fund` set is the four fundamental styles. Eight alphas that turned out to be near-copies of momentum
 stay in the library but are left out of combinations (`REDUNDANT_OF` in
 `veyra/research/alphas/base.py`).
+
+## Fundamentals from SEC EDGAR
+
+```sh
+uv run veyra sec all     # map securities to CIKs, download company facts, build fundamentals
+uv run veyra sec facts   # CIK map + download only (skips files already on disk)
+uv run veyra sec build   # extract and build from what is on disk, lay items on the panel
+```
+
+**Source.** XBRL "company facts" (`data.sec.gov/api/xbrl/companyfacts`), one JSON per CIK,
+holding every value a company filed in 10-K/10-Q filings since about 2009, with the filing
+date of each. Raw documents are kept gzipped in `data/raw/sec/companyfacts/`.
+
+**Point in time** (`veyra.sec.fundamentals`). Every value is taken as first reported: the
+earliest filing of a period's value wins, so restatements never leak backwards, and it is
+usable from the day after it was filed. Flows become 3-month quarters (reported directly,
+from year-to-date differences, or the annual figure minus three quarters) and
+trailing-twelve-month sums; gross profit is revenue minus cost of revenue where not tagged.
+Standardised unexpected EPS and revenue (seasonal random walk over 8 quarters) are built from
+the quarters. On the panel (`veyra.research.fund`, cached in `data/research/fund_v*`) each
+session sees the latest period whose filing was available, until it is 500 days old.
+
+**Which CIK** (`veyra.sec.ciks`). Securities change CIK when the issuer reorganises under a
+new holding company (Google into Alphabet, Cigna, BlackRock, Exxon), so each security's CIK
+history is rebuilt from the monthly snapshots. Massive's CIKs are often wrong (XRAY carried
+Danaher's for twelve years, L-3 JetBlue's, Stamps.com Renaissance Technologies'), so every CIK,
+the master one included, is kept only if the security's name matches one of the CIK's EDGAR
+names, current or former (`data.sec.gov/submissions`). A predecessor's filings count only
+around the months it was the security's CIK. Lines of one company share their CIKs.
+
+**Market cap** is a company figure: shares (cover-page count, else balance-sheet count, else
+weighted-average shares, carried through splits) times the close. A count is used only if the
+market cap it implies is plausible against the line's dollar volume (63-session mean turnover
+between 0.002% and 50% a day): that catches counts tagged in thousands and counts in another
+class's units. Multi-class companies take the figure of their most liquid credible line
+(BRK.B gets Berkshire's from BRK.A).
+
+**Coverage**, primary members 2012-2019: market cap 89-91%, equity 89-93%, TTM revenue
+80-89%, gross profit about 60%. What is missing: Canadian and other foreign filers (40-F,
+20-F; IFRS XBRL only from 2017), banks filing with the FDIC (FRC, SBNY), multi-class companies
+that tag share counts only by class (V, STZ, DISH), securities whose CIK history Massive lost
+(DIS before 2019) or got wrong with no right one to replace it (AET, RTN, BCR). The SEC's
+quarterly Financial Statement Data Sets, which keep values by class, would recover the
+multi-class cases.
 
 ## Known data issues (verified against the API, 2026-12-09)
 
@@ -309,6 +357,9 @@ stay in the library but are left out of combinations (`REDUNDANT_OF` in
   1,000 most liquid tickers have `type = null` (including AAPL, MSFT, GOOG), ETFs are labelled
   `INDEX`, and ADRs are not labelled at all. Filtering on `type == "CS"` would drop Apple from
   the 2010 universe. Phase 2 must fill in types from later records (same CIK/FIGI) or names.
+- **CIKs in snapshots and ticker details are often wrong** (another company's, an investment
+  manager's), sometimes for over a decade. Check them against EDGAR names before use
+  (`veyra.sec.ciks`).
 - **Snapshots miss some share classes** (e.g. GOOGL, LBTYA, DISCA in mid-2014). The bars are the
   source of truth for "was it trading"; snapshots add metadata only.
 - **Bars are keyed by ticker only**, so a reused symbol joins two securities together (COIN

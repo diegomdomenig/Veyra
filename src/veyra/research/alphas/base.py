@@ -72,15 +72,25 @@ class Ctx:
     """Lazily computed, cached derived panels. ``start_row`` lets expensive alphas skip rows
     that no evaluation window needs."""
 
-    def __init__(self, p: Panel, start_row: int = 0):
+    def __init__(self, p: Panel, start_row: int = 0, fund: dict[str, np.ndarray] | None = None):
         self.p = p
         self.start_row = start_row
         self._cache: dict[str, np.ndarray] = {}
+        self._fund = fund  # fundamentals given directly (tests); None reads veyra.research.fund
 
     def get(self, key: str, fn: Callable[[], np.ndarray]) -> np.ndarray:
         if key not in self._cache:
             self._cache[key] = fn()
         return self._cache[key]
+
+    # ---- fundamentals
+    def fund(self, item: str) -> np.ndarray:
+        """Point-in-time fundamental ``item`` (``veyra.research.fund.ITEMS``), NaN unknown."""
+        from veyra.research import fund
+
+        if self._fund is not None:
+            return self._fund.get(item, np.full(self.p.ret.shape, np.nan))
+        return self.get(f"fund_{item}", lambda: fund.load(self.p, [item])[item])
 
     # ---- universe and grouping
     @property
