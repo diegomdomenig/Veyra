@@ -274,4 +274,7 @@ over about 190 names a side. The holdout has not been run.
 3. **Point-in-time universe**: monthly top-1000 membership table. (done)
 4. **Research**: returns matrix, industry groups, PCA residual and pairs signals, vectorized
    backtester with costs. (framework done; the textbook signals do not survive 5 bps costs)
-5. Event-driven backtest, then paper trading.
+5. **Research platform and alpha library**: evaluation harness, risk and cost models, optimizer,
+   feature store, then the idea catalogue in waves. See
+   [docs/research_ideas.md](docs/research_ideas.md).
+6. Event-driven backtest, then paper trading.
