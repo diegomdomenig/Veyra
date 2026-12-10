@@ -79,6 +79,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bk.add_argument("--only", nargs="+", default=None, help="configurations to run (dev only)")
     bk.add_argument("--workers", type=int, default=None)
+
+    al = sub.add_parser("alpha", help="alpha library: evaluate alphas and write reports")
+    asub = al.add_subparsers(dest="action", required=True)
+    asub.add_parser("list", help="list registered alphas")
+    ae = asub.add_parser("eval", help="evaluate alphas (default: all) and update the reports")
+    ae.add_argument("names", nargs="*", help="alpha names (default: every registered alpha)")
+    ae.add_argument("--workers", type=int, default=6)
+    ae.add_argument(
+        "--pseudo-holdout",
+        action="store_true",
+        help="evaluate on 2020-2021 instead of 2012-2019 (finalists only; logged in reports/)",
+    )
+    ae.add_argument("--no-report", action="store_true", help="skip the library report")
+    asub.add_parser("report", help="rewrite reports/alpha_library.md from the registry")
     return p
 
 
@@ -148,6 +162,20 @@ def main(argv: list[str] | None = None) -> None:
         from veyra.research import report as research_report
 
         print(f"wrote {research_report.run(args.holdout, args.workers, args.only)}")
+    elif args.command == "alpha":
+        from veyra.research import library
+        from veyra.research.alphas import REGISTRY
+
+        window = "ph" if getattr(args, "pseudo_holdout", False) else "is"
+        if args.action == "list":
+            for a in sorted(REGISTRY.values(), key=lambda a: (a.family, a.name)):
+                print(f"{a.name:22s} {a.family} {a.idea:10s} {a.description}")
+        elif args.action == "eval":
+            library.run(args.names, window, args.workers, allow_ph=window == "ph")
+            if not args.no_report and window == "is":
+                print(f"wrote {library.report(window)}")
+        elif args.action == "report":
+            print(f"wrote {library.report(window)}")
     elif args.command == "qa":
         from veyra.qa import report
 

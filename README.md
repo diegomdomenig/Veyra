@@ -235,6 +235,43 @@ of the edge is in the first day. The two strategies correlate at 0.2; a 50/50 bl
 rescue them. Volatility is low (3-4% a year at gross exposure 1) because the book is spread
 over about 190 names a side. The holdout has not been run.
 
+## Alpha library (Phase 5)
+
+```sh
+uv run veyra alpha list                       # registered alphas, by family
+uv run veyra alpha eval                       # every alpha on 2012-2019 -> reports/alphas/*.md
+uv run veyra alpha eval rev_5d mom_12_1       # selected alphas
+uv run veyra alpha report                     # reports/alpha_library.md from the registry
+uv run veyra alpha eval NAME --pseudo-holdout # 2020-2021, finalists only (logged)
+```
+
+**Splits.** In-sample is 2012-2019 (earlier sessions are warm-up history only), the
+pseudo-holdout is 2020-2021 and is opened only for finalists (each run is appended to
+`reports/pseudo_holdout_log.md`), and 2022 onwards stays sealed.
+
+**Writing an alpha** (`veyra/research/alphas/`): a function of the panel and a `Ctx` that
+returns a session × security score, known at the close of that session, where higher means buy.
+Operators (`veyra.research.ops`) are point-in-time: rolling windows only look back, and
+cross-sectional ones only see the same session. `Ctx` caches shared inputs (log returns and
+their overnight / intraday / VWAP parts, market and industry returns, beta, volatility).
+
+```python
+@alpha("rev_5d", "A", "A9", "Minus the 5-session return", horizon="1w")
+def rev_5d(p, ctx):
+    return -ops.ts_sum(ctx.lr, 5)
+```
+
+**Evaluation** (`veyra.research.evaluate`): the score is ranked within the universe,
+neutralised by 2-digit SIC industry (or by the market), smoothed with EWMA half-lives 0, 2, 5,
+10 and 20 sessions (the best by net Sharpe is reported; every half-life counts as a trial),
+scaled to gross exposure 1 and backtested at same-close execution with 5 bps per side plus
+borrow. Each run reports rank IC and its decay over 1-20 sessions (Newey-West t), net and gross
+Sharpe, turnover, the one-day-late Sharpe, Sharpe under the size-dependent cost model at $100M
+(`veyra.research.costs`), long and short legs, beta, and results by year and by liquidity
+tercile. Every run is a trial in `data/research/registry/`, and the deflated Sharpe in
+`reports/alpha_library.md` counts all of them. The library report also shows the correlation
+of the alphas' returns and evaluates combinations of the signals.
+
 ## Known data issues (verified against the API, 2026-12-09)
 
 - **Historical `market_cap` from ticker details is wrong**: it multiplies an unadjusted

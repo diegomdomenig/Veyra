@@ -660,9 +660,9 @@ We will run thousands of experiments. Bailey–Borwein–López de Prado–Zhu s
   - One holdout evaluation per *research programme* (e.g. "daily GBDT v1", "event sleeve v1"), never per model.
   - Results are reported as they come out; nothing is fixed after looking at the holdout.
 - **Dev is split in two:**
-  - **2005–2018** for exploration and hyperparameter search.
-  - **2019–2021** as a pseudo-holdout, opened only for a shortlist of 3–5 finalists. It includes the 2020 COVID shock, which makes it a useful stress regime.
-- **Fundamental and text models** start later because their data does: exploration 2010–2017, pseudo-holdout 2018–2021.
+  - **2012–2019 (in-sample)** for exploration and hyperparameter search. Earlier years serve only as warm-up history for rolling signals, since the pre-2012 market (crisis, pre-decimalisation aftermath) is less like today's.
+  - **2020–2021 as a pseudo-holdout**, opened only for a shortlist of 3–5 finalists (`veyra alpha eval --pseudo-holdout`, logged in `reports/pseudo_holdout_log.md`). It includes the 2020 COVID shock, which makes it a useful stress regime.
+- **Fundamental and text models** use the same split where their data allows.
 - **News models** have shorter windows (Benzinga 2009+, Massive news 2016+), so these splits are adjusted per data source and documented.
 
 **4.2 Leakage controls**

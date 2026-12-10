@@ -9,7 +9,8 @@ Accounting, for each session t:
 - ``held[t] = weights[t - lag]``: the book after trading at close t;
 - gross P&L over session t+1: ``sum(held[t] * ret[t+1])`` (a missing bar earns 0);
 - turnover at close t: ``sum(|held[t] - held[t-1] * (1 + ret[t])|)``, i.e. trades against the
-  drifted book; cost = ``cost_bps`` per unit traded, per side;
+  drifted book; cost = ``cost_bps`` per unit traded, per side, or, with ``spread`` and
+  ``impact`` (see ``costs``), ``q * (spread + impact * sqrt(q * aum))`` per name traded q;
 - borrow: ``borrow_bps`` a year on the short book, charged per session held.
 Net return of session t+1 = P&L - cost at close t - borrow for holding from t to t+1.
 """
@@ -64,6 +65,9 @@ def run(
     borrow_bps: float = BORROW_BPS,
     lag: int = 0,
     suspect: np.ndarray | None = None,
+    spread: np.ndarray | None = None,
+    impact: np.ndarray | None = None,
+    aum: float = 100e6,
 ) -> Result:
     """Run the accounting above. ``weights`` and ``ret`` are (T, N) on the same rows."""
     if weights.shape != ret.shape:
@@ -84,8 +88,13 @@ def run(
     sus = (prev * r * suspect).sum(axis=1) if suspect is not None else np.zeros(T)
 
     drifted = prev * (1.0 + r)  # yesterday's book at today's close, before trading
-    traded = np.abs(held - drifted).sum(axis=1)  # trades at close t
-    cost_at_close = traded * cost_bps / 1e4
+    q = np.abs(held - drifted)  # trades at close t, per name
+    traded = q.sum(axis=1)
+    if spread is not None:
+        unit = spread + (0.0 if impact is None else impact * np.sqrt(q * aum))
+        cost_at_close = (q * np.nan_to_num(unit)).sum(axis=1)
+    else:
+        cost_at_close = traded * cost_bps / 1e4
     short_at_close = np.clip(-held, 0, None).sum(axis=1)
     borrow_at_close = short_at_close * borrow_bps / 1e4 / TRADING_DAYS
 
@@ -109,7 +118,12 @@ def run(
         n_long=(prev > 0).sum(axis=1),
         n_short=(prev < 0).sum(axis=1),
         suspect_pnl=sus,
-        meta={"cost_bps": cost_bps, "borrow_bps": borrow_bps, "lag": lag},
+        meta={
+            "cost_bps": "model" if spread is not None else cost_bps,
+            "borrow_bps": borrow_bps,
+            "lag": lag,
+            **({"aum": aum} if spread is not None else {}),
+        },
     )
 
 

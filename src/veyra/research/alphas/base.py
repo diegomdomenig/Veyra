@@ -1,0 +1,157 @@
+"""Alpha registry and the shared context alphas are computed from.
+
+An alpha is a function ``fn(p, ctx) -> (T, N) array``: a raw score per session and security,
+where row t may use panel rows up to and including t only (decided at the close of t). Larger
+means "buy". The evaluator (``veyra.research.evaluate``) restricts it to the universe, ranks
+and neutralises it, so alphas need not do that themselves.
+
+``Ctx`` caches quantities many alphas share (market return, industries, betas, residual
+returns), each computed from data up to row t only.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from veyra.research import ops
+from veyra.research.panel import Panel, market_return
+
+
+@dataclass(frozen=True)
+class Alpha:
+    name: str
+    family: str  # catalogue family letter, see docs/research_ideas.md
+    idea: str  # catalogue id(s), e.g. "A1"
+    description: str
+    fn: Callable[[Panel, Ctx], np.ndarray] = field(repr=False)
+    # Neutralisation applied by the evaluator: "industry" demeans within 2-digit SIC (default);
+    # "market" only demeans, for alphas whose bet is on industries themselves.
+    neutral: str = "industry"
+    horizon: str = ""
+
+
+REGISTRY: dict[str, Alpha] = {}
+
+
+def alpha(
+    name: str, family: str, idea: str, description: str, neutral: str = "industry",
+    horizon: str = "",
+):  # fmt: skip
+    def deco(fn):
+        if name in REGISTRY:
+            raise ValueError(f"alpha {name} registered twice")
+        REGISTRY[name] = Alpha(name, family, idea, description, fn, neutral, horizon)
+        return fn
+
+    return deco
+
+
+def get(name: str) -> Alpha:
+    if name not in REGISTRY:
+        raise KeyError(f"unknown alpha {name!r}; known: {', '.join(sorted(REGISTRY))}")
+    return REGISTRY[name]
+
+
+class Ctx:
+    """Lazily computed, cached derived panels. ``start_row`` lets expensive alphas skip rows
+    that no evaluation window needs."""
+
+    def __init__(self, p: Panel, start_row: int = 0):
+        self.p = p
+        self.start_row = start_row
+        self._cache: dict[str, np.ndarray] = {}
+
+    def get(self, key: str, fn: Callable[[], np.ndarray]) -> np.ndarray:
+        if key not in self._cache:
+            self._cache[key] = fn()
+        return self._cache[key]
+
+    # ---- universe and grouping
+    @property
+    def univ(self) -> np.ndarray:
+        """Tradable universe: members, one line per company."""
+        return self.p.primary
+
+    @property
+    def sic(self) -> np.ndarray:
+        """2-digit SIC as last known at each session (-1 before the first membership)."""
+
+        def f():
+            s = np.where(self.p.sic2 >= 0, self.p.sic2.astype(np.float64), np.nan)
+            return np.nan_to_num(ops.ffill(s), nan=-1).astype(np.int16)
+
+        return self.get("sic", f)
+
+    def group_mean(self, x: np.ndarray, key: str | None = None) -> np.ndarray:
+        """Mean of x over the members of each SIC group, given to every security of the group
+        (NaN for groups with fewer than 3 members that session)."""
+
+        def f():
+            out = np.full(x.shape, np.nan)
+            sic, mem = self.sic, self.p.member
+            for t in range(x.shape[0]):
+                ok = mem[t] & np.isfinite(x[t]) & (sic[t] >= 0)
+                if not ok.any():
+                    continue
+                g = sic[t, ok].astype(np.int64)
+                s = np.bincount(g, weights=x[t, ok], minlength=100)
+                c = np.bincount(g, minlength=100)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    mean = np.where(c >= 3, s / c, np.nan)
+                gi = sic[t].astype(np.int64)
+                out[t] = np.where(gi >= 0, mean[np.clip(gi, 0, None)], np.nan)
+            return out
+
+        return f() if key is None else self.get(key, f)
+
+    # ---- returns
+    @property
+    def lr(self) -> np.ndarray:
+        """Log total return."""
+        return self.get("lr", lambda: np.log1p(self.p.ret))
+
+    @property
+    def lr_on(self) -> np.ndarray:
+        return self.get("lr_on", lambda: np.log1p(self.p.r_on))
+
+    @property
+    def lr_id(self) -> np.ndarray:
+        return self.get("lr_id", lambda: np.log1p(self.p.r_id))
+
+    @property
+    def lr_vwap(self) -> np.ndarray:
+        return self.get("lr_vwap", lambda: np.log1p(self.p.r_vwap))
+
+    @property
+    def mkt(self) -> np.ndarray:
+        """Equal-weighted member return, (T,)."""
+        return self.get("mkt", lambda: market_return(self.p))
+
+    @property
+    def beta(self) -> np.ndarray:
+        """252-session beta on the equal-weighted market."""
+        return self.get("beta", lambda: ops.ts_beta(self.p.ret, self.mkt, 252, 120))
+
+    @property
+    def ind_lr(self) -> np.ndarray:
+        """Industry (2-digit SIC) mean log return."""
+        return self.group_mean(self.lr, "ind_lr")
+
+    @property
+    def rel_lr(self) -> np.ndarray:
+        """Log return relative to the industry mean."""
+        return self.get("rel_lr", lambda: self.lr - self.ind_lr)
+
+    @property
+    def vol63(self) -> np.ndarray:
+        return self.get("vol63", lambda: ops.ts_std(self.lr, 63))
+
+    def dv_mean(self, w: int) -> np.ndarray:
+        return self.get(f"dv{w}", lambda: ops.ts_mean(self.p.dv, w))
+
+    def rank(self, x: np.ndarray) -> np.ndarray:
+        """Cross-sectional rank in [-0.5, 0.5] over today's universe."""
+        return ops.cs_rank(x, self.univ)

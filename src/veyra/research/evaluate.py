@@ -1,0 +1,326 @@
+"""Alpha evaluation harness: one standard tear sheet per alpha, every run logged.
+
+Pipeline for an alpha's raw score (T, N):
+1. restrict to the tradable universe (members, one line per company) and rank each session;
+2. neutralise: demean within 2-digit SIC (``industry``) or overall (``market``);
+3. smooth with an EWMA of half-life h (h = 0 means none), re-neutralise, scale to gross 1
+   (half long, half short): these are the target weights, traded at the same close;
+4. backtest at the headline 5 bps per side (and with the name-level cost model, and with a
+   one-session lag), and measure the rank IC of the unsmoothed score against returns 1..20
+   sessions ahead.
+
+Only the window being evaluated is reported, and forward returns past its end are not used,
+so an in-sample run never sees pseudo-holdout returns. Every evaluation is appended to the
+trial registry (``data/research/registry``), which the deflated Sharpe uses to count trials.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import subprocess
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+import numpy as np
+import polars as pl
+
+from veyra import config
+from veyra.research import backtest, ops, stats
+from veyra.research.alphas import Alpha, Ctx
+from veyra.research.panel import WINDOWS, Panel
+
+log = logging.getLogger(__name__)
+
+HALFLIVES = (0, 2, 5, 10, 20)
+COST_BPS = 5.0
+DECAY_MAX = 20
+MIN_NAMES_IC = 50
+REGISTRY_DIR = config.DATA_DIR / "research" / "registry"
+RUNS_PATH = REGISTRY_DIR / "runs.parquet"
+ANN = backtest.TRADING_DAYS
+
+
+@dataclass
+class Evaluation:
+    alpha: Alpha
+    window: str
+    start: str
+    end: str
+    summary: dict
+    by_halflife: list[dict]
+    decay: list[float]
+    by_year: list[dict]
+    by_size: dict
+    pnl: pl.DataFrame  # date + net/gross per half-life, window rows only
+    meta: dict = field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------- building blocks
+
+
+def neutralise(x: np.ndarray, univ: np.ndarray, sic: np.ndarray, neutral: str) -> np.ndarray:
+    m = univ & np.isfinite(x)
+    if neutral == "industry":
+        return ops.cs_demean(x, m, sic)
+    if neutral == "market":
+        return ops.cs_demean(x, m)
+    raise ValueError(f"unknown neutralisation {neutral!r}")
+
+
+def prepare(raw: np.ndarray, ctx: Ctx, neutral: str) -> np.ndarray:
+    """Universe-restricted, ranked and neutralised score; NaN outside the universe."""
+    m = ctx.univ & np.isfinite(raw)
+    return neutralise(ops.cs_rank(raw, m), ctx.univ, ctx.sic, neutral)
+
+
+def weights(x: np.ndarray, ctx: Ctx, neutral: str, halflife: float) -> np.ndarray:
+    s = ops.ewm(x, halflife) if halflife else x
+    s = np.where(ctx.univ, s, np.nan)
+    return ops.cs_scale(neutralise(s, ctx.univ, ctx.sic, neutral), 1.0)
+
+
+def rank_ic(x: np.ndarray, fwd: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
+    """Per-row Spearman correlation of x and fwd over names where both are finite."""
+    m = np.isfinite(x) & np.isfinite(fwd)
+    if mask is not None:
+        m &= mask
+    rx, rf = ops.cs_rank(x, m), ops.cs_rank(fwd, m)
+    rx, rf = np.where(m, rx, 0.0), np.where(m, rf, 0.0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ic = (rx * rf).sum(axis=1) / np.sqrt((rx * rx).sum(axis=1) * (rf * rf).sum(axis=1))
+    ic[m.sum(axis=1) < MIN_NAMES_IC] = np.nan
+    return ic
+
+
+def _forward(ret: np.ndarray, k: int, last_row: int) -> np.ndarray:
+    """fwd[t] = ret[t + k], NaN where t + k is past ``last_row``."""
+    f = np.full(ret.shape, np.nan)
+    f[: ret.shape[0] - k] = ret[k:]
+    f[max(last_row - k + 1, 0) :] = np.nan
+    return f
+
+
+def _sharpe(r: np.ndarray) -> float:
+    sd = r.std(ddof=1)
+    return float(r.mean() / sd * np.sqrt(ANN)) if sd > 0 else float("nan")
+
+
+def _git_rev() -> str:
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+            cwd=config.PROJECT_ROOT, timeout=5,
+        ).stdout.strip()  # fmt: skip
+    except Exception:
+        return ""
+
+
+# --------------------------------------------------------------------------- evaluation
+
+
+def evaluate(
+    a: Alpha,
+    p: Panel,
+    ctx: Ctx,
+    window: str = "is",
+    *,
+    halflives: tuple[float, ...] = HALFLIVES,
+    cost_model: dict[str, np.ndarray] | None = None,
+    raw: np.ndarray | None = None,
+) -> Evaluation:
+    t0 = time.time()
+    start, end = WINDOWS[window]
+    lo, hi = p.index(start), p.index(end)
+    if p.dates[lo] < np.datetime64(start, "D"):
+        lo += 1
+    rows = slice(lo, hi + 1)
+    dates = p.dates[rows]
+
+    raw = a.fn(p, ctx) if raw is None else raw
+    x = prepare(raw, ctx, a.neutral)
+    coverage = float(np.nanmean(np.isfinite(x[rows]).sum(axis=1) / ctx.univ[rows].sum(axis=1)))
+
+    # --- information coefficient (unsmoothed score)
+    decay = []
+    ic1 = None
+    for k in range(1, DECAY_MAX + 1):
+        ic = rank_ic(x[rows], _forward(p.ret, k, hi)[rows])
+        decay.append(float(np.nanmean(ic)))
+        if k == 1:
+            ic1 = ic
+    ic_mean = float(np.nanmean(ic1))
+    ic_sd = float(np.nanstd(ic1))
+    ic_t = stats.newey_west_t(ic1, 10)
+
+    # --- portfolios
+    mkt = ctx.mkt
+    by_h = []
+    pnl_cols = {"date": dates}
+    results = {}
+    for h in halflives:
+        w = weights(x, ctx, a.neutral, h)
+        res = backtest.run(w, p.ret, p.dates, cost_bps=COST_BPS, suspect=p.suspect)
+        wr = res.window(dates[0], dates[-1])
+        results[h] = (w, wr)
+        st = backtest.stats(wr, mkt[rows])
+        by_h.append(
+            {
+                "halflife": h,
+                "sharpe_net": st["sharpe"],
+                "sharpe_gross": _sharpe(wr.gross),
+                "ann_ret_net": st["ann_return"],
+                "ann_ret_gross": st["gross_ann_return"],
+                "cost_ann": st["cost_ann"],
+                "turnover": st["turnover_daily"],
+                "beta": st.get("beta", float("nan")),
+            }
+        )
+        pnl_cols[f"net_h{h:g}"] = wr.net
+        pnl_cols[f"gross_h{h:g}"] = wr.gross
+    best = max(by_h, key=lambda r: np.nan_to_num(r["sharpe_net"], nan=-9))
+    h_best = best["halflife"]
+    w_best, wr_best = results[h_best]
+
+    # --- sensitivities of the headline configuration
+    lag1 = backtest.run(w_best, p.ret, p.dates, cost_bps=COST_BPS, lag=1, suspect=p.suspect)
+    lag1 = lag1.window(dates[0], dates[-1])
+    model = None
+    if cost_model is not None:
+        model = backtest.run(w_best, p.ret, p.dates, suspect=p.suspect, **cost_model)
+        model = model.window(dates[0], dates[-1])
+
+    # legs: excess return over the equal-weighted market of each side
+    held_prev = np.zeros_like(w_best)
+    held_prev[1:] = w_best[:-1]
+    ex = np.nan_to_num(p.ret - mkt[:, None])
+    long_leg = (np.clip(held_prev, 0, None) * ex).sum(axis=1)[rows]
+    short_leg = (np.clip(held_prev, None, 0) * ex).sum(axis=1)[rows]
+
+    # --- by year and by liquidity tercile
+    years = dates.astype("datetime64[Y]").astype(int) + 1970
+    by_year = []
+    for y in np.unique(years):
+        sel = years == y
+        by_year.append(
+            {
+                "year": int(y),
+                "ic": float(np.nanmean(ic1[sel])),
+                "sharpe_net": _sharpe(wr_best.net[sel]),
+                "sharpe_gross": _sharpe(wr_best.gross[sel]),
+            }
+        )
+    liq = ctx.rank(ctx.dv_mean(63))[rows]
+    fwd1 = _forward(p.ret, 1, hi)[rows]
+    by_size = {}
+    for name, (a_, b_) in {
+        "low": (-0.51, -1 / 6),
+        "mid": (-1 / 6, 1 / 6),
+        "high": (1 / 6, 0.51),
+    }.items():
+        ic = rank_ic(x[rows], fwd1, (liq >= a_) & (liq < b_))
+        by_size[name] = float(np.nanmean(ic))
+
+    pos_years = float(np.mean([r["ic"] > 0 for r in by_year])) if by_year else float("nan")
+    summary = {
+        "ic_mean": ic_mean,
+        "ic_ir_ann": ic_mean / ic_sd * np.sqrt(ANN) if ic_sd > 0 else float("nan"),
+        "ic_t_nw": ic_t,
+        "ic_pos_years": pos_years,
+        "coverage": coverage,
+        "halflife": h_best,
+        "sharpe_net": best["sharpe_net"],
+        "sharpe_gross": best["sharpe_gross"],
+        "sharpe_gross_h0": by_h[0]["sharpe_gross"],
+        "ann_ret_net": best["ann_ret_net"],
+        "turnover": best["turnover"],
+        "sharpe_net_lag1": _sharpe(lag1.net),
+        "sharpe_net_model": _sharpe(model.net) if model is not None else float("nan"),
+        "cost_model_ann": float(model.cost.mean() * ANN) if model is not None else float("nan"),
+        "long_leg_ann": float(long_leg.mean() * ANN),
+        "short_leg_ann": float(short_leg.mean() * ANN),
+        "beta": best["beta"],
+    }
+    pnl = pl.DataFrame(pnl_cols).with_columns(pl.col("date").cast(pl.Date))
+    pnl = pnl.with_columns(
+        pl.Series("net_best", wr_best.net), pl.Series("gross_best", wr_best.gross)
+    )
+    log.info("%s %s: net Sharpe %.2f (h=%g) in %.0fs", a.name, window, best["sharpe_net"],
+             h_best, time.time() - t0)  # fmt: skip
+    return Evaluation(
+        alpha=a, window=window, start=str(dates[0]), end=str(dates[-1]), summary=summary,
+        by_halflife=by_h, decay=decay, by_year=by_year, by_size=by_size, pnl=pnl,
+        meta={"seconds": round(time.time() - t0, 1)},
+    )  # fmt: skip
+
+
+# --------------------------------------------------------------------------- registry
+
+
+def config_hash(a: Alpha, halflives) -> str:
+    src = a.fn.__code__.co_code + repr(a.fn.__code__.co_consts).encode()
+    blob = json.dumps({"neutral": a.neutral, "halflives": list(halflives)}).encode() + src
+    return hashlib.sha1(blob).hexdigest()[:12]
+
+
+def record(ev: Evaluation, halflives=HALFLIVES) -> str:
+    """Append the evaluation to the trial registry and store its daily P&L."""
+    REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
+    h = config_hash(ev.alpha, halflives)
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    rev = _git_rev()
+    rows = [
+        {
+            "created": now,
+            "git": rev,
+            "alpha": ev.alpha.name,
+            "family": ev.alpha.family,
+            "idea": ev.alpha.idea,
+            "window": ev.window,
+            "config": h,
+            "neutral": ev.alpha.neutral,
+            "halflife": float(r["halflife"]),
+            "headline": r["halflife"] == ev.summary["halflife"],
+            "sharpe_net": float(r["sharpe_net"]),
+            "sharpe_gross": float(r["sharpe_gross"]),
+            "turnover": float(r["turnover"]),
+            "ic_mean": ev.summary["ic_mean"],
+            "ic_t_nw": ev.summary["ic_t_nw"],
+        }  # fmt: skip
+        for r in ev.by_halflife
+    ]
+    new = pl.DataFrame(rows)
+    if RUNS_PATH.exists():
+        new = pl.concat([pl.read_parquet(RUNS_PATH), new], how="diagonal_relaxed")
+    new.write_parquet(RUNS_PATH)
+    pdir = REGISTRY_DIR / "pnl" / ev.window
+    pdir.mkdir(parents=True, exist_ok=True)
+    ev.pnl.write_parquet(pdir / f"{ev.alpha.name}.parquet")
+    summ = REGISTRY_DIR / f"summary_{ev.window}.parquet"
+    row = pl.DataFrame(
+        [{"alpha": ev.alpha.name, "family": ev.alpha.family, "idea": ev.alpha.idea,
+          "neutral": ev.alpha.neutral, "config": h, "created": now, "git": rev,
+          **{k: float(v) for k, v in ev.summary.items()},
+          "decay": json.dumps([round(d, 5) for d in ev.decay]),
+          "by_size": json.dumps(ev.by_size), "by_year": json.dumps(ev.by_year)}]
+    )  # fmt: skip
+    if summ.exists():
+        old = pl.read_parquet(summ).filter(pl.col("alpha") != ev.alpha.name)
+        row = pl.concat([old, row], how="diagonal_relaxed")
+    row.write_parquet(summ)
+    return h
+
+
+def trials(window: str = "is") -> pl.DataFrame:
+    """Every configuration ever evaluated in the window (one row per alpha config and
+    half-life, latest run kept)."""
+    if not RUNS_PATH.exists():
+        return pl.DataFrame()
+    return (
+        pl.read_parquet(RUNS_PATH)
+        .filter(pl.col("window") == window)
+        .sort("created")
+        .unique(["alpha", "config", "halflife"], keep="last")
+    )

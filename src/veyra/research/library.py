@@ -1,0 +1,340 @@
+"""Run alphas through the evaluation harness and write the reports.
+
+- ``run(names, window)`` evaluates alphas in parallel worker processes, records every
+  evaluation in the trial registry and writes a tear sheet per alpha to ``reports/alphas/``.
+  Each alpha's prepared (ranked, neutralised) score is saved to ``data/research/scores/`` so
+  combinations can be built without recomputing.
+- ``report(window)`` writes ``reports/alpha_library.md``: every alpha side by side, deflated
+  Sharpe against the number of trials, P&L correlations, and equal-weight combinations
+  (of P&L streams, and of the signals themselves so that trades net out).
+
+The pseudo-holdout window ("ph") may only be evaluated with ``allow_ph=True``; each such run
+is appended to ``reports/pseudo_holdout_log.md``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from datetime import UTC, datetime
+
+import numpy as np
+import polars as pl
+
+from veyra import config
+from veyra.research import evaluate, ops, panel, stats
+from veyra.research.alphas import REGISTRY, Alpha, Ctx, get
+
+log = logging.getLogger(__name__)
+
+SCORES_DIR = config.DATA_DIR / "research" / "scores"
+ALPHA_REPORTS = config.REPORTS_DIR / "alphas"
+LIBRARY_REPORT = config.REPORTS_DIR / "alpha_library.md"
+PH_LOG = config.REPORTS_DIR / "pseudo_holdout_log.md"
+WARMUP = 300  # sessions of look-back computed before the first evaluated session
+
+_P: panel.Panel | None = None
+_CTX: Ctx | None = None
+_CM: dict | None = None
+
+
+def _setup() -> tuple[panel.Panel, Ctx, dict]:
+    global _P, _CTX, _CM
+    if _P is None:
+        from veyra.research import costs
+
+        _P = panel.cached()
+        _CTX = Ctx(_P, start_row=max(_P.index(panel.IS_START) - WARMUP, 0))
+        _CM = costs.model(_P)
+    return _P, _CTX, _CM
+
+
+def _work(name: str, window: str) -> evaluate.Evaluation:
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+    p, ctx, cm = _setup()
+    a = get(name)
+    raw = a.fn(p, ctx)
+    ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw)
+    SCORES_DIR.mkdir(parents=True, exist_ok=True)
+    x = evaluate.prepare(raw, ctx, a.neutral).astype(np.float32)
+    np.save(SCORES_DIR / f"{name}.npy", x)
+    return ev
+
+
+def run(names: list[str] | None, window: str = "is", workers: int = 6, allow_ph: bool = False):
+    if window == "ph" and not allow_ph:
+        raise PermissionError("the pseudo-holdout is opened only for finalists (allow_ph=True)")
+    names = names if names else sorted(REGISTRY)
+    for n in names:
+        get(n)
+    out = []
+    if workers <= 1 or len(names) == 1:
+        for n in names:
+            out.append(_work(n, window))
+    else:
+        os.environ["OPENBLAS_NUM_THREADS"] = "2"
+        with ProcessPoolExecutor(max_workers=min(workers, len(names))) as ex:
+            futs = {ex.submit(_work, n, window): n for n in names}
+            for f in as_completed(futs):
+                out.append(f.result())
+    for ev in sorted(out, key=lambda e: e.alpha.name):
+        evaluate.record(ev)
+        write_tearsheet(ev)
+        if window == "ph":
+            _log_ph(ev)
+    return out
+
+
+def _log_ph(ev: evaluate.Evaluation) -> None:
+    new = not PH_LOG.exists()
+    with PH_LOG.open("a", encoding="utf-8") as f:
+        if new:
+            f.write(
+                "# Pseudo-holdout log (2020-2021)\n\nEvery evaluation on the pseudo-holdout.\n\n"
+            )
+            f.write(
+                "| when (UTC) | alpha | net Sharpe | gross Sharpe | half-life |\n|---|---|---|---|---|\n"
+            )
+        s = ev.summary
+        f.write(
+            f"| {datetime.now(UTC):%Y-%m-%d %H:%M} | {ev.alpha.name} | {s['sharpe_net']:.2f} | "
+            f"{s['sharpe_gross']:.2f} | {s['halflife']:g} |\n"
+        )
+
+
+# --------------------------------------------------------------------------- tear sheet
+
+
+def _f(x, nd=2, pct=False) -> str:
+    if x is None or not np.isfinite(x):
+        return "n/a"
+    return f"{x * 100:.{nd}f}%" if pct else f"{x:.{nd}f}"
+
+
+def write_tearsheet(ev: evaluate.Evaluation) -> None:
+    a, s = ev.alpha, ev.summary
+    ALPHA_REPORTS.mkdir(parents=True, exist_ok=True)
+    L = [
+        f"# {a.name}",
+        "",
+        f"{a.description}.",
+        "",
+        f"Family {a.family}, catalogue idea {a.idea}; neutralisation: {a.neutral}; "
+        f"window {ev.window} ({ev.start} to {ev.end}); traded at the same close; "
+        f"gross exposure 1 (half long, half short).",
+        "",
+        "## Summary",
+        "",
+        "| metric | value |",
+        "|---|---|",
+        f"| rank IC (1 session ahead), mean | {_f(s['ic_mean'], 4)} |",
+        f"| IC information ratio, annualised | {_f(s['ic_ir_ann'])} |",
+        f"| IC t-stat (Newey-West, 10 lags) | {_f(s['ic_t_nw'])} |",
+        f"| years with positive IC | {_f(s['ic_pos_years'], 0, True)} |",
+        f"| best smoothing half-life (sessions) | {s['halflife']:g} |",
+        f"| Sharpe, gross, unsmoothed | {_f(s['sharpe_gross_h0'])} |",
+        f"| Sharpe, gross, best half-life | {_f(s['sharpe_gross'])} |",
+        f"| **Sharpe, net of 5 bps/side** | **{_f(s['sharpe_net'])}** |",
+        f"| Sharpe, net, traded one session later | {_f(s['sharpe_net_lag1'])} |",
+        f"| Sharpe, net of the cost model ($100M) | {_f(s['sharpe_net_model'])} |",
+        f"| annual return, net of 5 bps | {_f(s['ann_ret_net'], 2, True)} |",
+        f"| daily turnover | {_f(s['turnover'], 1, True)} |",
+        f"| cost-model cost a year | {_f(s['cost_model_ann'], 2, True)} |",
+        f"| long leg / short leg excess return a year | {_f(s['long_leg_ann'], 2, True)} / {_f(s['short_leg_ann'], 2, True)} |",
+        f"| beta to the equal-weighted market | {_f(s['beta'])} |",
+        f"| universe coverage | {_f(s['coverage'], 0, True)} |",
+        "",
+        "## Smoothing (EWMA half-life of the score)",
+        "",
+        "| half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in ev.by_halflife:
+        L.append(
+            f"| {r['halflife']:g} | {_f(r['sharpe_net'])} | {_f(r['sharpe_gross'])} | "
+            f"{_f(r['ann_ret_net'], 2, True)} | {_f(r['cost_ann'], 2, True)} | {_f(r['turnover'], 1, True)} |"
+        )
+    L += [
+        "",
+        "## IC decay (rank IC against the return k sessions ahead)",
+        "",
+        "| k | " + " | ".join(str(k) for k in range(1, len(ev.decay) + 1)) + " |",
+        "|---|" + "---|" * len(ev.decay),
+        "| IC x 100 | " + " | ".join(f"{d * 100:.2f}" for d in ev.decay) + " |",
+        "",
+        "## By year (best half-life)",
+        "",
+        "| year | IC x 100 | Sharpe gross | Sharpe net |",
+        "|---|---|---|---|",
+    ]
+    for r in ev.by_year:
+        L.append(
+            f"| {r['year']} | {r['ic'] * 100:.2f} | {_f(r['sharpe_gross'])} | {_f(r['sharpe_net'])} |"
+        )
+    L += [
+        "",
+        "## IC by liquidity tercile (63-session dollar volume)",
+        "",
+        "| low | mid | high |",
+        "|---|---|---|",
+        "| " + " | ".join(f"{ev.by_size[k] * 100:.2f}" for k in ("low", "mid", "high")) + " |",
+        "",
+    ]
+    (ALPHA_REPORTS / f"{a.name}.md").write_text("\n".join(L), encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- library report
+
+
+def _load_pnl(window: str, names: list[str], col: str) -> pl.DataFrame:
+    frames = []
+    for n in names:
+        path = evaluate.REGISTRY_DIR / "pnl" / window / f"{n}.parquet"
+        if path.exists():
+            frames.append(pl.read_parquet(path).select("date", pl.col(col).alias(n)))
+    out = frames[0]
+    for f in frames[1:]:
+        out = out.join(f, on="date", how="full", coalesce=True)
+    return out.sort("date").fill_null(0.0)
+
+
+def _combo_sharpe(M: np.ndarray) -> float:
+    """Sharpe of an equal-risk average of the columns of M (each scaled to unit vol)."""
+    sd = M.std(axis=0, ddof=1)
+    Z = M / np.where(sd > 0, sd, 1.0)
+    c = Z.mean(axis=1)
+    return float(c.mean() / c.std(ddof=1) * np.sqrt(evaluate.ANN))
+
+
+def signal_combo(names: list[str], window: str = "is") -> evaluate.Evaluation:
+    """Equal-weight combination of the prepared scores (z-scored per session), evaluated as
+    one alpha: trades of different signals net out before costs."""
+    p, ctx, cm = _setup()
+    acc = np.zeros((p.T, p.N))
+    n = np.zeros((p.T, p.N))
+    for name in names:
+        x = np.load(SCORES_DIR / f"{name}.npy").astype(np.float64)
+        z = ops.cs_zscore(x, ctx.univ)
+        ok = np.isfinite(z)
+        acc += np.where(ok, z, 0)
+        n += ok
+    raw = np.where(n > 0, acc / np.maximum(n, 1), np.nan)
+    a = Alpha(
+        name=f"combo_{len(names)}", family="combo", idea="-",
+        description="Equal-weight combination of: " + ", ".join(names),
+        fn=lambda p_, c_: raw, neutral="industry",
+    )  # fmt: skip
+    return evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw)
+
+
+def report(window: str = "is") -> str:
+    summ_path = evaluate.REGISTRY_DIR / f"summary_{window}.parquet"
+    if not summ_path.exists():
+        raise FileNotFoundError("no evaluations yet: run `veyra alpha eval` first")
+    summ = pl.read_parquet(summ_path).filter(pl.col("alpha").is_in(list(REGISTRY)))
+    names = summ.sort("family", "alpha")["alpha"].to_list()
+
+    tr = evaluate.trials(window)
+    n_trials = tr.height
+    sr_daily = (tr["sharpe_net"] / np.sqrt(evaluate.ANN)).to_numpy()
+    sr_var = float(np.nanvar(sr_daily)) if n_trials > 1 else 0.0
+
+    net = _load_pnl(window, names, "net_best")
+    gross = _load_pnl(window, names, "gross_best")
+    G = gross.select(names).to_numpy()
+    N = net.select(names).to_numpy()
+    dsr = {n: stats.deflated_sharpe(N[:, i], n_trials, sr_var) for i, n in enumerate(names)}
+
+    rows = summ.sort("sharpe_net", descending=True)
+    L = [
+        "# Alpha library",
+        "",
+        f"Window: **{window}** ({net['date'].min()} to {net['date'].max()}). Same-close "
+        "execution, gross exposure 1, ranked and neutralised within the top-1000 universe "
+        "(one line per company). Net Sharpe is at 5 bps per side plus 50 bps a year borrow on "
+        "the short book, using the best of the EWMA smoothing half-lives "
+        f"{', '.join(f'{h:g}' for h in evaluate.HALFLIVES)} (that choice is counted as trials). "
+        "The cost-model column uses name-level spread and square-root impact at $100M "
+        "(see `research/costs.py`; spreads are provisional until calibrated on quotes).",
+        "",
+        f"Trials so far in this window: **{n_trials}** (alpha configurations x half-lives). "
+        "DSR is the deflated Sharpe: the probability that the alpha's net Sharpe beats the "
+        "best of that many zero-skill trials; the protocol asks for > 0.95.",
+        "",
+        "| alpha | idea | IC x100 | IC t | IC+ yrs | h | turnover | SR gross h0 | SR gross | **SR net** | SR lag1 | SR model | DSR |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in rows.iter_rows(named=True):
+        L.append(
+            f"| [{r['alpha']}](alphas/{r['alpha']}.md) | {r['idea']} | {r['ic_mean'] * 100:.2f} | "
+            f"{_f(r['ic_t_nw'], 1)} | {_f(r['ic_pos_years'], 0, True)} | {r['halflife']:g} | "
+            f"{_f(r['turnover'], 1, True)} | {_f(r['sharpe_gross_h0'])} | {_f(r['sharpe_gross'])} | "
+            f"**{_f(r['sharpe_net'])}** | {_f(r['sharpe_net_lag1'])} | {_f(r['sharpe_net_model'])} | "
+            f"{_f(dsr[r['alpha']])} |"
+        )
+
+    # correlations of gross P&L
+    C = np.corrcoef(G.T)
+    L += [
+        "",
+        "## Correlation of daily gross P&L",
+        "",
+        "| | " + " | ".join(names) + " |",
+        "|---|" + "---|" * len(names),
+    ]
+    for i, n in enumerate(names):
+        L.append(f"| {n} | " + " | ".join(f"{C[i, j]:.2f}" for j in range(len(names))) + " |")
+    off = C[np.triu_indices(len(names), 1)]
+    L += [
+        "",
+        f"Mean pairwise correlation: {off.mean():.2f}; median |corr|: {np.median(np.abs(off)):.2f}.",
+    ]
+
+    # combinations
+    pos = [n for n in names if summ.filter(pl.col("alpha") == n)["ic_t_nw"][0] > 2]
+    L += [
+        "",
+        "## Combinations (equal weight, in-sample selection where noted)",
+        "",
+        "| combination | names | Sharpe gross | Sharpe net |",
+        "|---|---|---|---|",
+        f"| P&L streams, all alphas | {len(names)} | {_combo_sharpe(G):.2f} | {_combo_sharpe(N):.2f} |",
+    ]
+    if len(pos) >= 2:
+        idx = [names.index(n) for n in pos]
+        L.append(
+            f"| P&L streams, IC t > 2 (selected in-sample) | {len(pos)} | "
+            f"{_combo_sharpe(G[:, idx]):.2f} | {_combo_sharpe(N[:, idx]):.2f} |"
+        )
+    combos = {"all alphas": names}
+    if len(pos) >= 2:
+        combos["IC t > 2 (selected in-sample)"] = pos
+    for label, members in combos.items():
+        ev = signal_combo(members, window)
+        evaluate.record(ev)
+        s = ev.summary
+        L.append(
+            f"| Signals averaged, {label} | {len(members)} | {_f(s['sharpe_gross'])} | "
+            f"{_f(s['sharpe_net'])} (h={s['halflife']:g}, turnover {_f(s['turnover'], 1, True)}, "
+            f"model {_f(s['sharpe_net_model'])}) |"
+        )
+    L += [
+        "",
+        "Signal combinations are where trades of different alphas net out, so they show what "
+        "breadth buys after costs. Selection by in-sample IC t makes the second rows optimistic.",
+        "",
+    ]
+    LIBRARY_REPORT.parent.mkdir(parents=True, exist_ok=True)
+    LIBRARY_REPORT.write_text("\n".join(L), encoding="utf-8")
+    return str(LIBRARY_REPORT)
+
+
+def summary_json(window: str = "is") -> str:
+    p = evaluate.REGISTRY_DIR / f"summary_{window}.parquet"
+    return (
+        json.dumps(pl.read_parquet(p).select("alpha", "sharpe_net").to_dicts())
+        if p.exists()
+        else "[]"
+    )

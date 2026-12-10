@@ -24,8 +24,16 @@ from veyra.clean import identity, prices
 log = logging.getLogger(__name__)
 
 DEV_START = date(2005, 1, 3)  # first session with a universe (formed 2004-12-31)
-DEV_END = date(2021, 12, 31)  # last session of the development period
+DEV_END = date(2021, 12, 31)  # last session before the holdout (Phase 4 development period)
 HOLDOUT_START = date(2022, 1, 3)  # first session of the holdout
+
+# Alpha research windows (decided 2026-12-10). Earlier sessions are only used as look-back
+# history for signals; results are never reported on them.
+IS_START = date(2012, 1, 3)  # in-sample: exploration and tuning
+IS_END = date(2019, 12, 31)
+PH_START = date(2020, 1, 2)  # pseudo-holdout: opened only for finalists
+PH_END = date(2021, 12, 31)
+WINDOWS = {"is": (IS_START, IS_END), "ph": (PH_START, PH_END)}
 
 
 @dataclass
@@ -41,6 +49,21 @@ class Panel:
     sic2: np.ndarray  # (T, N) int16, 2-digit SIC as of the formation date; -1 unknown
     cik: list[str | None]  # (N,) latest CIK, to recognise two lines of one company
     formation: np.ndarray  # (T,) bool, session is a universe formation date
+    # Bar detail (float32). Prices are as traded that session (not split-adjusted): use them
+    # within a session only, or through the return series below across sessions.
+    open: np.ndarray | None = None
+    high: np.ndarray | None = None
+    low: np.ndarray | None = None
+    close: np.ndarray | None = None  # repaired close (``close_clean``)
+    vwap: np.ndarray | None = None
+    volume: np.ndarray | None = None
+    trades: np.ndarray | None = None  # number of transactions
+    split: np.ndarray | None = None  # new shares per old share taking effect this session
+    div: np.ndarray | None = None  # cash dividend per share going ex this session
+    # Return decomposition (float64). (1 + r_on) * (1 + r_id) = 1 + ret exactly.
+    r_on: np.ndarray | None = None  # previous close -> open, with split and dividend
+    r_id: np.ndarray | None = None  # open -> close
+    r_vwap: np.ndarray | None = None  # previous VWAP -> VWAP, with split and dividend
 
     @property
     def T(self) -> int:  # noqa: N802
@@ -101,6 +124,21 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
         .filter(
             pl.col("security_id").is_in(ids) & pl.col("date").is_between(first, cal["date"].max())
         )
+        .sort("security_id", "date")
+        .with_columns(
+            pl.col("close_clean").shift(1).over("security_id").alias("_pc"),
+            pl.col("vwap").shift(1).over("security_id").alias("_pv"),
+            pl.when(pl.col("open") > 0).then(pl.col("open")).alias("_o"),
+        )
+        .with_columns(
+            (
+                (pl.col("_o") * pl.col("split_factor") + pl.col("dividend")) / pl.col("_pc") - 1
+            ).alias("r_on"),
+            (
+                (pl.col("vwap") * pl.col("split_factor") + pl.col("dividend")) / pl.col("_pv") - 1
+            ).alias("r_vwap"),
+        )
+        .with_columns(((1 + pl.col("ret")) / (1 + pl.col("r_on")) - 1).alias("r_id"))
         .select(
             "date",
             "security_id",
@@ -108,6 +146,18 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
             pl.col("tr_index").log().alias("logp"),
             "dollar_volume",
             "ret_suspect",
+            "open",
+            "high",
+            "low",
+            pl.col("close_clean").alias("close"),
+            "vwap",
+            "volume",
+            pl.col("transactions").cast(pl.Float64).alias("trades"),
+            pl.col("split_factor").alias("split"),
+            pl.col("dividend").alias("div"),
+            "r_on",
+            "r_id",
+            "r_vwap",
         )
         .collect()
     )
@@ -134,6 +184,8 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
     forms = set(u["formation_date"].unique().to_list())
     dates = cal["date"].to_numpy().astype("datetime64[D]")
     formation = np.array([d in forms for d in cal["date"].to_list()])
+    extra = {c: arr(bars, c, np.float32, None) for c in BAR_COLS}
+    extra |= {c: arr(bars, c, np.float64, None) for c in RET_COLS}
     return Panel(
         dates=dates,
         ids=ids,
@@ -146,7 +198,29 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
         sic2=sic2,
         cik=[cik_of.get(i) for i in ids],
         formation=formation,
+        **extra,
     )
+
+
+BAR_COLS = ("open", "high", "low", "close", "vwap", "volume", "trades", "split", "div")
+RET_COLS = ("r_on", "r_id", "r_vwap")
+CACHE_VERSION = 3  # bump when the panel's content changes
+
+
+def cached(end: date | None = DEV_END) -> Panel:
+    """``load(end)``, read from ``data/research`` if it was built before, else built and
+    saved there. Delete the file (or bump ``CACHE_VERSION``) after rebuilding the clean
+    layer or the universe."""
+    from veyra import config
+
+    tag = "all" if end is None else end.isoformat()
+    path = config.DATA_DIR / "research" / f"panel_v{CACHE_VERSION}_{tag}.npz"
+    if path.exists():
+        return load_file(path)
+    p = load(end)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save(p, path)
+    return p
 
 
 def market_return(p: Panel, mask: np.ndarray | None = None) -> np.ndarray:
@@ -164,10 +238,12 @@ _ARRAYS = ("dates", "ret", "logp", "dv", "suspect", "member", "primary", "sic2",
 
 
 def save(p: Panel, path) -> None:
-    """Write the panel to an .npz file (for worker processes)."""
+    """Write the panel to an .npz file (for worker processes and the cache)."""
+    opt = {k: getattr(p, k) for k in BAR_COLS + RET_COLS if getattr(p, k) is not None}
     np.savez(
         path,
         **{k: getattr(p, k) for k in _ARRAYS},
+        **opt,
         ids=np.array(p.ids),
         cik=np.array(["" if c is None else c for c in p.cik]),
     )
@@ -175,8 +251,10 @@ def save(p: Panel, path) -> None:
 
 def load_file(path) -> Panel:
     z = np.load(path, allow_pickle=False)
+    opt = {k: z[k] for k in BAR_COLS + RET_COLS if k in z.files}
     return Panel(
         **{k: z[k] for k in _ARRAYS},
+        **opt,
         ids=[str(i) for i in z["ids"]],
         cik=[str(c) or None for c in z["cik"]],
     )
