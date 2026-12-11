@@ -300,3 +300,24 @@ def test_barra_neutral_scores_carry_no_style():
     for name, others in risk.ORTHOGONAL_TO.items():  # as in Barra, after clipping
         for o in others:
             assert abs(np.corrcoef(exp[name][t], exp[o][t])[0, 1]) < 1e-8, (name, o)
+
+
+def test_vol_scaled_weights_stay_neutral_and_shrink_risky_names():
+    T, N = 400, 200
+    ret = RNG.normal(0, 0.02, (T, N))
+    ret[:, : N // 2] *= 3  # the first half is three times as volatile
+    p = _panel(T, N, ret=ret)
+    p.dv = np.exp(RNG.normal(18, 1, (1, N)) + RNG.normal(0, 0.2, (T, N)))
+    ctx = Ctx(p, fund=_fund(p))
+    x = evaluate.prepare(RNG.normal(size=(T, N)), ctx, "industry+style")
+    w = evaluate.weights(x, ctx, "industry+style", 0, "vol")
+    t = 350
+    ok = np.isfinite(w[t])
+    assert np.nansum(np.abs(w[t])) == pytest.approx(1.0)
+    for s in risk.NEUTRAL_STYLES:
+        e = risk.exposure(ctx, s)[t, ok]
+        assert abs(np.corrcoef(w[t, ok], e)[0, 1]) < 1e-8, s
+    for g in np.unique(p.sic2):
+        assert abs(w[t, ok & (p.sic2[t] == g)].sum()) < 1e-10
+    big, small = np.abs(w[t, : N // 2]).mean(), np.abs(w[t, N // 2 :]).mean()
+    assert big < 0.6 * small  # about a third, as vol is three times higher

@@ -25,6 +25,7 @@ import json
 import logging
 import subprocess
 import time
+import warnings
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -93,9 +94,35 @@ def prepare(raw: np.ndarray, ctx: Ctx, neutral: str) -> np.ndarray:
     return neutralise(ops.cs_rank(raw, m), ctx, neutral)
 
 
-def weights(x: np.ndarray, ctx: Ctx, neutral: str, halflife: float) -> np.ndarray:
+VOL_FLOOR_Q = 0.10  # vol scaling: volatilities below this cross-sectional quantile are raised
+
+
+def inverse_vol(ctx: Ctx) -> np.ndarray:
+    """1 / 63-session volatility, the volatility floored at the session's ``VOL_FLOOR_Q``
+    quantile across the universe so quiet names do not take outsized positions."""
+
+    def f():
+        v = np.where(ctx.univ, ctx.vol63, np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            floor = np.nanquantile(v, VOL_FLOOR_Q, axis=1, keepdims=True)
+        v = np.maximum(v, floor)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(v > 0, 1.0 / v, np.nan)
+
+    return ctx.get("inverse_vol", f)
+
+
+def weights(
+    x: np.ndarray, ctx: Ctx, neutral: str, halflife: float, scale: str = "rank"
+) -> np.ndarray:
+    """Positions from a prepared score: smoothed, optionally divided by volatility,
+    neutralised again (so the scaling does not reintroduce industry or style exposure),
+    gross 1."""
     s = ops.ewm(x, halflife) if halflife else x
     s = np.where(ctx.univ, s, np.nan)
+    if scale == "vol":
+        s = s * inverse_vol(ctx)
     return ops.cs_scale(neutralise(s, ctx, neutral), 1.0)
 
 
@@ -178,7 +205,7 @@ def evaluate(
     pnl_cols = {"date": dates}
     results = {}
     for h in halflives:
-        w = weights(x, ctx, a.neutral, h)
+        w = weights(x, ctx, a.neutral, h, a.scale)
         res = backtest.run(w, p.ret, p.dates, cost_bps=COST_BPS, suspect=p.suspect)
         wr = res.window(dates[0], dates[-1])
         results[h] = (w, wr)
@@ -281,7 +308,10 @@ def evaluate(
 
 def config_hash(a: Alpha, halflives) -> str:
     src = a.fn.__code__.co_code + repr(a.fn.__code__.co_consts).encode()
-    blob = json.dumps({"neutral": a.neutral, "halflives": list(halflives)}).encode() + src
+    cfg = {"neutral": a.neutral, "halflives": list(halflives)}
+    if a.scale != "rank":  # keeps the hashes of earlier rank-scaled trials
+        cfg["scale"] = a.scale
+    blob = json.dumps(cfg).encode() + src
     return hashlib.sha1(blob).hexdigest()[:12]
 
 

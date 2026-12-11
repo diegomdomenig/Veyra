@@ -9,7 +9,8 @@ Statistical arbitrage research on US equities, using daily data from [Massive.co
 uv sync
 # .env at the project root must contain MASSIVE_API_KEY=...
 # and, for SEC EDGAR, SEC_USER_AGENT="<name> <email>" (the SEC asks automated clients for a
-# contact; no account is needed)
+# contact; no account is needed); for minute bars from Massive's flat files,
+# MASSIVE_S3_ACCESS_KEY_ID=... and MASSIVE_S3_SECRET_ACCESS_KEY=... (dashboard, Flat Files)
 ```
 
 ## Data pipeline (Phase 1: raw layer)
@@ -245,6 +246,7 @@ uv run veyra alpha eval                       # every alpha on 2012-2019 -> repo
 uv run veyra alpha eval rev_5d mom_12_1       # selected alphas
 uv run veyra alpha report                     # reports/alpha_library.md from the registry
 uv run veyra alpha eval NAME --pseudo-holdout # 2020-2021, finalists only (logged)
+uv run veyra alpha eval --variant vol         # volatility-scaled positions -> reports/alpha_library_vol.md
 uv run veyra alpha eval --variant plain       # industry-neutral only -> reports/alpha_library_plain.md
 uv run veyra alpha eval --variant barra       # neutral to every style factor -> reports/alpha_library_barra.md
 ```
@@ -291,7 +293,10 @@ P&L the market and these factors explain (R²) and the net Sharpe of the rest.
 **Neutralisation is a choice of factor set.** Since 2026-12-10 every alpha is neutral to
 industry plus the `core` set (beta, volatility, size) by default; momentum and reversal are
 left in, since many alphas are built on them. `--variant` evaluates every alpha another way,
-as `<alpha>.<variant>`: `plain` (industry or market only), `barra` (every style above except
+as `<alpha>.<variant>`: `vol` (default neutralisation, but positions divided by each
+name's 63-session volatility, floored at the 10th percentile, and neutralised again, so
+names contribute similar risk; an alpha can ask for this with `scale="vol"`), `plain`
+(industry or market only), `barra` (every style above except
 total volatility), or a list such as `beta,size,divyld`. An alpha can also set its own, e.g.
 `neutral="industry+style:barra"`. The `fund` set is the four fundamental styles. Eight alphas that turned out to be near-copies of momentum
 stay in the library but are left out of combinations (`REDUNDANT_OF` in
@@ -318,6 +323,14 @@ Standardised unexpected EPS and revenue (seasonal random walk over 8 quarters) a
 the quarters. On the panel (`veyra.research.fund`, cached in `data/research/fund_v*`) each
 session sees the latest period whose filing was available, until it is 500 days old.
 
+**Earnings announcements** (`veyra.sec.filings`). Every filing of the companies we use is
+listed from `data.sec.gov/submissions` (`data/clean/sec/filings.parquet`, also the base for
+insider and 13F data). An 8-K reporting item 2.02 is an earnings release; it counts from its
+acceptance day if accepted before 15:30 Eastern, else from the next session. Quarterly EPS,
+revenue, net income and their surprises are available from the latest release between the
+period end and the 10-Q/10-K (the latest, so a partial pre-announcement does not date the
+full results), typically days to weeks before the 10-Q.
+
 **Which CIK** (`veyra.sec.ciks`). Securities change CIK when the issuer reorganises under a
 new holding company (Google into Alphabet, Cigna, BlackRock, Exxon), so each security's CIK
 history is rebuilt from the monthly snapshots. Massive's CIKs are often wrong (XRAY carried
@@ -340,6 +353,181 @@ that tag share counts only by class (V, STZ, DISH), securities whose CIK history
 (DIS before 2019) or got wrong with no right one to replace it (AET, RTN, BCR). The SEC's
 quarterly Financial Statement Data Sets, which keep values by class, would recover the
 multi-class cases.
+
+**Insider transactions** (`veyra.sec.insider`, `uv run veyra sec insider`, after `sec
+facts`). The SEC's quarterly Insider Transactions Data Sets (Forms 3, 4, 5 and amendments, every
+issuer, 2006 onward; zips in `data/raw/sec/insider/`) become three tables in `data/clean/sec/`:
+`insider_trades.parquet`, one row per transaction line (about 10M: issuer, first reporting
+owner with director / officer and title / 10% owner flags, transaction date and code P, S, A,
+M, F, G..., acquired or disposed, shares, price, shares owned after, direct or indirect,
+derivative terms, and two Rule 10b5-1 indicators: the checkbox from April 2023 and a footnote
+text match before it, which also fires on "not pursuant to a plan"); `insider_holdings.parquet`
+(mostly Form 3); and `insider_owners.parquet`, every owner of a joint filing. A filing counts
+from its EDGAR acceptance (same day before 15:30 Eastern, else the next day), or from the filing
+date plus one day where `filings.parquet` has no acceptance time (2006-2007 and issuers outside
+the universe), never before the filing date. Amendments are separate rows: most re-report the
+whole form, so filter on `amendment` before summing. `insider.with_security` maps issuers to
+securities through the CIK history. The median Form 4 arrives two business days after the
+trade and three quarters arrive after 15:30. Foreign private issuers file nothing; there is no
+data before 2006, and the data sets trail EDGAR by up to a quarter.
+
+**Institutional holdings, Form 13F** (`veyra.sec.holdings13f`, `uv run veyra sec 13f`). From
+the SEC's Form 13F data sets (XML filings, 2013-Q2 on; zips in `data/raw/sec/13f/`, 3 GB).
+`holdings_13f.parquet` (71M rows) has one row per position in a security we map, with filer,
+report period, filing date and `known`, the first session after the filing date (the data sets
+carry no acceptance time). Every 13F-HR and 13F-HR/A is its own record: `effective_filings` and
+`holdings_asof(date)` give what was public on a date, where a restatement replaces the report
+and a NEW HOLDINGS amendment (often positions released from confidential treatment months later)
+adds to it, each from its own date. Values are dollars. The unit ($000 before 2023-01-03,
+dollars after) is decided per filing from prices, because about 12,000 filings got it wrong.
+Leave `suspect` rows (implausible price or filing total) and option rows (`put_call`) out of
+ownership measures.
+
+13F has CUSIPs, not tickers, and we have no CUSIP master, so CUSIPs are mapped by price: each
+quarter, the median across filers of value / shares must match the security's close within 1%
+over a run of quarters, confirmed by a shared name word or by OpenFIGI (which knows live CUSIPs
+only; answers cached in `openfigi.jsonl`), and OpenFIGI separates share classes
+(`cusip_map.parquet`). The map is fitted on the whole history, so it identifies securities with
+hindsight; holdings and dates are point in time. 99.7% of universe member-quarters have holdings.
+Filings are due 45 days after the quarter (median 41). There is no data before 2013-Q2; the
+earlier text filings on EDGAR could be parsed later. `data/clean/sec/13f_stage/` (2 GB) is an
+intermediate and can be deleted.
+
+## Earnings calendar and news from Benzinga (Massive add-ons)
+
+`uv run veyra benzinga all` (`veyra.benzinga`). Raw pages are kept gzipped in
+`data/raw/benzinga/`. The licence is for individual use only: the data stays local and is never
+committed.
+
+**Earnings** (`data/clean/benzinga/earnings.parquet`, about 300k releases, dense from 2012,
+with consensus, actuals and surprises for EPS and revenue). `date` and `time` are New York
+wall-clock times: the docs say "EST", but the gap to 8-K acceptance is the same in summer and
+winter. Use `known_best`, the session a 15:30 decision can use: Benzinga's time from 2015; before
+2015, or when Benzinga's time is unknown (stored as 00:00), the date of an 8-K item 2.02 filed
+within a day. Benzinga files old releases under the company's latest ticker (Meta's 2012 results
+are under META), so securities are matched through the ticker's latest holder, its holder on the
+release date and company names (96% mapped). EPS fields are restated for some later splits,
+inconsistently. `*_eps_raw` are in the share basis of the release date: the factor is chosen
+against SEC EPS where possible, else every split up to the record's `last_updated`, which is
+right in 88% of the cases SEC can decide. Records are not point in time in their values: many
+pre-2020 records were edited years later in bulk passes. From 2024 the stored consensus often
+differs from the estimate in Benzinga's own release-time headlines (35-40% agree in 2025-2026,
+95-98% in 2019-2023), so for recent years the headlines are the better consensus.
+
+**News** (`news.parquet`, about 3M articles from April 2009; bodies as HTML in
+`news_body/<year>.parquet`; ticker links in `news_tickers.parquet`). Tickers are as of
+publication and are mapped to securities on the New York publication date (95% of links; the
+rest are OTC, foreign and Benzinga pseudo-tickers). `published` is reliable from 2012: ids
+follow publication order, and backdated inserts and late edits are a 2009-2011 artefact. Many
+articles are headline-only (about half before 2018, 11-14% since 2023). Universe coverage: 86-92%
+of member-months have an article in 2011-2019 and 92-96% since 2020.
+
+**Massive news** (`veyra.news.massive_news`, `uv run veyra news download`, then `build`). The
+`/v2/reference/news` archive (about 850k articles), month by month into `data/raw/news/massive/`
+and cleaned into `data/clean/news/massive_articles.parquet` and `massive_article_tickers.parquet`
+(tags mapped to securities on the publication date; 98.5% map). The usable history starts in
+April 2021, not the documented 2016 (about 400 articles before). Massive loads news in hourly
+batches, so `known` comes from `available_utc` (the publication hour plus 1h10m): in effect the
+cutoff is 15:00, not 15:30. Per-ticker sentiment (`insights`, model-written) exists only from
+2024-07-02, entirely inside the holdout. The publisher mix changes sharply (Zacks is missing from
+2024-08 to 2026-08; MarketWatch and Seeking Alpha stop in 2024), and from 2024-2025 descriptions
+are model-written summaries, so normalise counts by publisher and period. Benzinga's archive
+above is the longer and denser news source; this one is a cross-check and adds the sentiment.
+
+## Short selling and settlement data
+
+`uv run veyra shorts all` (about 20 minutes the first time; reruns fetch only new files). Every
+table has `known`, the first session a 15:30 decision can use the row, and `security_id`, mapped
+on the record's date with share-class separators normalised (`BRK/B`, `BRKB` to `BRK.B`).
+
+- **Daily short-sale volume** (`veyra.finra.short_volume`, `data/clean/finra/short_volume/`,
+  from August 2009): FINRA's off-exchange (TRF/ADF) short and total volume per symbol and day,
+  from the consolidated file from 2018-08-01 and the summed venue files before. Posted by 18:00,
+  so usable the next session. It is off-exchange volume only and includes market-maker hedging:
+  use changes and ranks, not the level as "share of volume sold short".
+- **Short interest** (`veyra.finra.short_interest`, from 2017-12-29; earlier history is not free):
+  twice-monthly positions for listed stocks, published on the 7th business day after settlement
+  (checked against FINRA's and Nasdaq's calendars) and usable the session after. Recompute days
+  to cover from our own volume; the source floors and caps it.
+- **Weekly ATS and other off-exchange volume** (`veyra.finra.ats`, from December 2021 only):
+  usable the session after FINRA's first publication, about 3 weeks after the week for Tier 1
+  stocks and 5 for Tier 2.
+- **Fails-to-deliver** (`veyra.sec.ftd`, `data/clean/sec/ftd.parquet`, from 2004): balances per
+  settlement date. Each file is dated by its Last-Modified time from December 2020, else period
+  end plus 24 days for half-month files and quarter end plus 4 months for the 2007-2009 quarterly
+  archives (`publication_basis`). 2004 to mid-2007 was only published in 2010 (`backfill`), and
+  before 2008-09-16 only balances of 10,000 shares or more were listed, so FTD signals start in
+  late 2008.
+
+FINRA files are current versions (some short-interest rows are revised), not strictly as first
+published.
+
+## Minute bars (`veyra.intraday`)
+
+Minute bars for every universe member over its membership (plus 5 sessions of margin), under
+the ticker it had at the time, and 33 ETFs (SPY, QQQ, IWM, DIA, MDY, the sector SPDRs, rate,
+credit and commodity ETFs), from 2004. They come from two sources:
+
+- Massive's S3 flat files (`uv run veyra intraday flat download`, needs the `MASSIVE_S3_*` keys;
+  about 35 minutes for everything, 2.1 billion bars, 24 GB at 11 bytes a bar in
+  `data/raw/minute/flat/<year>/<YYYY-MM>.parquet`). The raw day files are streamed and never
+  kept.
+- For 2012-2021, also the REST API (`uv run veyra intraday rest download --years 2012-2021`,
+  15 GB in `data/raw/minute/<year>/`), which adds Massive's per-bar VWAP. Its bars are otherwise
+  identical to the flat files'.
+
+All bars are kept, including pre-market, after hours and overnight. `ts` is New York time,
+`session_date` the session (bars from 20:00 belong to the next one), and `regular` marks
+09:30-16:00 (13:00 on early closes, checked against the data for every year). Prices are raw
+(not adjusted), stored as float32: fine for returns, but BRK.A is only accurate to about 6 cents.
+`veyra.intraday.flat.month_bars(y, m)` merges the two sources, REST first.
+
+`uv run veyra intraday features` writes `data/clean/intraday/daily_features.parquet` (2004-2021)
+and `daily_features_holdout.parquet` (2022 on, sealed: research code reads only the first). Per
+security and session:
+
+- regular-session OHLC, volume, VWAP and trade count;
+- the 15:30-16:00 VWAP and volume, the share of volume in that window and the first-30-minute
+  return;
+- the 15:59 close against the official close;
+- pre-market, after-hours and overnight volume.
+
+Where there is no per-bar VWAP, the VWAP is the volume-weighted (h+l+c)/3 (`vwap_method`): for
+the 15:30-16:00 window it is within 0.34 bps of the true VWAP at the median and 4.5 bps at the
+99th percentile. The closing auction is mostly missing from the minute bars (its volume is in
+`unbarred_volume`, 10-12% of daily volume by 2019-2021), so the official close and auction
+volume come from the daily bar, and the 15:30-16:00 window is continuous trading only.
+
+## Macro and regime data
+
+`uv run veyra macro` (`veyra.macro`, needs `FRED_API_KEY` in `.env`; about 20 minutes the
+first time, bound by FRED's 120 requests a minute) builds `data/clean/macro/`:
+
+- **Every ALFRED vintage of 187 FRED series** (`vintages.parquet`; the list is in
+  `veyra.macro.series`): inflation, inflation expectations (Michigan, Cleveland Fed,
+  breakevens), Treasury and money-market rates, activity, labour, regional Fed surveys, credit,
+  financial conditions, commodities, FX and volatility.
+- **Calendars:** FRED release dates (`releases.parquet`) and FOMC meetings, statements, SEP and
+  minutes from 1994 (`fomc.parquet`).
+- **Cboe indexes:** VIX and its term structure, VVIX, SKEW and the other vol indexes
+  (`cboe.parquet`); the free put/call ratios stop in October 2019.
+- **Surveys:** Philadelphia Fed SPF, NY Fed SCE and Atlanta Fed GDPNow (`surveys.parquet`).
+
+Each vintage row has `known`, the first session whose 15:30 decision could use it: releases
+before 15:30 Eastern (CPI, jobs, GDP, claims, FOMC statements) count from their publication day;
+later or unknown-time releases, and every daily close (yields, VIX, oil), from the next session.
+A value is usable while `known <= t < known_end`, so revisions never leak backwards. Alphas read
+it with `veyra.macro.asof.asof(series_id, dates)`, which gives the latest observation as
+published by each date; `asof_change` takes both values from one vintage.
+
+ALFRED's history often starts after 2004: Treasuries and FX from 2005-06, claims 2009, NFCI
+2011, breakevens 2014. Earlier values were loaded when ALFRED began tracking the series and are
+flagged `backfill`, with an estimated `known_est` (observation date plus the series' median
+publication lag); for releases those values are revised ones. Not available free: ISM, the
+Conference Board LEI, fed funds futures and OIS (proxies: bills minus the funds rate, the 2-year
+yield on FOMC days). FRED now keeps the ICE BofA credit spreads only from December 2023; Moody's
+Baa and Aaa yields are the long credit series. Checks and revision examples are in
+`data/clean/macro/report.md`.
 
 ## Known data issues (verified against the API, 2026-12-09)
 

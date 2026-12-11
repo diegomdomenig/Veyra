@@ -794,6 +794,26 @@ No idea in §3 was dropped because of data. This section lists what to acquire, 
 - **Licence.** Massive Advanced is labelled "individual use / non-professional". Check the licence before any commercial or fund use.
 - **Massive Ratios and Float endpoints** return current values only, not point-in-time. Do not use them in backtests.
 
+**5.5 Acquired (data wave 1, 2026-12-10)**
+
+Every table has a `known` date (the first session a 15:30 decision can use the row) and a `security_id`. Details are in the README.
+
+| Dataset | Module | History | Unlocks | Caveats for research |
+|---|---|---|---|---|
+| Insider transactions (Forms 3/4/5) | `veyra.sec.insider` | 2006 → | E6, E7: opportunistic and cluster buying, discretionary selling outside 10b5-1 plans, late filings | No data for 2004–2005. Acceptance times only from 2008. Filter out amendments before summing |
+| 13F holdings | `veyra.sec.holdings13f` | 2013-Q2 → | B12 common ownership, E17-style flow pressure, breadth, crowding, best ideas | 45-day lag. The CUSIP map uses hindsight (holdings and dates do not). Exclude `suspect` and option rows. Pre-2013 text filings not parsed yet |
+| Benzinga earnings | `veyra.benzinga.earnings` | 2012 → (dense) | E1–E5: surprise against consensus, drift conditioned on the reaction, earnings-date effects | Use `known_best`. Use `*_eps_raw` (split basis at release). Values edited later. From 2024 the consensus differs from the release-time headlines |
+| Benzinga news | `veyra.benzinga.news` | 2009-04 → (reliable from 2012) | F1–F4, F11, B8, A7: attention, news vs no-news reversal, text | Many articles are headline-only before 2019 |
+| Massive news | `veyra.news.massive_news` | 2021-04 → | Sentiment benchmark (`insights`, 2024-07 → only, inside the holdout) | Hourly batches: the effective cutoff is 15:00. The publisher mix shifts |
+| FINRA short volume | `veyra.finra.short_volume` | 2009-08 → | E18: changes in the off-exchange short ratio | Off-exchange volume only. Use changes and ranks |
+| FINRA short interest | `veyra.finra.short_interest` | 2017-12 → | E18: short interest over shares, days to cover, change between reports | Known 8 business days after settlement |
+| ATS weekly volume | `veyra.finra.ats` | 2021-12 → | Dark-pool share | Published 3–5 weeks late |
+| Fails-to-deliver | `veyra.sec.ftd` | 2004 → (usable late 2008 →) | Borrow stress, squeezes | Publication dates are estimated before 2020-12 |
+| Macro vintages, calendars, Cboe, SPF/SCE/GDPNow | `veyra.macro` | 1994 → (ALFRED depth varies) | H-family regime gating, event-day effects (CPI, NFP, FOMC), macro betas | Use `asof`. `backfill` rows are revised. No ISM, LEI or fed funds futures |
+| Minute bars (S3 flat files plus REST VWAP for 2012–2021) | `veyra.intraday` | 2004 → | J-family, J16 daily features, the 15:30–16:00 execution simulation | The closing auction is not in the bars. VWAP is h/l/c-based outside 2012–2021 |
+
+Resolved from §5.4: the daily open is the opening cross. The first regular-session minute's open equals the daily open on 99.8–100% of sessions.
+
 ## 6. Roadmap
 
 The waves overlap. Each wave's infrastructure is used by the waves after it.

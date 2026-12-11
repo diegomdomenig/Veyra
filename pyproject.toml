@@ -5,6 +5,7 @@ description = "Statistical arbitrage research on Massive.com daily US equity dat
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "boto3>=1.44.23",
     "duckdb>=1.1",
     "httpx>=0.27",
     "numpy>=2.0",

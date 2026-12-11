@@ -354,8 +354,64 @@ def surprises(q: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def build(facts: pl.DataFrame | None = None, write: bool = True) -> pl.DataFrame:
-    facts = pl.read_parquet(FACTS_PATH) if facts is None else facts
+# quarter values an earnings release reports, so known from the announcement
+ANNOUNCED_ITEMS = ("eps_q", "revenue_q", "net_income_q", "eps_sue", "revenue_sue")
+ANNOUNCEMENT_ITEM = "earnings_ann"
+
+
+def date_by_announcements(df: pl.DataFrame, ann: pl.DataFrame) -> pl.DataFrame:
+    """Make ``ANNOUNCED_ITEMS`` available from the earnings release that reported them: the
+    latest announcement known by the time the 10-Q/10-K was (``avail``) and after the
+    period ended. The latest, not the first, so a partial pre-announcement does not date
+    the full results. Then add the announcements themselves as ``earnings_ann`` (value: the
+    day number of the session it is known from, so every announcement is a new value)."""
+    ann = ann.select("cik", pl.col("known").alias("ann")).sort("ann")
+    hit = (
+        df.filter(pl.col("item").is_in(ANNOUNCED_ITEMS))
+        .sort("avail")
+        .join_asof(
+            ann,
+            left_on="avail",
+            right_on="ann",
+            by="cik",
+            strategy="backward",
+            check_sortedness=False,
+        )  # both sorted globally, so within each CIK
+        .with_columns(
+            pl.when(pl.col("ann") > pl.col("end"))
+            .then(pl.min_horizontal("ann", "avail"))
+            .otherwise(pl.col("avail"))
+            .alias("avail")
+        )
+        .drop("ann")
+    )
+    events = ann.select(
+        "cik",
+        pl.lit(ANNOUNCEMENT_ITEM).alias("item"),
+        pl.col("ann").alias("end"),
+        pl.col("ann").cast(pl.Int32).cast(pl.Float64).alias("value"),
+        (pl.col("ann") - timedelta(days=1)).alias("filed"),
+        pl.col("ann").alias("avail"),
+    )
+    rest = df.filter(~pl.col("item").is_in(ANNOUNCED_ITEMS))
+    return pl.concat([rest, hit.select(df.columns), events.select(df.columns)]).sort(
+        "cik", "item", "end"
+    )
+
+
+def build(
+    facts: pl.DataFrame | None = None,
+    write: bool = True,
+    announcements: pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """Fundamentals from ``facts`` (default: the extracted table). Quarter values are dated
+    by ``announcements`` (default, when reading from disk: ``veyra.sec.filings``)."""
+    if facts is None:
+        from veyra.sec import filings
+
+        facts = pl.read_parquet(FACTS_PATH)
+        if announcements is None and filings.FILINGS_PATH.exists():
+            announcements = filings.announcements()
     kinds = {k: v[0] for k, v in ITEMS.items()}
     fr = first_reported(facts).with_columns(pl.col("item").replace_strict(kinds).alias("kind"))
     out = []
@@ -383,6 +439,8 @@ def build(facts: pl.DataFrame | None = None, write: bool = True) -> pl.DataFrame
         .with_columns((pl.col("filed") + timedelta(days=1)).alias("avail"))
         .sort("cik", "item", "end")
     )
+    if announcements is not None:
+        df = date_by_announcements(df, announcements)
     if write:
         write_parquet_atomic(df, FUND_PATH)
         log.info("fundamentals: %d observations, %d companies", df.height, df["cik"].n_unique())

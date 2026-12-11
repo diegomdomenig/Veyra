@@ -231,3 +231,38 @@ def test_predecessor_filings_count_only_while_it_was_the_securitys_cik():
     assert v[:, 0].tolist() == [1.0, 2.0, 2.0]  # not the old entity's 99
     v, _ = F.asof(obs, "x", dates, [[old, new]])
     assert v[2, 0] == 99.0  # what an unbounded merge would have done
+
+
+def test_announcement_counts_from_the_session_it_is_known_by():
+    from datetime import datetime
+
+    from veyra.sec import filings
+
+    acc = pl.Series(
+        [datetime(2016, 7, 26, 20, 30), datetime(2016, 7, 26, 11, 0),
+         datetime(2016, 1, 26, 20, 15), datetime(2016, 7, 26, 19, 29)],
+        dtype=pl.Datetime("us", "UTC"),
+    )  # fmt: skip
+    got = pl.select(filings.known_from(pl.lit(acc))).to_series().to_list()
+    # 16:30 EDT -> next day; 07:00 EDT -> same day; 15:15 EST -> same day; 15:29 EDT -> same
+    assert got == [date(2016, 7, 27), date(2016, 7, 26), date(2016, 1, 26), date(2016, 7, 26)]
+
+
+def test_quarter_values_are_dated_by_the_earnings_release():
+    df = pl.DataFrame(
+        {"cik": [CIK] * 3, "item": ["eps_q", "eps_q", "assets"],
+         "end": [date(2016, 3, 31), date(2016, 6, 30), date(2016, 6, 30)],
+         "value": [1.0, 1.1, 50.0],
+         "filed": [date(2016, 5, 5), date(2016, 8, 5), date(2016, 8, 5)]}
+    ).with_columns((pl.col("filed") + pl.duration(days=1)).alias("avail"))  # fmt: skip
+    ann = pl.DataFrame(
+        {"cik": [CIK] * 3,
+         "known": [date(2016, 4, 20), date(2016, 7, 8), date(2016, 7, 21)]}  # pre-announced
+    )  # fmt: skip
+    out = F.date_by_announcements(df, ann)
+    eps = out.filter(pl.col("item") == "eps_q").sort("end")["avail"].to_list()
+    assert eps == [date(2016, 4, 20), date(2016, 7, 21)]  # the latest release before the 10-Q
+    assert _get(out, "assets", "2016-06-30")["avail"] == date(2016, 8, 6)  # balance sheet: 10-Q
+    ev = out.filter(pl.col("item") == F.ANNOUNCEMENT_ITEM)
+    assert ev["avail"].to_list() == ann["known"].to_list()
+    assert ev["value"].n_unique() == 3

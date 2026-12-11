@@ -29,7 +29,7 @@ ITEMS = (
     "current_liabilities", "inventory", "receivables", "ppe",
     "revenue_ttm", "cogs_ttm", "gross_profit_ttm", "op_income_ttm", "net_income_ttm",
     "cfo_ttm", "capex_ttm", "rnd_ttm", "sga_ttm", "dividends_paid_ttm",
-    "revenue_q", "net_income_q", "eps_q", "eps_sue", "revenue_sue",
+    "revenue_q", "net_income_q", "eps_q", "eps_sue", "revenue_sue", "earnings_ann",
 )  # fmt: skip
 
 

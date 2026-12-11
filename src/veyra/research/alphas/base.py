@@ -33,19 +33,27 @@ class Alpha:
     # 2026-12-10: it helped momentum and low-risk alphas and made the library less redundant.
     neutral: str = "industry+style"
     horizon: str = ""
+    # Position sizing: "rank" holds the neutralised rank score; "vol" divides it by each
+    # name's 63-session volatility first, so names contribute similar risk
+    # (veyra.research.evaluate.weights).
+    scale: str = "rank"
 
 
 REGISTRY: dict[str, Alpha] = {}
+SCALES = ("rank", "vol")
 
 
 def alpha(
     name: str, family: str, idea: str, description: str, neutral: str = "industry+style",
-    horizon: str = "",
+    horizon: str = "", scale: str = "rank",
 ):  # fmt: skip
+    if scale not in SCALES:
+        raise ValueError(f"unknown scale {scale!r}")
+
     def deco(fn):
         if name in REGISTRY:
             raise ValueError(f"alpha {name} registered twice")
-        REGISTRY[name] = Alpha(name, family, idea, description, fn, neutral, horizon)
+        REGISTRY[name] = Alpha(name, family, idea, description, fn, neutral, horizon, scale)
         return fn
 
     return deco

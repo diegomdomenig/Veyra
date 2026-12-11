@@ -43,6 +43,22 @@ def sec_user_agent() -> str:
     return ua
 
 
+FLATFILES_ENDPOINT = "https://files.massive.com"
+FLATFILES_BUCKET = "flatfiles"
+
+
+def flatfiles_credentials() -> tuple[str, str]:
+    """Massive flat-file (S3) access key id and secret, from .env; never logged."""
+    kid = os.environ.get("MASSIVE_S3_ACCESS_KEY_ID", "").strip()
+    secret = os.environ.get("MASSIVE_S3_SECRET_ACCESS_KEY", "").strip()
+    if not kid or not secret:
+        raise RuntimeError(
+            "MASSIVE_S3_ACCESS_KEY_ID and MASSIVE_S3_SECRET_ACCESS_KEY must be set in .env "
+            "(Massive dashboard, Flat Files)"
+        )
+    return kid, secret
+
+
 def last_complete_session() -> date:
     """Latest date whose daily bars are final.
 

@@ -1,8 +1,9 @@
 """Family D: fundamentals and accounting (docs/research_ideas.md section D).
 
 Inputs come from ``ctx.fund`` (``veyra.research.fund``): each value is the latest one whose
-10-K or 10-Q was filed before the session, taken as first reported. Flows are trailing
-twelve months. "A year earlier" is the value known 252 sessions earlier, which is the
+10-K or 10-Q was filed before the session, taken as first reported; earnings, revenue and
+their surprises from the 8-K earnings release (item 2.02) where there is one. Flows are
+trailing twelve months. "A year earlier" is the value known 252 sessions earlier, which is the
 same fiscal period a year back for a company that files on time.
 
 Coverage starts as XBRL does (2009-2011), so these alphas have little history before 2012.
@@ -183,3 +184,16 @@ def roe(p, c):
 def droa(p, c):
     roa = _div(c.fund("net_income_ttm"), c.fund("assets"))
     return roa - ops.delay(roa, YEAR)
+
+
+@alpha(
+    "ea_return", "D", "D12",
+    "Earnings announcement return: market-relative return of the announcement session and "
+    f"the next (8-K item 2.02), held for {EVENT_WINDOW} sessions after",
+    horizon="1-3m",
+)  # fmt: skip
+def ea_return(p, c):
+    age = _age(c.fund("earnings_ann"))  # 0 on the first session the announcement is known
+    ex = p.ret - c.mkt[:, None]
+    car = np.where(age == 1, ex + ops.delay(ex, 1), np.nan)
+    return np.where((age >= 1) & (age < EVENT_WINDOW), ops.ffill(car), np.nan)

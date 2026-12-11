@@ -44,6 +44,7 @@ LIBRARY_REPORT = config.REPORTS_DIR / "alpha_library.md"
 PH_LOG = config.REPORTS_DIR / "pseudo_holdout_log.md"
 WARMUP = 300  # sessions of look-back computed before the first evaluated session
 PLAIN = "plain"
+VOL = "vol"  # variant: default neutralisation, volatility-scaled positions
 
 _P: panel.Panel | None = None
 _CTX: Ctx | None = None
@@ -67,7 +68,7 @@ def suffix(v: str | None) -> str:
 
 
 def _neutral(base: str, v: str | None) -> str:
-    if not v:
+    if not v or v == VOL:
         return f"{base}+style"
     if v == PLAIN:
         return base
@@ -80,6 +81,8 @@ def variant(a: Alpha, v: str | None) -> Alpha:
     neutral to the factor set ``v``."""
     if not v:
         return a
+    if v == VOL:
+        return dataclasses.replace(a, name=a.name + suffix(v), scale="vol")
     base = a.neutral.partition("+")[0]
     return dataclasses.replace(a, name=a.name + suffix(v), neutral=_neutral(base, v))
 
@@ -263,7 +266,11 @@ def _combo_sharpe(M: np.ndarray) -> float:
 
 
 def signal_combo(
-    names: list[str], window: str = "is", neutral: str = "industry+style", suffix: str = ""
+    names: list[str],
+    window: str = "is",
+    neutral: str = "industry+style",
+    suffix: str = "",
+    scale: str = "rank",
 ) -> evaluate.Evaluation:
     """Equal-weight combination of the prepared scores (z-scored per session), evaluated as
     one alpha: trades of different signals net out before costs."""
@@ -280,7 +287,7 @@ def signal_combo(
     a = Alpha(
         name=f"combo_{len(names)}{suffix}", family="combo", idea="-",
         description="Equal-weight combination of: " + ", ".join(names),
-        fn=lambda p_, c_: raw, neutral=neutral,
+        fn=lambda p_, c_: raw, neutral=neutral, scale=scale,
     )  # fmt: skip
     return evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw)
 
@@ -326,6 +333,13 @@ def report(window: str = "is", v: str | None = None) -> str:
         L += [
             "Each alpha here is only industry- (or market-) neutral, without the style "
             "neutralisation the library uses by default.",
+            "",
+        ]
+    elif v == VOL:
+        L += [
+            "Each alpha keeps its default neutralisation, but positions are the neutralised "
+            "score divided by the name's 63-session volatility (floored at the 10th "
+            "percentile), neutralised again: every name contributes similar risk.",
             "",
         ]
     elif v:
@@ -428,7 +442,7 @@ def report(window: str = "is", v: str | None = None) -> str:
         combos["IC t > 2 (selected in-sample)"] = pos
     neutral = _neutral("industry", v)
     for label, members in combos.items():
-        ev = signal_combo(members, window, neutral, sfx)
+        ev = signal_combo(members, window, neutral, sfx, "vol" if v == VOL else "rank")
         evaluate.record(ev)
         s = ev.summary
         L.append(
