@@ -302,6 +302,26 @@ total volatility), or a list such as `beta,size,divyld`. An alpha can also set i
 stay in the library but are left out of combinations (`REDUNDANT_OF` in
 `veyra/research/alphas/base.py`).
 
+**Cost-aware combiner** (`veyra.research.combine`, `uv run veyra alpha combine`, report in
+`reports/combiner.md`). It turns the stored scores of every alpha (except the near-copies)
+into one book, in two walk-forward steps:
+
+1. **Forecast.** Each session, a cross-sectional ridge regression of the next `horizon`
+   sessions' industry-relative return on all alpha z-scores. An EWMA of the coefficients known
+   by then (half-life 252 sessions) turns today's z-scores into an expected daily return per
+   name. The alphas' weights are learned, not picked in-sample.
+2. **Book.** At each close, starting from yesterday's book drifted by today's returns, the
+   optimiser maximises expected return minus a risk penalty minus `kappa` times the cost model
+   (half-spread plus square-root impact at $100M). Industry and beta/volatility/size
+   neutrality are enforced by a penalty, and mean gross exposure is 1. The linear cost gives
+   each name a no-trade band and the impact term makes trades partial. It is solved per
+   session by accelerated proximal gradient with an exact closed-form cost step.
+
+`kappa` (costs per session, below 1 because a position earns over its whole holding period)
+and the forecast horizon are tuned in-sample, and every configuration is recorded as a trial.
+The report compares the optimiser with two cost-unaware baselines: the same forecast through
+the library pipeline, and the equal-weight average of the scores.
+
 ## Fundamentals from SEC EDGAR
 
 ```sh
@@ -389,9 +409,81 @@ over a run of quarters, confirmed by a shared name word or by OpenFIGI (which kn
 only; answers cached in `openfigi.jsonl`), and OpenFIGI separates share classes
 (`cusip_map.parquet`). The map is fitted on the whole history, so it identifies securities with
 hindsight; holdings and dates are point in time. 99.7% of universe member-quarters have holdings.
-Filings are due 45 days after the quarter (median 41). There is no data before 2013-Q2; the
-earlier text filings on EDGAR could be parsed later. `data/clean/sec/13f_stage/` (2 GB) is an
-intermediate and can be deleted.
+Filings are due 45 days after the quarter (median 41). Before 2013-Q2, see the text filings
+below. `data/clean/sec/13f_stage/` (2 GB) is an intermediate and can be deleted.
+
+**13F before the data sets** (`veyra.sec.holdings13f_text`, `uv run veyra sec 13f-text`).
+13F-HR and 13F-HR/A filings 2004-Q1 to 2013-Q2, listed from EDGAR's full index and fetched
+largest filers first (resumable; `--steps 1,2` is the top 1,500 filers). The text or HTML
+information table is parsed for check-digit-valid CUSIPs, value, shares and put/call.
+`holdings_13f_text.parquet` and `filings_13f_text.parquet` follow the XML-era layout plus
+`source`, so the two eras concatenate. `known` uses the EDGAR acceptance time (the same session
+if accepted before 15:30 ET, else the next), never before the filing date. The report period is
+always a quarter end before filing (`period_source` says how it was found, because some filers
+type the signing date into the header). Each filing's `parse_quality` compares the parsed total
+with the cover page total; about 92% of value is within 5% or off by exactly 1000×. CUSIPs map
+by the same price fingerprint, confirmed by the XML-era map. Leave out `suspect` rows, option
+rows and filings whose `parse_quality` is `partial` or `excess`. Until the fetch covers all
+filers, breadth and crowding measures lean toward large managers.
+
+**5% stakes, Schedule 13D/13G** (`veyra.sec.stakes`, `uv run veyra sec stakes`). The 13D and
+13G filings whose subject is a universe company, fetched most important first: 13D 2008–2021,
+then 13G originals, then 13G amendments, then other years. Each filing is parsed from text,
+HTML or the XML forms used since December 2024. `stakes_filings.parquet` has the filer, the
+type of reporting person, percent and shares from the cover pages, the 13D/13G form and
+amendment number, the Item 4 purpose text, and activist-intent flags (board, sale, strategic
+alternatives, buyback, management, engagement). It also marks 13G→13D and 13D→13G switches and
+drops below 5%. `known` follows the 15:30-ET acceptance rule. `stakes.holders_asof(date)` gives
+the 5%+ holders public on a date. Items-only amendments have no percent, so use `percent_last`.
+Exclude merger and voting-agreement 13Ds (`flag_deal`). Cover pages leave out swaps. The
+`KNOWN_ACTIVISTS` list is hindsight: use it for labels, not signals.
+
+**Fund holdings, Form N-PORT** (`veyra.sec.nport`, `uv run veyra sec nport`). From the SEC's
+quarterly N-PORT data sets (late 2019 on): equity positions in shares, mapped by CUSIP or ISIN
+(`nport_holdings/<quarter>.parquet`), monthly fund assets and flows (`nport_flows.parquet`), and
+Lou (2012) flow-induced trading per security and month (`nport_fit.parquet`). Only the
+quarter-end report is public on filing and the data sets carry no acceptance time, so `known`
+is the session after the filing date, about 56 days after the report date.
+
+**Corporate events** (`veyra.sec.events`, `veyra.sec.index_changes`, `uv run veyra sec
+events`). `events.parquet` holds about 1M dated EDGAR events for our securities: 8-K items,
+13D/13G and their amendments, tender offers and merger proxies (with `role`: subject, filer or
+party, from the filing header), registrations, shelf and note programmes, IPOs and lock-up
+expiries. `known` follows the 15:30-ET acceptance rule. IPO rows are known on the first trading
+day. A lock-up expiry is estimated at 180 days (`estimated`) where the final prospectus gives no
+term; where it does, the row is known only once that prospectus is public. `events_sp500.parquet`
+has S&P 500 adds and drops with announcement, `known` and effective dates. `build_russell()`
+gives the Russell reconstitution calendar. `--headers N` fetches more filing headers per run, at
+one request a second, to resolve roles.
+
+**Filing text** (`veyra.sec.text`, `uv run veyra sec text --priority 1..4`). 10-K and 10-Q
+primary documents and the EX-99 earnings releases of item-2.02 8-Ks, for every security CIK
+from 2004. Priority 1 is 10-Ks; 2 adds 8-K releases 2012–2019; 3 adds 10-Qs 2012–2019; 4 is
+everything. The download is resumable from a manifest. Raw files are stored as cleaned text
+lines in `data/raw/sec/text/filings/` and can be deleted once built. `sections/year=Y/<form>.parquet`
+has one row per section: 10-K Items 1, 1A, 3, 7 and 7A; 10-Q MD&A and risk factors; 8-K EX-99.
+The longest span wins, so the table of contents is skipped. An EX-13 pass recovers MD&A
+incorporated by reference. `split_status` says per filing whether each section was found,
+short, by reference or missing. `features.parquet` has Loughran–McDonald word counts and
+cosine and Jaccard similarity to the same company's previous section ("Lazy Prices"; content
+words only; the signal sits in the low tail). It also has changes in length and risk-factor
+count; winsorise the count, since some filers bold whole paragraphs. `major_customers.parquet`
+holds 10%-customer mentions with the raw sentence; names are not normalised. `known` follows
+the 15:30-ET acceptance rule. The LM dictionary is a single later version, which is a mild
+look-ahead.
+
+**Share classes and segments** (`veyra.sec.fsds`, `uv run veyra sec fsds`). From the SEC's
+Financial Statement and Notes data sets: every XBRL fact with its dimensions, 2009 on. Zips are
+streamed, filtered to our CIKs into `data/raw/sec/fsds/extract/`, then deleted.
+`class_shares.parquet` has cover-page and balance-sheet share counts by class.
+`class_map.parquet` maps each class to the line trading it (by TradingSymbol, Massive snapshot
+count or class letter) and checks it against dollar volume. `segments.parquet` has revenue,
+operating income and other items by business segment, geography, product and major customer.
+`known` follows the 15:30-ET acceptance rule; period ends are rounded to month ends by the SEC.
+Values match company facts 99.99% of the time where both exist. `fundamentals.market_cap`
+fills its gaps with `class_market_cap`, the sum over classes, which adds about 1–2 points of
+primary-member coverage (V, STZ, BRK, …). Unlisted classes are valued one-for-one, so Visa is
+about 10% low.
 
 ## Earnings calendar and news from Benzinga (Massive add-ons)
 
@@ -497,6 +589,137 @@ the 15:30-16:00 window it is within 0.34 bps of the true VWAP at the median and 
 99th percentile. The closing auction is mostly missing from the minute bars (its volume is in
 `unbarred_volume`, 10-12% of daily volume by 2019-2021), so the official close and auction
 volume come from the daily bar, and the 15:30-16:00 window is continuous trading only.
+
+**Tick trades** (`veyra.intraday.trades`, `uv run veyra intraday trades run [--max-minutes N]`).
+Streams Massive's trade flat files (`trades_v1`: 4.2 TB for 2004–2026 at about 120 GB an hour;
+about 12 hours for 2012–2021). It keeps one row per security and session for universe members
+and the ETFs, in `data/clean/intraday/trades/parts/` (before 2022) or `parts_holdout/` (sealed).
+Read it with `trades.scan()`. Trades are filtered by Massive's condition rules; corrected,
+out-of-sequence and average-price trades are excluded. Columns:
+
+- **Auctions:** the listing exchange's opening and closing auction prints (price, volume, time,
+  source) and the closing auction's share of volume.
+- **Volume and VWAP:** session and 15:30–16:00 VWAP and volume, with and without the cross
+  (`vwap_last30_all` matches Massive's bar VWAP exactly).
+- **Order flow:** tick-rule signed volume for the session, the first 30 minutes, 15:00–15:30
+  and the last 30 minutes.
+- **Trade sizes:** trade size, and the odd-lot and block shares.
+- **Off-exchange and retail:** the TRF share and the Boehmer–Jones–Zhang–Zhang retail
+  imbalance.
+- **15:30 snapshot:** last price, VWAP, volume, high and low.
+
+`known` is the next session. The `*_1530`, `*_first30` and `open_auction_*` columns use only
+trades public before 15:30, so they may be used the same day.
+
+In 2019 the closing auction equals the daily close on 99.9% of sessions. The **daily open is
+not the opening auction** on 13% of sessions: use `open_auction_price` for market-on-open logic.
+Before 2013-12-09 the tape has no odd lots, which understates retail flow.
+
+## Firm graph (`veyra.links`)
+
+`uv run veyra links [steps] [--report]`. Edges between universe securities, one file per kind
+in `data/clean/links/edges_<kind>.parquet` (src_id, dst_id, weight, period, known, rank, plus
+extras), top 100 neighbours per stock per period:
+
+- `sic`: SIC peers, monthly.
+- `news_bz`, `news_massive`: news co-mentions (Benzinga from 2009, Massive from 2021-04), weight
+  1/(n-1) per article tagging 2-5 securities, 12-month windows, monthly.
+- `own13f`: 13F common ownership (Anton-Polk FCAP over filers with at most 500 positions),
+  quarterly from 2013, as public two sessions after the 45-day filing deadline.
+- `tnic3`, `fic`: Hoberg-Phillips text-based industry similarity (2003-2023) and FIC-300
+  industries (to 2015), bridged gvkey to CIK through the `farr` link table, known from July 1 of
+  the year after the fiscal year (their data is itself published a year or more late).
+- `customer`: supplier to customer, from 10-K major-customer disclosures (built once
+  `data/clean/sec/text/major_customers.parquet` exists).
+
+`links.graph.neighbors(asof, kind, k)` gives each member's top-k neighbours as known at 15:30
+on `asof`; `combined` blends kinds; `adjacency` gives a matrix for peer-return signals. In
+2012-2019, linked pairs' market-adjusted daily returns correlate at 0.25 (TNIC), 0.21 (SIC),
+0.13 (news) and 0.06 (13F), against about 0.005 for unlinked pairs, and the kinds overlap little
+(top-10 Jaccard 0.02-0.17). Caveats: Hoberg-Phillips match Loews to Lowe's 10-K; FCAP is
+dominated by size (use `cos` or residualise); identities (gvkey, CUSIP, names) are fitted with
+hindsight, values are not. Validation in `data/clean/links/report.md`.
+
+## FDA, clinical trials and patents (`veyra.alt`)
+
+`uv run veyra health all` (about 10 minutes plus downloads; `--only fda|trials|patents`).
+Tables in `data/clean/alt/{fda,trials,patents}/`:
+
+- **FDA** (openFDA bulk files): every Drugs@FDA submission (`approvals`, `material` marks
+  original NDA/BLA approvals and efficacy supplements), complete response letters (published
+  by FDA only from 2025-07), Enforcement Report recalls (from 2012-06), device PMAs and 510(k)s,
+  and FAERS adverse-event counts per brand and quarter.
+- **Clinical trials** (ClinicalTrials.gov API v2): about 171k industry studies, kept as dated
+  snapshots; events (registered, results posted, terminated, completed) for universe sponsors.
+- **Patents** (PatentsView final release through 2024, from the USPTO's Zenodo deposit, plus
+  the Kogan-Papanikolaou-Seru-Stoffman value data): weekly grants, claims, point-in-time
+  forward citations and economic value per company. Grants from 2025 on need a USPTO Open Data
+  Portal key.
+
+Names map to securities through `veyra.alt.sponsors.Matcher`: about 400 dated aliases for
+subsidiaries and acquisitions (Wyeth goes to PFE from 2009-10-15; Genentech counts as Roche,
+outside the universe), plus name rules; 99% of patent name matches agree with the KPSS CRSP
+match. `known`: the session after the action for material approvals and CRLs; after the posted
+letter, or the action plus 7 days, for unannounced submissions; after the weekly report for
+recalls; the grant Tuesday for patents; quarter end plus 120 days for FAERS; the session after
+the posted date for trials. Trial status changes are bounded by the record's last update (the
+record history cannot be scripted), so they can be late, never early. Drugs@FDA and
+ClinicalTrials.gov carry today's sponsor names; big foreign pharma (Novartis, Roche, GSK,
+AstraZeneca, Sanofi) is outside the universe.
+
+## Wikipedia attention (`veyra.alt.wikipedia`)
+
+`uv run veyra wikipedia {map,dumps,daily,redirects,build,all}`, with each step resumable. It
+builds daily English Wikipedia page views per security from 2012 in
+`data/clean/alt/wikipedia/pageviews.parquet` (columns: `views`, `views_desktop`,
+`views_article`, `views_redirects`, `page_id`, `source`, `known`, `known_lag2`).
+
+- **Map** (`article_map.parquet`, with validity dates). Securities are matched to Wikidata by
+  CIK, then ISIN, then ticker, then name, and every match passes a name check. A security can
+  change article (Google to Alphabet in 2015-10), so restart trailing windows when `page_id`
+  changes. About 91–94% of member-days are mapped in 2012–2019. The map uses hindsight, like
+  the 13F CUSIP map.
+- **Views** come from Wikimedia's "pageview complete" dumps, not the API, which throttles
+  anonymous clients. Only the blocks that can hold our titles are decompressed. An
+  article's attention is its title plus its redirects (former names). A merged company's old
+  article counts only from the day it became a redirect.
+- **Point in time.** Day d (UTC) is `known` at the first session on or after d+1. Wikimedia
+  posts at about 03:00 UTC, and about one day in thirty arrives late, so `known_lag2` (d+2)
+  is there for robustness checks.
+- **Breaks.** Before 2015-05 the counts are legacy pagecounts: desktop only, every agent
+  counted, bot bursts, and whole-market level shifts in late 2014. From 2015-05 they count
+  users only, across all access methods. Use `views_desktop` across the break, changes
+  against a trailing window rather than levels, and divide by the day's cross-section. Seven
+  days in 2013–2014 have no data anywhere.
+
+## Government contracts, lobbying and congressional trades (`veyra.alt`)
+
+`uv run veyra gov [names dod lobbying usaspending congress] [--build-only]`. Company names map to
+`security_id` as of each date through `names.NameMatcher`. It uses universe and EDGAR names
+bounded by when each CIK belonged to the security, plus about 90 dated aliases for contractor
+acquisitions such as Sikorsky moving from UTX to LMT. It returns nothing when two companies
+match. Tables are in `data/clean/alt/gov/`.
+
+- **DoD contract awards** (`dod_contracts.parquet`, 2010–2021, about 50k awards). Parsed from
+  the daily 5 p.m. announcements, read from Internet Archive copies because defense.gov blocks
+  automated clients. `known` is the session after release. Multiple-award ceilings are split
+  equally (`amount_share`); IDIQ ceilings inflate totals.
+- **USAspending** (`usaspending_actions.parquet`). Federal contract actions of $1M or more, from
+  bulk files that keep recipient and parent names as reported (the search API rewrites them to
+  current names). `known` is the later of the action and report dates, plus 90 days for DoD (the
+  FPDS release delay) or 5 days for civilian agencies. Dollar values are current, corrected
+  figures, not as first published. `usaspending_quarterly()` gives obligations per security and
+  quarter.
+- **Lobbying** (`lobbying.parquet`, LD-2 reports 1999 on). House Clerk XML from 2013; before
+  that, the archived Senate quarterly files. `known` is the session after filing.
+  `lobbying.quarterly()` keeps the latest amendment per client, registrant and quarter.
+- **Congressional trades** (`congress_trades.parquet`, from about 2014). Periodic transaction
+  reports from Senate eFD (HTML) and House electronic PDFs; scanned and paper reports are not
+  parsed. `known` is the session after the report was filed, never the trade date. The median
+  lag is about 4 weeks. **Legal notice:** 5 U.S.C. app. 105(c) makes it unlawful to use these
+  reports for any commercial purpose other than news. Here they are for private research only
+  and need legal review before any commercial or fund use. eFD removes reports six years after
+  a senator leaves office, so older Senate data has survivorship bias.
 
 ## Macro and regime data
 

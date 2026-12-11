@@ -1,0 +1,643 @@
+"""Shared helpers for the government datasets (``veyra.alt.contracts``, ``.lobbying``,
+``.congress``): polite HTTP, gzip storage, session rolling and, above all, matching the
+free-text company names those sources carry to our securities, point in time.
+
+**Name index.** Every security that was ever a universe member (or eligible) gets its names
+by date: the monthly point-in-time names of the universe table (``pit_name``), the ticker
+map's names, and the current and former EDGAR names of its validated CIKs (cached under
+``data/raw/sec/submissions``), each with the dates it applied. A name is reduced to a
+*key*: its words without legal forms, share classes, parentheticals and punctuation
+(``veyra.sec.ciks.words``), so "L-3 Communications Corp." and "L3 COMMUNICATIONS HOLDINGS
+INC" become ``L 3 COMMUNICATIONS`` and ``L3 COMMUNICATIONS``.
+
+**Matching** (``NameMatcher.match(name, on)``), strongest first:
+
+1. ``alias``: a curated subsidiary or brand (``ALIASES``) with the dates its parent owned it
+   (Sikorsky: United Technologies until 2015-11-06, then Lockheed Martin).
+2. ``exact``: the source name's key equals a key some security carried around ``on``.
+3. ``prefix``: a security's key is the leading words of the source name ("Lockheed Martin
+   Rotary and Mission Systems" -> LOCKHEED MARTIN), for keys of at least two words or one
+   distinctive word of 5+ letters not in ``AMBIGUOUS``.
+
+A key is used only within ``SLACK_DAYS`` of the dates a security carried it, and only when it
+points to one company at that date (share classes of one company count as one; the most
+liquid line, the universe member, is returned). Ambiguous names are left unmatched.
+Every match records ``match_how`` so research can restrict itself to exact and alias matches.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import logging
+import re
+import time
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+
+import httpx
+import polars as pl
+
+from veyra import config
+from veyra.qa import nyse_calendar
+from veyra.sec import ciks
+
+log = logging.getLogger(__name__)
+
+USER_AGENT = "Veyra-research/0.1"
+RAW_DIR = config.RAW_DIR / "alt" / "gov"
+CLEAN_DIR = config.DATA_DIR / "clean" / "alt" / "gov"
+NAME_INDEX = CLEAN_DIR / "name_index.parquet"
+
+SLACK_DAYS = 400  # a name is matched up to this long outside the dates it was seen
+
+
+# --------------------------------------------------------------------------------------
+# HTTP and storage
+
+
+def client(timeout: float = 60.0, **kw) -> httpx.Client:
+    return httpx.Client(
+        headers={"User-Agent": USER_AGENT},
+        timeout=timeout,
+        follow_redirects=True,
+        **kw,
+    )
+
+
+class Gone(Exception):
+    """The resource does not exist (404/410)."""
+
+
+def get(
+    c: httpx.Client,
+    url: str,
+    *,
+    params: dict | None = None,
+    tries: int = 6,
+    pause: float = 0.0,
+    method: str = "GET",
+    data: dict | None = None,
+) -> httpx.Response:
+    """GET (or POST) with retries on 429, 5xx and network errors; backs off exponentially and
+    honours Retry-After. 404/410 raise ``Gone``."""
+    wait = 5.0
+    for attempt in range(tries):
+        try:
+            r = c.request(method, url, params=params, data=data)
+        except httpx.HTTPError as e:
+            if attempt == tries - 1:
+                raise
+            log.warning("%s: %s, retrying in %.0fs", url, e, wait)
+            time.sleep(wait)
+            wait = min(wait * 2, 300)
+            continue
+        if r.status_code in (404, 410):
+            raise Gone(url)
+        if r.status_code == 429 or r.status_code >= 500:
+            if attempt == tries - 1:
+                r.raise_for_status()
+            ra = r.headers.get("Retry-After")
+            delay = float(ra) if ra and ra.isdigit() else wait
+            log.warning("%s: HTTP %d, retrying in %.0fs", url, r.status_code, delay)
+            time.sleep(delay)
+            wait = min(wait * 2, 300)
+            continue
+        r.raise_for_status()
+        if pause:
+            time.sleep(pause)
+        return r
+    raise RuntimeError("unreachable")
+
+
+def write_gz(path: Path, body: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(gzip.compress(body, compresslevel=6))
+    tmp.replace(path)
+
+
+def read_gz(path: Path) -> bytes:
+    with gzip.open(path, "rb") as fh:
+        return fh.read()
+
+
+def decode(body: bytes) -> str:
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        return body.decode("cp1252", errors="replace")
+
+
+# --------------------------------------------------------------------------------------
+# Sessions
+
+
+def session_on_or_after(d: date) -> date:
+    return d if nyse_calendar.is_session(d) else nyse_calendar.next_session(d)
+
+
+def session_after(d: date) -> date:
+    """The first session strictly after day ``d``: the ``known`` date of anything published
+    after the 15:30 decision time on ``d`` (or on a non-session day)."""
+    return nyse_calendar.next_session(d)
+
+
+def known_from_timestamp(ts) -> date | None:
+    """``known`` of something published at New York wall-clock time ``ts``: the same session
+    if before 15:30 on a session day, else the next session."""
+    if ts is None:
+        return None
+    d = ts.date()
+    if nyse_calendar.is_session(d) and (ts.hour, ts.minute) < (15, 30):
+        return d
+    return nyse_calendar.next_session(d)
+
+
+def add_known(df: pl.DataFrame, col: str, out: str = "known") -> pl.DataFrame:
+    """``out`` = the first session strictly after date column ``col``."""
+    days = df[col].drop_nulls().unique().to_list()
+    m = {d: session_after(d) for d in days}
+    return df.with_columns(
+        pl.col(col).replace_strict(m, default=None, return_dtype=pl.Date).alias(out)
+    )
+
+
+# --------------------------------------------------------------------------------------
+# Name keys
+
+_SUFFIX = re.compile(
+    r"\b(D/?B/?A|DBA|F/?K/?A|FKA|A/?K/?A|AKA)\b.*$"  # "X dba Y": keep X
+)
+_JV = re.compile(r"\b(JOINT VENTURE|JV|J V)\b")
+_EXTRA_LEGAL = {"LLP", "PLLC", "PC", "LLLP", "NA", "N", "A", "USA", "US", "U", "S", "INCORPORATED"}
+
+
+def key_words(name: str | None) -> list[str]:
+    """Words of a company name used for matching: ``ciks.words`` (no legal forms, share
+    classes or parentheticals), "dba"/"fka" tails cut, and trailing USA/US/NA dropped."""
+    if not name:
+        return []
+    s = name.upper()
+    s = _SUFFIX.sub(" ", s)
+    s = re.sub(r"(?<![A-Z0-9])([A-Z])\.", r"\1", s)  # "L.L.C." -> LLC, "U.S." -> US
+    w = ciks.words(s)
+    while w and w[-1] in _EXTRA_LEGAL:
+        w.pop()
+    return w
+
+
+def name_key(name: str | None) -> str:
+    return " ".join(key_words(name))
+
+
+# generic trailing words: "American Airlines Group" and "Honeywell International" are also
+# known as AMERICAN AIRLINES and HONEYWELL
+_GENERIC_TAIL = """GROUP COMPANIES INTERNATIONAL INTL WORLDWIDE GLOBAL INDUSTRIES ENTERPRISES
+    CORPORATION SERVICES AMERICA AMERICAS NORTH USA US ENERGY TECHNOLOGIES TECHNOLOGY
+    SYSTEMS SOLUTIONS PRODUCTS"""
+GENERIC_TAIL = frozenset(_GENERIC_TAIL.split())
+
+
+def core_words(kw: list[str]) -> list[str]:
+    """``kw`` without one generic trailing word, if what remains still names a company (two
+    words, or one distinctive word of 5+ letters); else ``kw``."""
+    if len(kw) < 2 or kw[-1] not in GENERIC_TAIL:
+        return kw
+    w = kw[:-1]  # one word only: HEALTHCARE SERVICES GROUP -> HEALTHCARE SERVICES
+    if len(w) >= 2 or (len(w[0]) >= 5 and w[0] not in ciks.STOPWORDS and w[0] not in AMBIGUOUS):
+        return w
+    return kw
+
+
+# names of trade associations, charities and governments: when one of these words follows the
+# first word, the name is matched only exactly or by alias, never by prefix or core ("Edison
+# Electric Institute" is not Edison International; "Alliance Data Systems" still matches)
+_ORG = """
+    ASSOCIATION ASSN ASSOC INSTITUTE COUNCIL COALITION FEDERATION SOCIETY CAMPAIGN
+    FOUNDATION LEAGUE ALLIANCE CENTER CENTRE UNIVERSITY COLLEGE PILOTS COMMITTEE CHAMBER
+    TRIBE TRIBAL AUTHORITY CITY COUNTY DISTRICT COMMISSION BOARD DEPARTMENT CONFERENCE
+    ACADEMY ROUNDTABLE GUILD SCHOOL HOSPITAL CLINIC MANUFACTURERS PRODUCERS GROWERS
+    WORKERS EMPLOYEES RETIREES CONSORTIUM CHURCH
+    """
+ORG_WORDS = frozenset(_ORG.split())
+
+# single words too generic to identify a company by prefix ("Apple Valley Construction")
+_AMBIGUOUS = """
+    AMERICAN AMERICA NATIONAL GENERAL UNITED FIRST GLOBAL INTERNATIONAL ADVANCED APPLIED
+    SOUTHERN NORTHERN WESTERN EASTERN PACIFIC ATLANTIC CENTRAL CONTINENTAL STANDARD
+    SECURITY PREMIER STRATEGIC INTEGRATED DIGITAL DYNAMIC TARGET APPLE ALLIED UNIVERSAL
+    PRECISION SUMMIT LIBERTY PIONEER EAGLE PHOENIX DELTA ALPHA OMEGA APEX VECTOR VISION
+    FEDERAL CAPITAL SIGNATURE SUPERIOR QUALITY ENVIRONMENTAL ENGINEERING CONSTRUCTION
+    MEDICAL HEALTH SCIENTIFIC TECHNICAL SOLUTIONS SERVICES SYSTEMS ENERGY POWER
+    MARINE AEROSPACE DEFENSE RESEARCH DATA NETWORK CLEAN GREEN BLUE STAR SUN ROYAL
+    COLUMBIA HARRIS BALL CROWN CARDINAL MERIDIAN CENTURY FRONTIER HERITAGE
+    HEALTHCARE INDEPENDENCE NORTHWESTERN COMMUNITY SOUTHWEST NORTHWEST SOUTHEAST MIDWEST
+    MERCER BRADY GUARDIAN PROGRESSIVE PRINCIPAL INTEGRA CATALYST ENTERPRISE HAWAIIAN
+    GOLDEN CHEROKEE NOBLE INSIGHT FORWARD TOTAL ORION SMITH CAMERON GEORGIA TAPESTRY
+    VIRGINIA CAROLINA TEXAS FLORIDA ALASKA HAWAII MISSION SIERRA NEVADA ATLAS TITAN
+    PATRIOT FREEDOM SENTINEL GUARDIAN PINNACLE KEYSTONE BEACON HORIZON
+    """
+AMBIGUOUS = frozenset(_AMBIGUOUS.split())
+
+
+def _prefix_ok(kw: list[str]) -> bool:
+    if len(kw) >= 2:
+        return len("".join(kw)) >= 6 and not all(w in AMBIGUOUS or len(w) < 3 for w in kw)
+    return (
+        len(kw) == 1 and len(kw[0]) >= 5 and kw[0] not in AMBIGUOUS and kw[0] not in ciks.STOPWORDS
+    )
+
+
+# --------------------------------------------------------------------------------------
+# Curated aliases: subsidiaries and brands that do not carry the parent's name.
+# (alias key prefix, parent ticker as of `start`, start, end). The parent is resolved to a
+# security through the ticker map on `start` (or the alias's own first valid day).
+
+ALIASES: list[tuple[str, str, date, date]] = [
+    # General Dynamics
+    ("ELECTRIC BOAT", "GD", date(2000, 1, 1), date(2099, 1, 1)),
+    ("BATH IRON WORKS", "GD", date(2000, 1, 1), date(2099, 1, 1)),
+    ("NATIONAL STEEL AND SHIPBUILDING", "GD", date(2000, 1, 1), date(2099, 1, 1)),
+    ("NASSCO", "GD", date(2000, 1, 1), date(2099, 1, 1)),
+    ("GULFSTREAM AEROSPACE", "GD", date(2000, 1, 1), date(2099, 1, 1)),
+    # Huntington Ingalls (spun off from Northrop Grumman 2011-03-31)
+    ("NORTHROP GRUMMAN SHIPBUILDING", "NOC", date(2000, 1, 1), date(2011, 3, 30)),
+    ("INGALLS SHIPBUILDING", "NOC", date(2000, 1, 1), date(2011, 3, 30)),
+    ("NORTHROP GRUMMAN SHIPBUILDING", "HII", date(2011, 3, 31), date(2099, 1, 1)),
+    ("INGALLS SHIPBUILDING", "HII", date(2011, 3, 31), date(2099, 1, 1)),
+    ("NEWPORT NEWS SHIPBUILDING", "HII", date(2011, 3, 31), date(2099, 1, 1)),
+    ("HUNTINGTON INGALLS", "HII", date(2011, 3, 31), date(2099, 1, 1)),
+    # United Technologies / Raytheon Technologies / Lockheed Martin
+    ("SIKORSKY", "UTX", date(2000, 1, 1), date(2015, 11, 5)),
+    ("SIKORSKY", "LMT", date(2015, 11, 6), date(2099, 1, 1)),
+    ("PRATT AND WHITNEY", "UTX", date(2000, 1, 1), date(2020, 4, 2)),
+    ("PRATT WHITNEY", "UTX", date(2000, 1, 1), date(2020, 4, 2)),
+    ("UNITED TECHNOLOGIES", "UTX", date(2000, 1, 1), date(2020, 4, 2)),
+    ("PRATT AND WHITNEY", "RTX", date(2020, 4, 3), date(2099, 1, 1)),
+    ("PRATT WHITNEY", "RTX", date(2020, 4, 3), date(2099, 1, 1)),
+    ("HAMILTON SUNDSTRAND", "UTX", date(2000, 1, 1), date(2020, 4, 2)),
+    ("COLLINS AEROSPACE", "UTX", date(2018, 11, 26), date(2020, 4, 2)),
+    ("COLLINS AEROSPACE", "RTX", date(2020, 4, 3), date(2099, 1, 1)),
+    ("GOODRICH", "GR", date(2000, 1, 1), date(2012, 7, 26)),
+    ("GOODRICH", "UTX", date(2012, 7, 27), date(2020, 4, 2)),
+    ("RAYTHEON", "RTN", date(2000, 1, 1), date(2020, 4, 2)),
+    ("RAYTHEON", "RTX", date(2020, 4, 3), date(2099, 1, 1)),
+    # Textron
+    ("BELL HELICOPTER", "TXT", date(2000, 1, 1), date(2099, 1, 1)),
+    ("BELL BOEING", "TXT", date(2000, 1, 1), date(2099, 1, 1)),  # JV with Boeing: Bell leads
+    ("BELL TEXTRON", "TXT", date(2000, 1, 1), date(2099, 1, 1)),
+    ("AAI=", "TXT", date(2007, 12, 1), date(2099, 1, 1)),
+    ("TEXTRON SYSTEMS", "TXT", date(2000, 1, 1), date(2099, 1, 1)),
+    ("BALL AEROSPACE", "BLL", date(2000, 1, 1), date(2024, 2, 15)),
+    ("GE HEALTHCARE", "GE", date(2000, 1, 1), date(2023, 1, 3)),
+    ("GE HEALTHCARE", "GEHC", date(2023, 1, 4), date(2099, 1, 1)),
+    ("GE", "GE", date(2000, 1, 1), date(2099, 1, 1)),
+    ("GENERAL ELECTRIC", "GE", date(2000, 1, 1), date(2099, 1, 1)),
+    ("CARDINAL HEALTH", "CAH", date(2000, 1, 1), date(2099, 1, 1)),
+    ("AMERISOURCEBERGEN", "ABC", date(2001, 8, 29), date(2023, 8, 29)),
+    ("MOTOROLA SOLUTIONS", "MSI", date(2011, 1, 4), date(2099, 1, 1)),
+    ("DELL", "DELL", date(2000, 1, 1), date(2013, 10, 29)),
+    ("HEWLETT PACKARD ENTERPRISE", "HPE", date(2015, 11, 2), date(2099, 1, 1)),
+    ("HEWLETT PACKARD", "HPQ", date(2000, 1, 1), date(2015, 10, 31)),
+    ("HP ENTERPRISE", "HPE", date(2015, 11, 2), date(2099, 1, 1)),
+    ("HP INC", "HPQ", date(2015, 11, 1), date(2099, 1, 1)),
+    ("ACCENTURE FEDERAL", "ACN", date(2001, 7, 19), date(2099, 1, 1)),
+    ("NAVISTAR", "NAV", date(2000, 1, 1), date(2021, 7, 1)),
+    ("CESSNA", "TXT", date(2000, 1, 1), date(2099, 1, 1)),
+    ("BEECHCRAFT", "TXT", date(2014, 3, 14), date(2099, 1, 1)),
+    ("TEXTRON", "TXT", date(2000, 1, 1), date(2099, 1, 1)),
+    # Boeing
+    ("INSITU", "BA", date(2008, 9, 1), date(2099, 1, 1)),
+    ("MCDONNELL DOUGLAS", "BA", date(2000, 1, 1), date(2099, 1, 1)),
+    # Lockheed Martin
+    ("LOCKHEED", "LMT", date(2000, 1, 1), date(2099, 1, 1)),
+    # Northrop Grumman
+    ("ORBITAL ATK", "OA", date(2015, 2, 10), date(2018, 6, 5)),
+    ("ORBITAL ATK", "NOC", date(2018, 6, 6), date(2099, 1, 1)),
+    ("NORTHROP GRUMMAN INNOVATION SYSTEMS", "NOC", date(2018, 6, 6), date(2099, 1, 1)),
+    ("ALLIANT TECHSYSTEMS", "ATK", date(2000, 1, 1), date(2015, 2, 9)),
+    ("ATK LAUNCH SYSTEMS", "ATK", date(2000, 1, 1), date(2015, 2, 9)),
+    ("NORTHROP GRUMMAN", "NOC", date(2000, 1, 1), date(2099, 1, 1)),
+    # L3 / Harris
+    ("L 3", "LLL", date(2000, 1, 1), date(2019, 6, 28)),
+    ("L3", "LLL", date(2000, 1, 1), date(2019, 6, 28)),
+    ("L3HARRIS", "LHX", date(2019, 6, 29), date(2099, 1, 1)),
+    ("L3 HARRIS", "LHX", date(2019, 6, 29), date(2099, 1, 1)),
+    ("L3 TECHNOLOGIES", "LHX", date(2019, 6, 29), date(2099, 1, 1)),
+    ("HARRIS=", "HRS", date(2000, 1, 1), date(2019, 6, 28)),
+    ("HARRIS CORP=", "HRS", date(2000, 1, 1), date(2019, 6, 28)),
+    ("HARRIS IT SERVICES", "HRS", date(2000, 1, 1), date(2019, 6, 28)),
+    ("EXELIS", "XLS", date(2011, 10, 31), date(2015, 5, 28)),
+    ("EXELIS", "HRS", date(2015, 5, 29), date(2019, 6, 28)),
+    ("ITT EXELIS", "XLS", date(2011, 10, 31), date(2015, 5, 28)),
+    # Health and services
+    ("HUMANA MILITARY", "HUM", date(2000, 1, 1), date(2099, 1, 1)),
+    ("HEALTH NET FEDERAL SERVICES", "HNT", date(2000, 1, 1), date(2016, 3, 23)),
+    ("HEALTH NET FEDERAL SERVICES", "CNC", date(2016, 3, 24), date(2099, 1, 1)),
+    ("MERCK SHARP AND DOHME", "MRK", date(2000, 1, 1), date(2099, 1, 1)),
+    ("MCKESSON", "MCK", date(2000, 1, 1), date(2099, 1, 1)),
+    ("KELLOGG BROWN AND ROOT", "KBR", date(2006, 11, 16), date(2099, 1, 1)),
+    ("KBR", "KBR", date(2006, 11, 16), date(2099, 1, 1)),
+    ("SCIENCE APPLICATIONS INTERNATIONAL", "SAI", date(2006, 10, 17), date(2013, 9, 27)),
+    ("SCIENCE APPLICATIONS INTERNATIONAL", "SAIC", date(2013, 9, 30), date(2099, 1, 1)),
+    ("LEIDOS", "LDOS", date(2013, 9, 30), date(2099, 1, 1)),
+    ("BOOZ ALLEN HAMILTON", "BAH", date(2010, 11, 17), date(2099, 1, 1)),
+    ("HONEYWELL", "HON", date(2000, 1, 1), date(2099, 1, 1)),
+    ("ROCKWELL COLLINS", "COL", date(2001, 6, 29), date(2018, 11, 26)),
+    ("ROCKWELL COLLINS", "UTX", date(2018, 11, 27), date(2020, 4, 2)),
+    ("ROCKWELL COLLINS", "RTX", date(2020, 4, 3), date(2099, 1, 1)),
+    ("UPS=", "UPS", date(2000, 1, 1), date(2099, 1, 1)),
+    ("UNITED PARCEL SERVICE", "UPS", date(2000, 1, 1), date(2099, 1, 1)),
+    ("PMI GLOBAL SERVICES", "PM", date(2008, 3, 17), date(2099, 1, 1)),
+    ("PHILIP MORRIS INTERNATIONAL", "PM", date(2008, 3, 17), date(2099, 1, 1)),
+    ("ALTRIA CLIENT SERVICES", "MO", date(2003, 1, 27), date(2099, 1, 1)),
+    ("URS", "ACM", date(2014, 10, 17), date(2099, 1, 1)),
+    ("DYNCORP", "DCP", date(2006, 5, 4), date(2010, 7, 7)),
+    ("ALLIANT TECHSYSTEM", "ATK", date(2000, 1, 1), date(2015, 2, 9)),
+    ("VALERO", "VLO", date(2000, 1, 1), date(2099, 1, 1)),
+    ("FEDERAL EXPRESS", "FDX", date(2000, 1, 1), date(2099, 1, 1)),
+    ("OSHKOSH", "OSK", date(2000, 1, 1), date(2099, 1, 1)),
+    ("NAVISTAR DEFENSE", "NAV", date(2000, 1, 1), date(2021, 7, 1)),
+    ("IBM", "IBM", date(2000, 1, 1), date(2099, 1, 1)),
+    ("INTERNATIONAL BUSINESS MACHINES", "IBM", date(2000, 1, 1), date(2099, 1, 1)),
+    ("AT AND T", "T", date(2005, 11, 21), date(2099, 1, 1)),
+    ("VERIZON", "VZ", date(2000, 1, 1), date(2099, 1, 1)),
+    ("AEROJET ROCKETDYNE", "AJRD", date(2013, 6, 14), date(2023, 7, 27)),
+    ("AEROJET", "GY", date(2000, 1, 1), date(2015, 4, 26)),
+    ("FLUOR", "FLR", date(2000, 1, 1), date(2099, 1, 1)),
+    ("JACOBS", "J", date(2000, 1, 1), date(2099, 1, 1)),
+    ("AECOM", "ACM", date(2007, 5, 10), date(2099, 1, 1)),
+    ("URS", "URS", date(2000, 1, 1), date(2014, 10, 16)),
+    ("CH2M HILL", "J", date(2017, 12, 15), date(2099, 1, 1)),
+    ("MANTECH", "MANT", date(2002, 2, 7), date(2022, 9, 13)),
+    ("CACI", "CACI", date(2000, 1, 1), date(2099, 1, 1)),
+    ("VECTRUS", "VEC", date(2014, 9, 29), date(2022, 7, 5)),
+    ("ENGILITY", "EGL", date(2012, 7, 18), date(2019, 1, 14)),
+    ("DXC TECHNOLOGY", "DXC", date(2017, 4, 3), date(2099, 1, 1)),
+    ("COMPUTER SCIENCES", "CSC", date(2000, 1, 1), date(2017, 4, 2)),
+    ("CSRA", "CSRA", date(2015, 11, 30), date(2018, 4, 3)),
+    ("CSRA", "GD", date(2018, 4, 4), date(2099, 1, 1)),
+    ("GENERAL DYNAMICS", "GD", date(2000, 1, 1), date(2099, 1, 1)),
+]
+
+
+@dataclass(frozen=True)
+class Match:
+    security_id: str
+    how: str  # alias / exact / prefix
+    key: str  # the key that matched
+
+
+class NameMatcher:
+    """Point-in-time map from company names to securities. Build once with ``load()``."""
+
+    def __init__(self, index: pl.DataFrame, tickers: pl.DataFrame | None = None):
+        # index: security_id, key, first, last, company (CIK or security_id), liquidity
+        self._by_key: dict[str, list[tuple[str, date, date, str, float]]] = defaultdict(list)
+        for sid, key, first, last, company, liq in index.select(
+            "security_id", "key", "first", "last", "company", "liquidity"
+        ).iter_rows():
+            if key:
+                self._by_key[key].append((sid, first, last, company, liq or 0.0))
+        self._first_word: dict[str, list[str]] = defaultdict(list)
+        for key in self._by_key:
+            self._first_word[key.split(" ")[0]].append(key)
+        self._tickers = tickers
+        self._alias = sorted(
+            (
+                (name_key(a.rstrip("=")) or a.rstrip("="), a.endswith("="), t, s, e)
+                for a, t, s, e in ALIASES
+            ),
+            key=lambda x: -len(x[0]),
+        )
+        self._by_core: dict[str, list[tuple[str, date, date, str, float]]] = defaultdict(list)
+        for key, rows in self._by_key.items():
+            core = " ".join(core_words(key.split(" ")))
+            if core != key:
+                self._by_core[core].extend(rows)
+        self._ticker_cache: dict[tuple[str, date], str | None] = {}
+
+    # ---- construction
+
+    @classmethod
+    def load(cls, rebuild: bool = False) -> NameMatcher:
+        if rebuild or not NAME_INDEX.exists():
+            build_index()
+        tm = pl.read_parquet(
+            config.DATA_DIR / "clean" / "ticker_map.parquet",
+            columns=["security_id", "ticker", "start_date", "end_date"],
+        )
+        return cls(pl.read_parquet(NAME_INDEX), tm)
+
+    # ---- lookups
+
+    def _resolve_ticker(self, ticker: str, on: date) -> str | None:
+        k = (ticker, on)
+        if k not in self._ticker_cache:
+            sid = None
+            if self._tickers is not None:
+                t = self._tickers.filter(
+                    (pl.col("ticker") == ticker)
+                    & (pl.col("start_date") <= on + timedelta(days=SLACK_DAYS // 4))
+                    & (pl.col("end_date") >= on - timedelta(days=SLACK_DAYS // 4))
+                ).sort("end_date", descending=True)
+                if t.height:
+                    sid = t["security_id"][0]
+            self._ticker_cache[k] = sid
+        return self._ticker_cache[k]
+
+    def _candidates(self, key: str, on: date, core: bool = False) -> str | None:
+        rows = (self._by_core if core else self._by_key).get(key)
+        if not rows:
+            return None
+        slack = timedelta(days=SLACK_DAYS)
+        live = [r for r in rows if r[1] - slack <= on <= r[2] + slack]
+        if not live:
+            return None
+        inside = [r for r in live if r[1] <= on <= r[2]]
+        pool = inside or live
+        companies = {r[3] for r in pool}
+        if len(companies) != 1:
+            return None
+        return max(pool, key=lambda r: r[4])[0]
+
+    def match(self, name: str | None, on: date) -> Match | None:
+        kw = key_words(name)
+        if not kw:
+            return None
+        key = " ".join(kw)
+        for akey, exact_only, ticker, s, e in self._alias:
+            if s <= on <= e and (key == akey or (not exact_only and key.startswith(akey + " "))):
+                sid = self._resolve_ticker(ticker, on)
+                if sid:
+                    return Match(sid, "alias", akey)
+        sid = self._candidates(key, on)
+        if sid:
+            return Match(sid, "exact", key)
+        if ORG_WORDS.intersection(kw[1:]):
+            return None
+        # generic tails dropped on either side: AMERICAN AIRLINES ~ AMERICAN AIRLINES GROUP
+        core = " ".join(core_words(kw))
+        sid = self._candidates(core, on) or self._candidates(core, on, core=True)
+        if sid:
+            return Match(sid, "core", core)
+        # longest security key that is a word prefix of the name
+        for n in range(len(kw) - 1, 0, -1):
+            sub = kw[:n]
+            if not _prefix_ok(sub):
+                continue
+            k = " ".join(sub)
+            sid = self._candidates(k, on) or self._candidates(k, on, core=True)
+            if sid:
+                return Match(sid, "prefix", k)
+        # "UPS (UNITED PARCEL SERVICE)": try the parenthetical as a name
+        inner = re.findall(r"\(([^()]{3,})\)", name or "")
+        for x in inner:
+            if len(key_words(x)) >= 2:
+                m = self.match(x, on)
+                if m:
+                    return Match(m.security_id, "paren_" + m.how, m.key)
+        return None
+
+    def match_many(self, names: list[str | None], dates: list[date]) -> list[Match | None]:
+        cache: dict[tuple[str, int], Match | None] = {}
+        out = []
+        for n, d in zip(names, dates, strict=True):
+            k = (n.upper(), d.toordinal() // 30) if n else ("", 0)
+            if k not in cache:
+                cache[k] = self.match(n, d) if n else None
+            out.append(cache[k])
+        return out
+
+    def frame(self, df: pl.DataFrame, name_col: str, date_col: str) -> pl.DataFrame:
+        """Add ``security_id``, ``match_how`` and ``match_key`` to ``df``."""
+        ms = self.match_many(df[name_col].to_list(), df[date_col].to_list())
+        return df.with_columns(
+            pl.Series("security_id", [m.security_id if m else None for m in ms], pl.String),
+            pl.Series("match_how", [m.how if m else None for m in ms], pl.String),
+            pl.Series("match_key", [m.key if m else None for m in ms], pl.String),
+        )
+
+
+# --------------------------------------------------------------------------------------
+# Index construction
+
+
+def _edgar_names(cik: str) -> list[tuple[str, date | None, date | None]]:
+    """(name, from, to) of a CIK from the cached submissions JSON (no download)."""
+    path = ciks.SUBMISSIONS_DIR / f"CIK{cik}.json.gz"
+    if not path.exists():
+        return []
+    try:
+        doc = json.loads(read_gz(path))
+    except (OSError, ValueError):
+        return []
+    out: list[tuple[str, date | None, date | None]] = []
+    lo = None
+    for f in doc.get("formerNames") or []:
+        a = _d(f.get("from"))
+        b = _d(f.get("to"))
+        out.append((f.get("name") or "", a, b))
+        lo = b if lo is None or (b and b > lo) else lo
+    if doc.get("name"):
+        out.append((doc["name"], lo, None))
+    return out
+
+
+def _d(s: str | None) -> date | None:
+    if not s:
+        return None
+    try:
+        return date.fromisoformat(s[:10])
+    except ValueError:
+        return None
+
+
+def build_index() -> pl.DataFrame:
+    """Every (security, name key, first, last) of ever-eligible universe securities."""
+    u = pl.read_parquet(
+        config.DATA_DIR / "universe" / "top1000.parquet",
+        columns=["security_id", "effective_start", "effective_end", "name", "pit_name",
+                 "eligible", "member", "adv", "cik"],
+    )  # fmt: skip
+    u = u.filter(pl.col("eligible") | pl.col("member"))
+    ids = u["security_id"].unique().to_list()
+    # preference among lines of one company: months as a universe member, then dollar volume
+    liq = u.group_by("security_id").agg(
+        (pl.col("member").sum() + pl.col("adv").median().fill_null(0) / 1e15).alias("liquidity")
+    )
+    rows: list[dict] = []
+    # the universe's ``name`` is the security's latest name on every month: not point in time
+    for col in ("pit_name",):
+        g = (
+            u.drop_nulls(col)
+            .group_by("security_id", col)
+            .agg(
+                pl.col("effective_start").min().alias("first"),
+                pl.col("effective_end").max().alias("last"),
+            )  # fmt: skip
+        )
+        for sid, n, a, b in g.iter_rows():
+            rows.append({"security_id": sid, "name": n, "first": a, "last": b, "source": col})
+    tm = (
+        pl.read_parquet(
+            config.DATA_DIR / "clean" / "ticker_map.parquet",
+            columns=["security_id", "name", "start_date", "end_date"],
+        )
+        .filter(pl.col("security_id").is_in(ids))
+        .drop_nulls("name")
+    )
+    for sid, n, a, b in tm.iter_rows():
+        rows.append({"security_id": sid, "name": n, "first": a, "last": b, "source": "ticker_map"})
+    # EDGAR names of the validated CIKs, bounded by the CIK's months on the security
+    sc = pl.read_parquet(ciks.PATH).filter(pl.col("security_id").is_in(ids))
+    span = u.group_by("security_id").agg(
+        pl.col("effective_start").min().alias("s"), pl.col("effective_end").max().alias("e")
+    )
+    span_m = {r[0]: (r[1], r[2]) for r in span.iter_rows()}
+    for sid, cik, first, last, _master in sc.select(
+        "security_id", "cik", "first", "last", "master"
+    ).iter_rows():
+        s, e = span_m.get(sid, (first, last))
+        # a CIK's names apply only around the months it was seen on the security (a new
+        # holding company's only name, "Sinclair, Inc.", must not reach back to 2004)
+        lo = first or s
+        hi = last or e
+        for n, a, b in _edgar_names(cik):
+            a2 = max(x for x in (a, lo) if x is not None) if (a or lo) else lo
+            b2 = min(x for x in (b, hi) if x is not None) if (b or hi) else hi
+            if a2 and b2 and a2 > b2:
+                continue
+            rows.append({"security_id": sid, "name": n, "first": a2 or s, "last": b2 or e,
+                         "source": "edgar"})  # fmt: skip
+    df = pl.DataFrame(rows, schema={"security_id": pl.String, "name": pl.String,
+                                    "first": pl.Date, "last": pl.Date, "source": pl.String})  # fmt: skip
+    df = df.with_columns(
+        pl.col("name").map_elements(name_key, return_dtype=pl.String).alias("key")
+    ).filter(pl.col("key").str.len_chars() >= 2)
+    master = pl.read_parquet(
+        config.DATA_DIR / "clean" / "security_master.parquet", columns=["security_id", "cik"]
+    ).with_columns(pl.col("cik").cast(pl.String).str.zfill(10))  # fmt: skip
+    out = (
+        df.group_by("security_id", "key")
+        .agg(
+            pl.col("first").min(),
+            pl.col("last").max(),
+            pl.col("name").first(),
+            pl.col("source").unique().sort().str.join(",").alias("sources"),
+        )  # fmt: skip
+        .join(master, on="security_id", how="left")
+        .join(liq, on="security_id", how="left")
+        .with_columns(pl.coalesce("cik", "security_id").alias("company"))
+        .drop("cik")
+        .sort("security_id", "first")
+    )
+    CLEAN_DIR.mkdir(parents=True, exist_ok=True)
+    from veyra.ingest.storage import write_parquet_atomic
+
+    write_parquet_atomic(out, NAME_INDEX)
+    log.info("name index: %d keys for %d securities", out.height, out["security_id"].n_unique())
+    return out

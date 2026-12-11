@@ -588,6 +588,12 @@ def market_cap(p, fund: pl.DataFrame, ciks=None) -> np.ndarray:
         best = sub[np.arange(len(sub)), np.argmax(liq, axis=1)]
         has_bar = np.isfinite(p.close[:, js])
         mc[:, js] = np.where(has_bar, best[:, None], np.nan)
+    # Gaps only: multi-class companies whose company-facts count is one class (V, STZ, BRK...)
+    # get the sum over classes from the notes data sets' cover-page counts.
+    from veyra.sec import fsds
+
+    if fsds.CLASS_SHARES_PATH.exists() and fsds.CLASS_MAP_PATH.exists():
+        mc = np.where(np.isfinite(mc), mc, fsds.class_market_cap(p, ciks=ciks))
     return mc
 
 

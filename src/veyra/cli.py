@@ -99,6 +99,42 @@ def build_parser() -> argparse.ArgumentParser:
     s13.add_argument(
         "--figi-minutes", type=float, default=30.0, help="time budget for new OpenFIGI lookups"
     )
+    sfs = ssub.add_parser(
+        "fsds", help="SEC financial statement and notes data sets: class shares, segments"
+    )
+    sfs.add_argument("--start", default=None, help="first data-set period to fetch (ISO date)")
+    sfs.add_argument("--workers", type=int, default=1, help="parallel downloads")
+    sfs.add_argument("--build-only", action="store_true", help="rebuild from extracts on disk")
+    sst = ssub.add_parser("stakes", help="Schedule 13D/13G stakes: rank, fetch, parse")
+    sst.add_argument(
+        "--max-priority", type=int, default=2, help="0: 13D 2008-21; 1-2: +13G; omit tiers: all"
+    )
+    sst.add_argument("--minutes", type=float, default=None, help="download time budget")
+    sst.add_argument("--build-only", action="store_true", help="rebuild from what is on disk")
+    snp = ssub.add_parser("nport", help="Form N-PORT holdings, fund flows, flow-induced trading")
+    snp.add_argument("--build-only", action="store_true", help="rebuild from the staged data")
+    s13t = ssub.add_parser("13f-text", help="Form 13F text filings 2004-2013 from EDGAR")
+    s13t.add_argument("--build-only", action="store_true", help="rebuild from the files on disk")
+    s13t.add_argument("--minutes", type=float, default=None, help="fetch time budget")
+    s13t.add_argument("--top", type=int, default=1500, help="largest filers fetched first")
+    s13t.add_argument("--steps", default="1,2,3,4", help="plan steps to fetch")
+    sev = ssub.add_parser(
+        "events", help="EDGAR event calendar, IPOs and lock-ups, S&P 500 changes, Russell dates"
+    )
+    sev.add_argument("--headers", type=int, default=2000, help="filing headers to fetch this run")
+    sev.add_argument("--build-only", action="store_true", help="rebuild from what is on disk")
+    stx = ssub.add_parser(
+        "text", help="10-K/10-Q/8-K earnings text: sections, LM tone, similarity, customers"
+    )
+    stx.add_argument(
+        "--priority",
+        type=int,
+        default=1,
+        help="1: 10-K; 2: +8-K earnings 2012-19; 3: +10-Q 2012-19; 4: all",
+    )
+    stx.add_argument("--minutes", type=float, default=None, help="download time budget")
+    stx.add_argument("--build-only", action="store_true", help="rebuild from what is on disk")
+    stx.add_argument("--workers", type=int, default=8, help="parsing processes")
 
     bz = sub.add_parser("benzinga", help="Benzinga earnings calendar and news (Massive add-ons)")
     bzs = bz.add_subparsers(dest="action", required=True)
@@ -132,10 +168,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     it.add_argument(
         "source",
-        choices=["flat", "rest", "features"],
-        help="flat: S3 flat files; rest: REST with per-bar VWAP; features: daily features",
+        choices=["flat", "rest", "features", "trades"],
+        help="flat: S3 flat files; rest: REST with per-bar VWAP; features: daily features; "
+        "trades: auction, order-flow and 15:30 features from tick trades",
     )
     it.add_argument("rest_args", nargs=argparse.REMAINDER)
+
+    lk = sub.add_parser("links", help="point-in-time firm graph: SIC, news, 13F, TNIC, customers")
+    lk.add_argument("steps", nargs="*", help="sic news_bz news_massive tnic3 fic own13f customer")
+    lk.add_argument("--report", action="store_true", help="also write data/clean/links/report.md")
+
+    hl = sub.add_parser("health", help="FDA actions, ClinicalTrials.gov and patents (veyra.alt)")
+    hl.add_argument("action", choices=["download", "build", "all"])
+    hl.add_argument("--only", choices=["fda", "trials", "patents"], default=None)
+
+    wk = sub.add_parser(
+        "wikipedia",
+        help="Wikipedia page views per security; arguments go to its own CLI "
+        "(e.g. `veyra wikipedia dumps --months 2012-01:2019-12`)",
+    )
+    wk.add_argument("rest_args", nargs=argparse.REMAINDER)
+
+    gv = sub.add_parser(
+        "gov", help="DoD contract awards, lobbying, USAspending, congressional trades (veyra.alt)"
+    )
+    gv.add_argument(
+        "steps",
+        nargs="*",
+        default=["lobbying", "usaspending"],
+        choices=["names", "dod", "lobbying", "usaspending", "congress"],
+        help="what to refresh (default: lobbying usaspending)",
+    )
+    gv.add_argument("--build-only", action="store_true", help="rebuild from files on disk")
 
     mc = sub.add_parser(
         "macro", help="FRED/ALFRED vintages, release and FOMC calendars, Cboe vol, surveys"
@@ -163,6 +227,12 @@ def build_parser() -> argparse.ArgumentParser:
     ae.add_argument("--variant", default=None, help=variant_help)
     ar = asub.add_parser("report", help="rewrite reports/alpha_library.md from the registry")
     ar.add_argument("--variant", default=None, help=variant_help)
+    ac = asub.add_parser(
+        "combine", help="cost-aware combiner of the stored alpha scores (reports/combiner.md)"
+    )
+    ac.add_argument("--horizons", type=int, nargs="+", default=[1, 5, 20])
+    ac.add_argument("--kappas", type=float, nargs="+", default=[0.05, 0.1, 0.2, 0.5, 1.0])
+    ac.add_argument("--workers", type=int, default=6)
     return p
 
 
@@ -268,6 +338,48 @@ def main(argv: list[str] | None = None) -> None:
             if not args.build_only:
                 holdings13f.download()
             print(holdings13f.build(figi_minutes=args.figi_minutes))
+        if args.action == "fsds":
+            from veyra.sec import fsds
+
+            if not args.build_only:
+                fsds.update(start=args.start, workers=args.workers)
+            print({k: v.height for k, v in fsds.build().items()})
+        if args.action == "stakes":
+            from veyra.sec import stakes
+
+            out = (
+                stakes.build()
+                if args.build_only
+                else stakes.update(args.max_priority, args.minutes)
+            )
+            print(f"13D/13G filings: {out.height}")
+        if args.action == "nport":
+            from veyra.sec import nport
+
+            print(nport.build() if args.build_only else nport.update())
+            print(f"flow-induced trading: {nport.build_fit().height} security-months")
+        if args.action == "13f-text":
+            from veyra.sec import holdings13f_text as h13t
+
+            if not args.build_only:
+                steps = tuple(int(s) for s in args.steps.split(","))
+                print(h13t.run_fetch(args.minutes, args.top, steps))
+            print(h13t.build())
+        if args.action == "events":
+            from veyra.sec import events, index_changes
+
+            out = events.build() if args.build_only else events.update(max_headers=args.headers)
+            print(out)
+            print(f"S&P 500 changes: {index_changes.build_sp500().height}")
+            print(f"Russell reconstitution dates: {index_changes.build_russell().height}")
+        if args.action == "text":
+            from veyra.sec import text
+
+            print(
+                text.update(args.priority, args.minutes, args.workers, build_only=args.build_only)
+            )
+            print(text.split_rates())
+            print(text.coverage())
     elif args.command == "benzinga":
         from veyra.benzinga import earnings, news
 
@@ -295,11 +407,63 @@ def main(argv: list[str] | None = None) -> None:
             for m in mods:
                 m.build()
     elif args.command == "intraday":
-        from veyra.intraday import features, flat, minute
+        from veyra.intraday import features, flat, minute, trades
 
-        {"flat": flat.main, "rest": minute.main, "features": features.main}[args.source](
-            args.rest_args
-        )
+        mains = {"flat": flat.main, "rest": minute.main, "features": features.main}
+        mains["trades"] = trades.main
+        mains[args.source](args.rest_args)
+    elif args.command == "links":
+        from veyra import links
+        from veyra.links import validate
+
+        print(links.build(args.steps or links.STEPS))
+        if args.report:
+            validate.report()
+    elif args.command == "health":
+        from veyra.alt import fda, patents, trials
+        from veyra.alt.sponsors import Matcher
+
+        mods = [m for m in (fda, trials, patents) if args.only in (None, m.__name__.split(".")[-1])]
+        if args.action in ("download", "all"):
+            for m in mods:
+                m.download()
+            if fda in mods:
+                fda.download_faers()
+        if args.action in ("build", "all"):
+            matcher = Matcher.load()
+            for m in mods:
+                m.build(matcher)
+    elif args.command == "wikipedia":
+        from veyra.alt import wikipedia
+
+        wikipedia.main(args.rest_args)
+    elif args.command == "gov":
+        from veyra.alt import congress, contracts, lobbying
+        from veyra.alt import names as nm
+
+        fetch = not args.build_only
+        for step in args.steps:
+            if step == "names":
+                nm.build_index()
+            elif step == "dod":  # pages read from the Internet Archive (defense.gov blocks bots)
+                if fetch:
+                    contracts.dod_download()
+                contracts.dod_build()
+            elif step == "lobbying":
+                if fetch:
+                    lobbying.download()
+                    lobbying.senate_archive_download()
+                lobbying.build()
+            elif step == "usaspending":
+                if fetch:
+                    contracts.usaspending_download()
+                contracts.usaspending_build()
+            elif step == "congress":  # 5 U.S.C. app. 105(c): private research only
+                if fetch:
+                    congress.senate_index()
+                    congress.senate_download()
+                    congress.house_download()
+                congress.build()
     elif args.command == "macro":
         from veyra.macro import pipeline
 
@@ -318,6 +482,13 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"wrote {library.report(window, args.variant)}")
         elif args.action == "report":
             print(f"wrote {library.report(window, args.variant)}")
+        elif args.action == "combine":
+            from veyra.research import combine
+
+            out = combine.run(
+                window, tuple(args.horizons), tuple(args.kappas), workers=args.workers
+            )
+            print(f"wrote {out}")
     elif args.command == "qa":
         from veyra.qa import report
 

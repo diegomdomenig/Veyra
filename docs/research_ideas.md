@@ -812,7 +812,29 @@ Every table has a `known` date (the first session a 15:30 decision can use the r
 | Macro vintages, calendars, Cboe, SPF/SCE/GDPNow | `veyra.macro` | 1994 → (ALFRED depth varies) | H-family regime gating, event-day effects (CPI, NFP, FOMC), macro betas | Use `asof`. `backfill` rows are revised. No ISM, LEI or fed funds futures |
 | Minute bars (S3 flat files plus REST VWAP for 2012–2021) | `veyra.intraday` | 2004 → | J-family, J16 daily features, the 15:30–16:00 execution simulation | The closing auction is not in the bars. VWAP is h/l/c-based outside 2012–2021 |
 
-Resolved from §5.4: the daily open is the opening cross. The first regular-session minute's open equals the daily open on 99.8–100% of sessions.
+**5.6 Acquired (data wave 2, 2026-12-11)**
+
+Some downloads were still running when this was written; the History column shows what was on disk then. The README gives the resume commands.
+
+| Dataset | Module | History | Unlocks | Caveats for research |
+|---|---|---|---|---|
+| Firm graph: SIC, TNIC, FIC, news co-mentions, 13F common ownership, customers | `veyra.links` | 2004 → (TNIC 1996–2023) | B-family lead-lag and peer momentum, B12 connected stocks, B6 customer–supplier momentum | Hoberg–Phillips name matching has errors (Loews matched to Lowe's). No BEA input–output yet. Rebuild customers once more 10-K text is in |
+| FDA actions, ClinicalTrials.gov, patents | `veyra.alt.{fda,trials,patents}` | FDA approvals and trials 2004 →, patents → 2024 | Biotech event drift, trial readouts, patent intensity and citations | Sponsor-name matching. The trial history endpoint is blocked (403). MRK and SGP share a CIK |
+| EDGAR event calendar, IPOs and lock-ups, S&P 500 changes, Russell dates | `veyra.sec.events`, `veyra.sec.index_changes` | 2004 → | Event drift (8-K items), 13D/13G and tender-offer events, lock-up expiry, index-inclusion effects | IPO rows are known on the first trade. Lock-ups are estimated at 180 days where the prospectus gives no term. About 36k events have unresolved roles |
+| Filing text: 10-K, 10-Q and 8-K earnings releases | `veyra.sec.text` | 2004 → (10-Ks for about 790 companies so far) | F7/F8 Lazy Prices, LM tone and uncertainty, risk-factor changes, 10% customers | Download in progress. Similarity signal sits in the low tail. LM dictionary is a single later version (mild look-ahead). Customer names not normalised |
+| 13F text filings | `veyra.sec.holdings13f_text` | 2004 → 2013-Q2 | 13F signals back to 2004, covering 2008: breadth, crowding, fire sales | Largest filers first, fetch in progress: biased to large managers until complete. Exclude `partial` and `excess` parse quality |
+| Share classes, segments (SEC notes data sets) | `veyra.sec.fsds` | 2009 → | Geographic and segment exposures, customer concentration, multi-class market cap (now in `fundamentals.market_cap`) | Period ends rounded to month ends. Unlisted classes valued one-for-one. DISCA/DISCK have the wrong CIK |
+| 13D/13G 5% stakes | `veyra.sec.stakes` | 13D 2008–2021 complete, 13G in progress | Activist drift, 13G→13D switches, intent flags, activist exits | Exclude `flag_deal`. Covers leave out swaps. `KNOWN_ACTIVISTS` uses hindsight |
+| Form N-PORT fund holdings, flows, flow-induced trading | `veyra.sec.nport` | 2019-Q4 → | E17 flow pressure (Lou 2012), fund breadth, crowding | Pseudo-holdout and holdout years only. Known about 56 days after the report date |
+| DoD contract awards, USAspending, lobbying, congressional trades | `veyra.alt.{contracts,lobbying,congress}` | DoD 2010–2021, USAspending 2010–2021, lobbying 1999 →, congress about 2014 → | Award surprises, obligation growth, lobbying intensity, congressional cluster buys | Congressional data is for private research only (5 U.S.C. app. 105(c)). DoD read from the Internet Archive. USAspending values are current, not first-published, and DoD actions are known 90 days late |
+| Wikipedia page views | `veyra.alt.wikipedia` | 2012 → | Abnormal attention (Da–Engelberg–Gao), attention-conditioned reversal, B2 neglect | Definition break at 2015-05. Bot bursts and level shifts in legacy data: normalise cross-sectionally. Map uses hindsight |
+| Tick trades: auctions, order flow, 15:30 snapshot | `veyra.intraday.trades` | 2004 → (2019 complete, the rest in progress) | J1 at true auction prices, J7 auction effects, J10/J16 order-flow imbalance, J13 retail flow, the exact 15:30–16:00 VWAP execution test | No odd lots before 2013-12-09. NYSE auction codes are missing in 2005 and on 2019-08-12. BJZZ retail flow had no edge in 2019 |
+
+Resolved from §5.4: the daily open is **not** the opening cross. It is the first consolidated
+regular-session trade, which is also the first minute bar's open (99.8–100% of sessions). The
+tick trades (data wave 2) show that on 13% of 2019 sessions it differs from the listing
+exchange's opening auction print, by a median of 13 bp (23% of NYSE names). For market-on-open
+logic (J1 and similar), use `open_auction_price` from `veyra.intraday.trades`.
 
 ## 6. Roadmap
 

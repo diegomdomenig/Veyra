@@ -1,0 +1,353 @@
+"""SEC Financial Statement and Notes data sets: extraction, share classes, segments, checks."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+from datetime import UTC, date, datetime
+
+import httpx
+import numpy as np
+import polars as pl
+import pytest
+
+from veyra.sec import fsds as F
+
+CIK = "0000000042"
+A1, A2, A3 = "0000000042-24-000001", "0000000042-24-000002", "0000000099-24-000003"
+H0 = "0x00000000"
+HA, HB, HSEG, HGEO, HLEG = "0xa", "0xb", "0xseg", "0xgeo", "0xleg"
+
+
+def _tsv(rows: list[dict]) -> str:
+    cols = list(rows[0])
+    return "\n".join(["\t".join(cols)] + ["\t".join(r.get(c, "") for c in cols) for r in rows])
+
+
+def _num(adsh, tag, ddate, qtrs, uom, dimh, value, version="us-gaap/2023", coreg="", iprx="0"):
+    return {"adsh": adsh, "tag": tag, "version": version, "ddate": ddate, "qtrs": qtrs,
+            "uom": uom, "dimh": dimh, "iprx": iprx, "value": value, "footnote": "",
+            "footlen": "0", "dimn": "0" if dimh == H0 else "1", "coreg": coreg, "durp": "0",
+            "datp": "0", "dcml": "-3"}  # fmt: skip
+
+
+SUB = [
+    {"adsh": A1, "cik": "42", "name": "ACME CORP", "sic": "1000", "countryinc": "US",
+     "form": "10-Q", "period": "20240331", "fy": "2024", "fp": "Q1", "filed": "20240503",
+     "accepted": "2024-05-03 16:05:00.0", "prevrpt": "0", "nciks": "1", "aciks": "",
+     "fye": "1231", "afs": "1-LAF"},
+    {"adsh": A2, "cik": "42", "name": "ACME CORP", "sic": "1000", "countryinc": "US",
+     "form": "10-K", "period": "20231231", "fy": "2023", "fp": "FY", "filed": "20240216",
+     "accepted": "2024-02-16 09:00:00.0", "prevrpt": "0", "nciks": "1", "aciks": "",
+     "fye": "1231", "afs": "1-LAF"},
+    {"adsh": A3, "cik": "99", "name": "OTHER", "sic": "1000", "countryinc": "US",
+     "form": "10-Q", "period": "20240331", "fy": "2024", "fp": "Q1", "filed": "20240503",
+     "accepted": "2024-05-03 10:00:00.0", "prevrpt": "0", "nciks": "1", "aciks": "",
+     "fye": "1231", "afs": "1-LAF"},
+]  # fmt: skip
+DIM = [
+    {"dimhash": H0, "segments": "", "segt": "0"},
+    {"dimhash": HA, "segments": "ClassOfStock=CommonClassA;", "segt": "0"},
+    {"dimhash": HB, "segments": "ClassOfStock=CommonClassB;", "segt": "0"},
+    {"dimhash": HSEG, "segments": "ConsolidationItems=OperatingSegments;"
+                                  "BusinessSegments=CloudSegment;", "segt": "0"},
+    {"dimhash": HGEO, "segments": "Geographical=US;", "segt": "0"},
+    {"dimhash": HLEG, "segments": "LegalEntity=SubCo;BusinessSegments=CloudSegment;",
+     "segt": "0"},
+]  # fmt: skip
+DEI = "dei/2023"
+NUM = [
+    _num(A1, "EntityCommonStockSharesOutstanding", "20240430", "0", "shares", HA, "1000.0", DEI),
+    _num(A1, "EntityCommonStockSharesOutstanding", "20240430", "0", "shares", HB, "250.0", DEI),
+    _num(A1, "Revenues", "20240331", "1", "USD", H0, "500.0"),
+    _num(A1, "Revenues", "20240331", "1", "USD", HSEG, "300.0"),
+    _num(A1, "Revenues", "20240331", "1", "USD", HGEO, "450.0"),
+    _num(A1, "Revenues", "20240331", "1", "USD", HLEG, "1.0"),  # legal entity: dropped
+    _num(A1, "OperatingIncomeLoss", "20240331", "1", "USD", HSEG, "90.0"),
+    _num(A1, "AccountsPayableCurrent", "20240331", "0", "USD", H0, "7.0"),  # not kept
+    _num(A1, "Goodwill", "20240331", "0", "USD", HSEG, "70.0"),  # segment axis: kept raw
+    _num(A2, "EntityCommonStockSharesOutstanding", "20240131", "0", "shares", H0, "1200.0",
+         DEI),
+    _num(A2, "Revenues", "20231231", "4", "USD", H0, "2000.0"),
+    _num(A3, "Revenues", "20240331", "1", "USD", H0, "9.0"),  # other company: dropped
+]  # fmt: skip
+TXT = [
+    {"adsh": A1, "tag": "TradingSymbol", "version": DEI, "ddate": "20240331", "qtrs": "1",
+     "iprx": "0", "lang": "en-US", "dcml": "32767", "durp": "0", "datp": "0", "dimh": HA,
+     "dimn": "1", "coreg": "", "escaped": "0", "srclen": "4", "txtlen": "4", "footnote": "",
+     "footlen": "0", "context": "c1", "value": "acme"},
+    {"adsh": A1, "tag": "EntityRegistrantName", "version": DEI, "ddate": "20240331",
+     "qtrs": "1", "iprx": "0", "lang": "en-US", "dcml": "32767", "durp": "0", "datp": "0",
+     "dimh": H0, "dimn": "0", "coreg": "", "escaped": "0", "srclen": "4", "txtlen": "4",
+     "footnote": "", "footlen": "0", "context": "c1", "value": "ACME"},
+]  # fmt: skip
+
+
+def _zip(path):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("sub.tsv", _tsv(SUB))
+        z.writestr("num.tsv", _tsv(NUM))
+        z.writestr("dim.tsv", _tsv(DIM))
+        z.writestr("txt.tsv", _tsv(TXT))
+        z.writestr("readme.htm", "<html></html>")
+    return path
+
+
+@pytest.fixture
+def extract(tmp_path, monkeypatch):
+    monkeypatch.setattr(F, "_fundamental_tags", lambda: {"Revenues", "Assets"})
+    out = tmp_path / "x" / "2024q2_notes"
+    stats = F.extract_zip(_zip(tmp_path / "2024q2_notes.zip"), out, [CIK])
+    return out, stats
+
+
+ACCEPTED = pl.DataFrame(
+    {"accn": [A1], "accepted": [datetime(2024, 5, 3, 20, 5, tzinfo=UTC)]},  # 16:05 New York
+    schema={"accn": pl.String, "accepted": pl.Datetime("us", "UTC")},
+)
+
+
+def test_dataset_period():
+    assert F.dataset_period("2015q1_notes") == (date(2015, 1, 1), date(2015, 3, 31))
+    assert F.dataset_period("2010q4_notes") == (date(2010, 10, 1), date(2010, 12, 31))
+    assert F.dataset_period("2010q1_notes_1") == (date(2010, 1, 1), date(2010, 3, 31))
+    assert F.dataset_period("2025_12_notes") == (date(2025, 12, 1), date(2025, 12, 31))
+    with pytest.raises(ValueError):
+        F.dataset_period("readme")
+
+
+def test_extract_keeps_universe_rows_and_resolves_dimensions(extract):
+    out, stats = extract
+    sub = pl.read_parquet(out / "sub.parquet")
+    num = pl.read_parquet(out / "num.parquet")
+    txt = pl.read_parquet(out / "txt.parquet")
+    assert set(sub["adsh"]) == {A1, A2}
+    assert A3 not in set(num["adsh"])
+    assert "AccountsPayableCurrent" not in set(num["tag"])
+    assert "Goodwill" in set(num["tag"])  # any tag on a segment axis is kept
+    seg = dict(zip(num["dimh"], num["segments"], strict=False))
+    assert seg[HA] == "ClassOfStock=CommonClassA;" and seg[H0] == ""
+    assert txt.height == 1 and txt["value"][0] == "acme"
+    assert stats["num"] == num.height
+
+
+def _parsed(extract):
+    out, _ = extract
+    subs = F.submissions(F.load_extract("sub", [out]))
+    num = pl.read_parquet(out / "num.parquet")
+    return subs, num
+
+
+def test_class_shares_and_known(extract):
+    subs, num = _parsed(extract)
+    cs = F.class_shares(num, subs, ACCEPTED)
+    cover = cs.filter(pl.col("tag") == "EntityCommonStockSharesOutstanding")
+    by = {(r["accn"], r["member"]): r for r in cover.to_dicts()}
+    a = by[(A1, "CommonClassA")]
+    assert a["shares"] == 1000.0 and a["letter"] == "A" and a["asof"] == date(2024, 4, 30)
+    assert by[(A1, "CommonClassB")]["letter"] == "B"
+    # accepted 16:05 New York on Friday 2024-05-03 -> after 15:30 -> Monday 2024-05-06
+    assert a["known"] == date(2024, 5, 6)
+    # no acceptance time: the session after the filing date (Fri 2024-02-16 -> Tue 02-20,
+    # Monday 2024-02-19 being Presidents' Day)
+    total = by[(A2, None)]
+    assert total["shares"] == 1200.0 and total["known"] == date(2024, 2, 20)
+
+
+def test_known_before_cutoff_same_session():
+    df = pl.DataFrame({"accn": ["x"], "filed": [date(2024, 5, 3)]})
+    acc = pl.DataFrame(
+        {"accn": ["x"], "accepted": [datetime(2024, 5, 3, 19, 29, tzinfo=UTC)]},  # 15:29 NY
+        schema={"accn": pl.String, "accepted": pl.Datetime("us", "UTC")},
+    )
+    assert F.add_known(df, acc)["known"][0] == date(2024, 5, 3)
+    # accepted on a Saturday -> Monday
+    acc2 = acc.with_columns(pl.lit(datetime(2024, 5, 4, 14, 0, tzinfo=UTC)).alias("accepted"))
+    df2 = df.with_columns(pl.lit(date(2024, 5, 6)).alias("filed"))
+    assert F.add_known(df2, acc2)["known"][0] == date(2024, 5, 6)
+
+
+def test_class_letters():
+    m = pl.Series(["CommonClassA", "CapitalClassC", "ClassBCommonStockClassB1", "CommonStock",
+                   "SeriesACommonStock", "ClassASpecialCommonStock", "SeriesAPreferredStock",
+                   "TotalCommonStock", "NonvotingCommonStock", "Subsidiaries"])  # fmt: skip
+    got = pl.select(F.class_letter(pl.lit(m))).to_series().to_list()
+    assert got == ["A", "C", "B", None, "A", "SPECIAL", "PREF", "TOTAL", None, "OTHER"]
+    n = pl.Series(["GOOGLE INC CLASS A", "NIKE INC CL-B", "ALPHABET INC CAP STK CL C",
+                   "LIBERTY MEDIA CORP SER A", "COMCAST CORP CL A SPL", "APPLE INC", None])  # fmt: skip
+    got = pl.select(F.name_letter(pl.lit(n))).to_series().to_list()
+    assert got == ["A", "B", "C", "A", "SPECIAL", None, None]
+    t = pl.Series(["BRK.B", "brk-b", "BRKB", "GOOGL"])
+    assert pl.select(F.norm_ticker(pl.lit(t))).to_series().to_list() == [
+        "BRKB", "BRKB", "BRKB", "GOOGL"]  # fmt: skip
+
+
+def test_trading_symbols(extract):
+    out, _ = extract
+    txt = F.load_extract("txt", [out])
+    sym = F.trading_symbols(txt)
+    assert sym.to_dicts() == [{"accn": A1, "member": "CommonClassA", "symbol": "ACME"}]
+
+
+def _cand(member, sid, letter=None, line_letter=None, has_total=False, **ev):
+    return {"accn": "a", "member": member, "security_id": sid, "letter": letter,
+            "line_letter": line_letter, "has_total": has_total,
+            "sym": ev.get("sym", False), "sym_other": ev.get("sym_other", False),
+            "snap": ev.get("snap", False)}  # fmt: skip
+
+
+def _pairs(rows):
+    return {(r["member"], r["security_id"], r["method"]) for r in F._assign(rows)}
+
+
+def test_assign_symbol_then_letter_then_elimination():
+    rows = [
+        _cand("CommonClassA", "GOOGL", "A", None, sym=True),
+        _cand("CommonClassA", "GOOG", "A", "C"),
+        _cand("CapitalClassC", "GOOGL", "C", None),
+        _cand("CapitalClassC", "GOOG", "C", "C"),
+        _cand("CommonClassB", "GOOGL", "B", None),
+        _cand("CommonClassB", "GOOG", "B", "C"),
+    ]
+    assert _pairs(rows) == {("CommonClassA", "GOOGL", "sym"), ("CapitalClassC", "GOOG", "letter")}
+    # two listed classes, one identified by letter: the other by elimination
+    rows = [_cand("CommonClassA", "LEN", "A", None), _cand("CommonClassA", "LEN.B", "A", "B"),
+            _cand("CommonClassB", "LEN", "B", None), _cand("CommonClassB", "LEN.B", "B", "B")]  # fmt: skip
+    assert _pairs(rows) == {("CommonClassB", "LEN.B", "letter"),
+                            ("CommonClassA", "LEN", "elimination")}  # fmt: skip
+
+
+def test_assign_never_guesses_unlisted_classes():
+    # Visa-like: three classes, one line whose class is unknown -> nothing mapped
+    rows = [_cand(m, "V", x, None) for m, x in
+            (("CommonClassA", "A"), ("CommonClassB", "B"), ("CommonClassC", "C"))]  # fmt: skip
+    assert _pairs(rows) == set()
+    # one tagged class and an untagged count in the filing (Google 2009): not paired
+    assert _pairs([_cand("CommonClassB", "GOOG", "B", None, has_total=True)]) == set()
+    # only member, only line, but the line is known to be another class (NKE is class B)
+    assert _pairs([_cand("CommonClassA", "NKE", "A", "B")]) == set()
+    assert _pairs([_cand("CommonClassA", "X", "A", None)]) == {("CommonClassA", "X", "only")}
+    # a snapshot count matching two members is no evidence
+    rows = [_cand("CommonClassA", "X", "A", None, snap=True),
+            _cand("CommonClassB", "X", "B", None, snap=True)]  # fmt: skip
+    assert _pairs(rows) == set()
+
+
+def test_segments(extract):
+    subs, num = _parsed(extract)
+    seg = F.segments(num, subs, ACCEPTED)
+    assert set(seg["value"].to_list()) == {300.0, 450.0, 90.0}  # legal entity row dropped
+    cloud = seg.filter((pl.col("item") == "revenue") & (pl.col("axis") == "BusinessSegments"))
+    r = cloud.to_dicts()[0]
+    assert (r["member"], r["consolidation"], r["qtrs"], r["end"]) == (
+        "CloudSegment",
+        "OperatingSegments",
+        1,
+        date(2024, 3, 31),
+    )
+    geo = seg.filter(pl.col("axis") == "Geographical").to_dicts()[0]
+    assert geo["member"] == "US" and geo["axis2"] is None and geo["known"] == date(2024, 5, 6)
+
+
+def test_first_reported_segments_keeps_earliest():
+    base = {"cik": CIK, "item": "revenue", "end": date(2023, 3, 31), "qtrs": 1,
+            "axis": "Geographical", "member": "US", "axis2": None, "member2": None,
+            "consolidation": None, "tag": "Revenues"}  # fmt: skip
+    seg = pl.DataFrame([
+        {**base, "value": 10.0, "known": date(2023, 5, 1), "form": "10-Q"},
+        {**base, "value": 12.0, "known": date(2024, 2, 1), "form": "10-K"},  # recast
+    ])  # fmt: skip
+    assert F.first_reported_segments(seg)["value"].to_list() == [10.0]
+
+
+def test_month_end_rounding():
+    d = pl.Series([date(2024, 2, 3), date(2024, 2, 20), date(2023, 12, 30), date(2024, 3, 16)])
+    got = pl.select(F.month_end_nearest(pl.lit(d))).to_series().to_list()
+    assert got == [date(2024, 1, 31), date(2024, 2, 29), date(2023, 12, 31), date(2024, 3, 31)]
+
+
+def test_facts_check_matches_rounded_periods():
+    facts = pl.DataFrame({
+        "cik": [CIK, CIK, CIK], "item": ["revenue"] * 3, "prio": [0, 0, 0],
+        "tag": ["Revenues", "Revenues", "Revenues"],
+        "start": [date(2023, 1, 1), date(2023, 4, 2), date(2022, 1, 1)],
+        "end": [date(2023, 4, 1), date(2023, 7, 1), date(2022, 12, 31)],
+        "val": [100.0, 110.0, 400.0], "form": ["10-Q", "10-Q", "10-K"],
+        "accn": ["q1", "q2", "k"], "filed": [date(2023, 5, 1), date(2023, 8, 1),
+                                             date(2023, 2, 20)],
+    })  # fmt: skip
+    vals = pl.DataFrame({
+        "cik": [CIK, CIK], "accn": ["q1", "q2"], "form": ["10-Q", "10-Q"],
+        "tag": ["Revenues", "Revenues"], "version": ["us-gaap/2023"] * 2,
+        "end": [date(2023, 3, 31), date(2023, 6, 30)], "qtrs": [1, 1], "uom": ["USD"] * 2,
+        "value": [100.0, 120.0], "filed": [date(2023, 5, 1), date(2023, 8, 1)],
+    }, schema_overrides={"qtrs": pl.Int16})  # fmt: skip
+    r = F.facts_check(vals, facts, date(2023, 1, 1), date(2023, 12, 31)).to_dicts()[0]
+    assert (r["n_facts"], r["both"], r["same_value"], r["n_fsds"]) == (3, 2, 1, 2)
+    assert r["fr_both"] == 2 and r["fr_same_value"] == 1
+
+
+def test_update_downloads_extracts_and_resumes(tmp_path, monkeypatch):
+    body = io.BytesIO()
+    _zip(body)
+    zbytes = body.getvalue()
+    page = ('<a href="/files/dera/data/financial-statement-notes-data-sets/2024q2_notes.zip">'
+            'x</a> <a href="/files/dera/data/financial-statement-notes-data-sets/'
+            '2009q1_notes.zip">y</a>')  # fmt: skip
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.path)
+        if req.url.path.endswith(".zip"):
+            return httpx.Response(200, content=zbytes)
+        return httpx.Response(200, text=page)
+
+    from veyra.sec import client as sec_client
+
+    real = sec_client.SecClient
+    monkeypatch.setattr(sec_client, "SecClient", lambda max_rps=1.0: real(
+        user_agent="test", max_rps=1000, transport=httpx.MockTransport(handler)))  # fmt: skip
+    monkeypatch.setattr(F, "RAW_DIR", tmp_path)
+    monkeypatch.setattr(F, "EXTRACT_DIR", tmp_path / "extract")
+    monkeypatch.setattr(F, "MANIFEST", tmp_path / "manifest.json")
+    monkeypatch.setattr(F, "universe_ciks", lambda: [CIK])
+    monkeypatch.setattr(F, "_fundamental_tags", lambda: {"Revenues"})
+    m = F.update(start="2024-01-01", workers=0)
+    assert list(m) == ["2024q2_notes"] and m["2024q2_notes"]["sub"] == 2
+    assert not (tmp_path / "2024q2_notes.zip").exists()  # zip deleted after extraction
+    assert [d.name for d in F.extracted()] == ["2024q2_notes"]
+    n = len(calls)
+    F.update(start="2024-01-01", workers=0)  # resumes: only the listing page is fetched
+    assert len(calls) == n + 1
+
+
+def test_class_market_cap_sums_classes_at_their_prices():
+    class P:  # a two-line company: A trades at 10, B at 20; an unlisted class C
+        dates = np.array(["2024-05-03", "2024-05-06", "2024-05-07"], dtype="datetime64[D]")
+        ids = ["A@1", "B@1"]
+        cik = [CIK, CIK]
+        close = np.array([[10.0, 20.0], [10.0, 20.0], [5.0, 20.0]])
+        split = np.array([[1.0, 1.0], [1.0, 1.0], [2.0, 1.0]])  # A splits 2:1 on day 3
+        dv = np.full((3, 2), 1e2)
+        ret = np.zeros((3, 2))
+
+    cf = pl.DataFrame({
+        "cik": [CIK] * 3, "accn": ["a"] * 3, "member": ["CommonClassA", "CommonClassB", "C"],
+        "shares": [1000.0, 100.0, 50.0], "asof": [date(2024, 4, 30)] * 3,
+        "known": [date(2024, 5, 6)] * 3, "line": ["A@1", "B@1", None],
+    })  # fmt: skip
+    mc = F.class_market_cap(P, cf, ciks=[[CIK], [CIK]])
+    assert np.isnan(mc[0]).all()  # not known yet
+    # day 2: A 1000 x 10 + B 100 x 20 + C 50 at the line's own close; most liquid line
+    # (equal dollar volume: the first) gives the company figure
+    assert mc[1, 0] == pytest.approx(1000 * 10 + 100 * 20 + 50 * 10)
+    assert mc[1, 1] == mc[1, 0]
+    # day 3: A's count doubles with its split, its price halves
+    assert mc[2, 0] == pytest.approx(2000 * 5 + 100 * 20 + 50 * 2 * 5)
+
+
+def test_assign_only_plain_common_without_letter():
+    # exchangeable shares name no class: never paired with the common line by elimination
+    rows = [_cand("ExchangeableShares", "PWR", None, None)]
+    assert _pairs(rows) == set()
+    assert _pairs([_cand("CommonStock", "HSY", None, None)]) == {("CommonStock", "HSY", "letter")}

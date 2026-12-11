@@ -39,9 +39,9 @@ def _dir(p) -> Path:
 
 
 def _sources() -> list[Path]:
-    from veyra.sec import ciks, fundamentals
+    from veyra.sec import ciks, fsds, fundamentals
 
-    return [fundamentals.FUND_PATH, ciks.PATH]
+    return [fundamentals.FUND_PATH, ciks.PATH, fsds.CLASS_SHARES_PATH, fsds.CLASS_MAP_PATH]
 
 
 def _fresh(path: Path) -> bool:
