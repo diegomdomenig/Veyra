@@ -454,3 +454,10 @@ def test_cover_period():
         "period_cover"
     ] == date(2004, 12, 31)
     assert t._cover("QUARTER ENDED: 9/30/2008\n")["period_cover"] == date(2008, 9, 30)
+
+
+def test_row_fields_drops_run_together_numbers():
+    big = "1" + "0" * 79
+    assert t._row_fields([big, "100", "SH", "SOLE", "100", "0", "0"]) is None
+    assert t._row_fields(["5", "100", "SH", "SOLE", big, "0", "0"]) is None
+    assert t._row_fields(["5", "100", "SH", "SOLE", "100", "0", "0"]) is not None

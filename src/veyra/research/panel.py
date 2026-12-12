@@ -204,7 +204,7 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
 
 BAR_COLS = ("open", "high", "low", "close", "vwap", "volume", "trades", "split", "div")
 RET_COLS = ("r_on", "r_id", "r_vwap")
-CACHE_VERSION = 3  # bump when the panel's content changes
+CACHE_VERSION = 4  # bump when the panel's content changes
 
 
 def cached(end: date | None = DEV_END) -> Panel:

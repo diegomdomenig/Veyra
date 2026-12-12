@@ -100,6 +100,26 @@ def test_spike_confirmed_by_vwap_is_real():
     assert not out["bad_close"].any()
 
 
+def test_close_replaced_by_closing_auction_print():
+    # PCG 2019-01-24: daily close 9.98, closing auction (and last regular trade) 13.95.
+    # A 0.5% difference is left alone; a day with no auction print keeps its close.
+    df = prices._repair_bad_closes(_series([12.0, 9.98, 14.5, 14.6, 14.7]))
+    auctions = pl.DataFrame(
+        {
+            "security_id": ["S", "S", "S"],
+            "date": [date(2020, 1, 1), date(2020, 1, 2), date(2020, 1, 3)],
+            "close_auction_price": [12.0, 13.95, 14.43],
+        }
+    )
+    out = prices._fix_from_auction(df, auctions)
+    assert out["close_from_auction"].to_list() == [False, True, False, False, False]
+    assert out["close_clean"].to_list() == [12.0, 13.95, 14.5, 14.6, 14.7]
+    assert out["bad_close"][1]
+    assert "close_auction_price" not in out.columns
+    none = prices._fix_from_auction(df, None)
+    assert not none["close_from_auction"].any() and none["close_clean"][1] == 9.98
+
+
 def _tmap(*rows):
     return pl.DataFrame(
         rows, schema=["security_id", "ticker", "start_date", "end_date"], orient="row"

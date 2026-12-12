@@ -2,7 +2,9 @@
 
 For each bar (security, date):
 - ``close`` and the other OHLCV fields are the raw, unadjusted values.
-- ``close_clean`` is ``close`` with bad prints repaired (see ``_bad_close``).
+- ``close_clean`` is ``close`` with bad prints repaired (see ``_repair_bad_closes``) and, from
+  2010 where the tick-trade features have a closing-auction print, set to that print when the
+  daily close is more than 1% away from it (``close_from_auction``; see ``_auction_closes``).
 - ``split_factor`` is the number of new shares per old share taking effect on this bar:
   Massive splits (spinoffs appear there as fractional splits), derived spinoff factors from
   ex-distribution lines, and inferred splits Massive is missing (e.g. GOOG on 2014-04-03).
@@ -50,6 +52,8 @@ DIV_CHECK_YIELD = 0.25  # dividends above 25% of the price must be confirmed by 
 DIV_REJECT_WITH = math.log(1.5)  # ... i.e. not turn the day into a >1.5x move
 SPLIT_REJECT_WITH = math.log(3.0)  # a split record that creates a >3x move ...
 SPLIT_REJECT_WITHOUT = math.log(1.5)  # ... on a day that is normal (<1.5x) without it is wrong
+AUCTION_FIX = math.log(1.01)  # daily close this far from the closing-auction print is replaced
+AUCTION_FROM_YEAR = 2010  # auction prints are identified on >99% of sessions from 2010
 SUSPECT = math.log(5.0)  # unexplained moves beyond 5x either way are flagged ret_suspect
 
 # Integer ratios only: fractional ratios (3:2, 5:2) are too easily confused with real moves
@@ -261,6 +265,7 @@ def build() -> dict[str, int]:
     tmap = identity.load_ticker_map()
     split_cands, s_stats = load_split_events(bars, tmap)
     divs, d_stats = load_dividend_events(bars, tmap)
+    auctions = _auction_closes()
     derived = (
         pl.read_parquet(identity.ADJUSTMENTS_PATH)
         .select(
@@ -284,7 +289,7 @@ def build() -> dict[str, int]:
         i = N_PARTITIONS - len(parts)
         part = parts.pop()
         log.info("prices: partition %d/%d (%d bars)", i + 1, N_PARTITIONS, part.height)
-        df = _process(part, split_cands, divs, derived)
+        df = _process(part, split_cands, divs, derived, auctions)
         _write(df, part_no=i)
         event_logs.append(_event_log(df))
         for k, v in _stats(df).items():
@@ -305,13 +310,18 @@ def _stats(df: pl.DataFrame) -> dict[str, int]:
         "derived_spinoff_days": df.filter(pl.col("k_derived") != 1).height,
         "inferred_splits": df.filter(pl.col("split_inferred")).height,
         "bad_closes_repaired": df.filter(pl.col("bad_close")).height,
+        "closes_from_auction": df.filter(pl.col("close_from_auction")).height,
         "dividend_days": df.filter(pl.col("dividend") > 0).height,
         "dividends_dropped": df.filter(pl.col("dividend_dropped")).height,
     }
 
 
 def _process(
-    bars: pl.DataFrame, split_cands: pl.DataFrame, divs: pl.DataFrame, derived: pl.DataFrame
+    bars: pl.DataFrame,
+    split_cands: pl.DataFrame,
+    divs: pl.DataFrame,
+    derived: pl.DataFrame,
+    auctions: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     df = (
         bars.join(
@@ -377,6 +387,7 @@ def _process(
 
     # 2) Bad closes, judged on split-adjusted moves around each bar.
     df = _repair_bad_closes(df)
+    df = _fix_from_auction(df, auctions)
 
     # 3) Inferred splits on the repaired series.
     df = _infer_splits(df)
@@ -470,6 +481,55 @@ def _repair_bad_closes(df: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def _auction_closes() -> pl.DataFrame | None:
+    """Closing-auction prints from the tick-trade features (``veyra.intraday.trades``), from
+    ``AUCTION_FROM_YEAR``, or None when none have been built. The holdout parts are read too:
+    the rule is fixed in advance and only cleans prices, so every year is cleaned alike."""
+    from veyra.intraday import trades as T
+
+    frames = []
+    for lf in (T.scan(range(AUCTION_FROM_YEAR, T.HOLDOUT_START_YEAR)), _holdout_auctions(T)):
+        if lf is None:
+            continue
+        frames.append(
+            lf.filter(pl.col("close_auction_source") == "print")
+            .select("security_id", pl.col("session_date").alias("date"), "close_auction_price")
+            .filter(pl.col("close_auction_price") > 0)
+            .collect()
+        )
+    df = pl.concat(frames) if frames else pl.DataFrame()
+    return df.unique(["security_id", "date"], keep="last") if df.height else None
+
+
+def _holdout_auctions(T) -> pl.LazyFrame | None:  # noqa: N803
+    return T.scan_holdout() if any((T.OUT_DIR / "parts_holdout").glob("*/*.parquet")) else None
+
+
+def _fix_from_auction(df: pl.DataFrame, auctions: pl.DataFrame | None) -> pl.DataFrame:
+    """Replace the daily close with the closing-auction print where they differ by more than
+    1%. Massive's daily close is occasionally some other print, typically on news days (HPQ
+    2010-08-06 shows an after-hours price; PCG 2019-01-24 9.98 against a 13.95 auction that is
+    also the last regular trade): about 15 bars a year in 2010-2016, none since 2020."""
+    if auctions is None:
+        return df.with_columns(pl.lit(False).alias("close_from_auction"))
+    df = df.join(auctions, on=["security_id", "date"], how="left")
+    fix = (
+        pl.col("close_auction_price").is_not_null()
+        & ((pl.col("close") / pl.col("close_auction_price")).log().abs() > AUCTION_FIX)
+    ).fill_null(False)
+    return (
+        df.with_columns(fix.alias("close_from_auction"))
+        .with_columns(
+            pl.when(pl.col("close_from_auction"))
+            .then(pl.col("close_auction_price"))
+            .otherwise(pl.col("close_clean"))
+            .alias("close_clean"),
+            (pl.col("bad_close") | pl.col("close_from_auction")).alias("bad_close"),
+        )
+        .drop("close_auction_price")
+    )
+
+
 def _infer_splits(df: pl.DataFrame) -> pl.DataFrame:
     prev_clean = pl.col("close_clean").shift(1).over("security_id")
     next_clean = pl.col("close_clean").shift(-1).over("security_id")
@@ -547,6 +607,7 @@ OUT_COLS = [
     "ret_suspect",
     "gap_cal_days",
     "bad_close",
+    "close_from_auction",
     "tr_index",
     "split_cum",
 ]
@@ -587,6 +648,7 @@ def _event_log(df: pl.DataFrame) -> pl.DataFrame:
             "k_inferred",
             "split_factor",
             "bad_close",
+            "close_from_auction",
             "split_inferred",
             "split_rejected",
             "dividend_dropped",

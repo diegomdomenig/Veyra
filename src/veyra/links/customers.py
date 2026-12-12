@@ -242,6 +242,10 @@ def normalise(raw: pl.DataFrame) -> pl.DataFrame:
     else:
         period = pl.col("known").cast(pl.Date).dt.offset_by("-1d")
     pct = pl.col("percent").cast(pl.Float64)
+    # EDGAR's reportDate is occasionally the filing date or later for a 10-K (about 1 in 600):
+    # the period must end before the edge is known, so cap it at the day before.
+    known = pl.col("known").cast(pl.Date)
+    period = pl.when(period < known).then(period).otherwise(known.dt.offset_by("-1d"))
     return df.with_columns(
         pl.col("cik").cast(pl.String).str.replace_all(r"\D", "").cast(pl.Int64).alias("cik"),
         period.alias("period"),

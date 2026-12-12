@@ -400,7 +400,7 @@ def fetch(
 # Parsing one complete submission
 # --------------------------------------------------------------------------------------------
 
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 
 _DOC_RE = re.compile(r"<DOCUMENT>(.*?)(?:</DOCUMENT>|\Z)", re.S | re.I)
 _TYPE_RE = re.compile(r"<TYPE>([^\r\n<]*)", re.I)
@@ -415,6 +415,8 @@ _CUSIP9 = re.compile(r"(?<![0-9A-Z])([0-9A-Z]{9})(?![0-9A-Z])")
 _CUSIP_SPACED = re.compile(r"(?<![0-9A-Z])([0-9A-Z]{6})[ -]([0-9A-Z]{2})[ -]?([0-9])(?![0-9A-Z])")
 _NUM = re.compile(r"^\(?\$?(-?\d{1,3}(?:,\d{3})+|-?\d+)(\.\d+)?\)?$")
 _NUM_SH = re.compile(r"^\$?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(SH|PRN)$")
+# Larger than any share count or position value (in dollars or thousands) a 13F can hold.
+MAX_NUMBER = 1e13
 _DISCRETION = {
     "SOLE": "SOLE", "SHARED": "OTR", "SHR": "OTR", "OTHER": "OTR", "OTR": "OTR", "DEFINED": "DFND",
     "DFND": "DFND", "DEF": "DFND", "SH-DEF": "DFND", "SHR-DEF": "DFND", "SHARED-DEFINED": "DFND",
@@ -525,6 +527,8 @@ def _row_fields(tokens: list[str]) -> dict | None:
         return None
     else:
         n1, n2 = nums[0][1], nums[1][1]
+    if max(abs(n1), abs(n2), *(abs(v) for v in votes[-3:])) > MAX_NUMBER:
+        return None  # digits of several columns run together: no real position is this big
     out = {
         "n1": n1, "n2": n2, "sh_prn": sh_prn, "put_call": put_call,
         "discretion": discretion, "vote_sole": None, "vote_shared": None, "vote_none": None,

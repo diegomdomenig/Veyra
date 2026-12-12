@@ -104,6 +104,12 @@ names. 81 spinoff factors pass; 72 candidate pairs are rejected.
   2008-09-29). A spike that the day's VWAP followed is real and kept (meme squeezes, UPL
   2016-02-19). VWAP includes after-hours trading, so it never overrides a close that agrees
   with the previous close (ITCI 2016-09-28).
+- From 2010, where the tick trades have the listing exchange's closing auction print, a daily
+  close more than 1% away from it is replaced by the print (`close_from_auction`, 122 bars). Massive's
+  daily close is occasionally another price, mostly on news days: HPQ 2010-08-06 shows an
+  after-hours price, CVS 2015-08-24 90.21 against a 100.21 close, PCG 2019-01-24 9.98 against
+  13.95. About 15 a year in 2010–2016 and none since 2020. Rebuild prices after the trades
+  download (`uv run veyra build prices`).
 - Dividends are USD cash per share on the ex-date bar; large ones the price contradicts are
   rejected.
 
@@ -611,8 +617,13 @@ out-of-sequence and average-price trades are excluded. Columns:
 `known` is the next session. The `*_1530`, `*_first30` and `open_auction_*` columns use only
 trades public before 15:30, so they may be used the same day.
 
-In 2019 the closing auction equals the daily close on 99.9% of sessions. The **daily open is
-not the opening auction** on 13% of sessions: use `open_auction_price` for market-on-open logic.
+The closing auction print is identified on more than 99.6% of sessions from 2010 (18–69% in
+2007–2009, when the closing condition codes were sparse). It equals the daily close on 96% of
+sessions in 2010–2013, 99% in 2014–2015 and 99.9–100% from 2017. The largest differences are bad
+daily closes, now repaired (see "How returns are built"). The **daily open is not the opening
+auction** on 13–52% of sessions (2010: 52%, 2019: 13%): use `open_auction_price` for market-on-open logic.
+The 15:30–16:00 VWAP matches the minute bars' to a median of 0.001 bp. Coverage: 2004 to 2026-12-08 complete
+(5,770 sessions) with no failed sessions; the universe starts in 2005, so 2004 covers few securities.
 Before 2013-12-09 the tape has no odd lots, which understates retail flow.
 
 ## Firm graph (`veyra.links`)

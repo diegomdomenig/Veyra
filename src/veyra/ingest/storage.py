@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,10 +18,23 @@ def write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         df.write_parquet(tmp, compression="zstd")
-        os.replace(tmp, path)
+        _replace(tmp, path)
     finally:
         if tmp.exists():
             tmp.unlink()
+
+
+def _replace(tmp: Path, path: Path, tries: int = 8) -> None:
+    """``os.replace`` that retries while Windows briefly locks the target (a reader, the
+    indexer or antivirus holds it open), which raises PermissionError (WinError 5/32)."""
+    for i in range(tries):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.05 * 2**i)
 
 
 def rows_to_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
