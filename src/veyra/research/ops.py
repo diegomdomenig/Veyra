@@ -25,19 +25,68 @@ def _valid(x: np.ndarray, mask: np.ndarray | None) -> np.ndarray:
 
 def cs_rank(x: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
     """Rank within each row, scaled to [-0.5, 0.5]; ties share the average rank."""
-    ok = _valid(x, mask)
-    xf = np.where(ok, x, np.inf)
-    srt = np.sort(xf, axis=1)
-    ranks = np.empty(x.shape, dtype=np.float64)
-    for t in range(x.shape[0]):
-        # average rank of ties: midpoint of the first and last position of the value
-        s = srt[t]
-        ranks[t] = (np.searchsorted(s, xf[t], "left") + np.searchsorted(s, xf[t], "right") - 1) / 2
-    n = ok.sum(axis=1, keepdims=True).astype(np.float64)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        out = ranks / (n - 1) - 0.5
-    out[~ok | np.broadcast_to(n < 2, x.shape)] = np.nan
-    return out
+    return RankIndex(np.where(_valid(x, mask), x, np.nan)).rank()
+
+
+class RankIndex:
+    """Each row of ``x`` sorted once, so that ``rank(mask)`` gives exactly
+    ``cs_rank(x, mask)`` for any mask in linear time (no new sort). Ranking the same signal
+    over many slightly different sets of names (one per forward horizon, liquidity bucket,
+    ...) then costs one sort instead of one per set. Positions are stored in the smallest
+    integer type that holds them (16 bits for the panel), so a kept index is small."""
+
+    def __init__(self, x: np.ndarray):
+        self.ok = np.isfinite(x)
+        T, N = x.shape
+        xf = np.where(self.ok, x, np.inf)
+        order = np.argsort(xf, axis=1, kind="stable")
+        s = np.take_along_axis(xf, order, axis=1)
+        pos = np.broadcast_to(np.arange(N, dtype=np.int64), (T, N))
+        first = np.ones((T, N), dtype=bool)  # sorted position starts a run of equal values
+        first[:, 1:] = s[:, 1:] != s[:, :-1]
+        last = np.ones((T, N), dtype=bool)
+        last[:, :-1] = first[:, 1:]
+        # for every sorted position: where its run of ties starts, and one past where it ends
+        start = np.maximum.accumulate(np.where(first, pos, 0), axis=1)
+        end1 = np.minimum.accumulate(np.where(last, pos, N - 1)[:, ::-1], axis=1)[:, ::-1] + 1
+        small = np.min_scalar_type(N)
+        self._order, self._start, self._end1 = (a.astype(small) for a in (order, start, end1))
+
+    def _idx(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return tuple(a.astype(np.intp) for a in (self._order, self._start, self._end1))
+
+    def rank(self, mask: np.ndarray | None = None) -> np.ndarray:
+        sub = self.ok if mask is None else self.ok & mask
+        T, N = sub.shape
+        order, start, end1 = self._idx()
+        # c[i] = number of names in the set among the first i sorted positions
+        c = np.zeros((T, N + 1), dtype=np.int64)
+        np.cumsum(np.take_along_axis(sub, order, axis=1), axis=1, out=c[:, 1:])
+        before = np.take_along_axis(c, start, axis=1)  # in the set, below the tie run
+        upto = np.take_along_axis(c, end1, axis=1)  # in the set, up to its end
+        ranks = np.empty((T, N), dtype=np.float64)
+        np.put_along_axis(ranks, order, (before + upto - 1) / 2.0, axis=1)
+        n = sub.sum(axis=1, keepdims=True).astype(np.float64)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out = ranks / (n - 1) - 0.5
+        out[~sub | np.broadcast_to(n < 2, sub.shape)] = np.nan
+        return out
+
+    def centred(self, mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """``2 * rank - (n - 1)`` over the names in ``mask`` (0 elsewhere), an exact integer
+        proportional to the centred rank, and n per row. Enough for rank correlations, and
+        cheaper than ``rank``: no division and no NaN."""
+        sub = self.ok if mask is None else self.ok & mask
+        T, N = sub.shape
+        order, start, end1 = self._idx()
+        c = np.zeros((T, N + 1), dtype=np.int32)
+        np.cumsum(np.take_along_axis(sub, order, axis=1), axis=1, out=c[:, 1:])
+        n = c[:, -1:]
+        v = np.take_along_axis(c, start, axis=1) + np.take_along_axis(c, end1, axis=1)
+        out = np.empty((T, N), dtype=np.int32)
+        np.put_along_axis(out, order, v - n, axis=1)
+        out[~sub] = 0
+        return out, n[:, 0]
 
 
 def cs_demean(
@@ -268,24 +317,37 @@ def ts_topk_mean(x: np.ndarray, w: int, k: int, largest: bool = True) -> np.ndar
         return _windowed(x, w, f, max(k, w // 2))
 
 
-def ewm(x: np.ndarray, halflife: float, min_periods: int = 1) -> np.ndarray:
+def ewm(x: np.ndarray, halflife: float, min_periods: int = 1,
+        max_gap: int | None = None) -> np.ndarray:  # fmt: skip
     """Exponentially weighted mean down each column; missing values are skipped (they do not
-    decay the weights)."""
+    decay the weights), so by default the last mean is carried through gaps of any length.
+
+    ``max_gap``: after more than ``max_gap`` rows without data a column's output is NaN, and
+    its history is dropped (the next value starts a new mean). Use it for signals that can
+    lose their input, e.g. a peer mean of a name whose peers drop out (``max_gap=0``: output
+    only on rows with data)."""
     if halflife <= 0:
-        return x.astype(np.float64).copy()
+        return x.astype(np.float64).copy()  # no smoothing, nothing carried
     a = 1.0 - 0.5 ** (1.0 / halflife)
     T, N = x.shape
     out = np.full((T, N), np.nan)
     num = np.zeros(N)
     den = np.zeros(N)
     cnt = np.zeros(N)
+    last = np.full(N, -(10**9))
     for t in range(T):
         ok = np.isfinite(x[t])
+        if max_gap is not None:
+            fresh = ok & (t - last - 1 > max_gap)
+            num[fresh] = den[fresh] = cnt[fresh] = 0.0
+            last[ok] = t
         num[ok] = (1 - a) * num[ok] + a * x[t, ok]
         den[ok] = (1 - a) * den[ok] + a
         cnt[ok] += 1
         with np.errstate(invalid="ignore", divide="ignore"):
             out[t] = np.where(cnt >= min_periods, num / den, np.nan)
+        if max_gap is not None:
+            out[t, t - last > max_gap] = np.nan
     return out
 
 

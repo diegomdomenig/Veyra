@@ -29,8 +29,9 @@ applied to the holding rows themselves so another era's table can be stacked on)
 
 **Pre-2013 text-era filings.** ``holdings_sources`` stacks every holding table it finds
 with the columns in ``HOLDING_COLS``; the text-era table being built at
-``data/clean/sec/13f_text/holdings_13f_text.parquet`` is picked up when it exists (its
-period range must not overlap the XML era's; the XML table wins where both have a period).
+``data/clean/sec/13f_text/holdings_13f_text.parquet`` is picked up when it exists. Each
+report period comes from one table, the one with the most rows for it (the XML table holds a
+few dozen late-filed rows for text-era periods; those must not replace the text era).
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ HOLDING_COLS = ("filer_cik", "period", "known", "accession", "amendment_type", "
 MAX_POSITIONS = 500
 FILING_DAYS = 45
 TOP_K = 100
+INST_SHARE = 0.7  # 13F value / market cap assumed when no quarter ratio exists
 
 
 # --------------------------------------------------------------------------------------------
@@ -65,10 +67,12 @@ TOP_K = 100
 
 
 def holdings_sources(paths: list[Path] | None = None) -> pl.LazyFrame:
-    """Holding rows of every era, stacked. Where two tables cover the same period the first
-    (XML) wins. Missing columns are filled with nulls (e.g. ``amendment_type``)."""
+    """Holding rows of every era, stacked. Each period is taken from the one table with the
+    most rows for it (ties: the earlier path, XML by default), so a handful of late-filed
+    rows in one table never displaces another table's full quarter. Missing columns are
+    filled with nulls (e.g. ``amendment_type``)."""
     paths = [XML_PATH, TEXT_PATH] if paths is None else paths
-    frames, seen = [], None
+    frames, counts = [], []
     for p in paths:
         if not Path(p).exists():
             continue
@@ -82,16 +86,20 @@ def holdings_sources(paths: list[Path] | None = None) -> pl.LazyFrame:
             pl.col("put_call").cast(pl.String), pl.col("suspect").cast(pl.Boolean),
             pl.col("accession").cast(pl.String),
         )  # fmt: skip
-        periods = lf.select(pl.col("period").unique()).collect()["period"]
-        if seen is not None:
-            lf = lf.filter(~pl.col("period").is_in(seen.implode()))
-            seen = pl.concat([seen, periods]).unique()
-        else:
-            seen = periods
+        n = lf.group_by("period").agg(pl.len().alias("n")).collect()
+        counts.append(n.with_columns(pl.lit(len(frames)).alias("src")))
         frames.append(lf)
     if not frames:
         raise FileNotFoundError("no 13F holding table found")
-    return pl.concat(frames)
+    owner = (
+        pl.concat(counts)
+        .sort(["period", "n", "src"], descending=[False, True, False])
+        .unique("period", keep="first")
+    )
+    return pl.concat([
+        lf.filter(pl.col("period").is_in(owner.filter(pl.col("src") == i)["period"].implode()))
+        for i, lf in enumerate(frames)
+    ])  # fmt: skip
 
 
 def snapshot_date(period: date) -> date:
@@ -185,12 +193,13 @@ def with_mcap(pos: pl.DataFrame, mcap: pl.DataFrame) -> pl.DataFrame:
     """Add each position's company market cap. Where ours is missing (no XBRL share count:
     before 2009-2011, foreign filers, some multi-class companies) it is estimated as the
     security's total 13F value (all filers) over the quarter's median ratio of 13F value to
-    market cap among securities that have both (``mcap_proxy``)."""
+    market cap among securities that have both (``mcap_proxy``). Where fewer than 20 have
+    both (before XBRL share counts, ~2009-2011) the ratio is ``INST_SHARE``."""
     inst = pos.group_by("security_id").agg(pl.col("value").sum().alias("inst"))
     m = inst.join(mcap.select("security_id", "mcap"), on="security_id", how="left")
     both = m.filter(pl.col("mcap").is_not_null() & (pl.col("mcap") > 0))
-    ratio = float((both["inst"] / both["mcap"]).median()) if both.height >= 20 else None
-    est = pl.col("inst") / ratio if ratio else pl.lit(None, pl.Float64)
+    ratio = float((both["inst"] / both["mcap"]).median()) if both.height >= 20 else INST_SHARE
+    est = pl.col("inst") / ratio
     m = m.with_columns(
         pl.col("mcap").is_null().alias("mcap_proxy"), pl.coalesce("mcap", est).alias("mcap")
     ).filter(pl.col("mcap").is_not_null() & (pl.col("mcap") > 0))

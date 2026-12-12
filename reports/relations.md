@@ -114,24 +114,38 @@ These failed across areas:
 1. **Execution timing (most important for the fast alphas).** The median fast alpha keeps only 12% of its IC with one extra day of delay; the 1-day lead-lag alphas fall to about 0 or flip sign. Slow alphas keep 93% (column "IC kept at +1d" in the appendix). The fast alphas are only tradable if a signal computed shortly before the close (for example at 15:30) is close enough to the close-based one. That is exactly the shelved **15:30 execution test**, and it should run before any fast relationship alpha is relied on.
 2. **Selection.** These are the survivors of about 1,560 screens and 158 evaluated alphas. Robustness to graph parameters (k, windows, rebuild frequency) and the pseudo-holdout are the next checks.
 3. **Name-matching hindsight.** The text-built graphs (competitors, supply chain) match names using our full name history. The edges are dated point in time, but the alias table knows later names. The effect is probably small.
-4. **Missing early 13F graph.** The stored `own13f` graph starts in 2013-08, so alphas on it miss 2012. The `own` area built its own 13F graph that covers it.
+4. **Missing early 13F graph (fixed 2026-12-12).** The stored `own13f` graph started in 2013-08, so alphas on it missed 2012 and part of 2013. It has been rebuilt from 2004 (see *Follow-ups*), and the four alphas on it were re-evaluated; the appendix rows for them show the old numbers.
 
 ## Follow-ups
 
-**Toolkit (`relations.py`):**
-- **`from_edges` and per-firm filing dates.** It assumes each `period` is a full snapshot of the graph. Add a per-firm snapshot mode; `rx/_comp_build.snapshots` does this today.
-- **Move proven helpers in:** the feature-space kNN builder (`_fund_build.knn_edges`); graph union, intersection and top-k re-cut (`_news_build`); and the event-window sum (`_event_build.event_window`).
-- **Industry-constant signals.** `screen()` defaults to industry neutralisation, which garbles signals that are constant within an industry; use `neutral="market"` for those.
-- **Stale EWM values.** `ops.ewm` carries values through NaN rows, so names that lose their peers keep a stale signal for a few days.
+**Done (2026-12-12):**
+- **`from_edges(per_source=True)`.** Per-filing edge tables (each firm files on its own day) now work directly: each source keeps the edges of its own latest filing until `max_age_days` old. `per_source_snapshots` is the shared implementation; `rx/_comp_build.snapshots` now calls it.
+- **Helpers moved into `relations.py`:** `knn_edges` and `rank_features` (feature-space kNN), `union`, `intersect`, `filter_graph`, `same_group` and `topk_graph` (graph algebra), and `event_window`. The `rx/` builders keep their old names as thin wrappers. The scores of the alphas that use them are unchanged.
+- **Industry-constant signals.** `screen()` now reports `ind_share`, the share of the signal's variance that lies between SIC2 industries. It logs a warning above 0.9 under industry neutralisation; use `neutral="market"` for those signals.
+- **Stale EWM values.** `ops.ewm(..., max_gap=n)` makes the output NaN after more than n rows without data and restarts the mean when data returns. The default is unchanged, so no existing alpha changed.
+- **Graph sums are now deterministic.** Polars joins return edges in a run-dependent order. Peer sums therefore differed by about 1e-17 from run to run, which flipped rank ties, by up to 0.002 in a prepared score. Segments now sort edges by (source, destination).
+- **Ownership-module fixes** in `links.ownership`:
+  - `holdings_sources` now takes each period from the table with the most rows, so the text era (to 2013-Q1) is kept.
+  - `with_mcap` falls back to 13F value / 0.7 when no quarter ratio exists.
+  - `own13f` was rebuilt and now covers 2004–2026. The 2013+ edges are unchanged.
+  - The four alphas on it were re-evaluated with 2012–13 now covered:
 
-**Data:**
+  | alpha | gross h0 | net | IC t |
+  |---|---|---|---|
+  | `rx_event_ea_own13f_pre` | 0.78 → 0.56 | 0.13 → -0.29 | 2.57 → 2.72 |
+  | `rx_event_shock_own13f_5` | 0.69 → 0.73 | -0.33 → -0.33 | 2.66 → 2.89 |
+  | `rx_event_rating_own13f_63` | 0.42 → 0.21 | 0.33 → 0.09 | 0.77 → 0.37 |
+  | `rx_event_guide_combo3_63` | 0.78 → 0.92 | 0.09 → 0.25 | 3.46 → 3.64 |
+
+  All four are still "liked" (gross h0 ≥ 0.2).
+
+**Data (needs a decision on new sources):**
 - **BEA input-output tables:** the most useful missing piece for supply-chain research.
 - **8-K material contracts** (Item 1.01, EX-10): not stored.
 - **Point-in-time HQ addresses:** the FSDS `sub` address columns were dropped.
 - **Patent CPC classes:** for technology links (B9).
 - **Interest-expense and short-term-debt items in `fund.ITEMS`:** for proper debt-structure peers.
 - **Massive news is too sparse:** it is empty before 2021, so all news research used Benzinga.
-- **Ownership-module fixes** in `links.ownership`: `holdings_sources` would drop the 13F text era on a rebuild, and `with_mcap` drops all edges before about 2010.
 
 **Side leads outside family B:**
 - **A stock's own news count:** fewer recent articles means a higher next-day return, with residual t 5.6 at 1 day. It belongs to an attention family (F).

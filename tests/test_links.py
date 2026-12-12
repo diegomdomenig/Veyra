@@ -192,6 +192,33 @@ def test_holdings_sources_xml_wins(tmp_path):
     assert sorted(got["period"].to_list()) == [q1, q2]
 
 
+def test_holdings_sources_majority_table_wins(tmp_path):
+    """A few late-filed XML rows for a text-era period must not displace the text quarter."""
+    q1, q2 = date(2012, 12, 31), date(2013, 6, 30)
+    base = {"filer_cik": [1], "known": [date(2013, 8, 20)], "accession": ["x"],
+            "security_id": ["A@1"], "shares": [1], "value": [1.0], "put_call": [None],
+            "suspect": [False]}  # fmt: skip
+    xml = pl.concat([pl.DataFrame({**base, "period": [q], "amendment_type": [None]})
+                     for q in (q1, q2, q2)])  # fmt: skip
+    txt = pl.concat([pl.DataFrame({**base, "period": [q1], "value": [float(v)]}) for v in (2, 3)])
+    xml.write_parquet(tmp_path / "x.parquet")
+    txt.write_parquet(tmp_path / "t.parquet")
+    got = ownership.holdings_sources([tmp_path / "x.parquet", tmp_path / "t.parquet"]).collect()
+    assert got.filter(pl.col("period") == q1)["value"].sort().to_list() == [2.0, 3.0]
+    assert got.filter(pl.col("period") == q2).height == 2
+
+
+def test_mcap_proxy_without_xbrl_caps():
+    """No security has a market cap (pre-XBRL): fall back to 13F value / INST_SHARE."""
+    pos = pl.DataFrame({"filer_cik": [1, 1], "security_id": ["A@1", "B@1"],
+                        "value": [7.0, 14.0], "shares": [1.0, 1.0]})  # fmt: skip
+    mc = pl.DataFrame({"security_id": [], "mcap": []},
+                      schema={"security_id": pl.String, "mcap": pl.Float64})  # fmt: skip
+    out = ownership.with_mcap(pos, mc).sort("security_id")
+    assert out["mcap"].to_list() == pytest.approx([10.0, 20.0])
+    assert out["mcap_proxy"].all()
+
+
 # --------------------------------------------------------------------------------------------
 # SIC
 # --------------------------------------------------------------------------------------------

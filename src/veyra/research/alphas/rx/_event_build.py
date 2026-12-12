@@ -24,7 +24,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import ops
+from veyra.research import ops, relations
 
 BZ_PATH = config.DATA_DIR / "clean" / "benzinga" / "earnings.parquet"
 EVENTS_PATH = config.DATA_DIR / "clean" / "sec" / "events.parquet"
@@ -167,14 +167,7 @@ def expected(ea: np.ndarray, ahead: int = 10, recent: int = 40, lag: int = 252,
     return (pred & ~rec).astype(np.float64)
 
 
-def event_window(ev: np.ndarray, val: np.ndarray, w: int) -> tuple[np.ndarray, np.ndarray]:
-    """(sum of ``val`` over event sessions in the last w rows, count of events) per name;
-    the sum is NaN where there was no event."""
-    e = np.nan_to_num(ev)
-    s = ops.ts_sum(np.where(e > 0, np.nan_to_num(val), 0.0), w, 1)
-    n = ops.ts_sum(e, w, 1)
-    with np.errstate(invalid="ignore"):
-        return np.where(n > 0, s, np.nan), n
+event_window = relations.event_window
 
 
 # --------------------------------------------------------------------------- shocks

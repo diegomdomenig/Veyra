@@ -17,7 +17,8 @@ import polars as pl
 
 from veyra import config
 from veyra.links import news as links_news
-from veyra.research.relations import Graph, Segment
+from veyra.research import relations
+from veyra.research.relations import Graph
 
 BZ_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
 
@@ -147,69 +148,18 @@ def edges(months: int = 12, measure: str = "w", max_tickers: int = 5,
 # --------------------------------------------------------------------------- graph filters
 
 
-def filter_graph(G: Graph, keep, name: str | None = None) -> Graph:
-    """Keep the edges where ``keep(row0, src, dst)`` (boolean array) is true."""
-    segs = []
-    for s in G.segments:
-        k = keep(s.row0, s.src, s.dst) if s.src.size else np.zeros(0, bool)
-        segs.append(Segment(s.row0, s.row1, s.src[k], s.dst[k], s.w[k]))
-    return Graph(name or G.name, G.N, segs)
-
-
-def topk_graph(G: Graph, k: int, name: str | None = None) -> Graph:
-    """Keep each source's ``k`` heaviest edges."""
-    segs = []
-    for s in G.segments:
-        if s.src.size == 0:
-            segs.append(s)
-            continue
-        o = np.lexsort((-s.w, s.src))
-        src, dst, w = s.src[o], s.dst[o], s.w[o]
-        first = np.searchsorted(src, src, side="left")
-        keep = (np.arange(src.size) - first) < k
-        segs.append(Segment(s.row0, s.row1, src[keep], dst[keep], w[keep]))
-    return Graph(name or G.name, G.N, segs)
+filter_graph = relations.filter_graph
+topk_graph = relations.topk_graph
+intersect = relations.intersect
 
 
 def drop_same_sic(G: Graph, sic: np.ndarray, name: str | None = None) -> Graph:
     """Drop edges whose ends share a 2-digit SIC (``sic`` is ctx.sic, (T, N))."""
-    return filter_graph(G, lambda t, a, b: sic[t, a] != sic[t, b], name or G.name + "_xsic")
+    return relations.same_group(G, sic, same=False, name=name or G.name + "_xsic")
 
 
 def keep_same_sic(G: Graph, sic: np.ndarray, name: str | None = None) -> Graph:
-    return filter_graph(G, lambda t, a, b: sic[t, a] == sic[t, b], name or G.name + "_isic")
-
-
-def intersect(G: Graph, H: Graph, name: str | None = None) -> Graph:
-    """Edges of G that are also edges of H at the same session (G's weights)."""
-    bounds = sorted({s.row0 for s in G.segments} | {s.row1 for s in G.segments}
-                    | {s.row0 for s in H.segments} | {s.row1 for s in H.segments})  # fmt: skip
-    gi = _seg_index(G)
-    hi = _seg_index(H)
-    segs = []
-    for r0, r1 in zip(bounds[:-1], bounds[1:], strict=False):
-        g = gi(r0)
-        h = hi(r0)
-        if g is None or h is None or g.src.size == 0 or h.src.size == 0:
-            continue
-        kg = g.src.astype(np.int64) * G.N + g.dst
-        kh = h.src.astype(np.int64) * G.N + h.dst
-        k = np.isin(kg, kh)
-        segs.append(Segment(r0, r1, g.src[k], g.dst[k], g.w[k]))
-    return Graph(name or f"{G.name}&{H.name}", G.N, segs)
-
-
-def _seg_index(G: Graph):
-    starts = np.array([s.row0 for s in G.segments])
-    ends = np.array([s.row1 for s in G.segments])
-
-    def f(r):
-        i = np.searchsorted(starts, r, side="right") - 1
-        if i < 0 or ends[i] <= r:
-            return None
-        return G.segments[i]
-
-    return f
+    return relations.same_group(G, sic, same=True, name=name or G.name + "_isic")
 
 
 # --------------------------------------------------------------------------- news panel

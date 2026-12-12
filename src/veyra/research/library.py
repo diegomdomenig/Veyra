@@ -59,8 +59,15 @@ def _setup() -> tuple[panel.Panel, Ctx, dict]:
         slots.acquire_slot()  # bounds the number of panel-holding processes on the machine
 
         _P = panel.cached()
-        _CTX = Ctx(_P, start_row=max(_P.index(panel.IS_START) - WARMUP, 0))
-        _CM = costs.model(_P)
+        _CTX = Ctx(_P, start_row=max(_P.index(panel.IS_START) - WARMUP, 0), persist=True)
+        model: dict = {}
+
+        def part(k):  # the cost model, built once and kept on disk with the other panels
+            if not model:
+                model.update(costs.model(_P))
+            return model[k]
+
+        _CM = {k: _CTX.get(f"cost_{k}", lambda k=k: part(k)) for k in ("spread", "impact")}
     return _P, _CTX, _CM
 
 
@@ -93,11 +100,10 @@ def _work(name: str, window: str, v: str | None = None) -> evaluate.Evaluation:
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
     p, ctx, cm = _setup()
     a = variant(get(name), v)
-    raw = a.fn(p, ctx)
-    ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw)
+    x = evaluate.prepare(a.fn(p, ctx), ctx, a.neutral)
+    ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, x=x)
     SCORES_DIR.mkdir(parents=True, exist_ok=True)
-    x = evaluate.prepare(raw, ctx, a.neutral).astype(np.float32)
-    np.save(SCORES_DIR / f"{a.name}.npy", x)
+    np.save(SCORES_DIR / f"{a.name}.npy", x.astype(np.float32))
     return ev
 
 
@@ -115,11 +121,13 @@ def run(
         get(n)
     from veyra.research import fund, slots
 
-    if workers <= 1 or len(names) == 1:
+    in_process = workers <= 1 or len(names) == 1
+    if in_process:
         slots.acquire_slot()  # this process evaluates: hold a slot before loading the panel
-    fund.build(panel.cached())  # lay fundamentals on the panel once, before the workers start
+    # lay fundamentals on the panel once, before any worker starts
+    fund.build(_setup()[0] if in_process else panel.cached())
     out = []
-    if workers <= 1 or len(names) == 1:
+    if in_process:
         for n in names:
             out.append(_work(n, window, v))
     else:

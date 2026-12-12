@@ -44,21 +44,7 @@ def _filter(G: R.Graph, p, cross: bool) -> R.Graph:
     return R.Graph(G.name + ("x" if cross else "s"), G.N, segs)
 
 
-def _union(gs: list[R.Graph], name: str) -> R.Graph:
-    """Union of graphs (weights added), segment boundaries merged."""
-    N = gs[0].N
-    bounds = sorted({r for g in gs for s in g.segments for r in (s.row0, s.row1)})
-    segs = []
-    for r0, r1 in zip(bounds[:-1], bounds[1:], strict=False):
-        parts = [s for g in gs for s in g.segments if s.row0 <= r0 and r1 <= s.row1]
-        if not parts:
-            continue
-        src = np.concatenate([s.src for s in parts])
-        dst = np.concatenate([s.dst for s in parts])
-        w = np.concatenate([s.w for s in parts])
-        u, inv = np.unique(src.astype(np.int64) * N + dst, return_inverse=True)
-        segs.append(R.Segment(r0, r1, u // N, u % N, np.bincount(inv, weights=w)))
-    return R.Graph(name, N, segs)
+_union = R.union
 
 
 def graph(p, c, kind: str) -> R.Graph:

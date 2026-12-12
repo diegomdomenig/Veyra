@@ -13,9 +13,9 @@ which removes the text era's ~3.7% bad rows) and writes, per quarter:
   reported total, the Herfindahl of portfolio weights and the turnover against the
   filer's previous quarter (half the sum of absolute weight changes).
 
-Why not ``ownership.holdings_sources``: the XML table also holds a few dozen rows for
-2004-2013 periods (late filers), and that function lets the XML table win whole periods, so
-the text era would be dropped. Here the split is by period.
+The eras are split explicitly by period (text up to ``TEXT_LAST``): the XML table also holds a
+few dozen late-filed rows for 2004-2013 periods. ``ownership.holdings_sources`` now gets the
+same split by picking, per period, the table with the most rows.
 
 **Matrices.** For a quarter, :func:`quarter_mats` forms the filer x stock value matrix V over
 the panel columns held in the quarter and returns stock x stock relation matrices for a set of
@@ -170,21 +170,9 @@ def filer_sets(fil: pl.DataFrame) -> dict[str, set[int]]:
     return out
 
 
-INST_SHARE = 0.7  # 13F value / market cap assumed where no quarter has both (before ~2010)
-
-
 def with_mcap(pos: pl.DataFrame, mcap: pl.DataFrame) -> pl.DataFrame:
-    """``ownership.with_mcap`` with a fallback: where fewer than 20 securities have a market
-    cap (XBRL share counts start 2009-2011), every market cap is the security's total 13F
-    value over ``INST_SHARE``."""
-    inst = pos.group_by("security_id").agg(pl.col("value").sum().alias("inst"))
-    m = inst.join(mcap.select("security_id", "mcap"), on="security_id", how="left")
-    both = m.filter(pl.col("mcap").is_not_null() & (pl.col("mcap") > 0))
-    ratio = float((both["inst"] / both["mcap"]).median()) if both.height >= 20 else INST_SHARE
-    m = m.with_columns(pl.coalesce("mcap", pl.col("inst") / ratio).alias("mcap")).filter(
-        pl.col("mcap") > 0
-    )
-    return pos.join(m.select("security_id", "mcap"), on="security_id")
+    """``ownership.with_mcap`` without the ``mcap_proxy`` flag."""
+    return ownership.with_mcap(pos, mcap).drop("mcap_proxy")
 
 
 class Quarter:

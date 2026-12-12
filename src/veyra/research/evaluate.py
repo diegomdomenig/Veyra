@@ -80,10 +80,12 @@ def parse_neutral(neutral: str) -> tuple[str, tuple[str, ...]]:
     return base, risk.factor_set(spec)
 
 
-def neutralise(x: np.ndarray, ctx: Ctx, neutral: str) -> np.ndarray:
+def neutralise(x: np.ndarray, ctx: Ctx, neutral: str, first_row: int = 0) -> np.ndarray:
+    """Neutralised x; with styles, rows before ``first_row`` (and ``ctx.start_row``) are
+    left NaN, since each row is neutralised on its own."""
     base, styles = parse_neutral(neutral)
     if styles:
-        return risk.neutralise(x, ctx, base, styles)
+        return risk.neutralise(x, ctx, base, styles, first_row)
     m = ctx.univ & np.isfinite(x)
     return ops.cs_demean(x, m, ctx.sic) if base == "industry" else ops.cs_demean(x, m)
 
@@ -114,28 +116,44 @@ def inverse_vol(ctx: Ctx) -> np.ndarray:
 
 
 def weights(
-    x: np.ndarray, ctx: Ctx, neutral: str, halflife: float, scale: str = "rank"
-) -> np.ndarray:
+    x: np.ndarray, ctx: Ctx, neutral: str, halflife: float, scale: str = "rank",
+    first_row: int = 0,
+) -> np.ndarray:  # fmt: skip
     """Positions from a prepared score: smoothed, optionally divided by volatility,
     neutralised again (so the scaling does not reintroduce industry or style exposure),
-    gross 1."""
+    gross 1. The smoothing uses the whole history; with ``first_row`` only later rows are
+    neutralised (earlier ones may be left empty)."""
     s = ops.ewm(x, halflife) if halflife else x
     s = np.where(ctx.univ, s, np.nan)
     if scale == "vol":
         s = s * inverse_vol(ctx)
-    return ops.cs_scale(neutralise(s, ctx, neutral), 1.0)
+    return ops.cs_scale(neutralise(s, ctx, neutral, first_row), 1.0)
 
 
-def rank_ic(x: np.ndarray, fwd: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
-    """Per-row Spearman correlation of x and fwd over names where both are finite."""
-    m = np.isfinite(x) & np.isfinite(fwd)
+def rank_ic(
+    x: np.ndarray,
+    fwd: np.ndarray | None,
+    mask: np.ndarray | None = None,
+    *,
+    x_index: ops.RankIndex | None = None,
+    fwd_index: ops.RankIndex | None = None,
+) -> np.ndarray:
+    """Per-row Spearman correlation of x and fwd over names where both are finite.
+    ``x_index`` / ``fwd_index`` (``ops.RankIndex`` of the same arrays) avoid re-sorting when
+    the same signal or forward return is ranked over many sets of names; with ``fwd_index``
+    given, ``fwd`` may be None."""
+    m = np.isfinite(x) & (fwd_index.ok if fwd is None else np.isfinite(fwd))
     if mask is not None:
         m &= mask
-    rx, rf = ops.cs_rank(x, m), ops.cs_rank(fwd, m)
-    rx, rf = np.where(m, rx, 0.0), np.where(m, rf, 0.0)
+    # Spearman = Pearson on ranks; centred integer ranks (0 off the mask) give it directly
+    cx, n = (x_index or ops.RankIndex(x)).centred(m)
+    cf, _ = (fwd_index or ops.RankIndex(fwd)).centred(m)
+    cx, cf = cx.astype(np.float64), cf.astype(np.float64)
     with np.errstate(invalid="ignore", divide="ignore"):
-        ic = (rx * rf).sum(axis=1) / np.sqrt((rx * rx).sum(axis=1) * (rf * rf).sum(axis=1))
-    ic[m.sum(axis=1) < MIN_NAMES_IC] = np.nan
+        ic = np.einsum("ij,ij->i", cx, cf) / np.sqrt(
+            np.einsum("ij,ij->i", cx, cx) * np.einsum("ij,ij->i", cf, cf)
+        )
+    ic[n < MIN_NAMES_IC] = np.nan
     return ic
 
 
@@ -145,6 +163,19 @@ def _forward(ret: np.ndarray, k: int, last_row: int) -> np.ndarray:
     f[: ret.shape[0] - k] = ret[k:]
     f[max(last_row - k + 1, 0) :] = np.nan
     return f
+
+
+def _forward_ranked(ctx: Ctx, k: int, rows: slice, last_row: int):
+    """``RankIndex`` of the window rows of the k-session forward return (cut at
+    ``last_row``): the same for every alpha, so built once per process."""
+
+    def f():
+        return ops.RankIndex(_forward(ctx.p.ret, k, last_row)[rows])
+
+    return ctx.get(f"fwd_ranked_{k}_{rows.start}_{rows.stop}_{last_row}", f)
+
+
+BACKTEST_MARGIN = 5  # rows before the window a backtest needs (held, drifted, lag 1)
 
 
 def _sharpe(r: np.ndarray) -> float:
@@ -174,7 +205,10 @@ def evaluate(
     halflives: tuple[float, ...] = HALFLIVES,
     cost_model: dict[str, np.ndarray] | None = None,
     raw: np.ndarray | None = None,
+    x: np.ndarray | None = None,
 ) -> Evaluation:
+    """Evaluate ``a`` on ``window``. ``raw`` (the alpha's score) and ``x`` (its prepared
+    score, ``prepare(raw, ...)``) are computed when not given."""
     t0 = time.time()
     start, end = WINDOWS[window]
     lo, hi = p.index(start), p.index(end)
@@ -183,15 +217,20 @@ def evaluate(
     rows = slice(lo, hi + 1)
     dates = p.dates[rows]
 
-    raw = a.fn(p, ctx) if raw is None else raw
-    x = prepare(raw, ctx, a.neutral)
+    if x is None:
+        raw = a.fn(p, ctx) if raw is None else raw
+        x = prepare(raw, ctx, a.neutral)
+    # backtests only need the window and a few rows before it
+    bt = slice(max(lo - BACKTEST_MARGIN, 0), hi + 1)
     coverage = float(np.nanmean(np.isfinite(x[rows]).sum(axis=1) / ctx.univ[rows].sum(axis=1)))
 
     # --- information coefficient (unsmoothed score)
     decay = []
     ic1 = None
+    xw = x[rows]
+    x_index = ops.RankIndex(xw)
     for k in range(1, DECAY_MAX + 1):
-        ic = rank_ic(x[rows], _forward(p.ret, k, hi)[rows])
+        ic = rank_ic(xw, None, x_index=x_index, fwd_index=_forward_ranked(ctx, k, rows, hi))
         decay.append(float(np.nanmean(ic)))
         if k == 1:
             ic1 = ic
@@ -205,8 +244,8 @@ def evaluate(
     pnl_cols = {"date": dates}
     results = {}
     for h in halflives:
-        w = weights(x, ctx, a.neutral, h, a.scale)
-        res = backtest.run(w, p.ret, p.dates, cost_bps=COST_BPS, suspect=p.suspect)
+        w = weights(x, ctx, a.neutral, h, a.scale, first_row=bt.start)[bt]
+        res = backtest.run(w, p.ret[bt], p.dates[bt], cost_bps=COST_BPS, suspect=p.suspect[bt])
         wr = res.window(dates[0], dates[-1])
         results[h] = (w, wr)
         st = backtest.stats(wr, mkt[rows])
@@ -229,19 +268,22 @@ def evaluate(
     w_best, wr_best = results[h_best]
 
     # --- sensitivities of the headline configuration
-    lag1 = backtest.run(w_best, p.ret, p.dates, cost_bps=COST_BPS, lag=1, suspect=p.suspect)
+    lag1 = backtest.run(w_best, p.ret[bt], p.dates[bt], cost_bps=COST_BPS, lag=1,
+                        suspect=p.suspect[bt])  # fmt: skip
     lag1 = lag1.window(dates[0], dates[-1])
     model = None
     if cost_model is not None:
-        model = backtest.run(w_best, p.ret, p.dates, suspect=p.suspect, **cost_model)
+        model = backtest.run(w_best, p.ret[bt], p.dates[bt], suspect=p.suspect[bt],
+                             **{k: v[bt] for k, v in cost_model.items()})  # fmt: skip
         model = model.window(dates[0], dates[-1])
 
     # legs: excess return over the equal-weighted market of each side
     held_prev = np.zeros_like(w_best)
     held_prev[1:] = w_best[:-1]
-    ex = np.nan_to_num(p.ret - mkt[:, None])
-    long_leg = (np.clip(held_prev, 0, None) * ex).sum(axis=1)[rows]
-    short_leg = (np.clip(held_prev, None, 0) * ex).sum(axis=1)[rows]
+    ex = np.nan_to_num(p.ret[bt] - mkt[bt, None])
+    in_window = slice(lo - bt.start, hi + 1 - bt.start)
+    long_leg = (np.clip(held_prev, 0, None) * ex).sum(axis=1)[in_window]
+    short_leg = (np.clip(held_prev, None, 0) * ex).sum(axis=1)[in_window]
 
     # --- by year and by liquidity tercile
     years = dates.astype("datetime64[Y]").astype(int) + 1970
@@ -256,15 +298,15 @@ def evaluate(
                 "sharpe_gross": _sharpe(wr_best.gross[sel]),
             }
         )
-    liq = ctx.rank(ctx.dv_mean(63))[rows]
-    fwd1 = _forward(p.ret, 1, hi)[rows]
+    liq = ctx.get("liq_rank63", lambda: ctx.rank(ctx.dv_mean(63)))[rows]
+    fwd1_index = _forward_ranked(ctx, 1, rows, hi)
     by_size = {}
     for name, (a_, b_) in {
         "low": (-0.51, -1 / 6),
         "mid": (-1 / 6, 1 / 6),
         "high": (1 / 6, 0.51),
     }.items():
-        ic = rank_ic(x[rows], fwd1, (liq >= a_) & (liq < b_))
+        ic = rank_ic(xw, None, (liq >= a_) & (liq < b_), x_index=x_index, fwd_index=fwd1_index)
         by_size[name] = float(np.nanmean(ic))
 
     attribution = risk.attribute(wr_best.gross, wr_best.net, risk.factor_returns(ctx)[rows])

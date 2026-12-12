@@ -80,14 +80,26 @@ class Ctx:
     """Lazily computed, cached derived panels. ``start_row`` lets expensive alphas skip rows
     that no evaluation window needs."""
 
-    def __init__(self, p: Panel, start_row: int = 0, fund: dict[str, np.ndarray] | None = None):
+    def __init__(
+        self, p: Panel, start_row: int = 0, fund: dict[str, np.ndarray] | None = None,
+        persist: bool = False,
+    ):  # fmt: skip
         self.p = p
         self.start_row = start_row
         self._cache: dict[str, np.ndarray] = {}
         self._fund = fund  # fundamentals given directly (tests); None reads veyra.research.fund
+        # keep expensive shared panels (style exposures, ...) on disk across processes
+        # (veyra.research.derived); they are then read-only memory maps
+        self._persist = persist and fund is None
 
     def get(self, key: str, fn: Callable[[], np.ndarray]) -> np.ndarray:
         if key not in self._cache:
+            if self._persist:
+                from veyra.research import derived
+
+                if derived.persistent(key):
+                    self._cache[key] = derived.load_or_build(self, key, fn)
+                    return self._cache[key]
             self._cache[key] = fn()
         return self._cache[key]
 

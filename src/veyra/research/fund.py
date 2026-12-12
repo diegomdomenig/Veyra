@@ -51,8 +51,9 @@ def _fresh(path: Path) -> bool:
     return all(not s.exists() or s.stat().st_mtime <= t for s in _sources())
 
 
-def load(p, items: list[str] | tuple[str, ...]) -> dict[str, np.ndarray]:
-    """(T, N) float64 arrays of ``items`` for panel ``p``, NaN where unknown."""
+def ensure(p, items: list[str] | tuple[str, ...]) -> None:
+    """Write the cached arrays of ``items`` that are missing or older than their sources,
+    without loading the others."""
     d = _dir(p)
     todo = [it for it in items if not _fresh(d / f"{it}.npy")]
     if todo:
@@ -65,9 +66,16 @@ def load(p, items: list[str] | tuple[str, ...]) -> dict[str, np.ndarray]:
             tmp = d / f"{it}.tmp.npy"
             np.save(tmp, a.astype(np.float32))
             tmp.replace(d / f"{it}.npy")
+
+
+def load(p, items: list[str] | tuple[str, ...]) -> dict[str, np.ndarray]:
+    """(T, N) float64 arrays of ``items`` for panel ``p``, NaN where unknown."""
+    ensure(p, items)
+    d = _dir(p)
     return {it: np.load(d / f"{it}.npy").astype(np.float64) for it in items}
 
 
 def build(p) -> None:
-    """Lay every item on the panel (``veyra sec build`` calls this)."""
-    load(p, ITEMS)
+    """Lay every item on the panel (``veyra sec build`` and ``alpha eval`` call this); items
+    already cached and fresh are not read."""
+    ensure(p, ITEMS)

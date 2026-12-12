@@ -45,6 +45,7 @@ from datetime import date
 import polars as pl
 
 from veyra import config
+from veyra.research import relations
 from veyra.sec import ciks as cikmod
 
 log = logging.getLogger(__name__)
@@ -487,24 +488,8 @@ if __name__ == "__main__":
 
 def snapshots(e: pl.DataFrame, every_days: int = 7, max_age_days: int = 450,
               start: date = date(2004, 1, 2), end: date = date(2021, 12, 31)) -> pl.DataFrame:  # fmt: skip
-    """Per-filing edges as dated snapshots for ``relations.from_edges``: every ``every_days``
-    days, each source's edges from its latest filing known on or before the snapshot date
-    (dropped once older than ``max_age_days``). ``period`` = ``known`` = the snapshot date,
-    so a snapshot is used from that session on and holds nothing known later."""
-    snaps = pl.DataFrame({"snap": pl.date_range(start, end, f"{every_days}d", eager=True)})
-    fil = e.select("src_id", "known").unique().sort("known")
-    grid = (
-        snaps.join(fil.select("src_id").unique(), how="cross")
-        .sort("snap")
-        .join_asof(fil, left_on="snap", right_on="known", by="src_id", strategy="backward")
-        .filter(pl.col("known").is_not_null()
-                & ((pl.col("snap") - pl.col("known")).dt.total_days() <= max_age_days))
-    )  # fmt: skip
-    return (
-        grid.join(e.select("src_id", "dst_id", "weight", "known"), on=["src_id", "known"])
-        .select("src_id", "dst_id", "weight", pl.col("snap").alias("period"),
-                pl.col("snap").alias("known"))
-    )  # fmt: skip
+    """Per-filing edges as dated snapshots (``relations.per_source_snapshots``)."""
+    return relations.per_source_snapshots(e, every_days, max_age_days, start, end)
 
 
 def mutual(e: pl.DataFrame) -> pl.DataFrame:

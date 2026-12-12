@@ -5,6 +5,8 @@ Module `src/veyra/research/alphas/rx/event.py` (12 registered alphas); builders 
 Screens are logged in `data/research/screens.parquet` with `area = "event"` (426 screens).
 Alphas are ranked by **gross** Sharpe, as the owner's update asks.
 
+> **Update 2026-12-12.** `own13f` has since been rebuilt from 2004, so the own13f alphas now have 2012-13 P&L; their re-evaluated numbers are in `reports/relations.md` (Follow-ups). The numbers below are from this round.
+
 ## Summary
 
 - **What works: peers' *earnings news* propagates slowly; peers' other returns do not.** Take each

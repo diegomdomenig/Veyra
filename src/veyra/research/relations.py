@@ -10,23 +10,31 @@ rebuilt monthly costs ~100 small edge lists, not T dense N x N matrices. Builder
   ``fic``, ``news_bz``, ``news_massive``, ``own13f``, ``customer``, ``supplier``. Point in
   time: the latest period whose ``known`` session is on or before t, dropped when stale.
 - :func:`from_edges` - any edge table with ``src_id, dst_id, weight, period, known`` (new
-  relationship types: competitors named in filings, fundamental similarity, ...).
+  relationship types: competitors named in filings, fundamental similarity, ...). By
+  default each ``period`` is a full snapshot of the graph; with ``per_source=True`` each
+  source keeps the edges of its own latest filing (10-K mentions, filed on different days).
 - :func:`from_rows` - a graph rebuilt every ``every`` sessions by a function of the panel up
   to that session (statistical graphs: return correlation, cointegration, lead-lag).
-  :func:`corr_graph` is the stock example.
+  :func:`corr_graph` is the stock example; :func:`knn_edges` gives the nearest neighbours in
+  a feature space (fundamental, macro-beta or style similarity).
 
-Edges are always restricted to universe members of the session at both ends.
+Edges are always restricted to universe members of the session at both ends. Graphs combine
+with :func:`union`, :func:`intersect`, :func:`filter_graph` (e.g. :func:`same_group` to keep
+or drop same-industry edges) and :func:`topk_graph` (re-cut to each source's k heaviest).
 
 **Aggregates and transforms.** :func:`peer_mean` (weighted mean of a panel over each name's
 peers, re-normalised over the peers with data), :func:`peer_spread`, :func:`hedged_residual`
-(rolling-beta-hedged own-minus-peer return), :func:`ts_zscore`, :func:`ou_sscore`.
+(rolling-beta-hedged own-minus-peer return), :func:`ts_zscore`, :func:`ou_sscore`, and
+:func:`event_window` (a value summed over a name's event sessions in the last w rows).
 
 **Screen.** :func:`screen` measures a raw signal in the in-sample window in a few seconds:
 rank IC at 1, 5 and 21 sessions, the same IC after removing the controls every peer signal
 partly re-discovers (own 1/5/21-day reversal, 12-1 momentum, industry 1-month and 12-month
 momentum), its correlation with each control, and its day-to-day rank autocorrelation (a
 turnover proxy). :func:`log_screen` appends results to ``data/research/screens.parquet``.
-Screens are not trials; a full ``veyra alpha eval`` is.
+Screens are not trials; a full ``veyra alpha eval`` is. A signal that is (nearly) constant
+within an industry - an industry-level feature spread to its members - must be screened with
+``neutral="market"``: industry neutralisation removes it and leaves noise (the screen warns).
 
 Point in time: a signal at row t may use data of row t (decisions are taken at the close of
 session t and earn from t+1). Graph segments start at the session the edges become known.
@@ -59,7 +67,9 @@ SCREENS_PATH = config.DATA_DIR / "research" / "screens.parquet"
 @dataclass
 class Segment:
     """Edges valid for panel rows [row0, row1). ``src``/``dst`` are panel column indices,
-    sorted by ``src``; ``starts`` are the first edge of each distinct source (``usrc``)."""
+    sorted by ``src`` then ``dst`` (a fixed order, so peer sums do not depend on the row
+    order of the edge table, which polars joins do not guarantee); ``starts`` are the first
+    edge of each distinct source (``usrc``)."""
 
     row0: int
     row1: int
@@ -70,7 +80,7 @@ class Segment:
     starts: np.ndarray = field(init=False)
 
     def __post_init__(self) -> None:
-        o = np.argsort(self.src, kind="stable")
+        o = np.lexsort((self.dst, self.src))
         self.src, self.dst, self.w = self.src[o], self.dst[o], self.w[o].astype(np.float64)
         if self.src.size:
             self.usrc, self.starts = np.unique(self.src, return_index=True)
@@ -142,13 +152,24 @@ def from_edges(
     max_age_days: int = 550,
     start_row: int = 0,
     min_weight: float | None = None,
+    per_source: bool = False,
+    every_days: int = 7,
 ) -> Graph:
     """Graph from an edge table (``src_id, dst_id, weight, period, known``).
 
     At session t the edges are those of the latest ``period`` with ``known`` <= t (by
     ``known``: periods are ordered by when they became known), unless that period became
     known more than ``max_age_days`` before t. Both ends must be universe members at t;
-    each source keeps its ``k`` heaviest member peers (all if None)."""
+    each source keeps its ``k`` heaviest member peers (all if None).
+
+    ``per_source=True``: the table holds per-filing edges (``known`` = the filing's
+    session; ``period`` is ignored) and each source keeps the edges of its own latest
+    filing until it is ``max_age_days`` old, refreshed every ``every_days`` calendar days
+    (:func:`per_source_snapshots`)."""
+    if per_source:
+        d0, d1 = _date(p.dates[0]), _date(p.dates[-1])
+        edges = per_source_snapshots(edges, every_days, max_age_days, d0, d1)
+        max_age_days = every_days + 3
     pos = {s: i for i, s in enumerate(p.ids)}
     e = edges.select("src_id", "dst_id", "weight", "period", "known").filter(
         pl.col("src_id").is_in(list(pos)) & pl.col("dst_id").is_in(list(pos))
@@ -205,6 +226,30 @@ def from_edges(
             segs.append(Segment(t, t1, src, dst, g["weight"].to_numpy()))
         t = t1
     return Graph(name, p.N, segs)
+
+
+def per_source_snapshots(e: pl.DataFrame, every_days: int = 7, max_age_days: int = 450,
+                         start: date = date(2004, 1, 2), end: date = date(2021, 12, 31)
+                         ) -> pl.DataFrame:  # fmt: skip
+    """Per-filing edges (``src_id, dst_id, weight, known``) as dated full snapshots for
+    :func:`from_edges`: every ``every_days`` days from ``start`` to ``end``, each source's
+    edges from its latest filing known on or before the snapshot date (dropped once older
+    than ``max_age_days``). ``period`` = ``known`` = the snapshot date, so a snapshot is used
+    from that session on and holds nothing known later."""
+    snaps = pl.DataFrame({"snap": pl.date_range(start, end, f"{every_days}d", eager=True)})
+    fil = e.select("src_id", "known").unique().sort("known")
+    grid = (
+        snaps.join(fil.select("src_id").unique(), how="cross")
+        .sort("snap")
+        .join_asof(fil, left_on="snap", right_on="known", by="src_id", strategy="backward")
+        .filter(pl.col("known").is_not_null()
+                & ((pl.col("snap") - pl.col("known")).dt.total_days() <= max_age_days))
+    )  # fmt: skip
+    return (
+        grid.join(e.select("src_id", "dst_id", "weight", "known"), on=["src_id", "known"])
+        .select("src_id", "dst_id", "weight", pl.col("snap").alias("period"),
+                pl.col("snap").alias("known"))
+    )  # fmt: skip
 
 
 def from_links(p: Panel, kind: str, k: int | None = 10, start_row: int = 0) -> Graph:
@@ -282,6 +327,137 @@ def corr_graph(p: Panel, R: np.ndarray, window: int = 252, k: int = 10, every: i
 
     return from_rows(p, name or f"corr{window}_k{k}", fn, every=every, start_row=start_row,
                      first_row=window)  # fmt: skip
+
+
+def rank_features(X: np.ndarray, min_frac: float = 0.6) -> tuple[np.ndarray, np.ndarray]:
+    """Rank each column of a feature matrix X (n, d) into [-0.5, 0.5], NaN -> 0, so features
+    of any scale weigh the same in :func:`knn_edges`. Returns (ranked X, valid rows: at
+    least ``min_frac`` of the features finite)."""
+    ok = np.isfinite(X)
+    R = np.zeros_like(X)
+    for j in range(X.shape[1]):
+        m = ok[:, j]
+        if m.sum() < 3:
+            continue
+        r = np.argsort(np.argsort(X[m, j], kind="stable"), kind="stable")
+        R[m, j] = r / (m.sum() - 1) - 0.5
+    valid = ok.mean(axis=1) >= min_frac
+    return R, valid
+
+
+def knn_edges(F: np.ndarray, cols: np.ndarray, k: int, valid: np.ndarray | None = None,
+              groups: np.ndarray | None = None, scope: str = "all"
+              ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
+    """Edges to each row's ``k`` nearest neighbours in the feature space F (n, d) over the
+    panel columns ``cols`` (use inside a :func:`from_rows` builder). Distance is RMS over the
+    features; weight exp(-d / median d). ``scope``: "all", "in" (same ``groups`` value, e.g.
+    SIC2) or "out" (another group). Rows outside ``valid`` get no edges."""
+    if valid is not None:
+        F, cols = F[valid], cols[valid]
+        groups = None if groups is None else groups[valid]
+    if cols.size < k + 2:
+        return np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0)
+    sq = (F * F).sum(axis=1)
+    D2 = np.clip(sq[:, None] + sq[None, :] - 2 * F @ F.T, 0, None)
+    D = np.sqrt(D2 / F.shape[1])
+    if scope != "all":
+        if groups is None:
+            raise ValueError(f"scope {scope!r} needs groups")
+        same = groups[:, None] == groups[None, :]
+        D = np.where(same if scope == "in" else ~same, D, np.nan)
+    src, dst, d = topk_from_matrix(D, cols, k, largest=False)
+    med = np.median(d) if d.size else 1.0
+    return src, dst, np.exp(-d / max(med, 1e-9))
+
+
+# --------------------------------------------------------------------------- graph algebra
+
+
+def _bounds(*gs: Graph) -> list[int]:
+    return sorted({r for g in gs for s in g.segments for r in (s.row0, s.row1)})
+
+
+def _seg_at(G: Graph) -> Callable[[int], Segment | None]:
+    """Lookup of the segment of G covering a row (None if none does)."""
+    starts = np.array([s.row0 for s in G.segments])
+    ends = np.array([s.row1 for s in G.segments])
+
+    def f(r: int) -> Segment | None:
+        i = np.searchsorted(starts, r, side="right") - 1
+        if i < 0 or ends[i] <= r:
+            return None
+        return G.segments[i]
+
+    return f
+
+
+def union(gs: list[Graph], name: str) -> Graph:
+    """Union of graphs on the same panel (weights of shared edges added); segment
+    boundaries are merged."""
+    N = gs[0].N
+    segs = []
+    b = _bounds(*gs)
+    for r0, r1 in zip(b[:-1], b[1:], strict=False):
+        parts = [s for g in gs for s in g.segments if s.row0 <= r0 and r1 <= s.row1]
+        if not parts:
+            continue
+        src = np.concatenate([s.src for s in parts])
+        dst = np.concatenate([s.dst for s in parts])
+        w = np.concatenate([s.w for s in parts])
+        u, inv = np.unique(src.astype(np.int64) * N + dst, return_inverse=True)
+        segs.append(Segment(r0, r1, u // N, u % N, np.bincount(inv, weights=w)))
+    return Graph(name, N, segs)
+
+
+def intersect(G: Graph, H: Graph, name: str | None = None) -> Graph:
+    """Edges of G that are also edges of H at the same session (G's weights)."""
+    b = _bounds(G, H)
+    gi, hi = _seg_at(G), _seg_at(H)
+    segs = []
+    for r0, r1 in zip(b[:-1], b[1:], strict=False):
+        g, h = gi(r0), hi(r0)
+        if g is None or h is None or g.src.size == 0 or h.src.size == 0:
+            continue
+        kg = g.src.astype(np.int64) * G.N + g.dst
+        kh = h.src.astype(np.int64) * G.N + h.dst
+        k = np.isin(kg, kh)
+        segs.append(Segment(r0, r1, g.src[k], g.dst[k], g.w[k]))
+    return Graph(name or f"{G.name}&{H.name}", G.N, segs)
+
+
+def filter_graph(G: Graph, keep: Callable[[int, np.ndarray, np.ndarray], np.ndarray],
+                 name: str | None = None) -> Graph:  # fmt: skip
+    """Keep the edges where ``keep(row0, src, dst)`` (a boolean array) is true; ``row0`` is
+    the first row of the segment."""
+    segs = []
+    for s in G.segments:
+        k = keep(s.row0, s.src, s.dst) if s.src.size else np.zeros(0, bool)
+        segs.append(Segment(s.row0, s.row1, s.src[k], s.dst[k], s.w[k]))
+    return Graph(name or G.name, G.N, segs)
+
+
+def same_group(G: Graph, groups: np.ndarray, same: bool = True, name: str | None = None
+               ) -> Graph:  # fmt: skip
+    """Keep the edges whose ends share (``same=True``) or do not share a group at the
+    segment's first row; ``groups`` is (T, N), e.g. ``ctx.sic`` (SIC2)."""
+    if same:
+        return filter_graph(G, lambda t, a, b: groups[t, a] == groups[t, b], name)
+    return filter_graph(G, lambda t, a, b: groups[t, a] != groups[t, b], name)
+
+
+def topk_graph(G: Graph, k: int, name: str | None = None) -> Graph:
+    """Keep each source's ``k`` heaviest edges (re-cut after a union or a filter)."""
+    segs = []
+    for s in G.segments:
+        if s.src.size == 0:
+            segs.append(s)
+            continue
+        o = np.lexsort((-s.w, s.src))
+        src, dst, w = s.src[o], s.dst[o], s.w[o]
+        first = np.searchsorted(src, src, side="left")
+        keep = (np.arange(src.size) - first) < k
+        segs.append(Segment(s.row0, s.row1, src[keep], dst[keep], w[keep]))
+    return Graph(name or G.name, G.N, segs)
 
 
 # --------------------------------------------------------------------------- aggregates
@@ -371,6 +547,17 @@ def ou_sscore(resid: np.ndarray, window: int = 60, max_halflife: float | None = 
     return s, hl
 
 
+def event_window(ev: np.ndarray, val: np.ndarray, w: int) -> tuple[np.ndarray, np.ndarray]:
+    """(sum of ``val`` over the event sessions (``ev`` > 0) in the last w rows, number of
+    events) per name; the sum is NaN where there was no event. E.g. a peer's abnormal
+    return summed over its earnings days in the last month."""
+    e = np.nan_to_num(ev)
+    s = ops.ts_sum(np.where(e > 0, np.nan_to_num(val), 0.0), w, 1)
+    n = ops.ts_sum(e, w, 1)
+    with np.errstate(invalid="ignore"):
+        return np.where(n > 0, s, np.nan), n
+
+
 def cs_resid(y: np.ndarray, xs: list[np.ndarray], mask: np.ndarray) -> np.ndarray:
     """Per-session cross-sectional OLS residual of y on the columns ``xs`` (with intercept)
     over names where everything is finite."""
@@ -431,7 +618,12 @@ def screen(raw: np.ndarray, ctx, name: str = "", horizons=(1, 5, 21), neutral: s
     """Fast in-sample read of a raw signal (no costs, no portfolio): rank IC of the
     neutralised score against forward 1/5/21-session returns, the IC of the part not
     explained by ``CONTROLS``, the mean cross-sectional correlation with each control, the
-    rank autocorrelation (1 = no turnover), and coverage (names per session)."""
+    rank autocorrelation (1 = no turnover), coverage (names per session) and ``ind_share``,
+    the share of the signal's cross-sectional variance that is between industries (SIC2).
+
+    A signal with ``ind_share`` near 1 is an industry-level signal: industry neutralisation
+    (the default) leaves only noise, so screen it with ``neutral="market"`` (a warning is
+    logged when ``ind_share`` > ``IND_SHARE_WARN`` under industry neutralisation)."""
     from veyra.research import evaluate  # lazy: evaluate imports the alpha package
 
     p = ctx.p
@@ -440,8 +632,14 @@ def screen(raw: np.ndarray, ctx, name: str = "", horizons=(1, 5, 21), neutral: s
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         m = ctx.univ & np.isfinite(raw)
+        ind = industry_share(raw, p.sic2, m, range(r0, r1 + 1, 21))
+        if neutral == "industry" and ind > IND_SHARE_WARN:
+            log.warning("%s: %.0f%% of the signal's variance is between industries; industry "
+                        "neutralisation removes it - screen with neutral='market'",
+                        name or "signal", 100 * ind)  # fmt: skip
         x = evaluate.neutralise(ops.cs_rank(raw, m), ctx, neutral)
-        out: dict = {"alpha": name, "coverage": float(np.isfinite(x[rows]).sum(axis=1).mean())}
+        out: dict = {"alpha": name, "coverage": float(np.isfinite(x[rows]).sum(axis=1).mean()),
+                     "ind_share": ind}  # fmt: skip
         ctrl = controls(ctx)
         cr = {k: evaluate.neutralise(ops.cs_rank(v, ctx.univ & np.isfinite(v)), ctx, neutral)
               for k, v in ctrl.items()}  # fmt: skip
@@ -461,6 +659,28 @@ def screen(raw: np.ndarray, ctx, name: str = "", horizons=(1, 5, 21), neutral: s
                 out[f"ric{h}"], out[f"rt{h}"] = ic, t
         out["autocorr"] = float(np.nanmean(_row_corr(xr[1:], xr[:-1])))
     return out
+
+
+IND_SHARE_WARN = 0.9
+
+
+def industry_share(x: np.ndarray, groups: np.ndarray, mask: np.ndarray, rows) -> float:
+    """Median over ``rows`` of the between-group share of x's cross-sectional variance over
+    ``mask`` (1 = x is constant within each group, 0 = group means are all equal). Names
+    without a group (< 0) are left out."""
+    shares = []
+    for t in rows:
+        m = mask[t] & (groups[t] >= 0)
+        if m.sum() < 30:
+            continue
+        v, g = x[t, m].astype(np.float64), groups[t, m].astype(np.int64)
+        tot = ((v - v.mean()) ** 2).sum()
+        if tot <= 0:
+            continue
+        cnt = np.bincount(g)
+        mu = np.bincount(g, weights=v) / np.where(cnt > 0, cnt, 1)
+        shares.append(((mu[g] - v.mean()) ** 2).sum() / tot)
+    return float(np.median(shares)) if shares else float("nan")
 
 
 def _row_corr(a: np.ndarray, b: np.ndarray) -> np.ndarray:

@@ -108,40 +108,13 @@ def feature_row(c: Ctx, name: str, t: int, cols: np.ndarray) -> np.ndarray:
     raise ValueError(name)
 
 
-def _rank_cols(X: np.ndarray, min_frac: float = 0.6) -> tuple[np.ndarray, np.ndarray]:
-    """Rank each column of X (n, d) into [-0.5, 0.5], NaN -> 0; rows with fewer than
-    ``min_frac`` finite features are flagged invalid."""
-    ok = np.isfinite(X)
-    R = np.zeros_like(X)
-    for j in range(X.shape[1]):
-        m = ok[:, j]
-        if m.sum() < 3:
-            continue
-        r = np.argsort(np.argsort(X[m, j], kind="stable"), kind="stable")
-        R[m, j] = r / (m.sum() - 1) - 0.5
-    valid = ok.mean(axis=1) >= min_frac
-    return R, valid
+_rank_cols = relations.rank_features
 
 
 def knn_edges(F: np.ndarray, valid: np.ndarray, cols: np.ndarray, sic: np.ndarray, k: int,
               scope: str = "all") -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
-    """kNN edges in the feature space F (n, d) over ``cols``; ``scope`` "all", "in" (same
-    SIC2) or "out" (other SIC2)."""
-    F = F[valid]
-    c = cols[valid]
-    s = sic[valid]
-    if c.size < k + 2:
-        return np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0)
-    sq = (F * F).sum(axis=1)
-    D2 = np.clip(sq[:, None] + sq[None, :] - 2 * F @ F.T, 0, None)
-    D = np.sqrt(D2 / F.shape[1])
-    if scope == "in":
-        D = np.where(s[:, None] == s[None, :], D, np.nan)
-    elif scope == "out":
-        D = np.where(s[:, None] != s[None, :], D, np.nan)
-    src, dst, d = relations.topk_from_matrix(D, c, k, largest=False)
-    med = np.median(d) if d.size else 1.0
-    return src, dst, np.exp(-d / max(med, 1e-9))
+    """``relations.knn_edges`` with SIC2 groups ("all", "in" or "out" of the name's SIC2)."""
+    return relations.knn_edges(F, cols, k, valid=valid, groups=sic, scope=scope)
 
 
 def fund_graph(p: Panel, c: Ctx, fset: str = "all", k: int = 10, scope: str = "all"

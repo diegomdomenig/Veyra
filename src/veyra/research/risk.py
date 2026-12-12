@@ -236,13 +236,15 @@ def _xs_regress(
 
 
 def neutralise(
-    x: np.ndarray, ctx: Ctx, base: str = "industry", styles: tuple[str, ...] = NEUTRAL_STYLES
-) -> np.ndarray:
-    """Residual of x after industry (``base="industry"``) or market means and the styles."""
+    x: np.ndarray, ctx: Ctx, base: str = "industry", styles: tuple[str, ...] = NEUTRAL_STYLES,
+    first_row: int = 0,
+) -> np.ndarray:  # fmt: skip
+    """Residual of x after industry (``base="industry"``) or market means and the styles,
+    from ``max(ctx.start_row, first_row)`` on (NaN before)."""
     m = ctx.univ & np.isfinite(x)
     groups = ctx.sic if base == "industry" else None
     X = [exposure(ctx, s) for s in styles]
-    return _xs_regress(x, X, m, groups, ctx.start_row)[1]
+    return _xs_regress(x, X, m, groups, max(ctx.start_row, first_row))[1]
 
 
 def factor_returns(ctx: Ctx) -> np.ndarray:

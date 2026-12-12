@@ -334,15 +334,25 @@ toolkit for alphas built on links between companies:
 
 - **Point-in-time graphs:**
   - `from_links` builds them from the stored firm graph;
-  - `from_edges` builds them from any edge table with `known` dates (each `period` is a full
-    snapshot);
+  - `from_edges` builds them from any edge table with `known` dates. By default each `period`
+    is a full snapshot; with `per_source=True` each firm keeps the edges of its own latest
+    filing;
   - `from_rows` rebuilds a graph every n sessions from data up to t;
-  - `corr_graph` builds one from return correlations.
-- **Peer aggregates:** `peer_mean` and `peer_spread`.
-- **Transforms:** `hedged_residual`, `ts_zscore` and `ou_sscore`.
+  - `corr_graph` builds one from return correlations;
+  - `knn_edges` (with `rank_features`) gives nearest neighbours in a feature space, for use
+    inside `from_rows`.
+- **Graph algebra:** `union`, `intersect`, `filter_graph`, `same_group` (keep or drop
+  same-industry edges) and `topk_graph` (re-cut to each firm's k heaviest edges).
+- **Peer aggregates:** `peer_mean`, `peer_spread` and `event_window` (a value summed over
+  event sessions).
+- **Transforms:** `hedged_residual`, `ts_zscore` and `ou_sscore`. `ops.ewm(..., max_gap=n)`
+  stops carrying a mean through more than n rows without data (e.g. after a name loses its
+  peers).
 - **`screen`:** a fast in-sample read of a raw signal, taking about 15 s. It gives the rank IC
   at 1/5/21 sessions and the IC left after removing own reversal, momentum and industry
-  momentum.
+  momentum. It also reports `ind_share`, the share of the signal's variance that is between
+  industries. Above 0.9 it warns: industry neutralisation would remove an industry-level
+  signal, so screen those with `neutral="market"`.
 
 The alphas live in `veyra/research/alphas/rx/`, one module per area (news, supply chain,
 competitors, text similarity, common ownership, fundamental similarity, statistical,
@@ -351,10 +361,25 @@ in the alpha package is imported automatically. A module in `rx/` that fails to 
 skipped with a warning instead of breaking the library. Quick reads are logged to
 `data/research/screens.parquet`.
 
-**Evaluation slots** (`veyra.research.slots`). An evaluation process peaks at about 6 GB, so
-`alpha eval` and `relations.session()` take one of `VEYRA_EVAL_SLOTS` (default 3)
+**Evaluation slots** (`veyra.research.slots`). The evaluation engine peaks at about 4 GB, and
+an alpha that builds a large signal (the news alphas, for example) takes it to about 7 GB.
+So `alpha eval` and `relations.session()` take one of `VEYRA_EVAL_SLOTS` (default 3)
 machine-wide slots, held through OS file locks in `data/research/locks/`, and wait for a free
 one. Registry writes are serialised by a lock, so parallel evaluations are safe.
+
+**Derived-panel cache** (`veyra.research.derived`). Style exposures, factor returns, betas,
+log market cap and the cost model take about 15 s to build. They are written once to
+`data/research/derived/<signature>/` as read-only memory-mapped `.npy` files and shared by
+every evaluation process. The signature hashes the panel's data, the fundamentals cache
+and the source of the modules that compute these panels, so a change to any of them
+starts a fresh directory; the two most recent are kept (about 1.5 GB each). Deleting the
+folder is always safe.
+
+**Evaluation speed.** One alpha takes about 13 s to evaluate, plus its own signal-building
+time. Ranks come from `ops.RankIndex`: each panel is sorted once, and the forward returns are
+ranked once per horizon. After that, the rank IC of any subset of names takes linear time.
+Backtests run only on the in-sample window plus a 5-day margin. All of this is exact: the
+results match the earlier full-sort code to within 2e-15.
 
 ## Research dashboard (`veyra.dashboard`)
 
@@ -696,7 +721,9 @@ extras), top 100 neighbours per stock per period:
 - `news_bz`, `news_massive`: news co-mentions (Benzinga from 2009, Massive from 2021-04), weight
   1/(n-1) per article tagging 2-5 securities, 12-month windows, monthly.
 - `own13f`: 13F common ownership (Anton-Polk FCAP over filers with at most 500 positions),
-  quarterly from 2013, as public two sessions after the 45-day filing deadline.
+  quarterly from 2004 (text-era filings to 2013-Q1, XML after), as public two sessions after
+  the 45-day filing deadline. Where no XBRL market cap exists (before ~2010) a company's cap
+  is its 13F value over the quarter's median ratio, or over 0.7 when no quarter ratio exists.
 - `tnic3`, `fic`: Hoberg-Phillips text-based industry similarity (2003-2023) and FIC-300
   industries (to 2015), bridged gvkey to CIK through the `farr` link table, known from July 1 of
   the year after the fiscal year (their data is itself published a year or more late).
