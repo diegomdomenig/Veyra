@@ -1,0 +1,123 @@
+"""Cross-process limits for research runs on one machine.
+
+An evaluation process holds the whole research panel and its derived arrays (about 6 GB at
+the 2026-12 panel size). Several research sessions (people or agents) running evaluations
+at once must not exhaust memory, so a process takes one of ``slots()`` slots before it loads
+the panel and keeps it until it exits. A slot is an OS lock on a small file, so a crashed
+process frees its slot automatically.
+
+``registry_lock()`` serialises writes to the trial registry (read-modify-write of parquet
+files), which several processes may finish at the same moment.
+
+Set ``VEYRA_EVAL_SLOTS`` to change the number of slots (default 3).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import sys
+import time
+from pathlib import Path
+
+from veyra import config
+
+log = logging.getLogger(__name__)
+
+LOCK_DIR = config.DATA_DIR / "research" / "locks"
+DEFAULT_SLOTS = 3
+
+_held = None  # the file object of this process's slot, kept open until exit
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _try_lock(fh) -> bool:
+        try:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+
+    def _unlock(fh) -> None:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(fh) -> bool:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+    def _unlock(fh) -> None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def slots() -> int:
+    return max(1, int(os.environ.get("VEYRA_EVAL_SLOTS", DEFAULT_SLOTS)))
+
+
+def _open(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(path, "a+b")  # noqa: SIM115 - held open for the life of the lock
+    if fh.seek(0, 2) == 0:
+        fh.write(b"\0")
+        fh.flush()
+    return fh
+
+
+def acquire_slot(poll: float = 5.0) -> int:
+    """Block until one of the evaluation slots is free and hold it until the process exits.
+    Idempotent within a process. Returns the slot number."""
+    global _held
+    if _held is not None:
+        return _held[1]
+    n = slots()
+    waited = False
+    while True:
+        for i in range(n):
+            fh = _open(LOCK_DIR / f"eval_slot_{i}.lock")
+            if _try_lock(fh):
+                _held = (fh, i)
+                if waited:
+                    log.info("slots: got evaluation slot %d of %d", i, n)
+                return i
+            fh.close()
+        if not waited:
+            log.info("slots: all %d evaluation slots busy, waiting", n)
+            waited = True
+        time.sleep(poll)
+
+
+def release_slot() -> None:
+    global _held
+    if _held is not None:
+        fh, _ = _held
+        with contextlib.suppress(OSError):
+            _unlock(fh)
+        fh.close()
+        _held = None
+
+
+@contextlib.contextmanager
+def registry_lock(poll: float = 0.2, timeout: float = 600.0):
+    """Exclusive lock around a read-modify-write of the trial registry."""
+    fh = _open(LOCK_DIR / "registry.lock")
+    t0 = time.monotonic()
+    while not _try_lock(fh):
+        if time.monotonic() - t0 > timeout:
+            fh.close()
+            raise TimeoutError("registry lock not released in time")
+        time.sleep(poll)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            _unlock(fh)
+        fh.close()

@@ -328,6 +328,66 @@ and the forecast horizon are tuned in-sample, and every configuration is recorde
 The report compares the optimiser with two cost-unaware baselines: the same forecast through
 the library pipeline, and the equal-weight average of the scores.
 
+**Relationship alphas** (`veyra.research.relations`, family B, report in
+`reports/relations.md` with one report per area in `reports/relations/`). `relations.py` is the
+toolkit for alphas built on links between companies:
+
+- **Point-in-time graphs:**
+  - `from_links` builds them from the stored firm graph;
+  - `from_edges` builds them from any edge table with `known` dates (each `period` is a full
+    snapshot);
+  - `from_rows` rebuilds a graph every n sessions from data up to t;
+  - `corr_graph` builds one from return correlations.
+- **Peer aggregates:** `peer_mean` and `peer_spread`.
+- **Transforms:** `hedged_residual`, `ts_zscore` and `ou_sscore`.
+- **`screen`:** a fast in-sample read of a raw signal, taking about 15 s. It gives the rank IC
+  at 1/5/21 sessions and the IC left after removing own reversal, momentum and industry
+  momentum.
+
+The alphas live in `veyra/research/alphas/rx/`, one module per area (news, supply chain,
+competitors, text similarity, common ownership, fundamental similarity, statistical,
+event spillovers), with their graph builders in the `_*_build.py` modules. Every module
+in the alpha package is imported automatically. A module in `rx/` that fails to import is
+skipped with a warning instead of breaking the library. Quick reads are logged to
+`data/research/screens.parquet`.
+
+**Evaluation slots** (`veyra.research.slots`). An evaluation process peaks at about 6 GB, so
+`alpha eval` and `relations.session()` take one of `VEYRA_EVAL_SLOTS` (default 3)
+machine-wide slots, held through OS file locks in `data/research/locks/`, and wait for a free
+one. Registry writes are serialised by a lock, so parallel evaluations are safe.
+
+## Research dashboard (`veyra.dashboard`)
+
+```bash
+uv run veyra dashboard            # serves http://127.0.0.1:8765/ and opens it
+uv run veyra dashboard --build-only
+```
+
+A local, dark-themed overview with two tabs. It is served on 127.0.0.1 only.
+
+- **Data:** a coverage timeline set against the research windows, and one card per dataset.
+  Each card shows what the dataset is, its years, the number of securities (in total and per
+  year), rows, size on disk, the point-in-time rule and licence notes.
+- **Alphas:** the "liked" alphas, those with an in-sample **gross** Sharpe of at least 0.2,
+  taken unsmoothed (change `LIKED_MIN_SHARPE` in `veyra/dashboard/build.py`), with a switch
+  to show all of them. Single alphas are judged before costs because costs are handled when
+  alphas are combined. Each
+  alpha shows:
+  - Sharpe, turnover and holding period;
+  - IC IR and IR/√turnover;
+  - deflated Sharpe;
+  - cumulative P&L;
+  - Sharpe by year;
+  - cost sensitivity;
+  - a style-factor check.
+
+  A heatmap shows how correlated the visible alphas' P&Ls are.
+
+The page reads a snapshot, `data/dashboard/snapshot.json`; the **Refresh** button rebuilds it
+from disk in a few seconds. It reads only the in-sample (2012–2019) research results. For
+the data tab it reads only dates and identifiers, so listing holdout coverage does not open
+the holdout. To add a dataset, add an entry to `veyra/dashboard/catalog.py`.
+
 ## Fundamentals from SEC EDGAR
 
 ```sh

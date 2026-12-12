@@ -16,7 +16,7 @@ Family C, catalogue idea C2; neutralisation: industry+style; window is (2012-01-
 | Sharpe, gross, unsmoothed | 0.47 |
 | Sharpe, gross, best half-life | 0.39 |
 | **Sharpe, net of 5 bps/side** | **0.19** |
-| Sharpe, net, traded one session later | 0.18 |
+| Sharpe, net, traded one session later | 0.19 |
 | Sharpe, net of the cost model ($100M) | 0.17 |
 | annual return, net of 5 bps | 0.64% |
 | daily turnover | 3.3% |
@@ -31,17 +31,17 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | mkt | beta | resvol | size | nlsize | liquidity | mom | rev | ltrev | liqtrend | divyld | btop | eyield | leverage | growth | R² | Sharpe net, residual |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| -0.07 | -0.17 | 0.11 | 0.06 | 0.02 | -0.02 | 0.89 | 0.02 | 0.34 | 0.09 | -0.27 | -0.29 | -0.22 | -0.26 | 0.16 | 0.87 | -0.73 |
+| -0.07 | -0.18 | 0.10 | 0.05 | 0.03 | -0.00 | 0.89 | 0.02 | 0.34 | 0.09 | -0.27 | -0.30 | -0.23 | -0.26 | 0.16 | 0.87 | -0.69 |
 
 ## Smoothing (EWMA half-life of the score)
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
-| 0 | 0.04 | 0.47 | 0.15% | 1.17% | 9.2% |
-| 2 | 0.18 | 0.43 | 0.61% | 0.56% | 4.4% |
+| 0 | 0.05 | 0.47 | 0.16% | 1.17% | 9.2% |
+| 2 | 0.19 | 0.43 | 0.62% | 0.56% | 4.4% |
 | 5 | 0.19 | 0.39 | 0.64% | 0.41% | 3.3% |
-| 10 | 0.17 | 0.35 | 0.58% | 0.34% | 2.7% |
-| 20 | 0.15 | 0.31 | 0.49% | 0.30% | 2.4% |
+| 10 | 0.17 | 0.35 | 0.58% | 0.35% | 2.7% |
+| 20 | 0.15 | 0.32 | 0.49% | 0.30% | 2.4% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
@@ -53,17 +53,17 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | year | IC x 100 | Sharpe gross | Sharpe net |
 |---|---|---|---|
-| 2012 | 0.95 | 0.41 | 0.19 |
+| 2012 | 0.94 | 0.41 | 0.19 |
 | 2013 | 0.57 | 0.60 | 0.29 |
-| 2014 | 0.98 | 0.81 | 0.54 |
-| 2015 | 2.61 | 1.81 | 1.66 |
+| 2014 | 0.98 | 0.80 | 0.53 |
+| 2015 | 2.61 | 1.81 | 1.65 |
 | 2016 | -0.24 | -1.14 | -1.35 |
 | 2017 | 1.32 | 0.93 | 0.72 |
-| 2018 | 1.33 | 0.41 | 0.22 |
-| 2019 | 0.23 | -0.53 | -0.69 |
+| 2018 | 1.33 | 0.42 | 0.23 |
+| 2019 | 0.23 | -0.52 | -0.68 |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
 | low | mid | high |
 |---|---|---|
-| 0.83 | 1.08 | 1.01 |
+| 0.83 | 1.08 | 1.00 |

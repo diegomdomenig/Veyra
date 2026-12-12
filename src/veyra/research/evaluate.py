@@ -316,7 +316,15 @@ def config_hash(a: Alpha, halflives) -> str:
 
 
 def record(ev: Evaluation, halflives=HALFLIVES) -> str:
-    """Append the evaluation to the trial registry and store its daily P&L."""
+    """Append the evaluation to the trial registry and store its daily P&L. Safe to call
+    from several processes at once (``slots.registry_lock``)."""
+    from veyra.research import slots
+
+    with slots.registry_lock():
+        return _record(ev, halflives)
+
+
+def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
     REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
     h = config_hash(ev.alpha, halflives)
     now = datetime.now(UTC).isoformat(timespec="seconds")

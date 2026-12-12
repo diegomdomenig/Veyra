@@ -127,7 +127,7 @@ def delta(x: np.ndarray, k: int = 1) -> np.ndarray:
 
 
 def _mp(w: int, min_periods: int | None) -> int:
-    return max(2, w // 2) if min_periods is None else min_periods
+    return min(w, max(2, w // 2)) if min_periods is None else min_periods
 
 
 def _rolling_sum(v: np.ndarray, w: int) -> np.ndarray:

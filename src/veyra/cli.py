@@ -233,6 +233,11 @@ def build_parser() -> argparse.ArgumentParser:
     ac.add_argument("--horizons", type=int, nargs="+", default=[1, 5, 20])
     ac.add_argument("--kappas", type=float, nargs="+", default=[0.05, 0.1, 0.2, 0.5, 1.0])
     ac.add_argument("--workers", type=int, default=6)
+
+    db = sub.add_parser("dashboard", help="local research dashboard: data coverage and alphas")
+    db.add_argument("--port", type=int, default=8765)
+    db.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
+    db.add_argument("--build-only", action="store_true", help="rebuild the snapshot and exit")
     return p
 
 
@@ -489,6 +494,16 @@ def main(argv: list[str] | None = None) -> None:
                 window, tuple(args.horizons), tuple(args.kappas), workers=args.workers
             )
             print(f"wrote {out}")
+    elif args.command == "dashboard":
+        from veyra.dashboard import build as dash_build
+        from veyra.dashboard import server as dash_server
+
+        if args.build_only:
+            snap = dash_build.build()
+            print(f"wrote {dash_build.SNAPSHOT} ({len(snap['datasets'])} datasets, "
+                  f"{len(snap['research']['alphas'])} alphas)")  # fmt: skip
+        else:
+            dash_server.serve(args.port, not args.no_browser)
     elif args.command == "qa":
         from veyra.qa import report
 

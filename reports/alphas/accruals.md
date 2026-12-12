@@ -31,17 +31,17 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | mkt | beta | resvol | size | nlsize | liquidity | mom | rev | ltrev | liqtrend | divyld | btop | eyield | leverage | growth | R² | Sharpe net, residual |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| -0.05 | -0.02 | 0.22 | -0.07 | 0.04 | 0.17 | 0.26 | 0.04 | 0.04 | -0.09 | -0.16 | -0.28 | -0.26 | -0.34 | 0.08 | 0.27 | 0.84 |
+| -0.05 | -0.03 | 0.21 | -0.08 | 0.04 | 0.19 | 0.26 | 0.04 | 0.03 | -0.09 | -0.16 | -0.29 | -0.27 | -0.34 | 0.08 | 0.27 | 0.83 |
 
 ## Smoothing (EWMA half-life of the score)
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
 | 0 | 0.54 | 0.91 | 0.92% | 0.40% | 3.2% |
-| 2 | 0.51 | 0.84 | 0.87% | 0.32% | 2.5% |
-| 5 | 0.49 | 0.81 | 0.85% | 0.30% | 2.3% |
-| 10 | 0.49 | 0.80 | 0.85% | 0.28% | 2.2% |
-| 20 | 0.48 | 0.79 | 0.83% | 0.26% | 2.1% |
+| 2 | 0.51 | 0.84 | 0.86% | 0.32% | 2.5% |
+| 5 | 0.49 | 0.81 | 0.84% | 0.30% | 2.3% |
+| 10 | 0.49 | 0.80 | 0.84% | 0.28% | 2.2% |
+| 20 | 0.48 | 0.78 | 0.83% | 0.27% | 2.1% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
@@ -53,17 +53,17 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | year | IC x 100 | Sharpe gross | Sharpe net |
 |---|---|---|---|
-| 2012 | -0.01 | 0.86 | 0.47 |
+| 2012 | -0.01 | 0.85 | 0.46 |
 | 2013 | 0.12 | 0.18 | -0.24 |
 | 2014 | 0.79 | 1.66 | 1.28 |
 | 2015 | 0.21 | 1.16 | 0.76 |
-| 2016 | 0.03 | 0.71 | 0.37 |
-| 2017 | 0.50 | 1.31 | 0.92 |
+| 2016 | 0.03 | 0.71 | 0.36 |
+| 2017 | 0.50 | 1.31 | 0.91 |
 | 2018 | 1.18 | 2.13 | 1.79 |
-| 2019 | -0.29 | -0.87 | -1.24 |
+| 2019 | -0.29 | -0.86 | -1.24 |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
 | low | mid | high |
 |---|---|---|
-| 0.52 | 0.08 | 0.35 |
+| 0.52 | 0.08 | 0.34 |

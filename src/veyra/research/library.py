@@ -54,7 +54,9 @@ _CM: dict | None = None
 def _setup() -> tuple[panel.Panel, Ctx, dict]:
     global _P, _CTX, _CM
     if _P is None:
-        from veyra.research import costs
+        from veyra.research import costs, slots
+
+        slots.acquire_slot()  # bounds the number of panel-holding processes on the machine
 
         _P = panel.cached()
         _CTX = Ctx(_P, start_row=max(_P.index(panel.IS_START) - WARMUP, 0))
@@ -111,8 +113,10 @@ def run(
     names = names if names else sorted(REGISTRY)
     for n in names:
         get(n)
-    from veyra.research import fund
+    from veyra.research import fund, slots
 
+    if workers <= 1 or len(names) == 1:
+        slots.acquire_slot()  # this process evaluates: hold a slot before loading the panel
     fund.build(panel.cached())  # lay fundamentals on the panel once, before the workers start
     out = []
     if workers <= 1 or len(names) == 1:
