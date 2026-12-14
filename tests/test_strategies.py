@@ -112,3 +112,26 @@ def test_book_with_a_fixed_neutrality_scale():
     W = combine.run_book(inp, cfg, 10.0)
     assert np.array_equal(W, combine.run_book(inp, cfg, 10.0, med_s2=combine.median_s2(inp)))
     assert not np.allclose(W, combine.run_book(inp, cfg, 10.0, med_s2=1e-2), rtol=1e-6, atol=0)
+
+
+def test_composites_cover_the_frozen_alphas_once():
+    from veyra.research import composites as cx
+
+    flat = lambda cs: [a for c in cs for a in c]  # noqa: E731
+    assert sorted(flat(cx.COMPOSITES_ALL)) == sorted(strategies.DX_NET)
+    both = flat(cx.COMPOSITES_FAST) + flat(cx.COMPOSITES_SLOW)
+    assert sorted(both) == sorted(strategies.DX_NET)
+    for cs in (cx.COMPOSITES_ALL, cx.COMPOSITES_FAST, cx.COMPOSITES_SLOW):
+        w = cx.weights(cs)
+        assert np.isclose(sum(w.values()), 1.0)
+        for c in cs:  # every composite carries the same total weight
+            assert np.isclose(sum(w[a] for a in c), 1 / len(cs))
+    with pytest.raises(ValueError, match="more than one"):
+        cx.weights((("a", "b"), ("b",)))
+
+
+def test_composite_strategies_are_frozen():
+    for name, cs in strategies.COMPOSITE_STRATEGIES.items():
+        assert np.isclose(sum(b.share for b in cs.books), 1.0)
+        assert np.isfinite(cs.is_net_model), name
+        assert name.startswith("strategy_dx_net_") and f"x1530{cs.fill}" in name
