@@ -159,6 +159,13 @@ def _work_detached(
     return dataclasses.replace(_work(name, window, v, frozen), alpha=None)
 
 
+def _work_batch(
+    names: list[str], window: str, v: str | None, frozen: dict
+) -> list[evaluate.Evaluation]:
+    """One pool worker's whole share of a run, so that it loads the panel once and exits."""
+    return [_work_detached(n, window, v, frozen[n]) for n in names]
+
+
 def run(
     names: list[str] | None,
     window: str = "is",
@@ -185,8 +192,9 @@ def run(
             frozen[n] = frozen_halflife(full)
     from veyra.research import fund, slots
 
-    # A worker holds its evaluation slot until it exits and pool workers never exit, so
-    # workers beyond the slot count would wait forever with the tasks they picked up.
+    # A worker holds its evaluation slot until it exits. A pool worker that sat idle with its
+    # slot after finishing would block other runs' workers (and its own siblings) forever, so
+    # each worker gets one batch of names and exits when it is done (max_tasks_per_child=1).
     workers = min(workers, slots.slots())
     in_process = workers <= 1 or len(names) == 1
     if in_process:
@@ -199,10 +207,15 @@ def run(
             out.append(_work(n, window, v, frozen[n]))
     else:
         os.environ["OPENBLAS_NUM_THREADS"] = "2"
-        with ProcessPoolExecutor(max_workers=min(workers, len(names))) as ex:
-            futs = {ex.submit(_work_detached, n, window, v, frozen[n]): n for n in names}
+        k = min(workers, len(names))
+        batches = [names[i::k] for i in range(k)]
+        with ProcessPoolExecutor(max_workers=k, max_tasks_per_child=1) as ex:
+            futs = [
+                ex.submit(_work_batch, b, window, v, {n: frozen[n] for n in b}) for b in batches
+            ]
             for f in as_completed(futs):
-                out.append(dataclasses.replace(f.result(), alpha=variant(get(futs[f]), v)))
+                for ev, n in zip(f.result(), batches[futs.index(f)], strict=True):
+                    out.append(dataclasses.replace(ev, alpha=variant(get(n), v)))
     for ev in sorted(out, key=lambda e: e.alpha.name):
         evaluate.record(ev)
         write_tearsheet(ev)

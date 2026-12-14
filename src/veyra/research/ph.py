@@ -23,6 +23,7 @@ Every module that can run on the PH goes through this one guard:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -290,10 +291,8 @@ def commit() -> str:
         h = hashlib.sha1(diff.encode())
         for name in sorted(untracked.split()):
             h.update(name.encode())
-            try:
+            with contextlib.suppress(OSError):
                 h.update((config.PROJECT_ROOT / name).read_bytes())
-            except OSError:
-                pass
         h = h.hexdigest()[:8]
         return f"{head}+dirty:{h}"
     return head

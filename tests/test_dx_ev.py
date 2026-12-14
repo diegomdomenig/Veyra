@@ -1,0 +1,369 @@
+"""EV daily-idea builders (src/veyra/research/alphas/dx/_ev_*.py): holding operators, the
+15:30 placement rule and the point-in-time dating of the insider, filing and earnings event
+tables, on synthetic data (plus one check against the insider table on disk)."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+
+import numpy as np
+import polars as pl
+import pytest
+
+from veyra import config
+from veyra.research.panel import Panel
+
+
+def _panel(T: int = 60, N: int = 3, start: str = "2015-01-01") -> Panel:
+    dates = np.busday_offset(np.datetime64(start, "D"), np.arange(T), roll="forward")
+    rng = np.random.default_rng(0)
+    ret = rng.normal(0, 0.01, (T, N))
+    close = 100 * np.exp(np.cumsum(np.log1p(ret), axis=0))
+    mem = np.ones((T, N), bool)
+    f32 = np.float32
+    return Panel(
+        dates=dates.astype("datetime64[D]"), ids=[f"S{i}@2004-01-02" for i in range(N)],
+        ret=ret, logp=np.cumsum(np.log1p(ret), axis=0), dv=np.full((T, N), 1e7),
+        suspect=np.zeros((T, N), bool), member=mem, primary=mem,
+        sic2=np.full((T, N), 10, np.int16), cik=[str(i) for i in range(N)],
+        formation=np.zeros(T, bool), open=close.astype(f32), high=close.astype(f32),
+        low=close.astype(f32), close=close.astype(f32), vwap=close.astype(f32),
+        volume=np.full((T, N), 1e5, f32), trades=np.full((T, N), 100.0, f32),
+        split=np.ones((T, N), f32), div=np.zeros((T, N), f32),
+        r_on=np.zeros((T, N)), r_id=ret, r_vwap=ret,
+    )  # fmt: skip
+
+
+# --------------------------------------------------------------------------- operators
+
+
+def test_decay_box_hold():
+    from veyra.research.alphas.dx import _ev_common as E
+
+    e = np.zeros((10, 2))
+    e[2, 0] = 1.0
+    e[3, 0] = 2.0
+    d = E.decay(e, 4)
+    want = np.zeros(10)
+    for t in range(10):
+        for a in range(4):
+            if t - a >= 0:
+                want[t] += e[t - a, 0] * (1 - a / 4)
+    np.testing.assert_allclose(d[:, 0], want, atol=1e-12)
+    assert (d[:2] == 0).all() and (d[:, 1] == 0).all()
+    b = E.box(e, 3)
+    np.testing.assert_allclose(b[:, 0], [0, 0, 1, 3, 3, 2, 0, 0, 0, 0])
+    v = np.full((10, 1), np.nan)
+    v[1, 0], v[5, 0] = 1.0, -2.0
+    h = E.hold(v, 3)[:, 0]
+    np.testing.assert_allclose(h, [0, 1, 1, 1, 0, -2, -2, -2, 0, 0])
+
+
+def test_ny_session_cutoff():
+    from veyra.research.alphas.dx import _ev_common as E
+
+    p = _panel(start="2015-01-05")  # Monday
+    ts = np.array(["2015-01-05T15:29", "2015-01-05T15:30", "2015-01-09T17:00",
+                   "2015-01-10T10:00"], dtype="datetime64[m]")  # fmt: skip
+    r = E.ny_session(p, ts)
+    d = p.dates[r]
+    assert list(d.astype(str)) == ["2015-01-05", "2015-01-06", "2015-01-12", "2015-01-12"]
+
+
+# --------------------------------------------------------------------------- insiders
+
+
+@pytest.mark.skipif(not (config.DATA_DIR / "clean" / "sec" / "insider_trades.parquet").exists(),
+                    reason="no insider table")  # fmt: skip
+def test_insider_known_is_after_acceptance_on_disk():
+    """Every Form 4 line's ``known`` session is on/after the acceptance date (New York) and
+    after it when accepted at or after 15:30, so IN1/IN3/IN5 start only once it is public."""
+    from veyra.research.alphas.dx import _ev_insider as I
+
+    x = (
+        pl.scan_parquet(I._path())
+        .filter(
+            pl.col("accepted").is_not_null()
+            & (pl.col("form") == "4")
+            & pl.col("known").dt.year().is_between(2012, 2013)
+        )  # fmt: skip
+        .with_columns(pl.col("accepted").dt.convert_time_zone("America/New_York").alias("et"))
+        .select(
+            (pl.col("known") < pl.col("et").dt.date()).sum().alias("early"),
+            (
+                (pl.col("known") == pl.col("et").dt.date())
+                & (pl.col("et").dt.time() >= pl.time(15, 30))
+            )
+            .sum()
+            .alias("late"),
+            pl.len().alias("n"),
+        )  # fmt: skip
+        .collect()
+    )
+    assert x["n"][0] > 0
+    assert x["early"][0] == 0 and x["late"][0] == 0
+
+
+def _lines(rows: list[tuple]) -> pl.DataFrame:
+    return pl.DataFrame(
+        rows, orient="row",
+        schema={"issuer_cik": pl.String, "owner_cik": pl.String, "code": pl.String,
+                "trans_date": pl.Date, "known": pl.Date},
+    )  # fmt: skip
+
+
+def test_silence_events(monkeypatch, tmp_path):
+    from veyra.research.alphas.dx import _ev_insider as I
+
+    rows = []
+    # owner A sells every March 2012-2014, not in March 2015 -> silent (still active: grant)
+    for y in (2012, 2013, 2014):
+        rows.append(("1", "A", "S", date(y, 3, 10), date(y, 3, 12)))
+    # owner B sells every March 2012-2015, but the 2015 sale is filed late (known 2015-04-30)
+    for y in (2012, 2013, 2014):
+        rows.append(("1", "B", "S", date(y, 3, 10), date(y, 3, 12)))
+    rows.append(("1", "B", "S", date(2015, 3, 10), date(2015, 4, 30)))
+    # owner C sells every March 2012-2015 on time -> not silent
+    for y in (2012, 2013, 2014, 2015):
+        rows.append(("1", "C", "S", date(y, 3, 10), date(y, 3, 12)))
+    t = _lines(rows)
+    act = pl.concat([t.select("issuer_cik", "owner_cik", "known"),
+                     _lines([("1", "A", "A", date(2015, 2, 1), date(2015, 2, 2))])
+                     .select("issuer_cik", "owner_cik", "known")])  # fmt: skip
+    act = act.with_columns(pl.lit("4").alias("form"), pl.lit(False).alias("amendment"))
+    path = tmp_path / "act.parquet"
+    act.write_parquet(path)
+    monkeypatch.setattr(I, "lines", lambda codes, since_year=2005: t)
+    monkeypatch.setattr(I, "_path", lambda: path)
+    p = _panel(T=1200, start="2011-01-03")
+    ev = I.silence_events(p, active_days=400)
+    ev = ev.filter(pl.col("known").dt.year() == 2015)
+    # check date: the 5th session of April 2015
+    apr = [d for d in p.dates.astype("datetime64[D]").astype(object)
+           if d.year == 2015 and d.month == 4]  # fmt: skip
+    assert ev.height == 1
+    assert ev["known"][0] == apr[4]
+    # A and B are silent at the check date (B's sale is not public yet), C is not: 2 / 3
+    assert ev["w"][0] == pytest.approx(2 / 3)
+
+
+def test_trait_panel_uses_only_past_outcomes(monkeypatch):
+    from veyra.research.alphas.dx import _ev_insider as I
+
+    p = _panel(T=80, N=1, start="2015-01-05")
+    ds = p.dates.astype("datetime64[D]").astype(object)
+    ea = np.zeros((p.T, 1))
+    ea[20, 0] = 1  # announcement at row 20
+    ar = np.zeros((p.T, 1))
+    ar[20, 0], ar[21, 0] = 0.03, 0.02  # +5% reaction
+    tr = pl.DataFrame({
+        "owner_cik": ["O", "O", "O"],
+        # a buy before the announcement, known at row 12; a sale known at row 21 (before
+        # the outcome is usable) and a buy known at row 40 (after)
+        "known": [ds[12], ds[21], ds[40]], "trans_date": [ds[10], ds[19], ds[38]],
+        "sign": [1.0, -1.0, 1.0], "security_id": [p.ids[0]] * 3,
+    })  # fmt: skip
+    monkeypatch.setattr(I, "trait_trades", lambda: tr)
+    w = I.trait_panel(p, ea, ar)[:, 0]
+    assert w[12] == 0.0  # no history yet
+    # the second trade (row 21) was also made before the announcement; its own and the
+    # first trade's outcomes are not usable at row 21 (outcome usable from row 22)
+    assert w[21] == 0.0
+    # at row 40: first trade +5% (buy), second -(+5%) (sale): (0.05 - 0.05) / (2 + 3) = 0
+    assert w[40] == pytest.approx(0.0)
+    # drop the sale: the later buy carries the first trade's skill 0.05 / (1 + 3)
+    monkeypatch.setattr(I, "trait_trades", lambda: tr.filter(pl.col("sign") > 0))
+    w = I.trait_panel(p, ea, ar)[:, 0]
+    assert w[40] == pytest.approx(0.05 / 4)
+
+
+# --------------------------------------------------------------------------- filings
+
+
+def test_lag_events_habit_and_known(monkeypatch, tmp_path):
+    from veyra.research.alphas.dx import _ev_filing as F
+
+    rows = []
+    for k, (rep, lag) in enumerate([("2013-03-31", 40), ("2013-06-30", 40), ("2013-09-30", 41),
+                                    ("2014-03-31", 40), ("2014-06-30", 45)]):  # fmt: skip
+        d = np.datetime64(rep) + np.timedelta64(lag, "D")
+        acc = datetime.fromisoformat(f"{d}T20:00:00+00:00")  # 15:00 or 16:00 New York
+        rows.append(("9", f"a{k}", date.fromisoformat(str(d)), date.fromisoformat(rep), acc,
+                     "10-Q", None))  # fmt: skip
+    f = pl.DataFrame(
+        rows,
+        orient="row",
+        schema={
+            "cik": pl.String,
+            "accn": pl.String,
+            "filed": pl.Date,
+            "report": pl.Date,
+            "accepted": pl.Datetime("us", "UTC"),
+            "form": pl.String,
+            "items": pl.String,
+        },
+    )
+    path = tmp_path / "filings.parquet"
+    f.write_parquet(path)
+    monkeypatch.setattr(F, "FILINGS_PATH", path)
+    ev = F.lag_events(n_hist=8, min_hist=3)
+    assert ev.height == 2  # the first three have too little history
+    z = dict(zip(ev["report"].to_list(), ev["z"].to_list(), strict=True))
+    # mean 40.33, std 0.58 -> floored at 2
+    assert z[date(2014, 3, 31)] == pytest.approx((40 - 121 / 3) / 2)
+    # 2014-06-30 + 45 = 2014-08-14 (EDT): 20:00 UTC = 16:00 ET -> known the next day
+    k = dict(zip(ev["report"].to_list(), ev["known"].to_list(), strict=True))
+    assert k[date(2014, 6, 30)] == date(2014, 8, 15)
+
+
+def test_revision_events(monkeypatch, tmp_path):
+    from veyra.research.alphas.dx import _ev_filing as F
+
+    rows = [
+        # Q1 2015 net income first reported 100, revised to 80 in the 10-K a year later
+        ("9", "net_income", 0, "NetIncomeLoss", date(2015, 1, 1), date(2015, 3, 31), 100.0,
+         "10-Q", "q1", date(2015, 5, 1)),
+        ("9", "net_income", 0, "NetIncomeLoss", date(2015, 1, 1), date(2015, 3, 31), 80.0,
+         "10-Q", "q1b", date(2016, 5, 1)),
+        # a tag switch is not a revision
+        ("9", "equity", 1, "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+         None, date(2015, 3, 31), 900.0, "10-Q", "q1", date(2015, 5, 1)),
+        ("9", "equity", 0, "StockholdersEquity", None, date(2015, 3, 31), 850.0, "10-Q",
+         "q2", date(2015, 8, 1)),
+        ("9", "assets", 0, "Assets", None, date(2015, 3, 31), 10_000.0, "10-Q", "q1",
+         date(2015, 5, 1)),
+    ]  # fmt: skip
+    fa = pl.DataFrame(
+        rows,
+        orient="row",
+        schema={
+            "cik": pl.String,
+            "item": pl.String,
+            "prio": pl.Int8,
+            "tag": pl.String,
+            "start": pl.Date,
+            "end": pl.Date,
+            "val": pl.Float64,
+            "form": pl.String,
+            "accn": pl.String,
+            "filed": pl.Date,
+        },
+    )
+    fp = tmp_path / "facts.parquet"
+    fa.write_parquet(fp)
+    fl = pl.DataFrame(
+        {"accn": ["q1", "q1b", "q2"], "accepted": [None, None, None]},
+        schema={"accn": pl.String, "accepted": pl.Datetime("us", "UTC")},
+    )
+    flp = tmp_path / "filings.parquet"
+    fl.write_parquet(flp)
+    monkeypatch.setattr(F, "FACTS_PATH", fp)
+    monkeypatch.setattr(F, "FILINGS_PATH", flp)
+    ev = F.revision_events()
+    assert ev.height == 1
+    assert ev["accn"][0] == "q1b"
+    assert ev["known"][0] == date(2016, 5, 2)  # the day after the later filing
+    d = -20 / 10_000
+    assert ev["s"][0] == pytest.approx(d - 0.25 * abs(d))
+
+
+# --------------------------------------------------------------------------- earnings
+
+
+def test_seasonality_uses_only_known_quarters(monkeypatch):
+    from veyra.research.alphas.dx import _ev_common as E
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=1700, N=1, start="2010-01-04")
+    rows = []
+    for y in range(2010, 2016):
+        for q, m in enumerate((3, 6, 9, 12)):
+            end = date(y, m, 28)
+            avail = date(y + (m == 12), (m % 12) + 1, 25)
+            val = 10.0 if m == 12 else 1.0 + q  # Q4 is the big quarter
+            rows.append(("9", end, val, avail, avail))
+    ni = pl.DataFrame(
+        rows,
+        orient="row",
+        schema={
+            "cik": pl.String,
+            "end": pl.Date,
+            "value": pl.Float64,
+            "filed": pl.Date,
+            "avail": pl.Date,
+        },
+    )
+    monkeypatch.setattr(R, "fund", lambda item: ni)
+    monkeypatch.setattr(E, "with_security",
+                        lambda df, cik_col="cik": df.with_columns(pl.lit(p.ids[0]).alias("security_id")))  # fmt: skip
+    s = R.seasonality_events(p, w=10, n_hist=20, min_hist=12)[:, 0]
+    ds = p.dates.astype("datetime64[D]")
+    # windows before the expected Q4 releases (late January) are positive, Q1 ones negative
+    jan = [(ds >= np.datetime64(f"{y}-01-01")) & (ds < np.datetime64(f"{y}-02-01"))
+           for y in (2014, 2015)]  # fmt: skip
+    assert all((s[m] > 0).any() and (s[m] >= 0).all() for m in jan)
+    apr = (ds >= np.datetime64("2015-04-01")) & (ds < np.datetime64("2015-05-01"))
+    assert (s[apr] < 0).any()
+    # nothing before 12 quarters are known (2013)
+    assert (s[ds < np.datetime64("2012-12-01")] == 0).all()
+
+
+def test_nongaap_dated_at_later_of_release_and_gaap(monkeypatch):
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=80, N=1, start="2015-01-05")
+    ds = p.dates.astype("datetime64[D]").astype(object)
+    bz = pl.DataFrame({
+        "benzinga_id": ["a", "b"], "security_id": [p.ids[0]] * 2, "cik": ["9", "9"],
+        "date": [ds[10], ds[70]], "known_best": [ds[10], ds[70]],
+        "actual_eps_raw": [1.10, 1.20],
+    })  # fmt: skip
+    fund = pl.DataFrame({
+        "cik": ["9", "9"], "end": [date(2014, 12, 31), date(2015, 3, 31)],
+        "value": [1.00, 1.20], "filed": [ds[30], ds[72]], "avail": [ds[31], ds[73]],
+    })  # fmt: skip
+    monkeypatch.setattr(R, "bz", lambda: bz)
+    monkeypatch.setattr(R, "fund", lambda item: fund)
+    ev = R.nongaap_events(p).sort("row")
+    # the first release's GAAP figure is public only with the 10-K at row 31
+    assert ev["row"].to_list() == [31, 73]
+    close = p.close.astype(np.float64)
+    assert ev["gap"][0] == pytest.approx(0.10 / close[9, 0])
+    assert ev["gap"][1] == pytest.approx(0.0)
+
+
+def test_expected_overdue_premium():
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=400, N=1, start="2015-01-05")
+    ea = np.zeros((p.T, 1))
+    ea[10, 0] = 1  # a release; expected again ~ row 10 + 252
+    ds = p.dates.astype("datetime64[D]")
+    x = int(np.searchsorted(ds, ds[10] + np.timedelta64(364, "D")))
+    ea[x + 6, 0] = 1  # actual release 6 sessions late
+    exp = R.expected_rows(ea, p)
+    assert np.nonzero(exp[:, 0])[0].tolist() == [x]
+    od = R.overdue_panel(p, ea, k=4)[:, 0]
+    assert np.nonzero(od)[0].tolist() == [x + 4, x + 5]
+    pr = R.premium_panel(p, ea, w=5)[:, 0]
+    assert np.nonzero(pr)[0].tolist() == list(range(x - 5, x + 2))
+
+
+def test_resid_events_only_touches_event_names():
+    from veyra.research.alphas.dx import _ev_common as E
+
+    rng = np.random.default_rng(0)
+    T, N = 3, 40
+    mask = np.ones((T, N), bool)
+    mask[:, -1] = False
+    reg = rng.normal(size=(T, N))
+    x = np.zeros((T, N))
+    x[0, :10] = -1.0 - 0.5 * reg[0, :10]  # events whose size loads on reg
+    x[1, :3] = -1.0  # too few events: kept as is
+    out = E.resid_events(x, reg, mask)
+    assert np.isnan(out[:, -1]).all()  # outside the mask
+    assert (out[0, 10:-1] == 0).all() and (out[2, :-1] == 0).all()  # non-events stay 0
+    assert (out[1, :3] == -1.0).all()
+    rc = reg[0, :-1] - reg[0, :-1].mean()
+    assert abs(rc[:10] @ out[0, :10]) < 1e-9  # orthogonal to the centred regressor
+    assert (out[0, :10] < 0).all()  # the events keep their sign
