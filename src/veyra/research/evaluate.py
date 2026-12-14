@@ -90,10 +90,18 @@ def neutralise(x: np.ndarray, ctx: Ctx, neutral: str, first_row: int = 0) -> np.
     return ops.cs_demean(x, m, ctx.sic) if base == "industry" else ops.cs_demean(x, m)
 
 
-def prepare(raw: np.ndarray, ctx: Ctx, neutral: str) -> np.ndarray:
-    """Universe-restricted, ranked and neutralised score; NaN outside the universe."""
+def prepare(raw: np.ndarray, ctx: Ctx, neutral: str, transform: str = "rank") -> np.ndarray:
+    """Universe-restricted, transformed and neutralised score; NaN outside the universe.
+    ``transform`` "rank" ranks the score; "z" winsorises it at the 1st/99th percentiles and
+    takes a z-score clipped at +-3 (see ``Alpha.transform``)."""
     m = ctx.univ & np.isfinite(raw)
-    return neutralise(ops.cs_rank(raw, m), ctx, neutral)
+    if transform == "rank":
+        t = ops.cs_rank(raw, m)
+    elif transform == "z":
+        t = ops.cs_zscore(ops.cs_winsorize(raw, 0.01, m), m, clip=3.0)
+    else:
+        raise ValueError(f"unknown transform {transform!r}")
+    return neutralise(t, ctx, neutral)
 
 
 VOL_FLOOR_Q = 0.10  # vol scaling: volatilities below this cross-sectional quantile are raised
@@ -225,7 +233,7 @@ def evaluate(
 
     if x is None:
         raw = a.fn(p, ctx) if raw is None else raw
-        x = prepare(raw, ctx, a.neutral)
+        x = prepare(raw, ctx, a.neutral, a.transform)
     # backtests only need the window and a few rows before it
     bt = slice(max(lo - BACKTEST_MARGIN, 0), hi + 1)
     coverage = float(np.nanmean(np.isfinite(x[rows]).sum(axis=1) / ctx.univ[rows].sum(axis=1)))
@@ -364,6 +372,8 @@ def config_hash(a: Alpha, halflives) -> str:
     cfg = {"neutral": a.neutral, "halflives": list(halflives)}
     if a.scale != "rank":  # keeps the hashes of earlier rank-scaled trials
         cfg["scale"] = a.scale
+    if a.transform != "rank":  # likewise for the rank transform
+        cfg["transform"] = a.transform
     blob = json.dumps(cfg).encode() + src
     return hashlib.sha1(blob).hexdigest()[:12]
 

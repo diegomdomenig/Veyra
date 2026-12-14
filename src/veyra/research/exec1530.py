@@ -221,7 +221,7 @@ def _score(name: str, window: str) -> dict:
     a, ctx = get(name), s["ctx"]
     raw = a.fn(s["p1530"], ctx)
     SCORES_DIR.mkdir(parents=True, exist_ok=True)
-    np.save(SCORES_DIR / f"{name}.npy", evaluate.prepare(raw, ctx, a.neutral).astype(np.float32))
+    np.save(SCORES_DIR / f"{name}.npy", evaluate.prepare(raw, ctx, a.neutral, a.transform).astype(np.float32))
     out = {"alpha": name}
     for fill in FILLS:
         ev = evaluate.evaluate(a, s["pnl"][fill], ctx, window, cost_model=s["cm"], raw=raw)

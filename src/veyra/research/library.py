@@ -128,7 +128,7 @@ def _work(
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
     p, ctx, cm = _setup()
     a = variant(get(name), v)
-    x = evaluate.prepare(a.fn(p, ctx), ctx, a.neutral)
+    x = evaluate.prepare(a.fn(p, ctx), ctx, a.neutral, a.transform)
     if window == "ph":
         if frozen is None:
             raise ValueError("a PH evaluation needs the frozen in-sample half-life")

@@ -2,7 +2,7 @@
 
 Every module in this package (and in its sub-packages) is imported, so a new alpha module
 needs no edit here. Module names starting with ``_`` are skipped. Modules in the ``rx``
-(relationship) and ``ix`` (intraday-derived) research sub-packages that fail to import are
+(relationship), ``ix`` (intraday-derived) and ``dx`` (daily ideas) research sub-packages that fail to import are
 skipped with a warning, so work in progress there cannot break the rest of the library.
 """
 
@@ -12,7 +12,7 @@ import warnings
 
 from veyra.research.alphas.base import REDUNDANT_OF, REGISTRY, Alpha, Ctx, alpha, get
 
-_TOLERANT = (__name__ + ".rx.", __name__ + ".ix.")
+_TOLERANT = (__name__ + ".rx.", __name__ + ".ix.", __name__ + ".dx.")
 
 for _m in pkgutil.walk_packages(__path__, prefix=__name__ + "."):
     if _m.name.rsplit(".", 1)[-1].startswith("_"):

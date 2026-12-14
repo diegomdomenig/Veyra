@@ -37,23 +37,32 @@ class Alpha:
     # name's 63-session volatility first, so names contribute similar risk
     # (veyra.research.evaluate.weights).
     scale: str = "rank"
+    # Cross-sectional transform of the raw score before neutralising: "rank" (the default)
+    # or "z", a z-score of the score winsorised at the 1st/99th percentiles and clipped at
+    # +-3 (veyra.research.evaluate.prepare). Lets an alpha be tested in both forms.
+    transform: str = "rank"
 
 
 REGISTRY: dict[str, Alpha] = {}
 SCALES = ("rank", "vol")
+TRANSFORMS = ("rank", "z")
 
 
 def alpha(
     name: str, family: str, idea: str, description: str, neutral: str = "industry+style",
-    horizon: str = "", scale: str = "rank",
+    horizon: str = "", scale: str = "rank", transform: str = "rank",
 ):  # fmt: skip
     if scale not in SCALES:
         raise ValueError(f"unknown scale {scale!r}")
+    if transform not in TRANSFORMS:
+        raise ValueError(f"unknown transform {transform!r}")
 
     def deco(fn):
         if name in REGISTRY:
             raise ValueError(f"alpha {name} registered twice")
-        REGISTRY[name] = Alpha(name, family, idea, description, fn, neutral, horizon, scale)
+        REGISTRY[name] = Alpha(
+            name, family, idea, description, fn, neutral, horizon, scale, transform
+        )
         return fn
 
     return deco
