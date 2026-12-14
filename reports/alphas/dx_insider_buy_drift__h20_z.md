@@ -8,22 +8,25 @@ Family D, catalogue idea IN1; neutralisation: industry+style; window is (2012-01
 
 | metric | value |
 |---|---|
-| rank IC (1 session ahead), mean | 0.0041 |
-| IC information ratio, annualised | 0.72 |
-| IC t-stat (Newey-West, 10 lags) | 1.86 |
-| years with positive IC | 75% |
+| rank IC (1 session ahead), mean | 0.0036 |
+| IC information ratio, annualised | 0.60 |
+| IC t-stat (Newey-West, 10 lags) | 1.76 |
+| years with positive IC | 62% |
+| share of names scored exactly 0 (sparse above 50%) | 98% |
+| event IC (scored names only), mean / t-stat | 0.0089 / 1.78 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | -0.42 |
 | best smoothing half-life (sessions) | 20 |
-| Sharpe, gross, unsmoothed | -0.17 |
-| Sharpe, gross, best half-life | 0.13 |
-| **Sharpe, net of 5 bps/side** | **-0.22** |
-| Sharpe, net, traded one session later | -0.25 |
+| Sharpe, gross, unsmoothed | -0.15 |
+| Sharpe, gross, best half-life | 0.15 |
+| **Sharpe, net of 5 bps/side** | **-0.20** |
+| Sharpe, net, traded one session later | -0.24 |
 | Sharpe, net of the cost model ($100M) | -0.33 |
-| annual return, net of 5 bps | -0.49% |
-| daily turnover | 4.2% |
-| cost-model cost a year | 0.80% |
-| long leg / short leg excess return a year | -0.53% / 0.80% |
+| annual return, net of 5 bps | -0.47% |
+| daily turnover | 4.6% |
+| cost-model cost a year | 0.89% |
+| long leg / short leg excess return a year | -0.29% / 0.64% |
 | beta to the equal-weighted market | 0.01 |
-| universe coverage | 83% |
+| universe coverage | 100% |
 
 ## Style attribution (daily gross P&L of the best half-life)
 
@@ -31,39 +34,39 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | mkt | beta | resvol | size | nlsize | liquidity | mom | rev | ltrev | liqtrend | divyld | btop | eyield | leverage | growth | R² | Sharpe net, residual |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0.09 | 0.11 | -0.06 | -0.10 | -0.02 | 0.08 | -0.30 | -0.05 | -0.10 | 0.00 | 0.09 | 0.16 | 0.06 | 0.17 | -0.04 | 0.13 | -0.25 |
+| 0.08 | 0.10 | -0.06 | -0.09 | -0.01 | 0.05 | -0.29 | -0.04 | -0.10 | 0.00 | 0.08 | 0.15 | 0.06 | 0.16 | -0.04 | 0.12 | -0.21 |
 
 ## Smoothing (EWMA half-life of the score)
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
-| 0 | -0.85 | -0.17 | -2.67% | 1.94% | 15.4% |
-| 2 | -0.42 | 0.05 | -1.33% | 1.24% | 9.9% |
-| 5 | -0.29 | 0.15 | -0.80% | 0.96% | 7.6% |
-| 10 | -0.23 | 0.17 | -0.56% | 0.72% | 5.7% |
-| 20 | -0.22 | 0.13 | -0.49% | 0.53% | 4.2% |
+| 0 | -0.77 | -0.15 | -2.91% | 2.08% | 16.5% |
+| 2 | -0.71 | -0.21 | -2.41% | 1.47% | 11.7% |
+| 5 | -0.46 | 0.01 | -1.33% | 1.11% | 8.8% |
+| 10 | -0.26 | 0.16 | -0.66% | 0.82% | 6.5% |
+| 20 | -0.20 | 0.15 | -0.47% | 0.58% | 4.6% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.41 | 0.39 | 0.30 | 0.28 | 0.28 | 0.30 | 0.37 | 0.37 | 0.42 | 0.43 | 0.35 | 0.32 | 0.44 | 0.54 | 0.47 | 0.51 | 0.41 | 0.45 | 0.36 | 0.38 |
+| IC x 100 | 0.36 | 0.39 | 0.34 | 0.29 | 0.29 | 0.31 | 0.35 | 0.37 | 0.47 | 0.53 | 0.63 | 0.56 | 0.62 | 0.59 | 0.56 | 0.54 | 0.44 | 0.43 | 0.36 | 0.38 |
 
 ## By year (best half-life)
 
 | year | IC x 100 | Sharpe gross | Sharpe net |
 |---|---|---|---|
-| 2012 | 1.02 | -1.71 | -2.08 |
-| 2013 | 0.20 | 1.94 | 1.57 |
-| 2014 | 1.43 | -0.46 | -0.82 |
-| 2015 | 0.25 | -1.21 | -1.53 |
-| 2016 | -0.36 | 1.10 | 0.78 |
-| 2017 | 0.18 | -0.12 | -0.43 |
-| 2018 | -0.46 | 0.01 | -0.38 |
-| 2019 | 1.05 | 1.49 | 1.14 |
+| 2012 | 0.95 | -1.31 | -1.70 |
+| 2013 | -0.03 | 1.82 | 1.43 |
+| 2014 | 0.80 | -0.85 | -1.22 |
+| 2015 | 0.42 | -0.81 | -1.13 |
+| 2016 | -0.26 | 1.04 | 0.72 |
+| 2017 | 0.38 | 0.04 | -0.28 |
+| 2018 | -0.28 | -0.03 | -0.43 |
+| 2019 | 0.89 | 1.42 | 1.05 |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
 | low | mid | high |
 |---|---|---|
-| 0.31 | 0.52 | 0.39 |
+| 0.37 | 0.51 | 0.25 |

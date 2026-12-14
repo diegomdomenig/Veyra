@@ -8,22 +8,25 @@ Family D, catalogue idea F11; neutralisation: industry+style; window is (2012-01
 
 | metric | value |
 |---|---|
-| rank IC (1 session ahead), mean | 0.0002 |
-| IC information ratio, annualised | 0.03 |
-| IC t-stat (Newey-West, 10 lags) | 0.09 |
-| years with positive IC | 38% |
+| rank IC (1 session ahead), mean | 0.0008 |
+| IC information ratio, annualised | 0.14 |
+| IC t-stat (Newey-West, 10 lags) | 0.41 |
+| years with positive IC | 62% |
+| share of names scored exactly 0 (sparse above 50%) | 96% |
+| event IC (scored names only), mean / t-stat | 0.0045 / 0.92 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 1.64 |
 | best smoothing half-life (sessions) | 20 |
-| Sharpe, gross, unsmoothed | 1.31 |
-| Sharpe, gross, best half-life | 0.27 |
-| **Sharpe, net of 5 bps/side** | **-0.86** |
-| Sharpe, net, traded one session later | -0.96 |
-| Sharpe, net of the cost model ($100M) | -1.13 |
-| annual return, net of 5 bps | -1.33% |
-| daily turnover | 12.0% |
-| cost-model cost a year | 1.93% |
-| long leg / short leg excess return a year | -0.00% / 0.45% |
+| Sharpe, gross, unsmoothed | 0.59 |
+| Sharpe, gross, best half-life | 0.14 |
+| **Sharpe, net of 5 bps/side** | **-1.22** |
+| Sharpe, net, traded one session later | -1.30 |
+| Sharpe, net of the cost model ($100M) | -1.64 |
+| annual return, net of 5 bps | -1.95% |
+| daily turnover | 15.2% |
+| cost-model cost a year | 2.60% |
+| long leg / short leg excess return a year | -0.13% / 0.37% |
 | beta to the equal-weighted market | -0.00 |
-| universe coverage | 91% |
+| universe coverage | 100% |
 
 ## Style attribution (daily gross P&L of the best half-life)
 
@@ -31,39 +34,39 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | mkt | beta | resvol | size | nlsize | liquidity | mom | rev | ltrev | liqtrend | divyld | btop | eyield | leverage | growth | R² | Sharpe net, residual |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| -0.03 | -0.07 | 0.21 | -0.08 | 0.11 | 0.19 | 0.44 | -0.03 | 0.34 | -0.09 | -0.50 | -0.24 | -0.28 | -0.29 | 0.18 | 0.50 | -0.93 |
+| -0.04 | -0.08 | 0.21 | -0.06 | 0.09 | 0.16 | 0.45 | -0.03 | 0.35 | -0.09 | -0.52 | -0.24 | -0.27 | -0.29 | 0.19 | 0.51 | -1.44 |
 
 ## Smoothing (EWMA half-life of the score)
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
-| 0 | -4.37 | 1.31 | -9.01% | 11.44% | 90.8% |
-| 2 | -3.21 | 0.67 | -5.02% | 5.80% | 46.0% |
-| 5 | -2.17 | 0.48 | -2.97% | 3.37% | 26.8% |
-| 10 | -1.37 | 0.41 | -1.92% | 2.25% | 17.8% |
-| 20 | -0.86 | 0.27 | -1.33% | 1.51% | 12.0% |
+| 0 | -5.11 | 0.59 | -12.67% | 13.87% | 110.1% |
+| 2 | -4.44 | 0.18 | -7.37% | 7.42% | 58.9% |
+| 5 | -3.05 | 0.12 | -4.38% | 4.30% | 34.2% |
+| 10 | -1.98 | 0.17 | -2.85% | 2.84% | 22.6% |
+| 20 | -1.22 | 0.14 | -1.95% | 1.92% | 15.2% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.02 | 0.16 | 0.26 | 0.08 | 0.34 | 0.24 | 0.40 | 0.32 | 0.02 | -0.03 | -0.04 | 0.33 | 0.18 | 0.26 | 0.03 | 0.03 | 0.17 | 0.31 | -0.10 | -0.06 |
+| IC x 100 | 0.08 | 0.22 | 0.28 | 0.12 | 0.28 | 0.11 | 0.36 | 0.24 | -0.01 | -0.02 | -0.08 | 0.24 | 0.23 | 0.25 | -0.06 | -0.02 | 0.26 | 0.12 | 0.11 | -0.00 |
 
 ## By year (best half-life)
 
 | year | IC x 100 | Sharpe gross | Sharpe net |
 |---|---|---|---|
-| 2012 | -0.16 | 0.54 | -0.83 |
-| 2013 | -0.14 | 0.97 | -0.35 |
-| 2014 | 0.62 | 0.67 | -0.83 |
-| 2015 | 0.30 | 1.20 | 0.14 |
-| 2016 | 0.51 | -3.13 | -4.11 |
-| 2017 | -0.08 | 1.25 | -0.01 |
-| 2018 | -0.58 | 1.08 | 0.05 |
-| 2019 | -0.33 | 0.40 | -0.58 |
+| 2012 | -0.16 | 0.46 | -1.17 |
+| 2013 | 0.20 | 0.94 | -0.76 |
+| 2014 | 0.68 | 0.43 | -1.43 |
+| 2015 | 0.40 | 1.32 | 0.08 |
+| 2016 | 0.13 | -3.36 | -4.52 |
+| 2017 | 0.61 | 1.32 | -0.21 |
+| 2018 | -0.82 | 0.79 | -0.44 |
+| 2019 | -0.38 | 0.14 | -1.01 |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
 | low | mid | high |
 |---|---|---|
-| 0.04 | 0.12 | -0.19 |
+| 0.16 | 0.13 | -0.11 |

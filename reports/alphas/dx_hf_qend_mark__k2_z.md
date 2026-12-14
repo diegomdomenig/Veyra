@@ -8,10 +8,13 @@ Family D, catalogue idea O1; neutralisation: industry+style; window is (2012-01-
 
 | metric | value |
 |---|---|
-| rank IC (1 session ahead), mean | -0.0072 |
+| rank IC (1 session ahead), mean | -0.0071 |
 | IC information ratio, annualised | -2.23 |
 | IC t-stat (Newey-West, 10 lags) | -1.82 |
 | years with positive IC | 25% |
+| share of names scored exactly 0 (sparse above 50%) | 94% |
+| event IC (scored names only), mean / t-stat | -0.0069 / -1.75 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | -0.10 |
 | best smoothing half-life (sessions) | 20 |
 | Sharpe, gross, unsmoothed | -0.04 |
 | Sharpe, gross, best half-life | -0.63 |
@@ -47,7 +50,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | -0.72 | -0.14 | 0.39 | 0.30 | 0.37 | 0.56 | 0.22 | 0.08 | -0.04 | -0.61 | -0.64 | 0.00 | 0.62 | 0.05 | 0.16 | 0.52 | -0.61 | -0.64 | 0.33 | 0.66 |
+| IC x 100 | -0.71 | -0.14 | 0.39 | 0.30 | 0.37 | 0.56 | 0.22 | 0.08 | -0.04 | -0.61 | -0.64 | 0.00 | 0.62 | 0.05 | 0.16 | 0.52 | -0.61 | -0.64 | 0.33 | 0.66 |
 
 ## By year (best half-life)
 

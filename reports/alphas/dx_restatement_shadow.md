@@ -12,6 +12,9 @@ Family D, catalogue idea FB5; neutralisation: industry+style; window is (2012-01
 | IC information ratio, annualised | -0.70 |
 | IC t-stat (Newey-West, 10 lags) | -2.06 |
 | years with positive IC | 25% |
+| share of names scored exactly 0 (sparse above 50%) | 100% |
+| event IC (scored names only), mean / t-stat | n/a / n/a |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 0.70 |
 | best smoothing half-life (sessions) | 0 |
 | Sharpe, gross, unsmoothed | 0.28 |
 | Sharpe, gross, best half-life | 0.28 |

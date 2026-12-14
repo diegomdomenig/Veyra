@@ -8,22 +8,25 @@ Family D, catalogue idea NW3; neutralisation: industry+style; window is (2012-01
 
 | metric | value |
 |---|---|
-| rank IC (1 session ahead), mean | n/a |
-| IC information ratio, annualised | n/a |
-| IC t-stat (Newey-West, 10 lags) | n/a |
-| years with positive IC | 0% |
-| best smoothing half-life (sessions) | 0 |
-| Sharpe, gross, unsmoothed | n/a |
-| Sharpe, gross, best half-life | n/a |
-| **Sharpe, net of 5 bps/side** | **n/a** |
-| Sharpe, net, traded one session later | n/a |
-| Sharpe, net of the cost model ($100M) | n/a |
-| annual return, net of 5 bps | 0.00% |
-| daily turnover | 0.0% |
-| cost-model cost a year | 0.00% |
-| long leg / short leg excess return a year | 0.00% / 0.00% |
+| rank IC (1 session ahead), mean | -0.0014 |
+| IC information ratio, annualised | -0.22 |
+| IC t-stat (Newey-West, 10 lags) | -0.57 |
+| years with positive IC | 38% |
+| share of names scored exactly 0 (sparse above 50%) | 100% |
+| event IC (scored names only), mean / t-stat | 0.1697 / n/a |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 1.36 |
+| best smoothing half-life (sessions) | 20 |
+| Sharpe, gross, unsmoothed | 0.45 |
+| Sharpe, gross, best half-life | 0.64 |
+| **Sharpe, net of 5 bps/side** | **0.13** |
+| Sharpe, net, traded one session later | -0.02 |
+| Sharpe, net of the cost model ($100M) | -0.29 |
+| annual return, net of 5 bps | 0.39% |
+| daily turnover | 10.0% |
+| cost-model cost a year | 2.51% |
+| long leg / short leg excess return a year | 0.71% / 1.21% |
 | beta to the equal-weighted market | 0.00 |
-| universe coverage | 0% |
+| universe coverage | 75% |
 
 ## Style attribution (daily gross P&L of the best half-life)
 
@@ -31,39 +34,39 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | mkt | beta | resvol | size | nlsize | liquidity | mom | rev | ltrev | liqtrend | divyld | btop | eyield | leverage | growth | R² | Sharpe net, residual |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | 0.00 | n/a |
+| 0.02 | 0.00 | 0.02 | 0.03 | -0.01 | 0.04 | -0.08 | -0.03 | -0.02 | -0.02 | 0.03 | 0.01 | -0.01 | -0.03 | 0.05 | 0.02 | 0.08 |
 
 ## Smoothing (EWMA half-life of the score)
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
-| 0 | n/a | n/a | 0.00% | 0.00% | 0.0% |
-| 2 | n/a | n/a | 0.00% | 0.00% | 0.0% |
-| 5 | n/a | n/a | 0.00% | 0.00% | 0.0% |
-| 10 | n/a | n/a | 0.00% | 0.00% | 0.0% |
-| 20 | n/a | n/a | 0.00% | 0.00% | 0.0% |
+| 0 | -1.49 | 0.45 | -13.09% | 16.84% | 133.7% |
+| 2 | -0.57 | 0.49 | -3.34% | 6.00% | 47.6% |
+| 5 | -0.23 | 0.56 | -0.98% | 3.17% | 25.2% |
+| 10 | 0.00 | 0.64 | 0.01% | 1.95% | 15.5% |
+| 20 | 0.13 | 0.64 | 0.39% | 1.26% | 10.0% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | nan | nan | nan | nan | nan | nan | nan | nan | nan | nan | nan | nan | nan | nan | nan | nan | nan | nan | nan | nan |
+| IC x 100 | -0.14 | 0.45 | -0.47 | -0.07 | 0.07 | -0.14 | -0.23 | -0.29 | -0.26 | 0.32 | 0.05 | -0.27 | -0.34 | 0.37 | -0.21 | -0.28 | -0.03 | -0.02 | 0.07 | 0.03 |
 
 ## By year (best half-life)
 
 | year | IC x 100 | Sharpe gross | Sharpe net |
 |---|---|---|---|
-| 2012 | nan | n/a | n/a |
-| 2013 | nan | n/a | n/a |
-| 2014 | nan | n/a | n/a |
-| 2015 | nan | n/a | n/a |
-| 2016 | nan | n/a | n/a |
-| 2017 | nan | n/a | n/a |
-| 2018 | nan | n/a | n/a |
-| 2019 | nan | n/a | n/a |
+| 2012 | -0.15 | -0.38 | -1.00 |
+| 2013 | -0.41 | 1.16 | 0.67 |
+| 2014 | 0.01 | 2.28 | 1.69 |
+| 2015 | 0.17 | 1.07 | 0.51 |
+| 2016 | 1.32 | 0.53 | 0.10 |
+| 2017 | -1.12 | 2.54 | 1.97 |
+| 2018 | -0.21 | -0.52 | -0.91 |
+| 2019 | -0.99 | -0.78 | -1.27 |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
 | low | mid | high |
 |---|---|---|
-| nan | nan | nan |
+| -0.31 | -0.07 | -0.01 |

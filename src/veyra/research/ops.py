@@ -12,6 +12,8 @@ A window statistic is NaN unless at least ``min_periods`` (default: half the win
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
@@ -125,13 +127,26 @@ def cs_zscore(
     return np.clip(z, -clip, clip) if clip else z
 
 
-def cs_winsorize(x: np.ndarray, q: float = 0.01, mask: np.ndarray | None = None) -> np.ndarray:
+def cs_winsorize(
+    x: np.ndarray, q: float = 0.01, mask: np.ndarray | None = None, nonzero: bool = False
+) -> np.ndarray:
+    """Clip each row at its ``q`` / ``1 - q`` quantiles. With ``nonzero`` the quantiles are
+    taken over the non-zero values only and zeros are left as they are: a sparse score
+    (events on a few names, 0 elsewhere) would otherwise have both quantiles at 0 and every
+    event clipped away."""
     ok = _valid(x, mask)
     v = np.where(ok, x, np.nan)
-    with np.errstate(invalid="ignore"):
-        lo = np.nanquantile(v, q, axis=1, keepdims=True)
-        hi = np.nanquantile(v, 1 - q, axis=1, keepdims=True)
-    return np.clip(v, lo, hi)
+    if not nonzero:
+        with np.errstate(invalid="ignore"):
+            lo = np.nanquantile(v, q, axis=1, keepdims=True)
+            hi = np.nanquantile(v, 1 - q, axis=1, keepdims=True)
+        return np.clip(v, lo, hi)
+    nz = np.where(v != 0, v, np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # rows without a non-zero value
+        lo = np.nanquantile(nz, q, axis=1, keepdims=True)
+        hi = np.nanquantile(nz, 1 - q, axis=1, keepdims=True)
+    return np.where(np.isfinite(nz), np.clip(v, lo, hi), v)
 
 
 def cs_neutralize(

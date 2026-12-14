@@ -9,9 +9,12 @@ Family D, catalogue idea O5; neutralisation: industry+style; window is (2012-01-
 | metric | value |
 |---|---|
 | rank IC (1 session ahead), mean | 0.0031 |
-| IC information ratio, annualised | 1.31 |
+| IC information ratio, annualised | 1.30 |
 | IC t-stat (Newey-West, 10 lags) | 1.50 |
 | years with positive IC | 88% |
+| share of names scored exactly 0 (sparse above 50%) | 91% |
+| event IC (scored names only), mean / t-stat | 0.0040 / 1.82 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 1.66 |
 | best smoothing half-life (sessions) | 2 |
 | Sharpe, gross, unsmoothed | 0.62 |
 | Sharpe, gross, best half-life | 0.27 |
@@ -40,14 +43,14 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 0 | -0.30 | 0.62 | -0.15% | 0.42% | 3.3% |
 | 2 | -0.12 | 0.27 | -0.22% | 0.45% | 3.6% |
 | 5 | -0.29 | 0.07 | -0.52% | 0.39% | 3.1% |
-| 10 | -0.45 | -0.12 | -0.83% | 0.36% | 2.8% |
+| 10 | -0.45 | -0.12 | -0.84% | 0.36% | 2.8% |
 | 20 | -0.58 | -0.27 | -1.09% | 0.34% | 2.7% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.31 | 0.09 | 0.08 | 0.04 | 0.20 | 0.29 | 0.17 | 0.26 | -0.13 | -0.07 | -0.11 | -0.41 | -0.08 | 0.15 | 0.17 | 0.20 | 0.21 | 0.47 | 0.42 | 0.07 |
+| IC x 100 | 0.31 | 0.09 | 0.08 | 0.04 | 0.20 | 0.29 | 0.17 | 0.26 | -0.14 | -0.07 | -0.11 | -0.41 | -0.08 | 0.15 | 0.17 | 0.20 | 0.21 | 0.47 | 0.42 | 0.07 |
 
 ## By year (best half-life)
 
@@ -57,9 +60,9 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 2013 | 0.79 | 1.35 | 0.92 |
 | 2014 | 0.85 | 0.63 | 0.20 |
 | 2015 | 0.50 | -0.75 | -1.16 |
-| 2016 | -0.71 | -0.57 | -0.90 |
-| 2017 | 0.82 | 0.39 | -0.02 |
-| 2018 | 0.04 | 0.54 | 0.12 |
+| 2016 | -0.71 | -0.56 | -0.89 |
+| 2017 | 0.82 | 0.39 | -0.03 |
+| 2018 | 0.04 | 0.52 | 0.10 |
 | 2019 | 0.07 | 0.20 | -0.17 |
 
 ## IC by liquidity tercile (63-session dollar volume)

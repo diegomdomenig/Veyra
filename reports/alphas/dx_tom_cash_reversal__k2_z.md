@@ -12,14 +12,17 @@ Family D, catalogue idea F7; neutralisation: industry+style; window is (2012-01-
 | IC information ratio, annualised | 0.32 |
 | IC t-stat (Newey-West, 10 lags) | 0.40 |
 | years with positive IC | 62% |
+| share of names scored exactly 0 (sparse above 50%) | 81% |
+| event IC (scored names only), mean / t-stat | 0.0008 / 0.41 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | -0.35 |
 | best smoothing half-life (sessions) | 20 |
 | Sharpe, gross, unsmoothed | -0.13 |
 | Sharpe, gross, best half-life | 0.69 |
 | **Sharpe, net of 5 bps/side** | **-0.12** |
 | Sharpe, net, traded one session later | -0.04 |
 | Sharpe, net of the cost model ($100M) | -1.62 |
-| annual return, net of 5 bps | -0.48% |
-| daily turnover | 24.3% |
+| annual return, net of 5 bps | -0.49% |
+| daily turnover | 24.2% |
 | cost-model cost a year | 9.54% |
 | long leg / short leg excess return a year | 1.37% / 1.44% |
 | beta to the equal-weighted market | -0.02 |
@@ -37,17 +40,17 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
-| 0 | -3.20 | -0.13 | -2.58% | 2.45% | 19.4% |
-| 2 | -1.48 | 0.33 | -2.58% | 2.88% | 22.8% |
+| 0 | -3.21 | -0.13 | -2.58% | 2.45% | 19.4% |
+| 2 | -1.48 | 0.32 | -2.58% | 2.88% | 22.8% |
 | 5 | -0.97 | 0.61 | -2.16% | 3.23% | 25.7% |
 | 10 | -0.44 | 0.71 | -1.33% | 3.19% | 25.3% |
-| 20 | -0.12 | 0.69 | -0.48% | 3.06% | 24.3% |
+| 20 | -0.12 | 0.69 | -0.49% | 3.06% | 24.2% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.08 | -0.25 | -0.01 | 0.41 | 0.04 | -0.20 | -0.15 | -0.07 | 0.06 | 0.19 | 0.06 | -0.02 | -0.09 | -0.11 | -0.06 | -0.33 | -0.23 | 0.31 | 0.16 | 0.01 |
+| IC x 100 | 0.08 | -0.25 | -0.01 | 0.41 | 0.05 | -0.20 | -0.15 | -0.07 | 0.06 | 0.19 | 0.06 | -0.02 | -0.09 | -0.11 | -0.06 | -0.33 | -0.23 | 0.31 | 0.16 | 0.01 |
 
 ## By year (best half-life)
 
@@ -57,7 +60,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 2013 | 0.36 | -0.85 | -1.78 |
 | 2014 | 0.71 | 2.00 | 1.24 |
 | 2015 | -0.51 | 0.34 | -0.54 |
-| 2016 | 1.07 | 0.56 | -0.41 |
+| 2016 | 1.07 | 0.55 | -0.41 |
 | 2017 | -0.53 | 0.67 | -0.06 |
 | 2018 | 0.38 | 1.42 | 0.79 |
 | 2019 | -0.98 | 0.17 | -0.60 |

@@ -254,6 +254,15 @@ def build_parser() -> argparse.ArgumentParser:
     ac.add_argument("--horizons", type=int, nargs="+", default=[1, 5, 20])
     ac.add_argument("--kappas", type=float, nargs="+", default=[0.05, 0.1, 0.2, 0.5, 1.0])
     ac.add_argument("--workers", type=int, default=6)
+    ac.add_argument(
+        "--add", nargs="+", default=[], metavar="ALPHA",
+        help="alphas added to the default set (e.g. dx ideas, one version each)",
+    )  # fmt: skip
+    ac.add_argument(
+        "--net-positive", action="store_true",
+        help="keep only alphas whose in-sample net Sharpe at their best smoothing is > 0",
+    )  # fmt: skip
+    ac.add_argument("--tag", default="", help="names the run: combiner_<tag>_*, combiner_<tag>.md")
 
     db = sub.add_parser("dashboard", help="local research dashboard: data coverage and alphas")
     db.add_argument("--port", type=int, default=8765)
@@ -556,9 +565,11 @@ def main(argv: list[str] | None = None) -> None:
         elif args.action == "combine":
             from veyra.research import combine
 
+            names = combine.select(args.add, net_positive=args.net_positive)
             out = combine.run(
-                window, tuple(args.horizons), tuple(args.kappas), workers=args.workers
-            )
+                window, tuple(args.horizons), tuple(args.kappas), names=names,
+                workers=args.workers, tag=args.tag,
+            )  # fmt: skip
             print(f"wrote {out}")
     elif args.command == "dashboard":
         from veyra.dashboard import build as dash_build

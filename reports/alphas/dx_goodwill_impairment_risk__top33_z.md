@@ -12,16 +12,19 @@ Family D, catalogue idea EV5; neutralisation: industry+style; window is (2012-01
 | IC information ratio, annualised | 0.51 |
 | IC t-stat (Newey-West, 10 lags) | 1.52 |
 | years with positive IC | 62% |
+| share of names scored exactly 0 (sparse above 50%) | 73% |
+| event IC (scored names only), mean / t-stat | -0.0034 / -1.26 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 1.44 |
 | best smoothing half-life (sessions) | 5 |
 | Sharpe, gross, unsmoothed | 0.56 |
-| Sharpe, gross, best half-life | 0.60 |
+| Sharpe, gross, best half-life | 0.59 |
 | **Sharpe, net of 5 bps/side** | **0.37** |
 | Sharpe, net, traded one session later | 0.37 |
 | Sharpe, net of the cost model ($100M) | 0.30 |
 | annual return, net of 5 bps | 0.93% |
 | daily turnover | 2.5% |
 | cost-model cost a year | 0.49% |
-| long leg / short leg excess return a year | 0.58% / 0.94% |
+| long leg / short leg excess return a year | 0.59% / 0.94% |
 | beta to the equal-weighted market | -0.01 |
 | universe coverage | 74% |
 
@@ -38,29 +41,29 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
 | 0 | 0.20 | 0.56 | 0.51% | 0.65% | 5.1% |
-| 2 | 0.34 | 0.60 | 0.86% | 0.38% | 3.1% |
-| 5 | 0.37 | 0.60 | 0.93% | 0.32% | 2.5% |
+| 2 | 0.34 | 0.59 | 0.86% | 0.38% | 3.1% |
+| 5 | 0.37 | 0.59 | 0.93% | 0.32% | 2.5% |
 | 10 | 0.37 | 0.58 | 0.93% | 0.29% | 2.3% |
-| 20 | 0.36 | 0.57 | 0.90% | 0.27% | 2.1% |
+| 20 | 0.36 | 0.56 | 0.90% | 0.27% | 2.1% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.18 | 0.18 | 0.18 | 0.19 | 0.17 | 0.15 | 0.19 | 0.20 | 0.16 | 0.19 | 0.18 | 0.16 | 0.17 | 0.15 | 0.13 | 0.10 | 0.10 | 0.11 | 0.09 | 0.11 |
+| IC x 100 | 0.18 | 0.19 | 0.18 | 0.19 | 0.17 | 0.15 | 0.19 | 0.20 | 0.16 | 0.19 | 0.18 | 0.16 | 0.17 | 0.15 | 0.13 | 0.10 | 0.10 | 0.11 | 0.09 | 0.11 |
 
 ## By year (best half-life)
 
 | year | IC x 100 | Sharpe gross | Sharpe net |
 |---|---|---|---|
 | 2012 | -0.06 | -0.78 | -1.05 |
-| 2013 | -0.13 | -1.27 | -1.60 |
-| 2014 | 0.25 | 1.05 | 0.75 |
-| 2015 | 0.08 | 1.76 | 1.54 |
-| 2016 | 0.11 | -0.39 | -0.58 |
-| 2017 | 0.74 | 2.54 | 2.32 |
+| 2013 | -0.14 | -1.27 | -1.59 |
+| 2014 | 0.25 | 1.05 | 0.74 |
+| 2015 | 0.09 | 1.76 | 1.54 |
+| 2016 | 0.10 | -0.39 | -0.58 |
+| 2017 | 0.74 | 2.53 | 2.31 |
 | 2018 | 0.56 | 2.05 | 1.84 |
-| 2019 | -0.14 | -0.45 | -0.64 |
+| 2019 | -0.13 | -0.45 | -0.64 |
 
 ## IC by liquidity tercile (63-session dollar volume)
 

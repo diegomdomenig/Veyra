@@ -10,8 +10,11 @@ Family D, catalogue idea O5; neutralisation: industry+style; window is (2012-01-
 |---|---|
 | rank IC (1 session ahead), mean | 0.0025 |
 | IC information ratio, annualised | 0.93 |
-| IC t-stat (Newey-West, 10 lags) | 1.22 |
+| IC t-stat (Newey-West, 10 lags) | 1.21 |
 | years with positive IC | 62% |
+| share of names scored exactly 0 (sparse above 50%) | 83% |
+| event IC (scored names only), mean / t-stat | 0.0032 / 1.55 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 1.62 |
 | best smoothing half-life (sessions) | 2 |
 | Sharpe, gross, unsmoothed | 0.57 |
 | Sharpe, gross, best half-life | 0.33 |
@@ -21,7 +24,7 @@ Family D, catalogue idea O5; neutralisation: industry+style; window is (2012-01-
 | annual return, net of 5 bps | -0.14% |
 | daily turnover | 3.7% |
 | cost-model cost a year | 0.75% |
-| long leg / short leg excess return a year | 0.14% / 0.49% |
+| long leg / short leg excess return a year | 0.13% / 0.49% |
 | beta to the equal-weighted market | -0.01 |
 | universe coverage | 19% |
 
@@ -47,7 +50,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.25 | 0.16 | -0.03 | 0.02 | 0.08 | -0.04 | 0.05 | 0.21 | 0.06 | 0.06 | 0.03 | 0.01 | 0.16 | 0.11 | 0.38 | 0.34 | 0.25 | 0.24 | 0.16 | 0.12 |
+| IC x 100 | 0.25 | 0.16 | -0.03 | 0.02 | 0.08 | -0.04 | 0.05 | 0.21 | 0.06 | 0.06 | 0.03 | 0.01 | 0.16 | 0.11 | 0.39 | 0.34 | 0.26 | 0.24 | 0.16 | 0.12 |
 
 ## By year (best half-life)
 
@@ -56,11 +59,11 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 2012 | -0.23 | 0.60 | 0.18 |
 | 2013 | 0.50 | 1.24 | 0.80 |
 | 2014 | 0.85 | 0.72 | 0.29 |
-| 2015 | 0.66 | -0.81 | -1.24 |
-| 2016 | -0.37 | -0.44 | -0.78 |
+| 2015 | 0.66 | -0.82 | -1.24 |
+| 2016 | -0.37 | -0.43 | -0.77 |
 | 2017 | 0.54 | 0.60 | 0.18 |
-| 2018 | -0.16 | 0.79 | 0.36 |
-| 2019 | 0.20 | 0.25 | -0.14 |
+| 2018 | -0.17 | 0.76 | 0.34 |
+| 2019 | 0.21 | 0.25 | -0.14 |
 
 ## IC by liquidity tercile (63-session dollar volume)
 

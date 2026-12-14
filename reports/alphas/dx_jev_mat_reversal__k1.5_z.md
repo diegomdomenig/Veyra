@@ -8,22 +8,25 @@ Family D, catalogue idea NW2; neutralisation: industry+style; window is (2012-01
 
 | metric | value |
 |---|---|
-| rank IC (1 session ahead), mean | -0.0011 |
-| IC information ratio, annualised | -0.23 |
-| IC t-stat (Newey-West, 10 lags) | -0.66 |
+| rank IC (1 session ahead), mean | -0.0013 |
+| IC information ratio, annualised | -0.25 |
+| IC t-stat (Newey-West, 10 lags) | -0.74 |
 | years with positive IC | 50% |
+| share of names scored exactly 0 (sparse above 50%) | 90% |
+| event IC (scored names only), mean / t-stat | 0.0134 / 2.91 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 0.40 |
 | best smoothing half-life (sessions) | 20 |
-| Sharpe, gross, unsmoothed | 0.05 |
-| Sharpe, gross, best half-life | 0.57 |
-| **Sharpe, net of 5 bps/side** | **-0.55** |
-| Sharpe, net, traded one session later | -0.52 |
-| Sharpe, net of the cost model ($100M) | -1.21 |
-| annual return, net of 5 bps | -1.20% |
-| daily turnover | 17.5% |
-| cost-model cost a year | 3.63% |
-| long leg / short leg excess return a year | 0.46% / 0.80% |
+| Sharpe, gross, unsmoothed | 0.15 |
+| Sharpe, gross, best half-life | 0.59 |
+| **Sharpe, net of 5 bps/side** | **-0.47** |
+| Sharpe, net, traded one session later | -0.43 |
+| Sharpe, net of the cost model ($100M) | -1.16 |
+| annual return, net of 5 bps | -1.08% |
+| daily turnover | 17.4% |
+| cost-model cost a year | 3.78% |
+| long leg / short leg excess return a year | 0.46% / 0.91% |
 | beta to the equal-weighted market | 0.03 |
-| universe coverage | 99% |
+| universe coverage | 100% |
 
 ## Style attribution (daily gross P&L of the best half-life)
 
@@ -31,39 +34,39 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | mkt | beta | resvol | size | nlsize | liquidity | mom | rev | ltrev | liqtrend | divyld | btop | eyield | leverage | growth | R² | Sharpe net, residual |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0.20 | 0.25 | 0.09 | -0.10 | -0.03 | 0.06 | -0.11 | -0.43 | -0.07 | -0.03 | 0.03 | 0.09 | 0.12 | 0.09 | 0.01 | 0.24 | -0.90 |
+| 0.20 | 0.25 | 0.09 | -0.10 | -0.02 | 0.05 | -0.09 | -0.42 | -0.07 | -0.03 | 0.02 | 0.08 | 0.12 | 0.09 | 0.02 | 0.23 | -0.80 |
 
 ## Smoothing (EWMA half-life of the score)
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
-| 0 | -6.73 | 0.05 | -21.07% | 20.97% | 166.4% |
-| 2 | -3.36 | 0.19 | -8.05% | 8.26% | 65.6% |
-| 5 | -1.76 | 0.48 | -3.89% | 4.69% | 37.2% |
-| 10 | -0.98 | 0.59 | -2.11% | 3.14% | 24.9% |
-| 20 | -0.55 | 0.57 | -1.20% | 2.20% | 17.5% |
+| 0 | -6.05 | 0.15 | -20.87% | 21.14% | 167.8% |
+| 2 | -3.11 | 0.23 | -7.93% | 8.28% | 65.7% |
+| 5 | -1.62 | 0.49 | -3.79% | 4.69% | 37.2% |
+| 10 | -0.88 | 0.60 | -2.01% | 3.13% | 24.8% |
+| 20 | -0.47 | 0.59 | -1.08% | 2.19% | 17.4% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | -0.11 | 0.01 | 0.01 | 0.11 | -0.04 | 0.27 | 0.28 | 0.10 | 0.11 | 0.09 | 0.11 | -0.23 | 0.14 | 0.08 | -0.06 | 0.17 | -0.13 | 0.20 | 0.12 | -0.35 |
+| IC x 100 | -0.13 | -0.05 | -0.02 | 0.17 | -0.04 | 0.28 | 0.26 | 0.08 | 0.12 | 0.08 | 0.06 | -0.19 | 0.14 | 0.07 | -0.05 | 0.20 | -0.15 | 0.15 | 0.08 | -0.36 |
 
 ## By year (best half-life)
 
 | year | IC x 100 | Sharpe gross | Sharpe net |
 |---|---|---|---|
-| 2012 | -1.02 | 1.23 | -0.13 |
-| 2013 | 0.30 | 0.61 | -0.80 |
-| 2014 | 0.34 | -0.93 | -1.81 |
-| 2015 | 0.18 | -0.23 | -1.21 |
-| 2016 | -0.58 | 0.39 | -0.64 |
-| 2017 | -0.39 | 2.22 | 0.90 |
-| 2018 | 0.31 | 0.76 | -0.63 |
-| 2019 | -0.07 | 1.60 | 0.56 |
+| 2012 | -0.92 | 1.31 | -0.01 |
+| 2013 | 0.22 | 0.54 | -0.80 |
+| 2014 | 0.30 | -0.91 | -1.73 |
+| 2015 | 0.04 | -0.19 | -1.11 |
+| 2016 | -0.54 | 0.44 | -0.56 |
+| 2017 | -0.37 | 2.35 | 1.11 |
+| 2018 | 0.40 | 0.83 | -0.49 |
+| 2019 | -0.14 | 1.50 | 0.50 |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
 | low | mid | high |
 |---|---|---|
-| 0.10 | -0.28 | -0.04 |
+| 0.09 | -0.31 | -0.03 |

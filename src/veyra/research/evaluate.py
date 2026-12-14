@@ -43,6 +43,8 @@ HALFLIVES = (0, 2, 5, 10, 20)
 COST_BPS = 5.0
 DECAY_MAX = 20
 MIN_NAMES_IC = 50
+MIN_NAMES_EVENT_IC = 10  # event IC (sparse alphas): sessions with fewer scored names skipped
+SPARSE = 0.5  # an alpha is sparse when on average more than half its names score exactly 0
 REGISTRY_DIR = config.DATA_DIR / "research" / "registry"
 RUNS_PATH = REGISTRY_DIR / "runs.parquet"
 ANN = backtest.TRADING_DAYS
@@ -92,13 +94,14 @@ def neutralise(x: np.ndarray, ctx: Ctx, neutral: str, first_row: int = 0) -> np.
 
 def prepare(raw: np.ndarray, ctx: Ctx, neutral: str, transform: str = "rank") -> np.ndarray:
     """Universe-restricted, transformed and neutralised score; NaN outside the universe.
-    ``transform`` "rank" ranks the score; "z" winsorises it at the 1st/99th percentiles and
-    takes a z-score clipped at +-3 (see ``Alpha.transform``)."""
+    ``transform`` "rank" ranks the score; "z" winsorises its non-zero values at their
+    1st/99th percentiles (so a sparse score keeps its events) and takes a z-score clipped
+    at +-3 (see ``Alpha.transform``)."""
     m = ctx.univ & np.isfinite(raw)
     if transform == "rank":
         t = ops.cs_rank(raw, m)
     elif transform == "z":
-        t = ops.cs_zscore(ops.cs_winsorize(raw, 0.01, m), m, clip=3.0)
+        t = ops.cs_zscore(ops.cs_winsorize(raw, 0.01, m, nonzero=True), m, clip=3.0)
     else:
         raise ValueError(f"unknown transform {transform!r}")
     return neutralise(t, ctx, neutral)
@@ -145,11 +148,12 @@ def rank_ic(
     *,
     x_index: ops.RankIndex | None = None,
     fwd_index: ops.RankIndex | None = None,
+    min_names: int = MIN_NAMES_IC,
 ) -> np.ndarray:
-    """Per-row Spearman correlation of x and fwd over names where both are finite.
-    ``x_index`` / ``fwd_index`` (``ops.RankIndex`` of the same arrays) avoid re-sorting when
-    the same signal or forward return is ranked over many sets of names; with ``fwd_index``
-    given, ``fwd`` may be None."""
+    """Per-row Spearman correlation of x and fwd over names where both are finite (NaN on
+    rows with fewer than ``min_names`` of them). ``x_index`` / ``fwd_index``
+    (``ops.RankIndex`` of the same arrays) avoid re-sorting when the same signal or forward
+    return is ranked over many sets of names; with ``fwd_index`` given, ``fwd`` may be None."""
     m = np.isfinite(x) & (fwd_index.ok if fwd is None else np.isfinite(fwd))
     if mask is not None:
         m &= mask
@@ -161,8 +165,31 @@ def rank_ic(
         ic = np.einsum("ij,ij->i", cx, cf) / np.sqrt(
             np.einsum("ij,ij->i", cx, cx) * np.einsum("ij,ij->i", cf, cf)
         )
-    ic[n < MIN_NAMES_IC] = np.nan
+    ic[n < min_names] = np.nan
     return ic
+
+
+def sparse_stats(
+    raw: np.ndarray, xw: np.ndarray, x_index: ops.RankIndex, ctx: Ctx, rows: slice, fwd1
+) -> dict:
+    """How sparse the raw score is on the window (mean share of universe names scored
+    exactly 0) and the rank IC computed over the scored (non-zero) names only. For a sparse
+    alpha the all-names IC mostly ranks the leftovers of neutralisation on unscored names,
+    so this event IC, and the t-stat of the P&L itself, are the ones to read."""
+    ru = np.where(ctx.univ[rows] & np.isfinite(raw[rows]), raw[rows], np.nan)
+    n_ok = np.isfinite(ru).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        share0 = np.where(n_ok > 0, (ru == 0).sum(axis=1) / n_ok, np.nan)
+    ic = rank_ic(xw, None, np.isfinite(ru) & (ru != 0), x_index=x_index, fwd_index=fwd1,
+                 min_names=MIN_NAMES_EVENT_IC)  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return {
+            "sparsity": float(np.nanmean(share0)),
+            "ic_event_mean": float(np.nanmean(ic)),
+            "ic_event_t_nw": stats.newey_west_t(ic, 10),
+            "ic_event_days": float(np.isfinite(ic).mean()),
+        }
 
 
 def _forward(ret: np.ndarray, k: int, last_row: int) -> np.ndarray:
@@ -251,6 +278,13 @@ def evaluate(
     ic_mean = float(np.nanmean(ic1))
     ic_sd = float(np.nanstd(ic1))
     ic_t = stats.newey_west_t(ic1, 10)
+    sparse = (
+        sparse_stats(raw, xw, x_index, ctx, rows, _forward_ranked(ctx, 1, rows, hi))
+        if raw is not None
+        else dict.fromkeys(
+            ("sparsity", "ic_event_mean", "ic_event_t_nw", "ic_event_days"), float("nan")
+        )  # fmt: skip
+    )
 
     # --- portfolios
     mkt = ctx.mkt
@@ -341,6 +375,10 @@ def evaluate(
         "sharpe_net": best["sharpe_net"],
         "sharpe_gross": best["sharpe_gross"],
         "sharpe_gross_h0": by_h[0]["sharpe_gross"],
+        # t-stat of the mean unsmoothed gross daily P&L: the significance test for sparse
+        # alphas, whose all-names IC is mostly noise (see ``sparse_stats``)
+        "pnl_t_h0": stats.newey_west_t(results[0][1].gross, 10) if 0 in results else float("nan"),
+        **sparse,
         "ann_ret_net": best["ann_ret_net"],
         "turnover": best["turnover"],
         "sharpe_net_lag1": _sharpe(lag1.net),
@@ -374,6 +412,8 @@ def config_hash(a: Alpha, halflives) -> str:
         cfg["scale"] = a.scale
     if a.transform != "rank":  # likewise for the rank transform
         cfg["transform"] = a.transform
+    if a.transform == "z":  # z trials before 2026-12-14 winsorised zeros too
+        cfg["winsor"] = "nonzero"
     blob = json.dumps(cfg).encode() + src
     return hashlib.sha1(blob).hexdigest()[:12]
 

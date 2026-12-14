@@ -128,7 +128,8 @@ def _work(
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
     p, ctx, cm = _setup()
     a = variant(get(name), v)
-    x = evaluate.prepare(a.fn(p, ctx), ctx, a.neutral, a.transform)
+    raw = a.fn(p, ctx)
+    x = evaluate.prepare(raw, ctx, a.neutral, a.transform)
     if window == "ph":
         if frozen is None:
             raise ValueError("a PH evaluation needs the frozen in-sample half-life")
@@ -145,7 +146,7 @@ def _work(
         ev.meta.update(frozen_halflife=h, is_config=frozen["config"], is_git=frozen["git"],
                        is_created=frozen["created"])  # fmt: skip
         return ev  # PH scores are not saved: the in-sample score cache stays as it was
-    ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, x=x)
+    ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw, x=x)
     SCORES_DIR.mkdir(parents=True, exist_ok=True)
     np.save(SCORES_DIR / f"{a.name}.npy", x.astype(np.float32))
     return ev
@@ -288,6 +289,11 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         f"| IC information ratio, annualised | {_f(s['ic_ir_ann'])} |",
         f"| IC t-stat (Newey-West, 10 lags) | {_f(s['ic_t_nw'])} |",
         f"| years with positive IC | {_f(s['ic_pos_years'], 0, True)} |",
+        f"| share of names scored exactly 0 (sparse above {evaluate.SPARSE:.0%}) | "
+        f"{_f(s.get('sparsity'), 0, True)} |",
+        f"| event IC (scored names only), mean / t-stat | {_f(s.get('ic_event_mean'), 4)} / "
+        f"{_f(s.get('ic_event_t_nw'))} |",
+        f"| P&L t-stat, gross, unsmoothed (Newey-West) | {_f(s.get('pnl_t_h0'))} |",
         f"| {h_label} (sessions) | {s['halflife']:g} |",
         f"| Sharpe, gross, unsmoothed | {_f(s['sharpe_gross_h0'])} |",
         f"| Sharpe, gross, {best} | {_f(s['sharpe_gross'])} |",
@@ -420,7 +426,9 @@ def report(window: str = "is", v: str | None = None) -> str:
         raise FileNotFoundError("no evaluations yet: run `veyra alpha eval` first")
     all_summ = pl.read_parquet(summ_path)
     sfx = suffix(v)
-    wanted = {a + sfx for a in REGISTRY}
+    # the daily-idea builds (dx_*, about 1,400 grid cells) have their own reports
+    # (reports/daily_ideas/); this report covers the library proper
+    wanted = {a + sfx for a in REGISTRY if not a.startswith("dx_")}
     summ = all_summ.filter(pl.col("alpha").is_in(list(wanted)))
     if summ.is_empty():
         raise FileNotFoundError(f"no evaluations of the {v or 'default'} variants yet")
@@ -437,7 +445,7 @@ def report(window: str = "is", v: str | None = None) -> str:
     N = net.select(names).to_numpy()
     dsr = {n: stats.deflated_sharpe(N[:, i], n_trials, sr_var) for i, n in enumerate(names)}
 
-    rows = summ.sort("sharpe_net", descending=True)
+    rows = summ.sort("sharpe_gross_h0", descending=True, nulls_last=True)
     title = f"Alpha library, {v} variants" if v else "Alpha library"
     L = [
         f"# {title}",

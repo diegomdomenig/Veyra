@@ -12,12 +12,15 @@ Family D, catalogue idea F5; neutralisation: industry+style; window is (2012-01-
 | IC information ratio, annualised | 0.45 |
 | IC t-stat (Newey-West, 10 lags) | 0.34 |
 | years with positive IC | 50% |
+| share of names scored exactly 0 (sparse above 50%) | 90% |
+| event IC (scored names only), mean / t-stat | 0.0022 / 0.32 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 0.48 |
 | best smoothing half-life (sessions) | 20 |
 | Sharpe, gross, unsmoothed | 0.18 |
 | Sharpe, gross, best half-life | 0.02 |
 | **Sharpe, net of 5 bps/side** | **-0.29** |
 | Sharpe, net, traded one session later | -0.42 |
-| Sharpe, net of the cost model ($100M) | -0.71 |
+| Sharpe, net of the cost model ($100M) | -0.72 |
 | annual return, net of 5 bps | -1.09% |
 | daily turnover | 7.4% |
 | cost-model cost a year | 2.51% |
@@ -40,14 +43,14 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 0 | -0.76 | 0.18 | -0.71% | 0.85% | 6.8% |
 | 2 | -0.59 | -0.19 | -1.83% | 0.98% | 7.8% |
 | 5 | -0.48 | -0.13 | -1.68% | 0.96% | 7.7% |
-| 10 | -0.41 | -0.09 | -1.51% | 0.94% | 7.5% |
+| 10 | -0.41 | -0.09 | -1.52% | 0.94% | 7.5% |
 | 20 | -0.29 | 0.02 | -1.09% | 0.93% | 7.4% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.24 | 0.33 | 0.51 | 0.21 | -0.77 | -0.80 | -0.84 | 0.69 | 0.73 | 0.29 | -0.51 | -0.48 | -0.25 | 0.15 | 0.44 | 1.12 | 0.41 | 0.45 | -0.17 | 0.12 |
+| IC x 100 | 0.24 | 0.33 | 0.51 | 0.21 | -0.77 | -0.80 | -0.83 | 0.69 | 0.73 | 0.29 | -0.51 | -0.48 | -0.25 | 0.15 | 0.44 | 1.12 | 0.41 | 0.45 | -0.18 | 0.12 |
 
 ## By year (best half-life)
 
@@ -55,8 +58,8 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 |---|---|---|---|
 | 2012 | -1.50 | 1.01 | 0.61 |
 | 2013 | 1.82 | -0.66 | -1.16 |
-| 2014 | 2.26 | -0.83 | -1.26 |
-| 2015 | 1.92 | 0.47 | 0.25 |
+| 2014 | 2.27 | -0.83 | -1.27 |
+| 2015 | 1.92 | 0.46 | 0.25 |
 | 2016 | -2.27 | 0.84 | 0.56 |
 | 2017 | -1.58 | -0.79 | -1.15 |
 | 2018 | 2.24 | 0.03 | -0.33 |

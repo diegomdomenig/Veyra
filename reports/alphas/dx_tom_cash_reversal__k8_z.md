@@ -12,6 +12,9 @@ Family D, catalogue idea F7; neutralisation: industry+style; window is (2012-01-
 | IC information ratio, annualised | 0.52 |
 | IC t-stat (Newey-West, 10 lags) | 1.31 |
 | years with positive IC | 75% |
+| share of names scored exactly 0 (sparse above 50%) | 24% |
+| event IC (scored names only), mean / t-stat | 0.0013 / 1.31 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 0.68 |
 | best smoothing half-life (sessions) | 20 |
 | Sharpe, gross, unsmoothed | 0.25 |
 | Sharpe, gross, best half-life | 0.66 |
@@ -38,7 +41,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
 | 0 | -1.68 | 0.25 | -2.42% | 2.58% | 20.5% |
-| 2 | -1.35 | 0.51 | -2.33% | 2.94% | 23.3% |
+| 2 | -1.36 | 0.51 | -2.33% | 2.94% | 23.3% |
 | 5 | -0.93 | 0.70 | -2.15% | 3.51% | 27.8% |
 | 10 | -0.76 | 0.80 | -1.69% | 3.21% | 25.5% |
 | 20 | -0.60 | 0.66 | -1.70% | 3.31% | 26.2% |
@@ -57,7 +60,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 2013 | 0.06 | -1.16 | -2.69 |
 | 2014 | 0.64 | 2.10 | 0.97 |
 | 2015 | 0.18 | 0.69 | -0.53 |
-| 2016 | 0.31 | 0.34 | -1.12 |
+| 2016 | 0.31 | 0.33 | -1.13 |
 | 2017 | -0.06 | 0.84 | -0.16 |
 | 2018 | 0.10 | 0.66 | -0.43 |
 | 2019 | -0.27 | 0.65 | -0.90 |

@@ -69,20 +69,37 @@ class Config:
     gross: float = 1.0  # target mean gross exposure
     aum: float = costs.AUM
     iters: int = 300  # FISTA iterations per session
+    tag: str = ""  # names a run over another set of alphas: labels, files and report
 
     def key(self) -> str:
         return hashlib.sha1(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()[:10]
 
     def label(self) -> str:
-        return f"combiner_opt_h{self.horizon}_k{self.kappa:g}"
+        return f"combiner{self.tag}_opt_h{self.horizon}_k{self.kappa:g}"
 
 
 # --------------------------------------------------------------------------- inputs
 
 
 def default_names() -> list[str]:
-    """Every registered alpha except the momentum near-copies."""
-    return sorted(n for n in REGISTRY if n not in REDUNDANT_OF)
+    """Every registered alpha except the momentum near-copies and the daily-idea builds
+    (``dx_*``, about 1,400 grid cells): those join a strategy only when named explicitly,
+    one version per idea."""
+    return sorted(n for n in REGISTRY if n not in REDUNDANT_OF and not n.startswith("dx_"))
+
+
+def select(add: list[str] | None = None, net_positive: bool = False) -> list[str]:
+    """``default_names()`` plus ``add``; with ``net_positive``, only alphas whose in-sample
+    net Sharpe at their best smoothing (the ``sharpe_net`` of ``summary_is``) is > 0."""
+    unknown = [n for n in add or [] if n not in REGISTRY]
+    if unknown:
+        raise KeyError(f"unknown alphas: {unknown}")
+    names = sorted(set(default_names()) | set(add or []))
+    if net_positive:
+        summ = pl.read_parquet(evaluate.REGISTRY_DIR / "summary_is.parquet")
+        ok = set(summ.filter(pl.col("sharpe_net") > 0)["alpha"])
+        names = [n for n in names if n in ok]
+    return names
 
 
 def load_scores(names: list[str], univ: np.ndarray, lo: int, hi: int) -> np.ndarray:
@@ -417,13 +434,19 @@ def run(
     workers: int = 8,
     allow_ph: bool = False,
     base: Config = Config(),
+    tag: str = "",
 ) -> str:
     """Forecast for each horizon, the cost-unaware baselines, then the optimiser for every
-    (horizon, kappa); record every trial and write ``reports/combiner.md``."""
+    (horizon, kappa); record every trial and write ``reports/combiner.md``. ``tag`` (e.g.
+    ``"_dx_a"``) keeps a run over another alpha set apart: ``combiner_dx_a_opt_h1_k0.2``,
+    ``reports/combiner_dx_a.md``."""
     if window == "ph" and not allow_ph:
         raise PermissionError("the pseudo-holdout is opened only for finalists (allow_ph=True)")
     from veyra.research import library
 
+    if tag and not tag.startswith("_"):
+        tag = "_" + tag
+    base = replace(base, tag=tag)
     names = names or default_names()
     p = _setup()
     lo, a, b = _window_rows(p, window)
@@ -443,14 +466,14 @@ def run(
         cfg = replace(base, horizon=H)
         y = target(p.ret[lo : b + 1], p.suspect[lo : b + 1], univ, sic, H, b - lo)
         f, B = forecast(Z, y, univ, cfg)
-        fpaths[H] = str(OUT_DIR / f"forecast_h{H}.npy")
+        fpaths[H] = str(OUT_DIR / f"forecast{tag}_h{H}.npy")
         np.save(fpaths[H], f)
         coefs[H] = B[rows]
         # cost-unaware baseline: the same forecast through the library's pipeline
         raw = np.full(p.ret.shape, np.nan)
         raw[lo : b + 1] = f
         al = Alpha(
-            name=f"combiner_ridge_h{H}", family="combiner", idea="2.4",
+            name=f"combiner{tag}_ridge_h{H}", family="combiner", idea="2.4",
             description=f"Ridge forecast, horizon {H}, ranked and smoothed (no cost awareness)",
             fn=lambda p_, c_, raw=raw: raw, neutral="industry+style",
         )  # fmt: skip
@@ -459,7 +482,7 @@ def run(
         baselines[al.name] = ev.summary
     del Z
 
-    ew = library.signal_combo(names, window, "industry+style", "_ew_all")
+    ew = library.signal_combo(names, window, "industry+style", f"_ew_all{tag}")
     evaluate.record(ew)
     baselines[ew.alpha.name] = ew.summary
 
@@ -482,7 +505,7 @@ def run(
             "date", pl.col("net_model").alias("net_best"), pl.col("gross").alias("gross_best"),
             "net_flat",
         ).write_parquet(pdir / f"{s['label']}.parquet")  # fmt: skip
-    return write_report(window, names, results, baselines, coefs, p.dates[a : b + 1])
+    return write_report(window, names, results, baselines, coefs, p.dates[a : b + 1], tag)
 
 
 # --------------------------------------------------------------------------- report
@@ -492,7 +515,7 @@ def _f(x, nd=2) -> str:
     return "-" if x is None or not np.isfinite(x) else f"{x:.{nd}f}"
 
 
-def write_report(window, names, results, baselines, coefs, dates) -> str:
+def write_report(window, names, results, baselines, coefs, dates, tag: str = "") -> str:
     tr = evaluate.trials(window)
     n_trials = tr.height
     sr_var = float(np.nanvar((tr["sharpe_net"] / np.sqrt(evaluate.ANN)).to_numpy()))
@@ -502,8 +525,12 @@ def write_report(window, names, results, baselines, coefs, dates) -> str:
     L = [
         "# Cost-aware alpha combiner",
         "",
-        f"Window **{window}** ({dates[0]} to {dates[-1]}), {len(names)} alphas (every registered "
-        "alpha except the momentum near-copies): "
+        f"Window **{window}** ({dates[0]} to {dates[-1]}), {len(names)} alphas"
+        + (
+            f" (run `{tag[1:]}`, alphas named explicitly): "
+            if tag
+            else " (every registered alpha except the momentum near-copies and the dx builds): "
+        )
         + ", ".join(names)
         + ". Method in `veyra/research/combine.py`.",
         "",
@@ -582,6 +609,7 @@ def write_report(window, names, results, baselines, coefs, dates) -> str:
     ]
     for k in order:
         L.append(f"| {names[k]} | {1e4 * B[:, k].mean():.2f} | {100 * (B[:, k] > 0).mean():.0f}% |")
-    REPORT.parent.mkdir(parents=True, exist_ok=True)
-    REPORT.write_text("\n".join(L) + "\n", encoding="utf-8")
-    return str(REPORT)
+    out = REPORT.with_name(f"combiner{tag}.md")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(L) + "\n", encoding="utf-8")
+    return str(out)
