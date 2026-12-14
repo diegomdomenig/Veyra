@@ -54,6 +54,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
+from veyra.research import ph
 from veyra.research.intraday import costs as C
 from veyra.research.intraday import events as E
 from veyra.research.intraday.alphas import _auction_data as AD
@@ -72,7 +73,8 @@ log = logging.getLogger(__name__)
 
 FAMILY = "r2_auction_orders"
 ROOT = config.DATA_DIR / "research" / "intraday" / "r2_auction_orders"
-FIRST, LAST = date(2011, 7, 1), date(2019, 12, 31)  # never read 2020+
+FIRST, LAST = date(2011, 7, 1), date(2019, 12, 31)  # never read 2020+ (in-sample root)
+PH_FIRST = date(2019, 7, 1)  # pseudo-holdout build: months 2019-07 .. 2021-12 (PH root only)
 TICK = 0.01
 
 # minute windows (minute of day, start of the bar)
@@ -233,13 +235,23 @@ def _months(lo: date = FIRST, hi: date = LAST) -> list[tuple[int, int]]:
     return out
 
 
-def build(root: Path = ROOT, months: list[tuple[int, int]] | None = None) -> Path:
+def build(root: Path = ROOT, months: list[tuple[int, int]] | None = None,
+          ad: AD.AData | None = None, first: date = FIRST, last: date = LAST) -> Path:
     """Reduce every month to ``root/months/<YYYY-MM>.parquet`` (skips finished months), then
-    assemble the (T, N, K) arrays aligned to ``_auction_data``."""
-    months = months or _months()
-    if any(y >= 2020 for y, _ in months):
+    assemble the (T, N, K) arrays aligned to ``_auction_data`` (``ad``: default the in-sample
+    dataset). Months from 2020 on are refused at the in-sample root; ``build_ph`` builds the
+    pseudo-holdout months into the PH root."""
+    months = months or _months(first, last)
+    if any(y >= 2020 for y, _ in months) and Path(root).resolve() == ROOT.resolve():
         raise ValueError("research window ends in 2019")
-    ad = AD.load()
+    ph.guard([y for y, _ in months], "r2_auction_orders months")
+    ph.guard(last, "r2_auction_orders last session")
+    if any(y >= 2020 for y, _ in months) or last > LAST:
+        try:
+            Path(root).resolve().relative_to(ph.root().resolve())
+        except ValueError:
+            raise ValueError(f"months from 2020 on are built only under {ph.root()}") from None
+    ad = ad or AD.load()
     ids = set(ad.ids)
     (root / "months").mkdir(parents=True, exist_ok=True)
     for y, m in months:
@@ -249,11 +261,19 @@ def build(root: Path = ROOT, months: list[tuple[int, int]] | None = None) -> Pat
         red = reduce_month(_bars_month(y, m, ids))
         red.write_parquet(fp)
         log.info("%d-%02d: %d rows", y, m, red.height)
-    assemble(root, ad)
+    assemble(root, ad, first, last)
     return root
 
 
-def assemble(root: Path = ROOT, ad: AD.AData | None = None) -> None:
+def build_ph() -> Path:
+    """The pseudo-holdout reductions and arrays: months 2019-07 .. 2021-12, aligned to the PH
+    auction dataset, under ``data/research/intraday/ph/r2_auction_orders``."""
+    ad = AD.load_window("ph", allow_ph=True)
+    return build(ph.cache_root(ROOT, "ph"), ad=ad, first=PH_FIRST, last=ph.PH_END)
+
+
+def assemble(root: Path = ROOT, ad: AD.AData | None = None, first: date = FIRST,
+             last: date = LAST) -> None:
     """Monthly reductions -> ``p.npy`` (T, N, 30), ``v.npy``, ``o.npy`` (T, N, 21), ``ov.npy``,
     ``pm_vwap.npy`` / ``pm_vol.npy`` (T, N) and the SPY rows ``spy_*.npy``; plus the trade
     summary's listing exchange and auction print times."""
@@ -294,11 +314,11 @@ def assemble(root: Path = ROOT, ad: AD.AData | None = None) -> None:
     np.save(root / "pm_vol.npy", pm_vol)
     for key, x in spy.items():
         np.save(root / f"spy_{key}.npy", x)
-    _assemble_trades(root, ad)
+    _assemble_trades(root, ad, first, last)
     (root / "meta.json").write_text(json.dumps({"spy_id": spy_id, "T": T, "N": N}))
 
 
-def _assemble_trades(root: Path, ad: AD.AData) -> None:
+def _assemble_trades(root: Path, ad: AD.AData, first: date = FIRST, last: date = LAST) -> None:
     """Listing exchange, opening and closing auction print times (minutes after midnight)
     and the closing print's source, aligned to ``_auction_data``."""
     from veyra.intraday import trades as TR
@@ -309,10 +329,11 @@ def _assemble_trades(root: Path, ad: AD.AData) -> None:
     ot = np.full((T, N), np.nan, np.float32)
     ct = np.full((T, N), np.nan, np.float32)
     csrc = np.zeros((T, N), np.int8)  # 1 = auction-coded print, 2 = official, 3 = last print
-    for y in range(FIRST.year, LAST.year + 1):
+    ph.guard(last, "trade summary cut")
+    for y in range(first.year, last.year + 1):
         tr = (
             TR.scan([y])
-            .filter(pl.col("session_date").is_between(FIRST, LAST))
+            .filter(pl.col("session_date").is_between(first, last))
             .select("security_id", "session_date", "listing_exchange", "open_auction_time",
                     "close_auction_time", "close_auction_source")
             .collect()
@@ -485,7 +506,13 @@ def _at(dates: np.ndarray, minute: np.ndarray) -> pl.Series:
 class Ctx:
     """The auction family's ``View`` plus this module's minute arrays and derived fields."""
 
-    def __init__(self, v: A.View | None = None, md: MData | None = None, root: Path = ROOT):
+    def __init__(self, v: A.View | None = None, md: MData | None = None, root: Path = ROOT,
+                 window: str = "is", allow_ph: bool = False):  # fmt: skip
+        ph.require(window, allow_ph)
+        self.window = window
+        if window == "ph":
+            root = ph.cache_root(ROOT, "ph") if root == ROOT else root
+            v = v or A.View(window="ph", allow_ph=True)
         self.v = v or A.View()
         self.ad = self.v.ad
         self.md = md or load(root)
@@ -620,8 +647,9 @@ class Ctx:
         return self.get(f"impact{cm.impact_coef}_{cm.notional}", f)
 
 
-def build_b5(ctx: Ctx) -> None:
-    """From the 5-minute panel (2011-2019): per session and name the 09:35-10:00 VWAP
+def build_b5(ctx: Ctx, years: list[int] | None = None) -> None:
+    """From the 5-minute panel (2011-2019; the PH context: 2019-2021): per session and name
+    the 09:35-10:00 VWAP
     (buckets 1-5), the 10:00-10:05 VWAP (bucket 6), and the quote-calibrated effective
     half-spread (``costs.calibrated``, without the daily panel: liquidity rank from
     ``View.dv_rank``) for the half hours 09:30, 10:00 and 15:30; SPY's two VWAPs."""
@@ -633,7 +661,10 @@ def build_b5(ctx: Ctx) -> None:
     spy = {k: np.full(T, np.nan) for k in ("vw1", "vw6")}
     rank = ctx.v.dv_rank
     prev = None
-    for y in range(2011, 2020):
+    if years is None:
+        years = list(range(2011, 2020)) if ctx.window == "is" else [2019, 2020, 2021]
+    ph.guard(years, "b5 years")
+    for y in years:
         b = B.load_year(y)
         rr = np.searchsorted(ctx.dates, b.dates)
         cc = np.array([pos.get(int(c), -1) if c >= 0 else -1 for c in b.col])
@@ -688,7 +719,8 @@ def book(ctx: Ctx, d: np.ndarray, j: np.ndarray, side: np.ndarray, ret: np.ndarr
     to the batch's net exposure; ``cap_dv``: the dollar volume the $25k is compared with;
     ``hedge_w``: SPY units per trade (default 1; e.g. the stock's beta)."""
     cm = cm or C.CostModel()
-    a0, a1 = P.WINDOWS["is"]
+    window = getattr(ctx, "window", "is")
+    a0, a1 = P.WINDOWS[window]
     lab = ctx.dates[label_row]
     keep = (lab >= np.datetime64(a0)) & (lab <= np.datetime64(a1)) & np.isfinite(ret)
     if hedge_ret is not None:
@@ -719,7 +751,7 @@ def book(ctx: Ctx, d: np.ndarray, j: np.ndarray, side: np.ndarray, ret: np.ndarr
                   hedge="SPY" if hedge_ret is not None else None, cost=cm)  # fmt: skip
     res = E.summarise(name, spec, tl, sess, 0)
     if log_it:
-        E.log_run(res, FAMILY, idea or name, params or {})
+        E.log_run(res, FAMILY, idea or name, params or {}, window=window)
     return res
 
 
@@ -735,11 +767,12 @@ def resummarise(ctx: Ctx, res: E.Result, mask: pl.Expr, name: str, hedge_unit_co
             (pl.col("_net").abs() / pl.col("_cnt") * hedge_unit_cost).alias("cost_hedge"),
         ).with_columns((pl.col("_cs") + pl.col("cost_hedge")).alias("cost")).with_columns(
             (pl.col("gross") - pl.col("cost")).alias("net")).drop("_net", "_cnt", "_cs")
-    a0, a1 = P.WINDOWS["is"]
+    window = getattr(ctx, "window", "is")
+    a0, a1 = P.WINDOWS[window]
     sess = ctx.dates[(ctx.dates >= np.datetime64(a0)) & (ctx.dates <= np.datetime64(a1))]
     out = E.summarise(name, res.spec, tl, sess, 0)
     if log_it:
-        E.log_run(out, FAMILY, idea or name, params or {})
+        E.log_run(out, FAMILY, idea or name, params or {}, window=window)
     return out
 
 

@@ -49,6 +49,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
+from veyra.research import ph
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import costs as C
 from veyra.research.intraday import events as E
@@ -85,6 +86,12 @@ def rows_of(dates: np.ndarray, days) -> np.ndarray:
 
 def is_sessions(dates: np.ndarray) -> np.ndarray:
     a0, a1 = P.WINDOWS["is"]
+    return dates[(dates >= np.datetime64(a0)) & (dates <= np.datetime64(a1))]
+
+
+def window_sessions(dates: np.ndarray, window: str = "is") -> np.ndarray:
+    """The sessions of ``dates`` inside the window (``is_sessions`` for ``"is"``)."""
+    a0, a1 = ph.window(window)
     return dates[(dates >= np.datetime64(a0)) & (dates <= np.datetime64(a1))]
 
 
@@ -150,13 +157,15 @@ def bucket_signal(tbl: pl.DataFrame, bucket: int):
 
 
 def run_bucket(tbl: pl.DataFrame, bucket: int, name: str, exit="close",
-               cm: C.CostModel = QUOTE, hedge: str | None = "SPY") -> E.Result:  # fmt: skip
+               cm: C.CostModel = QUOTE, hedge: str | None = "SPY", window: str = "is",
+               allow_ph: bool = False) -> E.Result:  # fmt: skip
     spec = E.Spec(exit=exit, entry="vwap", hedge=hedge, cost=cm)
-    return E.run(bucket_signal(tbl, bucket), spec, "is", name)
+    return E.run(bucket_signal(tbl, bucket), spec, window, name, allow_ph=allow_ph)
 
 
 def subset_result(base: E.Result, keep: pl.DataFrame, name: str, idea: str,
-                  params: dict | None = None, log: bool = True) -> E.Result:  # fmt: skip
+                  params: dict | None = None, log: bool = True,
+                  window: str = "is") -> E.Result:  # fmt: skip
     """``base`` restricted to the (session, security_id) pairs of ``keep``; the SPY hedge cost
     is recomputed for the subset's batches (as ``eod.subset``)."""
     from veyra.research.intraday.alphas import eod
@@ -165,23 +174,25 @@ def subset_result(base: E.Result, keep: pl.DataFrame, name: str, idea: str,
                          on=["session", "security_id"])  # fmt: skip
     res = eod.subset(base, t.select("session", "bucket", "col"), name)
     if log:
-        E.log_run(res, FAMILY, idea, params or {})
+        E.log_run(res, FAMILY, idea, params or {}, window=window)
     return res
 
 
 # --------------------------------------------------------------------------- M9 index changes
 
 
-def sp500_events(v: A.View) -> pl.DataFrame:
+def sp500_events(v: A.View, window: str = "is") -> pl.DataFrame:
     """S&P 500 adds and deletes whose trade day (the close index funds trade at) is in the
     auction dataset, with rows ``r_td`` (trade day) and ``r_kn`` (``known``: the session after
     the announcement), ``flow`` (+1 add, -1 delete), ``col`` in the dataset and
     ``continues`` (the security still has a close 5 sessions after the trade day; deletions that
     do not are acquisitions, which S&P's announcement states, so this stands in for the
-    announced reason) and ``pit`` (known on or before the trade day)."""
+    announced reason) and ``pit`` (known on or before the trade day). Trade days end at the
+    window's last session (``"is"``: 2019-12-31; ``"ph"``: 2021-12-31)."""
     pos = {s: i for i, s in enumerate(v.ad.ids)}
+    last = ph.window(window)[1]
     e = pl.read_parquet(SP500).filter(pl.col("security_id").is_not_null(),
-                                      pl.col("trade_day") <= LAST)  # fmt: skip
+                                      pl.col("trade_day") <= last)  # fmt: skip
     e = e.with_columns(
         pl.col("security_id").replace_strict(pos, default=-1, return_dtype=pl.Int64).alias("col"),
         pl.Series("r_td", rows_of(v.dates, e["trade_day"].to_numpy())),
@@ -523,8 +534,9 @@ def gearing(sessions: pl.Series, window: int = 21) -> pl.DataFrame:
 DIVIDENDS = config.RAW_DIR / "dividends.parquet"
 
 
-def dividend_events(v: A.View) -> pl.DataFrame:
-    """Cash dividends of the dataset's securities going ex in 2011-2019 (the clean bars'
+def dividend_events(v: A.View, window: str = "is") -> pl.DataFrame:
+    """Cash dividends of the dataset's securities going ex in 2011-2019 (``window="ph"``:
+    2019-2021; from Jan 1 of the year before the window starts) (the clean bars'
     ``dividend``, matched to Massive's dividend records on the ticker of the ex-date for the
     pay and declaration dates): rows ``r_ex``, ``r_pay`` (first session on or after the pay
     date), ``r_known`` (declaration date, else the ex-date: the session from which the pay date
@@ -533,9 +545,10 @@ def dividend_events(v: A.View) -> pl.DataFrame:
 
     ids = list(v.ad.ids)
     pos = {s: i for i, s in enumerate(ids)}
-    first = date(2011, 1, 1)
+    w0, last = ph.window(window)
+    first = date(w0.year - 1, 1, 1)  # in-sample: 2011-01-01
     cb = (
-        prices.scan().filter(pl.col("date").is_between(first, LAST), pl.col("dividend") > 0,
+        prices.scan().filter(pl.col("date").is_between(first, last), pl.col("dividend") > 0,
                              pl.col("security_id").is_in(ids))
         .select("date", "security_id", "ticker", "dividend").collect()
     )  # fmt: skip
@@ -543,6 +556,7 @@ def dividend_events(v: A.View) -> pl.DataFrame:
                                               "declaration_date", "distribution_type"])
     raw = raw.with_columns([pl.col(c).str.to_date(strict=False) for c in
                             ("ex_dividend_date", "pay_date", "declaration_date")])  # fmt: skip
+    raw = raw.filter(pl.col("ex_dividend_date") <= last)  # ex-dates after the window unread
     raw = raw.unique(["ticker", "ex_dividend_date"], keep="first")
     e = cb.join(raw.rename({"ex_dividend_date": "date"}), on=["ticker", "date"], how="inner")
     e = e.filter(pl.col("pay_date").is_not_null() & (pl.col("pay_date") > pl.col("date")))
@@ -560,13 +574,16 @@ def dividend_events(v: A.View) -> pl.DataFrame:
     ).filter((pl.col("r_ex") >= 0) & (pl.col("r_pay") >= 0))
 
 
-def retail_share(v: A.View) -> np.ndarray:
-    """(T, N) BJZZ retail share of volume per session (``trades``; known the next session)."""
+def retail_share(v: A.View, window: str = "is") -> np.ndarray:
+    """(T, N) BJZZ retail share of volume per session (``trades``; known the next session),
+    from the dataset's first year to the window's last."""
     from veyra.intraday import trades as T
 
     pos = {s: i for i, s in enumerate(v.ad.ids)}
+    y0 = int(str(v.dates[0])[:4]) if window != "is" else 2010
+    years = list(range(y0, ph.window(window)[1].year + 1))
     tr = (
-        T.scan(list(range(2010, LAST.year + 1))).filter(pl.col("security_id").is_in(list(pos)))
+        T.scan(years).filter(pl.col("security_id").is_in(list(pos)))
         .select("security_id", "session_date", "retail_volume_share").collect()
     )  # fmt: skip
     r = rows_of(v.dates, tr["session_date"].to_numpy())
@@ -794,7 +811,8 @@ def pit_top(dec: np.ndarray, x: np.ndarray, q: float = 0.8, window: int = 252,
     return out
 
 
-def paydate_events(v: A.View, q: float = 0.8, retail: bool = True) -> pl.DataFrame:
+def paydate_events(v: A.View, q: float = 0.8, retail: bool = True,
+                   window: str = "is") -> pl.DataFrame:  # fmt: skip
     """M13 leg A selection. For each regular (not special) cash dividend whose pay date is
     known by the close of the session before the pay date (``r_known <= dec``, ``dec`` = pay
     session - 1, a member then): reinvestment intensity = dividend yield (amount over the close
@@ -803,7 +821,7 @@ def paydate_events(v: A.View, q: float = 0.8, retail: bool = True) -> pl.DataFra
     session's share is known the next one, so ``dec`` - 1 would be allowed; one more session
     of margin). ``top``: intensity in the top 1 - ``q`` of
     the previous year's events (:func:`pit_top`)."""
-    e = dividend_events(v)
+    e = dividend_events(v, window)
     mcap = fund_slice(v)["mcap"]
     av = adv(v)
     rp, rx, c = e["r_pay"].to_numpy(), e["r_ex"].to_numpy(), e["col"].to_numpy()
@@ -812,7 +830,7 @@ def paydate_events(v: A.View, q: float = 0.8, retail: bool = True) -> pl.DataFra
         yld = e["amount"].to_numpy() / v.close[np.maximum(rx - 1, 0), c]
         inten = yld * mcap[dec, c] / av[dec, c]
         if retail:
-            rs = A._lag(A.ts_mean(retail_share(v), 21, 10), 1)  # row d: mean through d - 1
+            rs = A._lag(A.ts_mean(retail_share(v, window), 21, 10), 1)  # row d: through d - 1
             inten = inten * rs[np.maximum(dec - 1, 0), c]  # mean through dec - 2
     e = e.with_columns(pl.Series("dec", dec), pl.Series("yld", yld), pl.Series("inten", inten),
                        pl.Series("known_ok", e["r_known"].to_numpy() <= dec),

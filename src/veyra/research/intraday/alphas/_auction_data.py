@@ -48,6 +48,14 @@ Fields (row d = session d; "known" says when a decision may use the value):
 ``VERSION`` 2 (2026-12-13) added the 15:40 fields, the pre-open tape, the listing exchange and
 print times, the retail share, splits, dividends, market cap and share counts; every version-1
 field is unchanged. Each version is built in its own directory.
+
+**Pseudo-holdout dataset.** ``build_ph()`` builds the same fields over sessions 2018-01-02 ..
+2021-12-31 (two years of look-back history before the 2020-21 pseudo-holdout, as 2010-2011
+precede the 2012 in-sample start) and the securities that were universe members in 2019-2021,
+into ``root_for("ph")`` (``data/research/intraday/ph/auction/v2``). ``load_window("ph",
+allow_ph=True)`` maps it. The in-sample root only ever holds the in-sample build, a PH root only
+a build whose last session is 2021-12-31 at the latest, and ``load(build_missing=True)`` builds
+nothing but the in-sample dataset into the in-sample root.
 """
 
 from __future__ import annotations
@@ -56,19 +64,39 @@ import json
 import logging
 import warnings
 from dataclasses import dataclass
-from datetime import date, time
+from datetime import date, time, timedelta
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.research import ph
 
 log = logging.getLogger(__name__)
 
 VERSION = 2  # 2: 15:40 fields, pre-open tape, listing exchange, print times, corporate actions
 ROOT = config.DATA_DIR / "research" / "intraday" / "auction" / f"v{VERSION}"
 FIRST, LAST = date(2010, 1, 4), date(2019, 12, 31)  # never read 2020+ here
+PH_FIRST, PH_LAST = date(2018, 1, 2), ph.PH_END  # the pseudo-holdout build (2022+ sealed)
+
+
+def root_for(window: str = "is") -> Path:
+    """The dataset directory of a window: ``ROOT`` for ``"is"``, its PH twin
+    (``data/research/intraday/ph/auction/v2``) for ``"ph"``."""
+    return ph.cache_root(ROOT, window)
+
+
+def _same(a: Path, b: Path) -> bool:
+    return Path(a).resolve() == Path(b).resolve()
+
+
+def _members_default(first: date, last: date) -> tuple[date, date]:
+    """Member columns: securities in the universe at any session from Jan 1 of the year after
+    ``first`` to ``last`` (in-sample: 2011-2019)."""
+    return date(first.year + 1, 1, 1), last
+
+
 NEWS_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
 EARNINGS = config.DATA_DIR / "clean" / "benzinga" / "earnings.parquet"
 RAW_MIN = config.DATA_DIR / "raw" / "minute"
@@ -113,19 +141,51 @@ class AData:
 
 def load(root: Path = ROOT, build_missing: bool = True) -> AData:
     """Memory-map the dataset; build it first (``build_missing``) when it is missing or from
-    another ``VERSION``."""
+    another ``VERSION``. Only the in-sample dataset is ever built here, and only into ``ROOT``:
+    a missing dataset at any other root (the PH root included) raises ``FileNotFoundError``
+    (build that with ``build_ph()``). A dataset whose last session is 2022 or later is refused,
+    and so is anything but the in-sample build at ``ROOT``."""
     meta_path = root / "meta.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
     if meta.get("version") != VERSION:
         if not build_missing:
             raise FileNotFoundError(f"auction dataset v{VERSION} not built at {root}")
+        if not _same(root, ROOT):
+            raise FileNotFoundError(
+                f"auction dataset v{VERSION} not built at {root}; only the in-sample root "
+                f"{ROOT} is built automatically (the PH dataset: build_ph())"
+            )
         log.warning("auction dataset v%s missing at %s: building it", VERSION, root)
         build(root)
         meta = json.loads(meta_path.read_text())
+    ph.guard(meta.get("last"), f"auction dataset at {root}")
+    if _same(root, ROOT) and meta.get("last") not in (None, LAST.isoformat()):
+        raise PermissionError(f"{root} holds a dataset to {meta['last']}, not the in-sample one")
     a = {f: np.load(root / f"{f}.npy", mmap_mode="r") for f in meta["fields"]}
     spy = {f: np.load(root / f"spy_{f}.npy") for f in meta["spy"]}
-    return AData(np.load(root / "dates.npy"), meta["ids"], np.array(meta["pcol"]), a, spy,
+    dates = ph.guard(np.load(root / "dates.npy"), f"auction dataset at {root}")
+    return AData(dates, meta["ids"], np.array(meta["pcol"]), a, spy,
                  np.load(root / "early.npy"))  # fmt: skip
+
+
+def load_window(window: str = "is", allow_ph: bool = False) -> AData:
+    """The dataset of a window: ``load()`` for ``"is"``; for ``"ph"`` (needs ``allow_ph``) the
+    PH build, which must exist (never built here), end on 2021-12-31 and start at least 253
+    sessions before 2020-01-02 (look-back history for 252-session signals)."""
+    ph.require(window, allow_ph)
+    if window == "is":
+        return load()
+    root = root_for("ph")
+    meta_path = root / "meta.json"
+    if not meta_path.exists():
+        raise FileNotFoundError(f"PH auction dataset not built at {root}: run build_ph()")
+    meta = json.loads(meta_path.read_text())
+    if meta.get("last") != PH_LAST.isoformat():
+        raise ValueError(f"PH auction dataset ends {meta.get('last')}, not {PH_LAST}")
+    ad = load(root, build_missing=False)
+    if int(np.sum(ad.dates < np.datetime64(ph.PH_START))) < 253:
+        raise ValueError("PH auction dataset has fewer than 253 sessions before 2020-01-02")
+    return ad
 
 
 def _fill(rows: np.ndarray, cols: np.ndarray, vals: np.ndarray, shape) -> np.ndarray:
@@ -227,14 +287,23 @@ def _minutes(t: pl.Series) -> np.ndarray:
     return (t.dt.hour().cast(pl.Float64) * 60 + t.dt.minute() + t.dt.second() / 60).to_numpy()
 
 
-def _news(dates: np.ndarray, early: np.ndarray, pos: dict[str, int], T: int, N: int):
+def _news(
+    dates: np.ndarray,
+    early: np.ndarray,
+    pos: dict[str, int],
+    T: int,
+    N: int,
+    first: date = FIRST,
+    last: date = LAST,
+):
     """(T, N) article counts: overnight (prev close - 20 min .. 09:25) and day (09:25 ..
-    close - 20 min)."""
+    close - 20 min), from articles dated ``first`` - 15 days .. ``last``."""
+    ph.guard(last, "news cut")
     nt = (
         pl.scan_parquet(NEWS_TICKERS)
         .filter(pl.col("n_tickers") <= 2)
         .with_columns(pl.col("published").dt.convert_time_zone("America/New_York").alias("ny"))
-        .filter(pl.col("ny").dt.date().is_between(date(2009, 12, 20), LAST))
+        .filter(pl.col("ny").dt.date().is_between(first - timedelta(days=15), last))
         .select("security_id", "ny")
         .collect()
     )
@@ -258,10 +327,13 @@ def _news(dates: np.ndarray, early: np.ndarray, pos: dict[str, int], T: int, N: 
     return nw_on, nw_day
 
 
-def _earnings(dates: np.ndarray, pos: dict[str, int], T: int, N: int) -> np.ndarray:
+def _earnings(
+    dates: np.ndarray, pos: dict[str, int], T: int, N: int, first: date = FIRST, last: date = LAST
+) -> np.ndarray:
+    ph.guard(last, "earnings cut")
     e = (
         pl.scan_parquet(EARNINGS)
-        .filter(pl.col("known_best").is_between(FIRST, LAST), pl.col("security_id").is_not_null())
+        .filter(pl.col("known_best").is_between(first, last), pl.col("security_id").is_not_null())
         .select("security_id", "date", "time", "known_best")
         .collect()
     )
@@ -300,7 +372,46 @@ def _shares(dates: np.ndarray, ids: list[str]) -> tuple[np.ndarray, np.ndarray]:
     return vals.astype(np.float32), since.astype(np.float32)
 
 
-def build(root: Path = ROOT) -> Path:
+def build(
+    root: Path = ROOT,
+    first: date = FIRST,
+    last: date = LAST,
+    members: tuple[date, date] | None = None,
+) -> Path:
+    """Build the dataset over sessions ``first`` .. ``last`` with the securities that were
+    universe members at any session in ``members`` (default: Jan 1 of the year after ``first``
+    .. ``last``) into ``root``. The in-sample root takes only the in-sample build (the
+    defaults); a build reaching past 2019 must go under the PH root (``data/research/intraday/
+    ph``), and nothing may reach 2022."""
+    ph.guard(last, "auction dataset last session")
+    members = members or _members_default(first, last)
+    ph.guard(members[1], "auction dataset member range")
+    if _same(root, ROOT) and (first, last, members) != (FIRST, LAST, _members_default(FIRST, LAST)):
+        raise PermissionError(f"{ROOT} holds only the in-sample build ({FIRST} .. {LAST})")
+    if last > LAST and not _under_ph(root):
+        raise PermissionError(
+            f"a dataset reaching {last} must be built under the PH root {ph.root()}"
+        )
+    if _under_ph(root) and last < ph.PH_START:
+        raise PermissionError(f"the PH root {ph.root()} takes only builds reaching 2020-21")
+    return _build(root, first, last, members)
+
+
+def _under_ph(root: Path) -> bool:
+    try:
+        Path(root).resolve().relative_to(ph.root().resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def build_ph() -> Path:
+    """The pseudo-holdout dataset: sessions 2018-01-02 .. 2021-12-31, securities that were
+    members in 2019-2021, at ``root_for("ph")``."""
+    return build(root_for("ph"), PH_FIRST, PH_LAST)
+
+
+def _build(root: Path, first: date, last: date, members: tuple[date, date]) -> Path:
     from veyra.intraday import minute as M
     from veyra.intraday import trades as TR
     from veyra.research import panel as P
@@ -309,15 +420,15 @@ def build(root: Path = ROOT) -> Path:
 
     slots.acquire_slot()
     p = P.cached()
-    rows = (p.dates >= np.datetime64(FIRST)) & (p.dates <= np.datetime64(LAST))
+    rows = (p.dates >= np.datetime64(first)) & (p.dates <= np.datetime64(last))
     ridx = np.flatnonzero(rows)
-    yr = (p.dates >= np.datetime64("2011-01-01")) & rows
+    yr = (p.dates >= np.datetime64(members[0])) & (p.dates <= np.datetime64(members[1])) & rows
     pcol = np.flatnonzero(p.member[yr].any(axis=0))
     dates = p.dates[ridx]
     ids = [p.ids[c] for c in pcol]
     pos = {s: i for i, s in enumerate(ids)}
     T, N = len(dates), len(ids)
-    ec = M.early_closes(FIRST.year, LAST.year)
+    ec = M.early_closes(first.year, last.year)
     early = np.array([d in ec for d in dates.astype(object)])
     a: dict[str, np.ndarray] = {}
 
@@ -337,8 +448,8 @@ def build(root: Path = ROOT) -> Path:
 
     # tick-trade summary
     tr = (
-        TR.scan(range(FIRST.year, LAST.year + 1))
-        .filter(pl.col("session_date").is_between(FIRST, LAST))
+        TR.scan(range(first.year, last.year + 1))
+        .filter(pl.col("session_date").is_between(first, last))
         .select("security_id", "ticker", "session_date", *TRADE_COLS, "listing_exchange",
                 "open_auction_time", "close_auction_time", "close_auction_source")
         .collect()
@@ -376,7 +487,7 @@ def build(root: Path = ROOT) -> Path:
     # pre-market
     pm_last = np.full((T, N), np.nan, np.float32)
     pm_vol = np.zeros((T, N), np.float32)
-    for y in range(FIRST.year, LAST.year + 1):
+    for y in range(first.year, last.year + 1):
         df = _premarket(y, ids)
         r, c = _index(df, dates, pos)
         pm_last = np.where(np.isnan(pm_last), _fill(r, c, df["pm_last"].to_numpy(), (T, N)),
@@ -388,7 +499,7 @@ def build(root: Path = ROOT) -> Path:
     for f in ("po_n", "po_vol"):
         a[f] = np.zeros((T, N), np.float32)
     a["po_vwap"] = np.full((T, N), np.nan, np.float32)
-    for y in range(FIRST.year, LAST.year + 1):
+    for y in range(first.year, last.year + 1):
         df = _preopen(y, ids)
         r, c = _index(df, dates, pos)
         ok = (r >= 0) & (c >= 0)
@@ -408,7 +519,7 @@ def build(root: Path = ROOT) -> Path:
     k1500, k1530, k1545 = B.bucket_of("15:00"), B.bucket_of("15:30"), B.bucket_of("15:45")
     k1525, k1540 = B.bucket_of("15:25"), B.bucket_of("15:40")
     spy["c1540"] = np.full(T, np.nan)
-    for y in range(max(FIRST.year, B.years_built()[0]), LAST.year + 1):
+    for y in range(max(first.year, B.years_built()[0]), last.year + 1):
         b = B.load_year(y)
         rr = np.searchsorted(dates, b.dates)
         cc = np.array([pos.get(s, -1) for s in b.ids])
@@ -433,8 +544,8 @@ def build(root: Path = ROOT) -> Path:
         spy["c1540"][rr] = np.where(ln, np.nan, cl[:, k1540, h])
         log.info("bars %d done", y)
 
-    a["nw_on"], a["nw_day"] = _news(dates, early, pos, T, N)
-    a["earn"] = _earnings(dates, pos, T, N)
+    a["nw_on"], a["nw_day"] = _news(dates, early, pos, T, N, first, last)
+    a["earn"] = _earnings(dates, pos, T, N, first, last)
     a["shares_out"], a["shares_since"] = _shares(dates, ids)
 
     root.mkdir(parents=True, exist_ok=True)
@@ -445,7 +556,9 @@ def build(root: Path = ROOT) -> Path:
     for f, v in spy.items():
         np.save(root / f"spy_{f}.npy", v)
     meta = {"version": VERSION, "ids": ids, "pcol": [int(x) for x in pcol], "fields": sorted(a),
-            "spy": sorted(spy), "first": FIRST.isoformat(), "last": LAST.isoformat()}  # fmt: skip
+            "spy": sorted(spy), "first": first.isoformat(), "last": last.isoformat()}  # fmt: skip
+    if (first, last, members) != (FIRST, LAST, _members_default(FIRST, LAST)):
+        meta["members"] = [members[0].isoformat(), members[1].isoformat()]
     (root / "meta.json").write_text(json.dumps(meta))
     log.info("auction dataset: %s", root)
     return root

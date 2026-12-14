@@ -45,6 +45,7 @@ import numpy as np
 import polars as pl
 
 from veyra.research import panel as P
+from veyra.research import ph
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import costs as C
 from veyra.research.intraday import events as E
@@ -142,8 +143,10 @@ def xs_demean(x: np.ndarray, ok: np.ndarray) -> np.ndarray:
 class View:
     """Derived (T, N) float64 arrays of the dataset, computed once."""
 
-    def __init__(self, ad: AD.AData | None = None):
-        self.ad = ad or AD.load()
+    def __init__(self, ad: AD.AData | None = None, window: str = "is", allow_ph: bool = False):
+        ph.require(window, allow_ph)
+        self.window = window  # the dataset's window ("ph": the PH build, 2018-2021)
+        self.ad = ad or AD.load_window(window, allow_ph)
         a = self.ad
         self.dates = a.dates
         self.member = np.asarray(a.member) > 0
@@ -274,10 +277,10 @@ def trade_log(v: View, sig: np.ndarray, leg: str, hedge: bool = True,
 def evaluate(v: View, sig: np.ndarray, leg: str, name: str, idea: str = "",
              params: dict | None = None, hedge: bool = True, log: bool = True,
              window: str = "is", cm: C.CostModel | None = None,
-             family: str = FAMILY) -> E.Result:  # fmt: skip
-    """Trade log -> ``events.Result`` (and one ``log_run`` entry under ``family``)."""
-    if window != "is":
-        raise ValueError("research window is in-sample only")
+             family: str = FAMILY, allow_ph: bool = False) -> E.Result:  # fmt: skip
+    """Trade log -> ``events.Result`` (and one ``log_run`` entry under ``family``).
+    ``window="ph"`` needs ``allow_ph=True`` and a view of the PH dataset."""
+    _check_window(v, window, allow_ph)
     cm = cm or C.CostModel()
     spec = AuctionSpec(exit="next_open" if leg == "on" else "close", entry="auction",
                        hedge="SPY" if hedge else None, cost=cm, leg=leg)  # fmt: skip
@@ -286,8 +289,23 @@ def evaluate(v: View, sig: np.ndarray, leg: str, name: str, idea: str = "",
     sess = v.dates[(v.dates >= np.datetime64(a0)) & (v.dates <= np.datetime64(a1))]
     res = E.summarise(name, spec, tl, sess, 0)
     if log:
-        E.log_run(res, family, idea or name, {"leg": leg, "hedge": hedge, **(params or {})})
+        E.log_run(res, family, idea or name, {"leg": leg, "hedge": hedge, **(params or {})},
+                  window=window)  # fmt: skip
     return res
+
+
+def _check_window(v: View, window: str, allow_ph: bool = False) -> None:
+    """``window`` is allowed (``"ph"`` needs ``allow_ph``) and matches ``v``'s dataset: the
+    in-sample window only on a dataset that ends by 2019 (the in-sample build), the PH only on
+    the PH build (``View(window="ph")``), which covers 2020-2021."""
+    a0, a1 = ph.require(window, allow_ph)
+    if getattr(v, "window", "is") != window:
+        raise ValueError(f"a {getattr(v, 'window', 'is')!r} view evaluated on {window!r}")
+    if window == "is" and v.dates[-1] > np.datetime64(a1):
+        raise ValueError(f"the in-sample window on a dataset reaching {v.dates[-1]}")
+    if window == "ph" and not (v.dates[0] < np.datetime64(a0) and v.dates[-1] >= np.datetime64(a1)):
+        raise ValueError(f"the view's dataset ({v.dates[0]} .. {v.dates[-1]}) does not cover "
+                         f"the {window!r} window")  # fmt: skip
 
 
 def _cum(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -328,7 +346,8 @@ def hold_returns(v: View, d0: np.ndarray, d1: np.ndarray, j: np.ndarray, entry: 
 
 def hold_log(v: View, d0, d1, j, side, entry: str = "close", exit: str = "open",
              hedge: bool = True, cm: C.CostModel | None = None, tag=None,
-             max_abs: float = 0.25) -> pl.DataFrame:  # fmt: skip
+             max_abs: float = 0.25, window: str = "is",
+             allow_ph: bool = False) -> pl.DataFrame:  # fmt: skip
     """Trade log of auction-to-auction holds: enter at the ``entry`` auction ("close" /
     "open") of session row ``d0``, exit at the ``exit`` auction of row ``d1`` (``d1 >= d0``;
     ``d1 > d0`` unless open -> close), one row per (d0, d1, j, side). Returns are with splits and
@@ -343,7 +362,9 @@ def hold_log(v: View, d0, d1, j, side, entry: str = "close", exit: str = "open",
     cm = cm or C.CostModel()
     d0, d1, j = (np.asarray(x, dtype=np.int64) for x in (d0, d1, j))
     side = np.asarray(side, dtype=np.float64)
-    a0, a1 = P.WINDOWS["is"]
+    if window != "is":
+        _check_window(v, window, allow_ph)
+    a0, a1 = P.WINDOWS[window]
     ok = (d0 >= 0) & (d1 >= d0) & (d1 < len(v.dates)) & (j >= 0)
     ok &= (v.dates[np.clip(d0, 0, len(v.dates) - 1)] >= np.datetime64(a0)) & (
         v.dates[np.clip(d1, 0, len(v.dates) - 1)] <= np.datetime64(a1)
@@ -499,17 +520,20 @@ def abn_volume(v: View, cut: str = "1545") -> np.ndarray:
 
 def combine(v: View, results: list[E.Result], name: str, idea: str = "",
             params: dict | None = None, log: bool = True,
-            family: str = FAMILY) -> E.Result:  # fmt: skip
+            family: str = FAMILY, window: str = "is",
+            allow_ph: bool = False) -> E.Result:  # fmt: skip
     """One book from several legs' trade logs (e.g. long overnight + short intraday)."""
     tl = pl.concat([r.trades for r in results])
-    a0, a1 = P.WINDOWS["is"]
+    if window != "is":
+        _check_window(v, window, allow_ph)
+    a0, a1 = P.WINDOWS[window]
     sess = v.dates[(v.dates >= np.datetime64(a0)) & (v.dates <= np.datetime64(a1))]
     spec = AuctionSpec(exit="close", entry="auction", hedge=results[0].spec.hedge,
                        cost=results[0].spec.cost, leg="cc")  # fmt: skip
     res = E.summarise(name, spec, tl, sess, 0)
     if log:
         E.log_run(res, family, idea or name, {"combined": [r.name for r in results],
-                                              **(params or {})})  # fmt: skip
+                                              **(params or {})}, window=window)  # fmt: skip
     return res
 
 
@@ -644,12 +668,15 @@ CANDIDATES = {
 }
 
 
-def run_candidate(v: View, key: str, log: bool = False, **overrides) -> E.Result:
+def run_candidate(v: View, key: str, log: bool = False, window: str = "is",
+                  allow_ph: bool = False, **overrides) -> E.Result:  # fmt: skip
     """Re-run a report candidate (``log=False`` by default: these configurations were logged
     when first run). ``overrides`` replace the candidate's keyword arguments (e.g.
-    ``cut="1545"`` for the composite as first run)."""
+    ``cut="1545"`` for the composite as first run). ``window="ph"`` (``allow_ph=True``, a view
+    of the PH dataset) runs the frozen definition on 2020-2021."""
     fn, kw = CANDIDATES[key]
     kw = {**kw, **overrides}
     legs = fn(v, **kw)
-    res = [evaluate(v, s, leg, f"{key} {leg}", key, kw, log=log) for leg, s in legs]
-    return res[0] if len(res) == 1 else combine(v, res, key, key, kw, log=log)
+    w = {"window": window, "allow_ph": allow_ph}
+    res = [evaluate(v, s, leg, f"{key} {leg}", key, kw, log=log, **w) for leg, s in legs]
+    return res[0] if len(res) == 1 else combine(v, res, key, key, kw, log=log, **w)

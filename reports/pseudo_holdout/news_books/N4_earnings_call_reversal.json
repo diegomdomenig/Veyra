@@ -1,0 +1,37 @@
+{
+ "book": "N4 earnings-call reversal",
+ "commit": "8a9eeae+dirty:617c9723",
+ "frozen": {
+  "headline_window": "[t_r+5, t_r+30) min",
+  "call_window": "[t_r+90, t_r+120) min",
+  "pre_open": "[08:55, 09:25)",
+  "t_r": "Benzinga time refined by the 8-K 2.02 acceptance (-180..+30 min: min; +30..+180: 8-K - 15 min), clipped to 09:10 of d",
+  "min_trades_window": 3,
+  "frac": 0.5,
+  "min_c": 1.0,
+  "min_vol": 0.002,
+  "scale": "trailing 63-session overnight-auction sigma (through d-1)",
+  "trade": "MOO d -> MOC d, SPY-hedged, 1 bp/auction side",
+  "side": "sign of the call move"
+ },
+ "rows": [
+  {
+   "name": "i16_call",
+   "n": 312,
+   "per_day": 0.6178217821782178,
+   "gross_bps": 45.851611815701254,
+   "t": 1.3177969425998002,
+   "cost_bps": 3.2435897435897436,
+   "net_bps": 42.60802207211151,
+   "hit": 0.5448717948717948,
+   "n_2020": 149,
+   "gross_bps_2020": 34.42985241037538,
+   "net_bps_2020": 31.26206717547606,
+   "t_2020": 1.314648949549476,
+   "n_2021": 163,
+   "gross_bps_2021": 56.29236121075373,
+   "net_bps_2021": 52.979477775170906,
+   "t_2021": 0.5710172885263181
+  }
+ ]
+}

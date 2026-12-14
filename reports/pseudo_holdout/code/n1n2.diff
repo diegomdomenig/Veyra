@@ -1,0 +1,2661 @@
+# code of the PH run 'n1n2', commit 8a9eeae+dirty:617c9723
+diff --git a/src/veyra/research/intraday/alphas/_auction_data.py b/src/veyra/research/intraday/alphas/_auction_data.py
+index 39e855b..40c338e 100644
+--- a/src/veyra/research/intraday/alphas/_auction_data.py
++++ b/src/veyra/research/intraday/alphas/_auction_data.py
+@@ -48,6 +48,14 @@ Fields (row d = session d; "known" says when a decision may use the value):
+ ``VERSION`` 2 (2026-12-13) added the 15:40 fields, the pre-open tape, the listing exchange and
+ print times, the retail share, splits, dividends, market cap and share counts; every version-1
+ field is unchanged. Each version is built in its own directory.
++
++**Pseudo-holdout dataset.** ``build_ph()`` builds the same fields over sessions 2018-01-02 ..
++2021-12-31 (two years of look-back history before the 2020-21 pseudo-holdout, as 2010-2011
++precede the 2012 in-sample start) and the securities that were universe members in 2019-2021,
++into ``root_for("ph")`` (``data/research/intraday/ph/auction/v2``). ``load_window("ph",
++allow_ph=True)`` maps it. The in-sample root only ever holds the in-sample build, a PH root only
++a build whose last session is 2021-12-31 at the latest, and ``load(build_missing=True)`` builds
++nothing but the in-sample dataset into the in-sample root.
+ """
+ 
+ from __future__ import annotations
+@@ -56,19 +64,39 @@ import json
+ import logging
+ import warnings
+ from dataclasses import dataclass
+-from datetime import date, time
++from datetime import date, time, timedelta
+ from pathlib import Path
+ 
+ import numpy as np
+ import polars as pl
+ 
+ from veyra import config
++from veyra.research import ph
+ 
+ log = logging.getLogger(__name__)
+ 
+ VERSION = 2  # 2: 15:40 fields, pre-open tape, listing exchange, print times, corporate actions
+ ROOT = config.DATA_DIR / "research" / "intraday" / "auction" / f"v{VERSION}"
+ FIRST, LAST = date(2010, 1, 4), date(2019, 12, 31)  # never read 2020+ here
++PH_FIRST, PH_LAST = date(2018, 1, 2), ph.PH_END  # the pseudo-holdout build (2022+ sealed)
++
++
++def root_for(window: str = "is") -> Path:
++    """The dataset directory of a window: ``ROOT`` for ``"is"``, its PH twin
++    (``data/research/intraday/ph/auction/v2``) for ``"ph"``."""
++    return ph.cache_root(ROOT, window)
++
++
++def _same(a: Path, b: Path) -> bool:
++    return Path(a).resolve() == Path(b).resolve()
++
++
++def _members_default(first: date, last: date) -> tuple[date, date]:
++    """Member columns: securities in the universe at any session from Jan 1 of the year after
++    ``first`` to ``last`` (in-sample: 2011-2019)."""
++    return date(first.year + 1, 1, 1), last
++
++
+ NEWS_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
+ EARNINGS = config.DATA_DIR / "clean" / "benzinga" / "earnings.parquet"
+ RAW_MIN = config.DATA_DIR / "raw" / "minute"
+@@ -113,21 +141,53 @@ class AData:
+ 
+ def load(root: Path = ROOT, build_missing: bool = True) -> AData:
+     """Memory-map the dataset; build it first (``build_missing``) when it is missing or from
+-    another ``VERSION``."""
++    another ``VERSION``. Only the in-sample dataset is ever built here, and only into ``ROOT``:
++    a missing dataset at any other root (the PH root included) raises ``FileNotFoundError``
++    (build that with ``build_ph()``). A dataset whose last session is 2022 or later is refused,
++    and so is anything but the in-sample build at ``ROOT``."""
+     meta_path = root / "meta.json"
+     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+     if meta.get("version") != VERSION:
+         if not build_missing:
+             raise FileNotFoundError(f"auction dataset v{VERSION} not built at {root}")
++        if not _same(root, ROOT):
++            raise FileNotFoundError(
++                f"auction dataset v{VERSION} not built at {root}; only the in-sample root "
++                f"{ROOT} is built automatically (the PH dataset: build_ph())"
++            )
+         log.warning("auction dataset v%s missing at %s: building it", VERSION, root)
+         build(root)
+         meta = json.loads(meta_path.read_text())
++    ph.guard(meta.get("last"), f"auction dataset at {root}")
++    if _same(root, ROOT) and meta.get("last") not in (None, LAST.isoformat()):
++        raise PermissionError(f"{root} holds a dataset to {meta['last']}, not the in-sample one")
+     a = {f: np.load(root / f"{f}.npy", mmap_mode="r") for f in meta["fields"]}
+     spy = {f: np.load(root / f"spy_{f}.npy") for f in meta["spy"]}
+-    return AData(np.load(root / "dates.npy"), meta["ids"], np.array(meta["pcol"]), a, spy,
++    dates = ph.guard(np.load(root / "dates.npy"), f"auction dataset at {root}")
++    return AData(dates, meta["ids"], np.array(meta["pcol"]), a, spy,
+                  np.load(root / "early.npy"))  # fmt: skip
+ 
+ 
++def load_window(window: str = "is", allow_ph: bool = False) -> AData:
++    """The dataset of a window: ``load()`` for ``"is"``; for ``"ph"`` (needs ``allow_ph``) the
++    PH build, which must exist (never built here), end on 2021-12-31 and start at least 253
++    sessions before 2020-01-02 (look-back history for 252-session signals)."""
++    ph.require(window, allow_ph)
++    if window == "is":
++        return load()
++    root = root_for("ph")
++    meta_path = root / "meta.json"
++    if not meta_path.exists():
++        raise FileNotFoundError(f"PH auction dataset not built at {root}: run build_ph()")
++    meta = json.loads(meta_path.read_text())
++    if meta.get("last") != PH_LAST.isoformat():
++        raise ValueError(f"PH auction dataset ends {meta.get('last')}, not {PH_LAST}")
++    ad = load(root, build_missing=False)
++    if int(np.sum(ad.dates < np.datetime64(ph.PH_START))) < 253:
++        raise ValueError("PH auction dataset has fewer than 253 sessions before 2020-01-02")
++    return ad
++
++
+ def _fill(rows: np.ndarray, cols: np.ndarray, vals: np.ndarray, shape) -> np.ndarray:
+     out = np.full(shape, np.nan, np.float32)
+     ok = (rows >= 0) & (cols >= 0)
+@@ -227,14 +287,23 @@ def _minutes(t: pl.Series) -> np.ndarray:
+     return (t.dt.hour().cast(pl.Float64) * 60 + t.dt.minute() + t.dt.second() / 60).to_numpy()
+ 
+ 
+-def _news(dates: np.ndarray, early: np.ndarray, pos: dict[str, int], T: int, N: int):
++def _news(
++    dates: np.ndarray,
++    early: np.ndarray,
++    pos: dict[str, int],
++    T: int,
++    N: int,
++    first: date = FIRST,
++    last: date = LAST,
++):
+     """(T, N) article counts: overnight (prev close - 20 min .. 09:25) and day (09:25 ..
+-    close - 20 min)."""
++    close - 20 min), from articles dated ``first`` - 15 days .. ``last``."""
++    ph.guard(last, "news cut")
+     nt = (
+         pl.scan_parquet(NEWS_TICKERS)
+         .filter(pl.col("n_tickers") <= 2)
+         .with_columns(pl.col("published").dt.convert_time_zone("America/New_York").alias("ny"))
+-        .filter(pl.col("ny").dt.date().is_between(date(2009, 12, 20), LAST))
++        .filter(pl.col("ny").dt.date().is_between(first - timedelta(days=15), last))
+         .select("security_id", "ny")
+         .collect()
+     )
+@@ -258,10 +327,13 @@ def _news(dates: np.ndarray, early: np.ndarray, pos: dict[str, int], T: int, N:
+     return nw_on, nw_day
+ 
+ 
+-def _earnings(dates: np.ndarray, pos: dict[str, int], T: int, N: int) -> np.ndarray:
++def _earnings(
++    dates: np.ndarray, pos: dict[str, int], T: int, N: int, first: date = FIRST, last: date = LAST
++) -> np.ndarray:
++    ph.guard(last, "earnings cut")
+     e = (
+         pl.scan_parquet(EARNINGS)
+-        .filter(pl.col("known_best").is_between(FIRST, LAST), pl.col("security_id").is_not_null())
++        .filter(pl.col("known_best").is_between(first, last), pl.col("security_id").is_not_null())
+         .select("security_id", "date", "time", "known_best")
+         .collect()
+     )
+@@ -300,7 +372,46 @@ def _shares(dates: np.ndarray, ids: list[str]) -> tuple[np.ndarray, np.ndarray]:
+     return vals.astype(np.float32), since.astype(np.float32)
+ 
+ 
+-def build(root: Path = ROOT) -> Path:
++def build(
++    root: Path = ROOT,
++    first: date = FIRST,
++    last: date = LAST,
++    members: tuple[date, date] | None = None,
++) -> Path:
++    """Build the dataset over sessions ``first`` .. ``last`` with the securities that were
++    universe members at any session in ``members`` (default: Jan 1 of the year after ``first``
++    .. ``last``) into ``root``. The in-sample root takes only the in-sample build (the
++    defaults); a build reaching past 2019 must go under the PH root (``data/research/intraday/
++    ph``), and nothing may reach 2022."""
++    ph.guard(last, "auction dataset last session")
++    members = members or _members_default(first, last)
++    ph.guard(members[1], "auction dataset member range")
++    if _same(root, ROOT) and (first, last, members) != (FIRST, LAST, _members_default(FIRST, LAST)):
++        raise PermissionError(f"{ROOT} holds only the in-sample build ({FIRST} .. {LAST})")
++    if last > LAST and not _under_ph(root):
++        raise PermissionError(
++            f"a dataset reaching {last} must be built under the PH root {ph.root()}"
++        )
++    if _under_ph(root) and last < ph.PH_START:
++        raise PermissionError(f"the PH root {ph.root()} takes only builds reaching 2020-21")
++    return _build(root, first, last, members)
++
++
++def _under_ph(root: Path) -> bool:
++    try:
++        Path(root).resolve().relative_to(ph.root().resolve())
++    except ValueError:
++        return False
++    return True
++
++
++def build_ph() -> Path:
++    """The pseudo-holdout dataset: sessions 2018-01-02 .. 2021-12-31, securities that were
++    members in 2019-2021, at ``root_for("ph")``."""
++    return build(root_for("ph"), PH_FIRST, PH_LAST)
++
++
++def _build(root: Path, first: date, last: date, members: tuple[date, date]) -> Path:
+     from veyra.intraday import minute as M
+     from veyra.intraday import trades as TR
+     from veyra.research import panel as P
+@@ -309,15 +420,15 @@ def build(root: Path = ROOT) -> Path:
+ 
+     slots.acquire_slot()
+     p = P.cached()
+-    rows = (p.dates >= np.datetime64(FIRST)) & (p.dates <= np.datetime64(LAST))
++    rows = (p.dates >= np.datetime64(first)) & (p.dates <= np.datetime64(last))
+     ridx = np.flatnonzero(rows)
+-    yr = (p.dates >= np.datetime64("2011-01-01")) & rows
++    yr = (p.dates >= np.datetime64(members[0])) & (p.dates <= np.datetime64(members[1])) & rows
+     pcol = np.flatnonzero(p.member[yr].any(axis=0))
+     dates = p.dates[ridx]
+     ids = [p.ids[c] for c in pcol]
+     pos = {s: i for i, s in enumerate(ids)}
+     T, N = len(dates), len(ids)
+-    ec = M.early_closes(FIRST.year, LAST.year)
++    ec = M.early_closes(first.year, last.year)
+     early = np.array([d in ec for d in dates.astype(object)])
+     a: dict[str, np.ndarray] = {}
+ 
+@@ -337,8 +448,8 @@ def build(root: Path = ROOT) -> Path:
+ 
+     # tick-trade summary
+     tr = (
+-        TR.scan(range(FIRST.year, LAST.year + 1))
+-        .filter(pl.col("session_date").is_between(FIRST, LAST))
++        TR.scan(range(first.year, last.year + 1))
++        .filter(pl.col("session_date").is_between(first, last))
+         .select("security_id", "ticker", "session_date", *TRADE_COLS, "listing_exchange",
+                 "open_auction_time", "close_auction_time", "close_auction_source")
+         .collect()
+@@ -376,7 +487,7 @@ def build(root: Path = ROOT) -> Path:
+     # pre-market
+     pm_last = np.full((T, N), np.nan, np.float32)
+     pm_vol = np.zeros((T, N), np.float32)
+-    for y in range(FIRST.year, LAST.year + 1):
++    for y in range(first.year, last.year + 1):
+         df = _premarket(y, ids)
+         r, c = _index(df, dates, pos)
+         pm_last = np.where(np.isnan(pm_last), _fill(r, c, df["pm_last"].to_numpy(), (T, N)),
+@@ -388,7 +499,7 @@ def build(root: Path = ROOT) -> Path:
+     for f in ("po_n", "po_vol"):
+         a[f] = np.zeros((T, N), np.float32)
+     a["po_vwap"] = np.full((T, N), np.nan, np.float32)
+-    for y in range(FIRST.year, LAST.year + 1):
++    for y in range(first.year, last.year + 1):
+         df = _preopen(y, ids)
+         r, c = _index(df, dates, pos)
+         ok = (r >= 0) & (c >= 0)
+@@ -408,7 +519,7 @@ def build(root: Path = ROOT) -> Path:
+     k1500, k1530, k1545 = B.bucket_of("15:00"), B.bucket_of("15:30"), B.bucket_of("15:45")
+     k1525, k1540 = B.bucket_of("15:25"), B.bucket_of("15:40")
+     spy["c1540"] = np.full(T, np.nan)
+-    for y in range(max(FIRST.year, B.years_built()[0]), LAST.year + 1):
++    for y in range(max(first.year, B.years_built()[0]), last.year + 1):
+         b = B.load_year(y)
+         rr = np.searchsorted(dates, b.dates)
+         cc = np.array([pos.get(s, -1) for s in b.ids])
+@@ -433,8 +544,8 @@ def build(root: Path = ROOT) -> Path:
+         spy["c1540"][rr] = np.where(ln, np.nan, cl[:, k1540, h])
+         log.info("bars %d done", y)
+ 
+-    a["nw_on"], a["nw_day"] = _news(dates, early, pos, T, N)
+-    a["earn"] = _earnings(dates, pos, T, N)
++    a["nw_on"], a["nw_day"] = _news(dates, early, pos, T, N, first, last)
++    a["earn"] = _earnings(dates, pos, T, N, first, last)
+     a["shares_out"], a["shares_since"] = _shares(dates, ids)
+ 
+     root.mkdir(parents=True, exist_ok=True)
+@@ -445,7 +556,9 @@ def build(root: Path = ROOT) -> Path:
+     for f, v in spy.items():
+         np.save(root / f"spy_{f}.npy", v)
+     meta = {"version": VERSION, "ids": ids, "pcol": [int(x) for x in pcol], "fields": sorted(a),
+-            "spy": sorted(spy), "first": FIRST.isoformat(), "last": LAST.isoformat()}  # fmt: skip
++            "spy": sorted(spy), "first": first.isoformat(), "last": last.isoformat()}  # fmt: skip
++    if (first, last, members) != (FIRST, LAST, _members_default(FIRST, LAST)):
++        meta["members"] = [members[0].isoformat(), members[1].isoformat()]
+     (root / "meta.json").write_text(json.dumps(meta))
+     log.info("auction dataset: %s", root)
+     return root
+diff --git a/src/veyra/research/intraday/alphas/auction.py b/src/veyra/research/intraday/alphas/auction.py
+index f16e4ac..b5bc9de 100644
+--- a/src/veyra/research/intraday/alphas/auction.py
++++ b/src/veyra/research/intraday/alphas/auction.py
+@@ -45,6 +45,7 @@ import numpy as np
+ import polars as pl
+ 
+ from veyra.research import panel as P
++from veyra.research import ph
+ from veyra.research.intraday import bars as B
+ from veyra.research.intraday import costs as C
+ from veyra.research.intraday import events as E
+@@ -142,8 +143,10 @@ def xs_demean(x: np.ndarray, ok: np.ndarray) -> np.ndarray:
+ class View:
+     """Derived (T, N) float64 arrays of the dataset, computed once."""
+ 
+-    def __init__(self, ad: AD.AData | None = None):
+-        self.ad = ad or AD.load()
++    def __init__(self, ad: AD.AData | None = None, window: str = "is", allow_ph: bool = False):
++        ph.require(window, allow_ph)
++        self.window = window  # the dataset's window ("ph": the PH build, 2018-2021)
++        self.ad = ad or AD.load_window(window, allow_ph)
+         a = self.ad
+         self.dates = a.dates
+         self.member = np.asarray(a.member) > 0
+@@ -274,10 +277,10 @@ def trade_log(v: View, sig: np.ndarray, leg: str, hedge: bool = True,
+ def evaluate(v: View, sig: np.ndarray, leg: str, name: str, idea: str = "",
+              params: dict | None = None, hedge: bool = True, log: bool = True,
+              window: str = "is", cm: C.CostModel | None = None,
+-             family: str = FAMILY) -> E.Result:  # fmt: skip
+-    """Trade log -> ``events.Result`` (and one ``log_run`` entry under ``family``)."""
+-    if window != "is":
+-        raise ValueError("research window is in-sample only")
++             family: str = FAMILY, allow_ph: bool = False) -> E.Result:  # fmt: skip
++    """Trade log -> ``events.Result`` (and one ``log_run`` entry under ``family``).
++    ``window="ph"`` needs ``allow_ph=True`` and a view of the PH dataset."""
++    _check_window(v, window, allow_ph)
+     cm = cm or C.CostModel()
+     spec = AuctionSpec(exit="next_open" if leg == "on" else "close", entry="auction",
+                        hedge="SPY" if hedge else None, cost=cm, leg=leg)  # fmt: skip
+@@ -286,10 +289,25 @@ def evaluate(v: View, sig: np.ndarray, leg: str, name: str, idea: str = "",
+     sess = v.dates[(v.dates >= np.datetime64(a0)) & (v.dates <= np.datetime64(a1))]
+     res = E.summarise(name, spec, tl, sess, 0)
+     if log:
+-        E.log_run(res, family, idea or name, {"leg": leg, "hedge": hedge, **(params or {})})
++        E.log_run(res, family, idea or name, {"leg": leg, "hedge": hedge, **(params or {})},
++                  window=window)  # fmt: skip
+     return res
+ 
+ 
++def _check_window(v: View, window: str, allow_ph: bool = False) -> None:
++    """``window`` is allowed (``"ph"`` needs ``allow_ph``) and matches ``v``'s dataset: the
++    in-sample window only on a dataset that ends by 2019 (the in-sample build), the PH only on
++    the PH build (``View(window="ph")``), which covers 2020-2021."""
++    a0, a1 = ph.require(window, allow_ph)
++    if getattr(v, "window", "is") != window:
++        raise ValueError(f"a {getattr(v, 'window', 'is')!r} view evaluated on {window!r}")
++    if window == "is" and v.dates[-1] > np.datetime64(a1):
++        raise ValueError(f"the in-sample window on a dataset reaching {v.dates[-1]}")
++    if window == "ph" and not (v.dates[0] < np.datetime64(a0) and v.dates[-1] >= np.datetime64(a1)):
++        raise ValueError(f"the view's dataset ({v.dates[0]} .. {v.dates[-1]}) does not cover "
++                         f"the {window!r} window")  # fmt: skip
++
++
+ def _cum(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+     """Cumulative sums of log(1 + x) and of missing values down the rows, each with a leading
+     zero row: the log return over rows (a, b] is ``c[b + 1] - c[a + 1]``, valid where the
+@@ -328,7 +346,8 @@ def hold_returns(v: View, d0: np.ndarray, d1: np.ndarray, j: np.ndarray, entry:
+ 
+ def hold_log(v: View, d0, d1, j, side, entry: str = "close", exit: str = "open",
+              hedge: bool = True, cm: C.CostModel | None = None, tag=None,
+-             max_abs: float = 0.25) -> pl.DataFrame:  # fmt: skip
++             max_abs: float = 0.25, window: str = "is",
++             allow_ph: bool = False) -> pl.DataFrame:  # fmt: skip
+     """Trade log of auction-to-auction holds: enter at the ``entry`` auction ("close" /
+     "open") of session row ``d0``, exit at the ``exit`` auction of row ``d1`` (``d1 >= d0``;
+     ``d1 > d0`` unless open -> close), one row per (d0, d1, j, side). Returns are with splits and
+@@ -343,7 +362,9 @@ def hold_log(v: View, d0, d1, j, side, entry: str = "close", exit: str = "open",
+     cm = cm or C.CostModel()
+     d0, d1, j = (np.asarray(x, dtype=np.int64) for x in (d0, d1, j))
+     side = np.asarray(side, dtype=np.float64)
+-    a0, a1 = P.WINDOWS["is"]
++    if window != "is":
++        _check_window(v, window, allow_ph)
++    a0, a1 = P.WINDOWS[window]
+     ok = (d0 >= 0) & (d1 >= d0) & (d1 < len(v.dates)) & (j >= 0)
+     ok &= (v.dates[np.clip(d0, 0, len(v.dates) - 1)] >= np.datetime64(a0)) & (
+         v.dates[np.clip(d1, 0, len(v.dates) - 1)] <= np.datetime64(a1)
+@@ -499,17 +520,20 @@ def abn_volume(v: View, cut: str = "1545") -> np.ndarray:
+ 
+ def combine(v: View, results: list[E.Result], name: str, idea: str = "",
+             params: dict | None = None, log: bool = True,
+-            family: str = FAMILY) -> E.Result:  # fmt: skip
++            family: str = FAMILY, window: str = "is",
++            allow_ph: bool = False) -> E.Result:  # fmt: skip
+     """One book from several legs' trade logs (e.g. long overnight + short intraday)."""
+     tl = pl.concat([r.trades for r in results])
+-    a0, a1 = P.WINDOWS["is"]
++    if window != "is":
++        _check_window(v, window, allow_ph)
++    a0, a1 = P.WINDOWS[window]
+     sess = v.dates[(v.dates >= np.datetime64(a0)) & (v.dates <= np.datetime64(a1))]
+     spec = AuctionSpec(exit="close", entry="auction", hedge=results[0].spec.hedge,
+                        cost=results[0].spec.cost, leg="cc")  # fmt: skip
+     res = E.summarise(name, spec, tl, sess, 0)
+     if log:
+         E.log_run(res, family, idea or name, {"combined": [r.name for r in results],
+-                                              **(params or {})})  # fmt: skip
++                                              **(params or {})}, window=window)  # fmt: skip
+     return res
+ 
+ 
+@@ -644,12 +668,15 @@ CANDIDATES = {
+ }
+ 
+ 
+-def run_candidate(v: View, key: str, log: bool = False, **overrides) -> E.Result:
++def run_candidate(v: View, key: str, log: bool = False, window: str = "is",
++                  allow_ph: bool = False, **overrides) -> E.Result:  # fmt: skip
+     """Re-run a report candidate (``log=False`` by default: these configurations were logged
+     when first run). ``overrides`` replace the candidate's keyword arguments (e.g.
+-    ``cut="1545"`` for the composite as first run)."""
++    ``cut="1545"`` for the composite as first run). ``window="ph"`` (``allow_ph=True``, a view
++    of the PH dataset) runs the frozen definition on 2020-2021."""
+     fn, kw = CANDIDATES[key]
+     kw = {**kw, **overrides}
+     legs = fn(v, **kw)
+-    res = [evaluate(v, s, leg, f"{key} {leg}", key, kw, log=log) for leg, s in legs]
+-    return res[0] if len(res) == 1 else combine(v, res, key, key, kw, log=log)
++    w = {"window": window, "allow_ph": allow_ph}
++    res = [evaluate(v, s, leg, f"{key} {leg}", key, kw, log=log, **w) for leg, s in legs]
++    return res[0] if len(res) == 1 else combine(v, res, key, key, kw, log=log, **w)
+diff --git a/src/veyra/research/intraday/alphas/eod.py b/src/veyra/research/intraday/alphas/eod.py
+index 77f6be5..580857b 100644
+--- a/src/veyra/research/intraday/alphas/eod.py
++++ b/src/veyra/research/intraday/alphas/eod.py
+@@ -60,6 +60,7 @@ import polars as pl
+ 
+ from veyra import config
+ from veyra.research import panel as P
++from veyra.research import ph
+ from veyra.research.intraday import bars as B
+ from veyra.research.intraday import calibrate as CAL
+ from veyra.research.intraday import costs as C
+@@ -305,7 +306,7 @@ def _vix_prev(dates: np.ndarray) -> np.ndarray:
+     """(D,) VIX close known by each session (the previous close)."""
+     v = (
+         pl.scan_parquet(MACRO / "cboe.parquet")
+-        .filter(pl.col("index") == "VIX")
++        .filter((pl.col("index") == "VIX") & (pl.col("known") < ph.HARD_STOP))  # 2022+ sealed
+         .select("known", "close")
+         .collect()
+         .sort("known")
+diff --git a/src/veyra/research/intraday/alphas/news.py b/src/veyra/research/intraday/alphas/news.py
+index b564c15..81804b7 100644
+--- a/src/veyra/research/intraday/alphas/news.py
++++ b/src/veyra/research/intraday/alphas/news.py
+@@ -50,12 +50,14 @@ import logging
+ import re
+ import warnings
+ from datetime import date
++from pathlib import Path
+ 
+ import numpy as np
+ import polars as pl
+ 
+ from veyra import config
+ from veyra.research import panel as P
++from veyra.research import ph
+ from veyra.research.intraday import bars as B
+ from veyra.research.intraday import costs as C
+ from veyra.research.intraday import events as E
+@@ -758,13 +760,19 @@ def _prev_close(b: B.Bars, p: P.Panel) -> np.ndarray:
+ 
+ 
+ def build(years: list[int] = IS_YEARS, root=CACHE) -> None:
+-    """Write ``jumps_<y>``, ``opens_<y>``, ``news_<y>`` and ``earnings`` parquet files."""
++    """Write ``jumps_<y>``, ``opens_<y>``, ``news_<y>`` and ``earnings`` parquet files.
++    Years after 2019 (the pseudo-holdout) go only to a PH root (``ph.cache_root(CACHE,
++    "ph")``), never into the in-sample cache; 2022 onwards is refused (``ph.guard``)."""
+     from veyra.research import slots
+ 
++    ph.guard(list(years), "ix_news years")
++    if max(years) > ph.IS_END.year and Path(root).resolve() == CACHE.resolve():
++        raise PermissionError("ix_news: pseudo-holdout years go to ph.cache_root(CACHE, 'ph')")
+     slots.acquire_slot()
+     p = P.cached()
+     root.mkdir(parents=True, exist_ok=True)
+     earn = earnings_releases(date(min(years) - 1, 12, 1), date(max(years), 12, 31))
++    earn = earn.filter(pl.col("session") < ph.HARD_STOP)  # a 2021-12-31 evening release
+     earn.write_parquet(root / "earnings.parquet")
+     for y in years:
+         arts = load_articles(date(y - 1, 12, 20), date(y, 12, 31))
+@@ -899,19 +907,25 @@ def _extend(df: pl.DataFrame, p: P.Panel, rows: dict, n: int, mkt: np.ndarray) -
+ 
+ def backtest(sets: dict[str, pl.DataFrame], exits=(6, "close", "next_close", "close+5"),
+              idea: str = "", params: dict | None = None, hedge: str | None = "SPY",
+-             years: list[int] = IS_YEARS, log_runs: bool = True, save: bool = True,
+-             cost: C.CostModel | None = None) -> dict[tuple[str, str], E.Result]:  # fmt: skip
++             years: list[int] | None = None, log_runs: bool = True, save: bool = True,
++             cost: C.CostModel | None = None, window: str = "is",
++             allow_ph: bool = False) -> dict[tuple[str, str], E.Result]:  # fmt: skip
+     """Run each event set (columns session, dec_bucket, security_id, side) with each exit.
+     Returns {(set name, exit label): Result}; logs every run (family "news") and saves the
+-    trade logs to ``CACHE/trades/<set>__<exit>.parquet``."""
++    trade logs to ``<cache>/trades/<set>__<exit>.parquet`` (``CACHE`` in-sample, the PH cache
++    root for ``window="ph"``, which needs ``allow_ph=True``). ``years``: default the
++    window's."""
+     from veyra.research import slots
+ 
++    ph.require(window, allow_ph)
++    years = ph.years(window) if years is None else list(years)
++    ph.guard(years, "backtest years")
+     slots.acquire_slot()
+     p = P.cached()
+     risk = C.daily_risk(p)
+     mkt = _market_ret(p)
+     rows = {d: i for i, d in enumerate(p.dates.astype("datetime64[D]").astype(object))}
+-    d0, d1, _ = E._window_years("is")
++    d0, d1, _ = E._window_years(window)
+     cm = cost or C.CostModel()
+     base = [ex for ex in exits if not (isinstance(ex, str) and ex.startswith("close+"))]
+     ext = [int(ex.split("+")[1]) for ex in exits if isinstance(ex, str) and ex.startswith("close+")]
+@@ -942,8 +956,9 @@ def backtest(sets: dict[str, pl.DataFrame], exits=(6, "close", "next_close", "cl
+         prev = b
+     sess = np.concatenate(sessions)
+     out = {}
+-    tdir = CACHE / "trades"
+-    tdir.mkdir(parents=True, exist_ok=True)
++    tdir = ph.cache_root(CACHE, window) / "trades"
++    if save:
++        tdir.mkdir(parents=True, exist_ok=True)
+     for (name, ex), parts in logs.items():
+         if ex == "next_close" and "next_close" not in [str(e) for e in exits]:
+             continue  # only the base of the multi-day exits
+@@ -956,7 +971,7 @@ def backtest(sets: dict[str, pl.DataFrame], exits=(6, "close", "next_close", "cl
+             r.summary["spec"] = r.summary["spec"].replace("next_close", ex)
+         out[(name, ex)] = r
+         if log_runs:
+-            E.log_run(r, FAMILY, idea, {**(params or {}), "set": name, "exit": ex})
++            E.log_run(r, FAMILY, idea, {**(params or {}), "set": name, "exit": ex}, window=window)
+         if save:
+             tr.write_parquet(tdir / f"{name}__{ex.replace('+', 'p')}.parquet")
+     return out
+diff --git a/src/veyra/research/intraday/alphas/r2_auction_orders.py b/src/veyra/research/intraday/alphas/r2_auction_orders.py
+index 241dc99..f6b0d9c 100644
+--- a/src/veyra/research/intraday/alphas/r2_auction_orders.py
++++ b/src/veyra/research/intraday/alphas/r2_auction_orders.py
+@@ -54,6 +54,7 @@ import polars as pl
+ 
+ from veyra import config
+ from veyra.research import panel as P
++from veyra.research import ph
+ from veyra.research.intraday import costs as C
+ from veyra.research.intraday import events as E
+ from veyra.research.intraday.alphas import _auction_data as AD
+@@ -72,7 +73,8 @@ log = logging.getLogger(__name__)
+ 
+ FAMILY = "r2_auction_orders"
+ ROOT = config.DATA_DIR / "research" / "intraday" / "r2_auction_orders"
+-FIRST, LAST = date(2011, 7, 1), date(2019, 12, 31)  # never read 2020+
++FIRST, LAST = date(2011, 7, 1), date(2019, 12, 31)  # never read 2020+ (in-sample root)
++PH_FIRST = date(2019, 7, 1)  # pseudo-holdout build: months 2019-07 .. 2021-12 (PH root only)
+ TICK = 0.01
+ 
+ # minute windows (minute of day, start of the bar)
+@@ -233,13 +235,23 @@ def _months(lo: date = FIRST, hi: date = LAST) -> list[tuple[int, int]]:
+     return out
+ 
+ 
+-def build(root: Path = ROOT, months: list[tuple[int, int]] | None = None) -> Path:
++def build(root: Path = ROOT, months: list[tuple[int, int]] | None = None,
++          ad: AD.AData | None = None, first: date = FIRST, last: date = LAST) -> Path:
+     """Reduce every month to ``root/months/<YYYY-MM>.parquet`` (skips finished months), then
+-    assemble the (T, N, K) arrays aligned to ``_auction_data``."""
+-    months = months or _months()
+-    if any(y >= 2020 for y, _ in months):
++    assemble the (T, N, K) arrays aligned to ``_auction_data`` (``ad``: default the in-sample
++    dataset). Months from 2020 on are refused at the in-sample root; ``build_ph`` builds the
++    pseudo-holdout months into the PH root."""
++    months = months or _months(first, last)
++    if any(y >= 2020 for y, _ in months) and Path(root).resolve() == ROOT.resolve():
+         raise ValueError("research window ends in 2019")
+-    ad = AD.load()
++    ph.guard([y for y, _ in months], "r2_auction_orders months")
++    ph.guard(last, "r2_auction_orders last session")
++    if any(y >= 2020 for y, _ in months) or last > LAST:
++        try:
++            Path(root).resolve().relative_to(ph.root().resolve())
++        except ValueError:
++            raise ValueError(f"months from 2020 on are built only under {ph.root()}") from None
++    ad = ad or AD.load()
+     ids = set(ad.ids)
+     (root / "months").mkdir(parents=True, exist_ok=True)
+     for y, m in months:
+@@ -249,11 +261,19 @@ def build(root: Path = ROOT, months: list[tuple[int, int]] | None = None) -> Pat
+         red = reduce_month(_bars_month(y, m, ids))
+         red.write_parquet(fp)
+         log.info("%d-%02d: %d rows", y, m, red.height)
+-    assemble(root, ad)
++    assemble(root, ad, first, last)
+     return root
+ 
+ 
+-def assemble(root: Path = ROOT, ad: AD.AData | None = None) -> None:
++def build_ph() -> Path:
++    """The pseudo-holdout reductions and arrays: months 2019-07 .. 2021-12, aligned to the PH
++    auction dataset, under ``data/research/intraday/ph/r2_auction_orders``."""
++    ad = AD.load_window("ph", allow_ph=True)
++    return build(ph.cache_root(ROOT, "ph"), ad=ad, first=PH_FIRST, last=ph.PH_END)
++
++
++def assemble(root: Path = ROOT, ad: AD.AData | None = None, first: date = FIRST,
++             last: date = LAST) -> None:
+     """Monthly reductions -> ``p.npy`` (T, N, 30), ``v.npy``, ``o.npy`` (T, N, 21), ``ov.npy``,
+     ``pm_vwap.npy`` / ``pm_vol.npy`` (T, N) and the SPY rows ``spy_*.npy``; plus the trade
+     summary's listing exchange and auction print times."""
+@@ -294,11 +314,11 @@ def assemble(root: Path = ROOT, ad: AD.AData | None = None) -> None:
+     np.save(root / "pm_vol.npy", pm_vol)
+     for key, x in spy.items():
+         np.save(root / f"spy_{key}.npy", x)
+-    _assemble_trades(root, ad)
++    _assemble_trades(root, ad, first, last)
+     (root / "meta.json").write_text(json.dumps({"spy_id": spy_id, "T": T, "N": N}))
+ 
+ 
+-def _assemble_trades(root: Path, ad: AD.AData) -> None:
++def _assemble_trades(root: Path, ad: AD.AData, first: date = FIRST, last: date = LAST) -> None:
+     """Listing exchange, opening and closing auction print times (minutes after midnight)
+     and the closing print's source, aligned to ``_auction_data``."""
+     from veyra.intraday import trades as TR
+@@ -309,10 +329,11 @@ def _assemble_trades(root: Path, ad: AD.AData) -> None:
+     ot = np.full((T, N), np.nan, np.float32)
+     ct = np.full((T, N), np.nan, np.float32)
+     csrc = np.zeros((T, N), np.int8)  # 1 = auction-coded print, 2 = official, 3 = last print
+-    for y in range(FIRST.year, LAST.year + 1):
++    ph.guard(last, "trade summary cut")
++    for y in range(first.year, last.year + 1):
+         tr = (
+             TR.scan([y])
+-            .filter(pl.col("session_date").is_between(FIRST, LAST))
++            .filter(pl.col("session_date").is_between(first, last))
+             .select("security_id", "session_date", "listing_exchange", "open_auction_time",
+                     "close_auction_time", "close_auction_source")
+             .collect()
+@@ -485,7 +506,13 @@ def _at(dates: np.ndarray, minute: np.ndarray) -> pl.Series:
+ class Ctx:
+     """The auction family's ``View`` plus this module's minute arrays and derived fields."""
+ 
+-    def __init__(self, v: A.View | None = None, md: MData | None = None, root: Path = ROOT):
++    def __init__(self, v: A.View | None = None, md: MData | None = None, root: Path = ROOT,
++                 window: str = "is", allow_ph: bool = False):  # fmt: skip
++        ph.require(window, allow_ph)
++        self.window = window
++        if window == "ph":
++            root = ph.cache_root(ROOT, "ph") if root == ROOT else root
++            v = v or A.View(window="ph", allow_ph=True)
+         self.v = v or A.View()
+         self.ad = self.v.ad
+         self.md = md or load(root)
+@@ -620,8 +647,9 @@ class Ctx:
+         return self.get(f"impact{cm.impact_coef}_{cm.notional}", f)
+ 
+ 
+-def build_b5(ctx: Ctx) -> None:
+-    """From the 5-minute panel (2011-2019): per session and name the 09:35-10:00 VWAP
++def build_b5(ctx: Ctx, years: list[int] | None = None) -> None:
++    """From the 5-minute panel (2011-2019; the PH context: 2019-2021): per session and name
++    the 09:35-10:00 VWAP
+     (buckets 1-5), the 10:00-10:05 VWAP (bucket 6), and the quote-calibrated effective
+     half-spread (``costs.calibrated``, without the daily panel: liquidity rank from
+     ``View.dv_rank``) for the half hours 09:30, 10:00 and 15:30; SPY's two VWAPs."""
+@@ -633,7 +661,10 @@ def build_b5(ctx: Ctx) -> None:
+     spy = {k: np.full(T, np.nan) for k in ("vw1", "vw6")}
+     rank = ctx.v.dv_rank
+     prev = None
+-    for y in range(2011, 2020):
++    if years is None:
++        years = list(range(2011, 2020)) if ctx.window == "is" else [2019, 2020, 2021]
++    ph.guard(years, "b5 years")
++    for y in years:
+         b = B.load_year(y)
+         rr = np.searchsorted(ctx.dates, b.dates)
+         cc = np.array([pos.get(int(c), -1) if c >= 0 else -1 for c in b.col])
+@@ -688,7 +719,8 @@ def book(ctx: Ctx, d: np.ndarray, j: np.ndarray, side: np.ndarray, ret: np.ndarr
+     to the batch's net exposure; ``cap_dv``: the dollar volume the $25k is compared with;
+     ``hedge_w``: SPY units per trade (default 1; e.g. the stock's beta)."""
+     cm = cm or C.CostModel()
+-    a0, a1 = P.WINDOWS["is"]
++    window = getattr(ctx, "window", "is")
++    a0, a1 = P.WINDOWS[window]
+     lab = ctx.dates[label_row]
+     keep = (lab >= np.datetime64(a0)) & (lab <= np.datetime64(a1)) & np.isfinite(ret)
+     if hedge_ret is not None:
+@@ -719,7 +751,7 @@ def book(ctx: Ctx, d: np.ndarray, j: np.ndarray, side: np.ndarray, ret: np.ndarr
+                   hedge="SPY" if hedge_ret is not None else None, cost=cm)  # fmt: skip
+     res = E.summarise(name, spec, tl, sess, 0)
+     if log_it:
+-        E.log_run(res, FAMILY, idea or name, params or {})
++        E.log_run(res, FAMILY, idea or name, params or {}, window=window)
+     return res
+ 
+ 
+@@ -735,11 +767,12 @@ def resummarise(ctx: Ctx, res: E.Result, mask: pl.Expr, name: str, hedge_unit_co
+             (pl.col("_net").abs() / pl.col("_cnt") * hedge_unit_cost).alias("cost_hedge"),
+         ).with_columns((pl.col("_cs") + pl.col("cost_hedge")).alias("cost")).with_columns(
+             (pl.col("gross") - pl.col("cost")).alias("net")).drop("_net", "_cnt", "_cs")
+-    a0, a1 = P.WINDOWS["is"]
++    window = getattr(ctx, "window", "is")
++    a0, a1 = P.WINDOWS[window]
+     sess = ctx.dates[(ctx.dates >= np.datetime64(a0)) & (ctx.dates <= np.datetime64(a1))]
+     out = E.summarise(name, res.spec, tl, sess, 0)
+     if log_it:
+-        E.log_run(out, FAMILY, idea or name, params or {})
++        E.log_run(out, FAMILY, idea or name, params or {}, window=window)
+     return out
+ 
+ 
+diff --git a/src/veyra/research/intraday/alphas/r2_earnings.py b/src/veyra/research/intraday/alphas/r2_earnings.py
+index b6924e6..fcaf9eb 100644
+--- a/src/veyra/research/intraday/alphas/r2_earnings.py
++++ b/src/veyra/research/intraday/alphas/r2_earnings.py
+@@ -192,11 +192,15 @@ def window_vwaps(bars: pl.DataFrame, win: pl.DataFrame, key: str = "eid",
+     return out.select(pl.col("_k").alias(key), *exprs)
+ 
+ 
+-def earnings_events(years=YEARS) -> pl.DataFrame:
+-    """Earnings releases (``news.earnings_releases`` cache) reached through the extended-hours
+-    tape ("bmo" / "amc"), reaction sessions in ``years``, with the 8-K acceptance time and the
+-    release anchor ``t_r``."""
+-    e = pl.read_parquet(IX_NEWS / "earnings.parquet").filter(
++def earnings_events(years=YEARS, earn: pl.DataFrame | None = None) -> pl.DataFrame:
++    """Earnings releases (``news.earnings_releases`` cache, or the frame ``earn`` from it)
++    reached through the extended-hours tape ("bmo" / "amc"), reaction sessions in ``years``,
++    with the 8-K acceptance time and the release anchor ``t_r``."""
++    from veyra.research import ph
++
++    ph.guard(list(years), "earnings years")
++    src = pl.read_parquet(IX_NEWS / "earnings.parquet") if earn is None else earn
++    e = src.filter(
+         pl.col("timing").is_in(["bmo", "amc"]),
+         pl.col("session").dt.year().is_between(min(years), max(years)),
+     )
+@@ -219,11 +223,16 @@ def earnings_events(years=YEARS) -> pl.DataFrame:
+     return e.with_row_index("eid").with_columns(pl.col("eid").cast(pl.Int64))
+ 
+ 
+-def build_paths(years=YEARS, root=ROOT) -> pl.DataFrame:
++def build_paths(years=YEARS, root=ROOT, earn: pl.DataFrame | None = None) -> pl.DataFrame:
+     """Per earnings event: the extended-hours VWAP points (``window_vwaps``) for the stock and
+-    for SPY. Cached as ``root/paths.parquet``."""
++    for SPY. Cached as ``root/paths.parquet``. Years after 2019 (the pseudo-holdout) go only
++    to a root other than ``ROOT``, with ``earn`` the PH ``news.earnings_releases`` frame."""
++    from pathlib import Path
++
++    if max(years) > YEARS[-1] and Path(root).resolve() == ROOT.resolve():
++        raise PermissionError("r2_earnings: pseudo-holdout paths never go to the in-sample root")
+     root.mkdir(parents=True, exist_ok=True)
+-    ev = path_windows(earnings_events(years))
++    ev = path_windows(earnings_events(years, earn))
+     outs = []
+     for y in sorted(set(years) | {min(years) - 1}):
+         # the windows of reaction sessions in year y (and early January's after-close windows
+@@ -393,13 +402,16 @@ def call_disagree(t: pl.DataFrame, frac: float = 0.5, min_c: float = 1.0,
+ 
+ 
+ def evaluate_set(v: A.View, df: pl.DataFrame, name: str, idea: str, params: dict | None = None,
+-                 cm: C.CostModel = CM1, log: bool = True, leg: str = "id") -> E.Result:  # fmt: skip
++                 cm: C.CostModel = CM1, log: bool = True, leg: str = "id", window: str = "is",
++                 allow_ph: bool = False) -> E.Result:  # fmt: skip
+     """Auction evaluation (``auction.evaluate``) of an event set with a ``side`` column and
+-    the trade's session in ``session``; logged under ``FAMILY``."""
++    the trade's session in ``session``; logged under ``FAMILY`` (the window's run log)."""
+     sig = to_signal(v, df)
+-    res = A.evaluate(v, sig, leg, name, idea, params, log=False, cm=cm)
++    res = A.evaluate(v, sig, leg, name, idea, params, log=False, cm=cm, window=window,
++                     allow_ph=allow_ph)  # fmt: skip
+     if log:
+-        E.log_run(res, FAMILY, idea, {"leg": leg, "auction_bps": cm.auction_bps, **(params or {})})
++        E.log_run(res, FAMILY, idea, {"leg": leg, "auction_bps": cm.auction_bps, **(params or {})},
++                  window=window)  # fmt: skip
+     return res
+ 
+ 
+@@ -939,6 +951,8 @@ def peer_lists(v: A.View, graphs=("txt10", "comp"), k_txt: int = 5) -> dict[str,
+         for s in G.segments:
+             r0 = int(np.searchsorted(v.dates, pdates[min(s.row0, len(pdates) - 1)]))
+             r1 = int(np.searchsorted(v.dates, pdates[min(s.row1, len(pdates) - 1)]))
++            if s.row1 >= len(pdates):  # open-ended last segment: through the last session
++                r1 = len(v.dates)  # (mapping it to 2021-12-31 would drop that session)
+             if r1 <= r0 or s.src.size == 0:
+                 continue
+             m: dict[int, list[tuple[float, int]]] = {}
+diff --git a/src/veyra/research/intraday/alphas/r2_edgar.py b/src/veyra/research/intraday/alphas/r2_edgar.py
+index c9412ad..bd5a610 100644
+--- a/src/veyra/research/intraday/alphas/r2_edgar.py
++++ b/src/veyra/research/intraday/alphas/r2_edgar.py
+@@ -32,6 +32,11 @@ trades above 10% of the auction's (or the entry window's) dollar volume.
+ Every evaluation is logged with ``events.log_run(family="r2_edgar")``. Only sessions
+ 2012-2019 are evaluated: the auction dataset ends on 2019-12-31 and the daily panel used for
+ in-session costs is cut at the same date (``panel_is``).
++
++**Pseudo-holdout.** ``Ctx(window="ph", allow_ph=True)`` reads the PH auction dataset
++(``_auction_data.load_window``); every evaluation then uses the window's sessions, trade log
++window, daily panel (``panel_for``) and run log, and PH caches go under ``ph.cache_root``. The
++in-sample defaults are unchanged. 2022 onwards is never read.
+ """
+ 
+ from __future__ import annotations
+@@ -46,6 +51,7 @@ import polars as pl
+ from veyra import config
+ from veyra.news.jev import QUESTIONS as JQ
+ from veyra.research import panel as P
++from veyra.research import ph
+ from veyra.research.intraday import costs as C
+ from veyra.research.intraday import events as E
+ from veyra.research.intraday.alphas import auction as AU
+@@ -102,9 +108,17 @@ def trade_session(ts: pl.Series, dates: np.ndarray, early: np.ndarray
+ 
+ 
+ class Ctx:
+-    """The auction family's dataset (sessions 2010-2019) plus lookups for event tables."""
+-
+-    def __init__(self, v: AU.View | None = None):
++    """The auction family's dataset (sessions 2010-2019) plus lookups for event tables.
++    ``window="ph"`` (with ``allow_ph=True``) loads the PH dataset instead (2018-2021) and makes
++    every evaluation of this context use the PH window."""
++
++    def __init__(self, v: AU.View | None = None, window: str = "is", allow_ph: bool = False):
++        ph.require(window, allow_ph)
++        self.window = window
++        if v is None and window != "is":
++            v = AU.View(window=window, allow_ph=allow_ph)
++        if getattr(v, "window", "is") != window:
++            raise ValueError(f"a {getattr(v, 'window', 'is')!r} view in a {window!r} context")
+         self.v = v or AU.View()
+         a = self.v.ad
+         self.dates = a.dates
+@@ -145,23 +159,27 @@ class Ctx:
+ # --------------------------------------------------------------------------- evaluation
+ 
+ 
+-def _log(res: E.Result, idea: str, params: dict | None, log_run: bool) -> E.Result:
++def _log(res: E.Result, idea: str, params: dict | None, log_run: bool,
++         window: str = "is") -> E.Result:  # fmt: skip
+     if log_run:
+-        E.log_run(res, FAMILY, idea, params)
++        if window == "is":
++            E.log_run(res, FAMILY, idea, params)
++        else:
++            E.log_run(res, FAMILY, idea, ph.tag(params, window), window=window)
+     return res
+ 
+ 
+-def _sessions(v: AU.View) -> np.ndarray:
+-    a0, a1 = P.WINDOWS["is"]
++def _sessions(v: AU.View, window: str = "is") -> np.ndarray:
++    a0, a1 = ph.window(window)
+     return v.dates[(v.dates >= np.datetime64(a0)) & (v.dates <= np.datetime64(a1))]
+ 
+ 
+ def hold_log(v: AU.View, sig: np.ndarray, k: int = 0, cm: C.CostModel = CM1,
+-             start: str = "open") -> pl.DataFrame:  # fmt: skip
++             start: str = "open", window: str = "is") -> pl.DataFrame:  # fmt: skip
+     """Trade log for MOO d -> MOC d+k (k = 0: ``auction.trade_log`` leg "id"), or with
+     ``start="close"`` MOC d -> MOC d+k (k >= 1; decided before d's close). Trades whose exit
+-    falls after the dataset's last session (2019-12-31) are dropped."""
+-    tl = AU.trade_log(v, sig, "id", True, cm)
++    falls after the dataset's last session (2019-12-31; PH 2021-12-31) are dropped."""
++    tl = AU.trade_log(v, sig, "id", True, cm, window=window)
+     if (k == 0 and start == "open") or tl.is_empty():
+         return tl
+     d = np.searchsorted(v.dates, tl["session"].to_numpy().astype("datetime64[D]"))
+@@ -204,11 +222,11 @@ def eval_overnight(cx: Ctx, sig: np.ndarray, name: str, idea: str, params: dict
+                    k: int = 0, cm: C.CostModel = CM1, log_run: bool = True,
+                    start: str = "open") -> E.Result:  # fmt: skip
+     """MOO d -> MOC d+k (or MOC d -> MOC d+k) of a (T, N) signal; logged under ``FAMILY``."""
+-    tl = hold_log(cx.v, sig, k, cm, start)
++    tl = hold_log(cx.v, sig, k, cm, start, window=cx.window)
+     spec = HoldSpec(exit="close", entry="auction", hedge="SPY", cost=cm, leg="id", k=k)
+-    res = E.summarise(name, spec, tl, _sessions(cx.v), 0)
++    res = E.summarise(name, spec, tl, _sessions(cx.v, cx.window), 0)
+     return _log(res, idea, {"k": k, "start": start, "auction_bps": cm.auction_bps,
+-                            **(params or {})}, log_run)  # fmt: skip
++                            **(params or {})}, log_run, cx.window)  # fmt: skip
+ 
+ 
+ def recost(res: E.Result, cm: C.CostModel, name: str | None = None) -> E.Result:
+@@ -266,6 +284,37 @@ def panel_is() -> P.Panel:
+     return _PANEL
+ 
+ 
++_PANEL_PH: P.Panel | None = None
++
++
++def panel_for(window: str = "is") -> P.Panel:
++    """The daily panel of a window: ``panel_is()`` in-sample; for ``"ph"`` the development
++    panel (``panel.cached(end=PH_END)``, through 2021-12-31, the columns the 5-minute bars were
++    built against) from 2010. Never a row from 2022 on."""
++    global _PANEL_PH
++    ph.window(window)
++    if window == "is":
++        return panel_is()
++    if _PANEL_PH is None:
++        import dataclasses
++
++        from veyra.research import slots
++
++        slots.acquire_slot()
++        p = P.cached(end=ph.PH_END)
++        ph.guard(p.dates, "PH panel")
++        rows = p.dates >= np.datetime64("2010-01-01")
++        kw = {"dates": p.dates[rows], "ids": list(p.ids), "cik": list(p.cik)}
++        for f in dataclasses.fields(P.Panel):
++            a = getattr(p, f.name)
++            if f.name in kw or a is None:
++                continue
++            kw[f.name] = np.asarray(a)[rows]
++        del p
++        _PANEL_PH = P.Panel(**kw)
++    return _PANEL_PH
++
++
+ @dataclass(frozen=True)
+ class CloseSpec:
+     delay: float = 1.0
+@@ -283,14 +332,15 @@ EMPTY = pl.DataFrame(schema={"session": pl.Date, "side": pl.Int8, "gross": pl.Fl
+                             "cost": pl.Float64, "net": pl.Float64, "capped": pl.Boolean})
+ 
+ 
+-def _run_logs(ev: pl.DataFrame, specs: list) -> tuple[list[pl.DataFrame], np.ndarray]:
++def _run_logs(ev: pl.DataFrame, specs: list, window: str = "is"
++              ) -> tuple[list[pl.DataFrame], np.ndarray]:  # fmt: skip
+     """``minute_events.run_many`` without the summaries (which fail on a spec with no
+-    trades): one trade log per spec, and the in-sample sessions."""
++    trades): one trade log per spec, and the window's sessions (in-sample by default)."""
+     from veyra.research.intraday import bars as B
+     from veyra.research.intraday import minute_events as ME
+ 
+-    p = panel_is()
+-    d0, d1, years = E._window_years("is")
++    p = panel_for(window)
++    d0, d1, years = E._window_years(window)
+     risk = C.daily_risk(p)
+     ev = ME._minutes(ev.filter(pl.col("side") != 0)).filter(
+         pl.col("session").is_between(d0.astype(object), d1.astype(object)))  # fmt: skip
+@@ -314,7 +364,8 @@ def _run_logs(ev: pl.DataFrame, specs: list) -> tuple[list[pl.DataFrame], np.nda
+ def run_to_close(ev: pl.DataFrame, name: str, idea: str, params: dict | None = None,
+                  delay: float = 1.0, cm: C.CostModel = CM1, log_run: bool = True,
+                  holds: tuple[int, ...] = HOLDS,
+-                 pre: tuple[tuple[int, int], ...] = ((-60, -30), (-30, 0))) -> E.Result:  # fmt: skip
++                 pre: tuple[tuple[int, int], ...] = ((-60, -30), (-30, 0)),
++                 window: str = "is") -> E.Result:  # fmt: skip
+     """In-session events (``security_id``, ``ts``, ``side``): enter 1 minute after the event,
+     exit with the last 3-minute VWAP that ends before the close. Implemented as a ladder of
+     ``minute_events`` holds; each event keeps its longest hold that fits the session. The
+@@ -330,7 +381,7 @@ def run_to_close(ev: pl.DataFrame, name: str, idea: str, params: dict | None = N
+     holds = tuple(h for h in holds if h <= hmax.max()) or (holds[0],)
+     specs = [ME.MSpec(delay=delay, width=3, hold=h, cost=cm) for h in holds]
+     specs += [ME.MSpec(delay=a, width=3, hold=b - a, cost=cm) for a, b in pre]
+-    logs_by, sess = _run_logs(ev, specs)
++    logs_by, sess = _run_logs(ev, specs, window)
+     pre_logs, logs_by = logs_by[len(holds):], logs_by[: len(holds)]
+     logs = [t.with_columns(pl.lit(h).alias("hold")) for t, h in zip(logs_by, holds, strict=True)
+             if t.height]  # fmt: skip
+@@ -343,7 +394,7 @@ def run_to_close(ev: pl.DataFrame, name: str, idea: str, params: dict | None = N
+                       ev.height - tl.height)  # fmt: skip
+     res.pre = {f"{a}..{b}": _stats(t) for (a, b), t in zip(pre, pre_logs, strict=True)}
+     return _log(res, idea, {"entry": f"+{delay:g}min", "exit": "last VWAP before close",
+-                            **(params or {})}, log_run)  # fmt: skip
++                            **(params or {})}, log_run, window)  # fmt: skip
+ 
+ 
+ def _stats(t: pl.DataFrame) -> tuple[float, float, int]:
+@@ -501,12 +552,13 @@ def _cluster_t(y: np.ndarray, g: np.ndarray) -> float:
+     return float(m.mean() / (m.std(ddof=1) / np.sqrt(m.size)))
+ 
+ 
+-def report_row(res: E.Result) -> dict:
+-    """The candidate-table fields of a result."""
++def report_row(res: E.Result, n_years: int = 8) -> dict:
++    """The candidate-table fields of a result (``n_years``: years in the window, 8
++    in-sample, 2 on the PH)."""
+     s = res.summary
+     yrs = res.by_year
+     return {
+-        "name": res.name, "n": s["n_trades"], "per_year": s["n_trades"] / 8,
++        "name": res.name, "n": s["n_trades"], "per_year": s["n_trades"] / n_years,
+         "per_day": s["trades_per_day"], "gross": s["gross_bps"], "t": s["t_gross"],
+         "cost": s["cost_bps"], "net": s["net_bps"], "hit": s["hit_rate"],
+         "sh_g": s["sharpe_gross"], "sh_n": s["sharpe_net"],
+@@ -660,28 +712,30 @@ def activist_events() -> pl.DataFrame:
+ JEV_CACHE = config.DATA_DIR / "research" / "news_jev" / "r2_edgar"
+ 
+ 
+-def jev_cached(source: str) -> pl.DataFrame:
+-    d = JEV_CACHE / source / "anon"
++def jev_cached(source: str, root=JEV_CACHE) -> pl.DataFrame:
++    """Cached answers of a custom set (``root``: ``JEV_CACHE``, or a PH cache root)."""
++    d = root / source / "anon"
+     files = sorted(d.glob("part-*.parquet"))
+     return pl.concat([pl.read_parquet(f) for f in files], how="diagonal_relaxed") if files \
+         else pl.DataFrame()  # fmt: skip
+ 
+ 
+ def jev_custom(u: pl.DataFrame, questions: dict, source: str, budget: float,
+-               workers: int = 8, chunk: int = 400) -> pl.DataFrame:  # fmt: skip
++               workers: int = 8, chunk: int = 400, root=JEV_CACHE) -> pl.DataFrame:  # fmt: skip
+     """``jev.run`` for a custom question set: units (``id``, ``security_id``, ``published``,
+     ``text`` already anonymised) not yet cached under ``news_jev/r2_edgar/<source>/anon`` are
+-    sent with ``jev.decide(text, questions)``; stops once ``budget`` dollars are spent."""
++    sent with ``jev.decide(text, questions)``; stops once ``budget`` dollars are spent.
++    ``root``: the cache root (PH scores go under ``ph.cache_root(JEV_CACHE, "ph")``)."""
+     import threading
+     from concurrent.futures import ThreadPoolExecutor
+     from datetime import UTC, datetime
+ 
+     from veyra.news import jev
+ 
+-    done = jev_cached(source)
++    done = jev_cached(source, root)
+     if done.height:
+         u = u.join(done.select("id", "security_id"), on=["id", "security_id"], how="anti")
+-    d = JEV_CACHE / source / "anon"
++    d = root / source / "anon"
+     d.mkdir(parents=True, exist_ok=True)
+     spent = 0.0
+     lock = threading.Lock()
+@@ -715,7 +769,7 @@ def jev_custom(u: pl.DataFrame, questions: dict, source: str, budget: float,
+             pl.DataFrame(rows).write_parquet(d / f"part-{stamp}.parquet")
+         log.info("jev %s: %d/%d, $%.4f this run", source, min(c0 + chunk, u.height), u.height,
+                  spent)  # fmt: skip
+-    return jev_cached(source)
++    return jev_cached(source, root)
+ 
+ 
+ def side_of(df: pl.DataFrame, q: str = "direction", p: float = 0.5) -> pl.Expr:
+@@ -817,12 +871,17 @@ def offering_type(text: str) -> dict:
+     return {"security": sec, "atm": f["atm"], "secondary": f["selling"], "prelim": f["prelim"]}
+ 
+ 
+-def offering_events() -> pl.DataFrame:
++def offering_events(start=None, end=None) -> pl.DataFrame:
+     """Overnight prospectuses (424B, not banks' note programmes) fetched by
+-    ``r2_overnight``, typed by ``offering_type``."""
++    ``r2_overnight``, typed by ``offering_type``; optionally only those accepted (New York
++    date) from ``start`` to ``end`` (``end`` before 2022)."""
+     from veyra.sec import r2_overnight as R
+ 
+     tg = R.offering_targets().filter(~pl.col("note_program"))
++    if start is not None or end is not None:
++        ph.guard(end, "offering_events end")
++        ny = pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date()
++        tg = tg.filter(ny.is_between(start or date(1990, 1, 1), end or ph.PH_END))
+     done = R.manifest("offer")
+     rows = []
+     for r in tg.filter(pl.col("accn").is_in(list(done))).iter_rows(named=True):
+@@ -836,12 +895,12 @@ def offering_events() -> pl.DataFrame:
+ 
+ 
+ def subset(res: E.Result, mask: pl.Expr, name: str, idea: str, params: dict | None = None,
+-           log_run: bool = True) -> E.Result:  # fmt: skip
++           log_run: bool = True, window: str = "is") -> E.Result:  # fmt: skip
+     """Re-summarise (and log) part of a run's trade log, e.g. one variant of a pooled
+     in-session run; ``res.pre`` is not carried."""
+     sess = res.daily["session"].to_numpy().astype("datetime64[D]")
+     r = E.summarise(name, res.spec, res.trades.filter(mask), sess, 0)
+-    return _log(r, idea, params, log_run)
++    return _log(r, idea, params, log_run, window)
+ 
+ 
+ # --------------------------------------------------------------------------- I6 / I7 8-Ks
+@@ -849,19 +908,28 @@ def subset(res: E.Result, mask: pl.Expr, name: str, idea: str, params: dict | No
+ BAD_ITEMS = ("5.02", "4.01", "4.02", "2.05", "2.06", "1.02", "3.01", "2.04")
+ 
+ 
+-def eightk_units(years: tuple[int, int] = (2012, 2019), members_only: bool = True) -> pl.DataFrame:
++def eightk_units(years: tuple[int, int] = (2012, 2019), members_only: bool = True,
++                 cx: Ctx | None = None, start: date | None = None) -> pl.DataFrame:  # fmt: skip
+     """Overnight non-2.02 8-Ks fetched by ``r2_overnight`` as Jev units: ``eightk.text_of``
+     (item text + start of EX-99.1), anonymised with the security's masks. With
+-    ``members_only`` (needs the auction dataset, so 2012-2019 only) just the filings whose
+-    trade session finds the security in the universe."""
++    ``members_only`` (needs the auction dataset, so 2012-2019 only; ``cx``: another context,
++    e.g. the PH one) just the filings whose trade session finds the security in the universe.
++    ``start``: only acceptances on or after this New York date. Filings dated 2022 or later
++    (a filing accepted on 2021-12-31 after 17:30 is filed in 2022) are never read."""
+     from veyra.news import jev
+     from veyra.sec import eightk as EK
+     from veyra.sec import r2_overnight as R
+ 
++    ph.guard(years[1], "eightk_units years")
+     tg = R.targets().filter(pl.col("accepted").dt.year().is_between(*years))
++    if years[1] >= ph.PH_START.year:
++        tg = tg.filter(pl.col("filed") < ph.HARD_STOP)
++    if start is not None:
++        ny = pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date()
++        tg = tg.filter(ny >= start)
+     tg = tg.filter(pl.col("accn").is_in(list(R.manifest("8k"))))
+     if members_only:
+-        cx = Ctx()
++        cx = cx or Ctx()
+         tg = cx.place(tg.rename({"accepted": "ts"})).filter(
+             pl.col("member") & (pl.col("kind") == OVERNIGHT)).rename({"ts": "accepted"})
+     mk = jev.masks()
+@@ -1048,13 +1116,16 @@ def convertible_amount(text: str) -> float | None:
+     return best
+ 
+ 
+-def market_cap_at(ev: pl.DataFrame) -> pl.Series:
++def market_cap_at(ev: pl.DataFrame, window: str = "is") -> pl.Series:
+     """Company market cap (``fundamentals.market_cap``) at the session before each placed
+-    event's trade session (NaN when unknown)."""
++    event's trade session (NaN when unknown), from the window's panel (``panel_for``: on the
++    PH the development panel, so a 2020-21 event gets its own date's figure)."""
+     from veyra.sec import fundamentals as F
+ 
+-    p = panel_is()
++    p = panel_for(window)
+     fund = pl.read_parquet(config.DATA_DIR / "clean" / "sec" / "fundamentals.parquet")
++    if window != "is":
++        fund = fund.filter(pl.col("avail") <= ph.PH_END, pl.col("filed") <= ph.PH_END)
+     mc = F.market_cap(p, fund)
+     pos = {s: i for i, s in enumerate(p.ids)}
+     sess = ev["session"].to_numpy().astype("datetime64[D]")
+diff --git a/src/veyra/research/intraday/alphas/r2_flows.py b/src/veyra/research/intraday/alphas/r2_flows.py
+index cd0b0cb..ff09e1f 100644
+--- a/src/veyra/research/intraday/alphas/r2_flows.py
++++ b/src/veyra/research/intraday/alphas/r2_flows.py
+@@ -49,6 +49,7 @@ import polars as pl
+ 
+ from veyra import config
+ from veyra.research import panel as P
++from veyra.research import ph
+ from veyra.research.intraday import bars as B
+ from veyra.research.intraday import costs as C
+ from veyra.research.intraday import events as E
+@@ -88,6 +89,12 @@ def is_sessions(dates: np.ndarray) -> np.ndarray:
+     return dates[(dates >= np.datetime64(a0)) & (dates <= np.datetime64(a1))]
+ 
+ 
++def window_sessions(dates: np.ndarray, window: str = "is") -> np.ndarray:
++    """The sessions of ``dates`` inside the window (``is_sessions`` for ``"is"``)."""
++    a0, a1 = ph.window(window)
++    return dates[(dates >= np.datetime64(a0)) & (dates <= np.datetime64(a1))]
++
++
+ def summarise(name: str, tl: pl.DataFrame, sessions: np.ndarray, idea: str,
+               params: dict | None = None, log: bool = True, spec: E.Spec | None = None
+               ) -> E.Result:  # fmt: skip
+@@ -150,13 +157,15 @@ def bucket_signal(tbl: pl.DataFrame, bucket: int):
+ 
+ 
+ def run_bucket(tbl: pl.DataFrame, bucket: int, name: str, exit="close",
+-               cm: C.CostModel = QUOTE, hedge: str | None = "SPY") -> E.Result:  # fmt: skip
++               cm: C.CostModel = QUOTE, hedge: str | None = "SPY", window: str = "is",
++               allow_ph: bool = False) -> E.Result:  # fmt: skip
+     spec = E.Spec(exit=exit, entry="vwap", hedge=hedge, cost=cm)
+-    return E.run(bucket_signal(tbl, bucket), spec, "is", name)
++    return E.run(bucket_signal(tbl, bucket), spec, window, name, allow_ph=allow_ph)
+ 
+ 
+ def subset_result(base: E.Result, keep: pl.DataFrame, name: str, idea: str,
+-                  params: dict | None = None, log: bool = True) -> E.Result:  # fmt: skip
++                  params: dict | None = None, log: bool = True,
++                  window: str = "is") -> E.Result:  # fmt: skip
+     """``base`` restricted to the (session, security_id) pairs of ``keep``; the SPY hedge cost
+     is recomputed for the subset's batches (as ``eod.subset``)."""
+     from veyra.research.intraday.alphas import eod
+@@ -165,23 +174,25 @@ def subset_result(base: E.Result, keep: pl.DataFrame, name: str, idea: str,
+                          on=["session", "security_id"])  # fmt: skip
+     res = eod.subset(base, t.select("session", "bucket", "col"), name)
+     if log:
+-        E.log_run(res, FAMILY, idea, params or {})
++        E.log_run(res, FAMILY, idea, params or {}, window=window)
+     return res
+ 
+ 
+ # --------------------------------------------------------------------------- M9 index changes
+ 
+ 
+-def sp500_events(v: A.View) -> pl.DataFrame:
++def sp500_events(v: A.View, window: str = "is") -> pl.DataFrame:
+     """S&P 500 adds and deletes whose trade day (the close index funds trade at) is in the
+     auction dataset, with rows ``r_td`` (trade day) and ``r_kn`` (``known``: the session after
+     the announcement), ``flow`` (+1 add, -1 delete), ``col`` in the dataset and
+     ``continues`` (the security still has a close 5 sessions after the trade day; deletions that
+     do not are acquisitions, which S&P's announcement states, so this stands in for the
+-    announced reason) and ``pit`` (known on or before the trade day)."""
++    announced reason) and ``pit`` (known on or before the trade day). Trade days end at the
++    window's last session (``"is"``: 2019-12-31; ``"ph"``: 2021-12-31)."""
+     pos = {s: i for i, s in enumerate(v.ad.ids)}
++    last = ph.window(window)[1]
+     e = pl.read_parquet(SP500).filter(pl.col("security_id").is_not_null(),
+-                                      pl.col("trade_day") <= LAST)  # fmt: skip
++                                      pl.col("trade_day") <= last)  # fmt: skip
+     e = e.with_columns(
+         pl.col("security_id").replace_strict(pos, default=-1, return_dtype=pl.Int64).alias("col"),
+         pl.Series("r_td", rows_of(v.dates, e["trade_day"].to_numpy())),
+@@ -523,8 +534,9 @@ def gearing(sessions: pl.Series, window: int = 21) -> pl.DataFrame:
+ DIVIDENDS = config.RAW_DIR / "dividends.parquet"
+ 
+ 
+-def dividend_events(v: A.View) -> pl.DataFrame:
+-    """Cash dividends of the dataset's securities going ex in 2011-2019 (the clean bars'
++def dividend_events(v: A.View, window: str = "is") -> pl.DataFrame:
++    """Cash dividends of the dataset's securities going ex in 2011-2019 (``window="ph"``:
++    2019-2021; from Jan 1 of the year before the window starts) (the clean bars'
+     ``dividend``, matched to Massive's dividend records on the ticker of the ex-date for the
+     pay and declaration dates): rows ``r_ex``, ``r_pay`` (first session on or after the pay
+     date), ``r_known`` (declaration date, else the ex-date: the session from which the pay date
+@@ -533,9 +545,10 @@ def dividend_events(v: A.View) -> pl.DataFrame:
+ 
+     ids = list(v.ad.ids)
+     pos = {s: i for i, s in enumerate(ids)}
+-    first = date(2011, 1, 1)
++    w0, last = ph.window(window)
++    first = date(w0.year - 1, 1, 1)  # in-sample: 2011-01-01
+     cb = (
+-        prices.scan().filter(pl.col("date").is_between(first, LAST), pl.col("dividend") > 0,
++        prices.scan().filter(pl.col("date").is_between(first, last), pl.col("dividend") > 0,
+                              pl.col("security_id").is_in(ids))
+         .select("date", "security_id", "ticker", "dividend").collect()
+     )  # fmt: skip
+@@ -543,6 +556,7 @@ def dividend_events(v: A.View) -> pl.DataFrame:
+                                               "declaration_date", "distribution_type"])
+     raw = raw.with_columns([pl.col(c).str.to_date(strict=False) for c in
+                             ("ex_dividend_date", "pay_date", "declaration_date")])  # fmt: skip
++    raw = raw.filter(pl.col("ex_dividend_date") <= last)  # ex-dates after the window unread
+     raw = raw.unique(["ticker", "ex_dividend_date"], keep="first")
+     e = cb.join(raw.rename({"ex_dividend_date": "date"}), on=["ticker", "date"], how="inner")
+     e = e.filter(pl.col("pay_date").is_not_null() & (pl.col("pay_date") > pl.col("date")))
+@@ -560,13 +574,16 @@ def dividend_events(v: A.View) -> pl.DataFrame:
+     ).filter((pl.col("r_ex") >= 0) & (pl.col("r_pay") >= 0))
+ 
+ 
+-def retail_share(v: A.View) -> np.ndarray:
+-    """(T, N) BJZZ retail share of volume per session (``trades``; known the next session)."""
++def retail_share(v: A.View, window: str = "is") -> np.ndarray:
++    """(T, N) BJZZ retail share of volume per session (``trades``; known the next session),
++    from the dataset's first year to the window's last."""
+     from veyra.intraday import trades as T
+ 
+     pos = {s: i for i, s in enumerate(v.ad.ids)}
++    y0 = int(str(v.dates[0])[:4]) if window != "is" else 2010
++    years = list(range(y0, ph.window(window)[1].year + 1))
+     tr = (
+-        T.scan(list(range(2010, LAST.year + 1))).filter(pl.col("security_id").is_in(list(pos)))
++        T.scan(years).filter(pl.col("security_id").is_in(list(pos)))
+         .select("security_id", "session_date", "retail_volume_share").collect()
+     )  # fmt: skip
+     r = rows_of(v.dates, tr["session_date"].to_numpy())
+@@ -794,7 +811,8 @@ def pit_top(dec: np.ndarray, x: np.ndarray, q: float = 0.8, window: int = 252,
+     return out
+ 
+ 
+-def paydate_events(v: A.View, q: float = 0.8, retail: bool = True) -> pl.DataFrame:
++def paydate_events(v: A.View, q: float = 0.8, retail: bool = True,
++                   window: str = "is") -> pl.DataFrame:  # fmt: skip
+     """M13 leg A selection. For each regular (not special) cash dividend whose pay date is
+     known by the close of the session before the pay date (``r_known <= dec``, ``dec`` = pay
+     session - 1, a member then): reinvestment intensity = dividend yield (amount over the close
+@@ -803,7 +821,7 @@ def paydate_events(v: A.View, q: float = 0.8, retail: bool = True) -> pl.DataFra
+     session's share is known the next one, so ``dec`` - 1 would be allowed; one more session
+     of margin). ``top``: intensity in the top 1 - ``q`` of
+     the previous year's events (:func:`pit_top`)."""
+-    e = dividend_events(v)
++    e = dividend_events(v, window)
+     mcap = fund_slice(v)["mcap"]
+     av = adv(v)
+     rp, rx, c = e["r_pay"].to_numpy(), e["r_ex"].to_numpy(), e["col"].to_numpy()
+@@ -812,7 +830,7 @@ def paydate_events(v: A.View, q: float = 0.8, retail: bool = True) -> pl.DataFra
+         yld = e["amount"].to_numpy() / v.close[np.maximum(rx - 1, 0), c]
+         inten = yld * mcap[dec, c] / av[dec, c]
+         if retail:
+-            rs = A._lag(A.ts_mean(retail_share(v), 21, 10), 1)  # row d: mean through d - 1
++            rs = A._lag(A.ts_mean(retail_share(v, window), 21, 10), 1)  # row d: through d - 1
+             inten = inten * rs[np.maximum(dec - 1, 0), c]  # mean through dec - 2
+     e = e.with_columns(pl.Series("dec", dec), pl.Series("yld", yld), pl.Series("inten", inten),
+                        pl.Series("known_ok", e["r_known"].to_numpy() <= dec),
+diff --git a/src/veyra/research/intraday/alphas/r2_sharpen.py b/src/veyra/research/intraday/alphas/r2_sharpen.py
+index f500ffe..f75fec4 100644
+--- a/src/veyra/research/intraday/alphas/r2_sharpen.py
++++ b/src/veyra/research/intraday/alphas/r2_sharpen.py
+@@ -44,6 +44,7 @@ import polars as pl
+ 
+ from veyra import config
+ from veyra.research import panel as P
++from veyra.research import ph
+ from veyra.research.intraday import costs as C
+ from veyra.research.intraday import events as E
+ from veyra.research.intraday.alphas import _auction_data as AD
+@@ -140,10 +141,17 @@ def premarket_windows(bars: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame:
+     )  # fmt: skip
+ 
+ 
+-def build_premarket(years=range(2011, 2020), root: Path = ROOT) -> None:
++def build_premarket(years=range(2011, 2020), root: Path = ROOT, ad: AD.AData | None = None
++                    ) -> None:  # fmt: skip
+     """(T, N) ``PM_FIELDS`` arrays aligned to the auction dataset, plus SPY's (T,), from the flat
+-    minute files, month by month."""
+-    ad = AD.load()
++    minute files, month by month. ``ad``: another dataset (the PH one, with ``root`` under
++    ``ph.cache_root``); then years up to 2021 are allowed, never 2022."""
++    ph_build = ad is not None
++    if ph_build:
++        ph.guard(list(years), "build_premarket years")
++        if Path(root).resolve() == ROOT.resolve():
++            raise PermissionError("PH pre-market arrays never go to the in-sample root")
++    ad = AD.load() if ad is None else ad
+     ids = list(ad.ids)
+     spy_id = "SPY@2004-01-02"
+     pos = {s: i for i, s in enumerate(ids)}
+@@ -152,7 +160,7 @@ def build_premarket(years=range(2011, 2020), root: Path = ROOT) -> None:
+     spy = {f: np.full(T, np.nan) for f in PM_FIELDS}
+     want = [*ids, spy_id]
+     for y in years:
+-        if y > LAST.year:
++        if y > LAST.year and not ph_build:
+             raise PermissionError("in-sample years only")
+         for f in sorted((AD.FLAT / str(y)).glob("*.parquet")):
+             lf = pl.scan_parquet(f).filter(pl.col("security_id").is_in(want))
+@@ -342,19 +350,19 @@ def i1_signal(v: AU.View, nd: pl.DataFrame, arrs: dict, z: float | None = 2.0,
+ 
+ 
+ def auction_trades(v: AU.View, sig: np.ndarray, exit: str = "close",
+-                   cm: C.CostModel | None = None) -> pl.DataFrame:  # fmt: skip
++                   cm: C.CostModel | None = None, window: str = "is") -> pl.DataFrame:  # fmt: skip
+     """Trade log of MOO d -> MOC d (``exit="close"``, ``auction.trade_log`` leg "id") or MOO d ->
+     MOO d+1 (``"next_open"``), SPY-hedged at its auctions, ``auction_bps`` a side; adds
+     ``security_id``."""
+     cm = cm or C.CostModel()
+     if exit == "close":
+-        tl = AU.trade_log(v, sig, "id", True, cm)
++        tl = AU.trade_log(v, sig, "id", True, cm, window=window)
+     elif exit == "next_open":
+         r_nx = np.vstack([v.r_on[1:], np.full((1, v.ad.N), np.nan)])  # MOO d -> MOO d+1
+         spy_nx = np.append(v.spy_on[1:], np.nan)
+         r2 = (1 + v.r_id) * (1 + r_nx) - 1
+         s2 = (1 + v.spy_id) * (1 + spy_nx) - 1
+-        a0, a1 = P.WINDOWS["is"]
++        a0, a1 = ph.window(window)
+         inwin = (v.dates >= np.datetime64(a0)) & (v.dates <= np.datetime64(a1))
+         ok = (sig != 0) & inwin[:, None] & v.member & ~v.suspect & np.isfinite(r2)
+         ok &= np.isfinite(s2)[:, None]
+@@ -385,8 +393,8 @@ def auction_trades(v: AU.View, sig: np.ndarray, exit: str = "close",
+                            pl.col("session").cast(pl.Date))  # fmt: skip
+ 
+ 
+-def in_sessions(v: AU.View) -> np.ndarray:
+-    a0, a1 = P.WINDOWS["is"]
++def in_sessions(v: AU.View, window: str = "is") -> np.ndarray:
++    a0, a1 = ph.window(window)
+     return v.dates[(v.dates >= np.datetime64(a0)) & (v.dates <= np.datetime64(a1))]
+ 
+ 
+@@ -603,13 +611,22 @@ def trade_features(v: AU.View, arrs: dict, tl: pl.DataFrame) -> pl.DataFrame:
+ # --------------------------------------------------------------------------- I3: minute trades to the close
+ 
+ 
+-def jc_events(conf: float = 0.8) -> pl.DataFrame:
++def jc_events(conf: float = 0.8, window: str = "is", path: Path | None = None) -> pl.DataFrame:
+     """J-C's events (``reports/intraday/jev_news.md``): intraday articles with conf >= ``conf``,
+     not earnings / price commentary / clinical / macro, the first per name-day, from the
+-    ``trades_d1_w3_h60`` log (which also carries the 60-minute-hold outcome, bar costs)."""
+-    t = pl.read_parquet(JEV_NEWS / "trades_d1_w3_h60.parquet").filter(
++    ``trades_d1_w3_h60`` log (which also carries the 60-minute-hold outcome, bar costs).
++    ``window``: sessions kept (``"ph"``: pass the PH log as ``path``, built with
++    ``minute_events.run(..., MSpec(1, 3, 60), window="ph")``)."""
++    a, z = ph.window(window)
++    if path is None:
++        if window != "is":
++            raise ValueError("jc_events: pass the window's trades_d1_w3_h60 log as path")
++        path = JEV_NEWS / "trades_d1_w3_h60.parquet"
++    lo = pl.col("session") >= a if window != "is" else pl.lit(True)
++    t = pl.read_parquet(path).filter(
+         (pl.col("direction_conf") >= conf) & ~pl.col("category").is_in(list(JC_EXCLUDE))
+-        & (pl.col("session") <= LAST))  # fmt: skip
++        & (pl.col("session") <= z) & lo)  # fmt: skip
++    ph.guard(t["session"], "J-C sessions")
+     t = t.sort("published").unique(["security_id", "session"], keep="first", maintain_order=True)
+     return t.select("id", "security_id", "published", "ts", "session", "side", "category",
+                     "materiality", "novelty", pl.col("gross").alias("g_h60"),
+@@ -645,7 +662,8 @@ def _tod_sigma30(b, prev) -> np.ndarray:
+ 
+ 
+ def minute_close_trades(ev: pl.DataFrame, p: P.Panel, cm: C.CostModel | None = None,
+-                        delay: float = 1.0, width: int = 3, pre: int = 30) -> pl.DataFrame:  # fmt: skip
++                        delay: float = 1.0, width: int = 3, pre: int = 30,
++                        window: str = "is") -> pl.DataFrame:  # fmt: skip
+     """Trade each event (``security_id``, ``ts``, ``side``) with a ``width``-minute VWAP entry
+     from ``delay`` minutes after ``ts`` and an exit at the official close (closing auction),
+     SPY-hedged (SPY's entry VWAP to its closing auction). Adds the side-signed, SPY-hedged
+@@ -653,21 +671,33 @@ def minute_close_trades(ev: pl.DataFrame, p: P.Panel, cm: C.CostModel | None = N
+     ``_tod_sigma30`` at the window's last bucket). Costs: entry half-spread (``cm``'s spread
+     model) + impact + fee, the closing auction (``auction_bps``), SPY's half-spread and fees
+     on both sides. ``capped``: notional above ``max_participation`` of the entry window's
+-    dollar volume."""
++    dollar volume. ``window``: sessions kept; in-sample SPY's close comes from the auction
++    dataset, otherwise from ``minute_events.official_prints`` (trade summary; the dataset
++    stops in 2019)."""
+     from veyra.intraday import flat as FL
+     from veyra.research.intraday import bars as B
+     from veyra.research.intraday import minute_events as ME
+ 
+     cm = cm or C.CostModel(spread_model="quote")
+-    ad = AD.load()
+-    spy_close = dict(zip(ad.dates.astype("datetime64[D]").astype(object), ad.spy["close"],
+-                         strict=True))  # fmt: skip
++    w0, w1 = ph.window(window)
++    spy_close: dict = {}
++    if window == "is":
++        ad = AD.load()
++        spy_close = dict(zip(ad.dates.astype("datetime64[D]").astype(object), ad.spy["close"],
++                             strict=True))  # fmt: skip
+     risk = C.daily_risk(p)
+     sig_d, adv_d = risk
+-    ev = ME._minutes(ev.filter(pl.col("side") != 0)).filter(pl.col("session") <= LAST)
++    ev = ME._minutes(ev.filter(pl.col("side") != 0)).filter(pl.col("session") <= w1)
++    if window != "is":
++        ev = ev.filter(pl.col("session") >= w0)
+     out = []
+     for y in sorted(set(ev["session"].dt.year().to_list())):
++        ph.guard(y, "minute_close_trades year")
+         b, prev = B.load_year(y), B.load_year(y - 1)
++        if window != "is":
++            sc_y = ME.official_prints(b, "SPY")[0]
++            spy_close.update(zip(np.asarray(b.dates).astype("datetime64[D]").astype(object),
++                                 sc_y, strict=True))  # fmt: skip
+         e = ev.filter(pl.col("session").dt.year() == y)
+         di = {dd: i for i, dd in enumerate(np.asarray(b.dates).astype("datetime64[D]").astype(object))}
+         ci = {s: i for i, s in enumerate(b.ids)}
+@@ -880,12 +910,13 @@ def first_after(intra: np.ndarray, d: np.ndarray, k: np.ndarray, j: np.ndarray)
+ # --------------------------------------------------------------------------- I4: end-to-end signals
+ 
+ 
+-def _year_items(b, news: str, no_8k: bool):
++def _year_items(b, news: str, no_8k: bool, window: str = "is"):
+     """(intra, over) grids on ``b``'s sessions of the items that block a no-news trade:
+     ``news="any"`` every Benzinga article (``liq``), ``"jev"`` informative ones, ``"jev_wide"``
+-    informative ones with multi-ticker unscored articles ignored; plus 8-Ks when ``no_8k``."""
++    informative ones with multi-ticker unscored articles ignored; plus 8-Ks when ``no_8k``.
++    Items are read up to the end of ``window`` (never past it)."""
+     lo = (b.dates[0] - np.timedelta64(10, "D")).astype(object)
+-    hi = min(b.dates[-1].astype(object), LAST)
++    hi = min(b.dates[-1].astype(object), ph.window(window)[1])
+     ids = list(b.ids)
+     a = article_flags(ids, lo, hi)
+     mask = {"any": None, "jev": "informative", "jev_wide": "informative_wide"}[news]
+@@ -897,10 +928,12 @@ def _year_items(b, news: str, no_8k: bool):
+ 
+ 
+ def overextension_r2(tot: float = 2.0, min_sd: float | None = None, news: str = "jev_wide",
+-                     no_8k: bool = True):  # fmt: skip
++                     no_8k: bool = True, window: str = "is"):  # fmt: skip
+     """``liq.overextension`` (C1; C2 with ``min_sd=0.018``) with I4's "no news": no blocking item
+     (``_year_items``) from the previous close to the end of bucket k-1, and no earnings
+-    release known by the decision. Everything else is ``liq.overextension``'s rule."""
++    release known by the decision. Everything else is ``liq.overextension``'s rule.
++    ``window``: the run's window (``events.run``'s), so the news filter reads its items; with
++    ``"is"`` items stop at 2019 and a 2020-21 run would silently lose the filter."""
+     from veyra.research.intraday import bars as B
+     from veyra.research.intraday import calibrate as CAL
+     from veyra.research.intraday import features as F
+@@ -936,7 +969,7 @@ def overextension_r2(tot: float = 2.0, min_sd: float | None = None, news: str =
+         cand[dd, kc[dd, jj], jj] = True
+         cand &= member[:, None, :]
+         d, k, j = np.nonzero(cand)
+-        intra, over = _year_items(b, news, no_8k)
++        intra, over = _year_items(b, news, no_8k, window)
+         before = before_counts(intra, over, d, k, j)
+         em = L.earnings_minute(b)
+         ok = (before == 0) & ~(em[d, j] < L.REG_OPEN + 5 * (k + 1) - 5)
+
+=== untracked: src/veyra/research/intraday/ph_auction_books.py
+"""Pseudo-holdout ports of the auction finalists (group A of ``reports/intraday/ph_plan.md``).
+
+One function per book, each with one ``window`` argument: ``"is"`` (default) reproduces the
+in-sample 2012-2019 number of ``reports/intraday/finalists.md`` from the in-sample auction
+dataset; ``"ph"`` (needs ``allow_ph=True``) runs the frozen definition on 2020-01-02 ..
+2021-12-31 from the PH auction dataset (``_auction_data.build_ph``: sessions 2018-2021, so
+every trailing window - 252-session overnight means, 63-session scales, the 252-session event
+pool of A1, the 60-session LOO scale - is filled from data before each date, as in-sample).
+Every threshold, quantile level, weight and cost model is a code constant frozen in-sample;
+nothing is estimated on 2020-21.
+
+- **A3** (:func:`a3`): auction composite B (1% tails, both legs, the MOC decision before the
+  cut-off) and tug of war A (``auction.run_candidate``; ``bundle_auction/baseline.py``).
+- **A1** (:func:`a1`): dividend pay date, long MOC the session before the pay date -> pay-date
+  MOO, top quintile of retail-weighted reinvestment intensity against the previous 252
+  sessions' events (``r2_flows.paydate_events``; ``r2_flows/m13.py`` M13A_retail_q5).
+- **A2** (:func:`a2`): S&P 500 deletions, sell the 15:30-15:35 VWAP -> MOC on the trade day
+  (``r2_flows/m9a.py``: the add + continuing-delete base book, deletions kept).
+- **A4** (:func:`a4`): LOO ladder k = 2, opening print -> 10:00-10:05 VWAP
+  (``r2_auction_orders/s_m2.py``); the PH minute reductions come from
+  ``r2_auction_orders.build_ph``.
+- **N7 + N8** (:func:`n7_n8`): earnings gap |z| > 4 MOO -> MOC (``earnings_gap_z4``) and the
+  same restricted to bmo/amc path events with at least 30 pre-open trades (08:55-09:25;
+  ``r2_earnings`` ``c_tape30``, post hoc in-sample). The PH path table is built from
+  ``news.earnings_releases`` for 2019-12-01 .. 2021-12-31 and the 2019-2021 extended-hours
+  minute bars, under the PH root.
+"""
+
+from __future__ import annotations
+
+import logging
+import subprocess
+from datetime import date
+
+import numpy as np
+import polars as pl
+
+from veyra import config
+from veyra.research import ph
+from veyra.research.intraday import costs as C
+from veyra.research.intraday import events as E
+from veyra.research.intraday.alphas import auction as A
+
+log = logging.getLogger(__name__)
+
+# --------------------------------------------------------------------------- frozen definitions
+
+A3_FROZEN = {
+    "composite_1pct": "on leg: 1% tails of the mean pct rank of [t_on 252 (lag 1) +, mom 231 "
+                      "lag 22 +, rofi_1530 d-1 +, bvc l15 at the MOC decision -, l15 return / "
+                      "sig_cc -] (min 3 parts); id leg: 1% tails of -[t_on, dev_last, ivol] (min 2)",
+    "tug_of_war_1pct": "1% tails of the 252-session mean overnight auction return: buy top "
+                       "overnight, sell top intraday (and the reverse)",
+    "q": 0.01, "min_names": 50, "cut": "safe (15:40 for NYSE listings before 2019-04-01)",
+    "sig_cc": "63-session std through d-1", "auction_bps": 1.0, "hedge": "SPY, same auctions",
+}  # fmt: skip
+A1_FROZEN = {
+    "q": 0.8, "pit_window": 252, "pit_min_n": 200, "retail": True,
+    "intensity": "yield (amount / close before ex) x mcap / 21-session ADV (through dec) x "
+                 "21-session mean BJZZ retail share through dec-2",
+    "entry": "MOC of the session before the pay date", "exit": "pay-date MOO",
+    "known": "declaration date (else ex-date) <= decision session", "special_dividends": "out",
+    "max_abs": 0.25, "auction_bps": 1.0, "hedge": "SPY, same auctions",
+}  # fmt: skip
+A2_FROZEN = {
+    "events": "events_sp500.parquet, pit (known <= trade day), deletions that continue (a close "
+              "5 sessions after the trade day)",
+    "entry": "15:30-15:35 VWAP (bucket 71)", "exit": "MOC", "side": -1,
+    "base_book": "adds + continuing deletes (as in-sample; the hedge cost recomputed for the "
+                 "deletions)",
+    "cost": "quote spread model, close_exit auto", "hedge": "SPY",
+}  # fmt: skip
+A4_FROZEN = {
+    "k": 2.0, "p0": "09:20-09:26 pre-market VWAP, >= 500 shares", "scale": "1.4826 MAD of "
+    "log(open print / P0) over d-60..d-1 (>= 20 obs)", "decision": "09:27",
+    "excluded": "non-members, listings other than NYSE/Nasdaq, earnings since the previous close, "
+                "Benzinga article prev close-20m .. 09:25",
+    "fill": "print at least one tick through the limit", "exit": "10:00-10:05 VWAP (bucket 6)",
+    "cost": "1 bp auction + quote-calibrated half-spread (b5 hs1) + impact + fee",
+    "hedge": "SPY from its opening print to its 10:00-10:05 VWAP",
+}  # fmt: skip
+N78_FROZEN = {
+    "z": 4.0, "gap": "pre-market gap at 09:25 (prev close -> last pre-market trade, per-day "
+    "median demeaned) / 63-session std of the overnight auction return",
+    "earnings": "release known_best = d, not inside d's session", "leg": "MOO d -> MOC d",
+    "N8_min_trades": 30, "N8_window": "08:55-09:25 of d (minute bars starting in it)",
+    "N8_events": "bmo/amc releases of the ix_news earnings table (path events)",
+    "MIN_TRADES": 3, "auction_bps": 1.0, "hedge": "SPY, same auctions",
+}  # fmt: skip
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def stats(res: E.Result) -> dict:
+    s = res.summary
+    return {"n": s["n_trades"], "per_day": s["trades_per_day"], "gross_bps": s["gross_bps"],
+            "t": s["t_gross"], "cost_bps": s["cost_bps"], "net_bps": s["net_bps"],
+            "hit": s["hit_rate"], "sharpe_gross": s["sharpe_gross"],
+            "sharpe_net": s["sharpe_net"], "capped": s["capped_share"]}  # fmt: skip
+
+
+def year_stats(res: E.Result) -> dict[int, dict]:
+    """Per calendar year of the trade's session: trades, gross / net bp per trade and the t of
+    gross (per-session mean gross over the sessions with trades, as ``events.summarise``)."""
+    t = res.trades
+    out: dict[int, dict] = {}
+    if t.is_empty():
+        return out
+    t = t.with_columns(pl.col("session").dt.year().alias("_y"))
+    for (y,), g in t.group_by(["_y"], maintain_order=True):
+        gm = g.group_by("session").agg(pl.col("gross").mean())["gross"].to_numpy()
+        tt = float(gm.mean() / (gm.std(ddof=1) / np.sqrt(gm.size))) if gm.size > 2 else np.nan
+        out[int(y)] = {"n": g.height, "gross_bps": float(g["gross"].mean() * 1e4),
+                       "net_bps": float(g["net"].mean() * 1e4), "t": tt}  # fmt: skip
+    return dict(sorted(out.items()))
+
+
+def save_code_diff(book: str) -> str:
+    """Write ``git diff HEAD -- src`` plus every untracked file under ``src`` to
+    ``reports/pseudo_holdout/code/<book>.diff``; returns ``ph.commit()``."""
+
+    def git(*a: str) -> str:
+        return subprocess.run(["git", *a], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", cwd=config.PROJECT_ROOT).stdout  # fmt: skip
+
+    parts = [git("diff", "HEAD", "--", "src")]
+    for f in git("ls-files", "--others", "--exclude-standard", "--", "src").splitlines():
+        p = config.PROJECT_ROOT / f
+        if p.is_file():
+            parts.append(f"\n=== untracked: {f}\n{p.read_text(encoding='utf-8', errors='replace')}")
+    out = ph.reports_dir() / "code" / f"{book}.diff"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(f"# code of the PH run '{book}', commit {ph.commit()}\n" + "".join(parts),
+                   encoding="utf-8")  # fmt: skip
+    return ph.commit()
+
+
+def view(window: str = "is", allow_ph: bool = False) -> A.View:
+    """The auction view of the window (the PH one maps the PH dataset)."""
+    return A.View(window=window, allow_ph=allow_ph)
+
+
+def _check(v: A.View, window: str, allow_ph: bool) -> None:
+    ph.require(window, allow_ph)
+    if v.window != window:
+        raise ValueError(f"a {v.window!r} view for a {window!r} run")
+
+
+def _clip(res: E.Result, window: str) -> E.Result:
+    """Every trade session inside the window (a guard; the evaluators already cut)."""
+    a0, a1 = ph.window(window)
+    if res.trades.height:
+        s = res.trades["session"]
+        ph.guard(s, res.name)
+        if s.min() < a0 or s.max() > a1:
+            raise ValueError(f"{res.name}: trades outside the {window!r} window")
+    return res
+
+
+# --------------------------------------------------------------------------- A3
+
+
+def a3(window: str = "is", allow_ph: bool = False, v: A.View | None = None,
+       log: bool = False) -> dict[str, E.Result]:  # fmt: skip
+    """A3 auction composite B (``composite_1pct``, headline) and tug of war A
+    (``tug_of_war_1pct``), both legs combined."""
+    v = v or view(window, allow_ph)
+    _check(v, window, allow_ph)
+    w = {"window": window, "allow_ph": allow_ph, "log": log}
+    return {k: _clip(A.run_candidate(v, k, **w), window)
+            for k in ("composite_1pct", "tug_of_war_1pct")}  # fmt: skip
+
+
+# --------------------------------------------------------------------------- N7 + N8
+
+
+def n8_path_table(v: A.View, window: str = "is", build: bool = False) -> pl.DataFrame:
+    """The earnings path table of the window: in-sample the cached
+    ``r2_earnings/path_table.parquet`` (as the in-sample driver read it); PH: built from
+    ``news.earnings_releases(2019-12-01, 2021-12-31)`` and the extended-hours bars into
+    ``ph/r2_earnings/paths.parquet`` (``build`` or when missing), then ``path_table`` on the
+    PH view (no open-book join: ``in_book`` is unused by N8)."""
+    from veyra.research.intraday.alphas import news as NW
+    from veyra.research.intraday.alphas import r2_earnings as RE
+
+    if window == "is":
+        return pl.read_parquet(RE.ROOT / "path_table.parquet")
+    if window != "ph" or v.window != "ph":
+        raise ValueError(f"window {window!r} with a {v.window!r} view")
+    root = ph.cache_root(RE.ROOT, "ph")
+    fp = root / "paths.parquet"
+    if build or not fp.exists():
+        earn = NW.earnings_releases(date(2019, 12, 1), ph.PH_END)
+        earn = earn.filter(pl.col("session") < ph.HARD_STOP)
+        RE.build_paths(ph.years("ph"), root, earn=earn)
+    paths = RE.load_paths(root)
+    ph.guard(paths["session"], "PH paths")
+    book = pl.DataFrame(schema={"session": pl.Date, "security_id": pl.String,
+                                "book_side": pl.Int8, "book_leg": pl.String})  # fmt: skip
+    return RE.path_table(v, paths, book=book)
+
+
+def n7_n8(window: str = "is", allow_ph: bool = False, v: A.View | None = None,
+          log: bool = False, build: bool = False) -> dict[str, E.Result]:  # fmt: skip
+    """N7 (``earnings_gap_z4``) and N8 (N7 on path events with >= 30 pre-open trades)."""
+    from veyra.research.intraday.alphas import r2_earnings as RE
+
+    v = v or view(window, allow_ph)
+    _check(v, window, allow_ph)
+    n7 = A.run_candidate(v, "earnings_gap_z4", log=log, window=window, allow_ph=allow_ph)
+    t = n8_path_table(v, window, build)
+    df, prm = RE.earnings_sets(t)["c_tape30"]
+    n8 = RE.evaluate_set(v, df, "c_tape30", "N8 earnings gap, active pre-open tape", prm,
+                         RE.CM1, log=log, window=window, allow_ph=allow_ph)  # fmt: skip
+    return {"N7 earnings_gap_z4": _clip(n7, window), "N8 c_tape30": _clip(n8, window)}
+
+
+# --------------------------------------------------------------------------- A1
+
+
+def a1(window: str = "is", allow_ph: bool = False, v: A.View | None = None,
+       log: bool = False) -> dict[str, E.Result]:  # fmt: skip
+    """A1: ``M13A_retail_q5_moc_moo_payday``."""
+    from veyra.research.intraday.alphas import r2_flows as R
+
+    v = v or view(window, allow_ph)
+    _check(v, window, allow_ph)
+    s = R.paydate_events(v, A1_FROZEN["q"], A1_FROZEN["retail"], window=window).filter("top")
+    tl = A.hold_log(v, s["dec"].to_numpy(), s["r_pay"].to_numpy(), s["col"].to_numpy(),
+                    np.ones(s.height), "close", "open", window=window,
+                    allow_ph=allow_ph)  # fmt: skip
+    name = "M13A_retail_q5_moc_moo_payday"
+    params = {"leg": "A", "score": "retail_q5"}
+    res = R.summarise(name, tl, R.window_sessions(v.dates, window), "M13", params, log=False)
+    if log:
+        E.log_run(res, R.FAMILY, "M13", params, window=window)
+    return {name: _clip(res, window)}
+
+
+# --------------------------------------------------------------------------- A2
+
+
+def a2(window: str = "is", allow_ph: bool = False, v: A.View | None = None,
+       log: bool = False) -> dict[str, E.Result]:  # fmt: skip
+    """A2: ``M9a_delete_1530_moc`` (the deletions of the M9a base book)."""
+    from veyra.research.intraday.alphas import r2_flows as R
+
+    v = v or view(window, allow_ph)
+    _check(v, window, allow_ph)
+    y = ph.years(window)
+    e = R.sp500_events(v, window).filter(
+        pl.col("pit") & pl.col("trade_day").dt.year().is_between(min(y), max(y))
+    )
+    e = e.filter((pl.col("action") == "add") | pl.col("continues"))
+    tbl = e.select(pl.col("trade_day").alias("session"), "security_id",
+                   pl.col("flow").alias("side"), "action")  # fmt: skip
+    base = R.run_bucket(tbl, 71, "M9a base 15:30->MOC with flow", window=window,
+                        allow_ph=allow_ph)  # fmt: skip
+    k = tbl.filter(pl.col("action") == "delete")
+    params = {"leg": "a", "action": "delete", "entry": "15:30-15:35 vwap", "exit": "MOC",
+              "cost": "quote"}  # fmt: skip
+    res = R.subset_result(base, k, "M9a_delete_1530_moc", "M9", params, log=log, window=window)
+    return {"M9a_delete_1530_moc": _clip(res, window)}
+
+
+# --------------------------------------------------------------------------- A4
+
+
+def a4(window: str = "is", allow_ph: bool = False, ctx=None, log: bool = False
+       ) -> dict[str, E.Result]:  # fmt: skip
+    """A4: the LOO ladder at k = 2 held to the 10:00-10:05 VWAP."""
+    from veyra.research.intraday.alphas import r2_auction_orders as O
+
+    ph.require(window, allow_ph)
+    ctx = ctx or O.Ctx(window=window, allow_ph=allow_ph)
+    if ctx.window != window:
+        raise ValueError(f"a {ctx.window!r} context for a {window!r} run")
+    res = O.run_loo(ctx, A4_FROZEN["k"], "vwap6", cm=C.CostModel(), log_it=log)
+    return {"M2 LOO ladder k=2 exit=vwap6": _clip(res, window)}
+
+
+BOOKS = {
+    "A3 auction composite B": (a3, A3_FROZEN, "auction"),
+    "A1 dividend pay date": (a1, A1_FROZEN, "r2_flows"),
+    "A2 S&P 500 deletions into the close": (a2, A2_FROZEN, "r2_flows"),
+    "A4 LOO ladder": (a4, A4_FROZEN, "r2_auction_orders"),
+    "N7 + N8 earnings gap at the auctions": (n7_n8, N78_FROZEN, "auction / r2_earnings"),
+}
+
+=== untracked: src/veyra/research/intraday/ph_news.py
+"""News, earnings and EDGAR finalists (``reports/intraday/finalists.md``) behind one window
+argument, for the one frozen pseudo-holdout run (``veyra.research.ph``).
+
+Each book is the in-sample scratch driver archived in ``research/drivers/`` turned into a
+function: ``window="is"`` (default) reproduces the in-sample number from the in-sample caches;
+``window="ph"`` (with ``allow_ph=True``) builds or reads its inputs under the PH cache root
+(``ph.cache_root``) and evaluates sessions 2020-01-02 .. 2021-12-31 only. Every threshold,
+regex, question set and cost model is a code constant frozen in-sample; nothing is estimated on
+2020-21.
+
+- ``n10``: convertible issuance, short MOO -> MOC on day 0 (``r2_edgar`` I14), with the
+  size >= 3% no-buyback variant and the killed reversal (MOC d -> MOC d+5).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import subprocess
+from datetime import date
+
+import numpy as np
+import polars as pl
+
+from veyra import config
+from veyra.research import ph
+from veyra.research.intraday import events as E
+from veyra.research.intraday.alphas import r2_edgar as X
+
+log = logging.getLogger(__name__)
+
+PH_WARMUP = date(2019, 12, 1)  # PH event tables start here: look-back for 5-day dedups
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def stats(res: E.Result) -> dict:
+    """Headline fields of a result: trades, per day, gross / net bp per trade, day-clustered
+    t of gross."""
+    s = res.summary
+    return {"n": s["n_trades"], "per_day": s["trades_per_day"], "gross_bps": s["gross_bps"],
+            "t": s["t_gross"], "cost_bps": s["cost_bps"], "net_bps": s["net_bps"],
+            "hit": s["hit_rate"]}  # fmt: skip
+
+
+def year_stats(res: E.Result) -> dict[int, dict]:
+    """Per calendar year: trades, gross and net bp per trade, and the t of gross computed as
+    in ``events.summarise`` (per-session mean gross over sessions with trades)."""
+    t = res.trades
+    out: dict[int, dict] = {}
+    if t.is_empty():
+        return out
+    t = t.with_columns(pl.col("session").dt.year().alias("_y"))
+    for (y,), g in t.group_by(["_y"], maintain_order=True):
+        gm = g.group_by("session").agg(pl.col("gross").mean())["gross"].to_numpy()
+        tt = float(gm.mean() / (gm.std(ddof=1) / np.sqrt(gm.size))) if gm.size > 2 else float("nan")
+        out[int(y)] = {"n": g.height, "gross_bps": float(g["gross"].mean() * 1e4),
+                       "net_bps": float(g["net"].mean() * 1e4), "t": tt}  # fmt: skip
+    return dict(sorted(out.items()))
+
+
+def save_code_diff(book: str) -> str:
+    """Write ``git diff HEAD -- src`` plus every untracked file under ``src`` to
+    ``reports/pseudo_holdout/code/<book>.diff`` (the code of a PH run, before it is
+    committed); returns ``ph.commit()``."""
+
+    def git(*a: str) -> str:
+        return subprocess.run(["git", *a], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", cwd=config.PROJECT_ROOT).stdout  # fmt: skip
+
+    parts = [git("diff", "HEAD", "--", "src")]
+    for f in git("ls-files", "--others", "--exclude-standard", "--", "src").splitlines():
+        p = config.PROJECT_ROOT / f
+        if p.is_file():
+            parts.append(f"\n=== untracked: {f}\n{p.read_text(encoding='utf-8', errors='replace')}")
+    out = ph.reports_dir() / "code" / f"{book}.diff"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(f"# code of the PH run '{book}', commit {ph.commit()}\n" + "".join(parts),
+                   encoding="utf-8")  # fmt: skip
+    return ph.commit()
+
+
+# --------------------------------------------------------------------------- N10
+
+
+N10_BOOK = "N10 convertible day-0 short"
+N10_FROZEN = {
+    "sources": "424B covers typed convertible (r2_edgar._RX, offering_type) + overnight and "
+               "in-session 8-Ks typed 'convertible' by Jev (typed_prefilter, TYPED_QUESTIONS)",
+    "jev_model": "typesafe/jev-1.14", "dedup_days": 5, "size_min": 0.03,
+    "buyback_rx": r"(?i)repurchas|buy\s?back", "cover_chars": 8000, "side": -1,
+    "entry": "MOO d", "exit": "MOC d (reversal: MOC d -> MOC d+5)", "auction_bps": 1.0,
+    "hedge": "SPY at the same auctions", "one_per_company": True,
+}  # fmt: skip
+N10_VARIANTS = (
+    ("all convertibles", "short MOO->MOC", 0, "open"),  # headline
+    ("all convertibles", "reversal buy MOC d -> MOC d+5", 5, "close"),
+    ("size>=3% no buyback", "short MOO->MOC", 0, "open"),
+    ("size>=3% no buyback", "reversal buy MOC d -> MOC d+5", 5, "close"),
+)
+
+
+def _ciks() -> pl.DataFrame:
+    from veyra.sec import r2_overnight as R
+
+    return R.targets().select("accn", "cik").unique("accn").vstack(
+        pl.read_parquet(config.DATA_DIR / "research" / "news_jev" / "eightk_targets.parquet")
+        .select("accn", "cik").unique("accn")).unique("accn")  # fmt: skip
+
+
+def n10_inputs(window: str = "is", cx: X.Ctx | None = None, build: bool = False) -> dict:
+    """The N10 inputs of a window. In-sample: the round-2 caches (``r2_edgar.OUT``). PH (under
+    ``ph.cache_root(OUT, "ph")``, filings from ``PH_WARMUP``, never one filed in 2022): the
+    424B offering events, and the typed-unit tables (overnight members of the PH dataset and
+    in-session 8-Ks, through the same ``typed_prefilter`` calls as in-sample). ``build``
+    (PH only) writes missing tables."""
+    if window == "is":
+        out = X.OUT
+        return {"offer": pl.read_parquet(out / "offer_events.parquet"),
+                "ins": pl.read_parquet(out / "typed_units_insession.parquet"),
+                "on": pl.read_parquet(out / "typed_units_overnight.parquet")}  # fmt: skip
+    from veyra.sec import eightk as EK
+
+    root = ph.cache_root(X.OUT, window)
+    root.mkdir(parents=True, exist_ok=True)
+    f_off, f_ins, f_on = (root / f for f in ("offer_events.parquet",
+                                             "typed_units_insession.parquet",
+                                             "typed_units_overnight.parquet"))  # fmt: skip
+    if not f_off.exists():
+        if not build:
+            raise FileNotFoundError(f_off)
+        X.offering_events(PH_WARMUP, ph.PH_END).write_parquet(f_off)
+    if not f_ins.exists():
+        if not build:
+            raise FileNotFoundError(f_ins)
+        u = EK.units((PH_WARMUP.year, ph.PH_END.year))
+        ny = pl.col("published").dt.convert_time_zone("America/New_York").dt.date()
+        u = u.filter(ny >= PH_WARMUP)
+        keep = [X.typed_prefilter(t, i) for t, i in zip(u["text"].to_list(), u["items"].to_list(),
+                                                        strict=True)]  # fmt: skip
+        u = u.filter(pl.Series(keep, dtype=pl.Boolean)).with_columns(pl.lit("insession").alias("src"))
+        u.write_parquet(f_ins)
+    if not f_on.exists():
+        if not build:
+            raise FileNotFoundError(f_on)
+        u = X.eightk_units((PH_WARMUP.year, ph.PH_END.year), cx=cx, start=PH_WARMUP)
+        keep = [X.typed_prefilter(t, t[:150]) for t in u["text"].to_list()]  # as in-sample
+        u.filter(pl.Series(keep, dtype=pl.Boolean)).write_parquet(f_on)
+    d = {"offer": pl.read_parquet(f_off), "ins": pl.read_parquet(f_ins),
+         "on": pl.read_parquet(f_on)}  # fmt: skip
+    for k, v in d.items():
+        ph.guard(v, f"N10 {k}")
+    return d
+
+
+def n10_typed(window: str = "is") -> pl.DataFrame:
+    """Jev answers to ``TYPED_QUESTIONS``: in-sample the round-2 cache; PH the PH cache plus
+    the in-sample one (December 2019 units scored in-sample keep their answers)."""
+    t = X.jev_cached("typed")
+    if window == "is":
+        return t
+    p = X.jev_cached("typed", ph.cache_root(X.JEV_CACHE, window))
+    return pl.concat([p, t], how="diagonal_relaxed").unique(["id", "security_id"], keep="first")
+
+
+def n10_units_to_score(window: str = "ph") -> pl.DataFrame:
+    """PH typed units not yet answered (in either cache)."""
+    d = n10_inputs(window)
+    u = pl.concat([d["ins"].select("id", "security_id", "published", "text"),
+                   d["on"].select("id", "security_id", "published", "text")])  # fmt: skip
+    u = u.unique(["id", "security_id"], keep="first", maintain_order=True)
+    done = n10_typed(window)
+    if done.height:
+        u = u.join(done.select("id", "security_id"), on=["id", "security_id"], how="anti")
+    return u
+
+
+def n10_score(budget: float, window: str = "ph", limit: int | None = None) -> pl.DataFrame:
+    """Score the PH typed units with the in-sample model and questions (``jev_custom``,
+    ``TYPED_QUESTIONS``), into the PH cache; ``limit``: only the first units (a cost sample)."""
+    ph.window(window)
+    if window == "is":
+        raise ValueError("in-sample typed units are already scored")
+    u = n10_units_to_score(window)
+    if limit is not None:
+        u = u.head(limit)
+    return X.jev_custom(u, X.TYPED_QUESTIONS, "typed", budget=budget,
+                        root=ph.cache_root(X.JEV_CACHE, window))  # fmt: skip
+
+
+def n10_events(cx: X.Ctx, inputs: dict, typed: pl.DataFrame) -> pl.DataFrame:
+    """The I14 event table (``research/drivers/r2_edgar/i14.py``): convertible 424Bs and
+    Jev-typed convertible 8-Ks, placed, members, first per company within 5 days, with
+    ``amount``, ``buyback``, ``mcap`` and ``size``."""
+    from veyra.sec import r2_overnight as R
+
+    of = inputs["offer"].filter(pl.col("security") == "convertible")
+    tg = R.offering_targets().select("accn", "filed").unique("accn")
+    of = of.join(tg, on="accn")
+    if cx.window != "is":
+        ph.guard(of["filed"], "424B filed")
+    txt = [R.cover_text(R.load_raw("offer", a, f.year), 8000)
+           for a, f in zip(of["accn"], of["filed"], strict=True)]  # fmt: skip
+    of = of.with_columns(pl.Series("text", txt), pl.lit("424B").alias("src")).select(
+        "security_id", "cik", "accn", "ts", "text", "src")
+    units = []
+    for k, src in (("ins", "8k_in"), ("on", "8k_on")):
+        units.append(inputs[k].select(pl.col("id").alias("accn"), "security_id",
+                                      pl.col("published").alias("ts"), "text")
+                     .with_columns(pl.lit(src).alias("src")))  # fmt: skip
+    ty = typed.filter(pl.col("event") == "convertible").select(pl.col("id").alias("accn"),
+                                                               "security_id")  # fmt: skip
+    k8 = pl.concat(units).join(ty, on=["accn", "security_id"]).join(_ciks(), on="accn", how="left")
+    ev = pl.concat([of, k8.select(of.columns)])
+    ev = cx.place(ev).filter(pl.col("member") & (pl.col("kind") != X.NONE))
+    ev = ev.sort("ts").with_columns(
+        ((pl.col("ts") - pl.col("ts").shift(1).over("cik")) > pl.duration(days=5))
+        .fill_null(True).alias("first"))  # fmt: skip
+    ev = ev.filter(pl.col("first"))
+    amt = [X.convertible_amount(t) for t in ev["text"].to_list()]
+    bb = [bool(re.search(r"(?i)repurchas|buy\s?back", t)) for t in ev["text"].to_list()]
+    ev = ev.with_columns(pl.Series("amount", amt, pl.Float64), pl.Series("buyback", bb),
+                         X.market_cap_at(ev, cx.window), pl.lit(-1, pl.Int8).alias("side"))  # fmt: skip
+    return ev.with_columns((pl.col("amount") / pl.col("mcap")).alias("size"))
+
+
+def n10(window: str = "is", allow_ph: bool = False, cx: X.Ctx | None = None,
+        log_run: bool | None = None) -> dict[str, E.Result]:  # fmt: skip
+    """Run N10 and its pre-listed variants (``N10_VARIANTS``). In-sample runs are not logged
+    by default (they repeat logged trials); PH runs log every evaluation with
+    ``window="ph"``."""
+    ph.require(window, allow_ph)
+    cx = cx or X.Ctx(window=window, allow_ph=allow_ph)
+    if cx.window != window:
+        raise ValueError("context window differs")
+    log_run = (window != "is") if log_run is None else log_run
+    ev = n10_events(cx, n10_inputs(window), n10_typed(window))
+    big = ev.filter((pl.col("size") >= 0.03) & ~pl.col("buyback"))
+    sets = {"size>=3% no buyback": cx.one_per_company(big.filter(pl.col("kind") == X.OVERNIGHT)),
+            "all convertibles": cx.one_per_company(ev.filter(pl.col("kind") == X.OVERNIGHT))}
+    out = {}
+    for nm, leg, k, start in N10_VARIANTS:
+        sig = cx.to_signal(sets[nm])
+        name = f"I14 {nm} {leg}"
+        params = {"variant": nm, "leg": "day0 short" if k == 0 else "reversal"}
+        out[name] = X.eval_overnight(cx, sig if k == 0 else -sig, name, "I14 convertible hedging",
+                                     params, k=k, start=start, log_run=log_run)  # fmt: skip
+    out["_events"] = ev
+    return out
+
+
+# --------------------------------------------------------------------------- N1 + N2
+
+
+N1_BOOK = "N1+N2 insider purchases"
+N1_FROZEN = {
+    "min_value": 250_000, "min_cxo": 100_000, "cxo_rx": X._CXO, "plan_10b5_1": "dropped",
+    "ten_pct_funds": "dropped", "first2y_days": 730, "second_days": 7, "drop_z": "w=5, < -2",
+    "pre_open_cut": "09:20", "moc_lead_min": X.MOC_LEAD, "last_entry_min": X.LAST_ENTRY,
+    "overnight": "MOO d -> MOC d+k, 1 bp/auction side, SPY-hedged", "k": [0, 1, 3],
+    "in_session": "+delay min 3-min VWAP -> last 3-min VWAP before the close, quote costs",
+    "delays": [1, 5, 15],
+}  # fmt: skip
+N1_VARIANTS = {"all": pl.lit(True), "drop2s": pl.col("drop_z") < -2,
+               "first2y": pl.col("first2y")}  # fmt: skip
+N1_KS = (0, 1, 3)
+
+
+def n1_events(cx: X.Ctx, cache: bool = True) -> pl.DataFrame:
+    """I11 events (``research/drivers/r2_edgar/i11_build.py``): Form 4 open-market purchases
+    placed on the context's sessions, with ``second`` and ``drop_z``. PH: cached under
+    ``ph.cache_root(OUT, "ph")/i11_events.parquet``; in-sample nothing is written."""
+    path = ph.cache_root(X.OUT, cx.window) / "i11_events.parquet"
+    if cx.window != "is" and cache and path.exists():
+        return ph.guard(pl.read_parquet(path), "i11 events")
+    ev = X.insider_buys()
+    if cx.window != "is":
+        ev = ph.guard(ev, "Form 4 purchases")  # insider_buys keeps filings filed <= 2021
+    ev = cx.place(ev)
+    ev = ev.with_columns(X.second_insider(ev), X.drop_z(cx, ev))
+    if cx.window != "is" and cache:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ev.write_parquet(path)
+    return ev
+
+
+def n1(window: str = "is", allow_ph: bool = False, cx: X.Ctx | None = None,
+       ev: pl.DataFrame | None = None, log_run: bool | None = None) -> dict[str, E.Result]:  # fmt: skip
+    """N1: overnight Form 4 purchases, MOO d -> MOC d+k for k = 0, 1, 3, variants all /
+    drop2s / first2y (``research/drivers/r2_edgar/i11_on.py`` with k = 0 restored)."""
+    ph.require(window, allow_ph)
+    cx = cx or X.Ctx(window=window, allow_ph=allow_ph)
+    log_run = (window != "is") if log_run is None else log_run
+    ev = n1_events(cx) if ev is None else ev
+    ev = cx.one_per_company(ev.filter(pl.col("member")))
+    on = ev.filter(pl.col("kind") == X.OVERNIGHT)
+    out = {}
+    for nm, m in N1_VARIANTS.items():
+        sig = cx.to_signal(on.filter(m))
+        for k in N1_KS:
+            name = f"I11 {nm} MOO->MOC+{k}"
+            out[name] = X.eval_overnight(cx, sig, name, "I11 insider buys overnight",
+                                         {"variant": nm}, k=k, log_run=log_run)  # fmt: skip
+    return out
+
+
+N2_VARIANTS = {"all": pl.lit(True), "first2y": pl.col("first2y")}
+N2_DELAYS = (5, 15)
+
+
+def n2(window: str = "is", allow_ph: bool = False, cx: X.Ctx | None = None,
+       ev: pl.DataFrame | None = None, log_run: bool | None = None) -> dict[str, E.Result]:  # fmt: skip
+    """N2: in-session Form 4 purchases, +1 min -> last VWAP before the close
+    (``insess_1.py``: one ``run_to_close`` pass, variants as subsets), plus the +5 and +15
+    minute entries for all events (``i11_delay.py``)."""
+    ph.require(window, allow_ph)
+    cx = cx or X.Ctx(window=window, allow_ph=allow_ph)
+    log_run = (window != "is") if log_run is None else log_run
+    ev = n1_events(cx) if ev is None else ev
+    ev = cx.one_per_company(ev.filter(pl.col("member")))
+    ins = ev.filter(pl.col("kind") == X.INSESSION)
+    base = X.run_to_close(ins.select("security_id", "ts", "side", "dv_rank", "drop_z", "first2y"),
+                          "I11 pooled", "I11 in session", log_run=False, window=window)  # fmt: skip
+    out = {}
+    for nm, m in N2_VARIANTS.items():
+        name = f"I11 {nm} +1min->close"
+        out[name] = X.subset(base, m, name, "I11 in session", {"variant": nm},
+                             log_run=log_run, window=window)  # fmt: skip
+    for dl in N2_DELAYS:
+        name = f"I11 all +{dl}min->close"
+        out[name] = X.run_to_close(ins.select("security_id", "ts", "side", "dv_rank"), name,
+                                   "I11 in session", {"variant": "all", "delay": dl}, delay=dl,
+                                   pre=(), log_run=log_run, window=window)  # fmt: skip
+    return out
+
+
+# --------------------------------------------------------------------------- views
+
+
+def view(window: str = "is", allow_ph: bool = False):
+    """The auction view of a window (the PH dataset for ``"ph"``; never built here)."""
+    from veyra.research.intraday.alphas import auction as AU
+
+    ph.require(window, allow_ph)
+    return AU.View() if window == "is" else AU.View(window=window, allow_ph=allow_ph)
+
+
+def _log_ph(res: E.Result, family: str, idea: str, params: dict | None, window: str) -> None:
+    if window != "is":
+        E.log_run(res, family, idea, ph.tag(params, window), window=window)
+
+
+# --------------------------------------------------------------------------- N3
+
+
+N3_BOOK = "N3 J-B at the auctions"
+N3_RUNS = {"I1 z2 MOO-MOC": {"z": 2.0, "sigma": "cc", "exit": "close"},
+           "I1 z3 MOO-MOC": {"z": 3.0, "sigma": "cc", "exit": "close"}}  # fmt: skip
+N3_FROZEN = {
+    "jev": "typesafe/jev-1.14 v1 anon", "conf_min": 0.8, "p_max_min": 0.5,
+    "exclude": ["earnings", "price_commentary"], "news_cut": "09:20",
+    "gap": "09:25 pre-market gap minus SPY's over trailing 63-session sig_cc (through d-1)",
+    "z": [2.0, 3.0], "min_late_vol": 2000.0, "trade": "MOO d -> MOC d, SPY-hedged",
+    "cost": "CostModel() auction sides", "ref_0935": "J-B: conf 0.8, not earnings, gap z > 2 "
+    "(trailing 63-session daily sigma, panel), 3-min VWAP from 09:35, hold 360 min, quote costs",
+}  # fmt: skip
+
+
+def n3_arrays(v, window: str = "is", build: bool = False) -> dict:
+    """The pre-market arrays (``r2_sharpen.load_arrays``) of a window. PH: built from the flat
+    minute files of 2020-2021 on the PH dataset's grid, under ``ph.cache_root(ROOT, "ph")``."""
+    from veyra.research.intraday.alphas import r2_sharpen as RS
+
+    if window == "is":
+        return RS.load_arrays()
+    root = ph.cache_root(RS.ROOT, window)
+    if not (root / "pm_meta.json").exists():
+        if not build:
+            raise FileNotFoundError(root / "pm_meta.json")
+        RS.build_premarket(years=ph.years(window), root=root, ad=v.ad)
+    return RS.load_arrays(root)
+
+
+def n3(window: str = "is", allow_ph: bool = False, v=None, arrs: dict | None = None,
+       log_run: bool | None = None) -> dict[str, E.Result]:  # fmt: skip
+    """N3 (``research/drivers/r2_sharpen/i1.py``): Jev overnight name-days whose 09:25 gap
+    agrees by z = 2 and 3, MOO -> MOC."""
+    from veyra.research.intraday.alphas import r2_sharpen as RS
+
+    ph.require(window, allow_ph)
+    v = v or view(window, allow_ph)
+    log_run = (window != "is") if log_run is None else log_run
+    arrs = n3_arrays(v, window) if arrs is None else arrs
+    a0, a1 = ph.window(window)
+    lo = date(2011, 12, 1) if window == "is" else PH_WARMUP
+    a = RS.overnight_articles(v.dates, v.ad.early.astype(bool), a=RS.jev_scores(lo, a1))
+    nd = RS.name_days(a.filter(pl.col("session").is_between(a0, a1)))
+    sess = RS.in_sessions(v, window)
+    out = {}
+    for name, kw in N3_RUNS.items():
+        sig = RS.i1_signal(v, nd, arrs, kw["z"], kw["sigma"])
+        tl = RS.auction_trades(v, sig, kw["exit"], window=window)
+        r = RS.summarise(name, tl, sess, idea="I1 Jev-confirmed gap at the auctions", params=kw,
+                         log_it=False)  # fmt: skip
+        if log_run:
+            _log_ph(r, RS.FAMILY, "I1 Jev-confirmed gap at the auctions", kw, window)
+        out[name] = r
+    return out
+
+
+def jb_0935(window: str = "is", allow_ph: bool = False, gap_z: float = 2.0) -> dict:
+    """Round 1's J-B at 09:35 (``research/drivers/jev/jev_recost.py``, quote costs): overnight
+    Jev articles (16:00 of d-1 .. 09:30 of d, P(max) >= 0.5), a 3-minute VWAP from 09:35 held
+    360 minutes, kept when conf >= 0.8, not earnings, one per name-day with a net side, and the
+    overnight return agrees with Jev's side beyond ``gap_z`` trailing 63-session sigmas
+    (daily panel, through d-1). Rebuilt from scratch (never the in-sample trade cache).
+    Returns the trade table and the driver's stats (plain t over trades) plus the
+    day-clustered t."""
+    from veyra.news import jev
+    from veyra.research import panel as P
+    from veyra.research.intraday import costs as C
+    from veyra.research.intraday import minute_events as ME
+
+    ph.require(window, allow_ph)
+    a0, a1 = ph.window(window)
+    p = P.cached()
+    ph.guard(p.dates, "panel")
+    a = jev.cached(False)
+    if window == "is":
+        a = a.filter(pl.col("published").dt.year().is_between(2012, 2019))
+    else:
+        a = a.filter(pl.col("published").dt.convert_time_zone("America/New_York").dt.date()
+                     .is_between(PH_WARMUP, a1))  # fmt: skip
+    f = lambda c: pl.col(c).fill_null(0.0)  # noqa: E731
+    a = a.with_columns(pl.max_horizontal(f("direction_p_up"), f("direction_p_down")).alias("p_max"),
+                       (f("direction_p_up") - f("direction_p_down")).alias("s_dir"))  # fmt: skip
+    a = a.with_columns(pl.when((pl.col("p_max") >= 0.5) & (pl.col("s_dir") > 0)).then(1)
+                       .when((pl.col("p_max") >= 0.5) & (pl.col("s_dir") < 0)).then(-1)
+                       .otherwise(0).alias("side")).filter(pl.col("side") != 0)  # fmt: skip
+    ny = pl.col("published").dt.convert_time_zone("America/New_York")
+    a = a.with_columns(ny.alias("_ny"))
+    sess = pl.DataFrame({"s": np.asarray(p.dates, dtype="datetime64[D]")}).with_columns(
+        pl.col("s").cast(pl.Date))
+    a = a.with_columns(pl.col("_ny").dt.date().alias("d"),
+                       (pl.col("_ny").dt.hour().cast(pl.Int32) * 60
+                        + pl.col("_ny").dt.minute().cast(pl.Int32)).alias("hm"))  # fmt: skip
+    a = a.with_columns(pl.when(pl.col("hm") < 570).then(pl.col("d"))
+                       .otherwise(pl.col("d") + pl.duration(days=1)).alias("d0"))  # fmt: skip
+    a = a.filter((pl.col("hm") < 570) | (pl.col("hm") >= 960)).sort("d0")
+    a = a.join_asof(sess.sort("s"), left_on="d0", right_on="s", strategy="forward").drop_nulls("s")
+    a = a.with_columns(pl.col("s").cast(pl.Datetime("us")).dt.replace_time_zone("America/New_York")
+                       .dt.offset_by("9h30m").dt.convert_time_zone("UTC").alias("ts"))  # fmt: skip
+    a = a.with_columns(pl.col("ts").dt.convert_time_zone(a["published"].dtype.time_zone or "UTC")
+                       ).drop("_ny", "d", "hm", "d0", "s")  # fmt: skip
+    ret = np.asarray(p.ret, dtype=float)
+    r2 = np.where(np.isfinite(ret), ret, 0.0) ** 2
+    n = np.isfinite(ret).astype(float)
+    c2, cn = np.cumsum(r2, 0), np.cumsum(n, 0)
+
+    def lag_sum(c, w):
+        out = np.full_like(c, np.nan)
+        out[w + 1:] = c[w:-1] - c[:-w - 1]
+        return out
+
+    sig = np.sqrt(lag_sum(c2, 63) / np.maximum(lag_sum(cn, 63), 1))
+    sig[lag_sum(cn, 63) < 40] = np.nan
+    ids = np.asarray(p.ids, dtype=object)
+    dates = np.asarray(p.dates, dtype="datetime64[D]")
+    ix = {s: i for i, s in enumerate(ids)}
+    q = C.CostModel(spread_model="quote")
+    res = ME.run_many(a, [ME.MSpec(delay=5, width=3, hold=360, cost=q)], window=window, p=p,
+                      names=["open_d5_h360_q"], allow_ph=allow_ph)[0]  # fmt: skip
+    t = res.trades
+    di = np.searchsorted(dates, t["session"].to_numpy().astype("datetime64[D]"))
+    ci = np.array([ix.get(s, -1) for s in t["security_id"].to_list()])
+    ok = (ci >= 0) & (di < len(dates)) & (di > 0)
+    z = np.full(len(t), np.nan)
+    z[ok] = np.asarray(p.r_on)[di[ok], ci[ok]] / sig[di[ok], ci[ok]]
+    t = t.with_columns(pl.Series("gapz", z)).with_columns(
+        (pl.col("gapz").sign() * pl.col("side")).alias("agree"))
+    b = t.filter((pl.col("direction_conf") >= 0.8) & (pl.col("category") != "earnings"))
+    d = (b.group_by("security_id", "session")
+         .agg(pl.col("side").sum().alias("ss"), pl.col("gross").first(), pl.col("net").first(),
+              pl.col("cost").first(), pl.col("agree").first(), pl.col("gapz").first(),
+              pl.col("side").first().alias("s0"))
+         .filter((pl.col("ss") != 0) & (pl.col("ss").sign() == pl.col("s0"))))  # fmt: skip
+    jb = d.filter((pl.col("agree") == 1) & (pl.col("gapz").abs() > gap_z))
+    g = jb["gross"]
+    sess = res.daily["session"].to_numpy().astype("datetime64[D]")
+    r = E.summarise(f"J-B 09:35 (gap z>{gap_z:g})", res.spec, jb, sess, 0)
+    _log_ph(r, "jev_news", "J-B 09:35 reference", {"gap_z": gap_z, "conf": 0.8}, window)
+    st = {"n": jb.height, "gross_bps": g.mean() * 1e4, "t_plain": g.mean() / (g.std() / jb.height ** 0.5),
+          "cost_bps": jb["cost"].mean() * 1e4, "net_bps": jb["net"].mean() * 1e4,
+          "t": r.summary["t_gross"], "per_day": r.summary["trades_per_day"]}  # fmt: skip
+    return {"stats": st, "result": r, "n_open_trades": t.height}
+
+
+# --------------------------------------------------------------------------- N4 / N9 (r2_earnings)
+
+
+N4_BOOK = "N4 earnings-call reversal"
+N4_FROZEN = {
+    "headline_window": "[t_r+5, t_r+30) min", "call_window": "[t_r+90, t_r+120) min",
+    "pre_open": "[08:55, 09:25)", "t_r": "Benzinga time refined by the 8-K 2.02 acceptance "
+    "(-180..+30 min: min; +30..+180: 8-K - 15 min), clipped to 09:10 of d",
+    "min_trades_window": 3, "frac": 0.5, "min_c": 1.0, "min_vol": 0.002,
+    "scale": "trailing 63-session overnight-auction sigma (through d-1)",
+    "trade": "MOO d -> MOC d, SPY-hedged, 1 bp/auction side", "side": "sign of the call move",
+}  # fmt: skip
+N9_BOOK = "N9 peer earnings read-through"
+N9_FROZEN = {
+    "source": "member, |09:25 gap z| > 4 with an earnings release or a Jev earnings/guidance "
+    "article usable at d's open", "peers": "top-5 10-K business-text peers (txt10) + all "
+    "named competitors (comp), point in time", "beta": 0.25, "max_follow": 0.5,
+    "demean": "per-day median of members' pre-market gap", "kind": "untyped (s = +1)",
+    "exclusions": "peer with its own earnings at d, peer that is a source",
+    "trade": "MOO d -> MOC d, SPY-hedged, 1 bp/auction side",
+}  # fmt: skip
+EMPTY_BOOK = pl.DataFrame(schema={"session": pl.Date, "security_id": pl.String,
+                                  "book_side": pl.Int8, "book_leg": pl.String})  # fmt: skip
+
+
+def earn_root(window: str = "is"):
+    from veyra.research.intraday.alphas import r2_earnings as R
+
+    return ph.cache_root(R.ROOT, window)
+
+
+def earnings_paths(window: str = "is", build: bool = False) -> pl.DataFrame:
+    """The earnings-path VWAP points (``r2_earnings.build_paths``). In-sample: the cached
+    ``paths.parquet``. PH: built for reaction sessions 2020-2021 from
+    ``news.earnings_releases(2019-12-01, 2021-12-31)`` (no session in 2022) under the PH
+    root."""
+    from veyra.research.intraday.alphas import r2_earnings as R
+
+    if window == "is":
+        return R.load_paths()
+    root = earn_root(window)
+    if not (root / "paths.parquet").exists():
+        if not build:
+            raise FileNotFoundError(root / "paths.parquet")
+        from veyra.research.intraday.alphas import news as NW
+
+        earn = NW.earnings_releases(PH_WARMUP, ph.PH_END).filter(pl.col("session") < ph.HARD_STOP)
+        R.build_paths(ph.years(window), root=root, earn=ph.guard(earn, "earnings releases"))
+    return ph.guard(R.load_paths(root), "paths")
+
+
+def n4_table(v, window: str = "is", paths: pl.DataFrame | None = None) -> pl.DataFrame:
+    """``path_class(path_table(v))`` (``research/drivers/r2_earnings/explore_path.py``); the
+    PH table has no news open book (``in_book`` is a diagnostic, not part of N4)."""
+    from veyra.research.intraday.alphas import r2_earnings as R
+
+    paths = earnings_paths(window) if paths is None else paths
+    t = R.path_table(v, paths, book=None if window == "is" else EMPTY_BOOK)
+    return R.path_class(t)
+
+
+def n4(window: str = "is", allow_ph: bool = False, v=None, t: pl.DataFrame | None = None,
+       log_run: bool | None = None) -> dict[str, E.Result]:  # fmt: skip
+    """N4: ``i16_call`` (``call_disagree(t, 0.5, 1.0, 0.002)``), MOO -> MOC."""
+    from veyra.research.intraday.alphas import r2_earnings as R
+
+    ph.require(window, allow_ph)
+    v = v or view(window, allow_ph)
+    log_run = (window != "is") if log_run is None else log_run
+    t = n4_table(v, window) if t is None else t
+    df, prm = R.earnings_sets(t)["i16_call"]
+    r = R.evaluate_set(v, df, "i16_call", "I16+M30 earnings path", prm, R.CM1, log=log_run,
+                       window=window, allow_ph=allow_ph)  # fmt: skip
+    return {"i16_call": r}
+
+
+def n9_sources(v, window: str = "is") -> pl.DataFrame:
+    """I18 sources (``driver_sources``, z = 4) from the Jev scores of the window (in-sample
+    2011-12-01 .. 2019-12-31 as ``run_i18``'s cache; PH 2019-12-01 .. 2021-12-31). The
+    untyped book does not use Jev's driver labels: PH sources carry ``driver = "nolabel"``."""
+    from veyra.news import jev
+    from veyra.research.intraday.alphas import r2_earnings as R
+
+    if window == "is":
+        src = R.driver_sources(v, R.jev_scores(date(2011, 12, 1), ph.IS_END), z=4.0)
+        lab = jev.cached(False, R.DRIVER_SOURCE)
+        lab = lab.select("id", "security_id", "driver",
+                         *[c for c in lab.columns if c.startswith("driver_p_")])  # fmt: skip
+        return src.join(lab, on=["id", "security_id"], how="left").with_columns(
+            pl.col("driver").fill_null("nolabel"))
+    src = R.driver_sources(v, R.jev_scores(PH_WARMUP, ph.window(window)[1]), z=4.0)
+    return src.with_columns(pl.lit("nolabel").alias("driver"))
+
+
+def n9(window: str = "is", allow_ph: bool = False, v=None, log_run: bool | None = None,
+       src: pl.DataFrame | None = None, peers: dict | None = None) -> dict:
+    """N9 (``research/drivers/r2_earnings/run_i18.py``, ``i18_untyped``): peers (top-5 text +
+    comp) of a > 4 sigma earnings gap that have not followed, MOO -> MOC."""
+    from veyra.research.intraday.alphas import r2_earnings as R
+
+    ph.require(window, allow_ph)
+    v = v or view(window, allow_ph)
+    log_run = (window != "is") if log_run is None else log_run
+    src = n9_sources(v, window) if src is None else src
+    peers = R.peer_lists(v) if peers is None else peers
+    tr = R.readthrough_trades(v, src, peers)
+    un = tr.filter(pl.col("kind") == "untyped")
+    r = R.evaluate_set(v, un, "i18_untyped", "I18 typed read-through",
+                       {"beta": 0.25, "max_follow": 0.5}, R.CM1, log=log_run, window=window,
+                       allow_ph=allow_ph)  # fmt: skip
+    return {"i18_untyped": r, "_trades": un, "_src": src}
+
+
+# --------------------------------------------------------------------------- PH logging
+
+
+def table(results: dict) -> list[dict]:
+    """One row per result (keys starting with ``_`` skipped): the headline stats and 2020 /
+    2021 separately."""
+    rows = []
+    for name, r in results.items():
+        if name.startswith("_"):
+            continue
+        row = {"name": name, **stats(r)}
+        for y, s in year_stats(r).items():
+            row.update({f"{k}_{y}": v for k, v in s.items()})
+        rows.append(row)
+    return rows
+
+
+def log_book(book: str, results: dict, headline: list[str], frozen: dict, family: str,
+             note: str = "") -> str:  # fmt: skip
+    """``ph.log_ph_run`` for a book: gross / net of the headline result(s) (several for a
+    family book such as N1 + N2), 2020 and 2021 of the first headline, every result as a
+    variant; the full table is written to ``reports/pseudo_holdout/news_books/<book>.json``."""
+    import json
+
+    rows = {r["name"]: r for r in table(results)}
+    gross, net = {}, {}
+    for h in headline:
+        r = rows[h]
+        tag = "" if len(headline) == 1 else f"[{h}] "
+        gross |= {f"{tag}bps": r["gross_bps"], f"{tag}t": r["t"], f"{tag}n": r["n"]}
+        net |= {f"{tag}bps": r["net_bps"]}
+    by_year = {}
+    for y in ph.PH_YEARS:
+        r = rows[headline[0]]
+        by_year[y] = {"gross_bps": r.get(f"gross_bps_{y}", float("nan")),
+                      "t": r.get(f"t_{y}", float("nan")), "n": r.get(f"n_{y}", 0),
+                      "net_bps": r.get(f"net_bps_{y}", float("nan"))}  # fmt: skip
+    variants = {n: f"{r['gross_bps']:.1f} bp (t {r['t']:.2f}, n {r['n']}) net {r['net_bps']:.1f}"
+                for n, r in rows.items() if n not in headline}  # fmt: skip
+    out = ph.reports_dir() / "news_books" / f"{re.sub(r'[^A-Za-z0-9]+', '_', book)}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"book": book, "commit": ph.commit(), "frozen": frozen,
+                               "rows": list(rows.values())}, indent=1, default=str),
+                   encoding="utf-8")  # fmt: skip
+    return ph.log_ph_run(book, gross=gross, net=net, by_year=by_year, frozen=frozen,
+                         variants=variants, family=family, note=note)  # fmt: skip
+
+=== untracked: src/veyra/research/intraday/ph_other_books.py
+"""Pseudo-holdout ports of the finalist books that need no auction dataset (group C).
+
+One function per book, each with one ``window`` argument (``"is"`` default: the in-sample
+2012-2019 run that produced ``reports/intraday/finalists.md``; ``"ph"``: 2020-2021, which
+needs ``allow_ph=True``). The in-sample drivers they replace are archived in
+``research/drivers/`` (named per book below). Every threshold is a code constant frozen
+in-sample; scales, peers and profiles are trailing and point in time.
+
+- **L1 + L2** (:func:`liq_fades`): C2' / C1', ``r2_sharpen.overextension_r2`` (Jev no-news +
+  no 8-K), with liq C2 / C1 for reference (``r2_sharpen/i4_e2e.py``). The ``window`` reaches
+  the news filter (``r2_sharpen._year_items``), which otherwise stops at 2019 and would turn
+  C1' / C2' into plain C1 / C2.
+- **A6** (:func:`spy_momentum`): SPY 15:30-15:35 VWAP -> closing auction in the direction of
+  SPY's previous-close -> 15:30 move when it is at least 1% (``ix_eod/s_spy2.py``,
+  ``absrod_ge1pct``; the only finalist rule; the ``.quantile()`` variants of ``s_spy.py`` are
+  not run). **A7** (:func:`close_seasonality`): ``eod.close_seasonal_signal()`` (``cs_full``,
+  ``ix_eod/run_final.py``; quote costs as in ``recost.py``).
+- **N5** (:func:`jc_books`): J-C held to the close, all and the "confirmed" cell (``m_z > 2``)
+  (``r2_sharpen/i3.py`` + ``bundle_events/moc_rerun.py``). In the PH the J-C event log is
+  rebuilt under the PH root (:func:`jc_event_log`, as ``jev/sweep.py``) and SPY's close for
+  ``minute_close_trades`` comes from the trade summary, not the auction dataset.
+- **N6** (:func:`earnings_open`): ``news.earnings_open_book`` to the next close
+  (``recost.py``), on ``ix_news`` tables built for 2020-21 under the PH root.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import polars as pl
+
+from veyra.research import panel as P
+from veyra.research import ph
+from veyra.research.intraday import costs as C
+from veyra.research.intraday import events as E
+from veyra.research.intraday import minute_events as ME
+
+log = logging.getLogger(__name__)
+
+# frozen in-sample constants (logged with each PH run)
+LIQ = {"tot": 2.0, "min_sd_c2": 0.018, "news": "jev_wide", "no_8k": True, "exit": "close",
+       "hedge": "SPY", "close_exit": "auto", "cost": "quote"}  # fmt: skip
+SPY_MOVE = 0.01  # A6: |SPY previous close -> 15:30| >= 1%
+CS = {"frac": 0.05, "min_cons": 0.2, "min_amu": 0.057, "need_mu5": True, "need_eod": True,
+      "zmin": 0.0, "max_liq": 3, "exit": "close", "hedge": "SPY", "cost": "quote"}  # fmt: skip
+JC = {"conf": 0.8, "exclude": "earnings, price_commentary, clinical, macro", "p_max": 0.5,
+      "event_log": "MSpec(delay=1, width=3, hold=60)", "entry": "+1 min 3-min VWAP",
+      "exit": "close (auto)", "confirmed": "m_z > 2 (30-min pre-move / trailing 60-session "
+      "time-of-day RMS)", "cost": "quote"}  # fmt: skip
+OPEN_BOOK = {"big": 8.0, "vol": 6.0, "small": 4.0, "dec_bucket": 1, "zg_window": 60,
+             "vs_open_window": 20, "exit": "next_close", "hedge": "SPY", "cost": "quote"}  # fmt: skip
+
+
+def quote() -> C.CostModel:
+    return C.CostModel(spread_model="quote")
+
+
+def jev_coverage(window: str) -> tuple[int, int]:
+    """(units, unscored) of the Jev anon scores on the window: Benzinga article-security links
+    of universe names in articles with at most two tickers, as ``jev/full.py`` scored them. An
+    unscored article counts as informative in ``r2_sharpen.article_flags``, so a PH run of a
+    Jev book needs 0 unscored."""
+    from veyra.news import jev, jev_aliases
+
+    a, z = ph.window(window)
+    ny = pl.col("published").dt.convert_time_zone("America/New_York").dt.date()
+    nt = (
+        pl.scan_parquet(jev.BZ / "news_tickers.parquet")
+        .filter(pl.col("security_id").is_in(list(jev_aliases.load()))
+                & (pl.col("n_tickers") <= 2) & ny.is_between(a, z))
+        .select("id", "security_id").unique().collect()
+    )  # fmt: skip
+    done = jev.cached(False).select("id", "security_id")
+    miss = nt.join(done, on=["id", "security_id"], how="anti").height
+    return nt.height, miss
+
+
+def by_year(r: E.Result) -> dict[int, dict]:
+    """Per calendar year: trades, gross / net bp per trade, day-clustered t, Sharpe."""
+    out = {}
+    sess = r.daily["session"].to_numpy().astype("datetime64[D]")
+    yrs = sess.astype("datetime64[Y]").astype(int) + 1970
+    for y in sorted(set(yrs.tolist())):
+        t = r.trades.filter(pl.col("session").dt.year() == y) if r.trades.height else r.trades
+        s = E.summarise(f"{r.name} {y}", r.spec, t, sess[yrs == y], 0).summary
+        out[y] = {"gross_bps": s["gross_bps"], "t_gross": s["t_gross"], "n": s["n_trades"],
+                  "net_bps": s["net_bps"], "sharpe_gross": s["sharpe_gross"],
+                  "sharpe_net": s["sharpe_net"]}  # fmt: skip
+    return out
+
+
+def row(r: E.Result) -> dict:
+    """The reporting-rule columns of a result."""
+    s = r.summary
+    return {"book": r.name, "n": s["n_trades"], "per_day": s["trades_per_day"],
+            "gross_bps": s["gross_bps"], "t_gross": s["t_gross"], "cost_bps": s["cost_bps"],
+            "net_bps": s["net_bps"], "sharpe_gross": s["sharpe_gross"],
+            "sharpe_net": s["sharpe_net"], "hit": s["hit_rate"]}  # fmt: skip
+
+
+# --------------------------------------------------------------------------- L1 + L2
+
+
+def liq_fades(window: str = "is", allow_ph: bool = False, p: P.Panel | None = None,
+              books: tuple[str, ...] = ("C2'", "C1'", "C2", "C1")) -> dict[str, E.Result]:  # fmt: skip
+    """L1 (C2'), L2 (C1') and the references liq C2 / C1, close exit, quote costs."""
+    from veyra.research.intraday.alphas import liq as L
+    from veyra.research.intraday.alphas import r2_sharpen as R
+
+    ph.require(window, allow_ph)
+    p = p or P.cached()
+    fns = {
+        "C2'": lambda: R.overextension_r2(LIQ["tot"], LIQ["min_sd_c2"], LIQ["news"], LIQ["no_8k"],
+                                          window=window),
+        "C1'": lambda: R.overextension_r2(LIQ["tot"], None, LIQ["news"], LIQ["no_8k"],
+                                          window=window),
+        "C2": lambda: L.overextension(LIQ["tot"], min_sd=LIQ["min_sd_c2"]),
+        "C1": lambda: L.overextension(LIQ["tot"]),
+    }  # fmt: skip
+    spec = E.Spec(exit="close", cost=quote())
+    return {k: E.run(fns[k](), spec, window, k, p=p, allow_ph=allow_ph) for k in books}
+
+
+# --------------------------------------------------------------------------- A6 + A7
+
+
+def spy_momentum(window: str = "is", allow_ph: bool = False) -> E.Result:
+    """A6: SPY from the 15:30-15:35 VWAP to the closing auction in the direction of its move
+    from the previous close to 15:30, on days when that move is at least ``SPY_MOVE``. Costs
+    as ``eod.spy_timing`` (model entry half-spread + fee, ``auction_bps`` at the exit). Trade
+    days per session of the window (early closes excluded, as in-sample)."""
+    from veyra.research.intraday.alphas import eod
+
+    a, z = ph.require(window, allow_ph)
+    sd = eod.spy_days(ph.years(window)).filter(pl.col("session").is_between(a, z))
+    ph.guard(sd["session"], "spy days")
+    days = sd.filter(pl.col("rod").abs() >= SPY_MOVE)
+    return eod.spy_timing(days, pl.col("rod").sign(), "absrod_ge1pct",
+                          all_sessions=sd["session"].to_numpy())  # fmt: skip
+
+
+def close_seasonality(window: str = "is", allow_ph: bool = False,
+                      p: P.Panel | None = None) -> E.Result:  # fmt: skip
+    """A7: ``eod.close_seasonal_signal()`` with its frozen defaults (``CS``), 15:30-15:35 VWAP
+    -> close, SPY hedge, quote costs."""
+    from veyra.research.intraday.alphas import eod
+
+    ph.require(window, allow_ph)
+    sig = eod.close_seasonal_signal(CS["frac"], CS["min_cons"], CS["min_amu"], CS["need_mu5"],
+                                    CS["need_eod"], CS["zmin"], CS["max_liq"])  # fmt: skip
+    return E.run(sig, E.Spec(exit="close", hedge="SPY", cost=quote()), window, "cs_full",
+                 p=p, allow_ph=allow_ph)  # fmt: skip
+
+
+def combined_daily(results: list[E.Result]) -> pl.DataFrame:
+    """Session-level sum of several books' daily P&L (one position of $25k per trade)."""
+    parts = [r.daily.select("session", "n", "gross", "net") for r in results]
+    return (pl.concat(parts).group_by("session").agg(pl.col("n").sum(), pl.col("gross").sum(),
+                                                     pl.col("net").sum()).sort("session"))  # fmt: skip
+
+
+# --------------------------------------------------------------------------- N5
+
+
+def jev_events(window: str) -> pl.DataFrame:
+    """Jev anon scores published in the window (New York date) as minute events, as
+    ``jev/sweep.py``: ``side`` = sign(P(up) - P(down)) when max(P(up), P(down)) >= 0.5."""
+    from veyra.news import jev
+
+    a = ph.clip(jev.cached(False), window, col="published")
+    ph.guard(a["published"], "Jev articles")
+    f = lambda c: pl.col(c).fill_null(0.0)  # noqa: E731
+    return a.with_columns(
+        pl.max_horizontal(f("direction_p_up"), f("direction_p_down")).alias("p_max"),
+        (f("direction_p_up") - f("direction_p_down")).alias("s_dir"),
+        (f("sentiment_p_positive") - f("sentiment_p_negative")).alias("s_sent"),
+        pl.col("published").alias("ts"),
+    ).with_columns(
+        pl.when((pl.col("p_max") >= 0.5) & (pl.col("s_dir") > 0)).then(1)
+        .when((pl.col("p_max") >= 0.5) & (pl.col("s_dir") < 0)).then(-1).otherwise(0)
+        .alias("side")
+    )  # fmt: skip
+
+
+def jc_event_log(window: str = "is", allow_ph: bool = False, p: P.Panel | None = None,
+                 rebuild: bool = False) -> Path:  # fmt: skip
+    """The ``trades_d1_w3_h60`` Jev log J-C's events come from. In-sample: the existing
+    ``jev_news`` file (never rewritten here). PH: built once under the PH root with
+    ``minute_events.run(..., MSpec(delay=1, width=3, hold=60), window="ph")``."""
+    from veyra.research.intraday.alphas import r2_sharpen as R
+
+    ph.require(window, allow_ph)
+    path = ph.cache_root(R.JEV_NEWS, window) / "trades_d1_w3_h60.parquet"
+    if window == "is" or (path.exists() and not rebuild):
+        return path
+    r = ME.run(jev_events(window), ME.MSpec(delay=1, width=3, hold=60), window, "d1_w3_h60",
+               p=p, allow_ph=allow_ph)  # fmt: skip
+    ph.guard(r.trades["session"], "J-C log")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    r.trades.write_parquet(path)
+    return path
+
+
+def jc_books(window: str = "is", allow_ph: bool = False, p: P.Panel | None = None
+             ) -> tuple[E.Result, E.Result, pl.DataFrame]:  # fmt: skip
+    """N5: (all J-C held to the close, the confirmed cell, the ``minute_close_trades`` log with
+    ``m_z`` and ``cell``)."""
+    from veyra.research.intraday.alphas import r2_sharpen as R
+
+    ph.require(window, allow_ph)
+    p = p or P.cached()
+    path = jc_event_log(window, allow_ph, p)
+    ev = R.jc_events(JC["conf"], window, None if window == "is" else path)
+    t = R.minute_close_trades(ev, p, window=window).with_columns(R.i3_cell().alias("cell"))
+    spec = ME.MSpec(delay=1.0, width=3, exit="close", cost=quote(), close_exit="auto")
+    r = ME.run_many(t.select("id", "security_id", "ts", "side", "cell"), [spec], window,
+                    ["I3 all J-C"], p=p, allow_ph=allow_ph)[0]  # fmt: skip
+    conf = ME.subset(r, pl.col("cell") == "confirmed", "I3 confirmed")
+    return r, conf, t
+
+
+# --------------------------------------------------------------------------- N6
+
+
+def earnings_open(window: str = "is", allow_ph: bool = False, build: bool = False,
+                  log_runs: bool = False, save: bool = False) -> E.Result:  # fmt: skip
+    """N6: ``news.earnings_open_book`` (frozen ``OPEN_BOOK``) to the next close, quote costs.
+    The ``ix_news`` tables come from the window's cache root; ``build`` writes the PH ones
+    (``news.build`` of the PH years into ``ph.cache_root(news.CACHE, "ph")``)."""
+    from veyra.research.intraday.alphas import news as N
+
+    ph.require(window, allow_ph)
+    root = ph.cache_root(N.CACHE, window)
+    yrs = ph.years(window)
+    if build:
+        if window == "is":
+            raise PermissionError("earnings_open: the in-sample ix_news tables are not rebuilt")
+        N.build(yrs, root)
+    o = N.opens_with_context(yrs, root)
+    ph.guard(o["session"], "opens")
+    ev = N.earnings_open_book(o, OPEN_BOOK["big"], OPEN_BOOK["vol"], OPEN_BOOK["small"],
+                              OPEN_BOOK["dec_bucket"])  # fmt: skip
+    res = N.backtest({"A": ev}, exits=("next_close",), idea="earnings open book (PH)",
+                     log_runs=log_runs, save=save, cost=quote(), window=window,
+                     allow_ph=allow_ph)  # fmt: skip
+    r = res[("A", "next_close")]
+    r.name = "N6 earnings open book, next close"
+    return r

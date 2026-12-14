@@ -60,6 +60,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
+from veyra.research import ph
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import calibrate as CAL
 from veyra.research.intraday import costs as C
@@ -305,7 +306,7 @@ def _vix_prev(dates: np.ndarray) -> np.ndarray:
     """(D,) VIX close known by each session (the previous close)."""
     v = (
         pl.scan_parquet(MACRO / "cboe.parquet")
-        .filter(pl.col("index") == "VIX")
+        .filter((pl.col("index") == "VIX") & (pl.col("known") < ph.HARD_STOP))  # 2022+ sealed
         .select("known", "close")
         .collect()
         .sort("known")

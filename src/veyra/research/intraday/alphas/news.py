@@ -50,12 +50,14 @@ import logging
 import re
 import warnings
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
+from veyra.research import ph
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import costs as C
 from veyra.research.intraday import events as E
@@ -758,13 +760,19 @@ def _prev_close(b: B.Bars, p: P.Panel) -> np.ndarray:
 
 
 def build(years: list[int] = IS_YEARS, root=CACHE) -> None:
-    """Write ``jumps_<y>``, ``opens_<y>``, ``news_<y>`` and ``earnings`` parquet files."""
+    """Write ``jumps_<y>``, ``opens_<y>``, ``news_<y>`` and ``earnings`` parquet files.
+    Years after 2019 (the pseudo-holdout) go only to a PH root (``ph.cache_root(CACHE,
+    "ph")``), never into the in-sample cache; 2022 onwards is refused (``ph.guard``)."""
     from veyra.research import slots
 
+    ph.guard(list(years), "ix_news years")
+    if max(years) > ph.IS_END.year and Path(root).resolve() == CACHE.resolve():
+        raise PermissionError("ix_news: pseudo-holdout years go to ph.cache_root(CACHE, 'ph')")
     slots.acquire_slot()
     p = P.cached()
     root.mkdir(parents=True, exist_ok=True)
     earn = earnings_releases(date(min(years) - 1, 12, 1), date(max(years), 12, 31))
+    earn = earn.filter(pl.col("session") < ph.HARD_STOP)  # a 2021-12-31 evening release
     earn.write_parquet(root / "earnings.parquet")
     for y in years:
         arts = load_articles(date(y - 1, 12, 20), date(y, 12, 31))
@@ -899,19 +907,25 @@ def _extend(df: pl.DataFrame, p: P.Panel, rows: dict, n: int, mkt: np.ndarray) -
 
 def backtest(sets: dict[str, pl.DataFrame], exits=(6, "close", "next_close", "close+5"),
              idea: str = "", params: dict | None = None, hedge: str | None = "SPY",
-             years: list[int] = IS_YEARS, log_runs: bool = True, save: bool = True,
-             cost: C.CostModel | None = None) -> dict[tuple[str, str], E.Result]:  # fmt: skip
+             years: list[int] | None = None, log_runs: bool = True, save: bool = True,
+             cost: C.CostModel | None = None, window: str = "is",
+             allow_ph: bool = False) -> dict[tuple[str, str], E.Result]:  # fmt: skip
     """Run each event set (columns session, dec_bucket, security_id, side) with each exit.
     Returns {(set name, exit label): Result}; logs every run (family "news") and saves the
-    trade logs to ``CACHE/trades/<set>__<exit>.parquet``."""
+    trade logs to ``<cache>/trades/<set>__<exit>.parquet`` (``CACHE`` in-sample, the PH cache
+    root for ``window="ph"``, which needs ``allow_ph=True``). ``years``: default the
+    window's."""
     from veyra.research import slots
 
+    ph.require(window, allow_ph)
+    years = ph.years(window) if years is None else list(years)
+    ph.guard(years, "backtest years")
     slots.acquire_slot()
     p = P.cached()
     risk = C.daily_risk(p)
     mkt = _market_ret(p)
     rows = {d: i for i, d in enumerate(p.dates.astype("datetime64[D]").astype(object))}
-    d0, d1, _ = E._window_years("is")
+    d0, d1, _ = E._window_years(window)
     cm = cost or C.CostModel()
     base = [ex for ex in exits if not (isinstance(ex, str) and ex.startswith("close+"))]
     ext = [int(ex.split("+")[1]) for ex in exits if isinstance(ex, str) and ex.startswith("close+")]
@@ -942,8 +956,9 @@ def backtest(sets: dict[str, pl.DataFrame], exits=(6, "close", "next_close", "cl
         prev = b
     sess = np.concatenate(sessions)
     out = {}
-    tdir = CACHE / "trades"
-    tdir.mkdir(parents=True, exist_ok=True)
+    tdir = ph.cache_root(CACHE, window) / "trades"
+    if save:
+        tdir.mkdir(parents=True, exist_ok=True)
     for (name, ex), parts in logs.items():
         if ex == "next_close" and "next_close" not in [str(e) for e in exits]:
             continue  # only the base of the multi-day exits
@@ -956,7 +971,7 @@ def backtest(sets: dict[str, pl.DataFrame], exits=(6, "close", "next_close", "cl
             r.summary["spec"] = r.summary["spec"].replace("next_close", ex)
         out[(name, ex)] = r
         if log_runs:
-            E.log_run(r, FAMILY, idea, {**(params or {}), "set": name, "exit": ex})
+            E.log_run(r, FAMILY, idea, {**(params or {}), "set": name, "exit": ex}, window=window)
         if save:
             tr.write_parquet(tdir / f"{name}__{ex.replace('+', 'p')}.parquet")
     return out

@@ -44,6 +44,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
+from veyra.research import ph
 from veyra.research.intraday import costs as C
 from veyra.research.intraday import events as E
 from veyra.research.intraday.alphas import _auction_data as AD
@@ -140,10 +141,17 @@ def premarket_windows(bars: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame:
     )  # fmt: skip
 
 
-def build_premarket(years=range(2011, 2020), root: Path = ROOT) -> None:
+def build_premarket(years=range(2011, 2020), root: Path = ROOT, ad: AD.AData | None = None
+                    ) -> None:  # fmt: skip
     """(T, N) ``PM_FIELDS`` arrays aligned to the auction dataset, plus SPY's (T,), from the flat
-    minute files, month by month."""
-    ad = AD.load()
+    minute files, month by month. ``ad``: another dataset (the PH one, with ``root`` under
+    ``ph.cache_root``); then years up to 2021 are allowed, never 2022."""
+    ph_build = ad is not None
+    if ph_build:
+        ph.guard(list(years), "build_premarket years")
+        if Path(root).resolve() == ROOT.resolve():
+            raise PermissionError("PH pre-market arrays never go to the in-sample root")
+    ad = AD.load() if ad is None else ad
     ids = list(ad.ids)
     spy_id = "SPY@2004-01-02"
     pos = {s: i for i, s in enumerate(ids)}
@@ -152,7 +160,7 @@ def build_premarket(years=range(2011, 2020), root: Path = ROOT) -> None:
     spy = {f: np.full(T, np.nan) for f in PM_FIELDS}
     want = [*ids, spy_id]
     for y in years:
-        if y > LAST.year:
+        if y > LAST.year and not ph_build:
             raise PermissionError("in-sample years only")
         for f in sorted((AD.FLAT / str(y)).glob("*.parquet")):
             lf = pl.scan_parquet(f).filter(pl.col("security_id").is_in(want))
@@ -342,19 +350,19 @@ def i1_signal(v: AU.View, nd: pl.DataFrame, arrs: dict, z: float | None = 2.0,
 
 
 def auction_trades(v: AU.View, sig: np.ndarray, exit: str = "close",
-                   cm: C.CostModel | None = None) -> pl.DataFrame:  # fmt: skip
+                   cm: C.CostModel | None = None, window: str = "is") -> pl.DataFrame:  # fmt: skip
     """Trade log of MOO d -> MOC d (``exit="close"``, ``auction.trade_log`` leg "id") or MOO d ->
     MOO d+1 (``"next_open"``), SPY-hedged at its auctions, ``auction_bps`` a side; adds
     ``security_id``."""
     cm = cm or C.CostModel()
     if exit == "close":
-        tl = AU.trade_log(v, sig, "id", True, cm)
+        tl = AU.trade_log(v, sig, "id", True, cm, window=window)
     elif exit == "next_open":
         r_nx = np.vstack([v.r_on[1:], np.full((1, v.ad.N), np.nan)])  # MOO d -> MOO d+1
         spy_nx = np.append(v.spy_on[1:], np.nan)
         r2 = (1 + v.r_id) * (1 + r_nx) - 1
         s2 = (1 + v.spy_id) * (1 + spy_nx) - 1
-        a0, a1 = P.WINDOWS["is"]
+        a0, a1 = ph.window(window)
         inwin = (v.dates >= np.datetime64(a0)) & (v.dates <= np.datetime64(a1))
         ok = (sig != 0) & inwin[:, None] & v.member & ~v.suspect & np.isfinite(r2)
         ok &= np.isfinite(s2)[:, None]
@@ -385,8 +393,8 @@ def auction_trades(v: AU.View, sig: np.ndarray, exit: str = "close",
                            pl.col("session").cast(pl.Date))  # fmt: skip
 
 
-def in_sessions(v: AU.View) -> np.ndarray:
-    a0, a1 = P.WINDOWS["is"]
+def in_sessions(v: AU.View, window: str = "is") -> np.ndarray:
+    a0, a1 = ph.window(window)
     return v.dates[(v.dates >= np.datetime64(a0)) & (v.dates <= np.datetime64(a1))]
 
 
@@ -603,13 +611,22 @@ def trade_features(v: AU.View, arrs: dict, tl: pl.DataFrame) -> pl.DataFrame:
 # --------------------------------------------------------------------------- I3: minute trades to the close
 
 
-def jc_events(conf: float = 0.8) -> pl.DataFrame:
+def jc_events(conf: float = 0.8, window: str = "is", path: Path | None = None) -> pl.DataFrame:
     """J-C's events (``reports/intraday/jev_news.md``): intraday articles with conf >= ``conf``,
     not earnings / price commentary / clinical / macro, the first per name-day, from the
-    ``trades_d1_w3_h60`` log (which also carries the 60-minute-hold outcome, bar costs)."""
-    t = pl.read_parquet(JEV_NEWS / "trades_d1_w3_h60.parquet").filter(
+    ``trades_d1_w3_h60`` log (which also carries the 60-minute-hold outcome, bar costs).
+    ``window``: sessions kept (``"ph"``: pass the PH log as ``path``, built with
+    ``minute_events.run(..., MSpec(1, 3, 60), window="ph")``)."""
+    a, z = ph.window(window)
+    if path is None:
+        if window != "is":
+            raise ValueError("jc_events: pass the window's trades_d1_w3_h60 log as path")
+        path = JEV_NEWS / "trades_d1_w3_h60.parquet"
+    lo = pl.col("session") >= a if window != "is" else pl.lit(True)
+    t = pl.read_parquet(path).filter(
         (pl.col("direction_conf") >= conf) & ~pl.col("category").is_in(list(JC_EXCLUDE))
-        & (pl.col("session") <= LAST))  # fmt: skip
+        & (pl.col("session") <= z) & lo)  # fmt: skip
+    ph.guard(t["session"], "J-C sessions")
     t = t.sort("published").unique(["security_id", "session"], keep="first", maintain_order=True)
     return t.select("id", "security_id", "published", "ts", "session", "side", "category",
                     "materiality", "novelty", pl.col("gross").alias("g_h60"),
@@ -645,7 +662,8 @@ def _tod_sigma30(b, prev) -> np.ndarray:
 
 
 def minute_close_trades(ev: pl.DataFrame, p: P.Panel, cm: C.CostModel | None = None,
-                        delay: float = 1.0, width: int = 3, pre: int = 30) -> pl.DataFrame:  # fmt: skip
+                        delay: float = 1.0, width: int = 3, pre: int = 30,
+                        window: str = "is") -> pl.DataFrame:  # fmt: skip
     """Trade each event (``security_id``, ``ts``, ``side``) with a ``width``-minute VWAP entry
     from ``delay`` minutes after ``ts`` and an exit at the official close (closing auction),
     SPY-hedged (SPY's entry VWAP to its closing auction). Adds the side-signed, SPY-hedged
@@ -653,21 +671,33 @@ def minute_close_trades(ev: pl.DataFrame, p: P.Panel, cm: C.CostModel | None = N
     ``_tod_sigma30`` at the window's last bucket). Costs: entry half-spread (``cm``'s spread
     model) + impact + fee, the closing auction (``auction_bps``), SPY's half-spread and fees
     on both sides. ``capped``: notional above ``max_participation`` of the entry window's
-    dollar volume."""
+    dollar volume. ``window``: sessions kept; in-sample SPY's close comes from the auction
+    dataset, otherwise from ``minute_events.official_prints`` (trade summary; the dataset
+    stops in 2019)."""
     from veyra.intraday import flat as FL
     from veyra.research.intraday import bars as B
     from veyra.research.intraday import minute_events as ME
 
     cm = cm or C.CostModel(spread_model="quote")
-    ad = AD.load()
-    spy_close = dict(zip(ad.dates.astype("datetime64[D]").astype(object), ad.spy["close"],
-                         strict=True))  # fmt: skip
+    w0, w1 = ph.window(window)
+    spy_close: dict = {}
+    if window == "is":
+        ad = AD.load()
+        spy_close = dict(zip(ad.dates.astype("datetime64[D]").astype(object), ad.spy["close"],
+                             strict=True))  # fmt: skip
     risk = C.daily_risk(p)
     sig_d, adv_d = risk
-    ev = ME._minutes(ev.filter(pl.col("side") != 0)).filter(pl.col("session") <= LAST)
+    ev = ME._minutes(ev.filter(pl.col("side") != 0)).filter(pl.col("session") <= w1)
+    if window != "is":
+        ev = ev.filter(pl.col("session") >= w0)
     out = []
     for y in sorted(set(ev["session"].dt.year().to_list())):
+        ph.guard(y, "minute_close_trades year")
         b, prev = B.load_year(y), B.load_year(y - 1)
+        if window != "is":
+            sc_y = ME.official_prints(b, "SPY")[0]
+            spy_close.update(zip(np.asarray(b.dates).astype("datetime64[D]").astype(object),
+                                 sc_y, strict=True))  # fmt: skip
         e = ev.filter(pl.col("session").dt.year() == y)
         di = {dd: i for i, dd in enumerate(np.asarray(b.dates).astype("datetime64[D]").astype(object))}
         ci = {s: i for i, s in enumerate(b.ids)}
@@ -880,12 +910,13 @@ def first_after(intra: np.ndarray, d: np.ndarray, k: np.ndarray, j: np.ndarray) 
 # --------------------------------------------------------------------------- I4: end-to-end signals
 
 
-def _year_items(b, news: str, no_8k: bool):
+def _year_items(b, news: str, no_8k: bool, window: str = "is"):
     """(intra, over) grids on ``b``'s sessions of the items that block a no-news trade:
     ``news="any"`` every Benzinga article (``liq``), ``"jev"`` informative ones, ``"jev_wide"``
-    informative ones with multi-ticker unscored articles ignored; plus 8-Ks when ``no_8k``."""
+    informative ones with multi-ticker unscored articles ignored; plus 8-Ks when ``no_8k``.
+    Items are read up to the end of ``window`` (never past it)."""
     lo = (b.dates[0] - np.timedelta64(10, "D")).astype(object)
-    hi = min(b.dates[-1].astype(object), LAST)
+    hi = min(b.dates[-1].astype(object), ph.window(window)[1])
     ids = list(b.ids)
     a = article_flags(ids, lo, hi)
     mask = {"any": None, "jev": "informative", "jev_wide": "informative_wide"}[news]
@@ -897,10 +928,12 @@ def _year_items(b, news: str, no_8k: bool):
 
 
 def overextension_r2(tot: float = 2.0, min_sd: float | None = None, news: str = "jev_wide",
-                     no_8k: bool = True):  # fmt: skip
+                     no_8k: bool = True, window: str = "is"):  # fmt: skip
     """``liq.overextension`` (C1; C2 with ``min_sd=0.018``) with I4's "no news": no blocking item
     (``_year_items``) from the previous close to the end of bucket k-1, and no earnings
-    release known by the decision. Everything else is ``liq.overextension``'s rule."""
+    release known by the decision. Everything else is ``liq.overextension``'s rule.
+    ``window``: the run's window (``events.run``'s), so the news filter reads its items; with
+    ``"is"`` items stop at 2019 and a 2020-21 run would silently lose the filter."""
     from veyra.research.intraday import bars as B
     from veyra.research.intraday import calibrate as CAL
     from veyra.research.intraday import features as F
@@ -936,7 +969,7 @@ def overextension_r2(tot: float = 2.0, min_sd: float | None = None, news: str = 
         cand[dd, kc[dd, jj], jj] = True
         cand &= member[:, None, :]
         d, k, j = np.nonzero(cand)
-        intra, over = _year_items(b, news, no_8k)
+        intra, over = _year_items(b, news, no_8k, window)
         before = before_counts(intra, over, d, k, j)
         em = L.earnings_minute(b)
         ok = (before == 0) & ~(em[d, j] < L.REG_OPEN + 5 * (k + 1) - 5)

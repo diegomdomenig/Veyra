@@ -87,7 +87,7 @@ def test_trade_log_costs_and_hedge():
 def test_evaluate_and_combine_log_under_family(monkeypatch):
     v = _view()
     calls = []
-    monkeypatch.setattr(A.E, "log_run", lambda res, fam, idea, params: calls.append(fam))
+    monkeypatch.setattr(A.E, "log_run", lambda res, fam, idea, params, **kw: calls.append(fam))
     sig = np.zeros((5, 4), np.int8)
     sig[1:, 0], sig[1:, 1] = 1, -1
     r1 = A.evaluate(v, sig, "id", "x", log=True)

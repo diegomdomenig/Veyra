@@ -1,0 +1,34 @@
+{
+ "book": "N9 peer earnings read-through",
+ "commit": "8a9eeae+dirty:617c9723",
+ "frozen": {
+  "source": "member, |09:25 gap z| > 4 with an earnings release or a Jev earnings/guidance article usable at d's open",
+  "peers": "top-5 10-K business-text peers (txt10) + all named competitors (comp), point in time",
+  "beta": 0.25,
+  "max_follow": 0.5,
+  "demean": "per-day median of members' pre-market gap",
+  "kind": "untyped (s = +1)",
+  "exclusions": "peer with its own earnings at d, peer that is a source",
+  "trade": "MOO d -> MOC d, SPY-hedged, 1 bp/auction side"
+ },
+ "rows": [
+  {
+   "name": "i18_untyped",
+   "n": 9183,
+   "per_day": 18.184158415841583,
+   "gross_bps": 15.376513860927263,
+   "t": 1.196099235812824,
+   "cost_bps": 2.803876728737885,
+   "net_bps": 12.572637132189376,
+   "hit": 0.5334857889578569,
+   "n_2020": 3868,
+   "gross_bps_2020": 8.674033107726961,
+   "net_bps_2020": 5.7939917426804275,
+   "t_2020": -0.09008693810111186,
+   "n_2021": 5315,
+   "gross_bps_2021": 20.25425526325629,
+   "net_bps_2021": 17.505807473980653,
+   "t_2021": 2.5635450540730367
+  }
+ ]
+}

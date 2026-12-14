@@ -192,11 +192,15 @@ def window_vwaps(bars: pl.DataFrame, win: pl.DataFrame, key: str = "eid",
     return out.select(pl.col("_k").alias(key), *exprs)
 
 
-def earnings_events(years=YEARS) -> pl.DataFrame:
-    """Earnings releases (``news.earnings_releases`` cache) reached through the extended-hours
-    tape ("bmo" / "amc"), reaction sessions in ``years``, with the 8-K acceptance time and the
-    release anchor ``t_r``."""
-    e = pl.read_parquet(IX_NEWS / "earnings.parquet").filter(
+def earnings_events(years=YEARS, earn: pl.DataFrame | None = None) -> pl.DataFrame:
+    """Earnings releases (``news.earnings_releases`` cache, or the frame ``earn`` from it)
+    reached through the extended-hours tape ("bmo" / "amc"), reaction sessions in ``years``,
+    with the 8-K acceptance time and the release anchor ``t_r``."""
+    from veyra.research import ph
+
+    ph.guard(list(years), "earnings years")
+    src = pl.read_parquet(IX_NEWS / "earnings.parquet") if earn is None else earn
+    e = src.filter(
         pl.col("timing").is_in(["bmo", "amc"]),
         pl.col("session").dt.year().is_between(min(years), max(years)),
     )
@@ -219,11 +223,16 @@ def earnings_events(years=YEARS) -> pl.DataFrame:
     return e.with_row_index("eid").with_columns(pl.col("eid").cast(pl.Int64))
 
 
-def build_paths(years=YEARS, root=ROOT) -> pl.DataFrame:
+def build_paths(years=YEARS, root=ROOT, earn: pl.DataFrame | None = None) -> pl.DataFrame:
     """Per earnings event: the extended-hours VWAP points (``window_vwaps``) for the stock and
-    for SPY. Cached as ``root/paths.parquet``."""
+    for SPY. Cached as ``root/paths.parquet``. Years after 2019 (the pseudo-holdout) go only
+    to a root other than ``ROOT``, with ``earn`` the PH ``news.earnings_releases`` frame."""
+    from pathlib import Path
+
+    if max(years) > YEARS[-1] and Path(root).resolve() == ROOT.resolve():
+        raise PermissionError("r2_earnings: pseudo-holdout paths never go to the in-sample root")
     root.mkdir(parents=True, exist_ok=True)
-    ev = path_windows(earnings_events(years))
+    ev = path_windows(earnings_events(years, earn))
     outs = []
     for y in sorted(set(years) | {min(years) - 1}):
         # the windows of reaction sessions in year y (and early January's after-close windows
@@ -393,13 +402,16 @@ def call_disagree(t: pl.DataFrame, frac: float = 0.5, min_c: float = 1.0,
 
 
 def evaluate_set(v: A.View, df: pl.DataFrame, name: str, idea: str, params: dict | None = None,
-                 cm: C.CostModel = CM1, log: bool = True, leg: str = "id") -> E.Result:  # fmt: skip
+                 cm: C.CostModel = CM1, log: bool = True, leg: str = "id", window: str = "is",
+                 allow_ph: bool = False) -> E.Result:  # fmt: skip
     """Auction evaluation (``auction.evaluate``) of an event set with a ``side`` column and
-    the trade's session in ``session``; logged under ``FAMILY``."""
+    the trade's session in ``session``; logged under ``FAMILY`` (the window's run log)."""
     sig = to_signal(v, df)
-    res = A.evaluate(v, sig, leg, name, idea, params, log=False, cm=cm)
+    res = A.evaluate(v, sig, leg, name, idea, params, log=False, cm=cm, window=window,
+                     allow_ph=allow_ph)  # fmt: skip
     if log:
-        E.log_run(res, FAMILY, idea, {"leg": leg, "auction_bps": cm.auction_bps, **(params or {})})
+        E.log_run(res, FAMILY, idea, {"leg": leg, "auction_bps": cm.auction_bps, **(params or {})},
+                  window=window)  # fmt: skip
     return res
 
 
@@ -939,6 +951,8 @@ def peer_lists(v: A.View, graphs=("txt10", "comp"), k_txt: int = 5) -> dict[str,
         for s in G.segments:
             r0 = int(np.searchsorted(v.dates, pdates[min(s.row0, len(pdates) - 1)]))
             r1 = int(np.searchsorted(v.dates, pdates[min(s.row1, len(pdates) - 1)]))
+            if s.row1 >= len(pdates):  # open-ended last segment: through the last session
+                r1 = len(v.dates)  # (mapping it to 2021-12-31 would drop that session)
             if r1 <= r0 or s.src.size == 0:
                 continue
             m: dict[int, list[tuple[float, int]]] = {}
