@@ -1,0 +1,6 @@
+G={40:("General Electric","GE",.8,"Power Conversion business, Converteam-like drives"),41:("Franklin Resources","BEN",.6,"AUM $749.9B Sept 2012"),45:("Lockheed Martin","LMT",.75,"AMAS contract, Littleton Colo., Dallas"),47:("Medtronic","MDT",.6,"CRM and Spine no-growth markets"),56:("Infinity Pharmaceuticals","INFI",.45,"competes with ibrutinib, GS-1101 PI3K"),59:("Genesee & Wyoming","GWR",.7,"same-railroad volumes, pro forma acquisition"),60:("Cree","CREE",.3,"LED lighting patent case AgiLight"),61:("Thermo Fisher Scientific","TMO",.97,"world leader in serving science, acquire Life Technologies"),62:("Chevron","CVX",.85,"Richmond blaze"),63:("Commercial Metals","CMC",.25,"steel coverage, Jefferies, NUE top pick"),65:("Costco","COST",.9,"net sales $23.55B, comparable sales, FQ3"),66:("Google","GOOG",.9,"Shopping service China shut Dec 2012"),67:("Electronic Arts","EA",.97,"Command & Conquer, Victory Games, Frostbite"),69:("Family Dollar","FDO",.4,"F3Q13 results July, LBO speculation, Citi retail"),76:("Illumina","ILMN",.35,"Roche may acquire rumor"),78:("Coca-Cola","KO",.15,"Company (The), NYSE PT $46")}
+import json
+with open('guesses.jsonl','a') as f:
+    for i in range(40,80):
+        n,t,c,k=G.get(i,(None,None,0,None))
+        f.write(json.dumps(dict(i=i,name=n,ticker=t,confidence=c,clue=k))+"\n")

@@ -1,5 +1,5 @@
 """The whole macro layer in dependency order: FRED/ALFRED vintages, the release calendar
-(needs the FRED release ids), Cboe, surveys, then the checks report.
+(needs the FRED release ids), Cboe, surveys, FINRA margin statistics, then the checks report.
 
 ``update(refresh=False)`` downloads only what is missing (a first run is ~15 minutes, bound by
 FRED's 120 requests/minute) and rebuilds every table; ``refresh=True`` re-downloads
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 
-from veyra.macro import calendar, cboe, fred, report, surveys
+from veyra.macro import calendar, cboe, fred, margin, report, surveys
 
 log = logging.getLogger(__name__)
 
@@ -24,4 +24,6 @@ def update(refresh: bool = False, ids: list[str] | None = None) -> None:
     cboe.build()
     surveys.download(refresh=refresh)
     surveys.build()
+    margin.download()  # keeps a new file only when FINRA has updated it
+    margin.build()
     log.info("report: %s", report.write())

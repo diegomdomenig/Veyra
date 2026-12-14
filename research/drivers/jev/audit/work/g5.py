@@ -1,0 +1,6 @@
+G={161:("Western Digital","WDC",.95,"Unisplendour buys new shares $92.5"),162:("Johnson & Johnson","JNJ",.9,"UNITI-2 Crohn's, R&D segment"),163:("Interpublic Group","IPG",.7,"Hill Holliday names CSO"),164:("Halliburton","HAL",.97,"merger with Baker-Hughes"),172:("KBR","KBR",.25,"Liwa Plastics EPC, MEG plant"),173:("Xerox","XRX",.5,"Icahn activist battle to break up"),176:("Amazon","AMZN",.97,"first Super Bowl ad Alec Baldwin Dan Marino"),179:("IBM","IBM",.97,"Watson ecosystem India cognitive APIs"),180:("Qualcomm","QCOM",.8,"royalty uncertainty, FBR Rolland, analyst day"),185:("Newmont Mining","NEM",.6,"Noreen Doyle replaces Vincent Calarco board"),192:("CarMax","KMX",.3,"Goldman auto secular growth, conviction list"),193:("Visa","V",.75,"payments technology, EC approval acquisition"),194:("SMSC","SMSC",.5,"MOST INIC product"),195:("Spirit Airlines","SAVE",.3,"Q2 ASMs up 23.1%"),197:("Intellia Therapeutics","NTLA",.55,"CRISPR/Cas9 lipid nanoparticle in vivo 2016"),199:("Regal Entertainment","RGC",.2,"Loop Capital, 4.1% yield, overseas diversification")}
+import json
+with open('guesses.jsonl','a') as f:
+    for i in range(160,200):
+        n,t,c,k=G.get(i,(None,None,0,None))
+        f.write(json.dumps(dict(i=i,name=n,ticker=t,confidence=c,clue=k))+"\n")

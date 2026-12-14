@@ -15,13 +15,13 @@ Family E, catalogue idea E8; neutralisation: industry+style; window is (2012-01-
 | best smoothing half-life (sessions) | 20 |
 | Sharpe, gross, unsmoothed | -0.26 |
 | Sharpe, gross, best half-life | 0.38 |
-| **Sharpe, net of 5 bps/side** | **-0.36** |
-| Sharpe, net, traded one session later | -0.33 |
+| **Sharpe, net of 5 bps/side** | **-0.35** |
+| Sharpe, net, traded one session later | -0.32 |
 | Sharpe, net of the cost model ($100M) | -0.37 |
-| annual return, net of 5 bps | -0.56% |
+| annual return, net of 5 bps | -0.55% |
 | daily turnover | 7.2% |
 | cost-model cost a year | 0.93% |
-| long leg / short leg excess return a year | 0.31% / 0.28% |
+| long leg / short leg excess return a year | 0.32% / 0.27% |
 | beta to the equal-weighted market | -0.00 |
 | universe coverage | 100% |
 
@@ -37,11 +37,11 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
-| 0 | -2.29 | -0.26 | -3.10% | 2.50% | 19.8% |
-| 2 | -1.54 | -0.02 | -2.04% | 1.76% | 14.0% |
+| 0 | -2.30 | -0.26 | -3.10% | 2.50% | 19.8% |
+| 2 | -1.54 | -0.03 | -2.04% | 1.76% | 14.0% |
 | 5 | -1.06 | 0.25 | -1.39% | 1.46% | 11.6% |
-| 10 | -0.67 | 0.38 | -0.93% | 1.20% | 9.6% |
-| 20 | -0.36 | 0.38 | -0.56% | 0.90% | 7.2% |
+| 10 | -0.66 | 0.38 | -0.93% | 1.20% | 9.6% |
+| 20 | -0.35 | 0.38 | -0.55% | 0.90% | 7.2% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
@@ -57,10 +57,10 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 2013 | -0.24 | -0.84 | -1.68 |
 | 2014 | -1.17 | -0.86 | -1.80 |
 | 2015 | -1.06 | -0.03 | -0.76 |
-| 2016 | -0.45 | 2.49 | 1.89 |
-| 2017 | 0.07 | 0.10 | -0.76 |
+| 2016 | -0.45 | 2.51 | 1.91 |
+| 2017 | 0.07 | 0.10 | -0.75 |
 | 2018 | 0.03 | -0.58 | -1.26 |
-| 2019 | 0.82 | 0.75 | 0.13 |
+| 2019 | 0.82 | 0.76 | 0.14 |
 
 ## IC by liquidity tercile (63-session dollar volume)
 

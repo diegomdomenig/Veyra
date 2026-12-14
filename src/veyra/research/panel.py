@@ -55,7 +55,7 @@ class Panel:
     high: np.ndarray | None = None
     low: np.ndarray | None = None
     close: np.ndarray | None = None  # repaired close (``close_clean``)
-    vwap: np.ndarray | None = None
+    vwap: np.ndarray | None = None  # regular session (tick summary); daily bar only as fallback
     volume: np.ndarray | None = None
     trades: np.ndarray | None = None  # number of transactions
     split: np.ndarray | None = None  # new shares per old share taking effect this session
@@ -124,6 +124,12 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
         .filter(
             pl.col("security_id").is_in(ids) & pl.col("date").is_between(first, cal["date"].max())
         )
+        .join(
+            _session_vwap(ids, first, cal["date"].max(), end),
+            on=["security_id", "date"],
+            how="left",
+        )
+        .with_columns(pl.coalesce("_rth_vwap", "vwap").alias("vwap"))
         .sort("security_id", "date")
         .with_columns(
             pl.col("close_clean").shift(1).over("security_id").alias("_pc"),
@@ -202,9 +208,33 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
     )
 
 
+def _session_vwap(ids: list[str], first: date, last: date, end: date | None) -> pl.LazyFrame:
+    """Regular-session VWAP (09:30 to the close, closing auction included, price-eligible
+    trades only) from the tick-trade summary. The daily bar's ``vwap`` also weights after-hours
+    trades, which are not known at the close: the panel uses it only where this has no row."""
+    from veyra.intraday import trades as tr
+
+    frames = [tr.scan()]
+    if end is None or end.year >= tr.HOLDOUT_START_YEAR:
+        holdout = tr.OUT_DIR / "parts_holdout"
+        if any(holdout.glob("*/*.parquet")):
+            frames.append(tr.scan_holdout())
+    return (
+        pl.concat([f.select("security_id", "session_date", "vwap") for f in frames])
+        .filter(
+            pl.col("security_id").is_in(ids)
+            & pl.col("session_date").is_between(first, last)
+            & (pl.col("vwap") > 0)
+        )
+        .select(
+            "security_id", pl.col("session_date").alias("date"), pl.col("vwap").alias("_rth_vwap")
+        )
+    )
+
+
 BAR_COLS = ("open", "high", "low", "close", "vwap", "volume", "trades", "split", "div")
 RET_COLS = ("r_on", "r_id", "r_vwap")
-CACHE_VERSION = 4  # bump when the panel's content changes
+CACHE_VERSION = 6  # bump when the panel's content changes
 
 
 def cached(end: date | None = DEV_END) -> Panel:

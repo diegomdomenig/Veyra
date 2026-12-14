@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import date
 
 import polars as pl
 
@@ -55,6 +56,30 @@ SPLIT_REJECT_WITHOUT = math.log(1.5)  # ... on a day that is normal (<1.5x) with
 AUCTION_FIX = math.log(1.01)  # daily close this far from the closing-auction print is replaced
 AUCTION_FROM_YEAR = 2010  # auction prints are identified on >99% of sessions from 2010
 SUSPECT = math.log(5.0)  # unexplained moves beyond 5x either way are flagged ret_suspect
+
+# Corporate actions that neither Massive nor the derived spinoff factors record, checked by hand
+# against our own prices. ``factor`` multiplies the bar's split factor (new shares per old, a
+# spinoff as (ex price + value distributed) / ex price). (security_id, bar date, factor, note).
+MANUAL_FACTORS: tuple[tuple[str, str, float, str], ...] = (
+    ("DWDP@2017-09-01", "2019-04-02", (36.49 + 56.25 / 3) / 36.49,
+     "Dow Inc. spinoff, 1 DOW per 3 DWDP (DOW closed 56.25)"),
+    ("DWDP@2017-09-01", "2019-06-03", 1 + 24.81 / 76.1,
+     "Corteva spinoff, 1 CTVA per 3 DWDP (CTVA closed 24.81), on top of the 1:3 reverse split"),
+    ("ASCA@2004-01-02", "2016-12-02", 0.334,
+     "Envision Healthcare Holdings into AmSurg (Envision Healthcare Corp), 0.334 per share"),
+)  # fmt: skip
+
+
+def manual_factors() -> pl.DataFrame:
+    """``MANUAL_FACTORS`` as rows of the derived-factor table."""
+    return pl.DataFrame(
+        {
+            "security_id": [r[0] for r in MANUAL_FACTORS],
+            "bar_date": [date.fromisoformat(r[1]) for r in MANUAL_FACTORS],
+            "k_derived": [float(r[2]) for r in MANUAL_FACTORS],
+        }
+    )
+
 
 # Integer ratios only: fractional ratios (3:2, 5:2) are too easily confused with real moves
 # (ITCI 2016 fell to 1/2.5 of its price on trial results).
@@ -266,11 +291,11 @@ def build() -> dict[str, int]:
     split_cands, s_stats = load_split_events(bars, tmap)
     divs, d_stats = load_dividend_events(bars, tmap)
     auctions = _auction_closes()
+    derived = pl.read_parquet(identity.ADJUSTMENTS_PATH).select(
+        "security_id", pl.col("date").alias("bar_date"), pl.col("factor").alias("k_derived")
+    )
     derived = (
-        pl.read_parquet(identity.ADJUSTMENTS_PATH)
-        .select(
-            "security_id", pl.col("date").alias("bar_date"), pl.col("factor").alias("k_derived")
-        )
+        pl.concat([derived, manual_factors()], how="vertical_relaxed")
         .group_by("security_id", "bar_date")
         .agg(pl.col("k_derived").product())
     )

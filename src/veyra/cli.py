@@ -89,6 +89,13 @@ def build_parser() -> argparse.ArgumentParser:
     sf.add_argument("--refresh", action="store_true", help="download again files we have")
     ssub.add_parser("build", help="extract facts and build point-in-time fundamentals")
     ssub.add_parser("all", help="facts, then build")
+    sfx = ssub.add_parser(
+        "fundamentals-ext",
+        help="extended point-in-time fundamentals (tax, payout, debt, working capital...) "
+        "from the company facts on disk",
+    )
+    sfx.add_argument("--workers", type=int, default=2, help="parsing processes")
+    sfx.add_argument("--report", action="store_true", help="write the 2010-2019 coverage report")
     si = ssub.add_parser(
         "insider", help="insider transactions (Forms 3/4/5 data sets, after `sec facts`)"
     )
@@ -135,6 +142,16 @@ def build_parser() -> argparse.ArgumentParser:
     stx.add_argument("--minutes", type=float, default=None, help="download time budget")
     stx.add_argument("--build-only", action="store_true", help="rebuild from what is on disk")
     stx.add_argument("--workers", type=int, default=8, help="parsing processes")
+    sadv = ssub.add_parser(
+        "adv", help="Form ADV adviser data; hedge-fund/mutual-fund class of 13F filers"
+    )
+    sadv.add_argument("--build-only", action="store_true", help="rebuild from the zips on disk")
+    smt = ssub.add_parser(
+        "merger-terms", help="LLM extraction of merger terms from item 1.01 8-Ks on disk"
+    )
+    smt.add_argument(
+        "--budget", type=float, default=0.0, help="dollars of OpenRouter spend (0: build only)"
+    )
 
     bz = sub.add_parser("benzinga", help="Benzinga earnings calendar and news (Massive add-ons)")
     bzs = bz.add_subparsers(dest="action", required=True)
@@ -159,7 +176,11 @@ def build_parser() -> argparse.ArgumentParser:
     sh = sub.add_parser(
         "shorts", help="FINRA short volume and interest, ATS volume, SEC fails-to-deliver"
     )
-    sh.add_argument("action", choices=["download", "build", "all"])
+    sh.add_argument(
+        "action",
+        choices=["download", "build", "all", "threshold"],
+        help="threshold: Reg SHO threshold lists only (slow: NYSE rate-limits)",
+    )
 
     it = sub.add_parser(
         "intraday",
@@ -180,7 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     hl = sub.add_parser("health", help="FDA actions, ClinicalTrials.gov and patents (veyra.alt)")
     hl.add_argument("action", choices=["download", "build", "all"])
-    hl.add_argument("--only", choices=["fda", "trials", "patents"], default=None)
+    hl.add_argument("--only", choices=["fda", "trials", "patents", "patent_classes"], default=None)
 
     wk = sub.add_parser(
         "wikipedia",
@@ -196,7 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
         "steps",
         nargs="*",
         default=["lobbying", "usaspending"],
-        choices=["names", "dod", "lobbying", "usaspending", "congress"],
+        choices=["names", "dod", "lobbying", "usaspending", "congress", "votes", "bea"],
         help="what to refresh (default: lobbying usaspending)",
     )
     gv.add_argument("--build-only", action="store_true", help="rebuild from files on disk")
@@ -328,6 +349,14 @@ def main(argv: list[str] | None = None) -> None:
 
             fund.build(panel.cached())
             print(f"laid {len(fund.ITEMS)} items on the research panel")
+        if args.action == "fundamentals-ext":
+            from veyra.sec import fundamentals_ext
+
+            print(f"facts_ext: {fundamentals_ext.extract(workers=args.workers)} rows")
+            df = fundamentals_ext.build()
+            print(f"fundamentals_ext: {df.height} observations, {df['cik'].n_unique()} companies")
+            if args.report:
+                print(f"wrote {fundamentals_ext.write_report()}")
         if args.action == "insider":
             from veyra.sec import insider
 
@@ -385,6 +414,19 @@ def main(argv: list[str] | None = None) -> None:
             )
             print(text.split_rates())
             print(text.coverage())
+        if args.action == "adv":
+            from veyra.sec import adv
+
+            if not args.build_only:
+                adv.download()
+            print({k: v.height for k, v in adv.build().items()})
+        if args.action == "merger-terms":
+            from veyra.sec import merger_terms
+
+            cands = merger_terms.candidates()
+            if args.budget > 0:
+                print(merger_terms.extract(cands, budget=args.budget))
+            print(f"merger terms: {merger_terms.build(cands).height} rows")
     elif args.command == "benzinga":
         from veyra.benzinga import earnings, news
 
@@ -405,6 +447,11 @@ def main(argv: list[str] | None = None) -> None:
         from veyra.sec import ftd
 
         mods = (short_volume, short_interest, ats, ftd)
+        if args.action == "threshold":
+            from veyra.finra import threshold
+
+            print(threshold.download())
+            print(f"threshold list rows: {threshold.build().height}")
         if args.action in ("download", "all"):
             for m in mods:
                 m.download()
@@ -435,9 +482,16 @@ def main(argv: list[str] | None = None) -> None:
             if fda in mods:
                 fda.download_faers()
         if args.action in ("build", "all"):
-            matcher = Matcher.load()
+            matcher = Matcher.load() if mods else None
             for m in mods:
                 m.build(matcher)
+        if args.only == "patent_classes":  # CPC classes and citations (after patents)
+            from veyra.alt import patent_classes
+
+            if args.action in ("download", "all"):
+                patent_classes.download()
+            if args.action in ("build", "all"):
+                print(patent_classes.build())
     elif args.command == "wikipedia":
         from veyra.alt import wikipedia
 
@@ -469,6 +523,18 @@ def main(argv: list[str] | None = None) -> None:
                     congress.senate_download()
                     congress.house_download()
                 congress.build()
+            elif step == "votes":  # Voteview votes, legislators, committee membership
+                from veyra.alt import congress_votes
+
+                if fetch:
+                    congress_votes.download()
+                print({k: v.height for k, v in congress_votes.build().items()})
+            elif step == "bea":  # BEA input-output use/make tables and NAICS concordance
+                from veyra.alt import bea_io
+
+                if fetch:
+                    bea_io.download()
+                print({k: v.height for k, v in bea_io.build().items()})
     elif args.command == "macro":
         from veyra.macro import pipeline
 

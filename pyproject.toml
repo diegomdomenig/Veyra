@@ -37,6 +37,7 @@ packages = ["src/veyra"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["research/drivers"]  # archived experiment scripts, kept verbatim
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]

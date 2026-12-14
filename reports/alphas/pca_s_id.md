@@ -13,15 +13,15 @@ Family A, catalogue idea A1,A13; neutralisation: industry+style; window is (2012
 | IC t-stat (Newey-West, 10 lags) | 1.71 |
 | years with positive IC | 100% |
 | best smoothing half-life (sessions) | 20 |
-| Sharpe, gross, unsmoothed | 1.00 |
-| Sharpe, gross, best half-life | 0.58 |
-| **Sharpe, net of 5 bps/side** | **-0.30** |
-| Sharpe, net, traded one session later | -0.36 |
-| Sharpe, net of the cost model ($100M) | -0.45 |
-| annual return, net of 5 bps | -0.42% |
+| Sharpe, gross, unsmoothed | 1.04 |
+| Sharpe, gross, best half-life | 0.61 |
+| **Sharpe, net of 5 bps/side** | **-0.27** |
+| Sharpe, net, traded one session later | -0.33 |
+| Sharpe, net of the cost model ($100M) | -0.42 |
+| annual return, net of 5 bps | -0.37% |
 | daily turnover | 7.7% |
 | cost-model cost a year | 1.17% |
-| long leg / short leg excess return a year | 0.37% / 0.45% |
+| long leg / short leg excess return a year | 0.38% / 0.48% |
 | beta to the equal-weighted market | 0.01 |
 | universe coverage | 99% |
 
@@ -31,17 +31,17 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | mkt | beta | resvol | size | nlsize | liquidity | mom | rev | ltrev | liqtrend | divyld | btop | eyield | leverage | growth | R² | Sharpe net, residual |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0.11 | 0.14 | 0.04 | -0.08 | -0.00 | 0.11 | -0.06 | -0.19 | 0.07 | -0.12 | -0.00 | 0.07 | 0.02 | 0.03 | -0.02 | 0.08 | -0.38 |
+| 0.11 | 0.14 | 0.04 | -0.08 | -0.00 | 0.11 | -0.05 | -0.19 | 0.07 | -0.12 | -0.00 | 0.07 | 0.01 | 0.03 | -0.02 | 0.08 | -0.35 |
 
 ## Smoothing (EWMA half-life of the score)
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
-| 0 | -2.37 | 1.00 | -3.12% | 4.19% | 33.2% |
-| 2 | -0.80 | 0.87 | -1.03% | 1.90% | 15.1% |
-| 5 | -0.44 | 0.81 | -0.57% | 1.37% | 10.9% |
-| 10 | -0.33 | 0.71 | -0.43% | 1.13% | 8.9% |
-| 20 | -0.30 | 0.58 | -0.42% | 0.96% | 7.7% |
+| 0 | -2.35 | 1.04 | -3.07% | 4.19% | 33.2% |
+| 2 | -0.76 | 0.92 | -0.97% | 1.90% | 15.1% |
+| 5 | -0.40 | 0.86 | -0.51% | 1.37% | 10.9% |
+| 10 | -0.29 | 0.76 | -0.38% | 1.13% | 8.9% |
+| 20 | -0.27 | 0.61 | -0.37% | 0.96% | 7.7% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
@@ -57,10 +57,10 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 2013 | 0.38 | 2.21 | 1.15 |
 | 2014 | 0.17 | -0.26 | -1.15 |
 | 2015 | 0.09 | -0.41 | -1.31 |
-| 2016 | 0.23 | -0.36 | -1.07 |
-| 2017 | 0.12 | 0.91 | -0.10 |
+| 2016 | 0.23 | -0.17 | -0.89 |
+| 2017 | 0.12 | 0.90 | -0.11 |
 | 2018 | 0.23 | 1.00 | 0.12 |
-| 2019 | 0.07 | 0.20 | -0.64 |
+| 2019 | 0.07 | 0.21 | -0.62 |
 
 ## IC by liquidity tercile (63-session dollar volume)
 

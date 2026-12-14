@@ -107,6 +107,12 @@ def _work(name: str, window: str, v: str | None = None) -> evaluate.Evaluation:
     return ev
 
 
+def _work_detached(name: str, window: str, v: str | None = None) -> evaluate.Evaluation:
+    """``_work`` for a pool worker: the result goes back without its alpha, whose function
+    may be a closure (the ix alphas) that cannot be pickled; the parent re-attaches it."""
+    return dataclasses.replace(_work(name, window, v), alpha=None)
+
+
 def run(
     names: list[str] | None,
     window: str = "is",
@@ -121,6 +127,9 @@ def run(
         get(n)
     from veyra.research import fund, slots
 
+    # A worker holds its evaluation slot until it exits and pool workers never exit, so
+    # workers beyond the slot count would wait forever with the tasks they picked up.
+    workers = min(workers, slots.slots())
     in_process = workers <= 1 or len(names) == 1
     if in_process:
         slots.acquire_slot()  # this process evaluates: hold a slot before loading the panel
@@ -133,9 +142,9 @@ def run(
     else:
         os.environ["OPENBLAS_NUM_THREADS"] = "2"
         with ProcessPoolExecutor(max_workers=min(workers, len(names))) as ex:
-            futs = {ex.submit(_work, n, window, v): n for n in names}
+            futs = {ex.submit(_work_detached, n, window, v): n for n in names}
             for f in as_completed(futs):
-                out.append(f.result())
+                out.append(dataclasses.replace(f.result(), alpha=variant(get(futs[f]), v)))
     for ev in sorted(out, key=lambda e: e.alpha.name):
         evaluate.record(ev)
         write_tearsheet(ev)

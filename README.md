@@ -266,6 +266,10 @@ returns a session × security score, known at the close of that session, where h
 Operators (`veyra.research.ops`) are point-in-time: rolling windows only look back, and
 cross-sectional ones only see the same session. `Ctx` caches shared inputs (log returns and
 their overnight / intraday / VWAP parts, market and industry returns, beta, volatility).
+The panel's `vwap` is the regular-session VWAP of price-eligible trades (closing auction
+included) from the tick-trade summary. The daily bar's VWAP, which also weights after-hours
+trades and so looks ahead at the close, is used only where the summary has no row (panel
+cache v5, 2026-12-13).
 
 ```python
 @alpha("rev_5d", "A", "A9", "Minus the 5-session return", horizon="1w")
@@ -381,6 +385,46 @@ ranked once per horizon. After that, the rank IC of any subset of names takes li
 Backtests run only on the in-sample window plus a 5-day margin. All of this is exact: the
 results match the earlier full-sort code to within 2e-15.
 
+## Intraday research (`veyra.research.intraday`)
+
+Intraday alphas are **sparse and triggered**: a condition fires in one stock, we trade it,
+and we exit on a rule. Every trade has to earn more than it costs. A cross-sectional book
+rebalanced every few minutes cannot do that.
+
+- **5-minute bar panel** (`bars`). `build_year(y)` writes `data/research/intraday/bars5/<year>/`:
+  - one `(sessions, 78, names)` float32 memory map per field: open, high, low, close
+    (carried forward within the session), VWAP, volume and trades;
+  - the year's universe members followed by 31-33 ETFs (SPY, QQQ, IWM, sector SPDRs, ...).
+
+  Bucket k holds the minute bars starting in [09:30 + 5k, 09:30 + 5k + 5). Its values are
+  known at `bucket_end(k)`, so bucket 71 is complete at 15:30. Early closes (13:00) leave
+  buckets 42+ empty. The closing auction is not in the bars; use the daily panel's `close`.
+  Years 2011-2021 are built, about 45 s and 640 MB each. The holdout is refused.
+- **Costs** (`costs`).
+  - **Half-spread:** the Abdi-Ranaldo estimator on consecutive minute bars, from the
+    previous 21 sessions only, times a time-of-day profile, with a floor of half a tick.
+    `spread_mult` is for calibration against quotes. The raw 2015 levels are 1.3-1.9 bp for
+    stocks (by liquidity) and 0.4 bp for SPY.
+  - **Impact:** square-root, `impact_coef * sigma * sqrt(notional / ADV)`.
+  - **Fees** per side, and `auction_bps` for trades at the opening or closing auction.
+- **Event backtester** (`events`). `run(fn, Spec(...))`: `fn(bars, panel)` returns an int8
+  `(sessions, 78, names)` array of +1 / -1 decisions taken at the end of a bucket.
+  - **Entry:** in the next bucket, at its VWAP, first trade or last price.
+  - **Exit:** after n buckets, at the closing auction, at the next open or at the next close.
+  - **Hedge:** optional, with SPY or another ETF, sized on each entry batch's net exposure.
+
+  It returns a trade log (gross, cost split, net) and a summary: trades per day, bp per trade,
+  a day-clustered t-stat, hit rate, gross and net Sharpe, best-days concentration and a
+  by-year table. Only members trade, and only inside the research window.
+- **Calibration** (`calibrate.run_all()`, report in `reports/intraday_calibration.md`) re-runs
+  three published effects: end-of-day reversal, market intraday momentum, and news drift
+  against no-news reversal.
+
+**Quotes.** NBBO quotes are available on our Massive plan: flat files `quotes_v1`, about
+5.6 TB for 2012-2021, and the REST `/v3/quotes`. The plan to calibrate spreads is one day a
+month of quotes plus trades, streamed and reduced to stock x 5-minute half-spreads (about 315 GB
+streamed, 2-4 hours). It has not been run.
+
 ## Research dashboard (`veyra.dashboard`)
 
 ```bash
@@ -464,6 +508,101 @@ that tag share counts only by class (V, STZ, DISH), securities whose CIK history
 (DIS before 2019) or got wrong with no right one to replace it (AET, RTN, BCR). The SEC's
 quarterly Financial Statement Data Sets, which keep values by class, would recover the
 multi-class cases.
+
+### Extended fundamentals (`veyra.sec.fundamentals_ext`)
+
+```sh
+uv run veyra sec fundamentals-ext [--report]   # from the company facts on disk; about 1 minute
+```
+
+An additive table of 48 more accounting items for the FN and CA ideas in
+`docs/daily_ideas/fundamental_alt.md` (taxes, stock compensation, buybacks, financing flows,
+deferred revenue, payables, goodwill and write-downs, debt maturities, leases, pensions).
+`facts_ext.parquet` keeps every filing of every value (4.8M rows, all vintages, for
+restatement work); `fundamentals_ext.parquet` (3.0M observations, 2,398 CIKs, 15 MB) has the
+layout of `fundamentals.parquet` (cik, item, end, value, filed, avail) and the same rules,
+from the same functions: the first-reported value of a period wins whichever tag carried it,
+usable the day after filing; flows are `<item>_q` (3-month: direct, year-to-date difference,
+or the year minus three quarters) and `<item>_ttm`; balance-sheet items are instants.
+`fundamentals_ext.panel_arrays(p, items)` lays them on a panel through the CIK history like
+`fundamentals.panel_arrays`; nothing is cached and the research fund cache is not touched.
+No announcement dating: every item counts from its 10-Q/10-K.
+
+Coverage, share of universe member-months with a value by the panel rule (flows `_q` / `_ttm`;
+all years in `reports/fundamentals_ext.md`):
+
+| item | kind | main tag (+ fallbacks) | 2012 | 2015 | 2019 |
+|---|---|---|---|---|---|
+| `payables` | stock | `AccountsPayableCurrent` +1 | 73 | 76 | 76 |
+| `deferred_rev_cur` | stock | `ContractWithCustomerLiabilityCurrent` +2 | 28 | 32 | 46 |
+| `deferred_rev_noncur` | stock | `ContractWithCustomerLiabilityNoncurrent` +2 | 15 | 17 | 26 |
+| `deferred_rev` | stock | `ContractWithCustomerLiability` +2 | 8 | 9 | 35 |
+| `rpo` | stock | `RevenueRemainingPerformanceObligation` | 0 | 0 | 26 |
+| `allowance_doubtful` | stock | `AllowanceForDoubtfulAccountsReceivableCurrent` +1 | 62 | 64 | 65 |
+| `warranty` | stock | `ProductWarrantyAccrual` +2 | 18 | 18 | 17 |
+| `inv_raw`, `inv_wip`, `inv_fg` | stock | `InventoryRawMaterials` ... (+ net-of-reserve tags) | 29-37 | 28-37 | 27-35 |
+| `tax_expense` | flow | `IncomeTaxExpenseBenefit` +1 | 88 / 87 | 90 / 90 | 91 / 92 |
+| `pretax_income` | flow | `IncomeLossFromContinuingOperationsBeforeIncomeTaxes...` (2) | 80 / 78 | 86 / 86 | 88 / 89 |
+| `tax_current` | flow | `CurrentIncomeTaxExpenseBenefit` (annual) | 5 / 65 | 5 / 73 | 3 / 75 |
+| `tax_deferred` | flow | `DeferredIncomeTaxExpenseBenefit` | 56 / 81 | 52 / 85 | 51 / 85 |
+| `taxes_paid` | flow | `IncomeTaxesPaidNet` +1 | 44 / 83 | 46 / 87 | 47 / 87 |
+| `tax_payable` | stock | `AccruedIncomeTaxesCurrent` +1 | 52 | 52 | 49 |
+| `dta_gross` | stock | `DeferredTaxAssetsGross` (annual) | 57 | 67 | 72 |
+| `dta_valuation_allowance` | stock | `DeferredTaxAssetsValuationAllowance` (annual) | 57 | 75 | 80 |
+| `unrecognized_tax_benefits` | stock | `UnrecognizedTaxBenefits` (annual) | 77 | 83 | 83 |
+| `sbc` | flow | `ShareBasedCompensation` (cash-flow add-back) | 70 / 72 | 73 / 77 | 75 / 78 |
+| `sbc_expense` | flow | `AllocatedShareBasedCompensationExpense` (note) | 32 / 41 | 38 / 53 | 39 / 57 |
+| `buyback` | flow | `PaymentsForRepurchaseOfCommonStock` +1 | 61 / 61 | 66 / 67 | 67 / 69 |
+| `buyback_shares` | flow | `TreasuryStockSharesAcquired` +2 (shares) | 31 / 33 | 33 / 37 | 33 / 36 |
+| `buyback_auth_left` | point | `StockRepurchaseProgramRemainingAuthorizedRepurchaseAmount1` +1 | 17 | 23 | 23 |
+| `equity_issued` | flow | `ProceedsFromIssuanceOfCommonStock` | 27 / 28 | 27 / 27 | 24 / 26 |
+| `option_proceeds` | flow | `ProceedsFromStockOptionsExercised` +3 | 50 / 54 | 51 / 56 | 47 / 56 |
+| `debt_issued` | flow | `ProceedsFromIssuanceOfLongTermDebt` +2 | 41 / 43 | 49 / 53 | 46 / 51 |
+| `debt_repaid` | flow | `RepaymentsOfLongTermDebt` +1 | 42 / 42 | 46 / 47 | 46 / 47 |
+| `acquisitions` | flow | `PaymentsToAcquireBusinessesNetOfCashAcquired` +1 | 46 / 48 | 52 / 56 | 52 / 57 |
+| `goodwill` | stock | `Goodwill` | 75 | 78 | 81 |
+| `intangibles` | stock | `IntangibleAssetsNetExcludingGoodwill` +1 | 65 | 71 | 75 |
+| `goodwill_impairment` | flow | `GoodwillImpairmentLoss` | 9 / 19 | 12 / 27 | 15 / 34 |
+| `asset_impairment` | flow | `AssetImpairmentCharges` +1 | 18 / 24 | 19 / 28 | 22 / 32 |
+| `restructuring` | flow | `RestructuringCharges` | 22 / 21 | 27 / 26 | 27 / 28 |
+| `dna` | flow | `DepreciationDepletionAndAmortization` +2 | 70 / 71 | 74 / 78 | 74 / 79 |
+| `st_investments` | stock | `ShortTermInvestments` +2 | 32 | 31 | 30 |
+| `debt_current` | stock | `DebtCurrent` +2 | 57 | 61 | 59 |
+| `debt_due_1y` ... `_5y`, `_after5y` | stock | `LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths` ... +1 each | 37-49 | 46-57 | 47-56 |
+| `interest_expense` | flow | `InterestExpense` +2 | 70 / 73 | 70 / 75 | 70 / 74 |
+| `interest_paid` | flow | `InterestPaidNet` +1 | 42 / 78 | 45 / 84 | 47 / 84 |
+| `lease_commitments` | stock | `OperatingLeasesFutureMinimumPaymentsDue` +1 | 59 | 69 | 83 |
+| `op_lease_liab` | stock | `OperatingLeaseLiability` (ASC 842) | 0 | 0 | 51 |
+| `pension_liab` | stock | `PensionAndOtherPostretirementDefinedBenefitPlansLiabilitiesNoncurrent` +2 | 30 | 31 | 29 |
+
+For comparison, `assets` is at 89-92% and `revenue_q` 81-90% on the same measure. Caveats:
+- *Missing is not zero.* Event items (impairments, restructuring, acquisitions, equity
+  issuance) are mostly tagged only when non-zero; payment items are often tagged only when
+  the firm paid.
+- *Annual-only items.* Tax footnotes, maturity tables, current tax and (for about half the
+  firms) taxes and interest paid come once a year with the 10-K, so a `_q` exists only where
+  the firm reports the item quarterly; use `_ttm` (the fiscal-year figure) for those.
+- *Tag changes.* ASC 606 (2018) renamed deferred revenue to contract liabilities and changed
+  balances on adoption, and `rpo` exists only from 2018; ASC 842 (2019) moved operating
+  leases onto the balance sheet (`op_lease_liab` from 2019; `lease_commitments` switches from
+  the ASC 840 to the ASC 842 maturity table, not quite the same quantity). The 2017 tax act
+  distorts tax items in late 2017 and 2018. Fallback chains mix close but not identical
+  concepts in a few items (`debt_current`: total current debt, else current maturities;
+  `intangibles`: total, else finite-lived; `tax_payable`; inventory gross or net of
+  reserves): within a company the winning tag changes between consecutive periods in under
+  4% of cases for most items, 6-8% for `dna`, `interest_paid`, `asset_impairment`,
+  `buyback_shares` and `lease_commitments` (at the 2019 switch).
+- *Stock compensation* is two items: the cash-flow add-back is year-to-date and the note is
+  often 3-month, so one fallback chain alternated tags in 31% of quarters.
+- *Restatements* never replace the first report in the built table (the vintages are in
+  `facts_ext.parquet`). A derived quarter is dated by the later of its two filings.
+- Flows derived from year-to-date differences can be slightly negative when a year-to-date
+  figure was reclassified (1-7% of quarters for payment and charge items; tax refunds make
+  `taxes_paid` negative legitimately).
+- 2010-2011 are thin: detailed tagging of the notes started in each filer's second XBRL year.
+- Left out for sparse or dimension-only tagging: pension funded status, revolver headroom,
+  short-term debt flows; employee counts are not tagged before 2020. Shares outstanding,
+  dividends paid, capex, R&D and SG&A are already in `fundamentals.parquet`.
 
 **Insider transactions** (`veyra.sec.insider`, `uv run veyra sec insider`, after `sec
 facts`). The SEC's quarterly Insider Transactions Data Sets (Forms 3, 4, 5 and amendments, every
@@ -849,6 +988,130 @@ Conference Board LEI, fed funds futures and OIS (proxies: bills minus the funds 
 yield on FOMC days). FRED now keeps the ICE BofA credit spreads only from December 2023; Moody's
 Baa and Aaa yields are the long credit series. Checks and revision examples are in
 `data/clean/macro/report.md`.
+
+## Free data batch (2026-12)
+
+Free, no-login sources added for the ideas in `docs/daily_ideas/`. Row counts, coverage and
+match rates are in `reports/free_data_batch.md`. Each module's docstring has the details.
+
+### Form ADV: adviser type of 13F filers (`veyra.sec.adv`)
+
+`uv run veyra sec adv [--build-only]`. The SEC's Form ADV bulk data sets
+(`data/raw/sec/adv/`, three zips, 2000-10 to 2024-12) plus the monthly registered-adviser
+rosters from 2025-12 (`roster/`). Every filing of every adviser is classified:
+
+- `hedge_fund`: half or more of its private-fund assets are hedge funds (Schedule D 7.B.1).
+- `private_fund`: half or more of its assets are pooled vehicles, or it is an exempt reporting
+  adviser with private funds.
+- `mutual_fund`: half or more of its assets are investment companies.
+- `other`.
+
+`known` is the session after the filing date (for a roster, after its posting date).
+
+13F filers are matched to a CRD by CIK (the ADV's own CIK field), else by a normalised name.
+`filer_class_13f.parquet` takes, for each 13F filing, the adviser's latest ADV known by then.
+About 60-65% of 13F filings are matched, but only 42-48% of 13F value. Unmatched filers are
+mostly parent holding companies, banks, insurers and foreign institutions.
+
+Caveats:
+
+- Before 2011-11-05 the form had no hedge-fund question, so hedge funds fall under
+  `private_fund`.
+- Name matches use the adviser's later names, a mild hindsight.
+- There are no rosters for 2025-01 to 2025-11.
+
+### Reg SHO threshold lists (`veyra.finra.threshold`)
+
+`uv run veyra shorts threshold` downloads the daily lists and builds
+`data/clean/finra/threshold.parquet` (market, date, symbol, `security_id`, `run_days`,
+`day13`). Sources:
+
+- Nasdaq's nasdaqtrader.com files, 2010 on.
+- The NYSE, NYSE American and NYSE Arca lists from nyse.com. Cloudflare throttles these
+  hard (HTTP 429 with waits of up to an hour), so they download slowly and incrementally.
+
+A list dated D is generated after the close (23:00 or 21:05 ET), so `known` is the next
+session. Symbols map point in time through the ticker map.
+
+### PatentsView classes and citations (`veyra.alt.patent_classes`)
+
+`uv run veyra health all --only patent_classes`. The CPC tables (current and at issue), CPC
+titles, WIPO fields and the full US citation table (146M rows) are kept in
+`data/raw/alt/patents/patentsview/`, the zips compressed. They are converted in chunks to
+`data/clean/alt/patents/`.
+
+Two tables join them to the firm patents of `veyra.alt.patents`:
+
+- `firm_cpc.parquet`: the CPC classes of each firm patent.
+- `firm_citation_links.parquet`: firm-to-firm citations, with `known` taken from the citing
+  patent's grant.
+
+Current CPC applies later reclassifications. CPC at issue exists only from 2013.
+
+### Congressional votes and committees (`veyra.alt.congress_votes`)
+
+`uv run veyra gov votes`. Sources:
+
+- Voteview members, roll calls and individual votes for the 101st Congress on.
+- The unitedstates/congress-legislators files: legislators, terms and committees.
+- Committee membership snapshots rebuilt from that repository's git history, 2012-11 on.
+
+These are linked to the congressional-trade filers through `congress_member_link.parquet`.
+Roll calls are `known` the session after the vote. DW-NOMINATE scores are estimated over whole
+careers, so they carry hindsight.
+
+These are private research only, like the trades.
+
+### BEA input-output tables (`veyra.alt.bea_io`)
+
+`uv run veyra gov bea`. BEA's AllTablesIO and AllTablesSUP zips (`data/raw/alt/bea/`) give
+the Use and Make tables:
+
+- summary level for 1997-2023;
+- detail level for 2007, 2012 and 2017.
+
+They also give the NAICS concordance. `io_links.parquet` has supplier and customer shares for
+each industry pair.
+
+The tables are the current vintage, so older years carry later revisions. `known_est` is an
+estimated release date:
+
+- summary tables: January of year+2;
+- detail tables: the benchmark release dates.
+
+### FINRA margin statistics (`veyra.macro.margin`)
+
+Part of `uv run veyra macro`. Monthly debit balances in margin accounts and free credit
+balances, 1997 on, are in `data/clean/macro/finra_margin.parquet`. It uses the vintages layout
+that `veyra.macro.asof` reads. `known` is an estimated release date:
+
+- from 2011: the 21st of the next month;
+- before 2011: the start of the second month after.
+
+Only the current file is published, so revisions are not tracked.
+
+AAII sentiment and ICI weekly flows were skipped: both sites refuse automated access (HTTP
+403), and AAII requires a membership.
+
+### Merger terms from 8-K text (`veyra.sec.merger_terms`)
+
+`uv run veyra sec merger-terms --budget 5` covers 8-Ks with item 1.01 whose text is on disk
+and that describe a merger agreement with per-share terms. For each one, an OpenRouter chat
+model (`openai/gpt-4.1-mini`, JSON output) extracts:
+
+- the target and the acquirer;
+- the structure and the cash/stock/mixed split;
+- cash per share, exchange ratio, headline price per share and stated premium;
+- deal value, expected close, and the termination and reverse termination fees.
+
+The input is only the public SEC text: the 8-K and its EX-99 press release. Replies are cached
+in `data/raw/sec/merger_terms/responses.jsonl`, so reruns pay only for new filings. The table
+is `data/clean/sec/merger_terms.parquet`.
+
+Caveats:
+
+- It only covers the 8-Ks the existing fetchers downloaded (universe securities, 2012-2021).
+- Values are as stated in the filing and have not been checked one by one.
 
 ## Known data issues (verified against the API, 2026-12-09)
 

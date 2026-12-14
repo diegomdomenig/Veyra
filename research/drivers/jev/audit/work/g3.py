@@ -1,0 +1,6 @@
+G={87:("EMC","EMC",.6,"Huberty cloud downgrade, NTAP TDC BRCD WDC peers"),90:("Manitowoc","MTW",.6,"Crane segment, ConExpo catalyst"),96:("Celgene","CELG",.75,"pancreatic cancer Europe, Sarl subsidiary"),99:("Warner Chilcott","WCRX",.35,"Generess Fe first-to-file settlement"),100:("General Motors","GM",.65,"depreciated cars victims compensation"),101:("Allergan","AGN",.98,"Irvine address, Valeant bid, Pershing Square"),102:("SunEdison","SUNE",.8,"Sun Edison letters of intent solar"),107:("Valeant Pharmaceuticals","VRX",.3,"Ackman CNBC deal"),108:("Netflix","NFLX",.95,"60M US and 80M European subscribers"),110:("General Motors","GM",.95,"Saturn VUE recalls, ATS"),112:("Brookdale Senior Living","BKD",.7,"ESC merger closing, EBITDAR"),113:("Amazon","AMZN",.97,"aws blog Zocalo"),114:("Costco","COST",.45,"ending check-writing, Texas region"),115:("WellPoint","WLP",.25,"2014 net income guidance >$8.61, favorable items"),116:("Belmond","BEL",.6,"Gebhard Rainer ex-Hyatt CFO, President COO"),117:("Lannett","LCI",.3,"oxycodone oral solution 100mg/5mL"),118:("Baxalta","BXLT",.5,"RIXUBIS hemophilia B"),119:("Red Hat","RHT",.95,"FeedHenry acquisition")}
+import json
+with open('guesses.jsonl','a') as f:
+    for i in range(80,120):
+        n,t,c,k=G.get(i,(None,None,0,None))
+        f.write(json.dumps(dict(i=i,name=n,ticker=t,confidence=c,clue=k))+"\n")
