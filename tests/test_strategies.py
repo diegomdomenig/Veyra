@@ -135,3 +135,9 @@ def test_composite_strategies_are_frozen():
         assert np.isclose(sum(b.share for b in cs.books), 1.0)
         assert np.isfinite(cs.is_net_model), name
         assert name.startswith("strategy_dx_net_") and f"x1530{cs.fill}" in name
+
+
+def test_holdout_run_refused_when_sealed():
+    name = next(iter(strategies.COMPOSITE_STRATEGIES))
+    with pytest.raises(PermissionError, match="sealed"):
+        strategies.run_composite(name, allow_ho=True)

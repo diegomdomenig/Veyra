@@ -42,6 +42,7 @@ import os
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +51,7 @@ import polars as pl
 from veyra import config
 from veyra.research import backtest, combine, costs, evaluate, exec1530, ph
 from veyra.research import composites as cx
+from veyra.research import panel as P
 from veyra.research.alphas import Alpha, Ctx
 
 log = logging.getLogger(__name__)
@@ -375,6 +377,10 @@ class CompositeStrategy:
 
 
 COMPOSITE_STRATEGIES = {
+    # the first finalist as a composite strategy: every alpha its own composite (equal weight)
+    "strategy_dx_net_ew_x1530vwap_h5": CompositeStrategy(
+        (Book(tuple((a,) for a in sorted(DX_NET)), 5.0, 1.0),), is_net_model=1.9008,
+    ),
     "strategy_dx_net_comp_x1530vwap_h5": CompositeStrategy(
         (Book(cx.COMPOSITES_ALL, 5.0, 1.0),), is_net_model=2.2668,
     ),
@@ -610,10 +616,23 @@ def _composite_stats(W: np.ndarray, s: dict, fill: str, rows: slice, d0, d1) -> 
     }  # fmt: skip
 
 
-def run_composite(name: str, allow_ph: bool = False, rerun_reason: str | None = None) -> Path:
+HO_TOL = 0.05  # in-sample net Sharpe drift allowed on the longer (holdout) panel
+
+
+def run_composite(
+    name: str, allow_ph: bool = False, rerun_reason: str | None = None, allow_ho: bool = False
+) -> Path:
     """In-sample run of the composite strategy ``name`` (must reproduce ``is_net_model``) and,
-    with ``allow_ph``, its logged pseudo-holdout run 2020-2021 from the same book."""
+    with ``allow_ph``, its logged pseudo-holdout run 2020-2021 from the same book. With
+    ``allow_ho`` (holdout open, its own data root) the same book runs on through the holdout;
+    every such run is logged in ``reports/holdout/holdout_log.md``. The longer panel has more
+    columns (later members), so the in-sample result may drift by up to ``HO_TOL``."""
     cs = COMPOSITE_STRATEGIES[name]
+    if allow_ho:
+        if not config.HOLDOUT_OPEN:
+            raise PermissionError("the holdout is sealed: run with VEYRA_HOLDOUT=open")
+        ph.require("ho", allow_ho)
+        return _run_holdout(name, cs)
     windows = ("is", "ph") if allow_ph else ("is",)
     if allow_ph:
         ph.require("ph", allow_ph)
@@ -665,11 +684,61 @@ def run_composite(name: str, allow_ph: bool = False, rerun_reason: str | None = 
     return write_composite_report(name, cs, res)
 
 
+def _run_holdout(name: str, cs: CompositeStrategy) -> Path:
+    windows = ("is", "ph", "ho")
+    s = exec1530._setup()
+    p = s["p1530"]
+    lo, a_is, _ = combine._window_rows(p, "is")
+    b = combine._window_rows(p, "ho")[2]
+    ph.guard(p.dates[b], "last session of the run")
+    first = a_is - evaluate.BACKTEST_MARGIN
+    W = composite_weights(cs, s, lo, b, first)
+    rows = slice(first, b + 1)
+    res = {}
+    for w in windows:
+        a, z = combine._window_rows(p, w)[1:]
+        res[w] = _composite_stats(W, s, cs.fill, rows, p.dates[a], p.dates[z])
+    got = res["is"]["sharpe_net_model"]
+    drift = got - cs.is_net_model
+    if not abs(drift) <= HO_TOL:
+        raise RuntimeError(f"in-sample net {got:.4f} on the holdout panel is too far from the "
+                           f"frozen {cs.is_net_model:.4f}")  # fmt: skip
+    pnl = pl.concat([res[w]["pnl"] for w in windows])
+    pnl.write_parquet(config.DATA_DIR / "research" / "strategies" / f"pnl_ho_{name}.parquet")
+    years = pnl["date"].dt.year()
+    yrs = sorted(set(years.to_list()) - set(range(2012, 2020)))
+    by_year = " ".join(
+        f"{y}:{_sr(pnl['net_model'].filter(years == y).to_numpy()):.2f}" for y in yrs
+    )
+    ho = res["ho"]
+    line = (
+        f"| {datetime.now(UTC):%Y-%m-%d %H:%M} | {name} | {ph.commit()} | "
+        f"{got:.2f} (frozen {cs.is_net_model:.2f}) | {res['ph']['sharpe_net_model']:.2f} | "
+        f"{ho['sharpe_gross']:.2f} | **{ho['sharpe_net_model']:.2f}** | {ho['sharpe_lag1']:.2f} | "
+        f"{100 * ho['turnover']:.1f}% | {by_year} |"
+    )  # fmt: skip
+    path = config.REPORTS_DIR / "holdout_log.md"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "# Holdout log (2022 onwards)\n\nEvery strategy run on the holdout, one line each. "
+            "Net under the cost model; by year: net Sharpe.\n\n"
+            "| when (UTC) | name | commit | IS net | PH net | HO gross | **HO net** | HO lag1 | "
+            "turnover | by year (net) |\n|---|---|---|---|---|---|---|---|---|---|\n",
+            encoding="utf-8",
+        )  # fmt: skip
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+    log.info("holdout logged: %s", line)
+    return write_composite_report(name, cs, res)
+
+
 def write_composite_report(name: str, cs: CompositeStrategy, res: dict) -> Path:
-    sub = "pseudo_holdout" if "ph" in res else "strategies"
-    out = config.REPORTS_DIR / sub / f"{name}.md"
-    cols = [w for w in ("is", "ph") if w in res]
-    head = {"is": "in-sample 2012-2019", "ph": "**pseudo-holdout 2020-2021**"}
+    sub = "holdout" if "ho" in res else "pseudo_holdout" if "ph" in res else "strategies"
+    out = (config.REPORTS_DIR if "ho" in res else config.REPORTS_DIR / sub) / f"{name}.md"
+    cols = [w for w in ("is", "ph", "ho") if w in res]
+    head = {"is": "in-sample 2012-2019", "ph": "**pseudo-holdout 2020-2021**",
+            "ho": f"**holdout 2022-{P.DEV_END.year}**"}  # fmt: skip
     books = "; ".join(
         f"{len(bk.composites)} composites of {sum(len(c) for c in bk.composites)} alphas, "
         f"half-life {bk.halflife:g}, {100 * bk.share:.0f}% of gross" for bk in cs.books
@@ -721,12 +790,17 @@ def main(argv: list[str] | None = None) -> None:
         help="a composite strategy: in-sample, plus its logged 2020-2021 run with --allow-ph",
     )  # fmt: skip
     ap.add_argument("--allow-ph", action="store_true", help="required with --ph")
+    ap.add_argument(
+        "--allow-ho", action="store_true",
+        help="with --composite: run on through the holdout (VEYRA_HOLDOUT=open; logged)",
+    )  # fmt: skip
     ap.add_argument("--rerun-reason", help="a second --ph run of a finalist (logged)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
     if args.composite:
-        print(f"wrote {run_composite(args.composite, args.allow_ph, args.rerun_reason)}")
+        out = run_composite(args.composite, args.allow_ph, args.rerun_reason, args.allow_ho)
+        print(f"wrote {out}")
         return
     if args.ph:
         print(f"wrote {run_ph(args.ph, args.allow_ph, args.rerun_reason)}")

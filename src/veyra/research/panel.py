@@ -220,8 +220,8 @@ def _session_vwap(ids: list[str], first: date, last: date, end: date | None) -> 
     trades, which are not known at the close: the panel uses it only where this has no row."""
     from veyra.intraday import trades as tr
 
-    frames = [tr.scan()]
-    if end is None or end.year >= tr.HOLDOUT_START_YEAR:
+    frames = [tr.scan()]  # includes the holdout parts when the holdout is open
+    if (end is None or end.year >= tr.HOLDOUT_START_YEAR) and not config.HOLDOUT_OPEN:
         holdout = tr.OUT_DIR / "parts_holdout"
         if any(holdout.glob("*/*.parquet")):
             frames.append(tr.scan_holdout())
