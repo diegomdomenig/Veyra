@@ -41,6 +41,7 @@ import polars as pl
 from veyra.intraday import flat as FL
 from veyra.intraday import minute as M
 from veyra.research import panel as P
+from veyra.research import ph
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import costs as C
 from veyra.research.intraday import events as E
@@ -361,11 +362,12 @@ def _exit_minute(a: np.ndarray, nbm: np.ndarray, spec: MSpec) -> np.ndarray:
 
 
 def run_many(ev: pl.DataFrame, specs: list[MSpec], window: str = "is", names: list[str] | None = None,
-             p: P.Panel | None = None) -> list[E.Result]:  # fmt: skip
+             p: P.Panel | None = None, allow_ph: bool = False) -> list[E.Result]:  # fmt: skip
     """Backtest the same events under several specs, reading each month's bars once.
     ``ev``: one row per trade with ``security_id``, ``ts`` (event time, tz-aware) and ``side``
     (+1 / -1); other columns are carried into the trade logs. A spec with no trades gets a
-    summary of 0 trades."""
+    summary of 0 trades. ``window="ph"`` needs ``allow_ph=True`` (``veyra.research.ph``)."""
+    ph.require(window, allow_ph)
     p = p or P.cached()
     names = names or [s.tag() for s in specs]
     d0, d1, years = E._window_years(window)
@@ -398,9 +400,9 @@ def run_many(ev: pl.DataFrame, specs: list[MSpec], window: str = "is", names: li
 
 
 def run(ev: pl.DataFrame, spec: MSpec | None = None, window: str = "is", name: str = "",
-        p: P.Panel | None = None) -> E.Result:  # fmt: skip
+        p: P.Panel | None = None, allow_ph: bool = False) -> E.Result:  # fmt: skip
     """``run_many`` for one spec."""
-    return run_many(ev, [spec or MSpec()], window, [name], p)[0]
+    return run_many(ev, [spec or MSpec()], window, [name], p, allow_ph)[0]
 
 
 def subset(r: E.Result, mask: pl.Expr, name: str) -> E.Result:

@@ -63,6 +63,7 @@ import numpy as np
 import polars as pl
 
 from veyra.research import panel as P
+from veyra.research import ph
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import costs as C
 
@@ -115,9 +116,7 @@ class Result:
 
 
 def _window_years(window: str) -> tuple[np.datetime64, np.datetime64, list[int]]:
-    if window not in P.WINDOWS:
-        raise ValueError(f"window must be one of {list(P.WINDOWS)}")
-    a, z = P.WINDOWS[window]
+    a, z = ph.window(window)  # ValueError for an unknown window; never reaches 2022
     return np.datetime64(a, "D"), np.datetime64(z, "D"), list(range(a.year, z.year + 1))
 
 
@@ -445,10 +444,12 @@ def _signal_and_exits(out) -> tuple[np.ndarray, np.ndarray | None]:
 
 def run(fn: Callable[[B.Bars, P.Panel], np.ndarray | tuple[np.ndarray, np.ndarray]],
         spec: Spec | None = None, window: str = "is", name: str = "",
-        beta: np.ndarray | None = None, p: P.Panel | None = None) -> Result:  # fmt: skip
+        beta: np.ndarray | None = None, p: P.Panel | None = None,
+        allow_ph: bool = False) -> Result:  # fmt: skip
     """Backtest ``fn`` over the window's years (in-sample 2012-2019 by default). ``fn`` returns
     the signal, or ``(signal, exit_bucket)`` for per-trade exits. Bars after the window's last
-    year are never loaded."""
+    year are never loaded. ``window="ph"`` needs ``allow_ph=True`` (``veyra.research.ph``)."""
+    ph.require(window, allow_ph)
     spec = spec or Spec()
     p = p or P.cached()
     d0, d1, years = _window_years(window)
@@ -474,20 +475,43 @@ def run(fn: Callable[[B.Bars, P.Panel], np.ndarray | tuple[np.ndarray, np.ndarra
     return summarise(name, spec, trades, np.concatenate(sessions), dropped)
 
 
-def log_run(r: Result, family: str, idea: str = "", params: dict | None = None) -> None:
-    """Append the run's summary to ``data/research/intraday/runs.parquet``: every intraday
-    trial is counted (for deflating the best Sharpe later), kept or not. Safe across
-    processes (``slots.registry_lock``)."""
+def runs_path(window: str = "is"):
+    """The run log of the window: in-sample trials in ``data/research/intraday/runs.parquet``,
+    PH runs apart in ``data/research/intraday/ph/runs.parquet`` (they are not trials)."""
+    from veyra import config
+
+    ph.window(window)
+    if window == "ph":
+        return ph.path("runs.parquet")
+    return config.DATA_DIR / "research" / "intraday" / "runs.parquet"
+
+
+def log_run(r: Result, family: str, idea: str = "", params: dict | None = None,
+            window: str = "is") -> None:  # fmt: skip
+    """Append the run's summary to the window's run log (``runs_path``): every in-sample
+    intraday trial is counted (for deflating the best Sharpe later), kept or not. Each row
+    carries its ``window`` (rows logged before the column existed are in-sample). PH runs go
+    to their own file, so they never count as in-sample trials, and must also be logged once
+    with ``ph.log_ph_run``. Safe across processes (``slots.registry_lock``)."""
     import json
     from datetime import UTC, datetime
 
-    from veyra import config
     from veyra.research import slots
 
-    path = config.DATA_DIR / "research" / "intraday" / "runs.parquet"
+    path = runs_path(window)
+    daily = r.daily if r.daily is not None and "session" in r.daily.columns else None
+    if daily is not None and daily.height:
+        ph.guard(daily["session"], "run sessions")
+        if "n" in daily.columns:
+            daily = daily.filter(pl.col("n") > 0)  # sessions with trades
+        last = ph.as_date(daily["session"].max()) if daily.height else None
+        if window == "is" and last is not None and last > ph.IS_END:
+            raise ValueError(f"{r.name}: trades up to {last} logged as an in-sample run; "
+                             "pass window='ph'")  # fmt: skip
     row = {k: v for k, v in r.summary.items() if not isinstance(v, (dict, list))}
     row.update({"family": family, "idea": idea, "params": json.dumps(params or {}, default=str),
-                "logged": datetime.now(UTC).isoformat(timespec="seconds")})  # fmt: skip
+                "logged": datetime.now(UTC).isoformat(timespec="seconds"),
+                "window": window})  # fmt: skip
     df = pl.DataFrame([row])
     with slots.registry_lock():
         if path.exists():

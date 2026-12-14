@@ -16,8 +16,11 @@
   the plain variant.
 - Combinations leave out alphas listed in ``REDUNDANT_OF`` (near-copies of momentum).
 
-The pseudo-holdout window ("ph") may only be evaluated with ``allow_ph=True``; each such run
-is appended to ``reports/pseudo_holdout_log.md``.
+The pseudo-holdout window ("ph") may only be evaluated with ``allow_ph=True``, once per
+alpha (``veyra.research.ph``): each alpha's smoothing half-life is frozen to the one chosen
+in-sample (``summary_is.parquet``), reported next to h = 0, and never chosen on PH data; the
+tear sheets go to ``reports/pseudo_holdout/alphas/`` (in-sample ones are never touched), and
+each run is appended to ``reports/pseudo_holdout_log.md``.
 """
 
 from __future__ import annotations
@@ -27,21 +30,20 @@ import json
 import logging
 import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from datetime import UTC, datetime
 
 import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import evaluate, ops, panel, risk, stats
+from veyra.research import evaluate, ops, panel, ph, risk, stats
 from veyra.research.alphas import REDUNDANT_OF, REGISTRY, Alpha, Ctx, get
 
 log = logging.getLogger(__name__)
 
 SCORES_DIR = config.DATA_DIR / "research" / "scores"
 ALPHA_REPORTS = config.REPORTS_DIR / "alphas"
+PH_ALPHA_REPORTS = config.REPORTS_DIR / "pseudo_holdout" / "alphas"
 LIBRARY_REPORT = config.REPORTS_DIR / "alpha_library.md"
-PH_LOG = config.REPORTS_DIR / "pseudo_holdout_log.md"
 WARMUP = 300  # sessions of look-back computed before the first evaluated session
 PLAIN = "plain"
 VOL = "vol"  # variant: default neutralisation, volatility-scaled positions
@@ -96,21 +98,65 @@ def variant(a: Alpha, v: str | None) -> Alpha:
     return dataclasses.replace(a, name=a.name + suffix(v), neutral=_neutral(base, v))
 
 
-def _work(name: str, window: str, v: str | None = None) -> evaluate.Evaluation:
+def frozen_halflife(name: str) -> dict:
+    """The in-sample headline of alpha ``name`` (variant suffix included), which a PH run
+    must reuse: ``{"halflife", "config", "created", "git"}`` from ``summary_is.parquet``.
+    Raises if the alpha was never evaluated in-sample (``_work`` then checks that its
+    definition, ``config``, has not changed since)."""
+    path = evaluate.REGISTRY_DIR / "summary_is.parquet"
+    rows = (
+        pl.read_parquet(path).filter(pl.col("alpha") == name) if path.exists() else pl.DataFrame()
+    )
+    if rows.is_empty():
+        raise LookupError(f"{name}: no in-sample evaluation to freeze the half-life from")
+    r = rows.row(-1, named=True)
+    return {"halflife": float(r["halflife"]), "config": r["config"], "created": r["created"],
+            "git": r["git"]}  # fmt: skip
+
+
+def _ph_halflives(h: float) -> tuple[float, ...]:
+    """Half-lives evaluated on the PH: unsmoothed and the frozen in-sample one, nothing to
+    choose between (the headline is always the frozen one)."""
+    return (0.0,) if h == 0 else (0.0, h)
+
+
+def _work(
+    name: str, window: str, v: str | None = None, frozen: dict | None = None
+) -> evaluate.Evaluation:
+    """Evaluate one alpha. ``frozen`` (PH only): the in-sample headline (``frozen_halflife``)
+    whose half-life is used as the headline instead of choosing one."""
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
     p, ctx, cm = _setup()
     a = variant(get(name), v)
     x = evaluate.prepare(a.fn(p, ctx), ctx, a.neutral)
+    if window == "ph":
+        if frozen is None:
+            raise ValueError("a PH evaluation needs the frozen in-sample half-life")
+        ph.guard(p.dates[-1], "panel")  # the panel itself ends before the sealed years
+        cfg = evaluate.config_hash(a, evaluate.HALFLIVES)
+        if cfg != frozen["config"]:
+            raise RuntimeError(
+                f"{a.name}: definition changed since its in-sample run "
+                f"(config {cfg} != {frozen['config']}); the PH run must use the frozen alpha"
+            )
+        h = frozen["halflife"]
+        ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, x=x,
+                               halflives=_ph_halflives(h), headline=h)  # fmt: skip
+        ev.meta.update(frozen_halflife=h, is_config=frozen["config"], is_git=frozen["git"],
+                       is_created=frozen["created"])  # fmt: skip
+        return ev  # PH scores are not saved: the in-sample score cache stays as it was
     ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, x=x)
     SCORES_DIR.mkdir(parents=True, exist_ok=True)
     np.save(SCORES_DIR / f"{a.name}.npy", x.astype(np.float32))
     return ev
 
 
-def _work_detached(name: str, window: str, v: str | None = None) -> evaluate.Evaluation:
+def _work_detached(
+    name: str, window: str, v: str | None = None, frozen: dict | None = None
+) -> evaluate.Evaluation:
     """``_work`` for a pool worker: the result goes back without its alpha, whose function
     may be a closure (the ix alphas) that cannot be pickled; the parent re-attaches it."""
-    return dataclasses.replace(_work(name, window, v), alpha=None)
+    return dataclasses.replace(_work(name, window, v, frozen), alpha=None)
 
 
 def run(
@@ -119,12 +165,24 @@ def run(
     workers: int = 6,
     allow_ph: bool = False,
     v: str | None = None,
+    rerun_reason: str | None = None,
 ):
-    if window == "ph" and not allow_ph:
-        raise PermissionError("the pseudo-holdout is opened only for finalists (allow_ph=True)")
+    """Evaluate ``names`` (all alphas when empty) on ``window`` and record them.
+
+    ``window="ph"`` needs ``allow_ph=True`` and runs each alpha once: an alpha already in
+    ``reports/pseudo_holdout_log.md`` is refused (before anything is computed) unless
+    ``rerun_reason`` is given. Its half-life is the in-sample one, its tear sheet goes to
+    ``reports/pseudo_holdout/alphas/`` and its run is logged with ``ph.log_ph_run``."""
+    ph.require(window, allow_ph)
     names = names if names else sorted(REGISTRY)
     for n in names:
         get(n)
+    frozen: dict[str, dict | None] = dict.fromkeys(names)
+    if window == "ph":
+        for n in names:
+            full = n + suffix(v)
+            ph.check_not_run(full, rerun_reason)
+            frozen[n] = frozen_halflife(full)
     from veyra.research import fund, slots
 
     # A worker holds its evaluation slot until it exits and pool workers never exit, so
@@ -138,36 +196,48 @@ def run(
     out = []
     if in_process:
         for n in names:
-            out.append(_work(n, window, v))
+            out.append(_work(n, window, v, frozen[n]))
     else:
         os.environ["OPENBLAS_NUM_THREADS"] = "2"
         with ProcessPoolExecutor(max_workers=min(workers, len(names))) as ex:
-            futs = {ex.submit(_work_detached, n, window, v): n for n in names}
+            futs = {ex.submit(_work_detached, n, window, v, frozen[n]): n for n in names}
             for f in as_completed(futs):
                 out.append(dataclasses.replace(f.result(), alpha=variant(get(futs[f]), v)))
     for ev in sorted(out, key=lambda e: e.alpha.name):
         evaluate.record(ev)
         write_tearsheet(ev)
         if window == "ph":
-            _log_ph(ev)
+            _log_ph(ev, rerun_reason)
     return out
 
 
-def _log_ph(ev: evaluate.Evaluation) -> None:
-    new = not PH_LOG.exists()
-    with PH_LOG.open("a", encoding="utf-8") as f:
-        if new:
-            f.write(
-                "# Pseudo-holdout log (2020-2021)\n\nEvery evaluation on the pseudo-holdout.\n\n"
-            )
-            f.write(
-                "| when (UTC) | alpha | net Sharpe | gross Sharpe | half-life |\n|---|---|---|---|---|\n"
-            )
-        s = ev.summary
-        f.write(
-            f"| {datetime.now(UTC):%Y-%m-%d %H:%M} | {ev.alpha.name} | {s['sharpe_net']:.2f} | "
-            f"{s['sharpe_gross']:.2f} | {s['halflife']:g} |\n"
-        )
+def _ph_year(ev: evaluate.Evaluation, y: int) -> dict:
+    r = next((r for r in ev.by_year if r["year"] == y), None)
+    if r is None:
+        return {"sharpe_gross": float("nan"), "sharpe_net": float("nan"), "ic": float("nan")}
+    return {"sharpe_gross": r["sharpe_gross"], "sharpe_net": r["sharpe_net"], "ic": r["ic"]}
+
+
+def _log_ph(ev: evaluate.Evaluation, rerun_reason: str | None = None) -> str:
+    """One line in the PH log: headline at the frozen in-sample half-life, and h0."""
+    s, a = ev.summary, ev.alpha
+    h0 = next(r for r in ev.by_halflife if r["halflife"] == 0)
+    return ph.log_ph_run(
+        a.name,
+        family=f"daily {a.family}",
+        gross={"sharpe": s["sharpe_gross"], "sharpe_h0": s["sharpe_gross_h0"],
+               "ic_mean": s["ic_mean"], "ic_t": s["ic_t_nw"]},
+        net={"sharpe_5bps": s["sharpe_net"], "sharpe_h0": h0["sharpe_net"],
+             "sharpe_model": s["sharpe_net_model"], "turnover": s["turnover"]},
+        by_year={y: _ph_year(ev, y) for y in ph.PH_YEARS},
+        frozen={"halflife": ev.meta.get("frozen_halflife"), "neutral": a.neutral,
+                "scale": a.scale, "cost_bps_side": evaluate.COST_BPS,
+                "config": ev.meta.get("is_config"), "is_run_git": ev.meta.get("is_git"),
+                "is_run_created": ev.meta.get("is_created")},
+        variants=[f"h{s['halflife']:g} (in-sample half-life, headline)", "h0 (unsmoothed)"],
+        note=f"window {ev.start}..{ev.end}; same-close execution",
+        rerun_reason=rerun_reason,
+    )  # fmt: skip
 
 
 # --------------------------------------------------------------------------- tear sheet
@@ -180,8 +250,14 @@ def _f(x, nd=2, pct=False) -> str:
 
 
 def write_tearsheet(ev: evaluate.Evaluation) -> None:
+    """``reports/alphas/<name>.md`` for in-sample runs; PH runs go to
+    ``reports/pseudo_holdout/alphas/<name>.md`` and never overwrite an in-sample sheet."""
     a, s = ev.alpha, ev.summary
-    ALPHA_REPORTS.mkdir(parents=True, exist_ok=True)
+    is_ph = ev.window == "ph"
+    out_dir = PH_ALPHA_REPORTS if is_ph else ALPHA_REPORTS
+    out_dir.mkdir(parents=True, exist_ok=True)
+    h_label = "smoothing half-life, frozen from in-sample" if is_ph else "best smoothing half-life"
+    best = "frozen half-life" if is_ph else "best half-life"
     L = [
         f"# {a.name}",
         "",
@@ -199,9 +275,9 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         f"| IC information ratio, annualised | {_f(s['ic_ir_ann'])} |",
         f"| IC t-stat (Newey-West, 10 lags) | {_f(s['ic_t_nw'])} |",
         f"| years with positive IC | {_f(s['ic_pos_years'], 0, True)} |",
-        f"| best smoothing half-life (sessions) | {s['halflife']:g} |",
+        f"| {h_label} (sessions) | {s['halflife']:g} |",
         f"| Sharpe, gross, unsmoothed | {_f(s['sharpe_gross_h0'])} |",
-        f"| Sharpe, gross, best half-life | {_f(s['sharpe_gross'])} |",
+        f"| Sharpe, gross, {best} | {_f(s['sharpe_gross'])} |",
         f"| **Sharpe, net of 5 bps/side** | **{_f(s['sharpe_net'])}** |",
         f"| Sharpe, net, traded one session later | {_f(s['sharpe_net_lag1'])} |",
         f"| Sharpe, net of the cost model ($100M) | {_f(s['sharpe_net_model'])} |",
@@ -212,7 +288,7 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         f"| beta to the equal-weighted market | {_f(s['beta'])} |",
         f"| universe coverage | {_f(s['coverage'], 0, True)} |",
         "",
-        "## Style attribution (daily gross P&L of the best half-life)",
+        f"## Style attribution (daily gross P&L of the {best})",
         "",
         "Correlation of the P&L with each factor's daily return (market = equal-weighted "
         "members; styles = within-industry cross-sectional regression returns), the share of "
@@ -242,7 +318,7 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         "|---|" + "---|" * len(ev.decay),
         "| IC x 100 | " + " | ".join(f"{d * 100:.2f}" for d in ev.decay) + " |",
         "",
-        "## By year (best half-life)",
+        f"## By year ({best})",
         "",
         "| year | IC x 100 | Sharpe gross | Sharpe net |",
         "|---|---|---|---|",
@@ -260,7 +336,14 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         "| " + " | ".join(f"{ev.by_size[k] * 100:.2f}" for k in ("low", "mid", "high")) + " |",
         "",
     ]
-    (ALPHA_REPORTS / f"{a.name}.md").write_text("\n".join(L), encoding="utf-8")
+    if is_ph:
+        L[1:1] = [
+            "",
+            f"**Pseudo-holdout run** (one frozen run): the half-life is the in-sample one "
+            f"(h = {s['halflife']:g}), not chosen on this window; the in-sample tear sheet is "
+            f"[reports/alphas/{a.name}.md](../../alphas/{a.name}.md).",
+        ]
+    (out_dir / f"{a.name}.md").write_text("\n".join(L), encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- library report
@@ -314,6 +397,11 @@ def signal_combo(
 
 
 def report(window: str = "is", v: str | None = None) -> str:
+    if window != "is":
+        # the library report overwrites reports/alpha_library.md, selects combinations on
+        # the window's IC and records new trials: none of that may happen on the PH
+        raise PermissionError("the library report is in-sample only; PH results are in "
+                              "reports/pseudo_holdout/")  # fmt: skip
     summ_path = evaluate.REGISTRY_DIR / f"summary_{window}.parquet"
     if not summ_path.exists():
         raise FileNotFoundError("no evaluations yet: run `veyra alpha eval` first")

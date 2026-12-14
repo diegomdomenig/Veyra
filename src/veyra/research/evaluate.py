@@ -33,9 +33,9 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import backtest, ops, risk, stats
+from veyra.research import backtest, ops, ph, risk, stats
 from veyra.research.alphas import Alpha, Ctx
-from veyra.research.panel import WINDOWS, Panel
+from veyra.research.panel import WINDOWS, Panel  # noqa: F401 (WINDOWS kept for callers)
 
 log = logging.getLogger(__name__)
 
@@ -206,14 +206,20 @@ def evaluate(
     cost_model: dict[str, np.ndarray] | None = None,
     raw: np.ndarray | None = None,
     x: np.ndarray | None = None,
+    headline: float | None = None,
 ) -> Evaluation:
     """Evaluate ``a`` on ``window``. ``raw`` (the alpha's score) and ``x`` (its prepared
-    score, ``prepare(raw, ...)``) are computed when not given."""
+    score, ``prepare(raw, ...)``) are computed when not given.
+
+    The headline half-life is the one with the best net Sharpe among ``halflives``, unless
+    ``headline`` fixes it (a pseudo-holdout run reuses the in-sample choice: nothing is
+    chosen on the PH). Nothing dated on or after ``ph.HARD_STOP`` is read."""
     t0 = time.time()
-    start, end = WINDOWS[window]
+    start, end = ph.window(window)
     lo, hi = p.index(start), p.index(end)
     if p.dates[lo] < np.datetime64(start, "D"):
         lo += 1
+    ph.guard(p.dates[hi], "last session evaluated")  # forward returns are cut at row hi
     rows = slice(lo, hi + 1)
     dates = p.dates[rows]
 
@@ -263,7 +269,12 @@ def evaluate(
         )
         pnl_cols[f"net_h{h:g}"] = wr.net
         pnl_cols[f"gross_h{h:g}"] = wr.gross
-    best = max(by_h, key=lambda r: np.nan_to_num(r["sharpe_net"], nan=-9))
+    if headline is None:
+        best = max(by_h, key=lambda r: np.nan_to_num(r["sharpe_net"], nan=-9))
+    else:
+        best = next((r for r in by_h if r["halflife"] == headline), None)
+        if best is None:
+            raise ValueError(f"headline half-life {headline:g} is not among {halflives}")
     h_best = best["halflife"]
     w_best, wr_best = results[h_best]
 
