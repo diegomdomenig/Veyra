@@ -14,13 +14,12 @@ import time
 from datetime import date
 from pathlib import Path
 
-import numpy as np
 import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
 
-assert config.HOLDOUT_OPEN and P.DEV_END == date(2026, 12, 31), "run in open mode"
+assert config.HOLDOUT_OPEN and date(2026, 12, 31) == P.DEV_END, "run in open mode"
 SEALED = config.PROJECT_ROOT / "data" / "research"
 HO = config.DATA_DIR / "research"
 assert SEALED.resolve() != HO.resolve()
