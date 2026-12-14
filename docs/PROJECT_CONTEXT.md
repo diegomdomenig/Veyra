@@ -1,0 +1,263 @@
+# Veyra: project context for the website
+
+**Who this is for:** an agent (or person) writing about Veyra for Diego's personal website. It explains what the project is, how it was built, what has been found so far, and what may and may not be said publicly. Read it first, then read the code and reports it points to.
+
+**Last updated:** 2026-12-14. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
+
+---
+
+## 1. In one paragraph
+
+Veyra is a private research platform for **statistical arbitrage in US equities**. It searches for "alphas" (small, repeatable signals that predict which stocks will do better or worse than their peers over the next days to months) and combines them into market-neutral long/short portfolios. It covers the 1,000 most liquid US common stocks from 2004 to 2026.
+
+The emphasis is on **research discipline**: every dataset is point-in-time (no survivorship or look-ahead bias), every test is counted, results are judged after realistic trading costs, and the later years are held back as a holdout that is opened only for finished strategies.
+
+So far the platform has:
+- built a clean data layer from raw market, SEC and alternative data;
+- tested about 1,600 alpha variants across ten families;
+- built daily strategies that reach an in-sample net Sharpe ratio of about 1.9-2.4 after costs (2012-2019);
+- tested two of them once on a 2020-2021 "pseudo-holdout", where they made a net Sharpe of about 0.9-1.2.
+
+The test on 2022-2026 is being set up now.
+
+## 2. Status at a glance (2026-12-14)
+
+| Area | Status |
+|---|---|
+| Data platform (prices, universe, SEC, news, intraday) | Built and validated |
+| Daily alpha library | About 1,580 registered alpha variants; 70 kept for strategies |
+| Intraday (minute-level) research | Two agent research rounds done (in-sample); finalists not yet chosen |
+| Daily strategies | Built and compared in-sample; two tested on 2020-21 |
+| Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
+| 2022-2026 holdout test | **In progress**: data being extended to 2026. No holdout results exist yet. |
+| Live trading | **None.** All results are backtests. |
+
+## 3. How the project was built
+
+- **Timeline.** Started 2026-12-09; the history above was built over about a week of intensive work.
+- **Who did what.**
+  - Diego set the direction, made every research and data decision (universe, costs, windows, which data to buy, which LLM to use), and reviewed results.
+  - The engineering and analysis were done with **Claude Code** (Anthropic's coding agent) as the main agent, which ran parallel research subagents for idea generation and alpha testing.
+- **Stack.**
+  - Python 3.12 with `uv`, `polars` (dataframes), `numpy`, `scipy`, `scikit-learn`, `lightgbm` and `cvxpy`.
+  - Everything is stored as Parquet and NumPy arrays on a local machine.
+  - 800+ automated tests.
+- **Repository layout.**
+  - `src/veyra/`: the package.
+  - `tests/`: the tests.
+  - `reports/`: generated research reports (the evidence for everything below).
+  - `docs/`: plans and idea catalogues.
+  - The data itself (`data/`) is local only and never committed (see §9).
+
+## 4. Data platform
+
+All data is **point-in-time**: a value is used only from the moment it was publicly known.
+
+| Source | What | Notes |
+|---|---|---|
+| Massive.com (formerly Polygon.io) | Daily bars for every US stock 2004-2026, minute bars, tick-trade summaries, corporate actions, reference data | Raw data stored as received; a deterministic "clean layer" rebuilds total-return prices bit-identically. Validated against the vendor's adjusted series. |
+| SEC EDGAR | Filing text (10-K, 10-Q, 8-K sections), XBRL fundamentals, insider trades (Form 4), 13F holdings, 13D/13G stakes, filing events | Market caps computed from EDGAR share counts (the vendor's point-in-time market cap was found to be wrong). Company-to-CIK links checked against EDGAR names. |
+| Benzinga news (via Massive) | Headlines, channels, tickers, earnings calendar | Licensed for individual use only (see §9). |
+| FINRA | Daily short-sale volume | |
+| FRED, CBOE | Macro series, VIX | |
+| Alternative data | FDA recalls, patents (PatentsView/KPSS), Hoberg-Phillips text-based industry peers, DoD contract announcements, congressional trading disclosures | Congressional data is for private research only (see §9). |
+| LLMs (via OpenRouter) | News scored by TypeSafe Jev 1.14; filing text read by DeepSeek V4.1 Flash | Text anonymised before sending. Under $100 spent on LLM calls in total. |
+
+**Data problems found and fixed along the way**, each of which would have quietly biased results:
+- tickers reused by different companies (WM was Washington Mutual, now Waste Management);
+- a vendor "filing date" that is actually the latest amendment;
+- wrong point-in-time market caps;
+- mislinked company identifiers (about 80 of them);
+- spinoff adjustments that created fake +80% to +340% returns;
+- after-hours trades in the daily VWAP.
+
+These are documented in `README.md` ("limitations") and `reports/data_quality.md`, `reports/validation.md`.
+
+**Universe.** The top 1,000 US common stocks by trailing dollar volume, formed monthly and point-in-time. It excludes ADRs, REITs, MLPs and funds, and requires a price of at least $5 (`src/veyra/universe.py`). Because delisted stocks are included, it is free of survivorship bias.
+
+## 5. Research protocol (how we avoid fooling ourselves)
+
+- **Three windows.**
+  - **In-sample 2012-2019**: all exploration and tuning.
+  - **Pseudo-holdout 2020-2021**: opened only for finalists, once each, every run logged.
+  - **Holdout 2022-2026**: sealed in code until strategies are final.
+
+  The sealing is enforced by a guard module (`src/veyra/research/ph.py`) that refuses to read later dates. The log of every pseudo-holdout run is public in the repo: `reports/pseudo_holdout_log.md`.
+- **Every trial counts.** The registry records every alpha configuration tested (over 11,000 configurations × smoothing settings). That count feeds a deflated Sharpe ratio, which asks whether the best result beats what luck alone would give after that many tries.
+- **Robustness grids instead of best cells.** Each idea is tested on a small pre-declared grid: 3 parameter values × 2 transforms. It is judged on the **median** cell, with verdicts promising / robust / spiky / weak / dead. One lucky setting doesn't make an idea.
+- **Realistic trading.**
+  - Signals are computed at **15:30** and traded into the close (15:30-16:00 VWAP plus the closing auction), so there is no same-close look-ahead.
+  - Costs come from a model of spread and market impact at $100M, plus a 50 bps a year borrow fee for shorts.
+  - Every result is also reported with a one-day delay.
+- **Neutrality.** Portfolios are dollar-neutral and neutralised to industry, beta, volatility and size, so results are not a disguised market or factor bet.
+- **Gross vs net.** Alphas are kept or dropped on their **gross** (before-cost) signal, because costs are managed when alphas are combined and smoothed. Strategies are judged **net** of costs.
+
+## 6. The alpha library: what works and what doesn't
+
+About 1,580 alpha variants are registered (many are grid cells of one idea). An idea catalogue of about 175 literature-based ideas (`docs/research_ideas.md`) plus about 230 newer ideas (`docs/daily_ideas/`) drove the work.
+
+### 6.1 Families and verdicts (daily, in-sample 2012-2019)
+
+**Price-based classics.** These are the first 36 alphas (`src/veyra/research/alphas/momentum.py`, `reversal.py`, `statarb.py`, `fundamental.py`):
+- Short-term reversal, 12-month momentum, low-volatility/beta (BAB, IVOL) and profitability (gross and cash profitability, accruals, earnings surprise) all show up.
+- A 40-alpha non-redundant library made an equal-weight gross Sharpe of about 2.0.
+- Classic pairs trading and PCA-residual mean reversion (Avellaneda-Lee) made a gross Sharpe of 0.6-0.8, but traded about 25% of the book a day, so they were **negative after costs**. They were not carried forward.
+
+**Relationship alphas.** These trade a stock on what its linked companies did (`reports/relations.md`, `src/veyra/research/alphas/rx/`). Links come from:
+- competitors named in 10-Ks;
+- supplier/customer mentions;
+- 10-K text similarity;
+- shared active 13F holders;
+- news co-mentions;
+- fundamental similarity;
+- statistical peers.
+
+The best contribution of the project so far:
+
+| Finding | Result |
+|---|---|
+| Slow relationship alphas (39 of them) | Equal-weight gross Sharpe 2.51, correlation 0.06 with the existing library, about 93% of their predictive power left after a one-day delay, turnover 3-10% a day |
+| Library plus slow relationship alphas | Gross Sharpe rises from 2.0 to 3.1 |
+
+Examples:
+- `rx_own_press_peer21_orth`: peers by common active fund holders, 21-day returns. Gross 1.67, net 0.85.
+- `rx_sim_txt_mom_combo_xown`: 10-K text-similar peers' momentum. Gross 1.29.
+- `rx_event_comp_news`: news-linked peers' earnings news. Gross 1.09.
+
+The theme is that **news reaches linked firms slowly**, over weeks to months, when the link is specific.
+
+**"Daily ideas" build.** About 230 idea grids and about 1,400 evaluated alphas (`reports/daily_ideas/summary.md`), built by four parallel agents. Ideas that passed and are new ("Tier A") include:
+- changes in 10-K risk-factor text;
+- geographic-segment momentum;
+- intraday-slot momentum;
+- industry return seasonality;
+- copying 13F filers on filing day;
+- tax and cash-flow surprises;
+- hedge-fund crowding unwinds.
+
+Many others were weak or dead, and the report lists them honestly, including wrong-sign results.
+
+**LLM-read filing text.** Four ideas, **none worked** (`reports/llm_text_alphas.md`). A cheap LLM read about 146,000 filing excerpts for $26:
+- companies dropping metrics from earnings releases;
+- new firm-specific risk factors;
+- stated capex plans;
+- stated buyback plans.
+
+All were dead or weak in-sample, even though the LLM's reading agreed 80-90% with a stronger model. The information was already in prices by the time it reached a filing. The write-up also documents that masking company names doesn't stop the LLM recognising an earnings release (39 of 40), which is a look-ahead risk for any LLM-based backtest.
+
+**Intraday-derived daily alphas.** These come from tick and minute data (`reports/intraday/ix.md`). The best are retail order-flow imbalance, range shocks and realised kurtosis. As a set they made gross Sharpe 3.4-4.2, and much of that is new relative to the daily library.
+
+### 6.2 Intraday (minute-level) event strategies, in-sample only
+
+Two research rounds tested sparse, triggered trades held from minutes to a day (`reports/intraday/summary.md`, `reports/intraday/finalists.md`). Measured in basis points (bp) per trade after a quote-calibrated cost model:
+
+| Candidate | Gross bp/trade (t-stat) | Net bp |
+|---|---|---|
+| Insider open-market purchases filed overnight, bought at the open | 37.8 (6.9) | 33.8 |
+| Fading over-extended moves without news in volatile stocks | 34.1 (6.3) | 25.3 |
+| Following large earnings gaps from the opening to the closing auction | 23.8 (3.8) | 21.2 |
+| Trading overnight gaps that an LLM news score agrees with | 25.9 (4.6) | 13.0 |
+
+The cross-cutting pattern: **gaps with news keep going, moves without news reverse.**
+
+None of these has been tested outside 2012-2019 yet. They are candidates, not results.
+
+## 7. Strategies: combining alphas
+
+The 70 alphas with positive net Sharpe in-sample (`DX_NET` in `src/veyra/research/strategies.py`) are combined into one market-neutral book traded at 15:30.
+
+**Ways of combining, compared in-sample** (net Sharpe after the cost model; `reports/strategies_dx_net_1530.md`):
+
+| Method | Net Sharpe 2012-2019 |
+|---|---|
+| Equal weight of alpha scores, smoothed | 1.90 |
+| Equal weight through a cost-aware portfolio optimiser | 1.88 |
+| Ridge regression weights + optimiser | about 1.5 |
+| LightGBM + optimiser | about 1.5 |
+
+The simplest method won. Learned weights overfit.
+
+**Composite ("super-alpha") strategies, 2026-12-14.**
+- **The problem.** Many alphas are near-duplicates: 70 alphas behave like only about 18 independent bets.
+- **What was built.** Alphas whose profits correlate above 0.5 were merged into equal-weight composites (`src/veyra/research/composites.py`), so a crowded idea gets one vote. A second version splits fast signals (reversals) from slow ones (momentum, fundamentals, relationships) into two books, each smoothed on its own, and nets their trades.
+- **In-sample result.** Net Sharpe 2.27 (one book) and 2.38 (fast + slow netted), against 1.90 for plain equal weight.
+
+**Pseudo-holdout 2020-2021.** Each strategy was run once, logged (`reports/pseudo_holdout/`):
+
+| Strategy | In-sample net | 2020-21 net | 2020 | 2021 |
+|---|---|---|---|---|
+| Equal weight, smoothed | 1.90 | **1.14** | 2.01 | −0.02 |
+| Equal weight + optimiser | 1.88 | 0.85 | 1.61 | 0.13 |
+| Composites, one book | 2.27 | 0.90 | 1.98 | −0.58 |
+| Composites, fast + slow netted | 2.38 | **1.16** | 2.33 | −0.41 |
+
+The equal-weight strategy earned about 5.4% a year net at 4.7% volatility in 2020-21. All four strategies made money over the two years, but 2021 was flat to negative.
+
+**What 2021 taught** (`reports/pseudo_holdout/diagnosis_2021.md`):
+- **What lost.** Peer momentum alphas, about a third of the book, lost in 2021, when momentum crashed market-wide.
+- **What won.** Reversal and fundamental alphas did well (2021 gross Sharpe 0.7-0.9).
+- **Why composites didn't help.** They did reduce the momentum weight, but they also cut reversal, and they gave more weight to single, newer alphas from the large data-mining round, which were flat in 2021. The lesson recorded: a lone alpha found among hundreds of tries carries more selection bias than a cluster of alphas that confirm a known effect.
+- **Typical decay.** In-sample Sharpe of about 2 falling to about 1 out of sample is typical: part of the in-sample edge is selection.
+
+## 8. What's next
+
+1. **2022-2026 holdout test**, now in progress. The data platform is being extended to 2026 in a separate, sealed-off data area. Then the strategies above (equal weight, composites, fast + slow) will be run once on 2022-2026, and every run logged in `reports/holdout/holdout_log.md`. **Until that log exists, no 2022+ performance should be described anywhere.**
+2. Choosing intraday finalists and testing them on 2020-21.
+3. Weighting by theme (rather than by cluster) and other refinements, to be judged on 2022+.
+4. Possibly options data and a wider universe.
+
+## 9. Publishing rules (please follow)
+
+**Safe to publish:**
+- the description, method, architecture and lessons in this file;
+- aggregate backtest statistics (Sharpe ratios, returns, turnover) clearly labelled with their window (in-sample 2012-2019, pseudo-holdout 2020-21);
+- charts of aggregate strategy P&L;
+- names and plain descriptions of alpha ideas;
+- links to code in the repository, if Diego chooses to make it public.
+
+**Not safe to publish:**
+- **Raw or derived data.** Massive data is licensed for personal, non-commercial use. Benzinga news is licensed for individual use only: never quote or reproduce headlines, article text or per-article scores. Congressional trading data is for private research only (federal law forbids commercial use).
+- **Secrets.** API keys, `.env` contents, or anything under `data/`. The data folder is not in the repository; don't try to reconstruct it.
+- **Personal details.** Diego's email address or other personal details beyond what he chooses for the site.
+- **Return claims without their label.** Say "backtested" and give the window and the cost assumption. Never say "returns" as if earned with real money: there is no live trading. Don't present in-sample numbers as expected performance.
+- **2022-2026 performance** until the holdout log exists.
+- **Investment advice framing.** Veyra is a personal research project, not a fund or a product.
+
+**Honest framing.** The strongest story is the process:
+- a point-in-time data platform;
+- breadth of tested ideas, including the failures;
+- a sealed holdout with a public log of every look;
+- results that held up partly out of sample (net Sharpe about 1.1 in 2020-21 vs about 1.9 in-sample).
+
+Overstating the numbers would undercut that.
+
+## 10. Where to look in the repository
+
+| To understand | Read |
+|---|---|
+| Data pipeline and its known limitations | `README.md` |
+| The research plan and idea catalogue | `docs/research_ideas.md`, `docs/daily_ideas/README.md` |
+| Alpha definitions | `src/veyra/research/alphas/` (`momentum.py`, `reversal.py`, `fundamental.py`, `rx/`, `dx/`, `ix/`) |
+| How an alpha is evaluated | `src/veyra/research/evaluate.py`, `backtest.py`, `costs.py`, `risk.py` |
+| Strategy construction | `src/veyra/research/strategies.py`, `composites.py`, `combine.py`, `exec1530.py` |
+| Holdout sealing | `src/veyra/research/ph.py`, `panel.py` |
+| Alpha results, one page per alpha | `reports/alphas/`, `reports/alpha_library.md` |
+| Relationship alphas | `reports/relations.md`, `reports/relations/` |
+| Daily ideas round | `reports/daily_ideas/summary.md` |
+| Intraday research | `reports/intraday/summary.md`, `reports/intraday/finalists.md` |
+| LLM experiments | `reports/intraday/jev_news.md`, `reports/llm_text_alphas.md` |
+| Strategy comparisons | `reports/strategies_dx_net_1530.md`, `reports/strategies/` |
+| Pseudo-holdout runs and diagnosis | `reports/pseudo_holdout_log.md`, `reports/pseudo_holdout/` |
+| Holdout runs (once they exist) | `reports/holdout/` |
+
+## 11. Glossary
+
+- **Alpha:** a rule that scores every stock each day; a high score should mean the stock outperforms its peers.
+- **Sharpe ratio:** annualised return divided by annualised volatility. Gross is before trading costs, net is after. Above 1 is good for a market-neutral strategy after costs; above 2 in a backtest usually shrinks out of sample.
+- **Market-neutral long/short:** equal dollars long and short, so the market's direction largely cancels out.
+- **In-sample / pseudo-holdout / holdout:** the years used for building (2012-2019), a first untouched check (2020-21) and a final sealed test (2022-2026).
+- **Point-in-time:** using only information that was public at that moment.
+- **Turnover:** the share of the book traded each day; it drives costs.
+- **Half-life (smoothing):** averaging a signal over recent days so the book trades less.
+- **Composite / super-alpha:** an equal-weight blend of alphas that are near-duplicates of each other.
+- **Basis point (bp):** 0.01%.
