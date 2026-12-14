@@ -21,6 +21,7 @@ import warnings
 import numpy as np
 
 from veyra.research import ops
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
@@ -66,7 +67,7 @@ def svr_resid(p, c) -> np.ndarray:
         trf = D.trades(p, "trf_volume_share")
         return cs_resid(y, [rb, rs, trf, ldv], p.member)
 
-    return c.get("fl_svr_resid", lambda: D.cached(p, "svr_resid", f))
+    return c.get("fl_svr_resid", lambda: D.cached(p, f"svr_resid_{price_tag(p)}", f))
 
 
 def _s2(p, c, w):

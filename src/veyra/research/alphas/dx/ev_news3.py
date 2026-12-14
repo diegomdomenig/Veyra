@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _ev_news as N
 from veyra.research.alphas.dx.ev_news import _resid
@@ -34,7 +35,7 @@ def _nw6(p, c, h):
         r = np.nan_to_num(_resid(c))
         return np.where((rum > 0) & (r > 0.03) & (deal == 0), -1.0, 0.0)
 
-    ev = E.cached(p, "nw6_ev_v1", f)
+    ev = E.cached(p, f"nw6_ev_v1_{price_tag(p)}", f)
     return E.bars(p, E.decay(ev, int(h)))
 
 

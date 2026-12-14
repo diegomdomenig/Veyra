@@ -52,6 +52,18 @@ REPORT = config.REPORTS_DIR / "execution_1530.md"
 FILLS = ("moc", "vwap")
 VERSION = 1
 
+# Alphas that read same-session data the 15:30 panel cannot rebase (whole-session or
+# 15:30-16:00 trade features, closing-auction prices, other instruments' closes), or that
+# compare the close with the 15:30 price and so vanish on a panel whose close *is* 15:30.
+# At 15:30 only the previous session of these is known: they are computed on the close panel
+# and used one session later (audit of 2026-12-14).
+LAG_FROM_CLOSE = frozenset({
+    "ix_ofi_1", "ix_retail_oib_1", "ix_retail_oib_5", "ix_retail_oib_20", "ix_oddlot_lvl",
+    "ix_tsize_chg", "ix_trf_chg1", "ix_rkurt_f_21", "ix_rskew_f_21", "ix_vwap_slip_reg",
+    "ix_ofi_last30_5", "ix_vwap_slip_last30", "ix_vwap_slip_tr", "ix_rev_last30",
+    "ix_rev_last30_5", "dx_geo_segment_mom", "dx_slot_momentum",
+})  # fmt: skip
+
 _FEATURES = (
     "last_1530", "high_1530", "low_1530", "vwap_1530", "volume_1530", "n_trades_1530",
     "vwap_last30_auction", "vwap_last30",
@@ -219,9 +231,18 @@ def _score(name: str, window: str) -> dict:
     t0 = time.time()
     s = _setup()
     a, ctx = get(name), s["ctx"]
-    raw = a.fn(s["p1530"], ctx)
+    if name in LAG_FROM_CLOSE:
+        pc = s["pnl"]["moc"]  # the close panel
+        if "ctx_close" not in s:
+            s["ctx_close"] = Ctx(pc, start_row=ctx.start_row)
+        raw = ops.delay(a.fn(pc, s["ctx_close"]), 1)
+    else:
+        raw = a.fn(s["p1530"], ctx)
     SCORES_DIR.mkdir(parents=True, exist_ok=True)
-    np.save(SCORES_DIR / f"{name}.npy", evaluate.prepare(raw, ctx, a.neutral, a.transform).astype(np.float32))
+    np.save(
+        SCORES_DIR / f"{name}.npy",
+        evaluate.prepare(raw, ctx, a.neutral, a.transform).astype(np.float32),
+    )
     out = {"alpha": name}
     for fill in FILLS:
         ev = evaluate.evaluate(a, s["pnl"][fill], ctx, window, cost_model=s["cm"], raw=raw)

@@ -11,6 +11,7 @@ returns), each computed from data up to row t only.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -18,6 +19,23 @@ import numpy as np
 
 from veyra.research import ops
 from veyra.research.panel import Panel, market_return
+
+_PRICE_TAGS: dict[int, tuple[np.ndarray, str]] = {}
+
+
+def price_tag(p: Panel) -> str:
+    """Short hash of the panel's closes and returns. A disk cache built from prices must
+    put it in its key: a panel with the same dates and ids but other prices (the 15:30 panel
+    of ``exec1530``) must not read the close panel's files."""
+    hit = _PRICE_TAGS.get(id(p.close))
+    if hit is not None and hit[0] is p.close:
+        return hit[1]
+    h = hashlib.blake2b(digest_size=6)
+    h.update(np.ascontiguousarray(p.close).view(np.uint8))
+    h.update(np.ascontiguousarray(p.ret).view(np.uint8))
+    tag = h.hexdigest()
+    _PRICE_TAGS[id(p.close)] = (p.close, tag)
+    return tag
 
 
 @dataclass(frozen=True)

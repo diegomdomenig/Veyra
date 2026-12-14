@@ -9,6 +9,7 @@ sessions (``rx._event_build.ea_any``, 15:30 rule).
 
 from __future__ import annotations
 
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _ev_earn as R
 
@@ -23,7 +24,7 @@ def _ea(c):
 
 
 def _ea3(p, c, h):
-    s = E.cached(p, "ea3_resid_v1", lambda: R.resid_reaction_panel(p, c))
+    s = E.cached(p, f"ea3_resid_v1_{price_tag(p)}", lambda: R.resid_reaction_panel(p, c))
     return E.bars(p, E.decay(s, int(h)))
 
 

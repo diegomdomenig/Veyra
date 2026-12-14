@@ -20,6 +20,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
@@ -130,7 +131,7 @@ def _f11(p, c, k):
         post = _paint(p, r_pay, r_pay + k, cols, y, kn)
         return pre - post
 
-    x = c.get(f"fl_f11_{k}", lambda: D.cached(p, f"f11_{k}", f))
+    x = c.get(f"fl_f11_{k}", lambda: D.cached(p, f"f11_{k}_{price_tag(p)}", f))
     return np.where(c.univ, x, np.nan)
 
 

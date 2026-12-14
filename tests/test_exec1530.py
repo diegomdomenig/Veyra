@@ -82,3 +82,20 @@ def test_panels_restate_returns_between_snapshots(monkeypatch):
     assert q[3, 0] == 1.0
     cov = exec1530.coverage(p1530, q)
     assert cov["with_1530"][0] == pytest.approx(0.75)
+
+
+def test_lag_from_close_names_are_registered():
+    from veyra.research.alphas import REGISTRY
+
+    assert set(REGISTRY) >= exec1530.LAG_FROM_CLOSE
+
+
+def test_price_tag_tells_the_1530_panel_from_the_close_panel():
+    from dataclasses import replace
+
+    from veyra.research.alphas.base import price_tag
+
+    p = _panel()
+    p1530 = replace(p, close=p.close * 0.99)  # same dates and ids, other prices
+    assert price_tag(p) == price_tag(p)
+    assert price_tag(p) != price_tag(p1530)

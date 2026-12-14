@@ -23,6 +23,7 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 
 CUTS = ("neg", "fastconc", "liqbook", "all")
@@ -164,10 +165,11 @@ def _put(out, a, b, cm, num, den, ok) -> None:
 
 def press(p, c, cut: str, w: int, ws: tuple[int, ...]) -> np.ndarray:
     """Cached (cut, w) pressure panel; all cuts and ``ws`` are built together."""
-    name = f"press_{cut}_{w}"
+    pt = price_tag(p)  # built from returns and dollar volume
+    name = f"press_{cut}_{w}_{pt}"
     if not (D.ROOT / D._key(p) / f"{name}.npy").exists():
         for (k, ww), arr in press_cuts(p, c, ws).items():
-            D.cached(p, f"press_{k}_{ww}", lambda arr=arr: arr)
+            D.cached(p, f"press_{k}_{ww}_{pt}", lambda arr=arr: arr)
     return D.cached(p, name, lambda: press_cuts(p, c, ws)[(cut, w)])
 
 

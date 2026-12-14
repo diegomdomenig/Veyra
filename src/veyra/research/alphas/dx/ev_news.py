@@ -12,6 +12,7 @@ import warnings
 import numpy as np
 
 from veyra.research import ops
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _ev_news as N
 
@@ -101,7 +102,7 @@ def _an1(p, c, h):
             ok = (z < 2) & ~near
         return np.where(ok, -dn, 0.0)
 
-    ev = E.cached(p, "an1_down_v1", f)
+    ev = E.cached(p, f"an1_down_v1_{price_tag(p)}", f)
     return E.bars(p, E.decay(ev, int(h)))
 
 
