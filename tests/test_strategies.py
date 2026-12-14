@@ -60,3 +60,55 @@ def test_gbm_never_trains_on_unknown_targets(small_gbm, monkeypatch):
     strategies.gbm_forecast(Z, y, np.ones((R, N), dtype=bool), _dates(R, "2011-01-03"),
                             first=first, lag=lag)  # fmt: skip
     assert seen and np.all(seen[0] < 1.0)
+
+
+# --------------------------------------------------------------------------- pseudo-holdout
+
+
+def test_finalists_are_frozen_and_named_like_their_in_sample_trials():
+    from dataclasses import replace
+
+    from veyra.research import combine
+
+    assert len(strategies.DX_NET) == 70 and len(set(strategies.DX_NET)) == 70
+    for name, fz in strategies.FINALISTS.items():
+        assert fz.is_label == name and fz.names == strategies.DX_NET
+        assert fz.kind in ("pipeline", "opt") and fz.fill in ("moc", "vwap")
+        if fz.kind == "opt":
+            cfg = replace(combine.Config(), horizon=fz.horizon, kappa=fz.kappa,
+                          tag=f"_{fz.tag}_{fz.method}")  # fmt: skip
+            assert "strategy" + cfg.label().removeprefix("combiner") + f"_x1530{fz.fill}" == name
+        else:
+            assert fz.halflife is not None
+            assert name == f"strategy_{fz.tag}_{fz.method}_x1530{fz.fill}_pipeline_h{fz.horizon}"
+
+
+def test_ph_run_needs_allow_ph_and_runs_once(tmp_path, monkeypatch):
+    from veyra import config
+    from veyra.research import ph
+
+    name = next(iter(strategies.FINALISTS))
+    with pytest.raises(PermissionError):
+        strategies.run_ph(name)
+    monkeypatch.setattr(config, "REPORTS_DIR", tmp_path)
+    monkeypatch.setattr(ph, "commit", lambda: "abc1234")
+    yr = {"sharpe_gross": 1.0, "sharpe_net": 0.5}
+    ph.log_ph_run(name, gross={"sharpe": 1.0}, net={"sharpe": 0.5}, by_year={2020: yr, 2021: yr})
+    with pytest.raises(ph.AlreadyRun):
+        strategies.run_ph(name, allow_ph=True)
+
+
+def test_book_with_a_fixed_neutrality_scale():
+    from veyra.research import combine
+
+    rng = np.random.default_rng(0)
+    R, N = 30, 80
+    inp = combine.Inputs(
+        lo=0, f=rng.normal(0, 1e-3, (R, N)), s2=rng.uniform(1e-4, 4e-4, (R, N)),
+        hs=np.full((R, N), 5e-4), im=np.full((R, N), 1e-3), ret=rng.normal(0, 0.02, (R, N)),
+        univ=np.ones((R, N), bool), sic=rng.integers(0, 5, (R, N)), X=rng.normal(size=(3, R, N)),
+    )  # fmt: skip
+    cfg = combine.Config(iters=50)
+    W = combine.run_book(inp, cfg, 10.0)
+    assert np.array_equal(W, combine.run_book(inp, cfg, 10.0, med_s2=combine.median_s2(inp)))
+    assert not np.allclose(W, combine.run_book(inp, cfg, 10.0, med_s2=1e-2), rtol=1e-6, atol=0)

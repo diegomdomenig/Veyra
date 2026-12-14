@@ -254,13 +254,20 @@ def variance(ctx: Ctx) -> np.ndarray:
     return np.maximum(v, floor) ** 2
 
 
-def run_book(inp: Inputs, cfg: Config, lam: float) -> np.ndarray:
-    """(R, N) target weights at each close, path-dependent through the drifted book."""
+def median_s2(inp: Inputs) -> float:
+    """Median variance over the universe: scales the neutrality penalty."""
+    with np.errstate(invalid="ignore"):
+        return float(np.nanmedian(np.where(inp.univ, inp.s2, np.nan)))
+
+
+def run_book(inp: Inputs, cfg: Config, lam: float, med_s2: float | None = None) -> np.ndarray:
+    """(R, N) target weights at each close, path-dependent through the drifted book.
+    ``med_s2`` (default: ``median_s2(inp)``) fixes the neutrality scale, e.g. to its
+    in-sample value when the book runs on into the pseudo-holdout."""
     R, N = inp.f.shape
     W = np.zeros((R, N))
     prev = np.zeros(N)
-    with np.errstate(invalid="ignore"):
-        med_s2 = float(np.nanmedian(np.where(inp.univ, inp.s2, np.nan)))
+    med_s2 = median_s2(inp) if med_s2 is None else med_s2
     mu = cfg.mu0 * lam * med_s2
     for t in range(R):
         w0 = prev * (1.0 + np.nan_to_num(inp.ret[t]))

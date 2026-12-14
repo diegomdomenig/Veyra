@@ -299,18 +299,26 @@ def _label(cfg: combine.Config, fill: str) -> str:
     return f"{cfg.label()}_x1530{fill}"
 
 
+def inputs(f: np.ndarray, fill: str, lo: int, hi: int) -> combine.Inputs:
+    """Optimiser inputs on rows lo..hi: the 15:30 risk and universe, the fill's returns and
+    the close cost model."""
+    s = _setup()
+    ctx, pe, cm = s["ctx"], s["pnl"][fill], s["cm"]
+    sl = slice(lo, hi + 1)
+    return combine.Inputs(
+        lo=lo, f=f, s2=combine.variance(ctx)[sl], hs=cm["spread"][sl],
+        im=cm["impact"][sl], ret=pe.ret[sl], univ=ctx.univ[sl], sic=ctx.sic[sl],
+        X=np.stack([risk.exposure(ctx, st)[sl] for st in combine.NEUTRAL_STYLES]),
+    )  # fmt: skip
+
+
 def _run_config(cfg: combine.Config, fill: str, window: str, fpath: str) -> dict:
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     t0 = time.time()
     s = _setup()
     p1530, ctx, pe, cm = s["p1530"], s["ctx"], s["pnl"][fill], s["cm"]
     lo, a, b = combine._window_rows(p1530, window)
-    sl = slice(lo, b + 1)
-    inp = combine.Inputs(
-        lo=lo, f=np.load(fpath), s2=combine.variance(ctx)[sl], hs=cm["spread"][sl],
-        im=cm["impact"][sl], ret=pe.ret[sl], univ=ctx.univ[sl], sic=ctx.sic[sl],
-        X=np.stack([risk.exposure(ctx, st)[sl] for st in combine.NEUTRAL_STYLES]),
-    )  # fmt: skip
+    inp = inputs(np.load(fpath), fill, lo, b)
     rows = slice(a - lo, b - lo + 1)
     lam, W = combine.calibrate(inp, cfg, rows)
     expo = (risk.exposure(ctx, "beta")[a : b + 1], ctx.sic[a : b + 1],
