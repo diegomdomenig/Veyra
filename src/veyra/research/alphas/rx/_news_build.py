@@ -17,6 +17,7 @@ import polars as pl
 
 from veyra import config
 from veyra.links import news as links_news
+from veyra.research import panel as P
 from veyra.research import relations
 from veyra.research.relations import Graph
 
@@ -70,7 +71,7 @@ def monthly_firm() -> pl.DataFrame:
 
 def edges(months: int = 12, measure: str = "w", max_tickers: int = 5,
           halflife: float | None = None, min_n: int = 1, first: date = date(2010, 1, 31),
-          last: date = date(2021, 11, 30), nodes: set[str] | None = None,
+          last: date = P.LAST_MONTH_END, nodes: set[str] | None = None,
           keep: int = 25) -> pl.DataFrame:  # fmt: skip
     """Edge table (src_id, dst_id, weight, period, known) at every month end from ``first`` to
     ``last``: co-mentions over the trailing ``months`` months.

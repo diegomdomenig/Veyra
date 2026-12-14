@@ -18,14 +18,18 @@ from datetime import date
 import numpy as np
 import polars as pl
 
-from veyra import universe
+from veyra import config, universe
 from veyra.clean import identity, prices
 
 log = logging.getLogger(__name__)
 
 DEV_START = date(2005, 1, 3)  # first session with a universe (formed 2004-12-31)
-DEV_END = date(2021, 12, 31)  # last session before the holdout (Phase 4 development period)
+SEALED_END = date(2021, 12, 31)  # last session before the holdout (Phase 4 development period)
 HOLDOUT_START = date(2022, 1, 3)  # first session of the holdout
+# The panel's last session: SEALED_END, or the holdout end in open mode (config.HOLDOUT_OPEN).
+DEV_END = config.HOLDOUT_END if config.HOLDOUT_OPEN else SEALED_END
+# Last month end whose monthly data builders may use (the panel's last November).
+LAST_MONTH_END = date(DEV_END.year, 11, 30)
 
 # Alpha research windows (decided 2026-12-10). Earlier sessions are only used as look-back
 # history for signals; results are never reported on them.
@@ -34,6 +38,8 @@ IS_END = date(2019, 12, 31)
 PH_START = date(2020, 1, 2)  # pseudo-holdout: opened only for finalists
 PH_END = date(2021, 12, 31)
 WINDOWS = {"is": (IS_START, IS_END), "ph": (PH_START, PH_END)}
+if config.HOLDOUT_OPEN:
+    WINDOWS["ho"] = (HOLDOUT_START, DEV_END)  # holdout: strategy test runs only, logged
 
 
 @dataclass

@@ -18,15 +18,15 @@ from __future__ import annotations
 import numpy as np
 
 from veyra.research import ops
+from veyra.research import panel as P
 from veyra.research.alphas.base import alpha
 from veyra.research.alphas.dx import _px_util as U
-from veyra.research.panel import IS_END
 
 
 def _is_only(p, x: np.ndarray) -> np.ndarray:
     """x with every row after the in-sample end set to NaN."""
     x = np.array(x, dtype=np.float64)
-    x[p.dates > np.datetime64(IS_END)] = np.nan
+    x[p.dates > np.datetime64(P.DEV_END)] = np.nan
     return x
 
 

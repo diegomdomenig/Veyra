@@ -603,13 +603,14 @@ def _log(s: dict[str, Any], elapsed: float, total: int) -> None:
 
 
 def scan(years: Sequence[int] | None = None, root: Path = OUT_DIR) -> pl.LazyFrame:
-    """Lazy view over the research parts (sessions before 2022; never the holdout)."""
-    base = root / "parts"
+    """Lazy view over the research parts: sessions before 2022, and the holdout parts too
+    when the holdout is open (``config.HOLDOUT_OPEN``)."""
+    stop = config.HOLDOUT_END.year + 1 if config.HOLDOUT_OPEN else HOLDOUT_START_YEAR
     files = sorted(
         f
-        for y in (years if years is not None else range(2004, HOLDOUT_START_YEAR))
-        if y < HOLDOUT_START_YEAR
-        for f in (base / str(y)).glob("*.parquet")
+        for y in (years if years is not None else range(2004, stop))
+        if y < stop
+        for f in parts_dir(y, root).glob("*.parquet")
     )
     if not files:
         return pl.LazyFrame(schema=TF.FEATURE_SCHEMA)

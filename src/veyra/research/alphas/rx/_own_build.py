@@ -48,6 +48,7 @@ from scipy import sparse
 from veyra import config
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.links import common, ownership
+from veyra.research import panel as P
 from veyra.research.relations import Graph, Segment
 
 log = logging.getLogger(__name__)
@@ -56,7 +57,7 @@ CACHE = config.DATA_DIR / "research" / "rx_own"
 POS_PATH = CACHE / "positions.parquet"
 FILER_PATH = CACHE / "filers.parquet"
 TEXT_LAST = date(2013, 3, 31)
-LAST_PERIOD = date(2021, 9, 30)  # the panel ends 2021-12-31; 2021-Q4 is known in 2022
+LAST_PERIOD = date(P.DEV_END.year, 9, 30)  # the last quarter known before the panel ends
 MAX_AGE = 130  # sessions a quarter's graph may be used without a newer one
 
 ACTIVE_MAX_POS = 500
@@ -369,7 +370,7 @@ def stake_edges(p, max_stakes: int = BLOCK_MAX_STAKES, schedule: str | None = No
     ends = sorted({common.month_end(d) for d in p.dates.astype("datetime64[D]").astype(object)})
     out = []
     for m in ends:
-        if m > date(2021, 11, 30):
+        if m > P.LAST_MONTH_END:
             break
         lo = m.toordinal() - STAKE_MAX_DAYS
         last = (

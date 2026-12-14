@@ -34,6 +34,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research import panel as P
 from veyra.research import relations as R
 from veyra.research.panel import Panel
 
@@ -46,7 +47,7 @@ SECURITY_CIKS = config.DATA_DIR / "clean" / "sec" / "security_ciks.parquet"
 RD_RE = (r"(?i)(research and development|research & development|r&d|technolog|patent|"
          r"intellectual property|engineering|innovat|proprietary)")  # fmt: skip
 KINDS = ("bus", "busbin", "risk", "rd")
-FIRST_MONTH, LAST_MONTH = date(2009, 12, 31), date(2021, 12, 31)
+FIRST_MONTH, LAST_MONTH = date(2009, 12, 31), P.DEV_END
 
 
 # --------------------------------------------------------------------------- text

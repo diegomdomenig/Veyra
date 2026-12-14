@@ -24,6 +24,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research import panel as P
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
@@ -300,7 +301,7 @@ def stake_holder_edges(p, max_stakes: int = 20) -> pl.DataFrame:
     from datetime import date, timedelta
 
     for m in ends:
-        if m > date(2021, 11, 30) or m < date(2005, 1, 31):
+        if m > P.LAST_MONTH_END or m < date(2005, 1, 31):
             continue
         last = (s.filter(pl.col("known") <= m).group_by("fc", "security_id")
                 .agg(pl.all().sort_by("known").last())

@@ -16,6 +16,17 @@ DATA_DIR = Path(os.environ.get("VEYRA_DATA_DIR", PROJECT_ROOT / "data"))
 RAW_DIR = DATA_DIR / "raw"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 
+# The 2022+ holdout is sealed unless VEYRA_HOLDOUT=open. Open mode extends the research panel
+# to HOLDOUT_END and must run on its own data root (VEYRA_DATA_DIR, e.g. data/ho_root, whose
+# raw/clean/universe link to data/), so no cache, score or registry built on the longer panel
+# can mix with the sealed ones; its reports go to reports/holdout/.
+HOLDOUT_OPEN = os.environ.get("VEYRA_HOLDOUT", "") == "open"
+HOLDOUT_END = date(2026, 12, 31)
+if HOLDOUT_OPEN:
+    if DATA_DIR.resolve() == (PROJECT_ROOT / "data").resolve():
+        raise RuntimeError("VEYRA_HOLDOUT=open needs VEYRA_DATA_DIR set to a separate data root")
+    REPORTS_DIR = PROJECT_ROOT / "reports" / "holdout"
+
 MASSIVE_BASE_URL = "https://api.massive.com"
 
 # Earliest date with daily bars on Massive (verified: 2003 returns nothing, 2004-01-02 does).

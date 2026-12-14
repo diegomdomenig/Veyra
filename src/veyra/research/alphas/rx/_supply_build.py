@@ -47,6 +47,7 @@ import polars as pl
 
 from veyra import config
 from veyra.links import customers as cu
+from veyra.research import panel as P
 from veyra.sec import ciks as cikmod
 
 log = logging.getLogger(__name__)
@@ -480,7 +481,7 @@ def scan_file(path: Path, idx: dict, singles: set[str], lowc: Counter | None,
     return pl.DataFrame(rows)
 
 
-def scan_all(years=range(2004, 2022), forms=("10-K", "10-Q")) -> None:
+def scan_all(years=range(2004, P.DEV_END.year + 1), forms=("10-K", "10-Q")) -> None:
     import pickle
     import time
 
@@ -567,7 +568,7 @@ if __name__ == "__main__":
     import sys
 
     logging.basicConfig(level=logging.WARNING)
-    yrs = [int(a) for a in sys.argv[1:]] or list(range(2004, 2022))
+    yrs = [int(a) for a in sys.argv[1:]] or list(range(2004, P.DEV_END.year + 1))
     scan_all(yrs)
 
 
@@ -622,7 +623,7 @@ def directed(m: pl.DataFrame, single: bool = False) -> pl.DataFrame:
 
 
 def snapshots(rows: pl.DataFrame, window_months: int = 15, start: str = "2004-06-30",
-              end: str = "2021-12-31", weight: str = "filings") -> pl.DataFrame:  # fmt: skip
+              end: str = P.DEV_END.isoformat(), weight: str = "filings") -> pl.DataFrame:  # fmt: skip
     """Monthly edge snapshots (src_id, dst_id, weight, period, known) from mention rows
     (src_id, dst_id, accn, known): at each month end M, every pair mentioned in a filing
     known in (M - window, M]; weight = distinct filings (``filings``) or mentions."""

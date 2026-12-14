@@ -54,6 +54,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research import panel as P
 from veyra.research.panel import IS_END, IS_START, Panel
 
 log = logging.getLogger(__name__)
@@ -229,7 +230,7 @@ def from_edges(
 
 
 def per_source_snapshots(e: pl.DataFrame, every_days: int = 7, max_age_days: int = 450,
-                         start: date = date(2004, 1, 2), end: date = date(2021, 12, 31)
+                         start: date = date(2004, 1, 2), end: date = P.DEV_END
                          ) -> pl.DataFrame:  # fmt: skip
     """Per-filing edges (``src_id, dst_id, weight, known``) as dated full snapshots for
     :func:`from_edges`: every ``every_days`` days from ``start`` to ``end``, each source's

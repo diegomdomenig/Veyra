@@ -45,6 +45,7 @@ from datetime import date
 import polars as pl
 
 from veyra import config
+from veyra.research import panel as P
 from veyra.research import relations
 from veyra.sec import ciks as cikmod
 
@@ -54,7 +55,7 @@ SECTIONS = config.DATA_DIR / "clean" / "sec" / "text" / "sections"
 OUT = config.DATA_DIR / "research" / "rx_comp"
 MENTIONS = OUT / "mentions.parquet"
 ALIASES = OUT / "aliases.parquet"
-YEARS = range(2004, 2022)  # the panel ends 2021-12-31
+YEARS = range(2004, P.DEV_END.year + 1)  # through the panel end
 LOWER_DF = 0.01
 CAP_DF = 0.15
 UPPER_DF = 0.03
@@ -487,7 +488,7 @@ if __name__ == "__main__":
 
 
 def snapshots(e: pl.DataFrame, every_days: int = 7, max_age_days: int = 450,
-              start: date = date(2004, 1, 2), end: date = date(2021, 12, 31)) -> pl.DataFrame:  # fmt: skip
+              start: date = date(2004, 1, 2), end: date = P.DEV_END) -> pl.DataFrame:  # fmt: skip
     """Per-filing edges as dated snapshots (``relations.per_source_snapshots``)."""
     return relations.per_source_snapshots(e, every_days, max_age_days, start, end)
 

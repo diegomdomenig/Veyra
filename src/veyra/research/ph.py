@@ -44,7 +44,10 @@ IS_START = P.IS_START  # 2012-01-03, first in-sample session
 IS_END = P.IS_END  # 2019-12-31
 PH_START = P.PH_START  # 2020-01-02, first PH session (2020-01-01 is a holiday)
 PH_END = P.PH_END  # 2021-12-31
-HARD_STOP = date(2022, 1, 1)  # nothing on or after this is ever read
+SEALED_STOP = date(2022, 1, 1)
+# Nothing on or after HARD_STOP is ever read: 2022-01-01, or after the holdout end when the
+# holdout is open (config.HOLDOUT_OPEN, its own data root).
+HARD_STOP = date(P.DEV_END.year + 1, 1, 1) if config.HOLDOUT_OPEN else SEALED_STOP
 PH_YEARS = (2020, 2021)
 NY = ZoneInfo("America/New_York")
 
@@ -91,7 +94,7 @@ def require_ph(allow_ph: bool) -> None:
 def require(name: str, allow_ph: bool = False) -> tuple[date, date]:
     """Validate the window; ``"ph"`` needs ``allow_ph=True``. Returns its bounds."""
     bounds = window(name)
-    if name == "ph":
+    if name in ("ph", "ho"):
         require_ph(allow_ph)
     return bounds
 

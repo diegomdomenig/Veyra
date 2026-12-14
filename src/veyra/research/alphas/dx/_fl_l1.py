@@ -23,6 +23,7 @@ from datetime import date
 import polars as pl
 
 from veyra import config
+from veyra.research import panel as P
 from veyra.research.alphas.dx import _fl_data as D
 
 NEWS = config.DATA_DIR / "clean" / "benzinga" / "news.parquet"
@@ -70,7 +71,7 @@ def normalise(name: str) -> str:
     return ALIASES.get(s, s)
 
 
-def broker_actions(last: date = date(2021, 12, 31)) -> pl.DataFrame:
+def broker_actions(last: date = P.DEV_END) -> pl.DataFrame:
     """(broker, security_id, known) per analyst-rating item tagging 1-2 mapped securities."""
     items = (
         pl.scan_parquet(NEWS)
@@ -96,7 +97,7 @@ def broker_actions(last: date = date(2021, 12, 31)) -> pl.DataFrame:
 
 
 def monthly_edges(acts: pl.DataFrame, months: int = 24, max_names: int = 15,
-                  first: date = date(2010, 1, 31), last: date = date(2021, 11, 30)
+                  first: date = date(2010, 1, 31), last: date = P.LAST_MONTH_END
                   ) -> pl.DataFrame:  # fmt: skip
     """Edge tables (src_id, dst_id, weight, period, known) at every month end."""
     from veyra.links import common

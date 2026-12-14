@@ -24,6 +24,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.research import panel as P
 from veyra.research.alphas.base import alpha
 from veyra.research.panel import Panel
 
@@ -216,10 +217,10 @@ def masked_center(x: np.ndarray, active: np.ndarray, mask: np.ndarray) -> np.nda
 
 
 def etf_returns(
-    tickers: list[str], dates: np.ndarray, years=range(2004, 2022)
+    tickers: list[str], dates: np.ndarray, years=range(2004, P.DEV_END.year + 1)
 ) -> dict[str, np.ndarray]:
     """Daily total returns of the given ETFs (clean bars) on the panel's sessions (NaN where
-    the ETF has no bar). Matched by ticker; the panel ends 2021, so later years are not read."""
+    the ETF has no bar). Matched by ticker; years after the panel end are not read."""
     frames = []
     for y in years:
         d = config.DATA_DIR / "clean" / "bars" / str(y)
