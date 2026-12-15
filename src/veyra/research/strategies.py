@@ -704,7 +704,8 @@ def _run_holdout(name: str, cs: CompositeStrategy) -> Path:
         raise RuntimeError(f"in-sample net {got:.4f} on the holdout panel is too far from the "
                            f"frozen {cs.is_net_model:.4f}")  # fmt: skip
     pnl = pl.concat([res[w]["pnl"] for w in windows])
-    pnl.write_parquet(config.DATA_DIR / "research" / "strategies" / f"pnl_ho_{name}.parquet")
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    pnl.write_parquet(OUT_DIR / f"pnl_ho_{name}.parquet")
     years = pnl["date"].dt.year()
     yrs = sorted(set(years.to_list()) - set(range(2012, 2020)))
     by_year = " ".join(

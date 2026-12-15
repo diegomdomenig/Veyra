@@ -16,9 +16,8 @@ So far the platform has:
 - built a clean data layer from raw market, SEC and alternative data;
 - tested about 1,600 alpha variants across ten families;
 - built daily strategies that reach an in-sample net Sharpe ratio of about 1.9-2.4 after costs (2012-2019);
-- tested two of them once on a 2020-2021 "pseudo-holdout", where they made a net Sharpe of about 0.9-1.2.
-
-The test on 2022-2026 is being set up now.
+- tested them once on a 2020-2021 "pseudo-holdout", where they made a net Sharpe of about 0.9-1.2;
+- run three frozen strategies once on the sealed 2022-2026 holdout (2026-12-14), where they made a net Sharpe of about 0.3-0.4: still positive, but much weaker and not statistically significant.
 
 ## 2. Status at a glance (2026-12-14)
 
@@ -29,7 +28,7 @@ The test on 2022-2026 is being set up now.
 | Intraday (minute-level) research | Two agent research rounds done (in-sample); finalists not yet chosen |
 | Daily strategies | Built and compared in-sample; two tested on 2020-21 |
 | Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
-| 2022-2026 holdout test | **In progress**: data being extended to 2026. No holdout results exist yet. |
+| 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
 | Live trading | **None.** All results are backtests. |
 
 ## 3. How the project was built
@@ -80,7 +79,7 @@ These are documented in `README.md` ("limitations") and `reports/data_quality.md
 - **Three windows.**
   - **In-sample 2012-2019**: all exploration and tuning.
   - **Pseudo-holdout 2020-2021**: opened only for finalists, once each, every run logged.
-  - **Holdout 2022-2026**: sealed in code until strategies are final.
+  - **Holdout 2022-2026**: sealed in code until strategies were final; opened 2026-12-14 in a separate data area for three frozen strategies, each run once and logged (`reports/holdout/holdout_log.md`).
 
   The sealing is enforced by a guard module (`src/veyra/research/ph.py`) that refuses to read later dates. The log of every pseudo-holdout run is public in the repo: `reports/pseudo_holdout_log.md`.
 - **Every trial counts.** The registry records every alpha configuration tested (over 11,000 configurations × smoothing settings). That count feeds a deflated Sharpe ratio, which asks whether the best result beats what luck alone would give after that many tries.
@@ -199,18 +198,42 @@ The equal-weight strategy earned about 5.4% a year net at 4.7% volatility in 202
 - **Why composites didn't help.** They did reduce the momentum weight, but they also cut reversal, and they gave more weight to single, newer alphas from the large data-mining round, which were flat in 2021. The lesson recorded: a lone alpha found among hundreds of tries carries more selection bias than a cluster of alphas that confirm a known effect.
 - **Typical decay.** In-sample Sharpe of about 2 falling to about 1 out of sample is typical: part of the in-sample edge is selection.
 
+**Holdout 2022-2026 (data to 2026-12-08), 2026-12-14.** The three strategies were frozen (code, alpha list and settings fixed, in-sample Sharpe reproduced exactly) and each run once on the holdout. Every run is logged in `reports/holdout/holdout_log.md`; reports are in `reports/holdout/`. Net under the cost model:
+
+| Strategy | In-sample net | 2020-21 net | **2022-26 gross** | **2022-26 net** | Net return / yr | Volatility / yr |
+|---|---|---|---|---|---|---|
+| Equal weight, smoothed | 1.90 | 1.13 | 0.74 | **0.34** | 1.2% | 3.6% |
+| Composites, one book | 2.27 | 0.87 | 0.86 | **0.43** | 1.2% | 2.8% |
+| Composites, fast + slow netted | 2.38 | 1.17 | 0.75 | **0.34** | 0.7% | 2.2% |
+
+Net Sharpe by year:
+
+| Strategy | 2022 | 2023 | 2024 | 2025 | 2026 |
+|---|---|---|---|---|---|
+| Equal weight, smoothed | 0.10 | −0.79 | 0.49 | 0.88 | 0.60 |
+| Composites, one book | 0.33 | −0.60 | 0.30 | 0.85 | 0.84 |
+| Composites, fast + slow netted | 0.24 | −0.66 | 0.07 | 0.85 | 0.73 |
+
+What this says:
+- **The edge survived but shrank.** Gross Sharpe fell from about 2.5-3.0 in-sample to about 0.75-0.85, and costs take about half of what is left. Over five years the t-statistic of net returns is about 0.75-0.95, so the holdout result is **not statistically distinguishable from zero**.
+- **2023 lost in all three; 2025-26 was steadily positive** (net Sharpe about 0.6-0.9).
+- **Composites did slightly better** than plain equal weight (0.43 vs 0.34), but the difference is small.
+- **Two alphas went blank** late in the holdout because their input data stopped: one relied on news headlines stating the old analyst price target (which stopped appearing in 2025), the other on patent data that ends in 2024. They were left as frozen rather than fixed after the fact.
+- The 2020-21 figures here differ slightly from the earlier pseudo-holdout log (1.14 / 0.90 / 1.16) because one intraday-slot alpha that was wrongly blank in 2020-21 now has data.
+
 ## 8. What's next
 
-1. **2022-2026 holdout test**, now in progress. The data platform is being extended to 2026 in a separate, sealed-off data area. Then the strategies above (equal weight, composites, fast + slow) will be run once on 2022-2026, and every run logged in `reports/holdout/holdout_log.md`. **Until that log exists, no 2022+ performance should be described anywhere.**
+1. **Understand the holdout decay**: which themes (momentum, reversal, relationships, data-mined alphas) held up in 2022-26 and which faded, and what lost in 2023. Any change made after looking is logged with its reason, and is not counted as a clean out-of-sample result.
 2. Choosing intraday finalists and testing them on 2020-21.
-3. Weighting by theme (rather than by cluster) and other refinements, to be judged on 2022+.
+3. Weighting by theme (rather than by cluster) and other refinements.
 4. Possibly options data and a wider universe.
 
 ## 9. Publishing rules (please follow)
 
 **Safe to publish:**
 - the description, method, architecture and lessons in this file;
-- aggregate backtest statistics (Sharpe ratios, returns, turnover) clearly labelled with their window (in-sample 2012-2019, pseudo-holdout 2020-21);
+- aggregate backtest statistics (Sharpe ratios, returns, turnover) clearly labelled with their window (in-sample 2012-2019, pseudo-holdout 2020-21, holdout 2022-2026);
+- the 2022-2026 holdout results in §7, always with the in-sample figures beside them and the note that they are not statistically significant;
 - charts of aggregate strategy P&L;
 - names and plain descriptions of alpha ideas;
 - links to code in the repository, if Diego chooses to make it public.
@@ -220,16 +243,15 @@ The equal-weight strategy earned about 5.4% a year net at 4.7% volatility in 202
 - **Secrets.** API keys, `.env` contents, or anything under `data/`. The data folder is not in the repository; don't try to reconstruct it.
 - **Personal details.** Diego's email address or other personal details beyond what he chooses for the site.
 - **Return claims without their label.** Say "backtested" and give the window and the cost assumption. Never say "returns" as if earned with real money: there is no live trading. Don't present in-sample numbers as expected performance.
-- **2022-2026 performance** until the holdout log exists.
 - **Investment advice framing.** Veyra is a personal research project, not a fund or a product.
 
 **Honest framing.** The strongest story is the process:
 - a point-in-time data platform;
 - breadth of tested ideas, including the failures;
 - a sealed holdout with a public log of every look;
-- results that held up partly out of sample (net Sharpe about 1.1 in 2020-21 vs about 1.9 in-sample).
+- an honest out-of-sample record: net Sharpe about 1.9-2.4 in-sample, about 1.1 in 2020-21, and about 0.3-0.4 in the 2022-2026 holdout. The decay is the expected shape for a backtested strategy, and showing it is the point.
 
-Overstating the numbers would undercut that.
+Overstating the numbers would undercut that. Don't describe the strategies as profitable or proven: the holdout edge is small and not statistically significant.
 
 ## 10. Where to look in the repository
 
@@ -248,7 +270,7 @@ Overstating the numbers would undercut that.
 | LLM experiments | `reports/intraday/jev_news.md`, `reports/llm_text_alphas.md` |
 | Strategy comparisons | `reports/strategies_dx_net_1530.md`, `reports/strategies/` |
 | Pseudo-holdout runs and diagnosis | `reports/pseudo_holdout_log.md`, `reports/pseudo_holdout/` |
-| Holdout runs (once they exist) | `reports/holdout/` |
+| Holdout runs and how the 2022-26 data was built | `reports/holdout/holdout_log.md`, `reports/holdout/` (incl. `data_build.md`) |
 
 ## 11. Glossary
 
@@ -256,6 +278,7 @@ Overstating the numbers would undercut that.
 - **Sharpe ratio:** annualised return divided by annualised volatility. Gross is before trading costs, net is after. Above 1 is good for a market-neutral strategy after costs; above 2 in a backtest usually shrinks out of sample.
 - **Market-neutral long/short:** equal dollars long and short, so the market's direction largely cancels out.
 - **In-sample / pseudo-holdout / holdout:** the years used for building (2012-2019), a first untouched check (2020-21) and a final sealed test (2022-2026).
+- **t-statistic:** how many standard errors an average is from zero; below about 2 the result could plausibly be luck.
 - **Point-in-time:** using only information that was public at that moment.
 - **Turnover:** the share of the book traded each day; it drives costs.
 - **Half-life (smoothing):** averaging a signal over recent days so the book trades less.
