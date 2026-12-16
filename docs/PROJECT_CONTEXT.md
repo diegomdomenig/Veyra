@@ -2,7 +2,7 @@
 
 **Who this is for:** an agent (or person) writing about Veyra for Diego's personal website. It explains what the project is, how it was built, what has been found so far, and what may and may not be said publicly. Read it first, then read the code and reports it points to.
 
-**Last updated:** 2026-12-14. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
+**Last updated:** 2026-12-16. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
 
 ---
 
@@ -19,7 +19,9 @@ So far the platform has:
 - tested them once on a 2020-2021 "pseudo-holdout", where they made a net Sharpe of about 0.9-1.2;
 - run three frozen strategies once on the sealed 2022-2026 holdout (2026-12-14), where they made a net Sharpe of about 0.3-0.4: still positive, but much weaker and not statistically significant.
 
-## 2. Status at a glance (2026-12-14)
+**Reset (2026-12-16).** That holdout result was judged not good enough, so the research restarts on a wider base: the **top 2,000** stocks (same rules), an in-sample window of **2012-2023** checked by walk-forward validation inside it, and a new pure holdout of **2024-2026**. The 2020-21 pseudo-holdout is retired. Note that 2024-26 was already seen at strategy level in the 2022-26 test above, so the new holdout is not untouched; this is logged. Everything in §6-7 is the earlier top-1,000 work and stays as the record (git tag `u1000-final`).
+
+## 2. Status at a glance (2026-12-16)
 
 | Area | Status |
 |---|---|
@@ -29,6 +31,7 @@ So far the platform has:
 | Daily strategies | Built and compared in-sample; two tested on 2020-21 |
 | Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
+| Reset to top 2,000 (2026-12-16) | Universe built; data being extended to the new names; four-part code review merged (look-ahead and cache fixes, about 850 tests passing); alpha map added to the dashboard |
 | Live trading | **None.** All results are backtests. |
 
 ## 3. How the project was built
@@ -223,10 +226,10 @@ What this says:
 
 ## 8. What's next
 
-1. **Understand the holdout decay**: which themes (momentum, reversal, relationships, data-mined alphas) held up in 2022-26 and which faded, and what lost in 2023. Any change made after looking is logged with its reason, and is not counted as a clean out-of-sample result.
-2. Choosing intraday finalists and testing them on 2020-21.
-3. Weighting by theme (rather than by cluster) and other refinements.
-4. Possibly options data and a wider universe.
+1. **Finish the data for the top 2,000** (SEC filings, minute bars and trades for the new names), then rebuild the research caches for 2012-2023.
+2. **Raise alpha quality**: rerun the library on the wider universe and the longer window, and build better general alphas from the data already held, judged by walk-forward validation.
+3. Later: a gradient-boosted model (XGBoost) that uses the alphas as features to predict each stock's next-day return (a winsorised z-score), also validated walk-forward.
+4. Intraday alphas once the minute data is in; options data when available.
 
 ## 9. Publishing rules (please follow)
 
