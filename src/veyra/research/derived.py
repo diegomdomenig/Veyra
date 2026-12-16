@@ -4,8 +4,8 @@ These are pure functions of the panel, the point-in-time fundamentals and the co
 computes them, and they take about 20 s to build. Without this cache every ``veyra alpha
 eval`` process rebuilt them.
 
-**Storage.** Arrays are saved uncompressed as
-``data/research/derived/<signature>/<key>.npy``.
+**Storage.** Arrays are saved uncompressed as ``derived/<signature>/<key>.npy`` under the
+universe's ``panel.research_dir()``.
 
 **Loading.** Arrays are memory-mapped read-only. Parallel evaluation processes therefore
 share one copy through the operating system's page cache instead of holding one each, and
@@ -37,12 +37,12 @@ from pathlib import Path
 
 import numpy as np
 
-from veyra import config
+from veyra.research.panel import research_dir
 
 log = logging.getLogger(__name__)
 
 DERIVED_VERSION = 1  # bump to invalidate every cached array
-ROOT = config.DATA_DIR / "research" / "derived"
+ROOT = research_dir() / "derived"
 KEEP_SIGNATURES = 2
 # Ctx cache keys stored on disk: expensive and shared by every alpha
 PERSIST_PREFIXES = ("style_", "factor_returns", "beta", "log_mcap", "cost_")

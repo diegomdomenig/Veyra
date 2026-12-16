@@ -127,6 +127,12 @@ def run(
     )
 
 
+def sharpe(r: np.ndarray) -> float:
+    """Annualised Sharpe ratio of daily returns (NaN without dispersion)."""
+    sd = r.std(ddof=1)
+    return float(r.mean() / sd * np.sqrt(TRADING_DAYS)) if sd > 0 else float("nan")
+
+
 def max_drawdown(r: np.ndarray) -> float:
     wealth = np.cumprod(1.0 + r)
     peak = np.maximum.accumulate(np.concatenate([[1.0], wealth]))[1:]

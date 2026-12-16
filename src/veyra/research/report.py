@@ -1,17 +1,17 @@
 """Run the Phase 4 strategies and write ``reports/backtest_dev.md`` (or the holdout report).
 
-Development (default) loads data through ``panel.DEV_END`` only and runs every configuration
-in ``CONFIGS``: the headline strategies plus a few structural variants and sensitivities.
-The holdout run (``veyra backtest --holdout``) loads all data, runs only ``HEADLINE``, reports
-sessions from ``panel.HOLDOUT_START`` on, and appends a line to ``reports/holdout_log.md`` so
-every look at the holdout is on record.
+Development (default) loads data through ``panel.SEALED_END`` only and runs every
+configuration in ``CONFIGS``: the headline strategies plus a few structural variants and
+sensitivities. The holdout run (``veyra backtest --holdout``, only with ``VEYRA_HOLDOUT=open``)
+loads data through ``panel.DEV_END``, runs only ``HEADLINE``, reports sessions from
+``panel.HOLDOUT_START`` on, and appends a line to ``HOLDOUT_LOG`` so every look at the
+holdout is on record.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import subprocess
 from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,11 +21,12 @@ import polars as pl
 
 from veyra import config
 from veyra.research import backtest as bt
-from veyra.research import pairs, panel, pca
+from veyra.research import pairs, panel, pca, ph
 
 log = logging.getLogger(__name__)
 
-RESEARCH_DIR = config.DATA_DIR / "research"
+RESEARCH_DIR = panel.research_dir()
+HOLDOUT_LOG = config.REPORTS_DIR / "backtest_holdout_log.md"
 
 CONFIGS: dict[str, tuple[str, object, str]] = {
     "pca": ("pca", pca.Params(), "PCA residuals, dollar-neutral (headline)"),
@@ -45,7 +46,7 @@ CAPACITY_AUM = 100e6
 
 
 def _period(holdout: bool):
-    return (panel.HOLDOUT_START, None) if holdout else (panel.DEV_START, panel.DEV_END)
+    return (panel.HOLDOUT_START, None) if holdout else (panel.DEV_START, panel.SEALED_END)
 
 
 def _capacity(W: np.ndarray, p: panel.Panel, lo: int, hi: int) -> dict:
@@ -96,24 +97,13 @@ def run_one(name: str, panel_path: str, holdout: bool) -> dict:
     return out
 
 
-def _git_commit() -> str:
-    try:
-        return subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            cwd=config.PROJECT_ROOT,
-            check=True,
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown"
-
-
 def run(holdout: bool = False, workers: int | None = None, names: list[str] | None = None) -> Path:
+    if holdout and not config.HOLDOUT_OPEN:
+        raise PermissionError("the holdout is sealed: run with VEYRA_HOLDOUT=open")
     names = list(HEADLINE) if holdout else (names or list(CONFIGS))
     tag = "holdout" if holdout else "dev"
     RESEARCH_DIR.mkdir(parents=True, exist_ok=True)
-    p = panel.load(end=None if holdout else panel.DEV_END)
+    p = panel.load(end=panel.DEV_END if holdout else panel.SEALED_END)
     path = RESEARCH_DIR / f"panel_{tag}.npz"
     panel.save(p, path)
 
@@ -165,8 +155,9 @@ def run(holdout: bool = False, workers: int | None = None, names: list[str] | No
 
 
 def _log_holdout(by: dict) -> None:
-    path = config.REPORTS_DIR / "holdout_log.md"
+    path = HOLDOUT_LOG
     if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             "# Holdout runs\n\nEvery run of `veyra backtest --holdout`. More than one run "
             "with changed strategies means the holdout is no longer out of sample.\n\n"
@@ -174,7 +165,7 @@ def _log_holdout(by: dict) -> None:
             encoding="utf-8",
         )
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
-    commit = _git_commit()
+    commit = ph.commit()
     lines = [
         f"| {now} | {commit} | {n} | {by[n]['stats_lag0']['sharpe']:.2f} | "
         f"{by[n]['stats_lag0']['ann_return']:.2%} |\n"
@@ -210,18 +201,18 @@ def _markdown(by: dict, names: list[str], holdout: bool) -> str:
         f"# Phase 4 backtest: {title.lower()} period",
         "",
         f"Generated {datetime.now(UTC).strftime('%Y-%m-%d %H:%M')} UTC from commit "
-        f"{_git_commit()}. Sessions {first['start']} to {first['end']}.",
+        f"{ph.commit()}. Sessions {first['start']} to {first['end']}.",
         "",
     ]
     if not holdout:
         md += [
-            f"Data after {panel.DEV_END} was not loaded. The holdout ({panel.HOLDOUT_START} on) "
-            "is run once, with the headline strategies fixed, by `veyra backtest --holdout`.",
+            f"Data after {panel.SEALED_END} was not loaded. The holdout ({panel.HOLDOUT_START} "
+            "on) is run once, with the headline strategies fixed, by `veyra backtest --holdout`.",
             "",
         ]
     md += [
-        "**Setup.** Universe: the point-in-time top 1000 US common stocks, one line per "
-        "company. Signals use data up to each close and trade **at that same close** "
+        f"**Setup.** Universe: the point-in-time top {config.UNIVERSE_SIZE} US common stocks, "
+        "one line per company. Signals use data up to each close and trade **at that same close** "
         "(market-on-close orders computed just before the close; optimistic, see the "
         "next-close column). Costs: "
         f"{bt.COST_BPS:g} bps per side on traded value, plus {bt.BORROW_BPS:g} bps a year on "

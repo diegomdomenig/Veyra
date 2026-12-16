@@ -32,7 +32,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import evaluate, stats
+from veyra.research import evaluate, panel, stats
 
 REPORT = config.REPORTS_DIR / "daily_ideas" / "verdicts.md"
 PROMISING, ROBUST, SPIKY, WEAK, DEAD = "promising", "robust", "spiky", "weak", "dead"
@@ -180,7 +180,8 @@ def write_report(df: pl.DataFrame, path=REPORT, before: pl.DataFrame | None = No
         "# Daily ideas: verdicts on unsmoothed gross Sharpe",
         "",
         "Rule and definitions: `veyra.research.grid` (module docstring). Sharpe is gross, "
-        "unsmoothed (half-life 0), in-sample 2012-2019, over the idea's grid cells. sig t is "
+        f"unsmoothed (half-life 0), in-sample {panel.IS_START.year}-{panel.IS_END.year}, over "
+        "the idea's grid cells. sig t is "
         "the base alpha's IC t, or its P&L t when it is sparse. net (h) is the base alpha's "
         "net Sharpe at its best smoothing, a standalone tradability check only.",
         "",

@@ -41,17 +41,18 @@ import warnings
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import backtest, costs, evaluate, ops, panel, risk, stats
+from veyra.research import backtest, costs, evaluate, ops, panel, ph, risk, stats
 from veyra.research.alphas import REDUNDANT_OF, REGISTRY, Alpha, Ctx
 
 log = logging.getLogger(__name__)
 
-OUT_DIR = config.DATA_DIR / "research" / "combiner"
+OUT_DIR = panel.research_dir() / "combiner"
 REPORT = config.REPORTS_DIR / "combiner.md"
 WARMUP = 300  # sessions before the window: scores exist from here (as in the library)
 NEUTRAL_STYLES = ("beta", "vol", "size")
@@ -102,17 +103,21 @@ def select(add: list[str] | None = None, net_positive: bool = False) -> list[str
     return names
 
 
-def load_scores(names: list[str], univ: np.ndarray, lo: int, hi: int) -> np.ndarray:
+def load_scores(
+    names: list[str], univ: np.ndarray, lo: int, hi: int, scores_dir: Path | None = None
+) -> np.ndarray:
     """(K, R, N) float32: each alpha's prepared score on rows lo..hi, z-scored per session over
-    the universe, 0 where missing or outside it."""
-    from veyra.research.library import SCORES_DIR
+    the universe, 0 where missing or outside it. Scores are read from ``scores_dir`` (default:
+    the library's, ``library.SCORES_DIR``)."""
+    if scores_dir is None:
+        from veyra.research.library import SCORES_DIR as scores_dir
 
     u = univ[lo : hi + 1]
     out = np.zeros((len(names), hi - lo + 1, univ.shape[1]), dtype=np.float32)
     for k, n in enumerate(names):
-        path = SCORES_DIR / f"{n}.npy"
+        path = scores_dir / f"{n}.npy"
         if not path.exists():
-            raise FileNotFoundError(f"no stored score for {n}: run `veyra alpha eval {n}`")
+            raise FileNotFoundError(f"no stored score for {n} in {scores_dir}")
         x = np.load(path, mmap_mode="r")[lo : hi + 1].astype(np.float64)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
@@ -309,11 +314,6 @@ def calibrate(inp: Inputs, cfg: Config, rows: slice, rounds: int = 3) -> tuple[f
 # --------------------------------------------------------------------------- evaluation
 
 
-def _sharpe(r: np.ndarray) -> float:
-    sd = r.std(ddof=1)
-    return float(r.mean() / sd * np.sqrt(backtest.TRADING_DAYS)) if sd > 0 else float("nan")
-
-
 def assess(
     W: np.ndarray, p: panel.Panel, lo: int, rows: slice, cm: dict[str, np.ndarray],
     exposures: tuple[np.ndarray, np.ndarray, np.ndarray],
@@ -342,10 +342,10 @@ def assess(
     }
     st = backtest.stats(model)
     return {
-        "sharpe_gross": _sharpe(model.gross),
-        "sharpe_net_flat": _sharpe(flat.net),
-        "sharpe_net_model": _sharpe(model.net),
-        "sharpe_net_model_lag1": _sharpe(lag1.net),
+        "sharpe_gross": backtest.sharpe(model.gross),
+        "sharpe_net_flat": backtest.sharpe(flat.net),
+        "sharpe_net_model": backtest.sharpe(model.net),
+        "sharpe_net_model_lag1": backtest.sharpe(lag1.net),
         "ann_ret_gross": float(model.gross.mean() * backtest.TRADING_DAYS),
         "cost_model_ann": float(model.cost.mean() * backtest.TRADING_DAYS),
         "cost_flat_ann": float(flat.cost.mean() * backtest.TRADING_DAYS),
@@ -369,7 +369,10 @@ def assess(
 
 
 def _record(label: str, cfg: dict, window: str, s: dict) -> None:
-    """Append one optimiser configuration to the trial registry (counted by the DSR)."""
+    """Append one optimiser configuration to the trial registry (counted by the DSR). Safe
+    to call from several processes at once (``slots.registry_lock``)."""
+    from veyra.research import slots
+
     evaluate.REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
     row = pl.DataFrame(
         [{"created": datetime.now(UTC).isoformat(timespec="seconds"), "git": evaluate._git_rev(),
@@ -379,9 +382,10 @@ def _record(label: str, cfg: dict, window: str, s: dict) -> None:
           "sharpe_net": s["sharpe_net_model"], "sharpe_gross": s["sharpe_gross"],
           "turnover": s["turnover"], "ic_mean": float("nan"), "ic_t_nw": float("nan")}]
     )  # fmt: skip
-    if evaluate.RUNS_PATH.exists():
-        row = pl.concat([pl.read_parquet(evaluate.RUNS_PATH), row], how="diagonal_relaxed")
-    row.write_parquet(evaluate.RUNS_PATH)
+    with slots.registry_lock():
+        if evaluate.RUNS_PATH.exists():
+            row = pl.concat([pl.read_parquet(evaluate.RUNS_PATH), row], how="diagonal_relaxed")
+        row.write_parquet(evaluate.RUNS_PATH)
 
 
 # --------------------------------------------------------------------------- driver
@@ -389,7 +393,7 @@ def _record(label: str, cfg: dict, window: str, s: dict) -> None:
 
 def _window_rows(p: panel.Panel, window: str) -> tuple[int, int, int]:
     """(first row loaded, first evaluated row, last evaluated row) of the panel."""
-    start, end = panel.WINDOWS[window]
+    start, end = ph.window(window)
     a, b = p.index(start), p.index(end)
     if p.dates[a] < np.datetime64(start, "D"):
         a += 1
@@ -439,16 +443,15 @@ def run(
     kappas: tuple[float, ...] = (0.05, 0.1, 0.2, 0.5, 1.0),
     names: list[str] | None = None,
     workers: int = 8,
-    allow_ph: bool = False,
     base: Config = Config(),
     tag: str = "",
 ) -> str:
     """Forecast for each horizon, the cost-unaware baselines, then the optimiser for every
     (horizon, kappa); record every trial and write ``reports/combiner.md``. ``tag`` (e.g.
     ``"_dx_a"``) keeps a run over another alpha set apart: ``combiner_dx_a_opt_h1_k0.2``,
-    ``reports/combiner_dx_a.md``."""
-    if window == "ph" and not allow_ph:
-        raise PermissionError("the pseudo-holdout is opened only for finalists (allow_ph=True)")
+    ``reports/combiner_dx_a.md``. In-sample only."""
+    if window != "is":
+        raise PermissionError("the combiner runs in-sample only")
     from veyra.research import library
 
     if tag and not tag.startswith("_"):
@@ -598,8 +601,8 @@ def write_report(window, names, results, baselines, coefs, dates, tag: str = "")
     for y in np.unique(years):
         sel = years == y
         L.append(
-            f"| {y} | {_f(_sharpe(best['_pnl']['gross'][sel]))} | "
-            f"{_f(_sharpe(best['_pnl']['net_model'][sel]))} |"
+            f"| {y} | {_f(backtest.sharpe(best['_pnl']['gross'][sel]))} | "
+            f"{_f(backtest.sharpe(best['_pnl']['net_model'][sel]))} |"
         )
     H = best["cfg"]["horizon"]
     B = coefs[H]
