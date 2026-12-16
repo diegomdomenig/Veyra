@@ -46,3 +46,12 @@ def test_main_coverage_skips_a_thin_early_tail(tmp_path):
 def test_sharpe_and_drawdown():
     assert build._sharpe(build.np.array([0.0, 0.0]), 252) is None
     assert abs(build._drawdown(build.np.cumsum([0.01, -0.03, 0.01, 0.05])) + 0.03) < 1e-12
+
+
+def test_windows_follow_the_research_protocol():
+    from veyra import config
+
+    w = build.windows()
+    assert set(w) == {"in_sample", "holdout"}
+    assert w["in_sample"][1] == config.SEALED_END.isoformat()
+    assert w["holdout"] == [config.HOLDOUT_START.isoformat(), None]

@@ -144,14 +144,15 @@ Massive's adjusted BF.B series does not. (Earlier samples: SIRI's one-day bad pr
 ## Universe (Phase 3)
 
 ```sh
-uv run veyra universe            # ~10s -> data/universe/top1000.parquet
+uv run veyra universe            # ~10s -> data/universe/top2000.parquet
 uv run veyra universe --check    # also proves no month changes when future bars are removed
 ```
 
 At the close of the last session of each month (the **formation date**), every eligible common
-stock is ranked by its median daily dollar volume over the last 60 sessions. The chosen 1000
-are the universe for **every session of the following month**: a signal computed on day d may
-only trade names that are members on day d.
+stock is ranked by its median daily dollar volume over the last 60 sessions. The chosen 2000
+(`config.UNIVERSE_SIZE`, set by `VEYRA_UNIVERSE_SIZE`; the research used the top 1000 until
+2026-12-16, git tag `u1000-final`) are the universe for **every session of the following
+month**: a signal computed on day d may only trade names that are members on day d.
 
 Eligible at formation:
 - `type == "CS"` in the security master, and, as of the formation date, not an ADR and not
@@ -179,13 +180,14 @@ Eligible at formation:
   history, so the first universe is formed on 2004-12-31).
 - No `ret_suspect` bar in the last 60 sessions.
 
-Members keep their seat while they rank within 1200; the remaining seats go to the best-ranked
-newcomers, so the universe always has exactly 1000 names. About 11 names change per month.
+Members keep their seat while they rank within 1.2 times the size (2400); the remaining seats
+go to the best-ranked newcomers, so the universe always has exactly 2000 names. About 21 names
+change per month (11 for the top 1000).
 
 ```python
 from veyra import universe
 universe.load()                  # every candidate per formation date: stats, reason, rank, member
-universe.members(date(2020, 3, 2))  # the 1000 tradable on that session
+universe.members(date(2020, 3, 2))  # the members tradable on that session
 universe.daily()                 # (date, security_id, formation_date) for every member-session
 ```
 
@@ -201,13 +203,13 @@ Notes for research:
 ## Research and backtests (Phase 4)
 
 ```sh
-uv run veyra backtest                    # development period 2005-2021 -> reports/backtest_dev.md
+uv run veyra backtest                    # development period 2005-2023 -> reports/backtest_dev.md
 uv run veyra backtest --only pca pairs   # selected configurations
-uv run veyra backtest --holdout          # 2022+ holdout, headline strategies only (logged)
+uv run veyra backtest --holdout          # 2024+ holdout, headline strategies only (logged)
 ```
 
-**Development and holdout.** Development runs never load data after 2021-12-31. 2022 onwards
-is a holdout: `--holdout` runs only the headline strategies (`HEADLINE` in
+**Development and holdout.** Development runs never load data after 2023-12-31
+(`config.SEALED_END`). 2024 onwards (`config.HOLDOUT_START`) is a holdout: `--holdout` runs only the headline strategies (`HEADLINE` in
 `veyra/research/report.py`), writes `reports/backtest_holdout.md` and appends to
 `reports/holdout_log.md`. Run it once, after the strategies are fixed; tuning after looking at
 it makes it in-sample.
@@ -235,7 +237,7 @@ default, chosen for this project) or at close t+1 (`lag=1`, reported alongside).
 5 bps per side on traded value plus 50 bps a year on the short book; turnover is measured
 against the book after the day's drift. Returns are on capital equal to gross exposure 1.
 
-**Development results (2005-2021, reports/backtest_dev.md).** Before costs both strategies
+**Development results (top 1000, 2005-2021, reports/backtest_dev.md).** Before costs both strategies
 have a small edge: Sharpe 0.71 for `pca` and 0.58 for `pairs` at 0 bps. They trade about
 25% of the book a day (average holding about a week), so at 5 bps per side the net Sharpe is
 -0.43 and -0.12; it breaks even near 3 bps. Hedging with the factors, as in the paper, makes it
@@ -248,18 +250,19 @@ over about 190 names a side. The holdout has not been run.
 
 ```sh
 uv run veyra alpha list                       # registered alphas, by family
-uv run veyra alpha eval                       # every alpha on 2012-2019 -> reports/alphas/*.md
+uv run veyra alpha eval                       # every alpha on 2012-2023 -> reports/alphas/*.md
 uv run veyra alpha eval rev_5d mom_12_1       # selected alphas
 uv run veyra alpha report                     # reports/alpha_library.md from the registry
-uv run veyra alpha eval NAME --pseudo-holdout # 2020-2021, finalists only (logged)
 uv run veyra alpha eval --variant vol         # volatility-scaled positions -> reports/alpha_library_vol.md
 uv run veyra alpha eval --variant plain       # industry-neutral only -> reports/alpha_library_plain.md
 uv run veyra alpha eval --variant barra       # neutral to every style factor -> reports/alpha_library_barra.md
 ```
 
-**Splits.** In-sample is 2012-2019 (earlier sessions are warm-up history only), the
-pseudo-holdout is 2020-2021 and is opened only for finalists (each run is appended to
-`reports/pseudo_holdout_log.md`), and 2022 onwards stays sealed.
+**Splits.** In-sample is 2012-2023 (earlier sessions are warm-up history only); models are
+chosen by walk-forward validation inside it, and 2024 onwards stays sealed. The top-1000 work
+used 2012-2019 in-sample and a 2020-2021 pseudo-holdout opened only for finalists (logged in
+`reports/pseudo_holdout_log.md`); that window is retired and its code is kept at git tag
+`u1000-final`.
 
 **Writing an alpha** (`veyra/research/alphas/`): a function of the panel and a `Ctx` that
 returns a session × security score, known at the close of that session, where higher means buy.
@@ -453,7 +456,7 @@ A local, dark-themed overview with two tabs. It is served on 127.0.0.1 only.
   A heatmap shows how correlated the visible alphas' P&Ls are.
 
 The page reads a snapshot, `data/dashboard/snapshot.json`; the **Refresh** button rebuilds it
-from disk in a few seconds. It reads only the in-sample (2012–2019) research results. For
+from disk in a few seconds. It reads only the in-sample (2012–2023) research results. For
 the data tab it reads only dates and identifiers, so listing holdout coverage does not open
 the holdout. To add a dataset, add an entry to `veyra/dashboard/catalog.py`.
 
@@ -804,8 +807,8 @@ All bars are kept, including pre-market, after hours and overnight. `ts` is New 
 (not adjusted), stored as float32: fine for returns, but BRK.A is only accurate to about 6 cents.
 `veyra.intraday.flat.month_bars(y, m)` merges the two sources, REST first.
 
-`uv run veyra intraday features` writes `data/clean/intraday/daily_features.parquet` (2004-2021)
-and `daily_features_holdout.parquet` (2022 on, sealed: research code reads only the first). Per
+`uv run veyra intraday features` writes `data/clean/intraday/daily_features.parquet` (2004-2023)
+and `daily_features_holdout.parquet` (2024 on, sealed: research code reads only the first). Per
 security and session:
 
 - regular-session OHLC, volume, VWAP and trade count;
@@ -823,8 +826,9 @@ volume come from the daily bar, and the 15:30-16:00 window is continuous trading
 **Tick trades** (`veyra.intraday.trades`, `uv run veyra intraday trades run [--max-minutes N]`).
 Streams Massive's trade flat files (`trades_v1`: 4.2 TB for 2004–2026 at about 120 GB an hour;
 about 12 hours for 2012–2021). It keeps one row per security and session for universe members
-and the ETFs, in `data/clean/intraday/trades/parts/` (before 2022) or `parts_holdout/` (sealed).
-Read it with `trades.scan()`. Trades are filtered by Massive's condition rules; corrected,
+and the ETFs, in `data/clean/intraday/trades/parts/` (before 2022) or `parts_holdout/` (2022
+on). Read it with `trades.scan()`, which returns 2022-2023 as research data and 2024 on (the
+holdout) only when the holdout is open. Trades are filtered by Massive's condition rules; corrected,
 out-of-sequence and average-price trades are excluded. Columns:
 
 - **Auctions:** the listing exchange's opening and closing auction prints (price, volume, time,
@@ -1142,9 +1146,9 @@ Caveats:
 
 ## Decisions
 
-- Universe: point-in-time **top 1000 US common stocks** (no ADRs, funds, REITs or
-  partnerships) by trailing dollar volume, recalculated monthly, with a buffer band (keep
-  while ranked within 1200).
+- Universe: point-in-time **top 2000 US common stocks** (top 1000 until 2026-12-16; no ADRs,
+  funds, REITs or partnerships) by trailing dollar volume, recalculated monthly, with a buffer
+  band (keep while ranked within 1.2 times the size).
 - Prices from grouped daily via the REST API (not flat files).
 - Total-return series built from splits plus dividends.
 
@@ -1152,7 +1156,7 @@ Caveats:
 
 1. **Raw layer**: download and run quality checks. (done)
 2. **Security master + clean prices**: permanent security IDs, adjustment factors, total returns. (done)
-3. **Point-in-time universe**: monthly top-1000 membership table. (done)
+3. **Point-in-time universe**: monthly top-N membership table (top 2000). (done)
 4. **Research**: returns matrix, industry groups, PCA residual and pairs signals, vectorized
    backtester with costs. (framework done; the textbook signals do not survive 5 bps costs)
 5. **Research platform and alpha library**: evaluation harness, risk and cost models, optimizer,

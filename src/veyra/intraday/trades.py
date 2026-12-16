@@ -17,7 +17,10 @@ Layout under ``data/clean/intraday/trades/``:
   rules, and the exchange ids (``uv run python -m veyra.intraday.trades reference``).
 - ``_days/<YYYY-MM-DD>.parquet``: finished sessions of months still in progress (resume unit).
 - ``parts/<year>/<YYYY-MM>.parquet`` (sessions before 2022) and
-  ``parts_holdout/<year>/<YYYY-MM>.parquet`` (2022 on, sealed): one zstd file per month.
+  ``parts_holdout/<year>/<YYYY-MM>.parquet`` (2022 on): one zstd file per month. The folder
+  split is historical (``STORAGE_SPLIT_YEAR``); the seal is ``HOLDOUT_START_YEAR``: ``scan``
+  reads 2022-2023 from ``parts_holdout/`` as research data and 2024 on only when the holdout
+  is open, ``scan_holdout`` the sealed years.
 - ``_manifest.parquet``: one row per session with its spec (scope hash and feature version),
   so re-running skips finished sessions and redoes one whose scope changed.
 
@@ -245,14 +248,13 @@ class DayResult:
     unknown: dict[str, int] = field(default_factory=dict)
 
 
-def _reader(raw: BinaryIO) -> Any:
+def _reader(raw: BinaryIO, columns: dict[str, pa.DataType] = CSV_COLUMNS) -> Any:
+    """Record-batch reader over a gzipped CSV stream, keeping and typing ``columns``."""
     stream = pa.CompressedInputStream(pa.PythonFile(raw, mode="r"), "gzip")
     return pcsv.open_csv(
         stream,
         read_options=pcsv.ReadOptions(block_size=BLOCK_SIZE),
-        convert_options=pcsv.ConvertOptions(
-            column_types=CSV_COLUMNS, include_columns=list(CSV_COLUMNS)
-        ),
+        convert_options=pcsv.ConvertOptions(column_types=columns, include_columns=list(columns)),
     )
 
 
@@ -778,7 +780,7 @@ def retail_check(df: pl.DataFrame, horizon: int = 5) -> pl.DataFrame:
 def report(df: pl.DataFrame) -> None:
     with pl.Config(tbl_rows=60, tbl_cols=30, tbl_width_chars=250):
         print(validate(df))
-        print(retail_check(df.filter(pl.col("session_date").dt.year() <= 2019)))
+        print(retail_check(df))
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -786,7 +788,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("reference", help="fetch the condition and exchange tables")
     p = sub.add_parser("run", help="stream trades and write features")
-    p.add_argument("--years", help="e.g. 2019 or 2012-2021; default: priority order")
+    p.add_argument("--years", help="e.g. 2019 or 2012-2023; default: priority order")
     p.add_argument("--workers", type=int, default=MAX_GETS, help=f"concurrent GETs, <= {MAX_GETS}")
     p.add_argument("--max-minutes", type=float, help="start no new session after this long")
     sub.add_parser("status")

@@ -1,8 +1,8 @@
 """Daily features from minute bars, one row per security-session.
 
-``data/clean/intraday/daily_features.parquet`` (sessions up to 2021) and
-``daily_features_holdout.parquet`` (2022 onwards, sealed for research: research code reads only
-the first). Built one month at a time from the merged minute bars (``flat.month_bars``: REST
+``data/clean/intraday/daily_features.parquet`` (sessions before ``HOLDOUT_START_YEAR``, 2024)
+and ``daily_features_holdout.parquet`` (2024 onwards, sealed for research: research code reads
+only the first). Built one month at a time from the merged minute bars (``flat.month_bars``: REST
 bars where downloaded, flat-file bars otherwise) into monthly parts
 (``data/clean/intraday/parts/<year>/<YYYY-MM>.parquet``); a month is rebuilt only when its
 flat file or a REST partition of its year is newer than its part.
@@ -40,7 +40,6 @@ import argparse
 import logging
 import os
 from collections.abc import Iterable, Sequence
-from datetime import date, timedelta
 from pathlib import Path
 
 import polars as pl
@@ -142,11 +141,6 @@ def session_features(bars: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _month_range(year: int, month: int) -> tuple[date, date]:
-    lo = date(year, month, 1)
-    return lo, (lo + timedelta(days=32)).replace(day=1) - timedelta(days=1)
-
-
 def _attach_daily(df: pl.DataFrame) -> pl.DataFrame:
     from veyra.clean import prices
 
@@ -204,8 +198,10 @@ def build(
     rest_root: Path = M.MINUTE_DIR,
     out_dir: Path = OUT_DIR,
 ) -> list[Path]:
-    """Monthly parts for every downloaded flat month, then ``daily_features.parquet``
-    (< 2022) and, with ``holdout``, ``daily_features_holdout.parquet`` (2022+)."""
+    """Monthly parts for every downloaded flat month of ``years`` (default: all), then
+    ``daily_features.parquet`` (before ``HOLDOUT_START_YEAR``) and, with ``holdout``,
+    ``daily_features_holdout.parquet`` (from it on). A combined file is rewritten when this
+    run touched one of its years, from every part on disk for its years (not only ``years``)."""
     man = FL.read_manifest(flat_root).filter(pl.col("n_bars") > 0)
     months = sorted(man.select("year", "month").iter_rows())
     if years is not None:
@@ -231,12 +227,14 @@ def build(
             out_dir / FEATURES_HOLDOUT.name,
         ),
     )
+    on_disk = sorted(int(d.name) for d in parts_dir.glob("*") if d.name.isdigit())
     for ys, path in groups:
-        files = [p for y in sorted(ys) for p in built[y]]
-        if not files:
+        if not ys:
             continue
-        # every part on disk for these years, not only this run's
-        files = sorted({f for y in ys for f in (parts_dir / str(y)).glob("*.parquet")})
+        # every part on disk for the file's years, not only this run's
+        research = path.name == FEATURES.name
+        keep = [y for y in on_disk if (y < HOLDOUT_START_YEAR) == research]
+        files = sorted(f for y in keep for f in (parts_dir / str(y)).glob("*.parquet"))
         tmp = path.with_name(f".{path.name}.tmp")
         pl.scan_parquet(files).sink_parquet(tmp, compression="zstd")
         os.replace(tmp, path)
@@ -328,14 +326,15 @@ def vwap_approx_error(df: pl.DataFrame) -> pl.DataFrame:
 
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m veyra.intraday.features", description=__doc__)
-    ap.add_argument("--years", help="e.g. 2012-2021 (default: every downloaded year)")
-    ap.add_argument("--no-holdout", action="store_true", help="skip the 2022+ (sealed) file")
+    ap.add_argument("--years", help="e.g. 2012-2023 (default: every downloaded year)")
+    ap.add_argument("--no-holdout", action="store_true", help="skip the sealed holdout file")
     ap.add_argument("--validate", action="store_true", help="print the daily-bar comparison")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     years = M._years(args.years) if args.years else None
     paths = build(years, holdout=not args.no_holdout)
-    if args.validate and paths:
+    research = [p for p in paths if p.name == FEATURES.name]
+    if args.validate and research:
         cols = [
             "session_date", "n_minutes", "early_close", "open", "high", "low", "close", "close_auction",
             "last_min_close", "volume", "pre_volume", "post_volume", "overnight_volume",
@@ -343,7 +342,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "vwap_last30", "vwap_last30_hlc3", "daily_open", "daily_high", "daily_low",
             "daily_close", "daily_volume",
         ]  # fmt: skip
-        df = pl.read_parquet(paths[0], columns=cols)  # research years only
+        df = pl.read_parquet(research[0], columns=cols)  # research years only
         with pl.Config(tbl_rows=40, tbl_cols=30, tbl_width_chars=250):
             print(validate(df))
             print(vwap_approx_error(df))

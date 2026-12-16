@@ -76,7 +76,8 @@ def build_parser() -> argparse.ArgumentParser:
     bk.add_argument(
         "--holdout",
         action="store_true",
-        help="run the headline strategies on the 2022+ holdout (logged in reports/)",
+        help=f"run the headline strategies on the {config.HOLDOUT_START.year}+ holdout "
+        "(logged in reports/)",
     )
     bk.add_argument("--only", nargs="+", default=None, help="configurations to run (dev only)")
     bk.add_argument("--workers", type=int, default=None)
@@ -206,7 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
     wk = sub.add_parser(
         "wikipedia",
         help="Wikipedia page views per security; arguments go to its own CLI "
-        "(e.g. `veyra wikipedia dumps --months 2012-01:2019-12`)",
+        "(e.g. `veyra wikipedia dumps --months 2012-01:2023-12`)",
     )
     wk.add_argument("rest_args", nargs=argparse.REMAINDER)
 
@@ -234,11 +235,6 @@ def build_parser() -> argparse.ArgumentParser:
     ae = asub.add_parser("eval", help="evaluate alphas (default: all) and update the reports")
     ae.add_argument("names", nargs="*", help="alpha names (default: every registered alpha)")
     ae.add_argument("--workers", type=int, default=6)
-    ae.add_argument(
-        "--pseudo-holdout",
-        action="store_true",
-        help="evaluate on 2020-2021 instead of 2012-2019 (finalists only; logged in reports/)",
-    )
     ae.add_argument("--no-report", action="store_true", help="skip the library report")
     variant_help = (
         "a variant of every alpha instead of the default: 'vol' (volatility-scaled "
@@ -552,22 +548,21 @@ def main(argv: list[str] | None = None) -> None:
         from veyra.research import library
         from veyra.research.alphas import REGISTRY
 
-        window = "ph" if getattr(args, "pseudo_holdout", False) else "is"
         if args.action == "list":
             for a in sorted(REGISTRY.values(), key=lambda a: (a.family, a.name)):
                 print(f"{a.name:22s} {a.family} {a.idea:10s} {a.description}")
         elif args.action == "eval":
-            library.run(args.names, window, args.workers, window == "ph", args.variant)
-            if not args.no_report and window == "is":
-                print(f"wrote {library.report(window, args.variant)}")
+            library.run(args.names, "is", args.workers, v=args.variant)
+            if not args.no_report:
+                print(f"wrote {library.report('is', v=args.variant)}")
         elif args.action == "report":
-            print(f"wrote {library.report(window, args.variant)}")
+            print(f"wrote {library.report('is', v=args.variant)}")
         elif args.action == "combine":
             from veyra.research import combine
 
             names = combine.select(args.add, net_positive=args.net_positive)
             out = combine.run(
-                window, tuple(args.horizons), tuple(args.kappas), names=names,
+                "is", tuple(args.horizons), tuple(args.kappas), names=names,
                 workers=args.workers, tag=args.tag,
             )  # fmt: skip
             print(f"wrote {out}")

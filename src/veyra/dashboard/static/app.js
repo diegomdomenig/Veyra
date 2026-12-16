@@ -327,7 +327,6 @@ function timeline(host, datasets, windows, groups) {
     svg.append(svgText((xa + xb) / 2, 14, label, { "text-anchor": "middle" }));
   };
   band(windows.in_sample[0], windows.in_sample[1], "rgba(51,140,237,0.08)", "In-sample");
-  band(windows.pseudo_holdout[0], windows.pseudo_holdout[1], "rgba(255,255,255,0.04)", "Pseudo-holdout");
   band(windows.holdout[0], null, "rgba(255,255,255,0.025)", "Holdout (sealed)");
   for (let y = 2004; y <= today.getFullYear(); y += 2) {
     const x = X(new Date(`${y}-01-01`));
@@ -515,7 +514,7 @@ function renderAlphas(main) {
       h("p", {}, `In-sample ${fmt.date(R.window.start)} to ${fmt.date(R.window.end)}. ` +
         "Gross Sharpe is before costs and unsmoothed; net is after " +
         `${R.settings.cost_bps} bps a side and ${R.settings.borrow_bps} bps a year borrow; ` +
-        "the pseudo-holdout and holdout are not shown."),
+        "the holdout is not shown."),
     ),
     h("div", { class: "tiles" },
       tile("Liked alphas", `${liked.length}`, `of ${R.alphas.length}, gross Sharpe ≥ ${R.liked_min_sharpe}`),

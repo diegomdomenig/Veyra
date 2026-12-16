@@ -15,7 +15,7 @@ from veyra.qa.nyse_calendar import holidays_between
 
 log = logging.getLogger(__name__)
 
-STOCK_TYPES = ["CS", "ADRC", "OS"]
+STOCK_TYPES = events.STOCK_TYPES
 
 
 def md_table(df: pl.DataFrame, max_rows: int = 60) -> str:
