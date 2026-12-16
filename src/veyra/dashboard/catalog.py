@@ -138,7 +138,9 @@ DATASETS: tuple[Dataset, ...] = (
         "fundamentals", "Fundamentals (XBRL)", "SEC filings",
         "Income statement, balance sheet and cash-flow items from company filings, as first "
         "reported, with point-in-time market cap from EDGAR share counts.",
-        "SEC EDGAR company facts", "Known from the filing's acceptance time.",
+        "SEC EDGAR company facts",
+        "Known from the session after the filing date; earnings items from the earnings 8-K "
+        "when it came first.",
         ("clean/sec/fundamentals.parquet",), "filed", ids="cik", id_label="companies",
         module="veyra.sec",
     ),
@@ -207,7 +209,9 @@ DATASETS: tuple[Dataset, ...] = (
     Dataset(
         "bz_earnings", "Earnings calendar", "News and text",
         "Earnings dates and times, EPS and revenue against consensus.",
-        "Benzinga via Massive", "Use known_best: the first time the date was confirmed.",
+        "Benzinga via Massive",
+        "Use known_best: the first session a 15:30 decision can use the release (the 8-K's "
+        "time when Benzinga's is missing or unreliable).",
         ("clean/benzinga/earnings.parquet",), "date", licence=BENZINGA,
         module="veyra.benzinga.earnings",
     ),
