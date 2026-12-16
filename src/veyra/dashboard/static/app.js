@@ -593,6 +593,10 @@ function detail(a) {
           h("span", { class: "pill" }, "Idea " + a.idea),
           a.horizon ? h("span", { class: "pill" }, "Horizon " + a.horizon) : null,
           h("span", { class: "pill" }, a.neutral.replace("+", " + ") + " neutral"),
+          a.two_way && a.two_way.style_thesis ? h("span", { class: "pill" }, "Style thesis") : null,
+          a.two_way ? h("span", { class: "pill", title: "The same alpha under its other neutralisation, reported beside the headline" },
+            `${a.two_way.other_neutral.replace("+", " + ")}: gross SR ${fmt.n(a.two_way.other_sharpe_gross)}, ` +
+            `net SR ${fmt.n(a.two_way.other_sharpe_net)}`) : null,
           h("span", { class: "pill" }, "Smoothing half-life " + (a.halflife ? a.halflife + "d" : "none")),
         ),
         h("p", { class: "desc" }, a.description),
