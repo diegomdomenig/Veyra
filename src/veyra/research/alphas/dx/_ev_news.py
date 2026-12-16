@@ -85,9 +85,15 @@ def k8_panel(p) -> np.ndarray:
     return _lay(p, df, "one")
 
 
+def analyst_articles(p) -> pl.DataFrame:
+    """The parsed analyst headlines, refused when they stop before the panel's end."""
+    return E.require_through(pl.read_parquet(ANALYST_PATH), "ny", p,
+                             "r2_earnings analyst_articles.parquet")  # fmt: skip
+
+
 def analyst_panel(p, action: int = -1) -> np.ndarray:
     """(T, N) number of distinct brokers with an ``action`` headline known at t."""
-    a = pl.read_parquet(ANALYST_PATH).filter(pl.col("action") == action)
+    a = analyst_articles(p).filter(pl.col("action") == action)
     r = E.ny_session(p, a["ny"].to_numpy())
     c = E.cols(p, a["security_id"].to_list())
     df = pl.DataFrame({"r": r, "c": c, "b": a["broker"].fill_null("").to_list()})
@@ -163,7 +169,7 @@ def deal_filings_panel(p) -> np.ndarray:
 def _analyst(p) -> pl.DataFrame:
     """Parsed analyst headlines on the grid: r (known row by the 15:30 rule), c, broker,
     action, pt_old, pt_new."""
-    a = pl.read_parquet(ANALYST_PATH)
+    a = analyst_articles(p)
     r = E.ny_session(p, a["ny"].to_numpy())
     c = E.cols(p, a["security_id"].to_list())
     return a.with_columns(pl.Series("r", r), pl.Series("c", c),

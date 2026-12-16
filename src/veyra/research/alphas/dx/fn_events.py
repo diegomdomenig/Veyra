@@ -19,6 +19,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _fn_data as D
 
 NEWS = config.DATA_DIR / "clean" / "benzinga" / "news.parquet"
@@ -120,13 +121,6 @@ def _ivol(c) -> np.ndarray:
     return c.get("dx_fn_ivol63", lambda: ops.ts_std(c.lr - c.beta * np.log1p(c.mkt)[:, None], 63))
 
 
-def _held(ev: np.ndarray, val: np.ndarray, h: int) -> np.ndarray:
-    """The value of the latest event, carried for h sessions after it (0 elsewhere)."""
-    v = np.where(ev > 0, val, np.nan)
-    v = ops.ffill(v, limit=h - 1)
-    return np.nan_to_num(v)
-
-
 def buyback_announce_cond(p, c, h: int) -> np.ndarray:
     def base():
         e = buyback_events()
@@ -144,7 +138,7 @@ def buyback_announce_cond(p, c, h: int) -> np.ndarray:
     vol = ops.cs_rank(_ivol(c), m) + 0.5
     insiders_ok = _insider_net(p, c) >= 0
     score = np.where(insiders_ok, size * np.nan_to_num(down) * np.nan_to_num(vol), 0.0)
-    return np.where(m, _held(ev, score, h), np.nan)
+    return np.where(m, E.hold(np.where(ev > 0, score, np.nan), h), np.nan)
 
 
 D.register(

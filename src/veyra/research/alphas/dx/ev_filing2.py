@@ -13,6 +13,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _ev_filing as F
 from veyra.research.alphas.dx import _ev_news as N
@@ -56,7 +57,7 @@ def _fb2_events(p, c) -> np.ndarray:
 
 
 def _fb2(p, c, h):
-    ev = E.cached(p, "fb2_tenk_v1", lambda: _fb2_events(p, c))
+    ev = E.cached(p, f"fb2_tenk_v1_{price_tag(p)}", lambda: _fb2_events(p, c))
     v = np.where(ev != 0, ev, np.nan)
     return E.bars(p, E.hold(v, int(h)))
 

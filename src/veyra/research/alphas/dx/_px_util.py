@@ -7,7 +7,8 @@ signals; docs/daily_ideas/market_relations.md sections M, P, V, C, X).
   ``dx_<idea>__<label>_<transform>``. The raw score of each parameter value is built once per
   process and shared by its two transforms (``Ctx`` cache).
 - :func:`disk_cached` keeps heavy (T, N) intermediates as float32 ``.npy`` under
-  ``data/research/dx_px/<panel key>/`` (the PX group's own cache), tagged with a version.
+  ``<research dir>/dx_px/<panel key>/`` (the PX group's own cache), tagged with a version and
+  the last bar year read (``LAST_IS_YEAR``).
 - Calendar helpers (weekday, trading day of month) for the seasonality ideas.
 """
 
@@ -19,12 +20,12 @@ from collections.abc import Callable
 
 import numpy as np
 
-from veyra import config
+from veyra.research import panel as P
 from veyra.research.alphas.base import Ctx, alpha
 from veyra.research.panel import Panel
 
-ROOT = config.DATA_DIR / "research" / "dx_px"
-LAST_IS_YEAR = 2019  # builders that read raw/intraday files never read later years
+ROOT = P.research_dir() / "dx_px"  # per universe (data/research for the top 1000)
+LAST_IS_YEAR = P.DEV_END.year  # builders that read raw/intraday files never read later years
 
 Builder = Callable[[Panel, Ctx, object], np.ndarray]
 
@@ -48,22 +49,12 @@ def grid(idea: str, idea_id: str, description: str, builder: Builder,
             alpha(name, "D", idea_id, desc, neutral=neutral, horizon=horizon, transform=tr)(f)
 
 
-def cells(idea: str, values: dict[str, object], base: str) -> list[str]:
-    """The six alpha names of a grid, base first."""
-    out = [f"dx_{idea}"]
-    for label in values:
-        for tr in ("rank", "z"):
-            if not (label == base and tr == "rank"):
-                out.append(f"dx_{idea}__{label}_{tr}")
-    return out
-
-
 # --------------------------------------------------------------------------- disk cache
 
 
 def panel_key(p: Panel, version: int) -> str:
     h = hashlib.blake2b(digest_size=8)
-    h.update(f"px{version}".encode())
+    h.update(f"px{version}:{LAST_IS_YEAR}".encode())  # the bar years read
     h.update(np.ascontiguousarray(p.dates).view(np.uint8))
     h.update("|".join(p.ids).encode())
     return h.hexdigest()

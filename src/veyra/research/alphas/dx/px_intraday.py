@@ -1,8 +1,8 @@
 """PX group, daily signals from intraday data (docs/daily_ideas/market_relations.md, section
 M). Inputs: the ix caches of the tick-trade summary and 5-minute bar statistics (read only,
-``alphas/ix/_ix_data``) and the PX bar pass (``_px_bars``, years 2011-2019). Every
-intraday-derived input is set to NaN after 2019 (``_is_only``), so no 2020+ intraday value
-can enter a signal.
+``alphas/ix/_ix_data``) and the PX bar pass (``_px_bars``, years 2011 to the panel's last
+year). Every intraday-derived input is set to NaN after ``panel.DEV_END`` (``_is_only``), so
+on a panel loaded past it (``panel.load(None)``) no sealed intraday value enters a signal.
 
 - M1 ``slot_momentum``: the day split into five slots - overnight (previous close -> official
   open), 09:30-10:00, 10:00-15:30, 15:30-16:00 continuous (last trade at 15:30 -> last regular
@@ -24,7 +24,7 @@ from veyra.research.alphas.dx import _px_util as U
 
 
 def _is_only(p, x: np.ndarray) -> np.ndarray:
-    """x with every row after the in-sample end set to NaN."""
+    """x as float64 with every row after ``panel.DEV_END`` (the development end) set to NaN."""
     x = np.array(x, dtype=np.float64)
     x[p.dates > np.datetime64(P.DEV_END)] = np.nan
     return x

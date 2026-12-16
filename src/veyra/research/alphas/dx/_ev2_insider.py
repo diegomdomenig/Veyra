@@ -4,8 +4,8 @@ Before April 2023 a Form 4 disclosed a Rule 10b5-1 plan only in a footnote, ofte
 date the plan was adopted ("... pursuant to a Rule 10b5-1 trading plan adopted by the
 reporting person on May 15, 2014"). The clean insider table keeps only a ``plan_fn`` flag, so
 the adoption date is re-parsed here from the FOOTNOTES table of the raw SEC insider data sets
-(``data/raw/sec/insider/YYYYqN_form345.zip``, quarters of 2006-2019 only: nothing filed after
-2019 is read).
+(``data/raw/sec/insider/YYYYqN_form345.zip``, quarters from 2006 to ``LAST_YEAR``, the panel's
+last year: nothing filed after it is read).
 
 Point in time: an adoption date comes from the footnote of the Form 4 that reports the sale,
 so it is public at that Form 4's ``known`` session (15:30 ET acceptance rule, never before the
@@ -25,10 +25,12 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
+from veyra.research import panel as P
 from veyra.research.alphas.dx import _ev_common as E
 
 CACHE = config.DATA_DIR / "research" / "dx_ev2"
-LAST_YEAR = 2019  # in-sample builders read nothing filed after this year
+LAST_YEAR = P.DEV_END.year  # builders read nothing filed after the panel's last year
+PLAN_DATES_PATH = CACHE / f"in7_plan_dates_v1_{LAST_YEAR}.parquet"
 
 _PLAN = re.compile(r"(?i)10\s*b\s*-?\s*5\s*-?\s*1")
 _MONTHS = {
@@ -103,8 +105,8 @@ def _footnotes(path: Path) -> pl.DataFrame:
 
 def plan_dates(rebuild: bool = False) -> pl.DataFrame:
     """Per Form 4 accession: ``plan_date`` = the latest adoption/amendment date parsed from
-    its 10b5-1 footnotes. Cached in ``data/research/dx_ev2/in7_plan_dates_v1.parquet``."""
-    path = CACHE / "in7_plan_dates_v1.parquet"
+    its 10b5-1 footnotes. Cached in ``PLAN_DATES_PATH``."""
+    path = PLAN_DATES_PATH
     if path.exists() and not rebuild:
         return pl.read_parquet(path)
     rows: list[tuple[str, date]] = []

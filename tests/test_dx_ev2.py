@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from veyra import config
+from veyra.research.alphas.dx import _ev2_filing, _ev2_insider
 
 # --------------------------------------------------------------------------- IN7 parsing
 
@@ -43,13 +43,13 @@ def test_adoption_dates_rejects_non_adoption_dates():
 
 
 @pytest.mark.skipif(
-    not (config.DATA_DIR / "research" / "dx_ev2" / "in7_plan_dates_v1.parquet").exists(),
+    not _ev2_insider.PLAN_DATES_PATH.exists(),
     reason="IN7 plan-date cache not built",
 )
 def test_in7_events_point_in_time():
     """Every flagged plan's event sits at the known session of a Form 4 that cites it: never
     before that Form 4's filing date, never before the sale or the adoption date, and nothing
-    filed after 2019 is used."""
+    filed after ``LAST_YEAR`` (the panel's last year) is used."""
     from veyra.research.alphas.dx import _ev2_insider as X
 
     s = X.plan_sales()
@@ -88,13 +88,15 @@ def test_first_digits_and_benford():
     assert np.isnan(F.benford_excess(benf[: F.MIN_VALUES - 1])[0])
 
 
-def test_ffill_limit_and_pct_rank():
-    from veyra.research.alphas.dx.ev2_filing import ffill_limit, pct_rank
+def test_carry_and_pct_rank():
+    """FB6 keeps a measure live for MAX_AGE sessions: ``ops.ffill(v, MAX_AGE - 1)``."""
+    from veyra.research import ops
+    from veyra.research.alphas.dx.ev2_filing import pct_rank
 
     v = np.full((6, 2), np.nan)
     v[1, 0] = 5.0
     v[4, 0] = 7.0
-    out = ffill_limit(v, 2)
+    out = ops.ffill(v, 2 - 1)  # live 2 sessions
     assert np.isnan(out[0, 0]) and out[1, 0] == 5 and out[2, 0] == 5
     assert np.isnan(out[3, 0])  # older than the limit
     assert out[4, 0] == 7 and out[5, 0] == 7
@@ -104,12 +106,12 @@ def test_ffill_limit_and_pct_rank():
 
 
 @pytest.mark.skipif(
-    not (config.DATA_DIR / "research" / "dx_ev2" / "fb6_measures_v1.parquet").exists(),
+    not _ev2_filing.MEASURES_PATH.exists(),
     reason="FB6 measure cache not built",
 )
 def test_fb6_measures_point_in_time():
     """A filing's measures are known no earlier than its filing date (and after acceptance by
-    the 15:30 rule); nothing filed after 2019 is in the table."""
+    the 15:30 rule); nothing filed after ``LAST_YEAR`` is in the table."""
     from veyra.research.alphas.dx import _ev2_filing as F
     from veyra.sec.filings import known_from
 

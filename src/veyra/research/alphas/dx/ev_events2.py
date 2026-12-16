@@ -25,8 +25,8 @@ TYPED_PATH = config.DATA_DIR / "research" / "r2_edgar" / "typed_events.parquet"
 
 
 def _typed(p, event: str, min_conf: float = 0.6) -> np.ndarray:
-    d = pl.read_parquet(TYPED_PATH).filter((pl.col("event") == event)
-                                           & (pl.col("event_conf") >= min_conf))  # fmt: skip
+    d = E.require_through(pl.read_parquet(TYPED_PATH), "ts", p, "r2_edgar typed_events.parquet")
+    d = d.filter((pl.col("event") == event) & (pl.col("event_conf") >= min_conf))
     d = d.unique(["accn", "security_id"])
     ny = d["ts"].dt.convert_time_zone("America/New_York").dt.replace_time_zone(None)
     r = E.ny_session(p, ny.to_numpy())

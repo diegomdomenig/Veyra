@@ -10,28 +10,12 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
+from veyra.research import ops
 from veyra.research.alphas.dx import _ev2_common as C
 from veyra.research.alphas.dx import _ev2_filing as F
 from veyra.research.alphas.dx import _ev_common as E
 
 MAX_AGE = 252  # sessions a firm's latest measure stays live without a newer filing
-
-
-def ffill_limit(v: np.ndarray, limit: int) -> np.ndarray:
-    """Carry each finite value forward for at most ``limit`` sessions (NaN afterwards); a
-    newer value replaces it."""
-    T, N = v.shape
-    out = np.full((T, N), np.nan)
-    last = np.full(N, np.nan)
-    age = np.full(N, 10**9)
-    for t in range(T):
-        new = np.isfinite(v[t])
-        last[new] = v[t, new]
-        age[new] = 0
-        live = age < limit
-        out[t, live] = last[live]
-        age += 1
-    return out
 
 
 def pct_rank(x: np.ndarray) -> np.ndarray:
@@ -62,8 +46,8 @@ def _fb6_raw(p, k: int) -> np.ndarray:
     )
     r = E.rows(p, m["known"].to_numpy())
     c = E.cols(p, m["security_id"].to_list())
-    lt = ffill_limit(E.scatter_nan(p, r, c, m["lt"].to_numpy()), MAX_AGE)
-    bf = ffill_limit(E.scatter_nan(p, r, c, m["bf"].to_numpy()), MAX_AGE)
+    lt = ops.ffill(E.scatter_nan(p, r, c, m["lt"].to_numpy()), MAX_AGE - 1)
+    bf = ops.ffill(E.scatter_nan(p, r, c, m["bf"].to_numpy()), MAX_AGE - 1)
     live = np.isfinite(p.ret)
     lt = np.where(live, lt, np.nan)
     bf = np.where(live, bf, np.nan)
@@ -71,7 +55,9 @@ def _fb6_raw(p, k: int) -> np.ndarray:
 
 
 def _fb6(p, c, k):
-    return E.bars(p, C.cached(p, f"fb6_opacity_k{int(k)}_v1", lambda: _fb6_raw(p, int(k))))
+    return E.bars(
+        p, C.cached(p, f"fb6_opacity_k{int(k)}_v1_{F.LAST_YEAR}", lambda: _fb6_raw(p, int(k)))
+    )
 
 
 C.register(

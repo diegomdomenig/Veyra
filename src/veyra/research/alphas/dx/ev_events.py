@@ -53,16 +53,6 @@ def _ev1_panels(p) -> np.ndarray:
     return np.stack(out)
 
 
-def _ewsum(x, hl):
-    a = 0.5 ** (1.0 / hl)
-    out = np.empty_like(x)
-    s = np.zeros(x.shape[1])
-    for t in range(x.shape[0]):
-        s = a * s + x[t]
-        out[t] = s
-    return out
-
-
 def _ev1(p, c, w):
     ev = E.cached(p, "ev1_types_v1", lambda: _ev1_panels(p))
     sev = np.zeros(ev.shape[1:])
@@ -70,7 +60,7 @@ def _ev1(p, c, w):
     for i, k in enumerate(SEVERITY):
         sev += SEVERITY[k] * ev[i]
         distinct += E.box(ev[i], int(w)) > 0
-    s = _ewsum(sev, int(w) / 2) * (E.box(sev, int(w)) > 0)
+    s = E.ewsum(sev, int(w) / 2) * (E.box(sev, int(w)) > 0)
     return E.bars(p, np.where(distinct >= 2, -s, 0.0))
 
 

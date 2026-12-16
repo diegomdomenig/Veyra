@@ -28,7 +28,7 @@ from veyra.research.alphas.dx import _fl_data as D
 
 NEWS = config.DATA_DIR / "clean" / "benzinga" / "news.parquet"
 NEWS_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
-EDGES = D.ROOT / f"l1_edges_v{D.VERSION}.parquet"
+EDGES = D.ROOT / f"l1_edges_v{D.VERSION}_{P.DEV_END.year}.parquet"  # built to DEV_END
 
 VERBS = ("Upgrades|Downgrades|Maintains|Initiates|Reiterates|Raises|Lowers|Assumes|Resumes|"
          "Reinstates|Boosts|Cuts|Reaffirms|Starts|Upgraded|Downgraded|Initiated|Reiterated|"

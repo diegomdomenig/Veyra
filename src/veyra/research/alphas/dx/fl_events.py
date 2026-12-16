@@ -11,19 +11,19 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research import panel as P
+from veyra.research.alphas.base import price_tag
+from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
 EVENTS = config.DATA_DIR / "clean" / "sec" / "events.parquet"
-_G: dict = {}
 
 
 def text_peers(p):
-    if "bus" not in _G:
-        from veyra.research.alphas.rx import _sim_build as B
+    from veyra.research.alphas.rx import _sim_build as B
 
-        _G["bus"] = B.text_graph(p, "bus", k=10)
-    return _G["bus"]
+    return D.memo(p, "text_bus_k10", lambda: B.text_graph(p, "bus", k=10))
 
 
 def _event_panel(p, name: str, frame: pl.DataFrame) -> np.ndarray:
@@ -55,7 +55,7 @@ def _o16(p, c, h):
         vuln = 0.5 + 0.5 * (c.rank(btop) + c.rank(-np.abs(payout)))  # cheap, low payout
         return peer * vuln
 
-    return c.get(f"fl_o16_{h}", lambda: D.cached(p, f"o16_{h}", f))
+    return c.get(f"fl_o16_{h}", lambda: D.cached(p, f"o16_{h}_{price_tag(p)}", f))
 
 
 GRIDS["activism_threat"] = D.grid(
@@ -194,7 +194,7 @@ def sp500_member_panel(p, c) -> np.ndarray:
         return sp500_members_pit(p.dates.astype("datetime64[D]"), list(p.ids),
                                  c.fund("mcap")).astype(np.float64)  # fmt: skip
 
-    return c.get("fl_sp500_mem_pit", lambda: D.cached(p, "sp500_mem_pit", f)) > 0.5
+    return c.get("fl_sp500_mem_pit", lambda: D.cached(p, f"sp500_mem_pit_{price_tag(p)}", f)) > 0.5
 
 
 def sp500_eligible(p, c) -> np.ndarray:
@@ -224,7 +224,7 @@ def _f1(p, c, k):
         s = np.where(el, np.nan_to_num(size) * np.exp(-(since - 1) / k), 0.0)
         return s
 
-    x = c.get(f"fl_f1pit_{k}", lambda: D.cached(p, f"f1pit_{k}", f))
+    x = c.get(f"fl_f1pit_{k}", lambda: D.cached(p, f"f1pit_{k}_{price_tag(p)}", f))
     return np.where(c.univ, x, np.nan)
 
 
@@ -238,13 +238,14 @@ GRIDS["sp500_queue"] = D.grid(
 
 # --------------------------------------------------------------------------- F9
 
-F9_CACHE = D.ROOT / "f9_offer_events_v1.parquet"
+F9_END = P.IS_END  # offerings read up to the in-sample end (ph.guard refuses later)
+F9_CACHE = D.ROOT / f"f9_offer_events_v1_{F9_END.year}.parquet"
 
 
 def convertible_events(p) -> np.ndarray:
     """(T, N) 1 on the day-0 row of each convertible offering: overnight 424B prospectuses
-    typed ``convertible`` by ``intraday/alphas/r2_edgar.offering_events`` (fetched for
-    2012-2019 only; cached), the first per security in 10 days; day 0 = the first session
+    typed ``convertible`` by ``intraday/alphas/r2_edgar.offering_events`` (fetched from 2004
+    to ``F9_END``; cached), the first per security in 10 days; day 0 = the first session
     that opens after the filing's acceptance (New York time)."""
 
     def f():
@@ -255,9 +256,11 @@ def convertible_events(p) -> np.ndarray:
 
             from veyra.research.intraday.alphas import r2_edgar
 
-            e = r2_edgar.offering_events(date(2004, 1, 1), date(2019, 12, 31))
+            e = r2_edgar.offering_events(date(2004, 1, 1), F9_END)
             F9_CACHE.parent.mkdir(parents=True, exist_ok=True)
             e.write_parquet(F9_CACHE)
+        # about four offerings a day: a month without any means the fetch stopped
+        E.require_through(e, "ts", p, "r2_edgar offering events", slack_days=31)
         ny = pl.col("ts").dt.convert_time_zone("America/New_York")
         e = (e.filter(pl.col("security") == "convertible")
              .with_columns(ny.dt.date().alias("d"), (ny.dt.hour() * 60 + ny.dt.minute()).alias("m"))
@@ -280,7 +283,7 @@ def convertible_events(p) -> np.ndarray:
             out[r, j] = 1.0
         return out
 
-    return D.cached(p, "f9_conv_events", f)
+    return D.cached(p, f"f9_conv_events_{F9_END.year}", f)
 
 
 def _f9(p, c, h):
@@ -291,6 +294,6 @@ def _f9(p, c, h):
 
 GRIDS["convert_hedge_pressure"] = D.grid(
     "convert_hedge_pressure", "F9",
-    lambda h: "Convertible issuance (overnight 424B typed convertible, 2012-2019 fetch): long "
+    lambda h: "Convertible issuance (overnight 424B typed convertible): long "
     f"from the close of day 0 for {h} sessions (recovery from the hedgers' short)",
     _f9, (3, 5, 10), 5, "h", horizon="1-2w")  # fmt: skip

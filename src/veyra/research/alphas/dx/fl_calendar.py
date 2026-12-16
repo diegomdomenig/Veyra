@@ -21,6 +21,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
@@ -344,7 +345,7 @@ def _r9(p, c, w):
         infl = np.log1p(e["TIP"]) - np.log1p(e["IEF"])  # breakeven proxy (same-day)
         return ops.ts_beta(c.rel_lr, infl, w, w // 2)
 
-    beta = c.get(f"fl_r9_beta_{w}", lambda: D.cached(p, f"r9_beta_{w}", f))
+    beta = c.get(f"fl_r9_beta_{w}", lambda: D.cached(p, f"r9_beta_{w}_{price_tag(p)}", f))
     sb = c.get("fl_stock_bond_corr", lambda: _stock_bond_corr(p))
     return beta * (-np.sign(sb))[:, None]
 
@@ -466,7 +467,7 @@ def _r4(p, c, n):
         rows = rows[np.isin(dates[rows], sd)]
         y = c.rel_lr
         out = np.full((p.T, p.N), np.nan)
-        for k in range(n, rows.size):
+        for k in range(n, rows.size + 1):  # rows.size: after the last statement
             use = rows[k - n : k]
             x = tlt[use]
             Y = y[use]
@@ -482,7 +483,7 @@ def _r4(p, c, n):
             out[rows[k - 1] + 1 : nxt + 1] = b
         return -out
 
-    return c.get(f"fl_r4_{n}", lambda: D.cached(p, f"r4_{n}", f))
+    return c.get(f"fl_r4_{n}", lambda: D.cached(p, f"r4_v2_{n}", f))
 
 
 GRIDS["mp_exposure_premium"] = D.grid(
@@ -575,7 +576,7 @@ def release_gap(p, c, n: int = 40) -> np.ndarray:
             out[r, np.flatnonzero(ok)] = implied - lr[r, ok]
         return out
 
-    return c.get("fl_r2_gap", lambda: D.cached(p, "r2_gap", f))
+    return c.get("fl_r2_gap", lambda: D.cached(p, f"r2_gap_{price_tag(p)}", f))
 
 
 def _r2(p, c, h):

@@ -18,7 +18,7 @@
   names with heavy closing-auction (index) flow revert on the 5-day clock, others on the 1-day
   clock. Grid W in {21, 63, 126}. Diagnostic ``dx_auction_horizon_rev_d_plain``: a = 0.5.
 
-Every intraday input is NaN after 2019.
+Every intraday input is NaN after ``panel.DEV_END``.
 """
 
 from __future__ import annotations

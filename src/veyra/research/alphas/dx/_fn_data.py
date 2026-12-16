@@ -8,7 +8,7 @@ Quarter-level quantities (seasonal differences, ratios of several items) are com
 panel with ``fundamentals.asof`` (each session sees the latest period available by then,
 through every CIK the security filed under; a period older than 500 days is NaN).
 
-Arrays are cached as float32 ``.npy`` under ``data/research/dx_fn/<panel key>/`` (the key
+Arrays are cached as float32 ``.npy`` under ``<research dir>/dx_fn/<panel key>/`` (the key
 hashes the panel's dates and ids and ``VERSION``). Every array is point in time row by row:
 row t uses only inputs available by session t, so the in-sample rows never see later data.
 """
@@ -28,7 +28,7 @@ from veyra.research import panel as P
 from veyra.research.alphas.base import alpha
 from veyra.research.panel import Panel
 
-ROOT = config.DATA_DIR / "research" / "dx_fn"
+ROOT = P.research_dir() / "dx_fn"  # per universe (data/research for the top 1000)
 VERSION = 1
 
 
@@ -273,20 +273,6 @@ def since_last(events: np.ndarray) -> np.ndarray:
     idx = np.where(events > 0, np.arange(T)[:, None], -1)
     last = np.maximum.accumulate(idx, axis=0)
     return np.where(last >= 0, np.arange(T)[:, None] - last, np.nan).astype(np.float64)
-
-
-def decayed_window_sum(w: np.ndarray, halflife: float, window: int) -> np.ndarray:
-    """sum_{s <= t, t - s < window} w[s] * 0.5 ** ((t - s) / halflife), per column."""
-    lam = 0.5 ** (1.0 / halflife)
-    out = np.zeros_like(w, dtype=np.float64)
-    acc = np.zeros(w.shape[1])
-    tail = lam**window
-    for t in range(w.shape[0]):
-        acc = acc * lam + w[t]
-        if t >= window:
-            acc -= w[t - window] * tail
-        out[t] = acc
-    return out
 
 
 def cs_resid_multi(

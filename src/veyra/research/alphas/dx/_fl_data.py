@@ -2,7 +2,7 @@
 ownership and relations ideas from docs/daily_ideas/market_relations.md.
 
 Every panel is (T, N) on the daily panel's rows (sessions) and columns (securities) and is
-cached as float32 ``.npy`` under ``data/research/dx_fl/<panel key>/`` (``VERSION`` is part of
+cached as float32 ``.npy`` under ``<research dir>/dx_fl/<panel key>/`` (``VERSION`` is part of
 the key, so a change to a builder starts a fresh folder).
 
 **Point in time.**
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import warnings
 from collections.abc import Callable
 
 import numpy as np
@@ -28,9 +29,10 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research import panel as P
 from veyra.research.panel import Panel
 
-ROOT = config.DATA_DIR / "research" / "dx_fl"
+ROOT = P.research_dir() / "dx_fl"  # per universe (data/research for the top 1000)
 VERSION = 1
 FINRA_DIR = config.DATA_DIR / "clean" / "finra" / "short_volume"
 NEWS_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
@@ -60,6 +62,19 @@ def cached(p: Panel, name: str, fn: Callable[[], np.ndarray]) -> np.ndarray:
     return a.astype(np.float64)
 
 
+_MEMO: dict[tuple[str, str], object] = {}
+
+
+def memo(p: Panel, name: str, fn: Callable[[], object]) -> object:
+    """``fn()`` kept for the life of the process per (panel key, ``name``): for intermediates
+    built from the panel's sessions and securities only (peer graphs, event tables), which the
+    close and 15:30 panels of one universe share but another panel must not reuse."""
+    k = (_key(p), name)
+    if k not in _MEMO:
+        _MEMO[k] = fn()
+    return _MEMO[k]
+
+
 def lay(p: Panel, df: pl.DataFrame, cols: list[str], date_col: str,
         agg: str = "last") -> dict[str, np.ndarray]:  # fmt: skip
     """Long (security_id, date_col, cols...) -> {col: (T, N)}; rows whose date is not a panel
@@ -84,6 +99,16 @@ def lay(p: Panel, df: pl.DataFrame, cols: list[str], date_col: str,
         a[r[ok], c[ok]] = v[ok]
         out[col] = a
     return out
+
+
+def z_own(x: np.ndarray, w: int = 63) -> np.ndarray:
+    """x against its own mean and deviation over the ``w`` rows before (not including) t."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        mu = ops.delay(ops.ts_mean(x, w, w // 2), 1)
+        sd = ops.delay(ops.ts_std(x, w, w // 2), 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(sd > 0, (x - mu) / sd, np.nan)
 
 
 def lag_known(x: np.ndarray, k: int = 1) -> np.ndarray:

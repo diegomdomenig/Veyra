@@ -91,19 +91,15 @@ E.register(
 
 def _ea9(p, c, top):
     def f():
-        from veyra.research.alphas.dx._ev_earn import expected_rows
+        from veyra.research.alphas.dx._ev_earn import expected_ahead
 
         ea = _ea(c)
-        exp = expected_rows(ea, p).astype(np.float64)
-        T = exp.shape[0]
-        pre = np.zeros_like(exp)  # rows t with an expected date in [t+1, t+5]
-        for k in range(1, 6):
-            pre[: T - k] += exp[k:]
+        pre = expected_ahead(ea, p, 1, 5)  # rows t with an expected date in [t+1, t+5]
         e = (np.nan_to_num(ea) > 0).astype(np.float64)
         post = E.box(e, 5) > 0  # rows t with a release in [t-4, t]
-        return np.stack([(pre > 0).astype(np.float64), post.astype(np.float64)])
+        return np.stack([pre.astype(np.float64), post.astype(np.float64)])
 
-    w = E.cached(p, "ea9_windows_v1", f)
+    w = E.cached(p, "ea9_windows_v2", f)
     r12 = ops.ts_sum(c.lr, 252)
     pct = ops.cs_rank(r12, c.univ) + 0.5
     win = pct >= 1 - top / 100

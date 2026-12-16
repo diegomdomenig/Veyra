@@ -147,6 +147,35 @@ def test_silence_events(monkeypatch, tmp_path):
     assert ev["w"][0] == pytest.approx(2 / 3)
 
 
+def test_exercise_hold_counts_only_sales_in_the_window(monkeypatch, tmp_path):
+    """IN8: shares still held 30 days after a long-dated exercise. A sale by the same owner
+    outside the window must not matter (it used to drop the exercise altogether)."""
+    from veyra.research.alphas.dx import _ev_common as E
+    from veyra.research.alphas.dx import _ev_insider as I
+
+    def line(accn, owner, code, der, ad, td, shares, exp=None):
+        return {"accn": accn, "owner_cik": owner, "issuer_cik": "1", "form": "4",
+                "amendment": False, "known": td, "derivative": der, "code": code,
+                "acq_disp": ad, "trans_date": td, "expiration_date": exp, "shares": shares,
+                "price": 10.0}  # fmt: skip
+
+    d0, exp = date(2015, 3, 2), date(2020, 1, 1)
+    rows = []
+    for accn, owner in (("a", "A"), ("b", "B"), ("c", "C")):  # an exercise each
+        rows += [line(accn, owner, "M", True, "D", d0, 100.0, exp),
+                 line(accn, owner, "M", False, "A", d0, 100.0)]  # fmt: skip
+    rows.append(line("b2", "B", "S", False, "D", date(2014, 6, 2), 50.0))  # B: earlier sale
+    rows.append(line("c2", "C", "S", False, "D", date(2015, 3, 10), 40.0))  # C: in window
+    rows.append(line("c3", "C", "S", False, "D", date(2016, 3, 10), 40.0))  # C: after it
+    path = tmp_path / "trades.parquet"
+    pl.DataFrame(rows).write_parquet(path)
+    monkeypatch.setattr(I, "_path", lambda: path)
+    monkeypatch.setattr(E, "with_security", lambda df, cik_col="cik": df)
+    ev = I.exercise_hold_events(30, 365).sort("held_value")
+    assert ev["held_value"].to_list() == [600.0, 1000.0, 1000.0]  # C sold 40; A and B none
+    assert (ev["known"] == date(2015, 4, 4)).all()  # trans_date + 30 + 3
+
+
 def test_trait_panel_uses_only_past_outcomes(monkeypatch):
     from veyra.research.alphas.dx import _ev_insider as I
 
@@ -332,6 +361,28 @@ def test_nongaap_dated_at_later_of_release_and_gaap(monkeypatch):
     assert ev["gap"][1] == pytest.approx(0.0)
 
 
+def test_cfo_surprise_waits_for_the_assets_figure(monkeypatch):
+    """EA15 scales the CFO surprise by the quarter's assets, so it is known only once both
+    are public (it used to take the assets figure at the CFO's date)."""
+    from veyra.research.alphas.dx import _ev_common as E
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=500, N=1, start="2014-01-02")
+    ds = p.dates.astype("datetime64[D]").astype(object)
+    ends = [date(y, m, 30 if m in (6, 9) else 31) for y in (2014, 2015) for m in (3, 6, 9, 12)]
+    avail = [ds[40 + 60 * i] for i in range(8)]
+    rng = np.random.default_rng(3)
+    cfo = pl.DataFrame({"cik": ["9"] * 8, "end": ends, "value": rng.normal(10, 3, 8),
+                        "filed": avail, "avail": avail})  # fmt: skip
+    at_avail = avail[:7] + [ds[40 + 60 * 7 + 20]]  # the last quarter's assets come 20 later
+    at = cfo.with_columns(pl.lit(1000.0).alias("value"), pl.Series("avail", at_avail))
+    monkeypatch.setattr(R, "fund", lambda item: {"cfo_q": cfo, "assets": at}[item])
+    monkeypatch.setattr(E, "with_security",
+                        lambda df, cik_col="cik": df.with_columns(pl.lit(p.ids[0]).alias("security_id")))  # fmt: skip
+    s = R.cfo_surprise_panel(p, n_std=4, min_std=2)[:, 0]
+    assert np.flatnonzero(np.isfinite(s)).tolist() == [40 + 60 * 6, 40 + 60 * 7 + 20]
+
+
 def test_expected_overdue_premium():
     from veyra.research.alphas.dx import _ev_earn as R
 
@@ -347,6 +398,39 @@ def test_expected_overdue_premium():
     assert np.nonzero(od)[0].tolist() == [x + 4, x + 5]
     pr = R.premium_panel(p, ea, w=5)[:, 0]
     assert np.nonzero(pr)[0].tolist() == list(range(x - 5, x + 2))
+
+
+def test_premium_and_runup_ignore_releases_after_t():
+    """EA8 / EA9 hold a name before its expected date; an early release cancels that date
+    only from the session it is known (it used to cancel the whole window in advance)."""
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=400, N=1, start="2015-01-05")
+    ea = np.zeros((p.T, 1))
+    ea[10, 0] = 1
+    ds = p.dates.astype("datetime64[D]")
+    x = int(np.searchsorted(ds, ds[10] + np.timedelta64(364, "D")))
+    ea[x - 3, 0] = 1  # released 3 sessions early
+    assert not R.expected_rows(ea, p)[x, 0]  # the expected date itself is cancelled
+    pr = R.premium_panel(p, ea, w=5)[:, 0]
+    assert np.nonzero(pr)[0].tolist() == [x - 5, x - 4]
+    pre = R.expected_ahead(ea, p, 1, 5)[:, 0]
+    assert np.nonzero(pre)[0].tolist() == [x - 5, x - 4]
+
+
+def test_require_through_refuses_a_table_that_stops_early():
+    """Tables from other rounds (earnings paths, analyst headlines, typed 8-Ks) carry no
+    range: one that ends before the panel must be refused, not read as "no events"."""
+    from veyra.research.alphas.dx import _ev_common as E
+
+    p = _panel(T=60)  # 2015-01-01 .. 2015-03-25
+    ok = pl.DataFrame({"d": [date(2015, 1, 5), date(2015, 3, 20)]})
+    assert E.require_through(ok, "d", p, "t") is ok
+    with pytest.raises(RuntimeError, match="rebuild"):
+        E.require_through(pl.DataFrame({"d": [date(2015, 2, 2)]}), "d", p, "t")
+    ts = pl.DataFrame({"ts": [datetime(2015, 3, 24, 21)]}).with_columns(
+        pl.col("ts").dt.replace_time_zone("UTC"))  # fmt: skip
+    assert E.require_through(ts, "ts", p, "t").height == 1
 
 
 def test_resid_events_only_touches_event_names():

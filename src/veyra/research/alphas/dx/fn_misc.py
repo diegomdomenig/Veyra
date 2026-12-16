@@ -16,6 +16,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _fn_data as D
 
 YEAR = 252
@@ -95,10 +96,6 @@ def _divs(p, c) -> dict[str, np.ndarray]:
     return {"raise": a[0], "init": a[1], "omit": a[2]}
 
 
-def _held(val: np.ndarray, h: int) -> np.ndarray:
-    return np.nan_to_num(ops.ffill(val, limit=h - 1))
-
-
 def div_change_drift(p, c, h: int) -> np.ndarray:
     d = _divs(p, c)
     r = d["raise"]
@@ -108,7 +105,7 @@ def div_change_drift(p, c, h: int) -> np.ndarray:
     ev[np.isfinite(r) & (r >= -0.10) & (r <= 0.15)] = 0.0  # an ordinary payment ends the hold
     ev[d["init"] > 0] = 1.0
     ev[d["omit"] > 0] = -1.0
-    return np.where(c.univ, _held(ev, h), np.nan)
+    return np.where(c.univ, E.hold(ev, h), np.nan)
 
 
 def div_raise_miss(p, c, h: int) -> np.ndarray:
@@ -121,7 +118,7 @@ def div_raise_miss(p, c, h: int) -> np.ndarray:
         expected = np.nanmedian(np.where(L > 0.005, L, np.nan), axis=0)
     ev = np.where(np.isfinite(r) & (raised >= 2), r - expected, np.nan)
     ev = np.where(np.isfinite(r) & ~np.isfinite(ev), 0.0, ev)  # other regular payments end the hold
-    return np.where(c.univ, _held(ev, h), np.nan)
+    return np.where(c.univ, E.hold(ev, h), np.nan)
 
 
 # --------------------------------------------------------------------------- SG3
@@ -364,6 +361,9 @@ D.register(
 GRID["attention_no_materiality"] = {"param": "w", "values": (2, 3, 6), "base": 3}  # AT4 window
 JEV_ANON = config.DATA_DIR / "research" / "news_jev" / "v1" / "anon"
 CUTOFF_MIN = 15 * 60 + 30  # a 15:30 New York decision
+# Sessions the Jev v1 answers cover (articles published 2012-2021): a data-coverage fact,
+# not a research window. AT4 is NaN outside it rather than reading "no material news".
+JEV_FIRST, JEV_END = np.datetime64("2012-01-01"), np.datetime64("2022-01-01")
 
 
 def jev_max_materiality(p) -> np.ndarray:
@@ -415,7 +415,7 @@ def attention_no_materiality(p, c, w: int) -> np.ndarray:
     quiet = 0.5 - ops.cs_rank(mx, m)  # 1 = least material news
     up = ops.ts_sum(c.lr, w) > 0
     s = np.where(up, -(att + 1.0) * quiet, 0.0)
-    jev_years = (p.dates >= np.datetime64("2012-01-01")) & (p.dates < np.datetime64("2022-01-01"))
+    jev_years = (p.dates >= JEV_FIRST) & (p.dates < JEV_END)
     return np.where(m & jev_years[:, None] & np.isfinite(att), s, np.nan)
 
 

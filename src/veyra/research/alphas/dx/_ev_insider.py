@@ -324,19 +324,14 @@ def exercise_hold_events(window_days: int = 30, min_life_days: int = 365) -> pl.
            .select("owner_cik", "issuer_cik", pl.col("trans_date").alias("od"),
                    pl.col("shares").alias("os"))
            .collect())  # fmt: skip
-    j = ex.join(out, on=["owner_cik", "issuer_cik"], how="left").filter(
-        pl.col("od").is_null()
-        | ((pl.col("od") >= pl.col("trans_date"))
-           & (pl.col("od") <= pl.col("trans_date") + pl.duration(days=window_days))))  # fmt: skip
-    j = j.with_columns(pl.when(pl.col("od").is_null()).then(0.0).otherwise(pl.col("os"))
-                       .alias("os"))  # fmt: skip
-    g = j.group_by("accn", "owner_cik", "issuer_cik").agg(
-        pl.col("trans_date").first(),
-        pl.col("known").first(),
-        pl.col("shares").first(),
-        pl.col("price").first(),
-        pl.col("os").sum(),
-    )
+    # dispositions in the window, summed per exercise (an exercise without any keeps 0: an
+    # owner's sales outside the window must not drop the exercise)
+    key = ["accn", "owner_cik", "issuer_cik"]
+    sold = (ex.select(*key, "trans_date").join(out, on=["owner_cik", "issuer_cik"])
+            .filter((pl.col("od") >= pl.col("trans_date"))
+                    & (pl.col("od") <= pl.col("trans_date") + pl.duration(days=window_days)))
+            .group_by(key).agg(pl.col("os").sum()))  # fmt: skip
+    g = ex.join(sold, on=key, how="left").with_columns(pl.col("os").fill_null(0.0))
     g = g.with_columns(
         ((pl.col("shares") - pl.col("os")).clip(0) * pl.col("price").fill_null(0.0))
         .alias("held_value"),

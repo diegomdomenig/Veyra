@@ -18,7 +18,7 @@ from veyra.research.alphas.dx import _ev_insider as I
 
 
 def _in7_events(p) -> np.ndarray:
-    return C.cached(p, "in7_redflag_v1", lambda: I.event_panel(p, X.redflag_events(30), "n"))
+    return C.cached(p, f"in7_redflag_v1_{X.LAST_YEAR}", lambda: I.event_panel(p, X.redflag_events(30), "n"))
 
 
 def _in7(p, c, h):

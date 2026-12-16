@@ -41,7 +41,7 @@ E.register(
 
 
 def _in8(p, c, h):
-    v = E.cached(p, "in8_exhold_v1", lambda: I.event_panel(p, I.exercise_hold_events(),
+    v = E.cached(p, "in8_exhold_v2", lambda: I.event_panel(p, I.exercise_hold_events(),
                                                           "held_value"))  # fmt: skip
     return E.bars(p, np.nan_to_num(_over_mcap(p, c, E.box(v, int(h)))))
 

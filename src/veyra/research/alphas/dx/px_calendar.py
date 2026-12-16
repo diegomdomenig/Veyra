@@ -1,6 +1,6 @@
 """PX group, calendar seasonality at daily frequency (docs/daily_ideas/market_relations.md,
 section C). Inputs are the panel's daily log total returns, which start in 2004, so the
-2012-2019 in-sample signals have 8+ years of own history behind them.
+in-sample signals (from 2012) have 8+ years of own history behind them.
 
 - C1 ``weekday_seasonality``: at the close of t, the stock's mean industry-relative return on
   the weekday of session t+1 over the past Y years, skipping the last 20 sessions

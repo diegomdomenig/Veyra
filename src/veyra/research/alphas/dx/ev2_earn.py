@@ -119,7 +119,7 @@ def _ea15_late(p, c, h):
         v = EE.cfo_surprise_panel(p)
         return late_only(v, EB.ea_any(c))
 
-    v = C.cached(p, "ea15_late_v1", f)
+    v = C.cached(p, "ea15_late_v2", f)
     return E.bars(p, E.hold(v, int(h)))
 
 

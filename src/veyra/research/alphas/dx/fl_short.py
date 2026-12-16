@@ -16,8 +16,6 @@ verdict then reads the three rank cells and says so.
 
 from __future__ import annotations
 
-import warnings
-
 import numpy as np
 
 from veyra.research import ops
@@ -27,23 +25,13 @@ from veyra.research.alphas.dx import _fl_data as D
 GRIDS: dict[str, dict] = {}
 
 
-def _z_own(x: np.ndarray, w: int = 63) -> np.ndarray:
-    """x against its own mean and deviation over the ``w`` rows before (not including) t."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        mu = ops.delay(ops.ts_mean(x, w, w // 2), 1)
-        sd = ops.delay(ops.ts_std(x, w, w // 2), 1)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            return np.where(sd > 0, (x - mu) / sd, np.nan)
-
-
 def svr(p, c) -> np.ndarray:
     return c.get("fl_svr", lambda: D.svr(p))
 
 
 def svr_z(p, c) -> np.ndarray:
     """Abnormal SVR: z against the stock's own previous 63 sessions (as-of row)."""
-    return c.get("fl_svr_z", lambda: _z_own(svr(p, c), 63))
+    return c.get("fl_svr_z", lambda: D.z_own(svr(p, c), 63))
 
 
 # --------------------------------------------------------------------------- S2
@@ -191,7 +179,7 @@ EARNINGS = D.config.DATA_DIR / "clean" / "benzinga" / "earnings.parquet"
 def resid_z(p, c) -> np.ndarray:
     """Abnormal directional shorting: the S2 residual against its own previous 63 sessions
     (as-of row)."""
-    return c.get("fl_resid_z", lambda: _z_own(svr_resid(p, c), 63))
+    return c.get("fl_resid_z", lambda: D.z_own(svr_resid(p, c), 63))
 
 
 def expected_ea_rows(p) -> list[tuple[int, int]]:
@@ -252,16 +240,13 @@ def _s12(p, c, w):
         from veyra.research import relations as R
         from veyra.research.alphas.rx import _sim_build as B
 
-        if "g" not in _S12:
-            _S12["g"] = B.text_graph(p, "bus", k=10)
+        G = D.memo(p, "text_bus_k10", lambda: B.text_graph(p, "bus", k=10))
         own = D.lag_known(ops.ts_mean(resid_z(p, c), w, w // 2))
-        peer = R.peer_mean(_S12["g"], own)
+        peer = R.peer_mean(G, own)
         return -R.cs_resid(peer, [own], c.univ)
 
-    return c.get(f"fl_s12_{w}", lambda: D.cached(p, f"s12_{w}", f))
+    return c.get(f"fl_s12_{w}", lambda: D.cached(p, f"s12_{w}_{price_tag(p)}", f))
 
-
-_S12: dict = {}
 
 GRIDS["peer_short_flow"] = D.grid(
     "peer_short_flow", "S12",
@@ -272,8 +257,8 @@ GRIDS["peer_short_flow"] = D.grid(
 
 # --------------------------------------------------------------------------- S8-S10 (thin)
 # FINRA short interest exists from settlement 2017-12-29 only: in-sample these signals
-# cover 2018-2019 (about 48 reports); earlier rows are NaN and the evaluation's numbers rest
-# on two years.
+# cover 2018 to the in-sample end (about 24 reports a year); earlier rows are NaN, so the
+# evaluation's numbers rest on the last few in-sample years.
 
 SI_PATH = D.config.DATA_DIR / "clean" / "finra" / "short_interest.parquet"
 SI_MAX_AGE = 25  # sessions a report is carried (they come twice a month)
@@ -327,7 +312,7 @@ def _s9(p, c, n):
 GRIDS["short_utilisation"] = D.grid(
     "short_utilisation", "S9",
     lambda n: "Minus short interest (shares x price) over the dollar value of 13F holdings "
-    f"(lendable-supply proxy), {n}-session mean (THIN: 2018-2019 only)",
+    f"(lendable-supply proxy), {n}-session mean (THIN: 2018 on only)",
     _s9, (5, 10, 21), 10, "n", horizon="1-3m")  # fmt: skip
 
 
@@ -352,7 +337,7 @@ GRIDS["arb_net_position"] = D.grid(
     "arb_net_position", "S10",
     lambda n: "Arbitrage net position: z of the quarterly change in hedge-fund (Form ADV) 13F "
     f"ownership minus z of the log change in short interest over ~{n} reports "
-    "(THIN: 2018-2019 only)",
+    "(THIN: 2018 on only)",
     _s10, (3, 6, 12), 6, "n", horizon="1-3m")  # fmt: skip
 
 
@@ -481,5 +466,5 @@ GRIDS["implied_covering"] = D.grid(
     "implied_covering", "S11",
     lambda h: "Implied covering (scaled short volume since the last report minus the change "
     f"in short interest, over shares), held {h} sessions after the report is public: "
-    "covering continues (THIN: 2018-2019 only)",
+    "covering continues (THIN: 2018 on only)",
     _s11, (5, 10, 20), 10, "h", horizon="1-4w")  # fmt: skip
