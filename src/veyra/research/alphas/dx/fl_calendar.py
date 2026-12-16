@@ -483,7 +483,7 @@ def _r4(p, c, n):
             out[rows[k - 1] + 1 : nxt + 1] = b
         return -out
 
-    return c.get(f"fl_r4_{n}", lambda: D.cached(p, f"r4_{n}", f))
+    return c.get(f"fl_r4_{n}", lambda: D.cached(p, f"r4_v2_{n}", f))
 
 
 GRIDS["mp_exposure_premium"] = D.grid(
