@@ -35,7 +35,6 @@ def test_type_from_name(name, expected):
 def test_ticker_flags():
     assert names.is_test_ticker("ZVZZT") and names.is_test_ticker("AAZST")
     assert not names.is_test_ticker("ZM")
-    assert names.has_class_suffix("BACpL") and not names.has_class_suffix("BRK.B")
 
 
 # --------------------------------------------------------------------------- price helpers

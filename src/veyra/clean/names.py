@@ -133,8 +133,3 @@ _TEST_TICKER = re.compile(r"(ZZT|ZST)$|^ZVZZ|^ZXZZ|^ZYSZ|^ZWZZ|^ZJZZ|^ZBZZ|^NTES
 
 def is_test_ticker(ticker: str) -> bool:
     return bool(_TEST_TICKER.search(ticker))
-
-
-def has_class_suffix(ticker: str) -> bool:
-    """Lower-case letters mark non-common lines: pA (preferred), w (when-issued), r (rights)."""
-    return any(c.islower() for c in ticker)

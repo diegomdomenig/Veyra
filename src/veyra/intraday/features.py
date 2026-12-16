@@ -40,7 +40,6 @@ import argparse
 import logging
 import os
 from collections.abc import Iterable, Sequence
-from datetime import date, timedelta
 from pathlib import Path
 
 import polars as pl
@@ -140,11 +139,6 @@ def session_features(bars: pl.DataFrame) -> pl.DataFrame:
         *[pl.col(c).fill_nan(None) for c in vw],
         pl.col("trades").cast(pl.Int64),
     )
-
-
-def _month_range(year: int, month: int) -> tuple[date, date]:
-    lo = date(year, month, 1)
-    return lo, (lo + timedelta(days=32)).replace(day=1) - timedelta(days=1)
 
 
 def _attach_daily(df: pl.DataFrame) -> pl.DataFrame:
