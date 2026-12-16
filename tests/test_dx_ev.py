@@ -361,6 +361,28 @@ def test_nongaap_dated_at_later_of_release_and_gaap(monkeypatch):
     assert ev["gap"][1] == pytest.approx(0.0)
 
 
+def test_cfo_surprise_waits_for_the_assets_figure(monkeypatch):
+    """EA15 scales the CFO surprise by the quarter's assets, so it is known only once both
+    are public (it used to take the assets figure at the CFO's date)."""
+    from veyra.research.alphas.dx import _ev_common as E
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=500, N=1, start="2014-01-02")
+    ds = p.dates.astype("datetime64[D]").astype(object)
+    ends = [date(y, m, 30 if m in (6, 9) else 31) for y in (2014, 2015) for m in (3, 6, 9, 12)]
+    avail = [ds[40 + 60 * i] for i in range(8)]
+    rng = np.random.default_rng(3)
+    cfo = pl.DataFrame({"cik": ["9"] * 8, "end": ends, "value": rng.normal(10, 3, 8),
+                        "filed": avail, "avail": avail})  # fmt: skip
+    at_avail = avail[:7] + [ds[40 + 60 * 7 + 20]]  # the last quarter's assets come 20 later
+    at = cfo.with_columns(pl.lit(1000.0).alias("value"), pl.Series("avail", at_avail))
+    monkeypatch.setattr(R, "fund", lambda item: {"cfo_q": cfo, "assets": at}[item])
+    monkeypatch.setattr(E, "with_security",
+                        lambda df, cik_col="cik": df.with_columns(pl.lit(p.ids[0]).alias("security_id")))  # fmt: skip
+    s = R.cfo_surprise_panel(p, n_std=4, min_std=2)[:, 0]
+    assert np.flatnonzero(np.isfinite(s)).tolist() == [40 + 60 * 6, 40 + 60 * 7 + 20]
+
+
 def test_expected_overdue_premium():
     from veyra.research.alphas.dx import _ev_earn as R
 

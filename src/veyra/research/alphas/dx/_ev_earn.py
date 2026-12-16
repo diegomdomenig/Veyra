@@ -209,13 +209,14 @@ def seasonality_events(p, w: int, n_hist: int = 20, min_hist: int = 12) -> np.nd
 
 
 def cfo_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
-    """EA15: (T, N) NaN except at the session a quarter's operating cash flow becomes
-    available (``cfo_q`` avail): (CFO_q - CFO_{q-4}) / assets, over the std of the previous
-    ``n_std`` such seasonal differences (at least ``min_std``)."""
+    """EA15: (T, N) NaN except at the session a quarter's operating cash flow and its assets
+    are both available (the later ``avail``): (CFO_q - CFO_{q-4}) / assets, over the std of
+    the previous ``n_std`` such seasonal differences (at least ``min_std``)."""
     cf = fund("cfo_q").with_columns(qmonth(pl.col("end")).alias("qm"))
     cf = cf.sort("avail").unique(["cik", "qm"], keep="first")
     at = fund("assets").with_columns(qmonth(pl.col("end")).alias("qm")).sort("avail") \
-        .unique(["cik", "qm"], keep="first").select("cik", "qm", pl.col("value").alias("at"))  # fmt: skip
+        .unique(["cik", "qm"], keep="first") \
+        .select("cik", "qm", pl.col("value").alias("at"), pl.col("avail").alias("at_avail"))  # fmt: skip
     prev = cf.select("cik", (pl.col("qm") + 12).alias("qm"), pl.col("value").alias("v4"))
     d = cf.join(prev, on=["cik", "qm"], how="inner").join(at, on=["cik", "qm"], how="left")
     d = (
@@ -227,7 +228,8 @@ def cfo_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
         pl.col("ds").shift(1).rolling_std(n_std, min_samples=min_std).over("cik").alias("sd")
     )
     d = d.with_columns((pl.col("ds") / pl.col("sd").clip(1e-4)).alias("z")).drop_nulls("z")
-    d = E.with_security(d.with_columns(pl.col("avail").alias("known")), "cik")
+    known = pl.max_horizontal("avail", "at_avail")
+    d = E.with_security(d.with_columns(known.alias("known")), "cik")
     r = E.rows(p, d["known"].to_numpy())
     c = E.cols(p, d["security_id"].to_list())
     return E.scatter_nan(p, r, c, np.clip(d["z"].to_numpy(), -10, 10))

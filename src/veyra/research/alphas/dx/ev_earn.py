@@ -66,7 +66,7 @@ E.register(
 
 
 def _ea15(p, c, h):
-    v = E.cached(p, "ea15_cfo_v1", lambda: R.cfo_surprise_panel(p))
+    v = E.cached(p, "ea15_cfo_v2", lambda: R.cfo_surprise_panel(p))
     return E.bars(p, E.hold(v, int(h)))
 
 
