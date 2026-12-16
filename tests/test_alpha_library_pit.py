@@ -89,3 +89,18 @@ def test_alpha_does_not_look_ahead(runs, name):
     assert a.shape == (T, N)
     assert np.isfinite(a[T0 - 20 : T0]).any(), "no scores before t0: the test checks nothing"
     np.testing.assert_allclose(b[:T0], a[:T0], rtol=1e-9, atol=1e-12, equal_nan=True)
+
+
+def test_ea_return_holds_this_announcements_return_only():
+    p, fd = _inputs(seed=3)
+    ann = np.full((T, N), np.nan)
+    ann[100:] = 1.0
+    ann[300:] = 2.0  # a second announcement, known from row 300
+    fd = {**fd, "earnings_ann": ann}
+    p.ret[301, 0] = np.nan  # no bar on the session after it: its return is unknown
+    x = REGISTRY["ea_return"].fn(p, Ctx(p, fund=fd))
+    ex = p.ret - Ctx(p, fund=fd).mkt[:, None]
+    np.testing.assert_allclose(x[101:163, 1], ex[101, 1] + ex[100, 1])
+    assert np.isnan(x[:101]).all() and np.isnan(x[163:301]).all()
+    np.testing.assert_allclose(x[301:363, 1], ex[301, 1] + ex[300, 1])
+    assert np.isnan(x[301:363, 0]).all()  # not the first announcement's return
