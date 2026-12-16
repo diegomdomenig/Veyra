@@ -115,7 +115,3 @@ class SecClient:
 
 def companyfacts_url(cik: str | int) -> str:
     return f"{DATA_URL}/api/xbrl/companyfacts/CIK{int(cik):010d}.json"
-
-
-def submissions_url(cik: str | int) -> str:
-    return f"{DATA_URL}/submissions/CIK{int(cik):010d}.json"

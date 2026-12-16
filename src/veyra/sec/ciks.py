@@ -135,13 +135,16 @@ def _monthly() -> pl.DataFrame:
     )
 
 
-def _fetch_names(client, cik: str) -> list[str]:
-    from veyra.sec.client import NotFound, submissions_url
+def submissions_page(client, name: str) -> dict:
+    """A submissions document (``CIK##########.json`` or an extra page), from the raw cache
+    ``SUBMISSIONS_DIR`` or EDGAR (cached there; ``{}`` when EDGAR has none)."""
+    from veyra.sec.client import DATA_URL, NotFound
 
-    path = SUBMISSIONS_DIR / f"CIK{cik}.json.gz"
+    name = name.removesuffix(".gz")
+    path = SUBMISSIONS_DIR / f"{name}.gz"
     if not path.exists():
         try:
-            body = client.get_bytes(submissions_url(cik))
+            body = client.get_bytes(f"{DATA_URL}/submissions/{name}")
         except NotFound:
             body = b"{}"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -149,7 +152,11 @@ def _fetch_names(client, cik: str) -> list[str]:
         tmp.write_bytes(gzip.compress(body))
         tmp.replace(path)
     with gzip.open(path, "rb") as fh:
-        doc = json.loads(fh.read())
+        return json.loads(fh.read())
+
+
+def _fetch_names(client, cik: str) -> list[str]:
+    doc = submissions_page(client, f"CIK{cik}.json")
     return [doc.get("name") or ""] + [f.get("name") or "" for f in doc.get("formerNames") or []]
 
 
