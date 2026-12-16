@@ -94,7 +94,7 @@ By an alpha we mean a score per stock per day: high means we expect the stock to
   - You may search the web for papers.
   - Don't run backtests, correlations or any analysis of returns, and don't look at results files other than the old results in your brief.
 - **Use only the data on your card.** If an idea needs another source, put it under "Cross-source ideas" at the end. A later agent works across sources.
-- **Use only information from before 2024**, as above.
+- **Use only information from before 2024**, as above. This applies to the literature too: don't open or rely on papers, working papers or articles first published in 2024 or later, since they may report how effects did after 2023. If a search shows one, ignore it.
 
 ## Output
 

@@ -102,12 +102,13 @@ Any holder crossing 5% of a company files a 13D (activist intent) or a 13G (pass
 
 **Timing:** use `known`, which is based on `accepted`. 13Ds must be filed within 10 days of crossing 5% (5 business days from 2024); `event_date` to `filed` measures how long the market was in the dark.
 
-## 4. N-PORT: monthly mutual-fund and ETF holdings and flows
+## 4. N-PORT: quarterly mutual-fund and ETF holdings, monthly flows
 
 **Short history: starts September 2019,** so only about four years fall in the research window. Signals from this source can't be tested before 2020, and the results will be noisier.
 
 **Tables:**
-- `clean/sec/nport_holdings/*.parquet`: one row per fund × month × security. Fields: `series_id`, `report_date`, `known`, `security_id`, `shares`, `value`, `pct_nav` (weight in the fund), `payoff` (long or short), `net_assets`.
+- **Only quarter-end holdings are public.** Funds report every month, but only the report for the last month of each fund's *fiscal* quarter is published; the other two months stay private. Fiscal quarters differ across funds, so report dates fall in every month, but each fund's holdings are seen four times a year. The flows of all three months of the quarter arrive with that report.
+- `clean/sec/nport_holdings/*.parquet`: one row per fund × fiscal quarter-end × security. Fields: `series_id`, `report_date`, `known`, `security_id`, `shares`, `value`, `pct_nav` (weight in the fund), `payoff` (long or short), `net_assets`.
 - `clean/sec/nport_funds.parquet`: one row per fund report, with total and net assets, monthly sales, reinvestment and redemption flows, and monthly returns.
 - `clean/sec/nport_flows.parquet`: one row per fund × month, with `net_flow` and `flow_rate`.
 - `clean/sec/nport_fit.parquet`: per security × month, **flow-induced trading**: the buying or selling that fund flows force on the stock, given who holds it (Lou 2012 style). Fields: `fit`, `fit_value`, `n_funds`.

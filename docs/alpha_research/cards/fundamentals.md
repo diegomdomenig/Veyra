@@ -195,7 +195,9 @@ From the SEC's Financial Statement and Notes data sets, which keep each fact's d
   - ASC 606 (2018) renamed deferred revenue to contract liabilities, changed balances on adoption and added `rpo`;
   - ASC 842 (2019) put operating leases on the balance sheet (`op_lease_liab`) and changed the lease-commitment table;
   - from 2018 the cash tag includes restricted cash;
-  - the 2017 tax act distorts tax items in late 2017 and 2018.
+  - the 2017 tax act distorts tax items in late 2017 and 2018;
+  - 2017-2018 presentation changes recast prior-period comparatives for most firms: tax effects of stock pay moved into operating cash flow (ASU 2016-09), cash-flow classification and restricted cash (ASU 2016-15 and 2016-18), and pension cost moved out of operating income (ASU 2017-07). Changes in `cfo` or `op_income` between first-reported and later vintages around these years are mostly mechanical, not news.
+  - Adoption follows each firm's fiscal year, not 1 January.
 - **Fallback tags mix close concepts** in a few items (`debt_current`, `intangibles`, `tax_payable`, gross or net inventory). Within a company the winning tag changes between consecutive periods in under 4% of cases for most items, 6-8% for `dna`, `interest_paid`, `asset_impairment`, `buyback_shares` and `lease_commitments`.
 - **Banks and insurers** don't tag current assets, current liabilities, cost of revenue or gross profit, and their "revenue" is not comparable to industrial firms'.
 - **Split basis.** First-reported EPS and share counts are in the share basis of their own date. Compare them across a split only after adjusting with the price data's split factors.
