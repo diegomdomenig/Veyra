@@ -98,10 +98,9 @@ C.register(
 
 def _nw1_short(p, c, hl):
     from veyra.research.alphas.dx import _ev_news as N
-    from veyra.research.alphas.dx.ev_news import ewsum
 
     x = C.cached(p, "nw1_flow_v1", lambda: N.news_drift_panel(p))
-    return E.bars(p, np.minimum(ewsum(x, float(hl)), 0.0))
+    return E.bars(p, np.minimum(E.ewsum(x, float(hl)), 0.0))
 
 
 C.register(
@@ -126,31 +125,9 @@ def news_mask(max_mat: np.ndarray, k8: np.ndarray, m: float) -> np.ndarray:
     return (np.nan_to_num(max_mat, nan=-1.0) >= m) | (np.nan_to_num(k8) > 0)
 
 
-def _rev_nonews(p, c, m):
-    from veyra.research.alphas import get
-    from veyra.research.alphas.dx import _ev_news as N
-
-    mm = C.cached(p, "nw2_mat_v1", lambda: N.materiality_panels(p))
-    k8 = C.cached(p, "k8_any_v1", lambda: N.k8_panel(p))
-    x = np.array(get(BASE).fn(p, c), dtype=np.float64, copy=True)
-    x[news_mask(mm[0], k8, float(m))] = np.nan
-    return x
-
-
-C.register(
-    "NWx4.10", "rev_material_mask",
-    f"{BASE} (peer-spread reversal) with names that have a Jev article of materiality >= m or "
-    "an 8-K known that session taken out of the book (fade only no-news moves; catalogue "
-    "section 4, interaction 10)",
-    "m", (1, 2, 3), 2, _rev_nonews, horizon="1d",
-)  # fmt: skip
-
-
-# The same news mask on two more of the library's 1-day peer-spread reversals, to see whether
-# the effect generalises (same grid; each its own trial).
-
-
 def _masked(base: str):
+    """Builder: alpha ``base`` with the names of ``news_mask`` set to NaN."""
+
     def build(p, c, m):
         from veyra.research.alphas import get
         from veyra.research.alphas.dx import _ev_news as N
@@ -162,6 +139,19 @@ def _masked(base: str):
         return x
 
     return build
+
+
+C.register(
+    "NWx4.10", "rev_material_mask",
+    f"{BASE} (peer-spread reversal) with names that have a Jev article of materiality >= m or "
+    "an 8-K known that session taken out of the book (fade only no-news moves; catalogue "
+    "section 4, interaction 10)",
+    "m", (1, 2, 3), 2, _masked(BASE), horizon="1d",
+)  # fmt: skip
+
+
+# The same news mask on two more of the library's 1-day peer-spread reversals, to see whether
+# the effect generalises (same grid; each its own trial).
 
 
 C.register(

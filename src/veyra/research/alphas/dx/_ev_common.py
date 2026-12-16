@@ -24,6 +24,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.research import ops
 from veyra.research.alphas.base import alpha
 from veyra.research.panel import Panel
 
@@ -155,17 +156,18 @@ def box(e: np.ndarray, h: int) -> np.ndarray:
 def hold(v: np.ndarray, h: int) -> np.ndarray:
     """Hold the latest value (NaN = no new value) for ``h`` sessions after it appears, 0 once
     it is older; a newer value replaces it."""
-    T, N = v.shape
-    out = np.zeros((T, N))
-    last = np.full(N, np.nan)
-    age = np.full(N, 10**9)
-    for t in range(T):
-        new = np.isfinite(v[t])
-        last[new] = v[t, new]
-        age[new] = 0
-        live = age < h
-        out[t, live] = last[live]
-        age += 1
+    return np.nan_to_num(ops.ffill(np.asarray(v, dtype=np.float64), h - 1))
+
+
+def ewsum(x: np.ndarray, hl: float) -> np.ndarray:
+    """Exponentially decayed sum along rows: s_t = 0.5^(1/hl) s_{t-1} + x_t (NaN as 0)."""
+    a = 0.5 ** (1.0 / hl)
+    x = np.nan_to_num(x)
+    out = np.empty_like(x)
+    s = np.zeros(x.shape[1])
+    for t in range(x.shape[0]):
+        s = a * s + x[t]
+        out[t] = s
     return out
 
 

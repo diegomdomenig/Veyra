@@ -16,6 +16,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _fn_data as D
 
 YEAR = 252
@@ -95,10 +96,6 @@ def _divs(p, c) -> dict[str, np.ndarray]:
     return {"raise": a[0], "init": a[1], "omit": a[2]}
 
 
-def _held(val: np.ndarray, h: int) -> np.ndarray:
-    return np.nan_to_num(ops.ffill(val, limit=h - 1))
-
-
 def div_change_drift(p, c, h: int) -> np.ndarray:
     d = _divs(p, c)
     r = d["raise"]
@@ -108,7 +105,7 @@ def div_change_drift(p, c, h: int) -> np.ndarray:
     ev[np.isfinite(r) & (r >= -0.10) & (r <= 0.15)] = 0.0  # an ordinary payment ends the hold
     ev[d["init"] > 0] = 1.0
     ev[d["omit"] > 0] = -1.0
-    return np.where(c.univ, _held(ev, h), np.nan)
+    return np.where(c.univ, E.hold(ev, h), np.nan)
 
 
 def div_raise_miss(p, c, h: int) -> np.ndarray:
@@ -121,7 +118,7 @@ def div_raise_miss(p, c, h: int) -> np.ndarray:
         expected = np.nanmedian(np.where(L > 0.005, L, np.nan), axis=0)
     ev = np.where(np.isfinite(r) & (raised >= 2), r - expected, np.nan)
     ev = np.where(np.isfinite(r) & ~np.isfinite(ev), 0.0, ev)  # other regular payments end the hold
-    return np.where(c.univ, _held(ev, h), np.nan)
+    return np.where(c.univ, E.hold(ev, h), np.nan)
 
 
 # --------------------------------------------------------------------------- SG3

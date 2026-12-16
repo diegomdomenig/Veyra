@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import warnings
 from collections.abc import Callable
 
 import numpy as np
@@ -97,6 +98,16 @@ def lay(p: Panel, df: pl.DataFrame, cols: list[str], date_col: str,
         a[r[ok], c[ok]] = v[ok]
         out[col] = a
     return out
+
+
+def z_own(x: np.ndarray, w: int = 63) -> np.ndarray:
+    """x against its own mean and deviation over the ``w`` rows before (not including) t."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        mu = ops.delay(ops.ts_mean(x, w, w // 2), 1)
+        sd = ops.delay(ops.ts_std(x, w, w // 2), 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(sd > 0, (x - mu) / sd, np.nan)
 
 
 def lag_known(x: np.ndarray, k: int = 1) -> np.ndarray:

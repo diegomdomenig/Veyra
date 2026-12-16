@@ -17,8 +17,6 @@ factor's signal z-scored across the universe, then averaged with equal weights.
 
 from __future__ import annotations
 
-import warnings
-
 import numpy as np
 import polars as pl
 
@@ -29,15 +27,6 @@ from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
-
-
-def _zown(x, w=63):
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        mu = ops.delay(ops.ts_mean(x, w, w // 2), 1)
-        sd = ops.delay(ops.ts_std(x, w, w // 2), 1)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            return np.where(sd > 0, (x - mu) / sd, np.nan)
 
 
 def _retail_parts(p, c):
@@ -57,7 +46,7 @@ def _retail_parts(p, c):
         ref = prev / split - div
         with np.errstate(invalid="ignore", divide="ignore"):
             r = np.where((ref > 0) & (last > 0), np.log(last / ref), np.nan)
-        return np.stack([_zown(share, 63), oib, r])
+        return np.stack([D.z_own(share, 63), oib, r])
 
     return c.get("fl_retail_parts", f)
 

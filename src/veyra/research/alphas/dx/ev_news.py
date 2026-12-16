@@ -17,18 +17,6 @@ from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _ev_news as N
 
 
-def ewsum(x: np.ndarray, hl: float) -> np.ndarray:
-    """Exponentially decayed sum along rows: s_t = 0.5^(1/hl) s_{t-1} + x_t (NaN as 0)."""
-    a = 0.5 ** (1.0 / hl)
-    x = np.nan_to_num(x)
-    out = np.empty_like(x)
-    s = np.zeros(x.shape[1])
-    for t in range(x.shape[0]):
-        s = a * s + x[t]
-        out[t] = s
-    return out
-
-
 def _resid(c):
     from veyra.research.alphas.rx import _event_build as EB
 
@@ -74,7 +62,7 @@ E.register(
 
 def _nw1(p, c, hl):
     x = E.cached(p, "nw1_flow_v1", lambda: N.news_drift_panel(p))
-    return E.bars(p, ewsum(x, float(hl)))
+    return E.bars(p, E.ewsum(x, float(hl)))
 
 
 E.register(

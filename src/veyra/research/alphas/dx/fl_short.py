@@ -16,8 +16,6 @@ verdict then reads the three rank cells and says so.
 
 from __future__ import annotations
 
-import warnings
-
 import numpy as np
 
 from veyra.research import ops
@@ -27,23 +25,13 @@ from veyra.research.alphas.dx import _fl_data as D
 GRIDS: dict[str, dict] = {}
 
 
-def _z_own(x: np.ndarray, w: int = 63) -> np.ndarray:
-    """x against its own mean and deviation over the ``w`` rows before (not including) t."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        mu = ops.delay(ops.ts_mean(x, w, w // 2), 1)
-        sd = ops.delay(ops.ts_std(x, w, w // 2), 1)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            return np.where(sd > 0, (x - mu) / sd, np.nan)
-
-
 def svr(p, c) -> np.ndarray:
     return c.get("fl_svr", lambda: D.svr(p))
 
 
 def svr_z(p, c) -> np.ndarray:
     """Abnormal SVR: z against the stock's own previous 63 sessions (as-of row)."""
-    return c.get("fl_svr_z", lambda: _z_own(svr(p, c), 63))
+    return c.get("fl_svr_z", lambda: D.z_own(svr(p, c), 63))
 
 
 # --------------------------------------------------------------------------- S2
@@ -191,7 +179,7 @@ EARNINGS = D.config.DATA_DIR / "clean" / "benzinga" / "earnings.parquet"
 def resid_z(p, c) -> np.ndarray:
     """Abnormal directional shorting: the S2 residual against its own previous 63 sessions
     (as-of row)."""
-    return c.get("fl_resid_z", lambda: _z_own(svr_resid(p, c), 63))
+    return c.get("fl_resid_z", lambda: D.z_own(svr_resid(p, c), 63))
 
 
 def expected_ea_rows(p) -> list[tuple[int, int]]:
