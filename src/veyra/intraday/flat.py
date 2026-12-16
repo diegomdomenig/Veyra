@@ -340,14 +340,28 @@ def _log(s: dict[str, Any], elapsed: float, total: int) -> None:
 
 
 def month_bars(
-    year: int, month: int, root: Path = FLAT_DIR, rest_root: Path = M.MINUTE_DIR
+    year: int,
+    month: int,
+    root: Path = FLAT_DIR,
+    rest_root: Path = M.MINUTE_DIR,
+    ids: Iterable[str] | None = None,
 ) -> pl.DataFrame:
     """The month's bars from both sources, with a ``source`` column: REST bars (which have
-    per-bar VWAP) for every (security, session) REST has, flat-file bars for the rest."""
+    per-bar VWAP) for every (security, session) REST has, flat-file bars for the rest.
+    ``ids``: only these securities (read in chunks to keep memory down)."""
     lo, hi = date(year, month, 1), (date(year, month, 28) + timedelta(days=4)).replace(day=1)
     fp = month_path(year, month, root)
-    flat = pl.read_parquet(fp) if fp.exists() else pl.DataFrame(schema=FLAT_SCHEMA)
+    keep_ids = None if ids is None else set(ids)
+    if not fp.exists():
+        flat = pl.DataFrame(schema=FLAT_SCHEMA)
+    elif keep_ids is None:
+        flat = pl.read_parquet(fp)
+    else:
+        sel = pl.Series(sorted(keep_ids), dtype=pl.String).implode()
+        flat = pl.scan_parquet(fp).filter(pl.col("security_id").is_in(sel)).collect()
     rest_files = sorted((rest_root / str(year)).glob("*.parquet"))
+    if keep_ids is not None:
+        rest_files = [f for f in rest_files if f.stem in keep_ids]
     if not rest_files:
         return flat
     rest = (

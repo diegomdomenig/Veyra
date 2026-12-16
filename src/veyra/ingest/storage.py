@@ -12,12 +12,18 @@ from typing import Any
 import polars as pl
 
 
-def write_parquet_atomic(df: pl.DataFrame, path: Path) -> None:
-    """Write to a temp file, then rename, so a crash never leaves a half-written file."""
+def write_parquet_atomic(
+    df: pl.DataFrame, path: Path, metadata: dict[str, str] | None = None
+) -> None:
+    """Write to a temp file, then rename, so a crash never leaves a half-written file.
+    ``metadata``: key-value pairs stored in the file footer (``pl.read_parquet_metadata``)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        df.write_parquet(tmp, compression="zstd")
+        if metadata:
+            df.write_parquet(tmp, compression="zstd", metadata=metadata)
+        else:
+            df.write_parquet(tmp, compression="zstd")
         _replace(tmp, path)
     finally:
         if tmp.exists():
