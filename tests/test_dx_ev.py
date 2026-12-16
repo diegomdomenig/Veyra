@@ -147,6 +147,35 @@ def test_silence_events(monkeypatch, tmp_path):
     assert ev["w"][0] == pytest.approx(2 / 3)
 
 
+def test_exercise_hold_counts_only_sales_in_the_window(monkeypatch, tmp_path):
+    """IN8: shares still held 30 days after a long-dated exercise. A sale by the same owner
+    outside the window must not matter (it used to drop the exercise altogether)."""
+    from veyra.research.alphas.dx import _ev_common as E
+    from veyra.research.alphas.dx import _ev_insider as I
+
+    def line(accn, owner, code, der, ad, td, shares, exp=None):
+        return {"accn": accn, "owner_cik": owner, "issuer_cik": "1", "form": "4",
+                "amendment": False, "known": td, "derivative": der, "code": code,
+                "acq_disp": ad, "trans_date": td, "expiration_date": exp, "shares": shares,
+                "price": 10.0}  # fmt: skip
+
+    d0, exp = date(2015, 3, 2), date(2020, 1, 1)
+    rows = []
+    for accn, owner in (("a", "A"), ("b", "B"), ("c", "C")):  # an exercise each
+        rows += [line(accn, owner, "M", True, "D", d0, 100.0, exp),
+                 line(accn, owner, "M", False, "A", d0, 100.0)]  # fmt: skip
+    rows.append(line("b2", "B", "S", False, "D", date(2014, 6, 2), 50.0))  # B: earlier sale
+    rows.append(line("c2", "C", "S", False, "D", date(2015, 3, 10), 40.0))  # C: in window
+    rows.append(line("c3", "C", "S", False, "D", date(2016, 3, 10), 40.0))  # C: after it
+    path = tmp_path / "trades.parquet"
+    pl.DataFrame(rows).write_parquet(path)
+    monkeypatch.setattr(I, "_path", lambda: path)
+    monkeypatch.setattr(E, "with_security", lambda df, cik_col="cik": df)
+    ev = I.exercise_hold_events(30, 365).sort("held_value")
+    assert ev["held_value"].to_list() == [600.0, 1000.0, 1000.0]  # C sold 40; A and B none
+    assert (ev["known"] == date(2015, 4, 4)).all()  # trans_date + 30 + 3
+
+
 def test_trait_panel_uses_only_past_outcomes(monkeypatch):
     from veyra.research.alphas.dx import _ev_insider as I
 
