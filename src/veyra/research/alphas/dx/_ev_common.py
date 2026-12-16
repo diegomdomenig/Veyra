@@ -2,7 +2,7 @@
 earnings, analysts, news, insiders (docs/daily_ideas/fundamental_alt.md).
 
 - :func:`cached` keeps a (T, N) float32 array on disk under
-  ``data/research/dx_ev/<panel key>/<name>.npy`` (names carry their own version tag), so
+  ``<research dir>/dx_ev/<panel key>/<name>.npy`` (names carry their own version tag), so
   evaluation workers build each heavy event panel once;
 - :func:`rows` / :func:`cols` / :func:`scatter` lay long event tables on the panel grid;
 - :func:`decay` / :func:`hold` turn event panels into held scores;
@@ -23,12 +23,12 @@ from collections.abc import Callable
 import numpy as np
 import polars as pl
 
-from veyra import config
 from veyra.research import ops
+from veyra.research import panel as P
 from veyra.research.alphas.base import alpha
 from veyra.research.panel import Panel
 
-ROOT = config.DATA_DIR / "research" / "dx_ev"
+ROOT = P.research_dir() / "dx_ev"  # per universe (data/research for the top 1000)
 FAMILY = "D"
 
 
@@ -42,10 +42,11 @@ def _key(p: Panel) -> str:
     return h.hexdigest()
 
 
-def cached(p: Panel, name: str, fn: Callable[[], np.ndarray]) -> np.ndarray:
-    """``fn()`` as a float32 (T, N) array (or stack), kept on disk per panel; read back as a
-    float64 copy. Put a version tag in ``name`` and bump it when ``fn`` changes."""
-    path = ROOT / _key(p) / f"{name}.npy"
+def cached(p: Panel, name: str, fn: Callable[[], np.ndarray], root=None) -> np.ndarray:
+    """``fn()`` as a float32 (T, N) array (or stack), kept on disk per panel under ``root``
+    (default ``ROOT``); read back as a float64 copy. Put a version tag in ``name`` and bump it
+    when ``fn`` changes."""
+    path = (root or ROOT) / _key(p) / f"{name}.npy"
     if not path.exists():
         a = np.asarray(fn(), dtype=np.float32)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -65,6 +66,20 @@ def cached(p: Panel, name: str, fn: Callable[[], np.ndarray]) -> np.ndarray:
         except (PermissionError, FileNotFoundError, ValueError, OSError):
             time.sleep(0.5)
     return np.load(path).astype(np.float64)
+
+
+def require_through(df: pl.DataFrame, col: str, p: Panel, what: str,
+                    slack_days: int = 10) -> pl.DataFrame:  # fmt: skip
+    """``df`` when its ``col`` (date or datetime) reaches the panel's last session within
+    ``slack_days``; raises otherwise. Tables built by other research rounds carry no date
+    range in their names: one that stops before the panel would leave its alphas silently
+    empty from its end on, so it must be rebuilt first."""
+    last = df[col].max() if df.height else None
+    end = p.dates[-1].astype("datetime64[D]")
+    if last is None or np.datetime64(str(last)[:10], "D") < end - np.timedelta64(slack_days, "D"):
+        raise RuntimeError(f"{what} ends {str(last)[:10]}, before the panel's last session "
+                           f"{end}: rebuild it to cover the panel")  # fmt: skip
+    return df
 
 
 # --------------------------------------------------------------------------- grid placement

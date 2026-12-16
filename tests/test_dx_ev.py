@@ -418,6 +418,21 @@ def test_premium_and_runup_ignore_releases_after_t():
     assert np.nonzero(pre)[0].tolist() == [x - 5, x - 4]
 
 
+def test_require_through_refuses_a_table_that_stops_early():
+    """Tables from other rounds (earnings paths, analyst headlines, typed 8-Ks) carry no
+    range: one that ends before the panel must be refused, not read as "no events"."""
+    from veyra.research.alphas.dx import _ev_common as E
+
+    p = _panel(T=60)  # 2015-01-01 .. 2015-03-25
+    ok = pl.DataFrame({"d": [date(2015, 1, 5), date(2015, 3, 20)]})
+    assert E.require_through(ok, "d", p, "t") is ok
+    with pytest.raises(RuntimeError, match="rebuild"):
+        E.require_through(pl.DataFrame({"d": [date(2015, 2, 2)]}), "d", p, "t")
+    ts = pl.DataFrame({"ts": [datetime(2015, 3, 24, 21)]}).with_columns(
+        pl.col("ts").dt.replace_time_zone("UTC"))  # fmt: skip
+    assert E.require_through(ts, "ts", p, "t").height == 1
+
+
 def test_resid_events_only_touches_event_names():
     from veyra.research.alphas.dx import _ev_common as E
 

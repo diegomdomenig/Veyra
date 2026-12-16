@@ -1,6 +1,6 @@
 """Daily (T, N) statistics of the 5-minute bars for the PX group's intraday ideas (M2, M3, M4,
 M7, M9, M11), computed in one pass over the bar years from 2011 to ``_px_util.LAST_IS_YEAR``
-(the panel's last year) and cached under ``data/research/dx_px/<panel key>/``
+(the panel's last year) and cached under ``<research dir>/dx_px/<panel key>/``
 (``_px_util.disk_cached``). Later years are never read: their rows are NaN.
 
 **Point in time.** Every statistic uses buckets 0-71 only (09:30-15:30; buckets 0-35 on

@@ -2,7 +2,7 @@
 ownership and relations ideas from docs/daily_ideas/market_relations.md.
 
 Every panel is (T, N) on the daily panel's rows (sessions) and columns (securities) and is
-cached as float32 ``.npy`` under ``data/research/dx_fl/<panel key>/`` (``VERSION`` is part of
+cached as float32 ``.npy`` under ``<research dir>/dx_fl/<panel key>/`` (``VERSION`` is part of
 the key, so a change to a builder starts a fresh folder).
 
 **Point in time.**
@@ -29,9 +29,10 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research import panel as P
 from veyra.research.panel import Panel
 
-ROOT = config.DATA_DIR / "research" / "dx_fl"
+ROOT = P.research_dir() / "dx_fl"  # per universe (data/research for the top 1000)
 VERSION = 1
 FINRA_DIR = config.DATA_DIR / "clean" / "finra" / "short_volume"
 NEWS_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"

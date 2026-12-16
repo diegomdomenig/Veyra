@@ -8,7 +8,7 @@ Quarter-level quantities (seasonal differences, ratios of several items) are com
 panel with ``fundamentals.asof`` (each session sees the latest period available by then,
 through every CIK the security filed under; a period older than 500 days is NaN).
 
-Arrays are cached as float32 ``.npy`` under ``data/research/dx_fn/<panel key>/`` (the key
+Arrays are cached as float32 ``.npy`` under ``<research dir>/dx_fn/<panel key>/`` (the key
 hashes the panel's dates and ids and ``VERSION``). Every array is point in time row by row:
 row t uses only inputs available by session t, so the in-sample rows never see later data.
 """
@@ -28,7 +28,7 @@ from veyra.research import panel as P
 from veyra.research.alphas.base import alpha
 from veyra.research.panel import Panel
 
-ROOT = config.DATA_DIR / "research" / "dx_fn"
+ROOT = P.research_dir() / "dx_fn"  # per universe (data/research for the top 1000)
 VERSION = 1
 
 

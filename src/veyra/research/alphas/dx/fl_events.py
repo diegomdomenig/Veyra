@@ -13,10 +13,13 @@ from veyra import config
 from veyra.research import ops
 from veyra.research import panel as P
 from veyra.research.alphas.base import price_tag
+from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
 EVENTS = config.DATA_DIR / "clean" / "sec" / "events.parquet"
+
+
 def text_peers(p):
     from veyra.research.alphas.rx import _sim_build as B
 
@@ -235,7 +238,7 @@ GRIDS["sp500_queue"] = D.grid(
 
 # --------------------------------------------------------------------------- F9
 
-F9_END = P.DEV_END  # offerings fetched up to the panel's last session
+F9_END = P.IS_END  # offerings read up to the in-sample end (ph.guard refuses later)
 F9_CACHE = D.ROOT / f"f9_offer_events_v1_{F9_END.year}.parquet"
 
 
@@ -256,6 +259,8 @@ def convertible_events(p) -> np.ndarray:
             e = r2_edgar.offering_events(date(2004, 1, 1), F9_END)
             F9_CACHE.parent.mkdir(parents=True, exist_ok=True)
             e.write_parquet(F9_CACHE)
+        # about four offerings a day: a month without any means the fetch stopped
+        E.require_through(e, "ts", p, "r2_edgar offering events", slack_days=31)
         ny = pl.col("ts").dt.convert_time_zone("America/New_York")
         e = (e.filter(pl.col("security") == "convertible")
              .with_columns(ny.dt.date().alias("d"), (ny.dt.hour() * 60 + ny.dt.minute()).alias("m"))

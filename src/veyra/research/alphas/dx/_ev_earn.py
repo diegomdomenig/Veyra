@@ -246,6 +246,7 @@ def reaction_split_panel(p, c) -> np.ndarray:
     part only."""
     pa = pl.read_parquet(PATHS_PATH, columns=["security_id", "session", "h_px", "c_px",
                                               "spy_h_px", "spy_c_px"])  # fmt: skip
+    E.require_through(pa, "session", p, "r2_earnings paths.parquet")
     pa = pa.unique(["security_id", "session"], keep="first")
     r = E.rows(p, pa["session"].to_numpy())
     j = E.cols(p, pa["security_id"].to_list())
