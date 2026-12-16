@@ -203,6 +203,28 @@ def test_fomc_cycle_week_uses_return_day(monkeypatch, tmp_path):
     assert wk[np.flatnonzero(d == np.datetime64("2015-03-23"))[0]] == 1
 
 
+def test_r4_betas_cover_the_sessions_after_the_last_statement(monkeypatch, tmp_path):
+    """R4's beta over the last n statement days applies from the session after the latest
+    statement until the next one, including after the panel's last statement (those rows
+    used to stay NaN), and never on the statement day itself."""
+    from veyra.research.alphas.base import Ctx
+    from veyra.research.alphas.dx import _fl_data as D
+    from veyra.research.alphas.dx import fl_calendar as F
+    from veyra.research.alphas.dx import fl_flow
+
+    p = _panel(T=60, N=3)
+    sd = p.dates[[5, 15, 25, 35]].astype("datetime64[D]").astype(object).tolist()
+    pl.DataFrame({"statement_date": sd}).write_parquet(tmp_path / "fomc.parquet")
+    monkeypatch.setattr(F, "MACRO", tmp_path)
+    tlt = np.random.default_rng(2).normal(0, 0.01, p.T)
+    monkeypatch.setattr(fl_flow, "etf_returns", lambda p_: {"TLT": tlt})
+    monkeypatch.setattr(D, "cached", lambda p_, name, fn: np.asarray(fn(), dtype=np.float64))
+    x = F._r4(p, Ctx(p), 2)
+    assert np.isnan(x[:16]).all()  # two statements are known from the session after row 15
+    assert np.allclose(x[16], x[25]) and not np.allclose(x[25], x[26])  # new beta from 26
+    assert np.isfinite(x[36:]).all()
+
+
 def test_two_hop_removes_first_order_and_self():
     from veyra.research import relations as R
     from veyra.research.alphas.dx import fl_links as L

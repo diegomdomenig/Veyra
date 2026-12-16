@@ -467,7 +467,7 @@ def _r4(p, c, n):
         rows = rows[np.isin(dates[rows], sd)]
         y = c.rel_lr
         out = np.full((p.T, p.N), np.nan)
-        for k in range(n, rows.size):
+        for k in range(n, rows.size + 1):  # rows.size: after the last statement
             use = rows[k - n : k]
             x = tlt[use]
             Y = y[use]
