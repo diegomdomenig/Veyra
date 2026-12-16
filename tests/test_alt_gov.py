@@ -230,14 +230,45 @@ def test_parse_zip_and_quarterly_amendment_replaces_original():
         .then(pl.col("expenses"))
         .otherwise(pl.col("income"))
         .alias("amount"),
+        (pl.col("self_select") == "Y").alias("self_filer"),
         pl.col("covered_lobbyists").list.len().alias("n_covered"),
     )
     df = nm.add_known(df, "filing_date")
     early = lb.quarterly(asof=date(2015, 5, 1), df=df)
-    assert early["amount"].to_list() == [1_030_000.0]
+    # the in-house expenses already include the outside firm's fee: not added again
+    assert early["amount"].to_list() == [1_000_000.0]
+    assert early["outside_amount"].to_list() == [30_000.0]
     late = lb.quarterly(df=df)
-    assert late["amount"].to_list() == [1_050_000.0]
+    assert late["amount"].to_list() == [1_000_000.0]
+    assert late["outside_amount"].to_list() == [50_000.0]  # the amendment replaced 30,000
     assert late["known"].to_list() == [date(2015, 6, 2)]
+
+
+def test_quarterly_takes_the_larger_of_inhouse_and_outside():
+    rows = [  # (senate_id, self_filer, amount): in-house below its outside firms' sum
+        ("9-9", True, 40_000.0), ("1-2", False, 30_000.0), ("3-4", False, 20_000.0),
+    ]  # fmt: skip
+    df = pl.DataFrame(
+        {
+            "security_id": ["BA@1"] * 3,
+            "report_year": [2015] * 3,
+            "quarter": [1] * 3,
+            "senate_id": [r[0] for r in rows],
+            "self_filer": [r[1] for r in rows],
+            "amount": [r[2] for r in rows],
+            "registrant": ["Boeing", "Firm A", "Firm B"],
+            "issue_codes": [["DEF"], ["TAX"], []],
+            "n_covered": [1, 2, 0],
+            "signed": [datetime(2015, 4, 10)] * 3,
+            "known": [date(2015, 4, 13)] * 3,
+        }
+    )
+    q = lb.quarterly(df=df)
+    assert q["amount"].to_list() == [50_000.0]
+    assert (q["inhouse_amount"][0], q["outside_amount"][0]) == (40_000.0, 50_000.0)
+    # a pure outside-firm client is unaffected
+    q = lb.quarterly(df=df.filter(~pl.col("self_filer")))
+    assert q["amount"].to_list() == [50_000.0] and q["inhouse_amount"].to_list() == [0.0]
 
 
 # --------------------------------------------------------------------------------------

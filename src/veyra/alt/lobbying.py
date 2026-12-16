@@ -42,9 +42,10 @@ self-filers the registrant name is tried too).
 
 **Use.** Amendments restate a report: for a quarter's spending keep, per (senate_id,
 report_year, quarter), the latest filing with ``known`` <= t. ``quarterly(asof=...)``
-does that and sums to security-quarters. ``senate_id`` is "registrant-client" in each
-source's own numbering, so an amendment filed after 2012 to a pre-2013 report does not
-replace the original (it is added).
+does that and sums to security-quarters, counting a client's outside firms' fees once (they
+are part of its own in-house expenses: see ``quarterly``). ``senate_id`` is
+"registrant-client" in each source's own numbering, so an amendment filed after 2012 to a
+pre-2013 report does not replace the original (it is added).
 """
 
 from __future__ import annotations
@@ -470,17 +471,24 @@ def build(matcher: nm.NameMatcher | None = None) -> pl.DataFrame:
 def quarterly(asof: date | None = None, df: pl.DataFrame | None = None) -> pl.DataFrame:
     """Lobbying amount per (security_id, report_year, quarter) as known at ``asof`` (default:
     everything): per registrant-client report the latest filing known by then (amendments
-    replace the original), summed over registrants. ``known`` is the date the last counted
-    filing became public."""
+    replace the original). ``amount`` is the larger of the client's own (in-house) expenses
+    and the sum of its outside firms' income: the LDA requires an in-house filer's expenses to
+    include what it pays outside firms, who also report that income, so adding the two counts
+    it twice (in 2012-2023 the in-house figure is at least the outside sum in 97% of the
+    quarters with both). The parts are kept as ``inhouse_amount`` and ``outside_amount``.
+    ``known`` is the date the last counted filing became public."""
     df = df if df is not None else pl.read_parquet(CLEAN)
     df = df.drop_nulls("security_id")
     if asof is not None:
         df = df.filter(pl.col("known") <= asof)
     latest = df.sort("signed").unique(["senate_id", "report_year", "quarter"], keep="last")
+    own = pl.col("self_filer").fill_null(False)
+    keys = ("security_id", "report_year", "quarter")
     return (
-        latest.group_by("security_id", "report_year", "quarter")
+        latest.group_by(*keys)
         .agg(
-            pl.col("amount").sum(),
+            pl.col("amount").filter(own).sum().alias("inhouse_amount"),
+            pl.col("amount").filter(~own).sum().alias("outside_amount"),
             pl.col("registrant").n_unique().alias("n_registrants"),
             pl.col("issue_codes")
             .list.explode(keep_nulls=False, empty_as_null=False)
@@ -489,5 +497,7 @@ def quarterly(asof: date | None = None, df: pl.DataFrame | None = None) -> pl.Da
             pl.col("n_covered").sum(),
             pl.col("known").max(),
         )
-        .sort("security_id", "report_year", "quarter")
+        .with_columns(pl.max_horizontal("inhouse_amount", "outside_amount").alias("amount"))
+        .select(*keys, "amount", pl.exclude(*keys, "amount"))
+        .sort(keys)
     )
