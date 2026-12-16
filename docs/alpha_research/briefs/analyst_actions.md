@@ -2,6 +2,10 @@
 
 *For the ideation agent covering **analyst actions**: rating changes, initiations and price targets parsed from Benzinga analyst headlines. Read the shared instructions and the data card first. Your output goes to `docs/alpha_research/ideas/analyst_actions.md` with ID prefix `AN`.*
 
+| Agent | Focus | Output file | ID prefix |
+|---|---|---|---|
+| AN | Analyst actions: rating changes, initiations, price targets, brokers | `docs/alpha_research/ideas/analyst_actions.md` | `AN` |
+
 ## What this data is good for
 
 Analyst actions are discrete, dated, signed opinions from named brokers. Published studies generally find that recommendation changes move prices and that the drift after them is stronger for small firms, for downgrades and for actions that are not just echoing other news. Our version is narrower than I/B/E/S (only what Benzinga reported, and no estimates), but it has two advantages:
@@ -51,7 +55,10 @@ These are starting points, not a checklist. Go well beyond them.
 ## Pitfalls specific to this data
 
 - **Old targets in headlines stop in late 2012.** Build target changes from the broker's previous `pt_new`, or specify a rule to read the teaser or body. Don't rely on `pt_old`.
-- **The cache stops at 2019.** The parsed table must be rebuilt through 2023; write theses on the fields, not on the cache.
+- **The cache stops at 2019-12-31.** The parsed table is being rebuilt through 2023, and the rebuild adds the rating level (buy, hold, sell; [decision 6](../decisions.md)). Write theses on the fields, not on the cache.
+- **Timing.** Scores are computed at 15:30 and filled at the close ([decision 1](../decisions.md)). An item published before 15:30 counts that session; the move from the open to 15:30 is usable, the close is not.
+- **Field semantics.** Rows with a broker but no action are target-only changes; `pt_dir` = 0 mixes "no target" with "unchanged". See the card.
+- **Naming.** Old `dx` ideas used the labels `AN1`-`AN4`. Round 2 alphas are named `r2_<id>_<name>` ([decision 7](../decisions.md)), so the IDs don't collide.
 - **Mix and format shifts.** "Maintains" items dominate from 2020; the headline format changes in 2021. Normalise counts within a date or against the stock's own history, and prefer cross-sectional comparisons.
 - **Duplicates.** Deduplicate on stock, broker and session.
 - **Splits.** Targets are in dollars as stated; split-adjust before comparing.

@@ -2,6 +2,10 @@
 
 *For the ideation agent covering **alternative data**: FDA actions, clinical trials, patents, federal contracts, lobbying, congressional trades and committees, and Wikipedia page views. Read the shared instructions and the data card first. Your output goes to `docs/alpha_research/ideas/alternative.md` with ID prefix `AL`.*
 
+| Agent | Focus | Output file | ID prefix |
+|---|---|---|---|
+| AL | Alternative data: FDA, trials, patents, contracts, lobbying, Congress, Wikipedia | `docs/alpha_research/ideas/alternative.md` | `AL` |
+
 ## What this data is good for
 
 These sources record things companies do, or that happen to them, outside their own filings and press: a regulator's decision, a trial's progress, an invention, a government contract, money spent on lobbying, a politician's trade, public attention. Each covers only part of the universe — health care for FDA and trials, innovators for patents, contractors for awards — so most signals are **sparse**: a score for the firms with events, zero or missing for the rest. Expect three families:
@@ -20,10 +24,10 @@ These are starting points, not a checklist. Go well beyond them.
 - How do prices react to approvals that were or weren't expected? Material approvals (new molecular entities, efficacy supplements) against routine ones; priority against standard review; first approval for a small firm against one more for a large one.
 - Generic approvals (ANDAs) against a brand: does the brand owner suffer after the first generics for its drug are approved?
 - Device clearances and approvals: does the pace of a firm's clearances against its own history say something about its product cycle?
-- Recalls: does a cluster of recalls, a Class I recall, or a recall of a top product predict trouble? Do competitors in the same product code benefit?
-- Adverse-event reports (FAERS): does a rise in serious reports for a firm's main brands, against its history and the quarter's total, lead returns? The data arrives about four months after the quarter.
-- Trials as a pipeline: late-stage trial counts, newly registered Phase 3 trials, results posted, trials stopped without a press release. Which point in time is safe for each? (See the pitfalls.)
-- Partnerships: a small firm whose trial gains a large-firm collaborator. Competing trials: firms with trials in the same condition — does one firm's approval, stop or result move its rivals?
+- Recalls: does a cluster of recalls, a Class I recall, or a recall of a top product predict trouble? Do competitors benefit? Recalls carry no product code, so competitors must be found through the firm's device clearances (`product_code`) or the recall text.
+- Adverse-event reports (FAERS): does a rise in serious reports for a firm's main brands, against its history and the quarter's total, lead returns? The data arrives about four months after the quarter, and covers only 13-21 companies a year.
+- Trials as a pipeline: late-stage trial counts, newly registered Phase 3 trials, results posted. Build on registration-time fields only ([decision 4](../decisions.md)); stop and completion dates are not usable.
+- Competing trials: firms with trials in the same condition. Does one firm's approval, new registration or posted result move its rivals? (Collaborator lists are today's, so partnership ideas are out.)
 
 **Innovation: patents**
 - Grant value: KPSS value relative to market cap, and grants in weeks with little news (old 1.10). What else marks a valuable grant: claims, forward citations received, citations from other firms, technology class?
@@ -55,16 +59,16 @@ These are starting points, not a checklist. Go well beyond them.
 
 - **Hindsight in name matching.** The alias tables were written in 2026 from knowledge of which subsidiaries and acquisitions existed. Treat `alias` matches with care, and propose an `exact`-only variant for theses where it matters.
 - **Today's version of the record.** FDA sponsors are current application holders. Trial phases, enrollment, sponsors and anticipated completion dates are as they read in 2026-12. Patent `cites_total` counts citations through 2024. Use only fields the card marks as point in time, or say why the hindsight is harmless.
-- **Late-dated trial events.** `completed` and `stopped` events are known only from the record's last update, which can be years after the change. A signal on them is tradable but slow; never use `primary_completion_date` as the known date.
+- **Trial stop and completion dates, and collaborator lists, are not point in time ([decision 4](../decisions.md)).** `completed`, `terminated`, `withdrawn` and `suspended` events are dated by the record's last update, and the rows with a timely date are selected by never having been edited again. Don't build ideas on them. The old `dx_trial_quiet_termination` rested on termination events; it is listed below for reference only.
 - **Assumed disclosure.** CRLs are dated on the assumption that companies disclosed them at once. Also, there are too few mapped CRLs for a stand-alone signal; combine them with other FDA events.
 - **Short or broken coverage.**
-  - DoD and USAspending: 2012-2021 only. Mark these theses as *short history*.
+  - DoD and USAspending: 2012-2021 only until the 2022-2023 re-pull ([decision 6](../decisions.md)). Mark these theses as *short history*.
   - Congressional trades: filings from 2014.
   - Wikipedia: former top-1,000 names only, and a definition break at 2015-05.
   - Recalls: from 2012-06.
 - **Sparse and concentrated portfolios.** FDA and trial signals touch 40-400 firms a year, nearly all in health care. After industry neutralisation the comparison is within health care only, and a day may hold only a few names. Say whether the score should be zero, missing or carried forward between events, and how long it is held.
 - **Scaling.** Award, patent and lobbying amounts mean little without the firm's size: scale by market cap or by the firm's own history.
-- **Event date against known date.** Most sources have no time of day. Use `known`.
+- **Event date against known date.** Most sources have no time of day, so an event can't be placed before or after 15:30 within its day. Use `known` (usually the session after the event date). The decision time is 15:30 of *t* ([decision 1](../decisions.md)).
 - **Licences.** Congressional trades are for private research only; don't copy rows into ideas.
 
 ## How the old library did here

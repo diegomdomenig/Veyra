@@ -2,6 +2,10 @@
 
 *For the ideation agent covering **macro, rates and ETFs**: FRED/ALFRED series with vintages, the release and FOMC calendar, Cboe volatility indexes, surveys and nowcasts, FINRA margin debt, and ETF returns from the daily bars. Read the shared instructions and the data card first. Your output goes to `docs/alpha_research/ideas/macro_etf.md` with ID prefix `MA`.*
 
+| Agent | Focus | Output file | ID prefix |
+|---|---|---|---|
+| MA | Macro, rates and ETFs | `docs/alpha_research/ideas/macro_etf.md` | `MA` |
+
 ## What this data is good for
 
 Macro data is the same for every stock on a given day. On its own it can only time the market, and **market timing is not what we want**: portfolios are dollar-neutral and neutralised to industry, beta, volatility and size. A thesis here must turn a common series into a **difference between stocks**. Three ways do that:
@@ -48,11 +52,11 @@ These are starting points, not a checklist. Go well beyond them.
 **Nowcasts and surveys**
 - GDPNow revisions, regional Fed surveys (Philadelphia, Empire, Dallas: activity, orders, prices paid) and SCE household expectations arrive monthly or more often. Which stocks are exposed to each, and do they move with a delay?
 - Prices-paid surveys and PPI against stocks with weak pricing power (cross-source if pricing power needs margins).
-- SPF forecast changes and disagreement as an uncertainty measure.
+- SPF forecast changes as news about the outlook. (Disagreement can't be measured: we hold only the SPF medians.)
 
 ## Pitfalls specific to this data
 
-- **Same-day closes are not known at 15:30.** That applies to ETF closes, Treasury yields, VIX and every other `close` series. Use *t*−1, or the 15:30 ETF price from the intraday summaries where it exists, and say which. Five old ideas in this area used the same-day ETF close and are now lagged a session in the 15:30 test: `dx_geo_segment_mom`, `dx_macro_shock_diffusion`, `dx_credit_to_equity`, `dx_inflation_beta_signed`, `dx_release_window_catchup`. Their old results below were measured with information not available at 15:30.
+- **Same-day closes are not known at 15:30** ([decision 1](../decisions.md)). That applies to ETF closes, Treasury yields, VIX and every other `close` series. Use earlier sessions' closes, or the 15:30 price of one of the 33 ETFs that have one (data card, section 6; [intraday card](../cards/intraday.md)), and say which. IEF, UUP, the style and country ETFs and VXX have no 15:30 price. Five old ideas in this area used the same-day ETF close and are now lagged a session in the 15:30 test: `dx_geo_segment_mom`, `dx_macro_shock_diffusion`, `dx_credit_to_equity`, `dx_inflation_beta_signed`, `dx_release_window_catchup`. Their old results below were measured with information not available at 15:30.
 - **Revisions.** Always read release series through `asof`. A value first printed in month *m* and revised later must be used as first printed until the revision is published. Backfilled history before a series' first vintage holds revised values; prefer strict mode for releases.
 - **Weekly FX.** FRED's daily FX rates arrive a week at a time. Use currency ETFs for daily moves.
 - **Credit spreads.** The ICE BofA OAS series start in 2023-12. Use Moody's `DBAA`/`BAA10Y` or HYG minus IEF.

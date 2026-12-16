@@ -2,6 +2,10 @@
 
 *For the ideation agent covering **insider trades**: SEC Forms 3, 4 and 5. Read the shared instructions and the data card first. Your output goes to `docs/alpha_research/ideas/insider_trades.md` with ID prefix `IN`.*
 
+| Agent | Focus | Output file | ID prefix |
+|---|---|---|---|
+| IN | Insider trades: Forms 3, 4 and 5 | `docs/alpha_research/ideas/insider_trades.md` | `IN` |
+
 ## What this data is good for
 
 Insiders (officers, directors and 10% owners) know their company better than anyone, and they must report most trades in its shares within two business days. The data says who traded, in which role, what kind of transaction it was, how much they held afterwards, whether the trade was under a pre-set plan, and when the market learned of it. The trades themselves are few: about 6,700 filings a year with a purchase and 33,000 with a sale across our issuers. Most lines are grants, option exercises and tax withholding, which carry little information alone but say a lot about what is routine.
@@ -50,9 +54,11 @@ These are starting points, not a checklist. Go well beyond them.
 
 ## Pitfalls specific to this data
 
-- **Use `known`, not `trans_date`.** The market learns of a trade a few days after it happened; late filings are known only when filed.
+- **Use `known`, not `trans_date`.** Scores are computed at 15:30 and filled at the close ([decision 1](../decisions.md)). The market learns of a trade a few days after it happened; late filings are known only when filed.
 - **Double counting.** Amendments re-report whole forms: filter on `amendment`. Related owners (a fund and its sponsor) can each file for the same shares. Lines are not executions: count filings or sum value.
-- **`plan_fn` also fires on "not pursuant to a 10b5-1 plan".** The 2023 checkbox (`aff10b5one`) is outside the pre-2023 years.
+- **`shares_after` is per account, not per insider**, and on derivative lines it counts options, not shares. Shares and prices are not split-adjusted. See the card.
+- **`plan_fn` also fires on "not pursuant to a 10b5-1 plan"** (rarely: under 1% of 10b5-1 footnotes sampled). The 2023 checkbox (`aff10b5one`) is outside the pre-2023 years. Footnote text is not in the clean tables.
+- **No papers from 2024 or later.** As the shared instructions say, don't open or rely on papers, working papers or articles first published in 2024 or later, even if a search shows one; they may report how insider effects did after 2023.
 - **Most lines are noise for a signal.** Grants (`A`), exercises (`M`), withholding (`F`) and conversions dominate. Say which codes a thesis uses.
 - **Seasonality around earnings.** Most firms let insiders trade only in a window after earnings, so grants, vests and sales cluster there. Separate an insider signal from the earnings calendar; combinations with the earnings surprise go under "Cross-source ideas".
 - **Track records need history.** Data starts in 2006, so in 2012 a track record has at most six years. Say how a thesis treats insiders with little history.
@@ -71,6 +77,18 @@ Old results were for the top 1,000, in-sample 2012-2019. "Best gross" is the bes
 - The strongest row, `dx_rev_pending_mask` (1.64), used insider trades as one input among several (with filings, earnings dates and links), not as the main signal.
 
 Ranks 1,001-2,000 are new: small-cap insider purchases are where the literature finds the strongest effects, so purchases deserve another look there.
+
+**How the old ideas were built** (`src/veyra/research/alphas/dx/_ev_insider.py` and `_ev2_insider.py`; all use original Form 4s only, non-derivative lines, dated at `known`):
+- *Purchases* (`dx_insider_buy_drift`): open-market `P` lines summed per filing and owner; kept if worth at least $250,000 ($100,000 for a CEO or CFO title), not plan-flagged, and not by a pure 10% holder.
+- *Sell cluster* (`dx_insider_sell_cluster`): non-plan `S` sales by officers or directors from direct holdings that sold at least 20% of the holding (shares sold / (shares sold + `shares_after`)).
+- *Silence* (`dx_insider_silence`): a routine seller (or buyer) traded in calendar month M in each of the three previous years; silent if no such trade in month M is known by the fifth session of month M+1, while still active at the issuer.
+- *Routine against opportunistic* (`dx_insider_opportunistic`): Cohen, Malloy and Pomorski's classification from the three previous calendar years.
+- *Short-horizon insiders* (`dx_insider_horizon`): sign × (1 − |net past trading| / gross past trading), over at least three earlier filings.
+- *Exercise and hold* (`dx_insider_exercise_hold`): `M` exercises of options with more than a year to expiry, net of the same owner's `S` and `F` in the next 30 days.
+- *Plan red flags* (`dx_insider_plan_redflag`): plan adoption dates parsed from 10b5-1 footnotes in the raw zips; flagged when the first plan sale came within 30 days of adoption.
+- *Gifts* (`dx_insider_gift_timing`): `G` dispositions by officers or directors worth at least $1M and 5% of the holding.
+
+A new thesis may reuse these building blocks; a different construction of the same idea is welcome, an unchanged copy is not.
 
 ### The 21 old ideas that used insider trades data
 

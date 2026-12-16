@@ -1,0 +1,84 @@
+# Round 2: decisions before implementation
+
+Settled with the owner after the ideation round (2026-12-16). Implementing agents follow these; they override the cards, briefs and catalogues where they differ.
+
+## 1. Timing: the 15:30 snapshot
+
+- A score for session *t* is computed at 15:30 ET (12:30 on early closes) and filled at the close of *t*.
+- Day *t* is cut at 15:30: open, high, low, volume and VWAP over 09:30-15:30, the last trade before 15:30 as the price, and the return so far (close of *t*−1 to 15:30). The open of *t* and the overnight return into it are usable.
+- The minute bars are the canonical source (they cover the top 2,000 in every year); the tick-trade features only check them. These are built directly from the minute bars, never by subtracting from the daily bar: daily volume covers the calendar day including extended hours and is about 17% above the sum of the minute bars (mostly the NYSE closing auction, which is in the daily bar but in no minute bar), so the two definitions don't mix.
+- Compare like with like: day *t*'s partial-session numbers against the same 09:30-15:30 window on earlier days, not against full-day bars. About 77% of regular-session minute volume trades by 15:30.
+- Sessions before *t* keep their full daily bars.
+- Events (news, filings and so on) count if public by 15:30 of *t*.
+- Anything needing data after 15:30 (closing auction, other instruments' closes) is used one session later.
+- A stock with no trade by 15:30 has no snapshot that day.
+- Enforced by a look-ahead test: changing day *t*'s close or full-day bar must not change the score for *t*.
+
+## 2. Benzinga consensus
+
+- Not point-in-time. Records edited more than two years after the release disagree with SEC first-reported EPS far more often (8-17% vs about 27% from 2015 on), and show about 4 points more exact meets and fewer beats within the same year. Edits rewrote values; we can't tell whether the consensus, the actual or both changed.
+- Consensus surprise stays, but every consensus-based alpha must also hold on records last edited within 30 days of the release, and on 2019-2023 alone. If the edge comes mostly from late-edited records, it is treated as look-ahead and dropped.
+- Don't filter the live signal on `updated_after_days`: it is known only today. Use it for diagnosis only.
+- Pair every consensus surprise with a consensus-free one: the seasonal change from SEC first-reported numbers, and the announcement-day reaction.
+
+## 3. Filing text for ranks 1001-2000
+
+- Text was fetched only for companies ever in the old top 1,000, so the lower half is a biased sample until the SEC extension is complete.
+- No text alpha is tested before the extension finishes. Before testing, verify that text exists for every company ever in the top 2,000, including delisted ones.
+
+## 4. Clinical-trial look-ahead
+
+- Stop and completion dates and collaborator lists are today's records, not point-in-time. Drop ideas that rest on them.
+- Keep trial ideas built on registration-time fields: registration and start dates, phase, enrollment, sponsor.
+- Point-in-time history (ClinicalTrials.gov change records) is possible later if trial ideas prove useful.
+
+## 5. Evaluation: two neutralisations
+
+- Every alpha is evaluated twice: the default (industry plus beta, volatility and size) and industry only.
+- Alphas whose thesis is itself a style (risk-premium type: low volatility, low beta, idiosyncratic volatility and the like) are judged on the industry-only version. All others are judged on the default, with industry-only shown beside it.
+- A much higher industry-only result means the edge is a style exposure.
+- When a stock leaves the universe at the monthly rebalance, its score is blank and the position closes.
+
+## 6. Data to rebuild or add (after the current downloads)
+
+- Rebuild through 2023: analyst actions (now also keeping the rating level: buy, hold, sell), the intraday-derived event tables, the Benzinga earnings table (8-K release times for the new names), the company-link graphs and the old caches.
+- Segments and share classes for the top 2,000 come with the SEC extension.
+- Re-pull government contracts for 2022-2023.
+- Index membership: the S&P 500 change events (from 2005) and their point-in-time membership estimate, and the Russell reconstitution dates, already exist; they go on the cards. Russell 1000/2000 membership is estimated from our own market-cap ranking on each year's rank day (`rank_day` in `events_russell.parquet`; late April to mid-May in most years, not the end of May as first written).
+- A new intraday data card covers the minute bars, the trade features and the 15:30 snapshot fields of decision 1.
+- Card and brief corrections raised by the ideation agents are made now.
+
+## 7. Naming
+
+- Each new alpha is named `r2_<id>_<name>` from its catalogue entry, ID lower-cased: `r2_xs1_rev_quiet_union`. Grid variants keep the usual suffix: `r2_xs1_rev_quiet_union__w5`.
+- Conditioners are named the same way and kept in a separate list (inputs for the later model, not alphas to trade). Where a catalogue's conditioner IDs lack the file's prefix, add it: `C1` in px_momentum becomes `r2_pmc1_<name>`, `K1` in fu_structure becomes `r2_fsk1_<name>`, `CN1` in filings_text becomes `r2_ftcn1_<name>`.
+- The catalogues keep their IDs as written. Their conditioners are:
+
+| Catalogue | Conditioner IDs | Count |
+|---|---|---|
+| alternative | ALC1-ALC24 | 24 |
+| analyst_actions | ANC1-ANC17 | 17 |
+| cross_source | XSC1-XSC16 | 16 |
+| earnings | EAC1-EAC18 | 18 |
+| filings_events | FLC1-FLC16 | 16 |
+| filings_text | CN1-CN16 | 16 |
+| fu_changes | FCc1-FCc15 | 15 |
+| fu_levels | FQC1-FQC18 | 18 |
+| fu_structure | K1-K16 (table) | 16 |
+| insider_trades | INC1-INC16 | 16 |
+| institutional_holdings | OWC1-OWC16 | 16 |
+| links_comovement | LCc1-LCc18 | 18 |
+| links_economic | LE81-LE93 (numbered like theses) | 13 |
+| macro_etf | MAC1-MAC22 | 22 |
+| news | NWC1-NWC18 | 18 |
+| px_momentum | C1-C25 | 25 |
+| px_risk | PRC1-PRC20 | 20 |
+| px_short | PSC1-PSC17 | 17 |
+| px_stat_arb | PA83-PA98 (numbered like theses) | 16 |
+| short_selling | SHC1-SHC18 | 18 |
+| **Total** | | **355** |
+
+## 8. Lobbying amounts (fixed in b3eae01)
+
+- `lobbying.quarterly()` no longer adds a client's in-house expense report to its outside firms' income reports: the in-house figure already includes those fees. `amount` is the larger of the two, and both parts are kept (`inhouse_amount`, `outside_amount`).
+- The old sum overstated the 2012-2023 total by 27%, and by a median 36% where both kinds of report exist. No alpha used it.

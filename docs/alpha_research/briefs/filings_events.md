@@ -60,12 +60,12 @@ These are starting points, not a checklist. Go well beyond them.
 - A running count of warning events per firm, as a distress score.
 
 *New listings*
-- IPOs and spin-offs: the first year of trading, lock-up expiries (exact, parsed dates), spin-off parents against spin-offs.
-- A new listing enters the universe only after a monthly rebuild, so think about the stock's age when it enters.
+- IPOs and spin-offs: how a listing's origin shapes its second and later years. There is no field linking a spin-off to its parent.
+- **A new listing enters the universe only after about a year** (240 bars in the last 252 sessions). Its first year, and its lock-up expiry, are never tradable on the stock itself; use them as history, as conditioners or for peers.
 
 *Index events*
-- S&P 500 additions and deletions from announcement to effective date and after. The well-known effect has shrunk; what is left, and where (announcement day, run-up, reversal after the effective date)?
-- Russell reconstitution: the dates are known in advance, but there is no membership list. Can rank-day membership be approximated from point-in-time market cap, and does the June calendar matter for stocks near a boundary?
+- S&P 500 additions and deletions from announcement (`known`) to effective date and after. The well-known effect has shrunk; what is left, and where (announcement day, run-up, reversal after the effective date)? A point-in-time membership estimate exists (card section 3).
+- Russell reconstitution: the dates are known in advance. Membership is estimated from our own market-cap ranking on the rank day (decision 6; card section 3). What happens to stocks predicted to cross the 1000/2000 boundary, from rank day to effective date and after?
 
 *Dividends and splits*
 - The declaration-to-ex window, ex-day and pay-date effects, initiations, omissions, cuts, large raises, special dividends, and a missed regular raise. Declaration dates exist only from about 2013.
@@ -98,15 +98,17 @@ These are starting points, not a checklist. Go well beyond them.
 
 ## Pitfalls specific to this data
 
-- **Time of day.** Most filings are accepted after 15:30 and are usable only at the next session. Use `known`, never `filed`.
+- **Time of day.** Scores are computed at 15:30 and filled at the close ([decision 1](../decisions.md)). Most filings are accepted after 15:30 and are usable only at the next session. Use `known`, never `filed`.
 - **Earnings day overlaps everything.** Many 7.01 and 8.01 items, and the earnings release, come on the earnings day. Say how a thesis separates its effect from the earnings surprise.
 - **Rows are not filings.** One 8-K with three items gives three rows. Count `accn` when measuring frequency.
 - **Heuristic roles.** `role`, `side` and the merger-proxy side are inferred. Say how a thesis tolerates errors.
 - **Item 5.02 does not say who left.** Without 8-K text (not available this round) you cannot tell a CEO from a director.
 - **Form 144** is usable only in 2023. **Merger terms** cover 2012-2019 well and stop in 2021.
-- **S&P `trade_day` uses hindsight** (picked by volume). Time trades from `known` and `last_before`. Russell has dates only.
+- **S&P `trade_day` uses hindsight** (picked by volume), and so does the calendar's `sp_change` flag. Time trades from `known` and `last_before`. The S&P change table is usable from 2007. Russell membership is our own estimate, valid only near the 1000/2000 boundary.
+- **8-K `report` is the earliest event of the filing**, as typed by the filer; in the text tables an 8-K's `period` is that event date, not a fiscal quarter.
 - **Dividends:** before 2013, most dividends are known only at the ex-date. Vendor labels such as "special" are a 2026 snapshot.
-- **Text coverage is thin in ranks 1,001-2,000** (about 42% have a parsed 10-K). Say which half a text thesis needs.
+- **Text coverage in ranks 1,001-2,000 is thin and biased** (about 42% have a parsed 10-K, and only names once in the old top 1,000 were fetched). No text alpha is tested until the SEC extension covers every company ever in the top 2,000 ([decision 3](../decisions.md)). Say which half a text thesis needs.
+- **Earnings-release text:** only the first EX-99 of each 8-K is parsed (usually the release, not always), and section text has no table or emphasis markers.
 - **Hindsight in word lists.** Don't pick topics because they became important later (for example, themes that took off after 2023). The Loughran-McDonald lists themselves include some words added after the filing.
 - **Missing sections.** Item 3 and 10-Q risk factors are often cross-references or one line. "Not found" is a parsing outcome, not news.
 - **Acquired firms leave.** Targets stop trading at the close of a deal; their final returns are in the bars, but holding periods end early.

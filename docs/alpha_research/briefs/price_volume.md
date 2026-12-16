@@ -75,10 +75,14 @@ These are starting points, not a checklist.
 - **Microcaps at the bottom of the universe** produce extreme returns from small trades. Winsorise or rank, and say how.
 - **Bid-ask bounce.** One-day reversal on closing prices partly measures the bounce, not mispricing. VWAP-based versions are cleaner; say which you mean.
 - **Known factors are everywhere here.** Name the closest one (short-term reversal, momentum, low volatility, MAX, size) and say what is new.
+- **Day *t* is cut at 15:30** ([decision 1](../decisions.md)). A one-day idea on day *t* uses the 15:30 snapshot (price, range, volume and VWAP over 09:30-15:30; [intraday card](../cards/intraday.md)), not the daily bar of *t*. The open of *t* and the overnight return are usable. "Where the close sits in the range" becomes where the 15:30 price sits in the 09:30-15:30 range, and partial-day volume is compared with the same window on earlier days.
+- **Low-risk ideas and neutralisation** ([decision 5](../decisions.md)). The default neutralisation removes beta, volatility and size, so a low-risk *level* can't show up there. Style theses are judged on the industry-only version.
 
 ## How the old library did here
 
 Old results were for the top 1,000, in-sample 2012-2019. "Best gross" is the best variant's gross Sharpe; "Median gross" is the median over its variants. Read them as a rough map, not a target.
+
+**Timing of the old results.** They were decided and filled at the same close, using the whole of day *t*. One-day ideas (reversal, lead-lag, close location, close against VWAP, the `rx_stat_lagbeta_*` family that multiplies by *today's* market, industry or peer return) were measured with information not available at 15:30, so they overstate what is possible now.
 
 - **Strongest: short-horizon ideas.** Continuation of daily factor moves, where the close sits in the range, gated reversals, weekday seasonality, close-to-VWAP reversal, PCA residual reversion, lagged-beta lead-lag. Best variants reached about 1.0-2.0.
 - **Weak:** classic 12-1 momentum, residual momentum and industry momentum (about 0.5), and the low-risk family (betting against beta 0.4, MAX 0.7).
@@ -91,31 +95,31 @@ The larger universe and the 2020-2023 years may change this: small caps are wher
 | Old idea | What it tested | Other data | Horizon | Best gross | Median gross | Variants |
 |---|---|---|---|---|---|---|
 | `dx_factor_daily_continuation` | yesterday's factor move, today |  | 1-3d | 2.04 | 1.50 | 6 |
-| `clv_5d` | Close-vs-VWAP, CLV, candle body |  | 1-3d | 1.53 | 1.53 | 1 |
+| `clv_5d` | Minus the 5-session mean close location in the day's range (CLV) |  | 1-3d | 1.53 | 1.53 | 1 |
 | `dx_rumor_fade` | takeover rumours that go nowhere | News, SEC filings & text | 2w | 1.49 | 1.42 | 6 |
 | `dx_ac_gated_rev` | The stock's own recent autocorrelation regime |  | 1-5d | 1.47 | 1.00 | 6 |
-| `rx_stat_lagbeta_ind` | Attention-gap catch-up | Peer & link graphs | 1d | 1.45 | 1.45 | 1 |
+| `rx_stat_lagbeta_ind` | Attention-gap catch-up |  | 1d | 1.45 | 1.45 | 1 |
 | `dx_weekday_seasonality` | the same weekday, year after year |  | 1d | 1.40 | 1.25 | 6 |
 | `dx_weekday_seasonality_d_demean` | the same weekday, year after year |  | 1d | 1.30 | 1.30 | 1 |
 | `seasonality` | Return seasonality |  | 1m | 1.30 | 1.30 | 1 |
 | `rev_close_vwap` | Close-vs-VWAP end-of-day pressure |  | 1d | 1.28 | 1.28 | 1 |
-| `rx_stat_coint` | Lead-lag and information propagation | Peer & link graphs | 2w | 1.28 | 1.28 | 1 |
-| `rx_stat_pcpeer_rev1` | Lead-lag and information propagation | Peer & link graphs | 1d | 1.27 | 1.27 | 1 |
+| `rx_stat_coint` | Lead-lag and information propagation |  | 2w | 1.28 | 1.28 | 1 |
+| `rx_stat_pcpeer_rev1` | Lead-lag and information propagation |  | 1d | 1.27 | 1.27 | 1 |
 | `tug_21d` | Overnight/intraday tug-of-war intensity |  | 1m | 1.19 | 1.19 | 1 |
 | `dx_news_price_divergence` | news the price ignored | News, LLM scores | 2w | 1.13 | 1.01 | 6 |
 | `dx_factor_seasonality` | seasonality at the industry and style level |  | 1m | 1.11 | 0.95 | 6 |
 | `pca_s` | Better residual engines |  | 1-2w | 1.09 | 1.09 | 1 |
 | `pca_s_id` | Intraday-only, VWAP-based residual reversal |  | 1-2w | 1.04 | 1.04 | 1 |
 | `rev_1d` | Minus today's return (baseline daily reversal) |  | 1d | 1.04 | 1.04 | 1 |
-| `rx_stat_ll_sic` | Price-learned lead-lag graph | Peer & link graphs | 1w | 1.02 | 1.02 | 1 |
+| `rx_stat_ll_sic` | Price-learned lead-lag graph |  | 1w | 1.02 | 1.02 | 1 |
 | `rev_id_21d` | Intraday-only, VWAP-based residual reversal |  | 1m | 0.99 | 0.99 | 1 |
-| `rx_stat_lagbeta_peer` | Attention-gap catch-up | Peer & link graphs | 1d | 0.99 | 0.99 | 1 |
+| `rx_stat_lagbeta_peer` | Attention-gap catch-up |  | 1d | 0.99 | 0.99 | 1 |
 | `dx_ea_resid_reaction` | the reaction the numbers do not explain | Earnings calendar & estimates | 1m | 0.95 | 0.66 | 6 |
-| `rx_stat_attn_rev1` | Attention-gap catch-up | Peer & link graphs | 1d | 0.95 | 0.95 | 1 |
+| `rx_stat_attn_rev1` | Attention-gap catch-up |  | 1d | 0.95 | 0.95 | 1 |
 | `dx_insider_sell_cluster` | discretionary selling by several officers | Insider trades | 2m | 0.94 | 0.65 | 6 |
 | `ivol` | Idiosyncratic volatility (−) |  | 1m | 0.94 | 0.94 | 1 |
 | `rev_21d` | Minus the 21-session return (classic 1-month reversal) |  | 1m | 0.94 | 0.94 | 1 |
-| `rx_stat_pcpeer_ou` | Lead-lag and information propagation | Peer & link graphs | 1w | 0.94 | 0.94 | 1 |
+| `rx_stat_pcpeer_ou` | Lead-lag and information propagation |  | 1w | 0.94 | 0.94 | 1 |
 | `rx_event_eanewsz_newsbz_63` | Earnings-announcement spillovers | Peer & link graphs, News | 1-3m | 0.90 | 0.90 | 1 |
 | `pca_s_vwap` | Intraday-only, VWAP-based residual reversal |  | 1-2w | 0.89 | 0.89 | 1 |
 | `dx_analyst_down_drift` | unprompted downgrades | Analyst actions, Earnings calendar & estimates | 2w | 0.87 | 0.78 | 6 |
@@ -133,7 +137,7 @@ The larger universe and the 2020-2023 years may change this: small caps are wher
 | `dx_aday_beta_gate` | beta is paid on announcement days | Macro, rates & ETFs | 1d | 0.79 | 0.76 | 6 |
 | `dx_auction_horizon_rev_d_plain` | Passive share and index membership |  | 1-5d | 0.79 | 0.79 | 1 |
 | `rev_volume_5d` | Volume-conditioned reversal |  | 1w | 0.79 | 0.79 | 1 |
-| `rx_stat_peer_mom` | Correlation-peer momentum leg | Peer & link graphs | 1m | 0.79 | 0.79 | 1 |
+| `rx_stat_peer_mom` | Correlation-peer momentum leg |  | 1m | 0.79 | 0.79 | 1 |
 | `mom_id_12m` | Overnight vs intraday momentum ("tug of war") |  | 1-12m | 0.78 | 0.78 | 1 |
 | `strev_turnover` | Turnover-conditioned reversal / short-term momentum |  | 1m | 0.77 | 0.77 | 1 |
 | `rev_5d` | Weekly Lehmann reversal, five staggered tranches |  | 1w | 0.74 | 0.74 | 1 |
@@ -146,11 +150,11 @@ The larger universe and the 2020-2023 years may change this: small caps are wher
 | `dx_hi52_cross_event` | the first cross of a 52-week extreme |  | 1-4w | 0.66 | 0.28 | 6 |
 | `dx_ea_surprise_high` | consensus surprise from the announcement + Surprise x 52-week high | Earnings calendar & estimates | 1m | 0.63 | 0.40 | 6 |
 | `rev_vwap_5d` | Intraday-only, VWAP-based residual reversal |  | 1w | 0.63 | 0.63 | 1 |
-| `rx_stat_peer_mom_xown` | Correlation-peer momentum leg | Peer & link graphs | 1m | 0.63 | 0.63 | 1 |
+| `rx_stat_peer_mom_xown` | Correlation-peer momentum leg |  | 1m | 0.63 | 0.63 | 1 |
 | `dx_downside_tail_beta` | downside beta, tail beta and coskewness |  | 3-12m | 0.62 | 0.38 | 6 |
 | `rx_event_eanews_tnic3_42` | Earnings-announcement spillovers | Peer & link graphs, Earnings calendar & estimates | 1-4w | 0.62 | 0.62 | 1 |
 | `dx_left_tail_mom` | persistence of left-tail losses |  | 1m | 0.61 | 0.52 | 6 |
-| `rx_stat_lagbeta_mkt` | Attention-gap catch-up | Peer & link graphs | 1d | 0.61 | 0.61 | 1 |
+| `rx_stat_lagbeta_mkt` | Attention-gap catch-up |  | 1d | 0.61 | 0.61 | 1 |
 | `frog` | Frog-in-the-pan (information discreteness) |  | 3-12m | 0.60 | 0.60 | 1 |
 | `rx_event_shock_newsbz_1` | Event-conditioned propagation | Peer & link graphs, News | 1d | 0.54 | 0.54 | 1 |
 | `dx_latent_factor_mom` | momentum in the factors the book is not neutral to |  | 1m | 0.53 | 0.29 | 6 |
@@ -194,3 +198,8 @@ The larger universe and the 2020-2023 years may change this: small caps are wher
 | `dx_overnight_beta` | betas on jumps and on the overnight return |  | 1-3m | −0.32 | −0.46 | 6 |
 | `dx_prospect_value` | salient past returns and prospect-theory value |  | 1-12m | −0.34 | −0.60 | 6 |
 | `tug_12m` | Overnight vs intraday momentum ("tug of war") |  | 1-12m | −1.03 | −1.03 | 1 |
+
+**Notes on the table** (checked against the code after the ideation round):
+- **`rx_stat_*` are price-only.** Their graphs (correlation peers, PCA-residual peers, within-SIC lead-lag, cointegrated pairs, lag betas) are learned from returns, SIC codes and trade counts alone. They used to be tagged "Peer & link graphs"; they need no link data.
+- **`clv_5d`** is minus the 5-session mean close location value, ((close − low) − (high − close)) / (high − low). It has no VWAP or candle-body term.
+- **Missing from the table: `dx_vol_of_vol`** (V3 in `px_vol.py`): minus the standard deviation of log daily realised variance, from 5-minute bars to 15:30, over 32, 63 or 126 sessions, ranked or z-scored; horizon 1 month; 6 variants. It is tagged as intraday data, so it was left out above. Its old result is not listed here.

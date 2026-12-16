@@ -2,6 +2,10 @@
 
 *For the ideation agent covering **earnings releases**: the Benzinga calendar (dates, times, consensus and actual EPS and revenue) and SEC 8-K item 2.02 release times. Read the shared instructions and the data card first. Your output goes to `docs/alpha_research/ideas/earnings.md` with ID prefix `EA`.*
 
+| Agent | Focus | Output file | ID prefix |
+|---|---|---|---|
+| EA | Earnings releases: surprises, timing, before and after the release | `docs/alpha_research/ideas/earnings.md` | `EA` |
+
 ## What this data is good for
 
 The earnings release is the main scheduled information event in a stock's year. It happens four times a year at a time known to the minute. This data tells you:
@@ -56,9 +60,10 @@ These are starting points, not a checklist. Go well beyond them.
 
 ## Pitfalls specific to this data
 
-- **Release timing.** Use `known_best`, or the 8-K's `known`. A release after 15:30 counts from the next session; most after-close releases on day *t* are usable only at *t*+1. Before 2015 Benzinga's times are often missing or wrong.
+- **Release timing.** Scores are computed at 15:30 and filled at the close ([decision 1](../decisions.md)). Use `known_best`, or the 8-K's `known`. A release after 15:30 counts from the next session; most after-close releases on day *t* are usable only at *t*+1. Before 2015 Benzinga's times are often missing or wrong. For a pre-open release on day *t*, the overnight return into *t*'s open and the move to 15:30 are usable; the close of *t* is not.
 - **Smaller half before 2015.** Until the Benzinga table is rebuilt, its 8-K match is missing for most releases by ranks 1,001-2,000. Take the date from the SEC filing index for those.
-- **Consensus is a single stored value, not a history.** There are no revisions, no analyst counts, no dispersion. Pre-2015 records were often edited years later. Don't build ideas that need the consensus as it moved before the release.
+- **Consensus is a single stored value, not a history, and not point in time ([decision 2](../decisions.md)).** There are no revisions, no analyst counts, no dispersion. Pre-2015 records were often edited years later, and late-edited records disagree with SEC first-reported EPS far more often. Don't build ideas that need the consensus as it stood before the release. Every consensus-based alpha will also be tested on records edited within 30 days of the release and on 2019-2023 alone, and paired with a consensus-free surprise (`eps_sue`, `revenue_sue`, the announcement reaction). Don't filter on `updated_after_days`.
+- **Split-adjusted EPS.** `*_raw` values are not whole cents where a later split was undone; one- or two-cent beat ideas should use records with `split_after` = 1 or compare on the same basis (see the card).
 - **No point-in-time calendar.** `date_status` and the scheduled future dates are as of the download. Expected dates must come from past releases only.
 - **Splits.** Use the `*_eps_raw` columns whenever EPS is compared with a price or across time.
 - **2012 is partial.** Records cover about 55-66% of member-quarters, consensus about a third. Dense from 2013.

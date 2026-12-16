@@ -5,7 +5,8 @@
 > **Coverage note.**
 > - The stored edge files (section 1) were rebuilt for the top 2,000 on 2026-12-16.
 > - The graphs built from filing text (customers in section 1; competitors, supply chain and text similarity in section 2) depend on the filing-text table. It currently covers about 1,600 companies a year (the companies ever in the top 1,000) and is being extended to the top 2,000.
-> - The research-code graphs of section 2 haven't been built for the top 2,000 yet. Their sizes below come from the top-1,000 build and are marked so.
+> - The research-code graphs of section 2 haven't been built for the top 2,000 yet. Their sizes below come from the top-1,000 build and are marked so. That build's caches (`data/research/rx_*`) end in December 2021. They are rebuilt through 2023 for the top 2,000 after the current downloads ([decision 6](../decisions.md)).
+> - **Text links for ranks 1,001-2,000.** Until the filing-text extension is complete, the text-built graphs barely reach the smaller half: its firms appear mostly as names in larger firms' filings, not as filers. Text was fetched only for companies ever in the old top 1,000, so the lower half is a biased sample. No text-graph alpha is tested before the extension finishes ([decision 3](../decisions.md)).
 >
 > Structure, fields and timing rules are final. Counts are approximate and will grow.
 
@@ -14,6 +15,8 @@
 - **A link is an edge** `src_id → dst_id` with a `weight`: "`dst` is a peer of `src`". Edges are directed rows; symmetric kinds list both directions.
 - **Nodes** are securities that were ever universe members. When a graph is used on a session, both ends are restricted to that session's members.
 - **Same company.** Two share classes of one company (same CIK) are never linked.
+- **Decision time ([decision 1](../decisions.md)).** A score for session *t* is computed at 15:30 ET (12:30 on early closes) and filled at the close of *t*. An edge counts for *t* if it was public by 15:30 of *t* (`known` on or before *t*). Day *t*'s own prices, for the stock and its peers, come only from the 15:30 snapshot (see the [intraday card](intraday.md)): the open of *t*, the overnight return into it and the return from the close of *t*−1 to 15:30 are usable. Earlier sessions use full daily bars.
+  - **Old one-day results used same-close timing.** The old `rx_` and `dx_` link ideas computed the score from session *t*'s close and filled at that same close. Their one-day results (`rx_*_1d`, `rx_*_rev1*`, `rx_news_peer1`, `rx_own_press_*1`, `rx_stat_lagbeta_*`) are not comparable with 15:30 timing.
 - **When an edge becomes usable** (`known`): every edge table has `period` (the end of the data window the edge was built from) and `known` (the first session a 15:30 decision may use it). On session *t*, use the latest period whose `known` is on or before *t*. Never use `period`.
 - **Staleness.** The toolkit drops a graph whose latest usable period is too old (`veyra.links.graph.MAX_AGE_DAYS`):
   - 45 days for SIC and news graphs;
@@ -25,6 +28,7 @@
   - the CUSIP map for 13F.
 
   Who a name refers to uses hindsight; when the link was public does not.
+- **Hindsight in the cleaning rules too.** The text graphs (2a, 2b) drop aliases by rules fitted on the whole history: the hand blacklists (`_supply_build.BLACKLIST`, `MANUAL_BLOCK`; `_comp_build.BAN`) were written by reading the most frequent matches over all years, and the common-word filters count how often a word is written in lower case over all scanned filings (`_supply_build.common_words`) or over a sample of 10-Ks from 2006, 2010, 2014 and 2018 (`_comp_build.word_stats`). No date or value leaks, but which links exist in early years is shaped by later filings.
 - **What travels along links.** Linked firms' returns, volume and price-derived events come from the price card and are part of this cluster. Events from other sources (earnings, news events, analyst actions, insider trades) are cross-source.
 - **Research window.** 2012-2023. Earlier data may be used for lookbacks. Nothing from 2024 on may be used.
 
@@ -65,7 +69,9 @@
 - `customer`:
   - `customer` (the name as written), `percent`, `accn`;
   - `rule`: how the name matched, `exact` (83%), `prefix` or `tokens`;
-  - `score`.
+  - `score`;
+  - `pct_imputed`: the percent was missing and set to the 10% threshold (no edge in the current file).
+- **Unmatched customers.** The edges hold only customers matched to our securities. The table behind them, `clean/sec/text/major_customers.parquet`, holds every disclosure: 8,173 rows from 10-Ks and 10-KTs, with `cik`, `accn`, `form`, `filed`, `known` (as the edges), `period`, `fiscal_year`, `customer` (as written), `pct` (percent of revenue), `combined` (the percent covers several customers together; 8% of rows), `section` and `sentence`. Of 7,170 distinct customer names checked (`clean/links/customer_matches.parquet`, field `status`), 2,968 matched a security, 3,894 matched nothing (private and foreign firms), 288 are not companies (governments, agencies, "Customer A") and 20 are ambiguous. So customer concentration, government dependence and the number of major customers can be measured for every filer with text, not only for matched pairs.
 
 **Caps.** `news_*`, `own13f` and `tnic3` keep each source's 100 heaviest edges per period. `sic` keeps every same-SIC2 pair.
 
@@ -83,6 +89,7 @@
 **Caveats per kind:**
 - **`news_bz`** coverage dips in 2018-2021 (0.62-0.68 in 2019-2021). Benzinga's ticker lists are each article's current version (edits after 2012 are rare).
 - **`news_massive`** is usable in the research window only from 2022: Massive's archive is nearly empty before April 2021.
+- **Massive's per-ticker `sentiment` is unusable.** It is null for every article before 2024-07-02 (checked on `clean/news/massive_article_tickers.parquet`), so a signed co-mention graph from it cannot be built in 2012-2023.
 - **`own13f`** is nearly complete: almost every pair of stocks shares some active holder, so weights matter more than whether an edge exists.
 - **`tnic3`:**
   - TNIC year *t* is built from 10-Ks for fiscal years ending in *t*, so it is usable only from July of *t*+1. In the research window the latest usable year is 2022, from July 2023.
@@ -152,6 +159,7 @@ These graphs are built on demand by the relationship-alpha builders in `src/veyr
 | any mention | 789 | 6.2 |
 
 - **Mega-caps dominate.** Large tech and pharma firms are named by the most filers, so peer means lean on a few names.
+- **Mention table** (`rx_comp/mentions.parquet`): one row per 10-K × named security × context, about 203k rows in the top-1,000 build (filings known 2004-01 to 2021-12). Fields: `accn`, `cik`, `src_id` (filer), `dst_id` and `dst_company` (named firm), `alias` (the alias that matched), `known`, `period` (fiscal period), `form`, `ctx` (0 `sent`, 1 `list`, 2 `block`, 3 `other`), `n_comp` (sentences naming it in a competition context), `n_all` (all sentences naming it), `n_lines`, `sections` (`1`, `1A` or `1,1A`). In that build 25% of rows are `sent`, 3% `list`, 5% `block` and 67% `other`.
 
 ### 2b. Supply chain and partners from filing text (`_supply_build.py`, cache `rx_supply`)
 
@@ -187,6 +195,14 @@ These graphs are built on demand by the relationship-alpha builders in `src/veyr
 | `cocust` | 6,076 | 445 |
 | `comp` | 2,571 | 643 |
 
+- **Mention table** (`rx_supply/resolved.parquet`): one row per mention, about 330k rows in the top-1,000 build (filings known 2004-01 to 2021-12). Fields:
+  - `cik`, `accn`, `form_type` (10-K or 10-Q), `known`, `section` (10-K `1`, `1A`, `7`; 10-Q `I-2` MD&A, `II-1A` risk factors), `sid` (sentence number within the section);
+  - `src_id` (filer), `dst_id` and `company` (named firm), `key` (the alias), `kind` (full name or leading words), `common` (the alias is a common word, kept only in a sentence naming two other companies);
+  - `cls` (class of the nearest keyword: `c`, `s`, `p`, `k`), `rel` (what the named firm is to the filer: `cust` 30%, `supp` 12%, `part` 24%, `comp` 34%), `flags` (every keyword class in the sentence), `single` (only one class in the sentence; 89% of rows);
+  - `pct`: true if the sentence contains "%" or "percent" (8% of rows). A flag only; the number is not parsed;
+  - `snippet`: up to 120 characters either side of the name's position, 240 at most. The keyword that triggered the scan is not stored and may lie outside the snippet.
+- Rows by section: 10-K Item 1 36%, Item 1A 14%, Item 7 10%; 10-Q MD&A 22%, risk factors 19%.
+
 ### 2c. 10-K text similarity (`_sim_build.py`, cache `rx_sim`)
 
 - **Our own monthly TNIC-like graph.** At every month end, each company's latest 10-K known by then (at most 15 months old) enters.
@@ -201,6 +217,8 @@ These graphs are built on demand by the relationship-alpha builders in `src/veyr
   - `risk`: risk factors;
   - `rd`: technology paragraphs, a cheap proxy for technology links.
 - **Out-of-industry option.** A graph can keep only peers outside the source's 2- or 3-digit SIC.
+- **First graph: month end 2009-12** (`_sim_build.FIRST_MONTH`). There are no `rx_sim` edges before December 2009, although the filing text starts in 2004. Lookbacks over graph history lose 2009-2011.
+- **Which document is in force:** `rx_sim/docs.parquet` (`cik`, `accn`, `known`, `doc`) lists every 10-K that entered, so the month a firm's document changed can be read from it.
 - **Coverage:** about 897 names a day (top 1,000).
 - **Compared with TNIC-3:** no July lag, monthly updates, and it reaches past 2023.
 - **Pseudo-conglomerates** (Cohen-Lou without segment data):
@@ -210,6 +228,7 @@ These graphs are built on demand by the relationship-alpha builders in `src/veyr
 ### 2d. Common ownership and shared blockholders (`_own_build.py`, cache `rx_own`)
 
 - **Positions:** 13F positions of both eras (text filings to 2013-Q1, XML after). Each quarter is public on its snapshot date, the 2nd session after the 45-day deadline.
+- **Only ever-member securities are kept.** `rx_own/positions.parquet` stores a filer's positions only in securities that were ever universe members. `rx_own/filers.parquet` keeps, per filer and quarter, `npos` (positions over all securities), `aum` (the reported total), `hhi` (Herfindahl of weights) and `turnover`. So a holder's AUM is complete, but its book's return or implied flow from the cached positions covers only part of the portfolio. There is no "share of AUM covered" column; it can be computed as the sum of cached `value` over `aum`.
 - **Filer classes:**
   - `active`: at most 500 positions;
   - `passive`: over 1,000 positions;
@@ -240,7 +259,8 @@ These graphs are built on demand by the relationship-alpha builders in `src/veyr
   - weight by article weight or by PMI;
   - peers kept per name: 10-25;
   - optionally without same-SIC2 pairs.
-- **Also:** a per-session count of articles naming each firm.
+- **Also:** a per-session count of articles naming each firm (`_news_build.news_counts`), from `clean/benzinga/news_tickers.parquet` (`id`, `security_id`, `known`, `n_tickers`).
+- **What is in scope here.** Article counts are attention measures and the raw material of the co-mention graph, so this cluster may use them: to build and weight graphs, to measure a firm's or a pair's attention, and as conditioners. An idea whose signal is a peer's article *as an event* (news about *j* on day *t* moves *i*) overlaps with the news cluster: mark it so it isn't tested twice. Anything about what an article says (channels, text, tone) is cross-source (section 4).
 
 ### 2f. Price-learned graphs (`_stat_build.py`, computed from the panel)
 
@@ -279,13 +299,20 @@ Any per-stock panel (returns, volume, a price-derived event) can be averaged ove
 
 From the price card:
 - daily returns (market-residual returns are the usual input), volume, dollar volume and the overnight/intraday split;
+- day *t*'s 15:30 snapshot for every stock (price, return from the close of *t*−1, partial-session volume; [intraday card](intraday.md)), so a one-day link idea can use the peers' move up to 15:30 on *t*;
 - 2-digit SIC industry;
 - point-in-time market cap, for weighting peers by size.
 
 Events derivable from prices (return shocks, volume shocks, gaps, 52-week highs) may travel along links within this cluster. Events from other sources need a cross-source idea:
 - earnings announcements and surprises;
-- news events;
+- news events defined by what an article says (channels, text); plain article counts are in scope (section 2e);
 - analyst actions;
 - insider trades;
 - short interest;
 - 8-K items.
+
+## 5. Open questions
+
+- **Coverage of the research graphs on the top 2,000** is unknown until they are rebuilt (decision 6). Small stocks have fewer articles and fewer 13F holders with at most 500 positions, so `press`, shared-blockholder and research-news coverage in ranks 1,001-2,000 may be well below the top-1,000 figures above.
+- **`mcap_proxy` in the research builder.** The stored `own13f` edges carry the flag (18-26% of 2012-2023 edges); whether `_own_build` should carry it too is not settled.
+- **Ticker order in Benzinga articles** does not mark the main subject (see the news card), so subject and bystander can't be told apart from the ticker list.

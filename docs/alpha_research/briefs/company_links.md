@@ -82,7 +82,7 @@ These are starting points, not a checklist.
 **Both focuses**
 - Horizon: one-day propagation, one-to-four-week catch-up, one-to-twelve-month peer momentum. Say which.
 - The smaller half of the universe (ranks 1,001-2,000) should follow more slowly; say where you expect the effect.
-- Price-derived events travelling along links are in scope: return shocks, volume shocks, gaps, 52-week highs. Events from other sources (earnings, news events, analyst actions, insider trades) go under "Cross-source ideas"; several of the old library's spillover ideas were of that kind.
+- Price-derived events travelling along links are in scope: return shocks, volume shocks, gaps, 52-week highs. Events from other sources (earnings, news events defined by channel or content, analyst actions, insider trades) go under "Cross-source ideas"; several of the old library's spillover ideas were of that kind. Plain article counts are in scope as attention (card 2e).
 
 ## Pitfalls specific to this data
 
@@ -95,8 +95,10 @@ These are starting points, not a checklist.
   - always use `known`, never `period`;
   - TNIC year *t* is usable only from July of *t*+1;
   - FIC stops being usable in early 2018;
-  - `news_massive` is usable only from 2022;
+  - `news_massive` is usable only from 2022; Massive's per-ticker `sentiment` is empty before 2024-07 and can't be used;
+  - our own text-similarity graphs (card 2c) start at the 2009-12 month end;
   - 10-K-based graphs change once a year per firm, at the filing's acceptance.
+- **Text links in the smaller half.** Filing text covers only companies ever in the old top 1,000 until the SEC extension finishes, so text-built graphs barely reach ranks 1,001-2,000 and their coverage there is a biased sample ([decision 3](../decisions.md)).
 - **Graph changes as events** must be dated at the `known` of the filing or month end that changed the graph, not at the fiscal period.
 - **Coverage differs widely.** Per day, about 60-90 member suppliers have a 10%-customer edge, and about 1,800-1,900 members have SIC peers. A sparse graph leaves most stocks without a signal. Say how a missing value is filled: zero, or a fallback graph.
 - **Hubs and density.**
@@ -104,13 +106,17 @@ These are starting points, not a checklist.
   - SIC and 13F graphs are nearly complete.
 
   Normalise by degree, cap hubs, or use top-*k* cuts, and say which.
-- **Hindsight in identities.** Name and gvkey matching use the full history; backfilled SIC codes (`pit` false) use hindsight. Hoberg-Phillips data is the current vintage.
+- **Hindsight in identities.** Name and gvkey matching use the full history; backfilled SIC codes (`pit` false) use hindsight. Hoberg-Phillips data is the current vintage. The alias blacklists and common-word filters of the text graphs were also set on the full history (card, General rules).
 - **Related entities.** Parent and subsidiary or tracking stocks can look like peers (`shared_text` in TNIC). Two share classes of one company are never linked.
 - **Mergers.** A link to a firm being acquired carries deal news, not business news. Say whether to drop pending targets (needs another source) or accept the noise.
 
 ## How the old library did here
 
 Old results were for the top 1,000, in-sample 2012-2019. "Best gross" is the best variant's gross Sharpe; "Median gross" is the median over its variants. Read them as a rough map of what has been tried, not as a target. Most used other data too, shown in the "Other data" column.
+
+**Old results used same-close timing.** The old library computed each score from session *t*'s close and filled at that same close. Round 2 decides at 15:30 and fills at the close ([decision 1](../decisions.md)), so the one-day results below (`_1d`, `rev1`, `peer1`, lag betas) overstate what is reachable. A one-day link idea now uses the peers' move up to 15:30 on *t* from the 15:30 snapshot, or the full bars to *t*−1, and should say which.
+
+**The "What it tested" column is the old theme label**, not always a description. The `rx_sim_txt_*` ideas use our own monthly 10-K text graph (card 2c), not Hoberg-Phillips TNIC, and several of them are one-day lead-lag or spread-reversal ideas, not momentum.
 
 **Most old link ideas (the `rx_` ones) were tested as a single variant.** Their best and median are the same number, so they were not checked across lookbacks. The `dx_` ideas had six variants each.
 
@@ -150,7 +156,7 @@ The larger universe should help propagation ideas, since small, less-followed fi
 | `dx_rev_material_mask` | Reversal x materiality | News, LLM scores, SEC filings & text | 1d | 2.41 | 2.38 | 6 |
 | `rx_sim_txt_leadlag_xown` | Text-based (TNIC) peer momentum | SEC filings & text | 1d | 2.29 | 2.29 | 1 |
 | `rx_sim_txt_rev1_vs` | Text-based (TNIC) peer momentum | SEC filings & text | 1d | 2.21 | 2.21 | 1 |
-| `rx_supply_comptext_sprev1` | Text-based (TNIC) peer momentum | SEC filings & text | 1d | 2.18 | 2.18 | 1 |
+| `rx_supply_comptext_sprev1` | One-day reversal of the own-minus-competitors spread; competitors named in the supply-chain text scan (card 2b) | SEC filings & text | 1d | 2.18 | 2.18 | 1 |
 | `rx_comp_spread_1d` | Lead-lag and information propagation | SEC filings & text | 1d | 1.97 | 1.97 | 1 |
 | `rx_news_rev1_nonews` | News co-mention momentum | News | 1d | 1.91 | 1.91 | 1 |
 | `rx_news_rev1_attn` | News co-mention momentum | News | 1d-1w | 1.89 | 1.89 | 1 |
@@ -245,4 +251,4 @@ The larger universe should help propagation ideas, since small, less-followed fi
 | `rx_event_rating_own13f_63` | Lead-lag and information propagation | Institutional ownership, Analyst actions | 1-3m | 0.19 | 0.19 | 1 |
 | `dx_rival_deal_spillover` | rivals of acquisition targets | SEC filings & text | 1-6m | 0.14 | 0.09 | 6 |
 | `dx_peer_short_flow` | shorting in a stock's peers | Short selling, Intraday bars & trades | 1-3m | −0.11 | −0.32 | 6 |
-| `dx_two_hop_peers` | peers of peers |  | 1-3m | −0.13 | −0.24 | 6 |
+| `dx_two_hop_peers` | peers of peers, on the top-10 business-text graph (card 2c) | SEC filings & text | 1-3m | −0.13 | −0.24 | 6 |

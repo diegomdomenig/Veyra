@@ -2,6 +2,10 @@
 
 *For the ideation agent covering **short selling**: FINRA daily short-sale volume, FINRA short interest, FINRA weekly ATS volume and SEC fails-to-deliver. Read the shared instructions and the data card first. Your output goes to `docs/alpha_research/ideas/short_selling.md` with ID prefix `SH`.*
 
+| Agent | Focus | Output file | ID prefix |
+|---|---|---|---|
+| SH | Short selling: daily short volume, short interest, ATS volume, fails-to-deliver | `docs/alpha_research/ideas/short_selling.md` | `SH` |
+
 ## What this data is good for
 
 Short sellers are, on average, informed and patient, and shorting is costly and constrained. This data shows short selling at three speeds:
@@ -66,10 +70,10 @@ These are starting points, not a checklist. Go well beyond them.
   - fails-to-deliver: 2-6 weeks after settlement;
   - ATS: 3-5 weeks after the week.
 
-  Always use `known`, never the trade, settlement or week date.
+  Always use `known`, never the trade, settlement or week date. The decision time is 15:30 of *t* ([decision 1](../decisions.md)); day *t*'s own prices come from the 15:30 snapshot.
 - **Short history.** Short interest covers 2018-2023 and ATS 2022-2023. Their results will be noisy and can't be split cleanly into 2012-2019 and 2020-2023. Say so in the thesis.
 - **Fails-to-deliver:**
-  - a missing row means zero fails, except in the two missing half-months (2019-10 first half and 2023-08 second half), where it means no data;
+  - a missing row means zero fails, except in the two missing half-months (2019-10-01 to 10-14 and 2023-08-15 to 08-31), where it means no data. Mask these by file period, not by calendar-day counts (card, section 4);
   - `quantity` is a balance, not a daily flow;
   - fails arise on long sales too.
 - **Revisions.** Short interest and ATS rows are FINRA's latest versions; a few were revised after first publication.
@@ -86,7 +90,7 @@ Old results were for the top 1,000, in-sample 2012-2019. "Best gross" is the bes
 - **Weak or negative: crossovers and calendar ideas.** Shorting on news days (0.36), before earnings (0.19), in a stock's peers (−0.11) and before ex-dividend dates (−0.18).
 - **Strongly negative: a weekday pattern in heavily shorted names** (`dx_short_weekend`, −1.45 best, −1.47 median). It worked consistently in the opposite direction to the one predicted.
 
-### The 13 old ideas that used short selling data
+### The 14 old ideas that used short selling data
 
 | Old idea | What it tested | Other data | Horizon | Best gross | Median gross | Variants |
 |---|---|---|---|---|---|---|
@@ -103,3 +107,6 @@ Old results were for the top 1,000, in-sample 2012-2019. "Best gross" is the bes
 | `dx_arb_net_position` | hedge-fund holdings minus short interest (thin sample) | Institutional ownership | 1-3m | −0.12 | −0.20 | 6 |
 | `dx_short_exdiv_cover` | covering ahead of ex-dividend dates | Dividends & index events | 1-2w | −0.18 | −0.61 | 6 |
 | `dx_short_weekend` | weekday pattern in heavily shorted names |  | 1d | −1.45 | −1.47 | 6 |
+| `dx_rule201_trigger` | Rule 201 trigger (15:30 low ≥10% below the previous close) against near misses (8-10%), held 1-4 sessions | Intraday bars & trades | 1-2d | not listed | not listed | 6 |
+
+`dx_rule201_trigger` (in `src/veyra/research/alphas/dx/fl_short.py`) was tagged to the intraday cluster in the old catalogue, so it was missing here. It was evaluated (six variants, in the registry), but its result was not copied into this brief.

@@ -2,6 +2,10 @@
 
 *For the ideation agent that runs **after** the single-source agents. It works across all data sources. Read the shared instructions first. This agent has no data card of its own: it reads every card in `docs/alpha_research/cards/`. Your output goes to `docs/alpha_research/ideas/cross_source.md` with ID prefix `XS`.*
 
+| Agent | Focus | Output file | ID prefix |
+|---|---|---|---|
+| XS | Combinations of two or more data sources, after the single-source agents | `docs/alpha_research/ideas/cross_source.md` | `XS` |
+
 ## How this agent differs
 
 The shared instructions say "use only the data on your card". For this agent that becomes **"use any data on any card"**, with one condition: every thesis must need at least two sources, and must say why the combination tells you more than either source alone.
@@ -40,6 +44,21 @@ These are starting points, not a checklist.
 **Conditioning by environment**
 - Firm-level signals scaled by attention, uncertainty, liquidity or crowding measured from another source. Each single-source agent listed conditioners; combine them here.
 
+## Data facts settled after ideation
+
+[`decisions.md`](../decisions.md) overrides the cards where they differ. For combinations, these matter most:
+
+- **Timing ([decision 1](../decisions.md)).** Scores are computed at 15:30 of *t* and filled at the close. Day *t*'s own prices, volume and VWAP come from the 15:30 snapshot (see the [intraday card](../cards/intraday.md)); the open of *t* is usable. Other instruments' closes (ETFs, yields) on *t* are usable only from *t*+1. Old one-day results below were measured with same-close timing, so they overstate what is possible at 15:30.
+- **Consensus is not point in time ([decision 2](../decisions.md)).** Benzinga consensus records were edited after the release. Every consensus-based combination must also hold on records edited within 30 days of the release and on 2019-2023 alone, and needs a consensus-free twin (SEC seasonal change, announcement-day reaction). Ideas that need the consensus *before* the release are not feasible.
+- **Analyst actions stop at 2019-12-31** until the rebuild through 2023 ([decision 6](../decisions.md)), which will also keep the rating level. Analyst crosses assume the rebuild.
+- **Massive news `sentiment` is empty in 2012-2023.** It starts in 2024-07 and was never back-filled. Don't use it. LLM reads of Benzinga articles are not available this round.
+- **Clinical trials ([decision 4](../decisions.md)).** Trial stop and completion dates and collaborator lists are not point in time. Combinations built on trial stops, completions or partnerships are dropped; registration-time fields stay.
+- **Filing text** covers ranks 1,001-2,000 only selectively until the SEC extension is done ([decision 3](../decisions.md)). No text combination is tested before then.
+- **Index membership.** S&P 500 change events (from 2005) with a point-in-time membership estimate, and Russell reconstitution dates, are on the [filings and events card](../cards/filings_events.md) (section "Index membership (S&P 500 and Russell)"). Russell 1000/2000 membership is estimated from our own end-of-May market-cap ranking ([decision 6](../decisions.md)).
+- **Alternative data has no time of day** (except the DoD's 17:00 release and patent grants at 00:01). Alt events are known the session after their date, so they can't be placed before or after a same-day price move.
+- **Government contracts end 2021-12** until the 2022-2023 re-pull. Contract combinations are tested on 2012-2021.
+- **Literature cited from memory** is fine; mark it so.
+
 ## Pitfalls specific to combining sources
 
 - **The slowest input sets the date.** A daily price signal gated by a quarterly 13F input is usable only from the 13F's `known` date.
@@ -66,7 +85,7 @@ Many of these needed LLM news scores, which aren't available for the new names t
 | `dx_rev_material_mask` | Reversal x materiality | Peer & link graphs, News, LLM scores, SEC filings & text | 1d | 2.41 | 2.38 | 6 |
 | `rx_sim_txt_leadlag_xown` | Text-based (TNIC) peer momentum | Peer & link graphs, SEC filings & text | 1d | 2.29 | 2.29 | 1 |
 | `rx_sim_txt_rev1_vs` | Text-based (TNIC) peer momentum | Peer & link graphs, SEC filings & text | 1d | 2.21 | 2.21 | 1 |
-| `rx_supply_comptext_sprev1` | Text-based (TNIC) peer momentum | Peer & link graphs, SEC filings & text | 1d | 2.18 | 2.18 | 1 |
+| `rx_supply_comptext_sprev1` | Competitors named in the same filing sentences: 1-day spread reversion (not TNIC) | Peer & link graphs, SEC filings & text | 1d | 2.18 | 2.18 | 1 |
 | `dx_geo_segment_mom` | foreign markets weighted by where the firm sells | Financial statements, Macro, rates & ETFs | 1-3m | 2.01 | 1.28 | 6 |
 | `rx_comp_spread_1d` | Lead-lag and information propagation | Peer & link graphs, SEC filings & text | 1d | 1.97 | 1.97 | 1 |
 | `rx_news_rev1_nonews` | News co-mention momentum | Peer & link graphs, News | 1d | 1.91 | 1.91 | 1 |

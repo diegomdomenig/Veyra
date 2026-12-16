@@ -31,6 +31,7 @@ There are 13 clusters and 20 ideation agents. Large clusters are split by focus,
 | Macro, rates and ETFs | [card](cards/macro_etf.md) | [brief](briefs/macro_etf.md) | 1 (MA) |
 | Alternative data (patents, FDA, trials, contracts, Congress, Wikipedia) | [card](cards/alternative.md) | [brief](briefs/alternative.md) | 1 (AL) |
 | Cross-source combinations | all cards | [brief](briefs/cross_source.md) | 1 (XS), after the others |
+| Intraday bars, trade features and the 15:30 snapshot (shared reference) | [card](cards/intraday.md) | none | none: added after ideation for the implementing agents ([decisions](decisions.md), 1 and 6) |
 
 ## Data to finish before testing (not before ideation)
 

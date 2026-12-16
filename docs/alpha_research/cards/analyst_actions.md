@@ -16,11 +16,12 @@ So the data shows:
 It does **not** show:
 - full broker coverage: smaller brokers and quiet reiterations are missing;
 - EPS or revenue estimates (those are in the Earnings cluster);
-- the rating level as a field (the parser doesn't keep it; see "Open fields" below).
+- the rating level as a field, **yet**: the current parser doesn't keep it. The rebuild through 2023 adds it (buy, hold, sell; [decision 6](../decisions.md)); see "Open fields" below.
 
 ## General rules
 
-- **When an item becomes usable:** the 15:30 rule on its New York publication time. Published before 15:30 ET on a session day → that session; otherwise the next session. This equals `known` in `clean/benzinga/news_tickers.parquet` for the same article `id`.
+- **Decision time ([decision 1](../decisions.md)).** A score for session *t* is computed at 15:30 ET (12:30 on early closes) and filled at the close of *t*. An item counts for *t* if it was public by 15:30 of *t* (`known` on or before *t*). Day *t*'s own prices come only from the 15:30 snapshot (see the [intraday card](intraday.md)); earlier sessions use full daily bars.
+- **When an item becomes usable:** the 15:30 rule on its New York publication time. Published before 15:30 ET on a session day → that session; otherwise the next session. This equals `known` in `clean/benzinga/news_tickers.parquet` for the same article `id`. The parsed table has no `known` column; take it from `news_tickers` by `id`, or apply the rule to `ny`.
 - **Securities:** mapped point in time through the article's ticker on the publication date (see the News card).
 - **Research window:** 2012-2023. Earlier items (from 2010) may be used for lookbacks and broker track records. Nothing from 2024 on may be used.
 - **Universe:** Benzinga covers all US tickers, so the top 2,000 is covered; filter to members yourself.
@@ -35,7 +36,7 @@ Benzinga articles (`clean/benzinga/news.parquet`) with any of these channels: `a
 
 **Built by** `veyra.research.intraday.alphas.r2_earnings.analyst_articles(lo, hi)`, which joins `news_tickers` (single-ticker, mapped) to the analyst-channel articles and runs `parse_rating` on each headline.
 
-**Existing cache:** `data/research/intraday/r2_earnings/analyst_articles.parquet`, 2010-01 to **2019-12-31 only**, about 284k rows. It must be **rebuilt through 2023** before use; running the builder for 2012-2023 gives about 455k rows.
+**Existing cache:** `data/research/intraday/r2_earnings/analyst_articles.parquet`, 2010-01 to **2019-12-31 only**, about 284k rows (232k from 2012). It is **being rebuilt through 2023**, with the rating level added ([decision 6](../decisions.md)); running the builder for 2012-2023 gives about 455k rows. Every analyst idea assumes the rebuild; until it lands, nothing after 2019 can be tested.
 
 **Fields (one row per article):**
 
@@ -45,8 +46,8 @@ Benzinga articles (`clean/benzinga/news.parquet`) with any of these channels: `a
 | `security_id` | our security |
 | `ny` | publication time, New York, naive |
 | `broker` | normalised broker key: lower-case letters of the broker's name without suffix words ("& Co", "Securities", "Capital" …), first 8 characters. "" if not found |
-| `action` | +1 upgrade, −1 downgrade, 0 maintains or reiterates, 2 initiates, resumes, assumes or reinstates coverage; null if no rating verb was found |
-| `pt_dir` | +1 target raised, −1 lowered, 0 none or unchanged |
+| `action` | +1 upgrade, −1 downgrade, 0 maintains or reiterates, 2 initiates, resumes, assumes or reinstates coverage; null if no rating verb follows the broker name (see "No-action rows" below) |
+| `pt_dir` | +1 target raised, −1 lowered, 0 otherwise: **0 mixes "no target", "target unchanged" and "target stated without a direction"**. Tell them apart with `pt_new` (NaN = no target) |
 | `pt_new` | the new price target, in dollars as stated (not split-adjusted); NaN if absent |
 | `pt_old` | the previous price target, when the headline states it; NaN if absent. **See the break below.** |
 
@@ -68,6 +69,12 @@ Benzinga articles (`clean/benzinga/news.parquet`) with any of these channels: `a
 | 2023 | 78k | 78% | 292 | 4,406 | 5% | 7% | 80% | 8% | 23% | 74% | 0.02% |
 
 The action shares are of rows with an action; "No action" is the share of all rows with none. "Securities" counts all mapped securities, not only universe members. "Brokers" counts distinct broker keys; the high 2015-2016 counts likely include parsing noise.
+
+**No-action rows.** `action` is null when the headline doesn't start with a broker name followed by a rating verb. Two kinds (2012-2019 cache, where 21% of rows have no action):
+- **Target-only items** (22% of no-action rows): a broker is found because the verb after its name is a target verb ("raises", "lowers", "cuts" …), not a rating verb. 93% of these have `pt_dir` = ±1. They are price-target changes with the rating unchanged or unstated; treat them like "maintains" items with a target change.
+- **No broker found** (78%): headlines that don't follow the pattern. `broker` is "" and the row carries at most a target.
+
+**`pt_dir` = 0** on 66% of rows; 30% of those have a `pt_new` (a target stated without "raises" or "lowers", or from = to), 70% have no target at all.
 
 ### The break: old price targets
 
@@ -115,20 +122,22 @@ Most items are known at the open of their session, so the open-to-15:30 move is 
 
 - **Duplicates.** About 17% of broker-tagged rows share a stock, broker and day with another row (updates, repeat items). Deduplicate on (security, broker, session), keeping the latest.
 - **Broker key collisions.** The key is the first 8 letters, so two brokers with the same first letters merge. Treat broker identity as approximate.
-- **Split adjustment.** `pt_new` is in dollars as stated at the time. Divide by the cumulative split factor (price card `split`) before comparing targets across a split.
+- **Split adjustment.** `pt_new` is in dollars as stated at the time. The price card's `split` is new shares per old share, taking effect on that session (2.0 for a 2-for-1). To compare an old target with a later price or target, divide the old target by the product of the `split` values of every session after the target's date up to the comparison date (a $100 target before a 2-for-1 becomes $50).
 - **Outliers.** Parsed targets can be wrong (a number from elsewhere in the headline). Clip target-to-price ratios, e.g. to −90%…+300% as the old code did.
 - **The parser was written after seeing the headline formats.** It is a fixed rule, but its coverage drifts with Benzinga's style (above). Prefer signals that compare a stock with others on the same date.
 - **Selection by Benzinga.** An item exists because Benzinga wrote it. Large, well-known brokers and actions on popular names are over-represented.
 
 ## 4. Open fields: what a thesis may ask to extract
 
-The headlines also carry the **rating level** (Buy, Overweight, Neutral …), and initiations state it. The parser doesn't keep it. A thesis may specify a fixed extraction rule for:
-- rating level, mapped to a 5-point scale, with the map fixed in advance;
-- the old target from the teaser or body.
+The headlines also carry the **rating level** (Buy, Overweight, Neutral …), and initiations state it. The current parser doesn't keep it. **The rebuild through 2023 adds it, mapped to buy, hold or sell** ([decision 6](../decisions.md)). Theses that need the rating level can be implemented after that rebuild; a finer 5-point map would need a fixed rule stated in the thesis.
 
-Say so clearly; it is extra build work, not a field that exists today.
+A thesis may still specify a fixed extraction rule for the old target from the teaser or body. Say so clearly; it is extra build work, not a field that exists today.
 
-## 5. Also available to this cluster
+## 5. Naming
+
+Old library ideas used labels `AN1`-`AN4` in the `dx` code (`ev_news.py`, `ev_analyst.py`). Round 2 alphas are named `r2_<id>_<name>` from the catalogue ID, lower-cased ([decision 7](../decisions.md)), so the catalogue's `AN1` becomes `r2_an1_<name>` and doesn't collide with old names.
+
+## 6. Also available to this cluster
 
 From the price card:
 - daily returns, the overnight/intraday split, dollar volume;
@@ -137,3 +146,8 @@ From the price card:
 - split factors.
 
 Benzinga news counts (News card) may be used as attention conditioners. Earnings dates and surprises are in the Earnings calendar cluster; ideas that need them go under "Cross-source ideas".
+
+## Open questions
+
+- **The rebuild.** Coverage figures for 2020-2023 above come from running the builder; the rating-level field and its buy/hold/sell map arrive with the rebuild and are not yet checked.
+- **Pre-2012 history** (2010-2011) is in the cache and may be used for broker track records, but its coverage by year is not measured here.

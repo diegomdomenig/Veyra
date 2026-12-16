@@ -7,6 +7,7 @@
 ## General rules
 
 - **Source.** The SEC's Insider Transactions Data Sets: every Form 3, 4 and 5 (and amendment) filed on EDGAR, flattened from the filings' XML. **They start in January 2006**, so 2004-2005 are not covered.
+- **Decision time ([decision 1](../decisions.md)).** A score for session *t* is computed at 15:30 ET (12:30 on early closes) and filled at the close of *t*. A filing counts for *t* if it was public by 15:30 of *t* (`known` on or before *t*). Day *t*'s own prices come only from the 15:30 snapshot (see the [intraday card](intraday.md)); earlier sessions use full daily bars.
 - **When a filing becomes usable** (`known`):
   - **With an EDGAR acceptance time:** the acceptance day if accepted before 15:30 New York time, otherwise the next day; never before the filing date. Weekends and holidays roll forward when joined to sessions.
   - **Without one:** the filing date plus one day (conservative; EDGAR dates Section 16 filings accepted up to 22:00 with the same day).
@@ -27,8 +28,14 @@
 - **Filing:** `accn`, `form` (4, 4/A, 5, 5/A), `amendment`, `filed`, `accepted`, `known`, `period` (period of report), `orig_filed` (for amendments, the original filing date), `not_subject_sec16`, `aff10b5one`.
 - **Issuer:** `issuer_cik`, `issuer_name`, `issuer_ticker` (as typed by the filer), `in_universe`.
 - **Owner** (first listed; see joint filings below): `owner_cik`, `owner_name`, `n_owners`, role flags `is_director`, `is_officer`, `is_ten_pct` (10% owner), `is_other`, `officer_title` (free text), `other_text`.
-- **Line:** `line_sk`, `derivative`, `security_title`, `trans_date`, `deemed_date` (rarely filled), `trans_form_type`, `code` (below), `acq_disp` (A acquired / D disposed), `shares`, `price`, `shares_after` (holdings of that security after the trade), `value_after` (almost always empty), `ownership` (D direct / I indirect), `nature` (text, e.g. a trust or a spouse, on about 12% of lines), `equity_swap`, `timeliness`, `plan_fn`.
+- **Line:** `line_sk`, `derivative`, `security_title`, `trans_date`, `deemed_date` (rarely filled), `trans_form_type`, `code` (below), `acq_disp` (A acquired / D disposed), `shares`, `price`, `shares_after` (see below), `value_after` (almost always empty), `ownership` (D direct / I indirect), `nature` (text, e.g. a trust or a spouse, on about 12% of lines), `equity_swap`, `timeliness`, `plan_fn`.
 - **Derivative lines only:** `exercise_price`, `exercisable_date`, `expiration_date`, `underlying_title`, `underlying_shares`.
+
+**What `shares` and `shares_after` count** (the Form 4 columns, copied as filed):
+- `shares_after` is the holding **of that line's security title, in that one account**, after the transaction: the direct holding for `ownership = D`, or the one indirect holder named in `nature` (a trust, a spouse, a fund) for `ownership = I`. It is not the insider's total. A total is the sum, over the insider's accounts, of each account's latest `shares_after`; summing lines double-counts.
+- When one filing has several lines for the same account, each line's `shares_after` is the running balance after that line. Take the last line of the account (highest `line_sk`, or latest `trans_date`).
+- **On derivative lines**, `shares` and `shares_after` count the derivative securities (options, units), not shares of stock. Use `underlying_shares` for the stock equivalent of the transaction; there is no stock-equivalent holding after it.
+- **Not split-adjusted.** Shares and prices are as of the transaction date. To compare across a split, use the bars' `split_factor` (new shares per old share, on the split's first session; 2.0 for a 2-for-1): multiply earlier share counts, and divide earlier prices, by the product of the factors between the two dates.
 
 **Transaction codes** (SEC Form 4 code definitions), with in-universe lines 2006-2023:
 
@@ -53,7 +60,8 @@ Among in-universe issuers in 2012-2023, about 6,700 Form 4 filings a year contai
 ## 2. Plans, timeliness and other flags
 
 - **Rule 10b5-1 plans:**
-  - `plan_fn`: a footnote on the line, or the filing's remarks, mentions 10b5-1. This is how plans were disclosed before 2023. It is a text match, so it **also fires on "not pursuant to a 10b5-1 plan"**. True on 11-29% of lines a year.
+  - `plan_fn`: a footnote on the line, or the filing's remarks, mentions 10b5-1. This is how plans were disclosed before 2023. It is a text match, so it **also fires on "not pursuant to a 10b5-1 plan"**. True on 11-29% of lines a year. Denials are rare: in three sampled quarters (2015-Q2, 2019-Q2, 2022-Q2), 0.1-0.7% of the footnotes that mention 10b5-1 say the trade was not under a plan.
+  - **Footnote text is not in the clean tables.** It is in the raw quarterly zips (`data/raw/sec/insider/*_form345.zip`, file FOOTNOTES), and `research/alphas/dx/_ev2_insider.py` (`_footnotes`, `plan_dates`) already reads the 10b5-1 footnotes from them to parse plan adoption dates. Ideas that need other footnote content (cooling-off periods, sell-to-cover for taxes, gift recipients, weighted-price ranges) need a parser first; say so.
   - `aff10b5one`: the filing-level checkbox, added to Forms 4 and 5 **from April 2023 only**. Null before. In 2023, 64% of lines had it answered and 16% were true.
   - A trade without a plan flag is not proof of a discretionary trade.
 - **`timeliness`:** `E` (reported early) appears only on Form 4 lines (about 78,000); `L` (reported late) appears only on Form 5 lines (about 9,000). **Late Form 4s are not flagged**: measure lateness as `filed` minus `trans_date` against the two-business-day rule.
@@ -96,3 +104,8 @@ From the price card:
 - point-in-time market cap, used for scaling (trade value as a share of market cap or of the insider's holding).
 
 These may be used to scale or condition insider signals. An idea whose signal comes mainly from prices belongs in the price cluster.
+
+## Open questions
+
+- **Plan denials in remarks.** The denial rate above is measured on footnotes in three quarters only; the filing-level remarks, which also set `plan_fn`, were not checked.
+- **Running balances.** That `shares_after` follows line order within a filing is the form's rule; how often filers break it (e.g. reporting only the end balance on every line) is not measured.

@@ -6,6 +6,7 @@
 
 ## General rules
 
+- **Decision time ([decision 1](../decisions.md)).** A score for session *t* is computed at 15:30 ET (12:30 on early closes) and filled at the close of *t*. An article counts for *t* if it was public by 15:30 of *t* (`known` on or before *t*). Day *t*'s own prices come only from the 15:30 snapshot (see the [intraday card](intraday.md)): the open of *t* and the overnight return into it (`r_on[t]`) are usable, and so is the return from the close of *t*−1 to 15:30. Earlier sessions use full daily bars.
 - **When an article becomes usable** (`known`): the first session a strategy deciding at 15:30 New York time can read it.
   - **Benzinga:** published before 15:30 ET on a session day → that session; otherwise the next session. Weekend and holiday articles roll to the next session. `known` is already a session date.
   - **Massive news:** the same rule, applied to `available_utc` (see section 3), not to the publication time. Its `known` is a **calendar** date and can fall on a weekend; roll it forward to the next session.
@@ -27,8 +28,8 @@ About 3.0 million articles from April 2009, written by Benzinga's own newsroom: 
 - `author`: the byline.
 - `url`.
 - `channels`: a list of Benzinga's section labels (see below).
-- `tags`: a list of free-form tags. Empty for 57-87% of articles a year in 2012-2023.
-- `tickers`, `n_tickers`: the symbols the article is about, as they were at publication.
+- `tags`: a list of free-form tags. Empty for 57-87% of articles a year in 2012-2023 (72% overall). Their content is not described here; inspect before use.
+- `tickers`, `n_tickers`: the symbols the article is about, as they were at publication. **The order does not mark the main subject.** In 2012-2023, 95% of multi-ticker articles list their tickers in alphabetical order (97% of two-ticker articles), so the first ticker is usually just the first alphabetically. Subject and bystanders can't be told apart from the list.
 - `body_len`: characters of HTML body; 0 for headline-only items.
 - `id_lag_days`: days from `published` until Benzinga's id sequence caught up with this article's id. Large values mean the article was inserted later with an earlier date. Over 7 days for under 0.3% of articles, nearly all in 2009-2011; essentially zero from 2012.
 
@@ -62,23 +63,51 @@ Volume roughly doubles from 2019 to 2023. Counts are not comparable across years
 
 ### Channels
 
-`channels` is Benzinga's section taxonomy: 123 distinct labels in 2012-2023. An article can carry several. The largest, with approximate 2012-2023 article counts:
+`channels` is Benzinga's section taxonomy: **123 distinct labels in 2012-2023**, all stored in lower case exactly as below. An article can carry several. The full list, with 2012-2023 article counts. Brackets give the first and last year with an article where these are not 2012 and 2023; a label can still be near-empty in years between (see the next table). `m\u0026a` (10 articles, 2019) is an escaped spelling of `m&a`; merge it.
 
-| Channel | Articles | Channel | Articles |
-|---|---|---|---|
-| news | 1.40M | m&a | 75k |
-| analyst ratings | 503k | upgrades | 64k |
-| earnings | 324k | initiation | 61k |
-| price target | 291k | rumors | 59k |
-| markets | 248k | management | 57k |
-| trading ideas | 172k | options | 49k |
-| movers | 156k | contracts | 49k |
-| general | 153k | fda | 49k |
-| guidance | 127k | reiteration | 42k |
-| analyst color | 109k | dividends | 35k |
-| downgrades | 75k | offerings | 32k |
-
-Others include legal, buybacks, insider trades, short sellers, short ideas, long ideas, hedge funds, ipos, asset sales, financing, stock split, small cap, penny stocks, biotech, pre-market outlook, after-hours center, top stories, exclusives, previews, events.
+| Channel | Articles | Channel | Articles | Channel | Articles |
+|---|---|---|---|---|---|
+| `news` | 1.40M | `forex` | 21k | `emerging market etfs` | 2.6k |
+| `analyst ratings` | 503k | `events` | 21k | `stock split` | 2.6k |
+| `earnings` | 324k | `cannabis` (2014-2023) | 20k | `entertainment` (2022-2023) | 2.5k |
+| `price target` | 291k | `health care` (2014-2023) | 20k | `social media` (2020-2023) | 2.4k |
+| `markets` | 248k | `eurozone` (2013-2023) | 18k | `new etfs` | 2.2k |
+| `trading ideas` | 172k | `ipos` | 16k | `startups` | 2.1k |
+| `movers` | 156k | `etfs` | 16k | `success stories` | 1.9k |
+| `general` | 153k | `technicals` | 16k | `personal finance` | 1.9k |
+| `guidance` | 127k | `hedge funds` | 15k | `earnings beats` (2022-2023) | 1.9k |
+| `analyst color` | 109k | `federal reserve` (2013-2023) | 14k | `crowdsourcing` | 1.7k |
+| `downgrades` | 75k | `insider trades` | 13k | `entrepreneurship` | 1.7k |
+| `m&a` | 75k | `hot` | 13k | `asia` (2022-2023) | 1.6k |
+| `global` | 68k | `asset sales` | 13k | `sec` (2013-2023) | 1.4k |
+| `upgrades` | 64k | `buybacks` | 13k | `currency etfs` | 1.4k |
+| `tech` | 61k | `movers & shakers` | 13k | `psychology` | 1.3k |
+| `initiation` | 61k | `after-hours center` | 13k | `wall street journal` (2012-2018) | 1.3k |
+| `rumors` | 59k | `financing` | 13k | `psychedelics` (2021-2023) | 1.2k |
+| `management` | 57k | `short sellers` | 12k | `market-moving exclusives` (2015-2023) | 1.2k |
+| `media` | 53k | `government` (2018-2023) | 11k | `reit` (2014-2023) | 1.1k |
+| `options` | 49k | `exclusives` (2014-2023) | 11k | `earnings misses` (2022-2023) | 1.1k |
+| `contracts` | 49k | `cnbc` (2012-2018) | 11k | `mid cap` (2022-2023) | 1.1k |
+| `fda` | 49k | `retail sales` | 11k | `gaming` (2022-2023) | 1.1k |
+| `intraday update` | 48k | `interview` (2013-2023) | 8.1k | `fast money` (2012-2018) | 999 |
+| `commodities` | 45k | `bonds` | 8.0k | `opinion` (2014-2023) | 940 |
+| `futures` | 44k | `macro economic events` (2022-2023) | 7.2k | `small business` | 774 |
+| `economics` | 43k | `regulations` (2018-2023) | 6.9k | `small cap analysis` | 692 |
+| `reiteration` | 42k | `equities` (2023) | 6.8k | `treasuries` (2013-2023) | 522 |
+| `biotech` | 39k | `sector etfs` | 6.6k | `space` (2021-2023) | 505 |
+| `pre-market outlook` | 39k | `previews` | 6.6k | `reviews` | 469 |
+| `politics` | 36k | `education` (2013-2023) | 6.1k | `sports betting` (2022-2023) | 459 |
+| `dividends` | 35k | `fintech` (2014-2023) | 4.7k | `barron's` (2012-2018) | 459 |
+| `offerings` | 32k | `broad u.s. equity etfs` | 4.5k | `termination` | 458 |
+| `top stories` (2014-2023) | 32k | `specialty etfs` | 4.3k | `be your own boss` (2012-2018) | 341 |
+| `long ideas` | 31k | `large cap` (2022-2023) | 4.1k | `financial advisors` | 279 |
+| `legal` | 30k | `topics` | 3.6k | `esg` (2022-2023) | 212 |
+| `penny stocks` (2019-2023) | 30k | `travel` | 3.5k | `binary options` (2014-2023) | 170 |
+| `cryptocurrency` (2015-2023) | 29k | `jim cramer` (2012-2018) | 3.3k | `latin america` (2022-2023) | 130 |
+| `small cap` | 27k | `sports` (2016-2023) | 3.1k | `insurance` (2018-2023) | 73 |
+| `press releases` | 26k | `real estate` (2014-2023) | 3.1k | `mutual funds` (2018-2023) | 27 |
+| `econ #s` | 23k | `emerging markets` (2013-2023) | 2.7k | `signals` (2016-2023) | 17 |
+| `short ideas` | 22k | `restaurants` | 2.7k | `m\u0026a` (2019) | 10 |
 
 **Channel use changes over time.** Examples, articles a year:
 
@@ -151,12 +180,21 @@ The old library had language-model reads of Benzinga articles (sentiment, surpri
 - **Lists and round-ups.** Articles with many tickers (movers lists, sector wraps) say little about any one stock. Weight by 1/`n_tickers` or keep single-ticker articles where it matters.
 - **Duplicates.** The same event often appears in several Benzinga items (a brief, an update, a wrap) and across Massive publishers. Count events, not rows, where it matters.
 - **Text features.** Any dictionary or model run on the text must itself be point in time: a word list or classifier fitted on later data leaks.
+  - **The only Loughran-McDonald file on disk is the 1993-2025 master dictionary** (`data/raw/sec/text/lm/LM_MasterDictionary_1993-2025.csv.gz`, used by `veyra.sec.text`). It is built on filings through 2025, so its lists may include words chosen with later data. An idea that needs the 2011 lists must say so; they would have to be fetched.
+- **Massive sentiment.** See section 3: null throughout 2012-2023.
 
 ## 7. Also available to this cluster
 
 From the price card:
 - daily returns, the overnight/intraday split, dollar volume;
+- day *t*'s 15:30 snapshot: the open of *t*, the overnight return `r_on[t]`, the return from the close of *t*−1 to 15:30 and partial-session volume ([intraday card](intraday.md)). A news-day move on *t* can be measured up to 15:30; the close of *t* can't be used for *t*'s score;
 - 2-digit SIC industry;
 - point-in-time market cap, for scaling.
 
 These may be used to condition news signals (e.g. the return on a news day versus a no-news day). An idea whose signal comes mainly from prices belongs in the price cluster.
+
+## 8. Open questions
+
+- **Article time against the 15:30 price.** An article known on *t* may have been published after part of the move to 15:30. Minute bars allow the move to be split at the publication time, but only for Benzinga (Massive has only the hourly batch time).
+- **What `tags` hold** when present (28% of 2012-2023 articles) is not documented.
+- **First versions.** Only the latest version of each article is kept; there is no edit log beyond `last_updated`.

@@ -2,6 +2,10 @@
 
 *For the ideation agent covering **news**: Benzinga articles, their channels and tickers, and Massive news. Read the shared instructions and the data card first. Your output goes to `docs/alpha_research/ideas/news.md` with ID prefix `NW`.*
 
+| Agent | Focus | Output file | ID prefix |
+|---|---|---|---|
+| NW | News: Benzinga articles, channels and tickers; Massive news | `docs/alpha_research/ideas/news.md` | `NW` |
+
 ## What this data is good for
 
 News tells you **when** something happened to a company, **how much** attention it got, **what kind** of event it was (through Benzinga's channels) and **who it was told alongside** (co-tagged tickers). This round has no language-model reads of the text, so the edge must come from structure:
@@ -71,7 +75,8 @@ These are starting points, not a checklist. Go well beyond them.
 ## Pitfalls specific to this data
 
 - **No LLM scores.** The Jev reads cover only the old top-1,000 and stop in 2021. Don't build on them; list LLM ideas under "Open questions and data we lack".
-- **The 15:30 rule.** An article at 15:45 is known the next session. For Massive, use `known` (built on the hourly batch time), never `published_utc`.
+- **The 15:30 rule ([decision 1](../decisions.md)).** An article at 15:45 is known the next session. For Massive, use `known` (built on the hourly batch time), never `published_utc`. Day *t*'s own price data come from the 15:30 snapshot: the open of *t* and the overnight return `r_on[t]` are usable for *t*'s score, the close of *t* is not.
+- **Ticker order means nothing.** Multi-ticker articles list their tickers almost always alphabetically, so the first ticker is not the main subject.
 - **Volume grows over time.** Benzinga roughly doubles its output from 2019 to 2023, and channels come and go. Raw counts trend; normalise within a date or against the stock's own history.
 - **Coverage is size-driven.** Large caps almost always have news; a fifth to a third of small-half member-months have none. A news-count signal can turn into a size or liquidity bet unless you rank within size or neutralise.
 - **Round-ups.** Movers lists and sector wraps tag many tickers and carry little news about any one of them.
@@ -82,6 +87,12 @@ These are starting points, not a checklist. Go well beyond them.
 ## How the old library did here
 
 Old results were for the top 1,000, in-sample 2012-2019. "Best gross" is the best variant's gross Sharpe; "Median gross" is the median over its variants. Read them as a rough map of what has been tried, not as a target. Most strong ones also used other data, shown in the "Other data" column.
+
+**Signs.** Each result is for the alpha as it was written: a negative Sharpe means the opposite of the written score earned money. Two that matter here:
+- `dx_wiki_abn_attention` scored **minus** abnormal Wikipedia views (short attention), residualised on the absolute return and the article count. Its −1.03 means high abnormal attention did better than low.
+- `dx_split_announce_drift` was **long** a stock after a Benzinga `stock split` article (at most two tickers, decaying over 10-40 sessions). Its −0.65 means those stocks did worse.
+
+**Timing.** The old library computed each score from session *t*'s close and filled at that same close. Round 2 decides at 15:30 ([decision 1](../decisions.md)), so the one-day results (`rx_news_rev1*`, `rx_news_peer1*`) overstate what is reachable.
 
 - **Strongest, but not reproducible this round:** ideas built on the **LLM scores**. Reversal masked by materiality reached 2.41. Daily direction times materiality reached 1.30. Many articles with nothing material reached 1.22, and news the price ignored 1.13. 14 of the 39 used LLM scores; they are listed for reference only.
 - **Strong without an LLM:**

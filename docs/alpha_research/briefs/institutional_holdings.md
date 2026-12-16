@@ -2,6 +2,10 @@
 
 *For the ideation agent covering **institutional holdings**: 13F, Form ADV classification, 13D/13G and N-PORT. Read the shared instructions and the data card first. Your output goes to `docs/alpha_research/ideas/institutional_holdings.md` with ID prefix `OW`.*
 
+| Agent | Focus | Output file | ID prefix |
+|---|---|---|---|
+| OW | Institutional holdings: 13F, Form ADV, 13D/13G, N-PORT | `docs/alpha_research/ideas/institutional_holdings.md` | `OW` |
+
 ## What this data is good for
 
 Ownership data tells you who holds a stock, how that changed, what kind of investor they are, and how concentrated or crowded the holder base is. It is slow (quarterly, with a 45-day lag), except at disclosure moments: filing dates, 13D/G crossings and delayed confidential holdings. So expect two families of ideas:
@@ -33,7 +37,7 @@ These are starting points, not a checklist. Go well beyond them.
 - What do early filers, filing well before the 45-day deadline, reveal?
 - 13D/13G:
   - first crossings;
-  - 13G-to-13D switches (a passive holder turning active);
+  - 13G-to-13D switches (a passive holder turning active) and the reverse, 13D-to-13G (an activist standing down);
   - stated intents (board seats, sale of the company, buybacks);
   - group formation;
   - stake build-up speed: the gap from `event_date` to filing;
@@ -54,7 +58,10 @@ These are starting points, not a checklist. Go well beyond them.
 - **Quarter-end effects.** 13F is a quarter-end snapshot, so window dressing and quarter-end rebalancing show up in it.
 - **Double counting.** Affiliated filers and shared discretion can count one position twice.
 - **Units and errors.** Use `value` as given, which is already in dollars and fixed per filing, and leave out `suspect` rows.
-- **Text era.** 2004-2013 holdings come from parsed text and are slightly noisier.
+- **Filing-day timing.** Scores are computed at 15:30 and filled at the close ([decision 1](../decisions.md)). From 2013-Q2 the 13F data sets have no acceptance time, so a 13F is known only the session after its filing date, up to a day late for filing-day ideas. Text-era 13Fs and all 13D/Gs have exact acceptance times.
+- **Unclassified is not "not an adviser".** About 37% of 13F filings have no ADV class: banks and insurers, but also advisers we failed to match.
+- **Linking 13D/G holders to their 13Fs** by CIK works for about 89% of 13G filings but only 46% of 13D filings.
+- **Text era.** 2004-2013 holdings come from parsed text and are slightly noisier. Confidential-treatment fields start in 2013-Q2, and voting authority is filled on only about half of text-era rows.
 - **Options rows** (`put_call`) are positions in listed options, valued at the underlying. Never treat them as shares.
 
 ## How the old library did here

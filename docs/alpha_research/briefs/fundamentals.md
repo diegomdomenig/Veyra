@@ -54,7 +54,7 @@ These are starting points, not a checklist.
 - **Accruals,** in parts: working-capital accruals, changes in net operating assets, receivables growing faster than sales, inventory build by stage (raw materials, work in progress, finished goods), payables stretched. When does an accrual reverse?
 - **Investment:** asset growth, capex against depreciation, R&D growth, acquisitions against organic growth. Does it matter how the investment was funded?
 - **Cost behaviour:** costs that don't fall with sales (stickiness), R&D or SG&A cut to make a quarter, tax rate swings.
-- **Seasonality and fiscal Q4:** firms that always do well in the same fiscal quarter; Q4 true-ups, since Q4 is derived as the year minus three quarters.
+- **Seasonality and fiscal Q4:** firms that always do well in the same fiscal quarter; Q4 true-ups, since Q4 is derived as the year minus three quarters. Fiscal Q4 `eps_q`, `revenue_q` and `net_income_q` are dated by the release like other quarters (82% of fiscal Q4s), a median 8-9 days before the 10-K.
 - **Changes against peers:** the firm's change minus its industry's change in the same quarter. Early reporters' numbers as a nowcast for late reporters in the same industry.
 
 **FU-S: structure, capital actions and reporting behaviour (weeks to 12 months)**
@@ -90,12 +90,13 @@ These are starting points, not a checklist.
 
 ## Pitfalls specific to this data
 
-- **Point in time.** Use `avail`. Only `eps_q`, `revenue_q`, `net_income_q`, `eps_sue` and `revenue_sue` are dated by the release; `_ttm` items and everything else wait for the 10-Q or 10-K. Date any combination by its latest input.
+- **Timing.** Scores are computed at 15:30 and filled at the close ([decision 1](../decisions.md)). Use `avail`. Only `eps_q`, `revenue_q`, `net_income_q`, `eps_sue` and `revenue_sue` are dated by the release; `_ttm` items and everything else wait for the 10-Q or 10-K. Date any combination by its latest input.
 - **Missing is not zero.** Event and payment items are often tagged only when non-zero. Say how a thesis treats missing values, and don't let "missing" become a hidden signal by accident.
 - **Annual-only items.** Tax notes, debt maturities and some cash items come once a year. Use `_ttm` and expect yearly steps.
 - **Different fiscal calendars.** On any date, firms' latest quarters end in different months and have different ages. Consider the age of the information, not just its value.
 - **Financial firms.** Banks and insurers lack many items and have balance sheets of a different nature. Say whether a thesis excludes them or treats them separately.
-- **Accounting changes:** ASC 606 (2018), ASC 842 (2019), restricted cash in cash (2018), the 2017 tax act. A change measured across one of these can be an artefact.
+- **Accounting changes:** ASC 606 (2018), ASC 842 (2019), restricted cash in cash (2018), the 2017 tax act, and the 2017-2018 updates that recast `cfo` and `op_income` comparatives (ASU 2016-09, 2016-15, 2016-18, 2017-07). A change measured across one of these can be an artefact. There is no adoption flag; the card says how to infer the date.
+- **Mixed concepts in some items.** `lt_debt` includes the current portion for about a fifth of values (the `LongTermDebt` tag); `sga` is one tag and may or may not include R&D; `ppe` loses firms that switched to the finance-lease PP&E tag from 2019. See the card's "Which tag wins".
 - **Splits.** First-reported EPS and share counts are in the share basis of their date. Adjust before comparing across a split.
 - **Ratios with small or negative denominators** (equity, earnings, pretax income) blow up. Rank, winsorise, or use a safe denominator, and say which.
 - **Known factors are everywhere here:** value, profitability, investment, accruals, net issuance, post-earnings drift. Name the closest one and say what is new.
@@ -145,7 +146,7 @@ The old tests covered only the top 1,000 and 2012-2019. The smaller half of the 
 | `dx_sbc_adjusted_quality` | profitability after stock compensation |  | 6-12m | 1.10 | 1.06 | 6 |
 | `cash_prof` | Cash-based operating profitability |  | 6-12m | 1.08 | 1.08 | 1 |
 | `dx_cfo_surprise_10q` | the cash-flow statement arrives later |  | 2m | 0.97 | 0.75 | 6 |
-| `accruals` | Accruals + net operating assets |  | 6-12m | 0.92 | 0.92 | 1 |
+| `accruals` | Accruals only: minus (TTM net income − TTM operating cash flow) over average assets. The old label said "+ net operating assets"; the code has no NOA term. |  | 6-12m | 0.92 | 0.92 | 1 |
 | `dx_cfo_surprise_late10q` | the cash-flow statement arrives later + Drift x concurrent 10-Q | Earnings calendar & estimates | 2m | 0.92 | 0.45 | 6 |
 | `dx_tax_surprise` | tax expense as a second earnings signal |  | 1-3m | 0.88 | 0.41 | 6 |
 | `rx_fund_pmom12_1_fm_xown` | Lead-lag and information propagation | Peer & link graphs | 1m | 0.87 | 0.87 | 1 |

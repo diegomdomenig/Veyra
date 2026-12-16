@@ -6,6 +6,7 @@
 
 ## General rules
 
+- **Decision time ([decision 1](../decisions.md)).** A score for session *t* is computed at 15:30 ET (12:30 on early closes) and filled at the close of *t*. A record counts for *t* if it was public by 15:30 of *t* (`known` on or before *t*). Day *t*'s own prices come only from the 15:30 snapshot (see the [intraday card](intraday.md)); earlier sessions use full daily bars.
 - **When a record becomes usable** (`known`): every table has a `known` column, the first NYSE session whose 15:30 decision may use the record. Always use `known`, never the trade, settlement or week date.
 - **Securities.** Rows are mapped to our `security_id` by symbol on the record's date, through the ticker map (ticker reuse handled). An exact ticker match comes first; otherwise the symbol is matched with share-class separators removed (`BRK/B`, `BRKB` → `BRK.B`), if only one security matches that day. `map_how` says which rule matched (`exact`, `collapsed`); ambiguous rows stay unmapped (null `security_id`).
 - **Research window.** 2012-2023. Earlier data may be used for lookbacks. Nothing from 2024 on may be used.
@@ -22,7 +23,7 @@
   - **No securities-lending data:** no borrow fees, no lendable supply, no utilisation, no recalls. Any "borrow cost" or "utilisation" in a thesis must be a proxy built from the data below, and the thesis must say which.
   - **No exchange short volume.** Daily short volume is off-exchange only.
   - **No options data**, so no put-call or implied-borrow measures.
-  - **No short-sale restriction flags (Rule 201).** A trigger day (a fall of 10% or more below the previous close) can be derived from daily bars.
+  - **No short-sale restriction flags (Rule 201).** A trigger (a trade 10% or more below the previous close) must be derived from prices. On day *t* use the 15:30 low (`low_1530`, [intraday card](intraday.md)), not the daily low, which is not known at 15:30. The restriction then holds for the rest of *t* and all of *t*+1. The old `dx_rule201_trigger` did exactly this (see the brief).
   - **No free-float figure.** Share counts come from EDGAR (see section 6).
 
 ## 1. Daily short-sale volume (FINRA Reg SHO), off-exchange
@@ -34,16 +35,16 @@ FINRA publishes, for every NMS stock and trade date, the volume sold short in tr
 **Fields:**
 - `date` (trade date), `known`, `symbol`, `security_id`, `map_how`
 - `short_volume`: shares sold short off-exchange
-- `short_exempt_volume`: short sales marked exempt (mostly market makers' bona fide hedging). **Null in 2009-2010 and in 15% of 2011 rows**; complete from 2012.
+- `short_exempt_volume`: short sales marked exempt (mostly market makers' bona fide hedging). **It is part of `short_volume`, not added to it** (FINRA's definition): in 2010-2023 it never exceeds `short_volume` on any member-session, and its median share of `short_volume` is 0-0.3% a year. **Null in 2009-2010 and in 15% of 2011 rows**; complete from 2012.
 - `total_volume`: all off-exchange volume reported to FINRA for the symbol, not consolidated volume
 - `markets`: facility codes (Q Nasdaq TRF Carteret, B Nasdaq TRF Chicago, N NYSE TRF, D ADF)
 - `source`: `FAC` (sum of the facility files) to 2018-07-31; `CNMS` (FINRA's consolidated file) from 2018-08-01. On one day checked, CNMS equals the sum of the facility files exactly.
 - Volumes are Float64: recent files carry fractional shares.
 
-**Timing:** FINRA posts each day's file by 18:00 ET that day, so `known` = the next session. A score for day *t* may use short volume up to *t*−1.
+**Timing:** FINRA posts each day's file by 18:00 ET that day, so `known` = the next session: the score for *t* sees trade dates up to *t*−1.
 
-**Sizes, for orientation (universe members, June samples of 2010-2023):**
-- `total_volume` is a median **22-27% of consolidated daily volume** (from the daily bars).
+**Sizes, for orientation (top-2,000 members, every session of 2010-2023):**
+- `total_volume` is a median **21-29% of consolidated daily volume** (the daily bar's `volume`), by year: 25% in 2010, 21% in 2011, 25% in 2012, 27-29% in 2013-2016, 25-26% in 2017-2020, 27% in 2021-2022, 29% in 2023. Its 10th-90th percentiles are about 11-44%. The two halves of the universe are within 3 points of each other. (The docstring of `short_volume.py` says 30-50%; that is too high.) The denominator (the daily bar) includes extended-hours volume.
 - The short ratio `short_volume / total_volume` has a median of about 0.43 in 2010-2018, 0.48 in 2020 and 0.51 in 2023. Its 10th-90th percentiles are about 0.21-0.67.
 - So the level drifts over time and is high for every stock.
 
@@ -121,6 +122,8 @@ The SEC publishes, per settlement date and security, the balance of shares that 
 **Coverage:**
 - Rows exist only when the balance is non-zero, so a missing row means **no fails**, not missing data. In the research window, about 60-75% of member-sessions have a row in 2012-2016 and about 37-47% in 2017-2023.
 - **Two half-month files are missing** from the data: **2019-10 first half** (settlement dates 1-14 October 2019) and **2023-08 second half** (15-31 August 2023). On those dates a missing row means no data, not zero fails.
+  - **Mask by file period, not by counting calendar days.** A settlement date has data only if a file covers it. File periods overlap by a day: a first-half file has `period_end` on the 15th, but when the second half starts on the 15th its rows stop on the 14th. So use the explicit no-data ranges: 2019-10-01 to 2019-10-14 and 2023-08-15 to 2023-08-31. No other gap between consecutive files exists in 2011-2023.
+  - A rolling window (say, fail days in the last 20 sessions) that overlaps a gap must count only covered sessions, or be left blank.
 - Before 2008-09-16 only balances of at least 10,000 shares were listed. This is before the research window but matters for long lookbacks.
 
 ## 5. Reg SHO threshold lists (minor)
@@ -137,7 +140,7 @@ Exchanges list each day the securities with large persistent fails (at least 10,
 ## 6. Also available to this cluster
 
 From the price card:
-- daily returns, prices (including the daily low, for a Rule 201 trigger), consolidated volume and dollar volume;
+- daily returns, prices, consolidated volume and dollar volume (day *t* only through the 15:30 snapshot, including the 15:30 low for a Rule 201 trigger);
 - 2-digit SIC industry;
 - point-in-time market cap and share counts from EDGAR, for scaling (short interest as % of shares outstanding, fails as % of shares or of volume).
 
