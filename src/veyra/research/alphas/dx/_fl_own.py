@@ -2,8 +2,8 @@
 hedge-fund ownership from Form ADV (O1), disclosed options (O4).
 
 Everything is read through ``rx/_own_build`` (read only): its positions cache
-(``data/research/rx_own/positions.parquet``, share rows, options and suspect rows out) and
-quarter windows. A quarter's holdings apply from ``ownership.snapshot_date(q)`` (the second
+(``_own_build.POS_PATH``, under ``rx.cache_dir("rx_own")``: share rows, options and suspect
+rows out) and quarter windows. A quarter's holdings apply from ``ownership.snapshot_date(q)`` (the second
 session after the 45-day filing deadline) until the next quarter's, at most 130 sessions:
 nothing is used before every regular report for the quarter was due and public.
 
