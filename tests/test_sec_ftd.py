@@ -95,3 +95,30 @@ def test_rule_date_inside_a_funding_lapse_moves_after_it():
 def test_migration_date_is_never_trusted_even_inside_window():
     _, basis, _ = ftd.publication("cnsfails202011a.zip", _utc(2020, 12, 19, 10, 0))
     assert basis == "lag_rule"
+
+
+def test_head_last_modified_retries_and_never_silently_drops_the_date(monkeypatch):
+    import httpx
+
+    from veyra.sec import client as C
+
+    monkeypatch.setattr(C.SecClient, "_sleep", staticmethod(lambda *a: None))
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.method)
+        if len(calls) == 1:
+            return httpx.Response(429)
+        return httpx.Response(200, headers={"Last-Modified": "Mon, 30 Nov 2026 12:48:00 GMT"})
+
+    with C.SecClient(user_agent="t t@x.org", transport=httpx.MockTransport(handler)) as cl:
+        assert ftd._head_last_modified(cl, "https://x/f.zip") == "Mon, 30 Nov 2026 12:48:00 GMT"
+    assert calls == ["HEAD", "HEAD"]  # the 429 was retried, not read as "no date"
+
+    def always_503(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    with C.SecClient(user_agent="t t@x.org", max_retries=1,
+                     transport=httpx.MockTransport(always_503)) as cl:  # fmt: skip
+        with pytest.raises(C.SecError):
+            ftd._head_last_modified(cl, "https://x/f.zip")

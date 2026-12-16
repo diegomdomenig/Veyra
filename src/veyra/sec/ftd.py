@@ -182,9 +182,10 @@ def _write_meta(name: str, url: str, last_modified: str | None, size: int) -> No
 
 
 def _head_last_modified(client, url: str) -> str | None:
-    client._gate()
-    resp = client._http.head(url)
-    return resp.headers.get("last-modified") if resp.status_code == 200 else None
+    """The file's Last-Modified header (None only when the server sends none). A failed
+    request raises rather than returning None: a missing date would silently fall back to
+    the lag rule, which is too early for files posted late."""
+    return client.head(url).get("last-modified")
 
 
 def download(client=None) -> int:

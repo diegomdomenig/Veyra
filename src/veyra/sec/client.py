@@ -75,20 +75,22 @@ class SecClient:
         if wait > 0:
             time.sleep(wait)
 
-    def get_bytes(self, url: str) -> bytes:
+    def _request(self, method: str, url: str) -> httpx.Response:
+        """A 200 answer to ``method`` on ``url``, through the rate gate, retrying transport
+        errors, 429 and 5xx with backoff; ``NotFound`` on 404, ``SecError`` otherwise."""
         attempt = 0
         while True:
             self._gate()
             try:
-                resp = self._http.get(url)
-            except (httpx.TransportError, httpx.TimeoutException) as e:
+                resp = self._http.request(method, url)
+            except httpx.TransportError as e:  # timeouts included
                 if attempt >= self.max_retries:
                     raise
                 self._sleep(attempt, type(e).__name__, url)
                 attempt += 1
                 continue
             if resp.status_code == 200:
-                return resp.content
+                return resp
             if resp.status_code == 404:
                 raise NotFound(404, url)
             if resp.status_code in RETRY_STATUS and attempt < self.max_retries:
@@ -96,6 +98,13 @@ class SecClient:
                 attempt += 1
                 continue
             raise SecError(resp.status_code, url)
+
+    def get_bytes(self, url: str) -> bytes:
+        return self._request("GET", url).content
+
+    def head(self, url: str) -> httpx.Headers:
+        """The response headers of a HEAD request (same gate and retries as ``get_bytes``)."""
+        return self._request("HEAD", url).headers
 
     @staticmethod
     def _sleep(attempt: int, why: str, url: str) -> None:
