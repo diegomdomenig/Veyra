@@ -248,14 +248,13 @@ class DayResult:
     unknown: dict[str, int] = field(default_factory=dict)
 
 
-def _reader(raw: BinaryIO) -> Any:
+def _reader(raw: BinaryIO, columns: dict[str, pa.DataType] = CSV_COLUMNS) -> Any:
+    """Record-batch reader over a gzipped CSV stream, keeping and typing ``columns``."""
     stream = pa.CompressedInputStream(pa.PythonFile(raw, mode="r"), "gzip")
     return pcsv.open_csv(
         stream,
         read_options=pcsv.ReadOptions(block_size=BLOCK_SIZE),
-        convert_options=pcsv.ConvertOptions(
-            column_types=CSV_COLUMNS, include_columns=list(CSV_COLUMNS)
-        ),
+        convert_options=pcsv.ConvertOptions(column_types=columns, include_columns=list(columns)),
     )
 
 

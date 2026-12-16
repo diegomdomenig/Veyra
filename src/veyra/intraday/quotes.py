@@ -65,7 +65,6 @@ import numpy as np
 import polars as pl
 import pyarrow as pa
 import pyarrow.compute as pc
-import pyarrow.csv as pcsv
 
 from veyra import config
 from veyra.ingest.storage import write_parquet_atomic
@@ -84,7 +83,6 @@ HOLDOUT_START = config.HOLDOUT_START
 SAMPLE_YEARS = tuple(range(2012, 2022))
 SEED = 20261212
 MAX_DAYS = 6  # days in flight (one S3 GET open per day: trades first, then quotes)
-BLOCK_SIZE = 16 << 20
 FLUSH_ROWS = 2_000_000  # quote rows reduced at once
 
 BUCKET_MIN = 5
@@ -405,17 +403,6 @@ def reduce_frames(q: pl.DataFrame, t: pl.DataFrame, s: TF.Session) -> pl.DataFra
 NotGroupedError = T.NotGroupedError
 
 
-def _quote_reader(raw: BinaryIO) -> Any:
-    stream = pa.CompressedInputStream(pa.PythonFile(raw, mode="r"), "gzip")
-    return pcsv.open_csv(
-        stream,
-        read_options=pcsv.ReadOptions(block_size=BLOCK_SIZE),
-        convert_options=pcsv.ConvertOptions(
-            column_types=CSV_COLUMNS, include_columns=list(CSV_COLUMNS)
-        ),
-    )
-
-
 @dataclass
 class _Count:
     rows: int = 0
@@ -587,7 +574,7 @@ def reduce_quotes(
         qbuf.clear()
         tbuf.clear()
 
-    for tk, tbl in ticker_groups(_quote_reader(raw), scope, res.q):
+    for tk, tbl in ticker_groups(T._reader(raw, CSV_COLUMNS), scope, res.q):
         sid = sid_of[tk]
         qbuf.append(_quotes_frame(tbl, sid))
         if sid in trades:
