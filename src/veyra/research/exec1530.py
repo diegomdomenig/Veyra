@@ -258,7 +258,8 @@ def _score(name: str, window: str) -> dict:
     )
     out = {"alpha": name}
     for fill in FILLS:
-        ev = evaluate.evaluate(a, s["pnl"][fill], ctx, window, cost_model=s["cm"], raw=raw)
+        ev = evaluate.evaluate(a, s["pnl"][fill], ctx, window, cost_model=s["cm"], raw=raw,
+                               two_way=False)  # fmt: skip
         sm = ev.summary
         for k in ("sharpe_net", "sharpe_gross", "sharpe_net_model", "turnover", "halflife",
                   "ic_mean"):  # fmt: skip

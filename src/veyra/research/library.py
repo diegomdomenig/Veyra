@@ -15,6 +15,11 @@
   comparing every alpha with its default version; the main report compares the default with
   the plain variant.
 - Combinations leave out alphas listed in ``REDUNDANT_OF`` (near-copies of momentum).
+- Two-way evaluation (``evaluate.neutral_pair``): ``run(two_way=...)`` also evaluates each
+  alpha under its other neutralisation (industry-only beside style-neutral, or the reverse
+  for a style thesis) and records both under the alpha's own name; by default only for
+  ``r2_`` alphas and style theses. The report then lists them side by side
+  (``evaluate.style_split``).
 
 Alphas are evaluated in-sample only (``"is"``); the holdout is for frozen strategies
 (``veyra.research.strategies``).
@@ -90,32 +95,56 @@ def variant(a: Alpha, v: str | None) -> Alpha:
     if v == VOL:
         return dataclasses.replace(a, name=a.name + suffix(v), scale="vol")
     base = a.neutral.partition("+")[0]
-    return dataclasses.replace(a, name=a.name + suffix(v), neutral=_neutral(base, v))
+    # the variant forces its neutralisation, so it is the headline even for a style thesis
+    return dataclasses.replace(
+        a, name=a.name + suffix(v), neutral=_neutral(base, v), style_thesis=False
+    )
 
 
-def _work(name: str, window: str, v: str | None = None) -> evaluate.Evaluation:
-    """Evaluate one alpha and store its prepared score."""
+def _work(
+    name: str, window: str, v: str | None = None, two_way: bool | None = None
+) -> evaluate.Evaluation:
+    """Evaluate one alpha and store its prepared (headline) score."""
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
     p, ctx, cm = _setup()
     a = variant(get(name), v)
     raw = a.fn(p, ctx)
     x = evaluate.prepare(raw, ctx, a.neutral, a.transform)
-    ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw, x=x)
+    ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw, x=x, two_way=two_way)
     SCORES_DIR.mkdir(parents=True, exist_ok=True)
     np.save(SCORES_DIR / f"{a.name}.npy", x.astype(np.float32))
     return ev
 
 
-def _work_batch(names: list[str], window: str, v: str | None) -> list[evaluate.Evaluation]:
+def _strip(ev: evaluate.Evaluation) -> evaluate.Evaluation:
+    other = dataclasses.replace(ev.other, alpha=None) if ev.other is not None else None
+    return dataclasses.replace(ev, alpha=None, other=other)
+
+
+def _attach(ev: evaluate.Evaluation, a: Alpha) -> evaluate.Evaluation:
+    other = ev.other
+    if other is not None:
+        other = dataclasses.replace(other, alpha=evaluate.other_alpha(a))
+    return dataclasses.replace(ev, alpha=a, other=other)
+
+
+def _work_batch(
+    names: list[str], window: str, v: str | None, two_way: bool | None = None
+) -> list[evaluate.Evaluation]:
     """One pool worker's whole share of a run, so that it loads the panel once and exits. The
     results go back without their alpha, whose function may be a closure (the ix alphas) that
     cannot be pickled; the parent re-attaches it."""
-    return [dataclasses.replace(_work(n, window, v), alpha=None) for n in names]
+    return [_strip(_work(n, window, v, two_way)) for n in names]
 
 
-def run(names: list[str] | None, window: str = "is", workers: int = 6, v: str | None = None):
+def run(
+    names: list[str] | None, window: str = "is", workers: int = 6, v: str | None = None,
+    two_way: bool | None = None,
+):  # fmt: skip
     """Evaluate ``names`` (all alphas when empty) on ``window`` (in-sample only) and record
-    them."""
+    them. ``two_way`` also evaluates the other neutralisation (``evaluate.neutral_pair``);
+    None leaves it to ``evaluate.two_way_default`` (``r2_`` alphas and style theses), so
+    re-evaluating the old library costs one evaluation per alpha unless asked."""
     if window != "is":
         raise PermissionError("alphas are evaluated in-sample only")
     names = names if names else sorted(REGISTRY)
@@ -135,16 +164,16 @@ def run(names: list[str] | None, window: str = "is", workers: int = 6, v: str | 
     out = []
     if in_process:
         for n in names:
-            out.append(_work(n, window, v))
+            out.append(_work(n, window, v, two_way))
     else:
         os.environ["OPENBLAS_NUM_THREADS"] = "2"
         k = min(workers, len(names))
         batches = [names[i::k] for i in range(k)]
         with ProcessPoolExecutor(max_workers=k, max_tasks_per_child=1) as ex:
-            futs = [ex.submit(_work_batch, b, window, v) for b in batches]
+            futs = [ex.submit(_work_batch, b, window, v, two_way) for b in batches]
             for f in as_completed(futs):
                 for ev, n in zip(f.result(), batches[futs.index(f)], strict=True):
-                    out.append(dataclasses.replace(ev, alpha=variant(get(n), v)))
+                    out.append(_attach(ev, variant(get(n), v)))
     for ev in sorted(out, key=lambda e: e.alpha.name):
         evaluate.record(ev)
         write_tearsheet(ev)
@@ -200,6 +229,7 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         f"| beta to the equal-weighted market | {_f(s['beta'])} |",
         f"| universe coverage | {_f(s['coverage'], 0, True)} |",
         "",
+        *_two_way_section(ev),
         f"## Style attribution (daily gross P&L of the {best})",
         "",
         "Correlation of the P&L with each factor's daily return (market = equal-weighted "
@@ -249,6 +279,43 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         "",
     ]
     (ALPHA_REPORTS / f"{a.name}.md").write_text("\n".join(L), encoding="utf-8")
+
+
+def _two_way_section(ev: evaluate.Evaluation) -> list[str]:
+    """Tear-sheet table of a two-way evaluation: the headline and the other neutralisation
+    side by side (empty for a one-way evaluation)."""
+    if ev.other is None:
+        return []
+    head, oth = ev.summary, ev.other.summary
+    why = (
+        "a style thesis, judged without style neutralisation"
+        if ev.alpha.style_thesis
+        else "judged style-neutral; a much higher result without it means the edge is style "
+        "exposure"
+    )
+    rows = [
+        ("rank IC x 100", "ic_mean", 2, 100),
+        ("IC t-stat", "ic_t_nw", 2, 1),
+        ("P&L t-stat, gross, unsmoothed", "pnl_t_h0", 2, 1),
+        ("Sharpe, gross, unsmoothed", "sharpe_gross_h0", 2, 1),
+        ("Sharpe, gross, best half-life", "sharpe_gross", 2, 1),
+        ("Sharpe, net of 5 bps/side", "sharpe_net", 2, 1),
+        ("best half-life", "halflife", 0, 1),
+        ("style R²", "style_r2", 2, 1),
+    ]
+    L = [
+        "## Two neutralisations",
+        "",
+        f"Headline: **{ev.alpha.neutral}** ({why}); beside it: {ev.other.alpha.neutral}. "
+        f"Correlation of their daily gross P&L: {_f(head.get('styled_plain_corr'))}.",
+        "",
+        f"| metric | **{ev.alpha.neutral}** (headline) | {ev.other.alpha.neutral} |",
+        "|---|---|---|",
+    ]
+    for label, k, nd, mult in rows:
+        a_, b_ = head.get(k, np.nan), oth.get(k, np.nan)
+        L.append(f"| {label} | {_f(a_ * mult, nd)} | {_f(b_ * mult, nd)} |")
+    return [*L, ""]
 
 
 # --------------------------------------------------------------------------- library report
@@ -424,6 +491,30 @@ def report(window: str = "is", v: str | None = None) -> str:
         "",
         f"Mean pairwise correlation: {off.mean():.2f}; median |corr|: {np.median(np.abs(off)):.2f}.",
     ]
+
+    split = evaluate.style_split(summ)
+    if not split.is_empty():
+        L += [
+            "",
+            "## Two neutralisations (two-way evaluations)",
+            "",
+            "Each alpha evaluated both style-neutral (styled) and industry- or market-only "
+            "(plain). Style theses are judged on plain, the rest on styled. Style share is "
+            "1 - styled / plain gross Sharpe: the part of the plain result that is style "
+            "exposure.",
+            "",
+            "| alpha | headline | SR gross, styled | SR gross, plain | SR net, styled | "
+            "SR net, plain | IC t, styled | IC t, plain | P&L corr | style share |",
+            "|---|---|---|---|---|---|---|---|---|---|",
+        ]
+        for r in split.iter_rows(named=True):
+            L.append(
+                f"| {r['alpha']} | {r['headline_version']} | {_f(r['styled_sharpe_gross'])} | "
+                f"{_f(r['plain_sharpe_gross'])} | {_f(r['styled_sharpe_net'])} | "
+                f"{_f(r['plain_sharpe_net'])} | {_f(r['styled_ic_t_nw'], 1)} | "
+                f"{_f(r['plain_ic_t_nw'], 1)} | {_f(r['styled_plain_corr'])} | "
+                f"{_f(r['style_share'], 0, True)} |"
+            )
 
     if not v:
         L += _comparison(all_summ, window, names, PLAIN, "plain", "default")

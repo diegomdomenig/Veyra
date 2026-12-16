@@ -96,7 +96,9 @@ def build_parser() -> argparse.ArgumentParser:
         "from the company facts on disk",
     )
     sfx.add_argument("--workers", type=int, default=2, help="parsing processes")
-    sfx.add_argument("--report", action="store_true", help="write the coverage report through the sealed end")
+    sfx.add_argument(
+        "--report", action="store_true", help="write the coverage report through the sealed end"
+    )
     si = ssub.add_parser(
         "insider", help="insider transactions (Forms 3/4/5 data sets, after `sec facts`)"
     )
@@ -242,6 +244,14 @@ def build_parser() -> argparse.ArgumentParser:
         "'barra') or a list of styles ('beta,size')"
     )
     ae.add_argument("--variant", default=None, help=variant_help)
+    tw = ae.add_mutually_exclusive_group()
+    tw.add_argument(
+        "--two-way", dest="two_way", action="store_true", default=None,
+        help="also evaluate industry-only (or style-neutral for style theses) beside the "
+        "headline; default only for r2_ alphas and style theses",
+    )  # fmt: skip
+    tw.add_argument("--one-way", dest="two_way", action="store_false",
+                    help="headline neutralisation only, even for r2_ alphas")  # fmt: skip
     ar = asub.add_parser("report", help="rewrite reports/alpha_library.md from the registry")
     ar.add_argument("--variant", default=None, help=variant_help)
     ac = asub.add_parser(
@@ -552,7 +562,7 @@ def main(argv: list[str] | None = None) -> None:
             for a in sorted(REGISTRY.values(), key=lambda a: (a.family, a.name)):
                 print(f"{a.name:22s} {a.family} {a.idea:10s} {a.description}")
         elif args.action == "eval":
-            library.run(args.names, "is", args.workers, v=args.variant)
+            library.run(args.names, "is", args.workers, v=args.variant, two_way=args.two_way)
             if not args.no_report:
                 print(f"wrote {library.report('is', v=args.variant)}")
         elif args.action == "report":

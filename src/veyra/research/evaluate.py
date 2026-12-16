@@ -13,6 +13,15 @@ Pipeline for an alpha's raw score (T, N):
 5. attribute the daily P&L to the market and style factor returns (R², correlations, and the
    Sharpe of what the factors do not explain).
 
+Two-way evaluation (decision 5 of docs/alpha_research/decisions.md): an alpha can also be
+evaluated under its other neutralisation, style-neutral ("industry+style") against
+industry-only ("industry"; "market" for market-neutral alphas). The headline is the
+industry-only version for a ``style_thesis`` alpha and the style-neutral one for every other
+(``neutral_pair``); the other version is reported beside it (``Evaluation.other``). It is on
+by default for new-round alphas (``r2_`` names) and style theses, opt-in for the rest
+(``two_way_default``). ``style_split`` puts the two side by side for a summary table: a
+much higher industry-only result means the edge is a style exposure.
+
 Only the window being evaluated is reported, and forward returns past its end are not used,
 so an in-sample run never sees holdout returns. Every evaluation is appended to the trial
 registry (``registry`` under ``panel.research_dir()``, one per universe), which the deflated
@@ -27,7 +36,7 @@ import logging
 import subprocess
 import time
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 import numpy as np
@@ -64,6 +73,8 @@ class Evaluation:
     by_size: dict
     pnl: pl.DataFrame  # date + net/gross per half-life, window rows only
     meta: dict = field(default_factory=dict)
+    # the same alpha under its other neutralisation (two-way evaluation), or None
+    other: Evaluation | None = None
 
 
 # --------------------------------------------------------------------------- building blocks
@@ -81,6 +92,39 @@ def parse_neutral(neutral: str) -> tuple[str, tuple[str, ...]]:
     if kind != "style":
         raise ValueError(f"unknown neutralisation {neutral!r}")
     return base, risk.factor_set(spec)
+
+
+STYLED, PLAIN = "styled", "plain"  # the two versions of a two-way evaluation
+
+
+def version(neutral: str) -> str:
+    """``"styled"`` when ``neutral`` regresses out styles, else ``"plain"`` (industry or
+    market only)."""
+    return STYLED if parse_neutral(neutral)[1] else PLAIN
+
+
+def neutral_pair(a: Alpha) -> tuple[str, str]:
+    """(headline, other) neutralisations of ``a``. A ``style_thesis`` alpha is judged on its
+    plain version (its base, "industry" or "market"), with the styled one beside it; any
+    other alpha on its own ``neutral``, with the opposite version beside it ("industry" for
+    "industry+style" or "industry+style:<set>", "industry+style" for "industry")."""
+    base, styles = parse_neutral(a.neutral)
+    styled = a.neutral if styles else f"{base}+style"
+    if a.style_thesis:
+        return base, styled
+    return a.neutral, (base if styles else styled)
+
+
+def two_way_default(a: Alpha) -> bool:
+    """Whether ``evaluate`` runs both neutralisations when not told: yes for new-round
+    alphas (``r2_`` names, decision 7) and style theses, except library variants
+    (``<alpha>.<variant>``), which exist to force one neutralisation."""
+    return (a.name.startswith("r2_") or a.style_thesis) and "." not in a.name
+
+
+def other_alpha(a: Alpha) -> Alpha:
+    """``a`` under its other neutralisation, evaluated as a plain (non-thesis) alpha."""
+    return replace(a, neutral=neutral_pair(a)[1], style_thesis=False)
 
 
 def neutralise(x: np.ndarray, ctx: Ctx, neutral: str, first_row: int = 0) -> np.ndarray:
@@ -237,12 +281,43 @@ def evaluate(
     cost_model: dict[str, np.ndarray] | None = None,
     raw: np.ndarray | None = None,
     x: np.ndarray | None = None,
+    two_way: bool | None = None,
 ) -> Evaluation:
     """Evaluate ``a`` on ``window``. ``raw`` (the alpha's score) and ``x`` (its prepared
     score, ``prepare(raw, ...)``) are computed when not given.
 
     The headline half-life is the one with the best net Sharpe among ``halflives``. Nothing
-    dated on or after ``ph.HARD_STOP`` is read."""
+    dated on or after ``ph.HARD_STOP`` is read.
+
+    The headline neutralisation is ``neutral_pair(a)[0]`` (``a.neutral`` for a registered
+    alpha). With ``two_way`` (None: ``two_way_default(a)``) the alpha is evaluated under the
+    other one too, returned as ``.other``."""
+    headline, _ = neutral_pair(a)
+    if headline != a.neutral:  # a style thesis built with a styled neutral by hand
+        a, x = replace(a, neutral=headline), None
+    if two_way is None:
+        two_way = two_way_default(a)
+    if two_way and raw is None:  # computed once for both versions
+        raw = a.fn(p, ctx)
+    ev = _evaluate(a, p, ctx, window, halflives, cost_model, raw, x)
+    if two_way:
+        other = _evaluate(other_alpha(a), p, ctx, window, halflives, cost_model, raw, None)
+        ev.other = other
+        ev.summary.update(_split(ev))
+        ev.meta["seconds"] = round(ev.meta["seconds"] + other.meta["seconds"], 1)
+    return ev
+
+
+def _evaluate(
+    a: Alpha,
+    p: Panel,
+    ctx: Ctx,
+    window: str,
+    halflives: tuple[float, ...],
+    cost_model: dict[str, np.ndarray] | None,
+    raw: np.ndarray | None,
+    x: np.ndarray | None,
+) -> Evaluation:
     t0 = time.time()
     start, end = ph.window(window)
     lo, hi = p.index(start), p.index(end)
@@ -391,12 +466,82 @@ def evaluate(
     )  # fmt: skip
 
 
+# --------------------------------------------------------------------------- two-way results
+
+# metrics kept for each version of a two-way evaluation (``<version>_<metric>`` columns)
+TWO_WAY_METRICS = (
+    "ic_mean", "ic_t_nw", "pnl_t_h0", "ic_event_t_nw", "halflife", "sharpe_gross_h0",
+    "sharpe_gross", "sharpe_net", "turnover", "style_r2", "sharpe_resid_net",
+)  # fmt: skip
+
+
+def _split(ev: Evaluation) -> dict:
+    """Correlation of the two versions' daily gross P&L (at each one's best half-life)."""
+    g1, g2 = ev.pnl["gross_best"].to_numpy(), ev.other.pnl["gross_best"].to_numpy()
+    ok = np.isfinite(g1) & np.isfinite(g2)
+    ok_sd = ok.sum() > 2 and g1[ok].std() > 0 and g2[ok].std() > 0
+    return {"styled_plain_corr": float(np.corrcoef(g1[ok], g2[ok])[0, 1]) if ok_sd else np.nan}
+
+
+def versions(ev: Evaluation) -> dict[str, Evaluation]:
+    """The evaluations by version, ``{"styled": ..., "plain": ...}`` (one entry when the
+    evaluation was one-way)."""
+    out = {version(ev.alpha.neutral): ev}
+    if ev.other is not None:
+        out[version(ev.other.alpha.neutral)] = ev.other
+    return out
+
+
+def two_way_columns(ev: Evaluation) -> dict:
+    """Labelled summary columns: ``style_thesis``, ``headline_version`` ("styled" or
+    "plain"), and for each version evaluated its ``neutral_<version>`` string and
+    ``<version>_<metric>`` for ``TWO_WAY_METRICS``."""
+    out: dict = {
+        "style_thesis": bool(ev.alpha.style_thesis),
+        "headline_version": version(ev.alpha.neutral),
+    }
+    for v, e in versions(ev).items():
+        out[f"neutral_{v}"] = e.alpha.neutral
+        for m in TWO_WAY_METRICS:
+            out[f"{v}_{m}"] = float(e.summary.get(m, np.nan))
+    return out
+
+
+def style_split(summ: pl.DataFrame) -> pl.DataFrame:
+    """Side-by-side view of two-way results from a summary table (``summary_<window>``):
+    per alpha, the headline version, the styled and plain gross and net Sharpe and IC t, the
+    P&L correlation of the two, and ``style_share``, the part of the plain gross Sharpe that
+    neutralising styles removes (1 - styled / plain; near 0 when the edge is not style
+    exposure, near 1 or above when it is; NaN unless the plain Sharpe is positive). Alphas
+    evaluated one way only are left out; an empty frame if there are none."""
+    need = ("styled_sharpe_gross", "plain_sharpe_gross")
+    if summ.is_empty() or any(c not in summ.columns for c in need):
+        return pl.DataFrame()
+    cols = [
+        "alpha", "style_thesis", "headline_version", "neutral_styled", "neutral_plain",
+        "styled_sharpe_gross", "plain_sharpe_gross", "styled_sharpe_net", "plain_sharpe_net",
+        "styled_ic_t_nw", "plain_ic_t_nw", "styled_plain_corr",
+    ]  # fmt: skip
+    df = summ.filter(pl.col(need[0]).is_not_null() & pl.col(need[1]).is_not_null())
+    sg, pg = pl.col("styled_sharpe_gross"), pl.col("plain_sharpe_gross")
+    return (
+        df.select([c for c in cols if c in df.columns])
+        .with_columns(
+            (pg - sg).alias("style_gain_gross"),
+            pl.when(pg > 0).then(1 - sg / pg).otherwise(None).alias("style_share"),
+        )
+        .sort("style_gain_gross", descending=True, nulls_last=True)
+    )
+
+
 # --------------------------------------------------------------------------- registry
 
 
 def config_hash(a: Alpha, halflives) -> str:
     src = a.fn.__code__.co_code + repr(a.fn.__code__.co_consts).encode()
     cfg = {"neutral": a.neutral, "halflives": list(halflives)}
+    # (style_thesis is not hashed: it only picks which neutral is the headline, and the
+    # neutral is in the hash)
     if a.scale != "rank":  # keeps the hashes of earlier rank-scaled trials
         cfg["scale"] = a.scale
     if a.transform != "rank":  # likewise for the rank transform
@@ -409,7 +554,14 @@ def config_hash(a: Alpha, halflives) -> str:
 
 def record(ev: Evaluation, halflives=HALFLIVES) -> str:
     """Append the evaluation to the trial registry and store its daily P&L. Safe to call
-    from several processes at once (``slots.registry_lock``)."""
+    from several processes at once (``slots.registry_lock``).
+
+    A two-way evaluation adds the other version's half-lives to the trial registry as
+    trials of their own (``neutral_role`` "other", ``headline`` False, so readers of the
+    headline rows see one version per alpha), its labelled metrics to the summary row
+    (``two_way_columns``) and its P&L to the P&L file (``<version>_net_best`` and
+    ``<version>_gross_best`` for both versions). The unlabelled columns stay the headline's,
+    as in records written before two-way evaluation."""
     from veyra.research import slots
 
     with slots.registry_lock():
@@ -421,38 +573,51 @@ def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
     h = config_hash(ev.alpha, halflives)
     now = datetime.now(UTC).isoformat(timespec="seconds")
     rev = _git_rev()
-    rows = [
-        {
-            "created": now,
-            "git": rev,
-            "alpha": ev.alpha.name,
-            "family": ev.alpha.family,
-            "idea": ev.alpha.idea,
-            "window": ev.window,
-            "config": h,
-            "neutral": ev.alpha.neutral,
-            "halflife": float(r["halflife"]),
-            "headline": r["halflife"] == ev.summary["halflife"],
-            "sharpe_net": float(r["sharpe_net"]),
-            "sharpe_gross": float(r["sharpe_gross"]),
-            "turnover": float(r["turnover"]),
-            "ic_mean": ev.summary["ic_mean"],
-            "ic_t_nw": ev.summary["ic_t_nw"],
-        }  # fmt: skip
-        for r in ev.by_halflife
-    ]
+    rows = []
+    for e, role in ((ev, "headline"), (ev.other, "other")):
+        if e is None:
+            continue
+        rows += [
+            {
+                "created": now,
+                "git": rev,
+                "alpha": ev.alpha.name,
+                "family": ev.alpha.family,
+                "idea": ev.alpha.idea,
+                "window": ev.window,
+                "config": h if e is ev else config_hash(e.alpha, halflives),
+                "neutral": e.alpha.neutral,
+                "neutral_role": role,
+                "halflife": float(r["halflife"]),
+                "headline": e is ev and r["halflife"] == ev.summary["halflife"],
+                "sharpe_net": float(r["sharpe_net"]),
+                "sharpe_gross": float(r["sharpe_gross"]),
+                "turnover": float(r["turnover"]),
+                "ic_mean": e.summary["ic_mean"],
+                "ic_t_nw": e.summary["ic_t_nw"],
+            }  # fmt: skip
+            for r in e.by_halflife
+        ]
     new = pl.DataFrame(rows)
     if RUNS_PATH.exists():
         new = pl.concat([pl.read_parquet(RUNS_PATH), new], how="diagonal_relaxed")
     new.write_parquet(RUNS_PATH)
     pdir = REGISTRY_DIR / "pnl" / ev.window
     pdir.mkdir(parents=True, exist_ok=True)
-    ev.pnl.write_parquet(pdir / f"{ev.alpha.name}.parquet")
+    pnl = ev.pnl
+    if ev.other is not None:
+        pnl = pnl.with_columns(
+            pl.Series(f"{v}_{c}_best", e.pnl[f"{c}_best"])
+            for v, e in versions(ev).items()
+            for c in ("net", "gross")
+        )
+    pnl.write_parquet(pdir / f"{ev.alpha.name}.parquet")
     summ = REGISTRY_DIR / f"summary_{ev.window}.parquet"
     row = pl.DataFrame(
         [{"alpha": ev.alpha.name, "family": ev.alpha.family, "idea": ev.alpha.idea,
           "neutral": ev.alpha.neutral, "config": h, "created": now, "git": rev,
           **{k: float(v) for k, v in ev.summary.items()},
+          **two_way_columns(ev),
           "decay": json.dumps([round(d, 5) for d in ev.decay]),
           "by_size": json.dumps(ev.by_size), "by_year": json.dumps(ev.by_year)}]
     )  # fmt: skip

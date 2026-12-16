@@ -180,6 +180,26 @@ def _drawdown(cum: np.ndarray) -> float:
     return float((cum - np.maximum.accumulate(np.concatenate([[0.0], cum]))[1:]).min())
 
 
+def _two_way(r: dict) -> dict | None:
+    """The version beside the headline of a two-way evaluation (``evaluate.style_split``),
+    or None for a one-way record (and for records written before two-way evaluation)."""
+    head = r.get("headline_version")
+    if head not in ("styled", "plain"):
+        return None
+    other = "plain" if head == "styled" else "styled"
+    if r.get(f"{other}_sharpe_gross") is None:
+        return None
+    return {
+        "style_thesis": bool(r.get("style_thesis")),
+        "headline": head,
+        "other_neutral": r.get(f"neutral_{other}"),
+        "other_sharpe_gross": _num(r.get(f"{other}_sharpe_gross")),
+        "other_sharpe_net": _num(r.get(f"{other}_sharpe_net")),
+        "other_ic_t": _num(r.get(f"{other}_ic_t_nw")),
+        "pnl_corr": _num(r.get("styled_plain_corr")),
+    }
+
+
 def alphas_snapshot() -> dict:
     import veyra.research.alphas  # noqa: F401 - registers the library
     from veyra.research import backtest, evaluate, stats
@@ -253,6 +273,7 @@ def alphas_snapshot() -> dict:
                 for y in by_year
             ],
             "exposures": exposures,
+            "two_way": _two_way(r),
             "pnl": {
                 "dates": [d.isoformat() for d in pnl["date"].to_list()],
                 "net": np.round(cum_net, 5).tolist(),

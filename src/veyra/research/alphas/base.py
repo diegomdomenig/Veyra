@@ -59,6 +59,12 @@ class Alpha:
     # or "z", a z-score of the score winsorised at the 1st/99th percentiles and clipped at
     # +-3 (veyra.research.evaluate.prepare). Lets an alpha be tested in both forms.
     transform: str = "rank"
+    # The thesis is itself a style (a risk premium: low volatility, low beta, idiosyncratic
+    # volatility and the like). Such an alpha is judged on its industry-only version (or
+    # market-only, for "market" alphas), with the style-neutral version beside it; every
+    # other alpha is judged style-neutral with industry-only beside it (decision 5 of
+    # docs/alpha_research/decisions.md, ``veyra.research.evaluate.neutral_pair``).
+    style_thesis: bool = False
 
 
 REGISTRY: dict[str, Alpha] = {}
@@ -67,20 +73,31 @@ TRANSFORMS = ("rank", "z")
 
 
 def alpha(
-    name: str, family: str, idea: str, description: str, neutral: str = "industry+style",
+    name: str, family: str, idea: str, description: str, neutral: str | None = None,
     horizon: str = "", scale: str = "rank", transform: str = "rank",
+    style_thesis: bool = False,
 ):  # fmt: skip
+    """Register ``fn`` as an alpha. ``neutral`` is the headline neutralisation: by default
+    ``"industry+style"``, or for a ``style_thesis`` the same without the styles
+    (``"industry"``; a styled ``neutral`` given with ``style_thesis`` is stripped to its
+    base), so that everything reading ``Alpha.neutral`` uses the version the alpha is
+    judged on."""
     if scale not in SCALES:
         raise ValueError(f"unknown scale {scale!r}")
     if transform not in TRANSFORMS:
         raise ValueError(f"unknown transform {transform!r}")
+    if neutral is None:
+        neutral = "industry+style"
+    if style_thesis:
+        neutral = neutral.partition("+")[0]
 
     def deco(fn):
         if name in REGISTRY:
             raise ValueError(f"alpha {name} registered twice")
         REGISTRY[name] = Alpha(
-            name, family, idea, description, fn, neutral, horizon, scale, transform
-        )
+            name, family, idea, description, fn, neutral, horizon, scale, transform,
+            style_thesis,
+        )  # fmt: skip
         return fn
 
     return deco
