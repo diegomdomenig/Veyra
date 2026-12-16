@@ -90,6 +90,13 @@ def test_lag_from_close_names_are_registered():
     assert set(REGISTRY) >= exec1530.LAG_FROM_CLOSE
 
 
+def test_grid_variants_of_a_lagged_idea_are_lagged():
+    assert exec1530.lags_from_close("dx_credit_to_equity")
+    assert exec1530.lags_from_close("dx_credit_to_equity__w3_z")
+    assert not exec1530.lags_from_close("dx_credit_to_equity_x")
+    assert not exec1530.lags_from_close("rev_5d")
+
+
 def test_price_tag_tells_the_1530_panel_from_the_close_panel():
     from dataclasses import replace
 

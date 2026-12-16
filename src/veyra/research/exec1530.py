@@ -61,7 +61,17 @@ LAG_FROM_CLOSE = frozenset({
     "ix_tsize_chg", "ix_trf_chg1", "ix_rkurt_f_21", "ix_rskew_f_21", "ix_vwap_slip_reg",
     "ix_ofi_last30_5", "ix_vwap_slip_last30", "ix_vwap_slip_tr", "ix_rev_last30",
     "ix_rev_last30_5", "dx_geo_segment_mom", "dx_slot_momentum",
+    # same-day ETF closes (rates, credit, inflation, macro-release moves): review of 2026-12-16
+    "dx_macro_shock_diffusion", "dx_credit_to_equity", "dx_inflation_beta_signed",
+    "dx_release_window_catchup",
 })  # fmt: skip
+
+
+def lags_from_close(name: str) -> bool:
+    """Whether an alpha, or the idea a grid variant (``name__w5_z``) belongs to, is in
+    ``LAG_FROM_CLOSE``."""
+    return name.split("__", 1)[0] in LAG_FROM_CLOSE
+
 
 _FEATURES = (
     "last_1530", "high_1530", "low_1530", "vwap_1530", "volume_1530", "n_trades_1530",
@@ -234,7 +244,7 @@ def _score(name: str, window: str) -> dict:
     t0 = time.time()
     s = _setup()
     a, ctx = get(name), s["ctx"]
-    if name in LAG_FROM_CLOSE:
+    if lags_from_close(name):
         pc = s["pnl"]["moc"]  # the close panel
         if "ctx_close" not in s:
             s["ctx_close"] = Ctx(pc, start_row=ctx.start_row)
