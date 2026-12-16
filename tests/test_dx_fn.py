@@ -75,15 +75,6 @@ def test_event_counts_place_on_first_session_on_or_after_known():
     assert np.isnan(s[0, 0]) and list(s[1:, 0]) == [0.0, 1.0, 2.0]
 
 
-def test_decayed_window_sum_matches_brute_force():
-    rng = np.random.default_rng(0)
-    w = (rng.random((60, 3)) < 0.1) * rng.random((60, 3))
-    out = D.decayed_window_sum(w, 7.0, 20)
-    t = 45
-    brute = sum(w[s] * 0.5 ** ((t - s) / 7.0) for s in range(t - 19, t + 1))
-    assert np.allclose(out[t], brute)
-
-
 def test_masked_center_puts_inactive_names_in_the_middle():
     x = np.array([[1.0, 2.0, 3.0, 4.0]])
     active = np.array([[True, False, False, True]])

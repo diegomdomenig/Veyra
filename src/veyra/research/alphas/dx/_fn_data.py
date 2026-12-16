@@ -275,20 +275,6 @@ def since_last(events: np.ndarray) -> np.ndarray:
     return np.where(last >= 0, np.arange(T)[:, None] - last, np.nan).astype(np.float64)
 
 
-def decayed_window_sum(w: np.ndarray, halflife: float, window: int) -> np.ndarray:
-    """sum_{s <= t, t - s < window} w[s] * 0.5 ** ((t - s) / halflife), per column."""
-    lam = 0.5 ** (1.0 / halflife)
-    out = np.zeros_like(w, dtype=np.float64)
-    acc = np.zeros(w.shape[1])
-    tail = lam**window
-    for t in range(w.shape[0]):
-        acc = acc * lam + w[t]
-        if t >= window:
-            acc -= w[t - window] * tail
-        out[t] = acc
-    return out
-
-
 def cs_resid_multi(
     y: np.ndarray, xs: list[np.ndarray], mask: np.ndarray, min_n: int = 30
 ) -> np.ndarray:

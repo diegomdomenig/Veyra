@@ -50,16 +50,6 @@ def grid(idea: str, idea_id: str, description: str, builder: Builder,
             alpha(name, "D", idea_id, desc, neutral=neutral, horizon=horizon, transform=tr)(f)
 
 
-def cells(idea: str, values: dict[str, object], base: str) -> list[str]:
-    """The six alpha names of a grid, base first."""
-    out = [f"dx_{idea}"]
-    for label in values:
-        for tr in ("rank", "z"):
-            if not (label == base and tr == "rank"):
-                out.append(f"dx_{idea}__{label}_{tr}")
-    return out
-
-
 # --------------------------------------------------------------------------- disk cache
 
 
