@@ -1,12 +1,14 @@
 """Daily (T, N) panels built from intraday data, for the ``ix`` alphas (ideas J13, J16).
 
 Three sources, each laid on the daily panel's rows (sessions) and columns (securities) and
-cached as float32 ``.npy`` under ``data/research/ix/<panel key>/``:
+cached as float32 ``.npy`` under ``<panel.research_dir()>/ix/<panel key>/`` (the key hashes
+the panel's dates and ids):
 
 - :func:`trades` - a column of the tick-trade summary (``veyra.intraday.trades.scan``);
-- :func:`feats` - a column of ``data/clean/intraday/daily_features.parquet``;
-- :func:`bars` - per-session statistics of the 5-minute bars (:func:`bar_stats`), for the
-  years the bar panel is built (2011-2021); other rows are NaN.
+- :func:`feats` - a column of the minute-bar daily features (``veyra.intraday.features``);
+- :func:`bars` - per-session statistics of the 5-minute bars (:func:`build_bar_stats`), for
+  the years the bar panel is built (``veyra.research.intraday.bars.years_built``); other
+  rows are NaN.
 
 **Point in time.** Row t holds session t's value. The harness uses row t at the close of
 session t, so whole-session values are "through 16:00" (they include the last half hour and,
@@ -27,15 +29,13 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research.panel import Panel
+from veyra.research.panel import Panel, research_dir
 
-ROOT = config.DATA_DIR / "research" / "ix"
-FEATURES_PATH = config.DATA_DIR / "clean" / "intraday" / "daily_features.parquet"
+ROOT = research_dir() / "ix"
 VERSION = 1
 NB = 78
 CUT = 71  # bucket that ends at 15:30
 CUT_EARLY = 35  # bucket that ends at 12:30 (early closes, 13:00)
-LAST_EARLY = 41
 
 
 def _key(p: Panel) -> str:
@@ -104,12 +104,18 @@ def trades(p: Panel, col: str) -> np.ndarray:
 
 
 def feats(p: Panel, col: str) -> np.ndarray:
-    """(T, N) column of the minute-bar daily features (2004-2021)."""
+    """(T, N) column of the minute-bar daily features (``veyra.intraday.features``): the
+    research file, and the holdout file too when the holdout is open."""
 
     def f():
+        from veyra.intraday import features as F
+
         last = p.dates[-1].astype("datetime64[D]").item()
+        paths = [F.FEATURES]
+        if config.HOLDOUT_OPEN and F.FEATURES_HOLDOUT.exists():
+            paths.append(F.FEATURES_HOLDOUT)
         df = (
-            pl.scan_parquet(FEATURES_PATH)
+            pl.scan_parquet(paths)
             .filter(pl.col("session_date") <= last)
             .select("security_id", "session_date", col)
             .collect()

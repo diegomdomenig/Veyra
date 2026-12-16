@@ -1,6 +1,6 @@
 """Tests for the ix (intraday-derived daily) alpha helpers: realised moments, laying long
 frames onto the panel, and the evaluator's handling of signals that exist only on some rows
-(bar-based signals cover 2011-2021 only)."""
+(bar-based signals cover only the years the bar panel is built)."""
 
 from __future__ import annotations
 
@@ -33,6 +33,16 @@ def _panel(T: int = 400, N: int = 120, ret: np.ndarray | None = None) -> Panel:
         close=(50 * np.exp(logp)).astype(np.float32), split=np.ones((T, N), np.float32),
         div=np.zeros((T, N), np.float32),
     )  # fmt: skip
+
+
+def _fund(p: Panel) -> dict[str, np.ndarray]:
+    """Synthetic fundamentals, so the evaluator's context never reads data/."""
+    T, N = p.ret.shape
+    rng = np.random.default_rng(3)
+    assets = np.repeat(rng.lognormal(20, 1, (T // 63 + 1, N)), 63, axis=0)[:T]
+    return {"mcap": p.dv * 100.0, "assets": assets, "equity": 0.4 * assets,
+            "liabilities": 0.6 * assets, "revenue_ttm": 0.8 * assets,
+            "net_income_ttm": 0.05 * assets, "cfo_ttm": 0.08 * assets}  # fmt: skip
 
 
 def test_moments_match_direct_formulas():
@@ -88,8 +98,9 @@ def test_evaluator_handles_signals_missing_on_whole_rows(windows):
     part[: lo + 60] = np.nan  # no data for the first 60 window sessions
     part[-30:] = np.nan  # nor the last 30
     a = Alpha("t", "T", "-", "test", lambda p_, c_: part, "market")
-    ev = evaluate.evaluate(a, p, Ctx(p), "is", halflives=(0,))
+    c = Ctx(p, fund=_fund(p))
+    ev = evaluate.evaluate(a, p, c, "is", halflives=(0,))
     assert np.isfinite(ev.summary["sharpe_gross"]) and ev.summary["sharpe_gross"] > 3
     assert ev.summary["ic_mean"] > 0.1  # the empty rows do not dilute the IC
-    w = evaluate.weights(evaluate.prepare(part, Ctx(p), "market"), Ctx(p), "market", 0)
+    w = evaluate.weights(evaluate.prepare(part, c, "market"), c, "market", 0)
     assert np.all(w[: lo + 60] == 0) and np.all(w[-30:] == 0)
