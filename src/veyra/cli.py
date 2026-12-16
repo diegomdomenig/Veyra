@@ -96,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
         "from the company facts on disk",
     )
     sfx.add_argument("--workers", type=int, default=2, help="parsing processes")
-    sfx.add_argument("--report", action="store_true", help="write the 2010-2019 coverage report")
+    sfx.add_argument("--report", action="store_true", help="write the coverage report through the sealed end")
     si = ssub.add_parser(
         "insider", help="insider transactions (Forms 3/4/5 data sets, after `sec facts`)"
     )
@@ -115,7 +115,7 @@ def build_parser() -> argparse.ArgumentParser:
     sfs.add_argument("--build-only", action="store_true", help="rebuild from extracts on disk")
     sst = ssub.add_parser("stakes", help="Schedule 13D/13G stakes: rank, fetch, parse")
     sst.add_argument(
-        "--max-priority", type=int, default=2, help="0: 13D 2008-21; 1-2: +13G; omit tiers: all"
+        "--max-priority", type=int, default=2, help="0: 13D 2008-2023; 1-2: +13G; omit tiers: all"
     )
     sst.add_argument("--minutes", type=float, default=None, help="download time budget")
     sst.add_argument("--build-only", action="store_true", help="rebuild from what is on disk")
@@ -138,7 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--priority",
         type=int,
         default=1,
-        help="1: 10-K; 2: +8-K earnings 2012-19; 3: +10-Q 2012-19; 4: all",
+        help="1: 10-K; 2: +8-K earnings 2012-2023; 3: +10-Q 2012-2023; 4: all",
     )
     stx.add_argument("--minutes", type=float, default=None, help="download time budget")
     stx.add_argument("--build-only", action="store_true", help="rebuild from what is on disk")
