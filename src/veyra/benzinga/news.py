@@ -73,7 +73,7 @@ def months(start: date, end: date) -> list[date]:
     out, m = [], date(start.year, start.month, 1)
     while m <= end:
         out.append(m)
-        m = date(m.year + (m.month == 12), m.month % 12 + 1, 1)
+        m = _next_month(m)
     return out
 
 
