@@ -4,12 +4,11 @@ signal (changing data after the decision time leaves the orders unchanged)."""
 
 from __future__ import annotations
 
-from datetime import date
-
 import numpy as np
 import polars as pl
 import pytest
 
+from veyra.research import ph
 from veyra.research.intraday.alphas import _auction_data as AD
 from veyra.research.intraday.alphas import auction as A
 from veyra.research.intraday.alphas import r2_auction_orders as R
@@ -248,6 +247,6 @@ def test_book_shares_the_hedge_cost_by_net_exposure():
 
 
 def test_research_window_only():
-    assert date(2019, 12, 31) >= R.LAST
+    assert R.LAST == ph.IS_END
     with pytest.raises(ValueError):
-        R.build(months=[(2020, 1)])
+        R.build(months=[(ph.IS_END.year + 1, 1)])

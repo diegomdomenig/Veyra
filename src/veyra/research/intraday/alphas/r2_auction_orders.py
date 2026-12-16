@@ -32,8 +32,9 @@ the switch dates are then fixed (``CUTOFFS``) and checked in the tests and the r
 **Data** (``build``): per month, the merged minute bars (REST first, flat files otherwise; the
 same rule as ``flat.month_bars``) are reduced to one row per security-session with the last
 trade and volume of each minute 15:30-15:59, the average price and volume of each minute
-09:30-09:50, and the 09:20-09:26 pre-market VWAP. Sessions 2011-07 .. 2019-12 only; nothing
-from 2020 on is read. Arrays are aligned to ``_auction_data`` (sessions x securities).
+09:30-09:50, and the 09:20-09:26 pre-market VWAP. Sessions 2011-07 to the end of the in-sample
+window (``ph.IS_END``) only; nothing later is read. Arrays are aligned to ``_auction_data``
+(sessions x securities) and refused when they no longer match it (rebuild them).
 
 Decision times are documented on every signal function and tested in
 ``tests/test_r2_auction_orders.py`` (shifting data after the decision time leaves the signal
@@ -73,9 +74,7 @@ log = logging.getLogger(__name__)
 
 FAMILY = "r2_auction_orders"
 ROOT = config.DATA_DIR / "research" / "intraday" / "r2_auction_orders"
-FIRST, LAST = date(2011, 7, 1), date(2019, 12, 31)  # never read 2020+ (in-sample root)
-PH_FIRST = date(2019, 7, 1)  # pseudo-holdout build: months 2019-07 .. 2021-12 (PH root only)
-TICK = 0.01
+FIRST, LAST = date(2011, 7, 1), ph.IS_END  # never read past the in-sample window
 
 # minute windows (minute of day, start of the bar)
 CL0, CL1 = 15 * 60 + 30, 16 * 60  # close window 15:30 .. 15:59
@@ -239,18 +238,11 @@ def build(root: Path = ROOT, months: list[tuple[int, int]] | None = None,
           ad: AD.AData | None = None, first: date = FIRST, last: date = LAST) -> Path:
     """Reduce every month to ``root/months/<YYYY-MM>.parquet`` (skips finished months), then
     assemble the (T, N, K) arrays aligned to ``_auction_data`` (``ad``: default the in-sample
-    dataset). Months from 2020 on are refused at the in-sample root; ``build_ph`` builds the
-    pseudo-holdout months into the PH root."""
+    dataset). Months after the in-sample window are refused."""
     months = months or _months(first, last)
-    if any(y >= 2020 for y, _ in months) and Path(root).resolve() == ROOT.resolve():
-        raise ValueError("research window ends in 2019")
+    if any(y > LAST.year for y, _ in months) or last > LAST:
+        raise ValueError(f"the research window ends on {LAST}")
     ph.guard([y for y, _ in months], "r2_auction_orders months")
-    ph.guard(last, "r2_auction_orders last session")
-    if any(y >= 2020 for y, _ in months) or last > LAST:
-        try:
-            Path(root).resolve().relative_to(ph.root().resolve())
-        except ValueError:
-            raise ValueError(f"months from 2020 on are built only under {ph.root()}") from None
     ad = ad or AD.load()
     ids = set(ad.ids)
     (root / "months").mkdir(parents=True, exist_ok=True)
@@ -263,13 +255,6 @@ def build(root: Path = ROOT, months: list[tuple[int, int]] | None = None,
         log.info("%d-%02d: %d rows", y, m, red.height)
     assemble(root, ad, first, last)
     return root
-
-
-def build_ph() -> Path:
-    """The pseudo-holdout reductions and arrays: months 2019-07 .. 2021-12, aligned to the PH
-    auction dataset, under ``data/research/intraday/ph/r2_auction_orders``."""
-    ad = AD.load_window("ph", allow_ph=True)
-    return build(ph.cache_root(ROOT, "ph"), ad=ad, first=PH_FIRST, last=ph.PH_END)
 
 
 def assemble(root: Path = ROOT, ad: AD.AData | None = None, first: date = FIRST,
@@ -510,12 +495,12 @@ class Ctx:
                  window: str = "is", allow_ph: bool = False):  # fmt: skip
         ph.require(window, allow_ph)
         self.window = window
-        if window == "ph":
-            root = ph.cache_root(ROOT, "ph") if root == ROOT else root
-            v = v or A.View(window="ph", allow_ph=True)
-        self.v = v or A.View()
+        self.v = v or A.View(window=window, allow_ph=allow_ph)
         self.ad = self.v.ad
         self.md = md or load(root)
+        if self.md.p.shape[:2] != (self.ad.T, self.ad.N):
+            raise ValueError(f"minute arrays at {root} {self.md.p.shape[:2]} do not match the "
+                             f"auction dataset {(self.ad.T, self.ad.N)}: rebuild them (build)")
         self.root = root
         self.dates = self.ad.dates
         self.T, self.N = self.ad.T, self.ad.N
@@ -630,8 +615,8 @@ class Ctx:
     def b5(self, key: str) -> np.ndarray:
         if key not in self._c:
             fp = self.root / f"b5_{key}.npy"
-            if not fp.exists():
-                build_b5(self)
+            if not fp.exists() or np.load(fp, mmap_mode="r").shape[0] != self.T:
+                build_b5(self)  # missing, or built on another auction dataset
             self._c[key] = np.load(fp)
         return self._c[key]
 
@@ -648,7 +633,7 @@ class Ctx:
 
 
 def build_b5(ctx: Ctx, years: list[int] | None = None) -> None:
-    """From the 5-minute panel (2011-2019; the PH context: 2019-2021): per session and name
+    """From the 5-minute panel (2011 to the end of the dataset): per session and name
     the 09:35-10:00 VWAP
     (buckets 1-5), the 10:00-10:05 VWAP (bucket 6), and the quote-calibrated effective
     half-spread (``costs.calibrated``, without the daily panel: liquidity rank from
@@ -656,18 +641,20 @@ def build_b5(ctx: Ctx, years: list[int] | None = None) -> None:
     from veyra.research.intraday import bars as B
 
     T, N = ctx.T, ctx.N
-    pos = {int(c): i for i, c in enumerate(ctx.ad.pcol)}
+    pos = {s: i for i, s in enumerate(ctx.ad.ids)}
     out = {k: np.full((T, N), np.nan, np.float32) for k in ("vw1", "vw6", "hs0", "hs1", "hs12")}
     spy = {k: np.full(T, np.nan) for k in ("vw1", "vw6")}
     rank = ctx.v.dv_rank
     prev = None
     if years is None:
-        years = list(range(2011, 2020)) if ctx.window == "is" else [2019, 2020, 2021]
+        years = list(range(FIRST.year, ctx.dates[-1].astype(object).year + 1))
     ph.guard(years, "b5 years")
     for y in years:
         b = B.load_year(y)
         rr = np.searchsorted(ctx.dates, b.dates)
-        cc = np.array([pos.get(int(c), -1) if c >= 0 else -1 for c in b.col])
+        # by security id: the bars and the dataset may come from different panel builds
+        cc = np.array([pos.get(s, -1) if c >= 0 else -1
+                       for s, c in zip(b.ids, b.col, strict=True)])
         m = cc >= 0
         vol = np.asarray(b.volume[:, 1:7, :], dtype=np.float64)
         vw = np.asarray(b.vwap[:, 1:7, :], dtype=np.float64)

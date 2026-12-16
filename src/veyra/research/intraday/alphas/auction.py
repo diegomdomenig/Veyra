@@ -33,7 +33,8 @@ closing or opening auction of session d0 and exiting at the closing or opening a
 d1 (e.g. MOO d -> MOC d+1), with the same costs, a SPY hedge per (d0, d1) batch and a filter
 for unrecorded corporate actions.
 
-The data come from ``_auction_data`` (built once, memory-mapped; sessions 2010-2019 only).
+The data come from ``_auction_data`` (built once, memory-mapped; sessions from 2010 to the end
+of the in-sample window only).
 """
 
 from __future__ import annotations
@@ -52,7 +53,6 @@ from veyra.research.intraday import events as E
 from veyra.research.intraday.alphas import _auction_data as AD
 
 FAMILY = "auction"
-LEGS = ("on", "id", "cc")
 
 
 @dataclass(frozen=True)
@@ -145,8 +145,10 @@ class View:
 
     def __init__(self, ad: AD.AData | None = None, window: str = "is", allow_ph: bool = False):
         ph.require(window, allow_ph)
-        self.window = window  # the dataset's window ("ph": the PH build, 2018-2021)
-        self.ad = ad or AD.load_window(window, allow_ph)
+        self.window = window  # the window the dataset is evaluated on
+        if ad is None and window != "is":
+            raise ValueError(f"only the in-sample dataset is built here: pass the {window!r} one")
+        self.ad = ad or AD.load()
         a = self.ad
         self.dates = a.dates
         self.member = np.asarray(a.member) > 0
@@ -278,8 +280,8 @@ def evaluate(v: View, sig: np.ndarray, leg: str, name: str, idea: str = "",
              params: dict | None = None, hedge: bool = True, log: bool = True,
              window: str = "is", cm: C.CostModel | None = None,
              family: str = FAMILY, allow_ph: bool = False) -> E.Result:  # fmt: skip
-    """Trade log -> ``events.Result`` (and one ``log_run`` entry under ``family``).
-    ``window="ph"`` needs ``allow_ph=True`` and a view of the PH dataset."""
+    """Trade log -> ``events.Result`` (and one ``log_run`` entry under ``family``). A window
+    other than ``"is"`` needs a view of a dataset that covers it (the holdout: ``allow_ph``)."""
     _check_window(v, window, allow_ph)
     cm = cm or C.CostModel()
     spec = AuctionSpec(exit="next_open" if leg == "on" else "close", entry="auction",
@@ -295,15 +297,15 @@ def evaluate(v: View, sig: np.ndarray, leg: str, name: str, idea: str = "",
 
 
 def _check_window(v: View, window: str, allow_ph: bool = False) -> None:
-    """``window`` is allowed (``"ph"`` needs ``allow_ph``) and matches ``v``'s dataset: the
-    in-sample window only on a dataset that ends by 2019 (the in-sample build), the PH only on
-    the PH build (``View(window="ph")``), which covers 2020-2021."""
+    """``window`` is allowed (the holdout needs ``allow_ph``) and matches ``v``'s dataset: the
+    in-sample window only on a dataset that ends with it (the in-sample build), another window
+    only on a view of that window whose dataset covers it with earlier history."""
     a0, a1 = ph.require(window, allow_ph)
     if getattr(v, "window", "is") != window:
         raise ValueError(f"a {getattr(v, 'window', 'is')!r} view evaluated on {window!r}")
     if window == "is" and v.dates[-1] > np.datetime64(a1):
         raise ValueError(f"the in-sample window on a dataset reaching {v.dates[-1]}")
-    if window == "ph" and not (v.dates[0] < np.datetime64(a0) and v.dates[-1] >= np.datetime64(a1)):
+    if window != "is" and not (v.dates[0] < np.datetime64(a0) and v.dates[-1] >= np.datetime64(a1)):
         raise ValueError(f"the view's dataset ({v.dates[0]} .. {v.dates[-1]}) does not cover "
                          f"the {window!r} window")  # fmt: skip
 
@@ -576,12 +578,14 @@ def gap_signal(v: View, cond: str, z: float, mode: str):
     earn = np.asarray(v.ad.earn) > 0
     mask = {"nonews": ~news & ~earn, "news": news & ~earn, "earn": earn}[cond] & v.member
     s = thresh(g, mask, z, side=-1 if mode == "fade" else 1)
-    pos = {c: i for i, c in enumerate(v.ad.pcol)}
+    pos = {sid: i for i, sid in enumerate(v.ad.ids)}
 
     def fn(b, p):
         out = np.zeros((b.D, 78, b.N), np.int8)
         rr = np.searchsorted(v.dates, b.dates)
-        cc = np.array([pos.get(int(c), -1) if c >= 0 else -1 for c in b.col])
+        # by security id: the bars and the dataset may come from different panel builds
+        cc = np.array([pos.get(sid, -1) if c >= 0 else -1
+                       for sid, c in zip(b.ids, b.col, strict=True)])
         m = cc >= 0
         out[:, 0, m] = s[rr][:, cc[m]]
         return out
@@ -672,8 +676,8 @@ def run_candidate(v: View, key: str, log: bool = False, window: str = "is",
                   allow_ph: bool = False, **overrides) -> E.Result:  # fmt: skip
     """Re-run a report candidate (``log=False`` by default: these configurations were logged
     when first run). ``overrides`` replace the candidate's keyword arguments (e.g.
-    ``cut="1545"`` for the composite as first run). ``window="ph"`` (``allow_ph=True``, a view
-    of the PH dataset) runs the frozen definition on 2020-2021."""
+    ``cut="1545"`` for the composite as first run). Another ``window`` needs a view of a
+    dataset that covers it (``_check_window``)."""
     fn, kw = CANDIDATES[key]
     kw = {**kw, **overrides}
     legs = fn(v, **kw)

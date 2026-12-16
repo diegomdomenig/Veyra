@@ -6,6 +6,7 @@ import polars as pl
 import pytest
 from scipy.special import ndtr
 
+from veyra.research import ph
 from veyra.research.intraday.alphas import _auction_data as AD
 
 
@@ -13,8 +14,8 @@ def test_load_refuses_another_version(tmp_path):
     (tmp_path / "meta.json").write_text(json.dumps({"version": AD.VERSION - 1}))
     with pytest.raises(FileNotFoundError):
         AD.load(tmp_path, build_missing=False)
-    first, last = AD.FIRST, AD.LAST  # sessions to 2019 only
-    assert first == date(2010, 1, 4) and last == date(2019, 12, 31)
+    # sessions to the end of the in-sample window only
+    assert date(2010, 1, 4) == AD.FIRST and AD.LAST == ph.IS_END
 
 
 def test_bvc_matches_the_original_15_45_formula():
