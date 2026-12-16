@@ -140,8 +140,8 @@ function diverging(v) { // v in [-1, 1]
 // --------------------------------------------------------------------------- tooltip
 const tip = {
   el: null,
-  show(evt, html) {
-    this.el.innerHTML = html;
+  show(evt, html) { // html: a trusted markup string, or a DOM node built with textContent
+    if (typeof html === "string") this.el.innerHTML = html; else this.el.replaceChildren(html);
     this.el.classList.add("on");
     const pad = 14, w = this.el.offsetWidth, hh = this.el.offsetHeight;
     let x = evt.clientX + pad, y = evt.clientY + pad;
@@ -150,7 +150,7 @@ const tip = {
     this.el.style.left = x + "px";
     this.el.style.top = y + "px";
   },
-  hide() { this.el.classList.remove("on"); },
+  hide() { this.el.classList.remove("on", "wide"); },
 };
 const tipRow = (label, value, color) =>
   `<div class="row"><span>${color ? `<i class="sw" style="background:${color}"></i>` : ""}${label}</span><b>${value}</b></div>`;
@@ -655,18 +655,20 @@ function drawDetail(a) {
 function render() {
   const main = $("#main");
   for (const n of document.querySelectorAll(".nav-item")) n.classList.toggle("active", n.dataset.tab === S.tab);
+  if (S.tab === "map") renderMap(main); // has its own data; does not wait for the snapshot
   if (!S.snap) return;
   const R = S.snap.research;
   $("#count-data").textContent = S.snap.datasets.length;
   $("#count-alphas").textContent = R.alphas.filter((a) => a.liked).length;
   const t = new Date(S.snap.built);
   $("#built").textContent = "Snapshot " + t.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  if (S.tab === "alphas") renderAlphas(main); else renderData(main);
+  if (S.tab === "alphas") renderAlphas(main);
+  else if (S.tab === "data") renderData(main);
 }
 
 function route() {
   const [tab, name] = location.hash.replace(/^#/, "").split("/");
-  S.tab = tab === "alphas" ? "alphas" : "data";
+  S.tab = ["alphas", "map"].includes(tab) ? tab : "data";
   if (name) S.selected = decodeURIComponent(name);
   render();
 }
@@ -679,6 +681,7 @@ async function load(refresh = false) {
     const j = await r.json();
     if (!r.ok || j.error) throw new Error(j.error || r.statusText);
     S.snap = j;
+    if (refresh) M.data = null; // the server rebuilt the alpha map too
     render();
   } catch (e) {
     $("#built").innerHTML = `<span class="error">Refresh failed: ${String(e.message || e)}</span>`;
