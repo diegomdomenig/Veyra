@@ -14,8 +14,9 @@ Pipeline for an alpha's raw score (T, N):
    Sharpe of what the factors do not explain).
 
 Only the window being evaluated is reported, and forward returns past its end are not used,
-so an in-sample run never sees pseudo-holdout returns. Every evaluation is appended to the
-trial registry (``data/research/registry``), which the deflated Sharpe uses to count trials.
+so an in-sample run never sees holdout returns. Every evaluation is appended to the trial
+registry (``registry`` under ``panel.research_dir()``, one per universe), which the deflated
+Sharpe uses to count trials.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ import polars as pl
 from veyra import config
 from veyra.research import backtest, ops, ph, risk, stats
 from veyra.research.alphas import Alpha, Ctx
-from veyra.research.panel import WINDOWS, Panel  # noqa: F401 (WINDOWS kept for callers)
+from veyra.research.panel import WINDOWS, Panel, research_dir  # noqa: F401 (tests patch WINDOWS)
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ DECAY_MAX = 20
 MIN_NAMES_IC = 50
 MIN_NAMES_EVENT_IC = 10  # event IC (sparse alphas): sessions with fewer scored names skipped
 SPARSE = 0.5  # an alpha is sparse when on average more than half its names score exactly 0
-REGISTRY_DIR = config.DATA_DIR / "research" / "registry"
+REGISTRY_DIR = research_dir() / "registry"
 RUNS_PATH = REGISTRY_DIR / "runs.parquet"
 ANN = backtest.TRADING_DAYS
 
@@ -213,11 +214,6 @@ def _forward_ranked(ctx: Ctx, k: int, rows: slice, last_row: int):
 BACKTEST_MARGIN = 5  # rows before the window a backtest needs (held, drifted, lag 1)
 
 
-def _sharpe(r: np.ndarray) -> float:
-    sd = r.std(ddof=1)
-    return float(r.mean() / sd * np.sqrt(ANN)) if sd > 0 else float("nan")
-
-
 def _git_rev() -> str:
     try:
         return subprocess.run(
@@ -241,14 +237,12 @@ def evaluate(
     cost_model: dict[str, np.ndarray] | None = None,
     raw: np.ndarray | None = None,
     x: np.ndarray | None = None,
-    headline: float | None = None,
 ) -> Evaluation:
     """Evaluate ``a`` on ``window``. ``raw`` (the alpha's score) and ``x`` (its prepared
     score, ``prepare(raw, ...)``) are computed when not given.
 
-    The headline half-life is the one with the best net Sharpe among ``halflives``, unless
-    ``headline`` fixes it (a pseudo-holdout run reuses the in-sample choice: nothing is
-    chosen on the PH). Nothing dated on or after ``ph.HARD_STOP`` is read."""
+    The headline half-life is the one with the best net Sharpe among ``halflives``. Nothing
+    dated on or after ``ph.HARD_STOP`` is read."""
     t0 = time.time()
     start, end = ph.window(window)
     lo, hi = p.index(start), p.index(end)
@@ -301,7 +295,7 @@ def evaluate(
             {
                 "halflife": h,
                 "sharpe_net": st["sharpe"],
-                "sharpe_gross": _sharpe(wr.gross),
+                "sharpe_gross": backtest.sharpe(wr.gross),
                 "ann_ret_net": st["ann_return"],
                 "ann_ret_gross": st["gross_ann_return"],
                 "cost_ann": st["cost_ann"],
@@ -311,12 +305,7 @@ def evaluate(
         )
         pnl_cols[f"net_h{h:g}"] = wr.net
         pnl_cols[f"gross_h{h:g}"] = wr.gross
-    if headline is None:
-        best = max(by_h, key=lambda r: np.nan_to_num(r["sharpe_net"], nan=-9))
-    else:
-        best = next((r for r in by_h if r["halflife"] == headline), None)
-        if best is None:
-            raise ValueError(f"headline half-life {headline:g} is not among {halflives}")
+    best = max(by_h, key=lambda r: np.nan_to_num(r["sharpe_net"], nan=-9))
     h_best = best["halflife"]
     w_best, wr_best = results[h_best]
 
@@ -347,8 +336,8 @@ def evaluate(
             {
                 "year": int(y),
                 "ic": float(np.nanmean(ic1[sel])),
-                "sharpe_net": _sharpe(wr_best.net[sel]),
-                "sharpe_gross": _sharpe(wr_best.gross[sel]),
+                "sharpe_net": backtest.sharpe(wr_best.net[sel]),
+                "sharpe_gross": backtest.sharpe(wr_best.gross[sel]),
             }
         )
     liq = ctx.get("liq_rank63", lambda: ctx.rank(ctx.dv_mean(63)))[rows]
@@ -381,8 +370,8 @@ def evaluate(
         **sparse,
         "ann_ret_net": best["ann_ret_net"],
         "turnover": best["turnover"],
-        "sharpe_net_lag1": _sharpe(lag1.net),
-        "sharpe_net_model": _sharpe(model.net) if model is not None else float("nan"),
+        "sharpe_net_lag1": backtest.sharpe(lag1.net),
+        "sharpe_net_model": backtest.sharpe(model.net) if model is not None else float("nan"),
         "cost_model_ann": float(model.cost.mean() * ANN) if model is not None else float("nan"),
         "long_leg_ann": float(long_leg.mean() * ANN),
         "short_leg_ann": float(short_leg.mean() * ANN),

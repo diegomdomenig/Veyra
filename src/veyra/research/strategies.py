@@ -25,11 +25,12 @@ Execution:
 
 Every optimiser configuration is recorded in the trial registry as
 ``strategy_<tag>_<method>_opt_h<H>_k<kappa>[_x1530<fill>]``. The comparison is
-in-sample only; the finalists in ``FINALISTS`` have one pseudo-holdout run each (``run_ph``).
+in-sample only.
 
 Composite strategies (``COMPOSITE_STRATEGIES``, ``run_composite``) trade composites of
 correlated alphas (``veyra.research.composites``) instead of raw alphas, optionally in separate
-fast and slow books that are smoothed on their own and netted into one traded book.
+fast and slow books that are smoothed on their own and netted into one traded book. A frozen
+composite strategy is the only thing that runs on the holdout (``--allow-ho``, logged).
 
 Run ``uv run python -m veyra.research.strategies --help``.
 """
@@ -41,7 +42,7 @@ import logging
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -56,7 +57,8 @@ from veyra.research.alphas import Alpha, Ctx
 
 log = logging.getLogger(__name__)
 
-OUT_DIR = config.DATA_DIR / "research" / "strategies"
+OUT_DIR = P.research_dir() / "strategies"
+HOLDOUT_LOG = config.REPORTS_DIR / f"holdout_log_{P.HOLDOUT_START.year}_u{config.UNIVERSE_SIZE}.md"
 METHODS = ("ridge", "ew", "gbm")
 GBM_PARAMS = {
     "objective": "regression", "learning_rate": 0.05, "num_leaves": 31,
@@ -217,13 +219,8 @@ def run(
 # --------------------------------------------------------------------------- report
 
 
-def _f(x, nd=2) -> str:
-    return "-" if x is None or not np.isfinite(x) else f"{x:.{nd}f}"
-
-
-def _sr(r: np.ndarray) -> float:
-    sd = r.std(ddof=1)
-    return float(r.mean() / sd * np.sqrt(evaluate.ANN)) if sd > 0 else float("nan")
+_f = combine._f
+_sr = backtest.sharpe
 
 
 def write_report(tag, execution, names, results, baselines) -> Path:
@@ -232,7 +229,9 @@ def write_report(tag, execution, names, results, baselines) -> Path:
     L = [
         f"# Strategies `{tag}`, execution {execution}",
         "",
-        f"In-sample 2012-2019, {len(names)} alphas: " + ", ".join(names) + ". Method in "
+        f"In-sample {P.IS_START.year}-{P.IS_END.year}, {len(names)} alphas: "
+        + ", ".join(names)
+        + ". Method in "
         "`veyra/research/strategies.py`: the same alphas combined by ridge, equal weight or "
         "LightGBM, each traded through the cost-aware optimiser. Net Sharpe is under the cost "
         "model with 50 bps a year borrow; lag1 trades every book one session later.",
@@ -295,7 +294,7 @@ def write_report(tag, execution, names, results, baselines) -> Path:
     return out
 
 
-# --------------------------------------------------------------------------- pseudo-holdout
+# --------------------------------------------------------------------------- composite strategies
 
 # The 70 alphas of ``--tag dx_net --net-positive``: net Sharpe > 0 at their best smoothing in
 # ``summary_is`` (the library default set plus the 35 dx candidates), frozen on 2026-12-14.
@@ -324,37 +323,6 @@ DX_NET = (
 
 
 @dataclass(frozen=True)
-class Finalist:
-    """A strategy frozen in-sample for its one pseudo-holdout run, 15:30 execution.
-
-    ``kind`` "pipeline": the forecast through the library pipeline at the fixed half-life
-    ``halflife``; "opt": the cost-aware optimiser at ``kappa``, its risk aversion calibrated
-    in-sample. ``is_label`` names the in-sample trial; ``tag`` its alpha set."""
-
-    names: tuple[str, ...]
-    tag: str
-    method: str
-    fill: str
-    horizon: int
-    kind: str
-    halflife: float | None = None
-    kappa: float | None = None
-    is_label: str = ""
-
-
-FINALISTS = {
-    "strategy_dx_net_ew_x1530vwap_pipeline_h1": Finalist(
-        DX_NET, "dx_net", "ew", "vwap", 1, "pipeline", halflife=5.0,
-        is_label="strategy_dx_net_ew_x1530vwap_pipeline_h1",
-    ),
-    "strategy_dx_net_ew_opt_h1_k0.1_x1530vwap": Finalist(
-        DX_NET, "dx_net", "ew", "vwap", 1, "opt", kappa=0.1,
-        is_label="strategy_dx_net_ew_opt_h1_k0.1_x1530vwap",
-    ),
-}  # fmt: skip
-
-
-@dataclass(frozen=True)
 class Book:
     """One book of a composite strategy: its composites (``veyra.research.composites``), the
     EWMA half-life of its positions and its share of the strategy's gross."""
@@ -376,6 +344,8 @@ class CompositeStrategy:
     is_net_model: float = float("nan")
 
 
+# Frozen on the top-1000 universe, in-sample 2012-2019 (git tag u1000-final): their
+# ``is_net_model`` will not reproduce on another universe or in-sample window until re-frozen.
 COMPOSITE_STRATEGIES = {
     # the first finalist as a composite strategy: every alpha its own composite (equal weight)
     "strategy_dx_net_ew_x1530vwap_h5": CompositeStrategy(
@@ -396,73 +366,6 @@ def _pnl_frame(dates, gross, net_model, net_flat) -> pl.DataFrame:
                          "net_flat": net_flat}).with_columns(pl.col("date").cast(pl.Date))  # fmt: skip
 
 
-def _ph_pipeline(name: str, fz: Finalist, f: np.ndarray, lo: int) -> dict:
-    """The forecast through the library pipeline at the frozen half-life, on both windows."""
-    from veyra.research import backtest
-
-    s = exec1530._setup()
-    p, ctx, pe, cm = s["p1530"], s["ctx"], s["pnl"][fz.fill], s["cm"]
-    raw = np.full(p.ret.shape, np.nan)
-    raw[lo : lo + f.shape[0]] = f
-    al = Alpha(name=name, family="strategy", idea="2.4", description=name,
-               fn=lambda p_, c_: raw, neutral="industry+style")  # fmt: skip
-    x = evaluate.prepare(raw, ctx, al.neutral, al.transform)
-    out = {}
-    for w in ("is", "ph"):
-        ev = evaluate.evaluate(al, pe, ctx, w, cost_model=cm, raw=raw, x=x, headline=fz.halflife)
-        a, z = combine._window_rows(p, w)[1:]
-        bt = slice(a - evaluate.BACKTEST_MARGIN, z + 1)
-        wt = evaluate.weights(x, ctx, al.neutral, fz.halflife, al.scale, first_row=bt.start)[bt]
-        d0, d1 = p.dates[a], p.dates[z]
-        flat = backtest.run(wt, pe.ret[bt], pe.dates[bt], cost_bps=evaluate.COST_BPS,
-                            suspect=pe.suspect[bt]).window(d0, d1)  # fmt: skip
-        model = backtest.run(wt, pe.ret[bt], pe.dates[bt], suspect=pe.suspect[bt],
-                             **{k: v[bt] for k, v in cm.items()}).window(d0, d1)  # fmt: skip
-        sm = ev.summary
-        if not np.isclose(_sr(model.net), sm["sharpe_net_model"], atol=1e-6):
-            raise RuntimeError(f"{w}: model P&L {_sr(model.net):.4f} != evaluate "
-                               f"{sm['sharpe_net_model']:.4f}")  # fmt: skip
-        out[w] = {
-            "sharpe_gross": sm["sharpe_gross"], "sharpe_net_model": sm["sharpe_net_model"],
-            "sharpe_net_flat": sm["sharpe_net"], "sharpe_lag1": sm["sharpe_net_lag1"],
-            "lag1_costs": "5 bps", "turnover": sm["turnover"],
-            "cost_model_ann": sm["cost_model_ann"],
-            "pnl": _pnl_frame(model.dates, model.gross, model.net, flat.net),
-        }  # fmt: skip
-    return out
-
-
-def _ph_opt(fz: Finalist, f: np.ndarray, lo: int) -> dict:
-    """The optimiser at the frozen kappa: risk aversion and neutrality scale calibrated on the
-    in-sample rows, then the same book run on through the pseudo-holdout."""
-    from veyra.research import risk
-
-    s = exec1530._setup()
-    p, ctx, pe, cm = s["p1530"], s["ctx"], s["pnl"][fz.fill], s["cm"]
-    _, a_is, b_is = combine._window_rows(p, "is")
-    _, a, b = combine._window_rows(p, "ph")
-    cfg = replace(combine.Config(), horizon=fz.horizon, kappa=fz.kappa)
-    inp_is = exec1530.inputs(f[: b_is - lo + 1], fz.fill, lo, b_is)
-    lam, W_is = combine.calibrate(inp_is, cfg, slice(a_is - lo, b_is - lo + 1))
-    W = combine.run_book(exec1530.inputs(f, fz.fill, lo, b), cfg, lam,
-                         med_s2=combine.median_s2(inp_is))  # fmt: skip
-    if not np.allclose(W[: W_is.shape[0]], W_is, atol=1e-10):
-        raise RuntimeError("the in-sample rows of the book changed when it ran on")
-    out = {"lam": lam}
-    for w, (x0, x1) in (("is", (a_is, b_is)), ("ph", (a, b))):
-        expo = (risk.exposure(ctx, "beta")[x0 : x1 + 1], ctx.sic[x0 : x1 + 1],
-                risk.exposure(ctx, "size")[x0 : x1 + 1])  # fmt: skip
-        r = combine.assess(W, pe, lo, slice(x0 - lo, x1 - lo + 1), cm, expo)
-        out[w] = {
-            "sharpe_gross": r["sharpe_gross"], "sharpe_net_model": r["sharpe_net_model"],
-            "sharpe_net_flat": r["sharpe_net_flat"], "sharpe_lag1": r["sharpe_net_model_lag1"],
-            "lag1_costs": "model", "turnover": r["turnover"],
-            "cost_model_ann": r["cost_model_ann"],
-            "pnl": _pnl_frame(*(r["_pnl"][k] for k in ("date", "gross", "net_model", "net_flat"))),
-        }  # fmt: skip
-    return out
-
-
 def _by(pnl: pl.DataFrame, every: str) -> pl.DataFrame:
     sr = [(pl.col(c).mean() / pl.col(c).std() * np.sqrt(evaluate.ANN)).alias(c)
           for c in ("gross", "net_model")]  # fmt: skip
@@ -471,101 +374,7 @@ def _by(pnl: pl.DataFrame, every: str) -> pl.DataFrame:
     )
 
 
-def _maxdd(r: pl.Series) -> float:
-    eq = (1 + r.to_numpy()).cumprod()
-    return float((eq / np.maximum.accumulate(eq) - 1).min())
-
-
-def run_ph(name: str, allow_ph: bool = False, rerun_reason: str | None = None) -> Path:
-    """The one pseudo-holdout run (2020-2021) of the finalist ``name``, frozen in
-    ``FINALISTS``. The forecast runs walk-forward from the in-sample start; its in-sample rows
-    must reproduce the stored in-sample forecast, and the in-sample result is recomputed
-    alongside. Logged in ``reports/pseudo_holdout_log.md``; a second run needs
-    ``rerun_reason``."""
-    ph.require("ph", allow_ph)
-    ph.check_not_run(name, rerun_reason)
-    fz = FINALISTS[name]
-    s = exec1530._setup()
-    p, ctx, pe = s["p1530"], s["ctx"], s["pnl"][fz.fill]
-    lo, a_is, b_is = combine._window_rows(p, "is")
-    b = combine._window_rows(p, "ph")[2]
-    ph.guard(p.dates[b], "last session of the run")
-    Z = exec1530.load_scores(list(fz.names), ctx.univ, lo, b)
-    univ, sic = ctx.univ[lo : b + 1], ctx.sic[lo : b + 1]
-    y = combine.target(pe.ret[lo : b + 1], pe.suspect[lo : b + 1], univ, sic, fz.horizon, b - lo)
-    f = forecasts(fz.method, Z, y, univ, p.dates[lo : b + 1], a_is - lo, fz.horizon, 1)
-    del Z
-    stored = np.load(OUT_DIR / f"forecast_{fz.tag}_{fz.method}_x1530{fz.fill}_h{fz.horizon}.npy")
-    if not np.allclose(f[: stored.shape[0]], stored, atol=1e-12, equal_nan=True):
-        raise RuntimeError("the in-sample forecast does not reproduce the stored one")
-    res = _ph_pipeline(name, fz, f, lo) if fz.kind == "pipeline" else _ph_opt(fz, f, lo)
-    ph_r, is_r = res["ph"], res["is"]
-    pnl = ph_r["pnl"]
-    pnl.write_parquet(ph.path("strategies", f"pnl_{name}.parquet", mkdir=True))
-    years = pnl["date"].dt.year()
-    by_year = {
-        y: {"sharpe_gross": _sr(pnl["gross"].filter(years == y).to_numpy()),
-            "sharpe_net": _sr(pnl["net_model"].filter(years == y).to_numpy())}
-        for y in ph.PH_YEARS
-    }  # fmt: skip
-    frozen = {k: v for k, v in asdict(fz).items() if k != "names"} | {
-        "alphas": len(fz.names), "execution": "15:30 signal", "cost": "cost model, 50 bps borrow",
-        "is_sharpe_net_model": round(is_r["sharpe_net_model"], 3),
-    }  # fmt: skip
-    if "lam" in res:
-        frozen["lam"] = res["lam"]
-    line = ph.log_ph_run(
-        name,
-        gross={"sharpe": ph_r["sharpe_gross"]},
-        net={"sharpe_model": ph_r["sharpe_net_model"], "sharpe_5bps": ph_r["sharpe_net_flat"],
-             f"sharpe_lag1 ({ph_r['lag1_costs']})": ph_r["sharpe_lag1"],
-             "turnover": ph_r["turnover"], "cost_ann": ph_r["cost_model_ann"]},
-        by_year=by_year, frozen=frozen, family="strategy",
-        note=f"window {ph.PH_START}..{ph.PH_END}; in-sample rerun net "
-             f"{is_r['sharpe_net_model']:.2f} (model)",
-        rerun_reason=rerun_reason,
-    )  # fmt: skip
-    log.info("PH logged: %s", line)
-    return write_ph_report(name, fz, res)
-
-
-def write_ph_report(name: str, fz: Finalist, res: dict) -> Path:
-    out = config.REPORTS_DIR / "pseudo_holdout" / f"{name}.md"
-    rows = [("SR gross", "sharpe_gross"), ("**SR net (model)**", "sharpe_net_model"),
-            ("SR net (5 bps)", "sharpe_net_flat"), ("SR lag1", "sharpe_lag1")]  # fmt: skip
-    how = (f"library pipeline, half-life {fz.halflife:g}" if fz.kind == "pipeline"
-           else f"cost-aware optimiser, kappa {fz.kappa:g} (risk aversion {res['lam']:.4g}, "
-                "calibrated in-sample)")  # fmt: skip
-    L = [
-        f"# Pseudo-holdout: `{name}`",
-        "",
-        f"{fz.method} forecast of {len(fz.names)} alphas (`{fz.tag}`, frozen in "
-        f"`strategies.DX_NET`), horizon {fz.horizon}, {how}; 15:30 signal, {fz.fill} fill. "
-        "Forecast walk-forward from 2011; nothing chosen on 2020-2021. Net under the cost model "
-        f"with 50 bps a year borrow; lag1 costs: {res['ph']['lag1_costs']}.",
-        "",
-        "| | in-sample 2012-2019 | **pseudo-holdout 2020-2021** |",
-        "|---|---|---|",
-    ]
-    for lab, k in rows:
-        L.append(f"| {lab} | {_f(res['is'][k])} | **{_f(res['ph'][k])}** |")
-    for lab, k in (("turnover", "turnover"), ("cost / yr", "cost_model_ann")):
-        L.append(f"| {lab} | {100 * res['is'][k]:.1f}% | {100 * res['ph'][k]:.1f}% |")
-    L.append(f"| max drawdown (net) | {100 * _maxdd(res['is']['pnl']['net_model']):.1f}% | "
-             f"{100 * _maxdd(res['ph']['pnl']['net_model']):.1f}% |")  # fmt: skip
-    for title, w, every in (("By year", None, "1y"), ("Pseudo-holdout by quarter", "ph", "1q")):
-        L += ["", f"## {title}", "", "| period | SR gross | SR net (model) | net return |",
-              "|---|---|---|---|"]  # fmt: skip
-        pnl = res[w]["pnl"] if w else pl.concat([res["is"]["pnl"], res["ph"]["pnl"]])
-        for r in _by(pnl, every).iter_rows(named=True):
-            per = str(r["date"])[:4] if every == "1y" else f"{r['date']:%Y-%m}"
-            L.append(f"| {per} | {_f(r['gross'])} | {_f(r['net_model'])} | {r['net_pct']:.1f}% |")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("\n".join(L) + "\n", encoding="utf-8")
-    return out
-
-
-# --------------------------------------------------------------------------- composite strategies
+# --------------------------------------------------------------------------- composite runs
 
 
 def book_forecast(book: Book, ctx, pe, lo: int, b: int, horizon: int) -> np.ndarray:
@@ -609,7 +418,7 @@ def _composite_stats(W: np.ndarray, s: dict, fill: str, rows: slice, d0, d1) -> 
     cost = model.gross - model.net
     return {
         "sharpe_gross": _sr(model.gross), "sharpe_net_model": _sr(model.net),
-        "sharpe_net_flat": _sr(flat.net), "sharpe_lag1": _sr(lag1.net), "lag1_costs": "model",
+        "sharpe_net_flat": _sr(flat.net), "sharpe_lag1": _sr(lag1.net),
         "turnover": float(np.mean(model.turnover)),
         "cost_model_ann": float(np.mean(cost) * evaluate.ANN),
         "pnl": _pnl_frame(model.dates, model.gross, model.net, flat.net),
@@ -619,24 +428,28 @@ def _composite_stats(W: np.ndarray, s: dict, fill: str, rows: slice, d0, d1) -> 
 HO_TOL = 0.05  # in-sample net Sharpe drift allowed on the longer (holdout) panel
 
 
-def run_composite(
-    name: str, allow_ph: bool = False, rerun_reason: str | None = None, allow_ho: bool = False
-) -> Path:
-    """In-sample run of the composite strategy ``name`` (must reproduce ``is_net_model``) and,
-    with ``allow_ph``, its logged pseudo-holdout run 2020-2021 from the same book. With
-    ``allow_ho`` (holdout open, its own data root) the same book runs on through the holdout;
-    every such run is logged in ``reports/holdout/holdout_log.md``. The longer panel has more
-    columns (later members), so the in-sample result may drift by up to ``HO_TOL``."""
+def run_composite(name: str, allow_ho: bool = False) -> Path:
+    """In-sample run of the composite strategy ``name`` (must reproduce ``is_net_model``).
+    With ``allow_ho`` (holdout open, its own data root) the same book runs on through the
+    holdout; every such run is logged in ``HOLDOUT_LOG``. The longer panel has more columns
+    (later members), so the in-sample result may drift by up to ``HO_TOL``."""
     cs = COMPOSITE_STRATEGIES[name]
     if allow_ho:
         if not config.HOLDOUT_OPEN:
             raise PermissionError("the holdout is sealed: run with VEYRA_HOLDOUT=open")
         ph.require("ho", allow_ho)
         return _run_holdout(name, cs)
-    windows = ("is", "ph") if allow_ph else ("is",)
-    if allow_ph:
-        ph.require("ph", allow_ph)
-        ph.check_not_run(name, rerun_reason)
+    res = _composite_run(cs, ("is",))
+    got = res["is"]["sharpe_net_model"]
+    if np.isfinite(cs.is_net_model) and abs(got - cs.is_net_model) > 1e-3:
+        raise RuntimeError(f"in-sample net {got:.4f} does not reproduce {cs.is_net_model:.4f}")
+    log.info("%s in-sample: net %.4f (model), lag1 %.4f", name, got, res["is"]["sharpe_lag1"])
+    return write_composite_report(name, cs, res)
+
+
+def _composite_run(cs: CompositeStrategy, windows: tuple[str, ...]) -> dict:
+    """The strategy's book from the in-sample start through the last window, and its
+    statistics on each window."""
     s = exec1530._setup()
     p = s["p1530"]
     lo, a_is, _ = combine._window_rows(p, "is")
@@ -649,55 +462,12 @@ def run_composite(
     for w in windows:
         a, z = combine._window_rows(p, w)[1:]
         res[w] = _composite_stats(W, s, cs.fill, rows, p.dates[a], p.dates[z])
-    got = res["is"]["sharpe_net_model"]
-    if np.isfinite(cs.is_net_model) and abs(got - cs.is_net_model) > 1e-3:
-        raise RuntimeError(f"in-sample net {got:.4f} does not reproduce {cs.is_net_model:.4f}")
-    log.info("%s in-sample: net %.4f (model), lag1 %.4f", name, got, res["is"]["sharpe_lag1"])
-    if allow_ph:
-        ph_r, pnl = res["ph"], res["ph"]["pnl"]
-        pnl.write_parquet(ph.path("strategies", f"pnl_{name}.parquet", mkdir=True))
-        years = pnl["date"].dt.year()
-        by_year = {
-            y: {"sharpe_gross": _sr(pnl["gross"].filter(years == y).to_numpy()),
-                "sharpe_net": _sr(pnl["net_model"].filter(years == y).to_numpy())}
-            for y in ph.PH_YEARS
-        }  # fmt: skip
-        frozen = {
-            "books": [{"composites": len(bk.composites),
-                       "alphas": sum(len(c) for c in bk.composites),
-                       "halflife": bk.halflife, "share": bk.share} for bk in cs.books],
-            "fill": cs.fill, "horizon": cs.horizon, "execution": "15:30 signal",
-            "cost": "cost model, 50 bps borrow", "is_sharpe_net_model": round(got, 3),
-        }  # fmt: skip
-        line = ph.log_ph_run(
-            name,
-            gross={"sharpe": ph_r["sharpe_gross"]},
-            net={"sharpe_model": ph_r["sharpe_net_model"], "sharpe_5bps": ph_r["sharpe_net_flat"],
-                 "sharpe_lag1 (model)": ph_r["sharpe_lag1"], "turnover": ph_r["turnover"],
-                 "cost_ann": ph_r["cost_model_ann"]},
-            by_year=by_year, frozen=frozen, family="strategy",
-            note=f"window {ph.PH_START}..{ph.PH_END}; composites frozen in-sample 2026-12-14; "
-                 "2020-21 had already been seen by earlier finalists",
-            rerun_reason=rerun_reason,
-        )  # fmt: skip
-        log.info("PH logged: %s", line)
-    return write_composite_report(name, cs, res)
+    return res
 
 
 def _run_holdout(name: str, cs: CompositeStrategy) -> Path:
-    windows = ("is", "ph", "ho")
-    s = exec1530._setup()
-    p = s["p1530"]
-    lo, a_is, _ = combine._window_rows(p, "is")
-    b = combine._window_rows(p, "ho")[2]
-    ph.guard(p.dates[b], "last session of the run")
-    first = a_is - evaluate.BACKTEST_MARGIN
-    W = composite_weights(cs, s, lo, b, first)
-    rows = slice(first, b + 1)
-    res = {}
-    for w in windows:
-        a, z = combine._window_rows(p, w)[1:]
-        res[w] = _composite_stats(W, s, cs.fill, rows, p.dates[a], p.dates[z])
+    windows = ("is", "ho")
+    res = _composite_run(cs, windows)
     got = res["is"]["sharpe_net_model"]
     drift = got - cs.is_net_model
     if not abs(drift) <= HO_TOL:
@@ -707,39 +477,39 @@ def _run_holdout(name: str, cs: CompositeStrategy) -> Path:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     pnl.write_parquet(OUT_DIR / f"pnl_ho_{name}.parquet")
     years = pnl["date"].dt.year()
-    yrs = sorted(set(years.to_list()) - set(range(2012, 2020)))
+    yrs = sorted(y for y in set(years.to_list()) if y >= P.HOLDOUT_START.year)
     by_year = " ".join(
         f"{y}:{_sr(pnl['net_model'].filter(years == y).to_numpy()):.2f}" for y in yrs
     )
     ho = res["ho"]
     line = (
         f"| {datetime.now(UTC):%Y-%m-%d %H:%M} | {name} | {ph.commit()} | "
-        f"{got:.2f} (frozen {cs.is_net_model:.2f}) | {res['ph']['sharpe_net_model']:.2f} | "
+        f"{got:.2f} (frozen {cs.is_net_model:.2f}) | "
         f"{ho['sharpe_gross']:.2f} | **{ho['sharpe_net_model']:.2f}** | {ho['sharpe_lag1']:.2f} | "
         f"{100 * ho['turnover']:.1f}% | {by_year} |"
     )  # fmt: skip
-    path = config.REPORTS_DIR / "holdout_log.md"
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            "# Holdout log (2022 onwards)\n\nEvery strategy run on the holdout, one line each. "
-            "Net under the cost model; by year: net Sharpe.\n\n"
-            "| when (UTC) | name | commit | IS net | PH net | HO gross | **HO net** | HO lag1 | "
-            "turnover | by year (net) |\n|---|---|---|---|---|---|---|---|---|---|\n",
+    if not HOLDOUT_LOG.exists():
+        HOLDOUT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        HOLDOUT_LOG.write_text(
+            f"# Holdout log ({P.HOLDOUT_START} onwards, top {config.UNIVERSE_SIZE})\n\n"
+            "Every strategy run on the holdout, one line each. Net under the cost model; "
+            "by year: net Sharpe.\n\n"
+            "| when (UTC) | name | commit | IS net | HO gross | **HO net** | HO lag1 | "
+            "turnover | by year (net) |\n|---|---|---|---|---|---|---|---|---|\n",
             encoding="utf-8",
         )  # fmt: skip
-    with path.open("a", encoding="utf-8") as fh:
+    with HOLDOUT_LOG.open("a", encoding="utf-8") as fh:
         fh.write(line + "\n")
     log.info("holdout logged: %s", line)
     return write_composite_report(name, cs, res)
 
 
 def write_composite_report(name: str, cs: CompositeStrategy, res: dict) -> Path:
-    sub = "holdout" if "ho" in res else "pseudo_holdout" if "ph" in res else "strategies"
-    out = (config.REPORTS_DIR if "ho" in res else config.REPORTS_DIR / sub) / f"{name}.md"
-    cols = [w for w in ("is", "ph", "ho") if w in res]
-    head = {"is": "in-sample 2012-2019", "ph": "**pseudo-holdout 2020-2021**",
-            "ho": f"**holdout 2022-{P.DEV_END.year}**"}  # fmt: skip
+    # in open mode config.REPORTS_DIR is reports/holdout already
+    out = (config.REPORTS_DIR if "ho" in res else config.REPORTS_DIR / "strategies") / f"{name}.md"
+    cols = [w for w in ("is", "ho") if w in res]
+    head = {"is": f"in-sample {P.IS_START.year}-{P.IS_END.year}",
+            "ho": f"**holdout {P.HOLDOUT_START.year}-{P.DEV_END.year}**"}  # fmt: skip
     books = "; ".join(
         f"{len(bk.composites)} composites of {sum(len(c) for c in bk.composites)} alphas, "
         f"half-life {bk.halflife:g}, {100 * bk.share:.0f}% of gross" for bk in cs.books
@@ -761,7 +531,8 @@ def write_composite_report(name: str, cs: CompositeStrategy, res: dict) -> Path:
     for lab, k in (("turnover", "turnover"), ("cost / yr", "cost_model_ann")):
         L.append(f"| {lab} | " + " | ".join(f"{100 * res[w][k]:.1f}%" for w in cols) + " |")
     L.append("| max drawdown (net) | " + " | ".join(
-        f"{100 * _maxdd(res[w]['pnl']['net_model']):.1f}%" for w in cols) + " |")  # fmt: skip
+        f"{100 * backtest.max_drawdown(res[w]['pnl']['net_model'].to_numpy()):.1f}%"
+        for w in cols) + " |")  # fmt: skip
     L += ["", "## By year", "", "| year | SR gross | SR net (model) | net return |",
           "|---|---|---|---|"]  # fmt: skip
     for r in _by(pl.concat([res[w]["pnl"] for w in cols]), "1y").iter_rows(named=True):
@@ -784,30 +555,21 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--kappas", type=float, nargs="+", default=[0.2, 0.5, 1.0])
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument(
-        "--ph", choices=sorted(FINALISTS), help="the one pseudo-holdout run of a finalist"
-    )
-    ap.add_argument(
         "--composite", choices=sorted(COMPOSITE_STRATEGIES),
-        help="a composite strategy: in-sample, plus its logged 2020-2021 run with --allow-ph",
+        help="a composite strategy, in-sample (or through the holdout with --allow-ho)",
     )  # fmt: skip
-    ap.add_argument("--allow-ph", action="store_true", help="required with --ph")
     ap.add_argument(
         "--allow-ho", action="store_true",
         help="with --composite: run on through the holdout (VEYRA_HOLDOUT=open; logged)",
     )  # fmt: skip
-    ap.add_argument("--rerun-reason", help="a second --ph run of a finalist (logged)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
     if args.composite:
-        out = run_composite(args.composite, args.allow_ph, args.rerun_reason, args.allow_ho)
-        print(f"wrote {out}")
-        return
-    if args.ph:
-        print(f"wrote {run_ph(args.ph, args.allow_ph, args.rerun_reason)}")
+        print(f"wrote {run_composite(args.composite, args.allow_ho)}")
         return
     if not args.tag:
-        ap.error("--tag is required (or --ph)")
+        ap.error("--tag is required (or --composite)")
     names = combine.select(args.add, net_positive=args.net_positive)
     out = run(names, args.tag, args.execution, tuple(args.methods), tuple(args.horizons),
               tuple(args.kappas), args.workers)  # fmt: skip
