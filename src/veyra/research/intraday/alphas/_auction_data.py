@@ -147,8 +147,10 @@ def load(root: Path = ROOT, build_missing: bool = True) -> AData:
         meta = json.loads(meta_path.read_text())
     ph.guard(meta.get("last"), f"auction dataset at {root}")
     if _same(root, ROOT) and meta.get("last") not in (None, LAST.isoformat()):
-        raise PermissionError(f"{root} holds a dataset to {meta['last']}, not the in-sample one "
-                              f"(to {LAST}): rebuild it with build()")
+        raise PermissionError(
+            f"{root} holds a dataset to {meta['last']}, not the in-sample one "
+            f"(to {LAST}): rebuild it with build()"
+        )
     a = {f: np.load(root / f"{f}.npy", mmap_mode="r") for f in meta["fields"]}
     spy = {f: np.load(root / f"spy_{f}.npy") for f in meta["spy"]}
     dates = ph.guard(np.load(root / "dates.npy"), f"auction dataset at {root}")

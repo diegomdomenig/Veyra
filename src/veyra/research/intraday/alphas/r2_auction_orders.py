@@ -214,12 +214,11 @@ def reduce_month(df: pl.DataFrame) -> pl.DataFrame:
                 out = out.with_columns(pl.lit(None, pl.Float64).alias(f"{pre}{i}"))
     # carry the last trade forward through the close window
     pcols = ["seed"] + [f"p_{i}" for i in range(NCL)]
+    out = out.with_columns(pl.concat_list([pl.col(c).cast(pl.Float64) for c in pcols]).alias("_pl"))
+    out = out.with_columns(pl.col("_pl").list.eval(pl.element().forward_fill()).alias("_pl"))
     out = out.with_columns(
-        pl.concat_list([pl.col(c).cast(pl.Float64) for c in pcols]).alias("_pl"))
-    out = out.with_columns(
-        pl.col("_pl").list.eval(pl.element().forward_fill()).alias("_pl"))
-    out = out.with_columns(
-        [pl.col("_pl").list.get(i + 1).alias(f"p_{i}") for i in range(NCL)]).drop("_pl", "seed")
+        [pl.col("_pl").list.get(i + 1).alias(f"p_{i}") for i in range(NCL)]
+    ).drop("_pl", "seed")
     cols = (keys + [f"p_{i}" for i in range(NCL)] + [f"v_{i}" for i in range(NCL)]
             + [f"o_{i}" for i in range(NOP)] + [f"ov_{i}" for i in range(NOP)]
             + ["pm_vwap", "pm_vol", "pm_n"])  # fmt: skip
@@ -234,8 +233,13 @@ def _months(lo: date = FIRST, hi: date = LAST) -> list[tuple[int, int]]:
     return out
 
 
-def build(root: Path = ROOT, months: list[tuple[int, int]] | None = None,
-          ad: AD.AData | None = None, first: date = FIRST, last: date = LAST) -> Path:
+def build(
+    root: Path = ROOT,
+    months: list[tuple[int, int]] | None = None,
+    ad: AD.AData | None = None,
+    first: date = FIRST,
+    last: date = LAST,
+) -> Path:
     """Reduce every month to ``root/months/<YYYY-MM>.parquet`` (skips finished months), then
     assemble the (T, N, K) arrays aligned to ``_auction_data`` (``ad``: default the in-sample
     dataset). Months after the in-sample window are refused."""
@@ -257,8 +261,9 @@ def build(root: Path = ROOT, months: list[tuple[int, int]] | None = None,
     return root
 
 
-def assemble(root: Path = ROOT, ad: AD.AData | None = None, first: date = FIRST,
-             last: date = LAST) -> None:
+def assemble(
+    root: Path = ROOT, ad: AD.AData | None = None, first: date = FIRST, last: date = LAST
+) -> None:
     """Monthly reductions -> ``p.npy`` (T, N, 30), ``v.npy``, ``o.npy`` (T, N, 21), ``ov.npy``,
     ``pm_vwap.npy`` / ``pm_vol.npy`` (T, N) and the SPY rows ``spy_*.npy``; plus the trade
     summary's listing exchange and auction print times."""
@@ -335,7 +340,8 @@ def _assemble_trades(root: Path, ad: AD.AData, first: date = FIRST, last: date =
         ot[r[ok], c[ok]] = mins("open_auction_time")[ok]
         ct[r[ok], c[ok]] = mins("close_auction_time")[ok]
         src = tr["close_auction_source"].replace_strict(
-            {"print": 1, "official": 2, "last_print": 3}, default=0, return_dtype=pl.Int8)
+            {"print": 1, "official": 2, "last_print": 3}, default=0, return_dtype=pl.Int8
+        )
         csrc[r[ok], c[ok]] = src.to_numpy()[ok]
     np.save(root / "lx.npy", lx)
     np.save(root / "otime.npy", ot)
@@ -458,8 +464,12 @@ def news_table(lo: date = date(2011, 6, 1), hi: date = LAST) -> pl.DataFrame:
     return (
         pl.scan_parquet(AD.NEWS_TICKERS)
         .filter(pl.col("n_tickers") <= 2, pl.col("security_id").is_not_null())
-        .with_columns(pl.col("published").dt.convert_time_zone("America/New_York")
-                      .dt.replace_time_zone(None).alias("ny"))  # fmt: skip
+        .with_columns(
+            pl.col("published")
+            .dt.convert_time_zone("America/New_York")
+            .dt.replace_time_zone(None)
+            .alias("ny")
+        )  # fmt: skip
         .filter(pl.col("ny").dt.date().is_between(lo, hi))
         .select("security_id", "ny")
         .collect()
@@ -499,8 +509,10 @@ class Ctx:
         self.ad = self.v.ad
         self.md = md or load(root)
         if self.md.p.shape[:2] != (self.ad.T, self.ad.N):
-            raise ValueError(f"minute arrays at {root} {self.md.p.shape[:2]} do not match the "
-                             f"auction dataset {(self.ad.T, self.ad.N)}: rebuild them (build)")
+            raise ValueError(
+                f"minute arrays at {root} {self.md.p.shape[:2]} do not match the "
+                f"auction dataset {(self.ad.T, self.ad.N)}: rebuild them (build)"
+            )
         self.root = root
         self.dates = self.ad.dates
         self.T, self.N = self.ad.T, self.ad.N
@@ -653,8 +665,7 @@ def build_b5(ctx: Ctx, years: list[int] | None = None) -> None:
         b = B.load_year(y)
         rr = np.searchsorted(ctx.dates, b.dates)
         # by security id: the bars and the dataset may come from different panel builds
-        cc = np.array([pos.get(s, -1) if c >= 0 else -1
-                       for s, c in zip(b.ids, b.col, strict=True)])
+        cc = np.array([pos.get(s, -1) if c >= 0 else -1 for s, c in zip(b.ids, b.col, strict=True)])
         m = cc >= 0
         vol = np.asarray(b.volume[:, 1:7, :], dtype=np.float64)
         vw = np.asarray(b.vwap[:, 1:7, :], dtype=np.float64)
@@ -742,18 +753,31 @@ def book(ctx: Ctx, d: np.ndarray, j: np.ndarray, side: np.ndarray, ret: np.ndarr
     return res
 
 
-def resummarise(ctx: Ctx, res: E.Result, mask: pl.Expr, name: str, hedge_unit_cost: float,
-                log_it: bool = False, idea: str = "", params: dict | None = None) -> E.Result:
+def resummarise(
+    ctx: Ctx,
+    res: E.Result,
+    mask: pl.Expr,
+    name: str,
+    hedge_unit_cost: float,
+    log_it: bool = False,
+    idea: str = "",
+    params: dict | None = None,
+) -> E.Result:
     """A subset of a book's trades, with the shared hedge cost recomputed for the subset."""
     tl = res.trades.filter(mask)
     if tl.height and (tl["hedge_ret"] != 0).any():
         net = tl.group_by("session").agg(pl.col("side").cast(pl.Float64).sum().alias("_net"),
                                          pl.len().alias("_cnt"))  # fmt: skip
-        tl = tl.join(net, on="session").with_columns(
-            (pl.col("cost") - pl.col("cost_hedge")).alias("_cs"),
-            (pl.col("_net").abs() / pl.col("_cnt") * hedge_unit_cost).alias("cost_hedge"),
-        ).with_columns((pl.col("_cs") + pl.col("cost_hedge")).alias("cost")).with_columns(
-            (pl.col("gross") - pl.col("cost")).alias("net")).drop("_net", "_cnt", "_cs")
+        tl = (
+            tl.join(net, on="session")
+            .with_columns(
+                (pl.col("cost") - pl.col("cost_hedge")).alias("_cs"),
+                (pl.col("_net").abs() / pl.col("_cnt") * hedge_unit_cost).alias("cost_hedge"),
+            )
+            .with_columns((pl.col("_cs") + pl.col("cost_hedge")).alias("cost"))
+            .with_columns((pl.col("gross") - pl.col("cost")).alias("net"))
+            .drop("_net", "_cnt", "_cs")
+        )
     window = getattr(ctx, "window", "is")
     a0, a1 = P.WINDOWS[window]
     sess = ctx.dates[(ctx.dates >= np.datetime64(a0)) & (ctx.dates <= np.datetime64(a1))]
@@ -803,8 +827,9 @@ def loc_fills(ctx: Ctx, k: float) -> dict[str, np.ndarray]:
             "p0": p0[d, j], "s": s[d, j], "z": z}  # fmt: skip
 
 
-def overnight_legs(ctx: Ctx, d: np.ndarray, j: np.ndarray, exit: str, cm: C.CostModel
-                   ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
+def overnight_legs(
+    ctx: Ctx, d: np.ndarray, j: np.ndarray, exit: str, cm: C.CostModel
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
     """For a position taken at the closing print of session d: (stock return, SPY return,
     stock round-trip cost, SPY unit round-trip cost, capacity dollar volume) to ``exit``:
     "moo" (next opening auction), "vwap" (next session's 09:35-10:00 VWAP) or "moc" (next
@@ -855,14 +880,18 @@ def run_loc(ctx: Ctx, k: float = 2.0, exit: str = "moo", news: pl.DataFrame | No
     keep = np.ones(d.size, bool)
     if news is not None:
         dec = ctx.cut[d, j] - 1
-        ev = pl.DataFrame({"security_id": np.asarray(ctx.ad.ids)[j],
-                           "t_lo": _at(ctx.dates[d], dec - 30), "t_hi": _at(ctx.dates[d], dec)})
+        ev = pl.DataFrame(
+            {
+                "security_id": np.asarray(ctx.ad.ids)[j],
+                "t_lo": _at(ctx.dates[d], dec - 30),
+                "t_hi": _at(ctx.dates[d], dec),
+            }
+        )
         keep &= ~news_in_window(ev, news).to_numpy()
     f = {key: x[keep] for key, x in f.items()}
     d, j = f["d"], f["j"]
     r, rh, cost, hcost, cap = overnight_legs(ctx, d, j, exit, cm)
     lab = np.minimum(d + 1, ctx.T - 1)
-    lab = np.where(d + 1 < ctx.T, lab, ctx.T - 1)
     r = np.where(d + 1 < ctx.T, r, np.nan)
     nm = name or f"M1 LOC ladder k={k:g} exit={exit}"
     return book(ctx, d, j, f["side"], r, rh, cost, hcost, cap, lab, nm, "M1_loc_ladder",
@@ -1126,8 +1155,10 @@ def matched_excess(delayed: E.Result, ontime: E.Result) -> dict:
 
     def prep(tl: pl.DataFrame) -> pl.DataFrame:
         return tl.with_columns(
-            pl.col("g").abs().cut(list(GAP_BINS[1:-1]), labels=[str(i) for i in range(
-                len(GAP_BINS) - 1)]).alias("bin"),  # fmt: skip
+            pl.col("g")
+            .abs()
+            .cut(list(GAP_BINS[1:-1]), labels=[str(i) for i in range(len(GAP_BINS) - 1)])
+            .alias("bin"),  # fmt: skip
             pl.col("session").dt.year().alias("year"),
         )
 
@@ -1168,7 +1199,8 @@ def calendar_split(ctx: Ctx, res: E.Result, col: str = "dec") -> pl.DataFrame:
             .when(pl.col("opex")).then(pl.lit("monthly expiry"))
             .otherwise(pl.lit("other")))  # fmt: skip
     tl = res.trades.with_columns(pl.col(col).cast(pl.Date).alias("_s")).join(
-        cal.select(pl.col("session").alias("_s"), kind.alias("day")), on="_s", how="left")
+        cal.select(pl.col("session").alias("_s"), kind.alias("day")), on="_s", how="left"
+    )
     return tl.group_by("day").agg(pl.len().alias("n"), pl.col("session").n_unique().alias(
         "days"), (pl.col("gross").mean() * 1e4).alias("gross_bps")).sort("day")  # fmt: skip
 
@@ -1176,7 +1208,8 @@ def calendar_split(ctx: Ctx, res: E.Result, col: str = "dec") -> pl.DataFrame:
 def daily_corr(a: E.Result, b: E.Result) -> float:
     """Correlation of two books' daily gross P&L (sessions where either trades)."""
     x = a.daily.select("session", pl.col("gross").alias("a")).join(
-        b.daily.select("session", pl.col("gross").alias("b")), on="session", how="inner")
+        b.daily.select("session", pl.col("gross").alias("b")), on="session", how="inner"
+    )
     x = x.filter((pl.col("a") != 0) | (pl.col("b") != 0))
     if x.height < 10:
         return float("nan")

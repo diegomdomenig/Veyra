@@ -72,6 +72,7 @@ def ext_bars(year: int, ids: list[str] | None = None, root=RAW_MIN) -> pl.DataFr
 
     cols = ["security_id", "ts", "session_date", "open", "high", "low", "close", "volume",
             "vwap", "trades"]  # fmt: skip
+
     def scan(files):
         lf = pl.scan_parquet(files).filter(~pl.col("regular")).select(cols)
         if ids is not None:
@@ -188,8 +189,12 @@ def window_vwaps(bars: pl.DataFrame, win: pl.DataFrame, key: str = "eid",
         dn = pl.col(f"cn@{w}_b") - pl.col(f"cn@{w}_a")
         exprs += [pl.when((dn >= MIN_TRADES) & (dv > 0)).then(dpv / dv).alias(f"{w}_px"),
                   dn.alias(f"{w}_n")]  # fmt: skip
-    exprs.append(pl.when(pl.col("cpv@c_b").is_not_null())
-                 .then(pl.col("cpv@c_b") - pl.col("cpv@h_b")).otherwise(0.0).alias("cv_dv"))
+    exprs.append(
+        pl.when(pl.col("cpv@c_b").is_not_null())
+        .then(pl.col("cpv@c_b") - pl.col("cpv@h_b"))
+        .otherwise(0.0)
+        .alias("cv_dv")
+    )
     return out.select(pl.col("_k").alias(key), *exprs)
 
 
@@ -332,7 +337,9 @@ def path_table(v: A.View, paths: pl.DataFrame | None = None,
     p, r, c = p.filter(pl.Series(mem)), r[mem], c[mem]
     a = v.ad
     with np.errstate(invalid="ignore", divide="ignore"):
-        base = np.asarray(a.open, dtype=np.float64)[r, c] / (1 + np.asarray(a.r_on, np.float64)[r, c])
+        base = np.asarray(a.open, dtype=np.float64)[r, c] / (
+            1 + np.asarray(a.r_on, np.float64)[r, c]
+        )
         spy_prev = np.r_[np.nan, a.spy["close"][:-1]][r]
         adv = A._lag(A.ts_mean(np.asarray(a.dv, dtype=np.float64), 21, 5))[r, c]
     pmz = A.premarket_gap(v)[r, c]
@@ -369,7 +376,8 @@ def path_table(v: A.View, paths: pl.DataFrame | None = None,
         p = p.with_columns(pl.col(col).fill_nan(None))
     bk = open_book_cells() if book is None else book
     p = p.join(bk, on=["session", "security_id"], how="left").with_columns(
-        pl.col("book_side").is_not_null().alias("in_book"))
+        pl.col("book_side").is_not_null().alias("in_book")
+    )
     return p.unique(["session", "security_id"], keep="first").sort("session", "security_id")
 
 
@@ -474,8 +482,10 @@ def row(res: E.Result, res3: E.Result | None = None) -> dict:
 
 ANALYST_CHANNELS = ("analyst ratings", "price target", "upgrades", "downgrades", "initiation",
                     "reiteration")  # fmt: skip
-_VERB = (r"Upgrades|Downgrades|Maintains|Maitnains|Reiterates|Initiates|Resumes|Assumes|"
-         r"Reinstates|Raises|Lowers|Lifts|Cuts|Boosts|Upgraded|Downgraded|Reduces|Trims|Ups")
+_VERB = (
+    r"Upgrades|Downgrades|Maintains|Maitnains|Reiterates|Initiates|Resumes|Assumes|"
+    r"Reinstates|Raises|Lowers|Lifts|Cuts|Boosts|Upgraded|Downgraded|Reduces|Trims|Ups"
+)
 _BROKER = re.compile(rf"^(?:UPDATE:\s*)?(?P<b>[A-Z][^,:;]{{1,40}}?)\s+(?P<v>{_VERB})\b")
 _FROM_TO = re.compile(r"from\s+\$\s?(?P<a>\d[\d,]*(?:\.\d+)?)\s+to\s+\$\s?(?P<b>\d[\d,]*(?:\.\d+)?)",
                       re.IGNORECASE)  # fmt: skip
@@ -692,7 +702,9 @@ def trailing_cut(ev: pl.DataFrame, col: str, q: float, months: int = 12) -> pl.S
     cuts = {}
     for mo in months_u:
         lo = (pl.lit(mo).cast(pl.Date) - pl.duration(days=31 * months)).alias("lo")
-        x = m.filter((pl.col("_m") < mo) & (pl.col("_m") >= m.select(lo)["lo"][0]))[col].drop_nulls()
+        x = m.filter((pl.col("_m") < mo) & (pl.col("_m") >= m.select(lo)["lo"][0]))[
+            col
+        ].drop_nulls()
         cuts[mo] = float(x.quantile(q)) if x.len() >= 200 else float("nan")
     return m["_m"].replace_strict(cuts, return_dtype=pl.Float64)
 
@@ -814,6 +826,7 @@ def build_pt(v: A.View, arts: pl.DataFrame) -> pl.DataFrame:
     ev = ev.with_columns(trailing_cut(ev, "innov", 0.9).alias("q90"),
                          trailing_cut(ev, "innov", 0.1).alias("q10"),
                          trailing_cut(ev, "skill", 0.5).alias("skill_med"))  # fmt: skip
+    ROOT.mkdir(parents=True, exist_ok=True)
     ev.write_parquet(ROOT / "pt_events.parquet")
     return ev
 
@@ -855,8 +868,9 @@ def driver_sources(v: A.View, jv: pl.DataFrame, z: float = 4.0, min_chars: int =
     pmz, earn, chars."""
     od = open_session(jv["ny"], v.dates, v.ad.early)
     pos = {s: i for i, s in enumerate(v.ad.ids)}
-    a = jv.with_columns(pl.Series("d", od),
-                        pl.Series("j", [pos.get(s, -1) for s in jv["security_id"].to_list()]))
+    a = jv.with_columns(
+        pl.Series("d", od), pl.Series("j", [pos.get(s, -1) for s in jv["security_id"].to_list()])
+    )
     a = a.filter(pl.col("d") >= 0, pl.col("j") >= 0)  # fmt: skip
     pmz = A.premarket_gap(v)
     earn = np.asarray(v.ad.earn) > 0

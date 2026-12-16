@@ -196,8 +196,10 @@ def build_extra(root: Path = ROOT) -> None:
         .collect()
     )
     r, c = AD._index(tr, ad.dates, pos)
-    np.save(root / "retail_share.npy",
-            AD._fill(r, c, tr["retail_volume_share"].cast(pl.Float64).to_numpy(), (T, N)))
+    np.save(
+        root / "retail_share.npy",
+        AD._fill(r, c, tr["retail_volume_share"].cast(pl.Float64).to_numpy(), (T, N)),
+    )
     del tr
     files = [config.DATA_DIR / "clean" / "finra" / "short_volume" / f"{y}.parquet"
              for y in range(2010, LAST.year + 1)]  # fmt: skip
@@ -440,7 +442,8 @@ def group_t(t: pl.DataFrame, label: str) -> pl.DataFrame:
     """Per group of ``label``: trades, gross / cost / net bp and the day-clustered t of gross."""
     daily = t.group_by(label, "session").agg(pl.col("gross").mean().alias("gm"))
     tt = daily.group_by(label).agg(
-        (pl.col("gm").mean() / pl.col("gm").std() * pl.col("gm").count().sqrt()).alias("t"))
+        (pl.col("gm").mean() / pl.col("gm").std() * pl.col("gm").count().sqrt()).alias("t")
+    )
     return (
         t.group_by(label)
         .agg(pl.len().alias("n"), (pl.col("gross").mean() * 1e4).alias("gross"),
@@ -498,7 +501,8 @@ def jb_book(v: AU.View, z: float = 2.0) -> pl.DataFrame:
     dropped), official open gap ``r_on`` agreeing with Jev beyond ``z`` 63-session daily sigmas;
     09:35 3-minute VWAP to about 15:35 (bar-model costs)."""
     t = pl.read_parquet(JEV_NEWS / "trades_open_d5_h360.parquet").filter(
-        (pl.col("direction_conf") >= 0.8) & (pl.col("category") != "earnings"))
+        (pl.col("direction_conf") >= 0.8) & (pl.col("category") != "earnings")
+    )
     t = t.filter(pl.col("session") <= LAST).sort("published")
     d = (t.group_by("security_id", "session")
          .agg(pl.col("side").sum().alias("ss"), pl.col("side").first().alias("s0"),
@@ -526,7 +530,10 @@ def reference_books(v: AU.View) -> dict[str, pl.DataFrame]:
 
     cols = ("session", "security_id", "side", "gross")
     out = {"J-B": jb_book(v).select(*cols)}
-    for k, f in (("earnings open book", "c6_earn_open_book__close"), ("news C", "c5_novel_gap__close")):
+    for k, f in (
+        ("earnings open book", "c6_earn_open_book__close"),
+        ("news C", "c5_novel_gap__close"),
+    ):
         out[k] = pl.read_parquet(NEWS_TRADES / f"{f}.parquet").select(*cols)
     ids = np.asarray(v.ad.ids)
 
@@ -700,7 +707,9 @@ def minute_close_trades(ev: pl.DataFrame, p: P.Panel, cm: C.CostModel | None = N
             spy_close.update(zip(np.asarray(b.dates).astype("datetime64[D]").astype(object),
                                  sc_y, strict=True))  # fmt: skip
         e = ev.filter(pl.col("session").dt.year() == y)
-        di = {dd: i for i, dd in enumerate(np.asarray(b.dates).astype("datetime64[D]").astype(object))}
+        di = {
+            dd: i for i, dd in enumerate(np.asarray(b.dates).astype("datetime64[D]").astype(object))
+        }
         ci = {s: i for i, s in enumerate(b.ids)}
         e = e.filter(pl.col("session").is_in(list(di)) & pl.col("security_id").is_in(list(ci)))
         d = np.array([di[s] for s in e["session"].to_list()], dtype=np.int64)
@@ -725,7 +734,8 @@ def minute_close_trades(ev: pl.DataFrame, p: P.Panel, cm: C.CostModel | None = N
             pairs = pl.concat([pairs, es.select(pl.lit(spy_id).alias("security_id"), "session")
                                .unique()]).unique(maintain_order=True)  # fmt: skip
             raw = FL.month_bars(y, int(mo)).filter(
-                pl.col("security_id").is_in(pairs["security_id"].unique().to_list()))
+                pl.col("security_id").is_in(pairs["security_id"].unique().to_list())
+            )
             cpv, cv = ME._cum(raw, pairs)
             pmap = {k: i for i, k in enumerate(zip(pairs["security_id"], pairs["session"],
                                                     strict=True))}  # fmt: skip
@@ -853,7 +863,8 @@ def eightk_items(ids: list[str], lo: date = date(2011, 12, 1), hi: date = LAST) 
     m = pl.DataFrame(rows, schema=["security_id", "cik", "lo", "hi"], orient="row")
     fl = pl.read_parquet(FILINGS).filter(
         pl.col("form").is_in(["8-K", "8-K/A"]),
-        pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date().is_between(lo, hi))
+        pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date().is_between(lo, hi),
+    )
     return (
         fl.join(m, on="cik")
         .filter((pl.col("lo").is_null() | (pl.col("filed") >= pl.col("lo")))
@@ -985,8 +996,11 @@ def overextension_r2(tot: float = 2.0, min_sd: float | None = None, news: str = 
             pre_ab = (c[d, kb, j] - o[d, j]) - (c[d, kb, spy] - np.log(b.open[d, 0, spy]))
             tot_s = (s * p.r_on[prow, pc] + s * pre_ab + np.abs(ab3[d, k, j])) / sdv
             r1 = s * p.ret[prow - 1, pc] / sdv
-            r5 = s * np.nansum(np.stack([p.ret[prow - i, pc] for i in range(1, 6)]), 0) / (
-                sdv * np.sqrt(5))
+            r5 = (
+                s
+                * np.nansum(np.stack([p.ret[prow - i, pc] for i in range(1, 6)]), 0)
+                / (sdv * np.sqrt(5))
+            )
         keep = (s != 0) & (tot_s >= tot) & (r1 > 0) & (r5 > 0)
         if min_sd is not None:
             keep &= sdv >= min_sd
@@ -1172,7 +1186,8 @@ def trailing_book(t: pl.DataFrame, sessions: np.ndarray, w: int = 5) -> pl.DataF
     exit at the close, so it is known before session d opens). ``t``: the ungated (shadow)
     book's trade log (``session``, ``gross``)."""
     cal = pl.DataFrame({"session": np.asarray(sessions).astype("datetime64[D]")}).with_columns(
-        pl.col("session").cast(pl.Date))
+        pl.col("session").cast(pl.Date)
+    )
     daily = cal.join(t.group_by("session").agg(pl.col("gross").sum().alias("dg")), on="session",
                      how="left").fill_null(0.0).sort("session")  # fmt: skip
     return daily.with_columns(pl.col("dg").shift(1).rolling_sum(w).alias(f"book{w}")).drop("dg")

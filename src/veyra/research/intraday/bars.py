@@ -127,8 +127,10 @@ class Bars:
         ids = np.asarray(self.ids, dtype=object)[m]
         if cols.size and (cols.max() >= len(p.ids) or not all(
                 p.ids[c] == s for c, s in zip(cols.tolist(), ids, strict=True))):  # fmt: skip
-            raise ValueError(f"bars5 {self.year} was built against another daily panel (other "
-                             f"columns): rebuild it with bars.build_year({self.year})")
+            raise ValueError(
+                f"bars5 {self.year} was built against another daily panel (other "
+                f"columns): rebuild it with bars.build_year({self.year})"
+            )
         self.__dict__["_checked_ids"] = p.ids
 
     def daily(self, p: P.Panel, arr: np.ndarray, fill=np.nan) -> np.ndarray:

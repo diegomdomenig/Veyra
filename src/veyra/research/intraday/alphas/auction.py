@@ -584,8 +584,9 @@ def gap_signal(v: View, cond: str, z: float, mode: str):
         out = np.zeros((b.D, 78, b.N), np.int8)
         rr = np.searchsorted(v.dates, b.dates)
         # by security id: the bars and the dataset may come from different panel builds
-        cc = np.array([pos.get(sid, -1) if c >= 0 else -1
-                       for sid, c in zip(b.ids, b.col, strict=True)])
+        cc = np.array(
+            [pos.get(sid, -1) if c >= 0 else -1 for sid, c in zip(b.ids, b.col, strict=True)]
+        )
         m = cc >= 0
         out[:, 0, m] = s[rr][:, cc[m]]
         return out

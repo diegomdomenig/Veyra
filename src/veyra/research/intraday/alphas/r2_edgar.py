@@ -323,8 +323,16 @@ class CloseSpec:
                 f"{self.hedge}; {self.cost.describe()}")  # fmt: skip
 
 
-EMPTY = pl.DataFrame(schema={"session": pl.Date, "side": pl.Int8, "gross": pl.Float64,
-                            "cost": pl.Float64, "net": pl.Float64, "capped": pl.Boolean})
+EMPTY = pl.DataFrame(
+    schema={
+        "session": pl.Date,
+        "side": pl.Int8,
+        "gross": pl.Float64,
+        "cost": pl.Float64,
+        "net": pl.Float64,
+        "capped": pl.Boolean,
+    }
+)
 
 
 def _run_logs(ev: pl.DataFrame, specs: list, window: str = "is"
@@ -377,7 +385,7 @@ def run_to_close(ev: pl.DataFrame, name: str, idea: str, params: dict | None = N
     specs = [ME.MSpec(delay=delay, width=3, hold=h, cost=cm) for h in holds]
     specs += [ME.MSpec(delay=a, width=3, hold=b - a, cost=cm) for a, b in pre]
     logs_by, sess = _run_logs(ev, specs, window)
-    pre_logs, logs_by = logs_by[len(holds):], logs_by[: len(holds)]
+    pre_logs, logs_by = logs_by[len(holds) :], logs_by[: len(holds)]
     logs = [t.with_columns(pl.lit(h).alias("hold")) for t, h in zip(logs_by, holds, strict=True)
             if t.height]  # fmt: skip
     if logs:
@@ -459,8 +467,9 @@ def ext_move(cx: Ctx, ev: pl.DataFrame, spy: str = "SPY@2004-01-02") -> dict[str
         sess=pl.Series(cx.dates[d]).cast(pl.Date),
     ).with_row_index("eid")  # fmt: skip
     e = e.with_columns(
-        cut=(pl.col("sess").cast(pl.Datetime("ms")) + pl.duration(hours=9, minutes=24))
-        .dt.replace_time_zone(tz),
+        cut=(
+            pl.col("sess").cast(pl.Datetime("ms")) + pl.duration(hours=9, minutes=24)
+        ).dt.replace_time_zone(tz),
         ym=pl.col("sess").dt.year() * 100 + pl.col("sess").dt.month(),
     )
     parts = []
@@ -486,9 +495,7 @@ def ext_move(cx: Ctx, ev: pl.DataFrame, spy: str = "SPY@2004-01-02") -> dict[str
             .group_by("security_id", "session_date")
             .agg(pc=pl.col("close").last(), pc_ts=pl.col("ts").max())
         )
-        ext = bars.filter(~pl.col("regular")).select(
-            "security_id", "ts", px="close", bts="ts"
-        )
+        ext = bars.filter(~pl.col("regular")).select("security_id", "ts", px="close", bts="ts")
         rows = pl.concat([
             g.select("eid", "security_id", "prev", "acc", "cut"),
             g.select("eid", pl.lit(spy).alias("security_id"), "prev", "acc", "cut"),
@@ -496,23 +503,34 @@ def ext_move(cx: Ctx, ev: pl.DataFrame, spy: str = "SPY@2004-01-02") -> dict[str
         rows = rows.join(
             reg.rename({"session_date": "prev"}), on=["security_id", "prev"], how="left"
         )
-        rows = rows.with_columns(
-            a_key=pl.col("acc") - pl.duration(minutes=1), c_key=pl.col("cut")
-        )
+        rows = rows.with_columns(a_key=pl.col("acc") - pl.duration(minutes=1), c_key=pl.col("cut"))
         a = rows.sort("a_key").join_asof(
-            ext, left_on="a_key", right_on="ts", by="security_id", strategy="backward",
+            ext,
+            left_on="a_key",
+            right_on="ts",
+            by="security_id",
+            strategy="backward",
             check_sortedness=False,
         )
         a = a.with_columns(
             a_ok=pl.col("bts").is_not_null() & (pl.col("bts") > pl.col("pc_ts")),
         ).with_columns(p_acc=pl.when(pl.col("a_ok")).then("px").otherwise("pc"))
-        a = a.drop("ts", "px", "bts", strict=False).sort("c_key").join_asof(
-            ext, left_on="c_key", right_on="ts", by="security_id", strategy="backward",
-            check_sortedness=False,
+        a = (
+            a.drop("ts", "px", "bts", strict=False)
+            .sort("c_key")
+            .join_asof(
+                ext,
+                left_on="c_key",
+                right_on="ts",
+                by="security_id",
+                strategy="backward",
+                check_sortedness=False,
+            )
         )
         a = a.with_columns(
             p_cut=pl.when(pl.col("bts").is_not_null() & (pl.col("bts") > pl.col("pc_ts")))
-            .then("px").otherwise("p_acc")
+            .then("px")
+            .otherwise("p_acc")
         )
         parts.append(a.select("eid", "is_spy", "pc", "p_acc", "p_cut", "a_ok"))
     if not parts:
@@ -590,12 +608,30 @@ def insider_buys(min_value: float = 250_000, min_cxo: float = 100_000) -> pl.Dat
 
     t = (
         pl.scan_parquet(INS.TRADES_PATH)
-        .filter(pl.col("code") == "P", ~pl.col("derivative"), pl.col("form") == "4",
-                ~pl.col("amendment"), pl.col("accepted").is_not_null(),
-                pl.col("filed").dt.year().is_between(2009, ph.HARD_STOP.year - 1))  # fmt: skip
-        .select("accn", "issuer_cik", "owner_cik", "accepted", "known", "filed", "trans_date",
-                "shares", "price", "plan_fn", "is_director", "is_officer", "is_ten_pct",
-                "officer_title")  # fmt: skip
+        .filter(
+            pl.col("code") == "P",
+            ~pl.col("derivative"),
+            pl.col("form") == "4",
+            ~pl.col("amendment"),
+            pl.col("accepted").is_not_null(),
+            pl.col("filed").dt.year().is_between(2009, ph.HARD_STOP.year - 1),
+        )  # fmt: skip
+        .select(
+            "accn",
+            "issuer_cik",
+            "owner_cik",
+            "accepted",
+            "known",
+            "filed",
+            "trans_date",
+            "shares",
+            "price",
+            "plan_fn",
+            "is_director",
+            "is_officer",
+            "is_ten_pct",
+            "officer_title",
+        )  # fmt: skip
         .collect()
     )
     t = t.with_columns((pl.col("shares") * pl.col("price")).fill_null(0).alias("value"))
@@ -609,7 +645,8 @@ def insider_buys(min_value: float = 250_000, min_cxo: float = 100_000) -> pl.Dat
     g = g.with_columns(cxo.alias("cxo"))
     # first purchase in two years (any size, any insider of the issuer), point in time
     g = g.sort("issuer_cik", "accepted").with_columns(
-        pl.col("accepted").shift(1).over("issuer_cik").alias("prev_any"))
+        pl.col("accepted").shift(1).over("issuer_cik").alias("prev_any")
+    )
     g = g.with_columns(
         (pl.col("prev_any").is_null()
          | ((pl.col("accepted") - pl.col("prev_any")) > pl.duration(days=730))).alias("first2y"),
@@ -677,10 +714,12 @@ def activist_events() -> pl.DataFrame:
       not have, or whose stake rose by at least 1 point;
     - ``exit``: a 13D/A reporting a drop below 5% (side -1; the others +1)."""
     s = pl.read_parquet(config.DATA_DIR / "clean" / "sec" / "stakes_filings.parquet").filter(
-        pl.col("accepted").is_not_null())
+        pl.col("accepted").is_not_null()
+    )
     d = s.filter(pl.col("schedule") == "13D").sort("accepted")
     d = d.with_columns(
-        (~pl.col("amendment")).cast(pl.Int32).cum_sum().over("filer_cik").alias("_n"))
+        (~pl.col("amendment")).cast(pl.Int32).cum_sum().over("filer_cik").alias("_n")
+    )
     d = d.with_columns((pl.col("_n") - (~pl.col("amendment")).cast(pl.Int32)).alias("prior_orig"))
     grp = ["filer_cik", "subject_cik"]
     prev = [pl.col(f).shift(1).over(grp).fill_null(False).alias(f"_p_{f}") for f in _FLAGS]
@@ -801,9 +840,9 @@ def nt_text(raw: dict | None, chars: int = 2500) -> str:
     t = R.cover_text(raw, 30000)
     m = re.search(r"(?i)PART\s+III\s*[-—–:]*\s*NARRATIVE", t)
     if m:
-        t = t[m.end():]
+        t = t[m.end() :]
         k = re.search(r"(?i)prescribed (?:time )?period\.", t[:600])
-        t = t[k.end():] if k else t
+        t = t[k.end() :] if k else t
     return ("Notification of late filing (Form 12b-25). " + t.strip())[:chars]
 
 
@@ -851,7 +890,7 @@ def offering_type(text: str) -> dict:
 
     t = text
     k = re.search(r"(?i)prospectus\s+supplement|\bprospectus\b", t[200:])
-    cover = t[: 2500] if k is None else t[max(0, k.start() + 200 - 200): k.start() + 200 + 2500]
+    cover = t[:2500] if k is None else t[max(0, k.start() + 200 - 200) : k.start() + 200 + 2500]
     f = {k_: bool(re.search(rx, cover)) for k_, rx in _RX.items()}
     if f["convertible"]:
         sec = "convertible"
@@ -918,16 +957,20 @@ def eightk_units(years: tuple[int, int] = (ph.IS_START.year, ph.IS_END.year),
     from veyra.sec import r2_overnight as R
 
     ph.guard(years[1], "eightk_units years")
-    tg = R.targets().filter(pl.col("accepted").dt.year().is_between(*years),
-                            pl.col("filed") < ph.HARD_STOP)
+    tg = R.targets().filter(
+        pl.col("accepted").dt.year().is_between(*years), pl.col("filed") < ph.HARD_STOP
+    )
     if start is not None:
         ny = pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date()
         tg = tg.filter(ny >= start)
     tg = tg.filter(pl.col("accn").is_in(list(R.manifest("8k"))))
     if members_only:
         cx = cx or Ctx()
-        tg = cx.place(tg.rename({"accepted": "ts"})).filter(
-            pl.col("member") & (pl.col("kind") == OVERNIGHT)).rename({"ts": "accepted"})
+        tg = (
+            cx.place(tg.rename({"accepted": "ts"}))
+            .filter(pl.col("member") & (pl.col("kind") == OVERNIGHT))
+            .rename({"ts": "accepted"})
+        )
     mk = jev.masks()
     out = []
     for r in tg.iter_rows(named=True):
@@ -976,10 +1019,12 @@ def eightk_events(cx: Ctx) -> pl.DataFrame:
     day of the acceptance date."""
     from veyra.sec import r2_overnight as R
 
-    tg = R.targets().filter(pl.col("accepted").dt.year().is_between(ph.IS_START.year,
-                                                                     ph.IS_END.year))
+    tg = R.targets().filter(
+        pl.col("accepted").dt.year().is_between(ph.IS_START.year, ph.IS_END.year)
+    )
     ev = cx.place(tg.rename({"accepted": "ts"})).filter(
-        pl.col("member") & (pl.col("kind") == OVERNIGHT))
+        pl.col("member") & (pl.col("kind") == OVERNIGHT)
+    )
     ny = pl.col("ts").dt.convert_time_zone("America/New_York")
     hm = ny.dt.hour().cast(pl.Int32) * 60 + ny.dt.minute().cast(pl.Int32)
     adate = ny.dt.date()
@@ -1000,7 +1045,8 @@ def eightk_events(cx: Ctx) -> pl.DataFrame:
         pl.Series("fresh", fresh),
     )  # fmt: skip
     ev = ev.join(firm_late_hour().drop("cik"), on="accn", how="left").with_columns(
-        pl.col("late_for_firm").fill_null(False))
+        pl.col("late_for_firm").fill_null(False)
+    )
     return ev.join(_bz_counts(ev), on=["security_id", "accn"], how="left")
 
 
@@ -1100,7 +1146,7 @@ def convertible_amount(text: str) -> float | None:
 
     best = None
     for m in re.finditer(r"(?i)convertible", text):
-        win = text[max(0, m.start() - 300): m.end() + 300]
+        win = text[max(0, m.start() - 300) : m.end() + 300]
         for a in re.finditer(_AMT, win, re.I):
             try:
                 x = float(a.group(1).replace(",", ""))

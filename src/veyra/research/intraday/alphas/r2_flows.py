@@ -312,7 +312,7 @@ def trueup_table(v: A.View, lead: int = 5) -> pl.DataFrame:
         dn, dp, e = r_d[i], r_d[i - 1], r_e[i]
         ds = share_change(v, np.array([dn]), np.array([dp]), shares, since, split)[0]
         new = since[dn] > dp  # a count published since the previous decision
-        base = np.nanmedian(lca[max(0, e - 21):e], axis=0)
+        base = np.nanmedian(lca[max(0, e - 21) : e], axis=0)
         ab = lca[e] - base
         mem = v.member[dn] & v.member[e] & np.isfinite(ab)
         ab = ab - np.nanmedian(np.where(mem, ab, np.nan))
@@ -391,7 +391,8 @@ def etf_days(years: list[int], tickers: tuple[str, ...] | None = None) -> pl.Dat
         pl.col("date").alias("session"), "security_id", pl.col("dividend").fill_null(0.0)
         .alias("div"))  # fmt: skip
     df = df.join(dv, on=["security_id", "session"], how="left").with_columns(
-        pl.col("div").fill_null(0.0))
+        pl.col("div").fill_null(0.0)
+    )
     fixed = pl.col("ticker").replace_strict(C.Q_ETF_FIXED, default=None, return_dtype=pl.Float64)
     df = df.sort("ticker", "session").with_columns(
         pl.coalesce(fixed, pl.col("hs_bar"), pl.lit(0.5e-4)).alias("hs"),
@@ -431,21 +432,26 @@ def etf_trades(days: pl.DataFrame, side: pl.Expr, leg: str, cm: C.CostModel = QU
     else:
         cost = au + d["hs"] + fee
     out = d.select("session", "ticker", "side").with_columns(
-        pl.Series("ret", r), pl.Series("cost", cost).cast(pl.Float64))
+        pl.Series("ret", r), pl.Series("cost", cost).cast(pl.Float64)
+    )
     if hedge:
         hd = days.filter(pl.col("ticker") == hedge)
         hd = hd.with_columns(pl.lit(1).alias("side"))
-        hr = etf_trades(hd, pl.lit(1), leg, cm).select("session", pl.col("ret").alias("hedge_ret"),
-                                                        pl.col("cost").alias("cost_hedge"))
+        hr = etf_trades(hd, pl.lit(1), leg, cm).select(
+            "session", pl.col("ret").alias("hedge_ret"), pl.col("cost").alias("cost_hedge")
+        )
         out = out.join(hr, on="session", how="left")
     else:
         out = out.with_columns(pl.lit(0.0).alias("hedge_ret"), pl.lit(0.0).alias("cost_hedge"))
-    return out.with_columns(
-        (pl.col("side") * (pl.col("ret") - pl.col("hedge_ret"))).alias("gross"),
-        (pl.col("cost") + pl.col("cost_hedge")).alias("cost"),
-        pl.lit(False).alias("capped"),
-    ).with_columns((pl.col("gross") - pl.col("cost")).alias("net")).filter(
-        pl.col("gross").is_finite())
+    return (
+        out.with_columns(
+            (pl.col("side") * (pl.col("ret") - pl.col("hedge_ret"))).alias("gross"),
+            (pl.col("cost") + pl.col("cost_hedge")).alias("cost"),
+            pl.lit(False).alias("capped"),
+        )
+        .with_columns((pl.col("gross") - pl.col("cost")).alias("net"))
+        .filter(pl.col("gross").is_finite())
+    )
 
 
 # --------------------------------------------------------------------------- M11 vol control
@@ -520,7 +526,8 @@ def gearing(sessions: pl.Series, window: int = 21) -> pl.DataFrame:
         .agg((pl.col("w") * pl.col("dv").fill_null(0.0)).sum().alias("lev_dv"))
     )  # fmt: skip
     base = df.filter(pl.col("ticker").is_in(list(LEVERAGED))).select(
-        "date", pl.col("ticker").alias("u"), pl.col("dv").alias("u_dv"))
+        "date", pl.col("ticker").alias("u"), pl.col("dv").alias("u_dv")
+    )
     return (
         g.join(base, on=["date", "u"]).with_columns(
             (pl.col("lev_dv") / pl.col("u_dv")).alias("gearing"))
@@ -550,8 +557,10 @@ def dividend_events(v: A.View, window: str = "is") -> pl.DataFrame:
                              pl.col("security_id").is_in(ids))
         .select("date", "security_id", "ticker", "dividend").collect()
     )  # fmt: skip
-    raw = pl.read_parquet(DIVIDENDS, columns=["ticker", "ex_dividend_date", "pay_date",
-                                              "declaration_date", "distribution_type"])
+    raw = pl.read_parquet(
+        DIVIDENDS,
+        columns=["ticker", "ex_dividend_date", "pay_date", "declaration_date", "distribution_type"],
+    )
     raw = raw.with_columns([pl.col(c).str.to_date(strict=False) for c in
                             ("ex_dividend_date", "pay_date", "declaration_date")])  # fmt: skip
     raw = raw.filter(pl.col("ex_dividend_date") <= last)  # ex-dates after the window unread
@@ -606,8 +615,10 @@ def holdings_known(asof: date) -> pl.DataFrame:
     keep = ["filer_cik", "security_id", "value"]
     h = H.holdings_asof(asof)
     if h.height == 0 or h["period"].max() < date(2013, 6, 30) or asof < date(2013, 9, 1):
-        f = pl.read_parquet(HT.FILINGS_PATH, columns=["accession", "filer_cik", "period",
-                                                      "known", "form", "parse_quality"])
+        f = pl.read_parquet(
+            HT.FILINGS_PATH,
+            columns=["accession", "filer_cik", "period", "known", "form", "parse_quality"],
+        )
         f = f.filter((pl.col("known") <= asof) & pl.col("form").str.starts_with("13F-HR")
                      & ~pl.col("parse_quality").is_in(["partial", "excess"]))  # fmt: skip
         last = f.group_by("filer_cik").agg(pl.col("period").max())
@@ -709,7 +720,7 @@ def low_vol_targets(dates: np.ndarray, ret: np.ndarray, mem: np.ndarray, ref_row
     SPHB). Names need 90% of the window."""
     out = np.zeros((len(ref_rows), ret.shape[1]))
     for i, r in enumerate(ref_rows):
-        x = ret[r - window + 1:r + 1]
+        x = ret[r - window + 1 : r + 1]
         ok = mem[r] & (np.isfinite(x).sum(0) >= 0.9 * window)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
@@ -719,7 +730,7 @@ def low_vol_targets(dates: np.ndarray, ret: np.ndarray, mem: np.ndarray, ref_row
                 pick = np.argsort(s)[:n]
                 w = 1 / s[pick]
             else:
-                m = mkt[r - window + 1:r + 1][:, None]
+                m = mkt[r - window + 1 : r + 1][:, None]
                 mm = np.where(np.isfinite(x), m, np.nan)
                 cov = np.nanmean(x * mm, 0) - np.nanmean(x, 0) * np.nanmean(mm, 0)
                 b = cov / np.nanvar(mm, 0)
@@ -767,8 +778,9 @@ def russell_migrations(v: A.View, mcap: np.ndarray, brk: int = 900, band: tuple[
     for r in rc.iter_rows(named=True):
         rd = int(np.searchsorted(v.dates, np.datetime64(r["rank_day"], "D"), side="right")) - 1
         ed = rows_of(v.dates, [r["effective"]])[0]
-        m = np.where(~second[rd] & np.isfinite(mcap[rd]) & np.isfinite(v.close[rd]), mcap[rd],
-                     np.nan)
+        m = np.where(
+            ~second[rd] & np.isfinite(mcap[rd]) & np.isfinite(v.close[rd]), mcap[rd], np.nan
+        )
         order = np.argsort(-np.nan_to_num(m, nan=-np.inf))
         rank = np.full(m.size, np.inf)
         k = int(np.isfinite(m).sum())

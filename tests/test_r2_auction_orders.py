@@ -213,9 +213,13 @@ def test_open_events_ignore_the_rest_of_the_day():
 
 
 def test_news_in_window():
-    ev = pl.DataFrame({"security_id": ["A", "B", "C"],
-                       "t_lo": np.array(["2015-01-05T15:00"] * 3, dtype="datetime64[ms]"),
-                       "t_hi": np.array(["2015-01-05T15:30"] * 3, dtype="datetime64[ms]")})
+    ev = pl.DataFrame(
+        {
+            "security_id": ["A", "B", "C"],
+            "t_lo": np.array(["2015-01-05T15:00"] * 3, dtype="datetime64[ms]"),
+            "t_hi": np.array(["2015-01-05T15:30"] * 3, dtype="datetime64[ms]"),
+        }
+    )
     news = pl.DataFrame({"security_id": ["A", "B", "C"],
                          "ny": np.array(["2015-01-05T15:10", "2015-01-05T15:30",
                                          "2015-01-05T14:59"], dtype="datetime64[ms]")})  # fmt: skip
