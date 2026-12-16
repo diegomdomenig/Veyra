@@ -249,8 +249,9 @@ def targets(cands: pl.DataFrame, windows: pl.DataFrame, slack_days: int = 365) -
     13Gs), so it is not the subject; when the subject is ours too, its own page lists the
     accession as well. Filings whose candidate
     subject was a universe member on the filing date get tier 0, within ``slack_days`` of
-    membership tier 1, the rest are dropped. Priority: tier, then 2008-2021 before other
-    years, then 13D, 13G originals, 13G amendments."""
+    membership tier 1, the rest are dropped. Priority: tier, then 2008 to the end of the
+    in-sample window (``config.SEALED_END``) before other years, then 13D, 13G originals,
+    13G amendments."""
     c = cands.filter(pl.col("cik") != pl.col("accn").str.slice(0, 10))
     hit = (
         c.join(windows, left_on="cik", right_on="issuer_cik")
@@ -276,7 +277,7 @@ def targets(cands: pl.DataFrame, windows: pl.DataFrame, slack_days: int = 365) -
         .then(1)
         .otherwise(2)
     )
-    core = pl.col("filed").dt.year().is_between(2008, 2021)
+    core = pl.col("filed").dt.year().is_between(2008, config.SEALED_END.year)
     return (
         hit.group_by("accn")
         .agg(
