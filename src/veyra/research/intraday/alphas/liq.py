@@ -46,7 +46,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import ops
+from veyra.research import ops, ph
 from veyra.research import panel as P
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import calibrate as CAL
@@ -310,10 +310,10 @@ def _vix(b: B.Bars) -> np.ndarray:
 
     try:
         v = asof.asof("VIXCLS", [d.astype(object) for d in b.dates])
-        return v["value"].to_numpy().astype(np.float64)
-    except Exception:  # noqa: BLE001
+    except FileNotFoundError:
         log.warning("VIX unavailable")
         return np.full(b.D, np.nan)
+    return v["value"].to_numpy().astype(np.float64)
 
 
 def _liq_rank(p: P.Panel, adv: np.ndarray) -> np.ndarray:
@@ -366,14 +366,16 @@ def etf_arrays(b: B.Bars) -> dict[str, np.ndarray]:
 
 def _simulate_all(b, p, keys: pl.DataFrame, d, k, j, side, exits, prev, risk) -> pl.DataFrame:
     """Join the ``events.simulate`` outcome of each exit onto ``keys`` (session, bucket,
-    security_id)."""
+    security_id). Costs use the bar-estimate half-spread (``hs``), as the tables were built in
+    round 1; quote-calibrated costs come from re-running a candidate through ``events.run``."""
     sig = np.zeros((b.D, B.NB, b.N), np.int8)
     sig[d, k, j] = side
     hs = C.half_spread(b, prev)
+    cm = C.CostModel(spread_model="bar")  # the spread table above is the bar estimate
     d0, d1 = np.datetime64(b.dates[0], "D"), np.datetime64(b.dates[-1], "D")
     out = keys
     for i, ex in enumerate(exits):
-        spec = E.Spec(exit=ex, hedge="SPY")
+        spec = E.Spec(exit=ex, hedge="SPY", cost=cm)
         df, _ = E.simulate(b, p, sig, spec, hs, risk, d0, d1)
         t = exit_tag(ex)
         cols = [pl.col("gross").alias(f"g_{t}"), pl.col("cost").alias(f"c_{t}")]
@@ -629,7 +631,7 @@ def gap_events(b: B.Bars, prev: B.Bars, p: P.Panel, risk) -> tuple[pl.DataFrame,
 
 def build_year(year: int, out_dir: Path, p: P.Panel | None = None, risk=None) -> None:
     """Write ``moves_<year>.parquet`` / ``.npz``, ``gaps_<year>.*`` and ``etf_<year>.npz``."""
-    if year > 2019:
+    if year > ph.IS_END.year:
         raise PermissionError("liq research builds in-sample years only")
     p = p or P.cached()
     risk = risk or C.daily_risk(p)
@@ -701,14 +703,14 @@ def hedge_paths(ev: pl.DataFrame, etf: dict, ticker_col: str | None = None,
 # --------------------------------------------------------------------------- evaluation
 
 LIQ_GROUPS = ((0, 100, "top100"), (100, 300, "100-300"), (300, 600, "300-600"),
-              (600, 1000, "600-1000"))  # fmt: skip
+              (600, 1000, "600-1000"), (1000, 10**6, "1000+"))  # fmt: skip
 
 
-def load(kind: str, cache: Path, years=range(2012, 2020), paths: bool = False):
-    """Concatenated event tables (and paths) of the in-sample years."""
+def load(kind: str, cache: Path, years=None, paths: bool = False):
+    """Concatenated event tables (and paths) of the in-sample years (default: all of them)."""
     evs, pc, pv = [], [], []
-    for y in years:
-        if y > 2019:
+    for y in ph.years("is") if years is None else years:
+        if y > ph.IS_END.year:
             raise PermissionError("in-sample only")
         evs.append(pl.read_parquet(cache / f"{kind}_{y}.parquet"))
         if paths:
@@ -721,8 +723,9 @@ def load(kind: str, cache: Path, years=range(2012, 2020), paths: bool = False):
     return ev
 
 
-def sessions(cache: Path, years=range(2012, 2020)) -> np.ndarray:
+def sessions(cache: Path, years=None) -> np.ndarray:
     """All in-sample sessions (the denominator of trades per day and the daily P&L)."""
+    years = ph.years("is") if years is None else years
     return np.concatenate([np.load(cache / f"etf_{y}.npz")["dates"] for y in years])
 
 
