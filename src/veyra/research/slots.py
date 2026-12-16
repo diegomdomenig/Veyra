@@ -95,16 +95,6 @@ def acquire_slot(poll: float = 5.0) -> int:
         time.sleep(poll)
 
 
-def release_slot() -> None:
-    global _held
-    if _held is not None:
-        fh, _ = _held
-        with contextlib.suppress(OSError):
-            _unlock(fh)
-        fh.close()
-        _held = None
-
-
 @contextlib.contextmanager
 def registry_lock(poll: float = 0.2, timeout: float = 600.0):
     """Exclusive lock around a read-modify-write of the trial registry."""

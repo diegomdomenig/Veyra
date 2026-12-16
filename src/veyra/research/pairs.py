@@ -30,6 +30,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
+from veyra.research import ops
 from veyra.research.panel import Panel
 
 log = logging.getLogger(__name__)
@@ -54,12 +55,7 @@ class Params:
         return asdict(self)
 
 
-def _ffill(a: np.ndarray) -> np.ndarray:
-    """Forward-fill NaNs down each column (leading NaNs stay)."""
-    idx = np.where(np.isfinite(a), np.arange(a.shape[0])[:, None], 0)
-    np.maximum.accumulate(idx, axis=0, out=idx)
-    out = a[idx, np.arange(a.shape[1])]
-    return out
+_ffill = ops.ffill  # forward-fill down each column (leading NaNs stay); alphas.rx imports it
 
 
 def engle_granger(y: np.ndarray, x: np.ndarray) -> dict[str, np.ndarray]:
