@@ -29,8 +29,9 @@ Settled with the owner after the ideation round (2026-12-16). Implementing agent
 ## 4. Clinical-trial look-ahead
 
 - Stop and completion dates and collaborator lists are today's records, not point-in-time. Drop ideas that rest on them.
-- Keep trial ideas built on registration-time fields: registration and start dates, phase, enrollment, sponsor.
-- Point-in-time history (ClinicalTrials.gov change records) is possible later if trial ideas prove useful.
+- Keep only trial ideas built on fields that don't change after the fact: the registration (first-posting) date, phase, and the results-posting date. Sponsor names only where the company-name aliases date the ownership (a trial of a firm acquired later must not be credited to the acquirer before the deal).
+- Don't use enrollment or start date: for finished trials the record holds the actual enrollment and the actual start, not what was registered.
+- Point-in-time history (ClinicalTrials.gov change records) may be pulled later if trial ideas look promising under these rules.
 
 ## 5. Evaluation: two neutralisations
 

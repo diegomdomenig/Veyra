@@ -80,7 +80,7 @@ Source: ClinicalTrials.gov API v2, every study with an industry sponsor or colla
 **What may be used ([decision 4](../decisions.md)):**
 - **Don't use** stop and completion dates (`completed`, `terminated`, `withdrawn`, `suspended` events, `primary_completion_date`, `completion_date`) or collaborator lists. They are today's records, not point in time. Ideas resting on them are dropped.
   - Why: the current record can't say when the status changed, only that it was public by the last update (`date_basis = last_update_bound`). Worse, rows with a *timely* date are a selected sample: the record was never edited again, which is known only today. A completed trial that later posts results always has a late date.
-- **Keep** ideas built on registration-time fields: registration (`registered` event, first posting, exact), start date, phase, enrollment and sponsor. Results posting (`results_posted`, exact) is also point in time.
+- **Keep** only ideas built on fields fixed when they were posted: registration (`registered` event, first posting, exact), phase, and results posting (`results_posted`, exact). Sponsor only where the name aliases date the ownership. **Don't use** enrollment or start date (today's values: actual enrollment and actual start for finished trials).
 - Point-in-time history (ClinicalTrials.gov change records) may be added later if trial ideas prove useful.
 
 **Caveats:**
