@@ -252,16 +252,13 @@ def _s12(p, c, w):
         from veyra.research import relations as R
         from veyra.research.alphas.rx import _sim_build as B
 
-        if "g" not in _S12:
-            _S12["g"] = B.text_graph(p, "bus", k=10)
+        G = D.memo(p, "text_bus_k10", lambda: B.text_graph(p, "bus", k=10))
         own = D.lag_known(ops.ts_mean(resid_z(p, c), w, w // 2))
-        peer = R.peer_mean(_S12["g"], own)
+        peer = R.peer_mean(G, own)
         return -R.cs_resid(peer, [own], c.univ)
 
-    return c.get(f"fl_s12_{w}", lambda: D.cached(p, f"s12_{w}", f))
+    return c.get(f"fl_s12_{w}", lambda: D.cached(p, f"s12_{w}_{price_tag(p)}", f))
 
-
-_S12: dict = {}
 
 GRIDS["peer_short_flow"] = D.grid(
     "peer_short_flow", "S12",

@@ -21,6 +21,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
@@ -344,7 +345,7 @@ def _r9(p, c, w):
         infl = np.log1p(e["TIP"]) - np.log1p(e["IEF"])  # breakeven proxy (same-day)
         return ops.ts_beta(c.rel_lr, infl, w, w // 2)
 
-    beta = c.get(f"fl_r9_beta_{w}", lambda: D.cached(p, f"r9_beta_{w}", f))
+    beta = c.get(f"fl_r9_beta_{w}", lambda: D.cached(p, f"r9_beta_{w}_{price_tag(p)}", f))
     sb = c.get("fl_stock_bond_corr", lambda: _stock_bond_corr(p))
     return beta * (-np.sign(sb))[:, None]
 
@@ -575,7 +576,7 @@ def release_gap(p, c, n: int = 40) -> np.ndarray:
             out[r, np.flatnonzero(ok)] = implied - lr[r, ok]
         return out
 
-    return c.get("fl_r2_gap", lambda: D.cached(p, "r2_gap", f))
+    return c.get("fl_r2_gap", lambda: D.cached(p, f"r2_gap_{price_tag(p)}", f))
 
 
 def _r2(p, c, h):

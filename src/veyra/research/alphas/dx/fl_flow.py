@@ -25,6 +25,7 @@ import polars as pl
 from veyra import config
 from veyra.research import ops
 from veyra.research import panel as P
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
@@ -216,7 +217,7 @@ def _f3_trade(p, c) -> np.ndarray:
                     out[t] = dl * ps[src] * mc[src] / dv[src]
         return out
 
-    return c.get("fl_f3_trade", lambda: D.cached(p, "f3_trade", f))
+    return c.get("fl_f3_trade", lambda: D.cached(p, f"f3_trade_{price_tag(p)}", f))
 
 
 def _f3(p, c, k):
@@ -239,18 +240,13 @@ GRIDS["index_share_rebal"] = D.grid(
 # --------------------------------------------------------------------------- L1
 
 
-_L1: dict = {}
-
-
 def _l1_graph(p, c):
-    """The co-action graph (kept per process; a Graph is not an array for ``Ctx``)."""
-    if "g" not in _L1:
-        from veyra.research import relations
-        from veyra.research.alphas.dx import _fl_l1 as L
+    """The co-action graph (kept per process and panel; a Graph is not an array for ``Ctx``)."""
+    from veyra.research import relations
+    from veyra.research.alphas.dx import _fl_l1 as L
 
-        _L1["g"] = relations.from_edges(p, L.edges(), "fl_l1_coaction", k=10,
-                                        max_age_days=45)  # fmt: skip
-    return _L1["g"]
+    return D.memo(p, "l1_coaction", lambda: relations.from_edges(
+        p, L.edges(), "fl_l1_coaction", k=10, max_age_days=45))  # fmt: skip
 
 
 def _l1(p, c, w):
@@ -262,7 +258,7 @@ def _l1(p, c, w):
         xs = [ops.ts_sum(c.lr, w), ops.ts_sum(c.ind_lr, w)]
         return relations.cs_resid(x, xs, c.univ)
 
-    return c.get(f"fl_l1_{w}", lambda: D.cached(p, f"l1_peer_orth_{w}", f))
+    return c.get(f"fl_l1_{w}", lambda: D.cached(p, f"l1_peer_orth_{w}_{price_tag(p)}", f))
 
 
 GRIDS["analyst_coaction_graph"] = D.grid(
@@ -322,17 +318,12 @@ def stake_holder_edges(p, max_stakes: int = 20) -> pl.DataFrame:
     return pl.concat(out)
 
 
-_L3: dict = {}
-
-
 def _l3(p, c, w):
     def f():
         from veyra.research import relations as R
 
-        if "g" not in _L3:
-            _L3["g"] = R.from_edges(p, stake_holder_edges(p), "fl_l3_stakes", k=None,
-                                    max_age_days=45)  # fmt: skip
-        G = _L3["g"]
+        G = D.memo(p, "l3_stakes", lambda: R.from_edges(
+            p, stake_holder_edges(p), "fl_l3_stakes", k=None, max_age_days=45))  # fmt: skip
         mc = c.fund("mcap")
         res = c.lr - c.beta * np.log1p(c.mkt)[:, None]
         rw = ops.ts_sum(res, w)
@@ -345,7 +336,7 @@ def _l3(p, c, w):
         y = R.cs_resid(x, [rw, ops.ts_sum(c.lr, 5)], c.univ)
         return np.where(c.univ, np.nan_to_num(y), np.nan)
 
-    return c.get(f"fl_l3_{w}", lambda: D.cached(p, f"l3_{w}", f))
+    return c.get(f"fl_l3_{w}", lambda: D.cached(p, f"l3_{w}_{price_tag(p)}", f))
 
 
 # L3 is not registered: in our universe almost no holder's live 5% stakes in other panel

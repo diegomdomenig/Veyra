@@ -12,19 +12,15 @@ import polars as pl
 from veyra import config
 from veyra.research import ops
 from veyra.research import panel as P
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
 EVENTS = config.DATA_DIR / "clean" / "sec" / "events.parquet"
-_G: dict = {}
-
-
 def text_peers(p):
-    if "bus" not in _G:
-        from veyra.research.alphas.rx import _sim_build as B
+    from veyra.research.alphas.rx import _sim_build as B
 
-        _G["bus"] = B.text_graph(p, "bus", k=10)
-    return _G["bus"]
+    return D.memo(p, "text_bus_k10", lambda: B.text_graph(p, "bus", k=10))
 
 
 def _event_panel(p, name: str, frame: pl.DataFrame) -> np.ndarray:
@@ -56,7 +52,7 @@ def _o16(p, c, h):
         vuln = 0.5 + 0.5 * (c.rank(btop) + c.rank(-np.abs(payout)))  # cheap, low payout
         return peer * vuln
 
-    return c.get(f"fl_o16_{h}", lambda: D.cached(p, f"o16_{h}", f))
+    return c.get(f"fl_o16_{h}", lambda: D.cached(p, f"o16_{h}_{price_tag(p)}", f))
 
 
 GRIDS["activism_threat"] = D.grid(
@@ -195,7 +191,7 @@ def sp500_member_panel(p, c) -> np.ndarray:
         return sp500_members_pit(p.dates.astype("datetime64[D]"), list(p.ids),
                                  c.fund("mcap")).astype(np.float64)  # fmt: skip
 
-    return c.get("fl_sp500_mem_pit", lambda: D.cached(p, "sp500_mem_pit", f)) > 0.5
+    return c.get("fl_sp500_mem_pit", lambda: D.cached(p, f"sp500_mem_pit_{price_tag(p)}", f)) > 0.5
 
 
 def sp500_eligible(p, c) -> np.ndarray:
@@ -225,7 +221,7 @@ def _f1(p, c, k):
         s = np.where(el, np.nan_to_num(size) * np.exp(-(since - 1) / k), 0.0)
         return s
 
-    x = c.get(f"fl_f1pit_{k}", lambda: D.cached(p, f"f1pit_{k}", f))
+    x = c.get(f"fl_f1pit_{k}", lambda: D.cached(p, f"f1pit_{k}_{price_tag(p)}", f))
     return np.where(c.univ, x, np.nan)
 
 

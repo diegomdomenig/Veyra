@@ -48,6 +48,18 @@ def test_lay_and_lag_known():
     assert np.isnan(b[5, 1]) and b[6, 1] == 3.0
 
 
+def test_memo_is_per_panel():
+    """Per-process intermediates (peer graphs, event tables) are not reused across panels:
+    they used to sit in module dicts under a constant key, so a second panel in the same
+    process got the first panel's graph."""
+    from veyra.research.alphas.dx import _fl_data as D
+
+    p1, p2 = _panel(N=4), _panel(N=5)
+    assert D.memo(p1, "t_memo", lambda: p1.N) == 4
+    assert D.memo(p2, "t_memo", lambda: p2.N) == 5
+    assert D.memo(_panel(N=4), "t_memo", lambda: -1) == 4  # same sessions and ids: reused
+
+
 def test_finra_known_is_next_session():
     """The FINRA file's ``known`` is the session after ``date`` (what lag_known assumes)."""
     from veyra.research.alphas.dx import _fl_data as D

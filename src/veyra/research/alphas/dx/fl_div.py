@@ -63,13 +63,8 @@ def dividend_events(p) -> pl.DataFrame:
     return out.filter((pl.col("r_ex") < p.T) & (dates[np.clip(r_ex, 0, p.T - 1)] == ex))
 
 
-_EV: dict = {}
-
-
 def _events(p):
-    if "e" not in _EV:
-        _EV["e"] = dividend_events(p)
-    return _EV["e"]
+    return D.memo(p, "dividend_events", lambda: dividend_events(p))
 
 
 def _yield(p, ev: pl.DataFrame) -> np.ndarray:
@@ -108,7 +103,7 @@ def _s14(p, c, k):
         pressure = c.rank(-S._s1(p, c, 63)) + 0.5  # 0..1, high = heavy persistent shorting
         return np.nan_to_num(pressure) * (pre - post)
 
-    x = c.get(f"fl_s14_{k}", lambda: D.cached(p, f"s14_{k}", f))
+    x = c.get(f"fl_s14_{k}", lambda: D.cached(p, f"s14_{k}_{price_tag(p)}", f))
     return np.where(c.univ, x, np.nan)
 
 

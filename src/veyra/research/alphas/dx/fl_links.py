@@ -15,6 +15,7 @@ import numpy as np
 from scipy import sparse
 
 from veyra.research import ops
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
@@ -41,16 +42,11 @@ def two_hop(G, k: int = 10):
     return R.topk_graph(R.Graph(f"{G.name}_2hop", N, segs), k)
 
 
-_L6: dict = {}
-
-
 def _graphs(p):
-    if "g1" not in _L6:
-        from veyra.research.alphas.rx import _sim_build as B
+    from veyra.research.alphas.rx import _sim_build as B
 
-        _L6["g1"] = B.text_graph(p, "bus", k=10)
-        _L6["g2"] = two_hop(_L6["g1"], 10)
-    return _L6["g1"], _L6["g2"]
+    g1 = D.memo(p, "text_bus_k10", lambda: B.text_graph(p, "bus", k=10))
+    return g1, D.memo(p, "text_bus_k10_2hop", lambda: two_hop(g1, 10))
 
 
 def _l6(p, c, w):
@@ -63,7 +59,7 @@ def _l6(p, c, w):
         one = R.peer_mean(g1, x)
         return R.cs_resid(two, [x, ops.ts_sum(c.lr, 5), one], c.univ)
 
-    return c.get(f"fl_l6_{w}", lambda: D.cached(p, f"l6_{w}", f))
+    return c.get(f"fl_l6_{w}", lambda: D.cached(p, f"l6_{w}_{price_tag(p)}", f))
 
 
 GRIDS["two_hop_peers"] = D.grid(

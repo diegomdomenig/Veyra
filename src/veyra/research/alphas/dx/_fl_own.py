@@ -338,15 +338,18 @@ def option_table() -> pl.DataFrame:
 
 
 _OPT: dict[str, pl.DataFrame] = {}
-OPT_TABLE = D.ROOT / f"option_table_v{D.VERSION}.parquet"
 
 
 def option_table_cached() -> pl.DataFrame:
+    """``option_table()`` cached on disk, named by the last 13F quarter it covers."""
+    from veyra.research.alphas.rx import _own_build as b
+
     if "t" not in _OPT:
-        if not OPT_TABLE.exists():
-            OPT_TABLE.parent.mkdir(parents=True, exist_ok=True)
-            option_table().write_parquet(OPT_TABLE)
-        _OPT["t"] = pl.read_parquet(OPT_TABLE)
+        path = D.ROOT / f"option_table_v{D.VERSION}_{b.LAST_PERIOD:%Y%m}.parquet"
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            option_table().write_parquet(path)
+        _OPT["t"] = pl.read_parquet(path)
     return _OPT["t"]
 
 
@@ -650,10 +653,10 @@ def filer_quarter_returns(p, rel_lr: np.ndarray) -> pl.DataFrame:
                 ((pl.col("value") * pl.col("R")).sum() / pl.col("value").sum()).alias("ret")
             )
             out.append(g.with_columns(pl.lit(q).alias("period"), pl.lit(r_next).alias("r_end")))
-            print("O7 ret", q, g.height, flush=True)
         return pl.concat(out)
 
-    path = D.ROOT / "o7_filer_ret_v1.parquet"
+    # rows and returns are the panel's: keyed by its sessions, securities and prices
+    path = D.ROOT / D._key(p) / f"o7_filer_ret_v1_{price_tag(p)}.parquet"
     if path.exists():
         return pl.read_parquet(path)
     d = f()

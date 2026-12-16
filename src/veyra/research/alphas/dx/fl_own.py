@@ -20,6 +20,7 @@ from __future__ import annotations
 import numpy as np
 
 from veyra.research import ops
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 from veyra.research.alphas.dx import _fl_own as O
 
@@ -35,7 +36,7 @@ def press_orth(p, c, cut: str, w: int) -> np.ndarray:
         xs = [ops.ts_sum(c.lr, w), ops.ts_sum(c.lr, 5), ops.ts_sum(c.ind_lr, w)]
         return cs_resid(x, xs, c.univ)
 
-    return c.get(f"fl_press_orth_{cut}_{w}", lambda: D.cached(p, f"press_orth_{cut}_{w}", f))
+    return c.get(f"fl_press_orth_{cut}_{w}", lambda: D.cached(p, f"press_orth_{cut}_{w}_{price_tag(p)}", f))
 
 
 def vix_stress(p, c) -> np.ndarray:
@@ -245,22 +246,18 @@ GRIDS["activist_13d_drift"] = D.grid(
 
 # --------------------------------------------------------------------------- L5
 
-_L5: dict = {}
-
-
 def _l5(p, c, w):
     def f():
         from veyra.research import relations as R
         from veyra.research.alphas.rx import _own_build as b
 
-        if "g" not in _L5:
-            _L5["g"] = R.from_edges(p, b.stake_edges(p, max_stakes=50), "fl_l5_block", k=10,
-                                    max_age_days=45)  # fmt: skip
-        x = R.peer_mean(_L5["g"], ops.ts_sum(c.lr, w))
+        G = D.memo(p, "l5_block", lambda: R.from_edges(
+            p, b.stake_edges(p, max_stakes=50), "fl_l5_block", k=10, max_age_days=45))  # fmt: skip
+        x = R.peer_mean(G, ops.ts_sum(c.lr, w))
         xs = [ops.ts_sum(c.lr, w), ops.ts_sum(c.lr, 5), ops.ts_sum(c.ind_lr, w)]
         return R.cs_resid(x, xs, c.univ)
 
-    return c.get(f"fl_l5_{w}", lambda: D.cached(p, f"l5_{w}", f))
+    return c.get(f"fl_l5_{w}", lambda: D.cached(p, f"l5_{w}_{price_tag(p)}", f))
 
 
 GRIDS["common_blockholder"] = D.grid(
@@ -463,7 +460,7 @@ GRIDS["feb_13g_dump"] = D.grid(
 
 
 def _o7(p, c, L):
-    return D.cached(p, f"o7_{L}",
+    return D.cached(p, f"o7_{L}_{price_tag(p)}",
                     lambda: O.lay_quarters(p, O.skill_weighted(p, c.rel_lr, L), "score"))  # fmt: skip
 
 

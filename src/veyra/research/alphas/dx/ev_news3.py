@@ -57,7 +57,7 @@ def _nw7(p, c, h):
         r = np.nan_to_num(_resid(c))
         return np.where(_first(ss, 126) & (r < -0.03), -1.0, 0.0)
 
-    ev = E.cached(p, "nw7_ev_v1", f)
+    ev = E.cached(p, f"nw7_ev_v1_{price_tag(p)}", f)
     return E.bars(p, E.decay(ev, int(h)))
 
 
@@ -79,7 +79,7 @@ def _nw8(p, c, h):
         r = np.nan_to_num(_resid(c))
         return np.where((lg > 0) & (r < -0.02), -1.0, 0.0)
 
-    ev = E.cached(p, "nw8_ev_v1", f)
+    ev = E.cached(p, f"nw8_ev_v1_{price_tag(p)}", f)
     return E.bars(p, E.decay(ev, int(h)))
 
 

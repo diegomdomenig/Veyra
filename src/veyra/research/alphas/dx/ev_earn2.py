@@ -57,7 +57,7 @@ E.register(
 
 
 def _ea5(p, c, h):
-    v = E.cached(p, "ea5_accel_v1", lambda: R.accel_panel(p, c.fund("mcap")))
+    v = E.cached(p, f"ea5_accel_v1_{price_tag(p)}", lambda: R.accel_panel(p, c.fund("mcap")))
     return E.bars(p, E.hold(v, int(h)))
 
 

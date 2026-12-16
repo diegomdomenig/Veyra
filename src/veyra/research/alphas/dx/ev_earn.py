@@ -7,6 +7,7 @@ Every grid is fixed here before evaluation: one parameter x (rank, z); the base 
 
 from __future__ import annotations
 
+from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _ev_earn as R
 
@@ -81,7 +82,7 @@ E.register(
 
 
 def _ea11(p, c, h):
-    s = E.cached(p, "ea11_split_v1", lambda: R.reaction_split_panel(p, c))
+    s = E.cached(p, f"ea11_split_v1_{price_tag(p)}", lambda: R.reaction_split_panel(p, c))
     return E.bars(p, E.decay(s, int(h)))
 
 

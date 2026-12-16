@@ -60,6 +60,19 @@ def cached(p: Panel, name: str, fn: Callable[[], np.ndarray]) -> np.ndarray:
     return a.astype(np.float64)
 
 
+_MEMO: dict[tuple[str, str], object] = {}
+
+
+def memo(p: Panel, name: str, fn: Callable[[], object]) -> object:
+    """``fn()`` kept for the life of the process per (panel key, ``name``): for intermediates
+    built from the panel's sessions and securities only (peer graphs, event tables), which the
+    close and 15:30 panels of one universe share but another panel must not reuse."""
+    k = (_key(p), name)
+    if k not in _MEMO:
+        _MEMO[k] = fn()
+    return _MEMO[k]
+
+
 def lay(p: Panel, df: pl.DataFrame, cols: list[str], date_col: str,
         agg: str = "last") -> dict[str, np.ndarray]:  # fmt: skip
     """Long (security_id, date_col, cols...) -> {col: (T, N)}; rows whose date is not a panel
