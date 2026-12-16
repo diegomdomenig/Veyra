@@ -35,16 +35,13 @@ from veyra.research.alphas.base import alpha
 from veyra.research.alphas.rx import _supply_build as B
 
 
-def _filter(G: R.Graph, p, cross: bool) -> R.Graph:
+def _cross(G: R.Graph, p) -> R.Graph:
+    """G without the edges inside a 2-digit SIC (as of each segment's first session)."""
     segs = []
     for s in G.segments:
-        a, b = p.sic2[s.row0, s.src], p.sic2[s.row0, s.dst]
-        k = (a != b) if cross else (a == b)
+        k = p.sic2[s.row0, s.src] != p.sic2[s.row0, s.dst]
         segs.append(R.Segment(s.row0, s.row1, s.src[k], s.dst[k], s.w[k]))
-    return R.Graph(G.name + ("x" if cross else "s"), G.N, segs)
-
-
-_union = R.union
+    return R.Graph(G.name + "x", G.N, segs)
 
 
 def graph(p, c, kind: str) -> R.Graph:
@@ -55,7 +52,7 @@ def graph(p, c, kind: str) -> R.Graph:
 
     def f():
         if kind.endswith("x"):
-            return _filter(graph(p, c, kind[:-1]), p, cross=True)
+            return _cross(graph(p, c, kind[:-1]), p)
         if kind == "sc":
             e = pl.read_parquet(B.OUT / "snap_sc.parquet")
             return R.from_edges(p, e, "sc", k=None, max_age_days=60)
@@ -68,7 +65,7 @@ def graph(p, c, kind: str) -> R.Graph:
             e = pl.read_parquet(B.OUT / f"snap_{kind}.parquet")
             return R.from_edges(p, e, kind, k=None, max_age_days=60)
         if kind == "tp":
-            return _union([graph(p, c, "sc"), graph(p, c, "cs"), graph(p, c, "part")], "tp")
+            return R.union([graph(p, c, "sc"), graph(p, c, "cs"), graph(p, c, "part")], "tp")
         raise ValueError(kind)
 
     return c.get(f"rx_supply_graph_{kind}", f)

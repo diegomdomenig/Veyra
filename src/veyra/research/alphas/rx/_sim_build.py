@@ -1,5 +1,5 @@
-"""Builders for the similarity relationship alphas (``rx/sim.py``): 10-K text similarity,
-finer SIC, geography and pseudo-conglomerates (docs/research_ideas.md B5, B9, B10, B11).
+"""Builders for the similarity relationship alphas (``rx/sim.py``): 10-K text similarity
+and pseudo-conglomerates (docs/research_ideas.md B5, B9, B10).
 
 - :func:`build_text_edges` - point-in-time 10-K text-similarity edges. Item 1 (business),
   Item 1A (risk factors) and the R&D / technology paragraphs of Item 1 (a cheap proxy for
@@ -13,9 +13,6 @@ finer SIC, geography and pseudo-conglomerates (docs/research_ideas.md B5, B9, B1
 - :func:`text_graph` - a text-edge kind as a panel graph, optionally without peers sharing
   the source's 2- or 3-digit SIC (``outside``): Hoberg-Phillips find the less visible peers
   outside the SIC industry drive text-industry momentum.
-- :func:`sic_graph` - peers sharing at least ``level`` SIC digits (the stored ``sic`` kind).
-- :func:`geo_graph` - same-ZIP3 (a metro-area proxy) members outside the source's SIC2. The
-  address is EDGAR's *current* business address (submissions snapshot): not point in time.
 - :func:`pseudo_conglomerate` - returns-based style analysis (Cohen-Lou B10 without segment
   data): every ``every`` sessions, each member's trailing market-residual returns are
   regressed with non-negative weights on leave-one-out SIC2 industry residual-return
@@ -24,8 +21,6 @@ finer SIC, geography and pseudo-conglomerates (docs/research_ideas.md B5, B9, B1
 
 from __future__ import annotations
 
-import gzip
-import json
 import logging
 from datetime import date, timedelta
 
@@ -33,7 +28,6 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import ops
 from veyra.research import panel as P
 from veyra.research import relations as R
 from veyra.research.alphas.rx import cache_dir
@@ -43,7 +37,6 @@ log = logging.getLogger(__name__)
 
 CACHE = cache_dir("rx_sim")
 SECTIONS = config.DATA_DIR / "clean" / "sec" / "text" / "sections"
-SUBMISSIONS = config.RAW_DIR / "sec" / "submissions"
 SECURITY_CIKS = config.DATA_DIR / "clean" / "sec" / "security_ciks.parquet"
 RD_RE = (r"(?i)(research and development|research & development|r&d|technolog|patent|"
          r"intellectual property|engineering|innovat|proprietary)")  # fmt: skip
@@ -196,82 +189,6 @@ def text_graph(p: Panel, kind: str, k: int = 10, outside: str | None = None,
         e = _period_sic(e, 2 if outside == "sic2" else 3).filter(pl.col("ss") != pl.col("sd"))
     e = e.select("src_id", "dst_id", "weight", "period", "known")
     return R.from_edges(p, e, name or f"{kind}_k{k}_{outside}", k=k, max_age_days=45)
-
-
-def sic_graph(p: Panel, level: int, k: int | None = None) -> R.Graph:
-    """Peers sharing at least ``level`` SIC digits (stored ``sic`` kind, monthly)."""
-    from veyra.links import graph
-
-    e = graph._edges("sic").filter(pl.col("level") >= level)
-    return R.from_edges(p, e.select("src_id", "dst_id", "weight", "period", "known"),
-                        f"sic{level}", k=k, max_age_days=45)  # fmt: skip
-
-
-# --------------------------------------------------------------------------- geography
-
-
-def addresses() -> pl.DataFrame:
-    """security_id -> EDGAR business address (state, city, zip) of its latest CIK. NOT point
-    in time: the submissions snapshot holds the address at download time."""
-    f = CACHE / "addresses.parquet"
-    if f.exists():
-        return pl.read_parquet(f)
-    sc = pl.read_parquet(SECURITY_CIKS).sort("last")
-    rows = []
-    for sid, cik, last in sc.select("security_id", "cik", "last").iter_rows():
-        path = SUBMISSIONS / f"CIK{cik}.json.gz"
-        if not path.exists():
-            continue
-        with gzip.open(path) as fh:
-            d = json.load(fh)
-        a = (d.get("addresses") or {}).get("business") or {}
-        rows.append({"security_id": sid, "last": last, "state": a.get("stateOrCountry"),
-                     "city": (a.get("city") or "").upper().strip(),
-                     "zip": (a.get("zipCode") or "")[:5],
-                     "foreign": int(a.get("isForeignLocation") or 0)})  # fmt: skip
-    df = pl.DataFrame(rows).sort("last").unique("security_id", keep="last")
-    CACHE.mkdir(parents=True, exist_ok=True)
-    df.write_parquet(f)
-    return df
-
-
-def geo_graph(p: Panel, key: str = "zip3", min_group: int = 5, outside_sic2: bool = True,
-              every: int = 21, k: int | None = None) -> R.Graph:  # fmt: skip
-    """Members with the same business ZIP3 (or ``state``) and, by default, another SIC2.
-    Groups need ``min_group`` members; equal weights; ``k`` caps the peers by dollar volume."""
-    a = addresses().filter(pl.col("foreign") == 0)
-    a = a.with_columns(pl.col("zip").str.slice(0, 3).alias("zip3"))
-    loc = dict(zip(a["security_id"].to_list(), a[key].to_list(), strict=True))
-    lab = np.array([loc.get(s) or "" for s in p.ids], dtype=object)
-    dv = ops.ts_mean(p.dv, 63, 20)
-
-    def fn(t, cols):
-        cols = cols[p.primary[t, cols] & (lab[cols] != "")]
-        src, dst = [], []
-        groups: dict[str, list[int]] = {}
-        for c in cols:
-            groups.setdefault(lab[c], []).append(c)
-        for g in groups.values():
-            if len(g) < min_group:
-                continue
-            g = np.array(g)
-            s2 = p.sic2[t, g]
-            a_, b_ = np.meshgrid(g, g, indexing="ij")
-            ok = a_ != b_
-            if outside_sic2:
-                ok &= s2[:, None] != s2[None, :]
-            if k is not None:  # keep each source's k most liquid peers
-                score = np.where(ok, np.nan_to_num(dv[t, b_], nan=0.0), -1.0)
-                rank = np.argsort(np.argsort(-score, axis=1), axis=1)
-                ok &= rank < k
-            src.append(a_[ok])
-            dst.append(b_[ok])
-        if not src:
-            return np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0)
-        s, d = np.concatenate(src), np.concatenate(dst)
-        return s, d, np.ones(s.size)
-
-    return R.from_rows(p, f"geo_{key}", fn, every=every)
 
 
 # --------------------------------------------------------------------------- B10

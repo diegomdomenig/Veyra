@@ -17,9 +17,9 @@ The eras are split explicitly by period (text up to ``TEXT_LAST``): the XML tabl
 few dozen late-filed rows for 2004-2013 periods. ``ownership.holdings_sources`` now gets the
 same split by picking, per period, the table with the most rows.
 
-**Matrices.** For a quarter, :func:`quarter_mats` forms the filer x stock value matrix V over
-the panel columns held in the quarter and returns stock x stock relation matrices for a set of
-filers (``FILERS``):
+**Matrices.** For a quarter, :class:`Quarter` holds the filer x stock value matrix V over
+the panel columns held in the quarter, and ``Quarter.mat(kind, which)`` gives a stock x stock
+relation matrix for a set of filers (``FILERS``):
 
 - ``fcap``: Antón-Polk connectedness sum_f (V_fi + V_fj) / (MC_i + MC_j) over common holders;
 - ``cos``: cosine of the stocks' ownership vectors (V_fi / MC_i over filers);
@@ -32,7 +32,11 @@ Same-company pairs (equal CIK) are removed; ``exsic`` also removes same-SIC2 pai
 
 :func:`segments` lays a matrix on the panel point in time: a quarter's matrix applies from
 the first session on or after its snapshot until the next quarter's (at most ``MAX_AGE``
-sessions), split at universe formations, restricted to that month's members.
+sessions), split at universe formations, restricted to that month's members;
+:func:`dense_mean` averages a panel over each member's peers with it. :func:`stake_edges`
+builds month-end graphs of shared 5% blockholders (13D/13G).
+
+Tables are cached in ``cache_dir("rx_own")`` (keyed by universe size and panel end).
 """
 
 from __future__ import annotations
@@ -50,7 +54,6 @@ from veyra.ingest.storage import write_parquet_atomic
 from veyra.links import common, ownership
 from veyra.research import panel as P
 from veyra.research.alphas.rx import cache_dir
-from veyra.research.relations import Graph, Segment
 
 log = logging.getLogger(__name__)
 
@@ -64,7 +67,6 @@ MAX_AGE = 130  # sessions a quarter's graph may be used without a newer one
 ACTIVE_MAX_POS = 500
 PASSIVE_MIN_POS = 1000
 FILERS = ("active", "all", "passive", "hiturn", "loturn", "conc", "diffuse")
-KINDS = ("fcap", "cos", "ncom", "press")
 
 
 # --------------------------------------------------------------------------- positions
@@ -328,28 +330,6 @@ def topk(S: np.ndarray, k: int) -> np.ndarray:
     return np.where((thr <= S) & (S > 0), S, 0.0)
 
 
-def graph(p, kind: str, which: str = "active", k: int = 10, exsic: bool = False,
-          name: str | None = None) -> Graph:  # fmt: skip
-    """Top-``k`` relation graph as a ``relations.Graph`` (weights = relation values)."""
-    segs = []
-    for a, b, cm, S in segments(p, kind, which, exsic):
-        S = topk(S, k)
-        i, j = np.nonzero(S > 0)
-        segs.append(Segment(a, b, cm[i], cm[j], S[i, j]))
-    return Graph(name or f"own_{kind}_{which}_k{k}", p.N, segs)
-
-
-def coverage(p, kind: str = "fcap", which: str = "active") -> pl.DataFrame:
-    """Per quarter window: members, members with any edge, mean degree, density."""
-    rows = []
-    for a, _b, cm, S in segments(p, kind, which):
-        deg = (S > 0).sum(axis=1)
-        rows.append({"date": p.dates[a], "members": cm.size, "with_edges": int((deg > 0).sum()),
-                     "mean_degree": float(deg.mean()),
-                     "density": float((S > 0).mean())})  # fmt: skip
-    return pl.DataFrame(rows)
-
-
 # --------------------------------------------------------------------------- 13D/13G blocks
 
 STAKES_PATH = config.DATA_DIR / "clean" / "sec" / "stakes_filings.parquet"
@@ -401,52 +381,3 @@ def stake_edges(p, max_stakes: int = BLOCK_MAX_STAKES, schedule: str | None = No
                              pl.col("security_id_d").alias("dst_id"), "weight",
                              pl.lit(m).alias("period"), pl.lit(known).alias("known")))  # fmt: skip
     return pl.concat(out)
-
-
-# --------------------------------------------------------------------------- holder level
-
-
-def holder_agg(p, X, which: str = "active", transform=None):
-    """Two-step aggregation through the holders. For each filer f, its portfolio mean of X
-    (weights V_fj / sum_j V_fj over the member stocks with data, the stock itself included:
-    use ``press`` / ``dense_mean`` for the exact leave-one-out linear version), optionally transformed across filers per session
-    (``transform(R) -> R``, R sessions x filers); then for each stock i the ownership-weighted
-    mean over its holders (weights V_fi / MC_i). X may be a list; one pass over quarters."""
-    many = isinstance(X, (list, tuple))
-    Xs_ = list(X) if many else [X]
-    outs = [np.full(x.shape, np.nan) for x in Xs_]
-    form = np.flatnonzero(p.formation)
-    for r0, r1, Q in quarters(p):
-        rows = Q._rows_of(which)
-        if rows.size == 0:
-            continue
-        V = Q.V[rows]
-        mc = np.where(np.isfinite(Q.mc), Q.mc, np.inf)
-        cuts = [r0] + [int(f) + 1 for f in form if r0 <= f < r1 - 1] + [r1]
-        for a, b in zip(cuts[:-1], cuts[1:], strict=True):
-            if b <= a:
-                continue
-            sel = np.flatnonzero(p.member[a][Q.cols])
-            if sel.size < 10:
-                continue
-            cm = Q.cols[sel]
-            Vs = V[:, sel].toarray()  # filers x stocks
-            Own = Vs / mc[sel][None, :]  # ownership fractions
-            on = Own.sum(axis=0)
-            for x, out in zip(Xs_, outs, strict=True):
-                Xs = x[a:b][:, cm]
-                ok = np.isfinite(Xs)
-                X0 = np.where(ok, Xs, 0.0)
-                num = X0 @ Vs.T  # sessions x filers
-                den = ok.astype(np.float64) @ Vs.T
-                with np.errstate(invalid="ignore", divide="ignore"):
-                    Rf = np.where(den > 0, num / den, np.nan)
-                if transform is not None:
-                    Rf = transform(Rf)
-                Rf0 = np.where(np.isfinite(Rf), Rf, 0.0)
-                okf = np.isfinite(Rf).astype(np.float64)
-                agg = Rf0 @ Own
-                w = okf @ Own
-                with np.errstate(invalid="ignore", divide="ignore"):
-                    out[a:b, cm] = np.where((w > 0) & (on[None, :] > 0), agg / w, np.nan)
-    return outs if many else outs[0]

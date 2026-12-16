@@ -5,7 +5,7 @@ per-session news-count panel.
 Point in time: an article belongs to its ``known`` session (the first session a 15:30
 decision can use it). Monthly edge tables cover articles known up to a month end and are
 usable from the first day after that month end (the next session). The Massive news archive
-is not used: it has fewer than 50 articles a year before 2020, so it is empty in-sample.
+is not used: it has fewer than 50 articles a year before 2020.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import polars as pl
 
 from veyra import config
 from veyra.links import news as links_news
+from veyra.links.common import add_months
 from veyra.research import panel as P
 from veyra.research import relations
 from veyra.research.relations import Graph
@@ -24,13 +25,6 @@ from veyra.research.relations import Graph
 BZ_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
 
 _CACHE: dict = {}
-
-
-def _add_months(d: date, n: int) -> date:
-    y, m = divmod(d.year * 12 + d.month - 1 + n, 12)
-    m += 1
-    nxt = date(y + (m == 12), m % 12 + 1, 1)
-    return nxt - timedelta(days=1)
 
 
 def article_tickers() -> pl.DataFrame:
@@ -89,7 +83,7 @@ def edges(months: int = 12, measure: str = "w", max_tickers: int = 5,
     out = []
     m = first
     while m <= last:
-        lo = _add_months(m, -months)
+        lo = add_months(m, -months)
         g = mon.filter((pl.col("month") > lo) & (pl.col("month") <= m))
         if halflife:
             age = ((m.year * 12 + m.month) - (pl.col("month").dt.year() * 12
@@ -100,7 +94,7 @@ def edges(months: int = 12, measure: str = "w", max_tickers: int = 5,
             g = g.with_columns(pl.col("n").cast(pl.Float64).alias("nd"))
         g = g.group_by("a", "b").agg(pl.col("w").sum(), pl.col("n").sum(), pl.col("nd").sum())
         if g.is_empty():
-            m = _add_months(m, 1)
+            m = add_months(m, 1)
             continue
         e = pl.concat([
             g.rename({"a": "src_id", "b": "dst_id"}),
@@ -140,7 +134,7 @@ def edges(months: int = 12, measure: str = "w", max_tickers: int = 5,
         out.append(e.select("src_id", "dst_id", "weight", pl.col("n").alias("n_articles"))
                    .with_columns(pl.lit(m).alias("period"),
                                  pl.lit(m + timedelta(days=1)).alias("known")))  # fmt: skip
-        m = _add_months(m, 1)
+        m = add_months(m, 1)
     res = pl.concat(out)
     _CACHE[key] = res
     return res
@@ -149,7 +143,6 @@ def edges(months: int = 12, measure: str = "w", max_tickers: int = 5,
 # --------------------------------------------------------------------------- graph filters
 
 
-filter_graph = relations.filter_graph
 topk_graph = relations.topk_graph
 intersect = relations.intersect
 
@@ -157,10 +150,6 @@ intersect = relations.intersect
 def drop_same_sic(G: Graph, sic: np.ndarray, name: str | None = None) -> Graph:
     """Drop edges whose ends share a 2-digit SIC (``sic`` is ctx.sic, (T, N))."""
     return relations.same_group(G, sic, same=False, name=name or G.name + "_xsic")
-
-
-def keep_same_sic(G: Graph, sic: np.ndarray, name: str | None = None) -> Graph:
-    return relations.same_group(G, sic, same=True, name=name or G.name + "_isic")
 
 
 # --------------------------------------------------------------------------- news panel

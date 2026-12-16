@@ -155,7 +155,7 @@ def norm(name: str | None) -> list[str]:
 # --------------------------------------------------------------------------- aliases
 
 
-def _candidates() -> pl.DataFrame:
+def _candidates() -> tuple[pl.DataFrame, pl.DataFrame]:
     from veyra.links import common, customers
 
     c = customers.candidate_names()
@@ -343,8 +343,6 @@ def contexts(text: str) -> list[tuple[str, str]]:
         if _is_heading(s):
             in_block = bool(HEAD_RX.match(s))
             list_left = 0
-            if s in ("•", "·", "-", "—", "o"):
-                list_left = list_left
             continue
         sents = SENT_RX.split(s)
         for se in sents:
@@ -474,17 +472,6 @@ def edges(kind: str = "comp", min_sent: int = 1) -> pl.DataFrame:
     )
 
 
-if __name__ == "__main__":
-    import sys
-
-    logging.basicConfig(level=logging.INFO)
-    if "aliases" in sys.argv:
-        a = aliases(refresh=True)
-        print(a.group_by("kind", "banned").len())
-    else:
-        build_mentions()
-
-
 # --------------------------------------------------------------------------- panel graphs
 
 
@@ -505,20 +492,12 @@ def mutual(e: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def earnings_days(years=YEARS) -> pl.DataFrame:
-    """(security_id, known): sessions an 8-K earnings release (item 2.02) became usable."""
-    from veyra.links import customers
+if __name__ == "__main__":
+    import sys
 
-    path = OUT / "earnings_days.parquet"
-    if path.exists():
-        return pl.read_parquet(path)
-    parts = [
-        pl.read_parquet(
-            SECTIONS / f"year={y}" / "8-K.parquet", columns=["cik", "accn", "known"]
-        ).unique("accn")
-        for y in years
-    ]
-    df = pl.concat(parts).select(pl.col("cik").cast(pl.Int64), "known", "accn")
-    out = customers.supplier_ids(df).select(pl.col("src_id").alias("security_id"), "known").unique()
-    out.write_parquet(path)
-    return out
+    logging.basicConfig(level=logging.INFO)
+    if "aliases" in sys.argv:
+        a = aliases(refresh=True)
+        print(a.group_by("kind", "banned").len())
+    else:
+        build_mentions()
