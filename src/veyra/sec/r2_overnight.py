@@ -7,10 +7,10 @@ overnight 8-Ks, offering prospectuses and late-filing notices, with their text.
   lists) that does **not** report item 2.02 and whose EDGAR acceptance falls *overnight*:
   from 15:50 New York on a weekday to 09:20 the next morning, or any time on a weekend
   (``overnight``). Same CIK mapping as ``veyra.sec.eightk.targets`` (``ciks.for_ids`` inside
-  each CIK's window). 2012-2021 (2020-21 fetched and scored for later; never evaluated here).
+  each CIK's window). ``YEARS``: 2012 to the end of the in-sample window.
 - ``offering_targets()``: the 424B prospectuses (``events.parquet`` ``offering`` and
-  ``resale_offering`` rows) 2012-2021, any time of day.
-- ``late_targets()``: NT 10-K / NT 10-Q (and their amendments) 2012-2021, any time.
+  ``resale_offering`` rows) in ``YEARS``, any time of day.
+- ``late_targets()``: NT 10-K / NT 10-Q (and their amendments) in ``YEARS``, any time.
 
 **Fetching** (``download(kind)``). One request per filing: the full submission
 ``<accn>.txt``, streamed and cut after ``EIGHTK_BYTES`` (8-Ks) or ``HEAD_BYTES`` (prospectuses
@@ -43,7 +43,6 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
-from veyra.sec import ciks as K
 from veyra.sec import eightk as EK
 from veyra.sec import text as T
 
@@ -54,7 +53,7 @@ OUT = config.DATA_DIR / "research" / "r2_edgar"
 MAX_RPS = 6.0
 HEAD_BYTES = 60_000
 EIGHTK_BYTES = 600_000  # 8-Ks: the first 600 kB (90% of the bytes are XBRL, graphics, EX-10s)
-YEARS = (2012, 2021)
+YEARS = EK.YEARS
 ON_START, ON_END = 15 * 60 + 50, 9 * 60 + 20  # overnight: 15:50 .. next 09:20 New York
 KINDS = ("8k", "offer", "nt")
 
@@ -69,22 +68,6 @@ def overnight(accepted: pl.Expr) -> pl.Expr:
     ny = accepted.dt.convert_time_zone("America/New_York")
     hm = ny.dt.hour().cast(pl.Int32) * 60 + ny.dt.minute().cast(pl.Int32)
     return (hm >= ON_START) | (hm < ON_END) | (ny.dt.weekday() > 5)
-
-
-def _cik_map() -> pl.DataFrame:
-    from veyra.news import jev_aliases
-
-    ids = sorted(jev_aliases.load())
-    rows = [(sid, c, lo, hi) for sid, lst in zip(ids, K.for_ids(ids), strict=True)
-            for c, lo, hi in lst]  # fmt: skip
-    return pl.DataFrame(rows, schema=["security_id", "cik", "lo", "hi"], orient="row")
-
-
-def _in_window(df: pl.DataFrame, m: pl.DataFrame) -> pl.DataFrame:
-    return df.join(m, on="cik").filter(
-        (pl.col("lo").is_null() | (pl.col("filed") >= pl.col("lo")))
-        & (pl.col("hi").is_null() | (pl.col("filed") <= pl.col("hi")))
-    )
 
 
 def _path(kind: str) -> Path:
@@ -103,7 +86,7 @@ def targets(refresh: bool = False) -> pl.DataFrame:
         & overnight(pl.col("accepted"))
     )
     out = (
-        _in_window(fl, _cik_map())
+        EK.in_window(fl, EK.cik_map())
         .select("security_id", "cik", "accn", "form", "items", "filed", "report", "accepted")
         .unique(["security_id", "accn"])
         .sort("accepted")
@@ -119,11 +102,14 @@ def offering_targets(refresh: bool = False) -> pl.DataFrame:
         return pl.read_parquet(p)
     ev = (
         pl.scan_parquet(config.DATA_DIR / "clean" / "sec" / "events.parquet")
-        .filter(pl.col("event_type").is_in(["offering", "resale_offering"])
-                & pl.col("filed").dt.year().is_between(*YEARS)
-                & pl.col("accepted").is_not_null())  # fmt: skip
-        .select("security_id", "cik", "accn", "form", "event_type", "note_program", "filed",
-                "accepted")  # fmt: skip
+        .filter(
+            pl.col("event_type").is_in(["offering", "resale_offering"])
+            & pl.col("filed").dt.year().is_between(*YEARS)
+            & pl.col("accepted").is_not_null()
+        )  # fmt: skip
+        .select(
+            "security_id", "cik", "accn", "form", "event_type", "note_program", "filed", "accepted"
+        )  # fmt: skip
         .unique(["security_id", "accn"])
         .sort("accepted")
         .collect()
@@ -142,7 +128,7 @@ def late_targets(refresh: bool = False) -> pl.DataFrame:
         & pl.col("accepted").dt.year().is_between(*YEARS)
     )
     out = (
-        _in_window(fl, _cik_map())
+        EK.in_window(fl, EK.cik_map())
         .select("security_id", "cik", "accn", "form", "filed", "report", "accepted")
         .unique(["security_id", "accn"])
         .sort("accepted")
@@ -167,17 +153,7 @@ def manifest_path(kind: str) -> Path:
 
 
 def manifest(kind: str) -> set[str]:
-    p = manifest_path(kind)
-    if not p.exists():
-        return set()
-    done = set()
-    with open(p, encoding="utf-8") as fh:
-        for line in fh:
-            try:
-                done.add(json.loads(line)["accn"])
-            except (json.JSONDecodeError, KeyError):
-                continue
-    return done
+    return EK.manifest(manifest_path(kind))
 
 
 def get_head(client, url: str, max_bytes: int, retries: int = 5) -> bytes:
@@ -253,7 +229,7 @@ def head_docs(body: bytes, docs: list[dict]) -> list[dict]:
 def download(kind: str, workers: int = 6, max_rps: float = MAX_RPS, limit: int | None = None,
              accns: list[str] | None = None) -> dict:  # fmt: skip
     """Fetch the ``kind`` targets not yet in its manifest (``accns``: only these, in this
-    order; else by acceptance time, 2012-2019 first)."""
+    order; else by acceptance time)."""
     from veyra.sec.client import SecClient
 
     t0 = time.monotonic()
@@ -261,10 +237,13 @@ def download(kind: str, workers: int = 6, max_rps: float = MAX_RPS, limit: int |
     done = manifest(kind)
     if accns is not None:
         pos = {a: i for i, a in enumerate(accns)}
-        tg = tg.filter(pl.col("accn").is_in(accns)).with_columns(
-            pl.col("accn").replace_strict(pos, return_dtype=pl.Int64).alias("_o")).sort("_o")
+        tg = (
+            tg.filter(pl.col("accn").is_in(accns))
+            .with_columns(pl.col("accn").replace_strict(pos, return_dtype=pl.Int64).alias("_o"))
+            .sort("_o")
+        )
     else:
-        tg = tg.sort(pl.col("accepted").dt.year() > 2019, "accepted")
+        tg = tg.sort("accepted")
     rows = [r for r in tg.to_dicts() if r["accn"] not in done][:limit]
     log.info("%s: %d filings to fetch (%d done before)", kind, len(rows), len(done))
     stats = {"ok": 0, "missing": 0, "error": 0, "bytes": 0}
