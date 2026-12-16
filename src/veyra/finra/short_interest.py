@@ -74,19 +74,6 @@ START = date(2017, 12, 29)
 PUBLICATION_LAG = 7  # business days after settlement
 REFRESH_LAST = 2  # re-download the latest settlement dates (revisions)
 
-COLUMNS = {
-    "settlementDate": "settlement_date",
-    "symbolCode": "symbol",
-    "issueName": "issue_name",
-    "marketClassCode": "market",
-    "currentShortPositionQuantity": "short_interest",
-    "previousShortPositionQuantity": "prev_short_interest",
-    "averageDailyVolumeQuantity": "avg_daily_volume",
-    "daysToCoverQuantity": "days_to_cover",
-    "stockSplitFlag": "split_flag",
-    "revisionFlag": "revision_flag",
-}
-
 
 def publication_date(settlement: date) -> date:
     return add_sessions(settlement, PUBLICATION_LAG)
