@@ -1,5 +1,6 @@
 """Daily (T, N) lead-lag cross products of 5-minute returns for K18 (intraday price delay),
-one pass over the bar years 2011-2019, cached like ``_px_bars`` (rows from 2020 on are NaN).
+one pass over the bar years 2011 to ``_px_util.LAST_IS_YEAR``, cached like ``_px_bars`` (later
+rows are NaN).
 
 Per stock and session, over buckets k = 3..71 (to 15:30; 3..35 on 13:00 early closes) where
 the stock's return r_k and the reference returns m_k, m_(k-1), m_(k-2) all exist:

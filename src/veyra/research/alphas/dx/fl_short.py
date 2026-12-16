@@ -272,8 +272,8 @@ GRIDS["peer_short_flow"] = D.grid(
 
 # --------------------------------------------------------------------------- S8-S10 (thin)
 # FINRA short interest exists from settlement 2017-12-29 only: in-sample these signals
-# cover 2018-2019 (about 48 reports); earlier rows are NaN and the evaluation's numbers rest
-# on two years.
+# cover 2018 to the in-sample end (about 24 reports a year); earlier rows are NaN, so the
+# evaluation's numbers rest on the last few in-sample years.
 
 SI_PATH = D.config.DATA_DIR / "clean" / "finra" / "short_interest.parquet"
 SI_MAX_AGE = 25  # sessions a report is carried (they come twice a month)
@@ -327,7 +327,7 @@ def _s9(p, c, n):
 GRIDS["short_utilisation"] = D.grid(
     "short_utilisation", "S9",
     lambda n: "Minus short interest (shares x price) over the dollar value of 13F holdings "
-    f"(lendable-supply proxy), {n}-session mean (THIN: 2018-2019 only)",
+    f"(lendable-supply proxy), {n}-session mean (THIN: 2018 on only)",
     _s9, (5, 10, 21), 10, "n", horizon="1-3m")  # fmt: skip
 
 
@@ -352,7 +352,7 @@ GRIDS["arb_net_position"] = D.grid(
     "arb_net_position", "S10",
     lambda n: "Arbitrage net position: z of the quarterly change in hedge-fund (Form ADV) 13F "
     f"ownership minus z of the log change in short interest over ~{n} reports "
-    "(THIN: 2018-2019 only)",
+    "(THIN: 2018 on only)",
     _s10, (3, 6, 12), 6, "n", horizon="1-3m")  # fmt: skip
 
 
@@ -481,5 +481,5 @@ GRIDS["implied_covering"] = D.grid(
     "implied_covering", "S11",
     lambda h: "Implied covering (scaled short volume since the last report minus the change "
     f"in short interest, over shares), held {h} sessions after the report is public: "
-    "covering continues (THIN: 2018-2019 only)",
+    "covering continues (THIN: 2018 on only)",
     _s11, (5, 10, 20), 10, "h", horizon="1-4w")  # fmt: skip

@@ -6,7 +6,8 @@ V1 is in ``px_price``. Market = the panel's equal-weighted member return (``Ctx.
   Siddique 2000). The tail-index beta of Kelly & Jiang is not built. Grid: W in
   {126, 252, 504}.
 - V3 ``vol_of_vol``: minus the standard deviation of log daily realised variance (5-minute
-  bars to 15:30, ix bar statistics, 2011-2019) over W sessions. Grid: W in {32, 63, 126}.
+  bars to 15:30, ix bar statistics, 2011 to the panel's last year) over W sessions. Grid: W
+  in {32, 63, 126}.
 - V6 ``bac_smax``: minus the correlation of 3-session overlapping returns with the market's
   over W sessions; the evaluator neutralises volatility (Asness, Frazzini, Gormsen & Pedersen
   2020). Grid: W in {630, 1260, 2520}.

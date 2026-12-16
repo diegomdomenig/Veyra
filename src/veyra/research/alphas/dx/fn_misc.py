@@ -364,6 +364,9 @@ D.register(
 GRID["attention_no_materiality"] = {"param": "w", "values": (2, 3, 6), "base": 3}  # AT4 window
 JEV_ANON = config.DATA_DIR / "research" / "news_jev" / "v1" / "anon"
 CUTOFF_MIN = 15 * 60 + 30  # a 15:30 New York decision
+# Sessions the Jev v1 answers cover (articles published 2012-2021): a data-coverage fact,
+# not a research window. AT4 is NaN outside it rather than reading "no material news".
+JEV_FIRST, JEV_END = np.datetime64("2012-01-01"), np.datetime64("2022-01-01")
 
 
 def jev_max_materiality(p) -> np.ndarray:
@@ -415,7 +418,7 @@ def attention_no_materiality(p, c, w: int) -> np.ndarray:
     quiet = 0.5 - ops.cs_rank(mx, m)  # 1 = least material news
     up = ops.ts_sum(c.lr, w) > 0
     s = np.where(up, -(att + 1.0) * quiet, 0.0)
-    jev_years = (p.dates >= np.datetime64("2012-01-01")) & (p.dates < np.datetime64("2022-01-01"))
+    jev_years = (p.dates >= JEV_FIRST) & (p.dates < JEV_END)
     return np.where(m & jev_years[:, None] & np.isfinite(att), s, np.nan)
 
 

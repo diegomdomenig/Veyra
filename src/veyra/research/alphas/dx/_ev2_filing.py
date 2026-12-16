@@ -3,7 +3,7 @@
 Source: the SEC XBRL company facts kept raw at ``data/raw/sec/companyfacts/CIK*.json.gz``
 (``veyra.sec.facts``): every non-dimensional fact in a standard taxonomy, listed once per
 filing that reported it (with that filing's accession number, form and filing date). For
-every original 10-K and 10-Q filed up to 2019:
+every original 10-K and 10-Q filed up to ``LAST_YEAR`` (the panel's last year):
 
 - ``n_tags``: distinct standard tags the filing reports (us-gaap, srt, ifrs, ...; ``dei``
   cover-page tags left out), a reporting-complexity count in the spirit of Hoitash & Hoitash
@@ -31,10 +31,12 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.research import panel as P
 
 CACHE = config.DATA_DIR / "research" / "dx_ev2"
 FACTS_DIR = config.RAW_DIR / "sec" / "companyfacts"
-LAST_YEAR = 2019
+LAST_YEAR = P.DEV_END.year  # nothing filed after the panel's last year is read
+MEASURES_PATH = CACHE / f"fb6_measures_v1_{LAST_YEAR}.parquet"
 FORMS = ("10-K", "10-Q")
 MIN_VALUES = 50
 
@@ -104,9 +106,9 @@ def _one(path: str) -> list[tuple]:
 
 
 def measures(rebuild: bool = False, workers: int = 2) -> pl.DataFrame:
-    """Per original 10-K / 10-Q filed up to 2019: cik, accn, form, filed, n_tags, n_usd,
-    benford, known. Cached in ``data/research/dx_ev2/fb6_measures_v1.parquet``."""
-    path = CACHE / "fb6_measures_v1.parquet"
+    """Per original 10-K / 10-Q filed up to ``LAST_YEAR``: cik, accn, form, filed, n_tags,
+    n_usd, benford, known. Cached in ``MEASURES_PATH``."""
+    path = MEASURES_PATH
     if path.exists() and not rebuild:
         return pl.read_parquet(path)
     files = sorted(str(p) for p in Path(FACTS_DIR).glob("CIK*.json.gz"))

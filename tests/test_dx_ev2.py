@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from veyra import config
+from veyra.research.alphas.dx import _ev2_filing, _ev2_insider
 
 # --------------------------------------------------------------------------- IN7 parsing
 
@@ -43,13 +43,13 @@ def test_adoption_dates_rejects_non_adoption_dates():
 
 
 @pytest.mark.skipif(
-    not (config.DATA_DIR / "research" / "dx_ev2" / "in7_plan_dates_v1.parquet").exists(),
+    not _ev2_insider.PLAN_DATES_PATH.exists(),
     reason="IN7 plan-date cache not built",
 )
 def test_in7_events_point_in_time():
     """Every flagged plan's event sits at the known session of a Form 4 that cites it: never
     before that Form 4's filing date, never before the sale or the adoption date, and nothing
-    filed after 2019 is used."""
+    filed after ``LAST_YEAR`` (the panel's last year) is used."""
     from veyra.research.alphas.dx import _ev2_insider as X
 
     s = X.plan_sales()
@@ -104,12 +104,12 @@ def test_ffill_limit_and_pct_rank():
 
 
 @pytest.mark.skipif(
-    not (config.DATA_DIR / "research" / "dx_ev2" / "fb6_measures_v1.parquet").exists(),
+    not _ev2_filing.MEASURES_PATH.exists(),
     reason="FB6 measure cache not built",
 )
 def test_fb6_measures_point_in_time():
     """A filing's measures are known no earlier than its filing date (and after acceptance by
-    the 15:30 rule); nothing filed after 2019 is in the table."""
+    the 15:30 rule); nothing filed after ``LAST_YEAR`` is in the table."""
     from veyra.research.alphas.dx import _ev2_filing as F
     from veyra.sec.filings import known_from
 

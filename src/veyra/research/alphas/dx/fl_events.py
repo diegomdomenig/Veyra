@@ -11,6 +11,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import ops
+from veyra.research import panel as P
 from veyra.research.alphas.dx import _fl_data as D
 
 GRIDS: dict[str, dict] = {}
@@ -238,13 +239,14 @@ GRIDS["sp500_queue"] = D.grid(
 
 # --------------------------------------------------------------------------- F9
 
-F9_CACHE = D.ROOT / "f9_offer_events_v1.parquet"
+F9_END = P.DEV_END  # offerings fetched up to the panel's last session
+F9_CACHE = D.ROOT / f"f9_offer_events_v1_{F9_END.year}.parquet"
 
 
 def convertible_events(p) -> np.ndarray:
     """(T, N) 1 on the day-0 row of each convertible offering: overnight 424B prospectuses
-    typed ``convertible`` by ``intraday/alphas/r2_edgar.offering_events`` (fetched for
-    2012-2019 only; cached), the first per security in 10 days; day 0 = the first session
+    typed ``convertible`` by ``intraday/alphas/r2_edgar.offering_events`` (fetched from 2004
+    to ``F9_END``; cached), the first per security in 10 days; day 0 = the first session
     that opens after the filing's acceptance (New York time)."""
 
     def f():
@@ -255,7 +257,7 @@ def convertible_events(p) -> np.ndarray:
 
             from veyra.research.intraday.alphas import r2_edgar
 
-            e = r2_edgar.offering_events(date(2004, 1, 1), date(2019, 12, 31))
+            e = r2_edgar.offering_events(date(2004, 1, 1), F9_END)
             F9_CACHE.parent.mkdir(parents=True, exist_ok=True)
             e.write_parquet(F9_CACHE)
         ny = pl.col("ts").dt.convert_time_zone("America/New_York")
@@ -291,6 +293,6 @@ def _f9(p, c, h):
 
 GRIDS["convert_hedge_pressure"] = D.grid(
     "convert_hedge_pressure", "F9",
-    lambda h: "Convertible issuance (overnight 424B typed convertible, 2012-2019 fetch): long "
+    lambda h: "Convertible issuance (overnight 424B typed convertible): long "
     f"from the close of day 0 for {h} sessions (recovery from the hedgers' short)",
     _f9, (3, 5, 10), 5, "h", horizon="1-2w")  # fmt: skip

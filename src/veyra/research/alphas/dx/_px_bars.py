@@ -1,7 +1,7 @@
 """Daily (T, N) statistics of the 5-minute bars for the PX group's intraday ideas (M2, M3, M4,
-M7, M9, M11), computed in one pass over the bar years 2011-2019 and cached under
-``data/research/dx_px/<panel key>/`` (``_px_util.disk_cached``). Years after 2019 are never
-read: rows from 2020 on are NaN.
+M7, M9, M11), computed in one pass over the bar years from 2011 to ``_px_util.LAST_IS_YEAR``
+(the panel's last year) and cached under ``data/research/dx_px/<panel key>/``
+(``_px_util.disk_cached``). Later years are never read: their rows are NaN.
 
 **Point in time.** Every statistic uses buckets 0-71 only (09:30-15:30; buckets 0-35 on
 13:00 early closes), so row t is known by 15:30 of session t. Bucket returns are
@@ -61,7 +61,7 @@ def _years() -> list[int]:
 
 def etf_close(p: Panel) -> np.ndarray:
     """(T, len(SECTOR_ETFS)+1) last-bucket close of each sector ETF and SPY (last column) on
-    the panel's rows, bar years to 2019 only (NaN elsewhere)."""
+    the panel's rows, bar years to ``LAST_IS_YEAR`` only (NaN elsewhere)."""
     from veyra.research.intraday import bars as B
 
     out = np.full((p.T, len(SECTOR_ETFS) + 1), np.nan)
