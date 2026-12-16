@@ -7,11 +7,18 @@ checked against the task's schema, temperature 0. The owner chose it on 2026-12-
 **Tasks** (``Task``): a name, a prompt version, a system prompt and a reply schema. Every
 reply is appended to ``data/research/llm/<task>/<version>/<model>.jsonl`` with its unit id,
 cost and token counts, so a rerun only pays for new units and a prompt change gets its own
-folder (each prompt version is a trial). ``run`` stops before a run's spend would pass its
-``budget``; every run also books its spend in ``LEDGER`` and refuses to start when the ledger
-would pass ``CAP`` dollars (raise it only with the owner's approval).
+folder (each prompt version is a trial).
 
-**Look-ahead.** The model was trained on text written after 2012-2021, so it may remember
+**Spend.** Every check happens before money is spent. A run refuses to start when the
+``LEDGER`` total plus its ``budget`` would pass ``CAP`` dollars (raise it only with the
+owner's approval); the check and a ``reserve`` entry of the whole budget are written under one
+lock, so concurrent runs (threads, or processes started later) see each other's budgets, and
+a crashed run stays booked at its full budget. At the end a ``settle`` entry books the actual
+spend minus the reservation. Within a run, a call starts only while the spend so far plus
+the calls in flight, each priced at the dearest call seen so far, stays under ``budget``
+(the first call runs alone, to price one).
+
+**Look-ahead.** The model was trained on text written after our sample years, so it may remember
 how a company fared. Two defences, the owner's choice (2026-12-14): every system prompt starts
 with ``TEXT_ONLY`` (answer from the text, never from knowledge of the company or its stock),
 and the text is masked (``mask``): the company's tickers, names (EDGAR current and former
@@ -135,11 +142,21 @@ def _route(model: str, provider: str | None) -> dict:
     return {}
 
 
+class AskError(RuntimeError):
+    """A failed ``ask``; ``cost`` is what its attempts were billed (unparseable replies
+    retried before the failure are paid for)."""
+
+    def __init__(self, msg: str, cost: float = 0.0):
+        super().__init__(msg)
+        self.cost = cost
+
+
 def ask(
     task: Task, text: str, model: str = MODEL, retries: int = 6, provider: str | None = None
 ) -> dict:
     """One chat completion: {"content", "parsed", "cost", "prompt_tokens",
-    "completion_tokens", "provider"}. Retries transient errors and unparseable replies."""
+    "completion_tokens", "provider"}. Retries transient errors and unparseable replies;
+    raises ``AskError`` (with the cost already billed) when it gives up."""
     from veyra.news import jev
 
     body = {
@@ -172,8 +189,8 @@ def ask(
         if s in (408, 429, 500, 502, 503, 524, 529, 599) or s == 200:
             time.sleep(min(30, 2**i))
             continue
-        raise RuntimeError(f"OpenRouter {last}: {str(j)[:200]}")
-    raise RuntimeError(f"OpenRouter: retries exhausted ({last})")
+        raise AskError(f"OpenRouter {last}: {str(j)[:200]}", cost)
+    raise AskError(f"OpenRouter: retries exhausted ({last})", cost)
 
 
 # --------------------------------------------------------------------------- cache and runs
@@ -192,18 +209,37 @@ def done(task: Task, model: str = MODEL) -> dict[str, dict]:
     return out
 
 
+_LEDGER_LOCK = threading.Lock()  # the cap check and the reservation happen as one step
+
+
 def ledger_total() -> float:
+    """Dollars booked: spend of finished runs plus the full budget of unfinished ones."""
     if not LEDGER.exists():
         return 0.0
-    return sum(json.loads(x)["cost"] for x in LEDGER.read_text().splitlines() if x.strip())
+    lines = LEDGER.read_text(encoding="utf-8").splitlines()
+    return sum(json.loads(x)["cost"] for x in lines if x.strip())
 
 
-def _book(task: Task, model: str, cost: float, n: int, label: str) -> None:
+def _book(task: Task, model: str, cost: float, n: int, label: str, kind: str) -> None:
+    """Append one ledger entry: ``reserve`` (a run's budget, before any call) or ``settle``
+    (its actual spend minus the reservation, at the end). Older entries carry no kind."""
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     with LEDGER.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"when": datetime.now(UTC).isoformat(timespec="seconds"),
                             "task": task.name, "version": task.version, "model": model,
-                            "label": label, "units": n, "cost": round(cost, 5)}) + "\n")  # fmt: skip
+                            "label": label, "kind": kind, "units": n,
+                            "cost": round(cost, 5)}) + "\n")  # fmt: skip
+
+
+def _reserve(task: Task, model: str, budget: float, label: str) -> None:
+    """Refuse a run whose budget would take the ledger past ``CAP``; else book the budget."""
+    with _LEDGER_LOCK:
+        total = ledger_total()
+        if total + budget > CAP:
+            raise PermissionError(
+                f"LLM spend cap: ledger ${total:.2f} + budget ${budget:.2f} > ${CAP:.0f}"
+            )
+        _book(task, model, budget, 0, label, "reserve")
 
 
 def run(
@@ -214,53 +250,85 @@ def run(
     workers: int = 16,
     label: str = "",
 ) -> dict:
-    """Ask ``task`` for every (uid, text) not cached yet; stop once this run's spend reaches
-    ``budget`` dollars (overshoot at most ``workers`` calls). Refuses to start when the ledger
-    plus ``budget`` passes ``CAP``."""
-    if ledger_total() + budget > CAP:
-        raise PermissionError(
-            f"LLM spend cap: ledger ${ledger_total():.2f} + budget ${budget:.2f} > ${CAP:.0f}"
-        )
-    have = done(task, model)
-    todo = [(u, t) for u, t in units if u not in have]
-    path = task.path(model)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    (path.parent / "prompt.json").write_text(
-        json.dumps({"system": task.prompt(), "schema": task.schema, "max_tokens": task.max_tokens,
-                    "note": task.note}, indent=1), encoding="utf-8")  # fmt: skip
-    lock = threading.Lock()
-    st = {"todo": len(todo), "done": 0, "failed": 0, "unparsed": 0, "cost": 0.0,
+    """Ask ``task`` for every (uid, text) not cached yet (a repeated uid is asked once),
+    within ``budget`` dollars: a call starts only if the spend so far plus every call in
+    flight, each priced at the dearest call seen so far, stays within the budget (the first
+    call runs alone). Refuses to start when the ledger plus ``budget`` passes ``CAP``; the
+    budget is booked before the first call and settled to the actual spend at the end."""
+    _reserve(task, model, budget, label)
+    st = {"todo": 0, "done": 0, "failed": 0, "unparsed": 0, "cost": 0.0,
           "stopped": False, "prompt_tokens": 0, "completion_tokens": 0}  # fmt: skip
-
-    def one(ut: tuple[str, str]) -> None:
-        uid, text = ut
-        with lock:
-            if st["cost"] >= budget:
-                st["stopped"] = True
-                return
-        try:
-            a = ask(task, text, model)
-        except RuntimeError as e:
-            log.warning("%s %s: %s", task.name, uid, e)
-            with lock:
-                st["failed"] += 1
-            return
-        rec = {"uid": uid, "model": model, **a}
-        with lock, path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec) + "\n")
-            st["done"] += 1
-            st["unparsed"] += a["parsed"] is None
-            st["cost"] += a["cost"]
-            st["prompt_tokens"] += a["prompt_tokens"] or 0
-            st["completion_tokens"] += a["completion_tokens"] or 0
-            if st["done"] % 500 == 0:
-                log.info("%s: %d/%d, $%.3f", task.name, st["done"], len(todo), st["cost"])
-
     try:
+        have = done(task, model)
+        todo, seen = [], set(have)
+        for u, t in units:
+            if u not in seen:
+                seen.add(u)
+                todo.append((u, t))
+        st["todo"] = len(todo)
+        path = task.path(model)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        (path.parent / "prompt.json").write_text(
+            json.dumps({"system": task.prompt(), "schema": task.schema,
+                        "max_tokens": task.max_tokens, "note": task.note}, indent=1),
+            encoding="utf-8")  # fmt: skip
+        cond = threading.Condition()
+        gate = {"in_flight": 0, "priced": False, "dearest": 0.0}
+
+        def admit() -> bool:
+            """Wait for room in the budget; False (and ``stopped``) when there is none."""
+            with cond:
+                while True:
+                    if gate["priced"]:
+                        need = st["cost"] + (gate["in_flight"] + 1) * gate["dearest"]
+                        if need <= budget + 1e-9:
+                            break
+                    elif gate["in_flight"] == 0 and st["cost"] < budget:
+                        break
+                    if gate["in_flight"] == 0:
+                        st["stopped"] = True
+                        return False
+                    cond.wait()
+                gate["in_flight"] += 1
+                return True
+
+        def one(ut: tuple[str, str]) -> None:
+            uid, text = ut
+            if not admit():
+                return
+            cost, answered = 0.0, False
+            try:
+                a = ask(task, text, model)
+                cost, answered = a["cost"], True
+            except RuntimeError as e:
+                cost = getattr(e, "cost", 0.0)
+                log.warning("%s %s: %s", task.name, uid, e)
+                with cond:
+                    st["failed"] += 1
+                return
+            finally:
+                with cond:
+                    st["cost"] += cost
+                    gate["in_flight"] -= 1
+                    # a failure that billed nothing says nothing about the price of a call
+                    gate["priced"] = gate["priced"] or answered or cost > 0
+                    gate["dearest"] = max(gate["dearest"], cost)
+                    cond.notify_all()
+            rec = {"uid": uid, "model": model, **a}
+            with cond, path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
+                st["done"] += 1
+                st["unparsed"] += a["parsed"] is None
+                st["prompt_tokens"] += a["prompt_tokens"] or 0
+                st["completion_tokens"] += a["completion_tokens"] or 0
+                if st["done"] % 500 == 0:
+                    log.info("%s: %d/%d, $%.3f", task.name, st["done"], len(todo), st["cost"])
+
         with ThreadPoolExecutor(workers) as ex:
             list(ex.map(one, todo))
     finally:
-        _book(task, model, st["cost"], st["done"], label)
+        settle = round(st["cost"], 5) - round(budget, 5)
+        _book(task, model, settle, st["done"], label, "settle")
     st["cost"] = round(st["cost"], 4)
     return st
 
