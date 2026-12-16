@@ -14,7 +14,7 @@ redirects, ~60 requests; the history of a few hundred redirects; recent days).
 
 **Steps.**
 
-1. ``map``: every security ever in the top-1000 universe is matched to Wikidata items, then
+1. ``map``: every security ever in the universe is matched to Wikidata items, then
    to the items' English articles. Candidates come from
    - the SEC CIK (P5531) against our validated CIK history (``sec/security_ciks``), over the
      months that CIK was the security's;

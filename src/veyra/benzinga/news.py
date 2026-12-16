@@ -57,8 +57,8 @@ TICKERS_PATH = common.CLEAN_DIR / "news_tickers.parquet"
 START = date(2009, 4, 1)  # first month with articles
 PAGE = 10_000
 WORKERS = 6  # concurrent month downloads (Massive is shared with other jobs)
-FINAL_AFTER = timedelta(days=14)
-ID_QUANTILE = 0.9  # a day's ids "reach" an id when this quantile of them does  # a month fetched this long after its end is not refetched
+FINAL_AFTER = timedelta(days=14)  # a month fetched this long after its end is not refetched
+ID_QUANTILE = 0.9  # a day's ids "reach" an id when this quantile of them does
 
 INDEX_COLS = (
     "id", "published", "last_updated", "known", "title", "teaser", "author", "url",
@@ -224,7 +224,7 @@ def id_lag_days(index: pl.DataFrame) -> pl.Series:
         .join_asof(first, on="_key", strategy="forward")
         .sort("_i")
     )
-    # an id beyond every day's median: lagging at least until the last day seen
+    # an id beyond every day's ``ID_QUANTILE`` id: lagging at least until the last day seen
     reached = x["_reached"].fill_null(daily["d"].max())
     lag = (reached - x["d"]).dt.total_days().clip(lower_bound=0)
     return lag.fill_null(0).cast(pl.Int32).alias("id_lag_days")

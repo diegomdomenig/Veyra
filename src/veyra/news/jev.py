@@ -221,8 +221,8 @@ def units(
 ) -> pl.DataFrame:
     """(article, security) units with the text to send: id, security_id, ticker, other
     security / ticker (for two-ticker articles), published, title, teaser, body.
-    ``universe``: only securities that were universe members in 2012-2021 (the companies with
-    a reviewed identifier list)."""
+    ``universe``: only securities with a reviewed identifier list (``jev_aliases``: the
+    in-sample universe members at the time it was mined)."""
     nt = pl.scan_parquet(BZ / "news_tickers.parquet").filter(
         pl.col("security_id").is_not_null() & (pl.col("n_tickers") <= max_tickers)
     )
