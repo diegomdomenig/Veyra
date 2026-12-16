@@ -34,6 +34,9 @@ class of the nearest keyword.
 15:30 ET, else the next session). Names are matched only to securities listed on that date
 (ticker reuse). The dictionary uses our full name history (hindsight in identities only, as
 in ``veyra.links.customers``).
+
+Everything is cached in ``OUT`` (``cache_dir("rx_supply")``, keyed by universe size and panel
+end).
 """
 
 from __future__ import annotations
@@ -48,12 +51,13 @@ import polars as pl
 from veyra import config
 from veyra.links import customers as cu
 from veyra.research import panel as P
+from veyra.research.alphas.rx import cache_dir
 from veyra.sec import ciks as cikmod
 
 log = logging.getLogger(__name__)
 
 SECTIONS = config.DATA_DIR / "clean" / "sec" / "text" / "sections"
-OUT = config.DATA_DIR / "research" / "rx_supply"
+OUT = cache_dir("rx_supply")
 MENTIONS_DIR = OUT / "mentions"
 EDGES_PATH = OUT / "edges_mentions.parquet"
 

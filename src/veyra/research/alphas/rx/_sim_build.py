@@ -9,7 +9,7 @@ finer SIC, geography and pseudo-conglomerates (docs/research_ideas.md B5, B9, B1
   and at most 25% of documents are kept), weights are ``(1 + log tf) * log(n / df)``
   (``binary``: Hoberg-Phillips style word presence), rows are L2-normalised and each CIK
   keeps its ``K`` most cosine-similar CIKs. CIKs map to security ids valid at m
-  (``security_ciks``). Edges are ``known`` at m. Cached in ``data/research/rx_sim``.
+  (``security_ciks``). Edges are ``known`` at m. Cached in ``cache_dir("rx_sim")``.
 - :func:`text_graph` - a text-edge kind as a panel graph, optionally without peers sharing
   the source's 2- or 3-digit SIC (``outside``): Hoberg-Phillips find the less visible peers
   outside the SIC industry drive text-industry momentum.
@@ -36,11 +36,12 @@ from veyra import config
 from veyra.research import ops
 from veyra.research import panel as P
 from veyra.research import relations as R
+from veyra.research.alphas.rx import cache_dir
 from veyra.research.panel import Panel
 
 log = logging.getLogger(__name__)
 
-CACHE = config.DATA_DIR / "research" / "rx_sim"
+CACHE = cache_dir("rx_sim")
 SECTIONS = config.DATA_DIR / "clean" / "sec" / "text" / "sections"
 SUBMISSIONS = config.RAW_DIR / "sec" / "submissions"
 SECURITY_CIKS = config.DATA_DIR / "clean" / "sec" / "security_ciks.parquet"

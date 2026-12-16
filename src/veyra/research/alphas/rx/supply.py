@@ -21,7 +21,7 @@ setting where the link is not already priced through the industry.
 
 The builder must have been run (``uv run python -m veyra.research.alphas.rx._supply_build``
 for the text scan, then ``_supply_build.build_snapshots()``); the snapshots live in
-``data/research/rx_supply``.
+``_supply_build.OUT`` (``data/research/u<size>/rx_supply_<panel end>``).
 """
 
 from __future__ import annotations

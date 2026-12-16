@@ -49,11 +49,12 @@ from veyra import config
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.links import common, ownership
 from veyra.research import panel as P
+from veyra.research.alphas.rx import cache_dir
 from veyra.research.relations import Graph, Segment
 
 log = logging.getLogger(__name__)
 
-CACHE = config.DATA_DIR / "research" / "rx_own"
+CACHE = cache_dir("rx_own")
 POS_PATH = CACHE / "positions.parquet"
 FILER_PATH = CACHE / "filers.parquet"
 TEXT_LAST = date(2013, 3, 31)
