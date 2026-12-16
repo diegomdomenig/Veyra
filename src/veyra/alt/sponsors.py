@@ -2,7 +2,7 @@
 
 Shared by ``veyra.alt.fda``, ``veyra.alt.trials`` and ``veyra.alt.patents``.
 
-**Names we know a security by.** For every security that was ever a top-1000 member:
+**Names we know a security by.** For every security that was ever a universe member:
 
 - its point-in-time names in the universe table (``name`` and ``pit_name``, by month),
 - its ticker-map segment names,
@@ -58,6 +58,7 @@ import httpx
 import polars as pl
 
 from veyra import config
+from veyra.alt.names import session_on_or_after as session_on_or_after  # re-export
 from veyra.qa import nyse_calendar
 from veyra.sec import ciks
 
@@ -162,23 +163,12 @@ def read_json_gz(path: Path):
 # ------------------------------------------------------------------------ point in time
 
 
-def session_on_or_after(d: date) -> date:
-    return d if nyse_calendar.is_session(d) else nyse_calendar.next_session(d)
-
-
 def known_after(col: str) -> pl.Expr:
     """The first session strictly after the date in ``col`` (an event dated d with no time
     of day is usable from the next session's 15:30 decision)."""
     return pl.col(col).map_elements(
         lambda d: nyse_calendar.next_session(d) if d is not None else None,
         return_dtype=pl.Date,
-    )
-
-
-def known_on_or_after(col: str) -> pl.Expr:
-    """The session on or after the date in ``col`` (for releases timed before 15:30)."""
-    return pl.col(col).map_elements(
-        lambda d: session_on_or_after(d) if d is not None else None, return_dtype=pl.Date
     )
 
 

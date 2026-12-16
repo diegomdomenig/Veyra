@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 ROOT = config.DATA_DIR / "research" / "news_jev" / "aliases"
 BODY_HEAD = 1200
-YEARS = range(2012, 2022)
+YEARS = range(2012, config.SEALED_END.year + 1)  # the in-sample years
 MIN_DF, MIN_SHARE, MIN_CONC, TOP = 3, 0.01, 0.25, 60
 
 _WORD = r"[A-Z][A-Za-z0-9&'\.\-]*[A-Za-z0-9]|[A-Z]"
@@ -40,7 +40,7 @@ def _universe() -> pl.Series:
 
     p = P.cached()
     d = np.asarray(p.dates).astype("datetime64[D]")
-    rows = (d >= np.datetime64("2012-01-01")) & (d <= np.datetime64("2021-12-31"))
+    rows = (d >= np.datetime64(P.IS_START)) & (d <= np.datetime64(P.IS_END))
     ever = p.member[rows].any(axis=0)
     return pl.Series("security_id", np.asarray(p.ids)[ever])
 

@@ -275,7 +275,6 @@ def download(from_year: int = 2004, to_year: int | None = None) -> pl.DataFrame:
 SOPR = "soprweb.senate.gov/downloads/{year}_{q}.zip"
 SENATE_CUTOFF = date(2013, 1, 1)
 ISSUES_URL = "https://lda.gov/api/v1/constants/filing/lobbyingactivityissues/"
-_PERIOD = {"1st": 1, "2nd": 2, "3rd": 3, "4th": 4, "Mid-Year": 2, "Year-End": 4}
 _TYPE_Q = {"FIRST": 1, "SECOND": 2, "THIRD": 3, "FOURTH": 4, "MID-YEAR": 2, "YEAR-END": 4}
 
 
@@ -491,24 +490,4 @@ def quarterly(asof: date | None = None, df: pl.DataFrame | None = None) -> pl.Da
             pl.col("known").max(),
         )
         .sort("security_id", "report_year", "quarter")
-    )
-
-
-def check_posting(n: int = 10) -> pl.DataFrame:
-    """Compare House ``signed`` with the Senate API's ``dt_posted`` for ``n`` filings of a
-    sample client (``n`` / 25 requests, within the anonymous limit)."""
-    df = pl.read_parquet(CLEAN).filter(pl.col("client").str.to_uppercase().str.contains("BOEING"))
-    out = []
-    with nm.client() as c:
-        r = nm.get(c, "https://lda.gov/api/v1/filings/",
-                   params={"client_name": "Boeing", "filing_year": 2015, "page_size": 25})  # fmt: skip
-        for f in r.json().get("results", [])[:n]:
-            out.append((f["registrant"]["name"], f["client"]["name"], f["filing_period"],
-                        f["filing_type"], f["dt_posted"]))  # fmt: skip
-    api = pl.DataFrame(out, schema=["registrant", "client", "period", "type", "dt_posted"],
-                       orient="row")  # fmt: skip
-    return api.join(
-        df.select("registrant", "client", "quarter", "report_type", "signed"),
-        on=["registrant", "client"],
-        how="left",
     )

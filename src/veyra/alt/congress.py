@@ -586,7 +586,6 @@ _TYPES = {"P": "Purchase", "S": "Sale", "S (partial)": "Sale (Partial)", "E": "E
 _DATE1 = re.compile(r"^(\d{1,2}/\d{1,2}/\d{4})(?:\s+(\d{1,2}/\d{1,2}/\d{4}))?$")
 _OWNERS = {"SP": "Spouse", "DC": "Dependent Child", "JT": "Joint"}
 _TICKER = re.compile(r"\(([A-Za-z][A-Za-z0-9.\-/]{0,6})\)")
-_META = re.compile(r"^[A-Z]\s*$|^[A-Z]?[A-Z]+[a-z]?[A-Z]*\s*:?$|:$")
 
 
 def _type_line(s: str) -> tuple[str | None, str]:

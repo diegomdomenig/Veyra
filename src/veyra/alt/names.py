@@ -171,7 +171,6 @@ def add_known(df: pl.DataFrame, col: str, out: str = "known") -> pl.DataFrame:
 _SUFFIX = re.compile(
     r"\b(D/?B/?A|DBA|F/?K/?A|FKA|A/?K/?A|AKA)\b.*$"  # "X dba Y": keep X
 )
-_JV = re.compile(r"\b(JOINT VENTURE|JV|J V)\b")
 _EXTRA_LEGAL = {"LLP", "PLLC", "PC", "LLLP", "NA", "N", "A", "USA", "US", "U", "S", "INCORPORATED"}
 
 

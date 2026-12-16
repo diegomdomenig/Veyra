@@ -183,10 +183,17 @@ def _compile(target: list[Mask], other: list[Mask]) -> tuple[re.Pattern, dict, d
                 loose[s.lower()] = lab
     if not exact and not loose:
         return None
+    return _regex(exact, loose), exact, loose
+
+
+def _regex(exact: dict[str, str], loose: dict[str, str]) -> re.Pattern:
+    """One alternation over the identifiers, longest first: ``exact`` keys case-sensitive,
+    ``loose`` keys (lower case) case-insensitive, each optionally ``$``-prefixed and
+    bounded by non-word characters. Shared with ``veyra.llm``."""
     alts = [(s, True) for s in exact] + [(s, False) for s in loose]
     alts.sort(key=lambda x: len(x[0]), reverse=True)
     body = "|".join(re.escape(s) if cs else f"(?i:{re.escape(s)})" for s, cs in alts)
-    return re.compile(r"(?<![\w])\$?(?:" + body + r")(?![\w])"), exact, loose
+    return re.compile(r"(?<![\w])\$?(?:" + body + r")(?![\w])")
 
 
 def anonymise(text: str, target: list[Mask], other: list[Mask] | None = None) -> str:
@@ -221,8 +228,8 @@ def units(
 ) -> pl.DataFrame:
     """(article, security) units with the text to send: id, security_id, ticker, other
     security / ticker (for two-ticker articles), published, title, teaser, body.
-    ``universe``: only securities that were universe members in 2012-2021 (the companies with
-    a reviewed identifier list)."""
+    ``universe``: only securities with a reviewed identifier list (``jev_aliases``: the
+    in-sample universe members at the time it was mined)."""
     nt = pl.scan_parquet(BZ / "news_tickers.parquet").filter(
         pl.col("security_id").is_not_null() & (pl.col("n_tickers") <= max_tickers)
     )

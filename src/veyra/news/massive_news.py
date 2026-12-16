@@ -503,7 +503,7 @@ def report(
             .sort("year")
         )
         out += [
-            "## Universe members (top 1000) with at least one article in the month",
+            "## Universe members with at least one article in the month",
             "",
             _md(cov),
             "",
