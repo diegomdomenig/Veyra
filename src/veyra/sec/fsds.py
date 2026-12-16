@@ -1214,28 +1214,3 @@ def class_market_cap(p, cf: pl.DataFrame | None = None, ciks=None,
         best = sub[np.arange(len(sub)), np.argmax(liq, axis=1)]
         mc[:, js] = np.where(np.isfinite(close[:, js]), best[:, None], np.nan)
     return mc
-
-
-def coverage_by_year(p, old: np.ndarray, new: np.ndarray, start: date = date(2012, 1, 1),
-                     end: date = date(2019, 12, 31)) -> pl.DataFrame:  # fmt: skip
-    """Share of primary universe member-sessions (``p.primary``) with a market cap in
-    ``old`` (e.g. ``fundamentals.market_cap``), with ``new`` filling its gaps, and the
-    agreement of the two where both exist (median ratio, share within 5%)."""
-    d64 = p.dates.astype("datetime64[D]")
-    years = d64.astype("datetime64[Y]").astype(int) + 1970
-    rows = []
-    for y in range(start.year, end.year + 1):
-        t = (years == y) & (d64 >= np.datetime64(start)) & (d64 <= np.datetime64(end))
-        mask = p.primary[t]
-        o, n = np.isfinite(old[t]) & mask, np.isfinite(new[t]) & mask
-        both = o & n
-        ratio = new[t][both] / old[t][both]
-        rows.append({
-            "year": y, "member_days": int(mask.sum()), "old": o.sum() / max(mask.sum(), 1),
-            "combined": (o | n).sum() / max(mask.sum(), 1), "recovered_days": int((n & ~o).sum()),
-            "recovered_names": int(((n & ~o).any(axis=0)).sum()),
-            "overlap_median_ratio": float(np.median(ratio)) if ratio.size else None,
-            "overlap_within_5pct": float(np.mean(np.abs(ratio - 1) <= 0.05)) if ratio.size
-            else None,
-        })  # fmt: skip
-    return pl.DataFrame(rows)

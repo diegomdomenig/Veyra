@@ -141,19 +141,20 @@ FACT_SCHEMA = {
 # --------------------------------------------------------------------------- 1. extract
 
 
-def _wanted() -> dict[tuple[str, str], list[tuple[str, int, str]]]:
+def _wanted(items: dict) -> dict[tuple[str, str], list[tuple[str, int, str]]]:
     out: dict[tuple[str, str], list[tuple[str, int, str]]] = {}
-    for item, (_, tags) in ITEMS.items():
+    for item, (_, tags) in items.items():
         for prio, (tax, tag, unit) in enumerate(tags):
             out.setdefault((tax, tag), []).append((item, prio, unit))
     return out
 
 
-def parse_document(doc: dict, cik: str) -> list[dict]:
-    """Rows for the tags in ``ITEMS`` from one company-facts document."""
+def parse_document(doc: dict, cik: str, items: dict | None = None) -> list[dict]:
+    """Rows for the tags in ``items`` (default ``ITEMS``) from one company-facts document:
+    every filing of every value of a 10-K or 10-Q form (``FORMS``)."""
     rows = []
     facts = doc.get("facts") or {}
-    for (tax, tag), uses in _wanted().items():
+    for (tax, tag), uses in _wanted(ITEMS if items is None else items).items():
         node = (facts.get(tax) or {}).get(tag)
         if not node:
             continue
