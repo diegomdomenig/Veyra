@@ -306,7 +306,7 @@ def _vix_prev(dates: np.ndarray) -> np.ndarray:
     """(D,) VIX close known by each session (the previous close)."""
     v = (
         pl.scan_parquet(MACRO / "cboe.parquet")
-        .filter((pl.col("index") == "VIX") & (pl.col("known") < ph.HARD_STOP))  # 2022+ sealed
+        .filter((pl.col("index") == "VIX") & (pl.col("known") < ph.HARD_STOP))  # holdout sealed
         .select("known", "close")
         .collect()
         .sort("known")

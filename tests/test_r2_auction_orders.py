@@ -4,12 +4,11 @@ signal (changing data after the decision time leaves the orders unchanged)."""
 
 from __future__ import annotations
 
-from datetime import date
-
 import numpy as np
 import polars as pl
 import pytest
 
+from veyra.research import ph
 from veyra.research.intraday.alphas import _auction_data as AD
 from veyra.research.intraday.alphas import auction as A
 from veyra.research.intraday.alphas import r2_auction_orders as R
@@ -214,9 +213,13 @@ def test_open_events_ignore_the_rest_of_the_day():
 
 
 def test_news_in_window():
-    ev = pl.DataFrame({"security_id": ["A", "B", "C"],
-                       "t_lo": np.array(["2015-01-05T15:00"] * 3, dtype="datetime64[ms]"),
-                       "t_hi": np.array(["2015-01-05T15:30"] * 3, dtype="datetime64[ms]")})
+    ev = pl.DataFrame(
+        {
+            "security_id": ["A", "B", "C"],
+            "t_lo": np.array(["2015-01-05T15:00"] * 3, dtype="datetime64[ms]"),
+            "t_hi": np.array(["2015-01-05T15:30"] * 3, dtype="datetime64[ms]"),
+        }
+    )
     news = pl.DataFrame({"security_id": ["A", "B", "C"],
                          "ny": np.array(["2015-01-05T15:10", "2015-01-05T15:30",
                                          "2015-01-05T14:59"], dtype="datetime64[ms]")})  # fmt: skip
@@ -248,6 +251,6 @@ def test_book_shares_the_hedge_cost_by_net_exposure():
 
 
 def test_research_window_only():
-    assert date(2019, 12, 31) >= R.LAST
+    assert R.LAST == ph.IS_END
     with pytest.raises(ValueError):
-        R.build(months=[(2020, 1)])
+        R.build(months=[(ph.IS_END.year + 1, 1)])

@@ -27,8 +27,9 @@ results in ``reports/intraday/r2_sharpen.md``):
   the "before publication" move uses only minute bars that end before the publication minute.
 
 Data built here (``build_premarket``, ``build_extra``) are (T, N) float32 arrays aligned to
-the auction dataset (``_auction_data``: sessions 2010-2019, its securities), stored under
-``data/research/intraday/r2_sharpen/``. Nothing after 2019 is read.
+the auction dataset (``_auction_data``: sessions from 2010 to the end of the in-sample window,
+its securities), stored under ``data/research/intraday/r2_sharpen/``. Nothing after the
+in-sample window is read.
 """
 
 from __future__ import annotations
@@ -58,7 +59,7 @@ JEV_NEWS = config.DATA_DIR / "research" / "intraday" / "jev_news"
 FILINGS = config.DATA_DIR / "clean" / "sec" / "filings.parquet"
 NEWS_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
 WIKI = config.DATA_DIR / "clean" / "alt" / "wikipedia" / "pageviews.parquet"
-LAST = date(2019, 12, 31)  # research window end: never read later sessions
+LAST = ph.IS_END  # research window end: never read later sessions
 
 OPEN_MIN = 570  # 09:30, minutes after midnight New York
 CLOSE_MIN, EARLY_CLOSE_MIN = 960, 780
@@ -141,17 +142,13 @@ def premarket_windows(bars: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame:
     )  # fmt: skip
 
 
-def build_premarket(years=range(2011, 2020), root: Path = ROOT, ad: AD.AData | None = None
-                    ) -> None:  # fmt: skip
+def build_premarket(years=None, root: Path = ROOT) -> None:
     """(T, N) ``PM_FIELDS`` arrays aligned to the auction dataset, plus SPY's (T,), from the flat
-    minute files, month by month. ``ad``: another dataset (the PH one, with ``root`` under
-    ``ph.cache_root``); then years up to 2021 are allowed, never 2022."""
-    ph_build = ad is not None
-    if ph_build:
-        ph.guard(list(years), "build_premarket years")
-        if Path(root).resolve() == ROOT.resolve():
-            raise PermissionError("PH pre-market arrays never go to the in-sample root")
-    ad = AD.load() if ad is None else ad
+    minute files, month by month. ``years``: default 2011 to the end of the in-sample window."""
+    years = list(range(2011, LAST.year + 1)) if years is None else list(years)
+    if max(years) > LAST.year:
+        raise PermissionError("in-sample years only")
+    ad = AD.load()
     ids = list(ad.ids)
     spy_id = "SPY@2004-01-02"
     pos = {s: i for i, s in enumerate(ids)}
@@ -160,8 +157,6 @@ def build_premarket(years=range(2011, 2020), root: Path = ROOT, ad: AD.AData | N
     spy = {f: np.full(T, np.nan) for f in PM_FIELDS}
     want = [*ids, spy_id]
     for y in years:
-        if y > LAST.year and not ph_build:
-            raise PermissionError("in-sample years only")
         for f in sorted((AD.FLAT / str(y)).glob("*.parquet")):
             lf = pl.scan_parquet(f).filter(pl.col("security_id").is_in(want))
             df = premarket_windows(lf)
@@ -201,8 +196,10 @@ def build_extra(root: Path = ROOT) -> None:
         .collect()
     )
     r, c = AD._index(tr, ad.dates, pos)
-    np.save(root / "retail_share.npy",
-            AD._fill(r, c, tr["retail_volume_share"].cast(pl.Float64).to_numpy(), (T, N)))
+    np.save(
+        root / "retail_share.npy",
+        AD._fill(r, c, tr["retail_volume_share"].cast(pl.Float64).to_numpy(), (T, N)),
+    )
     del tr
     files = [config.DATA_DIR / "clean" / "finra" / "short_volume" / f"{y}.parquet"
              for y in range(2010, LAST.year + 1)]  # fmt: skip
@@ -237,7 +234,13 @@ def build_extra(root: Path = ROOT) -> None:
 
 
 def load_arrays(root: Path = ROOT) -> dict[str, np.ndarray]:
+    """The arrays of ``build_premarket`` and ``build_extra``; refused when they were built on
+    another auction dataset (rebuild them)."""
     out = {f: np.load(root / f"pm_{f}.npy", mmap_mode="r") for f in PM_FIELDS}
+    ad = AD.load(build_missing=False)
+    if out[PM_FIELDS[0]].shape != (ad.T, ad.N):
+        raise ValueError(f"r2_sharpen arrays at {root} {out[PM_FIELDS[0]].shape} do not match the "
+                         f"auction dataset {(ad.T, ad.N)}: rebuild them")  # fmt: skip
     out.update({f"spy_{f}": np.load(root / f"spy_pm_{f}.npy") for f in PM_FIELDS})
     for f in ("retail_share", "short_ratio", "wiki_jump"):
         if (root / f"{f}.npy").exists():
@@ -439,7 +442,8 @@ def group_t(t: pl.DataFrame, label: str) -> pl.DataFrame:
     """Per group of ``label``: trades, gross / cost / net bp and the day-clustered t of gross."""
     daily = t.group_by(label, "session").agg(pl.col("gross").mean().alias("gm"))
     tt = daily.group_by(label).agg(
-        (pl.col("gm").mean() / pl.col("gm").std() * pl.col("gm").count().sqrt()).alias("t"))
+        (pl.col("gm").mean() / pl.col("gm").std() * pl.col("gm").count().sqrt()).alias("t")
+    )
     return (
         t.group_by(label)
         .agg(pl.len().alias("n"), (pl.col("gross").mean() * 1e4).alias("gross"),
@@ -497,7 +501,8 @@ def jb_book(v: AU.View, z: float = 2.0) -> pl.DataFrame:
     dropped), official open gap ``r_on`` agreeing with Jev beyond ``z`` 63-session daily sigmas;
     09:35 3-minute VWAP to about 15:35 (bar-model costs)."""
     t = pl.read_parquet(JEV_NEWS / "trades_open_d5_h360.parquet").filter(
-        (pl.col("direction_conf") >= 0.8) & (pl.col("category") != "earnings"))
+        (pl.col("direction_conf") >= 0.8) & (pl.col("category") != "earnings")
+    )
     t = t.filter(pl.col("session") <= LAST).sort("published")
     d = (t.group_by("security_id", "session")
          .agg(pl.col("side").sum().alias("ss"), pl.col("side").first().alias("s0"),
@@ -525,7 +530,10 @@ def reference_books(v: AU.View) -> dict[str, pl.DataFrame]:
 
     cols = ("session", "security_id", "side", "gross")
     out = {"J-B": jb_book(v).select(*cols)}
-    for k, f in (("earnings open book", "c6_earn_open_book__close"), ("news C", "c5_novel_gap__close")):
+    for k, f in (
+        ("earnings open book", "c6_earn_open_book__close"),
+        ("news C", "c5_novel_gap__close"),
+    ):
         out[k] = pl.read_parquet(NEWS_TRADES / f"{f}.parquet").select(*cols)
     ids = np.asarray(v.ad.ids)
 
@@ -615,8 +623,8 @@ def jc_events(conf: float = 0.8, window: str = "is", path: Path | None = None) -
     """J-C's events (``reports/intraday/jev_news.md``): intraday articles with conf >= ``conf``,
     not earnings / price commentary / clinical / macro, the first per name-day, from the
     ``trades_d1_w3_h60`` log (which also carries the 60-minute-hold outcome, bar costs).
-    ``window``: sessions kept (``"ph"``: pass the PH log as ``path``, built with
-    ``minute_events.run(..., MSpec(1, 3, 60), window="ph")``)."""
+    ``window``: sessions kept (another window than ``"is"``: pass its log as ``path``, built
+    with ``minute_events.run(..., MSpec(1, 3, 60), window=...)``)."""
     a, z = ph.window(window)
     if path is None:
         if window != "is":
@@ -673,7 +681,7 @@ def minute_close_trades(ev: pl.DataFrame, p: P.Panel, cm: C.CostModel | None = N
     on both sides. ``capped``: notional above ``max_participation`` of the entry window's
     dollar volume. ``window``: sessions kept; in-sample SPY's close comes from the auction
     dataset, otherwise from ``minute_events.official_prints`` (trade summary; the dataset
-    stops in 2019)."""
+    ends with the in-sample window)."""
     from veyra.intraday import flat as FL
     from veyra.research.intraday import bars as B
     from veyra.research.intraday import minute_events as ME
@@ -699,7 +707,9 @@ def minute_close_trades(ev: pl.DataFrame, p: P.Panel, cm: C.CostModel | None = N
             spy_close.update(zip(np.asarray(b.dates).astype("datetime64[D]").astype(object),
                                  sc_y, strict=True))  # fmt: skip
         e = ev.filter(pl.col("session").dt.year() == y)
-        di = {dd: i for i, dd in enumerate(np.asarray(b.dates).astype("datetime64[D]").astype(object))}
+        di = {
+            dd: i for i, dd in enumerate(np.asarray(b.dates).astype("datetime64[D]").astype(object))
+        }
         ci = {s: i for i, s in enumerate(b.ids)}
         e = e.filter(pl.col("session").is_in(list(di)) & pl.col("security_id").is_in(list(ci)))
         d = np.array([di[s] for s in e["session"].to_list()], dtype=np.int64)
@@ -724,7 +734,8 @@ def minute_close_trades(ev: pl.DataFrame, p: P.Panel, cm: C.CostModel | None = N
             pairs = pl.concat([pairs, es.select(pl.lit(spy_id).alias("security_id"), "session")
                                .unique()]).unique(maintain_order=True)  # fmt: skip
             raw = FL.month_bars(y, int(mo)).filter(
-                pl.col("security_id").is_in(pairs["security_id"].unique().to_list()))
+                pl.col("security_id").is_in(pairs["security_id"].unique().to_list())
+            )
             cpv, cv = ME._cum(raw, pairs)
             pmap = {k: i for i, k in enumerate(zip(pairs["security_id"], pairs["session"],
                                                     strict=True))}  # fmt: skip
@@ -852,7 +863,8 @@ def eightk_items(ids: list[str], lo: date = date(2011, 12, 1), hi: date = LAST) 
     m = pl.DataFrame(rows, schema=["security_id", "cik", "lo", "hi"], orient="row")
     fl = pl.read_parquet(FILINGS).filter(
         pl.col("form").is_in(["8-K", "8-K/A"]),
-        pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date().is_between(lo, hi))
+        pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date().is_between(lo, hi),
+    )
     return (
         fl.join(m, on="cik")
         .filter((pl.col("lo").is_null() | (pl.col("filed") >= pl.col("lo")))
@@ -933,7 +945,7 @@ def overextension_r2(tot: float = 2.0, min_sd: float | None = None, news: str = 
     (``_year_items``) from the previous close to the end of bucket k-1, and no earnings
     release known by the decision. Everything else is ``liq.overextension``'s rule.
     ``window``: the run's window (``events.run``'s), so the news filter reads its items; with
-    ``"is"`` items stop at 2019 and a 2020-21 run would silently lose the filter."""
+    ``"is"`` items stop at the in-sample end and a later run would silently lose the filter."""
     from veyra.research.intraday import bars as B
     from veyra.research.intraday import calibrate as CAL
     from veyra.research.intraday import features as F
@@ -984,8 +996,11 @@ def overextension_r2(tot: float = 2.0, min_sd: float | None = None, news: str = 
             pre_ab = (c[d, kb, j] - o[d, j]) - (c[d, kb, spy] - np.log(b.open[d, 0, spy]))
             tot_s = (s * p.r_on[prow, pc] + s * pre_ab + np.abs(ab3[d, k, j])) / sdv
             r1 = s * p.ret[prow - 1, pc] / sdv
-            r5 = s * np.nansum(np.stack([p.ret[prow - i, pc] for i in range(1, 6)]), 0) / (
-                sdv * np.sqrt(5))
+            r5 = (
+                s
+                * np.nansum(np.stack([p.ret[prow - i, pc] for i in range(1, 6)]), 0)
+                / (sdv * np.sqrt(5))
+            )
         keep = (s != 0) & (tot_s >= tot) & (r1 > 0) & (r5 > 0)
         if min_sd is not None:
             keep &= sdv >= min_sd
@@ -1171,7 +1186,8 @@ def trailing_book(t: pl.DataFrame, sessions: np.ndarray, w: int = 5) -> pl.DataF
     exit at the close, so it is known before session d opens). ``t``: the ungated (shadow)
     book's trade log (``session``, ``gross``)."""
     cal = pl.DataFrame({"session": np.asarray(sessions).astype("datetime64[D]")}).with_columns(
-        pl.col("session").cast(pl.Date))
+        pl.col("session").cast(pl.Date)
+    )
     daily = cal.join(t.group_by("session").agg(pl.col("gross").sum().alias("dg")), on="session",
                      how="left").fill_null(0.0).sort("session")  # fmt: skip
     return daily.with_columns(pl.col("dg").shift(1).rolling_sum(w).alias(f"book{w}")).drop("dg")

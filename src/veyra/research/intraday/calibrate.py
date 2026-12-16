@@ -1,4 +1,4 @@
-"""Calibration of the intraday pipeline on three published effects (in-sample 2012-2019).
+"""Calibration of the intraday pipeline on three published effects (in-sample window).
 
 1. **End-of-day reversal** (Baltussen, Da & Soebhag, "End-of-Day Reversal"): the return
    from the previous close to 15:00 (ROD3; 15:00-15:30 is skipped) predicts the 15:30-close
@@ -30,6 +30,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
+from veyra.research import ph
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import costs as C
 from veyra.research.intraday import events as E
@@ -217,7 +218,7 @@ def run_all(write: bool = True) -> dict:
         ("ROD3 decile, unhedged", E.run(eod_reversal(0.1), raw, name="eod_d10_raw", p=p)),
         ("ROD3 2%, SPY hedge", E.run(eod_reversal(0.02), spy, name="eod_p2", p=p)),
     ]
-    out["mim"] = market_intraday_momentum(list(range(2012, 2020)))
+    out["mim"] = market_intraday_momentum(ph.years("is"))
     out["news"] = []
     for kind in ("news", "nonews"):
         for ex in (6, "close", "next_close"):
@@ -234,7 +235,7 @@ def render(out: dict) -> str:
     m = out["mim"]
     eod = out["eod"][0][1]
     lines = [
-        "# Intraday pipeline calibration (in-sample 2012-2019)",
+        f"# Intraday pipeline calibration (in-sample {ph.IS_START.year}-{ph.IS_END.year})",
         "",
         "Three published effects, re-run on our 5-minute bars with the event backtester "
         "(`veyra.research.intraday`). Per-trade numbers are per side traded; costs are the "
