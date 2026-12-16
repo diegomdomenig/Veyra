@@ -2,7 +2,7 @@
 
 Everything comes from what is already on disk: the clean layer (dates and identifiers only),
 the trial registry's in-sample summary and daily P&L (``data/research/registry``), and the
-alpha definitions. Nothing here reads the pseudo-holdout or holdout research results.
+alpha definitions. Nothing here reads holdout research results.
 
 Coverage is cached per dataset against its files' sizes and modification times, so a refresh
 only rescans what changed.
@@ -29,15 +29,20 @@ OUT_DIR = config.DATA_DIR / "dashboard"
 SNAPSHOT = OUT_DIR / "snapshot.json"
 COVERAGE_CACHE = OUT_DIR / "coverage_cache.json"
 
-WINDOW = "is"  # in-sample only: the pseudo-holdout and holdout stay sealed
+WINDOW = "is"  # in-sample only: the holdout stays sealed
 # An alpha is "liked" at an in-sample gross Sharpe (unsmoothed, before costs) of at least this:
 # costs are handled when alphas are combined, so single alphas are judged before them.
 LIKED_MIN_SHARPE = 0.2
-WINDOWS = {  # research windows, shaded on the coverage timeline
-    "in_sample": ["2012-01-01", "2019-12-31"],
-    "pseudo_holdout": ["2020-01-01", "2021-12-31"],
-    "holdout": ["2022-01-01", None],
-}
+
+
+def windows() -> dict[str, list[str | None]]:
+    """The research windows, shaded on the coverage timeline."""
+    from veyra.research import panel
+
+    return {
+        "in_sample": [panel.IS_START.isoformat(), panel.IS_END.isoformat()],
+        "holdout": [panel.HOLDOUT_START.isoformat(), None],
+    }
 
 
 # --------------------------------------------------------------------------- data coverage
@@ -255,6 +260,7 @@ def alphas_snapshot() -> dict:
             },
         })  # fmt: skip
 
+    is_start, is_end = windows()["in_sample"]
     corr = {"names": [], "matrix": []}
     if nets:
         names = list(nets)
@@ -271,7 +277,7 @@ def alphas_snapshot() -> dict:
         "liked_min_sharpe": LIKED_MIN_SHARPE,
         "dsr_bar": 0.95,
         "corr": corr,
-        "window": {"name": WINDOW, "start": "2012-01-03", "end": "2019-12-31"},
+        "window": {"name": WINDOW, "start": is_start, "end": is_end},
         "settings": {"cost_bps": evaluate.COST_BPS, "borrow_bps": backtest.BORROW_BPS},
     }
 
@@ -283,7 +289,7 @@ def build() -> dict:
     """Rebuild the snapshot and write it to ``SNAPSHOT``."""
     snap = {
         "built": datetime.now(UTC).isoformat(timespec="seconds"),
-        "windows": WINDOWS,
+        "windows": windows(),
         "groups": list(catalog.GROUPS),
         "datasets": data_snapshot(),
         "research": alphas_snapshot(),

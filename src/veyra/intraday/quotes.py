@@ -40,7 +40,8 @@ is the whole regular session (09:30-16:00).
 
 Layout under ``data/clean/intraday/quote_spreads/``: ``_days/<YYYY-MM-DD>.parquet`` (one per
 session, the resume unit) and ``_manifest.parquet``; ``combine`` writes them all to
-``data/clean/intraday/quote_spreads.parquet``. Sessions from 2022 on (the holdout) are refused.
+``data/clean/intraday/quote_spreads.parquet``. Sessions from ``config.HOLDOUT_START`` (the
+holdout, 2024 on) are refused.
 
 Run ``uv run python -m veyra.intraday.quotes --help``.
 """
