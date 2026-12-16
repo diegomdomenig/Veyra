@@ -278,7 +278,7 @@ def convertible_events(p) -> np.ndarray:
             out[r, j] = 1.0
         return out
 
-    return D.cached(p, "f9_conv_events", f)
+    return D.cached(p, f"f9_conv_events_{F9_END.year}", f)
 
 
 def _f9(p, c, h):

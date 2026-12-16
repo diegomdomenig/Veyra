@@ -71,7 +71,7 @@ def _fb6_raw(p, k: int) -> np.ndarray:
 
 
 def _fb6(p, c, k):
-    return E.bars(p, C.cached(p, f"fb6_opacity_k{int(k)}_v1", lambda: _fb6_raw(p, int(k))))
+    return E.bars(p, C.cached(p, f"fb6_opacity_k{int(k)}_v1_{F.LAST_YEAR}", lambda: _fb6_raw(p, int(k))))
 
 
 C.register(
