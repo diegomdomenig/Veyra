@@ -4,19 +4,20 @@ Each item of ``veyra.sec.fundamentals`` laid on the panel's (T, N) grid: at each
 value of the latest period whose filing was available by then (see that module), on every
 CIK the security has filed under. ``mcap`` is the company's market capitalisation.
 
-Arrays are cached as ``data/research/fund_v<V>_<last date>_<N>/<item>.npy`` (float32) and
-rebuilt when the SEC tables they come from are newer, so worker processes load them instead
-of recomputing.
+Arrays are cached as ``fund_v<V>_<last date>_<N>_<ids hash>/<item>.npy`` (float32) under the universe's
+``panel.research_dir()`` and rebuilt when the SEC tables they come from are newer, so worker
+processes load them instead of recomputing.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 
 import numpy as np
 
-from veyra import config
+from veyra.research.panel import research_dir
 
 log = logging.getLogger(__name__)
 
@@ -34,8 +35,9 @@ ITEMS = (
 
 
 def _dir(p) -> Path:
-    tag = f"{np.datetime_as_string(p.dates[-1], unit='D')}_{len(p.ids)}"
-    return config.DATA_DIR / "research" / f"fund_v{CACHE_VERSION}_{tag}"
+    ids = hashlib.blake2b("|".join(p.ids).encode(), digest_size=4).hexdigest()
+    tag = f"{np.datetime_as_string(p.dates[-1], unit='D')}_{len(p.ids)}_{ids}"
+    return research_dir() / f"fund_v{CACHE_VERSION}_{tag}"
 
 
 def _sources() -> list[Path]:

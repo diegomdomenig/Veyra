@@ -221,7 +221,8 @@ def consolidate(cnms: pl.DataFrame, facilities: pl.DataFrame) -> pl.DataFrame:
 
 def build_year(year: int, ticker_map: pl.DataFrame | None = None) -> pl.DataFrame:
     cnms = _read_files(sorted((DIR / "CNMS" / f"{year}").glob("*.txt.gz")))
-    fac = _read_files(sorted(p for f in FACILITIES for p in (DIR / f / f"{year}").glob("*.txt.gz")))
+    # FALLBACK covers FACILITIES plus Chicago (FNQC), fetched for later sessions without CNMS
+    fac = _read_files(sorted(p for f in FALLBACK for p in (DIR / f / f"{year}").glob("*.txt.gz")))
     df = consolidate(cnms, fac)
     days = df["date"].unique().sort().to_list()
     known = {d: add_sessions(d, 1) for d in days}

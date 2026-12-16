@@ -87,6 +87,23 @@ def test_prefixes_switch_to_consolidated():
     assert short_volume.prefixes_for(date(2018, 8, 1)) == ("CNMS",)
 
 
+def test_build_year_sums_every_fallback_facility(tmp_path, monkeypatch):
+    """A later session without a CNMS file is the sum of all four NMS facilities, Chicago
+    (FNQC) included: download fetches it, so the build must read it."""
+    monkeypatch.setattr(short_volume, "DIR", tmp_path / "raw")
+    monkeypatch.setattr(short_volume, "CLEAN", tmp_path / "clean")
+    d = date(2022, 1, 3)
+    for prefix, (sv, tv, mk) in {"FNSQ": (1, 10, "Q"), "FNQC": (2, 20, "B"),
+                                 "FNYX": (3, 30, "N"), "FNRA": (4, 40, "D")}.items():  # fmt: skip
+        body = f"Date|Symbol|ShortVolume|ShortExemptVolume|TotalVolume|Market\n{d:%Y%m%d}|A|{sv}|0|{tv}|{mk}\n"
+        finra.write_gz(short_volume.raw_path(prefix, d), body.encode())
+    tm = pl.DataFrame({"security_id": ["S"], "ticker": ["A"], "start_date": [date(2020, 1, 1)],
+                       "end_date": [date(2025, 1, 1)]})  # fmt: skip
+    r = short_volume.build_year(2022, tm).row(0, named=True)
+    assert (r["short_volume"], r["total_volume"], r["markets"]) == (10.0, 100.0, "B,D,N,Q")
+    assert r["source"] == "FAC" and r["security_id"] == "S"
+
+
 # --------------------------------------------------------------------------- short interest
 
 

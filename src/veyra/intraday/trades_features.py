@@ -149,14 +149,6 @@ def combo_flags(combo: str | None, rules: Mapping[int, tuple[bool, bool, bool]])
     return f
 
 
-def combos_frame(combos: Iterable[str | None], rules: Mapping[int, tuple[bool, bool, bool]]):
-    combos = list(combos)
-    return pl.DataFrame(
-        {"conditions": combos, "flags": [combo_flags(c, rules) for c in combos]},
-        schema={"conditions": pl.String, "flags": pl.Int32},
-    )
-
-
 # --------------------------------------------------------------------------- features
 
 
@@ -592,7 +584,6 @@ __all__ = [
     "USABLE_SAME_DAY",
     "Session",
     "combo_flags",
-    "combos_frame",
     "condition_rules",
     "listing_exchanges",
     "next_sessions",

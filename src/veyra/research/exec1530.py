@@ -33,7 +33,6 @@ import argparse
 import logging
 import os
 import time
-import warnings
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, replace
 
@@ -46,7 +45,7 @@ from veyra.research.alphas import REGISTRY, Ctx, get
 
 log = logging.getLogger(__name__)
 
-OUT_DIR = config.DATA_DIR / "research" / "exec1530"
+OUT_DIR = panel.research_dir() / "exec1530"
 SCORES_DIR = OUT_DIR / "scores"
 REPORT = config.REPORTS_DIR / "execution_1530.md"
 FILLS = ("moc", "vwap")
@@ -158,12 +157,16 @@ def build_panels(p: panel.Panel) -> tuple[panel.Panel, panel.Panel, np.ndarray]:
 
 
 def _paths() -> dict[str, str]:
-    return {k: str(OUT_DIR / f"panel_{k}_v{VERSION}_{panel.CACHE_VERSION}.npz")
-            for k in ("1530", "fill")} | {"q": str(OUT_DIR / f"q_v{VERSION}.npy")}  # fmt: skip
+    """Files of ``cached()``, named like the close panel they are built from
+    (``panel.cache_path()``): another panel end or version builds new ones."""
+    tag = panel.cache_path().stem.removeprefix("panel_")  # v<panel version>_<last session>
+    return {k: str(OUT_DIR / f"panel_{k}_v{VERSION}_{tag}.npz") for k in ("1530", "fill")} | {
+        "q": str(OUT_DIR / f"q_v{VERSION}_{tag}.npy")
+    }
 
 
 def cached() -> tuple[panel.Panel, panel.Panel, np.ndarray]:
-    """``build_panels`` of the cached close panel, saved under ``data/research/exec1530``."""
+    """``build_panels`` of the cached close panel, saved under ``OUT_DIR``."""
     paths = _paths()
     if all(os.path.exists(v) for v in paths.values()):
         return (panel.load_file(paths["1530"]), panel.load_file(paths["fill"]),
@@ -284,15 +287,7 @@ def score_all(names: list[str] | None = None, window: str = "is", workers: int =
 
 def load_scores(names: list[str], univ: np.ndarray, lo: int, hi: int) -> np.ndarray:
     """``combine.load_scores`` from the 15:30 scores."""
-    u = univ[lo : hi + 1]
-    out = np.zeros((len(names), hi - lo + 1, univ.shape[1]), dtype=np.float32)
-    for k, n in enumerate(names):
-        x = np.load(SCORES_DIR / f"{n}.npy", mmap_mode="r")[lo : hi + 1].astype(np.float64)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            z = ops.cs_zscore(x, u)
-        out[k] = np.where(u & np.isfinite(z), z, 0.0)
-    return out
+    return combine.load_scores(names, univ, lo, hi, SCORES_DIR)
 
 
 def _label(cfg: combine.Config, fill: str) -> str:
@@ -382,8 +377,7 @@ def combine_all(
 # --------------------------------------------------------------------------- report
 
 
-def _f(x, nd=2) -> str:
-    return "-" if x is None or not np.isfinite(x) else f"{x:.{nd}f}"
+_f = combine._f
 
 
 def _close_reference(window: str) -> pl.DataFrame:

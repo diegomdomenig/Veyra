@@ -37,8 +37,6 @@ from veyra.qa import nyse_calendar
 
 log = logging.getLogger(__name__)
 
-UNIVERSE_DIR = config.DATA_DIR / "universe"
-
 SIZE = config.UNIVERSE_SIZE
 BUFFER = round(1.2 * SIZE)
 TYPES = ("CS",)

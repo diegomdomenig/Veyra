@@ -14,7 +14,7 @@ redirects, ~60 requests; the history of a few hundred redirects; recent days).
 
 **Steps.**
 
-1. ``map``: every security ever in the top-1000 universe is matched to Wikidata items, then
+1. ``map``: every security ever in the universe is matched to Wikidata items, then
    to the items' English articles. Candidates come from
    - the SEC CIK (P5531) against our validated CIK history (``sec/security_ciks``), over the
      months that CIK was the security's;
@@ -156,7 +156,6 @@ CUSIP_MAP = config.DATA_DIR / "clean" / "sec" / "cusip_map.parquet"
 # Generic on purpose: no name or email (Wikimedia's policy asks for a contact; we send none).
 USER_AGENT = "Veyra-research/0.1 (research)"
 SPARQL_URL = "https://query.wikidata.org/sparql"
-WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 ENWIKI_API = "https://en.wikipedia.org/w/api.php"
 REST_URL = (
     "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/"

@@ -84,6 +84,64 @@ def test_run_refuses_past_the_cap(fake_api, monkeypatch):
         llm.run(T.PLANS, [("a", "t")], budget=0.6)
 
 
+def test_budget_is_booked_before_the_first_call(fake_api, monkeypatch):
+    seen = []
+
+    def ask(task, text, model=llm.MODEL, retries=6, provider=None):
+        seen.append(llm.ledger_total())  # what a concurrent run would see
+        return {"content": "{}", "parsed": None, "cost": 0.01, "prompt_tokens": 1,
+                "completion_tokens": 1, "provider": "x"}  # fmt: skip
+
+    monkeypatch.setattr(llm, "ask", ask)
+    llm.run(T.PLANS, [("a", "t"), ("b", "t")], budget=0.5, workers=1)
+    assert seen == [pytest.approx(0.5)] * 2
+    assert llm.ledger_total() == pytest.approx(0.02)
+    kinds = [json.loads(x)["kind"] for x in llm.LEDGER.read_text().splitlines()]
+    assert kinds == ["reserve", "settle"]
+
+
+def test_concurrent_runs_cannot_both_pass_the_cap(fake_api, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(llm, "CAP", 1.0)
+    started, release = threading.Event(), threading.Event()
+
+    def ask(task, text, model=llm.MODEL, retries=6, provider=None):
+        started.set()
+        release.wait(5)
+        return {"content": "{}", "parsed": None, "cost": 0.01, "prompt_tokens": 1,
+                "completion_tokens": 1, "provider": "x"}  # fmt: skip
+
+    monkeypatch.setattr(llm, "ask", ask)
+    t = threading.Thread(target=llm.run, args=(T.PLANS, [("a", "t")], 0.6), kwargs={"workers": 1})
+    t.start()
+    assert started.wait(5)
+    try:
+        with pytest.raises(PermissionError):  # the first run's budget is already booked
+            llm.run(T.RISK_NEW, [("b", "t")], budget=0.6)
+    finally:
+        release.set()
+        t.join()
+    assert llm.ledger_total() == pytest.approx(0.01)
+
+
+def test_run_never_starts_a_call_past_the_budget(fake_api):
+    st = llm.run(T.PLANS, [(f"u{i}", "t") for i in range(40)], budget=0.05, workers=8)
+    assert st["done"] == 5 and st["stopped"] and st["cost"] <= 0.05 + 1e-9
+    st = llm.run(T.PLANS, [("x", "t"), ("x", "t")], budget=1.0, workers=2)
+    assert st["todo"] == 1 and st["done"] == 1  # a repeated uid is paid for once
+
+
+def test_failed_calls_book_what_they_were_billed(fake_api, monkeypatch):
+    def ask(task, text, model=llm.MODEL, retries=6, provider=None):
+        raise llm.AskError("HTTP 400", cost=0.03)  # after two paid, unparseable replies
+
+    monkeypatch.setattr(llm, "ask", ask)
+    st = llm.run(T.PLANS, [("a", "t")], budget=1.0, workers=1)
+    assert st["failed"] == 1 and st["cost"] == pytest.approx(0.03)
+    assert llm.ledger_total() == pytest.approx(0.03)
+
+
 def test_new_paragraphs_and_plan_excerpt():
     old = "\n".join(["We depend on a few large customers and the loss of any could hurt sales "
                      "and margins materially in any period of the year ahead of us."] * 2)  # fmt: skip

@@ -24,10 +24,10 @@ including bucket k, and daily data up to session d-1, plus session d's official 
 **Closing-auction cut-off** (``Spec.close_exit``). An exit at the official close needs an MOC
 order entered before the name's cut-off (``calendar.moc_cutoff``: NYSE 15:45 until
 2019-03-29 then 15:50, Nasdaq 15:50 / 15:55, Arca 15:59, by the listing exchange of the trade
-summary; three hours earlier on early closes). ``"moc"`` (the default, the original
-behaviour) always exits at the close. ``"auto"``: a trade whose entry bucket ends after its
-name's cut-off exits instead in continuous trading at the session's last bucket (15:55-16:00
-VWAP, hedge likewise), costed by the cost model; the log flags it (``moc_late``). Overnight
+summary; three hours earlier on early closes). ``"moc"`` (the original behaviour) always
+exits at the close. ``"auto"`` (the default): a trade whose entry bucket ends after its name's
+cut-off exits instead in continuous trading at the session's last bucket (15:55-16:00 VWAP,
+hedge likewise), costed by the cost model; the log flags it (``moc_late``). Overnight
 exits (``next_open`` / ``next_close``) hold through the close and are not affected.
 
 Trades overlap freely. Only universe members of session d trade (``suspect`` bars dropped).
@@ -116,7 +116,7 @@ class Result:
 
 
 def _window_years(window: str) -> tuple[np.datetime64, np.datetime64, list[int]]:
-    a, z = ph.window(window)  # ValueError for an unknown window; never reaches 2022
+    a, z = ph.window(window)  # ValueError for an unknown window; never reaches ph.HARD_STOP
     return np.datetime64(a, "D"), np.datetime64(z, "D"), list(range(a.year, z.year + 1))
 
 
@@ -446,9 +446,10 @@ def run(fn: Callable[[B.Bars, P.Panel], np.ndarray | tuple[np.ndarray, np.ndarra
         spec: Spec | None = None, window: str = "is", name: str = "",
         beta: np.ndarray | None = None, p: P.Panel | None = None,
         allow_ph: bool = False) -> Result:  # fmt: skip
-    """Backtest ``fn`` over the window's years (in-sample 2012-2019 by default). ``fn`` returns
-    the signal, or ``(signal, exit_bucket)`` for per-trade exits. Bars after the window's last
-    year are never loaded. ``window="ph"`` needs ``allow_ph=True`` (``veyra.research.ph``)."""
+    """Backtest ``fn`` over the window's years (in-sample by default). ``fn`` returns the
+    signal, or ``(signal, exit_bucket)`` for per-trade exits. Bars after the window's last year
+    are never loaded. The holdout window (``"ho"``) needs ``allow_ph=True``
+    (``veyra.research.ph.require``)."""
     ph.require(window, allow_ph)
     spec = spec or Spec()
     p = p or P.cached()
@@ -476,23 +477,20 @@ def run(fn: Callable[[B.Bars, P.Panel], np.ndarray | tuple[np.ndarray, np.ndarra
 
 
 def runs_path(window: str = "is"):
-    """The run log of the window: in-sample trials in ``data/research/intraday/runs.parquet``,
-    PH runs apart in ``data/research/intraday/ph/runs.parquet`` (they are not trials)."""
+    """The run log: ``data/research/intraday/runs.parquet`` (each row carries its window).
+    Raises for an unknown window."""
     from veyra import config
 
     ph.window(window)
-    if window == "ph":
-        return ph.path("runs.parquet")
     return config.DATA_DIR / "research" / "intraday" / "runs.parquet"
 
 
 def log_run(r: Result, family: str, idea: str = "", params: dict | None = None,
             window: str = "is") -> None:  # fmt: skip
-    """Append the run's summary to the window's run log (``runs_path``): every in-sample
-    intraday trial is counted (for deflating the best Sharpe later), kept or not. Each row
-    carries its ``window`` (rows logged before the column existed are in-sample). PH runs go
-    to their own file, so they never count as in-sample trials, and must also be logged once
-    with ``ph.log_ph_run``. Safe across processes (``slots.registry_lock``)."""
+    """Append the run's summary to the run log (``runs_path``): every in-sample intraday
+    trial is counted (for deflating the best Sharpe later), kept or not. Each row carries its
+    ``window`` (rows logged before the column existed are in-sample). Safe across processes
+    (``slots.registry_lock``)."""
     import json
     from datetime import UTC, datetime
 
@@ -506,8 +504,8 @@ def log_run(r: Result, family: str, idea: str = "", params: dict | None = None,
             daily = daily.filter(pl.col("n") > 0)  # sessions with trades
         last = ph.as_date(daily["session"].max()) if daily.height else None
         if window == "is" and last is not None and last > ph.IS_END:
-            raise ValueError(f"{r.name}: trades up to {last} logged as an in-sample run; "
-                             "pass window='ph'")  # fmt: skip
+            raise ValueError(f"{r.name}: trades up to {last}, after the in-sample window, "
+                             "logged as an in-sample run")  # fmt: skip
     row = {k: v for k, v in r.summary.items() if not isinstance(v, (dict, list))}
     row.update({"family": family, "idea": idea, "params": json.dumps(params or {}, default=str),
                 "logged": datetime.now(UTC).isoformat(timespec="seconds"),

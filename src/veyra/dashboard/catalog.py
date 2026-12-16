@@ -178,7 +178,7 @@ DATASETS: tuple[Dataset, ...] = (
         "Monthly holdings of mutual funds and ETFs, with fund flows and flow-induced trading.",
         "SEC Form N-PORT data sets", "Known about 56 days after the report date.",
         ("clean/sec/nport_holdings/*.parquet",), "report_date", module="veyra.sec.nport",
-        notes=("Starts in 2019-Q4: pseudo-holdout and holdout years only.",),
+        notes=("Starts in 2019-Q4.",),
     ),
     Dataset(
         "fsds", "Share classes and segments", "SEC filings",

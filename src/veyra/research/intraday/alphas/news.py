@@ -74,7 +74,7 @@ CACHE = config.DATA_DIR / "research" / "intraday" / "ix_news"
 NY = "America/New_York"
 OPEN_MIN, CLOSE_MIN, EARLY_MIN = 570, 960, 780
 FAMILY = "news"
-IS_YEARS = list(range(2012, 2020))
+IS_YEARS = ph.years("is")
 TIMES_RELIABLE_FROM = date(2015, 1, 1)
 LM_CRIT_1PCT = 4.07  # Lee-Mykland 1% critical |z| for the max of 78 normal returns
 
@@ -761,18 +761,18 @@ def _prev_close(b: B.Bars, p: P.Panel) -> np.ndarray:
 
 def build(years: list[int] = IS_YEARS, root=CACHE) -> None:
     """Write ``jumps_<y>``, ``opens_<y>``, ``news_<y>`` and ``earnings`` parquet files.
-    Years after 2019 (the pseudo-holdout) go only to a PH root (``ph.cache_root(CACHE,
-    "ph")``), never into the in-sample cache; 2022 onwards is refused (``ph.guard``)."""
+    Years after the in-sample window go only to another root (``ph.cache_root(CACHE,
+    window)``), never into the in-sample cache; the sealed holdout is refused (``ph.guard``)."""
     from veyra.research import slots
 
     ph.guard(list(years), "ix_news years")
     if max(years) > ph.IS_END.year and Path(root).resolve() == CACHE.resolve():
-        raise PermissionError("ix_news: pseudo-holdout years go to ph.cache_root(CACHE, 'ph')")
+        raise PermissionError("ix_news: years after the in-sample window go to another root")
     slots.acquire_slot()
     p = P.cached()
     root.mkdir(parents=True, exist_ok=True)
     earn = earnings_releases(date(min(years) - 1, 12, 1), date(max(years), 12, 31))
-    earn = earn.filter(pl.col("session") < ph.HARD_STOP)  # a 2021-12-31 evening release
+    earn = earn.filter(pl.col("session") < ph.HARD_STOP)  # an evening release on the last day
     earn.write_parquet(root / "earnings.parquet")
     for y in years:
         arts = load_articles(date(y - 1, 12, 20), date(y, 12, 31))
@@ -912,9 +912,9 @@ def backtest(sets: dict[str, pl.DataFrame], exits=(6, "close", "next_close", "cl
              allow_ph: bool = False) -> dict[tuple[str, str], E.Result]:  # fmt: skip
     """Run each event set (columns session, dec_bucket, security_id, side) with each exit.
     Returns {(set name, exit label): Result}; logs every run (family "news") and saves the
-    trade logs to ``<cache>/trades/<set>__<exit>.parquet`` (``CACHE`` in-sample, the PH cache
-    root for ``window="ph"``, which needs ``allow_ph=True``). ``years``: default the
-    window's."""
+    trade logs to ``<cache>/trades/<set>__<exit>.parquet`` (``CACHE`` in-sample, else
+    ``ph.cache_root(CACHE, window)``; the holdout window needs ``allow_ph=True``). ``years``:
+    default the window's."""
     from veyra.research import slots
 
     ph.require(window, allow_ph)

@@ -281,16 +281,12 @@ def _windowed(x: np.ndarray, w: int, fn, min_periods: int | None, block: int = 1
 
 
 def ts_max(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
-    import warnings
-
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         return _windowed(x, w, lambda v: np.nanmax(v, axis=2), min_periods)
 
 
 def ts_min(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
-    import warnings
-
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         return _windowed(x, w, lambda v: np.nanmin(v, axis=2), min_periods)
@@ -324,8 +320,6 @@ def ts_topk_mean(x: np.ndarray, w: int, k: int, largest: bool = True) -> np.ndar
         )
         part = np.where(np.isfinite(part), part, np.nan)
         return np.nanmean(part, axis=2)
-
-    import warnings
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)

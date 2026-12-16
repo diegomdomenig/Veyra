@@ -74,6 +74,16 @@ def _panel(b):
     )  # fmt: skip
 
 
+def test_daily_refuses_a_panel_with_other_columns():
+    b = _bars()
+    p = _panel(b)
+    assert b.daily(p, p.close)[0, :2].tolist() == [103.0, 103.0]
+    p.ids = ["Bx", "A"]  # the same names in other columns (a rebuilt universe)
+    b2 = _bars()
+    with pytest.raises(ValueError, match="another daily panel"):
+        b2.daily(p, p.close)
+
+
 def test_simulate_returns_costs_and_hedge():
     b = _bars()
     b.data["vwap"][1, 11, 0] = 100.0  # entry (bucket 10 signal -> bucket 11)

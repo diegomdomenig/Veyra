@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date
 from pathlib import Path
 
 import polars as pl
@@ -313,12 +312,3 @@ def build(path: Path = SOURCE_PATH) -> pl.DataFrame | None:
              (matches["status"] == "matched").sum(), edges.height)  # fmt: skip
     common.write_edges("customer", edges)
     return edges
-
-
-def demo_queries() -> list[tuple[str, date]]:
-    """A few real-world customer strings, for a quick check of the matcher."""
-    d = date(2015, 12, 31)
-    return [(n, d) for n in ("Wal-Mart Stores, Inc.", "Walmart", "The Home Depot",
-                             "Lowe's Companies", "Apple Inc.", "AT&T", "McKesson Corporation",
-                             "Cardinal Health", "AmerisourceBergen", "U.S. Government",
-                             "Customer A", "General Motors", "Best Buy Co.")]  # fmt: skip

@@ -63,12 +63,6 @@ def last_session_of_month(d: date) -> date:
     return nyse_calendar.last_session_of_month(d.year, d.month)
 
 
-def roll_expr(col: str, strict: bool) -> pl.Expr:
-    """Map a date column to the first session after (``strict``) or on-or-after it."""
-    f = session_after if strict else on_or_after
-    return pl.col(col).map_elements(f, return_dtype=pl.Date)
-
-
 # --------------------------------------------------------------------------------------------
 # Universe nodes
 # --------------------------------------------------------------------------------------------
