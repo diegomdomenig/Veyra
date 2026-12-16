@@ -34,6 +34,9 @@ class of the nearest keyword.
 15:30 ET, else the next session). Names are matched only to securities listed on that date
 (ticker reuse). The dictionary uses our full name history (hindsight in identities only, as
 in ``veyra.links.customers``).
+
+Everything is cached in ``OUT`` (``cache_dir("rx_supply")``, keyed by universe size and panel
+end).
 """
 
 from __future__ import annotations
@@ -48,14 +51,14 @@ import polars as pl
 from veyra import config
 from veyra.links import customers as cu
 from veyra.research import panel as P
+from veyra.research.alphas.rx import cache_dir
 from veyra.sec import ciks as cikmod
 
 log = logging.getLogger(__name__)
 
 SECTIONS = config.DATA_DIR / "clean" / "sec" / "text" / "sections"
-OUT = config.DATA_DIR / "research" / "rx_supply"
+OUT = cache_dir("rx_supply")
 MENTIONS_DIR = OUT / "mentions"
-EDGES_PATH = OUT / "edges_mentions.parquet"
 
 KW = {
     "c": r"customers?|clients?|sales\s+to|sold\s+to|sells?\s+to|selling\s+to|revenues?\s+from|"
@@ -552,24 +555,14 @@ def resolve(mentions: pl.DataFrame | None = None, extra_block: set[str] | None =
     m = cu.supplier_ids(m)  # adds src_id
     # drop self mentions: the named company is the filer
     sc = cu.common.security_ciks().select("security_id", pl.col("cik_int").alias("_c"))
-    selfc = m.select("src_id", "cik").unique()
     m = m.join(
         sc.rename({"security_id": "dst_id", "_c": "cik"}).with_columns(pl.lit(True).alias("_s")),
         on=["dst_id", "cik"], how="left",
     ).filter(pl.col("_s").is_null()).drop("_s")  # fmt: skip
     m = m.filter(pl.col("src_id") != pl.col("dst_id"))
-    del selfc
     pairs = cu.common.company_pairs()
     m = m.join(pairs, left_on=["src_id", "dst_id"], right_on=["a", "b"], how="anti")
     return m
-
-
-if __name__ == "__main__":
-    import sys
-
-    logging.basicConfig(level=logging.WARNING)
-    yrs = [int(a) for a in sys.argv[1:]] or list(range(2004, P.DEV_END.year + 1))
-    scan_all(yrs)
 
 
 # --------------------------------------------------------------------------- edges
@@ -680,3 +673,13 @@ def build_snapshots() -> None:
     sc = pl.read_parquet(OUT / "snap_sc.parquet")
     siblings(sc, 40, "dst").write_parquet(OUT / "snap_sib.parquet")
     siblings(sc, 40, "src").write_parquet(OUT / "snap_cocust.parquet")
+
+
+if __name__ == "__main__":
+    import sys
+
+    logging.basicConfig(level=logging.WARNING)
+    if sys.argv[1:]:
+        scan_all([int(a) for a in sys.argv[1:]])
+    else:
+        scan_all()
