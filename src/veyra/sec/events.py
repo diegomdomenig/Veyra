@@ -425,7 +425,7 @@ def fetch_headers(pairs: list[tuple[str, str]], client=None, flush_every: int = 
     """Fetch the headers of ``pairs`` (cik, accn) not yet cached. Resumable: the cache is
     written every ``flush_every`` filings; a filing without a header page is cached with
     no parties. Returns the number fetched."""
-    from veyra.sec.client import NotFound, SecClient
+    from veyra.sec.client import NotFound, SecClient, SecError
 
     have = set(load_headers()["accn"].to_list())
     done_empty = RAW_EVENTS / "headers_missing.txt"
@@ -457,6 +457,8 @@ def fetch_headers(pairs: list[tuple[str, str]], client=None, flush_every: int = 
                 (buf.append(df) if df.height else lost.append(accn))
             except NotFound:
                 lost.append(accn)
+            except SecError as e:  # a persistent 5xx after retries: skip, a rerun retries it
+                log.warning("headers: %s skipped (%s)", accn, e)
             if i % flush_every == 0:
                 flush()
                 log.info("headers: %d / %d", i, len(todo))
