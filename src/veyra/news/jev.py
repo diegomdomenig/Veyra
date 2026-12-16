@@ -60,7 +60,6 @@ PROMPT_VERSION = "v1"
 BODY_CHARS = 3000
 BZ = config.DATA_DIR / "clean" / "benzinga"
 CACHE = config.DATA_DIR / "research" / "news_jev"
-ALIASES = config.DATA_DIR / "research" / "rx_comp" / "aliases.parquet"
 
 QUESTIONS: dict = {
     "sentiment": {"type": "choice",

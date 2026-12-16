@@ -93,7 +93,9 @@ def mine(n_batches: int = 6) -> pl.DataFrame:
     meta = (tm.filter(pl.col("security_id").is_in(uni.implode()))
             .group_by("security_id").agg(pl.col("ticker").unique().alias("tickers"),
                                          pl.col("name").drop_nulls().unique().alias("names")))  # fmt: skip
-    al = pl.read_parquet(jev.ALIASES).filter(~pl.col("banned"))
+    from veyra.research.alphas.rx._comp_build import ALIASES  # the competitor builder's aliases
+
+    al = pl.read_parquet(ALIASES).filter(~pl.col("banned"))
     al = al.group_by("security_id").agg(pl.col("alias").unique().alias("aliases"))
     cand = c.group_by("security_id", maintain_order=True).agg(
         pl.struct(pl.col("c").alias("s"), "df", pl.col("conc").round(2)).alias("candidates")
