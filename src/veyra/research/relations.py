@@ -31,14 +31,14 @@ peers, re-normalised over the peers with data), :func:`peer_spread`, :func:`hedg
 rank IC at 1, 5 and 21 sessions, the same IC after removing the controls every peer signal
 partly re-discovers (own 1/5/21-day reversal, 12-1 momentum, industry 1-month and 12-month
 momentum), its correlation with each control, and its day-to-day rank autocorrelation (a
-turnover proxy). :func:`log_screen` appends results to ``data/research/screens.parquet``.
+turnover proxy). :func:`log_screen` appends results to ``SCREENS_PATH``.
 Screens are not trials; a full ``veyra alpha eval`` is. A signal that is (nearly) constant
 within an industry - an industry-level feature spread to its members - must be screened with
 ``neutral="market"``: industry neutralisation removes it and leaves noise (the screen warns).
 
 Point in time: a signal at row t may use data of row t (decisions are taken at the close of
 session t and earn from t+1). Graph segments start at the session the edges become known.
-The screen never looks past the in-sample end (forward returns are cut at 2019-12-31).
+The screen never looks past the in-sample end (forward returns are cut at ``panel.IS_END``).
 """
 
 from __future__ import annotations
@@ -52,14 +52,13 @@ from datetime import date
 import numpy as np
 import polars as pl
 
-from veyra import config
 from veyra.research import ops
 from veyra.research import panel as P
 from veyra.research.panel import IS_END, IS_START, Panel
 
 log = logging.getLogger(__name__)
 
-SCREENS_PATH = config.DATA_DIR / "research" / "screens.parquet"
+SCREENS_PATH = P.research_dir() / "screens.parquet"
 
 
 # --------------------------------------------------------------------------- graphs

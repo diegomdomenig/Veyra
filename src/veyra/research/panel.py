@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -37,13 +38,24 @@ LAST_MONTH_END = date(DEV_END.year, 11, 30)
 IS_START = date(2012, 1, 3)  # in-sample: exploration, tuning, walk-forward validation
 IS_END = SEALED_END
 # The 2020-2021 pseudo-holdout of the top-1000 work (2026-12-10 to 12-14) is inside the
-# in-sample window now. Its bounds stay for the historical PH modules and logs, which refuse
-# to run because "ph" is no longer a window.
+# in-sample window now. Its bounds stay for the intraday modules that still name them; "ph" is
+# no longer a window, so nothing can run on it.
 PH_START = date(2020, 1, 2)
 PH_END = date(2021, 12, 31)
 WINDOWS = {"is": (IS_START, IS_END)}
 if config.HOLDOUT_OPEN:
     WINDOWS["ho"] = (HOLDOUT_START, DEV_END)  # holdout: strategy test runs only, logged
+
+
+def research_dir(size: int | None = None) -> Path:
+    """Root of the research artefacts built on the universe of ``size`` (default
+    ``config.UNIVERSE_SIZE``): panels, derived arrays, fundamentals on the panel, scores, the
+    trial registry, forecasts and books. Every universe has its own, so nothing built on one
+    is ever read for another: ``data/research`` for the top-1000 work (git tag u1000-final),
+    ``data/research/u<size>`` for any other size."""
+    size = size or config.UNIVERSE_SIZE
+    base = config.DATA_DIR / "research"
+    return base if size == 1000 else base / f"u{size}"
 
 
 @dataclass
@@ -86,10 +98,6 @@ class Panel:
     def index(self, d: date) -> int:
         """Row of the last session on or before d."""
         return int(np.searchsorted(self.dates, np.datetime64(d, "D"), side="right")) - 1
-
-    def ticker_of(self) -> dict[str, str]:
-        m = identity.load_master().select("security_id", "ticker")
-        return dict(m.iter_rows())
 
 
 def _wide(long: pl.DataFrame, cal: pl.DataFrame, ids: list[str], col: str) -> pl.DataFrame:
@@ -245,17 +253,21 @@ RET_COLS = ("r_on", "r_id", "r_vwap")
 CACHE_VERSION = 6  # bump when the panel's content changes
 
 
-def cached(end: date | None = DEV_END) -> Panel:
-    """``load(end)``, read from ``data/research`` if it was built before, else built and
-    saved there. Delete the file (or bump ``CACHE_VERSION``) after rebuilding the clean
-    layer or the universe."""
-    from veyra import config
-
+def cache_path(end: date | None = DEV_END, size: int = universe.SIZE) -> Path:
+    """File of ``cached(end, size)``: under the universe's ``research_dir``, named by the
+    panel's last session."""
     tag = "all" if end is None else end.isoformat()
-    path = config.DATA_DIR / "research" / f"panel_v{CACHE_VERSION}_{tag}.npz"
+    return research_dir(size) / f"panel_v{CACHE_VERSION}_{tag}.npz"
+
+
+def cached(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
+    """``load(end, size)``, read from ``cache_path(end, size)`` if it was built before, else
+    built and saved there. Delete the file (or bump ``CACHE_VERSION``) after rebuilding the
+    clean layer or the universe."""
+    path = cache_path(end, size)
     if path.exists():
         return load_file(path)
-    p = load(end)
+    p = load(end, size)
     path.parent.mkdir(parents=True, exist_ok=True)
     save(p, path)
     return p
