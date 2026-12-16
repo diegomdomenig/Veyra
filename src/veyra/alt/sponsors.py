@@ -58,7 +58,7 @@ import httpx
 import polars as pl
 
 from veyra import config
-from veyra.alt.names import session_on_or_after
+from veyra.alt.names import session_on_or_after as session_on_or_after  # re-export
 from veyra.qa import nyse_calendar
 from veyra.sec import ciks
 
@@ -169,13 +169,6 @@ def known_after(col: str) -> pl.Expr:
     return pl.col(col).map_elements(
         lambda d: nyse_calendar.next_session(d) if d is not None else None,
         return_dtype=pl.Date,
-    )
-
-
-def known_on_or_after(col: str) -> pl.Expr:
-    """The session on or after the date in ``col`` (for releases timed before 15:30)."""
-    return pl.col(col).map_elements(
-        lambda d: session_on_or_after(d) if d is not None else None, return_dtype=pl.Date
     )
 
 

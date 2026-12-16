@@ -461,13 +461,9 @@ def _pattern(ms: list[Mask]) -> tuple[re.Pattern, dict[str, str], dict[str, str]
             exact[s] = lab
         else:
             loose[s.lower()] = lab
-    alts = sorted(
-        [(s, True) for s in exact] + [(s, False) for s in loose], key=lambda x: -len(x[0])
-    )
-    if not alts:
+    if not exact and not loose:
         return None
-    body = "|".join(re.escape(s) if cs else f"(?i:{re.escape(s)})" for s, cs in alts)
-    return re.compile(r"(?<![\w])\$?(?:" + body + r")(?![\w])"), exact, loose
+    return jev._regex(exact, loose), exact, loose
 
 
 def mask(text: str, security_id: str) -> str:
