@@ -29,14 +29,10 @@ a negative delay).
 continuous entries with ``CostModel(spread_model="quote")``; $25k a trade; ``capped`` flags
 trades above 10% of the auction's (or the entry window's) dollar volume.
 
-Every evaluation is logged with ``events.log_run(family="r2_edgar")``. Only sessions
-2012-2019 are evaluated: the auction dataset ends on 2019-12-31 and the daily panel used for
-in-session costs is cut at the same date (``panel_is``).
-
-**Pseudo-holdout.** ``Ctx(window="ph", allow_ph=True)`` reads the PH auction dataset
-(``_auction_data.load_window``); every evaluation then uses the window's sessions, trade log
-window, daily panel (``panel_for``) and run log, and PH caches go under ``ph.cache_root``. The
-in-sample defaults are unchanged. 2022 onwards is never read.
+Every evaluation is logged with ``events.log_run(family="r2_edgar")``. Only in-sample
+sessions are evaluated: the auction dataset ends with the in-sample window and the daily panel
+used for in-session costs is cut at the same date (``panel_is``). The sealed holdout is never
+read.
 """
 
 from __future__ import annotations
@@ -60,7 +56,7 @@ log = logging.getLogger(__name__)
 
 FAMILY = "r2_edgar"
 OUT = config.DATA_DIR / "research" / "r2_edgar"
-IS_END = date(2019, 12, 31)
+IS_END = ph.IS_END
 PRE_OPEN = 9 * 60 + 20  # last minute an overnight event can still reach the MOO
 OPEN = 9 * 60 + 30
 MOC_LEAD = 10  # the MOC cut-off is 10 minutes before the close
@@ -108,9 +104,9 @@ def trade_session(ts: pl.Series, dates: np.ndarray, early: np.ndarray
 
 
 class Ctx:
-    """The auction family's dataset (sessions 2010-2019) plus lookups for event tables.
-    ``window="ph"`` (with ``allow_ph=True``) loads the PH dataset instead (2018-2021) and makes
-    every evaluation of this context use the PH window."""
+    """The auction family's dataset (sessions from 2010 to the end of the in-sample window)
+    plus lookups for event tables. Another ``window`` needs a view ``v`` of a dataset that
+    covers it; every evaluation of this context then uses that window."""
 
     def __init__(self, v: AU.View | None = None, window: str = "is", allow_ph: bool = False):
         ph.require(window, allow_ph)
@@ -178,7 +174,7 @@ def hold_log(v: AU.View, sig: np.ndarray, k: int = 0, cm: C.CostModel = CM1,
              start: str = "open", window: str = "is") -> pl.DataFrame:  # fmt: skip
     """Trade log for MOO d -> MOC d+k (k = 0: ``auction.trade_log`` leg "id"), or with
     ``start="close"`` MOC d -> MOC d+k (k >= 1; decided before d's close). Trades whose exit
-    falls after the dataset's last session (2019-12-31; PH 2021-12-31) are dropped."""
+    falls after the dataset's last session are dropped."""
     tl = AU.trade_log(v, sig, "id", True, cm, window=window)
     if (k == 0 and start == "open") or tl.is_empty():
         return tl
@@ -246,10 +242,10 @@ HOLDS = tuple(range(10, 391, 5))
 
 
 def panel_is() -> P.Panel:
-    """The daily panel through 2019-12-31 only (``panel.cached(end=IS_END)``, built once),
-    from 2010, laid out on the columns of the development panel the 5-minute bars were built
-    against (only that panel's ``ids`` are read from its file; securities that joined in
-    2020-21 get empty columns). No row after 2019 is ever loaded."""
+    """The daily panel through the in-sample end only (``panel.cached(end=IS_END)``, built
+    once), from 2010, laid out on the columns of the development panel the 5-minute bars were
+    built against (only that panel's ``ids`` are read from its file; securities that joined
+    later get empty columns). No row after ``IS_END`` is ever loaded."""
     global _PANEL
     if _PANEL is None:
         import dataclasses
@@ -284,25 +280,24 @@ def panel_is() -> P.Panel:
     return _PANEL
 
 
-_PANEL_PH: P.Panel | None = None
+_PANEL_OTHER: P.Panel | None = None
 
 
 def panel_for(window: str = "is") -> P.Panel:
-    """The daily panel of a window: ``panel_is()`` in-sample; for ``"ph"`` the development
-    panel (``panel.cached(end=PH_END)``, through 2021-12-31, the columns the 5-minute bars were
-    built against) from 2010. Never a row from 2022 on."""
-    global _PANEL_PH
-    ph.window(window)
+    """The daily panel of a window: ``panel_is()`` in-sample; otherwise the panel through the
+    window's end (``panel.cached(end=...)``) from 2010. Never a row past ``ph.HARD_STOP``."""
+    global _PANEL_OTHER
+    _, end = ph.window(window)
     if window == "is":
         return panel_is()
-    if _PANEL_PH is None:
+    if _PANEL_OTHER is None:
         import dataclasses
 
         from veyra.research import slots
 
         slots.acquire_slot()
-        p = P.cached(end=ph.PH_END)
-        ph.guard(p.dates, "PH panel")
+        p = P.cached(end=end)
+        ph.guard(p.dates, f"{window} panel")
         rows = p.dates >= np.datetime64("2010-01-01")
         kw = {"dates": p.dates[rows], "ids": list(p.ids), "cik": list(p.cik)}
         for f in dataclasses.fields(P.Panel):
@@ -311,8 +306,8 @@ def panel_for(window: str = "is") -> P.Panel:
                 continue
             kw[f.name] = np.asarray(a)[rows]
         del p
-        _PANEL_PH = P.Panel(**kw)
-    return _PANEL_PH
+        _PANEL_OTHER = P.Panel(**kw)
+    return _PANEL_OTHER
 
 
 @dataclass(frozen=True)
@@ -552,11 +547,12 @@ def _cluster_t(y: np.ndarray, g: np.ndarray) -> float:
     return float(m.mean() / (m.std(ddof=1) / np.sqrt(m.size)))
 
 
-def report_row(res: E.Result, n_years: int = 8) -> dict:
-    """The candidate-table fields of a result (``n_years``: years in the window, 8
-    in-sample, 2 on the PH)."""
+def report_row(res: E.Result, n_years: int | None = None) -> dict:
+    """The candidate-table fields of a result (``n_years``: years in the window; default the
+    result's calendar years)."""
     s = res.summary
     yrs = res.by_year
+    n_years = n_years or max(yrs.height, 1)
     return {
         "name": res.name, "n": s["n_trades"], "per_year": s["n_trades"] / n_years,
         "per_day": s["trades_per_day"], "gross": s["gross_bps"], "t": s["t_gross"],
@@ -596,7 +592,7 @@ def insider_buys(min_value: float = 250_000, min_cxo: float = 100_000) -> pl.Dat
         pl.scan_parquet(INS.TRADES_PATH)
         .filter(pl.col("code") == "P", ~pl.col("derivative"), pl.col("form") == "4",
                 ~pl.col("amendment"), pl.col("accepted").is_not_null(),
-                pl.col("filed").dt.year().is_between(2009, 2021))  # fmt: skip
+                pl.col("filed").dt.year().is_between(2009, ph.HARD_STOP.year - 1))  # fmt: skip
         .select("accn", "issuer_cik", "owner_cik", "accepted", "known", "filed", "trans_date",
                 "shares", "price", "plan_fn", "is_director", "is_officer", "is_ten_pct",
                 "officer_title")  # fmt: skip
@@ -617,7 +613,6 @@ def insider_buys(min_value: float = 250_000, min_cxo: float = 100_000) -> pl.Dat
     g = g.with_columns(
         (pl.col("prev_any").is_null()
          | ((pl.col("accepted") - pl.col("prev_any")) > pl.duration(days=730))).alias("first2y"),
-        (pl.col("accepted").dt.year() >= 2012).alias("_y"),
     )  # fmt: skip
     keep = (
         ~pl.col("plan_fn")
@@ -713,7 +708,7 @@ JEV_CACHE = config.DATA_DIR / "research" / "news_jev" / "r2_edgar"
 
 
 def jev_cached(source: str, root=JEV_CACHE) -> pl.DataFrame:
-    """Cached answers of a custom set (``root``: ``JEV_CACHE``, or a PH cache root)."""
+    """Cached answers of a custom set (``root``: ``JEV_CACHE``, or another cache root)."""
     d = root / source / "anon"
     files = sorted(d.glob("part-*.parquet"))
     return pl.concat([pl.read_parquet(f) for f in files], how="diagonal_relaxed") if files \
@@ -725,7 +720,7 @@ def jev_custom(u: pl.DataFrame, questions: dict, source: str, budget: float,
     """``jev.run`` for a custom question set: units (``id``, ``security_id``, ``published``,
     ``text`` already anonymised) not yet cached under ``news_jev/r2_edgar/<source>/anon`` are
     sent with ``jev.decide(text, questions)``; stops once ``budget`` dollars are spent.
-    ``root``: the cache root (PH scores go under ``ph.cache_root(JEV_CACHE, "ph")``)."""
+    ``root``: the cache root (another window's scores: ``ph.cache_root(JEV_CACHE, window)``)."""
     import threading
     from concurrent.futures import ThreadPoolExecutor
     from datetime import UTC, datetime
@@ -874,14 +869,14 @@ def offering_type(text: str) -> dict:
 def offering_events(start=None, end=None) -> pl.DataFrame:
     """Overnight prospectuses (424B, not banks' note programmes) fetched by
     ``r2_overnight``, typed by ``offering_type``; optionally only those accepted (New York
-    date) from ``start`` to ``end`` (``end`` before 2022)."""
+    date) from ``start`` to ``end`` (default the in-sample end; never past ``ph.HARD_STOP``)."""
     from veyra.sec import r2_overnight as R
 
     tg = R.offering_targets().filter(~pl.col("note_program"))
     if start is not None or end is not None:
         ph.guard(end, "offering_events end")
         ny = pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date()
-        tg = tg.filter(ny.is_between(start or date(1990, 1, 1), end or ph.PH_END))
+        tg = tg.filter(ny.is_between(start or date(1990, 1, 1), end or ph.IS_END))
     done = R.manifest("offer")
     rows = []
     for r in tg.filter(pl.col("accn").is_in(list(done))).iter_rows(named=True):
@@ -908,22 +903,23 @@ def subset(res: E.Result, mask: pl.Expr, name: str, idea: str, params: dict | No
 BAD_ITEMS = ("5.02", "4.01", "4.02", "2.05", "2.06", "1.02", "3.01", "2.04")
 
 
-def eightk_units(years: tuple[int, int] = (2012, 2019), members_only: bool = True,
-                 cx: Ctx | None = None, start: date | None = None) -> pl.DataFrame:  # fmt: skip
+def eightk_units(years: tuple[int, int] = (ph.IS_START.year, ph.IS_END.year),
+                 members_only: bool = True, cx: Ctx | None = None,
+                 start: date | None = None) -> pl.DataFrame:  # fmt: skip
     """Overnight non-2.02 8-Ks fetched by ``r2_overnight`` as Jev units: ``eightk.text_of``
     (item text + start of EX-99.1), anonymised with the security's masks. With
-    ``members_only`` (needs the auction dataset, so 2012-2019 only; ``cx``: another context,
-    e.g. the PH one) just the filings whose trade session finds the security in the universe.
-    ``start``: only acceptances on or after this New York date. Filings dated 2022 or later
-    (a filing accepted on 2021-12-31 after 17:30 is filed in 2022) are never read."""
+    ``members_only`` (needs the auction dataset, so in-sample years only; ``cx``: another
+    context) just the filings whose trade session finds the security in the universe.
+    ``start``: only acceptances on or after this New York date. Filings dated on or after
+    ``ph.HARD_STOP`` (one accepted on the last day after 17:30 is filed the next day) are
+    never read."""
     from veyra.news import jev
     from veyra.sec import eightk as EK
     from veyra.sec import r2_overnight as R
 
     ph.guard(years[1], "eightk_units years")
-    tg = R.targets().filter(pl.col("accepted").dt.year().is_between(*years))
-    if years[1] >= ph.PH_START.year:
-        tg = tg.filter(pl.col("filed") < ph.HARD_STOP)
+    tg = R.targets().filter(pl.col("accepted").dt.year().is_between(*years),
+                            pl.col("filed") < ph.HARD_STOP)
     if start is not None:
         ny = pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date()
         tg = tg.filter(ny >= start)
@@ -973,14 +969,15 @@ def firm_late_hour(q: float = 0.9, min_prior: int = 8) -> pl.DataFrame:
 
 
 def eightk_events(cx: Ctx) -> pl.DataFrame:
-    """Overnight 8-K events (2012-2019, members) with the burial features and the Benzinga
+    """Overnight 8-K events (in-sample, members) with the burial features and the Benzinga
     article counts around them. ``bz_before``: articles on the security from 3 hours before
     acceptance to the acceptance; ``bz_after``: from the acceptance to 09:25 of the trade
     session (both known before the MOO). ``fresh``: EDGAR's report date within one business
     day of the acceptance date."""
     from veyra.sec import r2_overnight as R
 
-    tg = R.targets().filter(pl.col("accepted").dt.year().is_between(2012, 2019))
+    tg = R.targets().filter(pl.col("accepted").dt.year().is_between(ph.IS_START.year,
+                                                                     ph.IS_END.year))
     ev = cx.place(tg.rename({"accepted": "ts"})).filter(
         pl.col("member") & (pl.col("kind") == OVERNIGHT))
     ny = pl.col("ts").dt.convert_time_zone("America/New_York")
@@ -1011,7 +1008,7 @@ def _bz_counts(ev: pl.DataFrame) -> pl.DataFrame:
     nt = (
         pl.scan_parquet(config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet")
         .filter(pl.col("n_tickers") <= 2, pl.col("security_id").is_in(ev["security_id"].unique()),
-                pl.col("published").dt.year().is_between(2011, 2020))
+                pl.col("published").dt.year().is_between(ph.IS_START.year - 1, ph.IS_END.year))
         .select("security_id", "published").collect()
     )  # fmt: skip
     e = ev.select("security_id", "accn", "ts", "session").with_columns(
@@ -1118,14 +1115,14 @@ def convertible_amount(text: str) -> float | None:
 
 def market_cap_at(ev: pl.DataFrame, window: str = "is") -> pl.Series:
     """Company market cap (``fundamentals.market_cap``) at the session before each placed
-    event's trade session (NaN when unknown), from the window's panel (``panel_for``: on the
-    PH the development panel, so a 2020-21 event gets its own date's figure)."""
+    event's trade session (NaN when unknown), from the window's panel (``panel_for``)."""
     from veyra.sec import fundamentals as F
 
     p = panel_for(window)
     fund = pl.read_parquet(config.DATA_DIR / "clean" / "sec" / "fundamentals.parquet")
     if window != "is":
-        fund = fund.filter(pl.col("avail") <= ph.PH_END, pl.col("filed") <= ph.PH_END)
+        end = ph.window(window)[1]
+        fund = fund.filter(pl.col("avail") <= end, pl.col("filed") <= end)
     mc = F.market_cap(p, fund)
     pos = {s: i for i, s in enumerate(p.ids)}
     sess = ev["session"].to_numpy().astype("datetime64[D]")

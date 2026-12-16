@@ -1,7 +1,7 @@
 """Round 2, batch 4: forced flows on known dates (ideas M7-M15 and M21 of
 ``reports/intraday/ideas_round2_mechanics.md``). Report: ``reports/intraday/r2_flows.md``.
 
-In-sample 2012-2019 only. Every run is logged with ``events.log_run(family="r2_flows")``.
+In-sample window only (to ``ph.IS_END``). Every run is logged with ``events.log_run(family="r2_flows")``.
 
 **Calendar** (:func:`calendar`, now ``intraday.calendar.calendar``): per session, monthly option expiry (third Friday, or the
 session before when it is a holiday), quarterly expiry (= the S&P quarterly rebalance and share
@@ -13,7 +13,7 @@ MSCI rebalances (last session of February, May, August, November), the Russell r
 
 - :func:`hold_log` (now ``auction.hold_log``): auction-to-auction holds of any length (entry at the closing auction of
   session d0 or the opening auction of d0, exit at the closing or opening auction of d1), on the
-  auction family's dataset (``auction.View``; sessions 2010-2019). Returns are with splits and
+  auction family's dataset (``auction.View``; sessions from 2010). Returns are with splits and
   dividends; the SPY hedge is SPY's auction prices over the same interval. Costs: two auction
   sides (``auction_bps``) plus the hedge's share of one SPY order per (d0, d1) batch. ``capped``:
   $25k above 10% of the smaller of the two auctions' dollar volume.
@@ -60,8 +60,7 @@ from veyra.research.intraday.calendar import _on_or_before, calendar, third_frid
 FAMILY = "r2_flows"
 SP500 = config.DATA_DIR / "clean" / "sec" / "events_sp500.parquet"
 RUSSELL = config.DATA_DIR / "clean" / "sec" / "events_russell.parquet"
-GROUPED = config.DATA_DIR / "raw" / "grouped_daily"
-LAST = date(2019, 12, 31)  # never read later sessions here
+LAST = ph.IS_END  # never read later sessions here
 QUOTE = C.CostModel(spread_model="quote")
 
 
@@ -86,12 +85,6 @@ def rows_of(dates: np.ndarray, days) -> np.ndarray:
 
 def is_sessions(dates: np.ndarray) -> np.ndarray:
     a0, a1 = P.WINDOWS["is"]
-    return dates[(dates >= np.datetime64(a0)) & (dates <= np.datetime64(a1))]
-
-
-def window_sessions(dates: np.ndarray, window: str = "is") -> np.ndarray:
-    """The sessions of ``dates`` inside the window (``is_sessions`` for ``"is"``)."""
-    a0, a1 = ph.window(window)
     return dates[(dates >= np.datetime64(a0)) & (dates <= np.datetime64(a1))]
 
 
@@ -122,7 +115,8 @@ def table_row(res: E.Result, label: str = "") -> dict:
     ev_days = tl["session"].n_unique() if tl.height else 0
     return {
         "candidate": label or res.name, "n": s["n_trades"], "event_days": ev_days,
-        "days_per_year": ev_days / 8, "trades_per_event_day": s["n_trades"] / max(ev_days, 1),
+        "days_per_year": ev_days / max(res.by_year.height, 1),
+        "trades_per_event_day": s["n_trades"] / max(ev_days, 1),
         "gross_bps": s["gross_bps"], "t": s["t_gross"], "cost_bps": s["cost_bps"],
         "net_bps": s["net_bps"], "hit": s["hit_rate"], "sh_g": s["sharpe_gross"],
         "sh_n": s["sharpe_net"], "yrs_pos": int((by["gross_bps"] > 0).sum()),
@@ -188,7 +182,7 @@ def sp500_events(v: A.View, window: str = "is") -> pl.DataFrame:
     ``continues`` (the security still has a close 5 sessions after the trade day; deletions that
     do not are acquisitions, which S&P's announcement states, so this stands in for the
     announced reason) and ``pit`` (known on or before the trade day). Trade days end at the
-    window's last session (``"is"``: 2019-12-31; ``"ph"``: 2021-12-31)."""
+    window's last session."""
     pos = {s: i for i, s in enumerate(v.ad.ids)}
     last = ph.window(window)[1]
     e = pl.read_parquet(SP500).filter(pl.col("security_id").is_not_null(),
@@ -218,18 +212,30 @@ def _panel_rows(v: A.View) -> np.ndarray:
     z = np.load(PANEL_NPZ, allow_pickle=False)
     pd_ = z["dates"]
     r = np.searchsorted(pd_, v.dates)
-    if not np.array_equal(pd_[r], v.dates):
+    if not np.array_equal(pd_[np.minimum(r, len(pd_) - 1)], v.dates):
         raise ValueError("auction sessions missing from the panel")
     return r
 
 
+def _panel_cols(v: A.View) -> np.ndarray:
+    """(N,) column of each auction-dataset security in the cached panel file, matched by id
+    (the dataset may have been built on another panel)."""
+    z = np.load(PANEL_NPZ, allow_pickle=False)
+    pos = {str(s): i for i, s in enumerate(z["ids"])}
+    miss = sum(s not in pos for s in v.ad.ids)
+    if miss:
+        raise ValueError(f"{miss} auction-dataset securities are not in {PANEL_NPZ.name}: "
+                         "rebuild the auction dataset")  # fmt: skip
+    return np.array([pos[s] for s in v.ad.ids], dtype=np.int64)
+
+
 def panel_slice(v: A.View, names: tuple[str, ...]) -> dict[str, np.ndarray]:
     """(T, N) arrays of the daily panel (``split``, ``div``, ``volume``, ...) on the auction
-    dataset's sessions (2010-2019) and securities, read one array at a time from the cached
-    panel file (rows after 2019 are discarded on read)."""
+    dataset's sessions and securities, read one array at a time from the cached panel file
+    (rows after the dataset's last session are discarded on read)."""
     z = np.load(PANEL_NPZ, allow_pickle=False)
-    r = _panel_rows(v)
-    return {k: np.asarray(z[k][r][:, v.ad.pcol], dtype=np.float64) for k in names}
+    r, c = _panel_rows(v), _panel_cols(v)
+    return {k: np.asarray(z[k][r][:, c], dtype=np.float64) for k in names}
 
 
 def fund_slice(v: A.View, items: tuple[str, ...] = ("mcap",)) -> dict[str, np.ndarray]:
@@ -238,8 +244,8 @@ def fund_slice(v: A.View, items: tuple[str, ...] = ("mcap",)) -> dict[str, np.nd
     d = sorted((config.DATA_DIR / "research").glob(f"fund_v2_{P.DEV_END.isoformat()}_*"))
     if not d:
         raise FileNotFoundError("no fundamentals cache; run `veyra sec build`")
-    r = _panel_rows(v)
-    return {it: np.asarray(np.load(d[-1] / f"{it}.npy", mmap_mode="r")[r][:, v.ad.pcol],
+    r, c = _panel_rows(v), _panel_cols(v)
+    return {it: np.asarray(np.load(d[-1] / f"{it}.npy", mmap_mode="r")[r][:, c],
                            dtype=np.float64) for it in items}  # fmt: skip
 
 
@@ -341,7 +347,7 @@ def _clean_daily(tickers: list[str], first: date, last: date = LAST) -> pl.DataF
 
 
 def etf_days(years: list[int], tickers: tuple[str, ...] | None = None) -> pl.DataFrame:
-    """One row per (ETF, regular session) of ``years`` (2011-2019): auction prices ``oa``,
+    """One row per (ETF, regular session) of ``years`` (in-sample): auction prices ``oa``,
     ``ca`` (closing auction print, else the last regular trade), 5-minute last prices ``c1000``,
     ``c1500``, ``c1530``, ``c1545``, ``c1555``, the 15:30-15:35 VWAP ``v1530`` and 09:35-09:40
     VWAP ``v0935``, the bar half-spread estimate at 15:30-16:00 ``hs_bar`` and the quote-model
@@ -352,7 +358,7 @@ def etf_days(years: list[int], tickers: tuple[str, ...] | None = None) -> pl.Dat
     from veyra.intraday import trades as T
 
     if max(years) > LAST.year:
-        raise PermissionError("research window ends in 2019")
+        raise PermissionError(f"the research window ends on {LAST}")
     rows = []
     prev = B.load_year(years[0] - 1) if years[0] - 1 in B.years_built() else None
     ks = {k: B.bucket_of(k) for k in ("10:00", "15:00", "15:30", "15:45", "15:55")}
@@ -360,13 +366,6 @@ def etf_days(years: list[int], tickers: tuple[str, ...] | None = None) -> pl.Dat
         b = B.load_year(y)
         hs_all = C.half_spread(b, prev)
         want = [t for t in (tickers or tuple(b.etf)) if t in b.etf]
-        ids = {b.ids[b.etf[t]]: t for t in want}
-        tr = (
-            T.scan([y]).filter(pl.col("security_id").is_in(list(ids)))
-            .select("security_id", "session_date", "open_auction_price", "close_auction_price",
-                    "last_regular")
-            .collect()
-        )  # fmt: skip
         for t in want:
             h = b.etf[t]
             c = np.asarray(b.close[:, :, h], dtype=np.float64)
@@ -535,9 +534,8 @@ DIVIDENDS = config.RAW_DIR / "dividends.parquet"
 
 
 def dividend_events(v: A.View, window: str = "is") -> pl.DataFrame:
-    """Cash dividends of the dataset's securities going ex in 2011-2019 (``window="ph"``:
-    2019-2021; from Jan 1 of the year before the window starts) (the clean bars'
-    ``dividend``, matched to Massive's dividend records on the ticker of the ex-date for the
+    """Cash dividends of the dataset's securities going ex from Jan 1 of the year before the
+    window starts to the window's end (the clean bars' ``dividend``, matched to Massive's dividend records on the ticker of the ex-date for the
     pay and declaration dates): rows ``r_ex``, ``r_pay`` (first session on or after the pay
     date), ``r_known`` (declaration date, else the ex-date: the session from which the pay date
     may be used), ``amount`` and ``col``. Special dividends are kept, flagged."""
@@ -580,7 +578,7 @@ def retail_share(v: A.View, window: str = "is") -> np.ndarray:
     from veyra.intraday import trades as T
 
     pos = {s: i for i, s in enumerate(v.ad.ids)}
-    y0 = int(str(v.dates[0])[:4]) if window != "is" else 2010
+    y0 = int(str(v.dates[0])[:4])  # the dataset's first year
     years = list(range(y0, ph.window(window)[1].year + 1))
     tr = (
         T.scan(years).filter(pl.col("security_id").is_in(list(pos)))
@@ -755,7 +753,7 @@ def russell_migrations(v: A.View, mcap: np.ndarray, brk: int = 900, band: tuple[
         750, 1080)) -> pl.DataFrame:  # fmt: skip
     """Predicted Russell 1000 / 2000 migrations at each June reconstitution: company market
     cap rank on the rank day among the dataset's securities (every security that was a
-    universe member in 2011-2019, member or not on that day; no REITs, so the 1000th US
+    universe member from 2011 on, member or not on that day; no REITs, so the 1000th US
     company sits near our rank ``brk``) on the rank day; a name stays in its index inside ``band`` and
     moves when it crosses it (the 2007+ banding, approximated in ranks). ``flow`` is the net
     index-fund demand: +1 for a move down to the Russell 2000 (index funds weight it far more

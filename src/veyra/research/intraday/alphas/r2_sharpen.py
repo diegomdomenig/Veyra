@@ -27,8 +27,9 @@ results in ``reports/intraday/r2_sharpen.md``):
   the "before publication" move uses only minute bars that end before the publication minute.
 
 Data built here (``build_premarket``, ``build_extra``) are (T, N) float32 arrays aligned to
-the auction dataset (``_auction_data``: sessions 2010-2019, its securities), stored under
-``data/research/intraday/r2_sharpen/``. Nothing after 2019 is read.
+the auction dataset (``_auction_data``: sessions from 2010 to the end of the in-sample window,
+its securities), stored under ``data/research/intraday/r2_sharpen/``. Nothing after the
+in-sample window is read.
 """
 
 from __future__ import annotations
@@ -58,7 +59,7 @@ JEV_NEWS = config.DATA_DIR / "research" / "intraday" / "jev_news"
 FILINGS = config.DATA_DIR / "clean" / "sec" / "filings.parquet"
 NEWS_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
 WIKI = config.DATA_DIR / "clean" / "alt" / "wikipedia" / "pageviews.parquet"
-LAST = date(2019, 12, 31)  # research window end: never read later sessions
+LAST = ph.IS_END  # research window end: never read later sessions
 
 OPEN_MIN = 570  # 09:30, minutes after midnight New York
 CLOSE_MIN, EARLY_CLOSE_MIN = 960, 780
@@ -141,17 +142,13 @@ def premarket_windows(bars: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame:
     )  # fmt: skip
 
 
-def build_premarket(years=range(2011, 2020), root: Path = ROOT, ad: AD.AData | None = None
-                    ) -> None:  # fmt: skip
+def build_premarket(years=None, root: Path = ROOT) -> None:
     """(T, N) ``PM_FIELDS`` arrays aligned to the auction dataset, plus SPY's (T,), from the flat
-    minute files, month by month. ``ad``: another dataset (the PH one, with ``root`` under
-    ``ph.cache_root``); then years up to 2021 are allowed, never 2022."""
-    ph_build = ad is not None
-    if ph_build:
-        ph.guard(list(years), "build_premarket years")
-        if Path(root).resolve() == ROOT.resolve():
-            raise PermissionError("PH pre-market arrays never go to the in-sample root")
-    ad = AD.load() if ad is None else ad
+    minute files, month by month. ``years``: default 2011 to the end of the in-sample window."""
+    years = list(range(2011, LAST.year + 1)) if years is None else list(years)
+    if max(years) > LAST.year:
+        raise PermissionError("in-sample years only")
+    ad = AD.load()
     ids = list(ad.ids)
     spy_id = "SPY@2004-01-02"
     pos = {s: i for i, s in enumerate(ids)}
@@ -160,8 +157,6 @@ def build_premarket(years=range(2011, 2020), root: Path = ROOT, ad: AD.AData | N
     spy = {f: np.full(T, np.nan) for f in PM_FIELDS}
     want = [*ids, spy_id]
     for y in years:
-        if y > LAST.year and not ph_build:
-            raise PermissionError("in-sample years only")
         for f in sorted((AD.FLAT / str(y)).glob("*.parquet")):
             lf = pl.scan_parquet(f).filter(pl.col("security_id").is_in(want))
             df = premarket_windows(lf)
@@ -237,7 +232,13 @@ def build_extra(root: Path = ROOT) -> None:
 
 
 def load_arrays(root: Path = ROOT) -> dict[str, np.ndarray]:
+    """The arrays of ``build_premarket`` and ``build_extra``; refused when they were built on
+    another auction dataset (rebuild them)."""
     out = {f: np.load(root / f"pm_{f}.npy", mmap_mode="r") for f in PM_FIELDS}
+    ad = AD.load(build_missing=False)
+    if out[PM_FIELDS[0]].shape != (ad.T, ad.N):
+        raise ValueError(f"r2_sharpen arrays at {root} {out[PM_FIELDS[0]].shape} do not match the "
+                         f"auction dataset {(ad.T, ad.N)}: rebuild them")  # fmt: skip
     out.update({f"spy_{f}": np.load(root / f"spy_pm_{f}.npy") for f in PM_FIELDS})
     for f in ("retail_share", "short_ratio", "wiki_jump"):
         if (root / f"{f}.npy").exists():
@@ -615,8 +616,8 @@ def jc_events(conf: float = 0.8, window: str = "is", path: Path | None = None) -
     """J-C's events (``reports/intraday/jev_news.md``): intraday articles with conf >= ``conf``,
     not earnings / price commentary / clinical / macro, the first per name-day, from the
     ``trades_d1_w3_h60`` log (which also carries the 60-minute-hold outcome, bar costs).
-    ``window``: sessions kept (``"ph"``: pass the PH log as ``path``, built with
-    ``minute_events.run(..., MSpec(1, 3, 60), window="ph")``)."""
+    ``window``: sessions kept (another window than ``"is"``: pass its log as ``path``, built
+    with ``minute_events.run(..., MSpec(1, 3, 60), window=...)``)."""
     a, z = ph.window(window)
     if path is None:
         if window != "is":
@@ -673,7 +674,7 @@ def minute_close_trades(ev: pl.DataFrame, p: P.Panel, cm: C.CostModel | None = N
     on both sides. ``capped``: notional above ``max_participation`` of the entry window's
     dollar volume. ``window``: sessions kept; in-sample SPY's close comes from the auction
     dataset, otherwise from ``minute_events.official_prints`` (trade summary; the dataset
-    stops in 2019)."""
+    ends with the in-sample window)."""
     from veyra.intraday import flat as FL
     from veyra.research.intraday import bars as B
     from veyra.research.intraday import minute_events as ME
@@ -933,7 +934,7 @@ def overextension_r2(tot: float = 2.0, min_sd: float | None = None, news: str = 
     (``_year_items``) from the previous close to the end of bucket k-1, and no earnings
     release known by the decision. Everything else is ``liq.overextension``'s rule.
     ``window``: the run's window (``events.run``'s), so the news filter reads its items; with
-    ``"is"`` items stop at 2019 and a 2020-21 run would silently lose the filter."""
+    ``"is"`` items stop at the in-sample end and a later run would silently lose the filter."""
     from veyra.research.intraday import bars as B
     from veyra.research.intraday import calibrate as CAL
     from veyra.research.intraday import features as F

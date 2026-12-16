@@ -2,16 +2,16 @@
 
 Report: ``reports/intraday/r2_earnings.md``. Every trade is auction to auction (the auction
 family's evaluator, ``alphas.auction.evaluate``): MOO -> MOC of session d ("id") or MOC of
-d-1 -> MOO of d ("on"), SPY-hedged, ``auction_bps`` a side. Research window 2012-2019 only.
+d-1 -> MOO of d ("on"), SPY-hedged, ``auction_bps`` a side. In-sample window only.
 
 **Earnings path (I16 + M30).** For every earnings release whose reaction session d is
 reached through the extended-hours tape (after the close of d-1 or before the open of d), the
 move from the previous official close to 09:25 of d is split at three extended-hours VWAP
 points (1-minute bars, both sessions' extended hours; ``ext_bars``):
 
-- ``p_h``: the headline point, VWAP of the bars starting in [t_r + 15, t_r + 30) minutes;
-- ``p_c``: the end of the call window, VWAP of [t_r + 105, t_r + 120);
-- ``p_p``: the pre-open point, VWAP of [09:10, 09:25) of d.
+- ``p_h``: the headline point, VWAP of the bars starting in [t_r + H0, t_r + H1) minutes;
+- ``p_c``: the end of the call window, VWAP of [t_r + C0, t_r + C1);
+- ``p_p``: the pre-open point, VWAP of [P0, P1) of d (08:55-09:25).
 
 ``t_r`` is the release time (``release_anchor``): Benzinga's time (mostly rounded to the
 hour: 16:00 / 08:00), refined by the 8-K item 2.02 acceptance time when one was accepted the
@@ -19,8 +19,8 @@ same day near it. No window ends after 09:25 of d, so the moves are known before
 MOO cut-off. A window needs ``MIN_TRADES`` trades, else its point is missing. Moves are log
 returns minus SPY's over the same windows, in overnight sigmas (63-session std of the
 overnight auction return through d-1): ``h`` (close -> p_h), ``c`` (p_h -> p_c), ``r``
-(p_c -> p_p). When the call window would run past 09:10 (most before-open releases), ``c``
-is missing and ``r`` runs from p_h.
+(p_c -> p_p). When the call window would run into the pre-open window (most before-open
+releases), ``c`` is missing and ``r`` runs from p_h.
 
 **Analyst actions (I19, I20).** Benzinga analyst-channel headlines are parsed locally into
 structured fields (``parse_rating`` / ``parse_target``: broker, action, old and new price
@@ -38,6 +38,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.research import ph
 from veyra.research.intraday import costs as C
 from veyra.research.intraday import events as E
 from veyra.research.intraday.alphas import auction as A
@@ -49,7 +50,7 @@ ROOT = config.DATA_DIR / "research" / "intraday" / "r2_earnings"
 IX_NEWS = config.DATA_DIR / "research" / "intraday" / "ix_news"
 RAW_MIN = config.RAW_DIR / "minute"
 BZ = config.DATA_DIR / "clean" / "benzinga"
-YEARS = list(range(2012, 2020))  # never 2020+
+YEARS = ph.years("is")  # never past the in-sample window
 NY = "America/New_York"
 
 H0, H1 = 5, 30  # headline VWAP window, minutes after t_r
@@ -129,10 +130,10 @@ def path_windows(ev: pl.DataFrame) -> pl.DataFrame:
     """Adds the VWAP windows (naive New York datetimes) to events with ``t_r`` (release
     anchor), ``session`` (reaction session d) and ``timing``:
 
-    h_a..h_b (headline), c_a..c_b (end of call), p_a..p_b (09:10-09:25 of d). Every window is
-    clipped to end by 09:25 of d. The call window is dropped (null) when it would end after
-    09:10 of d; the headline window is dropped when it would end after 09:10 as well (then
-    the release is too close to the open to split)."""
+    h_a..h_b (headline), c_a..c_b (end of call), p_a..p_b (``P0``-``P1`` of d). Every window
+    ends by 09:25 of d. The call window is dropped (null) when it would end after ``P0`` of d;
+    the headline window is dropped when it would end after ``P0`` as well (then the release is
+    too close to the open to split)."""
     d = pl.col("session").cast(pl.Datetime("us"))
     p_a = d + pl.duration(hours=P0.hour, minutes=P0.minute)
     p_b = d + pl.duration(hours=P1.hour, minutes=P1.minute)
@@ -196,8 +197,6 @@ def earnings_events(years=YEARS, earn: pl.DataFrame | None = None) -> pl.DataFra
     """Earnings releases (``news.earnings_releases`` cache, or the frame ``earn`` from it)
     reached through the extended-hours tape ("bmo" / "amc"), reaction sessions in ``years``,
     with the 8-K acceptance time and the release anchor ``t_r``."""
-    from veyra.research import ph
-
     ph.guard(list(years), "earnings years")
     src = pl.read_parquet(IX_NEWS / "earnings.parquet") if earn is None else earn
     e = src.filter(
@@ -225,12 +224,12 @@ def earnings_events(years=YEARS, earn: pl.DataFrame | None = None) -> pl.DataFra
 
 def build_paths(years=YEARS, root=ROOT, earn: pl.DataFrame | None = None) -> pl.DataFrame:
     """Per earnings event: the extended-hours VWAP points (``window_vwaps``) for the stock and
-    for SPY. Cached as ``root/paths.parquet``. Years after 2019 (the pseudo-holdout) go only
-    to a root other than ``ROOT``, with ``earn`` the PH ``news.earnings_releases`` frame."""
+    for SPY. Cached as ``root/paths.parquet``. Years after the in-sample window go only to a
+    root other than ``ROOT``, with ``earn`` that window's ``news.earnings_releases`` frame."""
     from pathlib import Path
 
     if max(years) > YEARS[-1] and Path(root).resolve() == ROOT.resolve():
-        raise PermissionError("r2_earnings: pseudo-holdout paths never go to the in-sample root")
+        raise PermissionError("r2_earnings: paths after the in-sample window never go to ROOT")
     root.mkdir(parents=True, exist_ok=True)
     ev = path_windows(earnings_events(years, earn))
     outs = []
@@ -313,7 +312,7 @@ def open_book_cells(years=YEARS) -> pl.DataFrame:
 
 def path_table(v: A.View, paths: pl.DataFrame | None = None,
                book: pl.DataFrame | None = None) -> pl.DataFrame:  # fmt: skip
-    """One row per member earnings event with a reaction session in 2012-2019:
+    """One row per member earnings event with a reaction session in the in-sample window:
 
     - ``h``, ``c``, ``r`` (moves in overnight sigmas, SPY-adjusted; see the module docstring),
       ``later`` (= c + r, or r alone when c is missing: everything after the headline point),
