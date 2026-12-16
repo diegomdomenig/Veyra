@@ -310,7 +310,3 @@ def build(ticker_map: pl.DataFrame | None = None) -> pl.DataFrame:
         100 * df["security_id"].is_not_null().mean(),
     )
     return df
-
-
-def load() -> pl.DataFrame:
-    return pl.read_parquet(PATH)

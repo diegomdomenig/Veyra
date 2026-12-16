@@ -511,9 +511,6 @@ def _name_fwd(text: str) -> str:
     for w in text.split():
         if _cap(w) or _SUFFIX.match(w) or (keep and w.lower() in _CONNECT):
             keep.append(w)
-            if w.endswith((",", ";")) and not _SUFFIX.match(w.rstrip(",;")):
-                # 'Walmart, Target ...' keeps going; a trailing comma before lowercase ends it
-                pass
         else:
             break
     while keep and keep[-1].lower() in _CONNECT:
@@ -659,10 +656,6 @@ def customers(lines: list[str]) -> list[dict]:
 MIN_WORDS = 100  # a section shorter than this is reported as not found (often 'see EX-13')
 _BYREF = re.compile(r"incorporated\s+(?:herein\s+)?by\s+reference|is\s+included\s+in\s+(?:the\s+)?"
                     r"(?:annual\s+report|exhibit\s+13)", re.I)  # fmt: skip
-
-
-def _span_text(lines: list[str], span: tuple[int, int]) -> str:
-    return "\n".join(lines[span[0] : span[1]])
 
 
 def parse_filing(form: str, docs: list[dict]) -> dict:

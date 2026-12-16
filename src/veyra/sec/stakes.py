@@ -435,16 +435,9 @@ def downloaded() -> list[Path]:
     return sorted(DOCS_DIR.glob("*/*.txt.gz"))
 
 
-def read_doc(accn: str) -> str:
-    with gzip.open(doc_path(accn), "rb") as fh:
-        return fh.read().decode("utf-8", errors="replace")
-
-
 # --------------------------------------------------------------------------------------------
 # Parse: header, documents, cover pages, Item 4
 # --------------------------------------------------------------------------------------------
-
-_HDR_FIELD = re.compile(r"^\s*([A-Z][A-Z \-/]+?):\s*(.*?)\s*$", re.M)
 
 
 def split_submission(text: str) -> tuple[str, list[tuple[str, str]]]:
