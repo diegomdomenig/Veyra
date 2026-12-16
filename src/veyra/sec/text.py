@@ -173,7 +173,7 @@ def member_years() -> pl.DataFrame:
     from veyra.sec import ciks as sec_ciks
 
     u = pl.read_parquet(
-        config.DATA_DIR / "universe" / "top1000.parquet",
+        config.universe_path(),
         columns=["security_id", "effective_start", "member"],
     ).filter(pl.col("member"))
     sc = pl.read_parquet(sec_ciks.PATH, columns=["security_id", "cik"])
@@ -889,7 +889,7 @@ def coverage() -> pl.DataFrame:
     from veyra.sec import ciks as sec_ciks
 
     u = pl.read_parquet(
-        config.DATA_DIR / "universe" / "top1000.parquet",
+        config.universe_path(),
         columns=["security_id", "effective_start", "member"],
     ).filter(pl.col("member"))
     mem = u.select("security_id", pl.col("effective_start").dt.year().alias("year")).unique()

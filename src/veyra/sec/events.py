@@ -1116,7 +1116,7 @@ def load(event_types: list[str] | None = None, since: date | None = None) -> pl.
 def member_events(ev: pl.DataFrame) -> pl.DataFrame:
     """Rows of ``ev`` whose security is a universe member on the ``known`` session."""
     u = pl.read_parquet(
-        config.DATA_DIR / "universe" / "top1000.parquet",
+        config.universe_path(),
         columns=["security_id", "effective_start", "effective_end", "member"],
     )
     u = u.filter(pl.col("member")).drop("member")  # fmt: skip
@@ -1140,7 +1140,7 @@ def coverage(ev: pl.DataFrame) -> pl.DataFrame:
     """Per year: share of universe member-months with at least one event, and with an
     8-K item, a 13D/13G and a known acceptance time."""
     u = pl.read_parquet(
-        config.DATA_DIR / "universe" / "top1000.parquet",
+        config.universe_path(),
         columns=["security_id", "effective_start", "member"],
     )
     u = u.filter(pl.col("member")).select("security_id", pl.col("effective_start").alias("m"))

@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 
 RAW = config.RAW_DIR / "links"
 CLEAN = config.DATA_DIR / "clean" / "links"
-UNIVERSE_PATH = config.DATA_DIR / "universe" / "top1000.parquet"
+UNIVERSE_PATH = config.universe_path()
 SECURITY_CIKS_PATH = config.DATA_DIR / "clean" / "sec" / "security_ciks.parquet"
 USER_AGENT = "Veyra-research/0.1"
 

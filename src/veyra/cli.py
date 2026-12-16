@@ -59,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     uni = sub.add_parser("universe", help="build the point-in-time monthly top-N universe")
-    uni.add_argument("--size", type=int, default=1000)
+    uni.add_argument("--size", type=int, default=config.UNIVERSE_SIZE)
     uni.add_argument("--buffer", type=int, default=None, help="default: 1.2 x size")
     uni.add_argument(
         "--check",

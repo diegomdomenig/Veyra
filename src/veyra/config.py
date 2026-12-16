@@ -16,10 +16,25 @@ DATA_DIR = Path(os.environ.get("VEYRA_DATA_DIR", PROJECT_ROOT / "data"))
 RAW_DIR = DATA_DIR / "raw"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 
-# The 2022+ holdout is sealed unless VEYRA_HOLDOUT=open. Open mode extends the research panel
-# to HOLDOUT_END and must run on its own data root (VEYRA_DATA_DIR, e.g. data/ho_root, whose
-# raw/clean/universe link to data/), so no cache, score or registry built on the longer panel
-# can mix with the sealed ones; its reports go to reports/holdout/.
+# Research universe: the point-in-time top-N US common stocks by dollar volume (top 1000 until
+# 2026-12-16, then top 2000). Every fetcher and builder scoped to "universe members" reads the
+# file for this size; the 1000 file is kept for the earlier work (git tag u1000-final).
+UNIVERSE_SIZE = int(os.environ.get("VEYRA_UNIVERSE_SIZE", "2000"))
+
+
+def universe_path(size: int | None = None) -> Path:
+    return DATA_DIR / "universe" / f"top{size or UNIVERSE_SIZE}.parquet"
+
+
+# Research windows (decided 2026-12-16): in-sample 2012 to the end of 2023, with walk-forward
+# validation inside it; 2024 onwards is the holdout. (The top-1000 work, git tag u1000-final,
+# sealed 2022 onwards and used 2020-2021 as a pseudo-holdout.)
+SEALED_END = date(2023, 12, 31)  # last date research may read
+HOLDOUT_START = date(2024, 1, 2)  # first session of the holdout
+# The holdout is sealed unless VEYRA_HOLDOUT=open. Open mode extends the research panel to
+# HOLDOUT_END and must run on its own data root (VEYRA_DATA_DIR, whose raw/clean/universe link
+# to data/), so no cache, score or registry built on the longer panel can mix with the sealed
+# ones; its reports go to reports/holdout/.
 HOLDOUT_OPEN = os.environ.get("VEYRA_HOLDOUT", "") == "open"
 HOLDOUT_END = date(2026, 12, 31)
 if HOLDOUT_OPEN:

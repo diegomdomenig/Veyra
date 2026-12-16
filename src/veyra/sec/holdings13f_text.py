@@ -1444,7 +1444,7 @@ def summary() -> dict[str, pl.DataFrame]:
 def coverage_by_year() -> pl.DataFrame:
     """Share of universe member-months whose security appears in at least one original
     13F-HR position of the latest report quarter ended before the month starts."""
-    u = pl.read_parquet(config.DATA_DIR / "universe" / "top1000.parquet",
+    u = pl.read_parquet(config.universe_path(),
                         columns=["effective_start", "security_id", "member"])  # fmt: skip
     u = u.filter("member").with_columns(
         (pl.col("effective_start").dt.month_start() - pl.duration(days=1)).alias("d")

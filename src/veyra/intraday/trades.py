@@ -59,20 +59,20 @@ log = logging.getLogger(__name__)
 
 PREFIX = "us_stocks_sip/trades_v1"
 OUT_DIR = config.DATA_DIR / "clean" / "intraday" / "trades"
-HOLDOUT_START_YEAR = 2022
+# parts_holdout/ holds 2022 onwards: the holdout start when the trades were built. It is only
+# a folder now; the seal is HOLDOUT_START_YEAR (config.HOLDOUT_START, 2024 since 2026-12-16).
+STORAGE_SPLIT_YEAR = 2022
+HOLDOUT_START_YEAR = config.HOLDOUT_START.year
 MAX_GETS = 6
 FEATURE_VERSION = "1"
 FLUSH_ROWS = 300_000
 BLOCK_SIZE = 16 << 20
 
-# Research years first (2019 back to 2012, then 2020-2021), then early history, then the
-# sealed holdout.
+# Research years first (2023 back to 2012), then early history, then the sealed holdout.
 PRIORITY_YEARS: tuple[int, ...] = (
-    *range(2019, 2011, -1),
-    2020,
-    2021,
+    *range(2023, 2011, -1),
     *range(2011, 2003, -1),
-    *range(2022, 2027),
+    *range(2024, 2027),
 )
 
 CSV_COLUMNS = {
@@ -107,7 +107,7 @@ def day_key(d: date) -> str:
 
 
 def parts_dir(year: int, root: Path = OUT_DIR) -> Path:
-    return root / ("parts_holdout" if year >= HOLDOUT_START_YEAR else "parts") / str(year)
+    return root / ("parts_holdout" if year >= STORAGE_SPLIT_YEAR else "parts") / str(year)
 
 
 def month_path(year: int, month: int, root: Path = OUT_DIR) -> Path:
@@ -603,8 +603,8 @@ def _log(s: dict[str, Any], elapsed: float, total: int) -> None:
 
 
 def scan(years: Sequence[int] | None = None, root: Path = OUT_DIR) -> pl.LazyFrame:
-    """Lazy view over the research parts: sessions before 2022, and the holdout parts too
-    when the holdout is open (``config.HOLDOUT_OPEN``)."""
+    """Lazy view over the research parts: sessions before ``HOLDOUT_START_YEAR``, and the
+    holdout years too when the holdout is open (``config.HOLDOUT_OPEN``)."""
     stop = config.HOLDOUT_END.year + 1 if config.HOLDOUT_OPEN else HOLDOUT_START_YEAR
     files = sorted(
         f
@@ -618,8 +618,14 @@ def scan(years: Sequence[int] | None = None, root: Path = OUT_DIR) -> pl.LazyFra
 
 
 def scan_holdout(root: Path = OUT_DIR) -> pl.LazyFrame:
-    """The sealed 2022+ parts. Not for research."""
-    return pl.scan_parquet(root / "parts_holdout" / "*" / "*.parquet")
+    """The sealed parts (``HOLDOUT_START_YEAR`` on). Not for research."""
+    files = sorted(
+        f
+        for d in (root / "parts_holdout").glob("*")
+        if d.name.isdigit() and int(d.name) >= HOLDOUT_START_YEAR
+        for f in d.glob("*.parquet")
+    )
+    return pl.scan_parquet(files) if files else pl.LazyFrame(schema=TF.FEATURE_SCHEMA)
 
 
 def status(root: Path = OUT_DIR) -> pl.DataFrame:

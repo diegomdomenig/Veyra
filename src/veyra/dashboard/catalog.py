@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from veyra import config
+
 # (short label, full note)
 MASSIVE = (
     "Individual-use licence",
@@ -63,13 +65,13 @@ DATASETS: tuple[Dataset, ...] = (
         ("clean/bars/*/*.parquet",), "date", licence=MASSIVE, module="veyra.clean.prices",
     ),
     Dataset(
-        "universe", "Top-1000 universe", "Market data",
-        "The monthly point-in-time universe: the 1,000 largest US common stocks by dollar "
-        "volume, with no ADRs, REITs or MLPs. Both share classes are kept, but pairs use one "
+        "universe", f"Top-{config.UNIVERSE_SIZE} universe", "Market data",
+        f"The monthly point-in-time universe: the {config.UNIVERSE_SIZE:,} largest US common "
+        "stocks by dollar volume, with no ADRs, REITs or MLPs. Both share classes are kept, but pairs use one "
         "line per company.",
         "Built from daily prices and the security master",
         "Formed on the last session of each month, effective the next month.",
-        ("universe/top1000.parquet",), "formation_date", module="veyra.universe",
+        (f"universe/top{config.UNIVERSE_SIZE}.parquet",), "formation_date", module="veyra.universe",
         where="member",
     ),
     Dataset(

@@ -1,4 +1,4 @@
-"""The 2022+ holdout switch (VEYRA_HOLDOUT=open): checked in fresh interpreters, since the
+"""The 2024+ holdout switch (VEYRA_HOLDOUT=open): checked in fresh interpreters, since the
 settings are read once at import."""
 
 import os
@@ -10,7 +10,8 @@ from veyra import config
 from veyra.research import panel as P, ph
 from veyra.intraday import trades
 print(config.HOLDOUT_OPEN, P.DEV_END, P.LAST_MONTH_END, ph.HARD_STOP, sorted(P.WINDOWS),
-      config.REPORTS_DIR.name)
+      config.REPORTS_DIR.name, trades.HOLDOUT_START_YEAR, trades.parts_dir(2022).parent.name,
+      config.UNIVERSE_SIZE)
 """
 
 
@@ -23,8 +24,8 @@ def _run(env_extra: dict) -> subprocess.CompletedProcess:
 def test_sealed_by_default():
     r = _run({})
     assert r.returncode == 0, r.stderr
-    assert r.stdout.split() == ["False", "2021-12-31", "2021-11-30", "2022-01-01", "['is',",
-                                "'ph']", "reports"]  # fmt: skip
+    assert r.stdout.split() == ["False", "2023-12-31", "2023-11-30", "2024-01-01", "['is']",
+                                "reports", "2024", "parts_holdout", "2000"]  # fmt: skip
 
 
 def test_open_needs_its_own_data_root():
@@ -36,4 +37,4 @@ def test_open_moves_the_panel_end_the_guard_and_the_reports(tmp_path):
     r = _run({"VEYRA_HOLDOUT": "open", "VEYRA_DATA_DIR": str(tmp_path)})
     assert r.returncode == 0, r.stderr
     assert r.stdout.split() == ["True", "2026-12-31", "2026-11-30", "2027-01-01", "['ho',",
-                                "'is',", "'ph']", "holdout"]  # fmt: skip
+                                "'is']", "holdout", "2024", "parts_holdout", "2000"]  # fmt: skip

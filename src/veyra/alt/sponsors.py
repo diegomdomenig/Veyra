@@ -747,16 +747,14 @@ def _single_ok(ws: list[str]) -> bool:
 
 
 def universe_ids() -> list[str]:
-    u = pl.read_parquet(
-        config.DATA_DIR / "universe" / "top1000.parquet", columns=["security_id", "member"]
-    )
+    u = pl.read_parquet(config.universe_path(), columns=["security_id", "member"])
     return sorted(u.filter(pl.col("member"))["security_id"].unique().to_list())
 
 
 def _security_names(ids: list[str]) -> pl.DataFrame:
     """(key, security_id, valid_from, valid_to, source) for every name of ``ids``."""
     u = pl.read_parquet(
-        config.DATA_DIR / "universe" / "top1000.parquet",
+        config.universe_path(),
         columns=["security_id", "effective_start", "effective_end", "name", "pit_name"],
     ).filter(pl.col("security_id").is_in(ids))
     tm = pl.read_parquet(config.DATA_DIR / "clean" / "ticker_map.parquet").filter(
@@ -1024,7 +1022,7 @@ def coverage(df: pl.DataFrame, date_col: str = "known", health_only: bool = Fals
     row of ``df`` dated in that year: year, members, covered, share. ``health_only``
     restricts members to pharma, biotech and medical-device SIC codes."""
     u = pl.read_parquet(
-        config.DATA_DIR / "universe" / "top1000.parquet",
+        config.universe_path(),
         columns=["security_id", "effective_start", "member", "sic_code"],
     ).filter(pl.col("member"))
     if health_only:

@@ -527,7 +527,7 @@ def _auction_closes() -> pl.DataFrame | None:
 
 
 def _holdout_auctions(T) -> pl.LazyFrame | None:  # noqa: N803
-    return T.scan_holdout() if any((T.OUT_DIR / "parts_holdout").glob("*/*.parquet")) else None
+    return T.scan_holdout()
 
 
 def _fix_from_auction(df: pl.DataFrame, auctions: pl.DataFrame | None) -> pl.DataFrame:

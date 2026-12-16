@@ -559,7 +559,7 @@ def _d(s: str | None) -> date | None:
 def build_index() -> pl.DataFrame:
     """Every (security, name key, first, last) of ever-eligible universe securities."""
     u = pl.read_parquet(
-        config.DATA_DIR / "universe" / "top1000.parquet",
+        config.universe_path(),
         columns=["security_id", "effective_start", "effective_end", "name", "pit_name",
                  "eligible", "member", "adv", "cik"],
     )  # fmt: skip

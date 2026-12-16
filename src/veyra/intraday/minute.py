@@ -69,8 +69,8 @@ ETF_TICKERS: tuple[str, ...] = (
 
 # Research window first, then the (sealed) holdout, then early history.
 PRIORITY_YEARS: tuple[int, ...] = (
-    *range(2012, 2022),
-    *range(2022, 2027),
+    *range(2012, 2024),
+    *range(2024, 2027),
     *range(2004, 2012),
 )
 

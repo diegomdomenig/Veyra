@@ -41,11 +41,11 @@ from veyra import config
 from veyra.research import panel as P
 
 IS_START = P.IS_START  # 2012-01-03, first in-sample session
-IS_END = P.IS_END  # 2019-12-31
+IS_END = P.IS_END  # 2023-12-31
 PH_START = P.PH_START  # 2020-01-02, first PH session (2020-01-01 is a holiday)
 PH_END = P.PH_END  # 2021-12-31
-SEALED_STOP = date(2022, 1, 1)
-# Nothing on or after HARD_STOP is ever read: 2022-01-01, or after the holdout end when the
+SEALED_STOP = date(P.SEALED_END.year + 1, 1, 1)
+# Nothing on or after HARD_STOP is ever read: 2024-01-01, or after the holdout end when the
 # holdout is open (config.HOLDOUT_OPEN, its own data root).
 HARD_STOP = date(P.DEV_END.year + 1, 1, 1) if config.HOLDOUT_OPEN else SEALED_STOP
 PH_YEARS = (2020, 2021)
@@ -197,7 +197,7 @@ def _date_expr(col: str, dtype) -> pl.Expr:
     raise TypeError(f"column {col!r} is {dtype}, not a date or datetime")
 
 
-def clip(x, name: str = "ph", col: str = "date", start: date | None = None):
+def clip(x, name: str = "is", col: str = "date", start: date | None = None):
     """``x`` restricted to the window ``name``, from ``start`` (default: the window's first
     date; pass an earlier one for look-back history) to the window's last date.
 

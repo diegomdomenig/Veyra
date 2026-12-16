@@ -356,7 +356,7 @@ QUARTER_ENDS = ("03-31", "06-30", "09-30", "12-31")
 
 def candidate_ids() -> list[str]:
     """Securities we map to: every security that was ever a universe member."""
-    u = pl.read_parquet(config.DATA_DIR / "universe" / "top1000.parquet",
+    u = pl.read_parquet(config.universe_path(),
                         columns=["security_id", "member"])  # fmt: skip
     return sorted(u.filter("member")["security_id"].unique().to_list())
 

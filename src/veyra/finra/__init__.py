@@ -42,7 +42,7 @@ log = logging.getLogger(__name__)
 RAW_DIR = config.RAW_DIR / "finra"
 CLEAN_DIR = config.DATA_DIR / "clean" / "finra"
 TICKER_MAP = config.DATA_DIR / "clean" / "ticker_map.parquet"
-UNIVERSE = config.DATA_DIR / "universe" / "top1000.parquet"
+UNIVERSE = config.universe_path()
 
 USER_AGENT = "Veyra research client"
 RETRY_STATUS = {429, 500, 502, 503, 504}

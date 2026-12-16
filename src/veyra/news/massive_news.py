@@ -70,7 +70,7 @@ CLEAN_DIR = config.DATA_DIR / "clean" / "news"
 ARTICLES_PATH = CLEAN_DIR / "massive_articles.parquet"
 TICKERS_PATH = CLEAN_DIR / "massive_article_tickers.parquet"
 TICKER_MAP_PATH = config.DATA_DIR / "clean" / "ticker_map.parquet"
-UNIVERSE_PATH = config.DATA_DIR / "universe" / "top1000.parquet"
+UNIVERSE_PATH = config.universe_path()
 
 HISTORY_START = date(2016, 6, 1)  # earliest article is 2016-06-22
 PAGE_LIMIT = 1000  # API maximum

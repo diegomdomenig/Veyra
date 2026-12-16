@@ -163,7 +163,7 @@ def edgar_names(ciks: list[str], workers: int = 8) -> dict[str, list[str]]:
 
 def _members() -> list[str]:
     """Securities that were ever universe members: the only ones fundamentals are used for."""
-    u = pl.read_parquet(config.DATA_DIR / "universe" / "top1000.parquet",
+    u = pl.read_parquet(config.universe_path(),
                         columns=["security_id", "member"])  # fmt: skip
     return u.filter(pl.col("member"))["security_id"].unique().to_list()
 

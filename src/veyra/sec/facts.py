@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 SEC_RAW = config.RAW_DIR / "sec"
 FACTS_DIR = SEC_RAW / "companyfacts"
 MANIFEST = SEC_RAW / "companyfacts_manifest.parquet"
-UNIVERSE = config.DATA_DIR / "universe" / "top1000.parquet"
+UNIVERSE = config.universe_path()
 
 
 def universe_ciks() -> list[str]:

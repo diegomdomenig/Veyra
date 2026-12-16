@@ -24,20 +24,24 @@ from veyra.clean import identity, prices
 log = logging.getLogger(__name__)
 
 DEV_START = date(2005, 1, 3)  # first session with a universe (formed 2004-12-31)
-SEALED_END = date(2021, 12, 31)  # last session before the holdout (Phase 4 development period)
-HOLDOUT_START = date(2022, 1, 3)  # first session of the holdout
+SEALED_END = config.SEALED_END  # last session before the holdout (2023-12-31 since 2026-12-16)
+HOLDOUT_START = config.HOLDOUT_START  # first session of the holdout (2024-01-02)
 # The panel's last session: SEALED_END, or the holdout end in open mode (config.HOLDOUT_OPEN).
 DEV_END = config.HOLDOUT_END if config.HOLDOUT_OPEN else SEALED_END
 # Last month end whose monthly data builders may use (the panel's last November).
 LAST_MONTH_END = date(DEV_END.year, 11, 30)
 
-# Alpha research windows (decided 2026-12-10). Earlier sessions are only used as look-back
-# history for signals; results are never reported on them.
-IS_START = date(2012, 1, 3)  # in-sample: exploration and tuning
-IS_END = date(2019, 12, 31)
-PH_START = date(2020, 1, 2)  # pseudo-holdout: opened only for finalists
+# Alpha research windows (decided 2026-12-16). Earlier sessions are only used as look-back
+# history for signals; results are never reported on them. Model selection inside the
+# in-sample window is by walk-forward validation; there is no separate pseudo-holdout.
+IS_START = date(2012, 1, 3)  # in-sample: exploration, tuning, walk-forward validation
+IS_END = SEALED_END
+# The 2020-2021 pseudo-holdout of the top-1000 work (2026-12-10 to 12-14) is inside the
+# in-sample window now. Its bounds stay for the historical PH modules and logs, which refuse
+# to run because "ph" is no longer a window.
+PH_START = date(2020, 1, 2)
 PH_END = date(2021, 12, 31)
-WINDOWS = {"is": (IS_START, IS_END), "ph": (PH_START, PH_END)}
+WINDOWS = {"is": (IS_START, IS_END)}
 if config.HOLDOUT_OPEN:
     WINDOWS["ho"] = (HOLDOUT_START, DEV_END)  # holdout: strategy test runs only, logged
 
@@ -222,9 +226,7 @@ def _session_vwap(ids: list[str], first: date, last: date, end: date | None) -> 
 
     frames = [tr.scan()]  # includes the holdout parts when the holdout is open
     if (end is None or end.year >= tr.HOLDOUT_START_YEAR) and not config.HOLDOUT_OPEN:
-        holdout = tr.OUT_DIR / "parts_holdout"
-        if any(holdout.glob("*/*.parquet")):
-            frames.append(tr.scan_holdout())
+        frames.append(tr.scan_holdout())
     return (
         pl.concat([f.select("security_id", "session_date", "vwap") for f in frames])
         .filter(

@@ -147,7 +147,7 @@ log = logging.getLogger(__name__)
 
 RAW = config.RAW_DIR / "alt" / "wikipedia"
 CLEAN = config.DATA_DIR / "clean" / "alt" / "wikipedia"
-UNIVERSE = config.DATA_DIR / "universe" / "top1000.parquet"
+UNIVERSE = config.universe_path()
 TICKER_MAP = config.DATA_DIR / "clean" / "ticker_map.parquet"
 SECURITY_MASTER = config.DATA_DIR / "clean" / "security_master.parquet"
 SECURITY_CIKS = config.DATA_DIR / "clean" / "sec" / "security_ciks.parquet"

@@ -18,7 +18,7 @@ Eligibility at formation:
 - no ``ret_suspect`` bar in the last 60 sessions (an unexplained >5x move).
 
 Selection keeps the size fixed while limiting turnover: a member stays while it ranks within
-``buffer`` (1200); the remaining seats go to the best-ranked non-members.
+``buffer`` (1.2 x size); the remaining seats go to the best-ranked non-members.
 """
 
 from __future__ import annotations
@@ -39,8 +39,8 @@ log = logging.getLogger(__name__)
 
 UNIVERSE_DIR = config.DATA_DIR / "universe"
 
-SIZE = 1000
-BUFFER = 1200
+SIZE = config.UNIVERSE_SIZE
+BUFFER = round(1.2 * SIZE)
 TYPES = ("CS",)
 MIN_PRICE = 5.0
 ADV_WINDOW = 60  # sessions
@@ -84,7 +84,7 @@ CORPORATION_NAME = r"(?i)\b(?:INC|INCORPORATED|CORP|CORPORATION|PLC|LTD|LIMITED|
 
 
 def path(size: int = SIZE) -> Path:
-    return UNIVERSE_DIR / f"top{size}.parquet"
+    return config.universe_path(size)
 
 
 # --------------------------------------------------------------------------- formation dates

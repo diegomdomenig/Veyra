@@ -56,7 +56,7 @@ OUT_DIR = config.DATA_DIR / "clean" / "intraday"
 PARTS_DIR = OUT_DIR / "parts"
 FEATURES = OUT_DIR / "daily_features.parquet"
 FEATURES_HOLDOUT = OUT_DIR / "daily_features_holdout.parquet"
-HOLDOUT_START_YEAR = 2022
+HOLDOUT_START_YEAR = config.HOLDOUT_START.year
 WINDOW_MIN = 30
 
 

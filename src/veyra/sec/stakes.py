@@ -221,7 +221,7 @@ def membership_windows() -> pl.DataFrame:
 
     mem = (
         pl.read_parquet(
-            config.DATA_DIR / "universe" / "top1000.parquet",
+            config.universe_path(),
             columns=["security_id", "effective_start", "effective_end", "member"],
         )
         .filter("member")
