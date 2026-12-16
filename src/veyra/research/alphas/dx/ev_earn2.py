@@ -107,7 +107,7 @@ E.register(
 
 def _ea8(p, c, w):
     return E.bars(
-        p, E.cached(p, f"ea8_premium_w{w}_v1", lambda: R.premium_panel(p, _ea(c), int(w)))
+        p, E.cached(p, f"ea8_premium_w{w}_v2", lambda: R.premium_panel(p, _ea(c), int(w)))
     )
 
 

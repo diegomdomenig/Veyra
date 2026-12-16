@@ -400,6 +400,24 @@ def test_expected_overdue_premium():
     assert np.nonzero(pr)[0].tolist() == list(range(x - 5, x + 2))
 
 
+def test_premium_and_runup_ignore_releases_after_t():
+    """EA8 / EA9 hold a name before its expected date; an early release cancels that date
+    only from the session it is known (it used to cancel the whole window in advance)."""
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=400, N=1, start="2015-01-05")
+    ea = np.zeros((p.T, 1))
+    ea[10, 0] = 1
+    ds = p.dates.astype("datetime64[D]")
+    x = int(np.searchsorted(ds, ds[10] + np.timedelta64(364, "D")))
+    ea[x - 3, 0] = 1  # released 3 sessions early
+    assert not R.expected_rows(ea, p)[x, 0]  # the expected date itself is cancelled
+    pr = R.premium_panel(p, ea, w=5)[:, 0]
+    assert np.nonzero(pr)[0].tolist() == [x - 5, x - 4]
+    pre = R.expected_ahead(ea, p, 1, 5)[:, 0]
+    assert np.nonzero(pre)[0].tolist() == [x - 5, x - 4]
+
+
 def test_resid_events_only_touches_event_names():
     from veyra.research.alphas.dx import _ev_common as E
 

@@ -409,21 +409,36 @@ def gm_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
 # --------------------------------------------------------------------------- EA7 / EA8
 
 
+def expected_ahead(ea: np.ndarray, p, lo: int, hi: int, slack: int = 10) -> np.ndarray:
+    """(T, N) bool: row t has an expected release date x in [t + lo, t + hi] (x = the first
+    session on or after a release's date + 364 days) and the name has not released in rows
+    x - ``slack`` .. min(x - 1, t). Only releases known by t's close cancel an expected date:
+    an early release after t must not (that would read the future)."""
+    e = np.nan_to_num(ea) > 0
+    T, N = e.shape
+    ses = p.dates.astype("datetime64[D]")
+    marks = np.zeros(e.shape, bool)
+    r, j = np.nonzero(e)
+    x = np.searchsorted(ses, ses[r] + np.timedelta64(364, "D"))
+    ok = x < T
+    marks[x[ok], j[ok]] = True
+    cum = np.vstack([np.zeros((1, N), np.int64), np.cumsum(e, axis=0)])  # releases in rows < i
+    t = np.arange(T)
+    out = np.zeros(e.shape, bool)
+    for d in range(lo, hi + 1):
+        ts = t[(t + d >= 0) & (t + d < T)]
+        xs = ts + d
+        a = np.maximum(xs - slack, 0)
+        b = np.maximum(np.minimum(xs, ts + 1), a)  # rows a .. b-1
+        out[ts] |= marks[xs] & (cum[b] == cum[a])
+    return out
+
+
 def expected_rows(ea: np.ndarray, p, slack: int = 10) -> np.ndarray:
     """(T, N) bool: session t is the expected date of a release, i.e. the first session on or
     after (a release's date + 364 days), unless the name already released in the ``slack``
     sessions before t."""
-    e = np.nan_to_num(ea) > 0
-    ses = p.dates.astype("datetime64[D]")
-    out = np.zeros(e.shape, bool)
-    r, j = np.nonzero(e)
-    x = np.searchsorted(ses, ses[r] + np.timedelta64(364, "D"))
-    ok = x < p.T
-    out[x[ok], j[ok]] = True
-    rec = E.box(e.astype(np.float64), slack) > 0  # released in rows t-slack+1..t
-    prev = np.zeros_like(rec)
-    prev[1:] = rec[:-1]
-    return out & ~prev
+    return expected_ahead(ea, p, 0, 0, slack)
 
 
 def overdue_panel(p, ea: np.ndarray, k: int, cap: int = 30) -> np.ndarray:
@@ -444,14 +459,9 @@ def overdue_panel(p, ea: np.ndarray, k: int, cap: int = 30) -> np.ndarray:
 
 def premium_panel(p, ea: np.ndarray, w: int) -> np.ndarray:
     """EA8: (T, N) +1 from w sessions before an expected date through the session after it
-    (only names that did not release in the ``slack`` sessions before; the window stops at
+    (until a release in the ``slack`` sessions before the date is known; the window stops at
     the session after the actual release)."""
-    exp = expected_rows(ea, p).astype(np.float64)
-    T = exp.shape[0]
-    # rows t with an expected date in [t - 1, t + w]: shift the expected marks back by w
-    fut = np.zeros_like(exp)
-    fut[: T - w] = exp[w:] if w > 0 else exp
-    live = E.box(fut, w + 2) > 0
+    live = expected_ahead(ea, p, -1, w)  # an expected date in [t - 1, t + w]
     e = (np.nan_to_num(ea) > 0).astype(np.float64)
     # stop from the second session after a release (a release in rows t-w-3 .. t-2)
     sh = np.zeros_like(e)
