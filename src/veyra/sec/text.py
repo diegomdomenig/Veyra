@@ -169,7 +169,7 @@ def cik_windows() -> pl.DataFrame:
 
 
 def member_years() -> pl.DataFrame:
-    """(cik, year): years a CIK's security was a top-1000 member (for download priority)."""
+    """(cik, year): years a CIK's security was a universe member (for download priority)."""
     from veyra.sec import ciks as sec_ciks
 
     u = pl.read_parquet(
@@ -187,10 +187,11 @@ def member_years() -> pl.DataFrame:
 
 
 def priority_expr() -> pl.Expr:
-    """1: 10-K; 2: 8-K earnings releases 2012-2019; 3: 10-Q 2012-2019; 4: everything else."""
+    """1: 10-K; 2: 8-K earnings releases and 3: 10-Q of the in-sample years (2012 to
+    ``config.SEALED_END``); 4: everything else."""
     ft = pl.col("form_type")
     y = pl.col("filed").dt.year()
-    in_core = y.is_between(2012, 2019)
+    in_core = y.is_between(2012, config.SEALED_END.year)
     return (
         pl.when(ft == "10-K")
         .then(1)

@@ -2,7 +2,7 @@
 
 **Sources.**
 
-- ``data/clean/sec/filings.parquet`` (``veyra.sec.filings``): every filing of our ~2,700
+- ``data/clean/sec/filings.parquet`` (``veyra.sec.filings``): every filing of our
   security CIKs from their submissions pages, with the EDGAR acceptance time (UTC) and the
   8-K items. Complete from 2008 (older pages were not fetched).
 - The EDGAR quarterly full-index (``master.gz``, 2004 onward): every filing of every filer,
@@ -1203,7 +1203,7 @@ HEADER_PRIORITY = ("SC 13D", "SCHEDULE 13D", "SC TO-T", "DFAN14A", "PREC14A", "D
                    "SC 13E3", "SC 13G", "SCHEDULE 13G", "144", "SC TO-I", "SC 14D9")  # fmt: skip
 
 
-def header_queue(part: pl.DataFrame, ciks: set[str], holdout: date = date(2022, 1, 1)):
+def header_queue(part: pl.DataFrame, ciks: set[str], holdout: date = config.HOLDOUT_START):
     """(cik, accn) of unresolved filings, by ``HEADER_PRIORITY``, before ``holdout`` first
     and newest first within each block."""
     stem = pl.col("form").str.replace(r"/A$", "")

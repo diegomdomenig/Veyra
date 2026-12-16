@@ -24,7 +24,7 @@ import re
 
 import polars as pl
 
-from veyra import llm
+from veyra import config, llm
 from veyra.sec.text import SECTIONS_DIR
 
 RELEASE_WORDS = 600
@@ -32,7 +32,8 @@ RF_MIN_WORDS = 25
 RF_NEW_JACCARD = 0.5
 RF_BATCH = 20
 PLAN_WORDS = 1200
-YEARS = range(2011, 2022)
+YEARS = range(2011, config.SEALED_END.year + 1)  # sections read (one year of lead-in)
+UNIT_YEARS = range(2012, config.SEALED_END.year + 1)  # filing years of the units
 
 _PLAN = re.compile(
     r"(?i)capital expenditure|capital spending|capex|capital investment|purchases of property|"
@@ -41,7 +42,7 @@ _PLAN = re.compile(
 
 
 def _sections(form: str, section: str, years=YEARS) -> pl.LazyFrame:
-    """The section's rows from the yearly files; never a year from 2022 on (sealed)."""
+    """The section's rows from the yearly files; never a sealed year (``ph.HARD_STOP``)."""
     from veyra.research import ph
 
     years = [y for y in years if y < ph.HARD_STOP.year]
@@ -84,7 +85,7 @@ def _prior(df: pl.DataFrame, lo: int, hi: int) -> pl.DataFrame:
 # --------------------------------------------------------------------------- releases
 
 
-def release_units(years=range(2012, 2022)) -> pl.DataFrame:
+def release_units(years=UNIT_YEARS) -> pl.DataFrame:
     """uid, accn, security_id, filed, known, text (masked: CURRENT and PRIOR openings)."""
     df = (
         _sections("8-K", "EX-99", range(min(years) - 2, max(years) + 1))
@@ -171,7 +172,7 @@ def new_paragraphs(cur: str, prev: str | None) -> list[str]:
     return out
 
 
-def rf_units(years=range(2012, 2022)) -> pl.DataFrame:
+def rf_units(years=UNIT_YEARS) -> pl.DataFrame:
     """uid, accn, security_id, filed, known, n_new, n_paras, text (masked, numbered new
     paragraphs). Filings with no previous 10-K, or no new paragraph, have no unit."""
     df = _sections("10-K", "1A", range(min(years) - 2, max(years) + 1)).collect()
@@ -258,7 +259,7 @@ def plan_excerpt(t: str) -> str:
     return "\n\n".join(out)
 
 
-def plan_units(years=range(2012, 2022)) -> pl.DataFrame:
+def plan_units(years=UNIT_YEARS) -> pl.DataFrame:
     """uid, accn, security_id, form, filed, known, text (masked plan excerpt)."""
     parts = [_sections("10-K", "7", years).collect(), _sections("10-Q", "I-2", years).collect()]
     df = _with_securities(pl.concat(parts))
@@ -312,7 +313,7 @@ def units_path(name: str):
     return llm.ROOT / "units" / f"{name}.parquet"
 
 
-def build_units(name: str, years=range(2012, 2022)) -> pl.DataFrame:
+def build_units(name: str, years=UNIT_YEARS) -> pl.DataFrame:
     """Build and store the task's units (one year at a time, to bound memory)."""
     parts = [BUILDERS[name](range(y, y + 1)) for y in years]
     df = pl.concat([x for x in parts if x.height], how="diagonal_relaxed")
