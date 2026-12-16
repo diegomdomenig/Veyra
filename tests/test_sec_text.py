@@ -365,3 +365,31 @@ def test_feature_rows_compare_with_previous_same_type(tmp_path, monkeypatch):
     assert k2["prev_accn"] == "k1" and k2["d_headings"] == 2
     assert k2["jac_prev"] == pytest.approx(3 / 4) and k2["lm_negative"] == 1
     assert k2["cos_prev"] == pytest.approx(3 / (3**0.5 * 2))
+
+
+def test_submissions_page_is_fetched_once_and_cached(tmp_path, monkeypatch):
+    import json as _json
+
+    from veyra.sec import ciks, filings
+
+    monkeypatch.setattr(ciks, "SUBMISSIONS_DIR", tmp_path)
+    urls = []
+
+    class Client:
+        def get_bytes(self, url):
+            urls.append(url)
+            if url.endswith("CIK0000000001.json"):
+                recent = {"accessionNumber": ["a"], "filingDate": ["2015-01-02"],
+                          "reportDate": [""], "acceptanceDateTime": ["2015-01-02T21:00:00.000Z"],
+                          "form": ["8-K"], "items": ["2.02"]}  # fmt: skip
+                return _json.dumps({"name": "X", "filings": {"recent": recent}}).encode()
+            from veyra.sec.client import NotFound
+
+            raise NotFound(404, url)
+
+    rows = filings._rows(Client(), "0000000001")
+    assert [r["accessionNumber"] for r in rows] == ["a"]
+    assert ciks._fetch_names(Client(), "0000000001") == ["X"]  # from the cache
+    assert ciks.submissions_page(Client(), "CIK0000000002.json") == {}  # 404 cached as {}
+    assert ciks.submissions_page(Client(), "CIK0000000002.json.gz") == {}
+    assert len(urls) == 2 and urls[0].endswith("/submissions/CIK0000000001.json")

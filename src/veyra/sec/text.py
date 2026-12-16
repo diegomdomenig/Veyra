@@ -44,7 +44,7 @@ import re
 import threading
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import polars as pl
@@ -169,7 +169,7 @@ def cik_windows() -> pl.DataFrame:
 
 
 def member_years() -> pl.DataFrame:
-    """(cik, year): years a CIK's security was a top-1000 member (for download priority)."""
+    """(cik, year): years a CIK's security was a universe member (for download priority)."""
     from veyra.sec import ciks as sec_ciks
 
     u = pl.read_parquet(
@@ -187,10 +187,11 @@ def member_years() -> pl.DataFrame:
 
 
 def priority_expr() -> pl.Expr:
-    """1: 10-K; 2: 8-K earnings releases 2012-2019; 3: 10-Q 2012-2019; 4: everything else."""
+    """1: 10-K; 2: 8-K earnings releases and 3: 10-Q of the in-sample years (2012 to
+    ``config.SEALED_END``); 4: everything else."""
     ft = pl.col("form_type")
     y = pl.col("filed").dt.year()
-    in_core = y.is_between(2012, 2019)
+    in_core = y.is_between(2012, config.SEALED_END.year)
     return (
         pl.when(ft == "10-K")
         .then(1)
@@ -517,20 +518,12 @@ def fetch_ex13(workers: int = 6, max_rps: float = MAX_RPS) -> list[int]:
 # --------------------------------------------------------------------------- point in time
 
 
-def roll_to_session(d: pl.Expr) -> pl.Expr:
-    """A date, or the next NYSE session when it is not one."""
-    from veyra.qa.nyse_calendar import is_session, next_session
-
-    return d.map_elements(
-        lambda x: x if x is None or is_session(x) else next_session(x), return_dtype=pl.Date
-    )
-
-
 def with_known(df: pl.DataFrame) -> pl.DataFrame:
     """Add ``known``: acceptance (UTC; else the SGML header time, Eastern) on the same day
     before 15:30 Eastern, else the next day, rolled to a session; with no acceptance time,
-    the session after the filing date. Never before the filing date."""
-    from veyra.sec.filings import known_from
+    the session after the filing date. Never before the filing date
+    (``veyra.sec.events.known_expr``)."""
+    from veyra.sec.events import known_expr
 
     hdr = (
         pl.col("accepted_hdr")
@@ -539,14 +532,7 @@ def with_known(df: pl.DataFrame) -> pl.DataFrame:
         .dt.convert_time_zone("UTC")
     )
     df = df.with_columns(pl.coalesce(pl.col("accepted"), hdr).alias("accepted"))
-    raw = (
-        pl.when(pl.col("accepted").is_not_null())
-        .then(known_from(pl.col("accepted")))
-        .otherwise(pl.col("filed") + timedelta(days=1))
-    )
-    return df.with_columns(
-        roll_to_session(pl.max_horizontal(raw, pl.col("filed"))).alias("known")
-    ).drop("accepted_hdr")
+    return df.with_columns(known_expr().alias("known")).drop("accepted_hdr")
 
 
 # --------------------------------------------------------------------------- tables

@@ -252,34 +252,10 @@ def output_items(items: dict = ITEMS) -> list[str]:
 # --------------------------------------------------------------------------- 1. extract
 
 
-def _wanted(items: dict) -> dict[tuple[str, str], list[tuple[str, int, str]]]:
-    out: dict[tuple[str, str], list[tuple[str, int, str]]] = {}
-    for item, (_, tags) in items.items():
-        for prio, (tax, tag, unit) in enumerate(tags):
-            out.setdefault((tax, tag), []).append((item, prio, unit))
-    return out
-
-
 def parse_document(doc: dict, cik: str, items: dict = ITEMS) -> list[dict]:
     """Rows for the tags in ``items`` from one company-facts document (every filing of every
-    value, as ``fundamentals.parse_document`` does for its own items)."""
-    rows = []
-    facts = doc.get("facts") or {}
-    for (tax, tag), uses in _wanted(items).items():
-        node = (facts.get(tax) or {}).get(tag)
-        if not node:
-            continue
-        units = node.get("units") or {}
-        for item, prio, unit in uses:
-            for f in units.get(unit) or []:
-                if f.get("form") not in F.FORMS or f.get("val") is None:
-                    continue
-                rows.append(
-                    {"cik": cik, "item": item, "prio": prio, "tag": tag,
-                     "start": f.get("start"), "end": f["end"], "val": float(f["val"]),
-                     "form": f["form"], "accn": f.get("accn"), "filed": f["filed"]}
-                )  # fmt: skip
-    return rows
+    value: ``fundamentals.parse_document`` with this module's items)."""
+    return F.parse_document(doc, cik, items)
 
 
 def _parse_file(path: Path) -> pl.DataFrame:
@@ -397,18 +373,18 @@ def panel_arrays(p, items: list[str], fund: pl.DataFrame | None = None, ciks=Non
 
 # --------------------------------------------------------------------------- coverage
 
-COVERAGE_LAST = date(2019, 12, 31)  # research window: coverage never looks past this
+COVERAGE_LAST = config.SEALED_END  # research window: coverage never looks past this
 
 
 def coverage(
     fund: pl.DataFrame | None = None,
     items: list[str] | None = None,
     first_year: int = 2010,
-    last_year: int = 2019,
+    last_year: int = COVERAGE_LAST.year,
 ) -> pl.DataFrame:
     """Share of universe member-months with a value of each item, by year: at each monthly
     formation date, members whose latest available period (``fundamentals.asof``, the panel
-    rule, 500-day staleness) has a value. Dates after 2019-12-31 are never used."""
+    rule, 500-day staleness) has a value. Dates after ``COVERAGE_LAST`` are never used."""
     from veyra.sec import ciks as cik_hist
 
     last = min(date(last_year, 12, 31), COVERAGE_LAST)
@@ -532,7 +508,8 @@ def _pct(x: float) -> str:
 
 
 def write_report(path: Path | None = None) -> Path:
-    """Items x years coverage of universe member-months, 2010-2019, as markdown."""
+    """Items x years coverage of universe member-months, 2010 to ``COVERAGE_LAST``, as
+    markdown."""
     path = REPORT_PATH if path is None else path
     cov = coverage()
     ref = coverage(
@@ -565,7 +542,7 @@ def write_report(path: Path | None = None) -> Path:
         "formation date, every line of a company counted) whose latest available period, by "
         "the panel rule (`fundamentals.asof`: through each security's CIK history, missing "
         "once the period ended over 500 days earlier), has a value. Only dates up to "
-        "2019-12-31 are used. 2010-2011 are low for every note item because XBRL tagging of "
+        f"{COVERAGE_LAST} are used. 2010-2011 are low for every note item because XBRL tagging of "
         "the notes was phased in (detailed note tagging began in each filer's second XBRL "
         "year, 2010 to 2012 by filer size) and 2010 is also thin for the existing items.",
         "",

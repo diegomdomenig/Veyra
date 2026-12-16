@@ -2,7 +2,7 @@
 
 **Sources.**
 
-- ``data/clean/sec/filings.parquet`` (``veyra.sec.filings``): every filing of our ~2,700
+- ``data/clean/sec/filings.parquet`` (``veyra.sec.filings``): every filing of our
   security CIKs from their submissions pages, with the EDGAR acceptance time (UTC) and the
   8-K items. Complete from 2008 (older pages were not fetched).
 - The EDGAR quarterly full-index (``master.gz``, 2004 onward): every filing of every filer,
@@ -425,7 +425,7 @@ def fetch_headers(pairs: list[tuple[str, str]], client=None, flush_every: int = 
     """Fetch the headers of ``pairs`` (cik, accn) not yet cached. Resumable: the cache is
     written every ``flush_every`` filings; a filing without a header page is cached with
     no parties. Returns the number fetched."""
-    from veyra.sec.client import NotFound, SecClient
+    from veyra.sec.client import NotFound, SecClient, SecError
 
     have = set(load_headers()["accn"].to_list())
     done_empty = RAW_EVENTS / "headers_missing.txt"
@@ -457,6 +457,8 @@ def fetch_headers(pairs: list[tuple[str, str]], client=None, flush_every: int = 
                 (buf.append(df) if df.height else lost.append(accn))
             except NotFound:
                 lost.append(accn)
+            except SecError as e:  # a persistent 5xx after retries: skip, a rerun retries it
+                log.warning("headers: %s skipped (%s)", accn, e)
             if i % flush_every == 0:
                 flush()
                 log.info("headers: %d / %d", i, len(todo))
@@ -1203,7 +1205,7 @@ HEADER_PRIORITY = ("SC 13D", "SCHEDULE 13D", "SC TO-T", "DFAN14A", "PREC14A", "D
                    "SC 13E3", "SC 13G", "SCHEDULE 13G", "144", "SC TO-I", "SC 14D9")  # fmt: skip
 
 
-def header_queue(part: pl.DataFrame, ciks: set[str], holdout: date = date(2022, 1, 1)):
+def header_queue(part: pl.DataFrame, ciks: set[str], holdout: date = config.HOLDOUT_START):
     """(cik, accn) of unresolved filings, by ``HEADER_PRIORITY``, before ``holdout`` first
     and newest first within each block."""
     stem = pl.col("form").str.replace(r"/A$", "")

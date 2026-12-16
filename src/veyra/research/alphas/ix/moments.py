@@ -1,8 +1,8 @@
 """Realised moments of 5-minute returns (idea J16; Amaya, Christoffersen, Jacobs & Vasquez
 2015 for realised skewness). Returns are 5-minute log returns of bucket closes, bucket 0 from
 the official open (``veyra.research.intraday.features.ret5``); ``_e`` uses buckets up to 15:30
-(12:30 on early closes), ``_f`` the whole session. Bars exist for 2011-2021 only, so the
-signals are NaN on other rows. Findings: ``reports/intraday/ix.md``.
+(12:30 on early closes), ``_f`` the whole session. The signals are NaN in years without a
+built bar panel (``veyra.research.intraday.bars``). Findings: ``reports/intraday/ix.md``.
 """
 
 from veyra.research.alphas.ix._ix_sig import register

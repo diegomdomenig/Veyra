@@ -249,8 +249,9 @@ def targets(cands: pl.DataFrame, windows: pl.DataFrame, slack_days: int = 365) -
     13Gs), so it is not the subject; when the subject is ours too, its own page lists the
     accession as well. Filings whose candidate
     subject was a universe member on the filing date get tier 0, within ``slack_days`` of
-    membership tier 1, the rest are dropped. Priority: tier, then 2008-2021 before other
-    years, then 13D, 13G originals, 13G amendments."""
+    membership tier 1, the rest are dropped. Priority: tier, then 2008 to the end of the
+    in-sample window (``config.SEALED_END``) before other years, then 13D, 13G originals,
+    13G amendments."""
     c = cands.filter(pl.col("cik") != pl.col("accn").str.slice(0, 10))
     hit = (
         c.join(windows, left_on="cik", right_on="issuer_cik")
@@ -276,7 +277,7 @@ def targets(cands: pl.DataFrame, windows: pl.DataFrame, slack_days: int = 365) -
         .then(1)
         .otherwise(2)
     )
-    core = pl.col("filed").dt.year().is_between(2008, 2021)
+    core = pl.col("filed").dt.year().is_between(2008, config.SEALED_END.year)
     return (
         hit.group_by("accn")
         .agg(
@@ -435,16 +436,9 @@ def downloaded() -> list[Path]:
     return sorted(DOCS_DIR.glob("*/*.txt.gz"))
 
 
-def read_doc(accn: str) -> str:
-    with gzip.open(doc_path(accn), "rb") as fh:
-        return fh.read().decode("utf-8", errors="replace")
-
-
 # --------------------------------------------------------------------------------------------
 # Parse: header, documents, cover pages, Item 4
 # --------------------------------------------------------------------------------------------
-
-_HDR_FIELD = re.compile(r"^\s*([A-Z][A-Z \-/]+?):\s*(.*?)\s*$", re.M)
 
 
 def split_submission(text: str) -> tuple[str, list[tuple[str, str]]]:
@@ -1067,24 +1061,15 @@ def _accepted_utc(f: pl.DataFrame, cands: pl.DataFrame | None) -> pl.Expr:
 
 def add_known(f: pl.DataFrame, cands: pl.DataFrame | None = None) -> pl.DataFrame:
     """``accepted`` (UTC) and ``known``: the 15:30 rule on acceptance (never before the filing
-    date), rolled forward to a session; the session after the filing date without a time."""
-    from veyra.qa.nyse_calendar import is_session, next_session
-    from veyra.sec.filings import known_from
+    date), rolled forward to a session; the session after the filing date without a time
+    (``veyra.sec.events.known_expr``)."""
+    from veyra.sec.events import known_expr
 
     if cands is not None:
         acc = cands.select("accn", pl.col("accepted").alias("accepted_sub")).drop_nulls()
         f = f.join(acc.unique("accn"), on="accn", how="left")
     f = f.with_columns(_accepted_utc(f, cands).alias("accepted"))
-    f = f.with_columns(
-        pl.when(pl.col("accepted").is_not_null())
-        .then(pl.max_horizontal(known_from(pl.col("accepted")), pl.col("filed")))
-        .otherwise(pl.col("filed") + pl.duration(days=1))
-        .alias("_k")
-    )
-    days = f["_k"].unique().drop_nulls().to_list()
-    roll = {d: d if is_session(d) else next_session(d) for d in days}
-    f = f.with_columns(pl.col("_k").replace_strict(roll, default=None, return_dtype=pl.Date)
-                       .alias("known")).drop("_k")  # fmt: skip
+    f = f.with_columns(known_expr().alias("known"))
     return f.drop([c for c in ("accepted_sub",) if c in f.columns])
 
 

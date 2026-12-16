@@ -2,7 +2,8 @@
 
 **Which filings** (``targets``). Every 8-K and 8-K/A of a universe security (the companies
 with Jev identifier lists, ``veyra.news.jev_aliases``) whose EDGAR acceptance time falls in
-the regular session, 09:30-15:30 New York, on a weekday, 2012-2021. The filings and their
+the regular session, 09:30-15:30 New York, on a weekday, 2012 to the end of the in-sample
+window (``YEARS``). The filings and their
 acceptance times (UTC, true to the second) come from ``data/clean/sec/filings.parquet``
 (``veyra.sec.filings``); a CIK maps to a security inside the window it belonged to it
 (``veyra.sec.ciks.for_ids``). One row per (filing, security); ``report`` is EDGAR's "period of
@@ -56,19 +57,32 @@ MAX_RPS = 5.0
 KEEP_CHARS = 200_000
 TEXT_CHARS = 4000
 ITEM_CHARS = 1500
-YEARS = (2012, 2021)
+YEARS = (2012, config.SEALED_END.year)
 OPEN_MIN, CLOSE_MIN = 9 * 60 + 30, 15 * 60 + 30
 
 
-def targets(refresh: bool = False) -> pl.DataFrame:
-    if TARGETS.exists() and not refresh:
-        return pl.read_parquet(TARGETS)
+def cik_map() -> pl.DataFrame:
+    """(security_id, cik, lo, hi) of the securities with Jev identifier lists: each CIK's
+    filing-date bounds for that security (``ciks.for_ids``; null: open)."""
     from veyra.news import jev_aliases
 
     ids = sorted(jev_aliases.load())
     rows = [(sid, c, lo, hi) for sid, lst in zip(ids, K.for_ids(ids), strict=True)
             for c, lo, hi in lst]  # fmt: skip
-    m = pl.DataFrame(rows, schema=["security_id", "cik", "lo", "hi"], orient="row")
+    return pl.DataFrame(rows, schema=["security_id", "cik", "lo", "hi"], orient="row")
+
+
+def in_window(df: pl.DataFrame, m: pl.DataFrame) -> pl.DataFrame:
+    """Filings (``cik``, ``filed``) joined to ``cik_map`` rows whose bounds hold the filing."""
+    return df.join(m, on="cik").filter(
+        (pl.col("lo").is_null() | (pl.col("filed") >= pl.col("lo")))
+        & (pl.col("hi").is_null() | (pl.col("filed") <= pl.col("hi")))
+    )
+
+
+def targets(refresh: bool = False) -> pl.DataFrame:
+    if TARGETS.exists() and not refresh:
+        return pl.read_parquet(TARGETS)
     ny = pl.col("accepted").dt.convert_time_zone("America/New_York")
     hm = ny.dt.hour().cast(pl.Int32) * 60 + ny.dt.minute().cast(pl.Int32)
     fl = pl.read_parquet(config.DATA_DIR / "clean" / "sec" / "filings.parquet").filter(
@@ -78,11 +92,7 @@ def targets(refresh: bool = False) -> pl.DataFrame:
         & (ny.dt.weekday() <= 5)
     )
     out = (
-        fl.join(m, on="cik")
-        .filter(
-            (pl.col("lo").is_null() | (pl.col("filed") >= pl.col("lo")))
-            & (pl.col("hi").is_null() | (pl.col("filed") <= pl.col("hi")))
-        )
+        in_window(fl, cik_map())
         .select("security_id", "cik", "accn", "form", "items", "filed", "report", "accepted")
         .unique(["security_id", "accn"])
         .sort("accepted")
@@ -235,11 +245,17 @@ def item_text(body: str) -> str:
     return t.strip()
 
 
-def text_of(raw: dict, items: str | None) -> str:
-    main = next((d for d in raw["docs"] if (d.get("type") or "").upper().startswith("8-K")),
-                raw["docs"][0] if raw["docs"] else None)  # fmt: skip
-    ex = sorted((d for d in raw["docs"] if (d.get("type") or "").upper().startswith("EX-99")),
+def main_and_releases(docs: list[dict]) -> tuple[dict | None, list[dict]]:
+    """A kept 8-K's own document (else its first) and its EX-99 exhibits, by type."""
+    main = next((d for d in docs if (d.get("type") or "").upper().startswith("8-K")),
+                docs[0] if docs else None)  # fmt: skip
+    ex = sorted((d for d in docs if (d.get("type") or "").upper().startswith("EX-99")),
                 key=lambda d: d.get("type") or "")  # fmt: skip
+    return main, ex
+
+
+def text_of(raw: dict, items: str | None) -> str:
+    main, ex = main_and_releases(raw["docs"])
     parts = [f"Form 8-K current report. Items: {items or 'n/a'}."]
     if main is not None:
         parts.append(tidy(item_text(main.get("body") or ""))[:ITEM_CHARS])

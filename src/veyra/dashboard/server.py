@@ -1,7 +1,8 @@
 """A small local web server for the research dashboard (``veyra dashboard``).
 
 Binds to 127.0.0.1 only. ``GET /`` serves the page, ``GET /api/snapshot`` the last snapshot
-(built on first use), and ``POST /api/refresh`` rebuilds it from what is on disk.
+(built on first use), ``GET /api/alpha-map`` the alpha map (also built on first use), and
+``POST /api/refresh`` rebuilds both from what is on disk.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from veyra.dashboard import build
+from veyra.dashboard import alpha_map, build
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,10 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 self._json(build.load())
             return
+        if path == "/api/alpha-map":
+            with _lock:
+                self._json(alpha_map.load())
+            return
         name = "index.html" if path in ("/", "") else path.lstrip("/")
         f = (STATIC / name).resolve()
         if STATIC.resolve() not in f.parents or not f.is_file() or f.suffix not in TYPES:
@@ -60,6 +65,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with _lock:
                 snap = build.build()
+                alpha_map.build()
         except Exception as e:  # noqa: BLE001 - report the failure to the page
             log.exception("dashboard refresh failed")
             self._json({"error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)

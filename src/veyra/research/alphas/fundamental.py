@@ -196,4 +196,8 @@ def ea_return(p, c):
     age = _age(c.fund("earnings_ann"))  # 0 on the first session the announcement is known
     ex = p.ret - c.mkt[:, None]
     car = np.where(age == 1, ex + ops.delay(ex, 1), np.nan)
-    return np.where((age >= 1) & (age < EVENT_WINDOW), ops.ffill(car), np.nan)
+    # hold the return of this announcement (row t - age + 1), not the last finite one: a
+    # missing bar on that row must not bring back the previous quarter's return
+    ok = (age >= 1) & (age < EVENT_WINDOW)
+    row = np.arange(age.shape[0])[:, None] - np.where(ok, age, 1).astype(np.int64) + 1
+    return np.where(ok, np.take_along_axis(car, row, axis=0), np.nan)

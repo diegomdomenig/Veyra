@@ -12,8 +12,6 @@ from the session it is known by: the acceptance day if accepted before ``CUTOFF`
 
 from __future__ import annotations
 
-import gzip
-import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, time
@@ -22,7 +20,7 @@ import polars as pl
 
 from veyra import config
 from veyra.ingest.storage import write_parquet_atomic
-from veyra.sec.ciks import SUBMISSIONS_DIR
+from veyra.sec.ciks import submissions_page
 
 log = logging.getLogger(__name__)
 
@@ -34,31 +32,13 @@ EARNINGS_ITEM = "2.02"
 COLS = ("accessionNumber", "filingDate", "reportDate", "acceptanceDateTime", "form", "items")
 
 
-def _get(client, name: str) -> dict:
-    """A submissions document (main or extra page), from the cache or EDGAR."""
-    from veyra.sec.client import DATA_URL, NotFound
-
-    path = SUBMISSIONS_DIR / (name if name.endswith(".gz") else f"{name}.gz")
-    if not path.exists():
-        try:
-            body = client.get_bytes(f"{DATA_URL}/submissions/{name.removesuffix('.gz')}")
-        except NotFound:
-            body = b"{}"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_bytes(gzip.compress(body))
-        tmp.replace(path)
-    with gzip.open(path, "rb") as fh:
-        return json.loads(fh.read())
-
-
 def _rows(client, cik: str) -> list[dict]:
-    main = _get(client, f"CIK{cik}.json")
+    main = submissions_page(client, f"CIK{cik}.json")
     filings = main.get("filings") or {}
     blocks = [filings.get("recent") or {}]
     for f in filings.get("files") or []:
         if f.get("filingTo", "9999") >= PAGES_FROM.isoformat():
-            blocks.append(_get(client, f["name"]))
+            blocks.append(submissions_page(client, f["name"]))
     rows = []
     for b in blocks:
         n = len(b.get("form") or [])

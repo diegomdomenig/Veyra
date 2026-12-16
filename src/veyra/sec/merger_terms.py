@@ -3,7 +3,7 @@
 **Which filings** (``candidates``). Every 8-K whose items include 1.01 (``event_type ==
 "8k_1.01"`` in ``data/clean/sec/events.parquet``) and whose text is already on disk from the
 8-K fetchers (``data/raw/sec/eightk`` and ``data/raw/sec/eightk_overnight/8k``; only universe
-securities, 2012-2021, so far). Kept when the item 1.01 text names a merger agreement
+securities, ``eightk.YEARS``). Kept when the item 1.01 text names a merger agreement
 (``_MERGER``) and describes per-share consideration (``_CONSIDERATION``). Only public SEC
 filing text is used (the 8-K and its EX-99 press release), never vendor news.
 
@@ -139,11 +139,7 @@ def item_section(t: str, item: str = "1.01", min_chars: int = 1500) -> str:
 
 def excerpt(raw: dict) -> tuple[str, str]:
     """(item 1.01 text, press release start) of one raw 8-K."""
-    docs = raw.get("docs") or []
-    main = next((d for d in docs if (d.get("type") or "").upper().startswith("8-K")),
-                docs[0] if docs else None)  # fmt: skip
-    ex = sorted((d for d in docs if (d.get("type") or "").upper().startswith("EX-99")),
-                key=lambda d: d.get("type") or "")  # fmt: skip
+    main, ex = eightk.main_and_releases(raw.get("docs") or [])
     item = item_section(eightk.item_text(main.get("body") or "")) if main else ""
     pr = jev.html_text(ex[0].get("body") or "") if ex else ""
     return item[:ITEM_CHARS], pr[:PR_CHARS]
