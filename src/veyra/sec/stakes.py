@@ -1067,24 +1067,15 @@ def _accepted_utc(f: pl.DataFrame, cands: pl.DataFrame | None) -> pl.Expr:
 
 def add_known(f: pl.DataFrame, cands: pl.DataFrame | None = None) -> pl.DataFrame:
     """``accepted`` (UTC) and ``known``: the 15:30 rule on acceptance (never before the filing
-    date), rolled forward to a session; the session after the filing date without a time."""
-    from veyra.qa.nyse_calendar import is_session, next_session
-    from veyra.sec.filings import known_from
+    date), rolled forward to a session; the session after the filing date without a time
+    (``veyra.sec.events.known_expr``)."""
+    from veyra.sec.events import known_expr
 
     if cands is not None:
         acc = cands.select("accn", pl.col("accepted").alias("accepted_sub")).drop_nulls()
         f = f.join(acc.unique("accn"), on="accn", how="left")
     f = f.with_columns(_accepted_utc(f, cands).alias("accepted"))
-    f = f.with_columns(
-        pl.when(pl.col("accepted").is_not_null())
-        .then(pl.max_horizontal(known_from(pl.col("accepted")), pl.col("filed")))
-        .otherwise(pl.col("filed") + pl.duration(days=1))
-        .alias("_k")
-    )
-    days = f["_k"].unique().drop_nulls().to_list()
-    roll = {d: d if is_session(d) else next_session(d) for d in days}
-    f = f.with_columns(pl.col("_k").replace_strict(roll, default=None, return_dtype=pl.Date)
-                       .alias("known")).drop("_k")  # fmt: skip
+    f = f.with_columns(known_expr().alias("known"))
     return f.drop([c for c in ("accepted_sub",) if c in f.columns])
 
 

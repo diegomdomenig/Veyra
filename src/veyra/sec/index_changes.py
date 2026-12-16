@@ -137,6 +137,7 @@ def sp500_changes(html: str | None = None, ticker_map: pl.DataFrame | None = Non
     """Long table: one row per (change, side) with security_id, ticker, name, action
     ('add'/'delete'), effective, announced, known, announce_basis, reason."""
     from veyra.qa import nyse_calendar as cal
+    from veyra.sec.events import _prev_session
 
     html = html if html is not None else latest_raw().decode("utf-8")
     ch = parse_changes(html)
@@ -153,14 +154,8 @@ def sp500_changes(html: str | None = None, ticker_map: pl.DataFrame | None = Non
     ]).filter(pl.col("ticker").is_not_null())  # fmt: skip
     long = long.with_columns(_norm_ticker("ticker").alias("ticker"))
 
-    def prev(d: date) -> date:
-        d -= timedelta(days=1)
-        while not cal.is_session(d):
-            d -= timedelta(days=1)
-        return d
-
     eff = long["effective"].unique().to_list()
-    pv = pl.DataFrame({"effective": eff, "last_before": [prev(d) for d in eff]},
+    pv = pl.DataFrame({"effective": eff, "last_before": [_prev_session(d) for d in eff]},
                       schema={"effective": pl.Date, "last_before": pl.Date})  # fmt: skip
     long = long.join(pv, on="effective", how="left")
     # the ticker's holder on the session before the change (removed names are often delisted
@@ -273,8 +268,7 @@ RULES_DOC = (
     "(lseg.com/content/dam/ftse-russell/en_us/documents/ground-rules/"
     "russell-us-equity-indexes-history-of-ground-rule-updates.pdf, read 2026-12-10)"
 )
-_PRESS = "FTSE Russell reconstitution schedule press release ({})"
-#: (year, rank_day, basis) where the rank day is not the rule's (2017-2022: a day in May)
+#: year -> rank day where it is not the rule's (2017-2022: a day in May)
 _RANK_MAY = {2017: date(2017, 5, 10), 2018: date(2018, 5, 11), 2019: date(2019, 5, 10),
              2020: date(2020, 5, 8), 2021: date(2021, 5, 7), 2022: date(2022, 5, 6)}  # fmt: skip
 #: dates confirmed in FTSE Russell's own schedule announcements / insights pages
