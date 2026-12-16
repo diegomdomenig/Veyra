@@ -333,8 +333,9 @@ def test_sample_sessions():
 
 
 def test_holdout_is_refused():
+    assert Q.sample_sessions([date(2023, 3, 1)], years=(2023,)) == [date(2023, 3, 1)]
     with pytest.raises(PermissionError):
-        Q.sample_sessions([date(2022, 3, 1)], years=(2022,))
+        Q.sample_sessions([date(2024, 3, 1)], years=(2024,))
     allowed = pl.DataFrame({"ticker": ["AAA"], "security_id": ["A@1"]})
     with pytest.raises(PermissionError):
-        Q.reduce_day(gz([QHEAD]), gz([THEAD]), date(2022, 3, 1), allowed, RULES)
+        Q.reduce_day(gz([QHEAD]), gz([THEAD]), date(2024, 3, 1), allowed, RULES)

@@ -343,14 +343,17 @@ def test_finish_month_and_holdout(tmp_path):
     T.write_parquet_atomic(_feature_row(days[0], "Z@1"), T.day_path(days[0], tmp_path))
     df = pl.read_parquet(T._finish_month(2019, 3, days, plan, tmp_path))
     assert df.sort("session_date")["security_id"].to_list() == ["Z@1", "A@1"]
-    # 2022+ goes to the sealed file set, which scan() never reads
-    d22 = date(2022, 3, 1)
-    T.write_parquet_atomic(_feature_row(d22, "A@1"), T.day_path(d22, tmp_path))
-    p22 = T._finish_month(2022, 3, [d22], _plan([d22]), tmp_path)
-    assert p22 == tmp_path / "parts_holdout" / "2022" / "2022-03.parquet"
-    seen = T.scan(root=tmp_path).collect()["session_date"].dt.year().unique().to_list()
-    assert seen == [2019]
-    assert T.scan([2022], root=tmp_path).collect().is_empty()
+    # 2022+ is stored under parts_holdout/; 2022-2023 are research years, 2024+ is sealed
+    for d in (date(2022, 3, 1), date(2024, 3, 1)):
+        T.write_parquet_atomic(_feature_row(d, "A@1"), T.day_path(d, tmp_path))
+        p = T._finish_month(d.year, 3, [d], _plan([d]), tmp_path)
+        assert p == tmp_path / "parts_holdout" / str(d.year) / f"{d.year}-03.parquet"
+    seen = T.scan(root=tmp_path).collect()["session_date"].dt.year().unique().sort().to_list()
+    assert seen == [2019, 2022]
+    assert T.scan([2022], root=tmp_path).collect().height == 1
+    assert T.scan([2024], root=tmp_path).collect().is_empty()
+    sealed = T.scan_holdout(tmp_path).collect()["session_date"].dt.year().unique().to_list()
+    assert sealed == [2024]
 
 
 def test_run_resumes(tmp_path, monkeypatch):
