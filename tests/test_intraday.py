@@ -337,3 +337,22 @@ def test_month_bars_prefer_rest_and_vwap_method(tmp_path):
     # flat bars: high = px + 0.5, low = px - 0.5, close = px, so (h+l+c)/3 = px
     assert b["vwap_last30"] == pytest.approx(110.0)
     assert a["vwap_last30_hlc3"] == pytest.approx(110.0)
+
+
+def test_build_with_years_keeps_every_year_in_the_combined_files(tmp_path):
+    """``build(years=...)`` rebuilds only those months but rewrites each combined file from
+    every part on disk for its years, so a partial run never drops the other years."""
+    flat_root, out = tmp_path / "flat", tmp_path / "out"
+    write_parquet_atomic(pl.DataFrame({"x": [1]}), FL.month_path(2023, 1, flat_root))
+    man = pl.DataFrame(
+        {"year": [2023], "month": [1], "n_bars": [1]},
+        schema={"year": pl.Int32, "month": pl.Int32, "n_bars": pl.Int64},
+    )
+    write_parquet_atomic(man, flat_root / "_manifest.parquet")
+    for y in (2012, 2023, 2024):  # parts written after the flat file: up to date, not rebuilt
+        part = pl.DataFrame({"session_date": [date(y, 1, 3)], "security_id": ["A@1"]})
+        write_parquet_atomic(part, out / "parts" / str(y) / f"{y}-01.parquet")
+    paths = F.build([2023], flat_root=flat_root, rest_root=tmp_path / "rest", out_dir=out)
+    assert paths == [out / F.FEATURES.name]
+    years = pl.read_parquet(paths[0])["session_date"].dt.year().sort().to_list()
+    assert years == [2012, 2023]  # 2024 is the holdout: never in the research file
