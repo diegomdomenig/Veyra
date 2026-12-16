@@ -13,7 +13,7 @@ For an event at time ``ts`` and a ``MSpec(delay, width, hold, exit)``:
   read, so those events are dropped). With ``close_exit="auto"``, a ``"close"`` trade whose
   entry window ends after its name's MOC cut-off (``events.moc_cutoff``) exits instead at the
   VWAP of the session's last 5 minutes, costed as a continuous-trading exit (``moc_late``
-  in the log); ``"moc"`` (default) keeps the auction exit;
+  in the log); this is the default; ``"moc"`` keeps the auction exit;
 - **hedge**: SPY (``hedge``) over the same two windows (beta 1), one SPY order per trade; for
   the auction exits, SPY's official closing / next opening auction print from the trade
   summary (its last regular trade, or its last 5-minute close, where missing);
@@ -62,9 +62,7 @@ class MSpec:
     hedge: str | None = "SPY"
     cost: C.CostModel = field(default_factory=C.CostModel)
     exit: str | None = None  # None (``hold``), "last", "close" (MOC) or "next_open" (MOO)
-    close_exit: str = (
-        "auto"  # default; after the MOC cut-off, the last 5 minutes' VWAP. "moc": always MOC
-    )
+    close_exit: str = "auto"  # after the MOC cut-off, the last 5 minutes' VWAP; "moc": always
 
     def __post_init__(self) -> None:
         if self.exit not in EXITS:
@@ -111,9 +109,9 @@ def _windows(ev: pl.DataFrame, spec: MSpec) -> pl.DataFrame:
     return ev.with_columns(pl.Series("a", _entry_minute(ev["_m"].to_numpy(), spec), pl.Int32))
 
 
-def _cum(bars: pl.DataFrame, pairs: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _cum(bars: pl.DataFrame, pairs: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     """Cumulative price*volume and volume by minute (P, 391) for the (security_id, session)
-    ``pairs`` (row order = pair index), and each pair's session length (last minute + 1)."""
+    ``pairs`` (row order = pair index); column i + 1 includes minute i (0 = 09:30)."""
     px = B.minute_price()
     x = (
         bars.filter(pl.col("regular"))
@@ -366,7 +364,7 @@ def run_many(ev: pl.DataFrame, specs: list[MSpec], window: str = "is", names: li
     """Backtest the same events under several specs, reading each month's bars once.
     ``ev``: one row per trade with ``security_id``, ``ts`` (event time, tz-aware) and ``side``
     (+1 / -1); other columns are carried into the trade logs. A spec with no trades gets a
-    summary of 0 trades. ``window="ph"`` needs ``allow_ph=True`` (``veyra.research.ph``)."""
+    summary of 0 trades. The holdout window (``"ho"``) needs ``allow_ph=True``."""
     ph.require(window, allow_ph)
     p = p or P.cached()
     names = names or [s.tag() for s in specs]
