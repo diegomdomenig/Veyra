@@ -11,8 +11,10 @@ For each bar (security, date):
 - ``dividend`` is the USD cash per share going ex on this bar.
 - ``ret = (close_clean * split_factor + dividend) / prev_close_clean - 1``: the total return
   from the previous bar of the same security. ``ret_price`` excludes the dividend.
-- ``tr_index`` = cumulative product of (1 + ret), starting at 1 on the first bar. Only past
-  data goes into it, so it is safe for point-in-time use.
+- ``tr_index`` = cumulative product of (1 + ret), starting at 1 on the first bar: its value on
+  a bar uses only returns up to that bar. The cleaning itself looks one bar ahead: a bad close
+  is recognised by the next close reverting, and an inferred split needs the next bar not to
+  undo it, so ``close_clean`` (and ``ret``) on such a bar uses the next session's close.
 - ``ret_suspect`` flags moves beyond 5x either way that no corporate action explains: real
   (biotech, meme spikes, collapses) or an unrecorded share exchange (bankruptcy emergence).
   Downstream code should not hold positions across them.
@@ -508,26 +510,18 @@ def _repair_bad_closes(df: pl.DataFrame) -> pl.DataFrame:
 
 def _auction_closes() -> pl.DataFrame | None:
     """Closing-auction prints from the tick-trade features (``veyra.intraday.trades``), from
-    ``AUCTION_FROM_YEAR``, or None when none have been built. The holdout parts are read too:
-    the rule is fixed in advance and only cleans prices, so every year is cleaned alike."""
+    ``AUCTION_FROM_YEAR``, or None when none have been built. The sealed holdout years are read
+    too: the rule is fixed in advance and only cleans prices, so every year is cleaned alike."""
     from veyra.intraday import trades as T
 
-    frames = []
-    for lf in (T.scan(range(AUCTION_FROM_YEAR, T.HOLDOUT_START_YEAR)), _holdout_auctions(T)):
-        if lf is None:
-            continue
-        frames.append(
-            lf.filter(pl.col("close_auction_source") == "print")
-            .select("security_id", pl.col("session_date").alias("date"), "close_auction_price")
-            .filter(pl.col("close_auction_price") > 0)
-            .collect()
-        )
-    df = pl.concat(frames) if frames else pl.DataFrame()
+    df = pl.concat(
+        lf.filter(pl.col("close_auction_source") == "print")
+        .select("security_id", pl.col("session_date").alias("date"), "close_auction_price")
+        .filter(pl.col("close_auction_price") > 0)
+        .collect()
+        for lf in (T.scan(range(AUCTION_FROM_YEAR, T.HOLDOUT_START_YEAR)), T.scan_holdout())
+    )
     return df.unique(["security_id", "date"], keep="last") if df.height else None
-
-
-def _holdout_auctions(T) -> pl.LazyFrame | None:  # noqa: N803
-    return T.scan_holdout()
 
 
 def _fix_from_auction(df: pl.DataFrame, auctions: pl.DataFrame | None) -> pl.DataFrame:
