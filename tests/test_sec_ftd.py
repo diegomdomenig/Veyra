@@ -118,7 +118,7 @@ def test_head_last_modified_retries_and_never_silently_drops_the_date(monkeypatc
     def always_503(req: httpx.Request) -> httpx.Response:
         return httpx.Response(503)
 
-    with C.SecClient(user_agent="t t@x.org", max_retries=1,
-                     transport=httpx.MockTransport(always_503)) as cl:  # fmt: skip
-        with pytest.raises(C.SecError):
-            ftd._head_last_modified(cl, "https://x/f.zip")
+    cl = C.SecClient(user_agent="t t@x.org", max_retries=1,
+                     transport=httpx.MockTransport(always_503))  # fmt: skip
+    with cl, pytest.raises(C.SecError):
+        ftd._head_last_modified(cl, "https://x/f.zip")
