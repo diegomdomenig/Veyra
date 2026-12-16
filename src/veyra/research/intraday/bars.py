@@ -16,7 +16,7 @@ auction is not in the minute bars at all (use the daily panel's ``close``).
 - ``open``, ``high``, ``low``: of the trades in the bucket (NaN: no trade);
 - ``close``: last trade price at the end of the bucket, carried forward within the session
   (NaN before the session's first trade; ``trades == 0`` marks a stale price);
-- ``vwap``: Massive's per-bar VWAP where present (REST, 2012-2021), else the volume-weighted
+- ``vwap``: Massive's per-bar VWAP where present (REST minute bars), else the volume-weighted
   (h + l + c) / 3 of the minute bars; NaN without volume;
 - ``volume``, ``trades``: shares and trade count in the bucket (0 without trades).
 
@@ -28,8 +28,12 @@ count of the Abdi-Ranaldo products ``4 (c_t - m_t)(c_t - m_{t+1})`` over consecu
 bars (log close c, log mid-range m = (h + l) / 2), the raw material of
 ``costs.spread_estimate``.
 
-**Holdout.** Only years up to 2021 can be built; the research windows are those of
-``veyra.research.panel`` (2012-2019 in-sample, 2020-2021 for finalists).
+**Holdout.** Only years up to ``LAST_YEAR`` (the daily panel's last year, ``panel.DEV_END``)
+can be built or loaded; the research windows are those of ``veyra.research.panel``.
+
+**Panel columns.** ``col`` indexes the daily panel the year was built against. A panel with
+other columns (a new universe, say) is refused by :meth:`Bars.rows_in` (and so by
+:meth:`Bars.daily`): rebuild the year with :func:`build_year`.
 """
 
 from __future__ import annotations
@@ -60,7 +64,7 @@ NB_EARLY = (M.EARLY_CLOSE_MIN - M.REG_OPEN_MIN) // BUCKET_MIN  # 42
 NH = NB // 6  # 13 half hours
 FIELDS = ("open", "high", "low", "close", "vwap", "volume", "trades")
 SPREAD_FIELDS = ("ar_num", "ar_n")
-LAST_YEAR = P.DEV_END.year  # 2021: the holdout is never built
+LAST_YEAR = P.DEV_END.year  # the sealed holdout is never built
 
 
 def bucket_end(k: int) -> str:
@@ -105,11 +109,27 @@ class Bars:
         return len(self.ids)
 
     def rows_in(self, p: P.Panel) -> np.ndarray:
-        """(D,) row of each session in the daily panel."""
+        """(D,) row of each session in the daily panel (which must have the columns the bars
+        were built against)."""
+        self._check_columns(p)
         r = np.searchsorted(p.dates, self.dates)
         if not np.array_equal(p.dates[r], self.dates):
             raise ValueError("bar sessions missing from the daily panel")
         return r
+
+    def _check_columns(self, p: P.Panel) -> None:
+        """``col`` must point at the same securities in ``p``: a panel built on another
+        universe would otherwise silently feed every daily array to the wrong names."""
+        if self.__dict__.get("_checked_ids") is p.ids:
+            return
+        m = self.col >= 0
+        cols = self.col[m]
+        ids = np.asarray(self.ids, dtype=object)[m]
+        if cols.size and (cols.max() >= len(p.ids) or not all(
+                p.ids[c] == s for c, s in zip(cols.tolist(), ids, strict=True))):  # fmt: skip
+            raise ValueError(f"bars5 {self.year} was built against another daily panel (other "
+                             f"columns): rebuild it with bars.build_year({self.year})")
+        self.__dict__["_checked_ids"] = p.ids
 
     def daily(self, p: P.Panel, arr: np.ndarray, fill=np.nan) -> np.ndarray:
         """(D, N) slice of a daily-panel array (T, N_panel) on this year's sessions and
