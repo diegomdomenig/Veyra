@@ -1,6 +1,6 @@
-"""Look-ahead tests for alphas, for use in tests (synthetic data only).
+"""Look-ahead and look-back tests for alphas, for use in tests (synthetic data only).
 
-Three reusable assertions:
+Four reusable assertions:
 
 - ``assert_no_future_rows``: changing every input after row t leaves the score at rows <= t
   unchanged (the rule of every alpha: decided with data up to its row);
@@ -11,7 +11,10 @@ Three reusable assertions:
   the caller seeds) at random rows leaves the score at rows <= t unchanged;
 - ``assert_no_same_day_leak_weights``: the same for the evaluator's weights built from the
   alpha (ranking, industry and style neutralisation, smoothing, volatility scaling), so the
-  exposures the evaluator adds are held to the rule too.
+  exposures the evaluator adds are held to the rule too;
+- ``assert_lookback_cap``: the 4-year look-back cap of decision 12. Changing every input
+  older than ``LOOKBACK_SESSIONS`` (1,008) sessions before a row leaves the score at that row
+  unchanged (on ``synthetic(T=1300)`` or any panel longer than the cap).
 
 What stays fixed is what is observed by 15:30: the raw snapshot (``snapshot.RAW``: the last
 price, high, low, VWAP and volume before the cutoff), the open and ``r_on`` of t, filings.
@@ -43,7 +46,7 @@ import numpy as np
 from veyra.research import fund as fundmod
 from veyra.research import snapshot
 from veyra.research.alphas.base import Alpha, Ctx
-from veyra.research.panel import Panel
+from veyra.research.panel import LOOKBACK_SESSIONS, Panel
 
 # full-session (post-cutoff) panel fields of session t
 FULL_DAY = (
@@ -330,3 +333,69 @@ def assert_no_future_rows(
 
     b = _score(fn, p2, bump_all(snap), bump_all(fund), start_row, bump_all(seed))
     _check(base, b, t0, f"rows after {t0} changed")
+
+
+def assert_lookback_cap(
+    alpha: Alpha | AlphaFn,
+    p: Panel,
+    snap: Mapping[str, np.ndarray] | None = None,
+    fund: Mapping[str, np.ndarray] | None = None,
+    *,
+    cuts: int | list[int] = 2,
+    max_lookback: int = LOOKBACK_SESSIONS,
+    start_row: int = 0,
+    seed: Mapping[str, np.ndarray] | None = None,
+    rng_seed: int = 0,
+    rtol: float = 1e-9,
+    atol: float = 1e-12,
+) -> list[int]:
+    """Assert the look-back cap of decision 12: no score reads data more than
+    ``max_lookback`` sessions (default 1,008, 4 years) before its own row.
+
+    For each cut row c (``cuts`` random rows, or the given list), every input on rows before c
+    is changed: the panel's float fields (returns, log price, prices, volumes, ...), the
+    snapshot, the fundamentals and the ``seed`` arrays (inputs an alpha reads through
+    ``ctx.get``). The score on every row from ``c + max_lookback`` on, whose look-back of
+    ``max_lookback`` sessions starts at or after c, must not change. Boolean and integer
+    fields (membership, the ``suspect`` flag, the SIC codes) are left as they are, as in
+    ``assert_no_future_rows``. Returns the cut rows.
+
+    An exponential average without a cut-off (``ops.ewm`` without ``max_gap``, a long
+    half-life) fails: it keeps a small weight on every past row. The error gives the size of
+    the change; ``rtol`` / ``atol`` loosen the comparison. Fails also when the score is NaN on
+    every checked row (the test would check nothing) or the panel is too short."""
+    fn = _fn(alpha)
+    rng = np.random.default_rng(rng_seed)
+    T = p.T
+    if isinstance(cuts, int):
+        hi = T - max_lookback - 20  # leave at least 20 checked rows
+        if hi <= 1:
+            raise AssertionError(f"panel of {T} rows is too short for a {max_lookback}-row cap")
+        cuts = sorted(rng.choice(np.arange(1, hi), size=min(cuts, hi - 1), replace=False))
+    cuts = [int(c) for c in cuts]
+    base = _score(fn, p, snap, fund, start_row, seed)
+    if not any(np.isfinite(base[c + max_lookback :]).any() for c in cuts):
+        raise AssertionError("no finite score on the checked rows: the test checks nothing")
+    for c in cuts:
+        before = slice(0, c)
+        fields = {
+            k: _bump(v, before, rng)
+            for k, v in vars(p).items()
+            if isinstance(v, np.ndarray) and v.ndim == 2 and v.dtype.kind == "f"
+        }
+        p2 = replace(p, **fields)
+
+        def bump_all(d, before=before):
+            if d is None:
+                return None
+            return {k: _bump(np.asarray(v), before, rng) if np.asarray(v).ndim >= 1 else v
+                    for k, v in d.items()}  # fmt: skip
+
+        b = _score(fn, p2, bump_all(snap), bump_all(fund), start_row, bump_all(seed))
+        r = c + max_lookback
+        np.testing.assert_allclose(
+            b[r:], base[r:], rtol=rtol, atol=atol, equal_nan=True,
+            err_msg=f"score at rows >= {r} changed when the inputs before row {c} changed "
+            f"(more than {max_lookback} sessions back)",
+        )  # fmt: skip
+    return cuts
