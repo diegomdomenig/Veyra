@@ -364,3 +364,8 @@ date,security_id,ticker,kind,ret_before,ret_after,split_factor_after,decision
 2023-11-09,CDLX@2018-02-09,CDLX,jump2x,-0.5444606413994169,-0.5444606413994169,1.0,"kept: real move (news / volume), no corporate action"
 2023-11-09,WOW@2017-05-25,WOW,jump2x,-0.568918918918919,-0.568918918918919,1.0,"kept: real move (news / volume), no corporate action"
 2023-12-21,PTIE@2004-01-02,SAVA,split_day,0.25525936599423615,,1.0,"ret NaN (listed unvalued action): Cassava warrant dividend, booked by Massive as shares"
+2016-01-11,TMSTw@2014-06-19,TMST,checked_move,-0.41150442477876104,,1.0,"kept: real move: 6.78 to 3.99 on 3.4M shares and 18k minute-bar trades, close agrees with VWAP and the next days; 8-K item 8.01 and an S-3 filed 2016-01-08; no split or corporate action"
+2016-01-29,TMSTw@2014-06-19,TMST,checked_move,0.7495145631067959,,1.0,"kept: real move: 5.22 to 9.01 on 7.7M shares and 34k trades, the day after the Q4 results 8-K (item 2.02, 2016-01-28); no split or corporate action"
+2015-11-04,UCO@2004-01-02,AROC,missing_action,-0.453599,,1.0,"fixed: Exterran Corp spinoff (1 EXTN per 2 EXH) not recorded; prices.MANUAL_FACTORS (12.60 + 0.5 * 15.37) / 12.60, ret -12.0%"
+2020-03-18,UCO@2004-01-02,AROC,checked_move,-0.4444444444444444,,1.0,"kept: real move in the March 2020 oil crash (3.78 to 2.10, confirmed by minute bars); UCO@2004-01-02 is one company (Universal Compression, Exterran Holdings from 2007-08-21, Archrock from 2015-11-04), not merged with the ProShares UCO ETF (UCO@2008-11-25)"
+2020-03-19,UCO@2004-01-02,AROC,checked_move,0.661904761904762,,1.0,"kept: real rebound (2.10 to 3.49, confirmed by minute bars)"

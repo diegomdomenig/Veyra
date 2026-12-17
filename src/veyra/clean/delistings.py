@@ -28,6 +28,10 @@ over the stop, and the master's CIK), filed by ``end``, in this order:
    in the SEC full-index, because the CIK we map an old name to is sometimes another
    company's.
 
+Then the hand review wins: ``DELISTING_OVERRIDES`` sets the class (``voluntary`` for ADR and
+fund delistings, SPAC and trust liquidations, moves abroad), return and reason of each stop
+it lists.
+
 Distress is required for the filings in 1 and 3 (a departure from the plain rule of decision
 10): Form 25 is also filed at every completed merger, and in the first build 60 of 64
 "exchange delistings" were foreign-company mergers and schemes (Agrium, Goldcorp, SodaStream,
@@ -45,7 +49,9 @@ night): 1,725 stops (2005-2023; 1,036 from 2012); 1,620 merger (169 of them foun
 11 performance (4 bankruptcy: LEH, GTAT, REV, SIVB; 2 exchange delisting: NWACQ, RINO;
 5 collapse: LFG, PUDA, YNDX, SBNY, FRC), 11 continued, 83 unclassified (50 with a delisting
 filing but no distress, 33 with no evidence). SIVB and SBNY are performance (Nasdaq, -55%).
-See ``build`` for the counts of a run.
+The review of the 83 (2026-12-17, ``DELISTING_OVERRIDES``) makes 5 of them performance
+(CAGC, WATG, MERQ: Nasdaq, -55%; AH, HGR: NYSE, -30%) and leaves the rest at 0. See
+``build`` for the counts of a run.
 
 Point in time: only bars and filings dated by ``end`` are read; a stock whose bars stop in
 the last weeks before ``end`` may be classified on filings made before its stop only. The
@@ -94,7 +100,104 @@ MERGER_FORMS = frozenset(
     }
 )  # fmt: skip
 DELIST_FORMS = frozenset({"25", "25-NSE", "25/A", "25-NSE/A"})
-CLASSES = ("merger", "performance", "continued", "unclassified")
+CLASSES = ("merger", "performance", "continued", "voluntary", "unclassified")
+
+# Stops reviewed by hand (2026-12-17): the 83 left ``unclassified`` by the first build (50 with
+# a delisting filing but no distress, 33 with no evidence), judged from the price path before
+# the stop, the filings of the security's CIKs and of name-matched filers in the SEC
+# full-index, and the CIKs corrected in ``clean.cik_overrides``. A takeover, a voluntary
+# delisting (ADRs, funds, SPAC and trust liquidations, a move to a foreign exchange) or a
+# conversion of the line keeps 0; a clear failure (fraud, forced delisting for missed filings)
+# gets the performance return of its exchange. 58 merger, 13 voluntary, 6 continued,
+# 5 performance, 1 left inconclusive (0). Review:
+# ``docs/alpha_research/data_fixes/delistings_review.csv``. Applied after ``classify`` and
+# ``by_name``, matched on (security_id, last_date) through ``identity.resolve_ids``; they win.
+# (security_id, ticker, last bar, class, dlret, reason).
+DELISTING_OVERRIDES: tuple[tuple[str, str, str, str, float, str], ...] = (
+    ("TCR@2004-01-02", "TCR", "2005-04-01", "merger", 0.0, "Cornerstone Realty Income Trust into Colonial Properties (425s, Colonial S-4)"),
+    ("USFC@2004-01-02", "USFC", "2005-05-24", "merger", 0.0, "USF Corp bought by Yellow Roadway (8-K 1.01, 15-12G at the stop)"),
+    ("CREO@2004-01-02", "CREO", "2005-06-15", "merger", 0.0, "Creo bought by Kodak for cash; price pinned at 16.4-16.5"),
+    ("SC@2004-01-02", "SC", "2005-07-19", "merger", 0.0, "Shell Transport unified into Royal Dutch Shell (exchange offer: SC TO-T, 425)"),
+    ("TIWI@2004-01-02", "TIWI", "2005-09-27", "voluntary", 0.0, "Telesystem International Wireless sold its operations and liquidated"),
+    ("SBTV@2004-01-02", "SBTV", "2005-10-13", "unclassified", 0.0, "inconclusive: SBS Broadcasting: Permira SC 13D (2005-07) and a stable price, no deal filing on disk"),
+    ("PKZ@2004-01-02", "PKZ", "2005-10-26", "merger", 0.0, "PetroKazakhstan bought by CNPC for $55 cash; closed 54.93"),
+    ("IDBE@2004-01-02", "IDBE", "2005-12-08", "merger", 0.0, "ID Biomedical bought by GlaxoSmithKline for cash; price flat"),
+    ("TEU@2004-01-02", "TEU", "2005-12-19", "merger", 0.0, "CP Ships bought by TUI for cash; price flat"),
+    ("MERQ@2004-01-02", "MERQE", "2006-01-03", "performance", -0.55, "Mercury Interactive delisted by Nasdaq for late filings (options backdating): NT 10-Q, three 3.01"),
+    ("PP@2004-01-02", "PP", "2006-01-05", "merger", 0.0, "Prentiss Properties into Brandywine Realty (425s, Brandywine S-4)"),
+    ("WTZ@2004-01-02", "WTZ", "2006-05-03", "merger", 0.0, "Western Silver bought by Glamis Gold"),
+    ("BZF@2004-01-02", "BZF", "2006-06-02", "voluntary", 0.0, "Brazil Fund, a closed-end fund, left the exchange at a stable price"),
+    ("ATYT@2004-01-02", "ATYT", "2006-10-24", "merger", 0.0, "ATI Technologies bought by AMD"),
+    ("IDR@2004-01-02", "IDR", "2006-10-26", "merger", 0.0, "Intrawest bought by Fortress for cash; price flat"),
+    ("GLG@2004-01-02", "GLG", "2006-11-03", "merger", 0.0, "Glamis Gold bought by Goldcorp"),
+    ("TRBS@2004-01-02", "TRBS", "2006-11-10", "merger", 0.0, "Texas Regional Bancshares bought by BBVA for cash; price pinned"),
+    ("BGO@2004-01-02", "BGO", "2007-02-27", "merger", 0.0, "Bema Gold bought by Kinross"),
+    ("AGR.A@2004-01-02", "AGR", "2007-03-30", "merger", 0.0, "Agere Systems merged into LSI"),
+    ("PBCT@2004-01-02", "PBCT", "2007-04-13", "continued", 0.0, "People's Bank second-step conversion into People's United Financial (CIK 1378946)"),
+    ("HYSL@2004-01-02", "HYSL", "2007-04-19", "merger", 0.0, "Hyperion Solutions bought by Oracle for cash; price pinned at 52"),
+    ("TSAI@2004-01-02", "TSAI", "2007-07-24", "continued", 0.0, "Transaction Systems Architects renamed ACI Worldwide (ACIW); identity.MANUAL_LINKS joins them"),
+    ("ASPV@2005-03-04", "ASPV", "2008-01-03", "merger", 0.0, "Aspreva bought by Galenica for cash; price flat"),
+    ("AXCA@2004-01-02", "AXCA", "2008-02-25", "merger", 0.0, "Axcan Pharma bought by TPG for cash; price flat"),
+    ("BFAM@2004-01-02", "BFAM", "2008-05-28", "merger", 0.0, "Bright Horizons bought by Bain Capital for cash; price flat"),
+    ("UCR@2006-11-30", "UCR", "2008-06-25", "voluntary", 0.0, "MacroShares Oil Up tradeable trust terminated at its underlying value"),
+    ("CN@2004-11-16", "CN", "2008-10-06", "merger", 0.0, "China Netcom merged into China Unicom (share exchange)"),
+    ("MWA.B@2006-12-15", "MWA.B", "2009-01-28", "continued", 0.0, "Mueller Water class B converted into class A"),
+    ("ALDN@2004-01-02", "ALDN", "2009-03-24", "merger", 0.0, "Aladdin Knowledge bought by Vector Capital for cash"),
+    ("TDK@2004-01-02", "TDK", "2009-04-24", "voluntary", 0.0, "TDK delisted its ADRs from NYSE at a stable price"),
+    ("NCX@2004-01-02", "NCX", "2009-07-06", "merger", 0.0, "NOVA Chemicals bought by IPIC for cash; price pinned"),
+    ("CHIC@2004-01-02", "CHIC", "2009-10-13", "merger", 0.0, "Charlotte Russe bought by Advent for cash; price pinned"),
+    ("NWSB@2004-01-02", "NWSB", "2009-12-17", "continued", 0.0, "Northwest Bancorp second-step conversion into Northwest Bancshares (S-1, 425)"),
+    ("CMG.B@2006-10-13", "CMG.B", "2009-12-21", "continued", 0.0, "Chipotle class B converted into class A"),
+    ("ROS@2004-01-02", "ROS", "2009-12-31", "voluntary", 0.0, "Rostelecom delisted its ADRs from NYSE (Form 25) at a stable price"),
+    ("BEP@2005-03-29", "BEP", "2010-01-29", "voluntary", 0.0, "S&P 500 Covered Call Fund (closed-end fund) merged away at a stable price"),
+    ("DCX@2004-01-02", "DAI", "2010-06-04", "voluntary", 0.0, "Daimler delisted from NYSE (Form 25) at a stable price"),
+    ("CAGC@2009-09-21", "CAGC", "2011-03-11", "performance", -0.55, "China Agritech: accounting fraud; auditor resigned, NT 10-K, Nasdaq 3.01 and 25-NSE; down 39% over 60 bars"),
+    ("FRG@2005-06-29", "FRG", "2011-04-06", "merger", 0.0, "Fronteer Gold bought by Newmont"),
+    ("WATG@2007-08-09", "WATG", "2011-05-06", "performance", -0.55, "Wonder Auto: non-reliance (4.02), NT 10-K, three Nasdaq 3.01 notices before delisting"),
+    ("MICC@2004-01-02", "MICC", "2011-05-27", "voluntary", 0.0, "Millicom moved its listing from Nasdaq to Stockholm"),
+    ("AMMD@2004-01-02", "AMMD", "2011-06-17", "merger", 0.0, "American Medical Systems bought by Endo; price pinned"),
+    ("VSEA@2004-01-02", "VSEA", "2011-11-09", "merger", 0.0, "Varian Semiconductor bought by Applied Materials for cash; price pinned"),
+    ("MFN@2004-01-02", "MFN", "2012-03-30", "merger", 0.0, "Minefinders bought by Pan American Silver"),
+    ("PVX@2004-01-02", "PVX", "2012-03-30", "merger", 0.0, "Provident Energy bought by Pembina Pipeline"),
+    ("ERES@2004-01-02", "ERT", "2012-07-03", "merger", 0.0, "eResearchTechnology bought by Genstar for cash; price pinned at 7.98"),
+    ("NXY@2004-01-02", "NXY", "2013-02-25", "merger", 0.0, "Nexen bought by CNOOC for cash; price pinned"),
+    ("BKI@2004-01-02", "BKI", "2013-08-23", "merger", 0.0, "Buckeye Technologies bought by Georgia-Pacific for cash; price pinned"),
+    ("VLTR@2004-07-29", "VLTR", "2013-10-01", "merger", 0.0, "Volterra bought by Maxim for cash; price pinned"),
+    ("AH@2010-05-20", "AH", "2014-03-14", "performance", -0.3, "Accretive Health delisted by NYSE after a year of missed filings (NT 10-K/10-Q, 3.01)"),
+    ("VE@2004-01-02", "VE", "2014-12-22", "voluntary", 0.0, "Veolia delisted its ADRs from NYSE (Form 25) at a stable price"),
+    ("UBS@2004-01-02", "OUBS", "2015-01-16", "merger", 0.0, "UBS AG shares exchanged into UBS Group AG (exchange offer); remaining OUBS line delisted"),
+    ("TLM@2004-01-02", "TLM", "2015-05-07", "merger", 0.0, "Talisman Energy bought by Repsol for cash; price pinned"),
+    ("HCC@2004-01-02", "HCC", "2015-10-27", "merger", 0.0, "HCC Insurance bought by Tokio Marine for cash; price pinned at 78"),
+    ("KING@2014-03-26", "KING", "2016-02-22", "merger", 0.0, "King Digital bought by Activision Blizzard for $18 cash; closed 18.00"),
+    ("LNOP@2004-01-02", "EZCH", "2016-02-22", "merger", 0.0, "EZchip bought by Mellanox for cash; price pinned"),
+    ("HGR@2004-01-02", "HGR", "2016-02-26", "performance", -0.3, "Hanger delisted by NYSE for missed filings during a restatement (NT filings, 3.01, 25-NSE)"),
+    ("ACG@2004-01-02", "ACG", "2016-04-18", "voluntary", 0.0, "AllianceBernstein Income Fund (closed-end fund) left NYSE at a stable price"),
+    ("IOC@2004-09-08", "IOC", "2017-02-22", "merger", 0.0, "InterOil bought by ExxonMobil"),
+    ("CAB@2004-06-25", "CAB", "2017-09-25", "merger", 0.0, "Cabela's bought by Bass Pro for cash; price pinned"),
+    ("SGBK@2014-05-28", "SGBK", "2017-09-26", "merger", 0.0, "Stonegate Bank bought by Home BancShares (Home S-4, 425)"),
+    ("NDRM@2014-11-14", "NDRM", "2017-10-17", "merger", 0.0, "NeuroDerm bought by Mitsubishi Tanabe for cash; price pinned"),
+    ("ABER@2004-01-02", "DDC", "2017-11-01", "merger", 0.0, "Dominion Diamond bought by the Washington Companies for cash; price pinned"),
+    ("AGU@2004-01-02", "AGU", "2017-12-29", "merger", 0.0, "Agrium merged with PotashCorp into Nutrien"),
+    ("QSII@2004-01-02", "QSII", "2018-09-07", "continued", 0.0, "Quality Systems renamed NextGen Healthcare (NXGN); identity.MANUAL_LINKS joins them"),
+    ("SODA@2010-11-03", "SODA", "2018-12-04", "merger", 0.0, "SodaStream bought by PepsiCo for $144 cash; closed 143.68"),
+    ("GG@2004-01-02", "GG", "2019-04-17", "merger", 0.0, "Goldcorp bought by Newmont (8-K 2.01 under Newmont)"),
+    ("ATTU@2012-07-26", "ATTU", "2019-05-03", "merger", 0.0, "Attunity bought by Qlik for cash; price pinned"),
+    ("LXFT@2013-06-26", "LXFT", "2019-06-13", "merger", 0.0, "Luxoft bought by DXC for $59 cash; closed 58.99"),
+    ("YHOO@2004-01-02", "AABA", "2019-10-02", "voluntary", 0.0, "Altaba (former Yahoo) liquidated and delisted at a stable price"),
+    ("AYA@2015-06-08", "TSG", "2020-05-04", "merger", 0.0, "The Stars Group merged into Flutter"),
+    ("UN@2004-01-02", "UN", "2020-11-27", "merger", 0.0, "Unilever N.V. unified into Unilever PLC (25-NSE, 15-12B)"),
+    ("OSB@2016-02-19", "OSB", "2021-01-29", "merger", 0.0, "Norbord bought by West Fraser"),
+    ("APHA@2018-11-02", "APHA", "2021-04-30", "merger", 0.0, "Aphria merged with Tilray"),
+    ("KL@2017-08-16", "KL", "2022-02-08", "merger", 0.0, "Kirkland Lake Gold merged with Agnico Eagle"),
+    ("PVG@2012-01-12", "PVG", "2022-03-08", "merger", 0.0, "Pretium Resources bought by Newcrest"),
+    ("PSTH@2020-09-11", "PSTH", "2022-07-25", "voluntary", 0.0, "Pershing Square Tontine (SPAC) liquidated at trust value"),
+    ("ATC@2021-02-04", "ATC", "2022-08-16", "merger", 0.0, "Atotech bought by MKS Instruments"),
+    ("IPOF@2020-11-30", "IPOF", "2022-10-14", "voluntary", 0.0, "Social Capital Hedosophia VI (SPAC) liquidated at trust value"),
+    ("SWIR@2004-01-02", "SWIR", "2023-01-12", "merger", 0.0, "Sierra Wireless bought by Semtech for $31 cash; closed 30.99"),
+    ("AUY@2004-01-02", "AUY", "2023-03-31", "merger", 0.0, "Yamana Gold bought by Agnico Eagle and Pan American Silver"),
+    ("SJR@2004-01-02", "SJR", "2023-04-03", "merger", 0.0, "Shaw Communications bought by Rogers"),
+    ("BLU@2019-09-05", "BLU", "2023-06-28", "merger", 0.0, "BELLUS Health bought by GSK for cash; price pinned"),
+)  # fmt: skip
 
 
 def stops(bars: pl.DataFrame, cal: pl.DataFrame, members: pl.DataFrame) -> pl.DataFrame:
@@ -345,6 +448,49 @@ def by_name(out: pl.DataFrame, index: pl.DataFrame, names: pl.DataFrame) -> pl.D
     )
 
 
+def overrides_table() -> pl.DataFrame:
+    """``DELISTING_OVERRIDES`` as (security_id, last_date, class, dlret, reason)."""
+    return pl.DataFrame(
+        [(r[0], date.fromisoformat(r[2]), r[3], float(r[4]), r[5]) for r in DELISTING_OVERRIDES],
+        schema={
+            "security_id": pl.String,
+            "last_date": pl.Date,
+            "class": pl.String,
+            "dlret": pl.Float64,
+            "reason": pl.String,
+        },
+        orient="row",
+    )
+
+
+def apply_overrides(
+    out: pl.DataFrame, tmap: pl.DataFrame | None = None
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """(``out`` with the reviewed class, dlret and reason of every stop in
+    ``DELISTING_OVERRIDES``, the override rows that match no stop). ``tmap``: the ticker map,
+    to follow identity re-cuts (``identity.resolve_ids``)."""
+    t = overrides_table()
+    if tmap is not None:
+        t = identity.resolve_ids(t, tmap, on="last_date")
+    t = t.rename({"class": "_class", "dlret": "_dlret", "reason": "_reason"})
+    keys = ["security_id", "last_date"]
+    miss = t.join(out.select(keys), on=keys, how="anti")
+    hit = pl.col("_class").is_not_null()
+    res = (
+        out.join(t, on=keys, how="left")
+        .with_columns(
+            pl.when(hit).then(pl.col("_class")).otherwise(pl.col("class")).alias("class"),
+            pl.when(hit)
+            .then("review: " + pl.col("_reason"))
+            .otherwise(pl.col("reason"))
+            .alias("reason"),
+            pl.when(hit).then(pl.col("_dlret")).otherwise(pl.col("dlret")).alias("dlret"),
+        )
+        .drop("_class", "_dlret", "_reason")
+    )
+    return res, miss
+
+
 def distress() -> pl.Expr:
     """The price looks like a failing company: last close under DISTRESS_PRICE, or down more
     than COLLAPSE over the last 5 bars or more than DISTRESS_60 over the last 60."""
@@ -428,9 +574,16 @@ def build(end: date = config.SEALED_END, size: int = universe.SIZE) -> dict:
         ]
     ).join(st.select("security_id"), on="security_id")
     out = by_name(out, index, names)
+    out, miss = apply_overrides(out, identity.load_ticker_map())
+    if miss.height:
+        log.warning("delistings: reviewed stops not found: %s", miss.rows())
     write_parquet_atomic(out, PATH)
     counts = dict(out.group_by("class").len().iter_rows())
     stats = {"stops": out.height, **{c: counts.get(c, 0) for c in CLASSES}}
+    stats |= {
+        "reviewed": len(DELISTING_OVERRIDES) - miss.height,
+        "reviewed_not_found": miss.height,
+    }
     stats |= {
         f"performance_{r}": n
         for r, n in out.filter(pl.col("class") == "performance")

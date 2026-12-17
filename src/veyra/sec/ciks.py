@@ -33,6 +33,7 @@ from difflib import SequenceMatcher
 import polars as pl
 
 from veyra import config
+from veyra.clean import cik_overrides
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -194,8 +195,11 @@ def build() -> pl.DataFrame:
         )
     )
     master = (
-        pl.read_parquet(
-            config.DATA_DIR / "clean" / "security_master.parquet", columns=["security_id", "cik"]
+        cik_overrides.apply(
+            pl.read_parquet(
+                config.DATA_DIR / "clean" / "security_master.parquet",
+                columns=["security_id", "cik"],
+            )
         )
         .with_columns(_norm("cik").alias("cik"))
         .drop_nulls()
@@ -210,10 +214,12 @@ def build() -> pl.DataFrame:
     allc = sorted(cand["cik"].unique().to_list())
     log.info("security CIKs: checking the EDGAR names of %d CIKs", len(allc))
     names = edgar_names(allc)
-    # a master CIK seen in no monthly record (so no name to check) is kept
+    # a master CIK seen in no monthly record (so no name to check) is kept, and so is one
+    # set by hand (``clean.cik_overrides``)
+    reviewed = set(cik_overrides.table().drop_nulls().iter_rows())
     ok = [
-        (m and not ns) or names_match(ns or [], names[c])
-        for c, m, ns in cand.select("cik", "master", "names").iter_rows()
+        (m and (not ns or (s, c) in reviewed)) or names_match(ns or [], names[c])
+        for s, c, m, ns in cand.select("security_id", "cik", "master", "names").iter_rows()
     ]
     out = cand.with_columns(pl.Series("name_ok", ok)).sort("security_id", "first")
     rej = out.filter(~pl.col("name_ok"))
