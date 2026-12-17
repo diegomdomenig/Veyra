@@ -5,8 +5,10 @@ Two steps, both strictly walk-forward:
 1. **Forecast.** Every session s, a cross-sectional ridge regression of the mean return over
    the next ``horizon`` sessions (industry-demeaned, clipped) on the z-scores of every alpha's
    prepared score gives one coefficient per alpha: the return that alpha earned per unit of
-   z-score. That regression is known at the close of s + horizon. The forecast at close t is
-   today's z-scores times an EWMA of the coefficients known by then, in daily return units.
+   z-score. That regression is known at the close of s + horizon. The forecast for session t
+   is decided at 15:30 of t, before its close (decision 1 of docs/alpha_research/decisions.md),
+   so it is today's z-scores times an EWMA of the coefficients of rows up to t - horizon - 1,
+   in daily return units.
    The weights of the alphas are learned, not chosen in-sample, and correlated alphas share
    their weight through the ridge.
 
@@ -16,7 +18,8 @@ Two steps, both strictly walk-forward:
        max_w  f'w - (lam/2) sum(s2 w^2) - (mu/2) P(w) - kappa * sum(c |w - w0| + m |w - w0|^1.5)
 
    with ``s2`` the name's variance (63-session volatility, floored), ``P`` a penalty on net
-   exposure to each industry and to the core styles (beta, volatility, size), ``c`` the
+   exposure to each industry and to the core styles (beta, volatility, size), both as of the
+   previous close (``Ctx.style_lag``), ``c`` the
    half-spread and ``m |dw|^1.5`` the square-root impact at ``AUM`` (``research.costs``). The
    linear cost gives each name a no-trade band around its current position and the impact
    term makes trades partial, so fast alphas move the book only when they are strong enough,
@@ -97,7 +100,7 @@ def select(add: list[str] | None = None, net_positive: bool = False) -> list[str
         raise KeyError(f"unknown alphas: {unknown}")
     names = sorted(set(default_names()) | set(add or []))
     if net_positive:
-        summ = pl.read_parquet(evaluate.REGISTRY_DIR / "summary_is.parquet")
+        summ = evaluate.summary("is")
         ok = set(summ.filter(pl.col("sharpe_net") > 0)["alpha"])
         names = [n for n in names if n in ok]
     return names
@@ -177,10 +180,12 @@ def forecast(
     Z: np.ndarray, y: np.ndarray, univ: np.ndarray, cfg: Config
 ) -> tuple[np.ndarray, np.ndarray]:
     """(forecast (R, N), coefficients used (R, K)). Row t uses the regressions of rows up to
-    t - horizon only: their targets end at row t."""
+    t - horizon - 1 only: their targets end at row t - 1, whose close is known at 15:30 of t
+    (the target of row t - horizon ends at the close of t, which is not)."""
     b = ridge_coefs(Z, y, univ, cfg.ridge)
     known = np.full_like(b, np.nan)
-    known[cfg.horizon :] = b[: -cfg.horizon]
+    lag = cfg.horizon + 1
+    known[lag:] = b[:-lag]
     B = ops.ewm(known, cfg.coef_halflife, min_periods=cfg.min_obs)
     B = np.nan_to_num(B)
     f = np.einsum("krn,rk->rn", Z, B, dtype=np.float64)
@@ -252,7 +257,10 @@ class Inputs:
 
 
 def variance(ctx: Ctx) -> np.ndarray:
-    v = np.where(ctx.univ, ctx.vol63, np.nan)
+    """Squared 63-session volatility as of ``ctx.style_lag`` sessions before (known when the
+    book of t is decided), floored at the session's ``VOL_FLOOR_Q`` quantile."""
+    vol = ops.delay(ctx.vol63, ctx.style_lag) if ctx.style_lag else ctx.vol63
+    v = np.where(ctx.univ, vol, np.nan)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         floor = np.nanquantile(v, VOL_FLOOR_Q, axis=1, keepdims=True)
@@ -414,7 +422,7 @@ def _inputs(p, ctx, f, lo, hi) -> Inputs:
     return Inputs(
         lo=lo, f=f, s2=variance(ctx)[sl], hs=cm["spread"][sl], im=cm["impact"][sl],
         ret=p.ret[sl], univ=ctx.univ[sl], sic=ctx.sic[sl],
-        X=np.stack([risk.exposure(ctx, s)[sl] for s in NEUTRAL_STYLES]),
+        X=np.stack([risk.exposure(ctx, s, ctx.style_lag)[sl] for s in NEUTRAL_STYLES]),
     )  # fmt: skip
 
 
@@ -552,7 +560,7 @@ def write_report(window, names, results, baselines, coefs, dates, tag: str = "")
         "is under the cost model (the 5 bps column re-prices the same trades at 5 bps per side), "
         "both with 50 bps a year borrow.",
         "",
-        f"Trials in this window, all counted: **{n_trials}**.",
+        evaluate.trial_line(window),
         "",
         "## Optimiser, every configuration",
         "",

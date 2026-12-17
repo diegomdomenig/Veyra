@@ -121,6 +121,19 @@ def test_cached_snapshot_is_keyed_by_its_panel(tmp_path, monkeypatch):
     assert len(list((tmp_path / "snap").iterdir())) == 2
 
 
+def test_build_command_prints_the_cache_dir(tmp_path, monkeypatch, capsys):
+    p = _panel()
+    feats = tmp_path / "f.parquet"
+    _features([("S", date(2019, 1, 3), 11.2, 360)]).write_parquet(feats)
+    monkeypatch.setattr(snapshot, "features_paths", lambda: [feats])
+    monkeypatch.setattr(snapshot, "ROOT", tmp_path / "snap")
+    monkeypatch.setattr(snapshot.panel, "cached", lambda *a, **k: p)
+    snapshot.main(["build"])
+    out = capsys.readouterr().out
+    assert str(snapshot.cache_dir(p)) in out and "last_1530" in out
+    assert (snapshot.cache_dir(p) / "meta.json").exists()
+
+
 def test_etf_series_by_security_id(monkeypatch):
     p = _panel()
     daily = pl.DataFrame({
@@ -164,12 +177,21 @@ GOOD = {
     "size_1530": lambda p, c: -np.log(c.mcap_1530),
     "volume_surge": lambda p, c: c.snap("volume_1530") / ops.delay(ops.ts_mean(p.volume, 20), 1),
 }
+GOOD["size_1530_by_hand"] = lambda p, c: -np.log(c.fund("mcap") * c.q_1530)
+GOOD["clean_ret_delayed"] = lambda p, c: ops.delay(np.where(p.suspect, np.nan, p.ret), 1)
 BAD = {
     "rev_close": lambda p, c: -p.ret,  # the close of t is not known at 15:30
     "close_vs_1530": lambda p, c: p.close / c.last_1530,
     "vol_undelayed": lambda p, c: -c.vol63 + 0 * c.r_1530,  # includes row t's return
     "size_close": lambda p, c: -np.log(c.fund("mcap")),
     "daily_volume": lambda p, c: p.volume / ops.delay(ops.ts_mean(p.volume, 20), 1),
+    # the close of t recovered through q_1530 = last_1530 / close (audit of 2026-12-16)
+    "ret_via_q": lambda p, c: (1 + c.r_1530) / c.q_1530 - 1,
+    "log_q": lambda p, c: np.log(c.q_1530),
+    "close_via_q": lambda p, c: c.last_1530 / c.q_1530,
+    "logret_via_q": lambda p, c: c.logp_1530 - np.log(c.q_1530) - ops.delay(p.logp, 1),
+    # the suspect flag of t comes from the full-day return
+    "suspect_today": lambda p, c: np.where(p.suspect, 1.0, 0.0) - 0.01 * ops.delay(p.ret, 1),
 }
 
 
@@ -188,6 +210,55 @@ def test_alphas_that_read_the_full_day_bar_are_caught(data, name):
     with pytest.raises(AssertionError, match="full-day"):
         leak.assert_no_same_day_leak(_alpha(name, BAD[name]), p, snap, fd)
     leak.assert_no_future_rows(_alpha(name, BAD[name]), p, snap, fd)  # no future rows
+
+
+def test_the_moved_close_keeps_the_1530_observables(data):
+    """In the perturbed run the close of t moves and the 15:30 quantities do not: r_1530,
+    logp_1530 and mcap_1530 are recomputed from the moved close and come out the same."""
+    p, snap, fd = data
+    t = p.T - 7
+    p2, f2 = leak._move_close(p, fd, t, np.random.default_rng(0))
+    s1, s2 = leak._snap_for(p, snap), leak._snap_for(p2, snap)
+    assert not np.allclose(p2.close[t], p.close[t]) and not np.allclose(p2.ret[t], p.ret[t])
+    assert not np.allclose(s2["q_1530"][t], s1["q_1530"][t], equal_nan=True)
+    for k in ("r_1530", "logp_1530", "r_id_1530"):
+        np.testing.assert_allclose(s2[k], s1[k], rtol=1e-12, atol=1e-14, equal_nan=True)
+    np.testing.assert_allclose(f2["mcap"] * s2["q_1530"], fd["mcap"] * s1["q_1530"],
+                               rtol=1e-12, equal_nan=True)  # fmt: skip
+    assert (p2.suspect[t] != p.suspect[t]).any()
+    np.testing.assert_array_equal(np.delete(p2.ret, t, 0), np.delete(p.ret, t, 0))
+
+
+def test_default_rows(data):
+    p, snap, fd = data
+    rows = leak.assert_no_same_day_leak(_alpha("r", GOOD["rev_1530"]), p, snap, fd)
+    assert len(rows) == leak.DEFAULT_ROWS == 10
+
+
+@pytest.mark.parametrize("neutral", ["industry+style", "industry", "industry+style:barra"])
+@pytest.mark.parametrize("halflife,scale", [(0, "rank"), (5, "vol")])
+def test_evaluator_weights_obey_the_1530_rule(data, neutral, halflife, scale):
+    """The weights the evaluator builds from a clean 15:30 score (ranked, neutralised to
+    industry and styles, smoothed, volatility-scaled) do not move with the close of t."""
+    p, snap, fd = data
+    fd = fd | {"equity": fd["assets"] * 0.4}
+    leak.assert_no_same_day_leak_weights(
+        _alpha("rev", GOOD["rev_1530"]), p, snap, fd, neutral=neutral, halflife=halflife,
+        scale=scale, rows=4,
+    )  # fmt: skip
+
+
+def test_close_of_t_exposures_in_the_weights_are_caught(data, monkeypatch):
+    """With the exposures of t (style_lag 0, as before 2026-12-17) the weights of a clean
+    score move with the close of t: the weight test catches it."""
+    p, snap, fd = data
+    monkeypatch.setattr(Ctx, "style_lag", 0)
+    with pytest.raises(AssertionError, match="weights"):
+        leak.assert_no_same_day_leak_weights(_alpha("rev", GOOD["rev_1530"]), p, snap, fd,
+                                             rows=4)  # fmt: skip
+    with pytest.raises(AssertionError, match="weights"):
+        leak.assert_no_same_day_leak_weights(_alpha("rev", GOOD["rev_1530"]), p, snap, fd,
+                                             neutral="industry", scale="vol", rows=4)  # fmt: skip
 
 
 def test_snapshot_open_and_r_on_may_change_the_score(data):

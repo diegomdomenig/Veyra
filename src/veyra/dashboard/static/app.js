@@ -518,7 +518,8 @@ function renderAlphas(main) {
     ),
     h("div", { class: "tiles" },
       tile("Liked alphas", `${liked.length}`, `of ${R.alphas.length}, gross Sharpe ≥ ${R.liked_min_sharpe}`),
-      tile("Trials logged", fmt.int(R.trials), "every configuration counts against the deflated Sharpe"),
+      tile("Trials logged", fmt.int(R.trials), "every evaluation counts against the deflated Sharpe" +
+        (R.trials_prior_u1000_is ? `; top-1000 research before the reset: ${fmt.int(R.trials_prior_u1000_is)} (not added)` : "")),
       tile("Best deflated Sharpe", fmt.n(best), `${passing} pass the ${R.dsr_bar} bar`),
       tile("Best gross Sharpe", fmt.n(Math.max(...R.alphas.map((a) => a.sharpe_gross_h0 ?? -9))),
         R.alphas[0] ? R.alphas[0].name : ""),

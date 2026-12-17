@@ -177,6 +177,7 @@ def run(
     for ev in sorted(out, key=lambda e: e.alpha.name):
         evaluate.record(ev)
         write_tearsheet(ev)
+    log.info("%s", evaluate.trial_line(window))
     return out
 
 
@@ -277,6 +278,10 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         "|---|---|---|",
         "| " + " | ".join(f"{ev.by_size[k] * 100:.2f}" for k in ("low", "mid", "high")) + " |",
         "",
+        "## Trials",
+        "",
+        evaluate.trial_line(ev.window),
+        "",
     ]
     (ALPHA_REPORTS / f"{a.name}.md").write_text("\n".join(L), encoding="utf-8")
 
@@ -373,10 +378,9 @@ def report(window: str = "is", v: str | None = None) -> str:
         # the library report overwrites reports/alpha_library.md, selects combinations on
         # the window's IC and records new trials: none of that may happen out of sample
         raise PermissionError("the library report is in-sample only")
-    summ_path = evaluate.REGISTRY_DIR / f"summary_{window}.parquet"
-    if not summ_path.exists():
+    all_summ = evaluate.summary(window)
+    if all_summ.is_empty():
         raise FileNotFoundError("no evaluations yet: run `veyra alpha eval` first")
-    all_summ = pl.read_parquet(summ_path)
     sfx = suffix(v)
     # the daily-idea builds (dx_*, about 1,400 grid cells) have their own reports
     # (reports/daily_ideas/); this report covers the library proper
@@ -440,8 +444,10 @@ def report(window: str = "is", v: str | None = None) -> str:
             "",
         ]
     L += [
-        f"Trials so far in this window: **{n_trials}** (alpha configurations x half-lives). "
-        "DSR is the deflated Sharpe: the probability that the alpha's net Sharpe beats the "
+        f"Trials so far in this window: **{n_trials}** (alpha configurations x half-lives, "
+        "every evaluation counted, re-runs included). For information, not added to it: the "
+        f"top-1000 research before the reset ran {evaluate.PRIOR_U1000_IS_TRIALS:,} in-sample "
+        "trials. DSR is the deflated Sharpe: the probability that the alpha's net Sharpe beats the "
         "best of that many zero-skill trials; the protocol asks for > 0.95. R² is the share "
         "of daily gross P&L variance explained by the market and all the style factors; SR "
         "resid is the net Sharpe of what they leave unexplained.",

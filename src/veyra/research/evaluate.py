@@ -5,8 +5,12 @@ Pipeline for an alpha's raw score (T, N):
 2. neutralise: demean within 2-digit SIC (``industry``) or overall (``market``); with
    ``+style`` also regress out beta, volatility and size, or with ``+style:<set>`` another
    factor set (``veyra.research.risk``);
-3. smooth with an EWMA of half-life h (h = 0 means none), re-neutralise, scale to gross 1
-   (half long, half short): these are the target weights, traded at the same close;
+3. smooth with an EWMA of half-life h (h = 0 means none; a name's smoothed score expires
+   after ``MAX_GAP_HALFLIVES`` half-lives without a score), re-neutralise, scale to gross 1
+   (half long, half short): these are the target weights, traded at the same close. The
+   style exposures and volatilities the weights of session t are built from are those of
+   session t - ``ctx.style_lag`` (t - 1 on the close panel: a weight is decided at 15:30, before
+   the close of t, decision 1);
 4. backtest at the headline 5 bps per side (and with the name-level cost model, and with a
    one-session lag), and measure the rank IC of the unsmoothed score against returns 1..20
    sessions ahead;
@@ -25,19 +29,26 @@ much higher industry-only result means the edge is a style exposure.
 Only the window being evaluated is reported, and forward returns past its end are not used,
 so an in-sample run never sees holdout returns. Every evaluation is appended to the trial
 registry (``registry`` under ``panel.research_dir()``, one per universe), which the deflated
-Sharpe uses to count trials.
+Sharpe uses to count trials: every row counts, re-runs included (``trials``); nothing is
+overwritten. ``summary(window)`` gives the latest summary row of each alpha.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
+import inspect
 import json
 import logging
+import math
+import re
 import subprocess
+import sys
 import time
 import warnings
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial as functools_partial
 
 import numpy as np
 import polars as pl
@@ -58,6 +69,15 @@ SPARSE = 0.5  # an alpha is sparse when on average more than half its names scor
 REGISTRY_DIR = research_dir() / "registry"
 RUNS_PATH = REGISTRY_DIR / "runs.parquet"
 ANN = backtest.TRADING_DAYS
+# EWMA smoothing: a name's smoothed score is dropped after this many half-lives without a new
+# score (``ops.ewm(max_gap=...)``), and a later score starts a new mean. At two half-lives a
+# mean that kept decaying through the gap would hold a quarter of its last value; carrying it
+# at full strength any longer (before 2026-12-17: for ever) holds a stale position.
+MAX_GAP_HALFLIVES = 2.0
+# In-sample trials of the top-1000 research (registry under data/research, git tag
+# u1000-final): distinct alpha configurations x half-lives, as that registry counted them
+# (13,946 evaluation rows). Shown beside this universe's count for information; not added to it.
+PRIOR_U1000_IS_TRIALS = 11_336
 
 
 @dataclass
@@ -156,11 +176,15 @@ VOL_FLOOR_Q = 0.10  # vol scaling: volatilities below this cross-sectional quant
 
 
 def inverse_vol(ctx: Ctx) -> np.ndarray:
-    """1 / 63-session volatility, the volatility floored at the session's ``VOL_FLOOR_Q``
-    quantile across the universe so quiet names do not take outsized positions."""
+    """1 / 63-session volatility as of ``ctx.style_lag`` sessions before (the close of t-1 on
+    the close panel), floored at the session's ``VOL_FLOOR_Q`` quantile across the universe so
+    quiet names do not take outsized positions."""
+
+    lag = ctx.style_lag
 
     def f():
-        v = np.where(ctx.univ, ctx.vol63, np.nan)
+        vol = ops.delay(ctx.vol63, lag) if lag else ctx.vol63  # known at the decision
+        v = np.where(ctx.univ, vol, np.nan)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             floor = np.nanquantile(v, VOL_FLOOR_Q, axis=1, keepdims=True)
@@ -168,7 +192,7 @@ def inverse_vol(ctx: Ctx) -> np.ndarray:
         with np.errstate(divide="ignore", invalid="ignore"):
             return np.where(v > 0, 1.0 / v, np.nan)
 
-    return ctx.get("inverse_vol", f)
+    return ctx.get(f"inverse_vol_lag{lag}", f)
 
 
 def weights(
@@ -177,13 +201,20 @@ def weights(
 ) -> np.ndarray:  # fmt: skip
     """Positions from a prepared score: smoothed, optionally divided by volatility,
     neutralised again (so the scaling does not reintroduce industry or style exposure),
-    gross 1. The smoothing uses the whole history; with ``first_row`` only later rows are
+    gross 1. The smoothing uses the whole history, and a name's smoothed score expires after
+    ``max_gap(halflife)`` sessions without a score; with ``first_row`` only later rows are
     neutralised (earlier ones may be left empty)."""
-    s = ops.ewm(x, halflife) if halflife else x
+    s = ops.ewm(x, halflife, max_gap=max_gap(halflife)) if halflife else x
     s = np.where(ctx.univ, s, np.nan)
     if scale == "vol":
         s = s * inverse_vol(ctx)
     return ops.cs_scale(neutralise(s, ctx, neutral, first_row), 1.0)
+
+
+def max_gap(halflife: float) -> int:
+    """Sessions an EWMA-smoothed score is carried without a new score: ``MAX_GAP_HALFLIVES``
+    half-lives, rounded up (at least 1)."""
+    return max(1, math.ceil(MAX_GAP_HALFLIVES * halflife))
 
 
 def rank_ic(
@@ -537,8 +568,144 @@ def style_split(summ: pl.DataFrame) -> pl.DataFrame:
 # --------------------------------------------------------------------------- registry
 
 
+_ADDR = re.compile(r" at 0x[0-9A-Fa-f]+")
+_BIG = 1 << 26  # arrays above 64 MB are fingerprinted from a strided sample
+_MODULE_SRC: dict[str, str] = {}
+
+
+def _module_source(name: str) -> str:
+    """Hash of a loaded module's source ("" when it has none)."""
+    if name not in _MODULE_SRC:
+        mod = sys.modules.get(name)
+        try:
+            src = inspect.getsource(mod) if mod is not None else ""
+        except (OSError, TypeError):
+            src = ""
+        _MODULE_SRC[name] = hashlib.sha1(src.encode()).hexdigest()
+    return _MODULE_SRC[name]
+
+
+def _ours(module: str | None) -> bool:
+    return bool(module) and (module == "__main__" or module.split(".")[0] in ("veyra", "tests"))
+
+
+def _fingerprint(v, h, seen: set[int], depth: int = 0) -> None:
+    """Feed a stable description of ``v`` into the hash ``h``: functions by their code,
+    defaults, closure values, the source of their module and the functions and modules of
+    ours they reference; arrays by content; containers and dataclasses recursively; other
+    objects by type and repr (memory addresses removed)."""
+    if depth > 12:
+        h.update(b"<deep>")
+        return
+    if isinstance(v, (str, bytes, int, float, complex, bool, type(None))):
+        h.update(f"{type(v).__name__}:{v!r};".encode())
+        return
+    if id(v) in seen:
+        h.update(b"<seen>")
+        return
+    seen.add(id(v))
+    d = depth + 1
+    if inspect.ismodule(v):
+        h.update(f"module:{v.__name__}:".encode())
+        if _ours(v.__name__):
+            h.update(_module_source(v.__name__).encode())
+        return
+    if isinstance(v, (staticmethod, classmethod)):
+        v = v.__func__
+    if inspect.isfunction(v):
+        code = v.__code__
+        h.update(f"fn:{v.__module__}.{v.__qualname__}:".encode())
+        _fingerprint(code, h, seen, d)
+        _fingerprint(v.__defaults__, h, seen, d)
+        _fingerprint(v.__kwdefaults__, h, seen, d)
+        for cell in v.__closure__ or ():
+            try:
+                _fingerprint(cell.cell_contents, h, seen, d)
+            except ValueError:  # an empty cell
+                h.update(b"<empty>")
+        if _ours(v.__module__):
+            h.update(_module_source(v.__module__).encode())
+            for name in _global_names(code):
+                g = v.__globals__.get(name)
+                if inspect.isfunction(g) or inspect.ismodule(g):
+                    h.update(f"global:{name}:".encode())
+                    _fingerprint(g, h, seen, d)
+        return
+    if inspect.iscode(v):
+        h.update(v.co_code)
+        h.update(repr(v.co_names).encode())
+        _fingerprint(tuple(v.co_consts), h, seen, d)
+        return
+    if isinstance(v, np.ndarray):
+        h.update(f"nd:{v.dtype}:{v.shape}:".encode())
+        a = np.ascontiguousarray(v)
+        if a.dtype == object:
+            _fingerprint(a.tolist(), h, seen, d)
+        elif a.nbytes <= _BIG:
+            h.update(memoryview(a.reshape(-1).view(np.uint8)))
+        else:
+            flat = a.reshape(-1)
+            step = flat.size // (_BIG // a.itemsize) + 1
+            h.update(memoryview(np.ascontiguousarray(flat[::step]).view(np.uint8)))
+        return
+    if isinstance(v, np.generic):
+        h.update(f"{v.dtype}:{v!r};".encode())
+        return
+    if isinstance(v, (list, tuple)):
+        h.update(f"{type(v).__name__}[{len(v)}]".encode())
+        for x in v:
+            _fingerprint(x, h, seen, d)
+        return
+    if isinstance(v, (set, frozenset)):
+        h.update(f"{type(v).__name__}[{len(v)}]".encode())
+        for x in sorted(v, key=repr):
+            _fingerprint(x, h, seen, d)
+        return
+    if isinstance(v, dict):
+        h.update(f"dict[{len(v)}]".encode())
+        for k in sorted(v, key=repr):
+            _fingerprint(k, h, seen, d)
+            _fingerprint(v[k], h, seen, d)
+        return
+    if dataclasses.is_dataclass(v) and not isinstance(v, type):
+        h.update(f"dc:{type(v).__qualname__}".encode())
+        for fld in dataclasses.fields(v):
+            h.update(fld.name.encode())
+            _fingerprint(getattr(v, fld.name), h, seen, d)
+        return
+    if isinstance(v, functools_partial):
+        h.update(b"partial")
+        _fingerprint((v.func, v.args, v.keywords), h, seen, d)
+        return
+    h.update(f"{type(v).__module__}.{type(v).__qualname__}:".encode())
+    h.update(_ADDR.sub("", repr(v)).encode())
+
+
+def _global_names(code) -> list[str]:
+    """Global names a code object and the code objects nested in it read."""
+    out = list(code.co_names)
+    for c in code.co_consts:
+        if inspect.iscode(c):
+            out += _global_names(c)
+    return sorted(set(out))
+
+
+def fn_fingerprint(fn) -> str:
+    """Hex digest of everything an alpha function's result depends on in code: its bytecode
+    and constants (nested functions included), defaults, closure values (so closure-built
+    variants with other parameters differ), the source of its module, and, recursively, the
+    functions and modules of ours it reads as globals (so a changed helper changes it)."""
+    h = hashlib.sha1()
+    _fingerprint(fn, h, set())
+    return h.hexdigest()
+
+
 def config_hash(a: Alpha, halflives) -> str:
-    src = a.fn.__code__.co_code + repr(a.fn.__code__.co_consts).encode()
+    """Identifier of an evaluated configuration (an alpha's code and parameters, its
+    neutralisation, transform and scaling, the half-lives). Changed on 2026-12-17 to cover
+    closures, defaults and helper code: earlier rows keep their old hashes. Every evaluation
+    is a trial whatever its hash (``trials``)."""
+    src = fn_fingerprint(a.fn).encode()
     cfg = {"neutral": a.neutral, "halflives": list(halflives)}
     # (style_thesis is not hashed: it only picks which neutral is the headline, and the
     # neutral is in the hash)
@@ -621,21 +788,44 @@ def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
           "decay": json.dumps([round(d, 5) for d in ev.decay]),
           "by_size": json.dumps(ev.by_size), "by_year": json.dumps(ev.by_year)}]
     )  # fmt: skip
-    if summ.exists():
-        old = pl.read_parquet(summ).filter(pl.col("alpha") != ev.alpha.name)
-        row = pl.concat([old, row], how="diagonal_relaxed")
+    if summ.exists():  # appended: a re-run never drops an earlier row (``summary`` reads)
+        row = pl.concat([pl.read_parquet(summ), row], how="diagonal_relaxed")
     row.write_parquet(summ)
     return h
 
 
+def summary(window: str = "is", columns: list[str] | None = None) -> pl.DataFrame:
+    """The latest summary row of each alpha evaluated in the window (``summary_<window>``
+    keeps every evaluation, in the order recorded); an empty frame when there is none."""
+    path = REGISTRY_DIR / f"summary_{window}.parquet"
+    if not path.exists():
+        return pl.DataFrame()
+    df = pl.read_parquet(path)
+    df = df.unique("alpha", keep="last", maintain_order=True)
+    return df.select(columns) if columns is not None else df
+
+
 def trials(window: str = "is") -> pl.DataFrame:
-    """Every configuration ever evaluated in the window (one row per alpha config and
-    half-life, latest run kept)."""
+    """Every trial in the window: one row per evaluation of an alpha configuration and
+    half-life, re-runs of the same configuration included (each one is a look at the data).
+    The deflated Sharpe counts ``trials(window).height``."""
     if not RUNS_PATH.exists():
         return pl.DataFrame()
+    return pl.read_parquet(RUNS_PATH).filter(pl.col("window") == window).sort("created")
+
+
+def trial_counts(window: str = "is") -> dict[str, int]:
+    """``n_trials``, this universe's count in the window (``trials``), and, for information
+    only (not part of ``n_trials``), ``prior_u1000_is``: the in-sample trials of the
+    top-1000 research before the reset."""
+    return {"n_trials": trials(window).height, "prior_u1000_is": PRIOR_U1000_IS_TRIALS}
+
+
+def trial_line(window: str = "is") -> str:
+    """One report line with both counts of ``trial_counts``."""
+    c = trial_counts(window)
     return (
-        pl.read_parquet(RUNS_PATH)
-        .filter(pl.col("window") == window)
-        .sort("created")
-        .unique(["alpha", "config", "halflife"], keep="last")
+        f"Trials in this window, every evaluation counted: **{c['n_trials']:,}**. For "
+        f"information, not added to it: the top-1000 research before the reset ran "
+        f"{c['prior_u1000_is']:,} in-sample trials."
     )

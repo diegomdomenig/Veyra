@@ -1,8 +1,11 @@
 """Style exposures, factor sets, style neutralisation and factor attribution.
 
 Exposures, each known at the close of session t, z-scored across the universe, clipped at ±3,
-missing values set to 0 (a name without history is treated as average). They follow the
-Barra USE4 style descriptors where our data allows:
+missing values set to 0 (a name without history is treated as average). ``exposure(ctx, name,
+lag)`` with ``lag`` k z-scores the descriptors of session t-k over the universe of t: the
+evaluator neutralises the weights of session t to ``lag = ctx.style_lag`` (1: a weight for t
+is decided at 15:30 of t, before its close, decision 1 of docs/alpha_research/decisions.md).
+They follow the Barra USE4 style descriptors where our data allows:
 
 - ``beta``: 252-session beta on the equal-weighted market;
 - ``vol``: log 63-session volatility of total returns;
@@ -170,8 +173,6 @@ def _raw(ctx: Ctx, name: str) -> np.ndarray:
         return _log_pos(ctx.dv_mean(63))
     if name == "liquidity":
         return _log_pos(ctx.dv_mean(63)) - ctx.get("log_mcap", lambda: _log_mcap(ctx))
-    if name == "nlsize":
-        return exposure(ctx, "size") ** 3
     if name == "mom":
         return ops.delay(ops.ts_sum(ctx.lr, 231, 150), 21)
     if name == "rev":
@@ -189,18 +190,29 @@ def _raw(ctx: Ctx, name: str) -> np.ndarray:
     raise ValueError(f"unknown style {name!r}")
 
 
-def exposure(ctx: Ctx, name: str) -> np.ndarray:
+def exposure(ctx: Ctx, name: str, lag: int = 0) -> np.ndarray:
+    """(T, N) z-scored exposure to style ``name``, NaN outside the universe. ``lag`` k: row t
+    holds the descriptors of session t-k (data through the close of t-k), z-scored and
+    orthogonalised over the universe of session t."""
+
     def f():
-        z = _z(_raw(ctx, name), ctx)
+        if name == "nlsize":
+            raw = exposure(ctx, "size", lag) ** 3
+        else:
+            raw = _raw(ctx, name)
+            if lag:
+                raw = ops.delay(raw, lag)
+        z = _z(raw, ctx)
         if name in ORTHOGONAL_TO:
             # after clipping, so the clipped tails do not re-correlate it with the others
-            r = ops.cs_neutralize(z, [exposure(ctx, o) for o in ORTHOGONAL_TO[name]], ctx.univ)
+            X = [exposure(ctx, o, lag) for o in ORTHOGONAL_TO[name]]
+            r = ops.cs_neutralize(z, X, ctx.univ)
             with np.errstate(invalid="ignore", divide="ignore"):
                 sd = np.nanstd(r, axis=1, keepdims=True)
                 z = np.where(ctx.univ, np.nan_to_num(r / np.where(sd > 0, sd, np.nan)), np.nan)
         return z
 
-    return ctx.get(f"style_{name}", f)
+    return ctx.get(f"style_{name}" if not lag else f"style_{name}_lag{lag}", f)
 
 
 def _xs_regress(
@@ -226,7 +238,9 @@ def _xs_regress(
             g -= g.min()
             c = np.bincount(g).astype(np.float64)
             for j in range(k + 1):
-                Y[:, j] -= (np.bincount(g, weights=Y[:, j]) / c)[g]
+                # codes between the groups present have c = 0: no mean, never indexed
+                s = np.bincount(g, weights=Y[:, j])
+                Y[:, j] -= np.divide(s, c, out=np.zeros_like(s), where=c > 0)[g]
         else:
             Y -= Y.mean(axis=0)
         b, *_ = np.linalg.lstsq(Y[:, 1:], Y[:, 0], rcond=None)
@@ -237,13 +251,16 @@ def _xs_regress(
 
 def neutralise(
     x: np.ndarray, ctx: Ctx, base: str = "industry", styles: tuple[str, ...] = NEUTRAL_STYLES,
-    first_row: int = 0,
+    first_row: int = 0, lag: int | None = None,
 ) -> np.ndarray:  # fmt: skip
     """Residual of x after industry (``base="industry"``) or market means and the styles,
-    from ``max(ctx.start_row, first_row)`` on (NaN before)."""
+    from ``max(ctx.start_row, first_row)`` on (NaN before). The styles are the exposures
+    known when row t's weight is decided: ``lag`` sessions old (default ``ctx.style_lag``,
+    1 on the close panel, so the close of t never enters the weights of t)."""
+    lag = ctx.style_lag if lag is None else lag
     m = ctx.univ & np.isfinite(x)
     groups = ctx.sic if base == "industry" else None
-    X = [exposure(ctx, s) for s in styles]
+    X = [exposure(ctx, s, lag) for s in styles]
     return _xs_regress(x, X, m, groups, max(ctx.start_row, first_row))[1]
 
 

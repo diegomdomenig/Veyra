@@ -209,7 +209,10 @@ def coverage(p: panel.Panel, q: np.ndarray) -> pl.DataFrame:
 
 class Ctx1530(Ctx):
     """Alpha context on the 15:30 panel: fundamentals from the close panel's cache, with the
-    market capitalisation moved to the 15:30 price."""
+    market capitalisation moved to the 15:30 price. Row t of this panel is the 15:30 state,
+    so exposures at row t are known when the weight of t is decided (``style_lag`` 0)."""
+
+    style_lag = 0
 
     def __init__(self, p: panel.Panel, start_row: int, q: np.ndarray):
         super().__init__(p, start_row)
@@ -318,7 +321,7 @@ def inputs(f: np.ndarray, fill: str, lo: int, hi: int) -> combine.Inputs:
     return combine.Inputs(
         lo=lo, f=f, s2=combine.variance(ctx)[sl], hs=cm["spread"][sl],
         im=cm["impact"][sl], ret=pe.ret[sl], univ=ctx.univ[sl], sic=ctx.sic[sl],
-        X=np.stack([risk.exposure(ctx, st)[sl] for st in combine.NEUTRAL_STYLES]),
+        X=np.stack([risk.exposure(ctx, st, ctx.style_lag)[sl] for st in combine.NEUTRAL_STYLES]),
     )  # fmt: skip
 
 
@@ -360,8 +363,9 @@ def combine_all(
         pe = s["pnl"][fill]
         for H in horizons:
             y = combine.target(pe.ret[lo : b + 1], pe.suspect[lo : b + 1], univ, sic, H, b - lo)
-            # one more session of lag: the fill return of session t is not known at 15:30 of t
-            f, _ = combine.forecast(Z, y, univ, replace(combine.Config(), horizon=H + 1))
+            # combine.forecast lags the coefficients one session more than the horizon: the
+            # fill return of session t is not known at 15:30 of t
+            f, _ = combine.forecast(Z, y, univ, replace(combine.Config(), horizon=H))
             fpaths[(fill, H)] = str(OUT_DIR / f"forecast_{fill}_h{H}.npy")
             np.save(fpaths[(fill, H)], f)
     del Z

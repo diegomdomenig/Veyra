@@ -112,17 +112,19 @@ def gbm_forecast(
 
 def forecasts(
     method: str, Z: np.ndarray, y: np.ndarray, univ: np.ndarray, dates: np.ndarray,
-    first: int, horizon: int, extra_lag: int,
+    first: int, horizon: int,
 ) -> np.ndarray:  # fmt: skip
-    """(R, N) forecast of ``method`` on rows 0..R-1 (row 0 = the first loaded panel row)."""
-    cfg = replace(combine.Config(), horizon=horizon + extra_lag)
+    """(R, N) forecast of ``method`` on rows 0..R-1 (row 0 = the first loaded panel row). Row
+    t learns from targets of rows up to t - horizon - 1 only: a decision at 15:30 of t does
+    not know the close of t (``combine.forecast``), for close and 15:30 execution alike."""
+    cfg = replace(combine.Config(), horizon=horizon)
     if method == "ridge":
         return combine.forecast(Z, y, univ, cfg)[0]
     if method == "ew":
         s = Z.mean(axis=0, dtype=np.float64)[None].astype(np.float32)
         return combine.forecast(s, y, univ, cfg)[0]
     if method == "gbm":
-        return gbm_forecast(Z, y, univ, dates, first, horizon + extra_lag)
+        return gbm_forecast(Z, y, univ, dates, first, horizon + 1)
     raise ValueError(f"unknown method {method!r}")
 
 
@@ -162,14 +164,12 @@ def run(
         Z = combine.load_scores(names, ctx.univ, lo, b)
         fills = {"close": p}
         cm = costs.model(p)
-        extra = 0
     else:
         s = exec1530._setup()
         p, ctx, cm = s["p1530"], s["ctx"], s["cm"]
         lo, a, b = combine._window_rows(p, window)
         Z = exec1530.load_scores(names, ctx.univ, lo, b)
         fills = dict(s["pnl"])
-        extra = 1
     univ, sic = ctx.univ[lo : b + 1], ctx.sic[lo : b + 1]
     dates = p.dates[lo : b + 1]
     jobs, baselines = [], {}
@@ -177,7 +177,7 @@ def run(
         for H in horizons:
             y = combine.target(pe.ret[lo : b + 1], pe.suspect[lo : b + 1], univ, sic, H, b - lo)
             for m in methods:
-                f = forecasts(m, Z, y, univ, dates, a - lo, H, extra)
+                f = forecasts(m, Z, y, univ, dates, a - lo, H)
                 key = f"{tag}_{m}" + ("" if execution == "close" else f"_x1530{fill}")
                 fpath = str(OUT_DIR / f"forecast_{key}_h{H}.npy")
                 np.save(fpath, f)
@@ -387,7 +387,7 @@ def book_forecast(book: Book, ctx, pe, lo: int, b: int, horizon: int) -> np.ndar
     y = combine.target(pe.ret[lo : b + 1], pe.suspect[lo : b + 1], univ, sic, horizon, b - lo)
     sig = np.tensordot(np.array([w[n] for n in names]), Z, axes=1).astype(np.float32)
     del Z
-    cfg = replace(combine.Config(), horizon=horizon + 1)
+    cfg = replace(combine.Config(), horizon=horizon)  # forecast adds the 15:30 session of lag
     return combine.forecast(sig[None], y, univ, cfg)[0]
 
 

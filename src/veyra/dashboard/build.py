@@ -205,10 +205,11 @@ def alphas_snapshot() -> dict:
     from veyra.research import backtest, evaluate, stats
     from veyra.research.alphas.base import REGISTRY
 
-    summ_path = evaluate.REGISTRY_DIR / f"summary_{WINDOW}.parquet"
-    if not summ_path.exists():
-        return {"alphas": [], "trials": 0, "corr": {"names": [], "matrix": []}}
-    summ = pl.read_parquet(summ_path).filter(pl.col("alpha").is_in(list(REGISTRY)))
+    summ = evaluate.summary(WINDOW)
+    if summ.is_empty():
+        return {"alphas": [], "trials": 0, "trials_prior_u1000_is": evaluate.PRIOR_U1000_IS_TRIALS,
+                "corr": {"names": [], "matrix": []}}  # fmt: skip
+    summ = summ.filter(pl.col("alpha").is_in(list(REGISTRY)))
     ann = float(evaluate.ANN)
 
     tr = evaluate.trials(WINDOW)
@@ -295,6 +296,8 @@ def alphas_snapshot() -> dict:
     return {
         "alphas": alphas,
         "trials": n_trials,
+        # for information, not in ``trials``: the top-1000 research's in-sample trials
+        "trials_prior_u1000_is": evaluate.PRIOR_U1000_IS_TRIALS,
         "liked_min_sharpe": LIKED_MIN_SHARPE,
         "dsr_bar": 0.95,
         "corr": corr,

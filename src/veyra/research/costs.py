@@ -19,6 +19,8 @@ Cost of trading q (a fraction of capital, q >= 0) of stock i at close t:
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from veyra.research import ops
@@ -34,29 +36,42 @@ K_IMPACT = 0.5
 AUM = 100e6
 
 
+def _inputs(p: Panel) -> tuple[np.ndarray, np.ndarray]:
+    """(daily volatility, mean dollar volume) as of the previous close: the cost of a trade
+    at session t is estimated when it is decided, at 15:30 of t, before t's close."""
+    sigma = ops.delay(ops.ts_std(p.ret, VOL_WINDOW), 1)
+    adv = ops.delay(ops.ts_mean(p.dv, ADV_WINDOW), 1)
+    return sigma, adv
+
+
 def half_spread(p: Panel) -> np.ndarray:
-    """Provisional half-spread model (fraction of price), from data up to each session."""
-    sigma = ops.ts_std(p.ret, VOL_WINDOW)
-    adv = ops.ts_mean(p.dv, ADV_WINDOW)
+    """Provisional half-spread model (fraction of price), from data up to the previous
+    session."""
+    sigma, adv = _inputs(p)
     with np.errstate(invalid="ignore", divide="ignore"):
         hs = HS_REF * (sigma / 0.02) * (adv / 1e8) ** HS_ELASTICITY
     return np.clip(hs, MIN_HALF_SPREAD, MAX_HALF_SPREAD)
 
 
 def impact_coef(p: Panel, k: float = K_IMPACT) -> np.ndarray:
-    """``k * sigma_daily / sqrt(ADV$)`` per name (NaN where unknown)."""
-    sigma = ops.ts_std(p.ret, VOL_WINDOW)
-    adv = ops.ts_mean(p.dv, ADV_WINDOW)
+    """``k * sigma_daily / sqrt(ADV$)`` per name (NaN where unknown), from data up to the
+    previous session."""
+    sigma, adv = _inputs(p)
     with np.errstate(invalid="ignore", divide="ignore"):
         return k * sigma / np.sqrt(adv)
 
 
 def model(p: Panel, k: float = K_IMPACT) -> dict[str, np.ndarray]:
-    """Arrays for ``backtest.run(spread=..., impact=...)``; unknown names get the median."""
+    """Arrays for ``backtest.run(spread=..., impact=...)``; unknown names get the session's
+    median over members, or the last session's that had one, or before any, the reference
+    name's value (2% volatility, $100M a day)."""
     hs = half_spread(p)
     im = impact_coef(p, k)
+    ref = {id(hs): HS_REF, id(im): k * 0.02 / np.sqrt(1e8)}
     for a in (hs, im):
-        med = np.nanmedian(np.where(p.member, a, np.nan), axis=1, keepdims=True)
-        med = np.where(np.isfinite(med), med, np.nanmedian(a))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # sessions with no member known
+            med = np.nanmedian(np.where(p.member, a, np.nan), axis=1, keepdims=True)
+        med = np.nan_to_num(ops.ffill(med), nan=ref[id(a)])  # never a later session's
         np.copyto(a, np.broadcast_to(med, a.shape), where=~np.isfinite(a))
     return {"spread": hs, "impact": im}

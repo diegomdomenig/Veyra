@@ -328,12 +328,14 @@ def freeze_old_results() -> None:
     replace it in the registry."""
     from veyra.research import evaluate
 
-    src = evaluate.REGISTRY_DIR / "summary_is.parquet"
-    if not OLD_RESULTS.exists() and src.exists():
-        OLD_RESULTS.parent.mkdir(parents=True, exist_ok=True)
+    if not OLD_RESULTS.exists():
         cols = ["alpha", "sharpe_gross_h0", "sharpe_gross", "sharpe_net", "sharpe_net_model",
                 "turnover", "halflife"]  # fmt: skip
-        pl.read_parquet(src, columns=cols).write_parquet(OLD_RESULTS)
+        summ = evaluate.summary("is")
+        if summ.is_empty():
+            return
+        OLD_RESULTS.parent.mkdir(parents=True, exist_ok=True)
+        summ.select(cols).write_parquet(OLD_RESULTS)
 
 
 def _round(x) -> float | None:
