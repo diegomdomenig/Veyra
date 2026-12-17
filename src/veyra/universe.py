@@ -8,8 +8,10 @@ following month: a signal computed on day d may only trade names that are member
 Eligibility at formation:
 - security type CS (from the clean security master; ADRs, ETFs, funds, preferreds, units,
   warrants and rights are excluded) and, as of the formation date, not an ADR, not typed as
-  something other than a common stock, not a closed-end fund (by name), not a REIT (SIC 6798)
-  and not a publicly traded partnership or other pass-through vehicle (by name); the ticker that day has no non-common
+  something other than a common stock, not a closed-end fund (by name, or by its SEC
+  filings), not a business development company (by its SEC filings, or "BDC" in the name), not
+  a REIT (SIC 6798 from Massive or EDGAR, or by name; see ``flag_reits``) and not a publicly
+  traded partnership or other pass-through vehicle (by name); the ticker that day has no non-common
   suffix (lower-case ``pA``/``w``, or ``.U``/``.WS``/``.P``; share classes like BRK.B are
   kept);
 - a bar on the formation date with a close of at least $5 (raw, not split-adjusted);
@@ -34,6 +36,7 @@ from veyra.clean import identity, prices
 from veyra.ingest import details
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.qa import nyse_calendar
+from veyra.sec import investco
 
 log = logging.getLogger(__name__)
 
@@ -83,7 +86,7 @@ PARTNERSHIP_NAME = (
 # members (2,057 member-months, up to 37 in a month) before this rule (2026-12-17); no ETF
 # was. A fund is a name with FUND/FD, or a fund sponsor's name followed by a fund word
 # (TRUST, INCOME, MUNI, YIELD, ...). BDCs named "Fund" (Blackstone Secured Lending Fund) go
-# too; other BDCs stay unless Massive types them FUND (Goldman Sachs BDC: ``not_common``).
+# too. Every other BDC and registered fund is found from its SEC filings (``bdc``, below).
 FUND_NAME = (
     r"(?i)\bFUNDS?\b|\bFN?DS?\b|\bCLOSED[- ]END\b"
     r"|\b(?:BLACK ?ROCK|BALCKROCK|NUVEEN|CALAMOS|EATON VANCE|PIMCO|COHEN & STEERS|GABELLI|ABERDEEN"
@@ -95,6 +98,43 @@ FUND_NAME = (
 # Operating companies with a fund word in the name: Enerplus (an income trust until 2011,
 # named "Enerplus Resources Fund" in Massive's records after it became a corporation).
 FUND_NAME_KEEP = r"(?i)\bENERPLUS\b"
+# Business development companies (decision 13, 2026-12-17): closed-end investment companies
+# that Massive types CS under operating-company names (Ares Capital, Main Street Capital). They
+# are found point in time from their SEC filings (``sec.investco``: 10-K and 10-Q under a
+# ``814-`` file number, N-54A elections, N-54C withdrawals), reason ``bdc``; registered
+# closed-end funds found the same way (N-CSR and the like: Tri-Continental, Altaba from 2017)
+# get ``fund``. The name is the fallback for a security without SEC data.
+BDC_NAME = r"(?i)\bBDC\b"
+# BDCs the SEC data on disk does not show (no cached submissions document; the full-index on
+# disk keeps few N-54A or N-2 forms): MVC Capital.
+BDC_IDS = ("MVC@2004-01-02",)
+# REITs (decision 13): SIC 6798 from Massive (the last code seen up to the formation date, as
+# its monthly records often lack one: Universal Health Realty) or from EDGAR (FSDS, the SIC of
+# the latest 10-K or 10-Q: Ramco-Gershenson, Urstadt Biddle), "REIT" in the name of the
+# month, or a real-estate SIC (65xx, either source) with a REIT-style name (Government
+# Properties Income Trust, Piedmont Office Realty Trust, Getty Realty). Real-estate operators
+# (CBRE, Jones Lang LaSalle, St. Joe, Kennedy-Wilson, Forestar, Howard Hughes) pass.
+REIT_NAME = r"(?i)\bREITS?\b|\bREAL ESTATE INVESTMENT TR"
+REIT_STYLE_NAME = r"(?i)\b(?:TRUST|TR|TRST|TST|PROPERTIES|PPTYS|REALTY|RLTY)\b"
+REAL_ESTATE_SIC = "65"
+# REITs the rules above miss (real-estate SIC, no REIT word in the name), from the date they
+# became REITs (2026-12-17 review of the top-2000 members).
+REIT_IDS: dict[str, date] = {
+    "DFT@2007-10-19": date(2007, 10, 19),  # DuPont Fabros Technology, a REIT from its IPO
+    "CCG@2010-10-14": date(2010, 10, 14),  # Campus Crest Communities, a REIT from its IPO
+    "RESI@2012-12-24": date(2012, 12, 24),  # Altisource Residential / Front Yard Residential
+    "INVH@2017-02-01": date(2017, 2, 1),  # Invitation Homes
+    "EFC@2010-10-08": date(2019, 1, 1),  # Ellington Financial: a partnership for tax until 2018
+    "NRF@2004-10-26": date(2004, 10, 26),  # NorthStar Realty Finance (no SIC before 2012)
+}
+# Not REITs from the given date, whatever the SIC code or name says: Howard Hughes (never a
+# REIT; Massive and EDGAR code it 6798), Walter Investment Management (a REIT until 2011, which
+# EDGAR coded 6798 until 2014) and Regional Health Properties (SIC 6519, never a REIT).
+REIT_KEEP: dict[str, date] = {
+    "HHCw@2010-11-05": date(2010, 11, 5),
+    "HCM@2004-01-02": date(2011, 7, 1),
+    "ADK@2006-12-21": date(2006, 12, 21),  # Regional Health Properties, a healthcare operator
+}
 # Massive sometimes drops the "L.P." for a while ("Enterprise Products Partners", 2016-2019),
 # so a partnership stays one until a later name marks a corporation ("KKR & Co. Inc.").
 CORPORATION_NAME = r"(?i)\b(?:INC|INCORPORATED|CORP|CORPORATION|PLC|LTD|LIMITED|N\.V|S\.A|AG|SE)\b"
@@ -184,7 +224,18 @@ def exclusion_reason() -> pl.Expr:
             & ~pl.col("pit_name").str.contains(FUND_NAME_KEEP).fill_null(False)
         )
         .then(pl.lit("fund"))
-        .when(pl.col("sic_code") == REIT_SIC)
+        .when(
+            (pl.col("investco") == "bdc").fill_null(False)
+            | (
+                pl.col("investco").is_null()
+                & pl.col("pit_name").str.contains(BDC_NAME).fill_null(False)
+            )
+            | pl.col("security_id").is_in(BDC_IDS)
+        )
+        .then(pl.lit("bdc"))
+        .when((pl.col("investco") == "fund").fill_null(False))
+        .then(pl.lit("fund"))
+        .when(pl.col("reit"))
         .then(pl.lit("reit"))
         .when(pl.col("partnership"))
         .then(pl.lit("partnership"))
@@ -238,9 +289,48 @@ def candidates(
         .join(adrs_before_typed(identity.load_ticker_map()), on="security_id", how="left")
         .with_columns(pl.col("adr_before_typed").fill_null(False))
         .pipe(flag_partnerships)
-        .drop("details_name")
+        .pipe(add_sec_status)
+        .pipe(flag_reits)
+        .drop("details_name", "edgar_sic")
     )
     return rank(stats)
+
+
+def add_sec_status(stats: pl.DataFrame) -> pl.DataFrame:
+    """Add ``investco`` (``bdc``, ``fund`` or null) and ``edgar_sic``, as of each formation
+    date, from the SEC data on disk for the security's master CIK (``sec.investco``)."""
+    keys = stats.select("cik", "formation_date").drop_nulls().unique()
+    ciks = keys["cik"].unique().to_list()
+    ev = investco.events(ciks)
+    log.info("universe: %d investment-company filings of %d CIKs", ev.height, len(ciks))
+    keys = investco.sic_asof(investco.edgar_sic(ciks), investco.states(ev, keys))
+    return stats.join(keys, on=["cik", "formation_date"], how="left")
+
+
+def flag_reits(stats: pl.DataFrame) -> pl.DataFrame:
+    """Add ``reit`` (see ``REIT_NAME``). Massive's SIC is carried forward over months that
+    lack one; only codes and names up to each formation date are used."""
+    massive = pl.col("sic_code").forward_fill().over("security_id", order_by="formation_date")
+    edgar = pl.col("edgar_sic")
+    name = pl.col("details_name")
+    real_estate = massive.str.starts_with(REAL_ESTATE_SIC).fill_null(False) | edgar.str.starts_with(
+        REAL_ESTATE_SIC
+    ).fill_null(False)
+    rule = (
+        (massive == REIT_SIC).fill_null(False)
+        | (edgar == REIT_SIC).fill_null(False)
+        | name.str.contains(REIT_NAME).fill_null(False)
+        | (real_estate & name.str.contains(REIT_STYLE_NAME).fill_null(False))
+    )
+    listed = pl.col("formation_date") >= pl.col("security_id").replace_strict(
+        REIT_IDS, default=None, return_dtype=pl.Date
+    )
+    kept = pl.col("formation_date") >= pl.col("security_id").replace_strict(
+        REIT_KEEP, default=None, return_dtype=pl.Date
+    )
+    return stats.with_columns(
+        ((rule | listed.fill_null(False)) & ~kept.fill_null(False)).alias("reit")
+    )
 
 
 def adrs_before_typed(tmap: pl.DataFrame) -> pl.DataFrame:
@@ -352,6 +442,7 @@ OUT_COLS = [
     "cik",
     "name",
     "sic_code",
+    "investco",
     "pit_type",
     "pit_name",
     "close",

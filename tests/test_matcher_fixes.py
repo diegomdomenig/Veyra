@@ -76,3 +76,29 @@ def test_tail_agreement():
     assert not S._tail_agrees(["MEDICAL"], ("THERAPEUTICS",))
     assert not S._tail_agrees(["INTERNATIONAL"], ("INTERNATIONAL",))  # says nothing
     assert not S._tail_agrees([], ("PHARMACEUTICALS",))
+
+
+def test_reviewed_aliases_and_denials():
+    """2026-12-17 review: dated aliases restore true matches the ambiguous-head rule dropped,
+    the review's one-word keeps go through aliases, and its drops do not match."""
+    m = _matcher(
+        {"EAGLE PHARMACEUTICALS": "EGRX", "HARRIS": "HRS", "QUALITY SYSTEMS": "QSII",
+         "CARDINAL HEALTH": "CAH", "MERCK": "MRK", "THOMSON REUTERS": "TRI",
+         "SAGE THERAPEUTICS": "SAGE", "NOBLE": "NE", "ICON": "ICLR", "MARVELL TECHNOLOGY": "MRVL"},
+        {"EGRX": "EGRX", "HRS": "HRS", "QSII": "QSII", "CAH": "CAH", "ICLR": "ICLR",
+         "MRVL": "MRVL"},
+    )  # fmt: skip
+    assert _best(m, "Eagle Biologics, Inc.") == {("EGRX", "alias")}
+    assert _best(m, "Harris Technology, LLC") == {("HRS", "alias")}
+    assert _best(m, "HARRIS INTELLECTUAL PROPERTY, LP") == {("HRS", "alias")}
+    assert _best(m, "Quality IP Holdings, LLC") == {("QSII", "alias")}
+    assert _best(m, "Cardinal IP Holding, LLC") == {("CAH", "alias")}
+    assert _best(m, "Marvell International Technology Ltd") == {("MRVL", "alias")}
+    assert _best(m, "ICON Clinical Research") == {("ICLR", "alias")}
+    # windows: Eagle Biologics only from 2016-09
+    eb = {(sid, a) for sid, a, _, how in m.candidates("Eagle Biologics, Inc.") if how == "alias"}
+    assert eb == {("EGRX", date(2016, 9, 1))}
+    for raw in ("Merck Patent GmbH", "Thomson Licensing", "Sage Products, LLC",
+                "Noble Systems Corporation", "ICON Medical Corp.", "Eagle Technology, LLC"):  # fmt: skip
+        assert _best(m, raw) == set(), raw
+    assert ("MRK", "exact") in _best(m, "Merck & Co., Inc.")

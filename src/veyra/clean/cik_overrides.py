@@ -139,6 +139,7 @@ CIK_OVERRIDES: tuple[tuple[str, str | None, str], ...] = (
     ("EPIX@2004-01-02", "0001027702", "EPIX Pharmaceuticals; was 0000949858 ACHIEVE LIFE SCIENCES, INC."),
     ("EQY@2004-01-02", "0001042810", "Equity One Inc; was 0001072034 INCAM AG"),
     ("ESC@2004-01-02", "0001001604", "Emeritus Corp; was 0001292426 GFI Group Inc."),
+    ("EV@2004-01-02", "0000350797", "Eaton Vance Corp; was 0000779991 Eaton Vance Investment Trust (found 2026-12-17 by the BDC and fund check: the fund trust files N-CSR)"),
     ("FBN@2004-01-02", "0000050957", "Furniture Brands International; was 0000062996 MASCO CORP /DE/"),
     ("FCS@2004-01-02", "0001036960", "Fairchild Semiconductor International; was 0001038272 FAIRCHILD SEMICONDUCTOR CORP"),
     ("FIF@2004-01-02", "0000854711", "Financial Federal Corp; was 0001082045 WEATHERBIE CAPITAL, LLC"),
@@ -338,19 +339,23 @@ CIK_OVERRIDES: tuple[tuple[str, str | None, str], ...] = (
 # CIK, which went on to merge with an unrelated company (Double Eagle into WillScot, the line
 # becoming Target Hospitality). A SPAC CIK of the line's own deal (Hicks I into Resolute,
 # Capitol III into Cision) stays. ``sec.ciks.build`` drops these pairs, on the listed
-# security and on the securities the identity re-cut makes of it.
+# security and on the securities the identity re-cut makes of it. Nine of the ten lines were
+# then cut in two (``identity.IDENTITY_BREAKS``, 2026-12-17), so their pairs are keyed to the
+# new security.
 # (security_id, CIK, note).
 CIK_REJECTS: tuple[tuple[str, str, str], ...] = (
-    ("CBLpC@2004-01-02", "0000910612", "CBL & Associates on a preferred line later linked to NavSight warrants and Spire Global"),
-    ("CLAC@2013-07-05", "0001512499", "Capitol Acquisition II, became Lindblad; the line is Capitol III, then Cision"),
-    ("EAGL@2015-11-05", "0001647088", "Double Eagle Acquisition, became WillScot; the line is Platinum Eagle, then Target Hospitality"),
-    ("FMCI@2017-05-02", "0001697152", "Forum Merger I, became ConvergeOne; the line is Forum Merger II, then Tattooed Chef"),
     ("GBL@2004-01-02", "0000783898", "Gabelli Asset Fund, a mutual fund; the line is GAMCO Investors"),
-    ("GSAH@2018-07-30", "0001674101", "GS Acquisition Holdings I, became Vertiv; the line is GSAH II, then Mirion"),
-    ("HCACU@2015-07-23", "0001642453", "Hennessy Capital I, became Daseke; the line is Hennessy IV, then Canoo"),
-    ("KGS@2007-08-07", "0001389030", "Quicksilver Gas Services / Crestwood Midstream; the line is Kodiak Gas Services (2023)"),
-    ("LCA@2016-08-18", "0001653247", "Landcadia I, became Waitr; the line is Landcadia II, then Golden Nugget Online"),
-    ("MOTV@2004-06-25", "0001112422", "Motive Inc (2004-05); the line is Motive Capital Corp (2020), then Forge Global"),
+    # Keyed to the new security of an identity break (2026-12-17): the old line is now the
+    # first company, whose CIK is right for it; the new line must not take it.
+    ("NSH.WS@2020-11-03", "0000910612", "CBL & Associates; the new line is NavSight warrants, then Spire Global"),
+    ("CLAC@2015-12-07", "0001512499", "Capitol Acquisition II, became Lindblad; the new line is Capitol III, then Cision"),
+    ("EAGL@2018-03-08", "0001647088", "Double Eagle Acquisition, became WillScot; the new line is Platinum Eagle, then Target Hospitality"),
+    ("FMCI@2018-09-12", "0001697152", "Forum Merger I, became ConvergeOne; the new line is Forum Merger II, then Tattooed Chef"),
+    ("GSAH@2020-08-20", "0001674101", "GS Acquisition Holdings I, became Vertiv; the new line is GSAH II, then Mirion"),
+    ("HCACU@2019-03-01", "0001642453", "Hennessy Capital II, became Daseke; the new line is Hennessy IV, then Canoo"),
+    ("KGS@2023-06-29", "0001389030", "Quicksilver Gas Services / Crestwood Midstream; the new line is Kodiak Gas Services (2023)"),
+    ("LCA@2019-06-06", "0001653247", "Landcadia I, became Waitr; the new line is Landcadia II, then Golden Nugget Online"),
+    ("MOTV@2021-02-01", "0001112422", "Motive Inc (2004-05); the new line is Motive Capital Corp (2020), then Forge Global"),
 )  # fmt: skip
 
 # Securities with two issuer CIKs in their life, each valid only in its window (filing

@@ -448,6 +448,15 @@ def _facts(num: pl.DataFrame) -> pl.DataFrame:
 
 _LETTER = r"(?:Class|Series)([A-Z])(?:[^a-z]|$)"
 NOT_CLASSES = ["PREF", "TOTAL", "OTHER"]  # members left out of class mapping and market cap
+# Share classes with votes but no economic rights, listed on the cover page with the others:
+# (CIK, class letter). ``class_market_cap`` values a class without a listed line at the
+# security's close, so these would count as common stock. Rumble's Class D (95.8 million
+# shares, held by its founder for voting control, about a quarter of the cover count in
+# 2026) is one (reviewed 2026-12-17); Up-C classes paired with exchangeable units (Class B of
+# Shake Shack and the like) are not: each pair is worth one Class A share.
+NON_ECONOMIC_CLASSES: tuple[tuple[str, str, str], ...] = (
+    ("0001830081", "D", "Rumble Inc. Class D: voting only, no economic rights"),
+)
 
 
 def class_letter(member: pl.Expr) -> pl.Expr:
@@ -1102,14 +1111,21 @@ def class_filings(cs: pl.DataFrame, cmap: pl.DataFrame) -> pl.DataFrame:
     (filing, member), preferred and "total" members left out, with the line trading the
     class where the map found one and its turnover check passed. Filings that also carry an
     untagged count are left to company facts, which already have that count (and whose
-    meaning, total or one class, is ambiguous: ``mixed_cover_filings``)."""
+    meaning, total or one class, is ambiguous: ``mixed_cover_filings``). Classes in
+    ``NON_ECONOMIC_CLASSES`` are left out."""
     cover = cs.filter(pl.col("tag") == SHARE_TAGS[0])
     with_total = cover.filter(pl.col("member").is_null())["accn"].unique().implode()
+    non_economic = pl.DataFrame(
+        [(c, letter) for c, letter, _ in NON_ECONOMIC_CLASSES],
+        schema={"cik": cs.schema["cik"], "letter": cs.schema["letter"]},
+        orient="row",
+    )
     m = cmap.select("accn", "member", pl.when(pl.col("valid")).then(pl.col("security_id"))
                     .alias("line"))  # fmt: skip
     return (
         cover.filter(pl.col("member").is_not_null() & ~pl.col("accn").is_in(with_total)
                      & ~pl.col("letter").fill_null("").is_in(NOT_CLASSES))
+        .join(non_economic, on=["cik", "letter"], how="anti")
         .select("cik", "accn", "member", "shares", "asof", "known")
         .unique(["accn", "member"], keep="first")
         .join(m, on=["accn", "member"], how="left")

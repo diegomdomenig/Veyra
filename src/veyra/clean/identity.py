@@ -175,6 +175,22 @@ IDENTITY_BREAKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("ACTCU@2020-09-23", "2021-06-15", "ERO", "ACTCU", "ArcLight Clean Transition units; ERO is Ero Copper"),
     ("ORBC@2006-11-03", "2021-09-01", "LWLG", "ORBC", "ORBCOMM taken private by GI Partners; LWLG is Lightwave Logic"),
     ("ALPpQ@2017-09-12", "2022-10-14", "SDRL", "ALPpQ", "Alabama Power preferred; SDRL is Seadrill's new listing"),
+    # Seen in the top-2000 CIK review, checked on the bars and the ticker map (2026-12-17): a
+    # gap of months to years, or a preferred running into warrants, then another company.
+    # SPACs that reused a ticker trade near their $10 trust value on both sides of the gap.
+    ("CLAC@2013-07-05", "2015-12-07", "CLAC", "CLAC", "Capitol Acquisition II became Lindblad (LIND); CLAC is Capitol III"),
+    ("EAGL@2011-07-14", "2013-09-19", "EAGL", "EAGL", "Global Eagle Acquisition became Global Eagle Ent.; EAGL is Silver Eagle"),
+    ("HCAC@2014-03-20", "2015-10-12", "HCAC", "HCAC", "Hennessy Capital I became Blue Bird; HCAC is Hennessy Capital II"),
+    ("HCAC@2014-03-20", "2017-08-01", "HCAC", "HCAC", "Hennessy Capital II became Daseke; HCAC is Hennessy Capital III"),
+    ("EAGL@2015-11-05", "2018-03-08", "EAGL", "EAGL", "Double Eagle Acquisition became WillScot; EAGL is Platinum Eagle"),
+    ("FMCI@2017-05-02", "2018-09-12", "FMCI", "FMCI", "Forum Merger I became ConvergeOne; FMCI is Forum Merger II"),
+    ("HCACU@2015-07-23", "2019-03-01", "HCACU", "HCACU", "Hennessy Capital II units (Daseke); HCACU is Hennessy Capital IV units"),
+    ("HCAC@2014-03-20", "2019-04-16", "HCAC", "HCAC", "Hennessy Capital III became NRC Group; HCAC is Hennessy Capital IV"),
+    ("LCA@2016-08-18", "2019-06-06", "LCA", "LCA", "Landcadia I became Waitr; LCA is Landcadia II"),
+    ("GSAH@2018-07-30", "2020-08-20", "GSAH", "GSAH", "GS Acquisition Holdings I became Vertiv; GSAH is GS Acquisition II"),
+    ("CBLpC@2004-01-02", "2020-11-03", "NSH.WS", "CBLpE", "CBL preferred (bankrupt); NSH.WS is NavSight warrants (Spire Global)"),
+    ("MOTV@2004-06-25", "2021-02-01", "MOTV", "MOTV", "Motive Inc (to 2005); MOTV is Motive Capital Corp (Forge Global)"),
+    ("KGS@2007-08-07", "2023-06-29", "KGS", "KGS", "Quicksilver Gas Services (to 2010, then Crestwood); KGS is Kodiak Gas's IPO"),
     # 2024-2026 (holdout years): data-only corrections approved by the user 2026-12-17, logged
     # in docs/alpha_research/holdout_log.md; no returns or results were looked at
     ("ESMT@2021-09-23", "2024-01-26", "AVBP", "ESMT", "EngageSmart taken private by Vista; AVBP is ArriVent's IPO"),
