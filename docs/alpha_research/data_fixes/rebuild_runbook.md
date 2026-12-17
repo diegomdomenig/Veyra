@@ -22,6 +22,12 @@ The fixes are in code (merged into main 2026-12-17, with decision 12; the top-20
 | 83 delisting stops reviewed: 2 performance, 3 forced_stable, 77 stay at 0, 1 inconclusive | `clean/delistings.py` `DELISTING_OVERRIDES` | Applied after `classify` and `by_name`. The 2 performance stops are CAGC and WATG at −55%. MERQ, AH and HGR (forced off for missed filings at a stable price, traded OTC) are `forced_stable` at 0 (user, 2026-12-17). |
 | UCO@2004-01-02, 2015-11-04: Exterran Corp spinoff | `prices.MANUAL_FACTORS` | The return on that bar goes from −45.4% to about −12.0%. |
 | TIWI, 2005-09-06 and 2005-09-19: CAD returns of capital | `prices.UNVALUED_ACTIONS` | `ret` becomes null on both bars. |
+| Dividends Massive records only in another currency (code review, 2026-12-17) | `clean/fx.py`, `prices.load_dividend_events`, `_dividends_to_usd` | Converted to USD at the ex-date FRED H.10 rate (last rate at most 14 days old). A foreign record within 15 days of a USD one is the same payment and dropped; one equal in amount to a USD record within 120 days is a mislabelled USD payment; ADR records (ratio unknown) stay out. About 2,635 records converted (CAD 2,517, EUR 64, CHF 28, ...), 2,647 new dividend bars: RY, TD, BNS, BMO gain about 3 pp of total return a year, ENB and CNI before 2010. About 72 records have no rate (ILS 67) and stay out. `validate.check_dividends` now lists Massive records with no dividend on their bar. |
+| Point-in-time ticker details for every universe candidate (code review) | `ingest/details.py` `ingest_candidates`, `universe.details_scope`, `universe.add_pit_name` | Candidates down to eligible rank 2,600 get details every month-end (about 125,000 requests, new `monthly/*.cN.parquet` files only). The name rules use the last earlier point-in-time name, never the master's latest name. |
+| sic2 carried forward per security in the panel (code review) | `panel.sic2_asof`, `CACHE_VERSION` 9 | Member-months with sic2 = −1 fall from about 61,000 to about 49,000. |
+| dx and rx caches keyed on their input tables, builder code and panel (code review) | `research/sources.py`, `dx/_cache.py`, `rx.cache_dir` | After the rebuild each cache rebuilds itself on first use in a new folder; old folders are no longer read. |
+| Holdout delistings table (code review) | `clean/delistings.py` `PATH`/`END`, `check_target` | Open mode builds and reads `<holdout root>/holdout/delistings.parquet` through 2026; sealed mode refuses an end after 2023 and drops later rows. |
+| TSAI and QSII delisting overrides removed (code review) | `DELISTING_OVERRIDES` | The manual links make both lines continue, so they are no longer stops: 83 to 81 reviewed rows. |
 | TMST in January 2016, and AROC in March 2020 | `data_fixes/split_review.csv` | Both are real moves. No change. |
 
 Hand-list rows keyed to an id from before a re-cut follow the bar to its new security (`identity.resolve_ids`): the Liberty Capital split (`UNVALUED_ACTIONS`, L@2004-01-02, 2008-03-04) moves to LCAPA@2006-05-10, and the Envision factor (`MANUAL_FACTORS`, ASCA@2004-01-02, 2016-12-02) moves to EVHC@2013-08-14.
@@ -30,6 +36,8 @@ Hand-list rows keyed to an id from before a re-cut follow the bar to its new sec
 
 - Wait until the tick-trade download, the SEC fetch and every running alpha evaluation have finished. Every step below changes data their caches depend on.
 - The identity and prices builds load all grouped daily bars (about 50 million rows). Run them alone, with no other heavy job alongside.
+- dx and rx caches need no action: after this rebuild each rebuilds itself on first use under a new folder (`dx_*/<key>/`, `rx_*_<end>_<stamp>/`). Old folders are not read; delete them when convenient. Under `data/research` (the top-1000 work): dx about 18.0 GB, rx about 1.2 GB, ix 3.3 GB. The ix cache (`ix/_ix_data._key`) is not keyed on its inputs yet: rebuild it by hand after the tick features are re-keyed.
+- The FRED raw cache must hold DEXCAUS, DEXUSEU, DEXUSUK, DEXJPUS, DEXSZUS, DEXUSAL, DEXNOUS and DEXSDUS (all there on 2026-12-17). Without them, prices logs `fx: <id> not in the FRED cache` and those dividends stay out.
 - Keep copies of the current map: `data/clean/ticker_map.parquet` to `data/clean/ticker_map_before_recut.parquet`, and `security_master.parquet` to `security_master_before_recut.parquet`. Step 2 needs the old map to re-key caches, and the copies let you compare.
 
 ## 1. Identity
@@ -77,6 +85,20 @@ Check the stats:
 - UCO@2004-01-02 on 2015-11-04 has `ret` of about −0.120.
 - TIWI@2004-01-02 has a null `ret` on 2005-09-06 and 2005-09-19.
 - ECR@2014-06-20 has `ret` of about −0.087 on 2019-03-01.
+- Foreign dividends (may shift a little after the re-cut): `dividends_foreign_records` ≈ 2,781, `_dropped_usd_record` ≈ 46, `_taken_as_usd` ≈ 21, `_dropped_adr` ≈ 7, `_converted` ≈ 2,635 (CAD ≈ 2,517, EUR 64, CHF 28), `_no_rate` ≈ 72 (ILS 67). `dividends_non_usd_skipped` no longer exists.
+- RY, TD, ENB and CNI have 4 dividend bars in every year 2005-2023.
+- `veyra validate`: `n_without_bar` for RY, TD, ENB, CNI and LOGI is about 0 (before the fix 70, 67, 31, 30 and 12).
+
+## 3b. Ticker details for universe candidates
+
+```
+uv run veyra ingest ticker-details-candidates --dry-run
+uv run veyra ingest ticker-details-candidates --workers 10
+```
+
+- The bulk of this download (124,783 requests on the pre-rebuild ids) was run on 2026-12-17 after the tick download. After the re-cut, run the dry run again: it should give only a few hundred or thousand new pairs (new ids, and lower names pulled into scope by the new exclusions). Fetch them, and repeat until the dry run is near 0.
+- Only `monthly/YYYY-MM-DD.cN.parquet` files are added; no existing month file changes.
+- Monthly updates from now on: run it after `ticker-details` and `build prices`.
 
 ## 4. Universe
 
@@ -90,7 +112,9 @@ Compare with the old universe: membership changes only around the re-cut securit
 - `fund`: about 47 securities (43 by name, such as PSY, HYV, the Calamos and Nuveen funds; TY, TYY, OXLC and Altaba from 2017-08 by their N-CSR filings).
 - `bdc`: about 34 securities, among them ARCC, MAIN, HTGC, PSEC, AINV, GBDC, FSIC, ACAS, ORCC, TSLX, MVC; NEWT (NewtekOne) only until its N-54C of 2023-01-06, TINY only until 2017-03-30 (then `fund`).
 - `reit`: about 38 more securities, among them GOV, UHT, PDM, TRNO, UE, HPP, IIPR, INVH, GTY, DFT, EFC from 2019; CXW only 2014-2016 and EQIX from 2015 (point in time). HHC (Howard Hughes) is now eligible.
-- The log line `investco: N of M CIKs have no cached submissions` counts CIKs read only from the full-index and the name. Step 5 fetches submissions for CIKs new after the corrections; if N is large, run this step again after step 5.
+- The log line `investco: N of M CIKs have no cached submissions` counts CIKs read only from the full-index and the name. Step 5 fetches submissions for CIKs new after the corrections; if N is large, run this step again after step 5. On 2026-12-17, before the rebuild, it read 6,529 of 12,802.
+- Member-months with a null `pit_name` are about 0 (before step 3b about 1,326, all 2004-2016). MMLP, CRT and PVG stay `partnership`; EGF is `fund` from 2009-02.
+- `--check` still shows 0 differences.
 - Check a few by hand: `ARCC@2004-10-05` is `bdc` every month; `NKBS@2004-01-02` is `bdc` to 2022-12 and eligible from 2023-01; `YHOO@2004-01-02` is `fund` from 2017-08; `GOV@2009-06-03` is `reit`; `CBG@2004-06-10` (CBRE), `JLL@2004-01-02` and `JOE@2004-01-02` are not.
 
 ## 5. SEC: CIKs, fundamentals and the other SEC tables
@@ -122,9 +146,15 @@ uv run veyra build delistings
 This needs the universe (step 4) and `security_ciks` (step 5).
 
 Check:
-- `reviewed` is 83 and `reviewed_not_found` is 0. A not-found row means that stop moved; look it up in the log.
+- `path` is `data/clean/delistings.parquet` and `end` is `2023-12-31`.
+- `reviewed` is 81 and `reviewed_not_found` is 0 (TSAI and QSII were removed: their manual links mean they no longer stop). A not-found row means that stop moved; look it up in the log.
+- `continued` covers 4 reviewed stops (PBCT, MWA.B, NWSB, CMG.B), plus whatever the rules find.
 - `performance` is the 11 found by the rules plus the 2 reviewed (CAGC, WATG); `forced_stable` is 3 (MERQ, AH, HGR).
 - New stops appear: the old lines cut off by the re-cut. These include O'Charley's (CHUX, 2012-05-09), MBNA (KRB, 2005-12-30), Mellon (MEL, 2007-06-29), the old Jefferies (2013), and the old parent lines of the 29 spinoff and takeover breaks. Most will classify as `merger`. Review the new `unclassified` ones and add them to `DELISTING_OVERRIDES`.
+
+## 6b. Holdout delistings (only when the holdout is opened)
+
+`VEYRA_HOLDOUT=open VEYRA_DATA_DIR=<holdout root> uv run veyra build delistings`. Check that `path` is `<holdout root>/holdout/delistings.parquet`, `end` is `2026-12-31` and `reviewed_not_found` is 0. Data only: do not look at returns. Without this table an open-mode panel build stops with `FileNotFoundError`.
 
 ## 7. Other security-keyed tables
 
@@ -137,10 +167,11 @@ Rebuild these, or re-key them with `identity.remap_ids`, before using them:
 - intraday event tables and features
 - the dashboard catalog
 
-Any research cache keyed by security_id or built on the old universe is stale.
+Any research cache keyed by security_id or built on the old universe is stale. dx and rx caches handle this themselves (their keys follow the tables, the identity files and the code); ix does not yet.
 
 ## 8. Panel and alphas (decision 12)
 
+- The panel cache version is 9 (sic2 carried forward).
 - Rebuild the research panel with the decision 12 code: start January 2008 for `ex`, float32 fields, and the 4-year lookback cap.
 - `research/panel.py` reads `delistings.load()` and the `identity_break` flags from the bars. After the re-cut no bar is flagged; the old lines simply stop, and the delisting return is booked on their first missing session.
 - Re-run the pilot and the dozen alphas that decision 12 names for the float32 comparison. Expect small changes from the corrected data itself, separate from precision: the re-cut securities, the 5 performance stops, the UCO and TIWI bars, and fundamentals under corrected CIKs.
