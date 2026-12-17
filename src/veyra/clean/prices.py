@@ -8,7 +8,8 @@ For each bar (security, date):
 - ``split_factor`` is the number of new shares per old share taking effect on this bar:
   Massive splits (spinoffs appear there as fractional splits), derived spinoff factors from
   ex-distribution lines, and inferred splits Massive is missing (e.g. GOOG on 2014-04-03).
-- ``dividend`` is the USD cash per share going ex on this bar.
+- ``dividend`` is the USD cash per share going ex on this bar (records Massive has only in
+  another currency, e.g. CAD for most Canadian banks, converted at the ex-date FX rate).
 - ``ret = (close_clean * split_factor + dividend) / prev_close_clean - 1``: the total return
   from the previous bar of the same security. ``ret_price`` excludes the dividend.
 - ``tr_index`` = cumulative product of (1 + ret), starting at 1 on the first bar: its value on
@@ -47,7 +48,7 @@ from datetime import date
 
 import polars as pl
 
-from veyra.clean import identity
+from veyra.clean import fx, identity
 from veyra.ingest import bulk, grouped_daily
 from veyra.ingest.storage import write_parquet_atomic
 
@@ -58,6 +59,8 @@ EVENTS_PATH = identity.CLEAN_DIR / "price_events.parquet"
 
 ASOF_DAYS = 7  # a corporate action dated on a non-trading day applies to the next bar
 ASOF_GAP_DAYS = 60  # ... or, if the stock traded just before it and then paused, the next bar
+USD_NEAR_DAYS = 15  # a non-USD dividend this close to a USD one is the same payment
+MISLABEL_DAYS = 120  # ... and one equal in amount to a USD one this close is a USD payment
 SPIKE = math.log(1.75)  # a reverting move this large is a bad print
 SPIKE_NET = math.log(1.25)  # ... if it nets out to less than this over two days
 VWAP_BAD = math.log(2.0)  # close this far from VWAP, contradicted by the next close
@@ -377,29 +380,119 @@ def load_split_events(bars: pl.DataFrame, tmap: pl.DataFrame) -> tuple[pl.DataFr
     }
 
 
-def load_dividend_events(bars: pl.DataFrame, tmap: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+def load_dividend_events(
+    bars: pl.DataFrame, tmap: pl.DataFrame, rates: pl.DataFrame | None = None
+) -> tuple[pl.DataFrame, dict]:
+    """Per (security, bar_date): the USD cash dividend going ex. Records in another currency
+    are converted (``_dividends_to_usd``); ``rates`` defaults to ``fx.usd_rates()``."""
     d = pl.read_parquet(
         bulk.path_for("dividends"),
         columns=["ticker", "ex_dividend_date", "cash_amount", "currency", "distribution_type"],
+    ).with_columns(pl.col("ex_dividend_date").str.to_date(strict=False).alias("event_date"))
+    d = d.select("ticker", "event_date", "cash_amount", "currency", "distribution_type")
+    cols = ["cash_amount", "currency", "distribution_type"]
+    # USD and other records are matched to bars separately: a foreign record under a ticker
+    # (a TSX symbol can be a US ticker: Russel Metals' RUS) must not count as that ticker
+    # period's own record and keep out the USD records Massive files under the company's
+    # current ticker (Russ Berrie's 2004 dividends, under KID).
+    usd, su = _asof_to_bars(d.filter(pl.col("currency") == "USD"), bars, tmap, cols)
+    other, so = _asof_to_bars(d.filter(pl.col("currency").ne_missing("USD")), bars, tmap, cols)
+    # Exact duplicates are the same payment (also when filed under an old and a new ticker).
+    d = pl.concat([usd, other]).unique(
+        ["security_id", "event_date", "cash_amount", "currency", "distribution_type"]
     )
-    non_usd = d.filter(pl.col("currency") != "USD").height
-    d = (
-        d.filter(pl.col("currency") == "USD")
-        .with_columns(pl.col("ex_dividend_date").str.to_date(strict=False).alias("event_date"))
-        .select("ticker", "event_date", "cash_amount", "distribution_type")
+    adrs = (
+        tmap.filter(pl.col("type_any") == "ADRC")["security_id"].unique()
+        if "type_any" in tmap.columns
+        else None
     )
-    d, st = _asof_to_bars(d, bars, tmap, ["cash_amount", "distribution_type"])
+    d, fx_stats = _dividends_to_usd(d, fx.usd_rates() if rates is None else rates, adrs)
     d = (
-        # Exact duplicates are the same payment (also when filed under an old and a new
-        # ticker); different payments on one day are summed.
-        d.unique(["security_id", "event_date", "cash_amount", "distribution_type"])
-        .group_by("security_id", "bar_date")
-        .agg(pl.col("cash_amount").sort().sum().alias("dividend"))  # sorted: exact same sum
+        # Different payments on one day are summed.
+        d.group_by("security_id", "bar_date").agg(
+            pl.col("cash_amount").sort().sum().alias("dividend")
+        )  # sorted: exact same sum
     )
     return d, {
-        "dividends_non_usd_skipped": non_usd,
-        "dividend_records_unmatched": st["unmatched"],
-        "dividend_records_via_current_ticker": st["via_current_ticker"],
+        **fx_stats,
+        "dividend_records_unmatched": su["unmatched"] + so["unmatched"],
+        "dividend_records_via_current_ticker": su["via_current_ticker"] + so["via_current_ticker"],
+    }
+
+
+def _dividends_to_usd(
+    d: pl.DataFrame, rates: pl.DataFrame, adrs: pl.Series | None = None
+) -> tuple[pl.DataFrame, dict]:
+    """Dividend records (security_id, event_date, bar_date, cash_amount, currency) -> the
+    same with ``cash_amount`` in USD.
+
+    Massive has most Canadian large caps' dividends only in CAD (RY and TD have no USD record
+    in 2005-2008 or 2016-2023), and some European and Swiss ordinary shares' only in EUR or
+    CHF. A record in another currency is, in order:
+
+    - dropped when the security has a USD record within USD_NEAR_DAYS: the same payment (CNQ
+      has both on the same ex-date in 2014-2024, Massive's USD amount being the CAD one at
+      that day's rate; PT, TRLY and EDP have the USD record 1-11 days from the EUR one);
+    - taken as USD when its amount equals that of a USD record of the security within
+      MISLABEL_DAYS: a US payer's regular dividend labelled CAD (ALB 2004-03-15, SVBI
+      2008-03-27, ATLO 2012-10-31 between USD records of the same amount);
+    - dropped on an ADR (``adrs``): the amount is per ordinary share and the ratio unknown;
+    - otherwise converted at the ex-date rate (``fx.to_usd``); left out (and counted) in a
+      currency without a rate (ILS, PEN, LBP) or without a currency."""
+    usd = d.filter(pl.col("currency") == "USD")
+    other = d.filter(pl.col("currency").ne_missing("USD")).with_row_index("_r")
+    pairs = (
+        other.select("_r", "security_id", "event_date", "cash_amount")
+        .join(
+            usd.select(
+                "security_id",
+                pl.col("event_date").alias("_usd_date"),
+                pl.col("cash_amount").alias("_usd_amount"),
+            ),
+            on="security_id",
+        )
+        .with_columns(
+            (pl.col("event_date") - pl.col("_usd_date")).dt.total_days().abs().alias("gap")
+        )
+    )
+    same = pairs.filter(pl.col("gap") <= USD_NEAR_DAYS).select("_r").unique()
+    mislabel = (
+        pairs.filter(
+            (pl.col("gap") <= MISLABEL_DAYS)
+            & ((pl.col("cash_amount") - pl.col("_usd_amount")).abs() < 1e-9)
+        )
+        .select("_r")
+        .unique()
+        .join(same, on="_r", how="anti")
+    )
+    rest = other.join(same, on="_r", how="anti").join(mislabel, on="_r", how="anti")
+    adr = rest.filter(pl.col("security_id").is_in(adrs.implode())) if adrs is not None else None
+    if adr is not None:
+        rest = rest.join(adr.select("_r"), on="_r", how="anti")
+    conv = fx.to_usd(rest, rates)
+    no_rate = conv.filter(pl.col("amount_usd").is_null())
+    converted = conv.filter(pl.col("amount_usd").is_not_null())
+    if no_rate.height:
+        by = no_rate.group_by("currency").len().sort("len", descending=True).rows()
+        log.warning("prices: %d dividend records with no USD rate left out: %s", no_rate.height, by)
+    log.info(
+        "prices: dividends converted to USD by currency: %s",
+        converted.group_by("currency").len().sort("len", descending=True).rows(),
+    )
+    out = pl.concat(
+        [
+            usd.select("security_id", "bar_date", "cash_amount"),
+            other.join(mislabel, on="_r").select("security_id", "bar_date", "cash_amount"),
+            converted.select("security_id", "bar_date", pl.col("amount_usd").alias("cash_amount")),
+        ]
+    )
+    return out, {
+        "dividends_foreign_records": other.height,
+        "dividends_foreign_dropped_usd_record": same.height,
+        "dividends_foreign_taken_as_usd": mislabel.height,
+        "dividends_foreign_dropped_adr": 0 if adr is None else adr.height,
+        "dividends_foreign_converted": converted.height,
+        "dividends_foreign_no_rate": no_rate.height,
     }
 
 

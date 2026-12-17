@@ -279,6 +279,9 @@ SERIES: list[Series] = [
         "DEXKOUS",
         "DEXBZUS",
         "DEXUSAL",
+        # Added 2026-12-17 for converting NOK/SEK dividend records (veyra.clean.fx).
+        "DEXNOUS",
+        "DEXSDUS",
     ),
     *_s("fx", "release", "RBUSBIS", "NBUSBIS"),
 ]
