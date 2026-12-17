@@ -6,15 +6,18 @@ The fixes are in code (merged into main 2026-12-17, with decision 12; the top-20
 
 | Fix | Where | Effect on rebuild |
 |---|---|---|
-| 84 identity breaks re-cut into new security ids: the 29 found on 2026-12-16, 45 false price-continuity links, the old Jefferies line, and 9 false links in 2024-2026 (holdout years, data-only, user-approved, logged in `docs/alpha_research/holdout_log.md`) | `clean/identity.py` `IDENTITY_BREAKS` | Each break bar starts a new security `ticker@date`. That security has no predecessor, and the old line gets no successor. The old company stops at its last bar. |
+| 97 identity breaks re-cut into new security ids: the 29 found on 2026-12-16, 45 false price-continuity links, the old Jefferies line, 9 false links in 2024-2026 (holdout years, data-only, user-approved, logged in `docs/alpha_research/holdout_log.md`), and 13 more from the top-2000 CIK review (2026-12-17, all before 2024): SPACs that reused a ticker (CLAC, EAGL twice, HCAC three times, HCACU, FMCI, LCA, GSAH), CBL's preferred into NavSight warrants (CBLpC), Motive Inc into Motive Capital (MOTV) and Quicksilver Gas Services into Kodiak Gas (KGS) | `clean/identity.py` `IDENTITY_BREAKS` | Each break bar starts a new security `ticker@date`. That security has no predecessor, and the old line gets no successor. The old company stops at its last bar. |
 | 4 manual links: TSAI→ACIW, LUK→JEF, QSII→NXGN, ECR→MR | `identity.MANUAL_LINKS` | Renames the linker missed. LUK no longer runs into Perspecta's when-issued line. Eclipse Resources runs on as Montage Resources (ECR@2014-06-20) over the BNCL→MR break. |
 | ECR→MR 1-for-15 reverse split on 2019-03-01 | `prices.SPLIT_OVERRIDES` | Factor 1/15 on ECR@2014-06-20; the bar's return is about −8.7% (ECR 1.17, MR 16.02). |
-| 277 CIK corrections: 264 existing ids, 5 ids the re-cut creates, then (top-2000 extension) 4 right CIKs that failed the name check (REAL, SONE, TSYS, WHI), ANR and SDRL@2010-04-15, ECR@2014-06-20 and SDRL@2022-10-14 | `clean/cik_overrides.py` | Applied in `identity.build_master` and `sec.ciks.build`. Fixes AET, ALXN, MACR and TRA, among others. Review: `cik_review.csv` and `cik_review_top2000.csv`. |
-| 10 rejected (security, CIK) pairs, mostly a SPAC that held the ticker before the line's own | `cik_overrides.CIK_REJECTS` | Dropped in `sec.ciks.build`, on the listed id and the ids the re-cut makes of it. |
+| 278 CIK corrections: 264 existing ids, 5 ids the re-cut creates, then (top-2000 extension) 4 right CIKs that failed the name check (REAL, SONE, TSYS, WHI), ANR and SDRL@2010-04-15, ECR@2014-06-20 and SDRL@2022-10-14, and EV (Eaton Vance Corp had a fund trust's CIK, found by the BDC and fund check) | `clean/cik_overrides.py` | Applied in `identity.build_master` and `sec.ciks.build`. Fixes AET, ALXN, MACR and TRA, among others. Review: `cik_review.csv` and `cik_review_top2000.csv`. |
+| 10 rejected (security, CIK) pairs, mostly a SPAC that held the ticker before the line's own | `cik_overrides.CIK_REJECTS` | Dropped in `sec.ciks.build`, on the listed id and the ids the re-cut makes of it. Nine of the ten lines are now cut in two, so their pairs are keyed to the new security (for example `GSAH@2020-08-20` must not take GS Acquisition I's 0001674101; the old line `GSAH@2018-07-30` is GS Acquisition I now). |
 | Dated CIKs: ANR (old Alpha to 2009-07-30, Foundation Coal renamed Alpha after), SDRL@2010-04-15 (old Seadrill to 2018-07-01, new after) | `cik_overrides.DATED_CIKS` | `security_ciks` gets a `dated` column; those rows replace the security's others, and `for_ids` keeps their windows exactly. |
 | One owner CIK per accession, every (accession, CIK) pair kept | `sec/filings.py` | `filings.parquet` stays one row per accession, now under its owner (our master CIK, our CIK, the accession prefix, the lowest CIK) with `n_ciks`; `filing_ciks.parquet` holds every pair. Lookups by CIK (announcements, events, 8-K and overnight targets, delistings, Benzinga audit) use both. 16,399 shared accessions had gone to an arbitrary CIK (Southern Co's earnings releases to Alabama Power). Text targets take the owner too. |
 | Closed-end funds out of the universe | `universe.FUND_NAME` | New reason `fund`: 43 former member securities (2,057 member-months, up to 37 a month), PSY among them. Massive types them CS. |
-| Name matcher: no prefix match on an ambiguous one-word head | `alt/sponsors.py` | FDA, trials and patents: 3,018 of about 2.21M mapped rows drop (RUBICON RESEARCH, Magenta Medical, Mueller International and the like). |
+| BDCs and registered funds out of the universe (decision 13) | `sec/investco.py`, `universe.add_sec_status`, `BDC_NAME`, `BDC_IDS` | From the cached submissions (10-K/10-Q under an `814-` file number, N-54A, N-54C) and the full-index (N-CSR and the like), point in time. New reason `bdc`: 34 former member securities (2,493 member-months): ARCC, MAIN, HTGC, PSEC, AINV/MFIC, GBDC, FSK, ACAS, ORCC/OBDC, TSLX, OCSL, PNNT and 22 more, MVC by hand. 4 registered funds the name rule missed get `fund` (TY, TYY, OXLC, Altaba from 2017-08: 164 member-months). BXSL, MSDL and SVVC stay `fund` by name, GSBD `not_common`. |
+| REITs without SIC 6798 | `universe.flag_reits`, `REIT_IDS`, `REIT_KEEP` | Massive SIC carried forward over missing months, EDGAR SIC (FSDS, latest 10-K/10-Q), "REIT" in the month's name, or a 65xx SIC with a REIT-style name; 6 REITs by hand. 38 former member securities newly `reit` (2,060 member-months), GOV, UHT, PDM, TRNO, UE, HPP, IIPR, INVH, DFT and EFC (from 2019) among them. Howard Hughes, Walter Investment (from 2011-07) and Regional Health Properties are kept as non-REITs (Howard Hughes was excluded before: 179 rows come back). |
+| Non-economic share classes out of the class-sum market cap | `fsds.NON_ECONOMIC_CLASSES` | Rumble's Class D (95.8M voting-only shares) is no longer valued at RUM's close in `class_market_cap` (the gap filler of `fundamentals.market_cap`). The main path already used Rumble's weighted-average Class A+C count. One security affected. |
+| Name matcher: no prefix match on an ambiguous one-word head | `alt/sponsors.py` | FDA, trials and patents: 3,018 of about 2.21M mapped rows drop (RUBICON RESEARCH, Magenta Medical, Mueller International and the like). Then (review of 2026-12-17) about 130 true ones come back as dated aliases (Eagle Biologics, Harris Technology and Harris IP, Quality IP, Cardinal IP); the 51 one-word heads with the most rows that plainly name the security's company become aliases (about 45,000 rows, unchanged); Merck Patent, Merck Biosciences and Thomson Licensing are blocked (about 4,000 rows drop); 12 more heads need agreeing tails (Astec International, Sage Products, Noble Systems... about 2,200 rows drop). About 630 heads (13,700 rows) are not reviewed. |
 | Intraday downloaders keep finished sessions whose scope hash alone changed | `intraday/trades.py`, `intraday/flat.py` | See the step 2 warning. |
 | 83 delisting stops reviewed: 2 performance, 3 forced_stable, 77 stay at 0, 1 inconclusive | `clean/delistings.py` `DELISTING_OVERRIDES` | Applied after `classify` and `by_name`. The 2 performance stops are CAGC and WATG at −55%. MERQ, AH and HGR (forced off for missed filings at a stable price, traded OTC) are `forced_stable` at 0 (user, 2026-12-17). |
 | UCO@2004-01-02, 2015-11-04: Exterran Corp spinoff | `prices.MANUAL_FACTORS` | The return on that bar goes from −45.4% to about −12.0%. |
@@ -37,7 +40,8 @@ uv run veyra build identity
 
 Check:
 - The log shows no `identity: breaks without a bar` and no `manual links without matching segments`.
-- `identity.recut(identity.load_ticker_map()).height == 84`: every break bar now belongs to another security than the one listed.
+- `identity.recut(identity.load_ticker_map()).height == 97`: every break bar now belongs to another security than the one listed.
+- The 13 new cuts exist: `CLAC@2015-12-07`, `EAGL@2013-09-19`, `EAGL@2018-03-08` (Platinum Eagle, then Target Hospitality as TH), `HCAC@2015-10-12`, `HCAC@2017-08-01`, `HCAC@2019-04-16`, `HCACU@2019-03-01`, `FMCI@2018-09-12`, `LCA@2019-06-06`, `GSAH@2020-08-20` (then MIR), `NSH.WS@2020-11-03` (then SPIR), `MOTV@2021-02-01` (then FRGE) and `KGS@2023-06-29`. `KGS@2007-08-07` ends 2010-10-04, `MOTV@2004-06-25` ends 2005-11-23 and `CBLpC@2004-01-02` ends 2020-11-02.
 - New ids exist, for example: `WAGE@2012-05-10`, `CBS@2006-01-03`, `ENR@2015-07-01`, `MSG@2015-10-01`, `AMV@2022-09-27` and `SDRL@2022-10-14`.
 - `LUK@2004-01-02` contains JEF from 2018-05-24, `TSAI@2004-01-02` contains ACIW, `QSII@2004-01-02` contains NXGN, and `ECR@2014-06-20` contains MR from 2019-03-01 (no `MR@2019-03-01` id; BNCL@2007-07-16 ends 2019-02-28).
 - No old line has a successor. In the ticker map, the security of each old line ends on its last bar before the break.
@@ -68,7 +72,7 @@ uv run veyra build prices
 ```
 
 Check the stats:
-- `identity_breaks_recut` is 84, and the `identity_breaks` flag count is 0. Each break bar is now a first bar, whose `ret` is null anyway.
+- `identity_breaks_recut` is 97, and the `identity_breaks` flag count is 0. Each break bar is now a first bar, whose `ret` is null anyway.
 - Every `*_without_bar` is 0: `split_overrides`, `manual_factors`, `unvalued_actions` and `identity_breaks`.
 - UCO@2004-01-02 on 2015-11-04 has `ret` of about −0.120.
 - TIWI@2004-01-02 has a null `ret` on 2005-09-06 and 2005-09-19.
@@ -82,7 +86,12 @@ uv run veyra universe --size 2000 --check
 
 The universe takes returns, types and names from the rebuilt clean layer, so it picks up the new ids with no code change. A new id needs 240 of its last 252 bars before it can be a member. A spinoff or new company that was cut off therefore joins about a year after its first bar, the same as any new listing. The old line leaves the universe at its last bar.
 
-Compare with the old universe: membership changes only around the re-cut securities, the corrected returns and the closed-end funds (reason `fund`: about 43 securities that were members, such as PSY, HYV, the Calamos and Nuveen funds, leave; their places go to the next eligible stocks).
+Compare with the old universe: membership changes only around the re-cut securities, the corrected returns and the new exclusions; the places they leave go to the next eligible stocks. Counts below are former members of the old universe:
+- `fund`: about 47 securities (43 by name, such as PSY, HYV, the Calamos and Nuveen funds; TY, TYY, OXLC and Altaba from 2017-08 by their N-CSR filings).
+- `bdc`: about 34 securities, among them ARCC, MAIN, HTGC, PSEC, AINV, GBDC, FSIC, ACAS, ORCC, TSLX, MVC; NEWT (NewtekOne) only until its N-54C of 2023-01-06, TINY only until 2017-03-30 (then `fund`).
+- `reit`: about 38 more securities, among them GOV, UHT, PDM, TRNO, UE, HPP, IIPR, INVH, GTY, DFT, EFC from 2019; CXW only 2014-2016 and EQIX from 2015 (point in time). HHC (Howard Hughes) is now eligible.
+- The log line `investco: N of M CIKs have no cached submissions` counts CIKs read only from the full-index and the name. Step 5 fetches submissions for CIKs new after the corrections; if N is large, run this step again after step 5.
+- Check a few by hand: `ARCC@2004-10-05` is `bdc` every month; `NKBS@2004-01-02` is `bdc` to 2022-12 and eligible from 2023-01; `YHOO@2004-01-02` is `fund` from 2017-08; `GOV@2009-06-03` is `reit`; `CBG@2004-06-10` (CBRE), `JLL@2004-01-02` and `JOE@2004-01-02` are not.
 
 ## 5. SEC: CIKs, fundamentals and the other SEC tables
 
@@ -99,7 +108,7 @@ uv run veyra sec build
   - CHUX@2004-01-02 has 0000864233.
   - WAGE@2012-05-10 has 0001158863.
   - ANR@2005-02-15 has exactly two rows, both `dated`: 0001310243 to 2009-07-30 and 0001301063 (master) from 2009-07-31. SDRL@2010-04-15 likewise: 0001351413 to 2018-07-01, 0001737706 (master) from 2018-07-02.
-  - REAL@2019-06-28, SONE, TSYS and WHI (2004-01-02) have their master CIK; the log's "rejected by hand" count is the `CIK_REJECTS` pairs present (up to 10), and none of them is in the file (for example GSAH@2018-07-30 has no 0001674101).
+  - REAL@2019-06-28, SONE, TSYS and WHI (2004-01-02) have their master CIK; the log's "rejected by hand" count is the `CIK_REJECTS` pairs present (up to 10), and none of them is in the file (for example `GSAH@2020-08-20` has no 0001674101, while `GSAH@2018-07-30`, now GS Acquisition I, may).
 - Check `filings.parquet`: one row per `accn`; Southern Co's 8-Ks reporting item 2.02 sit under 0000092122, not Alabama Power's 0000003153; `filing_ciks.parquet` lists both.
 - Text: refresh the targets so each accession is under its owner CIK, then rebuild the sections: `text.targets(refresh=True)` (reads the cached submissions pages; it fetches only pages that are missing) and `text.build(rebuild=True)`, then the features. The raw filings need no new download. Refresh the cached 8-K targets the same way (`eightk.targets(refresh=True)`, and `r2_overnight.targets/late_targets(refresh=True)`).
 - Rebuild every other SEC table keyed by security_id from what is on disk: `sec fundamentals-ext`, `sec insider --build-only`, `sec 13f --build-only`, `sec fsds --build-only`, `sec stakes --build-only`, `sec nport --build-only`, `sec 13f-text --build-only`, `sec events --build-only` and `sec text`. Or re-key them with `identity.remap_ids` where the build would fetch.
@@ -139,4 +148,6 @@ Any research cache keyed by security_id or built on the old universe is stale.
 ## Not applied yet (coordinator handles during the rebuild)
 
 - ANR, SDRL and ECR→MR, listed here before, are now applied (see the table).
-- Possible identity errors seen in the CIK review, not re-cut: CBLpC@2004-01-02 runs from CBL's preferred into NavSight's warrants and Spire Global (2020-11-03); KGS@2007-08-07 joins Quicksilver Gas Services (2007-2010) to Kodiak Gas Services (2023); MOTV@2004-06-25 joins Motive Inc (2004-05) to Motive Capital Corp (2020); GSAH, EAGL, FMCI, HCACU, LCA and CLAC each join two SPACs that used one ticker. Their wrong CIKs are rejected; the price lines are untouched.
+- The possible identity errors of the CIK review (CBLpC, KGS, MOTV and the SPAC pairs) are now re-cut (see the table); HCAC, which had the same SPAC reuse, too.
+- Not reviewed: about 630 one-word prefix heads of the name matcher (13,700 rows; the largest left are DELPHI, TRANE, BRADY, KING, GARMIN, I2, QUEST, OPKO, CYTEC). Quest Medical is not Quest Diagnostics.
+- Non-economic share classes other than Rumble's are not listed; local data gives counts by class but not their economic rights.
