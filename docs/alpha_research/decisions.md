@@ -97,6 +97,8 @@ Settled with the owner after the ideation round (2026-12-16). Implementing agent
 - Performance delistings (bankruptcy, item 1.03; exchange delisting, Form 25 or item 3.01 without a merger; or a collapse before the last bar) get the standard academic estimates: about -30% for NYSE or NYSE American listings and -55% for Nasdaq.
 - Unclassified stops get 0 and are listed for review.
 - Amended 2026-12-17 (user agreed): a delisting filing (Form 25, 8-K item 3.01 or 1.03) counts as a performance delisting only if the price was also in distress (close under $5, or down more than 30% over 5 bars or 50% over 60). Form 25 is also filed at completed takeovers: without the condition, 60 of 64 first-build "delistings" were takeovers at stable prices. The unclassified stops are reviewed by hand, and clear failures the rule misses (such as the 2011 China reverse-merger frauds) get the performance return through a reviewed override list.
+- Further 2026-12-17 (user agreed): a stock forced off its exchange for missed filings at a stable price, which went on trading over the counter (Mercury Interactive, Accretive Health, Hanger), gets 0, not the performance return: holders did not lose the money. Of the 83 reviewed stops, 2 clear frauds (China Agritech, Wonder Auto) get -55%.
+- Holdout-year data corrections (user agreed 2026-12-17): identity errors found in 2024-2026 (9 unrelated companies joined by price continuity) are fixed like earlier ones. Such fixes use only the ticker map (names, CIKs, first and last bars), never returns or results, and each is logged in `docs/alpha_research/holdout_log.md`.
 - Audit findings fixed overnight 2026-12-16/17 (user's go-ahead):
   - the leak-test hole through `q_1530`;
   - delisting returns;
