@@ -319,12 +319,14 @@ CIK_OVERRIDES: tuple[tuple[str, str | None, str], ...] = (
     # Two issuer CIKs over the security's life: the master is the later one, and
     # ``DATED_CIKS`` bounds both.
     ("ANR@2005-02-15", "0001301063", "Alpha Natural Resources (Foundation Coal renamed, 2009); was 0001037389 RENAISSANCE TECHNOLOGIES; dated, see DATED_CIKS"),
+    # Eclipse Resources, which runs on as Montage Resources (identity.MANUAL_LINKS, 2019).
+    ("ECR@2014-06-20", "0001600470", "Eclipse Resources, renamed Montage Resources 2019; was the same, pinned for the ECR->MR link"),
     ("SDRL@2010-04-15", "0001737706", "Seadrill Ltd (new, 2018); was 0001744866 SEADRILL NEW FINANCE LTD; dated, see DATED_CIKS"),
     # Securities that the identity re-cut (``identity.IDENTITY_BREAKS``) creates: their
     # segments carry another filer's CIK or none. No effect before the identity rebuild.
     ("CFSG@2007-07-16", "0001271940", "China Fire & Security Group; was none"),
     ("FG@2017-12-01", "0001668428", "CF Corp, renamed FGL Holdings; was 0001585064 Fidelity & Guaranty Life"),
-    ("MR@2019-03-01", "0001600470", "Montage Resources (Eclipse Resources renamed); was none"),
+    ("MR@2019-03-01", "0001600470", "Montage Resources (Eclipse Resources renamed); was none; no such id once the ECR->MR link (identity.MANUAL_LINKS) is built"),
     ("WAGE@2012-05-10", "0001158863", "WageWorks; was 0001350381 InnerWorkings"),
     ("WPT@2013-08-09", "0001574963", "World Point Terminals; was none"),
     ("SDRL@2022-10-14", "0001737706", "Seadrill Ltd, re-listed 2022 (cut from ALPpQ@2017-09-12, which carried Alabama Power's 0000003153)"),
