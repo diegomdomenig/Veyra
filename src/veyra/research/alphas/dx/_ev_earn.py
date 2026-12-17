@@ -143,8 +143,11 @@ def nongaap_events(p) -> pl.DataFrame:
 
 def nongaap_panel(p, q: int) -> np.ndarray:
     """(T, N) NaN except at each release's known row: the mean gap over the security's last
-    ``q`` releases (at least max(1, q // 2) of them) known by then."""
-    ev = nongaap_events(p).sort("col", "date")
+    ``q`` releases (at least max(1, q // 2) of them) known by then. Releases are ordered by
+    the row they are known on (the later of the release and its GAAP figure), then by
+    release date: an earlier release whose GAAP figure came late enters only the means from
+    its own row on."""
+    ev = nongaap_events(p).sort("col", "row", "date")
     ev = ev.with_columns(
         pl.col("gap").rolling_mean(q, min_samples=max(1, q // 2)).over("col").alias("m")
     )
@@ -155,12 +158,14 @@ def nongaap_panel(p, q: int) -> np.ndarray:
 # --------------------------------------------------------------------------- EA4
 
 
-def seasonality_events(p, w: int, n_hist: int = 20, min_hist: int = 12) -> np.ndarray:
+def seasonality_events(p, w: int, n_hist: int = 16, min_hist: int = 10) -> np.ndarray:
     """EA4/C6: (T, N) score in each session of the window [x - w, x + 2] around the expected
     announcement x of a quarter (the same quarter's last release, ``net_income_q`` avail,
     plus 364 days). Score = mean percentile rank (0 smallest .. 1 largest, minus 0.5) of the
-    same fiscal quarter's net income among the last ``n_hist`` quarters known before the
-    window opens (at least ``min_hist`` quarters and two same-quarter values)."""
+    same fiscal quarter's net income among the fiscal quarters known before the window opens
+    of the ``n_hist`` before the expected one (at least ``min_hist`` of them and two
+    same-quarter values). 16 quarters: the 4-year cap of decision 12 (it was the last 20
+    known, which a gap in the filings could stretch further back)."""
     ni = fund("net_income_q").with_columns(qmonth(pl.col("end")).alias("qm")).sort("cik", "qm")
     ni = ni.unique(["cik", "qm"], keep="first").sort("cik", "qm")
     ni = E.with_security(ni.with_columns(pl.col("avail").alias("known")), "cik")
@@ -185,7 +190,9 @@ def seasonality_events(p, w: int, n_hist: int = 20, min_hist: int = 12) -> np.nd
             # the quarter being expected must not be known yet
             if np.any(known & (qm == qm[i] + 12)):
                 continue
-            idx = np.nonzero(known)[0]
+            # the n_hist fiscal quarters before the expected one (qm[i] + 12), not the last
+            # n_hist known: a gap in the filings never reaches further back
+            idx = np.nonzero(known & (qm > qm[i] + 12 - 3 * n_hist - 1))[0]
             idx = idx[np.argsort(qm[idx])][-n_hist:]
             if idx.size < min_hist:
                 continue

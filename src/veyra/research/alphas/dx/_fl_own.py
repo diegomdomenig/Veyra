@@ -643,7 +643,9 @@ def filer_quarter_returns(p, rel_lr: np.ndarray) -> pl.DataFrame:
         pos, fil = b.load()
         periods = sorted(pos["period"].unique().to_list())
         w = b.windows(p, periods)  # (q, r0, r1): q known from row r0 to r1
-        cum = np.vstack([np.zeros(p.N), np.cumsum(np.nan_to_num(rel_lr), axis=0)])
+        # double precision: a whole-history running sum differenced over one quarter (in
+        # float32, on the float32 panel, it lost about 1e-4 of a quarter's return)
+        cum = np.vstack([np.zeros(p.N), np.cumsum(np.nan_to_num(rel_lr), axis=0, dtype=np.float64)])
         out = []
         for (q, r0, _), (_, r_next, _) in zip(w[:-1], w[1:], strict=True):
             # close r0 -> close r_next: cum rows are shifted by one

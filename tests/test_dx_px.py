@@ -309,3 +309,103 @@ def test_delay_measure_detects_lagged_response():
     assert abs(s[-1, 0]) < 0.05
     assert s[-1, 1] > 0.9
     assert np.isnan(s[:13]).all()  # fewer than 0.7 w sessions
+
+
+# --------------------------------------------------------------------------- 4-year cap
+
+CAP_NAMES = [
+    *(f"dx_bac_smax{s}" for s in ("", "__w315_rank", "__w630_rank")),
+    *(f"dx_mood_beta{s}" for s in ("", "__y1_rank", "__y4_rank")),
+    *(f"dx_exp_idio_skew{s}" for s in ("", "__h126_rank", "__h378_rank")),
+    *(f"dx_weekday_seasonality{s}" for s in ("", "__y1_rank", "__y2_rank", "_d_demean")),
+    *(f"dx_dom_seasonality{s}" for s in ("", "__m12_rank", "__m24_rank", "_d_demean")),
+    *(f"dx_seasonal_reversal{s}" for s in ("", "__k2_rank", "__k3_rank")),
+    *(f"dx_factor_seasonality{s}" for s in ("", "__k2_rank", "__k3_rank")),
+]
+
+
+@pytest.fixture(scope="module")
+def cap_data():
+    """A float32 synthetic panel on business days, long enough for the 1,008-session check
+    (``leak.synthetic`` steps calendar days, which breaks the weekday ideas)."""
+    from dataclasses import replace
+
+    from veyra.research import leak
+
+    T = 1300
+    p, snap, fund = leak.synthetic(T=T, N=120, seed=1)
+    d = np.busday_offset(np.datetime64("2011-01-03"), np.arange(T), roll="forward")
+    f32 = {k: v.astype(np.float32) for k, v in vars(p).items()
+           if isinstance(v, np.ndarray) and v.ndim == 2 and v.dtype == np.float64
+           and k != "logp"}  # fmt: skip
+    return replace(p, dates=d.astype(p.dates.dtype), **f32), snap, fund
+
+
+@pytest.mark.parametrize("name", CAP_NAMES)
+def test_px_alphas_keep_the_four_year_cap(name, cap_data):
+    """Decision 12: the cells that read more than 1,008 sessions back (bac_smax w1260/w2520,
+    mood_beta y6, the expanding exp_idio_skew mean, the 4-8 year seasonality windows and the
+    5-20 "years ago" means) were replaced; these all pass the check."""
+    from veyra.research import leak
+    from veyra.research.alphas import REGISTRY
+
+    p, snap, fund = cap_data
+    leak.assert_lookback_cap(REGISTRY[name], p, snap, fund, cuts=[40, 200])
+
+
+def test_the_cap_check_catches_the_old_windows(cap_data):
+    from veyra.research import leak
+    from veyra.research.alphas.dx import px_vol as VO
+
+    p, snap, fund = cap_data
+    leak.assert_lookback_cap(lambda p_, c: VO.bac_smax(p_, c, 1007), p, snap, fund, cuts=[40])
+    with pytest.raises(AssertionError, match="changed"):
+        leak.assert_lookback_cap(lambda p_, c: VO.bac_smax(p_, c, 1008), p, snap, fund,
+                                 cuts=[40])  # fmt: skip
+    with pytest.raises(AssertionError, match="changed"):
+        leak.assert_lookback_cap(lambda p_, c: CAL.seasonal_reversal(p_, c, 5), p, snap, fund,
+                                 cuts=[40])  # fmt: skip
+
+
+def test_seasonality_windows_are_capped():
+    assert CAL.capped(252 * 4, CAL.C1_SKIP) == 989  # rows t-1008 .. t-20
+    assert CAL.capped(21 * 48, CAL.C2_SKIP) == 988
+    assert CAL.capped(252 * 2, CAL.C1_SKIP) == 504
+    assert [CAL.min_years(k) for k in (2, 3, 4)] == [1, 2, 2]
+
+
+def test_exp_idio_skew_averages_only_recent_refits(monkeypatch):
+    """The coefficients at row t are the mean of the refits on rows t - span .. t: a refit
+    older than that no longer counts (it was an expanding mean)."""
+    from veyra.research.alphas.dx import px_vol as VO
+
+    for h in VO.V4_GRID.values():
+        assert VO.v4_span(h) >= VO.V4_EVERY  # always at least one refit in the window
+        assert VO.v4_span(h) + VO.v4_depth(h) == 1008
+    monkeypatch.setattr(VO, "V4_MIN_NAMES", 20)
+    T, N = 1400, 40
+    p = _panel(T, N)
+    c = Ctx(p, fund=_fund(T, N))
+    a = VO.exp_idio_skew(p, c, 126)
+    assert np.isfinite(a[-1]).all()
+    # the mean at the last row from the refits in its window, recomputed by hand
+    from veyra.research import ops, risk
+
+    h = 126
+    sk, vol = VO._rolling_skew(c.rel_lr, h)
+    mom = ops.ts_sum(c.lr, 252, 200)
+    raw = [sk, vol, mom, risk.exposure(c, "size"), risk.exposure(c, "liquidity")]
+    Z = [ops.cs_zscore(np.asarray(x, dtype=np.float64), c.univ, clip=3.0) for x in raw]
+    y = ops.cs_zscore(sk, c.univ, clip=3.0)
+    first = max(2 * h, int(np.argmax(np.isfinite(sk).any(axis=1))) + h)
+    t = T - 1
+    bs = []
+    for r in range(first, T, VO.V4_EVERY):
+        if r < t - VO.v4_span(h):
+            continue
+        X = np.column_stack([np.ones(N)] + [z[r - h] for z in Z])
+        ok = c.univ[r] & c.univ[r - h] & np.isfinite(y[r]) & np.isfinite(X).all(axis=1)
+        bs.append(np.linalg.lstsq(X[ok], y[r, ok], rcond=None)[0])
+    b = np.mean(bs, axis=0)
+    want = -(b[0] + sum(b[j + 1] * Z[j][t] for j in range(len(Z))))
+    np.testing.assert_allclose(a[t], want, rtol=1e-9)

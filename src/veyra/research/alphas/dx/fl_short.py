@@ -425,7 +425,9 @@ def implied_covering(p, c) -> np.ndarray:
         vol = np.asarray(p.volume, dtype=np.float64)
         with np.errstate(invalid="ignore", divide="ignore"):
             scale = np.clip(np.where(tv > 0, vol / tv, np.nan), 1.0, 10.0)
-        cum = np.cumsum(np.nan_to_num(sv * scale), axis=0)
+        # double precision whatever the inputs: a whole-history running sum, differenced over
+        # the two weeks between reports
+        cum = np.cumsum(np.nan_to_num(sv * scale), axis=0, dtype=np.float64)
         last = p.dates[-1].astype("datetime64[D]").item()
         d = (pl.read_parquet(SI_PATH, columns=["security_id", "settlement_date", "known",
                                                 "short_interest", "prev_short_interest"])

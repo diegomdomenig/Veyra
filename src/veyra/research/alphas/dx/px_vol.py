@@ -10,7 +10,9 @@ V1 is in ``px_price``. Market = the panel's equal-weighted member return (``Ctx.
   in {32, 63, 126}.
 - V6 ``bac_smax``: minus the correlation of 3-session overlapping returns with the market's
   over W sessions; the evaluator neutralises volatility (Asness, Frazzini, Gormsen & Pedersen
-  2020). Grid: W in {630, 1260, 2520}.
+  2020). Grid: W in {315, 630, 1000}, base 1000. The paper's 5-year window (and the old
+  1260 and 2520 cells) does not fit the 4-year look-back cap (decision 12): the 3-session
+  returns reach two sessions before the window (W + 1 sessions back), so W is at most 1,007.
 - V7 ``overnight_var_share``: sum of squared overnight log returns over the sum of squared
   overnight and intraday ones, W sessions. Grid: W in {63, 126, 252}.
 """
@@ -73,7 +75,7 @@ U.grid("vol_of_vol", "V3",
 
 # --------------------------------------------------------------------------- V6
 
-V6_GRID = {"w630": 630, "w1260": 1260, "w2520": 2520}
+V6_GRID = {"w315": 315, "w630": 630, "w1000": 1000}  # reads W + 1 sessions back: <= 1,008
 
 
 def bac_smax(p, c, w: int) -> np.ndarray:
@@ -84,7 +86,7 @@ def bac_smax(p, c, w: int) -> np.ndarray:
 
 U.grid("bac_smax", "V6",
        "Minus the correlation of 3-session returns with the market's over W sessions "
-       "(betting against correlation)", bac_smax, V6_GRID, "w1260", horizon="1-3m",
+       "(betting against correlation)", bac_smax, V6_GRID, "w1000", horizon="1-3m",
        param="W")  # fmt: skip
 
 # --------------------------------------------------------------------------- V7
@@ -106,9 +108,24 @@ U.grid("overnight_var_share", "V7",
 
 # --------------------------------------------------------------------------- V4
 
-V4_GRID = {"h126": 126, "h252": 252, "h504": 504}
+V4_GRID = {"h126": 126, "h252": 252, "h378": 378}  # h504 left no room under the cap
 V4_EVERY = 21
 V4_MIN_NAMES = 100  # names in a monthly regression
+
+
+def v4_depth(h: int) -> int:
+    """Sessions back from a refit row t to the oldest row its regression reads: the
+    predictors at t - h (skewness and volatility over h sessions, the 252-session return; the
+    styles read 63) and the target over the h sessions to t."""
+    return max(2 * h, h + 252) - 1
+
+
+def v4_span(h: int) -> int:
+    """Refits averaged at row t: those on rows t - span .. t, so that no input is more than
+    ``LOOKBACK_SESSIONS`` (1,008) sessions before t (decision 12)."""
+    from veyra.research.panel import LOOKBACK_SESSIONS
+
+    return LOOKBACK_SESSIONS - v4_depth(h)
 
 
 def _rolling_skew(x: np.ndarray, w: int) -> tuple[np.ndarray, np.ndarray]:
@@ -125,8 +142,9 @@ def exp_idio_skew(p, c, h: int) -> np.ndarray:
     every 21 sessions, regress each stock's realised skewness of industry-relative daily
     returns over the last h sessions on predictors measured h sessions earlier (that
     skewness, the volatility over h, 12-month return, size and liquidity styles; each a
-    cross-sectional z-score), within the universe; the expanding mean of the coefficients known
-    at t applied to today's predictors is the forecast."""
+    cross-sectional z-score), within the universe; the mean of the coefficients of the refits
+    on rows t - ``v4_span(h)`` .. t (all inputs within 4 years of t, decision 12; it was an
+    expanding mean) applied to today's predictors is the forecast."""
     from veyra.research import risk
 
     sk, vol = _rolling_skew(c.rel_lr, h)
@@ -148,9 +166,14 @@ def exp_idio_skew(p, c, h: int) -> np.ndarray:
         rows.append(t)
     B = np.full((p.T, k + 1), np.nan)
     if rows:
-        cm = np.cumsum(np.array(coefs), axis=0) / np.arange(1, len(coefs) + 1)[:, None]
-        B[np.array(rows)] = cm
-        B = ops.ffill(B)
+        R = np.array(rows)
+        C = np.vstack([np.zeros(k + 1), np.cumsum(np.array(coefs), axis=0)])
+        t = np.arange(p.T)
+        hi = np.searchsorted(R, t, side="right")  # refits on rows <= t
+        lo = np.searchsorted(R, t - v4_span(h), side="left")  # ... and >= t - span
+        n = hi - lo
+        live = n > 0
+        B[live] = (C[hi[live]] - C[lo[live]]) / n[live, None]
     fc = B[:, :1] + sum(B[:, j + 1 : j + 2] * Z[j] for j in range(k))
     return -fc
 

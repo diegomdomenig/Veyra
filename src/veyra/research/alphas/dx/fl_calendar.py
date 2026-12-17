@@ -23,6 +23,7 @@ from veyra import config
 from veyra.research import ops
 from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
+from veyra.research.panel import LOOKBACK_SESSIONS
 
 GRIDS: dict[str, dict] = {}
 MACRO = config.DATA_DIR / "clean" / "macro"
@@ -229,6 +230,19 @@ GRIDS["sp500_event_path"] = D.grid(
 # --------------------------------------------------------------------------- F5
 
 
+def period_to_date(lr: np.ndarray, first: np.ndarray) -> np.ndarray:
+    """(T, N) float64 sum of the finite ``lr`` from the start of each period (``first``: the
+    sorted first rows of the periods) through each row; NaN before the first period. Summed
+    per period in double precision: a running sum over the whole panel, differenced, loses
+    precision in float32 and carries every earlier row."""
+    out = np.full(lr.shape, np.nan)
+    bounds = np.r_[first, lr.shape[0]]
+    for f0, f1 in zip(bounds[:-1], bounds[1:], strict=True):
+        x = np.asarray(lr[f0:f1], dtype=np.float64)
+        out[f0:f1] = np.cumsum(np.where(np.isfinite(x), x, 0.0), axis=0)
+    return out
+
+
 def quarter_bounds(p) -> tuple[np.ndarray, np.ndarray]:
     """(first, last) rows of each calendar quarter."""
     d = p.dates.astype("datetime64[D]")
@@ -243,13 +257,7 @@ def _f5(p, c, k):
 
     act = c.get("fl_active_share", lambda: O.owner_share(p, "active"))
     first, last = quarter_bounds(p)
-    qtd = np.full((p.T, p.N), np.nan)
-    cum = np.nancumsum(np.where(np.isfinite(c.lr), c.lr, 0.0), axis=0)
-    for f0 in first:
-        base = cum[f0 - 1] if f0 > 0 else 0.0
-        nxt = first[first > f0]
-        f1 = nxt[0] if nxt.size else p.T
-        qtd[f0:f1] = cum[f0:f1] - base
+    qtd = period_to_date(c.lr, first)
     sc = c.rank(qtd) * np.where(np.isfinite(act), act, 0.0)
     out = np.where(c.univ, 0.0, np.nan)
     for L in last:
@@ -373,12 +381,8 @@ def _f6(p, c, k):
     ist = c.get("fl_inst_share", lambda: _inst_share_cal(p, c))
     d = p.dates.astype("datetime64[D]")
     yr = d.astype("datetime64[Y]")
-    cum = np.cumsum(np.where(np.isfinite(c.lr), c.lr, 0.0), axis=0)
     first_row = np.flatnonzero(np.r_[True, yr[1:] != yr[:-1]])
-    ytd = np.full((p.T, p.N), np.nan)
-    for i, f0 in enumerate(first_row):
-        f1 = first_row[i + 1] if i + 1 < len(first_row) else p.T
-        ytd[f0:f1] = cum[f0:f1] - (cum[f0 - 1] if f0 > 0 else 0.0)
+    ytd = period_to_date(c.lr, first_row)
     loser = -c.rank(ytd) + 0.5  # 0 (winner) .. 1 (loser)
     retail = 1.0 - np.clip(np.nan_to_num(ist), 0, 1)
     fund = np.nan_to_num(fs)
@@ -518,6 +522,9 @@ def nowcast_revisions(p) -> np.ndarray:
     return out
 
 
+R10_RMS = LOOKBACK_SESSIONS  # sessions of revisions behind the RMS scale (with the sums' w)
+
+
 def _r10(p, c, w):
     def f():
         from veyra.research.alphas.dx import fl_flow
@@ -529,7 +536,9 @@ def _r10(p, c, w):
     beta = c.get("fl_r10_beta", lambda: D.cached(p, "r10_beta", f))
     rev = nowcast_revisions(p)
     s = ops.ts_sum(rev[:, None], w, w)[:, 0]
-    sd = np.sqrt(np.nancumsum(s**2) / np.maximum(np.cumsum(np.isfinite(s)), 1))
+    # RMS over the last LOOKBACK - w sessions of sums (it was expanding from the first
+    # nowcast): the oldest revision read is LOOKBACK - 1 sessions back (decision 12)
+    sd = np.sqrt(ops.ts_mean((s**2)[:, None], R10_RMS - w, 1)[:, 0])
     with np.errstate(invalid="ignore", divide="ignore"):
         z = np.where(sd > 0, s / sd, np.nan)
     return beta * z[:, None]
@@ -537,7 +546,8 @@ def _r10(p, c, w):
 
 GRIDS["nowcast_cyclical"] = D.grid(
     "nowcast_cyclical", "R10",
-    lambda w: f"GDPNow revisions summed over {w} sessions (scaled by their expanding RMS) x "
+    lambda w: f"GDPNow revisions summed over {w} sessions (scaled by their RMS over the last "
+    f"{R10_RMS - w} sessions) x "
     "252-session beta of the SIC2-relative return on XLI minus XLP (from 2014-05 only)",
     _r10, (10, 21, 42), 21, "w", horizon="1-3m")  # fmt: skip
 
