@@ -252,7 +252,8 @@ def _first_sentences(text: str, limit: int = 420) -> str:
 
 
 def daily_catalogue() -> dict[str, dict]:
-    """Idea id -> {title, thesis} from the 2026-12-13 daily-idea catalogues (the dx_ alphas)."""
+    """Idea id -> {title, thesis} from the 2026-12-13 daily-idea catalogues (the dx_ alphas)
+    and, keyed "r2:<id>", the round-2 catalogues in docs/alpha_research/ideas."""
     out: dict[str, dict] = {}
     for f in ("fundamental_alt.md", "market_relations.md"):
         text = (DOCS / "daily_ideas" / f).read_text(encoding="utf-8")
@@ -275,6 +276,15 @@ def daily_catalogue() -> dict[str, dict]:
                 "title": _clean(m.group(2)),
                 "thesis": _first_sentences(_clean(m.group(4))),
             }
+    # round 2 (docs/alpha_research/ideas): ids can repeat the 2026-12-13 ones, so keyed "r2:PS3"
+    for f in sorted((DOCS / "alpha_research" / "ideas").glob("*.md")):
+        text = f.read_text(encoding="utf-8")
+        for m in re.finditer(r"^#### (\S+) · `[^`]+` — (.+?)$(.*?)(?=^#### |^## |\Z)", text,
+                             re.M | re.S):  # fmt: skip
+            iid, title, body = m.group(1), re.sub(r"\s*\[[^]]*\]$", "", m.group(2).strip()), m.group(3)
+            t = re.search(r"\*\*Thesis[^*]*\*\*\s*(.+?)(?=\n- \*\*|\n\n)", body, re.S)
+            out[f"r2:{iid}"] = {"title": title,
+                                "thesis": _first_sentences(_clean(t.group(1))) if t else ""}  # fmt: skip
     return out
 
 
@@ -296,6 +306,10 @@ def thesis(name: str, idea: str, daily: dict, research: dict) -> dict:
     research_ideas.md (both use letters like C and D for different families). Interactions
     ("x4.N") get the base idea's title and the interaction's reason."""
     first = idea.split(",")[0].strip()
+    if name.startswith("r2_"):
+        hit = daily.get(f"r2:{first}")
+        return {**hit, "source": "docs/alpha_research/ideas"} if hit else {
+            "title": "", "thesis": "", "source": ""}  # fmt: skip
     if name.startswith("dx_"):
         m = re.match(r"([A-Z]+\d*)x(4\.\d+)", first)
         if m:
