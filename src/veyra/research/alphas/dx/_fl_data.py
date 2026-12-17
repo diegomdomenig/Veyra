@@ -3,8 +3,9 @@ ownership and relations ideas from docs/daily_ideas/market_relations.md.
 
 Every panel is (T, N) on the daily panel's rows (sessions) and columns (securities) and is
 cached as float32 ``.npy`` under ``<research dir>/dx_fl/<key>/`` (``_cache.key``: the panel's
-content, the input tables, the group's code and ``VERSION``, so a rebuilt table or a change to
-a builder starts a fresh folder).
+content, the input tables, the group's code and ``VERSION``, plus the ix group's input files,
+``_ix_data.input_stamp``, for the arrays built from trade columns; so a rebuilt table or a
+change to a builder starts a fresh folder).
 
 **Point in time.**
 
@@ -42,7 +43,11 @@ NEWS_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
 
 
 def _key(p: Panel) -> str:
-    return K.key(p, "fl", VERSION)
+    from veyra.research.alphas.ix import _ix_data as X
+
+    # trade-summary columns come from the ix cache, whose inputs are not in
+    # ``sources.research_inputs``: their files are part of this key too
+    return K.key(p, "fl", f"{VERSION}|{X.input_stamp()}")
 
 
 def path(p: Panel, name: str) -> Path:
