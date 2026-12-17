@@ -26,7 +26,12 @@ def _stats(rows):
         },
         orient="row",
     )
-    return U.flag_partnerships(df.with_columns(pl.col("pit_name").alias("details_name")))
+    df = df.with_columns(
+        pl.col("pit_name").alias("details_name"),
+        pl.lit(None, pl.String).alias("investco"),
+        pl.lit(None, pl.String).alias("edgar_sic"),
+    )
+    return U.flag_reits(U.flag_partnerships(df))
 
 
 def _row(
@@ -58,6 +63,7 @@ def test_exclusion_rules_and_rank():
                 _row(F1, "TEVA", 99e6, name="TEVA PHARMACEUTCL INDS ADR", typ=None),
                 _row(F1, "AZN26", 99e6, name="AstraZeneca PLC", adr_early=True),
                 _row(F1, "BDC", 99e6, name="Goldman Sachs BDC, Inc.", typ="FUND"),
+                _row(F1, "GBDC", 99e6, name="GOLUB CAPITAL BDC, Inc."),
                 _row(F1, "PSY", 99e6, name="PREFERRED INCOME STRATEGIES FUND INC.", sic=None),
                 _row(F1, "PSY2", 99e6, name="BLACKROCK CREDIT ALLOCATION INCOME TRUST", sic=None),
                 _row(F1, "NPI", 99e6, name="NUVEEN PREMIUN INC MUN FUND", typ=None, sic=None),
@@ -86,6 +92,7 @@ def test_exclusion_rules_and_rank():
         "TEVA": "adr",  # by name
         "AZN26": None,  # typed CS that month; the back-filled ADR type applies only before 2016-10
         "BDC": "not_common",
+        "GBDC": "bdc",  # by name, for a security without SEC filings on disk
         "PSY": "fund",  # Massive types closed-end funds CS
         "PSY2": "fund",
         "NPI": "fund",
@@ -273,3 +280,77 @@ def test_adr_names():
         "RPM International Inc.",
     ]:
         assert not hit(n), n
+
+
+def _rows_with(rows, **cols):
+    """Rows of ``_stats`` with columns set per security: ``cols`` maps a column name to a
+    {security_id: value} dict (others null)."""
+    df = _stats(rows)
+    for c, m in cols.items():
+        df = df.with_columns(
+            pl.col("security_id").replace_strict(m, default=None, return_dtype=pl.String).alias(c)
+        )
+    return df
+
+
+def test_bdc_and_registered_fund_from_sec_status():
+    df = _rows_with(
+        [
+            _row(F1, "ARCC", 9e6, name="ARES CAPITAL CORP", sic=None),
+            _row(F1, "TY", 9e6, name="TRI-CONTINENTAL Corp", sic=None),
+            _row(F1, "NEWT", 9e6, name="NewtekOne, Inc.", sic="6021"),  # withdrew: no state
+            _row(F1, "GBDC", 9e6, name="Golub Capital BDC"),  # no SEC state: the name decides
+        ],
+        investco={"ARCC": "bdc", "TY": "fund"},
+    )
+    got = dict(U.rank(df).select("security_id", "reason").rows())
+    assert got == {"ARCC": "bdc", "TY": "fund", "NEWT": None, "GBDC": "bdc"}
+
+
+def test_reit_rules():
+    F4 = date(2018, 12, 31)
+    rows = [
+        # Massive SIC missing this month, 6798 the month before: carried forward
+        _row(F1, "UHT", 9e6, name="Universal Health Realty Income Trust", sic="6798"),
+        _row(F2, "UHT", 9e6, name="Universal Health Realty Income Trust", sic=None),
+        # a later 6798 does not reach back
+        _row(F1, "IRM", 9e6, name="Iron Mountain Inc.", sic=None),
+        _row(F2, "IRM", 9e6, name="Iron Mountain Inc.", sic="6798"),
+        # EDGAR SIC 6798, Massive none
+        _row(F2, "RPT", 9e6, name="Ramco-Gershenson Properties Trst", sic=None),
+        # real-estate SIC and a REIT-style name
+        _row(F2, "GOV", 9e6, name="Government Properties Income Trust", sic="6500"),
+        _row(F2, "GTY", 9e6, name="Getty Realty Corp.", sic="6500"),
+        # REIT in the name, another SIC
+        _row(F2, "GOOD", 9e6, name="Gladstone Commercial Corporation - REIT", sic="6519"),
+        # real-estate operators and a bank with Trust in its name
+        _row(F2, "CBRE", 9e6, name="CBRE GROUP, INC.", sic="6500"),
+        _row(F2, "JOE", 9e6, name="St. Joe Company", sic="6552"),
+        _row(F2, "JLL", 9e6, name="Jones Lang LaSalle, Inc.", sic="6531"),
+        _row(F2, "NTRS", 9e6, name="Northern Trust Corp", sic="6022"),
+        # hand lists
+        _row(F2, "INVH@2017-02-01", 9e6, name="Invitation Homes Inc.", sic="6510"),
+        _row(F4, "EFC@2010-10-08", 9e6, name="Ellington Financial", sic="6500"),
+        _row(F2, "EFC@2010-10-08", 9e6, name="Ellington Financial", sic="6500"),
+        _row(F2, "HHCw@2010-11-05", 9e6, name="Howard Hughes Holdings Inc.", sic="6798"),
+    ]
+    df = U.flag_reits(_rows_with(rows, edgar_sic={"RPT": "6798"}).drop("reit"))
+    got = {(s, f): r for s, f, r in df.select("security_id", "formation_date", "reit").rows()}
+    assert got == {
+        ("UHT", F1): True,
+        ("UHT", F2): True,
+        ("IRM", F1): False,
+        ("IRM", F2): True,
+        ("RPT", F2): True,
+        ("GOV", F2): True,
+        ("GTY", F2): True,
+        ("GOOD", F2): True,
+        ("CBRE", F2): False,
+        ("JOE", F2): False,
+        ("JLL", F2): False,
+        ("NTRS", F2): False,
+        ("INVH@2017-02-01", F2): True,
+        ("EFC@2010-10-08", F4): False,  # a REIT from 2019
+        ("EFC@2010-10-08", F2): True,
+        ("HHCw@2010-11-05", F2): False,  # never a REIT, whatever the SIC
+    }
