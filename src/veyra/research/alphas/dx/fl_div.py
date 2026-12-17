@@ -36,7 +36,7 @@ def dividend_events(p) -> pl.DataFrame:
     d0 = p.dates[0].astype("datetime64[D]").item()
     d1 = p.dates[-1].astype("datetime64[D]").item()
     cb = (
-        prices.scan().filter(pl.col("date").is_between(d0, d1), pl.col("dividend") > 0,
+        prices.scan_research().filter(pl.col("date").is_between(d0, d1), pl.col("dividend") > 0,
                              pl.col("security_id").is_in(ids))
         .select("date", "security_id", "ticker", "dividend").collect()
     )  # fmt: skip

@@ -341,7 +341,7 @@ def _clean_daily(tickers: list[str], first: date, last: date = LAST) -> pl.DataF
     from veyra.clean import prices
 
     return (
-        prices.scan().filter(pl.col("ticker").is_in(tickers),
+        prices.scan_research().filter(pl.col("ticker").is_in(tickers),
                              pl.col("date").is_between(first, last))
         .select("date", "ticker", "security_id", "close", "dollar_volume", "dividend",
                 "split_factor", "ret")
@@ -556,7 +556,7 @@ def dividend_events(v: A.View, window: str = "is") -> pl.DataFrame:
     w0, last = ph.window(window)
     first = date(w0.year - 1, 1, 1)  # in-sample: 2011-01-01
     cb = (
-        prices.scan().filter(pl.col("date").is_between(first, last), pl.col("dividend") > 0,
+        prices.scan_research().filter(pl.col("date").is_between(first, last), pl.col("dividend") > 0,
                              pl.col("security_id").is_in(ids))
         .select("date", "security_id", "ticker", "dividend").collect()
     )  # fmt: skip

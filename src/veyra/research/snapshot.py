@@ -269,7 +269,7 @@ def etf_series(
     last = p.dates[-1].astype("datetime64[D]").item()
     sel = pl.Series(sids, dtype=pl.String).implode()
     daily = (
-        prices.scan()
+        prices.scan_research()
         .filter(pl.col("security_id").is_in(sel) & pl.col("date").is_between(first, last))
         .select(
             "security_id",

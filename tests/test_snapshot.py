@@ -144,7 +144,7 @@ def test_etf_series_by_security_id(monkeypatch):
         "close_clean": [100.0, 101.0, 98.98, 98.98, 7.0],
         "open": [100.0, 100.5, 100.0, 99.0, 7.0],
     })  # fmt: skip
-    monkeypatch.setattr("veyra.clean.prices.scan", lambda: daily.lazy())
+    monkeypatch.setattr("veyra.clean.prices.scan_research", lambda: daily.lazy())
     monkeypatch.setattr(
         snapshot, "_read_features",
         lambda ids, dates: _features([("SPY@1", date(2019, 1, 3), 100.8, 360),

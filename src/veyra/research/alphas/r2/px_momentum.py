@@ -380,7 +380,7 @@ def _pm1_etf_x(p, c: Ctx, style: bool = False) -> np.ndarray:
         last = p.dates[-1].astype("datetime64[D]").item()
         sel = pl.Series([ids[k] for k in tick], dtype=pl.String).implode()
         bars = (
-            prices.scan()
+            prices.scan_research()
             .filter(pl.col("security_id").is_in(sel) & pl.col("date").is_between(first, last))
             .select("security_id", "date", "ret")
             .collect()
