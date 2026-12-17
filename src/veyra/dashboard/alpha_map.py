@@ -103,7 +103,7 @@ FILE_TAGS: dict[str, tuple[str, ...]] = {
     "dx/fn_text.py": ("fl",), "dx/px_calendar.py": ("px",), "dx/px_factor.py": ("px",),
     "dx/px_followup.py": ("in",), "dx/px_intraday.py": ("in",), "dx/px_price.py": ("px",),
     # round 2: one module per catalogue (docs/alpha_research/implementation.md)
-    "r2/px_momentum.py": ("px",), "r2/px_risk.py": ("px",), "r2/px_short.py": ("px", "in"),
+    "r2/px_momentum.py": ("px",), "r2/px_risk.py": ("px", "fu"), "r2/px_short.py": ("px", "in"),
     "r2/px_stat_arb.py": ("px", "in"), "r2/links_comovement.py": ("lk", "px"),
     "dx/px_round3.py": ("in",), "dx/px_vol.py": ("px",), "dx/tx_llm.py": ("fl", "ll"),
 }  # fmt: skip
@@ -281,7 +281,11 @@ def daily_catalogue() -> dict[str, dict]:
         text = f.read_text(encoding="utf-8")
         for m in re.finditer(r"^#### (\S+) · `[^`]+` — (.+?)$(.*?)(?=^#### |^## |\Z)", text,
                              re.M | re.S):  # fmt: skip
-            iid, title, body = m.group(1), re.sub(r"\s*\[[^]]*\]$", "", m.group(2).strip()), m.group(3)
+            iid, title, body = (
+                m.group(1),
+                re.sub(r"\s*\[[^]]*\]$", "", m.group(2).strip()),
+                m.group(3),
+            )
             t = re.search(r"\*\*Thesis[^*]*\*\*\s*(.+?)(?=\n- \*\*|\n\n)", body, re.S)
             out[f"r2:{iid}"] = {"title": title,
                                 "thesis": _first_sentences(_clean(t.group(1))) if t else ""}  # fmt: skip
