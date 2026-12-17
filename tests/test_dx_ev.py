@@ -70,6 +70,79 @@ def test_ny_session_cutoff():
     assert list(d.astype(str)) == ["2015-01-05", "2015-01-06", "2015-01-12", "2015-01-12"]
 
 
+def test_ny_session_early_close():
+    from veyra.research.alphas.dx import _ev_common as E
+
+    p = _panel(start="2019-11-25")  # Monday; Friday 2019-11-29 closes at 13:00
+    ts = np.array(["2019-11-29T12:29", "2019-11-29T12:30", "2019-11-29T15:00",
+                   "2019-11-27T15:00"], dtype="datetime64[m]")  # fmt: skip
+    d = p.dates[E.ny_session(p, ts)]
+    # the panel's business days include Thanksgiving; only the cutoff matters here
+    assert list(d.astype(str)) == ["2019-11-29", "2019-12-02", "2019-12-02", "2019-11-27"]
+    d = p.dates[E.ny_session(p, ts, cutoff_min=15 * 60 + 30)]  # a fixed cutoff is still allowed
+    assert list(d.astype(str))[:3] == ["2019-11-29", "2019-11-29", "2019-11-29"]
+
+
+# --------------------------------------------------------------------------- AN4
+
+
+def _an4_setup(monkeypatch, T=30):
+    """Two names, flat price 100 before row 10: a 2-for-1 split (col 0, price 50 after) and
+    a 1-for-4 reverse split (col 1, price 400 after). A broker's target of 120 set at row 5
+    on both; on col 1 a second broker sets 480 (post-split units) at row 15."""
+    from veyra.research.alphas.dx import _ev_common as E
+    from veyra.research.alphas.dx import _ev_news as N
+
+    p = _panel(T=T, N=2)
+    close = np.full((T, 2), 100.0)
+    close[10:, 0], close[10:, 1] = 50.0, 400.0
+    split = np.ones((T, 2))
+    split[10, 0], split[10, 1] = 2.0, 0.25
+    p.close, p.split = close.astype(np.float32), split.astype(np.float32)
+    p.ret = np.zeros((T, 2))
+    a = pl.DataFrame({"r": [5, 5, 15], "c": [0, 1, 1], "broker": ["A", "A", "B"],
+                      "pt_new": [120.0, 120.0, 480.0]})  # fmt: skip
+    monkeypatch.setattr(N, "_analyst", lambda p: a)
+    monkeypatch.setattr(E, "cached", lambda p, name, fn, *a, **k: np.asarray(fn(), np.float64))
+    return p
+
+
+def test_an4_target_units_follow_splits(monkeypatch):
+    from veyra.research.alphas.dx import _ev_news as N
+
+    p = _an4_setup(monkeypatch)
+    tp = N.target_panels(p, p.split.astype(np.float64), 252)
+    # in first-row units: 120 on col 0 throughout; on col 1 120 and 480 x 0.25 = 120
+    np.testing.assert_allclose(tp[0][5:, 0], 120.0)
+    np.testing.assert_allclose(tp[0][5:15, 1], 120.0)
+    np.testing.assert_allclose(tp[0][15:, 1], 240.0)
+    np.testing.assert_allclose(tp[1][15:, 1], 2.0)
+    np.testing.assert_allclose(N.split_cum(p.split)[[9, 10], 0], [1.0, 2.0])
+
+
+def test_an4_implied_return_unchanged_by_splits(monkeypatch):
+    from veyra.research.alphas.dx import ev_analyst as A
+
+    p = _an4_setup(monkeypatch)
+    imp = A._an4(p, None, 252)
+    assert np.isnan(imp[:5]).all()
+    # flat price, target 120: +20% before and after the split and the reverse split
+    np.testing.assert_allclose(imp[5:], 0.2, rtol=1e-6)
+
+
+def test_analyst_rows_floor_at_article_known(monkeypatch, tmp_path):
+    from veyra.research.alphas.dx import _ev_news as N
+
+    p = _panel(start="2015-01-05")
+    path = tmp_path / "news.parquet"
+    pl.DataFrame({"id": [1, 2], "known": [date(2015, 1, 5), date(2015, 1, 9)]}).write_parquet(path)
+    monkeypatch.setattr(N, "NEWS_PATH", path)
+    a = pl.DataFrame({"id": [1, 2, 3], "ny": [datetime(2015, 1, 5, 10)] * 3})
+    r = N.analyst_rows(p, a)
+    # article 2 was inserted late (known Friday); article 3 is not in the index
+    assert list(p.dates[r].astype(str)) == ["2015-01-05", "2015-01-09", "2015-01-05"]
+
+
 # --------------------------------------------------------------------------- insiders
 
 

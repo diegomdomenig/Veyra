@@ -425,3 +425,85 @@ def test_id_lag_days_flags_backdated_inserts():
     assert max(lag[:300]) <= 1  # in sequence: 0, or 1 for the newest ids of a day
     assert lag[300] == 7
     assert lag[301] == 7  # until the last day seen
+
+
+def test_backdated_article_known_from_insert():
+    cal = pl.Series("date", [date(2020, 1, d) for d in (2, 3, 6, 7, 8, 9, 10, 13, 14)])
+    idx = pl.DataFrame(
+        {
+            "published": [datetime(2020, 1, 3, 12, tzinfo=UTC)] * 3,
+            "known": [date(2020, 1, 3)] * 3,
+            "id_lag_days": [0, 1, 7],
+        }
+    )
+    out = news.add_insert_known(idx, cal)["known"].to_list()
+    # lag 0/1: as published; lag 7: reached on the 10th (Fri) -> known Monday the 13th
+    assert out == [date(2020, 1, 3), date(2020, 1, 3), date(2020, 1, 13)]
+
+
+def _rel(**kw) -> dict:
+    base = {
+        "benzinga_id": "b", "security_id": "S@2004", "date": date(2019, 3, 5),
+        "time_known": True, "announced_at": datetime(2019, 3, 5, 12, 0, tzinfo=UTC),
+        "known": date(2019, 3, 5), "sec_accepted": datetime(2019, 3, 5, 21, 0, tzinfo=UTC),
+        "sec_known": date(2019, 3, 6), "sec_gap_days": 0,
+    }  # fmt: skip
+    return base | kw
+
+
+def test_known_best_never_before_a_later_8k_without_news():
+    df = pl.DataFrame(
+        [
+            _rel(benzinga_id="later"),  # 8-K after the cutoff, no confirming article
+            _rel(
+                benzinga_id="agree",
+                sec_accepted=datetime(2019, 3, 5, 12, 5, tzinfo=UTC),
+                sec_known=date(2019, 3, 5),
+            ),  # fmt: skip
+            _rel(benzinga_id="far", sec_gap_days=3, sec_known=date(2019, 3, 8)),
+            _rel(
+                benzinga_id="old",
+                date=date(2014, 3, 5),
+                known=date(2014, 3, 5),
+                sec_known=date(2014, 3, 4),
+            ),  # fmt: skip
+        ]
+    )
+    out = earnings.best_known(df, None)
+    pairs = zip(out["known_best"], out["known_best_source"], strict=True)
+    got = dict(zip(out["benzinga_id"], pairs, strict=True))
+    assert got["later"] == (date(2019, 3, 6), "sec")
+    assert got["agree"] == (date(2019, 3, 5), "benzinga")
+    assert got["far"] == (date(2019, 3, 5), "benzinga")  # not the same release
+    assert got["old"] == (date(2014, 3, 4), "sec")  # before 2015 the 8-K wins either way
+
+
+def test_known_best_keeps_benzinga_when_an_article_confirms():
+    df = pl.DataFrame(
+        [
+            _rel(benzinga_id="ok"),
+            _rel(benzinga_id="late_art", security_id="T@2004"),
+            _rel(benzinga_id="preview", security_id="U@2004"),
+            _rel(benzinga_id="unknown_art", security_id="V@2004"),
+        ]  # fmt: skip
+    )
+    news_df = pl.DataFrame(
+        {
+            "security_id": ["S@2004", "T@2004", "U@2004", "V@2004"],
+            "published": [
+                datetime(2019, 3, 5, 12, 20, tzinfo=UTC),  # 20 min after Benzinga's time
+                datetime(2019, 3, 5, 14, 0, tzinfo=UTC),  # two hours after: too far
+                datetime(2019, 3, 5, 9, 0, tzinfo=UTC),  # hours before: a preview
+                datetime(2019, 3, 5, 12, 5, tzinfo=UTC),
+            ],
+            # the last article itself was only usable the next session (inserted late)
+            "known": [date(2019, 3, 5), date(2019, 3, 5), date(2019, 3, 5), date(2019, 3, 6)],
+        }
+    )
+    out = earnings.best_known(df, news_df)
+    pairs = zip(out["known_best"], out["known_best_source"], strict=True)
+    got = dict(zip(out["benzinga_id"], pairs, strict=True))
+    assert got["ok"] == (date(2019, 3, 5), "benzinga_news")
+    assert got["late_art"] == (date(2019, 3, 6), "sec")
+    assert got["preview"] == (date(2019, 3, 6), "sec")
+    assert got["unknown_art"] == (date(2019, 3, 6), "sec")
