@@ -63,7 +63,8 @@ def weights(ctx: Ctx, kind: str, neutral: str) -> np.ndarray:
     lay = ops.Packed(ctx.univ)
     raw = score(ctx, kind)
     m = ctx.univ & np.isfinite(raw)
-    x = _neutralise(lay.scatter(ops.cs_rank(lay.gather(raw), lay.gather(m, False))), ctx, neutral)
+    rk = ops.cs_rank(lay.gather(raw), lay.gather(m, False)).astype(ctx.float_dtype, copy=False)
+    x = _neutralise(lay.scatter(rk), ctx, neutral)
     x = np.where(ctx.univ, x, np.nan)
     return ops.cs_scale(_neutralise(x, ctx, neutral), 1.0)
 
@@ -77,7 +78,9 @@ def returns(ctx: Ctx, neutral: str) -> np.ndarray:
             w = weights(ctx, kind, neutral)
             r = np.nan_to_num(ctx.p.ret)
             out = np.full(r.shape[0], np.nan)
-            out[1:] = np.einsum("ij,ij->i", w[:-1], r[1:])
+            # summed in float64 (decision 12: P&L in double precision on a float32 panel)
+            kw = {} if w.dtype == r.dtype == np.float64 else {"dtype": np.float64}
+            out[1:] = np.einsum("ij,ij->i", w[:-1], r[1:], **kw)
             out[1:][~(w[:-1] != 0).any(axis=1)] = np.nan  # no book yet (warm-up)
             out[: max(ctx.start_row, 1)] = np.nan
             return out

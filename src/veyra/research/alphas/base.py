@@ -7,6 +7,11 @@ and neutralises it, so alphas need not do that themselves.
 
 ``Ctx`` caches quantities many alphas share (market return, industries, betas, residual
 returns), each computed from data up to row t only.
+
+Precision (decision 12): on a float32 panel (the default) the context keeps its (T, N) panels
+in float32 (``Ctx.get``), and the ``ops`` helpers keep float32 inputs in float32. Alphas
+work in float32 and take float64 locally where precision matters (long cumulative sums);
+an alpha that upcasts to float64 still works, with more memory.
 """
 
 from __future__ import annotations
@@ -162,15 +167,34 @@ class Ctx:
         # (veyra.research.derived); they are then read-only memory maps
         self._persist = persist and fund is None
 
-    def get(self, key: str, fn: Callable[[], np.ndarray]) -> np.ndarray:
+    @property
+    def float_dtype(self) -> np.dtype:
+        """Float type of the context's (T, N) panels: the panel's (``Panel.float_dtype``)."""
+        return np.dtype(self.p.ret.dtype) if self.p.ret.dtype.kind == "f" else np.dtype(
+            np.float64)  # fmt: skip
+
+    def _single(self, v):
+        """``v`` in the context's float type when it is a (T, N) float64 panel and the
+        context is single precision (decision 12); anything else unchanged."""
+        dt = self.float_dtype
+        if (isinstance(v, np.ndarray) and v.dtype == np.float64 and dt != v.dtype
+                and v.shape == self.p.ret.shape):  # fmt: skip
+            return v.astype(dt)
+        return v
+
+    def get(self, key: str, fn: Callable[[], np.ndarray], double: bool = False) -> np.ndarray:
+        """The cached array ``key``, computed by ``fn`` the first time. On a float32 panel a
+        (T, N) float64 result is kept in float32 (half the memory) unless ``double`` (for a
+        long cumulative sum whose differences are taken later)."""
         if key not in self._cache:
+            build = fn if double else (lambda: self._single(fn()))
             if self._persist:
                 from veyra.research import derived
 
                 if derived.persistent(key):
-                    self._cache[key] = derived.load_or_build(self, key, fn)
+                    self._cache[key] = derived.load_or_build(self, key, build)
                     return self._cache[key]
-            self._cache[key] = fn()
+            self._cache[key] = build()
         return self._cache[key]
 
     # keys of the shared panels below and of the evaluator's shared arrays: kept by ``evict``
@@ -198,7 +222,7 @@ class Ctx:
         from veyra.research import fund
 
         if self._fund is not None:
-            return self._fund.get(item, np.full(self.p.ret.shape, np.nan))
+            return self._fund.get(item, np.full(self.p.ret.shape, np.nan, dtype=self.float_dtype))
         return self.get(f"fund_{item}", lambda: fund.load(self.p, [item])[item])
 
     # ---- the 15:30 snapshot (round-2 decision 1)
@@ -273,7 +297,7 @@ class Ctx:
         (NaN for groups with fewer than 3 members that session)."""
 
         def f():
-            out = np.full(x.shape, np.nan)
+            out = np.full(x.shape, np.nan, dtype=ops.out_dtype(x))
             sic, mem = self.sic, self.p.member
             for t in range(x.shape[0]):
                 ok = mem[t] & np.isfinite(x[t]) & (sic[t] >= 0)

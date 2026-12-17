@@ -223,16 +223,18 @@ def _xs_regress(
     first_row: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per row: demean y and every X within groups (or overall), regress y on the X.
-    Returns (coefficients (T, k), residuals (T, N), NaN off the mask)."""
+    Returns (coefficients (T, k), residuals (T, N), NaN off the mask). The demeaning and the
+    regression are in float64 whatever the inputs; the residuals are float32 when y is
+    (decision 12)."""
     T, k = y.shape[0], len(X)
     coef = np.full((T, k), np.nan)
-    resid = np.full(y.shape, np.nan)
+    resid = np.full(y.shape, np.nan, dtype=ops.out_dtype(y))
     for t in range(first_row, T):
         o = mask[t]
         n = int(o.sum())
         if n < k + 10:
             continue
-        Y = np.column_stack([y[t, o]] + [x[t, o] for x in X])
+        Y = np.column_stack([y[t, o]] + [x[t, o] for x in X]).astype(np.float64, copy=False)
         if groups is not None:
             g = groups[t, o].astype(np.int64)
             g -= g.min()
