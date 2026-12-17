@@ -58,7 +58,9 @@ def _factor_returns(p, c) -> np.ndarray:
 
 # --------------------------------------------------------------------------- X1
 
-X1_GRID = {"l126": 126, "l252": 252, "l504": 504}
+# The factor returns already read about 756 sessions back, so L is capped at 252 (decision 12).
+# Was {l126, l252, l504}.
+X1_GRID = {"l63": 63, "l126": 126, "l252": 252}
 
 
 def latent_factor_mom(p, c, w: int) -> np.ndarray:

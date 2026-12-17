@@ -52,7 +52,9 @@ U.grid("vwap_twap_rev", "M11",
 
 # --------------------------------------------------------------------------- P8 prospect value
 
-P8B_GRID = {"k30": 30, "k60": 60, "k120": 120}
+# Capped at 47 months: with the 20-row forward fill, K above that reads past the 4-year cap
+# (decision 12). Was {k30, k60, k120}, base k60.
+P8B_GRID = {"k30": 30, "k40": 40, "k47": 47}
 TK_ALPHA, TK_LAMBDA, TK_GAIN, TK_LOSS = 0.88, 2.25, 0.61, 0.69
 EVERY = 21
 
@@ -96,7 +98,7 @@ def prospect_value(p, c, months: int) -> np.ndarray:
 
 U.grid("prospect_value", "P8",
        "Minus the prospect-theory value of the last K monthly market-adjusted returns",
-       prospect_value, P8B_GRID, "k60", horizon="1-12m", param="K months")  # fmt: skip
+       prospect_value, P8B_GRID, "k47", horizon="1-12m", param="K months")  # fmt: skip
 
 # --------------------------------------------------------------------------- conditioners
 # Section 4 of the catalogue, pre-registered here before any result. The evaluator scales

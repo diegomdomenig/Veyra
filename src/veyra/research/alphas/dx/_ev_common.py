@@ -142,8 +142,8 @@ def decay(e: np.ndarray, h: int) -> np.ndarray:
     e = np.nan_to_num(e)
     T = e.shape[0]
     k = np.arange(T, dtype=np.float64)[:, None]
-    c0 = np.cumsum(e, axis=0)
-    c1 = np.cumsum(e * k, axis=0)
+    c0 = np.cumsum(e, axis=0, dtype=np.float64)
+    c1 = np.cumsum(e * k, axis=0, dtype=np.float64)
 
     def win(c):
         out = c.copy()
@@ -158,7 +158,7 @@ def decay(e: np.ndarray, h: int) -> np.ndarray:
 
 def box(e: np.ndarray, h: int) -> np.ndarray:
     """Sum of event weights over the last ``h`` sessions (rows t-h+1..t)."""
-    c = np.cumsum(np.nan_to_num(e), axis=0)
+    c = np.cumsum(np.nan_to_num(e), axis=0, dtype=np.float64)
     out = c.copy()
     out[h:] -= c[:-h]
     out[np.abs(out) < 1e-12] = 0.0
