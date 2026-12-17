@@ -1036,9 +1036,10 @@ START = date(2004, 1, 1)
 
 
 def _filings() -> pl.DataFrame:
-    from veyra.sec.filings import FILINGS_PATH
+    from veyra.sec.filings import _per_cik
 
-    return pl.read_parquet(FILINGS_PATH)
+    # one row per (accession, CIK): a co-registrant's filing is also its own
+    return _per_cik()
 
 
 def _conform(df: pl.DataFrame) -> pl.DataFrame:

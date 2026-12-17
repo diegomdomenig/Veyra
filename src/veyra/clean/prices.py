@@ -118,6 +118,10 @@ def manual_factors(tmap: pl.DataFrame | None = None) -> pl.DataFrame:
 # right one is clear from our own prices (audit of 2026-12-16). 1.0 drops a wrong record.
 # Exempt from ``_validate_splits``. (security_id, bar date, factor, note).
 SPLIT_OVERRIDES: tuple[tuple[str, str, float, str], ...] = (
+    ("ECR@2014-06-20", "2019-03-01", 1 / 15,
+     "Eclipse Resources renamed Montage Resources (identity.MANUAL_LINKS), 1-for-15 reverse "
+     "split: ECR closed 1.17, MR opened 17.34 and closed 16.02 (1.17 * 15 = 17.55: -1.2% at "
+     "the open, -8.7% on the day); Massive files it under ECR"),
     ("JNS@2004-01-02", "2017-05-30", 0.4719,
      "Janus into Janus Henderson, 0.4719 JHG per JNS (30.60 * 0.4719 / 14.17: +1.9%); Massive "
      "has 0.1, Henderson's own 10:1 consolidation"),

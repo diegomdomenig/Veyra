@@ -85,7 +85,9 @@ def targets(refresh: bool = False) -> pl.DataFrame:
         return pl.read_parquet(TARGETS)
     ny = pl.col("accepted").dt.convert_time_zone("America/New_York")
     hm = ny.dt.hour().cast(pl.Int32) * 60 + ny.dt.minute().cast(pl.Int32)
-    fl = pl.read_parquet(config.DATA_DIR / "clean" / "sec" / "filings.parquet").filter(
+    from veyra.sec.filings import _per_cik
+
+    fl = _per_cik().filter(
         pl.col("form").is_in(["8-K", "8-K/A"])
         & pl.col("accepted").dt.year().is_between(*YEARS)
         & hm.is_between(OPEN_MIN, CLOSE_MIN)

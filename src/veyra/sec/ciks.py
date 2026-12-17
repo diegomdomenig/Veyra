@@ -225,9 +225,41 @@ def build() -> pl.DataFrame:
     rej = out.filter(~pl.col("name_ok"))
     log.info("security CIKs: %d rejected on name (%d master)", rej.height,
              rej["master"].sum())  # fmt: skip
-    out = out.filter(pl.col("name_ok")).drop("name_ok")
+    out = reviewed_rows(out.filter(pl.col("name_ok")).drop("name_ok"), tm)
     write_parquet_atomic(out, PATH)
     return out
+
+
+def reviewed_rows(out: pl.DataFrame, tm: pl.DataFrame) -> pl.DataFrame:
+    """Apply the hand lists of ``clean.cik_overrides`` to the checked (security, CIK) rows:
+    drop ``CIK_REJECTS`` pairs, and replace every row of a ``DATED_CIKS`` security with its
+    dated rows (``dated`` true; ``first``/``last`` the exact filing-date window; ``master``
+    where the CIK is the security's master). Both lists follow the identity re-cut
+    (``cik_overrides.with_recut``)."""
+    rj = cik_overrides.with_recut(cik_overrides.rejects(), tm)
+    n0 = out.height
+    out = out.join(rj, on=["security_id", "cik"], how="anti")
+    dt = cik_overrides.with_recut(cik_overrides.dated(), tm).filter(
+        pl.col("security_id").is_in(out["security_id"].unique().implode())
+    )
+    masters = out.filter(pl.col("master")).select("security_id", "cik", pl.lit(True).alias("m"))
+    dt = (
+        dt.join(masters, on=["security_id", "cik"], how="left")
+        .with_columns(
+            pl.col("m").fill_null(False).alias("master"),
+            pl.lit(0, out.schema.get("months", pl.UInt32)).alias("months"),
+            pl.lit([], pl.List(pl.String)).alias("names"),
+            pl.lit(True).alias("dated"),
+        )
+        .drop("m")
+    )
+    kept = out.filter(~pl.col("security_id").is_in(dt["security_id"].unique().implode()))
+    log.info("security CIKs: %d pairs rejected by hand, %d dated rows for %d securities",
+             n0 - out.height, dt.height, dt["security_id"].n_unique())  # fmt: skip
+    return pl.concat(
+        [kept.with_columns(pl.lit(False).alias("dated")), dt.select(kept.columns + ["dated"])],
+        how="vertical_relaxed",
+    ).sort("security_id", "first")
 
 
 BEFORE_DAYS = 92  # a predecessor's filings are used from this long before its first month
@@ -245,7 +277,18 @@ def for_ids(ids: list[str]) -> list[list[tuple[str, date | None, date | None]]]:
     ``ids`` pool, so a preferred share of an acquired company does not lend the acquirer
     its CIK."""
     df = pl.read_parquet(PATH) if PATH.exists() else build()
+    return _bounds(df, ids)
+
+
+def _bounds(df: pl.DataFrame, ids: list[str]) -> list[list[tuple[str, date | None, date | None]]]:
+    """``for_ids`` on a ``security_ciks`` table. Rows marked ``dated`` (``DATED_CIKS``: a
+    security with two issuers in its life) keep their exact window, master or not."""
     df = df.filter(pl.col("security_id").is_in(ids))
+    if "dated" not in df.columns:
+        df = df.with_columns(pl.lit(False).alias("dated"))
+    df = df.with_columns(pl.col("dated").fill_null(False))
+    dated = df.filter(pl.col("dated"))
+    df = df.filter(~pl.col("dated"))
     master = df.filter(pl.col("master")).select("security_id", pl.col("cik").alias("company"))
     df = df.join(master, on="security_id", how="left").with_columns(
         pl.col("company").fill_null(pl.col("security_id"))
@@ -263,4 +306,6 @@ def for_ids(ids: list[str]) -> list[list[tuple[str, date | None, date | None]]]:
         m.setdefault(sid, set()).add(
             (cik, None, None) if is_master or lo is None else (cik, lo, hi)
         )
-    return [sorted(m.get(i, ()), key=lambda t: t[0]) for i in ids]
+    for sid, cik, lo, hi in dated.select("security_id", "cik", "first", "last").iter_rows():
+        m.setdefault(sid, set()).add((cik, lo, hi))
+    return [sorted(m.get(i, ()), key=lambda t: (t[0], t[1] or date.min)) for i in ids]

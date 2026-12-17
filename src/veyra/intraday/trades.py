@@ -21,8 +21,11 @@ Layout under ``data/clean/intraday/trades/``:
   split is historical (``STORAGE_SPLIT_YEAR``); the seal is ``HOLDOUT_START_YEAR``: ``scan``
   reads 2022-2023 from ``parts_holdout/`` as research data and 2024 on only when the holdout
   is open, ``scan_holdout`` the sealed years.
-- ``_manifest.parquet``: one row per session with its spec (scope hash and feature version),
-  so re-running skips finished sessions and redoes one whose scope changed.
+- ``_manifest.parquet``: one row per session with its spec (feature version and scope hash),
+  so re-running skips finished sessions. A finished session whose scope hash changed (an
+  identity rebuild re-keys ids, a new universe moves the margins) is kept, not fetched again:
+  a day is 0.6-2.3 GB, and the whole history is terabytes. ``run(refetch_changed_scope=True)``
+  (``--refetch-changed-scope``) redoes them; a new ``FEATURE_VERSION`` always does.
 
 ``known`` is the next session (the features use the whole session); the columns in
 ``trades_features.USABLE_SAME_DAY`` (``*_1530``, ``*_first30``, the opening auction) use only
@@ -404,6 +407,25 @@ def load_plan(root: Path = OUT_DIR) -> Plan:
     return Plan(windows, sessions, primary, rules)
 
 
+def spec_version(spec: str) -> str:
+    """The feature-version part of a session spec (``v1`` of ``v1:<scope hash>``)."""
+    return spec.split(":", 1)[0]
+
+
+def is_done(rec: dict[str, Any] | None, spec: str, refetch_changed_scope: bool = False) -> bool:
+    """Whether a manifest record finishes its session under the current ``spec``: ok or
+    missing under the same spec, or (unless ``refetch_changed_scope``) under the same feature
+    version with another scope hash. The scope hash covers every (ticker, security_id) pair
+    in scope, so an identity re-cut or a rebuilt universe changes it for nearly every past
+    session; re-fetching all of them would download terabytes for features that are per
+    ticker and day (re-key their ids with ``identity.remap_ids`` instead)."""
+    if rec is None or rec["status"] not in ("ok", "missing"):
+        return False
+    if rec["spec"] == spec:
+        return True
+    return not refetch_changed_scope and spec_version(rec["spec"]) == spec_version(spec)
+
+
 def read_manifest(root: Path = OUT_DIR) -> pl.DataFrame:
     p = root / "_manifest.parquet"
     return pl.read_parquet(p) if p.exists() else pl.DataFrame(schema=MANIFEST_SCHEMA)
@@ -455,10 +477,14 @@ def run(
     plan: Plan | None = None,
     s3: Any = None,
     days: Sequence[date] | None = None,
+    refetch_changed_scope: bool = False,
 ) -> dict[str, Any]:
     """Process every pending session of ``years`` (in that order), ``workers`` days at a time
     (one S3 GET each). Stops starting new days after ``max_minutes``; finished days are kept,
-    so the next run resumes where this one stopped."""
+    so the next run resumes where this one stopped.
+
+    A finished session whose scope hash changed is kept as it is and counted in
+    ``scope_changed_kept`` (see ``is_done``); ``refetch_changed_scope`` fetches it again."""
     workers = max(1, min(workers, MAX_GETS))
     plan = plan or load_plan(root)
     man = read_manifest(root)
@@ -473,19 +499,30 @@ def run(
         cand = list(days)
     todo: list[tuple[date, str]] = []
     specs: dict[date, str] = {}
+    kept = 0
     for d in cand:
         spec = plan.spec(d)
         specs[d] = spec
         rec = done.get(d)
-        if rec and rec["spec"] == spec and rec["status"] in ("ok", "missing"):
+        if rec is not None and is_done(rec, spec, refetch_changed_scope):
+            kept += int(rec["spec"] != spec)
             continue
         todo.append((d, spec))
+    if kept:
+        log.warning(
+            "trades: %d finished sessions have another scope hash and are kept as they are "
+            "(refetch_changed_scope=True fetches them again)",
+            kept,
+        )
     log.info("trades: %d sessions to process", len(todo))
     # a month is finished when every session of it is in the manifest (ok/missing)
     month_days: dict[tuple[int, int], list[date]] = {}
     for d in plan.sessions:
         month_days.setdefault((d.year, d.month), []).append(d)
-    stats: dict[str, Any] = {"days": 0, "gz_bytes": 0, "rows": 0, "errors": 0, "months": 0}
+    stats: dict[str, Any] = {
+        "days": 0, "gz_bytes": 0, "rows": 0, "errors": 0, "months": 0,
+        "scope_changed_kept": kept,
+    }  # fmt: skip
     if not todo:
         stats["remaining"] = 0
         return stats
@@ -561,9 +598,10 @@ def run(
                         done[d] = rec
                         _write_manifest(done, root)
                     ym = (d.year, d.month)
-                    if _month_complete(month_days.get(ym, []), done, specs, plan) and (
-                        _finish_month(*ym, month_days[ym], plan, root)
-                    ):
+                    complete = _month_complete(
+                        month_days.get(ym, []), done, specs, plan, refetch_changed_scope
+                    )
+                    if complete and _finish_month(*ym, month_days[ym], plan, root):
                         stats["months"] += 1
                         log.info("month %d-%02d written", *ym)
                 submit(pool)
@@ -580,14 +618,16 @@ def run(
 
 
 def _month_complete(
-    days: list[date], done: dict[date, dict[str, Any]], specs: dict[date, str], plan: Plan
+    days: list[date],
+    done: dict[date, dict[str, Any]],
+    specs: dict[date, str],
+    plan: Plan,
+    refetch_changed_scope: bool = False,
 ) -> bool:
-    """Every session of the month is in the manifest (ok or missing) under its current spec."""
+    """Every session of the month is in the manifest (ok or missing) under its current spec
+    (or, unless ``refetch_changed_scope``, its feature version: ``is_done``)."""
     return bool(days) and all(
-        (r := done.get(x)) is not None
-        and r["status"] in ("ok", "missing")
-        and r["spec"] == (specs.get(x) or plan.spec(x))
-        for x in days
+        is_done(done.get(x), specs.get(x) or plan.spec(x), refetch_changed_scope) for x in days
     )
 
 
@@ -791,6 +831,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     p.add_argument("--years", help="e.g. 2019 or 2012-2023; default: priority order")
     p.add_argument("--workers", type=int, default=MAX_GETS, help=f"concurrent GETs, <= {MAX_GETS}")
     p.add_argument("--max-minutes", type=float, help="start no new session after this long")
+    p.add_argument(
+        "--refetch-changed-scope",
+        action="store_true",
+        help="also fetch again finished sessions whose scope hash changed (terabytes)",
+    )
     sub.add_parser("status")
     v = sub.add_parser("validate", help="compare with daily bars and minute features")
     v.add_argument("--years", help="default: every research year processed")
@@ -809,7 +854,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         report(scan(years).collect())
     else:
         years = M._years(args.years) if args.years else list(PRIORITY_YEARS)
-        print(run(years, workers=args.workers, max_minutes=args.max_minutes))
+        print(
+            run(
+                years,
+                workers=args.workers,
+                max_minutes=args.max_minutes,
+                refetch_changed_scope=args.refetch_changed_scope,
+            )
+        )
 
 
 if __name__ == "__main__":

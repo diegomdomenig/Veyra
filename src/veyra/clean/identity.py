@@ -194,6 +194,7 @@ MANUAL_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("TSAI", "2007-07-24", "ACIW", "2007-07-25", "Transaction Systems Architects renamed ACI Worldwide"),
     ("LUK", "2018-05-23", "JEF", "2018-05-24", "Leucadia renamed Jefferies Financial Group"),
     ("QSII", "2018-09-07", "NXGN", "2018-09-10", "Quality Systems renamed NextGen Healthcare"),
+    ("ECR", "2019-02-28", "MR", "2019-03-01", "Eclipse Resources renamed Montage Resources, 1-for-15 reverse split (prices.SPLIT_OVERRIDES)"),
 )  # fmt: skip
 
 

@@ -58,6 +58,12 @@ def test_exclusion_rules_and_rank():
                 _row(F1, "TEVA", 99e6, name="TEVA PHARMACEUTCL INDS ADR", typ=None),
                 _row(F1, "AZN26", 99e6, name="AstraZeneca PLC", adr_early=True),
                 _row(F1, "BDC", 99e6, name="Goldman Sachs BDC, Inc.", typ="FUND"),
+                _row(F1, "PSY", 99e6, name="PREFERRED INCOME STRATEGIES FUND INC.", sic=None),
+                _row(F1, "PSY2", 99e6, name="BLACKROCK CREDIT ALLOCATION INCOME TRUST", sic=None),
+                _row(F1, "NPI", 99e6, name="NUVEEN PREMIUN INC MUN FUND", typ=None, sic=None),
+                _row(F1, "HYV", 99e6, name="BALCKROCK CORP HG YLD FD V INC", typ=None, sic=None),
+                _row(F1, "BLK", 6e6, name="BlackRock, Inc. Common Stock", sic="6211"),
+                _row(F1, "ERF", 99e6, close=4.99, name="Enerplus Resources Fund", sic=None),
                 _row(F1, "KKR", 7e6, name="KKR & Co. Inc. Class A Common Stock", typ="UNIT"),
                 _row(date(2015, 1, 30), "AZN15", 99e6, name="ASTRAZENECA PLC", adr_early=True),
             ]
@@ -80,6 +86,12 @@ def test_exclusion_rules_and_rank():
         "TEVA": "adr",  # by name
         "AZN26": None,  # typed CS that month; the back-filled ADR type applies only before 2016-10
         "BDC": "not_common",
+        "PSY": "fund",  # Massive types closed-end funds CS
+        "PSY2": "fund",
+        "NPI": "fund",
+        "HYV": "fund",
+        "BLK": None,  # a fund sponsor, not a fund
+        "ERF": "price",  # passes the fund rule: an operating company despite the name
         "KKR": None,  # Massive still types KKR & Co. Inc. as a unit in 2018-2020
         "AZN15": "adr",  # before Massive typed ADRs
     }
@@ -87,7 +99,7 @@ def test_exclusion_rules_and_rank():
         r.filter(pl.col("eligible") & (pl.col("formation_date") == F1))
         .select("security_id", "rank")
         .rows()
-    ) == {"AZN26": 1, "A": 2, "B": 3, "KKR": 4, "BRKB": 5}
+    ) == {"AZN26": 1, "A": 2, "B": 3, "KKR": 4, "BLK": 5, "BRKB": 6}
 
 
 def test_buffer_keeps_incumbents_and_fills_to_size():

@@ -351,3 +351,12 @@ def test_assign_only_plain_common_without_letter():
     rows = [_cand("ExchangeableShares", "PWR", None, None)]
     assert _pairs(rows) == set()
     assert _pairs([_cand("CommonStock", "HSY", None, None)]) == {("CommonStock", "HSY", "letter")}
+
+
+def test_assign_gray_class_b_tag_is_its_plain_common():
+    # Gray Television (2011-13) tagged its plain common stock (GTN) CommonClassB and its
+    # class A (GTN.A, never a member, so no candidate line) CommonClassA: the snapshot count
+    # identifies GTN as the class B member; class A stays unmapped (valued at GTN's close)
+    rows = [_cand("CommonClassA", "GTN", "A", None),
+            _cand("CommonClassB", "GTN", "B", None, snap=True)]  # fmt: skip
+    assert _pairs(rows) == {("CommonClassB", "GTN", "snap")}
