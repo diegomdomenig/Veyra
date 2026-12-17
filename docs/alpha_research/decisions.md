@@ -96,6 +96,7 @@ Settled with the owner after the ideation round (2026-12-16). Implementing agent
 - Mergers and acquisitions (an SEC completed-acquisition 8-K, item 2.01, on the target, or a cash or stock deal) get 0: the last close is close to the deal value.
 - Performance delistings (bankruptcy, item 1.03; exchange delisting, Form 25 or item 3.01 without a merger; or a collapse before the last bar) get the standard academic estimates: about -30% for NYSE or NYSE American listings and -55% for Nasdaq.
 - Unclassified stops get 0 and are listed for review.
+- Amended 2026-12-17 (user agreed): a delisting filing (Form 25, 8-K item 3.01 or 1.03) counts as a performance delisting only if the price was also in distress (close under $5, or down more than 30% over 5 bars or 50% over 60). Form 25 is also filed at completed takeovers: without the condition, 60 of 64 first-build "delistings" were takeovers at stable prices. The unclassified stops are reviewed by hand, and clear failures the rule misses (such as the 2011 China reverse-merger frauds) get the performance return through a reviewed override list.
 - Audit findings fixed overnight 2026-12-16/17 (user's go-ahead):
   - the leak-test hole through `q_1530`;
   - delisting returns;
