@@ -119,3 +119,11 @@ Settled with the owner after the ideation round (2026-12-16). Implementing agent
   - clearer timing, conditioning, `cf` and scratch rules in `implementation.md`;
   - each catalogue's data readiness checked before it is assigned.
 - Overnight 2026-12-16/17: audit fixes, setup fixes and identical-result speed changes; then the three pilots re-run on fixed data; then more price-only theses, one or two at a time, keeping about 2 GB of memory free.
+
+## 12. Lookback cap, panel start and precision (2026-12-17)
+
+- No alpha looks back more than 4 years (about 1,008 sessions or 16 quarters), on any data: prices, fundamentals, filings, insiders, links. Catalogue theses written for 5 years, 60 months or 20 quarters run as 4-year, 48-month or 16-quarter versions.
+- The research panel starts 4 years before the first evaluated session: January 2008 for `ex` (2012 on). Windows that start later (the holdout, walk-forward) move the start with them.
+- Panel fields and the evaluator's working arrays are single precision (float32); long running sums and the neutraliser's regression stay in double precision. Before adoption, about a dozen existing alphas are re-run and their Sharpes must match the double-precision results to about 0.01.
+- Purpose: an evaluation drops from 4.5-7 GB to about 2-3 GB, so about five run at once on the 32 GB machine with 2 GB kept free. The profile (2026-12-17) found the peak in computing the alpha's own score (4.3 GB for PS6), where every intermediate step is a full 5,033 x 5,166 double-precision grid.
+- Built in the rebuild after the tick-trade and SEC downloads finish, together with the approved data fixes (delisting review, wrong CIKs, TMST and UCO/AROC checks, identity breaks re-cut into new ids, universe rebuilt on fixed returns).
