@@ -688,6 +688,83 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("CAMERON SYSTEMS", "CAM", None, D(2016, 4, 1)),
     ("CONOPCO", None, None, None),
     ("NXP", None, None, None),
+    # true matches the ``PREFIX_AMBIGUOUS`` rule dropped (reviewed 2026-12-17). Not Harris
+    # Research Inc. (Chem-Dry's parent, a Home Depot unit).
+    ("EAGLE BIOLOGICS", "EGRX", D(2016, 9, 1), None),
+    ("HARRIS TECHNOLOGY", "HRS", None, D(2019, 6, 28)),
+    ("HARRIS TECHNOLOGY", "LHX", D(2019, 7, 1), None),
+    ("HARRIS INTELLECTUAL PROPERTY", "HRS", None, D(2019, 6, 28)),
+    ("HARRIS INTELLECTUAL PROPERTY", "LHX", D(2019, 7, 1), None),
+    ("QUALITY IP", "QSII", None, D(2018, 9, 7)),
+    ("QUALITY IP", "NXGN", D(2018, 9, 10), None),
+    ("CARDINAL IP", "CAH", None, None),
+    # one-word prefix matches reviewed 2026-12-17 (top heads by mapped rows): the subsidiary
+    # is plainly the security's company; dated by the security's ticker segments
+    ("MARVELL", "MRVL", D(2004, 1, 2), None),
+    ("INTERDIGITAL", "IDCC", D(2004, 1, 2), None),
+    ("DOLBY", "DLB", D(2005, 2, 17), None),
+    ("COMMSCOPE", "CTV", D(2004, 1, 2), D(2011, 1, 13)),
+    ("COMMSCOPE", "COMM", D(2013, 10, 25), None),
+    ("COMMSCOPE", "VISN", D(2026, 1, 14), None),
+    ("MASTERCARD", "MA", D(2006, 5, 25), None),
+    ("CHEVRON", "CVX", D(2004, 1, 2), None),
+    ("FACEBOOK", "FB", D(2012, 5, 18), D(2022, 6, 8)),
+    ("FACEBOOK", "META", D(2022, 6, 9), None),
+    ("ECOLAB", "ECL", D(2004, 1, 2), None),
+    ("INTEL", "INTC", D(2004, 1, 2), None),
+    ("LEXMARK", "LXK", D(2004, 1, 2), D(2016, 11, 28)),
+    ("ACCENTURE", "ACN", D(2004, 1, 2), None),
+    ("QORVO", "QRVO", D(2015, 1, 2), None),
+    ("CENTURYLINK", "CTL", D(2004, 1, 2), D(2020, 9, 17)),
+    ("CENTURYLINK", "LUMN", D(2020, 9, 18), None),
+    ("AUTOLIV", "ALV", D(2004, 1, 2), None),
+    ("APTIV", "APTV", D(2017, 12, 5), None),
+    ("ECHOSTAR", "SATS", D(2008, 1, 2), None),
+    ("ECHOSTAR", "ECHO", D(2026, 6, 24), None),
+    ("VISTEON", "VC", D(2004, 1, 2), D(2009, 3, 5)),
+    ("VISTEON", "VC", D(2011, 1, 10), None),
+    ("INTERSIL", "ISIL", D(2004, 1, 2), D(2017, 2, 23)),
+    ("PRAXAIR", "PX", D(2004, 1, 2), D(2018, 10, 30)),
+    ("PRAXAIR", "LIN", D(2018, 10, 31), None),
+    ("ARRIS", "ARRS", D(2004, 1, 2), D(2019, 4, 3)),
+    ("GLOBALFOUNDRIES", "GFS", D(2021, 10, 28), None),
+    ("TERADATA", "TDC", D(2007, 10, 1), None),
+    ("AMNEAL", "AMRX", D(2018, 5, 7), None),
+    ("SONOCO", "SON", D(2004, 1, 2), None),
+    ("CELANESE", "CE", D(2005, 1, 21), None),
+    ("VISA", "V", D(2008, 3, 19), None),
+    ("ARVINMERITOR", "ARM", D(2004, 1, 2), D(2011, 3, 29)),
+    ("ARVINMERITOR", "MTOR", D(2011, 3, 30), D(2022, 8, 2)),
+    ("SKECHERS", "SKX", D(2004, 1, 2), D(2025, 9, 11)),
+    ("VERINT", "VRNT", D(2004, 1, 2), D(2025, 11, 25)),
+    ("WEATHERFORD", "WFT", D(2004, 1, 2), D(2019, 5, 10)),
+    ("WEATHERFORD", "WFRD", D(2021, 6, 2), None),
+    ("AMDOCS", "DOX", D(2004, 1, 2), None),
+    ("LIVANOVA", "CYBX", D(2004, 1, 2), D(2015, 10, 16)),
+    ("LIVANOVA", "LIVN", D(2015, 10, 19), None),
+    ("LUMENTUM", "LITE", D(2015, 8, 4), None),
+    ("PERKINELMER", "PKI", D(2004, 1, 2), D(2023, 5, 15)),
+    ("PERKINELMER", "RVTY", D(2023, 5, 16), None),
+    ("IMPAX", "IPXL", D(2004, 1, 2), D(2018, 5, 4)),
+    ("HUNTSMAN", "HUN", D(2005, 2, 11), None),
+    ("TELLABS", "TLAB", D(2004, 1, 2), D(2013, 12, 3)),
+    ("FLUOR", "FLR", D(2004, 1, 2), None),
+    ("FEDEX", "FDX", D(2004, 1, 2), None),
+    ("INTERMEC", "UNA", D(2004, 1, 2), D(2005, 12, 30)),
+    ("INTERMEC", "IN", D(2006, 1, 3), D(2013, 9, 16)),
+    ("AGCO", "AG", D(2004, 1, 2), D(2009, 5, 1)),
+    ("AGCO", "AGCO", D(2009, 5, 4), None),
+    ("STEELCASE", "SCS", D(2004, 1, 2), D(2025, 12, 9)),
+    ("AMBARELLA", "AMBA", D(2012, 10, 10), None),
+    ("ATLASSIAN", "TEAM", D(2015, 12, 10), None),
+    ("CUMMINS", "CMI", D(2004, 1, 2), None),
+    ("COLLEGIUM", "COLL", D(2015, 5, 7), None),
+    ("ZIMMER", "ZMH", D(2004, 1, 2), D(2015, 6, 26)),
+    ("ZIMMER", "ZBH", D(2015, 6, 29), None),
+    ("WRIGHT MEDICAL", "WMGI", D(2004, 1, 2), D(2020, 11, 10)),
+    ("WATERS TECHNOLOGIES", "WAT", D(2004, 1, 2), None),
+    ("ICON CLINICAL RESEARCH", "ICLR", D(2004, 1, 2), None),
+    ("HORIZON GLOBAL", "HZN", D(2015, 7, 1), D(2023, 2, 7)),
 ]
 
 # names that must never match by rule (only through an alias)
@@ -704,7 +781,9 @@ LOOSE = frozenset(_LOOSE.split())
 BLOCK = frozenset(
     {"MERCK KGAA", "EMD", "MERCK SERONO", "MERCK SANTE", "MERCK SA", "MERCK GMBH", "SCHERING AG",
      # unrelated firms whose name starts with a security's (reviewed 2026-12-17)
-     "WATERS MEDICAL"}
+     "WATERS MEDICAL",
+     # Merck KGaA's patent and life-science units; Technicolor's licensing arm (2026-12-17)
+     "MERCK PATENT", "MERCK BIOSCIENCES", "THOMSON LICENSING"}
 )  # fmt: skip
 
 # One word too common to name a company when only generic words follow it: in the prefix
@@ -714,8 +793,16 @@ BLOCK = frozenset(
 # plus names found matched to the wrong company (2026-12-17): Rubicon Research (India) and
 # Natco Pharma (India) to Rubicon Technology and Natco Group, Magenta Medical to Magenta
 # Therapeutics, Celadon Systems to Celadon Group, Tower Manufacturing to Tower Group, Buckeye
-# International to Buckeye Technologies, Mueller Medical to Mueller Industries.
-_PREFIX_AMBIGUOUS = "RUBICON NATCO MAGENTA CELADON TOWER BUCKEYE MUELLER"
+# International to Buckeye Technologies, Mueller Medical to Mueller Industries; and, in the
+# review of one-word prefix matches (2026-12-17), Astec International (power supplies) to
+# Astec Industries, Progressive Medical to Progressive Corp, Sage Products to Sage
+# Therapeutics, Noble Systems to Noble Corp, Vector Products to Vector Group, Cameron Health
+# to Cameron International, Titan Medical to Titan International, Reliance Worldwide to
+# Reliance Steel, Interface Technology (Chengdu) to Interface Inc, ESCO Group to ESCO
+# Technologies, ICON Health/IP to ICON plc and Horizon International to Horizon Pharma (ICON
+# Clinical Research and Horizon Global go through ``ALIASES``).
+_PREFIX_AMBIGUOUS = """RUBICON NATCO MAGENTA CELADON TOWER BUCKEYE MUELLER
+    ASTEC PROGRESSIVE SAGE NOBLE VECTOR CAMERON TITAN RELIANCE INTERFACE ESCO ICON HORIZON"""
 PREFIX_AMBIGUOUS = AMBIGUOUS | frozenset(_PREFIX_AMBIGUOUS.split())
 # trailing words that say nothing about what a company does: never evidence of agreement
 _NEUTRAL = """
