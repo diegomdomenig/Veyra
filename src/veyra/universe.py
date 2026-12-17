@@ -266,7 +266,7 @@ def candidates(
     exclusion reason and rank among the eligible. ``end`` hides bars after that date.
 
     SIC code, name and type come from Massive's ticker details as of the formation date (the
-    month-end download in ``ingest.details``); without them, the latest name is used."""
+    month-end download in ``ingest.details``); for a month without them see ``add_pit_name``."""
     ids = master.filter(pl.col("type").is_in(TYPES)).select("security_id", "cik", "name")
     lf = prices.scan()
     if end is not None:
@@ -292,7 +292,7 @@ def candidates(
     stats = (
         stats.join(ids, on="security_id", how="left")
         .join(pit.collect(), on=["ticker", "formation_date"], how="left")
-        .with_columns(pl.coalesce("details_name", "name").alias("pit_name"))
+        .pipe(add_pit_name)
         .join(adrs_before_typed(identity.load_ticker_map()), on="security_id", how="left")
         .with_columns(pl.col("adr_before_typed").fill_null(False))
         .pipe(flag_partnerships)
@@ -301,6 +301,26 @@ def candidates(
         .drop("details_name", "edgar_sic")
     )
     return rank(stats)
+
+
+def add_pit_name(stats: pl.DataFrame) -> pl.DataFrame:
+    """Add ``pit_name``, the name the ADR, fund, BDC, REIT and partnership rules read.
+
+    ``details_name`` is Massive's name as of the formation date, null in a month without
+    ticker details for the ticker. ``pit_name`` carries the security's last earlier details
+    name over such months and stays null before its first one. It never uses the master's
+    name (the latest, years later for a renamed company: a partnership since converted, a fund
+    since renamed) nor any later name: a later name would differ from what a build with data up
+    to the date sees, so ``check_point_in_time`` would flag it. The month-end download covers
+    each universe candidate's first month in scope (``ingest.details.ingest_candidates``), so
+    the null case is left for tickers Massive does not know. The rule that ends a partnership
+    (a corporate name) reads only ``details_name``, the month's own record."""
+    return stats.with_columns(
+        pl.col("details_name")
+        .forward_fill()
+        .over("security_id", order_by="formation_date")
+        .alias("pit_name")
+    )
 
 
 def add_sec_status(stats: pl.DataFrame) -> pl.DataFrame:
@@ -315,11 +335,11 @@ def add_sec_status(stats: pl.DataFrame) -> pl.DataFrame:
 
 
 def flag_reits(stats: pl.DataFrame) -> pl.DataFrame:
-    """Add ``reit`` (see ``REIT_NAME``). Massive's SIC is carried forward over months that
-    lack one; only codes and names up to each formation date are used."""
+    """Add ``reit`` (see ``REIT_NAME``). Massive's SIC and name are carried forward over
+    months that lack one; only codes and names up to each formation date are used."""
     massive = pl.col("sic_code").forward_fill().over("security_id", order_by="formation_date")
     edgar = pl.col("edgar_sic")
-    name = pl.col("details_name")
+    name = pl.col("pit_name")
     real_estate = massive.str.starts_with(REAL_ESTATE_SIC).fill_null(False) | edgar.str.starts_with(
         REAL_ESTATE_SIC
     ).fill_null(False)
@@ -379,6 +399,38 @@ def flag_partnerships(stats: pl.DataFrame) -> pl.DataFrame:
         .over("security_id", order_by="formation_date")
         .fill_null(False)
         .alias("partnership")
+    )
+
+
+# Exclusions that read ticker details or a name: new details can lift (or add) them.
+DETAILS_REASONS = ("adr", "not_common", "fund", "bdc", "reit", "partnership")
+
+
+def details_scope(ranked: pl.DataFrame, limit: int) -> pl.DataFrame:
+    """(formation_date, security_id, ticker) of the ``rank`` output rows whose ticker details
+    can matter for membership: rows that pass every bar rule (ticker, price, history, trading,
+    returns), are eligible or excluded only by a rule in ``DETAILS_REASONS``, and have an ADV
+    at least that of the eligible row ranked ``limit`` on their formation date (every such row
+    where fewer are eligible). A ``limit`` above ``BUFFER`` leaves room for the names that
+    the new details exclude, which pull lower-ranked names up."""
+    bars_ok = (
+        ~pl.col("ticker").str.contains(NON_COMMON_TICKER)
+        & (pl.col("close") >= MIN_PRICE)
+        & (pl.col("history_bars") >= HISTORY_MIN_BARS)
+        & (pl.col("adv_bars") >= ADV_MIN_BARS)
+        & ~pl.col("suspect_recent")
+        & (pl.col("adv") > 0)
+    ).fill_null(False)
+    floor = ranked.filter(pl.col("rank") == limit).select(
+        "formation_date", pl.col("adv").alias("_floor")
+    )
+    return (
+        ranked.filter(
+            bars_ok & (pl.col("reason").is_null() | pl.col("reason").is_in(DETAILS_REASONS))
+        )
+        .join(floor, on="formation_date", how="left")
+        .filter(pl.col("adv") >= pl.col("_floor").fill_null(0.0))
+        .select("formation_date", "security_id", "ticker")
     )
 
 
