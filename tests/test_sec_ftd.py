@@ -35,6 +35,14 @@ def test_last_modified_after_cutoff_or_weekend_is_next_session():
     assert basis == "last_modified" and known == date(2025, 3, 3)
 
 
+def test_last_modified_after_early_close_cutoff_is_next_session():
+    # 2025-11-28 (half day) 18:00 UTC = 13:00 ET, after the 12:30 cutoff -> Monday
+    _, basis, known = ftd.publication("cnsfails202511a.zip", _utc(2025, 11, 28, 18, 0))
+    assert basis == "last_modified" and known == date(2025, 12, 1)
+    _, _, known = ftd.publication("cnsfails202511a.zip", _utc(2025, 11, 28, 17, 0))
+    assert known == date(2025, 11, 28)  # 12:00 ET
+
+
 def test_migration_timestamp_falls_back_to_rule():
     # every pre-2020 file reads 2020-12-19 (site migration): too late to be the posting
     pub, basis, known = ftd.publication("cnsfails201501a.zip", _utc(2020, 12, 19, 9, 31))

@@ -40,7 +40,7 @@ import polars as pl
 from veyra import config
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.massive.client import MassiveClient
-from veyra.qa.nyse_calendar import holidays
+from veyra.qa.nyse_calendar import early_closes
 
 log = logging.getLogger(__name__)
 
@@ -105,20 +105,6 @@ MANIFEST_SCHEMA: dict[str, pl.DataType] = {
 
 
 # --------------------------------------------------------------------------- calendar
-
-
-def early_closes(start_year: int, end_year: int) -> set[date]:
-    """NYSE 13:00 closes: the day after Thanksgiving, and July 3 / December 24 when they fall
-    on a Monday-Thursday that is not itself a holiday (2004-2026 follow this rule)."""
-    out: set[date] = set()
-    for y in range(start_year, end_year + 1):
-        hol = holidays(y)
-        thanksgiving = next(d for d, name in hol.items() if "hanksgiving" in name)
-        out.add(thanksgiving + timedelta(days=1))
-        for d in (date(y, 7, 3), date(y, 12, 24)):
-            if d.weekday() <= 3 and d not in hol:
-                out.add(d)
-    return out
 
 
 def with_session_flags(df: pl.DataFrame, ts: str = "ts") -> pl.DataFrame:

@@ -267,13 +267,19 @@ def merge_periods(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def add_known(
-    df: pl.DataFrame, *, late: bool, frequency: str, close: bool = False
+    df: pl.DataFrame,
+    *,
+    late: bool,
+    frequency: str,
+    close: bool = False,
+    release_et: str | None = None,
 ) -> tuple[pl.DataFrame, dict]:
     """Add known, known_end, backfill and known_est to one series' tidy vintages.
 
     ``late``: the publication (``realtime_start``) counts from the next session, because the
-    release comes after 15:30 or at an unknown time. ``close``: a daily market observation,
-    never known before the session after its date."""
+    release comes after 15:30 or at an unknown time. ``release_et``: the usual release time,
+    so that a release after 12:30 on an early close also counts from the next session.
+    ``close``: a daily market observation, never known before the session after its date."""
     if df.height == 0:
         empty = {"known": pl.Date, "known_end": pl.Date, "backfill": pl.Boolean,
                  "known_est": pl.Date}  # fmt: skip
@@ -283,15 +289,16 @@ def add_known(
     lag = K.median_lag_days(first_pub, first_vintage)
     fp = df.select(pl.col("realtime_start").min().over("date")).to_series()
     lag_used = lag if lag is not None else K.DEFAULT_LAG.get(frequency, 30)
-    known = K.known_dates(df["date"], df["realtime_start"], late=late, close=close)
+    kw = {"late": late, "close": close, "release_et": release_et}
+    known = K.known_dates(df["date"], df["realtime_start"], **kw)
     nxt = df.select(
         pl.when(pl.col("realtime_end") == OPEN_END)
         .then(None)
         .otherwise(pl.col("realtime_end") + pl.duration(days=1))
     ).to_series()
-    known_end = K.session_on_or_after(nxt, strict=late)
+    known_end = K.session_from(nxt, K.late_rows(nxt, late=late, release_et=release_et))
     backfill = K.backfill_mask(df["date"], df["realtime_start"], fp, first_vintage, lag_used)
-    est = K.known_dates(df["date"], K.shift_days(df["date"], lag_used), late=late, close=close)
+    est = K.known_dates(df["date"], K.shift_days(df["date"], lag_used), **kw)
     out = df.with_columns(
         known.alias("known"),
         known_end.alias("known_end"),
@@ -328,9 +335,11 @@ def build(ids: list[str] | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
         df = parse_observations(_read_gz(raw_path(sid, "observations"))["chunks"])
         et = release_time(rel.get("id"), cur.kind)
         late = is_late(rel.get("id"), cur.kind)
+        close = cur.kind == "close"
         df, info = add_known(
-            df, late=late, frequency=m["frequency_short"], close=cur.kind == "close"
-        )
+            df, late=late, frequency=m["frequency_short"], close=close,
+            release_et=None if close else et,
+        )  # fmt: skip
         parts.append(df.select(pl.lit(sid).alias("series_id"), pl.all()))
         metas.append(
             {

@@ -425,7 +425,9 @@ def build(refresh: bool = False) -> pl.DataFrame:
         pl.lit("federalreserve.gov").alias("source"),
     )
     out = pl.concat([rel, stmts, minutes]).sort("date", "release")
-    late = pl.Series([K.after_cutoff(t) for t in out["time_et"]])
+    late = pl.Series(
+        [K.after_cutoff(t, d) for t, d in zip(out["time_et"], out["date"], strict=True)]
+    )
     on = K.session_on_or_after(out["date"], strict=False)
     after = K.session_on_or_after(out["date"], strict=True)
     out = out.with_columns(pl.when(late).then(after).otherwise(on).alias("known"))

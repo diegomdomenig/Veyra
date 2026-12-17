@@ -78,7 +78,6 @@ SITE = "https://www.sec.gov"
 RAW = config.RAW_DIR / "sec" / "ftd"
 PATH = config.DATA_DIR / "clean" / "sec" / "ftd.parquet"
 
-CUTOFF = time(15, 30)  # Eastern
 LM_WINDOW = 120  # days after the period end within which a Last-Modified is believed
 HALF_MONTH_LAG = 24  # calendar days after a half-month's end
 MIGRATION = date(2020, 12, 19)  # sec.gov migration: Last-Modified of every older file
@@ -126,13 +125,9 @@ def publication(
     if last_modified is not None:
         lm = last_modified.astimezone(UTC)
         if end < lm.date() <= end + timedelta(days=LM_WINDOW) and lm.date() != MIGRATION:
-            et = lm.astimezone(config.NY)
-            day = et.date()
-            if nyse_calendar.is_session(day) and et.time() < CUTOFF:
-                known = day
-            else:
-                known = nyse_calendar.next_session(day)
-            return lm, "last_modified", known
+            # the session itself before its cutoff (15:30, 12:30 on early closes), else the next
+            et = lm.astimezone(config.NY).replace(tzinfo=None)
+            return lm, "last_modified", nyse_calendar.known_session(et)
     if kind == "half":
         pub, basis = end + timedelta(days=HALF_MONTH_LAG), "lag_rule"
         for lo, hi in LAPSES:

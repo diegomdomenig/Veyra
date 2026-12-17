@@ -1,5 +1,9 @@
-from datetime import date
+from datetime import UTC, date, datetime
 
+import numpy as np
+import polars as pl
+
+from veyra.qa import nyse_calendar as C
 from veyra.qa.nyse_calendar import holidays
 
 
@@ -42,3 +46,46 @@ def test_month_sessions():
     assert last_session_of_month(2026, 1) == date(2026, 1, 30)  # 1/31 is a Saturday
     assert next_session(date(2024, 12, 31)) == date(2025, 1, 2)
     assert next_session(date(2012, 10, 26)) == date(2012, 10, 31)  # Hurricane Sandy
+
+
+# --------------------------------------------------------------------------- decision cutoff
+
+
+def test_early_closes():
+    ec = C.early_closes(2019, 2020)
+    assert date(2019, 7, 3) in ec and date(2019, 11, 29) in ec and date(2019, 12, 24) in ec
+    assert date(2020, 7, 3) not in ec  # a holiday (July 4 on a Saturday)
+    assert date(2020, 11, 27) in ec and date(2020, 12, 24) in ec
+    assert C.is_early_close(date(2019, 11, 29)) and not C.is_early_close(date(2019, 11, 27))
+
+
+def test_cutoff_scalar_and_known_session():
+    assert C.cutoff_minute(date(2019, 11, 27)) == 15 * 60 + 30
+    assert C.cutoff_minute(date(2019, 11, 29)) == 12 * 60 + 30
+    assert C.before_cutoff(datetime(2019, 11, 29, 12, 29))
+    assert not C.before_cutoff(datetime(2019, 11, 29, 12, 30))
+    # half day: 12:30-15:30 counts from the next session (Monday)
+    assert C.known_session(datetime(2019, 11, 29, 14, 0)) == date(2019, 12, 2)
+    assert C.known_session(datetime(2019, 11, 29, 11, 0)) == date(2019, 11, 29)
+    assert C.known_session(datetime(2019, 11, 27, 15, 29)) == date(2019, 11, 27)
+    assert C.known_session(datetime(2019, 11, 27, 15, 30)) == date(2019, 11, 29)
+
+
+def test_cutoff_vectorised_agrees_with_scalar():
+    days = np.array(["2019-11-27", "2019-11-29", "2019-12-24", "2019-12-26", "NaT"],
+                    dtype="datetime64[D]")  # fmt: skip
+    assert C.cutoff_minutes(days).tolist() == [930, 750, 750, 930, 930]
+    ts = [datetime(2019, 12, 24, 12, 29, 59), datetime(2019, 12, 24, 12, 30),
+          datetime(2019, 12, 24, 15, 0), datetime(2019, 12, 23, 15, 0),
+          datetime(2019, 12, 23, 15, 30)]  # fmt: skip
+    df = pl.DataFrame({"ts": ts}).with_columns(
+        C.before_cutoff_expr(pl.col("ts")).alias("b"), C.known_date_expr(pl.col("ts")).alias("k")
+    )
+    assert df["b"].to_list() == [True, False, False, True, False]
+    assert df["k"].to_list() == [date(2019, 12, 24), date(2019, 12, 25), date(2019, 12, 25),
+                                 date(2019, 12, 23), date(2019, 12, 24)]  # fmt: skip
+    # a tz-aware New York column gives the same answer
+    aware = pl.DataFrame({"ts": [datetime(2019, 12, 24, 18, 0, tzinfo=UTC)]}).select(
+        C.known_date_expr(pl.col("ts").dt.convert_time_zone("America/New_York"))
+    )
+    assert aware.item() == date(2019, 12, 25)  # 13:00 ET on a half day

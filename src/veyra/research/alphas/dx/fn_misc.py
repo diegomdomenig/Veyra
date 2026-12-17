@@ -360,7 +360,6 @@ D.register(
 
 GRID["attention_no_materiality"] = {"param": "w", "values": (2, 3, 6), "base": 3}  # AT4 window
 JEV_ANON = config.DATA_DIR / "research" / "news_jev" / "v1" / "anon"
-CUTOFF_MIN = 15 * 60 + 30  # a 15:30 New York decision
 # Sessions the Jev v1 answers cover (articles published 2012-2021): a data-coverage fact,
 # not a research window. AT4 is NaN outside it rather than reading "no material news".
 JEV_FIRST, JEV_END = np.datetime64("2012-01-01"), np.datetime64("2022-01-01")
@@ -368,9 +367,11 @@ JEV_FIRST, JEV_END = np.datetime64("2012-01-01"), np.datetime64("2022-01-01")
 
 def jev_max_materiality(p) -> np.ndarray:
     """(T, N) maximum Jev v1 materiality (0-3) of articles about the security usable at each
-    session (published before 15:30 New York that day, else from the next session); 0 where
-    none. Cached LLM answers only, no new calls."""
+    session (published before the cutoff that day, 15:30 New York or 12:30 on an early close,
+    else from the next session); 0 where none. Cached LLM answers only, no new calls."""
     import glob
+
+    from veyra.qa.nyse_calendar import known_date_expr
 
     d = (
         pl.scan_parquet(glob.glob(str(JEV_ANON / "*.parquet")))
@@ -380,12 +381,7 @@ def jev_max_materiality(p) -> np.ndarray:
             pl.col("published").dt.convert_time_zone("America/New_York").alias("ts"),
         )
         .drop_nulls()
-        .with_columns(
-            pl.when(pl.col("ts").dt.hour() * 60 + pl.col("ts").dt.minute() < CUTOFF_MIN)
-            .then(pl.col("ts").dt.date())
-            .otherwise(pl.col("ts").dt.date() + pl.duration(days=1))
-            .alias("known")
-        )  # fmt: skip
+        .with_columns(known_date_expr(pl.col("ts")).alias("known"))
         .collect()
     )
     col = {s: j for j, s in enumerate(p.ids)}

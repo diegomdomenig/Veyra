@@ -262,12 +262,16 @@ def with_security(df: pl.DataFrame, cik_col: str = "cik") -> pl.DataFrame:
     return out.rename({"issuer_cik": cik_col}) if cik_col != "issuer_cik" else out
 
 
-def ny_session(p: Panel, ts_ny: np.ndarray, cutoff_min: int = 15 * 60 + 30) -> np.ndarray:
-    """Row of the first session a decision at the 15:30 cutoff can use a timestamp given as
-    naive New York datetime64: the same day if before 15:30 (and the day is a session), else
-    the next session."""
+def ny_session(p: Panel, ts_ny: np.ndarray, cutoff_min: int | None = None) -> np.ndarray:
+    """Row of the first session a decision at the cutoff can use a timestamp given as naive
+    New York datetime64: the same day if before that day's cutoff (15:30, 12:30 on an early
+    close: ``nyse_calendar.cutoff_minutes``; ``cutoff_min`` fixes one for every day) and the
+    day is a session, else the next session."""
+    from veyra.qa.nyse_calendar import cutoff_minutes
+
     t = np.asarray(ts_ny).astype("datetime64[m]")
     day = t.astype("datetime64[D]")
     mins = (t - day.astype("datetime64[m]")).astype(np.int64)
-    d = np.where(mins < cutoff_min, day, day + np.timedelta64(1, "D"))
+    cut = cutoff_minutes(day) if cutoff_min is None else cutoff_min
+    d = np.where(mins < cut, day, day + np.timedelta64(1, "D"))
     return rows(p, d)

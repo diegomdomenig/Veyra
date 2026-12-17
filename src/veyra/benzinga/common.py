@@ -53,10 +53,10 @@ def sessions() -> pl.Series:
 
 
 def known_session(ts_utc: pl.Expr, cal: pl.Series) -> pl.Expr:
-    """First session a strategy deciding at 15:30 New York time can use something public at
-    ``ts_utc``: the New York date if before 15:30, else the next day (the SEC rule,
-    ``veyra.sec.filings.known_from``), then rolled forward to a session of ``cal``. Dates past
-    the end of ``cal`` roll to the next weekday."""
+    """First session a strategy deciding at 15:30 New York time (12:30 on an early close) can
+    use something public at ``ts_utc``: the New York date if before that day's cutoff, else
+    the next day (the SEC rule, ``veyra.sec.filings.known_from``), then rolled forward to a
+    session of ``cal``. Dates past the end of ``cal`` roll to the next weekday."""
     d = known_from(ts_utc)
     return roll_to_session(d, cal)
 
