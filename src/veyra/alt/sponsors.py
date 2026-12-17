@@ -33,7 +33,10 @@ whose window covers it:
 4. *prefix* / *core_prefix*: a security's (core) name followed only by generic words
    (``GENERIC``: LABS, PHARMACEUTICALS, RESEARCH, USA, TECHNOLOGY LICENSING...):
    "Pfizer Labs" -> PFE, "Microsoft Technology Licensing" -> MSFT, but not
-   "Merck KGaA" (``BLOCK``) or "Merck Sharp & Dohme" (an alias).
+   "Merck KGaA" (``BLOCK``) or "Merck Sharp & Dohme" (an alias). A one-word head too common
+   to name a company (``PREFIX_AMBIGUOUS``: Summit, Universal, Orion, Rubicon...) matches
+   only through ``core_prefix`` with trailing words that agree with the security's own
+   ("Eagle Pharms" -> Eagle Pharmaceuticals; "Summit Medical" is not Summit Therapeutics).
 
 A security name is used only if ``distinctive`` (4+ letters and two words, or one word
 outside the stop-lists), so "General" or "First" match nothing. If the best rule points
@@ -58,6 +61,7 @@ import httpx
 import polars as pl
 
 from veyra import config
+from veyra.alt.names import AMBIGUOUS
 from veyra.alt.names import session_on_or_after as session_on_or_after  # re-export
 from veyra.qa import nyse_calendar
 from veyra.sec import ciks
@@ -678,6 +682,10 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("FREESCALE", "FSL", None, D(2015, 12, 6)),
     ("FREEESCALE", "FSL", None, D(2015, 12, 6)),
     ("LINCOLN GLOBAL", "LECO", None, None),
+    # subsidiaries a one-word head no longer reaches by prefix (``PREFIX_AMBIGUOUS``)
+    ("SOUTHERN COMPANY SERVICES", "SO", None, None),
+    ("BRADY WORLDWIDE", "BRC", None, None),
+    ("CAMERON SYSTEMS", "CAM", None, D(2016, 4, 1)),
     ("CONOPCO", None, None, None),
     ("NXP", None, None, None),
 ]
@@ -694,8 +702,43 @@ _LOOSE = """JANSSEN MEDTRONIC PFIZER WYETH GENENTECH CELGENE ABBVIE AMGEN GILEAD
 LOOSE = frozenset(_LOOSE.split())
 
 BLOCK = frozenset(
-    {"MERCK KGAA", "EMD", "MERCK SERONO", "MERCK SANTE", "MERCK SA", "MERCK GMBH", "SCHERING AG"}
-)
+    {"MERCK KGAA", "EMD", "MERCK SERONO", "MERCK SANTE", "MERCK SA", "MERCK GMBH", "SCHERING AG",
+     # unrelated firms whose name starts with a security's (reviewed 2026-12-17)
+     "WATERS MEDICAL"}
+)  # fmt: skip
+
+# One word too common to name a company when only generic words follow it: in the prefix
+# rules such a head matches only if the words after it agree with the security's own
+# trailing words ("EAGLE PHARMS" -> Eagle Pharmaceuticals, but "SUMMIT MEDICAL" is not Summit
+# Therapeutics and "UNIVERSAL ENTERPRISES" not Universal Corp). ``veyra.alt.names.AMBIGUOUS``
+# plus names found matched to the wrong company (2026-12-17): Rubicon Research (India) and
+# Natco Pharma (India) to Rubicon Technology and Natco Group, Magenta Medical to Magenta
+# Therapeutics, Celadon Systems to Celadon Group, Tower Manufacturing to Tower Group, Buckeye
+# International to Buckeye Technologies, Mueller Medical to Mueller Industries.
+_PREFIX_AMBIGUOUS = "RUBICON NATCO MAGENTA CELADON TOWER BUCKEYE MUELLER"
+PREFIX_AMBIGUOUS = AMBIGUOUS | frozenset(_PREFIX_AMBIGUOUS.split())
+# trailing words that say nothing about what a company does: never evidence of agreement
+_NEUTRAL = """
+    US USA NORTH AMERICA AMERICAS OF AND THE A AN IN FOR I II III INTERNATIONAL INTL GLOBAL
+    WORLDWIDE CORP CORPORATION INC CO COMPANY LTD LIMITED LLC LP PLC GMBH BV SA SAS SPA AG KK
+    HOLDINGS HOLDING GROUP SUBSIDIARY SUBSIDIARIES CORPORATE ENTERPRISES"""
+_NEUTRAL_TAIL = frozenset(_NEUTRAL.split())
+
+
+def _tail_agrees(raw_tail: list[str], sec_tail: tuple[str, ...]) -> bool:
+    """Whether the generic words after a raw name's head and after the security's core share
+    a word that says what the company does, the same or abbreviated ("PHARMS" ~
+    "PHARMACEUTICALS", "HEALTHCARE" ~ "HEALTH")."""
+    a = [w for w in raw_tail if len(w) >= 3 and w not in _NEUTRAL_TAIL]
+    b = [w for w in sec_tail if len(w) >= 3 and w not in _NEUTRAL_TAIL]
+    return any(
+        x == y
+        or (len(x) >= 5 and len(y) >= 5 and x[:5] == y[:5])  # TECHNOLOGY ~ TECHNOLOGIES
+        or ciks._abbrev(x, y)
+        or ciks._abbrev(y, x)
+        for x in a
+        for y in b
+    )
 
 
 def norm(name: str | None) -> str:
@@ -867,6 +910,8 @@ class Matcher:
         self.by_key: dict[str, list[tuple[str, date, date]]] = {}
         self.by_core: dict[str, list[tuple[str, date, date]]] = {}
         self.by_compact: dict[str, list[tuple[str, date, date]]] = {}
+        # core -> (security, from, to, the generic words its key had after the core)
+        self.core_tails: dict[str, list[tuple[str, date, date, tuple[str, ...]]]] = {}
         for key, sid, a, b in spans.select(
             "key", "security_id", "valid_from", "valid_to"
         ).iter_rows():
@@ -874,6 +919,8 @@ class Matcher:
             c = core(key)
             if c:
                 self.by_core.setdefault(c, []).append((sid, a, b))
+                tail = tuple(key.split()[len(c.split()) :])
+                self.core_tails.setdefault(c, []).append((sid, a, b, tail))
             if len(key.replace(" ", "")) >= 8:  # NU VASIVE = NUVASIVE
                 self.by_compact.setdefault(key.replace(" ", ""), []).append((sid, a, b))
         self.tickers = tickers
@@ -951,10 +998,16 @@ class Matcher:
                 head, tail = " ".join(ws[:n]), ws[n:]
                 if not all(w in GENERIC for w in tail):
                     break
-                if head in self.by_key:
+                # a too-common single word needs agreeing tails (``PREFIX_AMBIGUOUS``)
+                weak = " " not in head and head in PREFIX_AMBIGUOUS
+                if head in self.by_key and not weak:
                     out += [(sid, a, b, "prefix") for sid, a, b in self.by_key[head]]
                 if head in self.by_core:
-                    out += [(sid, a, b, "core_prefix") for sid, a, b in self.by_core[head]]
+                    out += [
+                        (sid, a, b, "core_prefix")
+                        for sid, a, b, st in self.core_tails[head]
+                        if not weak or _tail_agrees(tail, st)
+                    ]
         self._cache[raw] = out
         return out
 
