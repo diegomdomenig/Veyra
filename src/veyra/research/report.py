@@ -103,7 +103,11 @@ def run(holdout: bool = False, workers: int | None = None, names: list[str] | No
     names = list(HEADLINE) if holdout else (names or list(CONFIGS))
     tag = "holdout" if holdout else "dev"
     RESEARCH_DIR.mkdir(parents=True, exist_ok=True)
-    p = panel.load(end=panel.DEV_END if holdout else panel.SEALED_END)
+    # The Phase 4 strategies were frozen on the double-precision panel from 2004, before
+    # decision 12: their panel keeps that history (from the first session with data, 4 years
+    # before the 2005 dev start) and precision.
+    p = panel.load(end=panel.DEV_END if holdout else panel.SEALED_END,
+                   start=panel.panel_start(panel.DEV_START), precision="f64")  # fmt: skip
     path = RESEARCH_DIR / f"panel_{tag}.npz"
     panel.save(p, path)
 

@@ -73,7 +73,9 @@ from veyra.research import panel
 
 log = logging.getLogger(__name__)
 
-VERSION = 1  # bump when the arrays change
+# 2 (2026-12-17, decision 12): derived fields other than ``logp_1530`` in the panel's float
+# type (float32 by default)
+VERSION = 2  # bump when the arrays change
 KEEP = 3  # cache directories kept
 ROOT = panel.research_dir() / "snapshot"
 # from the minute features, float32, as traded
@@ -81,7 +83,8 @@ RAW = (
     "last_1530", "high_1530", "low_1530", "vwap_1530", "volume_1530", "trades_1530",
     "n_minutes_1530",
 )  # fmt: skip
-DERIVED = ("q_1530", "r_1530", "logp_1530", "r_id_1530")  # float64
+# computed in float64; stored in the panel's float type, ``logp_1530`` (a log price) in float64
+DERIVED = ("q_1530", "r_1530", "logp_1530", "r_id_1530")
 FIELDS = RAW + DERIVED
 
 
@@ -141,19 +144,21 @@ def grid(p: panel.Panel, df: pl.DataFrame | None = None) -> dict[str, np.ndarray
 
 
 def derive(p: panel.Panel, raw: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """``DERIVED`` (float64) from the raw snapshot and the panel's close, return, log price
-    and open; NaN wherever an input is missing."""
+    """``DERIVED`` from the raw snapshot and the panel's close, return, log price and open;
+    NaN wherever an input is missing. Computed in float64; ``logp_1530`` is float64, the
+    others in the panel's float type (``Panel.float_dtype``: float32 by default)."""
     last = np.asarray(raw["last_1530"], dtype=np.float64)
     close = p.close.astype(np.float64)
     opn = p.open.astype(np.float64)
     with np.errstate(divide="ignore", invalid="ignore"):
         q = np.where((close > 0) & (last > 0), last / close, np.nan)
         r_id = np.where((opn > 0) & (last > 0), last / opn - 1.0, np.nan)
+        dt = p.ret.dtype if p.ret.dtype.kind == "f" else np.dtype(np.float64)
         return {
-            "q_1530": q,
-            "r_1530": (1.0 + p.ret) * q - 1.0,
-            "logp_1530": p.logp + np.log(q),
-            "r_id_1530": r_id,
+            "q_1530": q.astype(dt, copy=False),
+            "r_1530": ((1.0 + p.ret.astype(np.float64)) * q - 1.0).astype(dt, copy=False),
+            "logp_1530": p.logp.astype(np.float64) + np.log(q),
+            "r_id_1530": r_id.astype(dt, copy=False),
         }
 
 
