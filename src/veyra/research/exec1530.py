@@ -44,6 +44,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.ingest.storage import write_parquet_atomic
 from veyra.research import combine, costs, evaluate, ops, panel, risk
 from veyra.research.alphas import REGISTRY, Ctx, get
 
@@ -296,7 +297,7 @@ def score_all(names: list[str] | None = None, window: str = "is", workers: int =
             )
             rows.append(r)
     df = pl.DataFrame(rows).sort("alpha")
-    df.write_parquet(OUT_DIR / f"alphas_{window}.parquet")
+    write_parquet_atomic(df, OUT_DIR / f"alphas_{window}.parquet")
     return df
 
 
@@ -387,9 +388,12 @@ def combine_all(
             results.append(r)
     for r in results:
         combine._record(r["label"], r["cfg"] | {"execution": f"1530_{r['fill']}"}, window, r)
-    pl.DataFrame([{k: v for k, v in r.items() if not k.startswith("_") and k != "cfg"}
-                  | {"horizon": r["cfg"]["horizon"], "kappa": r["cfg"]["kappa"]}
-                  for r in results]).write_parquet(OUT_DIR / f"combiner_{window}.parquet")  # fmt: skip
+    write_parquet_atomic(
+        pl.DataFrame([{k: v for k, v in r.items() if not k.startswith("_") and k != "cfg"}
+                      | {"horizon": r["cfg"]["horizon"], "kappa": r["cfg"]["kappa"]}
+                      for r in results]),
+        OUT_DIR / f"combiner_{window}.parquet",
+    )  # fmt: skip
     return results
 
 

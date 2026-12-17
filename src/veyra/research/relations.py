@@ -52,7 +52,7 @@ from datetime import date
 import numpy as np
 import polars as pl
 
-from veyra.research import ops
+from veyra.research import ops, views
 from veyra.research import panel as P
 from veyra.research.panel import IS_END, IS_START, Panel
 
@@ -658,6 +658,8 @@ def screen(raw: np.ndarray, ctx, name: str = "", horizons=(1, 5, 21), neutral: s
                 ic, t = _ic_stats(evaluate.rank_ic(xres, fwd, ctx.univ[rows]), h)
                 out[f"ric{h}"], out[f"rt{h}"] = ic, t
         out["autocorr"] = float(np.nanmean(_row_corr(xr[1:], xr[:-1])))
+    # the screen reads the whole in-sample window, 2022-2023 included: a confirmation view
+    views.log_view("relations.screen", name, "is", p.dates[r0], p.dates[r1])
     return out
 
 
@@ -702,15 +704,12 @@ def log_screen(rows: list[dict], tags: dict | None = None) -> pl.DataFrame:
     ``SCREENS_PATH`` and return them as a frame."""
     from datetime import UTC, datetime
 
-    from veyra.research import slots
+    from veyra.research import evaluate, slots
 
     now = datetime.now(UTC).isoformat(timespec="seconds")
     df = pl.DataFrame([{**(tags or {}), **r, "screened": now} for r in rows])
     with slots.registry_lock():
-        if SCREENS_PATH.exists():
-            df = pl.concat([pl.read_parquet(SCREENS_PATH), df], how="diagonal_relaxed")
-        SCREENS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        df.write_parquet(SCREENS_PATH)
+        evaluate.append_rows(SCREENS_PATH, df)  # temp file + rename: a kill leaves it whole
     return df.tail(len(rows))
 
 

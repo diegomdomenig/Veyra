@@ -66,7 +66,7 @@ def _fake_inputs(monkeypatch):
                 "low": px - 1, "volume": 1e5, "transactions": 100, "identity_break": False,
             })  # fmt: skip
     bars = pl.DataFrame(rows)
-    monkeypatch.setattr(prices, "scan", lambda: bars.lazy())
+    monkeypatch.setattr(prices, "scan_research", lambda: bars.lazy())
     monkeypatch.setattr(
         panel,
         "_session_vwap",

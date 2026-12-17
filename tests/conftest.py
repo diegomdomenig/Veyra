@@ -74,3 +74,19 @@ def _hook(event: str, args: tuple) -> None:
 if not getattr(sys, "_veyra_data_guard", False):
     sys.addaudithook(_hook)
     sys._veyra_data_guard = True
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _research_logs_in_tmp(tmp_path_factory, monkeypatch):
+    """The cf view log (``veyra.research.views``) and the cross-process lock files
+    (``veyra.research.slots``) of every test live in a temporary folder: an evaluation of a
+    window that covers 2022-2023 appends a view record, which must never reach the real
+    registry."""
+    from veyra.research import slots, views
+
+    d = tmp_path_factory.mktemp("research_logs")
+    monkeypatch.setattr(views, "PATH", d / "cf_views.jsonl")
+    monkeypatch.setattr(slots, "LOCK_DIR", d / "locks")

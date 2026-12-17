@@ -5,7 +5,10 @@ arrays are aligned: ``ret[t, i]`` is security i's total return from the close of
 to the close of session t.
 
 Point in time: ``load(end=...)`` drops every bar after ``end`` before anything is computed,
-so a development run cannot see the holdout. Within a run, strategies must use row t only
+so a development run cannot see the holdout. While the holdout is sealed, ``load`` and
+``cached`` refuse an ``end`` past ``SEALED_END`` (or ``None``, all data) with
+``PermissionError``, and read the bars through ``prices.scan_research()``, which never opens a
+holdout year. Within a run, strategies must use row t only
 for decisions taken at the close of session t (see ``backtest``).
 
 Corporate actions and stops (2026-12-16, decision 10):
@@ -70,7 +73,8 @@ PH_START = date(2020, 1, 2)
 PH_END = date(2021, 12, 31)
 # Round-2 alpha implementation (decision 9, 2026-12-16): agents explore on "ex" (2012-2021)
 # and check their chosen expressions on "cf" (2022-2023). Every "cf" evaluation is recorded
-# in the registry (summary_cf.parquet), which is the log of confirmation views.
+# in the registry (summary_cf.parquet); every result that shows 2022-2023, on "cf" or "is",
+# is also logged as a confirmation view (``veyra.research.views``, registry/cf_views.jsonl).
 EX_END = date(2021, 12, 31)
 CF_START = date(2022, 1, 3)
 WINDOWS = {"is": (IS_START, IS_END), "ex": (IS_START, EX_END), "cf": (CF_START, IS_END)}
@@ -219,15 +223,28 @@ def sic2_asof(u: pl.DataFrame) -> pl.DataFrame:
     return u.with_columns(sic.fill_null(-1).alias("sic2"))
 
 
+def check_end(end: date | None) -> None:
+    """``PermissionError`` if a panel through ``end`` (``None``: all data) would reach the
+    sealed holdout: any ``end`` after ``SEALED_END`` while ``config.HOLDOUT_OPEN`` is off."""
+    if config.HOLDOUT_OPEN:
+        return
+    if end is None or end > SEALED_END:
+        raise PermissionError(
+            f"a panel through {end or 'the last bar'} reaches the holdout: data after "
+            f"{SEALED_END} is sealed (VEYRA_HOLDOUT=open, its own data root, opens it)"
+        )
+
+
 def load(
     end: date | None = DEV_END, size: int = universe.SIZE, start: date | None = None,
     precision: str | None = None,
 ) -> Panel:  # fmt: skip
     """The panel from ``start`` (default ``default_start()``: 4 years before the first
     evaluated session) through ``end`` (default: the end of the development period; ``None``
-    for all data, which includes the holdout), over the securities that are members on at
-    least one of its sessions. Float fields in ``precision`` (default ``PRECISION``), except
-    ``logp`` (float64)."""
+    for all data, which includes the holdout, and is refused while it is sealed:
+    ``check_end``), over the securities that are members on at least one of its sessions.
+    Float fields in ``precision`` (default ``PRECISION``), except ``logp`` (float64)."""
+    check_end(end)
     flt = float_dtype(precision)
     cal = identity.load_calendar().select("date")
     if start is None:
@@ -260,7 +277,7 @@ def load(
              first, len(ids))  # fmt: skip
 
     bars = (
-        prices.scan()
+        prices.scan_research()  # never a sealed holdout bar
         .filter(
             pl.col("security_id").is_in(ids) & pl.col("date").is_between(first, cal["date"].max())
         )
@@ -398,11 +415,12 @@ def _session_vwap(ids: list[str], first: date, last: date, end: date | None) -> 
     trades, which are not known at the close: the panel uses it only where this has no row."""
     from veyra.intraday import trades as tr
 
-    frames = [tr.scan()]  # includes the holdout parts when the holdout is open
-    if (end is None or end.year >= tr.HOLDOUT_START_YEAR) and not config.HOLDOUT_OPEN:
-        frames.append(tr.scan_holdout())
+    # ``tr.scan()`` includes the holdout parts only when the holdout is open; the sealed
+    # parts (``tr.scan_holdout``) are never read here
+    check_end(end)
     return (
-        pl.concat([f.select("security_id", "session_date", "vwap") for f in frames])
+        tr.scan()
+        .select("security_id", "session_date", "vwap")
         .filter(
             pl.col("security_id").is_in(ids)
             & pl.col("session_date").is_between(first, last)
@@ -423,9 +441,7 @@ RET_COLS = ("r_on", "r_id", "r_vwap")
 CACHE_VERSION = 9  # bump when the panel's content changes
 
 
-def input_stamp(
-    end: date | None = DEV_END, size: int = universe.SIZE, ticks: bool = True
-) -> str:
+def input_stamp(end: date | None = DEV_END, size: int = universe.SIZE, ticks: bool = True) -> str:
     """Short hash of the panel's inputs, so rebuilding one of them names a new cache file: the
     clean bars (path, size and modification time of every part through ``end``'s year), the
     tick-trade summary the session VWAP comes from (its manifest rows through ``end``: session,
@@ -486,6 +502,7 @@ def cached(
     if it was built before, else built and saved there. A rebuild of the clean bars, the tick-trade summary, the universe
     or the delisting table changes the file name, so a stale cache is never read (old files
     are left in place); bump ``CACHE_VERSION`` when the panel's code changes."""
+    check_end(end)
     path = cache_path(end, size, start, precision)
     side = path.with_suffix(".inputs")
     if path.exists():
@@ -497,7 +514,10 @@ def cached(
             # call). The session VWAP of this file may be out of date: rebuild after downloads.
             log.warning(
                 "panel cache %s was built from another tick-trade summary (%s, now %s): its "
-                "session VWAP may be stale; delete the file to rebuild", path.name, built, now
+                "session VWAP may be stale; delete the file to rebuild",
+                path.name,
+                built,
+                now,
             )
         return load_file(path)
     stamp = tick_stamp(end, size)

@@ -99,9 +99,12 @@ def acquire_slot(poll: float = 5.0) -> int:
 
 
 @contextlib.contextmanager
-def registry_lock(poll: float = 0.2, timeout: float = 600.0):
-    """Exclusive lock around a read-modify-write of the trial registry."""
-    fh = _open(LOCK_DIR / "registry.lock")
+def registry_lock(poll: float = 0.2, timeout: float = 600.0, name: str = "registry"):
+    """Exclusive lock around a read-modify-write of the trial registry. ``name`` picks
+    another lock file (``<name>.lock``) for an independent resource, such as the cf view
+    log (``views``), which may be written while the registry lock is held. Not reentrant:
+    a process holding a lock must not take the same one again."""
+    fh = _open(LOCK_DIR / f"{name}.lock")
     t0 = time.monotonic()
     while not _try_lock(fh):
         if time.monotonic() - t0 > timeout:

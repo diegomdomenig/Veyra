@@ -54,6 +54,7 @@ import inspect
 import json
 import logging
 import math
+import os
 import re
 import subprocess
 import sys
@@ -67,7 +68,8 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import backtest, mrfactors, ops, ph, risk, stats
+from veyra.ingest.storage import write_parquet_atomic
+from veyra.research import backtest, mrfactors, ops, ph, risk, stats, views
 from veyra.research.alphas import Alpha, Ctx
 from veyra.research.panel import WINDOWS, Panel, research_dir  # noqa: F401 (tests patch WINDOWS)
 
@@ -635,6 +637,8 @@ def evaluate(
         ev.other = other
         ev.summary.update(_split(ev))
         ev.meta["seconds"] = round(ev.meta["seconds"] + other.meta["seconds"], 1)
+    # a result covering 2022-2023 (an "is" or "cf" window) is a confirmation view (decision 9)
+    views.log_view("evaluate", a.name, window, ev.start, ev.end, two_way=bool(two_way))
     return ev
 
 
@@ -832,7 +836,9 @@ def _evaluate(
         # the gross headline: best-gross half-life (the user judges alphas on gross)
         "sharpe_gross_best": best_g["sharpe_gross"],
         "halflife_gross": h_bg,
-        "sharpe_gross_h0": by_h[0]["sharpe_gross"],
+        "sharpe_gross_h0": next(
+            (r["sharpe_gross"] for r in by_h if r["halflife"] == 0), float("nan")
+        ),
         # residual Sharpe after momentum and short-term reversal (decision 11)
         "mr_resid_sharpe": mr["mr_resid_sharpe"],
         "mr_resid_sharpe_h0": mr_h0.get("mr_resid_sharpe", float("nan")),
@@ -1159,10 +1165,7 @@ def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
             }  # fmt: skip
             for r in e.by_halflife
         ]
-    new = pl.DataFrame(rows)
-    if RUNS_PATH.exists():
-        new = pl.concat([pl.read_parquet(RUNS_PATH), new], how="diagonal_relaxed")
-    new.write_parquet(RUNS_PATH)
+    append_rows(RUNS_PATH, pl.DataFrame(rows))
     pdir = REGISTRY_DIR / "pnl" / ev.window
     pdir.mkdir(parents=True, exist_ok=True)
     pnl = ev.pnl
@@ -1172,10 +1175,10 @@ def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
             for v, e in versions(ev).items()
             for c in ("net", "gross")
         )
-    pnl.write_parquet(pdir / f"{ev.alpha.name}.parquet")
+    write_parquet_atomic(pnl, pdir / f"{ev.alpha.name}.parquet")
     ddir = REGISTRY_DIR / "detail" / ev.window
     ddir.mkdir(parents=True, exist_ok=True)
-    tmp = ddir / f"{ev.alpha.name}.tmp.json"
+    tmp = ddir / f"{ev.alpha.name}.{os.getpid()}.tmp.json"
     tmp.write_text(json.dumps(detail(ev, created=now, config=h)), encoding="utf-8")
     tmp.replace(ddir / f"{ev.alpha.name}.json")
     summ = REGISTRY_DIR / f"summary_{ev.window}.parquet"
@@ -1187,10 +1190,18 @@ def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
           "decay": json.dumps([round(d, 5) for d in ev.decay]),
           "by_size": json.dumps(ev.by_size), "by_year": json.dumps(ev.by_year)}]
     )  # fmt: skip
-    if summ.exists():  # appended: a re-run never drops an earlier row (``summary`` reads)
-        row = pl.concat([pl.read_parquet(summ), row], how="diagonal_relaxed")
-    row.write_parquet(summ)
+    append_rows(summ, row)  # appended: a re-run never drops an earlier row (``summary`` reads)
     return h
+
+
+def append_rows(path, rows: pl.DataFrame) -> None:
+    """Append ``rows`` to the registry table ``path`` (columns aligned by name): read, concat
+    and written through a temporary file renamed over it (``write_parquet_atomic``), so a
+    process killed mid-write leaves the old table whole. Call it holding
+    ``slots.registry_lock()``, so two processes cannot lose each other's rows."""
+    if path.exists():
+        rows = pl.concat([pl.read_parquet(path), rows], how="diagonal_relaxed")
+    write_parquet_atomic(rows, path)
 
 
 # columns ``summary`` shows first: the gross headline (best-gross half-life), then h0, the

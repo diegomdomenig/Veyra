@@ -50,7 +50,8 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import backtest, combine, costs, evaluate, exec1530, ph
+from veyra.ingest.storage import write_parquet_atomic
+from veyra.research import backtest, combine, costs, evaluate, exec1530, ph, views
 from veyra.research import composites as cx
 from veyra.research import panel as P
 from veyra.research.alphas import Alpha, Ctx
@@ -209,8 +210,9 @@ def run(
         label = "strategy" + r["label"].removeprefix("combiner")
         combine._record(label, r["cfg"] | {"execution": execution, "fill": r["fill"],
                                            "names": sorted(names)}, window, r)  # fmt: skip
-        pl.DataFrame(r["_pnl"]).with_columns(pl.col("date").cast(pl.Date)).write_parquet(
-            OUT_DIR / f"pnl_{label}.parquet"
+        write_parquet_atomic(
+            pl.DataFrame(r["_pnl"]).with_columns(pl.col("date").cast(pl.Date)),
+            OUT_DIR / f"pnl_{label}.parquet",
         )
         r["label"] = label
     return write_report(tag, execution, names, results, baselines)
@@ -434,6 +436,8 @@ def run_composite(name: str, allow_ho: bool = False) -> Path:
     holdout; every such run is logged in ``HOLDOUT_LOG``. The longer panel has more columns
     (later members), so the in-sample result may drift by up to ``HO_TOL``."""
     cs = COMPOSITE_STRATEGIES[name]
+    # its in-sample statistics cover 2022-2023: a confirmation view (decision 9)
+    views.log_view("strategies.composite", name, "is", allow_ho=bool(allow_ho))
     if allow_ho:
         if not config.HOLDOUT_OPEN:
             raise PermissionError("the holdout is sealed: run with VEYRA_HOLDOUT=open")
@@ -475,7 +479,7 @@ def _run_holdout(name: str, cs: CompositeStrategy) -> Path:
                            f"frozen {cs.is_net_model:.4f}")  # fmt: skip
     pnl = pl.concat([res[w]["pnl"] for w in windows])
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    pnl.write_parquet(OUT_DIR / f"pnl_ho_{name}.parquet")
+    write_parquet_atomic(pnl, OUT_DIR / f"pnl_ho_{name}.parquet")
     years = pnl["date"].dt.year()
     yrs = sorted(y for y in set(years.to_list()) if y >= P.HOLDOUT_START.year)
     by_year = " ".join(

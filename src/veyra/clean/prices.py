@@ -1090,5 +1090,27 @@ def _event_log(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def scan() -> pl.LazyFrame:
-    """Lazy view over all clean bars."""
+    """Lazy view over all clean bars, the holdout years included: for the cleaning and
+    validation code, which must read every year. Research reads ``scan_research()``."""
     return pl.scan_parquet(BARS_DIR / "*" / "*.parquet")
+
+
+def scan_research() -> pl.LazyFrame:
+    """Lazy view over the clean bars research may read: through ``config.SEALED_END`` while
+    the holdout is sealed (only the year folders before it are opened, and the rows are cut
+    at the date too), every year when it is open (``config.HOLDOUT_OPEN``, its own data
+    root)."""
+    from veyra import config
+
+    if config.HOLDOUT_OPEN:
+        return scan()
+    last = config.SEALED_END
+    files = sorted(
+        f
+        for d in BARS_DIR.glob("*")
+        if d.is_dir() and d.name.isdigit() and int(d.name) <= last.year
+        for f in d.glob("*.parquet")
+    )
+    if not files:
+        raise FileNotFoundError(f"no clean bars through {last} under {BARS_DIR}")
+    return pl.scan_parquet(files).filter(pl.col("date") <= last)
