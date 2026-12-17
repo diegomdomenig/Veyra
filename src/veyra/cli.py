@@ -56,7 +56,8 @@ def build_parser() -> argparse.ArgumentParser:
         "target",
         choices=["identity", "prices", "delistings", "all"],
         help="identity = security master + ticker map; prices = clean bars + total returns; "
-        "delistings = classified stops of universe members (after the universe)",
+        "delistings = classified stops of universe members (after the universe; through "
+        "2023, or with VEYRA_HOLDOUT=open through the holdout end, under the holdout root)",
     )
 
     uni = sub.add_parser("universe", help="build the point-in-time monthly top-N universe")

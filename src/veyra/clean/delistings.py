@@ -61,12 +61,20 @@ return booked on the first missing session, which no strategy can trade on.
 
 Table: ``data/clean/delistings.parquet``, one row per stop: security_id, ticker, cik,
 exchange, last_date, first_missing, last_close, ret_5, class, reason, evidence, dlret.
+
+Holdout (``config.HOLDOUT_OPEN``): the sealed table stops at ``SEALED_END``, so a holdout
+panel reading it would book 0 for every 2024-2026 stop. In open mode ``PATH`` is
+``HOLDOUT_PATH``, a table through ``HOLDOUT_END`` under the holdout data root itself
+(``<VEYRA_DATA_DIR>/holdout/``; its ``clean/`` links to the sealed ``data/clean``, so it cannot
+go there), and ``build`` defaults to ``HOLDOUT_END``. Sealed research never sees a 2024+
+row: ``build`` refuses an end past ``SEALED_END`` and ``load`` drops later rows.
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import date
+from pathlib import Path
 
 import polars as pl
 
@@ -76,7 +84,11 @@ from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
 
-PATH = identity.CLEAN_DIR / "delistings.parquet"
+SEALED_PATH = identity.CLEAN_DIR / "delistings.parquet"
+# The open holdout's table, under the holdout data root (never written in sealed mode)
+HOLDOUT_PATH = config.DATA_DIR / "holdout" / "delistings.parquet"
+PATH = HOLDOUT_PATH if config.HOLDOUT_OPEN else SEALED_PATH  # the table research reads
+END = config.HOLDOUT_END if config.HOLDOUT_OPEN else config.SEALED_END  # ``build``'s default
 FILINGS_PATH = config.DATA_DIR / "clean" / "sec" / "filings.parquet"
 FILING_CIKS_PATH = config.DATA_DIR / "clean" / "sec" / "filing_ciks.parquet"
 CIKS_PATH = config.DATA_DIR / "clean" / "sec" / "security_ciks.parquet"
@@ -514,8 +526,46 @@ def _perf_return() -> pl.Expr:
     return pl.when(nasdaq).then(PERF_NASDAQ).otherwise(PERF_NYSE)
 
 
-def build(end: date = config.SEALED_END, size: int = universe.SIZE) -> dict:
-    """Classify the stops of top-``size`` members through ``end`` and write ``PATH``."""
+def check_target(
+    end: date,
+    path: Path | None = None,
+    holdout_open: bool | None = None,
+    data_dir: Path | None = None,
+    sealed_root: Path | None = None,
+) -> Path:
+    """The file a table through ``end`` is written to (``PATH``), after the holdout checks: in
+    sealed mode ``end`` may not pass ``SEALED_END``; in open mode the file must sit under the
+    holdout data root itself, not reached through one of its links, and not under the sealed
+    data root (``data/`` of the project, and wherever the root's ``clean/`` link points). The
+    arguments default to the settings (tests pass their own)."""
+    path = Path(PATH if path is None else path)
+    holdout_open = config.HOLDOUT_OPEN if holdout_open is None else holdout_open
+    if not holdout_open:
+        if end > config.SEALED_END:
+            raise PermissionError(
+                f"delistings through {end} read the holdout: run with VEYRA_HOLDOUT=open"
+            )
+        return path
+    root = Path(config.DATA_DIR if data_dir is None else data_dir).resolve()
+    sealed = {Path(config.PROJECT_ROOT / "data" if sealed_root is None else sealed_root).resolve()}
+    linked = (root / "clean").resolve().parent  # the sealed root when clean/ is a link
+    if linked != root:
+        sealed.add(linked)
+    where = path.parent.resolve()
+    if not where.is_relative_to(root) or any(where.is_relative_to(s) for s in sealed):
+        raise PermissionError(
+            f"the holdout delisting table must be written under the holdout data root {root} "
+            f"and outside the sealed data root ({', '.join(map(str, sorted(sealed)))}); "
+            f"{path} resolves to {where}"
+        )
+    return path
+
+
+def build(end: date | None = None, size: int = universe.SIZE) -> dict:
+    """Classify the stops of top-``size`` members through ``end`` (default ``END``:
+    ``SEALED_END``, or ``HOLDOUT_END`` when the holdout is open) and write ``PATH``."""
+    end = END if end is None else end
+    path = check_target(end)
     cal = identity.load_calendar().filter(pl.col("date") <= end).select("date")
     members = universe.daily(size).filter(pl.col("date") <= end).select("date", "security_id")
     ids = members["security_id"].unique().implode()
@@ -583,9 +633,11 @@ def build(end: date = config.SEALED_END, size: int = universe.SIZE) -> dict:
     out, miss = apply_overrides(out, identity.load_ticker_map())
     if miss.height:
         log.warning("delistings: reviewed stops not found: %s", miss.rows())
-    write_parquet_atomic(out, PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_parquet_atomic(out, path)
     counts = dict(out.group_by("class").len().iter_rows())
-    stats = {"stops": out.height, **{c: counts.get(c, 0) for c in CLASSES}}
+    stats = {"path": str(path), "end": end.isoformat(), "stops": out.height}
+    stats |= {c: counts.get(c, 0) for c in CLASSES}
     stats |= {
         "reviewed": len(DELISTING_OVERRIDES) - miss.height,
         "reviewed_not_found": miss.height,
@@ -602,6 +654,21 @@ def build(end: date = config.SEALED_END, size: int = universe.SIZE) -> dict:
 
 
 def load(path=None) -> pl.DataFrame | None:
-    """The delisting table, or None before it is built."""
-    p = PATH if path is None else path
-    return pl.read_parquet(p) if p.exists() else None
+    """The delisting table (``PATH``: the holdout table when the holdout is open), or None
+    before it is built. In sealed mode rows after ``SEALED_END`` are dropped, whatever the
+    file holds. With the holdout open a missing table is an error: the holdout panel would
+    book 0 for every stop."""
+    p = Path(PATH if path is None else path)
+    if not p.exists():
+        if config.HOLDOUT_OPEN and path is None:
+            raise FileNotFoundError(
+                f"no holdout delisting table at {p}: run `veyra build delistings` with "
+                "VEYRA_HOLDOUT=open first"
+            )
+        return None
+    t = pl.read_parquet(p)
+    if not config.HOLDOUT_OPEN:
+        t = t.filter(
+            pl.col("first_missing").is_null() | (pl.col("first_missing") <= config.SEALED_END)
+        )
+    return t
