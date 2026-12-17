@@ -23,7 +23,7 @@
 | `share_classes` | not ready | `class_shares` and `class_map`: old top 1,000 only. |
 | `filings_meta` | ready | Filing index (forms, acceptance times, 8-K items, NT filings, Form 25, EFFECT), event calendar, IPO and lock-up table; top 2,000. No exhibit list. CORRESP/UPLOAD public dates unknown. |
 | `merger_terms` | partial | LLM-extracted deal terms: about 900 rows, old top 1,000, nothing after 2021. |
-| `filing_text` | not ready | Sections and features: 91% of ranks 1-1,000 but 42% of ranks 1,001-2,000, a biased sample. Decision 3 bars testing until the extension is verified. |
+| `filing_text` | ready after the rebuild | Extension verified 2026-12-17: text features cover 89.2% / 91.4% of the securities never in the old top 1,000 (2015 / 2023), against 90.5% / 92.9% for the old names (10-Ks: 88.9% / 90.7% against 89.8% / 92.6%). Decision 3's bar is met. Pending: the CIK fixes of 2026-12-17 (owner CIK per accession, CIK rejects, dated CIKs) flow through the rebuild (refreshed text targets, sections re-keyed). |
 | `index_sp500` | ready | S&P 500 changes (2007 on) and the point-in-time membership estimate. `trade_day` uses hindsight. |
 | `russell` | not ready | The reconstitution calendar exists (2017-2021 dates unverified). The Russell 1000/2000 membership estimate (decision 6) is not built. |
 | `dividends` | ready | Vendor dividend records and bar `dividend`. Declaration dates only from 2013 (25% in 2012). Splits have no announcement date. |
