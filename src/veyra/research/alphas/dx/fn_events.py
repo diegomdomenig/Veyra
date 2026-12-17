@@ -18,6 +18,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.qa.nyse_calendar import before_cutoff_expr
 from veyra.research import ops
 from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _fn_data as D
@@ -180,7 +181,8 @@ def stop_for_efficacy(text: str | None) -> bool:
 def quiet_terminations() -> pl.DataFrame:
     """(security_id, known, weight): Phase 2/3 trials (lead sponsor) terminated for efficacy or
     safety, with no Jev-scored article of materiality >= 2 about the sponsor in the
-    ``NEWS_DAYS`` before the known session (published before 15:30 ET of that day);
+    ``NEWS_DAYS`` before the known session (published before its cutoff, 15:30 ET or 12:30 on
+    an early close);
     weight = 1 / the sponsor's Phase 2/3 trials registered and not yet ended by then."""
     ev = pl.read_parquet(TRIALS / "events.parquet")
     st = pl.read_parquet(TRIALS / "studies.parquet", columns=["nct_id", "why_stopped", "phase"])
@@ -228,7 +230,7 @@ def quiet_terminations() -> pl.DataFrame:
     t2 = term.select("nct_id", "security_id", "known").join(jev, on="security_id", how="inner").filter(
         (pl.col("ts").dt.date() >= pl.col("known") - pl.duration(days=NEWS_DAYS))
         & ((pl.col("ts").dt.date() < pl.col("known"))
-           | ((pl.col("ts").dt.date() == pl.col("known")) & (pl.col("ts").dt.hour() * 60 + pl.col("ts").dt.minute() < 930)))
+           | ((pl.col("ts").dt.date() == pl.col("known")) & before_cutoff_expr(pl.col("ts"))))
     )  # fmt: skip
     noisy = t2.select("nct_id", "security_id").unique()
     term = term.join(noisy, on=["nct_id", "security_id"], how="anti")

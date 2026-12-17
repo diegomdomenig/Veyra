@@ -21,12 +21,17 @@ Build (``build``) -> ``data/clean/benzinga/earnings.parquet``:
   acceptance times, which are exact UTC: the offset to the 8-K does not move by an hour
   between summer and winter). ``time == 00:00:00`` means unknown (common before 2015): then
   ``announced_at`` is null and the release is assumed after the close.
-- ``known``: first session a strategy deciding at 15:30 New York time can use it
-  (``veyra.sec.filings.known_from`` rolled to a session); unknown time -> session after
-  ``date``. ``known_best`` takes the 8-K's date instead when an 8-K item 2.02 was accepted
-  within a day of ``date`` and the Benzinga time is unknown or before
+- ``known``: first session a strategy deciding at 15:30 New York time (12:30 on an early
+  close) can use it (``veyra.sec.filings.known_from`` rolled to a session); unknown time ->
+  session after ``date``. ``known_best`` takes the 8-K's date instead when an 8-K item 2.02
+  was accepted within a day of ``date`` and the Benzinga time is unknown or before
   ``TIMES_RELIABLE_FROM`` (the volume reaction agrees with it 79% of the time pre-2015,
-  against 70% for Benzinga's own; equal from 2015). Use ``known_best`` for trading.
+  against 70% for Benzinga's own; equal from 2015). From 2015, when that 8-K is known later
+  than Benzinga's time, ``known_best`` keeps Benzinga's only when a Benzinga article in the
+  Earnings channel about the security confirms the release point in time (``news_confirmed``:
+  published from ``CONFIRM_BEFORE`` before to ``CONFIRM_AFTER`` after Benzinga's time, before
+  the 8-K, itself known by Benzinga's ``known``); else it takes the later 8-K
+  (``known_best_source`` says which). Use ``known_best`` for trading.
 - ``security_id``: Benzinga's ticker is the company's *latest* one (Meta's 2012 releases are
   under META), so the security is found two ways: the one trading under the ticker on the
   release date (``pit``) and the latest holder of the ticker if it was listed on that date
@@ -69,6 +74,13 @@ CIK_GRACE_DAYS = 62  # security_ciks months are month-end snapshots
 # Before 2015 Benzinga's release times are often missing or wrong; known_best then takes the
 # 8-K's date when one was filed within a day (checked against volume spikes, see README).
 TIMES_RELIABLE_FROM = date(2015, 1, 1)
+# From 2015, an 8-K known after Benzinga's time overrides it unless a Benzinga Earnings-channel
+# article on the security, published this close to Benzinga's time, confirms the release.
+# 2015-2023 (table of 2026-12-10): 1,155 releases with the 8-K later; 554 confirmed (about 79%
+# with the volume spike on Benzinga's day, against 57-60% unconfirmed), 601 moved to the 8-K.
+CONFIRM_CHANNEL = "earnings"  # lower case
+CONFIRM_BEFORE = timedelta(minutes=10)
+CONFIRM_AFTER = timedelta(minutes=60)
 
 EPS_COLS = ("actual_eps", "estimated_eps", "previous_eps", "eps_surprise")
 FLOAT_COLS = EPS_COLS + (
@@ -527,6 +539,89 @@ def sec_audit(df: pl.DataFrame, filings: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+# ---------------------------------------------------------------- news confirmation
+
+
+def load_confirming_news(security_ids: pl.Series | None = None) -> pl.DataFrame | None:
+    """Benzinga articles in the Earnings channel (security_id, published, known), not
+    backdated (``news.BACKDATED_LAG_DAYS``); None when the news tables are not built."""
+    from veyra.benzinga import news as N
+
+    if not (N.INDEX_PATH.exists() and N.TICKERS_PATH.exists()):
+        return None
+    idx = (
+        pl.scan_parquet(N.INDEX_PATH)
+        .filter(
+            pl.col("channels")
+            .list.eval(pl.element().str.to_lowercase())
+            .list.contains(CONFIRM_CHANNEL)
+            & (pl.col("id_lag_days") < N.BACKDATED_LAG_DAYS)
+        )
+        .select("id")
+    )
+    t = pl.scan_parquet(N.TICKERS_PATH).select("id", "security_id", "published", "known")
+    t = t.filter(pl.col("security_id").is_not_null())
+    if security_ids is not None:
+        t = t.filter(pl.col("security_id").is_in(security_ids.drop_nulls().unique().implode()))
+    return t.join(idx, on="id", how="semi").select("security_id", "published", "known").collect()
+
+
+def news_confirmed(df: pl.DataFrame, news: pl.DataFrame | None) -> pl.Series:
+    """Per row of ``df`` (benzinga_id, security_id, announced_at, known, sec_accepted): whether
+    an article of ``news`` (security_id, published, known) on the security was published
+    within [announced_at - ``CONFIRM_BEFORE``, announced_at + ``CONFIRM_AFTER``], before
+    ``sec_accepted``, and was itself known by the release's ``known``: the release was public
+    by then without the 8-K. Point in time: only articles usable at the release's session
+    count."""
+    if news is None or news.height == 0 or df.height == 0:
+        return pl.Series("bz_confirmed", [False] * df.height, dtype=pl.Boolean)
+    c = (
+        df.select("benzinga_id", "security_id", "announced_at", "known", "sec_accepted")
+        .drop_nulls(["security_id", "announced_at", "known"])
+        .join(news.rename({"known": "_nk"}), on="security_id")
+        .filter(
+            pl.col("published").is_between(
+                pl.col("announced_at") - CONFIRM_BEFORE, pl.col("announced_at") + CONFIRM_AFTER
+            )
+            & (pl.col("sec_accepted").is_null() | (pl.col("published") < pl.col("sec_accepted")))
+            & (pl.col("_nk") <= pl.col("known"))
+        )
+        .select("benzinga_id")
+        .unique()
+    )
+    return df["benzinga_id"].is_in(c["benzinga_id"].implode()).alias("bz_confirmed")
+
+
+def best_known(df: pl.DataFrame, news: pl.DataFrame | None) -> pl.DataFrame:
+    """Add ``known_best`` and ``known_best_source`` (``sec`` / ``benzinga`` /
+    ``benzinga_news``) from known, sec_known, sec_gap_days, time_known, date (see the module
+    docstring). Never earlier than the 8-K matched within a day unless a point-in-time
+    article confirms Benzinga's earlier time."""
+    near = pl.col("sec_gap_days").is_between(-1, 1)
+    sec_first = near & (~pl.col("time_known") | (pl.col("date") < TIMES_RELIABLE_FROM))
+    sec_later = near & (pl.col("sec_known") > pl.col("known"))
+    df = df.with_columns(news_confirmed(df, news))
+    return (
+        df.with_columns(
+            pl.when(sec_first)
+            .then(pl.lit("sec"))
+            .when(sec_later & ~pl.col("bz_confirmed"))
+            .then(pl.lit("sec"))
+            .when(sec_later)
+            .then(pl.lit("benzinga_news"))
+            .otherwise(pl.lit("benzinga"))
+            .alias("known_best_source")
+        )
+        .with_columns(
+            pl.when(pl.col("known_best_source") == "sec")
+            .then(pl.col("sec_known"))
+            .otherwise(pl.col("known"))
+            .alias("known_best")
+        )
+        .drop("bz_confirmed")
+    )
+
+
 # ---------------------------------------------------------------- build
 
 
@@ -543,20 +638,21 @@ def build(raw_dir: Path = RAW_DIR, path: Path = PATH) -> pl.DataFrame:
     fund = pl.read_parquet(FUND_PATH, columns=["cik", "item", "end", "value", "filed"])
     df = df.join(sec_quarter_eps(df, fund), on="benzinga_id", how="left")
     df = unadjust(df, load_splits())
-    near = pl.col("sec_gap_days").is_between(-1, 1)
     df = df.with_columns(
         common.roll_to_session(known_from(pl.col("sec_accepted")), cal).alias("sec_known")
     ).with_columns(
         (pl.col("sec_gap_days") == 0).alias("sec_same_day"),
         (pl.col("known") == pl.col("sec_known")).alias("sec_known_agree"),
-        pl.when(near & (~pl.col("time_known") | (pl.col("date") < TIMES_RELIABLE_FROM)))
-        .then(pl.col("sec_known"))
-        .otherwise(pl.col("known"))
-        .alias("known_best"),
     )
+    news = load_confirming_news(df["security_id"])
+    if news is None:
+        log.warning("benzinga news not built: 8-Ks later than Benzinga's time all win")
+    df = best_known(df, news)
+    log.info("known_best sources: %s", dict(df["known_best_source"].value_counts().iter_rows()))
     cols = [
         "benzinga_id", "security_id", "map_method", "ticker", "company_name", "cik",
-        "date", "time", "time_known", "announced_at", "known", "known_best", "date_status",
+        "date", "time", "time_known", "announced_at", "known", "known_best",
+        "known_best_source", "date_status",
         "fiscal_year", "fiscal_period", "currency", "importance", "eps_method",
         "revenue_method",
         *EPS_COLS, "split_after", "split_source", *[f"{c}_raw" for c in EPS_COLS], "sec_eps",

@@ -1,6 +1,7 @@
 """EV group, analyst ideas beyond AN1 (docs/daily_ideas/fundamental_alt.md, section AN: AN2,
 AN3, AN4), from the parsed analyst headlines of the intraday round (structured fields only;
-headline text is never read). Placement by the 15:30 rule on the New York publication time.
+headline text is never read). Placement by the cutoff rule (15:30, 12:30 on early closes) on
+the New York publication time.
 
 Every grid is fixed here before evaluation: one parameter x (rank, z); the base alpha
 ``dx_<idea>`` is the base value with rank.
@@ -54,10 +55,9 @@ E.register(
 
 
 def _an4(p, c, age):
-    tp = E.cached(p, f"an4_tp_a{age}_v2", lambda: N.target_panels(p, p.split, int(age)))
+    tp = E.cached(p, f"an4_tp_a{age}_v3", lambda: N.target_panels(p, p.split, int(age)))
     s, n = tp[0], tp[1]
-    cum = np.cumprod(np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0), axis=0)
-    px = p.close.astype(np.float64) / cum
+    px = p.close.astype(np.float64) * N.split_cum(p.split)  # same units as the targets
     with np.errstate(invalid="ignore", divide="ignore"):
         imp = np.where((n >= 1) & (px > 0), (s / n) / px - 1, np.nan)
     imp = np.clip(imp, -0.9, 3.0)

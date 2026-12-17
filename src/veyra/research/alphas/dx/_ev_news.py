@@ -2,11 +2,12 @@
 
 - Jev scores (``veyra.news.jev.cached()``, anonymised text, no new LLM calls): one row per
   (Benzinga article, security) for articles with at most two tickers, 2012-2021. Placed at
-  the article's ``known`` session from ``news_tickers.parquet`` (published before 15:30 ET:
-  that session, else the next).
+  the article's ``known`` session from ``news_tickers.parquet`` (published before 15:30 ET,
+  12:30 on early closes: that session, else the next).
 - Analyst actions parsed from Benzinga analyst headlines by the intraday round
   (``data/research/intraday/r2_earnings/analyst_articles.parquet``: broker, action +1 up /
-  -1 down, New York publication time ``ny``); placed by the same 15:30 rule. Headline text is
+  -1 down, New York publication time ``ny``); placed by the same cutoff rule (15:30, 12:30 on
+  early closes), never before the article's ``known`` in ``news.parquet``. Headline text is
   never read or kept here.
 - 8-K filings (``events.parquet``, ``8k_*`` types) at their ``known`` session.
 """
@@ -26,6 +27,7 @@ ANALYST_PATH = (
     config.DATA_DIR / "research" / "intraday" / "r2_earnings" / "analyst_articles.parquet"
 )
 EVENTS_PATH = config.DATA_DIR / "clean" / "sec" / "events.parquet"
+NEWS_PATH = config.DATA_DIR / "clean" / "benzinga" / "news.parquet"
 
 
 @lru_cache(maxsize=1)
@@ -91,10 +93,26 @@ def analyst_articles(p) -> pl.DataFrame:
                              "r2_earnings analyst_articles.parquet")  # fmt: skip
 
 
+def analyst_rows(p, a: pl.DataFrame) -> np.ndarray:
+    """Known row of each parsed analyst headline: the cutoff rule on its New York time
+    (``E.ny_session``), never before the article's ``known`` in ``news.parquet`` (which is
+    later for articles Benzinga inserted days after their stated time)."""
+    r = E.ny_session(p, a["ny"].to_numpy())
+    k = (
+        pl.scan_parquet(NEWS_PATH)
+        .select("id", "known")
+        .join(a.select("id").unique().lazy(), on="id", how="semi")
+        .collect()
+    )
+    kd = a.select("id").join(k, on="id", how="left", maintain_order="left")["known"]
+    kd = kd.to_numpy().astype("datetime64[D]")
+    return np.maximum(r, np.where(np.isnat(kd), 0, E.rows(p, kd)))
+
+
 def analyst_panel(p, action: int = -1) -> np.ndarray:
     """(T, N) number of distinct brokers with an ``action`` headline known at t."""
     a = analyst_articles(p).filter(pl.col("action") == action)
-    r = E.ny_session(p, a["ny"].to_numpy())
+    r = analyst_rows(p, a)
     c = E.cols(p, a["security_id"].to_list())
     df = pl.DataFrame({"r": r, "c": c, "b": a["broker"].fill_null("").to_list()})
     df = df.filter((pl.col("r") < p.T) & (pl.col("c") >= 0)).unique(["r", "c", "b"])
@@ -122,9 +140,6 @@ def novelty_panels(p) -> np.ndarray:
     d = jev().with_columns(pl.lit(1.0).alias("one"),
                            (pl.col("nov") == "new").cast(pl.Float64).alias("new"))  # fmt: skip
     return np.stack([_lay(p, d, "one"), _lay(p, d, "new")])
-
-
-NEWS_PATH = config.DATA_DIR / "clean" / "benzinga" / "news.parquet"
 
 
 def channel_panel(p, channel: str, max_tickers: int = 2) -> np.ndarray:
@@ -167,10 +182,10 @@ def deal_filings_panel(p) -> np.ndarray:
 
 
 def _analyst(p) -> pl.DataFrame:
-    """Parsed analyst headlines on the grid: r (known row by the 15:30 rule), c, broker,
+    """Parsed analyst headlines on the grid: r (known row, ``analyst_rows``), c, broker,
     action, pt_old, pt_new."""
     a = analyst_articles(p)
-    r = E.ny_session(p, a["ny"].to_numpy())
+    r = analyst_rows(p, a)
     c = E.cols(p, a["security_id"].to_list())
     return a.with_columns(pl.Series("r", r), pl.Series("c", c),
                           pl.col("broker").fill_null("")).filter(
@@ -206,10 +221,18 @@ def coverage_panel(p, life: int = 252) -> np.ndarray:
     return np.cumsum(d, axis=0)[: p.T]
 
 
+def split_cum(split: np.ndarray) -> np.ndarray:
+    """(T, N) cumulative split factor: the product of ``split`` (new shares per old share
+    taking effect that session) up to and including each row. A price or price target as of
+    row t times ``split_cum[t]`` is in the units of the first row, comparable across splits
+    (a 2-for-1 split halves the price and doubles the factor)."""
+    return np.cumprod(np.where(np.isfinite(split) & (split > 0), split, 1.0), axis=0)
+
+
 def target_panels(p, split: np.ndarray, max_age: int) -> np.ndarray:
     """AN4 stack (T, N): [sum over brokers of their latest price target (at most ``max_age``
-    sessions old) in split-adjusted units (target / cumulative split factor at its row),
-    number of such brokers]."""
+    sessions old) in split-adjusted units (target x cumulative split factor at its row,
+    ``split_cum``), number of such brokers]."""
     a = _analyst(p).filter(
         pl.col("pt_new").is_finite() & (pl.col("pt_new") > 0) & (pl.col("broker") != "")
     )
@@ -217,8 +240,7 @@ def target_panels(p, split: np.ndarray, max_age: int) -> np.ndarray:
     a = a.with_columns(pl.col("r").shift(-1).over("c", "broker").alias("nxt"))
     r = a["r"].to_numpy()
     c = a["c"].to_numpy()
-    cum = np.cumprod(np.where(np.isfinite(split) & (split > 0), split, 1.0), axis=0)
-    v = a["pt_new"].to_numpy() / cum[r, c]
+    v = a["pt_new"].to_numpy() * split_cum(split)[r, c]
     end = np.minimum(r + max_age, a["nxt"].fill_null(10**9).to_numpy())
     s = np.zeros((p.T + 1, p.N))
     n = np.zeros((p.T + 1, p.N))

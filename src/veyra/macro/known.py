@@ -1,7 +1,8 @@
 """When a macro value becomes usable: the known-date rules.
 
-A strategy decides at ``CUTOFF`` (15:30 New York time) and trades the close. A value is
-*known* on the first NYSE session at whose 15:30 it had been published:
+A strategy decides at the decision cutoff (15:30 New York time, 12:30 on an early close:
+``veyra.qa.nyse_calendar.cutoff_minute``) and trades the close. A value is *known* on the
+first NYSE session at whose cutoff it had been published:
 
 - **Releases** (CPI 08:30, industrial production 09:15, UMich 10:00, Freddie Mac 12:00, FOMC
   statements 14:00/14:15, ...): published before 15:30, so known on the publication date if it
@@ -35,9 +36,10 @@ from datetime import date, time, timedelta
 import numpy as np
 import polars as pl
 
+from veyra.qa import nyse_calendar
 from veyra.qa.nyse_calendar import holidays
 
-CUTOFF = time(15, 30)
+CUTOFF = time(15, 30)  # the regular-day cutoff; early closes: nyse_calendar.cutoff_minute
 
 # NYSE closures before 2004 that the rule-based calendar (2004 onward) does not know.
 EXTRA_CLOSURES = {
@@ -82,22 +84,52 @@ def session_on_or_after(d: pl.Series, strict: bool = False) -> pl.Series:
     return out.scatter(np.flatnonzero(nat), None) if nat.any() else out
 
 
-def after_cutoff(release_et: str | None) -> bool:
+def after_cutoff(release_et: str | None, on: date | None = None) -> bool:
     """Whether a release at ``release_et`` ('HH:MM' Eastern, or None if unknown) comes too
-    late for the same day's 15:30 decision. Unknown times are treated as late."""
+    late for the same day's decision: at or after 15:30, or after 12:30 when ``on`` (the
+    release day) is an early close. Unknown times are treated as late."""
     if not release_et:
         return True
     h, m = (int(x) for x in release_et.split(":"))
-    return time(h, m) >= CUTOFF
+    cut = nyse_calendar.cutoff_minute(on) if on is not None else nyse_calendar.CUTOFF_MIN
+    return h * 60 + m >= cut
+
+
+def late_rows(published: pl.Series, *, late: bool, release_et: str | None = None) -> pl.Series:
+    """Per row: whether a publication on that date counts from the next session. Every row
+    when ``late``; else (with a known ``release_et``) the rows whose date is an early close
+    on which the release comes after the 12:30 cutoff."""
+    if late or not release_et:
+        return pl.Series("late", [late] * len(published), dtype=pl.Boolean)
+    h, m = (int(x) for x in release_et.split(":"))
+    days = published.cast(pl.Date).to_numpy().astype("datetime64[D]")
+    cut = nyse_calendar.cutoff_minutes(days)
+    return pl.Series("late", (h * 60 + m) >= cut, dtype=pl.Boolean)
+
+
+def session_from(published: pl.Series, late: pl.Series) -> pl.Series:
+    """The session of each publication date, or the next one where ``late``."""
+    on = session_on_or_after(published, strict=False)
+    after = session_on_or_after(published, strict=True)
+    out = pl.DataFrame({"on": on, "after": after, "late": late}).select(
+        pl.when(pl.col("late")).then(pl.col("after")).otherwise(pl.col("on"))
+    )
+    return out.to_series().alias(published.name)
 
 
 def known_dates(
-    obs_date: pl.Series, published: pl.Series, *, late: bool, close: bool = False
+    obs_date: pl.Series,
+    published: pl.Series,
+    *,
+    late: bool,
+    close: bool = False,
+    release_et: str | None = None,
 ) -> pl.Series:
     """Known date per row: the publication date's session (the next one when the publication
-    comes after 15:30, ``late``). Never before the observation date's own session; for
-    ``close`` observations never before the session after it."""
-    pub = session_on_or_after(published, strict=late)
+    comes after the cutoff: ``late``, or ``release_et`` after 12:30 on an early close). Never
+    before the observation date's own session; for ``close`` observations never before the
+    session after it."""
+    pub = session_from(published, late_rows(published, late=late, release_et=release_et))
     floor = session_on_or_after(obs_date, strict=close)
     out = pl.DataFrame({"a": pub, "b": floor}).select(pl.max_horizontal("a", "b")).to_series()
     return out.alias("known")

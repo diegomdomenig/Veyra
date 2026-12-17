@@ -248,6 +248,20 @@ def test_announcement_counts_from_the_session_it_is_known_by():
     assert got == [date(2016, 7, 27), date(2016, 7, 26), date(2016, 1, 26), date(2016, 7, 26)]
 
 
+def test_known_from_early_close_uses_1230():
+    from datetime import datetime
+
+    from veyra.sec import filings
+
+    # 2019-11-29 (day after Thanksgiving) closes at 13:00: the decision is at 12:30 EST
+    acc = pl.Series([datetime(2019, 11, 29, 17, 29), datetime(2019, 11, 29, 17, 30),
+                     datetime(2019, 11, 29, 19, 0), datetime(2019, 11, 27, 20, 0)],
+                    dtype=pl.Datetime("us", "UTC"))  # fmt: skip
+    got = pl.select(filings.known_from(pl.lit(acc))).to_series().to_list()
+    # 12:29 -> same day; 12:30 and 14:00 -> next day; 15:00 on a full day -> same day
+    assert got == [date(2019, 11, 29), date(2019, 11, 30), date(2019, 11, 30), date(2019, 11, 27)]
+
+
 def test_quarter_values_are_dated_by_the_earnings_release():
     df = pl.DataFrame(
         {"cik": [CIK] * 3, "item": ["eps_q", "eps_q", "assets"],

@@ -16,15 +16,16 @@ accessions to another CIK (Southern Co's earnings releases to Alabama Power). Ev
 row per pair, for consumers that look filings up by CIK.
 
 **Earnings announcements** are 8-Ks reporting item 2.02 (results of operations). One counts
-from the session it is known by: the acceptance day if accepted before ``CUTOFF`` Eastern
-(15:30, so a trader working the close from 15:30 has it), else the next session.
+from the session it is known by: the acceptance day if accepted before the decision cutoff
+(15:30 Eastern, 12:30 on an early close, ``veyra.qa.nyse_calendar.cutoff_minute``, so a
+trader working the close from the cutoff has it), else the next session.
 """
 
 from __future__ import annotations
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, time
+from datetime import date
 
 import polars as pl
 
@@ -37,7 +38,6 @@ log = logging.getLogger(__name__)
 FILINGS_PATH = config.DATA_DIR / "clean" / "sec" / "filings.parquet"
 FILING_CIKS_PATH = config.DATA_DIR / "clean" / "sec" / "filing_ciks.parquet"
 PAGES_FROM = date(2008, 1, 1)  # extra pages that end before this are not needed
-CUTOFF = time(15, 30)  # Eastern; an announcement accepted later counts from the next session
 EARNINGS_ITEM = "2.02"
 
 COLS = ("accessionNumber", "filingDate", "reportDate", "acceptanceDateTime", "form", "items")
@@ -149,13 +149,12 @@ def expand(filings: pl.DataFrame, pairs: pl.DataFrame) -> pl.DataFrame:
 
 
 def known_from(accepted: pl.Expr) -> pl.Expr:
-    """The first date whose session can use something accepted at ``accepted`` (UTC)."""
-    et = accepted.dt.convert_time_zone("America/New_York")
-    return (
-        pl.when(et.dt.time() < CUTOFF)
-        .then(et.dt.date())
-        .otherwise(et.dt.date() + pl.duration(days=1))
-    )
+    """The first date whose session can use something accepted at ``accepted`` (UTC): the
+    New York date if before that day's decision cutoff (15:30, 12:30 on an early close),
+    else the next day. Not rolled to a session: callers roll it."""
+    from veyra.qa.nyse_calendar import known_date_expr
+
+    return known_date_expr(accepted.dt.convert_time_zone("America/New_York"))
 
 
 def _per_cik(columns: list[str] | None = None) -> pl.DataFrame:

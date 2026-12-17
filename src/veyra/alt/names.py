@@ -147,13 +147,11 @@ def session_after(d: date) -> date:
 
 def known_from_timestamp(ts) -> date | None:
     """``known`` of something published at New York wall-clock time ``ts``: the same session
-    if before 15:30 on a session day, else the next session."""
+    if before its decision cutoff (15:30, 12:30 on an early close), else the next session
+    (``nyse_calendar.known_session``)."""
     if ts is None:
         return None
-    d = ts.date()
-    if nyse_calendar.is_session(d) and (ts.hour, ts.minute) < (15, 30):
-        return d
-    return nyse_calendar.next_session(d)
+    return nyse_calendar.known_session(ts)
 
 
 def add_known(df: pl.DataFrame, col: str, out: str = "known") -> pl.DataFrame:

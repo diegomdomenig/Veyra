@@ -28,6 +28,20 @@ def test_sessions_and_cutoff():
     assert K.after_cutoff("15:30")
     assert K.after_cutoff("16:15")
     assert K.after_cutoff(None)  # unknown time: conservative
+    # half day (2024-11-29): 12:30 cutoff
+    assert K.after_cutoff("14:00", D(2024, 11, 29)) and not K.after_cutoff("12:00", D(2024, 11, 29))
+    assert not K.after_cutoff("14:00", D(2024, 11, 27))
+
+
+def test_known_dates_release_time_on_early_close():
+    # a 14:00 release on the half day 2024-12-24 counts from 2024-12-26; on 12-23 the same day
+    pub = _dates(D(2024, 12, 24), D(2024, 12, 23))
+    k = K.known_dates(_dates(D(2024, 11, 1), D(2024, 11, 1)), pub, late=False, release_et="14:00")
+    assert k.to_list() == [D(2024, 12, 26), D(2024, 12, 23)]
+    k = K.known_dates(
+        _dates(D(2024, 11, 1)), _dates(D(2024, 12, 24)), late=False, release_et="08:30"
+    )
+    assert k.to_list() == [D(2024, 12, 24)]
 
 
 def test_known_dates_release_and_close():

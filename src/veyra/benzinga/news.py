@@ -22,12 +22,21 @@ Build (``build``):
   date (``common.map_pit``); exchange-prefixed symbols (``TSX:WEED``, ``X:BTCUSD``) stay
   unmapped.
 
-``known`` = first session a strategy deciding at 15:30 New York time can use the article.
+``known`` = first session a strategy deciding at 15:30 New York time (12:30 on an early
+close) can use the article.
 
 Is ``published`` trustworthy? Benzinga ids are issued in order, so an article whose id is
 much newer than the ids of articles published around it was inserted later with an earlier
 date. ``id_lag_days`` measures that (days from ``published`` until the typical id caught up
-with the article's id): over 7 days for under 0.3% of articles, nearly all in 2009-2011.
+with the article's id): over 7 days for under 0.3% of articles, nearly all in 2009-2011;
+2,126 of 1.92M articles in 2012-2023 have 2 or more. Such an article (``id_lag_days >=
+BACKDATED_LAG_DAYS``) was not public at ``published``: its ``known`` is the first session
+after the day its id was reached (``published`` date + ``id_lag_days``), in this table and in
+``news_tickers.parquet``, so every consumer of ``known`` gets it. Consumers that place
+articles by ``published`` themselves must floor at ``known``.
+
+The index keeps each article's latest version: ``published``, ``title``, ``channels`` and
+``tickers`` are those of that version (not necessarily what the first version said).
 ``last_updated`` equals ``published`` for ~98% of articles since 2012.
 """
 
@@ -59,6 +68,8 @@ PAGE = 10_000
 WORKERS = 6  # concurrent month downloads (Massive is shared with other jobs)
 FINAL_AFTER = timedelta(days=14)  # a month fetched this long after its end is not refetched
 ID_QUANTILE = 0.9  # a day's ids "reach" an id when this quantile of them does
+# id_lag_days 0 or 1 is normal (the newest ids of a day); from 2 the article was inserted later
+BACKDATED_LAG_DAYS = 2
 
 INDEX_COLS = (
     "id", "published", "last_updated", "known", "title", "teaser", "author", "url",
@@ -230,6 +241,21 @@ def id_lag_days(index: pl.DataFrame) -> pl.Series:
     return lag.fill_null(0).cast(pl.Int32).alias("id_lag_days")
 
 
+def add_insert_known(idx: pl.DataFrame, cal: pl.Series) -> pl.DataFrame:
+    """Backdated articles (``id_lag_days >= BACKDATED_LAG_DAYS``): ``known`` no earlier than
+    the first session after the day their id was reached (UTC publication date +
+    ``id_lag_days``, as ``id_lag_days`` counts it; the insert happened by the end of that UTC
+    day, 19:00-20:00 New York, after the cutoff)."""
+    reached = pl.col("published").dt.date() + pl.duration(days=pl.col("id_lag_days"))
+    after = common.roll_to_session(reached + pl.duration(days=1), cal)
+    return idx.with_columns(
+        pl.when(pl.col("id_lag_days") >= BACKDATED_LAG_DAYS)
+        .then(pl.max_horizontal("known", after))
+        .otherwise(pl.col("known"))
+        .alias("known")
+    )
+
+
 def build(raw_dir: Path = RAW_DIR, clean_dir: Path = common.CLEAN_DIR) -> pl.DataFrame:
     """Build the index, body store and ticker table from the raw month files."""
     files = sorted(raw_dir.glob("*/*.jsonl.gz"))
@@ -266,7 +292,7 @@ def build(raw_dir: Path = RAW_DIR, clean_dir: Path = common.CLEAN_DIR) -> pl.Dat
     idx = idx.sort("published", "id").with_columns(
         common.known_session(pl.col("published"), cal).alias("known")
     )
-    idx = idx.with_columns(id_lag_days(idx)).select(INDEX_COLS)
+    idx = add_insert_known(idx.with_columns(id_lag_days(idx)), cal).select(INDEX_COLS)
     write_parquet_atomic(idx, clean_dir / INDEX_PATH.name)
     tick = ticker_table(idx, common.ticker_map())
     write_parquet_atomic(tick, clean_dir / TICKERS_PATH.name)

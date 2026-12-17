@@ -237,7 +237,9 @@ def build() -> pl.DataFrame:
     if (RAW_DIR / "gdpnow_tracking.xlsx").exists():
         parts.append(gdpnow(RAW_DIR / "gdpnow_tracking.xlsx"))
     df = pl.concat(parts)
-    late = pl.Series([K.after_cutoff(t) for t in df["time_et"]])
+    late = pl.Series(
+        [K.after_cutoff(t, d) for t, d in zip(df["time_et"], df["released"], strict=True)]
+    )
     on = K.session_on_or_after(df["released"])
     after = K.session_on_or_after(df["released"], strict=True)
     df = df.with_columns(pl.when(late).then(after).otherwise(on).alias("known"))
