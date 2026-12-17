@@ -203,7 +203,7 @@ def write_report(df: pl.DataFrame, path=REPORT, before: pl.DataFrame | None = No
         )
         sp = "yes" if r["sparse"] else ("no" if np.isfinite(r["sparsity"]) else "?")
         line = (
-            f"| [{r['idea']}](../alphas/{r['idea']}.md) | {r['verdict']} | {_f(r['sr_med'])} / "
+            f"| [{r['idea']}](../alphas/is/{r['idea']}.md) | {r['verdict']} | {_f(r['sr_med'])} / "
             f"{_f(r['sr_min'])} / {_f(r['sr_max'])} | {sp} | {_f(r['sig_t'], 1)} | "
             f"{_f(r['ic_t'], 1)} | {_f(r['pnl_t'], 1)} | {_f(r['net_best'])} ({r['h_best']:g}) | "
             f"{_f(r['r2_lib'])} | {r['top_alpha']} ({_f(r['top_corr'])}) | {flags} |"

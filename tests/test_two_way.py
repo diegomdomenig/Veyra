@@ -237,8 +237,8 @@ def test_records_carry_both_and_old_records_still_load(
     assert tw["style_thesis"] and tw["other_neutral"] == "industry+style"
     assert tw["other_sharpe_gross"] == pytest.approx(thesis.other.summary["sharpe_gross"])
 
-    sheet = (tmp_path / "alphas" / "t_thesis.md").read_text(encoding="utf-8")
+    sheet = (tmp_path / "alphas" / "is" / "t_thesis.md").read_text(encoding="utf-8")
     assert "## Two neutralisations" in sheet and "style thesis" in sheet
-    assert "## Two neutralisations" not in (tmp_path / "alphas" / "t_one.md").read_text(
+    assert "## Two neutralisations" not in (tmp_path / "alphas" / "is" / "t_one.md").read_text(
         encoding="utf-8"
     )

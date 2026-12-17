@@ -197,7 +197,9 @@ def test_in_sample_evaluation_is_unchanged(golden_windows, neutral):
         if k in ("net_by_h", "pnl_net_sum", "by_year_gross"):
             continue
         assert ev.summary[k] == pytest.approx(v, rel=1e-9, abs=1e-12), k
-    assert [r["sharpe_net"] for r in ev.by_halflife] == pytest.approx(g["net_by_h"], rel=1e-9)
+    # half-lives 40 and 60 were added on 2026-12-17; the first five are unchanged
+    net_by_h = [r["sharpe_net"] for r in ev.by_halflife][: len(g["net_by_h"])]
+    assert net_by_h == pytest.approx(g["net_by_h"], rel=1e-9)
     assert float(ev.pnl["net_best"].sum()) == pytest.approx(g["pnl_net_sum"], rel=1e-9)
     assert [r["sharpe_gross"] for r in ev.by_year] == pytest.approx(g["by_year_gross"], rel=1e-9)
     assert (ev.start, ev.end) == ("2011-08-01", "2012-06-29")

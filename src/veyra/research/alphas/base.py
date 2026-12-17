@@ -66,6 +66,13 @@ class Alpha:
     # other alpha is judged style-neutral with industry-only beside it (decision 5 of
     # docs/alpha_research/decisions.md, ``veyra.research.evaluate.neutral_pair``).
     style_thesis: bool = False
+    # Conditioning on a subset (``ops.gate``): the score is NaN outside the subset on
+    # purpose. With ``gated`` the evaluator gives every universe name without a score the
+    # neutral transformed score 0 instead of no position, and leaves names at exactly 0 out
+    # of the neutralisation: they hold zero weight unsmoothed, and a name that leaves the
+    # subset fades out with the smoothing instead of being dropped at once
+    # (``veyra.research.evaluate.prepare`` and ``weights``).
+    gated: bool = False
 
 
 REGISTRY: dict[str, Alpha] = {}
@@ -76,13 +83,13 @@ TRANSFORMS = ("rank", "z")
 def alpha(
     name: str, family: str, idea: str, description: str, neutral: str | None = None,
     horizon: str = "", scale: str = "rank", transform: str = "rank",
-    style_thesis: bool = False,
+    style_thesis: bool = False, gated: bool = False,
 ):  # fmt: skip
     """Register ``fn`` as an alpha. ``neutral`` is the headline neutralisation: by default
     ``"industry+style"``, or for a ``style_thesis`` the same without the styles
     (``"industry"``; a styled ``neutral`` given with ``style_thesis`` is stripped to its
     base), so that everything reading ``Alpha.neutral`` uses the version the alpha is
-    judged on."""
+    judged on. ``gated``: see ``Alpha.gated``."""
     if scale not in SCALES:
         raise ValueError(f"unknown scale {scale!r}")
     if transform not in TRANSFORMS:
@@ -97,7 +104,7 @@ def alpha(
             raise ValueError(f"alpha {name} registered twice")
         REGISTRY[name] = Alpha(
             name, family, idea, description, fn, neutral, horizon, scale, transform,
-            style_thesis,
+            style_thesis, gated,
         )  # fmt: skip
         return fn
 
@@ -170,7 +177,7 @@ class Ctx:
     _SHARED = re.compile(
         r"^(sic|lr|lr_on|lr_id|lr_vwap|mkt|beta|ind_lr|rel_lr|vol63|dv\d+|mcap_1530|snap__\w+"
         r"|fund_\w+|liq_rank\d+|style_\w+|factor_returns|log_mcap|cost_\w+|univ_packed"
-        r"|fwd\w+|inverse_vol\w*)$"
+        r"|fwd\w+|inverse_vol\w*|mrfactor_\w+)$"
     )
 
     def cached_keys(self) -> set[str]:

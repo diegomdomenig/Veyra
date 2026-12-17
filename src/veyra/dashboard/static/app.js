@@ -6,7 +6,7 @@ const S = {
   tab: "data",
   showAll: false,
   selected: null,
-  sort: { key: "sharpe_gross_h0", dir: -1 },
+  sort: { key: "gross_headline", dir: -1 },
 };
 
 const FAMILIES = {
@@ -465,7 +465,9 @@ const COLS = [
   { key: "name", label: "Alpha", left: true, fmt: (a) => h("span", { class: "name" }, a.name) },
   { key: "family", label: "Type", left: true, fmt: (a) => h("span", { class: "fam" }, FAMILIES[a.family] || a.family) },
   { key: "horizon", label: "Horizon", left: true, fmt: (a) => h("span", { class: "muted" }, a.horizon || "–") },
-  { key: "sharpe_gross_h0", label: "Gross Sharpe", fmt: (a) => signed(a.sharpe_gross_h0) },
+  { key: "gross_headline", label: "Gross Sharpe", fmt: (a) => signed(a.gross_headline) },
+  { key: "sharpe_gross_h0", label: "Gross, unsmoothed", fmt: (a) => fmt.n(a.sharpe_gross_h0) },
+  { key: "mr_resid_sharpe", label: "Gross after mom/rev", fmt: (a) => fmt.n(a.mr_resid_sharpe) },
   { key: "sharpe_gross", label: "Gross, smoothed", fmt: (a) => fmt.n(a.sharpe_gross) },
   { key: "sharpe_net", label: "Net Sharpe", fmt: (a) => signed(a.sharpe_net) },
   { key: "turnover", label: "Turnover / day", fmt: (a) => fmt.pct(a.turnover) },
@@ -474,7 +476,9 @@ const COLS = [
   { key: "dsr", label: "Deflated SR", fmt: (a) => fmt.n(a.dsr) },
 ];
 const TITLES = {
-  sharpe_gross_h0: "Annualised Sharpe before costs of the raw signal (no smoothing): the headline, since costs are handled when alphas are combined",
+  gross_headline: "Annualised Sharpe before costs at the smoothing half-life with the best gross Sharpe: the headline, since costs are handled when alphas are combined (unsmoothed for evaluations before 2026-12-17)",
+  sharpe_gross_h0: "Annualised Sharpe before costs of the raw signal (no smoothing)",
+  mr_resid_sharpe: "Gross Sharpe at the best-gross half-life after removing the P&L explained by momentum (12-1) and 5-day reversal factor books",
   sharpe_gross: "Annualised Sharpe before costs at the smoothing half-life picked on net",
   sharpe_net: "Annualised Sharpe after 5 bps a side and 50 bps a year borrow, best smoothing half-life",
   turnover: "Average daily trading as a share of gross capital",
@@ -512,7 +516,8 @@ function renderAlphas(main) {
     h("div", { class: "page-head" },
       h("h1", {}, "Alphas"),
       h("p", {}, `In-sample ${fmt.date(R.window.start)} to ${fmt.date(R.window.end)}. ` +
-        "Gross Sharpe is before costs and unsmoothed; net is after " +
+        "Gross Sharpe is before costs, at the smoothing half-life with the best gross Sharpe " +
+        "(unsmoothed for evaluations before 2026-12-17); net is after " +
         `${R.settings.cost_bps} bps a side and ${R.settings.borrow_bps} bps a year borrow; ` +
         "the holdout is not shown."),
     ),
@@ -521,7 +526,7 @@ function renderAlphas(main) {
       tile("Trials logged", fmt.int(R.trials), "every evaluation counts against the deflated Sharpe" +
         (R.trials_prior_u1000_is ? `; top-1000 research before the reset: ${fmt.int(R.trials_prior_u1000_is)} (not added)` : "")),
       tile("Best deflated Sharpe", fmt.n(best), `${passing} pass the ${R.dsr_bar} bar`),
-      tile("Best gross Sharpe", fmt.n(Math.max(...R.alphas.map((a) => a.sharpe_gross_h0 ?? -9))),
+      tile("Best gross Sharpe", fmt.n(Math.max(...R.alphas.map((a) => a.gross_headline ?? -9))),
         R.alphas[0] ? R.alphas[0].name : ""),
     ),
   );
@@ -604,7 +609,9 @@ function detail(a) {
       ),
     ),
     h("div", { class: "kpis" },
-      kpi("Gross Sharpe", fmt.n(a.sharpe_gross_h0), TITLES.sharpe_gross_h0),
+      kpi("Gross Sharpe", fmt.n(a.gross_headline) + (a.halflife_gross != null ? ` (h ${a.halflife_gross})` : ""), TITLES.gross_headline),
+      kpi("Gross, unsmoothed", fmt.n(a.sharpe_gross_h0), TITLES.sharpe_gross_h0),
+      kpi("Gross after mom/rev", fmt.n(a.mr_resid_sharpe), TITLES.mr_resid_sharpe),
       kpi("Gross, smoothed", fmt.n(a.sharpe_gross), TITLES.sharpe_gross),
       kpi("Net Sharpe", fmt.n(a.sharpe_net), TITLES.sharpe_net),
       kpi("Net return / yr", fmt.pct(a.ann_ret_net), "At gross exposure 1"),

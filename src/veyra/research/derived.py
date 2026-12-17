@@ -1,5 +1,6 @@
 """Disk cache for derived panels: style exposures, factor returns, betas, the cost model,
-liquidity ranks and the evaluator's forward-return rank indexes.
+liquidity ranks, the evaluator's forward-return rank indexes and the momentum and reversal
+factor returns (``mrfactors``).
 
 These are pure functions of the panel, the point-in-time fundamentals and the code that
 computes them, and they take about 20 s to build. Without this cache every ``veyra alpha
@@ -48,7 +49,7 @@ KEEP_SIGNATURES = 2
 # Ctx cache keys stored on disk: expensive and shared by every alpha (``fwdrank_``: the
 # evaluator's forward-return rank indexes, built by ``ops.forward_rank_index``)
 PERSIST_PREFIXES = ("style_", "factor_returns", "beta", "log_mcap", "cost_", "fwdrank_",
-                    "liq_rank")  # fmt: skip
+                    "liq_rank", "mrfactor_")  # fmt: skip
 CODE_MODULES = (
     "veyra.research.ops",
     "veyra.research.risk",
@@ -56,6 +57,7 @@ CODE_MODULES = (
     "veyra.research.panel",
     "veyra.research.fund",
     "veyra.research.costs",
+    "veyra.research.mrfactors",
 )
 _PANEL_FIELDS = (
     "dates", "ret", "dv", "member", "primary", "sic2", "suspect", "close", "div", "split",
