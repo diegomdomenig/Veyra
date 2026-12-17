@@ -112,7 +112,10 @@ CLASSES = ("merger", "performance", "continued", "voluntary", "forced_stable", "
 # conversion of the line keeps 0; a clear failure (fraud, a forced delisting in distress) gets
 # the performance return of its exchange; a forced delisting for missed filings at a stable
 # price, trading on OTC, is ``forced_stable`` (0; user, 2026-12-17). 58 merger, 13 voluntary,
-# 6 continued, 3 forced_stable, 2 performance, 1 left inconclusive (0). Review:
+# 6 continued, 3 forced_stable, 2 performance, 1 left inconclusive (0). Two of the continued,
+# TSAI -> ACIW (2007-07-24) and QSII -> NXGN (2018-09-07), are no longer listed: the identity
+# rebuild joins them (``identity.MANUAL_LINKS``), so they are not stops and an override would
+# match nothing (81 rows, 4 continued). Review:
 # ``docs/alpha_research/data_fixes/delistings_review.csv``. Applied after ``classify`` and
 # ``by_name``, matched on (security_id, last_date) through ``identity.resolve_ids``; they win.
 # (security_id, ticker, last bar, class, dlret, reason).
@@ -138,7 +141,6 @@ DELISTING_OVERRIDES: tuple[tuple[str, str, str, str, float, str], ...] = (
     ("AGR.A@2004-01-02", "AGR", "2007-03-30", "merger", 0.0, "Agere Systems merged into LSI"),
     ("PBCT@2004-01-02", "PBCT", "2007-04-13", "continued", 0.0, "People's Bank second-step conversion into People's United Financial (CIK 1378946)"),
     ("HYSL@2004-01-02", "HYSL", "2007-04-19", "merger", 0.0, "Hyperion Solutions bought by Oracle for cash; price pinned at 52"),
-    ("TSAI@2004-01-02", "TSAI", "2007-07-24", "continued", 0.0, "Transaction Systems Architects renamed ACI Worldwide (ACIW); identity.MANUAL_LINKS joins them"),
     ("ASPV@2005-03-04", "ASPV", "2008-01-03", "merger", 0.0, "Aspreva bought by Galenica for cash; price flat"),
     ("AXCA@2004-01-02", "AXCA", "2008-02-25", "merger", 0.0, "Axcan Pharma bought by TPG for cash; price flat"),
     ("BFAM@2004-01-02", "BFAM", "2008-05-28", "merger", 0.0, "Bright Horizons bought by Bain Capital for cash; price flat"),
@@ -181,7 +183,6 @@ DELISTING_OVERRIDES: tuple[tuple[str, str, str, str, float, str], ...] = (
     ("NDRM@2014-11-14", "NDRM", "2017-10-17", "merger", 0.0, "NeuroDerm bought by Mitsubishi Tanabe for cash; price pinned"),
     ("ABER@2004-01-02", "DDC", "2017-11-01", "merger", 0.0, "Dominion Diamond bought by the Washington Companies for cash; price pinned"),
     ("AGU@2004-01-02", "AGU", "2017-12-29", "merger", 0.0, "Agrium merged with PotashCorp into Nutrien"),
-    ("QSII@2004-01-02", "QSII", "2018-09-07", "continued", 0.0, "Quality Systems renamed NextGen Healthcare (NXGN); identity.MANUAL_LINKS joins them"),
     ("SODA@2010-11-03", "SODA", "2018-12-04", "merger", 0.0, "SodaStream bought by PepsiCo for $144 cash; closed 143.68"),
     ("GG@2004-01-02", "GG", "2019-04-17", "merger", 0.0, "Goldcorp bought by Newmont (8-K 2.01 under Newmont)"),
     ("ATTU@2012-07-26", "ATTU", "2019-05-03", "merger", 0.0, "Attunity bought by Qlik for cash; price pinned"),

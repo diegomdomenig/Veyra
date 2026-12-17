@@ -313,7 +313,7 @@ def test_delisting_overrides_follow_recut(monkeypatch):
 
 def test_delisting_override_list_is_well_formed():
     t = delistings.overrides_table()
-    assert t.height == 83
+    assert t.height == 81  # the 83 reviewed less TSAI and QSII, joined by MANUAL_LINKS
     assert t.select("security_id", "last_date").n_unique() == t.height
     assert t["class"].is_in(list(delistings.CLASSES)).all()
     perf = t.filter(pl.col("class") == "performance")
@@ -344,3 +344,14 @@ def test_remap_ids_rekeys_a_cache_to_the_recut_map():
     ]
     assert out["x"].to_list() == [1, 2, 3, 4, 5] and out.columns == df.columns
     assert identity.remap_ids(df, _tmap(recut=True), _tmap(recut=True)).equals(df)
+
+
+def test_no_delisting_override_on_a_manual_link():
+    """A line ``identity.MANUAL_LINKS`` joins to its successor does not stop at the link, so
+    an override there would match nothing (``reviewed_not_found``)."""
+    t = delistings.overrides_table().with_columns(
+        pl.Series("ticker", [r[1] for r in delistings.DELISTING_OVERRIDES])
+    )
+    links = {(old, date.fromisoformat(last)) for old, last, *_ in identity.MANUAL_LINKS}
+    hits = [r for r in t.select("ticker", "last_date").iter_rows() if r in links]
+    assert hits == []
