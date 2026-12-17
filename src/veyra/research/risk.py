@@ -251,17 +251,19 @@ def _xs_regress(
 
 def neutralise(
     x: np.ndarray, ctx: Ctx, base: str = "industry", styles: tuple[str, ...] = NEUTRAL_STYLES,
-    first_row: int = 0, lag: int | None = None,
+    first_row: int = 0, lag: int | None = None, rows: slice | None = None,
 ) -> np.ndarray:  # fmt: skip
     """Residual of x after industry (``base="industry"``) or market means and the styles,
     from ``max(ctx.start_row, first_row)`` on (NaN before). The styles are the exposures
     known when row t's weight is decided: ``lag`` sessions old (default ``ctx.style_lag``,
-    1 on the close panel, so the close of t never enters the weights of t)."""
+    1 on the close panel, so the close of t never enters the weights of t). With ``rows``
+    (a slice of the panel's rows), ``x`` holds only those rows, and so does the result."""
     lag = ctx.style_lag if lag is None else lag
-    m = ctx.univ & np.isfinite(x)
-    groups = ctx.sic if base == "industry" else None
-    X = [exposure(ctx, s, lag) for s in styles]
-    return _xs_regress(x, X, m, groups, max(ctx.start_row, first_row))[1]
+    sl = slice(0, x.shape[0]) if rows is None else rows
+    m = ctx.univ[sl] & np.isfinite(x)
+    groups = ctx.sic[sl] if base == "industry" else None
+    X = [exposure(ctx, s, lag)[sl] for s in styles]
+    return _xs_regress(x, X, m, groups, max(max(ctx.start_row, first_row) - sl.start, 0))[1]
 
 
 def factor_returns(ctx: Ctx) -> np.ndarray:

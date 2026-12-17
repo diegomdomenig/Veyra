@@ -236,7 +236,10 @@ def build_parser() -> argparse.ArgumentParser:
     asub.add_parser("list", help="list registered alphas")
     ae = asub.add_parser("eval", help="evaluate alphas (default: all) and update the reports")
     ae.add_argument("names", nargs="*", help="alpha names (default: every registered alpha)")
-    ae.add_argument("--workers", type=int, default=6)
+    ae.add_argument(
+        "--workers", type=int, default=None,
+        help="evaluation processes (default: the evaluation slots, VEYRA_EVAL_SLOTS)",
+    )  # fmt: skip
     ae.add_argument("--no-report", action="store_true", help="skip the library report")
     variant_help = (
         "a variant of every alpha instead of the default: 'vol' (volatility-scaled "

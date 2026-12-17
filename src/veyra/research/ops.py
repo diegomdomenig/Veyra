@@ -37,6 +37,8 @@ class RankIndex:
     ...) then costs one sort instead of one per set. Positions are stored in the smallest
     integer type that holds them (16 bits for the panel), so a kept index is small."""
 
+    BLOCK = 128  # rows per block in ``centred`` (cache-sized; the result does not depend on it)
+
     def __init__(self, x: np.ndarray):
         self.ok = np.isfinite(x)
         T, N = x.shape
@@ -53,6 +55,18 @@ class RankIndex:
         end1 = np.minimum.accumulate(np.where(last, pos, N - 1)[:, ::-1], axis=1)[:, ::-1] + 1
         small = np.min_scalar_type(N)
         self._order, self._start, self._end1 = (a.astype(small) for a in (order, start, end1))
+
+    @classmethod
+    def from_arrays(cls, ok: np.ndarray, packed: np.ndarray) -> RankIndex:
+        """An index from ``ok`` and ``packed()`` (e.g. memory-mapped from a disk cache)."""
+        r = cls.__new__(cls)
+        r.ok = ok
+        r._order, r._start, r._end1 = packed[0], packed[1], packed[2]
+        return r
+
+    def packed(self) -> np.ndarray:
+        """(3, T, N) order, run starts and run ends, for ``from_arrays``."""
+        return np.stack([self._order, self._start, self._end1])
 
     def _idx(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         return tuple(a.astype(np.intp) for a in (self._order, self._start, self._end1))
@@ -74,28 +88,98 @@ class RankIndex:
         out[~sub | np.broadcast_to(n < 2, sub.shape)] = np.nan
         return out
 
-    def centred(self, mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    def centred(
+        self, mask: np.ndarray | None = None, rows: slice | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
         """``2 * rank - (n - 1)`` over the names in ``mask`` (0 elsewhere), an exact integer
         proportional to the centred rank, and n per row. Enough for rank correlations, and
-        cheaper than ``rank``: no division and no NaN."""
-        sub = self.ok if mask is None else self.ok & mask
+        cheaper than ``rank``: no division and no NaN. With ``rows``, only those rows (and
+        ``mask`` holds just them). Computed in blocks of rows with flat indices: the same
+        integers as a whole-array computation, faster and with small temporaries."""
+        rows = slice(0, self.ok.shape[0]) if rows is None else rows
+        ok = self.ok[rows]
+        sub = ok if mask is None else ok & mask
         T, N = sub.shape
-        order, start, end1 = self._idx()
-        c = np.zeros((T, N + 1), dtype=np.int32)
-        np.cumsum(np.take_along_axis(sub, order, axis=1), axis=1, out=c[:, 1:])
-        n = c[:, -1:]
-        v = np.take_along_axis(c, start, axis=1) + np.take_along_axis(c, end1, axis=1)
         out = np.empty((T, N), dtype=np.int32)
-        np.put_along_axis(out, order, v - n, axis=1)
-        out[~sub] = 0
-        return out, n[:, 0]
+        n_out = np.empty(T, dtype=np.int32)
+        for lo in range(0, T, self.BLOCK):
+            hi = min(lo + self.BLOCK, T)
+            r, g = hi - lo, slice(rows.start + lo, rows.start + hi)
+            sb = sub[lo:hi]
+            order = self._order[g] + (np.arange(r, dtype=np.intp) * N)[:, None]
+            # c[i] = number of names in the set among the first i sorted positions
+            c = np.zeros((r, N + 1), dtype=np.int32)
+            np.cumsum(sb.ravel()[order], axis=1, out=c[:, 1:])
+            n = c[:, -1:]
+            off = (np.arange(r, dtype=np.intp) * (N + 1))[:, None]
+            cf = c.ravel()
+            v = cf[self._start[g] + off] + cf[self._end1[g] + off]
+            v -= n
+            o = out[lo:hi]
+            o.ravel()[order] = v
+            o[~sb] = 0
+            n_out[lo:hi] = n[:, 0]
+        return out, n_out
+
+
+class Packed:
+    """Each row's columns where ``mask`` is true, packed to the left: (T, W) arrays with W the
+    most names of any row. Cross-sectional work that only involves those names (ranks and rank
+    correlations over the universe) runs on about W instead of N columns. ``gather`` and
+    ``scatter`` move a (T, N) array to this layout and back; the column order within a row is
+    kept."""
+
+    def __init__(self, mask: np.ndarray):
+        T, N = mask.shape
+        self.N = N
+        self.n = mask.sum(axis=1)
+        W = int(self.n.max()) if T else 0
+        cols = np.argsort(~mask, axis=1, kind="stable")[:, :W]  # true columns first, in order
+        self.valid = np.arange(W)[None, :] < self.n[:, None]
+        self.cols = np.where(self.valid, cols, 0).astype(np.min_scalar_type(max(N - 1, 0)))
+
+    def rows(self, rows: slice) -> Packed:
+        """The layout of a block of rows."""
+        r = Packed.__new__(Packed)
+        r.N, r.n, r.valid, r.cols = self.N, self.n[rows], self.valid[rows], self.cols[rows]
+        return r
+
+    def gather(self, a: np.ndarray, fill=np.nan) -> np.ndarray:
+        """(T, W) values of the (T, N) array ``a`` at each row's packed columns, ``fill`` in the
+        padding."""
+        out = np.take_along_axis(a, self.cols.astype(np.intp), axis=1)
+        out[~self.valid] = fill
+        return out
+
+    def scatter(self, d: np.ndarray, fill=np.nan) -> np.ndarray:
+        """(T, N) array with ``d`` (T, W) at each row's packed columns, ``fill`` elsewhere."""
+        out = np.full((d.shape[0], self.N), fill, dtype=d.dtype)
+        r, c = np.nonzero(self.valid)
+        out[r, self.cols[r, c].astype(np.intp)] = d[r, c]
+        return out
+
+
+def forward_rank_index(
+    ret: np.ndarray, packed: Packed, rows: slice, k: int, last_row: int
+) -> RankIndex:
+    """``RankIndex`` of the k-session forward return ``ret[t + k]`` on ``rows``, in the
+    ``packed`` layout of those rows, NaN where t + k is past ``last_row`` (forward returns never
+    reach past the evaluated window)."""
+    T = ret.shape[0]
+    f = np.full((rows.stop - rows.start, ret.shape[1]), np.nan)
+    src = slice(rows.start + k, min(rows.stop + k, T))
+    f[: src.stop - src.start] = ret[src]
+    f[max(last_row - k + 1 - rows.start, 0) :] = np.nan
+    return RankIndex(packed.gather(f))
 
 
 def cs_demean(
-    x: np.ndarray, mask: np.ndarray | None = None, groups: np.ndarray | None = None
-) -> np.ndarray:
+    x: np.ndarray, mask: np.ndarray | None = None, groups: np.ndarray | None = None,
+    first_row: int = 0,
+) -> np.ndarray:  # fmt: skip
     """Subtract the row mean (or, with ``groups``, the mean of each group in the row). Names
-    in a group of one get 0."""
+    in a group of one get 0. With ``groups`` and ``first_row``, rows before ``first_row`` are
+    left NaN (not computed)."""
     ok = _valid(x, mask)
     out = np.where(ok, x, np.nan)
     if groups is None:
@@ -103,16 +187,30 @@ def cs_demean(
         mu = np.divide(np.where(ok, x, 0).sum(axis=1, keepdims=True), n, where=n > 0,
                        out=np.zeros((x.shape[0], 1)))  # fmt: skip
         return out - mu
-    for t in range(x.shape[0]):
-        o = ok[t]
-        if not o.any():
+    out[:first_row] = np.nan
+    # One bincount over every (row, group) of a block of rows. Each bin adds its names in
+    # column order from 0, as a per-row bincount does, so the means are the same to the bit.
+    T = x.shape[0]
+    for b0 in range(first_row, T, DEMEAN_BLOCK):
+        t, j = np.nonzero(ok[b0 : b0 + DEMEAN_BLOCK])
+        if not len(t):
             continue
-        g = groups[t, o].astype(np.int64)
-        g = g - g.min()
-        s = np.bincount(g, weights=x[t, o])
-        c = np.bincount(g)
-        out[t, o] = x[t, o] - s[g] / c[g]
+        t += b0
+        g = groups[t, j].astype(np.int64)
+        g -= g.min()
+        key = (t - b0) * (int(g.max()) + 1) + g
+        if int(key.max()) > 4 * len(key) + (1 << 20):  # sparse group codes: dense bin numbers
+            key = np.unique(key, return_inverse=True)[1]
+        v = x[t, j]
+        s = np.bincount(key, weights=v)
+        c = np.bincount(key)
+        out[t, j] = v - s[key] / c[key]
     return out
+
+
+# Rows per block in row-blocked loops. Small blocks keep temporaries small: large fresh
+# arrays cost a page fault per 4 KB on first touch, more than the arithmetic on them.
+DEMEAN_BLOCK = 8
 
 
 def cs_zscore(
@@ -172,8 +270,22 @@ def cs_neutralize(
 def cs_scale(x: np.ndarray, gross: float = 1.0) -> np.ndarray:
     """Scale each row so the absolute values sum to ``gross`` (NaN -> 0)."""
     v = np.nan_to_num(x)
-    s = np.abs(v).sum(axis=1, keepdims=True)
-    return np.divide(v * gross, s, out=np.zeros_like(v), where=s > 0)
+    T = v.shape[0]
+    if v.flags.c_contiguous:  # row sums of |v| without a (T, N) temporary
+        s = np.empty((T, 1))
+        for b0 in range(0, T, SCALE_BLOCK):
+            s[b0 : b0 + SCALE_BLOCK] = np.abs(v[b0 : b0 + SCALE_BLOCK]).sum(axis=1, keepdims=True)
+    else:  # (the memory order sets the order of the sums: kept as it was)
+        s = np.abs(v).sum(axis=1, keepdims=True)
+    if gross != 1.0:  # (v * 1.0 is v)
+        np.multiply(v, gross, out=v)
+    pos = s > 0
+    np.divide(v, s, out=v, where=pos)
+    v[~pos[:, 0]] = 0.0
+    return v
+
+
+SCALE_BLOCK = 64
 
 
 # --------------------------------------------------------------------------- time series
@@ -327,36 +439,53 @@ def ts_topk_mean(x: np.ndarray, w: int, k: int, largest: bool = True) -> np.ndar
 
 
 def ewm(x: np.ndarray, halflife: float, min_periods: int = 1,
-        max_gap: int | None = None) -> np.ndarray:  # fmt: skip
+        max_gap: int | None = None, rows: slice | None = None) -> np.ndarray:  # fmt: skip
     """Exponentially weighted mean down each column; missing values are skipped (they do not
     decay the weights), so by default the last mean is carried through gaps of any length.
 
     ``max_gap``: after more than ``max_gap`` rows without data a column's output is NaN, and
     its history is dropped (the next value starts a new mean). Use it for signals that can
     lose their input, e.g. a peer mean of a name whose peers drop out (``max_gap=0``: output
-    only on rows with data)."""
+    only on rows with data).
+
+    ``rows``: return only these rows (the mean still runs over every earlier row; later rows
+    are not read)."""
+    rows = slice(0, x.shape[0]) if rows is None else rows
     if halflife <= 0:
-        return x.astype(np.float64).copy()  # no smoothing, nothing carried
+        return x[rows].astype(np.float64)  # no smoothing, nothing carried (a copy)
     a = 1.0 - 0.5 ** (1.0 / halflife)
-    T, N = x.shape
-    out = np.full((T, N), np.nan)
+    b = 1 - a
+    N = x.shape[1]
+    r0 = rows.start
+    out = np.full((rows.stop - r0, N), np.nan)
     num = np.zeros(N)
     den = np.zeros(N)
     cnt = np.zeros(N)
     last = np.full(N, -(10**9))
-    for t in range(T):
+    cur = np.full(N, np.nan)  # the mean as of the last row with data
+    for t in range(rows.stop):
         ok = np.isfinite(x[t])
-        if max_gap is not None:
-            fresh = ok & (t - last - 1 > max_gap)
-            num[fresh] = den[fresh] = cnt[fresh] = 0.0
-            last[ok] = t
-        num[ok] = (1 - a) * num[ok] + a * x[t, ok]
-        den[ok] = (1 - a) * den[ok] + a
-        cnt[ok] += 1
-        with np.errstate(invalid="ignore", divide="ignore"):
-            out[t] = np.where(cnt >= min_periods, num / den, np.nan)
-        if max_gap is not None:
-            out[t, t - last > max_gap] = np.nan
+        if ok.any():  # a row without data changes no mean
+            if max_gap is not None:
+                fresh = ok & (t - last - 1 > max_gap)
+                if fresh.any():
+                    num[fresh] = den[fresh] = cnt[fresh] = 0.0
+                last[ok] = t
+            num = np.where(ok, b * num + a * x[t], num)
+            den = np.where(ok, b * den + a, den)
+            cnt += ok
+            if t >= r0:
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    cur = np.where(cnt >= min_periods, num / den, np.nan)
+            else:
+                cur = None  # computed when first needed
+        if t >= r0:
+            if cur is None:
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    cur = np.where(cnt >= min_periods, num / den, np.nan)
+            out[t - r0] = cur
+            if max_gap is not None:
+                out[t - r0, t - last > max_gap] = np.nan
     return out
 
 

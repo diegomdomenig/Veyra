@@ -131,3 +131,202 @@ def test_ewm_max_gap():
     assert np.isnan(ops.ewm(x, 2, max_gap=0)[2, 0])
     y = np.array([[1.0, np.nan, 2.0]]).T
     assert np.array_equal(ops.ewm(y, 3, max_gap=5), ops.ewm(y, 3))  # short gaps unchanged
+
+
+# --------------------------------------------------------------------------- 2026-12-17 speed-ups
+# Each change must give the same numbers to the bit as the code it replaced.
+
+
+def _univ_panel(T: int = 260, N: int = 90, seed: int = 11):
+    """A synthetic panel whose universe changes over time (about half the names a day)."""
+    rng = np.random.default_rng(seed)
+    p = _panel(T=T, N=N)
+    univ = rng.random((T, N)) < 0.5
+    univ[:, :40] = True  # enough names for the IC every day
+    p.member, p.primary = univ.copy(), univ.copy()
+    return p
+
+
+def test_packed_layout_round_trips_and_ranks_the_same():
+    rng = np.random.default_rng(1)
+    x = _messy(3, T=50, N=60)
+    m = rng.random(x.shape) < 0.6
+    P = ops.Packed(m)
+    assert P.cols.shape[1] == m.sum(axis=1).max()
+    np.testing.assert_array_equal(P.scatter(P.gather(x)), np.where(m, x, np.nan))
+    ranked = P.scatter(ops.cs_rank(P.gather(x), P.gather(m, False)))
+    np.testing.assert_array_equal(ranked, ops.cs_rank(x, m))
+    # centred ranks in blocks of rows, packed or not, are the same integers
+    R, Rp = ops.RankIndex(x), ops.RankIndex(P.gather(x))
+    full, n_full = R.centred(m)
+    for block in (1, 7, 128):
+        Rp.BLOCK = block
+        c, n = Rp.centred(P.gather(m, False))
+        np.testing.assert_array_equal(P.scatter(c, 0), np.where(m, full, 0))
+        np.testing.assert_array_equal(n, n_full)
+    c, n = R.centred(m[10:20], rows=slice(10, 20))
+    np.testing.assert_array_equal(c, full[10:20])
+
+
+def test_forward_rank_index_matches_the_full_one():
+    p = _univ_panel()
+    rows, last = slice(30, 200), 180
+    P = ops.Packed(p.primary).rows(rows)
+    for k in (1, 5, 20):
+        idx = ops.forward_rank_index(p.ret, P, rows, k, last)
+        f = evaluate._forward(p.ret, k, last)[rows]
+        ref = ops.RankIndex(P.gather(f))
+        np.testing.assert_array_equal(idx.ok, ref.ok)
+        np.testing.assert_array_equal(idx.packed(), ref.packed())
+        again = ops.RankIndex.from_arrays(idx.ok, idx.packed())
+        np.testing.assert_array_equal(again.centred()[0], ref.centred()[0])
+
+
+def test_packed_ic_equals_full_width_ic():
+    p = _univ_panel()
+    ctx = Ctx(p, fund=_fund(p))
+    rng = np.random.default_rng(2)
+    x = evaluate.prepare(rng.normal(size=p.ret.shape), ctx, "industry")
+    rows, last = slice(30, 200), 199
+    P = evaluate.univ_packed(ctx).rows(rows)
+    full = evaluate.rank_ic(x[rows], evaluate._forward(p.ret, 1, last)[rows])
+    fi = evaluate._forward_ranked(ctx, 1, rows, last)
+    packed = evaluate.rank_ic(P.gather(x[rows]), None, fwd_index=fi)
+    np.testing.assert_array_equal(packed, full)
+    raw = np.where(rng.random(p.ret.shape) < 0.2, rng.normal(size=p.ret.shape), 0.0)
+    xs = evaluate.prepare(raw, ctx, "industry")
+    xw = xs[rows]
+    a = evaluate.sparse_stats(
+        raw,
+        xw,
+        ops.RankIndex(xw),
+        ctx,
+        rows,
+        evaluate._forward_ranked(ctx, 1, rows, last, packed=False),
+    )
+    xp = P.gather(xw)
+    b = evaluate.sparse_stats(raw, xp, ops.RankIndex(xp), ctx, rows, fi, P)
+    assert a == b
+
+
+def test_backtest_shared_buffers_match_a_plain_run():
+    rng = np.random.default_rng(4)
+    T, N = 120, 40
+    ret = np.where(rng.random((T, N)) < 0.9, rng.normal(0, 0.02, (T, N)), np.nan)
+    ret = np.asfortranarray(ret)  # the panel's order
+    w = ops.cs_scale(rng.normal(size=(T, N)))
+    sus = rng.random((T, N)) < 0.05
+    dates = np.datetime64("2015-01-01", "D") + np.arange(T)
+    spread, impact = rng.random((T, N)) * 1e-3, rng.random((T, N)) * 1e-6
+    shared = {"returns": backtest.prepare_returns(ret), "work": backtest.workspace((T, N))}
+    for kw in ({}, {"lag": 1}, {"suspect": sus}, {"spread": spread, "impact": impact}):
+        for weights in (w, np.asfortranarray(w)):
+            a = backtest._run_reference(weights, ret, dates, kw.get("cost_bps", 5.0), 50.0,
+                                        kw.get("lag", 0), kw.get("suspect"), kw.get("spread"),
+                                        kw.get("impact"), 100e6)  # fmt: skip
+            for extra in ({}, shared):
+                b = backtest.run(weights, ret, dates, **kw, **extra)
+                for k in ("net", "gross", "cost", "turnover", "long", "short", "n_long",
+                          "suspect_pnl"):  # fmt: skip
+                    np.testing.assert_array_equal(getattr(b, k), getattr(a, k))
+
+
+def test_ewm_rows_and_weights_rows_match_the_full_arrays():
+    p = _univ_panel()
+    ctx = Ctx(p, fund=_fund(p), start_row=20)
+    x = evaluate.prepare(np.random.default_rng(5).normal(size=p.ret.shape), ctx, "industry")
+    rows = slice(60, 200)
+    for hl in (0, 2, 10):
+        np.testing.assert_array_equal(ops.ewm(x, hl, max_gap=3, rows=rows),
+                                      ops.ewm(x, hl, max_gap=3)[rows])  # fmt: skip
+    for neutral in ("industry", "market", "industry+style"):
+        for scale in ("rank", "vol"):
+            full = evaluate.weights(x, ctx, neutral, 5, scale, first_row=rows.start)[rows]
+            part = evaluate.weights(x, ctx, neutral, 5, scale, first_row=rows.start, rows=rows)
+            np.testing.assert_array_equal(part, full)
+
+
+def test_scores_are_stored_compactly_and_read_back(tmp_path):
+    from veyra.research import combine, library
+
+    p = _univ_panel()
+    ctx = Ctx(p, fund=_fund(p), start_row=25)
+    x = evaluate.prepare(np.random.default_rng(6).normal(size=p.ret.shape), ctx, "industry+style")
+    library.save_score("a", x, ctx, tmp_path)
+    assert not (tmp_path / "a.npy").exists()
+    want = x.astype(np.float32)
+    want[:25] = np.nan
+    np.testing.assert_array_equal(library.load_score("a", scores_dir=tmp_path), want)
+    np.testing.assert_array_equal(library.load_score("a", slice(10, 90), tmp_path), want[10:90])
+    np.testing.assert_array_equal(library.load_score("a", slice(40, 41), tmp_path), want[40:41])
+    np.save(tmp_path / "b.npy", x.astype(np.float32))  # the old format still reads
+    np.testing.assert_array_equal(library.load_score("b", slice(30, 60), tmp_path),
+                                  x[30:60].astype(np.float32))  # fmt: skip
+    za = combine.load_scores(["a", "b"], ctx.univ, 30, 120, tmp_path)
+    np.testing.assert_array_equal(za[0], za[1])
+    with pytest.raises(FileNotFoundError):
+        library.load_score("c", scores_dir=tmp_path)
+
+
+def test_batches_keep_ideas_together_and_contiguous(monkeypatch):
+    from veyra.research import library
+
+    names = [f"i{i // 3}__v{i % 3}" for i in range(14)]
+    monkeypatch.setattr(library, "idea_of", lambda n: n.split("__")[0])
+    for k in (1, 2, 3, 5, 20):
+        bs = library.batches(names, k)
+        assert [n for b in bs for n in b] == names and len(bs) <= k
+        for b in bs[1:]:
+            assert b[0].endswith("__v0")  # a batch starts at the first alpha of an idea
+
+
+def test_evict_keeps_shared_panels():
+    p = _panel(T=50, N=10)
+    ctx = Ctx(p)
+    _ = ctx.lr, ctx.liq_rank(63)
+    keep = ctx.cached_keys()
+    ctx.get("dx_px_idea_w5", lambda: np.zeros(3))
+    ctx.get("vol63", lambda: np.zeros(3))
+    ctx.get("fwdrank_1_0_10_9_ok", lambda: np.zeros(3))
+    ctx.evict(keep)
+    assert {"lr", "vol63", "fwdrank_1_0_10_9_ok", "liq_rank63"} <= ctx.cached_keys()
+    assert "dx_px_idea_w5" not in ctx.cached_keys()
+
+
+def test_panel_file_is_memory_mapped_read_only(tmp_path):
+    from veyra.research import panel
+
+    p = _panel(T=30, N=8)
+    path = tmp_path / "p.npz"
+    panel.save(p, path)
+    q = panel.load_file(path)
+    for k in ("ret", "dv", "member", "sic2", "close", "dates"):
+        np.testing.assert_array_equal(getattr(q, k), getattr(p, k))
+        assert not getattr(q, k).flags.writeable
+    with pytest.raises(ValueError):
+        q.ret[0, 0] = 1.0
+    assert q.ids == p.ids
+
+
+def test_each_alpha_is_recorded_as_it_finishes_and_failures_are_skipped(monkeypatch):
+    from veyra.research import library
+
+    p = _panel(T=30, N=5)
+    ctx = Ctx(p)
+    recorded, evicted = [], []
+    monkeypatch.setattr(library, "_setup", lambda: (p, ctx, {}))
+    monkeypatch.setattr(library, "idea_of", lambda n: n[0])
+    monkeypatch.setattr(ctx, "evict", lambda keep: evicted.append(1))
+
+    def work(name, window, v, two_way):
+        if name == "b2":
+            raise RuntimeError("broken alpha")
+        return f"ev_{name}"
+
+    monkeypatch.setattr(library, "_work", work)
+    monkeypatch.setattr(library.evaluate, "record", lambda ev: recorded.append(ev))
+    monkeypatch.setattr(library, "write_tearsheet", lambda ev: None)
+    out = library._evaluate_batch(["a1", "b1", "b2", "b3"], "ex", None, None)
+    assert recorded == ["ev_a1", "ev_b1", "ev_b3"]  # recorded one by one, b2 skipped
+    assert [n for n, ev, err in out if err] == ["b2"]
+    assert len(evicted) >= 2  # after each idea
