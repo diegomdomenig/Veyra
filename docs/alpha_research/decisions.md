@@ -106,3 +106,15 @@ Settled with the owner after the ideation round (2026-12-16). Implementing agent
   - EWMA smoothing through gaps;
   - the small items.
   The pilot alphas are re-run on the fixed data afterwards.
+
+## 11. After the pilot (2026-12-16)
+
+- Every evaluation also reports the alpha's Sharpe after removing its exposure to momentum and short-term reversal factor returns (an extra column), so momentum-like ideas can be judged on what they add. The two headline neutralisations are unchanged.
+- Harness and guide changes approved:
+  - results recorded per alpha as it finishes;
+  - attribution by name, side, size and year;
+  - half-lives 40 and 60;
+  - the gross headline taken at the best-gross half-life;
+  - clearer timing, conditioning, `cf` and scratch rules in `implementation.md`;
+  - each catalogue's data readiness checked before it is assigned.
+- Overnight 2026-12-16/17: audit fixes, setup fixes and identical-result speed changes; then the three pilots re-run on fixed data; then more price-only theses, one or two at a time, keeping about 2 GB of memory free.
