@@ -145,8 +145,8 @@ def run(
     them. ``two_way`` also evaluates the other neutralisation (``evaluate.neutral_pair``);
     None leaves it to ``evaluate.two_way_default`` (``r2_`` alphas and style theses), so
     re-evaluating the old library costs one evaluation per alpha unless asked."""
-    if window != "is":
-        raise PermissionError("alphas are evaluated in-sample only")
+    if window not in ("is", "ex", "cf"):
+        raise PermissionError("alphas are evaluated in-sample only (is, ex or cf)")
     names = names if names else sorted(REGISTRY)
     for n in names:
         get(n)

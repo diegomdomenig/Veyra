@@ -42,7 +42,12 @@ IS_END = SEALED_END
 # no longer a window, so nothing can run on it.
 PH_START = date(2020, 1, 2)
 PH_END = date(2021, 12, 31)
-WINDOWS = {"is": (IS_START, IS_END)}
+# Round-2 alpha implementation (decision 9, 2026-12-16): agents explore on "ex" (2012-2021)
+# and check their chosen expressions on "cf" (2022-2023). Every "cf" evaluation is recorded
+# in the registry (summary_cf.parquet), which is the log of confirmation views.
+EX_END = date(2021, 12, 31)
+CF_START = date(2022, 1, 3)
+WINDOWS = {"is": (IS_START, IS_END), "ex": (IS_START, EX_END), "cf": (CF_START, IS_END)}
 if config.HOLDOUT_OPEN:
     WINDOWS["ho"] = (HOLDOUT_START, DEV_END)  # holdout: strategy test runs only, logged
 

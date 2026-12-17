@@ -102,6 +102,9 @@ FILE_TAGS: dict[str, tuple[str, ...]] = {
     "dx/fn_fund2.py": ("fu",), "dx/fn_geo.py": ("fu", "ma"), "dx/fn_misc.py": ("al",),
     "dx/fn_text.py": ("fl",), "dx/px_calendar.py": ("px",), "dx/px_factor.py": ("px",),
     "dx/px_followup.py": ("in",), "dx/px_intraday.py": ("in",), "dx/px_price.py": ("px",),
+    # round 2: one module per catalogue (docs/alpha_research/implementation.md)
+    "r2/px_momentum.py": ("px",), "r2/px_risk.py": ("px",), "r2/px_short.py": ("px", "in"),
+    "r2/px_stat_arb.py": ("px", "in"), "r2/links_comovement.py": ("lk", "px"),
     "dx/px_round3.py": ("in",), "dx/px_vol.py": ("px",), "dx/tx_llm.py": ("fl", "ll"),
 }  # fmt: skip
 

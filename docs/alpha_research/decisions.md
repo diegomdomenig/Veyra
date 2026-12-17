@@ -83,3 +83,26 @@ Settled with the owner after the ideation round (2026-12-16). Implementing agent
 
 - `lobbying.quarterly()` no longer adds a client's in-house expense report to its outside firms' income reports: the in-house figure already includes those fees. `amount` is the larger of the two, and both parts are kept (`inhouse_amount`, `outside_amount`).
 - The old sum overstated the 2012-2023 total by 27%, and by a median 36% where both kinds of report exist. No alpha used it.
+
+## 9. Implementation windows and process (2026-12-16)
+
+- Agents explore on **2012-2021** (window `ex`) and check the expressions they pick on **2022-2023** (window `cf`). Every `cf` evaluation is recorded in the registry (`summary_cf.parquet`): that file is the log of confirmation views. `is` (2012-2023) stays available. 2024+ is untouched.
+- A thesis gets many distinct expressions, explored with judgement, not a fixed grid: see `implementation.md`. No thesis is dropped because one expression failed, and no alpha is dropped on a threshold; the user judges.
+- Pilot first (2026-12-16): three theses from the price catalogues, reviewed with the user before scaling up. The pilot ran before the correctness and speed audits reported back; its numbers are re-run if the audits change anything.
+
+## 10. Returns of stocks that stop trading (2026-12-16)
+
+- A held stock whose bars stop gets a delisting return on its first missing session instead of 0 forever.
+- Mergers and acquisitions (an SEC completed-acquisition 8-K, item 2.01, on the target, or a cash or stock deal) get 0: the last close is close to the deal value.
+- Performance delistings (bankruptcy, item 1.03; exchange delisting, Form 25 or item 3.01 without a merger; or a collapse before the last bar) get the standard academic estimates: about -30% for NYSE or NYSE American listings and -55% for Nasdaq.
+- Unclassified stops get 0 and are listed for review.
+- Audit findings fixed overnight 2026-12-16/17 (user's go-ahead):
+  - the leak-test hole through `q_1530`;
+  - delisting returns;
+  - corporate-action errors in clean returns;
+  - style exposures delayed one session;
+  - cache staleness keys;
+  - the trial hash;
+  - EWMA smoothing through gaps;
+  - the small items.
+  The pilot alphas are re-run on the fixed data afterwards.

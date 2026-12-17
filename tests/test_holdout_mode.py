@@ -24,7 +24,7 @@ def _run(env_extra: dict) -> subprocess.CompletedProcess:
 def test_sealed_by_default():
     r = _run({})
     assert r.returncode == 0, r.stderr
-    assert r.stdout.split() == ["False", "2023-12-31", "2023-11-30", "2024-01-01", "['is']",
+    assert r.stdout.split() == ["False", "2023-12-31", "2023-11-30", "2024-01-01", "['cf',", "'ex',", "'is']",
                                 "reports", "2024", "parts_holdout", "2000"]  # fmt: skip
 
 
@@ -36,5 +36,5 @@ def test_open_needs_its_own_data_root():
 def test_open_moves_the_panel_end_the_guard_and_the_reports(tmp_path):
     r = _run({"VEYRA_HOLDOUT": "open", "VEYRA_DATA_DIR": str(tmp_path)})
     assert r.returncode == 0, r.stderr
-    assert r.stdout.split() == ["True", "2026-12-31", "2026-11-30", "2027-01-01", "['ho',",
-                                "'is']", "holdout", "2024", "parts_holdout", "2000"]  # fmt: skip
+    assert r.stdout.split() == ["True", "2026-12-31", "2026-11-30", "2027-01-01", "['cf',",
+                                "'ex',", "'ho',", "'is']", "holdout", "2024", "parts_holdout", "2000"]  # fmt: skip
