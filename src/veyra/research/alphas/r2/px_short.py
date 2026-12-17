@@ -454,3 +454,247 @@ def _v2o_rank_held(p, c):
     z, l_ = _zgap(p, c), xl_now(p, c)
     g = c.rank(np.where(np.sign(l_) == np.sign(z), -_cl(z), np.where(np.isfinite(z), 0.0, np.nan)))
     return a + g
+
+
+# --------------------------------------------------------------------------- PS6
+# PS6 ``rev_ex_jump``: revert the ordinary days, follow the jump days. Report:
+# docs/alpha_research/reports/px_short/PS6.md. Bars d = t-1 ... t-k (full daily bars, so
+# every series is delayed one row); the ``__1530`` variants add the partial day t, cut at
+# 15:30. z(d) = clip(x(d)/sigma(d), +-6) with sigma(d) the std of x over d-63 .. d-1.
+# av(d) = ln dv(d) minus its mean over d-63 .. d-1 (at least 40; the mean of log dollar
+# volume stands in for the log of the catalogue's median ADV), minus the cross-sectional
+# median over members on d. A jump day has |z| > thr and av > avthr.
+
+
+def _ps6(suffix: str, desc: str, horizon: str = "3-5d", **kw):
+    return alpha(f"r2_ps6_rev_ex_jump{suffix}", FAMILY, "PS6", desc, horizon=horizon, **kw)
+
+
+def ps6_z1(p, c: Ctx) -> np.ndarray:
+    """z(t-1) on row t: x(t-1)/sigma(t-1), clipped at +-6."""
+    return c.get("r2ps6_z1", lambda: _cl(_div(x_prev(p, c), sig(p, c))))
+
+
+def ps6_av1(p, c: Ctx) -> np.ndarray:
+    """av(t-1) on row t: abnormal full-day dollar volume of t-1 against its own 63-session
+    norm, minus the cross-sectional median over members."""
+
+    def f():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ld = np.log(p.dv.astype(np.float64))
+        ld = np.where(np.isfinite(ld), ld, np.nan)
+        a = ld - ops.delay(ops.ts_mean(ld, 63, 40), 1)
+        a = np.where(p.member, a, np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(a, axis=1)
+        return ops.delay(a - med[:, None], 1)
+
+    return c.get("r2ps6_av1", f)
+
+
+def ps6_z0(p, c: Ctx) -> np.ndarray:
+    """z of the partial day t on row t: industry-relative close(t-1) -> 15:30(t) move over
+    sigma(t) (std of x over t-63 .. t-1), clipped at +-6."""
+
+    def f():
+        s0 = ops.ts_std(x_prev(p, c), 63, 40)
+        return _cl(_div(xon_now(p, c) + xl_now(p, c), s0))
+
+    return c.get("r2ps6_z0", f)
+
+
+def ps6_days(p, c: Ctx, k: int, now: bool = False) -> list[tuple[np.ndarray, np.ndarray]]:
+    """(z, av) of the k most recent days, newest first: t-1 ... t-k, or with ``now`` the
+    partial day t (09:30-15:30 volume against its own norm) followed by t-1 ... t-k+1."""
+    z1, a1 = ps6_z1(p, c), ps6_av1(p, c)
+    if now:
+        out = [(ps6_z0(p, c), av1530(p, c))]
+        return out + [(ops.delay(z1, j), ops.delay(a1, j)) for j in range(k - 1)]
+    return [(ops.delay(z1, j), ops.delay(a1, j)) for j in range(k)]
+
+
+def ps6_parts(
+    p, c: Ctx, k: int = 5, thr: float = 3.0, avthr: float | None = 0.7, now: bool = False,
+    vol_side: str = "loud", split_today: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
+    """(D, Jmp, n_jumps): D = sum of z over ordinary days, Jmp = sum of z over jump days,
+    n_jumps their count. ``avthr`` None drops the volume condition; ``vol_side`` "quiet"
+    flips it (jumps with av <= avthr). ``split_today`` False (with ``now``) counts the
+    partial day t as ordinary whatever its size and volume. D is NaN when the newest day is missing or fewer
+    than k-1 days are valid; missing older days count 0."""
+    days = ps6_days(p, c, k, now)
+    D = np.zeros(days[0][0].shape)
+    J = np.zeros_like(D)
+    nj = np.zeros_like(D)
+    nv = np.zeros_like(D)
+    for i, (z, a) in enumerate(days):
+        ok = np.isfinite(z)
+        big = ok & (np.abs(z) > thr)
+        if now and i == 0 and not split_today:
+            big &= False
+        if avthr is not None:
+            with np.errstate(invalid="ignore"):
+                big &= (a > avthr) if vol_side == "loud" else (a <= avthr)
+        D += np.where(ok & ~big, z, 0.0)
+        J += np.where(big, z, 0.0)
+        nj += big
+        nv += ok
+    bad = ~np.isfinite(days[0][0]) | (nv < k - 1)
+    D[bad] = np.nan
+    J[bad] = np.nan
+    nj[bad] = np.nan
+    return D, J, nj
+
+
+def _ps6_score(k=5, gamma=0.5, thr=3.0, avthr=0.7, now=False, split_today=True):
+    def fn(p, c):
+        D, J, _ = ps6_parts(p, c, k, thr, avthr, now, split_today=split_today)
+        return -D / np.sqrt(k) + gamma * J
+
+    return fn
+
+
+def _ps6_jmp(k=5, thr=3.0, avthr=0.7, vol_side="loud"):
+    """Jump term alone, held where the stock had at least one jump in the window."""
+
+    def fn(p, c):
+        _, J, nj = ps6_parts(p, c, k, thr, avthr, vol_side=vol_side)
+        with np.errstate(invalid="ignore"):
+            return ops.gate(J, nj > 0)
+
+    return fn
+
+
+_ps6(
+    "",
+    "Minus the sum of z over ordinary days of the last 5 (over sqrt 5) plus 0.5 x the sum "
+    "of z over jump days (|z| > 3 on dollar volume > 2x norm): catalogue main",
+)(_ps6_score())
+_ps6("__g0", "PS6 with gamma = 0: reversal of the ordinary days only, jump days ignored")(
+    _ps6_score(gamma=0.0)
+)
+_ps6("__g1", "PS6 with gamma = 1: follow jump days at full weight")(_ps6_score(gamma=1.0))
+_ps6(
+    "__gm05",
+    "PS6 with gamma = -0.5: jump days revert too (PS3 found loud gaps revert more)",
+)(_ps6_score(gamma=-0.5))
+_ps6("__novol", "PS6 main without the volume condition (jumps = |z| > 3 alone)")(
+    _ps6_score(avthr=None)
+)
+_ps6("__t25", "PS6 main with jump threshold |z| > 2.5")(_ps6_score(thr=2.5))
+_ps6("__t4", "PS6 main with jump threshold |z| > 4")(_ps6_score(thr=4.0))
+_ps6("__k10", "PS6 main over the last 10 days", horizon="5-10d")(_ps6_score(k=10))
+_ps6(
+    "__1530",
+    "PS6 main on the 15:30 panel: day t (close t-1 -> 15:30, 09:30-15:30 volume against its "
+    "own norm) and t-1 .. t-4",
+)(_ps6_score(now=True))
+
+
+@_ps6(
+    "__all",
+    "Benchmark: minus the sum of z over all of the last 5 days over sqrt 5 (PS6 without the "
+    "split, same per-day scaling)",
+)
+def _ps6_all(p, c):
+    D, J, _ = ps6_parts(p, c, 5)
+    return -(D + J) / np.sqrt(5)
+
+
+@_ps6(
+    "__z5",
+    "Benchmark: catalogue -Z_5, minus the 5-day residual move to t-1 over sigma(t-5)*sqrt 5, "
+    "clipped at +-6",
+)
+def _ps6_z5(p, c):
+    x = x_prev(p, c)
+    m = ops.ts_sum(x, 5, 4) + np.where(np.isfinite(x), 0.0, np.nan)
+    return -_cl(_div(m, ops.delay(sig(p, c), 4) * np.sqrt(5)))
+
+
+_ps6(
+    "__jmp",
+    "Jump term alone: + sum of z over jump days of the last 5, neutral for names without a "
+    "jump (does the heavy-volume jump drift or revert?)",
+    gated=True,
+)(_ps6_jmp())
+_ps6(
+    "__jmp_novol",
+    "Jump term alone without the volume condition (|z| > 3 on any volume), neutral elsewhere",
+    gated=True,
+)(_ps6_jmp(avthr=None))
+_ps6(
+    "__jmp_quiet",
+    "Jump term alone for quiet jumps (|z| > 3 on dollar volume at or below its norm), "
+    "neutral elsewhere: mirror of the volume condition",
+    gated=True,
+)(_ps6_jmp(avthr=0.0, vol_side="quiet"))
+
+
+@_ps6(
+    "__jmp21",
+    "Heavy-volume jumps of the last 21 days carried with linear decay, + z (drift over weeks, "
+    "as after news), neutral elsewhere",
+    horizon="2-4w",
+    gated=True,
+)
+def _ps6_jmp21(p, c):
+    z1, a1 = ps6_z1(p, c), ps6_av1(p, c)
+    s = np.zeros(z1.shape)
+    any_ = np.zeros(z1.shape, dtype=bool)
+    for j in range(21):
+        z, a = ops.delay(z1, j), ops.delay(a1, j)
+        with np.errstate(invalid="ignore"):
+            big = np.isfinite(z) & (np.abs(z) > 3.0) & (a > 0.7)
+        s += np.where(big, (1 - j / 21) * z, 0.0)
+        any_ |= big
+    return ops.gate(s, any_)
+
+
+# ---- batch 2: the 15:30 reading against its own benchmark, the volume condition, size
+
+
+@_ps6(
+    "__1530_all",
+    "Benchmark at the same timing as __1530: minus the sum of z over day t (to 15:30) and "
+    "t-1 .. t-4 over sqrt 5, no split",
+)
+def _ps6_1530_all(p, c):
+    D, J, _ = ps6_parts(p, c, 5, now=True)
+    return -(D + J) / np.sqrt(5)
+
+
+_ps6("__1530_g0", "__1530 with gamma = 0: jump days dropped, not followed")(
+    _ps6_score(gamma=0.0, now=True)
+)
+_ps6("__1530_g1", "__1530 with gamma = 1")(_ps6_score(gamma=1.0, now=True))
+_ps6("__1530_vol", "__1530 sized by volatility (scale='vol')", scale="vol")(_ps6_score(now=True))
+_ps6(
+    "__1530_old",
+    "__1530 with today's partial day always reverted (split only t-1 .. t-4): should a loud "
+    "jump of today be followed, or does it revert like PS3's loud gaps?",
+)(_ps6_score(now=True, split_today=False))
+_ps6("__av04", "PS6 main with the volume condition av > 0.4 (1.5x norm)")(_ps6_score(avthr=0.4))
+_ps6("__av1", "PS6 main with the volume condition av > 1.0 (2.7x norm)")(_ps6_score(avthr=1.0))
+_ps6("__g2", "PS6 main with gamma = 2 (is the gamma plateau still rising?)")(_ps6_score(gamma=2.0))
+
+
+@_ps6("__1530_top", "__1530 within the more liquid half (63-session dollar volume)", gated=True)
+def _ps6_1530_top(p, c):
+    return ops.gate(_ps6_score(now=True)(p, c), _half(p, c) >= 0)
+
+
+@_ps6("__1530_bot", "__1530 within the less liquid half", gated=True)
+def _ps6_1530_bot(p, c):
+    return ops.gate(_ps6_score(now=True)(p, c), _half(p, c) < 0)
+
+
+# ---- batch 3: the lookback at 15:30 (PS3 found k = 2-3 best for plain reversal)
+
+_ps6("__1530_k3", "__1530 over day t and t-1, t-2 (k = 3)", horizon="1-3d")(
+    _ps6_score(k=3, now=True)
+)
+_ps6("__1530_k10", "__1530 over day t and t-1 .. t-9 (k = 10)", horizon="5-10d")(
+    _ps6_score(k=10, now=True)
+)
