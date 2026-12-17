@@ -326,7 +326,8 @@ CIK_OVERRIDES: tuple[tuple[str, str | None, str], ...] = (
     # Securities that the identity re-cut (``identity.IDENTITY_BREAKS``) creates: their
     # segments carry another filer's CIK or none. No effect before the identity rebuild.
     ("CFSG@2007-07-16", "0001271940", "China Fire & Security Group; was none"),
-    ("FG@2017-12-01", "0001668428", "CF Corp, renamed FGL Holdings; was 0001585064 Fidelity & Guaranty Life"),
+    ("FG@2017-12-01", "0001668428", "CF Corp, renamed FGL Holdings; was 0001585064 Fidelity & Guaranty Life; no such id once the CFCO->FG link (identity.MANUAL_LINKS) is built"),
+    ("CFCO@2016-07-20", "0001668428", "CF Corp, renamed FGL Holdings (identity.MANUAL_LINKS CFCO->FG, 2017); its FG segment carries old FGL's 0001585064"),
     ("MR@2019-03-01", "0001600470", "Montage Resources (Eclipse Resources renamed); was none; no such id once the ECR->MR link (identity.MANUAL_LINKS) is built"),
     ("WAGE@2012-05-10", "0001158863", "WageWorks; was 0001350381 InnerWorkings"),
     ("WPT@2013-08-09", "0001574963", "World Point Terminals; was none"),

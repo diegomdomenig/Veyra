@@ -22,7 +22,12 @@ For each bar (security, date):
 - ``ret_unknown``: the bar exists but its return cannot be valued, so ``ret`` and
   ``ret_price`` are null (NaN in the panel) instead of a fake move: a corporate action whose
   other legs we have no price for (a reverse split with a spinoff or cash, a share exchange),
-  or an identity break (``identity_break``, see ``identity.IDENTITY_BREAKS``).
+  an identity break (``identity_break``, see ``identity.IDENTITY_BREAKS``), the first bar of
+  a spinoff's parent under its new ticker (``identity.PARENT_LINKS``) unless a spinoff factor
+  values it, or the first bar after a pause of more than ``MAX_GAP_SESSIONS`` sessions (a
+  move over months is not a daily return: a halt, a delisting and re-listing, a buyout and
+  re-IPO under one CIK). ``tr_index`` (and the panel's ``logp``) stays flat on such a bar:
+  the unknown move counts as zero, so no multi-day return built from it holds the fake move.
 
 Split records are checked against the raw prices (audit of 2026-12-16, ``_validate_splits``):
 a record dated a few bars away from the price change it describes is moved to that bar (BMI
@@ -77,6 +82,7 @@ SPLIT_REJECT_WITHOUT = math.log(1.5)  # ... on a day that is normal (<1.5x) with
 AUCTION_FIX = math.log(1.01)  # daily close this far from the closing-auction print is replaced
 AUCTION_FROM_YEAR = 2010  # auction prints are identified on >99% of sessions from 2010
 SUSPECT = math.log(5.0)  # unexplained moves beyond 5x either way are flagged ret_suspect
+MAX_GAP_SESSIONS = 30  # a bar more sessions than this after the previous one is ret_unknown
 # Split-record checks (``_validate_splits``). A Massive factor that leaves the day's move
 # beyond SPLIT_CHECK is looked for on a nearby bar (MOVE_BACK bars before to MOVE_AHEAD after)
 # whose raw move it cancels to within MOVE_TOL, that bar's raw move being at least MOVE_MIN;
@@ -92,10 +98,13 @@ MOVE_BACK, MOVE_AHEAD = 3, 15
 # Corporate actions that neither Massive nor the derived spinoff factors record, checked by hand
 # against our own prices. ``factor`` multiplies the bar's split factor (new shares per old, a
 # spinoff as (ex price + value distributed) / ex price). (security_id, bar date, factor, note).
+# DowDuPont's bars belong to DOW@2004-01-02 once the identity layer is rebuilt with the long-gap
+# rule (2026-12-17): Dow Chemical no longer runs on into Dow Inc's 2019 listing, so it links
+# into DowDuPont (one DWDP per Dow share, the price continuous) and on to DuPont (DD).
 MANUAL_FACTORS: tuple[tuple[str, str, float, str], ...] = (
-    ("DWDP@2017-09-01", "2019-04-02", (36.49 + 56.25 / 3) / 36.49,
+    ("DOW@2004-01-02", "2019-04-02", (36.49 + 56.25 / 3) / 36.49,
      "Dow Inc. spinoff, 1 DOW per 3 DWDP (DOW closed 56.25)"),
-    ("DWDP@2017-09-01", "2019-06-03", 1 + 24.81 / 76.1,
+    ("DOW@2004-01-02", "2019-06-03", 1 + 24.81 / 76.1,
      "Corteva spinoff, 1 CTVA per 3 DWDP (CTVA closed 24.81), on top of the 1:3 reverse split"),
     ("ASCA@2004-01-02", "2016-12-02", 0.334,
      "Envision Healthcare Holdings into AmSurg (Envision Healthcare Corp), 0.334 per share"),
@@ -214,18 +223,28 @@ def split_overrides(tmap: pl.DataFrame | None = None) -> pl.DataFrame:
 
 
 def unvalued_actions(tmap: pl.DataFrame | None = None) -> pl.DataFrame:
-    """``UNVALUED_ACTIONS`` and ``identity.IDENTITY_BREAKS`` as (security_id, date,
-    _unvalued, _identity_break). With ``tmap``, unvalued rows keyed to an id from before an
-    identity re-cut move to the current one, and breaks the ticker map already re-cuts are
-    dropped: the break bar is then the first bar of a new security."""
+    """``UNVALUED_ACTIONS``, ``identity.IDENTITY_BREAKS`` and the parent-link bars as
+    (security_id, date, _unvalued, _identity_break, _parent_link). With ``tmap``, unvalued
+    rows keyed to an id from before an identity re-cut move to the current one, breaks the
+    ticker map already re-cuts are dropped (the break bar is then the first bar of a new
+    security), and the first bar of each segment joined by ``identity.PARENT_LINKS``
+    (``link_reason`` "spinoff_parent") is a parent-link bar."""
     a = _flag_table(UNVALUED_ACTIONS, "_unvalued")
     b = _flag_table(identity.IDENTITY_BREAKS, "_identity_break")
+    c = _flag_table((), "_parent_link")
     if tmap is not None:
         a = identity.resolve_ids(a, tmap)
         b = b.join(identity.recut(tmap), on=["security_id", "date"], how="anti")
-    return a.join(b, on=["security_id", "date"], how="full", coalesce=True).with_columns(
-        pl.col("_unvalued").fill_null(False), pl.col("_identity_break").fill_null(False)
-    )
+        if "link_reason" in tmap.columns:
+            c = tmap.filter(pl.col("link_reason") == "spinoff_parent").select(
+                "security_id",
+                pl.col("start_date").alias("date"),
+                pl.lit(True).alias("_parent_link"),
+            )
+    flags = ["_unvalued", "_identity_break", "_parent_link"]
+    out = a.join(b, on=["security_id", "date"], how="full", coalesce=True)
+    out = out.join(c, on=["security_id", "date"], how="full", coalesce=True)
+    return out.with_columns([pl.col(f).fill_null(False) for f in flags])
 
 
 # Integer ratios only: fractional ratios (3:2, 5:2) are too easily confused with real moves
@@ -257,7 +276,12 @@ def load_bars() -> pl.DataFrame:
     missing = bars.filter(pl.col("security_id").is_null() | (pl.col("date") > pl.col("end_date")))
     if missing.height:
         raise RuntimeError(f"{missing.height} bars not covered by the ticker map; rebuild identity")
-    return bars.drop("start_date", "end_date").sort("security_id", "date")
+    # di: the session number, to measure pauses in trading (``MAX_GAP_SESSIONS``)
+    return (
+        bars.drop("start_date", "end_date")
+        .join(identity.load_calendar(), on="date", how="left")
+        .sort("security_id", "date")
+    )
 
 
 def _resolve_security(events: pl.DataFrame, tmap: pl.DataFrame) -> pl.DataFrame:
@@ -589,6 +613,9 @@ def _stats(df: pl.DataFrame) -> dict[str, int]:
         "split_overrides": df.filter(pl.col("split_override")).height,
         "ret_unknown": df.filter(pl.col("ret_unknown")).height,
         "identity_breaks": df.filter(pl.col("identity_break")).height,
+        "gap_unvalued": df.filter(pl.col("gap_unvalued")).height,
+        "parent_links": df.filter(pl.col("parent_link")).height,
+        "parent_links_unvalued": df.filter(pl.col("parent_link") & pl.col("ret_unknown")).height,
         "ret_suspect": df.filter(pl.col("ret_suspect")).height,
         "derived_spinoff_days": df.filter(pl.col("k_derived") != 1).height,
         "inferred_splits": df.filter(pl.col("split_inferred")).height,
@@ -725,8 +752,10 @@ def _process(
 
     # 5) Returns. A bar whose return cannot be valued gets none (``ret_unknown``): a split day
     #    still moving beyond CA_MOVE after the checks (a reverse split with an unrecorded
-    #    spinoff or cash leg), unless its factor was checked by hand, and the listed actions
-    #    and identity breaks.
+    #    spinoff or cash leg), unless its factor was checked by hand, the listed actions and
+    #    identity breaks, a parent-link bar no spinoff factor values (the derived factors from
+    #    ex-distribution lines are confirmed on the price drop), and the first bar after a
+    #    pause of more than MAX_GAP_SESSIONS sessions.
     ret = (pl.col("close_clean") * pl.col("split_factor") + pl.col("dividend")) / pl.col(
         "prev_clean"
     ) - 1
@@ -734,15 +763,33 @@ def _process(
     ca_unknown = (
         (pl.col("split_factor") != 1) & ~hand_checked & ((1 + ret).log().abs() > CA_MOVE)
     ).fill_null(False)
+    parent_unknown = (
+        pl.col("_parent_link").fill_null(False)
+        & (pl.col("k_derived") == 1)
+        & ~pl.col("split_override")
+    )
+    if "di" in df.columns:
+        gap = pl.col("di").cast(pl.Int64) - pl.col("di").cast(pl.Int64).shift(1).over("security_id")
+        long_gap = (gap > MAX_GAP_SESSIONS).fill_null(False)
+    else:  # synthetic bars without session numbers
+        long_gap = pl.lit(False)
+    if "_parent_link" not in unvalued.columns:
+        unvalued = unvalued.with_columns(pl.lit(False).alias("_parent_link"))
     df = (
         df.join(unvalued, on=["security_id", "date"], how="left")
+        .sort("security_id", "date")
         .with_columns(
             pl.col("_identity_break").fill_null(False).alias("identity_break"),
-            (ca_unknown | pl.col("_unvalued").fill_null(False)).alias("_unk"),
+            pl.col("_parent_link").fill_null(False).alias("parent_link"),
+            long_gap.alias("gap_unvalued"),
+            (ca_unknown | pl.col("_unvalued").fill_null(False) | parent_unknown).alias("_unk"),
         )
-        .with_columns((pl.col("_unk") | pl.col("identity_break")).alias("ret_unknown"))
-        .drop("_unvalued", "_identity_break", "_unk")
-        .sort("security_id", "date")
+        .with_columns(
+            (pl.col("_unk") | pl.col("identity_break") | pl.col("gap_unvalued")).alias(
+                "ret_unknown"
+            )
+        )
+        .drop("_unvalued", "_identity_break", "_parent_link", "_unk")
     )
     df = df.with_columns(
         pl.when(~pl.col("ret_unknown")).then(ret).alias("ret"),

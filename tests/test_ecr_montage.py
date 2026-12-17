@@ -23,7 +23,7 @@ def _seg() -> pl.DataFrame:
 
 def test_manual_link_ecr_to_mr():
     m = identity.manual_links(_seg())
-    assert (0, 2) in m.rows()
+    assert (0, 2, "manual") in m.rows()
     # MR's first bar is also an identity break of the BNCL line: the cut keeps BNCL out
     b = identity.breaks_table().filter(pl.col("ticker") == "MR")
     assert b.rows() == [("BNCL@2007-07-16", date(2019, 3, 1), "MR", "BNCL")]
