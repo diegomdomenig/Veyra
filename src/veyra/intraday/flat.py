@@ -10,7 +10,10 @@ flagged with the regular session, and the raw file is dropped.
 Layout: ``data/raw/minute/flat/<year>/<YYYY-MM>.parquet``, one zstd file per month sorted by
 (security_id, ts), with the REST schema plus ``source = "flat"`` and a null ``vwap``.
 ``data/raw/minute/flat/_manifest.parquet`` records each month with its exact spec (sessions
-and windows), so re-running skips finished months and redoes one whose scope changed.
+and windows), so re-running skips finished months and redoes one whose sessions changed (a
+month first fetched before it ended). A finished month whose windows alone changed (an identity
+rebuild re-keys ids, a new universe moves the margins) is kept, not fetched again;
+``download(refetch_changed_scope=True)`` (``--refetch-changed-scope``) redoes it.
 
 ``month_bars`` merges the two sources: for each (security, session) the REST bars win where
 they exist (they carry Massive's per-bar VWAP), else the flat bars.
@@ -162,6 +165,27 @@ def month_spec(year: int, month: int, sessions: list[date], windows: pl.DataFram
     return f"{len(days)}:{h.hexdigest()[:16]}"
 
 
+def spec_sessions(spec: str) -> str:
+    """The session-count part of a month spec (``21`` of ``21:<hash>``)."""
+    return spec.split(":", 1)[0]
+
+
+def is_done(
+    rec: dict[str, Any] | None, spec: str, on_disk: bool, refetch_changed_scope: bool = False
+) -> bool:
+    """Whether a manifest record finishes its month under the current ``spec``: written
+    (``on_disk``, or no bars) under the same spec, or (unless ``refetch_changed_scope``) under
+    the same number of sessions with other windows. The hash covers every window's security
+    id and dates, so an identity re-cut or a rebuilt universe changes it for nearly every past
+    month; re-fetching them would download the whole history again for bars that are per
+    ticker and minute (re-key their ids with ``identity.remap_ids`` instead)."""
+    if rec is None or not (rec["n_bars"] == 0 or on_disk):
+        return False
+    if rec["spec"] == spec:
+        return True
+    return not refetch_changed_scope and spec_sessions(rec["spec"]) == spec_sessions(spec)
+
+
 def months_in(years: Sequence[int], sessions: list[date]) -> list[tuple[int, int]]:
     have = {(s.year, s.month) for s in sessions}
     return [(y, m) for y in years for m in range(1, 13) if (y, m) in have]
@@ -182,28 +206,42 @@ def download(
     root: Path = FLAT_DIR,
     s3: Any = None,
     plan: tuple[pl.DataFrame, list[date], date] | None = None,
+    refetch_changed_scope: bool = False,
 ) -> dict[str, Any]:
-    """Fetch every pending month of ``years`` (in that order), ``workers`` GETs at a time."""
+    """Fetch every pending month of ``years`` (in that order), ``workers`` GETs at a time.
+    A finished month whose windows changed is kept and counted in ``scope_changed_kept``
+    (see ``is_done``); ``refetch_changed_scope`` fetches it again."""
     workers = max(1, min(workers, MAX_GETS))
     windows, sessions, _ = plan or all_windows()
     man = read_manifest(root)
     done = {(r["year"], r["month"]): r for r in man.iter_rows(named=True)}
     todo = []
+    kept = 0
     for y, m in months_in(years, sessions):
         spec = month_spec(y, m, sessions, windows)
         rec = done.get((y, m))
-        if rec and rec["spec"] == spec and (rec["n_bars"] == 0 or month_path(y, m, root).exists()):
+        if rec is not None and is_done(
+            rec, spec, month_path(y, m, root).exists(), refetch_changed_scope
+        ):
+            kept += int(rec["spec"] != spec)
             continue
         days = [s for s in sessions if s.year == y and s.month == m]
         todo.append((y, m, spec, days))
+    if kept:
+        log.warning(
+            "flat files: %d finished months have other windows and are kept as they are "
+            "(refetch_changed_scope=True fetches them again)",
+            kept,
+        )
     log.info("flat files: %d months to fetch", len(todo))
     if not todo:
-        return {"months": 0, "remaining": 0}
+        return {"months": 0, "remaining": 0, "scope_changed_kept": kept}
 
     s3 = s3 or s3_client(workers)
     deadline = time.monotonic() + max_minutes * 60 if max_minutes else None
     t0 = last_log = time.monotonic()
-    stats = {"months": 0, "days": 0, "bars": 0, "gz_bytes": 0, "bytes": 0, "errors": 0}
+    stats = {"months": 0, "days": 0, "bars": 0, "gz_bytes": 0, "bytes": 0, "errors": 0,
+             "scope_changed_kept": kept}  # fmt: skip
     # per month: expected days, parsed frames, missing days, bytes downloaded, start time
     buf: dict[tuple[int, int], dict[str, Any]] = {}
     queue = [(y, m, d) for y, m, _, days in todo for d in days]
@@ -409,6 +447,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     p.add_argument("--years", help="e.g. 2012-2021 or 2004-2026; default: priority order")
     p.add_argument("--workers", type=int, default=6, help=f"concurrent GETs, <= {MAX_GETS}")
     p.add_argument("--max-minutes", type=float, help="start no new month after this long")
+    p.add_argument(
+        "--refetch-changed-scope",
+        action="store_true",
+        help="also fetch again finished months whose windows changed",
+    )
     sub.add_parser("status")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -419,7 +462,14 @@ def main(argv: Sequence[str] | None = None) -> None:
             print(status())
         return
     years = M._years(args.years) if args.years else list(M.PRIORITY_YEARS)
-    print(download(years, workers=args.workers, max_minutes=args.max_minutes))
+    print(
+        download(
+            years,
+            workers=args.workers,
+            max_minutes=args.max_minutes,
+            refetch_changed_scope=args.refetch_changed_scope,
+        )
+    )
 
 
 if __name__ == "__main__":
