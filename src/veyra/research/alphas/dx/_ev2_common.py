@@ -1,8 +1,8 @@
 """Shared plumbing for the EV2 group (``dx/ev2_*.py``). Reuses the EV group's helpers
 (``_ev_common``: placement, decay, hold, grid registration) and only adds:
 
-- :func:`cached`: the same disk cache, under ``<research dir>/dx_ev2/<panel key>/`` (EV2
-  never writes into the EV group's cache);
+- :func:`cached`: the same disk cache, under ``<research dir>/dx_ev2/<key>/`` (EV2 never
+  writes into the EV group's cache; the key hashes the EV2 modules and what they import);
 - :func:`register`: ``_ev_common.grid`` with the grid recorded in this module's ``GRIDS``
   (not the EV group's), so each group's report lists only its own ideas.
 """
@@ -22,8 +22,8 @@ GRIDS: dict[str, dict] = {}  # idea id -> {"name", "param", "values", "base", "c
 
 
 def cached(p, name: str, fn: Callable[[], np.ndarray]) -> np.ndarray:
-    """``_ev_common.cached`` under this group's ``ROOT``."""
-    return E.cached(p, name, fn, root=ROOT)
+    """``_ev_common.cached`` under this group's ``ROOT`` and key."""
+    return E.cached(p, name, fn, root=ROOT, group="ev2")
 
 
 def register(idea: str, idea_name: str, description: str, param: str, values: tuple, base,

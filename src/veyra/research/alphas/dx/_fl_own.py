@@ -2,7 +2,7 @@
 hedge-fund ownership from Form ADV (O1), disclosed options (O4).
 
 Everything is read through ``rx/_own_build`` (read only): its positions cache
-(``_own_build.POS_PATH``, under ``rx.cache_dir("rx_own")``: share rows, options and suspect
+(``_own_build.POS_PATH``, under ``rx.cache_dir("rx_own", ...)``: share rows, options and suspect
 rows out) and quarter windows. A quarter's holdings apply from ``ownership.snapshot_date(q)`` (the second
 session after the 45-day filing deadline) until the next quarter's, at most 130 sessions:
 nothing is used before every regular report for the quarter was due and public.
@@ -167,7 +167,7 @@ def press(p, c, cut: str, w: int, ws: tuple[int, ...]) -> np.ndarray:
     """Cached (cut, w) pressure panel; all cuts and ``ws`` are built together."""
     pt = price_tag(p)  # built from returns and dollar volume
     name = f"press_{cut}_{w}_{pt}"
-    if not (D.ROOT / D._key(p) / f"{name}.npy").exists():
+    if not D.path(p, name).exists():
         for (k, ww), arr in press_cuts(p, c, ws).items():
             D.cached(p, f"press_{k}_{ww}_{pt}", lambda arr=arr: arr)
     return D.cached(p, name, lambda: press_cuts(p, c, ws)[(cut, w)])
@@ -341,11 +341,14 @@ _OPT: dict[str, pl.DataFrame] = {}
 
 
 def option_table_cached() -> pl.DataFrame:
-    """``option_table()`` cached on disk, named by the last 13F quarter it covers."""
+    """``option_table()`` cached on disk, named by the last 13F quarter it covers and the FL
+    group's tables and code (``_cache.tag``; its rx positions are named by theirs)."""
+    from veyra.research.alphas.dx import _cache as K
     from veyra.research.alphas.rx import _own_build as b
 
     if "t" not in _OPT:
-        path = D.ROOT / f"option_table_v{D.VERSION}_{b.LAST_PERIOD:%Y%m}.parquet"
+        tag = K.tag("fl", D.VERSION)
+        path = D.ROOT / f"option_table_v{D.VERSION}_{b.LAST_PERIOD:%Y%m}_{tag}.parquet"
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             option_table().write_parquet(path)

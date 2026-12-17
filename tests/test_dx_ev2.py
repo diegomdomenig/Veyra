@@ -43,7 +43,7 @@ def test_adoption_dates_rejects_non_adoption_dates():
 
 
 @pytest.mark.skipif(
-    not _ev2_insider.PLAN_DATES_PATH.exists(),
+    not _ev2_insider.plan_dates_path().exists(),
     reason="IN7 plan-date cache not built",
 )
 def test_in7_events_point_in_time():
@@ -106,7 +106,7 @@ def test_carry_and_pct_rank():
 
 
 @pytest.mark.skipif(
-    not _ev2_filing.MEASURES_PATH.exists(),
+    not _ev2_filing.measures_path().exists(),
     reason="FB6 measure cache not built",
 )
 def test_fb6_measures_point_in_time():

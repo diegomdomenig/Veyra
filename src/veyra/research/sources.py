@@ -1,0 +1,227 @@
+"""Cheap signatures of what a research disk cache was built from, for the cache keys of the
+``dx`` and ``rx`` alpha groups (``alphas/dx/_cache.py``, ``alphas/rx/__init__.py``).
+
+A cache keyed on a signature is never refreshed in place: when an input changes the key
+changes, the arrays are built again under the new key, and the old directory is left
+unread (delete it by hand).
+
+- :func:`files`: the relative path, size and modification time of every file the glob
+  patterns match under ``config.DATA_DIR``, like ``derived.signature`` and
+  ``panel.input_stamp`` (a rebuilt table has a new modification time). Staging folders and
+  the top-1000 backups (``u1000``) are skipped: other jobs write there.
+- :func:`code`: the syntax trees of the given modules, with comments, docstrings and layout
+  left out (editing a comment keeps the caches), plus every ``veyra.research.alphas`` module
+  they import, followed recursively, and the other ``veyra`` modules they import directly
+  (``ops``, ``sec.fundamentals`` ...: not followed further). ``veyra.config`` and
+  ``veyra.research.panel`` are left out: the panel's content is hashed by :func:`panel_tag`.
+- :func:`panel_tag`: the panel's sessions, securities, prices (close, returns, VWAP), dollar
+  volume and membership, so the 15:30 panel of ``exec1530`` (same sessions and securities,
+  other prices) or a rebuilt panel never reads another panel's arrays. Memoised per panel.
+
+Cost: a few hundred file stats and a parse of the group's modules (well under a second),
+and one pass over five panel fields (about 0.2 s on the top-2000 panel), once per process.
+"""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import hashlib
+import weakref
+from collections.abc import Iterable
+from functools import cache
+from pathlib import Path
+
+import numpy as np
+
+import veyra
+from veyra import config
+
+PKG_DIR = Path(veyra.__file__).resolve().parent
+FOLLOW = "veyra.research.alphas."  # imports followed recursively
+# Not hashed: settings, and the panel module (the panel's content is in ``panel_tag``)
+SKIP = frozenset({"veyra", "veyra.config", "veyra.research.panel"})
+# Folders other jobs write to while they run, and the top-1000 backups: never inputs
+_SKIP_PARTS = ("stage", "tmp", "u1000")
+
+
+def research_inputs() -> tuple[str, ...]:
+    """Glob patterns (under ``config.DATA_DIR``) of every table the ``dx`` and ``rx`` builders
+    read, one list for all of them: the groups read each other's tables and builders, so a
+    per-group list would be easy to get wrong. A rebuild of any of these tables rebuilds the
+    caches on first use. The tick-trade summary (``clean/intraday``, downloaded while research
+    runs) is not in it: dx reads it only through the ix group's cache."""
+    from veyra.research import panel as P
+
+    universe = config.universe_path().relative_to(config.DATA_DIR).as_posix()
+    bars = tuple(f"clean/bars/{y}/*.parquet" for y in range(2004, P.DEV_END.year + 1))
+    return (
+        universe,
+        "clean/ticker_map.parquet",
+        "clean/security_master.parquet",
+        *bars,
+        "clean/sec/*.parquet",
+        "clean/sec/fsds/*.parquet",
+        "clean/sec/adv/*.parquet",
+        "clean/sec/13f_text/*.parquet",
+        "clean/sec/text/*.parquet",
+        "clean/sec/text/sections/*/*.parquet",
+        "clean/alt/**/*.parquet",
+        "clean/benzinga/*.parquet",
+        "clean/finra/*.parquet",
+        "clean/finra/short_volume/*.parquet",
+        "clean/links/*.parquet",
+        "clean/macro/*.parquet",
+        "clean/news/*.parquet",
+        "raw/dividends.parquet",
+        "raw/sec/companyfacts_manifest.parquet",  # the 4,669 company-facts files' manifest
+        "raw/sec/insider/*_form345.zip",
+        "raw/sec/text/lm/*",
+        "research/intraday/r2_earnings/*.parquet",
+        "research/intraday/bars5/**/*.parquet",
+        "research/r2_edgar/typed_events.parquet",
+        "research/news_jev/v1/**/*.parquet",
+        "research/llm/**/*.parquet",
+    )
+
+
+def _skipped(rel: Path) -> bool:
+    return any(s in part for part in rel.parts[:-1] for s in _SKIP_PARTS)
+
+
+def files(patterns: Iterable[str], root: Path | None = None) -> str:
+    """Hash of (path relative to ``root``, size, modification time) of every file matched by
+    ``patterns`` (``Path.glob`` patterns relative to ``root``, default ``config.DATA_DIR``).
+    A pattern that matches nothing hashes as such, so a table appearing changes it too.
+    Computed once per process (the rx cache folders are named at import)."""
+    return _files(tuple(patterns), Path(root or config.DATA_DIR))
+
+
+@cache
+def _files(patterns: tuple[str, ...], root: Path) -> str:
+    h = hashlib.blake2b(digest_size=8)
+    for pat in patterns:
+        h.update(f"{pat}\n".encode())
+        for f in sorted(root.glob(pat)):
+            rel = f.relative_to(root)
+            if _skipped(rel):
+                continue
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            if f.is_file():
+                h.update(f"{rel.as_posix()}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+    return h.hexdigest()
+
+
+def module_file(name: str) -> Path | None:
+    """Source file of the ``veyra`` module ``name`` (None: not a veyra module or a package
+    attribute rather than a module). Found on disk, without importing anything."""
+    if name != "veyra" and not name.startswith("veyra."):
+        return None
+    parts = name.split(".")[1:]
+    if not parts:
+        return PKG_DIR / "__init__.py"
+    rel = Path(*parts)
+    for f in (PKG_DIR / rel.with_suffix(".py"), PKG_DIR / rel / "__init__.py"):
+        if f.is_file():
+            return f
+    return None
+
+
+def _strip_docstrings(tree: ast.AST) -> ast.AST:
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if (
+            isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+            and body
+            and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)
+        ):
+            node.body = body[1:] or [ast.Pass()]
+    return tree
+
+
+def _imports(tree: ast.AST) -> set[str]:
+    """``veyra`` modules a module imports (at the top or inside functions)."""
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            out |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            for a in node.names:
+                sub = f"{node.module}.{a.name}"
+                out.add(sub if module_file(sub) is not None else node.module)
+    return {m for m in out if module_file(m) is not None and m not in SKIP}
+
+
+def normalised(src: str | bytes) -> str:
+    """The syntax tree of ``src`` as text, without comments, docstrings or layout."""
+    return ast.dump(_strip_docstrings(ast.parse(src)), annotate_fields=False)
+
+
+@cache
+def _parsed(name: str) -> tuple[str, frozenset[str]]:
+    """(normalised syntax tree, veyra imports) of module ``name``."""
+    tree = ast.parse(module_file(name).read_bytes())
+    deps = frozenset(_imports(tree))
+    return ast.dump(_strip_docstrings(tree), annotate_fields=False), deps
+
+
+def closure(modules: Iterable[str]) -> list[str]:
+    """``modules`` and the modules :func:`code` hashes with them, sorted."""
+    modules = tuple(modules)
+    seen: set[str] = set()
+    todo = [m for m in modules if module_file(m) is not None and m not in SKIP]
+    while todo:
+        m = todo.pop()
+        if m in seen:
+            continue
+        seen.add(m)
+        if m in modules or m.startswith(FOLLOW):
+            todo.extend(d for d in _parsed(m)[1] if d not in seen)
+    return sorted(seen)
+
+
+@cache
+def code(modules: tuple[str, ...]) -> str:
+    """Hash of the code of ``modules`` and of what they import (see the module docstring)."""
+    h = hashlib.blake2b(digest_size=8)
+    for m in closure(modules):
+        h.update(f"{m}\n{_parsed(m)[0]}\n".encode())
+    return h.hexdigest()
+
+
+_PANEL_FIELDS = ("ret", "close", "vwap", "dv", "member")
+_PANEL_TAGS: dict[int, tuple[weakref.ref, str]] = {}
+
+
+def panel_tag(p) -> str:
+    """Hash of the panel's sessions, securities and ``_PANEL_FIELDS`` (those it has)."""
+    hit = _PANEL_TAGS.get(id(p))
+    if hit is not None and hit[0]() is p:
+        return hit[1]
+    h = hashlib.blake2b(digest_size=8)
+    h.update(np.ascontiguousarray(p.dates).view(np.uint8))
+    h.update("|".join(p.ids).encode())
+    for name in _PANEL_FIELDS:
+        a = getattr(p, name, None)
+        if a is None:
+            continue
+        a = np.ascontiguousarray(a)
+        h.update(f"{name}{a.dtype}{a.shape}".encode())
+        h.update(a.view(np.uint8))
+    tag = h.hexdigest()
+    with contextlib.suppress(TypeError):  # no weak references (a test stand-in): not memoised
+        _PANEL_TAGS[id(p)] = (weakref.ref(p), tag)
+    return tag
+
+
+def clear() -> None:
+    """Forget the memoised signatures (tests; a long session after a data rebuild)."""
+    _files.cache_clear()
+    _parsed.cache_clear()
+    code.cache_clear()
+    _PANEL_TAGS.clear()

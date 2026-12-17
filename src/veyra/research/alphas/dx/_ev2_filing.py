@@ -36,7 +36,18 @@ from veyra.research import panel as P
 CACHE = config.DATA_DIR / "research" / "dx_ev2"
 FACTS_DIR = config.RAW_DIR / "sec" / "companyfacts"
 LAST_YEAR = P.DEV_END.year  # nothing filed after the panel's last year is read
-MEASURES_PATH = CACHE / f"fb6_measures_v1_{LAST_YEAR}.parquet"
+
+
+def measures_path() -> Path:
+    """File of ``measures()``: named by its inputs (the company-facts manifest, the filings
+    table) and this module's code, so a refetch or a code change builds it again."""
+    from veyra.research.alphas.dx import _cache as K
+
+    tag = K.stamp(("raw/sec/companyfacts_manifest.parquet", "clean/sec/filings.parquet"),
+                  (__name__,))  # fmt: skip
+    return CACHE / f"fb6_measures_v1_{LAST_YEAR}_{tag}.parquet"
+
+
 FORMS = ("10-K", "10-Q")
 MIN_VALUES = 50
 
@@ -107,8 +118,8 @@ def _one(path: str) -> list[tuple]:
 
 def measures(rebuild: bool = False, workers: int = 2) -> pl.DataFrame:
     """Per original 10-K / 10-Q filed up to ``LAST_YEAR``: cik, accn, form, filed, n_tags,
-    n_usd, benford, known. Cached in ``MEASURES_PATH``."""
-    path = MEASURES_PATH
+    n_usd, benford, known. Cached in ``measures_path()``."""
+    path = measures_path()
     if path.exists() and not rebuild:
         return pl.read_parquet(path)
     files = sorted(str(p) for p in Path(FACTS_DIR).glob("CIK*.json.gz"))

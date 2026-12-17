@@ -1,0 +1,182 @@
+"""Cache keys of the dx and rx groups (``research.sources``, ``alphas/dx/_cache``,
+``alphas/rx``): a changed input table, builder code or panel gives a new folder, and the old
+one is left unread. Synthetic files under tmp_path only."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from veyra import config
+from veyra.research import sources
+from veyra.research.alphas import rx
+from veyra.research.alphas.dx import _cache as K
+from veyra.research.alphas.dx import _ev_common as E
+from veyra.research.alphas.dx import _fn_data as FN
+from veyra.research.alphas.dx import _px_util as U
+from veyra.research.alphas.rx import _own_build
+from veyra.research.panel import Panel
+
+
+@pytest.fixture(autouse=True)
+def _fresh():
+    K.clear()
+    yield
+    K.clear()
+
+
+def _panel(seed: int = 0) -> Panel:
+    rng = np.random.default_rng(seed)
+    T, N = 6, 3
+    ret = rng.normal(0, 0.01, (T, N)).astype(np.float32)
+    return Panel(
+        dates=np.arange("2015-01-05", "2015-01-11", dtype="datetime64[D]"),
+        ids=["A@x", "B@x", "C@x"],
+        ret=ret,
+        logp=np.cumsum(ret, axis=0).astype(np.float64),
+        dv=np.full((T, N), 1e6, np.float32),
+        suspect=np.zeros((T, N), bool),
+        member=np.ones((T, N), bool),
+        primary=np.ones((T, N), bool),
+        sic2=np.full((T, N), 10, np.int16),
+        cik=["1", "2", "3"],
+        formation=np.zeros(T, bool),
+        close=(10 * np.exp(np.cumsum(ret, axis=0))).astype(np.float32),
+    )
+
+
+def _touch(path, data: bytes = b"x") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+# --------------------------------------------------------------------------- sources
+
+
+def test_files_follow_size_new_files_and_skip_staging(tmp_path):
+    pats = ("clean/sec/*.parquet", "clean/alt/**/*.parquet")
+    _touch(tmp_path / "clean/sec/fundamentals.parquet")
+    a = sources.files(pats, root=tmp_path)
+    assert sources.files(pats, root=tmp_path) == a  # memoised, same answer
+    sources.clear()
+    _touch(tmp_path / "clean/sec/fundamentals.parquet", b"rebuilt")
+    b = sources.files(pats, root=tmp_path)
+    assert b != a
+    sources.clear()
+    _touch(tmp_path / "clean/sec/insider_trades.parquet")
+    c = sources.files(pats, root=tmp_path)
+    assert c != b
+    sources.clear()
+    _touch(tmp_path / "clean/alt/fda/u1000/approvals.parquet")  # a backup: not an input
+    _touch(tmp_path / "clean/alt/x_stage/part.parquet")  # another job's staging: not either
+    assert sources.files(pats, root=tmp_path) == c
+    sources.clear()
+    _touch(tmp_path / "clean/alt/fda/approvals.parquet")
+    assert sources.files(pats, root=tmp_path) != c
+
+
+def test_code_ignores_comments_docstrings_and_layout():
+    a = 'def f(x):\n    """Doc."""\n    return x + 1  # one\n'
+    b = "def f(x):\n\n    # a comment\n    return (x +\n            1)\n"
+    c = "def f(x):\n    return x + 2\n"
+    assert sources.normalised(a) == sources.normalised(b)
+    assert sources.normalised(a) != sources.normalised(c)
+
+
+def test_code_closure_follows_the_alpha_packages_only():
+    mods = sources.closure(("veyra.research.alphas.dx._fl_own",))
+    for m in ("veyra.research.alphas.dx._fl_own", "veyra.research.alphas.dx._fl_data",
+              "veyra.research.alphas.rx._own_build", "veyra.research.alphas.rx",
+              "veyra.links.ownership", "veyra.research.ops"):  # fmt: skip
+        assert m in mods, m
+    assert "veyra.config" not in mods and "veyra.research.panel" not in mods
+    # links.ownership is hashed but not followed: what it imports is not in the closure
+    assert "veyra.links.common" in mods  # imported by _own_build itself
+    assert "veyra.clean.identity" not in mods
+
+
+def test_every_group_hashes_its_own_modules():
+    for g in K.GROUPS:
+        mods = K.modules(g)
+        assert mods and all(m.rsplit(".", 1)[1].startswith(K.GROUPS[g]) for m in mods)
+    assert "veyra.research.alphas.dx.tx_llm" in K.modules("ev")  # writes into dx_ev
+    assert not set(K.modules("ev")) & set(K.modules("ev2"))
+
+
+def test_panel_tag_tells_the_close_and_1530_panels_apart():
+    p = _panel()
+    same = replace(p, ret=p.ret.copy(), close=p.close.copy())
+    q = replace(p, close=p.close * np.float32(1.002), ret=p.ret + np.float32(1e-4))
+    assert sources.panel_tag(p) == sources.panel_tag(same)
+    assert sources.panel_tag(q) != sources.panel_tag(p)
+    assert sources.panel_tag(replace(p, member=~p.member)) != sources.panel_tag(p)
+    assert K.key(p, "ev") != K.key(q, "ev")
+    assert K.key(p, "ev") != K.key(p, "ev2")
+    assert U.panel_key(p, 1) != U.panel_key(p, 2)
+
+
+# --------------------------------------------------------------------------- dx
+
+
+def test_dx_cache_rebuilds_when_a_table_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(FN, "ROOT", tmp_path / "dx_fn")
+    monkeypatch.setattr(E, "ROOT", tmp_path / "dx_ev")
+    _touch(tmp_path / "data/clean/sec/fundamentals.parquet")
+    p = _panel()
+    calls = []
+
+    def build():
+        calls.append(1)
+        return np.ones((p.T, p.N))
+
+    FN.cached(p, "x", build)
+    FN.cached(p, "x", build)
+    assert len(calls) == 1  # read back
+    first = FN.ROOT / FN._key(p)
+    # a rebuilt fundamentals table: a new folder, built again; the old one is left
+    _touch(tmp_path / "data/clean/sec/fundamentals.parquet", b"rebuilt table")
+    K.clear()
+    FN.cached(p, "x", build)
+    assert len(calls) == 2 and first.exists() and FN.ROOT / FN._key(p) != first
+    # the 15:30 panel (other prices) never reads the close panel's arrays
+    q = replace(p, close=p.close * np.float32(1.01))
+    E.cached(p, "y", build)
+    E.cached(q, "y", build)
+    assert len(calls) == 4
+
+
+def test_dx_inputs_cover_the_tables_the_review_named():
+    pats = sources.research_inputs()
+    for want in ("clean/sec/*.parquet", "clean/benzinga/*.parquet", "clean/finra/*.parquet",
+                 "clean/ticker_map.parquet", "clean/sec/13f_text/*.parquet"):  # fmt: skip
+        assert want in pats
+    assert any(p.startswith("universe/top") for p in pats)
+    assert not any("intraday/trades" in p for p in pats)  # live download: not an input
+
+
+# --------------------------------------------------------------------------- rx
+
+
+def test_rx_cache_dir_follows_identity_and_13f_tables(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    mod = _own_build.__name__
+    a = rx.cache_dir("rx_own", mod, _own_build.OWN_INPUTS)
+    assert a.name.startswith("rx_own_2023-12-31_")
+    sources.clear()
+    assert rx.cache_dir("rx_own", mod, _own_build.OWN_INPUTS) == a
+    # the identity re-cut rewrites the ticker map and security_ciks: new folder
+    _touch(tmp_path / "clean/ticker_map.parquet")
+    sources.clear()
+    b = rx.cache_dir("rx_own", mod, _own_build.OWN_INPUTS)
+    assert b != a
+    # a rebuilt universe or 13F table too
+    _touch(tmp_path / config.universe_path().relative_to(tmp_path))
+    sources.clear()
+    c = rx.cache_dir("rx_own", mod, _own_build.OWN_INPUTS)
+    _touch(tmp_path / "clean/sec/holdings_13f.parquet")
+    sources.clear()
+    d = rx.cache_dir("rx_own", mod, _own_build.OWN_INPUTS)
+    assert len({a, b, c, d}) == 4
+    # another builder's code gives another folder
+    assert rx.cache_dir("rx_own", "veyra.research.alphas.rx._sim_build").name != d.name
