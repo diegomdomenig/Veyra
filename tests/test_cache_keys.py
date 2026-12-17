@@ -180,3 +180,69 @@ def test_rx_cache_dir_follows_identity_and_13f_tables(tmp_path, monkeypatch):
     assert len({a, b, c, d}) == 4
     # another builder's code gives another folder
     assert rx.cache_dir("rx_own", "veyra.research.alphas.rx._sim_build").name != d.name
+
+
+# --------------------------------------------------------------------------- ix
+
+
+def test_ix_cache_follows_trades_features_bars_code_and_panel(tmp_path, monkeypatch):
+    from veyra.research.alphas.dx import _fl_data as D
+    from veyra.research.alphas.ix import _ix_data as X
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(X, "ROOT", tmp_path / "ix")
+    X.clear()
+    p = _panel()
+    _touch(tmp_path / "clean/intraday/trades/parts/2015/2015-01.parquet")
+    keys = [X._key(p)]
+    calls = []
+
+    def build():
+        calls.append(1)
+        return np.ones((p.T, p.N))
+
+    X._cached(p, "tr_x", build)
+    X._cached(p, "tr_x", build)
+    assert len(calls) == 1
+    fl = D._key(p)
+    # the FL group reads the trade arrays through the ix path, and its own key follows the
+    # ix input files (its arrays built from trade columns)
+    assert D.trades(p, "x").shape == (p.T, p.N)
+    for rel in ("clean/intraday/trades/parts/2015/2015-01.parquet",  # a rebuilt month
+                "clean/intraday/trades/parts_holdout/2022/2022-03.parquet",  # research year
+                "clean/intraday/daily_features.parquet",
+                "clean/intraday/parts/2016/2016-05.parquet",
+                "research/intraday/bars5/2015/close.npy"):  # fmt: skip
+        _touch(tmp_path / rel, f"rebuilt {rel}".encode())
+        X.clear()
+        keys.append(X._key(p))
+    assert len(set(keys)) == len(keys)
+    assert D._key(p) != fl
+    with pytest.raises(FileNotFoundError):  # not built under the new key yet
+        D.trades(p, "x")
+    X._cached(p, "tr_x", build)
+    assert len(calls) == 2
+    # the sealed holdout years are not read, so they are not hashed
+    X.clear()
+    k = X._key(p)
+    _touch(tmp_path / "clean/intraday/trades/parts_holdout/2024/2024-01.parquet")
+    _touch(tmp_path / "clean/intraday/parts/2025/2025-01.parquet")
+    X.clear()
+    assert X._key(p) == k
+    # another panel (the 15:30 prices) or other code: another folder
+    q = replace(p, close=p.close * np.float32(1.01))
+    assert X._key(q) != k
+    X.clear()
+    monkeypatch.setattr(X, "VERSION", X.VERSION + 1)
+    assert X._key(p) != k
+    X.clear()
+
+
+def test_ix_code_hash_covers_the_builders():
+    from veyra.research.alphas.ix import _ix_data as X
+
+    mods = sources.closure((X.__name__,))
+    for m in ("veyra.research.alphas.ix._ix_data", "veyra.intraday.trades",
+              "veyra.intraday.features", "veyra.research.intraday.bars",
+              "veyra.research.intraday.features"):  # fmt: skip
+        assert m in mods, m

@@ -1,8 +1,20 @@
 """Daily (T, N) panels built from intraday data, for the ``ix`` alphas (ideas J13, J16).
 
 Three sources, each laid on the daily panel's rows (sessions) and columns (securities) and
-cached as float32 ``.npy`` under ``<panel.research_dir()>/ix/<panel key>/`` (the key hashes
-the panel's dates and ids):
+cached as float32 ``.npy`` under ``<panel.research_dir()>/ix/<key>/``. The key (:func:`_key`)
+hashes, like the dx and rx caches (``research.sources``):
+
+- ``VERSION``;
+- the input files the builders read, by path, size and modification time (``input_patterns``:
+  the tick-trade parts, the minute-bar daily features and their monthly parts, the 5-minute
+  bar years), for the years research reads;
+- the code of this module and of the modules it imports (``sources.code``);
+- the panel (``sources.panel_tag``: sessions, securities, prices, dollar volume, membership).
+
+So a rebuilt input, a builder change or another panel starts a new folder and the arrays are
+built again on first use; old folders are left unread. The dx FL group reads the trade
+arrays through :func:`_path` (``_fl_data.trades``), so it follows the same key, and its own
+key carries :func:`input_stamp` (its arrays built from trade columns follow the files too).
 
 - :func:`trades` - a column of the tick-trade summary (``veyra.intraday.trades.scan``);
 - :func:`feats` - a column of the minute-bar daily features (``veyra.intraday.features``);
@@ -24,26 +36,71 @@ import hashlib
 import os
 import warnings
 from collections.abc import Callable
+from functools import cache
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.research import sources
 from veyra.research.panel import Panel, research_dir
 
 ROOT = research_dir() / "ix"
-VERSION = 1
+VERSION = 2  # 2: keyed on the input files, the code and the panel's content
 NB = 78
 CUT = 71  # bucket that ends at 15:30
 CUT_EARLY = 35  # bucket that ends at 12:30 (early closes, 13:00)
 
 
-def _key(p: Panel) -> str:
+def input_patterns() -> tuple[str, ...]:
+    """Glob patterns (under ``config.DATA_DIR``) of the files the builders read: the
+    tick-trade parts and the minute-bar features (with the monthly parts they are built from)
+    of the years ``trades.scan`` and :func:`feats` read (the holdout years only when the
+    holdout is open), and the 5-minute bar years. Hundreds of files: hashed by size and
+    modification time only."""
+    from veyra.intraday import trades as tr
+
+    stop = config.HOLDOUT_END.year + 1 if config.HOLDOUT_OPEN else tr.HOLDOUT_START_YEAR
+    years = range(2004, stop)
+    # parts/ before 2022, parts_holdout/ from 2022 (``trades.parts_dir``)
+    pats = [(tr.parts_dir(y, Path("clean/intraday/trades")) / "*.parquet").as_posix()
+            for y in years]  # fmt: skip
+    pats += [f"clean/intraday/parts/{y}/*.parquet" for y in years]
+    pats += ["clean/intraday/daily_features.parquet"]
+    if config.HOLDOUT_OPEN:
+        pats += ["clean/intraday/daily_features_holdout.parquet"]
+    pats += ["research/intraday/bars5/*/meta.json", "research/intraday/bars5/*/*.npy"]
+    return tuple(pats)
+
+
+def input_stamp() -> str:
+    """Hash of the input files (``input_patterns``; once per process)."""
+    return sources.files(input_patterns())
+
+
+@cache
+def _tag() -> str:
+    """Hash of everything but the panel (once per process; :func:`clear` forgets it)."""
     h = hashlib.blake2b(digest_size=8)
-    h.update(f"v{VERSION}".encode())
-    h.update(np.ascontiguousarray(p.dates).view(np.uint8))
-    h.update("|".join(p.ids).encode())
+    h.update(f"ix|v{VERSION}|".encode())
+    h.update(input_stamp().encode())
+    h.update(sources.code((__name__,)).encode())
     return h.hexdigest()
+
+
+def _key(p: Panel) -> str:
+    """Folder name of the arrays of panel ``p`` (see the module docstring)."""
+    h = hashlib.blake2b(digest_size=8)
+    h.update(_tag().encode())
+    h.update(sources.panel_tag(p).encode())
+    return h.hexdigest()
+
+
+def clear() -> None:
+    """Forget the memoised key parts (tests; a long session after a data rebuild)."""
+    _tag.cache_clear()
+    sources.clear()
 
 
 def _path(p: Panel, name: str):

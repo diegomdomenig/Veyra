@@ -1,17 +1,22 @@
 """PX group, calendar seasonality at daily frequency (docs/daily_ideas/market_relations.md,
-section C). Inputs are the panel's daily log total returns, which start in 2004, so the
-in-sample signals (from 2012) have 8+ years of own history behind them.
+section C). Inputs are the panel's daily log total returns.
+
+Look-back cap (decision 12): no score reads a return more than ``LOOKBACK_SESSIONS`` (1,008,
+4 years) sessions before its row. The literature's 5- to 20-year seasonality windows run as
+4-year versions: a window that skips the last S sessions holds at most 1,009 - S sessions
+(``capped``), and the "years k ago" ideas (C3, C7) go back 4 years at most.
 
 - C1 ``weekday_seasonality``: at the close of t, the stock's mean industry-relative return on
   the weekday of session t+1 over the past Y years, skipping the last 20 sessions
-  (Keloharju, Linnainmaa & Nyberg 2016, day-of-week version). Grid: Y in {2, 4, 8}.
+  (Keloharju, Linnainmaa & Nyberg 2016, day-of-week version). Grid: Y in {1, 2, 4} (the 4-year
+  window ends 20 sessions back, so it holds 989 sessions).
 - C2 ``dom_seasonality``: the same on the trading day of the month of t+1 (days 1-10 counted
   from the start of the month, the last 10 from its end, the rest pooled), over the past M
-  months, skipping the last 21 sessions. Grid: M in {24, 48, 96}.
+  months, skipping the last 21 sessions. Grid: M in {12, 24, 48} (48: 988 sessions).
 - C3 ``seasonal_reversal``: minus the mean return over the "other months" of years 2..K: the
   252-session year that starts at the coming session k years ago, minus its first 21 sessions
   (the window ``seasonality`` uses). Keloharju, Linnainmaa & Nyberg (2021). Grid: K in
-  {5, 10, 20} (20 = every available year), at least two years.
+  {2, 3, 4}, at least two years (one for K = 2).
 
 Point in time: the weekday and trading-day-of-month of the next session come from the
 exchange calendar, known in advance; every return used is from row t-20 or earlier (C1, C2)
@@ -24,17 +29,31 @@ import numpy as np
 
 from veyra.research import ops
 from veyra.research.alphas.dx import _px_util as U
+from veyra.research.panel import LOOKBACK_SESSIONS
+
+
+def capped(window: int, skip: int) -> int:
+    """``window`` shortened so that a window ending ``skip`` sessions back reads nothing more
+    than ``LOOKBACK_SESSIONS`` sessions back (decision 12)."""
+    return min(window, LOOKBACK_SESSIONS + 1 - skip)
+
+
+def min_years(last_year: int) -> int:
+    """Years a "years 2..K ago" mean needs: two, or one when K = 2."""
+    return min(2, last_year - 1)
+
 
 # --------------------------------------------------------------------------- C1
 
-C1_GRID = {"y2": 2, "y4": 4, "y8": 8}  # years of history
+C1_GRID = {"y1": 1, "y2": 2, "y4": 4}  # years of history
+C1_SKIP = 20
 
 
 def weekday_seasonality(p, c, years: int) -> np.ndarray:
-    w = 252 * years
+    w = capped(252 * years, C1_SKIP)
     wd = U.weekday(p.dates)
     wd_next = U.weekday(U.next_session_dates(p.dates))
-    return U.same_category_mean(c.rel_lr, wd, wd_next, w, 20, int(0.4 * w / 5))
+    return U.same_category_mean(c.rel_lr, wd, wd_next, w, C1_SKIP, int(0.4 * w / 5))
 
 
 U.grid("weekday_seasonality", "C1",
@@ -44,7 +63,8 @@ U.grid("weekday_seasonality", "C1",
 
 # --------------------------------------------------------------------------- C2
 
-C2_GRID = {"m24": 24, "m48": 48, "m96": 96}  # months of history
+C2_GRID = {"m12": 12, "m24": 24, "m48": 48}  # months of history
+C2_SKIP = 21
 
 
 def dom_seasonality(p, c, months: int) -> np.ndarray:
@@ -52,7 +72,8 @@ def dom_seasonality(p, c, months: int) -> np.ndarray:
     cat_next = np.empty_like(cat)
     cat_next[:-1] = cat[1:]
     cat_next[-1] = 0  # the session after the panel's last row (a new month in practice)
-    return U.same_category_mean(c.rel_lr, cat, cat_next, 21 * months, 21, max(6, months // 2))
+    w = capped(21 * months, C2_SKIP)
+    return U.same_category_mean(c.rel_lr, cat, cat_next, w, C2_SKIP, max(6, months // 2))
 
 
 U.grid("dom_seasonality", "C2",
@@ -62,7 +83,8 @@ U.grid("dom_seasonality", "C2",
 
 # --------------------------------------------------------------------------- C3
 
-C3_GRID = {"k5": 5, "k10": 10, "k20": 20}  # last year back used (years 2..K)
+# last year back used (years 2..K); year k reads back to 252 k - 1 sessions, so K <= 4
+C3_GRID = {"k2": 2, "k3": 3, "k4": 4}
 
 
 def seasonal_reversal(p, c, last_year: int) -> np.ndarray:
@@ -79,12 +101,12 @@ def seasonal_reversal(p, c, last_year: int) -> np.ndarray:
         acc += np.where(ok, other, 0.0)
         n += ok
     with np.errstate(invalid="ignore", divide="ignore"):
-        return np.where(n >= 2, -acc / n, np.nan)
+        return np.where(n >= min_years(last_year), -acc / n, np.nan)
 
 
 U.grid("seasonal_reversal", "C3",
        "Minus the mean other-months return (the coming 252-session year minus its first 21 "
-       "sessions) over years 2..K ago", seasonal_reversal, C3_GRID, "k10", horizon="1m",
+       "sessions) over years 2..K ago", seasonal_reversal, C3_GRID, "k4", horizon="1m",
        param="last year")  # fmt: skip
 
 # --------------------------------------------------------------------------- C4 / C5 timing
@@ -99,7 +121,7 @@ def into_weekend_sign(p) -> np.ndarray:
 
 # --------------------------------------------------------------------------- C4
 
-C4_GRID = {"y1": 378, "y3": 756, "y6": 1512}  # sessions (1.5, 3, 6 years)
+C4_GRID = {"y1": 378, "y3": 756, "y4": 1008}  # sessions (1.5, 3, 4 years; 6 is past the cap)
 
 
 def mood_beta(p, c, w: int) -> np.ndarray:
@@ -155,12 +177,13 @@ U.grid("spec_weekday_tilt", "C5",
 
 # --------------------------------------------------------------------------- C7
 
-C7_GRID = {"k5": 5, "k10": 10, "k20": 20}
+C7_GRID = {"k2": 2, "k3": 3, "k4": 4}  # as C3: K <= 4
 
 
 def industry_seasonality(p, c, last_year: int) -> np.ndarray:
     """Mean return of the stock's 2-digit SIC industry (equal-weighted members) over the coming
-    21-session window in years 2..K ago. An industry bet: evaluated market-neutral."""
+    21-session window in years 2..K ago (at least two years; one for K = 2). An industry bet:
+    evaluated market-neutral."""
     r21 = ops.ts_sum(c.ind_lr, 21, 17)
     acc = np.zeros(r21.shape)
     n = np.zeros(r21.shape)
@@ -170,12 +193,12 @@ def industry_seasonality(p, c, last_year: int) -> np.ndarray:
         acc += np.where(ok, x, 0.0)
         n += ok
     with np.errstate(invalid="ignore", divide="ignore"):
-        return np.where(n >= 2, acc / n, np.nan)
+        return np.where(n >= min_years(last_year), acc / n, np.nan)
 
 
 U.grid("factor_seasonality", "C7",
        "Industry seasonality: the SIC2 industry's mean return over the coming 21-session "
-       "window in years 2..K ago (market-neutral)", industry_seasonality, C7_GRID, "k10",
+       "window in years 2..K ago (market-neutral)", industry_seasonality, C7_GRID, "k4",
        horizon="1m", neutral="market+style", param="last year")  # fmt: skip
 
 # --------------------------------------------------------------------------- post-hoc diagnostics
@@ -194,8 +217,10 @@ def _demeaned(p, c, score: np.ndarray, window: int, skip: int) -> np.ndarray:
 alpha("dx_weekday_seasonality_d_demean", "D", "C1",
       "Post-hoc diagnostic: weekday_seasonality (4 years) minus the stock's mean "
       "industry-relative return over the same window", horizon="1d")(
-    lambda p, c: _demeaned(p, c, weekday_seasonality(p, c, 4), 252 * 4, 20))  # fmt: skip
+    lambda p, c: _demeaned(p, c, weekday_seasonality(p, c, 4), capped(252 * 4, C1_SKIP),
+                           C1_SKIP))  # fmt: skip
 alpha("dx_dom_seasonality_d_demean", "D", "C2",
       "Post-hoc diagnostic: dom_seasonality (48 months) minus the stock's mean "
       "industry-relative return over the same window", horizon="1d")(
-    lambda p, c: _demeaned(p, c, dom_seasonality(p, c, 48), 21 * 48, 21))  # fmt: skip
+    lambda p, c: _demeaned(p, c, dom_seasonality(p, c, 48), capped(21 * 48, C2_SKIP),
+                           C2_SKIP))  # fmt: skip

@@ -434,6 +434,85 @@ def test_nongaap_dated_at_later_of_release_and_gaap(monkeypatch):
     assert ev["gap"][1] == pytest.approx(0.0)
 
 
+def _ni_history(years, skip=(), seed=0):
+    rng = np.random.default_rng(seed)
+    rows = []
+    for y in years:
+        for m in (3, 6, 9, 12):
+            if (y, m) in skip:
+                continue
+            avail = date(y + (m == 12), (m % 12) + 1, 25)
+            rows.append(("9", date(y, m, 28), float(rng.normal(5, 2)), avail, avail))
+    return pl.DataFrame(rows, orient="row", schema={
+        "cik": pl.String, "end": pl.Date, "value": pl.Float64, "filed": pl.Date,
+        "avail": pl.Date,
+    })  # fmt: skip
+
+
+def test_seasonality_reads_sixteen_quarters_at_most(monkeypatch):
+    """EA4 under decision 12: the history is the 16 fiscal quarters before the expected one.
+    Changing every quarter older than that leaves the score unchanged; with 20 quarters (the
+    old default) it changes. A gap in the filings does not reach further back."""
+    from veyra.research.alphas.dx import _ev_common as E
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=2600, N=1, start="2007-01-02")
+    monkeypatch.setattr(E, "with_security",
+                        lambda df, cik_col="cik": df.with_columns(pl.lit(p.ids[0]).alias("security_id")))  # fmt: skip
+    ds = p.dates.astype("datetime64[D]")
+    late = ds >= np.datetime64("2013-04-01")  # windows of expected quarters from 2013-03 on
+    base = _ni_history(range(2006, 2017))
+    old = base.with_columns(  # quarters ending before 2009 (more than 16 before 2012-12)
+        pl.when(pl.col("end") < date(2009, 1, 1)).then(pl.col("value") * -7.0 + 100)
+        .otherwise(pl.col("value")).alias("value"))  # fmt: skip
+    runs = {}
+    for name, ni in (("base", base), ("old", old)):
+        monkeypatch.setattr(R, "fund", lambda item, ni=ni: ni)
+        runs[name] = (R.seasonality_events(p, w=10)[:, 0],
+                      R.seasonality_events(p, w=10, n_hist=20, min_hist=12)[:, 0])  # fmt: skip
+    assert (runs["base"][0][late] != 0).any()
+    np.testing.assert_array_equal(runs["base"][0][late], runs["old"][0][late])
+    assert not np.array_equal(runs["base"][1][late], runs["old"][1][late])
+    # a two-year gap: the last 16 known quarters would reach back to 2009; the window does not
+    gap = {(y, m) for y in (2011, 2012) for m in (3, 6, 9, 12)}
+    for name, ni in (("base", base), ("old", old)):
+        sel = _ni_history(range(2006, 2017), skip=gap)
+        sel = sel.join(ni.select("end", pl.col("value").alias("v")), on="end").with_columns(
+            pl.col("v").alias("value")).drop("v")  # fmt: skip
+        monkeypatch.setattr(R, "fund", lambda item, ni=sel: ni)
+        runs[name] = R.seasonality_events(p, w=10, min_hist=6)[:, 0]
+    assert (runs["base"][late] != 0).any()
+    np.testing.assert_array_equal(runs["base"][late], runs["old"][late])
+
+
+def test_nongaap_mean_follows_the_known_row(monkeypatch):
+    """EA13: release a (row 10) has its GAAP figure only at row 60; release b (row 30) at row
+    31. The mean of the last 2 placed on b's row 31 must not include a, which is not known
+    until row 60 (it did when the mean was ordered by release date)."""
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=80, N=1, start="2015-01-05")
+    ds = p.dates.astype("datetime64[D]").astype(object)
+    bz = pl.DataFrame({
+        "benzinga_id": ["a", "b"], "security_id": [p.ids[0]] * 2, "cik": ["9", "9"],
+        "date": [ds[10], ds[30]], "known_best": [ds[10], ds[30]],
+        "actual_eps_raw": [1.30, 1.10],
+    })  # fmt: skip
+    fund = pl.DataFrame({
+        "cik": ["9", "9"], "end": [date(2014, 12, 31), date(2015, 1, 31)],
+        "value": [1.00, 1.00], "filed": [ds[59], ds[30]], "avail": [ds[60], ds[31]],
+    })  # fmt: skip
+    monkeypatch.setattr(R, "bz", lambda: bz)
+    monkeypatch.setattr(R, "fund", lambda item: fund)
+    ev = R.nongaap_events(p).sort("row")
+    assert ev["row"].to_list() == [31, 60]
+    gb, ga = ev["gap"][0], ev["gap"][1]
+    out = R.nongaap_panel(p, 2)[:, 0]
+    assert out[31] == pytest.approx(gb)  # b alone: a is not known yet
+    assert out[60] == pytest.approx((ga + gb) / 2)
+    assert np.isfinite(out).sum() == 2
+
+
 def test_cfo_surprise_waits_for_the_assets_figure(monkeypatch):
     """EA15 scales the CFO surprise by the quarter's assets, so it is known only once both
     are public (it used to take the assets figure at the CFO's date)."""

@@ -267,3 +267,97 @@ def test_sp500_members_pit_ignores_future_changes(monkeypatch, tmp_path):
     mem2 = E.sp500_members_pit(d, list(p.ids), mcap[:, ::-1].copy(), size=1)
     assert not mem2[:20, 0].any() and mem2[:20, 2].all()  # biggest unknown name filled
     assert mem2[20:, 0].all()
+
+
+# --------------------------------------------------------------------------- decision 12
+
+
+def test_period_to_date_float32_matches_float64():
+    """F5 and F6 sum returns from the start of each quarter or year: per period, in double
+    precision. The whole-panel float32 running sum it replaces drifted by more than 1e-6."""
+    from veyra.research.alphas.dx import fl_calendar as FC
+
+    rng = np.random.default_rng(1)
+    T, N = 5000, 50
+    lr32 = rng.normal(0, 0.02, (T, N)).astype(np.float32)
+    lr32[rng.random((T, N)) < 0.02] = np.nan
+    lr64 = lr32.astype(np.float64)
+    first = np.arange(0, T, 63)
+    got = FC.period_to_date(lr32, first)
+    want = FC.period_to_date(lr64, first)
+    assert got.dtype == np.float64
+    np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-12)
+    # a direct per-quarter sum
+    q = first[40]
+    np.testing.assert_allclose(got[q + 10], np.nansum(lr64[q : q + 11], axis=0), rtol=1e-12)
+    # the old way: one float32 running sum over the panel, differenced at each period start
+    cum = np.cumsum(np.where(np.isfinite(lr32), lr32, np.float32(0)), axis=0)
+    old = np.concatenate([cum[f0:f1] - (cum[f0 - 1] if f0 else 0)
+                          for f0, f1 in zip(first, np.r_[first[1:], T], strict=True)])  # fmt: skip
+    assert np.abs(old - want).max() > 1e-6 > np.abs(got - want).max()
+
+
+def test_nowcast_scale_reads_at_most_four_years(monkeypatch):
+    """R10: the GDPNow sums are scaled by their RMS over the last 1,008 - w sessions (it was
+    an expanding RMS from the first nowcast): revisions more than 1,008 sessions back no
+    longer change the score."""
+    from veyra.research.alphas.base import Ctx
+    from veyra.research.alphas.dx import fl_calendar as FC
+
+    T, N, w = 2600, 3, 21
+    p = _panel(T=T, N=N, start="2010-01-04")
+    rng = np.random.default_rng(2)
+    rev = np.where(rng.random(T) < 0.3, rng.normal(0, 0.3, T), 0.0)
+    rev[:50] = np.nan  # before the first nowcast
+    beta = rng.normal(0, 1, (T, N))
+
+    def run(r):
+        monkeypatch.setattr(FC, "nowcast_revisions", lambda p_: r)
+        c = Ctx(p)
+        c._cache["fl_r10_beta"] = beta
+        return FC._r10(p, c, w)
+
+    a = run(rev)
+    b_rev = rev.copy()
+    cut = 300
+    b_rev[:cut] = rng.normal(0, 3.0, cut)  # much larger old revisions
+    b = run(b_rev)
+    np.testing.assert_allclose(b[cut + 1008 :], a[cut + 1008 :], rtol=1e-9)
+    assert not np.allclose(b[cut + 500 : cut + 900], a[cut + 500 : cut + 900])
+    # inside the first 1,008 - w sessions the rolling RMS is the old expanding one
+    s = FC.ops.ts_sum(rev[:, None], w, w)[:, 0]
+    sd = np.sqrt(np.nancumsum(s**2) / np.maximum(np.cumsum(np.isfinite(s)), 1))
+    t = 900
+    np.testing.assert_allclose(a[t], beta[t] * s[t] / sd[t], rtol=1e-9)
+
+
+def test_filer_quarter_returns_float32_matches_float64(monkeypatch, tmp_path):
+    """O7: quarter returns from a whole-history running sum of the float32 panel's relative
+    log returns, now summed in double precision."""
+    from veyra.research.alphas.dx import _fl_data as D
+    from veyra.research.alphas.dx import _fl_own as O
+    from veyra.research.alphas.rx import _own_build as b
+
+    T, N = 5000, 6
+    p = _panel(T=T, N=N, start="2004-01-02")
+    rng = np.random.default_rng(3)
+    rel32 = rng.normal(0, 0.02, (T, N)).astype(np.float32)
+    periods = [date(2004, 1, 1) + (np.timedelta64(91 * i, "D")).item() for i in range(70)]
+    win = [(q, 63 * i + 5, 63 * (i + 1) + 5) for i, q in enumerate(periods) if 63 * (i + 1) + 5 < T]
+    pos = pl.DataFrame({
+        "period": [q for q, _, _ in win for _ in range(N)],
+        "filer_cik": ["F1"] * (len(win) * N),
+        "security_id": p.ids * len(win),
+        "value": rng.uniform(1, 10, len(win) * N),
+    })  # fmt: skip
+    fil = pl.DataFrame({"period": [q for q, _, _ in win], "filer_cik": ["F1"] * len(win),
+                        "npos": [50] * len(win)})  # fmt: skip
+    monkeypatch.setattr(b, "load", lambda: (pos, fil))
+    monkeypatch.setattr(b, "windows", lambda p_, per: win)
+    monkeypatch.setattr(D, "_key", lambda p_: "k")
+    out = {}
+    for name, rel in (("f32", rel32), ("f64", rel32.astype(np.float64))):
+        monkeypatch.setattr(D, "ROOT", tmp_path / name)
+        out[name] = O.filer_quarter_returns(p, rel).sort("period")["ret"].to_numpy()
+    assert len(out["f64"]) == len(win) - 1
+    np.testing.assert_allclose(out["f32"], out["f64"], rtol=1e-6, atol=1e-9)

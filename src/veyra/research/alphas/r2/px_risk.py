@@ -19,6 +19,10 @@ from veyra.research.alphas.base import Ctx, alpha
 
 FAMILY = "PX-R"
 _BLOCK = 1000  # columns per block in the rolling regression (bounds memory)
+# HAR fit: the targets of the last 504 sessions known at the forecast. With the inputs of a
+# target (iv_126 at 21 sessions before it, on residuals of a 252-session fit) the score at row
+# t reads 504 + 419 = 923 sessions back, within the 1,008 of decision 12.
+HAR_WINDOW = 504
 
 
 # --------------------------------------------------------------------------- building blocks
@@ -65,8 +69,11 @@ def resid(p, c: Ctx) -> np.ndarray:
         x1 = np.broadcast_to(m[:, None], r.shape)
         for j0 in range(0, r.shape[1], _BLOCK):
             sl = slice(j0, j0 + _BLOCK)
-            y, a = r[:, sl], x1[:, sl]
-            b_ = ind[:, sl] - a
+            # double precision before the products: the normal equations below difference
+            # sums of squares (decision 12 keeps those in float64)
+            y = np.asarray(r[:, sl], dtype=np.float64)
+            a = np.asarray(x1[:, sl], dtype=np.float64)
+            b_ = np.asarray(ind[:, sl], dtype=np.float64) - a
             ok = np.isfinite(y) & np.isfinite(b_)
             yv, av, bv = (np.where(ok, v, 0.0) for v in (y, a, b_))
             n = ops._rolling_sum(ok.astype(np.float64), 252)
@@ -125,9 +132,10 @@ def _mad_ratio(p, c: Ctx, s: int, l_: int) -> np.ndarray:
 
 def _har_surprise(p, c: Ctx) -> np.ndarray:
     """ln iv_21[s] minus its pooled HAR forecast from ln iv_5, ln iv_21, ln iv_126 at s-21.
-    The coefficients come from a pooled OLS (primary members, with intercept) over every
-    target known when the forecast is made (targets at rows <= s-21), an expanding window
-    from the start of the panel. Row s uses rows <= s."""
+    The coefficients come from a pooled OLS (primary members, with intercept) over the
+    targets known when the forecast is made: rows s-21-``HAR_WINDOW``+1 .. s-21 (a rolling
+    window; it was expanding from the panel's start, past the 4-year cap of decision 12). Row
+    s uses rows <= s."""
     with np.errstate(divide="ignore"):
         y = np.log(iv(p, c, 21))
         xs = [ops.delay(np.log(iv(p, c, w)), 21) for w in (5, 21, 126)]
@@ -148,10 +156,14 @@ def _har_surprise(p, c: Ctx) -> np.ndarray:
     cxx, cxy = np.cumsum(xtx, 0), np.cumsum(xty, 0)
     out = np.full(y.shape, np.nan)
     for t in range(21, T):
-        k = t - 21  # targets known at the forecast date
-        if cxx[k, 0, 0] < 5000:
+        k = t - 21  # targets known at the forecast date: rows k - HAR_WINDOW + 1 .. k
+        sxx, sxy = cxx[k].copy(), cxy[k].copy()
+        if k >= HAR_WINDOW:
+            sxx -= cxx[k - HAR_WINDOW]
+            sxy -= cxy[k - HAR_WINDOW]
+        if sxx[0, 0] < 5000:
             continue
-        coef = np.linalg.solve(cxx[k] + 1e-9 * np.eye(4), cxy[k])
+        coef = np.linalg.solve(sxx + 1e-9 * np.eye(4), sxy)
         out[t] = y[t] - row(t) @ coef
     return np.where(np.isfinite(out), out, np.nan)
 
@@ -678,8 +690,10 @@ def _pr17_match(p, c: Ctx, kind: str = "pv", a: int = -9, b: int = 3,
             else:
                 with np.errstate(invalid="ignore", divide="ignore"):
                     x = np.abs(resid(p, c)) / ops.delay(_pr2_iv63(p, c), 1)
-            return _pr17_cum(p, np.where(ev, np.nan_to_num(x), 0.0).astype(np.float32),
-                             np.float32)  # fmt: skip
+            # double precision: a whole-history running sum, differenced over windows of
+            # two weeks (in float32 it lost about 1e-5 of the window's value)
+            return _pr17_cum(p, np.where(ev, np.nan_to_num(x), 0.0).astype(np.float64),
+                             np.float64)  # fmt: skip
 
         V = c.get(f"r2pr17_cumv_{kind}_{val}", fv)
     h = np.zeros(ev.shape, dtype=np.float64)
