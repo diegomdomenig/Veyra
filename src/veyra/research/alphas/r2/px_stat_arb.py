@@ -717,3 +717,535 @@ def pa1_pcablend(p, c):
     a = ops.cs_rank(_main(p, c), p.primary)
     b = ops.cs_rank(_finish(p, c, -_pca_ctrl(p, c), None), p.primary)  # = r2_pa1_pca_s_ctrl
     return np.where(np.isfinite(a) & np.isfinite(b), 0.5 * (a + b), np.nan)
+
+
+# --------------------------------------------------------------------------- PA3
+#
+# PA3 ``voltime_resid_s``: residuals measured in trading time (Avellaneda & Lee 2010, the
+# volume-adjusted returns). A residual move on heavy volume is more likely information, the
+# same move on light volume pressure from a small imbalance; scaling each day's return by
+# min(Vbar / dv, cap), with Vbar the mean dollar volume of the 10 sessions before the day,
+# shrinks heavy days and stretches light ones. Report:
+# docs/alpha_research/reports/px_stat_arb/PA3.md.
+#
+# Timing: the score of session t uses full daily bars (returns and dollar volume) through
+# d = t - 1. Engine: every 21 sessions the top 15 eigenportfolios of the 252-session
+# correlation matrix of xw (as ``pca.scores``, but frozen between rebuilds, where pca_s
+# rebuilds every session); each score row regresses the stock's last 60 (weighted) returns
+# on (1, factor returns) and fits the OU model to the cumulative residual, as ``pca.scores``
+# (valid when 0 < b < 1 and kappa > 252 / 30). Several weightings of the returns share one
+# pass. The PA1 guards (STALE, YOUNG, PIN) and ``_finish`` apply.
+
+_C = "r2_pa3_voltime_resid_s"
+_PA3_L = 60
+_PA3_K = 15
+_PA3_EVERY = 21
+# (name, ratio lookback, weight of a day from its volume ratio r = dv / Vbar)
+_PA3_W = {
+    "none": (10, lambda r: np.ones_like(r)),
+    "vt3": (10, lambda r: np.minimum(1.0 / r, 3.0)),  # the catalogue's trading time
+    "vt2": (10, lambda r: np.minimum(1.0 / r, 2.0)),
+    "vt5": (10, lambda r: np.minimum(1.0 / r, 5.0)),
+    "vt3_21": (21, lambda r: np.minimum(1.0 / r, 3.0)),
+    "inv3": (10, lambda r: np.minimum(r, 3.0)),  # the mirror: heavy days count more
+    "sqrt": (10, lambda r: np.clip(r**-0.5, 1 / 3, 3.0)),
+    "isqrt": (10, lambda r: np.clip(r**0.5, 1 / 3, 3.0)),
+    # added after the first batch (the exponent plateau, and volume net of the market's)
+    "p25": (10, lambda r: np.clip(r**-0.25, 1 / 3, 3.0)),
+    "p75": (10, lambda r: np.clip(r**-0.75, 1 / 3, 3.0)),
+    "sqrt_i": ("10i", lambda r: np.clip(r**-0.5, 1 / 3, 3.0)),
+}
+_PA3_TRI = ("none", "vt3", "inv3", "sqrt")  # weightings that also get the linear kernel
+_PA3_RS = ("vt3", "sqrt")  # weightings also applied to the plain residual, after the fit
+
+
+def _vratio(p, c: Ctx, nbar: int = 10) -> np.ndarray:
+    """(T, N) at row s (data through s): dollar volume of s over its mean over the ``nbar``
+    sessions ending s - 1; NaN where either is missing."""
+
+    def f():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            vb = ops.delay(ops.ts_mean(p.dv, nbar, max(nbar // 2, 3)), 1)
+            r = p.dv / vb
+        return np.where(np.isfinite(r) & (vb > 0), r, np.nan)
+
+    return c.get(f"r2pa3_vr{nbar}", f)
+
+
+def _vratio_key(p, c: Ctx, key) -> np.ndarray:
+    """``_vratio`` for an int key; for ``"10i"`` the 10-session ratio over its cross-sectional
+    median over the universe that day (the stock's volume surprise net of the market's)."""
+    if not isinstance(key, str):
+        return _vratio(p, c, key)
+
+    def f():
+        r = _vratio(p, c, int(key[:-1]))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(np.where(p.primary, r, np.nan), axis=1, keepdims=True)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(med > 0, r / med, np.nan)
+
+    return c.get(f"r2pa3_vr{key}", f)
+
+
+def _pa3_weight(kind: str, r: np.ndarray) -> np.ndarray:
+    with np.errstate(invalid="ignore", divide="ignore"):
+        w = _PA3_W[kind][1](r)
+    return np.where(np.isfinite(w), w, 1.0)
+
+
+def _pa3_ou(E: np.ndarray, okn: np.ndarray) -> np.ndarray:
+    """OU s-score of the cumulative residual columns of E, as ``pca.scores`` (valid when
+    0 < b < 1 and kappa > 252 / 30, m centred over the valid names); NaN where invalid."""
+    Xc = np.cumsum(E, 0)
+    xp_, xn_ = Xc[:-1], Xc[1:]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mp_, mn_ = xp_.mean(0), xn_.mean(0)
+        b = ((xp_ - mp_) * (xn_ - mn_)).sum(0) / ((xp_ - mp_) ** 2).sum(0)
+        a = mn_ - b * mp_
+        vz = (xn_ - a - b * xp_).var(0)
+        valid = okn & (b > 0) & (b < 1) & (-np.log(b) * 252 > 252 / 30) & (vz > 0)
+        m = np.where(valid, a / (1 - b), 0.0)
+        mc = m - (m[valid].mean() if valid.any() else 0.0)
+        s = (Xc[-1] - mc) / np.sqrt(vz / (1 - b * b))
+    return np.where(valid, s, np.nan)
+
+
+def _pa3_engine(p, c: Ctx) -> dict[str, np.ndarray]:
+    """One pass of the frozen-eigenportfolio engine; float32 (T, N) outputs at the score row
+    t: ``s_<w>`` (OU s-score of the weighted returns' residual, not demeaned across names),
+    ``tri_<w>`` (linearly weighted in-window residual sum / sd, PA1's ``__tri`` kernel),
+    ``trihi`` / ``trilo`` (the unweighted residual's centred linear kernel over heavy-volume
+    days, r > 1, and light days), ``z5_vt3`` (the last 5 trading-time residuals / sd sqrt 5)
+    ``elast`` (the unweighted residual of session t - 1 under the fit through t - 1) and
+    ``srs_<w>`` (OU s-score of the plain residual weighted after the fit)."""
+    keys = [f"s_{k}" for k in _PA3_W] + [f"tri_{k}" for k in _PA3_TRI]
+    keys += ["trihi", "trilo", "z5_vt3", "elast"] + [f"srs_{k}" for k in _PA3_RS]
+
+    def build():
+        x, xw = _x(p, c), _xw(p, c)
+        rat = {n: _vratio_key(p, c, n) for n in {v[0] for v in _PA3_W.values()}}
+        T, N = x.shape
+        L, K = _PA3_L, _PA3_K
+        out = {k: np.full((T, N), np.nan, dtype=np.float32) for k in keys}
+        wt = np.arange(1, L + 1, dtype=np.float64) / L
+        wn = np.sqrt((wt * wt).sum())
+        wc = wt - wt.mean()
+        wcn = np.sqrt((wc * wc).sum())
+        t0 = max(c.start_row, 252 + 1)
+        first_r = 251 + ((max(t0 - 1 - 251, 0)) // _PA3_EVERY) * _PA3_EVERY
+        Q = qcols = None
+        nxt_r = first_r
+        for t in range(t0, T):
+            d = t - 1
+            while nxt_r <= d:  # rebuild the eigenportfolios on rows nxt_r - 251 .. nxt_r
+                r = nxt_r
+                nxt_r += _PA3_EVERY
+                R = xw[r - 251 : r + 1]
+                okc = p.primary[r] & (np.isfinite(R).sum(0) >= 200)
+                qc = np.flatnonzero(okc)
+                if len(qc) < 20:
+                    Q = qcols = None
+                    continue
+                Rm = R[:, qc]
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    mu = np.nanmean(Rm, 0)
+                    sd = np.sqrt(np.nanmean((Rm - mu) ** 2, 0))
+                sd = np.where(sd > 0, sd, 1.0)
+                Z = np.where(np.isfinite(Rm), (Rm - mu) / sd, 0.0)
+                k = min(K, len(qc) - 1)
+                _, _, Vt = np.linalg.svd(Z / np.sqrt(251), full_matrices=False)
+                Q, qcols = Vt[:k] / sd, qc
+            if Q is None:
+                continue
+            cols = np.flatnonzero(p.primary[t])
+            if len(cols) == 0:
+                continue
+            sl = slice(d - L + 1, d + 1)
+            F = np.nan_to_num(xw[sl][:, qcols]) @ Q.T  # (L, k) factor returns
+            A = np.column_stack([np.ones(L), F])
+            P = np.linalg.pinv(A)
+            X0 = x[sl][:, cols]
+            M = np.isfinite(X0)
+            nv = M.sum(0)
+            okn = nv >= 0.8 * L
+            X0 = np.where(M, X0, 0.0)
+            dof = np.maximum(nv - A.shape[1], 1)
+            for kind, (nb, _) in _PA3_W.items():
+                rr = rat[nb][sl][:, cols]
+                Y = X0 if kind == "none" else X0 * _pa3_weight(kind, rr)
+                E = Y - A @ (P @ Y)
+                Xc = np.cumsum(E, 0)
+                xp_, xn_ = Xc[:-1], Xc[1:]
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    mp_, mn_ = xp_.mean(0), xn_.mean(0)
+                    sxx = ((xp_ - mp_) ** 2).sum(0)
+                    b = ((xp_ - mp_) * (xn_ - mn_)).sum(0) / sxx
+                    a = mn_ - b * mp_
+                    vz = (xn_ - a - b * xp_).var(0)
+                    kappa = -np.log(b) * 252
+                    valid = okn & (b > 0) & (b < 1) & (kappa > 252 / 30) & (vz > 0)
+                    m = np.where(valid, a / (1 - b), 0.0)
+                    seq = np.sqrt(vz / (1 - b * b))
+                    mc = m - (m[valid].mean() if valid.any() else 0.0)
+                    s = (Xc[-1] - mc) / seq
+                    sde = np.sqrt((E * E).sum(0) / dof)
+                out[f"s_{kind}"][t, cols] = np.where(valid, s, np.nan)
+                okd = okn & (sde > 0)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    if kind in _PA3_TRI:
+                        tri = (wt[:, None] * E).sum(0) / (sde * wn)
+                        out[f"tri_{kind}"][t, cols] = np.where(okd, tri, np.nan)
+                    if kind == "vt3":
+                        z5 = E[-5:].sum(0) / (sde * np.sqrt(5.0))
+                        out["z5_vt3"][t, cols] = np.where(okd, z5, np.nan)
+                    if kind == "none":
+                        hi = rat[10][sl][:, cols] > 1
+                        den = sde * wcn
+                        th = (wc[:, None] * E * hi).sum(0) / den
+                        tl = (wc[:, None] * E * ~hi).sum(0) / den
+                        out["trihi"][t, cols] = np.where(okd, th, np.nan)
+                        out["trilo"][t, cols] = np.where(okd, tl, np.nan)
+                        el = np.where(M[-1], E[-1], np.nan)
+                        out["elast"][t, cols] = np.where(okn, el, np.nan)
+                if kind == "none":  # the plain residual, then measured in trading time
+                    for kr in _PA3_RS:
+                        Er = E * _pa3_weight(kr, rat[_PA3_W[kr][0]][sl][:, cols])
+                        out[f"srs_{kr}"][t, cols] = _pa3_ou(Er, okn)
+        return out
+
+    if f"r2pa3_eng_{keys[0]}" not in c.cached_keys():
+        for k, v in build().items():
+            c._cache[f"r2pa3_eng_{k}"] = v
+    return {k: c._cache[f"r2pa3_eng_{k}"] for k in keys}
+
+
+def _pa3(p, c: Ctx, key: str) -> np.ndarray:
+    return _pa3_engine(p, c)[key]
+
+
+def _ctri(e: np.ndarray, L: int = 60) -> np.ndarray:
+    """Centred linear kernel over rows t-L+1 .. t of a daily series (newest weight +1/2,
+    oldest -1/2, so a constant drift scores 0) over sd x norm; NaN days count as 0; needs
+    0.8 L finite days."""
+    wt = np.arange(1, L + 1, dtype=np.float64) / L
+    wc = wt - wt.mean()
+    wcn = np.sqrt((wc * wc).sum())
+    T, N = e.shape
+    out = np.full((T, N), np.nan)
+    fin = np.isfinite(e)
+    e0 = np.where(fin, e, 0.0)
+    for t in range(L - 1, T):
+        w = e0[t - L + 1 : t + 1]
+        n = fin[t - L + 1 : t + 1].sum(0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mu = w.sum(0) / n
+            sd = np.sqrt(((w - mu) ** 2 * fin[t - L + 1 : t + 1]).sum(0) / np.maximum(n - 1, 1))
+            v = (wc[:, None] * w).sum(0) / (sd * wcn)
+        out[t] = np.where((n >= 0.8 * L) & (sd > 0), v, np.nan)
+    return out
+
+
+def _vclock(e: np.ndarray, v: np.ndarray, H: float) -> np.ndarray:
+    """S_t = 0.5 ** (v_t / H) x S_{t-1} + e_t down each column: an exponential memory whose
+    clock runs with ``v`` (v = 1: a calendar half-life of H rows). NaN e adds nothing; NaN v
+    counts as 1."""
+    T, N = e.shape
+    out = np.full((T, N), np.nan)
+    S = np.zeros(N)
+    seen = np.zeros(N, dtype=bool)
+    for t in range(T):
+        vt = np.where(np.isfinite(v[t]), v[t], 1.0)
+        S = S * 0.5 ** (vt / H)
+        ok = np.isfinite(e[t])
+        S = np.where(ok, S + e[t], S)
+        seen |= ok
+        out[t] = np.where(seen, S, np.nan)
+    return out
+
+
+# ---- the catalogue's form and its weightings (OU s-score on the frozen-PCA engine)
+
+
+@alpha(_C, FAMILY, "PA3", "Minus the 60-session OU s-score of the PCA residual (15 frozen "
+       "eigenportfolios, rebuilt every 21 sessions) of returns in trading time, x min(Vbar10 "
+       "/ dv, 3); bars to t-1", horizon="1-2w")  # fmt: skip
+def pa3_main(p, c):
+    return _finish(p, c, _pa3(p, c, "s_vt3"), None)
+
+
+@alpha(f"{_C}__pca0", FAMILY, "PA3", "Control: the same frozen-PCA OU s-score on plain "
+       "returns (no volume weighting)", horizon="1-2w")  # fmt: skip
+def pa3_pca0(p, c):
+    return _finish(p, c, _pa3(p, c, "s_none"), None)
+
+
+@alpha(f"{_C}__cap2", FAMILY, "PA3", "PA3 with the trading-time weight capped at 2",
+       horizon="1-2w")  # fmt: skip
+def pa3_cap2(p, c):
+    return _finish(p, c, _pa3(p, c, "s_vt2"), None)
+
+
+@alpha(f"{_C}__cap5", FAMILY, "PA3", "PA3 with the trading-time weight capped at 5",
+       horizon="1-2w")  # fmt: skip
+def pa3_cap5(p, c):
+    return _finish(p, c, _pa3(p, c, "s_vt5"), None)
+
+
+@alpha(f"{_C}__v21", FAMILY, "PA3", "PA3 with Vbar over 21 sessions instead of 10",
+       horizon="1-2w")  # fmt: skip
+def pa3_v21(p, c):
+    return _finish(p, c, _pa3(p, c, "s_vt3_21"), None)
+
+
+@alpha(f"{_C}__inv", FAMILY, "PA3", "Mirror of PA3: returns x min(dv / Vbar10, 3), heavy "
+       "days count more (high-volume moves revert more, PS3)", horizon="1-2w")  # fmt: skip
+def pa3_inv(p, c):
+    return _finish(p, c, _pa3(p, c, "s_inv3"), None)
+
+
+@alpha(f"{_C}__sqrt", FAMILY, "PA3", "PA3 with the weight (Vbar / dv)^0.5, clipped to "
+       "[1/3, 3]: half-strength trading time", horizon="1-2w")  # fmt: skip
+def pa3_sqrt(p, c):
+    return _finish(p, c, _pa3(p, c, "s_sqrt"), None)
+
+
+@alpha(f"{_C}__isqrt", FAMILY, "PA3", "Mirror at half strength: weight (dv / Vbar)^0.5, "
+       "clipped to [1/3, 3]", horizon="1-2w")  # fmt: skip
+def pa3_isqrt(p, c):
+    return _finish(p, c, _pa3(p, c, "s_isqrt"), None)
+
+
+# ---- the linear kernel PA1 found under the in-sample s-score
+
+
+@alpha(f"{_C}__tri", FAMILY, "PA3", "Minus the linearly weighted (newest 1, oldest 1/60) "
+       "in-window PCA residual sum of trading-time returns over sd, no OU fit",
+       horizon="1-2w")  # fmt: skip
+def pa3_tri(p, c):
+    return _finish(p, c, _pa3(p, c, "tri_vt3"), None)
+
+
+@alpha(f"{_C}__tri0", FAMILY, "PA3", "Control for __tri: the same kernel on plain returns",
+       horizon="1-2w")  # fmt: skip
+def pa3_tri0(p, c):
+    return _finish(p, c, _pa3(p, c, "tri_none"), None)
+
+
+@alpha(f"{_C}__tri_inv", FAMILY, "PA3", "The __tri kernel on returns x min(dv / Vbar10, 3) "
+       "(heavy days count more)", horizon="1-2w")  # fmt: skip
+def pa3_tri_inv(p, c):
+    return _finish(p, c, _pa3(p, c, "tri_inv3"), None)
+
+
+@alpha(f"{_C}__tri_hi", FAMILY, "PA3", "The centred linear kernel of the plain PCA residual "
+       "over heavy-volume days only (dv above its 10-session mean): do heavy moves revert?",
+       horizon="1-2w")  # fmt: skip
+def pa3_tri_hi(p, c):
+    return _finish(p, c, _pa3(p, c, "trihi"), None)
+
+
+@alpha(f"{_C}__tri_lo", FAMILY, "PA3", "The same over light-volume days only (dv at or below "
+       "its 10-session mean): do light moves revert?", horizon="1-2w")  # fmt: skip
+def pa3_tri_lo(p, c):
+    return _finish(p, c, _pa3(p, c, "trilo"), None)
+
+
+@alpha(f"{_C}__sum5", FAMILY, "PA3", "Minus the last 5 in-window trading-time PCA residuals "
+       "over sd x sqrt 5 (catalogue variant: 5-session sum, no OU)", horizon="1w")  # fmt: skip
+def pa3_sum5(p, c):
+    return _finish(p, c, _pa3(p, c, "z5_vt3"), None)
+
+
+# ---- trading time as the clock of the memory, not the size of the move
+
+
+def _vclock_score(p, c: Ctx, clock: bool, H: float = 10.0) -> np.ndarray:
+    e = _pa3(p, c, "elast").astype(np.float64)  # residual of t-1, at row t
+    v = ops.delay(np.clip(_vratio(p, c, 10), 1 / 3, 3.0), 1) if clock else np.ones(e.shape)
+    S = _vclock(e, v, H)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return S / ops.ts_std(e, 63, 40)
+
+
+@alpha(f"{_C}__vclock", FAMILY, "PA3", "Minus an exponential memory of the daily PCA residual "
+       "whose clock runs in volume: each session decays it by 0.5^(r / 10), r = dv / Vbar10 "
+       "clipped to [1/3, 3] (heavy trading absorbs the pressure faster); over the residual "
+       "sd", horizon="1-2w")  # fmt: skip
+def pa3_vclock(p, c):
+    return _finish(p, c, _vclock_score(p, c, True), None)
+
+
+@alpha(f"{_C}__cal", FAMILY, "PA3", "Control for __vclock: the same memory on a calendar "
+       "clock (half-life 10 sessions)", horizon="1-2w")  # fmt: skip
+def pa3_cal(p, c):
+    return _finish(p, c, _vclock_score(p, c, False), None)
+
+
+# ---- the ETF residual (PA1's out-of-sample hedge residual) in trading time
+
+
+def _etf_e(p, c: Ctx, kind: str) -> np.ndarray:
+    """PA1's out-of-sample ETF residual of t-1 (at row t), x the weight of day t-1."""
+    eo = _base(p, c, "eo").astype(np.float64)
+    nb = _PA3_W[kind][0]
+    w = _pa3_weight(kind, ops.delay(_vratio(p, c, nb), 1))
+    return eo * w
+
+
+@alpha(f"{_C}__etf_tri0", FAMILY, "PA3", "Minus the centred linear 60-session kernel of "
+       "PA1's out-of-sample ETF residual over sd (control, no volume)", horizon="1-2w")  # fmt: skip
+def pa3_etf_tri0(p, c):
+    return _finish(p, c, _ctri(_etf_e(p, c, "none")), None)
+
+
+@alpha(f"{_C}__etf_tri", FAMILY, "PA3", "__etf_tri0 on the ETF residual in trading time "
+       "(x min(Vbar10 / dv, 3))", horizon="1-2w")  # fmt: skip
+def pa3_etf_tri(p, c):
+    return _finish(p, c, _ctri(_etf_e(p, c, "vt3")), None)
+
+
+@alpha(f"{_C}__etf_tri_inv", FAMILY, "PA3", "__etf_tri0 on the ETF residual x min(dv / "
+       "Vbar10, 3) (heavy days count more)", horizon="1-2w")  # fmt: skip
+def pa3_etf_tri_inv(p, c):
+    return _finish(p, c, _ctri(_etf_e(p, c, "inv3")), None)
+
+
+@alpha(f"{_C}__etf_s", FAMILY, "PA3", "OU s-score (60 sessions, half-life <= 30) of PA1's "
+       "out-of-sample ETF residual in trading time: PA1 __oos with the volume clock",
+       horizon="1-2w")  # fmt: skip
+def pa3_etf_s(p, c):
+    from veyra.research.relations import ou_sscore
+
+    s, _ = ou_sscore(_etf_e(p, c, "vt3"), 60, 30.0)
+    return _finish(p, c, s, None)
+
+
+# ---- second batch: the exponent plateau, where the weight is applied, and conditioning
+# (diagnosis: weight (Vbar / dv)^0.5 beats both the catalogue's cap-3 form and no weight)
+
+
+@alpha(f"{_C}__p25", FAMILY, "PA3", "PA3 with the weight (Vbar / dv)^0.25, clipped to "
+       "[1/3, 3] (exponent plateau)", horizon="1-2w")  # fmt: skip
+def pa3_p25(p, c):
+    return _finish(p, c, _pa3(p, c, "s_p25"), None)
+
+
+@alpha(f"{_C}__p75", FAMILY, "PA3", "PA3 with the weight (Vbar / dv)^0.75, clipped to "
+       "[1/3, 3] (exponent plateau)", horizon="1-2w")  # fmt: skip
+def pa3_p75(p, c):
+    return _finish(p, c, _pa3(p, c, "s_p75"), None)
+
+
+@alpha(f"{_C}__tri_sqrt", FAMILY, "PA3", "The __tri kernel on returns x (Vbar / dv)^0.5 "
+       "clipped to [1/3, 3]", horizon="1-2w")  # fmt: skip
+def pa3_tri_sqrt(p, c):
+    return _finish(p, c, _pa3(p, c, "tri_sqrt"), None)
+
+
+@alpha(f"{_C}__sqrt_idio", FAMILY, "PA3", "__sqrt with the volume ratio net of the market's: "
+       "dv / Vbar10 over its cross-sectional median that day", horizon="1-2w")  # fmt: skip
+def pa3_sqrt_idio(p, c):
+    return _finish(p, c, _pa3(p, c, "s_sqrt_i"), None)
+
+
+@alpha(f"{_C}__sqrt_rs", FAMILY, "PA3", "The plain PCA residual, then each day x (Vbar / "
+       "dv)^0.5 before the OU fit (residual measured in trading time, not the return)",
+       horizon="1-2w")  # fmt: skip
+def pa3_sqrt_rs(p, c):
+    return _finish(p, c, _pa3(p, c, "srs_sqrt"), None)
+
+
+@alpha(f"{_C}__rs", FAMILY, "PA3", "The plain PCA residual, then each day x min(Vbar / dv, "
+       "3) before the OU fit", horizon="1-2w")  # fmt: skip
+def pa3_rs(p, c):
+    return _finish(p, c, _pa3(p, c, "srs_vt3"), None)
+
+
+@alpha(f"{_C}__sqrt_exj", FAMILY, "PA3", "__sqrt with no position for 5 sessions after a JUMP "
+       "day ([exJ])", horizon="1-2w", gated=True)  # fmt: skip
+def pa3_sqrt_exj(p, c):
+    return ops.gate(_finish(p, c, _pa3(p, c, "s_sqrt"), None), ~_jump_recent(p, c))
+
+
+@alpha(f"{_C}__sqrt_disp", FAMILY, "PA3", "__sqrt traded only after sessions of above-norm "
+       "residual dispersion (PA83, as PA1 __disp); flat otherwise", horizon="1-2w",
+       gated=True)  # fmt: skip
+def pa3_sqrt_disp(p, c):
+    on = (_dispersion(p, c) > 0)[:, None]
+    sc = _finish(p, c, _pa3(p, c, "s_sqrt"), None)
+    return ops.gate(sc, np.broadcast_to(on, (p.T, p.N)))
+
+
+@alpha(f"{_C}__sqrt_vs", FAMILY, "PA3", "__sqrt sized by risk (scale vol)", horizon="1-2w",
+       scale="vol")  # fmt: skip
+def pa3_sqrt_vs(p, c):
+    return _finish(p, c, _pa3(p, c, "s_sqrt"), None)
+
+
+@alpha(f"{_C}__cal_sqrt", FAMILY, "PA3", "__cal (EWMA half-life 10 of the daily PCA residual "
+       "over sd) with each day's residual x (Vbar / dv)^0.5", horizon="1-2w")  # fmt: skip
+def pa3_cal_sqrt(p, c):
+    e = _pa3(p, c, "elast").astype(np.float64)
+    e = e * _pa3_weight("sqrt", ops.delay(_vratio(p, c, 10), 1))
+    S = _vclock(e, np.ones(e.shape), 10.0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return _finish(p, c, S / ops.ts_std(e, 63, 40), None)
+
+
+# ---- third reading: which way the clock should run depends on the regime
+# (diagnosis: trading time wins 2013-2015, the calm years; the mirror wins 2012 and
+# 2019-2020; PS3 found heavy-volume moves revert more. Test: the catalogue's clock after calm
+# sessions, the mirror after high residual dispersion, PA83 as in PA1 __disp)
+
+
+def _dflip(p, c: Ctx, calm: str, hot: str) -> np.ndarray:
+    hi = (_dispersion(p, c) > 0)[:, None]
+    a = _finish(p, c, _pa3(p, c, calm), None)
+    b = _finish(p, c, _pa3(p, c, hot), None)
+    return np.where(hi, b, a)
+
+
+@alpha(f"{_C}__dflip", FAMILY, "PA3", "PA3 (trading time, cap 3) after calm sessions, its "
+       "mirror (heavy days count more) after above-norm residual dispersion (PA83)",
+       horizon="1-2w")  # fmt: skip
+def pa3_dflip(p, c):
+    return _dflip(p, c, "s_vt3", "s_inv3")
+
+
+@alpha(f"{_C}__dflip_sqrt", FAMILY, "PA3", "__dflip at half strength: (Vbar / dv)^0.5 after "
+       "calm sessions, (dv / Vbar)^0.5 after high dispersion", horizon="1-2w")  # fmt: skip
+def pa3_dflip_sqrt(p, c):
+    return _dflip(p, c, "s_sqrt", "s_isqrt")
+
+
+@alpha(f"{_C}__dflip_rev", FAMILY, "PA3", "Control for __dflip: the opposite assignment "
+       "(mirror after calm sessions, trading time after high dispersion)", horizon="1-2w")  # fmt: skip
+def pa3_dflip_rev(p, c):
+    return _dflip(p, c, "s_inv3", "s_vt3")
+
+
+# (diagnosis: the plain residual's heavy-volume days revert best in the most liquid tercile,
+# its light-volume days in the least liquid one. Test: the catalogue's clock in the less
+# liquid half, the mirror in the more liquid half, by 63-session dollar volume through t-1)
+
+
+def _sflip(p, c: Ctx, thin: str, thick: str) -> np.ndarray:
+    liq = ops.delay(c.liq_rank(63), 1) > 0
+    a = _finish(p, c, _pa3(p, c, thin), None)
+    b = _finish(p, c, _pa3(p, c, thick), None)
+    return np.where(liq, b, a)
+
+
+@alpha(f"{_C}__sflip", FAMILY, "PA3", "PA3 (trading time, cap 3) in the less liquid half, its "
+       "mirror (heavy days count more) in the more liquid half", horizon="1-2w")  # fmt: skip
+def pa3_sflip(p, c):
+    return _sflip(p, c, "s_vt3", "s_inv3")
+
+
+@alpha(f"{_C}__sflip_rev", FAMILY, "PA3", "Control for __sflip: the mirror in the less liquid "
+       "half, trading time in the more liquid half", horizon="1-2w")  # fmt: skip
+def pa3_sflip_rev(p, c):
+    return _sflip(p, c, "s_inv3", "s_vt3")
