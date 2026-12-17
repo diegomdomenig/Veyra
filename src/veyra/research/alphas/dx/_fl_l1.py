@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from pathlib import Path
 
 import polars as pl
 
@@ -28,7 +29,6 @@ from veyra.research.alphas.dx import _fl_data as D
 
 NEWS = config.DATA_DIR / "clean" / "benzinga" / "news.parquet"
 NEWS_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
-EDGES = D.ROOT / f"l1_edges_v{D.VERSION}_{P.DEV_END.year}.parquet"  # built to DEV_END
 
 VERBS = ("Upgrades|Downgrades|Maintains|Initiates|Reiterates|Raises|Lowers|Assumes|Resumes|"
          "Reinstates|Boosts|Cuts|Reaffirms|Starts|Upgraded|Downgraded|Initiated|Reiterated|"
@@ -130,8 +130,17 @@ def monthly_edges(acts: pl.DataFrame, months: int = 24, max_names: int = 15,
     return pl.concat(out)
 
 
+def edges_path() -> Path:
+    """File of ``edges()``: built to DEV_END, named by the FL group's tables and code
+    (``_cache.tag``)."""
+    from veyra.research.alphas.dx import _cache as K
+
+    return D.ROOT / f"l1_edges_v{D.VERSION}_{P.DEV_END.year}_{K.tag('fl', D.VERSION)}.parquet"
+
+
 def edges() -> pl.DataFrame:
-    if not EDGES.exists():
-        EDGES.parent.mkdir(parents=True, exist_ok=True)
-        monthly_edges(broker_actions()).write_parquet(EDGES)
-    return pl.read_parquet(EDGES)
+    path = edges_path()
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        monthly_edges(broker_actions()).write_parquet(path)
+    return pl.read_parquet(path)

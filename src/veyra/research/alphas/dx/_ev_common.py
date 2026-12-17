@@ -2,8 +2,8 @@
 earnings, analysts, news, insiders (docs/daily_ideas/fundamental_alt.md).
 
 - :func:`cached` keeps a (T, N) float32 array on disk under
-  ``<research dir>/dx_ev/<panel key>/<name>.npy`` (names carry their own version tag), so
-  evaluation workers build each heavy event panel once;
+  ``<research dir>/dx_ev/<key>/<name>.npy`` (``_cache.key``: the panel's content, the input
+  tables and the group's code), so evaluation workers build each heavy event panel once;
 - :func:`rows` / :func:`cols` / :func:`scatter` lay long event tables on the panel grid;
 - :func:`decay` / :func:`hold` turn event panels into held scores;
 - :func:`grid` registers one idea's robustness grid (3 parameter values x rank / z).
@@ -15,7 +15,6 @@ row t is used at the close of t.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import time
 from collections.abc import Callable
@@ -26,6 +25,7 @@ import polars as pl
 from veyra.research import ops
 from veyra.research import panel as P
 from veyra.research.alphas.base import alpha
+from veyra.research.alphas.dx import _cache as K
 from veyra.research.panel import Panel
 
 ROOT = P.research_dir() / "dx_ev"  # per universe (data/research for the top 1000)
@@ -35,18 +35,15 @@ FAMILY = "D"
 # --------------------------------------------------------------------------- disk cache
 
 
-def _key(p: Panel) -> str:
-    h = hashlib.blake2b(digest_size=8)
-    h.update(np.ascontiguousarray(p.dates).view(np.uint8))
-    h.update("|".join(p.ids).encode())
-    return h.hexdigest()
+def _key(p: Panel, group: str = "ev") -> str:
+    return K.key(p, group)
 
 
-def cached(p: Panel, name: str, fn: Callable[[], np.ndarray], root=None) -> np.ndarray:
+def cached(p: Panel, name: str, fn: Callable[[], np.ndarray], root=None,
+           group: str = "ev") -> np.ndarray:  # fmt: skip
     """``fn()`` as a float32 (T, N) array (or stack), kept on disk per panel under ``root``
-    (default ``ROOT``); read back as a float64 copy. Put a version tag in ``name`` and bump it
-    when ``fn`` changes."""
-    path = (root or ROOT) / _key(p) / f"{name}.npy"
+    (default ``ROOT``) in the folder of ``group``'s key; read back as a float64 copy."""
+    path = (root or ROOT) / _key(p, group) / f"{name}.npy"
     if not path.exists():
         a = np.asarray(fn(), dtype=np.float32)
         path.parent.mkdir(parents=True, exist_ok=True)

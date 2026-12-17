@@ -36,7 +36,8 @@ sessions), split at universe formations, restricted to that month's members;
 :func:`dense_mean` averages a panel over each member's peers with it. :func:`stake_edges`
 builds month-end graphs of shared 5% blockholders (13D/13G).
 
-Tables are cached in ``cache_dir("rx_own")`` (keyed by universe size and panel end).
+Tables are cached in ``cache_dir("rx_own", ...)`` (keyed by universe size, panel end, the
+identity and 13F tables and this module's code: ``rx.stamp``).
 """
 
 from __future__ import annotations
@@ -57,7 +58,11 @@ from veyra.research.alphas.rx import cache_dir
 
 log = logging.getLogger(__name__)
 
-CACHE = cache_dir("rx_own")
+# 13F holdings (XML and text eras), their filings, CUSIPs, quarter-end market caps, 13D/13G
+OWN_INPUTS = ("clean/sec/holdings_13f.parquet", "clean/sec/13f_text/*.parquet",
+              "clean/sec/filings_13f.parquet", "clean/sec/cusip_map.parquet",
+              "clean/sec/stakes_filings.parquet", "clean/links/mcap_quarter_end.parquet")  # fmt: skip
+CACHE = cache_dir("rx_own", __name__, OWN_INPUTS)
 POS_PATH = CACHE / "positions.parquet"
 FILER_PATH = CACHE / "filers.parquet"
 TEXT_LAST = date(2013, 3, 31)

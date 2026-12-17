@@ -6,6 +6,8 @@ market_relations.md): O16 ``activism_threat``, L10 ``rival_deal_spillover``, F10
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import polars as pl
 
@@ -239,7 +241,14 @@ GRIDS["sp500_queue"] = D.grid(
 # --------------------------------------------------------------------------- F9
 
 F9_END = P.IS_END  # offerings read up to the in-sample end (ph.guard refuses later)
-F9_CACHE = D.ROOT / f"f9_offer_events_v1_{F9_END.year}.parquet"
+
+
+def f9_cache() -> Path:
+    """File of the F9 offering events, named by the code that fetches and types them."""
+    from veyra.research.alphas.dx import _cache as K
+
+    tag = K.stamp((), ("veyra.research.intraday.alphas.r2_edgar",))
+    return D.ROOT / f"f9_offer_events_v1_{F9_END.year}_{tag}.parquet"
 
 
 def convertible_events(p) -> np.ndarray:
@@ -249,16 +258,17 @@ def convertible_events(p) -> np.ndarray:
     that opens after the filing's acceptance (New York time)."""
 
     def f():
-        if F9_CACHE.exists():
-            e = pl.read_parquet(F9_CACHE)
+        cache = f9_cache()
+        if cache.exists():
+            e = pl.read_parquet(cache)
         else:
             from datetime import date
 
             from veyra.research.intraday.alphas import r2_edgar
 
             e = r2_edgar.offering_events(date(2004, 1, 1), F9_END)
-            F9_CACHE.parent.mkdir(parents=True, exist_ok=True)
-            e.write_parquet(F9_CACHE)
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            e.write_parquet(cache)
         # about four offerings a day: a month without any means the fetch stopped
         E.require_through(e, "ts", p, "r2_edgar offering events", slack_days=31)
         ny = pl.col("ts").dt.convert_time_zone("America/New_York")

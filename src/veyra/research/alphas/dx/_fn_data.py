@@ -8,14 +8,13 @@ Quarter-level quantities (seasonal differences, ratios of several items) are com
 panel with ``fundamentals.asof`` (each session sees the latest period available by then,
 through every CIK the security filed under; a period older than 500 days is NaN).
 
-Arrays are cached as float32 ``.npy`` under ``<research dir>/dx_fn/<panel key>/`` (the key
-hashes the panel's dates and ids and ``VERSION``). Every array is point in time row by row:
+Arrays are cached as float32 ``.npy`` under ``<research dir>/dx_fn/<key>/`` (``_cache.key``:
+the panel's content, the input tables, the group's code and ``VERSION``). Every array is point in time row by row:
 row t uses only inputs available by session t, so the in-sample rows never see later data.
 """
 
 from __future__ import annotations
 
-import hashlib
 import os
 from collections.abc import Callable
 from datetime import date
@@ -26,6 +25,7 @@ import polars as pl
 from veyra import config
 from veyra.research import panel as P
 from veyra.research.alphas.base import alpha
+from veyra.research.alphas.dx import _cache as K
 from veyra.research.panel import Panel
 
 ROOT = P.research_dir() / "dx_fn"  # per universe (data/research for the top 1000)
@@ -33,11 +33,7 @@ VERSION = 1
 
 
 def _key(p: Panel) -> str:
-    h = hashlib.blake2b(digest_size=8)
-    h.update(f"v{VERSION}".encode())
-    h.update(np.ascontiguousarray(p.dates).view(np.uint8))
-    h.update("|".join(p.ids).encode())
-    return h.hexdigest()
+    return K.key(p, "fn", VERSION)
 
 
 def cached(p: Panel, name: str, fn: Callable[[], np.ndarray]) -> np.ndarray:

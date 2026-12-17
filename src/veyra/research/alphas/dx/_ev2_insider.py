@@ -30,7 +30,17 @@ from veyra.research.alphas.dx import _ev_common as E
 
 CACHE = config.DATA_DIR / "research" / "dx_ev2"
 LAST_YEAR = P.DEV_END.year  # builders read nothing filed after the panel's last year
-PLAN_DATES_PATH = CACHE / f"in7_plan_dates_v1_{LAST_YEAR}.parquet"
+
+
+def plan_dates_path() -> Path:
+    """File of ``plan_dates()``: named by its inputs (the Form 3/4/5 zips, the insider trades
+    table) and this module's code."""
+    from veyra.research.alphas.dx import _cache as K
+
+    tag = K.stamp(("raw/sec/insider/*_form345.zip", "clean/sec/insider_trades.parquet"),
+                  (__name__,))  # fmt: skip
+    return CACHE / f"in7_plan_dates_v1_{LAST_YEAR}_{tag}.parquet"
+
 
 _PLAN = re.compile(r"(?i)10\s*b\s*-?\s*5\s*-?\s*1")
 _MONTHS = {
@@ -105,8 +115,8 @@ def _footnotes(path: Path) -> pl.DataFrame:
 
 def plan_dates(rebuild: bool = False) -> pl.DataFrame:
     """Per Form 4 accession: ``plan_date`` = the latest adoption/amendment date parsed from
-    its 10b5-1 footnotes. Cached in ``PLAN_DATES_PATH``."""
-    path = PLAN_DATES_PATH
+    its 10b5-1 footnotes. Cached in ``plan_dates_path()``."""
+    path = plan_dates_path()
     if path.exists() and not rebuild:
         return pl.read_parquet(path)
     rows: list[tuple[str, date]] = []

@@ -2,8 +2,9 @@
 ownership and relations ideas from docs/daily_ideas/market_relations.md.
 
 Every panel is (T, N) on the daily panel's rows (sessions) and columns (securities) and is
-cached as float32 ``.npy`` under ``<research dir>/dx_fl/<panel key>/`` (``VERSION`` is part of
-the key, so a change to a builder starts a fresh folder).
+cached as float32 ``.npy`` under ``<research dir>/dx_fl/<key>/`` (``_cache.key``: the panel's
+content, the input tables, the group's code and ``VERSION``, so a rebuilt table or a change to
+a builder starts a fresh folder).
 
 **Point in time.**
 
@@ -23,6 +24,7 @@ import hashlib
 import os
 import warnings
 from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -30,6 +32,7 @@ import polars as pl
 from veyra import config
 from veyra.research import ops
 from veyra.research import panel as P
+from veyra.research.alphas.dx import _cache as K
 from veyra.research.panel import Panel
 
 ROOT = P.research_dir() / "dx_fl"  # per universe (data/research for the top 1000)
@@ -39,6 +42,16 @@ NEWS_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
 
 
 def _key(p: Panel) -> str:
+    return K.key(p, "fl", VERSION)
+
+
+def path(p: Panel, name: str) -> Path:
+    """File of ``cached(p, name, ...)``."""
+    return ROOT / _key(p) / f"{name}.npy"
+
+
+def _grid_key(p: Panel) -> str:
+    """The panel's sessions and securities only (``memo``)."""
     h = hashlib.blake2b(digest_size=8)
     h.update(f"fl-v{VERSION}".encode())
     h.update(np.ascontiguousarray(p.dates).view(np.uint8))
@@ -48,15 +61,15 @@ def _key(p: Panel) -> str:
 
 def cached(p: Panel, name: str, fn: Callable[[], np.ndarray]) -> np.ndarray:
     """``fn()`` cached as ``ROOT/<key>/<name>.npy`` (float32, returned as float64)."""
-    path = ROOT / _key(p) / f"{name}.npy"
-    if path.exists():
-        return np.load(path).astype(np.float64)
+    f = path(p, name)
+    if f.exists():
+        return np.load(f).astype(np.float64)
     a = np.asarray(fn(), dtype=np.float32)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{name}.{os.getpid()}.tmp.npy")
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_name(f"{name}.{os.getpid()}.tmp.npy")
     np.save(tmp, a)
     try:
-        os.replace(tmp, path)
+        os.replace(tmp, f)
     except OSError:
         tmp.unlink(missing_ok=True)
     return a.astype(np.float64)
@@ -69,7 +82,7 @@ def memo(p: Panel, name: str, fn: Callable[[], object]) -> object:
     """``fn()`` kept for the life of the process per (panel key, ``name``): for intermediates
     built from the panel's sessions and securities only (peer graphs, event tables), which the
     close and 15:30 panels of one universe share but another panel must not reuse."""
-    k = (_key(p), name)
+    k = (_grid_key(p), name)
     if k not in _MEMO:
         _MEMO[k] = fn()
     return _MEMO[k]

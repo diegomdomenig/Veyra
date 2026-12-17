@@ -47,13 +47,13 @@ import polars as pl
 from veyra import config
 from veyra.research import panel as P
 from veyra.research import relations
-from veyra.research.alphas.rx import cache_dir
+from veyra.research.alphas.rx import TEXT, cache_dir
 from veyra.sec import ciks as cikmod
 
 log = logging.getLogger(__name__)
 
 SECTIONS = config.DATA_DIR / "clean" / "sec" / "text" / "sections"
-OUT = cache_dir("rx_comp")
+OUT = cache_dir("rx_comp", __name__, TEXT)
 MENTIONS = OUT / "mentions.parquet"
 ALIASES = OUT / "aliases.parquet"
 YEARS = range(2004, P.DEV_END.year + 1)  # through the panel end
