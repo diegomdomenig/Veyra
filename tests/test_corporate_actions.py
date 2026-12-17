@@ -208,8 +208,11 @@ def test_cache_path_changes_when_an_input_is_rebuilt(tmp_path, monkeypatch):
     p1 = panel.cache_path(end, 2000)
     assert p1 != p0
     man2 = man.with_columns(pl.lit("b").alias("spec"))
+    t1 = panel.tick_stamp(end, 2000)
     monkeypatch.setattr(tr, "read_manifest", lambda root=None: man2)
-    assert panel.cache_path(end, 2000) not in (p0, p1)
+    # the tick-trade summary changes the stamp kept beside the file, not the file name
+    assert panel.cache_path(end, 2000) == p1
+    assert panel.tick_stamp(end, 2000) != t1
     # a bar file of a later year (the holdout) does not enter a 2023 panel's stamp
     p2 = panel.cache_path(end, 2000)
     (bars / "2024").mkdir()

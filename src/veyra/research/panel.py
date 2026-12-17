@@ -316,12 +316,15 @@ RET_COLS = ("r_on", "r_id", "r_vwap")
 CACHE_VERSION = 7  # bump when the panel's content changes
 
 
-def input_stamp(end: date | None = DEV_END, size: int = universe.SIZE) -> str:
+def input_stamp(
+    end: date | None = DEV_END, size: int = universe.SIZE, ticks: bool = True
+) -> str:
     """Short hash of the panel's inputs, so rebuilding one of them names a new cache file: the
     clean bars (path, size and modification time of every part through ``end``'s year), the
     tick-trade summary the session VWAP comes from (its manifest rows through ``end``: session,
     spec, status, fetch time), the universe file and the delisting table. Missing inputs hash
-    as missing."""
+    as missing. ``ticks=False`` leaves the tick-trade manifest out (the file-name stamp, see
+    ``cache_path``)."""
     h = hashlib.blake2b(digest_size=4)
     last = (end or config.HOLDOUT_END).year
 
@@ -337,7 +340,7 @@ def input_stamp(end: date | None = DEV_END, size: int = universe.SIZE) -> str:
             stat(p)
     from veyra.intraday import trades as tr
 
-    man = tr.read_manifest()
+    man = tr.read_manifest() if ticks else pl.DataFrame()
     if man.height:
         if end is not None:
             man = man.filter(pl.col("session_date") <= end)
@@ -352,7 +355,14 @@ def cache_path(end: date | None = DEV_END, size: int = universe.SIZE) -> Path:
     """File of ``cached(end, size)``: under the universe's ``research_dir``, named by the
     panel's last session and the ``input_stamp`` of its inputs."""
     tag = "all" if end is None else end.isoformat()
-    return research_dir(size) / f"panel_v{CACHE_VERSION}_{tag}_{input_stamp(end, size)}.npz"
+    stamp = input_stamp(end, size, ticks=False)
+    return research_dir(size) / f"panel_v{CACHE_VERSION}_{tag}_{stamp}.npz"
+
+
+def tick_stamp(end: date | None = DEV_END, size: int = universe.SIZE) -> str:
+    """``input_stamp`` with the tick-trade manifest: written beside the cache file (``.inputs``)
+    when the panel is built, and compared on every load."""
+    return input_stamp(end, size, ticks=True)
 
 
 def cached(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
@@ -361,11 +371,24 @@ def cached(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
     or the delisting table changes the file name, so a stale cache is never read (old files
     are left in place); bump ``CACHE_VERSION`` when the panel's code changes."""
     path = cache_path(end, size)
+    side = path.with_suffix(".inputs")
     if path.exists():
+        now = tick_stamp(end, size)
+        built = side.read_text().strip() if side.exists() else "?"
+        if built != now:
+            # The tick-trade summary changes on every session the download fetches, so it is
+            # not in the file name (a running download would force a 16-minute rebuild per
+            # call). The session VWAP of this file may be out of date: rebuild after downloads.
+            log.warning(
+                "panel cache %s was built from another tick-trade summary (%s, now %s): its "
+                "session VWAP may be stale; delete the file to rebuild", path.name, built, now
+            )
         return load_file(path)
+    stamp = tick_stamp(end, size)
     p = load(end, size)
     path.parent.mkdir(parents=True, exist_ok=True)
     save(p, path)
+    side.write_text(stamp)
     return p
 
 
