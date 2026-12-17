@@ -951,11 +951,10 @@ def peer_lists(v: A.View, graphs=("txt10", "comp"), k_txt: int = 5) -> dict[str,
     10-K named competitors, all)."""
     import pickle
 
-    from veyra.research import panel as P
     from veyra.research.intraday.alphas import leadlag as LL
+    from veyra.research.intraday.alphas.r2_flows import PANEL_NPZ
 
-    pdates = np.load(config.DATA_DIR / "research" / f"panel_v{P.CACHE_VERSION}_"
-                     f"{P.DEV_END.isoformat()}.npz")["dates"]  # fmt: skip
+    pdates = np.load(PANEL_NPZ)["dates"]
     inv = {int(pc): i for i, pc in enumerate(v.ad.pcol)}
     out: dict[str, list] = {}
     for g in graphs:

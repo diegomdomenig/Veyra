@@ -62,6 +62,58 @@ SPINOFF_CLEAR_MIN = 1.2
 SPINOFF_PREFIX_TOL = 0.05
 RELIABLE_TYPE_FROM = date(2016, 1, 1)  # snapshot `type` is unreliable before this
 
+# Identity breaks without a trading gap (audit of 2026-12-16): the line keeps its ticker but
+# from this bar on it is another company, usually because a spinoff took the parent's ticker
+# while the parent traded on under a new one (MSG 2015: the old Madison Square Garden became
+# MSG Networks, MSGN), or because a link joined a company bought for cash to an unrelated new
+# listing (GCP 2022 into Atlis Motor Vehicles, AMV). ``find_breaks`` cuts only at gaps in
+# trading, so these go through as one security.
+#
+# They are not cut into new security ids here: ids key the universe, the SEC CIK map, the
+# fundamentals and every research cache, so re-cutting means rebuilding all of those, and the
+# line after the break is still a real, tradable price series. Instead the clean layer leaves
+# the break bar's return unknown (``prices``: ``identity_break``, ``ret`` null), and the
+# panel (``research.panel``) ends the membership there until the next universe formation, so
+# a position held across the break is closed at it with no fake move booked. Signals that look
+# back across the break still mix the two companies until the next identity rebuild.
+#
+# Found on top-2000 member sessions 2004-2023 from two systematic lists, judged by hand: moves
+# beyond 2x with no corporate action recorded, and changes of CIK in ``sec.ciks`` whose window
+# holds a move beyond 20%. Share exchanges where holders kept the line's shares (Valeant into
+# Biovail, Wendy's into Triarc) are ``prices.UNVALUED_ACTIONS`` instead.
+# (security_id, first bar of the other company, note).
+IDENTITY_BREAKS: tuple[tuple[str, str, str], ...] = (
+    ("POG@2004-01-02", "2005-05-17", "Patina bought by Noble Energy; continues as AEZ"),
+    ("VIA@2004-01-02", "2006-01-03", "Viacom became CBS; VIA is the new Viacom"),
+    ("VIA.B@2004-01-02", "2006-01-03", "Viacom became CBS; VIA.B is the new Viacom"),
+    ("L@2004-01-02", "2006-05-10", "Liberty Media into Interactive and Capital tracking stocks"),
+    ("FNF@2004-01-02", "2006-10-25", "old FNF merged into FIS; FNF is the former FNT"),
+    ("ACV@2004-01-02", "2006-11-17", "Alberto-Culver became Sally Beauty; ACV is the spinoff"),
+    ("NX@2004-01-02", "2008-04-24", "Quanex bought by Gerdau for cash; NX is the spinoff"),
+    ("FAF@2004-01-02", "2010-06-02", "First American became CoreLogic; FAF is the spinoff"),
+    ("CCE@2004-01-02", "2010-10-04", "Coca-Cola bought the old CCE's US business; new CCE"),
+    ("UHCO@2004-01-02", "2011-05-02", "CVS bought Universal American; UAM is the spinoff"),
+    ("ALEX@2004-01-02", "2012-07-02", "Alexander & Baldwin became Matson; ALEX is the spinoff"),
+    ("NWS@2004-01-02", "2013-07-01", "News Corp became 21st Century Fox; NWS is the spinoff"),
+    ("NWS.A@2004-11-12", "2013-07-01", "News Corp became 21st Century Fox; NWSA is the spinoff"),
+    ("GCI@2004-01-02", "2015-06-29", "Gannett became TEGNA; GCI is the spinoff"),
+    ("ENR@2004-01-02", "2015-07-01", "Energizer became Edgewell; ENR is the spinoff"),
+    ("MSG@2010-02-10", "2015-10-01", "MSG became MSG Networks (MSGN); MSG is the spinoff"),
+    ("FGL@2013-12-13", "2017-12-01", "FGL bought for cash by CF Corp, which continues as FG"),
+    ("DLPH@2011-11-17", "2017-12-05", "Delphi became Aptiv; DLPH is the spinoff"),
+    ("GCI@2004-01-02", "2019-11-20", "New Media bought Gannett for cash and shares, took GCI"),
+    ("IR@2004-01-02", "2020-03-02", "Ingersoll-Rand became Trane; IR is Gardner Denver"),
+    ("ARNC@2016-11-01", "2020-04-01", "Arconic Inc. became Howmet; ARNC is the spinoff"),
+    ("IACI@2004-01-02", "2020-07-01", "old IAC became Match Group; IAC is the new IAC"),
+    ("CZR@2004-01-06", "2020-07-21", "Eldorado bought Caesars for cash and shares, took CZR"),
+    ("RNT@2004-01-02", "2020-12-01", "Aaron's became PROG Holdings; AAN is the spinoff"),
+    ("GCP@2016-02-04", "2022-09-27", "GCP bought for cash by Saint-Gobain; continues as AMV"),
+    ("BHVN@2017-05-04", "2022-10-04", "Pfizer bought Biohaven for cash; BHVN is the spinoff"),
+    ("BNN@2004-01-02", "2022-12-12", "Brookfield became Brookfield Corp; BAM is the spinoff"),
+    ("MSGE@2020-04-20", "2023-04-21", "MSG Entertainment became Sphere; MSGE is the spinoff"),
+    ("LAC@2018-01-25", "2023-10-04", "Lithium Americas split; LAC is the new company"),
+)  # fmt: skip
+
 OBS_COLS = [
     "ticker",
     "name",

@@ -109,9 +109,8 @@ def overlap(asof: date, kinds=None, k: int = 10) -> pl.DataFrame:
 
 def _returns(years) -> tuple[np.ndarray, list[str], np.ndarray, np.ndarray]:
     """Daily total returns (T, N), ids, dates and member mask from the development panel."""
-    from veyra.research import panel
-
-    path = config.DATA_DIR / "research" / f"panel_v{panel.CACHE_VERSION}_2021-12-31.npz"
+    # The top-1000 v6 panel of the links study, pinned when the panel cache moved to v7.
+    path = config.DATA_DIR / "research" / "panel_v6_2021-12-31.npz"
     z = np.load(path, allow_pickle=False)
     dates = z["dates"]
     lo = np.datetime64(date(min(years), 1, 1))
