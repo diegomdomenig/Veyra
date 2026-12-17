@@ -15,7 +15,15 @@ Pipeline for an alpha's raw score (T, N):
    one-session lag), and measure the rank IC of the unsmoothed score against returns 1..20
    sessions ahead;
 5. attribute the daily P&L to the market and style factor returns (R², correlations, and the
-   Sharpe of what the factors do not explain).
+   Sharpe of what the factors do not explain), and separately to a momentum and a short-term
+   reversal factor (``veyra.research.mrfactors``: the residual Sharpe of decision 11);
+6. attribute the gross P&L by name, by side, by liquidity tercile and by year, at h0 and at
+   the best-gross half-life, and recompute it with returns clipped at +-30% (``ATTRIBUTION``
+   ``attribute_pnl``: how a few names or bad bars can carry a result).
+
+Two headline half-lives: the best-gross one (``halflife_gross``, ``sharpe_gross_best``: the
+user judges alphas on gross) and the best-net one (``halflife``, ``sharpe_gross``,
+``sharpe_net`` and the columns derived from that book, kept as they were).
 
 Two-way evaluation (decision 5 of docs/alpha_research/decisions.md): an alpha can also be
 evaluated under its other neutralisation, style-neutral ("industry+style") against
@@ -54,13 +62,13 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import backtest, ops, ph, risk, stats
+from veyra.research import backtest, mrfactors, ops, ph, risk, stats
 from veyra.research.alphas import Alpha, Ctx
 from veyra.research.panel import WINDOWS, Panel, research_dir  # noqa: F401 (tests patch WINDOWS)
 
 log = logging.getLogger(__name__)
 
-HALFLIVES = (0, 2, 5, 10, 20)
+HALFLIVES = (0, 2, 5, 10, 20, 40, 60)  # 40 and 60 added 2026-12-17 (decision 11)
 COST_BPS = 5.0
 DECAY_MAX = 20
 MIN_NAMES_IC = 50
@@ -95,6 +103,8 @@ class Evaluation:
     meta: dict = field(default_factory=dict)
     # the same alpha under its other neutralisation (two-way evaluation), or None
     other: Evaluation | None = None
+    # gross P&L attribution ({"best_gross": ..., "h0": ...}, see ``attribute_pnl``)
+    attribution: dict = field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------- building blocks
@@ -179,16 +189,37 @@ def transformed(raw: np.ndarray, ctx: Ctx, transform: str = "rank") -> np.ndarra
 
 def prepare(
     raw: np.ndarray, ctx: Ctx, neutral: str, transform: str = "rank",
-    t: np.ndarray | None = None,
+    t: np.ndarray | None = None, gated: bool = False,
 ) -> np.ndarray:  # fmt: skip
     """Universe-restricted, transformed and neutralised score; NaN outside the universe.
     ``transform`` "rank" ranks the score; "z" winsorises its non-zero values at their
     1st/99th percentiles (so a sparse score keeps its events) and takes a z-score clipped
-    at +-3 (see ``Alpha.transform``). ``t``: ``transformed(raw, ctx, transform)`` when already
-    computed."""
+    at +-3 (see ``Alpha.transform``). ``t``: ``transformed(raw, ctx, transform)`` when
+    already computed. ``gated`` (``Alpha.gated``): the scored names are neutralised among
+    themselves as usual, and the universe names without a score get 0 (no view) instead of
+    NaN, on every row that was neutralised."""
     if t is None:
         t = transformed(raw, ctx, transform)
-    return neutralise(t, ctx, neutral)
+    out = neutralise(t, ctx, neutral)
+    if gated:
+        done = np.isfinite(out).any(axis=1, keepdims=True)
+        out[done & ctx.univ & ~np.isfinite(out)] = 0.0
+    return out
+
+
+def neutralise_gated(
+    x: np.ndarray, ctx: Ctx, neutral: str, first_row: int = 0, rows: slice | None = None
+) -> np.ndarray:
+    """``neutralise`` over the names whose value is not exactly 0; universe names at 0 stay
+    0 (no position), on every row that was neutralised. For the weights of conditioned
+    alphas (``Alpha.gated``): the names outside the subset (0 after ``prepare``, and while
+    their smoothed score has not moved off 0) neither take weight nor move the industry and
+    style means of the names that do."""
+    sl = slice(0, x.shape[0]) if rows is None else rows
+    out = neutralise(np.where(x != 0, x, np.nan), ctx, neutral, first_row, rows=rows)
+    done = np.isfinite(out).any(axis=1, keepdims=True)
+    out[done & (x == 0) & ctx.univ[sl]] = 0.0
+    return out
 
 
 def univ_packed(ctx: Ctx) -> ops.Packed:
@@ -221,26 +252,28 @@ def inverse_vol(ctx: Ctx) -> np.ndarray:
 
 def weights(
     x: np.ndarray, ctx: Ctx, neutral: str, halflife: float, scale: str = "rank",
-    first_row: int = 0, rows: slice | None = None,
+    first_row: int = 0, rows: slice | None = None, gated: bool = False,
 ) -> np.ndarray:  # fmt: skip
     """Positions from a prepared score: smoothed, optionally divided by volatility,
     neutralised again (so the scaling does not reintroduce industry or style exposure),
     gross 1. The smoothing uses the whole history, and a name's smoothed score expires after
     ``max_gap(halflife)`` sessions without a score; with ``first_row`` only later rows are
     neutralised (earlier ones may be left empty). With ``rows`` (a slice of the panel's rows)
-    only those rows are returned, and only they are neutralised and scaled."""
+    only those rows are returned, and only they are neutralised and scaled. ``gated``
+    (``Alpha.gated``): names whose smoothed score is exactly 0 hold no position."""
+    neut = neutralise_gated if gated else neutralise
     gap = max_gap(halflife)
     if rows is None:
         s = ops.ewm(x, halflife, max_gap=gap) if halflife else x
         s = np.where(ctx.univ, s, np.nan)
         if scale == "vol":
             s = s * inverse_vol(ctx)
-        return ops.cs_scale(neutralise(s, ctx, neutral, first_row), 1.0)
+        return ops.cs_scale(neut(s, ctx, neutral, first_row), 1.0)
     s = ops.ewm(x, halflife, max_gap=gap, rows=rows) if halflife else x[rows]
     s = np.where(ctx.univ[rows], s, np.nan)
     if scale == "vol":
         s *= inverse_vol(ctx)[rows]
-    return ops.cs_scale(neutralise(s, ctx, neutral, first_row, rows=rows), 1.0)
+    return ops.cs_scale(neut(s, ctx, neutral, first_row, rows=rows), 1.0)
 
 
 def max_gap(halflife: float) -> int:
@@ -366,13 +399,16 @@ def warm(ctx: Ctx, windows: tuple[str, ...] = ("is",), neutrals: tuple[str, ...]
     """Build the shared arrays every evaluation reads, so that parallel evaluation processes
     find them in the derived disk cache instead of each building them: the style exposures
     of ``neutrals`` (default: the core set) at the weights' lag, the factor returns, the
-    liquidity ranks and each window's forward rank indexes."""
+    momentum and reversal factor returns of each neutralisation (default: industry+style and
+    industry), the liquidity ranks and each window's forward rank indexes."""
     styles = set(risk.NEUTRAL_STYLES)
     for n in neutrals:
         styles |= set(parse_neutral(n)[1])
     for s in sorted(styles):
         risk.exposure(ctx, s, ctx.style_lag)
     risk.factor_returns(ctx)
+    for n in neutrals or ("industry+style", "industry"):
+        mrfactors.returns(ctx, n)
     ctx.liq_rank(63)
     for w in windows:
         lo, hi = window_rows(ctx.p, w)
@@ -391,6 +427,158 @@ def _git_rev() -> str:
         ).stdout.strip()  # fmt: skip
     except Exception:
         return ""
+
+
+# --------------------------------------------------------------------------- attribution
+
+ATTR_TOP = 10  # names and name-days listed
+ATTR_TOP_Q = 0.01  # share of P&L from the top 1% of name-days by size of contribution
+CLIP_RET = 0.30  # clipped check: daily returns winsorised at +-30% per name-day
+SIZE_BUCKETS = {"low": (-0.51, -1 / 6), "mid": (-1 / 6, 1 / 6), "high": (1 / 6, 0.51)}
+_TICKERS: dict = {}
+
+
+def _share(part: float, total: float) -> float:
+    return float(part / total) if total != 0 and np.isfinite(total) else float("nan")
+
+
+def tickers(ids: list[str], on: list) -> list[str | None]:
+    """Ticker of each security id on each date (``clean/ticker_map.parquet``), for reading
+    attribution tables; None where unknown or when the map is unavailable."""
+    if "map" not in _TICKERS:
+        try:
+            from veyra.clean import identity
+
+            _TICKERS["map"] = identity.load_ticker_map().select(
+                "security_id", "ticker", "start_date", "end_date")  # fmt: skip
+        except Exception:  # noqa: BLE001 - a lookup for display only
+            _TICKERS["map"] = None
+    tm = _TICKERS["map"]
+    if tm is None or not ids:
+        return [None] * len(ids)
+    sub = tm.filter(pl.col("security_id").is_in(list(set(ids))))
+    out = []
+    for sid, d in zip(ids, on, strict=True):
+        d = np.datetime64(d, "D").astype(object)
+        m = sub.filter(
+            (pl.col("security_id") == sid) & (pl.col("start_date") <= d)
+            & (pl.col("end_date").is_null() | (pl.col("end_date") >= d))
+        )  # fmt: skip
+        out.append(m["ticker"][-1] if m.height else None)
+    return out
+
+
+def attribute_pnl(
+    w: np.ndarray, halflife: float, shared: dict, ctx: Ctx, p: Panel, bt: slice, rows: slice
+) -> dict:
+    """Gross P&L of the book ``w`` (weights on rows ``bt``) attributed on the window ``rows``.
+
+    A name-day's contribution is ``w[t-1] * ret[t]``, the backtest's own gross accounting, so
+    the contributions of a session sum to its gross P&L.
+
+    - ``names``: the ``ATTR_TOP`` names with the largest total contribution in absolute value
+      (``pnl_ann``: their contribution a year; ``share``: of the total gross P&L, signed);
+      ``top10_names_share`` sums those shares.
+    - ``name_days``: the ``ATTR_TOP`` largest single name-day contributions, with the weight
+      held, the return earned and the ``suspect`` flag: bad bars show up here.
+      ``top1pct_share``: the part of the total gross P&L earned on the top 1% of name-days by
+      absolute contribution (``top1pct_abs_share``: of the sum of absolute contributions).
+    - ``sides``: ``long_ann`` / ``short_ann``, the P&L a year of the names held long and of
+      those held short, each measured against the equal-weighted market (the convention of
+      the summary's ``long_leg_ann`` / ``short_leg_ann``: a side is positive when it made
+      money, the long side when its names beat the market, the short side when its names
+      lagged it). The book is dollar-neutral, so the two add up to the gross P&L;
+      ``long_share`` is the long side's part of it. ``long_raw_ann`` / ``short_raw_ann`` are
+      the same without the market taken out (they carry the market's drift).
+    - ``size``: the P&L of the names in each liquidity tercile (63-session dollar volume as of
+      the session the weight was decided), its share, return a year and Sharpe.
+    - ``clipped``: the gross Sharpe with every daily return winsorised at +-``CLIP_RET``."""
+    b0, b1 = shared["work"]
+    r = shared["returns"].r
+    lo, hi = rows.start - bt.start, rows.stop - bt.start
+    b0[:1] = 0.0
+    b0[1:] = w[:-1]  # the book held over each row
+    np.multiply(b0, r, out=b1)
+    wp, c = b0[lo:hi], b1[lo:hi]
+    dates = p.dates[rows]
+    g = c.sum(axis=1)
+    total = float(g.sum())
+    n = len(g)
+    T_, N = c.shape
+
+    # by name
+    tot = c.sum(axis=0)
+    order = [i for i in np.argsort(-np.abs(tot), kind="stable")[:ATTR_TOP] if tot[i] != 0]
+    held = (wp != 0).sum(axis=0)
+    last_held = [int(np.flatnonzero(wp[:, i])[-1]) for i in order]
+    tick = tickers([p.ids[i] for i in order], [dates[j] for j in last_held])
+    names = [
+        {"id": p.ids[i], "ticker": tk, "pnl_ann": float(tot[i] / n * ANN),
+         "share": _share(tot[i], total), "days_held": int(held[i])}
+        for i, tk in zip(order, tick, strict=True)
+    ]  # fmt: skip
+
+    # by name-day
+    flat = c.reshape(-1)
+    nz = np.flatnonzero(flat)
+    vals = flat[nz]
+    absv = np.abs(vals)
+    k = max(1, math.ceil(ATTR_TOP_Q * len(vals))) if len(vals) else 0
+    top = np.argpartition(-absv, k - 1)[:k] if 0 < k < len(vals) else np.arange(len(vals))
+    top1 = _share(vals[top].sum(), vals.sum()) if len(vals) else float("nan")
+    top1_abs = _share(absv[top].sum(), absv.sum()) if len(vals) else float("nan")
+    big = top[np.argsort(-absv[top], kind="stable")][:ATTR_TOP]
+    tt, ii = np.divmod(nz[big], N)
+    sus = p.suspect[rows]
+    tick = tickers([p.ids[i] for i in ii], [dates[t] for t in tt])
+    name_days = [
+        {"date": str(dates[t]), "id": p.ids[i], "ticker": tk, "weight": float(wp[t, i]),
+         "ret": float(r[lo + t, i]), "pnl": float(c[t, i]), "share": _share(c[t, i], total),
+         "suspect": bool(sus[t, i])}
+        for t, i, tk in zip(tt, ii, tick, strict=True)
+    ]  # fmt: skip
+    del nz, vals, absv, flat
+
+    # by side
+    long_d = (c * (wp > 0)).sum(axis=1)
+    short_d = (c * (wp < 0)).sum(axis=1)
+    ex = shared["ex"][lo:hi]
+    long_ex = (np.clip(wp, 0, None) * ex).sum(axis=1)
+    short_ex = (np.clip(wp, None, 0) * ex).sum(axis=1)
+    sides = {
+        "long_ann": float(long_ex.mean() * ANN), "short_ann": float(short_ex.mean() * ANN),
+        "long_share": _share(long_ex.sum(), long_ex.sum() + short_ex.sum()),
+        "sharpe_long": backtest.sharpe(long_ex), "sharpe_short": backtest.sharpe(short_ex),
+        "long_raw_ann": float(long_d.mean() * ANN), "short_raw_ann": float(short_d.mean() * ANN),
+    }  # fmt: skip
+
+    # by size (liquidity tercile of the session the weight was decided)
+    liq = ctx.liq_rank(63)
+    lq = np.full((T_, N), np.nan)
+    a0 = rows.start - 1
+    lq[max(-a0, 0) :] = liq[max(a0, 0) : rows.stop - 1]
+    size = []
+    for name, (a_, b_) in SIZE_BUCKETS.items():
+        m = (lq >= a_) & (lq < b_)
+        d = (c * m).sum(axis=1)
+        size.append({
+            "bucket": name, "share": _share(d.sum(), total), "ann": float(d.mean() * ANN),
+            "sharpe": backtest.sharpe(d), "gross_exposure": float(np.abs(wp * m).sum(1).mean()),
+        })  # fmt: skip
+    del lq
+
+    # clipped returns (overwrites the P&L buffer: last)
+    np.clip(r, -CLIP_RET, CLIP_RET, out=b1)
+    np.multiply(b0, b1, out=b1)
+    gc = b1[lo:hi].sum(axis=1)
+    clipped = {"sharpe_gross": backtest.sharpe(gc), "ann_gross": float(gc.mean() * ANN),
+               "ann_gross_unclipped": float(g.mean() * ANN)}  # fmt: skip
+    return {
+        "halflife": halflife, "sharpe_gross": backtest.sharpe(g), "names": names,
+        "top10_names_share": float(sum(x["share"] for x in names)) if names else float("nan"),
+        "name_days": name_days, "top1pct_share": top1, "top1pct_abs_share": top1_abs,
+        "sides": sides, "size": size, "clipped": clipped,
+    }  # fmt: skip
 
 
 # --------------------------------------------------------------------------- evaluation
@@ -476,7 +664,7 @@ def _evaluate(
 
     if x is None:
         raw = a.fn(p, ctx) if raw is None else raw
-        x = prepare(raw, ctx, a.neutral, a.transform, t)
+        x = prepare(raw, ctx, a.neutral, a.transform, t, a.gated)
     # backtests only need the window and a few rows before it
     bt = slice(max(lo - BACKTEST_MARGIN, 0), hi + 1)
     coverage = float(np.nanmean(np.isfinite(x[rows]).sum(axis=1) / ctx.univ[rows].sum(axis=1)))
@@ -532,8 +720,9 @@ def _evaluate(
     pnl_cols = {"date": dates}
     results = {}
     w_best, best_score = None, None
+    w_bg, bg_score, w_h0 = None, None, None  # best-gross and unsmoothed books (attribution)
     for h in halflives:
-        w = weights(x, ctx, a.neutral, h, a.scale, first_row=bt.start, rows=bt)
+        w = weights(x, ctx, a.neutral, h, a.scale, first_row=bt.start, rows=bt, gated=a.gated)
         res = backtest.run(w, p.ret[bt], p.dates[bt], cost_bps=COST_BPS, suspect=p.suspect[bt],
                            **bt_kw)  # fmt: skip
         wr = res.window(dates[0], dates[-1])
@@ -555,12 +744,19 @@ def _evaluate(
         score = np.nan_to_num(st["sharpe"], nan=-9)
         if best_score is None or score > best_score:
             w_best, best_score = w, score
+        g_score = np.nan_to_num(by_h[-1]["sharpe_gross"], nan=-9)
+        if bg_score is None or g_score > bg_score:
+            w_bg, bg_score = w, g_score
+        if h == 0:
+            w_h0 = w
         del w
         pnl_cols[f"net_h{h:g}"] = wr.net
         pnl_cols[f"gross_h{h:g}"] = wr.gross
     best = max(by_h, key=lambda r: np.nan_to_num(r["sharpe_net"], nan=-9))
     h_best = best["halflife"]
     wr_best = results[h_best]
+    best_g = max(by_h, key=lambda r: np.nan_to_num(r["sharpe_gross"], nan=-9))
+    h_bg = best_g["halflife"]
 
     # --- sensitivities of the headline configuration
     lag1 = backtest.run(w_best, p.ret[bt], p.dates[bt], cost_bps=COST_BPS, lag=1,
@@ -585,24 +781,62 @@ def _evaluate(
     long_leg, short_leg = legs
     del w_best
 
+    # --- attribution of the gross P&L (best-gross half-life and unsmoothed)
+    attrib = {"best_gross": attribute_pnl(w_bg, h_bg, shared, ctx, p, bt, rows)}
+    if w_h0 is not None:
+        attrib["h0"] = attrib["best_gross"] if h_bg == 0 else attribute_pnl(
+            w_h0, 0, shared, ctx, p, bt, rows)  # fmt: skip
+    del w_bg, w_h0
+    F_mr = mrfactors.returns(ctx, a.neutral)[rows]
+    mr = mrfactors.resid(results[h_bg].gross, F_mr)
+    mr_h0 = mrfactors.resid(results[0].gross, F_mr) if 0 in results else {}
+
     # --- by year
     years = dates.astype("datetime64[Y]").astype(int) + 1970
     by_year = []
     for y in np.unique(years):
         sel = years == y
-        by_year.append(
-            {
-                "year": int(y),
-                "ic": float(np.nanmean(ic1[sel])),
-                "sharpe_net": backtest.sharpe(wr_best.net[sel]),
-                "sharpe_gross": backtest.sharpe(wr_best.gross[sel]),
-            }
-        )
+        row = {
+            "year": int(y),
+            "ic": float(np.nanmean(ic1[sel])),
+            "sharpe_net": backtest.sharpe(wr_best.net[sel]),
+            "sharpe_gross": backtest.sharpe(wr_best.gross[sel]),
+            # at the best-gross half-life and unsmoothed (added 2026-12-17)
+            "sharpe_gross_bg": backtest.sharpe(results[h_bg].gross[sel]),
+            "sharpe_net_bg": backtest.sharpe(results[h_bg].net[sel]),
+        }
+        if 0 in results:
+            row["sharpe_gross_h0"] = backtest.sharpe(results[0].gross[sel])
+            row["sharpe_net_h0"] = backtest.sharpe(results[0].net[sel])
+        by_year.append(row)
 
     attribution = risk.attribute(wr_best.gross, wr_best.net, risk.factor_returns(ctx)[rows])
 
     pos_years = float(np.mean([r["ic"] > 0 for r in by_year])) if by_year else float("nan")
+    ab, a0 = attrib["best_gross"], attrib.get("h0", {})
     summary = {
+        # the gross headline: best-gross half-life (the user judges alphas on gross)
+        "sharpe_gross_best": best_g["sharpe_gross"],
+        "halflife_gross": h_bg,
+        "sharpe_gross_h0": by_h[0]["sharpe_gross"],
+        # residual Sharpe after momentum and short-term reversal (decision 11)
+        "mr_resid_sharpe": mr["mr_resid_sharpe"],
+        "mr_resid_sharpe_h0": mr_h0.get("mr_resid_sharpe", float("nan")),
+        "mr_beta_mom": mr["mr_beta_mom"],
+        "mr_beta_rev": mr["mr_beta_rev"],
+        "mr_r2": mr["mr_r2"],
+        "mr_beta_mom_h0": mr_h0.get("mr_beta_mom", float("nan")),
+        "mr_beta_rev_h0": mr_h0.get("mr_beta_rev", float("nan")),
+        "mr_r2_h0": mr_h0.get("mr_r2", float("nan")),
+        "sharpe_net_at_gross": best_g["sharpe_net"],
+        "turnover_at_gross": best_g["turnover"],
+        # attribution at the best-gross half-life (details in ``Evaluation.attribution``)
+        "top1pct_share": ab["top1pct_share"],
+        "top1pct_abs_share": ab["top1pct_abs_share"],
+        "top10_names_share": ab["top10_names_share"],
+        "long_share": ab["sides"]["long_share"],
+        "sharpe_gross_clip30": ab["clipped"]["sharpe_gross"],
+        "sharpe_gross_clip30_h0": a0.get("clipped", {}).get("sharpe_gross", float("nan")),
         "ic_mean": ic_mean,
         "ic_ir_ann": ic_mean / ic_sd * np.sqrt(ANN) if ic_sd > 0 else float("nan"),
         "ic_t_nw": ic_t,
@@ -611,7 +845,6 @@ def _evaluate(
         "halflife": h_best,
         "sharpe_net": best["sharpe_net"],
         "sharpe_gross": best["sharpe_gross"],
-        "sharpe_gross_h0": by_h[0]["sharpe_gross"],
         # t-stat of the mean unsmoothed gross daily P&L: the significance test for sparse
         # alphas, whose all-names IC is mostly noise (see ``sparse_stats``)
         "pnl_t_h0": stats.newey_west_t(results[0].gross, 10) if 0 in results else float("nan"),
@@ -635,7 +868,7 @@ def _evaluate(
     return Evaluation(
         alpha=a, window=window, start=str(dates[0]), end=str(dates[-1]), summary=summary,
         by_halflife=by_h, decay=decay, by_year=by_year, by_size=by_size, pnl=pnl,
-        meta={"seconds": round(time.time() - t0, 1)},
+        meta={"seconds": round(time.time() - t0, 1)}, attribution=attrib,
     )  # fmt: skip
 
 
@@ -645,6 +878,9 @@ def _evaluate(
 TWO_WAY_METRICS = (
     "ic_mean", "ic_t_nw", "pnl_t_h0", "ic_event_t_nw", "halflife", "sharpe_gross_h0",
     "sharpe_gross", "sharpe_net", "turnover", "style_r2", "sharpe_resid_net",
+    # added 2026-12-17 (decision 11)
+    "sharpe_gross_best", "halflife_gross", "mr_resid_sharpe", "mr_resid_sharpe_h0", "mr_r2",
+    "mr_beta_mom", "mr_beta_rev", "sharpe_gross_clip30", "top1pct_share", "top1pct_abs_share",
 )  # fmt: skip
 
 
@@ -857,6 +1093,8 @@ def config_hash(a: Alpha, halflives) -> str:
         cfg["transform"] = a.transform
     if a.transform == "z":  # z trials before 2026-12-14 winsorised zeros too
         cfg["winsor"] = "nonzero"
+    if getattr(a, "gated", False):
+        cfg["gated"] = True
     blob = json.dumps(cfg).encode() + src
     return hashlib.sha1(blob).hexdigest()[:12]
 
@@ -921,6 +1159,11 @@ def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
             for c in ("net", "gross")
         )
     pnl.write_parquet(pdir / f"{ev.alpha.name}.parquet")
+    ddir = REGISTRY_DIR / "detail" / ev.window
+    ddir.mkdir(parents=True, exist_ok=True)
+    tmp = ddir / f"{ev.alpha.name}.tmp.json"
+    tmp.write_text(json.dumps(detail(ev, created=now, config=h)), encoding="utf-8")
+    tmp.replace(ddir / f"{ev.alpha.name}.json")
     summ = REGISTRY_DIR / f"summary_{ev.window}.parquet"
     row = pl.DataFrame(
         [{"alpha": ev.alpha.name, "family": ev.alpha.family, "idea": ev.alpha.idea,
@@ -936,15 +1179,150 @@ def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
     return h
 
 
+# columns ``summary`` shows first: the gross headline (best-gross half-life), then h0, the
+# residual Sharpe after momentum and reversal, and the clipped and concentration checks
+HEAD_COLUMNS = (
+    "alpha", "sharpe_gross_best", "halflife_gross", "sharpe_gross_h0", "mr_resid_sharpe",
+    "mr_resid_sharpe_h0", "mr_r2", "sharpe_gross_clip30", "top1pct_abs_share", "ic_mean",
+    "ic_t_nw", "sharpe_net", "halflife",
+)  # fmt: skip
+
+
 def summary(window: str = "is", columns: list[str] | None = None) -> pl.DataFrame:
     """The latest summary row of each alpha evaluated in the window (``summary_<window>``
-    keeps every evaluation, in the order recorded); an empty frame when there is none."""
+    keeps every evaluation, in the order recorded); an empty frame when there is none. The
+    ``HEAD_COLUMNS`` come first (rows recorded before 2026-12-17 have them null where new)."""
     path = REGISTRY_DIR / f"summary_{window}.parquet"
     if not path.exists():
         return pl.DataFrame()
     df = pl.read_parquet(path)
     df = df.unique("alpha", keep="last", maintain_order=True)
-    return df.select(columns) if columns is not None else df
+    if columns is not None:
+        return df.select(columns)
+    head = [c for c in HEAD_COLUMNS if c in df.columns]
+    return df.select(head + [c for c in df.columns if c not in head])
+
+
+# --------------------------------------------------------------------------- results as data
+
+
+def _version_detail(e: Evaluation) -> dict:
+    return {
+        "neutral": e.alpha.neutral,
+        "summary": {k: float(v) for k, v in e.summary.items()},
+        "by_halflife": e.by_halflife, "decay": e.decay, "by_year": e.by_year,
+        "by_size": e.by_size, "attribution": e.attribution,
+    }  # fmt: skip
+
+
+def detail(ev: Evaluation, created: str = "", config: str = "") -> dict:
+    """Everything an evaluation reports, per version, as plain JSON-able data (what
+    ``record`` stores under ``registry/detail/<window>/<alpha>.json`` and ``load`` reads)."""
+    return {
+        "alpha": ev.alpha.name, "window": ev.window, "start": ev.start, "end": ev.end,
+        "created": created, "config": config, "headline": version(ev.alpha.neutral),
+        "style_thesis": bool(ev.alpha.style_thesis),
+        "styled_plain_corr": float(ev.summary.get("styled_plain_corr", np.nan)),
+        "versions": {v: _version_detail(e) for v, e in versions(ev).items()},
+    }  # fmt: skip
+
+
+@dataclass
+class VersionResult:
+    """One neutralisation's results (``Stored.versions``)."""
+
+    neutral: str
+    summary: dict  # every scalar of ``Evaluation.summary``
+    by_halflife: pl.DataFrame  # halflife, sharpe_net, sharpe_gross, turnover, ...
+    decay: pl.DataFrame  # k, ic: rank IC against the return k sessions ahead
+    by_year: pl.DataFrame  # year, ic, Sharpe gross/net at best-net, best-gross (_bg), h0 (_h0)
+    by_size: pl.DataFrame  # bucket (low/mid/high liquidity), ic
+    factors: pl.DataFrame  # factor, corr: style attribution of the best-net gross P&L
+    # per book ("best_gross", "h0"): names, name_days, size (DataFrames), sides, clipped
+    # (dicts) and the scalars of ``attribute_pnl``; empty for records before 2026-12-17
+    attribution: dict
+
+
+@dataclass
+class Stored:
+    """A finished evaluation read back from the registry (``load``)."""
+
+    alpha: str
+    window: str
+    created: str
+    headline: str  # "styled" or "plain": the version the alpha is judged on
+    summary: dict  # the summary row (two-way columns included)
+    versions: dict[str, VersionResult]
+    pnl: pl.DataFrame | None  # date, net/gross per half-life and best, both versions
+
+    @property
+    def head(self) -> VersionResult:
+        return self.versions[self.headline]
+
+
+def _frames_attr(a: dict) -> dict:
+    out = dict(a)
+    for k in ("names", "name_days", "size"):
+        if k in out:
+            out[k] = pl.DataFrame(out[k], infer_schema_length=None) if out[k] else pl.DataFrame()
+    return out
+
+
+def _version_result(d: dict) -> VersionResult:
+    s = d["summary"]
+    return VersionResult(
+        neutral=d["neutral"], summary=s,
+        by_halflife=pl.DataFrame(d.get("by_halflife") or []),
+        decay=pl.DataFrame({"k": list(range(1, len(d["decay"]) + 1)), "ic": d["decay"]}),
+        by_year=pl.DataFrame(d.get("by_year") or [], infer_schema_length=None),
+        by_size=pl.DataFrame({"bucket": list(d["by_size"]), "ic": list(d["by_size"].values())}),
+        factors=pl.DataFrame({"factor": list(risk.FACTORS),
+                              "corr": [s.get(f"corr_{f}", np.nan) for f in risk.FACTORS]}),
+        attribution={k: _frames_attr(v) for k, v in (d.get("attribution") or {}).items()},
+    )  # fmt: skip
+
+
+def load(name: str, window: str = "ex") -> Stored:
+    """The latest recorded evaluation of alpha ``name`` on ``window``, as Python and polars
+    objects: ``.summary`` (the summary row), ``.head`` / ``.versions["styled" | "plain"]``
+    with ``by_halflife``, ``decay``, ``by_year``, ``by_size``, ``factors`` (style
+    correlations) and ``attribution`` (names, name-days, sides, size, clipped check, at the
+    best-gross half-life and at h0), and ``.pnl`` (the daily P&L file). Read results with
+    this instead of writing your own dumps. Evaluations recorded before 2026-12-17 have no
+    detail file: their headline version is rebuilt from the summary row, without
+    attribution."""
+    summ = summary(window)
+    if summ.is_empty() or name not in summ["alpha"].to_list():
+        raise KeyError(f"no recorded evaluation of {name!r} on {window!r}")
+    row = summ.filter(pl.col("alpha") == name).row(0, named=True)
+    path = REGISTRY_DIR / "detail" / window / f"{name}.json"
+    ppath = REGISTRY_DIR / "pnl" / window / f"{name}.parquet"
+    pnl = pl.read_parquet(ppath) if ppath.exists() else None
+    if path.exists():
+        d = json.loads(path.read_text(encoding="utf-8"))
+        if d.get("created") == row.get("created"):  # the detail of the latest row
+            return Stored(
+                alpha=name, window=window, created=d["created"], headline=d["headline"],
+                summary=row, pnl=pnl,
+                versions={v: _version_result(x) for v, x in d["versions"].items()},
+            )  # fmt: skip
+    # older record: the headline from the summary row and the trial registry
+    head = row.get("headline_version") or version(row["neutral"])
+    runs = trials(window)
+    if not runs.is_empty():
+        runs = runs.filter((pl.col("alpha") == name) & (pl.col("created") == row["created"])
+                           & (pl.col("neutral_role") == "headline"))  # fmt: skip
+    d = {
+        "neutral": row["neutral"],
+        "summary": {k: v for k, v in row.items() if isinstance(v, (int, float))},
+        "by_halflife": runs.select("halflife", "sharpe_net", "sharpe_gross", "turnover").to_dicts()
+        if not runs.is_empty() else [],
+        "decay": json.loads(row["decay"]) if row.get("decay") else [],
+        "by_year": json.loads(row["by_year"]) if row.get("by_year") else [],
+        "by_size": json.loads(row["by_size"]) if row.get("by_size") else {},
+    }  # fmt: skip
+    return Stored(alpha=name, window=window, created=row["created"], headline=head,
+                  summary=row, pnl=pnl, versions={head: _version_result(d)})  # fmt: skip
 
 
 def trials(window: str = "is") -> pl.DataFrame:

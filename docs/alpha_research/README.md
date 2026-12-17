@@ -35,6 +35,8 @@ There are 13 clusters and 20 ideation agents. Large clusters are split by focus,
 
 ## Data to finish before testing (not before ideation)
 
+Per-thesis readiness, as of 2026-12-17: [`data_readiness.md`](data_readiness.md).
+
 Ideation only needs the cards. These gaps, found while writing the cards, must be closed before the ideas are tested on the top 2,000:
 
 - **Filing text, segments and share classes:** still mostly cover the old top 1,000. The SEC extension is running.

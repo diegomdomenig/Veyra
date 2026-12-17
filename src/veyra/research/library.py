@@ -1,7 +1,9 @@
 """Run alphas through the evaluation harness and write the reports.
 
 - ``run(names, window)`` evaluates alphas in parallel worker processes, records every
-  evaluation in the trial registry and writes a tear sheet per alpha to ``reports/alphas/``.
+  evaluation in the trial registry and writes a tear sheet per alpha and window to
+  ``reports/alphas/<window>/<alpha>.md`` (``tearsheet_path``; before 2026-12-17 the sheets
+  were ``reports/alphas/<alpha>.md``, whatever the window, so a later window overwrote them).
   Each alpha's prepared (ranked, neutralised) score is saved to ``data/research/scores/`` so
   combinations can be built without recomputing (``save_score`` / ``load_score``: only the
   universe's names from the first warm-up row on, compressed). Each alpha is recorded as soon
@@ -170,7 +172,7 @@ def _work(
     a = variant(get(name), v)
     raw = a.fn(p, ctx)
     t = evaluate.transformed(raw, ctx, a.transform)  # shared by both neutralisations
-    x = evaluate.prepare(raw, ctx, a.neutral, a.transform, t)
+    x = evaluate.prepare(raw, ctx, a.neutral, a.transform, t, a.gated)
     save_score(a.name, x, ctx)
     ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw, x=x, two_way=two_way, t=t)
     return ev
@@ -324,11 +326,18 @@ def _f(x, nd=2, pct=False) -> str:
     return f"{x * 100:.{nd}f}%" if pct else f"{x:.{nd}f}"
 
 
+def tearsheet_path(name: str, window: str):
+    """``reports/alphas/<window>/<name>.md``: one tear sheet per alpha and window."""
+    return ALPHA_REPORTS / window / f"{name}.md"
+
+
 def write_tearsheet(ev: evaluate.Evaluation) -> None:
-    """``reports/alphas/<name>.md``."""
+    """The tear sheet of ``ev`` at ``tearsheet_path(alpha, window)``."""
     a, s = ev.alpha, ev.summary
-    ALPHA_REPORTS.mkdir(parents=True, exist_ok=True)
-    best = "best half-life"
+    path = tearsheet_path(a.name, ev.window)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    best = "best-net half-life"
+    hg = s.get("halflife_gross", np.nan)
     L = [
         f"# {a.name}",
         "",
@@ -336,12 +345,24 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         "",
         f"Family {a.family}, catalogue idea {a.idea}; neutralisation: {a.neutral}; "
         f"window {ev.window} ({ev.start} to {ev.end}); traded at the same close; "
-        f"gross exposure 1 (half long, half short).",
+        f"gross exposure 1 (half long, half short)"
+        + ("; conditioned on a subset (`gated`: names outside hold no position)" if a.gated else "")
+        + ".",
         "",
         "## Summary",
         "",
         "| metric | value |",
         "|---|---|",
+        f"| **Sharpe, gross, best-gross half-life (h={_hl(hg)})** | "
+        f"**{_f(s.get('sharpe_gross_best'))}** |",
+        f"| Sharpe, gross, unsmoothed | {_f(s['sharpe_gross_h0'])} |",
+        f"| Sharpe, gross, after momentum and reversal (h={_hl(hg)} / h0) | "
+        f"{_f(s.get('mr_resid_sharpe'))} / {_f(s.get('mr_resid_sharpe_h0'))} |",
+        f"| Sharpe, gross, returns clipped at ±30% (h={_hl(hg)} / h0) | "
+        f"{_f(s.get('sharpe_gross_clip30'))} / {_f(s.get('sharpe_gross_clip30_h0'))} |",
+        f"| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names "
+        f"| {_f(s.get('top1pct_share'), 0, True)} / {_f(s.get('top1pct_abs_share'), 0, True)} / "
+        f"{_f(s.get('top10_names_share'), 0, True)} |",
         f"| rank IC (1 session ahead), mean | {_f(s['ic_mean'], 4)} |",
         f"| IC information ratio, annualised | {_f(s['ic_ir_ann'])} |",
         f"| IC t-stat (Newey-West, 10 lags) | {_f(s['ic_t_nw'])} |",
@@ -351,20 +372,23 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         f"| event IC (scored names only), mean / t-stat | {_f(s.get('ic_event_mean'), 4)} / "
         f"{_f(s.get('ic_event_t_nw'))} |",
         f"| P&L t-stat, gross, unsmoothed (Newey-West) | {_f(s.get('pnl_t_h0'))} |",
-        f"| best smoothing half-life (sessions) | {s['halflife']:g} |",
-        f"| Sharpe, gross, unsmoothed | {_f(s['sharpe_gross_h0'])} |",
+        f"| best-net smoothing half-life (sessions) | {s['halflife']:g} |",
         f"| Sharpe, gross, {best} | {_f(s['sharpe_gross'])} |",
-        f"| **Sharpe, net of 5 bps/side** | **{_f(s['sharpe_net'])}** |",
+        f"| Sharpe, net of 5 bps/side, {best} | {_f(s['sharpe_net'])} |",
+        f"| Sharpe, net of 5 bps/side, best-gross half-life | {_f(s.get('sharpe_net_at_gross'))} |",
         f"| Sharpe, net, traded one session later | {_f(s['sharpe_net_lag1'])} |",
         f"| Sharpe, net of the cost model ($100M) | {_f(s['sharpe_net_model'])} |",
         f"| annual return, net of 5 bps | {_f(s['ann_ret_net'], 2, True)} |",
         f"| daily turnover | {_f(s['turnover'], 1, True)} |",
         f"| cost-model cost a year | {_f(s['cost_model_ann'], 2, True)} |",
-        f"| long leg / short leg excess return a year | {_f(s['long_leg_ann'], 2, True)} / {_f(s['short_leg_ann'], 2, True)} |",
+        f"| long leg / short leg excess return a year ({best}; a leg is positive when it "
+        f"made money against the market) | {_f(s['long_leg_ann'], 2, True)} / "
+        f"{_f(s['short_leg_ann'], 2, True)} |",
         f"| beta to the equal-weighted market | {_f(s['beta'])} |",
         f"| universe coverage | {_f(s['coverage'], 0, True)} |",
         "",
         *_two_way_section(ev),
+        *_mr_section(ev),
         f"## Style attribution (daily gross P&L of the {best})",
         "",
         "Correlation of the P&L with each factor's daily return (market = equal-weighted "
@@ -395,15 +419,22 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         "|---|" + "---|" * len(ev.decay),
         "| IC x 100 | " + " | ".join(f"{d * 100:.2f}" for d in ev.decay) + " |",
         "",
-        f"## By year ({best})",
+        "## By year",
         "",
-        "| year | IC x 100 | Sharpe gross | Sharpe net |",
-        "|---|---|---|---|",
+        f"Sharpe gross / net at the best-gross half-life (h={_hl(hg)}), unsmoothed (h0) and at "
+        f"the {best} (h={s['halflife']:g}).",
+        "",
+        "| year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | "
+        "gross, best net | net, best net |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for r in ev.by_year:
         L.append(
-            f"| {r['year']} | {r['ic'] * 100:.2f} | {_f(r['sharpe_gross'])} | {_f(r['sharpe_net'])} |"
+            f"| {r['year']} | {r['ic'] * 100:.2f} | {_f(r.get('sharpe_gross_bg'))} | "
+            f"{_f(r.get('sharpe_net_bg'))} | {_f(r.get('sharpe_gross_h0'))} | "
+            f"{_f(r.get('sharpe_net_h0'))} | {_f(r['sharpe_gross'])} | {_f(r['sharpe_net'])} |"
         )
+    L += _attribution_section(ev)
     L += [
         "",
         "## IC by liquidity tercile (63-session dollar volume)",
@@ -417,7 +448,93 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         evaluate.trial_line(ev.window),
         "",
     ]
-    (ALPHA_REPORTS / f"{a.name}.md").write_text("\n".join(L), encoding="utf-8")
+    path.write_text("\n".join(L), encoding="utf-8")
+
+
+def _hl(h) -> str:
+    return "n/a" if h is None or not np.isfinite(h) else f"{h:g}"
+
+
+def _mr_section(ev: evaluate.Evaluation) -> list[str]:
+    """Residual Sharpe after the momentum and short-term reversal factors (decision 11)."""
+    s = ev.summary
+    if "mr_resid_sharpe" not in s:
+        return []
+    L = [
+        "## After momentum and short-term reversal",
+        "",
+        "The daily gross P&L regressed on the gross returns of two rank long-short factor books "
+        f"built like this alpha's unsmoothed book, under the same neutralisation ({ev.alpha.neutral}): "
+        "12-1 momentum (log return t-252 to t-22) and 5-day reversal (minus the log return "
+        "t-5 to t-1); `veyra.research.mrfactors`. Residual Sharpe: gross, with the factor "
+        "part removed (the intercept kept). A beta of 1 means the alpha moves one for one with "
+        "the factor book.",
+        "",
+        "| book | Sharpe gross | residual Sharpe | beta momentum | beta reversal | R² |",
+        "|---|---|---|---|---|---|",
+        f"| best-gross half-life (h={_hl(s.get('halflife_gross'))}) | "
+        f"{_f(s.get('sharpe_gross_best'))} | **{_f(s.get('mr_resid_sharpe'))}** | "
+        f"{_f(s.get('mr_beta_mom'))} | {_f(s.get('mr_beta_rev'))} | {_f(s.get('mr_r2'))} |",
+        f"| unsmoothed (h0) | {_f(s.get('sharpe_gross_h0'))} | "
+        f"{_f(s.get('mr_resid_sharpe_h0'))} | {_f(s.get('mr_beta_mom_h0'))} | "
+        f"{_f(s.get('mr_beta_rev_h0'))} | {_f(s.get('mr_r2_h0'))} |",
+        "",
+    ]
+    return L
+
+
+def _attribution_section(ev: evaluate.Evaluation) -> list[str]:
+    """Tear-sheet tables of ``Evaluation.attribution`` (by name, name-day, side, size and
+    the clipped check), for the best-gross book and the unsmoothed one."""
+    if not ev.attribution:
+        return []
+    L = [
+        "",
+        "## Attribution of the gross P&L",
+        "",
+        "Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the gross "
+        "P&L. Shares are of the total gross P&L of the window (signed: unstable when that "
+        "total is near zero; the absolute share is not). Look at the largest "
+        "name-days for bad bars (`suspect` marks flagged bars).",
+    ]
+    books = [("best_gross", "best-gross half-life")]
+    if "h0" in ev.attribution and ev.attribution["h0"] is not ev.attribution["best_gross"]:
+        books.append(("h0", "unsmoothed"))
+    for key, label in books:
+        b = ev.attribution[key]
+        sd, cl = b["sides"], b["clipped"]
+        L += [
+            "",
+            f"### Book at the {label} (h={_hl(b['halflife'])}), gross Sharpe {_f(b['sharpe_gross'])}",
+            "",
+            f"- Top 1% of name-days: {_f(b['top1pct_share'], 0, True)} of the gross P&L "
+            f"({_f(b['top1pct_abs_share'], 0, True)} of the absolute contributions); top 10 "
+            f"names: {_f(b['top10_names_share'], 0, True)}.",
+            f"- Returns clipped at ±30%: gross Sharpe {_f(cl['sharpe_gross'])} (return a year "
+            f"{_f(cl['ann_gross'], 2, True)} against {_f(cl['ann_gross_unclipped'], 2, True)}).",
+            f"- Against the market: long side {_f(sd['long_ann'], 2, True)} a year (Sharpe "
+            f"{_f(sd['sharpe_long'])}), short side {_f(sd['short_ann'], 2, True)} (Sharpe "
+            f"{_f(sd['sharpe_short'])}; positive = its names lagged the market); long share "
+            f"{_f(sd['long_share'], 0, True)}. Raw: long {_f(sd['long_raw_ann'], 2, True)}, "
+            f"short {_f(sd['short_raw_ann'], 2, True)}.",
+            "",
+            "| liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |",
+            "|---|---|---|---|---|",
+            *(f"| {z['bucket']} | {_f(z['share'], 0, True)} | {_f(z['ann'], 2, True)} | "
+              f"{_f(z['sharpe'])} | {_f(z['gross_exposure'])} |" for z in b["size"]),
+            "",
+            "| top names | ticker | P&L a year | share | sessions held |",
+            "|---|---|---|---|---|",
+            *(f"| {n['id']} | {n['ticker'] or ''} | {_f(n['pnl_ann'], 3, True)} | "
+              f"{_f(n['share'], 1, True)} | {n['days_held']} |" for n in b["names"]),
+            "",
+            "| largest name-days | id | ticker | weight | return | P&L | share | suspect |",
+            "|---|---|---|---|---|---|---|---|",
+            *(f"| {d['date']} | {d['id']} | {d['ticker'] or ''} | {d['weight']:.5f} | "
+              f"{_f(d['ret'], 1, True)} | {_f(d['pnl'], 4, True)} | {_f(d['share'], 1, True)} | "
+              f"{'yes' if d['suspect'] else ''} |" for d in b["name_days"]),
+        ]  # fmt: skip
+    return L
 
 
 def _two_way_section(ev: evaluate.Evaluation) -> list[str]:
@@ -433,13 +550,17 @@ def _two_way_section(ev: evaluate.Evaluation) -> list[str]:
         "exposure"
     )
     rows = [
+        ("**Sharpe, gross, best-gross half-life**", "sharpe_gross_best", 2, 1),
+        ("best-gross half-life", "halflife_gross", 0, 1),
+        ("Sharpe, gross, unsmoothed", "sharpe_gross_h0", 2, 1),
+        ("residual Sharpe after momentum and reversal", "mr_resid_sharpe", 2, 1),
+        ("Sharpe, gross, returns clipped at ±30%", "sharpe_gross_clip30", 2, 1),
         ("rank IC x 100", "ic_mean", 2, 100),
         ("IC t-stat", "ic_t_nw", 2, 1),
         ("P&L t-stat, gross, unsmoothed", "pnl_t_h0", 2, 1),
-        ("Sharpe, gross, unsmoothed", "sharpe_gross_h0", 2, 1),
-        ("Sharpe, gross, best half-life", "sharpe_gross", 2, 1),
-        ("Sharpe, net of 5 bps/side", "sharpe_net", 2, 1),
-        ("best half-life", "halflife", 0, 1),
+        ("Sharpe, gross, best-net half-life", "sharpe_gross", 2, 1),
+        ("Sharpe, net of 5 bps/side, best-net half-life", "sharpe_net", 2, 1),
+        ("best-net half-life", "halflife", 0, 1),
         ("style R²", "style_r2", 2, 1),
     ]
     L = [
@@ -535,7 +656,11 @@ def report(window: str = "is", v: str | None = None) -> str:
     N = net.select(names).to_numpy()
     dsr = {n: stats.deflated_sharpe(N[:, i], n_trials, sr_var) for i, n in enumerate(names)}
 
-    rows = summ.sort("sharpe_gross_h0", descending=True, nulls_last=True)
+    if "sharpe_gross_best" not in summ.columns:  # records before 2026-12-17
+        summ = summ.with_columns(pl.lit(None, pl.Float64).alias("sharpe_gross_best"),
+                                 pl.lit(None, pl.Float64).alias("halflife_gross"))  # fmt: skip
+    rows = summ.sort(pl.coalesce("sharpe_gross_best", "sharpe_gross_h0"), descending=True,
+                     nulls_last=True)  # fmt: skip
     title = f"Alpha library, {v} variants" if v else "Alpha library"
     L = [
         f"# {title}",
@@ -586,15 +711,21 @@ def report(window: str = "is", v: str | None = None) -> str:
         "of daily gross P&L variance explained by the market and all the style factors; SR "
         "resid is the net Sharpe of what they leave unexplained.",
         "",
-        "| alpha | idea | IC x100 | IC t | IC+ yrs | h | turnover | SR gross h0 | SR gross | **SR net** | SR lag1 | SR model | R² | SR resid | DSR |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "SR gross (best h) is the gross Sharpe at the half-life with the best gross Sharpe "
+        "(h gross), the headline the alphas are judged on; h, SR gross and SR net are at the "
+        "half-life with the best net Sharpe.",
+        "",
+        "| alpha | idea | **SR gross (best h)** | h gross | IC x100 | IC t | IC+ yrs | h | turnover | SR gross h0 | SR gross | SR net | SR lag1 | SR model | R² | SR resid | DSR |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows.iter_rows(named=True):
         L.append(
-            f"| [{r['alpha']}](alphas/{r['alpha']}.md) | {r['idea']} | {r['ic_mean'] * 100:.2f} | "
+            f"| [{r['alpha']}](alphas/{window}/{r['alpha']}.md) | {r['idea']} | "
+            f"**{_f(r.get('sharpe_gross_best'))}** | {_hl(r.get('halflife_gross'))} | "
+            f"{r['ic_mean'] * 100:.2f} | "
             f"{_f(r['ic_t_nw'], 1)} | {_f(r['ic_pos_years'], 0, True)} | {r['halflife']:g} | "
             f"{_f(r['turnover'], 1, True)} | {_f(r['sharpe_gross_h0'])} | {_f(r['sharpe_gross'])} | "
-            f"**{_f(r['sharpe_net'])}** | {_f(r['sharpe_net_lag1'])} | {_f(r['sharpe_net_model'])} | "
+            f"{_f(r['sharpe_net'])} | {_f(r['sharpe_net_lag1'])} | {_f(r['sharpe_net_model'])} | "
             f"{_f(r.get('style_r2'))} | {_f(r.get('sharpe_resid_net'))} | {_f(dsr[r['alpha']])} |"
         )
 

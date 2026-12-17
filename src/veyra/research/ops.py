@@ -511,3 +511,18 @@ def ffill(x: np.ndarray, limit: int | None = None) -> np.ndarray:
     if limit is not None:
         out[(np.arange(T)[:, None] - idx) > limit] = np.nan
     return out
+
+
+def gate(x: np.ndarray, mask: np.ndarray, hold: int = 0) -> np.ndarray:
+    """``x`` where ``mask`` (the subset a signal applies to), NaN elsewhere. With ``hold`` k a
+    name stays in for k sessions after it leaves the subset, at its last value inside it
+    (only earlier rows are read). Register the alpha with ``gated=True`` so that the
+    evaluator gives the names outside a neutral score instead of no position
+    (``Alpha.gated``): without it, names entering and leaving the subset churn the book."""
+    g = np.where(mask, x, np.nan)
+    if not hold:
+        return g
+    last_in = ffill(np.where(mask, np.arange(x.shape[0], dtype=np.float64)[:, None], np.nan))
+    since = np.arange(x.shape[0])[:, None] - last_in
+    held = ffill(g)
+    return np.where(mask, g, np.where(since <= hold, held, np.nan))

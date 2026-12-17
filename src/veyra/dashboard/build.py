@@ -219,7 +219,9 @@ def alphas_snapshot() -> dict:
     borrow = 0.5 * backtest.BORROW_BPS / 1e4 / ann
 
     alphas, nets = [], {}
-    for r in summ.sort("sharpe_gross_h0", descending=True).iter_rows(named=True):
+    head = pl.col("sharpe_gross_best") if "sharpe_gross_best" in summ.columns else pl.lit(None)
+    order = pl.coalesce(head, pl.col("sharpe_gross_h0"))
+    for r in summ.sort(order, descending=True, nulls_last=True).iter_rows(named=True):
         name = r["alpha"]
         a = REGISTRY[name]
         path = evaluate.REGISTRY_DIR / "pnl" / WINDOW / f"{name}.parquet"
@@ -246,6 +248,12 @@ def alphas_snapshot() -> dict:
             "neutral": r["neutral"],
             "halflife": _num(r["halflife"]),
             "liked": (_num(r["sharpe_gross_h0"]) or -9) >= LIKED_MIN_SHARPE,
+            # the gross headline: best-gross half-life (null for records before 2026-12-17)
+            "sharpe_gross_best": _num(r.get("sharpe_gross_best")),
+            "gross_headline": _num(r.get("sharpe_gross_best")) if r.get("sharpe_gross_best")
+            is not None else _num(r["sharpe_gross_h0"]),
+            "halflife_gross": _num(r.get("halflife_gross")),
+            "mr_resid_sharpe": _num(r.get("mr_resid_sharpe")),
             "sharpe_net": _num(r["sharpe_net"]),
             "sharpe_gross": _num(r["sharpe_gross"]),
             "sharpe_gross_h0": _num(r["sharpe_gross_h0"]),
