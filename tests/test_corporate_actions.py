@@ -132,6 +132,62 @@ def test_unvalued_actions_and_identity_breaks():
     assert out["ret"][5] == pytest.approx(81 / 80 - 1)
 
 
+def test_long_pause_leaves_the_return_unvalued():
+    """A bar more than MAX_GAP_SESSIONS sessions after the previous one has no return (a
+    halt, a re-listing, a buyout re-listed under one CIK: First Data 2007 -> 2015), and the
+    total-return index stays flat through it."""
+    n = prices.MAX_GAP_SESSIONS
+    bars = _bars([30.0, 31.0, 14.0, 14.5, 15.0]).with_columns(
+        pl.Series("di", [0, 1, 2 + n, 3 + n, 3 + 2 * n], dtype=pl.UInt32)
+    )
+    out = _run(bars, _splits())
+    # sessions 1 -> 2 + n is a pause of n + 1; 3 + n -> 3 + 2n is exactly n: still valued
+    assert out["gap_unvalued"].to_list() == [False, False, True, False, False]
+    assert out["ret_unknown"].to_list() == [False, False, True, False, False]
+    assert out["ret"][2] is None and out["ret"][4] == pytest.approx(15.0 / 14.5 - 1)
+    assert out["tr_index"][2] == pytest.approx(out["tr_index"][1])
+
+
+def test_parent_link_bar_is_unvalued_unless_a_spinoff_factor_values_it():
+    """Energizer's old line carried on as Edgewell (identity.PARENT_LINKS): 131.55 -> 97.50
+    is the spinoff going out, not a return. A derived spinoff factor values the bar instead."""
+    unv = pl.DataFrame(
+        {
+            "security_id": ["S"],
+            "date": [D0 + timedelta(days=2)],
+            "_unvalued": [False],
+            "_identity_break": [False],
+            "_parent_link": [True],
+        }
+    )
+    bars = _bars([130.0, 131.55, 97.5, 98.0])
+    out = _run(bars, _splits(), unvalued=unv)
+    assert out["ret_unknown"].to_list() == [False, False, True, False]
+    assert out["parent_link"][2] and not out["identity_break"].any()
+    k = 131.55 / 97.5
+    derived = pl.DataFrame(
+        {"security_id": ["S"], "bar_date": [D0 + timedelta(days=2)], "k_derived": [k]}
+    )
+    out = _run(bars, _splits(), unvalued=unv, derived=derived)
+    assert not out["ret_unknown"].any()
+    assert out["ret"][2] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_unvalued_actions_mark_parent_link_bars():
+    tmap = pl.DataFrame(
+        [
+            ("ENR@2004-01-02", "ENR", date(2004, 1, 2), date(2015, 6, 30), None),
+            ("ENR@2004-01-02", "EPC", date(2015, 7, 1), date(2026, 1, 1), "spinoff_parent"),
+            ("ENR@2015-07-01", "ENR", date(2015, 7, 1), date(2026, 1, 1), None),
+        ],
+        schema=["security_id", "ticker", "start_date", "end_date", "link_reason"],
+        orient="row",
+    )
+    u = prices.unvalued_actions(tmap)
+    got = u.filter("_parent_link").select("security_id", "date").rows()
+    assert got == [("ENR@2004-01-02", date(2015, 7, 1))]
+
+
 def test_hand_lists_are_well_formed():
     from veyra.clean import identity
 

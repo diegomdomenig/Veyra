@@ -72,17 +72,108 @@ def test_cut_vetoes_a_false_price_continuity_link(monkeypatch):
     assert sorted(sec["security_id"].to_list()) == ["CHUX@2020-01-01", "WAGE@2020-04-11"]
 
 
-def test_cut_old_line_gets_no_successor(monkeypatch):
-    """At a mid-line cut the old company's segment must not link on to anything (Energizer's
-    old line would otherwise join Edgewell, whose price is not the old Energizer's)."""
-    monkeypatch.setattr(identity, "event_changes", lambda: NO_EVENTS)
+def _energizer():
     old = _seg(0, "ENR", 0, 100, cik="1", name="ENERGIZER HOLDINGS")
     new = _seg(1, "ENR", 101, 200, cik="2", name="ENERGIZER HOLDINGS NEW")
     epc = _seg(2, "EPC", 101, 200, cik="1", name="EDGEWELL PERSONAL CARE", first_open=6.0)
-    seg = _segs(old, new, epc)
+    return old, new, epc
+
+
+def test_cut_old_line_gets_no_successor_from_the_linker(monkeypatch):
+    """At a mid-line cut the linker must not carry the old company's segment on by itself:
+    the evidence that would (same CIK, a name) cannot tell the parent from a reused ticker.
+    Parents are joined by hand (``PARENT_LINKS``, next test)."""
+    monkeypatch.setattr(identity, "event_changes", lambda: NO_EVENTS)
+    seg = _segs(*_energizer())
     assert identity.find_links(seg, 300, EMPTY_EXD).select("prev_seg", "seg_id").rows() == [(0, 2)]
     links = identity.find_links(seg, 300, EMPTY_EXD, cuts=_cuts(("ENR", 101, "ENR")))
     assert links.height == 0
+
+
+def test_parent_link_carries_the_parent_on_and_leaves_the_spinoff_alone(monkeypatch):
+    """Energizer became Edgewell (EPC); the new ENR is the spinoff. The old line runs on as
+    EPC (link reason "spinoff_parent", so prices leaves that bar unvalued); the spinoff
+    starts afresh."""
+    monkeypatch.setattr(identity, "event_changes", lambda: NO_EVENTS)
+    old, new, epc = _energizer()
+    seg = _segs(old, new, epc)
+    monkeypatch.setattr(identity, "MANUAL_LINKS", ())
+    monkeypatch.setattr(
+        identity,
+        "PARENT_LINKS",
+        (("ENR", str(old["end_date"]), "EPC", str(epc["start_date"]), "Edgewell"),),
+    )
+    manual = identity.manual_links(seg)
+    assert manual.rows() == [(0, 2, "spinoff_parent")]
+    links = identity.find_links(seg, 300, EMPTY_EXD, cuts=_cuts(("ENR", 101, "ENR")), manual=manual)
+    assert links.rows() == [(0, 2, "spinoff_parent")]
+    sec = identity.assign_securities(seg, links).sort("seg_id")
+    assert sec["security_id"].to_list() == ["ENR@2020-01-01", "ENR@2020-04-11", "ENR@2020-01-01"]
+
+
+def _gap_inputs(before: dict, after: dict, close_after: float = 10.0):
+    """One ticker trading 10 sessions, pausing 100, trading 10 more; an identity record on
+    each side of the pause."""
+    di = list(range(10)) + list(range(110, 120))
+    bars = pl.DataFrame(
+        {
+            "ticker": ["X"] * 20,
+            "date": [D0 + timedelta(days=i) for i in di],
+            "di": di,
+            "close": [10.0] * 10 + [close_after] * 10,
+        }
+    ).with_columns(pl.col("di").cast(pl.UInt32))
+    rec = {
+        "ticker": "X",
+        "name": None,
+        "cik": None,
+        "composite_figi": None,
+        "share_class_figi": None,
+    }
+    obs = pl.DataFrame(
+        [
+            {**rec, **before, "obs_date": D0 + timedelta(days=9)},
+            {**rec, **after, "obs_date": D0 + timedelta(days=110)},
+        ],
+        schema={**{c: pl.String for c in rec}, "obs_date": pl.Date},
+    )
+    splits = pl.DataFrame(schema={"ticker": pl.String, "date": pl.Date})
+    return bars, obs, splits
+
+
+def test_long_gap_needs_figi_or_cik_to_stay_together():
+    """Across a long gap a similar name is not enough (Allergan Inc, CIK 850693, and Allergan
+    plc, CIK 1578845, three months apart); the same FIGI or the same CIK is."""
+    cut_at = D0 + timedelta(days=110)
+    cases = [
+        # (before, after, cut?)
+        ({"name": "ALLERGAN INC", "cik": "1"}, {"name": "ALLERGAN PLC", "cik": "2"}, True),
+        ({"name": "ALLERGAN INC"}, {"name": "ALLERGAN INC"}, True),  # name only
+        ({"name": "ACME", "cik": "1"}, {"name": "ACME CORP NEW", "cik": "1"}, False),
+        ({"name": "ACME", "composite_figi": "F"}, {"name": "ACME", "composite_figi": "F"}, False),
+        # same FIGI under a changed CIK: one security
+        ({"cik": "1", "composite_figi": "F"}, {"cik": "2", "composite_figi": "F"}, False),
+        # new equity under the same CIK (bankruptcy emergence): another FIGI
+        ({"cik": "1", "composite_figi": "F"}, {"cik": "1", "composite_figi": "G"}, True),
+    ]
+    for before, after, cut in cases:
+        breaks = identity.find_breaks(*_gap_inputs(before, after))
+        got = breaks.filter(pl.col("date") == cut_at)
+        assert (got.height == 1) == cut, (before, after)
+        if cut:
+            assert "long_gap" in got["break_reason"][0]
+
+
+def test_short_gap_keeps_a_name_match():
+    """Below LONG_GAP the name still counts (the rule is for long gaps only)."""
+    bars, obs, splits = _gap_inputs({"name": "ACME", "cik": "1"}, {"name": "ACME", "cik": "2"})
+    di = list(range(10)) + list(range(20, 30))  # a 10-session gap
+    bars = bars.with_columns(
+        pl.Series("di", di, dtype=pl.UInt32),
+        pl.Series("date", [D0 + timedelta(days=i) for i in di]),
+    )
+    obs = obs.with_columns(pl.Series("obs_date", [D0 + timedelta(days=9), D0 + timedelta(days=20)]))
+    assert identity.find_breaks(bars, obs, splits).height == 0
 
 
 def test_manual_link_wins_over_cut_and_evidence(monkeypatch):
@@ -99,8 +190,9 @@ def test_manual_link_wins_over_cut_and_evidence(monkeypatch):
         "MANUAL_LINKS",
         (("LUK", str(luk["end_date"]), "JEF", str(jef["start_date"]), ""),),
     )
+    monkeypatch.setattr(identity, "PARENT_LINKS", ())
     manual = identity.manual_links(seg)
-    assert manual.rows() == [(0, 2)]
+    assert manual.rows() == [(0, 2, "manual")]
     links = identity.find_links(seg, 300, EMPTY_EXD, cuts=cuts, manual=manual)
     assert links.select("prev_seg", "seg_id", "link_reason").rows() == [(0, 2, "manual")]
 
@@ -227,9 +319,18 @@ def test_identity_hand_lists_are_well_formed():
         # judged on 2004-2023 data, plus 9 holdout-year identity corrections the user approved
         # as data-only fixes (2026-12-17)
         assert date.fromisoformat(sid.split("@")[1]) < date.fromisoformat(d) <= date(2026, 12, 31)
-    for a, da, b, db, note in identity.MANUAL_LINKS:
-        assert a != b and date.fromisoformat(da) < date.fromisoformat(db) and note
+    for _a, da, _b, db, note in identity.MANUAL_LINKS + identity.PARENT_LINKS:
+        assert date.fromisoformat(da) < date.fromisoformat(db) and note
     assert identity.breaks_table().height == len(identity.IDENTITY_BREAKS)
+    # every parent link carries on the old line of a no-gap break, the session before it
+    old_lines = {(p, d) for _, d, _, p, _ in identity.IDENTITY_BREAKS}
+    for a, da, b, db, _ in identity.PARENT_LINKS:
+        assert (a, db) in old_lines, (a, db)
+        assert (date.fromisoformat(db) - date.fromisoformat(da)).days <= 4
+        assert a != b
+    # a parent is never the spinoff that took the old ticker
+    spinoffs = {(t, d) for _, d, t, p, _ in identity.IDENTITY_BREAKS if t == p}
+    assert not any((b, db) in spinoffs for _, _, b, db, _ in identity.PARENT_LINKS)
 
 
 # --------------------------------------------------------------------------- CIKs

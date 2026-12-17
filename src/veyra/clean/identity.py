@@ -10,7 +10,9 @@ Pipeline
    symbol. A cut needs evidence at a gap in trading:
      - ownership changed between snapshots (different FIGI, or different CIK with a
        dissimilar name), cut at the largest gap in that transition window; or
-     - a long gap (>= LONG_GAP trading days) where ownership on either side is unknown; or
+     - a long gap (>= LONG_GAP trading days) across which nothing hard shows one security:
+       neither the same composite FIGI nor the same CIK (a similar name is not enough:
+       Allergan Inc and Allergan plc, Dow Chemical and Dow Inc); or
      - a gap (>= PRICE_GAP_MIN days) across which the price jumps more than PRICE_JUMP x with
        no split recorded (e.g. old equity cancelled in bankruptcy, new equity listed).
    A change of company with no gap at all (e.g. Google -> Alphabet) is a reorganisation,
@@ -22,7 +24,8 @@ Pipeline
 
 Hand lists reviewed against our own data: ``IDENTITY_BREAKS`` cut a line where another company
 takes it over without a gap (or where a link joined two companies), ``MANUAL_LINKS`` join
-renames the linker misses, and ``clean.cik_overrides`` corrects the master's CIK.
+renames the linker misses, ``PARENT_LINKS`` carry a spinoff's parent on under its new ticker
+where the spinoff took the old one, and ``clean.cik_overrides`` corrects the master's CIK.
 """
 
 from __future__ import annotations
@@ -80,7 +83,9 @@ RELIABLE_TYPE_FROM = date(2016, 1, 1)  # snapshot `type` is unreliable before th
 # ``build`` re-cuts every one into a new security id from the break bar (``ticker@date``): the
 # break bar starts a new segment (``break_reason`` "identity_break"), which gets no
 # predecessor, and the old line's last segment (ticker ``prev_ticker``, ending in the
-# ``LINK_MAX_GAP`` sessions before) gets no successor. The old company's id stops at its last
+# ``LINK_MAX_GAP`` sessions before) gets no successor from the linker. Where the old company
+# runs on under another ticker (the parent of a spinoff that took its ticker) ``PARENT_LINKS``
+# joins it there; otherwise its id stops at its last
 # bar (a stop for ``clean.delistings``); the later company starts afresh, with its own
 # membership history and CIK. Until the identity layer is rebuilt the clean layer also leaves
 # the break bar's return unknown (``prices``: ``identity_break``, ``ret`` null) and the panel
@@ -191,6 +196,25 @@ IDENTITY_BREAKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("CBLpC@2004-01-02", "2020-11-03", "NSH.WS", "CBLpE", "CBL preferred (bankrupt); NSH.WS is NavSight warrants (Spire Global)"),
     ("MOTV@2004-06-25", "2021-02-01", "MOTV", "MOTV", "Motive Inc (to 2005); MOTV is Motive Capital Corp (Forge Global)"),
     ("KGS@2007-08-07", "2023-06-29", "KGS", "KGS", "Quicksilver Gas Services (to 2010, then Crestwood); KGS is Kodiak Gas's IPO"),
+    # Spinoffs that took the parent's ticker with no gap, found checking the parent links
+    # (``PARENT_LINKS``, 2026-12-17): AA fell 28.72 -> 23.00 and FOXA 51.36 -> 40.34 overnight.
+    ("AA@2004-01-02", "2016-11-01", "AA", "AA", "Alcoa Inc became Arconic (ARNC); AA is the Alcoa Corp spinoff"),
+    ("FOXA@2013-07-01", "2019-03-19", "FOXA", "FOXA", "Disney bought 21st Century Fox; FOXA is the Fox Corp spinoff"),
+    ("FOX@2013-07-01", "2019-03-19", "FOX", "FOX", "Disney bought 21st Century Fox; FOX is the Fox Corp spinoff"),
+    # Buyouts re-listed under the same CIK years later (2026-12-17): the old shares were paid
+    # out in cash, the re-IPO is new equity. The long-gap rule keeps a line with one CIK
+    # together (a company delisted for late filings and listed again is one security), so
+    # these are cut by hand. Re-IPOs under a new CIK (HCA, BJ, PFGC, JILL, DELL) need no entry.
+    ("EDMC@2004-01-02", "2009-10-02", "EDMC", "EDMC", "Education Management taken private 2006; EDMC is the 2009 re-IPO"),
+    ("DG@2004-01-02", "2009-11-13", "DG", "DG", "Dollar General taken private by KKR 2007; DG is the 2009 re-IPO"),
+    ("FDC@2004-01-02", "2015-10-15", "FDC", "FDC", "First Data taken private by KKR 2007; FDC is the 2015 re-IPO"),
+    ("BXG@2004-01-02", "2017-11-17", "BXG", "BXG", "Bluegreen taken private by BFC 2013; BXG is Bluegreen Vacations' 2017 IPO"),
+    ("SFD@2004-01-02", "2025-01-28", "SFD", "SFD", "Smithfield bought by WH Group 2013; SFD is the 2025 re-IPO"),
+    ("AHL@2004-01-02", "2025-05-08", "AHL", "AHL", "Aspen Insurance taken private by Apollo 2019; AHL is the 2025 re-IPO"),
+    # False links on price continuity that the long-gap rule exposed: the old line used to run
+    # on across the gap into a later company, and now ends where an unrelated listing opens.
+    ("ADRX@2004-01-02", "2006-11-06", "IARw", "ADRX", "Andrx bought by Watson for cash; IARw is Idearc when-issued"),
+    ("ASD@2004-01-02", "2008-06-06", "FNA", "TT", "Trane Inc bought by Ingersoll-Rand; FNA is a Fannie Mae preferred"),
     # 2024-2026 (holdout years): data-only corrections approved by the user 2026-12-17, logged
     # in docs/alpha_research/holdout_log.md; no returns or results were looked at
     ("ESMT@2021-09-23", "2024-01-26", "AVBP", "ESMT", "EngageSmart taken private by Vista; AVBP is ArriVent's IPO"),
@@ -211,6 +235,51 @@ MANUAL_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("LUK", "2018-05-23", "JEF", "2018-05-24", "Leucadia renamed Jefferies Financial Group"),
     ("QSII", "2018-09-07", "NXGN", "2018-09-10", "Quality Systems renamed NextGen Healthcare"),
     ("ECR", "2019-02-28", "MR", "2019-03-01", "Eclipse Resources renamed Montage Resources, 1-for-15 reverse split (prices.SPLIT_OVERRIDES)"),
+    # An acquirer that took the target's ticker, renamed under its own CIK, share for share
+    # (2026-12-17): the cut at the target's ticker (``IDENTITY_BREAKS``) left it no predecessor.
+    ("GDI", "2020-02-28", "IR", "2020-03-02", "Gardner Denver Holdings renamed Ingersoll Rand Inc (CIK 1699150)"),
+    ("NEWM", "2019-11-19", "GCI", "2019-11-20", "New Media Investment renamed Gannett Co (CIK 1579684)"),
+    ("ERI", "2020-07-20", "CZR", "2020-07-21", "Eldorado Resorts renamed Caesars Entertainment Inc (CIK 1590895)"),
+    ("CFCO", "2017-11-30", "FG", "2017-12-01", "CF Corp renamed FGL Holdings (CIK 1668428)"),
+    # The long-gap rule cuts a line no FIGI or CIK bridges; this one is one company.
+    ("DNJR", "2019-11-04", "DNJR", "2020-03-25", "Golden Bull Limited, halted Nov 2019 to Mar 2020 (later Bit Digital)"),
+    # SPACs whose lines the long-gap rule ends at the merger: on the CIK alone the linker can
+    # pair the warrants with the common stock (MUDSW 1.19 -> HYMC 13.92). Each line to its own.
+    ("PAX", "2009-11-16", "KWIC", "2009-11-17", "Prospect Acquisition became Kennedy-Wilson Holdings"),
+    ("PAX.WS", "2009-11-13", "KWIC.WS", "2009-11-17", "Prospect Acquisition warrants became Kennedy-Wilson warrants"),
+    ("EAGL", "2013-01-31", "ENT", "2013-02-01", "Global Eagle Acquisition became Global Eagle Entertainment"),
+    ("EAGLW", "2013-01-31", "ENTWW", "2013-02-01", "Global Eagle Acquisition warrants became Global Eagle Entertainment warrants"),
+    ("MUDS", "2020-05-29", "HYMC", "2020-06-01", "Mudrick Capital Acquisition became Hycroft Mining"),
+    ("MUDSW", "2020-05-29", "HYMCW", "2020-06-01", "Mudrick Capital Acquisition warrants became Hycroft Mining warrants"),
+)  # fmt: skip
+
+# The parent's continuation at a spinoff-type re-cut (``IDENTITY_BREAKS`` with no trading gap:
+# the spinoff took the parent's ticker): the old line runs on under the parent's new ticker,
+# the legal continuation, with the same CIK unless noted. Without the link the parent restarted
+# as a new security with no history (out of the universe for a year, no lookback). The link
+# bar's return is not valued (``prices``: ``ret_unknown``) unless a spinoff factor lands on it:
+# the old close carries the spun-off shares, the new one does not. The spinoff itself stays
+# unlinked. Checked on our own bars and CIKs, 2026-12-17. (ticker of the old line, its last
+# bar, the parent's new ticker, its first bar, note).
+PARENT_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("VIA.B", "2005-12-30", "CBS", "2006-01-03", "Viacom became CBS (CIK 813828), half a CBS and half a new Viacom per share"),
+    ("VIA", "2005-12-30", "CBS.A", "2006-01-03", "Viacom class A became CBS class A (CIK 813828)"),
+    ("ACV", "2006-11-16", "SBH", "2006-11-17", "old Alberto-Culver became a subsidiary of Sally Beauty, plus $25 cash and a new ACV share; its CIK 3327 stops filing"),
+    ("FAF", "2010-06-01", "CLGX", "2010-06-02", "First American Corp became CoreLogic (CIK 36047)"),
+    ("ALEX", "2012-06-29", "MATX", "2012-07-02", "Alexander & Baldwin Holdings became Matson (CIK 3453)"),
+    ("NWS", "2013-06-28", "FOX", "2013-07-01", "News Corp class B became 21st Century Fox class B (CIK 1308161)"),
+    ("NWSA", "2013-06-28", "FOXA", "2013-07-01", "News Corp class A became 21st Century Fox class A (CIK 1308161)"),
+    ("GCI", "2015-06-26", "TGNA", "2015-06-29", "Gannett became TEGNA (CIK 39899)"),
+    ("ENR", "2015-06-30", "EPC", "2015-07-01", "Energizer Holdings became Edgewell Personal Care (CIK 1096752)"),
+    ("MSG", "2015-09-30", "MSGN", "2015-10-01", "Madison Square Garden Co became MSG Networks (CIK 1469372)"),
+    ("AA", "2016-10-31", "ARNC", "2016-11-01", "Alcoa Inc became Arconic Inc (CIK 4281)"),
+    ("DLPH", "2017-12-04", "APTV", "2017-12-05", "Delphi Automotive became Aptiv (CIK 1521332)"),
+    ("IR", "2020-02-28", "TT", "2020-03-02", "Ingersoll-Rand plc became Trane Technologies (CIK 1466258)"),
+    ("ARNC", "2020-03-31", "HWM", "2020-04-01", "Arconic Inc became Howmet Aerospace (CIK 4281)"),
+    ("AAN", "2020-11-30", "PRG", "2020-12-01", "Aaron's Holdings Company became PROG Holdings (CIK 1808834)"),
+    ("BAM", "2022-12-09", "BN", "2022-12-12", "Brookfield Asset Management Inc renamed Brookfield Corp; BAM is the manager spinoff"),
+    ("MSGE", "2023-04-20", "SPHR", "2023-04-21", "MSG Entertainment became Sphere Entertainment (CIK 1795250)"),
+    ("LAC", "2023-10-03", "LAAC", "2023-10-04", "Lithium Americas became Lithium Americas (Argentina) (CIK 1440972)"),
 )  # fmt: skip
 
 
@@ -466,6 +535,21 @@ def _compare(df: pl.DataFrame, a: str, b: str) -> pl.DataFrame:
     return df.with_columns(verdict.alias("verdict"))
 
 
+def _hard_same(a: str, b: str) -> pl.Expr:
+    """Hard evidence that two identity records (columns suffixed a/b) are one security: the
+    same composite FIGI, or the same CIK with no FIGI conflict. A name match is not: across a
+    long gap a reused ticker often goes to a company with a similar name (Allergan Inc and
+    Allergan plc, American Standard's TT and Trane Technologies, Dow Chemical and Dow Inc).
+    A FIGI conflict under one CIK is new equity: emerging from bankruptcy (Cumulus 2018, Hertz
+    2021) or another class or a preferred of the same issuer."""
+
+    def cmp(c: str, op: str) -> pl.Expr:
+        x, y = pl.col(f"{c}{a}"), pl.col(f"{c}{b}")
+        return (x == y if op == "eq" else x != y).fill_null(False)
+
+    return cmp("composite_figi", "eq") | (cmp("cik", "eq") & ~cmp("composite_figi", "ne"))
+
+
 # --------------------------------------------------------------------------- step 1: segments
 
 
@@ -509,8 +593,11 @@ def find_breaks(bars: pl.DataFrame, obs: pl.DataFrame, split_days: pl.DataFrame)
         .unique(["ticker", "obs_date_b", "obs_date_a"], keep="first")
         .select("ticker", "date", pl.lit("owner_change").alias("break_reason"))
     )
-    # (b) Long gap, ownership unknown.
-    long_gap = both.filter((pl.col("verdict") == "unknown") & (pl.col("gap") >= LONG_GAP)).select(
+    # (b) Long gap that no FIGI or CIK bridges (ownership unknown, or "same" on a name only).
+    # A company that keeps its CIK across a long pause (delisted for late filings and listed
+    # again) stays one line; ``prices`` leaves the return across the pause unvalued. A buyout
+    # re-listed under the same CIK is cut by hand (``IDENTITY_BREAKS``).
+    long_gap = both.filter((pl.col("gap") >= LONG_GAP) & ~_hard_same("_b", "_a")).select(
         "ticker", "date", pl.lit("long_gap").alias("break_reason")
     )
     # (c) Price discontinuity across a gap with no split recorded inside the gap.
@@ -959,7 +1046,9 @@ def find_links(
                     "seg_id_b",
                     pl.lit(2000.0).alias("score"),
                     pl.lit(float("inf")).alias("tail_dv_a"),
-                    pl.lit("manual").alias("link_reason"),
+                    pl.col("link_reason")
+                    if "link_reason" in manual.columns
+                    else pl.lit("manual").alias("link_reason"),
                 ).cast(cand.schema),
                 cand,
             ]
@@ -993,7 +1082,7 @@ def find_links(
 def cut_segments(seg: pl.DataFrame, cuts: pl.DataFrame) -> tuple[pl.Series, pl.Series]:
     """(segments that start at a cut: no predecessor, segments of the old line that end in
     the ``LINK_MAX_GAP`` sessions before it: no successor) for ``cuts`` (ticker, date,
-    prev_ticker)."""
+    prev_ticker). Hand links (``MANUAL_LINKS``, ``PARENT_LINKS``) are made regardless."""
     into = seg.join(
         cuts.select("ticker", pl.col("date").alias("start_date"), "prev_ticker"),
         on=["ticker", "start_date"],
@@ -1007,13 +1096,20 @@ def cut_segments(seg: pl.DataFrame, cuts: pl.DataFrame) -> tuple[pl.Series, pl.S
 
 
 def manual_links(seg: pl.DataFrame) -> pl.DataFrame:
-    """``MANUAL_LINKS`` as (seg_id_a, seg_id_b)."""
+    """``MANUAL_LINKS`` and ``PARENT_LINKS`` as (seg_id_a, seg_id_b, link_reason): "manual"
+    or "spinoff_parent" (whose link bar ``prices`` leaves unvalued)."""
+    rows = [(*r[:4], "manual") for r in MANUAL_LINKS] + [
+        (*r[:4], "spinoff_parent") for r in PARENT_LINKS
+    ]
     m = pl.DataFrame(
-        [
-            (a, date.fromisoformat(da), b, date.fromisoformat(db))
-            for a, da, b, db, _ in MANUAL_LINKS
-        ],
-        schema={"ticker_a": pl.String, "end_a": pl.Date, "ticker_b": pl.String, "start_b": pl.Date},
+        [(a, date.fromisoformat(da), b, date.fromisoformat(db), why) for a, da, b, db, why in rows],
+        schema={
+            "ticker_a": pl.String,
+            "end_a": pl.Date,
+            "ticker_b": pl.String,
+            "start_b": pl.Date,
+            "link_reason": pl.String,
+        },
         orient="row",
     )
     k = seg.select("seg_id", "ticker", "start_date", "end_date")
@@ -1029,7 +1125,7 @@ def manual_links(seg: pl.DataFrame) -> pl.DataFrame:
     if out.height < m.height:
         miss = m.join(out, on=["ticker_a", "end_a", "ticker_b", "start_b"], how="anti")
         log.warning("identity: manual links without matching segments: %s", miss.rows())
-    return out.select("seg_id_a", "seg_id_b")
+    return out.select("seg_id_a", "seg_id_b", "link_reason")
 
 
 # --------------------------------------------------------------------------- step 3: master
