@@ -360,3 +360,26 @@ def test_assign_gray_class_b_tag_is_its_plain_common():
     rows = [_cand("CommonClassA", "GTN", "A", None),
             _cand("CommonClassB", "GTN", "B", None, snap=True)]  # fmt: skip
     assert _pairs(rows) == {("CommonClassB", "GTN", "snap")}
+
+
+def test_class_filings_leave_out_non_economic_classes():
+    rum = "0001830081"
+    cs = pl.DataFrame({
+        "cik": [rum] * 3 + [CIK],
+        "accn": ["r"] * 3 + ["o"],
+        "tag": [F.SHARE_TAGS[0]] * 4,
+        "member": ["CommonClassA", "CommonClassC", "ClassDCommonStock", "CommonClassD"],
+        "letter": ["A", "C", "D", "D"],
+        "shares": [276e6, 124e6, 95.8e6, 10.0],
+        "asof": [date(2026, 10, 31)] * 4,
+        "known": [date(2026, 11, 13)] * 4,
+    })  # fmt: skip
+    cmap = pl.DataFrame(
+        {"accn": ["r"], "member": ["CommonClassA"], "valid": [True], "security_id": ["RUM@1"]}
+    )
+    got = F.class_filings(cs, cmap)
+    assert sorted(got.filter(pl.col("cik") == rum)["member"].to_list()) == [
+        "CommonClassA", "CommonClassC",
+    ]  # fmt: skip
+    # another company's Class D stays
+    assert got.filter(pl.col("cik") == CIK)["member"].to_list() == ["CommonClassD"]
