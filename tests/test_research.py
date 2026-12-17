@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 
 import numpy as np
+import polars as pl
 import pytest
 
 from veyra.research import backtest as bt
@@ -189,3 +190,18 @@ def test_panel_index():
     p = _panel(np.zeros((10, 2)))
     assert p.index(date(2010, 1, 1)) == 0
     assert p.index(date(2010, 1, 1) + timedelta(days=4)) == 4
+
+
+def test_panel_sic2_carries_the_last_known_code_forward_only():
+    from veyra.research.panel import sic2_asof
+
+    f = [date(2010, 1, 29), date(2010, 2, 26), date(2010, 3, 31), date(2010, 4, 30)]
+    u = pl.DataFrame(
+        {
+            "formation_date": f + f,
+            "security_id": ["A"] * 4 + ["B"] * 4,
+            "sic_code": [None, "7372", None, "3571", None, None, "6798", None],
+        }
+    )
+    got = sic2_asof(u).sort("security_id", "formation_date")["sic2"].to_list()
+    assert got == [-1, 73, 73, 35, -1, -1, 67, 67]

@@ -156,7 +156,9 @@ class Panel:
     suspect: np.ndarray  # (T, N) bool, ``ret_suspect`` bars
     member: np.ndarray  # (T, N) bool, universe member that session
     primary: np.ndarray  # (T, N) bool, member and the most liquid line of its company
-    sic2: np.ndarray  # (T, N) int16, 2-digit SIC as of the formation date; -1 unknown
+    # (T, N) int16, 2-digit SIC as last known at the formation date (``sic2_asof``); -1 on
+    # non-member sessions and before any known code
+    sic2: np.ndarray
     cik: list[str | None]  # (N,) latest CIK, to recognise two lines of one company
     formation: np.ndarray  # (T,) bool, session is a universe formation date
     # Bar detail (float32). Prices are as traded that session (not split-adjusted): use them
@@ -202,6 +204,21 @@ def _wide(long: pl.DataFrame, cal: pl.DataFrame, ids: list[str], col: str) -> pl
     return cal.join(w, on="date", how="left").select(ids)
 
 
+def sic2_asof(u: pl.DataFrame) -> pl.DataFrame:
+    """Add ``sic2`` to universe rows: the 2-digit SIC, carrying the security's last known
+    Massive code forward over formation dates without one (a month without ticker details, or
+    a record without a code), -1 before any. Point in time: only earlier rows fill a gap, and
+    every candidate row counts, not only member months. Pairs and the rx alphas drop -1."""
+    sic = (
+        pl.col("sic_code")
+        .str.slice(0, 2)
+        .cast(pl.Int16, strict=False)
+        .forward_fill()
+        .over("security_id", order_by="formation_date")
+    )
+    return u.with_columns(sic.fill_null(-1).alias("sic2"))
+
+
 def load(
     end: date | None = DEV_END, size: int = universe.SIZE, start: date | None = None,
     precision: str | None = None,
@@ -220,7 +237,7 @@ def load(
         cal = cal.filter(pl.col("date") <= end)
     first = cal["date"].min()
 
-    u = universe.load(size).filter(pl.col("member"))
+    u = universe.load(size).pipe(sic2_asof).filter(pl.col("member"))
     if end is not None:
         u = u.filter(pl.col("effective_start") <= end)
     # One line per company: where two classes of one company are members (GOOG/GOOGL,
@@ -230,7 +247,6 @@ def load(
             pl.col("cik").is_null()
             | (pl.col("rank") == pl.col("rank").min().over("formation_date", "cik"))
         ).alias("primary"),
-        pl.col("sic_code").str.slice(0, 2).cast(pl.Int16, strict=False).fill_null(-1).alias("sic2"),
     )
     days = universe.daily(size).filter(pl.col("date").is_between(first, cal["date"].max()))
     mem = days.join(
@@ -404,7 +420,7 @@ RET_COLS = ("r_on", "r_id", "r_vwap")
 # delisting returns, and the input stamp in the file name.
 # 8 (2026-12-17, decision 12): starts 4 years before the first evaluated session (2008),
 # securities without a member day from then on left out, float fields float32 (``PRECISION``).
-CACHE_VERSION = 8  # bump when the panel's content changes
+CACHE_VERSION = 9  # bump when the panel's content changes
 
 
 def input_stamp(

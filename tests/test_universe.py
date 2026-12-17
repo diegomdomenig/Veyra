@@ -30,7 +30,7 @@ def _stats(rows):
         pl.col("pit_name").alias("details_name"),
         pl.lit(None, pl.String).alias("investco"),
         pl.lit(None, pl.String).alias("edgar_sic"),
-    )
+    ).pipe(U.add_pit_name)
     return U.flag_reits(U.flag_partnerships(df))
 
 
@@ -354,3 +354,82 @@ def test_reit_rules():
         ("EFC@2010-10-08", F2): True,
         ("HHCw@2010-11-05", F2): False,  # never a REIT, whatever the SIC
     }
+
+
+def test_pit_name_carries_earlier_names_only():
+    F0, F4 = date(2019, 12, 31), date(2020, 4, 30)
+    rows = [
+        # no details in F2 and F3: the F1 name carries forward (point in time)
+        (F1, "EPD", "ENTERPRISE PRODS PARTNERS L P"),
+        (F2, "EPD", None),
+        (F3, "EPD", None),
+        (F4, "EPD", "Enterprise Products Partners L.P."),
+        # no details before F2: no name then, neither a later one nor the master's
+        (F0, "PSY", None),
+        (F1, "PSY", None),
+        (F2, "PSY", "PREFERRED INCOME STRATEGIES FUND INC."),
+        (F3, "PSY", "BLACKROCK CREDIT ALLOCATION INCOME TRUST"),
+        (F1, "NONE", None),
+    ]
+    df = pl.DataFrame(
+        rows, schema=["formation_date", "security_id", "details_name"], orient="row"
+    ).with_columns(pl.lit("Latest Master Name Inc.").alias("name"))
+    got = U.add_pit_name(df).sort("security_id", "formation_date")
+    assert got.select("security_id", "formation_date", "pit_name").rows() == [
+        ("EPD", F1, "ENTERPRISE PRODS PARTNERS L P"),
+        ("EPD", F2, "ENTERPRISE PRODS PARTNERS L P"),
+        ("EPD", F3, "ENTERPRISE PRODS PARTNERS L P"),
+        ("EPD", F4, "Enterprise Products Partners L.P."),
+        ("NONE", F1, None),
+        ("PSY", F0, None),
+        ("PSY", F1, None),
+        ("PSY", F2, "PREFERRED INCOME STRATEGIES FUND INC."),
+        ("PSY", F3, "BLACKROCK CREDIT ALLOCATION INCOME TRUST"),
+    ]
+
+
+def test_carried_names_drive_the_name_rules_point_in_time():
+    rows = [
+        # a fund's name carries over a month without details; a later one does not reach back
+        _row(F1, "PSY", 9e6, name=None, sic=None, typ=None),
+        _row(F2, "PSY", 9e6, name="PREFERRED INCOME STRATEGIES FUND INC.", sic=None),
+        _row(F3, "PSY", 9e6, name=None, sic=None, typ=None),
+        # the same for a REIT name
+        _row(F1, "GOOD", 9e6, name="Gladstone Commercial Corporation - REIT", sic=None),
+        _row(F2, "GOOD", 9e6, name=None, sic=None, typ=None),
+        # a fallback month does not end a partnership, nor does a carried name start one late
+        _row(F1, "EPD", 9e6, name="ENTERPRISE PRODS PARTNERS L P", sic=None),
+        _row(F2, "EPD", 9e6, name=None, sic=None, typ=None),
+    ]
+    got = {
+        (s, f): r
+        for s, f, r in U.rank(_stats(rows)).select("security_id", "formation_date", "reason").rows()
+    }
+    assert got == {
+        ("PSY", F1): None,
+        ("PSY", F2): "fund",
+        ("PSY", F3): "fund",
+        ("GOOD", F1): "reit",
+        ("GOOD", F2): "reit",
+        ("EPD", F1): "partnership",
+        ("EPD", F2): "partnership",
+    }  # fmt: skip
+
+
+def test_details_scope_covers_every_candidate_that_can_rank():
+    rows = [
+        _row(F1, "A", 9e6),
+        _row(F1, "B", 8e6),
+        _row(F1, "C", 7e6),
+        _row(F1, "LOW", 1e6),  # below the eligible row ranked 3 (C)
+        _row(F1, "EPD", 7.5e6, name="ENTERPRISE PRODS PARTNERS L P"),  # details may clear it
+        _row(F1, "PENNY", 99e6, close=4.99),  # fails a bar rule
+        _row(F1, "PENNYF", 99e6, close=4.99, name="SOME FUND"),  # a bar rule, behind the name
+        _row(F1, "WT", 99e6, ticker="WTpA"),
+        _row(F2, "A", 9e6),  # fewer than 3 eligible: every row counts
+        _row(F2, "LOW", 1e6),
+    ]
+    got = U.details_scope(U.rank(_stats(rows)), limit=3)
+    assert sorted(got.select("formation_date", "security_id").rows()) == [
+        (F1, "A"), (F1, "B"), (F1, "C"), (F1, "EPD"), (F2, "A"), (F2, "LOW"),
+    ]  # fmt: skip

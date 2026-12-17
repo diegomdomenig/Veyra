@@ -27,6 +27,7 @@ uv run veyra ingest financials         # income statements, balance sheets, cash
 uv run veyra ingest filings            # SEC 10-K/10-Q index: original filing dates
 uv run veyra ingest events             # ticker changes (e.g. FB → META), keyed by composite FIGI
 uv run veyra ingest ticker-details     # point-in-time SIC, list date, name, shares (~1h first run)
+uv run veyra ingest ticker-details-candidates  # the same for universe candidates below the cut (after build prices)
 uv run veyra ingest all                # everything, in dependency order
 uv run veyra qa                        # writes reports/data_quality.md
 ```
