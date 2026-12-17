@@ -1,0 +1,190 @@
+list,security_id,tickers,cik,master,first,last,edgar_name,decision,note
+suspect_accepted,ACTCU@2020-09-23,ERO,0001820630,false,2020-09-30,2021-05-28,Proterra Inc,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,ALPpQ@2017-09-12,SDRL,0000003153,false,2017-09-29,2022-09-30,ALABAMA POWER CO,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,AWIN@2004-01-02,USMO,0000915390,false,2004-01-30,2004-10-29,ARCH WIRELESS INC,kept,"Arch Wireless, merged into USA Mobility on this line"
+suspect_accepted,BATRK@2016-04-18,BATRK,0001560385,false,2016-10-31,2022-09-30,Liberty Media Corp,kept,"Liberty Media, issuer of the Braves tracking stock to 2023"
+suspect_accepted,CBLpC@2004-01-02,SPIR,0000910612,false,2004-01-30,2020-10-30,CBL & ASSOCIATES PROPERTIES INC,rejected,CBL & Associates on a preferred line later linked to NavSight warrants and Spire Global
+suspect_accepted,CHUX@2004-01-02,WAGE,0001270880,false,2004-01-30,2012-04-30,OCHARLEYS FINANCE CO INC,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,CLAC@2013-07-05,CISN,0001512499,false,2013-07-31,2015-06-30,"LINDBLAD EXPEDITIONS HOLDINGS, INC.",rejected,"Capitol Acquisition II, became Lindblad; the line is Capitol III, then Cision"
+suspect_accepted,CLAC@2013-07-05,CISN,0001648955,false,2015-12-31,2017-05-31,Capitol Acquisition Corp. III,kept,"Capitol III, the line's own SPAC (Cision)"
+suspect_accepted,EAGL@2015-11-05,TH,0001647088,false,2015-11-30,2017-10-31,WillScot Holdings Corp,rejected,"Double Eagle Acquisition, became WillScot; the line is Platinum Eagle, then Target Hospitality"
+suspect_accepted,EGF@2005-10-27,EGF,0001336050,false,2006-10-31,2025-02-28,"BlackRock Enhanced Government Fund, Inc.",moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,FMCI@2017-05-02,TTCF,0001697152,false,2017-05-31,2018-01-31,"ConvergeOne Holdings, Inc.",rejected,"Forum Merger I, became ConvergeOne; the line is Forum Merger II, then Tattooed Chef"
+suspect_accepted,GBL@2004-01-02,GBL,0000783898,false,2004-01-30,2005-07-29,GABELLI ASSET FUND,rejected,"Gabelli Asset Fund, a mutual fund; the line is GAMCO Investors"
+suspect_accepted,GSAH@2018-07-30,MIR,0001674101,false,2018-07-31,2020-01-31,Vertiv Holdings Co,rejected,"GS Acquisition Holdings I, became Vertiv; the line is GSAH II, then Mirion"
+suspect_accepted,HCACU@2015-07-23,GOEV,0001642453,false,2016-10-31,2017-01-31,"Daseke, Inc.",rejected,"Hennessy Capital I, became Daseke; the line is Hennessy IV, then Canoo"
+suspect_accepted,HRT@2021-10-29,ALMS,0001859285,false,2021-10-29,2024-05-31,HireRight Holdings Corp,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,INXX@2010-08-11,FLNG,0001450501,false,2010-08-31,2019-05-31,Columbia ETF Trust II,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,KH@2010-08-11,"CNSI,MESG",0001495660,false,2010-08-31,2012-10-31,China Kanghui Holdings,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,LCA@2016-08-18,GNOG,0001653247,false,2016-08-31,2018-10-31,Waitr Holdings Inc.,rejected,"Landcadia I, became Waitr; the line is Landcadia II, then Golden Nugget Online"
+suspect_accepted,MHN@2004-01-02,MHN,0001038186,false,2006-10-31,2026-01-30,"BLACKROCK MUNIHOLDINGS NEW YORK QUALITY FUND, INC.",moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,MOTV@2004-06-25,FRGE,0001112422,false,2004-06-30,2005-10-31,MOTIVE INC,rejected,"Motive Inc (2004-05); the line is Motive Capital Corp (2020), then Forge Global"
+suspect_accepted,MRBA@2004-01-02,PFWD,0001078295,false,2004-01-30,2004-06-30,MARIMBA INC,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,NAHC@2005-04-21,HOLI,0000946492,false,2005-04-29,2008-07-31,NATIONAL ATLANTIC HOLDINGS CORP,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,NEXT@2006-03-22,IPCM,0001167896,false,2006-03-31,2007-12-31,NEXTEST SYSTEMS CORP,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,ORBC@2006-11-03,LWLG,0001058416,false,2006-11-30,2021-08-31,ORBCOMM CORP,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,SCRM@2022-03-01,LION,0001893325,false,2022-03-31,2024-04-30,Screaming Eagle Acquisition Corp.,kept,"Screaming Eagle, the line's own SPAC (Lionsgate Studios)"
+suspect_accepted,SEO@2004-01-02,GFG,0001120557,false,2004-01-30,2007-11-30,STORA ENSO CORP,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,TOH@2007-10-08,REN,0001402175,false,2007-10-31,2009-08-31,Hicks Acquisition CO I Inc.,kept,"Hicks I, the line's own SPAC (Resolute)"
+suspect_accepted,VSBN@2007-03-16,TGLS,0001225874,false,2007-03-30,2013-11-29,VSB BANCORP INC,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,WLAC@2024-12-30,BRUN,0002032379,false,2024-12-31,2026-04-30,Willow Lane Acquisition Corp.,kept,"Willow Lane, the line's own SPAC (Boost Run)"
+suspect_accepted,HYV@2004-01-02,HYV,0001160469,true,2004-01-30,2013-10-31,"BLACKROCK CORPORATE HIGH YIELD FUND V, INC.",kept,the fund's own CIK (a fund in the universe: see the universe type fix)
+suspect_accepted,AVZ@2004-01-02,IVZ,0001060693,false,2004-01-30,2007-04-30,AMVESCAP PLC /ADR/,kept,"AMVESCAP, Invesco before redomiciling"
+suspect_accepted,BSGA@2021-07-28,BTDR,0001853084,false,2021-07-30,2023-03-31,Blue Safari Group Acquisition Corp,kept,"Blue Safari, the line's own SPAC (Bitdeer)"
+suspect_accepted,CCC@2018-11-02,"CCC,CLVT",0001744895,false,2018-11-30,2019-04-30,Churchill Capital Corp,kept,"Churchill Capital, the line's own SPAC (Clarivate)"
+suspect_accepted,CCH.WS@2018-11-26,RDW,0001739566,false,2018-11-30,2020-12-31,"Utz Brands, Inc.",moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,CCXX.U@2020-02-14,OUST,0001793229,false,2020-02-28,2020-09-30,Claritev Corp,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,DTHK@2004-01-02,ADSX,0001100514,false,2004-01-30,2004-04-30,DIGITALTHINK INC,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,EF@2004-01-02,ACHN,0000860510,false,2004-01-30,2006-09-29,EUROPE FUND INC,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,FUN@2004-01-02,FUN,0000811532,false,2004-01-30,2024-06-28,CEDAR FAIR L P,kept,"Cedar Fair, Six Flags Entertainment before the 2024 merger"
+suspect_accepted,HCCHW@2018-07-18,RDBX,0001736874,false,2018-07-31,2020-11-30,HL Acquisitions Corp.,moot,"identity re-cut: the CIK stays on the old line, which is its company"
+suspect_accepted,KGS@2007-08-07,KGS,0001389030,false,2007-10-31,2010-09-30,Crestwood Midstream Partners LP,rejected,Quicksilver Gas Services / Crestwood Midstream; the line is Kodiak Gas Services (2023)
+suspect_accepted,RRR@2004-01-02,CHE,0000755548,false,2004-01-30,2004-04-30,ROTO ROOTER INC,kept,"Roto-Rooter, Chemed's name to 2004"
+name_rejected,LOOP@2006-06-07,LOOP,0001405277,true,2006-06-30,2012-04-30,"Constant Contact, Inc.",rejected (master already corrected),CIK_OVERRIDES sets 0001353209
+name_rejected,SMSI@2004-01-02,SMSI,0000935113,false,2004-01-30,2016-07-29,BJURMAN BARRY & ASSOCIATES,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,PLMD@2004-01-02,PLMD,0001082045,true,2004-01-30,2007-10-31,"WEATHERBIE CAPITAL, LLC",rejected (master already corrected),CIK_OVERRIDES sets 0000878748
+name_rejected,ABH@2010-12-20,ABH,0001468079,false,2010-12-31,2012-04-30,ADVANTAGE OIL & GAS LTD.,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,ACO@2004-01-02,ACO,0000919991,true,2004-01-30,2014-04-30,NEVSUN RESOURCES LTD,rejected (master already corrected),CIK_OVERRIDES sets 0000813621
+name_rejected,HEAT@2009-01-29,HEAT,0001388855,false,2009-01-30,2012-01-31,"Deer Consumer Products, Inc.",rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,ISSI@2004-01-02,ISSI,0000887211,true,2004-01-30,2015-11-30,LOMBARDIA CAPITAL PARTNERS LLC,rejected (master already corrected),CIK_OVERRIDES sets 0000854701
+name_rejected,BRSS@2013-05-23,BRSS,0001567940,true,2013-05-31,2019-06-28,Allianz Global Investors U.S. Holdings LLC,rejected (master already corrected),CIK_OVERRIDES sets 0001533526
+name_rejected,ATLS@2004-05-11,ATLS,0001042810,true,2009-10-30,2011-01-31,"EQUITY ONE, INC.",rejected (master already corrected),CIK_OVERRIDES sets 0001279228
+name_rejected,CPWM@2004-01-02,CPWM,0001177719,true,2004-01-30,2012-06-29,WESTFIELD CAPITAL MANAGEMENT CO LP,rejected (master already corrected),CIK_OVERRIDES sets 0000798955
+name_rejected,RLD@2010-07-16,RLD,0001490983,true,2010-07-30,2016-02-29,"Campus Crest Communities, Inc.",rejected (master already corrected),CIK_OVERRIDES sets 0001327471
+name_rejected,AFOP@2004-01-02,"AFOP,AFOPD",0001056923,true,2010-08-31,2016-05-31,DATALINK CORP,rejected (master already corrected),CIK_OVERRIDES sets 0001122342
+name_rejected,BPHX@2004-01-02,BPHX,0001392179,false,2004-01-30,2011-11-30,BWAY Holding CO,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,KEM@2004-01-02,KEM,0000832988,true,2004-01-30,2008-12-31,SIGNET JEWELERS LTD,rejected (master already corrected),CIK_OVERRIDES sets 0000887730
+name_rejected,TESOF@2004-01-02,"TESOF,TESO",0001495222,true,2005-01-31,2017-11-30,Oxford Lane Capital Corp.,rejected (master already corrected),CIK_OVERRIDES sets 0001022705
+name_rejected,CRN@2004-01-02,CRN,0001127696,true,2004-01-30,2010-07-30,HEALTH SCIENCES GROUP INC,rejected (master already corrected),CIK_OVERRIDES sets 0001016152
+name_rejected,CHIC@2004-01-02,CHIC,0001037389,true,2004-01-30,2009-09-30,RENAISSANCE TECHNOLOGIES LLC,rejected (master already corrected),CIK_OVERRIDES sets 0001092006
+name_rejected,ASTM@2004-01-02,ASTM,0000078003,false,2004-01-30,2010-01-29,PFIZER INC,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,IFO@2004-06-17,"IFON,IFO",0000935113,false,2004-06-30,2017-09-29,BJURMAN BARRY & ASSOCIATES,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,FIF@2004-01-02,FIF,0001082045,true,2004-01-30,2010-01-29,"WEATHERBIE CAPITAL, LLC",rejected (master already corrected),CIK_OVERRIDES sets 0000854711
+name_rejected,VOL@2004-01-02,VOL,0001512162,true,2004-01-30,2010-12-31,COOPER CREEK PARTNERS MANAGEMENT LLC,rejected (master already corrected),CIK_OVERRIDES sets 0000103872
+name_rejected,NUVO@2004-01-02,NUVO,0001037389,true,2004-03-31,2008-12-31,RENAISSANCE TECHNOLOGIES LLC,rejected (master already corrected),CIK_OVERRIDES sets 0000907654
+name_rejected,VNE@2018-07-02,VNE,0001218210,true,2018-07-31,2022-03-31,NORDEA INVESTMENT MANAGEMENT AB,rejected (master already corrected),CIK_OVERRIDES sets 0001733186
+name_rejected,JILL@2004-01-02,JILL,0000800083,false,2004-01-30,2006-04-28,"EDGE ASSET MANAGEMENT, INC.",rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,AREX@2007-11-08,AREX,0001315478,true,2007-11-30,2019-10-31,"Champlain Investment Partners, LLC",rejected (master already corrected),CIK_OVERRIDES sets 0001405073
+name_rejected,IMKTA@2004-01-02,IMKTA,0000076267,false,2024-07-31,2024-10-31,PARK AEROSPACE CORP,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,ARGN@2004-01-02,"ARGN,THRM",0000935113,false,2004-01-30,2012-08-31,BJURMAN BARRY & ASSOCIATES,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,BDSI@2004-01-02,BDSI,0001328003,true,2004-01-30,2022-02-28,Redpoint Bio CORP,rejected (master already corrected),CIK_OVERRIDES sets 0001103021
+name_rejected,XJT@2004-01-02,XJT,0001144311,false,2004-01-30,2008-09-30,DISCOVERY MASTER FUND LTD,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,MOLAE@2004-11-17,"MOLXA,MOLAE",0000764532,true,2005-01-31,2012-11-30,FIDUCIARY MANAGEMENT INC /WI/,rejected (master already corrected),CIK_OVERRIDES sets 0000067472
+name_rejected,ACTL@2004-01-02,ACTL,0001037389,true,2004-01-30,2010-10-29,RENAISSANCE TECHNOLOGIES LLC,rejected (master already corrected),CIK_OVERRIDES sets 0000907687
+name_rejected,DVR@2006-12-14,DVR,0001593195,true,2006-12-29,2014-09-30,Tribune Publishing Co,rejected (master already corrected),CIK_OVERRIDES sets 0001364100
+name_rejected,BBOX@2004-01-02,BBOX,0000887211,true,2004-01-30,2018-12-31,LOMBARDIA CAPITAL PARTNERS LLC,rejected (master already corrected),CIK_OVERRIDES sets 0000849547
+name_rejected,UPCS@2004-01-02,UPCS,0001000368,true,2004-01-30,2006-06-30,FIRSTPLUS FINANCIAL GROUP INC,rejected (master already corrected),CIK_OVERRIDES sets 0001108487
+name_rejected,IO@2004-01-02,IO,0000912752,false,2007-09-28,2016-01-29,"Sinclair Broadcast Group, LLC",rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,TOWN@2007-10-09,TOWN,0001170279,true,2007-10-31,2026-11-30,WHIRLPOOL CORP,rejected (master already corrected),CIK_OVERRIDES sets None
+name_rejected,SONE@2004-01-02,SONE,0001063254,true,2004-01-30,2012-01-31,S1 CORP /DE/,accepted,false reject on name: listed in CIK_OVERRIDES with its own CIK
+name_rejected,TRMS@2004-01-02,TRMS,0001037389,true,2004-01-30,2011-10-31,RENAISSANCE TECHNOLOGIES LLC,rejected (master already corrected),CIK_OVERRIDES sets 0000911326
+name_rejected,IDT@2004-01-02,IDT,0001037389,false,2004-01-30,2009-01-30,RENAISSANCE TECHNOLOGIES LLC,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,CENTA@2007-02-06,CENTA,0001127924,false,2007-02-28,2012-11-30,LEE MUNDER INVESTMENTS LTD,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,MTXX@2004-01-02,MTXX,0000935113,true,2004-01-30,2011-01-31,BJURMAN BARRY & ASSOCIATES,rejected (master already corrected),CIK_OVERRIDES sets 0001006195
+name_rejected,ININ@2004-01-02,ININ,0001059341,false,2004-01-30,2011-06-30,INTERSTATE HOTELS & RESORTS INC,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,ROIAK@2004-01-02,ROIAK,0000790526,true,2005-01-31,2017-04-28,"RadNet, Inc.",rejected (master already corrected),CIK_OVERRIDES sets 0001041657
+name_rejected,WTSLA@2004-01-02,"WTSLA,WTSL",0001158202,true,2005-01-31,2014-12-31,"Penn Capital Management Company, LLC",rejected (master already corrected),CIK_OVERRIDES sets 0000863456
+name_rejected,NAFC@2004-01-02,NAFC,0000887211,true,2004-01-30,2013-10-31,LOMBARDIA CAPITAL PARTNERS LLC,rejected (master already corrected),CIK_OVERRIDES sets 0000069671
+name_rejected,SRVY@2004-07-16,SRVY,0001347788,true,2004-07-30,2008-09-30,Burda Digital Ventures GmbH,rejected (master already corrected),CIK_OVERRIDES sets 0001108906
+name_rejected,EPIX@2004-01-02,EPIX,0000949858,true,2004-01-30,2006-07-31,"ACHIEVE LIFE SCIENCES, INC.",rejected (master already corrected),CIK_OVERRIDES sets 0001027702
+name_rejected,VLTR@2004-07-29,VLTR,0001037389,true,2004-07-30,2013-09-30,RENAISSANCE TECHNOLOGIES LLC,rejected (master already corrected),CIK_OVERRIDES sets 0001050550
+name_rejected,DUF@2007-09-28,DUF,0001380846,true,2007-09-28,2013-03-28,"TriState Capital Holdings, Inc.",rejected (master already corrected),CIK_OVERRIDES sets 0001397821
+name_rejected,AXCA@2004-01-02,AXCA,0001156388,true,2004-01-30,2008-01-31,BIG 5 SPORTING GOODS Corp,rejected (master already corrected),CIK_OVERRIDES sets 0001116094
+name_rejected,VSI@2009-10-28,VSI,0001082327,true,2009-10-30,2019-11-29,"FULLER & THALER ASSET MANAGEMENT, INC.",rejected (master already corrected),CIK_OVERRIDES sets 0001360530
+name_rejected,PP@2004-01-02,PP,0001033984,true,2004-01-30,2005-12-30,CBRE INVESTMENT MANAGEMENT LISTED REAL ASSETS LLC,rejected (master already corrected),CIK_OVERRIDES sets 0001011699
+name_rejected,BZ@2008-02-25,BZ,0001475448,true,2008-02-29,2013-09-30,BZ INTERMEDIATE HOLDINGS LLC,rejected (master already corrected),CIK_OVERRIDES sets 0001391390
+name_rejected,ESC@2004-01-02,ESC,0001292426,true,2004-01-30,2014-06-30,GFI Group Inc.,rejected (master already corrected),CIK_OVERRIDES sets 0001001604
+name_rejected,TSYS@2004-01-02,TSYS,0001111665,true,2004-01-30,2016-01-29,TELECOMMUNICATION SYSTEMS INC /FA/,accepted,false reject on name: listed in CIK_OVERRIDES with its own CIK
+name_rejected,WHI@2004-01-02,WHI,0001084887,true,2004-01-30,2010-04-30,W HOLDING CO INC,accepted,false reject on name: listed in CIK_OVERRIDES with its own CIK
+name_rejected,ADLR@2004-01-02,ADLR,0001037389,true,2004-01-30,2011-11-30,RENAISSANCE TECHNOLOGIES LLC,rejected (master already corrected),CIK_OVERRIDES sets 0001076167
+name_rejected,BBX@2004-01-02,BBX,0000202890,true,2011-10-31,2016-11-30,"Aleris International, Inc.",rejected (master already corrected),CIK_OVERRIDES sets 0000921768
+name_rejected,WMG@2005-05-11,WMG,0001352801,true,2005-05-31,2011-06-30,Burger King Holdings Inc,rejected (master already corrected),CIK_OVERRIDES sets 0001319161
+name_rejected,LNET@2004-01-02,LNET,0000848865,true,2004-01-30,2012-12-31,"Allied Waste Industries, LLC",rejected (master already corrected),CIK_OVERRIDES sets 0000911002
+name_rejected,ENWV@2004-01-02,ENWV,0001269841,true,2004-01-30,2011-05-31,PATE CAPITAL PARTNERS LP,rejected (master already corrected),CIK_OVERRIDES sets 0001118941
+name_rejected,MJES@2005-01-26,"COOL,MJES",0001463792,false,2005-01-31,2014-05-30,"Gold Torrent, Inc.",rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,RPT@2004-01-02,RPT,0001276309,false,2004-01-30,2018-10-31,"BROOKFIELD REDDING, LLC",rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,FLE@2004-01-02,FLE,0000817785,true,2004-01-30,2008-12-31,"ORCHESTRA THERAPEUTICS, INC.",rejected (master already corrected),CIK_OVERRIDES sets 0000314132
+name_rejected,LMS@2004-01-02,LMS,0000792161,true,2004-01-30,2007-10-31,"ROYAL HAWAIIAN ORCHARDS, L.P.",rejected (master already corrected),CIK_OVERRIDES sets 0000057497
+name_rejected,MCF@2004-01-02,MCF,0001319418,true,2004-01-30,2021-11-30,Sellers Capital Fund LLC,rejected (master already corrected),CIK_OVERRIDES sets 0001071993
+name_rejected,CATT@2004-01-02,CATT,0001037389,true,2004-01-30,2009-05-29,RENAISSANCE TECHNOLOGIES LLC,rejected (master already corrected),CIK_OVERRIDES sets 0001063085
+name_rejected,TRGT@2006-04-12,TRGT,0000891293,true,2006-04-28,2015-07-31,CTI BIOPHARMA CORP,rejected (master already corrected),CIK_OVERRIDES sets 0001124105
+name_rejected,NRMX@2004-01-02,NRMX,0001265430,true,2004-01-30,2008-03-31,P P LUXCO HOLDINGS II SARL,rejected (master already corrected),CIK_OVERRIDES sets 0001259942
+name_rejected,NNN@2004-01-02,NNN,0001007280,false,2004-01-30,2006-04-28,PUBLIC EMPLOYEES RETIREMENT SYSTEM OF OHIO,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,APRN@2017-06-29,APRN,0001486180,false,2017-06-30,2019-05-31,RIVER GLOBAL INVESTORS LLP,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,NTE@2004-01-02,NTE,0001037389,false,2004-01-30,2014-03-31,RENAISSANCE TECHNOLOGIES LLC,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,TA@2007-02-01,TA,0000840256,false,2007-02-28,2019-07-31,VINEYARD NATIONAL BANCORP,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,STEM@2004-01-02,MBOT,0001500198,false,2016-11-30,2018-08-31,NEUROONE MEDICAL TECHNOLOGIES Corp,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,PKD@2004-01-02,PKD,0000897723,true,2018-07-31,2018-11-30,SANMINA CORP,rejected (master already corrected),CIK_OVERRIDES sets 0000076321
+name_rejected,PLFE@2004-01-02,PLFE,0000834162,true,2004-01-30,2012-11-30,MTR GAMING GROUP INC,rejected (master already corrected),CIK_OVERRIDES sets 0000080124
+name_rejected,ZONA@2004-01-02,RPRX,0001076167,false,2006-05-31,2010-09-30,ADOLOR CORP,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,ZLC@2004-01-02,ZLC,0001534653,true,2004-01-30,2014-04-30,Skandinaviska Enskilda Banken AB (publ),rejected (master already corrected),CIK_OVERRIDES sets 0000109156
+name_rejected,OPTR@2007-02-09,OPTR,0001410471,true,2007-02-28,2013-09-30,"IPC Healthcare, Inc.",rejected (master already corrected),CIK_OVERRIDES sets 0001142576
+name_rejected,LIOX@2004-01-02,LIOX,0000800083,true,2004-01-30,2017-02-28,"EDGE ASSET MANAGEMENT, INC.",rejected (master already corrected),CIK_OVERRIDES sets 0001058299
+name_rejected,CKC@2004-01-02,CKC,0000909950,false,2004-01-30,2005-04-29,ALLIED SYSTEMS HOLDINGS INC,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,ELK@2004-01-02,ELK,0001280529,true,2004-01-30,2007-02-28,DELAWARE CHARTER GUARANTEE & TRUST CO,rejected (master already corrected),CIK_OVERRIDES sets 0000032017
+name_rejected,NTLS@2006-02-09,NTLS,0000941560,true,2011-12-30,2016-04-29,GARDNER LEWIS ASSET MANAGEMENT L P,rejected (master already corrected),CIK_OVERRIDES sets 0001328571
+name_rejected,CHUX@2004-01-02,WAGE,0001350381,true,2012-05-31,2019-07-31,INNERWORKINGS INC,rejected (master already corrected),CIK_OVERRIDES sets 0000864233
+name_rejected,ACMR@2004-01-02,ACMR,0001385534,true,2004-01-30,2011-10-31,"TIGER CONSUMER MANAGEMENT, LP",rejected (master already corrected),CIK_OVERRIDES sets 0001042809
+name_rejected,IAAC@2004-01-02,INTL,0001524408,false,2011-03-31,2020-06-30,Van Berkom & Associates Inc.,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,KAAC@2017-05-02,ALTM,0001823766,false,2018-11-30,2020-06-30,Archaea Energy Inc.,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,BODY@2010-10-15,BODY,0001043186,true,2010-10-29,2014-06-30,"Stabilis Solutions, Inc.",rejected (master already corrected),CIK_OVERRIDES sets 0001379246
+name_rejected,REAL@2019-06-28,REAL,0001573221,true,2019-06-28,2026-11-30,"TheRealReal, Inc.",accepted,false reject on name: listed in CIK_OVERRIDES with its own CIK
+name_rejected,BULKU@2005-11-03,NM,0000732857,false,2007-02-28,2018-12-31,GLICKENHAUS & CO,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,WEBM@2004-01-02,"WEBM,WEBME",0001121439,true,2004-01-30,2007-05-31,EMAGEON INC,rejected (master already corrected),CIK_OVERRIDES sets 0001035096
+name_rejected,RSYS@2004-01-02,RSYS,0000948669,true,2004-01-30,2018-11-30,"PARNASSUS INVESTMENTS, LLC",rejected (master already corrected),CIK_OVERRIDES sets 0000873044
+name_rejected,MFW@2004-01-02,MFW,0000918939,true,2004-01-30,2011-11-30,MacAndrews & Forbes Inc.,rejected (master already corrected),CIK_OVERRIDES sets 0000945235
+name_rejected,CTCI@2004-01-02,CTCI,0001087397,true,2004-01-30,2007-08-31,GENERAL BOARD OF GLOBAL MINISTRIES,rejected (master already corrected),CIK_OVERRIDES sets 0000023259
+name_rejected,PXR@2004-01-02,PXR,0001157972,true,2004-01-30,2007-05-31,"DJO Opco Holdings, Inc.",rejected (master already corrected),CIK_OVERRIDES sets 0000075681
+name_rejected,BATRK@2016-04-18,BATRK,0000912615,false,2022-10-31,2024-06-28,URBAN OUTFITTERS INC,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,BELFB@2004-01-02,BELFB,0000768411,false,2022-10-31,2024-06-28,CYBEROPTICS CORP,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,PKS@2004-01-02,"PKS,SIX",0001037389,true,2004-01-30,2009-03-31,RENAISSANCE TECHNOLOGIES LLC,rejected (master already corrected),CIK_OVERRIDES sets 0000701374
+name_rejected,OLG@2004-01-02,OLG,0001085936,false,2004-01-30,2006-01-31,SYSTEMATIC FINANCIAL MANAGEMENT LP,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,MAXY@2004-01-02,MAXY,0001178336,true,2004-01-30,2013-07-31,Hoku Corp,rejected (master already corrected),CIK_OVERRIDES sets 0001068796
+name_rejected,SMA@2004-12-09,SMA,0000887211,true,2004-12-31,2014-11-28,LOMBARDIA CAPITAL PARTNERS LLC,rejected (master already corrected),CIK_OVERRIDES sets 0001292055
+name_rejected,DOLE@2009-10-23,DOLE,0000802555,true,2009-10-30,2013-10-31,"SCOTT & STRINGFELLOW, LLC",rejected (master already corrected),CIK_OVERRIDES sets 0000018169
+name_rejected,AEC@2004-01-02,AEC,0001204560,true,2004-01-30,2015-07-31,"MPG Office Trust, Inc.",rejected (master already corrected),CIK_OVERRIDES sets 0000911635
+name_rejected,STRI@2009-11-06,STRI,0001610495,true,2015-02-27,2015-08-31,Downriver Capital Management,rejected (master already corrected),CIK_OVERRIDES sets 0001473597
+name_rejected,ARQL@2004-01-02,ARQL,0000078003,true,2004-01-30,2019-12-31,PFIZER INC,rejected (master already corrected),CIK_OVERRIDES sets 0001019695
+name_rejected,EFII@2004-01-02,EFII,0001483934,true,2004-01-30,2019-06-28,Scorpio Tankers Inc.,rejected (master already corrected),CIK_OVERRIDES sets 0000867374
+name_rejected,JAG@2007-07-23,JAG,0001427405,true,2007-10-31,2013-05-31,IMS Empreendimentos Ltda.,rejected (master already corrected),CIK_OVERRIDES sets 0001333849
+name_rejected,JAKK@2004-01-02,JAKK,0000919567,false,2004-01-30,2020-06-30,"RENN Fund, Inc.",rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,ZINC@2007-08-10,ZINC,0001086762,true,2007-08-31,2016-01-29,"COBALT CAPITAL MANAGEMENT, INC.",rejected (master already corrected),CIK_OVERRIDES sets 0001385544
+name_rejected,PTZ@2004-01-02,PTZ,0001080169,true,2004-01-30,2005-05-31,TRINITY CAPITAL OF JACKSONVILLE INC,rejected (master already corrected),CIK_OVERRIDES sets 0001068848
+name_rejected,GRT@2004-01-02,GRT,0001085601,true,2004-01-30,2014-12-31,LASALLE INVESTMENT MANAGEMENT SECURITIES LLC,rejected (master already corrected),CIK_OVERRIDES sets 0000912898
+name_rejected,HIH@2004-01-02,HIH,0001085601,true,2004-01-30,2007-06-29,LASALLE INVESTMENT MANAGEMENT SECURITIES LLC,rejected (master already corrected),CIK_OVERRIDES sets 0001262415
+name_rejected,MTSC@2004-01-02,MTSC,0001082327,true,2004-01-30,2021-03-31,"FULLER & THALER ASSET MANAGEMENT, INC.",rejected (master already corrected),CIK_OVERRIDES sets 0000068709
+name_rejected,MSA@2004-01-02,MSA,0000932691,false,2004-01-30,2014-02-28,FIRST FINANCIAL CORP,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,IG@2004-01-02,TLGT,0001369702,false,2015-10-30,2020-04-30,AMI ASSET MANAGEMENT CORP,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,BTH@2004-01-02,BTH,0001041360,false,2004-01-30,2009-01-30,ALEX BROWN INVESTMENT MANAGEMENT LLC,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,CCC@2004-01-02,CCC,0001080171,true,2004-01-30,2018-02-28,"ARISTEIA CAPITAL, L.L.C.",rejected (master already corrected),CIK_OVERRIDES sets 0000812701
+name_rejected,CLP@2004-01-02,CLP,0000948046,true,2004-01-30,2013-09-30,DEUTSCHE BANK AG\,rejected (master already corrected),CIK_OVERRIDES sets 0000909111
+name_rejected,TSAI@2004-01-02,TSAI,0000803227,true,2004-01-30,2007-06-29,INTERTAN INC,rejected (master already corrected),CIK_OVERRIDES sets 0000935036
+name_rejected,ADY@2005-06-02,ADY,0001434708,true,2010-11-30,2013-05-31,HAMON INVESTMENT GROUP PTE LTD,rejected (master already corrected),CIK_OVERRIDES sets 0000789868
+name_rejected,YSI@2004-10-22,YSI,0000918509,false,2004-10-29,2011-08-31,STICHTING PENSIOENFONDS ABP,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,PKT@2007-09-20,PKT,0001228773,true,2011-02-28,2015-05-29,COLUMBUS CIRCLE INVESTORS,rejected (master already corrected),CIK_OVERRIDES sets 0001165231
+name_rejected,NAVG@2004-01-02,NAVG,0001315478,true,2004-01-30,2019-04-30,"Champlain Investment Partners, LLC",rejected (master already corrected),CIK_OVERRIDES sets 0000793547
+name_rejected,VIGN@2004-01-02,"VIGN,VIGND",0001037389,true,2005-06-30,2009-06-30,RENAISSANCE TECHNOLOGIES LLC,rejected (master already corrected),CIK_OVERRIDES sets 0001042185
+name_rejected,SFN@2004-01-02,SFN,0001065059,true,2010-03-31,2011-08-31,CENTRUS ENERGY CORP,rejected (master already corrected),CIK_OVERRIDES sets 0000914536
+name_rejected,FMR@2006-10-18,FMR,0001315478,true,2006-10-31,2011-01-31,"Champlain Investment Partners, LLC",rejected (master already corrected),CIK_OVERRIDES sets 0000929186
+name_rejected,BKI@2004-01-02,BKI,0001133999,true,2004-01-30,2013-07-31,BUCKHEAD CAPITAL MANAGEMENT LLC,rejected (master already corrected),CIK_OVERRIDES sets 0000899597
+name_rejected,DWSN@2004-01-02,DWSN,0000935113,false,2004-01-30,2015-01-30,BJURMAN BARRY & ASSOCIATES,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,CALL@2010-07-19,CALL,0001626971,true,2011-05-31,2018-10-31,"Corvus Pharmaceuticals, Inc.",rejected (master already corrected),CIK_OVERRIDES sets 0001005699
+name_rejected,AATI@2005-08-04,AATI,0000850579,true,2005-08-31,2011-12-30,PLX TECHNOLOGY INC,rejected (master already corrected),CIK_OVERRIDES sets 0001104042
+name_rejected,IRI@2004-01-02,"IRIS,IRI",0000935113,true,2004-01-30,2012-10-31,BJURMAN BARRY & ASSOCIATES,rejected (master already corrected),CIK_OVERRIDES sets 0000319240
+name_rejected,AIRM@2004-01-02,AIRM,0000723574,true,2004-01-30,2017-03-31,IMAGE SOFTWARE INC,rejected (master already corrected),CIK_OVERRIDES sets 0000816159
+name_rejected,HLYW@2004-01-02,HLYW,0000800083,true,2004-01-30,2005-03-31,"EDGE ASSET MANAGEMENT, INC.",rejected (master already corrected),CIK_OVERRIDES sets 0000905895
+name_rejected,MCC@2011-01-20,MCC,0001009215,true,2020-07-31,2020-12-31,COLUMBIA PARTNERS L.L.C. INVESTMENT MANAGEMENT,rejected (master already corrected),CIK_OVERRIDES sets 0001490349
+name_rejected,ADPT@2004-01-02,ADPT,0000865415,false,2004-01-30,2010-05-28,ADEPT TECHNOLOGY INC,rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,OATS@2004-01-02,OATS,0000095585,true,2004-01-30,2007-08-31,PATHMARK STORES INC,rejected (master already corrected),CIK_OVERRIDES sets 0000909990
+name_rejected,FBN@2004-01-02,FBN,0000062996,true,2013-05-31,2013-07-31,MASCO CORP /DE/,rejected (master already corrected),CIK_OVERRIDES sets 0000050957
+name_rejected,PARL@2004-01-02,PARL,0000935113,true,2004-01-30,2012-03-30,BJURMAN BARRY & ASSOCIATES,rejected (master already corrected),CIK_OVERRIDES sets 0000802356
+name_rejected,MSS@2004-01-02,"MEAS,MSS",0001315478,true,2004-01-30,2014-09-30,"Champlain Investment Partners, LLC",rejected (master already corrected),CIK_OVERRIDES sets 0000778734
+name_rejected,AMMD@2004-01-02,AMMD,0001049332,true,2004-01-30,2011-05-31,LIONS GATE ENTERTAINMENT CORP /NY,rejected (master already corrected),CIK_OVERRIDES sets 0001114200
+name_rejected,CLN@2004-01-02,CLSN,0001529113,false,2017-05-31,2022-02-28,"XTI Aerospace, Inc.",rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,YCC@2004-01-02,YCC,0000858558,true,2004-01-30,2007-01-31,READERS DIGEST ASSOCIATION INC,rejected (master already corrected),CIK_OVERRIDES sets 0001084242
+name_rejected,CRYP@2004-01-02,CRYP,0000732926,false,2004-01-30,2007-05-31,"Robeco USA, L.L.C.",rejected,"not the security's issuer (13F filer, later reuser of the ticker, or unrelated)"
+name_rejected,ABP@2004-01-02,"ABP,AXAS",0000315858,false,2004-01-30,2020-09-30,Bluegreen Vacations Holding Corp,rejected (master already corrected),CIK_OVERRIDES sets 0000867665
+name_rejected,JH@2004-01-02,JH,0001014473,true,2004-01-30,2007-04-30,VERISIGN INC/CA,rejected (master already corrected),CIK_OVERRIDES sets 0000045599
+name_rejected,CXR@2004-01-02,CXR,0000040570,true,2004-01-30,2009-05-29,GEE Group Inc.,rejected (master already corrected),CIK_OVERRIDES sets 0001018522
+name_rejected,ABP@2004-01-02,AXAS,0001006438,true,2020-10-30,2021-07-30,APPALOOSA MANAGEMENT LP,rejected (master already corrected),CIK_OVERRIDES sets 0000867665
+name_rejected,SCMR@2004-01-02,"SCMR,SCMRD",0000854852,true,2009-12-31,2013-02-28,EMRISE Corp,rejected (master already corrected),CIK_OVERRIDES sets 0001092367

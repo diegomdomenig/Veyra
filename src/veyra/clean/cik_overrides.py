@@ -13,10 +13,24 @@ EDGAR names share no distinctive word with the security's names, when that CIK f
 10-Q, 20-F, 40-F, 8-K, 6-K or proxy during the security's life, or when there is none
 (288 flagged). Each was matched by name to the issuer filers in the local SEC full-index that
 filed during the security's life: a single exact name match was taken, the rest were searched
-by hand. 264 fixed here (and 5 securities the identity re-cut creates); 20 kept (the CIK was right, or a bank that files with banking
-regulators); 4 left (no clear single CIK on disk: ANR and SDRL each had two issuer CIKs in their
-life, which a single master CIK cannot express; PBCT and NAB have no issuer filer on disk).
-The review is ``docs/alpha_research/data_fixes/cik_review.csv``.
+by hand. 264 fixed here (and 5 securities the identity re-cut creates); 20 kept (the CIK was
+right, or a bank that files with banking regulators); 4 left (no clear single CIK on disk:
+ANR and SDRL each had two issuer CIKs in their life; PBCT and NAB have no issuer filer on
+disk). The review is ``docs/alpha_research/data_fixes/cik_review.csv``; the extension's is
+``cik_review_top2000.csv``.
+
+After the top-2000 extension (2026-12-17): 4 master CIKs that were right but failed the name
+check are listed with their own CIK (REAL, SONE, TSYS, WHI); ANR and SDRL get a dated CIK
+for each issuer (``DATED_CIKS``, their master the later one); one re-cut id (SDRL@2022-10-14)
+is added; and 10 accepted non-master pairs that belong to another company are dropped
+(``CIK_REJECTS``). Of the 148 pairs the extension's name check rejected, 106 were masters
+already corrected here, 38 non-master pairs rightly rejected (13F filers, later reusers of
+the ticker), and 4 the false rejects above. Of 41 accepted pairs flagged as possible leaks,
+19 are moot after the identity re-cut (the CIK stays on the old line, which is its company),
+10 are rejected, and 12 are kept: a predecessor of the same line (the SPAC of the line's own
+deal: CCC, CLAC, BSGA, SCRM, TOH, WLAC; AMVESCAP for Invesco, Arch Wireless for USA
+Mobility, Cedar Fair for Six Flags, Liberty Media for the Braves tracking stock, Roto-Rooter
+for Chemed) or the fund's own CIK (HYV).
 
 ``identity.build_master`` and ``sec.ciks.build`` apply the list: the master CIK becomes the
 listed one (or none), which ``sec.ciks`` keeps without the name check. Other CIKs the
@@ -25,6 +39,8 @@ monthly snapshots give the security still go through that check.
 """
 
 from __future__ import annotations
+
+from datetime import date
 
 import polars as pl
 
@@ -293,6 +309,17 @@ CIK_OVERRIDES: tuple[tuple[str, str | None, str], ...] = (
     ("ZINC@2007-08-10", "0001385544", "Horsehead Holding Corp; was 0001086762 COBALT CAPITAL MANAGEMENT INC"),
     ("ZLC@2004-01-02", "0000109156", "Zale Corp; was 0001534653 Skandinaviska Enskilda Banken AB (publ)"),
     ("ZRAN@2004-01-02", "0001003022", "Zoran Corp; was 0001000688 ALKERMES CLINICAL PARTNERS LP"),
+    # Top-2000 extension (2026-12-17): master CIKs that are right but fail the name check
+    # (``sec.ciks``: "The RealReal" vs "TheRealReal", a one-letter name, an abbreviation, a
+    # misspelt listing name). Listing them skips the check.
+    ("REAL@2019-06-28", "0001573221", "TheRealReal, Inc.; was the same, rejected on name"),
+    ("SONE@2004-01-02", "0001063254", "S1 Corp (listed as SI CORPORATION); was the same, rejected on name"),
+    ("TSYS@2004-01-02", "0001111665", "TeleCommunication Systems Inc; was the same, rejected on name"),
+    ("WHI@2004-01-02", "0001084887", "W Holding Co Inc; was the same, rejected on name"),
+    # Two issuer CIKs over the security's life: the master is the later one, and
+    # ``DATED_CIKS`` bounds both.
+    ("ANR@2005-02-15", "0001301063", "Alpha Natural Resources (Foundation Coal renamed, 2009); was 0001037389 RENAISSANCE TECHNOLOGIES; dated, see DATED_CIKS"),
+    ("SDRL@2010-04-15", "0001737706", "Seadrill Ltd (new, 2018); was 0001744866 SEADRILL NEW FINANCE LTD; dated, see DATED_CIKS"),
     # Securities that the identity re-cut (``identity.IDENTITY_BREAKS``) creates: their
     # segments carry another filer's CIK or none. No effect before the identity rebuild.
     ("CFSG@2007-07-16", "0001271940", "China Fire & Security Group; was none"),
@@ -300,6 +327,39 @@ CIK_OVERRIDES: tuple[tuple[str, str | None, str], ...] = (
     ("MR@2019-03-01", "0001600470", "Montage Resources (Eclipse Resources renamed); was none"),
     ("WAGE@2012-05-10", "0001158863", "WageWorks; was 0001350381 InnerWorkings"),
     ("WPT@2013-08-09", "0001574963", "World Point Terminals; was none"),
+    ("SDRL@2022-10-14", "0001737706", "Seadrill Ltd, re-listed 2022 (cut from ALPpQ@2017-09-12, which carried Alabama Power's 0000003153)"),
+)  # fmt: skip
+
+# Non-master (security, CIK) pairs that pass the name check in ``sec.ciks`` but belong to
+# another company (top-2000 extension review, 2026-12-17). Nearly all are SPAC leaks: a
+# ticker held first by one SPAC and then by another, so the line carries the first SPAC's
+# CIK, which went on to merge with an unrelated company (Double Eagle into WillScot, the line
+# becoming Target Hospitality). A SPAC CIK of the line's own deal (Hicks I into Resolute,
+# Capitol III into Cision) stays. ``sec.ciks.build`` drops these pairs, on the listed
+# security and on the securities the identity re-cut makes of it.
+# (security_id, CIK, note).
+CIK_REJECTS: tuple[tuple[str, str, str], ...] = (
+    ("CBLpC@2004-01-02", "0000910612", "CBL & Associates on a preferred line later linked to NavSight warrants and Spire Global"),
+    ("CLAC@2013-07-05", "0001512499", "Capitol Acquisition II, became Lindblad; the line is Capitol III, then Cision"),
+    ("EAGL@2015-11-05", "0001647088", "Double Eagle Acquisition, became WillScot; the line is Platinum Eagle, then Target Hospitality"),
+    ("FMCI@2017-05-02", "0001697152", "Forum Merger I, became ConvergeOne; the line is Forum Merger II, then Tattooed Chef"),
+    ("GBL@2004-01-02", "0000783898", "Gabelli Asset Fund, a mutual fund; the line is GAMCO Investors"),
+    ("GSAH@2018-07-30", "0001674101", "GS Acquisition Holdings I, became Vertiv; the line is GSAH II, then Mirion"),
+    ("HCACU@2015-07-23", "0001642453", "Hennessy Capital I, became Daseke; the line is Hennessy IV, then Canoo"),
+    ("KGS@2007-08-07", "0001389030", "Quicksilver Gas Services / Crestwood Midstream; the line is Kodiak Gas Services (2023)"),
+    ("LCA@2016-08-18", "0001653247", "Landcadia I, became Waitr; the line is Landcadia II, then Golden Nugget Online"),
+    ("MOTV@2004-06-25", "0001112422", "Motive Inc (2004-05); the line is Motive Capital Corp (2020), then Forge Global"),
+)  # fmt: skip
+
+# Securities with two issuer CIKs in their life, each valid only in its window (filing
+# dates, inclusive): ``sec.ciks.build`` replaces every other CIK row of these securities with
+# these rows (``dated``), and ``sec.ciks.for_ids`` bounds them exactly, without its usual
+# slack. (security_id, CIK, first, last, note).
+DATED_CIKS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("ANR@2005-02-15", "0001310243", "2004-01-01", "2009-07-30", "Alpha Natural Resources (old), merged into Foundation Coal 2009-07-31"),
+    ("ANR@2005-02-15", "0001301063", "2009-07-31", "2016-12-31", "Foundation Coal Holdings, renamed Alpha Natural Resources at the merger"),
+    ("SDRL@2010-04-15", "0001351413", "2010-01-01", "2018-07-01", "Seadrill Ltd (old), to the 2018 restructuring"),
+    ("SDRL@2010-04-15", "0001737706", "2018-07-02", "2020-12-31", "Seadrill Ltd (new SDRL Ltd), listed 2018-07-02"),
 )  # fmt: skip
 
 
@@ -310,6 +370,39 @@ def table() -> pl.DataFrame:
         schema={"security_id": pl.String, "cik": pl.String},
         orient="row",
     )
+
+
+def rejects() -> pl.DataFrame:
+    """``CIK_REJECTS`` as (security_id, cik)."""
+    return pl.DataFrame(
+        [(s, c) for s, c, _ in CIK_REJECTS],
+        schema={"security_id": pl.String, "cik": pl.String},
+        orient="row",
+    )
+
+
+def dated() -> pl.DataFrame:
+    """``DATED_CIKS`` as (security_id, cik, first, last)."""
+    return pl.DataFrame(
+        [(s, c, date.fromisoformat(a), date.fromisoformat(b)) for s, c, a, b, _ in DATED_CIKS],
+        schema={"security_id": pl.String, "cik": pl.String, "first": pl.Date, "last": pl.Date},
+        orient="row",
+    )
+
+
+def with_recut(df: pl.DataFrame, tmap: pl.DataFrame) -> pl.DataFrame:
+    """Rows of ``df`` (security_id, ...) keyed to a security from before the identity re-cut,
+    repeated for every security the re-cut makes of it (the holders of its break bars in
+    ``tmap``). Unchanged before the identity rebuild."""
+    from veyra.clean import identity
+
+    h = identity._break_holders(tmap).filter(pl.col("holder") != pl.col("security_id"))
+    extra = (
+        df.join(h.select("security_id", "holder").unique(), on="security_id")
+        .with_columns(pl.col("holder").alias("security_id"))
+        .drop("holder")
+    )
+    return pl.concat([df, extra]).unique(maintain_order=True)
 
 
 def apply(master: pl.DataFrame) -> pl.DataFrame:

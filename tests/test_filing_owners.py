@@ -67,8 +67,10 @@ def test_expand_and_announcements_per_cik(tmp_path, monkeypatch):
     p.select("accn", "cik").write_parquet(F.FILING_CIKS_PATH)
     per = F.load(per_cik=True)
     assert per.height == p.height
-    assert per.select("accn", "cik").sort("accn", "cik").equals(
-        p.select("accn", "cik").sort("accn", "cik")
+    assert (
+        per.select("accn", "cik")
+        .sort("accn", "cik")
+        .equals(p.select("accn", "cik").sort("accn", "cik"))
     )
     # Southern's earnings release counts for Southern (and its co-registrants), once each
     ann = F.announcements()
