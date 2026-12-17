@@ -22,8 +22,11 @@ EARLY = np.array([False, False, False, True, False])
 
 
 def _ts(*ny: str) -> pl.Series:
-    return pl.Series("ts", [datetime.fromisoformat(s) for s in ny]).dt.replace_time_zone(
-        "America/New_York").dt.convert_time_zone("UTC")
+    return (
+        pl.Series("ts", [datetime.fromisoformat(s) for s in ny])
+        .dt.replace_time_zone("America/New_York")
+        .dt.convert_time_zone("UTC")
+    )
 
 
 def test_trade_session_rules():
@@ -92,7 +95,9 @@ class _View:
 def test_hold_log_chains_auction_and_close_returns(monkeypatch):
     import veyra.research.panel as P
 
-    monkeypatch.setitem(P.WINDOWS, "is", (datetime(2015, 3, 1).date(), datetime(2015, 3, 31).date()))
+    monkeypatch.setitem(
+        P.WINDOWS, "is", (datetime(2015, 3, 1).date(), datetime(2015, 3, 31).date())
+    )
     v = _View()
     sig = np.zeros((6, 2), np.int8)
     sig[1, 0] = 1
@@ -135,7 +140,9 @@ def test_offering_type():
             "1.25% Convertible Senior Notes due 2022")  # fmt: skip
     com = ("Filed Pursuant to Rule 424(b)(5) PROSPECTUS SUPPLEMENT 5,000,000 Shares Company A "
            "Common Stock The selling stockholders named in this prospectus supplement")  # fmt: skip
-    debt = "Filed Pursuant to Rule 424(b)(2) PROSPECTUS SUPPLEMENT $500,000,000 3.50% Notes due 2025"
+    debt = (
+        "Filed Pursuant to Rule 424(b)(2) PROSPECTUS SUPPLEMENT $500,000,000 3.50% Notes due 2025"
+    )
     atm = ("Subject to Completion. PROSPECTUS SUPPLEMENT Up to $100,000,000 Common Stock. We have "
            "entered into an equity distribution agreement for at-the-market offerings")  # fmt: skip
     assert X.offering_type(conv)["security"] == "convertible"
@@ -175,7 +182,9 @@ def test_raw_paths_are_this_batchs_own(tmp_path, monkeypatch):
 def test_hold_log_from_the_close(monkeypatch):
     import veyra.research.panel as P
 
-    monkeypatch.setitem(P.WINDOWS, "is", (datetime(2015, 3, 1).date(), datetime(2015, 3, 31).date()))
+    monkeypatch.setitem(
+        P.WINDOWS, "is", (datetime(2015, 3, 1).date(), datetime(2015, 3, 31).date())
+    )
     v = _View()
     sig = np.zeros((6, 2), np.int8)
     sig[1, 0] = 1

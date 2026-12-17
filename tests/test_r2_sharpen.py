@@ -68,8 +68,14 @@ def test_place_bucket(when, session, bucket):
 
 
 def _bar(ts: str, sess: str, close: float, vol: float = 100.0, regular: bool = False) -> dict:
-    return {"security_id": "X", "ts": datetime.fromisoformat(ts), "session_date": date.fromisoformat(sess),
-            "regular": regular, "close": close, "volume": vol}
+    return {
+        "security_id": "X",
+        "ts": datetime.fromisoformat(ts),
+        "session_date": date.fromisoformat(sess),
+        "regular": regular,
+        "close": close,
+        "volume": vol,
+    }
 
 
 def test_premarket_windows_cutoffs():
@@ -85,7 +91,11 @@ def test_premarket_windows_cutoffs():
         _bar("2015-07-06 19:59", "2015-07-06", 15.0),
         _bar("2015-07-06 20:00", "2015-07-07", 97.0),  # overnight bar of the next session
     ]).with_columns(pl.col("ts").dt.replace_time_zone("America/New_York"))  # fmt: skip
-    out = R.premarket_windows(bars).filter(pl.col("session_date") == date(2015, 7, 6)).row(0, named=True)
+    out = (
+        R.premarket_windows(bars)
+        .filter(pl.col("session_date") == date(2015, 7, 6))
+        .row(0, named=True)
+    )
     assert out["early_last"] == 11.0 and out["early_vol"] == 200.0
     assert out["late_last"] == 13.0 and out["late_vol"] == 200.0
     assert out["post_last"] == 15.0 and out["post_vol"] == 200.0
@@ -108,7 +118,11 @@ def test_before_counts_and_first_after():
     over[0, 1] = 1
     d, j = np.array([0, 0, 0]), np.array([0, 0, 1])
     k = np.array([4, 5, 4])
-    assert list(R.before_counts(intra, over, d, k, j)) == [0, 1, 1]  # bucket k-1 is the last counted
+    assert list(R.before_counts(intra, over, d, k, j)) == [
+        0,
+        1,
+        1,
+    ]  # bucket k-1 is the last counted
     assert list(R.first_after(intra, d, k, j)) == [4, -1, -1]
 
 
@@ -169,8 +183,12 @@ def test_attention_parts_are_lagged():
 def test_matched_tug_count():
     T, N = 300, 6
     rng = np.random.default_rng(0)
-    v = SimpleNamespace(r_on=rng.normal(0, 0.01, (T, N)), r_id=np.zeros((T, N)), ret=np.zeros((T, N)),
-                        member=np.ones((T, N), bool))
+    v = SimpleNamespace(
+        r_on=rng.normal(0, 0.01, (T, N)),
+        r_id=np.zeros((T, N)),
+        ret=np.zeros((T, N)),
+        member=np.ones((T, N), bool),
+    )
     sig = np.zeros((T, N), np.int8)
     sig[280, :2] = -1
     sig[290, 3] = -1
@@ -182,4 +200,10 @@ def test_matched_tug_count():
 def test_i3_cells():
     t = pl.DataFrame({"m_z": [0.1, -0.4, 2.5, -1.5, 1.0, float("nan")]})
     assert t.with_columns(R.i3_cell().alias("c"))["c"].to_list() == [
-        "fresh", "fresh", "confirmed", "contradicted", "other", "no window"]
+        "fresh",
+        "fresh",
+        "confirmed",
+        "contradicted",
+        "other",
+        "no window",
+    ]

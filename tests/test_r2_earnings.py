@@ -210,7 +210,9 @@ def test_readthrough_sign_and_follow():
     v.ad.pm_gap[1, 2] = 0.03  # peer 2 already made more than half of 0.25 x 10%
     v.ad.earn[1, 3] = 1  # peer 3 reports itself: skipped
     peers = {"txt10": [(0, 3, {0: [1, 2, 3, 4]})]}
-    src = pl.DataFrame({"session": [date(2015, 1, 6)], "d": [1], "j": [0], "driver": ["share_shift"]})
+    src = pl.DataFrame(
+        {"session": [date(2015, 1, 6)], "d": [1], "j": [0], "driver": ["share_shift"]}
+    )
     tr = R.readthrough_trades(v, src, peers)
     typed = tr.filter(pl.col("kind") == "typed").sort("j")
     untyped = tr.filter(pl.col("kind") == "untyped").sort("j")

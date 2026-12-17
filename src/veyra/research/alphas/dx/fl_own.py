@@ -36,7 +36,9 @@ def press_orth(p, c, cut: str, w: int) -> np.ndarray:
         xs = [ops.ts_sum(c.lr, w), ops.ts_sum(c.lr, 5), ops.ts_sum(c.ind_lr, w)]
         return cs_resid(x, xs, c.univ)
 
-    return c.get(f"fl_press_orth_{cut}_{w}", lambda: D.cached(p, f"press_orth_{cut}_{w}_{price_tag(p)}", f))
+    return c.get(
+        f"fl_press_orth_{cut}_{w}", lambda: D.cached(p, f"press_orth_{cut}_{w}_{price_tag(p)}", f)
+    )
 
 
 def vix_stress(p, c) -> np.ndarray:
@@ -245,6 +247,7 @@ GRIDS["activist_13d_drift"] = D.grid(
 
 
 # --------------------------------------------------------------------------- L5
+
 
 def _l5(p, c, w):
     def f():
