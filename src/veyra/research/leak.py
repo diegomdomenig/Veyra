@@ -346,8 +346,8 @@ def assert_lookback_cap(
     start_row: int = 0,
     seed: Mapping[str, np.ndarray] | None = None,
     rng_seed: int = 0,
-    rtol: float = 1e-9,
-    atol: float = 1e-12,
+    rtol: float = 1e-7,
+    atol: float | None = None,
 ) -> list[int]:
     """Assert the look-back cap of decision 12: no score reads data more than
     ``max_lookback`` sessions (default 1,008, 4 years) before its own row.
@@ -360,10 +360,14 @@ def assert_lookback_cap(
     fields (membership, the ``suspect`` flag, the SIC codes) are left as they are, as in
     ``assert_no_future_rows``. Returns the cut rows.
 
-    An exponential average without a cut-off (``ops.ewm`` without ``max_gap``, a long
-    half-life) fails: it keeps a small weight on every past row. The error gives the size of
-    the change; ``rtol`` / ``atol`` loosen the comparison. Fails also when the score is NaN on
-    every checked row (the test would check nothing) or the panel is too short."""
+    The comparison allows rounding: ``rtol`` 1e-7 and ``atol`` (default 1e-9 times the
+    largest absolute score on the checked rows). Rolling sums taken as differences of
+    cumulative sums (``ops.ts_sum``, ``ts_mean``, ``ts_std``, ...) carry rounding from every
+    earlier row, at about 1e-12 of the score, and pass; so does an exponential average whose
+    weight 4 years back is below about 1e-7 (half-life up to about 40 sessions). A longer
+    half-life without a cut-off (``ops.ewm`` without ``max_gap``) fails, as does any
+    expanding window. The error gives the size of the change. Fails also when the score is
+    NaN on every checked row (the test would check nothing) or the panel is too short."""
     fn = _fn(alpha)
     rng = np.random.default_rng(rng_seed)
     T = p.T
@@ -374,8 +378,11 @@ def assert_lookback_cap(
         cuts = sorted(rng.choice(np.arange(1, hi), size=min(cuts, hi - 1), replace=False))
     cuts = [int(c) for c in cuts]
     base = _score(fn, p, snap, fund, start_row, seed)
-    if not any(np.isfinite(base[c + max_lookback :]).any() for c in cuts):
+    checked = base[min(cuts) + max_lookback :]
+    if not np.isfinite(checked).any():
         raise AssertionError("no finite score on the checked rows: the test checks nothing")
+    if atol is None:
+        atol = 1e-9 * float(np.nanmax(np.abs(checked)))
     for c in cuts:
         before = slice(0, c)
         fields = {

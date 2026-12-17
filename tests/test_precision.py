@@ -289,12 +289,13 @@ def test_old_fundamentals_and_seeded_inputs_are_checked(long_data):
 def test_an_ewma_without_a_cutoff_fails_unless_loosened(long_data):
     p, snap, fd = long_data
 
-    def smooth(p_, c):
-        return ops.ewm(ops.delay(c.lr, 1), 40)
+    def smooth(h):
+        return lambda p_, c: ops.ewm(ops.delay(c.lr, 1), h)
 
-    with pytest.raises(AssertionError):
-        leak.assert_lookback_cap(smooth, p, snap, fd)
-    leak.assert_lookback_cap(smooth, p, snap, fd, rtol=0, atol=1e-6)
+    with pytest.raises(AssertionError):  # weight 0.5 ** (1008 / 63): 1.5e-5
+        leak.assert_lookback_cap(smooth(63), p, snap, fd)
+    leak.assert_lookback_cap(smooth(63), p, snap, fd, rtol=0, atol=1e-6)
+    leak.assert_lookback_cap(smooth(21), p, snap, fd)  # 4e-15: rounding
 
 
 def test_a_short_panel_is_an_error():

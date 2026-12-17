@@ -13,7 +13,7 @@ You turn one thesis from a catalogue (`docs/alpha_research/ideas/<catalogue>.md`
 - **Look-back cap (decision 12):** no score reads data more than 4 years back: 1,008 sessions, 48 months or 16 quarters, on any data (prices, fundamentals, filings, insiders, links).
   - A catalogue thesis written for 5 years, 60 months or 20 quarters runs as its 4-year, 48-month or 16-quarter version.
   - No expanding windows "from the start of the panel" and no all-history statistics: the panel starts only 4 years before the first evaluated session (2008 for `ex`).
-  - An EWMA without a cut-off keeps a small weight on every past row: give it `max_gap`, or a half-life short enough that 4 years back is negligible, or a hard window.
+  - An EWMA keeps a small weight on every past row (`max_gap` does not cap it: it only drops history after a gap). Up to a half-life of about 40 sessions the weight 4 years back is below 1e-7 and the check passes; for longer ones use a hard window.
 - **Precision (decision 12):** the panel and the context's shared panels are float32. Work in float32:
   - `ops` helpers return float32 for float32 inputs (their sums run in float64 inside).
   - Allocate with the input's type: `np.full_like(x, np.nan)` or `np.full(shape, np.nan, dtype=x.dtype)`, not `np.full(shape, np.nan)` or `np.zeros(shape)`, which are float64 and silently upcast everything after them. Same for `.astype(np.float64)` on a whole panel.
