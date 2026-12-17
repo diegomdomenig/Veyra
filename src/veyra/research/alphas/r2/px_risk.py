@@ -575,3 +575,338 @@ def pr2_xsty_k70(p, c):
 )
 def pr2_xsty_k90(p, c):
     return _pr2_kink(p, c, k=0.9)
+
+
+# --------------------------------------------------------------------------- PR17
+#
+# PR17 ``predicted_jump_premium``: a stock earns much of its return on a few jump days, mostly
+# scheduled announcements, which recur about every 91 calendar days and can be found from the
+# stock's own past prices and volume. Go long ahead of and through the predicted days. Report:
+# docs/alpha_research/reports/px_risk/PR17.md.
+#
+# Timing: event days are found on full daily bars (row s uses rows <= s) and matched to the
+# score with a lag of at least 82 calendar days, so nothing of session t is read. The
+# catalogue states its window on the date d of the return earned; the harness earns row t's
+# score on session t+1, so the window is applied to the date of the next session (the public
+# trading calendar), not to the date of t.
+
+_PR17_MIN_E = 182  # valid residuals over the past 260 sessions needed to score a name
+
+
+def _pr17_med_at(dv: np.ndarray, rows: np.ndarray, cols: np.ndarray, w: int = 63) -> np.ndarray:
+    """Median dollar volume over rows s-w ... s-1 of each (s, col), at least 70% valid; NaN
+    otherwise. Computed only at the given cells (a rolling median of the whole panel is too
+    slow)."""
+    out = np.full(rows.shape, np.nan)
+    k = np.arange(-w, 0)
+    for i in range(0, rows.size, 500_000):
+        r, cl = rows[i : i + 500_000], cols[i : i + 500_000]
+        win = np.sort(dv[r[:, None] + k[None, :], cl[:, None]], axis=1)  # NaN last
+        n = np.isfinite(win).sum(axis=1)
+        lo, hi = np.clip((n - 1) // 2, 0, w - 1), np.clip(n // 2, 0, w - 1)
+        j = np.arange(r.size)
+        med = 0.5 * (win[j, lo] + win[j, hi])
+        out[i : i + 500_000] = np.where(n >= _mp(w), med, np.nan)
+    return out
+
+
+def _pr17_events(p, c: Ctx, kind: str = "pv") -> np.ndarray:
+    """Event days (bool, row s from rows <= s). ``pv``: |e_s| > 3 iv_63 (ending at s-1) and
+    dv_s > 2 x the median dv over s-63 ... s-1. ``vol``: dv_s > 3 x that median, no price
+    condition. ``any``: either."""
+
+    def f():
+        if kind == "any":
+            return _pr17_events(p, c, "pv") | _pr17_events(p, c, "vol")
+        e = resid(p, c)
+        dv = np.asarray(p.dv, dtype=np.float64)
+        dv = np.where(dv > 0, dv, np.nan)
+        if kind == "pv":
+            sd = ops.delay(_pr2_iv63(p, c), 1)
+            with np.errstate(invalid="ignore"):
+                cand, mult = np.abs(e) > 3.0 * sd, 2.0
+        else:  # pre-filter dv > mean: exact unless the median is below a third of the mean
+            with np.errstate(invalid="ignore"):
+                cand, mult = dv > ops.delay(ops.ts_mean(dv, 63, _mp(63)), 1), 3.0
+        cand[:63] = False
+        rows, cols = np.nonzero(cand)
+        med = _pr17_med_at(dv, rows, cols)
+        ev = np.zeros(dv.shape, dtype=bool)
+        with np.errstate(invalid="ignore"):
+            ok = dv[rows, cols] > mult * med
+        ev[rows[ok], cols[ok]] = True
+        return ev
+
+    return c.get(f"r2pr17_ev_{kind}", f)
+
+
+def _pr17_days(p) -> tuple[np.ndarray, np.ndarray, int]:
+    """Calendar-day index of each session, of the session after it (the day whose return the
+    score of the row earns), and the number of calendar days."""
+    d = np.asarray(p.dates).astype("datetime64[D]").astype(np.int64)
+    d = d - d[0]
+    nxt = np.empty_like(d)
+    nxt[:-1], nxt[-1] = d[1:], d[-1] + 1
+    return d, nxt, int(nxt[-1]) + 1
+
+
+def _pr17_cum(p, val: np.ndarray, dtype=np.int32) -> np.ndarray:
+    """Cumulative sum over calendar days: row k = sum of ``val`` over sessions on calendar
+    days < k (shape (D + 1, N))."""
+    d, _, D = _pr17_days(p)
+    cal = np.zeros((D + 1, val.shape[1]), dtype=dtype)
+    cal[d + 1] = val
+    np.cumsum(cal, axis=0, out=cal)
+    return cal
+
+
+def _pr17_match(p, c: Ctx, kind: str = "pv", a: int = -9, b: int = 3,
+                qs=(1, 2, 3, 4), val: str | None = None):  # fmt: skip
+    """For each row t and quarter q: did an event of ``kind`` fall on a calendar day x with
+    a <= d' - (x + 91 q) <= b, d' the date of session t+1? Returns (h, s, n): h the share
+    of quarters matched; with ``val`` ("e" signed residual, "z" |e| / iv_63) also the sum of
+    that value and the count over the matched events of all quarters."""
+    ev = _pr17_events(p, c, kind)
+    _, nxt, D = _pr17_days(p)
+    C = c.get(f"r2pr17_cum_{kind}", lambda: _pr17_cum(p, ev))
+    V = None
+    if val is not None:
+
+        def fv():
+            if val == "e":
+                x = resid(p, c)
+            else:
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    x = np.abs(resid(p, c)) / ops.delay(_pr2_iv63(p, c), 1)
+            return _pr17_cum(p, np.where(ev, np.nan_to_num(x), 0.0).astype(np.float32),
+                             np.float32)  # fmt: skip
+
+        V = c.get(f"r2pr17_cumv_{kind}_{val}", fv)
+    h = np.zeros(ev.shape, dtype=np.float64)
+    s = np.zeros(ev.shape, dtype=np.float64) if V is not None else None
+    n = np.zeros(ev.shape, dtype=np.float64) if V is not None else None
+    for q in qs:
+        lo = np.clip(nxt - 91 * q - b, 0, D)
+        hi = np.clip(nxt - 91 * q - a + 1, 0, D)
+        cnt = C[hi] - C[lo]
+        h += cnt > 0
+        if V is not None:
+            s += V[hi] - V[lo]
+            n += cnt
+    return h / len(qs), s, n
+
+
+def _pr17_hist(p, c: Ctx) -> np.ndarray:
+    """Enough residual history to have found events: valid e on at least 182 of the past
+    260 sessions (through t-1)."""
+    return c.get(
+        "r2pr17_hist",
+        lambda: (
+            ops.delay(ops.ts_sum(np.isfinite(resid(p, c)).astype(np.float64), 260, 1), 1)
+            >= _PR17_MIN_E
+        ),
+    )
+
+
+def _pr17_score(p, c: Ctx, raw: np.ndarray) -> np.ndarray:
+    """``raw`` among names with enough history, NaN elsewhere, minus its cross-sectional
+    mean over the universe."""
+    raw = np.where(c.univ & _pr17_hist(p, c), raw, np.nan)
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return raw - np.nanmean(raw, axis=1, keepdims=True)
+
+
+def _pr17_p(p, c: Ctx, thr: float = 0.5, **kw) -> np.ndarray:
+    """The catalogue score: P (share of quarters matched) where P >= thr, else 0."""
+    h, _, _ = _pr17_match(p, c, **kw)
+    return _pr17_score(p, c, np.where(h >= thr, h, 0.0))
+
+
+def _pr17(name: str, desc: str, horizon: str = "days", **kw):
+    return alpha(f"r2_pr17_predicted_jump_premium{name}", FAMILY, "PR17", desc,
+                 horizon=horizon, **kw)  # fmt: skip
+
+
+@_pr17("", "P (quarters 1-4 with a past event 91q days back, window -9..+3) if >= 0.5, else 0")
+def pr17_main(p, c):
+    return _pr17_p(p, c)
+
+
+@_pr17("__runup", "As the main one, window -9..-1: the run-up only, out before the day")
+def pr17_runup(p, c):
+    return _pr17_p(p, c, a=-9, b=-1)
+
+
+@_pr17("__day", "As the main one, window -2..+2: around the predicted day only")
+def pr17_day(p, c):
+    return _pr17_p(p, c, a=-2, b=2)
+
+
+@_pr17("__vol", "As the main one on volume-only events (dv > 3 x its 63-session median)")
+def pr17_vol(p, c):
+    return _pr17_p(p, c, kind="vol")
+
+
+@_pr17("__q8", "As the main one over quarters 1-8 (P >= 0.5)")
+def pr17_q8(p, c):
+    return _pr17_p(p, c, qs=tuple(range(1, 9)))
+
+
+@_pr17("__annual", "Any event 364 or 728 days back (same weekday, tighter timing), -9..+3")
+def pr17_annual(p, c):
+    return _pr17_p(p, c, qs=(4, 8), thr=0.5)
+
+
+@_pr17("__signed", "Main score times the sign of the mean residual on the matched past events")
+def pr17_signed(p, c):
+    h, s, n = _pr17_match(p, c, val="e")
+    return _pr17_score(p, c, np.where(h >= 0.5, h * np.sign(s), 0.0))
+
+
+@_pr17("__mag", "Main score times the mean |e| / iv_63 of the matched past events")
+def pr17_mag(p, c):
+    h, s, n = _pr17_match(p, c, val="z")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        m = np.where(n > 0, s / n, 0.0)
+    return _pr17_score(p, c, np.where(h >= 0.5, h * m, 0.0))
+
+
+@_pr17("__mag_in", "Among predicted-event names only: the mean |e| / iv_63 of matched events",
+       gated=True)  # fmt: skip
+def pr17_mag_in(p, c):
+    h, s, n = _pr17_match(p, c, val="z")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        m = np.where(n > 0, s / n, np.nan)
+    return ops.gate(_pr17_score(p, c, m), h >= 0.5)
+
+
+@_pr17("__half_s", "Main score in the less liquid half only (ranks 1,001-2,000)", gated=True)
+def pr17_half_s(p, c):
+    small = ops.delay(c.liq_rank(63), 1) < 0
+    return ops.gate(_pr17_p(p, c), small, hold=5)
+
+
+# PR17, second round: the event study (report, section 3) found the return on the matched
+# release days themselves, a loss on the days after, and only 6% of the main window's days
+# being releases. These aim at a tighter clock and an exit once the event has happened.
+
+
+def _pr17_done(p, c: Ctx, kind: str = "pv", k: int = 10) -> np.ndarray:
+    """The event looks done: an event of ``kind`` in the last k sessions (full bars through
+    t-1), or an overnight gap into t (r_on of t, known at the open) above 3 standard
+    deviations of the stock's r_on over the 63 sessions through t-1."""
+    ev = ops.delay(_pr17_events(p, c, kind).astype(np.float64), 1)
+    recent = ops.ts_sum(np.nan_to_num(ev), k, 1) > 0
+    ron = np.asarray(p.r_on, dtype=np.float64)
+    sd = ops.delay(ops.ts_std(ron, 63, _mp(63)), 1)
+    with np.errstate(invalid="ignore"):
+        gap = np.abs(ron) > 3.0 * sd
+    return recent | gap
+
+
+def _pr17_annual(p, c: Ctx, **kw) -> np.ndarray:
+    kw.setdefault("qs", (4, 8))
+    return _pr17_p(p, c, **kw)
+
+
+@_pr17("__annual_vol", "As __annual on volume-only events (dv > 3 x its median)")
+def pr17_annual_vol(p, c):
+    return _pr17_annual(p, c, kind="vol")
+
+
+@_pr17("__annual_any", "As __annual on price-volume or volume-only events")
+def pr17_annual_any(p, c):
+    return _pr17_annual(p, c, kind="any")
+
+
+@_pr17("__annual_q4", "Any event 364 days back only (window -9..+3)")
+def pr17_annual_q4(p, c):
+    return _pr17_annual(p, c, qs=(4,), thr=1.0)
+
+
+@_pr17("__annual_q12", "Any event 364, 728 or 1,092 days back (window -9..+3)")
+def pr17_annual_q12(p, c):
+    return _pr17_annual(p, c, qs=(4, 8, 12), thr=1 / 3 - 1e-9)
+
+
+@_pr17("__annual_w5", "As __annual with a tighter window, -5..+2")
+def pr17_annual_w5(p, c):
+    return _pr17_annual(p, c, a=-5, b=2)
+
+
+@_pr17("__annual_w14", "As __annual with a wider window, -14..+3")
+def pr17_annual_w14(p, c):
+    return _pr17_annual(p, c, a=-14, b=3)
+
+
+@_pr17("__annual_exit", "As __annual, 0 once the event looks done (recent event or a gap at t)")
+def pr17_annual_exit(p, c):
+    h, _, _ = _pr17_match(p, c, qs=(4, 8))
+    return _pr17_score(p, c, np.where((h >= 0.5) & ~_pr17_done(p, c), h, 0.0))
+
+
+@_pr17("__exit", "Main score, 0 once the event looks done (recent event or a gap at t)")
+def pr17_exit(p, c):
+    h, _, _ = _pr17_match(p, c)
+    return _pr17_score(p, c, np.where((h >= 0.5) & ~_pr17_done(p, c), h, 0.0))
+
+
+@_pr17("__annual_half_s", "__annual in the less liquid half only", gated=True)
+def pr17_annual_half_s(p, c):
+    small = ops.delay(c.liq_rank(63), 1) < 0
+    return ops.gate(_pr17_annual(p, c), small, hold=5)
+
+
+@_pr17("__neg_in", "Among predicted-event names only: minus the mean residual of the matched "
+       "past events (the __signed result, mirrored)", gated=True)  # fmt: skip
+def pr17_neg_in(p, c):
+    h, s, n = _pr17_match(p, c, val="e")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        m = np.where(n > 0, -s / n, np.nan)
+    return ops.gate(_pr17_score(p, c, m), h >= 0.5)
+
+
+# PR17, third round: the annual clock (52-week anniversaries) is the best reading; wider
+# windows and more years helped. These combine them, test the run-up on this clock, and tilt
+# towards names whose past matched events had negative residuals (the event study's split).
+
+
+def _pr17_ann(p, c: Ctx, qs=(4, 8, 12), a: int = -14, b: int = 3, kind: str = "pv"):
+    h, _, _ = _pr17_match(p, c, kind=kind, a=a, b=b, qs=qs)
+    return _pr17_score(p, c, np.where(h > 0, 1.0, 0.0))
+
+
+@_pr17("__annual_q12_w14", "Any event 364, 728 or 1,092 days back, window -14..+3")
+def pr17_annual_q12_w14(p, c):
+    return _pr17_ann(p, c)
+
+
+@_pr17("__annual_q12_w21", "As __annual_q12_w14 with window -21..+3 (plateau check)")
+def pr17_annual_q12_w21(p, c):
+    return _pr17_ann(p, c, a=-21)
+
+
+@_pr17("__annual_q12_runup", "As __annual_q12_w14 with window -14..-1: the run-up only")
+def pr17_annual_q12_runup(p, c):
+    return _pr17_ann(p, c, b=-1)
+
+
+@_pr17("__annual_q12_any", "As __annual_q12_w14 on price-volume or volume-only events")
+def pr17_annual_q12_any(p, c):
+    return _pr17_ann(p, c, kind="any")
+
+
+@_pr17("__annual_q12_vs", "As __annual_q12_w14, sized by inverse volatility", scale="vol")
+def pr17_annual_q12_vs(p, c):
+    return _pr17_ann(p, c)
+
+
+@_pr17("__annual_q12_neg", "As __annual_q12_w14, double weight where the matched past events "
+       "had a negative mean residual")  # fmt: skip
+def pr17_annual_q12_neg(p, c):
+    h, s, n = _pr17_match(p, c, a=-14, b=3, qs=(4, 8, 12), val="e")
+    raw = np.where(h > 0, np.where(s < 0, 2.0, 1.0), 0.0)
+    return _pr17_score(p, c, raw)
