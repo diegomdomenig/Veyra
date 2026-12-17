@@ -129,3 +129,7 @@ Settled with the owner after the ideation round (2026-12-16). Implementing agent
 - Panel fields and the evaluator's working arrays are single precision (float32); long running sums and the neutraliser's regression stay in double precision. Before adoption, about a dozen existing alphas are re-run and their Sharpes must match the double-precision results to about 0.01.
 - Purpose: an evaluation drops from 4.5-7 GB to about 2-3 GB, so about five run at once on the 32 GB machine with 2 GB kept free. The profile (2026-12-17) found the peak in computing the alpha's own score (4.3 GB for PS6), where every intermediate step is a full 5,033 x 5,166 double-precision grid.
 - Built in the rebuild after the tick-trade and SEC downloads finish, together with the approved data fixes (delisting review, wrong CIKs, TMST and UCO/AROC checks, identity breaks re-cut into new ids, universe rebuilt on fixed returns).
+
+## 13. Universe: no funds or BDCs (2026-12-17)
+
+- The universe holds US operating common stocks only. Besides ADRs, REITs and MLPs, it excludes closed-end funds (which Massive types as common stock; 43 had been members, such as PSY) and every business development company (BDC), named "Fund" or not (user agreed 2026-12-17). REITs whose SIC code is not 6798 (such as GOV, UHT) are excluded too, as the existing no-REIT rule intends.
