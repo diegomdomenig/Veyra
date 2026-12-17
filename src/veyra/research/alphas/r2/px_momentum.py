@@ -21,6 +21,8 @@ audit found fake +-30-120% returns on some split days) are never counted as jump
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from veyra.research import ops
@@ -625,3 +627,275 @@ def _pm1_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict |
 
 for _v in _PM1_VARIANTS:
     _pm1_register(*_v)
+
+
+# =========================================================================== PM2
+# PM2 ``resid_mom_pca``: 12-month momentum of the out-of-sample PCA residual. Statistical
+# factors catch themes that SIC codes and one beta miss (rates, growth vs value, crowded
+# trades); the return left after them is closer to firm news, the part that drifts.
+# Report: docs/alpha_research/reports/px_momentum/PM2.md.
+#
+# Residual (catalogue construction): every ``step`` sessions, at refit row r, take the members
+# (one line per company) with at least 240 of the last 252 log returns, standardise each by its
+# own mean and sd over those sessions, and take the top K eigenvectors of their correlation
+# matrix (from the W x W Gram matrix: memory-light). Eigenportfolio k holds v_k[i] / sd[i];
+# its return is a factor. Loadings: OLS of each stock's log return on a constant and the K
+# factor returns over the same sessions (any stock with 200 returns, members or not, so new
+# members have a history). For rows s = r + 1 ... r + step the residual is
+# e_pca[s] = lr[s] - sum_k loading_k * f_k[s], with the eigenportfolio weights and loadings
+# fixed at r (out of sample; the intercept is kept: it is the stock's own drift).
+# Timing: rows s use data of s and a fit through s - 1; the score at t reads the window
+# u - 251 ... u - 21 with u = t - 1 (``_pm1_window``). Nothing of day t is read.
+
+_PM2_ID = "PM2"
+_PM2 = "r2_pm2_resid_mom_pca"
+
+
+def _pm2_fits(p, c: Ctx, k: int, w: int, step: int):
+    """Yield (r, s1, x, fit, lod, Q, F, coef) for each refit row r: rows r + 1 ... s1 - 1 use
+    it. ``fit``: columns the PCA is built on; ``lod``: columns with loadings; ``Q`` (k, n_fit)
+    eigenportfolio weights; ``F`` (w, k) in-window factor returns (rows r - w + 1 ... r);
+    ``coef`` (n_lod, 1 + k) the OLS constant and loadings."""
+    x = _leg_lr(p, c, "all")
+    T = x.shape[0]
+    # the score needs 231 residual rows before the first evaluated row, plus the warm-up
+    r0 = max(w - 1, c.start_row - 300)
+    for r in range(r0, T - 1, step):
+        blk = x[r - w + 1 : r + 1]
+        fin = np.isfinite(blk)
+        nobs = fin.sum(axis=0)
+        fit = np.flatnonzero((nobs >= int(round(w * 240 / 252))) & p.member[r] & p.primary[r])
+        lod = np.flatnonzero(nobs >= int(round(w * 200 / 252)))
+        if len(fit) < k + 20:
+            continue
+        R = blk[:, fit]
+        Rz = np.where(fin[:, fit], R, 0.0)
+        n_i = nobs[fit]
+        mu = Rz.sum(axis=0) / n_i
+        sd = np.sqrt(np.where(fin[:, fit], (R - mu) ** 2, 0.0).sum(axis=0) / (n_i - 1))
+        sd = np.where(sd > 0, sd, np.inf)
+        Y = np.where(fin[:, fit], (R - mu) / sd, 0.0)
+        # top-k eigenvectors of Y'Y (n x n) from the w x w Gram matrix Y Y'
+        ev, U = np.linalg.eigh(Y @ Y.T)
+        top = np.argsort(ev)[::-1][:k]
+        top = top[ev[top] > 1e-10]
+        V = (U[:, top].T @ Y) / np.sqrt(ev[top])[:, None]  # (k, n_fit), unit rows
+        Q = V / sd  # eigenportfolio weights
+        F = Rz @ Q.T  # (w, k) in-window factor returns
+        # per-stock OLS on [1, F] over the stock's own observed rows
+        X = np.column_stack([np.ones(w), F])
+        kk = X.shape[1]
+        mL = fin[:, lod].astype(np.float64)
+        yz = np.where(fin[:, lod], blk[:, lod], 0.0)
+        XX = (X[:, :, None] * X[:, None, :]).reshape(w, kk * kk)
+        A = (mL.T @ XX).reshape(len(lod), kk, kk)
+        bv = yz.T @ X  # (n_lod, kk)
+        A += 1e-12 * np.eye(kk)  # never singular (every stock has 200+ rows)
+        coef = np.linalg.solve(A, bv[..., None])[..., 0]
+        del Y, U, V, XX, A, yz, mL
+        yield r, min(r + 1 + step, T), x, fit, lod, Q, F, coef
+
+
+def _pm2_resid(p, c: Ctx, k: int = 15, w: int = 252, step: int = 21) -> np.ndarray:
+    """(T, N) stitched out-of-sample PCA residual of the log return (rows s, data of s).
+    Ctx key ``r2pm2_e_k{k}_w{w}_s{step}``."""
+
+    def f():
+        out = np.full((p.T, p.N), np.nan)
+        for r, s1, x, fit, lod, Q, _F, coef in _pm2_fits(p, c, k, w, step):
+            Fo = np.nan_to_num(x[r + 1 : s1, fit]) @ Q.T  # (<= step, k) out-of-sample factors
+            out[r + 1 : s1, lod] = x[r + 1 : s1, lod] - Fo @ coef[:, 1:].T
+        return out
+
+    return c.get(f"r2pm2_e_k{k}_w{w}_s{step}", f)
+
+
+def _pm2_fmom(p, c: Ctx, k: int = 15, w: int = 252, step: int = 21, b: int = 21) -> np.ndarray:
+    """Row t: factor momentum through today's loadings. At the last refit r <= t - 1, the
+    in-window fitted factor part loading . F over rows r - w + 1 ... r - b, in T-stat form
+    (its sum over its sd x sqrt(n)). Held for the ``step`` rows after r."""
+
+    def f():
+        out = np.full((p.T, p.N), np.nan)
+        for r, s1, _x, _fit, lod, _Q, F, coef in _pm2_fits(p, c, k, w, step):
+            C = F[: w - b] @ coef[:, 1:].T  # (w - b, n_lod) fitted factor part
+            sd = C.std(axis=0, ddof=1)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                t = np.where(sd > 0, C.sum(axis=0) / (sd * np.sqrt(w - b)), np.nan)
+            out[r + 1 : s1, lod] = t
+        return out
+
+    return c.get(f"r2pm2_fmom_k{k}_w{w}_s{step}_b{b}", f)
+
+
+def _pm2_series(p, c: Ctx, base: str, k: int, w: int) -> np.ndarray:
+    e = _pm2_resid(p, c, k, w)
+    if base == "e":
+        return e
+    if base == "e_ind":  # PCA residual minus its 2-digit SIC mean
+        return c.get(
+            f"r2pm2_eind_k{k}_w{w}",
+            lambda: e - np.nan_to_num(c.group_mean(e)),
+        )
+    if base == "common":  # the factor part lr - e_pca: momentum of the stock's PCA themes
+        return c.get(f"r2pm2_com_k{k}_w{w}", lambda: _leg_lr(p, c, "all") - e)
+    raise ValueError(base)
+
+
+def resid_mom_pca(p, c: Ctx, base: str = "e", k: int = 15, w: int = 252, a: int = 252,
+                  b: int = 21, form: str = "t") -> np.ndarray:  # fmt: skip
+    """The PM2 score at row t: T (or R) of the PCA-residual series over u - a + 1 ... u - b
+    (``base`` "fmom": ``_pm2_fmom`` instead, with skip b)."""
+    if base == "fmom":
+        return _pm2_fmom(p, c, k, w, b=b)
+    return _pm1_window(_pm2_series(p, c, base, k, w), a, b, form)
+
+
+def _pm2_xs(y: np.ndarray, xs: list[np.ndarray], mask: np.ndarray) -> np.ndarray:
+    """Per-row cross-sectional OLS residual of y on xs (with intercept), names in mask."""
+    out = np.full(y.shape, np.nan)
+    for t in range(y.shape[0]):
+        m = mask[t] & np.isfinite(y[t])
+        for x in xs:
+            m &= np.isfinite(x[t])
+        if m.sum() < 50:
+            continue
+        A = np.column_stack([np.ones(m.sum())] + [x[t, m] for x in xs])
+        coef, *_ = np.linalg.lstsq(A, y[t, m], rcond=None)
+        out[t, m] = y[t, m] - A @ coef
+    return out
+
+
+def resid_mom_pca_x(p, c: Ctx, ctrl: str, **kw) -> np.ndarray:
+    """PM2 score with a control regressed out across the universe each day: "raw" the raw
+    12-1 log-return T-stat (PM1's benchmark), "pm1" the PM1 main score."""
+    y = resid_mom_pca(p, c, **kw)
+    if ctrl == "raw":
+        xs = [resid_mom_beta(p, c, base="raw")]
+    elif ctrl == "pm1":
+        xs = [resid_mom_beta(p, c)]
+    elif ctrl == "both":
+        xs = [resid_mom_beta(p, c, base="raw"), resid_mom_beta(p, c)]
+    elif ctrl == "pm2":
+        xs = [resid_mom_pca(p, c)]
+    else:
+        raise ValueError(ctrl)
+    return _pm2_xs(y, xs, c.univ)
+
+
+def resid_mom_pca_blend(p, c: Ctx, k: int = 5, **kw) -> np.ndarray:
+    """Equal blend of the winsorised cross-sectional z-scores of the residual side and the
+    factor side (both 12-1 T-stats, same K): residual momentum plus PCA factor momentum."""
+    u = c.univ
+    zs = []
+    for base in ("e", "common"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # warm-up rows without a score
+            v = ops.cs_winsorize(resid_mom_pca(p, c, base=base, k=k, **kw), 0.01, u)
+            zs.append(ops.cs_zscore(v, u, 3.0))
+    return zs[0] + zs[1]
+
+
+def resid_mom_pca_gated(p, c: Ctx, cond: str, **kw) -> np.ndarray:
+    return ops.gate(resid_mom_pca(p, c, **kw), _pm1_mask(p, c, cond))
+
+
+# (suffix, description, keyword arguments, transform[, decorator options])
+_PM2_VARIANTS: list[tuple] = [
+    ("", "T-stat of the OOS 15-factor PCA residual over t-252..t-22, z (catalogue main)", {}, "z"),
+    ("__k5", "Main with 5 PCA factors", {"k": 5}, "z"),
+    ("__k30", "Main with 30 PCA factors", {"k": 30}, "z"),
+    ("__w126", "T-stat of the PCA residual over 6-1 months (t-126..t-22)", {"a": 126}, "z"),
+    ("__ind", "PCA residual minus its industry mean, 12-1 T-stat", {"base": "e_ind"}, "z"),
+    ("__sum", "Unscaled PCA-residual sum over 12-1 months", {"form": "sum"}, "z"),
+    (
+        "__common",
+        "T-stat of the PCA factor part (lr - residual), 12-1: the other side of the split",
+        {"base": "common"},
+        "z",
+    ),  # fmt: skip
+    ("__xraw", "Main with raw 12-1 momentum T-stat regressed out each day", {"ctrl": "raw"}, "z"),
+    ("__xpm1", "Main with the PM1 main score regressed out each day", {"ctrl": "pm1"}, "z"),
+    (
+        "__small",
+        "Main, only the less liquid half of the universe",
+        {"cond": "small"},
+        "z",
+        {"gated": True},
+    ),  # fmt: skip
+    (
+        "__large",
+        "Main, only the more liquid half of the universe",
+        {"cond": "large"},
+        "z",
+        {"gated": True},
+    ),  # fmt: skip
+]
+
+
+# after batch 1: the residual side is worse than PM1 and its increment over raw momentum
+# loses; the factor side (__common) carries a separate, positive edge. Map it: K, lookback,
+# the last month, current loadings x past factor returns, and what is left after raw momentum
+_PM2_VARIANTS += [
+    ("__k1", "Main with 1 PCA factor (bridge to PM1: market only)", {"k": 1}, "z"),
+    ("__common_k5", "PCA factor part (lr - residual), 12-1 T-stat, 5 factors", {"base": "common", "k": 5}, "z"),
+    ("__common_k30", "PCA factor part, 12-1 T-stat, 30 factors", {"base": "common", "k": 30}, "z"),
+    ("__common_w126", "PCA factor part, 6-1 T-stat", {"base": "common", "a": 126}, "z"),
+    ("__common_m1", "PCA factor part over the last month (t-21..t-1) T-stat", {"base": "common", "a": 21, "b": 0}, "z"),
+    (
+        "__fmom",
+        "Loadings at the last refit x in-window factor returns over 12-1, T-stat (factor momentum)",
+        {"base": "fmom"},
+        "z",
+    ),
+    (
+        "__common_xraw",
+        "PCA factor part 12-1 with raw 12-1 momentum T-stat regressed out each day",
+        {"base": "common", "ctrl": "raw"},
+        "z",
+    ),
+]  # fmt: skip
+
+
+# after batch 2: the factor side plateaus over K (5 best) and 6-12 months and keeps a
+# residual Sharpe of 0.36 after raw momentum is regressed out; in-sample loadings x factor
+# returns (__fmom) fall back to raw momentum. Check its form, size halves, and a blend with
+# the residual side (P&L correlation 0.3, opposite in Jan-Feb 2021)
+_PM2_VARIANTS += [
+    ("__common_k10", "PCA factor part, 12-1 T-stat, 10 factors", {"base": "common", "k": 10}, "z"),
+    ("__common_k5_sum", "PCA factor part, 12-1 unscaled sum, 5 factors", {"base": "common", "k": 5, "form": "sum"}, "z"),
+    ("__blend_k5", "z(residual side) + z(factor side), 12-1 T-stats, 5 factors", {"blend": True, "k": 5}, "z"),
+    (
+        "__common_k5_small",
+        "PCA factor part (5 factors), only the less liquid half",
+        {"cond": "small", "base": "common", "k": 5},
+        "z",
+        {"gated": True},
+    ),
+    (
+        "__common_k5_large",
+        "PCA factor part (5 factors), only the more liquid half",
+        {"cond": "large", "base": "common", "k": 5},
+        "z",
+        {"gated": True},
+    ),
+]  # fmt: skip
+
+
+def _pm2_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict | None = None):
+    fn = resid_mom_pca
+    if "cond" in kw:
+        fn = resid_mom_pca_gated
+    elif "ctrl" in kw:
+        fn = resid_mom_pca_x
+    elif kw.pop("blend", False):
+        fn = resid_mom_pca_blend
+
+    @alpha(_PM2 + suffix, "PM", _PM2_ID, desc, horizon="3-12m", transform=transform,
+           **(opts or {}))  # fmt: skip
+    def _fn(p, c, kw=kw, fn=fn):
+        return fn(p, c, **kw)
+
+
+for _v in _PM2_VARIANTS:
+    _pm2_register(*_v)
