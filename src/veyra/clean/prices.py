@@ -96,18 +96,22 @@ MANUAL_FACTORS: tuple[tuple[str, str, float, str], ...] = (
      "Corteva spinoff, 1 CTVA per 3 DWDP (CTVA closed 24.81), on top of the 1:3 reverse split"),
     ("ASCA@2004-01-02", "2016-12-02", 0.334,
      "Envision Healthcare Holdings into AmSurg (Envision Healthcare Corp), 0.334 per share"),
+    ("UCO@2004-01-02", "2015-11-04", (12.60 + 0.5 * 15.37) / 12.60,
+     "Exterran Corp spinoff, 1 EXTN per 2 EXH (EXTN closed 15.37); EXH became Archrock (AROC)"),
 )  # fmt: skip
 
 
-def manual_factors() -> pl.DataFrame:
-    """``MANUAL_FACTORS`` as rows of the derived-factor table."""
-    return pl.DataFrame(
+def manual_factors(tmap: pl.DataFrame | None = None) -> pl.DataFrame:
+    """``MANUAL_FACTORS`` as rows of the derived-factor table; with ``tmap``, rows keyed to an
+    id from before an identity re-cut move to the current one (``identity.resolve_ids``)."""
+    df = pl.DataFrame(
         {
             "security_id": [r[0] for r in MANUAL_FACTORS],
             "bar_date": [date.fromisoformat(r[1]) for r in MANUAL_FACTORS],
             "k_derived": [float(r[2]) for r in MANUAL_FACTORS],
         }
     )
+    return df if tmap is None else identity.resolve_ids(df, tmap, on="bar_date")
 
 
 # The bar's whole split factor, replacing Massive's record and any derived factor, where the
@@ -134,7 +138,8 @@ SPLIT_OVERRIDES: tuple[tuple[str, str, float, str], ...] = (
 # Bars whose return cannot be valued from our data: a corporate action that is in no record
 # (a spinoff, a share exchange, a cash leg) moved the price by more than 2x on a member
 # session. ``ret`` is null there instead of a fake move. Split days need no entry: the
-# ``CA_MOVE`` rule catches them. Identity breaks are in ``identity.IDENTITY_BREAKS``.
+# ``CA_MOVE`` rule catches them. Identity breaks are in ``identity.IDENTITY_BREAKS``. Rows
+# keyed to a security id from before an identity re-cut follow ``identity.resolve_ids``.
 # (security_id, bar date, note).
 UNVALUED_ACTIONS: tuple[tuple[str, str, str], ...] = (
     ("NTLI@2004-01-02", "2006-03-06", "NTL into Telewest, renamed NTL; share exchange"),
@@ -170,6 +175,9 @@ UNVALUED_ACTIONS: tuple[tuple[str, str, str], ...] = (
     ("XRX@2004-01-02", "2017-01-03", "Conduent spinoff; Massive's 1.518 is not the CNDT value"),
     ("OSTK@2004-01-02", "2020-02-21", "Series A-1 preferred dividend, not traded on our tape"),
     ("PTIE@2004-01-02", "2023-12-21", "Cassava warrant dividend, booked by Massive as shares"),
+    # Distributions paid in a currency the dividend step skips (2026-12-17).
+    ("TIWI@2004-01-02", "2005-09-06", "Telesystem International: CAD 17.01 return of capital"),
+    ("TIWI@2004-01-02", "2005-09-19", "Telesystem International: CAD 1.79 return of capital"),
 )  # fmt: skip
 
 
@@ -184,9 +192,10 @@ def _flag_table(rows, flag: str) -> pl.DataFrame:
     )
 
 
-def split_overrides() -> pl.DataFrame:
-    """``SPLIT_OVERRIDES`` as (security_id, date, k_override)."""
-    return pl.DataFrame(
+def split_overrides(tmap: pl.DataFrame | None = None) -> pl.DataFrame:
+    """``SPLIT_OVERRIDES`` as (security_id, date, k_override); ``tmap`` as in
+    ``manual_factors``."""
+    df = pl.DataFrame(
         {
             "security_id": [r[0] for r in SPLIT_OVERRIDES],
             "date": [date.fromisoformat(r[1]) for r in SPLIT_OVERRIDES],
@@ -194,13 +203,19 @@ def split_overrides() -> pl.DataFrame:
         },
         schema={"security_id": pl.String, "date": pl.Date, "k_override": pl.Float64},
     )
+    return df if tmap is None else identity.resolve_ids(df, tmap)
 
 
-def unvalued_actions() -> pl.DataFrame:
+def unvalued_actions(tmap: pl.DataFrame | None = None) -> pl.DataFrame:
     """``UNVALUED_ACTIONS`` and ``identity.IDENTITY_BREAKS`` as (security_id, date,
-    _unvalued, _identity_break)."""
+    _unvalued, _identity_break). With ``tmap``, unvalued rows keyed to an id from before an
+    identity re-cut move to the current one, and breaks the ticker map already re-cuts are
+    dropped: the break bar is then the first bar of a new security."""
     a = _flag_table(UNVALUED_ACTIONS, "_unvalued")
     b = _flag_table(identity.IDENTITY_BREAKS, "_identity_break")
+    if tmap is not None:
+        a = identity.resolve_ids(a, tmap)
+        b = b.join(identity.recut(tmap), on=["security_id", "date"], how="anti")
     return a.join(b, on=["security_id", "date"], how="full", coalesce=True).with_columns(
         pl.col("_unvalued").fill_null(False), pl.col("_identity_break").fill_null(False)
     )
@@ -422,7 +437,7 @@ def build() -> dict[str, int]:
         pl.col("factor").alias("k_derived"),
         pl.lit(1.0).alias("k_manual"),
     )
-    manual = manual_factors().with_columns(pl.col("k_derived").alias("k_manual"))
+    manual = manual_factors(tmap).with_columns(pl.col("k_derived").alias("k_manual"))
     derived = (
         pl.concat([derived, manual], how="vertical_relaxed")
         .group_by("security_id", "bar_date")
@@ -439,7 +454,7 @@ def build() -> dict[str, int]:
         old.unlink()
     stats: dict[str, int] = {**s_stats, **d_stats}
     event_logs = []
-    overrides, unvalued = split_overrides(), unvalued_actions()
+    overrides, unvalued = split_overrides(tmap), unvalued_actions(tmap)
     while parts:
         i = N_PARTITIONS - len(parts)
         part = parts.pop()
@@ -452,12 +467,14 @@ def build() -> dict[str, int]:
         del df, part
     write_parquet_atomic(pl.concat(event_logs).sort("date"), EVENTS_PATH)
     ev = pl.read_parquet(EVENTS_PATH, columns=["security_id", "date"])
-    for name, rows in (
-        ("split_overrides", SPLIT_OVERRIDES),
-        ("unvalued_actions", UNVALUED_ACTIONS),
-        ("identity_breaks", identity.IDENTITY_BREAKS),
+    stats["identity_breaks_recut"] = identity.recut(tmap).height
+    for name, keys in (
+        ("split_overrides", overrides.select("security_id", "date")),
+        ("manual_factors", manual.select("security_id", pl.col("bar_date").alias("date"))),
+        ("unvalued_actions", unvalued.filter("_unvalued").select("security_id", "date")),
+        ("identity_breaks", unvalued.filter("_identity_break").select("security_id", "date")),
     ):
-        miss = _flag_table(rows, "_x").join(ev, on=["security_id", "date"], how="anti")
+        miss = keys.join(ev, on=["security_id", "date"], how="anti")
         stats[f"{name}_without_bar"] = miss.height
         if miss.height:
             log.warning("prices: %s without a bar: %s", name, miss.rows())

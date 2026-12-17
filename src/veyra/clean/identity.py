@@ -19,6 +19,10 @@ Pipeline
    under another ticker, when there is evidence: FIGI ticker-change events, the same FIGI,
    the same CIK, or a matching name. One-to-one, highest score first.
 3. **Master.** One row per security with identifiers, names, tickers and an inferred type.
+
+Hand lists reviewed against our own data: ``IDENTITY_BREAKS`` cut a line where another company
+takes it over without a gap (or where a link joined two companies), ``MANUAL_LINKS`` join
+renames the linker misses, and ``clean.cik_overrides`` corrects the master's CIK.
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ from datetime import date
 import polars as pl
 
 from veyra import config
-from veyra.clean import names
+from veyra.clean import cik_overrides, names
 from veyra.ingest import bulk, events, grouped_daily, tickers
 from veyra.ingest.storage import read_columns, write_parquet_atomic
 
@@ -62,57 +66,245 @@ SPINOFF_CLEAR_MIN = 1.2
 SPINOFF_PREFIX_TOL = 0.05
 RELIABLE_TYPE_FROM = date(2016, 1, 1)  # snapshot `type` is unreliable before this
 
-# Identity breaks without a trading gap (audit of 2026-12-16): the line keeps its ticker but
-# from this bar on it is another company, usually because a spinoff took the parent's ticker
-# while the parent traded on under a new one (MSG 2015: the old Madison Square Garden became
-# MSG Networks, MSGN), or because a link joined a company bought for cash to an unrelated new
-# listing (GCP 2022 into Atlis Motor Vehicles, AMV). ``find_breaks`` cuts only at gaps in
-# trading, so these go through as one security.
+# Identity breaks (audit of 2026-12-16, re-cut 2026-12-17): from this bar on the line is another
+# company. Two kinds:
 #
-# They are not cut into new security ids here: ids key the universe, the SEC CIK map, the
-# fundamentals and every research cache, so re-cutting means rebuilding all of those, and the
-# line after the break is still a real, tradable price series. Instead the clean layer leaves
-# the break bar's return unknown (``prices``: ``identity_break``, ``ret`` null), and the
-# panel (``research.panel``) ends the membership there until the next universe formation, so
-# a position held across the break is closed at it with no fake move booked. Signals that look
-# back across the break still mix the two companies until the next identity rebuild.
+# - No trading gap: the line keeps its ticker but a spinoff took the parent's ticker while the
+#   parent traded on under a new one (MSG 2015: the old Madison Square Garden became MSG
+#   Networks, MSGN), or a company bought for cash handed its ticker on. ``find_breaks`` cuts
+#   only at gaps in trading, so these went through as one security.
+# - A false link: ``find_links`` joined a company that stopped trading (usually bought for
+#   cash) to an unrelated listing that opened the next day near the same price (O'Charley's
+#   into WageWorks' IPO, 2012; Mellon into Covidien, 2007).
 #
-# Found on top-2000 member sessions 2004-2023 from two systematic lists, judged by hand: moves
-# beyond 2x with no corporate action recorded, and changes of CIK in ``sec.ciks`` whose window
-# holds a move beyond 20%. Share exchanges where holders kept the line's shares (Valeant into
-# Biovail, Wendy's into Triarc) are ``prices.UNVALUED_ACTIONS`` instead.
-# (security_id, first bar of the other company, note).
-IDENTITY_BREAKS: tuple[tuple[str, str, str], ...] = (
-    ("POG@2004-01-02", "2005-05-17", "Patina bought by Noble Energy; continues as AEZ"),
-    ("VIA@2004-01-02", "2006-01-03", "Viacom became CBS; VIA is the new Viacom"),
-    ("VIA.B@2004-01-02", "2006-01-03", "Viacom became CBS; VIA.B is the new Viacom"),
-    ("L@2004-01-02", "2006-05-10", "Liberty Media into Interactive and Capital tracking stocks"),
-    ("FNF@2004-01-02", "2006-10-25", "old FNF merged into FIS; FNF is the former FNT"),
-    ("ACV@2004-01-02", "2006-11-17", "Alberto-Culver became Sally Beauty; ACV is the spinoff"),
-    ("NX@2004-01-02", "2008-04-24", "Quanex bought by Gerdau for cash; NX is the spinoff"),
-    ("FAF@2004-01-02", "2010-06-02", "First American became CoreLogic; FAF is the spinoff"),
-    ("CCE@2004-01-02", "2010-10-04", "Coca-Cola bought the old CCE's US business; new CCE"),
-    ("UHCO@2004-01-02", "2011-05-02", "CVS bought Universal American; UAM is the spinoff"),
-    ("ALEX@2004-01-02", "2012-07-02", "Alexander & Baldwin became Matson; ALEX is the spinoff"),
-    ("NWS@2004-01-02", "2013-07-01", "News Corp became 21st Century Fox; NWS is the spinoff"),
-    ("NWS.A@2004-11-12", "2013-07-01", "News Corp became 21st Century Fox; NWSA is the spinoff"),
-    ("GCI@2004-01-02", "2015-06-29", "Gannett became TEGNA; GCI is the spinoff"),
-    ("ENR@2004-01-02", "2015-07-01", "Energizer became Edgewell; ENR is the spinoff"),
-    ("MSG@2010-02-10", "2015-10-01", "MSG became MSG Networks (MSGN); MSG is the spinoff"),
-    ("FGL@2013-12-13", "2017-12-01", "FGL bought for cash by CF Corp, which continues as FG"),
-    ("DLPH@2011-11-17", "2017-12-05", "Delphi became Aptiv; DLPH is the spinoff"),
-    ("GCI@2004-01-02", "2019-11-20", "New Media bought Gannett for cash and shares, took GCI"),
-    ("IR@2004-01-02", "2020-03-02", "Ingersoll-Rand became Trane; IR is Gardner Denver"),
-    ("ARNC@2016-11-01", "2020-04-01", "Arconic Inc. became Howmet; ARNC is the spinoff"),
-    ("IACI@2004-01-02", "2020-07-01", "old IAC became Match Group; IAC is the new IAC"),
-    ("CZR@2004-01-06", "2020-07-21", "Eldorado bought Caesars for cash and shares, took CZR"),
-    ("RNT@2004-01-02", "2020-12-01", "Aaron's became PROG Holdings; AAN is the spinoff"),
-    ("GCP@2016-02-04", "2022-09-27", "GCP bought for cash by Saint-Gobain; continues as AMV"),
-    ("BHVN@2017-05-04", "2022-10-04", "Pfizer bought Biohaven for cash; BHVN is the spinoff"),
-    ("BNN@2004-01-02", "2022-12-12", "Brookfield became Brookfield Corp; BAM is the spinoff"),
-    ("MSGE@2020-04-20", "2023-04-21", "MSG Entertainment became Sphere; MSGE is the spinoff"),
-    ("LAC@2018-01-25", "2023-10-04", "Lithium Americas split; LAC is the new company"),
+# ``build`` re-cuts every one into a new security id from the break bar (``ticker@date``): the
+# break bar starts a new segment (``break_reason`` "identity_break"), which gets no
+# predecessor, and the old line's last segment (ticker ``prev_ticker``, ending in the
+# ``LINK_MAX_GAP`` sessions before) gets no successor. The old company's id stops at its last
+# bar (a stop for ``clean.delistings``); the later company starts afresh, with its own
+# membership history and CIK. Until the identity layer is rebuilt the clean layer also leaves
+# the break bar's return unknown (``prices``: ``identity_break``, ``ret`` null) and the panel
+# ends the membership there; once the ids are re-cut the bar is the new security's first and
+# needs no flag (``recut``). Hand-list rows keyed to the old id after a break move to the new
+# one through ``resolve_ids``.
+#
+# Found on top-2000 member sessions 2004-2023 from systematic lists, judged by hand: moves
+# beyond 2x with no corporate action recorded; changes of CIK in ``sec.ciks`` whose window
+# holds a move beyond 20%; and links made on price continuity alone between names that share
+# no word and no CIK (146 member links, 46 of them false through 2023; 9 more in 2024-2026,
+# in the holdout, applied as data-only corrections with the user's approval on 2026-12-17). Share exchanges where holders kept the line's shares (Valeant into Biovail,
+# Wendy's into Triarc) are ``prices.UNVALUED_ACTIONS`` instead.
+# (security_id holding the bar before the re-cut, first bar of the other company, its ticker,
+# ticker of the old line's last bar, note).
+IDENTITY_BREAKS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("POG@2004-01-02", "2005-05-17", "AEZ", "POG", "Patina bought by Noble Energy; continues as AEZ"),
+    ("VIA@2004-01-02", "2006-01-03", "VIA", "VIA", "Viacom became CBS; VIA is the new Viacom"),
+    ("VIA.B@2004-01-02", "2006-01-03", "VIA.B", "VIA.B", "Viacom became CBS; VIA.B is the new Viacom"),
+    ("L@2004-01-02", "2006-05-10", "LCAPA", "L", "Liberty Media into Interactive and Capital tracking stocks"),
+    ("FNF@2004-01-02", "2006-10-25", "FNF", "FNF", "old FNF merged into FIS; FNF is the former FNT"),
+    ("ACV@2004-01-02", "2006-11-17", "ACV", "ACV", "Alberto-Culver became Sally Beauty; ACV is the spinoff"),
+    ("NX@2004-01-02", "2008-04-24", "NX", "NX", "Quanex bought by Gerdau for cash; NX is the spinoff"),
+    ("FAF@2004-01-02", "2010-06-02", "FAF", "FAF", "First American became CoreLogic; FAF is the spinoff"),
+    ("CCE@2004-01-02", "2010-10-04", "CCE", "CCE", "Coca-Cola bought the old CCE's US business; new CCE"),
+    ("UHCO@2004-01-02", "2011-05-02", "UAM", "UAM", "CVS bought Universal American; UAM is the spinoff"),
+    ("ALEX@2004-01-02", "2012-07-02", "ALEX", "ALEX", "Alexander & Baldwin became Matson; ALEX is the spinoff"),
+    ("NWS@2004-01-02", "2013-07-01", "NWS", "NWS", "News Corp became 21st Century Fox; NWS is the spinoff"),
+    ("NWS.A@2004-11-12", "2013-07-01", "NWSA", "NWSA", "News Corp became 21st Century Fox; NWSA is the spinoff"),
+    ("GCI@2004-01-02", "2015-06-29", "GCI", "GCI", "Gannett became TEGNA; GCI is the spinoff"),
+    ("ENR@2004-01-02", "2015-07-01", "ENR", "ENR", "Energizer became Edgewell; ENR is the spinoff"),
+    ("MSG@2010-02-10", "2015-10-01", "MSG", "MSG", "MSG became MSG Networks (MSGN); MSG is the spinoff"),
+    ("FGL@2013-12-13", "2017-12-01", "FG", "FGL", "FGL bought for cash by CF Corp, which continues as FG"),
+    ("DLPH@2011-11-17", "2017-12-05", "DLPH", "DLPH", "Delphi became Aptiv; DLPH is the spinoff"),
+    ("GCI@2004-01-02", "2019-11-20", "GCI", "GCI", "New Media bought Gannett for cash and shares, took GCI"),
+    ("IR@2004-01-02", "2020-03-02", "IR", "IR", "Ingersoll-Rand became Trane; IR is Gardner Denver"),
+    ("ARNC@2016-11-01", "2020-04-01", "ARNC", "ARNC", "Arconic Inc. became Howmet; ARNC is the spinoff"),
+    ("IACI@2004-01-02", "2020-07-01", "IAC", "IAC", "old IAC became Match Group; IAC is the new IAC"),
+    ("CZR@2004-01-06", "2020-07-21", "CZR", "CZR", "Eldorado bought Caesars for cash and shares, took CZR"),
+    ("RNT@2004-01-02", "2020-12-01", "AAN", "AAN", "Aaron's became PROG Holdings; AAN is the spinoff"),
+    ("GCP@2016-02-04", "2022-09-27", "AMV", "GCP", "GCP bought for cash by Saint-Gobain; continues as AMV"),
+    ("BHVN@2017-05-04", "2022-10-04", "BHVN", "BHVN", "Pfizer bought Biohaven for cash; BHVN is the spinoff"),
+    ("BNN@2004-01-02", "2022-12-12", "BAM", "BAM", "Brookfield became Brookfield Corp; BAM is the spinoff"),
+    ("MSGE@2020-04-20", "2023-04-21", "MSGE", "MSGE", "MSG Entertainment became Sphere; MSGE is the spinoff"),
+    ("LAC@2018-01-25", "2023-10-04", "LAC", "LAC", "Lithium Americas split; LAC is the new company"),
+    # Old Jefferies Group stopped trading in 2013 (bought by Leucadia); JEF from 2018-05-24 is
+    # Leucadia renamed, which MANUAL_LINKS joins to LUK.
+    ("JEF@2004-01-02", "2018-05-24", "JEF", "JEF", "old Jefferies Group (2013); JEF is Leucadia renamed"),
+    # False links on price continuity (2026-12-17).
+    ("DTHK@2004-01-02", "2004-05-04", "ADSX", "DTHK", "DigitalThink bought by Convergys; ADSX is Applied Digital"),
+    ("VANS@2004-01-02", "2004-07-01", "WCG", "VANS", "Vans bought by VF for cash; WCG is WellCare's IPO"),
+    ("MRBA@2004-01-02", "2004-07-15", "PFWD", "MRBA", "Marimba bought by BMC for cash; PFWD is Phase Forward's IPO"),
+    ("CKC@2004-01-02", "2005-05-12", "TRE", "CKC", "Collins & Aikman went bankrupt; TRE is Tanzanian Royalty"),
+    ("ABH@2005-01-25", "2005-07-27", "FTK", "ABH", "Morgan Stanley note on Abercrombie matured; FTK is Flotek"),
+    ("AWA@2004-01-02", "2005-09-27", "TRXI", "AWA", "America West merged into US Airways Group; TRXI is TRX's IPO"),
+    ("KRB@2004-01-02", "2006-01-03", "CBS", "KRB", "MBNA bought by Bank of America; CBS is Viacom renamed"),
+    ("EF@2004-01-02", "2006-10-26", "ACHN", "EF", "Europe Fund (closed-end fund); ACHN is Achillion's IPO"),
+    ("CKCM@2004-01-02", "2006-10-27", "OPTM", "CKCM", "Click Commerce bought by ITW for cash; OPTM is Optium's IPO"),
+    ("STAR@2004-01-02", "2006-12-14", "SEw", "STAR", "Lone Star Steakhouse taken private; SEw is Spectra Energy w.i."),
+    ("TARO@2004-01-02", "2006-12-14", "OMPI", "TARO", "Taro left Nasdaq; OMPI is Obagi Medical's IPO"),
+    ("RRA@2004-01-02", "2007-02-15", "OPXT", "RRA", "RailAmerica taken private by Fortress; OPXT is Opnext's IPO"),
+    ("PQE@2004-01-02", "2007-03-28", "MEJ.U", "PQE", "ProQuest sold its businesses; MEJ.U is Santa Monica Media"),
+    ("MEL@2004-01-02", "2007-07-02", "COV", "MEL", "Mellon merged into Bank of New York Mellon; COV is Covidien"),
+    ("AGIL@2004-01-02", "2007-07-16", "CFSG", "AGIL", "Agile Software bought by Oracle; CFSG is China Fire & Security"),
+    ("SEO@2004-01-02", "2007-12-31", "GFG", "SEO", "Stora Enso ADR delisted; GFG is Guaranty Financial (spinoff)"),
+    ("NEXT@2006-03-22", "2008-01-25", "IPCM", "NEXT", "Nextest bought by Teradyne; IPCM is IPC The Hospitalist's IPO"),
+    ("GYI@2004-01-02", "2008-07-03", "LPS", "GYI", "Getty Images taken private; LPS is Lender Processing (spinoff)"),
+    ("NAHC@2005-04-21", "2008-08-01", "HOLI", "NAHC", "National Atlantic bought by Palisades; HOLI is Hollysys"),
+    ("CPS@2004-01-02", "2008-09-19", "RGA.B", "CPS", "ChoicePoint bought by Reed Elsevier; RGA.B is RGA's class B"),
+    ("TOO@2004-01-02", "2009-11-27", "CXDC", "TWB", "Tween Brands bought by Dress Barn; CXDC is China XD Plastics"),
+    ("BARE@2006-09-29", "2010-03-12", "CRU", "BARE", "Bare Escentuals bought by Shiseido; CRU is Crude Carriers' IPO"),
+    ("UMPQP@2010-02-08", "2010-04-22", "SPSC", "UMPQP", "Umpqua depositary shares; SPSC is SPS Commerce's IPO"),
+    ("POG@2004-01-02", "2010-12-20", "AAC", "AEZ", "American Oil & Gas bought by Hess; AAC is Australia Acquisition"),
+    ("BHS@2004-01-02", "2011-04-01", "APTS", "BHS", "Brookfield Homes into Brookfield Residential; APTS is an IPO"),
+    ("CLDA@2004-01-02", "2011-04-14", "ZIP", "CLDA", "Clinical Data bought by Forest Labs; ZIP is Zipcar's IPO"),
+    ("CHUX@2004-01-02", "2012-05-10", "WAGE", "CHUX", "O'Charley's bought by Fidelity National; WAGE is WageWorks' IPO"),
+    ("KH@2010-08-11", "2012-11-01", "CNSI", "KH", "China Kanghui bought by Medtronic; CNSI is Comverse Inc (spinoff)"),
+    ("AM@2004-01-02", "2013-08-09", "WPT", "AM", "American Greetings taken private; WPT is World Point Terminals"),
+    ("ASCA@2004-01-02", "2013-08-14", "EVHC", "ASCA", "Ameristar bought by Penn National; EVHC is Envision's IPO"),
+    ("VSBN@2007-03-16", "2013-12-23", "TGLS", "VSBN", "VSB Bancorp; TGLS is Tecnoglass (via Andina Acquisition)"),
+    ("PVR@2004-01-02", "2014-03-21", "VSAR", "PVR", "PVR Partners merged into Regency Energy; VSAR is Versartis' IPO"),
+    ("UDNT@2011-05-24", "2015-02-25", "BLBD", "UDNT", "Deutsche Bank note; BLBD is Blue Bird (via Hennessy Capital)"),
+    ("SUSQ@2004-01-02", "2015-08-03", "BNED", "SUSQ", "Susquehanna bought by BB&T; BNED is Barnes & Noble Education"),
+    ("LUK@2004-01-02", "2018-05-24", "PRSPw", "LUK", "Leucadia became Jefferies Financial (JEF); PRSPw is Perspecta w.i."),
+    ("BNCL@2007-07-16", "2019-03-01", "MR", "BNCL", "Beneficial Bancorp bought by WSFS; MR is Montage Resources"),
+    ("IIJIE@2004-01-02", "2019-04-22", "SHLL", "IIJI", "IIJ ADR left Nasdaq; SHLL is Tortoise Acquisition's IPO"),
+    ("INXX@2010-08-11", "2019-06-17", "FLNG", "INXX", "Columbia India Infrastructure ETF closed; FLNG is FLEX LNG"),
+    ("CCXX.U@2020-02-14", "2020-10-09", "CLA", "CCXX.U", "Churchill Capital III units; CLA is Colonnade Acquisition"),
+    ("HCCHW@2018-07-18", "2020-12-10", "SGAM", "HCCHW", "HL Acquisitions warrants; SGAM is Seaport Global Acquisition"),
+    ("CCH.WS@2018-11-26", "2021-01-14", "GNPK", "UTZ.WS", "Utz warrants; GNPK is Genesis Park Acquisition (Redwire)"),
+    ("ZAGG@2009-11-10", "2021-02-23", "NVOS", "ZAGG", "ZAGG taken private; NVOS is Novo Integrated Sciences"),
+    ("ACTCU@2020-09-23", "2021-06-15", "ERO", "ACTCU", "ArcLight Clean Transition units; ERO is Ero Copper"),
+    ("ORBC@2006-11-03", "2021-09-01", "LWLG", "ORBC", "ORBCOMM taken private by GI Partners; LWLG is Lightwave Logic"),
+    ("ALPpQ@2017-09-12", "2022-10-14", "SDRL", "ALPpQ", "Alabama Power preferred; SDRL is Seadrill's new listing"),
+    # 2024-2026 (holdout years): data-only corrections approved by the user 2026-12-17, logged
+    # in docs/alpha_research/holdout_log.md; no returns or results were looked at
+    ("ESMT@2021-09-23", "2024-01-26", "AVBP", "ESMT", "EngageSmart taken private by Vista; AVBP is ArriVent's IPO"),
+    ("HRT@2021-10-29", "2024-06-28", "ALMS", "HRT", "HireRight taken private; ALMS is Alumis' IPO"),
+    ("OSG@2004-01-02", "2024-07-10", "SUNS", "OSG", "Overseas Shipholding bought by Saltchuk; SUNS is Sunrise Realty"),
+    ("LOAK@2020-05-28", "2024-12-31", "ONEG", "DNMR", "Danimer Scientific (bankrupt); ONEG is OneConstruction's IPO"),
+    ("MUI@2004-01-02", "2025-02-18", "TIC", "MUI", "BlackRock Municipal Income Fund; TIC is TIC Solutions"),
+    ("EGF@2005-10-27", "2025-03-24", "SVCC", "EGF", "BlackRock Enhanced Government Fund; SVCC is Stellar V Capital"),
+    ("YMAB@2018-09-21", "2025-09-16", "CHOW", "YMAB", "Y-mAbs bought by SERB; CHOW is ChowChow Cloud"),
+    ("MHN@2004-01-02", "2026-02-09", "ADAC", "MHN", "BlackRock MuniHoldings NY fund; ADAC is American Drive Acquisition"),
+    ("RMAX@2013-10-02", "2026-08-25", "ADBT", "RMAX", "RE/MAX; ADBT is Advasa Holdings"),
 )  # fmt: skip
+
+# Links ``find_links`` misses, checked by hand: (ticker of the old line, its last bar, ticker of
+# the new line, its first bar, note). Made whatever the evidence and whatever the cuts say.
+MANUAL_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("TSAI", "2007-07-24", "ACIW", "2007-07-25", "Transaction Systems Architects renamed ACI Worldwide"),
+    ("LUK", "2018-05-23", "JEF", "2018-05-24", "Leucadia renamed Jefferies Financial Group"),
+    ("QSII", "2018-09-07", "NXGN", "2018-09-10", "Quality Systems renamed NextGen Healthcare"),
+)  # fmt: skip
+
+
+def breaks_table() -> pl.DataFrame:
+    """``IDENTITY_BREAKS`` as (security_id, date, ticker, prev_ticker)."""
+    return pl.DataFrame(
+        [(r[0], date.fromisoformat(r[1]), r[2], r[3]) for r in IDENTITY_BREAKS],
+        schema={
+            "security_id": pl.String,
+            "date": pl.Date,
+            "ticker": pl.String,
+            "prev_ticker": pl.String,
+        },
+        orient="row",
+    )
+
+
+def _break_holders(tmap: pl.DataFrame) -> pl.DataFrame:
+    """(security_id, date, holder): the security that holds each break bar in ``tmap``."""
+    return (
+        breaks_table()
+        .join(
+            tmap.select(pl.col("security_id").alias("holder"), "ticker", "start_date", "end_date"),
+            on="ticker",
+        )
+        .filter(pl.col("date").is_between(pl.col("start_date"), pl.col("end_date")))
+        .select("security_id", "date", "holder")
+        .unique(["security_id", "date"])
+    )
+
+
+def recut(tmap: pl.DataFrame) -> pl.DataFrame:
+    """(security_id, date) of the ``IDENTITY_BREAKS`` that ``tmap`` already re-cuts: the break
+    bar belongs to another security than the one listed."""
+    return (
+        _break_holders(tmap)
+        .filter(pl.col("holder") != pl.col("security_id"))
+        .select("security_id", "date")
+    )
+
+
+def resolve_ids(df: pl.DataFrame, tmap: pl.DataFrame, on: str = "date") -> pl.DataFrame:
+    """Move hand-list rows (security_id, ``on``) keyed to a security id from before a re-cut
+    to the security that holds the bar now: a row dated on or after a break of its security
+    goes to the holder of the latest such break bar. Rows are unchanged before the identity
+    rebuild (the listed security still holds the break bar) and for securities without
+    breaks."""
+    h = _break_holders(tmap).filter(pl.col("holder") != pl.col("security_id"))
+    if df.is_empty() or h.is_empty():
+        return df
+    h = h.select("security_id", pl.col("date").alias("_bd"), pl.col("holder").alias("_new"))
+    return (
+        df.with_row_index("_i")
+        .sort(on)
+        .join_asof(
+            h.sort("_bd"),
+            left_on=on,
+            right_on="_bd",
+            by="security_id",
+            strategy="backward",
+            check_sortedness=False,
+        )
+        .with_columns(pl.coalesce("_new", "security_id").alias("security_id"))
+        .sort("_i")
+        .drop("_i", "_bd", "_new")
+    )
+
+
+def remap_ids(
+    df: pl.DataFrame, old_tmap: pl.DataFrame, new_tmap: pl.DataFrame, on: str = "date"
+) -> pl.DataFrame:
+    """Re-key a table built on an old ticker map (security_id, ``on``, ...) to a new one, so a
+    cache need not be rebuilt from raw data after an identity rebuild: each row of a security
+    whose segments changed goes to the security that holds, in ``new_tmap``, the ticker it had
+    on that date in ``old_tmap``. Rows of unchanged securities, and rows no segment covers,
+    keep their id. Run it a year or a month at a time on large tables."""
+    cols = ["security_id", "ticker", "start_date", "end_date"]
+    old, new = old_tmap.select(cols), new_tmap.select(cols)
+    changed = old.join(new, on=cols, how="anti")["security_id"].unique()
+    hit = pl.col("security_id").is_in(changed.implode())
+    todo = df.with_row_index("_i").filter(hit)
+    if todo.is_empty():
+        return df
+    o = old.select(
+        "security_id",
+        pl.col("ticker").alias("_t"),
+        pl.col("start_date").alias("_s"),
+        pl.col("end_date").alias("_e"),
+    )
+    n = new.select(
+        pl.col("security_id").alias("_new"),
+        pl.col("ticker").alias("_t"),
+        pl.col("start_date").alias("_s2"),
+        pl.col("end_date").alias("_e2"),
+    )
+    asof = {"strategy": "backward", "check_sortedness": False}
+    moved = (
+        todo.sort(on)
+        .join_asof(o.sort("_s"), left_on=on, right_on="_s", by="security_id", **asof)
+        .with_columns(pl.when(pl.col(on) <= pl.col("_e")).then(pl.col("_t")).alias("_t"))
+        .join_asof(n.sort("_s2"), left_on=on, right_on="_s2", by="_t", **asof)
+        .with_columns(
+            pl.when(pl.col(on) <= pl.col("_e2"))
+            .then(pl.col("_new"))
+            .otherwise(pl.col("security_id"))
+            .alias("security_id")
+        )
+        .select(todo.columns)
+    )
+    return pl.concat([df.with_row_index("_i").filter(~hit), moved]).sort("_i").drop("_i")
+
 
 OBS_COLS = [
     "ticker",
@@ -614,6 +806,8 @@ def find_links(
     exd_pairs: pl.DataFrame,
     interleaved: pl.DataFrame | None = None,
     listings: pl.DataFrame | None = None,
+    cuts: pl.DataFrame | None = None,
+    manual: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Link segments into chains. ``exd_pairs`` (exd_seg_id, parent_seg_id) are ex-distribution
     lines and their parents: the parent continues wherever the ex-distribution line continues
@@ -622,7 +816,10 @@ def find_links(
     ``interleaved_links``). ``listings`` (ticker, date, list_date) from Massive's ticker
     details tell a new listing from a renamed company: price continuity never links into a
     new listing (Bankrate was taken private the day before Apellis listed at the same
-    price)."""
+    price). ``cuts`` (ticker, date, prev_ticker; ``breaks_table``) are identity breaks: no
+    link into the segment starting there, none out of the old line's segment that ends just
+    before. ``manual`` (seg_id_a, seg_id_b; ``manual_links``) are made whatever the rest
+    says."""
     cand = _link_candidates(seg, max_di)
 
     def eq(c: str) -> pl.Expr:
@@ -731,7 +928,26 @@ def find_links(
                 ).cast(cand.schema),
             ]
         )
-    cand = pl.concat([forced.cast(cand.schema), cand]).sort(
+    cand = pl.concat([forced.cast(cand.schema), cand])
+    if cuts is not None and cuts.height:
+        no_in, no_out = cut_segments(seg, cuts)
+        cand = cand.filter(
+            ~pl.col("seg_id_b").is_in(no_in.implode()) & ~pl.col("seg_id_a").is_in(no_out.implode())
+        )
+    if manual is not None and manual.height:
+        cand = pl.concat(
+            [
+                manual.select(
+                    "seg_id_a",
+                    "seg_id_b",
+                    pl.lit(2000.0).alias("score"),
+                    pl.lit(float("inf")).alias("tail_dv_a"),
+                    pl.lit("manual").alias("link_reason"),
+                ).cast(cand.schema),
+                cand,
+            ]
+        )
+    cand = cand.sort(
         ["score", "tail_dv_a", "seg_id_a", "seg_id_b"], descending=[True, True, False, False]
     )
 
@@ -755,6 +971,48 @@ def find_links(
         links.group_by("link_reason").len().sort("len", descending=True),
     )
     return links
+
+
+def cut_segments(seg: pl.DataFrame, cuts: pl.DataFrame) -> tuple[pl.Series, pl.Series]:
+    """(segments that start at a cut: no predecessor, segments of the old line that end in
+    the ``LINK_MAX_GAP`` sessions before it: no successor) for ``cuts`` (ticker, date,
+    prev_ticker)."""
+    into = seg.join(
+        cuts.select("ticker", pl.col("date").alias("start_date"), "prev_ticker"),
+        on=["ticker", "start_date"],
+    ).select("seg_id", pl.col("start_di").cast(pl.Int64).alias("cut_di"), "prev_ticker")
+    out = (
+        seg.select("seg_id", pl.col("ticker").alias("prev_ticker"), pl.col("end_di").cast(pl.Int64))
+        .join(into.select("cut_di", "prev_ticker"), on="prev_ticker")
+        .filter((pl.col("cut_di") - pl.col("end_di")).is_between(1, LINK_MAX_GAP))
+    )
+    return into["seg_id"].unique(), out["seg_id"].unique()
+
+
+def manual_links(seg: pl.DataFrame) -> pl.DataFrame:
+    """``MANUAL_LINKS`` as (seg_id_a, seg_id_b)."""
+    m = pl.DataFrame(
+        [
+            (a, date.fromisoformat(da), b, date.fromisoformat(db))
+            for a, da, b, db, _ in MANUAL_LINKS
+        ],
+        schema={"ticker_a": pl.String, "end_a": pl.Date, "ticker_b": pl.String, "start_b": pl.Date},
+        orient="row",
+    )
+    k = seg.select("seg_id", "ticker", "start_date", "end_date")
+    out = m.join(
+        k.select(pl.col("seg_id").alias("seg_id_a"), pl.col("ticker").alias("ticker_a"),
+                 pl.col("end_date").alias("end_a")),
+        on=["ticker_a", "end_a"],
+    ).join(
+        k.select(pl.col("seg_id").alias("seg_id_b"), pl.col("ticker").alias("ticker_b"),
+                 pl.col("start_date").alias("start_b")),
+        on=["ticker_b", "start_b"],
+    )  # fmt: skip
+    if out.height < m.height:
+        miss = m.join(out, on=["ticker_a", "end_a", "ticker_b", "start_b"], how="anti")
+        log.warning("identity: manual links without matching segments: %s", miss.rows())
+    return out.select("seg_id_a", "seg_id_b")
 
 
 # --------------------------------------------------------------------------- step 3: master
@@ -1048,27 +1306,35 @@ def build_master(segs: pl.DataFrame, data_end: date) -> pl.DataFrame:
         .list.any()
         .alias("class_suffix"),
     ).drop("type_reliable", "type_any")
-    return master
+    return cik_overrides.apply(master)
+
+
+def _add_breaks(breaks: pl.DataFrame, new: pl.DataFrame, reason: str) -> pl.DataFrame:
+    return (
+        pl.concat([breaks, new.select("ticker", "date", pl.lit(reason).alias("break_reason"))])
+        .group_by("ticker", "date")
+        .agg(pl.col("break_reason").sort().str.join("+"))
+    )
 
 
 def _segments(
-    bars: pl.DataFrame, obs: pl.DataFrame, splits: pl.DataFrame
+    bars: pl.DataFrame,
+    obs: pl.DataFrame,
+    splits: pl.DataFrame,
+    cuts: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """(breaks, segments with identity, interleaved holes)."""
+    """(breaks, segments with identity, interleaved holes). ``cuts`` (ticker, date;
+    ``breaks_table``) start a segment wherever they fall."""
     breaks = find_breaks(bars, obs, splits)
+    if cuts is not None and cuts.height:
+        miss = cuts.join(bars.select("ticker", "date"), on=["ticker", "date"], how="anti")
+        if miss.height:
+            log.warning("identity: breaks without a bar: %s", miss.rows())
+        breaks = _add_breaks(breaks, cuts, "identity_break")
     seg = segment_identity(build_segments(bars, breaks), obs)
     inter = find_interleaved(bars, seg)
     if inter.height:
-        breaks = (
-            pl.concat(
-                [
-                    breaks,
-                    inter.select("ticker", "date", pl.lit("interleaved").alias("break_reason")),
-                ]
-            )
-            .group_by("ticker", "date")
-            .agg(pl.col("break_reason").sort().str.join("+"))
-        )
+        breaks = _add_breaks(breaks, inter, "interleaved")
         seg = segment_identity(build_segments(bars, breaks), obs)
     return breaks, seg, inter
 
@@ -1082,7 +1348,7 @@ def _inputs() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
 def listing_requests() -> pl.DataFrame:
     """(ticker, date) segment starts whose ticker details ``build`` uses (see find_links)."""
     cal, bars, obs, splits = _inputs()
-    _, seg, _ = _segments(bars, obs, splits)
+    _, seg, _ = _segments(bars, obs, splits, breaks_table())
     return price_continuity_starts(seg, cal.height - 1)
 
 
@@ -1092,12 +1358,15 @@ def build() -> dict[str, int]:
     cal, bars, obs, splits = _inputs()
     data_end = cal["date"].max()
     max_di = cal.height - 1
-    breaks, seg, inter = _segments(bars, obs, splits)
+    cuts = breaks_table()
+    breaks, seg, inter = _segments(bars, obs, splits, cuts)
     listings = details.load_listings()
     if listings is None:
         log.warning("identity: no listing details; run `veyra ingest ticker-details`")
     exd_pairs = exdist_parents(bars, seg)
-    links = find_links(seg, max_di, exd_pairs, interleaved_links(seg, inter), listings)
+    links = find_links(
+        seg, max_di, exd_pairs, interleaved_links(seg, inter), listings, cuts, manual_links(seg)
+    )
     segs = assign_securities(seg, links)
     adjustments = spinoff_adjustments(bars, segs, exd_pairs, splits)
     del bars

@@ -1,0 +1,147 @@
+security_id,old_ticker,old_last_bar,old_name,new_ticker,new_first_bar,new_name,verdict,note
+ABH@2005-01-25,ABH,2005-07-26,MORGAN STANLEY 10% ABERCROMBIE & FITCH SPARQS 1/30/2006,FTK,2005-07-27,"Flotek Industries, Inc.",false: cut (identity.IDENTITY_BREAKS),Morgan Stanley note on Abercrombie matured; FTK is Flotek
+ABH@2010-12-20,ABH,2012-05-23,ABITIBIBOWATER INC COM STK NEW (DE),RFP,2012-05-24,Resolute Forest Products Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
+ACTCU@2020-09-23,ACTCU,2021-06-14,ArcLight Clean Transition Corp. Unit,ERO,2021-06-15,Ero Copper Corp.,false: cut (identity.IDENTITY_BREAKS),ArcLight Clean Transition units; ERO is Ero Copper
+ACTY@2004-02-05,ACTY,2005-03-23,ACCESSITY CORP NEW,PEIX,2005-03-24,"PACIFIC ETHANOL, INC.","kept: same company (rename, merger into it, or SPAC deal)",
+AGIL@2004-01-02,AGIL,2007-07-13,AGILE SOFTWARE CORP (DEL),CFSG,2007-07-16,"China Fire & Security Group, Inc. Common Stock",false: cut (identity.IDENTITY_BREAKS),Agile Software bought by Oracle; CFSG is China Fire & Security
+ALPpQ@2017-09-12,ALPpQ,2022-10-13,"Alabama Power Company 5.00% Class A Preferred Stock, Cumulative, Par Value $1 Per Share (Stated Capital $25 Per Share)",SDRL,2022-10-14,Seadrill Limited,false: cut (identity.IDENTITY_BREAKS),Alabama Power preferred; SDRL is Seadrill's new listing
+AM@2004-01-02,AM,2013-08-08,AMERICAN GREETINGS CORP CL A,WPT,2013-08-09,"World Point Terminals, LP",false: cut (identity.IDENTITY_BREAKS),American Greetings taken private; WPT is World Point Terminals
+ARCP@2011-09-07,ARCP,2015-07-30,AMERICAN RLTY CAP PPTYS INC,VER,2015-07-31,"VEREIT, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+ARGN@2004-01-02,ARGN,2012-06-12,AMERIGON INCORPORATED,THRM,2012-06-13,Gentherm Inc,"kept: same company (rename, merger into it, or SPAC deal)",
+ASCA@2004-01-02,ASCA,2013-08-13,AMERISTAR CASINOS INC,EVHC,2013-08-14,Envision Healthcare Holdings Inc,false: cut (identity.IDENTITY_BREAKS),Ameristar bought by Penn National; EVHC is Envision's IPO
+ASD@2004-01-02,ASD,2007-11-27,AMERICAN STANDARD COS INC,TT,2007-11-28,Trane Technologies plc,"kept: same company (rename, merger into it, or SPAC deal)",
+AVZ@2004-01-02,AVZ,2007-05-23,AMVESCAP PLC ADS (REP 2 ORD),IVZ,2007-05-24,Invesco LTD,"kept: same company (rename, merger into it, or SPAC deal)",
+AWA@2004-01-02,AWA,2005-09-26,AMERICA WEST HLDGS (HOLDG)CL-B,TRXI,2005-09-27,"TRX, INC.",false: cut (identity.IDENTITY_BREAKS),America West merged into US Airways Group; TRXI is TRX's IPO
+AWIN@2004-01-02,AWIN,2004-11-16,ARCH WIRELESS INC CL A,USMO,2004-11-17,"USA MOBILITY, INC.","kept: same company (rename, merger into it, or SPAC deal)",
+AXK@2004-01-02,AXK,2012-12-24,ACCELR8 TECHNOLOGY CORP,AXDX,2012-12-26,"Accelerate Diagnostics, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+BARE@2006-09-29,BARE,2010-03-11,"BARE ESCENTUALS, INC",CRU,2010-03-12,"CRUDE CARRIERS CORP, COMMON STOCK",false: cut (identity.IDENTITY_BREAKS),Bare Escentuals bought by Shiseido; CRU is Crude Carriers' IPO
+BBCN@2011-12-01,BBCN,2016-07-29,BBCN BANCORP INC,HOPE,2016-08-01,"Hope Bancorp, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+BBG@2004-12-10,BBG,2018-03-19,Bill Barrett Corp,HPR,2018-03-20,HighPoint Resources Corporation,"kept: same company (rename, merger into it, or SPAC deal)",
+BHS@2004-01-02,BHS,2011-03-31,BROOKFIELD HOMES CORPORATION,APTS,2011-04-01,"Preferred Apartment Communities, Inc.",false: cut (identity.IDENTITY_BREAKS),Brookfield Homes into Brookfield Residential; APTS is an IPO
+BKW@2012-06-20,BKW,2014-12-12,BURGER KING WORLDWIDE,QSR,2014-12-15,Restaurant Brands International Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
+BNCL@2007-07-16,BNCL,2019-02-28,"Beneficial Bancorp, Inc.",MR,2019-03-01,Montage Resources Corporation Common Stock,false: cut (identity.IDENTITY_BREAKS),Beneficial Bancorp bought by WSFS; MR is Montage Resources
+BNN@2004-01-02,BNN,2005-10-04,BRASCAN CLASS A VTG SHS,BAM,2005-10-05,Brookfield Asset Management Ltd.,"kept: same company (rename, merger into it, or SPAC deal)",
+BSGA@2021-07-28,BSGA,2023-04-13,Blue Safari Group Acquisition Corp. Class A Ordinary Share,BTDR,2023-04-14,Bitdeer Technologies Group Class A Ordinary Shares,"kept: same company (rename, merger into it, or SPAC deal)",
+CATS@2017-04-26,CATS,2020-07-06,Catasys Inc. Common Stock,OTRK,2020-07-07,"Ontrak, Inc. Common Stock","kept: same company (rename, merger into it, or SPAC deal)",
+CCH.WS@2018-11-26,UTZ.WS,2021-01-13,"Utz Brands, Inc. Warrants, each whole warrant exercisable for one Class A common stock at an exercis",GNPK,2021-01-14,Genesis Park Acquisition Corp.,false: cut (identity.IDENTITY_BREAKS),Utz warrants; GNPK is Genesis Park Acquisition (Redwire)
+CCXX.U@2020-02-14,CCXX.U,2020-10-08,"Churchill Capital Corp III Units, each consisting of one share of Class A Common Stock and one-fourt",CLA,2020-10-09,Colonnade Acquisition Corp.,false: cut (identity.IDENTITY_BREAKS),Churchill Capital III units; CLA is Colonnade Acquisition
+CG@2004-01-02,CG,2008-06-09,LOEWS CORP,LO,2008-06-10,LORILLARD INC COM STK,"kept: same company (rename, merger into it, or SPAC deal)",
+CHUX@2004-01-02,CHUX,2012-05-09,O'CHARLEYS INC,WAGE,2012-05-10,"WageWorks, Inc.",false: cut (identity.IDENTITY_BREAKS),O'Charley's bought by Fidelity National; WAGE is WageWorks' IPO
+CKC@2004-01-02,CKC,2005-05-11,COLLINS & AIKMAN (NEW),TRE,2005-05-12,"TANZANIAN ROYALTY EXPLORATION, INC COM",false: cut (identity.IDENTITY_BREAKS),Collins & Aikman went bankrupt; TRE is Tanzanian Royalty
+CKCM@2004-01-02,CKCM,2006-10-26,CLICK COMM INC,OPTM,2006-10-27,OPTIUM CORPORATION COM STK,false: cut (identity.IDENTITY_BREAKS),Click Commerce bought by ITW for cash; OPTM is Optium's IPO
+CLAC@2013-07-05,CLAC,2017-06-29,Capitol Acquisition Corp. III,CISN,2017-06-30,Cision Ltd. Ordinary Share,"kept: same company (rename, merger into it, or SPAC deal)",
+CLDA@2004-01-02,CLDA,2011-04-13,CLINICAL DATA INC,ZIP,2011-04-14,ZIPCAR INC COM STK (DE),false: cut (identity.IDENTITY_BREAKS),Clinical Data bought by Forest Labs; ZIP is Zipcar's IPO
+COGO@2005-01-31,COGO,2013-11-25,COGO GROUP INC ORD SHS (CYM),VIEW,2013-11-26,"VIEWTRAN GROUP INC, ORD SHS","kept: same company (rename, merger into it, or SPAC deal)",
+CPS@2004-01-02,CPS,2008-09-18,CHOICEPOINT INC.,RGA.B,2008-09-19,REINSURANCE OF AMERICA INC (NEW) CLASS B,false: cut (identity.IDENTITY_BREAKS),ChoicePoint bought by Reed Elsevier; RGA.B is RGA's class B
+CSAL@2015-04-27,CSAL,2017-02-24,"Communications Sales & Leasing, Inc",UNIT,2017-02-27,Uniti Group Inc. Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
+CYBX@2004-01-02,CYBX,2015-10-16,CYBERONICS INC,LIVN,2015-10-19,LivaNova PLC Ordinary Shares,"kept: same company (rename, merger into it, or SPAC deal)",
+DBRN@2004-01-02,DBRN,2010-12-31,DRESS BARN INC,ASNA,2011-01-03,"Ascena Retail Group, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+DCRC@2021-05-18,DCRC,2021-12-08,Decarbonization Plus Acquisition Corporation III Class A Common Stock,SLDP,2021-12-09,"Solid Power, Inc. Class A Common Stock","kept: same company (rename, merger into it, or SPAC deal)",
+DEPO@2004-01-02,DEPO,2018-08-14,"DepoMed, Inc.",ASRT,2018-08-15,"Assertio Holdings, Inc. Common Stock","kept: same company (rename, merger into it, or SPAC deal)",
+DNJR@2018-03-20,DNJR,2020-08-06,Golden Bull Limited Ordinary Shares,BTBT,2020-08-07,"Bit Digital, Inc. Ordinary Shares","kept: same company (rename, merger into it, or SPAC deal)",
+DRJ@2004-11-18,DRJ,2005-05-31,DRC RESOURCES CORP F,NGD,2005-06-01,New Gold Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
+DSW@2005-06-29,DSW,2019-04-01,DSW Inc.,DBI,2019-04-02,Designer Brands Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
+DTHK@2004-01-02,DTHK,2004-05-03,DIGITALTHINK INC,ADSX,2004-05-04,APPLIED DIGITAL SOLUTIONS INC,false: cut (identity.IDENTITY_BREAKS),DigitalThink bought by Convergys; ADSX is Applied Digital
+EF@2004-01-02,EF,2006-10-25,EUROPE FUND INC,ACHN,2006-10-26,"Achillion Pharmaceuticals, Inc.",false: cut (identity.IDENTITY_BREAKS),Europe Fund (closed-end fund); ACHN is Achillion's IPO
+EGF@2005-10-27,EGF,2025-03-21,"Blackrock Enhanced Government Fund, Inc.",SVCC,2025-03-24,Stellar V Capital Corp. Class A Ordinary Shares,"false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",Blackrock Enhanced Government Fund; SVCC is Stellar V Capital (SPAC)
+ESMT@2021-09-23,ESMT,2024-01-25,"EngageSmart, Inc.",AVBP,2024-01-26,"ArriVent BioPharma, Inc. Common Stock","false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",EngageSmart taken private by Vista; AVBP is ArriVent's IPO
+EXTN@2015-11-04,EXTN,2022-10-12,Exterran Corporation,EFXT,2022-10-13,Enerflex Ltd.,"kept: same company (rename, merger into it, or SPAC deal)",
+FD@2004-01-02,FD,2007-05-31,FEDERATED DEPRTMNT STORES(NEW),M,2007-06-01,Macy's Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
+FTN@2004-01-02,FTN,2004-04-20,FIRST TENNESSEE NATIONAL CRP,FHN,2004-04-21,First Horizon Corporation,"kept: same company (rename, merger into it, or SPAC deal)",
+FXCM@2010-12-02,FXCM,2017-02-24,"FXCM, INC.",GLBR,2017-02-27,"Global Brokerage, Inc. Class A Common Stock","kept: same company (rename, merger into it, or SPAC deal)",
+GCP@2016-02-04,GCP,2022-09-26,GCP Applied Technologies Inc.,AMV,2022-09-27,"Atlis Motor Vehicles, Inc. Class A Common Stock",false: cut (identity.IDENTITY_BREAKS),GCP bought for cash by Saint-Gobain; continues as AMV
+GIG@2021-04-05,GIG,2021-12-07,"GigCapital4, Inc. Common stock",BBAI,2021-12-08,"BigBear.ai Holdings, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+GYI@2004-01-02,GYI,2008-07-02,GETTY IMAGES INC,LPS,2008-07-03,LENDER PROCESSING SERVICES INC,false: cut (identity.IDENTITY_BREAKS),Getty Images taken private; LPS is Lender Processing (spinoff)
+HANS@2004-01-02,HANS,2012-01-06,HANSEN NATURAL CORP,MNST,2012-01-09,Monster Beverage Corporation,"kept: same company (rename, merger into it, or SPAC deal)",
+HCCHW@2018-07-18,HCCHW,2020-12-09,HL Acquisitions Corp. Warrant,SGAM,2020-12-10,Seaport Global Acquisition Corp. Class A Common Stock,false: cut (identity.IDENTITY_BREAKS),HL Acquisitions warrants; SGAM is Seaport Global Acquisition
+HOC@2004-01-02,HFC,2022-03-14,HOLLYFRONTIER CORP,DINO,2022-03-15,HF Sinclair Corporation,"kept: same company (rename, merger into it, or SPAC deal)",
+HRS@2004-01-02,HRS,2019-06-28,Harris,LHX,2019-07-01,"L3Harris Technologies, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+HRT@2021-10-29,HRT,2024-06-27,HireRight Holdings Corporation,ALMS,2024-06-28,Alumis Inc. Common Stock,"false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",HireRight taken private; ALMS is Alumis' IPO
+HS@2004-01-02,HS,2004-03-16,HUGHES ELECTRONICS CORP(NEW),DTV,2004-03-17,DIRECTV COM STK (DE),"kept: same company (rename, merger into it, or SPAC deal)",
+HUGO@2004-01-02,IVN,2012-08-07,IVANHOE MINES LTD,TRQ,2012-08-08,Turquoise Hill Resources Ltd,"kept: same company (rename, merger into it, or SPAC deal)",
+IAAC@2004-01-02,IAAC,2010-12-14,INTL ASSET HOLDING CORP,INTL,2010-12-15,INTL FCStone Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
+IAAC@2004-01-02,INTL,2020-07-02,INTL FCStone Inc.,SNEX,2020-07-06,StoneX Group Inc. Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
+IFO@2004-06-17,IFO,2006-08-02,INFOSONICS CORPORATION,IFON,2006-08-03,Cool Holdings Inc. Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
+IIJIE@2004-01-02,IIJI,2019-04-18,Internet Initiative Japan Inc,SHLL,2019-04-22,Tortoise Acquisition Corp. Class A Common Stock,false: cut (identity.IDENTITY_BREAKS),IIJ ADR left Nasdaq; SHLL is Tortoise Acquisition's IPO
+IILG@2008-08-21,IILG,2016-10-14,INTERVAL LEISURE GROUP INC (DE),ILG,2016-10-17,"ILG, Inc Common Stock","kept: same company (rename, merger into it, or SPAC deal)",
+INXX@2010-08-11,INXX,2019-06-14,Columbia India Infrastructure ETF,FLNG,2019-06-17,FLEX LNG Ltd. Ordinary Shares,false: cut (identity.IDENTITY_BREAKS),Columbia India Infrastructure ETF closed; FLNG is FLEX LNG
+IOTN@2004-12-15,IOTN,2008-02-19,IONATRON INC,AERG,2008-02-20,"APPLIED ENERGETICS, INC","kept: same company (rename, merger into it, or SPAC deal)",
+IST@2004-01-02,IST,2004-12-17,ISPAT INTERNAT'L N.V.CL A,MT,2004-12-20,ArcelorMittal,"kept: same company (rename, merger into it, or SPAC deal)",
+KH@2010-08-11,KH,2012-10-31,CHINA KANGHUI HOLDINGS SPONSORED ADR (CYM),CNSI,2012-11-01,COMVERSE INC. COM,false: cut (identity.IDENTITY_BREAKS),China Kanghui bought by Medtronic; CNSI is Comverse Inc (spinoff)
+KMRT@2004-01-02,KMRT,2005-03-24,KMART HOLDINGS CORP NEW,SHLD,2005-03-28,Sears Holding Corporation,"kept: same company (rename, merger into it, or SPAC deal)",
+KRB@2004-01-02,KRB,2005-12-30,M B N A CORP,CBS,2006-01-03,CBS Corporation Class B,false: cut (identity.IDENTITY_BREAKS),MBNA bought by Bank of America; CBS is Viacom renamed
+LCC@2005-09-27,LCC,2013-12-06,US AIRWAYS GROUP INC.,AAL,2013-12-09,American Airlines Group Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
+LG@2004-01-02,LG,2016-04-28,THE LACLEDE GROUP INC (HOLDING,SR,2016-04-29,Spire Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
+LOAK@2020-05-28,DNMR,2024-12-30,"Danimer Scientific, Inc.",ONEG,2024-12-31,OneConstruction Group Limited Ordinary Shares,"false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",Danimer Scientific (bankrupt); ONEG is OneConstruction's IPO
+LUK@2004-01-02,LUK,2018-05-23,Leucadia National,PRSPw,2018-05-24,Perspecta Inc.,false: cut (identity.IDENTITY_BREAKS),Leucadia became Jefferies Financial (JEF); PRSPw is Perspecta w.i.
+MAGS@2004-01-02,MAGS,2021-09-29,Magal Security Systems Ltd,SNT,2021-09-30,Senstar Technologies Corporation Common Shares,"kept: same company (rename, merger into it, or SPAC deal)",
+MAMA@2004-01-12,MAMA,2007-06-20,MAMMA COM INC,CNIC,2007-06-21,COPERNIC INC NEW COM STK (CANADA),"kept: same company (rename, merger into it, or SPAC deal)",
+MDZ@2004-01-02,MDZ,2010-10-29,MDS INC,NDZ,2010-11-01,NORDION INC COM STK (CDA),"kept: same company (rename, merger into it, or SPAC deal)",
+MEL@2004-01-02,MEL,2007-06-29,MELLON FINANCIAL CORP,COV,2007-07-02,COVIDIEN PLC  COM SHS NEW (IRELAND),false: cut (identity.IDENTITY_BREAKS),Mellon merged into Bank of New York Mellon; COV is Covidien
+MHN@2004-01-02,MHN,2026-02-06,"BLACKROCK MUNIHOLDINGS NEW YORK QUALITY FUND, INC",ADAC,2026-02-09,American Drive Acquisition Company Class A Ordinary Shares,"false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",BlackRock MuniHoldings NY fund; ADAC is American Drive Acquisition
+MJES@2005-01-26,MJES,2005-04-08,MAJESCO HOLDINGS INC. NEW,COOL,2005-04-11,"PolarityTE, Inc. Common Stock","kept: same company (rename, merger into it, or SPAC deal)",
+MOTR@2010-06-18,MOTR,2013-04-09,MOTRICITY INC COM STK (DE),VLTC,2013-04-10,Voltari Corporation,"kept: same company (rename, merger into it, or SPAC deal)",
+MRBA@2004-01-02,MRBA,2004-07-14,MARIMBA INC,PFWD,2004-07-15,PHASE FORWARD INCORPORATED,false: cut (identity.IDENTITY_BREAKS),Marimba bought by BMC for cash; PFWD is Phase Forward's IPO
+MUI@2004-01-02,MUI,2025-02-14,"BlackRock Municipal Income Fund, Inc.",TIC,2025-02-18,"TIC Solutions, Inc","false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",BlackRock Municipal Income Fund; TIC is TIC Solutions
+NAHC@2005-04-21,NAHC,2008-07-31,NATIONAL ATLANTIC HOLDINGS CORP,HOLI,2008-08-01,"Hollsys Automation Technologies INTERNATIONAL, LTD. COMMON (British Virgin Island)",false: cut (identity.IDENTITY_BREAKS),National Atlantic bought by Palisades; HOLI is Hollysys
+NEXT@2006-03-22,NEXT,2008-01-24,NEXTEST SYSTEMS CORPORATION COM STK,IPCM,2008-01-25,IPC HEALTHCARE INC  COM  DTD,false: cut (identity.IDENTITY_BREAKS),Nextest bought by Teradyne; IPCM is IPC The Hospitalist's IPO
+NKBS@2004-01-02,NKBS,2006-10-13,"NEWTEK BUSINESS SERVICES, INC.",NEWT,2006-10-16,"NewtekOne, Inc. Common Stock","kept: same company (rename, merger into it, or SPAC deal)",
+NWY@2004-10-07,NWY,2018-11-19,New York & Co Inc,RTW,2018-11-20,"RTW Retailwinds, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+OLG@2004-01-02,OLG,2006-02-03,OFFSHORE LOGISTICS INC,BRS,2006-02-06,"Bristow Group, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+OMAM@2014-10-09,OMAM,2018-03-23,OM Asset Management plc,BSIG,2018-03-26,BrightSphere Investment Group Inc. Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
+OPWV@2004-01-02,OPWV,2012-05-08,OPENWAVE SYSTEMS INC NEW,UPIP,2012-05-09,UNWIRED PLANET INC NEW COM NEW (DE),"kept: same company (rename, merger into it, or SPAC deal)",
+OPWV@2004-01-02,UPIP,2016-06-16,UNWIRED PLANET INC NEW COM NEW (DE),GEC,2016-06-17,"Great Elm Capital Group, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+ORBC@2006-11-03,ORBC,2021-08-31,"ORBCOMM, Inc.",LWLG,2021-09-01,"Lightwave Logic, Inc. Common Stock",false: cut (identity.IDENTITY_BREAKS),ORBCOMM taken private by GI Partners; LWLG is Lightwave Logic
+OSG@2004-01-02,OSG,2024-07-09,Overseas Shipholding Group Inc.,SUNS,2024-07-10,"Sunrise Realty Trust, Inc. Common Stock","false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",Overseas Shipholding bought by Saltchuk; SUNS is Sunrise Realty (spinoff)
+OZRK@2004-01-02,OZRK,2018-07-13,Bank of the Ozarks Inc,OZK,2018-07-16,Bank OZK,"kept: same company (rename, merger into it, or SPAC deal)",
+POG@2004-01-02,AEZ,2010-12-17,AMERICAN OIL & GAS INC,AAC,2010-12-20,AUSTRALIA ACQUISTION CORP ORD SHS,false: cut (identity.IDENTITY_BREAKS),American Oil & Gas bought by Hess; AAC is Australia Acquisition
+POZN@2004-01-02,POZN,2016-02-05,POZEN INC,ARLZ,2016-02-08,Aralez Pharmaceuticals Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
+PQE@2004-01-02,PQE,2007-03-27,PROQUEST COMPANY,MEJ.U,2007-03-28,SANTA MONICA MEDIA CORPORATION UNITS  1 COM & 1 WT 3/27/2011,false: cut (identity.IDENTITY_BREAKS),ProQuest sold its businesses; MEJ.U is Santa Monica Media
+PRC@2006-08-29,PRC,2009-07-13,PETRO RESOURCES CORP,MHR,2009-07-14,MAGNUM HUNTER RESOURCES CORP (DEL),"kept: same company (rename, merger into it, or SPAC deal)",
+PVR@2004-01-02,PVR,2014-03-20,PVR PARTNERS L P COM UNIT REPTG LTD PARTNERSHIP INT,VSAR,2014-03-21,"Versartis, Inc.",false: cut (identity.IDENTITY_BREAKS),PVR Partners merged into Regency Energy; VSAR is Versartis' IPO
+PX@2004-01-02,PX,2018-10-30,Praxair Inc,LIN,2018-10-31,Linde plc Ordinary Share,"kept: same company (rename, merger into it, or SPAC deal)",
+RIMM@2004-01-02,RIMM,2013-02-01,RESEARCH IN MOTION LTD,BBRY,2013-02-04,BlackBerry Limited,"kept: same company (rename, merger into it, or SPAC deal)",
+RKT@2004-01-02,RKT,2015-07-01,ROCK-TENN COMPANY CL-A,WRK,2015-07-02,WestRock Company,"kept: same company (rename, merger into it, or SPAC deal)",
+RMAX@2013-10-02,RMAX,2026-08-24,"RE/MAX HOLDINGS, INC.",ADBT,2026-08-25,"Advasa Holdings, Inc. Common Stock","false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",RE/MAX; ADBT is Advasa Holdings
+RNT@2004-01-02,RNT,2009-04-17,AARON RENTS INC,AAN,2009-04-20,"The Aaron's Company, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+RRA@2004-01-02,RRA,2007-02-14,RAILAMERICA INC,OPXT,2007-02-15,"OPNEXT, INC. COM",false: cut (identity.IDENTITY_BREAKS),RailAmerica taken private by Fortress; OPXT is Opnext's IPO
+RRR@2004-01-02,RRR,2004-05-17,"ROTO-ROOTER,INC.",CHE,2004-05-18,Chemed Corporation,"kept: same company (rename, merger into it, or SPAC deal)",
+SCRM@2022-03-01,SCRM,2024-05-13,Screaming Eagle Acquisition Corp. Class A Ordinary Shares,LION,2024-05-14,Lionsgate Studios Corp.,"kept: same company (rename, merger into it, or SPAC deal)",
+SEO@2004-01-02,SEO,2007-12-28,"STORA ENSO OYJ, ADS(RP 1 SR R)",GFG,2007-12-31,GUARANTY FINANCIAL GROUP INC.,false: cut (identity.IDENTITY_BREAKS),Stora Enso ADR delisted; GFG is Guaranty Financial (spinoff)
+SNS@2004-01-02,SNS,2010-04-08,THE STEAK N SHAKE CO NEW COM STK (DE),BH,2010-04-09,Biglari Holdings Inc. Class B Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
+SSW@2005-08-09,SSW,2020-02-27,Seaspan Corporation,ATCO,2020-02-28,Atlas Corp.,"kept: same company (rename, merger into it, or SPAC deal)",
+STAR@2004-01-02,STAR,2006-12-13,LONE STAR STEAKHOUSE SALOON,SEw,2006-12-14,SPECTRA ENERGY CORP COM W.I.,false: cut (identity.IDENTITY_BREAKS),Lone Star Steakhouse taken private; SEw is Spectra Energy w.i.
+STSI@2004-01-02,STSI,2014-06-03,STAR SCIENTIFIC INC,RCPI,2014-06-04,ROCK CREEK PHARMACEUTICALS INC COM STK (DE),"kept: same company (rename, merger into it, or SPAC deal)",
+SUSQ@2004-01-02,SUSQ,2015-07-31,SUSQUEHANNA BANCSHARES INC,BNED,2015-08-03,"Barnes & Noble Education, Inc",false: cut (identity.IDENTITY_BREAKS),Susquehanna bought by BB&T; BNED is Barnes & Noble Education
+SYMC@2004-01-02,SYMC,2019-11-04,Symantec Corp,NLOK,2019-11-05,NortonLifeLock Inc. Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
+SZYM@2011-05-27,SZYM,2016-05-10,SOLAZYME INC COM STK (DE),TVIA,2016-05-11,"TerraVia Holdings, Inc. Common Stock","kept: same company (rename, merger into it, or SPAC deal)",
+TARO@2004-01-02,TARO,2006-12-13,TARO PHARMACEUTICAL INDS LTD,OMPI,2006-12-14,"OBAGI MEDICAL PRODUCTS, INC. COM",false: cut (identity.IDENTITY_BREAKS),Taro left Nasdaq; OMPI is Obagi Medical's IPO
+TASR@2004-01-02,TASR,2017-04-05,Taser International Inc,AAXN,2017-04-06,"Axon Enterprise, Inc. Common Stock","kept: same company (rename, merger into it, or SPAC deal)",
+TINY@2004-01-02,TINY,2017-03-24,Harris & Harris Group Inc,TURN,2017-03-27,180 Degree Capital Corp.,"kept: same company (rename, merger into it, or SPAC deal)",
+TOH@2007-10-08,TOH,2009-09-25,"HICKS ACQUISITION COMPANY I, INC COM STK",REN,2009-09-28,Resolute Energy Corporaton,"kept: same company (rename, merger into it, or SPAC deal)",
+TOO@2004-01-02,TWB,2009-11-25,"TWEEN BRANDS, INC. COM",CXDC,2009-11-27,China XD Plastics Company Limited,false: cut (identity.IDENTITY_BREAKS),Tween Brands bought by Dress Barn; CXDC is China XD Plastics
+TRGL@2004-01-02,TRGL,2012-02-21,TOREADOR RESOURCES CORP,ZAZA,2012-02-22,ZAZA ENERGY CORP COM NEW,"kept: same company (rename, merger into it, or SPAC deal)",
+TSRA@2004-01-02,TSRA,2017-02-22,Tessera Holding Corporation Common Stock,XPER,2017-02-23,Xperi Inc,"kept: same company (rename, merger into it, or SPAC deal)",
+UCO@2004-01-02,UCO,2007-08-20,"UNIVERSAL COMPRESSION HLDS,INC",EXH,2007-08-21,"EXTERRAN HOLDINGS, INC","kept: same company (rename, merger into it, or SPAC deal)",
+UDNT@2011-05-24,UDNT,2015-02-24,DEUTSCHE BK AG LONDON BRH    POWERSHARES DB 3X SHORT USD,BLBD,2015-02-25,Blue Bird Corporation Common Stock,false: cut (identity.IDENTITY_BREAKS),Deutsche Bank note; BLBD is Blue Bird (via Hennessy Capital)
+UMPQP@2010-02-08,UMPQP,2010-04-21,UMPQUA HOLDINGS CORP DEP SHS (OR),SPSC,2010-04-22,"SPS Commerce, Inc.",false: cut (identity.IDENTITY_BREAKS),Umpqua depositary shares; SPSC is SPS Commerce's IPO
+VANS@2004-01-02,VANS,2004-06-30,VANS INC,WCG,2004-07-01,"Wellcare Health Plans, Inc.",false: cut (identity.IDENTITY_BREAKS),Vans bought by VF for cash; WCG is WellCare's IPO
+VCLK@2004-01-02,VCLK,2014-02-04,VALUECLICK INC,CNVR,2014-02-05,CONVERSANT INC  COM STK (DE),"kept: same company (rename, merger into it, or SPAC deal)",
+VNTV@2012-03-22,VNTV,2018-01-12,Vantiv Inc,WP,2018-01-16,"Worldpay, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+VPCC@2021-04-26,VPCC,2022-01-05,"VPC Impact Acquisition Holdings III, Inc.",DAVE,2022-01-06,Dave Inc. Class A Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
+VRX@2004-01-02,VRX,2018-07-13,Valeant Pharmaceuticals Intl,BHC,2018-07-16,Bausch Health Companies Inc,"kept: same company (rename, merger into it, or SPAC deal)",
+VSBN@2007-03-16,VSBN,2013-12-20,VSB BANCORP INC (NY),TGLS,2013-12-23,Tecnoglass Holdings Inc.,false: cut (identity.IDENTITY_BREAKS),VSB Bancorp; TGLS is Tecnoglass (via Andina Acquisition)
+WAG@2004-01-02,WAG,2014-12-30,WALGREEN COMPANY,WBA,2014-12-31,"Walgreens Boots Alliance, Inc","kept: same company (rename, merger into it, or SPAC deal)",
+WLAC@2024-12-30,WLAC,2026-05-08,Willow Lane Acquisition Corp. Class A Ordinary Shares,BRUN,2026-05-11,Boost Run Inc. Class A Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
+WPS@2004-01-02,WPS,2007-02-21,WPS RESOURCES CORP(HLDING CO),TEG,2007-02-22,INTEGRYS ENERGY GROUP INC COM (USA),"kept: same company (rename, merger into it, or SPAC deal)",
+WPSC@2004-01-02,WPSC,2007-11-27,WHEELING PITTS CORP NEW,ESMK,2007-11-28,ESMARK INC COM STK (DE),"kept: same company (rename, merger into it, or SPAC deal)",
+WPTE@2004-08-10,WPTE,2009-11-06,WPT ENTERPRISES INC,ANTF,2009-11-09,ANTE4 INC COM STK (DE),"kept: same company (rename, merger into it, or SPAC deal)",
+WR@2004-01-02,WR,2018-06-04,Westar Energy Inc,EVRG,2018-06-05,"Evergy, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+WWE@2004-01-02,WWE,2023-09-11,World Wrestling Entertainment,TKO,2023-09-12,"TKO Group Holdings, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
+XTXI@2004-01-13,XTXI,2014-03-07,CROSSTEX ENERGY INC,ENLC,2014-03-10,"ENLINK MIDSTREAM, LLC","kept: same company (rename, merger into it, or SPAC deal)",
+YELL@2004-01-02,YRCW,2021-02-05,"YRC Worldwide, Inc.",YELL,2021-02-08,Yellow Corporation Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
+YHOO@2004-01-02,YHOO,2017-06-16,Yahoo Inc,AABA,2017-06-19,Altaba Inc. Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
+YMAB@2018-09-21,YMAB,2025-09-15,"Y-mAbs Therapeutics, Inc. Common Stock",CHOW,2025-09-16,ChowChow Cloud International Holdings Limited,"false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",Y-mAbs bought by SERB; CHOW is ChowChow Cloud
+YSI@2004-10-22,YSI,2011-09-16,U-STORE-IT TRUST COM STK,CUBE,2011-09-19,CubeSmart,"kept: same company (rename, merger into it, or SPAC deal)",
+ZAGG@2009-11-10,ZAGG,2021-02-22,ZAGG Inc Common Stock (Delaware),NVOS,2021-02-23,"Novo Integrated Sciences, Inc. Common Stock",false: cut (identity.IDENTITY_BREAKS),ZAGG taken private; NVOS is Novo Integrated Sciences
+ZONA@2004-01-02,ZONA,2006-05-03,ZONAGEN INC,RPRX,2006-05-04,REPROS THERAPEUTICS INC COM STK,"kept: same company (rename, merger into it, or SPAC deal)",
