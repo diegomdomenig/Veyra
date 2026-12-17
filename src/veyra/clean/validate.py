@@ -6,7 +6,9 @@
    Massive disagree on (expected where we derived or inferred a factor Massive lacks).
 2. Dividends: our cumulative dividend factor against the ``historical_adjustment_factor`` on
    each Massive dividend record (the product of (1 - D/prev_close) over that dividend and all
-   later ones).
+   later ones). And the other way round: Massive dividend records in any currency that the
+   clean layer did not book (``dividends_without_bar``), which the factor comparison cannot
+   see because it only looks at days we booked.
 """
 
 from __future__ import annotations
@@ -26,6 +28,8 @@ from veyra.massive import MassiveClient
 log = logging.getLogger(__name__)
 
 MUST_INCLUDE = ["AAPL", "NVDA", "TSLA", "GE", "MSFT", "AMZN", "XOM", "JPM", "KO", "WMT"]
+# Ordinary shares whose dividends Massive records partly in CAD or CHF (converted to USD).
+MUST_INCLUDE += ["RY", "TD", "ENB", "CNI", "LOGI"]
 
 
 def sample_securities(n: int = 40, seed: int = 7) -> pl.DataFrame:
@@ -109,7 +113,7 @@ def write_report(n: int = 40) -> Path:
     from veyra.qa.report import md_table
 
     splits = check_splits(n).sort("n_steps", descending=True)
-    divs = check_dividends(n)
+    divs, missing = check_dividends(n)
     path = config.REPORTS_DIR / "validation.md"
     exact = splits.filter(pl.col("n_steps") == 0).height
     text = (
@@ -123,22 +127,60 @@ def write_report(n: int = 40) -> Path:
         + md_table(splits.drop("security_id"))
         + "\n## Dividends: our cumulative factor vs Massive `historical_adjustment_factor`\n\n"
         f"Median deviation across securities: {divs['median_abs_dev'].median():.2e} (log). "
-        "Max deviations come from individual records (e.g. special dividends).\n\n" + md_table(divs)
+        "Max deviations come from individual records (e.g. special dividends). "
+        "`n_without_bar`: Massive records (any currency) whose bar has no dividend.\n\n"
+        + md_table(divs)
+        + "\n## Dividends: Massive records with no dividend on their bar\n\n"
+        f"**{missing.height}** records; by currency: "
+        + ", ".join(f"{c}: {k}" for c, k in missing.group_by("currency").len().sort("len").rows())
+        + "\n\n"
+        + md_table(missing.head(100))
     )
     path.write_text(text, encoding="utf-8")
     return path
 
 
-def check_dividends(n: int = 40) -> pl.DataFrame:
-    """Compare our cumulative dividend factor with Massive's per-dividend factor."""
-    sample = sample_securities(n)
-    d = pl.read_parquet(
-        bulk.path_for("dividends"),
-        columns=["ticker", "ex_dividend_date", "cash_amount", "historical_adjustment_factor"],
-    ).filter(
-        pl.col("ticker").is_in(sample["ticker"].implode())
-        & pl.col("historical_adjustment_factor").is_not_null()
+def dividends_without_bar(records: pl.DataFrame, bars: pl.DataFrame) -> pl.DataFrame:
+    """Massive dividend records the clean layer did not book: the ticker has a bar within
+    ASOF_DAYS on or after the ex-date (as ``prices`` matches them) and that bar carries no
+    dividend. Records whose ticker has no bar near the date (a foreign or OTC line) are not
+    ours to book and are left out. ``records``: ticker, ex_date, cash_amount, currency;
+    ``bars``: ticker, date, dividend."""
+    keys = bars.select("ticker", pl.col("date").alias("bar_date"), "dividend").sort("bar_date")
+    return (
+        records.sort("ex_date")
+        .join_asof(
+            keys,
+            left_on="ex_date",
+            right_on="bar_date",
+            by="ticker",
+            strategy="forward",
+            tolerance=f"{prices.ASOF_DAYS}d",
+            check_sortedness=False,
+        )
+        .filter(pl.col("bar_date").is_not_null() & (pl.col("dividend").fill_null(0.0) <= 0))
+        .sort("ticker", "ex_date")
     )
+
+
+def check_dividends(n: int = 40) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Compare our cumulative dividend factor with Massive's per-dividend factor, and list
+    Massive records (any currency) with no dividend on their bar. Returns (per-ticker
+    summary, records without a dividend bar)."""
+    sample = sample_securities(n)
+    raw = (
+        pl.scan_parquet(bulk.path_for("dividends"))
+        .filter(pl.col("ticker").is_in(sample["ticker"].implode()))
+        .select(
+            "ticker",
+            pl.col("ex_dividend_date").str.to_date(strict=False).alias("ex_date"),
+            "cash_amount",
+            "currency",
+            "historical_adjustment_factor",
+        )
+        .collect()
+    )
+    d = raw.filter(pl.col("historical_adjustment_factor").is_not_null())
     bars = (
         prices.scan()
         .filter(pl.col("security_id").is_in(sample["security_id"].implode()))
@@ -155,18 +197,26 @@ def check_dividends(n: int = 40) -> pl.DataFrame:
         pl.col("f").reverse().cum_prod().reverse().over("security_id").alias("our_factor")
     ).select("ticker", "date", "our_factor")
     j = (
-        d.with_columns(pl.col("ex_dividend_date").str.to_date().alias("date"))
+        d.rename({"ex_date": "date"})
         .join(ours, on=["ticker", "date"], how="inner")
         .with_columns(
             (pl.col("our_factor") / pl.col("historical_adjustment_factor")).log().alias("lr")
         )
     )
-    return (
+    # The join above only sees days we booked; this anti-join shows the records we did not.
+    missing = dividends_without_bar(raw.drop("historical_adjustment_factor"), bars)
+    n_records = raw.group_by("ticker").agg(pl.len().alias("n_records"))
+    n_missing = missing.group_by("ticker").agg(pl.len().alias("n_without_bar"))
+    summary = (
         j.group_by("ticker")
         .agg(
             pl.len().alias("n_dividends"),
             pl.col("lr").abs().median().alias("median_abs_dev"),
             pl.col("lr").abs().max().alias("max_abs_dev"),
         )
-        .sort("max_abs_dev", descending=True)
+        .join(n_records, on="ticker", how="full", coalesce=True)
+        .join(n_missing, on="ticker", how="left")
+        .with_columns(pl.col("n_without_bar").fill_null(0))
+        .sort("n_without_bar", "max_abs_dev", descending=True, nulls_last=True)
     )
+    return summary, missing
