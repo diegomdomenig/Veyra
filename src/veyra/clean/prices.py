@@ -18,6 +18,22 @@ For each bar (security, date):
 - ``ret_suspect`` flags moves beyond 5x either way that no corporate action explains: real
   (biotech, meme spikes, collapses) or an unrecorded share exchange (bankruptcy emergence).
   Downstream code should not hold positions across them.
+- ``ret_unknown``: the bar exists but its return cannot be valued, so ``ret`` and
+  ``ret_price`` are null (NaN in the panel) instead of a fake move: a corporate action whose
+  other legs we have no price for (a reverse split with a spinoff or cash, a share exchange),
+  or an identity break (``identity_break``, see ``identity.IDENTITY_BREAKS``).
+
+Split records are checked against the raw prices (audit of 2026-12-16, ``_validate_splits``):
+a record dated a few bars away from the price change it describes is moved to that bar (BMI
+2016-09-15, a 2:1 split one bar early; HEI 2018-01-02, a 5:4 split 11 bars early); a forward
+split on a day the price did not move is dropped (Weight Watchers carrying Willis Towers
+Watson's 0.3775 exchange factor is dropped by hand); and any bar with a split factor whose
+return is still beyond +-25% is ``ret_unknown``, unless the factor was checked by hand
+(``SPLIT_OVERRIDES``, ``MANUAL_FACTORS``). Before the fix, 44 of the 1,070 split days on
+top-2000 member sessions in 2004-2023 had a return beyond 10% and 24 beyond 30%, none flagged;
+after it, 8 of 1,062 are beyond 10% (each checked as a real move) and none beyond 30%
+(``ret_unknown`` instead), and every changed split day is reviewed one by one
+(``scratchpad/fix_data/split_review.csv`` of the fix; listed in the commit).
 
 Raw dollar volume (``dollar_volume = vwap * volume``) needs no adjustment.
 Layout: ``data/clean/bars/YYYY/part-N.parquet``; read with ``scan()``.
@@ -58,6 +74,17 @@ SPLIT_REJECT_WITHOUT = math.log(1.5)  # ... on a day that is normal (<1.5x) with
 AUCTION_FIX = math.log(1.01)  # daily close this far from the closing-auction print is replaced
 AUCTION_FROM_YEAR = 2010  # auction prints are identified on >99% of sessions from 2010
 SUSPECT = math.log(5.0)  # unexplained moves beyond 5x either way are flagged ret_suspect
+# Split-record checks (``_validate_splits``). A Massive factor that leaves the day's move
+# beyond SPLIT_CHECK is looked for on a nearby bar (MOVE_BACK bars before to MOVE_AHEAD after)
+# whose raw move it cancels to within MOVE_TOL, that bar's raw move being at least MOVE_MIN;
+# failing that, a forward split on a day whose raw move is under FLAT is dropped. Any bar with
+# a split factor whose return is still beyond CA_MOVE gets ``ret_unknown``.
+SPLIT_CHECK = math.log(1.2)
+CA_MOVE = math.log(1.25)
+FLAT = math.log(1.15)
+MOVE_TOL = math.log(1.03)
+MOVE_MIN = math.log(1.1)
+MOVE_BACK, MOVE_AHEAD = 3, 15
 
 # Corporate actions that neither Massive nor the derived spinoff factors record, checked by hand
 # against our own prices. ``factor`` multiplies the bar's split factor (new shares per old, a
@@ -80,6 +107,102 @@ def manual_factors() -> pl.DataFrame:
             "bar_date": [date.fromisoformat(r[1]) for r in MANUAL_FACTORS],
             "k_derived": [float(r[2]) for r in MANUAL_FACTORS],
         }
+    )
+
+
+# The bar's whole split factor, replacing Massive's record and any derived factor, where the
+# right one is clear from our own prices (audit of 2026-12-16). 1.0 drops a wrong record.
+# Exempt from ``_validate_splits``. (security_id, bar date, factor, note).
+SPLIT_OVERRIDES: tuple[tuple[str, str, float, str], ...] = (
+    ("JNS@2004-01-02", "2017-05-30", 0.4719,
+     "Janus into Janus Henderson, 0.4719 JHG per JNS (30.60 * 0.4719 / 14.17: +1.9%); Massive "
+     "has 0.1, Henderson's own 10:1 consolidation"),
+    ("WTW@2004-01-02", "2016-01-05", 1.0,
+     "Weight Watchers carries Willis Towers Watson's 0.3775 exchange factor; price flat"),
+    ("AIG@2004-01-02", "2011-01-20", 1 + 0.533933 * 15.77 / 43.18,
+     "0.533933 warrants per share (Massive's ratio, booked as shares) at the AIG.WS close"),
+    ("LVNTA@2012-08-10", "2020-09-15", 1 + 0.03 * 99.90 / 6.16,
+     "Qurate: 0.03 QRTEP preferred per share (closed 99.90) besides the $1.50 cash; Massive "
+     "books the preferred as shares"),
+    ("FMC@2004-01-02", "2008-08-04", 1.0,
+     "the JBT spinoff factor belongs to FMC Technologies (FTI), not FMC Corp"),
+    ("CGI@2004-01-02", "2006-06-12", 2.0, "2:1 split missing (open 30.48 against 60.81)"),
+    ("HANS@2004-01-02", "2006-07-10", 4.0, "4:1 split missing (open 50.26 against 203.80)"),
+    ("IVGN@2004-01-02", "2008-05-28", 2.0, "2:1 split missing (open 46.02 against 91.63)"),
+)  # fmt: skip
+
+# Bars whose return cannot be valued from our data: a corporate action that is in no record
+# (a spinoff, a share exchange, a cash leg) moved the price by more than 2x on a member
+# session. ``ret`` is null there instead of a fake move. Split days need no entry: the
+# ``CA_MOVE`` rule catches them. Identity breaks are in ``identity.IDENTITY_BREAKS``.
+# (security_id, bar date, note).
+UNVALUED_ACTIONS: tuple[tuple[str, str, str], ...] = (
+    ("NTLI@2004-01-02", "2006-03-06", "NTL into Telewest, renamed NTL; share exchange"),
+    ("TYC@2004-01-02", "2007-07-02", "Covidien and TE spinoffs with a 1-for-4 reverse split"),
+    ("NCR@2004-01-02", "2007-10-01", "Teradata spinoff"),
+    ("SNV@2004-01-02", "2008-01-02", "TSYS spinoff"),
+    ("L@2004-01-02", "2008-03-04", "Liberty Capital split into Capital and Entertainment"),
+    ("SSP@2004-01-02", "2008-07-01", "Scripps Networks spinoff with a 1-for-3 reverse split"),
+    ("DISCA@2005-07-21", "2008-09-18", "Discovery Holding into Discovery Communications"),
+    ("CY@2004-01-02", "2008-09-30", "SunPower class B shares distributed"),
+    ("WEN@2004-01-02", "2008-09-30", "Wendy's into Triarc, which took the WEN ticker"),
+    ("VRX@2004-01-02", "2010-09-28", "Valeant into Biovail, shares plus a special dividend"),
+    ("CFFN@2004-01-02", "2010-12-22", "Capitol Federal second-step conversion, share exchange"),
+    ("NC@2004-01-02", "2012-10-01", "Hyster-Yale spinoff"),
+    ("ABT@2004-01-02", "2013-01-02", "AbbVie spinoff"),
+    ("ISBC@2005-10-12", "2014-05-08", "Investors Bancorp second-step conversion"),
+    ("LMC.B@2004-01-02", "2014-07-24", "Liberty Media: two Series C shares per share"),
+    ("PWN@2004-01-02", "2014-11-13", "Cash America: Enova spinoff"),
+    ("HLSS@2012-02-29", "2015-04-28", "liquidating cash distribution"),
+    ("NI@2004-01-02", "2015-07-02", "Columbia Pipeline spinoff"),
+    ("CSC@2004-01-02", "2015-11-30", "CSRA spinoff and special dividend"),
+    ("LMC.B@2004-01-02", "2016-04-18", "Liberty Media recapitalised into tracking stocks"),
+    ("LMCK@2014-07-24", "2016-04-18", "Liberty Media recapitalised into tracking stocks"),
+    ("IHS@2005-11-11", "2016-07-13", "IHS into Markit (IHS Markit), share exchange"),
+    ("BHI@2004-01-02", "2017-07-05", "Baker Hughes into BHGE plus a special dividend"),
+    ("WYNw@2006-07-19", "2018-06-01", "Wyndham Hotels spinoff"),
+    ("KAR@2009-12-11", "2019-06-28", "IAA spinoff"),
+    ("YHOO@2004-01-02", "2019-09-24", "Altaba liquidating distribution"),
+    ("MIC@2004-12-16", "2021-10-08", "special dividend after the Atlantic Aviation sale"),
+    ("CADE@2017-04-13", "2021-10-29", "Cadence into BancorpSouth, which took name and ticker"),
+    # Split days in the 10-25% band, below the CA_MOVE rule, judged by hand.
+    ("NRF@2004-10-26", "2015-11-02", "NorthStar Europe spinoff with a 1-for-2 reverse split"),
+    ("XRX@2004-01-02", "2017-01-03", "Conduent spinoff; Massive's 1.518 is not the CNDT value"),
+    ("OSTK@2004-01-02", "2020-02-21", "Series A-1 preferred dividend, not traded on our tape"),
+    ("PTIE@2004-01-02", "2023-12-21", "Cassava warrant dividend, booked by Massive as shares"),
+)  # fmt: skip
+
+
+def _flag_table(rows, flag: str) -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "security_id": [r[0] for r in rows],
+            "date": [date.fromisoformat(r[1]) for r in rows],
+            flag: [True] * len(rows),
+        },
+        schema={"security_id": pl.String, "date": pl.Date, flag: pl.Boolean},
+    )
+
+
+def split_overrides() -> pl.DataFrame:
+    """``SPLIT_OVERRIDES`` as (security_id, date, k_override)."""
+    return pl.DataFrame(
+        {
+            "security_id": [r[0] for r in SPLIT_OVERRIDES],
+            "date": [date.fromisoformat(r[1]) for r in SPLIT_OVERRIDES],
+            "k_override": [float(r[2]) for r in SPLIT_OVERRIDES],
+        },
+        schema={"security_id": pl.String, "date": pl.Date, "k_override": pl.Float64},
+    )
+
+
+def unvalued_actions() -> pl.DataFrame:
+    """``UNVALUED_ACTIONS`` and ``identity.IDENTITY_BREAKS`` as (security_id, date,
+    _unvalued, _identity_break)."""
+    a = _flag_table(UNVALUED_ACTIONS, "_unvalued")
+    b = _flag_table(identity.IDENTITY_BREAKS, "_identity_break")
+    return a.join(b, on=["security_id", "date"], how="full", coalesce=True).with_columns(
+        pl.col("_unvalued").fill_null(False), pl.col("_identity_break").fill_null(False)
     )
 
 
@@ -294,12 +417,16 @@ def build() -> dict[str, int]:
     divs, d_stats = load_dividend_events(bars, tmap)
     auctions = _auction_closes()
     derived = pl.read_parquet(identity.ADJUSTMENTS_PATH).select(
-        "security_id", pl.col("date").alias("bar_date"), pl.col("factor").alias("k_derived")
+        "security_id",
+        pl.col("date").alias("bar_date"),
+        pl.col("factor").alias("k_derived"),
+        pl.lit(1.0).alias("k_manual"),
     )
+    manual = manual_factors().with_columns(pl.col("k_derived").alias("k_manual"))
     derived = (
-        pl.concat([derived, manual_factors()], how="vertical_relaxed")
+        pl.concat([derived, manual], how="vertical_relaxed")
         .group_by("security_id", "bar_date")
-        .agg(pl.col("k_derived").product())
+        .agg(pl.col("k_derived").product(), pl.col("k_manual").product())
     )
 
     parts = bars.with_columns(
@@ -312,17 +439,28 @@ def build() -> dict[str, int]:
         old.unlink()
     stats: dict[str, int] = {**s_stats, **d_stats}
     event_logs = []
+    overrides, unvalued = split_overrides(), unvalued_actions()
     while parts:
         i = N_PARTITIONS - len(parts)
         part = parts.pop()
         log.info("prices: partition %d/%d (%d bars)", i + 1, N_PARTITIONS, part.height)
-        df = _process(part, split_cands, divs, derived, auctions)
+        df = _process(part, split_cands, divs, derived, auctions, overrides, unvalued)
         _write(df, part_no=i)
         event_logs.append(_event_log(df))
         for k, v in _stats(df).items():
             stats[k] = stats.get(k, 0) + v
         del df, part
     write_parquet_atomic(pl.concat(event_logs).sort("date"), EVENTS_PATH)
+    ev = pl.read_parquet(EVENTS_PATH, columns=["security_id", "date"])
+    for name, rows in (
+        ("split_overrides", SPLIT_OVERRIDES),
+        ("unvalued_actions", UNVALUED_ACTIONS),
+        ("identity_breaks", identity.IDENTITY_BREAKS),
+    ):
+        miss = _flag_table(rows, "_x").join(ev, on=["security_id", "date"], how="anti")
+        stats[f"{name}_without_bar"] = miss.height
+        if miss.height:
+            log.warning("prices: %s without a bar: %s", name, miss.rows())
     log.info("prices: %s", stats)
     return stats
 
@@ -333,6 +471,10 @@ def _stats(df: pl.DataFrame) -> dict[str, int]:
         "securities": df["security_id"].n_unique(),
         "massive_split_days": df.filter(pl.col("k_api") != 1).height,
         "massive_splits_rejected": df.filter(pl.col("split_rejected")).height,
+        "massive_splits_moved": df.filter(pl.col("split_moved")).height,
+        "split_overrides": df.filter(pl.col("split_override")).height,
+        "ret_unknown": df.filter(pl.col("ret_unknown")).height,
+        "identity_breaks": df.filter(pl.col("identity_break")).height,
         "ret_suspect": df.filter(pl.col("ret_suspect")).height,
         "derived_spinoff_days": df.filter(pl.col("k_derived") != 1).height,
         "inferred_splits": df.filter(pl.col("split_inferred")).height,
@@ -349,7 +491,13 @@ def _process(
     divs: pl.DataFrame,
     derived: pl.DataFrame,
     auctions: pl.DataFrame | None = None,
+    overrides: pl.DataFrame | None = None,
+    unvalued: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
+    if overrides is None:
+        overrides = split_overrides().clear()
+    if unvalued is None:
+        unvalued = unvalued_actions().clear()
     df = (
         bars.join(
             split_cands.rename({"bar_date": "date", "k": "k_cands"}),
@@ -357,11 +505,18 @@ def _process(
             how="left",
         )
         .join(divs.rename({"bar_date": "date"}), on=["security_id", "date"], how="left")
-        .join(derived.rename({"bar_date": "date"}), on=["security_id", "date"], how="left")
+        .join(
+            (
+                derived if "k_manual" in derived.columns else derived.with_columns(k_manual=1.0)
+            ).rename({"bar_date": "date"}),
+            on=["security_id", "date"],
+            how="left",
+        )
         .sort("security_id", "date")
         .with_columns(
             pl.col("dividend").fill_null(0.0),
             pl.col("k_derived").fill_null(1.0),
+            pl.col("k_manual").fill_null(1.0),
             pl.col("close").shift(1).over("security_id").alias("prev_close"),
         )
     )
@@ -408,9 +563,24 @@ def _process(
         .with_columns(
             pl.when(pl.col("split_rejected")).then(1.0).otherwise(pl.col("k_api")).alias("k_api")
         )
-        .with_columns((pl.col("k_api") * pl.col("k_derived")).alias("k"))
         .drop("k_cands")
     )
+    # Hand-checked factors replace the bar's whole factor and skip the checks below.
+    df = (
+        df.join(overrides, on=["security_id", "date"], how="left")
+        .with_columns(pl.col("k_override").is_not_null().alias("split_override"))
+        .with_columns(
+            pl.coalesce("k_override", "k_api").alias("k_api"),
+            pl.when(pl.col("split_override"))
+            .then(1.0)
+            .otherwise(pl.col("k_derived"))
+            .alias("k_derived"),
+        )
+        .drop("k_override")
+        .sort("security_id", "date")
+    )
+    df = _validate_splits(df)
+    df = df.with_columns((pl.col("k_api") * pl.col("k_derived")).alias("k"))
 
     # 2) Bad closes, judged on split-adjusted moves around each bar.
     df = _repair_bad_closes(df)
@@ -439,16 +609,32 @@ def _process(
         .alias("dividend")
     )
 
-    # 5) Returns.
+    # 5) Returns. A bar whose return cannot be valued gets none (``ret_unknown``): a split day
+    #    still moving beyond CA_MOVE after the checks (a reverse split with an unrecorded
+    #    spinoff or cash leg), unless its factor was checked by hand, and the listed actions
+    #    and identity breaks.
+    ret = (pl.col("close_clean") * pl.col("split_factor") + pl.col("dividend")) / pl.col(
+        "prev_clean"
+    ) - 1
+    hand_checked = pl.col("split_override") | (pl.col("k_manual") != 1)
+    ca_unknown = (
+        (pl.col("split_factor") != 1) & ~hand_checked & ((1 + ret).log().abs() > CA_MOVE)
+    ).fill_null(False)
+    df = (
+        df.join(unvalued, on=["security_id", "date"], how="left")
+        .with_columns(
+            pl.col("_identity_break").fill_null(False).alias("identity_break"),
+            (ca_unknown | pl.col("_unvalued").fill_null(False)).alias("_unk"),
+        )
+        .with_columns((pl.col("_unk") | pl.col("identity_break")).alias("ret_unknown"))
+        .drop("_unvalued", "_identity_break", "_unk")
+        .sort("security_id", "date")
+    )
     df = df.with_columns(
-        (
-            (pl.col("close_clean") * pl.col("split_factor") + pl.col("dividend"))
-            / pl.col("prev_clean")
-            - 1
-        ).alias("ret"),
-        (pl.col("close_clean") * pl.col("split_factor") / pl.col("prev_clean") - 1).alias(
-            "ret_price"
-        ),
+        pl.when(~pl.col("ret_unknown")).then(ret).alias("ret"),
+        pl.when(~pl.col("ret_unknown"))
+        .then(pl.col("close_clean") * pl.col("split_factor") / pl.col("prev_clean") - 1)
+        .alias("ret_price"),
         (pl.col("date") - pl.col("date").shift(1).over("security_id"))
         .dt.total_days()
         .alias("gap_cal_days"),
@@ -462,6 +648,60 @@ def _process(
         pl.col("split_factor").cum_prod().over("security_id").alias("split_cum"),
     )
     return df
+
+
+def _validate_splits(df: pl.DataFrame) -> pl.DataFrame:
+    """Check Massive split factors (``k_api``) against the raw closes. ``df`` is sorted by
+    security and date. For a factor that leaves the day's move beyond SPLIT_CHECK:
+
+    1. Misdated record: a bar from MOVE_BACK before to MOVE_AHEAD after, of the same security
+       and with no factor of its own, whose raw move is at least MOVE_MIN and which the factor
+       cancels to within MOVE_TOL takes the factor (the nearest such bar; ``split_moved``).
+       BMI 2016-09-15 (2:1 one bar early, +102% then -50%), HEI 2018-01-02 (5:4, 11 bars early).
+    2. Otherwise a forward split (factor > 1) on a day whose raw move is under FLAT is dropped
+       (``split_rejected``): new shares always move the price.
+    3. Otherwise the factor stays and the return is left to the CA_MOVE rule in ``_process``
+       (``ret_unknown``): a reverse split with a spinoff or cash leg that no record values.
+
+    Rows with ``split_override`` are left alone."""
+    n = df.height
+    if n == 0:
+        return df.with_columns(pl.lit(False).alias("split_moved"))
+    sec = df["security_id"].to_numpy()
+    close = df["close"].cast(pl.Float64).to_numpy()
+    prev = df["prev_close"].cast(pl.Float64).to_numpy()
+    k = df["k_api"].to_numpy().copy()
+    kd = df["k_derived"].to_numpy()
+    override = df["split_override"].to_numpy()
+    rejected = df["split_rejected"].to_numpy().copy()
+    moved = [False] * n
+    with_k = df.select(pl.arg_where((pl.col("k_api") != 1) & ~pl.col("split_override"))).to_series()
+
+    def lr(i: int, f: float = 1.0) -> float:
+        c, p = close[i], prev[i]
+        return math.log(c * f / p) if c and p and c > 0 and p > 0 else math.nan
+
+    for i in with_k.to_list():
+        f = k[i]
+        if not abs(lr(i, f)) > SPLIT_CHECK:  # explained (or no previous close)
+            continue
+        best = None
+        for j in range(max(0, i - MOVE_BACK), min(n, i + MOVE_AHEAD + 1)):
+            if j == i or sec[j] != sec[i] or k[j] != 1 or kd[j] != 1 or override[j]:
+                continue
+            fits = abs(lr(j)) >= MOVE_MIN and abs(lr(j, f)) < MOVE_TOL
+            if fits and (best is None or abs(j - i) < abs(best - i)):
+                best = j
+        if best is not None:
+            k[best], k[i] = f, 1.0
+            moved[best], rejected[i] = True, True
+        elif f > 1 and abs(lr(i)) < FLAT:
+            k[i], rejected[i] = 1.0, True
+    return df.with_columns(
+        pl.Series("k_api", k),
+        pl.Series("split_rejected", rejected),
+        pl.Series("split_moved", moved),
+    )
 
 
 def _repair_bad_closes(df: pl.DataFrame) -> pl.DataFrame:
@@ -624,6 +864,8 @@ OUT_COLS = [
     "ret",
     "ret_price",
     "ret_suspect",
+    "ret_unknown",
+    "identity_break",
     "gap_cal_days",
     "bad_close",
     "close_from_auction",
@@ -650,6 +892,9 @@ def _event_log(df: pl.DataFrame) -> pl.DataFrame:
             | pl.col("split_inferred")
             | pl.col("dividend_dropped")
             | pl.col("split_rejected")
+            | pl.col("split_moved")
+            | pl.col("split_override")
+            | pl.col("ret_unknown")
             | pl.col("ret_suspect")
             | (pl.col("k_derived") != 1)
             | (pl.col("k_api") != 1)
@@ -670,8 +915,12 @@ def _event_log(df: pl.DataFrame) -> pl.DataFrame:
             "close_from_auction",
             "split_inferred",
             "split_rejected",
+            "split_moved",
+            "split_override",
             "dividend_dropped",
             "ret_suspect",
+            "ret_unknown",
+            "identity_break",
             "ret",
             (pl.col("close") * pl.col("volume")).alias("raw_dv"),
         )

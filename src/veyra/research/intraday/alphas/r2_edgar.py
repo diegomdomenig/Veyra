@@ -254,8 +254,9 @@ def panel_is() -> P.Panel:
 
         slots.acquire_slot()
         p = P.cached(end=IS_END)
-        with np.load(config.DATA_DIR / "research" / f"panel_v{P.CACHE_VERSION}_"
-                     f"{P.DEV_END.isoformat()}.npz") as z:  # fmt: skip
+        from veyra.research.intraday.alphas.r2_flows import PANEL_NPZ
+
+        with np.load(PANEL_NPZ) as z:
             ids = [str(i) for i in z["ids"]]
         rows = p.dates >= np.datetime64("2010-01-01")
         src = {s: i for i, s in enumerate(p.ids)}
