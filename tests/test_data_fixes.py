@@ -319,13 +319,10 @@ def test_delisting_override_list_is_well_formed():
     perf = t.filter(pl.col("class") == "performance")
     assert perf["dlret"].is_in([delistings.PERF_NYSE, delistings.PERF_NASDAQ]).all()
     assert (t.filter(pl.col("class") != "performance")["dlret"] == 0).all()
-    assert sorted(perf["security_id"].to_list()) == [
-        "AH@2010-05-20",
-        "CAGC@2009-09-21",
-        "HGR@2004-01-02",
-        "MERQ@2004-01-02",
-        "WATG@2007-08-09",
-    ]
+    assert sorted(perf["security_id"].to_list()) == ["CAGC@2009-09-21", "WATG@2007-08-09"]
+    # forced off the exchange for missed filings at a stable price: 0 (user, 2026-12-17)
+    forced = t.filter(pl.col("class") == "forced_stable")["security_id"].to_list()
+    assert sorted(forced) == ["AH@2010-05-20", "HGR@2004-01-02", "MERQ@2004-01-02"]
 
 
 def test_remap_ids_rekeys_a_cache_to_the_recut_map():

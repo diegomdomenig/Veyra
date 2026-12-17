@@ -138,8 +138,11 @@ def test_hand_lists_are_well_formed():
     for rows in (prices.SPLIT_OVERRIDES, prices.UNVALUED_ACTIONS, identity.IDENTITY_BREAKS):
         keys = [(r[0], r[1]) for r in rows]
         assert len(keys) == len(set(keys))
+        # price fixes stay inside 2004-2023; identity breaks also hold 9 holdout-year
+        # corrections the user approved as data-only fixes (2026-12-17)
+        last = date(2026, 12, 31) if rows is identity.IDENTITY_BREAKS else date(2023, 12, 31)
         for sid, d, *_ in rows:
-            assert "@" in sid and date.fromisoformat(d) <= date(2023, 12, 31)
+            assert "@" in sid and date.fromisoformat(d) <= last
     assert prices.split_overrides()["k_override"].is_between(0.01, 100).all()
     u = prices.unvalued_actions()
     assert u.height == len(prices.UNVALUED_ACTIONS) + len(identity.IDENTITY_BREAKS)
