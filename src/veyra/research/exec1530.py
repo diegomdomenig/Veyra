@@ -24,6 +24,10 @@ Where a session has no 15:30 trade feature (before 2007, or a name without trade
 diagnostics of alphas already counted (not recorded); every combiner configuration is recorded
 in the trial registry as ``<label>_x1530<fill>``.
 
+Round-2 alphas do not use this panel: their 15:30 snapshot (minute bars before the cutoff, on
+the research panel's grid, read through ``Ctx.snap``) lives in ``veyra.research.snapshot`` and
+has no close fallback (no bar before 15:30 means NaN, not q = 1, which would leak the close).
+
 Run ``uv run python -m veyra.research.exec1530 --help``.
 """
 

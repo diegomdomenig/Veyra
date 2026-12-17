@@ -4,8 +4,9 @@
 and ``daily_features_holdout.parquet`` (2024 onwards, sealed for research: research code reads
 only the first). Built one month at a time from the merged minute bars (``flat.month_bars``: REST
 bars where downloaded, flat-file bars otherwise) into monthly parts
-(``data/clean/intraday/parts/<year>/<YYYY-MM>.parquet``); a month is rebuilt only when its
-flat file or a REST partition of its year is newer than its part.
+(``data/clean/intraday/parts/<year>/<YYYY-MM>.parquet``); a month is rebuilt when its flat
+file or a REST partition of its year is newer than its part, or when the part was written by
+another ``VERSION`` of this module (stored in the part's parquet metadata).
 
 Columns (prices unadjusted, as traded that day):
 
@@ -25,6 +26,14 @@ Columns (prices unadjusted, as traded that day):
   ``vwap_last30_hlc3`` are always the approximation, to measure its error where both exist.
 - ``source``: ``rest`` or ``flat``, where the session's bars came from.
 - ``ret_first30``: last close before 10:00 over ``open``, minus 1.
+- The 15:30 snapshot (round-2 decision 1), from the regular bars that start before the cutoff
+  (15:30 ET, 12:30 on early closes): ``last_1530`` (close of the last such bar),
+  ``high_1530``, ``low_1530``, ``volume_1530``, ``trades_1530``, ``n_minutes_1530``,
+  ``vwap_1530`` (bar VWAP where present, else hlc3, as ``vwap``) with ``vwap_1530_method``
+  (``bar``/``hlc3``/``mixed`` over those bars) and ``vwap_1530_hlc3``. All null when no bar
+  starts before the cutoff (``n_minutes_1530 = 0``): no trade by 15:30, no snapshot. Compare
+  them with the same window on earlier days, never with the daily bar (which includes the
+  closing auction and extended hours). ``veyra.research.snapshot`` puts them on the panel.
 - ``pre_volume`` (04:00-09:30), ``post_volume`` (from the close to 20:00), ``overnight_volume``
   (20:00 the evening before; Massive's overnight session from 2026-12-07).
 - ``daily_*``: the raw daily bar from the clean layer, for comparison;
@@ -40,6 +49,7 @@ import argparse
 import logging
 import os
 from collections.abc import Iterable, Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import polars as pl
@@ -57,6 +67,13 @@ FEATURES = OUT_DIR / "daily_features.parquet"
 FEATURES_HOLDOUT = OUT_DIR / "daily_features_holdout.parquet"
 HOLDOUT_START_YEAR = config.HOLDOUT_START.year
 WINDOW_MIN = 30
+CUTOFF_BEFORE_CLOSE_MIN = 30  # the 15:30 snapshot: 30 minutes before the close (12:30 early)
+VERSION = 2  # bump when the columns change: every part is rebuilt
+CHUNKS = 8  # security groups per month: about 2.7 GB peak a month (one pass: 8.4 GB)
+SNAPSHOT_COLS = (
+    "last_1530", "high_1530", "low_1530", "volume_1530", "trades_1530", "vwap_1530",
+    "vwap_1530_hlc3", "vwap_1530_method",
+)  # fmt: skip
 
 
 def session_features(bars: pl.DataFrame) -> pl.DataFrame:
@@ -89,6 +106,7 @@ def session_features(bars: pl.DataFrame) -> pl.DataFrame:
     reg = pl.col("regular")
     m, cm, day, v = pl.col("_m"), pl.col("_cm"), pl.col("_day"), pl.col("volume")
     last30 = reg & (m >= cm - WINDOW_MIN)
+    snap = reg & (m < cm - CUTOFF_BEFORE_CLOSE_MIN)  # bars starting before 15:30 (12:30)
     auction = day & (m == cm)
     out = (
         df.sort("security_id", "ts")
@@ -116,6 +134,15 @@ def session_features(bars: pl.DataFrame) -> pl.DataFrame:
             ),
             v.filter(last30).sum().alias("volume_last30"),
             pl.col("close").filter(reg & (m < 10 * 60)).last().alias("_c10"),
+            snap.sum().cast(pl.Int32).alias("n_minutes_1530"),
+            pl.col("vwap").filter(snap).is_not_null().sum().alias("_n_vw_1530"),
+            pl.col("close").filter(snap).last().alias("last_1530"),
+            pl.col("high").filter(snap).max().alias("high_1530"),
+            pl.col("low").filter(snap).min().alias("low_1530"),
+            v.filter(snap).sum().alias("volume_1530"),
+            pl.col("trades").filter(snap).sum().alias("trades_1530"),
+            (pl.col("_pv").filter(snap).sum() / v.filter(snap).sum()).alias("vwap_1530"),
+            (pl.col("_pv3").filter(snap).sum() / v.filter(snap).sum()).alias("vwap_1530_hlc3"),
             v.filter(day & (m < M.REG_OPEN_MIN)).sum().alias("pre_volume"),
             v.filter(day & (m >= cm)).sum().alias("post_volume"),
             v.filter(~day).sum().alias("overnight_volume"),
@@ -129,15 +156,29 @@ def session_features(bars: pl.DataFrame) -> pl.DataFrame:
             .then(pl.lit("bar"))
             .otherwise(pl.lit("mixed"))
             .alias("vwap_method"),
+            pl.when(pl.col("_n_vw_1530") == 0)
+            .then(pl.lit("hlc3"))
+            .when(pl.col("_n_vw_1530") == pl.col("n_minutes_1530"))
+            .then(pl.lit("bar"))
+            .otherwise(pl.lit("mixed"))
+            .alias("vwap_1530_method"),
         )
-        .drop("_c10", "_n_vw")
+        .drop("_c10", "_n_vw", "_n_vw_1530")
     )
-    f32 = ["open", "high", "low", "close", "last_min_close", "close_auction"]
-    vw = ["vwap", "vwap_hlc3", "vwap_last30", "vwap_last30_hlc3", "share_last30"]
+    # no bar before the cutoff: no snapshot at all (not a zero volume or a stale price)
+    none = pl.col("n_minutes_1530") == 0
+    out = out.with_columns(
+        *[pl.when(none).then(None).otherwise(pl.col(c)).alias(c) for c in SNAPSHOT_COLS]
+    )
+    f32 = ["open", "high", "low", "close", "last_min_close", "close_auction", "last_1530",
+           "high_1530", "low_1530"]  # fmt: skip
+    vw = ["vwap", "vwap_hlc3", "vwap_last30", "vwap_last30_hlc3", "share_last30", "vwap_1530",
+          "vwap_1530_hlc3"]  # fmt: skip
     return out.with_columns(
         *[pl.col(c).cast(pl.Float32) for c in f32],
         *[pl.col(c).fill_nan(None) for c in vw],
         pl.col("trades").cast(pl.Int64),
+        pl.col("trades_1530").cast(pl.Int64),
     )
 
 
@@ -175,20 +216,50 @@ def build_month(
     flat_root: Path = FL.FLAT_DIR,
     rest_root: Path = M.MINUTE_DIR,
     rest_mtime: float = 0.0,
+    chunks: int = CHUNKS,
 ) -> Path | None:
-    """Features of one month from the merged bars; skipped if the part is up to date."""
+    """Features of one month from the merged bars; skipped if the part is up to date (newer
+    than its inputs and written by this ``VERSION``)."""
     src = FL.month_path(year, month, flat_root)
     out = parts / str(year) / f"{year}-{month:02d}.parquet"
     if not src.exists():
         return None
-    if out.exists() and out.stat().st_mtime >= max(src.stat().st_mtime, rest_mtime):
+    if (
+        out.exists()
+        and out.stat().st_mtime >= max(src.stat().st_mtime, rest_mtime)
+        and part_version(out) == VERSION
+    ):
         return out
-    bars = FL.month_bars(year, month, flat_root, rest_root)
-    if bars.is_empty():
+    frames = []
+    for ids in _id_chunks(year, src, rest_root, chunks):
+        bars = FL.month_bars(year, month, flat_root, rest_root, ids=ids)
+        if not bars.is_empty():
+            frames.append(session_features(bars))
+        del bars
+    if not frames:
         return None
-    df = _attach_daily(session_features(bars)).sort("session_date", "security_id")
-    write_parquet_atomic(df, out)
+    df = _attach_daily(pl.concat(frames)).sort("session_date", "security_id")
+    write_parquet_atomic(df, out, metadata={"veyra_features_version": str(VERSION)})
     return out
+
+
+def _id_chunks(year: int, flat_file: Path, rest_root: Path, chunks: int) -> list[list[str]]:
+    """The month's securities (flat file and REST partitions of the year) in ``chunks`` groups:
+    features are per security-session, so a month is built a group at a time (a whole month
+    of bars at once peaks near 9 GB in 2021)."""
+    ids = set(pl.scan_parquet(flat_file).select("security_id").unique().collect()["security_id"])
+    ids |= {f.stem for f in (rest_root / str(year)).glob("*.parquet")}
+    ordered = sorted(ids)
+    n = max(1, min(chunks, len(ordered)))
+    return [ordered[i::n] for i in range(n)]
+
+
+def part_version(path: Path) -> int:
+    """``VERSION`` a part was written by (0 before versions were stored)."""
+    try:
+        return int(pl.read_parquet_metadata(path).get("veyra_features_version", 0))
+    except (OSError, ValueError):
+        return 0
 
 
 def build(
@@ -197,11 +268,13 @@ def build(
     flat_root: Path = FL.FLAT_DIR,
     rest_root: Path = M.MINUTE_DIR,
     out_dir: Path = OUT_DIR,
+    workers: int = 1,
 ) -> list[Path]:
     """Monthly parts for every downloaded flat month of ``years`` (default: all), then
     ``daily_features.parquet`` (before ``HOLDOUT_START_YEAR``) and, with ``holdout``,
     ``daily_features_holdout.parquet`` (from it on). A combined file is rewritten when this
-    run touched one of its years, from every part on disk for its years (not only ``years``)."""
+    run touched one of its years, from every part on disk for its years (not only ``years``).
+    ``workers`` > 1 builds months in that many processes (about 2.7 GB each)."""
     man = FL.read_manifest(flat_root).filter(pl.col("n_bars") > 0)
     months = sorted(man.select("year", "month").iter_rows())
     if years is not None:
@@ -210,15 +283,24 @@ def build(
     parts_dir = out_dir / "parts"
     rest_mtime: dict[int, float] = {}
     built: dict[int, list[Path]] = {}
-    for y, m in months:
+    for y, _ in months:
         if y not in rest_mtime:
             files = list((rest_root / str(y)).glob("*.parquet"))
             rest_mtime[y] = max((f.stat().st_mtime for f in files), default=0.0)
-        p = build_month(y, m, parts_dir, flat_root, rest_root, rest_mtime[y])
+    args = [(y, m, parts_dir, flat_root, rest_root, rest_mtime[y]) for y, m in months]
+    if workers > 1:
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            futs = {ex.submit(build_month, *a): a[:2] for a in args}
+            done = []
+            for f in as_completed(futs):
+                done.append((futs[f], f.result()))
+                log.info("features: %d-%02d (%d/%d)", *futs[f], len(done), len(args))
+    else:
+        done = [(a[:2], build_month(*a)) for a in args]
+    for (y, _), p in sorted(done, key=lambda d: d[0]):
         if p is not None:
             built.setdefault(y, []).append(p)
-        if m == 12:
-            log.info("features: %d done", y)
+    log.info("features: %d months, %d with bars", len(done), sum(p is not None for _, p in done))
     written: list[Path] = []
     groups = (
         ([y for y in built if y < HOLDOUT_START_YEAR], out_dir / FEATURES.name),
@@ -329,10 +411,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--years", help="e.g. 2012-2023 (default: every downloaded year)")
     ap.add_argument("--no-holdout", action="store_true", help="skip the sealed holdout file")
     ap.add_argument("--validate", action="store_true", help="print the daily-bar comparison")
+    ap.add_argument("--workers", type=int, default=1, help="months built in parallel")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     years = M._years(args.years) if args.years else None
-    paths = build(years, holdout=not args.no_holdout)
+    paths = build(years, holdout=not args.no_holdout, workers=args.workers)
     research = [p for p in paths if p.name == FEATURES.name]
     if args.validate and research:
         cols = [

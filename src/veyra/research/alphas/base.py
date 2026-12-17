@@ -122,16 +122,26 @@ def get(name: str) -> Alpha:
 
 class Ctx:
     """Lazily computed, cached derived panels. ``start_row`` lets expensive alphas skip rows
-    that no evaluation window needs."""
+    that no evaluation window needs.
+
+    Round-2 alphas decide at 15:30 (``veyra.research.snapshot``): row t of their score may
+    use the 15:30 snapshot of t (``snap``, ``r_1530``, ``logp_1530``, ``r_id_1530``,
+    ``mcap_1530``), the open and ``r_on`` of t, and full daily bars of rows before t only.
+    The return-based quantities below (``lr``, ``beta``, ``vol63``, ...) include row t's
+    close, so a 15:30 alpha uses them delayed one session
+    (``veyra.research.leak.assert_no_same_day_leak`` checks this)."""
 
     def __init__(
         self, p: Panel, start_row: int = 0, fund: dict[str, np.ndarray] | None = None,
-        persist: bool = False,
+        persist: bool = False, snapshot: dict[str, np.ndarray] | None = None,
     ):  # fmt: skip
         self.p = p
         self.start_row = start_row
         self._cache: dict[str, np.ndarray] = {}
         self._fund = fund  # fundamentals given directly (tests); None reads veyra.research.fund
+        # 15:30 snapshot arrays given directly (tests): raw fields, derived ones optional;
+        # None reads veyra.research.snapshot
+        self._snapshot = snapshot
         # keep expensive shared panels (style exposures, ...) on disk across processes
         # (veyra.research.derived); they are then read-only memory maps
         self._persist = persist and fund is None
@@ -155,6 +165,57 @@ class Ctx:
         if self._fund is not None:
             return self._fund.get(item, np.full(self.p.ret.shape, np.nan))
         return self.get(f"fund_{item}", lambda: fund.load(self.p, [item])[item])
+
+    # ---- the 15:30 snapshot (round-2 decision 1)
+    def snap(self, name: str) -> np.ndarray:
+        """(T, N) 15:30 snapshot field ``name`` (``veyra.research.snapshot.FIELDS``) on the
+        panel's grid: NaN where the stock has no regular bar before the cutoff (no fallback
+        to the close)."""
+        from veyra.research import snapshot
+
+        if name not in snapshot.FIELDS:
+            raise KeyError(f"unknown snapshot field {name!r}; known: {snapshot.FIELDS}")
+        if self._snapshot is not None:
+            if name in self._snapshot:
+                return self._snapshot[name]
+            if name in snapshot.DERIVED:
+                return self.get("snap__derived", lambda: snapshot.derive(self.p, self._snapshot))[
+                    name
+                ]
+            return np.full(self.p.ret.shape, np.nan)
+        return self.get("snap__all", lambda: snapshot.arrays(self.p))[name]
+
+    @property
+    def last_1530(self) -> np.ndarray:
+        """Last trade price before 15:30 (12:30 on early closes), as traded."""
+        return self.snap("last_1530")
+
+    @property
+    def q_1530(self) -> np.ndarray:
+        """``last_1530 / close`` of the same session."""
+        return self.snap("q_1530")
+
+    @property
+    def r_1530(self) -> np.ndarray:
+        """Total return from the close of t-1 to 15:30 of t."""
+        return self.snap("r_1530")
+
+    @property
+    def logp_1530(self) -> np.ndarray:
+        """Log total-return index at 15:30: ``logp_1530[t] - logp[t-k]`` is the log return
+        from the close of t-k to 15:30 of t."""
+        return self.snap("logp_1530")
+
+    @property
+    def r_id_1530(self) -> np.ndarray:
+        """Open -> 15:30 return of session t."""
+        return self.snap("r_id_1530")
+
+    @property
+    def mcap_1530(self) -> np.ndarray:
+        """Market capitalisation at 15:30: ``fund("mcap") * q_1530`` (NaN without a
+        snapshot)."""
+        return self.get("mcap_1530", lambda: self.fund("mcap") * self.q_1530)
 
     # ---- universe and grouping
     @property

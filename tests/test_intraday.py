@@ -269,6 +269,56 @@ def test_last30_vwap_and_features():
     assert early["close_auction"] == 111
 
 
+def test_snapshot_1530_uses_only_bars_before_the_cutoff():
+    bars = pl.concat([_session(date(2019, 11, 27)), _session(date(2019, 11, 29), early=True)])
+    f = F.session_features(bars).sort("session_date")
+    full, early = f.row(0, named=True), f.row(1, named=True)
+    # 09:30-15:29: 360 bars of 1 share at 100 (high 100.5, low 99.5); nothing from 15:30 on
+    assert full["n_minutes_1530"] == 360 and full["volume_1530"] == 360
+    assert full["trades_1530"] == 360
+    assert full["last_1530"] == 100 and full["high_1530"] == 100.5 and full["low_1530"] == 99.5
+    assert full["vwap_1530"] == pytest.approx(100.0) and full["vwap_1530_method"] == "bar"
+    # early close: the cutoff is 12:30, 180 bars
+    assert early["n_minutes_1530"] == 180 and early["volume_1530"] == 180
+    assert early["last_1530"] == 100
+    # pre-market volume is not in the snapshot
+    assert full["pre_volume"] == 330 * 7
+
+
+def test_snapshot_1530_is_null_without_a_bar_before_the_cutoff():
+    d = date(2019, 3, 11)
+    rows = []
+    for m, px in ((9 * 60, 40.0), (15 * 60 + 30, 50.0), (15 * 60 + 45, 51.0)):
+        t = datetime(d.year, d.month, d.day, m // 60, m % 60, tzinfo=NY)
+        rows.append({"t": int(t.timestamp() * 1000), "o": px, "h": px, "l": px, "c": px,
+                     "v": 10.0, "n": 2})  # fmt: skip
+    f = F.session_features(M.bars_frame(rows, "X", "X")).row(0, named=True)
+    assert f["n_minutes"] == 2 and f["n_minutes_1530"] == 0 and f["close"] == 51
+    for c in F.SNAPSHOT_COLS:
+        assert f[c] is None, c
+
+
+def test_build_month_in_chunks_matches_one_pass_and_rebuilds_old_versions(tmp_path, monkeypatch):
+    flat = pl.concat(
+        [_session(date(2019, 11, 26)).with_columns(pl.lit(sid).alias("security_id"))
+         for sid in ("A@1", "B@1", "C@1")]
+    ).with_columns(pl.lit(None, pl.Float32).alias("vwap"), pl.lit("flat").alias("source"))  # fmt: skip
+    write_parquet_atomic(flat, FL.month_path(2019, 11, tmp_path / "flat"))
+    kw = {"flat_root": tmp_path / "flat", "rest_root": tmp_path / "rest"}
+    one = F.session_features(FL.month_bars(2019, 11, **{"root": kw["flat_root"],
+                                                         "rest_root": kw["rest_root"]}))  # fmt: skip
+    monkeypatch.setattr(F, "_attach_daily", lambda df: df)  # the clean layer is not needed
+    out = F.build_month(2019, 11, tmp_path / "parts", chunks=2, **kw)
+    assert F.part_version(out) == F.VERSION
+    got = pl.read_parquet(out).sort("security_id")
+    assert got.equals(one.sort("security_id").select(got.columns))
+    # a part written by an older version is rebuilt even though it is newer than the bars
+    write_parquet_atomic(pl.DataFrame({"x": [1]}), out)
+    assert F.part_version(out) == 0
+    F.build_month(2019, 11, tmp_path / "parts", **kw)
+    assert pl.read_parquet(out).height == 3
+
+
 def test_last30_vwap_is_volume_weighted():
     d = date(2019, 3, 11)  # first session after the DST change
     rows = []
@@ -351,7 +401,8 @@ def test_build_with_years_keeps_every_year_in_the_combined_files(tmp_path):
     write_parquet_atomic(man, flat_root / "_manifest.parquet")
     for y in (2012, 2023, 2024):  # parts written after the flat file: up to date, not rebuilt
         part = pl.DataFrame({"session_date": [date(y, 1, 3)], "security_id": ["A@1"]})
-        write_parquet_atomic(part, out / "parts" / str(y) / f"{y}-01.parquet")
+        write_parquet_atomic(part, out / "parts" / str(y) / f"{y}-01.parquet",
+                             metadata={"veyra_features_version": str(F.VERSION)})  # fmt: skip
     paths = F.build([2023], flat_root=flat_root, rest_root=tmp_path / "rest", out_dir=out)
     assert paths == [out / F.FEATURES.name]
     years = pl.read_parquet(paths[0])["session_date"].dt.year().sort().to_list()
