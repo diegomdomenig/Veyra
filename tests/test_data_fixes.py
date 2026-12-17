@@ -414,7 +414,9 @@ def test_delisting_overrides_follow_recut(monkeypatch):
 
 def test_delisting_override_list_is_well_formed():
     t = delistings.overrides_table()
-    assert t.height == 81  # the 83 reviewed less TSAI and QSII, joined by MANUAL_LINKS
+    # the 83 reviewed less TSAI and QSII (joined by MANUAL_LINKS) and 4 closed-end funds out of
+    # the universe (decision 13), plus 5 stops reviewed after the rebuild (2026-12-17)
+    assert t.height == 82
     assert t.select("security_id", "last_date").n_unique() == t.height
     assert t["class"].is_in(list(delistings.CLASSES)).all()
     perf = t.filter(pl.col("class") == "performance")
@@ -423,7 +425,13 @@ def test_delisting_override_list_is_well_formed():
     assert sorted(perf["security_id"].to_list()) == ["CAGC@2009-09-21", "WATG@2007-08-09"]
     # forced off the exchange for missed filings at a stable price: 0 (user, 2026-12-17)
     forced = t.filter(pl.col("class") == "forced_stable")["security_id"].to_list()
-    assert sorted(forced) == ["AH@2010-05-20", "HGR@2004-01-02", "MERQ@2004-01-02"]
+    assert sorted(forced) == [
+        "AH@2010-05-20",
+        "HGR@2004-01-02",
+        "MERQ@2004-01-02",
+        "PQE@2004-01-02",
+        "TARO@2004-01-02",
+    ]
 
 
 def test_remap_ids_rekeys_a_cache_to_the_recut_map():
