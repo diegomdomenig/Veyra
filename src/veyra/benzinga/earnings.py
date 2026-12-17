@@ -532,14 +532,14 @@ def sec_audit(df: pl.DataFrame, filings: pl.DataFrame) -> pl.DataFrame:
 
 def build(raw_dir: Path = RAW_DIR, path: Path = PATH) -> pl.DataFrame:
     from veyra.sec import ciks as sec_ciks
-    from veyra.sec.filings import FILINGS_PATH, known_from
+    from veyra.sec.filings import _per_cik, known_from
     from veyra.sec.fundamentals import FUND_PATH
 
     cal = common.sessions()
     df = parse(load_raw(raw_dir), cal)
     df = map_securities(df, common.ticker_map())
     df = attach_cik(df, pl.read_parquet(sec_ciks.PATH))
-    df = sec_audit(df, pl.read_parquet(FILINGS_PATH, columns=["cik", "accepted", "form", "items"]))
+    df = sec_audit(df, _per_cik(columns=["accn", "cik", "accepted", "form", "items"]))
     fund = pl.read_parquet(FUND_PATH, columns=["cik", "item", "end", "value", "filed"])
     df = df.join(sec_quarter_eps(df, fund), on="benzinga_id", how="left")
     df = unadjust(df, load_splits())

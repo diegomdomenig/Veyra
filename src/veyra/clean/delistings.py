@@ -78,6 +78,7 @@ log = logging.getLogger(__name__)
 
 PATH = identity.CLEAN_DIR / "delistings.parquet"
 FILINGS_PATH = config.DATA_DIR / "clean" / "sec" / "filings.parquet"
+FILING_CIKS_PATH = config.DATA_DIR / "clean" / "sec" / "filing_ciks.parquet"
 CIKS_PATH = config.DATA_DIR / "clean" / "sec" / "security_ciks.parquet"
 MERGER_TERMS_PATH = config.DATA_DIR / "clean" / "sec" / "merger_terms.parquet"
 INDEX_DIR = config.RAW_DIR / "sec" / "full-index"  # sec.events.INDEX_DIR
@@ -536,9 +537,11 @@ def build(end: date = config.SEALED_END, size: int = universe.SIZE) -> dict:
     )
     master = identity.load_master().select("security_id", "cik", "primary_exchange", "first_date")
     want = pl.concat([ciks["cik"], st.join(master, on="security_id")["cik"].drop_nulls()])
+    filings = pl.scan_parquet(FILINGS_PATH).select("accn", "cik", "filed", "form", "items")
+    if FILING_CIKS_PATH.exists():  # every CIK listing the accession, not only its owner
+        filings = filings.drop("cik").join(pl.scan_parquet(FILING_CIKS_PATH), on="accn")
     filings = (
-        pl.scan_parquet(FILINGS_PATH)
-        .filter(pl.col("cik").is_in(want.unique().implode()) & (pl.col("filed") <= end))
+        filings.filter(pl.col("cik").is_in(want.unique().implode()) & (pl.col("filed") <= end))
         .select("cik", "filed", "form", "items")
         .collect()
     )

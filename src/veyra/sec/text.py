@@ -204,6 +204,18 @@ def priority_expr() -> pl.Expr:
     )
 
 
+def _owners(df: pl.DataFrame) -> pl.DataFrame:
+    """One target per accession, under its owner CIK (``filings.owners``): a filing made
+    jointly by co-registrants is fetched once and keyed to the issuer of our security, not
+    to whichever co-registrant's page came first."""
+    from veyra.sec import ciks as sec_ciks
+    from veyra.sec.filings import owners
+
+    sc = pl.read_parquet(sec_ciks.PATH, columns=["cik", "master"])
+    master = set(sc.filter(pl.col("master"))["cik"].to_list())
+    return owners(df, master, set(sc["cik"].to_list())).drop("n_ciks")
+
+
 def targets(client=None, workers: int = 3, refresh: bool = False) -> pl.DataFrame:
     """Every filing to fetch, with priority; cached in ``targets.parquet``. Fetches missing
     submissions pages when given a client."""
@@ -244,8 +256,8 @@ def targets(client=None, workers: int = 3, refresh: bool = False) -> pl.DataFram
             & (pl.col("hi").is_null() | (pl.col("filed") <= pl.col("hi")))
         )
         .drop("lo", "hi")
-        .unique("accn")
     )
+    df = _owners(df)
     my = member_years()
     # a member in the year before, of or after the filing
     member = pl.concat(

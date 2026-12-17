@@ -45,6 +45,7 @@ import polars as pl
 from veyra import config
 from veyra.sec import eightk as EK
 from veyra.sec import text as T
+from veyra.sec.filings import _per_cik
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +80,7 @@ def targets(refresh: bool = False) -> pl.DataFrame:
     p = _path("8k")
     if p.exists() and not refresh:
         return pl.read_parquet(p)
-    fl = pl.read_parquet(config.DATA_DIR / "clean" / "sec" / "filings.parquet").filter(
+    fl = _per_cik().filter(
         pl.col("form").is_in(["8-K", "8-K/A"])
         & pl.col("accepted").dt.year().is_between(*YEARS)
         & ~pl.col("items").fill_null("").str.contains("2.02", literal=True)
@@ -123,7 +124,7 @@ def late_targets(refresh: bool = False) -> pl.DataFrame:
     p = _path("nt")
     if p.exists() and not refresh:
         return pl.read_parquet(p)
-    fl = pl.read_parquet(config.DATA_DIR / "clean" / "sec" / "filings.parquet").filter(
+    fl = _per_cik().filter(
         pl.col("form").is_in(["NT 10-K", "NT 10-Q", "NT 10-K/A", "NT 10-Q/A"])
         & pl.col("accepted").dt.year().is_between(*YEARS)
     )
