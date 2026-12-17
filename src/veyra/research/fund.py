@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 from pathlib import Path
 
 import numpy as np
@@ -64,18 +65,23 @@ def _sources() -> list[Path]:
     return out if pf is None else [*out, pf]
 
 
-def _fresh(path: Path) -> bool:
+def _fresh(path: Path, sources: list[Path] | None = None) -> bool:
+    """The cached array exists and is newer than every source (``sources``, default
+    ``_sources()``: pass it when checking many items, since naming the panel file stats every
+    clean-bar part)."""
     if not path.exists():
         return False
     t = path.stat().st_mtime
-    return all(not s.exists() or s.stat().st_mtime <= t for s in _sources())
+    srcs = _sources() if sources is None else sources
+    return all(not s.exists() or s.stat().st_mtime <= t for s in srcs)
 
 
 def ensure(p, items: list[str] | tuple[str, ...]) -> None:
     """Write the cached arrays of ``items`` that are missing or older than their sources,
     without loading the others."""
     d = _dir(p)
-    todo = [it for it in items if not _fresh(d / f"{it}.npy")]
+    srcs = _sources()  # once: ``panel.cache_path()`` stats every clean-bar part
+    todo = [it for it in items if not _fresh(d / f"{it}.npy", srcs)]
     if todo:
         from veyra.sec import fundamentals
 
@@ -83,7 +89,7 @@ def ensure(p, items: list[str] | tuple[str, ...]) -> None:
         arrs = fundamentals.panel_arrays(p, todo)
         d.mkdir(parents=True, exist_ok=True)
         for it, a in arrs.items():
-            tmp = d / f"{it}.tmp.npy"
+            tmp = d / f"{it}.{os.getpid()}.tmp.npy"  # two processes building never share one
             np.save(tmp, a.astype(np.float32))
             tmp.replace(d / f"{it}.npy")
 

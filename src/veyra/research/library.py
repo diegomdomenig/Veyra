@@ -12,7 +12,8 @@
   forward rank indexes) are built once, by one process, before the workers start
   (``_prepare``), and workers take alphas in contiguous batches of ideas, dropping an idea's
   intermediates when its batch is done.
-- ``report(window)`` writes ``reports/alpha_library.md``: every alpha side by side, deflated
+- ``report(window)`` writes ``reports/alpha_library.md`` (``alpha_library_ex.md`` for the
+  exploration window ``ex``): every alpha side by side, deflated
   Sharpe against the number of trials, style attribution, P&L correlations, and equal-weight
   combinations (of P&L streams, and of the signals themselves so that trades net out).
 - Alphas are style-neutral by default (beta, volatility and size regressed out, see
@@ -29,8 +30,9 @@
   ``r2_`` alphas and style theses. The report then lists them side by side
   (``evaluate.style_split``).
 
-Alphas are evaluated in-sample only (``"is"``); the holdout is for frozen strategies
-(``veyra.research.strategies``).
+Alphas are evaluated in-sample only (``"ex"``, ``"cf"`` or ``"is"``); the holdout is for frozen
+strategies (``veyra.research.strategies``). Every evaluation, and the report of ``is``, that
+shows 2022-2023 results is logged as a confirmation view (``veyra.research.views``).
 """
 
 from __future__ import annotations
@@ -44,7 +46,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import evaluate, ops, panel, risk, stats
+from veyra.research import evaluate, ops, panel, risk, stats, views
 from veyra.research.alphas import REDUNDANT_OF, REGISTRY, Alpha, Ctx, get
 
 log = logging.getLogger(__name__)
@@ -251,8 +253,9 @@ def _prepare(names: list[str], window: str, v: str | None, two_way: bool | None)
     """Build what every evaluation shares, once and alone: the fundamentals on the panel,
     then the derived disk cache (style exposures of the neutralisations in use, factor
     returns, cost model, liquidity ranks, the window's forward rank indexes)."""
-    from veyra.research import fund
+    from veyra.research import fund, slots
 
+    slots.acquire_slot()  # before the panel is loaded (idempotent: ``run`` may hold it already)
     fund.build(panel.cached())
     _, ctx, _ = _setup()  # also builds the cost model
     neutrals = set()
@@ -264,10 +267,11 @@ def _prepare(names: list[str], window: str, v: str | None, two_way: bool | None)
 
 
 def run(
-    names: list[str] | None, window: str = "is", workers: int | None = None,
+    names: list[str] | None, window: str = "ex", workers: int | None = None,
     v: str | None = None, two_way: bool | None = None,
 ):  # fmt: skip
-    """Evaluate ``names`` (all alphas when empty) on ``window`` (in-sample only) and record
+    """Evaluate ``names`` (all alphas when empty) on ``window`` (in-sample only: ``ex``, the
+    default, ``cf`` or ``is``; the last two are logged as confirmation views) and record
     them, each as soon as it is done. ``two_way`` also evaluates the other neutralisation
     (``evaluate.neutral_pair``); None leaves it to ``evaluate.two_way_default`` (``r2_``
     alphas and style theses), so re-evaluating the old library costs one evaluation per
@@ -582,11 +586,19 @@ def _two_way_section(ev: evaluate.Evaluation) -> list[str]:
 
 
 def _load_pnl(window: str, names: list[str], col: str) -> pl.DataFrame:
-    frames = []
+    """Column ``col`` of each alpha's recorded P&L on ``window``, one column per name, joined
+    on date. ``FileNotFoundError`` naming the alphas whose P&L file is missing."""
+    frames, missing = [], []
     for n in names:
         path = evaluate.REGISTRY_DIR / "pnl" / window / f"{n}.parquet"
         if path.exists():
             frames.append(pl.read_parquet(path).select("date", pl.col(col).alias(n)))
+        else:
+            missing.append(n)
+    if missing or not frames:
+        shown = ", ".join(missing[:10]) + (" ..." if len(missing) > 10 else "")
+        raise FileNotFoundError(f"no recorded P&L on {window!r} for {len(missing)} of "
+                                f"{len(names)} alphas: {shown or 'none named'}")  # fmt: skip
     out = frames[0]
     for f in frames[1:]:
         out = out.join(f, on="date", how="full", coalesce=True)
@@ -628,11 +640,14 @@ def signal_combo(
     return evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw)
 
 
-def report(window: str = "is", v: str | None = None) -> str:
-    if window != "is":
+def report(window: str = "ex", v: str | None = None) -> str:
+    """Write the library report of ``window`` (``ex``, the default, or ``is``) and return its
+    path. The report of ``is`` shows 2022-2023: it is logged as a confirmation view."""
+    if window not in ("ex", "is"):
         # the library report overwrites reports/alpha_library.md, selects combinations on
-        # the window's IC and records new trials: none of that may happen out of sample
-        raise PermissionError("the library report is in-sample only")
+        # the window's IC and records new trials: none of that may happen out of sample,
+        # nor on the confirmation window alone
+        raise PermissionError("the library report is for the in-sample windows ex and is only")
     all_summ = evaluate.summary(window)
     if all_summ.is_empty():
         raise FileNotFoundError("no evaluations yet: run `veyra alpha eval` first")
@@ -835,10 +850,18 @@ def report(window: str = "is", v: str | None = None) -> str:
         "breadth buys after costs. Selection by in-sample IC t makes the second rows optimistic.",
         "",
     ]
-    out = config.REPORTS_DIR / f"alpha_library_{sfx[1:]}.md" if v else LIBRARY_REPORT
+    out = report_path(window, v)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(L), encoding="utf-8")
+    views.log_view("library.report", out.name, window, net["date"].min(), net["date"].max())
     return str(out)
+
+
+def report_path(window: str = "ex", v: str | None = None):
+    """``reports/alpha_library[_<variant>].md`` for ``is``; ``..._ex.md`` for ``ex``."""
+    name = "alpha_library" + (f"_{suffix(v)[1:]}" if v else "") + ("" if window == "is" else
+                                                                   f"_{window}")  # fmt: skip
+    return LIBRARY_REPORT.with_name(name + ".md")
 
 
 def _comparison(

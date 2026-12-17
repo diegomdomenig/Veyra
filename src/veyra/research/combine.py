@@ -50,7 +50,8 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import backtest, costs, evaluate, ops, panel, ph, risk, stats
+from veyra.ingest.storage import write_parquet_atomic
+from veyra.research import backtest, costs, evaluate, ops, panel, ph, risk, stats, views
 from veyra.research.alphas import REDUNDANT_OF, REGISTRY, Alpha, Ctx
 
 log = logging.getLogger(__name__)
@@ -387,9 +388,11 @@ def _record(label: str, cfg: dict, window: str, s: dict) -> None:
           "turnover": s["turnover"], "ic_mean": float("nan"), "ic_t_nw": float("nan")}]
     )  # fmt: skip
     with slots.registry_lock():
-        if evaluate.RUNS_PATH.exists():
-            row = pl.concat([pl.read_parquet(evaluate.RUNS_PATH), row], how="diagonal_relaxed")
-        row.write_parquet(evaluate.RUNS_PATH)
+        evaluate.append_rows(evaluate.RUNS_PATH, row)
+    # a run on a window covering 2022-2023 ("is") is a confirmation view (decision 9)
+    d = (s.get("_pnl") or {}).get("date")
+    span = (d[0], d[-1]) if d is not None and len(d) else (None, None)
+    views.log_view("combine", label, window, *span)
 
 
 # --------------------------------------------------------------------------- driver
@@ -515,10 +518,10 @@ def run(
         pnl = pl.DataFrame(s["_pnl"]).with_columns(pl.col("date").cast(pl.Date))
         pdir = evaluate.REGISTRY_DIR / "pnl" / window
         pdir.mkdir(parents=True, exist_ok=True)
-        pnl.select(
+        write_parquet_atomic(pnl.select(
             "date", pl.col("net_model").alias("net_best"), pl.col("gross").alias("gross_best"),
             "net_flat",
-        ).write_parquet(pdir / f"{s['label']}.parquet")  # fmt: skip
+        ), pdir / f"{s['label']}.parquet")  # fmt: skip
     return write_report(window, names, results, baselines, coefs, p.dates[a : b + 1], tag)
 
 

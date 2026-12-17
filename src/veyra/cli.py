@@ -254,6 +254,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="evaluation processes (default: the evaluation slots, VEYRA_EVAL_SLOTS)",
     )  # fmt: skip
     ae.add_argument("--no-report", action="store_true", help="skip the library report")
+    window_help = (
+        "evaluation window: 'ex' (2012-2021, the default), 'cf' (2022-2023) or 'is' "
+        "(2012-2023); 'cf' and 'is' show 2022-2023 and are logged as confirmation views "
+        "(decision 9)"
+    )
+    ae.add_argument("--window", choices=("ex", "cf", "is"), default="ex", help=window_help)
     variant_help = (
         "a variant of every alpha instead of the default: 'vol' (volatility-scaled "
         "positions), 'plain' (industry or market neutral only), a factor set ('core', "
@@ -268,8 +274,11 @@ def build_parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     tw.add_argument("--one-way", dest="two_way", action="store_false",
                     help="headline neutralisation only, even for r2_ alphas")  # fmt: skip
-    ar = asub.add_parser("report", help="rewrite reports/alpha_library.md from the registry")
+    ar = asub.add_parser("report", help="rewrite the library report from the registry "
+                         "(reports/alpha_library_ex.md; alpha_library.md for 'is')")  # fmt: skip
     ar.add_argument("--variant", default=None, help=variant_help)
+    ar.add_argument("--window", choices=("ex", "is"), default="ex",
+                    help="'ex' (the default) or 'is' (shows 2022-2023: a logged view)")  # fmt: skip
     ac = asub.add_parser(
         "combine", help="cost-aware combiner of the stored alpha scores (reports/combiner.md)"
     )
@@ -584,11 +593,16 @@ def main(argv: list[str] | None = None) -> None:
             for a in sorted(REGISTRY.values(), key=lambda a: (a.family, a.name)):
                 print(f"{a.name:22s} {a.family} {a.idea:10s} {a.description}")
         elif args.action == "eval":
-            library.run(args.names, "is", args.workers, v=args.variant, two_way=args.two_way)
-            if not args.no_report:
-                print(f"wrote {library.report('is', v=args.variant)}")
+            library.run(args.names, args.window, args.workers, v=args.variant,
+                        two_way=args.two_way)  # fmt: skip
+            if args.no_report:
+                pass
+            elif args.window == "cf":  # no library report on the confirmation window alone
+                print("no library report for 'cf': see summary_cf in the registry")
+            else:
+                print(f"wrote {library.report(args.window, v=args.variant)}")
         elif args.action == "report":
-            print(f"wrote {library.report('is', v=args.variant)}")
+            print(f"wrote {library.report(args.window, v=args.variant)}")
         elif args.action == "combine":
             from veyra.research import combine
 

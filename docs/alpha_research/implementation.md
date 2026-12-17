@@ -21,7 +21,7 @@ You turn one thesis from a catalogue (`docs/alpha_research/ideas/<catalogue>.md`
   - `ctx.get(key, fn)` keeps a (T, N) float64 result as float32; pass `double=True` for a cached cumulative sum whose differences you take later.
   - A float64 alpha still works; it uses about twice the memory.
 - **Windows (decision 9):** explore on `ex` (2012-2021). Never touch 2024+.
-  - **`cf` rule:** after choosing on `ex`, run the main expression and up to 2 runners-up on `cf` (2022-2023), once each. Every `cf` run is logged (`summary_cf.parquet`).
+  - **`cf` rule:** after choosing on `ex`, run the main expression and up to 2 runners-up on `cf` (2022-2023), once each. Every `cf` run is logged (`summary_cf.parquet`). Anything else that shows 2022-2023 (an `is` evaluation, whose by-year rows include 2022 and 2023, a relations screen, the combiner or strategies on `is`, the `is` library report) is also logged as a view in `registry/cf_views.jsonl` (`veyra.research.views`), so stay on `ex`. `veyra alpha eval` and `library.run` default to `ex`.
 - **Data readiness:** check [`data_readiness.md`](data_readiness.md) before choosing theses. Don't pick a thesis whose source is "not ready"; say so in the report if a "partial" source limits it.
 - **Naming (decision 7):** `r2_<thesis id lower-case>_<snake_name>`, with variants as `r2_<id>_<name>__<variant>`. One module per catalogue in `src/veyra/research/alphas/r2/<catalogue>.py`; modules are registered on import.
 - **Never drop.** Keep every expression you write in the registry. Nothing is removed for a weak result, and the user judges. Judge on gross returns; when costs eat an edge, list the levers, don't write it off.
