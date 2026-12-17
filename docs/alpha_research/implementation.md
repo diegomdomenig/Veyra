@@ -10,6 +10,16 @@ You turn one thesis from a catalogue (`docs/alpha_research/ideas/<catalogue>.md`
   - Earlier days use full daily bars. A catalogue formula written on "bars up to u = t−1" (or `[D]`) must read data through t−1 in code: delay every close-based panel (`ctx.lr`, `ctx.beta`, `ctx.vol63`, ...) by one row.
   - `open[t]` and `r_on[t]` are usable.
   - Never rebuild the close of t from `q_1530` (it is `last_1530 / close`). The leak test catches it (since 2026-12-17).
+- **Look-back cap (decision 12):** no score reads data more than 4 years back: 1,008 sessions, 48 months or 16 quarters, on any data (prices, fundamentals, filings, insiders, links).
+  - A catalogue thesis written for 5 years, 60 months or 20 quarters runs as its 4-year, 48-month or 16-quarter version.
+  - No expanding windows "from the start of the panel" and no all-history statistics: the panel starts only 4 years before the first evaluated session (2008 for `ex`).
+  - An EWMA keeps a small weight on every past row (`max_gap` does not cap it: it only drops history after a gap). Up to a half-life of about 40 sessions the weight 4 years back is below 1e-7 and the check passes; for longer ones use a hard window.
+- **Precision (decision 12):** the panel and the context's shared panels are float32. Work in float32:
+  - `ops` helpers return float32 for float32 inputs (their sums run in float64 inside).
+  - Allocate with the input's type: `np.full_like(x, np.nan)` or `np.full(shape, np.nan, dtype=x.dtype)`, not `np.full(shape, np.nan)` or `np.zeros(shape)`, which are float64 and silently upcast everything after them. Same for `.astype(np.float64)` on a whole panel.
+  - Take float64 locally where precision matters: a long cumulative sum (`np.cumsum(x, axis=0, dtype=np.float64)`), a rolling sum by cumulative-sum differences, a regression. Round the result back to float32 (`.astype(np.float32)`) when you keep it.
+  - `ctx.get(key, fn)` keeps a (T, N) float64 result as float32; pass `double=True` for a cached cumulative sum whose differences you take later.
+  - A float64 alpha still works; it uses about twice the memory.
 - **Windows (decision 9):** explore on `ex` (2012-2021). Never touch 2024+.
   - **`cf` rule:** after choosing on `ex`, run the main expression and up to 2 runners-up on `cf` (2022-2023), once each. Every `cf` run is logged (`summary_cf.parquet`).
 - **Data readiness:** check [`data_readiness.md`](data_readiness.md) before choosing theses. Don't pick a thesis whose source is "not ready"; say so in the report if a "partial" source limits it.
@@ -66,7 +76,9 @@ You turn one thesis from a catalogue (`docs/alpha_research/ideas/<catalogue>.md`
 
 ## Practical notes
 - Look at an existing alpha first: `src/veyra/research/alphas/reversal.py` and `momentum.py`, `alphas/base.py` (Alpha, Ctx, the snapshot accessors), and `research/evaluate.py`.
-- Run each new alpha through `veyra.research.leak.assert_no_same_day_leak` (on `leak.synthetic`) before evaluating it.
+- Before evaluating a new alpha, run it through both checks (synthetic data):
+  - `veyra.research.leak.assert_no_same_day_leak` (on `leak.synthetic()`): the 15:30 rule;
+  - `veyra.research.leak.assert_lookback_cap` (on `leak.synthetic(T=1300)`, longer than the 1,008-session cap): the 4-year look-back cap. Seed inputs the alpha reads from disk through `ctx.get` with `seed={key: array}`, as for the leak test.
 - Evaluate with `veyra.research.library.run(names, window="ex", workers=1)`. Batch an idea's expressions in one call: the panel and shared intermediates load once.
   - Each alpha is recorded as soon as it finishes, so a killed run keeps its finished alphas.
   - Every evaluation counts as a trial (`evaluate.trial_counts`).
@@ -82,7 +94,7 @@ You turn one thesis from a catalogue (`docs/alpha_research/ideas/<catalogue>.md`
 
   Both are expected and allowed. Your own scripts and diagnostics go in your scratch folder, never in the repo root or the working directory.
 - **Speed and memory.**
-  - One evaluation takes about 40-110 s two-way on `ex` and peaks at about 4.5 GB. A batch first spends a few minutes on shared setup.
+  - One evaluation takes about 40-110 s two-way on `ex`. Before decision 12 it peaked at about 4.5-7 GB; on the 2008 float32 panel it should peak at about 2-3 GB for an alpha written in float32 (more for one that upcasts to float64). A batch first spends a few minutes on shared setup.
   - The machine runs at most 2 evaluation processes (slots) at once.
   - Before each run, check that PowerShell `(Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue` is at least 7000; if not, wait and check again.
 - Always use `uv run --no-sync`. Do not edit the harness (`evaluate.py`, `library.py`, `panel.py`, `risk.py`, `backtest.py`, `leak.py`, `snapshot.py`, `mrfactors.py`). If it cannot express something you need, say so in the report.
@@ -109,6 +121,7 @@ You turn one thesis from a catalogue (`docs/alpha_research/ideas/<catalogue>.md`
 - **By year:** gross and net at the best-gross half-life (`*_bg`), at h0 (`*_h0`) and at the best-net half-life.
 
 ## Known data notes (2026-12-17, after the fixes)
+- Since the decision-12 rebuild the panel starts in January 2008 (4 years before `ex`), its columns are the securities that are members on some session from then on, and its float fields are float32 (`logp` stays float64).
 - Distributions without a value are NaN, not 0.
 - Identity breaks (a ticker reused by another company) are blanked.
 - Delisting returns are booked on the first missing session (decision 10).

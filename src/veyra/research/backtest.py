@@ -13,6 +13,10 @@ Accounting, for each session t:
   ``impact`` (see ``costs``), ``q * (spread + impact * sqrt(q * aum))`` per name traded q;
 - borrow: ``borrow_bps`` a year on the short book, charged per session held.
 Net return of session t+1 = P&L - cost at close t - borrow for holding from t to t+1.
+
+Precision (decision 12): weights and returns may be float32 (the panel's default); every
+per-session sum (P&L, turnover, cost, exposure) is accumulated in float64, and the daily
+series are float64.
 """
 
 from __future__ import annotations
@@ -69,9 +73,10 @@ def prepare_returns(ret: np.ndarray) -> Returns:
     return Returns(r, 1.0 + r)
 
 
-def workspace(shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
-    """Two (T, N) scratch arrays ``run`` can reuse instead of allocating its temporaries."""
-    return np.empty(shape), np.empty(shape)
+def workspace(shape: tuple[int, int], dtype=np.float64) -> tuple[np.ndarray, np.ndarray]:
+    """Two (T, N) scratch arrays ``run`` can reuse instead of allocating its temporaries (of
+    the weights' and returns' float type: float32 halves them)."""
+    return np.empty(shape, dtype=dtype), np.empty(shape, dtype=dtype)
 
 
 def _run_reference(
@@ -179,16 +184,21 @@ def run(
     if returns is None:
         returns = prepare_returns(ret)
     r, gr = returns.r, returns.gr
-    ok = work is not None and all(b.shape == (T, N) and b.flags.c_contiguous for b in work)
-    b1, b2 = work if ok else workspace((T, N))
+    # scratch in the type the products come out in: float32 for float32 weights and returns
+    dt = np.result_type(held.dtype, r.dtype)
+    ok = work is not None and all(
+        b.shape == (T, N) and b.flags.c_contiguous and b.dtype == dt for b in work
+    )
+    b1, b2 = work if ok else workspace((T, N), dt)
+    f8 = np.float64  # every per-session sum in double precision
 
     # P&L over session t (row t) comes from the book held at close t-1 (none before row 0).
     np.multiply(held[:-1], r[1:], out=b1[1:])
     b1[:1] = 0.0 * r[:1]
-    pnl = b1.sum(axis=1)
+    pnl = b1.sum(axis=1, dtype=f8)
     if suspect is not None:
         np.multiply(b1, suspect, out=b2)
-        sus = b2.sum(axis=1)
+        sus = b2.sum(axis=1, dtype=f8)
     else:
         sus = np.zeros(T)
 
@@ -197,7 +207,7 @@ def run(
     b2[:1] = 0.0 * gr[:1]
     np.subtract(held, b2, out=b2)
     q = np.abs(b2, out=b2)
-    traded = q.sum(axis=1)
+    traded = q.sum(axis=1, dtype=f8)
     if spread is not None:
         if impact is None:
             np.add(spread, 0.0, out=b1)
@@ -207,12 +217,12 @@ def run(
             np.multiply(impact, b1, out=b1)
             np.add(spread, b1, out=b1)
         np.nan_to_num(b1, copy=False)
-        cost_at_close = np.multiply(q, b1, out=b1).sum(axis=1)
+        cost_at_close = np.multiply(q, b1, out=b1).sum(axis=1, dtype=f8)
     else:
         cost_at_close = traded * cost_bps / 1e4
-    short_at_close = np.clip(np.negative(held, out=b1), 0, None, out=b1).sum(axis=1)
+    short_at_close = np.clip(np.negative(held, out=b1), 0, None, out=b1).sum(axis=1, dtype=f8)
     borrow_at_close = short_at_close * borrow_bps / 1e4 / TRADING_DAYS
-    long_at_close = np.clip(held, 0, None, out=b1).sum(axis=1)
+    long_at_close = np.clip(held, 0, None, out=b1).sum(axis=1, dtype=f8)
     nl, ns = (held > 0).sum(axis=1), (held < 0).sum(axis=1)
 
     # Charge both in the return of the session that follows the close.

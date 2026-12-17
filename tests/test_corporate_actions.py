@@ -201,7 +201,7 @@ def test_cache_path_changes_when_an_input_is_rebuilt(tmp_path, monkeypatch):
     monkeypatch.setattr(delistings, "PATH", tmp_path / "delistings.parquet")
     end = date(2023, 12, 31)
     p0 = panel.cache_path(end, 2000)
-    assert p0.name.startswith(f"panel_v{panel.CACHE_VERSION}_2023-12-31_")
+    assert p0.name.startswith(f"panel_v{panel.CACHE_VERSION}_2008-01-02_2023-12-31_")
     assert panel.cache_path(end, 2000) == p0
     st = f.stat()
     os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))

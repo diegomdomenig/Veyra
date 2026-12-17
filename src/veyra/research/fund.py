@@ -4,7 +4,7 @@ Each item of ``veyra.sec.fundamentals`` laid on the panel's (T, N) grid: at each
 value of the latest period whose filing was available by then (see that module), on every
 CIK the security has filed under. ``mcap`` is the company's market capitalisation.
 
-Arrays are cached as ``fund_v<V>_<last date>_<N>_<ids hash>/<item>.npy`` (float32) under the universe's
+Arrays are cached as ``fund_v<V>_<first date>_<last date>_<N>_<ids hash>/<item>.npy`` (float32) under the universe's
 ``panel.research_dir()`` and rebuilt when the SEC tables they come from, or the cached panel
 file whose close, split and dollar volume ``mcap`` is computed from
 (``panel.cache_path()``), are newer, so worker processes load them instead of recomputing.
@@ -22,7 +22,9 @@ from veyra.research.panel import research_dir
 
 log = logging.getLogger(__name__)
 
-CACHE_VERSION = 2  # bump when the way items are laid on the panel changes
+# 3 (2026-12-17, decision 12): the panel's first session in the name (the panel starts 4 years
+# before the first evaluated session), arrays read in the panel's float type
+CACHE_VERSION = 3  # bump when the way items are laid on the panel changes
 
 # flows are trailing twelve months unless named _q; stocks are the latest balance sheet
 ITEMS = (
@@ -37,7 +39,8 @@ ITEMS = (
 
 def _dir(p) -> Path:
     ids = hashlib.blake2b("|".join(p.ids).encode(), digest_size=4).hexdigest()
-    tag = f"{np.datetime_as_string(p.dates[-1], unit='D')}_{len(p.ids)}_{ids}"
+    first, last = (np.datetime_as_string(p.dates[i], unit="D") for i in (0, -1))
+    tag = f"{first}_{last}_{len(p.ids)}_{ids}"
     return research_dir() / f"fund_v{CACHE_VERSION}_{tag}"
 
 
@@ -86,10 +89,12 @@ def ensure(p, items: list[str] | tuple[str, ...]) -> None:
 
 
 def load(p, items: list[str] | tuple[str, ...]) -> dict[str, np.ndarray]:
-    """(T, N) float64 arrays of ``items`` for panel ``p``, NaN where unknown."""
+    """(T, N) arrays of ``items`` for panel ``p`` in its float type (``Panel.float_dtype``:
+    float32 by default, as stored), NaN where unknown."""
     ensure(p, items)
     d = _dir(p)
-    return {it: np.load(d / f"{it}.npy").astype(np.float64) for it in items}
+    dt = p.ret.dtype if p.ret.dtype.kind == "f" else np.dtype(np.float64)
+    return {it: np.load(d / f"{it}.npy").astype(dt, copy=False) for it in items}
 
 
 def build(p) -> None:

@@ -34,6 +34,11 @@ by default for new-round alphas (``r2_`` names) and style theses, opt-in for the
 (``two_way_default``). ``style_split`` puts the two side by side for a summary table: a
 much higher industry-only result means the edge is a style exposure.
 
+Precision (decision 12): on a float32 panel the prepared score, the weights, the backtest's
+scratch arrays and the attribution's working arrays are float32 (a float64 alpha score is
+ranked in float64 and stored as float32 ranks); regressions (the style neutralisation, the
+factor attributions), P&L sums, Sharpe ratios and ICs are in float64.
+
 Only the window being evaluated is reported, and forward returns past its end are not used,
 so an in-sample run never sees holdout returns. Every evaluation is appended to the trial
 registry (``registry`` under ``panel.research_dir()``, one per universe), which the deflated
@@ -177,13 +182,18 @@ def transformed(raw: np.ndarray, ctx: Ctx, transform: str = "rank") -> np.ndarra
     """The universe-restricted cross-sectional transform of ``raw`` that ``prepare``
     neutralises (computed once for both versions of a two-way evaluation). The rank is
     taken on each session's universe names only (``ops.Packed``): the same ranks as over the
-    full row, on about 2,000 columns instead of N."""
+    full row, on about 2,000 columns instead of N. The result is in the context's float type
+    (``Ctx.float_dtype``) whatever the raw score's: a float64 score is ranked in float64."""
     m = ctx.univ & np.isfinite(raw)
+    dt = ctx.float_dtype
     if transform == "rank":
         lay = univ_packed(ctx)
-        return lay.scatter(ops.cs_rank(lay.gather(raw), lay.gather(m, False)))
+        return lay.scatter(
+            ops.cs_rank(lay.gather(raw), lay.gather(m, False)).astype(dt, copy=False)
+        )
     if transform == "z":
-        return ops.cs_zscore(ops.cs_winsorize(raw, 0.01, m, nonzero=True), m, clip=3.0)
+        z = ops.cs_zscore(ops.cs_winsorize(raw, 0.01, m, nonzero=True), m, clip=3.0)
+        return z.astype(dt, copy=False)
     raise ValueError(f"unknown transform {transform!r}")
 
 
@@ -352,7 +362,7 @@ def sparse_stats(
 
 def _forward(ret: np.ndarray, k: int, last_row: int) -> np.ndarray:
     """fwd[t] = ret[t + k], NaN where t + k is past ``last_row``."""
-    f = np.full(ret.shape, np.nan)
+    f = np.full(ret.shape, np.nan, dtype=ops.out_dtype(ret))
     f[: ret.shape[0] - k] = ret[k:]
     f[max(last_row - k + 1, 0) :] = np.nan
     return f
@@ -496,18 +506,19 @@ def attribute_pnl(
     b0, b1 = shared["work"]
     r = shared["returns"].r
     lo, hi = rows.start - bt.start, rows.stop - bt.start
+    f8 = np.float64  # P&L sums in double precision (the arrays may be float32)
     b0[:1] = 0.0
     b0[1:] = w[:-1]  # the book held over each row
     np.multiply(b0, r, out=b1)
     wp, c = b0[lo:hi], b1[lo:hi]
     dates = p.dates[rows]
-    g = c.sum(axis=1)
+    g = c.sum(axis=1, dtype=f8)
     total = float(g.sum())
     n = len(g)
     T_, N = c.shape
 
     # by name
-    tot = c.sum(axis=0)
+    tot = c.sum(axis=0, dtype=f8)
     order = [i for i in np.argsort(-np.abs(tot), kind="stable")[:ATTR_TOP] if tot[i] != 0]
     held = (wp != 0).sum(axis=0)
     last_held = [int(np.flatnonzero(wp[:, i])[-1]) for i in order]
@@ -521,7 +532,7 @@ def attribute_pnl(
     # by name-day
     flat = c.reshape(-1)
     nz = np.flatnonzero(flat)
-    vals = flat[nz]
+    vals = flat[nz].astype(f8)
     absv = np.abs(vals)
     k = max(1, math.ceil(ATTR_TOP_Q * len(vals))) if len(vals) else 0
     top = np.argpartition(-absv, k - 1)[:k] if 0 < k < len(vals) else np.arange(len(vals))
@@ -540,11 +551,11 @@ def attribute_pnl(
     del nz, vals, absv, flat
 
     # by side
-    long_d = (c * (wp > 0)).sum(axis=1)
-    short_d = (c * (wp < 0)).sum(axis=1)
+    long_d = (c * (wp > 0)).sum(axis=1, dtype=f8)
+    short_d = (c * (wp < 0)).sum(axis=1, dtype=f8)
     ex = shared["ex"][lo:hi]
-    long_ex = (np.clip(wp, 0, None) * ex).sum(axis=1)
-    short_ex = (np.clip(wp, None, 0) * ex).sum(axis=1)
+    long_ex = (np.clip(wp, 0, None) * ex).sum(axis=1, dtype=f8)
+    short_ex = (np.clip(wp, None, 0) * ex).sum(axis=1, dtype=f8)
     sides = {
         "long_ann": float(long_ex.mean() * ANN), "short_ann": float(short_ex.mean() * ANN),
         "long_share": _share(long_ex.sum(), long_ex.sum() + short_ex.sum()),
@@ -554,23 +565,24 @@ def attribute_pnl(
 
     # by size (liquidity tercile of the session the weight was decided)
     liq = ctx.liq_rank(63)
-    lq = np.full((T_, N), np.nan)
+    lq = np.full((T_, N), np.nan, dtype=liq.dtype)
     a0 = rows.start - 1
     lq[max(-a0, 0) :] = liq[max(a0, 0) : rows.stop - 1]
     size = []
     for name, (a_, b_) in SIZE_BUCKETS.items():
         m = (lq >= a_) & (lq < b_)
-        d = (c * m).sum(axis=1)
+        d = (c * m).sum(axis=1, dtype=f8)
         size.append({
             "bucket": name, "share": _share(d.sum(), total), "ann": float(d.mean() * ANN),
-            "sharpe": backtest.sharpe(d), "gross_exposure": float(np.abs(wp * m).sum(1).mean()),
+            "sharpe": backtest.sharpe(d),
+            "gross_exposure": float(np.abs(wp * m).sum(1, dtype=f8).mean()),
         })  # fmt: skip
     del lq
 
     # clipped returns (overwrites the P&L buffer: last)
     np.clip(r, -CLIP_RET, CLIP_RET, out=b1)
     np.multiply(b0, b1, out=b1)
-    gc = b1[lo:hi].sum(axis=1)
+    gc = b1[lo:hi].sum(axis=1, dtype=f8)
     clipped = {"sharpe_gross": backtest.sharpe(gc), "ann_gross": float(gc.mean() * ANN),
                "ann_gross_unclipped": float(g.mean() * ANN)}  # fmt: skip
     return {
@@ -638,9 +650,11 @@ def _bt_inputs(p: Panel, mkt: np.ndarray, bt: slice) -> dict:
     if not hit:
         _BT.clear()
         ret = p.ret[bt]
+        dt = ops.out_dtype(ret)  # float32 on a float32 panel (decision 12)
         _BT.update(
             key=key, ret=p.ret, mkt=mkt, returns=backtest.prepare_returns(ret),
-            work=backtest.workspace(ret.shape), ex=np.nan_to_num(ret - mkt[bt, None]),
+            work=backtest.workspace(ret.shape, dt),
+            ex=np.nan_to_num(ret - mkt[bt, None].astype(dt)),
         )  # fmt: skip
     return _BT
 
@@ -777,7 +791,7 @@ def _evaluate(
         buf[:1] = 0.0
         np.clip(w_best[:-1], lo_, hi_, out=buf[1:])
         np.multiply(buf, shared["ex"], out=buf)
-        legs.append(buf.sum(axis=1)[in_window])
+        legs.append(buf.sum(axis=1, dtype=np.float64)[in_window])
     long_leg, short_leg = legs
     del w_best
 

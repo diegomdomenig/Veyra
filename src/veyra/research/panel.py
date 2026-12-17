@@ -18,12 +18,24 @@ Corporate actions and stops (2026-12-16, decision 10):
   merger, -30% NYSE / -55% Nasdaq for a performance delisting) in ``ret``, ``r_on`` and
   ``r_vwap`` on its first missing session, which the backtest books for whoever held it at
   the last close. The table covers stops through ``config.SEALED_END``.
+
+Start and precision (2026-12-17, decision 12):
+- The panel starts ``LOOKBACK_YEARS`` (4) years before the first evaluated session
+  (``default_start``: the earliest start of ``WINDOWS``, so January 2008 for ``is``, ``ex``
+  and ``cf``; ``panel_start`` gives the start for any other first session, such as a holdout
+  or walk-forward window). No alpha may look back further (``LOOKBACK_SESSIONS``, checked by
+  ``veyra.research.leak.assert_lookback_cap``). Securities without a member day on or after
+  the start are left out.
+- Float fields are single precision (``PRECISION``, float32) except ``logp``, a long
+  cumulative sum, which stays float64. ``VEYRA_PANEL_PRECISION=f64`` builds and reads a
+  double-precision panel instead (its own cache file), to compare results.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import struct
 import zipfile
 from dataclasses import dataclass
@@ -65,6 +77,63 @@ WINDOWS = {"is": (IS_START, IS_END), "ex": (IS_START, EX_END), "cf": (CF_START, 
 if config.HOLDOUT_OPEN:
     WINDOWS["ho"] = (HOLDOUT_START, DEV_END)  # holdout: strategy test runs only, logged
 
+# Look-back cap (decision 12, 2026-12-17): no alpha reads data more than 4 years (1,008
+# sessions) before the session it scores, and the panel starts that far before the first
+# evaluated session.
+LOOKBACK_YEARS = 4
+LOOKBACK_SESSIONS = 1008
+
+# Precision of the panel's float fields and of everything computed from them
+# (``float_dtype``): "f32" (the default since decision 12) or "f64".
+PRECISION = os.environ.get("VEYRA_PANEL_PRECISION", "f32").strip().lower() or "f32"
+_FLOATS = {"f32": np.float32, "f64": np.float64}
+if PRECISION not in _FLOATS:
+    raise ValueError(f"VEYRA_PANEL_PRECISION must be f32 or f64, not {PRECISION!r}")
+
+
+def float_dtype(precision: str | None = None) -> type:
+    """numpy float type of ``precision`` (default ``PRECISION``)."""
+    return _FLOATS[precision or PRECISION]
+
+
+def nyse_sessions(start: date, end: date) -> np.ndarray:
+    """NYSE sessions from ``start`` through ``end`` (datetime64[D]) by the rule-based holiday
+    calendar (``veyra.qa.nyse_calendar``): no data needed, so a cache file can be named
+    without reading the bars."""
+    from veyra.qa import nyse_calendar
+
+    days = np.arange(np.datetime64(start, "D"), np.datetime64(end, "D") + np.timedelta64(1, "D"))
+    off = set(nyse_calendar.holidays_between(start, end))
+    keep = [d for d in days.astype(object) if d.weekday() < 5 and d not in off]
+    return np.array(keep, dtype="datetime64[D]")
+
+
+def panel_start(first: date, sessions: np.ndarray | None = None) -> date:
+    """First panel session for a run whose first evaluated session is ``first``: the earlier
+    of the first session of the same month ``LOOKBACK_YEARS`` years before and the session
+    ``LOOKBACK_SESSIONS`` sessions before ``first``, so the panel always holds the whole
+    look-back (some 4-year spans have fewer than 1,008 sessions). 2012-01-03 gives
+    2008-01-02. ``sessions``: the trading calendar (datetime64[D]); default the rule-based
+    NYSE calendar (``nyse_sessions``)."""
+    month = date(first.year - LOOKBACK_YEARS, first.month, 1)
+    if sessions is None:
+        sessions = nyse_sessions(date(first.year - LOOKBACK_YEARS - 1, 1, 1), first)
+    sessions = np.asarray(sessions, dtype="datetime64[D]")
+    i = int(np.searchsorted(sessions, np.datetime64(first, "D")))  # first's row (or next)
+    j = min(int(np.searchsorted(sessions, np.datetime64(month, "D"))), len(sessions) - 1)
+    return min(sessions[j], sessions[max(i - LOOKBACK_SESSIONS, 0)]).astype(object)
+
+
+def first_evaluated() -> date:
+    """Earliest first session of the evaluation windows (``WINDOWS``)."""
+    return min(a for a, _ in WINDOWS.values())
+
+
+def default_start() -> date:
+    """The panel's first session: ``panel_start`` of the earliest window (``WINDOWS``), so a
+    change of windows moves it."""
+    return panel_start(first_evaluated())
+
 
 def research_dir(size: int | None = None) -> Path:
     """Root of the research artefacts built on the universe of ``size`` (default
@@ -81,9 +150,9 @@ def research_dir(size: int | None = None) -> Path:
 class Panel:
     dates: np.ndarray  # (T,) datetime64[D]
     ids: list[str]  # (N,) security_id
-    ret: np.ndarray  # (T, N) total return; NaN where the security has no bar
-    logp: np.ndarray  # (T, N) log total-return index; NaN where no bar
-    dv: np.ndarray  # (T, N) dollar volume; NaN where no bar
+    ret: np.ndarray  # (T, N) total return; NaN where the security has no bar (``PRECISION``)
+    logp: np.ndarray  # (T, N) log total-return index; NaN where no bar (float64 always)
+    dv: np.ndarray  # (T, N) dollar volume; NaN where no bar (``PRECISION``)
     suspect: np.ndarray  # (T, N) bool, ``ret_suspect`` bars
     member: np.ndarray  # (T, N) bool, universe member that session
     primary: np.ndarray  # (T, N) bool, member and the most liquid line of its company
@@ -101,7 +170,8 @@ class Panel:
     trades: np.ndarray | None = None  # number of transactions
     split: np.ndarray | None = None  # new shares per old share taking effect this session
     div: np.ndarray | None = None  # cash dividend per share going ex this session
-    # Return decomposition (float64). (1 + r_on) * (1 + r_id) = 1 + ret exactly.
+    # Return decomposition (``PRECISION``). (1 + r_on) * (1 + r_id) = 1 + ret (exactly in
+    # float64, to rounding in float32).
     r_on: np.ndarray | None = None  # previous close -> open, with split and dividend
     r_id: np.ndarray | None = None  # open -> close
     r_vwap: np.ndarray | None = None  # previous VWAP -> VWAP, with split and dividend
@@ -113,6 +183,11 @@ class Panel:
     @property
     def N(self) -> int:  # noqa: N802
         return len(self.ids)
+
+    @property
+    def float_dtype(self) -> np.dtype:
+        """Float type of the panel's return fields, which derived arrays follow."""
+        return self.ret.dtype
 
     def index(self, d: date) -> int:
         """Row of the last session on or before d."""
@@ -127,10 +202,20 @@ def _wide(long: pl.DataFrame, cal: pl.DataFrame, ids: list[str], col: str) -> pl
     return cal.join(w, on="date", how="left").select(ids)
 
 
-def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
-    """The panel from the first session through ``end`` (default: the end of the development
-    period; ``None`` for all data, which includes the holdout)."""
+def load(
+    end: date | None = DEV_END, size: int = universe.SIZE, start: date | None = None,
+    precision: str | None = None,
+) -> Panel:  # fmt: skip
+    """The panel from ``start`` (default ``default_start()``: 4 years before the first
+    evaluated session) through ``end`` (default: the end of the development period; ``None``
+    for all data, which includes the holdout), over the securities that are members on at
+    least one of its sessions. Float fields in ``precision`` (default ``PRECISION``), except
+    ``logp`` (float64)."""
+    flt = float_dtype(precision)
     cal = identity.load_calendar().select("date")
+    if start is None:
+        start = default_start()
+    cal = cal.filter(pl.col("date") >= start)
     if end is not None:
         cal = cal.filter(pl.col("date") <= end)
     first = cal["date"].min()
@@ -147,14 +232,16 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
         ).alias("primary"),
         pl.col("sic_code").str.slice(0, 2).cast(pl.Int16, strict=False).fill_null(-1).alias("sic2"),
     )
-    ids = sorted(u["security_id"].unique().to_list())
-    log.info("panel: %d sessions, %d securities ever members", cal.height, len(ids))
-
     days = universe.daily(size).filter(pl.col("date").is_between(first, cal["date"].max()))
     mem = days.join(
         u.select("formation_date", "security_id", "primary", "sic2"),
         on=["formation_date", "security_id"],
     ).with_columns(pl.lit(True).alias("member"))
+    # the securities with a member day in the panel's sessions (none before ``start`` counts)
+    ids = sorted(mem["security_id"].unique().to_list())
+    u = u.filter(pl.col("security_id").is_in(ids))
+    log.info("panel: %d sessions from %s, %d securities members on one of them", cal.height,
+             first, len(ids))  # fmt: skip
 
     bars = (
         prices.scan()
@@ -217,9 +304,9 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
             else w.to_numpy().astype(dtype)
         )
 
-    ret = arr(bars, "ret", np.float64, None)
-    logp = arr(bars, "logp", np.float64, None)
-    dv = arr(bars, "dollar_volume", np.float64, None)
+    ret = arr(bars, "ret", flt, None)
+    logp = arr(bars, "logp", np.float64, None)  # a long cumulative sum: double precision
+    dv = arr(bars, "dollar_volume", flt, None)
     suspect = arr(bars, "ret_suspect", bool, False)
     member = arr(mem, "member", bool, False)
     primary = arr(mem, "primary", bool, False)
@@ -232,7 +319,7 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
     dates = cal["date"].to_numpy().astype("datetime64[D]")
     formation = np.array([d in forms for d in cal["date"].to_list()])
     extra = {c: arr(bars, c, np.float32, None) for c in BAR_COLS}
-    extra |= {c: arr(bars, c, np.float64, None) for c in RET_COLS}
+    extra |= {c: arr(bars, c, flt, None) for c in RET_COLS}
     end_membership_at_breaks(member, primary, arr(bars, "identity_break", bool, False), formation)
     add_delisting_returns(dates, ids, ret, extra, delistings.load())
     return Panel(
@@ -315,7 +402,9 @@ BAR_COLS = ("open", "high", "low", "close", "vwap", "volume", "trades", "split",
 RET_COLS = ("r_on", "r_id", "r_vwap")
 # 7 (2026-12-16): unknown corporate-action returns NaN, identity breaks end membership,
 # delisting returns, and the input stamp in the file name.
-CACHE_VERSION = 7  # bump when the panel's content changes
+# 8 (2026-12-17, decision 12): starts 4 years before the first evaluated session (2008),
+# securities without a member day from then on left out, float fields float32 (``PRECISION``).
+CACHE_VERSION = 8  # bump when the panel's content changes
 
 
 def input_stamp(
@@ -353,12 +442,18 @@ def input_stamp(
     return h.hexdigest()
 
 
-def cache_path(end: date | None = DEV_END, size: int = universe.SIZE) -> Path:
-    """File of ``cached(end, size)``: under the universe's ``research_dir``, named by the
-    panel's last session and the ``input_stamp`` of its inputs."""
+def cache_path(
+    end: date | None = DEV_END, size: int = universe.SIZE, start: date | None = None,
+    precision: str | None = None,
+) -> Path:  # fmt: skip
+    """File of ``cached(end, size, start, precision)``: under the universe's
+    ``research_dir``, named by the panel's first and last sessions, the ``input_stamp`` of its
+    inputs and, for a double-precision panel, ``_f64``."""
+    first = (start or default_start()).isoformat()
     tag = "all" if end is None else end.isoformat()
     stamp = input_stamp(end, size, ticks=False)
-    return research_dir(size) / f"panel_v{CACHE_VERSION}_{tag}_{stamp}.npz"
+    prec = "" if (precision or PRECISION) == "f32" else f"_{precision or PRECISION}"
+    return research_dir(size) / f"panel_v{CACHE_VERSION}_{first}_{tag}_{stamp}{prec}.npz"
 
 
 def tick_stamp(end: date | None = DEV_END, size: int = universe.SIZE) -> str:
@@ -367,12 +462,15 @@ def tick_stamp(end: date | None = DEV_END, size: int = universe.SIZE) -> str:
     return input_stamp(end, size, ticks=True)
 
 
-def cached(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
-    """``load(end, size)``, read from ``cache_path(end, size)`` if it was built before, else
-    built and saved there. A rebuild of the clean bars, the tick-trade summary, the universe
+def cached(
+    end: date | None = DEV_END, size: int = universe.SIZE, start: date | None = None,
+    precision: str | None = None,
+) -> Panel:  # fmt: skip
+    """``load(end, size, start, precision)``, read from ``cache_path(...)`` (same arguments)
+    if it was built before, else built and saved there. A rebuild of the clean bars, the tick-trade summary, the universe
     or the delisting table changes the file name, so a stale cache is never read (old files
     are left in place); bump ``CACHE_VERSION`` when the panel's code changes."""
-    path = cache_path(end, size)
+    path = cache_path(end, size, start, precision)
     side = path.with_suffix(".inputs")
     if path.exists():
         now = tick_stamp(end, size)
@@ -387,7 +485,7 @@ def cached(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
             )
         return load_file(path)
     stamp = tick_stamp(end, size)
-    p = load(end, size)
+    p = load(end, size, start, precision)
     path.parent.mkdir(parents=True, exist_ok=True)
     save(p, path)
     side.write_text(stamp)
@@ -402,7 +500,8 @@ def market_return(p: Panel, mask: np.ndarray | None = None) -> np.ndarray:
     prev[1:] = held[:-1]
     r = np.where(prev, np.nan_to_num(p.ret), 0.0)
     n = prev.sum(axis=1)
-    return np.divide(r.sum(axis=1), n, out=np.zeros(p.T), where=n > 0)
+    s = r.sum(axis=1, dtype=np.float64)  # summed in double precision (float64 result)
+    return np.divide(s, n, out=np.zeros(p.T), where=n > 0)
 
 
 _ARRAYS = ("dates", "ret", "logp", "dv", "suspect", "member", "primary", "sic2", "formation")
