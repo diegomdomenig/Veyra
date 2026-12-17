@@ -85,9 +85,13 @@ def build(ciks: list[str] | None = None, workers: int = 8) -> pl.DataFrame:
     from veyra.sec import ciks as sec_ciks
     from veyra.sec.client import SecClient
 
-    sc = pl.read_parquet(sec_ciks.PATH, columns=["cik", "master"])
-    master = set(sc.filter(pl.col("master"))["cik"].to_list())
-    ours = set(sc["cik"].to_list())
+    if sec_ciks.PATH.exists():
+        sc = pl.read_parquet(sec_ciks.PATH, columns=["cik", "master"])
+        master, ours = set(sc.filter(pl.col("master"))["cik"].to_list()), set(sc["cik"].to_list())
+    elif ciks is None:
+        raise FileNotFoundError(sec_ciks.PATH)
+    else:
+        master, ours = set(), set(ciks)
     if ciks is None:
         ciks = sorted(ours)
     with SecClient() as client, ThreadPoolExecutor(max_workers=workers) as ex:
