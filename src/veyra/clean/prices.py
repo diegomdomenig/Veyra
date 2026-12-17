@@ -33,7 +33,7 @@ return is still beyond +-25% is ``ret_unknown``, unless the factor was checked b
 top-2000 member sessions in 2004-2023 had a return beyond 10% and 24 beyond 30%, none flagged;
 after it, 8 of 1,062 are beyond 10% (each checked as a real move) and none beyond 30%
 (``ret_unknown`` instead), and every changed split day is reviewed one by one
-(``scratchpad/fix_data/split_review.csv`` of the fix; listed in the commit).
+(``docs/alpha_research/data_fixes/split_review.csv``).
 
 Raw dollar volume (``dollar_volume = vwap * volume``) needs no adjustment.
 Layout: ``data/clean/bars/YYYY/part-N.parquet``; read with ``scan()``.
