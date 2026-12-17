@@ -28,6 +28,9 @@ The fixes are in code (merged into main 2026-12-17, with decision 12; the top-20
 | dx and rx caches keyed on their input tables, builder code and panel (code review) | `research/sources.py`, `dx/_cache.py`, `rx.cache_dir` | After the rebuild each cache rebuilds itself on first use in a new folder; old folders are no longer read. |
 | Holdout delistings table (code review) | `clean/delistings.py` `PATH`/`END`, `check_target` | Open mode builds and reads `<holdout root>/holdout/delistings.parquet` through 2026; sealed mode refuses an end after 2023 and drops later rows. |
 | TSAI and QSII delisting overrides removed (code review) | `DELISTING_OVERRIDES` | The manual links make both lines continue, so they are no longer stops: 83 to 81 reviewed rows. |
+| Long gaps need the same FIGI or CIK (code review) | `identity._hard_same`, `find_breaks` | Across 60+ sessions a line stays together only on the same composite FIGI, or the same CIK with no FIGI conflict; a similar name no longer counts. About 302 new `long_gap` breaks, 30 on ever-member lines (AGN, ASD/TT, DOW, MBLY, KRON, AMCR, HCA, BJ, PFGC, JILL, DELL, SNDK and others, all reviewed; DNJR rejoined by hand). Same-CIK re-IPOs after buyouts cut by hand: EDMC, DG, FDC, BXG, SFD 2025-01-28, AHL 2025-05-08 (the last two holdout-year, data-only, logged). New false links found and cut: ADRX→IARw, TT→FNA; SPAC warrants pinned (MUDSW, EAGLW, PAX.WS). DowDuPont `MANUAL_FACTORS` re-keyed to `DOW@2004-01-02`. |
+| Return across a long pause is unknown (code review) | `prices.MAX_GAP_SESSIONS` (30) | The first bar more than 30 sessions after its security's previous bar is `ret_unknown` (flag `gap_unvalued`); `tr_index` stays flat there. About 3,100 bars, 0 on member sessions. |
+| Spinoff parents linked to their old line (code review) | `identity.PARENT_LINKS` | 18 links (`link_reason` "spinoff_parent"): VIA/VIA.B→CBS/CBS.A, ACV→SBH, FAF→CLGX, ALEX→MATX, NWS/NWSA→FOX/FOXA, GCI→TGNA, ENR→EPC, MSG→MSGN, AA→ARNC→HWM, DLPH→APTV, IR→TT, AAN→PRG, BAM→BN, MSGE→SPHR, LAC→LAAC. The link bar's return is null unless a spinoff factor values it. Two more no-gap spinoff breaks: AA 2016-11-01 (Alcoa Corp) and FOXA/FOX 2019-03-19 (Fox Corp). Acquirers that took the target's ticker joined by hand: GDI→IR, NEWM→GCI, ERI→CZR, CFCO→FG (CIK override for CFCO@2016-07-20). |
 | TMST in January 2016, and AROC in March 2020 | `data_fixes/split_review.csv` | Both are real moves. No change. |
 
 Hand-list rows keyed to an id from before a re-cut follow the bar to its new security (`identity.resolve_ids`): the Liberty Capital split (`UNVALUED_ACTIONS`, L@2004-01-02, 2008-03-04) moves to LCAPA@2006-05-10, and the Envision factor (`MANUAL_FACTORS`, ASCA@2004-01-02, 2016-12-02) moves to EVHC@2013-08-14.
@@ -48,7 +51,9 @@ uv run veyra build identity
 
 Check:
 - The log shows no `identity: breaks without a bar` and no `manual links without matching segments`.
-- `identity.recut(identity.load_ticker_map()).height == 97`: every break bar now belongs to another security than the one listed.
+- `identity.recut(identity.load_ticker_map()).height == 108` (97 plus the 11 hand breaks of the code-review fix): every break bar now belongs to another security than the one listed.
+- About 5,688 breaks in all (5,372 before the long-gap rule), about 36,130 securities, about 5,900 links, 79 spinoff factors (81 before: two Fox Corp factors go). The 18 `spinoff_parent` links exist (for example `TT` continues `IR@2004-01-02`'s line, `APTV` continues `DLPH`'s).
+- `AGN@2004-01-02` ends 2015-03-16; `ASD@2004-01-02` ends 2008-06-05; `DELL@2004-01-02` ends 2013-10-29.
 - The 13 new cuts exist: `CLAC@2015-12-07`, `EAGL@2013-09-19`, `EAGL@2018-03-08` (Platinum Eagle, then Target Hospitality as TH), `HCAC@2015-10-12`, `HCAC@2017-08-01`, `HCAC@2019-04-16`, `HCACU@2019-03-01`, `FMCI@2018-09-12`, `LCA@2019-06-06`, `GSAH@2020-08-20` (then MIR), `NSH.WS@2020-11-03` (then SPIR), `MOTV@2021-02-01` (then FRGE) and `KGS@2023-06-29`. `KGS@2007-08-07` ends 2010-10-04, `MOTV@2004-06-25` ends 2005-11-23 and `CBLpC@2004-01-02` ends 2020-11-02.
 - New ids exist, for example: `WAGE@2012-05-10`, `CBS@2006-01-03`, `ENR@2015-07-01`, `MSG@2015-10-01`, `AMV@2022-09-27` and `SDRL@2022-10-14`.
 - `LUK@2004-01-02` contains JEF from 2018-05-24, `TSAI@2004-01-02` contains ACIW, `QSII@2004-01-02` contains NXGN, and `ECR@2014-06-20` contains MR from 2019-03-01 (no `MR@2019-03-01` id; BNCL@2007-07-16 ends 2019-02-28).
@@ -80,7 +85,8 @@ uv run veyra build prices
 ```
 
 Check the stats:
-- `identity_breaks_recut` is 97, and the `identity_breaks` flag count is 0. Each break bar is now a first bar, whose `ret` is null anyway.
+- `identity_breaks_recut` is 108, and the `identity_breaks` flag count is 0.
+- `gap_unvalued` is about 3,100; `parent_links` is 18 and `parent_links_unvalued` is 18; `manual_factors_without_bar` is 0. The DowDuPont factors fit only the new ticker map: never run prices on the old map. Each break bar is now a first bar, whose `ret` is null anyway.
 - Every `*_without_bar` is 0: `split_overrides`, `manual_factors`, `unvalued_actions` and `identity_breaks`.
 - UCO@2004-01-02 on 2015-11-04 has `ret` of about −0.120.
 - TIWI@2004-01-02 has a null `ret` on 2005-09-06 and 2005-09-19.
@@ -149,6 +155,8 @@ Check:
 - `path` is `data/clean/delistings.parquet` and `end` is `2023-12-31`.
 - `reviewed` is 81 and `reviewed_not_found` is 0 (TSAI and QSII were removed: their manual links mean they no longer stop). A not-found row means that stop moved; look it up in the log.
 - `continued` covers 4 reviewed stops (PBCT, MWA.B, NWSB, CMG.B), plus whatever the rules find.
+- About 36 ever-member lines now stop earlier (the buyouts and lines cut by the long-gap rule: AGN 2015-03-16, DELL 2013-10-29, ASD 2008-06-05, the 21st Century Fox lines 2019-03-18); they should be `merger`. About 21 stops disappear (parent lines and acquirer renames). Review any new `unclassified`.
+- `cik_overrides`: `FG@2017-12-01` and `MR@2019-03-01` match no security any more; that is expected.
 - `performance` is the 11 found by the rules plus the 2 reviewed (CAGC, WATG); `forced_stable` is 3 (MERQ, AH, HGR).
 - New stops appear: the old lines cut off by the re-cut. These include O'Charley's (CHUX, 2012-05-09), MBNA (KRB, 2005-12-30), Mellon (MEL, 2007-06-29), the old Jefferies (2013), and the old parent lines of the 29 spinoff and takeover breaks. Most will classify as `merger`. Review the new `unclassified` ones and add them to `DELISTING_OVERRIDES`.
 
@@ -177,6 +185,9 @@ Any research cache keyed by security_id or built on the old universe is stale. d
 - Re-run the pilot and the dozen alphas that decision 12 names for the float32 comparison. Expect small changes from the corrected data itself, separate from precision: the re-cut securities, the 5 performance stops, the UCO and TIWI bars, and fundamentals under corrected CIKs.
 
 ## Not applied yet (coordinator handles during the rebuild)
+
+- Linker: about 724 links jump more than 1.5x in price, mostly SPAC units, warrants and common matched on CIK alone. Only the ever-member cases the long-gap rule exposed are fixed; a price check on CIK-only links would be the general fix.
+- Not reviewed one by one: the 272 new long-gap breaks off ever-member lines, 3 new interleaved holes (ALLB, ARDM, AULT). IACI→MTCH is not linked (MTCH keeps the old Match Group history). ACV→SBH follows the reviewer; the parent is unclear.
 
 - ANR, SDRL and ECR→MR, listed here before, are now applied (see the table).
 - The possible identity errors of the CIK review (CBLpC, KGS, MOTV and the SPAC pairs) are now re-cut (see the table); HCAC, which had the same SPAC reuse, too.

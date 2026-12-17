@@ -5,3 +5,4 @@ Every time research code or an agent reads or changes anything dated 2024-01-01 
 | date | what | data touched | returns or results seen? | approved by |
 |---|---|---|---|---|
 | 2026-12-17 | 9 false identity links in 2024-2026 cut into new security ids (`clean.identity.IDENTITY_BREAKS`): ESMT→AVBP, HRT→ALMS, OSG→SUNS, DNMR→ONEG, MUI→TIC, EGF→SVCC, YMAB→CHOW, MHN→ADAC, RMAX→ADBT. Found by the data-fix agent's review of price-continuity links (ticker map: names, CIKs, first and last bars). | ticker map and security names only | no | user |
+| 2026-12-17 | 2 same-CIK re-listings cut into new security ids (`IDENTITY_BREAKS`): SFD on 2025-01-28 and AHL on 2025-05-08 (old shares paid out in cash, then a new listing under the same CIK). Found by the code-review identity fix (long gaps need FIGI or CIK). | ticker map and security names only | no | user (code-review fixes, 2026-12-17) |
