@@ -8,8 +8,8 @@ following month: a signal computed on day d may only trade names that are member
 Eligibility at formation:
 - security type CS (from the clean security master; ADRs, ETFs, funds, preferreds, units,
   warrants and rights are excluded) and, as of the formation date, not an ADR, not typed as
-  something other than a common stock, not a REIT (SIC 6798) and not a publicly traded
-  partnership or other pass-through vehicle (by name); the ticker that day has no non-common
+  something other than a common stock, not a closed-end fund (by name), not a REIT (SIC 6798)
+  and not a publicly traded partnership or other pass-through vehicle (by name); the ticker that day has no non-common
   suffix (lower-case ``pA``/``w``, or ``.U``/``.WS``/``.P``; share classes like BRK.B are
   kept);
 - a bar on the formation date with a close of at least $5 (raw, not split-adjusted);
@@ -76,6 +76,25 @@ PARTNERSHIP_NAME = (
     r"|\bLTD\.? LIAB|\bLIMITED LIABILITY COMPANY INT|\bUTS\b|\bUBI\b"
     r"|\bTR(?:UST)?\.? UNITS?\b|\bTR-TR UNITS\b|\bROYALTY (?:TR|TRUST|TST)\b"
 )
+# Closed-end funds, by their name as of the formation date. Massive types most of them CS, in
+# the snapshots before 2016 and after ("PREFERRED INCOME STRATEGIES FUND INC.", later
+# "BLACKROCK CREDIT ALLOCATION INCOME TRUST"; "NUVEEN PREMIUN INC MUN FUND"; "Calamos
+# Convertible Opportunities and Income Fund"), so the type rule misses them: 43 were top-2000
+# members (2,057 member-months, up to 37 in a month) before this rule (2026-12-17); no ETF
+# was. A fund is a name with FUND/FD, or a fund sponsor's name followed by a fund word
+# (TRUST, INCOME, MUNI, YIELD, ...). BDCs named "Fund" (Blackstone Secured Lending Fund) go
+# too; other BDCs stay unless Massive types them FUND (Goldman Sachs BDC: ``not_common``).
+FUND_NAME = (
+    r"(?i)\bFUNDS?\b|\bFN?DS?\b|\bCLOSED[- ]END\b"
+    r"|\b(?:BLACK ?ROCK|BALCKROCK|NUVEEN|CALAMOS|EATON VANCE|PIMCO|COHEN & STEERS|GABELLI|ABERDEEN"
+    r"|TEMPLETON|DWS|SCUDDER|WESTERN ASSET|ALLIANCEBERNSTEIN|JOHN HANCOCK|DOUBLELINE|MFS|PUTNAM"
+    r"|NEUBERGER|KAYNE ANDERSON|TORTOISE|CLEARBRIDGE|VIRTUS|FIRST TRUST|DELAWARE INVTS|BARINGS"
+    r"|ROYCE|HELIOS|RMR)\b.*\b(?:TR|TST|TRUST|INCOME|INCM|MUNI\w*|OPPORTUNIT\w*|OPPTY|PORTFOLIO"
+    r"|STRATEG\w*|YIELD|YLD|BOND|BD)\b"
+)
+# Operating companies with a fund word in the name: Enerplus (an income trust until 2011,
+# named "Enerplus Resources Fund" in Massive's records after it became a corporation).
+FUND_NAME_KEEP = r"(?i)\bENERPLUS\b"
 # Massive sometimes drops the "L.P." for a while ("Enterprise Products Partners", 2016-2019),
 # so a partnership stays one until a later name marks a corporation ("KKR & Co. Inc.").
 CORPORATION_NAME = r"(?i)\b(?:INC|INCORPORATED|CORP|CORPORATION|PLC|LTD|LIMITED|N\.V|S\.A|AG|SE)\b"
@@ -160,6 +179,11 @@ def exclusion_reason() -> pl.Expr:
         .then(pl.lit("adr"))
         .when(pl.col("pit_type").is_not_null() & ~pl.col("pit_type").is_in(COMMON_TYPES))
         .then(pl.lit("not_common"))
+        .when(
+            pl.col("pit_name").str.contains(FUND_NAME).fill_null(False)
+            & ~pl.col("pit_name").str.contains(FUND_NAME_KEEP).fill_null(False)
+        )
+        .then(pl.lit("fund"))
         .when(pl.col("sic_code") == REIT_SIC)
         .then(pl.lit("reit"))
         .when(pl.col("partnership"))
