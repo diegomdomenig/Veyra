@@ -7,12 +7,17 @@ telecom, in 2013 and 6798, REIT, from 2015). Two request sets:
   median dollar volume >= $2M). The universe uses SIC and name to drop REITs and
   partnerships as of each formation date; research can use SIC industries and shares
   outstanding.
+- **candidates**: universe candidates the monthly set misses, on the same month-ends. The
+  top-N's floor falls far below ``MIN_ADV`` ($0.29M ADV in 2009), and a candidate without
+  details has no point-in-time name, type or SIC. Needs the clean layer (identity, prices),
+  so it runs after the monthly set, as a top-up (``ingest_candidates``).
 - **listings**: the first bar of every segment that price continuity could link into (see
   ``identity.find_links``). A ``list_date`` on that bar marks a new listing, not a rename.
 
 Layout: ``data/raw/ticker_details/monthly/YYYY-MM-DD.parquet`` (a file per month-end; it
-exists = done) and ``data/raw/ticker_details/listings.parquet`` (incremental). A ticker Massive
-does not know on that date is stored with ``found = false``.
+exists = done), ``monthly/YYYY-MM-DD.cN.parquet`` (candidate top-ups, added beside it; done =
+the (ticker, date) is in any file) and ``data/raw/ticker_details/listings.parquet``
+(incremental). A ticker Massive does not know on that date is stored with ``found = false``.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from __future__ import annotations
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from pathlib import Path
 
 import polars as pl
 from tqdm import tqdm
@@ -39,6 +45,9 @@ LISTINGS_PATH = DIR / "listings.parquet"
 MIN_CLOSE = 3.0
 MIN_ADV = 2e6
 ADV_WINDOW = 60
+# Candidates are covered down to this eligible rank: the selection buffer (1.2 x size) plus
+# room for the names the new details exclude, which pull lower-ranked names up.
+CANDIDATE_RANK = round(1.3 * config.UNIVERSE_SIZE)
 
 TEXT_FIELDS = [
     "name",
@@ -136,6 +145,84 @@ def ingest_monthly(workers: int = 32, force: bool = False) -> dict[str, int]:
     return {"month_ends": len(reqs), "fetched_month_ends": len(todo), "requests": n}
 
 
+def on_disk() -> pl.DataFrame:
+    """(ticker, date) of every month-end detail already fetched, found or not."""
+    if not MONTHLY_DIR.exists():
+        return pl.DataFrame(schema={"ticker": pl.String, "date": pl.Date})
+    return pl.scan_parquet(MONTHLY_DIR / "*.parquet").select("ticker", "date").unique().collect()
+
+
+def sample_candidates(scope: pl.DataFrame, done: pl.DataFrame, every: int = 1) -> pl.DataFrame:
+    """(ticker, date) to fetch: rows of ``scope`` (formation_date, security_id, ticker) not in
+    ``done`` (ticker, date). ``every`` > 1 keeps only months divisible by it (3: quarter-ends)
+    plus each (security, ticker)'s first month in scope; the universe carries a security's
+    last earlier name over the months between."""
+    if 12 % every:
+        raise ValueError(f"every must divide 12, got {every}")
+    first = pl.col("formation_date").min().over("security_id", "ticker")
+    keep = (pl.col("formation_date").dt.month() % every == 0) | (pl.col("formation_date") == first)
+    return (
+        scope.filter(keep)
+        .select("ticker", pl.col("formation_date").alias("date"))
+        .unique()
+        .join(done, on=["ticker", "date"], how="anti")
+        .sort("date", "ticker")
+    )
+
+
+def candidate_requests(every: int = 1, limit: int = CANDIDATE_RANK) -> pl.DataFrame:
+    """Universe candidates (``universe.details_scope`` down to eligible rank ``limit``, ranked
+    with the details on disk) without details on disk, on months whose monthly file exists
+    (``ingest_monthly`` first, so the two never fetch the same pair)."""
+    from veyra import universe
+    from veyra.clean import identity
+
+    cal = identity.load_calendar()
+    ranked = universe.candidates(cal, universe.formation_dates(cal), identity.load_master())
+    scope = universe.details_scope(ranked, limit)
+    reqs = sample_candidates(scope, on_disk(), every)
+    months = {d for d in reqs["date"].unique().to_list() if (MONTHLY_DIR / f"{d}.parquet").exists()}
+    skipped = reqs.filter(~pl.col("date").is_in(months))
+    if skipped.height:
+        log.warning(
+            "ticker details: %d candidate requests on %d month-ends without a monthly file "
+            "skipped; run ingest_monthly first",
+            skipped.height,
+            skipped["date"].n_unique(),
+        )
+    return reqs.filter(pl.col("date").is_in(months))
+
+
+def _top_up_path(d: date) -> Path:
+    n = 1
+    while (MONTHLY_DIR / f"{d}.c{n}.parquet").exists():
+        n += 1
+    return MONTHLY_DIR / f"{d}.c{n}.parquet"
+
+
+def ingest_candidates(
+    workers: int = 4, every: int = 1, limit: int = CANDIDATE_RANK, dry_run: bool = False
+) -> dict[str, int]:
+    """Fetch ``candidate_requests`` into new top-up files beside the month-end files. Adds
+    only: existing files are never rewritten. Run it again after new details move the
+    ranks (the newly excluded names pull lower names into scope) until nothing is left."""
+    reqs = candidate_requests(every, limit)
+    by_month = {d: g["ticker"].to_list() for (d,), g in reqs.group_by("date", maintain_order=True)}
+    log.info("ticker details: %d candidate requests on %d month-ends", reqs.height, len(by_month))
+    if dry_run:
+        return {"requests": reqs.height, "month_ends": len(by_month), "fetched": 0}
+    n = found = 0
+    with MassiveClient(max_connections=workers) as client, ThreadPoolExecutor(workers) as pool:
+        for i, (d, tickers) in enumerate(by_month.items(), 1):
+            df = _fetch_all(client, pool, [(t, d) for t in tickers])
+            write_parquet_atomic(df, _top_up_path(d))
+            n += df.height
+            found += int(df["found"].sum())
+            log.info("ticker details: %s +%d (%d/%d month-ends, %d requests, %d found)",
+                     d, df.height, i, len(by_month), n, found)  # fmt: skip
+    return {"requests": reqs.height, "month_ends": len(by_month), "fetched": n, "found": found}
+
+
 def ingest_listings(workers: int = 32, force: bool = False) -> dict[str, int]:
     from veyra.clean import identity
 
@@ -167,8 +254,12 @@ def _typed(df: pl.DataFrame | pl.LazyFrame):
 
 
 def scan_monthly() -> pl.LazyFrame:
-    """Month-end details of liquid tickers: (ticker, date, sic_code, name, ...)."""
-    return _typed(pl.scan_parquet(MONTHLY_DIR / "*.parquet"))
+    """Month-end details of liquid tickers and universe candidates: (ticker, date, sic_code,
+    name, ...), one row per (ticker, date) (a forced monthly re-fetch could repeat a pair that
+    a top-up file holds)."""
+    return _typed(pl.scan_parquet(MONTHLY_DIR / "*.parquet")).unique(
+        ["ticker", "date"], keep="first"
+    )
 
 
 def load_listings() -> pl.DataFrame | None:

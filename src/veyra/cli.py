@@ -49,6 +49,17 @@ def build_parser() -> argparse.ArgumentParser:
     td.add_argument("--workers", type=int, default=32)
     td.add_argument("--force", action="store_true")
 
+    tc = isub.add_parser(
+        "ticker-details-candidates",
+        help="month-end details for universe candidates below the monthly liquidity cut "
+        "(needs the clean layer; run after ticker-details)",
+    )
+    tc.add_argument("--workers", type=int, default=4)
+    tc.add_argument(
+        "--every", type=int, default=1, help="months between samples (3 = quarter-ends)"
+    )
+    tc.add_argument("--dry-run", action="store_true", help="count the requests only")
+
     isub.add_parser("all", help="run every dataset in dependency order")
 
     bld = sub.add_parser("build", help="build the clean layer from raw data (Phase 2)")
@@ -299,6 +310,8 @@ def run_ingest(args: argparse.Namespace) -> dict:
         return events.ingest(args.workers, args.force)
     if ds == "ticker-details":
         return details.ingest(args.workers, args.force)
+    if ds == "ticker-details-candidates":
+        return details.ingest_candidates(args.workers, args.every, dry_run=args.dry_run)
     if ds == "all":
         out = {"grouped_daily": grouped_daily.ingest()}
         out["tickers_snapshots"] = tickers.ingest_snapshots()

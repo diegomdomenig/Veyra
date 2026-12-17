@@ -88,3 +88,66 @@ def test_fetch_events_404_records_placeholder():
             "ticker": None,
         }
     ]
+
+
+def test_candidate_sampling_skips_pairs_on_disk_and_keeps_first_months():
+    from veyra.ingest import details
+
+    m = [date(2009, k, 28) for k in range(1, 8)]  # Jan..Jul
+    scope = pl.DataFrame(
+        {
+            "formation_date": m + m[3:],
+            "security_id": ["A"] * 7 + ["B"] * 4,
+            "ticker": ["A"] * 7 + ["B"] * 4,
+        }
+    )
+    done = pl.DataFrame({"ticker": ["A"], "date": [m[2]]})
+    every = details.sample_candidates(scope, done, every=1)
+    assert every.height == 10  # all but the pair on disk
+    q = details.sample_candidates(scope, done, every=3)
+    # A: Jan (first), Mar on disk, Jun; B: Apr (first), Jun
+    assert sorted(q.rows()) == [
+        ("A", m[0]), ("A", m[5]), ("B", m[3]), ("B", m[5]),
+    ]  # fmt: skip
+
+
+def test_ingest_candidates_adds_top_up_files_and_leaves_month_files(tmp_path, monkeypatch):
+    from veyra.ingest import details
+
+    d = date(2009, 3, 31)
+    base = pl.DataFrame(
+        [{"ticker": "BIG", "date": d, "found": True, "name": "Big Corp"}],
+        schema=details.SCHEMA,
+    )
+    base.write_parquet(tmp_path / f"{d}.parquet")
+    before = (tmp_path / f"{d}.parquet").read_bytes()
+    monkeypatch.setattr(details, "MONTHLY_DIR", tmp_path)
+    monkeypatch.setattr(
+        details,
+        "candidate_requests",
+        lambda every, limit: pl.DataFrame({"ticker": ["SMALL"], "date": [d]}),
+    )
+
+    class Client:
+        def __init__(self, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, path, params=None):
+            return {"results": {"name": "Small Co", "type": "CS", "sic_code": "3571"}}
+
+    monkeypatch.setattr(details, "MassiveClient", Client)
+    out = details.ingest_candidates(workers=1)
+    assert out["fetched"] == 1
+    assert (tmp_path / f"{d}.parquet").read_bytes() == before
+    assert (tmp_path / f"{d}.c1.parquet").exists()
+    got = details.scan_monthly().collect().sort("ticker")
+    assert got.select("ticker", "name", "sic_code").rows() == [
+        ("BIG", "Big Corp", None),
+        ("SMALL", "Small Co", "3571"),
+    ]
