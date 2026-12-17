@@ -698,3 +698,417 @@ _ps6("__1530_k3", "__1530 over day t and t-1, t-2 (k = 3)", horizon="1-3d")(
 _ps6("__1530_k10", "__1530 over day t and t-1 .. t-9 (k = 10)", horizon="5-10d")(
     _ps6_score(k=10, now=True)
 )
+
+
+# --------------------------------------------------------------------------- PS11
+# PS11 ``voltime_rev``: reversal on a volume clock. Report:
+# docs/alpha_research/reports/px_short/PS11.md. The lookback is m ADV-days of traded
+# volume, not a number of sessions: walk back from the newest day d adding
+# q_j = dv(d-j)/ADV(d) until the sum reaches m (at most 15 days; the last day is taken in
+# proportion), X = sum of x over that span, score = -X/(sigma(d)*sqrt m), clipped at +-6.
+# ADV(d) = median dollar volume over d-63 .. d-1 (at least 40). Close panel: d = t-1, every
+# series delayed one row. ``__1530``: d = t, the newest day is close(t-1) -> 15:30(t) with
+# q_0 = 09:30-15:30 dollar volume of t / ADV(t) (the share of a normal full day's volume
+# traded so far; the clock has run about two thirds of a day by 15:30), then t-1, t-2, ...
+# The benchmark -Z_5 uses the same x, sigma(d) and timing over 5 sessions.
+
+_PS11_N = 15
+
+
+def _ps11(suffix: str, desc: str, horizon: str = "3-5d", **kw):
+    return alpha(f"r2_ps11_voltime_rev{suffix}", FAMILY, "PS11", desc, horizon=horizon, **kw)
+
+
+def _ts_median(x: np.ndarray, w: int, min_periods: int) -> np.ndarray:
+    """Median of the finite values among the last w rows (at least ``min_periods``)."""
+
+    def med(v):
+        ok = np.isfinite(v)
+        s = np.sort(np.where(ok, v, np.inf), axis=2)
+        n = ok.sum(axis=2)
+        lo = np.take_along_axis(s, np.clip((n - 1) // 2, 0, None)[..., None], 2)[..., 0]
+        hi = np.take_along_axis(s, np.clip(n // 2, 0, None)[..., None], 2)[..., 0]
+        return 0.5 * (lo + hi)
+
+    return ops._windowed(x, w, med, min_periods)
+
+
+def ps11_dv(p, c: Ctx) -> np.ndarray:
+    """Full-day dollar volume, NaN where missing or negative."""
+    return c.get("r2ps11_dv", lambda: np.where(p.dv >= 0, p.dv.astype(np.float64), np.nan))
+
+
+def ps11_adv(p, c: Ctx, kind: str = "med") -> np.ndarray:
+    """ADV(t) on row t from full-day dollar volume over t-63 .. t-1 (at least 40): the
+    median (``med``, the catalogue's), exp of the mean log (``geo``, PS6's norm) or the
+    arithmetic mean (``mean``: a normal week of q then sums to about 5, where the median
+    makes it about 6)."""
+
+    def f():
+        dv = ps11_dv(p, c)
+        if kind == "med":
+            return ops.delay(_ts_median(dv, 63, 40), 1)
+        if kind == "mean":
+            return ops.delay(ops.ts_mean(dv, 63, 40), 1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ld = np.log(dv)
+        ld = np.where(np.isfinite(ld), ld, np.nan)
+        return np.exp(ops.delay(ops.ts_mean(ld, 63, 40), 1))
+
+    return c.get(f"r2ps11_adv_{kind}", f)
+
+
+def ps11_dv1530(p, c: Ctx) -> np.ndarray:
+    """09:30-15:30 dollar volume of t (``volume_1530 * vwap_1530``)."""
+
+    def f():
+        v = c.snap("volume_1530").astype(np.float64) * c.snap("vwap_1530").astype(np.float64)
+        return np.where(np.isfinite(v) & (v >= 0), v, np.nan)
+
+    return c.get("r2ps11_dv1530", f)
+
+
+def ps11_share1530(p, c: Ctx) -> np.ndarray:
+    """The stock's usual share of a full day's dollar volume traded by 15:30: exp of the mean
+    of ln(dv1530/dv) over t-63 .. t-1 (at least 40). Used only to turn today's partial
+    volume into a full-day equivalent for the av_5 subset."""
+
+    def f():
+        with np.errstate(divide="ignore", invalid="ignore"):
+            lr = np.log(ps11_dv1530(p, c) / ps11_dv(p, c))
+        lr = np.where(np.isfinite(lr), lr, np.nan)
+        return np.exp(ops.delay(ops.ts_mean(lr, 63, 40), 1))
+
+    return c.get("r2ps11_sh1530", f)
+
+
+def ps11_x0(p, c: Ctx) -> np.ndarray:
+    """Industry-relative close(t-1) -> 15:30(t) log move of t."""
+    return c.get("r2ps11_x0", lambda: xon_now(p, c) + xl_now(p, c))
+
+
+def ps11_sig(p, c: Ctx, now: bool) -> np.ndarray:
+    """sigma(d): std of x over d-63 .. d-1 (at least 40), d = t (``now``) or t-1."""
+    if now:
+        return c.get("r2ps11_sig0", lambda: ops.ts_std(x_prev(p, c), 63, 40))
+    return sig(p, c)
+
+
+def ps11_days(p, c: Ctx, now: bool, n: int = _PS11_N, adv: str = "med"):
+    """Yield (x, q) for the n newest days, newest first (q = dollar volume / ADV(d)). Arrays
+    are built one day at a time to keep memory low."""
+    a = ps11_adv(p, c, adv)
+    if not now:
+        a = ops.delay(a, 1)
+    x1, dv1 = x_prev(p, c), ops.delay(ps11_dv(p, c), 1)
+    if now:
+        yield ps11_x0(p, c), _div(ps11_dv1530(p, c), a)
+        n -= 1
+    for j in range(n):
+        yield ops.delay(x1, j), _div(ops.delay(dv1, j), a)
+
+
+def _rowmed(v: np.ndarray, mem: np.ndarray) -> np.ndarray:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmedian(np.where(mem, v, np.nan), axis=1)[:, None]
+
+
+def ps11_walk(
+    p, c: Ctx, m: float = 5.0, now: bool = False, power: float = 1.0, adv: str = "med",
+    vz: bool = False, n: int = _PS11_N, clock: str = "vol", edge: str = "frac",
+    exj: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """(X, W): X = sum of x over the volume-clock span of m ADV-days (the last day in
+    proportion), W = the number of sessions it covers (fractional).
+    - ``power`` runs the clock on q**power (0.5 = half way between sessions and volume).
+    - ``vz`` sums x/sqrt(q) instead of x (each day's move in volume-time units, q clipped to
+      [1/3, 3]).
+    - ``clock``: "vol" (q), "inv" (1/q, q clipped to [1/3, 3]: heavy days pass quickly on
+      the clock, quiet days slowly), "mkt" (q over its cross-sectional median over members
+      that day: market-wide volume days removed).
+    - ``edge``: the day where the sum crosses m is taken in proportion ("frac"), whole
+      ("whole") or not at all ("drop"; the newest day is always kept).
+    - ``exj`` (close panel only): PS6's jump days (|z| > 3 on av > 0.7) add their volume to
+      the clock but not their move.
+    NaN where the newest day's move or volume is missing."""
+    X = W = C = ok0 = None
+    mem = ops.delay(p.member.astype(float), 0 if now else 1) > 0
+    if exj:
+        z1, a1 = ps6_z1(p, c), ps6_av1(p, c)
+    for j, (x, q) in enumerate(ps11_days(p, c, now, n, adv)):
+        if j == 0:
+            ok0 = np.isfinite(x) & np.isfinite(q)
+            X, W, C = np.zeros(x.shape), np.zeros(x.shape), np.zeros(x.shape)
+        if clock == "mkt":
+            q = q / _rowmed(q, mem)
+        q = np.where(np.isfinite(q), q, 0.0)
+        qc = q**power if power != 1.0 else q
+        if clock == "inv":
+            qc = 1.0 / np.clip(q, 1 / 3, 3.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if edge == "frac":
+                frac = np.where(qc > 0, np.clip((m - C) / qc, 0.0, 1.0), (m > C).astype(float))
+            elif edge == "whole":
+                frac = (m > C).astype(float)
+            else:
+                frac = ((C + qc <= m) | (j == 0)).astype(float)
+        xv = np.where(np.isfinite(x), x, 0.0)
+        if exj:
+            z, a = ops.delay(z1, j), ops.delay(a1, j)
+            with np.errstate(invalid="ignore"):
+                xv = np.where((np.abs(z) > 3.0) & (a > 0.7), 0.0, xv)
+        if vz:
+            xv = xv / np.sqrt(np.clip(q, 1 / 3, 3.0))
+        X += frac * xv
+        W += frac
+        C += qc
+    X[~ok0] = np.nan
+    W[~ok0] = np.nan
+    return X, W
+
+
+def _ps11_score(m=5.0, now=False, power=1.0, adv="med", norm="m", vz=False, **kw):
+    def fn(p, c):
+        X, W = ps11_walk(p, c, m, now, power, adv, vz, **kw)
+        s = ps11_sig(p, c, now)
+        den = s * np.sqrt(m) if norm == "m" else s * np.sqrt(W)
+        return -_cl(_div(X, den))
+
+    return fn
+
+
+def ps11_z5(p, c: Ctx, now: bool, k: int = 5) -> np.ndarray:
+    """-Z_k at the same timing: minus the sum of x over the k newest days (newest valid, at
+    least k-1 valid) over sigma(d)*sqrt k, clipped at +-6."""
+    S = nv = ok0 = None
+    for j, (x, _) in enumerate(ps11_days(p, c, now, k)):
+        if j == 0:
+            ok0 = np.isfinite(x)
+            S, nv = np.zeros(x.shape), np.zeros(x.shape)
+        S += np.where(np.isfinite(x), x, 0.0)
+        nv += np.isfinite(x)
+    S[~ok0 | (nv < k - 1)] = np.nan
+    return -_cl(_div(S, ps11_sig(p, c, now) * np.sqrt(k)))
+
+
+def ps11_av5(p, c: Ctx, now: bool) -> np.ndarray:
+    """av_5(d): ln of the mean full-day-equivalent q over the 5 newest days (today's partial
+    volume divided by the stock's usual 15:30 share), minus the cross-sectional median over
+    members. ADV(d) is the norm for all five days."""
+
+    def f():
+        s = np.zeros(p.dv.shape)
+        nv = np.zeros(p.dv.shape)
+        for j, (_, q) in enumerate(ps11_days(p, c, now, 5)):
+            if j == 0 and now:
+                q = _div(q, ps11_share1530(p, c))
+            s += np.where(np.isfinite(q), q, 0.0)
+            nv += np.isfinite(q)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            a = np.log(s / nv)
+        a = np.where(np.isfinite(a) & (nv >= 4) & p.member, a, np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(a, axis=1)
+        return a - med[:, None]
+
+    return c.get(f"r2ps11_av5_{int(now)}", f)
+
+
+def _ps11_sub(which: str, now: bool) -> callable:
+    def mask(p, c):
+        a = ps11_av5(p, c, now)
+        with np.errstate(invalid="ignore"):
+            return {
+                "dif": np.abs(a) > 0.5,
+                "hi": a > 0.5,
+                "lo": a < -0.5,
+                "same": np.abs(a) <= 0.5,
+            }[which]
+
+    return mask
+
+
+def _ps11_gated(score_fn, which: str, now: bool):
+    def fn(p, c):
+        return ops.gate(score_fn(p, c), _ps11_sub(which, now)(p, c))
+
+    return fn
+
+
+def _ps11_z5fn(now: bool, k: int = 5):
+    def fn(p, c):
+        return ps11_z5(p, c, now, k)
+
+    return fn
+
+
+def _ps11_kernel(h=3.0, now=True, volume=True):
+    """Exponential kernel: day j weighted 0.5**(V_j/h), V_j = volume traded after that day
+    (sum of q over the newer days; ``volume`` False: j sessions). Score = -sum w x /
+    (sigma * sqrt(sum w^2)) over the 15 newest days."""
+
+    def fn(p, c):
+        S = S2 = C = ok0 = None
+        for j, (x, q) in enumerate(ps11_days(p, c, now)):
+            if j == 0:
+                ok0 = np.isfinite(x) & np.isfinite(q)
+                S, S2, C = np.zeros(x.shape), np.zeros(x.shape), np.zeros(x.shape)
+            w = 0.5 ** (C / h) if volume else np.full(x.shape, 0.5 ** (j / h))
+            fin = np.isfinite(x)
+            S += np.where(fin, w * x, 0.0)
+            S2 += np.where(fin, w * w, 0.0)
+            C += np.where(np.isfinite(q), q, 0.0)
+        S[~ok0] = np.nan
+        return -_cl(_div(S, ps11_sig(p, c, now) * np.sqrt(S2)))
+
+    return fn
+
+
+# ---- batch 1: planned before any result
+_ps11(
+    "",
+    "Minus the industry-relative move over the last 5 ADV-days of traded volume (walk back "
+    "until volume sums to 5x median ADV, at most 15 days) over sigma*sqrt 5: catalogue main",
+)(_ps11_score())
+_ps11("__m2", "PS11 main with m = 2 ADV-days", horizon="1-3d")(_ps11_score(m=2.0))
+_ps11("__m10", "PS11 main with m = 10 ADV-days", horizon="5-10d")(_ps11_score(m=10.0))
+_ps11("__z5", "Benchmark: -Z_5, the 5-session residual move to t-1 over sigma(t-1)*sqrt 5")(
+    _ps11_z5fn(False)
+)
+_ps11(
+    "__dif",
+    "PS11 main only where the clocks differ (|av_5| > 0.5), neutral elsewhere: the sharp test",
+    gated=True,
+)(_ps11_gated(_ps11_score(), "dif", False))
+_ps11("__z5_dif", "-Z_5 only where |av_5| > 0.5 (control for __dif)", gated=True)(
+    _ps11_gated(_ps11_z5fn(False), "dif", False)
+)
+_ps11(
+    "__1530",
+    "PS11 main on the 15:30 panel: day t (close t-1 -> 15:30, its 09:30-15:30 volume on the "
+    "clock) then t-1, t-2, ...",
+)(_ps11_score(now=True))
+_ps11("__1530_m3", "__1530 with m = 3 ADV-days", horizon="1-3d")(_ps11_score(m=3.0, now=True))
+_ps11("__1530_m10", "__1530 with m = 10 ADV-days", horizon="5-10d")(_ps11_score(m=10.0, now=True))
+_ps11(
+    "__1530_z5",
+    "Benchmark at 15:30: -Z_5 over day t (to 15:30) and t-1 .. t-4, over sigma(t)*sqrt 5",
+)(_ps11_z5fn(True))
+for _w, _d in (
+    ("dif", "where the clocks differ (|av_5| > 0.5)"),
+    ("hi", "after heavy volume (av_5 > 0.5: the volume clock is shorter)"),
+    ("lo", "after light volume (av_5 < -0.5: the volume clock is longer)"),
+):
+    _ps11(f"__1530_{_w}", f"__1530 only {_d}, neutral elsewhere", gated=True)(
+        _ps11_gated(_ps11_score(now=True), _w, True)
+    )
+    _ps11(f"__1530_z5_{_w}", f"-Z_5 at 15:30 only {_d} (control)", gated=True)(
+        _ps11_gated(_ps11_z5fn(True), _w, True)
+    )
+_ps11(
+    "__1530_neff",
+    "__1530 over sigma*sqrt(sessions spanned) instead of sigma*sqrt m: a calendar z of the "
+    "volume-clock move",
+)(_ps11_score(now=True, norm="neff"))
+_ps11(
+    "__1530_sqrt",
+    "__1530 with the clock on q**0.5: half way between sessions and volume (PA3's best weight "
+    "was half strength)",
+)(_ps11_score(now=True, power=0.5))
+_ps11(
+    "__1530_vz",
+    "__1530 summing x/sqrt(q) (each day's move in volume-time units, q in [1/3, 3]) over the "
+    "span, over sigma*sqrt(sessions spanned)",
+)(_ps11_score(now=True, norm="neff", vz=True))
+_ps11(
+    "__1530_exp",
+    "Soft volume clock at 15:30: each day weighted 0.5**(volume traded since / 3 ADV-days)",
+)(_ps11_kernel(3.0, True, True))
+_ps11(
+    "__1530_exp_cal",
+    "Calendar control for __1530_exp: each day weighted 0.5**(sessions since / 3)",
+)(_ps11_kernel(3.0, True, False))
+
+# ---- batch 2: in the subset where the clocks differ, -Z_5 beat the volume clock at 15:30
+# (see the report, section 3). Where does the close-panel gain come from, and does the
+# opposite clock work?
+for _w, _d in (
+    ("same", "where the clocks agree (|av_5| <= 0.5)"),
+    ("hi", "after heavy volume (av_5 > 0.5)"),
+    ("lo", "after light volume (av_5 < -0.5)"),
+):
+    _ps11(f"__{_w}", f"PS11 main only {_d}, neutral elsewhere", gated=True)(
+        _ps11_gated(_ps11_score(), _w, False)
+    )
+    _ps11(f"__z5_{_w}", f"-Z_5 to t-1 only {_d} (control)", gated=True)(
+        _ps11_gated(_ps11_z5fn(False), _w, False)
+    )
+_ps11(
+    "__z4",
+    "Control: -Z_4 to t-1 (the median volume-clock span on the close panel is 4.7 sessions)",
+)(_ps11_z5fn(False, 4))
+_ps11(
+    "__mean",
+    "PS11 main with ADV = 63-session mean dollar volume (a normal week then sums to about 5; "
+    "the median makes it about 6)",
+)(_ps11_score(adv="mean"))
+_ps11(
+    "__inv",
+    "Inverse clock: walk back on 1/q (q in [1/3, 3]): heavy days pass quickly, quiet days "
+    "slowly (PA3: heavy-volume moves should count less)",
+)(_ps11_score(clock="inv"))
+_ps11("__1530_inv", "__1530 on the inverse clock 1/q")(_ps11_score(now=True, clock="inv"))
+_ps11(
+    "__mkt",
+    "PS11 main with q over its cross-sectional median that day (market-wide volume removed)",
+)(_ps11_score(clock="mkt"))
+_ps11(
+    "__exj",
+    "PS11 main with PS6's jump days (|z| > 3 on dollar volume > 2x norm) on the clock but "
+    "their move left out",
+)(_ps11_score(exj=True))
+_ps11("__whole", "PS11 main with the boundary day taken whole")(_ps11_score(edge="whole"))
+_ps11("__drop", "PS11 main with the boundary day left out")(_ps11_score(edge="drop"))
+_ps11("__m3", "PS11 main with m = 3 ADV-days", horizon="1-3d")(_ps11_score(m=3.0))
+_ps11("__m7", "PS11 main with m = 7 ADV-days", horizon="5-10d")(_ps11_score(m=7.0))
+
+
+@_ps11("__top", "PS11 main within the more liquid half", gated=True)
+def _ps11_top(p, c):
+    return ops.gate(_ps11_score()(p, c), _half(p, c) >= 0)
+
+
+@_ps11("__bot", "PS11 main within the less liquid half", gated=True)
+def _ps11_bot(p, c):
+    return ops.gate(_ps11_score()(p, c), _half(p, c) < 0)
+
+
+@_ps11(
+    "__1530_pre",
+    "Today's move to 15:30 counted whole plus the close-panel volume clock of 5 ADV-days "
+    "on t-1, t-2, ..., over sigma(t)*sqrt 6",
+)
+def _ps11_1530_pre(p, c):
+    X, _ = ps11_walk(p, c, 5.0, now=False)
+    return -_cl(_div(ps11_x0(p, c) + X, ps11_sig(p, c, True) * np.sqrt(6.0)))
+
+
+# ---- batch 3: the calibrated clock (mean ADV) with the other levers, and the liquid half
+_ps11("__mean_exj", "__mean with PS6's jump days' moves left out (as __exj)")(
+    _ps11_score(adv="mean", exj=True)
+)
+_ps11("__1530_mean", "__1530 with ADV = 63-session mean dollar volume")(
+    _ps11_score(now=True, adv="mean")
+)
+
+
+@_ps11("__mean_top", "__mean within the more liquid half", gated=True)
+def _ps11_mean_top(p, c):
+    return ops.gate(_ps11_score(adv="mean")(p, c), _half(p, c) >= 0)
+
+
+@_ps11("__z5_top", "-Z_5 to t-1 within the more liquid half (control for __top)", gated=True)
+def _ps11_z5_top(p, c):
+    return ops.gate(ps11_z5(p, c, False), _half(p, c) >= 0)
