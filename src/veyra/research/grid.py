@@ -55,7 +55,7 @@ def idea_of(name: str) -> str:
 
 
 def _summary(window: str) -> pl.DataFrame:
-    return pl.read_parquet(evaluate.REGISTRY_DIR / f"summary_{window}.parquet")
+    return evaluate.summary(window)
 
 
 def _pnl(window: str, name: str, col: str = "gross_h0") -> pl.DataFrame | None:

@@ -207,7 +207,9 @@ def test_style_neutral_scores_carry_no_style_or_industry():
     p = _panel()
     p.dv = np.exp(RNG.normal(18, 1, (1, p.N))) * np.exp(RNG.normal(0, 0.1, p.ret.shape))
     ctx = Ctx(p, fund=_fund(p))
-    exp = {s: risk.exposure(ctx, s) for s in risk.NEUTRAL_STYLES}
+    # neutral to the exposures known when the weight is decided (through t-1)
+    assert ctx.style_lag == 1
+    exp = {s: risk.exposure(ctx, s, ctx.style_lag) for s in risk.NEUTRAL_STYLES}
     raw = 2 * exp["beta"] - exp["size"] + RNG.normal(size=p.ret.shape)
     x = evaluate.prepare(raw, ctx, "industry+style")
     t = 300
@@ -290,7 +292,7 @@ def test_dividend_yield_is_rebased_for_splits():
 def test_barra_neutral_scores_carry_no_style():
     p = _rich_panel(T=900, N=200)
     ctx = Ctx(p, fund=_fund(p))
-    exp = {s: risk.exposure(ctx, s) for s in risk.STYLES}
+    exp = {s: risk.exposure(ctx, s, ctx.style_lag) for s in risk.STYLES}
     raw = exp["mom"] - exp["divyld"] + 0.5 * exp["nlsize"] + RNG.normal(size=p.ret.shape)
     x = evaluate.prepare(raw, ctx, "industry+style:barra")
     t = 850
@@ -315,7 +317,7 @@ def test_vol_scaled_weights_stay_neutral_and_shrink_risky_names():
     ok = np.isfinite(w[t])
     assert np.nansum(np.abs(w[t])) == pytest.approx(1.0)
     for s in risk.NEUTRAL_STYLES:
-        e = risk.exposure(ctx, s)[t, ok]
+        e = risk.exposure(ctx, s, ctx.style_lag)[t, ok]
         assert abs(np.corrcoef(w[t, ok], e)[0, 1]) < 1e-8, s
     for g in np.unique(p.sic2):
         assert abs(w[t, ok & (p.sic2[t] == g)].sum()) < 1e-10

@@ -5,8 +5,9 @@ value of the latest period whose filing was available by then (see that module),
 CIK the security has filed under. ``mcap`` is the company's market capitalisation.
 
 Arrays are cached as ``fund_v<V>_<last date>_<N>_<ids hash>/<item>.npy`` (float32) under the universe's
-``panel.research_dir()`` and rebuilt when the SEC tables they come from are newer, so worker
-processes load them instead of recomputing.
+``panel.research_dir()`` and rebuilt when the SEC tables they come from, or the cached panel
+file whose close, split and dollar volume ``mcap`` is computed from
+(``panel.cache_path()``), are newer, so worker processes load them instead of recomputing.
 """
 
 from __future__ import annotations
@@ -40,10 +41,24 @@ def _dir(p) -> Path:
     return research_dir() / f"fund_v{CACHE_VERSION}_{tag}"
 
 
+def _panel_file() -> Path | None:
+    """The cached panel file (``panel.cache_path()``), None when it cannot be named."""
+    from veyra.research import panel
+
+    try:
+        return panel.cache_path()
+    except Exception:  # noqa: BLE001 - a panel module that cannot name its cache
+        return None
+
+
 def _sources() -> list[Path]:
+    """Files the cached arrays are built from: the SEC tables and the cached panel (its
+    close, split and dollar volume give ``mcap``)."""
     from veyra.sec import ciks, fsds, fundamentals
 
-    return [fundamentals.FUND_PATH, ciks.PATH, fsds.CLASS_SHARES_PATH, fsds.CLASS_MAP_PATH]
+    out = [fundamentals.FUND_PATH, ciks.PATH, fsds.CLASS_SHARES_PATH, fsds.CLASS_MAP_PATH]
+    pf = _panel_file()
+    return out if pf is None else [*out, pf]
 
 
 def _fresh(path: Path) -> bool:

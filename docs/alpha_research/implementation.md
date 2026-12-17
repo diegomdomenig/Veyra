@@ -8,7 +8,7 @@ You turn one thesis from a catalogue (`docs/alpha_research/ideas/<catalogue>.md`
   - Day t is seen only through the 15:30 snapshot fields on `Ctx`.
   - Earlier days use full daily bars.
   - `open[t]` and `r_on[t]` are usable.
-  - Never rebuild the close of t from `q_1530` (it is `last_1530 / close`). The leak test cannot catch that yet.
+  - Never rebuild the close of t from `q_1530` (it is `last_1530 / close`). The leak test catches it (since 2026-12-17).
 - **Windows (decision 9):** explore on `ex` (2012-2021). Check your chosen expressions on `cf` (2022-2023) only once your choice is made, and only for the few you pick. Every `cf` run is logged. Never touch 2024+.
 - **Naming (decision 7):** `r2_<thesis id lower-case>_<snake_name>`, with variants as `r2_<id>_<name>__<variant>`. One module per catalogue in `src/veyra/research/alphas/r2/<catalogue>.py`; modules are registered on import.
 - **Never drop.** Keep every expression you write in the registry. Nothing is removed for a weak result, and the user judges. Judge on gross returns; when costs eat an edge, list the levers, don't write it off.
@@ -47,13 +47,13 @@ You turn one thesis from a catalogue (`docs/alpha_research/ideas/<catalogue>.md`
 ## Practical notes
 - Look at an existing alpha first: `src/veyra/research/alphas/reversal.py` and `momentum.py`, `alphas/base.py` (Alpha, Ctx, the snapshot accessors), and `research/evaluate.py`.
 - Run each new alpha through `veyra.research.leak.assert_no_same_day_leak` (on `leak.synthetic`) before evaluating it.
-- Evaluate with `veyra.research.library.run(names, window="ex", workers=1)`. Batch several names in one call so the panel loads once. Read results from the registry (`evaluate.REGISTRY_DIR`, `summary_ex.parquet`) and the returned evaluations.
+- Evaluate with `veyra.research.library.run(names, window="ex", workers=1)`. Batch several names in one call so the panel loads once. Read results with `evaluate.summary("ex")` (the latest row per alpha; `summary_ex.parquet` keeps every evaluation, re-runs included) and the returned evaluations. Every evaluation counts as a trial (`evaluate.trial_counts`).
 - **Memory is limited.** Run one evaluation process at a time. Before each run, check that PowerShell `(Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue` is at least 7000; if not, wait and check again.
 - Always use `uv run --no-sync`. Do not edit the harness (`evaluate.py`, `library.py`, `panel.py`, `risk.py`, `backtest.py`, `leak.py`, `snapshot.py`). If it cannot express something you need, say so in the report.
 
 ## Known data issues (2026-12-16 audit; fixes pending)
 - Some split days carry wrong returns (fake moves of ±30-120%), and delisted names earn 0 after their last bar. Short-horizon reversal is most exposed. Treat suspiciously large single-name contributions as possible data errors and mention them.
-- Style exposures in neutralisation use row t; a fix to one-day-delayed exposures is pending.
+- Fixed 2026-12-17: the evaluator neutralises the weights of t to the style exposures of t-1, sizes `scale="vol"` by the volatility of t-1, and the cost model uses t-1; smoothed scores expire after two half-lives without a score.
 
 ## Thesis report (`docs/alpha_research/reports/<catalogue>/<thesis id>.md`)
 1. **Mechanism:** what you set out to capture.

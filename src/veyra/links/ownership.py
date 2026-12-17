@@ -154,16 +154,21 @@ def positions(rows: pl.LazyFrame, period: date, asof: date) -> pl.DataFrame:
 
 
 def quarter_mcaps(refresh: bool = False) -> pl.DataFrame:
-    """(security_id, period, mcap) on every quarter end from 2004 for every ever-member:
-    company market cap on the last session on or before the quarter end. Built once from a
-    full panel (a few minutes, several GB of memory) and cached in ``MCAP_PATH``."""
-    if MCAP_PATH.exists() and not refresh:
-        return pl.read_parquet(MCAP_PATH)
+    """(security_id, period, mcap) on every quarter end from 2004 through the panel's end
+    (``panel.DEV_END``: never a holdout session unless the holdout is open) for every
+    ever-member: company market cap on the last session on or before the quarter end. Built
+    once from a panel (a few minutes, several GB of memory) and cached in ``MCAP_PATH``; a
+    cache built before 2026-12-17 from the full panel (holdout included) is read only up to
+    ``DEV_END``."""
     from veyra.research import panel as panel_mod
+
+    if MCAP_PATH.exists() and not refresh:
+        return pl.scan_parquet(MCAP_PATH).filter(pl.col("period") <= panel_mod.DEV_END).collect()
     from veyra.sec import fundamentals
 
-    log.info("ownership: building quarter-end market caps from a full panel")
-    p = panel_mod.load(end=None)
+    log.info("ownership: building quarter-end market caps from a panel through %s",
+             panel_mod.DEV_END)  # fmt: skip
+    p = panel_mod.load(end=panel_mod.DEV_END)
     mc = fundamentals.panel_arrays(p, ["mcap"])["mcap"]
     dates = p.dates.astype("datetime64[D]").astype(object)
     qe = sorted({common.month_end(d) for d in dates if d.month in (3, 6, 9, 12)})

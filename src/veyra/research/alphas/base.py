@@ -129,7 +129,15 @@ class Ctx:
     ``mcap_1530``), the open and ``r_on`` of t, and full daily bars of rows before t only.
     The return-based quantities below (``lr``, ``beta``, ``vol63``, ...) include row t's
     close, so a 15:30 alpha uses them delayed one session
-    (``veyra.research.leak.assert_no_same_day_leak`` checks this)."""
+    (``veyra.research.leak.assert_no_same_day_leak`` checks this).
+
+    ``style_lag``: sessions by which the evaluator delays the close-based exposures it builds
+    weights from (style exposures for neutralisation, volatility for ``scale="vol"``, the
+    combiner's risk model): a weight for session t is decided at 15:30 of t (decision 1), so it
+    may only use them through t-1. 0 on a panel whose row t is already the 15:30 state
+    (``exec1530.Ctx1530``)."""
+
+    style_lag: int = 1
 
     def __init__(
         self, p: Panel, start_row: int = 0, fund: dict[str, np.ndarray] | None = None,

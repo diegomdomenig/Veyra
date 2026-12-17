@@ -419,8 +419,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.cmd == "build":
-        snap = cached()
-        print(f"{cache_dir()}: {', '.join(snap)}")
+        p = panel.cached()
+        snap = cached(p)
+        print(f"{cache_dir(p)}: {', '.join(snap)}")
     else:
         r = checks()
         with pl.Config(tbl_rows=40):

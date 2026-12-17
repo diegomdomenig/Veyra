@@ -1,15 +1,29 @@
 """Look-ahead tests for alphas, for use in tests (synthetic data only).
 
-Two rules, each a reusable assertion:
+Three reusable assertions:
 
 - ``assert_no_future_rows``: changing every input after row t leaves the score at rows <= t
   unchanged (the rule of every alpha: decided with data up to its row);
 - ``assert_no_same_day_leak``: the 15:30 rule of round 2 (``veyra.research.snapshot``,
   decision 1). Changing row t's full-day data (``FULL_DAY``: close, high, low, VWAP, volume,
-  trades, dollar volume, return, log price, open->close and VWAP returns; the market
-  capitalisation at the close, ``fund["mcap"]``; and any post-cutoff input the caller seeds)
-  at random rows leaves the score at rows <= t unchanged, while the 15:30 snapshot arrays,
-  ``mcap_1530``, the open and ``r_on`` of t may change it.
+  trades, dollar volume, return, log price, open->close and VWAP returns; the ``suspect``
+  flag; the market capitalisation at the close, ``fund["mcap"]``; and any post-cutoff input
+  the caller seeds) at random rows leaves the score at rows <= t unchanged;
+- ``assert_no_same_day_leak_weights``: the same for the evaluator's weights built from the
+  alpha (ranking, industry and style neutralisation, smoothing, volatility scaling), so the
+  exposures the evaluator adds are held to the rule too.
+
+What stays fixed is what is observed by 15:30: the raw snapshot (``snapshot.RAW``: the last
+price, high, low, VWAP and volume before the cutoff), the open and ``r_on`` of t, filings.
+The close of t moves by a random factor per name and everything computed from it moves with
+it consistently: the return and log price of t, the open->close return, the market
+capitalisation at the close (so ``mcap_1530`` is unchanged), and the derived snapshot fields,
+recomputed from the moved close (``q_1530 = last_1530 / close`` moves; ``r_1530``,
+``logp_1530`` and ``r_id_1530``, which are 15:30 quantities, do not). An expression that
+recovers the close from ``q_1530`` (``(1 + r_1530) / q_1530 - 1`` is the return of t) fails.
+The ``suspect`` flag of t, derived from the full-day return, is recomputed from the moved
+return and flipped on a random quarter of the names (no synthetic move reaches the 5x
+threshold, so recomputing alone would never change it).
 
 Inputs an alpha reads from disk through ``ctx.get(key, loader)`` (trade features, event
 tables, ...) can be put under test by seeding them: ``post_cutoff={key: array}`` are perturbed
@@ -20,6 +34,7 @@ at row t like the full-day bar, ``seed={key: array}`` are given unchanged to bot
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 
@@ -34,8 +49,14 @@ from veyra.research.panel import Panel
 FULL_DAY = (
     "close", "high", "low", "vwap", "volume", "trades", "dv", "ret", "logp", "r_id", "r_vwap",
 )  # fmt: skip
-# fields of session t a 15:30 decision may use
-SAME_DAY_OK = ("open", "r_on", *snapshot.FIELDS)
+# fields of session t a 15:30 decision may use; ``q_1530`` is not one of them: it is the 15:30
+# price over the close of t, so it encodes the close
+SAME_DAY_OK = ("open", "r_on", *snapshot.RAW, "r_1530", "logp_1530", "r_id_1530")
+# moved consistently with the close of t (``_move_close``), the others of FULL_DAY at random
+WITH_CLOSE = ("close", "ret", "logp", "r_id")
+SUSPECT_LOG = math.log(5.0)  # ``ret_suspect``: moves beyond 5x either way (veyra.clean.prices)
+SUSPECT_FLIP = 0.25  # share of names whose suspect flag of t is flipped
+DEFAULT_ROWS = 10  # perturbed rows per test
 
 AlphaFn = Callable[[Panel, Ctx], np.ndarray]
 
@@ -99,10 +120,62 @@ def _fn(alpha: Alpha | AlphaFn) -> AlphaFn:
 
 
 def _ctx(p, snap, fund, start_row, seed: Mapping[str, np.ndarray] | None) -> Ctx:
-    c = Ctx(p, start_row, fund=fund, snapshot=snap)
+    """A context that never reads data/: fundamentals and snapshot not given are empty (NaN)
+    rather than loaded from the real data root."""
+    if snap is None:
+        snap = {k: np.full(p.ret.shape, np.nan, dtype=np.float32) for k in snapshot.RAW}
+    c = Ctx(p, start_row, fund={} if fund is None else fund, snapshot=snap)
     for k, v in (seed or {}).items():
         c._cache[k] = v
     return c
+
+
+def _snap_for(p: Panel, snap: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """The snapshot with its derived fields recomputed from ``p`` (when it has the raw last
+    price and ``p`` an open): the given derived fields are not trusted to match the panel."""
+    snap = dict(snap)
+    if "last_1530" not in snap or p.open is None:
+        return snap
+    raw = {k: v for k, v in snap.items() if k not in snapshot.DERIVED}
+    return raw | snapshot.derive(p, raw)
+
+
+def _move_close(p: Panel, fund, t: int, rng: np.random.Generator):
+    """(panel, fund) with session t's full-day data changed: the close of each name moved by
+    a random factor (float32-exact), the return, log price and open->close return of t and
+    the market capitalisation at the close moved with it, the other ``FULL_DAY`` fields
+    changed at random, and the ``suspect`` flag of t recomputed and partly flipped."""
+    close = np.array(p.close, copy=True)
+    c0 = close[t].astype(np.float64)
+    f = np.exp(0.1 * rng.normal(0, 1, p.N))
+    close[t] = (c0 * f).astype(close.dtype)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        fe = np.where(np.isfinite(c0) & (c0 > 0), close[t].astype(np.float64) / c0, f)
+    fields = {"close": close}
+    for name in ("ret", "r_id"):
+        x = getattr(p, name)
+        if x is not None:
+            y = np.array(x, copy=True)
+            y[t] = ((1.0 + x[t].astype(np.float64)) * fe - 1.0).astype(y.dtype)
+            fields[name] = y
+    logp = np.array(p.logp, copy=True)
+    logp[t] = logp[t] + np.log(fe)
+    fields["logp"] = logp
+    for name in FULL_DAY:
+        if name not in WITH_CLOSE and getattr(p, name) is not None:
+            fields[name] = _bump(getattr(p, name), t, rng)
+    sus = np.array(p.suspect, copy=True)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        big = np.abs(np.log1p(fields["ret"][t].astype(np.float64))) > SUSPECT_LOG
+    sus[t] = (sus[t] | big) ^ (rng.random(p.N) < SUSPECT_FLIP)
+    fields["suspect"] = sus
+    p2 = replace(p, **fields)
+    f2 = fund
+    if fund is not None and "mcap" in fund:
+        mcap = np.array(fund["mcap"], dtype=np.float64, copy=True)
+        mcap[t] = mcap[t] * fe
+        f2 = dict(fund) | {"mcap": mcap}
+    return p2, f2
 
 
 def _score(fn: AlphaFn, p, snap, fund, start_row, seed) -> np.ndarray:
@@ -133,53 +206,96 @@ def _check(a: np.ndarray, b: np.ndarray, upto: int, what: str) -> None:
     )  # fmt: skip
 
 
+def _perturb_rows(
+    score: AlphaFn,
+    p: Panel,
+    snap: Mapping[str, np.ndarray],
+    fund: Mapping[str, np.ndarray] | None,
+    rows: int | list[int],
+    start_row: int,
+    post_cutoff: Mapping[str, np.ndarray] | None,
+    seed: Mapping[str, np.ndarray] | None,
+    rng_seed: int,
+    what: str,
+) -> list[int]:
+    rng = np.random.default_rng(rng_seed)
+    fund = dict(fund) if fund is not None else None
+    seed = dict(seed or {})
+    base = _score(score, p, _snap_for(p, snap), fund, start_row, {**seed, **(post_cutoff or {})})
+    if isinstance(rows, int):
+        lo = max(start_row, p.T // 2)
+        rows = sorted(rng.choice(np.arange(lo, p.T), size=min(rows, p.T - lo), replace=False))
+    rows = [int(t) for t in rows]
+    if not any(np.isfinite(base[t]).any() for t in rows):
+        raise AssertionError(f"no finite {what} on the tested rows: the test checks nothing")
+    for t in rows:
+        p2, f2 = _move_close(p, fund, t, rng)
+        extra = {k: _bump(v, t, rng) for k, v in (post_cutoff or {}).items()}
+        b = _score(score, p2, _snap_for(p2, snap), f2, start_row, {**seed, **extra})
+        _check(base, b, t, f"row {t}'s full-day data changed ({what})")
+    return rows
+
+
 def assert_no_same_day_leak(
     alpha: Alpha | AlphaFn,
     p: Panel,
     snap: Mapping[str, np.ndarray],
     fund: Mapping[str, np.ndarray] | None = None,
     *,
-    rows: int | list[int] = 5,
+    rows: int | list[int] = DEFAULT_ROWS,
     start_row: int = 0,
     post_cutoff: Mapping[str, np.ndarray] | None = None,
     seed: Mapping[str, np.ndarray] | None = None,
     rng_seed: int = 0,
 ) -> list[int]:
     """Assert the 15:30 rule: for each test row t (``rows`` random rows from the second half
-    of the panel, or the given list), changing row t of ``FULL_DAY`` and of every
-    ``post_cutoff`` array leaves the score at rows <= t unchanged. The snapshot, fundamentals
-    and ``seed`` arrays are the same in both runs. Returns the rows tested.
+    of the panel, or the given list), changing row t's full-day data (see the module
+    docstring) and every ``post_cutoff`` array leaves the score at rows <= t unchanged. The
+    raw snapshot, the fundamentals other than ``mcap`` and the ``seed`` arrays are the same in
+    both runs; the derived snapshot fields are recomputed from each run's panel. Returns the
+    rows tested.
 
     Fails also when the score is NaN on every tested row (the test would check nothing)."""
+    return _perturb_rows(_fn(alpha), p, snap, fund, rows, start_row, post_cutoff, seed,
+                         rng_seed, "score")  # fmt: skip
+
+
+def assert_no_same_day_leak_weights(
+    alpha: Alpha | AlphaFn,
+    p: Panel,
+    snap: Mapping[str, np.ndarray],
+    fund: Mapping[str, np.ndarray] | None = None,
+    *,
+    neutral: str | None = None,
+    halflife: float = 0,
+    scale: str | None = None,
+    transform: str | None = None,
+    rows: int | list[int] = DEFAULT_ROWS,
+    start_row: int = 0,
+    post_cutoff: Mapping[str, np.ndarray] | None = None,
+    seed: Mapping[str, np.ndarray] | None = None,
+    rng_seed: int = 0,
+) -> list[int]:
+    """``assert_no_same_day_leak`` on the evaluator's weights of the alpha
+    (``evaluate.prepare`` then ``evaluate.weights``) instead of its raw score: the
+    neutralisation (industry, beta, volatility, size), the smoothing and ``scale="vol"`` must
+    not bring the close of t into the weights of t either. ``neutral``, ``scale`` and
+    ``transform`` default to the alpha's (``"industry+style"``, ``"rank"``, ``"rank"`` for a
+    bare function)."""
+    from veyra.research import evaluate
+
     fn = _fn(alpha)
-    rng = np.random.default_rng(rng_seed)
-    fund = dict(fund) if fund is not None else None
-    snap = dict(snap)
-    seed = dict(seed or {})
-    if fund is not None and "mcap" in fund and "mcap_1530" not in seed:
-        # the close's market cap is post-cutoff; the 15:30 one is not
-        seed["mcap_1530"] = fund["mcap"] * np.asarray(
-            snap["q_1530"] if "q_1530" in snap else snapshot.derive(p, snap)["q_1530"]
-        )
-    base = _score(fn, p, snap, fund, start_row, {**seed, **(post_cutoff or {})})
-    if isinstance(rows, int):
-        lo = max(start_row, p.T // 2)
-        rows = sorted(rng.choice(np.arange(lo, p.T), size=min(rows, p.T - lo), replace=False))
-    rows = [int(t) for t in rows]
-    if not any(np.isfinite(base[t]).any() for t in rows):
-        raise AssertionError("no finite score on the tested rows: the test checks nothing")
-    for t in rows:
-        p2 = replace(p, **{f: _bump(getattr(p, f), t, rng) for f in FULL_DAY
-                           if getattr(p, f) is not None})  # fmt: skip
-        extra = {k: _bump(v, t, rng) for k, v in (post_cutoff or {}).items()}
-        f2 = (
-            None
-            if fund is None
-            else fund | ({"mcap": _bump(fund["mcap"], t, rng)} if "mcap" in fund else {})
-        )
-        b = _score(fn, p2, snap, f2, start_row, {**seed, **extra})
-        _check(base, b, t, f"row {t}'s full-day data changed")
-    return rows
+    a = alpha if isinstance(alpha, Alpha) else None
+    neutral = neutral or (a.neutral if a else "industry+style")
+    scale = scale or (a.scale if a else "rank")
+    transform = transform or (a.transform if a else "rank")
+
+    def w(p_: Panel, c: Ctx) -> np.ndarray:
+        x = evaluate.prepare(fn(p_, c), c, neutral, transform)
+        return evaluate.weights(x, c, neutral, halflife, scale)
+
+    return _perturb_rows(w, p, snap, fund, rows, start_row, post_cutoff, seed, rng_seed,
+                         "weights")  # fmt: skip
 
 
 def assert_no_future_rows(
