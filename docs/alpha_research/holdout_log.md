@@ -1,0 +1,7 @@
+# Holdout (2024-2026) access and correction log
+
+Every time research code or an agent reads or changes anything dated 2024-01-01 or later, one entry here. Strategy runs on the holdout are also logged by `veyra.research.strategies` in `reports/holdout_log_2024_u2000.md`.
+
+| date | what | data touched | returns or results seen? | approved by |
+|---|---|---|---|---|
+| 2026-12-17 | 9 false identity links in 2024-2026 cut into new security ids (`clean.identity.IDENTITY_BREAKS`): ESMT→AVBP, HRT→ALMS, OSG→SUNS, DNMR→ONEG, MUI→TIC, EGF→SVCC, YMAB→CHOW, MHN→ADAC, RMAX→ADBT. Found by the data-fix agent's review of price-continuity links (ticker map: names, CIKs, first and last bars). | ticker map and security names only | no | user |

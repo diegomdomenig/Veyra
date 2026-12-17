@@ -50,7 +50,8 @@ night): 1,725 stops (2005-2023; 1,036 from 2012); 1,620 merger (169 of them foun
 5 collapse: LFG, PUDA, YNDX, SBNY, FRC), 11 continued, 83 unclassified (50 with a delisting
 filing but no distress, 33 with no evidence). SIVB and SBNY are performance (Nasdaq, -55%).
 The review of the 83 (2026-12-17, ``DELISTING_OVERRIDES``) makes 5 of them performance
-(CAGC, WATG, MERQ: Nasdaq, -55%; AH, HGR: NYSE, -30%) and leaves the rest at 0. See
+(CAGC, WATG: Nasdaq, -55%) and leaves the rest at 0; MERQ, AH and HGR, forced off their
+exchange for missed filings at a stable price, are ``forced_stable`` (0; user, 2026-12-17). See
 ``build`` for the counts of a run.
 
 Point in time: only bars and filings dated by ``end`` are read; a stock whose bars stop in
@@ -100,16 +101,17 @@ MERGER_FORMS = frozenset(
     }
 )  # fmt: skip
 DELIST_FORMS = frozenset({"25", "25-NSE", "25/A", "25-NSE/A"})
-CLASSES = ("merger", "performance", "continued", "voluntary", "unclassified")
+CLASSES = ("merger", "performance", "continued", "voluntary", "forced_stable", "unclassified")
 
 # Stops reviewed by hand (2026-12-17): the 83 left ``unclassified`` by the first build (50 with
 # a delisting filing but no distress, 33 with no evidence), judged from the price path before
 # the stop, the filings of the security's CIKs and of name-matched filers in the SEC
 # full-index, and the CIKs corrected in ``clean.cik_overrides``. A takeover, a voluntary
 # delisting (ADRs, funds, SPAC and trust liquidations, a move to a foreign exchange) or a
-# conversion of the line keeps 0; a clear failure (fraud, forced delisting for missed filings)
-# gets the performance return of its exchange. 58 merger, 13 voluntary, 6 continued,
-# 5 performance, 1 left inconclusive (0). Review:
+# conversion of the line keeps 0; a clear failure (fraud, a forced delisting in distress) gets
+# the performance return of its exchange; a forced delisting for missed filings at a stable
+# price, trading on OTC, is ``forced_stable`` (0; user, 2026-12-17). 58 merger, 13 voluntary,
+# 6 continued, 3 forced_stable, 2 performance, 1 left inconclusive (0). Review:
 # ``docs/alpha_research/data_fixes/delistings_review.csv``. Applied after ``classify`` and
 # ``by_name``, matched on (security_id, last_date) through ``identity.resolve_ids``; they win.
 # (security_id, ticker, last bar, class, dlret, reason).
@@ -123,7 +125,7 @@ DELISTING_OVERRIDES: tuple[tuple[str, str, str, str, float, str], ...] = (
     ("PKZ@2004-01-02", "PKZ", "2005-10-26", "merger", 0.0, "PetroKazakhstan bought by CNPC for $55 cash; closed 54.93"),
     ("IDBE@2004-01-02", "IDBE", "2005-12-08", "merger", 0.0, "ID Biomedical bought by GlaxoSmithKline for cash; price flat"),
     ("TEU@2004-01-02", "TEU", "2005-12-19", "merger", 0.0, "CP Ships bought by TUI for cash; price flat"),
-    ("MERQ@2004-01-02", "MERQE", "2006-01-03", "performance", -0.55, "Mercury Interactive delisted by Nasdaq for late filings (options backdating): NT 10-Q, three 3.01"),
+    ("MERQ@2004-01-02", "MERQE", "2006-01-03", "forced_stable", 0.0, "Mercury Interactive delisted by Nasdaq for late filings (options backdating) at a stable price; traded OTC, bought by HP at a premium in 2006"),
     ("PP@2004-01-02", "PP", "2006-01-05", "merger", 0.0, "Prentiss Properties into Brandywine Realty (425s, Brandywine S-4)"),
     ("WTZ@2004-01-02", "WTZ", "2006-05-03", "merger", 0.0, "Western Silver bought by Glamis Gold"),
     ("BZF@2004-01-02", "BZF", "2006-06-02", "voluntary", 0.0, "Brazil Fund, a closed-end fund, left the exchange at a stable price"),
@@ -163,14 +165,14 @@ DELISTING_OVERRIDES: tuple[tuple[str, str, str, str, float, str], ...] = (
     ("NXY@2004-01-02", "NXY", "2013-02-25", "merger", 0.0, "Nexen bought by CNOOC for cash; price pinned"),
     ("BKI@2004-01-02", "BKI", "2013-08-23", "merger", 0.0, "Buckeye Technologies bought by Georgia-Pacific for cash; price pinned"),
     ("VLTR@2004-07-29", "VLTR", "2013-10-01", "merger", 0.0, "Volterra bought by Maxim for cash; price pinned"),
-    ("AH@2010-05-20", "AH", "2014-03-14", "performance", -0.3, "Accretive Health delisted by NYSE after a year of missed filings (NT 10-K/10-Q, 3.01)"),
+    ("AH@2010-05-20", "AH", "2014-03-14", "forced_stable", 0.0, "Accretive Health delisted by NYSE for missed filings at a stable price; traded OTC"),
     ("VE@2004-01-02", "VE", "2014-12-22", "voluntary", 0.0, "Veolia delisted its ADRs from NYSE (Form 25) at a stable price"),
     ("UBS@2004-01-02", "OUBS", "2015-01-16", "merger", 0.0, "UBS AG shares exchanged into UBS Group AG (exchange offer); remaining OUBS line delisted"),
     ("TLM@2004-01-02", "TLM", "2015-05-07", "merger", 0.0, "Talisman Energy bought by Repsol for cash; price pinned"),
     ("HCC@2004-01-02", "HCC", "2015-10-27", "merger", 0.0, "HCC Insurance bought by Tokio Marine for cash; price pinned at 78"),
     ("KING@2014-03-26", "KING", "2016-02-22", "merger", 0.0, "King Digital bought by Activision Blizzard for $18 cash; closed 18.00"),
     ("LNOP@2004-01-02", "EZCH", "2016-02-22", "merger", 0.0, "EZchip bought by Mellanox for cash; price pinned"),
-    ("HGR@2004-01-02", "HGR", "2016-02-26", "performance", -0.3, "Hanger delisted by NYSE for missed filings during a restatement (NT filings, 3.01, 25-NSE)"),
+    ("HGR@2004-01-02", "HGR", "2016-02-26", "forced_stable", 0.0, "Hanger delisted by NYSE for missed filings during a restatement at a stable price; traded OTC, relisted later"),
     ("ACG@2004-01-02", "ACG", "2016-04-18", "voluntary", 0.0, "AllianceBernstein Income Fund (closed-end fund) left NYSE at a stable price"),
     ("IOC@2004-09-08", "IOC", "2017-02-22", "merger", 0.0, "InterOil bought by ExxonMobil"),
     ("CAB@2004-06-25", "CAB", "2017-09-25", "merger", 0.0, "Cabela's bought by Bass Pro for cash; price pinned"),

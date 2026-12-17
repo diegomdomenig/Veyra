@@ -43,8 +43,8 @@ DRJ@2004-11-18,DRJ,2005-05-31,DRC RESOURCES CORP F,NGD,2005-06-01,New Gold Inc.,
 DSW@2005-06-29,DSW,2019-04-01,DSW Inc.,DBI,2019-04-02,Designer Brands Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
 DTHK@2004-01-02,DTHK,2004-05-03,DIGITALTHINK INC,ADSX,2004-05-04,APPLIED DIGITAL SOLUTIONS INC,false: cut (identity.IDENTITY_BREAKS),DigitalThink bought by Convergys; ADSX is Applied Digital
 EF@2004-01-02,EF,2006-10-25,EUROPE FUND INC,ACHN,2006-10-26,"Achillion Pharmaceuticals, Inc.",false: cut (identity.IDENTITY_BREAKS),Europe Fund (closed-end fund); ACHN is Achillion's IPO
-EGF@2005-10-27,EGF,2025-03-21,"Blackrock Enhanced Government Fund, Inc.",SVCC,2025-03-24,Stellar V Capital Corp. Class A Ordinary Shares,"false: not applied (2024-2026 holdout, awaiting approval)",Blackrock Enhanced Government Fund; SVCC is Stellar V Capital (SPAC)
-ESMT@2021-09-23,ESMT,2024-01-25,"EngageSmart, Inc.",AVBP,2024-01-26,"ArriVent BioPharma, Inc. Common Stock","false: not applied (2024-2026 holdout, awaiting approval)",EngageSmart taken private by Vista; AVBP is ArriVent's IPO
+EGF@2005-10-27,EGF,2025-03-21,"Blackrock Enhanced Government Fund, Inc.",SVCC,2025-03-24,Stellar V Capital Corp. Class A Ordinary Shares,"false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",Blackrock Enhanced Government Fund; SVCC is Stellar V Capital (SPAC)
+ESMT@2021-09-23,ESMT,2024-01-25,"EngageSmart, Inc.",AVBP,2024-01-26,"ArriVent BioPharma, Inc. Common Stock","false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",EngageSmart taken private by Vista; AVBP is ArriVent's IPO
 EXTN@2015-11-04,EXTN,2022-10-12,Exterran Corporation,EFXT,2022-10-13,Enerflex Ltd.,"kept: same company (rename, merger into it, or SPAC deal)",
 FD@2004-01-02,FD,2007-05-31,FEDERATED DEPRTMNT STORES(NEW),M,2007-06-01,Macy's Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
 FTN@2004-01-02,FTN,2004-04-20,FIRST TENNESSEE NATIONAL CRP,FHN,2004-04-21,First Horizon Corporation,"kept: same company (rename, merger into it, or SPAC deal)",
@@ -56,7 +56,7 @@ HANS@2004-01-02,HANS,2012-01-06,HANSEN NATURAL CORP,MNST,2012-01-09,Monster Beve
 HCCHW@2018-07-18,HCCHW,2020-12-09,HL Acquisitions Corp. Warrant,SGAM,2020-12-10,Seaport Global Acquisition Corp. Class A Common Stock,false: cut (identity.IDENTITY_BREAKS),HL Acquisitions warrants; SGAM is Seaport Global Acquisition
 HOC@2004-01-02,HFC,2022-03-14,HOLLYFRONTIER CORP,DINO,2022-03-15,HF Sinclair Corporation,"kept: same company (rename, merger into it, or SPAC deal)",
 HRS@2004-01-02,HRS,2019-06-28,Harris,LHX,2019-07-01,"L3Harris Technologies, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
-HRT@2021-10-29,HRT,2024-06-27,HireRight Holdings Corporation,ALMS,2024-06-28,Alumis Inc. Common Stock,"false: not applied (2024-2026 holdout, awaiting approval)",HireRight taken private; ALMS is Alumis' IPO
+HRT@2021-10-29,HRT,2024-06-27,HireRight Holdings Corporation,ALMS,2024-06-28,Alumis Inc. Common Stock,"false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",HireRight taken private; ALMS is Alumis' IPO
 HS@2004-01-02,HS,2004-03-16,HUGHES ELECTRONICS CORP(NEW),DTV,2004-03-17,DIRECTV COM STK (DE),"kept: same company (rename, merger into it, or SPAC deal)",
 HUGO@2004-01-02,IVN,2012-08-07,IVANHOE MINES LTD,TRQ,2012-08-08,Turquoise Hill Resources Ltd,"kept: same company (rename, merger into it, or SPAC deal)",
 IAAC@2004-01-02,IAAC,2010-12-14,INTL ASSET HOLDING CORP,INTL,2010-12-15,INTL FCStone Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
@@ -72,17 +72,17 @@ KMRT@2004-01-02,KMRT,2005-03-24,KMART HOLDINGS CORP NEW,SHLD,2005-03-28,Sears Ho
 KRB@2004-01-02,KRB,2005-12-30,M B N A CORP,CBS,2006-01-03,CBS Corporation Class B,false: cut (identity.IDENTITY_BREAKS),MBNA bought by Bank of America; CBS is Viacom renamed
 LCC@2005-09-27,LCC,2013-12-06,US AIRWAYS GROUP INC.,AAL,2013-12-09,American Airlines Group Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
 LG@2004-01-02,LG,2016-04-28,THE LACLEDE GROUP INC (HOLDING,SR,2016-04-29,Spire Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
-LOAK@2020-05-28,DNMR,2024-12-30,"Danimer Scientific, Inc.",ONEG,2024-12-31,OneConstruction Group Limited Ordinary Shares,"false: not applied (2024-2026 holdout, awaiting approval)",Danimer Scientific (bankrupt); ONEG is OneConstruction's IPO
+LOAK@2020-05-28,DNMR,2024-12-30,"Danimer Scientific, Inc.",ONEG,2024-12-31,OneConstruction Group Limited Ordinary Shares,"false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",Danimer Scientific (bankrupt); ONEG is OneConstruction's IPO
 LUK@2004-01-02,LUK,2018-05-23,Leucadia National,PRSPw,2018-05-24,Perspecta Inc.,false: cut (identity.IDENTITY_BREAKS),Leucadia became Jefferies Financial (JEF); PRSPw is Perspecta w.i.
 MAGS@2004-01-02,MAGS,2021-09-29,Magal Security Systems Ltd,SNT,2021-09-30,Senstar Technologies Corporation Common Shares,"kept: same company (rename, merger into it, or SPAC deal)",
 MAMA@2004-01-12,MAMA,2007-06-20,MAMMA COM INC,CNIC,2007-06-21,COPERNIC INC NEW COM STK (CANADA),"kept: same company (rename, merger into it, or SPAC deal)",
 MDZ@2004-01-02,MDZ,2010-10-29,MDS INC,NDZ,2010-11-01,NORDION INC COM STK (CDA),"kept: same company (rename, merger into it, or SPAC deal)",
 MEL@2004-01-02,MEL,2007-06-29,MELLON FINANCIAL CORP,COV,2007-07-02,COVIDIEN PLC  COM SHS NEW (IRELAND),false: cut (identity.IDENTITY_BREAKS),Mellon merged into Bank of New York Mellon; COV is Covidien
-MHN@2004-01-02,MHN,2026-02-06,"BLACKROCK MUNIHOLDINGS NEW YORK QUALITY FUND, INC",ADAC,2026-02-09,American Drive Acquisition Company Class A Ordinary Shares,"false: not applied (2024-2026 holdout, awaiting approval)",BlackRock MuniHoldings NY fund; ADAC is American Drive Acquisition
+MHN@2004-01-02,MHN,2026-02-06,"BLACKROCK MUNIHOLDINGS NEW YORK QUALITY FUND, INC",ADAC,2026-02-09,American Drive Acquisition Company Class A Ordinary Shares,"false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",BlackRock MuniHoldings NY fund; ADAC is American Drive Acquisition
 MJES@2005-01-26,MJES,2005-04-08,MAJESCO HOLDINGS INC. NEW,COOL,2005-04-11,"PolarityTE, Inc. Common Stock","kept: same company (rename, merger into it, or SPAC deal)",
 MOTR@2010-06-18,MOTR,2013-04-09,MOTRICITY INC COM STK (DE),VLTC,2013-04-10,Voltari Corporation,"kept: same company (rename, merger into it, or SPAC deal)",
 MRBA@2004-01-02,MRBA,2004-07-14,MARIMBA INC,PFWD,2004-07-15,PHASE FORWARD INCORPORATED,false: cut (identity.IDENTITY_BREAKS),Marimba bought by BMC for cash; PFWD is Phase Forward's IPO
-MUI@2004-01-02,MUI,2025-02-14,"BlackRock Municipal Income Fund, Inc.",TIC,2025-02-18,"TIC Solutions, Inc","false: not applied (2024-2026 holdout, awaiting approval)",BlackRock Municipal Income Fund; TIC is TIC Solutions
+MUI@2004-01-02,MUI,2025-02-14,"BlackRock Municipal Income Fund, Inc.",TIC,2025-02-18,"TIC Solutions, Inc","false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",BlackRock Municipal Income Fund; TIC is TIC Solutions
 NAHC@2005-04-21,NAHC,2008-07-31,NATIONAL ATLANTIC HOLDINGS CORP,HOLI,2008-08-01,"Hollsys Automation Technologies INTERNATIONAL, LTD. COMMON (British Virgin Island)",false: cut (identity.IDENTITY_BREAKS),National Atlantic bought by Palisades; HOLI is Hollysys
 NEXT@2006-03-22,NEXT,2008-01-24,NEXTEST SYSTEMS CORPORATION COM STK,IPCM,2008-01-25,IPC HEALTHCARE INC  COM  DTD,false: cut (identity.IDENTITY_BREAKS),Nextest bought by Teradyne; IPCM is IPC The Hospitalist's IPO
 NKBS@2004-01-02,NKBS,2006-10-13,"NEWTEK BUSINESS SERVICES, INC.",NEWT,2006-10-16,"NewtekOne, Inc. Common Stock","kept: same company (rename, merger into it, or SPAC deal)",
@@ -92,7 +92,7 @@ OMAM@2014-10-09,OMAM,2018-03-23,OM Asset Management plc,BSIG,2018-03-26,BrightSp
 OPWV@2004-01-02,OPWV,2012-05-08,OPENWAVE SYSTEMS INC NEW,UPIP,2012-05-09,UNWIRED PLANET INC NEW COM NEW (DE),"kept: same company (rename, merger into it, or SPAC deal)",
 OPWV@2004-01-02,UPIP,2016-06-16,UNWIRED PLANET INC NEW COM NEW (DE),GEC,2016-06-17,"Great Elm Capital Group, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
 ORBC@2006-11-03,ORBC,2021-08-31,"ORBCOMM, Inc.",LWLG,2021-09-01,"Lightwave Logic, Inc. Common Stock",false: cut (identity.IDENTITY_BREAKS),ORBCOMM taken private by GI Partners; LWLG is Lightwave Logic
-OSG@2004-01-02,OSG,2024-07-09,Overseas Shipholding Group Inc.,SUNS,2024-07-10,"Sunrise Realty Trust, Inc. Common Stock","false: not applied (2024-2026 holdout, awaiting approval)",Overseas Shipholding bought by Saltchuk; SUNS is Sunrise Realty (spinoff)
+OSG@2004-01-02,OSG,2024-07-09,Overseas Shipholding Group Inc.,SUNS,2024-07-10,"Sunrise Realty Trust, Inc. Common Stock","false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",Overseas Shipholding bought by Saltchuk; SUNS is Sunrise Realty (spinoff)
 OZRK@2004-01-02,OZRK,2018-07-13,Bank of the Ozarks Inc,OZK,2018-07-16,Bank OZK,"kept: same company (rename, merger into it, or SPAC deal)",
 POG@2004-01-02,AEZ,2010-12-17,AMERICAN OIL & GAS INC,AAC,2010-12-20,AUSTRALIA ACQUISTION CORP ORD SHS,false: cut (identity.IDENTITY_BREAKS),American Oil & Gas bought by Hess; AAC is Australia Acquisition
 POZN@2004-01-02,POZN,2016-02-05,POZEN INC,ARLZ,2016-02-08,Aralez Pharmaceuticals Inc.,"kept: same company (rename, merger into it, or SPAC deal)",
@@ -102,7 +102,7 @@ PVR@2004-01-02,PVR,2014-03-20,PVR PARTNERS L P COM UNIT REPTG LTD PARTNERSHIP IN
 PX@2004-01-02,PX,2018-10-30,Praxair Inc,LIN,2018-10-31,Linde plc Ordinary Share,"kept: same company (rename, merger into it, or SPAC deal)",
 RIMM@2004-01-02,RIMM,2013-02-01,RESEARCH IN MOTION LTD,BBRY,2013-02-04,BlackBerry Limited,"kept: same company (rename, merger into it, or SPAC deal)",
 RKT@2004-01-02,RKT,2015-07-01,ROCK-TENN COMPANY CL-A,WRK,2015-07-02,WestRock Company,"kept: same company (rename, merger into it, or SPAC deal)",
-RMAX@2013-10-02,RMAX,2026-08-24,"RE/MAX HOLDINGS, INC.",ADBT,2026-08-25,"Advasa Holdings, Inc. Common Stock","false: not applied (2024-2026 holdout, awaiting approval)",RE/MAX; ADBT is Advasa Holdings
+RMAX@2013-10-02,RMAX,2026-08-24,"RE/MAX HOLDINGS, INC.",ADBT,2026-08-25,"Advasa Holdings, Inc. Common Stock","false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",RE/MAX; ADBT is Advasa Holdings
 RNT@2004-01-02,RNT,2009-04-17,AARON RENTS INC,AAN,2009-04-20,"The Aaron's Company, Inc.","kept: same company (rename, merger into it, or SPAC deal)",
 RRA@2004-01-02,RRA,2007-02-14,RAILAMERICA INC,OPXT,2007-02-15,"OPNEXT, INC. COM",false: cut (identity.IDENTITY_BREAKS),RailAmerica taken private by Fortress; OPXT is Opnext's IPO
 RRR@2004-01-02,RRR,2004-05-17,"ROTO-ROOTER,INC.",CHE,2004-05-18,Chemed Corporation,"kept: same company (rename, merger into it, or SPAC deal)",
@@ -141,7 +141,7 @@ WWE@2004-01-02,WWE,2023-09-11,World Wrestling Entertainment,TKO,2023-09-12,"TKO 
 XTXI@2004-01-13,XTXI,2014-03-07,CROSSTEX ENERGY INC,ENLC,2014-03-10,"ENLINK MIDSTREAM, LLC","kept: same company (rename, merger into it, or SPAC deal)",
 YELL@2004-01-02,YRCW,2021-02-05,"YRC Worldwide, Inc.",YELL,2021-02-08,Yellow Corporation Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
 YHOO@2004-01-02,YHOO,2017-06-16,Yahoo Inc,AABA,2017-06-19,Altaba Inc. Common Stock,"kept: same company (rename, merger into it, or SPAC deal)",
-YMAB@2018-09-21,YMAB,2025-09-15,"Y-mAbs Therapeutics, Inc. Common Stock",CHOW,2025-09-16,ChowChow Cloud International Holdings Limited,"false: not applied (2024-2026 holdout, awaiting approval)",Y-mAbs bought by SERB; CHOW is ChowChow Cloud
+YMAB@2018-09-21,YMAB,2025-09-15,"Y-mAbs Therapeutics, Inc. Common Stock",CHOW,2025-09-16,ChowChow Cloud International Holdings Limited,"false: cut (identity.IDENTITY_BREAKS, holdout years, user-approved 2026-12-17)",Y-mAbs bought by SERB; CHOW is ChowChow Cloud
 YSI@2004-10-22,YSI,2011-09-16,U-STORE-IT TRUST COM STK,CUBE,2011-09-19,CubeSmart,"kept: same company (rename, merger into it, or SPAC deal)",
 ZAGG@2009-11-10,ZAGG,2021-02-22,ZAGG Inc Common Stock (Delaware),NVOS,2021-02-23,"Novo Integrated Sciences, Inc. Common Stock",false: cut (identity.IDENTITY_BREAKS),ZAGG taken private; NVOS is Novo Integrated Sciences
 ZONA@2004-01-02,ZONA,2006-05-03,ZONAGEN INC,RPRX,2006-05-04,REPROS THERAPEUTICS INC COM STK,"kept: same company (rename, merger into it, or SPAC deal)",

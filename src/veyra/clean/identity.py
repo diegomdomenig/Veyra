@@ -92,8 +92,7 @@ RELIABLE_TYPE_FROM = date(2016, 1, 1)  # snapshot `type` is unreliable before th
 # beyond 2x with no corporate action recorded; changes of CIK in ``sec.ciks`` whose window
 # holds a move beyond 20%; and links made on price continuity alone between names that share
 # no word and no CIK (146 member links, 46 of them false through 2023; 9 more in 2024-2026,
-# in the holdout, are listed in ``docs/alpha_research/data_fixes/identity_review.csv`` and not
-# applied). Share exchanges where holders kept the line's shares (Valeant into Biovail,
+# in the holdout, applied as data-only corrections with the user's approval on 2026-12-17). Share exchanges where holders kept the line's shares (Valeant into Biovail,
 # Wendy's into Triarc) are ``prices.UNVALUED_ACTIONS`` instead.
 # (security_id holding the bar before the re-cut, first bar of the other company, its ticker,
 # ticker of the old line's last bar, note).
@@ -176,6 +175,17 @@ IDENTITY_BREAKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("ACTCU@2020-09-23", "2021-06-15", "ERO", "ACTCU", "ArcLight Clean Transition units; ERO is Ero Copper"),
     ("ORBC@2006-11-03", "2021-09-01", "LWLG", "ORBC", "ORBCOMM taken private by GI Partners; LWLG is Lightwave Logic"),
     ("ALPpQ@2017-09-12", "2022-10-14", "SDRL", "ALPpQ", "Alabama Power preferred; SDRL is Seadrill's new listing"),
+    # 2024-2026 (holdout years): data-only corrections approved by the user 2026-12-17, logged
+    # in docs/alpha_research/holdout_log.md; no returns or results were looked at
+    ("ESMT@2021-09-23", "2024-01-26", "AVBP", "ESMT", "EngageSmart taken private by Vista; AVBP is ArriVent's IPO"),
+    ("HRT@2021-10-29", "2024-06-28", "ALMS", "HRT", "HireRight taken private; ALMS is Alumis' IPO"),
+    ("OSG@2004-01-02", "2024-07-10", "SUNS", "OSG", "Overseas Shipholding bought by Saltchuk; SUNS is Sunrise Realty"),
+    ("LOAK@2020-05-28", "2024-12-31", "ONEG", "DNMR", "Danimer Scientific (bankrupt); ONEG is OneConstruction's IPO"),
+    ("MUI@2004-01-02", "2025-02-18", "TIC", "MUI", "BlackRock Municipal Income Fund; TIC is TIC Solutions"),
+    ("EGF@2005-10-27", "2025-03-24", "SVCC", "EGF", "BlackRock Enhanced Government Fund; SVCC is Stellar V Capital"),
+    ("YMAB@2018-09-21", "2025-09-16", "CHOW", "YMAB", "Y-mAbs bought by SERB; CHOW is ChowChow Cloud"),
+    ("MHN@2004-01-02", "2026-02-09", "ADAC", "MHN", "BlackRock MuniHoldings NY fund; ADAC is American Drive Acquisition"),
+    ("RMAX@2013-10-02", "2026-08-25", "ADBT", "RMAX", "RE/MAX; ADBT is Advasa Holdings"),
 )  # fmt: skip
 
 # Links ``find_links`` misses, checked by hand: (ticker of the old line, its last bar, ticker of

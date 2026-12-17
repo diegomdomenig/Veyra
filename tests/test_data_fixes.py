@@ -224,8 +224,9 @@ def test_identity_hand_lists_are_well_formed():
     assert len(cuts) == len(set(cuts))
     for sid, d, ticker, prev, note in identity.IDENTITY_BREAKS:
         assert "@" in sid and ticker and prev and note
-        # judged on 2004-2023 data; later breaks wait for the holdout's turn
-        assert date.fromisoformat(sid.split("@")[1]) < date.fromisoformat(d) <= date(2023, 12, 31)
+        # judged on 2004-2023 data, plus 9 holdout-year identity corrections the user approved
+        # as data-only fixes (2026-12-17)
+        assert date.fromisoformat(sid.split("@")[1]) < date.fromisoformat(d) <= date(2026, 12, 31)
     for a, da, b, db, note in identity.MANUAL_LINKS:
         assert a != b and date.fromisoformat(da) < date.fromisoformat(db) and note
     assert identity.breaks_table().height == len(identity.IDENTITY_BREAKS)
