@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import struct
+import zipfile
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -419,11 +421,48 @@ def save(p: Panel, path) -> None:
 
 
 def load_file(path) -> Panel:
+    """The panel of a ``save`` file. Its arrays are memory-mapped read-only (``_mapped``):
+    processes share one copy through the page cache, and writing to one fails."""
     z = np.load(path, allow_pickle=False)
-    opt = {k: z[k] for k in BAR_COLS + RET_COLS if k in z.files}
+    m = _mapped(path)
+
+    def get(k):
+        return m[k] if k in m else z[k]
+
+    opt = {k: get(k) for k in BAR_COLS + RET_COLS if k in z.files}
     return Panel(
-        **{k: z[k] for k in _ARRAYS},
+        **{k: get(k) for k in _ARRAYS},
         **opt,
         ids=[str(i) for i in z["ids"]],
         cik=[str(c) or None for c in z["cik"]],
     )
+
+
+def _mapped(path) -> dict[str, np.ndarray]:
+    """Read-only memory maps of the numeric members of an .npz written by ``np.savez``, which
+    stores each member uncompressed as a .npy file: the array starts after the member's zip
+    local header and its .npy header. (Most start at an offset that is not a multiple of
+    their item size; numpy handles such unaligned arrays, a little more slowly.)"""
+    out = {}
+    with zipfile.ZipFile(path) as zf, open(path, "rb") as fh:
+        for info in zf.infolist():
+            if info.compress_type != zipfile.ZIP_STORED or not info.filename.endswith(".npy"):
+                continue
+            fh.seek(info.header_offset)
+            head = fh.read(30)
+            if head[:4] != b"PK\x03\x04":
+                continue
+            name_len, extra_len = struct.unpack("<HH", head[26:30])
+            fh.seek(info.header_offset + 30 + name_len + extra_len)
+            version = np.lib.format.read_magic(fh)
+            if version not in ((1, 0), (2, 0)):
+                continue
+            read = np.lib.format.read_array_header_1_0 if version == (1, 0) else (
+                np.lib.format.read_array_header_2_0)  # fmt: skip
+            shape, fortran, dtype = read(fh)
+            if dtype.hasobject or dtype.kind not in "biufcmM" or 0 in shape:
+                continue
+            mm = np.memmap(path, dtype=dtype, mode="r", offset=fh.tell(), shape=shape,
+                           order="F" if fortran else "C")  # fmt: skip
+            out[info.filename[:-4]] = np.asarray(mm)  # a plain read-only ndarray view
+    return out

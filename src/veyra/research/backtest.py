@@ -56,20 +56,39 @@ class Result:
         )  # fmt: skip
 
 
-def run(
+@dataclass
+class Returns:
+    """Returns prepared once for many backtests on the same rows (``prepare_returns``)."""
+
+    r: np.ndarray  # (T, N) return, 0 where missing
+    gr: np.ndarray  # (T, N) 1 + r
+
+
+def prepare_returns(ret: np.ndarray) -> Returns:
+    r = np.nan_to_num(ret)
+    return Returns(r, 1.0 + r)
+
+
+def workspace(shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+    """Two (T, N) scratch arrays ``run`` can reuse instead of allocating its temporaries."""
+    return np.empty(shape), np.empty(shape)
+
+
+def _run_reference(
     weights: np.ndarray,
     ret: np.ndarray,
     dates: np.ndarray,
-    *,
-    cost_bps: float = COST_BPS,
-    borrow_bps: float = BORROW_BPS,
-    lag: int = 0,
-    suspect: np.ndarray | None = None,
-    spread: np.ndarray | None = None,
-    impact: np.ndarray | None = None,
-    aum: float = 100e6,
+    cost_bps: float,
+    borrow_bps: float,
+    lag: int,
+    suspect: np.ndarray | None,
+    spread: np.ndarray | None,
+    impact: np.ndarray | None,
+    aum: float,
 ) -> Result:
-    """Run the accounting above. ``weights`` and ``ret`` are (T, N) on the same rows."""
+    """``run`` written plainly, for weights that are not C-ordered: their temporaries take
+    their memory order, which sets the order of the row sums (so the last bits of the
+    result); ``run`` reproduces it exactly for C-ordered weights only."""
     if weights.shape != ret.shape:
         raise ValueError(f"weights {weights.shape} and returns {ret.shape} differ")
     T = weights.shape[0]
@@ -117,6 +136,111 @@ def run(
         short=np.clip(-prev, 0, None).sum(axis=1),
         n_long=(prev > 0).sum(axis=1),
         n_short=(prev < 0).sum(axis=1),
+        suspect_pnl=sus,
+        meta={
+            "cost_bps": "model" if spread is not None else cost_bps,
+            "borrow_bps": borrow_bps,
+            "lag": lag,
+            **({"aum": aum} if spread is not None else {}),
+        },
+    )
+
+
+def run(
+    weights: np.ndarray,
+    ret: np.ndarray,
+    dates: np.ndarray,
+    *,
+    cost_bps: float = COST_BPS,
+    borrow_bps: float = BORROW_BPS,
+    lag: int = 0,
+    suspect: np.ndarray | None = None,
+    spread: np.ndarray | None = None,
+    impact: np.ndarray | None = None,
+    aum: float = 100e6,
+    returns: Returns | None = None,
+    work: tuple[np.ndarray, np.ndarray] | None = None,
+) -> Result:
+    """Run the accounting above. ``weights`` and ``ret`` are (T, N) on the same rows.
+    ``returns`` (``prepare_returns(ret)``) and ``work`` (``workspace``) let many runs on the
+    same rows share the prepared returns and scratch memory; the results are the same."""
+    if weights.shape != ret.shape:
+        raise ValueError(f"weights {weights.shape} and returns {ret.shape} differ")
+    if not weights.flags.c_contiguous:
+        return _run_reference(weights, ret, dates, cost_bps, borrow_bps, lag, suspect, spread,
+                              impact, aum)  # fmt: skip
+    T, N = weights.shape
+    w = weights if np.isfinite(weights).all() else np.nan_to_num(weights)
+    if lag:
+        held = np.zeros_like(w)
+        held[lag:] = w[:-lag]
+    else:
+        held = w  # never written
+    if returns is None:
+        returns = prepare_returns(ret)
+    r, gr = returns.r, returns.gr
+    ok = work is not None and all(b.shape == (T, N) and b.flags.c_contiguous for b in work)
+    b1, b2 = work if ok else workspace((T, N))
+
+    # P&L over session t (row t) comes from the book held at close t-1 (none before row 0).
+    np.multiply(held[:-1], r[1:], out=b1[1:])
+    b1[:1] = 0.0 * r[:1]
+    pnl = b1.sum(axis=1)
+    if suspect is not None:
+        np.multiply(b1, suspect, out=b2)
+        sus = b2.sum(axis=1)
+    else:
+        sus = np.zeros(T)
+
+    # yesterday's book at today's close, before trading, then the trades at close t, per name
+    np.multiply(held[:-1], gr[1:], out=b2[1:])
+    b2[:1] = 0.0 * gr[:1]
+    np.subtract(held, b2, out=b2)
+    q = np.abs(b2, out=b2)
+    traded = q.sum(axis=1)
+    if spread is not None:
+        if impact is None:
+            np.add(spread, 0.0, out=b1)
+        else:
+            np.multiply(q, aum, out=b1)
+            np.sqrt(b1, out=b1)
+            np.multiply(impact, b1, out=b1)
+            np.add(spread, b1, out=b1)
+        np.nan_to_num(b1, copy=False)
+        cost_at_close = np.multiply(q, b1, out=b1).sum(axis=1)
+    else:
+        cost_at_close = traded * cost_bps / 1e4
+    short_at_close = np.clip(np.negative(held, out=b1), 0, None, out=b1).sum(axis=1)
+    borrow_at_close = short_at_close * borrow_bps / 1e4 / TRADING_DAYS
+    long_at_close = np.clip(held, 0, None, out=b1).sum(axis=1)
+    nl, ns = (held > 0).sum(axis=1), (held < 0).sum(axis=1)
+
+    # Charge both in the return of the session that follows the close.
+    cost = np.zeros(T)
+    borrow = np.zeros(T)
+    turnover = np.zeros(T)
+    cost[1:] = cost_at_close[:-1]
+    borrow[1:] = borrow_at_close[:-1]
+    turnover[1:] = traded[:-1]
+    # exposure held over session t: the book of close t-1 (empty before row 0)
+    none = np.zeros(N)
+    long, short = np.empty(T), np.empty(T)
+    long[:1], short[:1] = np.clip(none, 0, None).sum(), np.clip(-none, 0, None).sum()
+    long[1:], short[1:] = long_at_close[:-1], short_at_close[:-1]
+    n_long, n_short = np.zeros(T, dtype=nl.dtype), np.zeros(T, dtype=ns.dtype)
+    n_long[1:], n_short[1:] = nl[:-1], ns[:-1]
+    net = pnl - cost - borrow
+    return Result(
+        dates=dates,
+        net=net,
+        gross=pnl,
+        cost=cost,
+        borrow=borrow,
+        turnover=turnover,
+        long=long,
+        short=short,
+        n_long=n_long,
+        n_short=n_short,
         suspect_pnl=sus,
         meta={
             "cost_bps": "model" if spread is not None else cost_bps,

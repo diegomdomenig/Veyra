@@ -1,15 +1,18 @@
 """Cross-process limits for research runs on one machine.
 
-An evaluation process holds the whole research panel and its derived arrays (about 6 GB at
-the 2026-12 panel size). Several research sessions (people or agents) running evaluations
-at once must not exhaust memory, so a process takes one of ``slots()`` slots before it loads
-the panel and keeps it until it exits. A slot is an OS lock on a small file, so a crashed
+An evaluation process peaks at about 4.5 GB of private memory on the top-2000 panel
+(measured 2026-12-17 on two-way evaluations; about 9 GB before the speed work). The panel,
+the derived arrays and the forward rank indexes are memory-mapped read-only on top of that,
+shared by every process through the page cache. Several research sessions (people or
+agents) running evaluations at once must not exhaust memory, so a process takes one of
+``slots()`` slots before it loads the panel and keeps it until it exits. The default, 2,
+fits the about 15 GB the machine has free with a 2 GB margin. A slot is an OS lock on a small file, so a crashed
 process frees its slot automatically.
 
 ``registry_lock()`` serialises writes to the trial registry (read-modify-write of parquet
 files), which several processes may finish at the same moment.
 
-Set ``VEYRA_EVAL_SLOTS`` to change the number of slots (default 3).
+Set ``VEYRA_EVAL_SLOTS`` to change the number of slots (default 2).
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from veyra import config
 log = logging.getLogger(__name__)
 
 LOCK_DIR = config.DATA_DIR / "research" / "locks"
-DEFAULT_SLOTS = 3
+DEFAULT_SLOTS = 2
 
 _held = None  # the file object of this process's slot, kept open until exit
 

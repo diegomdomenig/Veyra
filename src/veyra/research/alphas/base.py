@@ -12,6 +12,7 @@ returns), each computed from data up to row t only.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -165,6 +166,25 @@ class Ctx:
             self._cache[key] = fn()
         return self._cache[key]
 
+    # keys of the shared panels below and of the evaluator's shared arrays: kept by ``evict``
+    _SHARED = re.compile(
+        r"^(sic|lr|lr_on|lr_id|lr_vwap|mkt|beta|ind_lr|rel_lr|vol63|dv\d+|mcap_1530|snap__\w+"
+        r"|fund_\w+|liq_rank\d+|style_\w+|factor_returns|log_mcap|cost_\w+|univ_packed"
+        r"|fwd\w+|inverse_vol\w*)$"
+    )
+
+    def cached_keys(self) -> set[str]:
+        return set(self._cache)
+
+    def evict(self, keep: set[str]) -> None:
+        """Drop every cached array except those in ``keep`` and the shared panels (the ones
+        this class and the evaluator build for every alpha): an alpha's own intermediates go
+        once its batch is done, so a process evaluating many alphas does not grow without
+        bound."""
+        for k in self.cached_keys() - keep:
+            if not self._SHARED.match(k):
+                del self._cache[k]
+
     # ---- fundamentals
     def fund(self, item: str) -> np.ndarray:
         """Point-in-time fundamental ``item`` (``veyra.research.fund.ITEMS``), NaN unknown."""
@@ -307,6 +327,10 @@ class Ctx:
 
     def dv_mean(self, w: int) -> np.ndarray:
         return self.get(f"dv{w}", lambda: ops.ts_mean(self.p.dv, w))
+
+    def liq_rank(self, w: int = 63) -> np.ndarray:
+        """Cross-sectional rank (``rank``) of the w-session mean dollar volume."""
+        return self.get(f"liq_rank{w}", lambda: self.rank(self.dv_mean(w)))
 
     def rank(self, x: np.ndarray) -> np.ndarray:
         """Cross-sectional rank in [-0.5, 0.5] over today's universe."""

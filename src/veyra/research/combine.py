@@ -111,17 +111,13 @@ def load_scores(
 ) -> np.ndarray:
     """(K, R, N) float32: each alpha's prepared score on rows lo..hi, z-scored per session over
     the universe, 0 where missing or outside it. Scores are read from ``scores_dir`` (default:
-    the library's, ``library.SCORES_DIR``)."""
-    if scores_dir is None:
-        from veyra.research.library import SCORES_DIR as scores_dir
+    the library's, ``library.SCORES_DIR``) by ``library.load_score``."""
+    from veyra.research.library import load_score
 
     u = univ[lo : hi + 1]
     out = np.zeros((len(names), hi - lo + 1, univ.shape[1]), dtype=np.float32)
     for k, n in enumerate(names):
-        path = scores_dir / f"{n}.npy"
-        if not path.exists():
-            raise FileNotFoundError(f"no stored score for {n} in {scores_dir}")
-        x = np.load(path, mmap_mode="r")[lo : hi + 1].astype(np.float64)
+        x = load_score(n, slice(lo, hi + 1), scores_dir).astype(np.float64)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             z = ops.cs_zscore(x, u)

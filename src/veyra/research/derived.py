@@ -1,4 +1,5 @@
-"""Disk cache for derived panels: style exposures, factor returns, betas and the cost model.
+"""Disk cache for derived panels: style exposures, factor returns, betas, the cost model,
+liquidity ranks and the evaluator's forward-return rank indexes.
 
 These are pure functions of the panel, the point-in-time fundamentals and the code that
 computes them, and they take about 20 s to build. Without this cache every ``veyra alpha
@@ -44,8 +45,10 @@ log = logging.getLogger(__name__)
 DERIVED_VERSION = 1  # bump to invalidate every cached array
 ROOT = research_dir() / "derived"
 KEEP_SIGNATURES = 2
-# Ctx cache keys stored on disk: expensive and shared by every alpha
-PERSIST_PREFIXES = ("style_", "factor_returns", "beta", "log_mcap", "cost_")
+# Ctx cache keys stored on disk: expensive and shared by every alpha (``fwdrank_``: the
+# evaluator's forward-return rank indexes, built by ``ops.forward_rank_index``)
+PERSIST_PREFIXES = ("style_", "factor_returns", "beta", "log_mcap", "cost_", "fwdrank_",
+                    "liq_rank")  # fmt: skip
 CODE_MODULES = (
     "veyra.research.ops",
     "veyra.research.risk",
@@ -111,7 +114,7 @@ def load_or_build(ctx, key: str, fn: Callable[[], object]) -> object:
     """The array ``fn()`` for ``key``, read from disk when it was built before."""
     path = _dir(ctx) / f"{key}.npy"
     if path.exists():
-        return np.load(path, mmap_mode="r")
+        return _map(path)
     value = fn()
     if not isinstance(value, np.ndarray) or value.dtype == object:
         return value
@@ -123,4 +126,10 @@ def load_or_build(ctx, key: str, fn: Callable[[], object]) -> object:
     except OSError:  # another process wrote it first (and may be mapping it)
         tmp.unlink(missing_ok=True)
     log.debug("derived: cached %s", key)
-    return np.load(path, mmap_mode="r")
+    return _map(path)
+
+
+def _map(path: Path) -> np.ndarray:
+    """The array memory-mapped read-only, as a plain ndarray view (indexing an ``np.memmap``
+    runs Python code on every access: slow in per-row loops)."""
+    return np.asarray(np.load(path, mmap_mode="r"))

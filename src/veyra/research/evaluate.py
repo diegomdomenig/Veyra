@@ -147,29 +147,53 @@ def other_alpha(a: Alpha) -> Alpha:
     return replace(a, neutral=neutral_pair(a)[1], style_thesis=False)
 
 
-def neutralise(x: np.ndarray, ctx: Ctx, neutral: str, first_row: int = 0) -> np.ndarray:
-    """Neutralised x; with styles, rows before ``first_row`` (and ``ctx.start_row``) are
-    left NaN, since each row is neutralised on its own."""
+def neutralise(
+    x: np.ndarray, ctx: Ctx, neutral: str, first_row: int = 0, rows: slice | None = None
+) -> np.ndarray:
+    """Neutralised x; rows before ``first_row`` (and, with styles, ``ctx.start_row``) may be
+    left NaN, since each row is neutralised on its own. With ``rows`` (a slice of the panel's
+    rows), ``x`` holds only those rows, and so does the result."""
     base, styles = parse_neutral(neutral)
     if styles:
-        return risk.neutralise(x, ctx, base, styles, first_row)
-    m = ctx.univ & np.isfinite(x)
-    return ops.cs_demean(x, m, ctx.sic) if base == "industry" else ops.cs_demean(x, m)
+        return risk.neutralise(x, ctx, base, styles, first_row, rows=rows)
+    sl = slice(0, x.shape[0]) if rows is None else rows
+    m = ctx.univ[sl] & np.isfinite(x)
+    if base == "industry":
+        return ops.cs_demean(x, m, ctx.sic[sl], first_row=max(first_row - sl.start, 0))
+    return ops.cs_demean(x, m)
 
 
-def prepare(raw: np.ndarray, ctx: Ctx, neutral: str, transform: str = "rank") -> np.ndarray:
+def transformed(raw: np.ndarray, ctx: Ctx, transform: str = "rank") -> np.ndarray:
+    """The universe-restricted cross-sectional transform of ``raw`` that ``prepare``
+    neutralises (computed once for both versions of a two-way evaluation). The rank is
+    taken on each session's universe names only (``ops.Packed``): the same ranks as over the
+    full row, on about 2,000 columns instead of N."""
+    m = ctx.univ & np.isfinite(raw)
+    if transform == "rank":
+        lay = univ_packed(ctx)
+        return lay.scatter(ops.cs_rank(lay.gather(raw), lay.gather(m, False)))
+    if transform == "z":
+        return ops.cs_zscore(ops.cs_winsorize(raw, 0.01, m, nonzero=True), m, clip=3.0)
+    raise ValueError(f"unknown transform {transform!r}")
+
+
+def prepare(
+    raw: np.ndarray, ctx: Ctx, neutral: str, transform: str = "rank",
+    t: np.ndarray | None = None,
+) -> np.ndarray:  # fmt: skip
     """Universe-restricted, transformed and neutralised score; NaN outside the universe.
     ``transform`` "rank" ranks the score; "z" winsorises its non-zero values at their
     1st/99th percentiles (so a sparse score keeps its events) and takes a z-score clipped
-    at +-3 (see ``Alpha.transform``)."""
-    m = ctx.univ & np.isfinite(raw)
-    if transform == "rank":
-        t = ops.cs_rank(raw, m)
-    elif transform == "z":
-        t = ops.cs_zscore(ops.cs_winsorize(raw, 0.01, m, nonzero=True), m, clip=3.0)
-    else:
-        raise ValueError(f"unknown transform {transform!r}")
+    at +-3 (see ``Alpha.transform``). ``t``: ``transformed(raw, ctx, transform)`` when already
+    computed."""
+    if t is None:
+        t = transformed(raw, ctx, transform)
     return neutralise(t, ctx, neutral)
+
+
+def univ_packed(ctx: Ctx) -> ops.Packed:
+    """The universe's columns of every session, packed (``ops.Packed``)."""
+    return ctx.get("univ_packed", lambda: ops.Packed(ctx.univ))
 
 
 VOL_FLOOR_Q = 0.10  # vol scaling: volatilities below this cross-sectional quantile are raised
@@ -197,24 +221,35 @@ def inverse_vol(ctx: Ctx) -> np.ndarray:
 
 def weights(
     x: np.ndarray, ctx: Ctx, neutral: str, halflife: float, scale: str = "rank",
-    first_row: int = 0,
+    first_row: int = 0, rows: slice | None = None,
 ) -> np.ndarray:  # fmt: skip
     """Positions from a prepared score: smoothed, optionally divided by volatility,
     neutralised again (so the scaling does not reintroduce industry or style exposure),
     gross 1. The smoothing uses the whole history, and a name's smoothed score expires after
     ``max_gap(halflife)`` sessions without a score; with ``first_row`` only later rows are
-    neutralised (earlier ones may be left empty)."""
-    s = ops.ewm(x, halflife, max_gap=max_gap(halflife)) if halflife else x
-    s = np.where(ctx.univ, s, np.nan)
+    neutralised (earlier ones may be left empty). With ``rows`` (a slice of the panel's rows)
+    only those rows are returned, and only they are neutralised and scaled."""
+    gap = max_gap(halflife)
+    if rows is None:
+        s = ops.ewm(x, halflife, max_gap=gap) if halflife else x
+        s = np.where(ctx.univ, s, np.nan)
+        if scale == "vol":
+            s = s * inverse_vol(ctx)
+        return ops.cs_scale(neutralise(s, ctx, neutral, first_row), 1.0)
+    s = ops.ewm(x, halflife, max_gap=gap, rows=rows) if halflife else x[rows]
+    s = np.where(ctx.univ[rows], s, np.nan)
     if scale == "vol":
-        s = s * inverse_vol(ctx)
-    return ops.cs_scale(neutralise(s, ctx, neutral, first_row), 1.0)
+        s *= inverse_vol(ctx)[rows]
+    return ops.cs_scale(neutralise(s, ctx, neutral, first_row, rows=rows), 1.0)
 
 
 def max_gap(halflife: float) -> int:
     """Sessions an EWMA-smoothed score is carried without a new score: ``MAX_GAP_HALFLIVES``
     half-lives, rounded up (at least 1)."""
     return max(1, math.ceil(MAX_GAP_HALFLIVES * halflife))
+
+
+IC_BLOCK = 16  # rows per block in ``rank_ic`` (small temporaries; the result does not depend on it)
 
 
 def rank_ic(
@@ -229,30 +264,44 @@ def rank_ic(
     """Per-row Spearman correlation of x and fwd over names where both are finite (NaN on
     rows with fewer than ``min_names`` of them). ``x_index`` / ``fwd_index``
     (``ops.RankIndex`` of the same arrays) avoid re-sorting when the same signal or forward
-    return is ranked over many sets of names; with ``fwd_index`` given, ``fwd`` may be None."""
+    return is ranked over many sets of names; with ``fwd_index`` given, ``fwd`` may be None.
+    Any column layout works (e.g. ``ops.Packed``) as long as x, fwd and mask share it."""
     m = np.isfinite(x) & (fwd_index.ok if fwd is None else np.isfinite(fwd))
     if mask is not None:
         m &= mask
-    # Spearman = Pearson on ranks; centred integer ranks (0 off the mask) give it directly
-    cx, n = (x_index or ops.RankIndex(x)).centred(m)
-    cf, _ = (fwd_index or ops.RankIndex(fwd)).centred(m)
-    cx, cf = cx.astype(np.float64), cf.astype(np.float64)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        ic = np.einsum("ij,ij->i", cx, cf) / np.sqrt(
-            np.einsum("ij,ij->i", cx, cx) * np.einsum("ij,ij->i", cf, cf)
-        )
+    xi, fi = x_index or ops.RankIndex(x), fwd_index or ops.RankIndex(fwd)
+    T = m.shape[0]
+    ic = np.empty(T)
+    n = np.empty(T, dtype=np.int32)
+    for lo in range(0, T, IC_BLOCK):
+        sl = slice(lo, min(lo + IC_BLOCK, T))
+        # Spearman = Pearson on ranks; centred integer ranks (0 off the mask) give it directly.
+        # Their products and sums are exact in float64, so blocks change nothing.
+        cx, n[sl] = xi.centred(m[sl], rows=sl)
+        cf, _ = fi.centred(m[sl], rows=sl)
+        cx, cf = cx.astype(np.float64), cf.astype(np.float64)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ic[sl] = np.einsum("ij,ij->i", cx, cf) / np.sqrt(
+                np.einsum("ij,ij->i", cx, cx) * np.einsum("ij,ij->i", cf, cf)
+            )
     ic[n < min_names] = np.nan
     return ic
 
 
 def sparse_stats(
-    raw: np.ndarray, xw: np.ndarray, x_index: ops.RankIndex, ctx: Ctx, rows: slice, fwd1
-) -> dict:
+    raw: np.ndarray, xw: np.ndarray, x_index: ops.RankIndex, ctx: Ctx, rows: slice, fwd1,
+    packed: ops.Packed | None = None,
+) -> dict:  # fmt: skip
     """How sparse the raw score is on the window (mean share of universe names scored
     exactly 0) and the rank IC computed over the scored (non-zero) names only. For a sparse
     alpha the all-names IC mostly ranks the leftovers of neutralisation on unscored names,
-    so this event IC, and the t-stat of the P&L itself, are the ones to read."""
-    ru = np.where(ctx.univ[rows] & np.isfinite(raw[rows]), raw[rows], np.nan)
+    so this event IC, and the t-stat of the P&L itself, are the ones to read. With
+    ``packed`` (the universe layout of ``rows``), ``xw``, ``x_index`` and ``fwd1`` are in that
+    layout."""
+    if packed is None:
+        ru = np.where(ctx.univ[rows] & np.isfinite(raw[rows]), raw[rows], np.nan)
+    else:  # the universe's names only: the same values, packed
+        ru = packed.gather(raw[rows])
     n_ok = np.isfinite(ru).sum(axis=1)
     with np.errstate(invalid="ignore", divide="ignore"):
         share0 = np.where(n_ok > 0, (ru == 0).sum(axis=1) / n_ok, np.nan)
@@ -276,14 +325,59 @@ def _forward(ret: np.ndarray, k: int, last_row: int) -> np.ndarray:
     return f
 
 
-def _forward_ranked(ctx: Ctx, k: int, rows: slice, last_row: int):
+def _forward_ranked(ctx: Ctx, k: int, rows: slice, last_row: int, packed: bool = True):
     """``RankIndex`` of the window rows of the k-session forward return (cut at
-    ``last_row``): the same for every alpha, so built once per process."""
+    ``last_row``): the same for every alpha, so built once per process, and kept in the
+    derived disk cache (``veyra.research.derived``, keys ``fwdrank_*``) so that evaluation
+    processes share one copy. ``packed``: in the universe layout of the rows
+    (``univ_packed``), else on all N columns (not kept on disk)."""
+    tag = f"{k}_{rows.start}_{rows.stop}_{last_row}"
+    if not packed:
+        return ctx.get(f"fwd_ranked_{tag}",
+                       lambda: ops.RankIndex(_forward(ctx.p.ret, k, last_row)[rows]))  # fmt: skip
 
     def f():
-        return ops.RankIndex(_forward(ctx.p.ret, k, last_row)[rows])
+        built = {}
 
-    return ctx.get(f"fwd_ranked_{k}_{rows.start}_{rows.stop}_{last_row}", f)
+        def part(name):
+            if not built:
+                lay = univ_packed(ctx).rows(rows)
+                built["r"] = ops.forward_rank_index(ctx.p.ret, lay, rows, k, last_row)
+            r = built["r"]
+            return r.ok if name == "ok" else r.packed()
+
+        ok = ctx.get(f"fwdrank_{tag}_ok", lambda: part("ok"))
+        idx = ctx.get(f"fwdrank_{tag}_idx", lambda: part("idx"))
+        return ops.RankIndex.from_arrays(ok, idx)
+
+    return ctx.get(f"fwd_index_{tag}", f)
+
+
+def window_rows(p: Panel, window: str) -> tuple[int, int]:
+    """First and last panel rows of ``window``."""
+    start, end = ph.window(window)
+    lo, hi = p.index(start), p.index(end)
+    if p.dates[lo] < np.datetime64(start, "D"):
+        lo += 1
+    return lo, hi
+
+
+def warm(ctx: Ctx, windows: tuple[str, ...] = ("is",), neutrals: tuple[str, ...] = ()) -> None:
+    """Build the shared arrays every evaluation reads, so that parallel evaluation processes
+    find them in the derived disk cache instead of each building them: the style exposures
+    of ``neutrals`` (default: the core set) at the weights' lag, the factor returns, the
+    liquidity ranks and each window's forward rank indexes."""
+    styles = set(risk.NEUTRAL_STYLES)
+    for n in neutrals:
+        styles |= set(parse_neutral(n)[1])
+    for s in sorted(styles):
+        risk.exposure(ctx, s, ctx.style_lag)
+    risk.factor_returns(ctx)
+    ctx.liq_rank(63)
+    for w in windows:
+        lo, hi = window_rows(ctx.p, w)
+        for k in range(1, DECAY_MAX + 1):
+            _forward_ranked(ctx, k, slice(lo, hi + 1), hi)
 
 
 BACKTEST_MARGIN = 5  # rows before the window a backtest needs (held, drifted, lag 1)
@@ -313,9 +407,11 @@ def evaluate(
     raw: np.ndarray | None = None,
     x: np.ndarray | None = None,
     two_way: bool | None = None,
+    t: np.ndarray | None = None,
 ) -> Evaluation:
     """Evaluate ``a`` on ``window``. ``raw`` (the alpha's score) and ``x`` (its prepared
-    score, ``prepare(raw, ...)``) are computed when not given.
+    score, ``prepare(raw, ...)``) are computed when not given; ``t``
+    (``transformed(raw, ...)``) is shared by both versions of a two-way evaluation.
 
     The headline half-life is the one with the best net Sharpe among ``halflives``. Nothing
     dated on or after ``ph.HARD_STOP`` is read.
@@ -330,13 +426,35 @@ def evaluate(
         two_way = two_way_default(a)
     if two_way and raw is None:  # computed once for both versions
         raw = a.fn(p, ctx)
-    ev = _evaluate(a, p, ctx, window, halflives, cost_model, raw, x)
+    if two_way and t is None:
+        t = transformed(raw, ctx, a.transform)
+    ev = _evaluate(a, p, ctx, window, halflives, cost_model, raw, x, t)
     if two_way:
-        other = _evaluate(other_alpha(a), p, ctx, window, halflives, cost_model, raw, None)
+        x = None  # the headline's prepared score is not needed any more
+        other = _evaluate(other_alpha(a), p, ctx, window, halflives, cost_model, raw, None, t)
         ev.other = other
         ev.summary.update(_split(ev))
         ev.meta["seconds"] = round(ev.meta["seconds"] + other.meta["seconds"], 1)
     return ev
+
+
+_BT: dict = {}  # backtest inputs of the last panel and rows evaluated (``_bt_inputs``)
+
+
+def _bt_inputs(p: Panel, mkt: np.ndarray, bt: slice) -> dict:
+    """Arrays every backtest of an evaluation on rows ``bt`` shares, built once per process:
+    the prepared returns (``backtest.prepare_returns``), scratch buffers, the returns in
+    excess of the market (for the legs) and the suspect flags."""
+    key = (bt.start, bt.stop)
+    hit = _BT.get("key") == key and _BT.get("ret") is p.ret and _BT.get("mkt") is mkt
+    if not hit:
+        _BT.clear()
+        ret = p.ret[bt]
+        _BT.update(
+            key=key, ret=p.ret, mkt=mkt, returns=backtest.prepare_returns(ret),
+            work=backtest.workspace(ret.shape), ex=np.nan_to_num(ret - mkt[bt, None]),
+        )  # fmt: skip
+    return _BT
 
 
 def _evaluate(
@@ -348,30 +466,38 @@ def _evaluate(
     cost_model: dict[str, np.ndarray] | None,
     raw: np.ndarray | None,
     x: np.ndarray | None,
+    t: np.ndarray | None = None,
 ) -> Evaluation:
     t0 = time.time()
-    start, end = ph.window(window)
-    lo, hi = p.index(start), p.index(end)
-    if p.dates[lo] < np.datetime64(start, "D"):
-        lo += 1
+    lo, hi = window_rows(p, window)
     ph.guard(p.dates[hi], "last session evaluated")  # forward returns are cut at row hi
     rows = slice(lo, hi + 1)
     dates = p.dates[rows]
 
     if x is None:
         raw = a.fn(p, ctx) if raw is None else raw
-        x = prepare(raw, ctx, a.neutral, a.transform)
+        x = prepare(raw, ctx, a.neutral, a.transform, t)
     # backtests only need the window and a few rows before it
     bt = slice(max(lo - BACKTEST_MARGIN, 0), hi + 1)
     coverage = float(np.nanmean(np.isfinite(x[rows]).sum(axis=1) / ctx.univ[rows].sum(axis=1)))
 
     # --- information coefficient (unsmoothed score)
+    # A prepared score is NaN outside the universe, so the IC needs only each session's
+    # universe names: ranks and correlations run on them, packed (``ops.Packed``), giving the
+    # same numbers on about 2,000 columns instead of N. A score with values outside the
+    # universe (one given by hand) is ranked on all N columns.
+    xw = x[rows]
+    univ_w = ctx.univ[rows]
+    packed = None if (np.isfinite(xw) & ~univ_w).any() else univ_packed(ctx).rows(rows)
+    if packed is not None:
+        xw = packed.gather(xw)
+    x_index = ops.RankIndex(xw)
+    fwd = functools_partial(_forward_ranked, ctx, rows=rows, last_row=hi,
+                            packed=packed is not None)  # fmt: skip
     decay = []
     ic1 = None
-    xw = x[rows]
-    x_index = ops.RankIndex(xw)
     for k in range(1, DECAY_MAX + 1):
-        ic = rank_ic(xw, None, x_index=x_index, fwd_index=_forward_ranked(ctx, k, rows, hi))
+        ic = rank_ic(xw, None, x_index=x_index, fwd_index=fwd(k))
         decay.append(float(np.nanmean(ic)))
         if k == 1:
             ic1 = ic
@@ -379,23 +505,39 @@ def _evaluate(
     ic_sd = float(np.nanstd(ic1))
     ic_t = stats.newey_west_t(ic1, 10)
     sparse = (
-        sparse_stats(raw, xw, x_index, ctx, rows, _forward_ranked(ctx, 1, rows, hi))
+        sparse_stats(raw, xw, x_index, ctx, rows, fwd(1), packed)
         if raw is not None
         else dict.fromkeys(
             ("sparsity", "ic_event_mean", "ic_event_t_nw", "ic_event_days"), float("nan")
         )  # fmt: skip
     )
+    liq = ctx.liq_rank(63)[rows]
+    if packed is not None:
+        liq = packed.gather(liq)
+    by_size = {}
+    for name, (a_, b_) in {
+        "low": (-0.51, -1 / 6),
+        "mid": (-1 / 6, 1 / 6),
+        "high": (1 / 6, 0.51),
+    }.items():
+        ic = rank_ic(xw, None, (liq >= a_) & (liq < b_), x_index=x_index, fwd_index=fwd(1))
+        by_size[name] = float(np.nanmean(ic))
+    del xw, x_index, liq
 
     # --- portfolios
     mkt = ctx.mkt
+    shared = _bt_inputs(p, mkt, bt)
+    bt_kw = {"returns": shared["returns"], "work": shared["work"]}
     by_h = []
     pnl_cols = {"date": dates}
     results = {}
+    w_best, best_score = None, None
     for h in halflives:
-        w = weights(x, ctx, a.neutral, h, a.scale, first_row=bt.start)[bt]
-        res = backtest.run(w, p.ret[bt], p.dates[bt], cost_bps=COST_BPS, suspect=p.suspect[bt])
+        w = weights(x, ctx, a.neutral, h, a.scale, first_row=bt.start, rows=bt)
+        res = backtest.run(w, p.ret[bt], p.dates[bt], cost_bps=COST_BPS, suspect=p.suspect[bt],
+                           **bt_kw)  # fmt: skip
         wr = res.window(dates[0], dates[-1])
-        results[h] = (w, wr)
+        results[h] = wr
         st = backtest.stats(wr, mkt[rows])
         by_h.append(
             {
@@ -409,31 +551,41 @@ def _evaluate(
                 "beta": st.get("beta", float("nan")),
             }
         )
+        # keep only the weights of the best half-life so far (the first of equal ones, as max)
+        score = np.nan_to_num(st["sharpe"], nan=-9)
+        if best_score is None or score > best_score:
+            w_best, best_score = w, score
+        del w
         pnl_cols[f"net_h{h:g}"] = wr.net
         pnl_cols[f"gross_h{h:g}"] = wr.gross
     best = max(by_h, key=lambda r: np.nan_to_num(r["sharpe_net"], nan=-9))
     h_best = best["halflife"]
-    w_best, wr_best = results[h_best]
+    wr_best = results[h_best]
 
     # --- sensitivities of the headline configuration
     lag1 = backtest.run(w_best, p.ret[bt], p.dates[bt], cost_bps=COST_BPS, lag=1,
-                        suspect=p.suspect[bt])  # fmt: skip
+                        suspect=p.suspect[bt], **bt_kw)  # fmt: skip
     lag1 = lag1.window(dates[0], dates[-1])
     model = None
     if cost_model is not None:
-        model = backtest.run(w_best, p.ret[bt], p.dates[bt], suspect=p.suspect[bt],
+        model = backtest.run(w_best, p.ret[bt], p.dates[bt], suspect=p.suspect[bt], **bt_kw,
                              **{k: v[bt] for k, v in cost_model.items()})  # fmt: skip
         model = model.window(dates[0], dates[-1])
 
-    # legs: excess return over the equal-weighted market of each side
-    held_prev = np.zeros_like(w_best)
-    held_prev[1:] = w_best[:-1]
-    ex = np.nan_to_num(p.ret[bt] - mkt[bt, None])
+    # legs: excess return over the equal-weighted market of each side, earned by the book
+    # held at the previous close (none before the first row)
+    buf = shared["work"][0]
     in_window = slice(lo - bt.start, hi + 1 - bt.start)
-    long_leg = (np.clip(held_prev, 0, None) * ex).sum(axis=1)[in_window]
-    short_leg = (np.clip(held_prev, None, 0) * ex).sum(axis=1)[in_window]
+    legs = []
+    for lo_, hi_ in ((0, None), (None, 0)):
+        buf[:1] = 0.0
+        np.clip(w_best[:-1], lo_, hi_, out=buf[1:])
+        np.multiply(buf, shared["ex"], out=buf)
+        legs.append(buf.sum(axis=1)[in_window])
+    long_leg, short_leg = legs
+    del w_best
 
-    # --- by year and by liquidity tercile
+    # --- by year
     years = dates.astype("datetime64[Y]").astype(int) + 1970
     by_year = []
     for y in np.unique(years):
@@ -446,16 +598,6 @@ def _evaluate(
                 "sharpe_gross": backtest.sharpe(wr_best.gross[sel]),
             }
         )
-    liq = ctx.get("liq_rank63", lambda: ctx.rank(ctx.dv_mean(63)))[rows]
-    fwd1_index = _forward_ranked(ctx, 1, rows, hi)
-    by_size = {}
-    for name, (a_, b_) in {
-        "low": (-0.51, -1 / 6),
-        "mid": (-1 / 6, 1 / 6),
-        "high": (1 / 6, 0.51),
-    }.items():
-        ic = rank_ic(xw, None, (liq >= a_) & (liq < b_), x_index=x_index, fwd_index=fwd1_index)
-        by_size[name] = float(np.nanmean(ic))
 
     attribution = risk.attribute(wr_best.gross, wr_best.net, risk.factor_returns(ctx)[rows])
 
@@ -472,7 +614,7 @@ def _evaluate(
         "sharpe_gross_h0": by_h[0]["sharpe_gross"],
         # t-stat of the mean unsmoothed gross daily P&L: the significance test for sparse
         # alphas, whose all-names IC is mostly noise (see ``sparse_stats``)
-        "pnl_t_h0": stats.newey_west_t(results[0][1].gross, 10) if 0 in results else float("nan"),
+        "pnl_t_h0": stats.newey_west_t(results[0].gross, 10) if 0 in results else float("nan"),
         **sparse,
         "ann_ret_net": best["ann_ret_net"],
         "turnover": best["turnover"],

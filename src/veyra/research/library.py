@@ -3,7 +3,13 @@
 - ``run(names, window)`` evaluates alphas in parallel worker processes, records every
   evaluation in the trial registry and writes a tear sheet per alpha to ``reports/alphas/``.
   Each alpha's prepared (ranked, neutralised) score is saved to ``data/research/scores/`` so
-  combinations can be built without recomputing.
+  combinations can be built without recomputing (``save_score`` / ``load_score``: only the
+  universe's names from the first warm-up row on, compressed). Each alpha is recorded as soon
+  as it is evaluated; one that fails is logged and skipped.
+- Shared arrays (fundamentals on the panel, style exposures, factor returns, cost model,
+  forward rank indexes) are built once, by one process, before the workers start
+  (``_prepare``), and workers take alphas in contiguous batches of ideas, dropping an idea's
+  intermediates when its batch is done.
 - ``report(window)`` writes ``reports/alpha_library.md``: every alpha side by side, deflated
   Sharpe against the number of trials, style attribution, P&L correlations, and equal-weight
   combinations (of P&L streams, and of the signals themselves so that trades net out).
@@ -101,6 +107,60 @@ def variant(a: Alpha, v: str | None) -> Alpha:
     )
 
 
+# --------------------------------------------------------------------------- stored scores
+
+
+def save_score(name: str, x: np.ndarray, ctx: Ctx, scores_dir=None) -> None:
+    """Store a prepared score compactly: from ``ctx.start_row`` (the first row any window or
+    the combiner reads) to the last row, only the universe's names (and any other finite
+    value), as float32, compressed. ``load_score`` gives it back. Replaces a full ``.npy``
+    of the same name written before 2026-12-17."""
+    d = SCORES_DIR if scores_dir is None else scores_dir
+    d.mkdir(parents=True, exist_ok=True)
+    r0 = ctx.start_row
+    xs = x[r0:]
+    keep = ctx.univ[r0:] | np.isfinite(xs)
+    tmp = d / f"{name}.{os.getpid()}.tmp.npz"
+    np.savez_compressed(
+        tmp, start=np.int64(r0), shape=np.array(x.shape, dtype=np.int64),
+        mask=np.packbits(keep, axis=1), values=xs[keep].astype(np.float32),
+    )  # fmt: skip
+    os.replace(tmp, d / f"{name}.npz")
+    (d / f"{name}.npy").unlink(missing_ok=True)
+
+
+def load_score(name: str, rows: slice | None = None, scores_dir=None) -> np.ndarray:
+    """(rows, N) float32 prepared score of ``name`` (all rows by default), NaN where none is
+    stored. Reads the compact ``.npz`` of ``save_score`` or a full ``.npy`` (the format before
+    2026-12-17, still written by ``exec1530``)."""
+    d = SCORES_DIR if scores_dir is None else scores_dir
+    path = d / f"{name}.npz"
+    if not path.exists():
+        old = d / f"{name}.npy"
+        if not old.exists():
+            raise FileNotFoundError(f"no stored score for {name} in {d}")
+        a = np.load(old, mmap_mode="r")
+        return np.array(a if rows is None else a[rows], dtype=np.float32)
+    with np.load(path) as z:
+        T, N = (int(v) for v in z["shape"])
+        r0 = int(z["start"])
+        lo, hi, _ = (rows or slice(0, T)).indices(T)
+        out = np.full((max(hi - lo, 0), N), np.nan, dtype=np.float32)
+        keep = np.unpackbits(z["mask"], axis=1, count=N).astype(bool)
+        vals = z["values"]
+    # stored rows r0..T-1; the values of row r start after those of the rows before it
+    ends = np.cumsum(keep.sum(axis=1))
+    a, b = max(lo, r0), max(hi, r0)
+    if b > a:
+        v0 = ends[a - r0 - 1] if a > r0 else 0
+        sub = out[a - lo : b - lo]
+        sub[keep[a - r0 : b - r0]] = vals[v0 : ends[b - r0 - 1]]
+    return out
+
+
+# --------------------------------------------------------------------------- workers
+
+
 def _work(
     name: str, window: str, v: str | None = None, two_way: bool | None = None
 ) -> evaluate.Evaluation:
@@ -109,10 +169,10 @@ def _work(
     p, ctx, cm = _setup()
     a = variant(get(name), v)
     raw = a.fn(p, ctx)
-    x = evaluate.prepare(raw, ctx, a.neutral, a.transform)
-    ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw, x=x, two_way=two_way)
-    SCORES_DIR.mkdir(parents=True, exist_ok=True)
-    np.save(SCORES_DIR / f"{a.name}.npy", x.astype(np.float32))
+    t = evaluate.transformed(raw, ctx, a.transform)  # shared by both neutralisations
+    x = evaluate.prepare(raw, ctx, a.neutral, a.transform, t)
+    save_score(a.name, x, ctx)
+    ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw, x=x, two_way=two_way, t=t)
     return ev
 
 
@@ -128,55 +188,129 @@ def _attach(ev: evaluate.Evaluation, a: Alpha) -> evaluate.Evaluation:
     return dataclasses.replace(ev, alpha=a, other=other)
 
 
+def idea_of(name: str) -> str:
+    """Batch key of an alpha: its catalogue idea, or its name before ``__`` (grid cells and
+    variants of one expression share intermediates in the context cache)."""
+    a = get(name)
+    return a.idea if a.idea and a.idea != "-" else name.split("__")[0]
+
+
+def batches(names: list[str], k: int) -> list[list[str]]:
+    """``names`` in up to k contiguous batches of whole ideas (``idea_of``), of similar size:
+    an idea's alphas share cached intermediates, so one worker evaluates all of them."""
+    groups: dict[str, list[str]] = {}
+    for n in names:
+        groups.setdefault(idea_of(n), []).append(n)
+    k = max(min(k, len(groups)), 1)
+    out: list[list[str]] = [[] for _ in range(k)]
+    done, size = 0, len(names) / k
+    for g in groups.values():  # each idea to the batch its middle falls in: contiguous
+        out[min(int((done + len(g) / 2) / size), k - 1)].extend(g)
+        done += len(g)
+    return [b for b in out if b]
+
+
+def _evaluate_batch(
+    names: list[str], window: str, v: str | None, two_way: bool | None
+) -> list[tuple[str, evaluate.Evaluation | None, str | None]]:
+    """Evaluate, record and write the tear sheet of each alpha in turn, so that a failure or
+    a killed run keeps every alpha finished before it. An alpha that fails is logged and
+    skipped. After each idea's alphas, the context drops what they cached for themselves."""
+    _, ctx, _ = _setup()
+    out = []
+    current, keep = None, ctx.cached_keys()
+    for n in names:
+        if idea_of(n) != current:
+            ctx.evict(keep)
+            current, keep = idea_of(n), ctx.cached_keys()
+        try:
+            ev = _work(n, window, v, two_way)
+            evaluate.record(ev)
+            write_tearsheet(ev)
+            out.append((n, ev, None))
+        except Exception as e:  # noqa: BLE001 - one alpha must not stop the batch
+            log.exception("%s failed; skipped", n)
+            out.append((n, None, f"{type(e).__name__}: {e}"))
+    ctx.evict(keep)
+    return out
+
+
 def _work_batch(
     names: list[str], window: str, v: str | None, two_way: bool | None = None
-) -> list[evaluate.Evaluation]:
+) -> list[tuple[str, evaluate.Evaluation | None, str | None]]:
     """One pool worker's whole share of a run, so that it loads the panel once and exits. The
     results go back without their alpha, whose function may be a closure (the ix alphas) that
     cannot be pickled; the parent re-attaches it."""
-    return [_strip(_work(n, window, v, two_way)) for n in names]
+    return [(n, ev if ev is None else _strip(ev), err)
+            for n, ev, err in _evaluate_batch(names, window, v, two_way)]  # fmt: skip
+
+
+def _prepare(names: list[str], window: str, v: str | None, two_way: bool | None) -> None:
+    """Build what every evaluation shares, once and alone: the fundamentals on the panel,
+    then the derived disk cache (style exposures of the neutralisations in use, factor
+    returns, cost model, liquidity ranks, the window's forward rank indexes)."""
+    from veyra.research import fund
+
+    fund.build(panel.cached())
+    _, ctx, _ = _setup()  # also builds the cost model
+    neutrals = set()
+    for n in names:
+        a = variant(get(n), v)
+        tw = evaluate.two_way_default(a) if two_way is None else two_way
+        neutrals |= set(evaluate.neutral_pair(a) if tw else (evaluate.neutral_pair(a)[0],))
+    evaluate.warm(ctx, (window,), tuple(sorted(neutrals)))
 
 
 def run(
-    names: list[str] | None, window: str = "is", workers: int = 6, v: str | None = None,
-    two_way: bool | None = None,
+    names: list[str] | None, window: str = "is", workers: int | None = None,
+    v: str | None = None, two_way: bool | None = None,
 ):  # fmt: skip
     """Evaluate ``names`` (all alphas when empty) on ``window`` (in-sample only) and record
-    them. ``two_way`` also evaluates the other neutralisation (``evaluate.neutral_pair``);
-    None leaves it to ``evaluate.two_way_default`` (``r2_`` alphas and style theses), so
-    re-evaluating the old library costs one evaluation per alpha unless asked."""
+    them, each as soon as it is done. ``two_way`` also evaluates the other neutralisation
+    (``evaluate.neutral_pair``); None leaves it to ``evaluate.two_way_default`` (``r2_``
+    alphas and style theses), so re-evaluating the old library costs one evaluation per
+    alpha unless asked. ``workers`` (default: ``slots.slots()``) processes evaluate in
+    parallel; an alpha that fails is logged and skipped."""
     if window not in ("is", "ex", "cf"):
         raise PermissionError("alphas are evaluated in-sample only (is, ex or cf)")
     names = names if names else sorted(REGISTRY)
     for n in names:
         get(n)
-    from veyra.research import fund, slots
+    from veyra.research import slots
 
     # A worker holds its evaluation slot until it exits. A pool worker that sat idle with its
     # slot after finishing would block other runs' workers (and its own siblings) forever, so
     # each worker gets one batch of names and exits when it is done (max_tasks_per_child=1).
-    workers = min(workers, slots.slots())
+    workers = min(slots.slots() if workers is None else workers, slots.slots())
     in_process = workers <= 1 or len(names) == 1
+    out, failed = [], []
     if in_process:
         slots.acquire_slot()  # this process evaluates: hold a slot before loading the panel
-    # lay fundamentals on the panel once, before any worker starts
-    fund.build(_setup()[0] if in_process else panel.cached())
-    out = []
-    if in_process:
-        for n in names:
-            out.append(_work(n, window, v, two_way))
+        _prepare(names, window, v, two_way)
+        for n, ev, err in _evaluate_batch(batches(names, 1)[0], window, v, two_way):
+            (out.append(ev) if ev is not None else failed.append((n, err)))
     else:
         os.environ["OPENBLAS_NUM_THREADS"] = "2"
-        k = min(workers, len(names))
-        batches = [names[i::k] for i in range(k)]
-        with ProcessPoolExecutor(max_workers=k, max_tasks_per_child=1) as ex:
-            futs = [ex.submit(_work_batch, b, window, v, two_way) for b in batches]
+        # the shared arrays are built by one process, alone, which then exits
+        with ProcessPoolExecutor(max_workers=1, max_tasks_per_child=1) as ex:
+            ex.submit(_prepare, names, window, v, two_way).result()
+        bs = batches(names, min(workers, len(names)))
+        with ProcessPoolExecutor(max_workers=len(bs), max_tasks_per_child=1) as ex:
+            futs = {ex.submit(_work_batch, b, window, v, two_way): b for b in bs}
             for f in as_completed(futs):
-                for ev, n in zip(f.result(), batches[futs.index(f)], strict=True):
-                    out.append(_attach(ev, variant(get(n), v)))
-    for ev in sorted(out, key=lambda e: e.alpha.name):
-        evaluate.record(ev)
-        write_tearsheet(ev)
+                try:
+                    res = f.result()
+                except Exception as e:  # noqa: BLE001 - a dead worker: its finished alphas are recorded
+                    log.exception("a worker failed; its unfinished alphas are not evaluated")
+                    failed += [(n, f"worker: {type(e).__name__}: {e}") for n in futs[f]]
+                    continue
+                for n, ev, err in res:
+                    if ev is None:
+                        failed.append((n, err))
+                    else:
+                        out.append(_attach(ev, variant(get(n), v)))
+    for n, err in failed:
+        log.warning("not evaluated: %s (%s)", n, err)
     log.info("%s", evaluate.trial_line(window))
     return out
 
@@ -359,7 +493,7 @@ def signal_combo(
     acc = np.zeros((p.T, p.N))
     n = np.zeros((p.T, p.N))
     for name in names:
-        x = np.load(SCORES_DIR / f"{name}.npy").astype(np.float64)
+        x = load_score(name).astype(np.float64)
         z = ops.cs_zscore(x, ctx.univ)
         ok = np.isfinite(z)
         acc += np.where(ok, z, 0)
