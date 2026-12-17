@@ -134,6 +134,13 @@ REIT_KEEP: dict[str, date] = {
     "HHCw@2010-11-05": date(2010, 11, 5),
     "HCM@2004-01-02": date(2011, 7, 1),
     "ADK@2006-12-21": date(2006, 12, 21),  # Regional Health Properties, a healthcare operator
+    # operating companies Massive codes 6798 (2026-12-17 review)
+    "NDN@2004-01-02": date(2004, 1, 2),  # 99 Cents Only Stores, a retailer
+    "ARC@2004-02-12": date(2007, 7, 31),  # Hilltop Holdings after selling the ARC REIT business
+    "ATLS@2004-05-11": date(2004, 5, 11),  # Atlas Energy / Atlas America, oil and gas
+    "DEXO@2010-02-01": date(2010, 2, 1),  # Dex One, directory publisher
+    "VCG@2005-02-09": date(2005, 2, 9),  # Valor Communications / Windstream, telecom
+    "WRD@2009-08-20": date(2009, 8, 20),  # WildHorse Resource Development, oil and gas
 }
 # Massive sometimes drops the "L.P." for a while ("Enterprise Products Partners", 2016-2019),
 # so a partnership stays one until a later name marks a corporation ("KKR & Co. Inc.").
