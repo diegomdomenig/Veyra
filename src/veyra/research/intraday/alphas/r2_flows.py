@@ -205,7 +205,10 @@ def sp500_events(v: A.View, window: str = "is") -> pl.DataFrame:
 
 # --------------------------------------------------------------------------- panel extras
 
-PANEL_NPZ = config.DATA_DIR / "research" / f"panel_v{P.CACHE_VERSION}_{P.DEV_END.isoformat()}.npz"
+# The top-1000 v6 panel file these round-2 modules were written against, pinned when the panel
+# cache moved to v7 with an input stamp (2026-12-16) so their behaviour does not change. Note it
+# is the top-1000 panel under ``data/research``, not the current universe's (``P.cache_path()``).
+PANEL_NPZ = config.DATA_DIR / "research" / f"panel_v6_{P.DEV_END.isoformat()}.npz"
 
 
 def _panel_rows(v: A.View) -> np.ndarray:

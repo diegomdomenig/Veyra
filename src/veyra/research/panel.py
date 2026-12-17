@@ -7,10 +7,22 @@ to the close of session t.
 Point in time: ``load(end=...)`` drops every bar after ``end`` before anything is computed,
 so a development run cannot see the holdout. Within a run, strategies must use row t only
 for decisions taken at the close of session t (see ``backtest``).
+
+Corporate actions and stops (2026-12-16, decision 10):
+- A bar whose return cannot be valued (``prices``: ``ret_unknown``) has ``ret`` NaN, and so
+  ``r_on``, ``r_id`` and ``r_vwap``: no fake move from an unrecorded spinoff or exchange.
+- At an identity break (``identity.IDENTITY_BREAKS``: from this bar the line is another
+  company) the security stops being a member until the next formation date, so a position
+  held across it closes at the break with no return booked.
+- A member whose bars stop for good gets its delisting return (``clean.delistings``: 0 for a
+  merger, -30% NYSE / -55% Nasdaq for a performance delisting) in ``ret``, ``r_on`` and
+  ``r_vwap`` on its first missing session, which the backtest books for whoever held it at
+  the last close. The table covers stops through ``config.SEALED_END``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import struct
 import zipfile
@@ -22,7 +34,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config, universe
-from veyra.clean import identity, prices
+from veyra.clean import delistings, identity, prices
 
 log = logging.getLogger(__name__)
 
@@ -162,12 +174,15 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
             pl.when(pl.col("open") > 0).then(pl.col("open")).alias("_o"),
         )
         .with_columns(
-            (
-                (pl.col("_o") * pl.col("split_factor") + pl.col("dividend")) / pl.col("_pc") - 1
-            ).alias("r_on"),
-            (
+            # No partial returns where the bar's return is unknown (``ret_unknown``).
+            pl.when(pl.col("ret").is_not_null())
+            .then((pl.col("_o") * pl.col("split_factor") + pl.col("dividend")) / pl.col("_pc") - 1)
+            .alias("r_on"),
+            pl.when(pl.col("ret").is_not_null())
+            .then(
                 (pl.col("vwap") * pl.col("split_factor") + pl.col("dividend")) / pl.col("_pv") - 1
-            ).alias("r_vwap"),
+            )
+            .alias("r_vwap"),
         )
         .with_columns(((1 + pl.col("ret")) / (1 + pl.col("r_on")) - 1).alias("r_id"))
         .select(
@@ -189,6 +204,7 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
             "r_on",
             "r_id",
             "r_vwap",
+            pl.col("identity_break").fill_null(False),
         )
         .collect()
     )
@@ -217,6 +233,8 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
     formation = np.array([d in forms for d in cal["date"].to_list()])
     extra = {c: arr(bars, c, np.float32, None) for c in BAR_COLS}
     extra |= {c: arr(bars, c, np.float64, None) for c in RET_COLS}
+    end_membership_at_breaks(member, primary, arr(bars, "identity_break", bool, False), formation)
+    add_delisting_returns(dates, ids, ret, extra, delistings.load())
     return Panel(
         dates=dates,
         ids=ids,
@@ -231,6 +249,44 @@ def load(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
         formation=formation,
         **extra,
     )
+
+
+def end_membership_at_breaks(
+    member: np.ndarray, primary: np.ndarray, breaks: np.ndarray, formation: np.ndarray
+) -> None:
+    """In place: a security stops being a member from an identity-break bar through the next
+    formation date (its membership was decided on the other company)."""
+    forms = np.flatnonzero(formation)
+    for t, i in zip(*np.nonzero(breaks), strict=True):
+        k = np.searchsorted(forms, t)
+        stop = forms[k] + 1 if k < len(forms) else member.shape[0]
+        member[t:stop, i] = False
+        primary[t:stop, i] = False
+
+
+def add_delisting_returns(
+    dates: np.ndarray, ids: list[str], ret: np.ndarray, extra: dict, table: pl.DataFrame | None
+) -> int:
+    """In place: each stop's delisting return on its first missing session, in ``ret`` and
+    in ``r_on`` and ``r_vwap`` (``r_id`` 0), where that session has no return. Returns the
+    number placed."""
+    if table is None or table.height == 0:
+        return 0
+    col = {s: j for j, s in enumerate(ids)}
+    n = 0
+    for s, d, r in table.select("security_id", "first_missing", "dlret").iter_rows():
+        j = col.get(s)
+        if j is None or d is None:
+            continue
+        t = int(np.searchsorted(dates, np.datetime64(d, "D")))
+        if t >= len(dates) or dates[t] != np.datetime64(d, "D") or np.isfinite(ret[t, j]):
+            continue
+        ret[t, j] = r
+        for c, v in (("r_on", r), ("r_vwap", r), ("r_id", 0.0)):
+            if extra.get(c) is not None:
+                extra[c][t, j] = v
+        n += 1
+    return n
 
 
 def _session_vwap(ids: list[str], first: date, last: date, end: date | None) -> pl.LazyFrame:
@@ -257,26 +313,84 @@ def _session_vwap(ids: list[str], first: date, last: date, end: date | None) -> 
 
 BAR_COLS = ("open", "high", "low", "close", "vwap", "volume", "trades", "split", "div")
 RET_COLS = ("r_on", "r_id", "r_vwap")
-CACHE_VERSION = 6  # bump when the panel's content changes
+# 7 (2026-12-16): unknown corporate-action returns NaN, identity breaks end membership,
+# delisting returns, and the input stamp in the file name.
+CACHE_VERSION = 7  # bump when the panel's content changes
+
+
+def input_stamp(
+    end: date | None = DEV_END, size: int = universe.SIZE, ticks: bool = True
+) -> str:
+    """Short hash of the panel's inputs, so rebuilding one of them names a new cache file: the
+    clean bars (path, size and modification time of every part through ``end``'s year), the
+    tick-trade summary the session VWAP comes from (its manifest rows through ``end``: session,
+    spec, status, fetch time), the universe file and the delisting table. Missing inputs hash
+    as missing. ``ticks=False`` leaves the tick-trade manifest out (the file-name stamp, see
+    ``cache_path``)."""
+    h = hashlib.blake2b(digest_size=4)
+    last = (end or config.HOLDOUT_END).year
+
+    def stat(p: Path) -> None:
+        try:
+            st = p.stat()
+            h.update(f"{p.as_posix()}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+        except OSError:
+            h.update(f"{p.as_posix()}|missing\n".encode())
+
+    for p in sorted(prices.BARS_DIR.glob("*/*.parquet")):
+        if p.parent.name.isdigit() and int(p.parent.name) <= last:
+            stat(p)
+    from veyra.intraday import trades as tr
+
+    man = tr.read_manifest() if ticks else pl.DataFrame()
+    if man.height:
+        if end is not None:
+            man = man.filter(pl.col("session_date") <= end)
+        cols = [c for c in ("session_date", "spec", "status", "fetched_at") if c in man.columns]
+        h.update(man.select(cols).sort("session_date").write_csv().encode())
+    stat(config.universe_path(size))
+    stat(delistings.PATH)
+    return h.hexdigest()
 
 
 def cache_path(end: date | None = DEV_END, size: int = universe.SIZE) -> Path:
     """File of ``cached(end, size)``: under the universe's ``research_dir``, named by the
-    panel's last session."""
+    panel's last session and the ``input_stamp`` of its inputs."""
     tag = "all" if end is None else end.isoformat()
-    return research_dir(size) / f"panel_v{CACHE_VERSION}_{tag}.npz"
+    stamp = input_stamp(end, size, ticks=False)
+    return research_dir(size) / f"panel_v{CACHE_VERSION}_{tag}_{stamp}.npz"
+
+
+def tick_stamp(end: date | None = DEV_END, size: int = universe.SIZE) -> str:
+    """``input_stamp`` with the tick-trade manifest: written beside the cache file (``.inputs``)
+    when the panel is built, and compared on every load."""
+    return input_stamp(end, size, ticks=True)
 
 
 def cached(end: date | None = DEV_END, size: int = universe.SIZE) -> Panel:
     """``load(end, size)``, read from ``cache_path(end, size)`` if it was built before, else
-    built and saved there. Delete the file (or bump ``CACHE_VERSION``) after rebuilding the
-    clean layer or the universe."""
+    built and saved there. A rebuild of the clean bars, the tick-trade summary, the universe
+    or the delisting table changes the file name, so a stale cache is never read (old files
+    are left in place); bump ``CACHE_VERSION`` when the panel's code changes."""
     path = cache_path(end, size)
+    side = path.with_suffix(".inputs")
     if path.exists():
+        now = tick_stamp(end, size)
+        built = side.read_text().strip() if side.exists() else "?"
+        if built != now:
+            # The tick-trade summary changes on every session the download fetches, so it is
+            # not in the file name (a running download would force a 16-minute rebuild per
+            # call). The session VWAP of this file may be out of date: rebuild after downloads.
+            log.warning(
+                "panel cache %s was built from another tick-trade summary (%s, now %s): its "
+                "session VWAP may be stale; delete the file to rebuild", path.name, built, now
+            )
         return load_file(path)
+    stamp = tick_stamp(end, size)
     p = load(end, size)
     path.parent.mkdir(parents=True, exist_ok=True)
     save(p, path)
+    side.write_text(stamp)
     return p
 
 

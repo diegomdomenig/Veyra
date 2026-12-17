@@ -54,8 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
     bld = sub.add_parser("build", help="build the clean layer from raw data (Phase 2)")
     bld.add_argument(
         "target",
-        choices=["identity", "prices", "all"],
-        help="identity = security master + ticker map; prices = clean bars + total returns",
+        choices=["identity", "prices", "delistings", "all"],
+        help="identity = security master + ticker map; prices = clean bars + total returns; "
+        "delistings = classified stops of universe members (after the universe)",
     )
 
     uni = sub.add_parser("universe", help="build the point-in-time monthly top-N universe")
@@ -333,6 +334,10 @@ def main(argv: list[str] | None = None) -> None:
             out["identity"] = identity.build()
         if args.target in ("prices", "all"):
             out["prices"] = prices.build()
+        if args.target in ("delistings", "all"):
+            from veyra.clean import delistings
+
+            out["delistings"] = delistings.build()
         print(json.dumps(out, indent=2, default=str))
     elif args.command == "universe":
         from veyra import universe
