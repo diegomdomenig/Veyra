@@ -37,8 +37,13 @@ CUTS = [100]  # look-back cut row
 CHECKS = ("same_day", "future_rows", "lookback")
 
 R2 = sorted(n for n in REGISTRY if n.startswith("r2_"))
-# the default run: the first alpha of each r2 family (the name up to "__")
-R2_FAST = sorted({n.split("__")[0]: n for n in reversed(R2)}.values())
+# the default run (about a minute): the first alpha of each r2 family (the name up to "__"),
+# a cheaper member for PA3 (its ETF version: 13 s instead of 30 s, the same 21-session refits),
+# and not the PCA control of PA1 (15 s; the PCA code is the top-level ``pca_s``)
+_FIRST = {n.split("__")[0]: n for n in reversed(R2)}
+_FIRST["r2_pa3_voltime_resid_s"] = "r2_pa3_voltime_resid_s__etf_tri"
+_FIRST.pop("r2_pa1_pca_s_ctrl")
+R2_FAST = sorted(_FIRST.values())
 
 _PM2 = sorted(n for n in R2 if n.startswith("r2_pm2_resid_mom_pca"))
 # no score on the short panel: the same-day and future checks run on the T_MID panel

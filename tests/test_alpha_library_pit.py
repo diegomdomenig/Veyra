@@ -1,6 +1,11 @@
 """The daily alphas computed from the panel and point-in-time fundamentals alone (families A,
 C, D, E, G and H, the top-level modules of ``veyra.research.alphas``) never look ahead: on a
-synthetic panel, changing every input after row t0 leaves every score up to row t0 unchanged.
+synthetic panel, changing every input after row t0 leaves every score up to row t0 unchanged,
+for each t0 of ``leak.future_t0s`` (on and around 21-session refit boundaries, from row 0 and
+from the start row). They also keep to the 4-year look-back cap (decision 12).
+
+They decide at the close, so the 15:30 same-day rule of round 2 does not apply to them
+(``exec1530`` recomputes them on a 15:30 panel). The other rounds: ``test_alpha_registry_leak``.
 """
 
 from __future__ import annotations
@@ -8,11 +13,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from veyra.research import fund
+from veyra.research import fund, leak
 from veyra.research.alphas import REGISTRY, Ctx
 from veyra.research.panel import Panel
 
-T, N, T0 = 800, 60, 770
+T, N, T0 = 800, 60, 770  # T0: also a late t0 (seasonality scores from 3 years on)
+START = 700  # rows the PCA alphas compute (they are slow); the t0 are after it
 TOP_LEVEL = {
     f"veyra.research.alphas.{m}"
     for m in ("momentum", "reversal", "microstructure", "events", "fundamental", "statarb")
@@ -32,7 +38,7 @@ def _inputs(seed: int) -> tuple[Panel, dict[str, np.ndarray]]:
     member = np.ones((T, N), bool)
     f32 = np.float32
     p = Panel(
-        dates=np.arange(np.datetime64("2011-01-03"), np.datetime64("2011-01-03") + np.timedelta64(T, "D")),
+        dates=leak.sessions("2011-01-03", T),
         ids=[f"S{i}" for i in range(N)], ret=ret, logp=logp,
         dv=rng.lognormal(18, 0.5, (T, N)), suspect=np.zeros((T, N), bool), member=member,
         primary=member.copy(), sic2=np.tile((np.arange(N) % 5 + 20).astype(np.int16), (T, 1)),
@@ -56,39 +62,50 @@ def _inputs(seed: int) -> tuple[Panel, dict[str, np.ndarray]]:
     return p, fd
 
 
-def _future_changed(p: Panel, fd: dict[str, np.ndarray]) -> tuple[Panel, dict[str, np.ndarray]]:
-    q, qf = _inputs(seed=99)
-    kw = {}
-    for k, v in vars(p).items():
-        if isinstance(v, np.ndarray) and v.ndim >= 1 and v.shape[0] == T and k != "dates":
-            w = v.copy()
-            w[T0:] = getattr(q, k)[T0:]
-            kw[k] = w
-    f2 = {k: np.concatenate([v[:T0], qf[k][T0:]]) for k, v in fd.items()}
-    return Panel(**{**vars(p), **kw}), f2
+@pytest.fixture(scope="module")
+def data():
+    return _inputs(seed=1)
 
 
 @pytest.fixture(scope="module")
-def runs():
-    p, fd = _inputs(seed=1)
-    p2, fd2 = _future_changed(p, fd)
-    s = T0 - 10  # rows the PCA alphas compute (they are slow)
-    return (p, Ctx(p, s, fund=fd)), (p2, Ctx(p2, s, fund=fd2))
+def long():
+    return leak.synthetic(T=1300, N=80, seed=1)
+
+
+# known look-back cap failures: {name: why}
+OVER_CAP = {
+    # TODO: decision 12 caps look-backs at 4 years; this reads years 2-10 (user to decide:
+    # a 2-4 year version, or an exemption)
+    "seasonality": "same calendar window in years 2-10 ago: up to 10 years back",
+}
+SLOW = {n for n in NAMES if n.startswith("pca_s")}  # 3-4 s each on the long panel
 
 
 def test_there_are_top_level_alphas():
     assert len(NAMES) > 40
+    assert set(OVER_CAP) <= set(NAMES)
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_alpha_does_not_look_ahead(runs, name):
-    (p, c), (p2, c2) = runs
-    fn = REGISTRY[name].fn
+def test_alpha_does_not_look_ahead(data, name):
+    p, fd = data
     with np.errstate(all="ignore"):
-        a, b = np.asarray(fn(p, c), float), np.asarray(fn(p2, c2), float)
-    assert a.shape == (T, N)
-    assert np.isfinite(a[T0 - 20 : T0]).any(), "no scores before t0: the test checks nothing"
-    np.testing.assert_allclose(b[:T0], a[:T0], rtol=1e-9, atol=1e-12, equal_nan=True)
+        t0s = leak.assert_no_future_rows(REGISTRY[name], p, None, fd, start_row=START,
+                                         t0=[*leak.future_t0s(T, START), T0])  # fmt: skip
+    assert any(t % 21 == 0 for t in t0s) and len(t0s) >= 5
+
+
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param(n, marks=(
+        ([pytest.mark.xfail(reason=OVER_CAP[n], strict=True, raises=AssertionError)]
+         if n in OVER_CAP else []) + ([pytest.mark.slow] if n in SLOW else [])))
+     for n in NAMES],
+)  # fmt: skip
+def test_alpha_keeps_to_the_lookback_cap(long, name):
+    p, snap, fd = long
+    with np.errstate(all="ignore"):
+        leak.assert_lookback_cap(REGISTRY[name], p, snap, fd, cuts=[100])
 
 
 def test_ea_return_holds_this_announcements_return_only():
