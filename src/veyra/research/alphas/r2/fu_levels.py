@@ -452,3 +452,396 @@ def fq2_blend(p, c):
     with np.errstate(invalid="ignore"):
         m = np.where(np.isfinite(a) & np.isfinite(b), (a + b) / 2, np.where(np.isfinite(a), a, b))
     return m.astype(np.float32)
+
+
+# --------------------------------------------------------------------------- FQ4 sbc_burden
+# Stock pay is a real cost paid in dilution; investors who follow non-GAAP earnings and
+# operating cash flow (both add it back) over-price firms that hand a large share of their
+# gross profit to employees in stock. Report: docs/alpha_research/reports/fu_levels/FQ4.md.
+# Same timing as FQ2: per-period quantities dated by the latest ``avail`` of their inputs and
+# laid with ``dx._fn_data.lay``; market cap is the previous close's. Look-back: at most 4
+# quarters (the change against a year earlier), inside the 16-quarter cap.
+
+_FQ4_ITEMS = [
+    "sbc_ttm", "sbc_expense_ttm", "gross_profit_ttm", "revenue_ttm", "cfo_ttm",
+    "op_income_ttm", "net_income_ttm", "assets", "equity",
+]  # fmt: skip
+_FQ4_CAP = 2.0  # burden ratios clipped at 2 (score clipped at -2, catalogue)
+
+
+def _fq4_frame() -> pl.DataFrame:
+    """One row per (cik, period end) with the FQ4 quantities and their availability
+    (``<q>`` and ``<q>__av``). Catalogue definitions:
+
+    - SBC = ``sbc_ttm`` (cash-flow add-back), else ``sbc_expense_ttm`` (the note), else 0
+      where ``cfo_ttm`` is present (dated by CFO then); ``tagged`` marks a real SBC value.
+    - Burden B = SBC / GP for GP > 0; where GP is missing, SBC / (0.4 x revenue) for
+      revenue > 0; missing for GP <= 0. Ratios are clipped at 2.
+    """
+    from veyra.research.alphas.dx import _fn_data as D
+
+    w = D.wide(_FQ4_ITEMS)
+    gp, rev, cfo, oi = "gross_profit_ttm", "revenue_ttm", "cfo_ttm", "op_income_ttm"
+    s1, s2 = "sbc_ttm", "sbc_expense_ttm"
+    w = w.with_columns(
+        pl.when(pl.col(s1).is_not_null()).then(pl.col(s1))
+        .when(pl.col(s2).is_not_null()).then(pl.col(s2))
+        .when(pl.col(cfo).is_not_null()).then(pl.lit(0.0))
+        .alias("sbc"),
+        pl.when(pl.col(s1).is_not_null()).then(pl.col(f"{s1}__av"))
+        .when(pl.col(s2).is_not_null()).then(pl.col(f"{s2}__av"))
+        .when(pl.col(cfo).is_not_null()).then(pl.col(f"{cfo}__av"))
+        .alias("sbc__av"),
+        (pl.col(s1).is_not_null() | pl.col(s2).is_not_null()).alias("tagged"),
+        # the catalogue's denominator: GP if present (positive only), else 0.4 x revenue
+        pl.when(pl.col(gp).is_not_null()).then(pl.when(pl.col(gp) > 0).then(pl.col(gp)))
+        .when(pl.col(rev) > 0).then(0.4 * pl.col(rev))
+        .alias("gpd"),
+        pl.when(pl.col(gp).is_not_null()).then(pl.col(f"{gp}__av"))
+        .otherwise(pl.col(f"{rev}__av"))
+        .alias("gpd__av"),
+    )  # fmt: skip
+
+    def ratio(num: pl.Expr, den: pl.Expr) -> pl.Expr:
+        return pl.when(den > 0).then(pl.min_horizontal(num / den, pl.lit(_FQ4_CAP)))
+
+    sbc = pl.col("sbc")
+    w = w.with_columns(
+        ratio(sbc, pl.col("gpd")).alias("b_gp"),
+        _mx("sbc__av", "gpd__av").alias("b_gp__av"),
+    )
+    w = D.lag_join(w, ["b_gp", rev], 4)
+    adj = pl.col(oi) + sbc  # "adjusted" operating income: stock pay added back
+    out = w.select(
+        "cik", "end",
+        "b_gp", "b_gp__av",
+        pl.when(pl.col("tagged")).then(pl.col("b_gp")).alias("b_gp_tag"),
+        pl.col("b_gp__av").alias("b_gp_tag__av"),
+        ratio(sbc, pl.col(rev)).alias("b_rev"),
+        _mx("sbc__av", f"{rev}__av").alias("b_rev__av"),
+        ratio(sbc, pl.col(cfo)).alias("b_cfo"),
+        _mx("sbc__av", f"{cfo}__av").alias("b_cfo__av"),
+        ratio(sbc, adj).alias("b_adj"),
+        _mx("sbc__av", f"{oi}__av").alias("b_adj__av"),
+        (pl.col("b_gp") - pl.col("b_gp__l")).alias("b_chg"),
+        _mx("b_gp__av", "b_gp__av__l").alias("b_chg__av"),
+        sbc.alias("sbc_usd"),
+        pl.col("sbc__av").alias("sbc_usd__av"),
+        pl.when(pl.col("assets") > 0).then(pl.col(gp) / pl.col("assets")).alias("gp_a"),
+        _mx(f"{gp}__av", "assets__av").alias("gp_a__av"),
+        pl.when(pl.col("assets") > 0).then(pl.col(cfo) / pl.col("assets")).alias("cfo_a"),
+        _mx(f"{cfo}__av", "assets__av").alias("cfo_a__av"),
+        # inputs of the style residual (__style): book, sales, earnings, sales growth
+        pl.col("equity").alias("eq"), pl.col("equity__av").alias("eq__av"),
+        pl.col(rev).alias("rev"), pl.col(f"{rev}__av").alias("rev__av"),
+        pl.col("net_income_ttm").alias("ni"), pl.col("net_income_ttm__av").alias("ni__av"),
+        pl.when((pl.col(rev) > 0) & (pl.col(f"{rev}__l") > 0))
+        .then((pl.col(rev) / pl.col(f"{rev}__l")).log()).alias("rev_g"),
+        _mx(f"{rev}__av", f"{rev}__av__l").alias("rev_g__av"),
+    )  # fmt: skip
+    return out
+
+
+FQ4_QUANTITIES = (
+    "b_gp", "b_gp_tag", "b_rev", "b_cfo", "b_adj", "b_chg", "sbc_usd", "gp_a", "cfo_a",
+    "eq", "rev", "ni", "rev_g",
+)  # fmt: skip
+
+
+def _fq4_lay(p, q: str) -> tuple[np.ndarray, np.ndarray]:
+    """(values, since) of FQ4 quantity ``q`` on the panel, as ``_fq2_lay``."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    fr = _FRAME.get("fq4")
+    if fr is None:
+        fr = _FRAME["fq4"] = _fq4_frame()
+    x = pl.col(q)
+    df = fr.select(
+        "cik", "end", x.alias("x"),
+        pl.when(x.is_not_null() & x.is_finite()).then(pl.col(f"{q}__av")).alias("avail"),
+    )  # fmt: skip
+    v, s = D.lay(p, df)
+    return v.astype(np.float32), s
+
+
+def _fq4_val(p, c: Ctx, q: str) -> np.ndarray:
+    """FQ4 quantity ``q`` on the panel (cached), NaN for financials (2-digit SIC 60-67)."""
+    v = c.get(f"r2fq4_lay_{q}", lambda: _fq4_lay(p, q)[0])
+    sic = c.sic
+    return np.where((sic >= 60) & (sic <= 67), np.nan, v).astype(np.float32)
+
+
+def _fq4_age(p, c: Ctx, q: str) -> np.ndarray:
+    """Sessions since the shown value of ``q`` became available (NaN where none)."""
+
+    def f():
+        _, s = _fq4_lay(p, q)
+        t = np.arange(s.shape[0])[:, None]
+        return np.where(s >= 0, t - s, np.nan).astype(np.float32)
+
+    return c.get(f"r2fq4_age_{q}", f)
+
+
+def _fq4(name: str, desc: str, **kw):
+    return alpha(f"r2_fq4_sbc_burden{name}", FAMILY, "FQ4", desc, horizon="6-12m", **kw)
+
+
+@_fq4("", "Stock-pay burden: -(TTM stock pay / TTM gross profit), 0.4 x revenue where gross "
+      "profit is missing, clipped at -2; stock pay 0 where untagged with CFO; ex-financials")  # fmt: skip
+def fq4_main(p, c):
+    return -_fq4_val(p, c, "b_gp")
+
+
+@_fq4("__rev", "-(TTM stock pay / TTM revenue), clipped at -2 (variant b)")
+def fq4_rev(p, c):
+    return -_fq4_val(p, c, "b_rev")
+
+
+@_fq4("__mcap", "Dilution yield: -(TTM stock pay / previous close market cap) (variant c)")
+def fq4_mcap(p, c):
+    s = _fq4_val(p, c, "sbc_usd")
+    mc = ops.delay(c.fund("mcap"), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(mc > 0, -s / mc, np.nan).astype(np.float32)
+
+
+@_fq4("__cfo", "-(TTM stock pay / TTM operating cash flow) for CFO > 0, clipped at -2: the "
+      "share of cash flow that is the add-back (variant d)")  # fmt: skip
+def fq4_cfo(p, c):
+    return -_fq4_val(p, c, "b_cfo")
+
+
+@_fq4("__ind", "The main score minus its 2-digit-SIC median that session (variant e)")
+def fq4_ind(p, c):
+    return c.get("r2fq4_ind", lambda: _ind(-_fq4_val(p, c, "b_gp"), c.sic, c.univ))
+
+
+@_fq4("__tagged", "The main score only where a stock-pay item is tagged (no zero fill)")
+def fq4_tagged(p, c):
+    return -_fq4_val(p, c, "b_gp_tag")
+
+
+@_fq4("__adj", "-(TTM stock pay / (operating income + stock pay)) where that 'adjusted' "
+      "operating income is positive, clipped at -2: the share of non-GAAP profit that is "
+      "stock pay")  # fmt: skip
+def fq4_adj(p, c):
+    return -_fq4_val(p, c, "b_adj")
+
+
+@_fq4("__chg", "-(burden - the same firm's burden 4 quarters earlier): rising stock pay")
+def fq4_chg(p, c):
+    return -_fq4_val(p, c, "b_chg")
+
+
+def _fq4_resid(p, c: Ctx) -> np.ndarray:
+    """Rank of -burden less its cross-sectional OLS fit on the ranks of GP / assets and
+    CFO / assets: the burden beyond what profitability explains."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    u = c.univ
+    y = ops.cs_rank(-_fq4_val(p, c, "b_gp"), u)
+    x1 = ops.cs_rank(_fq4_val(p, c, "gp_a"), u)
+    x2 = ops.cs_rank(_fq4_val(p, c, "cfo_a"), u)
+    return D.cs_resid_multi(y, [x1, x2], u).astype(np.float32)
+
+
+@_fq4("__resid", "Rank of the main score residualised on the ranks of gross profit / assets "
+      "and CFO / assets each session (burden net of profitability)")  # fmt: skip
+def fq4_resid(p, c):
+    return c.get("r2fq4_resid", lambda: _fq4_resid(p, c))
+
+
+@_fq4("__vs", "The main score sized by inverse volatility", scale="vol")
+def fq4_vs(p, c):
+    return -_fq4_val(p, c, "b_gp")
+
+
+_FQ4_TECH = (
+    28,
+    35,
+    36,
+    38,
+    73,
+)  # chemicals and drugs, computers, electronics, instruments, software
+
+
+@_fq4("__tech", "The main score within technology and health care (2-digit SIC 28, 35, 36, "
+      "38, 73; names outside at 0)", gated=True)  # fmt: skip
+def fq4_tech(p, c):
+    return ops.gate(-_fq4_val(p, c, "b_gp"), np.isin(c.sic, _FQ4_TECH))
+
+
+@_fq4("__fresh", "The main score only in the 30 sessions after the filing that revealed it "
+      "(names outside at 0)", gated=True)  # fmt: skip
+def fq4_fresh(p, c):
+    return ops.gate(-_fq4_val(p, c, "b_gp"), _fq4_age(p, c, "b_gp") <= 30)
+
+
+# second round, after the first results: every reading lost money on ex (gross -0.2 to -0.7).
+# The main score correlates with earnings yield +0.57, book-to-price +0.46, momentum -0.48 and
+# growth -0.42: low stock pay is a value tilt, and its by-year P&L follows value (up in 2016
+# and 2021, down 2017-2020). The worst name-days were jumps of research firms held short.
+
+
+def _fq4_mom(c: Ctx) -> np.ndarray:
+    """12-1 momentum known at t: log return over sessions t-252 .. t-22."""
+    return c.get("r2fq4_mom", lambda: ops.delay(ops.ts_sum(c.lr, 231, 200), 22))
+
+
+def _fq4_style(p, c: Ctx, score: np.ndarray, key: str) -> np.ndarray:
+    """Rank of ``score`` less its cross-sectional OLS fit on the ranks of book / price,
+    sales / price, earnings / price (previous close market cap), log sales growth over the
+    year and 12-1 momentum: the score among firms of the same valuation, growth and trend."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        u = c.univ
+        mc = ops.delay(c.fund("mcap"), 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            inv = np.where(mc > 0, 1.0 / mc, np.nan).astype(np.float32)
+        xs = [
+            ops.cs_rank(_fq4_val(p, c, "eq") * inv, u),
+            ops.cs_rank(_fq4_val(p, c, "rev") * inv, u),
+            ops.cs_rank(_fq4_val(p, c, "ni") * inv, u),
+            ops.cs_rank(_fq4_val(p, c, "rev_g"), u),
+            ops.cs_rank(_fq4_mom(c), u),
+        ]
+        return D.cs_resid_multi(ops.cs_rank(score, u), xs, u).astype(np.float32)
+
+    return c.get(key, f)
+
+
+@_fq4("__style", "Rank of the main score residualised each session on the ranks of book, "
+      "sales and earnings to price, sales growth and 12-1 momentum (burden among firms of "
+      "the same valuation, growth and trend)")  # fmt: skip
+def fq4_style(p, c):
+    return _fq4_style(p, c, -_fq4_val(p, c, "b_gp"), "r2fq4_style")
+
+
+@_fq4("__mcap_style", "Dilution yield (__mcap) residualised as __style")
+def fq4_mcap_style(p, c):
+    return _fq4_style(p, c, fq4_mcap(p, c), "r2fq4_mcap_style")
+
+
+def _fq4_research(c: Ctx) -> np.ndarray:
+    """Pre-revenue research firms (FQC16; FQ2's rule): TTM revenue under twice TTM R&D."""
+    rev, rnd = c.fund("revenue_ttm"), c.fund("rnd_ttm")
+    return (rnd > 0) & ~(np.nan_to_num(rev, nan=0.0) >= 2 * rnd)
+
+
+@_fq4("__xres", "The main score without pre-revenue research firms (revenue < 2 x R&D)")
+def fq4_xres(p, c):
+    return np.where(_fq4_research(c), np.nan, -_fq4_val(p, c, "b_gp")).astype(np.float32)
+
+
+@_fq4("__mcap_xres", "Dilution yield (__mcap) without pre-revenue research firms")
+def fq4_mcap_xres(p, c):
+    return np.where(_fq4_research(c), np.nan, fq4_mcap(p, c)).astype(np.float32)
+
+
+@_fq4("__prof", "The main score among firms with positive TTM operating income, where "
+      "investors price earnings (names outside at 0)", gated=True)  # fmt: skip
+def fq4_prof(p, c):
+    return ops.gate(-_fq4_val(p, c, "b_gp"), c.fund("op_income_ttm") > 0)
+
+
+@_fq4("__small", "The main score in the less liquid half (63-session dollar volume) only",
+      gated=True)  # fmt: skip
+def fq4_small(p, c):
+    return ops.gate(-_fq4_val(p, c, "b_gp"), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_fq4("__ewin", "The main score only 50-70 sessions after the last earnings release, the "
+      "weeks around the next one, when GAAP EPS shows the stock pay (names outside at 0)",
+      gated=True)  # fmt: skip
+def fq4_ewin(p, c):
+    from veyra.research.alphas.dx import _fn_data as D
+
+    age = c.get("r2fq4_rel_age", lambda: D.age_of_change(c.fund("earnings_ann")))
+    return ops.gate(-_fq4_val(p, c, "b_gp"), (age >= 50) & (age <= 70))
+
+
+# third round: residualising on valuation, growth and momentum made the loss larger (h0
+# -0.88, negative in all three eras), and so did keeping profitable firms only (-0.80): firms
+# that pay more in stock beat comparable firms. Is that stock pay itself or the intangible
+# investment (R&D, profitability) it comes with? And where should the thesis's over-pricing
+# sit: expensive firms, liquid firms, firms whose profit exists only before stock pay?
+
+
+def _fq4_rd_style(p, c: Ctx) -> np.ndarray:
+    """__style's residual with R&D intensity (TTM R&D / revenue, 0 where R&D is untagged),
+    gross profit / assets and CFO / assets added as regressors."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    u = c.univ
+    mc = ops.delay(c.fund("mcap"), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        inv = np.where(mc > 0, 1.0 / mc, np.nan).astype(np.float32)
+        rev = _fq4_val(p, c, "rev")
+        rdi = np.where(rev > 0, np.nan_to_num(c.fund("rnd_ttm")) / rev, np.nan)
+    xs = [
+        ops.cs_rank(_fq4_val(p, c, "eq") * inv, u),
+        ops.cs_rank(rev * inv, u),
+        ops.cs_rank(_fq4_val(p, c, "ni") * inv, u),
+        ops.cs_rank(_fq4_val(p, c, "rev_g"), u),
+        ops.cs_rank(_fq4_mom(c), u),
+        ops.cs_rank(rdi.astype(np.float32), u),
+        ops.cs_rank(_fq4_val(p, c, "gp_a"), u),
+        ops.cs_rank(_fq4_val(p, c, "cfo_a"), u),
+    ]
+    y = ops.cs_rank(-_fq4_val(p, c, "b_gp"), u)
+    return D.cs_resid_multi(y, xs, u).astype(np.float32)
+
+
+@_fq4("__rd_style", "__style with R&D intensity, gross profit / assets and CFO / assets "
+      "added to the regressors (stock pay net of the intangible investment it comes with)")  # fmt: skip
+def fq4_rd_style(p, c):
+    return c.get("r2fq4_rd_style", lambda: _fq4_rd_style(p, c))
+
+
+@_fq4("__flip", "-1 where stock pay turns a TTM operating loss into an 'adjusted' profit "
+      "(OI <= 0 < OI + SBC), 0 for other firms with a burden")  # fmt: skip
+def fq4_flip(p, c):
+    # SBC / (OI + SBC) >= 1 with OI + SBC > 0 is exactly OI <= 0 < OI + SBC (b_adj is
+    # clipped at 2, above 1); b_adj is dated by stock pay and operating income
+    flip = _fq4_val(p, c, "b_adj") >= 1
+    ok = np.isfinite(_fq4_val(p, c, "b_gp"))
+    return np.where(ok, -flip.astype(np.float32), np.nan).astype(np.float32)
+
+
+@_fq4("__glam", "The main score among the most expensive third by sales / price (previous "
+      "close; valuation FQC6: over-pricing should sit there; names outside at 0)",
+      gated=True)  # fmt: skip
+def fq4_glam(p, c):
+    mc = ops.delay(c.fund("mcap"), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        sp = np.where(mc > 0, _fq4_val(p, c, "rev") / mc, np.nan).astype(np.float32)
+    r = ops.cs_rank(sp, c.univ)
+    return ops.gate(-_fq4_val(p, c, "b_gp"), r < -1 / 6)
+
+
+@_fq4("__big", "The main score in the more liquid half (63-session dollar volume) only",
+      gated=True)  # fmt: skip
+def fq4_big(p, c):
+    return ops.gate(-_fq4_val(p, c, "b_gp"), ops.delay(c.liq_rank(63), 1) >= 0)
+
+
+@_fq4("__ewin_style", "__style only 50-70 sessions after the last earnings release (names "
+      "outside at 0)", gated=True)  # fmt: skip
+def fq4_ewin_style(p, c):
+    from veyra.research.alphas.dx import _fn_data as D
+
+    age = c.get("r2fq4_rel_age", lambda: D.age_of_change(c.fund("earnings_ann")))
+    st = _fq4_style(p, c, -_fq4_val(p, c, "b_gp"), "r2fq4_style")
+    return ops.gate(st, (age >= 50) & (age <= 70))
+
+
+@_fq4("__xwin_style", "__style outside the earnings window of __ewin_style (under 50 or over "
+      "70 sessions after the last release; names inside at 0): does the burden's reverse "
+      "premium accrue between releases?", gated=True)  # fmt: skip
+def fq4_xwin_style(p, c):
+    from veyra.research.alphas.dx import _fn_data as D
+
+    age = c.get("r2fq4_rel_age", lambda: D.age_of_change(c.fund("earnings_ann")))
+    st = _fq4_style(p, c, -_fq4_val(p, c, "b_gp"), "r2fq4_style")
+    return ops.gate(st, (age < 50) | (age > 70))
