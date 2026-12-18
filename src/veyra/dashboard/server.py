@@ -3,6 +3,11 @@
 Binds to 127.0.0.1 only. ``GET /`` serves the page, ``GET /api/snapshot`` the last snapshot
 (built on first use), ``GET /api/alpha-map`` the alpha map (also built on first use), and
 ``POST /api/refresh`` rebuilds both from what is on disk.
+
+Round 2 (``veyra.dashboard.r2``): ``GET /api/r2/snapshot`` (built on first use),
+``GET /api/r2/pnl?name=<alpha>`` (one alpha's weekly cumulative P&L and its most and least
+correlated alphas), ``GET /api/r2/report?id=<thesis>`` (the thesis report, as text) and
+``POST /api/r2/refresh``.
 """
 
 from __future__ import annotations
@@ -14,8 +19,9 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from veyra.dashboard import alpha_map, build
+from veyra.dashboard import alpha_map, build, r2
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +48,11 @@ class Handler(BaseHTTPRequestHandler):
         self._send(json.dumps(obj, separators=(",", ":")).encode(), "application/json", status)
 
     def do_GET(self) -> None:  # noqa: N802 - http.server API
-        path = self.path.split("?", 1)[0]
+        url = urlsplit(self.path)
+        path, query = url.path, parse_qs(url.query)
+        if path.startswith("/api/r2/"):
+            self._r2(path, query)
+            return
         if path == "/api/snapshot":
             with _lock:
                 self._json(build.load())
@@ -58,7 +68,48 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(f.read_bytes(), TYPES[f.suffix])
 
+    def _r2(self, path: str, query: dict) -> None:
+        arg = (query.get("name") or query.get("id") or [""])[0]
+        try:
+            if path == "/api/r2/snapshot":
+                with _lock:
+                    body = r2.raw_snapshot()
+                self._send(body, "application/json")
+                return
+            if path == "/api/r2/pnl":
+                with _lock:
+                    out = r2.pnl_payload(arg)
+                if out is None:
+                    self._json({"error": f"unknown alpha {arg[:80]!r}"}, HTTPStatus.NOT_FOUND)
+                else:
+                    self._json(out)
+                return
+            if path == "/api/r2/report":
+                with _lock:
+                    text = r2.report_text(arg)
+                if text is None:
+                    self._send(b"no report", "text/plain", HTTPStatus.NOT_FOUND)
+                else:
+                    self._send(text.encode("utf-8"), "text/plain")
+                return
+        except Exception as e:  # noqa: BLE001 - report the failure to the page
+            log.exception("dashboard r2 request failed")
+            self._json({"error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+        self._send(b"not found", "text/plain", HTTPStatus.NOT_FOUND)
+
     def do_POST(self) -> None:  # noqa: N802 - http.server API
+        if self.path == "/api/r2/refresh":
+            try:
+                with _lock:
+                    r2.build()
+                    body = r2.raw_snapshot()
+            except Exception as e:  # noqa: BLE001 - report the failure to the page
+                log.exception("dashboard r2 refresh failed")
+                self._json({"error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            self._send(body, "application/json")
+            return
         if self.path != "/api/refresh":
             self._send(b"not found", "text/plain", HTTPStatus.NOT_FOUND)
             return

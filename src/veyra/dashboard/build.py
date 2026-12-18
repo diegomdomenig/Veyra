@@ -29,8 +29,10 @@ OUT_DIR = config.DATA_DIR / "dashboard"
 SNAPSHOT = OUT_DIR / "snapshot.json"
 COVERAGE_CACHE = OUT_DIR / "coverage_cache.json"
 
-# the exploration window (2012-2021), like ``veyra alpha eval``: in-sample only (the holdout
-# stays sealed), and no 2022-2023 confirmation results on the dashboard
+# the exploration window (2012-2021), like ``veyra alpha eval``: this older alpha library is
+# shown in-sample only. Confirmation (cf, 2022-2023) results are shown, for review, on the round-2
+# tab (``veyra.dashboard.r2``), and only where a cf run already exists; the holdout (2024 on)
+# stays sealed everywhere.
 WINDOW = "ex"
 # An alpha is "liked" at an in-sample gross Sharpe (unsmoothed, before costs) of at least this:
 # costs are handled when alphas are combined, so single alphas are judged before them.
