@@ -1172,3 +1172,519 @@ def fl28_level_small(p, c):
 @_a28("__ssum_x502", _DS + "; bare 5.02 filings left out; held sessions t0+1 .. t0+10")
 def fl28_ssum_x502(p, c):
     return _fl28_score(p, c, s="s_sum", sel="x502")
+
+
+# =========================================================================== FL31
+# FL31 ``voluntary_disclosure_abnormal``: managers volunteer good news (items 7.01 and 8.01)
+# and go quiet on bad, so a firm filing more voluntary 8-Ks than its own habit should do
+# well over the next 1-3 months. Report: docs/alpha_research/reports/filings_events/FL31.md.
+#
+# Data: the 8-K item sets of FL28 (``_fl28_load``: filings.parquet per CIK, original 8-Ks,
+# CIK -> security, read only up to min(panel end, 2023-12-31)) under this thesis's own
+# ``ctx.get`` key ``r2fl31_bits``, and M&A events from events.parquet (``r2fl31_mna``: per
+# security and ``known`` row, the number of Rule 425, merger proxy, S-4/F-4, SC TO-T, SC
+# 14D9 and SC 13E3 filings and 8-K items 2.01 and 5.01).
+#
+# Definitions (e = a security-session with an 8-K, t0 = its ``known`` row; two 8-Ks of a
+# firm known on the same session are one event with the union of their items):
+# - EA: a 2.02 on rows t0-1 .. t0+1; M&A: an M&A event on rows t0-5 .. t0+1 (the
+#   catalogue's +-5 window cut at t0+1). Both are known by 15:30 of t0+1, so an event counts
+#   from row t0+1 on: every count below for row t reads event rows <= t-1 (and their flags
+#   rows <= t).
+# - voluntary: non-EA, non-M&A, items within {7.01, 8.01, 9.01} with 7.01 or 8.01.
+# - Counts include every session of the security, member or not (it is the firm's habit).
+# - V(t) = voluntary events on rows t-lo-W+1 .. t-lo (lo = 1: t-W .. t-1); base = the count
+#   over the 504 rows before that x W / 504 (for W = 63: the mean of the 8 non-overlapping
+#   63-session counts). Score = (V - base) / sqrt(base + 1) (the evaluator's rank transform
+#   stands in for the catalogue's z); 0 without history (an 8-K on rows t-1000 .. t-504).
+# - A session with no non-zero score among members: NaN for every name.
+# Look-back (decision 12): at most lo + W + 504 <= 11 + 126 + 504 rows for the counts,
+# 1,000 for the history check, and 480 + 504 for the silence variant's median gap.
+
+_FL31 = "r2_fl31_voluntary_disclosure_abnormal"
+_FL31_MNA_TYPES = (
+    "merger_communication", "merger_proxy", "merger_registration", "tender_offer_third_party",
+    "tender_offer_response", "going_private", "8k_2.01", "8k_5.01",
+)  # fmt: skip
+_FL31_BASE = 504
+_FL31_DATA: dict[tuple, np.ndarray] = {}
+
+
+def _fl31_mna_load(p) -> np.ndarray:
+    """(T, N) float32: the number of M&A event rows (``_FL31_MNA_TYPES``) known on each row."""
+    key = _panel_key(p)
+    if key in _FL31_DATA:
+        return _FL31_DATA[key]
+    end = min(p.dates[-1].astype("datetime64[D]").item(), _LAST)
+    ev = (
+        pl.scan_parquet(_EVENTS)
+        .filter(pl.col("event_type").is_in(list(_FL31_MNA_TYPES)) & (pl.col("known") <= end))
+        .select("security_id", "accn", "known")
+        .unique()
+        .collect()
+    )
+    r = _rows(p, ev["known"].to_numpy())
+    col = _cols(p, ev["security_id"].to_list())
+    ok = (r < p.T) & (col >= 0)
+    out = np.zeros((p.T, p.N), dtype=np.float32)
+    np.add.at(out, (r[ok], col[ok]), np.float32(1.0))
+    _FL31_DATA[key] = out
+    return out
+
+
+def _fl31_ev(p, c) -> dict[str, np.ndarray]:
+    """One row per security-row with an 8-K (sorted by row): ``r``, ``col``, and the flags
+    ``vol`` (voluntary, see the header), ``v701`` / ``v801`` (voluntary with items within
+    {7.01, 9.01} / {8.01, 9.01}), ``nonea`` (non-EA, non-M&A, an item other than 9.01: every
+    non-earnings 8-K), ``nonea_all`` (non-EA, an item other than 9.01, M&A not checked)."""
+
+    def f():
+        b = np.nan_to_num(np.asarray(c.get("r2fl31_bits", lambda: _fl28_load(p), double=True),
+                                     dtype=np.float64))  # fmt: skip
+        m = np.clip(np.round(b), 0, 2**53).astype(np.int64)
+        r, col = np.nonzero(m > 0)
+        m = m[r, col]
+        T = p.T
+        has = {k: (m >> bt) & 1 == 1 for k, bt in _BIT.items()}
+        e202 = has["2.02"]
+        ea = _fl28_count(r[e202], col[e202], r + 1, col, 0, 2, T) > 0  # rows t0-1 .. t0+1
+        mna_p = c.get("r2fl31_mna", lambda: _fl31_mna_load(p))
+        mna_on = (np.nan_to_num(mna_p) > 0).astype(np.float32)
+        # M&A on rows t0-5 .. t0+1: the 7-row sum ending at t0+1
+        mna_s = _lagsum(mna_on, 0, 6)
+        r1 = np.minimum(r + 1, T - 1)
+        mna = mna_s[r1, col] > 0
+        items = m >> 2
+        b701, b801, b901 = 1 << (_BIT["7.01"] - 2), 1 << (_BIT["8.01"] - 2), 1 << (_BIT["9.01"] - 2)
+        other = items & ~(b701 | b801 | b901)
+        v7, v8 = (items & b701) > 0, (items & b801) > 0
+        clean = ~ea & ~mna & (other == 0)
+        nonea_all = ~ea & ((items & ~b901) > 0)
+        return {
+            "r": r.astype(np.int64), "col": col.astype(np.int64),
+            "vol": clean & (v7 | v8), "v701": clean & v7 & ~v8, "v801": clean & v8 & ~v7,
+            "nonea": nonea_all & ~mna, "nonea_all": nonea_all, "any": np.ones(r.size, bool),
+        }  # fmt: skip
+
+    return c.get("r2fl31_ev", f)
+
+
+def _fl31_x(p, c, kind: str = "vol") -> np.ndarray:
+    """(T, N) float32: 1 on the ``known`` row of each event of ``kind`` (see ``_fl31_ev``)."""
+
+    def f():
+        ev = _fl31_ev(p, c)
+        k = ev[kind]
+        x = np.zeros((p.T, p.N), dtype=np.float32)
+        x[ev["r"][k], ev["col"][k]] = 1.0
+        return x
+
+    return c.get(f"r2fl31_x_{kind}", f)
+
+
+def _fl31_hist(p, c) -> np.ndarray:
+    """A firm history: an 8-K on rows t-1000 .. t-504."""
+    return c.get("r2fl31_hist", lambda: _lagsum(_fl31_x(p, c, "any"), 504, 1000) > 0)
+
+
+def _fl31_counts(p, c, kind: str = "vol", W: int = 63, lo: int = 1):
+    """V(t) = events of ``kind`` on rows t-lo-W+1 .. t-lo; base = the count over the 504 rows
+    before that, x W / 504."""
+    x = _fl31_x(p, c, kind)
+    V = _lagsum(x, lo, lo + W - 1)
+    base = _lagsum(x, lo + W, lo + W + _FL31_BASE - 1) * np.float32(W / _FL31_BASE)
+    return V, base
+
+
+def _fl31_finish(p, c, s: np.ndarray, gated_hist: bool = False) -> np.ndarray:
+    """0 (or NaN with ``gated_hist``) without history; NaN rows where no member is non-zero."""
+    h = _fl31_hist(p, c)
+    s = np.where(np.abs(s) < 1e-7, 0.0, s)
+    s = np.where(h, s, np.nan if gated_hist else 0.0).astype(np.float32)
+    live = (np.nan_to_num(s) != 0) & p.member
+    s[~live.any(axis=1)] = np.nan
+    return s
+
+
+def _fl31_abn(p, c, kind: str = "vol", W: int = 63, lo: int = 1, form: str = "sqrt") -> np.ndarray:
+    V, base = _fl31_counts(p, c, kind, W, lo)
+    if form == "sqrt":
+        s = (V - base) / np.sqrt(base + 1)
+    elif form == "log":
+        s = np.log((V + 1) / (base + 1))
+    elif form == "diff":
+        s = V - base
+    elif form == "level":
+        s = V
+    else:
+        raise ValueError(form)
+    return _fl31_finish(p, c, s.astype(np.float32))
+
+
+def _fl31_silence(p, c, win: int = 480, cap: float = 5.0, nmin: int = 6, kind: str = "vol",
+                  norm: str = "median") -> np.ndarray:  # fmt: skip
+    """Variant (c): -min(sessions since the last voluntary filing / the firm's median gap, 5),
+    for firms with at least ``nmin`` voluntary filings on rows t-504 .. t-1 (else 0). The
+    median gap is taken at the last filing, over the gaps between voluntary filings on rows
+    e-``win`` .. e (e its row). The last filing is the latest on rows <= t-1. ``kind``: the
+    filings counted (see ``_fl31_ev``). ``norm``: "median" (above), "mean" (the mean gap,
+    504 / the count on rows t-504 .. t-1), "raw" (sessions since, capped at ``cap``)."""
+
+    def f():
+        ev = _fl31_ev(p, c)
+        k = ev[kind]
+        r, col = ev["r"][k], ev["col"][k]
+        T, N = p.T, p.N
+        med = np.full((T, N), np.nan, dtype=np.float32)
+        order = np.lexsort((r, col))
+        r, col = r[order], col[order]
+        cuts = np.flatnonzero(np.diff(col)) + 1
+        for rr, cc in zip(np.split(r, cuts), np.split(col, cuts), strict=True):
+            if rr.size < 2:
+                continue
+            g = np.diff(rr).astype(np.float64)
+            for j in range(1, rr.size):
+                lo = np.searchsorted(rr, rr[j] - win, side="left")
+                gg = g[lo:j]  # gaps rr[i] - rr[i-1] for i in lo+1 .. j
+                if gg.size:
+                    med[rr[j], cc[0]] = np.median(gg)
+        rows = np.where(_fl31_x(p, c, kind) > 0, np.arange(T, dtype=np.float32)[:, None],
+                        np.float32(np.nan))  # fmt: skip
+        last = ops.delay(ops.ffill(rows), 1)  # latest filing row <= t-1
+        # the median at the latest filing (-1: none at that filing, so no stale value carries)
+        mlast = ops.delay(ops.ffill(np.where(np.isfinite(rows), np.nan_to_num(med, nan=-1.0),
+                                             np.nan)), 1)  # fmt: skip
+        mlast = np.where(mlast > 0, mlast, np.nan)
+        gap = np.arange(T, dtype=np.float32)[:, None] - last
+        n = _lagsum(_fl31_x(p, c, kind), 1, _FL31_BASE)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            if norm == "median":
+                s = -np.minimum(gap / np.maximum(mlast, 1.0), cap)
+            elif norm == "mean":
+                s = -np.minimum(gap / (_FL31_BASE / np.maximum(n, 1.0)), cap)
+            elif norm == "raw":
+                s = -np.minimum(gap, cap)
+            else:
+                raise ValueError(norm)
+        s = np.where((n >= nmin) & np.isfinite(s), s, 0.0).astype(np.float32)
+        return s
+
+    sfx = "" if (kind, norm) == ("vol", "median") else f"_{kind}_{norm}"
+    return c.get(f"r2fl31_sil_{win}_{cap}_{nmin}{sfx}", f)
+
+
+def _fl31_share(p, c, W: int = 126, nmin: float = 2.0) -> np.ndarray:
+    """Variant (d): the voluntary share of non-earnings 8-Ks (M&A ones left out) over rows
+    t-W .. t-1, minus the same share over the 504 rows before (at least ``nmin`` and 2 x
+    ``nmin`` filings; else 0)."""
+    v, vb = _fl31_counts(p, c, "vol", W)
+    a, ab = _fl31_counts(p, c, "nonea", W)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = v / a - vb / ab
+    ok = (a >= nmin) & (ab * (_FL31_BASE / W) >= 2 * nmin)
+    return np.where(ok & np.isfinite(s), s, 0.0).astype(np.float32)
+
+
+def _fl31_box(p, c, kind: str, H: int = 10) -> np.ndarray:
+    """Control: the number of events of ``kind`` on rows t-H .. t-1 (members' rows with none:
+    0; a session with none anywhere: NaN)."""
+    s = _lagsum(_fl31_x(p, c, kind), 1, H)
+    live = (s > 0) & p.member
+    s = s.astype(np.float32)
+    s[~live.any(axis=1)] = np.nan
+    return s
+
+
+_D31 = (
+    "FL31 abnormal voluntary disclosure: (V - base) / sqrt(base + 1), V the firm's count of "
+    "voluntary 8-Ks (items within 7.01, 8.01, 9.01; no earnings 2.02 within a session, no M&A "
+    "event within 5 sessions before) known on rows t-W .. t-1, base its count over the 504 "
+    "sessions before scaled to W"
+)
+
+
+def _a31(suffix: str, desc: str, **kw):
+    return alpha(f"{_FL31}{suffix}", FAMILY, "FL31", desc, horizon="months", **kw)
+
+
+@_a31("", _D31.replace("t-W .. t-1", "t-63 .. t-1").replace("scaled to W", "scaled to 63"))
+def fl31_main(p, c):
+    return _fl31_abn(p, c)
+
+
+@_a31("__w21", _D31 + "; W = 21")
+def fl31_w21(p, c):
+    return _fl31_abn(p, c, W=21)
+
+
+@_a31("__w126", _D31 + "; W = 126")
+def fl31_w126(p, c):
+    return _fl31_abn(p, c, W=126)
+
+
+@_a31("__v701", _D31.replace("items within 7.01, 8.01, 9.01", "items within 7.01, 9.01: "
+      "Reg FD only") + "; W = 63")  # fmt: skip
+def fl31_v701(p, c):
+    return _fl31_abn(p, c, "v701")
+
+
+@_a31("__v801", _D31.replace("items within 7.01, 8.01, 9.01", "items within 8.01, 9.01: "
+      "other events only") + "; W = 63")  # fmt: skip
+def fl31_v801(p, c):
+    return _fl31_abn(p, c, "v801")
+
+
+@_a31("__skip10", _D31.replace("t-W .. t-1", "t-73 .. t-11 (the last 10 sessions skipped: the "
+      "short-lived filing effect left out)").replace("scaled to W", "scaled to 63"))  # fmt: skip
+def fl31_skip10(p, c):
+    return _fl31_abn(p, c, lo=11)
+
+
+@_a31("__log", _D31.replace("(V - base) / sqrt(base + 1)", "log((V + 1) / (base + 1))")
+      + "; W = 63")  # fmt: skip
+def fl31_log(p, c):
+    return _fl31_abn(p, c, form="log")
+
+
+@_a31("__level", "FL31 level (no own baseline): the firm's count of voluntary 8-Ks (items "
+      "within 7.01, 8.01, 9.01; non-earnings, non-M&A) known on rows t-63 .. t-1")  # fmt: skip
+def fl31_level(p, c):
+    return _fl31_abn(p, c, form="level")
+
+
+@_a31("__allitems", _D31.replace("voluntary 8-Ks (items within 7.01, 8.01, 9.01; ",
+      "non-earnings 8-Ks of any item (").replace("no earnings", "an item other than 9.01, no "
+      "earnings") + "; W = 63 (is it voluntary items or any filing?)")  # fmt: skip
+def fl31_allitems(p, c):
+    return _fl31_abn(p, c, "nonea")
+
+
+@_a31("__silence", "FL31 silence (variant c): -min(sessions since the firm's last voluntary 8-K "
+      "/ its median gap between voluntary 8-Ks over the 480 sessions to that filing, 5), for "
+      "firms with 6+ voluntary 8-Ks on rows t-504 .. t-1, else 0")  # fmt: skip
+def fl31_silence(p, c):
+    return _fl31_finish(p, c, _fl31_silence(p, c))
+
+
+@_a31("__share", "FL31 voluntary share (variant d): the share of voluntary 8-Ks among "
+      "non-earnings, non-M&A 8-Ks on rows t-126 .. t-1 (2+ filings) minus the same share over "
+      "the 504 sessions before (4+ filings), else 0")  # fmt: skip
+def fl31_share(p, c):
+    return _fl31_finish(p, c, _fl31_share(p, c))
+
+
+@_a31("__z", _D31 + "; W = 63; z-transformed", transform="z")
+def fl31_z(p, c):
+    return _fl31_abn(p, c)
+
+
+@_a31("__freq", _D31 + "; W = 63; only firms that usually file often (base >= 1, i.e. 8+ "
+      "voluntary 8-Ks in the 504 sessions; others neutral)", gated=True)  # fmt: skip
+def fl31_freq(p, c):
+    _, base = _fl31_counts(p, c)
+    return ops.gate(_fl31_abn(p, c), base >= 1)
+
+
+@_a31("__small", _D31 + "; W = 63; the less liquid half only (63-session dollar-volume rank "
+      "through t-1; names outside neutral)", gated=True)  # fmt: skip
+def fl31_small(p, c):
+    return ops.gate(_fl31_abn(p, c), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_a31("__ctrl_any8k", "FL31 control (the filing effect found in FL28): the number of non-earnings, "
+      "non-M&A 8-Ks with an item other than 9.01 known on rows t-10 .. t-1")  # fmt: skip
+def fl31_ctrl_any8k(p, c):
+    return _fl31_box(p, c, "nonea")
+
+
+@_a31("__ctrl_vol10", "FL31 control: the number of voluntary 8-Ks (items within 7.01, 8.01, "
+      "9.01; non-earnings, non-M&A) known on rows t-10 .. t-1")  # fmt: skip
+def fl31_ctrl_vol10(p, c):
+    return _fl31_box(p, c, "vol")
+
+
+# ---- FL31, second batch (after the first: the catalogue score is flat at h0 (0.34 at h60);
+# forward returns by score bucket are an inverted U: firms far below their voluntary habit
+# (score < -1) lag by about 75 bp over 63 sessions, but big surges (> 1.5) lag too; within
+# frequent filers the score works (``__freq`` 0.54); ``__silence`` (0.57) ranks the firms
+# without a habit (0) above every qualifying one, so it is partly "short frequent filers")
+
+
+def _fl31_base_ge(p, c, k: float, W: int = 63) -> np.ndarray:
+    return _fl31_counts(p, c, "vol", W)[1] >= k
+
+
+@_a31("__quiet", _D31.replace("(V - base) / sqrt(base + 1)", "min(V - base, 0) / sqrt(base + 1) "
+      "(the going-quiet side only)") + "; W = 63")  # fmt: skip
+def fl31_quiet(p, c):
+    return _fl31_finish(p, c, np.minimum(_fl31_abn(p, c), 0))
+
+
+@_a31("__quiet_w126", _D31.replace("(V - base) / sqrt(base + 1)", "min(V - base, 0) / "
+      "sqrt(base + 1) (the going-quiet side only)") + "; W = 126")  # fmt: skip
+def fl31_quiet_w126(p, c):
+    return _fl31_finish(p, c, np.minimum(_fl31_abn(p, c, W=126), 0))
+
+
+@_a31("__quiet_freq", _D31.replace("(V - base) / sqrt(base + 1)", "min(V - base, 0) / "
+      "sqrt(base + 1) (the going-quiet side only)") + "; W = 63; only firms with base >= 1 "
+      "(others neutral)", gated=True)  # fmt: skip
+def fl31_quiet_freq(p, c):
+    return ops.gate(np.minimum(_fl31_abn(p, c), 0), _fl31_base_ge(p, c, 1))
+
+
+@_a31("__absdev", _D31.replace("(V - base) / sqrt(base + 1)", "-|V - base| / sqrt(base + 1) "
+      "(any departure from the habit is bad: a diagnostic of the inverted U)") + "; W = 63")  # fmt: skip
+def fl31_absdev(p, c):
+    return _fl31_finish(p, c, -np.abs(_fl31_abn(p, c)))
+
+
+@_a31("__freq05", _D31 + "; W = 63; only firms with base >= 0.5 (4+ voluntary 8-Ks in the 504 "
+      "sessions; others neutral)", gated=True)  # fmt: skip
+def fl31_freq05(p, c):
+    return ops.gate(_fl31_abn(p, c), _fl31_base_ge(p, c, 0.5))
+
+
+@_a31("__freq2", _D31 + "; W = 63; only firms with base >= 2 (16+ voluntary 8-Ks in the 504 "
+      "sessions; others neutral)", gated=True)  # fmt: skip
+def fl31_freq2(p, c):
+    return ops.gate(_fl31_abn(p, c), _fl31_base_ge(p, c, 2))
+
+
+@_a31("__freq_w126", _D31 + "; W = 126; only firms with base >= 2 per 126 sessions (8+ "
+      "voluntary 8-Ks in the 504 sessions; others neutral)", gated=True)  # fmt: skip
+def fl31_freq_w126(p, c):
+    return ops.gate(_fl31_abn(p, c, W=126), _fl31_base_ge(p, c, 2, W=126))
+
+
+@_a31("__freq_v701", _D31.replace("items within 7.01, 8.01, 9.01", "items within 7.01, 9.01: "
+      "Reg FD only") + "; W = 63; only firms with a 7.01 base >= 1 (others neutral)", gated=True)  # fmt: skip
+def fl31_freq_v701(p, c):
+    V, base = _fl31_counts(p, c, "v701")
+    return ops.gate(_fl31_abn(p, c, "v701"), base >= 1)
+
+
+@_a31("__silence_gated", "FL31 silence (variant c), ranked only among the firms it covers: "
+      "-min(sessions since the firm's last voluntary 8-K / its median gap between voluntary "
+      "8-Ks over the 480 sessions to that filing, 5), for firms with 6+ voluntary 8-Ks on rows "
+      "t-504 .. t-1 (others neutral)", gated=True)  # fmt: skip
+def fl31_silence_gated(p, c):
+    n = _lagsum(_fl31_x(p, c, "vol"), 1, _FL31_BASE)
+    return ops.gate(_fl31_finish(p, c, _fl31_silence(p, c)), (n >= 6) & _fl31_hist(p, c))
+
+
+# ---- FL31, third batch (after the second: ranked only among the firms it covers, silence
+# earns 0.87 at h60 (residual after the filing effect 0.95 at h20); the going-quiet side
+# within frequent filers 0.68; any departure from habit is bad (``__absdev`` 0.63) but that
+# is mostly the filing effect (-0.63 correlation at h20). Plateau, normalisation, item and
+# size checks of the silence reading)
+
+
+def _fl31_sil_g(p, c, nmin: int = 6, kind: str = "vol", **kw) -> np.ndarray:
+    """Silence ranked among the firms it covers (``nmin``+ filings of ``kind`` on rows
+    t-504 .. t-1, and a history); others NaN (register gated)."""
+    n = _lagsum(_fl31_x(p, c, kind), 1, _FL31_BASE)
+    s = _fl31_finish(p, c, _fl31_silence(p, c, nmin=nmin, kind=kind, **kw))
+    return ops.gate(s, (n >= nmin) & _fl31_hist(p, c))
+
+
+_DSIL = (
+    "FL31 silence, ranked only among the firms it covers (others neutral): -min(sessions since "
+    "the firm's last voluntary 8-K / its median gap between voluntary 8-Ks over the 480 "
+    "sessions to that filing, 5), for firms with 6+ voluntary 8-Ks on rows t-504 .. t-1"
+)
+
+
+@_a31("__sil_cap3", _DSIL.replace(", 5)", ", 3)"), gated=True)
+def fl31_sil_cap3(p, c):
+    return _fl31_sil_g(p, c, cap=3.0)
+
+
+@_a31("__sil_cap10", _DSIL.replace(", 5)", ", 10)"), gated=True)
+def fl31_sil_cap10(p, c):
+    return _fl31_sil_g(p, c, cap=10.0)
+
+
+@_a31("__sil_n4", _DSIL.replace("6+ voluntary", "4+ voluntary"), gated=True)
+def fl31_sil_n4(p, c):
+    return _fl31_sil_g(p, c, nmin=4)
+
+
+@_a31("__sil_n12", _DSIL.replace("6+ voluntary", "12+ voluntary"), gated=True)
+def fl31_sil_n12(p, c):
+    return _fl31_sil_g(p, c, nmin=12)
+
+
+@_a31("__sil_med252", _DSIL.replace("over the 480 sessions", "over the 252 sessions"), gated=True)
+def fl31_sil_med252(p, c):
+    return _fl31_sil_g(p, c, win=252)
+
+
+@_a31("__sil_mean", _DSIL.replace("its median gap between voluntary 8-Ks over the 480 sessions "
+      "to that filing", "its mean gap (504 / its count on rows t-504 .. t-1)"), gated=True)  # fmt: skip
+def fl31_sil_mean(p, c):
+    return _fl31_sil_g(p, c, norm="mean")
+
+
+@_a31("__sil_raw", "FL31 silence without the habit: -min(sessions since the firm's last "
+      "voluntary 8-K, 252), ranked only among firms with 6+ voluntary 8-Ks on rows t-504 .. t-1 "
+      "(others neutral)", gated=True)  # fmt: skip
+def fl31_sil_raw(p, c):
+    return _fl31_sil_g(p, c, norm="raw", cap=252.0)
+
+
+@_a31("__sil_all", _DSIL.replace("voluntary 8-K", "non-earnings, non-M&A 8-K (any item other "
+      "than 9.01)") + " (is it voluntary items or any filing?)", gated=True)  # fmt: skip
+def fl31_sil_all(p, c):
+    return _fl31_sil_g(p, c, kind="nonea")
+
+
+@_a31("__sil_v701", _DSIL.replace("voluntary 8-K", "Reg FD 8-K (items within 7.01, 9.01)"),
+      gated=True)  # fmt: skip
+def fl31_sil_v701(p, c):
+    return _fl31_sil_g(p, c, kind="v701")
+
+
+@_a31("__sil_v801", _DSIL.replace("voluntary 8-K", "other-events 8-K (items within 8.01, 9.01)"),
+      gated=True)  # fmt: skip
+def fl31_sil_v801(p, c):
+    return _fl31_sil_g(p, c, kind="v801")
+
+
+@_a31("__sil_small", _DSIL + "; the less liquid half only (63-session dollar-volume rank "
+      "through t-1)", gated=True)  # fmt: skip
+def fl31_sil_small(p, c):
+    return ops.gate(_fl31_sil_g(p, c), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_a31("__sil_large", _DSIL + "; the more liquid half only (63-session dollar-volume rank "
+      "through t-1)", gated=True)  # fmt: skip
+def fl31_sil_large(p, c):
+    return ops.gate(_fl31_sil_g(p, c), ops.delay(c.liq_rank(63), 1) >= 0)
+
+
+@_a31("__sil_quiet", "FL31 blend: the mean of the cross-sectional ranks of silence (``__silence_"
+      "gated``) and the going-quiet count (min(V - base, 0) / sqrt(base + 1), W = 63), among "
+      "firms with 6+ voluntary 8-Ks on rows t-504 .. t-1 (others neutral)", gated=True)  # fmt: skip
+def fl31_sil_quiet(p, c):
+    a = _fl31_sil_g(p, c)
+    m = np.isfinite(a)
+    b = ops.gate(np.minimum(_fl31_abn(p, c), 0), m)
+    return (ops.cs_rank(a, m) + ops.cs_rank(b, m)).astype(np.float32)
+
+
+# ---- FL31, fourth batch (after the third: the habit is what matters (raw silence -0.05; any
+# 8-K item 0.00); silence on 7.01 alone (0.71, fast) and on 8.01 alone (0.83, slow) each work
+# and their P&Ls are uncorrelated (0.02))
+
+
+@_a31("__sil_split", "FL31 silence by item, each against its own habit: the mean of the "
+      "cross-sectional ranks of Reg FD silence (7.01 8-Ks) and other-events silence (8.01 8-Ks), "
+      "each -min(sessions since the firm's last such 8-K / its median gap over the 480 "
+      "sessions to that filing, 5) among firms with 6+ such 8-Ks on rows t-504 .. t-1; a firm "
+      "covered by one takes that rank (others neutral)", gated=True)  # fmt: skip
+def fl31_sil_split(p, c):
+    a, b = _fl31_sil_g(p, c, kind="v701"), _fl31_sil_g(p, c, kind="v801")
+    ra, rb = ops.cs_rank(a, np.isfinite(a)), ops.cs_rank(b, np.isfinite(b))
+    with np.errstate(invalid="ignore"):
+        return np.nanmean(np.stack([ra, rb]), axis=0).astype(np.float32)
