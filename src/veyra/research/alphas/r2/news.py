@@ -1723,3 +1723,382 @@ _reg7("up_1530_hold42", "[1530] up leg entered on the move's day: z1530[k] >= 2.
       "then -z[k] held to k+41 against every other name at 0, ended at k+1 if a non-LIST "
       "article is known by 15:30 of k+1", fn=_nw7_1530, legs="up", H=42, shape="hold",
       vs_all=True)  # fmt: skip
+
+
+# =========================================================================== NW8
+# NW8 ``soft_news_reversal``: trading ideas, option alerts and general commentary draw attention
+# but carry no new fact, so a move on a day whose only articles are of this kind is
+# attention-driven and reverts, perhaps more than a move with no article at all. Report:
+# docs/alpha_research/reports/news/NW8.md. Data, windows, LIST rule, share-class spread, z and
+# z1530 as NW1/NW2 (above); channel labels only, no text.
+# Flags of session k (R-window: published from the close of k-1 to the close of k, the window of
+# the close-to-close return z[k]; public by 15:30 of k+1), among non-LIST articles:
+# - SOFTONLY[k]: at least one non-LIST article, none with a CORP channel, none with an analyst
+#   (ANA) channel. Rumours, short sellers, insider trades, hedge funds and IPO items are neither
+#   CORP nor ANA, so they count as soft (catalogue N4); ``strict`` drops days with any of them.
+# - PROMO (variant b): SOFTONLY and every non-LIST article carries a PROMO channel (trading
+#   ideas, long ideas, penny stocks, small cap, options).
+# - ANAONLY (variant c): at least one non-LIST article, every one an analyst item.
+# - NONEWS: no non-LIST and no LIST article (NW1's flag, the doubt test's comparison).
+# Every score is built on the decision row t = k+1 (traded at the close of k+1, so the first
+# return it earns is that of k+2): x = -z[k], DECAY(x, k+1, H) = x (1 - a/H) on rows k+1+a,
+# a < H; a newer event of a name replaces the older one. Gated books: live names standardised
+# among themselves, others 0; vs-all books (``_vs_all``): every other universe name at 0.
+# Sessions with fewer than 30 live names are NaN for every name.
+# ``__1530*``: the event is read on day t itself at 15:30: a non-LIST article known by 15:30 of
+# t (K-window: published from 15:30 of t-1 to 15:30 of t), none of them CORP or ANA, and the move
+# is z1530[t] (close t-1 -> 15:30 of t); row t scores -z1530[t], rows t+1 .. t+H-1 score -z[t]
+# decayed, and only if the full R-window of t (known at 15:30 of t+1) is SOFTONLY too.
+
+D8 = "NW8"
+H8 = "days"
+B8 = "r2_nw8_soft_news_reversal"
+_PROMO = ("trading ideas", "long ideas", "penny stocks", "small cap", "options")
+_NAMED = ("rumors", "short sellers", "short ideas", "insider trades", "hedge funds", "ipos")
+
+
+def _nw8_links(c: Ctx):
+    """``_nw_links`` plus two article flags from the channel labels: ``promo`` (a PROMO
+    channel) and ``named`` (a rumour, short-seller, insider, hedge-fund or IPO channel)."""
+    import datetime as dt
+
+    import polars as pl
+
+    from veyra import config
+
+    key = "nw8_links"
+    if key in c._cache:
+        return c._cache[key]
+    dts = c.p.dates.astype("datetime64[D]")
+    d0, d1 = dts[0].item(), dts[-1].item()
+    hi = dt.datetime.combine(d1 + dt.timedelta(days=1), dt.time(), tzinfo=dt.UTC)
+    lo = dt.datetime.combine(d0, dt.time(), tzinfo=dt.UTC)
+    L = _nw_links(c)
+    ch = (
+        pl.scan_parquet(config.DATA_DIR / "clean" / "benzinga" / "news.parquet")
+        .filter((pl.col("published") < hi) & (pl.col("published") >= lo))
+        .select(
+            "id",
+            pl.col("channels").list.eval(pl.element().is_in(list(_PROMO))).list.any().alias("promo"),
+            pl.col("channels").list.eval(pl.element().is_in(list(_NAMED))).list.any().alias("named"),
+        )
+        .collect()
+        .unique("id", keep="first")
+    )  # fmt: skip
+    L = L.join(ch, on="id", how="left").with_columns(
+        pl.col("promo").fill_null(False), pl.col("named").fill_null(False)
+    )
+    c._cache[key] = L
+    return L
+
+
+def _count8(c: Ctx, key: str, window: str, expr) -> np.ndarray:
+    """(T, N) number of ``_nw8_links`` articles matching ``expr`` at their ``window`` row ("kr"
+    or "rr"), as a ``ctx.get`` array under ``key`` (seedable in a leak test)."""
+
+    def f():
+        L = _nw8_links(c).filter(expr)
+        r, k = L[window].to_numpy(), L["col"].to_numpy()
+        ok = (r >= 0) & (r < c.p.T)
+        out = np.zeros(c.p.ret.shape, dtype=np.float32)
+        np.add.at(out, (r[ok], k[ok]), np.float32(1.0))
+        return out
+
+    return c.get(key, f)
+
+
+def _c8(c: Ctx, what: str) -> np.ndarray:
+    """NW8 counts of non-LIST articles. R-window (event rows: delay to use): "ra" analyst
+    items, "rnp" items without a PROMO channel, "rnm" rumour / short / insider / hedge-fund /
+    IPO items. K-window (known by 15:30 of row t): "ka" analyst items, "knm" the named items."""
+    import polars as pl
+
+    nl = ~pl.col("lst")
+    win, expr = {
+        "ra": ("rr", nl & pl.col("ana")), "rnp": ("rr", nl & ~pl.col("promo")),
+        "rnm": ("rr", nl & pl.col("named")), "ka": ("kr", nl & pl.col("ana")),
+        "knm": ("kr", nl & pl.col("named")),
+    }[what]  # fmt: skip
+    return _count8(c, f"r2nw8_{what}", win, expr)
+
+
+def _nw8_ev(c: Ctx, ev: str) -> np.ndarray:
+    """Day flags of session k at row k (event rows). ``ev``: "soft" (SOFTONLY), "strict"
+    (SOFTONLY with no named item), "promo" (SOFTONLY, every non-LIST article PROMO), "softnp"
+    (SOFTONLY with a non-PROMO article: the complement of "promo"), "anaonly" (ANAONLY),
+    "mixed" (an analyst item and a soft item, no CORP), "nonews" (NONEWS), "listonly" (LIST
+    articles only), "softlist" (SOFTONLY or LIST-only: something written, nothing hard or
+    analyst), "hard" (a non-LIST CORP article), "news" (any non-LIST article), "all"."""
+    rx = _rx(c)
+    if ev == "all":
+        return np.ones(rx.shape, dtype=bool)
+    if ev == "nonews":
+        return _nonews_r(c)
+    if ev == "listonly":
+        return (rx == 0) & (_rl(c) >= 1)
+    if ev == "softlist":
+        return _nw8_ev(c, "soft") | _nw8_ev(c, "listonly")
+    if ev == "news":
+        return rx >= 1
+    if ev == "hard":
+        return _rc(c) >= 1
+    if ev == "anaonly":
+        return (rx >= 1) & (_r_ana_only(c) == 0)
+    if ev == "mixed":
+        return (_rc(c) == 0) & (_c8(c, "ra") >= 1) & (_r_ana_only(c) >= 1)
+    soft = (rx >= 1) & (_rc(c) == 0) & (_c8(c, "ra") == 0)
+    if ev == "strict":
+        return soft & (_c8(c, "rnm") == 0)
+    if ev == "promo":
+        return soft & (_c8(c, "rnp") == 0)
+    if ev == "softnp":
+        return soft & (_c8(c, "rnp") >= 1)
+    return soft
+
+
+def _nw8(c: Ctx, *, ev: str = "soft", zmin: float = 1.0, zmax: float | None = None, H: int = 5,
+         shape: str = "decay", x: str = "z", legs: str = "both", small: bool | None = None,
+         vs_all: bool = False, sign: float = -1.0, noern: bool = False, kquiet: bool = False,
+         floor: int = MIN_LIVE, av: tuple[float, float] | None = None) -> np.ndarray:  # fmt: skip
+    """NW8 score on the decision row t = k+1 for the move of session k, placed for H rows.
+    ``ev``: day flag of k (``_nw8_ev``). ``zmin`` / ``zmax``: bounds on |z[k]|. ``x``: "z"
+    (sign x z[k]; catalogue), "sign" (sign x sign z[k]), "nx" (sign x z[k] x log2(1 + nx[k]):
+    more chatter, more weight; variant e), "x1530" (sign x (z[k] + z1530[k+1]): the move
+    through 15:30 of the decision day, so a continuation on k+1 is faded too), "one" (-1 on
+    every event: the short-the-names control), "plus" (+1 on every event: the long-the-names
+    control). ``legs`` "up" / "dn": one sign of z[k]. ``small``: size half at the close of k.
+    ``noern``: no NARROW earnings article on k-1 either. ``kquiet``: no non-LIST CORP article
+    known by 15:30 of k+1 (no hard story arrived after the move). ``shape`` "decay" / "hold".
+    ``av``: (lo, hi) bounds on the dollar volume of k over its 63-session mean."""
+    z1 = _d1(_z(c))
+    m = _d1(_nw8_ev(c, ev)) & np.isfinite(z1) & (np.abs(z1) >= zmin)
+    if av is not None:
+        a = _d1(_av(c))
+        m &= (a >= av[0]) & (a < av[1])
+    if zmax is not None:
+        m &= np.abs(z1) < zmax
+    if legs == "up":
+        m &= z1 > 0
+    elif legs == "dn":
+        m &= z1 < 0
+    if small is not None:
+        sm = _small(c)
+        m &= sm if small else ~sm
+    if noern:
+        m &= ~_d1(_ernx(c))
+    if kquiet:
+        m &= _kc(c) == 0
+    if x == "z":
+        v = z1
+    elif x == "sign":
+        v = np.sign(z1).astype(np.float32)
+    elif x == "nx":
+        v = (z1 * np.log2(1.0 + _d1(_rx(c)))).astype(np.float32)
+    elif x == "x1530":
+        v = (z1 + _z1530(c)).astype(np.float32)
+    elif x == "plus":
+        v = np.full_like(z1, 1.0 / sign)
+    else:
+        v = np.full_like(z1, -1.0 / sign)
+    s = _min_live(c, _events(np.float32(sign) * v, m, H, start=0, shape=shape), floor)
+    return _vs_all(c, s) if vs_all else s
+
+
+def _nw8_1530(c: Ctx, *, ev: str = "soft", zmin: float = 1.0, H: int = 5, confirm: bool = True,
+              legs: str = "both", vs_all: bool = False) -> np.ndarray:  # fmt: skip
+    """[1530] event at row t on what is public at 15:30 of t: ``ev`` "soft" (a non-LIST article
+    known by 15:30 of t, none CORP or ANA), "nonews" (no article of any kind known: the
+    contrast) or "all"; |z1530[t]| >= zmin. Row t scores -z1530[t]; rows t+1 .. t+H-1 score
+    -z[t] (1 - a/H). ``confirm``: the later rows need the full R-window of t to be SOFTONLY
+    ("soft") or NONEWS ("nonews"), known at 15:30 of t+1."""
+    z15 = _z1530(c)
+    m = np.isfinite(z15) & (np.abs(z15) >= zmin)
+    if legs == "up":
+        m &= z15 > 0
+    elif legs == "dn":
+        m &= z15 < 0
+    if ev == "soft":
+        m &= (_kx(c) >= 1) & (_kc(c) == 0) & (_c8(c, "ka") == 0)
+    elif ev == "nonews":
+        m &= _quiet_k(c, lists=True)
+    today = np.where(m, -z15, np.float32(np.nan))
+    ml = _d1(m)
+    if confirm and ev != "all":
+        ml &= _d1(_nw8_ev(c, ev))
+    later = _events(-_d1(_z(c)), ml, H - 1, start=0, shape="decay") * ((H - 1) / np.float32(H))
+    s = _min_live(c, np.where(np.isfinite(today), today, later).astype(np.float32))
+    return _vs_all(c, s) if vs_all else s
+
+
+def _reg8(suffix: str, desc: str, *, fn=None, scale: str = "rank", transform: str = "z", **kw):
+    name = B8 + (f"__{suffix}" if suffix else "")
+    g = fn or _nw8
+    gated = not kw.get("vs_all", False) and g.__name__ != "_nw8_att"  # __att*: dense score
+
+    def f(p, c):
+        return g(c, **kw)
+
+    alpha(name, FAMILY, D8, desc, horizon=H8, scale=scale, transform=transform, gated=gated)(f)
+
+
+# ---- batch 1: the catalogue's variants (a)-(e), the doubt-test controls in the same book, the
+# book shapes (gated vs against the market, one leg at a time), the 15:30 entry
+_reg8("", "Minus z[k] (industry-adjusted move of session k over sigma63) where k was SOFTONLY (a "
+      "non-LIST article in its close-to-close window, none with a hard corporate or analyst "
+      "channel) and |z[k]| >= 1; decayed linearly over rows k+1 .. k+5 (catalogue variant a), "
+      "standardised among live event names")  # fmt: skip
+_reg8("promo", "As main where every non-LIST article of k carries a promotional channel (trading "
+      "ideas, long ideas, penny stocks, small cap, options; variant b)", ev="promo")  # fmt: skip
+_reg8("anaonly", "Variant c: minus z[k] where every non-LIST article of k is an analyst item "
+      "(ANAONLY), |z[k]| >= 1, decayed over k+1 .. k+5 (a positive result means reversal)",
+      ev="anaonly")  # fmt: skip
+_reg8("h3", "As main, decayed over 3 sessions (variant d)", H=3)
+_reg8("h10", "As main, decayed over 10 sessions (variant d)", H=10)
+_reg8("nx", "As main weighted by the chatter (variant e): minus z[k] x log2(1 + number of "
+      "non-LIST articles on k)", x="nx")  # fmt: skip
+_reg8("strict", "As main with no rumour, short-seller, insider, hedge-fund or IPO item on k "
+      "either (only commentary and promotional items)", ev="strict")  # fmt: skip
+_reg8("ctrl_nonews", "Doubt-test contrast: the main's score on NONEWS days (no article of any "
+      "kind on k), |z[k]| >= 1, decayed over 5", ev="nonews")  # fmt: skip
+_reg8("ctrl_all", "Control (plain reversal): the main's score on every name with |z[k]| >= 1, "
+      "news or not", ev="all")  # fmt: skip
+_reg8("ctrl_hard", "Contrast: the main's score where k had a non-LIST hard corporate (CORP) "
+      "article", ev="hard")  # fmt: skip
+_reg8("vsall", "Main score traded against the market: ungated, every other universe name at 0",
+      vs_all=True)  # fmt: skip
+_reg8("up_vsall", "Up leg only: minus z[k] of SOFTONLY moves with z[k] >= 1, decayed over 5, "
+      "against every other name at 0 (a short of the soft-news spikes)", legs="up",
+      vs_all=True)  # fmt: skip
+_reg8("dn_vsall", "Down leg only: minus z[k] of SOFTONLY moves with z[k] <= -1, decayed over 5, "
+      "against every other name at 0 (a long of the soft-news drops)", legs="dn",
+      vs_all=True)  # fmt: skip
+_reg8("ctrl_nonews_vsall", "Contrast for __vsall: NONEWS moves, |z[k]| >= 1, against every other "
+      "name at 0", ev="nonews", vs_all=True)  # fmt: skip
+_reg8("ctrl_nonews_dn_vsall", "Contrast for __dn_vsall: NONEWS drops (z[k] <= -1), against every "
+      "other name at 0", ev="nonews", legs="dn", vs_all=True)  # fmt: skip
+_reg8("1530", "[1530] entered on the move's day: a non-LIST article known by 15:30 of t, none "
+      "hard or analyst, |z1530[t]| >= 1; -z1530[t] at row t, then -z[t] decayed to t+4 if the "
+      "full close-to-close window of t is SOFTONLY", fn=_nw8_1530)  # fmt: skip
+_reg8("small", "As main in the small half (market-cap rank > 1,000 at the close of k)",
+      small=True)  # fmt: skip
+_reg8("large", "As main in the large half (market-cap rank <= 1,000)", small=False)
+
+
+# ---- batch 2: the two-leg books are flat because soft-news rises continue while soft-news drops
+# revert (event study: -0.06 sigma over k+2..6, -0.10 over k+2..22, two to three times the no-news
+# drops); the down leg on its event-study horizon with its controls, the promotional up leg,
+# post-earnings soft days, sizing
+_reg8("dn_hold21_vsall", "Down leg held flat 21 sessions: minus z[k] of SOFTONLY drops (z[k] <= "
+      "-1) on rows k+1 .. k+21, against every other name at 0 (the drop reverts through k+22)",
+      legs="dn", H=21, shape="hold", vs_all=True)  # fmt: skip
+_reg8("dn_h10_vsall", "Down leg decayed over 10 sessions, against every other name at 0",
+      legs="dn", H=10, vs_all=True)  # fmt: skip
+_reg8("dn_f10_vsall", "As __dn_vsall (decayed over 5) live from 10 event names (the 30-name "
+      "floor leaves the one-leg book live on a fifth of sessions)", legs="dn", vs_all=True,
+      floor=10)  # fmt: skip
+_reg8("ctrl_nonews_dn_hold21_vsall", "Contrast for __dn_hold21_vsall: NONEWS drops (z[k] <= -1), "
+      "held 21, against every other name at 0", ev="nonews", legs="dn", H=21, shape="hold",
+      vs_all=True)  # fmt: skip
+_reg8("ctrl_all_dn_hold21_vsall", "Control for __dn_hold21_vsall: every drop z[k] <= -1, news or "
+      "not, held 21, against every other name at 0", ev="all", legs="dn", H=21, shape="hold",
+      vs_all=True)  # fmt: skip
+_reg8("ctrl_soft_long_hold21_vsall", "Style control for the down leg: +1 on every SOFTONLY name, "
+      "whatever its move, held 21, against every other name at 0 (is it the move or the soft "
+      "coverage?)", zmin=0.0, x="plus", H=21, shape="hold", vs_all=True)  # fmt: skip
+_reg8("strict_dn_hold21_vsall", "__dn_hold21_vsall with no rumour, short-seller, insider, "
+      "hedge-fund or IPO item on k", ev="strict", legs="dn", H=21, shape="hold",
+      vs_all=True)  # fmt: skip
+_reg8("dn_x1530_hold21_vsall", "__dn_hold21_vsall scoring minus (z[k] + z1530[k+1]): soft drops "
+      "keep falling on k+1 (event study), so the further fall to 15:30 of k+1 is bought too",
+      legs="dn", x="x1530", H=21, shape="hold", vs_all=True)  # fmt: skip
+_reg8("anaonly_dn_hold21_vsall", "Variant c on the down leg: ANAONLY drops (z[k] <= -1), held 21, "
+      "against every other name at 0", ev="anaonly", legs="dn", H=21, shape="hold",
+      vs_all=True)  # fmt: skip
+_reg8("promo_up_h10_vsall", "Variant b on the up leg: minus z[k] of PROMO rises (z[k] >= 1; every "
+      "non-LIST article promotional), decayed over 10, against every other name at 0, live from "
+      "10 event names (event study: promotional rises revert over k+2..11)", ev="promo",
+      legs="up", H=10, vs_all=True, floor=10)  # fmt: skip
+_reg8("noern", "As main with no NARROW earnings article on k-1 either (soft days right after "
+      "earnings carry the earnings drift)", noern=True)  # fmt: skip
+_reg8("up_noern_vsall", "__up_vsall with no NARROW earnings article on k-1 (do the soft rises "
+      "that continue follow earnings?)", legs="up", noern=True, vs_all=True)  # fmt: skip
+_reg8("kquiet", "As main with no non-LIST CORP article known by 15:30 of k+1 (no hard story "
+      "arrived after the soft day)", kquiet=True)  # fmt: skip
+_reg8("rank", "As main with the rank transform (the z transform puts the book on the largest "
+      "moves; soft moves of 2-3 sigma continue)", transform="rank")  # fmt: skip
+
+
+def _nw8_att(c: Ctx, w: int = 3, soft_only: bool = False, use_att: bool = True,
+             use_mat: bool = True) -> np.ndarray:  # fmt: skip
+    """Channel version of the old ``dx_attention_no_materiality`` (which used LLM materiality and
+    Wikipedia views): at row t, over the sessions t-w .. t-1 (R-windows, public by 15:30 of t),
+    abn = log(1 + articles) - log(1 + w x their 60-session mean before the window); materiality
+    of a session = 2 for a non-LIST CORP article, 1 for an analyst item, 0 otherwise (soft or no
+    news), its maximum over the window ranked across names (quiet = 0.5 - rank). Names whose
+    industry-adjusted return over the window is positive score -(rank(abn) + 1) x quiet; others 0.
+    ``soft_only``: only names whose window holds a SOFTONLY session (and no CORP or analyst item).
+    ``use_att`` False: the attention rank is replaced by its mean (0); ``use_mat`` False: quiet
+    is replaced by its mean (0.5); both False is the plain "short the risers" control."""
+    u = c.univ
+    n = _d1(_rx(c))
+    base = ops.delay(ops.ts_mean(n, 60, 40), w)
+    abn = (np.log1p(ops.ts_sum(n, w, 1)) - np.log1p(w * base)).astype(np.float32)
+    mat = np.where(_rc(c) >= 1, 2.0, np.where(_c8(c, "ra") >= 1, 1.0, 0.0)).astype(np.float32)
+    mx = ops.ts_max(_d1(mat), w, 1)
+    quiet = np.float32(0.5) - ops.cs_rank(mx, u & np.isfinite(mx))
+    up = ops.ts_sum(_d1(_ar(c)), w, 1) > 0
+    att = ops.cs_rank(abn, u & np.isfinite(abn))
+    a = att if use_att else np.where(np.isfinite(att), np.float32(0.0), np.float32(np.nan))
+    q = quiet if use_mat else np.where(np.isfinite(quiet), np.float32(0.5), np.float32(np.nan))
+    s = np.where(up, -(a + np.float32(1.0)) * q, np.float32(0.0))
+    ok = u & np.isfinite(att) & np.isfinite(quiet)
+    if soft_only:
+        sw = ops.ts_sum(_d1(_nw8_ev(c, "soft")).astype(np.float32), w, 1) >= 1
+        s = np.where(sw & (mx == 0), s, np.float32(0.0))
+    return np.where(ok, s, np.float32(np.nan)).astype(np.float32)
+
+
+# ---- batch 3: soft-only moves revert less than no-news moves; the event study puts the reversal
+# of "written about, nothing hard" days in LIST-only days (movers lists and wraps; -0.15 sigma over
+# k+2..22) and in soft days on ordinary volume, and in 2020-21 for both; the channel version of
+# the old LLM idea
+_reg8("listonly", "Minus z[k] where the only coverage of k was a LIST article (a movers list, "
+      "a wrap or a 6+ ticker item), |z[k]| >= 1, decayed over k+1 .. k+5, gated",
+      ev="listonly")  # fmt: skip
+_reg8("listonly_hold21_vsall", "Minus z[k] of LIST-only moves (|z[k]| >= 1) held flat 21 "
+      "sessions, against every other name at 0 (event study: reverts through k+22)",
+      ev="listonly", H=21, shape="hold", vs_all=True)  # fmt: skip
+_reg8("softlist", "Minus z[k] where k was SOFTONLY or LIST-only (written about, nothing hard or "
+      "analyst), |z[k]| >= 1, decayed over k+1 .. k+5, gated", ev="softlist")  # fmt: skip
+_reg8("softlist_hold21_vsall", "As __softlist held flat 21 sessions, against every other name "
+      "at 0", ev="softlist", H=21, shape="hold", vs_all=True)  # fmt: skip
+_reg8("ctrl_nonews_hold21_vsall", "Control for the hold-21 books: NONEWS moves (|z[k]| >= 1) "
+      "held 21, against every other name at 0", ev="nonews", H=21, shape="hold",
+      vs_all=True)  # fmt: skip
+_reg8("ctrl_all_hold21_vsall", "Control for the hold-21 books: every move with |z[k]| >= 1, "
+      "news or not, held 21, against every other name at 0", ev="all", H=21, shape="hold",
+      vs_all=True)  # fmt: skip
+_reg8("lowav", "As main on soft days with ordinary volume: dollar volume of k below 1.5x its "
+      "63-session mean (event study: heavy-volume soft days continue)", av=(0.0, 1.5))  # fmt: skip
+_reg8("up_f10_vsall", "__up_vsall live from 10 event names (read the soft-rise leg on most "
+      "sessions; a negative result means soft rises continue)", legs="up", vs_all=True,
+      floor=10)  # fmt: skip
+_reg8("att", "Channel version of dx_attention_no_materiality over 3 sessions: after a positive "
+      "industry-adjusted 3-session return, minus (rank of abnormal article count + 1) x (0.5 - "
+      "rank of the highest channel materiality: 2 CORP, 1 analyst, 0 soft or none); 0 for other "
+      "names", fn=_nw8_att, transform="rank")  # fmt: skip
+_reg8("att_soft", "As __att, only names whose 3 sessions hold a SOFTONLY day and no CORP or "
+      "analyst item (others 0)", fn=_nw8_att, soft_only=True, transform="rank")  # fmt: skip
+
+
+# ---- batch 4: __att earns at h0 but correlates 0.85 with 5-day reversal; which part carries it
+# (attention, channel materiality, or plain reversal of the 3-session risers) and its window
+_reg8("att_w2", "As __att over 2 sessions", fn=_nw8_att, w=2, transform="rank")
+_reg8("att_w6", "As __att over 6 sessions", fn=_nw8_att, w=6, transform="rank")
+_reg8("att_nomat", "As __att without the channel materiality (quiet fixed at its mean): "
+      "attention only", fn=_nw8_att, use_mat=False, transform="rank")  # fmt: skip
+_reg8("att_noatt", "As __att without the attention rank (fixed at its mean): channel "
+      "materiality only", fn=_nw8_att, use_att=False, transform="rank")  # fmt: skip
+_reg8("ctrl_att_up", "Control for __att: -1 on every name with a positive industry-adjusted "
+      "3-session return, 0 otherwise (plain short of the risers, no news input)", fn=_nw8_att,
+      use_att=False, use_mat=False, transform="rank")  # fmt: skip
