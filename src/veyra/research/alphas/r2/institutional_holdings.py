@@ -1366,3 +1366,573 @@ for _suf, _kw, _tr, _desc in _OW23_VARIANTS:
     alpha(_N23 + _suf, FAMILY, "OW23", _D23 + _desc, horizon="1-3m", transform=_tr)(
         _ow23(_ow1_key(_kw), **_kw)
     )
+
+
+# =========================================================================================
+# OW38 · cost_basis_overhang
+# =========================================================================================
+# Holders sitting on gains sell too readily and holders sitting on losses hold on, so prices
+# under-react (Frazzini 2006). The holders' cost basis is rebuilt from their 13F share
+# histories. Report: docs/alpha_research/reports/institutional_holdings/OW38.md.
+#
+# Per filer f with 10-500 positions (ACT) in its first full report for quarter q_j (OW1's
+# report selection, S1-S2) and each panel stock it holds there:
+# - share history: split-adjusted shares in that filer's first full reports for q_{j-M+1} ..
+#   q_j, using only reports known by k(f, q_j) (a late filing is not used early) and only
+#   quarters where the filer had at most 500 positions; a missing quarter (a gap) restarts
+#   the history after it;
+# - average cost (catalogue): shares added in quarter m cost the stock's mean split-adjusted
+#   close over m; a cut keeps the cost per share; a re-entry after an exit restarts. The
+#   oldest quarter of the window counts as bought in that quarter (decision 12: a cost basis
+#   may not reach back more than 4 years). FIFO cost (Frazzini's choice): sales remove the
+#   oldest lots first.
+# - RP_i(t) = sum_f sh_fi cost_fi / sum_f sh_fi over the live filer-quarters (ROLL: from
+#   k(f, q) until any later report of the filer is known, at most 200 days after q; SNAP: from
+#   S(q) to S(q+1)). CGO_i(t) = 1 - RP_i(t) / P_i(t-1), clipped to [-2, 1], P the
+#   split-adjusted close (price only, no dividends).
+# Look-back: M <= 13 quarters. The oldest price read is the start of q_{j-12}, 13 quarters
+# before q_j's end, and a filer-quarter is used at most 200 days after q_j: about 1,390
+# calendar days (about 960 sessions), inside the 1,008-session cap. The momentum control
+# reads 253 sessions; PR46's turnover-weighted CGO 828.
+
+_OW38_NMAX = 500  # positions: ACT upper bound; history quarters above it count as gaps
+_OW38_MS = (4, 8, 13)  # cost windows in quarters (13 is the most decision 12 allows)
+_OW38_KEY = 8192  # position key = filer * _OW38_KEY + panel column
+_OW38_MEMO: dict[tuple, _Ow38Base] = {}
+
+
+@dataclass
+class _Ow38Base:
+    """Per report quarter j (``qs[j]``):
+
+    - ``fil[j]``: ACT filers of quarter j with a panel position: filer, j, ``a`` (row of
+      k(f, q_j)), ``e`` (ROLL end: the first row any later report of the filer is known, or
+      200 days after q_j), npos, mf, hf;
+    - ``pos[j]``: their positions: ``fi`` (row in ``fil[j]``), ``col``, ``s`` (shares in
+      index units: shares x exp(-cumulative log split) at q_j) and the costs per index unit
+      ``avg4``, ``avg8``, ``avg13`` (average cost over M quarters), ``fifo13``, plus ``new4``:
+      the share of the position bought in the last 4 quarters (FIFO lots);
+    - ``pq[j]`` (N,) the split-adjusted close at q_j's end (last close within the quarter);
+    - ``snap_row[j]``: row of S(q_j) (T when after the panel)."""
+
+    qs: list[date]
+    fil: list
+    pos: list
+    pq: list
+    snap_row: np.ndarray
+
+
+def _ow38_base(p, c: Ctx) -> _Ow38Base:
+    dates = p.dates.astype("datetime64[D]")
+    last = min(LAST_KNOWN, dates[-1].astype(object))
+    key = (id(p.ret), id(p.close), p.T, p.N, str(p.dates[0]), str(p.dates[-1]), last)
+    if key in _OW38_MEMO:
+        return _OW38_MEMO[key]
+    _OW38_MEMO.clear()
+    qs = _ow1_quarter_ends(last)
+    col = {s: i for i, s in enumerate(p.ids)}
+    T, N = p.T, p.N
+    MX = max(_OW38_MS)
+    qrow = np.searchsorted(dates, np.array(qs, dtype="datetime64[D]"), side="right") - 1
+    snaps = [_ow1_snapshot(q) for q in qs]
+    snap_row = np.searchsorted(dates, np.array(snaps, dtype="datetime64[D]"), side="left")
+    snap_row = np.where(np.array(snaps, dtype="datetime64[D]") <= dates[-1], snap_row, T)
+    age_end = np.searchsorted(dates, np.array(
+        [q + timedelta(days=_OW1_MAX_AGE + 1) for q in qs], dtype="datetime64[D]"),
+        side="left")  # fmt: skip
+
+    # split-adjusted closes (index units): quarter means and quarter-end values
+    spl = np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0).astype(np.float64)
+    lspl = np.cumsum(np.log(spl), axis=0)
+    del spl
+    cm, pq, lsq = [], [], []
+    nan = np.full(N, np.nan)
+    for j in range(len(qs)):
+        r1 = int(qrow[j]) + 1
+        r0 = int(qrow[j - 1]) + 1 if j else 0
+        if r1 <= 0 or r1 <= r0:
+            cm.append(nan)
+            pq.append(nan)
+            lsq.append(np.zeros(N))
+            continue
+        ap = np.asarray(p.close[r0:r1], dtype=np.float64) * np.exp(lspl[r0:r1])
+        ok = np.isfinite(ap) & (ap > 0)
+        n = ok.sum(axis=0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            cm.append(np.where(n > 0, np.where(ok, ap, 0.0).sum(axis=0) / n, np.nan))
+        lastok = np.where(ok.any(axis=0), ok.shape[0] - 1 - np.argmax(ok[::-1], axis=0), 0)
+        pq.append(np.where(n > 0, ap[lastok, np.arange(N)], np.nan))
+        lsq.append(lspl[r1 - 1].copy())
+    del lspl
+    adv = _ow23_adv(last)
+
+    store: dict[int, tuple] = {}  # quarter m -> (sorted keys, shares, sorted filers, known)
+    metas, fils, poss = [], [], []
+    for j, q in enumerate(qs):
+        rows = _ow23_rows(q, last)
+        st = rows.group_by("filer").agg(
+            pl.len().alias("npos"), pl.col("known").first(), pl.col("accession").first()
+        )
+        metas.append(st.select("filer", pl.lit(j).cast(pl.Int64).alias("j"), "known"))
+        small = st.filter(pl.col("npos") <= _OW38_NMAX)
+        rows = (
+            rows.join(small.select("filer"), on="filer", how="semi")
+            .with_columns(
+                pl.col("sid").replace_strict(col, default=-1, return_dtype=pl.Int64).alias("col")
+            )
+            .filter(pl.col("col") >= 0)
+        )
+        if qrow[j] < 0:
+            store[j] = None
+            fils.append(None)
+            poss.append(None)
+            continue
+        cc = rows["col"].to_numpy()
+        k = rows["filer"].to_numpy() * _OW38_KEY + cc
+        s = rows["shares"].to_numpy() * np.exp(-lsq[j][cc])
+        o = np.argsort(k)
+        sf = small.sort("filer")
+        kd = sf["known"].to_numpy().astype("datetime64[D]")
+        store[j] = (k[o], s[o], sf["filer"].to_numpy(), kd)
+        store.pop(j - MX, None)
+
+        # ACT filers of quarter j with a panel position, and their positions
+        fj = (
+            sf.filter(pl.col("npos") >= _OW1_ACT[0])
+            .join(rows.select("filer").unique(), on="filer", how="semi")
+            .join(adv, on="accession", how="left")
+            .with_columns(
+                pl.col("hf").fill_null(False),
+                pl.col("mf").fill_null(False),
+                pl.lit(j).cast(pl.Int64).alias("j"),
+            )  # fmt: skip
+            .drop("accession")
+            .sort("filer")
+        )
+        ff = fj["filer"].to_numpy()
+        kj = fj["known"].to_numpy().astype("datetime64[D]")
+        pk = store[j][0]
+        pfil = pk // _OW38_KEY
+        sel = np.isin(pfil, ff)
+        pk, ps = pk[sel], store[j][1][sel]
+        fi = np.searchsorted(ff, pk // _OW38_KEY)
+        pc = (pk % _OW38_KEY).astype(np.int64)
+        P = pk.size
+        # history: shares at m = j-MX+1 .. j and each filer's run start (first quarter after
+        # the latest quarter without a report known by k(f, q_j))
+        H = np.zeros((P, MX))
+        m0f = np.full(ff.size, j - MX + 1, dtype=np.int64)
+        for i in range(MX):
+            m = j - MX + 1 + i
+            if m == j:
+                H[:, i] = ps
+                continue
+            sm = store.get(m)
+            if m < 0 or sm is None:
+                m0f = np.maximum(m0f, m + 1)
+                continue
+            keys, sh, sfil, skn = sm
+            if sfil.size == 0:
+                m0f = np.maximum(m0f, m + 1)
+                continue
+            x = np.minimum(np.searchsorted(sfil, ff), sfil.size - 1)
+            has = (sfil[x] == ff) & (skn[x] <= kj)  # report for m known by k(f, q_j)
+            m0f = np.where(has, m0f, np.maximum(m0f, m + 1))
+            y = np.minimum(np.searchsorted(keys, pk), keys.size - 1)
+            H[:, i] = np.where(keys[y] == pk, sh[y], 0.0)
+        m0 = m0f[fi]
+        cq = np.stack([cm[j - MX + 1 + i][pc] if j - MX + 1 + i >= 0 else np.full(P, np.nan)
+                       for i in range(MX)], axis=1)  # fmt: skip
+        it = np.int16 if max(ff.size, N) < 32767 else np.int32  # memory: 20M positions
+        out = {"fi": fi.astype(it), "col": pc.astype(it),
+               "s": ps.astype(np.float32)}  # fmt: skip
+        # lots: shares added in quarter k (the run's first quarter: all its shares); average
+        # cost keeps a lot's share of the position through cuts, so its weight at q_j is
+        # lot_k x prod_{m > k} rho_m, rho_m = s_m / s_{m-1} on a cut (0 on an exit), else 1
+        Hp = np.concatenate([np.zeros((P, 1)), H[:, :-1]], axis=1)
+        inc = np.maximum(H - Hp, 0.0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            rho = np.where(Hp > H, H / np.where(Hp > 0, Hp, 1.0), 1.0)
+        R = np.ones((P, MX))
+        R[:, :-1] = np.cumprod(rho[:, :0:-1], axis=1)[:, ::-1]
+        kk = np.arange(MX)[None, :]
+        for Mq in _OW38_MS:
+            k0 = (np.maximum(m0, j - Mq + 1) - (j - MX + 1))[:, None]
+            w = np.where(kk == k0, H, np.where(kk > k0, inc, 0.0)) * R
+            with np.errstate(invalid="ignore", divide="ignore"):
+                out[f"avg{Mq}"] = (np.where(w > 0, w * cq, 0.0).sum(axis=1) / ps).astype(
+                    np.float32)  # fmt: skip
+        # FIFO lots over the full window: sales remove the oldest lots first
+        k0 = (np.maximum(m0, j - MX + 1) - (j - MX + 1))[:, None]
+        lot = np.where(kk == k0, H, np.where(kk > k0, inc, 0.0))
+        sold = np.where(kk > k0, np.maximum(Hp - H, 0.0), 0.0).sum(axis=1)
+        rem = np.clip(np.cumsum(lot, axis=1) - sold[:, None], 0.0, lot)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out["fifo13"] = (np.where(rem > 0, rem * cq, 0.0).sum(axis=1) / ps).astype(
+                np.float32)  # fmt: skip
+            out["new4"] = (rem[:, -4:].sum(axis=1) / ps).astype(np.float32)
+        fils.append(fj.select("filer", "j", "known", "npos", "mf", "hf"))
+        poss.append(out)
+
+    meta = pl.concat(metas).with_columns(
+        pl.col("known")
+        .map_batches(lambda s: pl.Series(np.searchsorted(dates, s.to_numpy().astype(
+            "datetime64[D]"), side="left")), return_dtype=pl.Int64)
+        .alias("a")
+    )  # fmt: skip
+    nxt = (
+        meta.sort("filer", "j")
+        .with_columns(
+            pl.col("a")
+            .reverse()
+            .cum_min()
+            .reverse()
+            .shift(-1)
+            .over("filer")
+            .fill_null(T)
+            .alias("a_next")
+        )  # fmt: skip
+        .select("filer", "j", "a", "a_next")
+    )
+    for j, f in enumerate(fils):
+        if f is None:
+            continue
+        f = f.join(nxt, on=["filer", "j"], how="left").sort("filer")
+        e = np.minimum(f["a_next"].to_numpy(), age_end[j])
+        fils[j] = f.with_columns(pl.Series("e", np.minimum(e, T))).drop("a_next", "known")
+    base = _Ow38Base(qs, fils, poss, pq, snap_row)
+    _OW38_MEMO[key] = base
+    return base
+
+
+def _ow38_agg(p, c: Ctx, *, cost: str = "avg13", grp: str = "act", clock: str = "roll",
+              meas: str = "rp", minh: int = 1) -> np.ndarray:  # fmt: skip
+    """Share-weighted mean over the live filer-quarters of a per-position value, (T, N)
+    float64, NaN where no filer is live. ``meas`` "rp": the cost per index unit (RP);
+    "qend": the gain at the quarter-end close, 1 - cost / P(q); "new": the share of the
+    position bought in the last 4 quarters; "sh": the summed shares (index units), not a
+    mean. ``grp``: "act" (10-500 positions), "mf" / "hf" (ADV types within ACT), "conc"
+    (10-60 positions). ``minh``: at least this many live holders."""
+    b = _ow38_base(p, c)
+    T, N = p.T, p.N
+    num = np.zeros((T + 1, N))
+    den = np.zeros((T + 1, N))
+    cnt = np.zeros((T + 1, N), dtype=np.float32)
+    for j, f in enumerate(b.fil):
+        if f is None or f.height == 0:
+            continue
+        ps = b.pos[j]
+        g = {"act": np.ones(f.height, dtype=bool), "mf": f["mf"].to_numpy(),
+             "hf": f["hf"].to_numpy(), "conc": f["npos"].to_numpy() <= 60}[grp]  # fmt: skip
+        if clock == "roll":
+            a, e = f["a"].to_numpy(), f["e"].to_numpy()
+        else:
+            a = np.where(f["a"].to_numpy() <= b.snap_row[j], b.snap_row[j], T)
+            e = np.full(f.height, b.snap_row[j + 1] if j + 1 < len(b.qs) else T)
+        a, e = np.minimum(a, T), np.minimum(e, T)
+        fi, cc = ps["fi"].astype(np.int64), ps["col"].astype(np.int64)
+        s = ps["s"].astype(np.float64)
+        x = ps[cost].astype(np.float64) if meas != "new" else ps["new4"].astype(np.float64)
+        if meas == "qend":
+            with np.errstate(invalid="ignore", divide="ignore"):
+                x = 1.0 - x / b.pq[j][cc]
+        elif meas == "sh":
+            x = np.ones_like(s)
+        keep = g[fi] & (a[fi] < e[fi]) & np.isfinite(x) & np.isfinite(s) & (s > 0)
+        if not keep.any():
+            continue
+        fi, cc, s, x = fi[keep], cc[keep], s[keep], x[keep]
+        ra, re_ = a[fi], e[fi]
+        r0, r1 = int(ra.min()), int(re_.max()) + 1
+        nb = (r1 - r0) * N
+        ia, ie = (ra - r0) * N + cc, (re_ - r0) * N + cc
+        for arr, w in ((num, s * x), (den, s), (cnt, None)):
+            d = np.bincount(ia, weights=w, minlength=nb) - np.bincount(ie, weights=w, minlength=nb)
+            arr[r0:r1] += d.reshape(r1 - r0, N).astype(arr.dtype)
+    np.cumsum(num, axis=0, out=num)
+    np.cumsum(den, axis=0, out=den)
+    np.cumsum(cnt, axis=0, out=cnt)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if meas == "sh":
+            out = np.where(cnt[:T] > 0.5, den[:T], np.nan)
+        else:
+            out = np.where((cnt[:T] >= minh - 0.5) & (cnt[:T] > 0.5) & (den[:T] > 0),
+                           num[:T] / den[:T], np.nan)  # fmt: skip
+    return out
+
+
+def _ow38_ap(p, c: Ctx) -> np.ndarray:
+    """Split-adjusted close in index units (close x exp(cumulative log split)), carried at
+    most 5 sessions over missing bars; row s uses rows <= s."""
+
+    def f():
+        spl = np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0).astype(np.float64)
+        ap = np.asarray(p.close, dtype=np.float64) * np.exp(np.cumsum(np.log(spl), axis=0))
+        from veyra.research import ops
+
+        return ops.ffill(np.where(ap > 0, ap, np.nan), 5)
+
+    return c.get("r2ow38_ap", f, double=True)
+
+
+def _ow38_cgo(p, c: Ctx, lag: int = 1, **kw) -> np.ndarray:
+    """CGO_i(t) = 1 - RP_i(t) / P_i(t-lag), clipped to [-2, 1]; for ``meas`` "qend" the
+    share-weighted gain at each filer's quarter-end close (no price after the quarter)."""
+    from veyra.research import ops
+
+    k = _ow1_key(kw) + (f"_lag{lag}" if lag != 1 else "")
+
+    def f():
+        rp = _ow38_agg(p, c, **kw)
+        if kw.get("meas") == "qend":
+            return np.clip(rp, -2.0, 1.0)
+        if kw.get("meas") == "new":  # not a gain: the share bought in the last 4 quarters
+            return rp
+        P1 = ops.delay(_ow38_ap(p, c), lag)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip(1.0 - rp / P1, -2.0, 1.0)
+
+    return c.get(f"r2ow38_cgo_{k}", f)
+
+
+def _ow38_rets(p, c: Ctx) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """mom (12-1: log total return t-253 .. t-22), r21 (t-22 .. t-1) and the sector-relative
+    21-session return ar21 (sum of S6 ``ar`` over t-21 .. t-1), all through t-1."""
+    from veyra.research import ops
+
+    def f_mom():
+        lp = np.asarray(p.logp, dtype=np.float64)
+        return ops.delay(lp, 22) - ops.delay(lp, 253)
+
+    def f_r21():
+        lp = np.asarray(p.logp, dtype=np.float64)
+        return ops.delay(lp, 1) - ops.delay(lp, 22)
+
+    def f_ar21():
+        ar = _ow1_sector_rel(p, c)
+        cs = np.cumsum(np.nan_to_num(ar), axis=0)
+        n = np.cumsum(np.isfinite(ar), axis=0, dtype=np.float64)
+        s21 = cs - ops.delay(cs, 21)
+        n21 = n - ops.delay(n, 21)
+        return ops.delay(np.where(n21 >= 15, s21, np.nan), 1)
+
+    return (c.get("r2ow38_mom", f_mom), c.get("r2ow38_r21", f_r21),
+            c.get("r2ow38_ar21", f_ar21))  # fmt: skip
+
+
+def _ow38_longrets(p, c: Ctx) -> tuple[np.ndarray, np.ndarray]:
+    """Long price-path measures through t-1: lt, the log total return t-756 .. t-253 (the
+    evaluator's ``ltrev`` exposure, one session later), and ma, 1 - the mean total-return
+    index over t-756 .. t-1 (at least 504 values) / its value at t-1: a price-only analogue of
+    a 3-year cost basis."""
+    from veyra.research import ops
+
+    def f_lt():
+        lp = np.asarray(p.logp, dtype=np.float64)
+        return ops.delay(lp, 253) - ops.delay(lp, 756)
+
+    def f_ma():
+        lp = np.asarray(p.logp, dtype=np.float64)
+        m = ops.ts_mean(np.exp(lp), 756, 504)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return ops.delay(1.0 - m / np.exp(lp), 1)
+
+    return c.get("r2ow38_lt", f_lt), c.get("r2ow38_ma", f_ma)
+
+
+def _ow38_lay(p, c: Ctx, *, cost: str = "avg13", grp: str = "act", clock: str = "roll",
+              meas: str = "rp", minh: int = 1, ctrl: str = "mom", form: str = "z",
+              lag: int = 1) -> np.ndarray:  # fmt: skip
+    """The OW38 score. zc = z(CGO) over the universe (clipped at 3), residualised by
+    ``ctrl``: "mom" on 12-1 momentum (catalogue), "none", "xpx" on momentum, the 21-session
+    return and PR46's turnover-weighted price CGO (the institutional part only). ``form``:
+    "z" zc; "news" zc where its sign matches the sign of the sector-relative 21-session return,
+    else 0 (catalogue e); "inter" the demeaned product zc x z(ar21); "loss" min(zc, 0);
+    "gain" max(zc, 0); "io" z(IO x CGO) with IO the ACT holders' share of the company;
+    "dz" zc minus zc 63 sessions earlier. ``ctrl`` "xr21": on momentum and the 21-session
+    return only; "xlt" as "xpx" plus the return t-756 .. t-253 and the 756-session
+    mean-price ratio (``_ow38_longrets``); "xltn" as "xlt" plus the share of the holdings
+    bought in the last 4 quarters. ``lag``: CGO against the close of t - lag (22:
+    without the last month)."""
+    from veyra.research import ops
+
+    univ = c.univ
+    agg = {"cost": cost, "grp": grp, "clock": clock, "meas": meas, "minh": minh}
+    cgo = _ow38_cgo(p, c, lag=lag, **agg)
+    mom, r21, ar21 = _ow38_rets(p, c)
+    if form == "io":
+        P1 = ops.delay(_ow38_ap(p, c), 1)
+        mc1 = ops.delay(ops.ffill(np.asarray(c.fund("mcap"), dtype=np.float64), 70), 1)
+        sh = _ow38_agg(p, c, cost=cost, grp=grp, clock=clock, meas="sh")
+        with np.errstate(invalid="ignore", divide="ignore"):
+            io = np.clip(np.where(mc1 > 0, sh * P1 / mc1, np.nan), 0.0, 1.5)
+        cgo = np.where(np.isfinite(io), cgo * io, np.nan)
+    x = np.where(univ, cgo, np.nan).astype(np.float32)
+    zc = ops.cs_zscore(x, univ, clip=3.0)
+    if ctrl == "mom":
+        zc = ops.cs_neutralize(zc, [mom], univ)
+    elif ctrl == "xpx":
+        from veyra.research.alphas.r2.px_risk import _pr46_cgo
+
+        pxc = ops.delay(_pr46_cgo(p, c), 1)
+        zc = ops.cs_neutralize(zc, [mom, r21, pxc], univ)
+    elif ctrl == "xr21":
+        zc = ops.cs_neutralize(zc, [mom, r21], univ)
+    elif ctrl in ("xlt", "xltn"):  # every price-path control: also 3-year return, MA ratio
+        from veyra.research.alphas.r2.px_risk import _pr46_cgo
+
+        ex = [mom, r21, ops.delay(_pr46_cgo(p, c), 1), *_ow38_longrets(p, c)]
+        if ctrl == "xltn":  # and the share of the holdings bought in the last 4 quarters
+            ex.append(_ow38_cgo(p, c, **{**agg, "meas": "new"}))
+        zc = ops.cs_neutralize(zc, ex, univ)
+    if form == "news":
+        ok = np.isfinite(ar21) & np.isfinite(zc)
+        zc = np.where(ok, np.where(np.sign(zc) == np.sign(ar21), zc, 0.0), np.nan)
+    elif form == "inter":
+        za = ops.cs_zscore(np.where(univ, ar21, np.nan), univ, clip=3.0)
+        zc = ops.cs_demean(zc * za, univ)
+    elif form == "loss":
+        zc = np.minimum(zc, 0.0)
+    elif form == "gain":
+        zc = np.maximum(zc, 0.0)
+    elif form == "dz":
+        zc = zc - ops.delay(zc, 63)
+    return np.where(univ, zc, np.nan).astype(np.float32)
+
+
+_N38 = "r2_ow38_cost_basis_overhang"
+_D38 = ("Institutional capital-gains overhang: ACT 13F filers' (10-500 positions) average cost "
+        "rebuilt from quarterly share changes (13 quarters), share-weighted RP, CGO = 1 - RP / P")  # fmt: skip
+
+
+def _ow38(key: str, **kw):
+    def f(p, c):
+        return c.get(f"r2ow38_{key}", lambda: _ow38_lay(p, c, **kw))
+
+    return f
+
+
+_OW38_VARIANTS = [
+    # suffix, kwargs, transform, description
+    ("", {}, "z", "; resid(z(CGO) | 12-1 momentum), ROLL (catalogue a)"),
+    ("__raw", {"ctrl": "none"}, "z", "; raw z(CGO), no momentum control (variant b)"),
+    ("__fifo", {"cost": "fifo13"}, "z", "; first-in-first-out cost (variant c, Frazzini)"),
+    ("__mf", {"grp": "mf"}, "z", "; mutual-fund advisers (ADV) only (variant d)"),
+    (
+        "__news",
+        {"form": "news"},
+        "z",
+        "; zc where its sign matches the 21-session news (variant e)",
+    ),
+    ("__inter", {"form": "inter"}, "z", "; demeaned zc x z(sector-relative 21-session return)"),
+    ("__xpx", {"ctrl": "xpx"}, "z", "; resid on momentum, 21-session return and price CGO (PR46)"),
+    ("__qend", {"meas": "qend"}, "z", "; gain at each filer's quarter-end close (no later price)"),
+    ("__m8", {"cost": "avg8"}, "z", "; cost window 8 quarters"),
+    ("__m4", {"cost": "avg4"}, "z", "; cost window 4 quarters"),
+    ("__snap", {"clock": "snap"}, "z", "; SNAP clock: S(q) to S(q+1)"),
+    (
+        "__io",
+        {"form": "io"},
+        "z",
+        "; z(IO x CGO): overhang weighted by the ACT share of the company",
+    ),
+    ("__loss", {"form": "loss"}, "z", "; loss side only: min(zc, 0)"),
+    ("__gain", {"form": "gain"}, "z", "; gain side only: max(zc, 0)"),
+    ("__rank", {}, "rank", "; rank transform"),
+    # round 2, after the diagnosis: with P(t-1) the CGO is mostly the last month's return (P&L
+    # correlation -0.69 with 1-month reversal, +0.77 with the price CGO at h0; h0 -0.12 against
+    # 0.81 at h60). Without it (resid on 21-session return and price CGO, or the gain at the
+    # quarter-end close) h0 is 0.86 / 0.63. Which control matters, and the plateau around it
+    ("__xr21", {"ctrl": "xr21"}, "z", "; resid on momentum and the 21-session return only"),
+    ("__p22", {"lag": 22}, "z", "; CGO against the close of t-22 (without the last month)"),
+    ("__p22_xpx", {"lag": 22, "ctrl": "xpx"}, "z", "; CGO at t-22, resid as __xpx"),
+    ("__qend_xpx", {"meas": "qend", "ctrl": "xpx"}, "z", "; quarter-end gain, resid as __xpx"),
+    ("__xpx_fifo", {"cost": "fifo13", "ctrl": "xpx"}, "z", "; __xpx with FIFO cost"),
+    ("__xpx_m8", {"cost": "avg8", "ctrl": "xpx"}, "z", "; __xpx, cost window 8 quarters"),
+    ("__xpx_m4", {"cost": "avg4", "ctrl": "xpx"}, "z", "; __xpx, cost window 4 quarters"),
+    ("__xpx_mf", {"grp": "mf", "ctrl": "xpx"}, "z", "; __xpx, mutual-fund advisers only"),
+    ("__xpx_hf", {"grp": "hf", "ctrl": "xpx"}, "z", "; __xpx, hedge-fund advisers only"),
+    ("__xpx_conc", {"grp": "conc", "ctrl": "xpx"}, "z", "; __xpx, filers with 10-60 positions"),
+    ("__xpx_minh3", {"minh": 3, "ctrl": "xpx"}, "z", "; __xpx, at least 3 live holders"),
+    ("__xpx_gain", {"form": "gain", "ctrl": "xpx"}, "z", "; __xpx, gain side only"),
+    ("__xpx_loss", {"form": "loss", "ctrl": "xpx"}, "z", "; __xpx, loss side only"),
+    ("__xpx_news", {"form": "news", "ctrl": "xpx"}, "z", "; __xpx where its sign matches news"),
+    ("__xpx_io", {"form": "io", "ctrl": "xpx"}, "z", "; z(IO x CGO), resid as __xpx"),
+    ("__xpx_rank", {"ctrl": "xpx"}, "rank", "; __xpx, rank transform"),
+]
+
+for _suf, _kw, _tr, _desc in _OW38_VARIANTS:
+    alpha(_N38 + _suf, FAMILY, "OW38", _D38 + _desc, horizon="1-3m", transform=_tr)(
+        _ow38(_ow1_key(_kw), **_kw)
+    )
+
+
+_OW38_VARIANTS_R3 = [
+    # round 3: the __xpx family's score correlates +0.65 with the 3-year return t-756 .. t-253
+    # (the evaluator's ltrev exposure). Is the 13F cost basis more than long-run momentum?
+    (
+        "__xlt",
+        {"ctrl": "xlt"},
+        "z",
+        "; resid on every price path: as __xpx plus the return "
+        "t-756 .. t-253 and the 756-session mean-price ratio",
+    ),
+    ("__p22_xlt", {"lag": 22, "ctrl": "xlt"}, "z", "; CGO at t-22, resid as __xlt"),
+    ("__xlt_io", {"form": "io", "ctrl": "xlt"}, "z", "; z(IO x CGO), resid as __xlt"),
+    ("__xlt_fifo", {"cost": "fifo13", "ctrl": "xlt"}, "z", "; __xlt with FIFO cost"),
+]
+for _suf, _kw, _tr, _desc in _OW38_VARIANTS_R3:
+    alpha(_N38 + _suf, FAMILY, "OW38", _D38 + _desc, horizon="1-3m", transform=_tr)(
+        _ow38(_ow1_key(_kw), **_kw)
+    )
+
+
+@alpha(_N38 + "__lt_ctrl", FAMILY, "OW38", "Control for OW38: z of the log total return "
+       "t-756 .. t-253 (the 3-year return before the last year)", horizon="1-3m", transform="z")  # fmt: skip
+def _ow38_lt_ctrl(p, c):
+    from veyra.research import ops
+
+    lt = _ow38_longrets(p, c)[0]
+    return ops.cs_zscore(np.where(c.univ, lt, np.nan).astype(np.float32), c.univ, clip=3.0)
+
+
+@alpha(_N38 + "__ma_ctrl", FAMILY, "OW38", "Control for OW38: z of 1 - the 756-session mean "
+       "total-return index / its value at t-1 (price-only 3-year cost basis)", horizon="1-3m",
+       transform="z")  # fmt: skip
+def _ow38_ma_ctrl(p, c):
+    from veyra.research import ops
+
+    ma = _ow38_longrets(p, c)[1]
+    return ops.cs_zscore(np.where(c.univ, ma, np.nan).astype(np.float32), c.univ, clip=3.0)
+
+
+_OW38_VARIANTS_R4 = [
+    # round 4: after every price-path control the score is stronger (1.28 / 1.12 at h0), its
+    # P&L uncorrelated with the controls. What is left is when the institutions bought (their
+    # cost against the price path). Is it recent accumulation (flow)? Plateau and splits
+    (
+        "__new_ctrl",
+        {"meas": "new", "ctrl": "none"},
+        "z",
+        "; control: z(share of the ACT holdings bought in the last 4 quarters), not a gain",
+    ),
+    (
+        "__xltn",
+        {"ctrl": "xltn"},
+        "z",
+        "; as __xlt, also resid on the share bought in the last 4 quarters",
+    ),
+    ("__xlt_m8", {"cost": "avg8", "ctrl": "xlt"}, "z", "; __xlt, cost window 8 quarters"),
+    ("__xlt_m4", {"cost": "avg4", "ctrl": "xlt"}, "z", "; __xlt, cost window 4 quarters"),
+    ("__xlt_mf", {"grp": "mf", "ctrl": "xlt"}, "z", "; __xlt, mutual-fund advisers only"),
+    ("__xlt_hf", {"grp": "hf", "ctrl": "xlt"}, "z", "; __xlt, hedge-fund advisers only"),
+    ("__xlt_rank", {"ctrl": "xlt"}, "rank", "; __xlt, rank transform"),
+    ("__xlt_gain", {"form": "gain", "ctrl": "xlt"}, "z", "; __xlt, gain side only"),
+    ("__xlt_loss", {"form": "loss", "ctrl": "xlt"}, "z", "; __xlt, loss side only"),
+    ("__qend_xlt", {"meas": "qend", "ctrl": "xlt"}, "z", "; quarter-end gain, resid as __xlt"),
+    ("__xlt_news", {"form": "news", "ctrl": "xlt"}, "z", "; __xlt where its sign matches news"),
+]
+for _suf, _kw, _tr, _desc in _OW38_VARIANTS_R4:
+    alpha(_N38 + _suf, FAMILY, "OW38", _D38 + _desc, horizon="1-3m", transform=_tr)(
+        _ow38(_ow1_key(_kw), **_kw)
+    )
