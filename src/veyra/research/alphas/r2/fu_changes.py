@@ -2650,3 +2650,499 @@ def fc10_ctrl_cfo_fb_h2_n50(p, c):
 @_fc10("__ctrl_sue_fb_h2_n50", "Control on the __fcf_h2_n50 book: the latest EPS SUE")
 def fc10_ctrl_sue_fb_h2_n50(p, c):
     return _fc10_on_book(p, c, c.fund("eps_sue"), "d_fcf_sur")
+
+
+# =========================================================================== FC12 expected_sue_next
+# FC12 ``expected_sue_next``: seasonal earnings changes are positively autocorrelated at lags one
+# to three and negatively at lag four (Bernard and Thomas 1990). Prices behave as if the next
+# change were unpredictable, so the predictable part is earned around the next release.
+# Report: docs/alpha_research/reports/fu_changes/FC12.md.
+#
+# Per company x quarter q (rows where the quarter's ``eps_q`` exists, dated at its own
+# availability ``av``: the release, t_R, when one came before the 10-Q): sue(q) = SD4(eps_q)
+# over the sd of its previous 8 values (D4, FC1's ``_standardise``), and the previous quarters'
+# sue[1], sue[2], sue[3], each counted only if public by ``av`` (decision 15). With each clipped
+# +-3: F = 0.35 sue + 0.20 sue[1] + 0.10 sue[2] - 0.25 sue[3] (all four required).
+# Expected next release E_R (D11): t_R of quarter q-3 (the same fiscal quarter a year before
+# q+1) + 364 days, else t_R(q) + 91 days; rolled forward to a session on the panel. Only past
+# release dates are read. t_R of a quarter = the first availability of its eps_q, revenue_q or
+# net_income_q (the release-dated items).
+# Pre-release window w: sessions from E_R - w on, while no later quarter has been released, at
+# most E_R + 10. The position is held into the close before t_R, so the window includes the
+# release reaction. No position outside the window (NaN; the window alphas are gated), and none
+# on sessions with fewer than 50 names in the window (FC10's count rule: the evaluator scales
+# thin days to gross 1).
+#
+# Look-back (decision 12): with an 8-quarter sd, sue[3] would read q-15, more than 4 years
+# before the window (about 95-150 days after q's period end). sue[3] is therefore standardised
+# over its previous 7 values (it reads q-14, as sue[2] does), and the score is blanked once q's
+# period end is more than 1,461 - (14 x 91.31 + 20) = 163 days old.
+
+_FC12F: dict[str, pl.DataFrame] = {}
+_FC12_ITEMS = ["eps_q", "revenue_q", "net_income_q"]  # the release-dated items
+_FC12_W = (0.35, 0.20, 0.10, -0.25)  # catalogue weights on sue, sue[1], sue[2], sue[3]
+_FC12_ROOM = 1461 - (14 * 91.31 + 20)  # days q's period end may be old (decision 12)
+_FC12_N = 50  # count rule: at least this many names in the window
+_FC12_WREG_DAYS = 300  # regression variant: target quarters ended within this many days
+
+
+def _fc12_wide() -> pl.DataFrame:
+    """``wide`` over the release-dated items, input rows with ``end >= avail`` dropped."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = D.long_items(_FC12_ITEMS).filter(pl.col("end") < pl.col("avail"))
+    out = None
+    for it in _FC12_ITEMS:
+        part = df.filter(pl.col("item") == it).select(
+            "cik", "end", pl.col("value").alias(it), pl.col("avail").alias(f"{it}__av")
+        )
+        out = part if out is None else out.join(part, on=["cik", "end"], how="full", coalesce=True)
+    return out.sort("cik", "end")
+
+
+def _fc12_rel() -> pl.DataFrame:
+    """Per (cik, end) where the quarter's eps_q, revenue_q or net_income_q exists: ``rel`` = t_R,
+    the first availability of any of them; ``rel_3`` / ``rel_4``, t_R of the quarters 3 and 4
+    back (null unless public by ``rel``); ``endd``, the period end as a day number. Period ends
+    within 20 days of each other keep only the first published."""
+    if "rel" not in _FC12F:
+        w = _fc12_wide()
+        r = w.select(
+            "cik", "end",
+            pl.min_horizontal(*[f"{it}__av" for it in _FC12_ITEMS]).alias("rel"),
+        )  # fmt: skip
+        r = _fc8_dedup(r, "rel").with_columns(pl.col("rel").alias("rel__av"))
+        r = _lag(r, ["rel"], 3, "_3")
+        r = _lag(r, ["rel"], 4, "_4")
+        own = pl.col("rel")
+        _FC12F["rel"] = r.select(
+            "cik", "end", "rel",
+            pl.when(pl.col("rel__av_3") <= own).then(pl.col("rel_3")).alias("rel_3"),
+            pl.when(pl.col("rel__av_4") <= own).then(pl.col("rel_4")).alias("rel_4"),
+            pl.col("end").cast(pl.Int32).cast(pl.Float64).alias("endd"),
+        )  # fmt: skip
+    return _FC12F["rel"]
+
+
+def _fc12_known(col: str, k: int) -> pl.Expr:
+    """Lag k of ``col`` (``<col>_<k>``) where public by the row's ``av``, clipped +-3."""
+    return pl.when(pl.col(f"{col}__av_{k}") <= pl.col("av")).then(pl.col(f"{col}_{k}")).clip(-3, 3)
+
+
+def _fc12_frame(item: str) -> pl.DataFrame:
+    """Per (cik, end) where ``item`` exists, dated at its own availability ``av``:
+
+    - ``s0`` .. ``s3``: sue, sue[1], sue[2], sue[3] of ``item`` (SD4 over the sd of the previous
+      8 values; 7 for sue[3]), each clipped +-3 and public by ``av``;
+    - ``F`` (catalogue weights), ``Fl`` (the lag terms only: 0.20 sue[1] + 0.10 sue[2] - 0.25
+      sue[3]), both NaN unless all four exist;
+    - ``er``: expected next release (D11: t_R of quarter q-3 + 364 days, else t_R(q) + 91; the
+      fallback also where the prediction is not 21-182 days after t_R(q)); ``er2``: t_R(q) +
+      last year's spacing t_R(q-3) - t_R(q-4) (same fallback); day numbers;
+    - ``endd``: the period end as a day number;
+    - ``r0`` .. ``r4``: the surprise standardised over the previous 4 values (all 4 required;
+      reads 8 quarters back) and its lags 1-4, clipped +-3: the regression variant's rows.
+    """
+    w = _fc12_wide()
+    y = w.filter(pl.col(item).is_not_null()).select(
+        "cik", "end", pl.col(item).alias("y"), pl.col(f"{item}__av").alias("av")
+    )
+    y = _fc8_dedup(y, "av").with_columns(pl.col("av").alias("y__av"))
+    y = _lag(y, ["y"], 4, "_4")
+    d = y.select(
+        "cik", "end", "av",
+        pl.when(pl.col("y__av_4") <= pl.col("av")).then(pl.col("y") - pl.col("y_4")).alias("d"),
+        pl.col("av").alias("d__av"),
+    )  # fmt: skip
+    f = d.select("cik", "end", "av")
+    for nl, mn, nm in ((8, 4, "s8"), (7, 4, "s7"), (4, 4, "s4")):
+        s = _standardise(d, "d", nlags=nl, min_n=mn)
+        f = f.join(
+            s.select("cik", "end", pl.col("d_sur").fill_nan(None).alias(nm)),
+            on=["cik", "end"], how="left",
+        )  # fmt: skip
+        f = f.with_columns(pl.col("av").alias(f"{nm}__av"))
+    for k in (1, 2):
+        f = _lag(f, ["s8"], k, f"_{k}")
+    f = _lag(f, ["s7"], 3, "_3")
+    for k in (1, 2, 3, 4):
+        f = _lag(f, ["s4"], k, f"_{k}")
+    s0 = pl.col("s8").clip(-3, 3)
+    s1, s2, s3 = _fc12_known("s8", 1), _fc12_known("s8", 2), _fc12_known("s7", 3)
+    a, b, cc, dd = _FC12_W
+    rel = _fc12_rel().select("cik", "end", "rel", "rel_3", "rel_4")
+    f = f.join(rel, on=["cik", "end"], how="left")
+    own = pl.col("av")
+    tr = pl.coalesce(pl.when(pl.col("rel") <= own).then(pl.col("rel")), own)  # t_R(q)
+    fb = tr + pl.duration(days=91)
+    day = pl.Int32
+    er = pl.coalesce(pl.col("rel_3") + pl.duration(days=364), fb)
+    er2 = pl.coalesce(tr + (pl.col("rel_3") - pl.col("rel_4")), fb)
+    # a predicted date within 20 days of t_R(q) or more than 182 days after it (a data error in
+    # the old dates) falls back
+    near, far = tr + pl.duration(days=20), tr + pl.duration(days=182)
+    er = pl.when((er > near) & (er <= far)).then(er).otherwise(fb)
+    er2 = pl.when((er2 > near) & (er2 <= far)).then(er2).otherwise(fb)
+    out = f.select(
+        "cik", "end", "av",
+        s0.alias("s0"), s1.alias("s1"), s2.alias("s2"), s3.alias("s3"),
+        (a * s0 + b * s1 + cc * s2 + dd * s3).alias("F"),
+        (s0 * 0 + b * s1 + cc * s2 + dd * s3).alias("Fl"),
+        er.cast(day).cast(pl.Float64).alias("er"),
+        er2.cast(day).cast(pl.Float64).alias("er2"),
+        pl.col("end").cast(day).cast(pl.Float64).alias("endd"),
+        pl.col("s4").clip(-3, 3).alias("r0"),
+        *[_fc12_known("s4", k).alias(f"r{k}") for k in (1, 2, 3, 4)],
+    )  # fmt: skip
+    return out.sort("cik", "end")
+
+
+def _fc12_fr(fr: str) -> pl.DataFrame:
+    if fr not in _FC12F:
+        _FC12F[fr] = _fc12_frame({"e": "eps_q", "r": "revenue_q"}[fr])
+    return _FC12F[fr]
+
+
+def _fc12_lay(p, fr: str, q: str) -> np.ndarray:
+    """Frame column ``q`` laid on the panel (``fr="rel"``: the release frame, dated t_R; else
+    the surprise frame of eps_q ("e") or revenue_q ("r"), dated ``av``); NaN hides older rows."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    src, av = (_fc12_rel(), "rel") if fr == "rel" else (_fc12_fr(fr), "av")
+    df = src.select("cik", "end", pl.col(q).cast(pl.Float64).alias("x"), pl.col(av).alias("avail"))
+    return D.lay(p, df)[0].astype(np.float32)
+
+
+def _fc12_v(p, c: Ctx, fr: str, q: str) -> np.ndarray:
+    """``_fc12_lay`` cached in the context as ``r2fc12_v_<fr>_<q>`` (the leak checks seed these)."""
+    return c.get(f"r2fc12_v_{fr}_{q}", lambda: _fc12_lay(p, fr, q))
+
+
+def _fc12_pos(p, c: Ctx, fr: str = "e", er: str = "er") -> np.ndarray:
+    """Sessions from the expected next release (t - E_R's session), where the shown quarter's
+    next release is still to come (no later period released), q's period end is at most
+    ``_FC12_ROOM`` days old and t <= E_R + 10; NaN elsewhere."""
+
+    def f():
+        days = p.dates.astype("datetime64[D]").astype(np.int64).astype(np.float64)
+        e = _fc12_v(p, c, fr, er)
+        endq = _fc12_v(p, c, fr, "endd")
+        rel = _fc12_v(p, c, "rel", "endd")
+        idx = np.searchsorted(days, np.where(np.isfinite(e), e, np.inf))  # first session >= E_R
+        pos = (np.arange(len(days))[:, None] - idx).astype(np.float32)
+        del idx
+        with np.errstate(invalid="ignore"):
+            ok = np.isfinite(e) & (days[:, None] - endq <= _FC12_ROOM) & ~(rel > endq + 20)
+            ok &= pos <= 10
+        return np.where(ok, pos, np.nan).astype(np.float32)
+
+    return c.get(f"r2fc12_pos_{fr}_{er}", f)
+
+
+def _fc12_win(p, c: Ctx, x: np.ndarray, w: int = 15, fr: str = "e", er: str = "er",
+              n: int = _FC12_N, book: str = "F") -> np.ndarray:  # fmt: skip
+    """``x`` in the pre-release window (E_R - w .. E_R + 10 sessions, until the release) of the
+    names whose ``book`` value exists, on sessions with at least ``n`` such universe names; NaN
+    elsewhere."""
+    pos = _fc12_pos(p, c, fr, er)
+    with np.errstate(invalid="ignore"):
+        inw = (pos >= -w) & np.isfinite(_fc12_v(p, c, fr, book))
+    k = (inw & c.univ).sum(axis=1)
+    return np.where(inw & (k >= n)[:, None], x, np.nan).astype(np.float32)
+
+
+def _fc12_wts(p, fr: str = "e") -> np.ndarray:
+    """(T, 4) weights of FC12 (d): at each calendar month end, a pooled OLS (with intercept) of
+    the 4-quarter-sd surprise ``r0`` on its lags ``r1`` .. ``r4`` over the quarters public by
+    then whose period ended within ``_FC12_WREG_DAYS`` days (at least 500); each session uses
+    the latest month end before it. The window keeps every input within 4 years of the session
+    (target ends >= M - 300 days, lags read 12 quarters back, used for at most a month)."""
+    fr_ = _fc12_fr(fr).filter(
+        pl.all_horizontal(*[pl.col(f"r{k}").is_not_null() & pl.col(f"r{k}").is_not_nan()
+                            for k in range(5)])
+    )  # fmt: skip
+    av = fr_["av"].to_numpy().astype("datetime64[D]")
+    en = fr_["end"].to_numpy().astype("datetime64[D]")
+    X = np.column_stack([fr_[f"r{k}"].to_numpy().astype(np.float64) for k in range(5)])
+    d64 = p.dates.astype("datetime64[D]")
+    months = np.arange(d64[0].astype("datetime64[M]") - 1, d64[-1].astype("datetime64[M]") + 1)
+    mends = (months + 1).astype("datetime64[D]") - 1
+    W = np.full((len(mends), 4), np.nan)
+    for i, m in enumerate(mends):
+        sel = (av <= m) & (en >= m - np.timedelta64(_FC12_WREG_DAYS, "D"))
+        if sel.sum() < 500:
+            continue
+        A = np.column_stack([np.ones(sel.sum()), X[sel, 1:]])
+        W[i] = np.linalg.lstsq(A, X[sel, 0], rcond=None)[0][1:]
+    j = np.searchsorted(mends, d64, side="left") - 1  # latest month end strictly before
+    out = np.where((j >= 0)[:, None], W[np.maximum(j, 0)], np.nan)
+    return out
+
+
+def _fc12_F(p, c: Ctx, fr: str = "e", how: str = "F") -> np.ndarray:
+    """The laid score: ``how`` a frame column ("F", "Fl", "s0", "s3"), or "reg" (FC12 d: the
+    four laid surprises weighted by ``_fc12_wts``)."""
+    if how != "reg":
+        return _fc12_v(p, c, fr, how)
+
+    def f():
+        wt = c.get(f"r2fc12_wts_{fr}", lambda: _fc12_wts(p, fr))
+        out = np.zeros((p.T, p.N), dtype=np.float32)
+        for k in range(4):
+            out += (wt[:, k : k + 1] * _fc12_v(p, c, fr, f"s{k}")).astype(np.float32)
+        return out
+
+    return c.get(f"r2fc12_reg_{fr}", f)
+
+
+def _fc12(name: str, desc: str, **kw):
+    kw.setdefault("gated", True)
+    return alpha(f"r2_fc12_expected_sue_next{name}", FAMILY, "FC12", desc, horizon="weeks", **kw)
+
+
+_D12 = ("F = 0.35 sue + 0.20 sue[1] + 0.10 sue[2] - 0.25 sue[3] (seasonal EPS surprises, each "
+        "clipped +-3, all public by the latest release)")  # fmt: skip
+_W12 = ("in the pre-release window: from w sessions before the expected next release (t_R of "
+        "the same fiscal quarter a year earlier + 364 days) until the release, at most 10 "
+        "sessions after the expected date; sessions with at least 50 such names")  # fmt: skip
+
+
+# --------------------------------------------------------------------------- FC12, first batch
+# planned before any result: the catalogue's variants (a-f: windows 15 / 5 / 30, regression
+# weights, the lag-four term alone, revenue), a 2-session window (the catalogue predicts the
+# return sits in the three sessions around the release), another expected-date rule, the lag
+# terms without the latest surprise, the controls (latest SUE on the same book; the earnings
+# announcement premium: long every name in the window), the smaller half, z and vol sizing.
+
+
+@_fc12("", f"{_D12}, {_W12}, w = 15 (FC12 a)")
+def fc12_main(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c))
+
+
+@_fc12("__w5", f"{_D12}, {_W12}, w = 5 (FC12 b)")
+def fc12_w5(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c), w=5)
+
+
+@_fc12("__w30", f"{_D12}, {_W12}, w = 30 (FC12 c)")
+def fc12_w30(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c), w=30)
+
+
+@_fc12("__w2", f"{_D12}, {_W12}, w = 2: the sessions around the release only")
+def fc12_w2(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c), w=2)
+
+
+@_fc12("__er2", f"{_D12}, in the w = 15 pre-release window with the expected date from last "
+       "year's spacing: t_R(q) + (t_R(q-3) - t_R(q-4)); at least 50 names")  # fmt: skip
+def fc12_er2(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c), er="er2")
+
+
+@_fc12("__wreg", "The four surprises weighted by a pooled OLS of the surprise on its four lags "
+       "(re-estimated each month end over the quarters of the trailing 300 days, the surprises "
+       f"standardised over 4 values for the fit), {_W12}, w = 15 (FC12 d)")  # fmt: skip
+def fc12_wreg(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c, how="reg"))
+
+
+@_fc12("__lag4", f"The lag-four term alone, -sue[3] (clipped +-3), on the main's book: {_W12}, "
+       "w = 15 (FC12 e)")  # fmt: skip
+def fc12_lag4(p, c):
+    return _fc12_win(p, c, -_fc12_F(p, c, how="s3"))
+
+
+@_fc12("__lags", "The lag terms only, 0.20 sue[1] + 0.10 sue[2] - 0.25 sue[3], on the main's "
+       f"book: {_W12}, w = 15. The part of F the latest surprise does not carry")  # fmt: skip
+def fc12_lags(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c, how="Fl"))
+
+
+@_fc12("__rev", f"F from seasonal revenue surprises (FC12 f), {_W12}, w = 15")
+def fc12_rev(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c, "r"), fr="r")
+
+
+@_fc12("__ctrl_sue", f"Control: the latest EPS surprise sue (clipped +-3), plain drift, on the "
+       f"main's book: {_W12}, w = 15")  # fmt: skip
+def fc12_ctrl_sue(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c, how="s0"))
+
+
+@_fc12("__ctrl_ear", "Control: the earnings announcement premium. 1 for every name in the "
+       "main's window (w = 15, F known), 0 for the other universe names, no position on "
+       "sessions with fewer than 50 names in the window", gated=False)  # fmt: skip
+def fc12_ctrl_ear(p, c):
+    def f():
+        inw = np.isfinite(_fc12_win(p, c, _fc12_F(p, c)))
+        live = inw.any(axis=1, keepdims=True)
+        return np.where(live, inw.astype(np.float32), np.nan).astype(np.float32)
+
+    return c.get("r2fc12_ear", f)
+
+
+@_fc12("__small", "The main score in the less liquid half (63-session dollar volume, previous "
+       "session) only; the catalogue predicts it is stronger there")  # fmt: skip
+def fc12_small(p, c):
+    return np.where(ops.delay(c.liq_rank(63), 1) < 0, _fc12_win(p, c, _fc12_F(p, c)), np.nan)
+
+
+@_fc12("__z", "The main score, winsorised z-score instead of rank", transform="z")
+def fc12_z(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c))
+
+
+@_fc12("__vs", "The main score sized by inverse volatility", scale="vol")
+def fc12_vs(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c))
+
+
+# --------------------------------------------------------------------------- FC12, third batch
+# after the first two: the catalogue's F earns 0.16 at h0 (w = 15), and shorter windows lose
+# (w = 5 -0.35, w = 2 -0.12). F predicts the next surprise well (rank correlation 0.42 with the
+# next sue, ex rows), but the event study around the actual release says the market prices
+# only the older terms: on the position held into the release, the lag terms earn 9.4 bp (t
+# 2.3) and the lag-four term 13.1 bp (t 3.0), while the latest surprise loses 15.3 bp (t -3.5;
+# jointly, sue[3] -47 bp and sue -21 bp per unit of rank spread). Nothing earns before the
+# release. On the w = 15 book the lag terms earn 0.49 at h0 and the lag-four term 0.25, the
+# latest surprise 0.04. Next: the lag terms in short windows (the reaction), held two sessions
+# past the window (the event study's +3 bp on the release day for the lag-four term), the count
+# rule, and F with the latest surprise's sign flipped.
+
+
+def _fc12_winh(p, c: Ctx, x: np.ndarray, w: int = 15, hold: int = 2, er: str = "er",
+               n: int | None = None) -> np.ndarray:  # fmt: skip
+    """``x`` in the main's pre-release window (as ``_fc12_win``), kept ``hold`` sessions after
+    the name leaves it at its last value in it (``ops.gate``), on sessions with at least ``n``
+    (default ``_FC12_N``) such universe names; NaN elsewhere."""
+    pos = _fc12_pos(p, c, "e", er)
+    with np.errstate(invalid="ignore"):
+        inw = (pos >= -w) & np.isfinite(_fc12_v(p, c, "e", "F"))
+    g = ops.gate(np.where(inw, x, np.nan), inw, hold=hold)
+    k = (np.isfinite(g) & c.univ).sum(axis=1)
+    nn = _FC12_N if n is None else n
+    return np.where((k >= nn)[:, None], g, np.nan).astype(np.float32)
+
+
+_L4 = "The lag-four term alone, -sue[3] (clipped +-3), on the main's book"
+_LG = "The lag terms only, 0.20 sue[1] + 0.10 sue[2] - 0.25 sue[3], on the main's book"
+
+
+@_fc12("__lag4_w2", f"{_L4}: {_W12}, w = 2")
+def fc12_lag4_w2(p, c):
+    return _fc12_win(p, c, -_fc12_F(p, c, how="s3"), w=2)
+
+
+@_fc12("__lags_w2", f"{_LG}: {_W12}, w = 2")
+def fc12_lags_w2(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c, how="Fl"), w=2)
+
+
+@_fc12("__lag4_w5", f"{_L4}: {_W12}, w = 5")
+def fc12_lag4_w5(p, c):
+    return _fc12_win(p, c, -_fc12_F(p, c, how="s3"), w=5)
+
+
+@_fc12("__lags_w5", f"{_LG}: {_W12}, w = 5")
+def fc12_lags_w5(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c, how="Fl"), w=5)
+
+
+@_fc12("__lag4_w2_n20", f"{_L4}: {_W12} (count rule 20 names), w = 2")
+def fc12_lag4_w2_n20(p, c):
+    return _fc12_win(p, c, -_fc12_F(p, c, how="s3"), w=2, n=20)
+
+
+@_fc12("__flip", "-0.35 sue + 0.20 sue[1] + 0.10 sue[2] - 0.25 sue[3]: F with the latest "
+       f"surprise's sign flipped (the event study's reaction), {_W12}, w = 15")  # fmt: skip
+def fc12_flip(p, c):
+    def f():
+        return _fc12_F(p, c, how="Fl") - 0.35 * _fc12_F(p, c, how="s0")
+
+    return _fc12_win(p, c, c.get("r2fc12_flip", f))
+
+
+@_fc12("__lag4_h2", f"{_L4}: {_W12}, w = 15, kept 2 sessions after the window ends (the "
+       "release day and the next)")  # fmt: skip
+def fc12_lag4_h2(p, c):
+    return _fc12_winh(p, c, -_fc12_F(p, c, how="s3"))
+
+
+@_fc12("__lags_h2", f"{_LG}: {_W12}, w = 15, kept 2 sessions after the window ends")
+def fc12_lags_h2(p, c):
+    return _fc12_winh(p, c, _fc12_F(p, c, how="Fl"))
+
+
+# --------------------------------------------------------------------------- FC12, fourth batch
+# after the third: the lag-four term alone in the 2-session window earns 0.74 at h0 (plain
+# 0.67), against 0.44 with w = 5 and 0.25 with w = 15: its return sits at the release, as the
+# event study says. The lag terms together are weaker in short windows (w = 2: 0.27), because
+# sue[1] and sue[2] add nothing at the release. The smaller half of the w = 15 book earns 0.60.
+# Next: the plateau over the window (1, 3), sizing, the smaller half, and controls traded on
+# exactly the main's book: the latest surprise (plain drift), the catalogue's F and the
+# announcement premium (long every name in the window).
+
+
+@_fc12("__lag4_w1", f"{_L4}: {_W12}, w = 1")
+def fc12_lag4_w1(p, c):
+    return _fc12_win(p, c, -_fc12_F(p, c, how="s3"), w=1)
+
+
+@_fc12("__lag4_w3", f"{_L4}: {_W12}, w = 3")
+def fc12_lag4_w3(p, c):
+    return _fc12_win(p, c, -_fc12_F(p, c, how="s3"), w=3)
+
+
+@_fc12("__lag4_w2_vs", f"{_L4}: {_W12}, w = 2; sized by inverse volatility", scale="vol")
+def fc12_lag4_w2_vs(p, c):
+    return _fc12_win(p, c, -_fc12_F(p, c, how="s3"), w=2)
+
+
+@_fc12("__lag4_w2_small", f"{_L4}: {_W12}, w = 2; the less liquid half (63-session dollar "
+       "volume, previous session) only")  # fmt: skip
+def fc12_lag4_w2_small(p, c):
+    x = _fc12_win(p, c, -_fc12_F(p, c, how="s3"), w=2)
+    return np.where(ops.delay(c.liq_rank(63), 1) < 0, x, np.nan)
+
+
+# the window plateau (h0): w = 1 0.91, 2 0.74, 3 0.68, 5 0.44, 15 0.25. The main is fixed as
+# ``__lag4_w1`` (the position held into the expected release only); the controls below trade
+# exactly its book (the same names and sessions).
+
+
+@_fc12("__ctrl_sue_w1", f"Control on the __lag4_w1 book: the latest surprise sue (clipped "
+       f"+-3): {_W12}, w = 1")  # fmt: skip
+def fc12_ctrl_sue_w1(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c, how="s0"), w=1)
+
+
+@_fc12("__w1", f"{_D12}: the catalogue's F on the __lag4_w1 book, {_W12}, w = 1")
+def fc12_w1(p, c):
+    return _fc12_win(p, c, _fc12_F(p, c), w=1)
+
+
+@_fc12("__ctrl_ear_w1", "Control: the earnings announcement premium on the __lag4_w1 window. 1 "
+       "for every name in it (F known), 0 for the other universe names, no position on "
+       "sessions with fewer than 50 names in the window", gated=False)  # fmt: skip
+def fc12_ctrl_ear_w1(p, c):
+    def f():
+        inw = np.isfinite(_fc12_win(p, c, _fc12_F(p, c), w=1))
+        live = inw.any(axis=1, keepdims=True)
+        return np.where(live, inw.astype(np.float32), np.nan).astype(np.float32)
+
+    return c.get("r2fc12_ear_w1", f)
+
+
+# the main's count rule (plateau check): 20 and 100 names
+
+
+@_fc12("__lag4_w1_n20", f"{_L4}: {_W12} (count rule 20 names), w = 1")
+def fc12_lag4_w1_n20(p, c):
+    return _fc12_win(p, c, -_fc12_F(p, c, how="s3"), w=1, n=20)
+
+
+@_fc12("__lag4_w1_n100", f"{_L4}: {_W12} (count rule 100 names), w = 1")
+def fc12_lag4_w1_n100(p, c):
+    return _fc12_win(p, c, -_fc12_F(p, c, how="s3"), w=1, n=100)
