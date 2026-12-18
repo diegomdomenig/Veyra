@@ -2650,3 +2650,515 @@ def ea19_fade21_ed30(p, c):
        "than two years after the release", horizon="1m")  # fmt: skip
 def ea19_fade21_edlate(p, c):
     return _fade(p, c, name="edlate", where=pl.col("upd") > 730)
+
+
+# =========================================================================== EA24
+# EA24 ``surp_carry_next_window``: much of the drift after earnings is earned in the few days
+# around the next release, when investors learn that last quarter's surprise persisted
+# (Bernard & Thomas 1990). The latest release's surprise is held only in the expected window
+# of the next one (catalogue S6's W(k)), so the position is on for a few days a quarter.
+# Report: docs/alpha_research/reports/earnings/EA24.md.
+#
+# Timing: EA1's release table and known session a, with the same (row, col, fy, fp) keys (the
+# Benzinga rows are re-read here and dated line for line as EA1, for the release date and the
+# year-ago EPS). The expected session X of the next fiscal quarter q is the first session on or
+# after (the release date of q one year earlier + 364 days), from a release known before the
+# current one, so X is fixed at the current release's row a. Row t is in the window W(k) when
+# X - k <= t <= X + 10 and no later release is known by 15:30 of t (a release at row t ends
+# it): the position held at the close of the last window row earns the first reaction
+# session, for releases before the open and after the close alike. An X fewer than XMIN24
+# sessions after a is dropped (a mislabelled fiscal period). Close-based panels (liquidity)
+# are delayed one session.
+#
+# Look-back (decision 12): a score reads its release at most AGE24 - 1 = 99 sessions back
+# (catalogue S5's longest carry). Only releases with an own-history scale (at least 4 previous
+# values whose price rows are at most LB8 = 690 sessions before a) are scored, so the longest
+# chain is 99 + 690 = 789 sessions; X reads a release about 250 sessions before a. EA1's
+# fallback scale (a further 251 sessions) is not used: with this carry it would reach 1,040.
+
+AGE24 = 100  # catalogue S5: a release is carried at most 100 sessions
+XMIN24 = 20  # an expected next release fewer sessions after a is dropped
+_EV24: dict[tuple, pl.DataFrame] = {}
+_NEXTQ = {"Q1": "Q2", "Q2": "Q3", "Q3": "Q4", "Q4": "Q1"}
+
+
+def releases_ea24(p) -> pl.DataFrame:
+    """EA1's releases with EA24's fields, one row per release:
+
+    - ``x``: the expected row of the next fiscal quarter's release (catalogue S6's X): the
+      first session on or after (the release date of that quarter a year earlier + 364
+      days), where that release was known before this one and X is at least ``XMIN24``
+      sessions after a; NaN otherwise;
+    - ``nxt``: DIAGNOSTIC ONLY, reads the future: the row of the security's next release;
+    - ``sz`` (EA1), ``uz`` (EA2), ``rz`` (EA4): on releases with their own-history scale
+      only (NaN otherwise); ``beat``: EA1's beat sign on the releases with an own ``sz``;
+    - ``srw``: GE = (actual - year-ago EPS, street basis) / close[a-1], clipped at +-0.2, over
+      the std of the previous 8 GE (at least 4, EA1's look-back rule), floored at 0.001,
+      clipped at +-6; own scale only;
+    - ``bt``: (GE + 0.55 GE_1 + 0.2 GE_2 - 0.7 GE_3) over the same std, clipped at +-6, GE_k
+      the k-th previous (all needed, the third within 220 sessions): Bernard & Thomas's
+      autocorrelations of seasonal surprises (0.34, 0.19, 0.06, -0.24), scaled to the first;
+    - ``q4``: the release is of fiscal Q4; ``sz_q4h``, ``uz_q4h``: sz, uz halved after Q4.
+    """
+    key = _panel_key(p)
+    if key in _EV24:
+        return _EV24[key]
+    end = p.dates[-1].astype("datetime64[D]").item()
+    bz = (
+        pl.scan_parquet(_BZ)
+        .filter(
+            pl.col("security_id").is_not_null()
+            & pl.col("fiscal_period").is_in(["Q1", "Q2", "Q3", "Q4"])
+            & (pl.col("date") <= end)
+            & (pl.col("actual_eps_raw").is_not_null() | pl.col("actual_revenue").is_not_null())
+            & pl.col("security_id").is_in(list(p.ids))
+        )
+        .select(
+            "benzinga_id", "security_id", "date", "time_known", "known", "known_best",
+            pl.col("fiscal_year").alias("fy"), pl.col("fiscal_period").alias("fp"),
+            "actual_eps_raw", "previous_eps_raw",
+        )
+        .collect()
+    )  # fmt: skip
+    # the known session a: EA1's rule, line for line
+    if bz.height:
+        k8 = _eight_k(bz["security_id"].unique().to_list())
+        m = (
+            bz.select("benzinga_id", "security_id", "date")
+            .join(k8, on="security_id")
+            .filter((pl.col("acc_date") - pl.col("date")).dt.total_days().abs() <= 1)
+            .group_by("benzinga_id")
+            .agg(pl.col("known8").min())
+        )
+        bz = bz.join(m, on="benzinga_id", how="left")
+    else:
+        bz = bz.with_columns(pl.lit(None, pl.Date).alias("known8"))
+    use_bz = (pl.col("date").dt.year() >= 2015) & pl.col("time_known").fill_null(False)
+    bz = bz.with_columns(
+        pl.when(use_bz).then(pl.col("known_best"))
+        .otherwise(pl.coalesce("known8", "known"))
+        .alias("a")
+    ).drop_nulls("a")  # fmt: skip
+    r = _rows(p, bz["a"].to_numpy())
+    r0 = _rows(p, bz["date"].to_numpy())
+    c = _cols(p, bz["security_id"].to_list())
+    ok = (r >= 1) & (r < p.T) & (c >= 0) & (r >= r0) & (r - r0 <= 3)
+    bz = bz.filter(pl.Series(ok)).with_columns(pl.Series("row", r[ok]), pl.Series("col", c[ok]))
+    # EA1's keys (earliest a per security and fiscal quarter); ties broken by date and id
+    bz = (
+        bz.sort("row", "date", "benzinga_id")
+        .unique(["col", "fy", "fp"], keep="first", maintain_order=True)
+        .sort("col", "row", "fy", "fp")
+    )
+    rr, cc = bz["row"].to_numpy(), bz["col"].to_numpy()
+    P = p.close[rr - 1, cc].astype(np.float64) if len(rr) else np.zeros(0)
+    ae = bz["actual_eps_raw"].to_numpy().astype(np.float64)
+    pe = bz["previous_eps_raw"].to_numpy().astype(np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ge = np.where(P > 0, np.clip((ae - pe) / P, -0.2, 0.2), np.nan)
+    has = np.isfinite(ge)
+    srw, bt = np.full(len(ge), np.nan), np.full(len(ge), np.nan)
+    if has.any():
+        g, r1, c1 = ge[has], rr[has], cc[has]
+        sd = np.maximum(_prev_std(g, r1, c1, 8, LB8)[0], 0.001)
+        pv = _prev_vals(g, r1, c1, 3, LB8)
+        prow = _prev_vals(r1.astype(np.float64), r1, c1, 3, LB8)
+        with np.errstate(invalid="ignore"):
+            srw[has] = np.clip(g / sd, -6, 6)
+            b = g + 0.55 * pv[:, 0] + 0.2 * pv[:, 1] - 0.7 * pv[:, 2]
+            bt[has] = np.where(r1 - prow[:, 2] <= 220, np.clip(b / sd, -6, 6), np.nan)
+    out = bz.select("row", "col", "fy", "fp", "date").with_columns(
+        pl.Series("srw", srw), pl.Series("bt", bt), (pl.col("fp") == "Q4").alias("q4")
+    )
+    # the expected next release: the next fiscal quarter's release a year earlier + 364 days
+    ago = out.select(
+        "col", pl.col("fy").alias("fy0"), pl.col("fp").alias("fp0"),
+        pl.col("row").alias("row0"), pl.col("date").alias("date0"),
+    )  # fmt: skip
+    out = out.with_columns(
+        pl.col("fp").replace_strict(_NEXTQ).alias("fp0"),
+        (pl.col("fy") - 1 + (pl.col("fp") == "Q4").cast(pl.Int16)).cast(pl.Int16).alias("fy0"),
+    ).join(ago, on=["col", "fy0", "fp0"], how="left")
+    d0 = out["date0"].to_numpy().astype("datetime64[D]")
+    xr = _rows(p, d0 + np.timedelta64(364, "D")).astype(np.float64)
+    good = (out["row0"].fill_null(p.T).to_numpy() < out["row"].to_numpy()) & ~np.isnat(d0)
+    xr = np.where(good & (xr - out["row"].to_numpy() >= XMIN24), xr, np.nan)
+    out = out.with_columns(pl.Series("x", xr)).drop("fy0", "fp0", "row0", "date0", "date")
+    out = out.sort("col", "row", "fy", "fp").with_columns(
+        pl.col("row").shift(-1).over("col").cast(pl.Float64).alias("nxt")
+    )
+    keys = ["row", "col", "fy", "fp"]
+    e1 = releases(p).select(
+        *keys, pl.when(pl.col("sd8").is_finite()).then(pl.col("sz")).alias("sz"),
+        pl.when(pl.col("sd8").is_finite()).then(pl.col("beat")).alias("beat"),
+    )  # fmt: skip
+    e2 = releases_ea2(p).select(*keys, pl.when(pl.col("own")).then(pl.col("uz")).alias("uz"))
+    e4 = releases_ea4(p).select(*keys, pl.when(pl.col("rown")).then(pl.col("rz")).alias("rz"))
+    out = out.join(e1, on=keys, how="left").join(e2, on=keys, how="left")
+    out = out.join(e4, on=keys, how="left")
+    out = out.with_columns(pl.col(pl.Float64).fill_nan(None))
+    h = pl.when(pl.col("q4")).then(0.5).otherwise(1.0)
+    out = out.with_columns((pl.col("sz") * h).alias("sz_q4h"), (pl.col("uz") * h).alias("uz_q4h"))
+    _EV24[key] = out
+    return out
+
+
+def _lay24(p, field: str, where: pl.Expr | None = None) -> np.ndarray:
+    """``_lay`` on the EA24 table."""
+    ev = releases_ea24(p)
+    if where is not None:
+        ev = ev.filter(where)
+    ev = ev.sort("row", "fy", "fp")
+    out = np.full((p.T, p.N), np.nan, dtype=np.float32)
+    v = ev[field].cast(pl.Float64).fill_null(np.nan).to_numpy()
+    r, c = ev["row"].to_numpy(), ev["col"].to_numpy()
+    ok = np.isfinite(v)
+    out[r[ok], c[ok]] = v[ok]
+    return out
+
+
+def _ev24(p, c: Ctx, field: str, name: str = "", where: pl.Expr | None = None) -> np.ndarray:
+    """A laid EA24 release field (``where``: only those releases), cached in the context as
+    ``r2ea24_ev_<field>[__<name>]`` (the leak checks seed these keys)."""
+    k = f"r2ea24_ev_{field}" + (f"__{name}" if name else "")
+    return c.get(k, lambda: _lay24(p, field, where))
+
+
+def _win24(p, c: Ctx, field: str = "sz", k: int = 3, name: str = "",
+           where: pl.Expr | None = None, actual: bool = False) -> np.ndarray:  # fmt: skip
+    """EA24 score: the latest release's ``field`` on the rows of the window W(k) of the next
+    release (X - k <= t <= X + 10, X fixed at the latest release, which must be at most
+    ``AGE24`` - 1 sessions old); any release (EA1's ``rel``) ends the window. NaN elsewhere,
+    and on every name on sessions with fewer than ``MIN_LIVE`` names in a window. ``actual``
+    (DIAGNOSTIC, reads the future): the window is the k sessions before the actual next
+    release."""
+    ev = _ev24(p, c, field, name, where)
+    rel = _ev(p, c, "rel")
+    xr = _ev24(p, c, "nxt" if actual else "x")
+    T = ev.shape[0]
+    rows = np.arange(T, dtype=np.float32)[:, None]
+    anyrel = np.isfinite(rel) | np.isfinite(ev)
+    last_rel = ops.ffill(np.where(anyrel, rows, np.float32(np.nan)))
+    last_val = ops.ffill(np.where(np.isfinite(ev), rows, np.float32(np.nan)))
+    val = ops.ffill(ev)
+    # the latest release's X (a release without one: never in a window)
+    x = ops.ffill(np.where(anyrel, np.where(np.isfinite(xr), xr, np.float32(-1e7)), np.nan))
+    with np.errstate(invalid="ignore"):
+        age = rows - last_val
+        live = np.isfinite(last_val) & (last_val == last_rel) & (age <= AGE24 - 1)
+        hi = x - 1 if actual else x + 10
+        on = live & (rows >= x - k) & (rows <= hi)
+    out = np.where(on, val, np.float32(np.nan)).astype(np.float32)
+    out[on.sum(axis=1) < MIN_LIVE] = np.nan
+    return out
+
+
+def _liq24(c: Ctx) -> np.ndarray:
+    """Liquidity rank (63-session dollar volume) through t-1, in [-0.5, 0.5]."""
+    return c.get("r2ea24_liq", lambda: ops.delay(c.liq_rank(63), 1))
+
+
+_N24 = "r2_ea24_surp_carry_next_window"
+_DESC24 = (
+    "EA24: the latest release's surprise held only in the expected window of the next "
+    "release, from X - k to X + 10 sessions until a release is known (X: the next fiscal "
+    "quarter's release date a year earlier + 364 days); own-history scales only"
+)
+
+
+# ---- EA24 batch 1: the surprise measure (catalogue variants SZ / SRW / RZ / UZ), each under
+# rank (ranked among the names in a window) and z (the graded surprise sizes the bet)
+
+
+@alpha(_N24, FAMILY, "EA24", _DESC24 + "; EA1's SZ in W(3), ranked", horizon="days",
+       gated=True)  # fmt: skip
+def ea24_main(p, c):
+    return _win24(p, c)
+
+
+@alpha(f"{_N24}__z", FAMILY, "EA24", _DESC24 + "; EA1's SZ in W(3), z-scored", horizon="days",
+       transform="z", gated=True)  # fmt: skip
+def ea24_z(p, c):
+    return _win24(p, c)
+
+
+@alpha(f"{_N24}__uz", FAMILY, "EA24", _DESC24 + "; EA2's UZ (surprise less the usual "
+       "surprise) in W(3), ranked", horizon="days", gated=True)  # fmt: skip
+def ea24_uz(p, c):
+    return _win24(p, c, "uz")
+
+
+@alpha(f"{_N24}__uz_z", FAMILY, "EA24", _DESC24 + "; EA2's UZ in W(3), z-scored",
+       horizon="days", transform="z", gated=True)  # fmt: skip
+def ea24_uz_z(p, c):
+    return _win24(p, c, "uz")
+
+
+@alpha(f"{_N24}__rz", FAMILY, "EA24", _DESC24 + "; EA4's revenue surprise RZ in W(3), ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea24_rz(p, c):
+    return _win24(p, c, "rz")
+
+
+@alpha(f"{_N24}__rz_z", FAMILY, "EA24", _DESC24 + "; EA4's RZ in W(3), z-scored",
+       horizon="days", transform="z", gated=True)  # fmt: skip
+def ea24_rz_z(p, c):
+    return _win24(p, c, "rz")
+
+
+@alpha(f"{_N24}__srw", FAMILY, "EA24", _DESC24 + "; the seasonal-random-walk surprise SRW "
+       "(year-on-year street EPS change over the close before the release, over the std of "
+       "the previous 8) in W(3), ranked", horizon="days", gated=True)  # fmt: skip
+def ea24_srw(p, c):
+    return _win24(p, c, "srw")
+
+
+@alpha(f"{_N24}__srw_z", FAMILY, "EA24", _DESC24 + "; SRW in W(3), z-scored", horizon="days",
+       transform="z", gated=True)  # fmt: skip
+def ea24_srw_z(p, c):
+    return _win24(p, c, "srw")
+
+
+# ---- EA24 batch 2 (planned with the first): window width (catalogue W(1) / W(10)), the
+# pre-release rows alone, grading (sign only, the fiscal-Q4 halving, inverse-volatility
+# sizing), and Bernard & Thomas's lag pattern of seasonal surprises
+
+
+def _win24x(p, c: Ctx, field: str, lo: int, hi: int, name: str = "",
+            where: pl.Expr | None = None) -> np.ndarray:  # fmt: skip
+    """As ``_win24`` with the window X + lo <= t <= X + hi (still ended by any release)."""
+    ev = _ev24(p, c, field, name, where)
+    rel = _ev(p, c, "rel")
+    xr = _ev24(p, c, "x")
+    rows = np.arange(ev.shape[0], dtype=np.float32)[:, None]
+    anyrel = np.isfinite(rel) | np.isfinite(ev)
+    last_rel = ops.ffill(np.where(anyrel, rows, np.float32(np.nan)))
+    last_val = ops.ffill(np.where(np.isfinite(ev), rows, np.float32(np.nan)))
+    val = ops.ffill(ev)
+    x = ops.ffill(np.where(anyrel, np.where(np.isfinite(xr), xr, np.float32(-1e7)), np.nan))
+    with np.errstate(invalid="ignore"):
+        age = rows - last_val
+        live = np.isfinite(last_val) & (last_val == last_rel) & (age <= AGE24 - 1)
+        on = live & (rows >= x + lo) & (rows <= x + hi)
+    out = np.where(on, val, np.float32(np.nan)).astype(np.float32)
+    out[on.sum(axis=1) < MIN_LIVE] = np.nan
+    return out
+
+
+@alpha(f"{_N24}__w1", FAMILY, "EA24", _DESC24 + "; EA1's SZ in W(1), ranked", horizon="days",
+       gated=True)  # fmt: skip
+def ea24_w1(p, c):
+    return _win24(p, c, k=1)
+
+
+@alpha(f"{_N24}__w10", FAMILY, "EA24", _DESC24 + "; EA1's SZ in W(10), ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea24_w10(p, c):
+    return _win24(p, c, k=10)
+
+
+@alpha(f"{_N24}__pre", FAMILY, "EA24",
+       "EA24: the latest release's SZ (own scale) held from X - 10 to X - 2 only (X: the "
+       "next fiscal quarter's release date a year earlier + 364 days), ended by any release: "
+       "the run-up before the expected date, mostly without the reaction session; ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea24_pre(p, c):
+    return _win24x(p, c, "sz", -10, -2)
+
+
+@alpha(f"{_N24}__sign", FAMILY, "EA24", _DESC24 + "; the sign of the last surprise only "
+       "(beat +1, miss -1, meet 0) in W(3)", horizon="days", gated=True)  # fmt: skip
+def ea24_sign(p, c):
+    return _win24(p, c, "beat")
+
+
+@alpha(f"{_N24}__q4half_z", FAMILY, "EA24", _DESC24 + "; EA1's SZ in W(3), halved when the "
+       "last release was of fiscal Q4 (catalogue variant), z-scored", horizon="days",
+       transform="z", gated=True)  # fmt: skip
+def ea24_q4half_z(p, c):
+    return _win24(p, c, "sz_q4h")
+
+
+@alpha(f"{_N24}__vs", FAMILY, "EA24", _DESC24 + "; EA1's SZ in W(3), ranked, inverse-"
+       "volatility sized", horizon="days", scale="vol", gated=True)  # fmt: skip
+def ea24_vs(p, c):
+    return _win24(p, c)
+
+
+@alpha(f"{_N24}__bt_z", FAMILY, "EA24", _DESC24 + "; Bernard & Thomas's lag pattern of the "
+       "seasonal surprise (GE + 0.55 GE_1 + 0.2 GE_2 - 0.7 GE_3 over the GE std) in W(3), "
+       "z-scored", horizon="days", transform="z", gated=True)  # fmt: skip
+def ea24_bt_z(p, c):
+    return _win24(p, c, "bt")
+
+
+# ---- EA24 batch 3 (planned with the first): the catalogue's size prediction and Milian's
+# (2015) doubt, by liquidity at t-1 (63-session dollar volume rank); and two DIAGNOSTICS on
+# the actual next release date (they read the future: not tradable, never a main)
+
+
+@alpha(f"{_N24}__small", FAMILY, "EA24", _DESC24 + "; EA1's SZ in W(3), less liquid half of "
+       "the universe (63-session dollar volume rank through t-1)", horizon="days",
+       gated=True)  # fmt: skip
+def ea24_small(p, c):
+    return ops.gate(_win24(p, c), _liq24(c) < 0)
+
+
+@alpha(f"{_N24}__large", FAMILY, "EA24", _DESC24 + "; EA1's SZ in W(3), more liquid half of "
+       "the universe (63-session dollar volume rank through t-1)", horizon="days",
+       gated=True)  # fmt: skip
+def ea24_large(p, c):
+    return ops.gate(_win24(p, c), _liq24(c) >= 0)
+
+
+@alpha(f"{_N24}__liqtop", FAMILY, "EA24", _DESC24 + "; EA1's SZ in W(3), most liquid fifth "
+       "of the universe (63-session dollar volume rank through t-1): Milian's doubt",
+       horizon="days", gated=True)  # fmt: skip
+def ea24_liqtop(p, c):
+    return ops.gate(_win24(p, c), _liq24(c) >= 0.3)
+
+
+@alpha(f"{_N24}__act", FAMILY, "EA24",
+       "EA24 DIAGNOSTIC (reads the future, not tradable): EA1's SZ held in the 3 sessions "
+       "before the ACTUAL next release (the window W(3) with the true date in place of X)",
+       horizon="days", gated=True)  # fmt: skip
+def ea24_act(p, c):
+    return _win24(p, c, k=3, actual=True)
+
+
+@alpha(f"{_N24}__act_rx", FAMILY, "EA24",
+       "EA24 DIAGNOSTIC (reads the future, not tradable): EA1's SZ held only in the session "
+       "before the ACTUAL next release, so the position earns its first reaction only",
+       horizon="days", gated=True)  # fmt: skip
+def ea24_act_rx(p, c):
+    return _win24(p, c, k=1, actual=True)
+
+
+# ---- EA24 batch 4, after batches 1-3 and the event study (report section 3): the next
+# reaction reverses the last surprise (the actual-date diagnostics lose; most in the liquid
+# half, Milian 2015), while the rows before the expected date follow it (``__pre``), most in
+# the smaller half. The pre-release run-up on a plateau of its start and end, by liquidity
+# half and z-scored; the reaction rows by half; and Bernard & Thomas's own measure (the SEC
+# seasonal surprise ``eps_sue``, point-in-time from the fundamentals frame) in the same rows.
+
+
+def _sue_win(p, c: Ctx, lo: int, hi: int) -> np.ndarray:
+    """The SEC seasonal surprise ``eps_sue`` known at t, on the rows of the window X + lo <= t
+    <= X + hi of every release with an expected date (any scale); NaN elsewhere and on
+    sessions with fewer than ``MIN_LIVE`` scored names."""
+    on = np.isfinite(_win24x(p, c, "x", lo, hi))
+    out = np.where(on, c.fund("eps_sue"), np.nan).astype(np.float32)
+    out[np.isfinite(out).sum(axis=1) < MIN_LIVE] = np.nan
+    return out
+
+
+_DPRE = ("EA24: the latest release's SZ (own scale) held from X - {a} to X - {b} only (X: the "
+         "next fiscal quarter's release date a year earlier + 364 days), ended by any release; "
+         "the run-up before the expected date")  # fmt: skip
+
+
+@alpha(f"{_N24}__pre_small", FAMILY, "EA24", _DPRE.format(a=10, b=2) + "; less liquid half "
+       "(63-session dollar volume rank through t-1)", horizon="days", gated=True)  # fmt: skip
+def ea24_pre_small(p, c):
+    return ops.gate(_win24x(p, c, "sz", -10, -2), _liq24(c) < 0)
+
+
+@alpha(f"{_N24}__pre_large", FAMILY, "EA24", _DPRE.format(a=10, b=2) + "; more liquid half "
+       "(63-session dollar volume rank through t-1)", horizon="days", gated=True)  # fmt: skip
+def ea24_pre_large(p, c):
+    return ops.gate(_win24x(p, c, "sz", -10, -2), _liq24(c) >= 0)
+
+
+@alpha(f"{_N24}__pre_z", FAMILY, "EA24", _DPRE.format(a=10, b=2) + "; z-scored",
+       horizon="days", transform="z", gated=True)  # fmt: skip
+def ea24_pre_z(p, c):
+    return _win24x(p, c, "sz", -10, -2)
+
+
+@alpha(f"{_N24}__pre5", FAMILY, "EA24", _DPRE.format(a=5, b=2) + "; ranked", horizon="days",
+       gated=True)  # fmt: skip
+def ea24_pre5(p, c):
+    return _win24x(p, c, "sz", -5, -2)
+
+
+@alpha(f"{_N24}__pre20", FAMILY, "EA24", _DPRE.format(a=20, b=2) + "; ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea24_pre20(p, c):
+    return _win24x(p, c, "sz", -20, -2)
+
+
+@alpha(f"{_N24}__pre_x4", FAMILY, "EA24", _DPRE.format(a=12, b=4) + " (fewer early reactions "
+       "inside the window); ranked", horizon="days", gated=True)  # fmt: skip
+def ea24_pre_x4(p, c):
+    return _win24x(p, c, "sz", -12, -4)
+
+
+@alpha(f"{_N24}__small_w1", FAMILY, "EA24", _DESC24 + "; EA1's SZ in W(1) (mostly the "
+       "reaction rows), less liquid half (63-session dollar volume rank through t-1)",
+       horizon="days", gated=True)  # fmt: skip
+def ea24_small_w1(p, c):
+    return ops.gate(_win24(p, c, k=1), _liq24(c) < 0)
+
+
+@alpha(f"{_N24}__fade_w1_large", FAMILY, "EA24", _DESC24 + "; minus EA1's SZ in W(1) (mostly "
+       "the reaction rows), more liquid half (63-session dollar volume rank through t-1): the "
+       "next reaction reverses the last surprise (Milian 2015)", horizon="days",
+       gated=True)  # fmt: skip
+def ea24_fade_w1_large(p, c):
+    return ops.gate(-_win24(p, c, k=1), _liq24(c) >= 0)
+
+
+@alpha(f"{_N24}__sue", FAMILY, "EA24", "EA24 with Bernard & Thomas's measure: the SEC "
+       "seasonal surprise eps_sue known at t, held in W(3) of the next release (X: the next "
+       "fiscal quarter's release date a year earlier + 364 days)", horizon="days",
+       gated=True)  # fmt: skip
+def ea24_sue(p, c):
+    return _sue_win(p, c, -3, 10)
+
+
+@alpha(f"{_N24}__pre_sue", FAMILY, "EA24", "EA24 with Bernard & Thomas's measure: the SEC "
+       "seasonal surprise eps_sue known at t, held from X - 10 to X - 2 only (X as in W(3)), "
+       "ended by any release", horizon="days", gated=True)  # fmt: skip
+def ea24_pre_sue(p, c):
+    return _sue_win(p, c, -10, -2)
+
+
+# ---- EA24 batch 5: robustness of the two readings batch 4 found. The reversal at the next
+# reaction in the liquid half (``__fade_w1_large``): the most liquid fifth, z-scored, and EA2's
+# UZ (the event study's strongest reversal); the run-up in the smaller half: without early
+# reactions, and z-scored.
+
+
+@alpha(f"{_N24}__fade_w1_liqtop", FAMILY, "EA24", _DESC24 + "; minus EA1's SZ in W(1), most "
+       "liquid fifth (63-session dollar volume rank through t-1)", horizon="days",
+       gated=True)  # fmt: skip
+def ea24_fade_w1_liqtop(p, c):
+    return ops.gate(-_win24(p, c, k=1), _liq24(c) >= 0.3)
+
+
+@alpha(f"{_N24}__fade_w1_large_z", FAMILY, "EA24", _DESC24 + "; minus EA1's SZ in W(1), more "
+       "liquid half (63-session dollar volume rank through t-1), z-scored", horizon="days",
+       transform="z", gated=True)  # fmt: skip
+def ea24_fade_w1_large_z(p, c):
+    return ops.gate(-_win24(p, c, k=1), _liq24(c) >= 0)
+
+
+@alpha(f"{_N24}__fade_uz_w1_large", FAMILY, "EA24", _DESC24 + "; minus EA2's UZ (surprise "
+       "less the usual surprise) in W(1), more liquid half (63-session dollar volume rank "
+       "through t-1)", horizon="days", gated=True)  # fmt: skip
+def ea24_fade_uz_w1_large(p, c):
+    return ops.gate(-_win24(p, c, "uz", k=1), _liq24(c) >= 0)
+
+
+@alpha(f"{_N24}__pre_x4_small", FAMILY, "EA24", _DPRE.format(a=12, b=4) + "; less liquid "
+       "half (63-session dollar volume rank through t-1)", horizon="days",
+       gated=True)  # fmt: skip
+def ea24_pre_x4_small(p, c):
+    return ops.gate(_win24x(p, c, "sz", -12, -4), _liq24(c) < 0)
+
+
+@alpha(f"{_N24}__small_z", FAMILY, "EA24", _DESC24 + "; EA1's SZ in W(3), less liquid half "
+       "(63-session dollar volume rank through t-1), z-scored", horizon="days",
+       transform="z", gated=True)  # fmt: skip
+def ea24_small_z(p, c):
+    return ops.gate(_win24(p, c), _liq24(c) < 0)
