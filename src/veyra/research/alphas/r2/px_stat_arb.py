@@ -4083,3 +4083,670 @@ def pa25_c3m4(p, c):
        "kept (at least 1 other)", horizon="1-2w")  # fmt: skip
 def pa25_c4m2(p, c):
     return _pa25_fin(p, c, -_pa25_ou(p, c, "c4m2"))
+
+
+# --------------------------------------------------------------------------- PA26
+#
+# PA26 ``sparse_basket_coint``: one partner is a noisy hedge; a handful chosen together
+# replicate a stock's price path better, so the spread that remains is cleaner mispricing,
+# and more stocks have a usable spread than have a single cointegrated partner (old P7;
+# d'Aspremont 2011). Report: docs/alpha_research/reports/px_stat_arb/PA26.md.
+#
+# Rebuilds at PA5's rows r (every 21 sessions), each on the 252 sessions ending r and serving
+# score rows r + 1 .. r + 21 (coefficients frozen in between). Names: primary at r, at least
+# 200 returns and 240 log prices in the window (the few missing log prices filled from the
+# neighbouring session). Per stock:
+#   candidates: the 30 names (other cik) with the highest correlation of xw over the window
+#     (``raw``); variants: the top 30 by the residual correlation after 15 principal
+#     components (``rc``, PA5's matrix) or the members of the stock's PA5 cluster of ~12
+#     (``clus``, the catalogue's C(i));
+#   fit of logp_i on the candidates' logp with intercept (levels centred over the window):
+#     the catalogue's elastic net (mixing 0.5, coefficients >= 0, at most 5 non-zero) runs as
+#     its fast path, the positive LARS-lasso path on unit-norm columns followed to the knot
+#     where a sixth name would enter (the smallest penalty with at most 5 non-zero). ``b5`` /
+#     ``b3``: the names selected at most 5 / 3, coefficients refitted by non-negative least
+#     squares (the hedge the selection found, without the penalty's shrinkage); ``l5``: the
+#     lasso's own shrunk coefficients; ``o3``: plain OLS on the top 3 candidates (signed);
+#     ``p1``: OLS on the single most correlated candidate (a pair); ``pa``: the single
+#     candidate of the 30 whose pair spread has the most negative ADF t (the best pair);
+#   spread sp = logp_i - a - sum_j beta_j logp_j; in the window: sd, the sd of its daily
+#     change, the no-lag ADF t of d sp on (1, sp lagged) and the half-life -ln 2 / ln(1 + rho).
+# Score row t: z = sp(t - 1) / sd (``z15``: sp at 15:30 of t from ``logp_1530``, same
+# coefficients); stopped (NaN) for the rest of the period once |z| > 4 on a row r .. t - 1;
+# eligible if ADF t <= -3 and half-life 2-25 sessions (variants change the gate). Score
+# -clip(z, -4, 4); ``d5`` form: minus the 5-session change of the frozen spread over its
+# daily-change sd x sqrt 5. Then PA1's guards (STALE, YOUNG, PIN), demeaning and +-3
+# robust-sd winsorising. Every input is from rows <= t - 1 (``z15``: plus the 15:30 price of t).
+
+_Q = "r2_pa26_sparse_basket_coint"
+_PA26_VER = 1  # bump when the rebuild code changes (disk cache key)
+_PA26_NC = 30
+_PA26_FITS = {"b5": 5, "b3": 3, "l5": 5, "o3": 3, "p1": 1, "pa": 1}  # fit -> max names
+# candidate set -> (candidate ranking, fit window, linear time trend in the fit)
+_PA26_CANDS = {
+    "raw": ("raw", 252, False),
+    "rc": ("rc", 252, False),
+    "clus": ("clus", 252, False),
+    "rawT": ("raw", 252, True),
+    "raw126": ("raw", 126, False),
+}
+# Engle-Granger 5% critical values of the no-lag ADF t for 1 + k series with a constant
+# (MacKinnon 2010, asymptotic), k the number of names in the hedge
+_PA26_EG = {1: -3.34, 2: -3.74, 3: -4.10, 4: -4.42, 5: -4.71}
+
+
+def _pa26_plars(G: np.ndarray, b: np.ndarray, kmax: int = 5) -> dict[int, tuple]:
+    """Positive LARS-lasso path on unit-norm columns (Gram ``G``, ``b`` = X'y), followed
+    until a (kmax + 1)-th name would enter or the penalty reaches 0. Returns {k: (active
+    indices, coefficients)} for k = 1 .. kmax: the lasso solution at the knot where a
+    (k + 1)-th name first enters (the smallest penalty with at most k non-zero), or the end
+    of the path if it stops first."""
+    p = len(b)
+    beta = np.zeros(p)
+    c = np.array(b, dtype=np.float64)
+    act = np.zeros(p, dtype=bool)
+    out: dict[int, tuple] = {}
+    j = int(np.argmax(c))
+    if not c[j] > 0:
+        return {k: (np.zeros(0, np.int64), np.zeros(0)) for k in range(1, kmax + 1)}
+    act[j] = True
+    C = float(c[j])
+    for _ in range(6 * kmax + 10):
+        A = np.flatnonzero(act)
+        try:
+            w = np.linalg.solve(G[np.ix_(A, A)], np.ones(len(A)))
+        except np.linalg.LinAlgError:
+            break
+        sw = w.sum()
+        if not sw > 0:
+            break
+        aa = 1.0 / np.sqrt(sw)
+        d = aa * w
+        a = G[:, A] @ d
+        den = aa - a
+        with np.errstate(divide="ignore", invalid="ignore"):
+            gi = np.where(~act & (den > 1e-12), (C - c) / den, np.inf)
+            gd = np.where(d < 0, -beta[A] / d, np.inf)
+        gi = np.where(gi > 1e-12, gi, np.inf)
+        gd = np.where(gd > 1e-12, gd, np.inf)
+        jin, kd = int(np.argmin(gi)), int(np.argmin(gd))
+        g_end = C / aa
+        g = min(gi[jin], gd[kd], g_end)
+        beta[A] += g * d
+        c -= g * a
+        C -= g * aa
+        if g == g_end or not np.isfinite(g):
+            break
+        if g == gd[kd]:
+            beta[A[kd]] = 0.0
+            act[A[kd]] = False
+            continue
+        n = len(A)
+        if n not in out:
+            out[n] = (A.copy(), beta[A].copy())
+        if n >= kmax:
+            break
+        act[jin] = True
+    A = np.flatnonzero(act & (beta > 0))
+    for k in range(1, kmax + 1):
+        if k not in out:
+            out[k] = (A[:k], beta[A[:k]])
+    return out
+
+
+def _pa26_nnls(G: np.ndarray, b: np.ndarray, A: np.ndarray) -> np.ndarray:
+    """Non-negative least squares on the columns A from the Gram matrix: min b'G b - 2 b'x."""
+    from scipy.linalg import solve_triangular
+    from scipy.optimize import nnls
+
+    if len(A) == 0:
+        return np.zeros(0)
+    GA = G[np.ix_(A, A)] + 1e-10 * np.eye(len(A))
+    try:
+        R = np.linalg.cholesky(GA).T
+    except np.linalg.LinAlgError:
+        return np.zeros(len(A))
+    q = solve_triangular(R.T, b[A], lower=True)
+    return nnls(R, q)[0]
+
+
+def _pa26_adf(sp: np.ndarray) -> tuple[np.ndarray, ...]:
+    """Columns of sp (W, n): no-lag ADF t of d sp on (1, sp lagged), half-life
+    -ln 2 / ln(1 + rho) (NaN unless -1 < rho < 0), sd of sp and sd of d sp."""
+    ds, s1 = np.diff(sp, axis=0), sp[:-1]
+    s1c, dsc = s1 - s1.mean(0), ds - ds.mean(0)
+    sxx = (s1c * s1c).sum(0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rho = (s1c * dsc).sum(0) / sxx
+        res = dsc - rho * s1c
+        se = np.sqrt((res * res).sum(0) / (len(ds) - 2) / sxx)
+        adf = rho / se
+        ok = (rho > -1) & (rho < 0)
+        hl = np.where(ok, -np.log(2.0) / np.log(np.where(ok, 1 + rho, 0.5)), np.nan)
+    return adf, hl, sp.std(0, ddof=1), ds.std(0, ddof=1)
+
+
+def _pa26_fill(L: np.ndarray) -> np.ndarray:
+    """Forward-fill each column, then back-fill the leading NaN."""
+    n = np.arange(L.shape[0])[:, None]
+    i = np.maximum.accumulate(np.where(np.isfinite(L), n, 0), axis=0)
+    F = np.take_along_axis(L, i, 0)
+    j = np.flip(
+        np.minimum.accumulate(np.flip(np.where(np.isfinite(F), n, L.shape[0] - 1), 0), 0), 0
+    )
+    return np.take_along_axis(F, j, 0)
+
+
+def _pa26_rows(p, c: Ctx) -> list[int]:
+    s0 = max(c.start_row - 30, _PA5_FIRST + 1)
+    r = _PA5_FIRST + max((s0 - 1 - _PA5_FIRST) // _PA5_EVERY, 0) * _PA5_EVERY
+    return list(range(r, p.T - 1, _PA5_EVERY))
+
+
+def _pa26_one(p, c: Ctx, r: int, cand: str, cik: np.ndarray) -> dict | None:
+    """One rebuild: {fit: (qc, idx (n, k) panel columns or -1, beta (n, k), a (n,), adf, hl,
+    sd, sdd, g (n,))} for every fit in ``_PA26_FITS``; the spread of data row s is
+    logp_i - a - g (s - r) - sum_j beta_j logp_j (g = 0 without the trend)."""
+    how, W, trend = _PA26_CANDS[cand]
+    if r - W + 1 < 0:
+        return None
+    X = np.asarray(_xw(p, c)[r - W + 1 : r + 1], dtype=np.float64)
+    L = np.asarray(p.logp[r - W + 1 : r + 1], dtype=np.float64)
+    nx, nl = int(round(W * 200 / 252)), int(round(W * 240 / 252))
+    okc = p.primary[r] & (np.isfinite(X).sum(0) >= nx) & (np.isfinite(L).sum(0) >= nl)
+    qc = np.flatnonzero(okc)
+    n = len(qc)
+    if n < 40:
+        return None
+    Xm = X[:, qc]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        mu = np.nanmean(Xm, 0)
+        sd = np.sqrt(np.nanmean((Xm - mu) ** 2, 0))
+    sd = np.where(sd > 0, sd, 1.0)
+    Z = np.where(np.isfinite(Xm), (Xm - mu) / sd, 0.0)
+    if how == "rc":
+        k = min(_PA5_K, n // 4)
+        _, _, Vt = np.linalg.svd(Z, full_matrices=False)
+        Z = Z - (Z @ Vt[:k].T) @ Vt[:k]
+        Z -= Z.mean(0)
+    cov = Z.T @ Z
+    dd = np.sqrt(np.diag(cov))
+    dd = np.where(dd > 0, dd, 1.0)
+    R = cov / np.outer(dd, dd)
+    del cov
+    ck = cik[qc]
+    R[ck[:, None] == ck[None, :]] = -np.inf  # the diagonal and other lines of one company
+    if how == "clus":
+        rb = _pa5_rebuilds(p, c, 12).get(r)
+        if rb is None:
+            return None
+        lab = np.full(p.N, -1, dtype=np.int64)
+        lab[rb[0]] = rb[2]
+        lq = lab[qc]
+        R[(lq[:, None] != lq[None, :]) | (lq[:, None] < 0)] = -np.inf
+    nc = min(_PA26_NC, n - 1)
+    top = np.argpartition(-R, nc - 1, axis=1)[:, :nc]
+    rt = np.take_along_axis(R, top, 1)
+    o = np.argsort(-rt, axis=1)
+    top, rt = np.take_along_axis(top, o, 1), np.take_along_axis(rt, o, 1)
+    del R
+    Lq = _pa26_fill(L[:, qc])
+    Lc = Lq - Lq.mean(0)
+    tau = np.arange(-W + 1, 1, dtype=np.float64)
+    tc = tau - tau.mean()
+    if trend:  # the trend projected out of every level series (Frisch-Waugh)
+        Lc = Lc - np.outer(tc, tc @ Lc / (tc @ tc))
+    GL = Lc.T @ Lc
+    nr = np.sqrt(np.diag(GL))
+    nr = np.where(nr > 0, nr, 1.0)
+    K = max(_PA26_FITS.values())
+    sel = {f: (np.full((n, K), -1, np.int64), np.zeros((n, K))) for f in _PA26_FITS}
+    for i in range(n):
+        cd = top[i][np.isfinite(rt[i])]
+        if len(cd) == 0:
+            continue
+        nc_ = nr[cd]
+        Gs = GL[np.ix_(cd, cd)] / np.outer(nc_, nc_)
+        bs = GL[cd, i] / (nc_ * nr[i])
+        path = _pa26_plars(Gs, bs, 5)
+        for f, k in (("b5", 5), ("b3", 3)):
+            A = path[k][0]
+            bb = _pa26_nnls(Gs, bs, A) * nr[i] / nc_[A]
+            sel[f][0][i, : len(A)], sel[f][1][i, : len(A)] = cd[A], bb
+        A, bl = path[5]
+        sel["l5"][0][i, : len(A)], sel["l5"][1][i, : len(A)] = cd[A], bl * nr[i] / nc_[A]
+        A3 = np.arange(min(3, len(cd)))
+        try:
+            b3 = np.linalg.solve(GL[np.ix_(cd[A3], cd[A3])], GL[cd[A3], i])
+        except np.linalg.LinAlgError:
+            b3 = np.zeros(len(A3))
+        sel["o3"][0][i, : len(A3)], sel["o3"][1][i, : len(A3)] = cd[A3], b3
+        b1 = GL[cd, i] / GL[cd, cd]
+        sel["p1"][0][i, 0], sel["p1"][1][i, 0] = cd[0], b1[0]
+        adf = _pa26_adf(Lc[:, [i]] - Lc[:, cd] * b1)[0]
+        j = int(np.nanargmin(np.where(np.isfinite(adf), adf, np.inf)))
+        sel["pa"][0][i, 0], sel["pa"][1][i, 0] = cd[j], b1[j]
+    out = {}
+    m = Lq.mean(0)
+    for f, (idx, bt) in sel.items():
+        has = idx >= 0
+        ii = np.where(has, idx, 0)
+        bt = np.where(has, bt, 0.0)
+        sp = Lc - np.einsum("wnk,nk->wn", Lc[:, ii], bt)
+        adf, hl, s, sdd = _pa26_adf(sp)
+        ok = has.any(1)
+        a = m - (bt * m[ii]).sum(1)
+        g = np.zeros(n)
+        if trend:
+            y = Lq - np.einsum("wnk,nk->wn", Lq[:, ii], bt)
+            g = tc @ (y - y.mean(0)) / (tc @ tc)
+            a = y.mean(0) - g * tau.mean()
+        out[f] = (qc, np.where(has, qc[ii], -1), bt, a, np.where(ok, adf, np.nan),
+                  np.where(ok, hl, np.nan), s, sdd, g)  # fmt: skip
+    return out
+
+
+def _pa26_rebuilds(p, c: Ctx, cand: str = "raw") -> dict:
+    """{r: {fit: ...}} (``_pa26_one``) for every rebuild row the score rows need; kept on
+    disk under the research directory (key: code version, candidates, panel contents and
+    the first rebuild row) when the context persists."""
+    key = f"r2pa26_rb_{cand}"
+    if key in c._cache:
+        return c._cache[key]
+    rows = _pa26_rows(p, c)
+    f = None
+    if c._persist and rows:
+        import hashlib
+        import pickle
+
+        from veyra.research.alphas.base import price_tag
+        from veyra.research.panel import research_dir
+
+        h = hashlib.blake2b(digest_size=8)
+        for a in (p.logp, p.primary, np.asarray(p.dates)):
+            h.update(np.ascontiguousarray(a).view(np.uint8))
+        h.update("|".join(map(str, p.ids)).encode())
+        f = (
+            research_dir()
+            / "r2_pa26"
+            / (f"v{_PA26_VER}_{cand}_{price_tag(p)}_{h.hexdigest()}_{rows[0]}_{p.T}.pkl")
+        )
+        if f.exists():
+            with open(f, "rb") as fh:
+                c._cache[key] = pickle.load(fh)
+            return c._cache[key]
+    cik = np.array([hash(k) if k else -1 - i for i, k in enumerate(p.cik)], dtype=np.int64)
+    out = {}
+    for r in rows:
+        one = _pa26_one(p, c, r, cand, cik)
+        if one is not None:
+            out[r] = one
+    if f is not None:
+        import os
+        import pickle
+
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f"{f.stem}.{os.getpid()}.tmp")
+        with open(tmp, "wb") as fh:
+            pickle.dump(out, fh, protocol=5)
+        try:
+            os.replace(tmp, f)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+    c._cache[key] = out
+    return out
+
+
+_PA26_KEYS = ("z", "z15", "d5", "d15", "c3", "c10", "adf", "hl", "nk")
+_PA26_CN = {"d15": 5, "c3": 3, "c10": 10}  # change forms ending at 15:30 of t: sessions
+
+
+def _pa26_build(p, c: Ctx, cand: str, fit: str, keys: tuple[str, ...],
+                lag: int = 0) -> dict[str, np.ndarray]:  # fmt: skip
+    """(T, N) at the score row t from the rebuild serving t: ``z`` (sp(t - 1) / sd, NaN once
+    |z| > 4 on a row r .. t - 1), ``z15`` (sp at 15:30 of t / sd, NaN once stopped through
+    t - 1 or |z15| > 4), ``d5`` ((sp(t - 1) - sp(t - 6)) / (sdd sqrt 5)), ``d15`` ((sp at
+    15:30 of t - sp(t - 5)) / (sdd sqrt 5); ``c3`` / ``c10``: the same over 3 / 10 sessions),
+    ``adf`` / ``hl`` / ``nk`` (names in the hedge). ``lag``: rebuild r serves rows
+    r + 1 + 21 lag .. r + 21 (lag + 1) instead (an older fit, so every spread value is out of
+    sample by at least 21 lag sessions; the stop counts from the first row served)."""
+    rb = _pa26_rebuilds(p, c, cand)
+    lp = p.logp
+    l15 = np.asarray(c.logp_1530, dtype=np.float64) if {"z15", *_PA26_CN} & set(keys) else None
+    T = p.T
+    out = {k: np.full((T, p.N), np.nan, dtype=c.float_dtype) for k in keys}
+    for r, d in rb.items():
+        qc, idx, bt, a, adf, hl, sd, sdd = d[fit][:8]
+        g = d[fit][8] if len(d[fit]) > 8 else np.zeros(len(qc))
+        has = idx >= 0
+        ii = np.where(has, idx, 0)
+        t0, t1 = r + 1 + lag * _PA5_EVERY, min(r + 1 + (lag + 1) * _PA5_EVERY, T)
+        if t0 >= t1:
+            continue
+
+        s_rows = np.arange(max(t0 - 11, 0), t1 - 1)  # data rows r - 10 .. t1 - 2
+        Lr = np.asarray(lp[s_rows], dtype=np.float64)
+        S = Lr[:, qc] - (np.where(has[None], Lr[:, ii], 0.0) * bt[None]).sum(-1)
+        S -= a + np.outer(s_rows - r, g)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            Zs = S / sd
+        off = t0 - 1 - s_rows[0]  # position of data row r in S
+        big = np.abs(Zs[off:]) > 4
+        stop = np.maximum.accumulate(big, axis=0)
+        for t in range(t0, t1):
+            j = t - 1 - s_rows[0]
+            if "z" in keys:
+                out["z"][t, qc] = np.where(stop[j - off], np.nan, Zs[j])
+            if l15 is not None:
+                s15 = l15[t, qc] - a - g * (t - r) - (np.where(has, l15[t, ii], 0.0) * bt).sum(-1)
+            if "z15" in keys:
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    z15 = s15 / sd
+                out["z15"][t, qc] = np.where(stop[j - off] | (np.abs(z15) > 4), np.nan, z15)
+            for k, nn in _PA26_CN.items():
+                if k in keys and j >= nn - 1:
+                    with np.errstate(invalid="ignore", divide="ignore"):
+                        out[k][t, qc] = (s15 - S[j - nn + 1]) / (sdd * np.sqrt(nn))
+            if "d5" in keys and j >= 5:
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    out["d5"][t, qc] = (S[j] - S[j - 5]) / (sdd * np.sqrt(5.0))
+            if "adf" in keys:
+                out["adf"][t, qc] = adf
+            if "hl" in keys:
+                out["hl"][t, qc] = hl
+            if "nk" in keys:
+                out["nk"][t, qc] = has.sum(1)
+    return out
+
+
+def _pa26_get(p, c: Ctx, cand: str, fit: str, keys: tuple[str, ...],
+              lag: int = 0) -> dict[str, np.ndarray]:  # fmt: skip
+    """Cached ``_pa26_build`` outputs (one pass builds every missing key)."""
+    tag = f"r2pa26_{cand}_{fit}_" + (f"L{lag}_" if lag else "")
+    miss = tuple(k for k in keys if f"{tag}{k}" not in c.cached_keys())
+    if miss:
+        for k, v in _pa26_build(p, c, cand, fit, miss, lag).items():
+            c._cache[f"{tag}{k}"] = v
+    return {k: c._cache[f"{tag}{k}"] for k in keys}
+
+
+def _pa26_gate(F: dict, gate: str) -> np.ndarray:
+    adf, hl = F["adf"], F["hl"]
+    with np.errstate(invalid="ignore"):
+        if gate == "full":
+            return (adf <= -3.0) & (hl >= 2) & (hl <= 25)
+        if gate == "hl":
+            return (hl >= 2) & (hl <= 25)
+        if gate == "hl10":
+            return (adf <= -3.0) & (hl >= 2) & (hl <= 10)
+        if gate == "eg":
+            crit = np.full(adf.shape, -np.inf, dtype=adf.dtype)
+            for k, v in _PA26_EG.items():
+                crit[F["nk"] == k] = v
+            return (adf <= crit) & (hl >= 2) & (hl <= 25)
+        return np.isfinite(adf)
+
+
+def _pa26(p, c: Ctx, cand: str = "raw", fit: str = "b5", form: str = "z", gate: str = "full",
+          lag: int = 0):  # fmt: skip
+    """The score (high = expected to outperform) after the guards: -clip(z, -4, 4) (``z`` /
+    ``z15``) or minus the 5-session spread change (``d5``) where eligible, else NaN."""
+    keys = (form, "adf", "hl", *(("nk",) if gate == "eg" else ()))
+    F = _pa26_get(p, c, cand, fit, keys, lag)
+    s = F[form]
+    s = -np.clip(s, -4.0, 4.0) if form in ("z", "z15") else -s
+    return _pa5_fin(p, c, np.where(_pa26_gate(F, gate), s, np.nan))
+
+
+# ---- batch 1 (planned before any result): the catalogue's form, its variants, the fit,
+# the candidates, the timing, a short-horizon reading, and the one-partner controls
+
+
+@alpha(_Q, FAMILY, "PA26", "Minus the z-score (spread / its 252-session sd, clipped at 4, stopped "
+       "above 4) of logp against a basket of at most 5 of its 30 most return-correlated names "
+       "(positive lasso selection, NNLS refit, frozen 21 sessions), only where the spread's "
+       "ADF t <= -3 and half-life is 2-25; bars to t-1", horizon="1-3w")  # fmt: skip
+def pa26_main(p, c):
+    return _pa26(p, c)
+
+
+@alpha(f"{_Q}__k3", FAMILY, "PA26", "PA26 with at most 3 names in the basket",
+       horizon="1-3w")  # fmt: skip
+def pa26_k3(p, c):
+    return _pa26(p, c, fit="b3")
+
+
+@alpha(f"{_Q}__lasso", FAMILY, "PA26", "PA26 with the lasso's own shrunk coefficients (no "
+       "refit), closer to the catalogue's penalised fit", horizon="1-3w")  # fmt: skip
+def pa26_lasso(p, c):
+    return _pa26(p, c, fit="l5")
+
+
+@alpha(f"{_Q}__noadf", FAMILY, "PA26", "PA26 without the ADF gate (half-life 2-25 only)",
+       horizon="1-3w")  # fmt: skip
+def pa26_noadf(p, c):
+    return _pa26(p, c, gate="hl")
+
+
+@alpha(f"{_Q}__nogate", FAMILY, "PA26", "PA26 on every fitted basket (no ADF or half-life "
+       "gate)", horizon="1-3w")  # fmt: skip
+def pa26_nogate(p, c):
+    return _pa26(p, c, gate="none")
+
+
+@alpha(f"{_Q}__ols3", FAMILY, "PA26", "PA26 with plain OLS on the top 3 candidates (signed "
+       "coefficients, no selection)", horizon="1-3w")  # fmt: skip
+def pa26_ols3(p, c):
+    return _pa26(p, c, fit="o3")
+
+
+@alpha(f"{_Q}__p1", FAMILY, "PA26", "Control (one partner): the same spread z against the single "
+       "most return-correlated name (OLS hedge ratio), same gate", horizon="1-3w")  # fmt: skip
+def pa26_p1(p, c):
+    return _pa26(p, c, fit="p1")
+
+
+@alpha(f"{_Q}__pbest", FAMILY, "PA26", "Control (best pair): the spread z against the one name of "
+       "the 30 candidates with the most negative pair ADF t, same gate", horizon="1-3w")  # fmt: skip
+def pa26_pbest(p, c):
+    return _pa26(p, c, fit="pa")
+
+
+@alpha(f"{_Q}__rc", FAMILY, "PA26", "PA26 with candidates ranked by residual correlation (15 "
+       "principal components out) instead of raw return correlation", horizon="1-3w")  # fmt: skip
+def pa26_rc(p, c):
+    return _pa26(p, c, cand="rc")
+
+
+@alpha(f"{_Q}__clus", FAMILY, "PA26", "PA26 with candidates restricted to the stock's residual-"
+       "correlation cluster C(i) (PA5's clusters of ~12)", horizon="1-3w")  # fmt: skip
+def pa26_clus(p, c):
+    return _pa26(p, c, cand="clus")
+
+
+@alpha(f"{_Q}__1530", FAMILY, "PA26", "PA26 with the spread taken at 15:30 of t (logp_1530 of "
+       "the stock and its basket, same frozen coefficients)", horizon="1-3w")  # fmt: skip
+def pa26_1530(p, c):
+    return _pa26(p, c, form="z15")
+
+
+@alpha(f"{_Q}__d5", FAMILY, "PA26", "Short reading: minus the 5-session change of the frozen "
+       "basket spread over its daily-change sd x sqrt 5, on the eligible names",
+       horizon="1w")  # fmt: skip
+def pa26_d5(p, c):
+    return _pa26(p, c, form="d5")
+
+
+# ---- batch 2 (diagnosis: the gates do nothing (the ADF t <= -3 gate passes ~80% of baskets;
+# no gate 0.93 = main); the NNLS refit beats the lasso's shrunk coefficients (0.67) and OLS on
+# the top 3 (0.68); 3 names beat 5 (1.03); the spread at 15:30 lifts h0 to 1.29; the score is
+# anti-momentum (score-mom correlation -0.66): a level fit with only an intercept leaves a
+# stock's relative drift in the spread. Tests: the two best changes together, a strict
+# Engle-Granger gate and a fast half-life gate, the 5-session change with the partial day, a
+# linear trend in the fit, and a 126-session fit)
+
+
+@alpha(f"{_Q}__1530_k3", FAMILY, "PA26", "PA26 with at most 3 names and the spread at 15:30 of t",
+       horizon="1-3w")  # fmt: skip
+def pa26_1530_k3(p, c):
+    return _pa26(p, c, fit="b3", form="z15")
+
+
+@alpha(f"{_Q}__1530_eg", FAMILY, "PA26", "__1530 eligible only where the ADF t is below the "
+       "Engle-Granger 5% value for 1 + k series (-3.34 .. -4.71)", horizon="1-3w")  # fmt: skip
+def pa26_1530_eg(p, c):
+    return _pa26(p, c, form="z15", gate="eg")
+
+
+@alpha(f"{_Q}__1530_hl10", FAMILY, "PA26", "__1530 with the spread's half-life capped at 10 "
+       "sessions", horizon="1-2w")  # fmt: skip
+def pa26_1530_hl10(p, c):
+    return _pa26(p, c, form="z15", gate="hl10")
+
+
+@alpha(f"{_Q}__d5_1530", FAMILY, "PA26", "__d5 with the partial day: minus the change of the "
+       "frozen spread from the close of t-5 to 15:30 of t over sd x sqrt 5", horizon="1w")  # fmt: skip
+def pa26_d5_1530(p, c):
+    return _pa26(p, c, form="d15")
+
+
+@alpha(f"{_Q}__trend", FAMILY, "PA26", "PA26 with a linear time trend in the fit (the spread "
+       "net of the stock's relative drift, extrapolated through the period)",
+       horizon="1-3w")  # fmt: skip
+def pa26_trend(p, c):
+    return _pa26(p, c, cand="rawT")
+
+
+@alpha(f"{_Q}__1530_trend", FAMILY, "PA26", "__trend with the spread at 15:30 of t",
+       horizon="1-3w")  # fmt: skip
+def pa26_1530_trend(p, c):
+    return _pa26(p, c, cand="rawT", form="z15")
+
+
+@alpha(f"{_Q}__w126", FAMILY, "PA26", "PA26 with candidates, fit and spread sd over 126 "
+       "sessions instead of 252", horizon="1-3w")  # fmt: skip
+def pa26_w126(p, c):
+    return _pa26(p, c, cand="raw126")
+
+
+@alpha(f"{_Q}__1530_w126", FAMILY, "PA26", "__w126 with the spread at 15:30 of t",
+       horizon="1-3w")  # fmt: skip
+def pa26_1530_w126(p, c):
+    return _pa26(p, c, cand="raw126", form="z15")
+
+
+@alpha(f"{_Q}__p1_nogate", FAMILY, "PA26", "Control (one partner, every stock): __p1 without the "
+       "ADF and half-life gate, the coverage of the basket", horizon="1-3w")  # fmt: skip
+def pa26_p1_nogate(p, c):
+    return _pa26(p, c, fit="p1", gate="none")
+
+
+@alpha(f"{_Q}__p1_1530", FAMILY, "PA26", "Control (one partner, every stock): __p1_nogate with "
+       "the spread at 15:30 of t, like-for-like with __1530", horizon="1-3w")  # fmt: skip
+def pa26_p1_1530(p, c):
+    return _pa26(p, c, fit="p1", form="z15", gate="none")
+
+
+# ---- batch 3 (diagnosis: the 5-session change of the frozen spread with the partial day
+# (__d5_1530) is the strongest form, 1.60 at h0 with IC t 3.5, against 1.29 for the level at
+# 15:30; the gates barely matter (strict Engle-Granger 1.27, half-life <= 10 1.33); one
+# partner on every stock is a poor hedge (0.37 / 0.46 at 15:30 against 0.93 / 1.29 for the
+# basket). Tests: the change form's horizon, gate, basket size and candidates, the one-partner
+# control for it, [exJ], and a blend of the level and the change)
+
+
+@alpha(f"{_Q}__d3_1530", FAMILY, "PA26", "__d5_1530 over 3 sessions (2 full sessions and the "
+       "partial day)", horizon="1w")  # fmt: skip
+def pa26_d3_1530(p, c):
+    return _pa26(p, c, form="c3")
+
+
+@alpha(f"{_Q}__d10_1530", FAMILY, "PA26", "__d5_1530 over 10 sessions (9 full sessions and the "
+       "partial day)", horizon="1-2w")  # fmt: skip
+def pa26_d10_1530(p, c):
+    return _pa26(p, c, form="c10")
+
+
+@alpha(f"{_Q}__d5_1530_nogate", FAMILY, "PA26", "__d5_1530 on every fitted basket (no ADF or "
+       "half-life gate)", horizon="1w")  # fmt: skip
+def pa26_d5_1530_nogate(p, c):
+    return _pa26(p, c, form="d15", gate="none")
+
+
+@alpha(f"{_Q}__d5_1530_k3", FAMILY, "PA26", "__d5_1530 with at most 3 names in the basket",
+       horizon="1w")  # fmt: skip
+def pa26_d5_1530_k3(p, c):
+    return _pa26(p, c, fit="b3", form="d15")
+
+
+@alpha(f"{_Q}__d5_1530_clus", FAMILY, "PA26", "__d5_1530 with candidates from the stock's PA5 "
+       "cluster of ~12", horizon="1w")  # fmt: skip
+def pa26_d5_1530_clus(p, c):
+    return _pa26(p, c, cand="clus", form="d15")
+
+
+@alpha(f"{_Q}__d5_1530_p1", FAMILY, "PA26", "Control (one partner, every stock): the 5-session "
+       "change with the partial day of the pair spread against the most correlated name",
+       horizon="1w")  # fmt: skip
+def pa26_d5_1530_p1(p, c):
+    return _pa26(p, c, fit="p1", form="d15", gate="none")
+
+
+@alpha(f"{_Q}__d5_1530_exj", FAMILY, "PA26", "__d5_1530 with no position for 5 sessions after a "
+       "JUMP day ([exJ])", horizon="1w", gated=True)  # fmt: skip
+def pa26_d5_1530_exj(p, c):
+    return ops.gate(_pa26(p, c, form="d15"), ~_jump_recent(p, c))
+
+
+@alpha(f"{_Q}__blend_1530", FAMILY, "PA26", "Equal blend of the cross-sectional ranks of __1530 "
+       "(the spread level) and __d5_1530 (its 5-session change)", horizon="1-2w")  # fmt: skip
+def pa26_blend_1530(p, c):
+    a, b = ops.cs_rank(_pa26(p, c, form="z15")), ops.cs_rank(_pa26(p, c, form="d15"))
+    return np.where(np.isfinite(a) & np.isfinite(b), 0.5 * (a + b), np.nan)
+
+
+@alpha(f"{_Q}__d5_1530_trend", FAMILY, "PA26", "__d5_1530 on the trend-fitted basket (__trend's "
+       "spread, its drift taken out)", horizon="1w")  # fmt: skip
+def pa26_d5_1530_trend(p, c):
+    return _pa26(p, c, cand="rawT", form="d15")
+
+
+# ---- batch 4 (diagnosis: the level and the change carry different parts (P&L correlation
+# 0.66) and their rank blend is the best h0 (1.72); the trend fit lifts the level (1.29 ->
+# 1.39 at 15:30). Test: the blend on the trend-fitted basket)
+
+
+@alpha(f"{_Q}__blend_1530_trend", FAMILY, "PA26", "__blend_1530 on the trend-fitted basket: "
+       "equal blend of the ranks of __1530_trend and __d5_1530_trend", horizon="1-2w")  # fmt: skip
+def pa26_blend_1530_trend(p, c):
+    a = ops.cs_rank(_pa26(p, c, cand="rawT", form="z15"))
+    b = ops.cs_rank(_pa26(p, c, cand="rawT", form="d15"))
+    return np.where(np.isfinite(a) & np.isfinite(b), 0.5 * (a + b), np.nan)
+
+
+# ---- batch 5 (diagnosis: by session since the rebuild, the IC of the 5-session change is
+# about 0 for ages 1-7, when the change still includes in-sample days whose residual the fit
+# shrinks, and about 1% for ages 15-21, when it is all out of sample. Test: serve each period
+# from the previous rebuild, so every spread value is out of sample)
+
+
+@alpha(f"{_Q}__d5_1530_lag", FAMILY, "PA26", "__d5_1530 with the coefficients of the previous "
+       "rebuild (every spread value at least 21 sessions out of sample)", horizon="1w")  # fmt: skip
+def pa26_d5_1530_lag(p, c):
+    return _pa26(p, c, form="d15", lag=1)
+
+
+@alpha(f"{_Q}__1530_lag", FAMILY, "PA26", "__1530 with the coefficients of the previous rebuild",
+       horizon="1-3w")  # fmt: skip
+def pa26_1530_lag(p, c):
+    return _pa26(p, c, form="z15", lag=1)
+
+
+@alpha(f"{_Q}__blend_1530_lag", FAMILY, "PA26", "Equal blend of the ranks of __1530 (the current "
+       "fit's level) and __d5_1530_lag (the previous fit's 5-session change)",
+       horizon="1-2w")  # fmt: skip
+def pa26_blend_1530_lag(p, c):
+    a = ops.cs_rank(_pa26(p, c, form="z15"))
+    b = ops.cs_rank(_pa26(p, c, form="d15", lag=1))
+    return np.where(np.isfinite(a) & np.isfinite(b), 0.5 * (a + b), np.nan)
