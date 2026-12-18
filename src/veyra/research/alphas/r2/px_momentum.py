@@ -899,3 +899,206 @@ def _pm2_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict |
 
 for _v in _PM2_VARIANTS:
     _pm2_register(*_v)
+
+
+# =========================================================================== PM6
+# PM6 ``id_mom_term``: intraday-return momentum, industry-relative (adapted from Lou, Polk &
+# Skouras 2019). Institutions trade in the session, so their information is in the
+# open-to-close return; the overnight return carries retail noise from the open. The intraday
+# part of the past year's return should continue. Report:
+# docs/alpha_research/reports/px_momentum/PM6.md.
+#
+# Series (rows s, data of s): x = lr_id - ind(lr_id), with lr_id the open-to-close log return
+# (suspect bars removed) and ind() the 2-digit SIC mean over the members of that session with
+# data (at least 5; otherwise the member mean, as the catalogue says). Score at row t:
+# T_x(a, b) at u = t - 1 (``_pm1_window``): every window ends at t - 1 - b, so nothing of day t
+# is read, not even the 15:30 snapshot.
+
+_PM6_ID = "PM6"
+_PM6 = "r2_pm6_id_mom_term"
+
+
+def _pm6_ind(p, c: Ctx, x: np.ndarray) -> np.ndarray:
+    """2-digit SIC mean of x over the members with data that session (at least 5), else the
+    member mean; NaN where the stock has no x."""
+    sic, mem = c.sic, p.member
+    out = np.full(x.shape, np.nan, dtype=x.dtype)
+    for t in range(x.shape[0]):
+        ok = mem[t] & np.isfinite(x[t]) & (sic[t] >= 0)
+        if ok.sum() < 5:
+            continue
+        g = sic[t, ok].astype(np.int64)
+        s = np.bincount(g, weights=x[t, ok], minlength=100)
+        n = np.bincount(g, minlength=100)
+        mk = s.sum() / n.sum()
+        with np.errstate(invalid="ignore", divide="ignore"):
+            m = np.where(n >= 5, s / np.maximum(n, 1), mk)
+        gi = np.clip(sic[t].astype(np.int64), 0, None)
+        out[t] = np.where(sic[t] >= 0, m[gi], mk)
+    return np.where(np.isfinite(x), out, np.nan).astype(x.dtype)
+
+
+def _pm6_series(p, c: Ctx, base: str) -> np.ndarray:
+    """The daily series (rows s, data of s) whose window statistic is the score."""
+    if base == "raw":  # plain open-to-close log return (the old mom_id_12m input)
+        return _leg_lr(p, c, "id")
+    if base == "e":  # catalogue (e): own beta x market open-to-close return, then industry
+        return _resid(p, c, "id")
+    if base == "tot":  # plain total log return (12-1 momentum, for the control)
+        return _leg_lr(p, c, "all")
+
+    def f():
+        if base in ("rel", "rel_clip", "rel_dvw"):
+            x = _leg_lr(p, c, "id")
+            x = x - c.get("r2pm6_ind_id", lambda: _pm6_ind(p, c, x))
+            if base == "rel_clip":  # winsorise each day at 3 sd of the 252 sessions before it
+                sd = ops.delay(ops.ts_std(x, 252, 120), 1)
+                x = np.where(np.isfinite(sd), np.clip(x, -3 * sd, 3 * sd), np.nan)
+            if base == "rel_dvw":  # weight each day by its dollar volume against the 63 before
+                dv = np.where(p.dv > 0, p.dv, np.nan)
+                rel = dv / ops.delay(ops.ts_mean(dv, 63, 40), 1)
+                x = x * np.clip(np.nan_to_num(rel, nan=1.0), 0.0, 5.0).astype(x.dtype)
+            return x
+        if base in ("on_rel", "tot_rel"):  # the overnight or full-day leg, industry-relative
+            leg = "on" if base == "on_rel" else "all"
+            x = _leg_lr(p, c, leg)
+            return x - c.get(f"r2pm6_ind_{leg}", lambda: _pm6_ind(p, c, x))
+        raise ValueError(base)
+
+    return c.get(f"r2pm6_x_{base}", f)
+
+
+def _pm6_sign(x: np.ndarray, a: int, b: int) -> np.ndarray:
+    """Row t: mean of sign(x) over u - a + 1 ... u - b (share of up days minus down days)."""
+    w = a - b
+    mp = int(0.8 * w)
+    sg = np.sign(x)
+    n = ops.ts_sum(np.isfinite(x).astype(x.dtype), w, mp)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        m = ops.ts_sum(sg, w, mp) / n
+    return ops.delay(m, b + 1)
+
+
+def id_mom_term(p, c: Ctx, base: str = "rel", a: int = 252, b: int = 21,
+                form: str = "t") -> np.ndarray:  # fmt: skip
+    """The PM6 score at row t: T (form "t"), R ("sum") or the up/down-day balance ("sign") of
+    the daily series ``base`` over u - a + 1 ... u - b."""
+    x = _pm6_series(p, c, base)
+    if form == "sign":
+        return _pm6_sign(x, a, b)
+    return _pm1_window(x, a, b, form)
+
+
+def _pm6_xs(p, c: Ctx, y: np.ndarray, xs: list[np.ndarray]) -> np.ndarray:
+    """y with the controls xs regressed out across the universe each day (OLS with an
+    intercept, float64 inside; rows with fewer than 20 names are NaN)."""
+    out = np.full(y.shape, np.nan, dtype=y.dtype)
+    u = c.univ
+    for t in range(y.shape[0]):
+        ok = u[t] & np.isfinite(y[t])
+        for x in xs:
+            ok &= np.isfinite(x[t])
+        if ok.sum() < 20:
+            continue
+        yy = y[t, ok].astype(np.float64)
+        X = np.column_stack([np.ones(ok.sum())] + [x[t, ok].astype(np.float64) for x in xs])
+        coef, *_ = np.linalg.lstsq(X, yy, rcond=None)
+        out[t, ok] = yy - X @ coef
+    return out
+
+
+def id_mom_term_x(p, c: Ctx, ctrl: str | tuple = "tot", ca: int = 252, **kw) -> np.ndarray:
+    """The score with the 12-1 T-stat of ``ctrl`` (the total log return by default: plain
+    momentum) regressed out each day: what intraday momentum adds. A tuple of "base:form"
+    strings regresses out several statistics at once; ``ca`` is their window start (a)."""
+    y = id_mom_term(p, c, **kw)
+    ctrls = [ctrl + ":t"] if isinstance(ctrl, str) else list(ctrl)
+    xs = []
+    for s in ctrls:
+        base, form = s.split(":")
+        xs.append(id_mom_term(p, c, base=base, form=form, a=ca))
+    return _pm6_xs(p, c, y, xs)
+
+
+def id_mom_term_gated(p, c: Ctx, cond: str, **kw) -> np.ndarray:
+    return ops.gate(id_mom_term(p, c, **kw), _pm1_mask(p, c, cond))
+
+
+def id_mom_term_avg(p, c: Ctx, avg: int = 63, **kw) -> np.ndarray:
+    """The score averaged over its last ``avg`` rows (a slower book than the evaluator's
+    longest half-life, 60)."""
+    return ops.ts_mean(id_mom_term(p, c, **kw), avg, int(0.6 * avg))
+
+
+# (suffix, description, keyword arguments, transform[, decorator options])
+_PM6_VARIANTS: list[tuple] = [
+    ("", "T-stat of the industry-relative open-to-close return over t-252..t-22, z (catalogue main)", {}, "z"),
+    ("__w126", "T-stat of the industry-relative intraday return over 6-1 months", {"a": 126}, "z"),
+    ("__m12_7", "T-stat of the industry-relative intraday return over months 12-7", {"b": 126}, "z"),
+    ("__bench_old", "Benchmark: raw 12-1 sum of intraday log returns, ranked (old mom_id_12m)", {"base": "raw", "form": "sum"}, "rank"),
+    ("__raw", "T-stat of the raw intraday return, 12-1 (is industry-relative better?)", {"base": "raw"}, "z"),
+    ("__beta", "T-stat of the beta- and industry-adjusted intraday return, 12-1", {"base": "e"}, "z"),
+    ("__sum", "Unscaled industry-relative intraday sum, 12-1 (is the vol scaling what matters?)", {"form": "sum"}, "z"),
+    ("__clip", "T-stat of the industry-relative intraday return winsorised daily at 3 sd, 12-1", {"base": "rel_clip"}, "z"),
+    ("__sign", "Share of up minus down industry-relative intraday days, 12-1", {"form": "sign"}, "z"),
+    ("__xmom", "Main with the total-return 12-1 T-stat regressed out each day", {"ctrl": "tot"}, "z"),
+    ("__large", "Main, only the more liquid half of the universe", {"cond": "large"}, "z", {"gated": True}),
+    ("__small", "Main, only the less liquid half of the universe", {"cond": "small"}, "z", {"gated": True}),
+]  # fmt: skip
+
+# after batch 1: every form is ~0.55 styled with P&L correlation ~0.86 to momentum, yet keeps a
+# residual Sharpe ~0.5; __xmom (total momentum regressed out) is best styled but loses in
+# 2019-21 and plain, so split intraday continuation from overnight reversal, benchmark both
+# legs, map the lookback and skip (h60 best everywhere: try a slower book too)
+_PM6_VARIANTS += [
+    ("__bench_tot", "Benchmark: T-stat of the industry-relative total return, 12-1", {"base": "tot_rel"}, "z"),
+    ("__bench_on", "Benchmark: T-stat of the industry-relative overnight return, 12-1", {"base": "on_rel"}, "z"),
+    ("__xon", "Main with the industry-relative overnight 12-1 T-stat regressed out each day", {"ctrl": "on_rel"}, "z"),
+    ("__sign_xmom", "Up/down-day balance (__sign) with the total-return 12-1 T-stat regressed out", {"ctrl": "tot", "form": "sign"}, "z"),
+    ("__w189", "T-stat of the industry-relative intraday return over 9-1 months", {"a": 189}, "z"),
+    ("__w378", "T-stat of the industry-relative intraday return over 18-1 months", {"a": 378}, "z"),
+    ("__skip5", "T-stat of the industry-relative intraday return over t-252..t-6", {"b": 5}, "z"),
+    ("__skip42", "T-stat of the industry-relative intraday return over t-252..t-43", {"b": 42}, "z"),
+    ("__dvw", "Main on intraday returns weighted by relative dollar volume (capped at 5x)", {"base": "rel_dvw"}, "z"),
+    ("__avg63", "Main averaged over its last 63 sessions (slower than h60)", {"avg": 63}, "z"),
+]  # fmt: skip
+
+# after batch 2: intraday beats total momentum (residual 0.50 vs -0.07) because the overnight
+# leg carries momentum risk without its premium; the up/down-day balance with momentum out
+# (__sign_xmom) has IC t 8.3 and a residual Sharpe 0.70. Is the consistency intraday-specific
+# or the general frog-in-the-pan effect? Benchmark it on the other legs, take the total-return
+# balance out too, and map its lookback
+_PM6_VARIANTS += [
+    ("__bench_sign_tot", "Benchmark: up/down-day balance of the industry-relative total return, 12-1", {"base": "tot_rel", "form": "sign"}, "z"),
+    ("__bench_sign_on", "Benchmark: up/down-day balance of the industry-relative overnight return, 12-1", {"base": "on_rel", "form": "sign"}, "z"),
+    ("__sign_tot_xmom", "Total-return up/down-day balance with the total 12-1 T-stat regressed out", {"base": "tot_rel", "form": "sign", "ctrl": "tot"}, "z"),
+    ("__sign_xboth", "Intraday up/down-day balance with total 12-1 T-stat and total-return balance regressed out", {"form": "sign", "ctrl": ("tot:t", "tot_rel:sign")}, "z"),
+    ("__sign_w126", "Up/down-day balance of the industry-relative intraday return, 6-1", {"form": "sign", "a": 126}, "z"),
+    ("__sign_w378", "Up/down-day balance of the industry-relative intraday return, 18-1", {"form": "sign", "a": 378}, "z"),
+]  # fmt: skip
+
+# after batch 3: the intraday balance beats the total-return one (0.73 vs 0.48 with momentum
+# out); lookback plateau of the pick, __sign_xmom
+_PM6_VARIANTS += [
+    ("__sign_xmom_w126", "__sign_xmom over 6-1 months (balance and control both 6-1)", {"form": "sign", "a": 126, "ctrl": ("tot:t",), "ca": 126}, "z"),
+    ("__sign_xmom_w378", "__sign_xmom over 18-1 months (balance and control both 18-1)", {"form": "sign", "a": 378, "ctrl": ("tot:t",), "ca": 378}, "z"),
+]  # fmt: skip
+
+
+def _pm6_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict | None = None):
+    fn = id_mom_term
+    if "cond" in kw:
+        fn = id_mom_term_gated
+    elif "ctrl" in kw:
+        fn = id_mom_term_x
+    elif "avg" in kw:
+        fn = id_mom_term_avg
+
+    @alpha(_PM6 + suffix, "PM", _PM6_ID, desc, horizon="3-12m", transform=transform,
+           **(opts or {}))  # fmt: skip
+    def _fn(p, c, kw=kw, fn=fn):
+        return fn(p, c, **kw)
+
+
+for _v in _PM6_VARIANTS:
+    _pm6_register(*_v)
