@@ -349,7 +349,7 @@ def freeze_old_results() -> None:
     if not OLD_RESULTS.exists():
         cols = ["alpha", "sharpe_gross_h0", "sharpe_gross", "sharpe_net", "sharpe_net_model",
                 "turnover", "halflife"]  # fmt: skip
-        summ = evaluate.summary("is")
+        summ = evaluate.summary("is", all_panels=True)
         if summ.is_empty():
             return
         OLD_RESULTS.parent.mkdir(parents=True, exist_ok=True)
