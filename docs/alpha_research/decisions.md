@@ -133,3 +133,10 @@ Settled with the owner after the ideation round (2026-12-16). Implementing agent
 ## 13. Universe: no funds or BDCs (2026-12-17)
 
 - The universe holds US operating common stocks only. Besides ADRs, REITs and MLPs, it excludes closed-end funds (which Massive types as common stock; 43 had been members, such as PSY) and every business development company (BDC), named "Fund" or not (user agreed 2026-12-17). REITs whose SIC code is not 6798 (such as GOV, UHT) are excluded too, as the existing no-REIT rule intends.
+
+## 14. Judge alphas unsmoothed; smooth at the strategy level (2026-12-18)
+
+- The alphas are features for a combined model (regression, XGBoost). Smoothing and turnover control belong to the strategy that combines them, where signals can partly cancel, not to each alpha (user, 2026-12-18).
+- The evaluation headline is the gross Sharpe at h0 (unsmoothed). The main expression of a thesis is chosen on it, and its `cf` run judged on it. The best-gross half-life is reported beside it as a secondary column. This replaces "the gross headline taken at the best-gross half-life" in decision 11.
+- No smoothing is added inside a score to cut turnover or to lift a slow half-life. Light smoothing that is part of the signal (an event's information horizon, supported by an event study) is allowed and explained in the report.
+- The 54 theses finished before this decision were re-ranked by h0 from the stored runs, without new evaluations (`h0_review.md`). Their mains and `cf` runs stay as recorded.

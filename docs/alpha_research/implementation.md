@@ -100,7 +100,9 @@ You turn one thesis from a catalogue (`docs/alpha_research/ideas/<catalogue>.md`
 - Always use `uv run --no-sync`. Do not edit the harness (`evaluate.py`, `library.py`, `panel.py`, `risk.py`, `backtest.py`, `leak.py`, `snapshot.py`, `mrfactors.py`). If it cannot express something you need, say so in the report.
 
 ## Reading an evaluation
-- **Headline: gross Sharpe at the best-gross half-life** (`sharpe_gross_best`, at `halflife_gross`). Judge on it and on h0 (`sharpe_gross_h0`).
+- **Headline: gross Sharpe at h0, unsmoothed** (`sharpe_gross_h0`; decision 14). Choose the main expression on it, and run `cf` on that basis. Report the best-gross half-life (`sharpe_gross_best`, at `halflife_gross`) beside it as a secondary column: it shows how slow the signal is, not how good it is.
+  - The alphas are features for a combined model, and smoothing belongs to the strategy, where signals can partly cancel. Don't add smoothing inside a score (EWMA, rolling means, long decay or hold windows) to cut turnover or to lift a slow half-life. Light smoothing is fine where it is part of the signal, such as an event's information lasting a few days that an event study supports; say why in the report. Where an event's horizon matters, register a short-hold expression and a longer-hold variant rather than one long one.
+  - The summary's `sharpe_gross_best` column keeps its name; until the tear sheet changes, read h0 from `sharpe_gross_h0`.
   - The half-lives are 0, 2, 5, 10, 20, 40 and 60.
   - `halflife`, `sharpe_gross` and `sharpe_net` are the best-net columns, kept as before.
 - **After momentum and reversal** (decision 11):
@@ -134,7 +136,7 @@ You turn one thesis from a catalogue (`docs/alpha_research/ideas/<catalogue>.md`
 
 ## Thesis report (`docs/alpha_research/reports/<catalogue>/<thesis id>.md`)
 1. **Mechanism:** what you set out to capture.
-2. **Expressions tried:** a table with name, what is different, why you tried it, and the `ex` headline numbers both ways: gross Sharpe at the best-gross half-life and at h0, the residual Sharpe after momentum and reversal, IC, turnover, net Sharpe.
+2. **Expressions tried:** a table with name, what is different, why you tried it, and the `ex` headline numbers both ways: gross Sharpe at h0 (the headline) and at the best-gross half-life, the residual Sharpe after momentum and reversal, IC, turnover, net Sharpe.
 3. **What you learned:** the diagnosis behind each change of direction.
 4. **Robustness** of the chosen ones.
 5. **`cf` result** of the main expression and runners-up.
