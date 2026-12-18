@@ -63,6 +63,7 @@ import gzip
 import json
 import logging
 import re
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -1345,25 +1346,53 @@ def build(figi: bool = True, ids: list[str] | None = None) -> dict:
     log.info("13F text: %d filings with suspect totals", filings["scale_suspect"].sum())
     out = filings.drop("scale_rule").rename({"scale": "value_scale"})
     write_parquet_atomic(out.select(FILING_COLS), FILINGS_PATH)
-    hold = (
-        h13.holdings_part(rows, filings, iv, proxy)
-        .with_columns(
-            pl.lit("edgar_text").alias("source"),
-            # negative rows (shorts some filers listed) are not 13F positions
-            (pl.col("suspect") | (pl.col("shares") < 0) | (pl.col("value") < 0)).alias("suspect"),
+    # A batch of report periods at a time, then a streaming concat of the part files: one
+    # collect over every staged row reached about 20 GB on the top-2000 candidates.
+    tmp = HOLDINGS_PATH.with_name(f".{HOLDINGS_PATH.name}.tmp")
+    part_dir = HOLDINGS_PATH.with_name(f".{HOLDINGS_PATH.stem}.parts")
+    shutil.rmtree(part_dir, ignore_errors=True)
+    part_dir.mkdir(parents=True)
+    per = sorted(filings["period"].drop_nulls().unique().to_list())
+    batches = [
+        per[i : i + h13.PERIODS_PER_BATCH] for i in range(0, len(per), h13.PERIODS_PER_BATCH)
+    ]
+    early = n = 0
+    for i, b in enumerate([*batches, None]):
+        f = filings.filter(pl.col("period").is_null() if b is None else pl.col("period").is_in(b))
+        if f.is_empty():
+            continue
+        part = (
+            h13.holdings_part(
+                rows.join(f.select("accession").lazy(), on="accession", how="semi"),
+                filings,
+                iv,
+                proxy,
+            )  # fmt: skip
+            .with_columns(
+                pl.lit("edgar_text").alias("source"),
+                # negative rows (shorts some filers listed) are not 13F positions
+                (pl.col("suspect") | (pl.col("shares") < 0) | (pl.col("value") < 0)).alias(
+                    "suspect"
+                ),
+            )
+            .collect()
         )
-        .collect()
+        # a report cannot be public before its quarter ends (report_periods makes this hold;
+        # the guard keeps any future parser slip out of the table)
+        early += part.filter(pl.col("known") <= pl.col("period")).height
+        part = part.filter(pl.col("known") > pl.col("period"))
+        n += part.height
+        part.write_parquet(part_dir / f"{i:04d}.parquet", compression="zstd")
+    pl.scan_parquet(sorted(part_dir.glob("*.parquet"))).sink_parquet(
+        tmp, compression="zstd", row_group_size=1 << 20
     )
-    # a report cannot be public before its quarter ends (report_periods makes this hold;
-    # the guard keeps any future parser slip out of the table)
-    early = hold.filter(pl.col("known") <= pl.col("period")).height
-    hold = hold.filter(pl.col("known") > pl.col("period"))
-    write_parquet_atomic(hold, HOLDINGS_PATH)
-    log.info("13F text: %d holding rows written (%d known too early dropped)", hold.height, early)
+    tmp.replace(HOLDINGS_PATH)
+    shutil.rmtree(part_dir, ignore_errors=True)
+    log.info("13F text: %d holding rows written (%d known too early dropped)", n, early)
     return {
         "filings": filings.height,
         "cusip_pairs_ok": iv.height,
-        "holding_rows": hold.height,
+        "holding_rows": n,
         "dropped_known_before_period": early,
     }
 
