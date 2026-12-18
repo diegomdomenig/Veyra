@@ -962,3 +962,510 @@ def pr17_annual_q12_neg(p, c):
     h, s, n = _pr17_match(p, c, a=-14, b=3, qs=(4, 8, 12), val="e")
     raw = np.where(h > 0, np.where(s < 0, 2.0, 1.0), 0.0)
     return _pr17_score(p, c, raw)
+
+
+# --------------------------------------------------------------------------- PR20
+#
+# PR20 ``semibeta_spread``: beta mixes four signed co-movements with the market. Falling with
+# a falling market (βN) is the risk investors are paid for; rising when the market falls
+# (βM⁻) is a hedge they pay for (Bollerslev, Patton & Quaedvlieg 2022). Long βN, short βM⁻,
+# net of total beta. Report: docs/alpha_research/reports/px_risk/PR20.md.
+#
+# With x⁺ = max(x, 0), x⁻ = min(x, 0) over a W-window: βN = Σ r⁻m⁻ / Σ m², βP = Σ r⁺m⁺ / Σ m²,
+# βM⁺ = −Σ r⁻m⁺ / Σ m², βM⁻ = −Σ r⁺m⁻ / Σ m², β = βN + βP − βM⁺ − βM⁻ = Σ r m / Σ m². Note that
+# βN − βM⁻ = Σ r m⁻ / Σ m²: the catalogue's score is the (uncentred) down-market beta net of β.
+#
+# Timing: as PR3, every window ends at t-1 (bars up to t-1 only; nothing of session t is
+# read). The semibetas are built on rows <= s and delayed one session; the cross-sectional
+# steps then run among the universe of session t.
+
+_PR20_KEYS = ("n", "p", "mp", "mm", "q")
+
+
+def _pr20_mkt_piece(p, c: Ctx, field: str) -> np.ndarray:
+    """Equal-weighted ``r_on`` or ``r_id`` of the members held at the previous close (as the
+    library's market return is built), suspect bars left out; (T,) float64."""
+
+    def f():
+        x = np.asarray(getattr(p, field), dtype=np.float64)
+        held = np.zeros_like(p.member)
+        held[1:] = p.member[:-1]
+        ok = held & np.isfinite(x) & ~p.suspect
+        n = ok.sum(axis=1)
+        s = np.where(ok, x, 0.0).sum(axis=1)
+        return np.divide(s, n, out=np.full(p.T, np.nan), where=n > 0)
+
+    return c.get(f"r2pr20_m_{field}", f)
+
+
+def _pr20_inputs(p, c: Ctx, kind: str) -> list[tuple[np.ndarray, np.ndarray]]:
+    """(stock return panel, market return series) pairs, one observation per session each;
+    the semibetas pool every pair's observations.
+
+    ``d``: daily total return and the market. ``h``: two observations a day, the overnight
+    and the open-to-close log pieces of stock and market. ``w``: overlapping 5-session log
+    returns (all 5 sessions valid), against non-synchronous trading. ``c``: daily, with the
+    market set to 0 except on crash days (market return below minus its 63-session
+    volatility through the day before), so βN − βM⁻ becomes the beta on crash days. ``dc``:
+    daily, centred: stock and market returns minus their own 252-session means through the
+    day before, so the signs split moves around the mean (an uncentred semibeta also carries
+    the stock's mean return: a winner has more r⁺, a loser more r⁻)."""
+    if kind == "d":
+        return [(_r(p, c), c.mkt)]
+    if kind == "dc":
+        r, m = _r(p, c), c.mkt
+        mu = ops.delay(ops.ts_mean(r, 252, _mp(252)), 1)
+        mm = ops.delay(ops.ts_mean(m[:, None], 252, _mp(252)), 1)[:, 0]
+        return [(r - mu, m - mm)]
+    if kind == "c":
+        m = c.mkt
+        sd = np.full(m.shape, np.nan)
+        ms = m[:, None]
+        sd[1:] = ops.ts_std(ms, 63, _mp(63))[:-1, 0]  # through s-1
+        with np.errstate(invalid="ignore"):
+            crash = m < -sd
+        return [(_r(p, c), np.where(crash, m, 0.0))]
+    if kind == "h":
+        out = []
+        for f in ("r_on", "r_id"):
+            y = np.where(p.suspect, np.nan, getattr(p, f))
+            out.append((np.log1p(y), np.log1p(_pr20_mkt_piece(p, c, f))))
+        return out
+    if kind == "w":
+        y = ops.ts_sum(np.log1p(_r(p, c)), 5, 5)
+        lm = np.cumsum(np.log1p(c.mkt))
+        x = np.full(lm.shape, np.nan)
+        x[4] = lm[4]
+        x[5:] = lm[5:] - lm[:-5]
+        return [(y, x)]
+    raise ValueError(kind)
+
+
+def _pr20_semis_mc(p, c: Ctx, w: int = 252, stride: int = 21) -> dict[str, np.ndarray]:
+    """As ``_pr20_semis`` on daily returns centred exactly on the window's own means (the
+    stock's and the market's over the stock's valid sessions), computed every ``stride``
+    rows (a monthly formation, as in the paper) and carried forward: row s holds the
+    semibetas of the last formation row f <= s, over rows f-w+1 .. f."""
+    r = _r(p, c)
+    m = np.asarray(c.mkt, dtype=np.float64)
+    T, N = r.shape
+    out = {k: np.full((T, N), np.nan, dtype=c.float_dtype) for k in _PR20_KEYS}
+    for f in range(w - 1, T, stride):
+        Y = np.asarray(r[f - w + 1 : f + 1], dtype=np.float64)
+        X = np.broadcast_to(m[f - w + 1 : f + 1, None], Y.shape)
+        ok = np.isfinite(Y) & np.isfinite(X)
+        n = ok.sum(axis=0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            y = np.where(ok, Y - np.where(ok, Y, 0.0).sum(axis=0) / n, 0.0)
+            x = np.where(ok, X - np.where(ok, X, 0.0).sum(axis=0) / n, 0.0)
+            yp, yn, xp, xn = (np.maximum(y, 0), np.minimum(y, 0), np.maximum(x, 0),
+                              np.minimum(x, 0))  # fmt: skip
+            xx, yy = (x * x).sum(axis=0), (y * y).sum(axis=0)
+            vals = {
+                "n": (yn * xn).sum(axis=0) / xx,
+                "p": (yp * xp).sum(axis=0) / xx,
+                "mp": -(yn * xp).sum(axis=0) / xx,
+                "mm": -(yp * xn).sum(axis=0) / xx,
+                "q": np.sqrt(xx / yy),
+            }
+        bad = (n < _mp(w)) | ~(xx > 0) | ~(yy > 0)
+        for k, v in vals.items():
+            out[k][f] = np.where(bad, np.nan, v)
+    rows = np.arange(T)
+    last = np.maximum.accumulate(
+        np.where((rows >= w - 1) & ((rows - w + 1) % stride == 0), rows, -1)
+    )
+    for k in _PR20_KEYS:
+        out[k] = np.where((last >= 0)[:, None], out[k][np.clip(last, 0, None)], np.nan).astype(
+            c.float_dtype
+        )
+    return out
+
+
+def _pr20_semis(p, c: Ctx, kind: str = "d", w: int = 252) -> dict[str, np.ndarray]:
+    """The four semibetas over the w sessions ending at row s (rows <= s), float32 panels:
+    ``n`` βN, ``p`` βP, ``mp`` βM⁺, ``mm`` βM⁻ (both mixed ones positive numbers), and ``q`` =
+    sqrt(Σ m² / Σ r²), which turns a semibeta into a semicorrelation. NaN unless 70% of the
+    window's sessions are valid. ``mc``: see ``_pr20_semis_mc``."""
+    if kind in ("mc", "mc5"):  # monthly or weekly (every 5 sessions) formation
+        stride = 21 if kind == "mc" else 5
+        return c.get(f"r2pr20_semis_{kind}_{w}", lambda: _pr20_semis_mc(p, c, w, stride))
+
+    def f():
+        pairs = _pr20_inputs(p, c, kind)
+        T, N = p.T, p.N
+        out = {k: np.full((T, N), np.nan, dtype=c.float_dtype) for k in _PR20_KEYS}
+        for j0 in range(0, N, _BLOCK):
+            sl = slice(j0, j0 + _BLOCK)
+            acc = dict.fromkeys(("nn", "pp", "np", "pn", "xx", "yy", "cnt"), 0.0)
+            for y, x in pairs:
+                yb = np.asarray(y[:, sl], dtype=np.float64)
+                xb = np.broadcast_to(np.asarray(x, dtype=np.float64)[:, None], yb.shape)
+                ok = np.isfinite(yb) & np.isfinite(xb)
+                yv, xv = np.where(ok, yb, 0.0), np.where(ok, xb, 0.0)
+                yp, yn = np.maximum(yv, 0.0), np.minimum(yv, 0.0)
+                xp, xn = np.maximum(xv, 0.0), np.minimum(xv, 0.0)
+                acc["nn"] = acc["nn"] + ops._rolling_sum(yn * xn, w)
+                acc["pp"] = acc["pp"] + ops._rolling_sum(yp * xp, w)
+                acc["np"] = acc["np"] + ops._rolling_sum(yn * xp, w)
+                acc["pn"] = acc["pn"] + ops._rolling_sum(yp * xn, w)
+                acc["xx"] = acc["xx"] + ops._rolling_sum(xv * xv, w)
+                acc["yy"] = acc["yy"] + ops._rolling_sum(yv * yv, w)
+                acc["cnt"] = acc["cnt"] + ops._rolling_sum(ok.astype(np.float64), w)
+            xx = acc["xx"]
+            bad = (acc["cnt"] / len(pairs) < _mp(w)) | ~(xx > 0) | ~(acc["yy"] > 0)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                vals = {
+                    "n": acc["nn"] / xx,
+                    "p": acc["pp"] / xx,
+                    "mp": -acc["np"] / xx,
+                    "mm": -acc["pn"] / xx,
+                    "q": np.sqrt(xx / acc["yy"]),
+                }
+            for k, v in vals.items():
+                v[bad] = np.nan
+                out[k][:, sl] = v
+        return out
+
+    return c.get(f"r2pr20_semis_{kind}_{w}", f)
+
+
+def _pr20_lag(p, c: Ctx, kind: str = "d", w: int = 252, skip: int = 0) -> dict[str, np.ndarray]:
+    """The semibetas at row t measured through t-1 (through t-1-``skip``: the latest
+    ``skip`` sessions left out), with ``b`` the total beta."""
+    S = _pr20_semis(p, c, kind, w)
+    L = {k: ops.delay(S[k], 1 + skip) for k in _PR20_KEYS}
+    L["b"] = L["n"] + L["p"] - L["mp"] - L["mm"]
+    return L
+
+
+def _pr20_perp(y: np.ndarray, xs: list[np.ndarray], c: Ctx) -> np.ndarray:
+    """y minus its cross-sectional OLS fit (with intercept) on ``xs`` among the universe of
+    the row, all inputs winsorised at the 1st and 99th percentiles first."""
+    m = c.univ
+    xs = [ops.cs_winsorize(x, 0.01, m) for x in xs]
+    return ops.cs_neutralize(ops.cs_winsorize(y, 0.01, m), xs, m)
+
+
+def _pr20_spread(p, c: Ctx, kind: str = "d", w: int = 252, beta_kind: str | None = None,
+                 skip: int = 0):  # fmt: skip
+    """(βN − βM⁻) ⟂ β; β from ``beta_kind`` (default the same inputs)."""
+    L = _pr20_lag(p, c, kind, w, skip)
+    b = L["b"] if beta_kind is None else _pr20_lag(p, c, beta_kind, w, skip)["b"]
+    return _pr20_perp(L["n"] - L["mm"], [b], c)
+
+
+def _pr20_rets(p, c: Ctx, w: int = 252) -> list[np.ndarray]:
+    """Log returns over the w and the 21 sessions through t-1."""
+    lr = np.log1p(_r(p, c))
+    return [ops.delay(ops.ts_sum(lr, w, _mp(w)), 1), ops.delay(ops.ts_sum(lr, 21, 15), 1)]
+
+
+def _pr20(name: str, desc: str, horizon: str = "3-12m", **kw):
+    return alpha(f"r2_pr20_semibeta_spread{name}", FAMILY, "PR20", desc, horizon=horizon, **kw)
+
+
+@_pr20("", "(βN − βM⁻) ⟂ β over 252 sessions of daily returns: crash beta minus hedge beta")
+def pr20_main(p, c):
+    return _pr20_spread(p, c)
+
+
+@_pr20("__w126", "As the main one over 126 sessions")
+def pr20_w126(p, c):
+    return _pr20_spread(p, c, w=126)
+
+
+@_pr20("__w504", "As the main one over 504 sessions")
+def pr20_w504(p, c):
+    return _pr20_spread(p, c, w=504)
+
+
+@_pr20("__n", "βN ⟂ β alone (252 sessions): the concordant down-market beta")
+def pr20_n(p, c):
+    L = _pr20_lag(p, c)
+    return _pr20_perp(L["n"], [L["b"]], c)
+
+
+@_pr20("__mm", "Minus βM⁻ ⟂ β alone (252 sessions): short the names that rise in sell-offs")
+def pr20_mm(p, c):
+    L = _pr20_lag(p, c)
+    return _pr20_perp(-L["mm"], [L["b"]], c)
+
+
+@_pr20("__blend", "Rank of βN ⟂ β plus rank of −βM⁻ ⟂ β: the two legs weighted equally")
+def pr20_blend(p, c):
+    L = _pr20_lag(p, c)
+    return c.rank(_pr20_perp(L["n"], [L["b"]], c)) + c.rank(_pr20_perp(-L["mm"], [L["b"]], c))
+
+
+@_pr20("__n_xall", "βN net of βP, βM⁺ and βM⁻ (cross-sectional OLS): βN's own part")
+def pr20_n_xall(p, c):
+    L = _pr20_lag(p, c)
+    return _pr20_perp(L["n"], [L["p"], L["mp"], L["mm"]], c)
+
+
+@_pr20("__mm_xall", "Minus βM⁻ net of βN, βP and βM⁺ (cross-sectional OLS): the hedge's own part")
+def pr20_mm_xall(p, c):
+    L = _pr20_lag(p, c)
+    return _pr20_perp(-L["mm"], [L["n"], L["p"], L["mp"]], c)
+
+
+@_pr20("__halfday", "As the main one on two observations a day (overnight and open-to-close)")
+def pr20_halfday(p, c):
+    return _pr20_spread(p, c, kind="h")
+
+
+@_pr20("__wk", "As the main one on overlapping 5-session returns over 504 sessions")
+def pr20_wk(p, c):
+    return _pr20_spread(p, c, kind="w", w=504)
+
+
+@_pr20("__corr", "Semicorrelations: (ρN − ρM⁻) ⟂ ρ over 252 sessions (no volatility scale)")
+def pr20_corr(p, c):
+    L = _pr20_lag(p, c)
+    q = ops.delay(_pr20_semis(p, c)["q"], 1)
+    return _pr20_perp((L["n"] - L["mm"]) * q, [L["b"] * q], c)
+
+
+@_pr20("__crash", "Beta on crash days (market below minus its 63-session vol) ⟂ β, 252 sessions")
+def pr20_crash(p, c):
+    return _pr20_spread(p, c, kind="c", beta_kind="d")
+
+
+@_pr20("__half_l", "Main score in the more liquid half only (ranks 1-1,000)", gated=True)
+def pr20_half_l(p, c):
+    big = ops.delay(c.liq_rank(63), 1) >= 0
+    return ops.gate(_pr20_spread(p, c), big, hold=5)
+
+
+# PR20, second round: the first batch had a negative IC and a P&L that was half 5-day
+# reversal (beta 0.50) and short momentum (beta -0.41), with nothing left after both. Two
+# mechanical channels: an uncentred semibeta carries the stock's mean return (winners have
+# more r⁺, losers more r⁻), and the latest sessions of the window put each day's own move
+# into the score (a reversal signal). These remove each channel in turn.
+
+
+@_pr20("__c", "As the main one on centred returns (stock and market minus 252-session means)")
+def pr20_c(p, c):
+    return _pr20_spread(p, c, kind="dc")
+
+
+@_pr20("__c_w126", "As __c over 126 sessions")
+def pr20_c_w126(p, c):
+    return _pr20_spread(p, c, kind="dc", w=126)
+
+
+@_pr20("__c_w504", "As __c over 504 sessions")
+def pr20_c_w504(p, c):
+    return _pr20_spread(p, c, kind="dc", w=504)
+
+
+@_pr20("__c_n", "βN ⟂ β alone on centred returns (252 sessions)")
+def pr20_c_n(p, c):
+    L = _pr20_lag(p, c, "dc")
+    return _pr20_perp(L["n"], [L["b"]], c)
+
+
+@_pr20("__c_mm", "Minus βM⁻ ⟂ β alone on centred returns (252 sessions)")
+def pr20_c_mm(p, c):
+    L = _pr20_lag(p, c, "dc")
+    return _pr20_perp(-L["mm"], [L["b"]], c)
+
+
+@_pr20("__c_blend", "Rank of βN ⟂ β plus rank of −βM⁻ ⟂ β, centred returns")
+def pr20_c_blend(p, c):
+    L = _pr20_lag(p, c, "dc")
+    return c.rank(_pr20_perp(L["n"], [L["b"]], c)) + c.rank(_pr20_perp(-L["mm"], [L["b"]], c))
+
+
+@_pr20("__skip21", "As the main one with the semibetas through t-22 (latest 21 sessions out)")
+def pr20_skip21(p, c):
+    return _pr20_spread(p, c, skip=21)
+
+
+@_pr20("__c_skip21", "As __c with the semibetas through t-22 (latest 21 sessions out)")
+def pr20_c_skip21(p, c):
+    return _pr20_spread(p, c, kind="dc", skip=21)
+
+
+@_pr20("__xret", "Main score ⟂ [β, 252- and 21-session returns] (cross-sectional OLS)")
+def pr20_xret(p, c):
+    L = _pr20_lag(p, c)
+    return _pr20_perp(L["n"] - L["mm"], [L["b"], *_pr20_rets(p, c)], c)
+
+
+@_pr20("__c_xret", "As __c, ⟂ [β, 252- and 21-session returns] (cross-sectional OLS)")
+def pr20_c_xret(p, c):
+    L = _pr20_lag(p, c, "dc")
+    return _pr20_perp(L["n"] - L["mm"], [L["b"], *_pr20_rets(p, c)], c)
+
+
+@_pr20("__mm_xret", "Minus βM⁻ ⟂ [β, 252- and 21-session returns]: the hedge leg, no momentum")
+def pr20_mm_xret(p, c):
+    L = _pr20_lag(p, c)
+    return _pr20_perp(-L["mm"], [L["b"], *_pr20_rets(p, c)], c)
+
+
+# PR20, third round: centring on a trailing 252-session mean (``dc``) removed the momentum
+# loading but brought in long-term reversal (the centre reaches into the year before the
+# window), and the mixed semibeta βM⁻ is mostly idiosyncratic volatility (styled P&L
+# correlation with the resvol factor -0.54). These centre each window exactly on its own
+# means, at a monthly formation (the paper's design), and scale out volatility with
+# semicorrelations.
+
+
+def _pr20_rho(L: dict[str, np.ndarray], k: str) -> np.ndarray:
+    """Semicorrelation: the semibeta ``k`` (or ``b``) times sqrt(Σ m² / Σ r²)."""
+    return L[k] * L["q"]
+
+
+@_pr20("__mc", "(βN − βM⁻) ⟂ β, exact window centring, monthly formation (252 sessions)")
+def pr20_mc(p, c):
+    return _pr20_spread(p, c, kind="mc")
+
+
+@_pr20("__mc_xret", "As __mc, ⟂ [β, 252- and 21-session returns] (cross-sectional OLS)")
+def pr20_mc_xret(p, c):
+    L = _pr20_lag(p, c, "mc")
+    return _pr20_perp(L["n"] - L["mm"], [L["b"], *_pr20_rets(p, c)], c)
+
+
+@_pr20("__mc_n", "βN ⟂ β, exact window centring, monthly formation")
+def pr20_mc_n(p, c):
+    L = _pr20_lag(p, c, "mc")
+    return _pr20_perp(L["n"], [L["b"]], c)
+
+
+@_pr20("__mc_mm", "Minus βM⁻ ⟂ β, exact window centring, monthly formation")
+def pr20_mc_mm(p, c):
+    L = _pr20_lag(p, c, "mc")
+    return _pr20_perp(-L["mm"], [L["b"]], c)
+
+
+@_pr20("__mc_corr", "Semicorrelations (ρN − ρM⁻) ⟂ ρ, exact centring, monthly formation")
+def pr20_mc_corr(p, c):
+    L = _pr20_lag(p, c, "mc")
+    return _pr20_perp(_pr20_rho(L, "n") - _pr20_rho(L, "mm"), [_pr20_rho(L, "b")], c)
+
+
+@_pr20("__mc_corr_n", "ρN ⟂ ρ (semicorrelation), exact centring, monthly formation")
+def pr20_mc_corr_n(p, c):
+    L = _pr20_lag(p, c, "mc")
+    return _pr20_perp(_pr20_rho(L, "n"), [_pr20_rho(L, "b")], c)
+
+
+@_pr20("__mc_corr_mm", "Minus ρM⁻ ⟂ ρ (semicorrelation), exact centring, monthly formation")
+def pr20_mc_corr_mm(p, c):
+    L = _pr20_lag(p, c, "mc")
+    return _pr20_perp(-_pr20_rho(L, "mm"), [_pr20_rho(L, "b")], c)
+
+
+@_pr20("__mc_asym", "(βN − βP) ⟂ β: falling with the market more than rising with it (mc)")
+def pr20_mc_asym(p, c):
+    L = _pr20_lag(p, c, "mc")
+    return _pr20_perp(L["n"] - L["p"], [L["b"]], c)
+
+
+@_pr20(
+    "__mc_mm_xrv",
+    "As __mc_mm, neutral also to residual volatility (resvol)",
+    neutral="industry+style:beta,vol,size,resvol",
+)
+def pr20_mc_mm_xrv(p, c):
+    L = _pr20_lag(p, c, "mc")
+    return _pr20_perp(-L["mm"], [L["b"]], c)
+
+
+@_pr20("__c_xret_w126", "As __c_xret over 126 sessions (plateau check)")
+def pr20_c_xret_w126(p, c):
+    L = _pr20_lag(p, c, "dc", 126)
+    return _pr20_perp(L["n"] - L["mm"], [L["b"], *_pr20_rets(p, c, 126)], c)
+
+
+@_pr20("__c_xret_w504", "As __c_xret over 504 sessions (plateau check)")
+def pr20_c_xret_w504(p, c):
+    L = _pr20_lag(p, c, "dc", 504)
+    return _pr20_perp(L["n"] - L["mm"], [L["b"], *_pr20_rets(p, c, 504)], c)
+
+
+@_pr20("__mc_xret_half_l", "__mc_xret in the more liquid half only (ranks 1-1,000)", gated=True)
+def pr20_mc_xret_half_l(p, c):
+    big = ops.delay(c.liq_rank(63), 1) >= 0
+    L = _pr20_lag(p, c, "mc")
+    return ops.gate(_pr20_perp(L["n"] - L["mm"], [L["b"], *_pr20_rets(p, c)], c), big, hold=5)
+
+
+@_pr20("__rev21_ctrl", "Control: minus the 21-session return through t-1 (1-month reversal)")
+def pr20_rev21_ctrl(p, c):
+    return -_pr20_rets(p, c)[1]
+
+
+# PR20, fourth round: with exact centring and the volatility scale removed (semicorrelations),
+# βN turned thesis-consistent (IC t 2.4 styled) and the hedge leg −ρM⁻ came out clean of the
+# styles and of momentum/reversal (residual Sharpe 0.64). The spread carries momentum and
+# long-term-reversal loadings; these remove the returns, check the windows and the formation.
+
+
+def _pr20_corr_parts(p, c: Ctx, kind: str = "mc", w: int = 252) -> dict[str, np.ndarray]:
+    L = _pr20_lag(p, c, kind, w)
+    return {k: _pr20_rho(L, k) for k in ("n", "p", "mp", "mm", "b")}
+
+
+@_pr20("__mc_corr_xret", "As __mc_corr, ⟂ [ρ, 252- and 21-session returns] (cross-sectional)")
+def pr20_mc_corr_xret(p, c):
+    R = _pr20_corr_parts(p, c)
+    return _pr20_perp(R["n"] - R["mm"], [R["b"], *_pr20_rets(p, c)], c)
+
+
+@_pr20("__mc_corr_n_xret", "ρN ⟂ [ρ, 252- and 21-session returns], exact centring, monthly")
+def pr20_mc_corr_n_xret(p, c):
+    R = _pr20_corr_parts(p, c)
+    return _pr20_perp(R["n"], [R["b"], *_pr20_rets(p, c)], c)
+
+
+@_pr20("__mc_corr_blend", "Rank of ρN ⟂ ρ plus rank of −ρM⁻ ⟂ ρ (exact centring, monthly)")
+def pr20_mc_corr_blend(p, c):
+    R = _pr20_corr_parts(p, c)
+    return c.rank(_pr20_perp(R["n"], [R["b"]], c)) + c.rank(_pr20_perp(-R["mm"], [R["b"]], c))
+
+
+@_pr20("__mc_corr_w126", "As __mc_corr over 126 sessions")
+def pr20_mc_corr_w126(p, c):
+    R = _pr20_corr_parts(p, c, w=126)
+    return _pr20_perp(R["n"] - R["mm"], [R["b"]], c)
+
+
+@_pr20("__mc_corr_w504", "As __mc_corr over 504 sessions")
+def pr20_mc_corr_w504(p, c):
+    R = _pr20_corr_parts(p, c, w=504)
+    return _pr20_perp(R["n"] - R["mm"], [R["b"]], c)
+
+
+@_pr20("__mc_corr_mm_w126", "As __mc_corr_mm over 126 sessions")
+def pr20_mc_corr_mm_w126(p, c):
+    R = _pr20_corr_parts(p, c, w=126)
+    return _pr20_perp(-R["mm"], [R["b"]], c)
+
+
+@_pr20("__mc_corr_mm_w504", "As __mc_corr_mm over 504 sessions")
+def pr20_mc_corr_mm_w504(p, c):
+    R = _pr20_corr_parts(p, c, w=504)
+    return _pr20_perp(-R["mm"], [R["b"]], c)
+
+
+@_pr20("__corr_mm", "Minus ρM⁻ ⟂ ρ on uncentred daily returns, rolling (no monthly formation)")
+def pr20_corr_mm(p, c):
+    R = _pr20_corr_parts(p, c, kind="d")
+    return _pr20_perp(-R["mm"], [R["b"]], c)
+
+
+@_pr20("__mc5_corr_mm", "As __mc_corr_mm, formed every 5 sessions (weekly) instead of 21")
+def pr20_mc5_corr_mm(p, c):
+    R = _pr20_corr_parts(p, c, kind="mc5")
+    return _pr20_perp(-R["mm"], [R["b"]], c)
+
+
+@_pr20("__mc5_corr", "As __mc_corr, formed every 5 sessions (weekly) instead of 21")
+def pr20_mc5_corr(p, c):
+    R = _pr20_corr_parts(p, c, kind="mc5")
+    return _pr20_perp(R["n"] - R["mm"], [R["b"]], c)
