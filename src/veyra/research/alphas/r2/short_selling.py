@@ -1217,3 +1217,403 @@ def _sh12_1530_small(p, c):
 @_sh12("__1530_large", "15:30 form, more liquid half only", transform="z", gated=True)
 def _sh12_1530_large(p, c):
     return ops.gate(_raw1530(p, c), _half(p, c, False), hold=5)
+
+
+# --------------------------------------------------------------------------- SH13
+#
+# SH13 ``long_seller_selloff_rebound``: a fall that short sellers did not join. A fall on an
+# abnormally low short ratio is holders selling what they own (liquidations, redemptions,
+# retail panic): price pressure, which reverses. A fall on a high short ratio is informed
+# selling and continues (the old ``dx_short_into_weakness``). SH12's mirror, on SH12's
+# inputs: ``a`` = Z_63(q*), ``A = M_w(a)``, ``RR_w`` the industry-relative return,
+# ``dn = max(-RR_w / (sigma sqrt w), 0)``: ``raw = dn * max(-A, 0)`` (0 elsewhere), z
+# transform. Report: docs/alpha_research/reports/short_selling/SH13.md.
+#
+# Timing: as SH12 (as-of row d, delayed one row; the 15:30 forms add the industry-relative
+# return from the close of t-1 to 15:30 of t and the 09:30-15:30 volume of t). Look-back: at
+# most 128 sessions (as SH12; the 15:30 volume baseline is 63 sessions).
+
+_N13 = "r2_sh13_long_seller_selloff_rebound"
+_DESC13 = (
+    "SH13: a fall that short sellers did not join reverses; raw = dn * max(-A, 0), dn = "
+    "max(-RR_w / (sigma_63 sqrt w), 0) with RR_w the industry-relative (leave-one-out SIC2) "
+    "log return over w sessions, A = mean over the same w sessions of the abnormal FINRA "
+    "short ratio a = Z_63(q*) (as SH12); 0 where RR_w >= 0 or A >= 0; FINRA files and bars "
+    "through t-1"
+)
+
+
+def _sh13(suffix: str, desc: str, horizon: str = "1-5d", **kw):
+    return alpha(f"{_N13}{suffix}", FAMILY, "SH13", f"{_DESC13}; {desc}", horizon=horizon, **kw)
+
+
+def _prod13(z: np.ndarray, A: np.ndarray, kind: str) -> np.ndarray:
+    """``max(-z, 0) * max(-A, 0)`` (``kind="one"``, the catalogue) or ``max(-z, 0) * (-A)``
+    (``"two"``, the catalogue's two-sided form: fallers on high shorting score below 0); NaN
+    without z or A."""
+    with np.errstate(invalid="ignore"):
+        dn = np.maximum(-z, 0)
+        lo = np.maximum(-A, 0) if kind == "one" else -A
+        out = np.where(np.isfinite(z) & np.isfinite(A), dn * lo, np.nan)
+    return out.astype(np.float32)
+
+
+def _raw13(p, c, w: int, kind: str = "one") -> np.ndarray:
+    """As-of row d: ``dn * max(-A, 0)`` (or the two-sided form) over w sessions."""
+    return c.get(f"r2sh13_raw{w}_{kind}", lambda: _prod13(_rrz(p, c, w), _A12(p, c, w), kind))
+
+
+def _raw13_1530(p, c, kind: str = "one") -> np.ndarray:
+    """15:30 form, row t: dn from today's industry-relative move to 15:30 over sigma
+    (through t-1), A = a of d = t-1 (the latest FINRA file)."""
+    return c.get(f"r2sh13_1530_{kind}",
+                 lambda: _prod13(_z1530(p, c), _lagged(_A12(p, c, 1)), kind))  # fmt: skip
+
+
+def _lvz13(p, c, w: int) -> np.ndarray:
+    """As-of row d: mean log volume over the w sessions ending at d minus the mean log volume
+    over the 63 sessions before them (at least 42); ``>= ln 1.5`` is the catalogue's "V above
+    1.5 times its normal level" (mean of logs in place of the median)."""
+
+    def f():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            lv = np.where(p.volume > 0, np.log(p.volume), np.nan).astype(np.float32)
+        base = ops.delay(ops.ts_mean(lv, 63, 42), w)
+        return (ops.ts_mean(lv, w, w) - base).astype(np.float32)
+
+    return c.get(f"r2sh13_lvz{w}", f)
+
+
+def _lvz1530(p, c) -> np.ndarray:
+    """Row t: log of the 09:30-15:30 volume of t minus the mean log 09:30-15:30 volume over
+    t-63 .. t-1 (at least 42; like with like, decision 1)."""
+
+    def f():
+        v = c.snap("volume_1530")
+        with np.errstate(invalid="ignore", divide="ignore"):
+            lv = np.where(v > 0, np.log(v), np.nan).astype(np.float32)
+        return (lv - ops.delay(ops.ts_mean(lv, 63, 42), 1)).astype(np.float32)
+
+    return c.get("r2sh13_lvz1530", f)
+
+
+def _sh13_alpha(w: int, kind: str = "one"):
+    def fn(p, c):
+        return _lagged(_raw13(p, c, w, kind))
+
+    return fn
+
+
+_LN15 = np.float32(np.log(1.5))
+
+# SH13, first batch (planned before any result): the catalogue's as-of forms and controls
+
+_sh13("", "w = 3 sessions (the catalogue's construction, z transform)",
+      transform="z")(_sh13_alpha(3))  # fmt: skip
+_sh13("__w1", "w = 1 session (catalogue window)", transform="z")(_sh13_alpha(1))
+_sh13("__w5", "w = 5 sessions (catalogue window)", transform="z")(_sh13_alpha(5))
+_sh13("__two", "w = 3, the catalogue's two-sided form dn * (-A): fallers on heavy shorting "
+      "score below 0 (the old continuation half)", transform="z")(_sh13_alpha(3, "two"))  # fmt: skip
+_sh13("__rank", "w = 3, rank transform in place of z")(_sh13_alpha(3))
+
+
+@_sh13("__vol15", "w = 3, only where the mean log volume over the 3 sessions is at least ln "
+       "1.5 above its mean over the 63 sessions before (a liquidation needs volume); 0 "
+       "elsewhere", transform="z")  # fmt: skip
+def _sh13_vol15(p, c):
+    def f():
+        x = _raw13(p, c, 3)
+        with np.errstate(invalid="ignore"):
+            return np.where(_lvz13(p, c, 3) >= _LN15, x, np.where(np.isfinite(x), 0, np.nan))
+
+    return _lagged(c.get("r2sh13_vol15", f).astype(np.float32))
+
+
+@_sh13("__dn_ctrl", "Control: dn alone (w = 3; the fall reversal with no short flow, 0 where "
+       "RR_3 >= 0, z transform), on the same names as the main", transform="z")  # fmt: skip
+def _sh13_dn_ctrl(p, c):
+    def f():
+        z, A = _rrz(p, c, 3), _A12(p, c, 3)
+        with np.errstate(invalid="ignore"):
+            return np.where(np.isfinite(z) & np.isfinite(A), np.maximum(-z, 0), np.nan)
+
+    return _lagged(c.get("r2sh13_dnctrl3", f).astype(np.float32))
+
+
+@_sh13("__lowa_ctrl", "Control: max(-A, 0) alone (w = 3; the low-shorting half of the "
+       "abnormal short ratio with no price condition), z transform", transform="z")  # fmt: skip
+def _sh13_lowa_ctrl(p, c):
+    with np.errstate(invalid="ignore"):
+        return _lagged(np.maximum(-_A12(p, c, 3), 0).astype(np.float32))
+
+
+# SH13, second batch (planned before any result; SH12 found its thesis only at 15:30): the
+# 15:30 forms, today's fall to 15:30 against the latest file's abnormal short ratio
+
+_sh13("__1530", "15:30 form: dn = max(-industry-relative return from the close of t-1 to "
+      "15:30 of t / sigma (through t-1), 0); A = a of d = t-1 (the latest FINRA file)",
+      transform="z")(lambda p, c: _raw13_1530(p, c))  # fmt: skip
+_sh13("__1530_two", "15:30 form, two-sided: dn * (-a of d)", transform="z")(
+    lambda p, c: _raw13_1530(p, c, "two")
+)
+
+
+@_sh13("__1530_span", "15:30 form with the fall over d and today: dn from the close of d-1 "
+       "to 15:30 of t (industry-relative, over sigma sqrt 2), A = a of d; the shorting day "
+       "inside the fall", transform="z")  # fmt: skip
+def _sh13_1530_span(p, c):
+    def f():
+        z = (_lagged(_rr12(p, c)) + _rr1530(p, c)) / (
+            _lagged(_sig12(p, c)) * np.float32(np.sqrt(2))
+        )
+        return _prod13(z.astype(np.float32), _lagged(_A12(p, c, 1)), "one")
+
+    return c.get("r2sh13_1530_span", f)
+
+
+@_sh13("__1530_vol", "15:30 form, only where today's 09:30-15:30 volume is at least 1.5 times "
+       "its normal level (log against the mean log 09:30-15:30 volume of t-63 .. t-1); 0 "
+       "elsewhere", transform="z")  # fmt: skip
+def _sh13_1530_vol(p, c):
+    def f():
+        x = _raw13_1530(p, c)
+        with np.errstate(invalid="ignore"):
+            return np.where(_lvz1530(p, c) >= _LN15, x, np.where(np.isfinite(x), 0, np.nan))
+
+    return c.get("r2sh13_1530_vol", f).astype(np.float32)
+
+
+@_sh13("__1530_xa", "15:30 form, the pure interaction: raw residual (cross-sectional OLS "
+       "among members, inputs winsorised) on a of d, max(-a of d, 0), max(-z1530, 0), z1530, "
+       "RR_5 / sigma and RR_21 / sigma (through t-1)", transform="z")  # fmt: skip
+def _sh13_1530_xa(p, c):
+    def f():
+        z = _z1530(p, c)
+        a = _lagged(_A12(p, c, 1))
+        with np.errstate(invalid="ignore"):
+            xs = [a, np.maximum(-a, 0), np.maximum(-z, 0), z,
+                  _lagged(_rrz(p, c, 5)), _lagged(_rrz(p, c, 21))]  # fmt: skip
+        return _resid(p, c, _raw13_1530(p, c), [x.astype(np.float32) for x in xs])
+
+    return c.get("r2sh13_1530_xa", f)
+
+
+@_sh13("__1530_dn_ctrl", "Control: max(-z1530, 0) alone (today's fall to 15:30, no short "
+       "flow), on the same names as __1530, z transform", transform="z")  # fmt: skip
+def _sh13_1530_dn_ctrl(p, c):
+    def f():
+        z, A = _z1530(p, c), _lagged(_A12(p, c, 1))
+        with np.errstate(invalid="ignore"):
+            return np.where(np.isfinite(z) & np.isfinite(A), np.maximum(-z, 0), np.nan)
+
+    return c.get("r2sh13_1530_dnctrl", f).astype(np.float32)
+
+
+@_sh13("__lowa1_ctrl", "Control: max(-a of d, 0) alone (the latest file's low-shorting half, "
+       "no price condition), z transform", transform="z")  # fmt: skip
+def _sh13_lowa1_ctrl(p, c):
+    with np.errstate(invalid="ignore"):
+        return _lagged(np.maximum(-_A12(p, c, 1), 0).astype(np.float32))
+
+
+@_sh13("__xa", "w = 3, the pure interaction: raw residual on A, max(-A, 0), dn, RR_3 / "
+       "sigma, RR_5 / sigma and RR_21 / sigma", transform="z")  # fmt: skip
+def _sh13_xa(p, c):
+    def f():
+        z3, A = _rrz(p, c, 3), _A12(p, c, 3)
+        with np.errstate(invalid="ignore"):
+            xs = [A, np.maximum(-A, 0), np.maximum(-z3, 0), z3, _rrz(p, c, 5), _rrz(p, c, 21)]
+        return _resid(p, c, _raw13(p, c, 3), [x.astype(np.float32) for x in xs])
+
+    return _lagged(c.get("r2sh13_xa3", f))
+
+
+# SH13, third batch (after the first two: the catalogue's product is its two parts, the fall
+# alone (P&L correlation 0.88) and the low-shorting half alone (0.43), residual 0.35 after
+# both; the pure interaction is 0.22 as-of and below 0 at 15:30; low shorting alone is the
+# strongest reading; at 15:30 the high-volume condition doubled the product, as-of it halved
+# it). Where does the fall condition help, and does the earnings window (XS19: the
+# short-volume sign flips around releases) hide the thesis?
+
+_sh13("__w2", "w = 2 sessions (window plateau between 1 and 3)", transform="z")(_sh13_alpha(2))
+
+
+@_sh13("__small", "w = 3, traded in the less liquid half only (63-session dollar volume "
+       "through t-1; catalogue: stronger in half S)", transform="z", gated=True)  # fmt: skip
+def _sh13_small(p, c):
+    return ops.gate(_lagged(_raw13(p, c, 3)), _half(p, c, True), hold=5)
+
+
+@_sh13("__large", "w = 3, traded in the more liquid half only (mirror)", transform="z",
+       gated=True)  # fmt: skip
+def _sh13_large(p, c):
+    return ops.gate(_lagged(_raw13(p, c, 3)), _half(p, c, False), hold=5)
+
+
+def _sub13(p, c, top: bool) -> np.ndarray:
+    def f():
+        z, A = _rrz(p, c, 3), _A12(p, c, 3)
+        r = _xr12(p, z)
+        with np.errstate(invalid="ignore"):
+            m = (r >= 0.3) if top else (r <= -0.3)
+            return np.where(m & np.isfinite(A), np.maximum(-A, 0), np.nan).astype(np.float32)
+
+    return _lagged(c.get(f"r2sh13_sub{int(top)}", f))
+
+
+_sh13("__lose_lowa", "w = 3: among the bottom fifth of RR_3 / sigma only, score max(-A, 0) "
+      "(which fallers short sellers stayed away from), not weighted by the size of the fall "
+      "(gated)", gated=True)(lambda p, c: _sub13(p, c, False))  # fmt: skip
+_sh13("__win_lowa", "w = 3: among the top fifth of RR_3 / sigma only, score max(-A, 0) "
+      "(mirror: is low shorting worth more after a fall than after a rise?; gated)",
+      gated=True)(lambda p, c: _sub13(p, c, True))  # fmt: skip
+
+
+def _ea13(p, c, k: int = 5) -> np.ndarray:
+    """Row t: True where the name had an earnings release (a new SEC ``eps_sue`` or
+    ``revenue_sue``, XS18's event row a, usable at a) on one of rows t-k+1 .. t."""
+    from veyra.research.alphas.r2.cross_source import _any18
+
+    def f():
+        ev = _any18(c).astype(np.float32)
+        return ops.ts_sum(ev, k, 1) > 0
+
+    return c.get(f"r2sh13_ea{k}", f)
+
+
+@_sh13("__xea", "w = 3, names with an earnings release on t-4 .. t out (no position; XS19: "
+       "around releases off-exchange shorting behaves like buying)", transform="z")  # fmt: skip
+def _sh13_xea(p, c):
+    return np.where(_ea13(p, c), np.nan, _lagged(_raw13(p, c, 3))).astype(np.float32)
+
+
+# SH13, fourth batch (after the third: at 15:30 the high-volume condition keeps 1.10 after
+# today's fall, the 5-/21-day reversals and the abnormal ratio, 1.28 after SH12's main too;
+# is that the volume, the fall or the low shorting? Its controls and the threshold plateau)
+
+
+def _vol1530(p, c, x: np.ndarray, k: float, key: str) -> np.ndarray:
+    """``x`` where today's 09:30-15:30 volume is at least k times its normal level, 0 on
+    the other names with a finite ``x``."""
+
+    def f():
+        with np.errstate(invalid="ignore"):
+            hv = _lvz1530(p, c) >= np.float32(np.log(k))
+            return np.where(hv, x, np.where(np.isfinite(x), 0, np.nan)).astype(np.float32)
+
+    return c.get(key, f)
+
+
+_sh13("__1530_vol125", "15:30 form, volume at least 1.25 times normal (threshold plateau)",
+      transform="z")(lambda p, c: _vol1530(p, c, _raw13_1530(p, c), 1.25, "r2sh13_v125"))  # fmt: skip
+_sh13("__1530_vol2", "15:30 form, volume at least 2 times normal (threshold plateau)",
+      transform="z")(lambda p, c: _vol1530(p, c, _raw13_1530(p, c), 2.0, "r2sh13_v2"))  # fmt: skip
+
+
+@_sh13("__1530_dnvol_ctrl", "Control: max(-z1530, 0) alone where today's volume is at least "
+       "1.5 times normal (today's high-volume fall, no short flow), same names as "
+       "__1530_vol", transform="z")  # fmt: skip
+def _sh13_1530_dnvol_ctrl(p, c):
+    def f():
+        z, A = _z1530(p, c), _lagged(_A12(p, c, 1))
+        with np.errstate(invalid="ignore"):
+            return np.where(np.isfinite(z) & np.isfinite(A), np.maximum(-z, 0), np.nan)
+
+    return _vol1530(p, c, c.get("r2sh13_1530_dnctrl", f).astype(np.float32), 1.5,
+                    "r2sh13_dnvol")  # fmt: skip
+
+
+@_sh13("__1530_vollowa_ctrl", "Control: max(-a of d, 0) alone where today's volume is at "
+       "least 1.5 times normal, whatever today's move (is it the fall or the volume?)",
+       transform="z")  # fmt: skip
+def _sh13_1530_vollowa_ctrl(p, c):
+    def f():
+        z, A = _z1530(p, c), _lagged(_A12(p, c, 1))
+        with np.errstate(invalid="ignore"):
+            return np.where(np.isfinite(z) & np.isfinite(A), np.maximum(-A, 0), np.nan)
+
+    return _vol1530(p, c, c.get("r2sh13_1530_lowactrl", f).astype(np.float32), 1.5,
+                    "r2sh13_vollowa")  # fmt: skip
+
+
+@_sh13("__1530_vol_xea", "__1530_vol with names with an earnings release on t-4 .. t out",
+       transform="z")  # fmt: skip
+def _sh13_1530_vol_xea(p, c):
+    x = _vol1530(p, c, _raw13_1530(p, c), 1.5, "r2sh13_v15")
+    return np.where(_ea13(p, c), np.nan, x).astype(np.float32)
+
+
+# SH13, fifth batch (after the third: dropping earnings windows lifts the as-of main from
+# 1.28 to 1.44 and its residual after the fall and the low-shorting controls from 0.35 to
+# 0.77; but the controls kept the earnings windows, so the same exclusion on them, and a
+# plateau of the window)
+
+
+def _xea13(p, c, x: np.ndarray, k: int = 5) -> np.ndarray:
+    return np.where(_ea13(p, c, k), np.nan, x).astype(np.float32)
+
+
+_sh13("__xea10", "w = 3, names with an earnings release on t-9 .. t out (window plateau)",
+      transform="z")(lambda p, c: _xea13(p, c, _lagged(_raw13(p, c, 3)), 10))  # fmt: skip
+_sh13("__two_xea", "w = 3 two-sided dn * (-A), earnings windows (t-4 .. t) out",
+      transform="z")(lambda p, c: _xea13(p, c, _lagged(_raw13(p, c, 3, "two"))))  # fmt: skip
+_sh13("__dn_xea_ctrl", "Control: __dn_ctrl with earnings windows (t-4 .. t) out",
+      transform="z")(lambda p, c: _xea13(p, c, _sh13_dn_ctrl(p, c)))  # fmt: skip
+_sh13("__lowa_xea_ctrl", "Control: __lowa_ctrl with earnings windows (t-4 .. t) out",
+      transform="z")(lambda p, c: _xea13(p, c, _sh13_lowa_ctrl(p, c)))  # fmt: skip
+
+
+# SH13, sixth batch (after the fourth: max(-a of d, 0) on today's high-volume names, whatever
+# today's move, earns 2.42 against 1.11 for the high-volume fallers weighted by the fall, and
+# today's high-volume fall alone earns nothing; so is it the volume, the fall or the low
+# shorting? The volume flag alone, the high-volume fallers and risers apart, and the volume
+# of the shorting day d in place of today's)
+
+
+def _hv13(p, c, sign: int) -> np.ndarray:
+    """Row t: max(-a of d, 0) on names with today's 09:30-15:30 volume at least 1.5 times
+    normal and today's industry-relative move to 15:30 below 0 (``sign=-1``) or above 0
+    (``+1``); 0 on the other names with a finite a of d and z1530."""
+
+    def f():
+        z, A = _z1530(p, c), _lagged(_A12(p, c, 1))
+        with np.errstate(invalid="ignore"):
+            m = (_lvz1530(p, c) >= _LN15) & ((z < 0) if sign < 0 else (z > 0))
+            ok = np.isfinite(z) & np.isfinite(A)
+            return np.where(ok, np.where(m, np.maximum(-A, 0), 0), np.nan).astype(np.float32)
+
+    return c.get(f"r2sh13_hv{sign}", f)
+
+
+_sh13("__1530_hvfall_lowa", "15:30: max(-a of d, 0) on names that fell (industry-relative) to "
+      "15:30 today on at least 1.5 times normal 09:30-15:30 volume, not weighted by the size "
+      "of the fall; 0 elsewhere (a high-volume fall the short sellers stayed out of)",
+      transform="z")(lambda p, c: _hv13(p, c, -1))  # fmt: skip
+_sh13("__1530_hvrise_lowa", "15:30: as __1530_hvfall_lowa on the high-volume risers (mirror)",
+      transform="z")(lambda p, c: _hv13(p, c, 1))  # fmt: skip
+
+
+@_sh13("__1530_hv_ctrl", "Control: 1 where today's 09:30-15:30 volume is at least 1.5 times "
+       "normal, 0 elsewhere (the high-volume flag alone), on the names of __1530_vollowa_ctrl",
+       transform="z")  # fmt: skip
+def _sh13_1530_hv_ctrl(p, c):
+    def f():
+        z, A = _z1530(p, c), _lagged(_A12(p, c, 1))
+        with np.errstate(invalid="ignore"):
+            ok = np.isfinite(z) & np.isfinite(A)
+            return np.where(ok, (_lvz1530(p, c) >= _LN15).astype(np.float32), np.nan)
+
+    return c.get("r2sh13_hvctrl", f).astype(np.float32)
+
+
+@_sh13("__hvd_lowa_ctrl", "Control: max(-a of d, 0) where the full-day volume of d (the "
+       "shorting day) was at least 1.5 times normal (63 sessions before), 0 elsewhere; "
+       "through t-1 (is it today's volume or the shorting day's?)", transform="z")  # fmt: skip
+def _sh13_hvd_lowa_ctrl(p, c):
+    def f():
+        A = _A12(p, c, 1)
+        with np.errstate(invalid="ignore"):
+            hv = _lvz13(p, c, 1) >= _LN15
+            return np.where(np.isfinite(A), np.where(hv, np.maximum(-A, 0), 0), np.nan)
+
+    return _lagged(c.get("r2sh13_hvdlowa", f).astype(np.float32))
