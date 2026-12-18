@@ -2343,3 +2343,358 @@ def _ma21_dur_split_small(p, c):
         "style) neutral", horizon="1d", neutral="market+style")  # fmt: skip
 def _ma21_dur_split_mkt(p, c):
     return _ma21(p, c, "split", "1530", demean=False, x="dur")
+
+
+# --------------------------------------------------------------------------- macro calendar
+#
+# Shared, reusable calendar of scheduled macro events (first written for MA25). One column per
+# kind in ``CAL_KINDS``; the stored table (``Ctx.get`` key ``r2ma_cal_eve``, (T, K), seedable)
+# is the *eve* table: 1.0 on row t when an event of the kind falls on session t + 1. Every
+# kind is scheduled and its date public weeks ahead, so row t may know it at its 15:30.
+# ``macro_days`` gives the event sessions themselves (the eve table shifted down one row).
+#
+# - ``fomc``: scheduled FOMC meeting statements (``fomc.parquet``, ``type == "meeting"``,
+#   a statement date, not in ``calendar.UNSCHEDULED_TIMES``). ``fomc_sep``: those with a
+#   Summary of Economic Projections. ``minutes``: the minutes of those meetings (14:00 ET).
+# - ``payrolls`` (PAYEMS), ``cpi`` (CPIAUCSL), ``ppi`` (PPIACO), ``retail`` (RSAFS), ``gdp``
+#   (GDPC1: the advance estimate): the catalogue's ``REL`` rule, as in MA21: for each
+#   observation period, the ``known`` session of its first ALFRED vintage (periods whose
+#   first vintage is a backfill are skipped). One day per period: FRED's extra publication
+#   rows in ``releases.parquet`` are not used. A release on a market holiday (payrolls on Good
+#   Friday) counts on the next session.
+# - An event session is the first session on or after its date; events after the panel's last
+#   session are dropped (so the last row is never an eve).
+
+CAL_KINDS = ("fomc", "fomc_sep", "minutes", "payrolls", "cpi", "ppi", "retail", "gdp")
+_CAL_SERIES = {
+    "payrolls": "PAYEMS", "cpi": "CPIAUCSL", "ppi": "PPIACO", "retail": "RSAFS", "gdp": "GDPC1",
+}  # fmt: skip
+A_DAYS = ("fomc", "payrolls", "cpi")  # the catalogue's A-days
+
+
+def _cal_dates() -> dict[str, np.ndarray]:
+    """Event dates (datetime64[D]) per kind, all years (filter before printing)."""
+    import polars as pl
+
+    from veyra import config
+    from veyra.macro.calendar import UNSCHEDULED_TIMES
+
+    d = config.DATA_DIR / "clean" / "macro"
+    f = pl.read_parquet(d / "fomc.parquet").filter(
+        (pl.col("type") == "meeting") & pl.col("statement_date").is_not_null()
+    )
+    f = f.filter(~pl.col("statement_date").is_in(list(UNSCHEDULED_TIMES)))
+    out = {
+        "fomc": f["statement_date"].to_numpy(),
+        "fomc_sep": f.filter(pl.col("sep"))["statement_date"].to_numpy(),
+        "minutes": f["minutes_released"].drop_nulls().to_numpy(),
+    }
+    v = (
+        pl.scan_parquet(d / "vintages.parquet")
+        .filter(pl.col("series_id").is_in(list(_CAL_SERIES.values())))
+        .select("series_id", "date", "realtime_start", "known", "backfill")
+        .collect()
+        .sort("series_id", "date", "realtime_start")
+        .group_by("series_id", "date", maintain_order=True)
+        .first()
+        .filter(~pl.col("backfill"))
+    )
+    for k, s in _CAL_SERIES.items():
+        out[k] = v.filter(pl.col("series_id") == s)["known"].to_numpy()
+    return {k: np.unique(x.astype("datetime64[D]")) for k, x in out.items()}
+
+
+def _cal_load(p) -> np.ndarray:
+    """(T, len(CAL_KINDS)) eve table: 1.0 on row t if an event of the kind is on row t + 1."""
+    dates = p.dates.astype("datetime64[D]")
+    cal = _cal_dates()
+    out = np.zeros((p.T, len(CAL_KINDS)), dtype=np.float32)
+    for j, k in enumerate(CAL_KINDS):
+        r = np.unique(np.searchsorted(dates, cal[k]))
+        r = r[(r >= 1) & (r < p.T)]
+        out[r - 1, j] = 1.0
+    return out
+
+
+def _cal_cols(kinds: tuple[str, ...] | None) -> list[int]:
+    return list(range(len(CAL_KINDS))) if kinds is None else [CAL_KINDS.index(k) for k in kinds]
+
+
+def macro_eve(p, c: Ctx, kinds: tuple[str, ...] | None = None) -> np.ndarray:
+    """(T,) bool: an event of one of ``kinds`` (default: any kind) is on the next session."""
+    e = c.get("r2ma_cal_eve", lambda: _cal_load(p))
+    return (e[:, _cal_cols(kinds)] > 0).any(axis=1)
+
+
+def macro_days(p, c: Ctx, kinds: tuple[str, ...] | None = None) -> np.ndarray:
+    """(T,) bool: the row is an event session of one of ``kinds`` (default: any kind)."""
+    eve = macro_eve(p, c, kinds)
+    out = np.zeros_like(eve)
+    out[1:] = eve[:-1]
+    return out
+
+
+# --------------------------------------------------------------------------- MA25
+#
+# MA25 ``release_day_return_seasonality``: hedging and positioning around a scheduled event
+# repeat, so a stock's mean residual return on past events of one kind should predict its
+# return on the next one (Keloharju, Linnainmaa & Nyberg's return seasonalities moved to the
+# macro calendar). Report: docs/alpha_research/reports/macro_etf/MA25.md.
+#
+# ``s^R`` (``_stat25``): over the last ``n`` events of kind R on rows <= t - 1 within ``span``
+# sessions, the mean of the stock's event-session residual (``e`` by default) divided by its
+# standard error (at least ``minn`` present). On the eve of an R session (row t, the event on
+# t + 1), score = s^R; two kinds on the same session are averaged. Hold 1: the position earns
+# the event session's close-to-close return. Other rows are NaN (no position).
+#
+# Look-back (decision 12): ``e`` of an event row reads 252 sessions before it (its residual
+# fit), so events are taken within ``SPAN25`` = 750 sessions: 750 + 252 = 1,002 <= 1,008.
+# The catalogue's 24 FOMC meetings are about 3 years (756 sessions): within 750 sessions the
+# window holds 22-24 of them. 48 monthly events (4 years) and 48 FOMC meetings (6 years) do
+# not fit with ``e``; the ``__long`` form uses the industry-relative return (no fit) over all
+# events within 1,000 sessions instead (about 47 monthly events and 31 FOMC meetings).
+
+SPAN25 = 750
+SPAN25_LONG = 1000
+
+
+def _y25(p, c: Ctx, y: str) -> np.ndarray:
+    """Event-session measure: ``e`` (full-day residual), ``on`` (overnight residual e_on),
+    ``xind`` (return minus its leave-one-out SIC2 mean: no fitted coefficients)."""
+    if y == "e":
+        return _e(p, c)
+    if y == "on":
+        return e_on15(p, c)
+    if y == "xind":
+        return c.get("r2ma25_xind", lambda: _pr._r(p, c) - _pr._ind_loo(p, c))
+    raise KeyError(y)
+
+
+def _stat25(p, c: Ctx, kinds: tuple[str, ...], n: int = 24, minn: int = 16,
+            span: int = SPAN25, y: str = "e", stat: str = "t", skip: int = 0) -> np.ndarray:  # fmt: skip
+    """(T, N) float32 on every row t: the mean (``stat="m"``), its t-statistic (``"t"``) or
+    its standard error (``"se"``) of ``y`` over the last ``n`` event sessions of ``kinds``
+    (pooled) on rows <= t - 1, leaving out the latest ``skip``, none before t - ``span``; NaN
+    with fewer than ``minn`` present."""
+
+    def f():
+        rows = np.flatnonzero(macro_days(p, c, kinds))
+        Y = _y25(p, c, y)
+        T, N = Y.shape
+        out = np.full((T, N), np.nan, dtype=np.float32)
+        prev, v = None, None
+        for t in range(T):
+            hi = int(np.searchsorted(rows, t - 1, side="right")) - skip
+            lo = max(hi - n, int(np.searchsorted(rows, t - span, side="left")), 0)
+            if hi - lo < minn:
+                continue
+            if (lo, hi) != prev:
+                yy = np.asarray(Y[rows[lo:hi]], dtype=np.float64)
+                ok = np.isfinite(yy)
+                k = ok.sum(axis=0).astype(np.float64)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    m = np.where(ok, yy, 0.0).sum(axis=0) / k
+                    if stat in ("t", "se"):
+                        ss = np.where(ok, (yy - m) ** 2, 0.0).sum(axis=0)
+                        se = np.sqrt(ss / (k - 1) / k)
+                        m = np.where(se > 0, m / se, np.nan) if stat == "t" else se
+                v = np.where(k >= minn, m, np.nan).astype(np.float32)
+                prev = (lo, hi)
+            out[t] = v
+        return out
+
+    key = f"r2ma25_s_{'_'.join(kinds)}_{n}_{minn}_{span}_{y}_{stat}_{skip}"
+    return c.get(key, f)
+
+
+def _on_eves25(p, c: Ctx, parts: dict[tuple[str, ...], np.ndarray]) -> np.ndarray:
+    """Per row, the mean of ``parts[kinds]`` over the entries whose event is on the next
+    session; NaN on rows with none of them and outside the universe."""
+    num, den = None, None
+    for kinds, s in parts.items():
+        on = macro_eve(p, c, kinds)[:, None] & np.isfinite(s)
+        a = np.where(on, s, np.float32(0))
+        num = a if num is None else num + a
+        den = on.astype(np.float32) if den is None else den + on
+    with np.errstate(invalid="ignore", divide="ignore"):
+        v = (num / den).astype(np.float32)
+    return ops.gate(v, (den > 0) & c.univ)
+
+
+def _ctrl25(p, c: Ctx, parts: dict[tuple[str, ...], np.ndarray]) -> np.ndarray:
+    """The built-in control: the same scores (mean over ``parts``) on the eves of sessions
+    with no calendar event of any kind; NaN elsewhere."""
+    with np.errstate(invalid="ignore"):
+        v = np.nanmean(np.stack(list(parts.values())), axis=0)
+    quiet = ~macro_eve(p, c)
+    return ops.gate(v, quiet[:, None] & c.univ & np.isfinite(v))
+
+
+def _parts25(p, c: Ctx, kinds: tuple[str, ...] = A_DAYS, **kw) -> dict:
+    """{(kind,): s^kind} for each kind (``_stat25`` arguments in ``kw``)."""
+    return {(k,): _stat25(p, c, (k,), **kw) for k in kinds}
+
+
+def _gate_eves25(p, c: Ctx, v: np.ndarray, kinds: tuple[str, ...] = A_DAYS) -> np.ndarray:
+    """``v`` on the eves of ``kinds`` (universe names with a finite value); NaN elsewhere."""
+    return ops.gate(v, macro_eve(p, c, kinds)[:, None] & c.univ & np.isfinite(v))
+
+
+_MA25 = "r2_ma25_release_day_return_seasonality"
+_MA25_D = (
+    "Release-day return seasonality: on the eve of a scheduled macro event (FOMC statement, "
+    "payrolls, CPI), the stock's mean residual return on past events of the same kind (the "
+    "same stocks win on each event day of a kind), held over the event session"
+)
+
+
+def _reg25(suffix: str, desc: str, horizon: str = "1d", **kw):
+    name = _MA25 + (f"__{suffix}" if suffix else "")
+    return alpha(name, FAMILY, "MA25", f"{_MA25_D}: {desc}", horizon=horizon, gated=True, **kw)
+
+
+def _ma25_pair(suffix: str, desc: str, parts) -> None:
+    """Register a variant (``parts(p, c)``: {kinds: score}, each on the eves of its kinds) and
+    its built-in control (the same scores on the eves of sessions without an event)."""
+
+    def main(p, c):
+        return _on_eves25(p, c, parts(p, c))
+
+    def ctrl(p, c):
+        return _ctrl25(p, c, parts(p, c))
+
+    _reg25(suffix, desc)(main)
+    _reg25(f"{suffix}_ctrl" if suffix else "ctrl", "control: the same score on the eves of "
+           f"sessions with no macro calendar event of any kind ({desc})")(ctrl)  # fmt: skip
+
+
+def _excess25(p, c: Ctx, kinds: tuple[str, ...] = A_DAYS) -> dict:
+    """{(kind,): (mean event e - mean e over all of the last ``SPAN25`` sessions) / the event
+    mean's standard error}: the seasonal part beyond the stock's persistent alpha."""
+
+    def mall():
+        return ops.delay(ops.ts_mean(_e(p, c), SPAN25, 250), 1)
+
+    m_all = c.get("r2ma25_mall", mall)
+    out = {}
+    for k in kinds:
+        m = _stat25(p, c, (k,), stat="m")
+        se = _stat25(p, c, (k,), stat="se")
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[(k,)] = ((m - m_all) / se).astype(np.float32)
+    return out
+
+
+def _ext25(p, c: Ctx) -> dict:
+    """The A-days plus PPI, retail sales and the advance GDP estimate, each its own kind (GDP:
+    the last 12 within 750 sessions, at least 8: four a year)."""
+    d = _parts25(p, c, A_DAYS + ("ppi", "retail"))
+    d[("gdp",)] = _stat25(p, c, ("gdp",), n=12, minn=8)
+    return d
+
+
+_ma25_pair("", "t-statistic of the mean event-session residual e over the last 24 events of "
+           "each kind within 750 sessions (at least 16), kinds averaged when they coincide, "
+           "hold 1 (the catalogue's main)", _parts25)  # fmt: skip
+_ma25_pair("fomc", "the main on FOMC statement eves only",
+           lambda p, c: _parts25(p, c, ("fomc",)))  # fmt: skip
+_ma25_pair("payrolls", "the main on payroll eves only",
+           lambda p, c: _parts25(p, c, ("payrolls",)))  # fmt: skip
+_ma25_pair("cpi", "the main on CPI eves only", lambda p, c: _parts25(p, c, ("cpi",)))
+_ma25_pair("mean", "the plain mean of e over the past events (not its t-statistic)",
+           lambda p, c: _parts25(p, c, stat="m"))  # fmt: skip
+_ma25_pair("n12", "the last 12 events of each kind (at least 8)",
+           lambda p, c: _parts25(p, c, n=12, minn=8))  # fmt: skip
+_ma25_pair("pool", "one pooled t-statistic over the last 72 A-day events of any kind (at "
+           "least 48), on every A-day eve", lambda p, c: {A_DAYS: _stat25(p, c, A_DAYS, n=72,
+                                                                           minn=48)})  # fmt: skip
+_ma25_pair("on", "the event morning's overnight residual e_on in place of e (the premium may "
+           "accrue at the open; the trade is the same)", lambda p, c: _parts25(p, c, y="on"))  # fmt: skip
+_ma25_pair("skip1", "leaving out the most recent event of the kind",
+           lambda p, c: _parts25(p, c, skip=1))  # fmt: skip
+_ma25_pair("excess", "the event mean minus the stock's mean e over all of the last 750 "
+           "sessions, over the event mean's standard error (seasonal part only)", _excess25)  # fmt: skip
+_ma25_pair("long", "the return minus its leave-one-out SIC2 mean (no fitted residual) over all "
+           "events of the kind within 1,000 sessions (at least 20; about 47 monthly events, 31 "
+           "FOMC meetings), t-statistic", lambda p, c: _parts25(p, c, n=48, minn=20,
+                                                            span=SPAN25_LONG, y="xind"))  # fmt: skip
+_ma25_pair("ext", "PPI, retail sales and the advance GDP estimate as further kinds, on their "
+           "eves too", _ext25)  # fmt: skip
+_ma25_pair("sep", "FOMC meetings with projections only: the last 12 of them within 750 sessions "
+           "(at least 8), on their eves", lambda p, c: _parts25(p, c, ("fomc_sep",), n=12,
+                                                                minn=8))  # fmt: skip
+_ma25_pair("minutes", "FOMC minutes days as the kind (their own history), on their eves",
+           lambda p, c: _parts25(p, c, ("minutes",)))  # fmt: skip
+
+
+@_reg25("pmean_ctrl", "control (persistent alpha): t-statistic of the stock's mean residual e "
+        "over all of the last 750 sessions through t-1, on the main's eves")  # fmt: skip
+def _ma25_pmean_ctrl(p, c):
+    def f():
+        e = _e(p, c)
+        k = ops.ts_sum(np.isfinite(e).astype(np.float32), SPAN25, 1)
+        m = ops.ts_mean(e, SPAN25, 250)
+        sd = ops.ts_std(e, SPAN25, 250)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return ops.delay((m / (sd / np.sqrt(k))).astype(np.float32), 1)
+
+    return _gate_eves25(p, c, c.get("r2ma25_pmean", f))
+
+
+@_reg25("beta_ctrl", "control (dx_aday_beta_gate shape): 252-session market beta through t-1 "
+        "on the main's eves")  # fmt: skip
+def _ma25_beta_ctrl(p, c):
+    return _gate_eves25(p, c, ops.delay(c.beta, 1))
+
+
+@_reg25("rev1_ctrl", "control (1-day reversal): minus the stock's industry-relative log "
+        "return of t-1, on the main's eves")  # fmt: skip
+def _ma25_rev1_ctrl(p, c):
+    return _gate_eves25(p, c, -ops.delay(c.rel_lr, 1))
+
+
+# ---- MA25, second round (after the first three batches and the event study, diag1): the
+# 1,000-session industry-relative form ``__long`` beat the main, and ``__excess`` (the event
+# mean less the stock's everyday mean) beat the plain t-statistic. These separate the two
+# changes in ``__long`` (more events; a measure without fitted coefficients), combine it with
+# the excess form, and show it per kind.
+
+_LONG25 = dict(n=48, minn=20, span=SPAN25_LONG, y="xind")
+
+
+def _excess25_y(p, c: Ctx, kinds: tuple[str, ...] = A_DAYS, **kw) -> dict:
+    """``_excess25`` for any measure and window (``_stat25`` arguments in ``kw``): (event mean
+    - the measure's mean over all of the last ``span`` sessions through t-1) / the event
+    mean's standard error."""
+    span, y = kw.get("span", SPAN25), kw.get("y", "e")
+    m_all = c.get(f"r2ma25_mall_{y}_{span}",
+                  lambda: ops.delay(ops.ts_mean(_y25(p, c, y), span, 250), 1))  # fmt: skip
+    out = {}
+    for k in kinds:
+        m = _stat25(p, c, (k,), stat="m", **kw)
+        se = _stat25(p, c, (k,), stat="se", **kw)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[(k,)] = ((m - m_all) / se).astype(np.float32)
+    return out
+
+
+_ma25_pair("n36", "the last 36 events of each kind within 750 sessions (at least 16; FOMC: the "
+           "22-24 meetings that fit)", lambda p, c: _parts25(p, c, n=36))  # fmt: skip
+_ma25_pair("xind", "the return minus its leave-one-out SIC2 mean in place of e (no fitted "
+           "coefficients), the main's window", lambda p, c: _parts25(p, c, y="xind"))  # fmt: skip
+_ma25_pair("long_excess", "``__long`` as an excess: the event mean of the industry-relative "
+           "return minus its mean over all of the last 1,000 sessions, over the event mean's "
+           "standard error", lambda p, c: _excess25_y(p, c, **_LONG25))  # fmt: skip
+_ma25_pair("long_fomc", "``__long`` on FOMC statement eves only",
+           lambda p, c: _parts25(p, c, ("fomc",), **_LONG25))  # fmt: skip
+_ma25_pair("long_payrolls", "``__long`` on payroll eves only",
+           lambda p, c: _parts25(p, c, ("payrolls",), **_LONG25))  # fmt: skip
+_ma25_pair("long_cpi", "``__long`` on CPI eves only",
+           lambda p, c: _parts25(p, c, ("cpi",), **_LONG25))  # fmt: skip
+
+# ---- MA25, robustness of ``__long_excess``: the same excess form over the main's shorter
+# window (750 sessions, the last 24 events of each kind)
+
+_ma25_pair("xind_excess", "``__long_excess`` over the main's window (the last 24 events of each "
+           "kind within 750 sessions, everyday mean over 750 sessions)",
+           lambda p, c: _excess25_y(p, c, y="xind"))  # fmt: skip
