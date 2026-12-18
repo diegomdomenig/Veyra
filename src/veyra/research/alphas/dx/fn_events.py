@@ -11,7 +11,6 @@ update that showed the termination, which bounds the true date from above).
 
 from __future__ import annotations
 
-import glob
 import re
 
 import numpy as np
@@ -26,7 +25,6 @@ from veyra.research.alphas.dx import _fn_data as D
 NEWS = config.DATA_DIR / "clean" / "benzinga" / "news.parquet"
 NEWS_TICKERS = config.DATA_DIR / "clean" / "benzinga" / "news_tickers.parquet"
 TRIALS = config.DATA_DIR / "clean" / "alt" / "trials"
-JEV_ANON = config.DATA_DIR / "research" / "news_jev" / "v1" / "anon"
 
 GRID: dict[str, dict] = {
     # CA2: sessions a conditioned buyback announcement is held
@@ -182,8 +180,9 @@ def quiet_terminations() -> pl.DataFrame:
     """(security_id, known, weight): Phase 2/3 trials (lead sponsor) terminated for efficacy or
     safety, with no Jev-scored article of materiality >= 2 about the sponsor in the
     ``NEWS_DAYS`` before the known session (published before its cutoff, 15:30 ET or 12:30 on
-    an early close);
-    weight = 1 / the sponsor's Phase 2/3 trials registered and not yet ended by then."""
+    an early close, and usable by the termination's session: a backdated article whose
+    ``news.parquet`` known comes later does not count); weight = 1 / the sponsor's Phase 2/3
+    trials registered and not yet ended by then."""
     ev = pl.read_parquet(TRIALS / "events.parquet")
     st = pl.read_parquet(TRIALS / "studies.parquet", columns=["nct_id", "why_stopped", "phase"])
     term = ev.filter(
@@ -218,20 +217,24 @@ def quiet_terminations() -> pl.DataFrame:
     term = term.join(act, on=["nct_id", "security_id"], how="left").with_columns(
         (1.0 / pl.col("n_active").fill_null(1).clip(1, None)).alias("weight")
     )
-    # no-news filter (cached Jev v1 anonymised answers)
-    jev = (
-        pl.scan_parquet(glob.glob(str(JEV_ANON / "*.parquet")))
-        .filter(pl.col("materiality") >= 2)
-        .select(
-            "security_id", pl.col("published").dt.convert_time_zone("America/New_York").alias("ts")
-        )
-        .collect()
-    )
-    t2 = term.select("nct_id", "security_id", "known").join(jev, on="security_id", how="inner").filter(
-        (pl.col("ts").dt.date() >= pl.col("known") - pl.duration(days=NEWS_DAYS))
-        & ((pl.col("ts").dt.date() < pl.col("known"))
-           | ((pl.col("ts").dt.date() == pl.col("known")) & before_cutoff_expr(pl.col("ts"))))
-    )  # fmt: skip
+    # no-news filter (cached Jev v1 anonymised answers, floored at news.parquet's known):
+    # an article counts when published in the NEWS_DAYS before and usable by the session
+    # the termination is placed on
+    from veyra.qa.nyse_calendar import is_session, next_session
+    from veyra.research.alphas.dx.fn_misc import jev_articles
+
+    jev = jev_articles(min_mat=2).select("security_id", "ts", pl.col("known").alias("k_art"))
+    kd = term["known"].unique().drop_nulls().to_list()
+    ses = {d: d if is_session(d) else next_session(d) for d in kd}
+    t2 = (term.select("nct_id", "security_id", "known")
+          .with_columns(pl.col("known").replace_strict(ses, default=None, return_dtype=pl.Date)
+                        .alias("k_ses"))
+          .join(jev, on="security_id", how="inner")
+          .filter((pl.col("ts").dt.date() >= pl.col("known") - pl.duration(days=NEWS_DAYS))
+                  & ((pl.col("ts").dt.date() < pl.col("known"))
+                     | ((pl.col("ts").dt.date() == pl.col("known"))
+                        & before_cutoff_expr(pl.col("ts"))))
+                  & (pl.col("k_art") <= pl.col("k_ses"))))  # fmt: skip
     noisy = t2.select("nct_id", "security_id").unique()
     term = term.join(noisy, on=["nct_id", "security_id"], how="anti")
     return term.select("security_id", "known", "weight").drop_nulls()

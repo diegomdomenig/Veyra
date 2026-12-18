@@ -16,6 +16,13 @@ import numpy as np
 import polars as pl
 
 from veyra.research.alphas.dx import _ev_common as E
+from veyra.research.panel import LOOKBACK_SESSIONS
+
+# IN4 / IN5 history: an owner's past trades count while at most HIST sessions old, so that with
+# the longest sum of event weights on top (w = 42 sessions) every score reads data within the
+# 1,008-session (4-year) cap of decision 12
+MAX_BOX = 42
+HIST = LOOKBACK_SESSIONS - MAX_BOX
 
 CXO = r"(?i)\b(CEO|CFO|chief\s+executive|chief\s+financial|principal\s+executive|principal\s+financial)"
 
@@ -187,21 +194,30 @@ def trait_trades() -> pl.DataFrame:
 
 
 def trait_panel(
-    p, ea: np.ndarray, ar: np.ndarray, pre: int = 21, shrink: float = 3.0
-) -> np.ndarray:
+    p, ea: np.ndarray, ar: np.ndarray, pre: int = 21, shrink: float = 3.0,
+    max_lookback: int = HIST,
+) -> np.ndarray:  # fmt: skip
     """IN5 event weights (T, N): at each trade's known session, sign x the owner's trait score
     known by the previous session. Trait score of an owner = sum over their past trades made
     in the ``pre`` sessions before an earnings announcement (``ea`` (T, N) 1/0 at the
     announcement's known session a) of sign x abnormal log return over sessions a and a+1,
     divided by (count + ``shrink``). A past trade's outcome counts from session
-    max(a + 1, its known session) + 1."""
+    max(a + 1, its known session) + 1, and only while its transaction date is at most
+    ``max_lookback`` sessions (``HIST``, 966: the 4-year cap of decision 12 less the longest
+    sum on top) before the scored session. Trades dated before the panel's first session
+    (their announcement would be read from row 0) or after their own filing's known date
+    (bad dates, such as year 14) are dropped."""
     tr = trait_trades()
-    kr = E.rows(p, tr["known"].to_numpy())
-    td = E.rows(p, tr["trans_date"].to_numpy())
+    tdd = tr["trans_date"].to_numpy().astype("datetime64[D]")
+    kd = tr["known"].to_numpy().astype("datetime64[D]")
+    first = p.dates[0].astype("datetime64[D]")
+    sane = (tdd >= first) & (tdd <= kd)  # NaT compares False: dropped too
+    kr = E.rows(p, kd)
+    td = E.rows(p, tdd)
     cc = E.cols(p, tr["security_id"].to_list())
     sign = tr["sign"].to_numpy()
     owner = tr["owner_cik"].to_list()
-    ok = (cc >= 0) & (kr < p.T) & (td < p.T)
+    ok = sane & (cc >= 0) & (kr < p.T) & (td < p.T)
     kr, td, cc, sign = kr[ok], td[ok], cc[ok], sign[ok]
     owner = [o for o, k in zip(owner, ok, strict=True) if k]
     T = p.T
@@ -215,10 +231,14 @@ def trait_panel(
     ar2 = np.where(has, np.nan_to_num(ar[np.minimum(a, T - 1), cc])
                    + np.nan_to_num(ar[np.minimum(a + 1, T - 1), cc]), 0.0)  # fmt: skip
     out_t = np.maximum(a + 1, kr) + 1  # session from which the outcome is usable
+    # ... until the trade date falls more than max_lookback sessions behind
+    gone = td + max_lookback + 1
     df = pl.DataFrame({"owner": owner, "kr": kr, "col": cc, "sign": sign, "has": has,
-                       "o": sign * ar2, "ot": out_t})  # fmt: skip
-    outs = (df.filter(pl.col("has")).select("owner", pl.col("ot").alias("t"), "o")
-            .group_by("owner", "t").agg(pl.col("o").sum(), pl.len().alias("n"))
+                       "o": sign * ar2, "ot": out_t, "gone": gone})  # fmt: skip
+    live = df.filter(pl.col("has") & (pl.col("ot") < pl.col("gone")))
+    add = live.select("owner", pl.col("ot").alias("t"), "o", pl.lit(1).alias("n"))
+    drop = live.select("owner", pl.col("gone").alias("t"), -pl.col("o"), pl.lit(-1).alias("n"))
+    outs = (pl.concat([add, drop]).group_by("owner", "t").agg(pl.col("o").sum(), pl.col("n").sum())
             .sort("owner", "t")
             .with_columns(pl.col("o").cum_sum().over("owner").alias("so"),
                           pl.col("n").cum_sum().over("owner").alias("sn"))
@@ -226,7 +246,9 @@ def trait_panel(
     q = df.select("owner", "kr", "col", "sign").with_columns(pl.col("kr").alias("t")).sort("t")
     j = q.join_asof(outs.select("owner", "t", "so", "sn"), on="t", by="owner",
                     strategy="backward")  # fmt: skip
-    score = (j["so"].fill_null(0.0) / (j["sn"].fill_null(0).cast(pl.Float64) + shrink)).to_numpy()
+    sn = j["sn"].fill_null(0).to_numpy()
+    so = np.where(sn > 0, j["so"].fill_null(0.0).to_numpy(), 0.0)  # no float residue once empty
+    score = so / (sn + shrink)
     w = j["sign"].to_numpy() * score
     return E.scatter(p, j["kr"].to_numpy(), j["col"].to_numpy(), w)
 
@@ -385,10 +407,13 @@ def gift_events(p, min_value: float = 1e6, min_frac: float = 0.05) -> pl.DataFra
     return g.filter(pl.Series(val >= min_value)).select("security_id", "known")
 
 
-def horizon_panel(p, min_prev: int = 3) -> np.ndarray:
+def horizon_panel(p, min_prev: int = 3, max_lookback: int = HIST) -> np.ndarray:
     """IN4: (T, N) at each non-plan open-market trade's known session: sign x (1 - the owner's
     horizon), horizon = |sum of signed past trade values| / sum of |past trade values| over the
-    owner's earlier filings for the issuer (at least ``min_prev``)."""
+    owner's earlier filings for the issuer known at most ``max_lookback`` sessions before
+    (``HIST``, 966: the 4-year cap of decision 12 less the longest sum on top; at least
+    ``min_prev`` of them). Filings known before the panel's first session are not used (the
+    panel starts 4 years before the first evaluated session)."""
     t = lines(("P", "S")).filter(~pl.col("plan_fn"))
     sgn = pl.when(pl.col("code") == "P").then(1.0).otherwise(-1.0)
     g = (
@@ -396,13 +421,31 @@ def horizon_panel(p, min_prev: int = 3) -> np.ndarray:
         .group_by("accn", "issuer_cik", "owner_cik")
         .agg(pl.col("known").first(), pl.col("sv").sum())
     )
-    g = g.filter(pl.col("sv") != 0).sort("issuer_cik", "owner_cik", "known", "accn")
+    g = g.filter(
+        (pl.col("sv") != 0) & (pl.col("known") >= p.dates[0].astype("datetime64[D]").item())
+    )
+    g = g.sort("issuer_cik", "owner_cik", "known", "accn")
+    g = g.with_columns(pl.Series("kr", E.rows(p, g["known"].to_numpy())))
+    grp = ["issuer_cik", "owner_cik"]
+    # running totals including the filing itself
     g = g.with_columns(
-        pl.col("sv").cum_sum().shift(1).over("issuer_cik", "owner_cik").alias("cs"),
-        pl.col("sv").abs().cum_sum().shift(1).over("issuer_cik", "owner_cik").alias("ca"),
-        pl.int_range(pl.len()).over("issuer_cik", "owner_cik").alias("n"),
+        pl.col("sv").cum_sum().over(grp).alias("csi"),
+        pl.col("sv").abs().cum_sum().over(grp).alias("cai"),
+        (pl.int_range(pl.len()).over(grp) + 1).alias("ni"),
     )  # fmt: skip
-    g = g.filter(pl.col("n") >= min_prev).with_columns(
+    # ... at the last filing known more than max_lookback sessions before each one
+    old = g.select(*grp, pl.col("kr").alias("kr_old"), "csi", "cai", "ni").rename(
+        {"csi": "csi_old", "cai": "cai_old", "ni": "ni_old"}
+    )
+    old = old.unique([*grp, "kr_old"], keep="last", maintain_order=True).sort("kr_old")
+    g = g.with_columns((pl.col("kr") - max_lookback - 1).alias("lim")).sort("lim")
+    g = g.join_asof(old, left_on="lim", right_on="kr_old", by=grp, strategy="backward")
+    g = g.with_columns(
+        (pl.col("csi") - pl.col("sv") - pl.col("csi_old").fill_null(0.0)).alias("cs"),
+        (pl.col("cai") - pl.col("sv").abs() - pl.col("cai_old").fill_null(0.0)).alias("ca"),
+        (pl.col("ni") - 1 - pl.col("ni_old").fill_null(0)).alias("n"),
+    )  # fmt: skip
+    g = g.filter((pl.col("n") >= min_prev) & (pl.col("ca") > 0)).with_columns(
         (pl.col("sv").sign() * (1 - pl.col("cs").abs() / pl.col("ca"))).alias("w")
     )
     g = E.with_security(g.drop_nulls("w"), "issuer_cik")

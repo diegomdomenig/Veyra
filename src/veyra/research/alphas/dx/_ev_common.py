@@ -171,15 +171,21 @@ def hold(v: np.ndarray, h: int) -> np.ndarray:
     return np.nan_to_num(ops.ffill(np.asarray(v, dtype=np.float64), h - 1))
 
 
-def ewsum(x: np.ndarray, hl: float) -> np.ndarray:
-    """Exponentially decayed sum along rows: s_t = 0.5^(1/hl) s_{t-1} + x_t (NaN as 0)."""
+def ewsum(x: np.ndarray, hl: float, cap: int | None = None) -> np.ndarray:
+    """Exponentially decayed sum along rows: s_t = 0.5^(1/hl) s_{t-1} + x_t (NaN as 0).
+    With ``cap``, the kernel is cut after ``cap`` rows: row t sums rows t-cap+1..t only
+    (s_t - 0.5^(cap/hl) s_{t-cap}; values under 1e-12 in size set to 0)."""
     a = 0.5 ** (1.0 / hl)
     x = np.nan_to_num(x)
-    out = np.empty_like(x)
+    out = np.empty_like(x, dtype=np.float64)
     s = np.zeros(x.shape[1])
     for t in range(x.shape[0]):
         s = a * s + x[t]
         out[t] = s
+    if cap is not None and cap < x.shape[0]:
+        full = out.copy()
+        out[cap:] -= a**cap * full[:-cap]
+        out[np.abs(out) < 1e-12] = 0.0
     return out
 
 

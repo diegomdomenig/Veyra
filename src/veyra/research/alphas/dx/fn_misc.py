@@ -41,13 +41,21 @@ GRID: dict[str, dict] = {
 # --------------------------------------------------------------------------- dividends
 
 
-def dividend_events(div: np.ndarray, split: np.ndarray) -> dict[str, np.ndarray]:
+INIT_GAP = 504  # sessions without any dividend before an initiation
+
+
+def dividend_events(div: np.ndarray, split: np.ndarray,
+                    bar: np.ndarray | None = None) -> dict[str, np.ndarray]:  # fmt: skip
     """(T, N) dividend event panels from ex-date amounts: ``raise`` (relative change of a
     regular payment against the previous regular one, split-adjusted; NaN elsewhere),
-    ``init`` (1 at a first payment after 504 sessions without one, when the security had a
-    bar 504 sessions earlier), ``omit`` (1 at the session a regular quarterly payer passes
+    ``init`` (1 at a payment with no dividend of any kind in the previous ``INIT_GAP`` (504)
+    sessions, when the security had a bar (``bar``, (T, N) bool; every session when None)
+    504 sessions earlier: a first in-panel payment of a new id, a spin-off or an identity
+    re-cut is not an initiation), ``omit`` (1 at the session a regular quarterly payer passes
     1.5x its last gap + 10 sessions without paying)."""
     T, N = div.shape
+    if bar is None:
+        bar = np.ones((T, N), bool)
     sp = np.where(np.isfinite(split) & (split > 0), split, 1.0)
     cum = np.cumprod(sp, axis=0)  # shares per original share, incl. this session's split
     rz = np.full((T, N), np.nan)
@@ -59,10 +67,14 @@ def dividend_events(div: np.ndarray, split: np.ndarray) -> dict[str, np.ndarray]
             continue
         amt = div[idx, j] * cum[idx, j]  # in current-share terms
         prev_t, prev_a = -(10**9), np.nan
+        last = -(10**9)  # the previous payment of any kind (specials too)
         for t, a in zip(idx, amt, strict=True):
             gap = t - prev_t
-            if gap >= 504:
-                init[t, j] = 1.0
+            quiet = t - last >= INIT_GAP
+            last = t
+            if gap >= INIT_GAP:  # a new series (an initiation if long quiet and listed then)
+                if quiet and t >= INIT_GAP and bar[t - INIT_GAP, j]:
+                    init[t, j] = 1.0
                 prev_t, prev_a = t, a
                 continue
             regular = 40 <= gap <= 100 and np.isfinite(prev_a) and a <= 3 * prev_a
@@ -89,7 +101,9 @@ def dividend_events(div: np.ndarray, split: np.ndarray) -> dict[str, np.ndarray]
 
 def _divs(p, c) -> dict[str, np.ndarray]:
     def f():
-        e = dividend_events(p.div.astype(np.float64), p.split.astype(np.float64))
+        e = dividend_events(
+            p.div.astype(np.float64), p.split.astype(np.float64), np.isfinite(p.ret)
+        )
         return np.stack([e["raise"], e["init"], e["omit"]])
 
     a = c.get("dx_fnm_div", lambda: D.cached(p, "div_events", f))
@@ -365,25 +379,48 @@ JEV_ANON = config.DATA_DIR / "research" / "news_jev" / "v1" / "anon"
 JEV_FIRST, JEV_END = np.datetime64("2012-01-01"), np.datetime64("2022-01-01")
 
 
-def jev_max_materiality(p) -> np.ndarray:
-    """(T, N) maximum Jev v1 materiality (0-3) of articles about the security usable at each
-    session (published before the cutoff that day, 15:30 New York or 12:30 on an early close,
-    else from the next session); 0 where none. Cached LLM answers only, no new calls."""
+NEWS = config.DATA_DIR / "clean" / "benzinga" / "news.parquet"
+
+
+def jev_articles(min_mat: int = 0) -> pl.DataFrame:
+    """Cached Jev v1 answers (anonymised) with materiality >= ``min_mat``: security_id,
+    materiality, ts (publication, New York), known (first date a 15:30 decision can use the
+    article: ``published`` by the cutoff rule (15:30, 12:30 on an early close; a calendar date,
+    callers roll it to a session), never before the article's ``known`` in ``news.parquet``,
+    which waits for backdated articles (``id_lag_days``) to appear). Cached LLM answers only,
+    no new calls."""
     import glob
 
     from veyra.qa.nyse_calendar import known_date_expr
 
     d = (
         pl.scan_parquet(glob.glob(str(JEV_ANON / "*.parquet")))
+        .filter(pl.col("materiality") >= min_mat)
         .select(
+            "id",
             "security_id",
             "materiality",
             pl.col("published").dt.convert_time_zone("America/New_York").alias("ts"),
-        )
+        )  # fmt: skip
         .drop_nulls()
-        .with_columns(known_date_expr(pl.col("ts")).alias("known"))
+        .with_columns(known_date_expr(pl.col("ts")).alias("k_pub"))
         .collect()
     )
+    nk = (pl.scan_parquet(NEWS).select("id", pl.col("known").alias("k_news"))
+          .filter(pl.col("id").is_in(d["id"].unique().implode())).collect()
+          .unique("id"))  # fmt: skip
+    d = d.join(nk, on="id", how="left")
+    return d.with_columns(pl.max_horizontal("k_pub", "k_news").alias("known")).select(
+        "security_id", "materiality", "ts", "known"
+    )
+
+
+def jev_max_materiality(p) -> np.ndarray:
+    """(T, N) maximum Jev v1 materiality (0-3) of articles about the security usable at each
+    session (``jev_articles``: published before the cutoff that day, 15:30 New York or 12:30
+    on an early close, else from the next session, and not before ``news.parquet``'s
+    ``known``); 0 where none. Cached LLM answers only, no new calls."""
+    d = jev_articles()
     col = {s: j for j, s in enumerate(p.ids)}
     j = np.array([col.get(s, -1) for s in d["security_id"].to_list()], dtype=np.int64)
     i = np.searchsorted(

@@ -61,16 +61,35 @@ def events(task: llm.Task, value) -> pl.DataFrame:
     return pl.DataFrame(rows, schema={"security_id": pl.String, "known": pl.Date, "x": pl.Float64})
 
 
+UNITS_SLACK_DAYS = 31  # the units' last filing may precede the panel's end by this much
+
+
+def require_units(p, task: llm.Task, done: dict | None = None) -> None:
+    """Raise unless the task's units (``data/research/llm/units/<task>.parquet``) and the
+    units with a cached reply (``done``, default ``llm.done(task)``) both reach the panel's
+    last session within ``UNITS_SLACK_DAYS``: units built (or answered) for an earlier window
+    would leave the alpha silently empty from their end on."""
+    done = llm.done(task) if done is None else done
+    u = pl.read_parquet(T.units_path(task.name), columns=["uid", "known"])
+    E.require_through(u, "known", p, f"LLM units {task.name}.parquet",
+                      slack_days=UNITS_SLACK_DAYS)  # fmt: skip
+    rep = u.filter(pl.col("uid").is_in(list(done)))
+    E.require_through(rep, "known", p, f"LLM replies to {task.name} (run the task on the "
+                      "new units)", slack_days=UNITS_SLACK_DAYS)  # fmt: skip
+
+
 def _panel(p, task: llm.Task, value, tag: str) -> np.ndarray:
-    """(T, N) NaN with each event's value on its first usable session."""
+    """(T, N) NaN with each event's value on its first usable session. Raises when the task's
+    units or replies stop before the panel's end (``require_units``)."""
+    done = llm.done(task)
+    require_units(p, task, done)
 
     def f():
         ev = events(task, value).sort("known")
         return E.scatter_nan(p, E.rows(p, ev["known"].to_numpy()),
                              E.cols(p, ev["security_id"].to_list()), ev["x"].to_numpy())  # fmt: skip
 
-    n = len(llm.done(task))
-    return E.cached(p, f"llm_{tag}_{VERSION}_{n}", f)
+    return E.cached(p, f"llm_{tag}_{VERSION}_{len(done)}", f)
 
 
 # --------------------------------------------------------------------------- TX7

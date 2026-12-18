@@ -603,3 +603,185 @@ def test_resid_events_only_touches_event_names():
     rc = reg[0, :-1] - reg[0, :-1].mean()
     assert abs(rc[:10] @ out[0, :10]) < 1e-9  # orthogonal to the centred regressor
     assert (out[0, :10] < 0).all()  # the events keep their sign
+
+
+# --------------------------------------------------------------------------- look-back cap
+# (decision 12: no score reads data more than 1,008 sessions back)
+
+
+def _one_security(monkeypatch, sid: str) -> None:
+    from veyra.research.alphas.dx import _ev_common as E
+
+    monkeypatch.setattr(E, "with_security",
+                        lambda df, cik_col="cik": df.with_columns(pl.lit(sid).alias("security_id")))  # fmt: skip
+
+
+def test_trait_panel_drops_bad_dates_and_old_outcomes(monkeypatch):
+    from veyra.research.alphas.dx import _ev_insider as I
+
+    p = _panel(T=120, N=1, start="2015-01-05")
+    ds = p.dates.astype("datetime64[D]").astype(object)
+    ea = np.zeros((p.T, 1))
+    ea[20, 0] = 1
+    ar = np.zeros((p.T, 1))
+    ar[20, 0], ar[21, 0] = 0.03, 0.02
+    tr = pl.DataFrame({
+        "owner_cik": ["O"] * 5,
+        "known": [ds[2], ds[3], ds[12], ds[40], ds[90]],
+        # a trade dated before the panel (it would read the announcement at row 20 from
+        # row 0), an absurd year-14 date, a buy before the announcement, two later buys
+        "trans_date": [date(2014, 12, 15), date(14, 8, 15), ds[10], ds[38], ds[88]],
+        "sign": [1.0] * 5, "security_id": [p.ids[0]] * 5,
+    })  # fmt: skip
+    monkeypatch.setattr(I, "trait_trades", lambda: tr)
+    w = I.trait_panel(p, ea, ar)[:, 0]
+    assert w[2] == 0.0 and w[3] == 0.0  # dropped, no event placed
+    assert w[40] == pytest.approx(0.05 / 4)  # the row-10 trade only (the bad ones dropped)
+    assert w[90] == pytest.approx(0.05 / 4)
+    # with a 60-session history the row-10 trade is too old at row 90 (80 sessions)
+    w = I.trait_panel(p, ea, ar, max_lookback=60)[:, 0]
+    assert w[40] == pytest.approx(0.05 / 4) and w[90] == 0.0
+
+
+def _trait_case(monkeypatch, max_lookback):
+    from veyra.research import leak
+    from veyra.research.alphas.dx import _ev_common as E
+    from veyra.research.alphas.dx import _ev_insider as I
+
+    p, snap, fd = leak.synthetic(T=1300, N=20, seed=1)
+    rng = np.random.default_rng(3)
+    ds = p.dates.astype("datetime64[D]")
+    rows = []
+    for j in range(p.N):
+        for o in range(3):
+            for t in range(5, p.T - 5, int(rng.integers(15, 30))):
+                rows.append((f"O{j}_{o}", ds[t + 2], ds[t], float(rng.choice([-1, 1])), p.ids[j]))
+    tr = pl.DataFrame(rows, orient="row",
+                      schema={"owner_cik": pl.String, "known": pl.Date, "trans_date": pl.Date,
+                              "sign": pl.Float64, "security_id": pl.String})  # fmt: skip
+    monkeypatch.setattr(I, "trait_trades", lambda: tr)
+    ea = np.zeros((p.T, p.N))
+    for j in range(p.N):
+        ea[(j * 7) % 63 :: 63, j] = 1.0
+
+    def fn(p_, c):  # as dx_insider_trait__w42: the event weights summed over 42 sessions
+        return E.box(I.trait_panel(p_, ea, p_.ret, max_lookback=max_lookback), I.MAX_BOX)
+
+    return leak, fn, p, snap, fd
+
+
+def test_trait_alpha_keeps_the_lookback_cap(monkeypatch):
+    from veyra.research.alphas.dx import _ev_insider as I
+
+    leak, fn, p, snap, fd = _trait_case(monkeypatch, I.HIST)
+    leak.assert_lookback_cap(fn, p, snap, fd, cuts=[100, 150])
+    # the full 1,008 sessions inside plus the 42-session sum would read past the cap
+    leak, fn, p, snap, fd = _trait_case(monkeypatch, 1008)
+    with pytest.raises(AssertionError):
+        leak.assert_lookback_cap(fn, p, snap, fd, cuts=[100, 150])
+
+
+def test_horizon_panel_counts_four_years_of_filings_from_the_panel_start(monkeypatch):
+    from veyra.research.alphas.dx import _ev_insider as I
+
+    p = _panel(T=100, N=1, start="2015-01-05")
+    ds = p.dates.astype("datetime64[D]").astype(object)
+    rows = [  # (known, code, value): a pre-panel buy, then trades known at rows 5..60
+        (date(2014, 12, 1), "P", 1000.0), (ds[5], "P", 100.0), (ds[10], "P", 100.0),
+        (ds[15], "S", 50.0), (ds[20], "P", 100.0), (ds[60], "S", 100.0),
+    ]  # fmt: skip
+    t = pl.DataFrame({
+        "accn": [f"a{i}" for i in range(len(rows))], "issuer_cik": ["1"] * len(rows),
+        "owner_cik": ["O"] * len(rows), "known": [r[0] for r in rows],
+        "code": [r[1] for r in rows], "value": [r[2] for r in rows],
+        "plan_fn": [False] * len(rows),
+    })  # fmt: skip
+    monkeypatch.setattr(I, "lines", lambda codes, since_year=2005: t)
+    _one_security(monkeypatch, p.ids[0])
+    w = I.horizon_panel(p)[:, 0]
+    # row 20: past +100, +100, -50 (the pre-panel buy is not used): 1 - 150 / 250
+    assert w[20] == pytest.approx(0.4)
+    assert w[60] == pytest.approx(-(1 - 250 / 350))
+    assert np.count_nonzero(w) == 2
+    # a 45-session history: at row 60 only rows 15 and 20 are recent enough (< 3 filings)
+    w = I.horizon_panel(p, max_lookback=45)[:, 0]
+    assert w[20] == pytest.approx(0.4) and w[60] == 0.0
+
+
+def test_lag_events_use_four_years_of_history_and_prefer_an_acceptance(monkeypatch, tmp_path):
+    from veyra.research.alphas.dx import _ev_filing as F
+
+    rows = []
+    for y, lag in [(2009, 90), (2010, 90), (2011, 60), (2012, 61), (2013, 62), (2014, 70)]:
+        rep = date(y, 12, 31)
+        d = np.datetime64(str(rep)) + np.timedelta64(lag, "D")
+        acc = datetime.fromisoformat(f"{d}T14:00:00+00:00")
+        rows.append(("9", f"a{y}", date.fromisoformat(str(d)), rep, acc, "10-K"))
+    # the 2014 period filed twice: a copy without an acceptance time (lag 30) must not win
+    rows.append(("9", "dup", date(2015, 1, 30), date(2014, 12, 31), None, "10-K"))
+    f = pl.DataFrame(rows, orient="row",
+                     schema={"cik": pl.String, "accn": pl.String, "filed": pl.Date,
+                             "report": pl.Date, "accepted": pl.Datetime("us", "UTC"),
+                             "form": pl.String})  # fmt: skip
+    path = tmp_path / "filings.parquet"
+    f.write_parquet(path)
+    monkeypatch.setattr(F, "FILINGS_PATH", path)
+    ev = F.lag_events()
+    z = dict(zip(ev["report"].to_list(), ev["z"].to_list(), strict=True))
+    lag = dict(zip(ev["report"].to_list(), ev["lag"].to_list(), strict=True))
+    assert lag[date(2014, 12, 31)] == 70
+    # the 2014 10-K against 2011-2013 only (60, 61, 62; std 1 -> floor 2): the 2009 and
+    # 2010 reports are more than 1,270 days back
+    assert z[date(2014, 12, 31)] == pytest.approx((70 - 61) / 2)
+    # 2012 has two previous annual reports only: no z
+    assert date(2011, 12, 31) not in z and date(2012, 12, 31) in z
+
+
+def test_ewsum_cap_cuts_the_kernel():
+    from veyra.research.alphas.dx import _ev_common as E
+
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(60, 3))
+    x[rng.random(x.shape) < 0.5] = np.nan
+    a = 0.5 ** (1 / 7.0)
+    out = E.ewsum(x, 7.0, cap=10)
+    xn = np.nan_to_num(x)
+    want = np.array([[sum(a**k * xn[t - k, j] for k in range(min(10, t + 1))) for j in range(3)]
+                     for t in range(60)])  # fmt: skip
+    np.testing.assert_allclose(out, want, atol=1e-12)
+    np.testing.assert_allclose(E.ewsum(x, 7.0)[:10], want[:10], atol=1e-12)
+
+
+def test_gov_distress_keeps_the_lookback_cap(monkeypatch):
+    from veyra.research import leak
+    from veyra.research.alphas.dx import _ev_common as E
+    from veyra.research.alphas.dx import ev_events as V
+
+    def fake_cached(p, name, fn, *a, **k):  # warning filings from the panel's returns
+        r = np.nan_to_num(p.ret)
+        return np.stack([(r > 0.035 + 0.002 * i).astype(float) for i in range(len(V.SEVERITY))])
+
+    monkeypatch.setattr(E, "cached", fake_cached)
+    p, snap, fd = leak.synthetic(T=1300, N=20, seed=1)
+    for w in (126, 504):
+        leak.assert_lookback_cap(lambda p_, c, w=w: V._ev1(p_, c, w), p, snap, fd, cuts=[100])
+
+
+def test_llm_units_must_cover_the_panel(monkeypatch, tmp_path):
+    from veyra.research.alphas.dx import tx_llm as X
+
+    p = _panel(T=60)  # 2015-01-01 .. 2015-03-25
+    u = pl.DataFrame({"uid": ["a", "b"], "known": [date(2015, 1, 5), date(2015, 3, 2)],
+                      "security_id": [p.ids[0]] * 2, "text": ["", ""]})  # fmt: skip
+    path = tmp_path / "plans.parquet"
+    u.write_parquet(path)
+    monkeypatch.setattr(X.T, "units_path", lambda name: path)
+    X.require_units(p, X.T.PLANS, {"a": {}, "b": {}})
+    with pytest.raises(RuntimeError, match="replies"):  # units cover it, replies stop early
+        X.require_units(p, X.T.PLANS, {"a": {}})
+    u.head(1).write_parquet(path)
+    with pytest.raises(RuntimeError, match="units plans"):
+        X.require_units(p, X.T.PLANS, {"a": {}})
+    monkeypatch.setattr(X.llm, "done", lambda task: {"a": {"parsed": None}})
+    with pytest.raises(RuntimeError, match="rebuild"):
+        X.capex_plan(p, None, 63)

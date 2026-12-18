@@ -79,8 +79,8 @@ def _in4(p, c, w):
 E.register(
     "IN4", "insider_horizon",
     "Short-horizon insiders: non-plan open-market trades signed and weighted by 1 - the "
-    "owner's horizon (|net| / gross of their past trade values for the issuer, >= 3 past "
-    "filings), summed over the last w sessions",
+    "owner's horizon (|net| / gross of their past trade values for the issuer over the last "
+    "966 sessions, >= 3 past filings), summed over the last w sessions",
     "w", (10, 21, 42), 21, _in4, horizon="1m",
 )  # fmt: skip
 
