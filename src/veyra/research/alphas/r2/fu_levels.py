@@ -845,3 +845,328 @@ def fq4_xwin_style(p, c):
     age = c.get("r2fq4_rel_age", lambda: D.age_of_change(c.fund("earnings_ann")))
     st = _fq4_style(p, c, -_fq4_val(p, c, "b_gp"), "r2fq4_style")
     return ops.gate(st, (age < 50) | (age > 70))
+
+
+# --------------------------------------------------------------------------- FQ16 loss_firm_rd_driven
+# A loss fully explained by R&D is an investment; a loss before R&D is a failing business.
+# Investors lump both together as "unprofitable" (Darrough and Ye 2007). Report:
+# docs/alpha_research/reports/fu_levels/FQ16.md.
+# Timing: every quantity of one (cik, period end) row shares one availability, the latest
+# ``avail`` (filing date + 1 calendar day) of every input the row has, the lagged assets
+# included, so all FQ16 quantities on a session show the same period. Input rows whose period
+# end is less than 10 days before their ``avail`` (about 70 rows before 2022, several with
+# period ends years after the filing) are dropped. Look-back: assets 4 quarters back.
+
+_FQ16_ITEMS = [
+    "op_income_ttm", "rnd_ttm", "gross_profit_ttm", "assets", "sbc_ttm", "sbc_expense_ttm",
+    "revenue_ttm", "cfo_ttm",
+]  # fmt: skip
+_FQ16_MIN_LAG = 10  # days from period end to avail below which an input row is dropped
+
+
+def _fq16_frame() -> pl.DataFrame:
+    """One row per (cik, period end): ``av`` (the row's availability) and the FQ16
+    quantities, each over A_avg = (assets + assets 4 quarters earlier) / 2 (assets alone
+    without the lag; positive only):
+
+    - ``oi_a`` operating income (TTM); ``rd_a`` R&D (TTM, 0 where untagged); ``gp_a`` gross
+      profit; ``sbc_a`` stock pay (cash-flow add-back, else the note's expense, else 0);
+      ``cfo_a`` operating cash flow; ``rev_a`` revenue; ``rd_tag`` 1 where R&D is tagged.
+
+    A row needs operating income and A_avg; other quantities are NaN where their input is
+    missing (NaN hides an older period when laid, so all quantities show the same period)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = D.long_items(_FQ16_ITEMS).filter(
+        (pl.col("avail") - pl.col("end")).dt.total_days() >= _FQ16_MIN_LAG
+    )
+    w = None
+    for it in _FQ16_ITEMS:
+        part = df.filter(pl.col("item") == it).select(
+            "cik", "end", pl.col("value").alias(it), pl.col("avail").alias(f"{it}__av")
+        )
+        w = part if w is None else w.join(part, on=["cik", "end"], how="full", coalesce=True)
+    w = D.lag_join(w.sort("cik", "end"), ["assets"], 4)
+    has_l = pl.col("assets__l") > 0
+    a_avg = (
+        pl.when(has_l)
+        .then((pl.col("assets") + pl.col("assets__l")) / 2)
+        .otherwise(pl.col("assets"))
+    )
+    w = w.with_columns(
+        pl.when(a_avg > 0).then(a_avg).alias("a_avg"),
+        pl.when(has_l).then(pl.col("assets__av__l")).alias("al__av"),
+        pl.coalesce(pl.col("sbc_ttm"), pl.col("sbc_expense_ttm"), pl.lit(0.0)).alias("sbc"),
+    )
+    ok = pl.col("op_income_ttm").is_not_null() & pl.col("a_avg").is_not_null()
+    av = _mx(*[f"{it}__av" for it in _FQ16_ITEMS], "al__av")
+    a = pl.col("a_avg")
+    return w.select(
+        "cik", "end",
+        pl.when(ok).then(av).alias("av"),
+        (pl.col("op_income_ttm") / a).alias("oi_a"),
+        (pl.col("rnd_ttm").fill_null(0.0) / a).alias("rd_a"),
+        (pl.col("gross_profit_ttm") / a).alias("gp_a"),
+        (pl.col("sbc") / a).alias("sbc_a"),
+        (pl.col("cfo_ttm") / a).alias("cfo_a"),
+        (pl.col("revenue_ttm") / a).alias("rev_a"),
+        pl.col("rnd_ttm").is_not_null().cast(pl.Float64).alias("rd_tag"),
+    )  # fmt: skip
+
+
+FQ16_QUANTITIES = ("oi_a", "rd_a", "gp_a", "sbc_a", "cfo_a", "rev_a", "rd_tag")
+
+
+def _fq16_lay(p, q: str) -> np.ndarray:
+    """FQ16 quantity ``q`` on the panel: at each session the latest period whose row was
+    available by then (``dx._fn_data.lay``; NaN where that row lacks ``q``)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    fr = _FRAME.get("fq16")
+    if fr is None:
+        fr = _FRAME["fq16"] = _fq16_frame()
+    v, _ = D.lay(p, fr.select("cik", "end", pl.col(q).alias("x"), pl.col("av").alias("avail")))
+    return v.astype(np.float32)
+
+
+def _fq16_val(p, c: Ctx, q: str) -> np.ndarray:
+    """FQ16 quantity ``q`` on the panel (cached), NaN for financials (2-digit SIC 60-67)."""
+    v = c.get(f"r2fq16_lay_{q}", lambda: _fq16_lay(p, q))
+    sic = c.sic
+    return np.where((sic >= 60) & (sic <= 67), np.nan, v).astype(np.float32)
+
+
+def _fq16_loss(p, c: Ctx) -> np.ndarray:
+    """Loss firms: TTM operating income below 0 (ex-financials)."""
+    return _fq16_val(p, c, "oi_a") < 0
+
+
+def _fq16_pre(p, c: Ctx) -> np.ndarray:
+    """(OI + nz(R&D)) / A_avg: profitability before R&D, every firm."""
+    return _fq16_val(p, c, "oi_a") + _fq16_val(p, c, "rd_a")
+
+
+def _fq16_in_loss(p, c: Ctx, x: np.ndarray) -> np.ndarray:
+    return np.where(_fq16_loss(p, c), x, np.nan).astype(np.float32)
+
+
+def _fq16(name: str, desc: str, **kw):
+    return alpha(f"r2_fq16_loss_firm_rd_driven{name}", FAMILY, "FQ16", desc, horizon="3-12m", **kw)
+
+
+@_fq16("", "Loss firms only (TTM operating income < 0): (operating income + R&D) / average "
+       "assets; a loss explained by R&D is investment, one before R&D is failure; ex-financials")  # fmt: skip
+def fq16_main(p, c):
+    return _fq16_in_loss(p, c, _fq16_pre(p, c))
+
+
+@_fq16("__sbc", "As the main score with stock pay also added back (variant b)")
+def fq16_sbc(p, c):
+    return _fq16_in_loss(p, c, _fq16_pre(p, c) + _fq16_val(p, c, "sbc_a"))
+
+
+@_fq16("__gp", "Gross profit / average assets among loss firms: is there a product (variant c)")
+def fq16_gp(p, c):
+    return _fq16_in_loss(p, c, _fq16_val(p, c, "gp_a"))
+
+
+@_fq16("__u0", "The main score universe-wide: profitable firms get a raw 0, so investing loss "
+       "firms rank above them and failing ones below (variant d)")  # fmt: skip
+def fq16_u0(p, c):
+    oi = _fq16_val(p, c, "oi_a")
+    return np.where(oi < 0, _fq16_pre(p, c), np.where(oi >= 0, 0.0, np.nan)).astype(np.float32)
+
+
+@_fq16("__sign", "Loss firms: +1 where R&D covers the whole loss (OI + R&D >= 0), -1 where "
+       "the firm loses money before R&D")  # fmt: skip
+def fq16_sign(p, c):
+    return _fq16_in_loss(p, c, np.where(_fq16_pre(p, c) >= 0, 1.0, -1.0))
+
+
+@_fq16("__share", "Loss firms: R&D / |operating income|, the share of the loss that is R&D, "
+       "capped at 3 (scale-free)")  # fmt: skip
+def fq16_share(p, c):
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = np.minimum(_fq16_val(p, c, "rd_a") / -_fq16_val(p, c, "oi_a"), 3.0)
+    return _fq16_in_loss(p, c, s)
+
+
+@_fq16("__cfo", "Loss firms: (operating cash flow + R&D) / average assets, the cash reading of "
+       "the main score")  # fmt: skip
+def fq16_cfo(p, c):
+    return _fq16_in_loss(p, c, _fq16_val(p, c, "cfo_a") + _fq16_val(p, c, "rd_a"))
+
+
+@_fq16("__vs", "The main score sized by inverse volatility", scale="vol")
+def fq16_vs(p, c):
+    return _fq16_in_loss(p, c, _fq16_pre(p, c))
+
+
+@_fq16("__ctrl_oi", "Control: operating income / average assets among loss firms (loss size)")
+def fq16_ctrl_oi(p, c):
+    return _fq16_in_loss(p, c, _fq16_val(p, c, "oi_a"))
+
+
+@_fq16("__ctrl_rd", "Control: R&D / average assets among loss firms (R&D intensity alone)")
+def fq16_ctrl_rd(p, c):
+    return _fq16_in_loss(p, c, _fq16_val(p, c, "rd_a"))
+
+
+@_fq16("__ctrl_prof", "Control: operating income / average assets, every firm (plain "
+       "profitability)")  # fmt: skip
+def fq16_ctrl_prof(p, c):
+    return _fq16_val(p, c, "oi_a")
+
+
+@_fq16("__ctrl_loss", "Control: +1 for firms with TTM operating income >= 0, -1 for loss firms "
+       "(plain loss)")  # fmt: skip
+def fq16_ctrl_loss(p, c):
+    oi = _fq16_val(p, c, "oi_a")
+    return np.where(oi >= 0, 1.0, np.where(oi < 0, -1.0, np.nan)).astype(np.float32)
+
+
+@_fq16("__ctrl_rdu", "Control: R&D / average assets, every firm (0 where untagged)")
+def fq16_ctrl_rdu(p, c):
+    return _fq16_val(p, c, "rd_a")
+
+
+# second round, after the first results: the main score (0.87 at h0) beats both of its parts
+# (loss size 0.03, R&D intensity 0.68); the share of the loss that is R&D did best (1.03) and
+# is diversified, while the main is long-led and its top 10 names (REGN, SGEN, VRTX: profitable
+# soon after) carry 41%. Which part is the thesis, and is it only drug developers?
+
+
+def _fq16_resid(p, c: Ctx, on: str) -> np.ndarray:
+    """Rank of the main score among loss firms less its OLS fit on the rank of ``on``."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        m = _fq16_loss(p, c) & c.univ
+        y = ops.cs_rank(_fq16_pre(p, c), m)
+        x = ops.cs_rank(_fq16_val(p, c, on), m)
+        return np.where(m, D.cs_resid(y, x, m), np.nan).astype(np.float32)
+
+    return c.get(f"r2fq16_resid_{on}", f)
+
+
+@_fq16("__resid_rd", "Main score residualised on R&D / average assets among loss firms: "
+       "profit before R&D at the same R&D intensity")  # fmt: skip
+def fq16_resid_rd(p, c):
+    return _fq16_resid(p, c, "rd_a")
+
+
+@_fq16("__resid_oi", "Main score residualised on operating income / average assets among loss "
+       "firms: R&D at the same loss size")  # fmt: skip
+def fq16_resid_oi(p, c):
+    return _fq16_resid(p, c, "oi_a")
+
+
+def _fq16_rdtag(p, c: Ctx) -> np.ndarray:
+    return _fq16_val(p, c, "rd_tag") > 0
+
+
+@_fq16("__rdtag", "Main score among loss firms that tag R&D only (without R&D the score is the "
+       "loss itself)")  # fmt: skip
+def fq16_rdtag(p, c):
+    return np.where(_fq16_rdtag(p, c), fq16_main(p, c), np.nan).astype(np.float32)
+
+
+@_fq16("__share_rdtag", "__share among loss firms that tag R&D only")
+def fq16_share_rdtag(p, c):
+    return np.where(_fq16_rdtag(p, c), fq16_share(p, c), np.nan).astype(np.float32)
+
+
+@_fq16("__share_c1", "__share capped at 1: every loss fully explained by R&D ties at the top")
+def fq16_share_c1(p, c):
+    return np.minimum(fq16_share(p, c), 1.0).astype(np.float32)
+
+
+@_fq16("__share_sbc", "Loss firms: (R&D + stock pay) / |operating income|, capped at 3")
+def fq16_share_sbc(p, c):
+    rd = _fq16_val(p, c, "rd_a") + _fq16_val(p, c, "sbc_a")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = np.minimum(rd / -_fq16_val(p, c, "oi_a"), 3.0)
+    return _fq16_in_loss(p, c, s)
+
+
+@_fq16("__share_vs", "__share sized by inverse volatility", scale="vol")
+def fq16_share_vs(p, c):
+    return fq16_share(p, c)
+
+
+_FQ16_TECH = (
+    28,
+    35,
+    36,
+    38,
+    73,
+)  # chemicals and drugs, computers, electronics, instruments, software
+
+
+@_fq16("__tech", "Main score among loss firms in 2-digit SIC 28, 35, 36, 38, 73 (names outside "
+       "at 0)", gated=True)  # fmt: skip
+def fq16_tech(p, c):
+    return ops.gate(fq16_main(p, c), np.isin(c.sic, _FQ16_TECH))
+
+
+@_fq16("__x28", "Main score without SIC 28 (chemicals and drugs): is it only drug developers?")
+def fq16_x28(p, c):
+    return np.where(c.sic == 28, np.nan, fq16_main(p, c)).astype(np.float32)
+
+
+@_fq16("__small", "Main score in the less liquid half (63-session dollar volume; names outside "
+       "at 0)", gated=True)  # fmt: skip
+def fq16_small(p, c):
+    return ops.gate(fq16_main(p, c), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_fq16("__big", "Main score in the more liquid half (63-session dollar volume; names outside "
+       "at 0)", gated=True)  # fmt: skip
+def fq16_big(p, c):
+    return ops.gate(fq16_main(p, c), ops.delay(c.liq_rank(63), 1) >= 0)
+
+
+# third round: R&D at the same loss size (__resid_oi 1.03) and profit before R&D at the same
+# R&D intensity (__resid_rd 0.74) both earn, so both halves of the thesis carry. Among R&D
+# taggers alone the main drops to 0.50: loss firms with no R&D are much of the short book.
+# The edge sits in the more liquid half (0.89 vs 0.35) and survives without SIC 28 (0.82).
+
+
+@_fq16("__resid_oi_vs", "__resid_oi sized by inverse volatility", scale="vol")
+def fq16_resid_oi_vs(p, c):
+    return _fq16_resid(p, c, "oi_a")
+
+
+@_fq16("__blend", "Loss firms: mean of the ranks of the main score and __share (R&D's share "
+       "of the loss)")  # fmt: skip
+def fq16_blend(p, c):
+    m = _fq16_loss(p, c) & c.univ
+    a = ops.cs_rank(fq16_main(p, c), m)
+    b = ops.cs_rank(fq16_share(p, c), m)
+    return ((a + b) / 2).astype(np.float32)
+
+
+@_fq16("__share_c10", "__share capped at 10 instead of 3 (plateau over the cap)")
+def fq16_share_c10(p, c):
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = np.minimum(_fq16_val(p, c, "rd_a") / -_fq16_val(p, c, "oi_a"), 10.0)
+    return _fq16_in_loss(p, c, s)
+
+
+@_fq16("__in28", "Main score among loss firms in SIC 28 (chemicals and drugs) only (names "
+       "outside at 0)", gated=True)  # fmt: skip
+def fq16_in28(p, c):
+    return ops.gate(fq16_main(p, c), c.sic == 28)
+
+
+@_fq16("__ctrl_oi_nord", "Control: operating income / average assets among loss firms that tag "
+       "no R&D (does loss size sort the failing firms?)")  # fmt: skip
+def fq16_ctrl_oi_nord(p, c):
+    v = _fq16_in_loss(p, c, _fq16_val(p, c, "oi_a"))
+    return np.where(_fq16_rdtag(p, c), np.nan, v).astype(np.float32)
+
+
+@_fq16("__tag", "Loss firms: +1 where R&D is tagged, -1 where not (does the firm do research "
+       "at all?)")  # fmt: skip
+def fq16_tag(p, c):
+    return _fq16_in_loss(p, c, np.where(_fq16_rdtag(p, c), 1.0, -1.0))
