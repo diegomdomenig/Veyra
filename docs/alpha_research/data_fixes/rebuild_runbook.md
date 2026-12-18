@@ -195,7 +195,7 @@ Finish with the stale-id check over all of `data/clean` and `data/research`: no 
 
 ## 8. Panel and alphas (decision 12)
 
-- The panel cache version is 9 (sic2 carried forward).
+- The panel cache version is 10 (9: sic2 carried forward; 10: session VWAP from trade features whose ticker matches the bar).
 - Rebuild the research panel with the decision 12 code: start January 2008 for `ex`, float32 fields, and the 4-year lookback cap.
 - `research/panel.py` reads `delistings.load()` and the `identity_break` flags from the bars. After the re-cut no bar is flagged; the old lines simply stop, and the delisting return is booked on their first missing session.
 - Re-run the pilot and the dozen alphas that decision 12 names for the float32 comparison. Expect small changes from the corrected data itself, separate from precision: the re-cut securities, the 5 performance stops, the UCO and TIWI bars, and fundamentals under corrected CIKs.

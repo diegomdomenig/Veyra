@@ -456,7 +456,7 @@ RET_COLS = ("r_on", "r_id", "r_vwap")
 # delisting returns, and the input stamp in the file name.
 # 8 (2026-12-17, decision 12): starts 4 years before the first evaluated session (2008),
 # securities without a member day from then on left out, float fields float32 (``PRECISION``).
-CACHE_VERSION = 9  # bump when the panel's content changes
+CACHE_VERSION = 10  # bump when the panel's content changes
 
 
 def input_stamp(end: date | None = DEV_END, size: int = universe.SIZE, ticks: bool = True) -> str:

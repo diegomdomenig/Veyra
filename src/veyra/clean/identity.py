@@ -261,6 +261,7 @@ MANUAL_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
     # The QVC Group tracking stock under its new ticker once Liberty Ventures was split off
     # (2026-12-18; IDENTITY_BREAKS cuts LVNTA's false link into QRTEA).
     ("QVCA", "2018-03-09", "QRTEA", "2018-03-12", "Liberty Interactive QVC Group Series A became Qurate Retail Series A (27.93 -> 27.93)"),
+    ("AVZ", "2007-05-23", "IVZ", "2007-05-24", "Amvescap ADS became Invesco Ltd common on the redomicile (24.28 -> 23.85)"),
 )  # fmt: skip
 
 # The parent's continuation at a spinoff-type re-cut (``IDENTITY_BREAKS`` with no trading gap:
