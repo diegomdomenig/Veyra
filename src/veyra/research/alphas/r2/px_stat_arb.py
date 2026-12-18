@@ -1964,3 +1964,451 @@ def pa5_loc_1530_c4(p, c):
        "JUMP day ([exJ])", horizon="1w", gated=True)  # fmt: skip
 def pa5_1530_c4_exj(p, c):
     return ops.gate(_pa5_fin(p, c, _pa5(p, c, 5, 0.5, snap=True, size=4)), ~_jump_recent(p, c))
+
+
+# --------------------------------------------------------------------------- PA7
+#
+# PA7 ``resid_on_id_split``: intraday residual moves are mostly liquidity and revert; overnight
+# residual moves are mostly news and continue (Barardehi, Bogousslavsky & Muravyev; Lou, Polk
+# & Skouras 2019). Scoring the two legs with opposite signs uses both facts. Report:
+# docs/alpha_research/reports/px_stat_arb/PA7.md.
+#
+# Engine: PA5's frozen loadings (``_pa5_rebuilds`` at its default size; its clusters are not
+# used). Each row s, the cross-section of a return source over the rebuild's names is
+# regressed on [1, B], with the loadings of the last rebuild before s (estimated through
+# s - 1); the residual is e_<src>[s]. Full sessions: x_on = ln(1 + r_on), x_id = ln(1 + r_id),
+# NaN on ``ret_suspect``. Same-day terms of session t: r_on[t] (known at the open) and the
+# open -> 15:30 return ``r_id_1530``, NaN beyond |ln 5| (the suspect flag of t reads the close
+# of t, so it is not used there).
+# Score of session t: - sum_n e_id / (sd63(e_id) sqrt n) + lambda sum_n e_on / (sd63(e_on)
+# sqrt n); sums over rows t - n .. t - 1, the sd over rows t - 63 .. t - 1. ``ont`` (ON-t):
+# the overnight sum over the last n - 1 full sessions plus r_on[t]; ``1530``: the intraday
+# sum also ends at 15:30 of t (open -> 15:30). Then PA1's guards (STALE, YOUNG, PIN),
+# demeaning and +-3 robust-sd winsorising (``_pa5_fin``).
+
+_G = "r2_pa7_resid_on_id_split"
+_PA7_BIG = float(np.log(5.0))
+
+
+def _pa7_in(p, c: Ctx, src: str) -> np.ndarray:
+    """(T, N) float64 log return at row s: ``on`` / ``id`` / ``x`` full sessions (NaN on
+    suspect); ``on0`` (r_on of s) and ``id15`` (open -> 15:30 of s), NaN beyond |ln 5|."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if src in ("on", "id", "x"):
+            r = {"on": p.r_on, "id": p.r_id, "x": p.ret}[src]
+            return np.where(p.suspect, np.nan, np.log1p(np.asarray(r, dtype=np.float64)))
+        r = p.r_on if src == "on0" else c.r_id_1530
+        x = np.log1p(np.asarray(r, dtype=np.float64))
+        return np.where(np.abs(x) <= _PA7_BIG, x, np.nan)
+
+
+def _pa7_resid(p, c: Ctx, src: str, how: str = "pca") -> np.ndarray:
+    """(T, N) residual of ``src`` at row s: ``pca`` on [1, B] of the last rebuild before s;
+    ``mkt`` minus the equal-weighted mean over the universe (control)."""
+
+    def f():
+        x = _pa7_in(p, c, src)
+        T, N = x.shape
+        out = np.full((T, N), np.nan, dtype=c.float_dtype)
+        if how == "mkt":
+            m = p.primary & np.isfinite(x)
+            xm = np.where(m, x, np.nan)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                mu = np.nanmean(xm, axis=1, keepdims=True)
+            out[:] = xm - mu
+            return out
+        for r, (qc, B, *_) in _pa5_rebuilds(p, c).items():
+            k = B.shape[1]
+            for s in range(r + 1, min(r + 1 + _PA5_EVERY, T)):
+                y = x[s, qc]
+                m = np.isfinite(y) & p.primary[s, qc]
+                if m.sum() < k + 20:
+                    continue
+                A = np.column_stack([np.ones(m.sum()), B[m]])
+                coef, *_ = np.linalg.lstsq(A, y[m], rcond=None)
+                out[s, qc[m]] = y[m] - A @ coef
+        return out
+
+    return c.get(f"r2pa7_{how}_{src}", f)
+
+
+def _pa7_z(p, c: Ctx, src: str, n: int, same: str | None = None, how: str = "pca"):
+    """The n-session sum of e_src over rows t - n .. t - 1 (``same``: rows t - n + 1 .. t - 1
+    plus the same-day residual ``same`` of row t), over its 63-session sd x sqrt n."""
+    e = _pa7_resid(p, c, src, how)
+    sd = ops.delay(ops.ts_std(e, 63, 40), 1)
+    if same is None:
+        s = ops.delay(ops.ts_sum(e, n, n), 1)
+    else:
+        e0 = _pa7_resid(p, c, same, how)
+        s = e0 if n == 1 else ops.delay(ops.ts_sum(e, n - 1, n - 1), 1) + e0
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return s / (sd * np.sqrt(n))
+
+
+def _pa7(p, c: Ctx, n: int = 5, lam: float = 0.5, on_n: int | None = None, ont: bool = False,
+         id15: bool = False, how: str = "pca") -> np.ndarray:  # fmt: skip
+    """The catalogue's score (high = expected to outperform): - z_id + lam z_on, z_on taken as
+    0 where missing. ``on_n``: the overnight leg's own window."""
+    zi = _pa7_z(p, c, "id", n, "id15" if id15 else None, how)
+    if lam == 0:
+        return -zi
+    zo = _pa7_z(p, c, "on", on_n or n, "on0" if ont else None, how)
+    return -zi + lam * np.where(np.isfinite(zo), zo, 0.0)
+
+
+# ---- first batch (planned before any result): the catalogue's form, the legs alone, lambda,
+# the window, ON-t and the partial day, a market-demeaned control, [exJ], and the overnight
+# leg at a quarter (the Lou-Polk-Skouras horizon)
+
+
+@alpha(_G, FAMILY, "PA7", "Minus the 5-session sum of the intraday (open -> close) PCA "
+       "residual over its sd, plus 0.5 x the same for the overnight (close -> open) residual "
+       "(bars to t-1)", horizon="1w")  # fmt: skip
+def pa7_main(p, c):
+    return _pa5_fin(p, c, _pa7(p, c))
+
+
+@alpha(f"{_G}__l0", FAMILY, "PA7", "PA7 with lambda 0: fade the intraday residual alone",
+       horizon="1w")  # fmt: skip
+def pa7_l0(p, c):
+    return _pa5_fin(p, c, _pa7(p, c, lam=0.0))
+
+
+@alpha(f"{_G}__l1", FAMILY, "PA7", "PA7 with lambda 1", horizon="1w")
+def pa7_l1(p, c):
+    return _pa5_fin(p, c, _pa7(p, c, lam=1.0))
+
+
+@alpha(f"{_G}__on", FAMILY, "PA7", "The overnight leg alone: follow the 5-session sum of the "
+       "overnight PCA residual over its sd", horizon="1w")  # fmt: skip
+def pa7_on(p, c):
+    return _pa5_fin(p, c, _pa7_z(p, c, "on", 5))
+
+
+@alpha(f"{_G}__n10", FAMILY, "PA7", "PA7 with 10-session sums", horizon="1-2w")
+def pa7_n10(p, c):
+    return _pa5_fin(p, c, _pa7(p, c, n=10))
+
+
+@alpha(f"{_G}__n21", FAMILY, "PA7", "PA7 with 21-session sums", horizon="1m")
+def pa7_n21(p, c):
+    return _pa5_fin(p, c, _pa7(p, c, n=21))
+
+
+@alpha(f"{_G}__ont", FAMILY, "PA7", "PA7 with the overnight leg including the overnight "
+       "residual of t itself (ON-t: close of t-1 -> open of t)", horizon="1w")  # fmt: skip
+def pa7_ont(p, c):
+    return _pa5_fin(p, c, _pa7(p, c, ont=True))
+
+
+@alpha(f"{_G}__1530", FAMILY, "PA7", "PA7 with both legs ending at 15:30 of t: the overnight "
+       "leg includes r_on of t, the intraday leg the open -> 15:30 residual of t",
+       horizon="1w")  # fmt: skip
+def pa7_1530(p, c):
+    return _pa5_fin(p, c, _pa7(p, c, ont=True, id15=True))
+
+
+@alpha(f"{_G}__on_t", FAMILY, "PA7", "The overnight leg alone with ON-t: follow the overnight "
+       "residuals of the last 4 full sessions and of t", horizon="1w")  # fmt: skip
+def pa7_on_t(p, c):
+    return _pa5_fin(p, c, _pa7_z(p, c, "on", 5, "on0"))
+
+
+@alpha(f"{_G}__mkt", FAMILY, "PA7", "Control: PA7 on market-demeaned overnight and intraday "
+       "returns instead of PCA residuals", horizon="1w")  # fmt: skip
+def pa7_mkt(p, c):
+    return _pa5_fin(p, c, _pa7(p, c, how="mkt"))
+
+
+@alpha(f"{_G}__exj", FAMILY, "PA7", "PA7 with no position for 5 sessions after a JUMP day "
+       "([exJ])", horizon="1w", gated=True)  # fmt: skip
+def pa7_exj(p, c):
+    return ops.gate(_pa5_fin(p, c, _pa7(p, c)), ~_jump_recent(p, c))
+
+
+@alpha(f"{_G}__on63", FAMILY, "PA7", "PA7 with the overnight leg summed over 63 sessions "
+       "(overnight momentum at a quarter), the intraday leg over 5", horizon="1w")  # fmt: skip
+def pa7_on63(p, c):
+    return _pa5_fin(p, c, _pa7(p, c, on_n=63))
+
+
+# ---- second batch (diagnosis: the overnight leg alone is flat over 5 full sessions (h0
+# -0.11) and loses with r_on of t in it (h0 -0.41, IC t -3.2): today's gap reverts after the
+# close of t. By liquidity tercile it follows in the least liquid third (0.46 at h0) and
+# reverts in the most liquid (-0.56), the catalogue's tier prediction. The intraday leg alone
+# carries the result. Tests: fade the overnight leg, fade today's gap alone with the intraday
+# leg to 15:30, lambda by tier, the overnight leg by tier, PA3's 60-session kernel, and the
+# overnight leg at a quarter alone)
+
+
+def _pa7_tier(p, c: Ctx, which: str) -> np.ndarray:
+    """(T, N) bool at the score row t: the stock is in the least (``s``) or most (``l``)
+    liquid third of the universe by 63-session mean dollar volume through t - 1."""
+    q = ops.delay(c.liq_rank(63), 1)
+    with np.errstate(invalid="ignore"):
+        return (q < -1 / 6) if which == "s" else (q > 1 / 6)
+
+
+def _pa7_gap(p, c: Ctx, mu: float) -> np.ndarray:
+    """- z_id (last 4 full sessions plus open -> 15:30 of t) - mu x e_on[t] / sd63(e_on)."""
+    zi = _pa7_z(p, c, "id", 5, "id15")
+    zg = _pa7_z(p, c, "on", 1, "on0")
+    return -zi - mu * np.where(np.isfinite(zg), zg, 0.0)
+
+
+def _pa7_lam_tier(p, c: Ctx, lam_s: float, lam_l: float) -> np.ndarray:
+    """- z_id + lambda z_on (5 full sessions each) with lambda lam_s in the least liquid
+    third, lam_l in the most liquid, 0 between."""
+    zi = _pa7_z(p, c, "id", 5)
+    zo = _pa7_z(p, c, "on", 5)
+    lam = np.where(_pa7_tier(p, c, "s"), lam_s, np.where(_pa7_tier(p, c, "l"), lam_l, 0.0))
+    return -zi + lam * np.where(np.isfinite(zo), zo, 0.0)
+
+
+@alpha(f"{_G}__lneg", FAMILY, "PA7", "PA7 with lambda -0.5: fade the overnight residual too",
+       horizon="1w")  # fmt: skip
+def pa7_lneg(p, c):
+    return _pa5_fin(p, c, _pa7(p, c, lam=-0.5))
+
+
+@alpha(f"{_G}__1530_l0", FAMILY, "PA7", "The intraday leg alone over the last 4 full sessions "
+       "plus open -> 15:30 of t", horizon="1w")  # fmt: skip
+def pa7_1530_l0(p, c):
+    return _pa5_fin(p, c, _pa7(p, c, lam=0.0, id15=True))
+
+
+@alpha(f"{_G}__1530_lneg", FAMILY, "PA7", "__1530 with lambda -0.5: fade both legs, each "
+       "ending at 15:30 of t", horizon="1w")  # fmt: skip
+def pa7_1530_lneg(p, c):
+    return _pa5_fin(p, c, _pa7(p, c, lam=-0.5, ont=True, id15=True))
+
+
+@alpha(f"{_G}__1530_gap", FAMILY, "PA7", "Intraday leg to 15:30 of t minus 0.5 x the overnight "
+       "residual of t (today's gap) over its sd", horizon="1w")  # fmt: skip
+def pa7_1530_gap(p, c):
+    return _pa5_fin(p, c, _pa7_gap(p, c, 0.5))
+
+
+@alpha(f"{_G}__1530_gap1", FAMILY, "PA7", "__1530_gap with today's gap at weight 1",
+       horizon="1w")  # fmt: skip
+def pa7_1530_gap1(p, c):
+    return _pa5_fin(p, c, _pa7_gap(p, c, 1.0))
+
+
+@alpha(f"{_G}__tier", FAMILY, "PA7", "PA7 with lambda 0.5 in the least liquid third (63-session "
+       "dollar volume) and 0 elsewhere", horizon="1w")  # fmt: skip
+def pa7_tier(p, c):
+    return _pa5_fin(p, c, _pa7_lam_tier(p, c, 0.5, 0.0))
+
+
+@alpha(f"{_G}__tier2", FAMILY, "PA7", "PA7 with lambda 0.5 in the least liquid third, -0.5 in "
+       "the most liquid third, 0 between", horizon="1w")  # fmt: skip
+def pa7_tier2(p, c):
+    return _pa5_fin(p, c, _pa7_lam_tier(p, c, 0.5, -0.5))
+
+
+@alpha(f"{_G}__on_s", FAMILY, "PA7", "The overnight leg alone (follow, 5 full sessions), only "
+       "in the least liquid third (gated)", horizon="1w", gated=True)  # fmt: skip
+def pa7_on_s(p, c):
+    return ops.gate(_pa5_fin(p, c, _pa7_z(p, c, "on", 5)), _pa7_tier(p, c, "s"))
+
+
+@alpha(f"{_G}__on_l", FAMILY, "PA7", "The overnight leg alone (follow, 5 full sessions), only "
+       "in the most liquid third (gated)", horizon="1w", gated=True)  # fmt: skip
+def pa7_on_l(p, c):
+    return ops.gate(_pa5_fin(p, c, _pa7_z(p, c, "on", 5)), _pa7_tier(p, c, "l"))
+
+
+@alpha(f"{_G}__tri_l0", FAMILY, "PA7", "Minus the centred linear 60-session kernel of the "
+       "intraday PCA residual through t-1 (PA3's best form, intraday leg only)",
+       horizon="1-2w")  # fmt: skip
+def pa7_tri_l0(p, c):
+    k = c.get("r2pa7_tri_id", lambda: ops.delay(_ctri(_pa7_resid(p, c, "id")), 1))
+    return _pa5_fin(p, c, -k)
+
+
+@alpha(f"{_G}__on63a", FAMILY, "PA7", "The overnight leg alone over 63 sessions (follow: "
+       "overnight momentum at a quarter)", horizon="1m")  # fmt: skip
+def pa7_on63a(p, c):
+    return _pa5_fin(p, c, _pa7_z(p, c, "on", 63))
+
+
+# ---- third batch (diagnosis: the overnight leg is flat in both liquidity tiers once gated
+# (5 sessions) and at a quarter (P&L 0.07 though its rank IC t is 3.4); fading or following
+# it changes little. The intraday leg carries everything, and as PA3's 60-session kernel it
+# is the best form so far (1.40 at h2, 1.33 at h0), above PA5's kernel of the whole residual
+# (1.28 / 1.22). With the partial day the split ties the whole-residual control (1.26-1.29
+# at h0). Tests: the kernel with the partial day, its length, the overnight leg at the
+# kernel horizon (both signs and alone), a market-demeaned kernel, [exJ], and whether the
+# intraday move reverts more when it goes with or against the overnight move)
+
+
+def _pa7_tri(p, c: Ctx, src: str = "id", L: int = 60, snap: bool = False,
+             how: str = "pca") -> np.ndarray:  # fmt: skip
+    """Row t: the centred linear L-session kernel (``_ctri``) of e_src through t - 1; with
+    ``snap`` over rows t - L + 1 .. t - 1 plus the open -> 15:30 residual of t as newest."""
+
+    def f():
+        e = _pa7_resid(p, c, src, how)
+        if snap:
+            return _pa5_ctri_snap(e, _pa7_resid(p, c, "id15", how), L)
+        return ops.delay(_ctri(e, L), 1)
+
+    return c.get(f"r2pa7_tri_{how}_{src}_{L}_{int(snap)}", f)
+
+
+def _pa7_tri_lam(p, c: Ctx, lam: float) -> np.ndarray:
+    """- kernel(e_id) + lam x kernel(e_on), 60 sessions through t - 1 (z_on 0 where missing)."""
+    ko = _pa7_tri(p, c, "on")
+    return -_pa7_tri(p, c, "id") + lam * np.where(np.isfinite(ko), ko, 0.0)
+
+
+def _pa7_agree(p, c: Ctx) -> np.ndarray:
+    """(T, N) bool at the score row t: the 5-session intraday and overnight residual sums
+    through t - 1 have the same sign."""
+    zi, zo = _pa7_z(p, c, "id", 5), _pa7_z(p, c, "on", 5)
+    with np.errstate(invalid="ignore"):
+        return np.sign(zi) == np.sign(zo)
+
+
+@alpha(f"{_G}__tri_1530", FAMILY, "PA7", "Minus the centred linear 60-session kernel of the "
+       "intraday PCA residual, the open -> 15:30 residual of t as its newest day",
+       horizon="1-2w")  # fmt: skip
+def pa7_tri_1530(p, c):
+    return _pa5_fin(p, c, -_pa7_tri(p, c, snap=True))
+
+
+@alpha(f"{_G}__tri_l0_w30", FAMILY, "PA7", "__tri_l0 with a 30-session kernel (plateau check)",
+       horizon="1-2w")  # fmt: skip
+def pa7_tri_l0_w30(p, c):
+    return _pa5_fin(p, c, -_pa7_tri(p, c, L=30))
+
+
+@alpha(f"{_G}__tri_l0_w120", FAMILY, "PA7", "__tri_l0 with a 120-session kernel (plateau "
+       "check)", horizon="1-2w")  # fmt: skip
+def pa7_tri_l0_w120(p, c):
+    return _pa5_fin(p, c, -_pa7_tri(p, c, L=120))
+
+
+@alpha(f"{_G}__tri", FAMILY, "PA7", "The catalogue's signs at the kernel horizon: minus the "
+       "60-session kernel of the intraday residual plus 0.5 x that of the overnight residual",
+       horizon="1-2w")  # fmt: skip
+def pa7_tri(p, c):
+    return _pa5_fin(p, c, _pa7_tri_lam(p, c, 0.5))
+
+
+@alpha(f"{_G}__tri_lneg", FAMILY, "PA7", "Minus the 60-session kernel of the intraday residual "
+       "minus 0.5 x that of the overnight residual (fade both)", horizon="1-2w")  # fmt: skip
+def pa7_tri_lneg(p, c):
+    return _pa5_fin(p, c, _pa7_tri_lam(p, c, -0.5))
+
+
+@alpha(f"{_G}__tri_on", FAMILY, "PA7", "The overnight leg alone at the kernel horizon: the "
+       "60-session kernel of the overnight residual (follow)", horizon="1-2w")  # fmt: skip
+def pa7_tri_on(p, c):
+    return _pa5_fin(p, c, _pa7_tri(p, c, "on"))
+
+
+@alpha(f"{_G}__tri_mkt", FAMILY, "PA7", "Control for __tri_l0: the same kernel of market-"
+       "demeaned intraday returns", horizon="1-2w")  # fmt: skip
+def pa7_tri_mkt(p, c):
+    return _pa5_fin(p, c, -_pa7_tri(p, c, how="mkt"))
+
+
+@alpha(f"{_G}__tri_l0_exj", FAMILY, "PA7", "__tri_l0 with no position for 5 sessions after a "
+       "JUMP day ([exJ])", horizon="1-2w", gated=True)  # fmt: skip
+def pa7_tri_l0_exj(p, c):
+    return ops.gate(_pa5_fin(p, c, -_pa7_tri(p, c)), ~_jump_recent(p, c))
+
+
+@alpha(f"{_G}__agree", FAMILY, "PA7", "The intraday leg alone (5 sessions) only where the "
+       "5-session intraday and overnight residual sums have the same sign (gated)",
+       horizon="1w", gated=True)  # fmt: skip
+def pa7_agree(p, c):
+    return ops.gate(_pa5_fin(p, c, _pa7(p, c, lam=0.0)), _pa7_agree(p, c))
+
+
+@alpha(f"{_G}__disagree", FAMILY, "PA7", "The intraday leg alone (5 sessions) only where the "
+       "two 5-session sums have opposite signs (gated)", horizon="1w", gated=True)  # fmt: skip
+def pa7_disagree(p, c):
+    s = _pa7_z(p, c, "on", 5)
+    return ops.gate(_pa5_fin(p, c, _pa7(p, c, lam=0.0)), ~_pa7_agree(p, c) & np.isfinite(s))
+
+
+# ---- fourth batch (diagnosis: the kernel of the intraday residual is the form; the
+# overnight leg is flat at every horizon and sign (kernel alone -0.43 at h0), and the PCA
+# residual matters (market-demeaned kernel 1.12 / 1.05). Kernel length 30 / 60 / 120 gives
+# 1.13 / 1.40 / 1.25. Today's gap reverts (ON-t overnight leg alone -0.41 at h0). Tests: the
+# length plateau, the kernel with today's gap faded, [exJ] with the partial day, and a blend
+# of the kernel (peaks at h2-h5) with the 15:30 five-session form (peaks at h0))
+
+
+@alpha(f"{_G}__tri_l0_w45", FAMILY, "PA7", "__tri_l0 with a 45-session kernel (plateau check)",
+       horizon="1-2w")  # fmt: skip
+def pa7_tri_l0_w45(p, c):
+    return _pa5_fin(p, c, -_pa7_tri(p, c, L=45))
+
+
+@alpha(f"{_G}__tri_l0_w90", FAMILY, "PA7", "__tri_l0 with a 90-session kernel (plateau check)",
+       horizon="1-2w")  # fmt: skip
+def pa7_tri_l0_w90(p, c):
+    return _pa5_fin(p, c, -_pa7_tri(p, c, L=90))
+
+
+@alpha(f"{_G}__tri_1530_gap", FAMILY, "PA7", "__tri_1530 minus 0.5 x the overnight residual of "
+       "t (today's gap) over its 63-session sd", horizon="1-2w")  # fmt: skip
+def pa7_tri_1530_gap(p, c):
+    zg = _pa7_z(p, c, "on", 1, "on0")
+    return _pa5_fin(p, c, -_pa7_tri(p, c, snap=True) - 0.5 * np.where(np.isfinite(zg), zg, 0.0))
+
+
+@alpha(f"{_G}__tri_1530_exj", FAMILY, "PA7", "__tri_1530 with no position for 5 sessions after "
+       "a JUMP day ([exJ])", horizon="1-2w", gated=True)  # fmt: skip
+def pa7_tri_1530_exj(p, c):
+    return ops.gate(_pa5_fin(p, c, -_pa7_tri(p, c, snap=True)), ~_jump_recent(p, c))
+
+
+@alpha(f"{_G}__blend", FAMILY, "PA7", "Equal blend of the finished __tri_1530 and __1530_gap "
+       "scores (the kernel and the five-session form to 15:30)", horizon="1w")  # fmt: skip
+def pa7_blend(p, c):
+    a = _pa5_fin(p, c, -_pa7_tri(p, c, snap=True))
+    b = _pa5_fin(p, c, _pa7_gap(p, c, 0.5))
+    return _pa5_fin(p, c, 0.5 * (a + b))
+
+
+# ---- fifth batch (robustness of the chosen forms: kernel length 30 / 45 / 60 / 90 / 120 gave
+# 1.13 / 1.31 / 1.40 / 0.98 / 1.25 at the best-gross half-life, not a smooth plateau; check
+# the length with the partial day, and the window of the five-session form to 15:30)
+
+
+def _pa7_gap_n(p, c: Ctx, n: int, mu: float = 0.5) -> np.ndarray:
+    """``_pa7_gap`` with an n-session intraday leg (n - 1 full sessions plus open -> 15:30)."""
+    zi = _pa7_z(p, c, "id", n, "id15")
+    zg = _pa7_z(p, c, "on", 1, "on0")
+    return -zi - mu * np.where(np.isfinite(zg), zg, 0.0)
+
+
+@alpha(f"{_G}__tri_1530_w45", FAMILY, "PA7", "__tri_1530 with a 45-session kernel (plateau "
+       "check)", horizon="1-2w")  # fmt: skip
+def pa7_tri_1530_w45(p, c):
+    return _pa5_fin(p, c, -_pa7_tri(p, c, L=45, snap=True))
+
+
+@alpha(f"{_G}__tri_1530_w120", FAMILY, "PA7", "__tri_1530 with a 120-session kernel (plateau "
+       "check)", horizon="1-2w")  # fmt: skip
+def pa7_tri_1530_w120(p, c):
+    return _pa5_fin(p, c, -_pa7_tri(p, c, L=120, snap=True))
+
+
+@alpha(f"{_G}__1530_gap_n3", FAMILY, "PA7", "__1530_gap with a 3-session intraday leg",
+       horizon="1w")  # fmt: skip
+def pa7_1530_gap_n3(p, c):
+    return _pa5_fin(p, c, _pa7_gap_n(p, c, 3))
+
+
+@alpha(f"{_G}__1530_gap_n10", FAMILY, "PA7", "__1530_gap with a 10-session intraday leg",
+       horizon="1-2w")  # fmt: skip
+def pa7_1530_gap_n10(p, c):
+    return _pa5_fin(p, c, _pa7_gap_n(p, c, 10))
