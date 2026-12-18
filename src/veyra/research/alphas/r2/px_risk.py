@@ -1469,3 +1469,344 @@ def pr20_mc5_corr_mm(p, c):
 def pr20_mc5_corr(p, c):
     R = _pr20_corr_parts(p, c, kind="mc5")
     return _pr20_perp(R["n"] - R["mm"], [R["b"]], c)
+
+
+# --------------------------------------------------------------------------- PR37
+#
+# PR37 ``max_on_vs_id``: a spike during the session is seen live and chased by attention-driven
+# buyers, so it fades; a gap at the open is mostly news priced before most people can trade,
+# so it should not fade and may drift. Intraday MAX (the 5 largest open-to-close returns in 21
+# sessions over the 63-session std of open-to-close returns), cleaned of overnight MAX, should
+# underperform. Report: docs/alpha_research/reports/px_risk/PR37.md.
+#
+# Timing: every window ends at t-1, as in the catalogue's notation: the pieces of session t
+# (its open and overnight return are known at 15:30) are not read. Each raw panel is built on
+# rows <= s and delayed one session; the cross-sectional regressions run among the universe of
+# session t (known at its formation date).
+
+
+def _pr37_piece(p, c: Ctx, kind: str, mkt: bool = False) -> np.ndarray:
+    """``r_on`` ("on") or ``r_id`` ("id") with ``ret_suspect`` bars set to NaN; with ``mkt``,
+    minus that session's equal-weighted mean of the piece over the primary members."""
+
+    def f():
+        x = np.where(p.suspect, np.nan, p.r_on if kind == "on" else p.r_id)
+        if not mkt:
+            return x
+        ok = p.member & p.primary & np.isfinite(x)
+        s = np.where(ok, x, 0.0).sum(axis=1, dtype=np.float64)
+        n = ok.sum(axis=1)
+        m = np.divide(s, n, out=np.zeros(x.shape[0]), where=n > 0)
+        return (x - m[:, None]).astype(x.dtype)
+
+    return c.get(f"r2pr37_{kind}{'_m' if mkt else ''}", f)
+
+
+def _pr37_max(p, c: Ctx, kind: str, w: int = 21, k: int = 5, norm: str = "own",
+              mkt: bool = False) -> np.ndarray:  # fmt: skip
+    """MAX of one piece at row t, measured through t-1: the mean of its k largest values in a
+    w-window over the 63-session std of the same piece (``norm="own"``), or of the total log
+    return (``norm="tot"``, the SMAX scale, so both pieces share one denominator)."""
+
+    def f():
+        x = _pr37_piece(p, c, kind, mkt)
+        sd = ops.ts_std(x if norm == "own" else np.log1p(_r(p, c)), 63, _mp(63))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            v = ops.ts_topk_mean(x, w, k) / sd
+        return ops.delay(np.where(np.isfinite(v), v, np.nan).astype(np.float32), 1)
+
+    key = f"r2pr37_max_{kind}_{w}_{k}_{norm}{'_m' if mkt else ''}"
+    return c.get(key, f) if (w, k, norm, mkt) == (21, 5, "own", False) else f()
+
+
+def _pr37_spike(p, c: Ctx, w: int = 21, k: int = 5) -> np.ndarray:
+    """Intraday spike at its peak: the mean of the k largest ln(high / open) in a w-window
+    over the 63-session std of open-to-close returns, through t-1 (as-traded prices compared
+    within one session)."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        h = np.log(np.asarray(p.high, dtype=np.float32) / np.asarray(p.open, dtype=np.float32))
+    h = np.where(p.suspect | ~np.isfinite(h), np.nan, h)
+    sd = ops.ts_std(_pr37_piece(p, c, "id"), 63, _mp(63))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        v = ops.ts_topk_mean(h, w, k) / sd
+    return ops.delay(np.where(np.isfinite(v), v, np.nan).astype(np.float32), 1)
+
+
+def _pr37_perp(y: np.ndarray, xs: list[np.ndarray], c: Ctx) -> np.ndarray:
+    """y minus its cross-sectional OLS fit (with intercept) on ``xs`` among the universe."""
+    return _cs_resid(y, xs, c.univ).astype(np.float32)
+
+
+def _pr37(name: str, desc: str, horizon: str = "1-4w", **kw):
+    return alpha(f"r2_pr37_max_on_vs_id{name}", FAMILY, "PR37", desc, horizon=horizon, **kw)
+
+
+@_pr37("", "Minus (intraday MAX ⟂ overnight MAX): 5 largest in 21 sessions over own std 63")
+def pr37_main(p, c):
+    return _pr37_perp(-_pr37_max(p, c, "id"), [_pr37_max(p, c, "on")], c)
+
+
+@_pr37("__on", "Companion: plus (overnight MAX ⟂ intraday MAX): gaps should not fade")
+def pr37_on(p, c):
+    return _pr37_perp(_pr37_max(p, c, "on"), [_pr37_max(p, c, "id")], c)
+
+
+@_pr37("__id", "Minus intraday MAX, not orthogonalised (control: the split without ⟂)")
+def pr37_id(p, c):
+    return -_pr37_max(p, c, "id")
+
+
+@_pr37("__onraw", "Minus overnight MAX, not orthogonalised (the catalogue's doubt test)")
+def pr37_onraw(p, c):
+    return -_pr37_max(p, c, "on")
+
+
+@_pr37("__spread", "Rank of minus intraday MAX plus rank of overnight MAX: long gaps, short spikes")
+def pr37_spread(p, c):
+    return c.rank(-_pr37_max(p, c, "id")) + c.rank(_pr37_max(p, c, "on"))
+
+
+@_pr37("__w63_k10", "As the main one, 10 largest in a 63-session window (slower reputation)",
+       horizon="1-3m")  # fmt: skip
+def pr37_w63_k10(p, c):
+    return _pr37_perp(-_pr37_max(p, c, "id", 63, 10), [_pr37_max(p, c, "on", 63, 10)], c)
+
+
+@_pr37("__k1", "As the main one with the single largest return of each piece in 21 sessions")
+def pr37_k1(p, c):
+    return _pr37_perp(-_pr37_max(p, c, "id", k=1), [_pr37_max(p, c, "on", k=1)], c)
+
+
+@_pr37("__mkt", "As the main one on market-adjusted pieces (minus the member mean each day)")
+def pr37_mkt(p, c):
+    return _pr37_perp(-_pr37_max(p, c, "id", mkt=True), [_pr37_max(p, c, "on", mkt=True)], c)
+
+
+@_pr37("__tot", "As the main one, both pieces over the total 63-session std (one scale)")
+def pr37_tot(p, c):
+    return _pr37_perp(-_pr37_max(p, c, "id", norm="tot"), [_pr37_max(p, c, "on", norm="tot")], c)
+
+
+@_pr37("__hi", "Minus (intraday spike at its peak, ln high/open ⟂ overnight MAX)")
+def pr37_hi(p, c):
+    return _pr37_perp(-_pr37_spike(p, c), [_pr37_max(p, c, "on")], c)
+
+
+@_pr37("__half_s", "Main score in the less liquid half only (ranks 1,001-2,000)", gated=True)
+def pr37_half_s(p, c):
+    small = ops.delay(c.liq_rank(63), 1) < 0
+    return ops.gate(pr37_main(p, c), small, hold=5)
+
+
+def _pr37_rets(p, c: Ctx) -> list[np.ndarray]:
+    """5- and 21-session log returns through t-1."""
+    lr = np.log1p(_r(p, c))
+    return [ops.delay(ops.ts_sum(lr, 5, 4), 1), ops.delay(ops.ts_sum(lr, 21, 15), 1)]
+
+
+@_pr37("__xrev", "Main score after removing the 5- and 21-session returns (through t-1)")
+def pr37_xrev(p, c):
+    return _pr37_perp(-_pr37_max(p, c, "id"), [_pr37_max(p, c, "on"), *_pr37_rets(p, c)], c)
+
+
+@_pr37("__cum_ctrl", "Control: minus (21-session intraday return ⟂ overnight return), no MAX")
+def pr37_cum_ctrl(p, c):
+    s = [ops.delay(ops.ts_sum(np.log1p(_pr37_piece(p, c, k)), 21, 15), 1) for k in ("id", "on")]
+    return _pr37_perp(-s[0], [s[1]], c)
+
+
+# PR37, second round: intraday MAX turned out mostly 5-day reversal (residual Sharpe about 0),
+# and overnight MAX underperformed on its own, outside momentum and reversal: the opposite of
+# the catalogue's companion prediction. These test what the overnight tail is.
+
+
+def _pr37_min(p, c: Ctx, kind: str, w: int = 21, k: int = 5) -> np.ndarray:
+    """Mean of the k smallest values of one piece in a w-window over its own 63-session std,
+    through t-1 (negative for a stock with big down moves)."""
+    x = _pr37_piece(p, c, kind)
+    sd = ops.ts_std(x, 63, _mp(63))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        v = ops.ts_topk_mean(x, w, k, largest=False) / sd
+    return ops.delay(np.where(np.isfinite(v), v, np.nan).astype(np.float32), 1)
+
+
+def _pr37_trim(p, c: Ctx, kind: str, w: int = 21) -> np.ndarray:
+    """Mean of the 2nd to 6th largest values of one piece in a w-window over its own
+    63-session std, through t-1: drops the single largest move (often the earnings gap)."""
+    x = _pr37_piece(p, c, kind)
+    sd = ops.ts_std(x, 63, _mp(63))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        v = (6 * ops.ts_topk_mean(x, w, 6) - ops.ts_max(x, w, max(6, w // 2))) / (5 * sd)
+    return ops.delay(np.where(np.isfinite(v), v, np.nan).astype(np.float32), 1)
+
+
+def _pr37_cum(p, c: Ctx, kind: str, w: int = 21) -> np.ndarray:
+    """w-session sum of the piece's log returns, through t-1."""
+    return ops.delay(ops.ts_sum(np.log1p(_pr37_piece(p, c, kind)), w, _mp(w)), 1)
+
+
+@_pr37("__onx", "Minus (overnight MAX ⟂ intraday MAX): the companion with the sign the data gave")
+def pr37_onx(p, c):
+    return _pr37_perp(-_pr37_max(p, c, "on"), [_pr37_max(p, c, "id")], c)
+
+
+@_pr37("__cum_on_ctrl", "Control: minus the 21-session overnight log return (no MAX)")
+def pr37_cum_on_ctrl(p, c):
+    return -_pr37_cum(p, c, "on")
+
+
+@_pr37("__cum_id_ctrl", "Control: minus the 21-session intraday log return (no MAX)")
+def pr37_cum_id_ctrl(p, c):
+    return -_pr37_cum(p, c, "id")
+
+
+@_pr37("__onraw_xcum", "Minus overnight MAX ⟂ the 21-session overnight and intraday returns")
+def pr37_onraw_xcum(p, c):
+    return _pr37_perp(-_pr37_max(p, c, "on"), [_pr37_cum(p, c, "on"), _pr37_cum(p, c, "id")], c)
+
+
+@_pr37("__onraw_xrev", "Minus overnight MAX ⟂ the 5- and 21-session total returns")
+def pr37_onraw_xrev(p, c):
+    return _pr37_perp(-_pr37_max(p, c, "on"), _pr37_rets(p, c), c)
+
+
+@_pr37("__minon", "Minus overnight MIN (5 smallest gaps over own std): long the big down gaps")
+def pr37_minon(p, c):
+    return -_pr37_min(p, c, "on")
+
+
+@_pr37("__on_asym", "Minus (overnight MAX + overnight MIN): right-skewed gaps underperform")
+def pr37_on_asym(p, c):
+    return -(_pr37_max(p, c, "on") + _pr37_min(p, c, "on"))
+
+
+@_pr37("__on_trim", "Minus overnight MAX from the 2nd to 6th largest gaps (no single event)")
+def pr37_on_trim(p, c):
+    return -_pr37_trim(p, c, "on")
+
+
+@_pr37("__onraw_w63_k10", "Minus overnight MAX, 10 largest in 63 sessions", horizon="1-3m")
+def pr37_onraw_w63_k10(p, c):
+    return -_pr37_max(p, c, "on", 63, 10)
+
+
+@_pr37("__onraw_k1", "Minus the single largest overnight return in 21 sessions over own std")
+def pr37_onraw_k1(p, c):
+    return -_pr37_max(p, c, "on", k=1)
+
+
+@_pr37("__onraw_mkt", "Minus overnight MAX on market-adjusted overnight returns")
+def pr37_onraw_mkt(p, c):
+    return -_pr37_max(p, c, "on", mkt=True)
+
+
+@_pr37("__onraw_tot", "Minus overnight MAX over the total 63-session std (the SMAX scale)")
+def pr37_onraw_tot(p, c):
+    return -_pr37_max(p, c, "on", norm="tot")
+
+
+@_pr37("__onraw_half_s", "Minus overnight MAX in the less liquid half only", gated=True)
+def pr37_onraw_half_s(p, c):
+    small = ops.delay(c.liq_rank(63), 1) < 0
+    return ops.gate(-_pr37_max(p, c, "on"), small, hold=5)
+
+
+def _pr37_max_on_t(p, c: Ctx, w: int = 21, k: int = 5) -> np.ndarray:
+    """Overnight MAX including the gap into session t (its open is known at 15:30, decision
+    1): the mean of the k largest of the w-1 overnight returns through t-1 and r_on[t], over
+    the 63-session std of overnight returns through t-1. Row t's own gap is not masked by
+    ``ret_suspect`` (that flag reads the full bar of t)."""
+    x = _pr37_piece(p, c, "on")
+    sd = ops.ts_std(x, 63, _mp(63))
+    with np.errstate(invalid="ignore"):
+        mk, mk1 = ops.ts_topk_mean(x, w - 1, k), ops.ts_topk_mean(x, w - 1, k - 1)
+    vk = k * mk - (k - 1) * mk1  # the k-th largest of the past window
+    s = k * mk
+    today = np.asarray(p.r_on, dtype=np.float32)
+    past_s, past_vk, past_sd = ops.delay(s, 1), ops.delay(vk, 1), ops.delay(sd, 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        add = np.where(np.isfinite(today), np.maximum(today - past_vk, 0.0), 0.0)
+        v = (past_s + add) / (k * past_sd)
+    return np.where(np.isfinite(v), v, np.nan).astype(np.float32)
+
+
+# PR37, third round: the overnight tail is the edge, and only on its own scale (over the
+# total-volatility scale it is weak); its low tail does not pay, and the 21-session overnight
+# return does not explain it. These check the scale, today's gap and the plateau.
+
+
+def _pr37_on_sd(p, c: Ctx, w: int = 21, k: int = 5, sdw: int = 63) -> np.ndarray:
+    """Overnight MAX with the std of overnight returns over ``sdw`` sessions, through t-1."""
+    x = _pr37_piece(p, c, "on")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        v = ops.ts_topk_mean(x, w, k) / ops.ts_std(x, sdw, _mp(sdw))
+    return ops.delay(np.where(np.isfinite(v), v, np.nan).astype(np.float32), 1)
+
+
+@_pr37("__on_t", "Minus overnight MAX including the gap into session t (known at the open)")
+def pr37_on_t(p, c):
+    return -_pr37_max_on_t(p, c)
+
+
+@_pr37("__onx_mkt", "Minus (overnight MAX ⟂ intraday MAX), both on market-adjusted pieces")
+def pr37_onx_mkt(p, c):
+    return _pr37_perp(-_pr37_max(p, c, "on", mkt=True), [_pr37_max(p, c, "id", mkt=True)], c)
+
+
+@_pr37("__onmkt_xcum", "Minus market-adjusted overnight MAX ⟂ 21-session on and id returns")
+def pr37_onmkt_xcum(p, c):
+    xs = [_pr37_cum(p, c, "on"), _pr37_cum(p, c, "id")]
+    return _pr37_perp(-_pr37_max(p, c, "on", mkt=True), xs, c)
+
+
+@_pr37("__sdon_ctrl", "Control: ln of the 63-session std of overnight returns (the denominator)")
+def pr37_sdon_ctrl(p, c):
+    sd = ops.ts_std(_pr37_piece(p, c, "on"), 63, _mp(63))
+    with np.errstate(divide="ignore"):
+        return ops.delay(np.log(sd), 1)
+
+
+@_pr37("__ontop_ctrl", "Control: minus the mean of the 5 largest overnight returns, unscaled")
+def pr37_ontop_ctrl(p, c):
+    return -ops.delay(ops.ts_topk_mean(_pr37_piece(p, c, "on"), 21, 5), 1)
+
+
+@_pr37("__onraw_half_l", "Minus overnight MAX in the more liquid half only", gated=True)
+def pr37_onraw_half_l(p, c):
+    big = ops.delay(c.liq_rank(63), 1) >= 0
+    return ops.gate(-_pr37_max(p, c, "on"), big, hold=5)
+
+
+@_pr37("__onraw_k3", "Minus overnight MAX from the 3 largest in 21 sessions (plateau)")
+def pr37_onraw_k3(p, c):
+    return -_pr37_max(p, c, "on", k=3)
+
+
+@_pr37("__onraw_k8", "Minus overnight MAX from the 8 largest in 21 sessions (plateau)")
+def pr37_onraw_k8(p, c):
+    return -_pr37_max(p, c, "on", k=8)
+
+
+@_pr37("__onraw_w42", "Minus overnight MAX from the 5 largest in 42 sessions (plateau)")
+def pr37_onraw_w42(p, c):
+    return -_pr37_max(p, c, "on", w=42)
+
+
+@_pr37("__onraw_sd126", "Minus overnight MAX over the 126-session overnight std")
+def pr37_onraw_sd126(p, c):
+    return -_pr37_on_sd(p, c, sdw=126)
+
+
+@_pr37("__onraw_vol", "Minus overnight MAX, risk-equalised sizing", scale="vol")
+def pr37_onraw_vol(p, c):
+    return -_pr37_max(p, c, "on")
+
+
+@_pr37("__onraw_sd21", "Minus overnight MAX over the 21-session overnight std (same window)")
+def pr37_onraw_sd21(p, c):
+    return -_pr37_on_sd(p, c, sdw=21)
+
+
+@_pr37("__onraw_sd42", "Minus overnight MAX over the 42-session overnight std")
+def pr37_onraw_sd42(p, c):
+    return -_pr37_on_sd(p, c, sdw=42)
