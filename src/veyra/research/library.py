@@ -266,6 +266,32 @@ def _prepare(names: list[str], window: str, v: str | None, two_way: bool | None)
     evaluate.warm(ctx, (window,), tuple(sorted(neutrals)))
 
 
+def leak_gate(names: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
+    """Run ``leak.check_alpha`` on the names never evaluated before (not in the runs
+    registry) and hold back those that fail a check: (names to evaluate, [(name, reason)]).
+    An alpha the synthetic data cannot score ("untestable") or that raises there is evaluated
+    with a warning. Held-back alphas stay in the registry; fix them or set
+    ``VEYRA_SKIP_LEAK_CHECK=1`` to evaluate anyway (e.g. a known, documented exception)."""
+    if os.environ.get("VEYRA_SKIP_LEAK_CHECK") == "1":
+        return names, []
+    from veyra.research import leak
+
+    seen: set[str] = set()
+    if evaluate.RUNS_PATH.exists():
+        seen = set(pl.read_parquet(evaluate.RUNS_PATH, columns=["alpha"])["alpha"].to_list())
+    keep, held = [], []
+    for n in names:
+        probs = [] if n in seen else leak.check_alpha(get(n))
+        real = [m for m in probs if "untestable" not in m and "error:" not in m]
+        if probs:
+            log.warning("leak check %s: %s", n, "; ".join(probs))
+        if real:
+            held.append((n, "leak check: " + "; ".join(real)))
+        else:
+            keep.append(n)
+    return keep, held
+
+
 def run(
     names: list[str] | None, window: str = "ex", workers: int | None = None,
     v: str | None = None, two_way: bool | None = None,
@@ -282,6 +308,7 @@ def run(
     names = names if names else sorted(REGISTRY)
     for n in names:
         get(n)
+    names, leaking = leak_gate(names)
     from veyra.research import slots
 
     # A worker holds its evaluation slot until it exits. A pool worker that sat idle with its
@@ -315,6 +342,7 @@ def run(
                         failed.append((n, err))
                     else:
                         out.append(_attach(ev, variant(get(n), v)))
+    failed += leaking
     for n, err in failed:
         log.warning("not evaluated: %s (%s)", n, err)
     log.info("%s", evaluate.trial_line(window))

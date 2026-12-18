@@ -354,3 +354,28 @@ def test_open_mode_reads_the_holdout_bars(tmp_path):
     out = _probe({"VEYRA_DATA_DIR": str(tmp_path), "VEYRA_HOLDOUT": "open"})
     assert out[:2] == ["2024-01-03", "2024-01-03"]
     assert "refused" not in out[2:]
+
+
+def test_leak_gate_holds_back_failing_new_alphas_only(monkeypatch, tmp_path):
+    import polars as pl
+
+    from veyra.research import evaluate, leak, library
+
+    runs = tmp_path / "runs.parquet"
+    pl.DataFrame({"alpha": ["old_leaky"]}).write_parquet(runs)
+    monkeypatch.setattr(evaluate, "RUNS_PATH", runs)
+    monkeypatch.setattr(library, "get", lambda n: n)
+    verdict = {
+        "new_ok": [],
+        "new_leaky": ["same_day: score moved"],
+        "new_untestable": ["same_day: untestable on synthetic data: no finite score"],
+        "old_leaky": ["same_day: score moved"],  # already evaluated: not checked again
+    }
+    calls = []
+    monkeypatch.setattr(leak, "check_alpha", lambda a: calls.append(a) or verdict[a])
+    keep, held = library.leak_gate(list(verdict))
+    assert keep == ["new_ok", "new_untestable", "old_leaky"]
+    assert [n for n, _ in held] == ["new_leaky"]
+    assert "old_leaky" not in calls
+    monkeypatch.setenv("VEYRA_SKIP_LEAK_CHECK", "1")
+    assert library.leak_gate(["new_leaky"]) == (["new_leaky"], [])
