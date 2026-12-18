@@ -2093,3 +2093,638 @@ def in10_ctr1_wfall(p, c):
         x = np.minimum(np.log1p(ev["bps"].to_numpy()), LB_CAP) - np.log(2.0)
         x = x * np.clip(1.0 - ev["z"].to_numpy(), 0.0, 4.0) / 2.0
     return _dec(p, c, ev, x, 20)
+
+
+# =========================================================================== IN25 sell_abnormal_breadth
+# IN25 ``sell_abnormal_breadth``: in a firm that pays in stock, insiders sell all the time, and a
+# count of sellers mostly measures pay practice. What carries information is the difference
+# from the firm's own norm for the season: more sellers than usual is bad news, fewer is good.
+# Events: XS21's EV_SELL owner-days (``cross_source._ev_sell21``: code S, non-derivative, no
+# 10b5-1 flag, not linked to an exercise (XLINK) or a tax withholding / zero-strike unit
+# conversion (VLINK), priced within 20% of the reference close, officers and directors who are
+# people, >= $10,000 per owner and K, first trade at most 63 sessions before K).
+# NS(t) = distinct owners with an event whose K is in (t - W, t] (IN5's ``_live_owners``).
+# b = SEAS(NS) (catalogue I13) = the mean NS of the windows ending 252, 504 and 756 sessions
+# before t, over the windows the issuer's Form 4 history covers: a window counts when an
+# officer or director (person) of the issuer has a Form 3/4/5 known between t - 1,000 sessions
+# and the window's first session (IN2's roster filings); at least two windows (about two years
+# of history), else no score. Catalogue score: -(NS - b) / sqrt(b + 1), carried (0 where
+# NS = b, including names with no selling now or in the baseline).
+# Report: docs/alpha_research/reports/insider_trades/IN25.md.
+# Timing: an event counts from K (public by 15:30) and is traded at the close of K; its price
+# band and market cap use bars through K-1. History filings count from their own K.
+# Look-back: the oldest window ends 756 sessions back and spans W - 1 <= 125 more, each event
+# reading bars at most 63 sessions before it (756 + 125 + 63 + 1 < 1,008); history filings
+# at most 1,000 sessions back.
+
+W25 = 63  # NS window, sessions
+SEAS25 = (252, 504, 756)  # catalogue I13
+OFF25 = (126, 378, 630)  # control: half a year off each seasonal lag
+HIST25 = 1000  # sessions: history filings older than this never count (decision 12)
+
+
+def _fcum25(p, c: Ctx) -> np.ndarray:
+    """(T + 1, N) int32: row t + 1 holds the number of Form 3/4/5 filings of the column's
+    officers and directors (people; ``_roster_lines``) known by row t."""
+
+    def build():
+        ro = _roster_lines()
+        col, rk, _ = _cols_rows(p, ro)
+        ok = (col >= 0) & (rk < p.T)
+        f = np.zeros((p.T + 1, p.N), dtype=np.int32)
+        np.add.at(f, (rk[ok] + 1, col[ok]), 1)
+        return np.cumsum(f, axis=0, dtype=np.int32)
+
+    return c.get("r2in25_fcum", build)
+
+
+def _seas25(p, c: Ctx, x: np.ndarray, w: int, lags=SEAS25, need: int = 2) -> np.ndarray:
+    """SEAS(x): the mean of x at t - L over the lags L whose window (t - L - w, t - L] the
+    issuer's Form 4 history covers (a filing known in rows max(t - 1,000, 0) .. t - L - w + 1);
+    NaN where fewer than ``need`` lags count. float32."""
+    f = _fcum25(p, c)
+    rows = np.arange(p.T)
+    lo = np.maximum(rows - HIST25, 0)
+    acc = np.zeros(x.shape, dtype=np.float32)
+    n = np.zeros(x.shape, dtype=np.float32)
+    for lag in lags:
+        hi = rows - lag - w + 1
+        r = np.flatnonzero(hi >= lo)
+        av = np.zeros(x.shape, dtype=bool)
+        av[r] = f[hi[r] + 1] > f[lo[r]]
+        acc += np.where(av, np.nan_to_num(ops.delay(x, lag)), np.float32(0.0))
+        n += av
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(n >= need, acc / n, np.float32(np.nan)).astype(np.float32)
+
+
+def _ev25(p, c: Ctx, src: str = "ds") -> pl.DataFrame:
+    """EV_SELL owner-days. ``src`` "ds": XS21's (``cross_source._ev_sell21``); "top": the same
+    from CEO, CFO, COO, president or chair sales only; "nv": every S line except VLINK
+    (10b5-1 plans and exercise-linked sales included; catalogue variant e)."""
+    from veyra.research.alphas.r2 import cross_source as CS
+
+    if src == "ds":
+        return CS._ev_sell21(p, c)
+    lines = _sell_nv25() if src == "nv" else CS._sell_lines21().join(
+        _sell_top25(), on=["security_id", "owner_cik", "known", "trans_date", "shares", "price"],
+        how="semi")  # fmt: skip
+    return _ev_lines25(p, c, lines)
+
+
+def _ev_lines25(p, c: Ctx, lines: pl.DataFrame) -> pl.DataFrame:
+    """``cross_source._ev_sell21`` on other sale lines (same price band, $10,000 floor and
+    63-session staleness rule): (``r``, ``c``, ``owner_cik``) with ``dsv``, ``td0``, ``bps``."""
+    from veyra.research.alphas.r2 import cross_source as CS
+
+    col, rk, rtd = _cols_rows(p, lines)
+    ok = (col >= 0) & (rk >= 1) & (rk < p.T)
+    col, rk, rtd = col[ok], rk[ok], rtd[ok]
+    lines = lines.filter(pl.Series(ok))
+    rpx = np.minimum(rtd, rk - 1)
+    good = rpx >= 0
+    px = np.full(len(rk), np.nan)
+    px[good] = np.asarray(p.close[rpx[good], col[good]], dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        band = np.abs(lines["price"].to_numpy() / px - 1.0) <= 0.2
+    lines = lines.with_columns(
+        pl.Series("r", rk), pl.Series("c", col), pl.Series("td", rtd),
+        (pl.col("shares") * pl.col("price")).alias("v"),
+    ).filter(pl.Series(band))  # fmt: skip
+    ev = lines.group_by("r", "c", "owner_cik").agg(
+        pl.col("v").sum().alias("dsv"), pl.col("td").min().alias("td0")
+    )
+    ev = ev.filter((pl.col("dsv") >= MIN_VALUE) & (pl.col("r") - pl.col("td0") <= CS.STALE21))
+    ev = ev.sort("r", "c", "owner_cik")
+    r, cc = ev["r"].to_numpy(), ev["c"].to_numpy()
+    mcap = np.asarray(c.fund("mcap")[r - 1, cc], dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        bps = 1e4 * ev["dsv"].to_numpy() / np.where(mcap > 0, mcap, np.nan)
+    return ev.with_columns(pl.Series("bps", bps))
+
+
+def _sale_base25():
+    """Lazy frame of the Form 4/5 lines IN25's extra loaders start from (catalogue I1)."""
+    from veyra.sec import insider as INS
+
+    return pl.scan_parquet(INS.TRADES_PATH).filter(
+        pl.col("form").is_in(["4", "5"]), ~pl.col("amendment"), pl.col("in_universe"),
+        pl.col("known") <= LAST_KNOWN, pl.col("trans_date").is_not_null(),
+        pl.col("trans_date") <= pl.col("filed"),
+        pl.col("trans_date") >= pl.col("filed") - pl.duration(days=1100),
+    )  # fmt: skip
+
+
+def _sale_lines25(base) -> pl.LazyFrame:
+    """Code S non-derivative disposals of officers and directors who are people."""
+    person = ~pl.col("owner_name").fill_null("").str.to_lowercase().str.contains(_ENTITY)
+    inside = person & (
+        pl.col("is_officer").fill_null(False) | pl.col("is_director").fill_null(False)
+    )
+    return base.filter(pl.col("code") == "S", ~pl.col("derivative"), pl.col("acq_disp") == "D",
+                       pl.col("shares") > 0, pl.col("price") > 0, inside)  # fmt: skip
+
+
+@lru_cache(maxsize=1)
+def _sell_top25() -> pl.DataFrame:
+    """Keys (``security_id``, ``owner_cik``, ``known``, ``trans_date``, ``shares``, ``price``)
+    of sale lines whose owner is a TOP officer on that filing (CEO, CFO, COO, president or
+    chair; IN1's title rule)."""
+    title = (
+        pl.when(
+            pl.col("officer_title").is_null()
+            | pl.col("officer_title").str.to_lowercase().str.contains("see remarks")
+        )
+        .then(pl.col("other_text"))
+        .otherwise(pl.col("officer_title"))
+        .fill_null("")
+        .str.to_lowercase()
+        .str.replace_all(_VP, " ")
+    )
+    t = (
+        _sale_lines25(_sale_base25())
+        .filter(pl.col("is_officer").fill_null(False) & title.str.contains(_TOP))
+        .select("issuer_cik", "owner_cik", "known", "trans_date", "shares", "price")
+        .unique()
+        .collect()
+    )
+    from veyra.research.alphas.dx import _ev_common as E
+
+    k = ["security_id", "owner_cik", "known", "trans_date", "shares", "price"]
+    return E.with_security(t, "issuer_cik").select(k).unique()
+
+
+@lru_cache(maxsize=1)
+def _sell_nv25() -> pl.DataFrame:
+    """Variant (e)'s sale lines: every code S disposal of an officer or director who is a
+    person, 10b5-1 plans and exercise-linked (XLINK) sales included, VLINK sales (an F line,
+    or the M line of a zero-strike unit, by the owner in the 5 calendar days up to the sale,
+    known by the sale's own known date; XS21's rule) excluded; related owners once."""
+    base = _sale_base25()
+    s = (
+        _sale_lines25(base)
+        .select("issuer_cik", "owner_cik", "known", "trans_date", "shares", "price")
+        .collect()
+    )
+    key = ["issuer_cik", "trans_date", "shares", "price"]
+    s = s.filter(pl.col("owner_cik") == pl.col("owner_cik").min().over(key))
+    zero = pl.col("exercise_price").is_null() | (pl.col("exercise_price") == 0)
+    vl = (
+        base.filter(
+            (pl.col("code") == "F") | (pl.col("derivative") & (pl.col("code") == "M") & zero)
+        )
+        .group_by("issuer_cik", "owner_cik", "trans_date")
+        .agg(pl.col("known").min().alias("lk"))
+        .rename({"trans_date": "ld"})
+        .collect()
+        .sort("ld")
+    )
+    s = s.with_row_index("i").sort("trans_date")
+    j = s.join_asof(vl, left_on="trans_date", right_on="ld", by=["issuer_cik", "owner_cik"],
+                    strategy="backward", check_sortedness=False)  # fmt: skip
+    hit = (
+        pl.col("ld").is_not_null()
+        & ((pl.col("trans_date") - pl.col("ld")).dt.total_days() <= 5)
+        & (pl.col("lk") <= pl.col("known"))
+    )
+    s = s.filter(~pl.col("i").is_in(j.filter(hit)["i"])).drop("i")
+    from veyra.research.alphas.dx import _ev_common as E
+
+    return E.with_security(s, "issuer_cik").select(
+        "security_id", "owner_cik", "known", "trans_date", "shares", "price"
+    )
+
+
+def _ns25(p, c: Ctx, w: int = W25, src: str = "ds") -> np.ndarray:
+    """NS: distinct sellers with an EV_SELL whose K is in (t - w, t]; float32."""
+    return c.get(f"r2in25_ns_{src}_{w}",
+                 lambda: _live_owners(p, _ev25(p, c, src), w).astype(np.float32))  # fmt: skip
+
+
+def _ab25(p, c: Ctx, w: int = W25, src: str = "ds", lags=SEAS25, side: str = "both",
+          scale: str = "sqrt") -> np.ndarray:  # fmt: skip
+    """-(NS - b) / sqrt(b + 1), b = SEAS(NS); ``side`` "exc": only the excess max(NS - b, 0),
+    "short": only the shortfall min(NS - b, 0); ``scale`` "none": -(NS - b). Carried: NaN only
+    where the history has fewer than two baseline windows."""
+    ns = _ns25(p, c, w, src)
+    b = _seas25(p, c, ns, w, lags)
+    d = ns - b
+    if side == "exc":
+        d = np.maximum(d, np.float32(0.0))
+    elif side == "short":
+        d = np.minimum(d, np.float32(0.0))
+    if scale == "sqrt":
+        d = d / np.sqrt(b + np.float32(1.0))
+    return (-d).astype(np.float32)
+
+
+_N25 = "r2_in25_sell_abnormal_breadth"
+_DESC25 = (
+    "IN25: more, or fewer, sellers than this firm usually has at this time of year. NS = "
+    "distinct officers and directors (people) with a discretionary sale owner-day of at least "
+    "$10,000 (XS21's EV_SELL: code S, no 10b5-1 flag, not exercise- or withholding-linked, "
+    "priced within 20% of the close) known in the last W sessions; b = SEAS(NS), the mean NS of "
+    "the same windows ending 252, 504 and 756 sessions before that the issuer's Form 4 history "
+    "covers (at least two)"
+)
+_CAT25 = "; score -(NS - b) / sqrt(b + 1), carried"
+
+
+@alpha(_N25, FAMILY, "IN25", _DESC25 + _CAT25 + "; W = 63 sessions", horizon="1-3m")
+def in25_main(p, c):
+    return _ab25(p, c)
+
+
+@alpha(f"{_N25}__w21", FAMILY, "IN25", _DESC25 + _CAT25 + "; W = 21 sessions (variant a)",
+       horizon="1-3m")  # fmt: skip
+def in25_w21(p, c):
+    return _ab25(p, c, w=21)
+
+
+@alpha(f"{_N25}__w126", FAMILY, "IN25", _DESC25 + _CAT25 + "; W = 126 sessions (variant a)",
+       horizon="1-3m")  # fmt: skip
+def in25_w126(p, c):
+    return _ab25(p, c, w=126)
+
+
+@alpha(f"{_N25}__z", FAMILY, "IN25", _DESC25 + _CAT25 + "; W = 63 sessions, z-scored",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in25_z(p, c):
+    return _ab25(p, c)
+
+
+@alpha(f"{_N25}__raw", FAMILY, "IN25", _DESC25 + "; control for the doubt clause: the raw count, "
+       "-NS, on the same names (those with a baseline); W = 63 sessions",
+       horizon="1-3m")  # fmt: skip
+def in25_raw(p, c):
+    ns = _ns25(p, c)
+    return np.where(np.isfinite(_seas25(p, c, ns, W25)), -ns, np.float32(np.nan))
+
+
+@alpha(f"{_N25}__offseas", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "126, 378 and "
+       "630") + " (control for the season: off-season windows); score -(NS - b) / sqrt(b + 1); "
+       "W = 63 sessions", horizon="1-3m")  # fmt: skip
+def in25_offseas(p, c):
+    return _ab25(p, c, lags=OFF25)
+
+
+@alpha(f"{_N25}__exc", FAMILY, "IN25", _DESC25 + "; the excess side only: -max(NS - b, 0) / "
+       "sqrt(b + 1) (variant c); W = 63 sessions", horizon="1-3m")  # fmt: skip
+def in25_exc(p, c):
+    return _ab25(p, c, side="exc")
+
+
+@alpha(f"{_N25}__short", FAMILY, "IN25", _DESC25 + "; the shortfall side only: -min(NS - b, 0) / "
+       "sqrt(b + 1) (variant c); W = 63 sessions", horizon="1-3m")  # fmt: skip
+def in25_short(p, c):
+    return _ab25(p, c, side="short")
+
+
+@alpha(f"{_N25}__top", FAMILY, "IN25", _DESC25 + _CAT25 + "; CEO, CFO, COO, president or chair "
+       "sellers only (variant d); W = 63 sessions", horizon="1-3m")  # fmt: skip
+def in25_top(p, c):
+    return _ab25(p, c, src="top")
+
+
+@alpha(f"{_N25}__nv", FAMILY, "IN25", _DESC25 + _CAT25 + "; every sale except withholding-linked "
+       "ones (VLINK), 10b5-1 plans and exercise-linked sales included (variant e); W = 63 "
+       "sessions", horizon="1-3m")  # fmt: skip
+def in25_nv(p, c):
+    return _ab25(p, c, src="nv")
+
+
+def _val25(p, c: Ctx, w: int = W25) -> np.ndarray:
+    """Variant (b): -(ln(1 + V) - ln(1 + SEAS(V))), V = the sum over EV_SELL owner-days with K
+    in (t - w, t] of the sale value in bp of the market cap at K-1."""
+
+    def build():
+        ev = _ev25(p, c).filter(pl.col("bps").is_finite())
+        a = np.zeros((p.T + 1, p.N), dtype=np.float64)
+        np.add.at(a, (ev["r"].to_numpy() + 1, ev["c"].to_numpy()), ev["bps"].to_numpy())
+        a = np.cumsum(a, axis=0)
+        v = a[1:].copy()
+        v[w:] -= a[1 : p.T + 1 - w]
+        return np.maximum(v, 0.0).astype(np.float32)
+
+    v = c.get(f"r2in25_val_{w}", build)
+    b = _seas25(p, c, v, w)
+    return (-(np.log1p(v) - np.log1p(b))).astype(np.float32)
+
+
+@alpha(f"{_N25}__val", FAMILY, "IN25", _DESC25.replace("NS = distinct", "V = the summed value, in "
+       "bp of market cap, of sales by distinct") + "; b = SEAS(V) likewise; score -(ln(1 + V) - "
+       "ln(1 + b)) (variant b); W = 63 sessions", horizon="1-3m")  # fmt: skip
+def in25_val(p, c):
+    return _val25(p, c)
+
+
+@alpha(f"{_N25}__act", FAMILY, "IN25", _DESC25 + _CAT25 + "; only firms whose insiders usually "
+       "sell at this time of year (b > 0), others neutral; W = 63 sessions", horizon="1-3m",
+       gated=True)  # fmt: skip
+def in25_act(p, c):
+    s = _ab25(p, c)
+    b = _seas25(p, c, _ns25(p, c), W25)
+    return ops.gate(s, b > 0)
+
+
+# controls: the old dx scores the catalogue cites (dx_insider_sell_cluster, IN6, and its
+# event-only rebuild IN6b, 21 sessions; dx_insider_silence, IN3, 60 sessions), registered under
+# this thesis so that they are evaluated two-way on the current panel.
+
+
+@alpha(f"{_N25}__ctrl_dxclu", FAMILY, "IN25", "IN25 control: the old dx_insider_sell_cluster "
+       "(minus the number of officer/director non-plan sales of at least 20% of the direct "
+       "holding over the last 21 sessions, residualised on the 126-session return rank)",
+       horizon="1-3m")  # fmt: skip
+def in25_ctrl_dxclu(p, c):
+    from veyra.research.alphas.dx import ev_insider3 as X
+
+    return X._in6(p, c, 21)
+
+
+@alpha(f"{_N25}__ctrl_dxclu_ev", FAMILY, "IN25", "IN25 control: the old "
+       "dx_insider_sell_cluster_ev (the same count with the 126-session return removed on the "
+       "names with sales only), 21 sessions", horizon="1-3m")  # fmt: skip
+def in25_ctrl_dxclu_ev(p, c):
+    from veyra.research.alphas.dx import ev_insider3 as X
+
+    return X._in6b(p, c, 21)
+
+
+@alpha(f"{_N25}__ctrl_dxsil", FAMILY, "IN25", "IN25 control: the old dx_insider_silence (routine "
+       "sellers of a calendar month in each of the 3 previous years who have not sold by the "
+       "5th session of the next month, minus silent routine buyers, over the routine insiders "
+       "due), summed over the last 60 sessions", horizon="1-3m")  # fmt: skip
+def in25_ctrl_dxsil(p, c):
+    from veyra.research.alphas.dx import ev_insider as X
+
+    return X._in3(p, c, 60)
+
+
+# second round: the catalogue form pays (0.60 at h0, residual 1.21) but so do the raw count -NS
+# (0.53) and the off-season baseline (0.70), and both sides about equally (excess 0.54,
+# shortfall 0.59); the event study on 2012-2021 has firms with no selling now or in the
+# baseline lagging and new sellers (b = 0) lagging. Is it the firm's own norm, whatever the
+# season? Its baseline over every past quarter, one year back only, a log ratio, the two
+# legs IN5 found (habitual sellers now silent; sellers new for the season), the size halves and
+# the industries where selling is routine.
+
+PAST25 = tuple(range(63, 757, 63))  # every quarter back to three years
+ROUTINE25 = (28, 36, 38, 73)  # catalogue: industries where selling is routine
+
+
+@alpha(f"{_N25}__past", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "every 63 from 63 "
+       "to 756") + " (the firm's norm over every past quarter, not the season; at least eight); "
+       "score -(NS - b) / sqrt(b + 1); W = 63 sessions", horizon="1-3m")  # fmt: skip
+def in25_past(p, c):
+    ns = _ns25(p, c)
+    b = _seas25(p, c, ns, W25, PAST25, need=8)
+    return (-(ns - b) / np.sqrt(b + np.float32(1.0))).astype(np.float32)
+
+
+@alpha(f"{_N25}__seas1", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "252") + " (one "
+       "year back only); score -(NS - b) / sqrt(b + 1); W = 63 sessions",
+       horizon="1-3m")  # fmt: skip
+def in25_seas1(p, c):
+    ns = _ns25(p, c)
+    b = _seas25(p, c, ns, W25, (252,), need=1)
+    return (-(ns - b) / np.sqrt(b + np.float32(1.0))).astype(np.float32)
+
+
+@alpha(f"{_N25}__lr", FAMILY, "IN25", _DESC25 + "; score -ln((1 + NS) / (1 + b)), a log ratio; "
+       "W = 63 sessions", horizon="1-3m")  # fmt: skip
+def in25_lr(p, c):
+    ns = _ns25(p, c)
+    b = _seas25(p, c, ns, W25)
+    return (-(np.log1p(ns) - np.log1p(b))).astype(np.float32)
+
+
+@alpha(f"{_N25}__hist", FAMILY, "IN25", _DESC25 + "; the silent leg: b / sqrt(b + 1) where NS = 0 "
+       "(habitual sellers of this season silent now), else 0; W = 63 sessions",
+       horizon="1-3m")  # fmt: skip
+def in25_hist(p, c):
+    ns = _ns25(p, c)
+    b = _seas25(p, c, ns, W25)
+    return np.where(ns == 0, b / np.sqrt(b + np.float32(1.0)), np.float32(0.0) * b)
+
+
+@alpha(f"{_N25}__new", FAMILY, "IN25", _DESC25 + "; the new-seller leg: -NS where b = 0 (selling "
+       "that is new for the season), else 0; W = 63 sessions", horizon="1-3m")  # fmt: skip
+def in25_new(p, c):
+    ns = _ns25(p, c)
+    b = _seas25(p, c, ns, W25)
+    return np.where(b == 0, -ns, np.float32(0.0) * b)
+
+
+@alpha(f"{_N25}__small", FAMILY, "IN25", _DESC25 + _CAT25 + "; W = 63 sessions, traded in the "
+       "less liquid half only", horizon="1-3m", gated=True)  # fmt: skip
+def in25_small(p, c):
+    return ops.gate(_ab25(p, c), _half(c, True))
+
+
+@alpha(f"{_N25}__large", FAMILY, "IN25", _DESC25 + _CAT25 + "; W = 63 sessions, traded in the "
+       "more liquid half only", horizon="1-3m", gated=True)  # fmt: skip
+def in25_large(p, c):
+    return ops.gate(_ab25(p, c), _half(c, False))
+
+
+@alpha(f"{_N25}__routine", FAMILY, "IN25", _DESC25 + _CAT25 + "; W = 63 sessions, traded only in "
+       "2-digit SIC 28, 36, 38 and 73, where selling is routine (catalogue prediction)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def in25_routine(p, c):
+    return ops.gate(_ab25(p, c), np.isin(c.sic, ROUTINE25))
+
+
+# third round: the season adds nothing (off-season 0.70, every past quarter 0.69, one year back
+# only 0.22, against 0.60), the less liquid half carries it (1.04 against -0.07), and the P&L
+# is 0.79 correlated with the raw count -NS (residual 0.30) and -0.72 with 12-1 momentum.
+# W = 21 keeps more after the raw count (0.52). The window plateau around 21, the raw count at
+# 21 as its control, the firm's norm over every past window at W = 21, the shortfall measured
+# in the firm's own standard deviations, and the size halves of the shorter forms.
+
+
+def _past25(p, c: Ctx, w: int, lags, need: int, z: bool = False, side: str = "both"
+            ) -> np.ndarray:  # fmt: skip
+    """-(NS - m) / sqrt(m + 1), m = the mean NS over the windows ending ``lags`` sessions back
+    that the history covers (at least ``need``); ``z``: -(NS - m) / (s + 0.5), s their
+    standard deviation. ``side`` "exc" / "short": only max(NS - m, 0) / min(NS - m, 0)."""
+    ns = _ns25(p, c, w)
+    m = _seas25(p, c, ns, w, lags, need)
+    if not z:
+        d = ns - m
+        if side == "exc":
+            d = np.maximum(d, np.float32(0.0))
+        elif side == "short":
+            d = np.minimum(d, np.float32(0.0))
+        return (-d / np.sqrt(m + np.float32(1.0))).astype(np.float32)
+    m2 = _seas25(p, c, ns * ns, w, lags, need)
+    s = np.sqrt(np.maximum(m2 - m * m, np.float32(0.0)))
+    return (-(ns - m) / (s + np.float32(0.5))).astype(np.float32)
+
+
+@alpha(f"{_N25}__w10", FAMILY, "IN25", _DESC25 + _CAT25 + "; W = 10 sessions (window plateau)",
+       horizon="1-3m")  # fmt: skip
+def in25_w10(p, c):
+    return _ab25(p, c, w=10)
+
+
+@alpha(f"{_N25}__w42", FAMILY, "IN25", _DESC25 + _CAT25 + "; W = 42 sessions (window plateau)",
+       horizon="1-3m")  # fmt: skip
+def in25_w42(p, c):
+    return _ab25(p, c, w=42)
+
+
+@alpha(f"{_N25}__raw_w21", FAMILY, "IN25", _DESC25 + "; control for the doubt clause: the raw "
+       "count, -NS, on the same names (those with a baseline); W = 21 sessions",
+       horizon="1-3m")  # fmt: skip
+def in25_raw_w21(p, c):
+    ns = _ns25(p, c, 21)
+    return np.where(np.isfinite(_seas25(p, c, ns, 21)), -ns, np.float32(np.nan))
+
+
+@alpha(f"{_N25}__past_w21", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "every 21 from 21 "
+       "to 756") + " (the firm's norm over every past window, at least 24); score -(NS - b) / "
+       "sqrt(b + 1); W = 21 sessions", horizon="1-3m")  # fmt: skip
+def in25_past_w21(p, c):
+    return _past25(p, c, 21, tuple(range(21, 757, 21)), 24)
+
+
+@alpha(f"{_N25}__past_z", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "every 63 from 63 "
+       "to 756") + " (at least eight); score -(NS - b) / (s + 0.5), s the standard deviation of "
+       "NS over those windows; W = 63 sessions", horizon="1-3m")  # fmt: skip
+def in25_past_z(p, c):
+    return _past25(p, c, W25, PAST25, 8, z=True)
+
+
+@alpha(f"{_N25}__w21_small", FAMILY, "IN25", _DESC25 + _CAT25 + "; W = 21 sessions, traded in "
+       "the less liquid half only", horizon="1-3m", gated=True)  # fmt: skip
+def in25_w21_small(p, c):
+    return ops.gate(_ab25(p, c, w=21), _half(c, True))
+
+
+@alpha(f"{_N25}__w21_large", FAMILY, "IN25", _DESC25 + _CAT25 + "; W = 21 sessions, traded in "
+       "the more liquid half only", horizon="1-3m", gated=True)  # fmt: skip
+def in25_w21_large(p, c):
+    return ops.gate(_ab25(p, c, w=21), _half(c, False))
+
+
+# fourth round: the firm's norm over every past 21-session window (``__past_w21``, 0.94 at h0)
+# is the best reading, and the raw count over 21 sessions (``__raw_w21``, 0.88) nearly matches
+# it (P&L correlation 0.50; residual 0.59). Its plateau over the window (10 / 42) and over the
+# baseline spacing (only windows a quarter apart), its two sides, and its size halves.
+
+_P21 = tuple(range(21, 757, 21))
+_PDESC = (" (the firm's norm over every past window, at least two years of them); score -(NS - "
+          "b) / sqrt(b + 1)")  # fmt: skip
+
+
+@alpha(f"{_N25}__past_w10", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "every 10 from 10 "
+       "to 750") + _PDESC + "; W = 10 sessions", horizon="1-3m")  # fmt: skip
+def in25_past_w10(p, c):
+    return _past25(p, c, 10, tuple(range(10, 751, 10)), 50)
+
+
+@alpha(f"{_N25}__past_w42", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "every 42 from 42 "
+       "to 756") + _PDESC + "; W = 42 sessions", horizon="1-3m")  # fmt: skip
+def in25_past_w42(p, c):
+    return _past25(p, c, 42, tuple(range(42, 757, 42)), 12)
+
+
+@alpha(f"{_N25}__past_w21_q", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "every 63 from "
+       "63 to 756") + _PDESC + "; W = 21 sessions (windows a quarter apart only)",
+       horizon="1-3m")  # fmt: skip
+def in25_past_w21_q(p, c):
+    return _past25(p, c, 21, PAST25, 8)
+
+
+@alpha(f"{_N25}__past_w21_exc", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "every 21 "
+       "from 21 to 756") + "; the excess side only: -max(NS - b, 0) / sqrt(b + 1); W = 21 "
+       "sessions", horizon="1-3m")  # fmt: skip
+def in25_past_w21_exc(p, c):
+    return _past25(p, c, 21, _P21, 24, side="exc")
+
+
+@alpha(f"{_N25}__past_w21_short", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "every 21 "
+       "from 21 to 756") + "; the shortfall side only: -min(NS - b, 0) / sqrt(b + 1); W = 21 "
+       "sessions", horizon="1-3m")  # fmt: skip
+def in25_past_w21_short(p, c):
+    return _past25(p, c, 21, _P21, 24, side="short")
+
+
+@alpha(f"{_N25}__past_w21_small", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "every 21 "
+       "from 21 to 756") + _PDESC + "; W = 21 sessions, traded in the less liquid half only",
+       horizon="1-3m", gated=True)  # fmt: skip
+def in25_past_w21_small(p, c):
+    return ops.gate(_past25(p, c, 21, _P21, 24), _half(c, True))
+
+
+@alpha(f"{_N25}__past_w21_large", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "every 21 "
+       "from 21 to 756") + _PDESC + "; W = 21 sessions, traded in the more liquid half only",
+       horizon="1-3m", gated=True)  # fmt: skip
+def in25_past_w21_large(p, c):
+    return ops.gate(_past25(p, c, 21, _P21, 24), _half(c, False))
+
+
+# fifth round: the gain sits in short windows (W 10 / 21: 0.95 / 0.94; W 42 0.50) measured
+# against every past window, and vanishes when the baseline windows are a quarter apart
+# (``__past_w21_q`` 0.54, the same phase of the quarter as now). Insiders sell when the
+# trading window opens after a release, so a short-window count against the firm's all-phase
+# rate also says where the firm is in its earnings cycle: few sellers now = probably before
+# the next release (long), many = just after one (short), the announcement premium. A control
+# for the phase, and the main scores net of it: demeaned each session among names at the
+# same distance from their last release.
+
+PHASE25 = 126  # sessions: a release older than this gives no phase
+
+
+def _phase25(c: Ctx) -> np.ndarray:
+    """Sessions since the name's latest SEC release (XS18's events: a new ``eps_sue`` or
+    ``revenue_sue``, release-dated, known by 15:30 of a); NaN with none in 126 sessions."""
+    from veyra.research.alphas.r2 import cross_source as CS
+
+    def f():
+        rows = np.arange(c.p.T, dtype=np.float32)[:, None]
+        last = ops.ffill(np.where(CS._any18(c), rows, np.float32(np.nan)), limit=PHASE25)
+        return (rows - last).astype(np.float32)
+
+    return c.get("r2in25_phase", f)
+
+
+def _xph25(c: Ctx, s: np.ndarray, width: int = 10) -> np.ndarray:
+    """``s`` less, each session, its mean over the universe names in the same phase bucket
+    (sessions since the last release // ``width``, 90 and over together, no release one
+    bucket of its own)."""
+    ph = _phase25(c)
+    g = np.where(np.isfinite(ph), np.minimum(ph, 90) // width, -1).astype(np.int64) + 1
+    out = np.full_like(s, np.nan)
+    ok = c.univ & np.isfinite(s)
+    for t in np.flatnonzero(ok.any(axis=1)):
+        m = ok[t]
+        gt = g[t, m]
+        v = s[t, m].astype(np.float64)
+        mu = np.bincount(gt, weights=v) / np.maximum(np.bincount(gt), 1)
+        out[t, m] = (v - mu[gt]).astype(np.float32)
+    return out
+
+
+@alpha(f"{_N25}__ctrl_phase", FAMILY, "IN25", "IN25 control for the earnings cycle: sessions "
+       "since the name's latest SEC release (a new eps_sue or revenue_sue, known by 15:30), "
+       "capped at 90; no score without a release in 126 sessions", horizon="1-3m")  # fmt: skip
+def in25_ctrl_phase(p, c):
+    return np.minimum(_phase25(c), np.float32(90.0))
+
+
+@alpha(f"{_N25}__past_w21_xph", FAMILY, "IN25", _DESC25.replace("252, 504 and 756", "every 21 "
+       "from 21 to 756") + _PDESC + "; W = 21 sessions; demeaned each session among names at "
+       "the same distance from their last SEC release (10-session buckets)",
+       horizon="1-3m")  # fmt: skip
+def in25_past_w21_xph(p, c):
+    return _xph25(c, _past25(p, c, 21, _P21, 24))
+
+
+@alpha(f"{_N25}__raw_w21_xph", FAMILY, "IN25", _DESC25 + "; the raw count -NS on the names with "
+       "a baseline, demeaned each session among names at the same distance from their last SEC "
+       "release (10-session buckets); W = 21 sessions", horizon="1-3m")  # fmt: skip
+def in25_raw_w21_xph(p, c):
+    ns = _ns25(p, c, 21)
+    return _xph25(c, np.where(np.isfinite(_seas25(p, c, ns, 21)), -ns, np.float32(np.nan)))
