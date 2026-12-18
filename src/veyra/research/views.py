@@ -10,7 +10,8 @@ line, append-only, never rewritten. ``load()`` reads it back; ``summary_cf.parqu
 record of the ``cf`` evaluations themselves.
 
 A record: ``created`` (UTC), ``source`` (``evaluate``, ``relations.screen``, ``combine``,
-``strategies.composite``, ``library.report``), ``name`` (alpha, configuration or report),
+``strategies.composite``, ``library.report``, ``trades.retail_check``), ``name`` (alpha,
+configuration or report),
 ``window``, ``start`` and ``end`` of the result, ``cf_years`` (the 2022-2023 years it covers),
 ``git``, ``pid``, ``cmd`` (the command line), and any extra fields of the caller.
 """

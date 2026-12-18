@@ -15,7 +15,8 @@ code that tried to modify a cached array in place would fail loudly.
 
 **Signature.** It hashes:
 - the panel's contents;
-- the fundamentals cache files (names, sizes, modification times);
+- the fundamentals cache files (names, sizes, modification times; the temporary files of a
+  fundamentals build running at the same time are skipped);
 - the context's start row;
 - the source of the modules that compute the arrays (``CODE_MODULES``).
 
@@ -58,6 +59,7 @@ CODE_MODULES = (
     "veyra.research.fund",
     "veyra.research.costs",
     "veyra.research.mrfactors",
+    "veyra.research.evaluate",  # builds the ``fwdrank_*`` arrays (``_forward_ranked``)
 )
 _PANEL_FIELDS = (
     "dates", "ret", "dv", "member", "primary", "sic2", "suspect", "close", "div", "split",
@@ -86,7 +88,12 @@ def signature(ctx) -> str:
     d = fund._dir(p)
     if d.exists():
         for f in sorted(d.glob("*.npy")):
-            st = f.stat()
+            if f.name.endswith(".tmp.npy"):  # a build writing now: not part of the cache
+                continue
+            try:
+                st = f.stat()
+            except OSError:  # renamed or removed by that build meanwhile
+                continue
             h.update(f"{f.name}{st.st_size}{st.st_mtime_ns}".encode())
     for m in CODE_MODULES:
         h.update(inspect.getsource(importlib.import_module(m)).encode())

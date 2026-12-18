@@ -43,7 +43,9 @@ Only the window being evaluated is reported, and forward returns past its end ar
 so an in-sample run never sees holdout returns. Every evaluation is appended to the trial
 registry (``registry`` under ``panel.research_dir()``, one per universe), which the deflated
 Sharpe uses to count trials: every row counts, re-runs included (``trials``); nothing is
-overwritten. ``summary(window)`` gives the latest summary row of each alpha.
+overwritten. Every row carries the stamp of the panel it was computed on (``panel``,
+``current_panel``); ``summary(window)`` gives the latest summary row of each alpha evaluated on
+the current panel (``all_panels=True``: every panel, flagged).
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ import time
 import warnings
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import cache as functools_cache
 from functools import partial as functools_partial
 
 import numpy as np
@@ -602,7 +605,7 @@ def evaluate(
     a: Alpha,
     p: Panel,
     ctx: Ctx,
-    window: str = "is",
+    window: str = "ex",
     *,
     halflives: tuple[float, ...] = HALFLIVES,
     cost_model: dict[str, np.ndarray] | None = None,
@@ -626,6 +629,11 @@ def evaluate(
         a, x = replace(a, neutral=headline), None
     if two_way is None:
         two_way = two_way_default(a)
+    # A result covering 2022-2023 (an "is" or "cf" window) is a confirmation view (decision
+    # 9). Logged before anything is computed: ``_evaluate`` logs each version's net Sharpe as
+    # soon as it has it, and a run that fails half-way has still looked.
+    lo, hi = window_rows(p, window)
+    views.log_view("evaluate", a.name, window, p.dates[lo], p.dates[hi], two_way=bool(two_way))
     if two_way and raw is None:  # computed once for both versions
         raw = a.fn(p, ctx)
     if two_way and t is None:
@@ -637,8 +645,6 @@ def evaluate(
         ev.other = other
         ev.summary.update(_split(ev))
         ev.meta["seconds"] = round(ev.meta["seconds"] + other.meta["seconds"], 1)
-    # a result covering 2022-2023 (an "is" or "cf" window) is a confirmation view (decision 9)
-    views.log_view("evaluate", a.name, window, ev.start, ev.end, two_way=bool(two_way))
     return ev
 
 
@@ -1119,6 +1125,28 @@ def config_hash(a: Alpha, halflives) -> str:
     return hashlib.sha1(blob).hexdigest()[:12]
 
 
+@functools_cache
+def current_panel() -> str:
+    """Stamp of the research panel evaluations run on now: the file name (stem) of
+    ``panel.cached()``'s cache file (``panel.cache_path()``: its version, first and last
+    sessions, input stamp and precision), so a rebuilt panel has another stamp. Once per
+    process; "" when it cannot be named. ``record`` writes it on every registry row (column
+    ``panel``) and ``summary`` leaves out rows of another panel."""
+    from veyra.research import panel as P
+
+    try:
+        return P.cache_path().stem
+    except Exception:  # noqa: BLE001 - a panel module that cannot name its cache
+        log.warning("cannot name the current panel's cache file: registry rows unstamped")
+        return ""
+
+
+def panel_stamp(ev: Evaluation) -> str:
+    """The panel stamp recorded for ``ev``: ``ev.meta["panel"]`` when the caller set it (an
+    evaluation on another panel), else ``current_panel()``."""
+    return ev.meta.get("panel") or current_panel()
+
+
 def record(ev: Evaluation, halflives=HALFLIVES) -> str:
     """Append the evaluation to the trial registry and store its daily P&L. Safe to call
     from several processes at once (``slots.registry_lock``).
@@ -1140,6 +1168,7 @@ def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
     h = config_hash(ev.alpha, halflives)
     now = datetime.now(UTC).isoformat(timespec="seconds")
     rev = _git_rev()
+    stamp = panel_stamp(ev)
     rows = []
     for e, role in ((ev, "headline"), (ev.other, "other")):
         if e is None:
@@ -1148,6 +1177,7 @@ def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
             {
                 "created": now,
                 "git": rev,
+                "panel": stamp,
                 "alpha": ev.alpha.name,
                 "family": ev.alpha.family,
                 "idea": ev.alpha.idea,
@@ -1185,6 +1215,7 @@ def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
     row = pl.DataFrame(
         [{"alpha": ev.alpha.name, "family": ev.alpha.family, "idea": ev.alpha.idea,
           "neutral": ev.alpha.neutral, "config": h, "created": now, "git": rev,
+          "panel": stamp,
           **{k: float(v) for k, v in ev.summary.items()},
           **two_way_columns(ev),
           "decay": json.dumps([round(d, 5) for d in ev.decay]),
@@ -1213,14 +1244,33 @@ HEAD_COLUMNS = (
 )  # fmt: skip
 
 
-def summary(window: str = "is", columns: list[str] | None = None) -> pl.DataFrame:
+def summary(
+    window: str = "ex", columns: list[str] | None = None, all_panels: bool = False
+) -> pl.DataFrame:
     """The latest summary row of each alpha evaluated in the window (``summary_<window>``
     keeps every evaluation, in the order recorded); an empty frame when there is none. The
-    ``HEAD_COLUMNS`` come first (rows recorded before 2026-12-17 have them null where new)."""
+    ``HEAD_COLUMNS`` come first (rows recorded before 2026-12-17 have them null where new).
+
+    Only rows evaluated on the current panel (``current_panel()``; column ``panel``) count:
+    rows of another panel, and rows recorded before the stamp existed (2026-12-17, all from
+    the panel before the rebuild), are left out. ``all_panels=True`` keeps them, with a
+    boolean column ``other_panel`` flagging them."""
     path = REGISTRY_DIR / f"summary_{window}.parquet"
     if not path.exists():
         return pl.DataFrame()
     df = pl.read_parquet(path)
+    cur = current_panel()
+    stamp = pl.col("panel") if "panel" in df.columns else pl.lit(None, pl.Utf8)
+    # unknown current panel (cannot be named): nothing can be told apart, nothing left out
+    other = (stamp.fill_null("") != cur) if cur else pl.lit(False)
+    df = df.with_columns(other.alias("other_panel"))
+    if not all_panels:
+        old = df.filter(pl.col("other_panel"))["alpha"].unique()
+        df = df.filter(~pl.col("other_panel")).drop("other_panel")
+        n_old = old.filter(~old.is_in(df["alpha"])).len()
+        if n_old:
+            log.info("summary_%s: %d alphas evaluated only on another panel left out "
+                     "(all_panels=True shows them)", window, n_old)  # fmt: skip
     df = df.unique("alpha", keep="last", maintain_order=True)
     if columns is not None:
         return df.select(columns)
@@ -1307,7 +1357,7 @@ def _version_result(d: dict) -> VersionResult:
     )  # fmt: skip
 
 
-def load(name: str, window: str = "ex") -> Stored:
+def load(name: str, window: str = "ex", all_panels: bool = False) -> Stored:
     """The latest recorded evaluation of alpha ``name`` on ``window``, as Python and polars
     objects: ``.summary`` (the summary row), ``.head`` / ``.versions["styled" | "plain"]``
     with ``by_halflife``, ``decay``, ``by_year``, ``by_size``, ``factors`` (style
@@ -1315,10 +1365,12 @@ def load(name: str, window: str = "ex") -> Stored:
     best-gross half-life and at h0), and ``.pnl`` (the daily P&L file). Read results with
     this instead of writing your own dumps. Evaluations recorded before 2026-12-17 have no
     detail file: their headline version is rebuilt from the summary row, without
-    attribution."""
-    summ = summary(window)
+    attribution. Like ``summary``, only evaluations on the current panel unless
+    ``all_panels``."""
+    summ = summary(window, all_panels=all_panels)
     if summ.is_empty() or name not in summ["alpha"].to_list():
-        raise KeyError(f"no recorded evaluation of {name!r} on {window!r}")
+        hint = "" if all_panels else " on the current panel (all_panels=True for older ones)"
+        raise KeyError(f"no recorded evaluation of {name!r} on {window!r}{hint}")
     row = summ.filter(pl.col("alpha") == name).row(0, named=True)
     path = REGISTRY_DIR / "detail" / window / f"{name}.json"
     ppath = REGISTRY_DIR / "pnl" / window / f"{name}.parquet"
@@ -1350,23 +1402,24 @@ def load(name: str, window: str = "ex") -> Stored:
                   summary=row, pnl=pnl, versions={head: _version_result(d)})  # fmt: skip
 
 
-def trials(window: str = "is") -> pl.DataFrame:
+def trials(window: str = "ex") -> pl.DataFrame:
     """Every trial in the window: one row per evaluation of an alpha configuration and
     half-life, re-runs of the same configuration included (each one is a look at the data).
-    The deflated Sharpe counts ``trials(window).height``."""
+    The deflated Sharpe counts ``trials(window).height``. Trials on earlier panels are
+    counted too (column ``panel``, null before 2026-12-17): they were looks all the same."""
     if not RUNS_PATH.exists():
         return pl.DataFrame()
     return pl.read_parquet(RUNS_PATH).filter(pl.col("window") == window).sort("created")
 
 
-def trial_counts(window: str = "is") -> dict[str, int]:
+def trial_counts(window: str = "ex") -> dict[str, int]:
     """``n_trials``, this universe's count in the window (``trials``), and, for information
     only (not part of ``n_trials``), ``prior_u1000_is``: the in-sample trials of the
     top-1000 research before the reset."""
     return {"n_trials": trials(window).height, "prior_u1000_is": PRIOR_U1000_IS_TRIALS}
 
 
-def trial_line(window: str = "is") -> str:
+def trial_line(window: str = "ex") -> str:
     """One report line with both counts of ``trial_counts``."""
     c = trial_counts(window)
     return (

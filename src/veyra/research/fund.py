@@ -4,17 +4,26 @@ Each item of ``veyra.sec.fundamentals`` laid on the panel's (T, N) grid: at each
 value of the latest period whose filing was available by then (see that module), on every
 CIK the security has filed under. ``mcap`` is the company's market capitalisation.
 
-Arrays are cached as ``fund_v<V>_<first date>_<last date>_<N>_<ids hash>/<item>.npy`` (float32) under the universe's
-``panel.research_dir()`` and rebuilt when the SEC tables they come from, or the cached panel
-file whose close, split and dollar volume ``mcap`` is computed from
-(``panel.cache_path()``), are newer, so worker processes load them instead of recomputing.
+Arrays are cached as ``fund_v<V>_<first date>_<last date>_<N>_<ids hash>_<price hash>/<item>.npy``
+(float32) under the universe's ``panel.research_dir()`` and rebuilt when the SEC tables they
+come from, or the cached panel file whose close, split and dollar volume ``mcap`` is computed
+from (``panel.cache_path()``), are newer, so worker processes load them instead of
+recomputing.
+
+The price hash (``price_tag``: the panel's close, split, dollar volume, returns and CIKs, what
+``mcap`` is computed from) keeps panels with the same sessions and securities apart: the
+15:30 panel of ``exec1530`` (prices taken at 15:30) never reads or writes the close panel's
+files. ``exec1530.Ctx1530`` reads the close panel's fundamentals and moves ``mcap`` to 15:30
+itself.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +34,8 @@ log = logging.getLogger(__name__)
 
 # 3 (2026-12-17, decision 12): the panel's first session in the name (the panel starts 4 years
 # before the first evaluated session), arrays read in the panel's float type
-CACHE_VERSION = 3  # bump when the way items are laid on the panel changes
+# 4 (2026-12-17, review): the panel's price hash in the name (``price_tag``)
+CACHE_VERSION = 4  # bump when the way items are laid on the panel changes
 
 # flows are trailing twelve months unless named _q; stocks are the latest balance sheet
 ITEMS = (
@@ -38,10 +48,39 @@ ITEMS = (
 )  # fmt: skip
 
 
+# what ``fundamentals.market_cap`` (and ``fsds.class_market_cap``) read of the panel
+_PRICE_FIELDS = ("close", "split", "dv", "ret")
+_PRICE_TAGS: dict[int, tuple[weakref.ref, str]] = {}
+
+
+def price_tag(p) -> str:
+    """Short hash of the panel fields ``mcap`` is computed from (``_PRICE_FIELDS`` and the
+    CIKs). Memoised per panel object (about half a second on the top-2000 panel)."""
+    hit = _PRICE_TAGS.get(id(p))
+    if hit is not None and hit[0]() is p:
+        return hit[1]
+    h = hashlib.blake2b(digest_size=4)
+    for name in _PRICE_FIELDS:
+        a = getattr(p, name, None)
+        if a is None:
+            h.update(f"{name}:none|".encode())
+            continue
+        a = np.ascontiguousarray(a)
+        h.update(f"{name}{a.dtype}{a.shape}|".encode())
+        h.update(a.view(np.uint8))
+    ciks = getattr(p, "cik", None)
+    ciks = () if ciks is None else ciks
+    h.update("|".join("" if c is None else str(c) for c in ciks).encode())
+    tag = h.hexdigest()
+    with contextlib.suppress(TypeError):  # no weak references (a test stand-in): not memoised
+        _PRICE_TAGS[id(p)] = (weakref.ref(p), tag)
+    return tag
+
+
 def _dir(p) -> Path:
     ids = hashlib.blake2b("|".join(p.ids).encode(), digest_size=4).hexdigest()
     first, last = (np.datetime_as_string(p.dates[i], unit="D") for i in (0, -1))
-    tag = f"{first}_{last}_{len(p.ids)}_{ids}"
+    tag = f"{first}_{last}_{len(p.ids)}_{ids}_{price_tag(p)}"
     return research_dir() / f"fund_v{CACHE_VERSION}_{tag}"
 
 

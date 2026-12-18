@@ -188,9 +188,16 @@ def cached() -> tuple[panel.Panel, panel.Panel, np.ndarray]:
                 np.load(paths["q"]))  # fmt: skip
     p1530, pfill, q = build_panels(panel.cached())
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    panel.save(p1530, paths["1530"])
-    panel.save(pfill, paths["fill"])
-    np.save(paths["q"], q.astype(np.float32))
+    # each written to a temporary file renamed over it, the q file last: a killed build
+    # leaves no half file that the check above would take as built
+    pid = os.getpid()
+    for k, pk in (("1530", p1530), ("fill", pfill)):
+        tmp = paths[k].removesuffix(".npz") + f".{pid}.tmp.npz"
+        panel.save(pk, tmp)
+        os.replace(tmp, paths[k])
+    tmp = paths["q"].removesuffix(".npy") + f".{pid}.tmp.npy"
+    np.save(tmp, q.astype(np.float32))
+    os.replace(tmp, paths["q"])
     return p1530, pfill, q
 
 
@@ -209,18 +216,28 @@ def coverage(p: panel.Panel, q: np.ndarray) -> pl.DataFrame:
 
 
 class Ctx1530(Ctx):
-    """Alpha context on the 15:30 panel: fundamentals from the close panel's cache, with the
-    market capitalisation moved to the 15:30 price. Row t of this panel is the 15:30 state,
-    so exposures at row t are known when the weight of t is decided (``style_lag`` 0)."""
+    """Alpha context on the 15:30 panel: fundamentals from the close panel's cache (``close``,
+    the close panel with the same sessions and securities), with the market capitalisation
+    moved to the 15:30 price. Row t of this panel is the 15:30 state, so exposures at row t
+    are known when the weight of t is decided (``style_lag`` 0).
+
+    The fundamentals are read from the close panel, never laid on this one: ``mcap`` built
+    from the 15:30 closes and then moved by ``q`` again would be off by ``q``, and the cache
+    of ``fund`` is keyed on the panel's prices, so this panel has its own folder."""
 
     style_lag = 0
 
-    def __init__(self, p: panel.Panel, start_row: int, q: np.ndarray):
+    def __init__(self, p: panel.Panel, start_row: int, q: np.ndarray, close: panel.Panel):
         super().__init__(p, start_row)
+        if close.T != p.T or list(close.ids) != list(p.ids):
+            raise ValueError("the close panel must have the 15:30 panel's sessions and ids")
         self._q = q
+        self._close = close
 
     def fund(self, item: str) -> np.ndarray:
-        x = super().fund(item)
+        from veyra.research import fund
+
+        x = self.get(f"fund_{item}", lambda: fund.load(self._close, [item])[item])
         if item != "mcap":
             return x
         return self.get("fund_mcap_1530", lambda: x * self._q)
@@ -239,7 +256,7 @@ def _setup() -> dict:
         pclose = panel.cached()
         start = max(p1530.index(panel.IS_START) - combine.WARMUP, 0)
         _S = {
-            "p1530": p1530, "q": q, "ctx": Ctx1530(p1530, start, q.astype(np.float64)),
+            "p1530": p1530, "q": q, "ctx": Ctx1530(p1530, start, q.astype(np.float64), pclose),
             "pnl": {"moc": pclose, "vwap": pfill}, "cm": costs.model(pclose),
         }  # fmt: skip
     return _S
@@ -260,10 +277,9 @@ def _score(name: str, window: str) -> dict:
     else:
         raw = a.fn(s["p1530"], ctx)
     SCORES_DIR.mkdir(parents=True, exist_ok=True)
-    np.save(
-        SCORES_DIR / f"{name}.npy",
-        evaluate.prepare(raw, ctx, a.neutral, a.transform).astype(np.float32),
-    )
+    tmp = SCORES_DIR / f"{name}.{os.getpid()}.tmp.npy"  # renamed over the score when whole
+    np.save(tmp, evaluate.prepare(raw, ctx, a.neutral, a.transform).astype(np.float32))
+    os.replace(tmp, SCORES_DIR / f"{name}.npy")
     out = {"alpha": name}
     for fill in FILLS:
         ev = evaluate.evaluate(a, s["pnl"][fill], ctx, window, cost_model=s["cm"], raw=raw,

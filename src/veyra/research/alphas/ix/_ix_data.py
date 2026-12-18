@@ -7,7 +7,7 @@ hashes, like the dx and rx caches (``research.sources``):
 - ``VERSION``;
 - the input files the builders read, by path, size and modification time (``input_patterns``:
   the tick-trade parts, the minute-bar daily features and their monthly parts, the 5-minute
-  bar years), for the years research reads;
+  bar years), for the years research reads; frozen for a whole ``library.run`` (``STAMP_ENV``);
 - the code of this module and of the modules it imports (``sources.code``);
 - the panel (``sources.panel_tag``: sessions, securities, prices, dollar volume, membership).
 
@@ -74,9 +74,16 @@ def input_patterns() -> tuple[str, ...]:
     return tuple(pats)
 
 
+# A run of many processes (``library.run``) computes the stamp once, in the parent, and
+# passes it to every worker through this environment variable, so a part rewritten while the
+# run goes on cannot give two workers two keys.
+STAMP_ENV = "VEYRA_IX_INPUT_STAMP"
+
+
 def input_stamp() -> str:
-    """Hash of the input files (``input_patterns``; once per process)."""
-    return sources.files(input_patterns())
+    """Hash of the input files (``input_patterns``; once per process), or the value of the
+    environment variable ``STAMP_ENV`` when it is set (a run's frozen stamp)."""
+    return os.environ.get(STAMP_ENV) or sources.files(input_patterns())
 
 
 @cache

@@ -27,7 +27,8 @@ peers, re-normalised over the peers with data), :func:`peer_spread`, :func:`hedg
 (rolling-beta-hedged own-minus-peer return), :func:`ts_zscore`, :func:`ou_sscore`, and
 :func:`event_window` (a value summed over a name's event sessions in the last w rows).
 
-**Screen.** :func:`screen` measures a raw signal in the in-sample window in a few seconds:
+**Screen.** :func:`screen` measures a raw signal in an in-sample window (``ex``, 2012-2021, by
+default; ``is`` adds 2022-2023 and is logged as a confirmation view) in a few seconds:
 rank IC at 1, 5 and 21 sessions, the same IC after removing the controls every peer signal
 partly re-discovers (own 1/5/21-day reversal, 12-1 momentum, industry 1-month and 12-month
 momentum), its correlation with each control, and its day-to-day rank autocorrelation (a
@@ -38,7 +39,8 @@ within an industry - an industry-level feature spread to its members - must be s
 
 Point in time: a signal at row t may use data of row t (decisions are taken at the close of
 session t and earn from t+1). Graph segments start at the session the edges become known.
-The screen never looks past the in-sample end (forward returns are cut at ``panel.IS_END``).
+The screen never looks past its window's end (forward returns are cut at ``panel.EX_END`` for
+``ex``, ``panel.IS_END`` for ``is``).
 """
 
 from __future__ import annotations
@@ -54,7 +56,7 @@ import polars as pl
 
 from veyra.research import ops, views
 from veyra.research import panel as P
-from veyra.research.panel import IS_END, IS_START, Panel
+from veyra.research.panel import EX_END, IS_END, IS_START, Panel
 
 log = logging.getLogger(__name__)
 
@@ -598,9 +600,11 @@ def controls(ctx) -> dict[str, np.ndarray]:
 
 
 def _window_rows(p: Panel, window: str) -> tuple[int, int]:
-    if window != "is":
-        raise PermissionError("the screen only reads the in-sample window")
-    return p.index(IS_START), p.index(IS_END)
+    bounds = {"ex": (IS_START, EX_END), "is": (IS_START, IS_END)}
+    if window not in bounds:
+        raise PermissionError("the screen only reads the in-sample windows ex and is")
+    a, z = bounds[window]
+    return p.index(a), p.index(z)
 
 
 def _ic_stats(ic: np.ndarray, h: int) -> tuple[float, float]:
@@ -614,8 +618,9 @@ def _ic_stats(ic: np.ndarray, h: int) -> tuple[float, float]:
 
 
 def screen(raw: np.ndarray, ctx, name: str = "", horizons=(1, 5, 21), neutral: str = "industry",
-           residual: bool = True) -> dict:  # fmt: skip
-    """Fast in-sample read of a raw signal (no costs, no portfolio): rank IC of the
+           residual: bool = True, window: str = "ex") -> dict:  # fmt: skip
+    """Fast in-sample read of a raw signal (no costs, no portfolio) on ``window`` (``ex``, the
+    default, or ``is``, which shows 2022-2023 and is logged as a confirmation view): rank IC of the
     neutralised score against forward 1/5/21-session returns, the IC of the part not
     explained by ``CONTROLS``, the mean cross-sectional correlation with each control, the
     rank autocorrelation (1 = no turnover), coverage (names per session) and ``ind_share``,
@@ -627,8 +632,11 @@ def screen(raw: np.ndarray, ctx, name: str = "", horizons=(1, 5, 21), neutral: s
     from veyra.research import evaluate  # lazy: evaluate imports the alpha package
 
     p = ctx.p
-    r0, r1 = _window_rows(p, "is")
+    r0, r1 = _window_rows(p, window)
     rows = slice(r0, r1 + 1)
+    # a screen on "is" reads 2022-2023: a confirmation view, logged before anything is
+    # computed (one on "ex" logs nothing)
+    views.log_view("relations.screen", name, window, p.dates[r0], p.dates[r1])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         m = ctx.univ & np.isfinite(raw)
@@ -651,15 +659,13 @@ def screen(raw: np.ndarray, ctx, name: str = "", horizons=(1, 5, 21), neutral: s
             xres = cs_resid(xr, [v[rows] for v in cr.values()], ctx.univ[rows])
         for h in horizons:
             fwd = ops.ts_sum(np.log1p(p.ret), h)
-            fwd = evaluate._forward(fwd, h, r1)[rows]  # sum of the next h returns, cut at IS end
+            fwd = evaluate._forward(fwd, h, r1)[rows]  # sum of the next h returns, cut at the end
             ic, t = _ic_stats(evaluate.rank_ic(xr, fwd, ctx.univ[rows]), h)
             out[f"ic{h}"], out[f"t{h}"] = ic, t
             if xres is not None:
                 ic, t = _ic_stats(evaluate.rank_ic(xres, fwd, ctx.univ[rows]), h)
                 out[f"ric{h}"], out[f"rt{h}"] = ic, t
         out["autocorr"] = float(np.nanmean(_row_corr(xr[1:], xr[:-1])))
-    # the screen reads the whole in-sample window, 2022-2023 included: a confirmation view
-    views.log_view("relations.screen", name, "is", p.dates[r0], p.dates[r1])
     return out
 
 
