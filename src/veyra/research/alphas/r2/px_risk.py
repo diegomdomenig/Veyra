@@ -1810,3 +1810,413 @@ def pr37_onraw_sd21(p, c):
 @_pr37("__onraw_sd42", "Minus overnight MAX over the 42-session overnight std")
 def pr37_onraw_sd42(p, c):
     return -_pr37_on_sd(p, c, sdw=42)
+
+
+# --------------------------------------------------------------------------- PR46
+#
+# PR46 ``lottery_x_cgo``: investors sitting on a loss gamble to get back to even, so they
+# overpay for lottery-like stocks; investors with gains do not. The lottery discount should be
+# strong among stocks with a capital-loss overhang and weak (or reversed) among those with
+# gains (An, Wang, Wang & Yu 2020). Report: docs/alpha_research/reports/px_risk/PR46.md.
+#
+# Timing: every window ends at t-1 (bars up to t-1 only; nothing of session t is read). Raw
+# panels are built on rows <= s and delayed one session; ranks are taken among the universe
+# of session t.
+#
+# CGO = (P - RP) / P = 1 - RP / P, RP the turnover-weighted reference price: weights
+# V_s prod_{s<u<=t} (1 - V_u) over the last _PR46_W sessions (truncated there, decision 12),
+# on the total-return index (``logp``). V = dollar volume over the previous session's market
+# cap (carried at most 70 sessions), capped at 0.5; a missing value takes the session's
+# member median; 0 on a session without a bar. At least _PR46_MIN valid prices in the window.
+# Look-back: 756 + 70 (market-cap carry) + 1 (market cap lag) + 1 (score delay) = 828.
+
+_PR46_W = 756
+_PR46_MIN = 252
+_PR46_QS_EVERY = 5  # QS_252 is a slow measure: computed every 5 sessions, carried 4
+
+
+def _pr46_turnover(p, c: Ctx) -> np.ndarray:
+    def f():
+        mc = ops.delay(ops.ffill(np.asarray(c.fund("mcap"), dtype=np.float64), 70), 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = np.where(mc > 0, np.asarray(p.dv, dtype=np.float64) / mc, np.nan)
+        v = np.clip(v, 0.0, 0.5)
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(np.where(p.member, v, np.nan), axis=1)
+        v = np.where(np.isfinite(v), v, med[:, None])
+        v = np.where(np.isfinite(v), v, 0.0)
+        return np.where(np.isfinite(p.ret), v, 0.0)  # no bar: no trading that session
+
+    return c.get("r2pr46_to", f, double=True)
+
+
+def _pr46_ref_ratio(logp: np.ndarray, V: np.ndarray | None, w: int, min_n: int,
+                    block: int = 252) -> np.ndarray:  # fmt: skip
+    """RP_t / P_t at row t (rows <= t only), RP the weighted mean price over the last w rows.
+    ``V`` a turnover panel: weights V_s prod_{s<u<=t} (1 - V_u) (the turnover-decayed
+    holder cost basis); a pair (weights, False): those weights as they are (e.g. dollar
+    volume). Computed in row blocks with a local cumulative log survival, so that no row
+    before t - w + 1 is read and nothing overflows."""
+    if isinstance(V, tuple):
+        W_, decay = V
+    else:
+        W_, decay = V, True
+    T, N = logp.shape
+    out = np.full((T, N), np.nan)
+    lp = np.asarray(logp, dtype=np.float64)
+    W_ = np.asarray(W_, dtype=np.float64)
+    for b0 in range(0, T, block):
+        b1 = min(b0 + block, T)
+        a = max(b0 - w + 1, 0)
+        x = lp[a:b1]
+        okp = np.isfinite(x)
+        wt = np.where(okp & np.isfinite(W_[a:b1]), W_[a:b1], 0.0)
+        if decay:
+            ll = np.cumsum(np.log1p(-np.clip(W_[a:b1], 0.0, 0.5)), axis=0)
+            ref = ll[b0 - a]
+            with np.errstate(over="ignore", under="ignore"):
+                A = wt * np.exp(ref - ll)
+        else:
+            A = wt
+        with np.errstate(over="ignore", invalid="ignore"):
+            B = A * np.exp(np.where(okp, x, 0.0))
+        z = np.zeros((1, N))
+        cA = np.concatenate([z, np.cumsum(A, axis=0)])
+        cB = np.concatenate([z, np.cumsum(B, axis=0)])
+        cN = np.concatenate([z, np.cumsum(okp, axis=0, dtype=np.float64)])
+        rows = np.arange(b0, b1)
+        hi = rows - a + 1
+        lo = np.maximum(rows - w + 1, a) - a
+        sA, sB, n = cA[hi] - cA[lo], cB[hi] - cB[lo], cN[hi] - cN[lo]
+        with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+            rp = sB / sA / np.exp(lp[b0:b1])
+        ok = (n >= min_n) & (sA > 0) & np.isfinite(rp)
+        out[b0:b1] = np.where(ok, rp, np.nan)
+    return out
+
+
+def _pr46_cgo(p, c: Ctx, ref: str = "to") -> np.ndarray:
+    """CGO = 1 - RP / P at row s (rows <= s); delay it one session for a score. ``ref``:
+    "to" the turnover-weighted 756-session reference (the catalogue's), "vw" the
+    dollar-volume-weighted mean price over 252 sessions, "hi" the 252-session high ("hi126",
+    "hi504": over 126 or 504 sessions)."""
+
+    def f():
+        lp = np.asarray(p.logp, dtype=np.float64)
+        if ref == "to":
+            rr = _pr46_ref_ratio(lp, _pr46_turnover(p, c), _PR46_W, _PR46_MIN)
+        elif ref == "vw":
+            dv = np.where(np.isfinite(p.ret), np.asarray(p.dv, dtype=np.float64), 0.0)
+            rr = _pr46_ref_ratio(lp, (np.nan_to_num(dv), False), 252, 177)
+        else:  # "hi" / "hi<w>": the w-session high of the total-return index (w = 252)
+            w = int(ref[2:] or 252)
+            with np.errstate(invalid="ignore"):
+                rr = np.exp(ops.ts_max(lp, w, _mp(w)) - lp)
+        return 1.0 - rr
+
+    return c.get(f"r2pr46_cgo_{ref}", f)
+
+
+def _pr46_qs(p, c: Ctx, w: int = 252) -> np.ndarray:
+    """Quantile skewness of the residual return e over w sessions (PR41):
+    (Q90 + Q10 - 2 Q50) / (Q90 - Q10), at least 70% valid; computed every 5 rows from the
+    evaluation start and carried 4 rows (rows <= s only)."""
+
+    def f():
+        e = resid(p, c)
+        T, N = e.shape
+        out = np.full((T, N), np.nan, dtype=np.float32)
+        r0 = max(c.start_row - 2 * _PR46_QS_EVERY, w - 1)
+        need = _mp(w)
+        for t in range(r0, T, _PR46_QS_EVERY):
+            s = np.sort(np.asarray(e[t - w + 1 : t + 1], dtype=np.float64), axis=0)
+            n = np.isfinite(s).sum(axis=0)
+            qv = []
+            for q in (0.1, 0.5, 0.9):
+                pos = q * np.maximum(n - 1, 0)
+                lo = np.floor(pos).astype(np.int64)
+                hi = np.minimum(lo + 1, np.maximum(n - 1, 0))
+                fr = pos - lo
+                vlo = np.take_along_axis(s, lo[None, :], axis=0)[0]
+                vhi = np.take_along_axis(s, hi[None, :], axis=0)[0]
+                qv.append(vlo + fr * (vhi - vlo))
+            q10, q50, q90 = qv
+            with np.errstate(invalid="ignore", divide="ignore"):
+                v = (q90 + q10 - 2 * q50) / (q90 - q10)
+            out[t] = np.where((n >= need) & np.isfinite(v), v, np.nan)
+        return ops.ffill(out, _PR46_QS_EVERY - 1)
+
+    return c.get(f"r2pr46_qs{w}", f)
+
+
+def _pr46_xr(p, c: Ctx, key: str) -> np.ndarray:
+    """xr (rank in [-0.5, 0.5] among the universe of t) of a measure through t-1."""
+
+    def f():
+        if key == "smax":
+            x = _pr2_smax(p, c)
+        elif key == "qs":
+            x = _pr46_qs(p, c)
+        elif key == "iv":
+            x = _pr2_iv63(p, c)
+        elif key == "cgo_g21":  # the turnover-weighted CGO as of 21 sessions earlier
+            x = ops.delay(_pr46_cgo(p, c), 21)
+        elif key.startswith("cgo_"):
+            x = _pr46_cgo(p, c, key[4:])
+        elif key == "beta":
+            x = c.beta
+        elif key == "sig":
+            x = ops.ts_std(np.log1p(_r(p, c)), 252, _mp(252))
+        elif key == "ltail":  # minus the mean of the worst 5% (13 of 252) log returns
+            x = -ops.ts_topk_mean(np.log1p(_r(p, c)), 252, 13, largest=False)
+        else:
+            raise KeyError(key)
+        return c.rank(ops.delay(x, 1))
+
+    return c.get(f"r2pr46_xr_{key}", f)
+
+
+def _pr46_lot(p, c: Ctx, parts=("smax", "qs", "iv")) -> np.ndarray:
+    """Lot = mean of the xr of the chosen lottery measures (all must be known)."""
+    xs = [_pr46_xr(p, c, k) for k in parts]
+    return np.mean(xs, axis=0) if len(xs) > 1 else xs[0]
+
+
+def _pr46_demean(x: np.ndarray, c: Ctx) -> np.ndarray:
+    return ops.cs_demean(x, c.univ)
+
+
+def _pr46_score(p, c: Ctx, parts=("smax", "qs", "iv"), ref: str = "to",
+                side: str = "both") -> np.ndarray:  # fmt: skip
+    """Lot x G minus its cross-sectional mean; ``side`` "loss" uses min(G, 0), "gain"
+    max(G, 0)."""
+    lot = _pr46_lot(p, c, parts)
+    g = _pr46_xr(p, c, f"cgo_{ref}")
+    if side == "loss":
+        g = np.minimum(g, 0)
+    elif side == "gain":
+        g = np.maximum(g, 0)
+    return _pr46_demean(lot * g, c)
+
+
+def _pr46(name: str, desc: str, horizon: str = "1-3m", **kw):
+    return alpha(f"r2_pr46_lottery_x_cgo{name}", FAMILY, "PR46", desc, horizon=horizon, **kw)
+
+
+@_pr46("", "Lot x xr(CGO): lottery composite (SMAX, QS, iv63) times capital-gains overhang")
+def pr46_main(p, c):
+    return _pr46_score(p, c)
+
+
+@_pr46("__loss", "Lot x min(xr(CGO), 0): the lottery discount among losers only")
+def pr46_loss(p, c):
+    return _pr46_score(p, c, side="loss")
+
+
+@_pr46("__gain", "Lot x max(xr(CGO), 0): the gain side only (mirror of __loss)")
+def pr46_gain(p, c):
+    return _pr46_score(p, c, side="gain")
+
+
+@_pr46("__lotloss", "Minus Lot among names with CGO below the median (double sort)",
+       gated=True)  # fmt: skip
+def pr46_lotloss(p, c):
+    return ops.gate(-_pr46_lot(p, c), _pr46_xr(p, c, "cgo_to") < 0, hold=5)
+
+
+@_pr46("__lotgain", "Minus Lot among names with CGO above the median (double sort)",
+       gated=True)  # fmt: skip
+def pr46_lotgain(p, c):
+    return ops.gate(-_pr46_lot(p, c), _pr46_xr(p, c, "cgo_to") >= 0, hold=5)
+
+
+@_pr46("__beta", "xr(beta_252) x xr(CGO): the risk-return version (Wang, Yan & Yu)")
+def pr46_beta(p, c):
+    return _pr46_score(p, c, parts=("beta",))
+
+
+@_pr46("__sig", "xr(sigma_252) x xr(CGO): total volatility in place of Lot")
+def pr46_sig(p, c):
+    return _pr46_score(p, c, parts=("sig",))
+
+
+@_pr46("__ltail", "xr(minus the mean worst 5% of 252 log returns) x xr(CGO): left tail")
+def pr46_ltail(p, c):
+    return _pr46_score(p, c, parts=("ltail",))
+
+
+@_pr46("__hi252", "Lot x xr(gain against the 252-session high) as the reference")
+def pr46_hi252(p, c):
+    return _pr46_score(p, c, ref="hi")
+
+
+@_pr46("__vw252", "Lot x xr(gain against the dollar-volume-weighted 252-session price)")
+def pr46_vw252(p, c):
+    return _pr46_score(p, c, ref="vw")
+
+
+@_pr46("__smax", "xr(SMAX) x xr(CGO): the MAX component alone")
+def pr46_smax(p, c):
+    return _pr46_score(p, c, parts=("smax",))
+
+
+@_pr46("__qs", "xr(QS_252) x xr(CGO): the quantile-skewness component alone")
+def pr46_qs(p, c):
+    return _pr46_score(p, c, parts=("qs",))
+
+
+@_pr46("__iv", "xr(iv63) x xr(CGO): the residual-volatility component alone")
+def pr46_iv(p, c):
+    return _pr46_score(p, c, parts=("iv",))
+
+
+@_pr46("__half_s", "Lot x xr(CGO) in the less liquid half only", gated=True)
+def pr46_half_s(p, c):
+    small = ops.delay(c.liq_rank(63), 1) < 0
+    return ops.gate(_pr46_score(p, c), small, hold=5)
+
+
+@_pr46("__lot_ctrl", "Control: minus Lot (the lottery composite alone)")
+def pr46_lot_ctrl(p, c):
+    return -_pr46_lot(p, c)
+
+
+@_pr46("__cgo_ctrl", "Control: xr(CGO) alone (the capital-gains overhang)")
+def pr46_cgo_ctrl(p, c):
+    return _pr46_xr(p, c, "cgo_to")
+
+
+# PR46, second round: the first batch found the lottery discount about as large among
+# gainers as among losers (__lotloss / __lotgain), the main product weak at h0 and close to
+# CGO alone, and both Lot and the turnover-weighted CGO full of 1-month reversal; the
+# 252-session-high reference worked best. These test what that reference adds and strip
+# the reversal.
+
+
+def _pr46_lot_xrev(p, c: Ctx) -> np.ndarray:
+    """Lot after removing the 5- and 21-session returns (cross-sectional OLS)."""
+    return c.get("r2pr46_lot_xrev", lambda: _cs_resid(_pr46_lot(p, c), _pr2_rets(p, c), c.univ))
+
+
+@_pr46("__hi_ctrl", "Control: xr(gain against the 252-session high) alone")
+def pr46_hi_ctrl(p, c):
+    return _pr46_xr(p, c, "cgo_hi")
+
+
+@_pr46("__vw_ctrl", "Control: xr(gain against the dollar-volume-weighted 252-session price)")
+def pr46_vw_ctrl(p, c):
+    return _pr46_xr(p, c, "cgo_vw")
+
+
+@_pr46("__hi_loss", "Lot x min(xr(gain against the 252-session high), 0): far from the high")
+def pr46_hi_loss(p, c):
+    return _pr46_score(p, c, ref="hi", side="loss")
+
+
+@_pr46("__hi_gain", "Lot x max(xr(gain against the 252-session high), 0): near the high")
+def pr46_hi_gain(p, c):
+    return _pr46_score(p, c, ref="hi", side="gain")
+
+
+@_pr46("__hi_xrev", "As __hi252, after removing the 5- and 21-session returns")
+def pr46_hi_xrev(p, c):
+    return _cs_resid(_pr46_score(p, c, ref="hi"), _pr2_rets(p, c), c.univ)
+
+
+@_pr46("__hi126", "Lot x xr(gain against the 126-session high) (plateau)")
+def pr46_hi126(p, c):
+    return _pr46_score(p, c, ref="hi126")
+
+
+@_pr46("__hi504", "Lot x xr(gain against the 504-session high) (plateau)")
+def pr46_hi504(p, c):
+    return _pr46_score(p, c, ref="hi504")
+
+
+@_pr46("__xrev", "Lot x xr(CGO), after removing the 5- and 21-session returns")
+def pr46_xrev(p, c):
+    return _cs_resid(_pr46_score(p, c), _pr2_rets(p, c), c.univ)
+
+
+@_pr46("__lotx_loss", "Minus (Lot ⟂ 5- and 21-session returns) among CGO below the median",
+       gated=True)  # fmt: skip
+def pr46_lotx_loss(p, c):
+    return ops.gate(-_pr46_lot_xrev(p, c), _pr46_xr(p, c, "cgo_to") < 0, hold=5)
+
+
+@_pr46("__lotx_gain", "Minus (Lot ⟂ 5- and 21-session returns) among CGO above the median",
+       gated=True)  # fmt: skip
+def pr46_lotx_gain(p, c):
+    return ops.gate(-_pr46_lot_xrev(p, c), _pr46_xr(p, c, "cgo_to") >= 0, hold=5)
+
+
+@_pr46("__lotloss_hi", "Minus Lot among names in the far-from-high half (252-session high)",
+       gated=True)  # fmt: skip
+def pr46_lotloss_hi(p, c):
+    return ops.gate(-_pr46_lot(p, c), _pr46_xr(p, c, "cgo_hi") < 0, hold=5)
+
+
+@_pr46("__lotgain_hi", "Minus Lot among names in the near-the-high half (252-session high)",
+       gated=True)  # fmt: skip
+def pr46_lotgain_hi(p, c):
+    return ops.gate(-_pr46_lot(p, c), _pr46_xr(p, c, "cgo_hi") >= 0, hold=5)
+
+
+@_pr46("__hi_lowpx", "As __hi252 among names priced below the universe median (retail)",
+       gated=True)  # fmt: skip
+def pr46_hi_lowpx(p, c):
+    low = c.rank(ops.delay(np.asarray(p.close, dtype=np.float32), 1)) < 0
+    return ops.gate(_pr46_score(p, c, ref="hi"), low, hold=5)
+
+
+@_pr46("__g21", "Lot x xr(CGO as of 21 sessions earlier): the overhang without the last month")
+def pr46_g21(p, c):
+    lot = _pr46_lot(p, c)
+    g = c.rank(ops.delay(_pr46_cgo(p, c), 22))
+    return _pr46_demean(lot * g, c)
+
+
+@_pr46("__hi_qsiv", "xr(QS) and xr(iv63) mean (no SMAX) x xr(gain against the 252-session high)")
+def pr46_hi_qsiv(p, c):
+    return _pr46_score(p, c, parts=("qs", "iv"), ref="hi")
+
+
+# PR46, third round: against the 252-session high the asymmetry the thesis predicts shows
+# (__lotloss_hi 0.89 against __lotgain_hi 0.51), and the turnover-weighted CGO works once
+# its last month is skipped (__g21). These check the loss-side form's plateau and reversal
+# content, and the double sort on the skip-month CGO.
+
+
+@_pr46("__hi126_loss", "Lot x min(xr(gain against the 126-session high), 0) (plateau)")
+def pr46_hi126_loss(p, c):
+    return _pr46_score(p, c, ref="hi126", side="loss")
+
+
+@_pr46("__hi504_loss", "Lot x min(xr(gain against the 504-session high), 0) (plateau)")
+def pr46_hi504_loss(p, c):
+    return _pr46_score(p, c, ref="hi504", side="loss")
+
+
+@_pr46("__hi_loss_xrev", "As __hi_loss, after removing the 5- and 21-session returns")
+def pr46_hi_loss_xrev(p, c):
+    return _cs_resid(_pr46_score(p, c, ref="hi", side="loss"), _pr2_rets(p, c), c.univ)
+
+
+@_pr46("__g21_loss", "Lot x min(xr(CGO as of 21 sessions earlier), 0): losers only")
+def pr46_g21_loss(p, c):
+    return _pr46_score(p, c, ref="g21", side="loss")
+
+
+@_pr46("__lotloss_g21", "Minus Lot among CGO (21 sessions earlier) below the median",
+       gated=True)  # fmt: skip
+def pr46_lotloss_g21(p, c):
+    return ops.gate(-_pr46_lot(p, c), _pr46_xr(p, c, "cgo_g21") < 0, hold=5)
+
+
+@_pr46("__lotgain_g21", "Minus Lot among CGO (21 sessions earlier) above the median",
+       gated=True)  # fmt: skip
+def pr46_lotgain_g21(p, c):
+    return ops.gate(-_pr46_lot(p, c), _pr46_xr(p, c, "cgo_g21") >= 0, hold=5)
