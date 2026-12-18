@@ -105,7 +105,8 @@ FILE_TAGS: dict[str, tuple[str, ...]] = {
     # round 2: one module per catalogue (docs/alpha_research/implementation.md)
     "r2/px_momentum.py": ("px",), "r2/px_risk.py": ("px", "fu"), "r2/px_short.py": ("px", "in"),
     "r2/px_stat_arb.py": ("px", "in"), "r2/links_comovement.py": ("lk", "px"),
-    "r2/fu_levels.py": ("fu",), "r2/fu_changes.py": ("fu",),
+    "r2/fu_levels.py": ("fu",), "r2/fu_changes.py": ("fu",), "r2/fu_structure.py": ("fu",),
+    "r2/earnings.py": ("ea", "fl"), "r2/filings_events.py": ("fl",),
     "dx/px_round3.py": ("in",), "dx/px_vol.py": ("px",), "dx/tx_llm.py": ("fl", "ll"),
 }  # fmt: skip
 
