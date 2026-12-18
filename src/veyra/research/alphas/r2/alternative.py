@@ -1532,3 +1532,846 @@ def al32_ls_strict(p, c):
        horizon="3-12m")  # fmt: skip
 def al32_ls_h126_noalias(p, c):
     return _al32(p, c, h=126, strict="noalias", elig="late")
+
+
+# =========================================================================== AL48
+# AL48 ``pat_grant_window_return``: the market's verdict on grant days. A patent grant is public
+# at 00:01 ET on its grant Tuesday; the idiosyncratic return of that day and the next two is the
+# market's reading of what was granted, small, drowned by other news and followed up slowly.
+# Summed over half a year of grant weeks it measures how the company's new rights were received
+# (catalogue section F; it rebuilds the information in the KPSS value from our own returns, for
+# every company). Report: docs/alpha_research/reports/alternative/AL48.md.
+#
+# Data: ``patents/weekly.parquet`` (security x grant week, ``patents`` > 0, known by 2023-12-31;
+# ``known`` is the grant-date session, the next session when the Tuesday is a holiday). Per
+# company (lines sharing a CIK) the batch size of a week is the largest count over its lines (a
+# patent mapped to two lines of one company counts once). ``__strict`` rebuilds the weeks from
+# ``patent_firms`` with exact name matches only (catalogue D7: no alias, no KPSS permno bridge).
+#
+# Construction (catalogue): grant row g; ``r_g`` = (ar[g] + ar[g+1] + ar[g+2]) / (sqrt 3 *
+# sigma63[g]), clipped to +-4, with AL1's industry-adjusted ``ar`` and sigma63[g] the standard
+# deviation of ar over g-63 .. g-1; usable from row g+3 (full bars through t-1, decision 1).
+# ``G`` = sum of r_g over the grant weeks with g+3 <= t in the trailing 26 weeks (g+3 in rows
+# t-125 .. t, so g in t-128 .. t-3), over sqrt(number of such weeks). Recomputed every session
+# (the catalogue's SLOW(G, E, W) weekly carry is smoothing, ``__slow``; decision 14). E =
+# ``E_pat``: at least 5 patents known in the trailing 756 sessions (3 years), company level;
+# names in E without a grant week in the window score 0, names outside E are NaN; sessions with
+# fewer than 30 names in E have no score (NaN).
+# Placebo (``__placebo*``): the same sum over the company's non-grant Tuesdays (grant sessions,
+# i.e. sessions on which some company on the panel has a grant, without a grant of the company).
+# Controls: ``__ctrl_mom6`` (6-month momentum, 12-1 style: log return over rows t-126 .. t-22)
+# and ``__ctrl_mom6z`` (sum of ar over the rows G's windows span, t-128 .. t-1, over sqrt 128 *
+# sigma63: the dense, every-day version of G), both on E_pat.
+# Look-back: grant weeks to t-128, sigma63 63 more (t-191), E_pat 756 sessions, the batch-size
+# median of ``__big`` 756 sessions before g (t-884), ``__w52`` grant rows to t-254 (sigma to
+# t-317): no score reads past 1,008 sessions.
+
+PAT_L = 126  # the catalogue's 26 weeks, in sessions of g + 3
+PAT_E = 756  # E_pat: patents known in the trailing 3 years
+PAT_MED = 756  # __big: the company's grant weeks of the previous 3 years set its median batch
+
+
+@lru_cache(maxsize=2)
+def _pat_rows(strict: bool = False) -> pl.DataFrame:
+    """Mapped grant weeks known by 2023-12-31: ``security_id``, ``known``, ``patents`` (distinct
+    patents granted that week). ``strict``: from ``patent_firms`` with exact name matches only
+    (catalogue D7: the KPSS permno bridge and the alias table dropped)."""
+    if strict:
+        return (
+            pl.scan_parquet(ALT / "patents" / "patent_firms.parquet")
+            .filter(
+                pl.col("map_method") == "exact",
+                pl.col("known") <= LAST_KNOWN,
+                pl.col("security_id").is_not_null(),
+            )
+            .group_by("security_id", "known")
+            .agg(pl.col("patent_id").n_unique().cast(pl.Float64).alias("patents"))
+            .collect()
+        )
+    w = pl.read_parquet(
+        ALT / "patents" / "weekly.parquet", columns=["security_id", "known", "patents"]
+    )
+    return w.filter(
+        pl.col("known") <= LAST_KNOWN, pl.col("patents") > 0, pl.col("security_id").is_not_null()
+    ).with_columns(pl.col("patents").cast(pl.Float64))
+
+
+def _co_max(p, x: np.ndarray) -> np.ndarray:
+    """``x`` (T, N) with each column replaced by the maximum over its company's columns."""
+    for g in _multi(p):
+        x[:, g] = x[:, g].max(axis=1, keepdims=True)
+    return x
+
+
+def _grants(p, c: Ctx, strict: bool = False) -> np.ndarray:
+    """(T, N) float32: the company's patents granted on the session (row of ``known``), the
+    largest count over its lines; 0 without a grant."""
+
+    def f():
+        r = _pat_rows(strict)
+        col, k = _rows_cols(p, r["security_id"].to_list(), r["known"].to_numpy())
+        ok = (col >= 0) & (k < p.T)
+        out = np.zeros((p.T, p.N), dtype=np.float64)
+        np.add.at(out, (k[ok], col[ok]), r["patents"].to_numpy()[ok])
+        return _co_max(p, out).astype(np.float32)
+
+    return c.get(f"al48_gr{'_strict' if strict else ''}", f)
+
+
+def _tues(p, c: Ctx) -> np.ndarray:
+    """(T,) bool: grant sessions (some company on the panel has a grant that session)."""
+    return c.get("al48_tues", lambda: (_grants(p, c) > 0).any(axis=1))
+
+
+def _wsum(x: np.ndarray, lo: int, hi: int) -> np.ndarray:
+    """(T, N) float64: row t holds the sum of ``x`` (NaN as 0) over rows t-hi .. t-lo."""
+    T = x.shape[0]
+    cs = np.zeros((T + 1,) + x.shape[1:], dtype=np.float64)
+    np.cumsum(np.nan_to_num(x, nan=0.0), axis=0, dtype=np.float64, out=cs[1:])
+    t = np.arange(T)
+    return cs[np.clip(t - lo + 1, 0, T)] - cs[np.clip(t - hi, 0, T)]
+
+
+def _react3(p, c: Ctx) -> np.ndarray:
+    """Row t: r_g of the window that ended at the close of t-1, g = t-3: (ar[g] + ar[g+1] +
+    ar[g+2]) / (sqrt 3 * sigma63[g]) clipped to +-4, sigma63[g] = std of ar over g-63 .. g-1
+    (AL1's ``_sig`` at g-1). NaN where a return or sigma is missing."""
+
+    def f():
+        ar = np.asarray(_ar(p, c), dtype=np.float64)
+        sig = np.asarray(_sig(p, c), dtype=np.float64)
+        out = np.full((p.T, p.N), np.nan, dtype=np.float64)
+        g = np.arange(1, p.T - 3)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            s3 = ar[g] + ar[g + 1] + ar[g + 2]
+            out[g + 3] = np.clip(s3 / (np.sqrt(3.0) * sig[g - 1]), -4.0, 4.0)
+        return out.astype(np.float32)
+
+    return c.get("al48_r3", f)
+
+
+def _quiet(p, c: Ctx, thr: float = 1.0) -> np.ndarray:
+    """Row t: the window g .. g+2 (g = t-3) was quiet, mean dollar volume at or below ``thr``
+    times the mean of g-63 .. g-1 (``thr`` 1: the catalogue's mean avol <= 0, on the window's
+    mean)."""
+
+    def f():
+        dv = np.asarray(p.dv, dtype=np.float64)
+        m3 = ops.delay(ops.ts_mean(dv, 3, min_periods=3), 1)
+        base = ops.delay(np.asarray(c.dv_mean(63), dtype=np.float64), 4)
+        with np.errstate(invalid="ignore"):
+            return (m3 <= thr * base).astype(np.float32)
+
+    return c.get("al48_quiet" if thr == 1.0 else f"al48_quiet{thr:g}", f) > 0
+
+
+def _bigweek(p, c: Ctx) -> np.ndarray:
+    """(T, N) bool on grant rows: the week's batch is at least the median batch of the
+    company's grant weeks in the previous ``PAT_MED`` sessions (kept when it has fewer than 3)."""
+
+    def f():
+        gr = _grants(p, c)
+        out = np.zeros(gr.shape, dtype=np.float32)
+        for j in np.nonzero((gr > 0).any(axis=0))[0]:
+            k = np.nonzero(gr[:, j] > 0)[0]
+            v = gr[k, j]
+            lo = np.searchsorted(k, k - PAT_MED, "left")
+            for i in range(len(k)):
+                prior = v[lo[i] : i]
+                out[k[i], j] = 1.0 if len(prior) < 3 or v[i] >= np.median(prior) else 0.0
+        return out
+
+    return c.get("al48_big", f) > 0
+
+
+def _epat(p, c: Ctx, which: str = "pat", strict: bool = False) -> np.ndarray:
+    """Eligible set: ``pat`` E_pat (at least 5 patents known in the trailing 756 sessions,
+    company level); ``univ`` the universe; ``small`` / ``large`` E_pat names in the lower / upper
+    half of the universe by 63-session dollar volume at t-1; ``rare`` / ``often`` E_pat names
+    with at most / more than 26 grant weeks known in the trailing 252 sessions."""
+    if which == "univ":
+        return c.univ
+    key = f"al48_epat{'_strict' if strict else ''}"
+    e = c.get(key, lambda: (_wsum(_grants(p, c, strict), 0, PAT_E - 1) >= 5).astype(np.float32))
+    e = (e > 0) & c.univ
+    if which == "pat":
+        return e
+    if which.startswith("rare") or which == "often":  # "rare<k>": at most k grant weeks
+        nw = c.get(
+            f"al48_nw252{'_strict' if strict else ''}",
+            lambda: _wsum(_grants(p, c, strict) > 0, 0, 251).astype(np.float32),
+        )
+        k = int(which[4:] or 26) if which.startswith("rare") else 26
+        return e & ((nw <= k) if which.startswith("rare") else (nw > k))
+    lq = ops.delay(c.liq_rank(63), 1)
+    with np.errstate(invalid="ignore"):
+        return e & ((lq < 0) if which == "small" else (lq >= 0))
+
+
+def _al48(p, c: Ctx, L: int = PAT_L, skip: int = 0, form: str = "sum", sel: str | None = None,
+          plac: bool = False, zero: bool = True, elig: str = "pat", freq: str = "D",
+          strict: bool = False, qthr: float = 1.0) -> np.ndarray:  # fmt: skip
+    """AL48 score (see the block comment). Grant weeks with g+3 in rows t-L+1 .. t-skip.
+    ``qthr``: a window is quiet at or below ``qthr`` times its 63-session mean dollar volume.
+    ``form``: ``sum`` G = sum r_g / sqrt(n) (the catalogue); ``pos`` sum max(r_g, 0) / sqrt(n);
+    ``mean`` sum r_g / n; ``diff`` the two-sample statistic of grant weeks against the company's
+    non-grant Tuesdays, (mean_g - mean_p) / sqrt(1/n_g + 1/n_p); ``count`` n (how many grant
+    weeks, no return); ``posmean`` sum max(r_g, 0) / n; ``posdm`` sum (max(r_g, 0) - 1 /
+    sqrt(2 pi)) / sqrt(n) (the positive part less its no-news mean). ``sel``: ``big`` weeks with
+    at least the company's median batch; ``quiet`` quiet grant windows only (and quiet non-grant
+    Tuesdays for the placebo); ``quiet2`` quiet windows on both sides of ``diff``; ``loud2``
+    the other windows (above the threshold) on both sides. ``plac``: the
+    placebo, the company's non-grant Tuesdays in place of its grant weeks. ``zero``: names in E
+    without a week in the window score 0 (else NaN). ``freq`` ``W``: recomputed on the first
+    session of each week and carried (the catalogue's SLOW)."""
+    gd = ops.delay(_grants(p, c, strict), 3)  # batch of row t-3
+    k3 = _react3(p, c)
+    ok = np.isfinite(k3)
+    tue = ops.delay(_tues(p, c).astype(np.float32)[:, None], 3) > 0
+    with np.errstate(invalid="ignore"):
+        grant = gd > 0
+    if sel == "big":
+        grant &= ops.delay(_bigweek(p, c).astype(np.float32), 3) > 0
+    elif sel in ("quiet", "quiet2"):
+        grant &= _quiet(p, c, qthr)
+    elif sel == "loud2":
+        grant &= ~_quiet(p, c, qthr)
+    nong = ok & tue & ~(gd > 0)
+    if sel == "quiet2" or (plac and sel == "quiet"):  # quiet non-grant Tuesdays too
+        nong &= _quiet(p, c, qthr)
+    elif sel == "loud2":
+        nong &= ~_quiet(p, c, qthr)
+    ev = nong if plac else ok & grant
+    v = np.where(ev, k3, 0.0)
+    if form in ("pos", "posmean"):
+        v = np.maximum(v, 0.0)
+    elif form == "posdm":  # centred: E max(Z, 0) = 1 / sqrt(2 pi) for a standard normal r_g
+        v = np.where(ev, np.maximum(k3, 0.0) - 1.0 / np.sqrt(2.0 * np.pi), 0.0)
+    s, n = _wsum(v, skip, L - 1), _wsum(ev, skip, L - 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if form == "count":
+            x, have = n, n > 0
+        elif form == "diff":
+            sp, n_p = _wsum(np.where(nong, k3, 0.0), skip, L - 1), _wsum(nong, skip, L - 1)
+            x = (s / n - sp / n_p) / np.sqrt(1.0 / n + 1.0 / n_p)
+            have = (n > 0) & (n_p > 0)
+        else:
+            x = s / n if form in ("mean", "posmean") else s / np.sqrt(n)
+            have = n > 0
+    x = np.where(have, x, 0.0 if zero else np.nan)
+    e = _epat(p, c, elig, strict)
+    x = np.where(e, x, np.nan)
+    x[e.sum(axis=1) < MIN_E] = np.nan
+    if freq == "W":
+        rows = _months(p, "W")
+        pos = np.searchsorted(rows, np.arange(p.T), "right") - 1
+        x = np.where(c.univ & (pos[:, None] >= 0), x[rows[np.clip(pos, 0, None)]], np.nan)
+    return x.astype(np.float32)
+
+
+def _al48_ctrl(p, c: Ctx, which: str = "mom6") -> np.ndarray:
+    """Controls on E_pat: ``mom6`` log return over rows t-126 .. t-22 (6-month momentum, 12-1
+    style); ``mom6z`` sum of ar over rows t-128 .. t-1 / (sqrt 128 * sigma63 of t-1)."""
+    if which == "mom6":
+        x = ops.delay(ops.ts_sum(c.lr, 105, min_periods=80), 22).astype(np.float64)
+    else:
+        sig = ops.delay(np.asarray(_sig(p, c), dtype=np.float64), 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            x = _wsum(_ar(p, c), 1, 128) / (np.sqrt(128.0) * sig)
+    e = _epat(p, c)
+    x = np.where(e & np.isfinite(x), x, np.nan)
+    x[e.sum(axis=1) < MIN_E] = np.nan
+    return x.astype(np.float32)
+
+
+_N48 = "r2_al48_pat_grant_window_return"
+_D48 = (
+    "AL48: market verdict on grant days, r_g = 3-day industry-adjusted return from the grant "
+    "Tuesday / (sqrt 3 * sigma63), clipped +-4, usable from g+3; E_pat (5+ patents in 3 years); "
+    "names in E without a grant week score 0"
+)
+_P48 = "; PLACEBO: the company's non-grant Tuesdays in place of its grant weeks"
+
+
+@alpha(_N48, FAMILY, "AL48", _D48 + "; G = sum r_g over the trailing 26 weeks / sqrt(weeks), "
+       "recomputed daily (catalogue main, unsmoothed)", horizon="1-3m")  # fmt: skip
+def al48_main(p, c):
+    return _al48(p, c)
+
+
+@alpha(f"{_N48}__placebo", FAMILY, "AL48", _D48 + "; G over 26 weeks" + _P48, horizon="1-3m")
+def al48_placebo(p, c):
+    return _al48(p, c, plac=True)
+
+
+@alpha(f"{_N48}__slow", FAMILY, "AL48", _D48 + "; G over 26 weeks recomputed on the first "
+       "session of each week and carried (the catalogue's SLOW(G, E, W))", horizon="1-3m")  # fmt: skip
+def al48_slow(p, c):
+    return _al48(p, c, freq="W")
+
+
+@alpha(f"{_N48}__ctrl_mom6", FAMILY, "AL48", "AL48 control: 6-month momentum, 12-1 style (log "
+       "return over rows t-126 .. t-22), on E_pat", horizon="1-3m")  # fmt: skip
+def al48_ctrl_mom6(p, c):
+    return _al48_ctrl(p, c, "mom6")
+
+
+@alpha(f"{_N48}__ctrl_mom6z", FAMILY, "AL48", "AL48 control: the dense version of G, sum of "
+       "industry-adjusted returns over rows t-128 .. t-1 / (sqrt 128 * sigma63), on E_pat",
+       horizon="1-3m")  # fmt: skip
+def al48_ctrl_mom6z(p, c):
+    return _al48_ctrl(p, c, "mom6z")
+
+
+@alpha(f"{_N48}__pos", FAMILY, "AL48", _D48 + "; positive parts only, sum max(r_g, 0) / "
+       "sqrt(weeks) over 26 weeks (the KPSS shape, variant b)", horizon="1-3m")  # fmt: skip
+def al48_pos(p, c):
+    return _al48(p, c, form="pos")
+
+
+@alpha(f"{_N48}__placebo_pos", FAMILY, "AL48", _D48 + "; positive parts only over 26 weeks" + _P48,
+       horizon="1-3m")  # fmt: skip
+def al48_placebo_pos(p, c):
+    return _al48(p, c, form="pos", plac=True)
+
+
+@alpha(f"{_N48}__big", FAMILY, "AL48", _D48 + "; G over 26 weeks, weeks with at least the "
+       "company's median batch of the previous 756 sessions only (variant c)", horizon="1-3m")  # fmt: skip
+def al48_big(p, c):
+    return _al48(p, c, sel="big")
+
+
+@alpha(f"{_N48}__skip2", FAMILY, "AL48", _D48 + "; G over 26 weeks without the latest 2 weeks "
+       "(g+3 in rows t-125 .. t-10, variant d)", horizon="1-3m")  # fmt: skip
+def al48_skip2(p, c):
+    return _al48(p, c, skip=10)
+
+
+@alpha(f"{_N48}__placebo_skip2", FAMILY, "AL48", _D48 + "; G over 26 weeks without the latest 2 "
+       "weeks" + _P48, horizon="1-3m")  # fmt: skip
+def al48_placebo_skip2(p, c):
+    return _al48(p, c, skip=10, plac=True)
+
+
+@alpha(f"{_N48}__w13", FAMILY, "AL48", _D48 + "; G over 13 weeks (variant e)", horizon="1-3m")
+def al48_w13(p, c):
+    return _al48(p, c, L=63)
+
+
+@alpha(f"{_N48}__placebo_w13", FAMILY, "AL48", _D48 + "; G over 13 weeks" + _P48, horizon="1-3m")
+def al48_placebo_w13(p, c):
+    return _al48(p, c, L=63, plac=True)
+
+
+@alpha(f"{_N48}__w52", FAMILY, "AL48", _D48 + "; G over 52 weeks (variant e)", horizon="3-12m")
+def al48_w52(p, c):
+    return _al48(p, c, L=252)
+
+
+@alpha(f"{_N48}__placebo_w52", FAMILY, "AL48", _D48 + "; G over 52 weeks" + _P48, horizon="3-12m")
+def al48_placebo_w52(p, c):
+    return _al48(p, c, L=252, plac=True)
+
+
+@alpha(f"{_N48}__nz", FAMILY, "AL48", _D48.replace("score 0", "have no score") + "; G over 26 "
+       "weeks", horizon="1-3m")  # fmt: skip
+def al48_nz(p, c):
+    return _al48(p, c, zero=False)
+
+
+@alpha(f"{_N48}__mean", FAMILY, "AL48", _D48 + "; mean r_g over 26 weeks (not over sqrt(weeks): "
+       "frequent patentees not favoured)", horizon="1-3m")  # fmt: skip
+def al48_mean(p, c):
+    return _al48(p, c, form="mean")
+
+
+@alpha(f"{_N48}__diff", FAMILY, "AL48", _D48 + "; grant weeks against the company's own non-"
+       "grant Tuesdays over 26 weeks, (mean_g - mean_p) / sqrt(1/n_g + 1/n_p); 0 without both",
+       horizon="1-3m")  # fmt: skip
+def al48_diff(p, c):
+    return _al48(p, c, form="diff")
+
+
+@alpha(f"{_N48}__quiet", FAMILY, "AL48", _D48 + "; G over 26 weeks, quiet grant windows only "
+       "(mean dollar volume of g .. g+2 at or below the 63-session mean)", horizon="1-3m")  # fmt: skip
+def al48_quiet(p, c):
+    return _al48(p, c, sel="quiet")
+
+
+@alpha(f"{_N48}__small", FAMILY, "AL48", _D48 + "; G over 26 weeks; E_pat names in the lower "
+       "half of the universe by dollar volume only", horizon="1-3m")  # fmt: skip
+def al48_small(p, c):
+    return _al48(p, c, elig="small")
+
+
+@alpha(f"{_N48}__large", FAMILY, "AL48", _D48 + "; G over 26 weeks; E_pat names in the upper "
+       "half of the universe by dollar volume only", horizon="1-3m")  # fmt: skip
+def al48_large(p, c):
+    return _al48(p, c, elig="large")
+
+
+@alpha(f"{_N48}__univ", FAMILY, "AL48", _D48 + "; G over 26 weeks; the whole universe as the "
+       "zero-score control group", horizon="1-3m")  # fmt: skip
+def al48_univ(p, c):
+    return _al48(p, c, elig="univ")
+
+
+@alpha(f"{_N48}__strict", FAMILY, "AL48", _D48 + "; G over 26 weeks; grants matched by exact "
+       "name only (catalogue D7), E_pat from them", horizon="1-3m")  # fmt: skip
+def al48_strict(p, c):
+    return _al48(p, c, strict=True)
+
+
+# second batch (after the catalogue's variants and an event study on ex, diag.py): the 3-day
+# grant-window return is not followed up. Like any 3-day return it reverses over the next 1-3
+# months (pooled slope of the industry-adjusted return over the next 21 sessions on r_g: -8.8 bp
+# per unit), but half as much as on the company's non-grant Tuesdays (-16.1 bp); after the first
+# month neither drifts (sessions 21-126: +3.9 and +3.3 bp). G mixes this reversal into a 26-week
+# sum. Next: skip the reversal month (12-1 style), the short window where the grant part should
+# beat the non-grant part, and the grant window as a filter on 1-month reversal.
+
+
+def _gwin(p, c: Ctx) -> np.ndarray:
+    """(T, N) bool: the session is in a grant window of the company (a grant on it or on one of
+    the 2 sessions before)."""
+
+    def f():
+        g = (_grants(p, c) > 0).astype(np.float32)
+        return ((g + ops.delay(g, 1) + ops.delay(g, 2)) > 0).astype(np.float32)
+
+    return c.get("al48_gwin", f) > 0
+
+
+def _al48_rev(p, c: Ctx, which: str = "xg", w: int = 21) -> np.ndarray:
+    """1-month reversal on E_pat, -sum of ar over rows t-w .. t-1 / (sigma63 of t-1 * sqrt(days)):
+    ``all`` every session (the control); ``xg`` sessions outside the company's grant windows
+    only (grant-window moves are information, not noise); ``g`` grant-window sessions only,
+    with the catalogue's positive sign."""
+    ar = _ar(p, c)
+    fin = np.isfinite(ar)
+    if which == "all":
+        m = fin
+    else:
+        gw = _gwin(p, c)
+        m = fin & (gw if which == "g" else ~gw)
+    s = _wsum(np.where(m, ar, 0.0), 1, w)
+    n = _wsum(m, 1, w)
+    sig = ops.delay(np.asarray(_sig(p, c), dtype=np.float64), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x = s / (sig * np.sqrt(n))
+    x = np.where(n > 0, x, 0.0) * (1.0 if which == "g" else -1.0)
+    e = _epat(p, c)
+    x = np.where(e & np.isfinite(sig), x, np.nan)
+    x[e.sum(axis=1) < MIN_E] = np.nan
+    return x.astype(np.float32)
+
+
+@alpha(f"{_N48}__skip21", FAMILY, "AL48", _D48 + "; G over 26 weeks without the latest month "
+       "(g+3 in rows t-125 .. t-21, 12-1 style)", horizon="1-3m")  # fmt: skip
+def al48_skip21(p, c):
+    return _al48(p, c, skip=21)
+
+
+@alpha(f"{_N48}__placebo_skip21", FAMILY, "AL48", _D48 + "; G over 26 weeks without the latest "
+       "month" + _P48, horizon="1-3m")  # fmt: skip
+def al48_placebo_skip21(p, c):
+    return _al48(p, c, skip=21, plac=True)
+
+
+@alpha(f"{_N48}__w4", FAMILY, "AL48", _D48 + "; G over the latest 4 weeks (g+3 in rows t-20 .. "
+       "t), the catalogue's sign", horizon="weeks")  # fmt: skip
+def al48_w4(p, c):
+    return _al48(p, c, L=21)
+
+
+@alpha(f"{_N48}__placebo_w4", FAMILY, "AL48", _D48 + "; G over the latest 4 weeks" + _P48,
+       horizon="weeks")  # fmt: skip
+def al48_placebo_w4(p, c):
+    return _al48(p, c, L=21, plac=True)
+
+
+@alpha(f"{_N48}__diff_w4", FAMILY, "AL48", _D48 + "; grant weeks against the company's own "
+       "non-grant Tuesdays over the latest 4 weeks, (mean_g - mean_p) / sqrt(1/n_g + 1/n_p)",
+       horizon="weeks")  # fmt: skip
+def al48_diff_w4(p, c):
+    return _al48(p, c, L=21, form="diff")
+
+
+@alpha(f"{_N48}__diff_w13", FAMILY, "AL48", _D48 + "; grant weeks against the company's own "
+       "non-grant Tuesdays over 13 weeks, (mean_g - mean_p) / sqrt(1/n_g + 1/n_p)",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_w13(p, c):
+    return _al48(p, c, L=63, form="diff")
+
+
+@alpha(f"{_N48}__rev_xg", FAMILY, "AL48", "AL48 as a reversal filter: -sum of industry-adjusted "
+       "returns over the last 21 sessions outside the company's grant windows / (sigma63 * "
+       "sqrt(days)), on E_pat", horizon="weeks")  # fmt: skip
+def al48_rev_xg(p, c):
+    return _al48_rev(p, c, "xg")
+
+
+@alpha(f"{_N48}__rev_g", FAMILY, "AL48", "AL48: sum of industry-adjusted returns over the "
+       "last 21 sessions inside the company's grant windows / (sigma63 * sqrt(days)), positive "
+       "sign; 0 without one; on E_pat", horizon="weeks")  # fmt: skip
+def al48_rev_g(p, c):
+    return _al48_rev(p, c, "g")
+
+
+@alpha(f"{_N48}__ctrl_rev21", FAMILY, "AL48", "AL48 control: 1-month reversal, -sum of industry-"
+       "adjusted returns over the last 21 sessions / (sigma63 * sqrt(days)), on E_pat",
+       horizon="weeks")  # fmt: skip
+def al48_ctrl_rev21(p, c):
+    return _al48_rev(p, c, "all")
+
+
+# third batch: the positive-part form (b, the KPSS shape) is the only strong one (0.55 styled
+# at h0) and its placebo is as strongly negative (-0.36). sum max(r_g, 0) / sqrt(n) grows with
+# sqrt(n), so both may be the number of grant weeks, not the verdict: names with many grant
+# weeks score high on (b) and low on its placebo (few non-grant Tuesdays). Split the two.
+
+
+@alpha(f"{_N48}__ctrl_nweeks", FAMILY, "AL48", "AL48 control: the number of grant weeks in the "
+       "trailing 26 weeks (no return), on E_pat; 0 without one", horizon="1-3m")  # fmt: skip
+def al48_ctrl_nweeks(p, c):
+    return _al48(p, c, form="count")
+
+
+@alpha(f"{_N48}__posmean", FAMILY, "AL48", _D48 + "; mean of max(r_g, 0) over the grant weeks of "
+       "26 weeks (the positive part without the count)", horizon="1-3m")  # fmt: skip
+def al48_posmean(p, c):
+    return _al48(p, c, form="posmean")
+
+
+@alpha(f"{_N48}__placebo_posmean", FAMILY, "AL48", _D48 + "; mean of max(r_g, 0) over 26 weeks"
+       + _P48, horizon="1-3m")  # fmt: skip
+def al48_placebo_posmean(p, c):
+    return _al48(p, c, form="posmean", plac=True)
+
+
+@alpha(f"{_N48}__posdm", FAMILY, "AL48", _D48 + "; sum (max(r_g, 0) - 1 / sqrt(2 pi)) / "
+       "sqrt(weeks) over 26 weeks (the positive part less its no-news mean)", horizon="1-3m")  # fmt: skip
+def al48_posdm(p, c):
+    return _al48(p, c, form="posdm")
+
+
+@alpha(f"{_N48}__placebo_posdm", FAMILY, "AL48", _D48 + "; sum (max(r_g, 0) - 1 / sqrt(2 pi)) "
+       "/ sqrt(weeks) over 26 weeks" + _P48, horizon="1-3m")  # fmt: skip
+def al48_placebo_posdm(p, c):
+    return _al48(p, c, form="posdm", plac=True)
+
+
+@alpha(f"{_N48}__pos_nz", FAMILY, "AL48", _D48.replace("score 0", "have no score") + "; sum "
+       "max(r_g, 0) / sqrt(weeks) over 26 weeks", horizon="1-3m")  # fmt: skip
+def al48_pos_nz(p, c):
+    return _al48(p, c, form="pos", zero=False)
+
+
+# fourth batch: the count of grant weeks alone (``__ctrl_nweeks``, 0.96 styled at h0) carries
+# the positive-part form; the verdict without the count is weak (``__posmean`` 0.14, placebo
+# -0.14; ``__posdm`` -0.05). The grant-week return against the company's own non-grant
+# Tuesdays (``__diff``) is small but steady in both neutralisations (0.19 styled, 0.24 plain at
+# h0) and loads on neither momentum nor reversal. Its plateau and the catalogue's conditioners.
+
+
+@alpha(f"{_N48}__diff_w52", FAMILY, "AL48", _D48 + "; grant weeks against the company's own "
+       "non-grant Tuesdays over 52 weeks, (mean_g - mean_p) / sqrt(1/n_g + 1/n_p)",
+       horizon="3-12m")  # fmt: skip
+def al48_diff_w52(p, c):
+    return _al48(p, c, L=252, form="diff")
+
+
+@alpha(f"{_N48}__diff_skip21", FAMILY, "AL48", _D48 + "; grant weeks against the company's own "
+       "non-grant Tuesdays over 26 weeks without the latest month", horizon="1-3m")  # fmt: skip
+def al48_diff_skip21(p, c):
+    return _al48(p, c, skip=21, form="diff")
+
+
+@alpha(f"{_N48}__diff_small", FAMILY, "AL48", _D48 + "; grant weeks against non-grant Tuesdays "
+       "over 26 weeks; E_pat names in the lower half of the universe by dollar volume only",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_small(p, c):
+    return _al48(p, c, form="diff", elig="small")
+
+
+@alpha(f"{_N48}__diff_large", FAMILY, "AL48", _D48 + "; grant weeks against non-grant Tuesdays "
+       "over 26 weeks; E_pat names in the upper half of the universe by dollar volume only",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_large(p, c):
+    return _al48(p, c, form="diff", elig="large")
+
+
+@alpha(f"{_N48}__diff_quiet", FAMILY, "AL48", _D48 + "; quiet grant weeks (mean dollar volume of "
+       "g .. g+2 at or below the 63-session mean) against non-grant Tuesdays over 26 weeks",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_quiet(p, c):
+    return _al48(p, c, form="diff", sel="quiet")
+
+
+@alpha(f"{_N48}__diff_univ", FAMILY, "AL48", _D48 + "; grant weeks against non-grant Tuesdays "
+       "over 26 weeks; the whole universe as the zero-score control group", horizon="1-3m")  # fmt: skip
+def al48_diff_univ(p, c):
+    return _al48(p, c, form="diff", elig="univ")
+
+
+@alpha(f"{_N48}__diff_z", FAMILY, "AL48", _D48 + "; grant weeks against non-grant Tuesdays over "
+       "26 weeks, z-scored (the statistic's size, not only its order)", horizon="1-3m",
+       transform="z")  # fmt: skip
+def al48_diff_z(p, c):
+    return _al48(p, c, form="diff")
+
+
+@alpha(f"{_N48}__diff_nz", FAMILY, "AL48", _D48.replace("score 0", "have no score") + "; grant "
+       "weeks against non-grant Tuesdays over 26 weeks, names with both only", horizon="1-3m")  # fmt: skip
+def al48_diff_nz(p, c):
+    return _al48(p, c, form="diff", zero=False)
+
+
+# fifth batch: the grant-week statistic holds from 4 to 26 weeks (0.15-0.19 styled at h0) and
+# turns at 52 (-0.12); with the whole universe as the zero group it doubles (``__diff_univ``
+# 0.36 styled, 0.40 plain). A grant is news only where grants are rare (a company granted
+# every Tuesday has no non-grant days to compare): split E_pat by grant weeks a year.
+
+
+@alpha(f"{_N48}__rare", FAMILY, "AL48", _D48 + "; G over 26 weeks; E_pat names with at most 26 "
+       "grant weeks in the trailing 252 sessions only", horizon="1-3m")  # fmt: skip
+def al48_rare(p, c):
+    return _al48(p, c, elig="rare")
+
+
+@alpha(f"{_N48}__placebo_rare", FAMILY, "AL48", _D48 + "; G over 26 weeks; E_pat names with at "
+       "most 26 grant weeks in the trailing 252 sessions only" + _P48, horizon="1-3m")  # fmt: skip
+def al48_placebo_rare(p, c):
+    return _al48(p, c, elig="rare", plac=True)
+
+
+@alpha(f"{_N48}__diff_rare", FAMILY, "AL48", _D48 + "; grant weeks against non-grant Tuesdays "
+       "over 26 weeks; E_pat names with at most 26 grant weeks in the trailing 252 sessions only",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_rare(p, c):
+    return _al48(p, c, form="diff", elig="rare")
+
+
+@alpha(f"{_N48}__diff_often", FAMILY, "AL48", _D48 + "; grant weeks against non-grant Tuesdays "
+       "over 26 weeks; E_pat names with more than 26 grant weeks in the trailing 252 sessions "
+       "only", horizon="1-3m")  # fmt: skip
+def al48_diff_often(p, c):
+    return _al48(p, c, form="diff", elig="often")
+
+
+@alpha(f"{_N48}__diff_univ_w13", FAMILY, "AL48", _D48 + "; grant weeks against non-grant "
+       "Tuesdays over 13 weeks; the whole universe as the zero-score control group",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_univ_w13(p, c):
+    return _al48(p, c, L=63, form="diff", elig="univ")
+
+
+@alpha(f"{_N48}__diff_univ_w4", FAMILY, "AL48", _D48 + "; grant weeks against non-grant "
+       "Tuesdays over the latest 4 weeks; the whole universe as the zero-score control group",
+       horizon="weeks")  # fmt: skip
+def al48_diff_univ_w4(p, c):
+    return _al48(p, c, L=21, form="diff", elig="univ")
+
+
+@alpha(f"{_N48}__univ_w13", FAMILY, "AL48", _D48 + "; G over 13 weeks; the whole universe as "
+       "the zero-score control group", horizon="1-3m")  # fmt: skip
+def al48_univ_w13(p, c):
+    return _al48(p, c, L=63, elig="univ")
+
+
+@alpha(f"{_N48}__placebo_univ", FAMILY, "AL48", _D48 + "; G over 26 weeks; the whole universe "
+       "as the zero-score control group" + _P48, horizon="1-3m")  # fmt: skip
+def al48_placebo_univ(p, c):
+    return _al48(p, c, elig="univ", plac=True)
+
+
+# sixth batch: quiet grant windows (the catalogue's low-avol prediction) lift both readings
+# (``__quiet`` 0.23 styled at h0, ``__diff_quiet`` 0.23 / 0.32 plain). Quiet windows may
+# simply continue more than loud ones on any day, so the placebo is quiet non-grant Tuesdays,
+# and the fair statistic compares quiet with quiet.
+
+
+@alpha(f"{_N48}__placebo_quiet", FAMILY, "AL48", _D48 + "; G over 26 weeks, quiet windows only"
+       + _P48 + " (quiet ones)", horizon="1-3m")  # fmt: skip
+def al48_placebo_quiet(p, c):
+    return _al48(p, c, sel="quiet", plac=True)
+
+
+@alpha(f"{_N48}__diff_quiet2", FAMILY, "AL48", _D48 + "; quiet grant weeks against the "
+       "company's quiet non-grant Tuesdays over 26 weeks, (mean_g - mean_p) / sqrt(1/n_g + "
+       "1/n_p)", horizon="1-3m")  # fmt: skip
+def al48_diff_quiet2(p, c):
+    return _al48(p, c, form="diff", sel="quiet2")
+
+
+@alpha(f"{_N48}__diff_univ_quiet2", FAMILY, "AL48", _D48 + "; quiet grant weeks against the "
+       "company's quiet non-grant Tuesdays over 26 weeks; the whole universe as the zero-score "
+       "control group", horizon="1-3m")  # fmt: skip
+def al48_diff_univ_quiet2(p, c):
+    return _al48(p, c, form="diff", sel="quiet2", elig="univ")
+
+
+@alpha(f"{_N48}__quiet_w13", FAMILY, "AL48", _D48 + "; G over 13 weeks, quiet grant windows "
+       "only", horizon="1-3m")  # fmt: skip
+def al48_quiet_w13(p, c):
+    return _al48(p, c, L=63, sel="quiet")
+
+
+@alpha(f"{_N48}__placebo_quiet_w13", FAMILY, "AL48", _D48 + "; G over 13 weeks, quiet windows "
+       "only" + _P48 + " (quiet ones)", horizon="1-3m")  # fmt: skip
+def al48_placebo_quiet_w13(p, c):
+    return _al48(p, c, L=63, sel="quiet", plac=True)
+
+
+# seventh batch: the statistic lives where grants are rare (``__diff_rare`` 0.27 styled, 0.30
+# plain at h0; ``__diff_often`` -0.35): a company granted most Tuesdays has few non-grant
+# Tuesdays to compare with, and its grant days are not news. Plateau of the rare split: the
+# threshold (13 / 39 grant weeks a year) and the window (13 weeks).
+
+
+@alpha(f"{_N48}__diff_rare13", FAMILY, "AL48", _D48 + "; grant weeks against non-grant Tuesdays "
+       "over 26 weeks; E_pat names with at most 13 grant weeks in the trailing 252 sessions only",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_rare13(p, c):
+    return _al48(p, c, form="diff", elig="rare13")
+
+
+@alpha(f"{_N48}__diff_rare39", FAMILY, "AL48", _D48 + "; grant weeks against non-grant Tuesdays "
+       "over 26 weeks; E_pat names with at most 39 grant weeks in the trailing 252 sessions only",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_rare39(p, c):
+    return _al48(p, c, form="diff", elig="rare39")
+
+
+@alpha(f"{_N48}__diff_rare_w13", FAMILY, "AL48", _D48 + "; grant weeks against non-grant "
+       "Tuesdays over 13 weeks; E_pat names with at most 26 grant weeks in the trailing 252 "
+       "sessions only", horizon="1-3m")  # fmt: skip
+def al48_diff_rare_w13(p, c):
+    return _al48(p, c, L=63, form="diff", elig="rare")
+
+
+@alpha(f"{_N48}__diff_rare_w4", FAMILY, "AL48", _D48 + "; grant weeks against non-grant "
+       "Tuesdays over the latest 4 weeks; E_pat names with at most 26 grant weeks in the trailing "
+       "252 sessions only", horizon="weeks")  # fmt: skip
+def al48_diff_rare_w4(p, c):
+    return _al48(p, c, L=21, form="diff", elig="rare")
+
+
+@alpha(f"{_N48}__rare_w13", FAMILY, "AL48", _D48 + "; G over 13 weeks; E_pat names with at most "
+       "26 grant weeks in the trailing 252 sessions only", horizon="1-3m")  # fmt: skip
+def al48_rare_w13(p, c):
+    return _al48(p, c, L=63, elig="rare")
+
+
+@alpha(f"{_N48}__placebo_rare_w13", FAMILY, "AL48", _D48 + "; G over 13 weeks; E_pat names with "
+       "at most 26 grant weeks in the trailing 252 sessions only" + _P48, horizon="1-3m")  # fmt: skip
+def al48_placebo_rare_w13(p, c):
+    return _al48(p, c, L=63, elig="rare", plac=True)
+
+
+# eighth batch: comparing quiet with quiet is the change that matters (``__diff_quiet2`` 0.48
+# styled, 0.55 plain at h0, best at h0; residual 0.44): on a quiet window (no abnormal volume,
+# so little other news) the grant-week return holds while the company's quiet non-grant
+# Tuesdays revert (``__placebo_quiet`` -0.11, ``__quiet`` 0.23). Plateau: the window, the
+# quiet threshold, the rare-patentee split, the loud complement, and D7.
+
+
+@alpha(f"{_N48}__diff_quiet2_w13", FAMILY, "AL48", _D48 + "; quiet grant weeks against quiet "
+       "non-grant Tuesdays over 13 weeks", horizon="1-3m")  # fmt: skip
+def al48_diff_quiet2_w13(p, c):
+    return _al48(p, c, L=63, form="diff", sel="quiet2")
+
+
+@alpha(f"{_N48}__diff_quiet2_w4", FAMILY, "AL48", _D48 + "; quiet grant weeks against quiet "
+       "non-grant Tuesdays over the latest 4 weeks", horizon="weeks")  # fmt: skip
+def al48_diff_quiet2_w4(p, c):
+    return _al48(p, c, L=21, form="diff", sel="quiet2")
+
+
+@alpha(f"{_N48}__diff_quiet2_w52", FAMILY, "AL48", _D48 + "; quiet grant weeks against quiet "
+       "non-grant Tuesdays over 52 weeks", horizon="3-12m")  # fmt: skip
+def al48_diff_quiet2_w52(p, c):
+    return _al48(p, c, L=252, form="diff", sel="quiet2")
+
+
+@alpha(f"{_N48}__diff_quiet2_vol08", FAMILY, "AL48", _D48 + "; quiet (at most 0.8 times the mean "
+       "dollar volume) grant weeks against such non-grant Tuesdays over 26 weeks",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_quiet2_vol08(p, c):
+    return _al48(p, c, form="diff", sel="quiet2", qthr=0.8)
+
+
+@alpha(f"{_N48}__diff_quiet2_vol125", FAMILY, "AL48", _D48 + "; quiet (at most 1.25 times the mean "
+       "dollar volume) grant weeks against such non-grant Tuesdays over 26 weeks",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_quiet2_vol125(p, c):
+    return _al48(p, c, form="diff", sel="quiet2", qthr=1.25)
+
+
+@alpha(f"{_N48}__diff_loud2", FAMILY, "AL48", _D48 + "; complement: loud grant weeks (mean "
+       "dollar volume above the 63-session mean) against loud non-grant Tuesdays over 26 weeks",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_loud2(p, c):
+    return _al48(p, c, form="diff", sel="loud2")
+
+
+@alpha(f"{_N48}__diff_quiet2_rare", FAMILY, "AL48", _D48 + "; quiet grant weeks against quiet "
+       "non-grant Tuesdays over 26 weeks; E_pat names with at most 26 grant weeks in the "
+       "trailing 252 sessions only", horizon="1-3m")  # fmt: skip
+def al48_diff_quiet2_rare(p, c):
+    return _al48(p, c, form="diff", sel="quiet2", elig="rare")
+
+
+@alpha(f"{_N48}__diff_quiet2_strict", FAMILY, "AL48", _D48 + "; quiet grant weeks against quiet "
+       "non-grant Tuesdays over 26 weeks; grants matched by exact name only (catalogue D7)",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_quiet2_strict(p, c):
+    return _al48(p, c, form="diff", sel="quiet2", strict=True)
+
+
+# ninth batch: the quiet-with-quiet statistic peaks at the catalogue's 26 weeks (4 weeks 0.04,
+# 13 weeks 0.27, 26 weeks 0.48, 52 weeks 0.10 styled at h0), holds for a looser threshold
+# (1.25 times the mean volume: 0.45; 0.8: 0.13), is absent on loud windows (0.06), survives
+# exact name matches (D7: 0.48) and is strongest for companies with few grant weeks
+# (``__diff_quiet2_rare`` 0.61, 0.67 plain). Plateau of that combination.
+
+
+@alpha(f"{_N48}__diff_quiet2_rare13", FAMILY, "AL48", _D48 + "; quiet grant weeks against quiet "
+       "non-grant Tuesdays over 26 weeks; E_pat names with at most 13 grant weeks in the "
+       "trailing 252 sessions only", horizon="1-3m")  # fmt: skip
+def al48_diff_quiet2_rare13(p, c):
+    return _al48(p, c, form="diff", sel="quiet2", elig="rare13")
+
+
+@alpha(f"{_N48}__diff_quiet2_rare39", FAMILY, "AL48", _D48 + "; quiet grant weeks against quiet "
+       "non-grant Tuesdays over 26 weeks; E_pat names with at most 39 grant weeks in the "
+       "trailing 252 sessions only", horizon="1-3m")  # fmt: skip
+def al48_diff_quiet2_rare39(p, c):
+    return _al48(p, c, form="diff", sel="quiet2", elig="rare39")
+
+
+@alpha(f"{_N48}__diff_quiet2_rare_w13", FAMILY, "AL48", _D48 + "; quiet grant weeks against "
+       "quiet non-grant Tuesdays over 13 weeks; E_pat names with at most 26 grant weeks in the "
+       "trailing 252 sessions only", horizon="1-3m")  # fmt: skip
+def al48_diff_quiet2_rare_w13(p, c):
+    return _al48(p, c, L=63, form="diff", sel="quiet2", elig="rare")
+
+
+@alpha(f"{_N48}__diff_quiet2_rare_vol125", FAMILY, "AL48", _D48 + "; quiet (at most 1.25 times "
+       "the mean dollar volume) grant weeks against such non-grant Tuesdays over 26 weeks; E_pat "
+       "names with at most 26 grant weeks in the trailing 252 sessions only", horizon="1-3m")  # fmt: skip
+def al48_diff_quiet2_rare_vol125(p, c):
+    return _al48(p, c, form="diff", sel="quiet2", elig="rare", qthr=1.25)
+
+
+# tenth: the combination holds across the rarity threshold (13 / 26 / 39 grant weeks: 0.54 /
+# 0.61 / 0.51 styled at h0, all names 0.48) and the quiet threshold (1.25: 0.54); 13 weeks is
+# weaker (0.23). Main: ``__diff_quiet2_rare``. D7 on it before cf:
+
+
+@alpha(f"{_N48}__diff_quiet2_rare_strict", FAMILY, "AL48", _D48 + "; quiet grant weeks against "
+       "quiet non-grant Tuesdays over 26 weeks; E_pat names with at most 26 grant weeks in the "
+       "trailing 252 sessions only; grants matched by exact name only (catalogue D7)",
+       horizon="1-3m")  # fmt: skip
+def al48_diff_quiet2_rare_strict(p, c):
+    return _al48(p, c, form="diff", sel="quiet2", elig="rare", strict=True)
