@@ -6,14 +6,20 @@
   were ``reports/alphas/<alpha>.md``, whatever the window, so a later window overwrote them).
   Each alpha's prepared (ranked, neutralised) score is saved to ``data/research/scores/`` so
   combinations can be built without recomputing (``save_score`` / ``load_score``: only the
-  universe's names from the first warm-up row on, compressed). Each alpha is recorded as soon
-  as it is evaluated; one that fails is logged and skipped.
+  universe's names from the first warm-up row on, compressed, with a hash of the panel's
+  securities that ``load_score`` checks). Each alpha is recorded as soon as it is evaluated;
+  one that fails is logged and skipped.
+- Before evaluating, ``leak_gate`` runs the leak and look-back checks (``veyra.research.leak``)
+  on every alpha whose code has not passed them before (``leak_key``; passes are kept in
+  ``registry/leak_checks.parquet``) and holds back those that fail.
 - Shared arrays (fundamentals on the panel, style exposures, factor returns, cost model,
   forward rank indexes) are built once, by one process, before the workers start
   (``_prepare``), and workers take alphas in contiguous batches of ideas, dropping an idea's
   intermediates when its batch is done.
 - ``report(window)`` writes ``reports/alpha_library.md`` (``alpha_library_ex.md`` for the
-  exploration window ``ex``): every alpha side by side, deflated
+  exploration window ``ex``), from the evaluations on the current panel only
+  (``evaluate.summary``; ``all_panels=True`` adds older ones, marked): every alpha side by
+  side, deflated
   Sharpe against the number of trials, style attribution, P&L correlations, and equal-weight
   combinations (of P&L streams, and of the signals themselves so that trades net out).
 - Alphas are style-neutral by default (beta, volatility and size regressed out, see
@@ -38,9 +44,12 @@ shows 2022-2023 results is logged as a confirmation view (``veyra.research.views
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import logging
 import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -114,11 +123,18 @@ def variant(a: Alpha, v: str | None) -> Alpha:
 # --------------------------------------------------------------------------- stored scores
 
 
+def ids_hash(ids) -> str:
+    """Short hash of a panel's securities, in order: stored with each score (``save_score``)
+    so that ``load_score`` can refuse a score built on another panel."""
+    return hashlib.blake2b("|".join(ids).encode(), digest_size=8).hexdigest()
+
+
 def save_score(name: str, x: np.ndarray, ctx: Ctx, scores_dir=None) -> None:
     """Store a prepared score compactly: from ``ctx.start_row`` (the first row any window or
     the combiner reads) to the last row, only the universe's names (and any other finite
-    value), as float32, compressed. ``load_score`` gives it back. Replaces a full ``.npy``
-    of the same name written before 2026-12-17."""
+    value), as float32, compressed, with the hash of the panel's securities (``ids_hash``)
+    and the current panel's stamp (``evaluate.current_panel``). ``load_score`` gives it
+    back. Replaces a full ``.npy`` of the same name written before 2026-12-17."""
     d = SCORES_DIR if scores_dir is None else scores_dir
     d.mkdir(parents=True, exist_ok=True)
     r0 = ctx.start_row
@@ -128,15 +144,28 @@ def save_score(name: str, x: np.ndarray, ctx: Ctx, scores_dir=None) -> None:
     np.savez_compressed(
         tmp, start=np.int64(r0), shape=np.array(x.shape, dtype=np.int64),
         mask=np.packbits(keep, axis=1), values=xs[keep].astype(np.float32),
+        ids_hash=np.array(ids_hash(ctx.p.ids)), panel=np.array(evaluate.current_panel()),
     )  # fmt: skip
     os.replace(tmp, d / f"{name}.npz")
     (d / f"{name}.npy").unlink(missing_ok=True)
 
 
-def load_score(name: str, rows: slice | None = None, scores_dir=None) -> np.ndarray:
+class StaleScore(ValueError):
+    """A stored score built on another panel than the one asked for (``load_score``)."""
+
+
+def load_score(
+    name: str, rows: slice | None = None, scores_dir=None, ids=None,
+    shape: tuple[int, int] | None = None,
+) -> np.ndarray:  # fmt: skip
     """(rows, N) float32 prepared score of ``name`` (all rows by default), NaN where none is
     stored. Reads the compact ``.npz`` of ``save_score`` or a full ``.npy`` (the format before
-    2026-12-17, still written by ``exec1530``)."""
+    2026-12-17, still written by ``exec1530``).
+
+    ``ids`` (the panel's securities) and ``shape`` (its (T, N)) check that the score was built
+    on that panel: ``StaleScore`` when the stored shape differs, or when the stored ids hash
+    differs or is missing (scores saved before 2026-12-17 carry none; a ``.npy`` is checked
+    on its shape only). Re-evaluate the alpha to rebuild it."""
     d = SCORES_DIR if scores_dir is None else scores_dir
     path = d / f"{name}.npz"
     if not path.exists():
@@ -144,9 +173,21 @@ def load_score(name: str, rows: slice | None = None, scores_dir=None) -> np.ndar
         if not old.exists():
             raise FileNotFoundError(f"no stored score for {name} in {d}")
         a = np.load(old, mmap_mode="r")
+        if shape is not None and tuple(a.shape) != tuple(shape):
+            raise StaleScore(f"stored score {old} is {a.shape}, the panel {tuple(shape)}: "
+                             "built on another panel; re-run it")  # fmt: skip
         return np.array(a if rows is None else a[rows], dtype=np.float32)
     with np.load(path) as z:
         T, N = (int(v) for v in z["shape"])
+        if shape is not None and tuple(shape) != (T, N):
+            raise StaleScore(f"stored score {path} is {(T, N)}, the panel {tuple(shape)}: "
+                             f"built on another panel; re-evaluate {name}")  # fmt: skip
+        if ids is not None:
+            got = str(z["ids_hash"]) if "ids_hash" in z.files else None
+            if got != ids_hash(ids):
+                why = "has no ids stamp (saved before 2026-12-17)" if got is None else (
+                    "was built on other securities")  # fmt: skip
+                raise StaleScore(f"stored score {path} {why}: re-evaluate {name}")
         r0 = int(z["start"])
         lo, hi, _ = (rows or slice(0, T)).indices(T)
         out = np.full((max(hi - lo, 0), N), np.nan, dtype=np.float32)
@@ -266,29 +307,66 @@ def _prepare(names: list[str], window: str, v: str | None, two_way: bool | None)
     evaluate.warm(ctx, (window,), tuple(sorted(neutrals)))
 
 
+# bump to check every alpha again (e.g. after the leak harness gains a check)
+LEAK_CHECK_VERSION = 1
+
+
+def leak_checks_path() -> Path:
+    """``registry/leak_checks.parquet``: one row per alpha code that passed ``leak_gate``."""
+    return evaluate.REGISTRY_DIR / "leak_checks.parquet"
+
+
+def leak_key(a: Alpha) -> str:
+    """What ``leak.check_alpha`` reads of an alpha: its name (the same-day check depends on
+    its ``r2_`` prefix), the fingerprint of its function's code, closures and helpers
+    (``evaluate.fn_fingerprint``), and ``LEAK_CHECK_VERSION``. An edited alpha, or a helper
+    it calls, gets a new key and is checked again."""
+    blob = f"{LEAK_CHECK_VERSION}|{a.name}|{evaluate.fn_fingerprint(a.fn)}"
+    return hashlib.sha1(blob.encode()).hexdigest()[:16]
+
+
 def leak_gate(names: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
-    """Run ``leak.check_alpha`` on the names never evaluated before (not in the runs
-    registry) and hold back those that fail a check: (names to evaluate, [(name, reason)]).
-    An alpha the synthetic data cannot score ("untestable") or that raises there is evaluated
-    with a warning. Held-back alphas stay in the registry; fix them or set
-    ``VEYRA_SKIP_LEAK_CHECK=1`` to evaluate anyway (e.g. a known, documented exception)."""
+    """Run ``leak.check_alpha`` on the names whose code has not passed it before and hold
+    back those that fail a check: (names to evaluate, [(name, reason)]).
+
+    "Passed before" is keyed on the alpha's code (``leak_key``), not its name: an alpha edited
+    since, or evaluated before the gate existed, is checked. A pass (and an "untestable"
+    result) is recorded in ``leak_checks_path()`` so it is not repeated on every run. An
+    alpha the synthetic data cannot score ("untestable") or that raises there is evaluated
+    with a warning (a raise is not recorded: checked again next run). Held-back alphas stay
+    in the registry; fix them or set ``VEYRA_SKIP_LEAK_CHECK=1`` to evaluate anyway (e.g. a
+    known, documented exception)."""
     if os.environ.get("VEYRA_SKIP_LEAK_CHECK") == "1":
         return names, []
-    from veyra.research import leak
+    from veyra.research import leak, slots
 
+    path = leak_checks_path()
     seen: set[str] = set()
-    if evaluate.RUNS_PATH.exists():
-        seen = set(pl.read_parquet(evaluate.RUNS_PATH, columns=["alpha"])["alpha"].to_list())
-    keep, held = [], []
+    if path.exists():
+        seen = set(pl.read_parquet(path, columns=["key"])["key"].to_list())
+    keep, held, passed = [], [], []
     for n in names:
-        probs = [] if n in seen else leak.check_alpha(get(n))
+        a = get(n)
+        key = leak_key(a)
+        if key in seen:
+            keep.append(n)
+            continue
+        probs = leak.check_alpha(a)
         real = [m for m in probs if "untestable" not in m and "error:" not in m]
         if probs:
             log.warning("leak check %s: %s", n, "; ".join(probs))
         if real:
             held.append((n, "leak check: " + "; ".join(real)))
-        else:
-            keep.append(n)
+            continue
+        keep.append(n)
+        if not any("error:" in m for m in probs):
+            seen.add(key)
+            passed.append({"key": key, "alpha": n, "result": "; ".join(probs) or "pass"})
+    if passed:
+        now = datetime.now(UTC).isoformat(timespec="seconds")
+        rows = pl.DataFrame(passed).with_columns(pl.lit(now).alias("checked"))
+        with slots.registry_lock():
+            evaluate.append_rows(path, rows)
     return keep, held
 
 
@@ -309,6 +387,27 @@ def run(
     for n in names:
         get(n)
     names, leaking = leak_gate(names)
+    if not names:  # every alpha asked for was held back: nothing to prepare or evaluate
+        for n, err in leaking:
+            log.warning("not evaluated: %s (%s)", n, err)
+        log.warning("no alpha left to evaluate on %s: all %d held back", window, len(leaking))
+        return []
+    from veyra.research.alphas.ix import _ix_data
+
+    # The ix cache key hashes the trade parts' modification times. Frozen once for the whole
+    # run (workers inherit the environment), so a part rewritten while the run goes on
+    # cannot give two workers two keys.
+    frozen = os.environ.get(_ix_data.STAMP_ENV)
+    os.environ[_ix_data.STAMP_ENV] = frozen or _ix_data.input_stamp()
+    try:
+        return _run(names, leaking, window, workers, v, two_way)
+    finally:
+        if frozen is None:
+            os.environ.pop(_ix_data.STAMP_ENV, None)
+
+
+def _run(names, leaking, window, workers, v, two_way):
+    """``run`` once the leak gate has passed ``names`` (none of them empty)."""
     from veyra.research import slots
 
     # A worker holds its evaluation slot until it exits. A pool worker that sat idle with its
@@ -350,6 +449,18 @@ def run(
 
 
 # --------------------------------------------------------------------------- tear sheet
+
+
+def write_text_atomic(path, text: str) -> None:
+    """Write ``text`` to ``path`` through a temporary file renamed over it, so a process
+    killed mid-write leaves the old file whole."""
+    path = Path(path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _f(x, nd=2, pct=False) -> str:
@@ -480,7 +591,7 @@ def write_tearsheet(ev: evaluate.Evaluation) -> None:
         evaluate.trial_line(ev.window),
         "",
     ]
-    path.write_text("\n".join(L), encoding="utf-8")
+    write_text_atomic(path, "\n".join(L))
 
 
 def _hl(h) -> str:
@@ -654,7 +765,7 @@ def signal_combo(
     acc = np.zeros((p.T, p.N))
     n = np.zeros((p.T, p.N))
     for name in names:
-        x = load_score(name).astype(np.float64)
+        x = load_score(name, ids=p.ids, shape=(p.T, p.N)).astype(np.float64)
         z = ops.cs_zscore(x, ctx.univ)
         ok = np.isfinite(z)
         acc += np.where(ok, z, 0)
@@ -668,22 +779,30 @@ def signal_combo(
     return evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw)
 
 
-def report(window: str = "ex", v: str | None = None) -> str:
+def report(window: str = "ex", v: str | None = None, all_panels: bool = False) -> str:
     """Write the library report of ``window`` (``ex``, the default, or ``is``) and return its
-    path. The report of ``is`` shows 2022-2023: it is logged as a confirmation view."""
+    path. The report of ``is`` shows 2022-2023: it is logged as a confirmation view.
+
+    Only alphas evaluated on the current panel are reported (``evaluate.summary``); the
+    report says how many older evaluations it leaves out. ``all_panels=True`` reports those
+    too, marked "(old panel)": their P&L files may be on another panel's sessions."""
     if window not in ("ex", "is"):
         # the library report overwrites reports/alpha_library.md, selects combinations on
         # the window's IC and records new trials: none of that may happen out of sample,
         # nor on the confirmation window alone
         raise PermissionError("the library report is for the in-sample windows ex and is only")
-    all_summ = evaluate.summary(window)
+    every = evaluate.summary(window, all_panels=True)
+    all_summ = every if all_panels else evaluate.summary(window)
     if all_summ.is_empty():
-        raise FileNotFoundError("no evaluations yet: run `veyra alpha eval` first")
+        hint = " on the current panel" if not every.is_empty() else ""
+        raise FileNotFoundError(f"no evaluations{hint} yet: run `veyra alpha eval` first")
+    old = set(every.filter(pl.col("other_panel"))["alpha"]) if not every.is_empty() else set()
     sfx = suffix(v)
     # the daily-idea builds (dx_*, about 1,400 grid cells) have their own reports
     # (reports/daily_ideas/); this report covers the library proper
     wanted = {a + sfx for a in REGISTRY if not a.startswith("dx_")}
     summ = all_summ.filter(pl.col("alpha").is_in(list(wanted)))
+    old &= wanted
     if summ.is_empty():
         raise FileNotFoundError(f"no evaluations of the {v or 'default'} variants yet")
     names = summ.sort("family", "alpha")["alpha"].to_list()
@@ -758,12 +877,14 @@ def report(window: str = "ex", v: str | None = None) -> str:
         "(h gross), the headline the alphas are judged on; h, SR gross and SR net are at the "
         "half-life with the best net Sharpe.",
         "",
+        *_panel_note(old, set(names), all_panels),
         "| alpha | idea | **SR gross (best h)** | h gross | IC x100 | IC t | IC+ yrs | h | turnover | SR gross h0 | SR gross | SR net | SR lag1 | SR model | R² | SR resid | DSR |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows.iter_rows(named=True):
+        mark = " (old panel)" if all_panels and r["alpha"] in old else ""
         L.append(
-            f"| [{r['alpha']}](alphas/{window}/{r['alpha']}.md) | {r['idea']} | "
+            f"| [{r['alpha']}](alphas/{window}/{r['alpha']}.md){mark} | {r['idea']} | "
             f"**{_f(r.get('sharpe_gross_best'))}** | {_hl(r.get('halflife_gross'))} | "
             f"{r['ic_mean'] * 100:.2f} | "
             f"{_f(r['ic_t_nw'], 1)} | {_f(r['ic_pos_years'], 0, True)} | {r['halflife']:g} | "
@@ -880,9 +1001,20 @@ def report(window: str = "ex", v: str | None = None) -> str:
     ]
     out = report_path(window, v)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("\n".join(L), encoding="utf-8")
+    write_text_atomic(out, "\n".join(L))
     views.log_view("library.report", out.name, window, net["date"].min(), net["date"].max())
     return str(out)
+
+
+def _panel_note(old: set[str], shown: set[str], all_panels: bool) -> list[str]:
+    """Report lines on evaluations from another panel (``evaluate.current_panel``)."""
+    if all_panels:
+        n = len(old & shown)
+        return [f"{n} alphas below were last evaluated on another panel (before a data "
+                "rebuild), marked (old panel): re-evaluate them.", ""] if n else []  # fmt: skip
+    n = len(old - shown)
+    return [f"{n} alphas evaluated only on another panel (before a data rebuild) are left out "
+            "(`report(all_panels=True)` shows them).", ""] if n else []  # fmt: skip
 
 
 def report_path(window: str = "ex", v: str | None = None):

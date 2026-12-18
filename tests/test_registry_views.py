@@ -205,7 +205,7 @@ def test_relations_screen_is_logged(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         relations.screen(-p.ret, ctx, name="peer", horizons=(1,), neutral="market",
-                         residual=False)  # fmt: skip
+                         residual=False, window="is")  # fmt: skip
     v = views.load()
     assert v["source"].to_list() == ["relations.screen"]
     assert v["name"].to_list() == ["peer"] and v["cf_years"][0].to_list() == [2022]
@@ -225,7 +225,8 @@ def test_cli_evaluates_on_ex_by_default(monkeypatch):
 
     calls = []
     monkeypatch.setattr(library, "run", lambda *a, **k: calls.append(("run", a[1])))
-    monkeypatch.setattr(library, "report", lambda w, v=None: calls.append(("report", w)) or "x")
+    monkeypatch.setattr(library, "report",
+                        lambda w, v=None, **k: calls.append(("report", w)) or "x")  # fmt: skip
     cli.main(["alpha", "eval", "x_alpha"])
     assert calls == [("run", "ex"), ("report", "ex")]
     calls.clear()
@@ -356,26 +357,100 @@ def test_open_mode_reads_the_holdout_bars(tmp_path):
     assert "refused" not in out[2:]
 
 
-def test_leak_gate_holds_back_failing_new_alphas_only(monkeypatch, tmp_path):
+def test_leak_gate_keys_on_the_alphas_code_and_records_passes(monkeypatch, tmp_path):
     import polars as pl
 
     from veyra.research import evaluate, leak, library
 
+    monkeypatch.setattr(evaluate, "REGISTRY_DIR", tmp_path)
     runs = tmp_path / "runs.parquet"
-    pl.DataFrame({"alpha": ["old_leaky"]}).write_parquet(runs)
+    # evaluated before: no longer a reason to skip the check (an edited alpha, or one
+    # evaluated before the gate or the look-back cap, keeps its name)
+    pl.DataFrame({"alpha": ["old_leaky"], "config": ["abc"]}).write_parquet(runs)
     monkeypatch.setattr(evaluate, "RUNS_PATH", runs)
     monkeypatch.setattr(library, "get", lambda n: n)
+    code = {n: "v1" for n in ("new_ok", "new_leaky", "new_untestable", "new_error", "old_leaky")}
+    monkeypatch.setattr(library, "leak_key", lambda a: f"{a}@{code[a]}")
     verdict = {
         "new_ok": [],
         "new_leaky": ["same_day: score moved"],
         "new_untestable": ["same_day: untestable on synthetic data: no finite score"],
-        "old_leaky": ["same_day: score moved"],  # already evaluated: not checked again
+        "new_error": ["future: error: boom"],
+        "old_leaky": ["same_day: score moved"],
     }
     calls = []
     monkeypatch.setattr(leak, "check_alpha", lambda a: calls.append(a) or verdict[a])
     keep, held = library.leak_gate(list(verdict))
-    assert keep == ["new_ok", "new_untestable", "old_leaky"]
-    assert [n for n, _ in held] == ["new_leaky"]
-    assert "old_leaky" not in calls
+    assert keep == ["new_ok", "new_untestable", "new_error"]
+    assert [n for n, _ in held] == ["new_leaky", "old_leaky"]
+    assert calls == list(verdict)
+    rec = pl.read_parquet(library.leak_checks_path())
+    assert sorted(rec["alpha"]) == ["new_ok", "new_untestable"]  # passes only, no error
+    # a second run checks only what has not passed: the leaky ones and the one that raised
+    calls.clear()
+    assert library.leak_gate(list(verdict)) == (keep, held)
+    assert calls == ["new_leaky", "new_error", "old_leaky"]
+    # an edited alpha (new code, same name) is checked again, and held back if it now leaks
+    code["new_ok"] = "v2"
+    verdict["new_ok"] = ["future: score moved"]
+    calls.clear()
+    keep2, held2 = library.leak_gate(["new_ok"])
+    assert calls == ["new_ok"] and keep2 == [] and [n for n, _ in held2] == ["new_ok"]
     monkeypatch.setenv("VEYRA_SKIP_LEAK_CHECK", "1")
     assert library.leak_gate(["new_leaky"]) == (["new_leaky"], [])
+
+
+def test_leak_key_follows_the_code_and_closures_not_the_name_only():
+    from veyra.research import library
+
+    def make(k):
+        return lambda p, c: -p.ret * k
+
+    a = Alpha("t_k", "T", "-", "t", make(1), "market")
+    assert library.leak_key(a) == library.leak_key(Alpha("t_k", "T", "-", "t", make(1), "market"))
+    assert library.leak_key(a) != library.leak_key(Alpha("t_k", "T", "-", "t", make(2), "market"))
+    assert library.leak_key(a) != library.leak_key(
+        Alpha("r2_t_k", "T", "-", "t", make(1), "market")
+    )
+
+
+def test_run_returns_early_when_every_alpha_is_held_back(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setattr(library, "get", lambda n: n)
+    monkeypatch.setattr(library, "leak_gate",
+                        lambda names: ([], [(n, "leak check: same_day: moved") for n in names]))  # fmt: skip
+
+    def boom(*a, **k):
+        raise AssertionError("nothing to prepare or evaluate")
+
+    monkeypatch.setattr(library, "_prepare", boom)
+    monkeypatch.setattr(library, "_run", boom)
+    with caplog.at_level(logging.WARNING, logger=library.log.name):
+        assert library.run(["a_leaky", "b_leaky"], "ex", workers=1) == []
+        assert library.run(["a_leaky", "b_leaky"], "ex", workers=4) == []
+    text = caplog.text
+    assert "a_leaky (leak check: same_day: moved)" in text and "b_leaky" in text
+    assert "all 2 held back" in text
+
+
+def test_run_freezes_the_ix_input_stamp_for_its_workers(monkeypatch):
+    from veyra.research.alphas.ix import _ix_data
+
+    monkeypatch.delenv(_ix_data.STAMP_ENV, raising=False)
+    monkeypatch.setattr(library, "get", lambda n: n)
+    monkeypatch.setattr(library, "leak_gate", lambda names: (names, []))
+    monkeypatch.setattr(_ix_data.sources, "files", lambda pats: "stamp-at-start")
+    seen = []
+
+    def fake_run(names, leaking, window, workers, v, two_way):
+        # a part rewritten during the run: the files' hash moves, the workers' stamp does not
+        monkeypatch.setattr(_ix_data.sources, "files", lambda pats: "stamp-later")
+        seen.append((os.environ.get(_ix_data.STAMP_ENV), _ix_data.input_stamp()))
+        return ["ev"]
+
+    monkeypatch.setattr(library, "_run", fake_run)
+    assert library.run(["a"], "ex") == ["ev"]
+    assert seen == [("stamp-at-start", "stamp-at-start")]
+    assert _ix_data.STAMP_ENV not in os.environ  # restored after the run
+    assert _ix_data.input_stamp() == "stamp-later"

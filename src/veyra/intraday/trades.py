@@ -764,20 +764,34 @@ def validate(df: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def retail_check(df: pl.DataFrame, horizon: int = 5) -> pl.DataFrame:
-    """In-sample sanity check (research years only): daily cross-sectional Spearman
-    correlation of the BJZZ retail imbalance with the next ``horizon``-session total return,
-    from the close of the first session it is usable (``known`` for ``retail_oib``, the
-    session itself for ``retail_oib_1530``), averaged by year with a t-stat."""
-    from veyra.clean import prices
+def retail_check(df: pl.DataFrame, horizon: int = 5, window: str = "ex") -> pl.DataFrame:
+    """In-sample sanity check: daily cross-sectional Spearman correlation of the BJZZ retail
+    imbalance with the next ``horizon``-session total return, from the close of the first
+    session it is usable (``known`` for ``retail_oib``, the session itself for
+    ``retail_oib_1530``), averaged by year with a t-stat.
 
-    df = df.filter(pl.col("session_date").dt.year() < HOLDOUT_START_YEAR)
+    Only sessions through the end of ``window`` are read, signals and forward returns alike
+    (the bars through ``prices.scan_research()``): ``ex`` (through 2021, the default) or
+    ``is`` (through 2023, which shows 2022-2023 and is logged as a confirmation view,
+    ``veyra.research.views``). A return ``horizon`` sessions ahead past that end is not
+    used."""
+    from veyra.clean import prices
+    from veyra.research import panel as P
+
+    if window not in ("ex", "is"):
+        raise PermissionError("the retail check reads the in-sample windows ex and is only")
+    last = min(P.WINDOWS[window][1], config.SEALED_END)
+    df = df.filter(pl.col("session_date") <= last)
     if df.is_empty():
         return pl.DataFrame()
     lo, hi = df["session_date"].min(), df["session_date"].max()
+    from veyra.research import views
+
+    # logged before any number is computed or printed (nothing when the window ends in 2021)
+    views.log_view("trades.retail_check", f"retail_oib_h{horizon}", window, lo, hi)
     tr = (
-        prices.scan()
-        .filter(pl.col("date").is_between(lo, hi + timedelta(days=3 * horizon)))
+        prices.scan_research()
+        .filter(pl.col("date").is_between(lo, min(hi + timedelta(days=3 * horizon), last)))
         .select("security_id", "date", "tr_index")
         .collect()
         .sort("security_id", "date")
@@ -820,7 +834,7 @@ def retail_check(df: pl.DataFrame, horizon: int = 5) -> pl.DataFrame:
 def report(df: pl.DataFrame) -> None:
     with pl.Config(tbl_rows=60, tbl_cols=30, tbl_width_chars=250):
         print(validate(df))
-        print(retail_check(df))
+        print(retail_check(df))  # on "ex": no 2022-2023 result
 
 
 def main(argv: Sequence[str] | None = None) -> None:

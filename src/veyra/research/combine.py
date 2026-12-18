@@ -93,32 +93,43 @@ def default_names() -> list[str]:
     return sorted(n for n in REGISTRY if n not in REDUNDANT_OF and not n.startswith("dx_"))
 
 
-def select(add: list[str] | None = None, net_positive: bool = False) -> list[str]:
-    """``default_names()`` plus ``add``; with ``net_positive``, only alphas whose in-sample
-    net Sharpe at their best smoothing (the ``sharpe_net`` of ``summary_is``) is > 0."""
+def select(
+    add: list[str] | None = None, net_positive: bool = False, window: str = "ex"
+) -> list[str]:
+    """``default_names()`` plus ``add``; with ``net_positive``, only alphas whose net Sharpe
+    at their best smoothing on ``window`` (the ``sharpe_net`` of ``summary_<window>``; the
+    exploration window ``ex`` by default, so the selection never looks at 2022-2023) is > 0.
+    Only evaluations on the current panel count (``evaluate.summary``)."""
     unknown = [n for n in add or [] if n not in REGISTRY]
     if unknown:
         raise KeyError(f"unknown alphas: {unknown}")
     names = sorted(set(default_names()) | set(add or []))
     if net_positive:
-        summ = evaluate.summary("is")
+        summ = evaluate.summary(window)
+        if summ.is_empty():
+            raise FileNotFoundError(f"no evaluations on {window!r} on the current panel: "
+                                    "net_positive cannot select")  # fmt: skip
         ok = set(summ.filter(pl.col("sharpe_net") > 0)["alpha"])
         names = [n for n in names if n in ok]
     return names
 
 
 def load_scores(
-    names: list[str], univ: np.ndarray, lo: int, hi: int, scores_dir: Path | None = None
-) -> np.ndarray:
+    names: list[str], univ: np.ndarray, lo: int, hi: int, scores_dir: Path | None = None,
+    ids: list[str] | None = None,
+) -> np.ndarray:  # fmt: skip
     """(K, R, N) float32: each alpha's prepared score on rows lo..hi, z-scored per session over
     the universe, 0 where missing or outside it. Scores are read from ``scores_dir`` (default:
-    the library's, ``library.SCORES_DIR``) by ``library.load_score``."""
+    the library's, ``library.SCORES_DIR``) by ``library.load_score``, which refuses a score
+    whose shape is not ``univ``'s or, given ``ids`` (the panel's securities), whose ids stamp
+    differs (``library.StaleScore``: built on another panel)."""
     from veyra.research.library import load_score
 
     u = univ[lo : hi + 1]
     out = np.zeros((len(names), hi - lo + 1, univ.shape[1]), dtype=np.float32)
     for k, n in enumerate(names):
-        x = load_score(n, slice(lo, hi + 1), scores_dir).astype(np.float64)
+        x = load_score(n, slice(lo, hi + 1), scores_dir, ids=ids,
+                       shape=univ.shape).astype(np.float64)  # fmt: skip
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             z = ops.cs_zscore(x, u)
@@ -381,7 +392,7 @@ def _record(label: str, cfg: dict, window: str, s: dict) -> None:
     evaluate.REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
     row = pl.DataFrame(
         [{"created": datetime.now(UTC).isoformat(timespec="seconds"), "git": evaluate._git_rev(),
-          "alpha": label, "family": "combiner", "idea": "2.4", "window": window,
+          "panel": evaluate.current_panel(), "alpha": label, "family": "combiner", "idea": "2.4", "window": window,
           "config": hashlib.sha1(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:12],
           "neutral": "optimiser", "halflife": 0.0, "headline": True,
           "sharpe_net": s["sharpe_net_model"], "sharpe_gross": s["sharpe_gross"],
@@ -471,7 +482,7 @@ def run(
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     univ = ctx.univ[lo : b + 1]
     log.info("combiner: loading %d scores, rows %d..%d", len(names), lo, b)
-    Z = load_scores(names, ctx.univ, lo, b)
+    Z = load_scores(names, ctx.univ, lo, b, ids=p.ids)
     sic = ctx.sic[lo : b + 1]
     rows = slice(a - lo, b - lo + 1)
 

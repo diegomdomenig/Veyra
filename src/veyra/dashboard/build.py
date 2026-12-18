@@ -29,7 +29,9 @@ OUT_DIR = config.DATA_DIR / "dashboard"
 SNAPSHOT = OUT_DIR / "snapshot.json"
 COVERAGE_CACHE = OUT_DIR / "coverage_cache.json"
 
-WINDOW = "is"  # in-sample only: the holdout stays sealed
+# the exploration window (2012-2021), like ``veyra alpha eval``: in-sample only (the holdout
+# stays sealed), and no 2022-2023 confirmation results on the dashboard
+WINDOW = "ex"
 # An alpha is "liked" at an in-sample gross Sharpe (unsmoothed, before costs) of at least this:
 # costs are handled when alphas are combined, so single alphas are judged before them.
 LIKED_MIN_SHARPE = 0.2
@@ -290,7 +292,9 @@ def alphas_snapshot() -> dict:
             },
         })  # fmt: skip
 
-    is_start, is_end = windows()["in_sample"]
+    from veyra.research import panel
+
+    is_start, is_end = (d.isoformat() for d in panel.WINDOWS[WINDOW])
     corr = {"names": [], "matrix": []}
     if nets:
         names = list(nets)

@@ -15,11 +15,14 @@ unread (delete it by hand).
   (``ops``, ``sec.fundamentals`` ...: not followed further). ``veyra.config`` and
   ``veyra.research.panel`` are left out: the panel's content is hashed by :func:`panel_tag`.
 - :func:`panel_tag`: the panel's sessions, securities, prices (close, returns, VWAP), dollar
-  volume and membership, so the 15:30 panel of ``exec1530`` (same sessions and securities,
-  other prices) or a rebuilt panel never reads another panel's arrays. Memoised per panel.
+  volume, membership, tradable universe (``primary``), industries (``sic2``) and
+  ``panel.CACHE_VERSION``, so the 15:30 panel of ``exec1530`` (same sessions and securities,
+  other prices), a rebuilt panel or a new panel version never reads another panel's arrays.
+  Memoised per panel.
 
 Cost: a few hundred file stats and a parse of the group's modules (well under a second),
-and one pass over five panel fields (about 0.2 s on the top-2000 panel), once per process.
+and one pass over seven panel fields (well under a second on the top-2000 panel), once per
+process.
 """
 
 from __future__ import annotations
@@ -195,16 +198,20 @@ def code(modules: tuple[str, ...]) -> str:
     return h.hexdigest()
 
 
-_PANEL_FIELDS = ("ret", "close", "vwap", "dv", "member")
+_PANEL_FIELDS = ("ret", "close", "vwap", "dv", "member", "primary", "sic2")
 _PANEL_TAGS: dict[int, tuple[weakref.ref, str]] = {}
 
 
 def panel_tag(p) -> str:
-    """Hash of the panel's sessions, securities and ``_PANEL_FIELDS`` (those it has)."""
+    """Hash of ``panel.CACHE_VERSION``, the panel's sessions, securities and ``_PANEL_FIELDS``
+    (those it has)."""
+    from veyra.research import panel as P
+
     hit = _PANEL_TAGS.get(id(p))
     if hit is not None and hit[0]() is p:
         return hit[1]
     h = hashlib.blake2b(digest_size=8)
+    h.update(f"panel_v{P.CACHE_VERSION}|".encode())
     h.update(np.ascontiguousarray(p.dates).view(np.uint8))
     h.update("|".join(p.ids).encode())
     for name in _PANEL_FIELDS:

@@ -227,7 +227,10 @@ def test_load_reads_records_written_before_the_detail_files(tmp_path, monkeypatc
         "by_size": '{"low": 0.01, "mid": 0.0, "high": 0.02}',
         "by_year": '[{"year": 2012, "ic": 0.01, "sharpe_net": 0.4, "sharpe_gross": 0.8}]',
     }]).write_parquet(reg / "summary_ex.parquet")  # fmt: skip
-    st = evaluate.load("old_alpha", "ex")
+    # recorded before the panel stamp: an old panel's row, left out unless asked for
+    with pytest.raises(KeyError, match="current panel"):
+        evaluate.load("old_alpha", "ex")
+    st = evaluate.load("old_alpha", "ex", all_panels=True)
     assert st.headline == "styled" and st.head.attribution == {}
     assert st.head.decay["ic"].to_list() == [0.01, 0.005]
     assert st.head.by_year["sharpe_gross"][0] == 0.8 and st.head.by_halflife.height == 1

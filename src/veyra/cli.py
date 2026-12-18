@@ -279,6 +279,9 @@ def build_parser() -> argparse.ArgumentParser:
     ar.add_argument("--variant", default=None, help=variant_help)
     ar.add_argument("--window", choices=("ex", "is"), default="ex",
                     help="'ex' (the default) or 'is' (shows 2022-2023: a logged view)")  # fmt: skip
+    ar.add_argument("--all-panels", action="store_true",
+                    help="also report alphas last evaluated on another panel (before a data "
+                    "rebuild), marked (old panel)")  # fmt: skip
     ac = asub.add_parser(
         "combine", help="cost-aware combiner of the stored alpha scores (reports/combiner.md)"
     )
@@ -291,7 +294,8 @@ def build_parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     ac.add_argument(
         "--net-positive", action="store_true",
-        help="keep only alphas whose in-sample net Sharpe at their best smoothing is > 0",
+        help="keep only alphas whose net Sharpe on 'ex' (2012-2021) at their best smoothing "
+        "is > 0",
     )  # fmt: skip
     ac.add_argument("--tag", default="", help="names the run: combiner_<tag>_*, combiner_<tag>.md")
 
@@ -602,7 +606,8 @@ def main(argv: list[str] | None = None) -> None:
             else:
                 print(f"wrote {library.report(args.window, v=args.variant)}")
         elif args.action == "report":
-            print(f"wrote {library.report(args.window, v=args.variant)}")
+            out = library.report(args.window, v=args.variant, all_panels=args.all_panels)
+            print(f"wrote {out}")
         elif args.action == "combine":
             from veyra.research import combine
 
