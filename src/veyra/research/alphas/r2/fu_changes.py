@@ -1116,3 +1116,493 @@ def fc3_tenq_n4(p, c):
         return np.where(n >= 4, v, np.nan).astype(np.float32)
 
     return c.get("r2fc3_tenq_n4", f)
+
+
+# =========================================================================== FC6 sue_streak
+# FC6 ``sue_streak``: investors under-react to a run of same-sign earnings surprises, as if a
+# reversal were due (Loh and Warachka 2012). Report: docs/alpha_research/reports/fu_changes/FC6.md.
+#
+# The run: L = the number of consecutive quarters ending with the current one whose seasonal
+# surprise has the sign of the current one (cap 8; a missing quarter or a zero breaks it). The
+# sign of a past quarter's surprise is read as sign(x - x[4]) rather than from the stored
+# ``eps_sue``: the two agree on 99.999% of quarters (the sd is positive), and the stored SUE of
+# quarter q-7 would read q-19 through its 8-quarter sd, past the 16-quarter cap. Here the run
+# reads at most q-11 and the current |eps_sue| q-12 (decision 12).
+#
+# Timing (decision 1): every row is dated by the current quarter's own surprise (``eps_sue`` or
+# ``revenue_sue``: the release, t_R; the consistency score by the 10-Q, t_Q). A past quarter
+# counts in the run only if its sign was public by that date, otherwise the run stops there,
+# so a late first report never moves the row later (FC3's lesson). Composites of the EPS and
+# revenue runs are combined on the panel from separately laid arrays, each dated by its own
+# release, so neither is dated by the other.
+
+_FC6F: dict[str, pl.DataFrame] = {}
+_FC6_K = 8  # run cap (catalogue)
+_FC6_LAGS = 11  # past quarters' signs kept: the 12-quarter track record reads q-15 (cap 16)
+_FC6_HOLD = 60  # HOLD(score, 60) from t_R
+
+
+def _fc6_signs(item: str) -> pl.DataFrame:
+    """Per (cik, end) where ``item`` is reported: ``y``, ``y__av``, ``sg`` = sign(y - y[4])
+    with ``sg__av`` (the later of the two values), and the previous 11 quarters' ``sg_k``,
+    ``sg__av_k`` (k = 1..11; null where that quarter is missing)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    w = D.wide([item]).rename({item: "y", f"{item}__av": "y__av"})
+    w = w.filter(pl.col("y").is_not_null())
+    w = D.lag_join(w, ["y"], 4)
+    has = pl.col("y__l").is_not_null()
+    w = w.select(
+        "cik", "end", "y", "y__av",
+        pl.when(has).then((pl.col("y") - pl.col("y__l")).sign()).alias("sg"),
+        pl.when(has).then(_mx("y__av", "y__av__l")).alias("sg__av"),
+    )  # fmt: skip
+    for k in range(1, _FC6_LAGS + 1):
+        w = _lag(w, ["sg"], k, f"_{k}")
+    return w
+
+
+def _fc6_np(df: pl.DataFrame, cols: list[str]) -> np.ndarray:
+    return np.column_stack([df[c].to_numpy().astype(np.float64) for c in cols])
+
+
+def _fc6_days(df: pl.DataFrame, cols: list[str]) -> np.ndarray:
+    """Date columns as float day numbers (NaN where null)."""
+    out = []
+    for c in cols:
+        d = df[c].cast(pl.Int32).to_numpy()
+        out.append(np.asarray(d, dtype=np.float64))
+    return np.column_stack(out)
+
+
+def _fc6_run(s0: np.ndarray, av0: np.ndarray, S: np.ndarray, AV: np.ndarray) -> np.ndarray:
+    """Run length ending now: 1 + the consecutive past quarters (columns of S, k = 1..7) whose
+    sign equals s0 and was public by av0; 0 where s0 is 0, NaN where s0 is missing."""
+    L = np.where(np.isfinite(s0) & (s0 != 0), 1.0, 0.0)
+    alive = L == 1
+    with np.errstate(invalid="ignore"):
+        for k in range(S.shape[1]):
+            alive = alive & (S[:, k] == s0) & (AV[:, k] <= av0)
+            L = L + alive
+    return np.where(np.isfinite(s0), L, np.nan)
+
+
+def _fc6_share(S: np.ndarray, AV: np.ndarray, av0: np.ndarray, min_n: int = 6) -> np.ndarray:
+    """Share of the quarters (columns, current first) with S > 0, over those public by av0;
+    NaN with fewer than ``min_n`` or without the current one."""
+    with np.errstate(invalid="ignore"):
+        ok = np.isfinite(S) & (av0[:, None] >= AV)
+    n = ok.sum(axis=1)
+    pos = (ok & (S > 0)).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where((n >= min_n) & ok[:, 0], pos / n, np.nan)
+
+
+def _fc6_sue_frame(item: str, sue: str) -> pl.DataFrame:
+    """Per (cik, end) with a surprise, dated by it (``sue__av``): ``sue``, ``run`` = sign x L
+    (L capped at 8), ``frac`` = share of the last 8 quarters with a positive surprise (public
+    by then, at least 6) minus 0.5. Quarters without a surprise get no row (a row dated by
+    ``item`` would hide the older quarter only where a surprise was to follow: the truncation
+    check found that this used the later surprise's existence)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    w = _fc6_signs(item)
+    su = D.wide([sue]).rename({sue: "sue", f"{sue}__av": "sue__av"})
+    w = w.join(su, on=["cik", "end"], how="inner").filter(pl.col("sue").is_not_null())
+    s0 = np.sign(w["sue"].to_numpy().astype(np.float64))
+    lags = [f"sg_{k}" for k in range(1, _FC6_K)]
+    lav = [f"sg__av_{k}" for k in range(1, _FC6_K)]
+    av0 = _fc6_days(w, ["sue__av"])[:, 0]
+    S, AV = _fc6_np(w, lags), _fc6_days(w, lav)
+    L = _fc6_run(s0, av0, S, AV)
+    fr = _fc6_share(np.column_stack([s0, S]), np.column_stack([av0, AV]), av0)
+    # 12-quarter track record (``__frac12``): at least 9 of 12
+    S12 = _fc6_np(w, [f"sg_{k}" for k in range(1, _FC6_LAGS + 1)])
+    AV12 = _fc6_days(w, [f"sg__av_{k}" for k in range(1, _FC6_LAGS + 1)])
+    fr12 = _fc6_share(np.column_stack([s0, S12]), np.column_stack([av0, AV12]), av0, 9)
+    # 10-quarter track record (``__frac10``, at least 8) and the recency-weighted mean sign
+    # over 12 quarters (``__wsum12``: weights 12, 11, ..., 1 from the current quarter; at least
+    # 9 public by the release)
+    S0, AV0 = np.column_stack([s0, S12]), np.column_stack([av0, AV12])
+    fr10 = _fc6_share(S0[:, :10], AV0[:, :10], av0, 8)
+    with np.errstate(invalid="ignore"):
+        ok = np.isfinite(S0) & (av0[:, None] >= AV0)
+    wt = np.where(ok, np.arange(12, 0, -1, dtype=np.float64)[None, :], 0.0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ws = (np.where(ok, S0, 0.0) * wt).sum(axis=1) / wt.sum(axis=1)
+    ws = np.where((ok.sum(axis=1) >= 9) & ok[:, 0], ws, np.nan)
+    return w.select(
+        "cik", "end",
+        pl.col("sue").cast(pl.Float64),
+        pl.Series("run", s0 * L),
+        pl.Series("frac", fr - 0.5),
+        pl.Series("frac12", fr12 - 0.5),
+        pl.Series("frac10", fr10 - 0.5),
+        pl.Series("wsum12", ws),
+        pl.col("sue__av").alias("av"),
+    )  # fmt: skip
+
+
+def _fc6_cons_frame() -> pl.DataFrame:
+    """FC6 (e), per (cik, end) dated t_Q (the quarter's ``assets``; the later of its revenue
+    and operating-income values where assets are missing): share of the last 8 quarters with
+    SD4(revenue_q) > 0 and SD4(op_income_q) > 0 (both public by t_Q; at least 6, the current
+    one required), minus 0.5."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    r = _fc6_signs("revenue_q")
+    o = _fc6_signs("op_income_q")
+    a = D.wide(["assets"]).select("cik", "end", pl.col("assets__av"))
+    keep = ["cik", "end", "sg", "sg__av"] + [
+        f"sg{s}_{k}" for k in range(1, _FC6_K) for s in ("", "__av")
+    ]
+    w = (
+        r.select(keep)
+        .join(o.select(keep).rename({c: f"o{c}" for c in keep[2:]}), on=["cik", "end"], how="inner")
+        .join(a, on=["cik", "end"], how="left")
+    )
+    w = w.with_columns(pl.coalesce("assets__av", _mx("sg__av", "osg__av")).alias("av"))
+    cur = [("sg", "sg__av", "osg", "osg__av")] + [
+        (f"sg_{k}", f"sg__av_{k}", f"osg_{k}", f"osg__av_{k}") for k in range(1, _FC6_K)
+    ]
+    rs = _fc6_np(w, [x[0] for x in cur])
+    os_ = _fc6_np(w, [x[2] for x in cur])
+    rav, oav = _fc6_days(w, [x[1] for x in cur]), _fc6_days(w, [x[3] for x in cur])
+    with np.errstate(invalid="ignore"):
+        both = np.where(
+            np.isfinite(rs) & np.isfinite(os_), ((rs > 0) & (os_ > 0)) * 2.0 - 1, np.nan
+        )
+    av0 = _fc6_days(w, ["av"])[:, 0]
+    fr = _fc6_share(both, np.fmax(rav, oav), av0)
+    # rows only where the score exists (a NaN row would hide the older quarter where the
+    # current operating income was first reported after t_Q, which is not known at t_Q)
+    out = w.select("cik", "end", pl.Series("cons", fr - 0.5), "av")
+    return out.filter(pl.col("cons").is_not_nan())
+
+
+def _fc6_frame(key: str) -> pl.DataFrame:
+    if key not in _FC6F:
+        if key == "e":
+            _FC6F[key] = _fc6_sue_frame("eps_q", "eps_sue")
+        elif key == "r":
+            _FC6F[key] = _fc6_sue_frame("revenue_q", "revenue_sue")
+        elif key == "c":
+            _FC6F[key] = _fc6_cons_frame()
+        else:
+            raise KeyError(key)
+    return _FC6F[key]
+
+
+def _fc6_laid(p, c: Ctx, frame: str, q: str) -> tuple[np.ndarray, np.ndarray]:
+    """(values, age) of ``q`` of an FC6 frame laid on the panel, cached in the context
+    (``r2fc6_v_<frame>_<q>``, ``r2fc6_age_<frame>_<q>``)."""
+    kv, ka = f"r2fc6_v_{frame}_{q}", f"r2fc6_age_{frame}_{q}"
+    if kv not in c.cached_keys() or ka not in c.cached_keys():
+        from veyra.research.alphas.dx import _fn_data as D
+
+        fr = _fc6_frame(frame).select(
+            "cik", "end", pl.col(q).alias("x"), pl.col("av").alias("avail")
+        )
+        v, s = D.lay(p, fr)
+        c.get(kv, lambda: v.astype(np.float32))
+        c.get(ka, lambda: D.age(s).astype(np.float32))
+    return c.get(kv, lambda: None), c.get(ka, lambda: None)
+
+
+def _fc6_held(p, c: Ctx, frame: str, q: str, hold: int = _FC6_HOLD) -> np.ndarray:
+    v, a = _fc6_laid(p, c, frame, q)
+    return np.where(a < hold, v, np.nan).astype(np.float32)
+
+
+def _fc6_score(sue: np.ndarray, run: np.ndarray, cap: int = 6) -> np.ndarray:
+    """sign(sue) x min(L, cap) / cap x min(|sue|, 3) / 3 (FC6 a)."""
+    with np.errstate(invalid="ignore"):
+        s = np.sign(sue) * np.minimum(np.abs(run), cap) / cap * np.minimum(np.abs(sue), 3) / 3
+    return s.astype(np.float32)
+
+
+def _fc6_main(p, c: Ctx, frame: str = "e", hold: int = _FC6_HOLD) -> np.ndarray:
+    def f():
+        return _fc6_score(_fc6_held(p, c, frame, "sue", hold), _fc6_held(p, c, frame, "run", hold))
+
+    return c.get(f"r2fc6_main_{frame}_{hold}", f)
+
+
+def _fc6_ctrl(p, c: Ctx) -> np.ndarray:
+    return np.clip(_fc6_held(p, c, "e", "sue"), -3, 3).astype(np.float32)
+
+
+def _fc6(name: str, desc: str, **kw):
+    return alpha(f"r2_fc6_sue_streak{name}", FAMILY, "FC6", desc, horizon="1-3m", **kw)
+
+
+# --------------------------------------------------------------------------- FC6, first batch
+# planned before any result: the catalogue's five variants, the latest-SUE control, the
+# prediction tests (L = 1 vs L >= 3 at equal SUE; L >= 2 only), the run beyond the SUE, a
+# track-record reading (share of positive surprises, not a run) and a fresh-weighted decay.
+
+
+@_fc6("", "sign(eps_sue) x min(L, 6)/6 x min(|eps_sue|, 3)/3, L = run of same-sign seasonal "
+      "EPS surprises ending now (cap 8, a missing quarter breaks it); held 60 sessions from the "
+      "release (FC6 a)")  # fmt: skip
+def fc6_main(p, c):
+    return _fc6_main(p, c)
+
+
+@_fc6("__run", "sign(eps_sue) x min(L, 8): the run alone, no magnitude; held 60 sessions from "
+      "the release (FC6 b)")  # fmt: skip
+def fc6_run(p, c):
+    return _fc6_held(p, c, "e", "run")
+
+
+@_fc6("__rev", "The same on revenue: sign(revenue_sue) x min(Lr, 6)/6 x min(|revenue_sue|, "
+      "3)/3; held 60 sessions from the release (FC6 c)")  # fmt: skip
+def fc6_rev(p, c):
+    return _fc6_main(p, c, "r")
+
+
+@_fc6("__minrun", "sign(eps_sue) x min(L, Lr, 6)/6 x min(|eps_sue|, 3)/3 where the EPS and "
+      "revenue surprises share a sign, 0 where they differ (EPS and revenue runs laid "
+      "separately, each dated by its release); held 60 sessions (FC6 d)")  # fmt: skip
+def fc6_minrun(p, c):
+    def f():
+        sue = _fc6_held(p, c, "e", "sue")
+        e, r = _fc6_held(p, c, "e", "run"), _fc6_held(p, c, "r", "run")
+        with np.errstate(invalid="ignore"):
+            agree = (np.sign(e) == np.sign(r)) & (e != 0)
+            m = np.where(agree, np.minimum(np.abs(e), np.abs(r)), 0.0)
+        s = _fc6_score(sue, m)
+        return np.where(np.isfinite(r), s, np.nan).astype(np.float32)
+
+    return c.get("r2fc6_minrun", f)
+
+
+@_fc6("__cons", "Consistency: share of the last 8 quarters with SD4(revenue_q) > 0 and "
+      "SD4(op_income_q) > 0 (public by the 10-Q, at least 6), minus 0.5; held 60 sessions from "
+      "the 10-Q (FC6 e)")  # fmt: skip
+def fc6_cons(p, c):
+    return _fc6_held(p, c, "c", "cons")
+
+
+@_fc6("__ctrl_sue", "Control: the latest EPS SUE alone, clip(eps_sue, +-3), held 60 sessions "
+      "from the release (same names and dating as the main score)")  # fmt: skip
+def fc6_ctrl_sue(p, c):
+    return _fc6_ctrl(p, c)
+
+
+@_fc6("__l1", "Diagnostic: the SUE control where the run is 1 (the surprise starts or breaks "
+      "a run; names outside at 0). The catalogue predicts near-zero drift", gated=True)  # fmt: skip
+def fc6_l1(p, c):
+    return ops.gate(_fc6_ctrl(p, c), np.abs(_fc6_held(p, c, "e", "run")) == 1)
+
+
+@_fc6("__l3", "Diagnostic: the SUE control where the run is 3 or longer (names outside at 0); "
+      "the catalogue predicts the drift is here", gated=True)  # fmt: skip
+def fc6_l3(p, c):
+    return ops.gate(_fc6_ctrl(p, c), np.abs(_fc6_held(p, c, "e", "run")) >= 3)
+
+
+@_fc6("__l2", "The main score where the run is 2 or longer (names outside at 0)", gated=True)
+def fc6_l2(p, c):
+    return ops.gate(_fc6_main(p, c), np.abs(_fc6_held(p, c, "e", "run")) >= 2)
+
+
+@_fc6("__xsue", "The main score minus its cross-sectional fit on the rank of the latest EPS "
+      "SUE (held 60): what the run adds beyond the surprise itself")  # fmt: skip
+def fc6_xsue(p, c):
+    return c.get("r2fc6_xsue", lambda: _fc3_xs(c, _fc6_main(p, c), [_fc6_ctrl(p, c)]))
+
+
+@_fc6("__frac", "Track record, not a run: share of the last 8 quarters with a positive "
+      "seasonal EPS surprise (public by the release, at least 6), minus 0.5; held 60 sessions")  # fmt: skip
+def fc6_frac(p, c):
+    return _fc6_held(p, c, "e", "frac")
+
+
+@_fc6("__decay", "The main score decayed linearly to 0 over 60 sessions from the release "
+      "(fresh surprises weigh most)")  # fmt: skip
+def fc6_decay(p, c):
+    a = _fc6_laid(p, c, "e", "sue")[1]
+    return np.where(a < _FC6_HOLD, _fc6_main(p, c) * (1 - a / _FC6_HOLD), np.nan).astype(np.float32)
+
+
+# --------------------------------------------------------------------------- FC6, second batch
+# after the first: the main score earns what the latest SUE alone earns (0.41 both; the run
+# beyond the SUE has IC t 0.5), but the catalogue's interaction prediction holds: the SUE
+# where the run is 1 loses (-0.17) and where it is 3+ earns 0.43. The edge is at h0 and on
+# the long side only (the short side loses in every expression; long negative runs rebound in
+# the event table). The track record (share of positive surprises over 8 quarters) is the
+# most distinct reading: 0.52 at h60, momentum beta 0.09. Next: one side at a time, the
+# holding period, sizing, the track record over 12 quarters and without a hold, revenue's
+# track record, and a blend of the EPS and revenue streaks.
+
+
+@_fc6("__pos", "The main score for positive surprises only; negative surprises at 0 (the "
+      "short side lost in every first-batch expression)")  # fmt: skip
+def fc6_pos(p, c):
+    m = _fc6_main(p, c)
+    return np.where(m < 0, 0.0, m).astype(np.float32)
+
+
+@_fc6("__posl", "Diagnostic: the main score among positive surprises only (names outside at "
+      "0): do longer positive runs beat shorter ones?", gated=True)  # fmt: skip
+def fc6_posl(p, c):
+    return ops.gate(_fc6_main(p, c), _fc6_held(p, c, "e", "sue") > 0)
+
+
+@_fc6("__negl", "Diagnostic: the main score among negative surprises only (names outside at "
+      "0): do longer negative runs lag shorter ones, or rebound?", gated=True)  # fmt: skip
+def fc6_negl(p, c):
+    return ops.gate(_fc6_main(p, c), _fc6_held(p, c, "e", "sue") < 0)
+
+
+@_fc6("__h20", "The main score held 20 sessions from the release")
+def fc6_h20(p, c):
+    return _fc6_main(p, c, hold=20)
+
+
+@_fc6("__h120", "The main score held 120 sessions from the release (into the next quarter)")
+def fc6_h120(p, c):
+    return _fc6_main(p, c, hold=120)
+
+
+@_fc6("__vs", "The main score sized by inverse volatility", scale="vol")
+def fc6_vs(p, c):
+    return _fc6_main(p, c)
+
+
+@_fc6("__frac12", "Track record over 12 quarters: share with a positive seasonal EPS surprise "
+      "(public by the release, at least 9), minus 0.5; held 60 sessions")  # fmt: skip
+def fc6_frac12(p, c):
+    return _fc6_held(p, c, "e", "frac12")
+
+
+@_fc6("__frac_state", "The 8-quarter track record (__frac) as a state signal: kept until the "
+      "next release replaces it")  # fmt: skip
+def fc6_frac_state(p, c):
+    return _fc6_laid(p, c, "e", "frac")[0]
+
+
+@_fc6("__frac_vs", "__frac sized by inverse volatility", scale="vol")
+def fc6_frac_vs(p, c):
+    return _fc6_held(p, c, "e", "frac")
+
+
+@_fc6("__rfrac", "Revenue track record: share of the last 8 quarters with a positive seasonal "
+      "revenue surprise (revenue above the same quarter a year earlier; at least 6), minus "
+      "0.5; held 60 sessions from the release")  # fmt: skip
+def fc6_rfrac(p, c):
+    return _fc6_held(p, c, "r", "frac")
+
+
+@_fc6("__blend_er", "Mean of the centred ranks of the EPS streak score (main) and the revenue "
+      "streak score (__rev), over those available")  # fmt: skip
+def fc6_blend_er(p, c):
+    return _mean_ranks(c, [_fc6_main(p, c), _fc6_main(p, c, "r")])
+
+
+# --------------------------------------------------------------------------- FC6, third batch
+# after the second: the track record over 12 quarters is the best reading so far (0.69 at
+# h60, 0.68 at h0, residual 0.57, IC t 7.5, net 0.30; P&L correlation 0.44 with the latest
+# SUE and 0.23 with EA1's main), far ahead of the strict run (main 0.41, 0.99 correlated with
+# the SUE). Holding the run longer hurts (h120 0.30) and shorter is a faster book (h20 0.61
+# at h10). Next: is the track record more than the latest SUE, a plateau over its length and
+# weighting, sizing, no hold, and the track record plus the current surprise's sign.
+
+
+@_fc6("__frac12_vs", "__frac12 sized by inverse volatility", scale="vol")
+def fc6_frac12_vs(p, c):
+    return _fc6_held(p, c, "e", "frac12")
+
+
+@_fc6("__frac12_xsue", "__frac12 minus its cross-sectional fit on the rank of the latest EPS "
+      "SUE (held 60): the track record beyond the surprise just reported")  # fmt: skip
+def fc6_frac12_xsue(p, c):
+    def f():
+        return _fc3_xs(c, _fc6_held(p, c, "e", "frac12"), [_fc6_ctrl(p, c)])
+
+    return c.get("r2fc6_frac12_xsue", f)
+
+
+@_fc6("__frac12_state", "__frac12 as a state signal: kept until the next release replaces it")
+def fc6_frac12_state(p, c):
+    return _fc6_laid(p, c, "e", "frac12")[0]
+
+
+@_fc6("__frac12_sg", "__frac12 + 0.5 x sign(latest SUE): the share of the last 12 quarters "
+      "whose surprise has the current one's sign, signed (a run that need not be unbroken)")  # fmt: skip
+def fc6_frac12_sg(p, c):
+    f, s = _fc6_held(p, c, "e", "frac12"), _fc6_held(p, c, "e", "sue")
+    return (f + 0.5 * np.sign(s)).astype(np.float32)
+
+
+@_fc6("__frac10", "Track record over 10 quarters (at least 8), minus 0.5; held 60 sessions "
+      "(plateau check between __frac and __frac12)")  # fmt: skip
+def fc6_frac10(p, c):
+    return _fc6_held(p, c, "e", "frac10")
+
+
+@_fc6("__wsum12", "Recency-weighted mean sign of the seasonal EPS surprise over 12 quarters "
+      "(weights 12 for the current quarter down to 1; at least 9); held 60 sessions")  # fmt: skip
+def fc6_wsum12(p, c):
+    return _fc6_held(p, c, "e", "wsum12")
+
+
+# --------------------------------------------------------------------------- FC6, fourth batch
+# after the third: the 12-quarter track record holds beyond the latest SUE (``__frac12_xsue``
+# 0.69, P&L correlation 0.19 with the SUE), lengthening helps (8, 10, 12 quarters: 0.52,
+# 0.68, 0.69) and recency weighting hurts (0.54): it reads like a slow firm trait (a steady
+# earnings grower). Sizing by volatility lifts it to 1.03 (h0) and dropping the hold to 0.73.
+# Its P&L is 0.37 correlated with ROA and with EA2's usual consensus surprise. Next: both
+# levers together, the track record beyond profitability, revenue's 12-quarter record, and
+# blends with the release-day streak score and with revenue.
+
+
+@_fc6("__frac12_state_vs", "__frac12 as a state signal, sized by inverse volatility", scale="vol")
+def fc6_frac12_state_vs(p, c):
+    return _fc6_laid(p, c, "e", "frac12")[0]
+
+
+@_fc6("__frac12_xroa", "__frac12 (state) minus its cross-sectional fit on the rank of ROA "
+      "(net_income_ttm / assets): the track record beyond the level of profitability")  # fmt: skip
+def fc6_frac12_xroa(p, c):
+    def f():
+        return _fc3_xs(c, _fc6_laid(p, c, "e", "frac12")[0], [_fc3_roa(c)])
+
+    return c.get("r2fc6_frac12_xroa", f)
+
+
+@_fc6("__rfrac12", "Revenue track record over 12 quarters: share with revenue above the same "
+      "quarter a year earlier (public by the release, at least 9), minus 0.5; state")  # fmt: skip
+def fc6_rfrac12(p, c):
+    return _fc6_laid(p, c, "r", "frac12")[0]
+
+
+@_fc6("__blend_fs", "Mean of the centred ranks of the 12-quarter track record (state) and the "
+      "release-day streak score (main, held 60): the slow trait plus the fresh news")  # fmt: skip
+def fc6_blend_fs(p, c):
+    return _mean_ranks(c, [_fc6_laid(p, c, "e", "frac12")[0], _fc6_main(p, c)])
+
+
+@_fc6("__frac12_er", "Mean of the centred ranks of the EPS and revenue 12-quarter track records "
+      "(both state)")  # fmt: skip
+def fc6_frac12_er(p, c):
+    return _mean_ranks(c, [_fc6_laid(p, c, "e", "frac12")[0], _fc6_laid(p, c, "r", "frac12")[0]])
+
+
+# --------------------------------------------------------------------------- FC6, fifth batch
+# after the fourth: the 12-quarter track record as a state signal sized by volatility is the
+# strongest reading (1.00 at h60, 0.99 at h0, residual 0.92, flat across half-lives). Plateau
+# check of the length with the same two levers.
+
+
+@_fc6("__frac10_state_vs", "10-quarter track record (__frac10) as a state signal, sized by "
+      "inverse volatility", scale="vol")  # fmt: skip
+def fc6_frac10_state_vs(p, c):
+    return _fc6_laid(p, c, "e", "frac10")[0]
+
+
+@_fc6("__frac_state_vs", "8-quarter track record (__frac) as a state signal, sized by inverse "
+      "volatility", scale="vol")  # fmt: skip
+def fc6_frac_state_vs(p, c):
+    return _fc6_laid(p, c, "e", "frac")[0]
