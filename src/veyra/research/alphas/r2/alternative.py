@@ -1085,3 +1085,450 @@ def al23_flag1_m7(p, c):
        "sessions); " + _F1), horizon="3-12m")  # fmt: skip
 def al23_flag1_m8(p, c):
     return _surge(p, c, a=168, thr=1.0)
+
+
+# =========================================================================== AL32
+# AL32 ``trial_ph3_start``: a new Phase 3 programme. Registering a Phase 3 trial commits
+# hundreds of millions on Phase 2 data the company has seen in full; registrations are not
+# announced with the weight of results, so the confidence they reveal is under-weighted
+# (catalogue section E). Report: docs/alpha_research/reports/alternative/AL32.md.
+#
+# Data: ``trials/events.parquet``, ``event = registered``, ``role = lead``, interventional,
+# mapped, known by 2023-12-31 (one ClinicalTrials.gov snapshot of 2026-12-10). ``known`` is
+# the session after the record's first posting (``study_first_post_date``), the only point-
+# in-time date of a trial's start the snapshot holds. The trial's own start date
+# (``start_date``) is today's value (the actual start replaces the planned one) and is not
+# used (decision 4); the first posting is its proxy. Phase is today's value (rarely edited);
+# PHASE3 includes Phase 2/3 trials (``studies.phases`` tells them apart, ``__pure3``).
+# Condition keys (``__newcond``) are today's values. The sponsor is today's lead sponsor,
+# mapped at the posting date with the alias windows.
+#
+# Construction (catalogue): per company (lines sharing a CIK), the trials known on one session
+# are one registration day. A day starts a programme unless the company had a registration
+# day of the same set in the previous 9 sessions (the catalogue's "several registrations
+# within 10 sessions count once"; chain-free, so a start never depends on data older than 9
+# sessions). x = 1 / (1 + the company's trials of the phase known in the 756 sessions (3
+# years) before the start row k). HOLD(x, k, 63) (no reaction is used, so the score starts at
+# k); live programmes of one company add up. E_drug of AL1 (company level) scores 0 without a
+# live programme, NaN outside it; sessions with fewer than 3 live names or 30 eligible names
+# have no score (NaN, see AL1). Histories (``__newcond``, ``__first``) read 1,008 - H - delay
+# sessions before k, so no score reads past 1,008 sessions (decision 12).
+
+_HEALTHY = ["healthy", "healthy volunteers"]
+_PHASES = {"late": ["PHASE3"], "mid": ["PHASE2"], "early": ["EARLY_PHASE1", "PHASE1"]}
+
+
+@lru_cache(maxsize=1)
+def _trial_rows() -> pl.DataFrame:
+    """Mapped lead-sponsor interventional trial registrations known by 2023-12-31:
+    ``security_id``, ``known``, ``nct_id``, ``phase``, ``p23`` (a Phase 2/3 trial), ``ckeys``
+    (condition keys: lower case, punctuation and extra spaces removed, healthy volunteers
+    dropped) and ``map_method``."""
+    e = (
+        pl.scan_parquet(ALT / "trials" / "events.parquet")
+        .filter(
+            pl.col("event") == "registered",
+            pl.col("role") == "lead",
+            pl.col("study_type").str.to_uppercase() == "INTERVENTIONAL",
+            pl.col("known") <= LAST_KNOWN,
+            pl.col("security_id").is_not_null(),
+        )
+        .select("security_id", "known", "nct_id", "phase", "conditions", "map_method")
+        .collect()
+    )
+    s = pl.read_parquet(ALT / "trials" / "studies.parquet", columns=["nct_id", "phases"])
+    e = e.join(s.unique("nct_id"), on="nct_id", how="left")
+    norm = (
+        pl.element().str.to_lowercase().str.replace_all(r"[^\w\s]", " ")
+        .str.replace_all(r"\s+", " ").str.strip_chars()
+    )  # fmt: skip
+    keep = pl.element().filter(~pl.element().is_in(_HEALTHY) & (pl.element() != ""))
+    p23 = pl.col("phases").list.contains("PHASE2") & pl.col("phases").list.contains("PHASE3")
+    return e.select(
+        "security_id", "known", "nct_id", "phase", p23.fill_null(False).alias("p23"),
+        pl.col("conditions").list.eval(norm).list.eval(keep).alias("ckeys"), "map_method",
+    )  # fmt: skip
+
+
+def _comp(p) -> np.ndarray:
+    """Company index of each panel column: columns sharing a CIK are one company."""
+    key: dict[str, int] = {}
+    return np.array(
+        [key.setdefault(k or f"_{j}", len(key)) for j, k in enumerate(p.cik)], dtype=np.int64
+    )
+
+
+def _regs(p, phase: str = "late", pure: bool = False, strict: bool | str = False) -> pl.DataFrame:
+    """Trials of the phase bucket on panel ``p``, one row per company and trial: ``co``
+    (company), ``k`` (row of ``known``), ``nct_id``, ``ckeys``. ``pure``: Phase 2/3 trials
+    dropped; ``strict``: sponsors matched by exact name only (catalogue D7), or with
+    ``"noalias"`` by any rule but the curated alias table."""
+    r = _trial_rows().filter(pl.col("phase").is_in(_PHASES[phase]))
+    if pure:
+        r = r.filter(~pl.col("p23"))
+    if strict == "noalias":
+        r = r.filter(pl.col("map_method") != "alias")
+    elif strict:
+        r = r.filter(pl.col("map_method") == "exact")
+    col, k = _rows_cols(p, r["security_id"].to_list(), r["known"].to_numpy())
+    ok = (col >= 0) & (k < p.T)
+    co = _comp(p)
+    r = r.filter(pl.Series(ok)).with_columns(pl.Series("co", co[col[ok]]), pl.Series("k", k[ok]))
+    return (
+        r.sort("co", "k", "nct_id")
+        .unique(["co", "nct_id"], keep="first", maintain_order=True)
+        .select("co", "k", "nct_id", "ckeys")
+    )
+
+
+def _programmes(r: pl.DataFrame, gap: int = 10, nwin: int = 756, sel: str | None = None,
+                hist: int = CAP) -> pl.DataFrame:  # fmt: skip
+    """Programme starts from the trials ``r`` (``_regs``): per company and registration day
+    (row ``k``), ``n`` = the company's trials known in rows k-nwin .. k-1, ``new`` = a trial
+    of the day has a condition key absent from the company's trials known in rows k-hist ..
+    k-1, ``first`` = no trial known in those rows, ``ntr`` = trials that day. ``sel`` keeps
+    only ``new`` or ``first`` days. A kept day starts a programme unless the company had a
+    kept day in rows k-gap+1 .. k-1."""
+    co, k, keys = r["co"].to_numpy(), r["k"].to_numpy(), r["ckeys"].to_list()
+    rec: list[tuple] = []
+    cut = np.r_[0, np.nonzero(np.diff(co))[0] + 1, len(co)]
+    for a, b in zip(cut[:-1], cut[1:], strict=False):
+        kk = k[a:b]
+        kept: list[int] = []
+        for d in np.unique(kk):
+            lo, hi = np.searchsorted(kk, [d - hist, d], "left")
+            n = hi - np.searchsorted(kk, d - nwin, "left")
+            prior = set().union(*keys[a + lo : a + hi]) if hi > lo else set()
+            today = np.nonzero(kk == d)[0]
+            new = any(set(keys[a + i]) - prior for i in today)
+            first = hi == lo
+            if (sel == "new" and not new) or (sel == "first" and not first):
+                continue
+            ok = not kept or d - kept[-1] >= gap
+            kept.append(int(d))
+            if ok:
+                rec.append((int(co[a]), int(d), int(n), new, first, len(today)))
+    sch = {"co": pl.Int64, "k": pl.Int64, "n": pl.Int64, "new": pl.Boolean,
+           "first": pl.Boolean, "ntr": pl.Int64}  # fmt: skip
+    return pl.DataFrame(rec, schema=sch, orient="row")
+
+
+def _e32(p, c: Ctx, which: str = "drug") -> np.ndarray:
+    """Eligible set: ``drug`` E_drug of AL1 at company level; ``all`` the universe; ``small``
+    / ``big`` the E_drug names at or below / above the E_drug median of the 63-session mean
+    dollar volume at t-1; ``late`` the E_drug names with a Phase 3 registration known in the
+    trailing 1,008 sessions (``late<w>``: w sessions)."""
+    import warnings
+
+    if which == "all":
+        return c.univ
+    e = c.get("al32_edrug_co", lambda: _co_sum(p, _elig(p, c).astype(np.float64)) > 0) & c.univ
+    if which == "drug":
+        return e
+    if which.startswith("late"):  # "late" (1,008 sessions) or "late<w>" (w sessions)
+        w = int(which[4:] or CAP)
+
+        def f():
+            r = _trial_rows().filter(pl.col("phase").is_in(_PHASES["late"]))
+            d = _daily(p, r.select("security_id", "known"), np.ones(r.height)) > 0
+            rows = np.arange(p.T, dtype=np.int32)[:, None]
+            last = np.maximum.accumulate(np.where(d, rows, np.int32(-1)), axis=0)
+            return (last >= 0) & (rows - last < w)
+
+        return e & c.get(f"al32_late_co{w}", f)
+    dv = np.asarray(c.dv_mean(63), dtype=np.float64)
+    dv = np.vstack([np.full((1, p.N), np.nan), dv[:-1]])
+    m = np.where(e & np.isfinite(dv), dv, np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # all-NaN rows before the panel has E_drug names
+        med = np.nanmedian(m, axis=1, keepdims=True)
+    small = np.isfinite(dv) & (dv <= med)
+    return e & (small if which == "small" else np.isfinite(dv) & ~small)
+
+
+def _al32(p, c: Ctx, phase: str = "late", form: str = "w", h: int = 63, shape: str = "hold",
+          sel: str | None = None, gap: int = 10, nwin: int = 756, elig: str = "drug",
+          pure: bool = False, strict: bool | str = False, delay: int = 0,
+          min_live: int | None = None, nmin: int = 0,
+          nmax: int | None = None) -> np.ndarray:  # fmt: skip
+    """AL32 score (see the block comment). ``form``: ``w`` x = 1 / (1 + n) (the catalogue),
+    ``unw`` x = 1, ``sqrt`` x = 1 / sqrt(1 + n). ``delay``: the window starts ``delay`` rows
+    after k. ``nmin`` / ``nmax``: only programmes with nmin <= n <= nmax."""
+    ev = _programmes(_regs(p, phase, pure, strict), gap, nwin, sel, hist=CAP - h - delay)
+    ev = ev.filter(pl.col("n") >= nmin)
+    if nmax is not None:
+        ev = ev.filter(pl.col("n") <= nmax)
+    n = ev["n"].to_numpy().astype(np.float64)
+    x = {"w": 1.0 / (1.0 + n), "unw": np.ones_like(n), "sqrt": 1.0 / np.sqrt(1.0 + n)}[form]
+    co = _comp(p)
+    cols = pl.DataFrame({"co": co, "c": np.arange(p.N, dtype=np.int64)})
+    ev = (
+        ev.with_columns(pl.Series("x", x), (pl.col("k") + delay).alias("s"),
+                        pl.lit(1 << 30, dtype=pl.Int64).alias("life"))
+        .join(cols, on="co")
+    )  # fmt: skip
+    return _place(p, c, ev, ev["x"].to_numpy(), h, shape, _e32(p, c, elig), min_live)
+
+
+_N32 = "r2_al32_trial_ph3_start"
+_D32 = (
+    "AL32: new Phase 3 (incl. Phase 2/3) programmes from lead-sponsor interventional trial "
+    "registrations (first posting, known the session after); registrations of one company "
+    "within 10 sessions count once; E_drug (company level) scores 0 without a live programme"
+)
+
+
+@alpha(_N32, FAMILY, "AL32", _D32 + "; x = 1 / (1 + the company's Phase 3 trials known in the "
+       "previous 756 sessions), held 63 sessions (catalogue main)", horizon="1-3m")  # fmt: skip
+def al32_main(p, c):
+    return _al32(p, c)
+
+
+@alpha(f"{_N32}__unw", FAMILY, "AL32", _D32 + "; x = 1 (unweighted), held 63 sessions",
+       horizon="1-3m")  # fmt: skip
+def al32_unw(p, c):
+    return _al32(p, c, form="unw")
+
+
+@alpha(f"{_N32}__newcond", FAMILY, "AL32", _D32 + "; only registrations with a condition key "
+       "new to the company's Phase 3 trials of the previous 945 sessions, x = 1 / (1 + n), "
+       "held 63 sessions", horizon="1-3m")  # fmt: skip
+def al32_newcond(p, c):
+    return _al32(p, c, sel="new")
+
+
+@alpha(f"{_N32}__h21", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held 21 sessions",
+       horizon="weeks")  # fmt: skip
+def al32_h21(p, c):
+    return _al32(p, c, h=21)
+
+
+@alpha(f"{_N32}__h126", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held 126 sessions",
+       horizon="3-12m")  # fmt: skip
+def al32_h126(p, c):
+    return _al32(p, c, h=126)
+
+
+@alpha(f"{_N32}__z", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held 63 sessions, z-scored "
+       "(the weight, not only the order, counts)", horizon="1-3m", transform="z")  # fmt: skip
+def al32_z(p, c):
+    return _al32(p, c)
+
+
+@alpha(f"{_N32}__first", FAMILY, "AL32", _D32 + "; only a company's first Phase 3 registration "
+       "in the previous 945 sessions, x = 1, held 63 sessions", horizon="1-3m")  # fmt: skip
+def al32_first(p, c):
+    return _al32(p, c, form="unw", sel="first")
+
+
+@alpha(f"{_N32}__small", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held 63 sessions; E_drug "
+       "names at or below the E_drug median of 63-session dollar volume at t-1 only",
+       horizon="1-3m")  # fmt: skip
+def al32_small(p, c):
+    return _al32(p, c, elig="small")
+
+
+@alpha(f"{_N32}__univ", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held 63 sessions; the whole "
+       "universe as the zero-score control group", horizon="1-3m")  # fmt: skip
+def al32_univ(p, c):
+    return _al32(p, c, elig="all")
+
+
+@alpha(f"{_N32}__ph2", FAMILY, "AL32", _D32 + "; control: Phase 2 registrations instead, x = 1 "
+       "/ (1 + the company's Phase 2 trials of the previous 756 sessions), held 63 sessions",
+       horizon="1-3m")  # fmt: skip
+def al32_ph2(p, c):
+    return _al32(p, c, phase="mid")
+
+
+@alpha(f"{_N32}__pure3", FAMILY, "AL32", _D32 + "; pure Phase 3 trials only (Phase 2/3 "
+       "dropped), x = 1 / (1 + n), held 63 sessions", horizon="1-3m")  # fmt: skip
+def al32_pure3(p, c):
+    return _al32(p, c, pure=True)
+
+
+@alpha(f"{_N32}__days", FAMILY, "AL32", _D32.replace("registrations of one company within 10 "
+       "sessions count once", "every registration day counts") + "; x = 1 / (1 + n), held 63 "
+       "sessions", horizon="1-3m")  # fmt: skip
+def al32_days(p, c):
+    return _al32(p, c, gap=1)
+
+
+# second batch (after the first 12): programme starts carry no clear event-level drift on ex
+# (industry-adjusted, sessions 0-62: +32 bp, t 0.7; sessions 1-21 -25 bp, 22-63 +54 bp), and
+# the main book (24 live names a session against about 160 zeros) is all long side, with
+# GILD, LLY, AMGN and JAZZ live on every session: the serial registrants are a permanent long.
+# Next: programmes of companies with few Phase 3 trials only (and the complement), a delayed
+# window, a long hold (is it a pipeline state?), late-stage companies as the control group,
+# pure Phase 3 z-scored, and the strict name match (D7).
+
+
+@alpha(f"{_N32}__few5", FAMILY, "AL32", _D32 + "; only companies with at most 5 Phase 3 trials "
+       "known in the previous 756 sessions, x = 1 / (1 + n), held 63 sessions",
+       horizon="1-3m")  # fmt: skip
+def al32_few5(p, c):
+    return _al32(p, c, nmax=5)
+
+
+@alpha(f"{_N32}__many", FAMILY, "AL32", _D32 + "; control: only companies with more than 5 "
+       "Phase 3 trials known in the previous 756 sessions, x = 1 / (1 + n), held 63 sessions",
+       horizon="1-3m")  # fmt: skip
+def al32_many(p, c):
+    return _al32(p, c, nmin=6)
+
+
+@alpha(f"{_N32}__d21", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held from 21 to 62 sessions "
+       "after the registration (the event-level drift comes in sessions 22-63)",
+       horizon="1-3m")  # fmt: skip
+def al32_d21(p, c):
+    return _al32(p, c, h=42, delay=21)
+
+
+@alpha(f"{_N32}__h252", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held 252 sessions (a "
+       "pipeline state rather than an event?)", horizon="3-12m")  # fmt: skip
+def al32_h252(p, c):
+    return _al32(p, c, h=252)
+
+
+@alpha(f"{_N32}__lsctrl", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held 63 sessions; control "
+       "group: E_drug names with a Phase 3 registration in the trailing 1,008 sessions only",
+       horizon="1-3m")  # fmt: skip
+def al32_lsctrl(p, c):
+    return _al32(p, c, elig="late")
+
+
+@alpha(f"{_N32}__pure3_z", FAMILY, "AL32", _D32 + "; pure Phase 3 trials only, x = 1 / (1 + n), "
+       "held 63 sessions, z-scored", horizon="1-3m", transform="z")  # fmt: skip
+def al32_pure3_z(p, c):
+    return _al32(p, c, pure=True)
+
+
+@alpha(f"{_N32}__strict", FAMILY, "AL32", _D32 + "; sponsors matched by exact name only "
+       "(catalogue D7), x = 1 / (1 + n), held 63 sessions", horizon="1-3m")  # fmt: skip
+def al32_strict(p, c):
+    return _al32(p, c, strict=True)
+
+
+# third batch: the serial registrants carry only the styled version (``__many`` 0.31 styled,
+# -0.05 plain); few-trial companies hold in both (``__few5`` 0.49 / 0.52, but 0.18 at h0).
+# Two changes help: starting the window 21 sessions after the registration (``__d21`` 0.67,
+# 0.64 at h0) and late-stage companies as the control group (``__lsctrl`` 0.79, plain 0.49).
+# The 252-session hold is weaker (0.32): an event, not a pipeline state. Next: the two
+# together, the delay's plateau (10, 21, 42), the threshold's (2, 5, 10), and z / pure Phase 3
+# / few-trial versions on the late-stage control group.
+
+
+@alpha(f"{_N32}__ls_d21", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held from 21 to 62 "
+       "sessions after the registration; control group: E_drug names with a Phase 3 "
+       "registration in the trailing 1,008 sessions only", horizon="1-3m")  # fmt: skip
+def al32_ls_d21(p, c):
+    return _al32(p, c, h=42, delay=21, elig="late")
+
+
+@alpha(f"{_N32}__d10", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held from 10 to 62 sessions "
+       "after the registration", horizon="1-3m")  # fmt: skip
+def al32_d10(p, c):
+    return _al32(p, c, h=53, delay=10)
+
+
+@alpha(f"{_N32}__d42", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held from 42 to 104 sessions "
+       "after the registration", horizon="1-3m")  # fmt: skip
+def al32_d42(p, c):
+    return _al32(p, c, h=63, delay=42)
+
+
+@alpha(f"{_N32}__ls_z", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held 63 sessions, z-scored; "
+       "control group: E_drug names with a Phase 3 registration in the trailing 1,008 sessions "
+       "only", horizon="1-3m", transform="z")  # fmt: skip
+def al32_ls_z(p, c):
+    return _al32(p, c, elig="late")
+
+
+@alpha(f"{_N32}__ls_few5", FAMILY, "AL32", _D32 + "; only companies with at most 5 Phase 3 "
+       "trials known in the previous 756 sessions, x = 1 / (1 + n), held 63 sessions; control "
+       "group: E_drug names with a Phase 3 registration in the trailing 1,008 sessions only",
+       horizon="1-3m")  # fmt: skip
+def al32_ls_few5(p, c):
+    return _al32(p, c, elig="late", nmax=5)
+
+
+@alpha(f"{_N32}__few2", FAMILY, "AL32", _D32 + "; only companies with at most 2 Phase 3 trials "
+       "known in the previous 756 sessions, x = 1 / (1 + n), held 63 sessions",
+       horizon="1-3m")  # fmt: skip
+def al32_few2(p, c):
+    return _al32(p, c, nmax=2)
+
+
+@alpha(f"{_N32}__few10", FAMILY, "AL32", _D32 + "; only companies with at most 10 Phase 3 "
+       "trials known in the previous 756 sessions, x = 1 / (1 + n), held 63 sessions",
+       horizon="1-3m")  # fmt: skip
+def al32_few10(p, c):
+    return _al32(p, c, nmax=10)
+
+
+@alpha(f"{_N32}__ls_pure3", FAMILY, "AL32", _D32 + "; pure Phase 3 trials only, x = 1 / (1 + "
+       "n), held 63 sessions; control group: E_drug names with a Phase 3 registration in the "
+       "trailing 1,008 sessions only", horizon="1-3m")  # fmt: skip
+def al32_ls_pure3(p, c):
+    return _al32(p, c, elig="late", pure=True)
+
+
+# fourth batch: late-stage companies as the control group is the main change (``__lsctrl``
+# 0.79 styled at h40, 0.56 at h0, plain 0.49; top name 14% of P&L, top 10 names 58%). Its
+# plateau: the weight, the hold, the delay and the control group's window, and D7.
+
+
+@alpha(f"{_N32}__ls_unw", FAMILY, "AL32", _D32 + "; x = 1, held 63 sessions; control group: "
+       "E_drug names with a Phase 3 registration in the trailing 1,008 sessions only",
+       horizon="1-3m")  # fmt: skip
+def al32_ls_unw(p, c):
+    return _al32(p, c, form="unw", elig="late")
+
+
+@alpha(f"{_N32}__ls_h21", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held 21 sessions; control "
+       "group: E_drug names with a Phase 3 registration in the trailing 1,008 sessions only",
+       horizon="weeks")  # fmt: skip
+def al32_ls_h21(p, c):
+    return _al32(p, c, h=21, elig="late")
+
+
+@alpha(f"{_N32}__ls_h126", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held 126 sessions; "
+       "control group: E_drug names with a Phase 3 registration in the trailing 1,008 sessions "
+       "only", horizon="3-12m")  # fmt: skip
+def al32_ls_h126(p, c):
+    return _al32(p, c, h=126, elig="late")
+
+
+@alpha(f"{_N32}__ls_d42", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held from 42 to 104 "
+       "sessions after the registration; control group: E_drug names with a Phase 3 "
+       "registration in the trailing 1,008 sessions only", horizon="1-3m")  # fmt: skip
+def al32_ls_d42(p, c):
+    return _al32(p, c, h=63, delay=42, elig="late")
+
+
+@alpha(f"{_N32}__ls_e504", FAMILY, "AL32", _D32 + "; x = 1 / (1 + n), held 63 sessions; "
+       "control group: E_drug names with a Phase 3 registration in the trailing 504 sessions "
+       "only", horizon="1-3m")  # fmt: skip
+def al32_ls_e504(p, c):
+    return _al32(p, c, elig="late504")
+
+
+@alpha(f"{_N32}__ls_strict", FAMILY, "AL32", _D32 + "; sponsors matched by exact name only "
+       "(catalogue D7), x = 1 / (1 + n), held 63 sessions; control group: E_drug names with a "
+       "Phase 3 registration in the trailing 1,008 sessions only", horizon="1-3m")  # fmt: skip
+def al32_ls_strict(p, c):
+    return _al32(p, c, strict=True, elig="late")
+
+
+# fifth: the exact-only run (``__ls_strict`` 0.29) keeps 380 of 2,953 Phase 3 trials of
+# 2012-2021, all small companies; it also drops the near-exact "compact" matches (305 trials,
+# 122 companies). Without the curated alias table only (the 2026 hindsight of D7), on the
+# main expression:
+
+
+@alpha(f"{_N32}__ls_h126_noalias", FAMILY, "AL32", _D32 + "; sponsors matched by any rule but "
+       "the curated alias table (catalogue D7), x = 1 / (1 + n), held 126 sessions; control "
+       "group: E_drug names with a Phase 3 registration in the trailing 1,008 sessions only",
+       horizon="3-12m")  # fmt: skip
+def al32_ls_h126_noalias(p, c):
+    return _al32(p, c, h=126, strict="noalias", elig="late")
