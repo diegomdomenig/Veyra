@@ -140,6 +140,7 @@ Settled with the owner after the ideation round (2026-12-16). Implementing agent
 - The evaluation headline is the gross Sharpe at h0 (unsmoothed). The main expression of a thesis is chosen on it, and its `cf` run judged on it. The best-gross half-life is reported beside it as a secondary column. This replaces "the gross headline taken at the best-gross half-life" in decision 11.
 - No smoothing is added inside a score to cut turnover or to lift a slow half-life. Light smoothing that is part of the signal (an event's information horizon, supported by an event study) is allowed and explained in the report.
 - The 54 theses finished before this decision were re-ranked by h0 from the stored runs, without new evaluations (`h0_review.md`). Their mains and `cf` runs stay as recorded. The user then approved one extra logged `cf` view of the 22 h0 picks that had none (same day; results in `h0_review.md`); no main was changed on it.
+- Two later theses chose a main just below the top h0 score, within noise, before `cf`: PM64 (`__hiyld_w30_payers` 1.29 against `__hiyld_w30_yld` 1.32, cleaner book) and SH4 (`__s42_vwx` 1.26 against `__s126_vwx` 1.29, steadier IC and years). The user accepted both picks as recorded (2026-12-18). From then on agents pick strictly the highest styled h0 and argue for any alternative in the report.
 
 ## 15. Point-in-time fixes in the fundamentals frames (2026-12-18)
 
