@@ -2220,3 +2220,406 @@ def pr46_lotloss_g21(p, c):
        gated=True)  # fmt: skip
 def pr46_lotgain_g21(p, c):
     return ops.gate(-_pr46_lot(p, c), _pr46_xr(p, c, "cgo_g21") >= 0, hold=5)
+
+
+# --------------------------------------------------------------------------- PR58
+#
+# PR58 ``liq_shock``: when a stock suddenly becomes more liquid its required return falls; the
+# price should rise at once, but investors notice slowly and it drifts up for months; the
+# reverse for a fall in liquidity (Bali, Peng, Shen & Tang 2014). Report:
+# docs/alpha_research/reports/px_risk/PR58.md.
+#
+# Timing: every window ends at t-1 (bars up to t-1 only; the 09:30-15:30 reading uses the
+# minute-bar snapshot of earlier sessions only). Raw panels are built on rows <= s and the
+# score is delayed one session; ranks are taken by the evaluator among the universe of t.
+#
+# LIQU = -(IL_0 - mean IL_1..IL_12) / std IL_1..IL_12, IL_k the mean daily Amihud ratio over
+# the k-th most recent non-overlapping 21-session block (k = 0 the last 21 sessions; at least
+# 15 valid days a block, 9 of 12 history blocks). Look-back: 13 x 21 = 273 sessions + 1.
+
+_PR58_B = 21  # block length (sessions)
+_PR58_K = 12  # history blocks
+
+
+def _pr58_amihud(p, c: Ctx, kind: str = "d") -> np.ndarray:
+    """Daily Amihud ratio 1e6 |r| / dv at row s (row s only), NaN where dv <= 0 or unknown.
+    ``d``: close-to-close return (suspect bars out) over the daily bar's dollar volume;
+    ``oc``: open-to-close return over the same; ``reg``: the 09:30-15:30 window of the minute
+    bars, |open -> 15:30 return| over volume_1530 x vwap_1530 (no extended hours, no closing
+    auction: PS31's lesson on the daily bar)."""
+
+    def f():
+        if kind == "reg":
+            dv = c.snap("volume_1530") * c.snap("vwap_1530")
+            r = c.r_id_1530
+        else:
+            dv = p.dv
+            r = _r(p, c) if kind == "d" else np.where(p.suspect, np.nan, p.r_id)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            a = np.where(dv > 0, 1e6 * np.abs(r) / dv, np.nan)
+        return np.where(np.isfinite(a), a, np.nan).astype(np.float32)
+
+    return c.get(f"r2pr58_A_{kind}", f)
+
+
+def _pr58_shock(x: np.ndarray, b: int = _PR58_B, k: int = _PR58_K, log: bool = False,
+                cur: int | None = None) -> np.ndarray:  # fmt: skip
+    """Minus the standardised level of the last block mean of ``x`` against the k block means
+    before it, at row s (rows <= s), winsorised at +-5. Block means need 70% valid days, the
+    history 70% valid blocks. ``cur``: length of the current window (default one block);
+    the history blocks start where it ends. ``log``: on ln of the block means."""
+    cur = b if cur is None else cur
+    il = ops.ts_mean(x, b, _mp(b))
+    il0 = il if cur == b else ops.ts_mean(x, cur, _mp(cur))
+    if log:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            il = np.where(il > 0, np.log(il), np.nan).astype(np.float32)
+            il0 = np.where(il0 > 0, np.log(il0), np.nan).astype(np.float32)
+    T, N = x.shape
+    s1, s2 = np.zeros((T, N)), np.zeros((T, N))
+    n = np.zeros((T, N), dtype=np.float32)
+    for j in range(k):
+        lag = cur + b * j
+        v = il[: T - lag].astype(np.float64)
+        ok = np.isfinite(v)
+        v[~ok] = 0.0
+        s1[lag:] += v
+        s2[lag:] += v * v
+        n[lag:] += ok
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mu = s1 / n
+        sd = np.sqrt(np.clip((s2 - s1 * mu) / (n - 1), 0, None))
+        z = (il0 - mu) / sd
+    z[(n < np.ceil(0.7 * k)) | ~np.isfinite(z)] = np.nan
+    return np.clip(-z, -5.0, 5.0).astype(np.float32)
+
+
+def _pr58_liqu(p, c: Ctx, kind: str = "d", log: bool = False, cur: int | None = None):
+    """LIQU through t-1 (row t), on the Amihud ratio ``kind``."""
+    key = f"r2pr58_liqu_{kind}_{int(log)}_{cur}"
+    return c.get(key, lambda: ops.delay(_pr58_shock(_pr58_amihud(p, c, kind), log=log,
+                                                    cur=cur), 1))  # fmt: skip
+
+
+def _pr58_turnover(p, c: Ctx) -> np.ndarray:
+    """Daily turnover dv / market cap of the previous session (carried at most 70 sessions),
+    capped at 0.5; NaN without a bar or a market cap."""
+
+    def f():
+        mc = ops.delay(ops.ffill(np.asarray(c.fund("mcap"), dtype=np.float64), 70), 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = np.where(mc > 0, p.dv / mc, np.nan)
+        return np.where(np.isfinite(p.ret), np.clip(v, 0.0, 0.5), np.nan).astype(np.float32)
+
+    return c.get("r2pr58_to", f)
+
+
+def _pr58_vol_chg(x: np.ndarray, s: int = 21, l_: int = 252) -> np.ndarray:
+    """ln(mean x over s sessions / mean x over the l_ sessions before them), through t-1."""
+    a = ops.ts_mean(x, s, _mp(s))
+    b = ops.delay(ops.ts_mean(x, l_, _mp(l_)), s)
+    return ops.delay(_log_ratio(a, b).astype(np.float32), 1)
+
+
+def _pr58(name: str, desc: str, horizon: str = "1-3m", **kw):
+    return alpha(f"r2_pr58_liq_shock{name}", FAMILY, "PR58", desc, horizon=horizon, **kw)
+
+
+@_pr58("", "LIQU: minus the 21-session Amihud ratio standardised against the 12 blocks before")
+def pr58_main(p, c):
+    return _pr58_liqu(p, c, "d")
+
+
+@_pr58("__oc", "LIQU on the open-to-close Amihud ratio (catalogue: expected best)")
+def pr58_oc(p, c):
+    return _pr58_liqu(p, c, "oc")
+
+
+@_pr58("__reg", "LIQU on the 09:30-15:30 minute-bar Amihud ratio (no extended hours, no auction)")
+def pr58_reg(p, c):
+    return _pr58_liqu(p, c, "reg")
+
+
+@_pr58("__log", "LIQU on ln of the block means (robust to a single wild block)")
+def pr58_log(p, c):
+    return _pr58_liqu(p, c, "d", log=True)
+
+
+@_pr58("__w63", "LIQU with a 63-session current window against the 12 blocks before it")
+def pr58_w63(p, c):
+    return _pr58_liqu(p, c, "d", cur=63)
+
+
+@_pr58("__dv", "Volume only: ln(mean dv over 21 sessions / mean dv over the 252 before)")
+def pr58_dv(p, c):
+    return _pr58_vol_chg(p.dv)
+
+
+@_pr58("__to", "Turnover only: ln(mean turnover over 21 sessions / over the 252 before)")
+def pr58_to(p, c):
+    return _pr58_vol_chg(_pr58_turnover(p, c))
+
+
+@_pr58("__xpr", "LIQU after removing the 21-session return and sum of |r| (a shock in volume)")
+def pr58_xpr(p, c):
+    lr = np.log1p(_r(p, c))
+    r21 = ops.delay(ops.ts_sum(lr, 21, 15), 1)
+    a21 = ops.delay(ops.ts_sum(np.abs(lr), 21, 15), 1)
+    return _cs_resid(_pr58_liqu(p, c, "d"), [r21, a21], c.univ).astype(np.float32)
+
+
+def _pr58_ar_prod(p, c: Ctx) -> np.ndarray:
+    """Abdi-Ranaldo two-day product at row s: (c_{s-1} - eta_{s-1}) (c_{s-1} - eta_s), eta the
+    mid-range, c the log close; c_{s-1} - eta_s = -(ln(1 + r_on,s) + eta_s - ln open_s) on
+    adjusted returns. Known at the close of s; NaN where either bar is suspect."""
+
+    def f():
+        def lg(x):
+            with np.errstate(invalid="ignore", divide="ignore"):
+                return np.where(x > 0, np.log(x), np.nan)
+
+        eta = 0.5 * (lg(p.high) + lg(p.low))
+        a = lg(p.close) - eta
+        d = np.log1p(p.r_on) + eta - lg(p.open)
+        out = np.full(a.shape, np.nan, dtype=np.float32)
+        out[1:] = -a[:-1] * d[1:]
+        out[1:][p.suspect[1:] | p.suspect[:-1]] = np.nan
+        return out
+
+    return c.get("r2pr58_arp", f)
+
+
+def _pr58_spread(p, c: Ctx, w: int) -> np.ndarray:
+    """Abdi-Ranaldo spread estimate over w sessions ending at row s (rows <= s)."""
+    s2 = 4.0 * ops.ts_mean(_pr58_ar_prod(p, c), w, _mp(w))
+    return np.sqrt(np.clip(s2, 0, None))
+
+
+@_pr58("__ar", "Minus the change in the Abdi-Ranaldo spread: 21 sessions against the 252 before")
+def pr58_ar(p, c):
+    d = _pr58_spread(p, c, 21) - ops.delay(_pr58_spread(p, c, 252), 21)
+    return ops.delay(-d, 1)
+
+
+@_pr58("__half_s", "LIQU in the less liquid half only (ranks 1,001-2,000)", gated=True)
+def pr58_half_s(p, c):
+    small = ops.delay(c.liq_rank(63), 1) < 0
+    return ops.gate(_pr58_liqu(p, c, "d"), small, hold=5)
+
+
+@_pr58("__illiq_ctrl", "Control: ln mean Amihud ratio over 252 sessions (illiquidity level)")
+def pr58_illiq_ctrl(p, c):
+    a = ops.ts_mean(_pr58_amihud(p, c, "d"), 252, _mp(252))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return ops.delay(np.where(a > 0, np.log(a), np.nan).astype(np.float32), 1)
+
+
+@_pr58("__tolvl_ctrl", "Control: minus ln mean turnover over 252 sessions (turnover level)")
+def pr58_tolvl_ctrl(p, c):
+    a = ops.ts_mean(_pr58_turnover(p, c), 252, _mp(252))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return ops.delay(np.where(a > 0, -np.log(a), np.nan).astype(np.float32), 1)
+
+
+# PR58, second round: LIQU's P&L is -0.41 (h0) / -0.82 (h60) correlated with 1-month reversal
+# (a liquidity rise comes with a price rise, which then reverts), and it gains after removing
+# it; the 63-session current window was best and fastest. These remove the past returns over
+# the shock window and check the window's plateau.
+
+
+def _pr58_rets(p, c: Ctx, w: int) -> list[np.ndarray]:
+    """w-session log return and sum of |log return| through t-1."""
+    lr = np.log1p(_r(p, c))
+    mp = _mp(w)
+    return [ops.delay(ops.ts_sum(lr, w, mp), 1), ops.delay(ops.ts_sum(np.abs(lr), w, mp), 1)]
+
+
+@_pr58("__w42", "LIQU with a 42-session current window against the 12 blocks before it")
+def pr58_w42(p, c):
+    return _pr58_liqu(p, c, "d", cur=42)
+
+
+@_pr58("__w126", "LIQU with a 126-session current window against the 12 blocks before it")
+def pr58_w126(p, c):
+    return _pr58_liqu(p, c, "d", cur=126)
+
+
+@_pr58("__w63_xpr", "As __w63, after removing the 21- and 63-session returns and sums of |r|")
+def pr58_w63_xpr(p, c):
+    xs = _pr58_rets(p, c, 21) + _pr58_rets(p, c, 63)
+    return _cs_resid(_pr58_liqu(p, c, "d", cur=63), xs, c.univ).astype(np.float32)
+
+
+# The turnover change (__to) has a negative IC at lag 1 that turns positive and grows to lag
+# 20: a rise in turnover first reverts a little, then drifts. These skip the first month, use
+# the 63-session window and the catalogue's standardised shock on turnover.
+
+
+@_pr58("__skip21", "LIQU as of 21 sessions earlier (skips the first month after the shock)")
+def pr58_skip21(p, c):
+    return ops.delay(_pr58_liqu(p, c, "d"), 21)
+
+
+@_pr58("__to_skip21", "As __to, as of 21 sessions earlier (skips the first month)")
+def pr58_to_skip21(p, c):
+    return ops.delay(_pr58_vol_chg(_pr58_turnover(p, c)), 21)
+
+
+@_pr58("__to63", "ln(mean turnover over 63 sessions / over the 252 before)")
+def pr58_to63(p, c):
+    return _pr58_vol_chg(_pr58_turnover(p, c), 63, 252)
+
+
+@_pr58("__toz", "Turnover shock: the 21-session mean standardised against the 12 blocks before")
+def pr58_toz(p, c):
+    return ops.delay(_pr58_shock(-_pr58_turnover(p, c)), 1)
+
+
+# PR58, third round: the Amihud LIQU and the dollar-volume change are 0.85-0.98 P&L-correlated
+# with each other and uncorrelated with the turnover change (h0 -0.03): dv = turnover x market
+# cap, so most of the Amihud shock is the change in market cap, i.e. the price against its
+# past-year level. These add that price trend as a control, remove it from LIQU, and put
+# turnover (not dollars) under the Amihud ratio.
+
+
+def _pr58_px_trend(p, c: Ctx, s: int = 21, l_: int = 252) -> np.ndarray:
+    """Mean log total-return index over s sessions minus its mean over the l_ before, through
+    t-1 (the price against its past-year level)."""
+
+    def f():
+        lp = np.asarray(p.logp, dtype=np.float64)
+        a = ops.ts_mean(lp, s, _mp(s))
+        b = ops.delay(ops.ts_mean(lp, l_, _mp(l_)), s)
+        return ops.delay(a - b, 1).astype(np.float32)
+
+    return c.get(f"r2pr58_pxt_{s}_{l_}", f)
+
+
+@_pr58("__px_ctrl", "Control: mean log price over 21 sessions minus over the 252 before")
+def pr58_px_ctrl(p, c):
+    return _pr58_px_trend(p, c)
+
+
+def _pr58_amihud_to(p, c: Ctx) -> np.ndarray:
+    """Amihud ratio per unit of turnover: |r| / turnover (no price or size in the scale)."""
+
+    def f():
+        to = _pr58_turnover(p, c)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            a = np.where(to > 0, np.abs(_r(p, c)) / to, np.nan)
+        return np.where(np.isfinite(a), a, np.nan).astype(np.float32)
+
+    return c.get("r2pr58_A_to", f)
+
+
+@_pr58("__ato", "LIQU on |r| / turnover (the Amihud ratio without the market-cap trend)")
+def pr58_ato(p, c):
+    return ops.delay(_pr58_shock(_pr58_amihud_to(p, c)), 1)
+
+
+@_pr58("__xpx", "LIQU after removing the price trend, the 21-session return and sum of |r|")
+def pr58_xpx(p, c):
+    xs = [_pr58_px_trend(p, c)] + _pr58_rets(p, c, 21)
+    return _cs_resid(_pr58_liqu(p, c, "d"), xs, c.univ).astype(np.float32)
+
+
+# PR58, fourth round: after the price trend, the Amihud LIQU keeps 0.2-0.4 (__xpx 0.55 / 0.45);
+# the turnover change (__to) is the cleanest liquidity reading (P&L -0.23 with the price
+# trend). Turnover also rises with |r| (attention); these isolate a volume shock without a
+# price move, and blend the two clean readings.
+
+
+@_pr58("__to_xpx", "As __to, after removing the price trend, the 21-session return and sum of |r|")
+def pr58_to_xpx(p, c):
+    xs = [_pr58_px_trend(p, c)] + _pr58_rets(p, c, 21)
+    return _cs_resid(_pr58_vol_chg(_pr58_turnover(p, c)), xs, c.univ).astype(np.float32)
+
+
+# PR58, fifth round: the 63-session turnover change (__to63) is the strongest reading and flat
+# across half-lives. These test whether it is the share count in the market cap (dollar-volume
+# change net of the price trend), the extended-hours and auction volume in the daily bar
+# (09:30-15:30 minute-bar volume), attention (net of |r|), the window plateau, and a blend
+# with the price-free Amihud shock.
+
+
+def _pr58_turnover_reg(p, c: Ctx) -> np.ndarray:
+    """As ``_pr58_turnover`` with the 09:30-15:30 minute-bar dollar volume (volume_1530 x
+    vwap_1530) of each session in place of the daily bar's."""
+
+    def f():
+        mc = ops.delay(ops.ffill(np.asarray(c.fund("mcap"), dtype=np.float64), 70), 1)
+        dv = c.snap("volume_1530") * c.snap("vwap_1530")
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = np.where(mc > 0, dv / mc, np.nan)
+        return np.where(np.isfinite(v), np.clip(v, 0.0, 0.5), np.nan).astype(np.float32)
+
+    return c.get("r2pr58_to_reg", f)
+
+
+@_pr58(
+    "__to63_reg", "As __to63 on 09:30-15:30 minute-bar dollar volume (no extended hours or auction)"
+)
+def pr58_to63_reg(p, c):
+    return _pr58_vol_chg(_pr58_turnover_reg(p, c), 63, 252)
+
+
+@_pr58("__to126", "ln(mean turnover over 126 sessions / over the 252 before)")
+def pr58_to126(p, c):
+    return _pr58_vol_chg(_pr58_turnover(p, c), 126, 252)
+
+
+@_pr58(
+    "__to63_xpx",
+    "As __to63, after removing the 63-session price trend, 63-session return and sum of |r|",
+)
+def pr58_to63_xpx(p, c):
+    xs = [_pr58_px_trend(p, c, 63)] + _pr58_rets(p, c, 63)
+    return _cs_resid(_pr58_vol_chg(_pr58_turnover(p, c), 63, 252), xs, c.univ).astype(np.float32)
+
+
+@_pr58(
+    "__dv63_xpx",
+    "ln(mean dv over 63 sessions / over the 252 before) after removing the price trend",
+)
+def pr58_dv63_xpx(p, c):
+    return _cs_resid(_pr58_vol_chg(p.dv, 63, 252), [_pr58_px_trend(p, c, 63)], c.univ).astype(
+        np.float32)  # fmt: skip
+
+
+@_pr58(
+    "__mix", "Mean of the ranks of __to63 and __xpx (turnover shock and price-free Amihud shock)"
+)
+def pr58_mix(p, c):
+    a = c.rank(_pr58_vol_chg(_pr58_turnover(p, c), 63, 252))
+    xs = [_pr58_px_trend(p, c)] + _pr58_rets(p, c, 21)
+    b = c.rank(_cs_resid(_pr58_liqu(p, c, "d"), xs, c.univ).astype(np.float32))
+    return np.where(np.isfinite(a) & np.isfinite(b), 0.5 * (a + b), np.nan).astype(np.float32)
+
+
+# PR58, sixth round: the dollar-volume change net of the price trend (__dv63_xpx) is the best
+# and cleanest reading (uncorrelated with 1-month reversal, the price trend and both
+# liquidity levels). Plateau over the window, and the catalogue's half S prediction.
+
+
+def _pr58_dv_xpx(p, c: Ctx, s: int) -> np.ndarray:
+    """ln(mean dv over s sessions / over the 252 before) net of the price trend over the same
+    windows (cross-sectional OLS among the universe), through t-1."""
+    return _cs_resid(_pr58_vol_chg(p.dv, s, 252), [_pr58_px_trend(p, c, s)], c.univ).astype(
+        np.float32)  # fmt: skip
+
+
+@_pr58("__dv21_xpx", "As __dv63_xpx with a 21-session current window (plateau)")
+def pr58_dv21_xpx(p, c):
+    return _pr58_dv_xpx(p, c, 21)
+
+
+@_pr58("__dv126_xpx", "As __dv63_xpx with a 126-session current window (plateau)")
+def pr58_dv126_xpx(p, c):
+    return _pr58_dv_xpx(p, c, 126)
+
+
+@_pr58("__dv63_xpx_half_s", "__dv63_xpx in the less liquid half only (ranks 1,001-2,000)",
+       gated=True)  # fmt: skip
+def pr58_dv63_xpx_half_s(p, c):
+    small = ops.delay(c.liq_rank(63), 1) < 0
+    return ops.gate(_pr58_dv_xpx(p, c, 63), small, hold=5)
