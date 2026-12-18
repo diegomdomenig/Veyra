@@ -1661,3 +1661,531 @@ def fs77_q_up_res(p, c):
 @_fs77("__q_up_acc", "Interim upward leg, events known by the acceptance rule")
 def fs77_q_up_acc(p, c):
     return _fs77_qup(p, c, av="known_acc")
+
+
+# --------------------------------------------------------------------------- FS78 opinc_reclass_shift
+# FS78 ``opinc_reclass_shift``: a prior-period operating income that is higher in a later
+# filing's comparative column than when first reported, with revenue and net income for the
+# same period unchanged, means costs were moved below the operating line (McVay 2006,
+# classification shifting). Upward recasts are scored negative, downward ones mildly positive.
+# Report: docs/alpha_research/reports/fu_structure/FS78.md.
+#
+# Vintages as FS77 (``_fs77_vint``: original 10-K/10-Q/10-KT/10-QT, the winning tag per filing
+# and period, period ends on or after the filing date dropped). The revision of ``op_income``
+# (one tag) for period p is counted once, at the first later filing A whose value differs from
+# the first report. Revenue and net income of p are compared as A shows them against their
+# first report (any tag: a tag switch with an unchanged value is no recast; a switch with a
+# changed value fails the condition), both first reports filed on or before A. ro, rr, rn =
+# the revisions of operating income, revenue and net income over |first-reported revenue|.
+# Known at A's ``filed`` + 1 day (``known``) or by the acceptance rule (``known_acc``).
+# Adoption mask: filings whose fiscal year (the start of A's latest-ending, longest op_income
+# period) starts 2017-12-16 to 2018-12-15 (ASU 2017-07 pension cost, ASC 606).
+# Look-back (decision 12): as FS77, an event counts at t only if its period's first report was
+# filed within 1,400 calendar days of t (``_fs77_maxage``).
+
+_FS78_MASK = (date(2017, 12, 16), date(2018, 12, 15))  # fiscal-year starts: ASU 2017-07, ASC 606
+_FS78_MASK17 = (date(2016, 12, 16), date(2018, 12, 15))  # also FY2017 (early adopters)
+_FS78_KMIN = 10  # fewest event names for a session to hold a book
+_FS78_FR: dict = {}
+
+
+def _fs78_frame(item: str = "op_income", cut: date | None = None) -> pl.DataFrame:
+    """One row per revised (cik, period) of ``item``: the first later original filing A whose
+    value (same tag as the first report) differs from the first report. Columns: ``cik``,
+    ``start``, ``end``, ``days``, ``accn``, ``form``, ``filed`` (A), ``f0`` (first report's
+    filing date), ``v0`` (first-reported item), ``d`` (A's value - v0), ``r0`` (first-reported
+    revenue of p), ``dr`` and ``dn`` (revenue and net income of p in A - as first reported;
+    null if either is missing or a first report is filed after A), ``fys``, ``known`` and
+    ``known_acc``."""
+    from veyra.research.alphas.dx._ev_filing import FILINGS_PATH, known_expr
+
+    v = _fs77_vint([item, "revenue", "net_income"], cut).filter(pl.col("start").is_not_null())
+    key = ["cik", "start", "end"]
+
+    def firsts(it: str) -> pl.DataFrame:
+        x = v.filter(pl.col("item") == it).sort("filed", "accn")
+        return x.unique(key, keep="first", maintain_order=True)
+
+    ox = v.filter(pl.col("item") == item)
+    o0 = firsts(item).select(
+        *key, pl.col("val").alias("v0"), pl.col("tag").alias("tag0"), pl.col("filed").alias("f0")
+    )
+    rv = (
+        ox.join(o0, on=key, how="inner")
+        .filter((pl.col("filed") > pl.col("f0")) & (pl.col("tag") == pl.col("tag0")))
+        .with_columns((pl.col("val") - pl.col("v0")).alias("d"))
+        .filter(pl.col("d").abs() > pl.max_horizontal(pl.lit(1.0), 1e-6 * pl.col("v0").abs()))
+        .sort("filed", "accn")
+        .unique(key, keep="first", maintain_order=True)
+        .select(*key, "accn", "form", "filed", "f0", "v0", "d")
+    )
+    for it, nm in (("revenue", "r"), ("net_income", "n")):
+        a = v.filter(pl.col("item") == it).select(*key, "accn", pl.col("val").alias(f"{nm}a"))
+        f0 = firsts(it).select(
+            *key, pl.col("val").alias(f"{nm}0"), pl.col("filed").alias(f"{nm}f0")
+        )
+        ok = pl.col(f"{nm}f0") <= pl.col("filed")
+        rv = (
+            rv.join(a, on=[*key, "accn"], how="left")
+            .join(f0, on=key, how="left")
+            .with_columns(
+                pl.when(ok).then(pl.col(f"{nm}a") - pl.col(f"{nm}0")).alias(f"d{nm}"),
+                pl.when(ok).then(pl.col(f"{nm}0")).alias(f"{nm}0"),
+            )
+        )
+    fy = (
+        ox.sort("end", "start", descending=[True, False])
+        .unique("accn", keep="first")
+        .select("accn", pl.col("start").alias("fys"))
+    )
+    acc = (
+        pl.scan_parquet(FILINGS_PATH)
+        .select("accn", "accepted")
+        .collect()
+        .unique("accn", keep="first")
+    )
+    rv = (
+        rv.join(fy, on="accn", how="left")
+        .join(acc, on="accn", how="left")
+        .with_columns(
+            (pl.col("filed") + pl.duration(days=1)).alias("known"),
+            known_expr().alias("known_acc"),
+            (pl.col("end") - pl.col("start")).dt.total_days().alias("days"),
+        )
+    )
+    return rv.select(
+        "cik", "start", "end", "days", "accn", "form", "filed", "f0", "v0", "d", "r0", "dr",
+        "dn", "fys", "known", "known_acc",
+    ).sort("cik", "known", "end")  # fmt: skip
+
+
+def _fs78_fr(item: str = "op_income") -> pl.DataFrame:
+    if item not in _FS78_FR:
+        _FS78_FR[item] = _fs78_frame(item)
+    return _FS78_FR[item]
+
+
+def _fs78_events(
+    item: str = "op_income", thr: float = 0.002, rrt: float = 0.005, nit: float | None = 0.001,
+    mask: str = "std", up_w: float = 1.0, dn_w: float = 0.25, how: str = "size",
+    per: str = "period", av: str = "known", maxage: int = 1035, plen: str = "all",
+    src: str = "all",
+) -> pl.DataFrame:  # fmt: skip
+    """Events as (cik, known, v). ro = d / |r0|, rr = dr / |r0|, rn = dn / |r0|. Upward event:
+    ro > ``thr``; downward: ro < -``thr``; both need |rr| < ``rrt`` (not a discontinued-
+    operations recast) and |rn| < ``nit`` (``None``: no net-income condition). ``mask``: "std"
+    drops filings whose fiscal year starts in the ASU 2017-07 / ASC 606 adoption year, "fy17"
+    also FY2017, "none" keeps all, "only" keeps only the adoption-year filings. Value: -ro x ``up_w`` up and +|ro| x ``dn_w`` down (``how``
+    "size") or -``up_w`` / +``dn_w`` ("count"). ``per`` "filing": one value per filing (the
+    largest). ``maxage``: calendar days from the period's first report to the known date.
+    ``plen``: "all", "ann" (periods over 300 days, 10-K prior years) or "int" (quarters and
+    year to date, up to 300 days). ``src``: "all", "10q" (recast first shown in a 10-Q) or
+    "10k" (in a 10-K)."""
+    fr = _fs78_fr(item)
+    rab = pl.col("r0").abs()
+    ro = pl.col("d") / rab
+    rr = pl.col("dr") / rab
+    rn = pl.col("dn") / rab
+    up = ro > thr
+    dn = ro < -thr
+    ok = (rab > 0).fill_null(False) & (rr.abs() < rrt).fill_null(False)
+    if nit is not None:
+        ok = ok & (rn.abs() < nit).fill_null(False)
+    if mask == "only":
+        ok = ok & pl.col("fys").is_between(*_FS78_MASK).fill_null(False)
+    elif mask != "none":
+        lo, hi = _FS78_MASK17 if mask == "fy17" else _FS78_MASK
+        ok = ok & ~pl.col("fys").is_between(lo, hi).fill_null(False)
+    if plen != "all":
+        ok = ok & ((pl.col("days") > 300) if plen == "ann" else (pl.col("days") <= 300))
+    if src != "all":
+        ok = ok & pl.col("form").is_in(["10-Q", "10-QT"] if src == "10q" else ["10-K", "10-KT"])
+    ok = ok & ((pl.col(av) - pl.col("f0")).dt.total_days() <= maxage)
+    if how == "size":
+        val = pl.when(up).then(-ro * up_w).when(dn).then(-ro * dn_w).otherwise(0.0)
+    else:
+        val = pl.when(up).then(-up_w).when(dn).then(dn_w).otherwise(0.0)
+    e = fr.filter(ok).with_columns(val.alias("v"), pl.col(av).alias("kn")).filter(pl.col("v") != 0)
+    if per == "filing":
+        e = (
+            e.with_columns(pl.col("v").abs().alias("_a"))
+            .sort("_a", descending=True)
+            .unique(["cik", "accn"], keep="first")
+        )
+    return e.select("cik", pl.col("kn").alias("known"), "v")
+
+
+def _fs78_ev(p, c: Ctx, **kw) -> np.ndarray:
+    """(T, N) sum of event values on the first session on or after their known date."""
+
+    def f():
+        from veyra.research.alphas.dx import _ev_common as E
+
+        ev = E.with_security(_fs78_events(**kw), "cik")
+        r = E.rows(p, ev["known"].to_numpy())
+        cc = E.cols(p, ev["security_id"].to_list())
+        return E.scatter(p, r, cc, ev["v"].to_numpy())
+
+    return c.get(f"r2fs78_ev_{_fs77_key(kw)}", f, double=True)
+
+
+def _fs78_sum(
+    p, c: Ctx, w: int = 252, clip: float = 0.05, kmin: int = _FS78_KMIN, **kw
+) -> np.ndarray:
+    """Sum of event values known in the last ``w`` sessions, clipped to +-``clip``. Universe
+    names without an event: 0 where ``op_income_ttm`` is known, NaN otherwise; sessions where
+    fewer than ``kmin`` names have an event: NaN for every name."""
+    from veyra.research.alphas.dx import _ev_common as E
+
+    kw.setdefault("maxage", _fs77_maxage(w))
+    s = np.clip(E.box(_fs78_ev(p, c, **kw), w), -clip, clip)
+    on = s != 0
+    have = c.univ & (np.isfinite(c.fund("op_income_ttm")) | on)
+    out = np.where(have, s, np.nan)
+    out[(on & have).sum(axis=1) < max(kmin, 1)] = np.nan
+    return out.astype(np.float32)
+
+
+def _fs78(name: str, desc: str, **kw):
+    return alpha(f"r2_fs78_opinc_reclass_shift{name}", FAMILY, "FS78", desc, horizon="3-12m", **kw)
+
+
+@_fs78("", "Sum over the last 252 sessions of comparative-column recasts of a prior period's "
+       "operating income with revenue and net income unchanged (|dRev| < 0.5%, |dNI| < 0.1% "
+       "of first-reported revenue): -ro for upward recasts (ro = (restated - first-reported "
+       "op_income) / |first-reported revenue| > 0.2%), +0.25|ro| for downward ones; ASU "
+       "2017-07 / ASC 606 adoption year masked; clipped +-0.05; known at filed + 1; other "
+       "names 0; sessions with under 10 event names NaN")  # fmt: skip
+def fs78_main(p, c):
+    return _fs78_sum(p, c)
+
+
+@_fs78("__nofloor", "The catalogue formula without the 10-name floor")
+def fs78_nofloor(p, c):
+    return _fs78_sum(p, c, kmin=1)
+
+
+@_fs78("__w126", "As the main score, events of the last 126 sessions")
+def fs78_w126(p, c):
+    return _fs78_sum(p, c, w=126)
+
+
+@_fs78("__w504", "As the main score, events of the last 504 sessions (periods first reported "
+       "within 664 days of the recast, for the look-back cap)")  # fmt: skip
+def fs78_w504(p, c):
+    return _fs78_sum(p, c, w=504)
+
+
+@_fs78("__t10", "As the main score, event threshold 0.1% of revenue")
+def fs78_t10(p, c):
+    return _fs78_sum(p, c, thr=0.001)
+
+
+@_fs78("__t50", "As the main score, event threshold 0.5% of revenue")
+def fs78_t50(p, c):
+    return _fs78_sum(p, c, thr=0.005)
+
+
+@_fs78("__up", "Upward leg only: -ro for upward recasts, other names 0")
+def fs78_up(p, c):
+    return _fs78_sum(p, c, dn_w=0.0)
+
+
+@_fs78("__down", "Downward leg only: +|ro| for downward recasts, other names 0")
+def fs78_down(p, c):
+    return _fs78_sum(p, c, up_w=0.0, dn_w=1.0)
+
+
+@_fs78("__cnt", "Count of events: -1 per upward, +0.25 per downward recast (clipped +-3)")
+def fs78_cnt(p, c):
+    return _fs78_sum(p, c, how="count", clip=3.0)
+
+
+@_fs78("__filing", "One value per filing (the largest recast) instead of one per period")
+def fs78_filing(p, c):
+    return _fs78_sum(p, c, per="filing")
+
+
+@_fs78("__anyni", "As the main score without the net-income condition")
+def fs78_anyni(p, c):
+    return _fs78_sum(p, c, nit=None)
+
+
+@_fs78("__acc", "As the main score, events known by the acceptance rule")
+def fs78_acc(p, c):
+    return _fs78_sum(p, c, av="known_acc")
+
+
+@_fs78("__q10", "As the main score, recasts first shown in a 10-Q only")
+def fs78_q10(p, c):
+    return _fs78_sum(p, c, src="10q")
+
+
+@_fs78("__k10", "As the main score, recasts first shown in a 10-K only")
+def fs78_k10(p, c):
+    return _fs78_sum(p, c, src="10k")
+
+
+@_fs78("__nomask", "As the main score without the adoption mask (keeps the mechanical ASU "
+       "2017-07 pension-cost recasts)")  # fmt: skip
+def fs78_nomask(p, c):
+    return _fs78_sum(p, c, mask="none")
+
+
+@_fs78("__mask17", "As the main score, the mask also covering fiscal years starting in 2017 "
+       "(early adopters)")  # fmt: skip
+def fs78_mask17(p, c):
+    return _fs78_sum(p, c, mask="fy17")
+
+
+@_fs78("__gp", "As the main score with gross profit in place of operating income (cost of "
+       "revenue moved into operating expenses)")  # fmt: skip
+def fs78_gp(p, c):
+    return _fs78_sum(p, c, item="gross_profit")
+
+
+def _fs78_om(c: Ctx) -> np.ndarray:
+    """op_income_ttm / revenue_ttm (revenue > 0), clipped +-1: the operating margin."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rev = c.fund("revenue_ttm")
+        x = c.fund("op_income_ttm") / np.where(rev > 0, rev, np.nan)
+    return np.clip(x, -1.0, 1.0).astype(np.float32)
+
+
+def _fs78_dom(c: Ctx) -> np.ndarray:
+    """Operating margin minus its value 252 sessions earlier (first-reported basis)."""
+    om = _fs78_om(c)
+    return (om - ops.delay(om, 252)).astype(np.float32)
+
+
+def _fs78_laid(p, c: Ctx, name: str, items: list[str], num) -> np.ndarray:
+    """A per-(cik, end) ratio num / revenue_ttm laid on the panel (latest period available)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        w = D.wide([*items, "revenue_ttm"])
+        av = pl.max_horizontal(*[pl.col(f"{i}__av") for i in items])
+        w = w.with_columns(
+            pl.when((pl.col("revenue_ttm") > 0) & pl.col("revenue_ttm__av").is_not_null())
+            .then(num / pl.col("revenue_ttm"))
+            .alias("x"),
+            pl.max_horizontal(av, pl.col("revenue_ttm__av")).alias("avail"),
+        )
+        return np.clip(D.lay(p, w.filter(pl.col("x").is_not_null()))[0], -1.0, 1.0)
+
+    return c.get(f"r2fs78_{name}", f)
+
+
+def _fs78_nonop(p, c: Ctx) -> np.ndarray:
+    """(op_income_ttm - pretax_income_ttm) / revenue_ttm: expense below the operating line."""
+    num = pl.col("op_income_ttm") - pl.col("pretax_income_ttm")
+    return _fs78_laid(p, c, "nonop", ["op_income_ttm", "pretax_income_ttm"], num)
+
+
+def _fs78_spec(p, c: Ctx) -> np.ndarray:
+    """(restructuring + asset impairment + goodwill impairment, TTM, missing items 0) /
+    revenue_ttm, where op_income_ttm is known: special items."""
+    its = ["restructuring_ttm", "asset_impairment_ttm", "goodwill_impairment_ttm"]
+    num = (
+        pl.when(pl.col("op_income_ttm").is_not_null())
+        .then(pl.sum_horizontal(*[pl.col(i).fill_null(0.0) for i in its]))
+        .otherwise(None)
+    )
+    return _fs78_laid(p, c, "spec", ["op_income_ttm", *its], num)
+
+
+@_fs78("__ctrl_om", "Control: operating margin (op_income_ttm / revenue_ttm, clipped +-1), "
+       "whole universe")  # fmt: skip
+def fs78_ctrl_om(p, c):
+    return _fs78_om(c)
+
+
+@_fs78("__ctrl_dom", "Control: change in operating margin over 252 sessions, whole universe")
+def fs78_ctrl_dom(p, c):
+    return _fs78_dom(c)
+
+
+@_fs78("__ctrl_nonop", "Control: minus (op_income_ttm - pretax_income_ttm) / revenue_ttm, "
+       "whole universe: low expense below the operating line long")  # fmt: skip
+def fs78_ctrl_nonop(p, c):
+    return -_fs78_nonop(p, c)
+
+
+@_fs78("__ctrl_spec", "Control: minus (restructuring + impairments, TTM) / revenue_ttm, whole "
+       "universe (missing items 0 where op_income_ttm is known): low special items long")  # fmt: skip
+def fs78_ctrl_spec(p, c):
+    return -_fs78_spec(p, c)
+
+
+def _fs78_on_half(p, c: Ctx, x: np.ndarray, high: bool, **kw) -> np.ndarray:
+    """The score kept for event names where ``x`` is above (``high``) or below 0; other event
+    names 0; under 10 kept names: NaN."""
+    s = _fs78_sum(p, c, **kw)
+    with np.errstate(invalid="ignore"):
+        keep = (x > 0) if high else (x < 0)
+    out = np.where((s != 0) & ~keep, np.float32(0.0), s)
+    out[(np.nan_to_num(out) != 0).sum(axis=1) < _FS78_KMIN] = np.nan
+    return out.astype(np.float32)
+
+
+@_fs78("__mfall", "The main score only for event firms whose operating margin fell over the "
+       "last 252 sessions (first-reported basis); other event names 0")  # fmt: skip
+def fs78_mfall(p, c):
+    return _fs78_on_half(p, c, _fs78_dom(c), False)
+
+
+@_fs78("__mrise", "The main score only for event firms whose operating margin rose")
+def fs78_mrise(p, c):
+    return _fs78_on_half(p, c, _fs78_dom(c), True)
+
+
+def _fs78_res(p, c: Ctx, **kw) -> np.ndarray:
+    """The score residualised among event names on operating margin, its change and the
+    below-the-line expense (other names 0; under 10 event names NaN)."""
+    from veyra.research.alphas.dx import _ev_common as E
+
+    s = _fs78_sum(p, c, **kw).astype(np.float64)
+    m = np.isfinite(s)
+    for x in (_fs78_om(c), _fs78_dom(c), _fs78_nonop(p, c)):
+        x = x.astype(np.float64)
+        s = E.resid_events(s, np.where(np.isfinite(x), x, 0.0), m)
+    s[(np.nan_to_num(s) != 0).sum(axis=1) < _FS78_KMIN] = np.nan
+    return s.astype(np.float32)
+
+
+@_fs78("__res", "The main score residualised among event names on operating margin, its "
+       "252-session change and (op_income - pretax_income) / revenue")  # fmt: skip
+def fs78_res(p, c):
+    return _fs78_res(p, c)
+
+
+# FS78 second round, after the first results and an event study (scratch ``event.py``): the
+# upward leg (the thesis) is flat as a whole (__up -0.04) and the catalogue formula earns only
+# through its downward leg (__down 0.70). Split by the recasting filing, as in FS77: upward
+# recasts first shown in a 10-Q drift down (prior-year quarters -5% market-adjusted over 252
+# sessions, t -1.8), those shown in a 10-K drift up (+3 to +5%); downward recasts shown in a
+# 10-K drift up strongly (+15% over 252 sessions for recast quarters, t 4.2, mostly in the less
+# liquid half). Tested: the interim upward leg on its own, the full-weight symmetric score
+# (-ro on every recast), and the downward leg's robustness.
+
+
+@_fs78("__q10_up", "Upward leg only, recasts first shown in a 10-Q (-ro), other names 0")
+def fs78_q10_up(p, c):
+    return _fs78_sum(p, c, src="10q", dn_w=0.0)
+
+
+@_fs78("__k10_up", "Upward leg only, recasts first shown in a 10-K, catalogue sign (-ro): "
+       "the event study says these drift up, so expect a negative Sharpe")  # fmt: skip
+def fs78_k10_up(p, c):
+    return _fs78_sum(p, c, src="10k", dn_w=0.0)
+
+
+@_fs78("__sym", "Both legs at full weight: -ro for every recast (the downward leg at 1 "
+       "instead of 0.25)")  # fmt: skip
+def fs78_sym(p, c):
+    return _fs78_sum(p, c, dn_w=1.0)
+
+
+@_fs78("__q10_sym", "Recasts first shown in a 10-Q, both legs at full weight (-ro)")
+def fs78_q10_sym(p, c):
+    return _fs78_sum(p, c, src="10q", dn_w=1.0)
+
+
+def _fs78_dn(p, c: Ctx, **kw) -> np.ndarray:
+    return _fs78_sum(p, c, up_w=0.0, dn_w=1.0, **kw)
+
+
+@_fs78("__down_q10", "Downward leg only, recasts first shown in a 10-Q")
+def fs78_down_q10(p, c):
+    return _fs78_dn(p, c, src="10q")
+
+
+@_fs78("__down_k10", "Downward leg only, recasts first shown in a 10-K")
+def fs78_down_k10(p, c):
+    return _fs78_dn(p, c, src="10k")
+
+
+@_fs78("__down_filing", "Downward leg only, one value per filing (the largest recast)")
+def fs78_down_filing(p, c):
+    return _fs78_dn(p, c, per="filing")
+
+
+@_fs78("__down_cnt", "Downward leg only, binary: +1 per downward recast (clipped at 3)")
+def fs78_down_cnt(p, c):
+    return _fs78_dn(p, c, how="count", clip=3.0)
+
+
+@_fs78("__down_mask17", "Downward leg only, the mask also covering fiscal years starting in "
+       "2017 (early adopters of ASU 2017-07)")  # fmt: skip
+def fs78_down_mask17(p, c):
+    return _fs78_dn(p, c, mask="fy17")
+
+
+@_fs78("__down_nomask", "Downward leg only, no adoption mask")
+def fs78_down_nomask(p, c):
+    return _fs78_dn(p, c, mask="none")
+
+
+@_fs78("__down_w126", "Downward leg only, events of the last 126 sessions")
+def fs78_down_w126(p, c):
+    return _fs78_dn(p, c, w=126)
+
+
+@_fs78("__down_w504", "Downward leg only, events of the last 504 sessions")
+def fs78_down_w504(p, c):
+    return _fs78_dn(p, c, w=504)
+
+
+@_fs78("__down_t10", "Downward leg only, threshold 0.1% of revenue")
+def fs78_down_t10(p, c):
+    return _fs78_dn(p, c, thr=0.001)
+
+
+@_fs78("__down_t50", "Downward leg only, threshold 0.5% of revenue")
+def fs78_down_t50(p, c):
+    return _fs78_dn(p, c, thr=0.005)
+
+
+@_fs78("__down_anyni", "Downward leg only, no net-income condition")
+def fs78_down_anyni(p, c):
+    return _fs78_dn(p, c, nit=None)
+
+
+@_fs78("__down_res", "Downward leg residualised among event names on operating margin, its "
+       "252-session change and (op_income - pretax_income) / revenue")  # fmt: skip
+def fs78_down_res(p, c):
+    return _fs78_res(p, c, up_w=0.0, dn_w=1.0)
+
+
+@_fs78("__q10_up_res", "Interim (10-Q) upward leg residualised among event names on operating "
+       "margin, its change and (op_income - pretax_income) / revenue")  # fmt: skip
+def fs78_q10_up_res(p, c):
+    return _fs78_res(p, c, src="10q", dn_w=0.0)
+
+
+# FS78 third round: the gross-profit version is negative (-0.52), so its legs are split; the
+# unmasked score (0.60) is far above the masked one (0.25), so the adoption-year recasts (ASU
+# 2017-07: non-service pension cost moved below the operating line by every firm with a plan)
+# are tested on their own.
+
+
+@_fs78("__gp_up", "Gross-profit version, upward leg only (-ro): cost of revenue moved out")
+def fs78_gp_up(p, c):
+    return _fs78_sum(p, c, item="gross_profit", dn_w=0.0)
+
+
+@_fs78("__gp_down", "Gross-profit version, downward leg only (+|ro|): cost moved into cost of "
+       "revenue")  # fmt: skip
+def fs78_gp_down(p, c):
+    return _fs78_sum(p, c, item="gross_profit", up_w=0.0, dn_w=1.0)
+
+
+@_fs78("__pens", "Adoption-year filings only (fiscal years starting 2017-12-16 to 2018-12-15: "
+       "mostly the ASU 2017-07 pension-cost recast), both legs at full weight (-ro)")  # fmt: skip
+def fs78_pens(p, c):
+    return _fs78_sum(p, c, mask="only", dn_w=1.0)
+
+
+@_fs78("__nomask_sym", "No adoption mask, both legs at full weight (-ro)")
+def fs78_nomask_sym(p, c):
+    return _fs78_sum(p, c, mask="none", dn_w=1.0)
