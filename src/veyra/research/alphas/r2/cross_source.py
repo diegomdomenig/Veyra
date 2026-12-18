@@ -1974,3 +1974,519 @@ for _suf, _kw, _sc, _tr, _desc in (
 ):
     _reg23(_suf, _D23 + "; sign and rank from OW38's main score; own-scale SURP unless stated; "
            + _desc, transform=_tr, scale=_sc, **{**_LV, **_kw})  # fmt: skip
+
+
+# =========================================================================== XS51
+# XS51 ``insider_vs_short``: insiders and short sellers on the same or opposite sides
+# (Massa, Qian, Xu & Zhang 2015 in spirit; the squeeze leg is new). When insiders sell
+# abnormally while shorts build, two informed groups agree and the stock falls; when insiders
+# buy a heavily shorted stock, the shorts face an informed buyer and a squeeze.
+# Report: docs/alpha_research/reports/cross_source/XS51.md.
+#
+# Insiders (catalogue X7, insider I3-I5, I13): IB_w = distinct officers and directors (people)
+# with an EV_BUY owner-day (IN5's ``_ev5``: code P, no 10b5-1 flag, priced within 20% of the
+# reference close, >= $10,000) whose K is in (t - w, t]; IS_w the same for XS21's EV_SELL
+# (``_ev_sell21``: discretionary sales, not exercise- or withholding-linked); IABS_w =
+# max(IS_w - SEAS(IS_w), 0) with IN25's history-covered seasonal mean (windows ending 252, 504
+# and 756 sessions before, at least two; IABS = 0 where it has none); INET_w = IB_w - IABS_w.
+# Shorts (catalogue X6, short-selling shared definitions):
+# - position (2018 on): FINRA short interest per report j (symbols summed), sir = SI / sh(s_j)
+#   capped at 1, dsi = (SI - SIprev) / sh(s_j) (on a split flag, or shares moving by more than
+#   1.5x between reports, sir_j - sir_{j-1}), u = dsi / sd of the stock's dsi over its previous
+#   12 reports (at least 6; floored at the 20th percentile across stocks that settlement date),
+#   clipped to +-5; a report's values run from its ``known`` session for at most 25 sessions.
+#   sh = SH4's shares known at the settlement row (market cap over the close one session before).
+# - flow (whole window): SH2's pseudo short interest PSI (sto = SV / sh against its median over
+#   d-252 .. d-64, at least 120 days, recomputed every 5 sessions; winsorised across members at
+#   1% / 99%; summed over 252 sessions with half-life 63) and M_21(a) (SH12's mean abnormal
+#   short ratio over the 21 sessions to d).
+# - SHT = rk(sir) (position) or rk(PSI) (flow) among the universe in [-0.5, 0.5]; short build =
+#   u (position) or M_21(a) (flow). "sw" (the catalogue's switch) uses the position inputs on
+#   sessions where at least half the universe has a u, the flow inputs before.
+# Catalogue score: rk(INET_63) (1 + 2 max(SHT, 0) 1[IB_63 >= 1]) - 1[IABS_63 >= 2 and build > 0]
+# (1 + max(SHT, 0)), carried over every universe name.
+# Timing: an insider event counts from K (public by 15:30) and is traded at the close of K, its
+# price band and market cap from bars through K-1. FINRA's daily file of d and bar d are built on
+# the as-of row d and delayed one row (SH1's rule). A short-interest report counts from its
+# ``known`` session (the session after FINRA's after-close publication). Look-back: the seasonal
+# baseline reads windows ending 756 sessions back (+62, each event +63 of bars); PSI reads
+# 252 + 256 + 1 sessions; u reads 12 reports (about 6 months): all within 1,008.
+
+D51 = "XS51"
+H51 = "1-3m"
+_N51 = "r2_xs51_insider_vs_short"
+W51 = 63  # insider window, sessions
+SI_AGE51 = 25  # sessions a short-interest report is carried at most
+PSI_STEP51 = 5  # sessions between recomputations of PSI's baseline median
+
+
+def _ib51(p, c: Ctx, w: int = W51) -> np.ndarray:
+    """IB_w: distinct EV_BUY owners with K in (t - w, t]; float32."""
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    return c.get(f"r2xs51_ib{w}",
+                 lambda: IT._live_owners(p, IT._ev5(p, c), w).astype(np.float32))  # fmt: skip
+
+
+def _iabs51(p, c: Ctx, w: int = W51) -> np.ndarray:
+    """IABS_w = max(IS_w - SEAS(IS_w), 0) (IN25's ``_seas25``); 0 where SEAS has no value."""
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    def f():
+        is_w = IT._live_owners(p, _ev_sell21(p, c), w).astype(np.float32)
+        b = IT._seas25(p, c, is_w, w)
+        with np.errstate(invalid="ignore"):
+            return np.where(np.isfinite(b), np.maximum(is_w - b, 0), 0).astype(np.float32)
+
+    return c.get(f"r2xs51_iabs{w}", f)
+
+
+def _psi51(p, c: Ctx) -> np.ndarray:
+    """SH2's pseudo short interest on the as-of row d (delay one row before use)."""
+    import warnings
+
+    from veyra.research.alphas.r2 import short_selling as SS
+
+    def f():
+        ok = SS._valid(p, c)
+        sv, sh = SS._finra(p, c, "short_volume", SS.K_SV), SS._shares4(p, c)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            sto = np.where(ok & (sh > 0), sv / sh, np.nan).astype(np.float32)
+        T, N = sto.shape
+        base = np.full((T, N), np.nan, dtype=np.float32)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            for g in range(0, T, PSI_STEP51):
+                hi = g - 64  # window rows g-252 .. g-64, all at or before d-64 for d >= g
+                if hi < 0:
+                    continue
+                win = sto[max(g - 252, 0) : hi + 1]
+                med = np.nanmedian(win, axis=0)
+                base[g : g + PSI_STEP51] = np.where(np.isfinite(win).sum(0) >= 120, med, np.nan)
+        e = ops.cs_winsorize(sto - base, 0.01, p.member)
+        v = np.isfinite(e)
+        e0 = np.nan_to_num(e).astype(np.float64)
+        lam = 0.5 ** (1.0 / 63.0)
+        lamL = lam**252
+        out = np.empty((T, N), dtype=np.float64)
+        acc = np.zeros(N, dtype=np.float64)
+        for d in range(T):
+            acc = acc * lam + e0[d]
+            if d >= 252:
+                acc -= lamL * e0[d - 252]
+            out[d] = acc
+        cnt = ops.ts_sum(v.astype(np.float32), 252, 1)
+        return np.where(cnt >= 126, out, np.nan).astype(np.float32)
+
+    return c.get("r2xs51_psi", f)
+
+
+def _si51(p, c: Ctx, field: str) -> np.ndarray:
+    """``field`` "sir" or "u" of the latest short-interest report known by row t (carried at
+    most ``SI_AGE51`` sessions from its ``known`` session); NaN before 2018."""
+
+    def build(which):
+        import polars as pl
+
+        from veyra.research.alphas.dx import _fl_data as D
+        from veyra.research.alphas.r2 import short_selling as SS
+
+        path = D.config.DATA_DIR / "clean" / "finra" / "short_interest.parquet"
+        last = min(p.dates[-1].astype("datetime64[D]").item(), _LAST)
+        out = np.full((p.T, p.N), np.nan, dtype=np.float32)
+        if not path.exists():
+            return out
+        d = (
+            pl.read_parquet(path, columns=["security_id", "settlement_date", "known",
+                                           "short_interest", "prev_short_interest",
+                                           "split_flag"])
+            .filter(pl.col("security_id").is_not_null() & (pl.col("known") <= last))
+            .group_by("security_id", "settlement_date")
+            .agg(pl.col("known").max(),
+                 pl.col("short_interest").cast(pl.Float64).sum().alias("si"),
+                 pl.col("prev_short_interest").cast(pl.Float64).sum().alias("prev"),
+                 (pl.col("split_flag").fill_null("") == "S").any().alias("spl"))
+            .sort("security_id", "settlement_date")
+        )  # fmt: skip
+        dates = p.dates.astype("datetime64[D]")
+        pos = {s: i for i, s in enumerate(p.ids)}
+        col = np.array([pos.get(s, -1) for s in d["security_id"].to_list()], dtype=np.int64)
+        rs = np.searchsorted(dates, d["settlement_date"].to_numpy().astype("datetime64[D]"),
+                             "right") - 1  # fmt: skip
+        rk = np.searchsorted(dates, d["known"].to_numpy().astype("datetime64[D]"), "left")
+        ok = (col >= 0) & (rs >= 0) & (rk < p.T) & (rk > rs)
+        d = d.filter(pl.Series(ok))
+        col, rs, rk = col[ok], rs[ok], rk[ok]
+        sh = np.asarray(SS._shares4(p, c)[rs, col], dtype=np.float64)
+        d = d.with_columns(pl.Series("sh", np.where(sh > 0, sh, np.nan)), pl.Series("r", rk),
+                           pl.Series("c", col)).fill_nan(None)  # fmt: skip
+        g = "security_id"
+        raw = pl.col("si") / pl.col("sh")
+        jump = (pl.col("sh") / pl.col("sh").shift(1).over(g)).log().abs() > np.log(1.5)
+        d = d.with_columns(
+            raw.clip(upper_bound=1.0).alias("sir"),
+            pl.when(pl.col("spl") | jump.fill_null(False))
+            .then(raw - raw.shift(1).over(g))
+            .otherwise((pl.col("si") - pl.col("prev")) / pl.col("sh"))
+            .alias("dsi"),
+        )
+        d = d.with_columns(pl.col("dsi").shift(1).rolling_std(12, min_samples=6).over(g)
+                           .alias("sd"))  # fmt: skip
+        d = d.with_columns(pl.col("sd").quantile(0.2).over("settlement_date").alias("fl"))
+        d = d.with_columns(
+            pl.when(pl.col("sd").is_not_null())
+            .then((pl.col("dsi") / pl.max_horizontal("sd", "fl")).clip(-5.0, 5.0))
+            .alias("u")
+        ).sort("r")
+        v = d[which].cast(pl.Float64).fill_null(np.nan).to_numpy()
+        out[d["r"].to_numpy(), d["c"].to_numpy()] = v
+        # a missing value in a newer report blanks the older one, not carried past it
+        seen = np.zeros((p.T, p.N), dtype=bool)
+        seen[d["r"].to_numpy(), d["c"].to_numpy()] = True
+        fill = ops.ffill(np.where(seen, np.where(np.isfinite(out), out, np.inf), np.nan),
+                         limit=SI_AGE51 - 1)  # fmt: skip
+        return np.where(np.isinf(fill), np.nan, fill).astype(np.float32)
+
+    return c.get(f"r2xs51_{field}", lambda: build(field))
+
+
+def _posrows51(p, c: Ctx) -> np.ndarray:
+    """(T, 1) sessions where at least half the universe has a short-interest surprise u."""
+    u = _si51(p, c, "u")
+    n = c.univ.sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        frac = (np.isfinite(u) & c.univ).sum(axis=1) / np.maximum(n, 1)
+    return (frac >= 0.5)[:, None]
+
+
+def _sht51(p, c: Ctx, src: str = "sw") -> np.ndarray:
+    """SHT in [-0.5, 0.5] among the universe: "pos" rk(sir), "flow" rk(PSI of t-1), "sw" pos on
+    the sessions of ``_posrows51``, flow before."""
+
+    def f():
+        if src == "pos":
+            return ops.cs_rank(_si51(p, c, "sir"), c.univ)
+        if src == "flow":
+            return ops.cs_rank(ops.delay(_psi51(p, c), 1), c.univ)
+        return np.where(_posrows51(p, c), _sht51(p, c, "pos"), _sht51(p, c, "flow"))
+
+    return c.get(f"r2xs51_sht_{src}", f)
+
+
+def _build51(p, c: Ctx, src: str = "sw") -> np.ndarray:
+    """Short build: "pos" u of the latest report, "flow" M_21(a) of t-1 (SH12's ``_A12``),
+    "sw" as ``_sht51``."""
+    from veyra.research.alphas.r2 import short_selling as SS
+
+    if src == "pos":
+        return _si51(p, c, "u")
+    if src == "flow":
+        return c.get("r2xs51_a21", lambda: ops.delay(SS._A12(p, c, 21), 1))
+    return np.where(_posrows51(p, c), _build51(p, c, "pos"), _build51(p, c, "flow"))
+
+
+def _xs51(p, c: Ctx, *, src: str = "sw", legs: str = "both", w: int = W51, k_sell: int = 2,
+          ins: str = "rk", m_sq: float = 2.0) -> np.ndarray:  # fmt: skip
+    """XS51 score. ``legs`` "both" (catalogue (a)), "sq" (the first term only: rk(INET) with
+    the squeeze multiplier, catalogue (b)), "bear" (the agree-bearish term alone), "ins"
+    (rk(INET) alone: the insider base, no short information). ``src`` "sw" / "pos" / "flow"
+    (catalogue (c)); "pos" gives no score on sessions before ``_posrows51``. ``ins`` "rk"
+    rk(INET_w); "ctr" IN1's signed size DEC(ln((1 + bps) / 2), 40) in place of rk(INET)
+    (a sparse event score: NaN where IN1 has none)."""
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    ib, iabs = _ib51(p, c, w), _iabs51(p, c, w)
+    ctr = ins == "ctr"
+    base = np.nan_to_num(IT._ctr(p, c), nan=0.0) if ctr else ops.cs_rank(ib - iabs, c.univ)
+    hi = np.maximum(np.nan_to_num(_sht51(p, c, src)), 0).astype(np.float32)
+    first = base * (1 + m_sq * hi * (ib >= 1))
+    with np.errstate(invalid="ignore"):
+        bear = ((iabs >= k_sell) & (_build51(p, c, src) > 0)) * (1 + hi)
+    if legs == "both":
+        s = first - bear
+    elif legs == "sq":
+        s = first
+    elif legs == "bear":
+        s = -bear
+    elif legs == "ins":
+        s = base
+    else:
+        raise ValueError(legs)
+    s = np.where(c.univ, s, np.nan).astype(np.float32)
+    if src == "pos":
+        s = np.where(_posrows51(p, c), s, np.float32(np.nan))
+    return s
+
+
+def _reg51(suffix: str, desc: str, *, transform: str = "rank", gated: bool = False, fn=None,
+           **kw):  # fmt: skip
+    name = _N51 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _xs51(p, c, **kw)
+
+    alpha(name, FAMILY, D51, desc, horizon=H51, transform=transform, gated=gated)(fn or f)
+
+
+_D51 = ("Insiders vs short sellers: INET = IB - IABS over 63 sessions (IB distinct officer / "
+        "director buyers, IABS sellers above their seasonal norm, IN25's baseline); SHT = rank "
+        "of short interest / shares (2018 on) or SH2's pseudo short interest PSI; short build "
+        "= short-interest surprise u or M_21 of the abnormal short ratio a")  # fmt: skip
+_CAT51 = ("; score rk(INET) (1 + 2 max(SHT, 0) 1[IB >= 1]) - 1[IABS >= 2, build > 0] "
+          "(1 + max(SHT, 0))")  # fmt: skip
+_SW = "; position inputs where at least half the universe has u (2018 on), flow inputs before"
+# batch 1: the catalogue form and its variants (a)-(c), the insider base, planned before results
+_reg51("", _D51 + _CAT51 + _SW + " (catalogue (a))")
+_reg51("pos", _D51 + _CAT51 + "; position inputs only (sir, u): no score before 2018",
+       src="pos")  # fmt: skip
+_reg51("flow", _D51 + _CAT51 + "; flow inputs throughout (PSI, M_21(a); catalogue (c))",
+       src="flow")  # fmt: skip
+_reg51("sq", _D51 + "; the squeeze term only, rk(INET) (1 + 2 max(SHT, 0) 1[IB >= 1])" + _SW
+       + " (catalogue (b))", legs="sq")  # fmt: skip
+_reg51("bear", _D51 + "; the agree-bearish term only, -1[IABS >= 2, build > 0] (1 + max(SHT, "
+       "0))" + _SW, legs="bear")  # fmt: skip
+_reg51("ins_ctrl", "Control: " + _D51 + "; rk(INET) alone (the insider base, no short "
+       "information)", legs="ins")  # fmt: skip
+# batch 2 (planned with batch 1): the doubt test (insider buys in heavily shorted names
+# against other insider buys), each side alone, the bearish leg's short-only control, and the
+# squeeze multiplier on IN1's signed size (IN1: counts are flat, the size against market cap
+# carries purchases)
+
+
+def _buy51(p, c: Ctx, which: str, src: str = "sw") -> np.ndarray:
+    """Doubt-test books on the universe: "sht" SHT among names with IB_63 >= 1 (NaN
+    elsewhere; register gated); "hi" / "lo" 1 for names with IB_63 >= 1 and SHT > 0 / <= 0,
+    0 for the other names; "sell" -build among names with IABS_63 >= 2 (gated)."""
+    ib, sht = _ib51(p, c), _sht51(p, c, src)
+    if which == "sht":
+        s = ops.gate(sht, ib >= 1)
+    elif which == "sell":
+        s = ops.gate(-_build51(p, c, src), _iabs51(p, c) >= 2)
+    else:
+        with np.errstate(invalid="ignore"):
+            on = (ib >= 1) & ((sht > 0) if which == "hi" else (sht <= 0))
+        s = on.astype(np.float32)
+    return np.where(c.univ, s, np.nan).astype(np.float32)
+
+
+def _short51(p, c: Ctx, src: str = "sw") -> np.ndarray:
+    """Short-only control: -1[build > 0] (1 + max(SHT, 0)), no insider information."""
+    hi = np.maximum(np.nan_to_num(_sht51(p, c, src)), 0)
+    with np.errstate(invalid="ignore"):
+        s = -((_build51(p, c, src) > 0) * (1 + hi))
+    return np.where(c.univ, s, np.nan).astype(np.float32)
+
+
+def _ctrsq51(p, c: Ctx, src: str = "sw", m_sq: float = 2.0) -> np.ndarray:
+    """IN1's signed size DEC(ln((1 + bps) / 2), 40) times (1 + m_sq max(SHT, 0)) (IN1's
+    sessions with fewer than 20 live names: no score)."""
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    hi = np.maximum(np.nan_to_num(_sht51(p, c, src)), 0)
+    return (IT._ctr(p, c) * (1 + m_sq * hi)).astype(np.float32)
+
+
+_reg51("buy_sht", "Doubt test: " + _D51 + "; among names with IB >= 1 only, score SHT (do "
+       "insider buys in heavily shorted names beat other insider buys?)" + _SW, gated=True,
+       fn=lambda p, c: _buy51(p, c, "sht"))  # fmt: skip
+_reg51("buy_hi", "Doubt test: " + _D51 + "; 1 for names with IB >= 1 and SHT > 0 (insider buys "
+       "in the more shorted half), 0 elsewhere" + _SW,
+       fn=lambda p, c: _buy51(p, c, "hi"))  # fmt: skip
+_reg51("buy_lo", "Doubt test: " + _D51 + "; 1 for names with IB >= 1 and SHT <= 0 (insider buys "
+       "in the less shorted half), 0 elsewhere" + _SW,
+       fn=lambda p, c: _buy51(p, c, "lo"))  # fmt: skip
+_reg51("sell_build", "Doubt test: " + _D51 + "; among names with IABS >= 2 only, score -build "
+       "(do abnormal sellers with shorts building do worse than other abnormal sellers?)" + _SW,
+       gated=True, fn=lambda p, c: _buy51(p, c, "sell"))  # fmt: skip
+_reg51("short_ctrl", "Control: " + _D51 + "; -1[build > 0] (1 + max(SHT, 0)) on every name "
+       "(the bearish leg's short side without insiders)" + _SW,
+       fn=lambda p, c: _short51(p, c))  # fmt: skip
+_reg51("ctr_sq_z", _D51 + "; IN1's signed purchase size DEC(ln((1 + bps of mcap) / 2), 40) "
+       "times (1 + 2 max(SHT, 0)), z-scored" + _SW, transform="z",
+       fn=lambda p, c: _ctrsq51(p, c))  # fmt: skip
+# batch 3 (after batches 1-2: the catalogue form, 0.50, is its insider base rk(INET), 0.44; the
+# rank transform mutes the squeeze multiplier, and the doubt test fails: among insider buys the
+# heavily shorted ones do worse (-0.20), buys in the less shorted half beat those in the more
+# shorted half (0.16 / 0.08 styled, 0.51 / 0.13 plain); abnormal sellers with shorts building
+# do worse than other abnormal sellers (0.17)): the agreement reading (insider buys where shorts
+# are few, the multiplier on -SHT), z transforms so the multiplier sizes the bet, the insider
+# half of the bearish leg and its complement, the flow side of the buy leg (shorts covering),
+# and IN1's signed size with each leg
+
+
+def _xs51b(p, c: Ctx, *, src: str = "sw", legs: str = "both", sq_sign: float = 1.0,
+           m_sq: float = 2.0, ins: str = "rk", bear_w: float = 1.0) -> np.ndarray:  # fmt: skip
+    """XS51 batch-3 scores. ``legs``: "both" ins (1 + m_sq max(sq_sign SHT, 0) 1[IB >= 1]) -
+    bear_w bear; "iabs" -1[IABS >= 2] (no short condition); "bear_xb" -1[IABS >= 2, build <= 0]
+    (the bearish leg's complement). ``ins`` "rk" rk(INET); "ctr" IN1's DEC(ln((1 + bps) / 2),
+    40) (0 where IN1 has no live event; NaN on IN1's thin sessions)."""
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    ib, iabs = _ib51(p, c), _iabs51(p, c)
+    b = _build51(p, c, src)
+    if legs == "iabs":
+        s = -(iabs >= 2).astype(np.float32)
+    elif legs == "bear_xb":
+        with np.errstate(invalid="ignore"):
+            s = -((iabs >= 2) & ~(b > 0)).astype(np.float32)
+    else:
+        base = IT._ctr(p, c) if ins == "ctr" else ops.cs_rank(ib - iabs, c.univ)
+        sht = np.nan_to_num(_sht51(p, c, src))
+        m = np.maximum(sq_sign * sht, 0).astype(np.float32)
+        on = (ib >= 1) if ins == "rk" else np.float32(1.0)
+        with np.errstate(invalid="ignore"):
+            bear = ((iabs >= 2) & (b > 0)) * (1 + np.maximum(sht, 0))
+        s = base * (1 + m_sq * m * on) - bear_w * bear
+    return np.where(c.univ, s, np.nan).astype(np.float32)
+
+
+_AG = " (the agreement reading: insider buys where shorts are few)"
+_reg51("z", _D51 + _CAT51 + _SW + "; z-scored (the multiplier sizes the bet)", transform="z")
+_reg51("agree_z", _D51 + "; rk(INET) (1 + 2 max(-SHT, 0) 1[IB >= 1]) - 1[IABS >= 2, build > 0] "
+       "(1 + max(SHT, 0))" + _AG + _SW + "; z-scored", transform="z",
+       fn=lambda p, c: _xs51b(p, c, sq_sign=-1.0))  # fmt: skip
+_reg51("iabs_ctrl", "Control: " + _D51 + "; -1[IABS >= 2] (the bearish leg's insider side, no "
+       "short condition)", fn=lambda p, c: _xs51b(p, c, legs="iabs"))  # fmt: skip
+_reg51("bear_xb", _D51 + "; -1[IABS >= 2, build <= 0] (abnormal selling without shorts "
+       "building: the bearish leg's complement)" + _SW,
+       fn=lambda p, c: _xs51b(p, c, legs="bear_xb"))  # fmt: skip
+_reg51("buy_cover", "Doubt test: " + _D51 + "; among names with IB >= 1 only, score -build "
+       "(insider buys while shorts cover against buys while shorts build)" + _SW, gated=True,
+       fn=lambda p, c: ops.gate(-_build51(p, c), (_ib51(p, c) >= 1) & c.univ))  # fmt: skip
+_reg51("ctr_agree_z", _D51 + "; IN1's signed purchase size DEC(ln((1 + bps of mcap) / 2), 40) "
+       "times (1 + 2 max(-SHT, 0))" + _AG + _SW + "; z-scored", transform="z",
+       fn=lambda p, c: _xs51b(p, c, legs="both", ins="ctr", sq_sign=-1.0, bear_w=0.0))  # fmt: skip
+_reg51("ctr_bear_z", _D51 + "; IN1's signed purchase size DEC(ln((1 + bps of mcap) / 2), 40) "
+       "minus 1[IABS >= 2, build > 0] (1 + max(SHT, 0)) (IN1 with the agree-bearish leg)" + _SW
+       + "; z-scored", transform="z",
+       fn=lambda p, c: _xs51b(p, c, ins="ctr", m_sq=0.0))  # fmt: skip
+
+
+# batch 4 (after the sub-windows of batches 1-2: every short-information leg flips sign between
+# 2012-17 (flow inputs) and 2018-21 (position inputs): buys in heavily shorted names -0.71 then
+# +0.43, the bearish leg 0.84 then -0.22, the short-only control 0.96 then -0.71): is it the
+# era or the measure? The doubt test and the bearish leg on each measure throughout (the
+# position form has no score before 2018), and SHT among the names insiders did not buy (is the
+# 2018-21 gain an insider effect or shorted stocks rising in 2020-21?)
+def _pos51(p, c: Ctx, src: str, s: np.ndarray) -> np.ndarray:
+    """``s`` with no score before ``_posrows51`` when ``src`` is "pos"."""
+    return np.where(_posrows51(p, c), s, np.float32(np.nan)) if src == "pos" else s
+
+
+for _src, _txt in (("flow", "; flow inputs throughout (PSI, M_21(a))"),
+                   ("pos", "; position inputs only (sir, u): no score before 2018")):  # fmt: skip
+    _reg51(f"buy_sht_{_src}", "Doubt test: " + _D51 + "; among names with IB >= 1 only, score "
+           "SHT" + _txt, gated=True,
+           fn=lambda p, c, _s=_src: _pos51(p, c, _s, _buy51(p, c, "sht", _s)))  # fmt: skip
+    _reg51(f"bear_{_src}", _D51 + "; the agree-bearish term only, -1[IABS >= 2, build > 0] "
+           "(1 + max(SHT, 0))" + _txt, src=_src, legs="bear")  # fmt: skip
+_reg51("sht_nobuy_ctrl", "Control: " + _D51 + "; among names with IB = 0 only, score SHT (the "
+       "doubt test's shorting effect without insider buys)" + _SW, gated=True,
+       fn=lambda p, c: ops.gate(_sht51(p, c), (_ib51(p, c) < 1) & c.univ))  # fmt: skip
+
+
+# batch 5 (after batch 3: IN1's signed size with the agree-bearish leg is the best so far, 0.80
+# at h0 against 0.73 for IN1's main alone; the insider half of the bearish leg alone makes 0.24,
+# with shorts building 0.32, without (its complement) 0.01): does the short condition add inside
+# the combination (control without it), the leg's weight and threshold, the inputs, IN1's
+# shorter decay (its h0 pick, H = 20), and the size halves
+
+
+def _ctrbear51(p, c: Ctx, *, src: str = "sw", w_b: float = 1.0, k: int = 2, h: int = 40,
+               cond: bool = True) -> np.ndarray:  # fmt: skip
+    """IN1's DEC(ln((1 + bps) / 2), h) minus w_b 1[IABS_63 >= k, build > 0] (1 + max(SHT, 0));
+    ``cond`` False: minus w_b 1[IABS_63 >= k] (no short information)."""
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    iabs = _iabs51(p, c)
+    if cond:
+        hi = np.maximum(np.nan_to_num(_sht51(p, c, src)), 0)
+        with np.errstate(invalid="ignore"):
+            bear = ((iabs >= k) & (_build51(p, c, src) > 0)) * (1 + hi)
+    else:
+        bear = (iabs >= k).astype(np.float32)
+    s = IT._ctr(p, c, 1.0, h) - w_b * bear
+    return np.where(c.univ, s, np.nan).astype(np.float32)
+
+
+_CB51 = (_D51 + "; IN1's signed purchase size DEC(ln((1 + bps of mcap) / 2), H) minus w "
+         "1[IABS >= k, build > 0] (1 + max(SHT, 0)), z-scored")  # fmt: skip
+for _suf, _kw, _txt in (
+    (
+        "ctr_iabs_z",
+        {"cond": False},
+        "Control: as __ctr_bear_z without the short condition: minus 1[IABS >= 2]",
+    ),
+    ("ctr_bear_w2_z", {"w_b": 2.0}, "w = 2, k = 2, H = 40"),
+    ("ctr_bear_w05_z", {"w_b": 0.5}, "w = 0.5, k = 2, H = 40"),
+    ("ctr_bear_k1_z", {"k": 1}, "w = 1, k = 1, H = 40"),
+    ("ctr_bear_flow_z", {"src": "flow"}, "w = 1, k = 2, H = 40; flow inputs throughout"),
+    ("ctr20_bear_z", {"h": 20}, "w = 1, k = 2, H = 20 (IN1's shorter decay)"),
+):
+    _reg51(_suf, (_txt + "; " + _CB51) if _txt.startswith("Control") else (_CB51 + "; " + _txt
+           + ("" if "flow" in _txt else _SW)), transform="z",
+           fn=lambda p, c, _k=_kw: _ctrbear51(p, c, **_k))  # fmt: skip
+for _sm in (True, False):
+    _reg51("ctr_bear_z_" + ("small" if _sm else "large"), _CB51 + "; w = 1, k = 2, H = 40" + _SW
+           + "; traded in the " + ("less" if _sm else "more") + " liquid half of the universe "
+           "only (63-session dollar volume through t-1)", transform="z", gated=True,
+           fn=lambda p, c, _sm=_sm: ops.gate(_ctrbear51(p, c), _half21(c, _sm)))  # fmt: skip
+
+
+# batch 6 (after batch 4: the doubt test turns with the era, not the measure: insider buys in
+# heavily shorted names lose to other buys in 2012-17 (-0.71 on PSI) and win in 2018-21 (+0.76
+# on PSI, +0.61 on short interest); the agree-bearish leg works on the flow build M_21(a) (0.52,
+# both eras positive) and not on the short-interest surprise u (2018-21: -0.18 against +0.18 for
+# the flow build): the flow bearish leg's plateau (threshold, build window, the build's size)
+# and IN1's signed size with it
+
+
+def _bearf51(p, c: Ctx, *, k: int = 2, wa: int = 21, mag: bool = False) -> np.ndarray:
+    """Flow agree-bearish leg: -1[IABS_63 >= k, M_wa(a) > 0] (1 + max(rk(PSI), 0)) (``mag``:
+    -1[IABS_63 >= k] max(M_wa(a), 0), the build's size in place of the crowding weight), on the
+    universe; M_wa(a) of t-1 (SH12's ``_A12``)."""
+    from veyra.research.alphas.r2 import short_selling as SS
+
+    iabs = _iabs51(p, c)
+    b = c.get(f"r2xs51_a{wa}", lambda: ops.delay(SS._A12(p, c, wa), 1))
+    with np.errstate(invalid="ignore"):
+        if mag:
+            s = -((iabs >= k) * np.maximum(np.nan_to_num(b), 0))
+        else:
+            hi = np.maximum(np.nan_to_num(_sht51(p, c, "flow")), 0)
+            s = -(((iabs >= k) & (b > 0)) * (1 + hi))
+    return np.where(c.univ, s, np.nan).astype(np.float32)
+
+
+_BF = (_D51 + "; flow agree-bearish leg -1[IABS >= k, M_w(a) > 0] (1 + max(rk(PSI), 0)) "
+       "on every name")  # fmt: skip
+_reg51("bear_flow_k1", _BF + "; k = 1, w = 21", fn=lambda p, c: _bearf51(p, c, k=1))
+_reg51("bear_flow_k3", _BF + "; k = 3, w = 21", fn=lambda p, c: _bearf51(p, c, k=3))
+_reg51("bear_flow_a10", _BF + "; k = 2, w = 10", fn=lambda p, c: _bearf51(p, c, wa=10))
+_reg51("bear_flow_a42", _BF + "; k = 2, w = 42", fn=lambda p, c: _bearf51(p, c, wa=42))
+_reg51("bear_flow_mag_z", _D51 + "; -1[IABS >= 2] max(M_21(a), 0) (the build's size; flow "
+       "inputs), z-scored", transform="z", fn=lambda p, c: _bearf51(p, c, mag=True))  # fmt: skip
+_reg51("ctr20_bear_flow_z", _CB51 + "; w = 1, k = 2, H = 20; flow inputs throughout",
+       transform="z", fn=lambda p, c: _ctrbear51(p, c, src="flow", h=20))  # fmt: skip
+# the flow combination's plateau (leg weight, threshold) and size halves
+for _suf, _kw, _txt in (
+    ("ctr_bear_flow_w05_z", {"w_b": 0.5}, "w = 0.5, k = 2, H = 40"),
+    ("ctr_bear_flow_w2_z", {"w_b": 2.0}, "w = 2, k = 2, H = 40"),
+    ("ctr_bear_flow_k1_z", {"k": 1}, "w = 1, k = 1, H = 40"),
+):
+    _reg51(_suf, _CB51 + "; " + _txt + "; flow inputs throughout", transform="z",
+           fn=lambda p, c, _k=_kw: _ctrbear51(p, c, src="flow", **_k))  # fmt: skip
+for _sm in (True, False):
+    _reg51("ctr_bear_flow_z_" + ("small" if _sm else "large"), _CB51 + "; w = 1, k = 2, H = 40; "
+           "flow inputs throughout; traded in the " + ("less" if _sm else "more") + " liquid half "
+           "of the universe only (63-session dollar volume through t-1)", transform="z",
+           gated=True,
+           fn=lambda p, c, _sm=_sm: ops.gate(_ctrbear51(p, c, src="flow"), _half21(c, _sm)))  # fmt: skip
+# batch 7 (controls for the threshold-1 forms, the main's choice: does the flow short condition
+# add at k = 1 too?)
+_reg51("iabs_k1_ctrl", "Control: " + _D51 + "; -1[IABS >= 1] (the k = 1 bearish leg's insider "
+       "side, no short condition)",
+       fn=lambda p, c: np.where(c.univ, -(_iabs51(p, c) >= 1).astype(np.float32), np.nan))  # fmt: skip
+_reg51("ctr_iabs_k1_z", "Control: as __ctr_bear_flow_k1_z without the short condition: minus "
+       "1[IABS >= 1]; " + _CB51, transform="z",
+       fn=lambda p, c: _ctrbear51(p, c, k=1, cond=False))  # fmt: skip
