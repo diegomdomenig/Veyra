@@ -1295,3 +1295,227 @@ def _pm7_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict |
 
 for _v in _PM7_VARIANTS:
     _pm7_register(*_v)
+
+
+# =========================================================================== PM33
+# PM33 ``hi52_recency``: how recently the 52-week high was set (Bhootra & Hur 2013). Investors
+# anchor on the 52-week high and under-react to good news near it; a recently set high is the
+# more salient anchor, so stocks that made their high recently outperform those that made it
+# long ago. Report: docs/alpha_research/reports/px_momentum/PM33.md.
+#
+# Series (rows s, data of s; float64): y = logp (closing total-return index, catalogue main),
+# lh = logp + ln(high / close) (intraday highs), or px = logp - the cumulative log dividend
+# yield ln(1 + div / close) (the price-only chart investors see). At row s: H = the latest
+# session of s - w + 1 ... s at which y is highest, days = s - H, recency = 1 - days / (w - 1),
+# nearness = (the closing value of s) - max y (<= 0). NaN unless 80% of the window and the
+# session itself have a bar. Score at row t: the row-s statistic at v = u - skip = t - 1 - skip
+# (catalogue skip 5), so nothing of day t is read, not even the 15:30 snapshot.
+
+_PM33_ID = "PM33"
+_PM33 = "r2_pm33_hi52_recency"
+
+
+def _pm33_series(p, c: Ctx, src: str) -> tuple[np.ndarray, np.ndarray]:
+    """(y, ref), rows s, float64: the series whose window high is the anchor, and the closing
+    value nearness is measured from."""
+    lp = np.where(p.suspect, np.nan, p.logp)  # a suspect bar never sets the high
+    if src == "close":
+        return lp, lp
+    if src == "lh":
+        with np.errstate(invalid="ignore", divide="ignore"):
+            hc = np.log(p.high.astype(np.float64) / p.close.astype(np.float64))
+        hc = np.where(np.isfinite(hc) & (hc >= 0), hc, 0.0)
+        return lp + hc, lp
+    if src == "px":
+        with np.errstate(invalid="ignore", divide="ignore"):
+            dy = np.log1p(p.div.astype(np.float64) / p.close.astype(np.float64))
+        dy = np.where(np.isfinite(dy) & (dy > 0), dy, 0.0)
+        y = lp - np.cumsum(dy, axis=0)  # differences inside a window only see its dividends
+        return y, y
+    if src == "rel":  # the industry-relative path: cumulative lr - ind(lr) (relative strength)
+        x = np.where(p.suspect, np.nan, c.rel_lr).astype(np.float64)
+        y = np.cumsum(np.nan_to_num(x), axis=0)
+        y = np.where(np.isfinite(x) & np.isfinite(lp), y, np.nan)
+        return y, y
+    raise ValueError(src)
+
+
+def _pm33_compute(y: np.ndarray, ref: np.ndarray, w: int) -> tuple[np.ndarray, np.ndarray]:
+    """(days since the latest window high, nearness to it), rows s, window s - w + 1 ... s."""
+    T = y.shape[0]
+    fin = np.isfinite(y)
+    M = np.where(fin, y, -np.inf)
+    D = np.where(fin, np.float32(0.0), np.float32(np.nan)).astype(np.float32)
+    for k in range(1, min(w, T)):  # older rows replace the high only when strictly higher:
+        a, Mk, Dk = y[: T - k], M[k:], D[k:]  # the latest session of a tie is kept
+        upd = a > Mk
+        np.copyto(Mk, a, where=upd)
+        np.copyto(Dk, np.float32(k), where=upd)
+    cnt = ops.ts_sum(fin.astype(np.float32), w, 1)
+    cnt[: w - 1] = 0  # full windows only
+    ok = fin & (cnt >= 0.8 * w) & np.isfinite(ref)
+    days = np.where(ok, D, np.float32(np.nan)).astype(np.float32)
+    with np.errstate(invalid="ignore"):
+        near = np.where(ok & np.isfinite(M), ref - M, np.nan)
+    return days, near.astype(np.float32)
+
+
+def _pm33_stats(p, c: Ctx, src: str = "close", w: int = 252) -> tuple[np.ndarray, np.ndarray]:
+    """(days, nearness) at rows s, cached together."""
+    box: dict = {}
+
+    def build():
+        if not box:
+            y, ref = _pm33_series(p, c, src)
+            box["d"], box["n"] = _pm33_compute(y, ref, w)
+
+    def fd():
+        build()
+        return box["d"]
+
+    def fnear():
+        build()
+        return box["n"]
+
+    return c.get(f"r2pm33_d_{src}_{w}", fd), c.get(f"r2pm33_n_{src}_{w}", fnear)
+
+
+def _pm33_raw(p, c: Ctx, src: str = "close", w: int = 252, skip: int = 5,
+              form: str = "rec") -> np.ndarray:  # fmt: skip
+    """Row t: recency ("rec"), nearness ("near") or the days since the high ("days") at
+    v = t - 1 - skip."""
+    d, n = _pm33_stats(p, c, src, w)
+    if form == "near":
+        x = n
+    elif form == "days":
+        x = d
+    elif form == "logd":  # -ln(1 + days): spreads the fresh highs, compresses the stale ones
+        x = (-np.log1p(d)).astype(np.float32)
+    else:
+        x = (1.0 - d / np.float32(w - 1)).astype(np.float32)
+    return ops.delay(x, skip + 1)
+
+
+def hi52_recency(p, c: Ctx, src: str = "close", w: int = 252, skip: int = 5,
+                 form: str = "rec") -> np.ndarray:  # fmt: skip
+    """The PM33 score at row t. form "rec": recency (catalogue main); "near": plain nearness
+    (George & Hwang benchmark); "sum": rk(recency) + rk(nearness)."""
+    if form == "sum":
+        return c.rank(_pm33_raw(p, c, src, w, skip, "rec")) + c.rank(
+            _pm33_raw(p, c, src, w, skip, "near")
+        )
+    return _pm33_raw(p, c, src, w, skip, form)
+
+
+def _pm33_mom(p, c: Ctx) -> np.ndarray:
+    """Row t: plain 12-1 momentum, the log return over t-252 ... t-22 (the evaluator's factor)."""
+    return _pm1_window(c.lr, 252, 21, "sum")
+
+
+def hi52_recency_x(p, c: Ctx, ctrl: tuple = ("near",), **kw) -> np.ndarray:
+    """Recency with the controls regressed out across the universe each day: "near" (the
+    nearness of the same window and skip), "mom" (plain 12-1 momentum), "rev21" (the log
+    return over t-21 ... t-1)."""
+    xs = []
+    for k in ctrl:
+        if k == "near":
+            xs.append(hi52_recency(p, c, **{**kw, "form": "near"}))
+        elif k == "mom":
+            xs.append(_pm33_mom(p, c))
+        elif k == "rev21":
+            xs.append(_pm1_window(c.lr, 21, 0, "sum"))
+        else:
+            raise ValueError(k)
+    return _pm6_xs(p, c, hi52_recency(p, c, **kw), xs)
+
+
+def _pm33_mask(p, c: Ctx, cond: str, **kw) -> np.ndarray:
+    """Row t, data through t - 1: "nearhi"/"nearlo" = top/bottom half of the universe by
+    nearness (same window and skip as the score); "small"/"large" = less/more liquid half."""
+    if cond in ("nearhi", "nearlo"):
+        rk = c.rank(hi52_recency(p, c, **{**kw, "form": "near"}))
+        return rk >= 0 if cond == "nearhi" else rk < 0
+    return _pm1_mask(p, c, cond)
+
+
+def hi52_recency_gated(p, c: Ctx, cond: str, ctrl: tuple | None = None, **kw) -> np.ndarray:
+    s = hi52_recency_x(p, c, ctrl, **kw) if ctrl else hi52_recency(p, c, **kw)
+    return ops.gate(s, _pm33_mask(p, c, cond, **kw))
+
+
+# (suffix, description, keyword arguments, transform[, decorator options])
+_PM33_VARIANTS: list[tuple] = [
+    ("", "Recency of the 252-session closing high as of t-6: 1 - days since / 251, ranked (catalogue main)", {}, "rank"),
+    ("__near", "rk(recency) + rk(nearness to the 252-session closing high), as of t-6", {"form": "sum"}, "rank"),
+    ("__w126", "Recency of the 126-session closing high, as of t-6", {"w": 126}, "rank"),
+    ("__w504", "Recency of the 504-session closing high, as of t-6", {"w": 504}, "rank"),
+    ("__lh", "Recency of the 252-session intraday high (logp + ln(high/close)), as of t-6", {"src": "lh"}, "rank"),
+    ("__px", "Recency of the 252-session price-only closing high (dividends removed), as of t-6", {"src": "px"}, "rank"),
+    ("__s0", "Recency of the 252-session closing high as of t-1 (no skip)", {"skip": 0}, "rank"),
+    ("__s21", "Recency of the 252-session closing high as of t-22 (skip a month)", {"skip": 21}, "rank"),
+    ("__bench_near", "Benchmark: nearness to the 252-session closing high as of t-6 (George & Hwang)", {"form": "near"}, "rank"),
+    ("__bench_mom", "Benchmark: plain 12-1 momentum, log return over t-252..t-22", {"fn": "mom"}, "rank"),
+    ("__xnear", "Recency with nearness (same window, as of t-6) regressed out each day", {"ctrl": ("near",)}, "z"),
+    ("__xboth", "Recency with nearness and plain 12-1 momentum regressed out each day", {"ctrl": ("near", "mom")}, "z"),
+    ("__nearhi", "Recency among the half of the universe nearest its 252-session high only", {"cond": "nearhi"}, "rank", {"gated": True}),
+    ("__small", "Recency, less liquid half of the universe only (catalogue: stronger there)", {"cond": "small"}, "rank", {"gated": True}),
+]  # fmt: skip
+
+# after batch 1: recency earns about what 12-1 momentum and nearness earn (0.40 styled) and its
+# P&L correlates 0.96 with both; the skip-21 form is best (0.51, residual 0.48), the less
+# liquid half helps (0.46, plain 0.37), and recency beyond nearness (__xnear, 0.59 at h0) is the
+# most distinct book; recency among near-high names fails (__nearhi, h0 0.01). So: what recency
+# adds to momentum alone, the far-from-high half, the skip and window plateau of the residual
+# forms, the relative-strength path, a log-days shape, and the best tweaks combined
+_PM33_VARIANTS += [
+    ("__xmom", "Recency with plain 12-1 momentum regressed out each day", {"ctrl": ("mom",)}, "z"),
+    ("__near_xmom", "rk(recency) + rk(nearness) with plain 12-1 momentum regressed out each day", {"form": "sum", "ctrl": ("mom",)}, "z"),
+    ("__xnear_s21", "__xnear as of t-22 (recency and nearness both skip a month)", {"ctrl": ("near",), "skip": 21}, "z"),
+    ("__xnear_w504", "__xnear on the 504-session high", {"ctrl": ("near",), "w": 504}, "z"),
+    ("__xboth_s21", "__xboth as of t-22", {"ctrl": ("near", "mom"), "skip": 21}, "z"),
+    ("__nearlo", "Recency among the half of the universe farthest below its 252-session high only", {"cond": "nearlo"}, "rank", {"gated": True}),
+    ("__large", "Recency, more liquid half of the universe only (contrast to __small)", {"cond": "large"}, "rank", {"gated": True}),
+    ("__small_s21", "Recency as of t-22, less liquid half only", {"cond": "small", "skip": 21}, "rank", {"gated": True}),
+    ("__rel", "Recency of the 252-session high of the industry-relative cumulative return, as of t-6", {"src": "rel"}, "rank"),
+    ("__logd", "-ln(1 + days since the 252-session closing high), as of t-6, z-scored", {"form": "logd"}, "z"),
+    ("__s63", "Recency of the 252-session closing high as of t-64 (skip a quarter)", {"skip": 63}, "rank"),
+    ("__px_s21_w504", "Recency of the 504-session price-only closing high as of t-22", {"src": "px", "w": 504, "skip": 21}, "rank"),
+]  # fmt: skip
+
+# after batch 2: recency of the 504-session high beyond nearness to it (__xnear_w504) is the best
+# and most distinct book (0.87 at h0, residual 0.64, P&L correlation 0.53 with momentum and 0.20
+# with nearness at h0); the raw forms stay momentum books (0.86-0.96). Map its window and skip,
+# the price-only and less-liquid forms, and whether 12-1 momentum or the last month's return
+# (a crash from a fresh high) explains it
+_PM33_VARIANTS += [
+    ("__xnear_w378", "__xnear on the 378-session high", {"ctrl": ("near",), "w": 378}, "z"),
+    ("__xnear_w756", "__xnear on the 756-session high", {"ctrl": ("near",), "w": 756}, "z"),
+    ("__xnear_w1000", "__xnear on the 1000-session high (the longest window under the cap)", {"ctrl": ("near",), "w": 1000}, "z"),
+    ("__xnear_w504_s21", "__xnear on the 504-session high, as of t-22", {"ctrl": ("near",), "w": 504, "skip": 21}, "z"),
+    ("__xnear_w504_px", "__xnear on the 504-session price-only closing high", {"ctrl": ("near",), "w": 504, "src": "px"}, "z"),
+    ("__xnear_w504_small", "__xnear on the 504-session high, less liquid half only", {"ctrl": ("near",), "w": 504, "cond": "small"}, "z", {"gated": True}),
+    ("__xboth_w504", "Recency of the 504-session high with its nearness and plain 12-1 momentum regressed out", {"ctrl": ("near", "mom"), "w": 504}, "z"),
+    ("__xnear_w504_xrev", "Recency of the 504-session high with its nearness and the last month's return regressed out", {"ctrl": ("near", "rev21"), "w": 504}, "z"),
+    ("__bench_near_w504", "Benchmark: nearness to the 504-session closing high as of t-6", {"form": "near", "w": 504}, "rank"),
+    ("__w756", "Recency of the 756-session closing high, as of t-6", {"w": 756}, "rank"),
+]  # fmt: skip
+
+
+def _pm33_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict | None = None):
+    kw = dict(kw)
+    fn = hi52_recency
+    if kw.pop("fn", None) == "mom":
+        fn, kw = (lambda p, c: _pm33_mom(p, c)), {}
+    elif "cond" in kw:
+        fn = hi52_recency_gated
+    elif "ctrl" in kw:
+        fn = hi52_recency_x
+
+    @alpha(_PM33 + suffix, "PM", _PM33_ID, desc, horizon="3-12m", transform=transform,
+           **(opts or {}))  # fmt: skip
+    def _fn(p, c, kw=kw, fn=fn):
+        return fn(p, c, **kw)
+
+
+for _v in _PM33_VARIANTS:
+    _pm33_register(*_v)
