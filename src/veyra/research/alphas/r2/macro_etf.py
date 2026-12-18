@@ -765,3 +765,683 @@ def _ma4_mkt_k1(p, c):
       neutral="market+style")  # fmt: skip
 def _ma4_mkt_k5(p, c):
     return imp(p, c, "crd", 5, demean=False)
+
+
+# --------------------------------------------------------------------------- MA15
+#
+# MA15 ``overnight_macro_gap``: most macro news arrives outside US hours (08:30 releases,
+# foreign sessions, central banks). Macro ETFs reprice at the open in liquid, closely watched
+# markets; a stock's own open is set in a thin auction by people who watch the stock, so its
+# macro exposure is under-reflected at the open and through the day. At 15:30 the ETFs'
+# overnight moves and the stock's own move are known. Report:
+# docs/alpha_research/reports/macro_etf/MA15.md.
+#
+# Inputs, through ``Ctx.get`` keys so the look-ahead checks can seed them: ``r2ma15_etf_x``
+# (full-day log return of the row), ``r2ma15_etf_xon`` (previous close to the open of the
+# row, with split and dividend: known at 09:30) and ``r2ma15_etf_x1530`` (close of t-1 to
+# 15:30 of t; NaN for IEF, UUP and VXX, which have no intraday data), columns ``ETF15``.
+# VXX is the original ETN through its last bar (2019-01-29), then the series-B note
+# (security VXXB@2018-01-18), each on its own closes (no splice return).
+#
+# Factors (catalogue tags): DUR = g_TLT, CRD = g_HYG - g_IEF, OIL = g_USO, GLD = g_GLD,
+# USD = g_UUP, VOL = g_VXX; each purged of SPY with the trailing 252-session slope through
+# s-1 (daily on daily; overnight on SPY's overnight; the 15:30 move with the daily slope).
+# The overnight and 15:30 shocks are winsorised at +-3 trailing deviations.
+#
+# Exposure ``[joint]``: one ridge regression per stock of 5-session sums of ``e`` on the 5-sums
+# of the purged factors (penalty 0.1 x the mean diagonal of the centred X'X), 504 sessions
+# ending EXPO_GAP + 1 sessions before the refit row (every 21 sessions), at least 60% valid;
+# each coefficient shrunk to its SIC2 median by its (ridge sandwich) standard error x sqrt 5.
+#
+# ``e_on`` / ``e_1530``: the stock's overnight (or close-to-15:30) return minus b x the market's
+# and c x (leave-one-out SIC2 industry - market), (b, c) the same 252-session fit through t-1
+# as ``e`` (``px_risk.resid``), market and industry equal-weighted over the members.
+#
+# Look-back: refit hold 21 + gap 6 + exposure window 504 + 5-sums back to the oldest window
+# row, whose purged factor and residual each read 252 sessions before it: about 790
+# sessions, inside the 1,008 cap.
+
+ETF15 = ("SPY", "TLT", "HYG", "IEF", "USO", "GLD", "UUP", "VXX", "FXE")
+_J15 = {k: j for j, k in enumerate(ETF15)}
+F15 = {
+    "dur": ("TLT", None), "crd": ("HYG", "IEF"), "oil": ("USO", None),
+    "gld": ("GLD", None), "usd": ("UUP", None), "vol": ("VXX", None),
+    "usdx": (None, "FXE"),  # the dollar as minus the euro trust (catalogue variant)
+}  # fmt: skip
+J5 = ("dur", "crd", "oil", "gld", "usd")
+J6 = J5 + ("vol",)
+J5X = ("dur", "crd", "oil", "gld", "usdx")
+HAS_1530 = ("dur", "oil", "gld")  # factors whose ETFs (TLT, USO, GLD) have a 15:30 price
+_ETF15_MEMO: dict[tuple, dict[str, np.ndarray]] = {}
+
+
+def _etf15_load(p) -> dict[str, np.ndarray]:
+    """(T, len(ETF15)) log returns ``x``, ``xon`` and ``x1530`` of ``ETF15`` on the panel's
+    sessions (see the MA15 block comment)."""
+    key = (p.T, str(p.dates[0]), str(p.dates[-1]))
+    if key in _ETF15_MEMO:
+        return _ETF15_MEMO[key]
+    import polars as pl
+
+    from veyra import config
+    from veyra.clean import prices
+    from veyra.research import snapshot
+
+    tm = pl.read_parquet(config.DATA_DIR / "clean" / "ticker_map.parquet")
+    vx = tm.filter(pl.col("ticker") == "VXX").sort("start_date")
+    vx_old, vx_new = vx["security_id"][0], vx["security_id"][-1]
+    vx_end = np.datetime64(vx["end_date"][0], "D")
+    ids = snapshot.etf_ids([k for k in ETF15 if k != "VXX"])
+    missing = [k for k in ETF15 if k != "VXX" and k not in ids]
+    if missing:
+        raise KeyError(f"ETFs without a security_id: {missing}")
+    lab = dict(ids) | {"VXX_old": vx_old, "VXX_new": vx_new}
+    ser = snapshot.etf_series(p, lab)
+    first = p.dates[0].astype("datetime64[D]").item()
+    last = p.dates[-1].astype("datetime64[D]").item()
+    sel = pl.Series(sorted(set(lab.values())), dtype=pl.String).implode()
+    bars = (
+        prices.scan_research()
+        .filter(pl.col("security_id").is_in(sel) & pl.col("date").is_between(first, last))
+        .sort("security_id", "date")
+        .with_columns(pl.col("close_clean").shift(1).over("security_id").alias("_pc"))
+        .with_columns(
+            pl.when(pl.col("ret").is_not_null() & (pl.col("open") > 0))
+            .then((pl.col("open") * pl.col("split_factor") + pl.col("dividend")) / pl.col("_pc"))
+            .alias("_on")
+        )
+        .select("security_id", "date", "_on")
+        .collect()
+    )
+    dates = p.dates.astype("datetime64[D]")
+    pos = {d: i for i, d in enumerate(dates.tolist())}
+
+    def one(label):
+        s = ser[label]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            x, x15 = np.log1p(s["ret"]), np.log1p(s["r_1530"])
+        xon = np.full(p.T, np.nan)
+        b = bars.filter(pl.col("security_id") == lab[label])
+        rows = np.array([pos.get(d, -1) for d in b["date"].to_list()], dtype=np.int64)
+        ok = rows >= 0
+        v = b["_on"].cast(pl.Float64).fill_null(np.nan).to_numpy()
+        with np.errstate(invalid="ignore", divide="ignore"):
+            xon[rows[ok]] = np.log(v[ok])
+        return x, xon, x15
+
+    out = {k: np.full((p.T, len(ETF15)), np.nan) for k in ("x", "xon", "x1530")}
+    for j, k in enumerate(ETF15):
+        if k == "VXX":
+            old, new = one("VXX_old"), one("VXX_new")
+            use_old = dates <= vx_end
+            got = [np.where(use_old, a, b) for a, b in zip(old, new, strict=True)]
+        else:
+            got = one(k)
+        for kind, v in zip(("x", "xon", "x1530"), got, strict=True):
+            out[kind][:, j] = v
+    out["x1530"][:, [_J15["IEF"], _J15["UUP"], _J15["VXX"], _J15["FXE"]]] = np.nan
+    _ETF15_MEMO.clear()
+    _ETF15_MEMO[key] = out
+    return out
+
+
+def _etf15(p, c: Ctx, kind: str) -> np.ndarray:
+    return c.get(f"r2ma15_etf_{kind}", lambda: _etf15_load(p)[kind])
+
+
+def _raw15(p, c: Ctx, kind: str, tag: str) -> np.ndarray:
+    x = _etf15(p, c, kind)
+    a, b = F15[tag]
+    if a is None:
+        return -x[:, _J15[b]]
+    v = x[:, _J15[a]]
+    return v - x[:, _J15[b]] if b else v
+
+
+def fac15(p, c: Ctx, tag: str) -> np.ndarray:
+    """(T,) daily factor ``tag`` purged of g_SPY (full-day data of the row: use through t-1)."""
+    return c.get(
+        f"r2ma15_f_{tag}",
+        lambda: _purge(_raw15(p, c, "x", tag), [_etf15(p, c, "x")[:, _J15["SPY"]]]),
+    )
+
+
+def fac15_on(p, c: Ctx, tag: str) -> np.ndarray:
+    """(T,) overnight factor shock of the row (known at its open): the overnight factor
+    return purged of SPY's overnight return (slope from overnight returns through t-1),
+    winsorised at +-3 of its trailing deviation."""
+
+    def f():
+        y = _raw15(p, c, "xon", tag)
+        return _winsor(_purge(y, [_etf15(p, c, "xon")[:, _J15["SPY"]]]))
+
+    return c.get(f"r2ma15_fon_{tag}", f)
+
+
+def fac15_1530(p, c: Ctx, tag: str) -> np.ndarray:
+    """(T,) factor move from the close of t-1 to 15:30 of t, purged of SPY's move with the
+    daily slope (through t-1), winsorised at +-3 trailing deviations of the daily purged
+    factor; the overnight shock for the factors without a 15:30 price."""
+    if tag not in HAS_1530:
+        return fac15_on(p, c, tag)
+
+    def f():
+        b = _roll_ols(_raw15(p, c, "x", tag), [_etf15(p, c, "x")[:, _J15["SPY"]]])[:, 0]
+        s = _raw15(p, c, "x1530", tag) - b * _etf15(p, c, "x1530")[:, _J15["SPY"]]
+        return _winsor(s, fac15(p, c, tag))
+
+    return c.get(f"r2ma15_f1530_{tag}", f)
+
+
+def expo15(p, c: Ctx, tags: tuple[str, ...] = J5) -> dict[str, np.ndarray]:
+    """Joint shrunk exposures of ``e`` to the purged factors ``tags``, per refit block:
+    ``B`` and ``med`` (its SIC2 median), (R, N, K) float32, block r = rows r*21 .. r*21+20
+    (``Bw = B - med``). Block r uses data through row r*21 - EXPO_GAP - 1."""
+
+    def f():
+        e = _e(p, c)
+        F = np.column_stack([fac15(p, c, t) for t in tags])
+        e5 = ops.ts_sum(e, SUM, SUM)
+        F5 = ops.ts_sum(F, SUM, SUM)
+        T, N = e.shape
+        K = len(tags)
+        R = (T + EXPO_REFIT - 1) // EXPO_REFIT
+        B = np.full((R, N, K), np.nan, dtype=np.float32)
+        MED = np.full((R, N, K), np.nan, dtype=np.float32)
+        sic, univ = c.sic, c.univ
+        minn = int(0.6 * EXPO_WIN)
+        eye = np.eye(K)
+        for r, t0 in enumerate(range(0, T, EXPO_REFIT)):
+            hi = t0 - EXPO_GAP
+            lo = hi - EXPO_WIN
+            if lo < 0:
+                continue
+            X = F5[lo:hi]
+            xok = np.isfinite(X).all(axis=1)
+            y = np.asarray(e5[lo:hi], dtype=np.float64)
+            M = (np.isfinite(y) & xok[:, None]).astype(np.float64)
+            X0 = np.where(xok[:, None], X, 0.0)
+            y0 = np.where(M > 0, y, 0.0)
+            n = M.sum(axis=0)
+            good = n >= minn
+            if good.sum() < 30:
+                continue
+            Mg, yg, ng = M[:, good], y0[:, good], n[good]
+            sx = Mg.T @ X0
+            sy = yg.sum(axis=0)
+            sxx = np.empty((len(ng), K, K))
+            for i in range(K):
+                for j in range(i, K):
+                    sxx[:, i, j] = sxx[:, j, i] = Mg.T @ (X0[:, i] * X0[:, j])
+            Sxx = sxx - sx[:, :, None] * sx[:, None, :] / ng[:, None, None]
+            Sxy = yg.T @ X0 - sx * sy[:, None] / ng[:, None]
+            Syy = (yg * yg).sum(axis=0) - sy * sy / ng
+            lam = 0.1 * np.diagonal(Sxx, axis1=1, axis2=2).mean(axis=1)
+            Ainv = np.linalg.inv(Sxx + lam[:, None, None] * eye)
+            b = np.einsum("gij,gj->gi", Ainv, Sxy)
+            rss = Syy - 2 * (b * Sxy).sum(axis=1) + np.einsum("gi,gij,gj->g", b, Sxx, b)
+            s2 = np.maximum(rss, 0) / np.maximum(ng - K - 1, 1)
+            V = s2[:, None, None] * (Ainv @ Sxx @ Ainv)
+            se = np.sqrt(np.maximum(np.diagonal(V, axis1=1, axis2=2), 0)) * np.sqrt(SUM)
+            bf = np.full((N, K), np.nan)
+            sef = np.full((N, K), np.nan)
+            bf[good], sef[good] = b, se
+            ok = good & np.isfinite(bf).all(axis=1) & (sef > 0).all(axis=1)
+            m = ok & univ[t0]
+            if m.sum() < 30:
+                continue
+            g = sic[t0].astype(np.int64)
+            for k in range(K):
+                bk, sek = bf[:, k], sef[:, k]
+                mind = np.full(N, float(np.median(bk[m])))
+                for s in np.unique(g[m]):
+                    if s < 0:
+                        continue
+                    gm = m & (g == s)
+                    if gm.sum() >= 5:
+                        mind[g == s] = np.median(bk[gm])
+                vb = float(np.var(bk[m]))
+                tau2 = max(vb - float(np.mean(sek[m] ** 2)), 0.1 * vb)
+                w = tau2 / (tau2 + sek**2)
+                B[r, :, k] = np.where(ok, w * bk + (1 - w) * mind, np.nan)
+                MED[r, :, k] = mind
+        return {"B": B, "med": MED}
+
+    return c.get("r2ma15_expo_" + "_".join(tags), f)
+
+
+def imp15(p, c: Ctx, shocks: dict[str, np.ndarray], tags: tuple[str, ...] = J5,
+          demean: bool = True) -> np.ndarray:  # fmt: skip
+    """(T, N) implied move sum_F Bw_F(row's exposure block) x shock_F[row] over the factors
+    in ``shocks`` ({tag: (T,) shock}); a missing shock counts 0 when at least one is there
+    (NaN on rows with none). ``demean`` False: the un-demeaned B."""
+    d = expo15(p, c, tags)
+    T = p.T
+    idx = np.arange(T) // EXPO_REFIT
+    out = np.zeros(p.ret.shape, dtype=np.float32)
+    have = np.zeros(T, dtype=bool)
+    for tag, S in shocks.items():
+        k = tags.index(tag)
+        Bk = d["B"][idx, :, k]
+        if demean:
+            Bk = Bk - d["med"][idx, :, k]
+        have |= np.isfinite(S)
+        out += Bk * np.nan_to_num(S).astype(np.float32)[:, None]
+    out[~have] = np.nan
+    return out
+
+
+def _coefs15(p, c: Ctx) -> tuple[np.ndarray, np.ndarray]:
+    """(b, c) of ``px_risk.resid`` (no-intercept 252-session OLS of the stock's return on the
+    market and industry-minus-market, fitted through s-1), float32 (T, N) each."""
+
+    def f():
+        r, ind, m = _pr._r(p, c), _pr._ind_loo(p, c), c.mkt
+        cb_all = np.full(r.shape, np.nan, dtype=np.float32)
+        cc_all = np.full(r.shape, np.nan, dtype=np.float32)
+        x1 = np.broadcast_to(m[:, None], r.shape)
+        fit, min_n = 252, 120
+        for j0 in range(0, r.shape[1], _pr._BLOCK):
+            sl = slice(j0, j0 + _pr._BLOCK)
+            y = np.asarray(r[:, sl], dtype=np.float64)
+            a = np.asarray(x1[:, sl], dtype=np.float64)
+            b_ = np.asarray(ind[:, sl], dtype=np.float64) - a
+            ok = np.isfinite(y) & np.isfinite(b_)
+            yv, av, bv = (np.where(ok, v, 0.0) for v in (y, a, b_))
+            n = ops._rolling_sum(ok.astype(np.float64), fit)
+            saa = ops._rolling_sum(av * av, fit)
+            sbb = ops._rolling_sum(bv * bv, fit)
+            sab = ops._rolling_sum(av * bv, fit)
+            say = ops._rolling_sum(av * yv, fit)
+            sby = ops._rolling_sum(bv * yv, fit)
+            det = saa * sbb - sab * sab
+            with np.errstate(invalid="ignore", divide="ignore"):
+                cb = (sbb * say - sab * sby) / det
+                cc = (saa * sby - sab * say) / det
+            bad = (n < min_n) | ~np.isfinite(cb) | ~np.isfinite(cc)
+            cb[bad], cc[bad] = np.nan, np.nan
+            cb_all[:, sl] = ops.delay(cb, 1)
+            cc_all[:, sl] = ops.delay(cc, 1)
+        return {"b": cb_all, "c": cc_all}
+
+    d = c.get("r2ma15_coefs", f)
+    return d["b"], d["c"]
+
+
+def _e_now(p, c: Ctx, r: np.ndarray, key: str) -> np.ndarray:
+    """(T, N) residual of a same-row partial return ``r`` (simple; overnight or to 15:30):
+    r - b m - c (ind - m), m the equal-weighted mean of r over the members, ind its
+    leave-one-out SIC2 mean (at least 5 others, else m), (b, c) from ``_coefs15``."""
+
+    def f():
+        cb, cc = _coefs15(p, c)
+        sic, mem = c.sic, p.member
+        out = np.full(r.shape, np.nan, dtype=np.float32)
+        for t in range(r.shape[0]):
+            rt = np.asarray(r[t], dtype=np.float64)
+            ok = mem[t] & np.isfinite(rt) & (sic[t] >= 0)
+            if ok.sum() < 30:
+                continue
+            m = float(rt[ok].mean())
+            g = sic[t, ok].astype(np.int64)
+            s = np.bincount(g, weights=rt[ok], minlength=100)
+            n = np.bincount(g, minlength=100).astype(np.float64)
+            gi = np.clip(sic[t].astype(np.int64), 0, None)
+            si = np.where(ok, s[gi] - np.nan_to_num(rt), s[gi])
+            ni = np.where(ok, n[gi] - 1, n[gi])
+            with np.errstate(invalid="ignore", divide="ignore"):
+                ind = np.where((sic[t] >= 0) & (ni >= 5), si / ni, m)
+            out[t] = rt - cb[t] * m - cc[t] * (ind - m)
+        return out
+
+    return c.get(key, f)
+
+
+def e_on15(p, c: Ctx) -> np.ndarray:
+    """Overnight residual e_on of the row (known at its open)."""
+    return _e_now(p, c, p.r_on, "r2ma15_e_on")
+
+
+def e_1530_15(p, c: Ctx) -> np.ndarray:
+    """Residual of the close(t-1) -> 15:30 return of t (known at the decision)."""
+    return _e_now(p, c, c.r_1530, "r2ma15_e_1530")
+
+
+def shocks_on(p, c: Ctx, tags: tuple[str, ...] = J5) -> dict[str, np.ndarray]:
+    return {t: fac15_on(p, c, t) for t in tags}
+
+
+def _ma15_size(p, c: Ctx) -> np.ndarray:
+    """(T,) root-mean-square of the five overnight shocks in units of their trailing
+    252-session deviations (through t-1)."""
+
+    def f():
+        z = [fac15_on(p, c, t) / _sd(fac15_on(p, c, t)) for t in J5]
+        with np.errstate(invalid="ignore"):
+            return np.sqrt(np.nanmean(np.column_stack(z) ** 2, axis=1))
+
+    return c.get("r2ma15_size", f)
+
+
+REL_ALL = (9, 10, 46, 50, 53)  # FRED release ids: retail sales, CPI, PPI, employment, GDP
+
+
+def _ma15_release(p, c: Ctx, ids: tuple[int, ...] = REL_ALL) -> np.ndarray:
+    """(T,) 1.0 on sessions with a pre-open (08:30) headline release known that day:
+    by default employment, CPI, PPI, retail sales, GDP (``releases.parquet``, FRED release
+    ids ``ids``)."""
+
+    def f():
+        import polars as pl
+
+        from veyra import config
+
+        last = p.dates[-1].astype("datetime64[D]").item()
+        r = pl.read_parquet(config.DATA_DIR / "clean" / "macro" / "releases.parquet").filter(
+            pl.col("release_id").is_in(list(ids))
+            & (pl.col("time_et") == "08:30")
+            & (pl.col("known") == pl.col("date"))
+            & (pl.col("date") <= last)
+        )
+        kn = set(r["known"].to_list())
+        return np.array([float(d in kn) for d in p.dates.astype("datetime64[D]").tolist()])
+
+    key = "r2ma15_release" if ids == REL_ALL else "r2ma15_release_" + "_".join(map(str, ids))
+    return c.get(key, f)
+
+
+_MA15 = "r2_ma15_overnight_macro_gap"
+_MA15_D = (
+    "Overnight macro gap: the move a stock's within-industry joint exposures to market-purged "
+    "DUR, CRD, OIL, GLD and USD imply from today's overnight ETF moves, the part not in its own "
+    "open"
+)
+
+
+def _reg15(suffix: str, desc: str, horizon: str = "1-3d", **kw):
+    name = _MA15 + (f"__{suffix}" if suffix else "")
+    return alpha(name, FAMILY, "MA15", f"{_MA15_D}: {desc}", horizon=horizon, **kw)
+
+
+def _ma15_imp_on(p, c, tags=J5, demean=True):
+    return imp15(p, c, shocks_on(p, c, tags), J6 if "vol" in tags else J5, demean)
+
+
+@_reg15("", "IMPon orthogonal to the stock's overnight residual e_on (the catalogue's main)")
+def _ma15_main(p, c):
+    return _orth(_ma15_imp_on(p, c), [e_on15(p, c)], c.univ)
+
+
+@_reg15("o1530", "IMPon orthogonal to the stock's residual move from the close to 15:30 "
+        "(what it has done by the decision)")  # fmt: skip
+def _ma15_o1530(p, c):
+    return _orth(_ma15_imp_on(p, c), [e_1530_15(p, c)], c.univ)
+
+
+@_reg15("plain", "IMPon, not orthogonalised (benchmark)")
+def _ma15_plain(p, c):
+    return _ma15_imp_on(p, c)
+
+
+@_reg15("nocrd", "IMPon without the CRD term (HYG's opening print), orthogonal to e_on")
+def _ma15_nocrd(p, c):
+    v = imp15(p, c, shocks_on(p, c, ("dur", "oil", "gld", "usd")))
+    return _orth(v, [e_on15(p, c)], c.univ)
+
+
+def _ma15_single(tag: str):
+    @_reg15(tag, f"the {tag.upper()} term alone (joint exposure), orthogonal to e_on")
+    def f(p, c):
+        v = imp15(p, c, shocks_on(p, c, (tag,)))
+        return _orth(v, [e_on15(p, c)], c.univ)
+
+    return f
+
+
+for _t in J5:
+    _ma15_single(_t)
+
+
+@_reg15("k3", "sum of the last three sessions' IMPon (today's exposures), orthogonal to the "
+        "stock's residual move from the close of t-3 to the open of t")  # fmt: skip
+def _ma15_k3(p, c):
+    sh = {}
+    for t in J5:
+        s = fac15_on(p, c, t)[:, None]
+        sh[t] = (s + ops.delay(s, 1) + ops.delay(s, 2))[:, 0]
+    own3 = ops.delay(ops.ts_sum(_e(p, c), 2, 2), 1) + e_on15(p, c)
+    return _orth(imp15(p, c, sh), [own3], c.univ)
+
+
+@_reg15("big", "main only on sessions whose overnight shocks are large (root-mean-square "
+        "of the five standardised shocks > 1); flat otherwise", gated=True)  # fmt: skip
+def _ma15_big(p, c):
+    return _day_gate(_ma15_main(p, c), _ma15_size(p, c) > 1, c)
+
+
+@_reg15("mon", "main only on Mondays and sessions after a holiday (more than one calendar "
+        "day since the previous session); flat otherwise", gated=True)  # fmt: skip
+def _ma15_mon(p, c):
+    d = p.dates.astype("datetime64[D]").astype(np.int64)
+    gap = np.r_[False, np.diff(d) > 1]
+    return _day_gate(_ma15_main(p, c), gap, c)
+
+
+@_reg15("rel", "main only on sessions with an 08:30 headline release (employment, CPI, PPI, "
+        "retail sales, GDP); flat otherwise", gated=True)  # fmt: skip
+def _ma15_rel(p, c):
+    return _day_gate(_ma15_main(p, c), _ma15_release(p, c) > 0, c)
+
+
+@_reg15("vol", "VOL (VXX's overnight return) added to the joint exposures and the sum")
+def _ma15_vol(p, c):
+    return _orth(_ma15_imp_on(p, c, J6), [e_on15(p, c)], c.univ)
+
+
+@_reg15("small", "main in half S only (the less liquid half)", gated=True)
+def _ma15_small(p, c):
+    return ops.gate(_ma15_main(p, c), _half_s(c))
+
+
+@_reg15("mkt", "main with the un-demeaned exposures B, market (and style) neutral, so "
+        "industries that load on the factors can lag too", neutral="market+style")  # fmt: skip
+def _ma15_mkt(p, c):
+    return _orth(_ma15_imp_on(p, c, demean=False), [e_on15(p, c)], c.univ)
+
+
+@_reg15("f1530", "the factors' moves to 15:30 where the ETF has a 15:30 price (TLT, USO, "
+        "GLD; overnight for CRD and USD), orthogonal to the stock's residual move to 15:30")  # fmt: skip
+def _ma15_f1530(p, c):
+    sh = {t: fac15_1530(p, c, t) for t in J5}
+    return _orth(imp15(p, c, sh), [e_1530_15(p, c)], c.univ)
+
+
+# ---- MA15, second round: after the first results and the pass-through diagnostic
+
+FIN = ("dur", "crd", "usd")  # rates, credit and the dollar: exposures stock investors do not watch
+COMM = ("oil", "gld")  # commodities: exposures the stock's own investors watch
+
+
+def _ma15_on_orth(p, c, terms, tags=J5, demean=True, own=None):
+    v = imp15(p, c, shocks_on(p, c, terms), tags, demean)
+    return _orth(v, [e_on15(p, c) if own is None else own], c.univ)
+
+
+@_reg15("fin", "the DUR, CRD and USD terms only (exposures the stock's investors do not "
+        "watch), orthogonal to e_on")  # fmt: skip
+def _ma15_fin(p, c):
+    return _ma15_on_orth(p, c, FIN)
+
+
+@_reg15("comm", "the OIL and GLD terms only (exposures the stock's investors watch), "
+        "orthogonal to e_on")  # fmt: skip
+def _ma15_comm(p, c):
+    return _ma15_on_orth(p, c, COMM)
+
+
+@_reg15("fin_mkt", "the DUR, CRD and USD terms with the un-demeaned exposures, market (and "
+        "style) neutral", neutral="market+style")  # fmt: skip
+def _ma15_fin_mkt(p, c):
+    return _ma15_on_orth(p, c, FIN, demean=False)
+
+
+@_reg15("usd_mkt", "the USD term alone with the un-demeaned exposure, market (and style) "
+        "neutral", neutral="market+style")  # fmt: skip
+def _ma15_usd_mkt(p, c):
+    return _ma15_on_orth(p, c, ("usd",), demean=False)
+
+
+@_reg15("usd_o1530", "the USD term alone, orthogonal to the stock's residual move to 15:30")
+def _ma15_usd_o1530(p, c):
+    return _ma15_on_orth(p, c, ("usd",), own=e_1530_15(p, c))
+
+
+@_reg15("usdx", "the dollar as minus the euro trust's (FXE) overnight return, joint "
+        "exposures with FXE in place of UUP, orthogonal to e_on")  # fmt: skip
+def _ma15_usdx(p, c):
+    return _ma15_on_orth(p, c, ("usdx",), J5X)
+
+
+def _ma15_kn(p, c, k: int, terms=J5):
+    """Sum of the last k sessions' IMPon (today's exposures), orthogonal to the stock's
+    residual move from the close of t-k to the open of t."""
+    sh = {}
+    for t in terms:
+        s = fac15_on(p, c, t)[:, None]
+        sh[t] = ops.ts_sum(s, k, k)[:, 0]
+    own_k = e_on15(p, c)
+    if k > 1:
+        own_k = ops.delay(ops.ts_sum(_e(p, c), k - 1, k - 1), 1) + own_k
+    return _orth(imp15(p, c, sh), [own_k], c.univ)
+
+
+@_reg15("k10", "sum of the last 10 sessions' IMPon, orthogonal to the own residual move "
+        "over the same span", horizon="1-4w")  # fmt: skip
+def _ma15_k10(p, c):
+    return _ma15_kn(p, c, 10)
+
+
+@_reg15("k21", "sum of the last 21 sessions' IMPon, orthogonal to the own residual move "
+        "over the same span", horizon="1-4w")  # fmt: skip
+def _ma15_k21(p, c):
+    return _ma15_kn(p, c, 21)
+
+
+@_reg15("usd_k3", "the USD term summed over the last 3 sessions' overnight moves, "
+        "orthogonal to the own residual move over the same span")  # fmt: skip
+def _ma15_usd_k3(p, c):
+    return _ma15_kn(p, c, 3, ("usd",))
+
+
+@_reg15("rel_fin", "``__fin`` only on sessions with an 08:30 headline release; flat "
+        "otherwise", gated=True)  # fmt: skip
+def _ma15_rel_fin(p, c):
+    return _day_gate(_ma15_fin(p, c), _ma15_release(p, c) > 0, c)
+
+
+@_reg15("rel_a", "main only on payroll and CPI release sessions; flat otherwise", gated=True)
+def _ma15_rel_a(p, c):
+    return _day_gate(_ma15_main(p, c), _ma15_release(p, c, (10, 50)) > 0, c)
+
+
+@_reg15("rel_mkt", "``__mkt`` only on sessions with an 08:30 headline release; flat "
+        "otherwise", gated=True, neutral="market+style")  # fmt: skip
+def _ma15_rel_mkt(p, c):
+    return _day_gate(_ma15_mkt(p, c), _ma15_release(p, c) > 0, c)
+
+
+@_reg15("gap_ctrl", "control: the raw gap IMPon minus the stock's residual move to 15:30 (the "
+        "catalogue warns it is mostly own-move reversal)", horizon="1d")  # fmt: skip
+def _ma15_gap(p, c):
+    return _ma15_imp_on(p, c) - e_1530_15(p, c)
+
+
+# ---- MA15, third round: the USD and FIN terms' robustness, release days at 15:30
+
+
+@_reg15("usd_level_ctrl", "control: the within-industry joint USD exposure Bw(USD) alone, no "
+        "shock (the book the USD term times)", horizon="")  # fmt: skip
+def _ma15_usd_level(p, c):
+    d = expo15(p, c, J5)
+    idx = np.arange(p.T) // EXPO_REFIT
+    k = J5.index("usd")
+    return d["B"][idx, :, k] - d["med"][idx, :, k]
+
+
+@_reg15("usd_big", "the USD term only on sessions with a large overnight dollar shock (|z| > "
+        "1); flat otherwise", gated=True)  # fmt: skip
+def _ma15_usd_big(p, c):
+    s = fac15_on(p, c, "usd")
+    return _day_gate(_ma15_on_orth(p, c, ("usd",)), np.abs(s / _sd(s)) > 1, c)
+
+
+@_reg15("usd_small", "the USD term in half S only (the less liquid half)", gated=True)
+def _ma15_usd_small(p, c):
+    return ops.gate(_ma15_on_orth(p, c, ("usd",)), _half_s(c))
+
+
+@_reg15("fin_o1530", "the DUR, CRD and USD terms, orthogonal to the stock's residual move to "
+        "15:30")  # fmt: skip
+def _ma15_fin_o1530(p, c):
+    return _ma15_on_orth(p, c, FIN, own=e_1530_15(p, c))
+
+
+@_reg15("fin_plain", "the DUR, CRD and USD terms, not orthogonalised")
+def _ma15_fin_plain(p, c):
+    return imp15(p, c, shocks_on(p, c, FIN))
+
+
+@_reg15("fin_k3", "the DUR, CRD and USD terms summed over the last 3 sessions' overnight "
+        "moves, orthogonal to the own residual move over the same span")  # fmt: skip
+def _ma15_fin_k3(p, c):
+    return _ma15_kn(p, c, 3, FIN)
+
+
+@_reg15("rel_f1530", "``__f1530`` (factor moves to 15:30 where available, orthogonal to the "
+        "move to 15:30) only on 08:30 headline release sessions; flat otherwise", gated=True)  # fmt: skip
+def _ma15_rel_f1530(p, c):
+    return _day_gate(_ma15_f1530(p, c), _ma15_release(p, c) > 0, c)
+
+
+@_reg15("rel_o1530", "``__o1530`` only on 08:30 headline release sessions; flat otherwise",
+        gated=True)  # fmt: skip
+def _ma15_rel_o1530(p, c):
+    return _day_gate(_ma15_o1530(p, c), _ma15_release(p, c) > 0, c)
+
+
+# ---- MA15, fourth round: robustness of the release-day 15:30 form
+
+
+def _ma15_f1530_score(p, c, demean=True, orth=True):
+    v = imp15(p, c, {t: fac15_1530(p, c, t) for t in J5}, J5, demean)
+    return _orth(v, [e_1530_15(p, c)], c.univ) if orth else v
+
+
+@_reg15("rel_f1530_mkt", "``__rel_f1530`` with the un-demeaned exposures, market (and style) "
+        "neutral", gated=True, neutral="market+style")  # fmt: skip
+def _ma15_rel_f1530_mkt(p, c):
+    return _day_gate(_ma15_f1530_score(p, c, demean=False), _ma15_release(p, c) > 0, c)
+
+
+@_reg15("rel_f1530_plain", "``__rel_f1530`` not orthogonalised to the move to 15:30",
+        gated=True)  # fmt: skip
+def _ma15_rel_f1530_plain(p, c):
+    return _day_gate(_ma15_f1530_score(p, c, orth=False), _ma15_release(p, c) > 0, c)
+
+
+@_reg15("rel_f1530_a", "``__rel_f1530`` on payroll and CPI sessions only", gated=True)
+def _ma15_rel_f1530_a(p, c):
+    return _day_gate(_ma15_f1530_score(p, c), _ma15_release(p, c, (10, 50)) > 0, c)
+
+
+@_reg15("rel_f1530_b", "``__rel_f1530`` on PPI, retail sales and GDP sessions only",
+        gated=True)  # fmt: skip
+def _ma15_rel_f1530_b(p, c):
+    return _day_gate(_ma15_f1530_score(p, c), _ma15_release(p, c, (9, 46, 53)) > 0, c)
+
+
+@_reg15("rel_f1530_small", "``__rel_f1530`` in half S only (the less liquid half)",
+        gated=True)  # fmt: skip
+def _ma15_rel_f1530_small(p, c):
+    rows = (_ma15_release(p, c) > 0)[:, None] & c.univ & _half_s(c)
+    return ops.gate(_ma15_f1530_score(p, c), rows)
