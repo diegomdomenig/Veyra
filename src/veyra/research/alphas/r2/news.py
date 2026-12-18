@@ -863,3 +863,321 @@ _reg2k("1530_news_id", "[1530] as __1530_id on any non-LIST article known by 15:
        "earnings)", ev="news", x="id")  # fmt: skip
 _reg2k("ctrl_1530_all_id", "Control for __1530_id: the same intraday-part score on every name "
        "with |z1530[t]| >= 0.5", ev="all", x="id")  # fmt: skip
+
+
+# =========================================================================== NW3
+# NW3 ``bad_news_drift_asymmetry``: bad news travels slowly (holders are reluctant to sell,
+# shorting is costly), good news draws attention buying that overshoots; so negative hard-news
+# moves continue and positive ones partly reverse. Report:
+# docs/alpha_research/reports/news/NW3.md. Data, windows, z and HARD as NW1/NW2 (above).
+# Event (catalogue): HARD[k] (a non-LIST CORP article in the R-window of k), not ERNX[k],
+# |z[k]| >= 1. x = z[k] if z[k] < 0, -lambda z[k] if z[k] > 0 (lambda 0.5); HOLD(x, k+1, 10):
+# x on rows k+1 .. k+10, a newer event replacing the older one. Sessions with fewer than 30
+# live names are NaN for every name.
+# Two book shapes:
+# - gated (catalogue N6): the live event names are standardised among themselves; names with
+#   no event get 0 (no position). With lambda >= 0 every live x is negative, so the gated book
+#   is long the smaller and short the larger asymmetric scores among the event names.
+# - "vs all" (``__vsall``, ``__neg``, ``__pos``): ungated, every other universe name scores 0
+#   and is in the book, so the event names are traded against the rest of the market (the
+#   negative leg is a short of the bad-news names, as the thesis states it).
+# 15:30 versions (``__1530*``): the event is a non-LIST CORP article known by 15:30 of t
+# (K-window, no earnings article known on t or in the R-window of t-1) and the move is
+# z1530[t]; row t scores asym(z1530[t]), rows t+1 .. t+H-1 asym(z[t]).
+
+D3 = "NW3"
+H3 = "weeks"
+B3 = "r2_nw3_bad_news_drift_asymmetry"
+
+
+def _asym_mask(z: np.ndarray, legs: str) -> np.ndarray:
+    """Events kept by ``legs``: "both", "neg" (z < 0 only) or "pos" (z > 0 only)."""
+    if legs == "neg":
+        return z < 0
+    if legs == "pos":
+        return z > 0
+    return np.ones(z.shape, dtype=bool)
+
+
+def _asym(z: np.ndarray, lam: float) -> np.ndarray:
+    """z where z < 0, -lam z where z > 0 (lam = -1: z on both sides, the symmetric
+    continuation control; lam = 1: -|z|)."""
+    return np.where(z < 0, z, np.float32(-lam) * z).astype(np.float32)
+
+
+def _vs_all(c: Ctx, s: np.ndarray) -> np.ndarray:
+    """Ungated book: on sessions with a live score, every universe name without one scores 0;
+    sessions with none stay NaN."""
+    live = np.isfinite(s).any(axis=1, keepdims=True)
+    out = np.where(np.isfinite(s), s, np.where(live & c.univ, np.float32(0.0), np.nan))
+    return out.astype(np.float32)
+
+
+def _nw3(c: Ctx, *, ev: str = "hard", lam: float = 0.5, legs: str = "both", zmin: float = 1.0,
+         zmax: float | None = None, H: int = 10, x: str = "z", small: bool | None = None,
+         vs_all: bool = False) -> np.ndarray:  # fmt: skip
+    """NW3 on R-window events of session k, scored from row k+1 for H rows (HOLD).
+    ``ev``: "hard" (HARD, catalogue), "hardf" (HARDF), "news" (NEWS), "nonews" (NONEWS: the
+    contrast), "all" (every name: control); not earnings except for "nonews" and "all".
+    ``lam``: weight of the positive leg (x = -lam z for z > 0). ``legs``: "neg" / "pos" keep
+    one sign's events only. ``x``: "z", "sign" (x = asym(sign z)) or "id" (asym of the
+    open -> close part zi[k]; events still selected on the sign and size of z). ``small``: size half at the close
+    of k. ``vs_all``: ungated book (see ``_vs_all``)."""
+    z = _z(c)
+    if ev == "hard":
+        m = _rc(c) >= 1
+    elif ev == "hardf":
+        m = _rfc(c) >= 1
+    elif ev == "news":
+        m = _rx(c) >= 1
+    elif ev == "nonews":
+        m = _nonews_r(c)
+    else:
+        m = np.ones(z.shape, dtype=bool)
+    if ev not in ("nonews", "all"):
+        m = m & ~_ernx(c)
+    m = m & (np.abs(z) >= zmin) & _asym_mask(z, legs)
+    if zmax is not None:
+        m &= np.abs(z) < zmax
+    if small is not None:
+        sm = np.zeros(z.shape, dtype=bool)
+        sm[:-1] = _small(c)[1:]
+        m &= sm if small else ~sm
+    if x == "z":
+        v = _asym(z, lam)
+    elif x == "sign":
+        v = _asym(np.sign(z).astype(np.float32), lam)
+    else:
+        v = _asym(_zpart(c, "id"), lam)
+    s = _min_live(c, _events(v, m, H, 1, "hold"))
+    return _vs_all(c, s) if vs_all else s
+
+
+def _reg3(suffix: str, desc: str, *, gated: bool = True, fn=None, **kw):
+    name = B3 + (f"__{suffix}" if suffix else "")
+    g = fn or _nw3
+
+    def f(p, c):
+        return g(c, **kw)
+
+    alpha(name, FAMILY, D3, desc, horizon=H3, transform="z", gated=gated)(f)
+
+
+_reg3("", "Asymmetric drift on hard news (catalogue variant a): a session k with a non-LIST "
+      "CORP article (HARD), no NARROW earnings article on k or k-1 and |z[k]| >= 1 scores "
+      "x = z[k] if negative, -0.5 z[k] if positive, held over rows k+1 .. k+10; standardised "
+      "among the live event names")  # fmt: skip
+_reg3("vsall", "Main score traded against the market: ungated, every other universe name "
+      "scores 0", gated=False, vs_all=True)  # fmt: skip
+_reg3("neg", "Negative leg only (catalogue variant b, lambda 0): z[k] of negative HARD "
+      "non-earnings days with z <= -1 held 10 sessions, against every other name at 0 "
+      "(a short of the bad-news names)", gated=False, legs="neg", vs_all=True)  # fmt: skip
+_reg3("neg_g", "Negative leg only, gated: z[k] standardised among the live bad-news names "
+      "(do bigger bad-news moves drift more?)", legs="neg")  # fmt: skip
+_reg3("pos", "Positive leg only: -z[k] of positive HARD non-earnings days with z >= 1 held 10 "
+      "sessions, against every other name at 0 (a short of the good-news names)",
+      gated=False, legs="pos", vs_all=True)  # fmt: skip
+_reg3("l1", "Main with lambda = 1 (catalogue variant c): x = -|z[k]| on both signs, the "
+      "sign-free part of the asymmetry", lam=1.0)  # fmt: skip
+_reg3("h5", "Main, H = 5 (variant d)", H=5)
+_reg3("h21", "Main, H = 21 (variant d)", H=21)
+_reg3("small", "Main, small half only (market-cap rank > 1,000, variant e)", small=True)
+_reg3("large", "Main, large half only (market-cap rank <= 1,000)", small=False)
+_reg3("ctrl_sym", "Symmetric control: the same events and size with both signs treated alike, "
+      "x = z[k] (continuation on both sides), gated", lam=-1.0)  # fmt: skip
+_reg3("ctrl_nonews", "No-news contrast: the main's asymmetric score on NONEWS days (no article "
+      "of any kind), gated", ev="nonews")  # fmt: skip
+_reg3("ctrl_all", "Control: the main's asymmetric score on every name with |z| >= 1, news or "
+      "not, gated", ev="all")  # fmt: skip
+_reg3("ctrl_neg_nonews", "Contrast for __neg: the negative leg on NONEWS days, against every "
+      "other name at 0", gated=False, ev="nonews", legs="neg", vs_all=True)  # fmt: skip
+_reg3("ctrl_neg_all", "Control for __neg: the negative leg on every name with z <= -1, against "
+      "every other name at 0", gated=False, ev="all", legs="neg", vs_all=True)  # fmt: skip
+
+
+def _nw3_1530(c: Ctx, *, ev: str = "hard", lam: float = 0.5, legs: str = "both",
+              zmin: float = 1.0, H: int = 10, vs_all: bool = False) -> np.ndarray:  # fmt: skip
+    """[1530] NW3 entered on the news day: event at row t when ``ev`` "hard" (a non-LIST CORP
+    article known by 15:30 of t, no earnings article known on t or in the R-window of t-1),
+    "news" (any non-LIST article, not earnings), "nonews" (no article of any kind known by
+    15:30 of t: the contrast) or "all" (every name), with |z1530[t]| >= zmin and the sign
+    kept by ``legs``. Row t scores asym(z1530[t]); rows t+1 .. t+H-1 score asym(z[t])
+    (HOLD). ``vs_all``: ungated book."""
+    z15 = _z1530(c)
+    m = (np.abs(z15) >= zmin) & _asym_mask(z15, legs)
+    if ev == "hard":
+        m &= _kc(c) >= 1
+    elif ev == "news":
+        m &= _kx(c) >= 1
+    elif ev == "nonews":
+        m &= _quiet_k(c, lists=True)
+    if ev in ("hard", "news"):
+        m &= ~_ernx_k(c)
+    today = np.where(m & np.isfinite(z15), _asym(z15, lam), np.float32(np.nan))
+    later = _events(_asym(_z(c), lam), m, H - 1, start=1, shape="hold")
+    s = _min_live(c, np.where(np.isfinite(today), today, later).astype(np.float32))
+    return _vs_all(c, s) if vs_all else s
+
+
+_reg3("1530", "[1530] Main entered on the news day: a non-LIST CORP article known by 15:30 of "
+      "t (not earnings), |z1530[t]| >= 1; row t scores asym(z1530[t]) (z if negative, -0.5 z "
+      "if positive), rows t+1 .. t+9 asym(z[t]); gated", fn=_nw3_1530)  # fmt: skip
+_reg3("1530_vsall", "[1530] as __1530, against every other name at 0 (ungated)", fn=_nw3_1530,
+      gated=False, vs_all=True)  # fmt: skip
+_reg3("1530_neg", "[1530] negative leg only (z1530[t] <= -1), against every other name at 0",
+      fn=_nw3_1530, gated=False, legs="neg", vs_all=True)  # fmt: skip
+_reg3("1530_neg_z2", "[1530] negative leg with z1530[t] <= -2, against every other name at 0",
+      fn=_nw3_1530, gated=False, legs="neg", zmin=2.0, vs_all=True)  # fmt: skip
+_reg3("1530_neg_h21", "[1530] negative leg held 21 sessions, against every other name at 0",
+      fn=_nw3_1530, gated=False, legs="neg", H=21, vs_all=True)  # fmt: skip
+_reg3("1530_pos", "[1530] positive leg only (-z, z1530[t] >= 1), against every other name at 0",
+      fn=_nw3_1530, gated=False, legs="pos", vs_all=True)  # fmt: skip
+_reg3("ctrl_1530_sym", "[1530] symmetric control for __1530: x = z on both signs, gated",
+      fn=_nw3_1530, lam=-1.0)  # fmt: skip
+_reg3("ctrl_1530_nonews", "[1530] no-news contrast for __1530: the same score where no article "
+      "of any kind is known by 15:30 of t, gated", fn=_nw3_1530, ev="nonews")  # fmt: skip
+_reg3("ctrl_1530_neg_nonews", "[1530] contrast for __1530_neg: the negative leg where no "
+      "article of any kind is known by 15:30 of t, against every other name at 0",
+      fn=_nw3_1530, gated=False, ev="nonews", legs="neg", vs_all=True)  # fmt: skip
+_reg3("ctrl_1530_neg_all", "[1530] control for __1530_neg: the negative leg on every name "
+      "with z1530[t] <= -1, against every other name at 0", fn=_nw3_1530, gated=False,
+      ev="all", legs="neg", vs_all=True)  # fmt: skip
+
+
+# ---- NW3 round 2: the "vs all" book at 15:30 (a short of the hard-news movers) and its controls
+
+
+def _nw3k(c: Ctx, *, ev: str = "hard", lam: float = 0.5, legs: str = "both", zmin: float = 1.0,
+          zmax: float | None = None, H: int = 10, x: str = "z", small: bool | None = None,
+          vs_all: bool = True) -> np.ndarray:  # fmt: skip
+    """[1530] as ``_nw3_1530`` with more options. ``ev`` adds "hardf" (a FOC non-LIST CORP
+    article known by 15:30 of t). ``zmax``: |z1530| cap. ``x`` "z" (asym(z1530) at t, then
+    asym(z[t])) or "one" (-1 on every event: the move's size and sign ignored). ``small``:
+    size half at the close of t-1."""
+    z15 = _z1530(c)
+    m = (np.abs(z15) >= zmin) & _asym_mask(z15, legs)
+    if zmax is not None:
+        m &= np.abs(z15) < zmax
+    if ev == "hard":
+        m &= _kc(c) >= 1
+    elif ev == "hardf":
+        m &= _kfc(c) >= 1
+    elif ev == "news":
+        m &= _kx(c) >= 1
+    elif ev == "nonews":
+        m &= _quiet_k(c, lists=True)
+    if ev in ("hard", "hardf", "news"):
+        m &= ~_ernx_k(c)
+    if small is not None:
+        sm = _small(c)
+        m &= sm if small else ~sm
+    if x == "one":
+        x15 = np.full_like(z15, -1.0)
+        xl = x15
+    else:
+        x15, xl = _asym(z15, lam), _asym(_z(c), lam)
+    today = np.where(m & np.isfinite(z15), x15, np.float32(np.nan))
+    later = _events(xl, m & np.isfinite(z15), H - 1, start=1, shape="hold")
+    s = _min_live(c, np.where(np.isfinite(today), today, later).astype(np.float32))
+    return _vs_all(c, s) if vs_all else s
+
+
+def _reg3k(suffix: str, desc: str, **kw):
+    _reg3(suffix, desc, gated=not kw.get("vs_all", True), fn=_nw3k, **kw)
+
+
+_reg3k("1530_vsall_l1", "[1530] lambda = 1 against every other name at 0: -|z| on both signs "
+       "(a short of every hard-news mover, sized by the move)", lam=1.0)  # fmt: skip
+_reg3k("1530_vsall_flat", "[1530] -1 on every hard-news event with |z1530| >= 1, against every "
+       "other name at 0 (size and sign of the move ignored)", x="one")  # fmt: skip
+_reg3k("ctrl_1530_vsall_sym", "[1530] symmetric control in the vs-all book: x = z on both signs "
+       "(long good-news movers, short bad-news movers), against every other name at 0",
+       lam=-1.0)  # fmt: skip
+_reg3k("ctrl_1530_hard_short", "[1530] control: -1 on every name with a non-LIST CORP article "
+       "known by 15:30 of t (not earnings), whatever its move, held 10 sessions, against every "
+       "other name at 0 (is it the news or the move?)", zmin=0.0, x="one")  # fmt: skip
+_reg3k("ctrl_1530_hard_short_quiet", "[1530] control: as __ctrl_1530_hard_short on events with "
+       "|z1530| < 1 only (hard news without a move)", zmin=0.0, zmax=1.0, x="one")  # fmt: skip
+_reg3k("ctrl_1530_vsall_nonews", "[1530] no-news contrast for __1530_vsall: the same score where "
+       "no article of any kind is known by 15:30 of t, against every other name at 0",
+       ev="nonews")  # fmt: skip
+_reg3k("1530_vsall_hardf", "[1530] __1530_vsall on focused (one-ticker) hard articles only",
+       ev="hardf")  # fmt: skip
+_reg3k("1530_vsall_news", "[1530] __1530_vsall on any non-LIST article (not earnings)",
+       ev="news")  # fmt: skip
+_reg3k("1530_vsall_h5", "[1530] __1530_vsall held 5 sessions", H=5)
+_reg3k("1530_vsall_h21", "[1530] __1530_vsall held 21 sessions", H=21)
+_reg3k("1530_vsall_z05", "[1530] __1530_vsall with |z1530| >= 0.5", zmin=0.5)
+_reg3k("1530_vsall_z15", "[1530] __1530_vsall with |z1530| >= 1.5", zmin=1.5)
+_reg3k("1530_neg_small", "[1530] __1530_neg in the small half (market-cap rank > 1,000)",
+       legs="neg", small=True)  # fmt: skip
+_reg3k("1530_neg_large", "[1530] __1530_neg in the large half (market-cap rank <= 1,000)",
+       legs="neg", small=False)  # fmt: skip
+_reg3k("1530_pos_small", "[1530] __1530_pos in the small half", legs="pos", small=True)
+_reg3k("1530_pos_large", "[1530] __1530_pos in the large half", legs="pos", small=False)
+_reg3k("1530_pos_h21", "[1530] __1530_pos held 21 sessions", legs="pos", H=21)
+
+
+# ---- NW3 round 3: does the move matter within hard-news names; channel groups
+
+_NEG_GRP = ("m&a", "m\\u0026a", "asset sales", "management", "guidance")
+_POS_GRP = ("offerings", "financing", "legal", "asset sales", "management")
+
+
+def _kgrp(c: Ctx, key: str, labels: tuple[str, ...]) -> np.ndarray:
+    """Non-LIST articles carrying one of the channel ``labels``, known by 15:30 of row t
+    (K-window), as a ``ctx.get`` array under ``key``. Channel labels only (no text)."""
+    import datetime as dt
+
+    import polars as pl
+
+    from veyra import config
+
+    def f():
+        dts = c.p.dates.astype("datetime64[D]")
+        d0, d1 = dts[0].item(), dts[-1].item()
+        hi = dt.datetime.combine(d1 + dt.timedelta(days=1), dt.time(), tzinfo=dt.UTC)
+        lo = dt.datetime.combine(d0, dt.time(), tzinfo=dt.UTC)
+        ids = (
+            pl.scan_parquet(config.DATA_DIR / "clean" / "benzinga" / "news.parquet")
+            .filter((pl.col("published") < hi) & (pl.col("published") >= lo))
+            .filter(pl.col("channels").list.eval(pl.element().is_in(list(labels))).list.any())
+            .select("id").collect()["id"]
+        )  # fmt: skip
+        L = _nw_links(c).filter(~pl.col("lst") & pl.col("id").is_in(ids.implode()))
+        r, k = L["kr"].to_numpy(), L["col"].to_numpy()
+        ok = (r >= 0) & (r < c.p.T)
+        out = np.zeros(c.p.ret.shape, dtype=np.float32)
+        np.add.at(out, (r[ok], k[ok]), np.float32(1.0))
+        return out
+
+    return c.get(key, f)
+
+
+def _nw3g(c: Ctx, *, legs: str, key: str, labels: tuple[str, ...], H: int = 10) -> np.ndarray:
+    """[1530] one leg against every other name at 0, on names with a non-LIST article of the
+    channel ``labels`` known by 15:30 of t (not earnings), |z1530[t]| >= 1."""
+    z15 = _z1530(c)
+    m = (np.abs(z15) >= 1.0) & _asym_mask(z15, legs) & (_kgrp(c, key, labels) >= 1)
+    m &= ~_ernx_k(c) & np.isfinite(z15)
+    today = np.where(m, _asym(z15, 0.5), np.float32(np.nan))
+    later = _events(_asym(_z(c), 0.5), m, H - 1, start=1, shape="hold")
+    s = _min_live(c, np.where(np.isfinite(today), today, later).astype(np.float32))
+    return _vs_all(c, s)
+
+
+_reg3k("1530_hn_asym", "[1530] within hard-news names: every name with a non-LIST CORP article "
+       "known by 15:30 of t (not earnings), any move, scores asym(z1530) (z if negative, "
+       "-0.5 z if positive), gated (long the quiet hard-news names, short the movers)",
+       zmin=0.0, vs_all=False)  # fmt: skip
+_reg3k("1530_hn_neg", "[1530] within hard-news names: min(z, 0) on every hard-news name (any "
+       "move), gated: the bad-news movers against the other hard-news names", zmin=0.0,
+       lam=0.0, vs_all=False)  # fmt: skip
+_reg3("1530_neg_grp", "[1530] negative leg on m&a, asset-sale, management or guidance articles "
+      "only (groups picked from the ex event study, where bad moves drifted), against every "
+      "other name at 0", gated=False, fn=_nw3g, legs="neg", key="r2nw3_kneg_grp",
+      labels=_NEG_GRP)  # fmt: skip
+_reg3("1530_pos_grp", "[1530] positive leg on offering, financing, legal, asset-sale or "
+      "management articles only (groups picked from the ex event study, where good moves "
+      "reverted), against every other name at 0", gated=False, fn=_nw3g, legs="pos",
+      key="r2nw3_kpos_grp", labels=_POS_GRP)  # fmt: skip
