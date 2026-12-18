@@ -2000,3 +2000,346 @@ def _trailing_q(x: np.ndarray, q: float, w: int = 252, minp: int = 126) -> np.nd
 def _ma16_k3_calm(p, c):
     z = _ma16_span_size(p, c, 3)
     return _day_gate(_ma16_k3(p, c), z <= _trailing_q(z, 2 / 3), c)
+
+
+# --------------------------------------------------------------------------- MA21
+#
+# MA21 ``release_morning_gap``: an 08:30 release moves bonds and index futures before the
+# open; TLT's overnight return that morning is the market's own measure of the surprise. Each
+# stock has a typical response to that kind of surprise, measured on release days. Where the
+# stock's own move falls short of it, the rest should follow over the next sessions. Report:
+# docs/alpha_research/reports/macro_etf/MA21.md.
+#
+# Events (``r2ma21_rel``, (T, 5), seedable): the headline days of payrolls, CPI, PPI, retail
+# sales and the advance GDP estimate (``REL21``): for each observation period of the series,
+# the ``known`` session of its first vintage (ALFRED, non-backfill rows only). All five are
+# 08:30 ET releases, so ``known`` is the release day (a release on a holiday, such as payrolls
+# on Good Friday, counts on the next session, whose open holds it).
+#
+# Shocks (MA15's helpers, ETFs by security_id): TLT's overnight return purged of SPY's
+# overnight return (``fac15_on``), its close-to-15:30 move purged with the daily slope
+# (``fac15_1530``), and the full-day purged return of past days (``fac15``), each winsorised.
+#
+# Event exposure ``B^E``: per stock, the OLS slope of the event day's residual ``e`` on the
+# event day's TLT shock over the last ``EV21_N`` event days before t (at least ``EV21_MIN``
+# valid, none older than ``EV21_SPAN`` sessions), shrunk to its SIC2 median by its standard
+# error as the standard exposure; ``Bw^E = B^E - median``. Only full-day data of earlier event
+# days enters, so row t's exposure uses closes through t-1.
+#
+# Look-back: ``EV21_SPAN`` (600) + 252 for the residual fit and the purge slope of the oldest
+# event: about 852 sessions; the per-type form (30 events of one kind, span 680) about 932.
+
+REL21 = ("PAYEMS", "CPIAUCSL", "PPIACO", "RSAFS", "GDPC1")  # payrolls, CPI, PPI, retail, GDP
+REL21_A = (0, 1)  # payrolls and CPI (the catalogue's A-days without the FOMC)
+EV21_N = 100  # event days in the exposure window (about 20 months)
+EV21_MIN = 60
+EV21_SPAN = 600  # sessions: no event older than this enters an exposure
+EV21_N_TYPE = 30  # per release type (the catalogue's 36, capped by the look-back rule)
+EV21_SPAN_TYPE = 680
+
+
+def _rel21_load(p) -> np.ndarray:
+    """(T, len(REL21)) 1.0 on the session at whose 15:30 the first print of an observation
+    period of each series was public (``known`` of its first vintage; periods whose first
+    vintage is a backfill are skipped)."""
+    import polars as pl
+
+    from veyra import config
+
+    last = p.dates[-1].astype("datetime64[D]").item()
+    v = (
+        pl.scan_parquet(config.DATA_DIR / "clean" / "macro" / "vintages.parquet")
+        .filter(pl.col("series_id").is_in(list(REL21)))
+        .select("series_id", "date", "realtime_start", "known", "backfill")
+        .collect()
+        .sort("series_id", "date", "realtime_start")
+        .group_by("series_id", "date", maintain_order=True)
+        .first()
+        .filter(~pl.col("backfill") & (pl.col("known") <= last))
+    )
+    dates = p.dates.astype("datetime64[D]")
+    out = np.zeros((p.T, len(REL21)))
+    for j, s in enumerate(REL21):
+        kn = v.filter(pl.col("series_id") == s)["known"].to_numpy().astype("datetime64[D]")
+        r = np.searchsorted(dates, kn)
+        out[r[r < p.T], j] = 1.0
+    return out
+
+
+def ev21(p, c: Ctx, types: tuple[int, ...] | None = None) -> np.ndarray:
+    """(T,) bool: a headline release of one of ``types`` (indexes into ``REL21``; default
+    all) is known at the 15:30 decision of the row."""
+    r = c.get("r2ma21_rel", lambda: _rel21_load(p))
+    cols = list(range(r.shape[1])) if types is None else list(types)
+    return (r[:, cols] > 0).any(axis=1)
+
+
+def tlt21(p, c: Ctx, kind: str) -> np.ndarray:
+    """(T,) TLT shock of the row: ``on`` overnight (known at the open), ``1530`` close of t-1
+    to 15:30 of t, ``day`` full-day (known after the close: use through t-1); each purged of
+    SPY and winsorised. ``id``: open to 15:30 (15:30 minus overnight); ``split``: the open-to-
+    15:30 move minus the overnight move. ``spy_on``: SPY's overnight log return, winsorised."""
+    if kind == "on":
+        return fac15_on(p, c, "dur")
+    if kind == "1530":
+        return fac15_1530(p, c, "dur")
+    if kind == "day":
+        return c.get("r2ma21_tlt_day", lambda: _winsor(fac15(p, c, "dur")))
+    if kind == "spy_on":
+        return c.get("r2ma21_spy_on", lambda: _winsor(_etf15(p, c, "xon")[:, _J15["SPY"]]))
+    if kind == "id":  # TLT's purged move from the open to 15:30 of t: 15:30 minus overnight
+        return fac15_1530(p, c, "dur") - fac15_on(p, c, "dur")
+    if kind == "split":  # the open-to-15:30 move minus the overnight move
+        return fac15_1530(p, c, "dur") - 2 * fac15_on(p, c, "dur")
+    raise KeyError(kind)
+
+
+def expo21(p, c: Ctx, x: str = "on", types: tuple[int, ...] | None = None,
+           n_ev: int = EV21_N, span: int = EV21_SPAN, y: str = "e") -> dict[str, np.ndarray]:  # fmt: skip
+    """Event exposure on the event rows of ``types`` (NaN on other rows): ``B`` and ``med``
+    (its SIC2 median), (T, N) float32. Row t: OLS slope of ``y`` (``e``, the full-day
+    residual; ``on``, the overnight residual) on the TLT shock ``x`` (``tlt21`` kind) over the
+    last ``n_ev`` event rows before t within ``span`` sessions."""
+
+    def f():
+        ev = ev21(p, c, types)
+        Y = _e(p, c) if y == "e" else e_on15(p, c)
+        X = tlt21(p, c, x)
+        T, N = Y.shape
+        B = np.full((T, N), np.nan, dtype=np.float32)
+        MED = np.full((T, N), np.nan, dtype=np.float32)
+        rows = np.where(ev)[0]
+        sic, univ = c.sic, c.univ
+        minn = int(round(0.6 * n_ev))
+        for j, t in enumerate(rows):
+            past = rows[max(0, j - n_ev) : j]
+            past = past[past >= t - span]
+            if len(past) < minn:
+                continue
+            yy = np.asarray(Y[past], dtype=np.float64)
+            xx = X[past]
+            ok = np.isfinite(yy) & np.isfinite(xx)[:, None]
+            n = ok.sum(axis=0).astype(np.float64)
+            xv = np.where(ok, xx[:, None], 0.0)
+            yv = np.where(ok, yy, 0.0)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                sx, sy = xv.sum(0), yv.sum(0)
+                sxx = (xv * xv).sum(0) - sx * sx / n
+                sxy = (xv * yv).sum(0) - sx * sy / n
+                syy = (yv * yv).sum(0) - sy * sy / n
+                b = sxy / sxx
+                s2 = (syy - b * sxy) / (n - 2)
+                se = np.sqrt(np.maximum(s2, 0) / sxx)
+            good = (n >= minn) & np.isfinite(b) & np.isfinite(se) & (se > 0)
+            m = good & univ[t]
+            if m.sum() < 30:
+                continue
+            g = sic[t].astype(np.int64)
+            mind = np.full(N, float(np.median(b[m])))
+            for s in np.unique(g[m]):
+                if s < 0:
+                    continue
+                gm = m & (g == s)
+                if gm.sum() >= 5:
+                    mind[g == s] = np.median(b[gm])
+            vb = float(np.var(b[m]))
+            tau2 = max(vb - float(np.mean(se[m] ** 2)), 0.1 * vb)
+            w = tau2 / (tau2 + se**2)
+            B[t] = np.where(good, w * b + (1 - w) * mind, np.nan)
+            MED[t] = mind
+        return {"B": B, "med": MED}
+
+    tt = "all" if types is None else "".join(map(str, types))
+    return c.get(f"r2ma21_expo_{x}_{y}_{tt}_{n_ev}_{span}", f)
+
+
+def expo21_dur(p, c: Ctx, demean: bool = True) -> np.ndarray:
+    """(T, N) the standard all-day exposure to DUR (OLS of 5-session sums of ``e`` on the
+    purged TLT return's, 504 sessions, refit every 21; MA16's ``_joint_fit`` with one factor),
+    ``Bw`` or ``B``."""
+    d = c.get("r2ma21_expo_dur", lambda: _joint_fit(c, _e(p, c), fac15(p, c, "dur")[:, None],
+                                                    ridge=0.0))  # fmt: skip
+    idx = np.arange(p.T) // EXPO_REFIT
+    B = d["B"][idx, :, 0]
+    return B - d["med"][idx, :, 0] if demean else B
+
+
+def imp21(p, c: Ctx, shock: str = "on", demean: bool = True, **kw) -> np.ndarray:
+    """(T, N) the implied move Bw^E x TLT shock on the event rows (NaN elsewhere). ``kw`` go to
+    ``expo21``; ``x="dur"`` uses the standard all-day exposure instead (on every row: gate it
+    with ``_hold21``)."""
+    S = tlt21(p, c, shock)
+    if kw.get("x") == "dur":
+        return expo21_dur(p, c, demean) * S[:, None].astype(np.float32)
+    d = expo21(p, c, **kw)
+    B = d["B"] - d["med"] if demean else d["B"]
+    return B * S[:, None].astype(np.float32)
+
+
+def _hold21(p, c: Ctx, v: np.ndarray, hold: int = 1, types: tuple[int, ...] | None = None):
+    """``v`` on the event rows of ``types`` for the universe names with a finite value, carried
+    for ``hold`` - 1 more sessions (``ops.gate``); NaN elsewhere: no position between events."""
+    rows = ev21(p, c, types)[:, None] & c.univ & np.isfinite(v)
+    return ops.gate(v, rows, hold=hold - 1)
+
+
+def _ma21(p, c, shock="on", own="on", hold=1, types=None, demean=True, **kw):
+    """IMP (``imp21``) orthogonal to the stock's own residual move (``own``: ``on`` overnight,
+    ``1530`` to 15:30, None not orthogonalised), on the event rows of ``types``, held ``hold``
+    sessions."""
+    v = imp21(p, c, shock, demean, **kw)
+    if own is not None:
+        v = _orth(v, [e_on15(p, c) if own == "on" else e_1530_15(p, c)], c.univ)
+    return _hold21(p, c, v, hold, types)
+
+
+_MA21 = "r2_ma21_release_morning_gap"
+_MA21_D = (
+    "Release morning gap: on the headline days of releases at 08:30 ET (payrolls, CPI, PPI, "
+    "retail sales, advance GDP), a stock's within-industry exposure to TLT's release-day shock "
+    "times this morning's TLT shock, the part not in its own move"
+)
+
+
+def _reg21(suffix: str, desc: str, horizon: str = "1-2d", **kw):
+    name = _MA21 + (f"__{suffix}" if suffix else "")
+    return alpha(name, FAMILY, "MA21", f"{_MA21_D}: {desc}", horizon=horizon, gated=True, **kw)
+
+
+@_reg21("", "event exposure (slope of the event day's e on the TLT overnight shock over the "
+        "last 100 event days) x TLT's overnight shock, orthogonal to e_on, hold 2 (the "
+        "catalogue's main)")  # fmt: skip
+def _ma21_main(p, c):
+    return _ma21(p, c, hold=2)
+
+
+@_reg21("h1", "the catalogue's main held 1 session (the decision only)", horizon="1d")
+def _ma21_h1(p, c):
+    return _ma21(p, c)
+
+
+@_reg21("plain", "the catalogue's main not orthogonalised to e_on (doubt test: own-gap "
+        "reversal)")  # fmt: skip
+def _ma21_plain(p, c):
+    return _ma21(p, c, own=None, hold=2)
+
+
+@_reg21("o1530", "the catalogue's main orthogonal to the stock's residual move to 15:30 "
+        "instead of e_on, hold 1", horizon="1d")  # fmt: skip
+def _ma21_o1530(p, c):
+    return _ma21(p, c, own="1530")
+
+
+@_reg21("f1530", "event exposure x TLT's move to 15:30 (the whole release-day repricing known "
+        "at the decision), orthogonal to the stock's residual move to 15:30, hold 1",
+        horizon="1d")  # fmt: skip
+def _ma21_f1530(p, c):
+    return _ma21(p, c, "1530", "1530")
+
+
+@_reg21("xday_f1530", "event exposure fitted on the event day's full-day TLT return (not its "
+        "overnight part) x TLT's move to 15:30, orthogonal to the move to 15:30, hold 1",
+        horizon="1d")  # fmt: skip
+def _ma21_xday_f1530(p, c):
+    return _ma21(p, c, "1530", "1530", x="day")
+
+
+@_reg21("dur", "the standard all-day exposure Bw(DUR) in place of the event exposure x TLT's "
+        "overnight shock, orthogonal to e_on, hold 1 (catalogue doubt test)", horizon="1d")  # fmt: skip
+def _ma21_dur(p, c):
+    return _ma21(p, c, x="dur")
+
+
+@_reg21("dur_f1530", "Bw(DUR) x TLT's move to 15:30, orthogonal to the move to 15:30, hold 1",
+        horizon="1d")  # fmt: skip
+def _ma21_dur_f1530(p, c):
+    return _ma21(p, c, "1530", "1530", x="dur")
+
+
+# controls on the same release days, hold 1: MA15's main score, overnight reversal and
+# 1-month reversal (for P&L correlations and the residual after them)
+
+
+@_reg21("ma15_ctrl", "control: MA15's main score (joint five-factor exposures x factor moves "
+        "to 15:30, orthogonal to the move to 15:30) on these release days, hold 1",
+        horizon="1d")  # fmt: skip
+def _ma21_ma15_ctrl(p, c):
+    return _hold21(p, c, _ma15_f1530(p, c))
+
+
+@_reg21("onrev_ctrl", "control: minus the stock's industry-relative overnight return of t "
+        "on these release days, hold 1", horizon="1d")  # fmt: skip
+def _ma21_onrev_ctrl(p, c):
+    return _hold21(p, c, -_rel(c, c.lr_on))
+
+
+@_reg21("rev21_ctrl", "control: minus the 21-session log return through t-1 (1-month "
+        "reversal) on these release days, hold 1", horizon="1d")  # fmt: skip
+def _ma21_rev21_ctrl(p, c):
+    return _hold21(p, c, -_past_sum(c.lr, 21))
+
+
+# ---- MA21, second round: after the first results and the pass-through split (diag2). On
+# release days the next day's residual loads negatively on the overnight TLT-implied move
+# (stocks over-react to the bond market's opening read) and positively on TLT's open-to-15:30
+# move (they under-react to its intraday revision). On other days the overnight term is
+# positive. The all-day exposure Bw(DUR) separates the two better than the event exposure.
+
+
+@_reg21("dur_id", "Bw(DUR) x TLT's purged move from the open to 15:30 (the bond market's "
+        "intraday revision of the release), orthogonal to the stock's residual move to 15:30, "
+        "hold 1", horizon="1d")  # fmt: skip
+def _ma21_dur_id(p, c):
+    return _ma21(p, c, "id", "1530", x="dur")
+
+
+@_reg21("dur_split", "Bw(DUR) x (TLT's open-to-15:30 move minus its overnight move): follow "
+        "the intraday revision, fade the opening read; orthogonal to the stock's residual move "
+        "to 15:30, hold 1", horizon="1d")  # fmt: skip
+def _ma21_dur_split(p, c):
+    return _ma21(p, c, "split", "1530", x="dur")
+
+
+@_reg21("dur_split_h2", "``__dur_split`` held 2 sessions (the split predicts over two days)")
+def _ma21_dur_split_h2(p, c):
+    return _ma21(p, c, "split", "1530", hold=2, x="dur")
+
+
+@_reg21("dur_id_h2", "``__dur_id`` held 2 sessions")
+def _ma21_dur_id_h2(p, c):
+    return _ma21(p, c, "id", "1530", hold=2, x="dur")
+
+
+@_reg21("id", "event exposure (fitted on the event days' full-day TLT return) x TLT's "
+        "open-to-15:30 move, orthogonal to the move to 15:30, hold 1", horizon="1d")  # fmt: skip
+def _ma21_id(p, c):
+    return _ma21(p, c, "id", "1530", x="day")
+
+
+@_reg21("split", "event exposure (full-day fit) x (TLT's open-to-15:30 move minus its "
+        "overnight move), orthogonal to the move to 15:30, hold 1", horizon="1d")  # fmt: skip
+def _ma21_split(p, c):
+    return _ma21(p, c, "split", "1530", x="day")
+
+
+@_reg21("dur_split_plain", "``__dur_split`` not orthogonalised", horizon="1d")
+def _ma21_dur_split_plain(p, c):
+    return _ma21(p, c, "split", None, x="dur")
+
+
+@_reg21("dur_split_a", "``__dur_split`` on payroll and CPI days only", horizon="1d")
+def _ma21_dur_split_a(p, c):
+    return _ma21(p, c, "split", "1530", types=REL21_A, x="dur")
+
+
+@_reg21("dur_split_small", "``__dur_split`` in half S only (the less liquid half)",
+        horizon="1d")  # fmt: skip
+def _ma21_dur_split_small(p, c):
+    v = _ma21(p, c, "split", "1530", x="dur")
+    return ops.gate(v, _half_s(c))
+
+
+@_reg21("dur_split_mkt", "``__dur_split`` with the un-demeaned exposure B(DUR), market (and "
+        "style) neutral", horizon="1d", neutral="market+style")  # fmt: skip
+def _ma21_dur_split_mkt(p, c):
+    return _ma21(p, c, "split", "1530", demean=False, x="dur")
