@@ -2102,3 +2102,272 @@ _reg8("att_noatt", "As __att without the attention rank (fixed at its mean): cha
 _reg8("ctrl_att_up", "Control for __att: -1 on every name with a positive industry-adjusted "
       "3-session return, 0 otherwise (plain short of the risers, no news input)", fn=_nw8_att,
       use_att=False, use_mat=False, transform="rank")  # fmt: skip
+
+
+# =========================================================================== NW19
+# NW19 ``news_day_momentum``: the part of a stock's past-year return earned on news days is
+# information still being absorbed and continues; the part earned on no-news days is price
+# pressure and does not. Report: docs/alpha_research/reports/news/NW19.md.
+#
+# Day flags of session j use the R-window of j (articles published up to the close of j, NW1's
+# links; ``id_lag_days`` > 7 dropped), the same convention as NW2-NW8:
+# - NEWS[j]: a non-LIST article; NONEWS[j]: no article of any kind; HARD[j]: a non-LIST CORP
+#   article; ERNX[j]: a NARROW earnings article on j or j-1.
+# - The formation window is rows t-252 .. t-22 (231 sessions; ``w``/``skip`` change it), so every
+#   flag and return in it is public long before the decision at 15:30 of t.
+# NMOM = sum of ar[j] (industry-adjusted return, ``ret_suspect`` dropped) over NEWS, non-ERNX
+# days of the window; QMOM = the same over NONEWS days. Score = z(NMOM) - z(QMOM), each
+# z-scored across names within its size half (market-cap rank <= / > 1,000 at the close of
+# t-1). Names need 10+ NMOM days and 150+ sessions with a return in the window; others NaN.
+
+D19 = "NW19"
+H19 = "1-3 months"
+B19 = "r2_nw19_news_day_momentum"
+
+
+def _nw19_day(c: Ctx, kind: str) -> np.ndarray:
+    """Flags of session j at row j (event rows). ``kind``: "news" (NEWS, not ERNX: the
+    catalogue's NMOM days), "newsern" (NEWS or ERNX: earnings days added), "hard" (HARD, not
+    ERNX), "nonews" (NONEWS), "ern" (ERNX), "all"; "ana" (ANAONLY), "soft" (SOFTONLY) and
+    "listonly" (LIST articles only), each not ERNX (NW8's flags); "big" (|z[j]| >= 1.5) and
+    "calm" (|z[j]| < 1.5), no news input; "attn" (an attention day: a news day with no CORP
+    article, or a LIST-only day; not ERNX) and "info" (NONEWS, or HARD not ERNX). "a&b": both."""
+    if "&" in kind:
+        a, b = kind.split("&")
+        return _nw19_day(c, a) & _nw19_day(c, b)
+    if kind == "all":
+        return np.ones(c.p.ret.shape, dtype=bool)
+    if kind == "attn":
+        rx = _rx(c)
+        return (((rx >= 1) & (_rc(c) == 0)) | ((rx == 0) & (_rl(c) >= 1))) & ~_ernx(c)
+    if kind == "info":
+        return _nonews_r(c) | ((_rc(c) >= 1) & ~_ernx(c))
+    if kind in ("big", "calm"):
+        z = _z(c)
+        return np.abs(z) >= 1.5 if kind == "big" else np.abs(z) < 1.5
+    if kind in ("ana", "soft", "listonly"):
+        return _nw8_ev(c, "anaonly" if kind == "ana" else kind) & ~_ernx(c)
+    if kind == "all":
+        return np.ones(c.p.ret.shape, dtype=bool)
+    if kind == "nonews":
+        return _nonews_r(c)
+    if kind == "ern":
+        return _ernx(c)
+    if kind == "newsern":
+        return (_rx(c) >= 1) | _ernx(c)
+    if kind == "hard":
+        return (_rc(c) >= 1) & ~_ernx(c)
+    return (_rx(c) >= 1) & ~_ernx(c)
+
+
+def _nw19_sum(c: Ctx, kind: str, w: int = 231, skip: int = 22, x: str = "ar") -> np.ndarray:
+    """Sum of ``x`` ("ar"; "z": ar over sigma63, clipped; "sgn": the sign of ar) over the
+    ``kind`` days among rows t-skip-w+1 .. t-skip, at row t."""
+
+    def f():
+        a = _ar(c) if x == "ar" else _z(c) if x == "z" else np.sign(_ar(c))
+        v = np.where(_nw19_day(c, kind), a, np.where(np.isfinite(a), np.float32(0.0), np.nan))
+        return ops.delay(ops.ts_sum(v.astype(np.float32), w, 1), skip)
+
+    return c.get(f"r2nw19_s_{kind}_{w}_{skip}_{x}", f)
+
+
+def _nw19_cnt(c: Ctx, kind: str, w: int = 231, skip: int = 22) -> np.ndarray:
+    """Number of ``kind`` days with a return among rows t-skip-w+1 .. t-skip, at row t."""
+
+    def f():
+        v = (_nw19_day(c, kind) & np.isfinite(_ar(c))).astype(np.float32)
+        return ops.delay(ops.ts_sum(v, w, 1), skip)
+
+    return c.get(f"r2nw19_n_{kind}_{w}_{skip}", f)
+
+
+def _hz(c: Ctx, x: np.ndarray, ok: np.ndarray) -> np.ndarray:
+    """Cross-sectional z-score (clipped at 4) of ``x`` within each size half, over ``ok``."""
+    sm = _small(c)
+    m = ok & np.isfinite(x)
+    a, b = ops.cs_zscore(x, m & sm), ops.cs_zscore(x, m & ~sm)
+    return np.where(m & sm, a, np.where(m & ~sm, b, np.float32(np.nan))).astype(np.float32)
+
+
+def _nw19(c: Ctx, *, form: str = "diff", nk: str = "news", w: int = 231, skip: int = 22,
+          x: str = "ar", nmin: int = 10, share: tuple[float, float] | None = None,
+          small: bool | None = None, qk: str = "nonews", okk: str | None = None,
+          sign: float = 1.0, split: float | None = None,
+          covq: float | None = None) -> np.ndarray:  # fmt: skip
+    """NW19 score at row t. ``form``: "diff" (z(NMOM) - z(QMOM), catalogue), "n" (z(NMOM)),
+    "negq" (-z(QMOM)), "tstat" (each sum over sigma x sqrt(its day count): the mean return per
+    day in t units, so the number of news days does not set the size), "vsrest" (z(NMOM) -
+    z(CAR - NMOM): news days against every other day), "nresid" (z(NMOM) residualised on z(CAR)
+    within the size half), "mom" (z(CAR): the 12-1 momentum control on the same names and
+    window), "cov" (z of the share of NMOM days: the coverage control), "rev21" (-z of the sum
+    of ar over t-21 .. t-1: the 1-month reversal control). ``nk``: the NMOM days
+    (``_nw19_day``). ``x``: "ar" or "z" (sigma units). ``share``: keep names whose share of
+    NMOM days is in [lo, hi). ``small``: one size half (gated). ``qk``: the QMOM days.
+    ``okk``: the day kind whose count must reach ``nmin`` (default ``nk``; "news" keeps the
+    main's names). ``sign``: -1 reverses the score. ``split``: the score as is where the
+    share of NMOM days is at least ``split``, reversed below it. ``covq``: keep names whose
+    share of NMOM days ranks in the top 1 - ``covq`` of their size half (gated)."""
+    nn = _nw19_cnt(c, nk, w, skip)
+    nv = _nw19_cnt(c, "all", w, skip)
+    no = nn if okk is None else _nw19_cnt(c, okk, w, skip)
+    ok = c.univ & (no >= nmin) & (nv >= np.float32(0.65 * w))
+    N = _nw19_sum(c, nk, w, skip, x)
+    if form == "diff":
+        s = _hz(c, N, ok) - _hz(c, _nw19_sum(c, qk, w, skip, x), ok)
+    elif form == "n":
+        s = _hz(c, N, ok)
+    elif form == "negq":
+        s = -_hz(c, _nw19_sum(c, "nonews", w, skip, x), ok)
+    elif form == "tstat":
+        sd = ops.delay(ops.ts_std(_ar(c), w, 100), skip)
+        nq = _nw19_cnt(c, "nonews", w, skip)
+        Q = _nw19_sum(c, "nonews", w, skip, x)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            tn = N / (sd * np.sqrt(nn))
+            tq = np.where(nq >= 5, Q / (sd * np.sqrt(nq)), np.float32(0.0))
+        s = _hz(c, tn, ok) - _hz(c, tq, ok & np.isfinite(tn))
+    elif form == "vsrest":
+        s = _hz(c, N, ok) - _hz(c, _nw19_sum(c, "all", w, skip, x) - N, ok)
+    elif form == "nresid":
+        zn, zc = _hz(c, N, ok), _hz(c, _nw19_sum(c, "all", w, skip, x), ok)
+        sm = _small(c)
+        r = np.full_like(zn, np.nan)
+        for half in (sm, ~sm):
+            m = half & np.isfinite(zn) & np.isfinite(zc)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                rho = (np.where(m, zn * zc, 0).sum(1) / m.sum(1)).astype(np.float32)[:, None]
+            r = np.where(m, zn - rho * zc, r)
+        s = _hz(c, r, ok)
+    elif form == "mom":
+        s = _hz(c, _nw19_sum(c, "all", w, skip, x), ok)
+    elif form == "cov":
+        with np.errstate(invalid="ignore", divide="ignore"):
+            s = _hz(c, nn / nv, ok)
+    else:  # rev21
+        s = -_hz(c, _nw19_sum(c, "all", 21, 1, x), ok)
+    s = np.where(ok, s, np.float32(np.nan)).astype(np.float32)
+    if sign != 1.0:
+        s = (np.float32(sign) * s).astype(np.float32)
+    if split is not None:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            s = np.where(nn / nv >= split, s, -s).astype(np.float32)
+    if share is not None:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            f = nn / nv
+        s = np.where((f >= share[0]) & (f < share[1]), s, np.float32(np.nan))
+    if small is not None:
+        sm = _small(c)
+        s = np.where(sm if small else ~sm, s, np.float32(np.nan))
+    if covq is not None:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            f = nn / nv
+        sm = _small(c)
+        rk = np.where(sm, ops.cs_rank(f, ok & sm), ops.cs_rank(f, ok & ~sm)) + np.float32(0.5)
+        s = np.where(rk >= covq, s, np.float32(np.nan))
+    return s.astype(np.float32)
+
+
+def _reg19(suffix: str, desc: str, *, gated: bool = False, **kw):
+    name = B19 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _nw19(c, **kw)
+
+    alpha(name, FAMILY, D19, desc, horizon=H19, transform="z", gated=gated)(f)
+
+
+# ---- batch 1: the catalogue's variants (a)-(e), the doubt test (NMOM alone against -QMOM
+# alone), the 10-40% news-day share split, and the controls (12-1 momentum on the same names and
+# window, news coverage, 1-month reversal)
+_reg19("", "z(NMOM) - z(QMOM) within size half (catalogue variant a): NMOM = sum of the "
+       "industry-adjusted return over news days (a non-LIST article published by the close, no "
+       "earnings article on the day or the day before) in rows t-252 .. t-22, QMOM = the same over "
+       "no-news days; 10+ news days")  # fmt: skip
+_reg19("nmom", "Variant b: z(NMOM) alone, within size half (the news-day half of the doubt test)",
+       form="n")  # fmt: skip
+_reg19("negq", "Variant c: -z(QMOM) alone, within size half (the no-news half of the doubt test: "
+       "positive means no-news momentum reverts)", form="negq")  # fmt: skip
+_reg19("w126", "Variant d: main over rows t-126 .. t-22, 5+ news days", w=105, nmin=5)
+_reg19("hard", "Variant e: main with NMOM over HARD days only (a non-LIST hard corporate article, "
+       "not earnings)", nk="hard")  # fmt: skip
+_reg19("ern", "Variant e: main with earnings days added to NMOM (news or earnings days)",
+       nk="newsern")  # fmt: skip
+_reg19("mid_share", "Main among names whose share of news days in the window is 10-40% (the "
+       "catalogue's prediction), gated", share=(0.10, 0.40), gated=True)  # fmt: skip
+_reg19("ctrl_mom", "Control: z of the sum of the industry-adjusted return over every day of rows "
+       "t-252 .. t-22 within size half (12-1 momentum on the main's names)", form="mom")  # fmt: skip
+_reg19("ctrl_cov", "Control: z of the share of news days in rows t-252 .. t-22 within size half "
+       "(news coverage, long the covered names)", form="cov")  # fmt: skip
+_reg19("ctrl_rev21", "Control: minus z of the sum of the industry-adjusted return over t-21 .. t-1 "
+       "within size half (1-month reversal on the main's names)", form="rev21")  # fmt: skip
+
+# ---- batch 2: other readings of the split (per-day t units, sigma units, news days against all
+# other days, NMOM orthogonal to total momentum, no skip month), size halves, share buckets
+_reg19("tstat", "Main with each sum over (window sigma x sqrt of its day count): mean return per "
+       "news day against per no-news day, in t units (coverage does not set the size)",
+       form="tstat")  # fmt: skip
+_reg19("zunits", "Main summing z (each day's industry-adjusted return over its sigma63, clipped "
+       "+-6) instead of returns", x="z")  # fmt: skip
+_reg19("vsrest", "z(NMOM) - z(CAR - NMOM): news days against every other day of the window "
+       "(no-news, LIST-only and earnings days)", form="vsrest")  # fmt: skip
+_reg19("nresid", "z(NMOM) residualised on z(CAR) across names within size half: news-day momentum "
+       "orthogonal to total 12-1 momentum", form="nresid")  # fmt: skip
+_reg19("noskip", "Main over rows t-252 .. t-1 (no skip month: no-news moves of the last month "
+       "revert, news-day moves should not)", w=252, skip=1)  # fmt: skip
+_reg19("small", "Main, small half only (market-cap rank > 1,000), gated", small=True,
+       gated=True)  # fmt: skip
+_reg19("large", "Main, large half only (market-cap rank <= 1,000), gated", small=False,
+       gated=True)  # fmt: skip
+_reg19("lo_share", "Main among names with under 10% news days, gated", share=(0.0, 0.10),
+       gated=True)  # fmt: skip
+_reg19("hi_share", "Main among names with 40% or more news days, gated", share=(0.40, 1.01),
+       gated=True)  # fmt: skip
+
+# ---- batch 3: the catalogue's sign is wrong for most names (main -0.57 at h0, IC t -7.4): the
+# no-news part of past returns continues and the news-day part does not, except among the most
+# covered names (>= 40% news days: +0.65). The reversed readings, the coverage split, which kind
+# of news day carries it, and the information-discreteness controls (no news input)
+_reg19("flip", "Catalogue score reversed: z(QMOM) - z(NMOM) within size half (the no-news part of "
+       "the past year's return continues, the news-day part does not)", sign=-1.0)  # fmt: skip
+_reg19("flip_vsrest", "__vsrest reversed: z(CAR - NMOM) - z(NMOM), every other day against news "
+       "days", form="vsrest", sign=-1.0)  # fmt: skip
+_reg19("flip_nresid", "__nresid reversed: minus news-day momentum residualised on total 12-1 "
+       "momentum within size half (momentum-neutral)", form="nresid", sign=-1.0)  # fmt: skip
+_reg19("share20", "Main among names with 20% or more news days (the most covered), gated",
+       share=(0.20, 1.01), gated=True)  # fmt: skip
+_reg19("share30", "Main among names with 30% or more news days, gated", share=(0.30, 1.01),
+       gated=True)  # fmt: skip
+_reg19("covsplit", "Main where the name had 20% or more news days, reversed below (split chosen "
+       "after __hi_share and __lo_share)", split=0.20)  # fmt: skip
+_reg19("ana", "Main with NMOM over analyst-only days (every non-LIST article an analyst item), "
+       "names with 10+ news days", nk="ana", okk="news")  # fmt: skip
+_reg19("soft", "Main with NMOM over soft-only days (no hard corporate or analyst item), names "
+       "with 10+ news days", nk="soft", okk="news")  # fmt: skip
+_reg19("listonly", "Main with NMOM over LIST-only days (only movers lists, wraps or 6+ ticker "
+       "items), names with 10+ news days", nk="listonly", okk="news")  # fmt: skip
+_reg19("ctrl_jump", "Control (information discreteness, no news input): z(sum of ar over days "
+       "with |z| < 1.5) - z(sum over days with |z| >= 1.5), main's names", nk="calm", qk="big",
+       okk="news")  # fmt: skip
+_reg19("ctrl_signmom", "Control (frog in the pan, no news input): z of the number of up days "
+       "minus down days of ar in rows t-252 .. t-22, main's names", form="mom", x="sgn",
+       okk="news")  # fmt: skip
+
+# ---- batch 4: the reversed score is mostly information discreteness (residual 0.2-0.4 after the
+# calm-minus-big-day and up-minus-down-day controls); hard-news days behave like quiet days while
+# soft, analyst and LIST-only days do not continue. Attention days against information days, the
+# news label within big and within calm days, and the most covered names by rank (is the 40%
+# share result a coverage effect or a threshold?)
+_reg19("attn", "z(sum of ar over information days: no news, or hard news) - z(sum over attention "
+       "days: news without a hard corporate article, or LIST-only), not earnings, main's names",
+       nk="info", qk="attn", okk="news")  # fmt: skip
+_reg19("bigsplit", "News label within big moves: z(sum of ar over no-news days with |z| >= 1.5) - "
+       "z(sum over news days with |z| >= 1.5), main's names", nk="nonews&big", qk="news&big",
+       okk="news")  # fmt: skip
+_reg19("calmsplit", "News label within calm days: z(sum of ar over no-news days with |z| < 1.5) - "
+       "z(sum over news days with |z| < 1.5), main's names", nk="nonews&calm", qk="news&calm",
+       okk="news")  # fmt: skip
+_reg19("topcov10", "Main (catalogue sign) among the 10% of names with the highest share of news "
+       "days in their size half, gated", covq=0.9, gated=True)  # fmt: skip
+_reg19("topcov20", "Main (catalogue sign) among the 20% of names with the highest share of news "
+       "days in their size half, gated", covq=0.8, gated=True)  # fmt: skip
