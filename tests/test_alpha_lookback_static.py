@@ -104,7 +104,9 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("r2_ps3_rev_open_to_open", "l1530"): "the last price at 15:30 (a time of day)",
 }  # fmt: skip
 # half-lives past HL_MAX on a kernel with a cut-off: {base: why}
-TRUNCATED: dict[str, str] = {}
+TRUNCATED: dict[str, str] = {
+    "r2_fl18_accountability_cluster": "decay kernels cut at min(4 half-lives, 504) sessions",
+}
 # real excesses fixed on another branch of the 2026-12-17 round (agent H3 owns these
 # modules): {base: why}. Strict: the test fails once one is fixed.
 PENDING: dict[str, str] = {}
