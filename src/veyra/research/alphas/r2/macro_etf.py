@@ -1445,3 +1445,558 @@ def _ma15_rel_f1530_b(p, c):
 def _ma15_rel_f1530_small(p, c):
     rows = (_ma15_release(p, c) > 0)[:, None] & c.univ & _half_s(c)
     return ops.gate(_ma15_f1530_score(p, c), rows)
+
+
+# --------------------------------------------------------------------------- MA16
+#
+# MA16 ``foreign_overnight_gap``: Asia and Europe trade while the US is closed; US-listed
+# country ETFs open at the foreign sessions' result. A US firm that behaves like a foreign
+# stock should gap with them, but its own open may under-reflect this. Report:
+# docs/alpha_research/reports/macro_etf/MA16.md.
+#
+# Inputs, through ``Ctx.get`` keys so the look-ahead checks can seed them: ``r2ma16_etf_x``
+# (full-day log total return of the row: known after its close) and ``r2ma16_etf_xon``
+# (previous close to the open of the row, with split and dividend: known at 09:30), columns
+# ``ETF16``, ETFs selected by security_id (one security per ticker over 2004-2021). None of
+# the country ETFs has a 15:30 price, so the day's foreign move enters through the open only.
+#
+# Factors: country c's log return purged of g_SPY with the trailing 252-session slope through
+# s-1 (daily on daily; overnight on SPY's overnight, winsorised at +-3 trailing deviations).
+# ``ems`` = EEM - EFA and ``emb`` = EMB - IEF (the catalogue's EM-stress form).
+#
+# Exposure ``[joint]``: as MA15 (ridge of 5-session sums of ``e`` on the purged factors'
+# 5-sums, 504 sessions ending EXPO_GAP + 1 before the refit row, refit every 21, shrunk to the
+# SIC2 median), on the country factors. ``IMPon = sum_c Bw(c) g_c^on_perp[t]``, orthogonal
+# to the stock's overnight residual ``e_on`` (MA15's ``e_on15``).
+#
+# Look-back: 20 (refit hold) + 5 (gap) + window + 4 (5-sums) + 252 (purge slope and the
+# residual fit of the oldest row): 785 sessions at the 504 window, 981 at ``W16_LONG``.
+
+ETF16 = ("SPY", "EFA", "EEM", "EWJ", "EWG", "FXI", "EWZ", "EMB", "IEF", "EWY", "EWT", "EWH",
+         "EWA")  # fmt: skip
+_J16 = {k: j for j, k in enumerate(ETF16)}
+F16 = {
+    "efa": ("EFA", None), "eem": ("EEM", None), "ewj": ("EWJ", None), "ewg": ("EWG", None),
+    "fxi": ("FXI", None), "ewz": ("EWZ", None), "ewy": ("EWY", None), "ewt": ("EWT", None),
+    "ewh": ("EWH", None), "ewa": ("EWA", None),
+    "ems": ("EEM", "EFA"), "emb": ("EMB", "IEF"),
+}  # fmt: skip
+C6 = ("efa", "eem", "ewj", "ewg", "fxi", "ewz")  # the catalogue's six countries
+ASIA = ("ewj", "fxi", "ewy", "ewt", "ewh", "ewa")  # home sessions over before the US open
+# composite factors: the equal-weighted mean of the countries' log returns
+F16_MEAN = {"for6": C6, "asia6": ASIA}
+W16_LONG = 700  # the catalogue's [756] window, capped so the look-back stays under 1,008
+_ETF16_MEMO: dict[tuple, dict[str, np.ndarray]] = {}
+
+
+def _etf16_load(p) -> dict[str, np.ndarray]:
+    """(T, len(ETF16)) log returns ``x`` (close to close, total) and ``xon`` (previous close
+    to open, with split and dividend) of ``ETF16`` on the panel's sessions."""
+    key = (p.T, str(p.dates[0]), str(p.dates[-1]))
+    if key in _ETF16_MEMO:
+        return _ETF16_MEMO[key]
+    import polars as pl
+
+    from veyra.clean import prices
+    from veyra.research import snapshot
+
+    ids = snapshot.etf_ids(ETF16)
+    missing = [k for k in ETF16 if k not in ids]
+    if missing:
+        raise KeyError(f"ETFs without a security_id: {missing}")
+    first = p.dates[0].astype("datetime64[D]").item()
+    last = p.dates[-1].astype("datetime64[D]").item()
+    sel = pl.Series(sorted(set(ids.values())), dtype=pl.String).implode()
+    bars = (
+        prices.scan_research()
+        .filter(pl.col("security_id").is_in(sel) & pl.col("date").is_between(first, last))
+        .sort("security_id", "date")
+        .with_columns(pl.col("close_clean").shift(1).over("security_id").alias("_pc"))
+        .with_columns(
+            pl.when(pl.col("ret").is_not_null() & (pl.col("open") > 0))
+            .then((pl.col("open") * pl.col("split_factor") + pl.col("dividend")) / pl.col("_pc"))
+            .alias("_on")
+        )
+        .select("security_id", "date", "ret", "_on")
+        .collect()
+    )
+    pos = {d: i for i, d in enumerate(p.dates.astype("datetime64[D]").tolist())}
+    out = {k: np.full((p.T, len(ETF16)), np.nan) for k in ("x", "xon")}
+    for j, k in enumerate(ETF16):
+        b = bars.filter(pl.col("security_id") == ids[k])
+        rows = np.array([pos.get(d, -1) for d in b["date"].to_list()], dtype=np.int64)
+        ok = rows >= 0
+        r = b["ret"].cast(pl.Float64).fill_null(np.nan).to_numpy()
+        v = b["_on"].cast(pl.Float64).fill_null(np.nan).to_numpy()
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out["x"][rows[ok], j] = np.log1p(r[ok])
+            out["xon"][rows[ok], j] = np.log(v[ok])
+    _ETF16_MEMO.clear()
+    _ETF16_MEMO[key] = out
+    return out
+
+
+def _etf16(p, c: Ctx, kind: str) -> np.ndarray:
+    return c.get(f"r2ma16_etf_{kind}", lambda: _etf16_load(p)[kind])
+
+
+def _raw16(p, c: Ctx, kind: str, tag: str) -> np.ndarray:
+    x = _etf16(p, c, kind)
+    if tag in F16_MEAN:
+        return np.mean([_raw16(p, c, kind, t) for t in F16_MEAN[tag]], axis=0)
+    a, b = F16[tag]
+    v = x[:, _J16[a]]
+    return v - x[:, _J16[b]] if b else v
+
+
+def fac16(p, c: Ctx, tag: str) -> np.ndarray:
+    """(T,) daily factor ``tag`` purged of g_SPY (full-day data of the row: use through t-1)."""
+    return c.get(
+        f"r2ma16_f_{tag}",
+        lambda: _purge(_raw16(p, c, "x", tag), [_etf16(p, c, "x")[:, _J16["SPY"]]]),
+    )
+
+
+def fac16_on(p, c: Ctx, tag: str) -> np.ndarray:
+    """(T,) overnight factor shock of the row (known at its open): the overnight return
+    purged of SPY's overnight return (slope from overnight returns through t-1), winsorised
+    at +-3 of its trailing deviation."""
+
+    def f():
+        y = _raw16(p, c, "xon", tag)
+        return _winsor(_purge(y, [_etf16(p, c, "xon")[:, _J16["SPY"]]]))
+
+    return c.get(f"r2ma16_fon_{tag}", f)
+
+
+def _joint_fit(c: Ctx, e: np.ndarray, F: np.ndarray, win: int = EXPO_WIN, ridge: float = 0.1):
+    """MA15's joint shrunk exposure (``expo15``) for a given (T, K) factor matrix ``F``:
+    ``B`` and ``med`` (R, N, K) float32, block r = rows r*21 .. r*21+20, fitted on the
+    ``win`` rows ending EXPO_GAP + 1 before r*21. ``ridge`` x the mean diagonal of the
+    centred X'X is the ridge penalty (0: OLS, the standard single-factor exposure)."""
+    e5 = ops.ts_sum(e, SUM, SUM)
+    F5 = ops.ts_sum(F, SUM, SUM)
+    T, N = e.shape
+    K = F.shape[1]
+    R = (T + EXPO_REFIT - 1) // EXPO_REFIT
+    B = np.full((R, N, K), np.nan, dtype=np.float32)
+    MED = np.full((R, N, K), np.nan, dtype=np.float32)
+    sic, univ = c.sic, c.univ
+    minn = int(0.6 * win)
+    eye = np.eye(K)
+    for r, t0 in enumerate(range(0, T, EXPO_REFIT)):
+        hi = t0 - EXPO_GAP
+        lo = hi - win
+        if lo < 0:
+            continue
+        X = F5[lo:hi]
+        xok = np.isfinite(X).all(axis=1)
+        y = np.asarray(e5[lo:hi], dtype=np.float64)
+        M = (np.isfinite(y) & xok[:, None]).astype(np.float64)
+        X0 = np.where(xok[:, None], X, 0.0)
+        y0 = np.where(M > 0, y, 0.0)
+        n = M.sum(axis=0)
+        good = n >= minn
+        if good.sum() < 30:
+            continue
+        Mg, yg, ng = M[:, good], y0[:, good], n[good]
+        sx = Mg.T @ X0
+        sy = yg.sum(axis=0)
+        sxx = np.empty((len(ng), K, K))
+        for i in range(K):
+            for j in range(i, K):
+                sxx[:, i, j] = sxx[:, j, i] = Mg.T @ (X0[:, i] * X0[:, j])
+        Sxx = sxx - sx[:, :, None] * sx[:, None, :] / ng[:, None, None]
+        Sxy = yg.T @ X0 - sx * sy[:, None] / ng[:, None]
+        Syy = (yg * yg).sum(axis=0) - sy * sy / ng
+        lam = ridge * np.diagonal(Sxx, axis1=1, axis2=2).mean(axis=1)
+        Ainv = np.linalg.inv(Sxx + lam[:, None, None] * eye)
+        b = np.einsum("gij,gj->gi", Ainv, Sxy)
+        rss = Syy - 2 * (b * Sxy).sum(axis=1) + np.einsum("gi,gij,gj->g", b, Sxx, b)
+        s2 = np.maximum(rss, 0) / np.maximum(ng - K - 1, 1)
+        V = s2[:, None, None] * (Ainv @ Sxx @ Ainv)
+        se = np.sqrt(np.maximum(np.diagonal(V, axis1=1, axis2=2), 0)) * np.sqrt(SUM)
+        bf = np.full((N, K), np.nan)
+        sef = np.full((N, K), np.nan)
+        bf[good], sef[good] = b, se
+        ok = good & np.isfinite(bf).all(axis=1) & (sef > 0).all(axis=1)
+        m = ok & univ[t0]
+        if m.sum() < 30:
+            continue
+        g = sic[t0].astype(np.int64)
+        for k in range(K):
+            bk, sek = bf[:, k], sef[:, k]
+            mind = np.full(N, float(np.median(bk[m])))
+            for s in np.unique(g[m]):
+                if s < 0:
+                    continue
+                gm = m & (g == s)
+                if gm.sum() >= 5:
+                    mind[g == s] = np.median(bk[gm])
+            vb = float(np.var(bk[m]))
+            tau2 = max(vb - float(np.mean(sek[m] ** 2)), 0.1 * vb)
+            w = tau2 / (tau2 + sek**2)
+            B[r, :, k] = np.where(ok, w * bk + (1 - w) * mind, np.nan)
+            MED[r, :, k] = mind
+    return {"B": B, "med": MED}
+
+
+def expo16(p, c: Ctx, tags: tuple[str, ...] = C6, win: int = EXPO_WIN) -> dict:
+    """Joint shrunk exposures of ``e`` to the purged country factors ``tags`` (``_joint_fit``:
+    ridge for several factors, OLS for one)."""
+
+    def f():
+        F = np.column_stack([fac16(p, c, t) for t in tags])
+        return _joint_fit(c, _e(p, c), F, win, ridge=0.1 if len(tags) > 1 else 0.0)
+
+    key = "r2ma16_expo_" + "_".join(tags) + ("" if win == EXPO_WIN else f"_w{win}")
+    return c.get(key, f)
+
+
+def imp16(p, c: Ctx, shocks: dict[str, np.ndarray], tags: tuple[str, ...] = C6,
+          demean: bool = True, win: int = EXPO_WIN) -> np.ndarray:  # fmt: skip
+    """(T, N) implied move sum_c Bw_c(row's exposure block) x shock_c[row] over the factors
+    in ``shocks``; a missing shock counts 0 when at least one is there (NaN on rows with
+    none). ``demean`` False: the un-demeaned B."""
+    d = expo16(p, c, tags, win)
+    idx = np.arange(p.T) // EXPO_REFIT
+    out = np.zeros(p.ret.shape, dtype=np.float32)
+    have = np.zeros(p.T, dtype=bool)
+    for tag, S in shocks.items():
+        k = tags.index(tag)
+        Bk = d["B"][idx, :, k]
+        if demean:
+            Bk = Bk - d["med"][idx, :, k]
+        have |= np.isfinite(S)
+        out += Bk * np.nan_to_num(S).astype(np.float32)[:, None]
+    out[~have] = np.nan
+    return out
+
+
+def shocks16_on(p, c: Ctx, tags: tuple[str, ...] = C6) -> dict[str, np.ndarray]:
+    return {t: fac16_on(p, c, t) for t in tags}
+
+
+def shocks16_close(p, c: Ctx, tags: tuple[str, ...] = C6, k: int = 1) -> dict[str, np.ndarray]:
+    """Daily purged, winsorised country moves summed over t-k .. t-1 (closes through t-1)."""
+    return {t: _past_sum(_winsor(fac16(p, c, t)), k) for t in tags}
+
+
+def own16(p, c: Ctx, k: int) -> np.ndarray:
+    """The stock's residual move from the close of t-k to the open of t: e over t-k+1 .. t-1
+    plus e_on of t (k = 1: e_on alone)."""
+    o = e_on15(p, c)
+    return o if k == 1 else ops.delay(ops.ts_sum(_e(p, c), k - 1, k - 1), 1) + o
+
+
+def shocks16_span(p, c: Ctx, tags: tuple[str, ...], k: int) -> dict[str, np.ndarray]:
+    """The foreign move from the close of t-k to the open of t: the daily purged moves of
+    t-k+1 .. t-1 plus the overnight shock of t."""
+    on = shocks16_on(p, c, tags)
+    if k == 1:
+        return on
+    cl = shocks16_close(p, c, tags, k - 1)
+    return {t: on[t] + cl[t] for t in tags}
+
+
+_MA16 = "r2_ma16_foreign_overnight_gap"
+_MA16_D = (
+    "Foreign overnight gap: the move a stock's within-industry exposures to market-purged "
+    "country ETF returns imply from today's overnight country-ETF moves (the foreign sessions), "
+    "the part not in its own open"
+)
+
+
+def _reg16(suffix: str, desc: str, horizon: str = "1-3d", **kw):
+    name = _MA16 + (f"__{suffix}" if suffix else "")
+    return alpha(name, FAMILY, "MA16", f"{_MA16_D}: {desc}", horizon=horizon, **kw)
+
+
+def _ma16_on(p, c, terms=C6, tags=C6, own=None, demean=True, win=EXPO_WIN, k=1):
+    """IMPon over ``terms`` (exposures fitted jointly on ``tags``), orthogonal to ``own``
+    (default: the stock's residual move over the same span as the shocks)."""
+    v = imp16(p, c, shocks16_span(p, c, terms, k), tags, demean, win)
+    return _orth(v, [own16(p, c, k) if own is None else own], c.univ)
+
+
+@_reg16("", "joint exposures to EFA, EEM, EWJ, EWG, FXI and EWZ times their overnight shocks, "
+        "orthogonal to the stock's overnight residual e_on (the catalogue's main)")  # fmt: skip
+def _ma16_main(p, c):
+    return _ma16_on(p, c)
+
+
+@_reg16("o1530", "main orthogonal to the stock's residual move from the close to 15:30 (what "
+        "it has done by the decision) instead of e_on")  # fmt: skip
+def _ma16_o1530(p, c):
+    return _ma16_on(p, c, own=e_1530_15(p, c))
+
+
+@_reg16("plain", "IMPon of the six countries, not orthogonalised (benchmark)")
+def _ma16_plain(p, c):
+    return imp16(p, c, shocks16_on(p, c))
+
+
+@_reg16("dev", "the EFA and EEM terms only (six-country joint exposures), orthogonal to e_on")
+def _ma16_dev(p, c):
+    return _ma16_on(p, c, ("efa", "eem"))
+
+
+@_reg16("asia", "the EWJ and FXI terms only (their home sessions are over before the US "
+        "open), six-country joint exposures, orthogonal to e_on")  # fmt: skip
+def _ma16_asia(p, c):
+    return _ma16_on(p, c, ("ewj", "fxi"))
+
+
+@_reg16("k3", "the foreign move from the close of t-3 to the open of t (daily moves of t-2 and "
+        "t-1 plus today's overnight), orthogonal to the stock's residual move over the same "
+        "span")  # fmt: skip
+def _ma16_k3(p, c):
+    return _ma16_on(p, c, k=3)
+
+
+@_reg16("w700", "main with exposures fitted over 700 sessions (the catalogue's three-year "
+        "form, capped by the look-back rule)")  # fmt: skip
+def _ma16_w700(p, c):
+    return _ma16_on(p, c, win=W16_LONG)
+
+
+@_reg16("mkt", "main with the un-demeaned exposures B, market (and style) neutral, so "
+        "industries with foreign exposure can lag too", neutral="market+style")  # fmt: skip
+def _ma16_mkt(p, c):
+    return _ma16_on(p, c, demean=False)
+
+
+@_reg16("ems", "EM-stress form: joint exposures to EEM - EFA and EMB - IEF (purged) times "
+        "their overnight shocks, orthogonal to e_on")  # fmt: skip
+def _ma16_ems(p, c):
+    return _ma16_on(p, c, ("ems", "emb"), ("ems", "emb"))
+
+
+@_reg16("small", "main in half S only (the less liquid half)", gated=True)
+def _ma16_small(p, c):
+    return ops.gate(_ma16_main(p, c), _half_s(c))
+
+
+# ---- MA16 after the pass-through diagnosis: single composite exposures (the six-country
+# joint exposures are noisy: persistence 0.47, contemporaneous slope 0.20)
+
+FOR = ("for6",)
+
+
+@_reg16("for", "one composite foreign factor (mean of the six countries' log returns, purged "
+        "of SPY), OLS exposure, times its overnight shock, orthogonal to e_on")  # fmt: skip
+def _ma16_for(p, c):
+    return _ma16_on(p, c, FOR, FOR)
+
+
+@_reg16("for_o1530", "``__for`` orthogonal to the stock's residual move to 15:30")
+def _ma16_for_o1530(p, c):
+    return _ma16_on(p, c, FOR, FOR, own=e_1530_15(p, c))
+
+
+@_reg16("for_small", "``__for`` in half S only (the less liquid half)", gated=True)
+def _ma16_for_small(p, c):
+    return ops.gate(_ma16_for(p, c), _half_s(c))
+
+
+@_reg16("asia6", "one composite Asian factor (mean of EWJ, FXI, EWY, EWT, EWH and EWA, purged), "
+        "OLS exposure, times its overnight shock, orthogonal to e_on")  # fmt: skip
+def _ma16_asia6(p, c):
+    return _ma16_on(p, c, ("asia6",), ("asia6",))
+
+
+@_reg16("fxi", "FXI alone (OLS exposure to purged FXI) times its overnight shock, orthogonal "
+        "to e_on")  # fmt: skip
+def _ma16_fxi(p, c):
+    return _ma16_on(p, c, ("fxi",), ("fxi",))
+
+
+@_reg16("eem", "EEM alone (OLS exposure to purged EEM) times its overnight shock, orthogonal "
+        "to e_on")  # fmt: skip
+def _ma16_eem(p, c):
+    return _ma16_on(p, c, ("eem",), ("eem",))
+
+
+@_reg16("c1", "close form: six-country joint exposures times the purged country moves of t-1 "
+        "(closes), orthogonal to the stock's residual return of t-1")  # fmt: skip
+def _ma16_c1(p, c):
+    v = imp16(p, c, shocks16_close(p, c, C6, 1))
+    return _orth(v, [own(p, c, 1)], c.univ)
+
+
+@_reg16("for_c5", "close form over a week: the composite exposure times the purged foreign "
+        "moves of t-5 .. t-1, orthogonal to the stock's residual return over t-5 .. t-1",
+        horizon="1-2w")  # fmt: skip
+def _ma16_for_c5(p, c):
+    v = imp16(p, c, shocks16_close(p, c, FOR, 5), FOR)
+    return _orth(v, [own(p, c, 5)], c.univ)
+
+
+@_reg16("gap_ctrl", "control: the raw gap IMPon minus the stock's residual move to 15:30 "
+        "(mostly own-move reversal)", horizon="1d")  # fmt: skip
+def _ma16_gap(p, c):
+    return imp16(p, c, shocks16_on(p, c)) - e_1530_15(p, c)
+
+
+@_reg16("for_level_ctrl", "control: the within-industry composite foreign exposure Bw alone, "
+        "no shock (the book the ``__for`` score times)", horizon="")  # fmt: skip
+def _ma16_for_level(p, c):
+    d = expo16(p, c, FOR)
+    idx = np.arange(p.T) // EXPO_REFIT
+    return d["B"][idx, :, 0] - d["med"][idx, :, 0]
+
+
+# ---- MA16, second round: the close forms (yesterday's foreign moves) and the 3-session span
+
+
+def fac16_id(p, c: Ctx, tag: str) -> np.ndarray:
+    """(T,) the country move of the row's US session (open to close: full-day minus overnight
+    log return), purged of SPY's open-to-close move (slope through s-1), winsorised. Full-day
+    data of the row: use through t-1."""
+
+    def f():
+        spy = _etf16(p, c, "x")[:, _J16["SPY"]] - _etf16(p, c, "xon")[:, _J16["SPY"]]
+        y = _raw16(p, c, "x", tag) - _raw16(p, c, "xon", tag)
+        return _winsor(_purge(y, [spy]))
+
+    return c.get(f"r2ma16_fid_{tag}", f)
+
+
+def _lag1(s: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    return {t: ops.delay(v[:, None], 1)[:, 0] for t, v in s.items()}
+
+
+def _ma16_close(p, c, k=1, terms=C6, tags=C6, orth=True, demean=True):
+    v = imp16(p, c, shocks16_close(p, c, terms, k), tags, demean)
+    return _orth(v, [own(p, c, k)], c.univ) if orth else v
+
+
+@_reg16("c1_plain", "``__c1`` not orthogonalised to the stock's residual return of t-1")
+def _ma16_c1_plain(p, c):
+    return _ma16_close(p, c, orth=False)
+
+
+@_reg16("c1on", "close form split: six-country exposures times the overnight shocks of t-1 "
+        "(the foreign sessions before t-1's US open), orthogonal to the stock's residual return "
+        "of t-1")  # fmt: skip
+def _ma16_c1on(p, c):
+    v = imp16(p, c, _lag1(shocks16_on(p, c)))
+    return _orth(v, [own(p, c, 1)], c.univ)
+
+
+@_reg16("c1id", "close form split: six-country exposures times the country ETFs' open-to-close "
+        "moves of t-1 (US hours, purged of SPY's), orthogonal to the stock's residual return of "
+        "t-1")  # fmt: skip
+def _ma16_c1id(p, c):
+    v = imp16(p, c, _lag1({t: fac16_id(p, c, t) for t in C6}))
+    return _orth(v, [own(p, c, 1)], c.univ)
+
+
+@_reg16("c2", "close form over t-2 .. t-1, orthogonal to the stock's residual return over the "
+        "same sessions")  # fmt: skip
+def _ma16_c2(p, c):
+    return _ma16_close(p, c, 2)
+
+
+@_reg16("c3", "close form over t-3 .. t-1, orthogonal to the stock's residual return over the "
+        "same sessions")  # fmt: skip
+def _ma16_c3(p, c):
+    return _ma16_close(p, c, 3)
+
+
+@_reg16("k2", "the foreign move from the close of t-2 to the open of t, orthogonal to the "
+        "stock's residual move over the same span")  # fmt: skip
+def _ma16_k2(p, c):
+    return _ma16_on(p, c, k=2)
+
+
+@_reg16("k5", "the foreign move from the close of t-5 to the open of t, orthogonal to the "
+        "stock's residual move over the same span", horizon="1-5d")  # fmt: skip
+def _ma16_k5(p, c):
+    return _ma16_on(p, c, k=5)
+
+
+def _own16_1530(p, c: Ctx, k: int) -> np.ndarray:
+    """The stock's residual move from the close of t-k to 15:30 of t."""
+    o = e_1530_15(p, c)
+    return o if k == 1 else ops.delay(ops.ts_sum(_e(p, c), k - 1, k - 1), 1) + o
+
+
+@_reg16("k3_o1530", "``__k3`` orthogonal to the stock's residual move from the close of t-3 to "
+        "15:30 of t (what it has done by the decision)")  # fmt: skip
+def _ma16_k3_o1530(p, c):
+    return _ma16_on(p, c, k=3, own=_own16_1530(p, c, 3))
+
+
+@_reg16("k3_small", "``__k3`` in half S only (the less liquid half)", gated=True)
+def _ma16_k3_small(p, c):
+    return ops.gate(_ma16_k3(p, c), _half_s(c))
+
+
+@_reg16("k3_mkt", "``__k3`` with the un-demeaned exposures B, market (and style) neutral",
+        neutral="market+style")  # fmt: skip
+def _ma16_k3_mkt(p, c):
+    return _ma16_on(p, c, k=3, demean=False)
+
+
+@_reg16("k3_w700", "``__k3`` with exposures fitted over 700 sessions")
+def _ma16_k3_w700(p, c):
+    return _ma16_on(p, c, k=3, win=W16_LONG)
+
+
+@_reg16("for_k3", "``__k3`` with the composite foreign factor (OLS exposure)")
+def _ma16_for_k3(p, c):
+    return _ma16_on(p, c, FOR, FOR, k=3)
+
+
+@_reg16("fxi_k3", "``__k3`` with FXI alone (OLS exposure)")
+def _ma16_fxi_k3(p, c):
+    return _ma16_on(p, c, ("fxi",), ("fxi",), k=3)
+
+
+# ---- MA16, third round: which countries carry the 3-session form, and the attention test
+# (the pass-through is absorbed by 15:30 on days with large foreign moves; the next-day
+# continuation comes from ordinary days)
+
+
+@_reg16("k3_dev", "``__k3`` with the EFA and EEM terms only (six-country joint exposures)")
+def _ma16_k3_dev(p, c):
+    return _ma16_on(p, c, ("efa", "eem"), k=3)
+
+
+@_reg16("k3_asia", "``__k3`` with the EWJ and FXI terms only (six-country joint exposures)")
+def _ma16_k3_asia(p, c):
+    return _ma16_on(p, c, ("ewj", "fxi"), k=3)
+
+
+def _ma16_span_size(p, c: Ctx, k: int = 3) -> np.ndarray:
+    """(T,) root-mean-square over the six countries of the span shock (close of t-k to the
+    open of t) in units of its trailing deviation (daily deviation x sqrt k, through t-1)."""
+
+    def f():
+        sp = shocks16_span(p, c, C6, k)
+        z = [sp[t] / (_sd(fac16(p, c, t)) * np.sqrt(k)) for t in C6]
+        with np.errstate(invalid="ignore"):
+            return np.sqrt(np.nanmean(np.column_stack(z) ** 2, axis=1))
+
+    return c.get(f"r2ma16_span_size{k}", f)
+
+
+def _trailing_q(x: np.ndarray, q: float, w: int = 252, minp: int = 126) -> np.ndarray:
+    """(T,) the q-quantile of x over the ``w`` rows through t-1."""
+    out = np.full(len(x), np.nan)
+    for t in range(minp, len(x)):
+        v = x[max(0, t - w) : t]
+        v = v[np.isfinite(v)]
+        if len(v) >= minp:
+            out[t] = np.quantile(v, q)
+    return out
+
+
+@_reg16("k3_calm", "``__k3`` on sessions whose span shock is not large (root-mean-square "
+        "standardised size at or below its trailing 252-session two-thirds quantile); flat on "
+        "the others (large foreign moves are attended to and absorbed by 15:30)",
+        gated=True)  # fmt: skip
+def _ma16_k3_calm(p, c):
+    z = _ma16_span_size(p, c, 3)
+    return _day_gate(_ma16_k3(p, c), z <= _trailing_q(z, 2 / 3), c)
