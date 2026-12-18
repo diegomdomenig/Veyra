@@ -2043,3 +2043,597 @@ def fc8_lvl_ols(p, c):
         "r2fc8_lvl_ols",
         lambda: _fc8_rank_mean(c, [_fc8_v(p, c, "gp", "lvl"), _fc8_v(p, c, "gp", "s8")], 2),
     )
+
+
+# =========================================================================== FC10 cash_vs_accrual_growth
+# FC10 ``cash_vs_accrual_growth``: Sloan's result applied to changes. The change in earnings is
+# the change in cash flow plus the change in accruals; the cash part persists and the accrual
+# part reverses, but the release prices the total, because cash flow is not known until the
+# 10-Q. Report: docs/alpha_research/reports/fu_changes/FC10.md.
+#
+# Per company x period end (rows where ``cfo_q``, ``net_income_q`` and the previous quarter's
+# assets all exist): ``y = (2 x cfo_q - net_income_q) / assets[1]`` (cash earnings minus
+# accruals), its seasonal change ``SD4(y)`` and that change standardised by its own previous 8
+# values (D4, ``_standardise``). The same for the cash part ``cfo_q / assets[1]``, the accrual
+# part ``(net_income_q - cfo_q) / assets[1]`` and free cash flow ``(2 x (cfo_q - capex_q) -
+# net_income_q) / assets[1]``.
+#
+# Timing (decision 1): every quantity of a quarter is dated at the quarter's own date ``av``,
+# the latest availability of its ``cfo_q``, ``net_income_q`` and the previous quarter's assets
+# (cash flow waits for the 10-Q/10-K, t_Q; net income may come from the release, t_R). An input
+# counts only if it was public by ``av``: a lagged value (or capex, or a TTM sum) first
+# published later is missing, so no row moves later and nothing is used early (FC3's rule; the
+# real-data truncation check passes with it). Input rows whose period end is on or after their
+# own availability (mis-tagged) are dropped; where two period ends of a firm fall within 20 days
+# only the first published is kept (FC8's lesson; ``lag_join`` does this for the lagged values
+# since e1bc5ea). A quarter whose quantity cannot be computed hides older quarters on the panel
+# (laid at ``av`` with a NaN value). ``gap`` = business days from t_R (the availability of the
+# quarter's ``revenue_q``, else ``net_income_q``) to ``av`` (in practice the 10-Q's date, t_Q).
+# Look-back (decision 12): the standardised change reads 13 quarters back (its 8th lag compares
+# q-8 with q-12, scaled by the assets of q-13); it is blanked once the shown period end is more
+# than 1,461 - (13 x 91.31 + 20) days old. The unscaled change reads 5 quarters, the TTM change
+# 4 period ends (the TTM sums cover 8 quarters).
+
+_FC10F: dict[str, pl.DataFrame] = {}
+_FC10_ITEMS = ["revenue_q", "net_income_q", "cfo_q", "capex_q", "assets", "cfo_ttm",
+               "net_income_ttm", "capex_ttm"]  # fmt: skip
+_FC10_HOLD = 60  # HOLD(score, 60) of the catalogue
+_FC10_SHORT = 20  # the short-hold variant (decision 14)
+# cash minus accruals, cash part, accrual part, FCF; y = cfo + l x (cfo - ni) for l = 0.5, 2;
+# the free-cash part alone (cfo - capex)
+_FC10_Y = ("ca", "cfo", "acr", "fcf", "l05", "l2", "fcfo")
+_FC10_CAP_DAYS = 1461  # decision 12, calendar days
+
+
+def _fc10_wide() -> pl.DataFrame:
+    """``wide`` over the FC10 items, input rows with ``end >= avail`` dropped."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = D.long_items(_FC10_ITEMS).filter(pl.col("end") < pl.col("avail"))
+    out = None
+    for it in _FC10_ITEMS:
+        part = df.filter(pl.col("item") == it).select(
+            "cik", "end", pl.col("value").alias(it), pl.col("avail").alias(f"{it}__av")
+        )
+        out = part if out is None else out.join(part, on=["cik", "end"], how="full", coalesce=True)
+    return out.sort("cik", "end")
+
+
+def _fc10_known(*cols: str) -> pl.Expr:
+    """True where every given availability column is non-null and on or before ``av``."""
+    return pl.all_horizontal(*[pl.col(c).is_not_null() & (pl.col(c) <= pl.col("av")) for c in cols])
+
+
+def _fc10_change(r: pl.DataFrame, k: str, nlags: int = 8, min_n: int = 4) -> pl.DataFrame:
+    """Per (cik, end) where ``y_<k>`` exists: ``d_<k>`` = SD4(y) and ``d_<k>_sur`` = d over
+    the sd of its previous ``nlags`` values (at least ``min_n``, floored at 20% of their mean
+    absolute value, clipped +-6; D4), each from values public by the row's ``av``."""
+    y, dk = f"y_{k}", f"d_{k}"
+    w = r.select("cik", "end", "av", y, pl.col("av").alias(f"{y}__av"))
+    w = _lag(w.filter(pl.col(y).is_not_null()), [y], 4, "_4")
+    d = pl.when(pl.col(f"{y}__av_4") <= pl.col("av")).then(pl.col(y) - pl.col(f"{y}_4"))
+    w = w.select("cik", "end", "av", d.alias(dk), pl.col("av").alias(f"{dk}__av"))
+    h = w
+    for j in range(1, nlags + 1):
+        lg = _lag(w.select("cik", "end", dk, f"{dk}__av"), [dk], j, f"_{j}")
+        h = h.join(lg.select("cik", "end", f"{dk}_{j}", f"{dk}__av_{j}"), on=["cik", "end"],
+                   how="left")  # fmt: skip
+    H = np.column_stack([
+        h.select(pl.when(pl.col(f"{dk}__av_{j}") <= pl.col("av")).then(pl.col(f"{dk}_{j}")))
+        .to_series().to_numpy().astype(np.float64)
+        for j in range(1, nlags + 1)
+    ])  # fmt: skip
+    H = np.where(np.isfinite(H), H, np.nan)
+    n = np.isfinite(H).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        sd = np.fmax(np.nanstd(H, axis=1, ddof=1), 0.2 * np.nanmean(np.abs(H), axis=1))
+        x = h[dk].to_numpy().astype(np.float64)
+        ok = (n >= min_n) & np.isfinite(x) & (sd > 0)
+        s = np.where(ok, np.clip(x / sd, -6, 6), np.nan)
+    return h.select("cik", "end", dk, pl.Series(f"{dk}_sur", s))
+
+
+def _fc10_frame() -> pl.DataFrame:
+    """Per (cik, end): the quarter's date ``av``, the four series ``y_<k>``, their seasonal
+    changes and standardised changes (``_fc10_change``), the TTM change ``ttm``, whether net
+    income rose on the year ``dni_pos`` and the release-to-10-Q ``gap``."""
+    col = pl.col
+    w = _fc10_wide()
+    w = _lag(w, ["assets"], 1, "_1")
+    w = _lag(w, ["assets", "net_income_q", "cfo_ttm", "net_income_ttm", "capex_ttm"], 4, "_4")
+    base = w.filter(
+        col("cfo_q").is_not_null() & col("net_income_q").is_not_null() & (col("assets_1") > 0)
+    ).with_columns(_mx("cfo_q__av", "net_income_q__av", "assets__av_1").alias("av"))
+    base = _fc8_dedup(base, "av")
+    cf, ni, a1 = col("cfo_q"), col("net_income_q"), col("assets_1")
+    fcf = pl.when(_fc10_known("capex_q__av")).then(cf - col("capex_q"))
+    ttm_in = ("cfo_ttm__av", "net_income_ttm__av", "cfo_ttm__av_4", "net_income_ttm__av_4",
+              "assets__av_4")  # fmt: skip
+    x, x4 = (
+        2 * col("cfo_ttm") - col("net_income_ttm"),
+        2 * col("cfo_ttm_4") - col("net_income_ttm_4"),
+    )
+    ttm = pl.when(_fc10_known(*ttm_in) & (col("assets_4") > 0)).then((x - x4) / col("assets_4"))
+    # the same with free cash flow, cfo_ttm - capex_ttm (``__ttm_fcf``)
+    xf = x - 2 * col("capex_ttm") - (x4 - 2 * col("capex_ttm_4"))
+    ttm_f = pl.when(
+        _fc10_known(*ttm_in, "capex_ttm__av", "capex_ttm__av_4") & (col("assets_4") > 0)
+    )
+    ttm_f = ttm_f.then(xf / col("assets_4"))
+    rev_ok = _fc10_known("revenue_q__av")
+    r = base.select(
+        "cik", "end", "av",
+        ((2 * cf - ni) / a1).alias("y_ca"),
+        (cf / a1).alias("y_cfo"),
+        ((ni - cf) / a1).alias("y_acr"),
+        ((2 * fcf - ni) / a1).alias("y_fcf"),
+        ((1.5 * cf - 0.5 * ni) / a1).alias("y_l05"),
+        ((3 * cf - 2 * ni) / a1).alias("y_l2"),
+        (fcf / a1).alias("y_fcfo"),
+        pl.when(ttm.is_finite()).then(ttm).alias("ttm"),
+        pl.when(ttm_f.is_finite()).then(ttm_f).alias("ttm_fcf"),
+        pl.when(_fc10_known("net_income_q__av_4"))
+        .then((ni > col("net_income_q_4")).cast(pl.Float64)).alias("dni_pos"),
+        pl.when(rev_ok).then(col("revenue_q__av")).otherwise(col("net_income_q__av")).alias("_tr"),
+    )  # fmt: skip
+    tr = r["_tr"].to_numpy().astype("datetime64[D]")
+    av = r["av"].to_numpy().astype("datetime64[D]")
+    gap = np.maximum(np.busday_count(tr, av), 0).astype(np.float64)
+    r = r.with_columns(pl.Series("gap", gap)).drop("_tr")
+    for k in _FC10_Y:
+        r = r.join(_fc10_change(r, k), on=["cik", "end"], how="left")
+    return r.sort("cik", "end")
+
+
+def _fc10_fr() -> pl.DataFrame:
+    if "f" not in _FC10F:
+        _FC10F["f"] = _fc10_frame()
+    return _FC10F["f"]
+
+
+def _fc10_depth(q: str) -> int:
+    """Quarters read back by quantity ``q`` (its oldest period end, the scalers included)."""
+    if q.endswith("_sur"):
+        return 13
+    if q.startswith("d_"):
+        return 5
+    return 4
+
+
+def _fc10_lay(p, q: str) -> tuple[np.ndarray, np.ndarray]:
+    """(values, age) of FC10 frame column ``q`` on the panel, dated at the quarter's ``av`` (a
+    NaN hides older quarters); blanked where the oldest period end read would be more than 4
+    years old."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    fr = _fc10_fr()
+    df = fr.select("cik", "end", pl.col(q).cast(pl.Float64).alias("x"), pl.col("av").alias("avail"))
+    v, s = D.lay(p, df)
+    room = _FC10_CAP_DAYS - (_fc10_depth(q) * 91.31 + 20)
+    if room < 500:  # the panel rule drops periods ended more than 500 days earlier
+        e, _ = D.lay(p, df.with_columns(pl.col("end").cast(pl.Int32).cast(pl.Float64).alias("x")))
+        today = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+        with np.errstate(invalid="ignore"):
+            v = np.where(today - e <= room, v, np.nan)
+    return v.astype(np.float32), D.age(s).astype(np.float32)
+
+
+def _fc10_laid(p, c: Ctx, q: str) -> tuple[np.ndarray, np.ndarray]:
+    """``_fc10_lay`` cached in the context (``r2fc10_v_<q>``, ``r2fc10_age_<q>``)."""
+    kv, ka = f"r2fc10_v_{q}", f"r2fc10_age_{q}"
+    if kv not in c.cached_keys() or ka not in c.cached_keys():
+        v, a = _fc10_lay(p, q)
+        c.get(kv, lambda: v)
+        c.get(ka, lambda: a)
+    return c.get(kv, lambda: None), c.get(ka, lambda: None)
+
+
+def _fc10_held(p, c: Ctx, q: str, hold: int | None = _FC10_HOLD, sign: float = 1.0) -> np.ndarray:
+    """``HOLD(sign x q, hold)`` (D6): from the quantity's availability for ``hold`` sessions,
+    NaN after; ``hold=None``: a state signal."""
+    v, a = _fc10_laid(p, c, q)
+    if hold is None:
+        return (sign * v).astype(np.float32)
+    return np.where(a < hold, sign * v, np.nan).astype(np.float32)
+
+
+def _fc10_acc_level(c: Ctx) -> np.ndarray:
+    """The old ``accruals`` alpha: minus (TTM net income - TTM CFO) over mean assets (the
+    panel's point-in-time items)."""
+    a = c.fund("assets")
+    den = 0.5 * (a + ops.delay(a, 252))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x = -(c.fund("net_income_ttm") - c.fund("cfo_ttm")) / den
+    return np.where(den > 0, x, np.nan).astype(np.float32)
+
+
+def _fc10(name: str, desc: str, **kw):
+    return alpha(f"r2_fc10_cash_vs_accrual_growth{name}", FAMILY, "FC10", desc, horizon="1-3m",
+                 **kw)  # fmt: skip
+
+
+# --------------------------------------------------------------------------- FC10, first batch
+# planned before any result: the catalogue's variants (a-d), the hold (decision 14: a short
+# hold and the catalogue's 60, plus the state and a late window as an event study), the two
+# parts of the change taken apart, the unscaled change, the catalogue's prediction (gap >= 2)
+# and the controls (accrual level, cash-flow surprise) with a residual after them.
+
+
+@_fc10("", "SUR(y), y = (2 x cfo_q - net_income_q) / assets[1] (cash earnings minus accruals): "
+       "the seasonal change standardised by its previous 8 values; held 60 sessions from the "
+       "10-Q (FC10 a)")  # fmt: skip
+def fc10_main(p, c):
+    return _fc10_held(p, c, "d_ca_sur")
+
+
+@_fc10("__h20", "The main score held 20 sessions from the 10-Q (short hold)")
+def fc10_h20(p, c):
+    return _fc10_held(p, c, "d_ca_sur", _FC10_SHORT)
+
+
+@_fc10("__state", "The main score as a state signal: kept until the next quarter replaces it")
+def fc10_state(p, c):
+    return _fc10_held(p, c, "d_ca_sur", None)
+
+
+@_fc10("__accr", "Accrual-driven growth only: -SUR((net_income_q - cfo_q) / assets[1]) where "
+       "net income rose on the year (SD4 > 0), names outside at 0; held 60 sessions (FC10 b)",
+       gated=True)  # fmt: skip
+def fc10_accr(p, c):
+    v = _fc10_held(p, c, "d_acr_sur", sign=-1.0)
+    return ops.gate(v, _fc10_laid(p, c, "dni_pos")[0] > 0)
+
+
+@_fc10("__ttm", "TTM version: the four-quarter change of (2 x cfo_ttm - net_income_ttm) over "
+       "assets[4]; held 60 sessions from the 10-Q (FC10 c)")  # fmt: skip
+def fc10_ttm(p, c):
+    return _fc10_held(p, c, "ttm")
+
+
+@_fc10("__fcf", "Free cash flow in place of CFO: SUR((2 x (cfo_q - capex_q) - net_income_q) / "
+       "assets[1]); held 60 sessions (FC10 d)")  # fmt: skip
+def fc10_fcf(p, c):
+    return _fc10_held(p, c, "d_fcf_sur")
+
+
+@_fc10("__raw", "The unscaled change SD4(y) of the main score (no own-history scaling); held "
+       "60 sessions")  # fmt: skip
+def fc10_raw(p, c):
+    return _fc10_held(p, c, "d_ca")
+
+
+@_fc10("__ctrl_cfo", "Control, the cash part alone (the old cash-flow surprise shape): "
+       "SUR(cfo_q / assets[1]); held 60 sessions from the 10-Q")  # fmt: skip
+def fc10_ctrl_cfo(p, c):
+    return _fc10_held(p, c, "d_cfo_sur")
+
+
+@_fc10("__accpart", "The accrual part alone: -SUR((net_income_q - cfo_q) / assets[1]), all "
+       "firms; held 60 sessions")  # fmt: skip
+def fc10_accpart(p, c):
+    return _fc10_held(p, c, "d_acr_sur", sign=-1.0)
+
+
+@_fc10("__ctrl_acc", "Control, the level of accruals (the old ``accruals``): -(net_income_ttm - "
+       "cfo_ttm) / mean of assets now and a year ago")  # fmt: skip
+def fc10_ctrl_acc(p, c):
+    return _fc10_acc_level(c)
+
+
+@_fc10("__gap2", "The main score where the 10-Q came 2 or more business days after the release "
+       "(catalogue: stronger there), names outside at 0", gated=True)  # fmt: skip
+def fc10_gap2(p, c):
+    return ops.gate(_fc10_held(p, c, "d_ca_sur"), _fc10_laid(p, c, "gap")[0] >= 2)
+
+
+@_fc10("__gap01", "The main score where the 10-Q came within a business day of the release (or "
+       "with it), names outside at 0", gated=True)  # fmt: skip
+def fc10_gap01(p, c):
+    return ops.gate(_fc10_held(p, c, "d_ca_sur"), _fc10_laid(p, c, "gap")[0] < 2)
+
+
+@_fc10("__vs", "The main score sized by inverse volatility", scale="vol")
+def fc10_vs(p, c):
+    return _fc10_held(p, c, "d_ca_sur")
+
+
+@_fc10("__late", "Event study: the main score only 20-59 sessions after the 10-Q (names outside "
+       "at 0): is there information past the short hold?", gated=True)  # fmt: skip
+def fc10_late(p, c):
+    v, a = _fc10_laid(p, c, "d_ca_sur")
+    return ops.gate(v, (a >= _FC10_SHORT) & (a < _FC10_HOLD))
+
+
+@_fc10("__xctrl", "The rank of the main score minus its cross-sectional fit on the ranks of the "
+       "EPS SUE (held 60 sessions from the release), the cash-flow surprise (__ctrl_cfo) and the "
+       "accrual level (__ctrl_acc)")  # fmt: skip
+def fc10_xctrl(p, c):
+    def f():
+        xs = [_held(p, c, "esue", "sue"), _fc10_held(p, c, "d_cfo_sur"), _fc10_acc_level(c)]
+        return _fc8_xs(c, _fc10_held(p, c, "d_ca_sur"), xs)
+
+    return c.get("r2fc10_xctrl", f)
+
+
+# --------------------------------------------------------------------------- FC10, second batch
+# after the first: the catalogue's form earns 0.82 at h0 (IC t 6.3, residual 0.76), only 0.19
+# P&L-correlated with the EPS SUE. Its two parts earn less alone (cash 0.66, accruals 0.69) and
+# are 0.41 correlated: the combination is the point. The TTM change (c) earns most (0.97, 0.50
+# correlated with the main), free cash flow (d) 0.89, accrual-driven growth (b) 0.83. The
+# catalogue's prediction fails: gap >= 2 earns 0.42, gap < 2 0.88. The accrual level earns 0.92
+# (P&L correlation 0.27). Next: the weight on accruals (plateau), the parts blended as ranks,
+# the TTM form further, level with change, and what is left beyond the EPS surprise.
+
+
+@_fc10("__l05", "SUR of y = cfo_q + 0.5 x (cfo_q - net_income_q), over assets[1]: less weight "
+       "on the accrual part (plateau check); held 60 sessions")  # fmt: skip
+def fc10_l05(p, c):
+    return _fc10_held(p, c, "d_l05_sur")
+
+
+@_fc10("__l2", "SUR of y = cfo_q + 2 x (cfo_q - net_income_q), over assets[1]: more weight on "
+       "the accrual part (plateau check); held 60 sessions")  # fmt: skip
+def fc10_l2(p, c):
+    return _fc10_held(p, c, "d_l2_sur")
+
+
+@_fc10("__parts", "Mean of the centred ranks of the cash part SUR(cfo / A1) and minus the accrual "
+       "part SUR((ni - cfo) / A1), each held 60 sessions (the two parts as equals)")  # fmt: skip
+def fc10_parts(p, c):
+    return _mean_ranks(c, [_fc10_held(p, c, "d_cfo_sur"), _fc10_held(p, c, "d_acr_sur", sign=-1.0)])
+
+
+@_fc10("__accr_neg", "Diagnostic, the complement of __accr: -SUR((ni - cfo) / A1) where net "
+       "income fell on the year, names outside at 0", gated=True)  # fmt: skip
+def fc10_accr_neg(p, c):
+    v = _fc10_held(p, c, "d_acr_sur", sign=-1.0)
+    return ops.gate(v, _fc10_laid(p, c, "dni_pos")[0] == 0)
+
+
+@_fc10("__ttm_fcf", "TTM version with free cash flow: the four-quarter change of (2 x (cfo_ttm - "
+       "capex_ttm) - net_income_ttm) over assets[4]; held 60 sessions")  # fmt: skip
+def fc10_ttm_fcf(p, c):
+    return _fc10_held(p, c, "ttm_fcf")
+
+
+@_fc10("__ttm_vs", "__ttm sized by inverse volatility", scale="vol")
+def fc10_ttm_vs(p, c):
+    return _fc10_held(p, c, "ttm")
+
+
+@_fc10("__ttm_state", "__ttm as a state signal (kept until the next quarter replaces it)")
+def fc10_ttm_state(p, c):
+    return _fc10_held(p, c, "ttm", None)
+
+
+@_fc10("__ttm_h20", "__ttm held 20 sessions from the 10-Q (short hold)")
+def fc10_ttm_h20(p, c):
+    return _fc10_held(p, c, "ttm", _FC10_SHORT)
+
+
+@_fc10("__blend_ttm", "Mean of the centred ranks of the main score and __ttm (each held 60 "
+       "sessions): the latest quarter's change and the year's")  # fmt: skip
+def fc10_blend_ttm(p, c):
+    return _mean_ranks(c, [_fc10_held(p, c, "d_ca_sur"), _fc10_held(p, c, "ttm")])
+
+
+@_fc10("__blend_lvl", "Mean of the centred ranks of the main score and the accrual level "
+       "(__ctrl_acc): the change with the level")  # fmt: skip
+def fc10_blend_lvl(p, c):
+    return _mean_ranks(c, [_fc10_held(p, c, "d_ca_sur"), _fc10_acc_level(c)])
+
+
+@_fc10("__xesue", "The rank of the main score minus its cross-sectional fit on the rank of the "
+       "EPS SUE (held 60 sessions from the release)")  # fmt: skip
+def fc10_xesue(p, c):
+    def f():
+        return _fc8_xs(c, _fc10_held(p, c, "d_ca_sur"), [_held(p, c, "esue", "sue")])
+
+    return c.get("r2fc10_xesue", f)
+
+
+# the event study (ex rows, industry-demeaned next-session returns by sessions since the 10-Q)
+# puts the information in the first two sessions: 8.7 bp (t 6.9) on the first, 2.0 bp (t 1.7)
+# on the second, nothing after (t between -1.6 and 2.0 up to 60 sessions). The 60-session hold
+# is not the information horizon (decision 14): short holds of 2 and 5 sessions.
+
+
+@_fc10("__h2", "The main score held 2 sessions from the 10-Q (the event study's horizon)")
+def fc10_h2(p, c):
+    return _fc10_held(p, c, "d_ca_sur", 2)
+
+
+@_fc10("__h5", "The main score held 5 sessions from the 10-Q")
+def fc10_h5(p, c):
+    return _fc10_held(p, c, "d_ca_sur", 5)
+
+
+@_fc10("__ttm_h5", "__ttm held 5 sessions from the 10-Q")
+def fc10_ttm_h5(p, c):
+    return _fc10_held(p, c, "ttm", 5)
+
+
+# --------------------------------------------------------------------------- FC10, third batch
+# after the second: the 2- and 5-session holds earn 1.09 / 1.01 at h0 (residual 1.06 / 0.96),
+# but between filing seasons the book is a handful of names (weights of 0.5 on one name; the
+# top 1% of name-days carry 30% of the absolute P&L, and the styled and plain versions of
+# ``__h5`` are only 0.06 correlated because the style neutralisation skips thin days). The
+# short holds again, traded only on sessions with at least 50 live names (no position
+# otherwise), so the book is the filing season's event book. The weight on accruals is a
+# plateau (0.5: 0.81, 1: 0.82, 2: 0.76), and the parts as equal ranks earn 0.78.
+
+
+def _fc10_min_n(c: Ctx, x: np.ndarray, n: int = 50) -> np.ndarray:
+    """x on sessions where at least n universe names have a score, NaN on the others."""
+    k = (np.isfinite(x) & c.univ).sum(axis=1)
+    return np.where((k >= n)[:, None], x, np.nan).astype(np.float32)
+
+
+@_fc10("__h2_n50", "The main score held 2 sessions from the 10-Q, on sessions where at least 50 "
+       "names have one (no position otherwise)")  # fmt: skip
+def fc10_h2_n50(p, c):
+    return _fc10_min_n(c, _fc10_held(p, c, "d_ca_sur", 2))
+
+
+@_fc10("__h5_n50", "The main score held 5 sessions from the 10-Q, on sessions where at least 50 "
+       "names have one (no position otherwise)")  # fmt: skip
+def fc10_h5_n50(p, c):
+    return _fc10_min_n(c, _fc10_held(p, c, "d_ca_sur", 5))
+
+
+@_fc10("__h10_n50", "The main score held 10 sessions from the 10-Q, on sessions where at least "
+       "50 names have one (no position otherwise)")  # fmt: skip
+def fc10_h10_n50(p, c):
+    return _fc10_min_n(c, _fc10_held(p, c, "d_ca_sur", 10))
+
+
+@_fc10("__ttm_h5_n50", "__ttm held 5 sessions from the 10-Q, on sessions where at least 50 "
+       "names have one")  # fmt: skip
+def fc10_ttm_h5_n50(p, c):
+    return _fc10_min_n(c, _fc10_held(p, c, "ttm", 5))
+
+
+@_fc10("__fcf_h5_n50", "__fcf held 5 sessions from the 10-Q, on sessions where at least 50 "
+       "names have one")  # fmt: skip
+def fc10_fcf_h5_n50(p, c):
+    return _fc10_min_n(c, _fc10_held(p, c, "d_fcf_sur", 5))
+
+
+# --------------------------------------------------------------------------- FC10, fourth batch
+# after the third: on filing-season sessions (at least 50 live names) the 2-session hold earns
+# 1.75 at h0 (residual 1.75, IC t 7.5, 9 of 10 years positive, top 1% of name-days 13% of the
+# absolute P&L), 5 sessions 1.48, 10 sessions 1.68; free cash flow at 5 sessions 1.67. The TTM
+# form lasts longer (1.13 held 20 sessions, 0.71 held 5). Next: the plateau over hold and the
+# count rule, sizing, the catalogue's gap prediction at the event horizon, and controls traded
+# on exactly the main's book (the same names and sessions): the cash-flow surprise, the accrual
+# part, the EPS SUE, the accrual level and 1-month reversal.
+
+
+def _fc10_ev(p, c: Ctx, q: str = "d_ca_sur", hold: int = 2, n: int = 50, sign: float = 1.0):
+    """``q`` held ``hold`` sessions from the 10-Q, on sessions with at least ``n`` live names."""
+    return _fc10_min_n(c, _fc10_held(p, c, q, hold, sign=sign), n)
+
+
+def _fc10_on_book(p, c: Ctx, x: np.ndarray, q: str = "d_ca_sur") -> np.ndarray:
+    """x on the names and sessions of the ``__h2_n50`` book only (NaN elsewhere); with
+    ``q="d_fcf_sur"`` the ``__fcf_h2_n50`` book."""
+    return np.where(np.isfinite(_fc10_ev(p, c, q)), x, np.nan).astype(np.float32)
+
+
+@_fc10("__h1_n50", "The main score on the first session after the 10-Q only, on sessions with "
+       "at least 50 such names")  # fmt: skip
+def fc10_h1_n50(p, c):
+    return _fc10_ev(p, c, hold=1)
+
+
+@_fc10("__h3_n50", "The main score held 3 sessions from the 10-Q, on sessions with at least 50 "
+       "live names")  # fmt: skip
+def fc10_h3_n50(p, c):
+    return _fc10_ev(p, c, hold=3)
+
+
+@_fc10("__h2_n20", "__h2_n50 with the count rule at 20 names (plateau check)")
+def fc10_h2_n20(p, c):
+    return _fc10_ev(p, c, n=20)
+
+
+@_fc10("__h2_n100", "__h2_n50 with the count rule at 100 names (plateau check)")
+def fc10_h2_n100(p, c):
+    return _fc10_ev(p, c, n=100)
+
+
+@_fc10("__h2_n50_vs", "__h2_n50 sized by inverse volatility", scale="vol")
+def fc10_h2_n50_vs(p, c):
+    return _fc10_ev(p, c)
+
+
+@_fc10("__fcf_h2_n50", "__fcf (free cash flow) held 2 sessions from the 10-Q, on sessions with "
+       "at least 50 live names")  # fmt: skip
+def fc10_fcf_h2_n50(p, c):
+    return _fc10_ev(p, c, "d_fcf_sur")
+
+
+@_fc10("__gap2_h2_n50", "__h2_n50 where the 10-Q came 2 or more business days after the release "
+       "(names outside at 0): the catalogue's prediction at the event horizon", gated=True)  # fmt: skip
+def fc10_gap2_h2_n50(p, c):
+    return ops.gate(_fc10_ev(p, c), _fc10_laid(p, c, "gap")[0] >= 2)
+
+
+@_fc10("__gap01_h2_n50", "__h2_n50 where the 10-Q came within a business day of the release "
+       "(names outside at 0)", gated=True)  # fmt: skip
+def fc10_gap01_h2_n50(p, c):
+    return ops.gate(_fc10_ev(p, c), _fc10_laid(p, c, "gap")[0] < 2)
+
+
+@_fc10("__ctrl_cfo_h2_n50", "Control on the __h2_n50 book: the cash part SUR(cfo / A1) alone")
+def fc10_ctrl_cfo_h2_n50(p, c):
+    return _fc10_on_book(p, c, _fc10_laid(p, c, "d_cfo_sur")[0])
+
+
+@_fc10("__accpart_h2_n50", "The accrual part -SUR((ni - cfo) / A1) alone, on the __h2_n50 book")
+def fc10_accpart_h2_n50(p, c):
+    return _fc10_on_book(p, c, -_fc10_laid(p, c, "d_acr_sur")[0])
+
+
+@_fc10("__ctrl_sue_h2_n50", "Control on the __h2_n50 book: the latest EPS SUE (from the "
+       "release, older news by the 10-Q)")  # fmt: skip
+def fc10_ctrl_sue_h2_n50(p, c):
+    return _fc10_on_book(p, c, c.fund("eps_sue"))
+
+
+@_fc10("__ctrl_acc_h2_n50", "Control on the __h2_n50 book: the accrual level (__ctrl_acc)")
+def fc10_ctrl_acc_h2_n50(p, c):
+    return _fc10_on_book(p, c, _fc10_acc_level(c))
+
+
+@_fc10("__ctrl_rev21_h2_n50", "Control on the __h2_n50 book: minus the 21-session log return "
+       "through t - 1 (1-month reversal)")  # fmt: skip
+def fc10_ctrl_rev21_h2_n50(p, c):
+    lp = p.logp
+    r = np.full(lp.shape, np.nan, dtype=np.float32)
+    r[22:] = -(lp[21:-1] - lp[:-22])
+    return _fc10_on_book(p, c, r)
+
+
+# free cash flow beats CFO at every hold (60: 0.89 vs 0.82; 5: 1.67 vs 1.48; 2: 1.90 vs 1.75;
+# TTM 1.15 vs 0.97): its plateau over hold and count rule.
+
+
+@_fc10("__fcf_h1_n50", "__fcf on the first session after the 10-Q only, on sessions with at "
+       "least 50 such names")  # fmt: skip
+def fc10_fcf_h1_n50(p, c):
+    return _fc10_ev(p, c, "d_fcf_sur", hold=1)
+
+
+@_fc10("__fcf_h3_n50", "__fcf held 3 sessions from the 10-Q, on sessions with at least 50 live "
+       "names")  # fmt: skip
+def fc10_fcf_h3_n50(p, c):
+    return _fc10_ev(p, c, "d_fcf_sur", hold=3)
+
+
+@_fc10("__fcf_h2_n100", "__fcf_h2_n50 with the count rule at 100 names")
+def fc10_fcf_h2_n100(p, c):
+    return _fc10_ev(p, c, "d_fcf_sur", n=100)
+
+
+# on the same book the cash part alone earns 1.96 and the CFO form (``__h2_n50``) has no
+# residual after it and the EPS SUE (-0.06); the FCF form keeps 0.57. Is that the free cash
+# flow surprise itself (capex news) rather than the accrual part? Controls on the FCF book.
+
+
+@_fc10("__ctrl_fcfo_h2_n50", "Control on the __fcf_h2_n50 book: the free-cash part alone, "
+       "SUR((cfo_q - capex_q) / assets[1])")  # fmt: skip
+def fc10_ctrl_fcfo_h2_n50(p, c):
+    return _fc10_on_book(p, c, _fc10_laid(p, c, "d_fcfo_sur")[0], "d_fcf_sur")
+
+
+@_fc10("__ctrl_cfo_fb_h2_n50", "Control on the __fcf_h2_n50 book: the cash part alone, "
+       "SUR(cfo_q / assets[1])")  # fmt: skip
+def fc10_ctrl_cfo_fb_h2_n50(p, c):
+    return _fc10_on_book(p, c, _fc10_laid(p, c, "d_cfo_sur")[0], "d_fcf_sur")
+
+
+@_fc10("__ctrl_sue_fb_h2_n50", "Control on the __fcf_h2_n50 book: the latest EPS SUE")
+def fc10_ctrl_sue_fb_h2_n50(p, c):
+    return _fc10_on_book(p, c, c.fund("eps_sue"), "d_fcf_sur")
