@@ -1593,3 +1593,503 @@ def in5_seas_hist_small(p, c):
        "30 sessions, traded in the more liquid half only", horizon="1-3m", gated=True)  # fmt: skip
 def in5_seas_hist_large(p, c):
     return ops.gate(_seas(p, c, leg="hist"), _half(c, False))
+
+
+# =========================================================================== IN10 buy_dip
+# IN10 ``buy_dip``: after a sharp fall nobody knows whether it is news or noise; an insider who
+# buys within days says the fall was overdone, and the sellers are slow to come back. Events
+# are IN1's EV_BUY owner-days (``_ev5``: code P, no 10b5-1 flag, priced within 20% of the
+# reference close, officers and directors who are people) of at least $25,000. The fall is
+# catalogue I2's ``Z(td_first - L, td_first - 1)``: the sum of the abnormal log return ``ar``
+# (log return minus the 2-digit SIC mean, ``Ctx.rel_lr``; minus the equal-weighted market
+# where the industry has under 3 members) over the L sessions before the first trade date,
+# divided by sigma63 (the standard deviation of ``ar`` over the 63 sessions before the window)
+# times sqrt(L). Catalogue score: events with Z <= -2, x = min(-Z, 4) / 2, DEC(x, 20); names
+# with no live event score 0, and a session with fewer than 20 live names is NaN for every
+# name (catalogue I7: no position).
+# Report: docs/alpha_research/reports/insider_trades/IN10.md.
+# Timing: an event counts from K (public by 15:30) and is traded at the close of K. The first
+# trade date is on or before K (trans_date <= filed <= known), so the fall window ends at
+# td_first - 1 <= K - 1: it reads only bars before the filing became known (``__k`` measures it
+# to K - 1 itself). Purchases whose first trade is more than 63 sessions before K are dropped.
+# Look-back: H - 1 <= 39 sessions of events, each reading at most 63 sessions back to its first
+# trade, then L <= 63 sessions of fall and 63 of sigma: at most 39 + 63 + 63 + 63 + 1 = 229.
+
+DIP_MIN = 25_000.0  # catalogue IN10: dpV >= $25,000
+DIP_STALE = 63  # sessions from the first trade date to K at most
+
+
+def _ar(c: Ctx) -> np.ndarray:
+    """(T, N) abnormal log return (catalogue I2's ``ar``): the log return minus the 2-digit SIC
+    mean (``rel_lr``), or minus the log of the equal-weighted market return where the industry
+    mean is missing. Row t contains the close of t."""
+
+    def build():
+        lr, rel = c.lr, c.rel_lr
+        mk = np.log1p(np.asarray(c.mkt, dtype=np.float64)).astype(lr.dtype)[:, None]
+        return np.where(np.isfinite(rel), rel, lr - mk)
+
+    return c.get("r2in10_ar", build)
+
+
+def _ar_cs(c: Ctx) -> np.ndarray:
+    """(T, N) float64 running sum of ``ar`` (missing returns count 0)."""
+    return c.get("r2in10_cs", lambda: np.cumsum(np.nan_to_num(_ar(c)), axis=0,
+                                                dtype=np.float64), double=True)  # fmt: skip
+
+
+def _sig63(c: Ctx) -> np.ndarray:
+    """sigma63 at row a: the standard deviation of ``ar`` over a - 63 .. a - 1."""
+    return c.get("r2in10_sig", lambda: ops.delay(ops.ts_std(_ar(c), 63), 1))
+
+
+def _zev(c: Ctx, a: np.ndarray, b: np.ndarray, col: np.ndarray) -> np.ndarray:
+    """``Z(a, b)`` = (sum of ``ar`` over rows a .. b) / (sigma63[a] sqrt(b - a + 1)) per
+    event; NaN where a < 1."""
+    cs, sig = _ar_cs(c), _sig63(c)
+    z = np.full(len(a), np.nan)
+    ok = (a >= 1) & (b >= a)
+    a, b, col = a[ok], b[ok], col[ok]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = np.asarray(sig[a, col], dtype=np.float64)
+        z[ok] = (cs[b, col] - cs[a - 1, col]) / (np.where(s > 0, s, np.nan) * np.sqrt(b - a + 1))
+    return z
+
+
+def _zpanel(c: Ctx, w: int) -> np.ndarray:
+    """(T, N) ``Z(t - w, t - 1)``: the fall over the w sessions before t, through t - 1."""
+
+    def build():
+        cs = _ar_cs(c)
+        car = np.full(cs.shape, np.nan)
+        car[w + 1 :] = cs[w:-1] - cs[: -w - 1]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            s = ops.delay(_sig63(c), w).astype(np.float64)
+            z = car / (np.where(s > 0, s, np.nan) * np.sqrt(w))
+        return z.astype(np.float32)
+
+    return c.get(f"r2in10_z{w}", build)
+
+
+def _ev10(p, c: Ctx, w: int = 10, anchor: str = "td") -> pl.DataFrame:
+    """IN1's EV_BUY owner-days (``_ev5``) with ``z``: the fall Z over the w sessions before the
+    first trade date (``anchor`` "td") or before K ("k"); purchases first traded more than
+    ``DIP_STALE`` sessions before K dropped."""
+    ev = _ev5(p, c).filter(pl.col("r") - pl.col("td0") <= DIP_STALE)
+    r, cc, td = ev["r"].to_numpy(), ev["c"].to_numpy(), ev["td0"].to_numpy()
+    # the first trade is on or before K in the data (trans_date <= filed <= known); the
+    # minimum keeps the fall before K even for a line that broke that rule
+    end = (np.minimum(td, r) if anchor == "td" else r) - 1
+    return ev.with_columns(pl.Series("z", _zev(c, end - w + 1, end, cc)))
+
+
+def _dip(p, c: Ctx, w: int = 10, thr: float = -2.0, h: int = 20, anchor: str = "td",
+         vmin: float = DIP_MIN, where=None, x: str = "cat") -> np.ndarray:  # fmt: skip
+    """DEC(x, h) over EV_BUY events of at least ``vmin`` (``where``: a polars filter on them).
+    ``x`` "cat": min(-Z, 4) / 2 where Z <= ``thr``, else no event (catalogue); "one": 1 where
+    Z <= thr; "sgn": clip(-Z, -4, 4) / 2 on every purchase; "nofall": 1 where Z > thr."""
+    ev = _ev10(p, c, w, anchor).filter(pl.col("dpv") >= vmin)
+    if where is not None:
+        ev = ev.filter(where)
+    z = ev["z"].to_numpy()
+    with np.errstate(invalid="ignore"):
+        if x == "cat":
+            xv = np.where(z <= thr, np.minimum(-z, 4.0) / 2.0, 0.0)
+        elif x == "one":
+            xv = np.where(z <= thr, 1.0, 0.0)
+        elif x == "sgn":
+            xv = np.clip(-z, -4.0, 4.0) / 2.0
+        else:
+            xv = np.where(z > thr, 1.0, 0.0)
+    return _dec(p, c, ev, xv, h)
+
+
+def _falls(p, c: Ctx, w: int = 10, thr: float = -2.0, h: int = 20) -> np.ndarray:
+    """The same falls with or without a purchase: DEC(min(-Z, 4) / 2, h) over the sessions t of
+    universe names where Z(t - w, t - 1) <= ``thr`` first (not at t - 1)."""
+    z = _zpanel(c, w)
+    on = (z <= thr) & c.univ
+    prev = np.zeros_like(on)
+    prev[1:] = z[:-1] <= thr
+    r, cc = np.nonzero(on & ~prev)
+    ev = pl.DataFrame({"r": r, "c": cc})
+    return _dec(p, c, ev, np.minimum(-z[r, cc].astype(np.float64), 4.0) / 2.0, h)
+
+
+_N10 = "r2_in10_buy_dip"
+_DESC10 = (
+    "IN10: a purchase after a sharp fall. Discretionary open-market purchase owner-days (IN1's "
+    "EV_BUY: code P, no 10b5-1 flag, priced within 20% of the close, officers and directors who "
+    "are people) of at least $25,000, known by 15:30; Z = the industry-adjusted log return over "
+    "the L sessions before the first trade date / (sigma63 sqrt(L))"
+)
+_CAT10 = "; events with Z <= -2, x = min(-Z, 4) / 2"
+
+
+@alpha(_N10, FAMILY, "IN10", _DESC10 + _CAT10 + ", L = 10, linearly decayed over 20 sessions "
+       "(catalogue)", horizon="weeks")  # fmt: skip
+def in10_main(p, c):
+    return _dip(p, c)
+
+
+@alpha(f"{_N10}__f5", FAMILY, "IN10", _DESC10 + _CAT10 + ", L = 5 (variant a), decayed over 20 "
+       "sessions", horizon="weeks")  # fmt: skip
+def in10_f5(p, c):
+    return _dip(p, c, w=5)
+
+
+@alpha(f"{_N10}__f21", FAMILY, "IN10", _DESC10 + _CAT10 + ", L = 21 (variant a), decayed over 20 "
+       "sessions", horizon="weeks")  # fmt: skip
+def in10_f21(p, c):
+    return _dip(p, c, w=21)
+
+
+@alpha(f"{_N10}__thr1p5", FAMILY, "IN10", _DESC10 + "; events with Z <= -1.5 (variant b), x = "
+       "min(-Z, 4) / 2, L = 10, decayed over 20 sessions", horizon="weeks")  # fmt: skip
+def in10_thr1p5(p, c):
+    return _dip(p, c, thr=-1.5)
+
+
+@alpha(f"{_N10}__thr3", FAMILY, "IN10", _DESC10 + "; events with Z <= -3 (variant b), x = "
+       "min(-Z, 4) / 2, L = 10, decayed over 20 sessions", horizon="weeks")  # fmt: skip
+def in10_thr3(p, c):
+    return _dip(p, c, thr=-3.0)
+
+
+@alpha(f"{_N10}__top", FAMILY, "IN10", _DESC10 + _CAT10 + ", CEO, CFO, COO, president or chair "
+       "only (variant c), L = 10, decayed over 20 sessions", horizon="weeks")  # fmt: skip
+def in10_top(p, c):
+    return _dip(p, c, where=pl.col("top"))
+
+
+@alpha(f"{_N10}__h10", FAMILY, "IN10", _DESC10 + _CAT10 + ", L = 10, decayed over 10 sessions "
+       "(variant d)", horizon="weeks")  # fmt: skip
+def in10_h10(p, c):
+    return _dip(p, c, h=10)
+
+
+@alpha(f"{_N10}__h40", FAMILY, "IN10", _DESC10 + _CAT10 + ", L = 10, decayed over 40 sessions "
+       "(variant d)", horizon="1-3m")  # fmt: skip
+def in10_h40(p, c):
+    return _dip(p, c, h=40)
+
+
+@alpha(f"{_N10}__k", FAMILY, "IN10", _DESC10 + _CAT10 + ", the fall measured over the 10 "
+       "sessions before K (the fall the market sees at disclosure) instead of before the trade; "
+       "decayed over 20 sessions", horizon="weeks")  # fmt: skip
+def in10_k(p, c):
+    return _dip(p, c, anchor="k")
+
+
+@alpha(f"{_N10}__bps1", FAMILY, "IN10", _DESC10 + _CAT10 + ", only purchases of at least 1 bp of "
+       "market cap at K-1 (IN1's scale), L = 10, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_bps1(p, c):
+    return _dip(p, c, where=pl.col("bps") >= 1.0)
+
+
+@alpha(f"{_N10}__one", FAMILY, "IN10", _DESC10 + "; 1 per event with Z <= -2 (the depth of the "
+       "fall does not weigh), L = 10, decayed over 20 sessions", horizon="weeks")  # fmt: skip
+def in10_one(p, c):
+    return _dip(p, c, x="one")
+
+
+@alpha(f"{_N10}__z", FAMILY, "IN10", _DESC10 + _CAT10 + ", L = 10, decayed over 20 sessions, "
+       "z-scored", horizon="weeks", transform="z")  # fmt: skip
+def in10_z(p, c):
+    return _dip(p, c)
+
+
+@alpha(f"{_N10}__sgn", FAMILY, "IN10", _DESC10 + "; every purchase, x = clip(-Z, -4, 4) / 2 "
+       "(after a fall for, after a rise against), L = 10, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_sgn(p, c):
+    return _dip(p, c, x="sgn")
+
+
+@alpha(f"{_N10}__nofall", FAMILY, "IN10", _DESC10 + "; diagnostic, the complement: 1 per "
+       "purchase with Z > -2 (no sharp fall before it), L = 10, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_nofall(p, c):
+    return _dip(p, c, x="nofall")
+
+
+@alpha(f"{_N10}__vs", FAMILY, "IN10", _DESC10 + "; confirmed against unconfirmed falls: names "
+       "with a live purchase after a fall (Z <= -2, L = 10) score its DEC(min(-Z, 4) / 2, 20), "
+       "names with a fall of Z(t - 10, t - 1) <= -2 in the last 20 sessions and no such purchase "
+       "score minus the same DEC over the fall", horizon="weeks")  # fmt: skip
+def in10_vs(p, c):
+    b = np.nan_to_num(_dip(p, c))
+    f = np.nan_to_num(_falls(p, c))
+    s = np.where(b > 0, b, -f)
+    return _thin(c, s, s != 0)
+
+
+@alpha(f"{_N10}__small", FAMILY, "IN10", _DESC10 + _CAT10 + ", L = 10, decayed over 20 sessions, "
+       "traded in the less liquid half only", horizon="weeks", gated=True)  # fmt: skip
+def in10_small(p, c):
+    return ops.gate(_dip(p, c), _half(c, True))
+
+
+@alpha(f"{_N10}__large", FAMILY, "IN10", _DESC10 + _CAT10 + ", L = 10, decayed over 20 sessions, "
+       "traded in the more liquid half only", horizon="weeks", gated=True)  # fmt: skip
+def in10_large(p, c):
+    return ops.gate(_dip(p, c), _half(c, False))
+
+
+# controls: the same fall without the purchase, and plain reversal over the same windows
+
+
+@alpha(f"{_N10}__fall_ctrl", FAMILY, "IN10", "IN10 control: the same falls without the purchase. "
+       "Sessions where a universe name's Z(t - 10, t - 1) (industry-adjusted log return over the "
+       "10 sessions before t / (sigma63 sqrt 10)) first reaches -2 or below; DEC(min(-Z, 4) / 2, "
+       "20) (long the fallen names)", horizon="weeks")  # fmt: skip
+def in10_fall_ctrl(p, c):
+    return _falls(p, c)
+
+
+@alpha(f"{_N10}__rev10_ctrl", FAMILY, "IN10", "IN10 control: minus Z(t - 10, t - 1), the "
+       "industry-adjusted log return over the 10 sessions through t - 1 / (sigma63 sqrt 10), on "
+       "every name (reversal over the fall window)", horizon="weeks")  # fmt: skip
+def in10_rev10_ctrl(p, c):
+    return -_zpanel(c, 10)
+
+
+@alpha(f"{_N10}__rev21_ctrl", FAMILY, "IN10", "IN10 control: minus the 21-session log return "
+       "through t - 1 (plain 1-month reversal)", horizon="1m")  # fmt: skip
+def in10_rev21_ctrl(p, c):
+    lp = p.logp
+    out = np.full(lp.shape, np.nan, dtype=np.float32)
+    out[22:] = -(lp[21:-1] - lp[:-22])
+    return out
+
+
+@alpha(f"{_N10}__rev63_ctrl", FAMILY, "IN10", "IN10 control: minus the 63-session log return "
+       "through t - 1 (plain 3-month reversal)", horizon="1-3m")  # fmt: skip
+def in10_rev63_ctrl(p, c):
+    lp = p.logp
+    out = np.full(lp.shape, np.nan, dtype=np.float32)
+    out[64:] = -(lp[63:-1] - lp[:-64])
+    return out
+
+
+# second round: the catalogue form is flat (styled -0.34 at h0, momentum beta -0.30). Event
+# study (2012-2021): purchases after a fall lose on average, but only the small ones; dip
+# purchases of at least 1 bp of market cap earn +53 bp the first session and +27 bp over 5,
+# those below 1 bp lose (-55 bp over 5). As in IN1, the purchase's size against the company
+# sets the sign. Signed dip scores (IN1's ln((1 + bps) / 2) on the dip events only), their
+# information horizon (5, 10, 20 sessions), a looser fall, the depth as a weight, and the
+# complement (the signed scale on purchases without a fall) to see what the fall adds.
+
+
+def _dipc(p, c: Ctx, w: int = 10, thr: float = -2.0, h: int = 20, depth: bool = False,
+          where=None, fall: bool = True) -> np.ndarray:  # fmt: skip
+    """DEC(x, h) with IN1's signed size x = min(ln(1 + bps), ln 51) - ln 2 over the purchases of
+    at least $25,000 with Z <= ``thr`` (``fall`` False: Z > thr, or no Z); ``depth``: x times
+    min(-Z, 4) / 2."""
+    ev = _ev10(p, c, w).filter(pl.col("dpv") >= DIP_MIN)
+    dip = pl.col("z") <= thr
+    ev = ev.filter(dip if fall else ~dip.fill_null(False))
+    if where is not None:
+        ev = ev.filter(where)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x = np.minimum(np.log1p(ev["bps"].to_numpy()), LB_CAP) - np.log(2.0)
+        if depth:
+            x = x * np.minimum(-ev["z"].to_numpy(), 4.0) / 2.0
+    return _dec(p, c, ev, x, h)
+
+
+_SG10 = (
+    "; signed size ln((1 + bps of market cap at K-1) / 2) (IN1's scale: purchases above 1 bp "
+    "count for, smaller ones against) on the events with Z <= -2"
+)
+
+
+@alpha(f"{_N10}__ctr1", FAMILY, "IN10", _DESC10 + _SG10 + ", L = 10, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_ctr1(p, c):
+    return _dipc(p, c)
+
+
+@alpha(f"{_N10}__ctr1_z", FAMILY, "IN10", _DESC10 + _SG10 + ", L = 10, decayed over 20 sessions, "
+       "z-scored", horizon="weeks", transform="z")  # fmt: skip
+def in10_ctr1_z(p, c):
+    return _dipc(p, c)
+
+
+@alpha(f"{_N10}__ctr1_h5", FAMILY, "IN10", _DESC10 + _SG10 + ", L = 10, decayed over 5 sessions",
+       horizon="1w")  # fmt: skip
+def in10_ctr1_h5(p, c):
+    return _dipc(p, c, h=5)
+
+
+@alpha(f"{_N10}__ctr1_h10", FAMILY, "IN10", _DESC10 + _SG10 + ", L = 10, decayed over 10 "
+       "sessions", horizon="weeks")  # fmt: skip
+def in10_ctr1_h10(p, c):
+    return _dipc(p, c, h=10)
+
+
+@alpha(f"{_N10}__ctr1_thr1", FAMILY, "IN10", _DESC10 + "; signed size ln((1 + bps) / 2) on the "
+       "events with Z <= -1 (a looser fall), L = 10, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_ctr1_thr1(p, c):
+    return _dipc(p, c, thr=-1.0)
+
+
+@alpha(f"{_N10}__ctr1_depth", FAMILY, "IN10", _DESC10 + _SG10 + ", times min(-Z, 4) / 2 (the "
+       "depth of the fall as a weight), L = 10, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_ctr1_depth(p, c):
+    return _dipc(p, c, depth=True)
+
+
+@alpha(f"{_N10}__ctr1_nodip", FAMILY, "IN10", _DESC10 + "; diagnostic, the complement: signed "
+       "size ln((1 + bps) / 2) on the purchases WITHOUT a fall (Z > -2), L = 10, decayed over 20 "
+       "sessions", horizon="weeks")  # fmt: skip
+def in10_ctr1_nodip(p, c):
+    return _dipc(p, c, fall=False)
+
+
+@alpha(f"{_N10}__bps1_h10", FAMILY, "IN10", _DESC10 + _CAT10 + ", only purchases of at least 1 bp "
+       "of market cap at K-1, L = 10, decayed over 10 sessions", horizon="weeks")  # fmt: skip
+def in10_bps1_h10(p, c):
+    return _dip(p, c, h=10, where=pl.col("bps") >= 1.0)
+
+
+@alpha(f"{_N10}__ctr1_small", FAMILY, "IN10", _DESC10 + _SG10 + ", L = 10, decayed over 20 "
+       "sessions, traded in the less liquid half only", horizon="weeks", gated=True)  # fmt: skip
+def in10_ctr1_small(p, c):
+    return ops.gate(_dipc(p, c), _half(c, True))
+
+
+# third round: the signed dip score works once the fall is looser (``__ctr1_thr1``, Z <= -1:
+# styled 1.02 at h0, residual after IN1's main 0.82, after the reversal controls 1.1). Its
+# plateau (threshold, fall window, information horizon), the same signed score on every
+# purchase and after a rise (is it the fall?), the fall to K-1, and the liquidity halves.
+
+
+def _sc(p, c: Ctx, cond=None, w: int = 10, h: int = 20, anchor: str = "td") -> np.ndarray:
+    """DEC(min(ln(1 + bps), ln 51) - ln 2, h) over the purchases of at least $25,000 that meet
+    ``cond`` (a polars filter on the events, with the fall ``z``; None: every purchase)."""
+    ev = _ev10(p, c, w, anchor).filter(pl.col("dpv") >= DIP_MIN)
+    if cond is not None:
+        ev = ev.filter(cond)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x = np.minimum(np.log1p(ev["bps"].to_numpy()), LB_CAP) - np.log(2.0)
+    return _dec(p, c, ev, x, h)
+
+
+def _zle(v: float) -> pl.Expr:
+    return pl.col("z") <= v
+
+
+_SG1 = "; signed size ln((1 + bps of market cap at K-1) / 2) (IN1's scale) on the events with "
+
+
+@alpha(f"{_N10}__ctr1_thr0", FAMILY, "IN10", _DESC10 + _SG1 + "Z <= 0 (any fall), L = 10, "
+       "decayed over 20 sessions", horizon="weeks")  # fmt: skip
+def in10_ctr1_thr0(p, c):
+    return _sc(p, c, _zle(0.0))
+
+
+@alpha(f"{_N10}__ctr1_thr1p5", FAMILY, "IN10", _DESC10 + _SG1 + "Z <= -1.5, L = 10, decayed over "
+       "20 sessions", horizon="weeks")  # fmt: skip
+def in10_ctr1_thr1p5(p, c):
+    return _sc(p, c, _zle(-1.5))
+
+
+@alpha(f"{_N10}__ctr1_thr1_h10", FAMILY, "IN10", _DESC10 + _SG1 + "Z <= -1, L = 10, decayed over "
+       "10 sessions", horizon="weeks")  # fmt: skip
+def in10_ctr1_thr1_h10(p, c):
+    return _sc(p, c, _zle(-1.0), h=10)
+
+
+@alpha(f"{_N10}__ctr1_thr1_h40", FAMILY, "IN10", _DESC10 + _SG1 + "Z <= -1, L = 10, decayed over "
+       "40 sessions", horizon="1-3m")  # fmt: skip
+def in10_ctr1_thr1_h40(p, c):
+    return _sc(p, c, _zle(-1.0), h=40)
+
+
+@alpha(f"{_N10}__ctr1_thr1_f5", FAMILY, "IN10", _DESC10 + _SG1 + "Z <= -1, L = 5, decayed over 20 "
+       "sessions", horizon="weeks")  # fmt: skip
+def in10_ctr1_thr1_f5(p, c):
+    return _sc(p, c, _zle(-1.0), w=5)
+
+
+@alpha(f"{_N10}__ctr1_thr1_f21", FAMILY, "IN10", _DESC10 + _SG1 + "Z <= -1, L = 21, decayed over "
+       "20 sessions", horizon="weeks")  # fmt: skip
+def in10_ctr1_thr1_f21(p, c):
+    return _sc(p, c, _zle(-1.0), w=21)
+
+
+@alpha(f"{_N10}__ctr1_thr1_k", FAMILY, "IN10", _DESC10 + _SG1 + "Z <= -1, the fall measured over "
+       "the 10 sessions before K instead of before the trade, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_ctr1_thr1_k(p, c):
+    return _sc(p, c, _zle(-1.0), anchor="k")
+
+
+@alpha(f"{_N10}__ctr1_all", FAMILY, "IN10", _DESC10 + "; control, no fall condition: signed size "
+       "ln((1 + bps) / 2) on every purchase of at least $25,000, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_ctr1_all(p, c):
+    return _sc(p, c)
+
+
+@alpha(f"{_N10}__ctr1_rise1", FAMILY, "IN10", _DESC10 + "; mirror: signed size ln((1 + bps) / 2) "
+       "on the events after a rise, Z >= 1, L = 10, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_ctr1_rise1(p, c):
+    return _sc(p, c, pl.col("z") >= 1.0)
+
+
+@alpha(f"{_N10}__ctr1_mid", FAMILY, "IN10", _DESC10 + "; signed size ln((1 + bps) / 2) on the "
+       "events with -1 < Z < 1 (no clear move), L = 10, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_ctr1_mid(p, c):
+    return _sc(p, c, (pl.col("z") > -1.0) & (pl.col("z") < 1.0))
+
+
+@alpha(f"{_N10}__ctr1_thr1_z", FAMILY, "IN10", _DESC10 + _SG1 + "Z <= -1, L = 10, decayed over 20 "
+       "sessions, z-scored", horizon="weeks", transform="z")  # fmt: skip
+def in10_ctr1_thr1_z(p, c):
+    return _sc(p, c, _zle(-1.0))
+
+
+@alpha(f"{_N10}__ctr1_thr1_small", FAMILY, "IN10", _DESC10 + _SG1 + "Z <= -1, L = 10, decayed "
+       "over 20 sessions, traded in the less liquid half only", horizon="weeks",
+       gated=True)  # fmt: skip
+def in10_ctr1_thr1_small(p, c):
+    return ops.gate(_sc(p, c, _zle(-1.0)), _half(c, True))
+
+
+@alpha(f"{_N10}__ctr1_thr1_large", FAMILY, "IN10", _DESC10 + _SG1 + "Z <= -1, L = 10, decayed "
+       "over 20 sessions, traded in the more liquid half only", horizon="weeks",
+       gated=True)  # fmt: skip
+def in10_ctr1_thr1_large(p, c):
+    return ops.gate(_sc(p, c, _zle(-1.0)), _half(c, False))
+
+
+# fourth round: the threshold profile peaks at Z <= -1 (Z <= 0 / -1 / -1.5 / -2: 0.52 / 1.02 /
+# 0.52 / 0.43 at h0) while the event study's big-minus-small spread is wide after every fall
+# of Z <= -1 (5 sessions: +72 to +99 bp) and about 0 without one. The band -2 < Z <= -1 alone,
+# and a smooth weight on the fall in place of a threshold.
+
+
+@alpha(f"{_N10}__ctr1_band", FAMILY, "IN10", _DESC10 + "; signed size ln((1 + bps) / 2) on the "
+       "events with -2 < Z <= -1 (moderate falls only), L = 10, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_ctr1_band(p, c):
+    return _sc(p, c, (pl.col("z") > -2.0) & (pl.col("z") <= -1.0))
+
+
+@alpha(f"{_N10}__ctr1_wfall", FAMILY, "IN10", _DESC10 + "; no threshold: signed size ln((1 + bps) "
+       "/ 2) times clip(1 - Z, 0, 4) / 2 (0 after a rise of Z >= 1, 1 at Z = -1, 2 at Z <= -3) on "
+       "every purchase with a fall measure, L = 10, decayed over 20 sessions",
+       horizon="weeks")  # fmt: skip
+def in10_ctr1_wfall(p, c):
+    ev = _ev10(p, c).filter(pl.col("dpv") >= DIP_MIN)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x = np.minimum(np.log1p(ev["bps"].to_numpy()), LB_CAP) - np.log(2.0)
+        x = x * np.clip(1.0 - ev["z"].to_numpy(), 0.0, 4.0) / 2.0
+    return _dec(p, c, ev, x, 20)
