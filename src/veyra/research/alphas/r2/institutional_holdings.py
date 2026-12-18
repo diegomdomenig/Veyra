@@ -1936,3 +1936,523 @@ for _suf, _kw, _tr, _desc in _OW38_VARIANTS_R4:
     alpha(_N38 + _suf, FAMILY, "OW38", _D38 + _desc, horizon="1-3m", transform=_tr)(
         _ow38(_ow1_key(_kw), **_kw)
     )
+
+
+# =========================================================================================
+# OW46 · press_levered_hf
+# =========================================================================================
+# A levered fund must cut positions when its book falls; an unlevered mutual fund need not.
+# Pressure on a stock should be strongest when its losing holders are levered hedge funds
+# (Brunnermeier & Pedersen 2009). Report:
+# docs/alpha_research/reports/institutional_holdings/OW46.md.
+#
+# Holder pressure (catalogue S11), for holder group G with holder weights g_f and look-back w:
+#   HP_i(t) = sum_f g_f Own_fi (S_f - W_fi x_i) / sum_f g_f Own_fi (D_f - W_fi ok_i)
+# x_j = log total return over t-w .. t-1 (closes through t-1), W_fj = the filer's book weight
+# (value at the quarter-end close over its panel names), S_f = sum_j W_fj x_j, D_f = sum_j W_fj
+# over names with a return: each holder's leave-one-out book return, weighted by the share of
+# the company it owns (Own_fi = value at the quarter end / market cap at the quarter end, OW1's
+# 13F fallback where ours is missing). Reports: OW1's selection (each filer's first full report
+# for q, share rows, no ``suspect``). ADV type of the 13F filing (``filer_class_13f``, the ADV
+# known at the 13F's known date, at most 500 days old): HF = hedge_fund, or private_fund for
+# ADVs known before 2011-11-05 (S3). Leverage proxy LEV_f = RAUM / the 13F share value of the
+# whole report (unmapped rows included); g_f = its percentile against the LEV of the previous
+# quarter's HF filers known by S(q-1), a reference that is public before any report for q
+# (no late filer of quarter q can move another filer's weight). Clocks: SNAP (catalogue: S(q)
+# to S(q+1), reports known by S(q)) or ROLL (from k(f, q), ended by any later report of the
+# filer known and 200 days after q). Score ORTH(HP) = cross-sectional residual of z(HP) on the
+# stock's own w- and 5-session returns and its 2-digit SIC w-session return, all through t-1.
+# Names without a live holder in the group have no score (NaN). Holdings read go back at most
+# two quarters (the reference LEV) and about 200 days; returns w + 1 <= 64 sessions.
+
+_OW46_FIRST = date(2010, 12, 31)  # first report quarter used (scores from early 2011)
+_OW46_NMIN = 10  # filers with fewer mapped share positions are left out
+_OW46_MEMO: dict[tuple, _Ow46Base] = {}
+
+
+def _ow46_rows(q: date, last: date) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Each filer's first full report for ``q`` (as ``_ow23_rows``): its share rows mapped to a
+    security (``filer``, ``sid``, ``shares``), and per filer ``npos`` (mapped positions),
+    ``aum13`` (13F value of every share row of the report, unmapped rows included),
+    ``known``, ``accession``."""
+    path = _OW1_TEXT if q <= _OW1_TEXT_LAST else _OW1_XML
+    r = (
+        pl.scan_parquet(path)
+        .filter(
+            (pl.col("period") == q)
+            & (pl.col("known") <= last)
+            & pl.col("put_call").is_null()
+            & ~pl.col("suspect").fill_null(False)
+            & (pl.col("sh_prn").fill_null("SH") != "PRN")
+            & (pl.col("value") > 0)
+            & (pl.col("shares") > 0)
+        )
+        .select(
+            pl.col("filer_cik").cast(pl.Int64).alias("filer"),
+            "known",
+            "accession",
+            pl.col("amendment_type").cast(pl.String),
+            pl.col("security_id").alias("sid"),
+            pl.col("shares").cast(pl.Float64),
+            pl.col("value").cast(pl.Float64),
+        )  # fmt: skip
+        .filter(pl.col("amendment_type").fill_null("") != "NEW HOLDINGS")
+        .collect()
+    )
+    first = (
+        r.select("filer", "known", "accession")
+        .unique()
+        .sort("filer", "known", "accession")
+        .unique("filer", keep="first")
+        .select("accession")
+    )
+    r = r.join(first, on="accession", how="semi")
+    pos = r.filter(pl.col("sid").is_not_null()).group_by("filer", "sid").agg(pl.col("shares").sum())
+    st = r.group_by("filer").agg(
+        pl.col("value").sum().alias("aum13"),
+        pl.col("known").first(),
+        pl.col("accession").first(),
+        pl.col("sid").filter(pl.col("sid").is_not_null()).n_unique().alias("npos"),
+    )
+    return pos, st
+
+
+def _ow46_adv(last: date) -> pl.DataFrame:
+    """accession -> hf, mf (as ``_ow23_adv``), raum, hf_share, era (exempt reporting adviser:
+    no RAUM), for ADVs at most 500 days old at the 13F's known date."""
+    t = pl.col("adviser_type")
+    return (
+        pl.scan_parquet(_OW23_ADV)
+        .filter((pl.col("known") <= last) & (pl.col("adv_age_days") <= _OW23_ADV_AGE))
+        .select(
+            "accession",
+            (
+                (t == "hedge_fund")
+                | ((t == "private_fund") & (pl.col("adv_known") < _OW23_PF_HF_END))
+            ).alias("hf"),
+            (t == "mutual_fund").alias("mf"),
+            "raum",
+            "hf_share",
+            (pl.col("filer_kind") == "era").alias("era"),
+        )  # fmt: skip
+        .unique("accession")
+        .collect()
+    )
+
+
+@dataclass
+class _Ow46Base:
+    """Per report quarter j (``qs[j]``, None before ``_OW46_FIRST``):
+
+    - ``fil[j]``: filers with at least 10 mapped positions that are ACT (at most 500) or a
+      hedge-fund or mutual-fund adviser, in CSR row order: filer, npos, aum13, raum, lev, hf,
+      mf, ``a`` (row of k(f, q)), ``e`` (ROLL end), ``g`` (LEV percentile against the previous
+      quarter's HF filers known by S(q-1); NaN without a LEV);
+    - ``V[j]``: (filers, N) CSR of position values at the quarter-end close (panel names);
+    - ``mc[j]``: (N,) market cap at the quarter end (OW1's 13F fallback);
+    - ``snap_row[j]``: row of S(q_j) (T when after the panel)."""
+
+    qs: list[date]
+    fil: list
+    V: list
+    mc: list
+    snap_row: np.ndarray
+
+
+def _ow46_base(p, c: Ctx) -> _Ow46Base:
+    dates = p.dates.astype("datetime64[D]")
+    last = min(LAST_KNOWN, dates[-1].astype(object))
+    key = (id(p.ret), id(p.close), p.T, p.N, str(p.dates[0]), str(p.dates[-1]), last)
+    if key in _OW46_MEMO:
+        return _OW46_MEMO[key]
+    while len(_OW46_MEMO) >= 2:  # the real panel's base and at most one other (leak checks)
+        _OW46_MEMO.pop(next(iter(_OW46_MEMO)))
+    qs = _ow1_quarter_ends(last)
+    col = {s: i for i, s in enumerate(p.ids)}
+    T, N = p.T, p.N
+    qrow = np.searchsorted(dates, np.array(qs, dtype="datetime64[D]"), side="right") - 1
+    snaps = [_ow1_snapshot(q) for q in qs]
+    snap_row = np.searchsorted(dates, np.array(snaps, dtype="datetime64[D]"), side="left")
+    snap_row = np.where(np.array(snaps, dtype="datetime64[D]") <= dates[-1], snap_row, T)
+    age_end = np.searchsorted(dates, np.array(
+        [q + timedelta(days=_OW1_MAX_AGE + 1) for q in qs], dtype="datetime64[D]"),
+        side="left")  # fmt: skip
+    close = np.asarray(p.close, dtype=np.float64)
+    spl = np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0).astype(np.float64)
+    lspl = np.cumsum(np.log(spl), axis=0)
+    del spl
+    mcap = c.fund("mcap")
+    adv = _ow46_adv(last)
+    nan = np.full(N, np.nan)
+
+    metas, fils, Vs, mcs = [], [], [], []
+    prox = ref = None
+    for j, q in enumerate(qs):
+        rq = int(qrow[j])
+        if q < _OW46_FIRST - timedelta(days=95) or rq < 0:  # quarter before the first: only
+            fils.append(None)  # its fallback cap and LEV reference are needed
+            Vs.append(None)
+            mcs.append(None)
+            continue
+        pos, st = _ow46_rows(q, last)
+        metas.append(st.select("filer", pl.lit(j).cast(pl.Int64).alias("j"), "known"))
+        pos = pos.with_columns(
+            pl.col("sid").replace_strict(col, default=-1, return_dtype=pl.Int64).alias("col")
+        ).filter(pl.col("col") >= 0)
+        cl_q, ls_q = close[rq], lspl[rq]
+        mc_q = np.asarray(mcap[rq], dtype=np.float64)
+        # OW1's market-cap fallback: the 13F value of q-1 reports known by S(q-1), over that
+        # quarter's median ratio to our market cap, carried by the price change
+        if prox is not None:
+            p_inst, p_cl, p_ls = prox
+            est = p_inst * np.exp(ls_q - p_ls) * cl_q / p_cl
+        else:
+            est = nan
+        mc_q = np.where(np.isfinite(mc_q) & (mc_q > 0), mc_q,
+                        np.where(np.isfinite(est) & (est > 0), est, np.nan))  # fmt: skip
+        early = st.filter(pl.col("known") <= snaps[j]).select("filer")
+        rs = pos.join(early, on="filer", how="semi")
+        cc = rs["col"].to_numpy()
+        inst = np.zeros(N)
+        np.add.at(inst, cc, rs["shares"].to_numpy() * np.nan_to_num(cl_q[cc]))
+        mc0 = np.asarray(mcap[rq], dtype=np.float64)
+        both = np.isfinite(mc0) & (mc0 > 0) & (inst > 0)
+        ratio = float(np.median(inst[both] / mc0[both])) if both.sum() >= 20 else 0.7
+        with np.errstate(invalid="ignore", divide="ignore"):
+            prox = (np.where(inst > 0, inst / ratio, np.nan), cl_q, ls_q)
+
+        f = (
+            st.filter(pl.col("npos") >= _OW46_NMIN)
+            .join(adv, on="accession", how="left")
+            .with_columns(
+                pl.col("hf").fill_null(False),
+                pl.col("mf").fill_null(False),
+                pl.col("era").fill_null(False),
+                (pl.col("raum") / pl.col("aum13")).alias("lev"),
+            )
+            .filter((pl.col("npos") <= _OW1_ACT[1]) | pl.col("hf") | pl.col("mf"))
+            .sort("filer")
+        )
+        # LEV reference: HF filers of this quarter known by S(q), used for quarter j + 1
+        new_ref = np.sort(
+            f.filter(pl.col("hf") & (pl.col("known") <= snaps[j]) & pl.col("lev").is_finite()
+                     & (pl.col("lev") > 0))["lev"].to_numpy()
+        )  # fmt: skip
+        if q < _OW46_FIRST:
+            fils.append(None)
+            Vs.append(None)
+            mcs.append(None)
+            ref = new_ref
+            continue
+        lev = f["lev"].to_numpy().astype(np.float64)
+        ok = np.isfinite(lev) & (lev > 0)
+        if ref is not None and ref.size >= 20:
+            g = np.where(ok, np.searchsorted(ref, np.where(ok, lev, 0.0), side="right")
+                         / ref.size, np.nan)  # fmt: skip
+        else:
+            g = np.full(lev.size, np.nan)
+        ref = new_ref
+        ff = f["filer"].to_numpy()
+        pk = pos.join(f.select("filer"), on="filer", how="semi")
+        pc = pk["col"].to_numpy()
+        val = pk["shares"].to_numpy() * cl_q[pc]
+        okv = np.isfinite(val) & (val > 0)
+        fi = np.searchsorted(ff, pk["filer"].to_numpy())
+        V = sparse.csr_matrix((val[okv], (fi[okv], pc[okv])), shape=(ff.size, N))
+        V.sum_duplicates()
+        fils.append(f.with_columns(pl.Series("g", g), pl.lit(j).cast(pl.Int64).alias("j")))
+        Vs.append(V)
+        mcs.append(mc_q)
+
+    meta = pl.concat(metas).with_columns(
+        pl.col("known")
+        .map_batches(lambda s: pl.Series(np.searchsorted(dates, s.to_numpy().astype(
+            "datetime64[D]"), side="left")), return_dtype=pl.Int64)
+        .alias("a")
+    )  # fmt: skip
+    nxt = (
+        meta.sort("filer", "j")
+        .with_columns(
+            pl.col("a")
+            .reverse()
+            .cum_min()
+            .reverse()
+            .shift(-1)
+            .over("filer")
+            .fill_null(T)
+            .alias("a_next")
+        )  # fmt: skip
+        .select("filer", "j", "a", "a_next")
+    )
+    for j, f in enumerate(fils):
+        if f is None:
+            continue
+        f = f.join(nxt, on=["filer", "j"], how="left").sort("filer")
+        e = np.minimum(f["a_next"].to_numpy(), age_end[j])
+        fils[j] = f.with_columns(pl.Series("e", np.minimum(e, T))).drop("a_next")
+    base = _Ow46Base(qs, fils, Vs, mcs, snap_row)
+    _OW46_MEMO[key] = base
+    return base
+
+
+def _ow46_x(p, c: Ctx, w: int, skip: int = 0) -> np.ndarray:
+    """x_w(t): log total return over t-w-skip .. t-1-skip (closes through t-1)."""
+    from veyra.research import ops
+
+    def f():
+        lp = np.asarray(p.logp, dtype=np.float64)
+        return ops.delay(lp, 1 + skip) - ops.delay(lp, 1 + w + skip)
+
+    return c.get(f"r2ow46_x{w}" + (f"s{skip}" if skip else ""), f)
+
+
+def _ow46_windows(b: _Ow46Base, p, j: int, clock: str) -> tuple[np.ndarray, np.ndarray]:
+    """Live rows [a, e) of each filer of quarter j (``b.fil[j]`` order); a = e when not live."""
+    T = p.T
+    f = b.fil[j]
+    if clock == "roll":
+        a, e = f["a"].to_numpy(), f["e"].to_numpy()
+    else:
+        s0 = int(b.snap_row[j])
+        s1 = int(b.snap_row[j + 1]) if j + 1 < len(b.qs) else T
+        a = np.where(f["a"].to_numpy() <= s0, s0, T)
+        e = np.full(f.height, s1)
+    a, e = np.minimum(a, T), np.minimum(e, T)
+    return a, np.maximum(a, e)
+
+
+def _ow46_hp(p, c: Ctx, *, grp: str = "hf", g: str = "lev", w: int = 10,
+             clock: str = "snap", neg: bool = False, pos: bool = False, skip: int = 0,
+             norm: bool = True) -> np.ndarray:  # fmt: skip
+    """HP_i[G, g, w](t), (T, N) float64, NaN where no filer of the group is live on i.
+    ``grp``: "hf" (hedge-fund advisers, any size from 10 positions), "hfact" (hedge funds with
+    at most 500 positions), "mf" (mutual-fund advisers from 10 positions), "act" (all filers
+    with 10-500 positions), "nohf" (ACT filers that are not hedge funds). ``g``: "lev" (LEV
+    percentile; filers without a LEV out), "one", "hi" / "lo" (1 in the top / bottom third of
+    the LEV reference, else out), "lev5" (LEV percentile, filers with LEV above 5 out: mostly
+    macro, credit or multi-asset books, whose RAUM is not equity leverage). ``neg``: in the
+    numerator only holders whose w-session book return is negative (the old ``neg`` cut);
+    ``pos`` only those with a positive one. ``skip``: returns over t-w-skip .. t-1-skip.
+    ``norm`` False: the numerator alone (the ownership-weighted sum of the holders'
+    leave-one-out book returns: pressure that grows with how much of i the group owns), NaN
+    where no group holder is live."""
+    b = _ow46_base(p, c)
+    T, N = p.T, p.N
+    X = _ow46_x(p, c, w, skip)
+    num = np.zeros((T, N))
+    den = np.zeros((T, N))
+    for j, f in enumerate(b.fil):
+        if f is None or f.height == 0:
+            continue
+        hf, mf, npos = f["hf"].to_numpy(), f["mf"].to_numpy(), f["npos"].to_numpy()
+        act = npos <= _OW1_ACT[1]
+        sel = {"hf": hf, "hfact": hf & act, "mf": mf, "act": act, "nohf": act & ~hf}[grp]
+        gp = f["g"].to_numpy()
+        lev = f["lev"].to_numpy()
+        if g == "one":
+            gw = np.ones(f.height)
+        elif g == "lev":
+            gw = np.nan_to_num(gp)
+        elif g == "hi":
+            gw = (np.nan_to_num(gp) > 2 / 3).astype(np.float64)
+        elif g == "lo":
+            gw = (np.isfinite(gp) & (gp <= 1 / 3)).astype(np.float64)
+        else:  # lev5
+            gw = np.where(np.isfinite(lev) & (lev <= 5.0), np.nan_to_num(gp), 0.0)
+        a, e = _ow46_windows(b, p, j, clock)
+        keep = sel & (gw > 0) & (a < e)
+        if not keep.any():
+            continue
+        V = b.V[j][np.flatnonzero(keep)]
+        gw, a, e = gw[keep], a[keep], e[keep]
+        tot = np.asarray(V.sum(axis=1)).ravel()
+        W = (sparse.diags(np.where(tot > 0, 1.0 / np.where(tot > 0, tot, 1.0), 0.0)) @ V).tocsr()
+        mc = b.mc[j]
+        inv = np.where(np.isfinite(mc) & (mc > 0), 1.0 / np.where(mc > 0, mc, 1.0), 0.0)
+        Own = (V @ sparse.diags(inv)).tocsr()
+        Own.data = np.minimum(Own.data, 1.0)
+        Own.eliminate_zeros()
+        OW = Own.multiply(W).tocsr()
+        r0, r1 = int(a.min()), int(e.max())
+        rows = np.arange(r0, r1)
+        L = ((rows[:, None] >= a[None, :]) & (rows[:, None] < e[None, :])).astype(np.float64)
+        G = L * gw[None, :]  # (R, F) live weight
+        xb = np.asarray(X[r0:r1], dtype=np.float64)
+        ok = np.isfinite(xb)
+        x0 = np.where(ok, xb, 0.0)
+        okf = ok.astype(np.float64)
+        S = (W @ x0.T).T  # (R, F) book returns (unnormalised)
+        D = (W @ okf.T).T
+        Gn = G * (S < 0) if neg else (G * (S > 0) if pos else G)
+        num[r0:r1] += (Own.T @ (Gn * S).T).T - x0 * (OW.T @ Gn.T).T
+        den[r0:r1] += (Own.T @ (G * D).T).T - okf * (OW.T @ G.T).T
+    if not norm:
+        return np.where(den > 1e-12, num, np.nan)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(den > 1e-12, num / den, np.nan)
+
+
+def _ow46_orth(p, c: Ctx, hp: np.ndarray, w: int) -> np.ndarray:
+    """ORTH(., w): residual of z(hp) on the own w- and 5-session returns and the 2-digit SIC
+    w-session return, all through t-1 (float32)."""
+    from veyra.research import ops
+
+    univ = c.univ
+    ind = c.get(f"r2ow46_ind{w}", lambda: ops.delay(ops.ts_sum(c.ind_lr, w), 1))
+    z = ops.cs_zscore(np.where(univ, hp, np.nan).astype(np.float32), univ, clip=3.0)
+    return ops.cs_neutralize(z, [_ow46_x(p, c, w), _ow46_x(p, c, 5), ind], univ)
+
+
+def _ow46_lay(p, c: Ctx, *, grp: str = "hf", g: str = "lev", w: int = 10, clock: str = "snap",
+              neg: bool = False, orth: bool = True, form: str = "", pos: bool = False,
+              skip: int = 0, norm: bool = True, reg: str = "") -> np.ndarray:  # fmt: skip
+    """The OW46 score: ORTH(HP[grp, g, w]) (``orth`` False: z(HP) only). ``form`` "mfc": the
+    contrast ORTH(HP[HF, g, w]) - ORTH(HP[MF, 1, w]) (catalogue b), each z-scored; a name
+    with only one of the two takes that one. "xact": the HF score's cross-sectional residual
+    on the same score from ACT filers that are not hedge funds (what HF holders add).
+    ``reg`` "dn" / "up": only sessions whose equal-weighted universe log return over
+    t-w .. t-1 is negative / positive (NaN for every name on the others: no position)."""
+    from veyra.research import ops
+
+    univ = c.univ
+    kw = {"grp": grp, "g": g, "w": w, "clock": clock, "neg": neg}
+    if pos or skip or not norm:  # keys of the first batches unchanged
+        kw.update(pos=pos, skip=skip, norm=norm)
+
+    def one(**k):
+        hp = c.get(f"r2ow46_hp_{_ow1_key(k)}", lambda: _ow46_hp(p, c, **k))
+        if orth:
+            return _ow46_orth(p, c, hp, w)
+        return ops.cs_zscore(np.where(univ, hp, np.nan).astype(np.float32), univ, clip=3.0)
+
+    x = one(**kw)
+    if form == "mfc":
+        zh = ops.cs_zscore(x, univ, clip=3.0)
+        zm = ops.cs_zscore(one(**{**kw, "grp": "mf", "g": "one"}), univ, clip=3.0)
+        x = np.where(np.isfinite(zh) | np.isfinite(zm), np.nan_to_num(zh) - np.nan_to_num(zm),
+                     np.nan)  # fmt: skip
+    elif form == "xact":
+        xo = one(**{**kw, "grp": "nohf", "g": "one"})
+        x = ops.cs_neutralize(x, [xo], univ)
+    if reg:
+        lm = np.log1p(np.asarray(c.mkt, dtype=np.float64))
+        cs = np.concatenate([[0.0], np.cumsum(np.nan_to_num(lm))])
+        t = np.arange(p.T)
+        mw = np.where(t >= w, cs[t] - cs[np.maximum(t - w, 0)], np.nan)  # rows t-w .. t-1
+        on = (mw < 0) if reg == "dn" else (mw > 0)
+        x = np.where(on[:, None], x, np.nan)
+    return np.where(univ, x, np.nan).astype(np.float32)
+
+
+_N46 = "r2_ow46_press_levered_hf"
+_D46 = ("Holder pressure from levered hedge funds: 13F holders' leave-one-out book returns "
+        "weighted by Own x the percentile of LEV = ADV RAUM / 13F value, ORTH on own and "
+        "industry returns")  # fmt: skip
+
+
+def _ow46(key: str, **kw):
+    def f(p, c):
+        return c.get(f"r2ow46_{key}", lambda: _ow46_lay(p, c, **kw))
+
+    return f
+
+
+_OW46_VARIANTS = [
+    # suffix, kwargs, transform, description
+    ("", {}, "z", "; HF filers, g = LEV percentile, w = 10, SNAP, ORTH (catalogue)"),
+    ("__w5", {"w": 5}, "z", "; look-back w = 5 sessions"),
+    ("__w21", {"w": 21}, "z", "; look-back w = 21 sessions"),
+    ("__neg", {"neg": True}, "z", "; losing holders only in the numerator (variant c)"),
+    ("__raw", {"orth": False}, "z", "; z(HP) without the ORTH step"),
+    ("__roll", {"clock": "roll"}, "z", "; ROLL clock: from each filer's own 13F known date"),
+]
+
+for _suf, _kw, _tr, _desc in _OW46_VARIANTS:
+    alpha(_N46 + _suf, FAMILY, "OW46", _D46 + _desc, horizon="weeks", transform=_tr)(
+        _ow46(_ow1_key(_kw), **_kw)
+    )
+
+
+_OW46_VARIANTS_R2 = [
+    # leverage weighting (catalogue d and the LEV diagnosis) and holder groups (catalogue b),
+    # planned with the first batch
+    ("__g1", {"g": "one"}, "z", "; all HF filers, no leverage weight (variant d)"),
+    ("__hilev", {"g": "hi"}, "z", "; only HF filers in the top third of LEV"),
+    ("__lolev", {"g": "lo"}, "z", "; only HF filers in the bottom third of LEV (leverage test)"),
+    ("__lev5", {"g": "lev5"}, "z", "; LEV percentile, HF filers with LEV above 5 left out"),
+    ("__hfact", {"grp": "hfact"}, "z", "; HF filers with at most 500 positions"),
+    ("__mf", {"grp": "mf", "g": "one"}, "z", "; control: mutual-fund advisers' pressure"),
+    ("__mfc", {"form": "mfc"}, "z", "; contrast: ORTH(HP[HF, LEV]) - ORTH(HP[MF]) (variant b)"),
+    ("__act", {"grp": "act", "g": "one"}, "z", "; control: all ACT filers (old base family)"),
+    ("__nohf", {"grp": "nohf", "g": "one"}, "z", "; control: ACT filers that are not HF"),
+]
+for _suf, _kw, _tr, _desc in _OW46_VARIANTS_R2:
+    alpha(_N46 + _suf, FAMILY, "OW46", _D46 + _desc, horizon="weeks", transform=_tr)(
+        _ow46(_ow1_key(_kw), **_kw)
+    )
+
+
+_OW46_VARIANTS_R3 = [
+    # after the first two rounds: leverage weighting adds nothing (__g1 >= main, __lolev >
+    # __hilev), mutual funds and non-HF ACT filers give stronger pressure, the main's P&L is
+    # 0.81 correlated with the ACT pressure and nothing is left after it, and the losing-holder
+    # cut (__neg) is flat. Which side carries it, is the size of the HF stake the signal,
+    # does HF add anything to other holders, and is it stronger in falling markets?
+    ("__pos", {"pos": True}, "z", "; winning holders only in the numerator"),
+    ("__amt", {"norm": False}, "z", "; numerator only: pressure scaled by the HF stake"),
+    (
+        "__amtneg",
+        {"norm": False, "neg": True},
+        "z",
+        "; numerator only, losing holders only: HF stake under loss",
+    ),
+    ("__skip1", {"skip": 1}, "z", "; book returns over t-11 .. t-2 (skip the last session)"),
+    ("__xact", {"form": "xact"}, "z", "; resid on the same score from non-HF ACT filers"),
+    ("__dn", {"reg": "dn"}, "z", "; only sessions after a falling market (w-session EW return)"),
+    ("__up", {"reg": "up"}, "z", "; only sessions after a rising market"),
+    (
+        "__act_dn",
+        {"grp": "act", "g": "one", "reg": "dn"},
+        "z",
+        "; control: ACT pressure, only sessions after a falling market",
+    ),
+]
+for _suf, _kw, _tr, _desc in _OW46_VARIANTS_R3:
+    alpha(_N46 + _suf, FAMILY, "OW46", _D46 + _desc, horizon="weeks", transform=_tr)(
+        _ow46(_ow1_key(_kw), **_kw)
+    )
+
+
+_OW46_VARIANTS_R4 = [
+    # the winning-holder side carries the HF score (__pos 1.19 at h0, __neg 0.14): is that
+    # asymmetry special to hedge funds or general to all active holders?
+    ("__g1_pos", {"g": "one", "pos": True}, "z", "; all HF filers, winning holders only"),
+    (
+        "__act_pos",
+        {"grp": "act", "g": "one", "pos": True},
+        "z",
+        "; control: ACT filers, winning holders only",
+    ),
+    (
+        "__act_neg",
+        {"grp": "act", "g": "one", "neg": True},
+        "z",
+        "; control: ACT filers, losing holders only",
+    ),
+]
+for _suf, _kw, _tr, _desc in _OW46_VARIANTS_R4:
+    alpha(_N46 + _suf, FAMILY, "OW46", _D46 + _desc, horizon="weeks", transform=_tr)(
+        _ow46(_ow1_key(_kw), **_kw)
+    )
+
+
+_OW46_VARIANTS_R5 = [
+    # plateau of the winning-HF-holder score (__g1_pos) across the look-back and the clock
+    ("__g1_pos_w5", {"g": "one", "pos": True, "w": 5}, "z", "; __g1_pos, w = 5"),
+    ("__g1_pos_w21", {"g": "one", "pos": True, "w": 21}, "z", "; __g1_pos, w = 21"),
+    ("__g1_pos_roll", {"g": "one", "pos": True, "clock": "roll"}, "z", "; __g1_pos, ROLL clock"),
+]
+for _suf, _kw, _tr, _desc in _OW46_VARIANTS_R5:
+    alpha(_N46 + _suf, FAMILY, "OW46", _D46 + _desc, horizon="weeks", transform=_tr)(
+        _ow46(_ow1_key(_kw), **_kw)
+    )
