@@ -250,3 +250,52 @@ def test_check_alpha_holds_only_round_2_to_the_1530_rule():
     out = leak.check_alpha(new, T=200, N=10, lookback=False)
     assert len(out) == 1 and out[0].startswith("same_day:")
     assert leak.check_alpha(old, T=200, N=10, lookback=False, same_day=True)
+
+
+# --------------------------------------------------------------------------- look-back cap
+
+
+def test_low_turnover_names_keep_weight_four_years_back():
+    """``synthetic(low_turnover=True)``: every other name trades 0.05% of its market cap a
+    day, so a turnover-decayed weight keeps about 60% after 1,008 sessions (at 2% a day it
+    keeps about 1e-9, and a window past the cap went unseen). Default data unchanged."""
+    p, _, fd = leak.synthetic(T=50, N=6, seed=2)
+    np.testing.assert_allclose(fd["mcap"], p.dv * 50.0)
+    p2, _, fd2 = leak.synthetic(T=50, N=6, seed=2, low_turnover=True)
+    to = (p2.dv / fd2["mcap"])[0]
+    np.testing.assert_allclose(to[0::2], 0.02)
+    np.testing.assert_allclose(to[1::2], leak.LOW_TURNOVER)
+    assert (1 - leak.LOW_TURNOVER) ** 1008 > 0.5 and 0.98**1008 < 1e-8
+
+
+@pytest.fixture(scope="module")
+def long_data():
+    return {lt: leak.synthetic(T=1300, N=12, seed=1, low_turnover=lt) for lt in (False, True)}
+
+
+def test_a_turnover_decayed_window_past_the_cap_fails_on_low_turnover_data(long_data):
+    """P2 ``vshape_overhang`` with its old 1,260-session window: on the 2%-a-day data the
+    lots past the cap carry no weight and it passed; on the low-turnover data it fails. The
+    935-session window of the grid passes on both."""
+    from veyra.research.alphas.dx import px_price
+
+    def p2(w):
+        return lambda p, c: px_price.vshape_overhang(p, c, w)
+
+    for lt, (p, snap, fd) in long_data.items():
+        with np.errstate(all="ignore"):
+            leak.assert_lookback_cap(p2(935), p, snap, fd, cuts=[100])
+            if lt:
+                with pytest.raises(AssertionError, match="changed"):
+                    leak.assert_lookback_cap(p2(1260), p, snap, fd, cuts=[100])
+            else:
+                leak.assert_lookback_cap(p2(1260), p, snap, fd, cuts=[100])
+    assert px_price.P2_GRID == {"w252": 252, "w630": 630, "w935": 935}
+
+
+def test_check_alpha_looks_back_on_low_turnover_data():
+    from veyra.research.alphas.dx import px_price
+
+    out = leak.check_alpha(lambda p, c: px_price.vshape_overhang(p, c, 1260), same_day=False,
+                           future=False, T_long=1300, N_long=8)  # fmt: skip
+    assert len(out) == 1 and out[0].startswith("lookback:")

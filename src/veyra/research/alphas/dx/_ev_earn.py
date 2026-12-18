@@ -22,6 +22,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research.alphas.dx import _ev_common as E
+from veyra.research.panel import LOOKBACK_SESSIONS
 
 BZ_PATH = config.DATA_DIR / "clean" / "benzinga" / "earnings.parquet"
 FUND_PATH = config.DATA_DIR / "clean" / "sec" / "fundamentals.parquet"
@@ -117,9 +118,10 @@ def gaap_match(e: pl.DataFrame) -> pl.DataFrame:
 
 def nongaap_events(p) -> pl.DataFrame:
     """EA13 per release: gap = (street EPS - GAAP EPS) / close before the release, known at
-    the later of the release session and the GAAP figure's ``avail`` session. Mismatched
-    share bases (street and GAAP of opposite magnitude by > 5x with both above 5 cents) are
-    dropped."""
+    the later of the release session and the GAAP figure's ``avail`` session (``row``);
+    ``first`` is the earliest row it reads (the earlier of the close before the release and
+    the GAAP figure's ``avail`` session). Mismatched share bases (street and GAAP of opposite
+    magnitude by > 5x with both above 5 cents) are dropped."""
     e = gaap_match(bz().drop_nulls("actual_eps_raw"))
     r_rel = E.rows(p, e["known_best"].to_numpy())
     r_av = E.rows(p, e["gaap_avail"].to_numpy())
@@ -135,23 +137,41 @@ def nongaap_events(p) -> pl.DataFrame:
             & (np.sign(st) == np.sign(ga))  # fmt: skip
         gap = np.clip((st - ga) / prev, -0.1, 0.1)
     return pl.DataFrame(
-        {"col": c, "row": np.maximum(r_rel, r_av), "gap": gap, "date": e["date"].to_numpy()}
+        {
+            "col": c,
+            "row": np.maximum(r_rel, r_av),
+            "gap": gap,
+            "date": e["date"].to_numpy(),
+            "first": np.minimum(r_rel - 1, r_av),
+        }
     ).filter(  # fmt: skip
         pl.Series(~bad & np.isfinite(gap)) & (pl.col("row") < p.T)
     )
 
 
-def nongaap_panel(p, q: int) -> np.ndarray:
+def nongaap_panel(p, q: int, hold: int = 126) -> np.ndarray:
     """(T, N) NaN except at each release's known row: the mean gap over the security's last
     ``q`` releases (at least max(1, q // 2) of them) known by then. Releases are ordered by
     the row they are known on (the later of the release and its GAAP figure), then by
     release date: an earlier release whose GAAP figure came late enters only the means from
-    its own row on."""
+    its own row on.
+
+    Look-back cap (decision 12), by date: the mean placed on row r is held up to ``hold``
+    sessions (``ev_earn``: until the next release, at most 126), so only releases whose
+    oldest input (``first``) is at most ``LOOKBACK_SESSIONS - (hold - 1)`` sessions before r
+    enter it; a gap in a name's releases never reaches further back. Two releases known on
+    the same row: the later release's mean (which includes both) is the one placed."""
     ev = nongaap_events(p).sort("col", "row", "date")
-    ev = ev.with_columns(
-        pl.col("gap").rolling_mean(q, min_samples=max(1, q // 2)).over("col").alias("m")
-    )
-    ev = ev.drop_nulls("m").sort("row")
+    lo = pl.col("row") - (LOOKBACK_SESSIONS - (hold - 1))
+    gaps, oks = [], []
+    for k in range(q):  # the k-th release before (0: this one), within the cap
+        g = pl.col("gap").shift(k).over("col")
+        ok = g.is_not_null() & (pl.col("first").shift(k).over("col") >= lo)
+        gaps.append(pl.when(ok).then(g).otherwise(0.0))
+        oks.append(ok.cast(pl.Int64))
+    n = pl.sum_horizontal(oks)
+    ev = ev.with_columns(pl.when(n >= max(1, q // 2)).then(pl.sum_horizontal(gaps) / n).alias("m"))
+    ev = ev.drop_nulls("m").sort("row", maintain_order=True)
     return E.scatter_nan(p, ev["row"].to_numpy(), ev["col"].to_numpy(), ev["m"].to_numpy())
 
 

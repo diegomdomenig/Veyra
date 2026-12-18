@@ -12,7 +12,11 @@ sections P and V).
   price = that session's VWAP (total-return adjusted). Gain overhang = sum w (P - R)/P over
   lots with R <= P, loss overhang the same over R > P (negative). Score = gain - 0.2 x loss
   (both large gains and large losses predict higher returns). Computed every 5 sessions and
-  carried forward. Grid: window in {252, 630, 1260} sessions (1, 2.5, 5 years).
+  carried forward. Grid: window in {252, 630, 935} sessions (1, 2.5 and 3.7 years). The
+  paper's 5-year window (the old w1260 cell) does not fit the 4-year look-back cap (decision
+  12): a score carried 4 sessions reads its window, and the turnover of the window's first
+  lot reads a market cap carried up to 70 sessions, so the window is at most
+  1,008 - 4 - 70 + 1 = 935 sessions.
 """
 
 from __future__ import annotations
@@ -58,7 +62,9 @@ U.grid("left_tail_mom", "V1",
 
 # --------------------------------------------------------------------------- P2
 
-P2_GRID = {"w252": 252, "w630": 630, "w1260": 1260}
+# at most 935: the window, the 4-session carry and the 70-session market-cap fill fit in the
+# 1,008 sessions of decision 12 (was w1260)
+P2_GRID = {"w252": 252, "w630": 630, "w935": 935}
 P2_LOSS_WEIGHT = 0.2
 P2_EVERY = 5
 

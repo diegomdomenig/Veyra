@@ -471,8 +471,19 @@ def _r4(p, c, n):
         rows = rows[np.isin(dates[rows], sd)]
         y = c.rel_lr
         out = np.full((p.T, p.N), np.nan)
-        for k in range(n, rows.size + 1):  # rows.size: after the last statement
-            use = rows[k - n : k]
+        # row t uses the last n statements known at t (on rows before t) and within
+        # LOOKBACK_SESSIONS of t (decision 12: FOMC spacing is irregular, so a count alone can
+        # reach past the cap). The set changes only when a statement becomes known (row r + 1)
+        # or leaves the window (row r + LOOKBACK_SESSIONS + 1): one fit per segment between
+        # those rows
+        cps = np.unique(np.r_[rows + 1, rows + LOOKBACK_SESSIONS + 1])
+        cps = cps[(cps >= rows[n - 1] + 1) & (cps < p.T)] if rows.size >= n else cps[:0]
+        for i, t in enumerate(cps):
+            known = rows[rows < t][-n:]
+            use = known[known >= t - LOOKBACK_SESSIONS]
+            end = cps[i + 1] if i + 1 < cps.size else p.T
+            if use.size == 0:
+                continue
             x = tlt[use]
             Y = y[use]
             ok = np.isfinite(Y) & np.isfinite(x)[:, None]
@@ -482,19 +493,19 @@ def _r4(p, c, n):
                 yc = Y - np.nanmean(np.where(ok, Y, np.nan), axis=0)
                 b = np.nansum(xc * yc, axis=0) / np.nansum(xc * xc, axis=0)
                 b = np.where(ok.sum(axis=0) >= n // 2, b, np.nan)
-            nxt = rows[k] if k < rows.size else p.T
-            # betas from statements before rows[k-1]+1 apply from the session after the last
-            out[rows[k - 1] + 1 : nxt + 1] = b
+            # held from the session after the latest statement to the next statement day
+            # (inclusive) or the next row a statement leaves the window
+            out[t:end] = b
         return -out
 
-    return c.get(f"fl_r4_{n}", lambda: D.cached(p, f"r4_v2_{n}", f))
+    return c.get(f"fl_r4_{n}", lambda: D.cached(p, f"r4_v3_{n}", f))
 
 
 GRIDS["mp_exposure_premium"] = D.grid(
     "mp_exposure_premium", "R4",
     lambda n: "Monetary-policy exposure: minus the beta of the SIC2-relative return on the TLT "
-    f"return over the last {n} FOMC statement days",
-    _r4, (16, 32, 64), 32, "n", horizon="1-3m")  # fmt: skip
+    f"return over the last {n} FOMC statement days within 4 years (1,008 sessions)",
+    _r4, (8, 16, 31), 31, "n", horizon="1-3m")  # fmt: skip
 
 
 # --------------------------------------------------------------------------- R10

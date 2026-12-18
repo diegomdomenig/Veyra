@@ -55,7 +55,7 @@ E.register(
 
 
 def _an4(p, c, age):
-    tp = E.cached(p, f"an4_tp_a{age}_v3", lambda: N.target_panels(p, p.split, int(age)))
+    tp = E.cached(p, f"an4_tp_a{age}_v4", lambda: N.target_panels(p, p.split, int(age)))
     s, n = tp[0], tp[1]
     px = p.close.astype(np.float64) * N.split_cum(p.split)  # same units as the targets
     with np.errstate(invalid="ignore", divide="ignore"):

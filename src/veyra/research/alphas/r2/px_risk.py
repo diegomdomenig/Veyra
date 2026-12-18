@@ -58,10 +58,12 @@ def _ind_loo(p, c: Ctx) -> np.ndarray:
     return c.get("r2pr_ind_loo", f)
 
 
-def resid(p, c: Ctx) -> np.ndarray:
+def resid(p, c: Ctx, fit: int = 252) -> np.ndarray:
     """Out-of-sample residual return e_s = r_s - b m_s - c (I_s - m_s), with (b, c) from a
-    no-intercept OLS over the 252 sessions ending at s-1 (at least 120 observations). Row s
-    uses rows <= s only."""
+    no-intercept OLS over the ``fit`` sessions ending at s-1 (default 252, at least 120
+    observations; a shorter fit needs the same share, 120 / 252 of it). Row s uses rows <= s
+    only."""
+    min_n = 120 if fit == 252 else int(np.ceil(fit * 120 / 252))
 
     def f():
         r, ind, m = _r(p, c), _ind_loo(p, c), c.mkt
@@ -76,23 +78,23 @@ def resid(p, c: Ctx) -> np.ndarray:
             b_ = np.asarray(ind[:, sl], dtype=np.float64) - a
             ok = np.isfinite(y) & np.isfinite(b_)
             yv, av, bv = (np.where(ok, v, 0.0) for v in (y, a, b_))
-            n = ops._rolling_sum(ok.astype(np.float64), 252)
-            saa = ops._rolling_sum(av * av, 252)
-            sbb = ops._rolling_sum(bv * bv, 252)
-            sab = ops._rolling_sum(av * bv, 252)
-            say = ops._rolling_sum(av * yv, 252)
-            sby = ops._rolling_sum(bv * yv, 252)
+            n = ops._rolling_sum(ok.astype(np.float64), fit)
+            saa = ops._rolling_sum(av * av, fit)
+            sbb = ops._rolling_sum(bv * bv, fit)
+            sab = ops._rolling_sum(av * bv, fit)
+            say = ops._rolling_sum(av * yv, fit)
+            sby = ops._rolling_sum(bv * yv, fit)
             det = saa * sbb - sab * sab
             with np.errstate(invalid="ignore", divide="ignore"):
                 cb = (sbb * say - sab * sby) / det
                 cc = (saa * sby - sab * say) / det
-            bad = (n < 120) | ~np.isfinite(cb) | ~np.isfinite(cc)
+            bad = (n < min_n) | ~np.isfinite(cb) | ~np.isfinite(cc)
             cb[bad], cc[bad] = np.nan, np.nan
             cb, cc = ops.delay(cb, 1), ops.delay(cc, 1)  # fitted through s-1
             out[:, sl] = y - cb * a - cc * b_
         return out
 
-    return c.get("r2pr_e", f)
+    return c.get("r2pr_e" if fit == 252 else f"r2pr_e_f{fit}", f)
 
 
 def _mp(w: int) -> int:
@@ -603,6 +605,14 @@ def pr2_xsty_k90(p, c):
 # trading calendar), not to the date of t.
 
 _PR17_MIN_E = 182  # valid residuals over the past 260 sessions needed to score a name
+# Look-back cap (decision 12). An event at session s reads back to s - 315 (the 63-session
+# residual volatility through s-1, each residual from a 252-session fit). Events of quarter
+# lags up to 8 (731 calendar days, about 505 sessions) fit in 1,008 sessions; the year-3 lag
+# (q = 12: up to 1,095 calendar days, about 756 sessions) does not, so events matched at
+# lags of _PR17_FAR_Q quarters or more are found on residuals of a _PR17_FAR_FIT-session fit
+# (reaching s - 189): 756 + 189 = 945 sessions.
+_PR17_FAR_Q = 12
+_PR17_FAR_FIT = 126
 
 
 def _pr17_med_at(dv: np.ndarray, rows: np.ndarray, cols: np.ndarray, w: int = 63) -> np.ndarray:
@@ -622,19 +632,26 @@ def _pr17_med_at(dv: np.ndarray, rows: np.ndarray, cols: np.ndarray, w: int = 63
     return out
 
 
-def _pr17_events(p, c: Ctx, kind: str = "pv") -> np.ndarray:
+def _pr17_iv63(p, c: Ctx, fit: int = 252) -> np.ndarray:
+    """iv_63 of the residuals of a ``fit``-session fit (``_pr2_iv63`` for 252)."""
+    if fit == 252:
+        return _pr2_iv63(p, c)
+    return c.get(f"r2pr17_iv63_f{fit}", lambda: ops.ts_std(resid(p, c, fit), 63, _mp(63)))
+
+
+def _pr17_events(p, c: Ctx, kind: str = "pv", fit: int = 252) -> np.ndarray:
     """Event days (bool, row s from rows <= s). ``pv``: |e_s| > 3 iv_63 (ending at s-1) and
     dv_s > 2 x the median dv over s-63 ... s-1. ``vol``: dv_s > 3 x that median, no price
-    condition. ``any``: either."""
+    condition. ``any``: either. ``fit``: the residuals' estimation window (``pv`` only)."""
 
     def f():
         if kind == "any":
-            return _pr17_events(p, c, "pv") | _pr17_events(p, c, "vol")
-        e = resid(p, c)
+            return _pr17_events(p, c, "pv", fit) | _pr17_events(p, c, "vol")
         dv = np.asarray(p.dv, dtype=np.float64)
         dv = np.where(dv > 0, dv, np.nan)
         if kind == "pv":
-            sd = ops.delay(_pr2_iv63(p, c), 1)
+            e = resid(p, c, fit)
+            sd = ops.delay(_pr17_iv63(p, c, fit), 1)
             with np.errstate(invalid="ignore"):
                 cand, mult = np.abs(e) > 3.0 * sd, 2.0
         else:  # pre-filter dv > mean: exact unless the median is below a third of the mean
@@ -649,7 +666,8 @@ def _pr17_events(p, c: Ctx, kind: str = "pv") -> np.ndarray:
         ev[rows[ok], cols[ok]] = True
         return ev
 
-    return c.get(f"r2pr17_ev_{kind}", f)
+    return c.get(f"r2pr17_ev_{kind}" if fit == 252 or kind == "vol" else
+                 f"r2pr17_ev_{kind}_f{fit}", f)  # fmt: skip
 
 
 def _pr17_days(p) -> tuple[np.ndarray, np.ndarray, int]:
@@ -677,29 +695,38 @@ def _pr17_match(p, c: Ctx, kind: str = "pv", a: int = -9, b: int = 3,
     """For each row t and quarter q: did an event of ``kind`` fall on a calendar day x with
     a <= d' - (x + 91 q) <= b, d' the date of session t+1? Returns (h, s, n): h the share
     of quarters matched; with ``val`` ("e" signed residual, "z" |e| / iv_63) also the sum of
-    that value and the count over the matched events of all quarters."""
-    ev = _pr17_events(p, c, kind)
-    _, nxt, D = _pr17_days(p)
-    C = c.get(f"r2pr17_cum_{kind}", lambda: _pr17_cum(p, ev))
-    V = None
-    if val is not None:
+    that value and the count over the matched events of all quarters. Lags of
+    ``_PR17_FAR_Q`` quarters or more match events found on a ``_PR17_FAR_FIT``-session
+    residual fit (the look-back cap)."""
+
+    def sums(fit: int):
+        ev = _pr17_events(p, c, kind, fit)
+        tag = "" if fit == 252 else f"_f{fit}"
+        C = c.get(f"r2pr17_cum_{kind}{tag}", lambda: _pr17_cum(p, ev))
+        if val is None:
+            return ev, C, None
 
         def fv():
+            e = resid(p, c, fit)
             if val == "e":
-                x = resid(p, c)
+                x = e
             else:
                 with np.errstate(invalid="ignore", divide="ignore"):
-                    x = np.abs(resid(p, c)) / ops.delay(_pr2_iv63(p, c), 1)
+                    x = np.abs(e) / ops.delay(_pr17_iv63(p, c, fit), 1)
             # double precision: a whole-history running sum, differenced over windows of
             # two weeks (in float32 it lost about 1e-5 of the window's value)
             return _pr17_cum(p, np.where(ev, np.nan_to_num(x), 0.0).astype(np.float64),
                              np.float64)  # fmt: skip
 
-        V = c.get(f"r2pr17_cumv_{kind}_{val}", fv)
-    h = np.zeros(ev.shape, dtype=np.float64)
-    s = np.zeros(ev.shape, dtype=np.float64) if V is not None else None
-    n = np.zeros(ev.shape, dtype=np.float64) if V is not None else None
+        return ev, C, c.get(f"r2pr17_cumv_{kind}_{val}{tag}", fv)
+
+    _, nxt, D = _pr17_days(p)
+    shape = (p.T, p.N)
+    h = np.zeros(shape, dtype=np.float64)
+    s = np.zeros(shape, dtype=np.float64) if val is not None else None
+    n = np.zeros(shape, dtype=np.float64) if val is not None else None
     for q in qs:
+        _, C, V = sums(_PR17_FAR_FIT if q >= _PR17_FAR_Q else 252)
         lo = np.clip(nxt - 91 * q - b, 0, D)
         hi = np.clip(nxt - 91 * q - a + 1, 0, D)
         cnt = C[hi] - C[lo]
@@ -841,7 +868,11 @@ def pr17_annual_q4(p, c):
     return _pr17_annual(p, c, qs=(4,), thr=1.0)
 
 
-@_pr17("__annual_q12", "Any event 364, 728 or 1,092 days back (window -9..+3)")
+@_pr17(
+    "__annual_q12",
+    "Any event 364, 728 or 1,092 days back (window -9..+3); the 1,092-day "
+    "events found on a 126-session residual fit (the 4-year cap)",
+)
 def pr17_annual_q12(p, c):
     return _pr17_annual(p, c, qs=(4, 8, 12), thr=1 / 3 - 1e-9)
 
@@ -893,7 +924,11 @@ def _pr17_ann(p, c: Ctx, qs=(4, 8, 12), a: int = -14, b: int = 3, kind: str = "p
     return _pr17_score(p, c, np.where(h > 0, 1.0, 0.0))
 
 
-@_pr17("__annual_q12_w14", "Any event 364, 728 or 1,092 days back, window -14..+3")
+@_pr17(
+    "__annual_q12_w14",
+    "Any event 364, 728 or 1,092 days back, window -14..+3; the "
+    "1,092-day events found on a 126-session residual fit (the 4-year cap)",
+)
 def pr17_annual_q12_w14(p, c):
     return _pr17_ann(p, c)
 

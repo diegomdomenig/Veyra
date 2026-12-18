@@ -181,13 +181,23 @@ def deal_filings_panel(p) -> np.ndarray:
 # --------------------------------------------------------------------------- AN2-AN4
 
 
+def publication_rows(p, ts_ny: np.ndarray) -> np.ndarray:
+    """Row of the session an article was published in: the last session on or before its
+    New York publication date (a weekend or holiday article belongs to the session before,
+    whose prices it was written against); -1 before the panel. Unlike its known row
+    (``analyst_rows``), an article after the cutoff stays on its own day."""
+    day = np.asarray(ts_ny).astype("datetime64[m]").astype("datetime64[D]")
+    return np.searchsorted(p.dates.astype("datetime64[D]"), day, side="right") - 1
+
+
 def _analyst(p) -> pl.DataFrame:
-    """Parsed analyst headlines on the grid: r (known row, ``analyst_rows``), c, broker,
-    action, pt_old, pt_new."""
+    """Parsed analyst headlines on the grid: r (known row, ``analyst_rows``), r_pub
+    (publication session, ``publication_rows``), c, broker, action, pt_old, pt_new."""
     a = analyst_articles(p)
     r = analyst_rows(p, a)
     c = E.cols(p, a["security_id"].to_list())
-    return a.with_columns(pl.Series("r", r), pl.Series("c", c),
+    pub = publication_rows(p, a["ny"].to_numpy())
+    return a.with_columns(pl.Series("r", r), pl.Series("r_pub", pub), pl.Series("c", c),
                           pl.col("broker").fill_null("")).filter(
         (pl.col("r") < p.T) & (pl.col("c") >= 0))  # fmt: skip
 
@@ -231,8 +241,10 @@ def split_cum(split: np.ndarray) -> np.ndarray:
 
 def target_panels(p, split: np.ndarray, max_age: int) -> np.ndarray:
     """AN4 stack (T, N): [sum over brokers of their latest price target (at most ``max_age``
-    sessions old) in split-adjusted units (target x cumulative split factor at its row,
-    ``split_cum``), number of such brokers]."""
+    sessions old) in split-adjusted units (target x cumulative split factor at the session
+    it was published in, ``split_cum`` at ``r_pub``), number of such brokers]. The factor is
+    the publication session's, not the known row's: a target published after the cutoff on
+    the session before a split's ex-date is known on the ex-date but in pre-split units."""
     a = _analyst(p).filter(
         pl.col("pt_new").is_finite() & (pl.col("pt_new") > 0) & (pl.col("broker") != "")
     )
@@ -240,7 +252,8 @@ def target_panels(p, split: np.ndarray, max_age: int) -> np.ndarray:
     a = a.with_columns(pl.col("r").shift(-1).over("c", "broker").alias("nxt"))
     r = a["r"].to_numpy()
     c = a["c"].to_numpy()
-    v = a["pt_new"].to_numpy() * split_cum(split)[r, c]
+    pub = np.clip(np.minimum(a["r_pub"].to_numpy(), r), 0, None)
+    v = a["pt_new"].to_numpy() * split_cum(split)[pub, c]
     end = np.minimum(r + max_age, a["nxt"].fill_null(10**9).to_numpy())
     s = np.zeros((p.T + 1, p.N))
     n = np.zeros((p.T + 1, p.N))

@@ -86,7 +86,8 @@ def bac_smax(p, c, w: int) -> np.ndarray:
 
 U.grid("bac_smax", "V6",
        "Minus the correlation of 3-session returns with the market's over W sessions "
-       "(betting against correlation)", bac_smax, V6_GRID, "w1000", horizon="1-3m",
+       "(betting against correlation; W at most 1,000, the 4-year cap: the base dx_bac_smax "
+       "is W = 1,000, was 1,260)", bac_smax, V6_GRID, "w1000", horizon="1-3m",
        param="W")  # fmt: skip
 
 # --------------------------------------------------------------------------- V7

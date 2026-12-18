@@ -25,6 +25,7 @@ import polars as pl
 
 from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
+from veyra.research.panel import LOOKBACK_SESSIONS
 
 CUTS = ("neg", "fastconc", "liqbook", "all")
 
@@ -673,18 +674,28 @@ def filer_quarter_returns(p, rel_lr: np.ndarray) -> pl.DataFrame:
 def skill_weighted(p, rel_lr: np.ndarray, L: int) -> pl.DataFrame:
     """(security_id, period, score): holdings-weighted mean of the holders' shrunk skill
     (sum of their last <= L realised quarterly returns over (n + 4), at least 4 quarters),
-    using only returns realised by the period's snapshot (the quarter before ends there)."""
+    using only returns realised by the period's snapshot (the quarter before ends there).
+
+    Look-back cap (decision 12): the score of a period is used up to the last row of its
+    window (``b.windows``), so only quarters whose holdings snapshot (the first row a quarter's
+    return reads) lies within ``LOOKBACK_SESSIONS`` of that row count, by date: a filer with
+    gaps in its filings never reaches further back than its last L quarters would."""
     from veyra.research.alphas.rx import _own_build as b
 
     fr = filer_quarter_returns(p, rel_lr)
     pos, fil = b.load()
     periods = sorted(pos["period"].unique().to_list())
-    w = {q: r0 for q, r0, _ in b.windows(p, periods)}
+    win = {q: (r0, r1) for q, r0, r1 in b.windows(p, periods)}
+    first = pl.DataFrame({"period": list(win), "r_start": [v[0] for v in win.values()]},
+                         schema={"period": fr.schema["period"], "r_start": pl.Int64})  # fmt: skip
+    fr = fr.join(first, on="period", how="inner")
     out = []
     for q in periods:
-        if q not in w:
+        if q not in win:
             continue
-        h = fr.filter(pl.col("r_end") <= w[q]).sort("period")
+        r0, r1 = win[q]
+        h = fr.filter((pl.col("r_end") <= r0)
+                      & (pl.col("r_start") >= r1 - 1 - LOOKBACK_SESSIONS)).sort("period")  # fmt: skip
         h = h.group_by("filer_cik").agg(pl.col("ret").tail(L).sum().alias("s"),
                                         pl.col("ret").tail(L).len().alias("n"))  # fmt: skip
         sk = h.filter(pl.col("n") >= 4).select(

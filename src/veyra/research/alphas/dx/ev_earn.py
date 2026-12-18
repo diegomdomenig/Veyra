@@ -17,15 +17,16 @@ EA13_HOLD = 126  # a release's value is held until the next one (or 126 sessions
 
 
 def _ea13(p, c, q):
-    v = E.cached(p, f"ea13_gap_q{q}_v1", lambda: R.nongaap_panel(p, int(q)))
+    v = E.cached(p, f"ea13_gap_q{q}_v2", lambda: R.nongaap_panel(p, int(q), EA13_HOLD))
     return E.bars(p, -E.hold(v, EA13_HOLD))
 
 
 E.register(
     "EA13", "nongaap_gap",
     "Minus the street-minus-GAAP EPS gap (Benzinga actual vs SEC quarterly EPS, over the "
-    "close before the release), mean of the last q releases, known at the later of the "
-    "release and the 10-Q/10-K; held to the next release (max 126 sessions)",
+    "close before the release), mean of the last q releases (those within 4 years, 1,008 "
+    "sessions, of the score), known at the later of the release and the 10-Q/10-K; held to "
+    "the next release (max 126 sessions)",
     "q", (2, 4, 8), 4, _ea13, horizon="3m",
 )  # fmt: skip
 
@@ -40,7 +41,8 @@ def _ea4(p, c, w):
 E.register(
     "EA4", "ea_seasonality",
     "Earnings seasonality (EA4 + C6): mean percentile rank of the coming fiscal quarter's net "
-    "income among the last 20 known quarters, minus 0.5, from w sessions before the expected "
+    "income among the 16 fiscal quarters before it known by then (at least 10; the 4-year "
+    "cap, was the last 20 known), minus 0.5, from w sessions before the expected "
     "announcement (last year's same-quarter release + 364 days) to 2 after",
     "w", (5, 10, 20), 10, _ea4, horizon="2w",
 )  # fmt: skip

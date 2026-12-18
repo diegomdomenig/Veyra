@@ -44,16 +44,23 @@ def mom_ind_1m(p, c):
     return ops.ts_sum(c.ind_lr, 21, 17)
 
 
+# years back of ``seasonality_4y``: year k reads back to 252 k - 1 sessions, so k <= 4 (the
+# 4-year cap of decision 12). It was ``seasonality``, years 2-10.
+SEASON_YEARS = range(2, 5)
+
+
 @alpha(
-    "seasonality", "C", "C9",
-    "Mean return of the coming 21 sessions in years 2-10 ago (same calendar window)",
+    "seasonality_4y", "C", "C9",
+    "Mean return of the coming 21 sessions in years 2-4 ago (same calendar window; at least "
+    "two of the three years). Renamed from `seasonality` (years two to ten) for the 4-year "
+    "cap of decision 12",
     horizon="1m",
 )  # fmt: skip
 def seasonality(p, c):
     r21 = ops.ts_sum(c.lr, 21, 17)
     acc = np.zeros(r21.shape)
     n = np.zeros(r21.shape)
-    for k in range(2, 11):
+    for k in SEASON_YEARS:
         lag = 252 * k - 21  # row t+21-252k ends the window that started at t+1-252k
         x = ops.delay(r21, lag)
         ok = np.isfinite(x)
