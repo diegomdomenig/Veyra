@@ -107,6 +107,8 @@ EXEMPT: dict[tuple[str, str], str] = {
 TRUNCATED: dict[str, str] = {
     "r2_fl18_accountability_cluster": "decay kernels cut at min(4 half-lives, 504) sessions",
     "r2_fl34_nt_late_filing_drift": "decay kernels cut at min(5 half-lives, 504) sessions",
+    "r2_fl73_surprisal_warning_score": "decay kernels cut at 1,003 sessions (952 for 5.02 "
+    "bursts), so dedup and burst windows stay within 1,008",
 }
 # real excesses fixed on another branch of the 2026-12-17 round (agent H3 owns these
 # modules): {base: why}. Strict: the test fails once one is fixed.

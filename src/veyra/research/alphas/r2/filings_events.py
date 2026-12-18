@@ -2424,3 +2424,609 @@ def fl49_shelf252_u(p, c):
       "dollar-volume rank through t-1; others neutral)", gated=True)  # fmt: skip
 def fl49_shelf252_small(p, c):
     return ops.gate(_fl49_shelf(p, c, 252), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+# =========================================================================== FL73
+# FL73 ``surprisal_warning_score``: warning filings arrive one at a time and each is shrugged
+# off; their accumulation is the signal, and a rare warning counts for more than a common one.
+# Report: docs/alpha_research/reports/filings_events/FL73.md.
+#
+# Data (read only up to min(panel end, 2023-12-31), from the panel's first session):
+# - events.parquet, original filings only: 8-K items 4.02, 4.01, 2.04, 2.06, 3.01, 5.04, 5.05;
+#   NT 10-K / NT 10-Q (``late_filing``); 10-Q/A (``periodic_amendment``);
+# - filings.parquet, original 8-Ks (CIK -> security via ``veyra.sec.insider.with_security``):
+#   late 8-Ks (FL24's event: business days from ``report`` to ``filed`` > 4, with an item in
+#   sections 1-5 other than 5.07), standalone 5.02 filings (FL1: item set holds 5.02 and is a
+#   subset of {5.02, 7.01, 8.01, 9.01}), and the 2.02 and 5.07 days for FL1's EA / AM filters.
+# The one table-built input is the ``ctx.get`` key ``r2fl73_ev`` (float32, (T, N)): per
+# security and ``known`` row a bit code of the kinds known that session (``_FL73_BIT``).
+#
+# Construction (catalogue; e = an event, t0 = its ``known`` row, member on t0):
+# - each kind deduplicated within 5 sessions (the first counts); a 5.02 burst (``b502``) is the
+#   first session on which a firm has two or more FL1 events in the last 42 sessions, an FL1
+#   event being a standalone 5.02 that is not EA (no 2.02 8-K on rows t0-1 .. t0) and not AM (no
+#   5.07 on rows t0-5 .. t0): backward-only versions of the catalogue's +-1 / +-5 windows.
+# - rarity p_k(t) = share of member firm-years with at least one event of kind k, over four
+#   firm-"years" of L_k rows on rows t-4 L_k .. t-1 (re-estimated every session; the
+#   catalogue's January re-estimate on all earlier years would read past the 4-year cap of
+#   decision 12, which also rules out expanding windows); p_k = (n_k + 0.5) / (n + 1).
+#   w_k(t) = -ln p_k(t), applied at t to every live event of kind k.
+# - score(t) = -sum_k w_k(t) sum_e 0.5^((t - t0)/h) for t >= t0 (traded from the close of t0),
+#   kernel cut after C_k rows (rows t-C_k+1 .. t). Names with no live event 0; a session with
+#   no live event anywhere NaN for every name.
+# Look-back (decision 12): an event day on row u reads rows back to u - pre_k (pre 5 for the
+# 5-session dedup; 56 for a burst: 42-row count, burst start, FL1 dedup and AM window). So
+# C_k = 1,008 - pre_k (1,003; 952 for bursts) and L_k = (1,008 - pre_k) // 4 (250; 238):
+# every read stays within rows t-1008 .. t.
+
+_FL73 = "r2_fl73_surprisal_warning_score"
+_FL73_BIT = {
+    "nt": 0, "402": 1, "401": 2, "204": 3, "206": 4, "301": 5, "504": 6, "505": 7, "qa": 8,
+    "late8k": 9, "s502": 10, "202": 11, "507": 12,
+}  # fmt: skip
+_FL73_CLASSIC = ("nt", "402", "401", "204", "206", "301", "504", "505", "qa")
+_FL73_FULL = (*_FL73_CLASSIC, "late8k", "b502")
+_FL73_8K = {
+    "8k_4.02": "402", "8k_4.01": "401", "8k_2.04": "204", "8k_2.06": "206", "8k_3.01": "301",
+    "8k_5.04": "504", "8k_5.05": "505",
+}  # fmt: skip
+_FL73_CUT, _FL73_BW = 1008, 42
+_FL73_PRE = {"b502": 56}  # rows an event day reads before itself (default 5)
+_FL73_DATA: dict[tuple, np.ndarray] = {}
+
+
+def _fl73_load(p) -> np.ndarray:
+    """(T, N) float32 bit code of the kinds known on each row (see the header)."""
+    key = _panel_key(p)
+    if key in _FL73_DATA:
+        return _FL73_DATA[key]
+    from veyra.sec import filings as sec_filings
+    from veyra.sec.events import known_expr
+    from veyra.sec.insider import with_security
+
+    d0 = p.dates[0].astype("datetime64[D]").item()
+    end = min(p.dates[-1].astype("datetime64[D]").item(), _LAST)
+    kind = (
+        pl.when(pl.col("event_type").is_in(list(_FL73_8K)))
+        .then(pl.col("event_type").replace_strict(_FL73_8K, default=None))
+        .when((pl.col("event_type") == "late_filing") & pl.col("form").is_in(["NT 10-K", "NT 10-Q"]))
+        .then(pl.lit("nt"))
+        .when((pl.col("event_type") == "periodic_amendment") & (pl.col("form") == "10-Q/A"))
+        .then(pl.lit("qa"))
+        .otherwise(pl.lit(None))
+    )  # fmt: skip
+    ev = (
+        pl.scan_parquet(_EVENTS)
+        .filter(
+            pl.col("event_type").is_in([*_FL73_8K, "late_filing", "periodic_amendment"])
+            & ~pl.col("amendment").fill_null(False)
+            & (pl.col("known") >= d0)
+            & (pl.col("known") <= end)
+        )  # fmt: skip
+        .select("security_id", "event_type", "form", "accn", "known")
+        .collect()
+        .with_columns(kind.alias("kind"))
+        .filter(pl.col("kind").is_not_null())
+        .select("security_id", "known", pl.col("kind").replace_strict(_FL73_BIT).alias("b"))
+    )
+    f = (
+        sec_filings.load(per_cik=True, columns=["cik", "accn", "filed", "accepted", "form",
+                                                "items", "report"])
+        .filter((pl.col("form") == "8-K") & (pl.col("filed") <= end)
+                & (pl.col("filed") >= d0 - _dt.timedelta(days=10)))
+        .with_columns(known_expr().alias("known"))
+        .filter((pl.col("known") >= d0) & (pl.col("known") <= end))
+        .rename({"cik": "issuer_cik"})
+    )  # fmt: skip
+    f = with_security(f).unique(["security_id", "accn"])
+    its = pl.col("items").fill_null("").str.split(",").list.eval(pl.element().str.strip_chars())
+    f = f.with_columns(its.alias("it"))
+    mand = (
+        pl.col("it")
+        .list.eval(pl.element().str.contains(r"^[1-5]\.\d\d$") & (pl.element() != "5.07"))
+        .list.any()
+    )
+    rep = f["report"].to_numpy().astype("datetime64[D]")
+    fil = f["filed"].to_numpy().astype("datetime64[D]")
+    ok = ~np.isnat(rep) & (rep <= fil)
+    g = np.zeros(len(f), dtype=np.int64)
+    g[ok] = np.busday_count(rep[ok], fil[ok])
+    f = f.with_columns(pl.Series("g", g), pl.Series("gok", ok))
+    allowed = ["5.02", "7.01", "8.01", "9.01"]
+    s502 = pl.col("it").list.contains("5.02") & (
+        pl.col("it").list.eval(pl.element().is_in(allowed)).list.all()
+    )
+    rows = pl.concat([
+        ev,
+        f.filter(pl.col("gok") & (pl.col("g") > 4) & mand)
+        .select("security_id", "known", pl.lit(_FL73_BIT["late8k"]).alias("b")),
+        f.filter(s502).select("security_id", "known", pl.lit(_FL73_BIT["s502"]).alias("b")),
+        f.filter(pl.col("it").list.contains("2.02"))
+        .select("security_id", "known", pl.lit(_FL73_BIT["202"]).alias("b")),
+        f.filter(pl.col("it").list.contains("5.07"))
+        .select("security_id", "known", pl.lit(_FL73_BIT["507"]).alias("b")),
+    ], how="vertical_relaxed").unique()  # fmt: skip
+    g2 = rows.group_by("security_id", "known").agg(
+        pl.lit(2, pl.Int64).pow(pl.col("b").cast(pl.Int64)).sum().alias("m")
+    )
+    r = _rows(p, g2["known"].to_numpy())
+    col = _cols(p, g2["security_id"].to_list())
+    ok = (r < p.T) & (col >= 0)
+    out = np.zeros((p.T, p.N), dtype=np.int64)
+    np.bitwise_or.at(out, (r[ok], col[ok]), g2["m"].to_numpy().astype(np.int64)[ok])
+    out = out.astype(np.float32)
+    _FL73_DATA[key] = out
+    return out
+
+
+def _fl73_code(p, c) -> np.ndarray:
+    """(T, N) int32 bit code."""
+    return c.get(
+        "r2fl73_code",
+        lambda: np.clip(np.nan_to_num(c.get("r2fl73_ev", lambda: _fl73_load(p))), 0, 2**30)
+        .astype(np.int32),
+    )  # fmt: skip
+
+
+def _fl73_on(p, c, k: str) -> np.ndarray:
+    """(T, N) float32 0/1: a raw filing of kind ``k`` known on the row (member or not)."""
+    return ((_fl73_code(p, c) >> _FL73_BIT[k]) & 1).astype(np.float32)
+
+
+def _fl73_days(p, c, k: str) -> np.ndarray:
+    """(T, N) bool event days of kind ``k`` (member on t0, deduplicated within 5 sessions);
+    ``b502`` = the first session of a 5.02 burst (see the header)."""
+
+    def f():
+        if k == "b502":
+            am = _lagsum(_fl73_on(p, c, "507"), 0, 5) > 0
+            ea = _lagsum(_fl73_on(p, c, "202"), 0, 1) > 0
+            fl1 = np.where(am | ea, 0.0, _fl73_on(p, c, "s502")).astype(np.float32)
+            fl1 = _first_in(fl1).astype(np.float32)
+            b = _lagsum(fl1, 0, _FL73_BW - 1) >= 2
+            prev = np.zeros_like(b)
+            prev[1:] = b[:-1]
+            e = b & ~prev
+        else:
+            e = _first_in(_fl73_on(p, c, k))
+        return e & p.member
+
+    return c.get(f"r2fl73_d_{k}", f)
+
+
+def _fl73_cut(k: str, cut: int) -> int:
+    """Kernel length of kind ``k`` (at most 1,008 - pre_k: every read within 1,008 rows)."""
+    return min(cut, _FL73_CUT - _FL73_PRE.get(k, 5))
+
+
+def _fl73_p(p, c, k: str, blocks: int = 4, blen: int = 0) -> np.ndarray:
+    """(T,) float64 rarity p_k(t): share of member firm-blocks (``blocks`` blocks of ``blen``
+    rows on rows t-blocks*blen .. t-1) with at least one event of kind ``k``. ``blen`` 0:
+    (1,008 - pre_k) // blocks."""
+    blen = blen or (_FL73_CUT - _FL73_PRE.get(k, 5)) // blocks
+
+    def den():
+        m = p.member.astype(np.float32)
+        out = np.zeros(p.T)
+        for j in range(blocks):
+            out += (_lagsum(m, blen * j + 1, blen * (j + 1)) > 0).sum(axis=1)
+        return out
+
+    def f():
+        e = _fl73_days(p, c, k).astype(np.float32)
+        num = np.zeros(p.T)
+        for j in range(blocks):
+            num += (_lagsum(e, blen * j + 1, blen * (j + 1)) > 0).sum(axis=1)
+        d = c.get(f"r2fl73_den_{blocks}_{blen}", den)
+        return (num + 0.5) / (d + 1.0)
+
+    return c.get(f"r2fl73_p_{k}_{blocks}_{blen}", f)
+
+
+def _fl73_finish(p, s: np.ndarray) -> np.ndarray:
+    """Exact zeros; NaN rows where no member has a live (non-zero) score."""
+    s = np.where(np.abs(s) < 1e-7, 0.0, s).astype(np.float32)
+    live = (s != 0) & p.member
+    s[~live.any(axis=1)] = np.nan
+    return s
+
+
+def _fl73_score(p, c, kinds=_FL73_FULL, hl: float = 126, weights: str = "rarity",
+                cut: int = _FL73_CUT, blocks: int = 4, blen: int = 0) -> np.ndarray:  # fmt: skip
+    """-sum_k w_k(t) x sum_e 0.5^((t - t0)/hl), kernel cut after ``cut`` rows. ``weights``:
+    "rarity" (-ln p_k), "eq" (1), "sqrt" (sqrt(-ln p_k))."""
+    s = np.zeros((p.T, p.N), dtype=np.float32)
+    for k in kinds:
+        d = _ewsum_cut(_fl73_days(p, c, k).astype(np.float32), hl, _fl73_cut(k, cut))
+        if weights == "eq":
+            w = np.ones(p.T)
+        else:
+            w = -np.log(_fl73_p(p, c, k, blocks, blen))
+            if weights == "sqrt":
+                w = np.sqrt(w)
+        s += w.astype(np.float32)[:, None] * d
+    return _fl73_finish(p, -s)
+
+
+def _fl73_breadth(p, c, kinds=_FL73_FULL, w: int = 252) -> np.ndarray:
+    """(T, N) float32: number of distinct kinds with an event on rows t-w+1 .. t."""
+    out = np.zeros((p.T, p.N), dtype=np.float32)
+    for k in kinds:
+        out += _lagsum(_fl73_days(p, c, k).astype(np.float32), 0, w - 1) > 0
+    return out
+
+
+_D73 = (
+    "FL73 surprisal warning score: minus the sum over the firm's warning events (8-K items "
+    "4.02, 4.01, 2.04, 2.06, 3.01, 5.04, 5.05; NT 10-K/10-Q; 10-Q/A; late 8-Ks; 5.02 bursts; "
+    "known by 15:30, member on the known day, same kind within 5 sessions counted once) of "
+    "w_k x 0.5^((t - t0)/h), w_k = -ln(share of member firm-years with an event of kind k over "
+    "the prior four years), kernel cut at 1,003 sessions (952 for bursts); others 0"
+)
+_D73C = _D73.replace("; late 8-Ks; 5.02 bursts", " (the classic set)")
+
+
+def _a73(suffix: str, desc: str, **kw):
+    return alpha(f"{_FL73}{suffix}", FAMILY, "FL73", desc, horizon="3-12m", **kw)
+
+
+@_a73("", _D73 + "; half-life 126 sessions")
+def fl73_main(p, c):
+    return _fl73_score(p, c)
+
+
+@_a73("__classic", _D73C + "; half-life 126 sessions")
+def fl73_classic(p, c):
+    return _fl73_score(p, c, _FL73_CLASSIC)
+
+
+@_a73("__eq", _D73.replace("w_k x ", "") + "; equal weights; half-life 126 sessions")
+def fl73_eq(p, c):
+    return _fl73_score(p, c, weights="eq")
+
+
+@_a73("__hl63", _D73 + "; half-life 63 sessions")
+def fl73_hl63(p, c):
+    return _fl73_score(p, c, hl=63)
+
+
+@_a73("__hl252", _D73 + "; half-life 252 sessions")
+def fl73_hl252(p, c):
+    return _fl73_score(p, c, hl=252)
+
+
+@_a73("__z", _D73 + "; half-life 126 sessions; z transform (the weights size the bets)",
+      transform="z")  # fmt: skip
+def fl73_z(p, c):
+    return _fl73_score(p, c)
+
+
+@_a73("__breadth", "FL73 breadth: minus the number of distinct warning kinds (the full set of "
+      "the main) with an event known on rows t-251 .. t; others 0")  # fmt: skip
+def fl73_breadth(p, c):
+    return _fl73_finish(p, -_fl73_breadth(p, c))
+
+
+@_a73("__classic_eq", _D73C.replace("w_k x ", "") + "; equal weights; half-life 126 sessions")
+def fl73_classic_eq(p, c):
+    return _fl73_score(p, c, _FL73_CLASSIC, weights="eq")
+
+
+@_a73("__hl21", _D73 + "; half-life 21 sessions (short-hold reading)")
+def fl73_hl21(p, c):
+    return _fl73_score(p, c, hl=21)
+
+
+@_a73("__hl42", _D73 + "; half-life 42 sessions")
+def fl73_hl42(p, c):
+    return _fl73_score(p, c, hl=42)
+
+
+@_a73("__small", _D73 + "; half-life 126 sessions; the less liquid half only (ranks 1,001-2,000 "
+      "by 63-session dollar volume through t-1; others neutral)", gated=True)  # fmt: skip
+def fl73_small(p, c):
+    return ops.gate(_fl73_score(p, c), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_a73("__large", _D73 + "; half-life 126 sessions; the more liquid half only (ranks 1-1,000 by "
+      "63-session dollar volume through t-1; others neutral)", gated=True)  # fmt: skip
+def fl73_large(p, c):
+    return ops.gate(_fl73_score(p, c), ops.delay(c.liq_rank(63), 1) >= 0)
+
+
+# ---- FL73 doubt tests (catalogue): each kind alone, and the breadth buckets
+
+_DONE = (
+    "FL73 single component {k}: minus the sum over the firm's {what} events (known by 15:30, "
+    "member on the known day, within 5 sessions counted once) of 0.5^((t - t0)/126), kernel "
+    "cut at {cut} sessions; others 0, sessions with none NaN"
+)
+_FL73_WHAT = {
+    "nt": "NT 10-K / NT 10-Q", "402": "8-K item 4.02", "401": "8-K item 4.01",
+    "204": "8-K item 2.04", "206": "8-K item 2.06", "301": "8-K item 3.01",
+    "504": "8-K item 5.04", "505": "8-K item 5.05", "qa": "10-Q/A",
+    "late8k": "late 8-K (FL24)", "b502": "5.02 burst (two FL1 events in 42 sessions)",
+}  # fmt: skip
+
+
+def _fl73_only(k: str):
+    desc = _DONE.format(k=k, what=_FL73_WHAT[k], cut=f"{_fl73_cut(k, _FL73_CUT):,}")
+
+    @_a73(f"__only_{k}", desc)
+    def f(p, c):
+        return _fl73_score(p, c, (k,), weights="eq")
+
+    f.__name__ = f"fl73_only_{k}"
+    return f
+
+
+for _k in _FL73_FULL:
+    _fl73_only(_k)
+
+
+_DBRD = (
+    "FL73 breadth bucket: -1 for a firm with exactly {n} distinct warning kinds (the full set of "
+    "the main) with an event known on rows t-251 .. t; others 0, sessions with none NaN"
+)
+
+
+@_a73("__brd1", _DBRD.format(n=1))
+def fl73_brd1(p, c):
+    return _fl73_finish(p, -(_fl73_breadth(p, c) == 1).astype(np.float32))
+
+
+@_a73("__brd2", _DBRD.format(n=2))
+def fl73_brd2(p, c):
+    return _fl73_finish(p, -(_fl73_breadth(p, c) == 2).astype(np.float32))
+
+
+@_a73("__brd3p", _DBRD.format(n="3 or more").replace("exactly ", ""))
+def fl73_brd3p(p, c):
+    return _fl73_finish(p, -(_fl73_breadth(p, c) >= 3).astype(np.float32))
+
+
+# ---- FL73, second batch (after the first: under the rank transform about 76% of members
+# carry a non-zero score and the rarity weights change nothing (``__eq`` 0.44 = main 0.43);
+# the z transform, which lets the heavily warned names carry the large shorts, gives 0.66. So
+# the weight tests (rarity vs equal, classic vs full, half-life, size halves) are repeated
+# under z)
+
+_DZ = "; z transform (the weights size the bets)"
+
+
+@_a73("__z_eq", _D73.replace("w_k x ", "") + "; equal weights; half-life 126 sessions" + _DZ,
+      transform="z")  # fmt: skip
+def fl73_z_eq(p, c):
+    return _fl73_score(p, c, weights="eq")
+
+
+@_a73("__z_sqrt", _D73.replace("w_k x ", "sqrt(w_k) x ") + "; half-life 126 sessions" + _DZ,
+      transform="z")  # fmt: skip
+def fl73_z_sqrt(p, c):
+    return _fl73_score(p, c, weights="sqrt")
+
+
+@_a73("__z_classic", _D73C + "; half-life 126 sessions" + _DZ, transform="z")
+def fl73_z_classic(p, c):
+    return _fl73_score(p, c, _FL73_CLASSIC)
+
+
+@_a73("__z_classic_eq", _D73C.replace("w_k x ", "") + "; equal weights; half-life 126 "
+      "sessions" + _DZ, transform="z")  # fmt: skip
+def fl73_z_classic_eq(p, c):
+    return _fl73_score(p, c, _FL73_CLASSIC, weights="eq")
+
+
+@_a73("__z_hl21", _D73 + "; half-life 21 sessions (short-hold reading)" + _DZ, transform="z")
+def fl73_z_hl21(p, c):
+    return _fl73_score(p, c, hl=21)
+
+
+@_a73("__z_hl63", _D73 + "; half-life 63 sessions" + _DZ, transform="z")
+def fl73_z_hl63(p, c):
+    return _fl73_score(p, c, hl=63)
+
+
+@_a73("__z_hl252", _D73 + "; half-life 252 sessions" + _DZ, transform="z")
+def fl73_z_hl252(p, c):
+    return _fl73_score(p, c, hl=252)
+
+
+@_a73("__z_small", _D73 + "; half-life 126 sessions" + _DZ + "; the less liquid half only "
+      "(ranks 1,001-2,000 by 63-session dollar volume through t-1; others neutral)",
+      transform="z", gated=True)  # fmt: skip
+def fl73_z_small(p, c):
+    return ops.gate(_fl73_score(p, c), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_a73("__z_large", _D73 + "; half-life 126 sessions" + _DZ + "; the more liquid half only "
+      "(ranks 1-1,000 by 63-session dollar volume through t-1; others neutral)",
+      transform="z", gated=True)  # fmt: skip
+def fl73_z_large(p, c):
+    return ops.gate(_fl73_score(p, c), ops.delay(c.liq_rank(63), 1) >= 0)
+
+
+@_a73("__z_breadth", "FL73 breadth: minus the number of distinct warning kinds (the full set "
+      "of the main) with an event known on rows t-251 .. t; others 0" + _DZ, transform="z")  # fmt: skip
+def fl73_z_breadth(p, c):
+    return _fl73_finish(p, -_fl73_breadth(p, c))
+
+
+# ---- FL73, third batch (after the event study on ex: forward returns are flat for breadth 1
+# and 2 and fall only from 3 distinct kinds (-0.8% over 63 sessions, -4.9% over 252); the
+# mildest non-zero scores (old single late 8-Ks or bursts) beat the market, so a linear book
+# shorts the wrong names; of the components only NT, 4.02 and 3.01 drift down clearly, and
+# 10-Q/A alone loses (-0.39). Here: convex and tail forms, and two post-hoc kind sets)
+
+
+def _fl73_tail(p, s: np.ndarray, top: float) -> np.ndarray:
+    """``s`` (<= 0) kept for members in the top ``top`` share of -s on the row (among all
+    members), 0 elsewhere."""
+    import warnings
+
+    x = np.where(p.member, -s, np.nan)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        q = np.nanquantile(x, 1 - top, axis=1)
+    keep = (x > q[:, None]) & (x > 0)
+    return _fl73_finish(p, np.where(keep, s, 0.0).astype(np.float32))
+
+
+@_a73("__z_sq", _D73.replace("minus the sum", "minus the square of the sum") + "; half-life "
+      "126 sessions" + _DZ + " (convex: accumulation counts more than linearly)", transform="z")  # fmt: skip
+def fl73_z_sq(p, c):
+    s = _fl73_score(p, c)
+    return _fl73_finish(p, -(s * s))
+
+
+@_a73("__z_hl63_sq", _D73.replace("minus the sum", "minus the square of the sum") + "; "
+      "half-life 63 sessions" + _DZ + " (convex)", transform="z")  # fmt: skip
+def fl73_z_hl63_sq(p, c):
+    s = _fl73_score(p, c, hl=63)
+    return _fl73_finish(p, -(s * s))
+
+
+@_a73("__tail10", _D73 + "; half-life 126 sessions; kept only for the top 10% of members by "
+      "the weighted sum (others 0)")  # fmt: skip
+def fl73_tail10(p, c):
+    return _fl73_tail(p, _fl73_score(p, c), 0.10)
+
+
+@_a73("__z_tail10", _D73 + "; half-life 126 sessions; kept only for the top 10% of members by "
+      "the weighted sum (others 0)" + _DZ, transform="z")  # fmt: skip
+def fl73_z_tail10(p, c):
+    return _fl73_tail(p, _fl73_score(p, c), 0.10)
+
+
+@_a73("__tail5_hl63", _D73 + "; half-life 63 sessions; kept only for the top 5% of members by "
+      "the weighted sum (others 0)")  # fmt: skip
+def fl73_tail5_hl63(p, c):
+    return _fl73_tail(p, _fl73_score(p, c, hl=63), 0.05)
+
+
+@_a73("__brd2p", _DBRD.format(n="2 or more").replace("exactly ", ""))
+def fl73_brd2p(p, c):
+    return _fl73_finish(p, -(_fl73_breadth(p, c) >= 2).astype(np.float32))
+
+
+_FL73_HARD = ("nt", "402", "301", "401")
+
+
+@_a73("__z_hard", _D73.replace("(8-K items 4.02, 4.01, 2.04, 2.06, 3.01, 5.04, 5.05; NT "
+      "10-K/10-Q; 10-Q/A; late 8-Ks; 5.02 bursts;", "(post hoc hard set: 8-K items 4.02, 4.01, "
+      "3.01; NT 10-K/10-Q;") + "; half-life 126 sessions" + _DZ, transform="z")  # fmt: skip
+def fl73_z_hard(p, c):
+    return _fl73_score(p, c, _FL73_HARD)
+
+
+@_a73("__z_xqa", _D73.replace("10-Q/A; ", "") + "; post hoc: without 10-Q/A; half-life 126 "
+      "sessions" + _DZ, transform="z")  # fmt: skip
+def fl73_z_xqa(p, c):
+    return _fl73_score(p, c, tuple(k for k in _FL73_FULL if k != "qa"))
+
+
+# ---- FL73, fourth batch (after the third: the post-hoc hard set {NT, 4.02, 4.01, 3.01} under
+# z earns 1.05 and breadth >= 3 earns 0.92, while breadth 2 alone loses (-0.50) and breadth 1
+# earns 0.53. Here: plateau checks around both, and the strongest components under z for a
+# like-for-like comparison)
+
+_DH = _D73.replace("(8-K items 4.02, 4.01, 2.04, 2.06, 3.01, 5.04, 5.05; NT 10-K/10-Q; "
+                   "10-Q/A; late 8-Ks; 5.02 bursts;", "(post hoc hard set: 8-K items 4.02, "
+                   "4.01, 3.01; NT 10-K/10-Q;")  # fmt: skip
+
+
+@_a73("__z_hard_eq", _DH.replace("w_k x ", "") + "; equal weights; half-life 126 sessions" + _DZ,
+      transform="z")  # fmt: skip
+def fl73_z_hard_eq(p, c):
+    return _fl73_score(p, c, _FL73_HARD, weights="eq")
+
+
+@_a73("__z_hard_hl63", _DH + "; half-life 63 sessions" + _DZ, transform="z")
+def fl73_z_hard_hl63(p, c):
+    return _fl73_score(p, c, _FL73_HARD, hl=63)
+
+
+@_a73("__z_hard_sq", _DH.replace("minus the sum", "minus the square of the sum") + "; half-life "
+      "126 sessions" + _DZ + " (convex)", transform="z")  # fmt: skip
+def fl73_z_hard_sq(p, c):
+    s = _fl73_score(p, c, _FL73_HARD)
+    return _fl73_finish(p, -(s * s))
+
+
+@_a73("__hard", _DH + "; half-life 126 sessions")
+def fl73_hard(p, c):
+    return _fl73_score(p, c, _FL73_HARD)
+
+
+@_a73("__z_hard_small", _DH + "; half-life 126 sessions" + _DZ + "; the less liquid half only "
+      "(ranks 1,001-2,000 by 63-session dollar volume through t-1; others neutral)",
+      transform="z", gated=True)  # fmt: skip
+def fl73_z_hard_small(p, c):
+    return ops.gate(_fl73_score(p, c, _FL73_HARD), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_a73("__z_hard_large", _DH + "; half-life 126 sessions" + _DZ + "; the more liquid half only "
+      "(ranks 1-1,000 by 63-session dollar volume through t-1; others neutral)",
+      transform="z", gated=True)  # fmt: skip
+def fl73_z_hard_large(p, c):
+    return ops.gate(_fl73_score(p, c, _FL73_HARD), ops.delay(c.liq_rank(63), 1) >= 0)
+
+
+@_a73("__z_hard_plus", _DH.replace("NT 10-K/10-Q;", "NT 10-K/10-Q; late 8-Ks; 5.02 bursts;")
+      + "; the hard set plus FL73's two additions; half-life 126 sessions" + _DZ, transform="z")  # fmt: skip
+def fl73_z_hard_plus(p, c):
+    return _fl73_score(p, c, (*_FL73_HARD, "late8k", "b502"))
+
+
+def _fl73_z_only(k: str):
+    desc = _DONE.format(k=k, what=_FL73_WHAT[k], cut=f"{_fl73_cut(k, _FL73_CUT):,}") + _DZ
+
+    @_a73(f"__z_only_{k}", desc, transform="z")
+    def f(p, c):
+        return _fl73_score(p, c, (k,), weights="eq")
+
+    f.__name__ = f"fl73_z_only_{k}"
+    return f
+
+
+for _k in ("nt", "402", "301"):
+    _fl73_z_only(_k)
+
+
+@_a73("__brd4p", _DBRD.format(n="4 or more").replace("exactly ", ""))
+def fl73_brd4p(p, c):
+    return _fl73_finish(p, -(_fl73_breadth(p, c) >= 4).astype(np.float32))
+
+
+@_a73("__brd3p_w126", _DBRD.format(n="3 or more").replace("exactly ", "").replace("t-251", "t-125"))
+def fl73_brd3p_w126(p, c):
+    return _fl73_finish(p, -(_fl73_breadth(p, c, w=126) >= 3).astype(np.float32))
+
+
+@_a73("__brd3p_small", _DBRD.format(n="3 or more").replace("exactly ", "") + "; the less liquid "
+      "half only (ranks 1,001-2,000 by 63-session dollar volume through t-1; others neutral)",
+      gated=True)  # fmt: skip
+def fl73_brd3p_small(p, c):
+    s = _fl73_finish(p, -(_fl73_breadth(p, c) >= 3).astype(np.float32))
+    return ops.gate(s, ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_a73("__brd3p_large", _DBRD.format(n="3 or more").replace("exactly ", "") + "; the more liquid "
+      "half only (ranks 1-1,000 by 63-session dollar volume through t-1; others neutral)",
+      gated=True)  # fmt: skip
+def fl73_brd3p_large(p, c):
+    s = _fl73_finish(p, -(_fl73_breadth(p, c) >= 3).astype(np.float32))
+    return ops.gate(s, ops.delay(c.liq_rank(63), 1) >= 0)
+
+
+# ---- FL73, plateau check around the main (``__z_hard_hl63``), run after its cf
+
+
+@_a73("__z_hard_hl42", _DH + "; half-life 42 sessions" + _DZ, transform="z")
+def fl73_z_hard_hl42(p, c):
+    return _fl73_score(p, c, _FL73_HARD, hl=42)
+
+
+@_a73("__z_hard_hl21", _DH + "; half-life 21 sessions (short-hold reading)" + _DZ, transform="z")
+def fl73_z_hard_hl21(p, c):
+    return _fl73_score(p, c, _FL73_HARD, hl=21)
