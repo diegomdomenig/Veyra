@@ -3329,3 +3329,784 @@ for _suf, _kw, _tr, _desc in _OW73_VARIANTS_R4:
     alpha(_N73 + _suf, FAMILY, "OW73", _D73 + _desc, horizon="months", transform=_tr)(
         _ow73(_ow67_key(_kw), **_kw)
     )
+
+
+# =========================================================================================
+# OW80 · activist_sub5
+# =========================================================================================
+# An activist's 13F shows the names it holds below the 13D threshold. A sizeable, growing
+# sub-5% position is a campaign in preparation, or at least a stock an expert in fixable
+# companies has chosen (catalogue E, S9). Report:
+# docs/alpha_research/reports/institutional_holdings/OW80.md.
+#
+# Activist set A(t), point in time: 13D filers with at least ``amin`` distinct subject
+# companies on which they filed an original Schedule 13D (not an amendment; pct >= 5; not a
+# pure deal 13D; non-index holder, NSUBJ <= 50 in the 1,380 days before; ``aflag``: carrying an
+# ACTFLAG) with ``known`` row in [t - 1,000, t]. Any subject company counts, on the panel or
+# not. The catalogue's S9 (at least 3 with ACTFLAG in 5 years) runs as 4 years (decision 12).
+#
+# Join to 13F (catalogue: CIK match, exact normalised-name match as a fallback). A 13F report
+# of filer CIK c and name n matches a 13D filing if the 13D filer CIK is c, or the normalised
+# 13D filer name (or any of ``filer_names``) is n; ``match`` "pers" also accepts the names of
+# the 13D's reporting persons (``stakes_persons``), "cik" only the CIK. Names are normalised
+# (upper case, punctuation out, trailing legal suffixes LP, LLC, INC, ... out). The 13F side
+# uses only the report's own name, and the 13D side only filings known by t: the join is
+# point in time.
+#
+# 13F reports (``ROLL``, S2): per filer and quarter q, report versions in ``known`` order: the
+# original 13F-HR or a RESTATEMENT replaces the report, NEW HOLDINGS amendments add their rows
+# (other amendments are ignored). A version counts from its known row (the first session after
+# the filing date from 2013-Q2; the acceptance session before 15:30 in the text era) until the
+# next version, the first row any later quarter's report is known ("held until the filer's next
+# report"), or 200 calendar days after q, whichever is first. Share rows only (no options or
+# principal amounts, no suspect rows). AUM = the value of all share rows, mapped or not;
+# w = V / AUM; Own = V / MC(q) (market cap at the last session on or before q). Shares are
+# compared with the q - 1 report as known at the version's known date (split-adjusted with the
+# panel's split factors over (q - 1, q]); positions without a q - 1 report have no trade.
+#
+# Score: for 13F filers in A(t), positions with lo <= Own < 5%, w >= wmin, shares not reduced
+# against q - 1, and no live 13D/G stake by the filer (same matching) in the security: the
+# latest matched filing on the security known in [t - 1,000, t] has pct >= 5. X_i = sum over
+# filers of Own (1 + 1{shares rose >= 20% or NEW}). Not demeaned: names without a position hold
+# 0; a row with no position in the universe is NaN.
+#
+# Look-back (decision 12): A(t), its non-index test (NSUBJ <= 50 at t, over the filer's
+# filings known in [t - 1,000, t]) and the stake check read 13D/G filings known at most 1,000
+# rows back. A 13F report counts at most 200 days after its quarter end and the q - 1 report it
+# is compared with ended about 290 days before t. The good-record variant reads OW73 campaigns
+# known in rows [a - 860, a - 127] (each with returns through a - 1) at the version's first row
+# a, and a version lives at most about 140 rows: at most 1,000 rows back. Filings known after
+# ``LAST_KNOWN`` are never read; 13D/G filings known before the panel start are not read.
+
+_OW80_WIN = 1000  # rows: A(t) and live-stake windows
+_OW80_PERSONS = config.DATA_DIR / "clean" / "sec" / "stakes_persons.parquet"
+_OW80_REC = 860  # rows: OW73 record window for the good-record variant
+_OW80_GIANT = 1000  # 13F reports with more share positions are left out (index complexes)
+_OW80_SUFFIX = frozenset(
+    {
+        "LP",
+        "LLC",
+        "INC",
+        "LTD",
+        "CORP",
+        "CORPORATION",
+        "CO",
+        "L",
+        "P",
+        "LLP",
+        "PLC",
+        "LIMITED",
+        "THE",
+        "INCORPORATED",
+        "COMPANY",
+    }
+)
+_OW80_MEMO: dict[tuple, object] = {}
+
+
+def _ow80_norm(x: str | None) -> str | None:
+    """Normalised entity name: upper case, & -> AND, punctuation to spaces, trailing legal
+    suffixes and a leading THE dropped."""
+    if x is None:
+        return None
+    import re
+
+    x = re.sub(r"[^A-Z0-9 ]", " ", x.upper().replace("&", " AND "))
+    toks = x.split()
+    while toks and toks[-1] in _OW80_SUFFIX:
+        toks.pop()
+    while toks and toks[0] == "THE":
+        toks.pop(0)
+    return " ".join(toks) or None
+
+
+def _ow80_d13(p) -> dict:
+    """13D/G filings on panel ``p``'s rows (known from the panel start to ``LAST_KNOWN``):
+    numpy columns ``ci`` (filer CIK), ``k`` (row of ``known``), ``subj`` (code of the subject
+    company: ``subject_cik``, else the security id), ``col`` (panel column, -1 off the panel),
+    ``live`` (pct >= 5), ``camp`` (an original Schedule 13D, pct >= 5, not a pure deal 13D),
+    ``act`` (an ACTFLAG); and ``names`` / ``pnames`` (per filing: normalised filer names /
+    reporting-person names)."""
+    key = ("d13", LAST_KNOWN)
+    hit = _OW80_MEMO.get(key)
+    if hit is not None and hit[0] is p:
+        return hit[1]
+    dates = p.dates.astype("datetime64[D]")
+    d0 = dates[0].astype(object)
+    cols = [
+        "accn", "security_id", "schedule", "amendment", "known", "subject_cik", "filer_cik",
+        "filer_name", "filer_names", "percent", "percent_last", "below5", "flag_deal",
+        *_OW67_ACTFLAGS,
+    ]  # fmt: skip
+    s = pl.read_parquet(_OW67_STAKES, columns=cols).filter(
+        pl.col("known").is_not_null(), pl.col("known") <= LAST_KNOWN, pl.col("known") >= d0,
+        pl.col("filer_cik").is_not_null(),
+    )  # fmt: skip
+    pct = (
+        pl.when(pl.col("below5").fill_null(False))
+        .then(0.0)
+        .otherwise(pl.coalesce("percent", "percent_last"))
+    )
+    act = pl.any_horizontal([pl.col(f).fill_null(False) for f in _OW67_ACTFLAGS])
+    s = s.with_columns(pct.fill_null(0.0).alias("pct"), act.alias("act")).sort(
+        "known", "accn", "security_id", nulls_last=True
+    )
+    camp = (
+        (pl.col("schedule") == "13D") & ~pl.col("amendment").fill_null(False)
+        & (pl.col("pct") >= 5) & ~(pl.col("flag_deal").fill_null(False) & ~pl.col("act"))
+    )  # fmt: skip
+    s = s.with_columns(camp.alias("camp"))
+    pos = {x: i for i, x in enumerate(p.ids)}
+    col = np.array([pos.get(x, -1) if x is not None else -1 for x in s["security_id"].to_list()],
+                   dtype=np.int64)  # fmt: skip
+    subj_s = s.select(pl.coalesce("subject_cik", "security_id")).to_series().to_list()
+    sc = {x: i for i, x in enumerate(sorted({x for x in subj_s if x is not None}))}
+    subj = np.array([sc.get(x, -1) for x in subj_s], dtype=np.int64)
+    k = np.searchsorted(dates, s["known"].to_numpy().astype("datetime64[D]"), "left")
+    names = [
+        {n for n in (_ow80_norm(a) for a in [fn, *(fl or [])]) if n}
+        for fn, fl in zip(s["filer_name"].to_list(), s["filer_names"].to_list(), strict=True)
+    ]
+    pers = (
+        pl.read_parquet(_OW80_PERSONS, columns=["accn", "name"])
+        .filter(pl.col("accn").is_in(s["accn"].unique().implode()))
+        .group_by("accn")
+        .agg(pl.col("name"))
+    )
+    pm = dict(zip(pers["accn"].to_list(), pers["name"].to_list(), strict=True))
+    pnames = [{n for n in (_ow80_norm(a) for a in pm.get(acc, [])) if n} for acc in s["accn"]]
+    out = {
+        "ci": s["filer_cik"].cast(pl.Int64).to_numpy(), "k": k, "subj": subj, "col": col,
+        "live": s["pct"].to_numpy() >= 5, "camp": s["camp"].to_numpy(),
+        "act": s["act"].to_numpy(), "names": names, "pnames": pnames,
+    }  # fmt: skip
+    keep = k < len(dates)
+    for a in ("ci", "k", "subj", "col", "live", "camp", "act"):
+        out[a] = out[a][keep]
+    out["names"] = [x for x, kk in zip(names, keep, strict=True) if kk]
+    out["pnames"] = [x for x, kk in zip(pnames, keep, strict=True) if kk]
+    _OW80_MEMO[key] = (p, out)
+    return out
+
+
+def _ow80_keys(d: dict, match: str) -> dict:
+    """Index of 13D filings by match key: ("C", cik) and, unless ``match`` is "cik",
+    ("N", normalised name) for the filer names (and the reporting persons for "pers")."""
+    idx: dict = {}
+    for i, ci in enumerate(d["ci"].tolist()):
+        idx.setdefault(("C", ci), []).append(i)
+        if match == "cik":
+            continue
+        nm = d["names"][i] | (d["pnames"][i] if match == "pers" else set())
+        for n in nm:
+            idx.setdefault(("N", n), []).append(i)
+    return {a: np.array(b, dtype=np.int64) for a, b in idx.items()}
+
+
+def _ow80_nsubj_ok(p, d: dict, ci: int, W: int) -> np.ndarray:
+    """(T,) bool: 13D filer ``ci`` is a non-index holder at t: at most 50 distinct subject
+    companies with a filing (any schedule) known in rows [t - W, t]."""
+    key = ("ns", ci, W, LAST_KNOWN)
+    hit = _OW80_MEMO.get(key)
+    if hit is not None and hit[0] is p:
+        return hit[1]
+    T = p.T
+    sel = np.flatnonzero(d["ci"] == ci)
+    cnt = _ow80_count(T, d["k"][sel], d["subj"][sel], W)
+    out = cnt <= _OW67_NSUBJ_MAX
+    _OW80_MEMO[key] = (p, out)
+    return out
+
+
+def _ow80_count(T: int, k: np.ndarray, g: np.ndarray, W: int) -> np.ndarray:
+    """(T,) number of distinct groups ``g`` with an entry at a row in [t - W, t] (entries at
+    rows ``k``)."""
+    diff = np.zeros(T + 1, dtype=np.int64)
+    for gg in np.unique(g):
+        kk = np.sort(k[g == gg])
+        s, e = kk[0], min(kk[0] + W + 1, T)
+        for x in kk[1:]:
+            if x <= e:
+                e = min(x + W + 1, T)
+            else:
+                diff[s] += 1
+                diff[e] -= 1
+                s, e = x, min(x + W + 1, T)
+        diff[s] += 1
+        diff[e] -= 1
+    return np.cumsum(diff[:T])
+
+
+def _ow80_acount(p, d: dict, sel: np.ndarray, W: int, aflag: bool) -> np.ndarray:
+    """(T,) A(t) count for one 13F identity: distinct subject companies of its matched
+    campaigns (13D filings ``sel``; ``aflag``: with an ACTFLAG) known in rows [t - W, t], each
+    counted only while its filer CIK is a non-index holder at t."""
+    T = p.T
+    m = sel[d["camp"][sel] & (d["act"][sel] if aflag else True)]
+    if m.size == 0:
+        return np.zeros(T, dtype=np.int64)
+    cnt = np.zeros(T, dtype=np.int64)
+    for sj in np.unique(d["subj"][m]):
+        pres = np.zeros(T, dtype=bool)
+        ms = m[d["subj"][m] == sj]
+        for ci in np.unique(d["ci"][ms]):
+            on = np.zeros(T + 1, dtype=np.int64)
+            for kk in d["k"][ms[d["ci"][ms] == ci]]:
+                on[kk] += 1
+                on[min(kk + W + 1, T)] -= 1
+            pres |= (np.cumsum(on[:T]) > 0) & _ow80_nsubj_ok(p, d, int(ci), W)
+        cnt += pres
+    return cnt
+
+
+def _ow80_f13names() -> pl.DataFrame:
+    """Distinct (``filer_cik``, ``filer_name``) of 13F filings known by ``LAST_KNOWN``, with
+    the normalised name ``nn``."""
+    key = ("f13names", LAST_KNOWN)
+    if key in _OW80_MEMO:
+        return _OW80_MEMO[key]
+    out = (
+        pl.concat([
+            pl.scan_parquet(src).filter(pl.col("known") <= LAST_KNOWN)
+            .select("filer_cik", "filer_name").unique().collect()
+            for src in (_OW1_XML, _OW1_TEXT)
+        ])
+        .unique()
+        .with_columns(
+            pl.col("filer_name").map_elements(_ow80_norm, return_dtype=pl.String).alias("nn")
+        )
+    )  # fmt: skip
+    _OW80_MEMO[key] = out
+    return out
+
+
+def _ow80_f13(p, c: Ctx, match: str, who: str = "act") -> dict:
+    """Sub-threshold positions of the 13F reports of filers that match a campaign 13D
+    (``match``; ``who`` "conc": instead every filer with a report of 10-60 share positions,
+    for the control), one row per (report version, panel security): numpy columns ``vid``,
+    ``ident`` (index into ``idents``: (CIK, normalised name) of the report), ``a``, ``b`` (live
+    rows [a, b)), ``col``, ``own`` (V / MC(q)), ``w`` (V / AUM), ``sh``, ``psh`` (q - 1 shares,
+    split-adjusted; 0 if absent from a q - 1 report), ``prev`` (a q - 1 report was known),
+    ``value``. Only positions with own < 5% and w >= 0.5% (and own >= 0.4% for "conc")."""
+    key = ("f13", match, who, LAST_KNOWN)
+    hit = _OW80_MEMO.get(key)
+    if hit is not None and hit[0] is p:
+        return hit[1]
+    d = _ow80_d13(p)
+    dates = p.dates.astype("datetime64[D]")
+    T, N = p.T, p.N
+    cm = d["camp"]
+    ciks = set(d["ci"][cm].tolist())
+    nms: set = set()
+    if match != "cik":
+        for i in np.flatnonzero(cm):
+            nms |= d["names"][i] | (d["pnames"][i] if match == "pers" else set())
+    fn = _ow80_f13names()
+    cand = fn.filter(pl.col("filer_cik").is_in(list(ciks)) | pl.col("nn").is_in(list(nms)))
+    cand = sorted(set(cand["filer_cik"].to_list()))
+    first = date(2007, 6, 30)
+    small = None
+    if who == "conc":  # reports with at most 120 share rows (10-60 positions checked below)
+        small = (
+            pl.concat([
+                pl.scan_parquet(src).filter(
+                    pl.col("known") <= LAST_KNOWN, pl.col("period") >= first,
+                    pl.col("put_call").is_null(), ~pl.col("suspect").fill_null(False),
+                    pl.col("sh_prn").fill_null("SH") != "PRN",
+                ).group_by("accession").agg(pl.col("filer_cik").first(), pl.len())
+                .filter(pl.col("len") <= 120).collect(engine="streaming")
+                for src in (_OW1_TEXT, _OW1_XML)
+            ])
+        )  # fmt: skip
+        cand = sorted(set(small["filer_cik"].to_list()))
+    frames = []
+    for src, lo, hi in ((_OW1_TEXT, first, _OW1_TEXT_LAST), (_OW1_XML, _OW1_TEXT_LAST, None)):
+        f = pl.scan_parquet(src).filter(
+            pl.col("filer_cik").is_in(cand), pl.col("known") <= LAST_KNOWN,
+            (pl.col("period") >= lo) if src is _OW1_TEXT else (pl.col("period") > lo),
+            pl.col("put_call").is_null(), ~pl.col("suspect").fill_null(False),
+            pl.col("sh_prn").fill_null("SH") != "PRN", pl.col("value") > 0, pl.col("shares") > 0,
+        )  # fmt: skip
+        if hi is not None:
+            f = f.filter(pl.col("period") <= hi)
+        if small is not None:
+            f = f.filter(pl.col("accession").is_in(small["accession"].implode()))
+        frames.append(
+            f.select(
+                pl.col("filer_cik").cast(pl.Int64).alias("filer"),
+                "filer_name",
+                "period",
+                "known",
+                "accession",
+                "form",
+                pl.col("amendment_type").cast(pl.String),
+                pl.coalesce("security_id", "cusip").alias("key"),
+                "security_id",
+                pl.col("shares").cast(pl.Float64),
+                pl.col("value").cast(pl.Float64),
+            ).collect()  # fmt: skip
+        )
+    r = pl.concat(frames)
+    del frames
+    kind = (
+        pl.when(pl.col("amendment_type") == "NEW HOLDINGS").then(pl.lit("add"))
+        .when(pl.col("amendment_type") == "RESTATEMENT").then(pl.lit("full"))
+        .when((pl.col("form") == "13F-HR") & pl.col("amendment_type").is_null()).then(pl.lit("full"))
+        .otherwise(pl.lit("skip"))
+    )  # fmt: skip
+    r = r.with_columns(kind.alias("kind")).filter(pl.col("kind") != "skip")
+    acc = (
+        r.group_by("accession")
+        .agg(
+            pl.col("filer").first(),
+            pl.col("period").first(),
+            pl.col("known").min(),
+            pl.col("kind").first(),
+            pl.col("filer_name").first(),
+        )  # fmt: skip
+        .sort("filer", "period", "known", "accession")
+    )
+    # report versions: a full report replaces, NEW HOLDINGS rows add (to the latest full one)
+    vmap_v, vmap_a, vrow = [], [], []
+    cur_key, base = None, None
+    for fi, pe, kn, ac, kd, nm in acc.select(
+        "filer", "period", "known", "accession", "kind", "filer_name"
+    ).iter_rows():
+        if (fi, pe) != cur_key:
+            cur_key, base = (fi, pe), None
+        if kd == "full":
+            base = [ac]
+        elif base is None:
+            continue
+        else:
+            base = [*base, ac]
+        v = len(vrow)
+        vrow.append((v, fi, pe, kn, _ow80_norm(nm)))
+        vmap_v += [v] * len(base)
+        vmap_a += base
+    ver = pl.DataFrame(vrow, schema={"vid": pl.Int64, "filer": pl.Int64, "period": pl.Date,
+                                     "known": pl.Date, "nn": pl.String}, orient="row")  # fmt: skip
+    vm = pl.DataFrame({"vid": vmap_v, "accession": vmap_a})
+    vr = (
+        r.select("accession", "key", "security_id", "shares", "value")
+        .join(vm, on="accession")
+        .group_by("vid", "key")
+        .agg(pl.col("security_id").first(), pl.col("shares").sum(), pl.col("value").sum())
+    )
+    del r
+    st = vr.group_by("vid").agg(pl.col("value").sum().alias("aum"), pl.len().alias("npos"))
+    ver = ver.join(st, on="vid").filter(
+        pl.col("npos").is_between(10, 60) if who == "conc" else pl.col("npos") <= _OW80_GIANT
+    )
+    # live rows: [a, b), b = next version of the quarter, the first row a later quarter's
+    # report is known, or 200 days after the quarter end
+    ver = ver.with_columns(
+        pl.col("known").map_batches(lambda s: pl.Series(np.searchsorted(
+            dates, s.to_numpy().astype("datetime64[D]"), side="left")), return_dtype=pl.Int64
+        ).alias("a"),
+        (pl.col("period") + pl.duration(days=_OW1_MAX_AGE + 1)).map_batches(lambda s: pl.Series(
+            np.searchsorted(dates, s.to_numpy().astype("datetime64[D]"), side="left")),
+            return_dtype=pl.Int64).alias("age_end"),
+    ).sort("filer", "period", "known", "vid")  # fmt: skip
+    firsts = (
+        ver.group_by("filer", "period").agg(pl.col("a").min().alias("a0")).sort("filer", "period")
+    )
+    firsts = firsts.with_columns(
+        pl.col("a0").reverse().cum_min().reverse().shift(-1).over("filer").fill_null(T)
+        .alias("a_next")
+    )  # fmt: skip
+    ver = ver.join(firsts.select("filer", "period", "a_next"), on=["filer", "period"])
+    ver = ver.with_columns(
+        pl.col("a").shift(-1).over("filer", "period").fill_null(T).alias("a_v")
+    ).with_columns(
+        pl.min_horizontal("a_v", "a_next", "age_end", pl.lit(T)).alias("b")
+    )  # fmt: skip
+    # q - 1 report as known at this version's known date
+    ver = ver.with_columns(
+        (pl.col("period").dt.month_start() - pl.duration(days=1)).dt.offset_by("-2mo")
+        .dt.month_end().alias("pp")
+    )  # fmt: skip
+    prv = ver.select("filer", pl.col("period").alias("pp"), pl.col("known").alias("pk"),
+                     pl.col("vid").alias("pvid")).sort("pk")  # fmt: skip
+    ver = ver.sort("known").join_asof(
+        prv,
+        left_on="known",
+        right_on="pk",
+        by=["filer", "pp"],
+        strategy="backward",
+        check_sortedness=False,
+    )
+    # positions on the panel with own < 5% and w >= 0.5%
+    col = {s: i for i, s in enumerate(p.ids)}
+    vp = (
+        vr.filter(pl.col("security_id").is_not_null())
+        .with_columns(pl.col("security_id").replace_strict(col, default=-1,
+                                                           return_dtype=pl.Int64).alias("col"))
+        .filter(pl.col("col") >= 0)
+        .join(ver.select("vid", "filer", "period", "pp", "pvid", "a", "b", "aum", "nn"), on="vid")
+        .filter(pl.col("a") < pl.col("b"))
+    )  # fmt: skip
+    prev_sh = vr.filter(pl.col("security_id").is_not_null()).select(
+        pl.col("vid").alias("pvid"), "security_id", pl.col("shares").alias("psh")
+    )
+    vp = vp.join(prev_sh, on=["pvid", "security_id"], how="left").with_columns(
+        pl.col("pvid").is_not_null().alias("prev"), pl.col("psh").fill_null(0.0)
+    )
+    qr = {}
+    for q in vp["period"].unique().to_list() + vp["pp"].unique().to_list():
+        qr[q] = int(np.searchsorted(dates, np.datetime64(q, "D"), side="right")) - 1
+    qrow = np.array([qr[q] for q in vp["period"].to_list()], dtype=np.int64)
+    prow = np.array([qr[q] for q in vp["pp"].to_list()], dtype=np.int64)
+    cc = vp["col"].to_numpy()
+    mcap = c.fund("mcap")
+    mc = np.where(qrow >= 0, mcap[np.maximum(qrow, 0), cc], np.nan).astype(np.float64)
+    spl = np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0)
+    lsp = np.log(spl.astype(np.float64))
+    need = sorted(set(qrow.tolist()) | set(prow.tolist()))
+    csum = np.cumsum(lsp, axis=0)
+    ls_at = {r: (csum[r] if r >= 0 else np.zeros(N)) for r in need}
+    del csum, lsp, spl
+    fac = np.array([np.exp(ls_at[a][j] - ls_at[b][j]) for a, b, j in
+                    zip(qrow.tolist(), prow.tolist(), cc.tolist(), strict=True)])  # fmt: skip
+    val = vp["value"].to_numpy()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        own = val / mc
+    w = val / vp["aum"].to_numpy()
+    keep = np.isfinite(own) & (own < 0.05) & (w >= 0.005)
+    if who == "conc":
+        keep &= own >= 0.004
+    idents = sorted(set(zip(ver["filer"].to_list(), ver["nn"].to_list(), strict=True)),
+                    key=lambda x: (x[0], x[1] or ""))  # fmt: skip
+    icode = {x: i for i, x in enumerate(idents)}
+    vid_ = np.array([icode[x] for x in zip(ver["filer"].to_list(), ver["nn"].to_list(),
+                                           strict=True)], dtype=np.int64)  # fmt: skip
+    ident = np.array([icode[x] for x in zip(vp["filer"].to_list(), vp["nn"].to_list(),
+                                            strict=True)], dtype=np.int64)  # fmt: skip
+    out = {
+        "vid": vp["vid"].to_numpy()[keep], "ident": ident[keep], "a": vp["a"].to_numpy()[keep],
+        "b": vp["b"].to_numpy()[keep], "col": cc[keep], "own": own[keep], "w": w[keep],
+        "sh": vp["shares"].to_numpy()[keep], "psh": (vp["psh"].to_numpy() * fac)[keep],
+        "prev": vp["prev"].to_numpy()[keep], "value": val[keep], "idents": idents,
+        "v_ident": vid_, "v_a": ver["a"].to_numpy(), "v_b": ver["b"].to_numpy(),
+        "v_vid": ver["vid"].to_numpy(),
+    }  # fmt: skip
+    _OW80_MEMO[key] = (p, out)
+    return out
+
+
+def _ow80_amask(p, match: str, ident: int, amin: int, aflag: bool, who: str = "act"
+                ) -> np.ndarray:  # fmt: skip
+    """(T,) bool: the 13F identity ``ident`` (of ``who``'s reports) is in A(t)."""
+    key = ("am", match, who, ident, aflag, LAST_KNOWN)
+    hit = _OW80_MEMO.get(key)
+    if hit is None or hit[0] is not p:
+        d = _ow80_d13(p)
+        idx = _ow80_idx(p, match)
+        sel = _ow80_sel(d, idx, match, ident, p, who)
+        hit = (p, _ow80_acount(p, d, sel, _OW80_WIN, aflag))
+        _OW80_MEMO[key] = hit
+    return hit[1] >= amin
+
+
+def _ow80_idx(p, match: str) -> dict:
+    key = ("idx", match, LAST_KNOWN)
+    hit = _OW80_MEMO.get(key)
+    if hit is None or hit[0] is not p:
+        hit = (p, _ow80_keys(_ow80_d13(p), match))
+        _OW80_MEMO[key] = hit
+    return hit[1]
+
+
+def _ow80_sel(d: dict, idx: dict, match: str, ident: int, p, who: str = "act") -> np.ndarray:
+    """13D filings matched to 13F identity ``ident`` (CIK, normalised name)."""
+    f = _OW80_MEMO[("f13", match, who, LAST_KNOWN)][1]
+    ci, nn = f["idents"][ident]
+    parts = [idx.get(("C", ci), np.zeros(0, dtype=np.int64))]
+    if match != "cik" and nn:
+        parts.append(idx.get(("N", nn), np.zeros(0, dtype=np.int64)))
+    return np.unique(np.concatenate(parts))
+
+
+def _ow80_stake(p, match: str, ident: int, col: int, a: int, b: int, mode: str,
+                who: str = "act") -> np.ndarray:  # fmt: skip
+    """(b - a,) bool: rows of [a, b) where the 13F identity has a 13D/G stake in ``col``:
+    ``mode`` "live": the latest matched filing on the security known in [t - 1,000, t] has
+    pct >= 5; "ever": any matched filing on it known in that window."""
+    d = _ow80_d13(p)
+    sel = _ow80_sel(d, _ow80_idx(p, match), match, ident, p, who)
+    sel = sel[d["col"][sel] == col]
+    out = np.zeros(b - a, dtype=bool)
+    if sel.size == 0:
+        return out
+    k, lv = d["k"][sel], d["live"][sel]
+    o = np.argsort(k, kind="stable")
+    k, lv = k[o], lv[o]
+    t = np.arange(a, b)
+    j = np.searchsorted(k, t, "right") - 1  # latest filing known by t
+    has = (j >= 0) & (t - k[np.maximum(j, 0)] <= _OW80_WIN)
+    if mode == "ever":
+        return has
+    return has & lv[np.maximum(j, 0)]
+
+
+def _ow80_lay(p, c: Ctx, *, match: str = "name", amin: int = 3, aflag: bool = True,
+              lo: float = 0.01, wmin: float = 0.02, keep: str = "nored", val: str = "own2",
+              H: int = 0, sel: str = "all", stake: str = "live", good: bool = False,
+              who: str = "act") -> np.ndarray:  # fmt: skip
+    """(T, N) OW80 score: X_i(t) = sum over 13F identities in A(t) (at least ``amin``
+    campaign subjects, ``aflag``: with an ACTFLAG) of their live positions with lo <= Own < 5%,
+    w >= wmin, ``keep`` ("nored": shares not reduced against q - 1; "rise": up at least 20% or
+    NEW; "new": NEW (absent at q - 1, value >= $1M); "any") and no stake (``stake``: "live" or
+    "ever"; see ``_ow80_stake``), valued ``val`` ("own2": Own (1 + 1{rose >= 20% or NEW});
+    "own": Own; "eq": 1). ``H`` > 0: only the first H rows of each report version. ``sel``:
+    "small" / "big" (63-session dollar-volume rank at t - 1 below / above the median).
+    ``good``: only identities whose OW73 record (``_ow80_tr``) at the version's first row is
+    at least 0.5. ``who`` "conc" (control): the same positions of filers with 10-60 share
+    positions, while not in A(t) with ``amin`` = 1 (any 13D intent). Names without a position
+    hold 0; rows without one are NaN."""
+    f = _ow80_f13(p, c, match, who)
+    sh, psh, prev = f["sh"], f["psh"], f["prev"]
+    rose = prev & (sh >= 1.2 * psh)
+    new = prev & (psh <= 0) & (f["value"] >= 1e6)
+    m = (f["own"] >= lo) & (f["w"] >= wmin)
+    if keep == "nored":
+        m &= prev & (sh >= 0.999 * psh)
+    elif keep == "rise":
+        m &= rose
+    elif keep == "new":
+        m &= new
+    elif keep != "any":
+        raise ValueError(keep)
+    if val == "own2":
+        x = f["own"] * (1.0 + rose)
+    elif val == "own":
+        x = f["own"].copy()
+    elif val == "eq":
+        x = np.ones(len(m))
+    else:
+        raise ValueError(val)
+    T, N = p.ret.shape
+    X = np.zeros((T, N), dtype=np.float64)
+    L = np.zeros((T, N), dtype=bool)
+    if sel in ("small", "big"):
+        lq = c.liq_rank(63)
+    trv = _ow80_tr(p, c, match) if good else None
+    for i in np.flatnonzero(m):
+        a, b, j, idn = int(f["a"][i]), int(f["b"][i]), int(f["col"][i]), int(f["ident"][i])
+        if H:
+            b = min(b, a + H)
+        if a >= b:
+            continue
+        if good and not (trv.get(int(f["vid"][i]), np.nan) >= 0.5):
+            continue
+        if who == "conc":
+            on = ~_ow80_amask(p, match, idn, 1, False, who)[a:b]
+        else:
+            on = _ow80_amask(p, match, idn, amin, aflag)[a:b]
+        on = on & ~_ow80_stake(p, match, idn, j, a, b, stake, who)
+        if sel in ("small", "big"):
+            r = (
+                np.asarray(lq[max(a - 1, 0) : b - 1, j])
+                if a >= 1
+                else np.r_[np.nan, lq[: b - 1, j]]
+            )
+            on = on & ((r < 0) if sel == "small" else (r >= 0))
+        X[a:b, j] += np.where(on, x[i], 0.0)
+        L[a:b, j] |= on
+    univ = c.univ
+    live = L & univ
+    X = np.where(univ, X, np.nan)
+    X[~live.any(axis=1)] = np.nan
+    return X.astype(np.float32)
+
+
+def _ow80_tr(p, c: Ctx, match: str) -> dict:
+    """OW73's record (catalogue a) per report version, at its first row a: the matched 13D
+    filers' campaigns (``_ow73_camps``) known in rows [a - 860, a - 127], the earliest per
+    subject company; TR = sum C / (n + 3), n >= 2; tr = mid-rank percentile among the 13D filer
+    CIKs with n >= 2 in the same window. {vid: tr}; versions without a record are absent."""
+    key = ("tr", match, LAST_KNOWN)
+    hit = _OW80_MEMO.get(key)
+    if hit is not None and hit[0] is p:
+        return hit[1]
+    f = _ow80_f13(p, c, match)
+    d = _ow80_d13(p)
+    idx = _ow80_idx(p, match)
+    cm = _ow73_camps(p, c)
+    fin = np.isfinite(cm["c126"])
+    ck, cv = cm["k"][fin], cm["c126"][fin]
+    cci = np.array([int(x) for x in cm["filer"][fin]], dtype=np.int64)
+    cs = np.unique(cm["subj"][fin], return_inverse=True)[1].ravel()
+    out: dict = {}
+    pop: dict = {}
+    for v, idn, a in zip(f["v_vid"].tolist(), f["v_ident"].tolist(), f["v_a"].tolist(),
+                         strict=True):  # fmt: skip
+        mine = set(d["ci"][_ow80_sel(d, idx, match, idn, p)].tolist())
+        lo_, hi_ = (
+            np.searchsorted(ck, a - _OW80_REC, "left"),
+            np.searchsorted(ck, a - _OW73_LAG, "right"),
+        )
+        if hi_ <= lo_ or not mine:
+            continue
+        if a not in pop:
+            w = pl.DataFrame({"ci": cci[lo_:hi_], "s": cs[lo_:hi_], "x": cv[lo_:hi_],
+                              "k": ck[lo_:hi_]})  # fmt: skip
+            g = (
+                w.sort("k").unique(["ci", "s"], keep="first")
+                .group_by("ci").agg(pl.col("x").sum(), pl.len().alias("n"))
+                .filter(pl.col("n") >= 2)
+            )  # fmt: skip
+            pop[a] = (g["x"] / (g["n"] + 3)).to_numpy()
+        sel = np.flatnonzero(np.isin(cci[lo_:hi_], list(mine))) + lo_
+        if sel.size == 0:
+            continue
+        _, fi = np.unique(cs[sel], return_index=True)  # earliest per subject (sorted by k)
+        n = fi.size
+        if n < 2 or pop[a].size == 0:
+            continue
+        x = cv[sel][fi].sum() / (n + 3)
+        trs = pop[a]
+        out[v] = float(((trs < x).sum() + 0.5 * (trs == x).sum()) / trs.size)
+    _OW80_MEMO[key] = (p, out)
+    return out
+
+
+def _ow80(key: str, **kw):
+    def f(p, c):
+        return c.get(f"r2ow80_{key}", lambda: _ow80_lay(p, c, **kw))
+
+    return f
+
+
+_N80 = "r2_ow80_activist_sub5"
+_D80 = (
+    "13F positions of point-in-time activists (13D filers with at least 3 subject companies "
+    "with an original activist 13D known in the last 1,000 sessions) with 1% <= Own < 5%, "
+    "w >= 2%, shares not reduced, no live 13D/G stake: X = sum Own (1 + 1{shares up >= 20%}), "
+    "held until the filer's next report"
+)
+
+_OW80_VARIANTS = [
+    # suffix, kwargs, transform, description; planned before any result
+    ("", {}, "rank", " (catalogue main)"),
+    ("__z", {}, "z", "; z transform (Own sizes the bet)"),
+    ("__a2", {"amin": 2, "aflag": False}, "rank", "; A(t): at least 2 subjects, any 13D intent"),
+    ("__a1", {"amin": 1, "aflag": False}, "rank", "; A(t): at least 1 subject, any 13D intent"),
+    ("__pers", {"match": "pers"}, "rank", "; 13D reporting-person names also matched to 13F"),
+    (
+        "__a2_pers",
+        {"amin": 2, "aflag": False, "match": "pers"},
+        "rank",
+        "; A(t) at least 2 subjects, any intent; reporting-person names matched",
+    ),
+    ("__own05", {"lo": 0.005}, "rank", "; Own floor 0.5%"),
+    ("__own2", {"lo": 0.02}, "rank", "; Own floor 2%"),
+    ("__rise", {"keep": "rise"}, "rank", "; only positions with shares up >= 20% or NEW"),
+    ("__new", {"keep": "new"}, "rank", "; only NEW positions (absent at q - 1, value >= $1M)"),
+    ("__any", {"keep": "any"}, "rank", "; no condition on the share change"),
+    ("__wt5", {"wmin": 0.05}, "rank", "; book weight w >= 5% (conviction)"),
+    ("__ever", {"stake": "ever"}, "rank", "; no 13D/G by the filer on the name in the window"),
+    ("__hold21", {"H": 21}, "rank", "; only the first 21 sessions after each 13F report"),
+    ("__hold63", {"H": 63}, "rank", "; only the first 63 sessions after each 13F report"),
+    ("__small", {"sel": "small"}, "rank", "; less liquid half at t - 1 (63-session $ volume)"),
+    ("__big", {"sel": "big"}, "rank", "; more liquid half at t - 1"),
+    ("__good", {"good": True}, "rank", "; filers with an OW73 record tr >= 0.5 only"),
+]
+for _suf, _kw, _tr, _desc in _OW80_VARIANTS:
+    alpha(_N80 + _suf, FAMILY, "OW80", _D80 + _desc, horizon="months", transform=_tr)(
+        _ow80(_ow67_key(_kw), **_kw)
+    )
+
+
+alpha(
+    _N80 + "__conc_ctrl", FAMILY, "OW80", "Control for OW80: the same positions (1% <= Own < "
+    "5%, w >= 2%, shares not reduced, value Own (1 + 1{shares up >= 20%})) of 13F filers with "
+    "10-60 share positions that are not in A(t) with at least 1 subject (any 13D intent)",
+    horizon="months",
+)(_ow80(_ow67_key({"who": "conc"}), who="conc"))  # fmt: skip
+
+
+_OW80_VARIANTS_R2 = [
+    # after batch 1 and the ex event study: the catalogue main is negative (-0.42 at h0); after
+    # a position goes live, the less liquid half drifts up (A2: +52 bp over 5 sessions, t 3.4)
+    # and the more liquid half down, and rising or NEW positions gain in the first 5 sessions
+    # after the 13F is known (A2: +25 / +30 bp). The broader A sets, the less liquid half, and
+    # a 5-session hold after each report.
+    ("__a2_small", {"amin": 2, "aflag": False, "sel": "small"}, "rank", "; A2, less liquid half"),
+    ("__a1_small", {"amin": 1, "aflag": False, "sel": "small"}, "rank", "; A1, less liquid half"),
+    ("__hold5", {"H": 5}, "rank", "; only the first 5 sessions after each 13F report"),
+    ("__a2_hold5", {"amin": 2, "aflag": False, "H": 5}, "rank", "; A2, first 5 sessions"),
+    (
+        "__a2_rise_hold5",
+        {"amin": 2, "aflag": False, "keep": "rise", "H": 5},
+        "rank",
+        "; A2, shares up >= 20% or NEW, first 5 sessions",
+    ),
+    (
+        "__a2_small_hold5",
+        {"amin": 2, "aflag": False, "sel": "small", "H": 5},
+        "rank",
+        "; A2, less liquid half, first 5 sessions",
+    ),
+    ("__a2_new", {"amin": 2, "aflag": False, "keep": "new"}, "rank", "; A2, NEW positions only"),
+    ("__a2_rise", {"amin": 2, "aflag": False, "keep": "rise"}, "rank", "; A2, shares up >= 20%"),
+]
+for _suf, _kw, _tr, _desc in _OW80_VARIANTS_R2:
+    alpha(_N80 + _suf, FAMILY, "OW80", _D80 + _desc, horizon="months", transform=_tr)(
+        _ow80(_ow67_key(_kw), **_kw)
+    )
+
+
+_OW80_VARIANTS_R3 = [
+    # after batches 2-4: the only positive pocket is the less liquid half shortly after the 13F
+    # is known (__a2_small_hold5 0.34 at h0); the A2 book in that half held to the next report
+    # is flat (-0.06), and every Own floor above 0.5% is worse. Plateau of the short hold, the
+    # other A sets, the share-change filters there, and the matching control.
+    (
+        "__a2_small_hold3",
+        {"amin": 2, "aflag": False, "sel": "small", "H": 3},
+        "rank",
+        "; A2, less liquid half, first 3 sessions",
+    ),
+    (
+        "__a2_small_hold10",
+        {"amin": 2, "aflag": False, "sel": "small", "H": 10},
+        "rank",
+        "; A2, less liquid half, first 10 sessions",
+    ),
+    (
+        "__a2_small_hold21",
+        {"amin": 2, "aflag": False, "sel": "small", "H": 21},
+        "rank",
+        "; A2, less liquid half, first 21 sessions",
+    ),
+    (
+        "__a1_small_hold5",
+        {"amin": 1, "aflag": False, "sel": "small", "H": 5},
+        "rank",
+        "; A1, less liquid half, first 5 sessions",
+    ),
+    ("__small_hold5", {"sel": "small", "H": 5}, "rank", "; less liquid half, first 5 sessions"),
+    (
+        "__a2_small_rise_hold5",
+        {"amin": 2, "aflag": False, "sel": "small", "keep": "rise", "H": 5},
+        "rank",
+        "; A2, less liquid half, shares up >= 20% or NEW, first 5 sessions",
+    ),
+    (
+        "__a2_small_new",
+        {"amin": 2, "aflag": False, "sel": "small", "keep": "new"},
+        "rank",
+        "; A2, less liquid half, NEW positions only",
+    ),
+]
+for _suf, _kw, _tr, _desc in _OW80_VARIANTS_R3:
+    alpha(_N80 + _suf, FAMILY, "OW80", _D80 + _desc, horizon="months", transform=_tr)(
+        _ow80(_ow67_key(_kw), **_kw)
+    )
+
+alpha(
+    _N80 + "__conc_small_hold5_ctrl", FAMILY, "OW80", "Control for OW80: __conc_ctrl (filers "
+    "with 10-60 share positions, not 13D filers) in the less liquid half, first 5 sessions "
+    "after each 13F report", horizon="months",
+)(_ow80(_ow67_key({"who": "conc", "sel": "small", "H": 5}), who="conc", sel="small", H=5))  # fmt: skip
