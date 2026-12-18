@@ -2698,3 +2698,306 @@ _ma25_pair("long_cpi", "``__long`` on CPI eves only",
 _ma25_pair("xind_excess", "``__long_excess`` over the main's window (the last 24 events of each "
            "kind within 750 sessions, everyday mean over 750 sessions)",
            lambda p, c: _excess25_y(p, c, y="xind"))  # fmt: skip
+
+# --------------------------------------------------------------------------- MA26
+#
+# MA26 ``aday_beta_spread``: market beta is paid on announcement days (Savor & Wilson 2014), so
+# what should count is a stock's beta on those days. ``S = beta_A - beta_N``: the slope of the
+# stock's log return x on the market (the log of the evaluator's equal-weighted member return)
+# on A-days (the macro calendar's ``A_DAYS``: FOMC statements, payrolls, CPI) minus the slope on
+# the other sessions, both over the ``win`` sessions t - win .. t - 1 (at least ``mina`` A-day
+# observations), shrunk to the SIC2 median with the standard rule, using the standard error of
+# the difference sqrt(se_A^2 + se_N^2). On an A-day eve (row t, the event on t + 1: a published
+# schedule) the score is S; hold 1 (the position earns the A-day's close-to-close return). Other
+# rows are NaN (no position). Report: docs/alpha_research/reports/macro_etf/MA26.md.
+#
+# Look-back (decision 12): the window reads rows t - win .. t - 1, win <= 1,000 (the catalogue's
+# 1,260-session window runs as ``__w1000``). The ``__e`` form uses the residual e (its fit reads
+# the 252 sessions before each row) over 750 sessions: 750 + 252 = 1,002.
+
+W26 = 756
+MIN26_A = 60
+_K26 = ("bA", "bN", "seA", "seN", "nA")
+
+
+def _y26(p, c: Ctx, y: str) -> np.ndarray:
+    """Stock-side series: ``x`` (log return, suspect bars NaN) or ``e`` (``px_risk.resid``)."""
+    if y == "x":
+        return c.get("r2ma26_x", lambda: np.log1p(_pr._r(p, c)))
+    if y == "e":
+        return _e(p, c)
+    raise KeyError(y)
+
+
+def _mkt26(c: Ctx) -> np.ndarray:
+    """(T,) float64 log market return of the row (equal-weighted members of t - 1)."""
+    return np.log1p(np.asarray(c.mkt, dtype=np.float64))
+
+
+def _betas26(p, c: Ctx, win: int = W26, kinds: tuple[str, ...] = A_DAYS, mina: int = MIN26_A,
+             neg: bool = False, y: str = "x") -> dict:  # fmt: skip
+    """{bA, bN, seA, seN, nA}: (T, N) float32 OLS slopes (with intercept) of ``y`` on the market
+    over the event sessions of ``kinds`` (A) and over the other sessions (N) among rows
+    t - win .. t - 1, with their OLS standard errors; NaN with fewer than ``mina`` A or
+    win / 2 N observations. ``neg``: the A slope from A-days with a negative market only."""
+
+    def f():
+        m = _mkt26(c)
+        ev = macro_days(p, c, kinds)
+        sets = {"A": ev & (m < 0) if neg else ev, "N": ~ev}
+        Y = _y26(p, c, y)
+        T, N = Y.shape
+        out = {k: np.full((T, N), np.nan, dtype=np.float32) for k in _K26}
+        mins = {"A": mina, "N": win // 2}
+        for j0 in range(0, N, _pr._BLOCK):
+            sl = slice(j0, j0 + _pr._BLOCK)
+            yy = np.asarray(Y[:, sl], dtype=np.float64)
+            for tag, d in sets.items():
+                ok = np.isfinite(yy) & (d & np.isfinite(m))[:, None]
+                yv = np.where(ok, yy, 0.0)
+                mv = np.where(ok, m[:, None], 0.0)
+
+                def rs(v):  # sum over rows t - win .. t - 1, on row t
+                    s = np.full(v.shape, np.nan)
+                    s[1:] = ops._rolling_sum(v, win)[:-1]
+                    return s
+
+                n = rs(ok.astype(np.float64))
+                sx, sy = rs(mv), rs(yv)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    sxx = rs(mv * mv) - sx * sx / n
+                    sxy = rs(mv * yv) - sx * sy / n
+                    syy = rs(yv * yv) - sy * sy / n
+                    b = sxy / sxx
+                    se = np.sqrt(np.maximum(syy - b * sxy, 0.0) / (n - 2) / sxx)
+                bad = (n < mins[tag]) | ~np.isfinite(b) | ~np.isfinite(se) | (se <= 0)
+                b[bad], se[bad] = np.nan, np.nan
+                out["b" + tag][:, sl] = b
+                out["se" + tag][:, sl] = se
+                if tag == "A":
+                    out["nA"][:, sl] = n
+        return out
+
+    key = f"r2ma26_b_{win}_{'_'.join(kinds)}_{mina}_{int(neg)}_{y}"
+    return c.get(key, f)
+
+
+def _shrink26(c: Ctx, b: np.ndarray, se: np.ndarray) -> np.ndarray:
+    """The catalogue's standard shrinkage, row by row: ``w b + (1 - w) m_ind``, ``m_ind`` the
+    SIC2 median of b over the universe (at least 5 names, else the universe median),
+    ``w = tau^2 / (tau^2 + se^2)``, ``tau^2`` the cross-sectional variance of b less the mean
+    se^2, floored at 10% of that variance. Rows with fewer than 30 names stay NaN."""
+    T, N = b.shape
+    out = np.full((T, N), np.nan, dtype=np.float32)
+    sic, univ = c.sic, c.univ
+    for t in range(T):
+        bt = np.asarray(b[t], dtype=np.float64)
+        st = np.asarray(se[t], dtype=np.float64)
+        good = np.isfinite(bt) & np.isfinite(st) & (st > 0)
+        m = good & univ[t]
+        if m.sum() < 30:
+            continue
+        g = sic[t].astype(np.int64)
+        gs, bs = g[m], bt[m]
+        o = np.lexsort((bs, gs))
+        gs, bs = gs[o], bs[o]
+        u, i0, cnt = np.unique(gs, return_index=True, return_counts=True)
+        med = 0.5 * (bs[i0 + (cnt - 1) // 2] + bs[i0 + cnt // 2])
+        med_all = float(np.median(bt[m]))
+        lut = np.full(100, med_all)
+        keep = (cnt >= 5) & (u >= 0) & (u < 100)
+        lut[u[keep]] = med[keep]
+        mind = np.where((g >= 0) & (g < 100), lut[np.clip(g, 0, 99)], med_all)
+        vb = float(np.var(bt[m]))
+        tau2 = max(vb - float(np.mean(st[m] ** 2)), 0.1 * vb)
+        w = tau2 / (tau2 + st**2)
+        out[t] = np.where(good, w * bt + (1 - w) * mind, np.nan)
+    return out
+
+
+def _s26(p, c: Ctx, form: str = "shr", **kw) -> np.ndarray:
+    """(T, N) float32 on every row: the spread S = bA - bN, shrunk (``shr``), raw (``raw``) or
+    as a t-statistic (``t``); ``lvl``: bA alone, shrunk with se_A (the level control)."""
+
+    def f():
+        d = _betas26(p, c, **kw)
+        if form == "lvl":
+            return _shrink26(c, d["bA"], d["seA"])
+        s = d["bA"] - d["bN"]
+        with np.errstate(invalid="ignore"):
+            se = np.sqrt(d["seA"].astype(np.float64) ** 2 + d["seN"].astype(np.float64) ** 2)
+        if form == "raw":
+            return s
+        if form == "t":
+            with np.errstate(invalid="ignore", divide="ignore"):
+                return (s / se).astype(np.float32)
+        return _shrink26(c, s, se)
+
+    key = "r2ma26_s_" + form + "_" + "_".join(f"{k}{v}" for k, v in sorted(kw.items()))
+    return c.get(key, f)
+
+
+def _eves26(p, c: Ctx, v: np.ndarray, kinds: tuple[str, ...] = A_DAYS) -> np.ndarray:
+    """``v`` on the eves of ``kinds`` (universe names with a value); NaN elsewhere."""
+    return ops.gate(v, macro_eve(p, c, kinds)[:, None] & c.univ & np.isfinite(v))
+
+
+_MA26 = "r2_ma26_aday_beta_spread"
+_MA26_D = (
+    "Announcement-day beta spread: on the eve of an A-day (FOMC statement, payrolls, CPI), the "
+    "stock's market beta on past A-days minus its beta on the other sessions, shrunk to the "
+    "SIC2 median, held over the A-day"
+)
+
+
+def _reg26(suffix: str, desc: str, horizon: str = "1d", gated: bool = True, **kw):
+    name = _MA26 + (f"__{suffix}" if suffix else "")
+    return alpha(name, FAMILY, "MA26", f"{_MA26_D}: {desc}", horizon=horizon, gated=gated, **kw)
+
+
+_EXT26 = A_DAYS + ("ppi", "gdp")
+
+
+@_reg26("", "756-session window, at least 60 A-days, hold 1 (the catalogue's main)")
+def _ma26_main(p, c):
+    return _eves26(p, c, _s26(p, c))
+
+
+@_reg26("w504", "504-session window (at least 40 A-days: about 63 in 504 sessions)")
+def _ma26_w504(p, c):
+    return _eves26(p, c, _s26(p, c, win=504, mina=40))
+
+
+@_reg26("w1000", "1,000-session window (the catalogue's 1,260 capped by the 4-year rule)")
+def _ma26_w1000(p, c):
+    return _eves26(p, c, _s26(p, c, win=1000))
+
+
+@_reg26("ext", "PPI and the advance GDP estimate added to the A-days, in the beta and as eves")
+def _ma26_ext(p, c):
+    return _eves26(p, c, _s26(p, c, kinds=_EXT26), _EXT26)
+
+
+@_reg26("neg", "beta_A from A-days with a negative market only (at least 25)")
+def _ma26_neg(p, c):
+    return _eves26(p, c, _s26(p, c, neg=True, mina=25))
+
+
+@_reg26("daily", "every session: the spread as a standing characteristic", horizon="1d-1m",
+        gated=False)  # fmt: skip
+def _ma26_daily(p, c):
+    v = _s26(p, c)
+    return ops.gate(v, c.univ & np.isfinite(v))
+
+
+@_reg26("raw", "the raw spread, not shrunk")
+def _ma26_raw(p, c):
+    return _eves26(p, c, _s26(p, c, form="raw"))
+
+
+@_reg26("t", "the spread over its standard error (t-statistic), not shrunk")
+def _ma26_t(p, c):
+    return _eves26(p, c, _s26(p, c, form="t"))
+
+
+@_reg26("e", "the slope of the residual e (market and SIC2 industry removed, 252-session fit "
+        "through s-1) on the market, A-days minus other sessions, 750-session window")  # fmt: skip
+def _ma26_e(p, c):
+    return _eves26(p, c, _s26(p, c, win=750, y="e"))
+
+
+@_reg26("z", "the main with a winsorised z-score in place of the rank (the size of the spread "
+        "sizes the bet)", transform="z")  # fmt: skip
+def _ma26_z(p, c):
+    return _eves26(p, c, _s26(p, c))
+
+
+@_reg26("quiet_ctrl", "control (placebo): the main's spread on the eves of sessions with no "
+        "macro calendar event of any kind")  # fmt: skip
+def _ma26_quiet_ctrl(p, c):
+    v = _s26(p, c)
+    return ops.gate(v, (~macro_eve(p, c))[:, None] & c.univ & np.isfinite(v))
+
+
+@_reg26("lvl_ctrl", "control (level): the A-day beta beta_A alone, shrunk with its own "
+        "standard error, on the main's eves")  # fmt: skip
+def _ma26_lvl_ctrl(p, c):
+    return _eves26(p, c, _s26(p, c, form="lvl"))
+
+
+# ---- MA26, second round (after the first two batches and diag1): the spread does not persist
+# (rank correlation between non-overlapping 756-session windows about 0), the longest window
+# (``__w1000``) and the unshrunk t-statistic (``__t``) did best, the score's IC is larger on the
+# session after the A-day than on the A-day itself, and the same score earns on quiet eves. These
+# combine the two gains, give each kind its own spread, use every calendar event to estimate the
+# event-day beta, and extend the holding window past the A-day. (A pre-announcement form, entered
+# two sessions ahead, was not built: the shared eve table knows the schedule one session ahead.)
+
+
+def _win26(p, c: Ctx, v: np.ndarray, length: int = 1) -> np.ndarray:
+    """Positions on each A-day eve and the ``length`` - 1 rows after it, at the eve's value (2:
+    the position earns the A-day and the session after it); NaN elsewhere."""
+    eve = macro_eve(p, c, A_DAYS)
+    return ops.gate(v, eve[:, None] & c.univ & np.isfinite(v), hold=length - 1)
+
+
+@_reg26("w1000_t", "1,000-session window, the spread over its standard error (t-statistic)")
+def _ma26_w1000_t(p, c):
+    return _eves26(p, c, _s26(p, c, form="t", win=1000))
+
+
+@_reg26("w1000_kind", "each kind its own spread: beta on that kind's days (at least 20 in the "
+        "1,000-session window) minus beta on the other sessions, shrunk, on its eves")  # fmt: skip
+def _ma26_w1000_kind(p, c):
+    return _on_eves25(p, c, {(k,): _s26(p, c, win=1000, kinds=(k,), mina=20) for k in A_DAYS})
+
+
+@_reg26("w1000_estx", "the event-day beta from every macro calendar event (FOMC, minutes, "
+        "payrolls, CPI, PPI, retail, GDP), 1,000-session window, on the A-day eves only")  # fmt: skip
+def _ma26_w1000_estx(p, c):
+    return _eves26(p, c, _s26(p, c, win=1000, kinds=CAL_KINDS))
+
+
+@_reg26("w1000_daily", "1,000-session window, every session (standing characteristic)",
+        horizon="1d-1m", gated=False)  # fmt: skip
+def _ma26_w1000_daily(p, c):
+    v = _s26(p, c, win=1000)
+    return ops.gate(v, c.univ & np.isfinite(v))
+
+
+@_reg26("h2", "the main held over the A-day and the session after it", horizon="2d")
+def _ma26_h2(p, c):
+    return _win26(p, c, _s26(p, c), 2)
+
+
+@_reg26("post", "the main's eve score held over the session after the A-day only")
+def _ma26_post(p, c):
+    s = _win26(p, c, _s26(p, c), 2)
+    s[macro_eve(p, c, A_DAYS) & ~macro_days(p, c, A_DAYS)] = np.nan
+    return s
+
+
+# ---- MA26, third round (after diag2: the session after the A-day earns more than the A-day, on
+# all three kinds): the two-session hold over the windows of the first round (plateau check).
+
+
+@_reg26("w1000_h2", "1,000-session window, held over the A-day and the session after it",
+        horizon="2d")  # fmt: skip
+def _ma26_w1000_h2(p, c):
+    return _win26(p, c, _s26(p, c, win=1000), 2)
+
+
+@_reg26("w504_h2", "504-session window (at least 40 A-days), held over the A-day and the "
+        "session after it", horizon="2d")  # fmt: skip
+def _ma26_w504_h2(p, c):
+    return _win26(p, c, _s26(p, c, win=504, mina=40), 2)
+
+
+# ---- MA26, control for the main (``__h2``), added after its ``cf`` run: the level beta_A with the
+# same two-session hold, to see whether the session after the A-day is specific to the spread.
+
+
+@_reg26("lvl_h2_ctrl", "control (level): beta_A alone, shrunk with its own standard error, held "
+        "over the A-day and the session after it", horizon="2d")  # fmt: skip
+def _ma26_lvl_h2_ctrl(p, c):
+    return _win26(p, c, _s26(p, c, form="lvl"), 2)
