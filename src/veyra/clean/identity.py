@@ -19,7 +19,9 @@ Pipeline
    not a cut.
 2. **Links.** Join a segment that ends to one that starts 1..LINK_MAX_GAP trading days later
    under another ticker, when there is evidence: FIGI ticker-change events, the same FIGI,
-   the same CIK, or a matching name. One-to-one, highest score first.
+   the same CIK, or a matching name. One-to-one, highest score first. Never between a common
+   stock and another security type (``type_conflict``: a preferred, a fund, an ADR) unless
+   the composite FIGI says they are one.
 3. **Master.** One row per security with identifiers, names, tickers and an inferred type.
 
 Hand lists reviewed against our own data: ``IDENTITY_BREAKS`` cut a line where another company
@@ -134,6 +136,11 @@ IDENTITY_BREAKS: tuple[tuple[str, str, str, str, str], ...] = (
     # Old Jefferies Group stopped trading in 2013 (bought by Leucadia); JEF from 2018-05-24 is
     # Leucadia renamed, which MANUAL_LINKS joins to LUK.
     ("JEF@2004-01-02", "2018-05-24", "JEF", "JEF", "old Jefferies Group (2013); JEF is Leucadia renamed"),
+    # Liberty Ventures (LVNTA) was redeemed one for one into GCI Liberty (GLIBA, the renamed
+    # General Communication, GNCMA's line) on 2018-03-09; QRTEA is the QVC Group tracking stock
+    # (QVCA, 27.93 -> 27.93), which MANUAL_LINKS joins. The linker had LVNTA run on as QRTEA
+    # on the shared CIK (53.42 -> 27.39, -48.7%). 2026-12-18.
+    ("LVNTA@2012-08-10", "2018-03-12", "QRTEA", "LVNTA", "Liberty Ventures redeemed into GCI Liberty; QRTEA is QVCA renamed"),
     # False links on price continuity (2026-12-17).
     ("DTHK@2004-01-02", "2004-05-04", "ADSX", "DTHK", "DigitalThink bought by Convergys; ADSX is Applied Digital"),
     ("VANS@2004-01-02", "2004-07-01", "WCG", "VANS", "Vans bought by VF for cash; WCG is WellCare's IPO"),
@@ -251,6 +258,9 @@ MANUAL_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("EAGLW", "2013-01-31", "ENTWW", "2013-02-01", "Global Eagle Acquisition warrants became Global Eagle Entertainment warrants"),
     ("MUDS", "2020-05-29", "HYMC", "2020-06-01", "Mudrick Capital Acquisition became Hycroft Mining"),
     ("MUDSW", "2020-05-29", "HYMCW", "2020-06-01", "Mudrick Capital Acquisition warrants became Hycroft Mining warrants"),
+    # The QVC Group tracking stock under its new ticker once Liberty Ventures was split off
+    # (2026-12-18; IDENTITY_BREAKS cuts LVNTA's false link into QRTEA).
+    ("QVCA", "2018-03-09", "QRTEA", "2018-03-12", "Liberty Interactive QVC Group Series A became Qurate Retail Series A (27.93 -> 27.93)"),
 )  # fmt: skip
 
 # The parent's continuation at a spinoff-type re-cut (``IDENTITY_BREAKS`` with no trading gap:
@@ -259,18 +269,23 @@ MANUAL_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
 # as a new security with no history (out of the universe for a year, no lookback). The link
 # bar's return is not valued (``prices``: ``ret_unknown``) unless a spinoff factor lands on it:
 # the old close carries the spun-off shares, the new one does not. The spinoff itself stays
-# unlinked. Checked on our own bars and CIKs, 2026-12-17. (ticker of the old line, its last
-# bar, the parent's new ticker, its first bar, note).
+# unlinked. Checked on our own bars and CIKs, 2026-12-17. Parents renamed at a spinoff that
+# kept its own ticker are listed too where the linker joins them anyway (2026-12-18, HB, JDSU,
+# NCR): the link is the same, and the link bar is unvalued like the others. (``prices`` also
+# leaves any other linker link bar beyond ``prices.LINK_JUMP`` unvalued.) (ticker of the old
+# line, its last bar, the parent's new ticker, its first bar, note).
 PARENT_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("VIA.B", "2005-12-30", "CBS", "2006-01-03", "Viacom became CBS (CIK 813828), half a CBS and half a new Viacom per share"),
     ("VIA", "2005-12-30", "CBS.A", "2006-01-03", "Viacom class A became CBS class A (CIK 813828)"),
     ("ACV", "2006-11-16", "SBH", "2006-11-17", "old Alberto-Culver became a subsidiary of Sally Beauty, plus $25 cash and a new ACV share; its CIK 3327 stops filing"),
     ("FAF", "2010-06-01", "CLGX", "2010-06-02", "First American Corp became CoreLogic (CIK 36047)"),
+    ("HB", "2008-03-31", "HRC", "2008-04-01", "Hillenbrand Industries became Hill-Rom Holdings (CIK 47518) at the Hillenbrand Inc (HI) spinoff"),
     ("ALEX", "2012-06-29", "MATX", "2012-07-02", "Alexander & Baldwin Holdings became Matson (CIK 3453)"),
     ("NWS", "2013-06-28", "FOX", "2013-07-01", "News Corp class B became 21st Century Fox class B (CIK 1308161)"),
     ("NWSA", "2013-06-28", "FOXA", "2013-07-01", "News Corp class A became 21st Century Fox class A (CIK 1308161)"),
     ("GCI", "2015-06-26", "TGNA", "2015-06-29", "Gannett became TEGNA (CIK 39899)"),
     ("ENR", "2015-06-30", "EPC", "2015-07-01", "Energizer Holdings became Edgewell Personal Care (CIK 1096752)"),
+    ("JDSU", "2015-08-03", "VIAV", "2015-08-04", "JDS Uniphase became Viavi Solutions (CIK 912093) at the Lumentum (LITE) spinoff"),
     ("MSG", "2015-09-30", "MSGN", "2015-10-01", "Madison Square Garden Co became MSG Networks (CIK 1469372)"),
     ("AA", "2016-10-31", "ARNC", "2016-11-01", "Alcoa Inc became Arconic Inc (CIK 4281)"),
     ("DLPH", "2017-12-04", "APTV", "2017-12-05", "Delphi Automotive became Aptiv (CIK 1521332)"),
@@ -280,6 +295,7 @@ PARENT_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("BAM", "2022-12-09", "BN", "2022-12-12", "Brookfield Asset Management Inc renamed Brookfield Corp; BAM is the manager spinoff"),
     ("MSGE", "2023-04-20", "SPHR", "2023-04-21", "MSG Entertainment became Sphere Entertainment (CIK 1795250)"),
     ("LAC", "2023-10-03", "LAAC", "2023-10-04", "Lithium Americas became Lithium Americas (Argentina) (CIK 1440972)"),
+    ("NCR", "2023-10-16", "VYX", "2023-10-17", "NCR Corp became NCR Voyix (CIK 70866) at the NCR Atleos (NATL) spinoff"),
 )  # fmt: skip
 
 
@@ -922,8 +938,9 @@ def find_links(
     new listing (Bankrate was taken private the day before Apellis listed at the same
     price). ``cuts`` (ticker, date, prev_ticker; ``breaks_table``) are identity breaks: no
     link into the segment starting there, none out of the old line's segment that ends just
-    before. ``manual`` (seg_id_a, seg_id_b; ``manual_links``) are made whatever the rest
-    says."""
+    before. No link joins a common stock to a segment of another security type (a preferred,
+    a fund, a unit, an ADR: ``type_conflict``) on any evidence but the FIGI. ``manual``
+    (seg_id_a, seg_id_b; ``manual_links``) are made whatever the rest says."""
     cand = _link_candidates(seg, max_di)
 
     def eq(c: str) -> pl.Expr:
@@ -1033,6 +1050,21 @@ def find_links(
             ]
         )
     cand = pl.concat([forced.cast(cand.schema), cand])
+    # No link between a common stock and a fund, preferred, unit, warrant, right or ADR,
+    # whatever the evidence but the FIGI (a preferred has the common's CIK); hand links are
+    # made anyway.
+    types = segment_types(seg).select("seg_id", "seg_type", "seg_type_source")
+    cand = cand.join(
+        types.rename({c: f"{c}_a" for c in types.columns}), on="seg_id_a", how="left"
+    ).join(types.rename({c: f"{c}_b" for c in types.columns}), on="seg_id_b", how="left")
+    refuse = type_conflict() & ~pl.col("link_reason").is_in(FIGI_LINKS)
+    mixed = cand.filter(refuse)
+    if mixed.height:
+        log.info("identity: %d link candidates between a common stock and another type "
+                 "dropped (%d segments)", mixed.height, mixed["seg_id_a"].n_unique())  # fmt: skip
+    cand = cand.filter(~refuse).drop(
+        "seg_type_a", "seg_type_source_a", "seg_type_b", "seg_type_source_b"
+    )
     if cuts is not None and cuts.height:
         no_in, no_out = cut_segments(seg, cuts)
         cand = cand.filter(
@@ -1383,6 +1415,113 @@ def _infer_type(row: dict) -> tuple[str, str]:
     if name:
         return "CS", "default_named"
     return "UNKNOWN", "none"
+
+
+# Security types that are never the same line as a common stock: a preferred, unit, warrant,
+# right or note is at best another security of the same issuer (a preferred shares the
+# common's CIK), a fund or an ETF is not a company, and an ADR is a receipt for a foreign
+# company's shares, not a US common. ``find_links`` makes no link between a CS segment and one
+# of these (``type_conflict``) unless the composite FIGI says they are one security
+# (``FIGI_LINKS``: Massive's type flips on a FIGI, TOTAL's ADR typed CS as TotalEnergies).
+# Before 2026-12-18 it made such links, which typed real stocks by their successor's type and
+# kept them out of the universe for their whole history (BancorpSouth into a Cadence
+# preferred, Nielsen into Rentokil's ADR, Harsco into an ETF that took NVRI's ticker in 2026).
+HARD_NOT_COMMON = ("PFD", "SP", "WARRANT", "RIGHT", "UNIT", "BOND", "LT", "TEST")
+# Types Massive's labels before ``RELIABLE_TYPE_FROM`` confuse with common stock, both ways:
+# ADRs and closed-end funds labelled CS (Matsushita's ADR, CS until 2008, ran on as
+# Panasonic's; Nuveen funds typed CS until 2014 and FUND after a merger), and companies
+# labelled ETF (R&B Inc, renamed Dorman Products in 2006; Astrotech). Between CS and these,
+# only a type from 2016 on, or from the name, is evidence (``SOFT_EVIDENCE``).
+SOFT_NOT_COMMON = (
+    "ADRC", "ADRP", "ADRR", "ADRW", "GDR", "NYRS", "FUND", "ETF", "ETN", "ETV", "ETS", "INDEX",
+    "BASKET",
+)  # fmt: skip
+NOT_COMMON_TYPES = HARD_NOT_COMMON + SOFT_NOT_COMMON
+# ``_infer_type`` sources that are a guess, not evidence: no type and no telling name.
+WEAK_TYPE_SOURCES = ("default_named", "none")
+RELIABLE_TYPE_SOURCE = "snapshot_2016+"
+SOFT_EVIDENCE = (RELIABLE_TYPE_SOURCE, "name_pattern", "name_pattern_over_cs")
+# Links made on the composite FIGI: one security by Massive's own key, whatever its types say.
+FIGI_LINKS = ("same_figi", "figi_event")
+
+
+def segment_types(seg: pl.DataFrame) -> pl.DataFrame:
+    """``seg`` with ``seg_type`` and ``seg_type_source``: ``_infer_type`` of each segment from
+    its own observations (``type_reliable``, ``type_any``, ``name``; a column ``seg`` lacks
+    counts as null), not the line's last one as in the master."""
+    cols = ["type_reliable", "type_any", "name", "ticker"]
+    s = seg.with_columns(
+        [pl.lit(None, dtype=pl.String).alias(c) for c in cols if c not in seg.columns]
+    )
+    keys = s.select(cols).unique()
+    inferred = [_infer_type(r) for r in keys.iter_rows(named=True)]
+    keys = keys.with_columns(
+        pl.Series("seg_type", [t for t, _ in inferred], dtype=pl.String),
+        pl.Series("seg_type_source", [w for _, w in inferred], dtype=pl.String),
+    )
+    out = s.join(keys, on=cols, how="left", nulls_equal=True)
+    return out.drop([c for c in cols if c not in seg.columns])
+
+
+def type_conflict(a: str = "_a", b: str = "_b") -> pl.Expr:
+    """Two segments (``seg_type{a}``/``seg_type_source{a}`` and the same with ``b``) cannot be
+    one security: one is a common stock and the other a type in ``HARD_NOT_COMMON``, both
+    typed on evidence (not ``WEAK_TYPE_SOURCES``), or in ``SOFT_NOT_COMMON``, the common
+    stock typed from 2016 on (``RELIABLE_TYPE_SOURCE``) and the other from 2016 on or by its
+    name (``SOFT_EVIDENCE``). The caller exempts ``FIGI_LINKS``."""
+
+    def one_way(c: str, o: str) -> pl.Expr:
+        cs = pl.col(f"seg_type{c}") == "CS"
+        other = pl.col(f"seg_type{o}")
+        soft = (
+            other.is_in(SOFT_NOT_COMMON)
+            & (pl.col(f"seg_type_source{c}") == RELIABLE_TYPE_SOURCE)
+            & pl.col(f"seg_type_source{o}").is_in(SOFT_EVIDENCE)
+        )
+        return cs & (other.is_in(HARD_NOT_COMMON) | soft)
+
+    known = ~pl.col(f"seg_type_source{a}").is_in(WEAK_TYPE_SOURCES) & ~pl.col(
+        f"seg_type_source{b}"
+    ).is_in(WEAK_TYPE_SOURCES)
+    return (known & (one_way(a, b) | one_way(b, a))).fill_null(False)
+
+
+def pit_types(tmap: pl.DataFrame, master: pl.DataFrame | None = None) -> pl.DataFrame:
+    """(security_id, ticker, start_date, end_date, seg_type): the type of each segment of the
+    ticker map, the point-in-time type of the line while that segment trades (the universe's
+    type rule). A segment typed on no evidence at all (``_infer_type`` source "none": no
+    observation, as in a few weeks under a temporary ticker) takes the type of the line's
+    previous segment, else of its next one, else the master's. A segment whose CS or
+    ``SOFT_NOT_COMMON`` type is not ``SOFT_EVIDENCE`` (a label from before 2016, or a guess)
+    takes the master's type where that is CS or soft too, as all segments did before
+    (2026-12-18): Matsushita's ADR, labelled CS until 2008, stays an ADR like Panasonic's;
+    R&B, labelled ETF until 2006, a common stock like Dorman. ``find_links`` keeps such lines
+    whole."""
+    order = "seg_order" if "seg_order" in tmap.columns else "start_date"
+    t = segment_types(tmap).sort("security_id", order)
+    t = t.with_columns(
+        pl.when(pl.col("seg_type_source") == "none").then(None).otherwise(pl.col("seg_type"))
+        .alias("seg_type")
+    ).with_columns(
+        pl.col("seg_type").forward_fill().backward_fill().over("security_id")
+    )  # fmt: skip
+    if master is not None:
+        mt = pl.col("_mt")
+        soft = ("CS", *SOFT_NOT_COMMON)
+        unreliable = pl.col("seg_type").is_in(soft) & ~pl.col("seg_type_source").is_in(
+            SOFT_EVIDENCE
+        )
+        t = t.join(
+            master.select("security_id", pl.col("type").alias("_mt")), on="security_id", how="left"
+        ).with_columns(
+            pl.when(unreliable.fill_null(False) & mt.is_in(soft).fill_null(False))
+            .then(mt)
+            .otherwise(pl.coalesce("seg_type", "_mt"))
+            .alias("seg_type")
+        )
+    return t.select(
+        "security_id", "ticker", "start_date", "end_date", pl.col("seg_type").fill_null("UNKNOWN")
+    )
 
 
 def build_master(segs: pl.DataFrame, data_end: date) -> pl.DataFrame:

@@ -102,10 +102,13 @@ def test_spike_confirmed_by_vwap_is_real():
 def test_close_replaced_by_closing_auction_print():
     # PCG 2019-01-24: daily close 9.98, closing auction (and last regular trade) 13.95.
     # A 0.5% difference is left alone; a day with no auction print keeps its close.
-    df = prices._repair_bad_closes(_series([12.0, 9.98, 14.5, 14.6, 14.7]))
+    df = prices._repair_bad_closes(_series([12.0, 9.98, 14.5, 14.6, 14.7])).with_columns(
+        pl.lit("PCG").alias("ticker")
+    )
     auctions = pl.DataFrame(
         {
             "security_id": ["S", "S", "S"],
+            "ticker": ["PCG", "PCG", "PCG"],
             "date": [date(2020, 1, 1), date(2020, 1, 2), date(2020, 1, 3)],
             "close_auction_price": [12.0, 13.95, 14.43],
         }
@@ -114,9 +117,31 @@ def test_close_replaced_by_closing_auction_print():
     assert out["close_from_auction"].to_list() == [False, True, False, False, False]
     assert out["close_clean"].to_list() == [12.0, 13.95, 14.5, 14.6, 14.7]
     assert out["bad_close"][1]
+    assert not out["auction_other_ticker"].any()
     assert "close_auction_price" not in out.columns
     none = prices._fix_from_auction(df, None)
     assert not none["close_from_auction"].any() and none["close_clean"][1] == 9.98
+
+
+def test_auction_print_under_another_ticker_is_ignored():
+    # IR@2004-01-02 traded as TT in 2022, but its stale trade features held Ingersoll Rand's IR
+    # prints (59.63 against TT's 194.85): a print counts only under the bar's own ticker.
+    df = prices._repair_bad_closes(_series([190.0, 194.85, 195.0])).with_columns(
+        pl.lit("TT").alias("ticker")
+    )
+    auctions = pl.DataFrame(
+        {
+            "security_id": ["S", "S", "S"],
+            "ticker": ["IR", "IR", "TT"],
+            "date": [date(2020, 1, 1), date(2020, 1, 2), date(2020, 1, 3)],
+            "close_auction_price": [58.0, 59.63, 190.0],
+        }
+    )
+    out = prices._fix_from_auction(df, auctions)
+    assert out["close_clean"].to_list() == [190.0, 194.85, 190.0]  # day 3: TT's own print
+    assert out["close_from_auction"].to_list() == [False, False, True]
+    assert out["auction_other_ticker"].to_list() == [True, True, False]
+    assert out.height == 3
 
 
 def _tmap(*rows):

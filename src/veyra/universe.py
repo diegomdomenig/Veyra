@@ -6,9 +6,11 @@ and including that close. The membership chosen then holds for every session of 
 following month: a signal computed on day d may only trade names that are members on day d.
 
 Eligibility at formation:
-- security type CS (from the clean security master; ADRs, ETFs, funds, preferreds, units,
-  warrants and rights are excluded) and, as of the formation date, not an ADR, not typed as
-  something other than a common stock, not a closed-end fund (by name, or by its SEC
+- security type CS on the formation date: the type of the ticker-map segment that holds it
+  (``identity.pit_types``; ADRs, ETFs, funds, preferreds, units, warrants and rights are
+  excluded), not the master's, which is the line's last segment's (a later successor's type
+  must not remove a stock's earlier history) and, as of the formation date, not an ADR, not
+  typed as something other than a common stock, not a closed-end fund (by name, or by its SEC
   filings), not a business development company (by its SEC filings, or "BDC" in the name), not
   a REIT (SIC 6798 from Massive or EDGAR, or by name; see ``flag_reits``) and not a publicly
   traded partnership or other pass-through vehicle (by name); the ticker that day has no non-common
@@ -62,10 +64,12 @@ TYPE_RELIABLE_FROM = date(2016, 10, 31)
 COMMON_TYPES = ("CS", "UNIT")
 # ADRs recognised by name, needed before TYPE_RELIABLE_FROM: "TEVA PHARMACEUTCL INDS ADR",
 # "TOTAL S.A. ADS (REPTG 1/2 OF A SH)", "ANGLOGOLD ASHANTI LIMITEDADS (EA REPTG ONE ORD)",
-# "CNINSURE INC SPON ADR", "EDP-ELECT DE PORTUGAL S A (REPTG 10 ORD)".
+# "CNINSURE INC SPON ADR", "EDP-ELECT DE PORTUGAL S A (REPTG 10 ORD)", "EMPRESA NACIONAL
+# CHILE(RP30SHS" (Endesa Chile, typed CS by Massive even after 2016).
 ADR_NAME = (
     r"(?i)\bADRS?\b|\bADSS?\b(?:[^-]|$)|LIMITEDADS\b|\bAMERICAN DEPOSIT[AO]RY\b"
     r"|\bSPON(?:SORED)? AD[RS]|\bRE?P[A-Z]*\.? \(?(?:ONE|\d+(?:/\d+)?)(?: OF A)? (?:ORD|PFD|SH)"
+    r"|\(RE?P\d+ ?SHS?\b"
 )
 # Publicly traded partnerships (MLPs and others issuing K-1s) and other pass-through vehicles
 # (LLC units, royalty trusts, Canadian income trusts, income deposit securities), recognised by
@@ -266,8 +270,12 @@ def candidates(
     exclusion reason and rank among the eligible. ``end`` hides bars after that date.
 
     SIC code, name and type come from Massive's ticker details as of the formation date (the
-    month-end download in ``ingest.details``); for a month without them see ``add_pit_name``."""
-    ids = master.filter(pl.col("type").is_in(TYPES)).select("security_id", "cik", "name")
+    month-end download in ``ingest.details``); for a month without them see ``add_pit_name``.
+    The type rule reads the segment holding the formation date (``common_at_formation``)."""
+    tmap = identity.load_ticker_map()
+    seg_types = identity.pit_types(tmap, master)
+    typed = seg_types.filter(pl.col("seg_type").is_in(TYPES)).select("security_id").unique()
+    ids = master.join(typed, on="security_id", how="semi").select("security_id", "cik", "name")
     lf = prices.scan()
     if end is not None:
         lf = lf.filter(pl.col("date") <= end)
@@ -281,6 +289,7 @@ def candidates(
         .join(forms.lazy().select("di", "formation_date"), on="di")
         .rename({"close_clean": "close"})
         .collect()
+        .pipe(common_at_formation, seg_types)
     )
     pit = details.scan_monthly().select(
         "ticker",
@@ -293,7 +302,7 @@ def candidates(
         stats.join(ids, on="security_id", how="left")
         .join(pit.collect(), on=["ticker", "formation_date"], how="left")
         .pipe(add_pit_name)
-        .join(adrs_before_typed(identity.load_ticker_map()), on="security_id", how="left")
+        .join(adrs_before_typed(tmap), on="security_id", how="left")
         .with_columns(pl.col("adr_before_typed").fill_null(False))
         .pipe(flag_partnerships)
         .pipe(add_sec_status)
@@ -301,6 +310,31 @@ def candidates(
         .drop("details_name", "edgar_sic")
     )
     return rank(stats)
+
+
+def common_at_formation(stats: pl.DataFrame, seg_types: pl.DataFrame) -> pl.DataFrame:
+    """The rows of ``stats`` (security_id, ticker, formation_date, ...) whose security is of
+    a type in ``TYPES`` on the formation date: the type of its ticker-map segment that holds
+    that date under that ticker (``seg_types``: ``identity.pit_types``). A line the linker ran
+    from a common stock into a preferred, an ETF or an ADR (before that was refused,
+    2026-12-18) keeps its common-stock years; a security that was something else first (a
+    unit, a when-issued line) enters only from its common-stock segment."""
+    seg = seg_types.select(
+        "security_id", "ticker", "start_date", "end_date", pl.col("seg_type").alias("_seg_type")
+    )
+    keyed = stats.with_row_index("_r")
+    hit = (
+        keyed.select("_r", "security_id", "ticker", "formation_date")
+        .join(seg, on=["security_id", "ticker"])
+        .filter(pl.col("formation_date").is_between(pl.col("start_date"), pl.col("end_date")))
+        .unique("_r", keep="first")
+        .select("_r", "_seg_type")
+    )
+    out = keyed.join(hit, on="_r", how="left")
+    missing = out.filter(pl.col("_seg_type").is_null()).height
+    if missing:
+        log.warning("universe: %d candidate rows without a ticker-map segment dropped", missing)
+    return out.filter(pl.col("_seg_type").is_in(TYPES)).sort("_r").drop("_r", "_seg_type")
 
 
 def add_pit_name(stats: pl.DataFrame) -> pl.DataFrame:

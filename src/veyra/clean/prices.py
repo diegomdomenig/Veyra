@@ -24,10 +24,13 @@ For each bar (security, date):
   other legs we have no price for (a reverse split with a spinoff or cash, a share exchange),
   an identity break (``identity_break``, see ``identity.IDENTITY_BREAKS``), the first bar of
   a spinoff's parent under its new ticker (``identity.PARENT_LINKS``) unless a spinoff factor
-  values it, or the first bar after a pause of more than ``MAX_GAP_SESSIONS`` sessions (a
-  move over months is not a daily return: a halt, a delisting and re-listing, a buyout and
-  re-IPO under one CIK). ``tr_index`` (and the panel's ``logp``) stays flat on such a bar:
-  the unknown move counts as zero, so no multi-day return built from it holds the fake move.
+  values it, the first bar of any other segment the linker joined under a new ticker whose
+  return is still beyond ``LINK_JUMP`` either way (a renamed spinoff parent or a share
+  exchange the linker followed: JDSU -> VIAV 2015, -42.6%), or the first bar after a pause
+  of more than ``MAX_GAP_SESSIONS`` sessions (a move over months is not a daily return: a
+  halt, a delisting and re-listing, a buyout and re-IPO under one CIK). ``tr_index`` (and the
+  panel's ``logp``) stays flat on such a bar: the unknown move counts as zero, so no
+  multi-day return built from it holds the fake move.
 
 Split records are checked against the raw prices (audit of 2026-12-16, ``_validate_splits``):
 a record dated a few bars away from the price change it describes is moved to that bar (BMI
@@ -83,6 +86,12 @@ AUCTION_FIX = math.log(1.01)  # daily close this far from the closing-auction pr
 AUCTION_FROM_YEAR = 2010  # auction prints are identified on >99% of sessions from 2010
 SUSPECT = math.log(5.0)  # unexplained moves beyond 5x either way are flagged ret_suspect
 MAX_GAP_SESSIONS = 30  # a bar more sessions than this after the previous one is ret_unknown
+# The first bar of a segment the linker joined under a new ticker (not a hand link) whose
+# return is beyond this either way is ret_unknown: renamed spinoff parents (JDSU -> VIAV
+# 2015, NCR -> VYX 2023) and share exchanges the linker follows, which no record values.
+LINK_JUMP = math.log(1.35)
+# Hand links (``identity.manual_links``): checked one by one, their bars are not re-judged.
+HAND_LINKS = ("manual", "spinoff_parent")
 # Split-record checks (``_validate_splits``). A Massive factor that leaves the day's move
 # beyond SPLIT_CHECK is looked for on a nearby bar (MOVE_BACK bars before to MOVE_AHEAD after)
 # whose raw move it cancels to within MOVE_TOL, that bar's raw move being at least MOVE_MIN;
@@ -144,6 +153,9 @@ SPLIT_OVERRIDES: tuple[tuple[str, str, float, str], ...] = (
     ("LVNTA@2012-08-10", "2020-09-15", 1 + 0.03 * 99.90 / 6.16,
      "Qurate: 0.03 QRTEP preferred per share (closed 99.90) besides the $1.50 cash; Massive "
      "books the preferred as shares"),
+    ("GNCMA@2004-01-02", "2018-03-12", 0.63 + 0.2 * 22.75 / 54.73,
+     "General Communication into GCI Liberty: 0.63 GLIBA (closed 54.73) and 0.2 GLIBP "
+     "preferred (closed 22.75) per GNCMA share (36.28 on 2018-03-08 -> +7.6%)"),
     ("FMC@2004-01-02", "2008-08-04", 1.0,
      "the JBT spinoff factor belongs to FMC Technologies (FTI), not FMC Corp"),
     ("CGI@2004-01-02", "2006-06-12", 2.0, "2:1 split missing (open 30.48 against 60.81)"),
@@ -222,16 +234,36 @@ def split_overrides(tmap: pl.DataFrame | None = None) -> pl.DataFrame:
     return df if tmap is None else identity.resolve_ids(df, tmap)
 
 
+def linker_links(tmap: pl.DataFrame) -> pl.DataFrame:
+    """(security_id, date) of the first bar of every segment the linker joined to its line
+    under another ticker: ``link_reason`` set and not a hand link (``HAND_LINKS``)."""
+    order = "seg_order" if "seg_order" in tmap.columns else "start_date"
+    return (
+        tmap.sort("security_id", order)
+        .with_columns(pl.col("ticker").shift(1).over("security_id").alias("_prev_ticker"))
+        .filter(
+            pl.col("link_reason").is_not_null()
+            & ~pl.col("link_reason").is_in(HAND_LINKS)
+            & (pl.col("ticker") != pl.col("_prev_ticker")).fill_null(False)
+        )
+        .select("security_id", pl.col("start_date").alias("date"))
+        .unique()
+    )
+
+
 def unvalued_actions(tmap: pl.DataFrame | None = None) -> pl.DataFrame:
-    """``UNVALUED_ACTIONS``, ``identity.IDENTITY_BREAKS`` and the parent-link bars as
-    (security_id, date, _unvalued, _identity_break, _parent_link). With ``tmap``, unvalued
-    rows keyed to an id from before an identity re-cut move to the current one, breaks the
-    ticker map already re-cuts are dropped (the break bar is then the first bar of a new
-    security), and the first bar of each segment joined by ``identity.PARENT_LINKS``
-    (``link_reason`` "spinoff_parent") is a parent-link bar."""
+    """``UNVALUED_ACTIONS``, ``identity.IDENTITY_BREAKS``, the parent-link and the linker-link
+    bars as (security_id, date, _unvalued, _identity_break, _parent_link, _linker_link). With
+    ``tmap``, unvalued rows keyed to an id from before an identity re-cut move to the current
+    one, breaks the ticker map already re-cuts are dropped (the break bar is then the first
+    bar of a new security), the first bar of each segment joined by ``identity.PARENT_LINKS``
+    (``link_reason`` "spinoff_parent") is a parent-link bar, and that of each segment the
+    linker joined under a new ticker is a linker-link bar (``linker_links``; ``_process``
+    leaves it unvalued only beyond ``LINK_JUMP``)."""
     a = _flag_table(UNVALUED_ACTIONS, "_unvalued")
     b = _flag_table(identity.IDENTITY_BREAKS, "_identity_break")
     c = _flag_table((), "_parent_link")
+    d = _flag_table((), "_linker_link")
     if tmap is not None:
         a = identity.resolve_ids(a, tmap)
         b = b.join(identity.recut(tmap), on=["security_id", "date"], how="anti")
@@ -241,9 +273,11 @@ def unvalued_actions(tmap: pl.DataFrame | None = None) -> pl.DataFrame:
                 pl.col("start_date").alias("date"),
                 pl.lit(True).alias("_parent_link"),
             )
-    flags = ["_unvalued", "_identity_break", "_parent_link"]
+            d = linker_links(tmap).with_columns(pl.lit(True).alias("_linker_link"))
+    flags = ["_unvalued", "_identity_break", "_parent_link", "_linker_link"]
     out = a.join(b, on=["security_id", "date"], how="full", coalesce=True)
     out = out.join(c, on=["security_id", "date"], how="full", coalesce=True)
+    out = out.join(d, on=["security_id", "date"], how="full", coalesce=True)
     return out.with_columns([pl.col(f).fill_null(False) for f in flags])
 
 
@@ -284,7 +318,9 @@ def load_bars() -> pl.DataFrame:
     )
 
 
-def _resolve_security(events: pl.DataFrame, tmap: pl.DataFrame) -> pl.DataFrame:
+def _resolve_security(
+    events: pl.DataFrame, tmap: pl.DataFrame, current_ticker: bool = True
+) -> pl.DataFrame:
     """(_eid, ticker, event_date) -> (_eid, security_id, via).
 
     Usually the ticker's own segment around the date (``via = "ticker"``; the nearest one when
@@ -293,7 +329,10 @@ def _resolve_security(events: pl.DataFrame, tmap: pl.DataFrame) -> pl.DataFrame:
     those go to the security that later carries the ticker and was trading on the date
     (``via = "current_ticker"``), if exactly one did, and only into a ticker period with no
     records of its own. Otherwise a reverse merger imports the other party's history: MCHB's
-    2012 dividends are the old Mechanics Bank's, not HomeStreet's, which became MCHB in 2025."""
+    2012 dividends are the old Mechanics Bank's, not HomeStreet's, which became MCHB in 2025.
+    ``current_ticker=False`` skips that fallback (records in another currency: a foreign
+    issuer's symbol a US line takes years later, Newpark's OTC NPKI in 2024, is not its
+    history)."""
     seg = tmap.select("security_id", "ticker", "start_date", "end_date")
 
     def near(lo: str, hi: str) -> pl.Expr:
@@ -316,6 +355,8 @@ def _resolve_security(events: pl.DataFrame, tmap: pl.DataFrame) -> pl.DataFrame:
         .unique("_eid", keep="first", maintain_order=True)
         .select("_eid", "security_id", "start_date", pl.lit("ticker").alias("via"))
     )
+    if not current_ticker:
+        return own.drop("start_date")
     rest = events.join(own, on="_eid", how="anti")
     has_own = own.select("security_id", "start_date").unique()
     holders = seg.select("ticker", "security_id").unique()
@@ -333,15 +374,20 @@ def _resolve_security(events: pl.DataFrame, tmap: pl.DataFrame) -> pl.DataFrame:
 
 
 def _asof_to_bars(
-    events: pl.DataFrame, bars: pl.DataFrame, tmap: pl.DataFrame, value_cols: list[str]
+    events: pl.DataFrame,
+    bars: pl.DataFrame,
+    tmap: pl.DataFrame,
+    value_cols: list[str],
+    current_ticker: bool = True,
 ) -> tuple[pl.DataFrame, dict]:
     """Move (ticker, event_date, values...) onto a security's bar: its first bar on/after the
     date, within ASOF_DAYS, or within ASOF_GAP_DAYS when it traded in the ASOF_DAYS before the
     event and then paused (FNSR's 2009 reverse split fell in a month without bars). Matching
     goes through the security, so an action dated during a temporary ticker (AGEN's 2011
-    reverse split, traded as AGEND) lands on that ticker's bar."""
+    reverse split, traded as AGEND) lands on that ticker's bar. ``current_ticker`` as in
+    ``_resolve_security``."""
     ev = events.with_row_index("_eid")
-    sec = _resolve_security(ev.select("_eid", "ticker", "event_date"), tmap)
+    sec = _resolve_security(ev.select("_eid", "ticker", "event_date"), tmap, current_ticker)
     keys = bars.select("security_id", pl.col("date").alias("bar_date")).sort("bar_date")
     prev = keys.select(
         "security_id",
@@ -419,12 +465,14 @@ def load_dividend_events(
     # (a TSX symbol can be a US ticker: Russel Metals' RUS) must not count as that ticker
     # period's own record and keep out the USD records Massive files under the company's
     # current ticker (Russ Berrie's 2004 dividends, under KID).
+    # A foreign record never goes to a line through the ticker it carries today (Newpark
+    # Resources took the OTC symbol NPKI in 2024; Massive's JPY 7.5 records under NPKI are
+    # another issuer's, which gave NR a 0.091 dividend in 2011).
     usd, su = _asof_to_bars(d.filter(pl.col("currency") == "USD"), bars, tmap, cols)
-    other, so = _asof_to_bars(d.filter(pl.col("currency").ne_missing("USD")), bars, tmap, cols)
-    # Exact duplicates are the same payment (also when filed under an old and a new ticker).
-    d = pl.concat([usd, other]).unique(
-        ["security_id", "event_date", "cash_amount", "currency", "distribution_type"]
+    other, so = _asof_to_bars(
+        d.filter(pl.col("currency").ne_missing("USD")), bars, tmap, cols, current_ticker=False
     )
+    d, dup_stats = _dedupe_dividends(pl.concat([usd, other]))
     adrs = (
         tmap.filter(pl.col("type_any") == "ADRC")["security_id"].unique()
         if "type_any" in tmap.columns
@@ -441,7 +489,74 @@ def load_dividend_events(
         **fx_stats,
         "dividend_records_unmatched": su["unmatched"] + so["unmatched"],
         "dividend_records_via_current_ticker": su["via_current_ticker"] + so["via_current_ticker"],
+        **dup_stats,
     }
+
+
+REGULAR, SPECIAL = "recurring", "special"
+
+
+def _dedupe_dividends(d: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+    """Dividend records (security_id, event_date, cash_amount, currency, distribution_type,
+    ...) with copies of one payment dropped. Records of one security, ex-date, amount and
+    currency are one payment (also when filed under an old and a new ticker), except a
+    regular dividend and an equal special one: Massive files some payments twice under two
+    types (352 such groups in 2008-2023, 2026-12-18 review), but companies also pay a special
+    or variable dividend equal to the regular one (Freeport's 0.075 base and 0.075 variable
+    each quarter of 2022-2023, Permian Resources 2023, Barrick's performance dividend 2022).
+    So per group:
+
+    - one record per type; an ``irregular``, ``unknown`` or untyped record is dropped where a
+      ``recurring`` or ``special`` one exists (a preferred's 0.5 filed as both; HTpB 2013);
+    - a ``recurring`` record and an equal ``special`` one are two payments when the
+      recurring amount is that of the security's previous or next recurring dividend (a
+      regular dividend), and one otherwise (Macerich's 2.00 special of 2015-11-09, also filed
+      as recurring against a 0.65 regular dividend)."""
+    keys = ["security_id", "event_date", "cash_amount", "currency"]
+    typ = pl.col("distribution_type")
+    named = typ.is_in([REGULAR, SPECIAL]).fill_null(False)
+    d = (
+        d.with_row_index("_i")
+        .with_columns(pl.when(named).then(typ).otherwise(pl.lit("other")).alias("_t"))
+        .sort([*keys, "_t", "_i"])
+    )
+    one = d.unique([*keys, "_t"], keep="first", maintain_order=True)
+    one = one.filter((pl.col("_t") != "other") | ~named.any().over(keys))
+    # recurring + special at one amount: a regular dividend and an equal special one?
+    pair = one.filter(pl.col("_t").n_unique().over(keys) == 2)
+    reg = (
+        one.filter(pl.col("_t") == REGULAR)
+        .select("security_id", "currency", pl.col("event_date").alias("_d"),
+                pl.col("cash_amount").alias("_amt"))
+        .unique()
+        .sort("_d")
+    )  # fmt: skip
+    q = pair.filter(pl.col("_t") == REGULAR).select(keys).sort("event_date")
+    asof = {"left_on": "event_date", "right_on": "_d", "by": ["security_id", "currency"],
+            "check_sortedness": False, "allow_exact_matches": False}  # fmt: skip
+    prev = q.join_asof(reg, strategy="backward", **asof).rename({"_amt": "_prev"}).drop("_d")
+    nxt = q.join_asof(reg, strategy="forward", **asof).select(*keys, pl.col("_amt").alias("_next"))
+    regular = (
+        prev.join(nxt, on=keys, nulls_equal=True)
+        .filter(
+            ((pl.col("_prev") - pl.col("cash_amount")).abs() < 1e-9).fill_null(False)
+            | ((pl.col("_next") - pl.col("cash_amount")).abs() < 1e-9).fill_null(False)
+        )
+        .select(keys)
+        .with_columns(pl.lit(True).alias("_both"))
+    )
+    # of a group that is one payment keep one record: the first type ("other", "recurring")
+    out = (
+        one.join(regular, on=keys, how="left", nulls_equal=True)
+        .with_columns(pl.col("_both").fill_null(False))
+        .sort([*keys, "_t"])
+        .filter(pl.col("_both") | (pl.int_range(pl.len()).over(keys) == 0))
+    )
+    stats = {
+        "dividend_records_duplicate": d.height - out.height,
+        "dividend_regular_plus_equal_special": regular.height,
+    }
+    return out.sort("_i").drop("_i", "_t", "_both"), stats
 
 
 def _dividends_to_usd(
@@ -616,11 +731,14 @@ def _stats(df: pl.DataFrame) -> dict[str, int]:
         "gap_unvalued": df.filter(pl.col("gap_unvalued")).height,
         "parent_links": df.filter(pl.col("parent_link")).height,
         "parent_links_unvalued": df.filter(pl.col("parent_link") & pl.col("ret_unknown")).height,
+        "linker_links": df.filter(pl.col("linker_link")).height,
+        "linker_links_unvalued": df.filter(pl.col("linker_unvalued")).height,
         "ret_suspect": df.filter(pl.col("ret_suspect")).height,
         "derived_spinoff_days": df.filter(pl.col("k_derived") != 1).height,
         "inferred_splits": df.filter(pl.col("split_inferred")).height,
         "bad_closes_repaired": df.filter(pl.col("bad_close")).height,
         "closes_from_auction": df.filter(pl.col("close_from_auction")).height,
+        "auction_prints_other_ticker": df.filter(pl.col("auction_other_ticker")).height,
         "dividend_days": df.filter(pl.col("dividend") > 0).height,
         "dividends_dropped": df.filter(pl.col("dividend_dropped")).height,
     }
@@ -768,28 +886,38 @@ def _process(
         & (pl.col("k_derived") == 1)
         & ~pl.col("split_override")
     )
+    linker_unknown = (
+        pl.col("_linker_link").fill_null(False)
+        & ~hand_checked
+        & ((1 + ret).log().abs() > LINK_JUMP).fill_null(False)
+    )
     if "di" in df.columns:
         gap = pl.col("di").cast(pl.Int64) - pl.col("di").cast(pl.Int64).shift(1).over("security_id")
         long_gap = (gap > MAX_GAP_SESSIONS).fill_null(False)
     else:  # synthetic bars without session numbers
         long_gap = pl.lit(False)
-    if "_parent_link" not in unvalued.columns:
-        unvalued = unvalued.with_columns(pl.lit(False).alias("_parent_link"))
+    for c in ("_parent_link", "_linker_link"):
+        if c not in unvalued.columns:
+            unvalued = unvalued.with_columns(pl.lit(False).alias(c))
     df = (
         df.join(unvalued, on=["security_id", "date"], how="left")
         .sort("security_id", "date")
         .with_columns(
             pl.col("_identity_break").fill_null(False).alias("identity_break"),
             pl.col("_parent_link").fill_null(False).alias("parent_link"),
+            pl.col("_linker_link").fill_null(False).alias("linker_link"),
+            linker_unknown.alias("linker_unvalued"),
             long_gap.alias("gap_unvalued"),
-            (ca_unknown | pl.col("_unvalued").fill_null(False) | parent_unknown).alias("_unk"),
+            (
+                ca_unknown | pl.col("_unvalued").fill_null(False) | parent_unknown | linker_unknown
+            ).alias("_unk"),
         )
         .with_columns(
             (pl.col("_unk") | pl.col("identity_break") | pl.col("gap_unvalued")).alias(
                 "ret_unknown"
             )
         )
-        .drop("_unvalued", "_identity_break", "_parent_link", "_unk")
+        .drop("_unvalued", "_identity_break", "_parent_link", "_linker_link", "_unk")
     )
     df = df.with_columns(
         pl.when(~pl.col("ret_unknown")).then(ret).alias("ret"),
@@ -911,28 +1039,64 @@ def _repair_bad_closes(df: pl.DataFrame) -> pl.DataFrame:
 
 def _auction_closes() -> pl.DataFrame | None:
     """Closing-auction prints from the tick-trade features (``veyra.intraday.trades``), from
-    ``AUCTION_FROM_YEAR``, or None when none have been built. The sealed holdout years are read
-    too: the rule is fixed in advance and only cleans prices, so every year is cleaned alike."""
+    ``AUCTION_FROM_YEAR``, with the ticker they were read under, or None when none have been
+    built. The sealed holdout years are read too: the rule is fixed in advance and only
+    cleans prices, so every year is cleaned alike."""
     from veyra.intraday import trades as T
 
     df = pl.concat(
         lf.filter(pl.col("close_auction_source") == "print")
-        .select("security_id", pl.col("session_date").alias("date"), "close_auction_price")
+        .select(
+            "security_id", "ticker", pl.col("session_date").alias("date"), "close_auction_price"
+        )
         .filter(pl.col("close_auction_price") > 0)
         .collect()
         for lf in (T.scan(range(AUCTION_FROM_YEAR, T.HOLDOUT_START_YEAR)), T.scan_holdout())
     )
-    return df.unique(["security_id", "date"], keep="last") if df.height else None
+    return (
+        df.sort("security_id", "date", "ticker", "close_auction_price").unique(
+            ["security_id", "date", "ticker"], keep="last", maintain_order=True
+        )
+        if df.height
+        else None
+    )
 
 
 def _fix_from_auction(df: pl.DataFrame, auctions: pl.DataFrame | None) -> pl.DataFrame:
     """Replace the daily close with the closing-auction print where they differ by more than
     1%. Massive's daily close is occasionally some other print, typically on news days (HPQ
     2010-08-06 shows an after-hours price; PCG 2019-01-24 9.98 against a 13.95 auction that is
-    also the last regular trade): about 15 bars a year in 2010-2016, none since 2020."""
+    also the last regular trade): about 15 bars a year in 2010-2016, none since 2020.
+
+    A print counts only under the bar's own ticker: trade features keyed to a security id from
+    before an identity re-cut carry another company's prints (in 2022 the old IR@2004-01-02
+    features held Ingersoll Rand's IR prints against that line's TT bars, a -70% "close").
+    Prints whose (security, date) has a bar under another ticker are left out and counted
+    (``auction_other_ticker``)."""
     if auctions is None:
-        return df.with_columns(pl.lit(False).alias("close_from_auction"))
-    df = df.join(auctions, on=["security_id", "date"], how="left")
+        return df.with_columns(
+            pl.lit(False).alias("close_from_auction"), pl.lit(False).alias("auction_other_ticker")
+        )
+    keys = ["security_id", "date"]
+    other = (
+        auctions.join(df.select(*keys, "ticker"), on=[*keys, "ticker"], how="anti")
+        .join(df.select(keys), on=keys, how="semi")
+        .select(keys)
+        .unique()
+        .with_columns(pl.lit(True).alias("auction_other_ticker"))
+    )
+    if other.height:
+        log.warning(
+            "prices: %d closing-auction prints under another ticker than the bar's left out "
+            "(re-key the trade features): %s",
+            other.height,
+            other.head(5).rows(),
+        )
+    df = (
+        df.join(auctions, on=[*keys, "ticker"], how="left", maintain_order="left")
+        .join(other, on=keys, how="left", maintain_order="left")
+        .with_columns(pl.col("auction_other_ticker").fill_null(False))
+    )
     fix = (
         pl.col("close_auction_price").is_not_null()
         & ((pl.col("close") / pl.col("close_auction_price")).log().abs() > AUCTION_FIX)
