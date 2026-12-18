@@ -3030,3 +3030,290 @@ def fl73_z_hard_hl42(p, c):
 @_a73("__z_hard_hl21", _DH + "; half-life 21 sessions (short-hold reading)" + _DZ, transform="z")
 def fl73_z_hard_hl21(p, c):
     return _fl73_score(p, c, _FL73_HARD, hl=21)
+
+
+# =========================================================================== FL78
+# FL78 ``lockup_predrift``: prices fall into an IPO lock-up expiry X (insiders and venture
+# funds may sell from X on). Report: docs/alpha_research/reports/filings_events/FL78.md.
+#
+# Data: ``lockup_expiry`` rows of events.parquet (X = ``event_date``: the pricing session plus
+# the lock-up length parsed from the final prospectus, else 180 days with ``estimated``; the
+# row is ``known`` once that prospectus is public), read only for rows known up to
+# min(panel end, 2023-12-31). ``ctx.get`` key ``r2fl78_lk``: at each row's known row, the
+# number of sessions from the known row to X (0 elsewhere). X past the panel's last session
+# is counted in weekdays (no holidays) beyond it.
+#
+# Construction (catalogue): -1 on rows X-H .. X-1 (H = 10; so the last return earned is the
+# expiry day's), only from the known row on and only for members; others 0, sessions with no
+# live name NaN. **Members almost never have a lock-up expiry**: a new listing needs bars on
+# 240 of the last 252 sessions to enter the universe, so the first membership month starts
+# at least 346 calendar days after the first trade (2012-2021). Of 871 lock-up expiries in
+# 2012-2021, one fell on a member session (ETSY, a 360-day lock-up, April 2016). The
+# catalogue expression is registered as written; it is all but empty.
+#
+# Follow-on reading (``__fo*``, adapted to members): an underwritten follow-on or resale
+# carries its own lock-up for the company, officers and selling holders (typically 60 or 90
+# calendar days, not parsed here). Key ``r2fl78_fo``: per security and known row a bit code,
+# 1 = resale prospectus (424B7), 2 = 424B4, 4 = 424B5 (no bank note programmes, no
+# amendments). An offering is equity when it is a 424B7 or 424B4, or a 424B5 with a volume
+# spike: max(dollar volume of rows k, k+1) >= 2 x the median of rows k-63 .. k-6 (k = its
+# known row; used only from row k+2 on). Deduplicated within 5 sessions per security.
+# X' = the first session on or after known date + L calendar days; -1 on rows X'-H .. X'-1.
+# Look-back (decision 12): an offering is read for at most L calendar days + 1 (<= 70
+# sessions for L = 90) and its spike window 63 rows before it; the young filter reads 756
+# rows before the offering: all within 1,008.
+
+_FL78 = "r2_fl78_lockup_predrift"
+_FL78_B7, _FL78_B4, _FL78_B5 = 1, 2, 4
+_FL78_DATA: dict[tuple, dict[str, np.ndarray]] = {}
+
+
+def _fl78_load(p) -> dict[str, np.ndarray]:
+    """``lk``: sessions from the known row to X at each lock-up row's known row; ``fo``: the
+    offering bit code at each offering's known row. (T, N) float32."""
+    key = _panel_key(p)
+    if key in _FL78_DATA:
+        return _FL78_DATA[key]
+    end = min(p.dates[-1].astype("datetime64[D]").item(), _LAST)
+    pdates = p.dates.astype("datetime64[D]")
+    lk = (
+        pl.scan_parquet(_EVENTS)
+        .filter((pl.col("event_type") == "lockup_expiry") & (pl.col("known") <= end))
+        .select("security_id", "known", "event_date")
+        .unique(["security_id", "known"])
+        .collect()
+    )
+    r = _rows(p, lk["known"].to_numpy())
+    col = _cols(p, lk["security_id"].to_list())
+    x = lk["event_date"].to_numpy().astype("datetime64[D]")
+    xr = np.searchsorted(pdates, x, side="left")
+    past = xr >= p.T
+    xr[past] = p.T - 1 + np.busday_count(pdates[-1], x[past])
+    ok = (r < p.T) & (col >= 0) & (xr > r)
+    lka = np.zeros((p.T, p.N), dtype=np.float32)
+    lka[r[ok], col[ok]] = (xr - r)[ok]
+    off = (
+        pl.scan_parquet(_EVENTS)
+        .filter(
+            pl.col("event_type").is_in(["offering", "resale_offering"])
+            & ~pl.col("amendment").fill_null(False)
+            & ~pl.col("note_program").fill_null(False)
+            & (pl.col("known") <= end)
+        )
+        .select("security_id", "event_type", "form", "accn", "known")
+        .unique(["security_id", "accn", "event_type"])
+        .collect()
+    )
+    et, form = off["event_type"].to_numpy(), off["form"].to_numpy()
+    code = np.zeros(len(off), dtype=np.int64)
+    code[et == "resale_offering"] = _FL78_B7
+    code[(et == "offering") & (form == "424B4")] = _FL78_B4
+    code[(et == "offering") & (form == "424B5")] = _FL78_B5
+    r = _rows(p, off["known"].to_numpy())
+    col = _cols(p, off["security_id"].to_list())
+    ok = (r < p.T) & (col >= 0) & (code > 0)
+    fo = np.zeros((p.T, p.N), dtype=np.int64)
+    np.bitwise_or.at(fo, (r[ok], col[ok]), code[ok])
+    out = {"lk": lka, "fo": fo.astype(np.float32)}
+    _FL78_DATA[key] = out
+    return out
+
+
+def _fl78_finish(p, s: np.ndarray) -> np.ndarray:
+    """Members only (0 for non-members); NaN rows where no member has a live score."""
+    s = np.where(p.member, s, 0.0).astype(np.float32)
+    s[~(s != 0).any(axis=1)] = np.nan
+    return s
+
+
+def _fl78_ipo(p, c, H: int = 10) -> np.ndarray:
+    """Catalogue: -1 on rows X-H .. X-1 of every lock-up expiry, from its known row on."""
+    lk = np.nan_to_num(c.get("r2fl78_lk", lambda: _fl78_load(p)["lk"]))
+    s = np.zeros((p.T, p.N), dtype=np.float32)
+    for k, j in zip(*np.nonzero(lk > 0), strict=True):
+        x = k + int(round(lk[k, j]))
+        lo, hi = max(k, x - H), min(x, p.T)
+        if lo < hi:
+            s[lo:hi, j] = -1.0
+    return _fl78_finish(p, s)
+
+
+def _fl78_spike(p, k: int, j: int) -> float:
+    """max(dv[k], dv[k+1]) / median(dv[k-63 .. k-6]) (NaN when not computable)."""
+    if k < 63 or k + 1 >= p.T:
+        return np.nan
+    pre, now = p.dv[k - 63 : k - 5, j], p.dv[k : k + 2, j]
+    if not np.isfinite(pre).any() or not np.isfinite(now).any():
+        return np.nan
+    base = np.nanmedian(pre)
+    if base <= 0:
+        return np.nan
+    return float(np.nanmax(now)) / float(base)
+
+
+def _fl78_fo(p, c, L=(90,), H: int = 10, bits: int = 7, young: bool = False,
+             box: tuple[int, int] | None = None,
+             win: tuple[int, int] | None = None) -> np.ndarray:  # fmt: skip
+    """Follow-on lock-up: -1 on rows X'-H .. X'-1 (``win`` (a, b): rows X'+a .. X'+b-1
+    instead), X' = first session on or after the
+    offering's known date + L calendar days (each L in ``L``), for equity offerings with a
+    bit in ``bits`` (424B5 only with a volume spike), first of 5 sessions per security.
+    ``young``: issuer with fewer than 700 bars on the 756 rows before the offering. ``box``
+    (a, b): instead -1 on rows k+a .. k+b-1 (the undated control)."""
+    fo = np.nan_to_num(c.get("r2fl78_fo", lambda: _fl78_load(p)["fo"])).astype(np.int64)
+    first = _first_in((fo > 0).astype(np.float32), 5)
+    pdates = p.dates.astype("datetime64[D]")
+    has = np.isfinite(p.ret)
+    s = np.zeros((p.T, p.N), dtype=np.float32)
+    for k, j in zip(*np.nonzero(first), strict=True):
+        b = int(fo[k, j])
+        if not b & bits:
+            continue
+        if not b & (_FL78_B7 | _FL78_B4) and not _fl78_spike(p, k, j) >= 2.0:
+            continue
+        if young and (k < 756 or has[k - 756 : k, j].sum() >= 700):
+            continue
+        if box is not None:
+            lo, hi = k + box[0], min(k + box[1], p.T)
+            if lo < hi:
+                s[lo:hi, j] = -1.0
+            continue
+        for days in L:
+            x = int(np.searchsorted(pdates, pdates[k] + np.timedelta64(days, "D"), side="left"))
+            a, b2 = win if win is not None else (-H, 0)
+            lo, hi = max(k + 2, x + a), min(x + b2, p.T)
+            if lo < hi:
+                s[lo:hi, j] = -1.0
+    return _fl78_finish(p, s)
+
+
+_D78 = (
+    "FL78 lock-up pre-drift: -1 on the {H} sessions before an IPO lock-up expiry X (the "
+    "pricing session plus the prospectus lock-up length, else 180 days), so the expiry "
+    "day's return is the last earned; members only, from the row's known session; others 0, "
+    "sessions with no live name NaN (members almost never have one: see the report)"
+)
+_DFO = (
+    "FL78 follow-on lock-up (adapted to members): -1 on the {H} sessions before X' = the "
+    "offering's known date + {L} calendar days, for equity offerings ({kinds}; a 424B5 only "
+    "with dollar volume on its known session or the next >= 2 x its median of the 58 "
+    "sessions ending 6 before), first per security in 5 sessions; others 0, sessions with "
+    "no live name NaN"
+)
+_FO_ALL = "424B7 resale, 424B4, 424B5"
+
+
+def _a78(suffix: str, desc: str, **kw):
+    return alpha(f"{_FL78}{suffix}", FAMILY, "FL78", desc, horizon="days", **kw)
+
+
+@_a78("", _D78.format(H=10))
+def fl78_main(p, c):
+    return _fl78_ipo(p, c, 10)
+
+
+@_a78("__fo90", _DFO.format(H=10, L=90, kinds=_FO_ALL))
+def fl78_fo90(p, c):
+    return _fl78_fo(p, c, L=(90,))
+
+
+@_a78("__fo60", _DFO.format(H=10, L=60, kinds=_FO_ALL))
+def fl78_fo60(p, c):
+    return _fl78_fo(p, c, L=(60,))
+
+
+@_a78("__fo_any", _DFO.format(H=10, L="60 or 90", kinds=_FO_ALL) + "; either window")
+def fl78_fo_any(p, c):
+    return _fl78_fo(p, c, L=(60, 90))
+
+
+@_a78("__fo90_b7", _DFO.format(H=10, L=90, kinds="424B7 resale by selling holders only"))
+def fl78_fo90_b7(p, c):
+    return _fl78_fo(p, c, L=(90,), bits=_FL78_B7)
+
+
+@_a78("__fo90_young", _DFO.format(H=10, L=90, kinds=_FO_ALL) + "; only issuers with bars on "
+      "fewer than 700 of the 756 sessions before the offering (listed in the last 3 years: "
+      "sponsor sell-downs)")  # fmt: skip
+def fl78_fo90_young(p, c):
+    return _fl78_fo(p, c, L=(90,), young=True)
+
+
+@_a78("__ctrl_fo_box", "FL78 control (undated): -1 on sessions 21-83 after an equity offering's "
+      "known session (the stretch where 30-120 day follow-on lock-ups end), same events as "
+      "__fo90; others 0, sessions with no live name NaN")  # fmt: skip
+def fl78_ctrl_fo_box(p, c):
+    return _fl78_fo(p, c, box=(21, 84))
+
+
+# ---- FL78, second batch (after the first: in the event study of member equity offerings
+# (scratch, ex rows) the 10 sessions after X' = known + 90 days fall (-47 bp, t -2.7), not the
+# 10 before (+1 bp); and __fo90 earns 0.33 at half-life 5, whose EWMA holds the short past X').
+# Post hoc: the windows after X'.
+
+
+@_a78(
+    "__fo90_post",
+    _DFO.format(H=10, L=90, kinds=_FO_ALL).replace(
+        "-1 on the 10 sessions before X'", "-1 on X' and the 9 sessions after it"
+    )
+    + "; post hoc",
+)
+def fl78_fo90_post(p, c):
+    return _fl78_fo(p, c, L=(90,), win=(0, 10))
+
+
+@_a78(
+    "__fo90_span",
+    _DFO.format(H=10, L=90, kinds=_FO_ALL).replace(
+        "-1 on the 10 sessions before X'", "-1 from 10 sessions before X' to 9 after"
+    )
+    + "; post hoc",
+)
+def fl78_fo90_span(p, c):
+    return _fl78_fo(p, c, L=(90,), win=(-10, 10))
+
+
+# ---- FL78, third batch: plateau around ``__fo90_post`` (the lock-up length and the window).
+_DPOST = (
+    "FL78 follow-on lock-up, after the date (adapted to members; post hoc): -1 on X' and the "
+    "{n} sessions after it, X' = the offering's known date + {L} calendar days, for equity "
+    "offerings ({kinds}; a 424B5 only with dollar volume on its known session or the next "
+    ">= 2 x its median of the 58 sessions ending 6 before), first per security in 5 "
+    "sessions; others 0, sessions with no live name NaN"
+)
+
+
+@_a78("__fo60_post", _DPOST.format(n=9, L=60, kinds=_FO_ALL))
+def fl78_fo60_post(p, c):
+    return _fl78_fo(p, c, L=(60,), win=(0, 10))
+
+
+@_a78("__fo75_post", _DPOST.format(n=9, L=75, kinds=_FO_ALL))
+def fl78_fo75_post(p, c):
+    return _fl78_fo(p, c, L=(75,), win=(0, 10))
+
+
+@_a78("__fo105_post", _DPOST.format(n=9, L=105, kinds=_FO_ALL))
+def fl78_fo105_post(p, c):
+    return _fl78_fo(p, c, L=(105,), win=(0, 10))
+
+
+@_a78("__fo120_post", _DPOST.format(n=9, L=120, kinds=_FO_ALL))
+def fl78_fo120_post(p, c):
+    return _fl78_fo(p, c, L=(120,), win=(0, 10))
+
+
+@_a78("__fo90_post5", _DPOST.format(n=4, L=90, kinds=_FO_ALL))
+def fl78_fo90_post5(p, c):
+    return _fl78_fo(p, c, L=(90,), win=(0, 5))
+
+
+@_a78("__fo90_post21", _DPOST.format(n=20, L=90, kinds=_FO_ALL))
+def fl78_fo90_post21(p, c):
+    return _fl78_fo(p, c, L=(90,), win=(0, 21))
+
+
+@_a78("__fo90_b7_post", _DPOST.format(n=9, L=90, kinds="424B7 resale by selling holders only"))
+def fl78_fo90_b7_post(p, c):
+    return _fl78_fo(p, c, L=(90,), bits=_FL78_B7, win=(0, 10))
