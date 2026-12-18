@@ -412,3 +412,361 @@ def _sh1_ew10(p, c):
         return _resid(p, c, y, _controls(p, c, "full"))
 
     return _lagged(-c.get("r2sh_lvl_ew10", f))
+
+
+# --------------------------------------------------------------------------- SH3
+#
+# SH3 ``svr_band_decomposition``: which frequency of short flow carries the information.
+# With ``E_h`` an exponentially weighted mean of the daily ``q*`` (the logit short ratio
+# minus its daily median over members) on the as-of row d, over valid days only, the score
+# is split into non-overlapping bands: ``fast = E_2 - E_10``, ``mid = E_10 - E_42``,
+# ``slow = E_42 - E_168``, ``base = E_168 ⟂ K``; each band is its own score, ``raw = -band``.
+# Report: docs/alpha_research/reports/short_selling/SH3.md.
+#
+# Kernels: weights 0.5^(k/h) on rows d-k, cut at L = min(6h, 1000) rows (decision 12: the
+# score of t then reads rows t-1000 .. t-1 at most; 940 on dsv, whose own inputs read 64
+# rows back); a mean needs at least h valid days in
+# its window ("started after h valid values"). Same timing as SH1: built on the as-of row
+# d, delayed one row.
+
+_N3 = "r2_sh3_svr_band_decomposition"
+_DESC3 = (
+    "SH3: one frequency band of the off-exchange short ratio; E_h = exponentially weighted "
+    "mean (truncated at min(6h, 1,000) sessions, 940 on dsv; valid days only) of q* = "
+    "logit FINRA short ratio SV/TV minus its daily median; fast = E2 - E10, mid = E10 - "
+    "E42, slow = E42 - E168, base = E168 ⟂ K (SH1's structural controls); raw = -band; "
+    "FINRA files and bars through t-1"
+)
+
+
+def _ew_trunc(x: np.ndarray, h: int, min_n: int | None = None, cap: int = 1000) -> np.ndarray:
+    """Truncated exponentially weighted mean down each column over finite values: weights
+    0.5^(k/h) on rows t-k, k < L = min(6h, cap); NaN with fewer than ``min_n`` (default h)
+    finite values in the window. Exact truncation of the recursive sums (float64)."""
+    L = min(6 * h, cap)
+    min_n = h if min_n is None else min_n
+    lam = 0.5 ** (1.0 / h)
+    lamL = lam**L
+    ok = np.isfinite(x)
+    T, N = x.shape
+    out = np.full((T, N), np.nan, dtype=np.float32)
+    s = np.zeros(N)
+    w = np.zeros(N)
+    hs = np.zeros((L, N))  # ring buffers of the recursive sums, L rows back
+    hw = np.zeros((L, N))
+    cnt = ops.ts_sum(ok.astype(np.float32), L, 1)
+    for t in range(T):
+        o = ok[t]
+        s = lam * s + np.where(o, x[t], 0.0)
+        w = lam * w + o
+        j = t % L
+        if t >= L:
+            num, den = s - lamL * hs[j], w - lamL * hw[j]
+        else:
+            num, den = s, w
+        hs[j], hw[j] = s, w
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[t] = np.where((cnt[t] >= min_n) & (den > 1e-9), num / den, np.nan)
+    return out
+
+
+def _dsv(p, c) -> np.ndarray:
+    """SH26's directional short ratio ``dsv`` (as-of row d): the residual of a daily
+    cross-sectional regression among members of ``q*`` on the day's off-exchange share, log
+    trade size, log price, |industry-relative return| / sigma, max(industry-relative return,
+    0) / sigma and log volume against its 63-session log mean, plus 2-digit SIC dummies
+    (absorbed by demeaning every input within SIC2 on the common sample). Inputs winsorised
+    at the 1st / 99th percentiles."""
+
+    def f():
+        q = _q_daily(p, c)
+        offx = _offx(p, c)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            tsz = np.where((p.dv > 0) & (p.trades > 0), np.log(p.dv / p.trades), np.nan)
+            lnp = np.where(p.close > 0, np.log(p.close), np.nan)
+            lv = np.where(p.volume > 0, np.log(p.volume), np.nan).astype(np.float32)
+        lv_dev = lv - ops.delay(ops.ts_mean(lv, 63, 42), 1)
+        lr = np.where(p.suspect, np.nan, c.lr).astype(np.float32)
+        rr = np.where(p.suspect, np.nan, c.rel_lr).astype(np.float32)
+        sig = ops.ts_std(lr, 63, 40)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            rs = np.where(sig > 0, rr / sig, np.nan)
+        xs = [offx, tsz, lnp, np.abs(rs), np.maximum(rs, 0), lv_dev]
+        xs = [np.asarray(x, dtype=np.float32) for x in xs]
+        ok = p.member & np.isfinite(q) & (c.sic >= 0)
+        for x in xs:
+            ok &= np.isfinite(x)
+        y = ops.cs_winsorize(q, 0.01, ok)
+        xw = [ops.cs_winsorize(x, 0.01, ok) for x in xs]
+        y = ops.cs_demean(y, ok, groups=c.sic)
+        xw = [ops.cs_demean(x, ok, groups=c.sic) for x in xw]
+        return ops.cs_neutralize(y, xw, ok)
+
+    return c.get("r2sh3_dsv", f)
+
+
+def _e3(p, c, h: int, src: str = "q") -> np.ndarray:
+    """``E_h`` of ``q*`` (``src="q"``) or ``dsv`` (``"dsv"``) on the as-of row d."""
+    x = (lambda: _q_daily(p, c)) if src == "q" else (lambda: _dsv(p, c))
+    # dsv reads 64 sessions back itself (63-session sigma and volume mean, one row delayed)
+    cap = 1000 if src == "q" else 940
+    return c.get(f"r2sh3_e{h}_{src}", lambda: _ew_trunc(x(), h, cap=cap))
+
+
+def band3(p, c, which: str, src: str = "q") -> np.ndarray:
+    """One SH3 band on the as-of row d (higher = more shorting in that band)."""
+    if which == "base":
+        return c.get(f"r2sh3_base_{src}",
+                     lambda: _resid(p, c, _e3(p, c, 168, src), _controls(p, c, "full")))  # fmt: skip
+    lo, hi = {"fast": (2, 10), "mid": (10, 42), "slow": (42, 168)}[which]
+    return c.get(f"r2sh3_{which}_{src}", lambda: _e3(p, c, lo, src) - _e3(p, c, hi, src))
+
+
+def _sh3(suffix: str, desc: str, horizon: str = "1-3m", **kw):
+    return alpha(f"{_N3}{suffix}", FAMILY, "SH3", f"{_DESC3}; {desc}", horizon=horizon, **kw)
+
+
+def _band_alpha(which: str, src: str = "q"):
+    def fn(p, c):
+        return _lagged(-band3(p, c, which, src))
+
+    return fn
+
+
+_sh3("__fast", "the fast band -(E2 - E10)", horizon="1-4w")(_band_alpha("fast"))
+_sh3("__mid", "the mid band -(E10 - E42)", horizon="1-4w")(_band_alpha("mid"))
+_sh3("__slow", "the slow band -(E42 - E168)")(_band_alpha("slow"))
+_sh3("__base", "the base band -(E168 ⟂ K)")(_band_alpha("base"))
+_sh3("__dsv_fast", "fast band on SH26's directional ratio dsv in place of q*",
+     horizon="1-4w")(_band_alpha("fast", "dsv"))  # fmt: skip
+_sh3("__dsv_mid", "mid band on dsv", horizon="1-4w")(_band_alpha("mid", "dsv"))
+_sh3("__dsv_slow", "slow band on dsv")(_band_alpha("slow", "dsv"))
+_sh3("__dsv_base", "base band on dsv (E168 of dsv ⟂ K)")(_band_alpha("base", "dsv"))
+
+
+def _csz(p, x: np.ndarray) -> np.ndarray:
+    """``x`` in units of its cross-sectional standard deviation among members (after
+    winsorising at the 1st / 99th percentiles)."""
+    return ops.cs_zscore(ops.cs_winsorize(x, 0.01, p.member), p.member, clip=None)
+
+
+@_sh3("__sum", "the sum of the mid, slow and base bands, each in units of its own "
+      "cross-sectional standard deviation (the catalogue's fifth score)")  # fmt: skip
+def _sh3_sum(p, c):
+    def f():
+        return sum(_csz(p, band3(p, c, b)) for b in ("mid", "slow", "base"))
+
+    return _lagged(-c.get("r2sh3_sum_q", f))
+
+
+def _qsd(p, c) -> np.ndarray:
+    """Standard deviation of the stock's daily ``q*`` over 126 sessions (as-of row d, at
+    least 84 valid days), floored at its 20th percentile among members that day."""
+
+    def f():
+        s = ops.ts_std(_q_daily(p, c), 126, 84)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            fl = np.nanquantile(np.where(p.member, s, np.nan), 0.2, axis=1, keepdims=True)
+        return np.maximum(s, fl.astype(s.dtype))
+
+    return c.get("r2sh3_qsd126", f)
+
+
+def _band_own_alpha(which: str):
+    def fn(p, c):
+        return _lagged(-band3(p, c, which) / _qsd(p, c))
+
+    return fn
+
+
+_sh3("__fast_own", "fast band divided by the stock's own 126-session sd of daily q* (a "
+     "surprise in the stock's own units, not dominated by noisy ratios)",
+     horizon="1-4w")(_band_own_alpha("fast"))  # fmt: skip
+_sh3("__mid_own", "mid band divided by the stock's own 126-session sd of daily q*",
+     horizon="1-4w")(_band_own_alpha("mid"))  # fmt: skip
+_sh3("__slow_own", "slow band divided by the stock's own 126-session sd of daily q*")(
+    _band_own_alpha("slow")
+)
+
+
+def _lowpass(p, c, h: int) -> np.ndarray:
+    """``E_h ⟂ K`` on the as-of row d: every band slower than h together."""
+    return c.get(f"r2sh3_lp{h}",
+                 lambda: _resid(p, c, _e3(p, c, h), _controls(p, c, "full")))  # fmt: skip
+
+
+_sh3("__lp10", "cumulative low-pass -(E10 ⟂ K): mid + slow + base together (SH1's level on "
+     "the same kernel)", horizon="1-4w")(lambda p, c: _lagged(-_lowpass(p, c, 10)))  # fmt: skip
+_sh3("__lp42", "cumulative low-pass -(E42 ⟂ K): slow + base together")(
+    lambda p, c: _lagged(-_lowpass(p, c, 42))
+)
+_sh3(
+    "__dev",
+    "mid + slow: -(E10 - E168), the recent level against the stock's own long-run level",
+    horizon="1-4w",
+)(  # fmt: skip
+    lambda p, c: _lagged(-c.get("r2sh3_dev_q", lambda: _e3(p, c, 10) - _e3(p, c, 168)))
+)
+
+
+# SH3, second batch (after the first ex results: slow was the strongest band and held up in
+# 2018 and 2020, base the weakest; every band lost money in the least liquid tercile; fast
+# earned only on the next session, with the sign reversed from the second session on).
+
+
+def _band_lh(p, c, lo: int, hi: int) -> np.ndarray:
+    """``E_lo - E_hi`` of ``q*`` on the as-of row d."""
+    return c.get(f"r2sh3_b{lo}_{hi}_q", lambda: _e3(p, c, lo) - _e3(p, c, hi))
+
+
+def _lh_alpha(lo: int, hi: int):
+    def fn(p, c):
+        return _lagged(-_band_lh(p, c, lo, hi))
+
+    return fn
+
+
+_sh3("__slow_21_168", "slow band with a faster edge: -(E21 - E168)")(_lh_alpha(21, 168))
+_sh3("__slow_84_168", "slow band with a slower edge: -(E84 - E168)")(_lh_alpha(84, 168))
+_sh3("__slow_42_126", "slow band with a faster base: -(E42 - E126)")(_lh_alpha(42, 126))
+_sh3("__slow_42_252", "slow band with a slower base: -(E42 - E252)")(_lh_alpha(42, 252))
+
+
+@_sh3("__slow_large", "slow band, traded in the more liquid half only (63-session dollar "
+      "volume through t-1; hold 5)", gated=True)  # fmt: skip
+def _sh3_slow_large(p, c):
+    return ops.gate(_lagged(-band3(p, c, "slow")), _half(p, c, False), hold=5)
+
+
+@_sh3("__slow_small", "slow band, traded in the less liquid half only (mirror)", gated=True)
+def _sh3_slow_small(p, c):
+    return ops.gate(_lagged(-band3(p, c, "slow")), _half(p, c, True), hold=5)
+
+
+@_sh3("__fast_large", "fast band, traded in the more liquid half only", gated=True,
+      horizon="1-4w")  # fmt: skip
+def _sh3_fast_large(p, c):
+    return ops.gate(_lagged(-band3(p, c, "fast")), _half(p, c, False), hold=5)
+
+
+@_sh3("__fast_rev", "the fast band flipped and skipped one session: +(E2 - E10) of the "
+      "as-of row d-1 (the fast band's IC turns negative from the second session on)",
+      horizon="1-4w")  # fmt: skip
+def _sh3_fast_rev(p, c):
+    return ops.delay(band3(p, c, "fast"), 2)
+
+
+def _evw(p, c, h: int) -> np.ndarray:
+    """Volume-weighted ``E_h``: logit of the ratio of the truncated exponentially weighted
+    means of SV and TV over valid days, minus its median over members (as-of row d)."""
+
+    def f():
+        ok = _valid(p, c)
+        sv = np.where(ok, _finra(p, c, "short_volume", K_SV), np.nan)
+        tv = np.where(ok, _finra(p, c, "total_volume", K_TV), np.nan)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            r = _ew_trunc(sv, h) / _ew_trunc(tv, h)
+        return _demedian(_logit(r).astype(np.float32), p.member)
+
+    return c.get(f"r2sh3_evw{h}", f)
+
+
+_sh3(
+    "__slow_vw",
+    "slow band on volume-weighted means: -(Evw42 - Evw168), Evw_h = logit of "
+    "the exponentially weighted SV over the exponentially weighted TV",
+)(  # fmt: skip
+    lambda p, c: _lagged(-c.get("r2sh3_slowvw", lambda: _evw(p, c, 42) - _evw(p, c, 168)))
+)
+_sh3("__mid_vw", "mid band on volume-weighted means: -(Evw10 - Evw42)", horizon="1-4w")(
+    lambda p, c: _lagged(-c.get("r2sh3_midvw", lambda: _evw(p, c, 10) - _evw(p, c, 42)))
+)
+
+
+@_sh3("__slow_lvl", "blend: the slow band plus the low-pass level E10 ⟂ K (SH1's level on "
+      "this kernel), each in units of its cross-sectional standard deviation")  # fmt: skip
+def _sh3_slow_lvl(p, c):
+    def f():
+        return _csz(p, band3(p, c, "slow")) + _csz(p, _lowpass(p, c, 10))
+
+    return _lagged(-c.get("r2sh3_slow_lvl", f))
+
+
+# SH3, third batch (after the second: every band earns more in the more liquid half; the
+# volume-weighted mid band beat the plain one at h0; the fast band is a one-session signal
+# that is strong in the more liquid half).
+
+
+def _evw_band(p, c, lo: int, hi: int) -> np.ndarray:
+    """``Evw_lo - Evw_hi`` on the as-of row d."""
+    return c.get(f"r2sh3_vwb{lo}_{hi}", lambda: _evw(p, c, lo) - _evw(p, c, hi))
+
+
+_sh3("__fast_vw", "fast band on volume-weighted means: -(Evw2 - Evw10)", horizon="1-4w")(
+    lambda p, c: _lagged(-_evw_band(p, c, 2, 10))
+)
+
+
+def _gated3(band, mask_fn):
+    def fn(p, c):
+        return ops.gate(_lagged(-band(p, c)), mask_fn(p, c), hold=5)
+
+    return fn
+
+
+def _offx_half(p, c, high: bool) -> np.ndarray:
+    """Above (or below) the median 21-session off-exchange share among members, through
+    t-1."""
+    s = ops.delay(_controls(p, c, "offx")[0], 1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        med = np.nanmedian(np.where(p.member, s, np.nan), axis=1, keepdims=True)
+    with np.errstate(invalid="ignore"):
+        return (s >= med) if high else (s < med)
+
+
+_sh3(
+    "__fast_small",
+    "fast band, traded in the less liquid half only (catalogue: possibly negative in half S)",
+    gated=True,
+    horizon="1-4w",
+)(  # fmt: skip
+    _gated3(lambda p, c: band3(p, c, "fast"), lambda p, c: _half(p, c, True))
+)
+_sh3(
+    "__fast_hioffx",
+    "fast band, traded among names with an above-median 21-session "
+    "off-exchange share only (catalogue: a jump there is wholesalers filling retail buys)",
+    gated=True,
+    horizon="1-4w",
+)(  # fmt: skip
+    _gated3(lambda p, c: band3(p, c, "fast"), lambda p, c: _offx_half(p, c, True))
+)
+_sh3(
+    "__fast_looffx",
+    "fast band, traded among names with a below-median off-exchange share only (mirror)",
+    gated=True,
+    horizon="1-4w",
+)(  # fmt: skip
+    _gated3(lambda p, c: band3(p, c, "fast"), lambda p, c: _offx_half(p, c, False))
+)
+_sh3(
+    "__fast_vw_large",
+    "volume-weighted fast band, more liquid half only",
+    gated=True,
+    horizon="1-4w",
+)(  # fmt: skip
+    _gated3(lambda p, c: _evw_band(p, c, 2, 10), lambda p, c: _half(p, c, False))
+)
+_sh3("__mid_large", "mid band, more liquid half only", gated=True, horizon="1-4w")(
+    _gated3(lambda p, c: band3(p, c, "mid"), lambda p, c: _half(p, c, False))
+)
+_sh3(
+    "__mid_vw_large", "volume-weighted mid band, more liquid half only", gated=True, horizon="1-4w"
+)(  # fmt: skip
+    _gated3(lambda p, c: _evw_band(p, c, 10, 42), lambda p, c: _half(p, c, False))
+)
+_sh3("__slow_vw_large", "volume-weighted slow band, more liquid half only", gated=True)(
+    _gated3(lambda p, c: _evw_band(p, c, 42, 168), lambda p, c: _half(p, c, False))
+)
