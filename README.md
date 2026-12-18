@@ -730,7 +730,9 @@ with consensus, actuals and surprises for EPS and revenue). `date` and `time` ar
 wall-clock times: the docs say "EST", but the gap to 8-K acceptance is the same in summer and
 winter. Use `known_best`, the session a 15:30 decision can use: Benzinga's time from 2015; before
 2015, or when Benzinga's time is unknown (stored as 00:00), the date of an 8-K item 2.02 filed
-within a day. Benzinga files old releases under the company's latest ticker (Meta's 2012 results
+within a day. At any date, an 8-K item 2.02 filed from a day before to 7 days after Benzinga's
+date overrides Benzinga's time when it is later, unless a Benzinga Earnings-channel article (at
+most 2 tickers, published 0-60 minutes after Benzinga's time, before the 8-K) confirms it. Benzinga files old releases under the company's latest ticker (Meta's 2012 results
 are under META), so securities are matched through the ticker's latest holder, its holder on the
 release date and company names (96% mapped). EPS fields are restated for some later splits,
 inconsistently. `*_eps_raw` are in the share basis of the release date: the factor is chosen

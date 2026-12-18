@@ -37,6 +37,7 @@ One row per release (company × fiscal period), about 300k rows for all US ticke
 - **`known_best`: use this for trading.**
   - From 2015, it is `known`.
   - Before 2015, or when the time is unknown, it is the date of an 8-K item 2.02 filed within a day, where there is one.
+  - At any date, an 8-K item 2.02 filed from a day before to 7 days after Benzinga's date overrides Benzinga's time when it is later, unless a Benzinga Earnings-channel article (at most 2 tickers, published 0-60 minutes after Benzinga's time, before the 8-K) confirms it.
 - `date_status`: projected or confirmed, **as of the last update**.
 
 **Period:** `fiscal_year`, `fiscal_period` (Q1-Q4; a few FY and H1), `currency` (almost all USD). **There is no fiscal period end date.** To get it (for example to build an expected release date as "period end plus the firm's usual lag"), link the record to the XBRL quarter (section 3, `earnings.sec_quarter_eps`), whose `end` is the period end.
@@ -132,7 +133,7 @@ This is why `known_best` takes the 8-K before 2015.
 ## 3. Which date to use
 
 - **Benzinga from 2015, the 8-K before.** Use `known_best`, or the 8-K's `known` directly when the Benzinga record has no 8-K match (the smaller half, until the rebuild).
-- **Releases with no 8-K** within a day (about 16% of Benzinga releases): use Benzinga's `known`. Its time is reliable from 2015.
+- **Releases with no 8-K** within a day before to 7 days after (about 16% of Benzinga releases): use Benzinga's `known`. Its time is reliable from 2015.
 - **Linking a Benzinga record to the XBRL quarter:** the latest quarter ending in the 120 days before the release date, whose 10-Q or 10-K was filed between 3 days before and 75 days after it (`earnings.sec_quarter_eps`).
 
 ## 4. Also available to this cluster

@@ -183,7 +183,7 @@ Rebuild these, or re-key them with `identity.remap_ids`, before using them:
 - news (Massive and Benzinga)
 - Benzinga earnings
 - FINRA (`veyra shorts build`)
-- alt data: health, gov, wikipedia (including `article_map` / `map_resolved`, not only the page views), patents (`firm_cpc`), congress (health and patents pick up the stricter name matcher: about 3,000 fewer mapped rows)
+- alt data: health, gov, wikipedia (including `article_map` / `map_resolved`, not only the page views), patents (`firm_cpc`, `firm_citation_links`), congress (health and patents pick up the stricter name matcher: about 3,000 fewer mapped rows)
 - FINRA Reg SHO threshold list (`finra/threshold.parquet`)
 - `links/mcap_quarter_end.parquet`
 - intraday event tables and features
