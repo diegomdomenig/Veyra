@@ -2257,3 +2257,556 @@ def _sh4_vwgap42_ctrl(p, c):
         return (_q_w(p, c, 42) - ops.ts_mean(_q_daily(p, c), 42, 28)).astype(np.float32)
 
     return _lagged(-c.get("r2sh4_vwgap42", f))
+
+
+# --------------------------------------------------------------------------- SH26
+#
+# SH26 ``svr_deretailed_proxy``: directional shorting without tick data. Off-exchange short
+# volume mixes bearish shorting with wholesalers selling short to fill retail buys. The
+# second part scales with how retail a stock and a day are, so a daily cross-sectional
+# regression of q* on retail proxies of that day (off-exchange share, log trade size, log
+# price, |industry-relative return| / sigma, max(industry-relative return, 0) / sigma, log
+# volume against its normal) plus 2-digit SIC dummies splits q* into a directional residual
+# ``dsv`` and a facilitation part ``fac`` (the fitted value). ``dsv`` is SH3's ``_dsv``
+# (built for SH26's variant of SH3). ``raw = -M_w(Z_63(dsv))``, Z_63 as SH12's ``a`` (the
+# stock's previous 63 sessions, sd floored at its 20th percentile across members, clipped
+# to +-5). The comparison is SH9, ``-M_w(a)`` with ``a = Z_63(q*)`` (SH12's ``_A12``).
+# Report: docs/alpha_research/reports/short_selling/SH26.md.
+#
+# Timing: as SH1 and SH12. FINRA's file for trade date d is known the next session; the
+# regression of day d uses only the FINRA file and the full bar of d (and sigma and the
+# volume normal through d), on the as-of row d, and every score is delayed one row, so the
+# score of t reads files and bars through t-1. The 15:30 forms add only the 09:30-15:30
+# volume of t. Look-back: at most 255 sessions (the per-stock regression: 126 sessions, then
+# Z_63 and M_21, plus the delay); dsv's own inputs read 64 rows back.
+
+_N26 = "r2_sh26_svr_deretailed_proxy"
+_DESC26 = (
+    "SH26: directional off-exchange shorting net of retail facilitation; dsv = residual of a "
+    "daily cross-sectional regression among members of q* (FINRA logit short ratio minus "
+    "its daily median) on the day's off-exchange share, log trade size, log price, "
+    "|industry-relative return| / sigma, max(industry-relative return, 0) / sigma and log "
+    "volume against its 63-session normal, plus 2-digit SIC dummies (day-d inputs only); "
+    "raw = -M_w(Z_63(dsv)), Z_63 against the stock's previous 63 sessions (sd floored at its "
+    "20th percentile across members, clipped to +-5); w = 10 unless stated; FINRA files and "
+    "bars through t-1"
+)
+
+
+def _sh26(suffix: str, desc: str, horizon: str = "1-4w", **kw):
+    return alpha(f"{_N26}{suffix}", FAMILY, "SH26", f"{_DESC26}; {desc}", horizon=horizon, **kw)
+
+
+def _fac26(p, c) -> np.ndarray:
+    """``fac`` (as-of row d): the fitted part of SH3's ``_dsv`` regression, q* (winsorised,
+    demeaned within SIC2 on the regression's sample) minus ``dsv``."""
+
+    def f():
+        dsv = _dsv(p, c)
+        ok = np.isfinite(dsv)
+        y = ops.cs_winsorize(_q_daily(p, c), 0.01, ok)
+        y = ops.cs_demean(y, ok, groups=c.sic)
+        return np.where(ok, y - dsv, np.nan).astype(np.float32)
+
+    return c.get("r2sh26_fac", f)
+
+
+def _rs26(p, c) -> np.ndarray:
+    """Industry-relative return over sigma on the as-of row d, as in ``_dsv``."""
+    lr = np.where(p.suspect, np.nan, c.lr).astype(np.float32)
+    rr = np.where(p.suspect, np.nan, c.rel_lr).astype(np.float32)
+    sig = ops.ts_std(lr, 63, 40)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(sig > 0, rr / sig, np.nan).astype(np.float32)
+
+
+def _tsz26(p) -> np.ndarray:
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x = np.where((p.dv > 0) & (p.trades > 0), np.log(p.dv / p.trades), np.nan)
+    return x.astype(np.float32)
+
+
+def _lvdev26(p) -> np.ndarray:
+    """Log volume of d against its mean over d-63 .. d-1 (as ``_dsv``)."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        lv = np.where(p.volume > 0, np.log(p.volume), np.nan).astype(np.float32)
+    return (lv - ops.delay(ops.ts_mean(lv, 63, 42), 1)).astype(np.float32)
+
+
+def _adev26(p, c) -> np.ndarray:
+    """``a ⟂ day deviations`` (as-of row d): SH12's abnormal ratio a = Z_63(q*), residual of a
+    daily cross-sectional regression among members on the day's deviations of the proxies
+    from the stock's own normal (off-exchange share and log trade size against their means
+    over d-63 .. d-1, log volume against its normal) and the day's |rr| / sigma and
+    max(rr, 0) / sigma, plus SIC2 dummies; inputs winsorised at the 1st / 99th percentiles."""
+
+    def f():
+        a = _abn(p, c)
+        offx = _offx(p, c).astype(np.float32)
+        tsz = _tsz26(p)
+        rs = _rs26(p, c)
+        xs = [
+            offx - ops.delay(ops.ts_mean(offx, 63, 32), 1),
+            tsz - ops.delay(ops.ts_mean(tsz, 63, 32), 1),
+            _lvdev26(p),
+            np.abs(rs),
+            np.maximum(rs, 0),
+        ]
+        xs = [np.asarray(x, dtype=np.float32) for x in xs]
+        ok = p.member & np.isfinite(a) & (c.sic >= 0)
+        for x in xs:
+            ok &= np.isfinite(x)
+        y = ops.cs_demean(ops.cs_winsorize(a, 0.01, ok), ok, groups=c.sic)
+        xw = [ops.cs_demean(ops.cs_winsorize(x, 0.01, ok), ok, groups=c.sic) for x in xs]
+        return ops.cs_neutralize(y, xw, ok)
+
+    return c.get("r2sh26_adev", f)
+
+
+def _ps26(p, c, W: int = 126, min_n: int = 84) -> np.ndarray:
+    """Per-stock residual (as-of row d): q*_d minus its fit from the stock's own OLS of q* on
+    the off-exchange share, log trade size and log volume against its normal over the W
+    sessions d-W .. d-1 (at least ``min_n`` complete days): the day's shorting that its own
+    retail swings do not explain. Column blocks, float64 running sums."""
+
+    def f():
+        q = _q_daily(p, c)
+        xs = [_offx(p, c).astype(np.float32), _tsz26(p), _lvdev26(p)]
+        T, N = q.shape
+        k = len(xs) + 1
+        out = np.full((T, N), np.nan, dtype=np.float32)
+        ridge = 1e-8 * np.eye(k)
+        for j0 in range(0, N, 128):
+            sl = slice(j0, min(j0 + 128, N))
+            y = q[:, sl].astype(np.float64)
+            X = np.stack([np.ones_like(y)] + [x[:, sl].astype(np.float64) for x in xs], -1)
+            ok = np.isfinite(y) & np.isfinite(X).all(-1)
+            X = np.where(ok[..., None], X, 0.0)
+            y0 = np.where(ok, y, 0.0)
+            cxx = np.cumsum(X[..., :, None] * X[..., None, :], axis=0)
+            cxy = np.cumsum(X * y0[..., None], axis=0)
+            sxx = np.zeros_like(cxx)
+            sxy = np.zeros_like(cxy)
+            # sums over rows d-W .. d-1 on row d
+            sxx[1:] = cxx[:-1]
+            sxy[1:] = cxy[:-1]
+            sxx[W + 1 :] -= cxx[: T - W - 1]
+            sxy[W + 1 :] -= cxy[: T - W - 1]
+            del cxx, cxy
+            n = sxx[..., 0, 0]
+            b = np.linalg.solve(sxx + ridge, sxy[..., None])[..., 0]
+            e = y - (X * b).sum(-1)
+            out[:, sl] = np.where(ok & (n >= min_n), e, np.nan)
+        return out
+
+    return c.get("r2sh26_ps", f)
+
+
+def _src26(p, c, src: str) -> np.ndarray:
+    """The daily as-of series an SH26 score is built on."""
+    if src == "dsv":
+        return _dsv(p, c)
+    if src == "dsvx":
+        return c.get("r2sh26_dsvx",
+                     lambda: np.where(_ea13(p, c, 5), np.nan, _dsv(p, c)).astype(np.float32))  # fmt: skip
+    if src == "fac":
+        return _fac26(p, c)
+    if src == "ps":
+        return _ps26(p, c)
+    raise ValueError(src)
+
+
+def _z26(p, c, src: str) -> np.ndarray:
+    """``Z_63`` of an SH26 series (as-of row d): against the stock's d-63 .. d-1 (at least
+    32 values), sd floored at its 20th percentile across members, clipped to +-5; ``adev``
+    is already in units of a."""
+    if src == "adev":
+        return _adev26(p, c)
+
+    def f():
+        x = _src26(p, c, src)
+        m = ops.delay(ops.ts_mean(x, 63, 32), 1)
+        s = _floor_sd(p, ops.delay(ops.ts_std(x, 63, 32), 1))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip((x - m) / s, -5, 5).astype(np.float32)
+
+    return c.get(f"r2sh26_z_{src}", f)
+
+
+def _m26(p, c, w: int, src: str = "dsv", z: bool = True) -> np.ndarray:
+    """``M_w`` (at least 2w/3 valid days) of ``Z_63(src)`` (``z=False``: of the series
+    itself), as-of row d."""
+    mp = max(1, int(np.ceil(2 * w / 3)))
+    x = (lambda: _z26(p, c, src)) if z else (lambda: _src26(p, c, src))
+    return c.get(f"r2sh26_m{w}_{src}_{int(z)}", lambda: ops.ts_mean(x(), w, mp))
+
+
+def _sh26_alpha(w: int = 10, src: str = "dsv", z: bool = True, sign: int = -1):
+    def fn(p, c):
+        return _lagged(np.float32(sign) * _m26(p, c, w, src, z))
+
+    return fn
+
+
+# SH26, first batch (planned before any result): the catalogue's windows and forms, and the
+# SH9-equivalent controls -M_w(a) (the doubt control; SH12 registered w = 1 and 3, SH4 w = 21)
+
+_sh26("", "w = 10 (the catalogue's expected best), rank transform")(_sh26_alpha(10))
+_sh26("__w5", "w = 5 (catalogue window)")(_sh26_alpha(5))
+_sh26("__w21", "w = 21 (catalogue window)")(_sh26_alpha(21))
+_sh26("__w1", "w = 1: the latest file's Z_63(dsv) alone (SH9's fastest window)",
+      horizon="1-5d")(_sh26_alpha(1))  # fmt: skip
+_sh26("__noz", "w = 10, M_10(dsv) without the own-history step (catalogue variant)")(
+    _sh26_alpha(10, "dsv", False)
+)
+_sh26("__ps", "w = 10 on the per-stock residual: q* of d minus its fit from the stock's own "
+      "126-session OLS of q* on the off-exchange share, log trade size and the volume "
+      "surprise (sessions d-126 .. d-1; catalogue variant), Z_63 then M_10")(
+    _sh26_alpha(10, "ps")
+)  # fmt: skip
+_sh26("__a5_ctrl", "Control: -M_5(a), SH9's abnormal short ratio a = Z_63(q*) (the doubt "
+      "control at w = 5)")(lambda p, c: _lagged(-_A12(p, c, 5)))  # fmt: skip
+_sh26("__a10_ctrl", "Control: -M_10(a), SH9's form at the main's window (the catalogue's "
+      "doubt control)")(lambda p, c: _lagged(-_A12(p, c, 10)))  # fmt: skip
+
+
+# SH26, second batch (planned before any result): a second reading of the split (the
+# day's retail swings against the stock's own normal, removed from a), volume weighting and
+# release days (SH4: both helped), the halves (the catalogue: the gain over SH9 should be
+# largest in half S) and the removed part as a control
+
+
+@_sh26("__adev", "w = 10 on a ⟂ the day's deviations of the proxies from the stock's own "
+       "normal (off-exchange share, log trade size and log volume against their means over "
+       "the previous 63 sessions, |rr| / sigma, max(rr, 0) / sigma, SIC2 dummies): SH9's a "
+       "with the day's retail swings taken out")  # fmt: skip
+def _sh26_adev(p, c):
+    return _lagged(-_m26(p, c, 10, "adev"))
+
+
+@_sh26("__vw", "w = 10, days weighted by the day's off-exchange volume TV (SH4: volume "
+       "weighting helped)")  # fmt: skip
+def _sh26_vw(p, c):
+    def f():
+        z = _z26(p, c, "dsv")
+        tv = _finra(p, c, "total_volume", K_TV)
+        ok = np.isfinite(z) & np.isfinite(tv) & (tv > 0)
+        wt = np.where(ok, tv, 0).astype(np.float32)
+        num = ops.ts_sum(np.where(ok, z * wt, 0).astype(np.float32), 10, 1)
+        den = ops.ts_sum(wt, 10, 1)
+        cnt = ops.ts_sum(ok.astype(np.float32), 10, 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where((cnt >= 7) & (den > 0), num / den, np.nan).astype(np.float32)
+
+    return _lagged(-c.get("r2sh26_vw10", f))
+
+
+_sh26("__xeaq", "w = 10, dsv without the earnings-reaction days (the five sessions from each "
+      "release blanked, in the window and in the Z_63 history; SH4, XS19)")(
+    _sh26_alpha(10, "dsvx")
+)  # fmt: skip
+
+
+@_sh26("__small", "w = 10, traded in the less liquid half only (63-session dollar volume "
+       "through t-1; the catalogue: the gain over SH9 should be largest here)",
+       gated=True)  # fmt: skip
+def _sh26_small(p, c):
+    return ops.gate(_lagged(-_m26(p, c, 10)), _half(p, c, True), hold=5)
+
+
+@_sh26("__large", "w = 10, traded in the more liquid half only (mirror)", gated=True)
+def _sh26_large(p, c):
+    return ops.gate(_lagged(-_m26(p, c, 10)), _half(p, c, False), hold=5)
+
+
+@_sh26("__a10_small_ctrl", "Control: -M_10(a) (SH9's form) in the less liquid half only",
+       gated=True)  # fmt: skip
+def _sh26_a10_small_ctrl(p, c):
+    return ops.gate(_lagged(-_A12(p, c, 10)), _half(p, c, True), hold=5)
+
+
+@_sh26("__a10_large_ctrl", "Control: -M_10(a) (SH9's form) in the more liquid half only",
+       gated=True)  # fmt: skip
+def _sh26_a10_large_ctrl(p, c):
+    return ops.gate(_lagged(-_A12(p, c, 10)), _half(p, c, False), hold=5)
+
+
+_sh26("__fac_ctrl", "Control: -M_10(Z_63(fac)), the removed facilitation part (the fitted "
+      "value of the dsv regression) with q*'s sign (is it bullish, as the thesis says?)")(
+    _sh26_alpha(10, "fac")
+)  # fmt: skip
+
+
+# SH26, third batch (planned before any result, from SH13: the low-shorting half of the
+# latest file's a beats the two-sided a, and today's 09:30-15:30 volume doubles it): the
+# same readings on dsv
+
+
+def _z1_26(p, c) -> np.ndarray:
+    """Row t: Z_63(dsv) of d (the latest file)."""
+    return _lagged(_z26(p, c, "dsv"))
+
+
+_sh26("__w1_low", "max(-Z_63(dsv) of d, 0), the low-shorting half of the latest file alone; "
+      "z transform (SH13's __lowa1_ctrl on dsv)", horizon="1-5d", transform="z")(
+    lambda p, c: np.maximum(-_z1_26(p, c), 0).astype(np.float32)
+)  # fmt: skip
+
+
+@_sh26("__1530_vollow", "15:30: max(-Z_63(dsv) of d, 0) where today's 09:30-15:30 volume is "
+       "at least 1.5 times its normal (mean log volume over t-63 .. t-1), 0 elsewhere; z "
+       "transform (SH13's __1530_vollowa_ctrl on dsv)", horizon="1-5d",
+       transform="z")  # fmt: skip
+def _sh26_1530_vollow(p, c):
+    with np.errstate(invalid="ignore"):
+        x = np.maximum(-_z1_26(p, c), 0).astype(np.float32)
+    return _vol1530(p, c, x, 1.5, "r2sh26_vollow")
+
+
+@_sh26("__1530_vol", "15:30: -Z_63(dsv) of d (both sides) where today's 09:30-15:30 volume "
+       "is at least 1.5 times its normal, 0 elsewhere; z transform", horizon="1-5d",
+       transform="z")  # fmt: skip
+def _sh26_1530_vol(p, c):
+    return _vol1530(p, c, (-_z1_26(p, c)).astype(np.float32), 1.5, "r2sh26_vol")
+
+
+# SH26, fourth batch (after the first three: dsv earns less than SH9's a at every window
+# (w = 10: 0.27 against 0.56; w = 1: 1.20 against 1.56) and in both halves (the less liquid
+# half 0.00 against 0.19); volume weighting (0.82) and blanking release days (0.50) help; the
+# one-session forms are the strong ones, and on today's high-volume names the two-sided
+# Z_63(dsv) of d earns 2.21). Which regressors take the signal out, and the two-sided
+# SH9-equivalent on the high-volume names
+
+
+def _dsv26(p, c, which: str) -> np.ndarray:
+    """``dsv`` with a subset of the regressors (as-of row d), as ``_dsv`` otherwise:
+    ``"noret"`` the retail proxies only (off-exchange share, log trade size, log price, log
+    volume against its normal; no return terms); ``"offx"`` the off-exchange share only;
+    ``"nooffx"`` every regressor but the off-exchange share."""
+
+    def f():
+        q = _q_daily(p, c)
+        offx = _offx(p, c).astype(np.float32)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            lnp = np.where(p.close > 0, np.log(p.close), np.nan).astype(np.float32)
+        rs = _rs26(p, c)
+        if which == "offx":
+            xs = [offx]
+        elif which == "noret":
+            xs = [offx, _tsz26(p), lnp, _lvdev26(p)]
+        else:
+            xs = [_tsz26(p), lnp, np.abs(rs), np.maximum(rs, 0), _lvdev26(p)]
+        ok = p.member & np.isfinite(q) & (c.sic >= 0)
+        for x in xs:
+            ok &= np.isfinite(x)
+        y = ops.cs_demean(ops.cs_winsorize(q, 0.01, ok), ok, groups=c.sic)
+        xw = [ops.cs_demean(ops.cs_winsorize(x, 0.01, ok), ok, groups=c.sic) for x in xs]
+        return ops.cs_neutralize(y, xw, ok)
+
+    return c.get(f"r2sh26_dsv_{which}", f)
+
+
+_SRC26 = {"dsv_noret": "noret", "dsv_offx": "offx", "dsv_nooffx": "nooffx"}
+_src26_base = _src26
+
+
+def _src26(p, c, src: str) -> np.ndarray:  # noqa: F811 (extends the first batch's sources)
+    if src in _SRC26:
+        return _dsv26(p, c, _SRC26[src])
+    return _src26_base(p, c, src)
+
+
+def _zd26(p, c, src: str = "dsv") -> np.ndarray:
+    """Row t: Z_63 of an SH26 series of d (the latest file)."""
+    return _lagged(_z26(p, c, src))
+
+
+def _hv26(p, c, x: np.ndarray, key: str, k: float = 1.5) -> np.ndarray:
+    """Row t: ``x`` where today's 09:30-15:30 volume is at least k times its normal, 0 on the
+    other names with a finite ``x`` (SH13's ``_vol1530``)."""
+    return _vol1530(p, c, x.astype(np.float32), k, key)
+
+
+for _s, _d in (("noret", "no return terms"), ("offx", "the off-exchange share only"),
+               ("nooffx", "every regressor but the off-exchange share")):  # fmt: skip
+    _sh26(f"__w1_{_s}", f"w = 1, dsv from the regression on {_d}", horizon="1-5d")(
+        _sh26_alpha(1, f"dsv_{_s}")
+    )
+    _sh26(f"__1530_vol_{_s}", f"as __1530_vol, dsv from the regression on {_d}",
+          horizon="1-5d", transform="z")(
+        lambda p, c, s=_s: _hv26(p, c, -_zd26(p, c, f"dsv_{s}"), f"r2sh26_vol_{s}")
+    )  # fmt: skip
+_sh26("__noret", "w = 10, dsv from the regression without the return terms (are they what "
+      "takes the signal out?)")(_sh26_alpha(10, "dsv_noret"))  # fmt: skip
+_sh26("__w3", "w = 3 (SH12's __a_ctrl window)", horizon="1-5d")(_sh26_alpha(3))
+_sh26("__1530_vola_ctrl", "Control: -a of d (SH9's abnormal ratio, both sides) where today's "
+      "09:30-15:30 volume is at least 1.5 times its normal, 0 elsewhere; z transform (the "
+      "SH9-equivalent of __1530_vol)", horizon="1-5d", transform="z")(
+    lambda p, c: _hv26(p, c, -_lagged(_abn(p, c)), "r2sh26_vola")
+)  # fmt: skip
+
+
+@_sh26("__vwx", "w = 10, days weighted by TV, the earnings-reaction days (five sessions from "
+       "each release) blanked (both helped)")  # fmt: skip
+def _sh26_vwx(p, c):
+    def f():
+        z = _z26(p, c, "dsvx")
+        tv = _finra(p, c, "total_volume", K_TV)
+        ok = np.isfinite(z) & np.isfinite(tv) & (tv > 0)
+        wt = np.where(ok, tv, 0).astype(np.float32)
+        num = ops.ts_sum(np.where(ok, z * wt, 0).astype(np.float32), 10, 1)
+        den = ops.ts_sum(wt, 10, 1)
+        cnt = ops.ts_sum(ok.astype(np.float32), 10, 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where((cnt >= 7) & (den > 0), num / den, np.nan).astype(np.float32)
+
+    return _lagged(-c.get("r2sh26_vwx10", f))
+
+
+# SH26, fifth batch (after the fourth: on today's high-volume names SH9's two-sided a earns
+# 2.76 against 2.21 for dsv; every regressor taken out moves dsv towards a (no return terms
+# 2.41, the off-exchange share only 2.40); at w = 1 the same order). The other two readings of
+# the split at the strong form (a net of the day's retail swings, the per-stock residual),
+# release days blanked, and the volume threshold of the best form
+
+
+def _zx26(p, c, src: str) -> np.ndarray:
+    """Z_63 of an SH26 series with the earnings-reaction days (rows a .. a+4 of every
+    release) blanked in the series and in its history (as-of row d), as ``__xeaq``."""
+
+    def f():
+        x = np.where(_ea13(p, c, 5), np.nan, _src26(p, c, src)).astype(np.float32)
+        m = ops.delay(ops.ts_mean(x, 63, 32), 1)
+        s = _floor_sd(p, ops.delay(ops.ts_std(x, 63, 32), 1))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip((x - m) / s, -5, 5).astype(np.float32)
+
+    return c.get(f"r2sh26_zx_{src}", f)
+
+
+def _hvz26(p, c, src: str, key: str, k: float = 1.5) -> np.ndarray:
+    """Row t: -Z_63(src) of d on today's high-volume names (k times normal), 0 elsewhere;
+    ``"adev"`` included; a source ending in ``x`` has the release days blanked (``_zx26``)."""
+    z = _lagged(_zx26(p, c, src[:-1])) if src.endswith("x") else _zd26(p, c, src)
+    return _hv26(p, c, -z, key, k)
+
+
+_sh26("__1530_vol_adev", "as __1530_vol on a ⟂ the day's deviations of the proxies from the "
+      "stock's own normal (__adev's split)", horizon="1-5d", transform="z")(
+    lambda p, c: _hvz26(p, c, "adev", "r2sh26_vol_adev")
+)  # fmt: skip
+_sh26("__w1_adev", "w = 1 on a ⟂ the day's deviations of the proxies (__adev's split)",
+      horizon="1-5d")(lambda p, c: _lagged(-_z26(p, c, "adev")))  # fmt: skip
+_sh26("__1530_vol_ps", "as __1530_vol on the per-stock residual (__ps's split)",
+      horizon="1-5d", transform="z")(lambda p, c: _hvz26(p, c, "ps", "r2sh26_vol_ps"))  # fmt: skip
+_sh26("__1530_vol_xeaq", "as __1530_vol, names whose latest file falls in the five sessions "
+      "from a release blanked (SH13: release windows hide short-flow signals)",
+      horizon="1-5d", transform="z")(lambda p, c: _hvz26(p, c, "dsvx", "r2sh26_vol_x"))  # fmt: skip
+_sh26("__1530_vol_noretx", "as __1530_vol_noret, names whose latest file falls in the five "
+      "sessions from a release blanked", horizon="1-5d", transform="z")(
+    lambda p, c: _hvz26(p, c, "dsv_noretx", "r2sh26_vol_noretx")
+)  # fmt: skip
+_sh26("__1530_vol125_noret", "as __1530_vol_noret, volume at least 1.25 times normal "
+      "(threshold plateau)", horizon="1-5d", transform="z")(
+    lambda p, c: _hvz26(p, c, "dsv_noret", "r2sh26_vol125_noret", 1.25)
+)  # fmt: skip
+_sh26("__1530_vol2_noret", "as __1530_vol_noret, volume at least 2 times normal (threshold "
+      "plateau)", horizon="1-5d", transform="z")(
+    lambda p, c: _hvz26(p, c, "dsv_noret", "r2sh26_vol2_noret", 2.0)
+)  # fmt: skip
+
+
+# SH26, sixth batch (after the fifth: the volume threshold matters most, 2.56 / 2.41 / 1.77
+# at 1.25 / 1.5 / 2 times normal for the regression without return terms; the other splits
+# (a net of the day's retail swings 2.42, the per-stock residual 2.24) and release blanking
+# (2.27) add nothing over it). The threshold's lower end, and SH9's control at 1.25 times
+
+_sh26("__1530_vol1_noret", "as __1530_vol_noret, volume above its normal (1 times; threshold "
+      "plateau)", horizon="1-5d", transform="z")(
+    lambda p, c: _hvz26(p, c, "dsv_noret", "r2sh26_vol1_noret", 1.0)
+)  # fmt: skip
+_sh26("__1530_vola125_ctrl", "Control: as __1530_vola_ctrl (SH9's a, both sides), volume at "
+      "least 1.25 times normal (the SH9-equivalent of __1530_vol125_noret)", horizon="1-5d",
+      transform="z")(lambda p, c: _hv26(p, c, -_lagged(_abn(p, c)), "r2sh26_vola125", 1.25))  # fmt: skip
+
+
+# SH26, seventh batch (after the sixth: the main is __1530_vol125_noret, 2.56 at h0; SH9's
+# a on the same names earns 3.00). The removed part at that form (its sign), and the
+# catalogue's doubt test by liquidity half for the main and its SH9 control
+
+
+def _facn26(p, c) -> np.ndarray:
+    """The fitted part of the regression without return terms (as-of row d): q*
+    (winsorised, demeaned within SIC2 on the regression's sample) minus ``dsv_noret``."""
+
+    def f():
+        dsv = _dsv26(p, c, "noret")
+        ok = np.isfinite(dsv)
+        y = ops.cs_demean(ops.cs_winsorize(_q_daily(p, c), 0.01, ok), ok, groups=c.sic)
+        return np.where(ok, y - dsv, np.nan).astype(np.float32)
+
+    return c.get("r2sh26_fac_noret", f)
+
+
+@_sh26("__1530_vol125_fac_ctrl", "Control: -Z_63(fac) of d, fac the removed (fitted) part "
+       "of the regression without return terms, on names with today's volume at least 1.25 "
+       "times normal, 0 elsewhere; z transform (with q*'s sign: is facilitation bullish?)",
+       horizon="1-5d", transform="z")  # fmt: skip
+def _sh26_1530_vol125_fac_ctrl(p, c):
+    def f():
+        x = _facn26(p, c)
+        m = ops.delay(ops.ts_mean(x, 63, 32), 1)
+        s = _floor_sd(p, ops.delay(ops.ts_std(x, 63, 32), 1))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip((x - m) / s, -5, 5).astype(np.float32)
+
+    z = _lagged(c.get("r2sh26_z_facn", f))
+    return _hv26(p, c, -z, "r2sh26_vol125_fac", 1.25)
+
+
+def _half26(p, c, x: np.ndarray, small: bool) -> np.ndarray:
+    return ops.gate(x, _half(p, c, small), hold=5)
+
+
+_sh26("__1530_vol125_noret_small", "__1530_vol125_noret in the less liquid half only (63-"
+      "session dollar volume through t-1; gated)", horizon="1-5d", transform="z", gated=True)(
+    lambda p, c: _half26(p, c, _hvz26(p, c, "dsv_noret", "r2sh26_vol125_noret", 1.25), True)
+)  # fmt: skip
+_sh26("__1530_vol125_noret_large", "__1530_vol125_noret in the more liquid half only (gated)",
+      horizon="1-5d", transform="z", gated=True)(
+    lambda p, c: _half26(p, c, _hvz26(p, c, "dsv_noret", "r2sh26_vol125_noret", 1.25), False)
+)  # fmt: skip
+_sh26("__1530_vola125_small_ctrl", "Control: __1530_vola125_ctrl in the less liquid half "
+      "only (gated)", horizon="1-5d", transform="z", gated=True)(
+    lambda p, c: _half26(p, c, _hv26(p, c, -_lagged(_abn(p, c)), "r2sh26_vola125", 1.25), True)
+)  # fmt: skip
+_sh26("__1530_vola125_large_ctrl", "Control: __1530_vola125_ctrl in the more liquid half "
+      "only (gated)", horizon="1-5d", transform="z", gated=True)(
+    lambda p, c: _half26(p, c, _hv26(p, c, -_lagged(_abn(p, c)), "r2sh26_vola125", 1.25), False)
+)  # fmt: skip
+
+
+# SH26, eighth batch (after the seventh: __vwx earns 1.05 against 0.56 for -M_10(a), but the
+# control has neither the volume weighting nor the release blanking): the matched control
+
+
+@_sh26("__a10_vwx_ctrl", "Control: SH9's a (Z_63 of q*) with __vwx's construction: the "
+       "earnings-reaction days blanked in the series and its history, days weighted by TV "
+       "over 10 sessions (the SH9-equivalent of __vwx)")  # fmt: skip
+def _sh26_a10_vwx_ctrl(p, c):
+    def f():
+        x = np.where(_ea13(p, c, 5), np.nan, _q_daily(p, c)).astype(np.float32)
+        m = ops.delay(ops.ts_mean(x, 63, 32), 1)
+        s = _floor_sd(p, ops.delay(ops.ts_std(x, 63, 32), 1))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            z = np.clip((x - m) / s, -5, 5).astype(np.float32)
+        tv = _finra(p, c, "total_volume", K_TV)
+        ok = np.isfinite(z) & np.isfinite(tv) & (tv > 0)
+        wt = np.where(ok, tv, 0).astype(np.float32)
+        num = ops.ts_sum(np.where(ok, z * wt, 0).astype(np.float32), 10, 1)
+        den = ops.ts_sum(wt, 10, 1)
+        cnt = ops.ts_sum(ok.astype(np.float32), 10, 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where((cnt >= 7) & (den > 0), num / den, np.nan).astype(np.float32)
+
+    return _lagged(-c.get("r2sh26_avwx10", f))
