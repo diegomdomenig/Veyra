@@ -569,3 +569,520 @@ def ea1_sue_same(p, c):
 def ea1_own63_vs(p, c):
     ev = _ev_where(p, c, "sz", "own", pl.col("sd8").is_finite())
     return _carry(ev, _ev(p, c, "rel"), 63, False)
+
+
+# =========================================================================== EA2
+# EA2 ``surp_in_surprise``: investors know which firms always beat; the stored consensus does
+# not. The real news is the surprise minus the firm's usual surprise: a habitual five-cent
+# beater that beats by one cent has disappointed. Report:
+# docs/alpha_research/reports/earnings/EA2.md.
+#
+# Built on EA1's release table (``releases``: the same known session a, the same SP and the
+# same scale), so the timing is EA1's. The usual surprise reads the previous releases whose
+# price row is at most ``LB8`` = 690 sessions before the release (``LB12`` = 944 for the
+# 12-release median and the exponentially weighted mean); with fewer than 4 previous surprises
+# it is the median SP of all releases in the trailing 252 sessions. The longest chain is the
+# EA1 scale's (62 + 251 + 690 = 1,003 sessions) or 62 + 944 + 1 = 1,007, inside the cap.
+
+_EV2: dict[tuple, pl.DataFrame] = {}
+
+
+def _prev_vals(v: np.ndarray, r: np.ndarray, c: np.ndarray, n: int, lb: int) -> np.ndarray:
+    """(m, n): for each release (sorted by column, then row) the previous ``n`` values of
+    ``v`` of the same column (column k-1 = the k-th previous), NaN where there is none or its
+    price row (row - 1) is before ``r - lb``."""
+    m = len(v)
+    vals = np.full((m, n), np.nan)
+    for k in range(1, n + 1):
+        idx = np.arange(m) - k
+        ok = idx >= 0
+        j = np.where(ok, idx, 0)
+        same = ok & (c[j] == c) & (r[j] - 1 >= r - lb)
+        vals[:, k - 1] = np.where(same, v[j], np.nan)
+    return vals
+
+
+def _nanstat(vals: np.ndarray, how: str, min_n: int) -> np.ndarray:
+    cnt = np.isfinite(vals).sum(axis=1)
+    out = np.full(len(vals), np.nan)
+    ok = cnt >= min_n
+    if ok.any():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            if how == "median":
+                out[ok] = np.nanmedian(vals[ok], axis=1)
+            elif how == "mean":
+                out[ok] = np.nanmean(vals[ok], axis=1)
+            elif how == "ewm":  # half-life 4 releases; column k-1 is the k-th previous
+                w = 0.5 ** (np.arange(vals.shape[1]) / 4.0)
+                fin = np.isfinite(vals[ok])
+                out[ok] = (np.where(fin, vals[ok], 0) * w).sum(1) / (fin * w).sum(1)
+    return out
+
+
+def releases_ea2(p) -> pl.DataFrame:
+    """EA1's release table plus EA2's fields (catalogue EA2), one row per release:
+
+    - ``e8`` / ``e4`` / ``e12``: median of the previous 8 (at least 4) / 4 (all 4) / 12 (at
+      least 4) SP; ``em8``: their mean over 8 (at least 4); ``ew12``: exponentially weighted
+      mean of the previous 12 (half-life 4 releases, at least 4). Each falls back to the median
+      SP of all releases in the trailing 252 sessions;
+    - ``s8``: EA1's scale (std of the previous 8 SP, at least 4; else the trailing median of
+      that std);
+    - ``uz`` (main) = (sp - e8) / max(s8, 0.0005), clipped at +-6; ``uz4``, ``uz12``,
+      ``uzm``, ``uzw`` the same with the other expectations; ``u`` = sp - e8 (unscaled);
+    - ``ez`` = e8 / max(s8, 0.0005), clipped at +-6: the usual surprise (sz is about uz + ez);
+    - ``pct``: the rank of sp among the previous 8 SP (at least 4), 2 * share below (ties
+      half) - 1, in [-1, 1];
+    - ``szez`` = EA1's sz + ez, clipped at +-6 (the habit added to the news); ``ez12`` as
+      ``ez`` with ``e12``; ``lstab`` = -log(s8) (stability); ``brate`` = (beats - misses) / n
+      over the previous 8 releases (at least 4); ``xrow``: the expected row of the next release
+      (that of the same fiscal quarter a year earlier + 250 sessions);
+    - ``own``: at least 4 previous SP (the firm's own expectation and scale).
+    """
+    key = _panel_key(p)
+    if key in _EV2:
+        return _EV2[key]
+    ev = releases(p).sort("col", "row", "fy", "fp")
+    sp = ev["sp"].to_numpy().astype(np.float64)
+    rr, cc = ev["row"].to_numpy(), ev["col"].to_numpy()
+    has = np.isfinite(sp)
+    m = len(sp)
+    cols = {k: np.full(m, np.nan) for k in ("e8", "e4", "e12", "em8", "ew12", "pct", "n8", "brate")}
+    sd2 = np.full(m, np.nan)
+    if has.any():
+        s, r, c = sp[has], rr[has], cc[has]
+        v8 = _prev_vals(s, r, c, 8, LB8)
+        v4 = v8[:, :4]
+        v12 = _prev_vals(s, r, c, 12, LB12)
+        cols["e8"][has] = _nanstat(v8, "median", 4)
+        cols["e4"][has] = _nanstat(v4, "median", 4)
+        cols["e12"][has] = _nanstat(v12, "median", 4)
+        cols["em8"][has] = _nanstat(v8, "mean", 4)
+        cols["ew12"][has] = _nanstat(v12, "ewm", 4)
+        n8 = np.isfinite(v8).sum(axis=1)
+        cols["n8"][has] = n8
+        with np.errstate(invalid="ignore"):
+            below = np.nansum(v8 < s[:, None], axis=1) + 0.5 * np.nansum(v8 == s[:, None], axis=1)
+            cols["pct"][has] = np.where(n8 >= 4, 2 * below / np.maximum(n8, 1) - 1, np.nan)
+        sd2[has] = _prev_std(s, r, c, 8, LB8, min_n=2)[0]
+        bt = ev["beat"].to_numpy().astype(np.float64)[has]
+        cols["brate"][has] = _nanstat(_prev_vals(bt, r, c, 8, LB8), "mean", 4)
+    # fallbacks (catalogue EA2; scale as EA1)
+    fb_e = _trailing_median(rr, sp)
+    sd8 = ev["sd8"].to_numpy().astype(np.float64)
+    fb_s = _trailing_median(rr, sd8)
+    fb_s = np.where(np.isfinite(fb_s), fb_s, _trailing_median(rr, sd2))
+    s8 = np.maximum(np.where(np.isfinite(sd8), sd8, fb_s), 0.0005)
+
+    def e(x):
+        return np.where(np.isfinite(x), x, fb_e)
+
+    def uz(x):
+        with np.errstate(invalid="ignore"):
+            return np.clip((sp - e(x)) / s8, -6, 6)
+
+    with np.errstate(invalid="ignore"):
+        ez = np.clip(e(cols["e8"]) / s8, -6, 6)
+    out = ev.select("row", "col", "fy", "fp", "upd", "sp", "sz", "sd8").with_columns(
+        pl.Series("e8", e(cols["e8"])), pl.Series("s8", s8),
+        pl.Series("uz", uz(cols["e8"])), pl.Series("uz4", uz(cols["e4"])),
+        pl.Series("uz12", uz(cols["e12"])), pl.Series("uzm", uz(cols["em8"])),
+        pl.Series("uzw", uz(cols["ew12"])), pl.Series("u", sp - e(cols["e8"])),
+        pl.Series("ez", ez), pl.Series("pct", cols["pct"]),
+        pl.Series("szez", np.clip(ev["sz"].to_numpy() + ez, -6, 6)),
+        pl.Series("ez12", np.clip(e(cols["e12"]) / s8, -6, 6)),
+        pl.Series("lstab", -np.log(s8)), pl.Series("brate", cols["brate"]),
+        pl.Series("own", np.isfinite(sd8) & np.isfinite(cols["e8"])),
+    )  # fmt: skip
+    # the expected next release: the same fiscal quarter a year earlier, + 250 sessions
+    nxt = {"Q1": "Q2", "Q2": "Q3", "Q3": "Q4", "Q4": "Q1"}
+    lastyr = out.select(
+        "col", pl.col("fy").alias("fy0"), pl.col("fp").alias("fp0"), pl.col("row").alias("row0")
+    )
+    out = (
+        out.with_columns(
+            pl.col("fp").replace_strict(nxt).alias("fp0"),
+            (pl.col("fy") - 1 + (pl.col("fp") == "Q4").cast(pl.Int16)).cast(pl.Int16).alias("fy0"),
+        )
+        .join(lastyr, on=["col", "fy0", "fp0"], how="left")
+        .with_columns(
+            pl.when(pl.col("row0") < pl.col("row")).then(pl.col("row0") + 250).alias("xrow")
+        )
+        .drop("fy0", "fp0", "row0")
+    )
+    _EV2[key] = out
+    return out
+
+
+def _lay2(p, field: str, where: pl.Expr | None = None) -> np.ndarray:
+    """``_lay`` on the EA2 table."""
+    ev = releases_ea2(p)
+    if where is not None:
+        ev = ev.filter(where)
+    ev = ev.sort("row", "fy", "fp")
+    out = np.full((p.T, p.N), np.nan, dtype=np.float32)
+    v = ev[field].to_numpy().astype(np.float64)
+    r, c = ev["row"].to_numpy(), ev["col"].to_numpy()
+    ok = np.isfinite(v)
+    out[r[ok], c[ok]] = v[ok]
+    return out
+
+
+def _ev2(p, c: Ctx, field: str, name: str = "", where: pl.Expr | None = None) -> np.ndarray:
+    """A laid EA2 release field (``where``: only those releases), cached in the context as
+    ``r2ea2_ev_<field>[__<name>]`` (the leak checks seed these keys)."""
+    k = f"r2ea2_ev_{field}" + (f"__{name}" if name else "")
+    return c.get(k, lambda: _lay2(p, field, where))
+
+
+def _uz(p, c: Ctx, field: str = "uz", h: int = 42, decay: bool = True, name: str = "",
+        where: pl.Expr | None = None) -> np.ndarray:  # fmt: skip
+    """EA2 score: ``field`` from each release's row, DECAY or HOLD over ``h`` sessions; any
+    release (EA1's ``rel``) ends the previous one."""
+    return _carry(_ev2(p, c, field, name, where), _ev(p, c, "rel"), h, decay)
+
+
+_N2 = "r2_ea2_surp_in_surprise"
+_DESC2 = (
+    "EA2: consensus EPS surprise over the close before the release less the firm's usual "
+    "surprise (median of its previous 8, at least 4; else the median of all releases in the "
+    "trailing 252 sessions), over EA1's scale (std of the previous 8 surprises), clipped at "
+    "+-6, from the release's known session"
+)
+
+
+@alpha(_N2, FAMILY, "EA2", _DESC2 + "; linear decay over 42 sessions", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea2_main(p, c):
+    return _uz(p, c)
+
+
+@alpha(f"{_N2}__m4", FAMILY, "EA2",
+       "EA2 with the usual surprise as the median of the previous 4 surprises (all 4); linear "
+       "decay over 42 sessions", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_m4(p, c):
+    return _uz(p, c, "uz4")
+
+
+@alpha(f"{_N2}__m12", FAMILY, "EA2",
+       "EA2 with the usual surprise as the median of the previous 12 surprises (at least 4); "
+       "linear decay over 42 sessions", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_m12(p, c):
+    return _uz(p, c, "uz12")
+
+
+@alpha(f"{_N2}__mean", FAMILY, "EA2",
+       "EA2 with the usual surprise as the mean (not median) of the previous 8 surprises; "
+       "linear decay over 42 sessions", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_mean(p, c):
+    return _uz(p, c, "uzm")
+
+
+@alpha(f"{_N2}__ewm", FAMILY, "EA2",
+       "EA2 with the usual surprise as the exponentially weighted mean of the previous 12 "
+       "surprises (half-life 4 releases, at least 4); linear decay over 42 sessions",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea2_ewm(p, c):
+    return _uz(p, c, "uzw")
+
+
+@alpha(f"{_N2}__u", FAMILY, "EA2",
+       "EA2 unscaled: price-scaled surprise less the firm's usual price-scaled surprise "
+       "(median of the previous 8); linear decay over 42 sessions", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea2_u(p, c):
+    return _uz(p, c, "u")
+
+
+@alpha(f"{_N2}__pct", FAMILY, "EA2",
+       "EA2 as a rank in the firm's own history: where the surprise falls among the previous "
+       "8 surprises (at least 4), from -1 to 1; linear decay over 42 sessions",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea2_pct(p, c):
+    return _uz(p, c, "pct")
+
+
+@alpha(f"{_N2}__ez", FAMILY, "EA2",
+       "EA2 control: the firm's usual surprise itself (median of the previous 8 surprises "
+       "over EA1's scale), from the release; linear decay over 42 sessions. EA1's scaled "
+       "surprise is about the main score plus this", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_ez(p, c):
+    return _uz(p, c, "ez")
+
+
+_DISAGREE = ((pl.col("sp") > 0) & (pl.col("u") < 0)) | ((pl.col("sp") < 0) & (pl.col("u") > 0))
+
+
+@alpha(f"{_N2}__disagree", FAMILY, "EA2",
+       "EA2 main score on releases where the surprise and the surprise-in-surprise disagree "
+       "in sign (a beat below the usual beat, a miss above the usual miss): the catalogue's "
+       "key test", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_disagree(p, c):
+    return _uz(p, c, name="disagree", where=_DISAGREE)
+
+
+@alpha(f"{_N2}__habit", FAMILY, "EA2",
+       "EA2 main score on releases by firms whose usual surprise is large (own history of at "
+       "least 4, |median / std| > 1): where the correction matters", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea2_habit(p, c):
+    return _uz(p, c, name="habit", where=pl.col("own") & (pl.col("ez").abs() > 1))
+
+
+@alpha(f"{_N2}__own", FAMILY, "EA2",
+       "EA2 main score only on releases with their own history (at least 4 previous "
+       "surprises; no fallback); linear decay over 42 sessions", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea2_own(p, c):
+    return _uz(p, c, name="own", where=pl.col("own"))
+
+
+@alpha(f"{_N2}__own63_vs", FAMILY, "EA2",
+       "EA2 on releases with their own history (at least 4 previous surprises), held 63 "
+       "sessions, inverse-volatility sizing (EA1's three levers)", horizon="1-3m",
+       scale="vol", gated=True)  # fmt: skip
+def ea2_own63_vs(p, c):
+    return _uz(p, c, h=63, decay=False, name="own", where=pl.col("own"))
+
+
+@alpha(f"{_N2}__ed30", FAMILY, "EA2",
+       "EA2 DIAGNOSTIC (decision 2, not tradable: the edit lag is known only today): main "
+       "score on records last edited within 30 days of the release", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea2_ed30(p, c):
+    return _uz(p, c, name="ed30", where=pl.col("upd") <= 30)
+
+
+@alpha(f"{_N2}__edlate", FAMILY, "EA2",
+       "EA2 DIAGNOSTIC (decision 2, not tradable): main score on records last edited more "
+       "than two years after the release", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_edlate(p, c):
+    return _uz(p, c, name="edlate", where=pl.col("upd") > 730)
+
+
+# ---- EA2 second round, after the first 14 (report section 3): the market prices the usual
+# surprise on the release day; what is left after it is short-lived, and the usual surprise
+# itself carries a slow positive drift
+
+
+@alpha(f"{_N2}__hold5", FAMILY, "EA2", _DESC2 + "; held 5 sessions (the drift is in the "
+       "first days)", horizon="1w", gated=True)  # fmt: skip
+def ea2_hold5(p, c):
+    return _uz(p, c, h=5, decay=False)
+
+
+@alpha(f"{_N2}__d21", FAMILY, "EA2", _DESC2 + "; linear decay over 21 sessions",
+       horizon="1m", gated=True)  # fmt: skip
+def ea2_d21(p, c):
+    return _uz(p, c, h=21)
+
+
+@alpha(f"{_N2}__large", FAMILY, "EA2",
+       "EA2 main score on releases by the more liquid half of the universe (63-session dollar "
+       "volume rank through a-1, fixed at the release)", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_large(p, c):
+    return ops.gate(_uz(p, c), _liq_at_release(p, c) >= 0)
+
+
+@alpha(f"{_N2}__xear", FAMILY, "EA2",
+       "EA2 main score less its cross-sectional fit on the 15:30 announcement reaction (both "
+       "decayed over 42 sessions): the part of the surprise-in-surprise the first reaction "
+       "did not price", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_xear(p, c):
+    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True)
+    return _resid_on(_uz(p, c), e, c.univ)
+
+
+@alpha(f"{_N2}__rxn_x", FAMILY, "EA2",
+       "EA2 reversal reading: minus the 15:30 announcement reaction less its cross-sectional "
+       "fit on the surprise-in-surprise (both decayed over 42 sessions): the move the news "
+       "does not explain reverts", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_rxn_x(p, c):
+    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True)
+    return -_resid_on(e, _uz(p, c), c.univ)
+
+
+@alpha(f"{_N2}__ez_own", FAMILY, "EA2",
+       "EA2 control: the firm's usual surprise (median of the previous 8 over their std), on "
+       "releases with their own history only (at least 4); linear decay over 42 sessions",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea2_ez_own(p, c):
+    return _uz(p, c, "ez", name="own", where=pl.col("own"))
+
+
+@alpha(f"{_N2}__ez_own63_vs", FAMILY, "EA2",
+       "EA2 control: the firm's usual surprise on releases with their own history, held 63 "
+       "sessions, inverse-volatility sizing", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea2_ez_own63_vs(p, c):
+    return _uz(p, c, "ez", h=63, decay=False, name="own", where=pl.col("own"))
+
+
+@alpha(f"{_N2}__ez_ed30", FAMILY, "EA2",
+       "EA2 DIAGNOSTIC (decision 2, not tradable): the usual surprise (__ez) on records last "
+       "edited within 30 days of the release", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_ez_ed30(p, c):
+    return _uz(p, c, "ez", name="ed30", where=pl.col("upd") <= 30)
+
+
+@alpha(f"{_N2}__ez_edlate", FAMILY, "EA2",
+       "EA2 DIAGNOSTIC (decision 2, not tradable): the usual surprise (__ez) on records last "
+       "edited more than two years after the release", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_ez_edlate(p, c):
+    return _uz(p, c, "ez", name="edlate", where=pl.col("upd") > 730)
+
+
+@alpha(f"{_N2}__sz_ez", FAMILY, "EA2",
+       "EA2 reversed: EA1's scaled surprise plus the firm's usual surprise (sz + ez, clipped "
+       "at +-6): the habit adds to the news instead of being priced; linear decay over 42 "
+       "sessions", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_sz_ez(p, c):
+    return _uz(p, c, "szez")
+
+
+# ---- EA2 third round: what the usual surprise (__ez) carries; plateau of the liquid half
+
+
+@alpha(f"{_N2}__ez_own63", FAMILY, "EA2",
+       "EA2 control: the firm's usual surprise on releases with their own history, held 63 "
+       "sessions (rank sizing)", horizon="1-3m", gated=True)  # fmt: skip
+def ea2_ez_own63(p, c):
+    return _uz(p, c, "ez", h=63, decay=False, name="own", where=pl.col("own"))
+
+
+@alpha(f"{_N2}__ez_own_vs", FAMILY, "EA2",
+       "EA2 control: the firm's usual surprise on releases with their own history, linear "
+       "decay over 42 sessions, inverse-volatility sizing", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea2_ez_own_vs(p, c):
+    return _uz(p, c, "ez", name="own", where=pl.col("own"))
+
+
+@alpha(f"{_N2}__ez12_own63_vs", FAMILY, "EA2",
+       "EA2 control: the usual surprise as the median of the previous 12 surprises (at least "
+       "4) over EA1's scale, own history, held 63 sessions, inverse-volatility sizing",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea2_ez12_own63_vs(p, c):
+    return _uz(p, c, "ez12", h=63, decay=False, name="own", where=pl.col("own"))
+
+
+@alpha(f"{_N2}__e8_own63_vs", FAMILY, "EA2",
+       "EA2 control: the usual surprise unscaled (median of the previous 8 price-scaled "
+       "surprises), own history, held 63 sessions, inverse-volatility sizing",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea2_e8_own63_vs(p, c):
+    return _uz(p, c, "e8", h=63, decay=False, name="own", where=pl.col("own"))
+
+
+@alpha(f"{_N2}__stab_own63_vs", FAMILY, "EA2",
+       "EA2 control: surprise stability alone (minus the log std of the previous 8 "
+       "surprises), own history, held 63 sessions, inverse-volatility sizing: is __ez only "
+       "predictability?", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea2_stab_own63_vs(p, c):
+    return _uz(p, c, "lstab", h=63, decay=False, name="own", where=pl.col("own"))
+
+
+@alpha(f"{_N2}__brate_own63_vs", FAMILY, "EA2",
+       "EA2 control: the beat rate alone ((beats - misses) / n over the previous 8 releases, "
+       "at least 4), own history, held 63 sessions, inverse-volatility sizing: is __ez only "
+       "habitual beating?", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea2_brate_own63_vs(p, c):
+    return _uz(p, c, "brate", h=63, decay=False, name="own", where=pl.col("own"))
+
+
+@alpha(f"{_N2}__ez_o63vs_ed30", FAMILY, "EA2",
+       "EA2 DIAGNOSTIC (decision 2, not tradable): __ez_own63_vs on records last edited "
+       "within 30 days of the release", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea2_ez_o63vs_ed30(p, c):
+    return _uz(p, c, "ez", h=63, decay=False, name="own_ed30",
+               where=pl.col("own") & (pl.col("upd") <= 30))  # fmt: skip
+
+
+@alpha(f"{_N2}__ez_o63vs_edlate", FAMILY, "EA2",
+       "EA2 DIAGNOSTIC (decision 2, not tradable): __ez_own63_vs on records last edited "
+       "more than two years after the release", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea2_ez_o63vs_edlate(p, c):
+    return _uz(p, c, "ez", h=63, decay=False, name="own_edlate",
+               where=pl.col("own") & (pl.col("upd") > 730))  # fmt: skip
+
+
+@alpha(f"{_N2}__large_hold5", FAMILY, "EA2",
+       "EA2 main score on the more liquid half (as __large), held 5 sessions",
+       horizon="1w", gated=True)  # fmt: skip
+def ea2_large_hold5(p, c):
+    return ops.gate(_uz(p, c, h=5, decay=False), _liq_at_release(p, c) >= 0)
+
+
+@alpha(f"{_N2}__large_m4", FAMILY, "EA2",
+       "EA2 with the 4-release median (as __m4) on the more liquid half (as __large)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea2_large_m4(p, c):
+    return ops.gate(_uz(p, c, "uz4"), _liq_at_release(p, c) >= 0)
+
+
+# ---- EA2 fourth round: does the usual surprise earn through the next release or between
+# releases? The next release is expected about 250 sessions after the same fiscal quarter a
+# year earlier (catalogue S6's X, in sessions; that release is about 3 quarters old at a)
+
+
+def _xwin(p, c: Ctx) -> np.ndarray:
+    """(T, N) bool: rows from 5 sessions before the expected next release on, while the
+    current release is live (HOLD 63); False where the expected row is unknown."""
+
+    def f():
+        x = _carry(_ev2(p, c, "xrow"), _ev(p, c, "rel"), 63, False)
+        rows = np.arange(p.T, dtype=np.float32)[:, None]
+        return (np.isfinite(x) & (rows >= x - 5)).astype(np.float32)
+
+    return c.get("r2ea2_xwin", f) > 0
+
+
+@alpha(f"{_N2}__ez12_o63vs_xwin", FAMILY, "EA2",
+       "EA2 __ez12_own63_vs outside the next release's window: no position from 5 sessions "
+       "before the expected next release (same fiscal quarter a year earlier + 250 sessions)",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea2_ez12_o63vs_xwin(p, c):
+    s = _uz(p, c, "ez12", h=63, decay=False, name="own", where=pl.col("own"))
+    return ops.gate(s, ~_xwin(p, c))
+
+
+@alpha(f"{_N2}__ez12_o63vs_win", FAMILY, "EA2",
+       "EA2 __ez12_own63_vs inside the next release's window only: from 5 sessions before the "
+       "expected next release until it comes (at most 63 sessions after the last one)",
+       horizon="1-2w", scale="vol", gated=True)  # fmt: skip
+def ea2_ez12_o63vs_win(p, c):
+    s = _uz(p, c, "ez12", h=63, decay=False, name="own", where=pl.col("own"))
+    return ops.gate(s, _xwin(p, c))
+
+
+def _ez12_prompt(p) -> np.ndarray:
+    """(T, N) the usual surprise ``ez12`` rebuilt from records last edited within 30 days of
+    their release only (the current one and every one in its history), own history only (at
+    least 4 such previous surprises for the median and the std); NaN elsewhere."""
+    ev = releases(p).sort("col", "row", "fy", "fp")
+    upd = ev["upd"].to_numpy().astype(np.float64)
+    sp = np.where(upd <= 30, ev["sp"].to_numpy().astype(np.float64), np.nan)
+    rr, cc = ev["row"].to_numpy(), ev["col"].to_numpy()
+    has = np.isfinite(sp)
+    out = np.full((p.T, p.N), np.nan, dtype=np.float32)
+    if not has.any():
+        return out
+    s, r, c = sp[has], rr[has], cc[has]
+    e12 = _nanstat(_prev_vals(s, r, c, 12, LB12), "median", 4)
+    sd8 = _prev_std(s, r, c, 8, LB8)[0]
+    with np.errstate(invalid="ignore"):
+        ez = np.clip(e12 / np.maximum(sd8, 0.0005), -6, 6)
+    ok = np.isfinite(ez)
+    out[r[ok], c[ok]] = ez[ok]
+    return out
+
+
+@alpha(f"{_N2}__ez12_o63vs_pe", FAMILY, "EA2",
+       "EA2 DIAGNOSTIC (decision 2, not tradable: the edit lag is known only today): "
+       "__ez12_own63_vs rebuilt from records last edited within 30 days of their release only, "
+       "the current one and its whole history", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea2_ez12_o63vs_pe(p, c):
+    ev = c.get("r2ea2_ev_ez12__prompt", lambda: _ez12_prompt(p))
+    return _carry(ev, _ev(p, c, "rel"), 63, False)
