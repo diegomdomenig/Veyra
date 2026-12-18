@@ -19,6 +19,8 @@ and the cover count 4 filings back (one year).
 
 from __future__ import annotations
 
+from datetime import date
+
 import numpy as np
 import polars as pl
 
@@ -1117,3 +1119,545 @@ def fs42_band10_big(p, c):
     s = _fs42_band(p, c, -0.10, 0.10)
     with np.errstate(invalid="ignore"):
         return np.where(_fs42_int(p, c) >= 0.01, s, np.nan).astype(np.float32)
+
+
+# --------------------------------------------------------------------------- FS77 cfo_reclass_up
+# FS77 ``cfo_reclass_up``: a prior-period operating cash flow that is higher in a later filing's
+# comparative column than when first reported, with net income for the same period unchanged,
+# marks a firm moving items into operating cash flow (Lee 2012, classification shifting).
+# Upward recasts are scored negative. Report: docs/alpha_research/reports/fu_structure/FS77.md.
+#
+# Vintages (``facts.parquet``, original 10-K/10-Q/10-KT/10-QT only): one value per filing and
+# period (the winning tag, lowest ``prio``). first(x, p) = the value in the earliest filing that
+# reported period p (same ``start`` and ``end``); the revision of p is counted once, at the first
+# later filing A whose value (same tag) differs. Every quantity of an event is read from filings
+# filed on or before A: the first report of p, first-reported total assets at p's end (or the
+# latest balance sheet before it, within 100 days), net income for p in A and as first
+# reported. An event is known at A's ``filed`` + 1 calendar day (``known``) or by the
+# acceptance rule (``known_acc``: the acceptance day if accepted before the 15:30 cutoff,
+# never before ``filed``). Period ends on or after their filing date are dropped.
+# Look-back (decision 12): an event counts at session t only if the first report of its period
+# was filed within 1,008 sessions (1,460 calendar days, conservatively 1,400) of t.
+
+_FS77_FORMS = ("10-K", "10-Q", "10-KT", "10-QT")
+_FS77_MASK = ((date(2016, 12, 16), date(2018, 12, 15)),)  # fiscal-year starts: ASU 2016-09/15/18
+_FS77_MASK16 = (date(2015, 12, 16), date(2018, 12, 15))  # also FY2016 (early adopters)
+_FS77_KMIN = 10  # fewest event names for a session to hold a book
+_FS77_CAPDAYS = 1400  # calendar days from the first report of p to the session (< 1,008 sessions)
+_FS77_FR: dict = {}
+
+
+def _fs77_vint(items: list[str], cut: date | None = None) -> pl.DataFrame:
+    """One row per (cik, item, start, end, accn): the winning tag's value in that filing."""
+    from veyra.sec.fundamentals import FACTS_PATH
+
+    lf = pl.scan_parquet(FACTS_PATH).filter(
+        pl.col("item").is_in(items) & pl.col("form").is_in(_FS77_FORMS)
+    )
+    if cut is not None:
+        lf = lf.filter(pl.col("filed") < cut)
+    f = (
+        lf.select("cik", "item", "prio", "tag", "start", "end", "val", "form", "accn", "filed")
+        .filter(pl.col("end") < pl.col("filed"))
+        .collect()
+    )
+    return f.sort("prio").unique(["cik", "item", "start", "end", "accn"], keep="first")
+
+
+def _fs77_frame(cut: date | None = None) -> pl.DataFrame:
+    """One row per revised (cik, period) of ``cfo``: the first later original filing A whose
+    value (same tag as the first report) differs from the first report. Columns: ``cik``,
+    ``start``, ``end``, ``days`` (period length), ``accn``, ``form`` (of A), ``filed`` (A),
+    ``f0`` (first report's filing date), ``v0`` (first-reported cfo), ``d`` (A's value - v0),
+    ``at0`` (first-reported assets at p's end, else the latest within 100 days before it,
+    filed by A), ``dni`` (net income for p in A - as first reported, same tag; null if
+    either is missing), ``fys`` (fiscal-year start of A: the start of A's latest-ending cfo
+    period), ``known`` (filed + 1 day) and ``known_acc`` (the acceptance rule)."""
+    from veyra.research.alphas.dx._ev_filing import FILINGS_PATH, known_expr
+
+    v = _fs77_vint(["cfo", "net_income", "assets"], cut)
+    key = ["cik", "start", "end"]
+
+    def firsts(it: str) -> pl.DataFrame:
+        x = v.filter(pl.col("item") == it).sort("filed", "accn")
+        return x.unique(key, keep="first", maintain_order=True)
+
+    cf = v.filter((pl.col("item") == "cfo") & pl.col("start").is_not_null())
+    c0 = (
+        firsts("cfo")
+        .filter(pl.col("start").is_not_null())
+        .select(
+            *key,
+            pl.col("val").alias("v0"),
+            pl.col("tag").alias("tag0"),
+            pl.col("filed").alias("f0"),
+        )
+    )
+    rv = (
+        cf.join(c0, on=key, how="inner")
+        .filter((pl.col("filed") > pl.col("f0")) & (pl.col("tag") == pl.col("tag0")))
+        .with_columns((pl.col("val") - pl.col("v0")).alias("d"))
+        .filter(pl.col("d").abs() > pl.max_horizontal(pl.lit(1.0), 1e-6 * pl.col("v0").abs()))
+        .sort("filed", "accn")
+        .unique(key, keep="first", maintain_order=True)
+        .select(*key, "accn", "form", "filed", "f0", "v0", "d")
+    )
+    # net income for p in A and as first reported (same tag)
+    ni = v.filter((pl.col("item") == "net_income") & pl.col("start").is_not_null())
+    n0 = firsts("net_income").select(
+        *key, pl.col("val").alias("n0"), pl.col("tag").alias("ntag0"), pl.col("filed").alias("nf0")
+    )
+    na = ni.select(*key, "accn", pl.col("val").alias("na"), pl.col("tag").alias("ntag"))
+    rv = (
+        rv.join(na, on=[*key, "accn"], how="left")
+        .join(n0, on=key, how="left")
+        .with_columns(
+            pl.when((pl.col("ntag") == pl.col("ntag0")) & (pl.col("nf0") <= pl.col("filed")))
+            .then(pl.col("na") - pl.col("n0"))
+            .alias("dni")
+        )
+    )
+    # first-reported total assets at p's end (or the latest balance sheet within 100 days
+    # before it), from a filing filed no later than A
+    at = (
+        firsts("assets")
+        .filter(pl.col("start").is_null() & (pl.col("val") > 0))
+        .select("cik", pl.col("end").alias("at_end"), pl.col("val").alias("at0"),
+                pl.col("filed").alias("at_f"))
+        .sort("at_end")
+    )  # fmt: skip
+    rv = (
+        rv.sort("end")
+        .join_asof(
+            at, left_on="end", right_on="at_end", by="cik", strategy="backward", tolerance="100d"
+        )  # fmt: skip
+        .with_columns(pl.when(pl.col("at_f") <= pl.col("filed")).then(pl.col("at0")).alias("at0"))
+    )
+    # fiscal-year start of A: the start of its latest-ending cfo period
+    fy = (
+        cf.sort("end", "start", descending=[True, False])
+        .unique("accn", keep="first")
+        .select("accn", pl.col("start").alias("fys"))
+    )
+    acc = (
+        pl.scan_parquet(FILINGS_PATH)
+        .select("accn", "accepted")
+        .collect()
+        .unique("accn", keep="first")
+    )
+    rv = (
+        rv.join(fy, on="accn", how="left")
+        .join(acc, on="accn", how="left")
+        .with_columns(
+            (pl.col("filed") + pl.duration(days=1)).alias("known"),
+            known_expr().alias("known_acc"),
+            (pl.col("end") - pl.col("start")).dt.total_days().alias("days"),
+        )
+    )
+    return rv.select(
+        "cik", "start", "end", "days", "accn", "form", "filed", "f0", "v0", "d", "at0", "dni",
+        "fys", "known", "known_acc",
+    ).sort("cik", "known", "end")  # fmt: skip
+
+
+def _fs77_fr() -> pl.DataFrame:
+    if "fr" not in _FS77_FR:
+        _FS77_FR["fr"] = _fs77_frame()
+    return _FS77_FR["fr"]
+
+
+def _fs77_events(
+    thr: float = 0.0025, rel: float = 0.02, nit: float | None = 0.0005, mask: str = "std",
+    up_w: float = 1.0, dn_w: float = 0.25, how: str = "size", per: str = "period",
+    av: str = "known", maxage: int = 1035, plen: str = "all",
+) -> pl.DataFrame:  # fmt: skip
+    """Events of the frame as (cik, known, v). rc = d / at0, rn = dni / at0. Upward event: rc >
+    ``thr`` and d > ``rel`` x |v0|; downward: the mirror image; both need |rn| < ``nit``
+    (``None``: no net-income condition). ``mask``: "std" drops filings whose fiscal year starts
+    in the ASU 2016-09/15/18 adoption years, "fy16" also FY2016, "none" keeps all. Value: -rc x
+    ``up_w`` up and +|rc| x ``dn_w`` down (``how`` "size"), or -``up_w`` / +``dn_w`` ("count").
+    ``per`` "filing" keeps one value per filing (the largest in size). ``maxage``: calendar
+    days from the first report of the period to the event's known date (the look-back cap
+    with the score's window). ``plen``: "all" periods, "ann" annual periods only (over 300
+    days), "int" interim periods only (10-Q quarters and year-to-date, up to 300 days)."""
+    fr = _fs77_fr()
+    rc = pl.col("d") / pl.col("at0")
+    rn = pl.col("dni") / pl.col("at0")
+    r = pl.col("d") / pl.col("v0").abs()
+    up = (rc > thr) & (r > rel)
+    dn = (rc < -thr) & (r < -rel)
+    ok = pl.col("at0").is_not_null()
+    if nit is not None:
+        ok = ok & (rn.abs() < nit).fill_null(False)
+    if mask != "none":
+        lo, hi = _FS77_MASK16 if mask == "fy16" else _FS77_MASK[0]
+        ok = ok & ~pl.col("fys").is_between(lo, hi).fill_null(False)
+    if plen != "all":
+        ok = ok & ((pl.col("days") > 300) if plen == "ann" else (pl.col("days") <= 300))
+    ok = ok & ((pl.col(av) - pl.col("f0")).dt.total_days() <= maxage)
+    if how == "size":
+        val = pl.when(up).then(-rc * up_w).when(dn).then(-rc * dn_w).otherwise(0.0)
+    else:
+        val = pl.when(up).then(-up_w).when(dn).then(dn_w).otherwise(0.0)
+    e = fr.filter(ok).with_columns(val.alias("v"), pl.col(av).alias("kn")).filter(pl.col("v") != 0)
+    if per == "filing":
+        e = (
+            e.with_columns(pl.col("v").abs().alias("_a"))
+            .sort("_a", descending=True)
+            .unique(["cik", "accn"], keep="first")
+        )
+    return e.select("cik", pl.col("kn").alias("known"), "v")
+
+
+def _fs77_key(kw: dict) -> str:
+    return "_".join(f"{k}{kw[k]}" for k in sorted(kw))
+
+
+def _fs77_ev(p, c: Ctx, **kw) -> np.ndarray:
+    """(T, N) sum of event values placed on the first session on or after their known date,
+    through the CIK history (0 elsewhere)."""
+
+    def f():
+        from veyra.research.alphas.dx import _ev_common as E
+
+        ev = E.with_security(_fs77_events(**kw), "cik")
+        r = E.rows(p, ev["known"].to_numpy())
+        cc = E.cols(p, ev["security_id"].to_list())
+        return E.scatter(p, r, cc, ev["v"].to_numpy())
+
+    return c.get(f"r2fs77_ev_{_fs77_key(kw)}", f, double=True)
+
+
+def _fs77_maxage(w: int) -> int:
+    """Calendar days allowed between a period's first report and the event, so that a score
+    summing events over ``w`` sessions reads nothing filed more than about 1,400 days (under
+    1,008 sessions) before the session."""
+    return _FS77_CAPDAYS - int(np.ceil(w * 1.46))
+
+
+def _fs77_sum(
+    p, c: Ctx, w: int = 252, clip: float = 0.05, kmin: int = _FS77_KMIN, **kw
+) -> np.ndarray:
+    """Sum of event values known in the last ``w`` sessions (rows t-w+1..t), clipped to
+    +-``clip``. Universe names without an event in the window: 0 where ``cfo_ttm`` is known,
+    NaN otherwise; sessions where fewer than ``kmin`` names (at least 1) have an event: NaN
+    for every name (a book of one or two event names is no signal)."""
+    from veyra.research.alphas.dx import _ev_common as E
+
+    kw.setdefault("maxage", _fs77_maxage(w))
+    e = _fs77_ev(p, c, **kw)
+    s = np.clip(E.box(e, w), -clip, clip)
+    on = s != 0
+    have = c.univ & (np.isfinite(c.fund("cfo_ttm")) | on)
+    out = np.where(have, s, np.nan)
+    out[(on & have).sum(axis=1) < max(kmin, 1)] = np.nan
+    return out.astype(np.float32)
+
+
+def _fs77(name: str, desc: str, **kw):
+    return alpha(f"r2_fs77_cfo_reclass_up{name}", FAMILY, "FS77", desc, horizon="3-12m", **kw)
+
+
+@_fs77("", "Sum over the last 252 sessions of comparative-column recasts of a prior period's "
+       "operating cash flow with net income unchanged (|dNI| < 0.05% of assets): -rc for "
+       "upward recasts (rc = (restated - first-reported cfo) / first-reported assets > 0.25% "
+       "and > 2% of |first cfo|), +0.25|rc| for downward ones; ASU 2016-09/15/18 adoption "
+       "years masked; clipped +-0.05; known at filed + 1; other names 0")  # fmt: skip
+def fs77_main(p, c):
+    return _fs77_sum(p, c)
+
+
+@_fs77("__w126", "As the main score, events of the last 126 sessions")
+def fs77_w126(p, c):
+    return _fs77_sum(p, c, w=126)
+
+
+@_fs77("__w504", "As the main score, events of the last 504 sessions (periods first reported "
+       "within 670 days of the recast, for the look-back cap)")  # fmt: skip
+def fs77_w504(p, c):
+    return _fs77_sum(p, c, w=504)
+
+
+@_fs77("__t10", "As the main score, event threshold 0.1% of assets")
+def fs77_t10(p, c):
+    return _fs77_sum(p, c, thr=0.001)
+
+
+@_fs77("__t50", "As the main score, event threshold 0.5% of assets")
+def fs77_t50(p, c):
+    return _fs77_sum(p, c, thr=0.005)
+
+
+@_fs77("__up", "Upward leg only: -rc for upward recasts, other names 0")
+def fs77_up(p, c):
+    return _fs77_sum(p, c, dn_w=0.0)
+
+
+@_fs77("__down", "Downward leg only: +|rc| for downward recasts (the mirror image), other "
+       "names 0")  # fmt: skip
+def fs77_down(p, c):
+    return _fs77_sum(p, c, up_w=0.0, dn_w=1.0)
+
+
+@_fs77("__cnt", "Count of events instead of size: -1 per upward, +0.25 per downward recast "
+       "in the last 252 sessions (clipped +-3)")  # fmt: skip
+def fs77_cnt(p, c):
+    return _fs77_sum(p, c, how="count", clip=3.0)
+
+
+@_fs77("__nomask", "As the main score without the adoption mask (shows the mechanical "
+       "2017-2018 recasts)")  # fmt: skip
+def fs77_nomask(p, c):
+    return _fs77_sum(p, c, mask="none")
+
+
+@_fs77("__mask16", "As the main score, the mask also covering fiscal years starting in 2016 "
+       "(early adopters of ASU 2016-09)")  # fmt: skip
+def fs77_mask16(p, c):
+    return _fs77_sum(p, c, mask="fy16")
+
+
+@_fs77("__filing", "One value per filing (the largest recast in size) instead of one per "
+       "period: a reclass recasts the prior-year YTD in each 10-Q and the prior years in "
+       "the 10-K, so the main score counts it up to 4-5 times")  # fmt: skip
+def fs77_filing(p, c):
+    return _fs77_sum(p, c, per="filing")
+
+
+@_fs77("__anyni", "As the main score without the net-income condition: every cash-flow recast, "
+       "restatements included")  # fmt: skip
+def fs77_anyni(p, c):
+    return _fs77_sum(p, c, nit=None)
+
+
+@_fs77("__acc", "As the main score, events known by the acceptance rule (accepted before "
+       "15:30: that day)")  # fmt: skip
+def fs77_acc(p, c):
+    return _fs77_sum(p, c, av="known_acc")
+
+
+@_fs77("__z", "The main score with a winsorised z transform", transform="z")
+def fs77_z(p, c):
+    return _fs77_sum(p, c)
+
+
+@_fs77("__ann", "As the main score, annual periods only (10-K prior years)")
+def fs77_ann(p, c):
+    return _fs77_sum(p, c, plen="ann")
+
+
+@_fs77("__ev63", "As the main score, events of the last 63 sessions (a fast reaction)")
+def fs77_ev63(p, c):
+    return _fs77_sum(p, c, w=63)
+
+
+def _fs77_ratio(c: Ctx, a: str, b: str = "assets") -> np.ndarray:
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x = c.fund(a) / np.where(c.fund(b) > 0, c.fund(b), np.nan)
+    return x.astype(np.float32)
+
+
+def _fs77_acc_ratio(c: Ctx) -> np.ndarray:
+    """(net_income_ttm - cfo_ttm) / assets: accruals."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x = (c.fund("net_income_ttm") - c.fund("cfo_ttm")) / np.where(
+            c.fund("assets") > 0, c.fund("assets"), np.nan
+        )
+    return x.astype(np.float32)
+
+
+def _fs77_on_half(p, c: Ctx, x: np.ndarray, high: bool) -> np.ndarray:
+    """The main score kept for event names where ``x`` is above (``high``) or below the
+    universe median of the session; other event names 0."""
+    s = _fs77_sum(p, c)
+    med = np.nanmedian(np.where(c.univ & np.isfinite(x), x, np.nan), axis=1, keepdims=True)
+    with np.errstate(invalid="ignore"):
+        keep = (x > med) if high else (x < med)
+    out = np.where((s != 0) & ~keep, np.float32(0.0), s)
+    out[(np.nan_to_num(out) != 0).sum(axis=1) < _FS77_KMIN] = np.nan
+    return out.astype(np.float32)
+
+
+@_fs77("__lev", "The main score only for event firms with liabilities / assets above the "
+       "session's universe median (other event names 0)")  # fmt: skip
+def fs77_lev(p, c):
+    return _fs77_on_half(p, c, _fs77_ratio(c, "liabilities"), True)
+
+
+@_fs77("__lowcfo", "The main score only for event firms with accruals (net_income_ttm - "
+       "cfo_ttm) / assets above the universe median: low CFO relative to net income")  # fmt: skip
+def fs77_lowcfo(p, c):
+    return _fs77_on_half(p, c, _fs77_acc_ratio(c), True)
+
+
+@_fs77("__ctrl_cfo", "Control: cfo_ttm / assets (clipped +-0.5), whole universe: the plain "
+       "operating-cash-flow level")  # fmt: skip
+def fs77_ctrl_cfo(p, c):
+    return np.clip(_fs77_ratio(c, "cfo_ttm"), -0.5, 0.5)
+
+
+@_fs77("__ctrl_acc", "Control: -(net_income_ttm - cfo_ttm) / assets (clipped +-0.5), whole "
+       "universe: low accruals long")  # fmt: skip
+def fs77_ctrl_acc(p, c):
+    return -np.clip(_fs77_acc_ratio(c), -0.5, 0.5)
+
+
+@_fs77("__res", "The main score residualised among event names on accruals and on cfo_ttm / "
+       "assets (each session; other names 0)")  # fmt: skip
+def fs77_res(p, c):
+    from veyra.research.alphas.dx import _ev_common as E
+
+    s = _fs77_sum(p, c).astype(np.float64)
+    m = np.isfinite(s)
+    for x in (_fs77_acc_ratio(c), _fs77_ratio(c, "cfo_ttm")):
+        x = np.clip(x, -0.5, 0.5).astype(np.float64)
+        s = E.resid_events(s, np.where(np.isfinite(x), x, 0.0), m)
+    s[~(np.nan_to_num(s) != 0).any(axis=1)] = np.nan
+    return s.astype(np.float32)
+
+
+# FS77 second round, after the first results and an event study (scratch ``event2.py``):
+# (1) the first main had sessions with only 1-3 live event names (the 2018-19 edge of the
+# adoption mask), where one name took 30% of the book: a session now needs 10 event names
+# (``__nofloor`` keeps the catalogue's formula without the floor). (2) Upward recasts first
+# shown in a 10-Q (prior-year quarter or year to date) drift down (-8% market-adjusted over
+# 252 sessions, t -3.2); upward recasts of prior years in a 10-K drift up (+6%, t +2.8), so
+# the two cancel in the main. Interim-period recasts are tested on their own.
+
+
+@_fs77("__nofloor", "The catalogue formula as first run: the main score without the 10-name "
+       "floor (any session with one event name holds a book)")  # fmt: skip
+def fs77_nofloor(p, c):
+    return _fs77_sum(p, c, kmin=1)
+
+
+@_fs77("__q", "As the main score, interim periods only: recasts of a prior-year quarter or "
+       "year to date first shown in a 10-Q")  # fmt: skip
+def fs77_q(p, c):
+    return _fs77_sum(p, c, plen="int")
+
+
+@_fs77("__q_up", "Interim periods, upward leg only (-rc), other names 0")
+def fs77_q_up(p, c):
+    return _fs77_sum(p, c, plen="int", dn_w=0.0)
+
+
+@_fs77("__q_cnt", "Interim periods, counts: -1 per upward, +0.25 per downward recast "
+       "(clipped +-3)")  # fmt: skip
+def fs77_q_cnt(p, c):
+    return _fs77_sum(p, c, plen="int", how="count", clip=3.0)
+
+
+@_fs77("__q_sym", "Interim periods, both legs at full weight: -rc for every recast (the "
+       "downward leg at 1 instead of 0.25)")  # fmt: skip
+def fs77_q_sym(p, c):
+    return _fs77_sum(p, c, plen="int", dn_w=1.0)
+
+
+@_fs77("__q_w378", "Interim periods, events of the last 378 sessions")
+def fs77_q_w378(p, c):
+    return _fs77_sum(p, c, plen="int", w=378)
+
+
+@_fs77("__q_w126", "Interim periods, events of the last 126 sessions")
+def fs77_q_w126(p, c):
+    return _fs77_sum(p, c, plen="int", w=126)
+
+
+@_fs77("__q_t10", "Interim periods, threshold 0.1% of assets")
+def fs77_q_t10(p, c):
+    return _fs77_sum(p, c, plen="int", thr=0.001)
+
+
+@_fs77("__q_t50", "Interim periods, threshold 0.5% of assets")
+def fs77_q_t50(p, c):
+    return _fs77_sum(p, c, plen="int", thr=0.005)
+
+
+@_fs77("__q_vs", "Interim periods, sized by inverse volatility", scale="vol")
+def fs77_q_vs(p, c):
+    return _fs77_sum(p, c, plen="int")
+
+
+@_fs77("__q_res", "Interim periods, residualised among event names on accruals and on "
+       "cfo_ttm / assets (other names 0)")  # fmt: skip
+def fs77_q_res(p, c):
+    from veyra.research.alphas.dx import _ev_common as E
+
+    s = _fs77_sum(p, c, plen="int").astype(np.float64)
+    m = np.isfinite(s)
+    for x in (_fs77_acc_ratio(c), _fs77_ratio(c, "cfo_ttm")):
+        x = np.clip(x, -0.5, 0.5).astype(np.float64)
+        s = E.resid_events(s, np.where(np.isfinite(x), x, 0.0), m)
+    s[~(np.nan_to_num(s) != 0).any(axis=1)] = np.nan
+    return s.astype(np.float32)
+
+
+@_fs77("__ann_up", "Annual periods (10-K prior years), upward leg only, catalogue sign (-rc): "
+       "the event study says these drift up, so expect a negative Sharpe")  # fmt: skip
+def fs77_ann_up(p, c):
+    return _fs77_sum(p, c, plen="ann", dn_w=0.0)
+
+
+# FS77 third round: the interim upward leg (__q_up) is the strongest reading. Its plateau over
+# window and threshold, whether the net-income condition and the mask matter for it, its
+# binary form, and the same leg with the plain CFO level and accruals removed.
+
+
+def _fs77_qup(p, c: Ctx, **kw) -> np.ndarray:
+    return _fs77_sum(p, c, plen="int", dn_w=0.0, **kw)
+
+
+@_fs77("__q_up_w126", "Interim upward leg, events of the last 126 sessions")
+def fs77_q_up_w126(p, c):
+    return _fs77_qup(p, c, w=126)
+
+
+@_fs77("__q_up_w378", "Interim upward leg, events of the last 378 sessions")
+def fs77_q_up_w378(p, c):
+    return _fs77_qup(p, c, w=378)
+
+
+@_fs77("__q_up_t10", "Interim upward leg, threshold 0.1% of assets")
+def fs77_q_up_t10(p, c):
+    return _fs77_qup(p, c, thr=0.001)
+
+
+@_fs77("__q_up_t50", "Interim upward leg, threshold 0.5% of assets")
+def fs77_q_up_t50(p, c):
+    return _fs77_qup(p, c, thr=0.005)
+
+
+@_fs77("__q_up_anyni", "Interim upward leg without the net-income condition")
+def fs77_q_up_anyni(p, c):
+    return _fs77_qup(p, c, nit=None)
+
+
+@_fs77("__q_up_nomask", "Interim upward leg without the adoption mask")
+def fs77_q_up_nomask(p, c):
+    return _fs77_qup(p, c, mask="none")
+
+
+@_fs77("__q_up_cnt", "Interim upward leg, binary: -1 per upward recast in the window (clipped "
+       "at -3)")  # fmt: skip
+def fs77_q_up_cnt(p, c):
+    return _fs77_qup(p, c, how="count", clip=3.0)
+
+
+@_fs77("__q_up_res", "Interim upward leg residualised among event names on accruals and on "
+       "cfo_ttm / assets (other names 0)")  # fmt: skip
+def fs77_q_up_res(p, c):
+    from veyra.research.alphas.dx import _ev_common as E
+
+    s = _fs77_qup(p, c).astype(np.float64)
+    m = np.isfinite(s)
+    for x in (_fs77_acc_ratio(c), _fs77_ratio(c, "cfo_ttm")):
+        x = np.clip(x, -0.5, 0.5).astype(np.float64)
+        s = E.resid_events(s, np.where(np.isfinite(x), x, 0.0), m)
+    s[(np.nan_to_num(s) != 0).sum(axis=1) < _FS77_KMIN] = np.nan
+    return s.astype(np.float32)
+
+
+@_fs77("__q_up_acc", "Interim upward leg, events known by the acceptance rule")
+def fs77_q_up_acc(p, c):
+    return _fs77_qup(p, c, av="known_acc")
