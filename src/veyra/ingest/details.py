@@ -16,8 +16,9 @@ telecom, in 2013 and 6798, REIT, from 2015). Two request sets:
 
 Layout: ``data/raw/ticker_details/monthly/YYYY-MM-DD.parquet`` (a file per month-end; it
 exists = done), ``monthly/YYYY-MM-DD.cN.parquet`` (candidate top-ups, added beside it; done =
-the (ticker, date) is in any file) and ``data/raw/ticker_details/listings.parquet``
-(incremental). A ticker Massive does not know on that date is stored with ``found = false``.
+the (ticker, date) is in any file; ``scan_monthly`` keeps one row per pair) and
+``data/raw/ticker_details/listings.parquet`` (incremental). A ticker Massive does not know on
+that date is stored with ``found = false``.
 """
 
 from __future__ import annotations
@@ -253,12 +254,29 @@ def _typed(df: pl.DataFrame | pl.LazyFrame):
     return df.with_columns(pl.col("list_date").str.to_date(strict=False))
 
 
+def _source_rank() -> pl.Expr:
+    """0 for a month-end file (``YYYY-MM-DD.parquet``), N for top-up ``YYYY-MM-DD.cN``."""
+    return (
+        pl.col("_file")
+        .str.extract(r"\.c(\d+)\.parquet$", 1)
+        .cast(pl.Int64, strict=False)
+        .fill_null(0)
+    )
+
+
 def scan_monthly() -> pl.LazyFrame:
     """Month-end details of liquid tickers and universe candidates: (ticker, date, sic_code,
-    name, ...), one row per (ticker, date) (a forced monthly re-fetch could repeat a pair that
-    a top-up file holds)."""
-    return _typed(pl.scan_parquet(MONTHLY_DIR / "*.parquet")).unique(
-        ["ticker", "date"], keep="first"
+    name, ...), one row per (ticker, date). A pair is in two files only when a forced monthly
+    re-fetch repeats one a top-up file holds; the row kept does not depend on file order: a
+    found record over a not-found one, then the month-end file (the latest fetch: a top-up
+    only asks for pairs no file has, so a month-end file holding the pair was written after
+    it), then the earliest top-up."""
+    return (
+        _typed(pl.scan_parquet(MONTHLY_DIR / "*.parquet", include_file_paths="_file"))
+        .with_columns(_source_rank().alias("_src"))
+        .sort("ticker", "date", pl.col("found").not_(), "_src", nulls_last=True)
+        .unique(["ticker", "date"], keep="first", maintain_order=True)
+        .drop("_file", "_src")
     )
 
 

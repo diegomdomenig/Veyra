@@ -412,20 +412,38 @@ def add_delisting_returns(
 def _session_vwap(ids: list[str], first: date, last: date, end: date | None) -> pl.LazyFrame:
     """Regular-session VWAP (09:30 to the close, closing auction included, price-eligible
     trades only) from the tick-trade summary. The daily bar's ``vwap`` also weights after-hours
-    trades, which are not known at the close: the panel uses it only where this has no row."""
+    trades, which are not known at the close: the panel uses it only where this has no row.
+    A row counts only under the ticker of the security's clean bar that day: features keyed
+    to a security id from before an identity re-cut hold another company's trades (the old
+    IR@2004-01-02 features held Ingersoll Rand's IR in 2022, that line's bars being TT)."""
     from veyra.intraday import trades as tr
 
     # ``tr.scan()`` includes the holdout parts only when the holdout is open; the sealed
-    # parts (``tr.scan_holdout``) are never read here
+    # parts (``tr.scan_holdout``) are never read here, nor sealed bars (``scan_research``)
     check_end(end)
+    # matched on a 64-bit hash of (security, session, ticker): a few hundred MB less than
+    # the strings over a full panel
+    key = pl.struct(
+        pl.col("security_id").cast(pl.String),
+        pl.col("session_date").cast(pl.Date),
+        pl.col("ticker").cast(pl.String),
+    ).hash(seed=0)
+    bar_keys = (
+        prices.scan_research()
+        .filter(pl.col("security_id").is_in(ids) & pl.col("date").is_between(first, last))
+        .select("security_id", pl.col("date").alias("session_date"), "ticker")
+        .select(key.alias("_k"))
+    )
     return (
         tr.scan()
-        .select("security_id", "session_date", "vwap")
+        .select("security_id", "session_date", "ticker", "vwap")
         .filter(
             pl.col("security_id").is_in(ids)
             & pl.col("session_date").is_between(first, last)
             & (pl.col("vwap") > 0)
         )
+        .with_columns(key.alias("_k"))
+        .join(bar_keys, on="_k", how="semi")
         .select(
             "security_id", pl.col("session_date").alias("date"), pl.col("vwap").alias("_rth_vwap")
         )
@@ -444,10 +462,12 @@ CACHE_VERSION = 9  # bump when the panel's content changes
 def input_stamp(end: date | None = DEV_END, size: int = universe.SIZE, ticks: bool = True) -> str:
     """Short hash of the panel's inputs, so rebuilding one of them names a new cache file: the
     clean bars (path, size and modification time of every part through ``end``'s year), the
-    tick-trade summary the session VWAP comes from (its manifest rows through ``end``: session,
-    spec, status, fetch time), the universe file and the delisting table. Missing inputs hash
-    as missing. ``ticks=False`` leaves the tick-trade manifest out (the file-name stamp, see
-    ``cache_path``)."""
+    tick-trade summary parts the session VWAP reads (path, size and modification time of the
+    monthly files of the years ``trades.scan`` opens, through ``end``'s year: a re-keyed or
+    rebuilt part changes the stamp), the universe file and the delisting table, and the
+    tick-trade manifest (its rows through ``end``: session, spec, status, fetch time). Missing
+    inputs hash as missing. ``ticks=False`` leaves the manifest out (the file-name stamp, see
+    ``cache_path``), not the parts."""
     h = hashlib.blake2b(digest_size=4)
     last = (end or config.HOLDOUT_END).year
 
@@ -462,6 +482,12 @@ def input_stamp(end: date | None = DEV_END, size: int = universe.SIZE, ticks: bo
         if p.parent.name.isdigit() and int(p.parent.name) <= last:
             stat(p)
     from veyra.intraday import trades as tr
+
+    # the parts ``_session_vwap`` reads: ``tr.scan`` opens research years only while sealed
+    stop = config.HOLDOUT_END.year + 1 if config.HOLDOUT_OPEN else tr.HOLDOUT_START_YEAR
+    for y in range(2004, min(stop, last + 1)):
+        for p in sorted(tr.parts_dir(y, tr.OUT_DIR).glob("*.parquet")):
+            stat(p)
 
     man = tr.read_manifest() if ticks else pl.DataFrame()
     if man.height:

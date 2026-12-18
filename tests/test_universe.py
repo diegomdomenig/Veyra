@@ -268,6 +268,7 @@ def test_adr_names():
         "HANSON PLC (HOLDING COMPANY) EA REPTG 5 ORD SHS",
         "Opera Limited American Depositary Shares",
         "Puyi Inc. American Depository Shares",
+        "EMPRESA NACIONAL CHILE(RP30SHS",
     ]:
         assert hit(n), n
     for n in [
@@ -278,6 +279,7 @@ def test_adr_names():
         "Fifth Third Bancorp Depositary Sh Repstg 1/250th Int Perp Co",
         "B&G FOODS INC ENHANCED INCOME SEC REPSTG 1 CL A & 1",
         "RPM International Inc.",
+        "ACME CORP (RP SHS)",
     ]:
         assert not hit(n), n
 
