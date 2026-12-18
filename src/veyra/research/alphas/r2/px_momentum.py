@@ -1833,3 +1833,278 @@ def _pm42_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict 
 
 for _v in _PM42_VARIANTS:
     _pm42_register(*_v)
+
+
+# =========================================================================== PM59
+# PM59 ``seasonality_resid``: the firm-specific part of annual return seasonality (Heston &
+# Sadka 2008; Keloharju, Linnainmaa & Nyberg 2016). A stock's own recurring annual pattern
+# (fiscal calendar, earnings month, product cycle, recurring flows) shows as a residual return
+# in the same 21-session window of past years. Report:
+# docs/alpha_research/reports/px_momentum/PM59.md.
+#
+# Timing: the score of row t is traded at the close of t and earns rows t+1 ... t+21, so the
+# same window k years ago (252-session steps, as the old ``seasonality``) is rows
+# t+1-252k ... t+21-252k: the 21-row block sum ending at row t+21-252k, i.e. the block sum
+# delayed 252k - 21 rows. The nearest (k = 1) ends at t - 231. Nothing of day t is read.
+#
+# Look-back cap (decision 12: no input more than 1,008 rows before t):
+# - k = 4 starts at row t - 1007: the raw and industry-relative returns fit, k = 5 would not;
+# - the catalogue residual ``e`` (PM10's ``_resid``) removes beta[s-1], the 252-session beta
+#   over rows s-252 ... s-1, so e over a window starting at row s reads s-252. Year 3 starts
+#   at t-755 and reads back to t-1007; year 4 would read t-1259. With ``e`` only years 1-3
+#   are buildable;
+# - years 1-4 use ``enow``: the industry-relative return minus the stock's *current* beta
+#   (through t-1) in excess of its industry's mean beta, times the market's window return,
+#   sum_window e ~ sum_window rel - (beta_t - ind(beta_t)) * sum_window mkt. Same residual
+#   up to the beta's timing, and within the cap.
+# - the catalogue's years 1-10, its variant (d) (years 1-5 against years 6-15) and its
+#   minimum of 3 years do not fit; the minimum here is 2 years (as ``seasonality_4y``).
+# Block sums are summed directly (``_pm42_bsum``), not by cumulative-sum differences.
+
+_PM59_ID = "PM59"
+_PM59 = "r2_pm59_seasonality_resid"
+_PM59_CAP = 1007  # oldest row a window may start at, t - 1007 (the 1,008-row cap with e at t)
+
+
+def _pm59_series(p, c: Ctx, base: str) -> np.ndarray:
+    """Daily series (rows s, data of s) whose window sums are compared across years."""
+    if base == "e":
+        return _resid(p, c, "all")
+    if base in ("rel", "raw"):
+        return _pm1_series(p, c, base)
+    if base == "ind":  # industry mean log return (the industry seasonality)
+        return c.group_mean(_leg_lr(p, c, "all"), "r2pm1_ind_all")
+    if base == "mkt":  # (T, 1) equal-weighted member log return
+        return _leg_mkt(p, c, "all")[:, None].astype(np.float32)
+    raise ValueError(base)
+
+
+def _pm59_block(p, c: Ctx, base: str, n: int) -> np.ndarray:
+    """Row s: sum of the series over rows s - n + 1 ... s (80% finite), summed directly."""
+    mp = max(1, int(round(0.8 * n)))
+    return c.get(f"r2pm59_B_{base}_{n}", lambda: _pm42_bsum(_pm59_series(p, c, base), n, mp))
+
+
+def _pm59_dbeta(p, c: Ctx) -> np.ndarray:
+    """Row t: beta (252 sessions through t - 1) minus its industry mean (0 where no mean)."""
+
+    def f():
+        b = np.nan_to_num(ops.delay(c.beta, 1), nan=1.0)
+        ib = c.group_mean(b)
+        return b - np.where(np.isfinite(ib), ib, 0.0)
+
+    return c.get("r2pm59_dbeta", f)
+
+
+def _pm59_cal_rows(p, k: int, n: int) -> np.ndarray:
+    """(T,) row of the block sum for year k by calendar date: the window starts at the first
+    session after the same calendar date k years before t (the analogue of t + 1), and ends
+    n - 1 rows later (moved up to t - 1007 if it would start before the cap); -1 where it
+    would end after t - 1 or the date is before the panel."""
+    days = p.dates.astype("datetime64[D]")
+    back = []
+    for d in days.tolist():
+        try:
+            back.append(d.replace(year=d.year - k))
+        except ValueError:  # 29 February
+            back.append(d.replace(year=d.year - k, day=28))
+    back = np.array(back, dtype="datetime64[D]")
+    start = np.searchsorted(days, back, side="right")
+    t = np.arange(p.T)
+    start = np.maximum(start, t - _PM59_CAP)
+    end = start + n - 1
+    return np.where((end <= t - 1) & (back >= days[0]), end, -1)
+
+
+def _pm59_w(p, c: Ctx, base: str, k: int, n: int = 21, align: str = "252") -> np.ndarray:
+    """Row t: the base's sum over the same n-session window k years before t."""
+    if base == "enow":  # industry-relative return minus current excess beta x market
+        rel, m = _pm59_w(p, c, "rel", k, n, align), _pm59_w(p, c, "mkt", k, n, align)
+        return rel - _pm59_dbeta(p, c) * m
+    if base == "fac":  # raw minus residual: the market, beta and industry part
+        return _pm59_w(p, c, "raw", k, n, align) - _pm59_w(p, c, "enow", k, n, align)
+    B = _pm59_block(p, c, base, n)
+    if align == "252":
+        lag = 252 * k - n
+        if base == "e" and 252 * k + 252 > _PM59_CAP + 1:
+            raise ValueError(f"e over year {k} reads past the 1,008-row cap")
+        if 252 * k - 1 > _PM59_CAP:
+            raise ValueError(f"year {k} reads past the 1,008-row cap")
+        return ops.delay(B, lag)
+    if base == "e":
+        raise ValueError("calendar alignment is built on enow, rel, raw or ind only")
+    rows = _pm59_cal_rows(p, k, n)
+    out = B[np.clip(rows, 0, None)]
+    out[rows < 0] = np.nan
+    return out
+
+
+def _pm59_sig(p, c: Ctx, base: str) -> np.ndarray:
+    """Row t: sd of the daily series over the 252 sessions through t - 1 (``sig_e`` for the
+    residual forms)."""
+    src = {"e": "e", "enow": "e", "rel": "rel", "raw": "raw", "fac": "raw", "ind": "ind"}[base]
+    return c.get(
+        f"r2pm59_sig_{src}",
+        lambda: ops.delay(ops.ts_std(_pm59_series(p, c, src), 252, 120), 1),
+    )
+
+
+def seasonality_resid(p, c: Ctx, base: str = "e", years: tuple = (1, 2, 3), form: str = "mean",
+                      minyr: int = 2, scale: str = "sig", n: int = 21,
+                      align: str = "252") -> np.ndarray:  # fmt: skip
+    """The PM59 score at row t from the window sums W_k of the years given:
+    "mean": mean W_k over the years available (at least ``minyr``) / (sig * sqrt(n));
+    "hit": share of the available years with W_k > 0, minus 0.5;
+    "t": mean / sd of W_k across years * sqrt(number of years) (at least 3);
+    "rank": mean over the available years of the cross-sectional rank of W_k / sig;
+    "tanh": mean of tanh(W_k / (sig * sqrt(n))), a squashed magnitude;
+    "hitrk": "hit" with ties broken by 0.3 x "rank" (stays inside the hit rate's steps)."""
+    W = [_pm59_w(p, c, base, k, n, align) for k in years]
+    ok = [np.isfinite(w) for w in W]
+    cnt = sum(o.astype(np.float32) for o in ok)
+    tot = sum(np.where(o, w, np.float32(0.0)) for o, w in zip(ok, W, strict=True))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = tot / cnt
+        if form == "mean":
+            s = mean
+            if scale == "sig":
+                s = s / (_pm59_sig(p, c, base) * np.float32(np.sqrt(n)))
+        elif form == "hit":
+            pos = sum((o & (w > 0)).astype(np.float32) for o, w in zip(ok, W, strict=True))
+            s = pos / cnt - np.float32(0.5)
+        elif form == "t":
+            ss = sum(
+                np.where(o, (w - mean) ** 2, np.float32(0.0)) for o, w in zip(ok, W, strict=True)
+            )
+            sd = np.sqrt(ss / (cnt - 1))
+            s = np.where(sd > 0, mean / sd * np.sqrt(cnt), np.nan)
+            minyr = max(minyr, 3)
+        elif form in ("rank", "hitrk"):
+            sig = _pm59_sig(p, c, base)
+            s = sum(
+                np.where(o, c.rank(w / sig), np.float32(0.0)) for o, w in zip(ok, W, strict=True)
+            )
+            s = s / cnt
+            if form == "hitrk":
+                pos = sum((o & (w > 0)).astype(np.float32) for o, w in zip(ok, W, strict=True))
+                s = pos / cnt - np.float32(0.5) + np.float32(0.3) * s
+        elif form == "tanh":
+            z = _pm59_sig(p, c, base) * np.float32(np.sqrt(n))
+            s = sum(
+                np.where(o, np.tanh(w / z), np.float32(0.0)) for o, w in zip(ok, W, strict=True)
+            )
+            s = s / cnt
+        else:
+            raise ValueError(form)
+    return np.where((cnt >= minyr) & np.isfinite(s), s, np.nan).astype(np.float32)
+
+
+def _pm59_ctrl(p, c: Ctx, which: str) -> np.ndarray:
+    if which == "mom":  # plain 12-1 momentum: log return over t-252 ... t-22
+        return _pm33_mom(p, c)
+    if which == "rev21":  # 1-month reversal: minus the log return over t-21 ... t-1
+        return -_pm1_window(c.lr, 21, 0, "sum")
+    if which == "raw":  # the old seasonality shape on the capped years: mean raw W_k, 1-4
+        return seasonality_resid(p, c, base="raw", years=(1, 2, 3, 4), scale="none")
+    if which == "raw24":  # the same over years 2-4: the old shape as ``seasonality_4y`` has it
+        return seasonality_resid(p, c, base="raw", years=(2, 3, 4), scale="none")
+    raise ValueError(which)
+
+
+def seasonality_resid_x(p, c: Ctx, ctrl: tuple = ("raw",), **kw) -> np.ndarray:
+    """The score with the controls regressed out across the universe each day."""
+    return _pm6_xs(p, c, seasonality_resid(p, c, **kw), [_pm59_ctrl(p, c, k) for k in ctrl])
+
+
+def seasonality_resid_gated(p, c: Ctx, cond: str, **kw) -> np.ndarray:
+    return ops.gate(seasonality_resid(p, c, **kw), _pm1_mask(p, c, cond))
+
+
+_Y14 = {"base": "enow", "years": (1, 2, 3, 4)}
+# (suffix, description, keyword arguments, transform[, decorator options])
+# batch 1, planned before any result
+_PM59_VARIANTS: list[tuple] = [
+    ("", "Mean residual (own beta, industry) return of the coming 21-session window in years 1-3 ago (at least 2), over sig_e sqrt(21) (catalogue main, capped)", {}, "z"),
+    ("__y1to4", "Main over years 1-4 with the residual on the current beta (enow): the whole capped history", _Y14, "z"),
+    ("__rel", "Industry-relative return (no beta) over years 1-4, over its sd sqrt(21)", {"base": "rel", "years": (1, 2, 3, 4)}, "z"),
+    ("__hit", "Hit rate: share of years 1-4 with a positive enow window return, minus 0.5 (variant b)", {**_Y14, "form": "hit"}, "z"),
+    ("__tstat", "Mean / sd of the enow window return across years 1-4 times sqrt(years), at least 3 (variant c)", {**_Y14, "form": "t"}, "z"),
+    ("__y1to2", "enow over years 1-2 only (recent half; variant d capped)", {"base": "enow", "years": (1, 2)}, "z"),
+    ("__y3to4", "enow over years 3-4 only (distant half; variant d capped)", {"base": "enow", "years": (3, 4)}, "z"),
+    ("__y2to4", "enow over years 2-4: no year 1 (which sits inside the 12-1 momentum window)", {"base": "enow", "years": (2, 3, 4)}, "z"),
+    ("__cal", "y1to4 aligned by calendar date (the window starts after the same date k years ago; variant e)", {**_Y14, "align": "cal"}, "z"),
+    ("__fac", "Raw minus residual over years 1-4: the market, beta and industry part (variant f)", {"base": "fac", "years": (1, 2, 3, 4)}, "z"),
+    ("__unscaled", "y1to4 without the volatility scaling", {**_Y14, "scale": "none"}, "z"),
+    ("__ctrl_raw", "Control: old seasonality shape on the capped years, mean raw 21-session window return of years 1-4", {"ctrl": "raw"}, "rank"),
+    ("__ctrl_ind", "Control: industry seasonality, mean industry 21-session window return of years 1-4", {"base": "ind", "years": (1, 2, 3, 4), "scale": "none"}, "rank", {"neutral": "market+style"}),
+    ("__ctrl_mom", "Control: plain 12-1 momentum, log return over t-252..t-22", {"ctrl": "mom"}, "rank"),
+    ("__ctrl_rev21", "Control: 1-month reversal, minus the log return over t-21..t-1", {"ctrl": "rev21"}, "rank"),
+]  # fmt: skip
+
+# after batch 1 (h0 gross, styled): year 1 hurts (y1to2 0.09, y2to4 0.43, y3to4 0.44); the
+# robust forms beat the mean (hit 0.54, t-stat 0.38, mean 0.20); calendar alignment helps
+# (0.34 vs 0.20); the volatility scaling matters (unscaled -0.04); the raw-minus-residual part
+# is negative (-0.10); every form earns 2012-18 and loses 2019-21; the hit rate's P&L sits in
+# the less liquid third. So: the lag profile year by year, the robust forms without year 1 and
+# by calendar date, a rank average, the catalogue residual's hit rate, and the size halves
+_PM59_VARIANTS += [
+    ("__y1", "enow over year 1 only (lag profile)", {"base": "enow", "years": (1,), "minyr": 1}, "z"),
+    ("__y2", "enow over year 2 only (lag profile)", {"base": "enow", "years": (2,), "minyr": 1}, "z"),
+    ("__y3", "enow over year 3 only (lag profile)", {"base": "enow", "years": (3,), "minyr": 1}, "z"),
+    ("__y4", "enow over year 4 only (lag profile)", {"base": "enow", "years": (4,), "minyr": 1}, "z"),
+    ("__hit_cal", "Hit rate over years 1-4, windows aligned by calendar date", {**_Y14, "form": "hit", "align": "cal"}, "z"),
+    ("__hit_y2to4", "Hit rate over years 2-4 (enow)", {"base": "enow", "years": (2, 3, 4), "form": "hit"}, "z"),
+    ("__hit_y2to4_cal", "Hit rate over years 2-4, calendar-date windows", {"base": "enow", "years": (2, 3, 4), "form": "hit", "align": "cal"}, "z"),
+    ("__y2to4_cal", "Mean enow over years 2-4, calendar-date windows", {"base": "enow", "years": (2, 3, 4), "align": "cal"}, "z"),
+    ("__rkavg", "Mean over years 1-4 of the cross-sectional rank of W_k / sig (bounded magnitude)", {**_Y14, "form": "rank"}, "z"),
+    ("__rkavg_y2to4", "Rank average over years 2-4", {"base": "enow", "years": (2, 3, 4), "form": "rank"}, "z"),
+    ("__e_hit", "Hit rate of the catalogue residual e over years 1-3 (at least 2)", {"form": "hit"}, "z"),
+    ("__e_y2to3", "Mean catalogue residual e over years 2-3 (both), over sig_e sqrt(21)", {"years": (2, 3)}, "z"),
+    ("__hit_small", "Hit rate over years 1-4, less liquid half only", {**_Y14, "form": "hit", "cond": "small"}, "z", {"gated": True}),
+    ("__hit_large", "Hit rate over years 1-4, more liquid half only", {**_Y14, "form": "hit", "cond": "large"}, "z", {"gated": True}),
+]  # fmt: skip
+
+# after batch 2: the lag profile is year 1 -0.18, year 2 0.45, year 3 0.41, year 4 0.22 (h0);
+# year 1 carries momentum (beta 0.27) and loses after it. Without year 1 the hit rate earns
+# 0.76 (residual 0.72), the rank average 0.65, the mean 0.43 (0.52 by calendar date); the
+# catalogue residual e over years 2-3 earns 0.56. The hit rate's edge is mostly in the less
+# liquid half (0.46 vs 0.30). So, around the hit rate over years 2-4: its controls in the same
+# form (raw and industry-relative returns), the minimum-years rule, the window length, a
+# squashed magnitude and a magnitude tie-break, the size halves, years 2-3 for both residuals
+_Y24 = {"base": "enow", "years": (2, 3, 4)}
+_H24 = {**_Y24, "form": "hit"}
+_PM59_VARIANTS += [
+    ("__y2to3", "Mean enow over years 2-3 (both), over sig_e sqrt(21)", {"base": "enow", "years": (2, 3)}, "z"),
+    ("__e_hit_y2to3", "Hit rate of the catalogue residual e over years 2-3 (both)", {"years": (2, 3), "form": "hit"}, "z"),
+    ("__hit_y2to4_all3", "Hit rate over years 2-4, all three years required", {**_H24, "minyr": 3}, "z"),
+    ("__hit_y2to4_n10", "Hit rate over years 2-4 on the coming 10-session window", {**_H24, "n": 10}, "z"),
+    ("__hit_y2to4_n42", "Hit rate over years 2-4 on the coming 42-session window", {**_H24, "n": 42}, "z"),
+    ("__tanh_y2to4", "Mean of tanh(W_k / (sig_e sqrt(21))) over years 2-4: squashed magnitude", {**_Y24, "form": "tanh"}, "z"),
+    ("__hitrk_y2to4", "Hit rate over years 2-4, ties broken by the rank average", {**_Y24, "form": "hitrk"}, "z"),
+    ("__hit_y2to4_small", "Hit rate over years 2-4, less liquid half only", {**_H24, "cond": "small"}, "z", {"gated": True}),
+    ("__hit_y2to4_large", "Hit rate over years 2-4, more liquid half only", {**_H24, "cond": "large"}, "z", {"gated": True}),
+    ("__hit_rel_y2to4", "Hit rate over years 2-4 of the industry-relative return (no beta)", {**_H24, "base": "rel"}, "z"),
+    ("__ctrl_raw_hit_y2to4", "Control: hit rate over years 2-4 of the raw return (same form, no residual)", {**_H24, "base": "raw"}, "z"),
+    ("__ctrl_raw_y2to4", "Control: old seasonality shape over years 2-4 (as seasonality_4y): mean raw window return", {"ctrl": "raw24"}, "rank"),
+]  # fmt: skip
+
+
+def _pm59_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict | None = None):
+    kw = dict(kw)
+    fn = seasonality_resid
+    if isinstance(kw.get("ctrl"), str):
+        which = kw.pop("ctrl")
+        fn, kw = (lambda p, c, which=which: _pm59_ctrl(p, c, which)), {}
+    elif "ctrl" in kw:
+        fn = seasonality_resid_x
+    elif "cond" in kw:
+        fn = seasonality_resid_gated
+
+    @alpha(_PM59 + suffix, "PM", _PM59_ID, desc, horizon="1m", transform=transform,
+           **(opts or {}))  # fmt: skip
+    def _fn(p, c, kw=kw, fn=fn):
+        return fn(p, c, **kw)
+
+
+for _v in _PM59_VARIANTS:
+    _pm59_register(*_v)
