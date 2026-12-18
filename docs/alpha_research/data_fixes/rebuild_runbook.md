@@ -232,3 +232,36 @@ Run in this order after the code-review fixes (main 9802465 onwards); every chec
   - The research-round tables were never rebuilt.
 
   All of these are redone in the run of 2026-12-18.
+
+## Run of 2026-12-17 evening (second review)
+
+After the second code review's fixes (main 87a038b onwards). Scripts are in the session scratchpad (`rb2/`).
+
+- Identity: 36,278 securities, 5,750 links (145 fewer: the cross-type rule), 5,689 breaks, 79 spinoff factors, recut 109 (adds the LVNTA break). Hand link added for AVZ→IVZ (Amvescap ADS to Invesco common, 1:1). FLML→AVDL (Flamel ADR to Avadel common, 2017) stays split: Avadel joins the universe a year after its first common bar.
+- Re-key:
+  - From today's first map: 5.9M rows moved in 741 files, 0 orphans.
+  - 2022-2026 tick-trade parts from the 12-09 map: 73,779 rows moved in 60 files, 0 orphans.
+  - Clean tables left on the 12-09 map (wikipedia maps, patents, FINRA threshold list, merger terms, quarter-end market caps): 0 ids left missing.
+  - `identity.remap_ids` dropped rows with a null id: fixed (3008263). The earlier re-keys asserted equal row counts, so none lost rows.
+- Prices:
+  - `auction_prints_other_ticker` is 0. `closes_from_auction` is 209 in all (2022: 3, 2023: 0; before: 1,520 and 1,748).
+  - `parent_links` is 21/21 unvalued. `linker_links_unvalued` is 480.
+  - All `*_without_bar` are 0.
+  - TT on 2022-01-03 has `ret` −3.6% (was −70.5%), HWM +1.6% (was +89.6%).
+- Details top-up: 557 requests (556 found), then 0.
+- Universe: PIT check 0 differences on all three cutoffs. NLSN, PDCO, HSC, BXS, INFA, IVZ (AVZ line), SPTN and CVGW are members again (100-229 member-months each).
+- SEC, delistings and steps 5/7 from disk, in the order above:
+  - 13F before N-PORT and stakes.
+  - Text features after the sections.
+  - Fundamentals after the cutoff fix.
+  - The 13F text build ran out of memory (about 20 GB in one collect). It now writes holdings by batches of report periods (be9b959): 38,263,018 rows, 74 s.
+- Panel: 2008-01-02 to 2023-12-29, 4,027 sessions, 4,557 securities, float32, cache version 10; fund and snapshot rebuilt.
+- Research tables (every one was on the 12-09 map):
+  - Re-keyed: paid Jev answers (`news_jev`), `r2_edgar` and the rx text graphs. 3.3M rows in 618 files, 0 ids missing after.
+  - Moved to `data/research/_stale_rb2` to rebuild on use: price-derived intraday caches (`ix_news`, `r2_auction_orders`, `r2_sharpen`, `jev_8k`, `jev_news`, `r2_earnings`, `ph/*`) and the obsolete top-level `dx_fl` files.
+  - Rebuilt: 5-minute bars 2011-2023 (`bars.build_year`, against the new panel), then `ix_news` and the earnings paths. Analyst articles were rebuilt for 2009-2023: 508,079 rows.
+- LLM text units:
+  - Cached answers re-keyed to the new ids: 3,439 uids changed; nothing is asked again.
+  - Units rebuilt for 2012-2023 on the top 2,000. 149,469 new units have no answer, estimated at $26.
+  - `llm.CAP` ($40 in all, $26.16 spent before) allows only part of that: `risk_new` (about $5.40) and as much of `plans` as fits. The rest (`release`, about $12.80) waits for the owner. Until then TX7, TX9, TX11 and CA2 run on `ex` with the answers on hand (top 1,000 to 2021) and raise on `cf`.
+- `qa.stale_ids`: 0 files in `data/clean` and `data/research` with ids missing from the security master; trade-part tickers match the bars.
