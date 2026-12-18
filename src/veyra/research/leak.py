@@ -8,7 +8,9 @@ Four reusable assertions:
   decision 1). Changing row t's full-day data (``FULL_DAY``: close, high, low, VWAP, volume,
   trades, dollar volume, return, log price, open->close and VWAP returns; the ``suspect``
   flag; the market capitalisation at the close, ``fund["mcap"]``; and any post-cutoff input
-  the caller seeds) at random rows leaves the score at rows <= t unchanged;
+  the caller seeds) leaves the score at rows <= t unchanged, for every row of a block of
+  ``DEFAULT_BLOCK`` (42) consecutive rows (two whole 21-session refit periods) and for
+  random rows of the second half;
 - ``assert_no_same_day_leak_weights``: the same for the evaluator's weights built from the
   alpha (ranking, industry and style neutralisation, smoothing, volatility scaling), so the
   exposures the evaluator adds are held to the rule too;
@@ -32,13 +34,30 @@ Inputs an alpha reads from disk through ``ctx.get(key, loader)`` (trade features
 tables, ...) can be put under test by seeding them: ``post_cutoff={key: array}`` are perturbed
 at row t like the full-day bar, ``seed={key: array}`` are given unchanged to both runs.
 
-``synthetic`` builds a panel, a consistent snapshot and fundamentals to run them on.
+Leaks confined to some rows. Many alphas refit every 21 sessions (a regression, PCA or graph
+rebuilt at its refit row and held until the next); a leak in the refit only shows on refit
+rows. Random rows find it by luck (10 random rows of 200 miss a 1-in-21 row about 60% of the
+time), so the same-day test always covers a whole block of consecutive rows: every row of two
+refit periods, wherever the schedule is anchored. Since it checks every row <= t, it also
+catches a refit that reads the next row (perturbing row r + 1 moves the score of r). The
+future-rows test runs at several ``t0`` (``future_t0s``): on, just before and just after
+boundaries of 21, 63 and 252 sessions, anchored at row 0 and at ``start_row``.
+
+``synthetic`` builds a panel, a consistent snapshot and fundamentals to run them on; its
+sessions are NYSE trading days, so alphas that count calendar time (annual, quarterly or
+day-of-month windows) see real-world spacing. ``disk_inputs`` makes the arrays alphas read from
+disk through ``ctx.get`` (the round-2 ETF series) for a synthetic panel, and ``check_alpha``
+runs every check on one alpha and returns the problems found (for a pre-evaluation check).
 """
 
 from __future__ import annotations
 
 import math
+import os
+import sys
+import warnings
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from dataclasses import replace
 
 import numpy as np
@@ -59,7 +78,9 @@ SAME_DAY_OK = ("open", "r_on", *snapshot.RAW, "r_1530", "logp_1530", "r_id_1530"
 WITH_CLOSE = ("close", "ret", "logp", "r_id")
 SUSPECT_LOG = math.log(5.0)  # ``ret_suspect``: moves beyond 5x either way (veyra.clean.prices)
 SUSPECT_FLIP = 0.25  # share of names whose suspect flag of t is flipped
-DEFAULT_ROWS = 10  # perturbed rows per test
+DEFAULT_ROWS = 10  # random perturbed rows per same-day test (besides the block)
+DEFAULT_BLOCK = 42  # consecutive perturbed rows per same-day test: two 21-session periods
+REFIT_PERIODS = (252, 63, 21)  # refit schedules the tests align their rows and t0 to
 
 AlphaFn = Callable[[Panel, Ctx], np.ndarray]
 
@@ -81,9 +102,10 @@ def synthetic(
     lo = close * np.exp(-np.abs(rng.normal(0, 0.01, (T, N))))
     member = np.ones((T, N), bool)
     f32 = np.float32
-    d0 = np.datetime64("2011-01-03")
+    # dividends about quarterly, from their own stream (the other fields as before)
+    div = np.where(np.random.default_rng(seed + 7919).random((T, N)) < 0.016, 0.2, 0.0)
     p = Panel(
-        dates=d0 + np.arange(T).astype("timedelta64[D]"), ids=[f"S{i}" for i in range(N)],
+        dates=sessions("2011-01-03", T), ids=[f"S{i}" for i in range(N)],
         ret=ret, logp=logp, dv=rng.lognormal(18, 0.5, (T, N)), suspect=np.zeros((T, N), bool),
         member=member, primary=member.copy(),
         sic2=np.tile((np.arange(N) % 5 + 20).astype(np.int16), (T, 1)), cik=[None] * N,
@@ -92,7 +114,8 @@ def synthetic(
         vwap=(close * np.exp(rng.normal(0, 0.003, (T, N)))).astype(f32),
         volume=rng.lognormal(13, 0.5, (T, N)).astype(f32),
         trades=rng.lognormal(8, 0.5, (T, N)).astype(f32), split=np.ones((T, N), f32),
-        div=np.zeros((T, N), f32), r_on=r_on, r_id=r_id, r_vwap=rng.normal(0, 0.02, (T, N)),
+        div=div.astype(f32),
+        r_on=r_on, r_id=r_id, r_vwap=rng.normal(0, 0.02, (T, N)),
     )  # fmt: skip
     # 15:30: most of the open -> close move, plus noise
     last = opn * np.exp(0.8 * np.log(close / opn) + rng.normal(0, 0.004, (T, N)))
@@ -116,6 +139,83 @@ def synthetic(
         fd[item] = v[q]
     fd["mcap"] = p.dv * 50.0
     return p, snap, fd
+
+
+def sessions(start: str, T: int) -> np.ndarray:
+    """``T`` consecutive NYSE trading days (weekdays without NYSE holidays) from ``start`` on,
+    as datetime64[D]."""
+    from veyra.qa.nyse_calendar import holidays
+
+    y0 = int(start[:4])
+    hol = [np.datetime64(d) for y in range(y0, y0 + T // 240 + 2) for d in holidays(y)]
+    d = np.busday_offset(np.datetime64(start, "D"), np.arange(T), roll="forward",
+                         holidays=hol)  # fmt: skip
+    return d.astype("datetime64[D]")
+
+
+def disk_inputs(p: Panel, seed: int = 5) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """(post_cutoff, seed): synthetic stand-ins for the arrays alphas read from disk through
+    ``ctx.get``, on ``p``'s rows, split as the checks need them: ``post_cutoff`` holds the
+    full-day data of a row (moved with the close in the same-day test), ``seed`` what is
+    known by 15:30. Today: the round-2 ETF series of ``px_stat_arb`` (``r2pa1_etf_x``,
+    ``_dv``, ``_xvw`` full-day; ``r2pa1_etf_x1530`` at 15:30). Pass both as ``seed`` to the
+    future-rows and look-back tests (which change every input)."""
+    from veyra.research.alphas.r2 import px_stat_arb as psa
+
+    rng = np.random.default_rng(seed)
+    T, K = p.T, len(psa.ETFS)
+    x = rng.normal(0, 0.01, (T, K))
+    post = {
+        "r2pa1_etf_x": x,
+        "r2pa1_etf_dv": rng.lognormal(20, 0.3, (T, K)),
+        "r2pa1_etf_xvw": x + rng.normal(0, 0.002, (T, K)),
+    }
+    known = {"r2pa1_etf_x1530": x * 0.8 + rng.normal(0, 0.002, (T, K))}
+    return post, known
+
+
+def _boundaries(lo: int, hi: int, anchors=(0,)) -> list[int]:
+    """Refit boundaries ``a + k * e`` (``e`` in ``REFIT_PERIODS``, ``a`` in ``anchors``) in
+    [lo, hi]: the largest of each (period, anchor)."""
+    out = set()
+    for e in REFIT_PERIODS:
+        for a in anchors:
+            b = a + ((hi - a) // e) * e
+            if b >= lo:
+                out.add(int(b))
+    return sorted(out)
+
+
+def block_rows(T: int, start_row: int = 0, length: int = DEFAULT_BLOCK) -> list[int]:
+    """``length`` consecutive rows of the second half of a ``T``-row panel (from
+    ``start_row`` on), starting one row before a multiple of the longest period of
+    ``REFIT_PERIODS`` that fits, so they hold rows on and around the boundaries of 252, 63
+    and 21 sessions; all rows of the second half when it is shorter."""
+    lo = max(start_row, T // 2)
+    if length <= 0 or lo >= T:
+        return []
+    if T - lo <= length:
+        return list(range(lo, T))
+    start = T - length  # no boundary fits: the last rows
+    for e in REFIT_PERIODS:
+        b = ((T - length + 1) // e) * e
+        if b - 1 >= lo:
+            start = b - 1
+            break
+    return list(range(start, start + length))
+
+
+def future_t0s(T: int, start_row: int = 0) -> list[int]:
+    """The ``t0`` of ``assert_no_future_rows``: 90% through the panel, and one row before, on
+    and after the last boundary below it of every refit period in ``REFIT_PERIODS``, counted
+    from row 0 and from ``start_row`` (a refit at row r that reads row r + 1 shows only for
+    t0 = r). All in the second half (from ``start_row``)."""
+    hi = int(0.9 * T)
+    lo = max(start_row, T // 2)
+    out = {hi}
+    for b in _boundaries(lo + 1, hi - 1, anchors=sorted({0, start_row})):
+        out |= {b - 1, b, b + 1}
+    return sorted(t for t in out if lo <= t < T - 1)
 
 
 def _fn(alpha: Alpha | AlphaFn) -> AlphaFn:
@@ -191,13 +291,18 @@ def _score(fn: AlphaFn, p, snap, fund, start_row, seed) -> np.ndarray:
 
 def _bump(x: np.ndarray, rows, rng: np.random.Generator) -> np.ndarray:
     """A copy of x with the given rows changed: multiplied by a random factor (prices,
-    volumes) and shifted (returns can be 0)."""
+    volumes) and shifted (returns can be 0). An array without negative values (prices,
+    volumes, dividends) is shifted up only, so it stays non-negative."""
     y = np.array(x, dtype=x.dtype, copy=True)
     if y.dtype == bool:
         return y
     r = y[rows].astype(np.float64)
     noise = rng.normal(0, 1, r.shape)
-    r = r * np.exp(0.1 * noise) + 0.02 * rng.normal(0, 1, r.shape)
+    shift = 0.02 * rng.normal(0, 1, r.shape)
+    with np.errstate(invalid="ignore"):
+        if not (y < 0).any():
+            shift = np.abs(shift)
+    r = r * np.exp(0.1 * noise) + shift
     y[rows] = r.astype(y.dtype)
     return y
 
@@ -220,6 +325,7 @@ def _perturb_rows(
     seed: Mapping[str, np.ndarray] | None,
     rng_seed: int,
     what: str,
+    block: int = DEFAULT_BLOCK,
 ) -> list[int]:
     rng = np.random.default_rng(rng_seed)
     fund = dict(fund) if fund is not None else None
@@ -227,7 +333,10 @@ def _perturb_rows(
     base = _score(score, p, _snap_for(p, snap), fund, start_row, {**seed, **(post_cutoff or {})})
     if isinstance(rows, int):
         lo = max(start_row, p.T // 2)
-        rows = sorted(rng.choice(np.arange(lo, p.T), size=min(rows, p.T - lo), replace=False))
+        fixed = block_rows(p.T, start_row, block)
+        rest = np.setdiff1d(np.arange(lo, p.T), fixed)
+        pick = rng.choice(rest, size=min(rows, rest.size), replace=False) if rest.size else []
+        rows = sorted({*fixed, *(int(t) for t in pick)})
     rows = [int(t) for t in rows]
     if not any(np.isfinite(base[t]).any() for t in rows):
         raise AssertionError(f"no finite {what} on the tested rows: the test checks nothing")
@@ -246,21 +355,24 @@ def assert_no_same_day_leak(
     fund: Mapping[str, np.ndarray] | None = None,
     *,
     rows: int | list[int] = DEFAULT_ROWS,
+    block: int = DEFAULT_BLOCK,
     start_row: int = 0,
     post_cutoff: Mapping[str, np.ndarray] | None = None,
     seed: Mapping[str, np.ndarray] | None = None,
     rng_seed: int = 0,
 ) -> list[int]:
-    """Assert the 15:30 rule: for each test row t (``rows`` random rows from the second half
-    of the panel, or the given list), changing row t's full-day data (see the module
-    docstring) and every ``post_cutoff`` array leaves the score at rows <= t unchanged. The
-    raw snapshot, the fundamentals other than ``mcap`` and the ``seed`` arrays are the same in
-    both runs; the derived snapshot fields are recomputed from each run's panel. Returns the
-    rows tested.
+    """Assert the 15:30 rule: for each test row t, changing row t's full-day data (see the
+    module docstring) and every ``post_cutoff`` array leaves the score at rows <= t
+    unchanged. The test rows are ``block`` consecutive rows (``block_rows``: every row of
+    two 21-session refit periods, by default) and ``rows`` random other rows from the second
+    half of the panel, or the given list (then only those). The raw snapshot, the
+    fundamentals other than ``mcap`` and the ``seed`` arrays are the same in both runs; the
+    derived snapshot fields are recomputed from each run's panel. Returns the rows tested.
 
-    Fails also when the score is NaN on every tested row (the test would check nothing)."""
+    One run of the alpha per tested row. Fails also when the score is NaN on every tested
+    row (the test would check nothing)."""
     return _perturb_rows(_fn(alpha), p, snap, fund, rows, start_row, post_cutoff, seed,
-                         rng_seed, "score")  # fmt: skip
+                         rng_seed, "score", block)  # fmt: skip
 
 
 def assert_no_same_day_leak_weights(
@@ -274,6 +386,7 @@ def assert_no_same_day_leak_weights(
     scale: str | None = None,
     transform: str | None = None,
     rows: int | list[int] = DEFAULT_ROWS,
+    block: int = DEFAULT_BLOCK,
     start_row: int = 0,
     post_cutoff: Mapping[str, np.ndarray] | None = None,
     seed: Mapping[str, np.ndarray] | None = None,
@@ -298,7 +411,7 @@ def assert_no_same_day_leak_weights(
         return evaluate.weights(x, c, neutral, halflife, scale)
 
     return _perturb_rows(w, p, snap, fund, rows, start_row, post_cutoff, seed, rng_seed,
-                         "weights")  # fmt: skip
+                         "weights", block)  # fmt: skip
 
 
 def assert_no_future_rows(
@@ -307,32 +420,60 @@ def assert_no_future_rows(
     snap: Mapping[str, np.ndarray] | None = None,
     fund: Mapping[str, np.ndarray] | None = None,
     *,
-    t0: int | None = None,
+    t0: int | list[int] | None = None,
     start_row: int = 0,
     seed: Mapping[str, np.ndarray] | None = None,
     rng_seed: int = 0,
-) -> None:
-    """Assert the score at rows <= t0 (default: 90% through the panel) is unchanged when
-    every panel, snapshot, fundamental and ``seed`` array is changed after row t0."""
+) -> list[int]:
+    """Assert the score at rows <= t0 is unchanged when every panel, snapshot, fundamental
+    and ``seed`` array is changed after row t0, for each ``t0`` (default ``future_t0s``: 90%
+    through the panel and the rows on and around the last 21-, 63- and 252-session
+    boundaries before it). One run of the alpha per t0. Returns the t0 tested.
+
+    Fails also when the score is NaN on the 20 rows up to every t0 (the test would check
+    nothing)."""
     fn = _fn(alpha)
     rng = np.random.default_rng(rng_seed)
-    t0 = int(0.9 * p.T) if t0 is None else t0
-    after = slice(t0 + 1, None)
+    t0s = future_t0s(p.T, start_row) if t0 is None else ([t0] if isinstance(t0, int) else t0)
+    t0s = sorted(int(t) for t in t0s)
     base = _score(fn, p, snap, fund, start_row, seed)
-    if not np.isfinite(base[max(t0 - 20, 0) : t0 + 1]).any():
+    if not any(np.isfinite(base[max(t - 20, 0) : t + 1]).any() for t in t0s):
         raise AssertionError("no finite score before t0: the test checks nothing")
+    # one draw of every changed input from the first t0 on; each t0 takes its rows after t0
+    lo = slice(t0s[0] + 1, None)
     fields = {
-        k: _bump(v, after, rng)
+        k: (v, _bump(v, lo, rng))
         for k, v in vars(p).items()
         if isinstance(v, np.ndarray) and v.ndim == 2 and v.dtype != bool and k != "sic2"
     }
-    p2 = replace(p, **fields)
 
-    def bump_all(d):
-        return None if d is None else {k: _bump(np.asarray(v), after, rng) for k, v in d.items()}
+    def bumped(d):
+        if d is None:
+            return None
+        out = {}
+        for k, v in d.items():
+            a = np.asarray(v)
+            out[k] = (a, _bump(a, lo, rng) if a.ndim >= 1 else a)
+        return out
 
-    b = _score(fn, p2, bump_all(snap), bump_all(fund), start_row, bump_all(seed))
-    _check(base, b, t0, f"rows after {t0} changed")
+    snap_b, fund_b, seed_b = bumped(snap), bumped(fund), bumped(seed)
+
+    def cut(pairs, t):
+        if pairs is None:
+            return None
+        out = {}
+        for k, (a, b) in pairs.items():
+            y = np.array(a, copy=True)
+            if y.ndim >= 1 and y.shape[0] > t + 1:
+                y[t + 1 :] = b[t + 1 :]
+            out[k] = y
+        return out
+
+    for t in t0s:
+        p2 = replace(p, **cut(fields, t))
+        b = _score(fn, p2, cut(snap_b, t), cut(fund_b, t), start_row, cut(seed_b, t))
+        _check(base, b, t, f"rows after {t} changed")
+    return t0s
 
 
 def assert_lookback_cap(
@@ -406,3 +547,114 @@ def assert_lookback_cap(
             f"(more than {max_lookback} sessions back)",
         )  # fmt: skip
     return cuts
+
+
+# --------------------------------------------------------------------------- one alpha, all checks
+
+_GUARD = {"on": 0}
+
+
+def _guard_hook(event: str, args: tuple) -> None:
+    """Refuse writes into the data root while ``check_alpha`` runs (an alpha's disk cache
+    keyed on the synthetic panel would leave junk there)."""
+    if not _GUARD["on"] or event != "open" or len(args) < 3:
+        return
+    mode, flags = args[1], args[2]
+    write = (any(ch in mode for ch in "wax+") if isinstance(mode, str)
+             else isinstance(flags, int) and bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)))  # fmt: skip
+    if not write or isinstance(args[0], int) or args[0] is None:
+        return
+    from veyra import config
+
+    try:
+        path = os.path.normcase(os.path.abspath(os.fsdecode(args[0])))
+    except (TypeError, ValueError):
+        return
+    root = os.path.normcase(os.path.abspath(config.DATA_DIR))
+    if path == root or path.startswith(root + os.sep):
+        raise PermissionError(f"check_alpha: an alpha wrote into the data root: {args[0]}")
+
+
+@contextmanager
+def _no_data_writes():
+    if not getattr(sys, "_veyra_leak_guard", False):
+        sys.addaudithook(_guard_hook)
+        sys._veyra_leak_guard = True
+    _GUARD["on"] += 1
+    try:
+        yield
+    finally:
+        _GUARD["on"] -= 1
+
+
+def _problem(check: str, e: BaseException) -> str:
+    if isinstance(e, AssertionError):
+        msg = [ln.strip() for ln in str(e).splitlines() if ln.strip()]
+        head = "untestable on synthetic data: " if "checks nothing" in str(e) else ""
+        return f"{check}: {head}{' | '.join(msg[:5])}"[:600]
+    return f"{check}: error: {type(e).__name__}: {e}"[:600]
+
+
+def check_alpha(
+    alpha: Alpha | AlphaFn,
+    *,
+    same_day: bool | None = None,
+    future: bool = True,
+    lookback: bool = True,
+    T: int = 400,
+    N: int = 60,
+    T_long: int = 1300,
+    N_long: int = 40,
+    rows: int = DEFAULT_ROWS,
+    block: int = DEFAULT_BLOCK,
+    data_seed: int = 0,
+    rng_seed: int = 0,
+) -> list[str]:
+    """Run the same-day, future-rows and look-back checks on one alpha on synthetic data and
+    return the problems found, one string per failed check (``"<check>: <message>"``); an
+    empty list means it passed all. A check that cannot run because the score is NaN on
+    every tested row is reported as ``"<check>: untestable on synthetic data: ..."``; an
+    exception from the alpha as ``"<check>: error: ..."``. Never raises for the alpha's
+    sake, so a caller (``library.run`` before evaluating a new alpha) decides what to do.
+
+    ``same_day`` (the 15:30 rule of decision 1) defaults to round-2 alphas only (``r2_``
+    names, and bare functions): the earlier rounds (dx, rx, ix, the top-level modules) decide
+    at the close by design and are tested at 15:30 by ``exec1530``, which recomputes them on a
+    panel whose row t is the 15:30 state.
+
+    The same-day and future-rows checks run on ``synthetic(T, N)``, the look-back check on
+    ``synthetic(T_long, N_long)`` (longer than the 1,008-session cap); the inputs of
+    ``disk_inputs`` are seeded. Inputs an alpha reads from disk under other ``ctx.get`` keys
+    are read from the real data root against the synthetic panel (usually leaving no finite
+    score); writes into the data root are refused while it runs. Cost: about ``1 + block +
+    rows`` runs of the alpha for the same-day check, ``1 + len(future_t0s(T))`` (about 11)
+    for the future rows and 2 longer runs for the look-back."""
+    if same_day is None:
+        same_day = not isinstance(alpha, Alpha) or alpha.name.startswith("r2_")
+    out: list[str] = []
+    with _no_data_writes(), np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if same_day or future:
+            p, snap, fd = synthetic(T=T, N=N, seed=data_seed)
+            post, known = disk_inputs(p)
+            if same_day:
+                try:
+                    assert_no_same_day_leak(alpha, p, snap, fd, rows=rows, block=block,
+                                            post_cutoff=post, seed=known, rng_seed=rng_seed)  # fmt: skip
+                except Exception as e:  # noqa: BLE001 - reported, not raised
+                    out.append(_problem("same_day", e))
+            if future:
+                try:
+                    assert_no_future_rows(alpha, p, snap, fd, seed=post | known,
+                                          rng_seed=rng_seed)  # fmt: skip
+                except Exception as e:  # noqa: BLE001
+                    out.append(_problem("future_rows", e))
+        if lookback:
+            p, snap, fd = synthetic(T=T_long, N=N_long, seed=data_seed + 1)
+            post, known = disk_inputs(p)
+            try:
+                assert_lookback_cap(alpha, p, snap, fd, cuts=1, seed=post | known,
+                                    rng_seed=rng_seed)  # fmt: skip
+            except Exception as e:  # noqa: BLE001
+                out.append(_problem("lookback", e))
+    return out

@@ -46,3 +46,7 @@ ignore = ["E501"]  # line width is enforced by `ruff format`; long string litera
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# slow tests (the leak checks on every r2 alpha) are left out of the default run; run them
+# with `pytest -m slow` (a later -m replaces this one)
+addopts = ["-m", "not slow"]
+markers = ["slow: long checks left out of the default run (run with -m slow)"]

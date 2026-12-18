@@ -200,7 +200,8 @@ def test_alphas_that_obey_the_1530_rule_pass(data, name):
     p, snap, fd = data
     a = _alpha(name, GOOD[name])
     rows = leak.assert_no_same_day_leak(a, p, snap, fd, rows=6)
-    assert len(rows) == 6 and min(rows) >= p.T // 2
+    assert len(rows) == 6 + leak.DEFAULT_BLOCK and min(rows) >= p.T // 2
+    assert set(leak.block_rows(p.T)) <= set(rows)
     leak.assert_no_future_rows(a, p, snap, fd)
 
 
@@ -232,19 +233,25 @@ def test_the_moved_close_keeps_the_1530_observables(data):
 def test_default_rows(data):
     p, snap, fd = data
     rows = leak.assert_no_same_day_leak(_alpha("r", GOOD["rev_1530"]), p, snap, fd)
-    assert len(rows) == leak.DEFAULT_ROWS == 10
+    assert leak.DEFAULT_ROWS == 10 and leak.DEFAULT_BLOCK == 42
+    assert len(rows) == 52 and len(set(rows)) == 52
+    block = leak.block_rows(p.T)  # 42 consecutive rows from one before a 252 boundary
+    assert block == list(range(251, 293)) and set(block) <= set(rows)
+    assert leak.assert_no_same_day_leak(_alpha("r", GOOD["rev_1530"]), p, snap, fd,
+                                        rows=[200, 250]) == [200, 250]  # fmt: skip
 
 
 @pytest.mark.parametrize("neutral", ["industry+style", "industry", "industry+style:barra"])
 @pytest.mark.parametrize("halflife,scale", [(0, "rank"), (5, "vol")])
 def test_evaluator_weights_obey_the_1530_rule(data, neutral, halflife, scale):
     """The weights the evaluator builds from a clean 15:30 score (ranked, neutralised to
-    industry and styles, smoothed, volatility-scaled) do not move with the close of t."""
+    industry and styles, smoothed, volatility-scaled) do not move with the close of t. One
+    21-row refit period plus 4 random rows (the full 42-row block takes a minute here)."""
     p, snap, fd = data
     fd = fd | {"equity": fd["assets"] * 0.4}
     leak.assert_no_same_day_leak_weights(
         _alpha("rev", GOOD["rev_1530"]), p, snap, fd, neutral=neutral, halflife=halflife,
-        scale=scale, rows=4,
+        scale=scale, rows=4, block=21,
     )  # fmt: skip
 
 
