@@ -1181,3 +1181,312 @@ _reg3("1530_pos_grp", "[1530] positive leg on offering, financing, legal, asset-
       "management articles only (groups picked from the ex event study, where good moves "
       "reverted), against every other name at 0", gated=False, fn=_nw3g, legs="pos",
       key="r2nw3_kpos_grp", labels=_POS_GRP)  # fmt: skip
+
+
+# =========================================================================== NW4
+# NW4 ``overnight_news_gap_drift``: most identified news arrives outside trading hours; a gap
+# that opens on a hard article is information and should be completed over the next days.
+# Report: docs/alpha_research/reports/news/NW4.md. Data, LIST rule, share-class spread, z and
+# z1530 as NW1/NW2 (above).
+# Slots (catalogue N2) of an article in the K-window of row t (known by 15:30 of t), from its
+# New York publication time: OVN = after the close of session t-1 (16:00, 13:00 on early
+# closes) and before 09:30 of t's calendar day, split into AH (after the close, on t-1's
+# calendar day), OFF (a calendar day between the two sessions) and PRE (t's calendar day,
+# before 09:30). The rest of the K-window is LATE (15:30 cut-off to close of t-1) and DAY
+# (09:30 to the cut-off of t). Every OVN article was public before the open of t.
+# Gap (N5): g[t] = industry-adjusted r_on[t] (open of t, usable at 15:30 of t) over the
+# 63-session std of the same series through t-1, clipped at +-6. ``ret_suspect`` masks only
+# the history (the flag of t is a full-day quantity).
+# Earnings exclusion (catalogue): no NARROW earnings article known by 15:30 of t or of t-1.
+
+D4 = "NW4"
+H4 = "days"
+B4 = "r2_nw4_overnight_news_gap_drift"
+
+
+def _nw4_links(c: Ctx):
+    """``_nw_links`` plus the slot of each article inside its K-window: boolean columns
+    ``ovn``, ``ah`` (after the close of t-1), ``pre`` (t's calendar day before 09:30) and
+    ``day`` (09:30 to the 15:30 cut-off of t)."""
+    import datetime as dt
+
+    import polars as pl
+
+    from veyra import config
+    from veyra.qa.nyse_calendar import early_closes
+
+    key = "nw4_links"
+    if key in c._cache:
+        return c._cache[key]
+    p = c.p
+    dts = p.dates.astype("datetime64[D]")
+    d0, d1 = dts[0].item(), dts[-1].item()
+    hi = dt.datetime.combine(d1 + dt.timedelta(days=1), dt.time(), tzinfo=dt.UTC)
+    lo = dt.datetime.combine(d0, dt.time(), tzinfo=dt.UTC)
+    L = _nw_links(c)
+    pub = (
+        pl.scan_parquet(config.DATA_DIR / "clean" / "benzinga" / "news.parquet")
+        .filter((pl.col("published") < hi) & (pl.col("published") >= lo))
+        .select("id", "published")
+        .collect()
+    )  # fmt: skip
+    pub = pub.filter(pl.col("id").is_in(L["id"].unique().implode()))
+    ny = pub["published"].dt.convert_time_zone("America/New_York")
+    pdate = ny.dt.date().to_numpy().astype("datetime64[D]")
+    mins = (ny.dt.hour().cast(pl.Int32) * 60 + ny.dt.minute().cast(pl.Int32)).to_numpy()
+    per = pl.DataFrame({"id": pub["id"], "pday": pdate.astype(np.int64), "mins": mins})
+    L = L.join(per, on="id", how="inner")
+    kr = L["kr"].to_numpy()
+    ok = (kr >= 1) & (kr < p.T)
+    krc = np.clip(kr, 1, p.T - 1)
+    dt_t = dts[krc].astype(np.int64)
+    dt_p = dts[krc - 1].astype(np.int64)
+    early = np.array(sorted(early_closes(d0.year - 1, d1.year + 1)), dtype="datetime64[D]")
+    close_p = np.where(np.isin(dts[krc - 1], early), 13 * 60, 16 * 60)
+    cut_t = np.where(np.isin(dts[krc], early), 12 * 60 + 30, 15 * 60 + 30)
+    pday, m = L["pday"].to_numpy(), L["mins"].to_numpy()
+    ah = ok & (pday == dt_p) & (m >= close_p)
+    off = ok & (pday > dt_p) & (pday < dt_t)
+    pre = ok & (pday == dt_t) & (m < 9 * 60 + 30)
+    day = ok & (pday == dt_t) & (m >= 9 * 60 + 30) & (m < cut_t)
+    L = L.with_columns(
+        pl.Series("ah", ah), pl.Series("ovn", ah | off | pre), pl.Series("pre", pre),
+        pl.Series("day", day),
+    ).drop("pday", "mins")  # fmt: skip
+    c._cache[key] = L
+    return L
+
+
+def _count4(c: Ctx, key: str, expr) -> np.ndarray:
+    """(T, N) number of K-window articles matching ``expr`` (``_nw4_links`` columns) at their
+    K-window row, as a ``ctx.get`` array under ``key`` (seedable in a leak test)."""
+
+    def f():
+        L = _nw4_links(c).filter(expr)
+        r, k = L["kr"].to_numpy(), L["col"].to_numpy()
+        ok = (r >= 0) & (r < c.p.T)
+        out = np.zeros(c.p.ret.shape, dtype=np.float32)
+        np.add.at(out, (r[ok], k[ok]), np.float32(1.0))
+        return out
+
+    return c.get(key, f)
+
+
+def _k4(c: Ctx, what: str) -> np.ndarray:
+    """K-window counts by slot, known by 15:30 of row t. ``what``: "ofc" (FOC non-LIST CORP,
+    OVN: the catalogue's event), "ahfc" (the same, AH only), "prefc" (the same, PRE only),
+    "oc" (non-LIST CORP, any number of tickers, OVN), "ox" (any non-LIST article, OVN), "dx"
+    (any non-LIST article in the DAY slot)."""
+    import polars as pl
+
+    foc = (pl.col("n") == 1) & ~pl.col("lst") & pl.col("corp")
+    expr = {
+        "ofc": foc & pl.col("ovn"), "ahfc": foc & pl.col("ah"), "prefc": foc & pl.col("pre"),
+        "oc": ~pl.col("lst") & pl.col("corp") & pl.col("ovn"),
+        "ox": ~pl.col("lst") & pl.col("ovn"), "dx": ~pl.col("lst") & pl.col("day"),
+    }[what]  # fmt: skip
+    return _count4(c, f"r2nw4_k{what}", expr)
+
+
+def _ern4(c: Ctx) -> np.ndarray:
+    """A NARROW earnings article known by 15:30 of t or of t-1 (catalogue's exclusion)."""
+    e = _kern(c) >= 1
+    return e | _d1(e)
+
+
+def _g(c: Ctx) -> np.ndarray:
+    """g[t]: industry-adjusted overnight return of t (close t-1 -> open t) over the
+    63-session std of that series through t-1, clipped at +-6; usable at row t."""
+
+    def f():
+        p = c.p
+        a = _grp_demean(c, p.r_on, p.member)
+        h = _grp_demean(c, np.where(p.suspect, np.nan, p.r_on), p.member)
+        s = ops.delay(ops.ts_std(h, 63, 40), 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip(a / s, -6, 6).astype(np.float32)
+
+    return c.get("r2nw4_g", f)
+
+
+def _nw4(c: Ctx, *, ev: str = "ofc", gmin: float = 1.0, gmax: float | None = None, H: int = 3,
+         x: str = "g", legs: str = "both", small: bool | None = None, held: bool | None = None,
+         lag: bool = False, floor: int = MIN_LIVE, vs_all: bool = False,
+         zsel: float | None = None) -> np.ndarray:  # fmt: skip
+    """NW4 event at row t: an article of kind ``ev`` known by 15:30 of t, no earnings article
+    (``_ern4``) and |g[t]| >= ``gmin`` (and < ``gmax``). ``ev``: "ofc" (a FOC non-LIST CORP
+    article in the OVN slot: catalogue), "ahfc" / "prefc" (the same, AH / PRE slot only),
+    "oc" (non-LIST CORP, any tickers, OVN), "ox" (any non-LIST article, OVN), "dayonly" (a
+    non-LIST article known by 15:30 of t but none in the OVN slot: the news came after the
+    open), "nonews" (no article of any kind known by 15:30 of t: the contrast; earnings
+    filter off) or "all" (every name: control). ``legs`` "neg" / "pos": one sign of g only.
+    ``small``: size half at the close of t-1. ``held``: True keeps gaps that the open -> 15:30
+    move of t extended (same sign), False those it began to fill. ``zsel``: select on
+    |z1530[t]| >= zsel as well (use with gmin = 0 to select on the move to 15:30 instead).
+    Score, HOLD(x, t, H): ``x`` "g" (g[t] on rows t .. t+H-1), "gneg" (min(g, 0)), "sign"
+    (sign g), "one" (-1:
+    the short-every-event control), "1530" (z1530[t], close t-1 -> 15:30, at row t, then the
+    full-day z[t] on rows t+1 .. t+H-1). ``lag``: the catalogue's daily-bar variant, z[t] on
+    rows t+1 .. t+H. A newer event replaces the older one. Sessions with fewer than ``floor``
+    live universe names are NaN for every name; ``vs_all``: ungated book (``_vs_all``)."""
+    g = _g(c)
+    m = np.isfinite(g) & (np.abs(g) >= gmin)
+    if gmax is not None:
+        m &= np.abs(g) < gmax
+    if zsel is not None:
+        m &= np.abs(_z1530(c)) >= zsel
+    if ev in ("ofc", "ahfc", "prefc", "oc", "ox"):
+        m &= _k4(c, ev) >= 1
+    elif ev == "dayonly":
+        m &= (_kx(c) >= 1) & (_k4(c, "ox") == 0)
+    elif ev == "nonews":
+        m &= _quiet_k(c, lists=True)
+    if ev not in ("nonews", "all"):
+        m &= ~_ern4(c)
+    if legs == "neg":
+        m &= g < 0
+    elif legs == "pos":
+        m &= g > 0
+    if small is not None:
+        sm = _small(c)
+        m &= sm if small else ~sm
+    if held is not None:
+        same = np.sign(_zid1530(c)) * np.sign(g) > 0
+        m &= same if held else (np.isfinite(_zid1530(c)) & ~same)
+    if lag:
+        s = _events(_z(c), m, H, start=1, shape="hold")
+    elif x == "1530":
+        z15 = _z1530(c)
+        m &= np.isfinite(z15)
+        today = np.where(m, z15, np.float32(np.nan))
+        later = _events(_z(c), m, H - 1, start=1, shape="hold")
+        s = np.where(np.isfinite(today), today, later).astype(np.float32)
+    else:
+        v = {
+            "g": g, "gneg": np.minimum(g, np.float32(0.0)), "sign": np.sign(g).astype(np.float32),
+            "one": np.full_like(g, -1.0),
+        }[x]  # fmt: skip
+        s = _events(v, m, H, start=0, shape="hold")
+    s = _min_live(c, s, floor)
+    return _vs_all(c, s) if vs_all else s
+
+
+def _reg4(suffix: str, desc: str, *, scale: str = "rank", transform: str = "z", **kw):
+    name = B4 + (f"__{suffix}" if suffix else "")
+    vs = kw.get("vs_all", False)
+
+    def f(p, c):
+        return _nw4(c, **kw)
+
+    alpha(name, FAMILY, D4, desc, horizon=H4, scale=scale, transform=transform, gated=not vs)(f)
+
+
+# ---- batch 1: the catalogue's variants (a)-(e), the 15:30-price version, and the controls
+_reg4("", "g[t] (industry-adjusted overnight gap of t over its sigma63) where a focused hard "
+      "corporate article (one-ticker non-LIST CORP) was published between the close of t-1 "
+      "and 09:30 of t, no NARROW earnings article known on t or t-1, |g| >= 1; held over rows "
+      "t .. t+2 (catalogue variant a), standardised among live event names")  # fmt: skip
+_reg4("h5", "As main, held 5 sessions (variant e)", H=5)
+_reg4("h10", "As main, held 10 sessions (longer hold; the event study drifts over 21)", H=10)
+_reg4("g05", "As main with |g| >= 0.5 (more events: the main is live on few sessions)",
+      gmin=0.5)  # fmt: skip
+_reg4("neg_h10", "Negative gaps only (variant b), a short of the bad-gap names: g[t] <= -1 "
+      "held 10 sessions, against every other name at 0", legs="neg", H=10,
+      vs_all=True)  # fmt: skip
+_reg4("ah_h10", "As __h10 with the article after the close of t-1 only (AH slot, variant c)",
+      ev="ahfc", H=10)  # fmt: skip
+_reg4("pre_h10", "As __h10 with the article on t's calendar day before 09:30 only (PRE slot)",
+      ev="prefc", H=10)  # fmt: skip
+_reg4("lag", "Daily-bar version (variant d): the main's events, scored z[t] (the full-day move "
+      "of t) on rows t+1 .. t+3", lag=True)  # fmt: skip
+_reg4("1530", "15:30-price version: the main's events scored z1530[t] (close t-1 -> 15:30 of t) "
+      "at row t, then the full-day z[t] on rows t+1, t+2", x="1530")  # fmt: skip
+_reg4("1530_h10", "As __1530, held 10 sessions", x="1530", H=10)
+_reg4("ctrl_nonews", "Contrast: the main's gap score where no article of any kind is known by "
+      "15:30 of t (|g| >= 1, held 3)", ev="nonews")  # fmt: skip
+_reg4("ctrl_all", "Control: the main's gap score on every name with |g| >= 1, news or not "
+      "(held 3)", ev="all")  # fmt: skip
+_reg4("ctrl_nonews_h10", "Contrast for __h10: as __ctrl_nonews held 10 sessions", ev="nonews",
+      H=10)  # fmt: skip
+_reg4("ctrl_all_h10", "Control for __h10: as __ctrl_all held 10 sessions", ev="all", H=10)
+_reg4("ctrl_hard_short", "Control: -1 on every name with a focused hard article in the OVN slot "
+      "(not earnings), whatever its gap, held 3 sessions, against every other name at 0",
+      gmin=0.0, x="one", vs_all=True)  # fmt: skip
+_reg4("ctrl_hard_short_h10", "Control: as __ctrl_hard_short held 10 sessions", gmin=0.0,
+      x="one", H=10, vs_all=True)  # fmt: skip
+
+
+# ---- batch 3: the gated book loses in dollars (high-volatility positive gaps revert, |g| >= 3
+# does not continue); only the bad-gap short pays, and much of it is "short the news names"
+_reg4("vol", "As main with scale = vol (risk-equalised: the event study in sigma units "
+      "continues on both signs)", scale="vol")  # fmt: skip
+_reg4("vol_h10", "As __h10 with scale = vol", H=10, scale="vol")
+_reg4("hn_h10", "Within every name with a focused hard OVN article (not earnings), any gap: "
+      "g[t] held 10 sessions, gated (does the gap order the news names?)", gmin=0.0,
+      H=10)  # fmt: skip
+_reg4("cap3_h10", "As __h10 with 1 <= |g| < 3 (the event study's continuing range; the z "
+      "transform puts most weight on |g| >= 3, which does not continue)", gmax=3.0,
+      H=10)  # fmt: skip
+_reg4("sign_h10", "As __h10 with x = sign(g) (equal weights)", x="sign", H=10)
+_reg4("f10", "As main (held 3) with sessions live from 10 event names (the 30 floor leaves the "
+      "main live on a quarter of sessions)", floor=10)  # fmt: skip
+_reg4("neg_held_h10", "As __neg_h10 where the open -> 15:30 move of t extended the gap (still "
+      "falling at 15:30)", legs="neg", held=True, H=10, vs_all=True)  # fmt: skip
+_reg4("neg_h21", "As __neg_h10 held 21 sessions", legs="neg", H=21, vs_all=True)
+_reg4("neg_small_h21", "As __neg_h21 in the small half (market-cap rank > 1,000)", legs="neg",
+      small=True, H=21, vs_all=True)  # fmt: skip
+_reg4("neg_1530_h10", "As __neg_h10 scored z1530[t] at row t, then the full-day z[t] (the "
+      "move to 15:30 instead of the gap)", legs="neg", x="1530", H=10, vs_all=True)  # fmt: skip
+
+
+# ---- batch 4: the bad-gap short (variant b) at its event-study horizon, and its controls
+_reg4("neg_h5", "As __neg_h10 held 5 sessions (short hold)", legs="neg", H=5, vs_all=True)
+_reg4("neg_h42", "As __neg_h10 held 42 sessions (the event study drifts through t+42)",
+      legs="neg", H=42, vs_all=True)  # fmt: skip
+_reg4("neg_pre_h21", "As __neg_h21 with the article on t's calendar day before 09:30 only (PRE "
+      "slot: the event study's strongest drift)", ev="prefc", legs="neg", H=21,
+      vs_all=True)  # fmt: skip
+_reg4("neg_g05_h21", "As __neg_h21 with g[t] <= -0.5 (more events)", legs="neg", gmin=0.5,
+      H=21, vs_all=True)  # fmt: skip
+_reg4("neg_oc_h21", "As __neg_h21 on any non-LIST CORP article in the OVN slot (any number of "
+      "tickers)", ev="oc", legs="neg", H=21, vs_all=True)  # fmt: skip
+_reg4("neg_1530_h21", "As __neg_1530_h10 held 21 sessions", legs="neg", x="1530", H=21,
+      vs_all=True)  # fmt: skip
+_reg4("neg_one_h21", "As __neg_h21 with -1 on every event (the gap's size ignored)",
+      legs="neg", x="one", H=21, vs_all=True)  # fmt: skip
+_reg4("pos_one_h21", "Contrast for __neg_one_h21: -1 on every name that gapped UP >= 1 sigma on "
+      "a focused hard OVN article, held 21, against every other name at 0 (if this earns as "
+      "much, the gap's sign adds nothing to shorting the news names)", legs="pos", x="one",
+      H=21, vs_all=True)  # fmt: skip
+_reg4("ctrl_hard_short_h21", "Control: as __ctrl_hard_short held 21 sessions", gmin=0.0,
+      x="one", H=21, vs_all=True)  # fmt: skip
+_reg4("ctrl_neg_nonews_h21", "Contrast for __neg_h21: the same score on gaps of g <= -1 with no "
+      "article of any kind known by 15:30 of t, against every other name at 0", ev="nonews",
+      legs="neg", H=21, vs_all=True)  # fmt: skip
+_reg4("ctrl_neg_all_h21", "Control for __neg_h21: every name with g <= -1, news or not, held "
+      "21, against every other name at 0", ev="all", legs="neg", H=21, vs_all=True)  # fmt: skip
+
+
+# ---- batch 5: the PRE-slot bad-gap short (best of batch 4) against its controls; the gap's
+# sign within the news names; NW2's 15:30 tail continuation restricted to overnight news
+_reg4("neg_ah_h21", "As __neg_h21 with the article after the close of t-1 only (AH slot: the "
+      "complement of __neg_pre_h21)", ev="ahfc", legs="neg", H=21, vs_all=True)  # fmt: skip
+_reg4("neg_pre_h10", "As __neg_pre_h21 held 10 sessions (short hold)", ev="prefc", legs="neg",
+      H=10, vs_all=True)  # fmt: skip
+_reg4("neg_pre_h42", "As __neg_pre_h21 held 42 sessions (long hold)", ev="prefc", legs="neg",
+      H=42, vs_all=True)  # fmt: skip
+_reg4("neg_pre_g05_h21", "As __neg_pre_h21 with g[t] <= -0.5", ev="prefc", legs="neg",
+      gmin=0.5, H=21, vs_all=True)  # fmt: skip
+_reg4("ctrl_pre_short_h21", "Control for __neg_pre_h21: -1 on every name with a focused hard "
+      "article in the PRE slot (not earnings), whatever its gap, held 21, against every other "
+      "name at 0 (is it the slot or the gap?)", ev="prefc", gmin=0.0, x="one", H=21,
+      vs_all=True)  # fmt: skip
+_reg4("hn_neg_h21", "Within every name with a focused hard OVN article (not earnings), any gap: "
+      "min(g[t], 0) held 21 sessions, gated (the bad-gap names against the other news names)",
+      gmin=0.0, x="gneg", H=21)  # fmt: skip
+_reg4("ox_1530_z2_h5", "NW2's main on overnight news only: a non-LIST article of any channel in "
+      "the OVN slot (not earnings) and |z1530[t]| >= 2; z1530[t] at row t, then the full-day "
+      "z[t] held to t+4, gated", ev="ox", gmin=0.0, zsel=2.0, x="1530", H=5)  # fmt: skip
+_reg4("dayonly_1530_z2_h5", "Contrast for __ox_1530_z2_h5: the article came only after the open "
+      "(a non-LIST article known by 15:30 of t, none in the OVN slot)", ev="dayonly", gmin=0.0,
+      zsel=2.0, x="1530", H=5)  # fmt: skip
