@@ -2658,3 +2658,601 @@ def fq49_xval_nosbc_tech(p, c):
        gated=True)  # fmt: skip
 def fq49_xval_nosbc_xtech(p, c):
     return ops.gate(fq49_xval_nosbc(p, c), ~_fq49_tech(c))
+
+
+# --------------------------------------------------------------------------- FQ53 multiple_residual_quality
+# A firm's multiple should reflect its margins, growth, stability and leverage; the part of the
+# multiple these do not explain is mispricing (or an omitted quality), and it reverts
+# (Rhodes-Kropf, Robinson, Viswanathan 2005; Bartram and Grinblatt 2018). Report:
+# docs/alpha_research/reports/fu_levels/FQ53.md.
+# Timing: one frame row per (cik, period end) with TTM revenue, assets and cash all tagged,
+# dated t_Q = the latest ``avail`` of those three. Every other input of the period (gross
+# profit, operating income, R&D, debt, short-term investments, net income, equity, dividends)
+# and every lagged quarter (revenue a year earlier, the quarterly gross margins of FQ23) counts
+# only if public by t_Q, so a later-published input never moves a row later (decision 15).
+# Input rows whose period end is less than 10 days before their ``avail`` are dropped (FQ16).
+# Market cap is the previous close's. Monthly fits on the last session of each month use only
+# that session's laid values (fundamentals public by then, EV at the previous close); the
+# daily score is the residual with the current EV and the latest fit's coefficients,
+# winsorisation bounds and missing-value medians.
+# Look-back (decision 12): the gross-margin stability reads up to 16 quarters (12 seasonal
+# changes). At each session it uses the longest window (12, 11 or 10 changes) whose oldest
+# input's ``avail`` is at most 1,440 calendar days old, else it is missing (then filled with the
+# fit's median). Everything else reads at most 4 quarters back.
+
+_FQ53_ITEMS = [
+    "revenue_ttm", "assets", "cash", "gross_profit_ttm", "op_income_ttm", "rnd_ttm", "lt_debt",
+    "debt_current", "st_investments", "net_income_ttm", "equity", "dividends_paid_ttm",
+    "gross_profit_q", "revenue_q",
+]  # fmt: skip
+_FQ53_CORE = ("revenue_ttm", "assets", "cash")  # a row exists once all three are public
+_FQ53_STAB_N = (12, 11, 10)  # FQ23 windows (seasonal changes; >= 6), longest first
+_FQ53_MAX_AGE = 1440  # calendar days, oldest stability input to session (< 1,008 sessions)
+_FQ53_MIN_FIT = 60  # names a monthly fit needs (and 3 per coefficient)
+
+
+def _fq53_frame() -> pl.DataFrame:
+    """One row per (cik, period end) with the core items tagged, ``av`` (t_Q) and, with inputs
+    not public by t_Q treated as untagged:
+
+    - ``rev`` (TTM revenue), ``nd`` = DEBT - CASHX (DEBT = nz(lt_debt) + nz(debt_current),
+      CASHX = cash + nz(st_investments)), ``lna`` = ln(assets), ``da`` = DEBT / assets;
+    - ``gm`` = TTM gross profit / revenue, ``om`` = TTM operating income / revenue clipped to
+      [-1, 1], ``loss`` = 1 if TTM operating income < 0 (NaN where untagged), ``rdr`` =
+      nz(TTM R&D) / revenue, ``g`` = revenue / revenue a year earlier - 1 clipped to
+      [-0.5, 1.5] (all for revenue > 0);
+    - ``stabV``: FQ23's gross-margin instability, the std of gm_q - gm_q[-4] over the V most
+      recent quarters (at least 6; V = 12, 11, 10), gm_q = gross_profit_q / revenue_q;
+      ``oldV``: the earliest ``avail`` of any input of the quarterly margins it uses;
+    - book-based variant: ``roe`` = TTM net income / equity (equity > 0), ``pay`` =
+      nz(TTM dividends) / TTM net income clipped to [0, 2] (net income > 0)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = D.long_items(_FQ53_ITEMS).filter(
+        (pl.col("avail") - pl.col("end")).dt.total_days() >= _FQ16_MIN_LAG
+    )
+    w = None
+    for it in _FQ53_ITEMS:
+        part = df.filter(pl.col("item") == it).select(
+            "cik", "end", pl.col("value").alias(it), pl.col("avail").alias(f"{it}__av")
+        )
+        w = part if w is None else w.join(part, on=["cik", "end"], how="full", coalesce=True)
+    gmq = pl.when(pl.col("revenue_q") > 0).then(pl.col("gross_profit_q") / pl.col("revenue_q"))
+    has = pl.col("gmq").is_not_null()
+    w = w.with_columns(gmq.alias("gmq")).with_columns(
+        pl.when(has).then(_mx("gross_profit_q__av", "revenue_q__av")).alias("gmq__av"),
+        # the earlier of its two inputs (revenue may be dated by the release): dates the
+        # look-back, carried as a value with the margin's own availability
+        pl.when(has).then(pl.min_horizontal("gross_profit_q__av", "revenue_q__av")).alias("gmqo"),
+    )
+    w = w.with_columns(pl.col("gmq__av").alias("gmqo__av")).sort("cik", "end")
+    base = w.select(
+        "cik", "end", "gmq", "gmq__av", "gmqo", "gmqo__av", "revenue_ttm", "revenue_ttm__av"
+    )
+    core = pl.all_horizontal(*[pl.col(c).is_not_null() for c in _FQ53_CORE])
+    out = w.filter(core).with_columns(_mx(*[f"{c}__av" for c in _FQ53_CORE]).alias("tq"))
+    nlag = max(_FQ53_STAB_N) + 4
+    for k in range(1, nlag):
+        j = D.lag_join(base, ["gmq", "gmqo"], k).select(
+            "cik",
+            "end",
+            pl.col("gmq__l").alias(f"gmq_{k}"),
+            pl.col("gmq__av__l").alias(f"gmq__av_{k}"),
+            pl.col("gmqo__l").alias(f"gmqo_{k}"),
+        )
+        out = out.join(j, on=["cik", "end"], how="left")
+    j = D.lag_join(base, ["revenue_ttm"], 4).select(
+        "cik", "end", pl.col("revenue_ttm__l").alias("rev_l4"),
+        pl.col("revenue_ttm__av__l").alias("rev_l4__av"),
+    )  # fmt: skip
+    out = out.join(j, on=["cik", "end"], how="left").with_columns(
+        pl.col("gmq").alias("gmq_0"),
+        pl.col("gmq__av").alias("gmq__av_0"),
+        pl.col("gmqo").alias("gmqo_0"),
+    )
+    tq = pl.col("tq")
+
+    def v(it: str) -> pl.Expr:  # the period's value of ``it`` if public by t_Q
+        return pl.when(pl.col(f"{it}__av") <= tq).then(pl.col(it))
+
+    zero = pl.lit(0.0)
+    gms = [pl.when(pl.col(f"gmq__av_{k}") <= tq).then(pl.col(f"gmq_{k}")) for k in range(nlag)]
+    stabs = []
+    for nv in _FQ53_STAB_N:
+        ds = [gms[k] - gms[k + 4] for k in range(nv)]
+        n_d = pl.sum_horizontal(*[d.is_not_null().cast(pl.Int32) for d in ds])
+        sd = pl.concat_list(ds).list.drop_nulls().list.std()
+        stab = pl.when(n_d >= 6).then(sd)
+        used = [
+            pl.any_horizontal(
+                *([ds[k].is_not_null()] if k < nv else []),
+                *([ds[k - 4].is_not_null()] if 4 <= k < nv + 4 else []),
+            )
+            for k in range(nv + 4)
+        ]
+        old = pl.min_horizontal(
+            *[pl.when(used[k]).then(pl.col(f"gmqo_{k}")) for k in range(nv + 4)]
+        )
+        stabs += [stab.alias(f"stab{nv}"), pl.when(stab.is_not_null()).then(old).alias(f"old{nv}")]
+    rev = pl.col("revenue_ttm")
+    a = pl.col("assets")
+    debt = pl.coalesce(v("lt_debt"), zero) + pl.coalesce(v("debt_current"), zero)
+    cashx = pl.col("cash") + pl.coalesce(v("st_investments"), zero)
+    revp = rev > 0
+    revl = pl.when(pl.col("rev_l4__av") <= tq).then(pl.col("rev_l4"))
+    oi, ni, eq = v("op_income_ttm"), v("net_income_ttm"), v("equity")
+    rd = pl.max_horizontal(pl.coalesce(v("rnd_ttm"), zero), zero)
+    div = pl.max_horizontal(pl.coalesce(v("dividends_paid_ttm"), zero), zero)
+    return out.select(
+        "cik", "end", tq.alias("av"),
+        pl.when(revp).then(rev).alias("rev"),
+        (debt - cashx).alias("nd"),
+        pl.when(a > 0).then(a.log()).alias("lna"),
+        pl.when(a > 0).then(debt / a).alias("da"),
+        pl.when(revp).then(v("gross_profit_ttm") / rev).alias("gm"),
+        pl.when(revp).then((oi / rev).clip(-1.0, 1.0)).alias("om"),
+        pl.when(oi.is_not_null()).then((oi < 0).cast(pl.Float64)).alias("loss"),
+        pl.when(revp).then(rd / rev).alias("rdr"),
+        pl.when(revp & (revl > 0)).then((rev / revl - 1.0).clip(-0.5, 1.5)).alias("g"),
+        *stabs,
+        pl.when(eq > 0).then(ni / eq).alias("roe"),
+        pl.when(ni > 0).then((div / ni).clip(0.0, 2.0)).alias("pay"),
+    )  # fmt: skip
+
+
+def _fq53_raw(p, c: Ctx, q: str) -> np.ndarray:
+    """Frame column ``q`` on the panel (``dx._fn_data.lay``: the latest row available by the
+    session, NaN where that row lacks ``q``), cached."""
+    return c.get(f"r2fq53_lay_{q}", lambda: _fq53_lay(p, q))
+
+
+def _fq53_lay(p, q: str) -> np.ndarray:
+    """Frame column ``q`` laid on the panel, uncached; ``old*`` dates as day numbers."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    fr = _FRAME.get("fq53")
+    if fr is None:
+        fr = _FRAME["fq53"] = _fq53_frame()
+    x = pl.col(q).cast(pl.Int32) if q.startswith("old") else pl.col(q)
+    return D.lay(p, fr.select("cik", "end", x.alias("x"), pl.col("av").alias("avail")))[0]
+
+
+def _fq53_stab(p, c: Ctx) -> np.ndarray:
+    """FQ23's gross-margin instability: at each session the longest window (12, 11 or 10
+    seasonal changes) whose oldest input is at most 1,440 calendar days old, else NaN. The
+    window layers are laid here and not kept."""
+
+    def f():
+        day = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+        out = np.full(p.ret.shape, np.nan, dtype=np.float32)
+        for nv in sorted(_FQ53_STAB_N):  # shortest first: a longer window overwrites
+            ok = (day - _fq53_lay(p, f"old{nv}")) <= _FQ53_MAX_AGE
+            out = np.where(ok, _fq53_lay(p, f"stab{nv}"), out).astype(np.float32)
+        return out
+
+    return c.get("r2fq53_stab", f)
+
+
+def _fq53_mc(c: Ctx, lag: int = 1) -> np.ndarray:
+    """Market cap at the close ``lag`` sessions back (NaN where not positive)."""
+
+    def f():
+        mc = ops.delay(c.fund("mcap"), lag)
+        return np.where(mc > 0, mc, np.nan).astype(np.float32)
+
+    return c.get(f"r2fq53_mc{lag}", f)
+
+
+def _fq53_exfin(c: Ctx) -> np.ndarray:
+    sic = c.sic
+    return (sic >= 0) & ~((sic >= 60) & (sic <= 67))
+
+
+def _fq53_y(p, c: Ctx, lag: int = 1) -> np.ndarray:
+    """ln(EV / TTM revenue), EV = market cap (``lag`` closes back) + net debt, floored at
+    0.1 x market cap; ex-financials, revenue > 0."""
+
+    def f():
+        mc = _fq53_mc(c, lag)
+        ev = np.maximum(mc + _fq53_raw(p, c, "nd"), 0.1 * mc)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            y = np.log(ev / _fq53_raw(p, c, "rev"))
+        return np.where(_fq53_exfin(c), y, np.nan).astype(np.float32)
+
+    return c.get(f"r2fq53_y{lag}", f)
+
+
+def _fq53_xs(p, c: Ctx) -> list[tuple[np.ndarray, str]]:
+    """The catalogue's regressors (variant a), with kind: "c" continuous (winsorised at the
+    fit's 1st/99th percentiles), "d" dummy."""
+    q = [("gm", "c"), ("om", "c"), ("loss", "d"), ("g", "c"), ("rdr", "c"), ("lna", "c"),
+         ("da", "c")]  # fmt: skip
+    return [(_fq53_raw(p, c, k), kind) for k, kind in q] + [(_fq53_stab(p, c), "c")]
+
+
+def _fq53_huber(X: np.ndarray, y: np.ndarray, huber: bool = True) -> np.ndarray:
+    """OLS, or Huber M-estimate (k = 1.345 x MAD scale of the residuals) by iteratively
+    reweighted least squares."""
+    b = np.linalg.lstsq(X, y, rcond=None)[0]
+    if not huber:
+        return b
+    for _ in range(100):
+        r = y - X @ b
+        s = 1.4826 * np.median(np.abs(r - np.median(r)))
+        if not s > 0:
+            break
+        w = np.sqrt(np.minimum(1.0, 1.345 * s / np.maximum(np.abs(r), 1e-12)))
+        b2 = np.linalg.lstsq(X * w[:, None], y * w, rcond=None)[0]
+        done = np.max(np.abs(b2 - b)) < 1e-8 * (1.0 + np.max(np.abs(b)))
+        b = b2
+        if done:
+            break
+    return b
+
+
+def _fq53_design(xs: list[np.ndarray], prm: dict) -> np.ndarray:
+    """Regressor columns for one cross-section with the fit's medians, bounds and missing
+    dummies."""
+    cols = []
+    for x, (use, kind, med, lo, hi, miss) in zip(xs, prm["x"], strict=True):
+        if not use:
+            continue
+        fin = np.isfinite(x)
+        v = np.where(fin, x, med)
+        cols.append(np.clip(v, lo, hi) if kind == "c" else v)
+        if miss:
+            cols.append((~fin).astype(np.float64))
+    return np.column_stack(cols) if cols else np.zeros((len(xs[0]) if xs else 0, 0))
+
+
+def _fq53_fit(y, xs, kinds, sic, m, huber: bool, groups: bool) -> dict | None:
+    """One monthly cross-sectional fit over names ``m`` (1-D row arrays): medians, 1st/99th
+    percentile bounds and missing dummies per regressor, SIC group intercepts (2-digit with at
+    least 8 names, else the 1-digit group, else one pooled group) and the coefficients."""
+    idx = np.flatnonzero(m)
+    if idx.size < _FQ53_MIN_FIT:
+        return None
+    yv = y[idx].astype(np.float64)
+    xv = [x[idx].astype(np.float64) for x in xs]
+    prm: dict = {"x": []}
+    for x, kind in zip(xv, kinds, strict=True):
+        fin = np.isfinite(x)
+        if fin.sum() < 30:
+            prm["x"].append((False, kind, 0.0, 0.0, 0.0, False))
+            continue
+        med = float(np.median(x[fin]))
+        lo, hi = np.percentile(x[fin], [1, 99]) if kind == "c" else (0.0, 0.0)
+        miss = bool(kind == "c" and 10 <= (~fin).sum() < fin.size)
+        prm["x"].append((True, kind, med, float(lo), float(hi), miss))
+    gmap = np.full(100, -1, dtype=np.int64)
+    if groups:
+        s2 = sic[idx].astype(np.int64)
+        cnt2 = np.bincount(s2, minlength=100)
+        key = np.where(cnt2[s2] >= 8, s2, 100 + s2 // 10)
+        cntk = np.bincount(key, minlength=111)
+        key = np.where(cntk[key] >= 8, key, 110)
+        ks = np.unique(key)
+        col = {int(k): i for i, k in enumerate(ks)}
+        for s in range(100):  # a code with fewer than 8 names falls back as in the fit
+            for k in (s,) if cnt2[s] >= 8 else (100 + s // 10, 110):
+                if k in col:
+                    gmap[s] = col[k]
+                    break
+        G = (key[:, None] == ks[None, :]).astype(np.float64)
+        ng = ks.size
+    else:
+        gmap[:] = 0
+        G = np.ones((idx.size, 1))
+        ng = 1
+    X = np.column_stack([G, _fq53_design(xv, prm)])
+    if idx.size < 3 * X.shape[1]:
+        return None
+    b = _fq53_huber(X, yv, huber)
+    prm.update(gmap=gmap, bg=b[:ng], bx=b[ng:])
+    return prm
+
+
+def _fq53_apply(y, xs, sic, m, prm: dict) -> tuple[np.ndarray, np.ndarray]:
+    """(indices, residuals) of names ``m`` against a fit's parameters."""
+    idx = np.flatnonzero(m)
+    gi = prm["gmap"][sic[idx].astype(np.int64)]
+    idx = idx[gi >= 0]
+    gi = gi[gi >= 0]
+    X = _fq53_design([x[idx].astype(np.float64) for x in xs], prm)
+    fit = prm["bg"][gi] + (X @ prm["bx"] if X.shape[1] else 0.0)
+    return idx, y[idx].astype(np.float64) - fit
+
+
+def _fq53_fits(p, c: Ctx, y, xs, huber: bool = True, groups: bool = True, part=None):
+    """The monthly fits: [(row, params)], one per last session of a month with enough names
+    (``part``: an extra (T, N) mask, e.g. a size group)."""
+    month = p.dates.astype("datetime64[M]")
+    rows = np.flatnonzero(np.r_[month[1:] != month[:-1], True])
+    sic, univ = c.sic, c.univ
+    kinds = [k for _, k in xs]
+    arrs = [x for x, _ in xs]
+    out = []
+    for t in rows:
+        m = univ[t] & np.isfinite(y[t]) & (sic[t] >= 0)
+        if part is not None:
+            m &= part[t]
+        prm = _fq53_fit(y[t], [x[t] for x in arrs], kinds, sic[t], m, huber, groups)
+        if prm is not None:
+            out.append((int(t), prm))
+    return out
+
+
+def _fq53_resid(p, c: Ctx, key: str, y, xs, huber: bool = True, groups: bool = True,
+                parts=None) -> np.ndarray:  # fmt: skip
+    """-residual of ``y`` on ``xs`` (see ``_fq53_fits``), each session against the fit made
+    on the last month-end on or before it (NaN for that month if that fit had too few names:
+    an older fit is never carried on); with ``parts`` (list of (T, N) masks) a separate fit
+    per part, each name scored by the part it is in that session. Cached under ``key``."""
+
+    def f():
+        sic, univ = c.sic, c.univ
+        arrs = [x for x, _ in xs]
+        month = p.dates.astype("datetime64[M]")
+        ends = np.flatnonzero(np.r_[month[1:] != month[:-1], True])
+        out = np.full(y.shape, np.nan, dtype=np.float32)
+        for part in parts or [None]:
+            fits = _fq53_fits(p, c, y, xs, huber, groups, part)
+            for t0, prm in fits:
+                nxt = ends[ends > t0]
+                t1 = int(nxt[0]) if nxt.size else y.shape[0]
+                for t in range(t0, t1):
+                    m = univ[t] & np.isfinite(y[t]) & (sic[t] >= 0)
+                    if part is not None:
+                        m &= part[t]
+                    if not m.any():
+                        continue
+                    idx, r = _fq53_apply(y[t], [x[t] for x in arrs], sic[t], m, prm)
+                    out[t, idx] = -r
+        return out
+
+    return c.get(f"r2fq53_{key}", f)
+
+
+def _fq53_top(c: Ctx, n: int = 1000) -> np.ndarray:
+    """True for the ``n`` largest universe names by market cap at the previous close."""
+
+    def f():
+        mc = np.where(c.univ, _fq53_mc(c), np.nan)
+        r = np.argsort(np.argsort(-np.nan_to_num(mc, nan=-np.inf), axis=1), axis=1)
+        return (r < n) & np.isfinite(mc)
+
+    return c.get(f"r2fq53_top{n}", f)
+
+
+def _fq53(name: str, desc: str, **kw):
+    return alpha(
+        f"r2_fq53_multiple_residual_quality{name}", FAMILY, "FQ53", desc, horizon="3-12m", **kw
+    )
+
+
+@_fq53("", "Minus the residual of ln(EV / TTM revenue) from a monthly cross-sectional Huber fit "
+       "on gross margin, operating margin, a loss dummy, revenue growth, R&D / revenue, "
+       "ln assets, debt / assets, gross-margin instability (FQ23) and 2-digit SIC dummies; "
+       "recomputed daily with the current EV and the latest fit; ex-financials (variant a)")  # fmt: skip
+def fq53_main(p, c):
+    return _fq53_resid(p, c, "main", _fq53_y(p, c), _fq53_xs(p, c))
+
+
+@_fq53("__ols", "As the main score with a plain OLS fit instead of Huber (variant c)")
+def fq53_ols(p, c):
+    return _fq53_resid(p, c, "ols", _fq53_y(p, c), _fq53_xs(p, c), huber=False)
+
+
+@_fq53("__split", "As the main score fitted separately in the 1,000 largest names and the "
+       "rest by previous-close market cap (variant d)")  # fmt: skip
+def fq53_split(p, c):
+    top = _fq53_top(c)
+    return _fq53_resid(p, c, "split", _fq53_y(p, c), _fq53_xs(p, c), parts=[top, ~top])
+
+
+@_fq53("__book", "Minus the residual of ln(market cap / intangible-adjusted book, FQ46's IBE) "
+       "from a monthly Huber fit on return on equity, revenue growth, payout and debt / "
+       "assets with 2-digit SIC dummies; ex-financials, IBE > 0 (variant b)")  # fmt: skip
+def fq53_book(p, c):
+    def y():
+        ibe = _fq46_book(p, c)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = np.log(_fq53_mc(c) / np.where(ibe > 0, ibe, np.nan))
+        return np.where(_fq53_exfin(c), v, np.nan).astype(np.float32)
+
+    xs = [(_fq53_raw(p, c, k), "c") for k in ("roe", "g", "pay", "da")]
+    return _fq53_resid(p, c, "book", c.get("r2fq53_ybook", y), xs)
+
+
+@_fq53("__nodum", "As the main score without the SIC dummies (one intercept; industry left to "
+       "the evaluator's neutralisation)")  # fmt: skip
+def fq53_nodum(p, c):
+    return _fq53_resid(p, c, "nodum", _fq53_y(p, c), _fq53_xs(p, c), groups=False)
+
+
+@_fq53("__plag21", "Doubt test: the main score with the price input lagged 21 more sessions "
+       "(EV at the close 22 sessions back, in the fits and the daily residual)")  # fmt: skip
+def fq53_plag21(p, c):
+    return _fq53_resid(p, c, "plag21", _fq53_y(p, c, 22), _fq53_xs(p, c))
+
+
+@_fq53("__ctrl_evs", "Control: minus ln(EV / TTM revenue), the plain multiple; ex-financials")
+def fq53_ctrl_evs(p, c):
+    return -_fq53_y(p, c)
+
+
+@_fq53("__big", "The main score in the 1,000 largest names by previous-close market cap only",
+       gated=True)  # fmt: skip
+def fq53_big(p, c):
+    return ops.gate(fq53_main(p, c), _fq53_top(c))
+
+
+@_fq53("__small", "The main score outside the 1,000 largest names only", gated=True)
+def fq53_small(p, c):
+    return ops.gate(fq53_main(p, c), ~_fq53_top(c))
+
+
+# second round, after the first results: the main earns 0.16 at h0 (plain 0.21) against 0.00 for
+# the plain multiple (__ctrl_evs), but its P&L is 0.91 the plain multiple's and 0.26 1-month
+# reversal's; after 1-month reversal nothing is left (-0.05), and with the price lagged a month
+# (__plag21) it earns -0.06: the catalogue's doubt test fires. It lives in ranks 1,001-2,000
+# (0.56; the 1,000 largest -0.26), and separate fits by size help (0.30). What does the quality
+# adjustment add at equal plain multiple, and beyond reversal and momentum; does it hold with the
+# stale price; is the quality-implied multiple itself the signal; other multiples and sector fits.
+
+
+def _fq53_rev21(c: Ctx) -> np.ndarray:
+    """1-month reversal known at t: minus the log return over sessions t-21 .. t-1."""
+    return c.get("r2fq53_rev21", lambda: -ops.delay(ops.ts_sum(c.lr, 21, 15), 1))
+
+
+@_fq53("__xevs", "Rank of the main score less its fit on the rank of the plain multiple "
+       "(__ctrl_evs): what the quality adjustment adds at equal EV / revenue")  # fmt: skip
+def fq53_xevs(p, c):
+    return _fq46_resid(p, c, fq53_main(p, c), [fq53_ctrl_evs(p, c)], "fq53_xevs")
+
+
+@_fq53("__xvr", "Rank of the main score less its fit on the ranks of the plain multiple, "
+       "1-month reversal and 12-1 momentum")  # fmt: skip
+def fq53_xvr(p, c):
+    xs = [fq53_ctrl_evs(p, c), _fq53_rev21(c), _fq4_mom(c)]
+    return _fq46_resid(p, c, fq53_main(p, c), xs, "fq53_xvr")
+
+
+@_fq53("__plag21_xevs", "Doubt test at equal multiple: rank of __plag21 less its fit on the "
+       "rank of the plain multiple at the same lagged price")  # fmt: skip
+def fq53_plag21_xevs(p, c):
+    return _fq46_resid(p, c, fq53_plag21(p, c), [-_fq53_y(p, c, 22)], "fq53_plag21_xevs")
+
+
+@_fq53("__qual", "The fitted multiple alone (main fit's quality-implied ln(EV / revenue), "
+       "industry intercepts included): quality as the market prices it")  # fmt: skip
+def fq53_qual(p, c):
+    return c.get("r2fq53_qual", lambda: _fq53_y(p, c) + fq53_main(p, c))
+
+
+@_fq53("__gp", "As the main score with ln(EV / TTM gross profit) as the multiple (gross profit "
+       "> 0)")  # fmt: skip
+def fq53_gp(p, c):
+    def y():
+        gp = _fq53_raw(p, c, "gm") * _fq53_raw(p, c, "rev")
+        yy = _fq53_y(p, c) + np.log(_fq53_raw(p, c, "rev")) - np.log(np.where(gp > 0, gp, np.nan))
+        return yy.astype(np.float32)
+
+    return _fq53_resid(p, c, "gp", c.get("r2fq53_ygp", y), _fq53_xs(p, c))
+
+
+_FQ53_SECTORS = ((0, 1), (2,), (3,), (4,), (5,), (7,), (8, 9))  # 1-digit SIC groups, ex-FIN
+
+
+@_fq53("__sector", "As the main score fitted separately within each 1-digit SIC sector (0-1, "
+       "2, 3, 4, 5, 7, 8-9), 2-digit dummies inside: the pricing of margins and growth may "
+       "differ by sector")  # fmt: skip
+def fq53_sector(p, c):
+    d1 = c.sic // 10
+    parts = [np.isin(d1, g) for g in _FQ53_SECTORS]
+    return _fq53_resid(p, c, "sector", _fq53_y(p, c), _fq53_xs(p, c), parts=parts)
+
+
+# third round: at equal plain multiple the residual earns 0.28 (__xevs) with the current price
+# and 0.03 with the price a month old (__plag21_xevs); after the plain multiple and 1-month
+# reversal 0.26 of the main is left, 0.03 of the lagged-price version. The quality-implied
+# multiple alone (__qual) earns 0.21 and is a quality bet (P&L -0.89 with the plain multiple).
+# Fits by size (0.30) and by sector (0.29) both beat the pooled fit; the book-based form fails
+# (-0.06). Does the stale price kill the better fits too, does the price at 15:30 add (the edge
+# is fast), and do sector and size fits combine?
+
+
+def _fq53_y1530(p, c: Ctx) -> np.ndarray:
+    """ln(EV / TTM revenue) with market cap at 15:30 of the session (``mcap_1530``)."""
+
+    def f():
+        mc = c.mcap_1530
+        mc = np.where(mc > 0, mc, np.nan)
+        ev = np.maximum(mc + _fq53_raw(p, c, "nd"), 0.1 * mc)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            y = np.log(ev / _fq53_raw(p, c, "rev"))
+        return np.where(_fq53_exfin(c), y, np.nan).astype(np.float32)
+
+    return c.get("r2fq53_y1530", f)
+
+
+@_fq53("__p1530", "As the main score with EV at 15:30 of the session (market cap from the "
+       "15:30 price) in the fits and the daily residual")  # fmt: skip
+def fq53_p1530(p, c):
+    return _fq53_resid(p, c, "p1530", _fq53_y1530(p, c), _fq53_xs(p, c))
+
+
+@_fq53("__split_plag21", "Doubt test on __split: separate size fits with the price input lagged "
+       "21 more sessions")  # fmt: skip
+def fq53_split_plag21(p, c):
+    top = _fq53_top(c)
+    return _fq53_resid(p, c, "split_plag21", _fq53_y(p, c, 22), _fq53_xs(p, c), parts=[top, ~top])
+
+
+@_fq53("__sector_plag21", "Doubt test on __sector: sector fits with the price input lagged 21 "
+       "more sessions")  # fmt: skip
+def fq53_sector_plag21(p, c):
+    d1 = c.sic // 10
+    parts = [np.isin(d1, g) for g in _FQ53_SECTORS]
+    return _fq53_resid(p, c, "sector_plag21", _fq53_y(p, c, 22), _fq53_xs(p, c), parts=parts)
+
+
+@_fq53("__secsplit", "As the main score fitted separately per 1-digit SIC sector and size half "
+       "(1,000 largest by previous-close market cap and the rest)")  # fmt: skip
+def fq53_secsplit(p, c):
+    d1 = c.sic // 10
+    top = _fq53_top(c)
+    parts = [np.isin(d1, g) & s for g in _FQ53_SECTORS for s in (top, ~top)]
+    return _fq53_resid(p, c, "secsplit", _fq53_y(p, c), _fq53_xs(p, c), parts=parts)
+
+
+@_fq53("__split_big", "__split in the 1,000 largest names only", gated=True)
+def fq53_split_big(p, c):
+    return ops.gate(fq53_split(p, c), _fq53_top(c))
+
+
+@_fq53("__split_small", "__split outside the 1,000 largest names only", gated=True)
+def fq53_split_small(p, c):
+    return ops.gate(fq53_split(p, c), ~_fq53_top(c))
+
+
+# fourth round: the edge sits in ranks 1,001-2,000 (__small 0.56, __split_small 0.60; the 1,000
+# largest -0.26 and -0.04), and there it survives the plain multiple and 1-month reversal
+# (P&L regression: 0.85 left for __split_small). Is that the plain value premium of small
+# names, and does the doubt test fire there too?
+
+
+@_fq53("__ctrl_evs_small", "Control: the plain multiple (__ctrl_evs) outside the 1,000 largest "
+       "names only", gated=True)  # fmt: skip
+def fq53_ctrl_evs_small(p, c):
+    return ops.gate(fq53_ctrl_evs(p, c), ~_fq53_top(c))
+
+
+@_fq53("__split_plag21_small", "Doubt test on __split_small: __split_plag21 outside the 1,000 "
+       "largest names only", gated=True)  # fmt: skip
+def fq53_split_plag21_small(p, c):
+    return ops.gate(fq53_split_plag21(p, c), ~_fq53_top(c))
+
+
+@_fq53("__ctrl_rev21_small", "Control: 1-month reversal (minus the log return over t-21 .. t-1) "
+       "outside the 1,000 largest names only", gated=True)  # fmt: skip
+def fq53_ctrl_rev21_small(p, c):
+    return ops.gate(_fq53_rev21(c), ~_fq53_top(c))
+
+
+# fifth round: in ranks 1,001-2,000 __split_small keeps 0.52 after the small-half plain multiple
+# and 1-month reversal, its lagged-price twin 0.14: the current price matters beyond a linear
+# 1-month reversal bet. How fast is that part: the price lagged one week instead of a month?
+
+
+@_fq53("__split_plag5", "Doubt test on __split, one week: separate size fits with the price "
+       "input lagged 5 more sessions")  # fmt: skip
+def fq53_split_plag5(p, c):
+    top = _fq53_top(c)
+    return _fq53_resid(p, c, "split_plag5", _fq53_y(p, c, 6), _fq53_xs(p, c), parts=[top, ~top])
+
+
+@_fq53("__split_plag5_small", "__split_plag5 outside the 1,000 largest names only", gated=True)
+def fq53_split_plag5_small(p, c):
+    return ops.gate(fq53_split_plag5(p, c), ~_fq53_top(c))
