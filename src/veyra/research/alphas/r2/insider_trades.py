@@ -3424,3 +3424,470 @@ def in27_top_dm2y(p, c):
 )
 def in27_top_w126_dm3y(p, c):
     return -_dm27(_dep27(p, c, 126, who="top"))
+
+
+# =========================================================================== IN32 plan_stop
+# IN32 ``plan_stop``: stopping or not renewing a 10b5-1 plan is the one legal way to act on good
+# news: no trade is made, so nothing is reported. A monthly plan seller who goes quiet while the
+# price is still above the plan's selling prices is choosing to keep the stock.
+# - Sale lines: every code S non-derivative disposal of an officer or director who is a person
+#   (IN25's ``_sale_lines25``: catalogue I1's filters, no amendments); PLAN = ``plan_fn`` or
+#   ``aff10b5one`` (catalogue I5). An owner-month is owner x issuer x calendar month of
+#   ``trans_date``; it is known from the earliest K of its lines.
+# - Plan runner at month m: PLAN owner-months known by D in at least 4 of the 5 months before m.
+#   Check date D = the 8th session of month m + 1.
+# - Event at D if (i) no S line of the owner (plan or not) with a trade date in m is known by D;
+#   (ii) the owner is on the ROSTER at D (IN27's intervals) and STAKE(D) >= 0.25 x STAKE at the
+#   last session on or before D - 182 days, each as known on its own day (IN27's account
+#   intervals; both valid, the earlier one > 0); (iii) logp(D - 1) >= the lowest logp at the
+#   trade dates of the owner's PLAN lines with trade dates in the 6 months before m known by D.
+# - x = 1 per owner, 2 for TOP (the roster filing names a CEO, CFO, COO, president or chair);
+#   score DEC(x, 60) (catalogue I7; NaN on sessions with fewer than 20 live names).
+# Report: docs/alpha_research/reports/insider_trades/IN32.md.
+# Timing: every filing counts from its K (public by 15:30) and the event is traded at the close
+# of D; trade dates only place lines in months and pick the closes of past sale dates (all
+# before D); the price test reads logp through D - 1. Look-back: cadence and price months
+# reach at most 15 months before D (quarterly variant), the earlier STAKE 182 days plus its
+# reports' 400 days and 21 sessions of split basis (about 420 sessions), roster filings 400
+# days; the score adds H - 1 <= 119 sessions (< 1,008).
+
+DAY32 = 8  # check date D: the 8th session of the period after m
+SPAN32 = 5  # cadence: the periods before m that are counted
+NEED32 = 4  # ... a PLAN owner-month known by D in at least this many of them
+FLOOR32 = 0.25  # (ii): STAKE(D) >= this share of STAKE 6 months earlier
+BACK32 = 182  # calendar days: "6 months earlier"
+PXM32 = 6  # (iii): PLAN sale dates in the 6 months before m
+H32 = 60  # DEC horizon, sessions
+TOPW32 = 2.0  # TOP owners count twice
+
+
+@lru_cache(maxsize=1)
+def _slines32() -> pl.DataFrame:
+    """Every code S non-derivative disposal of an officer or director who is a person
+    (``_sale_lines25``: catalogue I1's filters, no amendments, known by 2023-12-31): one row
+    per (``security_id``, ``owner_cik``, ``known``, ``trans_date``, ``plan``); ``plan``: the
+    line has a 10b5-1 flag (``plan_fn`` or ``aff10b5one``; catalogue I5's PLAN)."""
+    plan = pl.col("plan_fn").fill_null(False) | pl.col("aff10b5one").fill_null(False)
+    s = (
+        _sale_lines25(_sale_base25())
+        .select("issuer_cik", "owner_cik", "known", "trans_date", plan.alias("plan"))
+        .unique()
+        .collect()
+    )
+    from veyra.research.alphas.dx import _ev_common as E
+
+    k = ["security_id", "owner_cik", "known", "trans_date", "plan"]
+    return E.with_security(s, "issuer_cik").select(k).unique().sort(k)
+
+
+def _per32(d: np.ndarray, unit: str) -> np.ndarray:
+    """Calendar period of datetime64[D] dates: months since 1970-01 (``unit`` "m") or
+    quarters since 1970-Q1 ("q")."""
+    m = d.astype("datetime64[M]").astype(np.int64)
+    return m if unit == "m" else m // 3
+
+
+def _check32(p, unit: str, day: int, gap: int = 1) -> pl.DataFrame:
+    """(``P``, ``r``): the row of the ``day``-th session of period P + ``gap``, the check date
+    of period P (periods without such a session on the panel are left out)."""
+    rp = _per32(p.dates.astype("datetime64[D]"), unit)
+    per = np.arange(rp[0] - gap, rp[-1] + 1, dtype=np.int64)
+    d = np.searchsorted(rp, per + gap, "left") + day - 1
+    ok = d < p.T
+    ok[ok] = rp[d[ok]] == per[ok] + gap
+    return pl.DataFrame({"P": per[ok], "r": d[ok].astype(np.int64)})
+
+
+def _stake_acct32(p, c: Ctx, cls: bool = False) -> pl.DataFrame:
+    """IN27's account intervals (``_stake_iv27``) with the account kept: (``c``,
+    ``owner_cik``, ``acct``, ``sr``, ``se``, ``v``), sorted by ``sr``; per account they do not
+    overlap."""
+    f = _stake_lines27(cls)
+    col, rk, rd = _cols_rows(p, f)
+    ok = (col >= 0) & (rk < p.T)
+    f, col, rk, rd = f.filter(pl.Series(ok)), col[ok], rk[ok], rd[ok]
+    rd = np.clip(rd, np.maximum(rk - SPLIT_LAG27, 0), rk)
+    v = f["sa"].to_numpy() / _scum27(p, c)[np.minimum(rd, p.T - 1), col]
+    x = _stop27(p, f["known"], STAKE_DAYS27)
+    g = (
+        f.select("owner_cik", "acct", "known")
+        .with_columns(
+            pl.Series("c", col), pl.Series("r", rk), pl.Series("x", x), pl.Series("v", v)
+        )  # fmt: skip
+        .sort("c", "owner_cik", "acct", "r", "known", maintain_order=True)
+        .group_by("c", "owner_cik", "acct", "r", maintain_order=True)
+        .agg(pl.col("v").last(), pl.col("x").last())
+    )
+    nxt = pl.col("r").shift(-1).over("c", "owner_cik", "acct").fill_null(p.T)
+    g = g.with_columns(pl.min_horizontal(pl.col("x"), nxt).alias("e"))
+    g = g.filter(pl.col("e") > pl.col("r"))
+    return g.select("c", "owner_cik", "acct", pl.col("r").alias("sr"), pl.col("e").alias("se"),
+                    "v").sort("sr")  # fmt: skip
+
+
+def _stake_at32(st: pl.DataFrame, q: pl.DataFrame, row: str) -> pl.DataFrame:
+    """STAKE at row ``row`` of each (``c``, ``owner_cik``, ``row``) of ``q``: the sum over the
+    owner's accounts whose interval covers the row (null where none does)."""
+    k = ["c", "owner_cik", row]
+    acc = st.select("c", "owner_cik", "acct").unique()
+    qq = q.select(k).unique().join(acc, on=["c", "owner_cik"]).sort(row)
+    j = qq.join_asof(st, left_on=row, right_on="sr", by=["c", "owner_cik", "acct"],
+                     strategy="backward", check_sortedness=False)  # fmt: skip
+    j = j.filter(pl.col("se") > pl.col(row))
+    return j.group_by(k).agg(pl.col("v").sum().alias("stk"))
+
+
+def _ev32(p, c: Ctx, unit: str = "m", span: int = SPAN32, need: int = NEED32,
+          day: int = DAY32, cls: bool = False, gap: int = 1) -> pl.DataFrame:  # fmt: skip
+    """Cached ``_ev_build32``."""
+    key = f"r2in32_ev_{unit}_{span}_{need}_{day}_{int(cls)}_{gap}"
+    return c.get(key, lambda: _ev_build32(p, c, unit, span, need, day, cls, gap))
+
+
+def _ev_build32(p, c: Ctx, unit, span, need, day, cls, gap=1) -> pl.DataFrame:
+    """Plan-runner checks: one row per (column ``c``, ``owner_cik``, period ``P``) where the
+    owner has PLAN owner-periods known by the check date ``r`` (= D) in at least ``need`` of
+    the ``span`` periods before P. Flags (all from filings with K <= D):
+    ``stop`` (i): no S line with a trade date in P is known by D;
+    ``late``: such a line exists but is known only after D (diagnostic; never in a score);
+    ``res``: an S line with a trade date in P + 1 is already known by D.
+    ``gap`` 2: D is in period P + 2 and the stop needs no S line in P and P + 1 (``res``:
+    in P + 2).
+    ``ros``, ``top``: on the ROSTER at D, and its roster filing names a TOP officer;
+    ``st1``, ``st0``: STAKE at D and at the last session on or before D - 182 days (null where
+    no account counts); ``pmin``: the lowest logp at the trade dates of the owner's PLAN lines
+    with trade dates in the 6 months before P (2 quarters for ``unit`` "q") known by D;
+    ``px``: logp at D - 1."""
+    s = _slines32()
+    col, rk, rtd = _cols_rows(p, s)
+    tp = _per32(s["trans_date"].to_numpy().astype("datetime64[D]"), unit)
+    ok = (col >= 0) & (rk < p.T) & (rtd >= 0)
+    ln = (
+        s.select("owner_cik", "plan")
+        .with_columns(
+            pl.Series("c", col), pl.Series("k", rk), pl.Series("td", rtd), pl.Series("tp", tp)
+        )  # fmt: skip
+        .filter(pl.Series(ok))
+    )
+    chk = _check32(p, unit, day, gap)
+    oc = ["c", "owner_cik"]
+    sm = ln.group_by(oc + ["tp"]).agg(pl.col("k").min())
+    pm = ln.filter(pl.col("plan")).group_by(oc + ["tp"]).agg(pl.col("k").min())
+    run = (
+        pm.with_columns(pl.int_ranges(1, span + 1, dtype=pl.Int64).alias("s"))
+        .explode("s")
+        .with_columns((pl.col("tp") + pl.col("s")).alias("P"))
+        .join(chk, on="P")
+        .filter(pl.col("k") <= pl.col("r"))
+        .group_by(oc + ["P", "r"])
+        .agg(pl.len().alias("n"))
+        .filter(pl.col("n") >= need)
+    )
+    cur = (
+        sm.with_columns(pl.int_ranges(0, gap, dtype=pl.Int64).alias("g"))
+        .explode("g")
+        .group_by(oc + [(pl.col("tp") - pl.col("g")).alias("P")])
+        .agg(pl.col("k").min().alias("kc"))
+    )
+    nx = sm.select(oc + [(pl.col("tp") - gap).alias("P"), pl.col("k").alias("kn")])
+    run = run.join(cur, on=oc + ["P"], how="left").join(nx, on=oc + ["P"], how="left")
+    run = run.with_columns(
+        (pl.col("kc").is_null() | (pl.col("kc") > pl.col("r"))).alias("stop"),
+        (pl.col("kc").is_not_null() & (pl.col("kc") > pl.col("r"))).alias("late"),
+        (pl.col("kn").is_not_null() & (pl.col("kn") <= pl.col("r"))).alias("res"),
+    ).drop("kc", "kn")
+    # ROSTER at D (IN27's per-owner intervals do not overlap)
+    ro = _roster_iv27(p, c).select(oc + [pl.col("r").alias("r0"), "e", "top"]).sort("r0")
+    run = run.sort("r").join_asof(ro, left_on="r", right_on="r0", by=oc, strategy="backward",
+                                  check_sortedness=False)  # fmt: skip
+    run = run.with_columns(
+        (pl.col("e").is_not_null() & (pl.col("e") > pl.col("r"))).alias("ros"),
+        (pl.col("e").is_not_null() & (pl.col("e") > pl.col("r")) & pl.col("top").fill_null(False))
+        .alias("top"),
+    ).drop("r0", "e")  # fmt: skip
+    # (ii) and (iii) on every check (the scores use them on the stops; __vsrun_px on all)
+    dates = p.dates.astype("datetime64[D]")
+    st = run
+    r = st["r"].to_numpy()
+    r6 = np.searchsorted(dates, dates[r] - np.timedelta64(BACK32, "D"), "right") - 1
+    st = st.with_columns(pl.Series("r6", r6.astype(np.int64)))
+    sk = _stake_acct32(p, c, cls)
+    st = st.join(_stake_at32(sk, st.filter(pl.col("r6") >= 0), "r"), on=oc + ["r"], how="left")
+    st = st.rename({"stk": "st1"})
+    st = st.join(_stake_at32(sk, st.filter(pl.col("r6") >= 0), "r6"), on=oc + ["r6"],
+                 how="left").rename({"stk": "st0"})  # fmt: skip
+    lp = np.asarray(p.logp, dtype=np.float64)
+    pk = (
+        ln.with_columns(pl.Series("lp", lp[ln["td"].to_numpy(), ln["c"].to_numpy()]))
+        .with_columns(pl.col("lp").fill_nan(None))
+        .filter(pl.col("plan"))
+        .group_by(oc + ["tp", "k"])
+        .agg(pl.col("lp").min())
+    )
+    back = PXM32 if unit == "m" else PXM32 // 3
+    pk = (
+        pk.with_columns(pl.int_ranges(1, back + 1, dtype=pl.Int64).alias("s"))
+        .explode("s")
+        .with_columns((pl.col("tp") + pl.col("s")).alias("P"))
+        .join(st.select(oc + ["P", "r"]), on=oc + ["P"])
+        .filter(pl.col("k") <= pl.col("r"))
+        .group_by(oc + ["P"])
+        .agg(pl.col("lp").min().alias("pmin"))
+    )
+    st = st.join(pk, on=oc + ["P"], how="left")
+    px = lp[np.maximum(st["r"].to_numpy() - 1, 0), st["c"].to_numpy()]
+    st = st.with_columns(pl.Series("px", np.where(st["r"].to_numpy() >= 1, px, np.nan)))
+    st = st.with_columns(pl.col("px").fill_nan(None), pl.col("pmin").fill_nan(None)).drop("r6")
+    return st.sort("r", "c", "owner_cik", "P")
+
+
+def _sel32(ev: pl.DataFrame, ii: str = "pass", iii: str = "pass", who: str = "all",
+           nxt: bool = False) -> pl.DataFrame:  # fmt: skip
+    """The stop events of ``_ev32``: on the ROSTER at D; ``ii`` / ``iii`` "pass" (the screen
+    holds), "fail" (it fails) or "any"; ``who`` "top": TOP owners only; ``nxt``: no S line with
+    a trade date in the next period known by D either."""
+    ev = ev.filter(pl.col("stop") & pl.col("ros"))
+    okii = (pl.col("st0") > 0) & (pl.col("st1") >= FLOOR32 * pl.col("st0"))
+    okiii = pl.col("px") >= pl.col("pmin")
+    if ii == "pass":
+        ev = ev.filter(okii.fill_null(False))
+    elif ii == "fail":
+        ev = ev.filter(~okii.fill_null(True))
+    if iii == "pass":
+        ev = ev.filter(okiii.fill_null(False))
+    elif iii == "fail":
+        ev = ev.filter(~okiii.fill_null(True))
+    if who == "top":
+        ev = ev.filter(pl.col("top"))
+    if nxt:
+        ev = ev.filter(~pl.col("res"))
+    return ev
+
+
+def _ps32(p, c: Ctx, h: int = H32, topw: float = TOPW32, ii: str = "pass", iii: str = "pass",
+          who: str = "all", nxt: bool = False, **kw) -> np.ndarray:  # fmt: skip
+    """DEC(x, h) over the stop events (``_sel32``), x = ``topw`` for TOP owners, else 1
+    (``kw``: ``_ev32``'s period, cadence, check day and stake options)."""
+    ev = _sel32(_ev32(p, c, **kw), ii, iii, who, nxt)
+    x = np.where(ev["top"].to_numpy(), topw, 1.0)
+    return _dec(p, c, ev, x, h)
+
+
+_N32 = "r2_in32_plan_stop"
+_DESC32 = (
+    "IN32: a 10b5-1 plan seller stops although the price is still good. Plan runner at month "
+    "m: an officer or director (person) with 10b5-1 flagged sales (code S) in at least NEED "
+    "of the SPAN months before m, as known at D = the 8th session of month m + 1; event at D "
+    "if (i) no sale by the owner with a trade date in m is known by D, (ii) the owner is on "
+    "the roster and holds at least 25% of the common stake held 6 months earlier, (iii) the "
+    "close of D - 1 (log total return) is at or above the lowest close on the plan's sale "
+    "dates of the 6 months before m"
+)
+_CAT32 = "; x = +1 per owner, 2 for CEO, CFO, COO, president or chair"
+
+
+@alpha(_N32, FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 4 of 5 months",
+       horizon="1-3m")  # fmt: skip
+def in32_main(p, c):
+    return _ps32(p, c)
+
+
+@alpha(f"{_N32}__c3of4", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 3 of 4 "
+       "months (variant a)", horizon="1-3m")  # fmt: skip
+def in32_c3of4(p, c):
+    return _ps32(p, c, span=4, need=3)
+
+
+@alpha(f"{_N32}__c6of6", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 6 of 6 "
+       "months (variant a)", horizon="1-3m")  # fmt: skip
+def in32_c6of6(p, c):
+    return _ps32(p, c, span=6, need=6)
+
+
+@alpha(f"{_N32}__noiii", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 4 of 5 "
+       "months; without condition (iii) (variant b)", horizon="1-3m")  # fmt: skip
+def in32_noiii(p, c):
+    return _ps32(p, c, iii="any")
+
+
+@alpha(f"{_N32}__failiii", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 4 of 5 "
+       "months; doubt clause: only stops that FAIL condition (iii) (price below the plan's "
+       "range: mechanical pauses)", horizon="1-3m")  # fmt: skip
+def in32_failiii(p, c):
+    return _ps32(p, c, iii="fail")
+
+
+@alpha(f"{_N32}__qtr", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); quarterly "
+       "cadence (variant c): calendar quarters in place of months, flagged sales in each of "
+       "the 4 quarters before quarter m, none with a trade date in m known by the 8th session "
+       "after it; the price test over the 2 quarters before m", horizon="1-3m")  # fmt: skip
+def in32_qtr(p, c):
+    return _ps32(p, c, unit="q", span=4, need=4)
+
+
+@alpha(f"{_N32}__h30", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 30); 4 of 5 months "
+       "(variant d)", horizon="1-3m")  # fmt: skip
+def in32_h30(p, c):
+    return _ps32(p, c, h=30)
+
+
+@alpha(f"{_N32}__h120", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 120); 4 of 5 "
+       "months (variant d)", horizon="1-3m")  # fmt: skip
+def in32_h120(p, c):
+    return _ps32(p, c, h=120)
+
+
+@alpha(f"{_N32}__top", FAMILY, "IN32", _DESC32 + "; CEO, CFO, COO, president or chair only, "
+       "x = 1; score DEC(x, 60); 4 of 5 months", horizon="1-3m")  # fmt: skip
+def in32_top(p, c):
+    return _ps32(p, c, topw=1.0, who="top")
+
+
+@alpha(f"{_N32}__eq", FAMILY, "IN32", _DESC32 + "; x = +1 per owner (all owners alike); score "
+       "DEC(x, 60); 4 of 5 months", horizon="1-3m")  # fmt: skip
+def in32_eq(p, c):
+    return _ps32(p, c, topw=1.0)
+
+
+@alpha(f"{_N32}__noii", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 4 of 5 months; "
+       "without condition (ii) (roster still required)", horizon="1-3m")  # fmt: skip
+def in32_noii(p, c):
+    return _ps32(p, c, ii="any")
+
+
+@alpha(f"{_N32}__vsrun", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 4 of 5 "
+       "months; traded only in firms with a plan runner on the roster checked in the last 60 "
+       "sessions (stops against runners who kept selling)", horizon="1-3m",
+       gated=True)  # fmt: skip
+def in32_vsrun(p, c):
+    ev = _ev32(p, c).filter(pl.col("ros"))
+    live = _live_owners(p, ev.select("r", "c", "owner_cik"), H32) > 0
+    return ops.gate(_ps32(p, c), live)
+
+
+@alpha(f"{_N32}__d15", FAMILY, "IN32", _DESC32.replace("8th session", "15th session") + _CAT32
+       + "; score DEC(x, 60); 4 of 5 months; check date D = the 15th session (late filers "
+       "have more time to show up)", horizon="1-3m")  # fmt: skip
+def in32_d15(p, c):
+    return _ps32(p, c, day=15)
+
+
+@alpha(f"{_N32}__nxt", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 4 of 5 months; "
+       "also no sale with a trade date in month m + 1 known by D (not resumed)",
+       horizon="1-3m")  # fmt: skip
+def in32_nxt(p, c):
+    return _ps32(p, c, nxt=True)
+
+
+@alpha(f"{_N32}__cls", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 4 of 5 months; "
+       "the stake also counts convertible class shares reported as derivatives (IN27's __cls)",
+       horizon="1-3m")  # fmt: skip
+def in32_cls(p, c):
+    return _ps32(p, c, cls=True)
+
+
+@alpha(f"{_N32}__z", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 4 of 5 months; z "
+       "transform (owners and decay size the bet)", horizon="1-3m", transform="z")  # fmt: skip
+def in32_z(p, c):
+    return _ps32(p, c)
+
+
+@alpha(f"{_N32}__small", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 4 of 5 months; "
+       "the less liquid half of the universe only (63-session dollar volume through t-1)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def in32_small(p, c):
+    return ops.gate(_ps32(p, c), _half(c, True))
+
+
+@alpha(f"{_N32}__large", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 4 of 5 months; "
+       "the more liquid half of the universe only (63-session dollar volume through t-1)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def in32_large(p, c):
+    return ops.gate(_ps32(p, c), _half(c, False))
+
+
+# Round 2: the stops do no better than the plan runners who kept selling (__vsrun 0.01; event
+# study: +51 against +35 bp over 63 sessions), so the main may be a bet on firms with plan
+# sellers. A control holds those runners; a like-for-like contrast keeps only runners whose
+# price is still above the plan's range; the lags of the check date; two pairings of the
+# levers that helped (3 of 4 months, no price test, faster decay).
+@alpha(f"{_N32}__ctrl_run", FAMILY, "IN32", "IN32 control: plan runners (officers and "
+       "directors with 10b5-1 flagged sales in at least 4 of the 5 months before m, as known at "
+       "D = the 8th session of month m + 1) on the roster who did NOT stop (a sale with a trade "
+       "date in m known by D); x = +1 per owner, 2 for CEO, CFO, COO, president or chair; "
+       "score DEC(x, 60)", horizon="1-3m")  # fmt: skip
+def in32_ctrl_run(p, c):
+    ev = _ev32(p, c).filter(~pl.col("stop") & pl.col("ros")).sort("r", "c", "owner_cik")
+    return _dec(p, c, ev, np.where(ev["top"].to_numpy(), TOPW32, 1.0), H32)
+
+
+@alpha(f"{_N32}__vsrun_px", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 4 of 5 "
+       "months; traded only in firms with a plan runner on the roster passing (ii) and (iii) "
+       "checked in the last 60 sessions (stops against runners with the same screens who kept "
+       "selling)", horizon="1-3m", gated=True)  # fmt: skip
+def in32_vsrun_px(p, c):
+    ev = _sel32(_ev32(p, c).with_columns(pl.lit(True).alias("stop")))
+    live = _live_owners(p, ev.select("r", "c", "owner_cik"), H32) > 0
+    return ops.gate(_ps32(p, c), live)
+
+
+@alpha(f"{_N32}__d3", FAMILY, "IN32", _DESC32.replace("8th session", "3rd session") + _CAT32
+       + "; score DEC(x, 60); 4 of 5 months; check date D = the 3rd session (earlier, more "
+       "late filings missed)", horizon="1-3m")  # fmt: skip
+def in32_d3(p, c):
+    return _ps32(p, c, day=3)
+
+
+@alpha(f"{_N32}__noiii_h30", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 30); 4 of 5 "
+       "months; without condition (iii)", horizon="1-3m")  # fmt: skip
+def in32_noiii_h30(p, c):
+    return _ps32(p, c, h=30, iii="any")
+
+
+@alpha(f"{_N32}__c3of4_noiii", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 60); 3 of 4 "
+       "months; without condition (iii)", horizon="1-3m")  # fmt: skip
+def in32_c3of4_noiii(p, c):
+    return _ps32(p, c, span=4, need=3, iii="any")
+
+
+# Round 3: the control (runners who kept selling) does better than the stops (0.51 against
+# 0.37), and the like-for-like contrast is flat (__vsrun_px 0.06). A third of a month's stops
+# may be a skipped month rather than a stopped plan, so a stop over two silent months; and the
+# control at the faster decay of the best expression so far (__noiii_h30).
+@alpha(f"{_N32}__stop2", FAMILY, "IN32", _DESC32.replace("month m + 1", "month m + 2") + _CAT32
+       + "; score DEC(x, 60); 4 of 5 months before m; (i) over two months: no sale with a trade "
+       "date in m or m + 1 known by D (a stopped plan, not a skipped month)",
+       horizon="1-3m")  # fmt: skip
+def in32_stop2(p, c):
+    return _ps32(p, c, gap=2)
+
+
+@alpha(f"{_N32}__stop2_noiii", FAMILY, "IN32", _DESC32.replace("month m + 1", "month m + 2")
+       + _CAT32 + "; score DEC(x, 60); 4 of 5 months before m; (i) over two months: no sale "
+       "with a trade date in m or m + 1 known by D; without condition (iii)",
+       horizon="1-3m")  # fmt: skip
+def in32_stop2_noiii(p, c):
+    return _ps32(p, c, gap=2, iii="any")
+
+
+@alpha(f"{_N32}__ctrl_run_h30", FAMILY, "IN32", "IN32 control: plan runners (officers and "
+       "directors with 10b5-1 flagged sales in at least 4 of the 5 months before m, as known at "
+       "D = the 8th session of month m + 1) on the roster who did NOT stop (a sale with a trade "
+       "date in m known by D); x = +1 per owner, 2 for CEO, CFO, COO, president or chair; "
+       "score DEC(x, 30)", horizon="1-3m")  # fmt: skip
+def in32_ctrl_run_h30(p, c):
+    ev = _ev32(p, c).filter(~pl.col("stop") & pl.col("ros")).sort("r", "c", "owner_cik")
+    return _dec(p, c, ev, np.where(ev["top"].to_numpy(), TOPW32, 1.0), 30)
+
+
+# Round 4: __noiii_h30 keeps 0.44 after the runner control (P&L correlation 0.68). Is that the
+# stop? The same contrast as __vsrun_px on its events: stops (no price test) against runners
+# with the stake screen who kept selling, at the same 30-session decay.
+@alpha(f"{_N32}__vsrun_noiii_h30", FAMILY, "IN32", _DESC32 + _CAT32 + "; score DEC(x, 30); 4 of "
+       "5 months; without condition (iii); traded only in firms with a plan runner on the "
+       "roster passing (ii) checked in the last 30 sessions (stops against runners who kept "
+       "selling)", horizon="1-3m", gated=True)  # fmt: skip
+def in32_vsrun_noiii_h30(p, c):
+    ev = _sel32(_ev32(p, c).with_columns(pl.lit(True).alias("stop")), iii="any")
+    live = _live_owners(p, ev.select("r", "c", "owner_cik"), 30) > 0
+    return ops.gate(_ps32(p, c, h=30, iii="any"), live)
