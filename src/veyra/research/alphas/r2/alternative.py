@@ -2375,3 +2375,779 @@ def al48_diff_quiet2_rare_vol125(p, c):
        horizon="1-3m")  # fmt: skip
 def al48_diff_quiet2_rare_strict(p, c):
     return _al48(p, c, form="diff", sel="quiet2", elig="rare", strict=True)
+
+
+# =========================================================================== AL62
+# AL62 ``tech_peer_momentum``: returns of technology peers lead. Companies that patent in the
+# same classes are exposed to the same technical news, often across industry lines; investors
+# who follow an industry miss the link, so a company's price follows its technology peers with
+# a lag (Lee, Sun, Wang & Zhang 2019, monthly; here daily, point in time). Catalogue section G;
+# report: docs/alpha_research/reports/alternative/AL62.md.
+#
+# Data: ``patents/firm_cpc.parquet`` (CPC classes of every mapped firm patent; known by
+# 2023-12-31). A patent's classes are those printed at issue (``source = at_issue``) when it has
+# them (grants from 2013-05), else the current ones (mild taxonomy hindsight before 2013,
+# catalogue D8). Each patent contributes its assignee ``share`` split equally over its distinct
+# classes (``cpc_subclass``; ``__grp`` ``cpc_group``). Company level: lines sharing a CIK are
+# one company, a patent mapped to two of its lines counts once. ``__strict``: only patents
+# matched to the security by exact name (catalogue D7; ``patent_firms.map_method``).
+#
+# Peer graph (catalogue D8), rebuilt on the first session m of every month from rows known by
+# m: technology vector TV = class weights of the patents known in rows m-984 .. m (985 sessions,
+# in place of the catalogue's 5 years: a month's graph serves up to 23 rows, so no score row
+# reads past 1,008 sessions, decision 12), normalised; TECHSIM = cosine of TV
+# between companies of E_pat at m (AL48's: at least 5 patents known in the trailing 756
+# sessions, on the company's universe line). Peers of i: the 30 companies with the highest
+# TECHSIM, at least 0.15, weights proportional to TECHSIM; ``xind`` the same among companies
+# of another 2-digit SIC (at m). E = E_pat names with at least 5 peers. The graph of month m
+# serves rows m .. (next month's first session) - 1.
+#
+# Score of row t: x = TECHPEER(S), S_j = sum of AL1's industry-adjusted return ``ar`` of peer j
+# over rows t-L .. t-1 (bars through t-1, decision 1), the weighted mean over the peers with a
+# finite S (at least 3). ``__1530``: S_j over rows t-L+1 .. t-1 plus the industry-adjusted
+# return from the close of t-1 to 15:30 of t. Names outside E (or not on the universe) NaN;
+# sessions with fewer than 30 scored names NaN. Rank transform (the catalogue's pct_E).
+# No smoothing (decision 14): the window L is the signal's formation period, not a hold.
+# Look-back: classes 985 sessions before the month's first session (at most 1,007 before a
+# score row), E_pat 756, returns at most 63: within the cap.
+
+TP_CAP = 985  # class profile: patents known in rows m-984 .. m; m + 22 - 1007 < m - 984
+TP_K = 30  # peers per company (catalogue D8)
+TP_MIN = 0.15  # minimum TECHSIM of a peer
+TP_NPEER = 5  # E: at least 5 peers
+TP_LIVE = 3  # a score needs at least 3 peers with a finite return sum
+
+
+@lru_cache(maxsize=4)
+def _cpc_rows(level: str = "sub", strict: bool = False) -> pl.DataFrame:
+    """Firm patent classes known by 2023-12-31: ``security_id``, ``known``, ``pid`` (patent
+    code), ``cls`` (class code), ``w`` (assignee share / distinct classes of the patent). At
+    issue where the patent has classes at issue, else current."""
+    col = "cpc_subclass" if level == "sub" else "cpc_group"
+    f = pl.scan_parquet(ALT / "patents" / "firm_cpc.parquet").filter(
+        pl.col("known") <= LAST_KNOWN,
+        pl.col("security_id").is_not_null(),
+        pl.col(col).is_not_null(),
+    )
+    ai = f.filter(pl.col("source") == "at_issue").select("patent_id").unique()
+    f = f.join(ai.with_columns(pl.lit(True).alias("ai")), on="patent_id", how="left")
+    f = f.filter((pl.col("source") == "at_issue") == pl.col("ai").fill_null(False))
+    if strict:
+        ex = (
+            pl.scan_parquet(ALT / "patents" / "patent_firms.parquet")
+            .filter(pl.col("map_method") == "exact", pl.col("security_id").is_not_null())
+            .select("patent_id", "security_id")
+            .unique()
+        )
+        f = f.join(ex, on=["patent_id", "security_id"], how="semi")
+    f = f.select("patent_id", "security_id", "known", "share", pl.col(col).alias("cls")).unique(
+        ["patent_id", "security_id", "cls"]
+    )
+    f = f.with_columns(
+        (pl.col("share") / pl.col("cls").n_unique().over("patent_id", "security_id")).alias("w"),
+        pl.col("patent_id").rank("dense").cast(pl.UInt32).alias("pid"),
+        pl.col("cls").rank("dense").cast(pl.UInt32).alias("cls"),
+    )
+    return f.select("security_id", "known", "pid", "cls", "w").collect()
+
+
+def _rep(p) -> np.ndarray:
+    """(N,) the company's representative panel column (lowest column sharing the CIK)."""
+    rep = np.arange(p.N)
+    for g in _multi(p):
+        rep[g] = g.min()
+    return rep
+
+
+def _tp_table(p, level: str, strict: bool) -> tuple[np.ndarray, ...]:
+    """Company-level class rows sorted by known row: (k, co, cls, w); a patent counts once per
+    company (largest share over its lines, first known row)."""
+    r = _cpc_rows(level, strict)
+    ids = pl.DataFrame({"security_id": list(p.ids), "col": np.arange(p.N, dtype=np.int64)})
+    r = r.join(ids, on="security_id", how="inner")
+    dates = p.dates.astype("datetime64[D]")
+    kn = r["known"].to_numpy().astype("datetime64[D]")
+    k = np.searchsorted(dates, kn, "left")
+    ok = (kn >= dates[0]) & (k < p.T)  # nothing known before the panel's first session
+    t = pl.DataFrame(
+        {"k": k[ok], "co": _rep(p)[r["col"].to_numpy()[ok]], "pid": r["pid"].to_numpy()[ok],
+         "cls": r["cls"].to_numpy()[ok], "w": r["w"].to_numpy()[ok]}
+    )  # fmt: skip
+    t = (
+        t.group_by("co", "pid", "cls")
+        .agg(pl.col("w").max(), pl.col("k").min())
+        .group_by("k", "co", "cls")
+        .agg(pl.col("w").sum())
+        .sort("k", "co", "cls")  # a fixed order: float sums must not depend on group order
+    )
+    return tuple(t[x].to_numpy() for x in ("k", "co", "cls", "w"))
+
+
+def _tp_graph(p, c: Ctx, level: str = "sub", strict: bool = False) -> dict:
+    """{m: (cols, sims, peers, xpeers, focus)} for the first session m of every month the
+    score rows need: ``cols`` (n,) the E_pat universe lines at m; ``peers`` / ``xpeers`` (n, 30)
+    column indices of the top peers (all / other sic2; -1 padding) with ``sims`` / ``xsims``;
+    ``focus`` (n,) 1 - (classes holding half the weight) / 20, clipped to [0, 1]."""
+    key = f"al62_graph_{level}{'_strict' if strict else ''}"
+    if key in c._cache:
+        return c._cache[key]
+    from scipy import sparse
+
+    k, co, cls, w = _tp_table(p, level, strict)
+    ncls = int(cls.max()) + 1 if len(cls) else 1
+    e = _epat(p, c, "pat", strict)
+    rep = _rep(p)
+    sic = c.sic
+    rows = _months(p, "M")
+    rows = rows[rows >= max(c.start_row - 70, 0)]
+    out = {}
+    for m in rows:
+        lo, hi = np.searchsorted(k, [m - TP_CAP + 1, m + 1], "left")
+        cols = np.flatnonzero(e[m])
+        if hi <= lo or len(cols) < TP_NPEER + 1:
+            continue
+        M = sparse.csr_matrix((w[lo:hi], (co[lo:hi], cls[lo:hi])), shape=(p.N, ncls))
+        V = M[rep[cols]]
+        nrm = np.sqrt(np.asarray(V.multiply(V).sum(axis=1)).ravel())
+        have = nrm > 0
+        cols, V, nrm = cols[have], V[have], nrm[have]
+        Vr = V.tocsr()  # raw class weights: the focus counts classes by patent weight
+        V = sparse.diags(1.0 / nrm) @ V
+        S = np.asarray((V @ V.T).todense(), dtype=np.float64)
+        np.fill_diagonal(S, -1.0)
+        sc = sic[m, cols].astype(np.int64)
+        res = []
+        for X in (S, np.where(sc[:, None] != sc[None, :], S, -1.0)):
+            kk = min(TP_K, X.shape[1] - 1)
+            idx = np.argpartition(-X, kk - 1, axis=1)[:, :kk]
+            sv = np.take_along_axis(X, idx, axis=1)
+            o = np.argsort(-sv, axis=1)
+            idx, sv = np.take_along_axis(idx, o, axis=1), np.take_along_axis(sv, o, axis=1)
+            res.append((np.where(sv >= TP_MIN, cols[idx], -1), np.where(sv >= TP_MIN, sv, 0.0)))
+        focus = np.ones(len(cols))
+        for i in range(len(cols)):
+            d = np.sort(Vr.data[Vr.indptr[i] : Vr.indptr[i + 1]])[::-1]
+            if len(d):
+                half = 0.5 * d.sum() * (1.0 - 1e-9)  # exact halves count as reached
+                focus[i] = 1.0 - (np.searchsorted(np.cumsum(d), half) + 1) / 20.0
+        out[int(m)] = (cols, res[0][1], res[0][0], res[1][0], res[1][1], np.clip(focus, 0, 1))
+    c._cache[key] = out
+    return out
+
+
+def _tp_sum(p, c: Ctx, L: int, ret: str = "ar", skip: int = 0, snap: bool = False) -> np.ndarray:
+    """(T, N) float64 row t: sum of the return ``ret`` over rows t-L .. t-1-skip (``snap``: rows
+    t-L+1 .. t-1 plus the partial day to 15:30 of t). ``ret``: ``ar`` industry-adjusted,
+    ``mkt`` minus the equal-weighted member mean, ``ind`` the sic2 mean (ret - ar)."""
+    ar = np.asarray(_ar(p, c), dtype=np.float64)
+    if ret == "ar":
+        x = ar
+    else:
+        r = np.asarray(p.ret, dtype=np.float64)
+        x = r - np.asarray(c.mkt, dtype=np.float64)[:, None] if ret == "mkt" else r - ar
+    if not snap:
+        s = _wsum(x, 1 + skip, L)
+        n = _wsum(np.isfinite(x), 1 + skip, L)
+    else:
+        a15 = np.asarray(_ar1530(p, c), dtype=np.float64)
+        if ret != "ar":  # the partial day on the same basis: minus the member mean, or sic2
+            r15 = np.asarray(c.r_1530, dtype=np.float64)
+            if ret == "ind":
+                a15 = r15 - a15
+            else:
+                ok = p.member & np.isfinite(r15)
+                m15 = np.where(ok, r15, 0.0).sum(axis=1) / np.maximum(ok.sum(axis=1), 1)
+                a15 = r15 - m15[:, None]
+        s = _wsum(x, 1, L - 1) + np.where(np.isfinite(a15), a15, 0.0)
+        n = _wsum(np.isfinite(x), 1, L - 1) + np.isfinite(a15)
+    need = max((L - skip) * 2 // 3, 1)
+    return np.where(n >= need, s, np.nan)
+
+
+def _xs_resid(x: np.ndarray, regs: list) -> np.ndarray:
+    """Row by row: residual of ``x`` on a constant and the ``regs`` panels (names where all are
+    finite; NaN elsewhere and on rows with fewer than ``MIN_E`` such names)."""
+    out = np.full(x.shape, np.nan, dtype=np.float64)
+    for t in range(x.shape[0]):
+        ok = np.isfinite(x[t])
+        for o in regs:
+            ok &= np.isfinite(o[t])
+        if ok.sum() < MIN_E:
+            continue
+        A = np.column_stack([np.ones(ok.sum())] + [np.asarray(o[t][ok], np.float64) for o in regs])
+        b, *_ = np.linalg.lstsq(A, x[t][ok], rcond=None)
+        out[t, ok] = x[t][ok] - A @ b
+    return out
+
+
+_OWNB = ((1, 1), (2, 5), (6, 21), (22, 63))  # own-return lag buckets of ``xownb``
+
+
+def _al62(p, c: Ctx, L: int = 21, peers: str = "all", level: str = "sub", strict: bool = False,
+          ret: str = "ar", skip: int = 0, snap: bool = False, smin: float = TP_MIN,
+          form: str = "mean", sel: str | None = None, src: np.ndarray | None = None,
+          seed: int | None = None) -> np.ndarray:  # fmt: skip
+    """AL62 score (see the block comment). ``peers``: ``all`` or ``xind`` (other sic2 only).
+    ``smin``: peers with TECHSIM at least ``smin`` (``TP_MIN`` keeps the catalogue's set).
+    ``form``: ``mean`` TECHPEER(S); ``focus`` times the company's technology focus; ``xown``
+    the daily cross-sectional residual of TECHPEER(S) on the company's own S; ``xownb`` the
+    residual on the company's own sums over lags 1, 2-5, 6-21 and 22-63; ``own`` the
+    company's own S (control). ``sel``: ``small`` / ``large`` names in the lower / upper half
+    of the universe by 63-session dollar volume at t-1; ``nobio`` names outside 2-digit SIC 28,
+    80 and 87 (where most biotechnology companies are filed). ``src``: a (T, N) panel to average in
+    place of S (controls). ``seed``: placebo, random E members as peers (same number and
+    weights)."""
+    G = _tp_graph(p, c, level, strict)
+    S = _tp_sum(p, c, L, ret, skip, snap) if src is None else np.asarray(src, dtype=np.float64)
+    own = _tp_sum(p, c, L, "ar", skip, snap) if form in ("xown", "own") else None
+    if form == "xownb":  # the company's own sums over lags 1, 2-5, 6-21, 22-63
+        own = [_tp_sum(p, c, b, "ar", a - 1).astype(np.float32) for a, b in _OWNB]
+    x = np.full((p.T, p.N), np.nan, dtype=np.float64)
+    ms = np.array(sorted(G), dtype=np.int64)
+    for i, m in enumerate(ms):
+        cols, sims, pa, px, sx, focus = G[m]
+        pc, wt = (pa, sims) if peers == "all" else (px, sx)
+        wt = np.where(wt >= smin, wt, 0.0)
+        pc = np.where(wt > 0, pc, -1)
+        if seed is not None:  # placebo: the same number of peers drawn at random from E
+            rng = np.random.default_rng(seed + int(m))
+            draw = cols[rng.integers(0, len(cols), pc.shape)]
+            pc = np.where(pc >= 0, draw, -1)
+        npeer = (pc >= 0).sum(axis=1)
+        keep = npeer >= TP_NPEER if smin <= TP_MIN else npeer >= TP_LIVE
+        f_cols, pc, wt, fo = cols[keep], pc[keep], wt[keep], focus[keep]
+        if not len(f_cols):
+            continue
+        r1 = ms[i + 1] if i + 1 < len(ms) else p.T
+        blk = S[m:r1][:, np.clip(pc, 0, None)]  # (rows, n, K)
+        ok = np.isfinite(blk) & (pc >= 0)[None]
+        sw = (wt[None] * ok).sum(axis=2)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = (np.where(ok, blk, 0.0) * wt[None]).sum(axis=2) / sw
+        v = np.where(ok.sum(axis=2) >= TP_LIVE, v, np.nan)
+        if form == "focus":
+            v = v * fo[None]
+        elif form == "own":
+            v = np.where(np.isfinite(v), own[m:r1][:, f_cols], np.nan)
+        x[m:r1, f_cols] = v
+    if form in ("xown", "xownb"):  # residual of x on own sums, cross-section by cross-section
+        x = _xs_resid(x, [own] if form == "xown" else own)
+    x = np.where(c.univ, x, np.nan)
+    if sel in ("small", "large"):
+        lq = ops.delay(c.liq_rank(63), 1)
+        with np.errstate(invalid="ignore"):
+            x = np.where((lq < 0) if sel == "small" else (lq >= 0), x, np.nan)
+    elif sel == "nobio":  # drugs and chemicals (28), health services (80), research labs (87)
+        x = np.where(np.isin(c.sic, (28, 80, 87)), np.nan, x)
+    x[np.isfinite(x).sum(axis=1) < MIN_E] = np.nan
+    return x.astype(np.float32)
+
+
+_N62 = "r2_al62_tech_peer_momentum"
+_D62 = (
+    "AL62: technology peers (top 30 by cosine of patent-class vectors over 985 sessions, "
+    "TECHSIM at least 0.15, rebuilt monthly, classes at issue) lead; x = TECHSIM-weighted mean "
+    "of the peers' summed industry-adjusted returns over rows t-L .. t-1; E = E_pat with 5+ peers"
+)
+
+
+@alpha(_N62, FAMILY, "AL62", _D62 + "; L = 21 sessions, all peers (catalogue main)",
+       horizon="weeks")  # fmt: skip
+def al62_main(p, c):
+    return _al62(p, c)
+
+
+@alpha(f"{_N62}__l5", FAMILY, "AL62", _D62 + "; L = 5 sessions, all peers", horizon="weeks")
+def al62_l5(p, c):
+    return _al62(p, c, L=5)
+
+
+@alpha(f"{_N62}__l63", FAMILY, "AL62", _D62 + "; L = 63 sessions, all peers", horizon="weeks")
+def al62_l63(p, c):
+    return _al62(p, c, L=63)
+
+
+@alpha(f"{_N62}__xind", FAMILY, "AL62", _D62 + "; L = 21 sessions, peers outside the company's "
+       "own 2-digit SIC only (the pure technology link)", horizon="weeks")  # fmt: skip
+def al62_xind(p, c):
+    return _al62(p, c, peers="xind")
+
+
+@alpha(f"{_N62}__xind_l5", FAMILY, "AL62", _D62 + "; L = 5 sessions, peers outside the "
+       "company's own 2-digit SIC only", horizon="weeks")  # fmt: skip
+def al62_xind_l5(p, c):
+    return _al62(p, c, L=5, peers="xind")
+
+
+@alpha(f"{_N62}__xind_l63", FAMILY, "AL62", _D62 + "; L = 63 sessions, peers outside the "
+       "company's own 2-digit SIC only", horizon="weeks")  # fmt: skip
+def al62_xind_l63(p, c):
+    return _al62(p, c, L=63, peers="xind")
+
+
+@alpha(f"{_N62}__ctrl_own", FAMILY, "AL62", "AL62 control: the company's own industry-adjusted "
+       "return summed over rows t-21 .. t-1 (short-term momentum; negative = reversal), on AL62's "
+       "E", horizon="weeks")  # fmt: skip
+def al62_ctrl_own(p, c):
+    return _al62(p, c, form="own")
+
+
+@alpha(f"{_N62}__ctrl_ind", FAMILY, "AL62", "AL62 control: industry momentum, the company's "
+       "2-digit SIC mean return summed over rows t-21 .. t-1, on AL62's E, market-neutralised "
+       "(industry neutralisation would remove it)", neutral="market+style", horizon="weeks")  # fmt: skip
+def al62_ctrl_ind(p, c):
+    e = np.isfinite(_al62(p, c, form="own"))
+    return np.where(e, _tp_sum(p, c, 21, "ind"), np.nan).astype(np.float32)
+
+
+def _al62_e(p, c: Ctx, x: np.ndarray) -> np.ndarray:
+    """``x`` (float64 panel) on AL62's E (names with a catalogue-main score), else NaN."""
+    e = np.isfinite(_al62(p, c, form="own"))
+    x = np.where(e & np.isfinite(x), x, np.nan)
+    x[np.isfinite(x).sum(axis=1) < MIN_E] = np.nan
+    return x.astype(np.float32)
+
+
+def _pa5_sum(p, c: Ctx, loc: str = "loc", L: int = 21) -> np.ndarray:
+    """PA5's leave-one-out statistical-cluster mean of the PCA residual (``loc``; ``locx``
+    members outside the stock's sic2), summed over rows t-L .. t-1; ``loc15``: the same for the
+    partial day to 15:30 of t (L = 1)."""
+    from veyra.research.alphas.r2.px_stat_arb import _pa5_engine
+
+    if loc == "loc15":
+        return np.asarray(_pa5_engine(p, c, snap=True)["loc15"], dtype=np.float64)
+    v = np.asarray(_pa5_engine(p, c)[loc], dtype=np.float64)
+    s, n = _wsum(v, 1, L), _wsum(np.isfinite(v), 1, L)
+    return np.where(n >= L * 2 // 3, s, np.nan)
+
+
+@alpha(f"{_N62}__ctrl_pind", FAMILY, "AL62", "AL62 control: TECHPEER of the peers' 2-digit SIC "
+       "mean return summed over rows t-21 .. t-1 (the peers' industry momentum, the part of "
+       "their total return the main leaves out)", horizon="weeks")  # fmt: skip
+def al62_ctrl_pind(p, c):
+    return _al62(p, c, ret="ind")
+
+
+@alpha(f"{_N62}__ctrl_rnd", FAMILY, "AL62", "AL62 placebo: as the main (L = 21) with each "
+       "company's peers drawn at random from E_pat (same number and weights), redrawn monthly",
+       horizon="weeks")  # fmt: skip
+def al62_ctrl_rnd(p, c):
+    return _al62(p, c, seed=62)
+
+
+@alpha(f"{_N62}__ctrl_own5", FAMILY, "AL62", "AL62 control: the company's own industry-adjusted "
+       "return summed over rows t-5 .. t-1 (negative = 1-week reversal), on AL62's E",
+       horizon="weeks")  # fmt: skip
+def al62_ctrl_own5(p, c):
+    return _al62(p, c, L=5, form="own")
+
+
+@alpha(f"{_N62}__ctrl_clu", FAMILY, "AL62", "AL62 control: PA5 statistical-cluster momentum, the "
+       "leave-one-out cluster mean of the PCA residual summed over rows t-21 .. t-1, on AL62's E",
+       horizon="weeks")  # fmt: skip
+def al62_ctrl_clu(p, c):
+    return _al62_e(p, c, _pa5_sum(p, c, "loc", 21))
+
+
+@alpha(f"{_N62}__ctrl_clux", FAMILY, "AL62", "AL62 control: PA5 statistical-cluster momentum "
+       "from cluster members outside the stock's sic2, summed over rows t-21 .. t-1, on AL62's "
+       "E", horizon="weeks")  # fmt: skip
+def al62_ctrl_clux(p, c):
+    return _al62_e(p, c, _pa5_sum(p, c, "locx", 21))
+
+
+@alpha(f"{_N62}__ctrl_clu5", FAMILY, "AL62", "AL62 control: PA5 statistical-cluster momentum, "
+       "the leave-one-out cluster mean of the PCA residual summed over rows t-5 .. t-1, on "
+       "AL62's E", horizon="weeks")  # fmt: skip
+def al62_ctrl_clu5(p, c):
+    return _al62_e(p, c, _pa5_sum(p, c, "loc", 5))
+
+
+# planned variants (registered before the first results)
+
+
+@alpha(f"{_N62}__1530", FAMILY, "AL62", _D62 + "; L = 21 sessions ending at 15:30 of t (rows "
+       "t-20 .. t-1 plus the partial day), all peers", horizon="weeks")  # fmt: skip
+def al62_1530(p, c):
+    return _al62(p, c, snap=True)
+
+
+@alpha(f"{_N62}__l5_1530", FAMILY, "AL62", _D62 + "; L = 5 sessions ending at 15:30 of t, all "
+       "peers", horizon="weeks")  # fmt: skip
+def al62_l5_1530(p, c):
+    return _al62(p, c, L=5, snap=True)
+
+
+@alpha(f"{_N62}__xind_l5_1530", FAMILY, "AL62", _D62 + "; L = 5 sessions ending at 15:30 of t, "
+       "peers outside the company's own 2-digit SIC only", horizon="weeks")  # fmt: skip
+def al62_xind_l5_1530(p, c):
+    return _al62(p, c, L=5, peers="xind", snap=True)
+
+
+@alpha(f"{_N62}__grp", FAMILY, "AL62", _D62 + "; similarity on CPC groups in place of "
+       "subclasses, L = 21, all peers", horizon="weeks")  # fmt: skip
+def al62_grp(p, c):
+    return _al62(p, c, level="grp")
+
+
+@alpha(f"{_N62}__xind_grp", FAMILY, "AL62", _D62 + "; similarity on CPC groups, L = 21, peers "
+       "outside the company's own 2-digit SIC only", horizon="weeks")  # fmt: skip
+def al62_xind_grp(p, c):
+    return _al62(p, c, level="grp", peers="xind")
+
+
+@alpha(f"{_N62}__focus", FAMILY, "AL62", _D62 + "; L = 21, all peers, times the company's "
+       "technology focus (1 - classes holding half its patent weight / 20)", horizon="weeks")  # fmt: skip
+def al62_focus(p, c):
+    return _al62(p, c, form="focus")
+
+
+@alpha(f"{_N62}__xind_focus", FAMILY, "AL62", _D62 + "; L = 21, peers outside own 2-digit SIC, "
+       "times the company's technology focus", horizon="weeks")  # fmt: skip
+def al62_xind_focus(p, c):
+    return _al62(p, c, peers="xind", form="focus")
+
+
+@alpha(f"{_N62}__xown", FAMILY, "AL62", _D62 + "; L = 21, all peers, residual of a daily "
+       "cross-sectional regression on the company's own summed return (orthogonal to own "
+       "reversal)", horizon="weeks")  # fmt: skip
+def al62_xown(p, c):
+    return _al62(p, c, form="xown")
+
+
+@alpha(f"{_N62}__xind_xown", FAMILY, "AL62", _D62 + "; L = 21, peers outside own 2-digit SIC, "
+       "residual on the company's own summed return", horizon="weeks")  # fmt: skip
+def al62_xind_xown(p, c):
+    return _al62(p, c, peers="xind", form="xown")
+
+
+@alpha(f"{_N62}__raw", FAMILY, "AL62", _D62 + "; L = 21, all peers, the peers' returns minus "
+       "the equal-weighted market in place of industry-adjusted ones (keeps the peers' "
+       "industry moves)", horizon="weeks")  # fmt: skip
+def al62_raw(p, c):
+    return _al62(p, c, ret="mkt")
+
+
+@alpha(f"{_N62}__xind_raw", FAMILY, "AL62", _D62 + "; L = 21, peers outside own 2-digit SIC, "
+       "their returns minus the market", horizon="weeks")  # fmt: skip
+def al62_xind_raw(p, c):
+    return _al62(p, c, peers="xind", ret="mkt")
+
+
+@alpha(f"{_N62}__skip5", FAMILY, "AL62", _D62 + "; rows t-21 .. t-6 (the latest week left out), "
+       "all peers", horizon="weeks")  # fmt: skip
+def al62_skip5(p, c):
+    return _al62(p, c, skip=5)
+
+
+@alpha(f"{_N62}__strong", FAMILY, "AL62", _D62 + "; L = 21, peers with TECHSIM at least 0.4 "
+       "only (at least 3)", horizon="weeks")  # fmt: skip
+def al62_strong(p, c):
+    return _al62(p, c, smin=0.4)
+
+
+@alpha(f"{_N62}__xind_strong", FAMILY, "AL62", _D62 + "; L = 21, peers outside own 2-digit SIC "
+       "with TECHSIM at least 0.4 only (at least 3)", horizon="weeks")  # fmt: skip
+def al62_xind_strong(p, c):
+    return _al62(p, c, peers="xind", smin=0.4)
+
+
+@alpha(f"{_N62}__small", FAMILY, "AL62", _D62 + "; L = 21, all peers; names in the lower half of "
+       "the universe by 63-session dollar volume only", horizon="weeks")  # fmt: skip
+def al62_small(p, c):
+    return _al62(p, c, sel="small")
+
+
+@alpha(f"{_N62}__large", FAMILY, "AL62", _D62 + "; L = 21, all peers; names in the upper half of "
+       "the universe by 63-session dollar volume only", horizon="weeks")  # fmt: skip
+def al62_large(p, c):
+    return _al62(p, c, sel="large")
+
+
+@alpha(f"{_N62}__strict", FAMILY, "AL62", _D62 + "; L = 21, all peers; patents matched by exact "
+       "name only (catalogue D7)", horizon="weeks")  # fmt: skip
+def al62_strict(p, c):
+    return _al62(p, c, strict=True)
+
+
+@alpha(f"{_N62}__xind_strict", FAMILY, "AL62", _D62 + "; L = 21, peers outside own 2-digit SIC; "
+       "patents matched by exact name only (catalogue D7)", horizon="weeks")  # fmt: skip
+def al62_xind_strict(p, c):
+    return _al62(p, c, peers="xind", strict=True)
+
+
+@alpha(f"{_N62}__z", FAMILY, "AL62", _D62 + "; L = 21, all peers, winsorised z in place of rank",
+       horizon="weeks", transform="z")  # fmt: skip
+def al62_z(p, c):
+    return _al62(p, c)
+
+
+# second batch (after the lag profile, ``diag.py``): one at a time, peer sums at every lag are
+# about 0 or negative for the next day, because they move with the company's own return,
+# which reverses; next to the company's own sums (joint regression) every peer lag bucket is
+# positive (t 0.6-1.2 each), and peers' returns 3-6 months back are positive on their own. So
+# the peer signal is masked by own reversal: residualise on own returns, and try longer
+# windows.
+
+
+@alpha(f"{_N62}__xownb", FAMILY, "AL62", _D62 + "; L = 21, all peers, residual of a daily "
+       "cross-sectional regression on the company's own summed return over lags 1, 2-5, 6-21 "
+       "and 22-63", horizon="weeks")  # fmt: skip
+def al62_xownb(p, c):
+    return _al62(p, c, form="xownb")
+
+
+@alpha(f"{_N62}__xind_xownb", FAMILY, "AL62", _D62 + "; L = 21, peers outside own 2-digit SIC, "
+       "residual on the company's own summed return over lags 1, 2-5, 6-21 and 22-63",
+       horizon="weeks")  # fmt: skip
+def al62_xind_xownb(p, c):
+    return _al62(p, c, peers="xind", form="xownb")
+
+
+@alpha(f"{_N62}__l63_xown", FAMILY, "AL62", _D62 + "; L = 63, all peers, residual on the "
+       "company's own summed return over the same 63 sessions", horizon="weeks")  # fmt: skip
+def al62_l63_xown(p, c):
+    return _al62(p, c, L=63, form="xown")
+
+
+@alpha(f"{_N62}__xind_l63_xown", FAMILY, "AL62", _D62 + "; L = 63, peers outside own 2-digit "
+       "SIC, residual on the company's own summed return over the same 63 sessions",
+       horizon="weeks")  # fmt: skip
+def al62_xind_l63_xown(p, c):
+    return _al62(p, c, L=63, peers="xind", form="xown")
+
+
+@alpha(f"{_N62}__l126", FAMILY, "AL62", _D62 + "; L = 126 sessions, all peers", horizon="weeks")
+def al62_l126(p, c):
+    return _al62(p, c, L=126)
+
+
+@alpha(f"{_N62}__xind_l126", FAMILY, "AL62", _D62 + "; L = 126 sessions, peers outside own "
+       "2-digit SIC", horizon="weeks")  # fmt: skip
+def al62_xind_l126(p, c):
+    return _al62(p, c, L=126, peers="xind")
+
+
+@alpha(f"{_N62}__l126_xown", FAMILY, "AL62", _D62 + "; L = 126, all peers, residual on the "
+       "company's own summed return over the same 126 sessions", horizon="weeks")  # fmt: skip
+def al62_l126_xown(p, c):
+    return _al62(p, c, L=126, form="xown")
+
+
+# third batch: residualised on own returns the peer signal is there at h0 (L = 21: 0.03 ->
+# 0.26 styled; L = 63: 0.21 -> 0.34, outside sic2 0.27 -> 0.39; L = 126: 0.47) and grows with
+# the window. Next: the long windows outside sic2 and without the latest month, and the
+# same-day lead at 15:30 (peers' move today before the company's), residualised likewise.
+
+
+@alpha(f"{_N62}__xind_l126_xown", FAMILY, "AL62", _D62 + "; L = 126, peers outside own 2-digit "
+       "SIC, residual on the company's own summed return over the same 126 sessions",
+       horizon="weeks")  # fmt: skip
+def al62_xind_l126_xown(p, c):
+    return _al62(p, c, L=126, peers="xind", form="xown")
+
+
+@alpha(f"{_N62}__l252_xown", FAMILY, "AL62", _D62 + "; L = 252, all peers, residual on the "
+       "company's own summed return over the same 252 sessions", horizon="weeks")  # fmt: skip
+def al62_l252_xown(p, c):
+    return _al62(p, c, L=252, form="xown")
+
+
+@alpha(f"{_N62}__l126_skip21_xown", FAMILY, "AL62", _D62 + "; rows t-126 .. t-22 (the latest "
+       "month left out), all peers, residual on the company's own sum over the same rows",
+       horizon="weeks")  # fmt: skip
+def al62_l126_skip21_xown(p, c):
+    return _al62(p, c, L=126, skip=21, form="xown")
+
+
+@alpha(f"{_N62}__l5_1530_xown", FAMILY, "AL62", _D62 + "; L = 5 sessions ending at 15:30 of t, "
+       "all peers, residual on the company's own sum over the same window", horizon="weeks")  # fmt: skip
+def al62_l5_1530_xown(p, c):
+    return _al62(p, c, L=5, snap=True, form="xown")
+
+
+@alpha(f"{_N62}__xind_l5_1530_xown", FAMILY, "AL62", _D62 + "; L = 5 sessions ending at 15:30 "
+       "of t, peers outside own 2-digit SIC, residual on the company's own sum over the same "
+       "window", horizon="weeks")  # fmt: skip
+def al62_xind_l5_1530_xown(p, c):
+    return _al62(p, c, L=5, peers="xind", snap=True, form="xown")
+
+
+@alpha(f"{_N62}__l1_1530_xown", FAMILY, "AL62", _D62 + "; the partial day only (close of t-1 to "
+       "15:30 of t), all peers, residual on the company's own partial-day return",
+       horizon="days")  # fmt: skip
+def al62_l1_1530_xown(p, c):
+    return _al62(p, c, L=1, snap=True, form="xown")
+
+
+@alpha(f"{_N62}__xind_l1_1530_xown", FAMILY, "AL62", _D62 + "; the partial day only, peers "
+       "outside own 2-digit SIC, residual on the company's own partial-day return",
+       horizon="days")  # fmt: skip
+def al62_xind_l1_1530_xown(p, c):
+    return _al62(p, c, L=1, peers="xind", snap=True, form="xown")
+
+
+# fourth batch: at 15:30 the lead is strongest. The peers' partial day (close of t-1 to 15:30
+# of t), residualised on the company's own, gives 0.90 styled at h0 (0.96 plain); 5 sessions
+# to 15:30 0.81; outside sic2 0.51 / 0.51. Next: the window plateau (1 / 2 / 5 / 10), the
+# unresidualised partial day, the close-timing lag 1, a random-peer placebo, size halves, and
+# the statistical-cluster control at 15:30 (PA5's partial-day cluster mean).
+
+
+@alpha(f"{_N62}__l1_1530", FAMILY, "AL62", _D62 + "; the partial day only (close of t-1 to "
+       "15:30 of t), all peers, not residualised", horizon="days")  # fmt: skip
+def al62_l1_1530(p, c):
+    return _al62(p, c, L=1, snap=True)
+
+
+@alpha(f"{_N62}__l2_1530_xown", FAMILY, "AL62", _D62 + "; L = 2 sessions ending at 15:30 of t, "
+       "all peers, residual on the company's own sum over the same window", horizon="days")  # fmt: skip
+def al62_l2_1530_xown(p, c):
+    return _al62(p, c, L=2, snap=True, form="xown")
+
+
+@alpha(f"{_N62}__l10_1530_xown", FAMILY, "AL62", _D62 + "; L = 10 sessions ending at 15:30 of "
+       "t, all peers, residual on the company's own sum over the same window", horizon="days")  # fmt: skip
+def al62_l10_1530_xown(p, c):
+    return _al62(p, c, L=10, snap=True, form="xown")
+
+
+@alpha(f"{_N62}__l1_xown", FAMILY, "AL62", _D62 + "; L = 1 (row t-1, close timing), all peers, "
+       "residual on the company's own return of t-1", horizon="days")  # fmt: skip
+def al62_l1_xown(p, c):
+    return _al62(p, c, L=1, form="xown")
+
+
+@alpha(f"{_N62}__ctrl_rnd_l1_1530_xown", FAMILY, "AL62", "AL62 placebo: as ``__l1_1530_xown`` "
+       "with each company's peers drawn at random from E_pat (same number and weights), "
+       "redrawn monthly", horizon="days")  # fmt: skip
+def al62_ctrl_rnd_l1_1530_xown(p, c):
+    return _al62(p, c, L=1, snap=True, form="xown", seed=62)
+
+
+@alpha(f"{_N62}__l1_1530_xown_small", FAMILY, "AL62", _D62 + "; the partial day, all peers, "
+       "residual on own; names in the lower half of the universe by 63-session dollar volume",
+       horizon="days")  # fmt: skip
+def al62_l1_1530_xown_small(p, c):
+    return _al62(p, c, L=1, snap=True, form="xown", sel="small")
+
+
+@alpha(f"{_N62}__l1_1530_xown_large", FAMILY, "AL62", _D62 + "; the partial day, all peers, "
+       "residual on own; names in the upper half of the universe by 63-session dollar volume",
+       horizon="days")  # fmt: skip
+def al62_l1_1530_xown_large(p, c):
+    return _al62(p, c, L=1, snap=True, form="xown", sel="large")
+
+
+@alpha(f"{_N62}__ctrl_clu15", FAMILY, "AL62", "AL62 control: PA5 statistical-cluster lead at "
+       "15:30, the leave-one-out cluster mean of the partial-day PCA residual (close of t-1 to "
+       "15:30 of t), residual on the company's own partial-day industry-adjusted return, on "
+       "AL62's E", horizon="days")  # fmt: skip
+def al62_ctrl_clu15(p, c):
+    own = _tp_sum(p, c, 1, "ar", 0, True)
+    return _al62_e(p, c, _xs_resid(_al62_e(p, c, _pa5_sum(p, c, "loc15")), [own]))
+
+
+# fifth batch: the 15:30 window is a plateau (1 / 2 / 5 / 10 sessions: 0.90 / 0.96 / 0.81 /
+# 0.72 styled at h0, plain 0.96 / 1.12 / 0.86 / 0.75), random peers give -0.31, both size
+# halves hold (0.83 / 0.70), and the close-timing lag 1 is weaker (0.26): the lead is mostly
+# the same day. The 2-session window is the candidate main; its peer set, mapping, shape and
+# placebo next.
+
+_D62b = _D62 + "; L = 2 sessions ending at 15:30 of t (row t-1 plus the partial day)"
+
+
+@alpha(f"{_N62}__xind_l2_1530_xown", FAMILY, "AL62", _D62b + ", peers outside own 2-digit SIC, "
+       "residual on the company's own sum over the same window", horizon="days")  # fmt: skip
+def al62_xind_l2_1530_xown(p, c):
+    return _al62(p, c, L=2, peers="xind", snap=True, form="xown")
+
+
+@alpha(f"{_N62}__ctrl_rnd_l2_1530_xown", FAMILY, "AL62", "AL62 placebo: as ``__l2_1530_xown`` "
+       "with each company's peers drawn at random from E_pat (same number and weights), "
+       "redrawn monthly", horizon="days")  # fmt: skip
+def al62_ctrl_rnd_l2_1530_xown(p, c):
+    return _al62(p, c, L=2, snap=True, form="xown", seed=62)
+
+
+@alpha(f"{_N62}__l2_1530_xown_grp", FAMILY, "AL62", _D62b + ", similarity on CPC groups, all "
+       "peers, residual on own", horizon="days")  # fmt: skip
+def al62_l2_1530_xown_grp(p, c):
+    return _al62(p, c, L=2, snap=True, form="xown", level="grp")
+
+
+@alpha(f"{_N62}__l2_1530_xown_strong", FAMILY, "AL62", _D62b + ", peers with TECHSIM at least "
+       "0.4 only (at least 3), residual on own", horizon="days")  # fmt: skip
+def al62_l2_1530_xown_strong(p, c):
+    return _al62(p, c, L=2, snap=True, form="xown", smin=0.4)
+
+
+@alpha(f"{_N62}__l2_1530_xown_strict", FAMILY, "AL62", _D62b + ", all peers, residual on own; "
+       "patents matched by exact name only (catalogue D7)", horizon="days")  # fmt: skip
+def al62_l2_1530_xown_strict(p, c):
+    return _al62(p, c, L=2, snap=True, form="xown", strict=True)
+
+
+@alpha(f"{_N62}__xind_l2_1530_xown_strict", FAMILY, "AL62", _D62b + ", peers outside own "
+       "2-digit SIC, residual on own; patents matched by exact name only (catalogue D7)",
+       horizon="days")  # fmt: skip
+def al62_xind_l2_1530_xown_strict(p, c):
+    return _al62(p, c, L=2, peers="xind", snap=True, form="xown", strict=True)
+
+
+@alpha(f"{_N62}__l2_1530_xown_raw", FAMILY, "AL62", _D62b + ", all peers, the peers' returns "
+       "minus the market (their industry moves kept), residual on own", horizon="days")  # fmt: skip
+def al62_l2_1530_xown_raw(p, c):
+    return _al62(p, c, L=2, snap=True, form="xown", ret="mkt")
+
+
+@alpha(f"{_N62}__l2_1530_xown_z", FAMILY, "AL62", _D62b + ", all peers, residual on own, "
+       "winsorised z in place of rank", horizon="days", transform="z")  # fmt: skip
+def al62_l2_1530_xown_z(p, c):
+    return _al62(p, c, L=2, snap=True, form="xown")
+
+
+@alpha(f"{_N62}__ctrl_own_l2_1530", FAMILY, "AL62", "AL62 control: the company's own "
+       "industry-adjusted return over row t-1 and the partial day to 15:30 of t (negative = "
+       "short-term reversal), on AL62's E", horizon="days")  # fmt: skip
+def al62_ctrl_own_l2_1530(p, c):
+    return _al62(p, c, L=2, snap=True, form="own")
+
+
+@alpha(f"{_N62}__ctrl_ind_l2_1530", FAMILY, "AL62", "AL62 control: industry momentum, the "
+       "company's 2-digit SIC mean return over row t-1 and the partial day to 15:30 of t, on "
+       "AL62's E, market-neutralised", neutral="market+style", horizon="days")  # fmt: skip
+def al62_ctrl_ind_l2_1530(p, c):
+    e = np.isfinite(_al62(p, c, form="own"))
+    return np.where(e, _tp_sum(p, c, 2, "ind", 0, True), np.nan).astype(np.float32)
+
+
+# main chosen on h0 gross: ``__l2_1530_xown_z`` (1.04 styled, 1.22 plain). D7 on it before cf:
+
+
+@alpha(f"{_N62}__l2_1530_xown_z_strict", FAMILY, "AL62", _D62b + ", all peers, residual on "
+       "own, winsorised z; patents matched by exact name only (catalogue D7)", horizon="days",
+       transform="z")  # fmt: skip
+def al62_l2_1530_xown_z_strict(p, c):
+    return _al62(p, c, L=2, snap=True, form="xown", strict=True)
+
+
+# the main's largest name-days are biotech jumps (ICPT, PBYI, INHX); biotech companies are
+# filed under SIC 28, 80 and 87, so part of "outside sic2" can still be one industry. Check:
+
+
+@alpha(f"{_N62}__l2_1530_xown_z_nobio", FAMILY, "AL62", _D62b + ", all peers, residual on own, "
+       "winsorised z; names in 2-digit SIC 28, 80 and 87 left out", horizon="days",
+       transform="z")  # fmt: skip
+def al62_l2_1530_xown_z_nobio(p, c):
+    return _al62(p, c, L=2, snap=True, form="xown", sel="nobio")
+
+
+@alpha(f"{_N62}__xind_l2_1530_xown_z", FAMILY, "AL62", _D62b + ", peers outside own 2-digit "
+       "SIC, residual on own, winsorised z (the main's outside-industry version)",
+       horizon="days", transform="z")  # fmt: skip
+def al62_xind_l2_1530_xown_z(p, c):
+    return _al62(p, c, L=2, peers="xind", snap=True, form="xown")
+
+
+# --- end of AL62
