@@ -2728,3 +2728,699 @@ def in25_past_w21_xph(p, c):
 def in25_raw_w21_xph(p, c):
     ns = _ns25(p, c, 21)
     return _xph25(c, np.where(np.isfinite(_seas25(p, c, ns, 21)), -ns, np.float32(np.nan)))
+
+
+# =========================================================================== IN27 stake_depletion
+# IN27 ``stake_depletion``: no single sale need be dramatic for insiders, as a group, to have
+# sold a third of what they owned in a year. Catalogue score: DEP = sum over ROSTER owners with
+# a valid STAKE of the shares they sold with K in the last W = 252 sessions, over the sum of
+# (STAKE + sold); score -DEP, carried (0 where no owner sold), no score where no owner counts.
+# - Sales: every code S non-derivative disposal of an officer or director who is a person,
+#   10b5-1 plans and exercise-linked (XLINK) sales included, sell-to-cover (VLINK) excluded
+#   (IN25's ``_sell_nv25``), first trade at most 63 sessions before K.
+# - STAKE (catalogue I6): per account (direct, or indirect by normalised ``nature``) the latest
+#   ``shares_after`` of a non-derivative common-stock line of a Form 3, 4 or 5 (trades and
+#   holdings, no amendments) with K <= t; an account counts while its latest report is at most
+#   400 calendar days old; an owner's STAKE is valid while one account counts.
+# - ROSTER (catalogue I4, IN2's ``_roster_lines``): officers and directors who are people with
+#   a Form 3/4/5 known in the 400 calendar days up to t, latest filing not "no longer subject
+#   to Section 16". TOP (variant c) = the owner's roster filing of that day says CEO, CFO, COO,
+#   president or chair (IN1's title rule).
+# - Splits: every share count is divided by the column's cumulative split factor at its own
+#   trade date (a stake report: its trade or period date, at most 21 sessions before K), so
+#   counts of one column are on one basis; DEP is a ratio within a column, so the basis cancels.
+# Report: docs/alpha_research/reports/insider_trades/IN27.md.
+# Timing: a sale counts from its K (first session on or after ``known``, public by 15:30) and
+# is traded at the close of K; stake reports and roster filings count from their own K. No
+# price enters the score. Look-back: sales W - 1 <= 503 sessions back, their split basis 63
+# more; stake reports and roster filings 400 calendar days (about 276 sessions) back plus 21;
+# the 3-year-mean variant adds lags up to 693 sessions (693 + 251 + 63 < 1,008).
+
+W27 = 252  # sessions of sales in DEP
+STAKE_DAYS27 = 400  # calendar days: an account's latest report older than this no longer counts
+SPLIT_LAG27 = 21  # sessions: a stake report's split basis is read at most this far before K
+STALE27 = 63  # sessions from a sale's trade date to its K at most (XS21's rule)
+SKIP27 = 63  # doubt clause: the last 63 sessions of sales removed
+_COMMON27 = r"common|ordinary|class [a-c]|shares"
+_NOTCOMMON27 = r"unit|option|right|preferred|warrant"
+_SKEY27 = ["security_id", "owner_cik", "known", "trans_date", "shares", "price"]
+# variant __cls: convertible class shares a dual-class firm reports as derivatives (Class B
+# common stock without an exercise price, as Facebook's founder holds his)
+_CLASS27 = r"class [a-c]"
+
+
+@lru_cache(maxsize=2)
+def _stake_lines27(cls: bool = False) -> pl.DataFrame:
+    """Catalogue I6's stake reports: non-derivative common-stock lines (title matches
+    ``_COMMON27`` and not ``_NOTCOMMON27``) with ``shares_after`` >= 0 of officers and
+    directors who are people, from Form 4/5 trade lines (catalogue I1's filters) and Form 3/4/5
+    holding lines, no amendments, known by 2023-12-31. One row per (issuer, owner, account,
+    known): the last line by acceptance, filing, date and line order. Mapped to securities:
+    ``security_id``, ``owner_cik``, ``known``, ``trans_date`` (the line's trade date, or a
+    holding's period date, never after ``known``), ``acct`` and ``sa`` (shares after).
+    ``cls``: also derivative lines titled class A/B/C (``_CLASS27``) and common, with no or a
+    zero exercise price (convertible class shares), as accounts of their own."""
+    from veyra.sec import insider as INS
+
+    title = pl.col("security_title").fill_null("").str.to_lowercase()
+    common = title.str.contains(_COMMON27) & ~title.str.contains(_NOTCOMMON27)
+    xp0 = pl.col("exercise_price").is_null() | (pl.col("exercise_price") == 0)
+    dcls = pl.col("derivative") & common & title.str.contains(_CLASS27) & xp0
+    keep = [
+        pl.col("in_universe"), ~pl.col("amendment"), pl.col("known") <= LAST_KNOWN, common,
+        (~pl.col("derivative") | dcls) if cls else ~pl.col("derivative"),
+        pl.col("shares_after").is_not_null(), pl.col("shares_after") >= 0,
+        _person_inside(pl.col("is_officer"), pl.col("is_director")),
+    ]  # fmt: skip
+    nat = pl.col("nature").fill_null("").str.to_lowercase().str.replace_all(r"[^a-z0-9]", "")
+    acct = pl.when(pl.col("ownership") == "I").then(pl.lit("I") + nat).otherwise(pl.lit("D"))
+    acct = pl.when(pl.col("derivative")).then(pl.lit("X") + acct).otherwise(acct)
+    cols = ["issuer_cik", "owner_cik", "known", "accepted", "accn", "line_sk", "d", "acct",
+            "shares_after"]  # fmt: skip
+    t = (
+        pl.scan_parquet(INS.TRADES_PATH)
+        .filter(
+            *keep,
+            pl.col("form").is_in(["4", "5"]),
+            pl.col("trans_date").is_not_null(),
+            pl.col("trans_date") <= pl.col("filed"),
+            pl.col("trans_date") >= pl.col("filed") - pl.duration(days=1100),
+        )  # fmt: skip
+        .with_columns(pl.col("trans_date").alias("d"), acct.alias("acct"))
+        .select(cols)
+    )
+    h = (
+        pl.scan_parquet(INS.HOLDINGS_PATH)
+        .filter(*keep, pl.col("form").is_in(["3", "4", "5"]))
+        .with_columns(
+            pl.min_horizontal(pl.col("period").fill_null(pl.col("known")), pl.col("known")).alias(
+                "d"
+            ),
+            acct.alias("acct"),
+        )  # fmt: skip
+        .select(cols)
+    )
+    k = ["issuer_cik", "owner_cik", "acct", "known"]
+    f = (
+        pl.concat([t, h])
+        .collect()
+        .sort(k + ["accepted", "accn", "d", "line_sk"])
+        .group_by(k, maintain_order=True)
+        .agg(pl.col("d").last(), pl.col("shares_after").last().alias("sa"))
+    )
+    from veyra.research.alphas.dx import _ev_common as E
+
+    return E.with_security(f.rename({"d": "trans_date"}), "issuer_cik").select(
+        "security_id", "owner_cik", "known", "trans_date", "acct", "sa"
+    )
+
+
+@lru_cache(maxsize=1)
+def _sell_plan27() -> pl.DataFrame:
+    """Keys (``_SKEY27``) of sale lines (IN25's ``_sale_lines25``) with a 10b5-1 flag
+    (``plan_fn`` or ``aff10b5one``; catalogue I5's PLAN)."""
+    plan = pl.col("plan_fn").fill_null(False) | pl.col("aff10b5one").fill_null(False)
+    t = (
+        _sale_lines25(_sale_base25())
+        .filter(plan)
+        .select("issuer_cik", "owner_cik", "known", "trans_date", "shares", "price")
+        .unique()
+        .collect()
+    )
+    from veyra.research.alphas.dx import _ev_common as E
+
+    return E.with_security(t, "issuer_cik").select(_SKEY27).unique()
+
+
+@lru_cache(maxsize=1)
+def _roster_top27() -> pl.DataFrame:
+    """(``security_id``, ``owner_cik``, ``known``) of Form 3/4/5 filings (owners table, known by
+    2023-12-31) where the owner is a person and an officer titled CEO, CFO, COO, president or
+    chair (IN1's title rule)."""
+    from veyra.sec import insider as INS
+
+    title = (
+        pl.when(
+            pl.col("officer_title").is_null()
+            | pl.col("officer_title").str.to_lowercase().str.contains("see remarks")
+        )
+        .then(pl.col("other_text"))
+        .otherwise(pl.col("officer_title"))
+        .fill_null("")
+        .str.to_lowercase()
+        .str.replace_all(_VP, " ")
+    )
+    person = ~pl.col("owner_name").fill_null("").str.to_lowercase().str.contains(_ENTITY)
+    o = (
+        pl.scan_parquet(INS.OWNERS_PATH)
+        .filter(
+            pl.col("in_universe"),
+            pl.col("known") <= LAST_KNOWN,
+            person,
+            pl.col("is_officer").fill_null(False),
+            title.str.contains(_TOP),
+        )  # fmt: skip
+        .select("issuer_cik", "owner_cik", "known")
+        .unique()
+        .collect()
+    )
+    from veyra.research.alphas.dx import _ev_common as E
+
+    return E.with_security(o, "issuer_cik").select("security_id", "owner_cik", "known").unique()
+
+
+def _scum27(p, c: Ctx) -> np.ndarray:
+    """(T, N) float64 cumulative split factor (new shares per old share) through each row."""
+
+    def build():
+        sp = np.asarray(p.split, dtype=np.float64)
+        return np.cumprod(np.where(np.isfinite(sp) & (sp > 0), sp, 1.0), axis=0)
+
+    return c.get("r2in27_scum", build, double=True)
+
+
+def _stop27(p, known: pl.Series, days: int) -> np.ndarray:
+    """Row of the first session on or after ``known`` + ``days`` calendar days."""
+    dates = p.dates.astype("datetime64[D]")
+    end = known.to_numpy().astype("datetime64[D]") + np.timedelta64(days, "D")
+    return np.searchsorted(dates, end, "left")
+
+
+def _stake_iv27(p, c: Ctx, cls: bool = False) -> pl.DataFrame:
+    """Account intervals (``c``, ``owner_cik``, ``r``, ``e``, ``v``): from the K of a report
+    (row ``r``) to the next report of the account or 400 days after (row ``e``, exclusive), the
+    account holds ``v`` shares on the column's split basis (``cls``: see ``_stake_lines27``)."""
+    f = _stake_lines27(cls)
+    col, rk, rd = _cols_rows(p, f)
+    ok = (col >= 0) & (rk < p.T)
+    f, col, rk, rd = f.filter(pl.Series(ok)), col[ok], rk[ok], rd[ok]
+    rd = np.clip(rd, np.maximum(rk - SPLIT_LAG27, 0), rk)
+    v = f["sa"].to_numpy() / _scum27(p, c)[np.minimum(rd, p.T - 1), col]
+    x = _stop27(p, f["known"], STAKE_DAYS27)
+    g = (
+        f.select("owner_cik", "acct", "known")
+        .with_columns(
+            pl.Series("c", col), pl.Series("r", rk), pl.Series("x", x), pl.Series("v", v)
+        )  # fmt: skip
+        .sort("c", "owner_cik", "acct", "r", "known", maintain_order=True)
+        .group_by("c", "owner_cik", "acct", "r", maintain_order=True)
+        .agg(pl.col("v").last(), pl.col("x").last())
+    )
+    nxt = pl.col("r").shift(-1).over("c", "owner_cik", "acct").fill_null(p.T)
+    g = g.with_columns(pl.min_horizontal(pl.col("x"), nxt).alias("e"))
+    return g.filter(pl.col("e") > pl.col("r")).select("c", "owner_cik", "r", "e", "v")
+
+
+def _roster_iv27(p, c: Ctx) -> pl.DataFrame:
+    """ROSTER intervals (``c``, ``owner_cik``, ``r``, ``e``, ``top``): IN5's ``_roster`` per
+    owner (a filing counts from its K to 400 days after or the owner's next filing; none after a
+    "no longer subject" filing); ``top``: that filing names a TOP officer."""
+    ro = _roster_lines().join(
+        _roster_top27().with_columns(pl.lit(True).alias("top")),
+        on=["security_id", "owner_cik", "known"], how="left",
+    ).with_columns(pl.col("top").fill_null(False))  # fmt: skip
+    col, rk, _ = _cols_rows(p, ro)
+    stop = _stop27(p, ro["known"], ROSTER_DAYS)
+    f = (
+        ro.select("owner_cik", "nsub", "top")
+        .with_columns(pl.Series("c", col), pl.Series("r", rk), pl.Series("x", stop))
+        .filter((pl.col("c") >= 0) & (pl.col("r") < p.T))
+        .group_by("c", "owner_cik", "r")
+        .agg(pl.col("nsub").any(), pl.col("top").any(), pl.col("x").max())
+        .sort("c", "owner_cik", "r")
+    )
+    nxt = pl.col("r").shift(-1).over("c", "owner_cik").fill_null(p.T)
+    f = f.with_columns(pl.min_horizontal(pl.col("x"), nxt).alias("e"))
+    f = f.filter(~pl.col("nsub") & (pl.col("e") > pl.col("r")))
+    return f.select("c", "owner_cik", "r", "e", "top")
+
+
+def _sales27(p, c: Ctx) -> pl.DataFrame:
+    """Sale lines (``_sell_nv25``) on the panel: ``c``, ``owner_cik``, ``r`` (row of K), ``s``
+    (shares on the column's split basis at the trade date), ``plan`` (10b5-1 flag) and ``ds``
+    (XS21's discretionary sale: no plan flag, not exercise-linked); first trade at most 63
+    sessions before K."""
+    from veyra.research.alphas.r2 import cross_source as CS
+
+    lines = _sell_nv25()
+    pl_keys = _sell_plan27().with_columns(pl.lit(True).alias("plan"))
+    ds_keys = CS._sell_lines21().select(_SKEY27).unique().with_columns(pl.lit(True).alias("ds"))
+    lines = (
+        lines.join(pl_keys, on=_SKEY27, how="left")
+        .join(ds_keys, on=_SKEY27, how="left")
+        .with_columns(pl.col("plan").fill_null(False), pl.col("ds").fill_null(False))
+    )
+    col, rk, rtd = _cols_rows(p, lines)
+    ok = (col >= 0) & (rk < p.T) & (rk - rtd <= STALE27)
+    lines, col, rk, rtd = lines.filter(pl.Series(ok)), col[ok], rk[ok], rtd[ok]
+    s = lines["shares"].to_numpy() / _scum27(p, c)[np.clip(rtd, 0, p.T - 1), col]
+    return lines.select("owner_cik", "plan", "ds").with_columns(
+        pl.Series("c", col), pl.Series("r", rk), pl.Series("s", s)
+    )
+
+
+def _dep27(p, c: Ctx, w: int = W27, sel: str = "all", skip: int = 0, who: str = "all",
+           ew: bool = False, cls: bool = False) -> np.ndarray:  # fmt: skip
+    """DEP (T, N) float32 in [0, 1]: sum over counted owners of the shares sold with K in
+    (t - w, t - skip] over the sum of (STAKE + shares sold with K in (t - w, t]). Counted
+    owners: on the ROSTER (TOP officers only when ``who`` == "top") with a valid STAKE.
+    ``sel``: the sales in the numerator ("all", "plan", "np" = no plan flag, "ds" = XS21's
+    discretionary sales); the denominator always holds every sale. ``ew``: the mean of each
+    counted owner's own ratio instead. ``cls``: STAKE also counts convertible class shares
+    reported as derivatives. 0 where no counted owner sold; NaN where none counts."""
+    key = f"r2in27_dep_{w}_{sel}_{skip}_{who}_{int(ew)}_{int(cls)}"
+    return c.get(key, lambda: _dep_build27(p, c, w, sel, skip, who, ew, cls))
+
+
+def _dep_build27(p, c: Ctx, w, sel, skip, who, ew, cls=False) -> np.ndarray:
+    T = p.T
+    k = ["c", "owner_cik", "r"]
+    z = pl.lit(0.0)
+    st = _stake_iv27(p, c, cls)
+    ro = _roster_iv27(p, c)
+    if who == "top":
+        ro = ro.filter(pl.col("top"))
+    sa = _sales27(p, c)
+    num = {"all": sa, "plan": sa.filter(pl.col("plan")), "np": sa.filter(~pl.col("plan")),
+           "ds": sa.filter(pl.col("ds"))}[sel]  # fmt: skip
+    cols = ["dst", "dval", "dros", "dsd", "dnd", "dsn", "dnn"]
+
+    def ev(f, row, **vals):
+        return f.select(
+            "c", "owner_cik", row.alias("r"),
+            *[vals.get(n, z).cast(pl.Float64).alias(n) for n in cols],
+        )  # fmt: skip
+
+    one = pl.lit(1.0)
+    parts = [
+        ev(st, pl.col("r"), dst=pl.col("v"), dval=one),
+        ev(st, pl.col("e"), dst=-pl.col("v"), dval=-one),
+        ev(ro, pl.col("r"), dros=one),
+        ev(ro, pl.col("e"), dros=-one),
+        ev(sa, pl.col("r"), dsd=pl.col("s"), dnd=one),
+        ev(sa, pl.col("r") + w, dsd=-pl.col("s"), dnd=-one),
+    ]
+    if skip < w:
+        parts += [
+            ev(num, pl.col("r") + skip, dsn=pl.col("s"), dnn=one),
+            ev(num, pl.col("r") + w, dsn=-pl.col("s"), dnn=-one),
+        ]
+    d = (
+        pl.concat(parts)
+        .filter(pl.col("r") < T)
+        .group_by(k)
+        .agg(pl.col(cols).sum())
+        .sort(k)
+        .with_columns(pl.col(cols).cum_sum().over("c", "owner_cik"))
+    )
+    # state of each owner from its row to its next row; counts are exact (whole numbers)
+    inc = (pl.col("dros") > 0.5) & (pl.col("dval") > 0.5)
+    stake = pl.when(pl.col("dval") > 0.5).then(pl.col("dst").clip(0.0)).otherwise(0.0)
+    sd = pl.when(pl.col("dnd") > 0.5).then(pl.col("dsd").clip(0.0)).otherwise(0.0)
+    sn = pl.when(pl.col("dnn") > 0.5).then(pl.col("dsn").clip(0.0)).otherwise(0.0)
+    tot = stake + sd
+    if ew:
+        nv = pl.when(inc & (tot > 0)).then(sn / tot).otherwise(0.0)
+        dv = pl.when(inc).then(1.0).otherwise(0.0)
+    else:
+        nv = pl.when(inc).then(sn).otherwise(0.0)
+        dv = pl.when(inc).then(tot).otherwise(0.0)
+    d = d.with_columns(
+        nv.alias("nv"), dv.alias("dv"), inc.cast(pl.Int32).alias("cnt"),
+        (inc & (pl.col("dnn") > 0.5)).cast(pl.Int32).alias("cs"),
+    ).select(k + ["nv", "dv", "cnt", "cs"])  # fmt: skip
+    vals = ["nv", "dv", "cnt", "cs"]
+    d = d.with_columns([(pl.col(n) - pl.col(n).shift(1).over("c", "owner_cik").fill_null(0))
+                        .alias(n) for n in vals])  # fmt: skip
+    d = d.group_by("c", "r").agg(pl.col(vals).sum())
+    cc, rr = d["c"].to_numpy(), d["r"].to_numpy()
+    arr = {}
+    for n in vals:
+        a = np.zeros((T, p.N), dtype=np.float64 if n in ("nv", "dv") else np.int64)
+        np.add.at(a, (rr, cc), d[n].to_numpy())
+        arr[n] = np.cumsum(a, axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        dep = np.where(arr["cs"] > 0, arr["nv"] / arr["dv"], 0.0)
+    dep = np.where(arr["cnt"] > 0, np.clip(dep, 0.0, 1.0), np.nan)
+    return dep.astype(np.float32)
+
+
+_N27 = "r2_in27_stake_depletion"
+_DESC27 = (
+    "IN27: how much of their stakes insiders sold over the year. DEP = shares sold (code S, "
+    "plans and exercise-linked sales included, sell-to-cover excluded) by officers and "
+    "directors who are people on the roster with a known stake, with K in the last W "
+    "sessions, over the sum of (stake + those sales); stake = the latest shares after of each "
+    "common-stock account reported on a Form 3/4/5 in the last 400 days, split-adjusted"
+)
+_CAT27 = "; score -DEP, carried (0 where no counted owner sold; no score where none counts)"
+
+
+@alpha(_N27, FAMILY, "IN27", _DESC27 + _CAT27 + "; W = 252 sessions", horizon="3-12m")
+def in27_main(p, c):
+    return -_dep27(p, c)
+
+
+@alpha(f"{_N27}__w126", FAMILY, "IN27", _DESC27 + _CAT27 + "; W = 126 sessions (variant a)",
+       horizon="3-12m")  # fmt: skip
+def in27_w126(p, c):
+    return -_dep27(p, c, 126)
+
+
+@alpha(f"{_N27}__w504", FAMILY, "IN27", _DESC27 + _CAT27 + "; W = 504 sessions (variant a)",
+       horizon="3-12m")  # fmt: skip
+def in27_w504(p, c):
+    return -_dep27(p, c, 504)
+
+
+@alpha(
+    f"{_N27}__ew",
+    FAMILY,
+    "IN27",
+    _DESC27 + "; score minus the equal-weighted mean of each "
+    "counted owner's own ratio (variant b), W = 252 sessions, carried",
+    horizon="3-12m",
+)
+def in27_ew(p, c):
+    return -_dep27(p, c, ew=True)
+
+
+@alpha(f"{_N27}__top", FAMILY, "IN27", _DESC27 + _CAT27 + "; CEO, CFO, COO, president and chair "
+       "only (variant c), W = 252 sessions", horizon="3-12m")  # fmt: skip
+def in27_top(p, c):
+    return -_dep27(p, c, who="top")
+
+
+@alpha(
+    f"{_N27}__np",
+    FAMILY,
+    "IN27",
+    _DESC27 + _CAT27 + "; numerator: sales without a 10b5-1 "
+    "flag only (variant d; denominator unchanged), W = 252 sessions",
+    horizon="3-12m",
+)
+def in27_np(p, c):
+    return -_dep27(p, c, sel="np")
+
+
+@alpha(f"{_N27}__plan", FAMILY, "IN27", _DESC27 + _CAT27 + "; numerator: 10b5-1 plan sales "
+       "only (doubt clause: the mirror of __np; denominator unchanged), W = 252 sessions",
+       horizon="3-12m")  # fmt: skip
+def in27_plan(p, c):
+    return -_dep27(p, c, sel="plan")
+
+
+@alpha(f"{_N27}__ds", FAMILY, "IN27", _DESC27 + _CAT27 + "; numerator: XS21's discretionary "
+       "sales only (no plan flag, not exercise-linked; denominator unchanged), W = 252 sessions",
+       horizon="3-12m")  # fmt: skip
+def in27_ds(p, c):
+    return -_dep27(p, c, sel="ds")
+
+
+@alpha(f"{_N27}__skip63", FAMILY, "IN27", _DESC27 + _CAT27 + "; numerator: sales with K in "
+       "(t - 252, t - 63] only, the last 63 sessions removed (doubt clause; denominator "
+       "unchanged)", horizon="3-12m")  # fmt: skip
+def in27_skip63(p, c):
+    return -_dep27(p, c, skip=SKIP27)
+
+
+DM_LAGS27 = tuple(range(0, 694, 21))  # DEP sampled monthly over about 3 years (34 samples)
+DM_NEED27 = 24  # at least two years of the samples
+
+
+def _dm27(x: np.ndarray, lags=DM_LAGS27, need: int = DM_NEED27) -> np.ndarray:
+    """x minus the mean of x at the ``lags`` (NaN where fewer than ``need`` are finite)."""
+    acc = np.zeros(x.shape, dtype=np.float64)
+    n = np.zeros(x.shape, dtype=np.int32)
+    for lag in lags:
+        y = ops.delay(x, lag) if lag else x
+        f = np.isfinite(y)
+        acc += np.where(f, y, 0.0)
+        n += f
+    with np.errstate(invalid="ignore", divide="ignore"):
+        m = np.where(n >= need, acc / n, np.nan)
+    return (x - m).astype(np.float32)
+
+
+@alpha(f"{_N27}__dm3y", FAMILY, "IN27", _DESC27 + "; score -(DEP - its own mean over the "
+       "trailing 3 years, sampled every 21 sessions at lags 0 .. 693, at least 24 samples) "
+       "(variant e), W = 252 sessions", horizon="3-12m")  # fmt: skip
+def in27_dm3y(p, c):
+    return -_dm27(_dep27(p, c))
+
+
+@alpha(f"{_N27}__sellers", FAMILY, "IN27", _DESC27 + _CAT27 + "; only firms where a counted "
+       "owner sold (DEP > 0; gated): how much, given that they sold", horizon="3-12m",
+       gated=True)  # fmt: skip
+def in27_sellers(p, c):
+    d = _dep27(p, c)
+    return ops.gate(-d, d > 0)
+
+
+@alpha(
+    f"{_N27}__any",
+    FAMILY,
+    "IN27",
+    "IN27 control: -1 where a counted owner sold in the last "
+    "252 sessions (DEP > 0), 0 where none did; the same names as the main",
+    horizon="3-12m",
+)
+def in27_any(p, c):
+    d = _dep27(p, c)
+    return np.where(np.isfinite(d), -(d > 0).astype(np.float32), np.float32(np.nan))
+
+
+def _xmr27(p, c: Ctx, x: np.ndarray, min_n: int = 50) -> np.ndarray:
+    """Each session, the residual of x on the ranks of 12-1 momentum (log return t-253 ..
+    t-22) and 1-month reversal (t-22 .. t-1) across universe names with all three (OLS with
+    a constant); bars through t-1."""
+    lp = np.asarray(p.logp, dtype=np.float64)
+    mom = ops.delay(lp, 22) - ops.delay(lp, 253)
+    rev = ops.delay(lp, 1) - ops.delay(lp, 22)
+    out = np.full(x.shape, np.nan, dtype=np.float32)
+    u = c.univ
+    for t in range(x.shape[0]):
+        m = u[t] & np.isfinite(x[t]) & np.isfinite(mom[t]) & np.isfinite(rev[t])
+        if m.sum() < min_n:
+            continue
+        a = np.argsort(np.argsort(mom[t, m])) / m.sum()
+        b = np.argsort(np.argsort(rev[t, m])) / m.sum()
+        X = np.column_stack([np.ones(m.sum()), a, b])
+        y = x[t, m].astype(np.float64)
+        beta = np.linalg.lstsq(X, y, rcond=None)[0]
+        out[t, m] = (y - X @ beta).astype(np.float32)
+    return out
+
+
+@alpha(f"{_N27}__xmr", FAMILY, "IN27", _DESC27 + "; score -DEP's residual each session on the "
+       "ranks of 12-1 momentum and 1-month reversal (insiders sell after run-ups), W = 252 "
+       "sessions", horizon="3-12m")  # fmt: skip
+def in27_xmr(p, c):
+    return -_xmr27(p, c, _dep27(p, c))
+
+
+@alpha(f"{_N27}__z", FAMILY, "IN27", _DESC27 + _CAT27 + "; W = 252 sessions, z-scored (heavy "
+       "depleters weigh more)", horizon="3-12m", transform="z")  # fmt: skip
+def in27_z(p, c):
+    return -_dep27(p, c)
+
+
+@alpha(f"{_N27}__small", FAMILY, "IN27", _DESC27 + _CAT27 + "; W = 252 sessions, the less liquid "
+       "half of the universe only (63-session dollar volume through t-1)", horizon="3-12m",
+       gated=True)  # fmt: skip
+def in27_small(p, c):
+    return ops.gate(-_dep27(p, c), _half(c, True))
+
+
+@alpha(f"{_N27}__large", FAMILY, "IN27", _DESC27 + _CAT27 + "; W = 252 sessions, the more liquid "
+       "half of the universe only (63-session dollar volume through t-1)", horizon="3-12m",
+       gated=True)  # fmt: skip
+def in27_large(p, c):
+    return ops.gate(-_dep27(p, c), _half(c, False))
+
+
+@alpha(f"{_N27}__cls", FAMILY, "IN27", _DESC27 + _CAT27 + "; W = 252 sessions; stake also counts "
+       "convertible class A/B/C shares reported as derivatives (no or a zero exercise price; "
+       "dual-class founders)", horizon="3-12m")  # fmt: skip
+def in27_cls(p, c):
+    return -_dep27(p, c, cls=True)
+
+
+# Round 2 (after batch 1's event study): returns rise with DEP up to about 30% and fall only
+# in the heavy tail, while firms whose insiders sold nothing lag most. These forms keep only
+# the tail: every name below the threshold ties at 0.
+TAIL27 = 0.3  # DEP above this counts as heavy depletion
+
+
+def _tail27(d: np.ndarray, thr: float = TAIL27) -> np.ndarray:
+    """-max(DEP - thr, 0); NaN stays NaN."""
+    return -np.maximum(d - np.float32(thr), np.float32(0.0))
+
+
+@alpha(f"{_N27}__tail30", FAMILY, "IN27", _DESC27 + "; score -max(DEP - 0.3, 0): heavy "
+       "depletion only, every name below 30% tied at 0, carried; W = 252 sessions",
+       horizon="3-12m")  # fmt: skip
+def in27_tail30(p, c):
+    return _tail27(_dep27(p, c))
+
+
+@alpha(f"{_N27}__tail50", FAMILY, "IN27", _DESC27 + "; score -1 where DEP >= 0.5, else 0 "
+       "(carried); W = 252 sessions", horizon="3-12m")  # fmt: skip
+def in27_tail50(p, c):
+    d = _dep27(p, c)
+    return np.where(np.isfinite(d), -(d >= 0.5).astype(np.float32), np.float32(np.nan))
+
+
+@alpha(f"{_N27}__tail30_s", FAMILY, "IN27", _DESC27 + "; score -max(DEP - 0.3, 0) among firms "
+       "where a counted owner sold (DEP > 0; gated: the no-selling firms left out); W = 252 "
+       "sessions", horizon="3-12m", gated=True)  # fmt: skip
+def in27_tail30_s(p, c):
+    d = _dep27(p, c)
+    return ops.gate(_tail27(d), d > 0)
+
+
+@alpha(f"{_N27}__plan_tail30", FAMILY, "IN27", _DESC27 + "; numerator: 10b5-1 plan sales only; "
+       "score -max(DEP - 0.3, 0), carried; W = 252 sessions", horizon="3-12m")  # fmt: skip
+def in27_plan_tail30(p, c):
+    return _tail27(_dep27(p, c, sel="plan"))
+
+
+@alpha(
+    f"{_N27}__np_tail30",
+    FAMILY,
+    "IN27",
+    _DESC27 + "; numerator: sales without a 10b5-1 "
+    "flag only; score -max(DEP - 0.3, 0), carried; W = 252 sessions",
+    horizon="3-12m",
+)
+def in27_np_tail30(p, c):
+    return _tail27(_dep27(p, c, sel="np"))
+
+
+# Round 2: DEP against the firm's own history (variant e) works where the level does not;
+# its plateau and the sale types inside it.
+DM2_LAGS27 = tuple(range(0, 484, 21))  # about 2 years (24 samples)
+
+
+@alpha(f"{_N27}__dm2y", FAMILY, "IN27", _DESC27 + "; score -(DEP - its own mean over the "
+       "trailing 2 years, sampled every 21 sessions at lags 0 .. 483, at least 16 samples), "
+       "W = 252 sessions", horizon="3-12m")  # fmt: skip
+def in27_dm2y(p, c):
+    return -_dm27(_dep27(p, c), DM2_LAGS27, 16)
+
+
+@alpha(f"{_N27}__w126_dm3y", FAMILY, "IN27", _DESC27 + "; score -(DEP - its own mean over the "
+       "trailing 3 years, sampled every 21 sessions at lags 0 .. 693, at least 24 samples), "
+       "W = 126 sessions", horizon="3-12m")  # fmt: skip
+def in27_w126_dm3y(p, c):
+    return -_dm27(_dep27(p, c, 126))
+
+
+@alpha(
+    f"{_N27}__ds_dm3y",
+    FAMILY,
+    "IN27",
+    _DESC27 + "; numerator: XS21's discretionary sales "
+    "only; score -(DEP - its own mean over the trailing 3 years, sampled every 21 sessions "
+    "at lags 0 .. 693, at least 24 samples), W = 252 sessions",
+    horizon="3-12m",
+)
+def in27_ds_dm3y(p, c):
+    return -_dm27(_dep27(p, c, sel="ds"))
+
+
+@alpha(f"{_N27}__plan_dm3y", FAMILY, "IN27", _DESC27 + "; numerator: 10b5-1 plan sales only; "
+       "score -(DEP - its own mean over the trailing 3 years, sampled every 21 sessions at lags "
+       "0 .. 693, at least 24 samples), W = 252 sessions", horizon="3-12m")  # fmt: skip
+def in27_plan_dm3y(p, c):
+    return -_dm27(_dep27(p, c, sel="plan"))
+
+
+@alpha(f"{_N27}__cls_dm3y", FAMILY, "IN27", _DESC27 + "; stake also counts convertible class "
+       "shares reported as derivatives; score -(DEP - its own mean over the trailing 3 years, "
+       "sampled every 21 sessions at lags 0 .. 693, at least 24 samples), W = 252 sessions",
+       horizon="3-12m")  # fmt: skip
+def in27_cls_dm3y(p, c):
+    return -_dm27(_dep27(p, c, cls=True))
+
+
+# Round 3: the firm-relative form (__dm3y) under the doubt clauses, by tier and by size.
+_DM27 = ("; score -(DEP - its own mean over the trailing 3 years, sampled every 21 sessions at "
+         "lags 0 .. 693, at least 24 samples), W = 252 sessions")  # fmt: skip
+
+
+@alpha(f"{_N27}__np_dm3y", FAMILY, "IN27", _DESC27 + "; numerator: sales without a 10b5-1 flag "
+       "only" + _DM27, horizon="3-12m")  # fmt: skip
+def in27_np_dm3y(p, c):
+    return -_dm27(_dep27(p, c, sel="np"))
+
+
+@alpha(f"{_N27}__skip63_dm3y", FAMILY, "IN27", _DESC27 + "; numerator: sales with K in (t - 252, "
+       "t - 63] only (doubt clause)" + _DM27, horizon="3-12m")  # fmt: skip
+def in27_skip63_dm3y(p, c):
+    return -_dm27(_dep27(p, c, skip=SKIP27))
+
+
+@alpha(f"{_N27}__top_dm3y", FAMILY, "IN27", _DESC27 + "; CEO, CFO, COO, president and chair "
+       "only" + _DM27, horizon="3-12m")  # fmt: skip
+def in27_top_dm3y(p, c):
+    return -_dm27(_dep27(p, c, who="top"))
+
+
+@alpha(
+    f"{_N27}__dm3y_small",
+    FAMILY,
+    "IN27",
+    _DESC27 + _DM27 + "; the less liquid half of the "
+    "universe only (63-session dollar volume through t-1)",
+    horizon="3-12m",
+    gated=True,
+)
+def in27_dm3y_small(p, c):
+    return ops.gate(-_dm27(_dep27(p, c)), _half(c, True))
+
+
+@alpha(
+    f"{_N27}__dm3y_large",
+    FAMILY,
+    "IN27",
+    _DESC27 + _DM27 + "; the more liquid half of the "
+    "universe only (63-session dollar volume through t-1)",
+    horizon="3-12m",
+    gated=True,
+)
+def in27_dm3y_large(p, c):
+    return ops.gate(-_dm27(_dep27(p, c)), _half(c, False))
+
+
+# Round 4: the chiefs' firm-relative depletion (__top_dm3y): plateau and non-plan sales.
+@alpha(
+    f"{_N27}__top_np_dm3y",
+    FAMILY,
+    "IN27",
+    _DESC27 + "; CEO, CFO, COO, president and chair "
+    "only; numerator: sales without a 10b5-1 flag only" + _DM27,
+    horizon="3-12m",
+)
+def in27_top_np_dm3y(p, c):
+    return -_dm27(_dep27(p, c, sel="np", who="top"))
+
+
+@alpha(f"{_N27}__top_dm2y", FAMILY, "IN27", _DESC27 + "; CEO, CFO, COO, president and chair "
+       "only; score -(DEP - its own mean over the trailing 2 years, sampled every 21 sessions at "
+       "lags 0 .. 483, at least 16 samples), W = 252 sessions", horizon="3-12m")  # fmt: skip
+def in27_top_dm2y(p, c):
+    return -_dm27(_dep27(p, c, who="top"), DM2_LAGS27, 16)
+
+
+@alpha(
+    f"{_N27}__top_w126_dm3y",
+    FAMILY,
+    "IN27",
+    _DESC27 + "; CEO, CFO, COO, president and "
+    "chair only; score -(DEP - its own mean over the trailing 3 years, sampled every 21 "
+    "sessions at lags 0 .. 693, at least 24 samples), W = 126 sessions",
+    horizon="3-12m",
+)
+def in27_top_w126_dm3y(p, c):
+    return -_dm27(_dep27(p, c, 126, who="top"))
