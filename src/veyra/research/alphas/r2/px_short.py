@@ -1939,3 +1939,561 @@ _ps18("__slowh_mirror_steep", "Steeper mirror, slower half of slow", gated=True)
 _ps18("__1530_slow_mirror_steep", "Steeper mirror at 15:30, slowest third", gated=True)(
     _ps18_band(_ps18_score(kind="mirror2", now=True), _S3)
 )
+
+
+# --------------------------------------------------------------------------- PS31
+# PS31 ``ats_signed_move``: a move made in smaller trades than usual was retail or noise and
+# reverts; one made in larger trades than usual was institutional (worked over several days)
+# and continues. Report: docs/alpha_research/reports/px_short/PS31.md.
+# - z(d) = clip(x(d)/sigma(d), +-6) (PS6's ``ps6_z1``; ``ps6_z0`` for the partial day t).
+# - tsz(d) = ln ats(d) minus the median of ln ats over d-63 .. d-1 (at least 40; the median
+#   of the log is the log of the median), minus its cross-sectional median over members on d.
+#   ats = dollars per trade, from one of three sources:
+#   ``bar``  the daily bar: dv / trades (calendar day, extended hours and closing auction in
+#            both; the catalogue's);
+#   ``reg``  the 09:30-15:30 window of the minute bars on every day (snapshot volume_1530 *
+#            vwap_1530 / trades_1530: no auction, no extended hours, like with like at 15:30);
+#   ``tick`` the tick summary's mean continuous regular-hours trade size times the session
+#            VWAP (auctions excluded).
+# - g(d) = the "large-trade" measure: clip(tsz, +-1.5) (catalogue), or a rank-mapped
+#   3 R(.) in [-1.5, 1.5] of a tick-summary trade-size split shock (share(d) minus its median
+#   over d-63 .. d-1, minus the cross-sectional median): the block-volume share (large),
+#   minus the odd-lot volume share (small), minus the sub-penny retail volume share.
+# - Score = sum_{j<k} 2^-j z(d-j) g(d-j) (catalogue: follow the large-trade move, fade the
+#   small-trade one). The newest day needs z and g, and at least k-1 of the k days.
+# - Close panel (no suffix): d = t-1, every full-day series delayed one row (the tick
+#   summary's whole-session columns are known the next session). ``__1530``: d = t, day t is
+#   close(t-1) -> 15:30(t) with the ``reg`` trade size of 09:30-15:30 against the same window
+#   on earlier days, then t-1, t-2 from full bars.
+
+
+def _ps31(suffix: str, desc: str, horizon: str = "1-2d", **kw):
+    return alpha(f"r2_ps31_ats_signed_move{suffix}", FAMILY, "PS31", desc, horizon=horizon, **kw)
+
+
+def ps31_tick(p, c: Ctx, col: str) -> np.ndarray:
+    """Whole-session tick-summary column ``col`` (``veyra.intraday.trades``) on the row of its
+    own session: known only the next session, so callers delay it. A synthetic leak-test panel
+    (ids without the '@' of real security ids) has no tick rows: NaN (the hand check seeds the
+    key ``r2ps31_tk_<col>``)."""
+
+    def f():
+        if not any("@" in str(i) for i in p.ids[:50]):
+            return np.full(p.ret.shape, np.nan, dtype=np.float32)
+        from veyra.research.alphas.ix import _ix_data
+
+        return np.array(_ix_data.trades(p, col), dtype=np.float32)
+
+    return c.get(f"r2ps31_tk_{col}", f)
+
+
+def ps31_lats(p, c: Ctx, src: str) -> np.ndarray:
+    """ln ats (dollars per trade) on the row of its own session (``bar`` and ``tick`` are
+    full-day values; ``reg`` is the 09:30-15:30 window, known at 15:30 of that session)."""
+
+    def f():
+        if src == "bar":
+            v = _div(ps11_dv(p, c), np.where(p.trades > 0, p.trades.astype(np.float64), np.nan))
+        elif src == "reg":
+            n = c.snap("trades_1530").astype(np.float64)
+            v = _div(ps11_dv1530(p, c), np.where(n > 0, n, np.nan))
+        elif src == "tick":
+            v = ps31_tick(p, c, "mean_trade_size").astype(np.float64) * p.vwap.astype(np.float64)
+        else:
+            raise ValueError(src)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            lv = np.log(np.where(v > 0, v, np.nan))
+        return np.where(np.isfinite(lv), lv, np.nan)
+
+    return c.get(f"r2ps31_lats_{src}", f)
+
+
+def ps31_shock(p, c: Ctx, src: str) -> np.ndarray:
+    """Shock on the row of its own session: value minus its median over the 63 previous
+    sessions (at least 40), minus the cross-sectional median over members. ``src`` "bar",
+    "reg", "tick" (ln ats: this is tsz) or a tick-summary share column."""
+
+    def f():
+        if src in ("bar", "reg", "tick"):
+            v = ps31_lats(p, c, src).astype(np.float64)
+        else:
+            v = ps31_tick(p, c, src).astype(np.float64)
+        a = v - ops.delay(_ts_median(v, 63, 40), 1)
+        return _xs_demed(a, p.member)
+
+    return c.get(f"r2ps31_shock_{src}", f)
+
+
+_PS31_SPLIT = {"blk": ("block_volume_share", 1.0), "odd": ("odd_lot_volume_share", -1.0),
+               "rtl": ("retail_volume_share", -1.0)}  # fmt: skip
+
+
+def ps31_g1(p, c: Ctx, src: str = "bar") -> np.ndarray:
+    """g(t-1) on row t, the large-trade measure in [-1.5, 1.5]. ``bar``, ``reg``, ``tick``:
+    clip(tsz, +-1.5); ``rk``: 3 R(tsz bar); ``perp``: tsz bar net of av (PS18's dollar-volume
+    shock, cross-sectional OLS on av and a constant over members), clipped; ``blk``, ``odd``,
+    ``rtl``: 3 R(+-shock of the tick trade-size split)."""
+
+    def f():
+        if src in ("bar", "reg", "tick"):
+            return np.clip(ops.delay(ps31_shock(p, c, src), 1), -1.5, 1.5)
+        if src == "rk":
+            return 3 * ops.cs_rank(ops.delay(ps31_shock(p, c, "bar"), 1))
+        if src == "perp":
+            a = ps18_av1(p, c).astype(np.float64)
+            y = ops.delay(ps31_shock(p, c, "bar"), 1).astype(np.float64)
+            ok = np.isfinite(a) & np.isfinite(y)
+            n = np.maximum(ok.sum(1), 1)[:, None]
+            ma = np.where(ok, a, 0.0).sum(1, keepdims=True) / n
+            my = np.where(ok, y, 0.0).sum(1, keepdims=True) / n
+            da, dy = np.where(ok, a - ma, 0.0), np.where(ok, y - my, 0.0)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                b = (da * dy).sum(1, keepdims=True) / (da * da).sum(1, keepdims=True)
+            b = np.where(np.isfinite(b), b, 0.0)
+            return np.clip(np.where(ok, y - my - b * (a - ma), np.nan), -1.5, 1.5)
+        col, sgn = _PS31_SPLIT[src]
+        r = ops.cs_rank(ops.delay(ps31_shock(p, c, col), 1))
+        return np.float32(3 * sgn) * r
+
+    return c.get(f"r2ps31_g1_{src}", f)
+
+
+def ps31_g0(p, c: Ctx) -> np.ndarray:
+    """g of the partial day t on row t: clip(tsz, +-1.5) of the 09:30-15:30 trade size of t
+    against the same window on t-63 .. t-1 (known at 15:30)."""
+    return c.get("r2ps31_g0", lambda: np.clip(ps31_shock(p, c, "reg"), -1.5, 1.5))
+
+
+def ps31_days(p, c: Ctx, k: int, src: str = "bar", now: bool = False):
+    """(z, g) of the k newest days, newest first."""
+    z1, g1 = ps6_z1(p, c), ps31_g1(p, c, src)
+    if now:
+        yield ps6_z0(p, c), ps31_g0(p, c)
+        k -= 1
+    for j in range(k):
+        yield ops.delay(z1, j), ops.delay(g1, j)
+
+
+def _ps31_term(z: np.ndarray, g: np.ndarray, form: str) -> np.ndarray:
+    """One day's term: ``int`` z g (catalogue), ``fade`` z min(g, 0) (the small-trade side
+    only), ``follow`` z max(g, 0), ``w`` -z (1 - g/1.5) (a reversal tilted by trade size:
+    weight 2 at g = -1.5, 0 at +1.5), ``ctrl`` -z (plain reversal on the same names),
+    ``big`` z g on days with |z| > 1 only."""
+    with np.errstate(invalid="ignore"):
+        if form == "int":
+            return z * g
+        if form == "fade":
+            return z * np.minimum(g, 0)
+        if form == "follow":
+            return z * np.maximum(g, 0)
+        if form == "w":
+            return -z * (1 - g / np.float32(1.5))
+        if form == "ctrl":
+            return -z
+        if form == "big":
+            return np.where(np.abs(z) > 1, z * g, 0)
+    raise ValueError(form)
+
+
+def ps31_score(p, c: Ctx, k: int = 3, src: str = "bar", form: str = "int", now: bool = False):
+    """sum_{j<k} 2^-j term(z(d-j), g(d-j)); NaN where the newest day lacks z or g or fewer than
+    k-1 days have both."""
+    S = nv = ok0 = None
+    for j, (z, g) in enumerate(ps31_days(p, c, k, src, now)):
+        fin = np.isfinite(z) & np.isfinite(g)
+        if j == 0:
+            ok0 = fin
+            S, nv = np.zeros(z.shape, dtype=np.float32), np.zeros(z.shape, dtype=np.float32)
+        S += np.where(fin, np.float32(2.0**-j) * _ps31_term(z, g, form), 0).astype(np.float32)
+        nv += fin
+    S[~ok0 | (nv < k - 1)] = np.nan
+    return S
+
+
+def _ps31_score(k: int = 3, src: str = "bar", form: str = "int", now: bool = False):
+    def fn(p, c):
+        return ps31_score(p, c, k, src, form, now)
+
+    return fn
+
+
+def _ps31_wk(p, c: Ctx) -> np.ndarray:
+    """Z_5(t-1) x clip(mean of tsz over t-5 .. t-1, +-1.5) (at least 4 days of tsz)."""
+    g = ps31_g1(p, c, "bar")
+    m = ops.ts_mean(np.clip(ops.delay(ps31_shock(p, c, "bar"), 1), -6, 6), 5, 4)
+    m = np.where(np.isfinite(g), np.clip(m, -1.5, 1.5), np.nan)
+    return ps14_zk(p, c, 5, False) * m
+
+
+def _ps31_half(score_fn, top: bool):
+    def fn(p, c):
+        h = _half(p, c)
+        with np.errstate(invalid="ignore"):
+            return ops.gate(score_fn(p, c), h >= 0 if top else h < 0)
+
+    return fn
+
+
+# ---- batch 1: planned before any result
+_ps31(
+    "",
+    "Sum over the last 3 days (to t-1) of 2^-j z clip(tsz, +-1.5): follow a move made in "
+    "larger trades than usual (dollars per trade from the daily bar against its 63-session "
+    "median, cross-sectional median removed), fade one made in smaller trades (catalogue "
+    "main, k = 3)",
+)(_ps31_score())
+_ps31("__k1", "PS31 main with k = 1 (t-1 only)")(_ps31_score(1))
+_ps31("__k5", "PS31 main with k = 5", horizon="3-5d")(_ps31_score(5))
+_ps31("__big", "PS31 main counting only days with |z| > 1")(_ps31_score(form="big"))
+_ps31(
+    "__wk",
+    "Week version: Z_5(t-1) x clip(mean tsz over t-5 .. t-1, +-1.5)",
+    horizon="3-5d",
+)(_ps31_wk)
+_ps31(
+    "__1530",
+    "PS31 main at 15:30: day t (close t-1 -> 15:30) with its 09:30-15:30 trade size against "
+    "the same window on earlier days, then t-1, t-2 from full bars",
+)(_ps31_score(now=True))
+_ps31(
+    "__reg",
+    "PS31 main with the trade size of the 09:30-15:30 minute-bar window on every day (no "
+    "closing auction, no extended hours)",
+)(_ps31_score(src="reg"))
+_ps31(
+    "__tick",
+    "PS31 main with the tick summary's mean continuous regular-hours trade size (auctions "
+    "excluded) times the session VWAP",
+)(_ps31_score(src="tick"))
+_ps31("__fade", "Small-trade side only: sum 2^-j z min(g, 0) (fade the small-trade moves)")(
+    _ps31_score(form="fade")
+)
+_ps31("__follow", "Large-trade side only: sum 2^-j z max(g, 0) (follow the large-trade moves)")(
+    _ps31_score(form="follow")
+)
+_ps31(
+    "__w",
+    "Reversal tilted by trade size: -sum 2^-j z (1 - g/1.5) (small-trade moves faded twice "
+    "as hard, large-trade moves not faded)",
+)(_ps31_score(form="w"))
+_ps31("__ctrl", "Control: plain reversal -sum 2^-j z over the same names and days")(
+    _ps31_score(form="ctrl")
+)
+_ps31(
+    "__perp",
+    "PS31 main with tsz net of the dollar-volume shock av (cross-sectional OLS each day): "
+    "trade size, not volume",
+)(_ps31_score(src="perp"))
+_ps31("__rk", "PS31 main with g = 3 R(tsz) (rank shape, as the trade-size-split variants)")(
+    _ps31_score(src="rk")
+)
+_ps31(
+    "__blk",
+    "Trade-size split from the tick summary: g = 3 R(block-volume share shock), blocks of "
+    "10,000 shares or $200,000 (large-trade moves followed)",
+)(_ps31_score(src="blk"))
+_ps31(
+    "__odd",
+    "Trade-size split from the tick summary: g = -3 R(odd-lot volume share shock) (moves made "
+    "in odd lots faded; odd lots on the tape from 2013-12-09 only)",
+)(_ps31_score(src="odd"))
+_ps31(
+    "__rtl",
+    "Trade-size split from the tick summary: g = -3 R(sub-penny retail volume share shock) "
+    "(retail-driven moves faded)",
+)(_ps31_score(src="rtl"))
+for _h, _lab in ((1, "top"), (-1, "bot")):
+    _hn = "more" if _h > 0 else "less"
+    _ps31(f"__{_lab}", f"PS31 main within the {_hn} liquid half", gated=True)(
+        _ps31_half(_ps31_score(), _h > 0)
+    )
+
+# ---- batch 2: the 15:30 reading is far better (1.01 at h0 against 0.38), and the regular-
+# hours trade size (no auction, no extended hours) beats the daily bar's (0.63 against 0.38).
+# The diagnostic agrees: with the regular-hours size the move of the day we wait out reverts
+# most after small trades and least after large ones (the thesis); with the daily bar's size,
+# where the closing auction inflates dollars per trade, the reverse. So: day t's own move and
+# trade size to 15:30, older days on the regular-hours size; which side carries it; volume
+# net of size; a tick-exact size; halves and PS14's slow third.
+
+
+def ps31_tick15(p, c: Ctx, col: str) -> np.ndarray:
+    """Tick-summary column known by 15:30 of its own session (``volume_1530``, ``vwap_1530``,
+    ``n_trades_1530``, ``open_auction_volume``), on its own row; NaN on synthetic panels (the
+    hand check seeds ``r2ps31_tk_<col>``)."""
+    return ps31_tick(p, c, col)
+
+
+def ps31_lats_t15(p, c: Ctx) -> np.ndarray:
+    """ln dollars per continuous trade 09:30-15:30 from the tick summary: (volume_1530 minus
+    the opening-auction volume) x vwap_1530 / n_trades_1530 (auction prints out of both),
+    on its own row (known at 15:30 of that session)."""
+
+    def f():
+        v = ps31_tick15(p, c, "volume_1530").astype(np.float64)
+        oa = ps31_tick15(p, c, "open_auction_volume").astype(np.float64)
+        v = v - np.where(np.isfinite(oa) & (oa >= 0), oa, 0.0)
+        n = ps31_tick15(p, c, "n_trades_1530").astype(np.float64)
+        d = v * ps31_tick15(p, c, "vwap_1530").astype(np.float64)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            lv = np.log(np.where((d > 0) & (n > 0), d / n, np.nan))
+        return np.where(np.isfinite(lv), lv, np.nan)
+
+    return c.get("r2ps31_lats_t15", f)
+
+
+def ps31_shock15(p, c: Ctx, src: str) -> np.ndarray:
+    """tsz on its own row for a 15:30-known size: ``reg`` (minute bars, = ps31_shock "reg") or
+    ``t15`` (tick summary, continuous trades)."""
+    if src == "reg":
+        return ps31_shock(p, c, "reg")
+
+    def f():
+        v = ps31_lats_t15(p, c).astype(np.float64)
+        return _xs_demed(v - ops.delay(_ts_median(v, 63, 40), 1), p.member)
+
+    return c.get("r2ps31_shock_t15", f)
+
+
+def _ps31_perp(y: np.ndarray, a: np.ndarray) -> np.ndarray:
+    """Residual of a cross-sectional OLS of y on a and a constant (rows; NaN where either is)."""
+    y, a = y.astype(np.float64), a.astype(np.float64)
+    ok = np.isfinite(a) & np.isfinite(y)
+    n = np.maximum(ok.sum(1), 1)[:, None]
+    ma = np.where(ok, a, 0.0).sum(1, keepdims=True) / n
+    my = np.where(ok, y, 0.0).sum(1, keepdims=True) / n
+    da, dy = np.where(ok, a - ma, 0.0), np.where(ok, y - my, 0.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        b = (da * dy).sum(1, keepdims=True) / (da * da).sum(1, keepdims=True)
+    b = np.where(np.isfinite(b), b, 0.0)
+    return np.where(ok, y - my - b * (a - ma), np.nan).astype(np.float32)
+
+
+def ps31_gnow(p, c: Ctx, src: str = "reg") -> np.ndarray:
+    """g on the row of its own session, for sizes known at 15:30 of that session: ``reg``,
+    ``t15`` clip(tsz, +-1.5); ``rk`` 3 R(tsz reg); ``perp`` clip(tsz reg net of av1530 (PS3's
+    09:30-15:30 dollar-volume shock against the same window), +-1.5). Row t is day t; delay
+    it for older days."""
+
+    def f():
+        if src in ("reg", "t15"):
+            return np.clip(ps31_shock15(p, c, src), -1.5, 1.5)
+        if src == "rk":
+            return 3 * ops.cs_rank(ps31_shock15(p, c, "reg"))
+        if src == "perp":
+            return np.clip(_ps31_perp(ps31_shock15(p, c, "reg"), av1530(p, c)), -1.5, 1.5)
+        raise ValueError(src)
+
+    return c.get(f"r2ps31_gnow_{src}", f)
+
+
+def ps31_days2(p, c: Ctx, k: int, src: str = "reg", now: bool = True):
+    """(z, g) of the k newest days, newest first, with g from ``ps31_gnow(src)`` on every day
+    (day t at 15:30 with ``now``, else from t-1)."""
+    g = ps31_gnow(p, c, src)
+    z1 = ps6_z1(p, c)
+    if now:
+        yield ps6_z0(p, c), g
+        k -= 1
+    g1 = ops.delay(g, 1)
+    for j in range(k):
+        yield ops.delay(z1, j), ops.delay(g1, j)
+
+
+def ps31_score2(p, c: Ctx, k: int = 3, src: str = "reg", form: str = "int", now: bool = True):
+    """As ``ps31_score`` on ``ps31_days2``; ``form`` "wr" is "w" with g rank-mapped each day
+    (3 R(g), so the tilt spans weights 0 to 2)."""
+    S = nv = ok0 = None
+    for j, (z, g) in enumerate(ps31_days2(p, c, k, src, now)):
+        fin = np.isfinite(z) & np.isfinite(g)
+        if form == "wr":
+            g = 3 * ops.cs_rank(np.where(fin, g, np.nan))
+        f = "w" if form == "wr" else form
+        if j == 0:
+            ok0 = fin
+            S, nv = np.zeros(z.shape, dtype=np.float32), np.zeros(z.shape, dtype=np.float32)
+        S += np.where(fin, np.float32(2.0**-j) * _ps31_term(z, g, f), 0).astype(np.float32)
+        nv += fin
+    S[~ok0 | (nv < k - 1)] = np.nan
+    return S
+
+
+def _ps31_s2(k: int = 3, src: str = "reg", form: str = "int", now: bool = True):
+    def fn(p, c):
+        return ps31_score2(p, c, k, src, form, now)
+
+    return fn
+
+
+_ps31(
+    "__1530_k1",
+    "Day t only: z(close t-1 -> 15:30) x clip(tsz of the 09:30-15:30 trade size against the "
+    "same window on t-63 .. t-1, +-1.5)",
+)(_ps31_s2(1))
+_ps31("__1530_k1_ctrl", "Control: -z of day t to 15:30 alone, same names")(_ps31_s2(1, form="ctrl"))
+_ps31("__1530_k2", "PS31 at 15:30 over day t and t-1, regular-hours trade size on both")(
+    _ps31_s2(2)
+)
+_ps31(
+    "__1530_reg",
+    "PS31 at 15:30 over day t, t-1, t-2 with the 09:30-15:30 trade size on every day",
+)(_ps31_s2())
+_ps31("__1530_ctrl", "Control: -sum 2^-j z over day t (15:30), t-1, t-2, same names")(
+    _ps31_s2(form="ctrl")
+)
+_ps31("__1530_fade", "__1530_reg, small-trade side only: sum 2^-j z min(g, 0)")(
+    _ps31_s2(form="fade")
+)
+_ps31("__1530_follow", "__1530_reg, large-trade side only: sum 2^-j z max(g, 0)")(
+    _ps31_s2(form="follow")
+)
+_ps31(
+    "__1530_wr",
+    "Reversal tilted by the rank of trade size at 15:30: -sum 2^-j z (1 - 2 R(tsz)) (weight 2 "
+    "for the smallest-trade moves, 0 for the largest)",
+)(_ps31_s2(form="wr"))
+_ps31(
+    "__wr",
+    "Reversal tilted by the rank of the regular-hours trade size, to t-1: -sum 2^-j z "
+    "(1 - 2 R(tsz))",
+)(_ps31_s2(form="wr", now=False))
+_ps31(
+    "__1530_perp",
+    "__1530_reg with tsz net of the 09:30-15:30 dollar-volume shock (cross-sectional OLS each "
+    "day): trade size, not volume",
+)(_ps31_s2(src="perp"))
+_ps31("__1530_rk", "__1530_reg with g = 3 R(tsz)")(_ps31_s2(src="rk"))
+_ps31(
+    "__1530_t15",
+    "__1530_reg with the tick summary's 09:30-15:30 dollars per continuous trade (opening "
+    "auction out of volume and count) on every day",
+)(_ps31_s2(src="t15"))
+for _h, _lab in ((1, "top"), (-1, "bot")):
+    _hn = "more" if _h > 0 else "less"
+    _ps31(f"__1530_{_lab}", f"__1530_reg within the {_hn} liquid half", gated=True)(
+        _ps31_half(_ps31_s2(), _h > 0)
+    )
+_ps31("__1530_slow", "__1530_reg within PS14's slowest third", gated=True)(
+    _ps18_band(_ps31_s2(), _S3)
+)
+
+# ---- batch 3: trade size net of volume (``perp``) has the best IC (t 5.4) and gross (1.28);
+# the less liquid half carries the effect (1.24 against 0.57) and PS14's slow third kills it
+# (-0.18). Plateau, sides, halves and thirds on ``perp``; the catalogue's low-price and
+# PSC17's trade-size-level predictions.
+
+
+def ps31_px_rank(p, c: Ctx) -> np.ndarray:
+    """Cross-sectional rank in [-0.5, 0.5] of the as-traded close of t-1 among members."""
+    return c.get("r2ps31_pxr", lambda: ops.cs_rank(ops.delay(p.close, 1), p.member))
+
+
+def ps31_ats_level(p, c: Ctx) -> np.ndarray:
+    """PSC17: rank of the median 09:30-15:30 dollars per trade over t-63 .. t-1 among members
+    (low = a stock traded in small lots)."""
+
+    def f():
+        lv = ps31_lats(p, c, "reg").astype(np.float64)
+        return ops.cs_rank(ops.delay(_ts_median(lv, 63, 40), 1), p.member)
+
+    return c.get("r2ps31_atslvl", f)
+
+
+def _ps31_gate(score_fn, which: str):
+    def fn(p, c):
+        with np.errstate(invalid="ignore"):
+            if which in ("lowpx", "hipx"):
+                r = ps31_px_rank(p, c)
+                m = r < 0 if which == "lowpx" else r >= 0
+            else:
+                r = ps31_ats_level(p, c)
+                m = r < 0 if which == "smallats" else r >= 0
+        return ops.gate(score_fn(p, c), m)
+
+    return fn
+
+
+for _k, _hz in ((1, "1-2d"), (2, "1-2d"), (5, "3-5d")):
+    _ps31(f"__1530_perp_k{_k}", f"__1530_perp with k = {_k}", horizon=_hz)(_ps31_s2(_k, src="perp"))
+_ps31("__1530_perp_fade", "__1530_perp, small-trade side only: sum 2^-j z min(g, 0)")(
+    _ps31_s2(src="perp", form="fade")
+)
+_ps31("__1530_perp_follow", "__1530_perp, large-trade side only: sum 2^-j z max(g, 0)")(
+    _ps31_s2(src="perp", form="follow")
+)
+for _h, _lab in ((1, "top"), (-1, "bot")):
+    _hn = "more" if _h > 0 else "less"
+    _ps31(f"__1530_perp_{_lab}", f"__1530_perp within the {_hn} liquid half", gated=True)(
+        _ps31_half(_ps31_s2(src="perp"), _h > 0)
+    )
+_ps31("__1530_ctrl_bot", "Control: plain reversal at 15:30 (as __1530_ctrl), less liquid half",
+      gated=True)(_ps31_half(_ps31_s2(form="ctrl"), False))  # fmt: skip
+_ps31("__1530_perp_fast", "__1530_perp within PS14's fastest third (slow < 1/3)", gated=True)(
+    _ps18_band(_ps31_s2(src="perp"), -1.0, 1 / 3)
+)
+_ps31("__1530_perp_mid", "__1530_perp within PS14's middle third", gated=True)(
+    _ps18_band(_ps31_s2(src="perp"), 1 / 3, _S3)
+)
+for _w, _d in (
+    ("lowpx", "below-median price (close of t-1)"),
+    ("hipx", "above-median price"),
+    ("smallats", "names usually traded in small lots (PSC17, below-median 63-session ats)"),
+    ("bigats", "names usually traded in large lots (above-median ats)"),
+):
+    _ps31(f"__1530_perp_{_w}", f"__1530_perp within {_d}", gated=True)(
+        _ps31_gate(_ps31_s2(src="perp"), _w)
+    )
+
+# ---- batch 4: day t alone is the best lookback on ``perp`` (k = 1: 1.61 at h0, IC t 6.3),
+# and the effect sits in the less liquid half (1.60 against 0.27), small-lot names (1.48
+# against 0.14), low prices (1.25 against 0.28) and PS14's fast third (1.15 against 0.60 in
+# the middle). Combine k = 1 with the subsets, check the sides at k = 1, and the tick-exact
+# trade size (continuous trades, opening auction out) net of the same volume shock.
+
+
+def ps31_gperp_t15(p, c: Ctx) -> np.ndarray:
+    """g on its own row: clip(tsz of the tick summary's 09:30-15:30 dollars per continuous
+    trade, net of av1530 (cross-sectional OLS), +-1.5)."""
+    return c.get(
+        "r2ps31_gperp_t15",
+        lambda: np.clip(_ps31_perp(ps31_shock15(p, c, "t15"), av1530(p, c)), -1.5, 1.5),
+    )
+
+
+def _ps31_k1(src: str = "perp", form: str = "int"):
+    """Day t alone: term(z0, g0), g0 from ``ps31_gnow(src)`` or, for ``t15perp``,
+    ``ps31_gperp_t15``. NaN where either is missing."""
+
+    def fn(p, c):
+        g = ps31_gperp_t15(p, c) if src == "t15perp" else ps31_gnow(p, c, src)
+        z = ps6_z0(p, c)
+        out = _ps31_term(z, g, form).astype(np.float32)
+        return np.where(np.isfinite(z) & np.isfinite(g), out, np.nan)
+
+    return fn
+
+
+for _h, _lab in ((1, "top"), (-1, "bot")):
+    _hn = "more" if _h > 0 else "less"
+    _ps31(f"__1530_perp_k1_{_lab}", f"__1530_perp_k1 within the {_hn} liquid half", gated=True)(
+        _ps31_half(_ps31_k1(), _h > 0)
+    )
+_ps31(
+    "__1530_perp_k1_smallats",
+    "__1530_perp_k1 within names usually traded in small lots (PSC17)",
+    gated=True,
+)(_ps31_gate(_ps31_k1(), "smallats"))
+_ps31("__1530_perp_k1_fade", "__1530_perp_k1, small-trade side only: z min(g, 0)")(
+    _ps31_k1(form="fade")
+)
+_ps31("__1530_perp_k1_follow", "__1530_perp_k1, large-trade side only: z max(g, 0)")(
+    _ps31_k1(form="follow")
+)
+_ps31(
+    "__1530_perp_k1_t15",
+    "__1530_perp_k1 with the tick summary's dollars per continuous trade to 15:30 (opening "
+    "auction out) net of the same volume shock",
+)(_ps31_k1("t15perp"))
+_ps31("__1530_perp_k1_vol", "__1530_perp_k1 sized by volatility (scale='vol')", scale="vol")(
+    _ps31_k1()
+)
