@@ -1249,3 +1249,718 @@ def pa3_sflip(p, c):
        "half, trading time in the more liquid half", horizon="1-2w")  # fmt: skip
 def pa3_sflip_rev(p, c):
     return _sflip(p, c, "s_inv3", "s_vt3")
+
+
+# --------------------------------------------------------------------------- PA5
+#
+# PA5 ``two_level_resid``: between broad factors and stock noise sit local factors, small
+# groups of stocks traded as a theme. Theme moves come from slower flows and persist for days;
+# the stock-specific remainder reverts. Plain residual reversal fades both; splitting them
+# should raise the hit rate. Report: docs/alpha_research/reports/px_stat_arb/PA5.md.
+#
+# Engine (catalogue shared definitions). Every 21 sessions (rebuild rows r = 251 + 21 k) on
+# the 252 sessions of xw ending r, over universe names with >= 200 returns: the top 15
+# principal components of the correlation matrix give loadings B (return units); the
+# residual correlation matrix (returns standardised, the 15 components projected out) shrunk
+# 20% towards zero gives clusters: average linkage on sqrt(2 (1 - rho)), cut to about n / 12
+# clusters, any cluster above 40 names split again, clusters under 4 names unassigned.
+# Rebuild r serves rows r + 1 .. r + 21, so every row s uses loadings and clusters estimated
+# through s - 1. Each row s: e^pca = residual of the cross-sectional OLS of x_s on [1, B];
+# local = the leave-one-out mean of e^pca over the stock's cluster (at least 3 others).
+# gamma = 126-session OLS slope of e^pca on local, clipped to [0, 2]; spec = e - gamma local.
+# Score of session t (bars through d = t - 1, the ``__1530`` variants add the 15:30 partial
+# day): - sum_n spec / (sd_spec sqrt n) + lambda sum_n (gamma local) / (sd_gl sqrt n).
+
+_D = "r2_pa5_two_level_resid"
+_PA5_EVERY = 21
+_PA5_WIN = 252
+_PA5_K = 15
+_PA5_FIRST = 251  # first rebuild row (absolute, so rebuild dates never depend on the panel end)
+
+
+def _pa5_cut(D: np.ndarray, k: int) -> np.ndarray:
+    """Average-linkage clusters (0-based labels) of the distance matrix D cut to k groups."""
+    from scipy.cluster.hierarchy import fcluster, linkage
+    from scipy.spatial.distance import squareform
+
+    if D.shape[0] < 2 or k <= 1:
+        return np.zeros(D.shape[0], dtype=np.int64)
+    Z = linkage(squareform(D, checks=False), "average")
+    return fcluster(Z, k, criterion="maxclust").astype(np.int64) - 1
+
+
+def _pa5_clusters(R: np.ndarray, size: float = 12.0, big: int = 40, small: int = 4):
+    """Cluster labels (-1 unassigned) and PC1 weights (mean 1 within each cluster) from the
+    shrunk residual correlation matrix R (n, n)."""
+    n = R.shape[0]
+    D = np.sqrt(np.clip(2.0 * (1.0 - R), 0.0, None))
+    np.fill_diagonal(D, 0.0)
+    lab = _pa5_cut(D, max(int(round(n / size)), 1))
+    nxt = int(lab.max()) + 1
+    todo = [g for g in np.unique(lab) if (lab == g).sum() > big]
+    while todo:
+        g = todo.pop()
+        idx = np.flatnonzero(lab == g)
+        sub = _pa5_cut(D[np.ix_(idx, idx)], max(2, int(np.ceil(len(idx) / size))))
+        if sub.min() == sub.max():  # cannot be split: leave it out
+            lab[idx] = -1
+            continue
+        for u in np.unique(sub):
+            lab[idx[sub == u]] = nxt
+            if (sub == u).sum() > big:
+                todo.append(nxt)
+            nxt += 1
+    cnt = np.bincount(np.where(lab >= 0, lab, nxt), minlength=nxt + 1)
+    lab = np.where((lab >= 0) & (cnt[np.clip(lab, 0, None)] >= small), lab, -1)
+    w = np.zeros(n)
+    for g in np.unique(lab[lab >= 0]):
+        idx = np.flatnonzero(lab == g)
+        _, vec = np.linalg.eigh(R[np.ix_(idx, idx)])
+        v = vec[:, -1] * np.sign(vec[:, -1].sum() or 1.0)
+        v = np.clip(v, 0.0, None)
+        w[idx] = v / v.mean() if v.mean() > 0 else 1.0
+    return lab, w
+
+
+def _pa5_tag(size: int) -> str:
+    return "" if size == 12 else f"s{size}_"
+
+
+def _pa5_rebuilds(p, c: Ctx, size: int = 12) -> dict:
+    """{r: (cols, B, lab, w, sic)} for every rebuild row r the score rows need; clusters of
+    about ``size`` names (split above 40 x size / 12)."""
+
+    def build():
+        xw = _xw(p, c)
+        sic = c.sic
+        s0 = max(c.start_row - 260, _PA5_FIRST + 1)
+        r = _PA5_FIRST + max((s0 - 1 - _PA5_FIRST) // _PA5_EVERY, 0) * _PA5_EVERY
+        out = {}
+        while r < p.T - 1:
+            X = xw[r - _PA5_WIN + 1 : r + 1].astype(np.float64)
+            okc = p.primary[r] & (np.isfinite(X).sum(0) >= 200)
+            qc = np.flatnonzero(okc)
+            if len(qc) >= 40:
+                Xm = X[:, qc]
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    mu = np.nanmean(Xm, 0)
+                    sd = np.sqrt(np.nanmean((Xm - mu) ** 2, 0))
+                sd = np.where(sd > 0, sd, 1.0)
+                Z = np.where(np.isfinite(Xm), (Xm - mu) / sd, 0.0)
+                k = min(_PA5_K, len(qc) // 4)
+                _, _, Vt = np.linalg.svd(Z, full_matrices=False)
+                V = Vt[:k]
+                E = Z - (Z @ V.T) @ V
+                E -= E.mean(0)
+                cov = E.T @ E
+                dd = np.sqrt(np.diag(cov))
+                dd = np.where(dd > 0, dd, 1.0)
+                R = 0.8 * cov / np.outer(dd, dd)
+                np.fill_diagonal(R, 1.0)
+                lab, w = _pa5_clusters(R, float(size), int(round(40 * size / 12)))
+                out[r] = (qc, (V * sd).T, lab, w, sic[r, qc].astype(np.int64))
+            r += _PA5_EVERY
+        return out
+
+    key = f"r2pa5_{_pa5_tag(size)}rebuilds"
+    if key not in c._cache:
+        c._cache[key] = build()
+    return c._cache[key]
+
+
+def _pa5_loo(v: np.ndarray, lab: np.ndarray, w: np.ndarray, sic: np.ndarray | None = None):
+    """Leave-one-out weighted mean of v over each name's cluster (at least 3 others; with
+    ``sic``, only members of other 2-digit SIC codes, at least 2)."""
+    ok = np.isfinite(v) & (lab >= 0)
+    G = int(lab.max()) + 1 if (lab >= 0).any() else 0
+    li = np.where(lab >= 0, lab, G)
+    wv = np.where(ok, w * np.where(ok, v, 0.0), 0.0)
+    wo = np.where(ok, w, 0.0)
+    S = np.bincount(li, weights=wv, minlength=G + 1)
+    W = np.bincount(li, weights=wo, minlength=G + 1)
+    Nn = np.bincount(li, weights=ok.astype(np.float64), minlength=G + 1)
+    if sic is None:
+        Si, Wi, ni = S[li] - wv, W[li] - wo, Nn[li] - ok
+        need = 3
+    else:
+        key = li * 101 + np.clip(sic, -1, 99) + 1
+        M = (G + 1) * 101
+        Ss = np.bincount(key, weights=wv, minlength=M)
+        Ws = np.bincount(key, weights=wo, minlength=M)
+        Ns = np.bincount(key, weights=ok.astype(np.float64), minlength=M)
+        Si, Wi, ni = S[li] - Ss[key], W[li] - Ws[key], Nn[li] - Ns[key]
+        need = 2
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where((lab >= 0) & (ni >= need) & (Wi > 0), Si / Wi, np.nan)
+
+
+_PA5_LOCS = ("loc", "locw", "locx")
+
+
+def _pa5_engine(p, c: Ctx, snap: bool = False, size: int = 12) -> dict[str, np.ndarray]:
+    """(T, N) in the panel's float type at row s: ``e`` (e^pca of day s), ``loc``
+    (equal-weight leave-one-out cluster mean of e), ``locw`` (PC1-weighted), ``locx``
+    (members outside the stock's sic2), all from loadings and clusters estimated through
+    s - 1. With ``snap``: ``e15`` / ``loc15``,
+    the same for the partial day s to 15:30 (close of s - 1 to the 15:30 price)."""
+    keys = ("e15", "loc15") if snap else ("e", *_PA5_LOCS)
+
+    def build():
+        rb = _pa5_rebuilds(p, c, size)
+        if snap:
+            with np.errstate(invalid="ignore"):
+                x = np.log1p(np.asarray(c.r_1530, dtype=np.float64))
+        else:
+            x = _x(p, c)
+        T, N = x.shape
+        out = {k: np.full((T, N), np.nan, dtype=c.float_dtype) for k in keys}
+        for r, (qc, B, lab, w, sic) in rb.items():
+            k = B.shape[1]
+            for s in range(r + 1, min(r + 1 + _PA5_EVERY, T)):
+                y = np.asarray(x[s, qc], dtype=np.float64)
+                m = np.isfinite(y) & p.primary[s, qc]
+                if m.sum() < k + 20:
+                    continue
+                A = np.column_stack([np.ones(m.sum()), B[m]])
+                coef, *_ = np.linalg.lstsq(A, y[m], rcond=None)
+                e = np.full(len(qc), np.nan)
+                e[m] = y[m] - A @ coef
+                if snap:
+                    out["e15"][s, qc] = e
+                    out["loc15"][s, qc] = _pa5_loo(e, lab, np.ones(len(qc)))
+                    continue
+                out["e"][s, qc] = e
+                out["loc"][s, qc] = _pa5_loo(e, lab, np.ones(len(qc)))
+                out["locw"][s, qc] = _pa5_loo(e, lab, w)
+                out["locx"][s, qc] = _pa5_loo(e, lab, np.ones(len(qc)), sic)
+        return out
+
+    tag = f"r2pa5_{_pa5_tag(size)}"
+    if f"{tag}{keys[0]}" not in c.cached_keys():
+        for k, v in build().items():
+            c._cache[f"{tag}{k}"] = v
+    return {k: c._cache[f"{tag}{k}"] for k in keys}
+
+
+def _pa5_gamma(p, c: Ctx, loc: str = "loc", w: int = 126, size: int = 12) -> np.ndarray:
+    """Row s: the w-session OLS slope of e^pca on the local factor, clipped to [0, 2]."""
+
+    def f():
+        E = _pa5_engine(p, c, size=size)
+        return np.clip(ops.ts_beta(E["e"], E[loc], w, w // 2), 0.0, 2.0)
+
+    return c.get(f"r2pa5_{_pa5_tag(size)}g_{loc}_{w}", f)
+
+
+def _pa5_parts(p, c: Ctx, loc: str = "loc", size: int = 12) -> tuple[np.ndarray, ...]:
+    """(e, local, gamma, gamma x local, spec) at row s, float32."""
+    E = _pa5_engine(p, c, size=size)
+    e, lo = E["e"], E[loc]
+    g = _pa5_gamma(p, c, loc, size=size)
+    gl = g * lo
+    return e, lo, g, gl, e - gl
+
+
+def _pa5_legs(p, c: Ctx, n: int = 5, loc: str = "loc", snap: bool = False, size: int = 12):
+    """(z_spec, z_loc) at the score row t: the n-session sums of spec and of gamma x local
+    over their 63-session sd x sqrt n, from rows t - n .. t - 1 (``snap``: rows t - n + 1 ..
+    t - 1 plus the partial day t to 15:30). gamma is the one fitted through t - 1."""
+    e, lo, g, gl, sp = _pa5_parts(p, c, loc, size)
+    sd_s = ops.delay(ops.ts_std(sp, 63, 40), 1)
+    sd_l = ops.delay(ops.ts_std(gl, 63, 40), 1)
+    g1 = ops.delay(g, 1)
+    if snap:
+        S = _pa5_engine(p, c, snap=True, size=size)
+        se = ops.delay(ops.ts_sum(e, n - 1, n - 1), 1) + S["e15"] if n > 1 else S["e15"]
+        sl = ops.delay(ops.ts_sum(lo, n - 1, n - 1), 1) + S["loc15"] if n > 1 else S["loc15"]
+    else:
+        se = ops.delay(ops.ts_sum(e, n, n), 1)
+        sl = ops.delay(ops.ts_sum(lo, n, n), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        zs = (se - g1 * sl) / (sd_s * np.sqrt(n))
+        zl = np.where(g1 * sl == 0, 0.0, g1 * sl / (sd_l * np.sqrt(n)))
+    zl = np.where(np.isfinite(zs), zl, np.nan)
+    return zs, zl
+
+
+def _pa5(p, c: Ctx, n: int = 5, lam: float = 0.5, loc: str = "loc", snap: bool = False,
+         size: int = 12):  # fmt: skip
+    """The catalogue's score (high = expected to outperform), before ``_finish``."""
+    zs, zl = _pa5_legs(p, c, n, loc, snap, size)
+    if lam == 0:
+        return -zs
+    return -zs + lam * np.where(np.isfinite(zl), zl, 0.0)
+
+
+def _pa5_locleg(p, c: Ctx, n: int = 5, snap: bool = False, size: int = 12) -> np.ndarray:
+    """The local leg alone; NaN (no position) where gamma is 0 (no exposure to the theme)."""
+    zl = _pa5_legs(p, c, n, snap=snap, size=size)[1]
+    return np.where(ops.delay(_pa5_gamma(p, c, size=size), 1) > 0, zl, np.nan)
+
+
+def _pa5_fin(p, c: Ctx, score: np.ndarray) -> np.ndarray:
+    """PA1's guards, demeaning and winsorising (``_finish`` takes minus the score)."""
+    return _finish(p, c, -np.asarray(score, dtype=np.float64), None)
+
+
+# ---- the catalogue's form, the two legs alone and lambda
+
+
+@alpha(_D, FAMILY, "PA5", "Minus the 5-session sum of the stock-specific PCA residual (e^pca "
+       "less gamma x its statistical cluster's leave-one-out mean) over sd, plus 0.5 x the "
+       "5-session cluster (local factor) leg over sd; bars to t-1", horizon="1w")  # fmt: skip
+def pa5_main(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.5))
+
+
+@alpha(f"{_D}__l0", FAMILY, "PA5", "PA5 with lambda 0: the specific leg alone (fade the part "
+       "of the residual its cluster does not explain)", horizon="1w")  # fmt: skip
+def pa5_l0(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.0))
+
+
+@alpha(f"{_D}__l1", FAMILY, "PA5", "PA5 with lambda 1", horizon="1w")
+def pa5_l1(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 1.0))
+
+
+@alpha(f"{_D}__loc", FAMILY, "PA5", "The local leg alone: the 5-session sum of gamma x the "
+       "cluster's leave-one-out PCA residual over sd (theme continuation)", horizon="1w")  # fmt: skip
+def pa5_loc(p, c):
+    return _pa5_fin(p, c, _pa5_locleg(p, c, 5))
+
+
+@alpha(f"{_D}__e5", FAMILY, "PA5", "Control: minus the 5-session sum of the whole PCA residual "
+       "over its sd (no split), same engine and guards, names in a cluster", horizon="1w")  # fmt: skip
+def pa5_e5(p, c):
+    e, lo, *_ = _pa5_parts(p, c)
+    se = ops.delay(ops.ts_sum(e, 5, 5), 1)
+    sd = ops.delay(ops.ts_std(e, 63, 40), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        z = se / (sd * np.sqrt(5.0))
+    return _pa5_fin(p, c, np.where(np.isfinite(ops.delay(lo, 1)), -z, np.nan))
+
+
+@alpha(f"{_D}__n3", FAMILY, "PA5", "PA5 with 3-session sums", horizon="1w")
+def pa5_n3(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 3, 0.5))
+
+
+@alpha(f"{_D}__n10", FAMILY, "PA5", "PA5 with 10-session sums", horizon="1-2w")
+def pa5_n10(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 10, 0.5))
+
+
+# ---- other definitions of the local factor
+
+
+@alpha(f"{_D}__pc1", FAMILY, "PA5", "PA5 with the local factor weighted by the cluster's first "
+       "principal component (leave-one-out) instead of an equal-weight mean", horizon="1w")  # fmt: skip
+def pa5_pc1(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.5, "locw"))
+
+
+@alpha(f"{_D}__xsic", FAMILY, "PA5", "PA5 with the local factor from cluster members outside "
+       "the stock's sic2 (themes industry neutralisation does not remove)", horizon="1w")  # fmt: skip
+def pa5_xsic(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.5, "locx"))
+
+
+# ---- horizons of the two legs
+
+
+def _pa5_tri(p, c: Ctx, which: str = "spec") -> np.ndarray:
+    """Row t: the centred linear 60-session kernel (``_ctri``) of the daily spec (or e)
+    through t - 1."""
+
+    def f():
+        e, _, _, gl, sp = _pa5_parts(p, c)
+        return ops.delay(_ctri({"spec": sp, "e": e, "gl": gl}[which]), 1)
+
+    return c.get(f"r2pa5_tri_{which}", f)
+
+
+@alpha(f"{_D}__tri", FAMILY, "PA5", "Minus the centred linear 60-session kernel of the specific "
+       "residual over sd (PA3's best reversal form) plus 0.5 x the 5-session local leg",
+       horizon="1-2w")  # fmt: skip
+def pa5_tri(p, c):
+    zl = _pa5_legs(p, c, 5)[1]
+    return _pa5_fin(p, c, -_pa5_tri(p, c) + 0.5 * np.where(np.isfinite(zl), zl, 0.0))
+
+
+@alpha(f"{_D}__tri_e", FAMILY, "PA5", "Control for __tri: minus the same kernel of the whole PCA "
+       "residual (no split), names in a cluster", horizon="1-2w")  # fmt: skip
+def pa5_tri_e(p, c):
+    lo = ops.delay(_pa5_engine(p, c)["loc"], 1)
+    return _pa5_fin(p, c, np.where(np.isfinite(lo), -_pa5_tri(p, c, "e"), np.nan))
+
+
+@alpha(f"{_D}__loc21", FAMILY, "PA5", "The local leg alone over 21 sessions (theme momentum "
+       "at a month)", horizon="2-4w")  # fmt: skip
+def pa5_loc21(p, c):
+    return _pa5_fin(p, c, _pa5_locleg(p, c, 21))
+
+
+# ---- conditioning and timing
+
+
+def _pa5_tight(p, c: Ctx) -> np.ndarray:
+    """Row t: the 126-session correlation of e^pca with its local factor through t - 1 is
+    above that day's cross-sectional median (PA94, the stock's fit to its cluster)."""
+
+    def f():
+        E = _pa5_engine(p, c)
+        rho = ops.delay(ops.ts_corr(E["e"], E["loc"], 126, 63), 1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(np.where(p.primary, rho, np.nan), axis=1, keepdims=True)
+        return (rho > med).astype(np.float32)
+
+    return c.get("r2pa5_tight", f) > 0
+
+
+@alpha(f"{_D}__tight", FAMILY, "PA5", "PA5 only for stocks whose residual correlates with "
+       "their cluster's above the day's median (PA94 tightness); flat otherwise",
+       horizon="1w", gated=True)  # fmt: skip
+def pa5_tight(p, c):
+    return ops.gate(_pa5_fin(p, c, _pa5(p, c, 5, 0.5)), _pa5_tight(p, c))
+
+
+@alpha(f"{_D}__exj", FAMILY, "PA5", "PA5 with no position for 5 sessions after a JUMP day "
+       "([exJ])", horizon="1w", gated=True)  # fmt: skip
+def pa5_exj(p, c):
+    return ops.gate(_pa5_fin(p, c, _pa5(p, c, 5, 0.5)), ~_jump_recent(p, c))
+
+
+@alpha(f"{_D}__1530", FAMILY, "PA5", "PA5 with the sums over the last 4 full sessions plus the "
+       "partial day t to 15:30 (residual of the 15:30 return on the same loadings)",
+       horizon="1w")  # fmt: skip
+def pa5_1530(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.5, snap=True))
+
+
+@alpha(f"{_D}__loc_1530", FAMILY, "PA5", "The local leg alone over the last 4 full sessions "
+       "plus the partial day t to 15:30", horizon="1w")  # fmt: skip
+def pa5_loc_1530(p, c):
+    return _pa5_fin(p, c, _pa5_locleg(p, c, 5, True))
+
+
+# ---- second batch (diagnosis: the local leg alone loses, h0 -0.70 styled, IC t -2.9, and
+# loses at 21 sessions and with the 15:30 day too: micro-cluster themes revert at days to a
+# month. Following them (lambda > 0) costs, the split adds nothing over the whole residual at
+# lambda 0. Tests: fade the local leg with its own weight, the gap to the cluster with gamma
+# 1, the 60-session kernel on both legs, the 15:30 day, and the cluster size)
+
+
+@alpha(f"{_D}__lneg", FAMILY, "PA5", "PA5 with lambda -0.5: fade the specific part and, with "
+       "half the weight, the local (cluster) part too", horizon="1w")  # fmt: skip
+def pa5_lneg(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, -0.5))
+
+
+@alpha(f"{_D}__lneg1", FAMILY, "PA5", "PA5 with lambda -1: fade both parts at equal z weight",
+       horizon="1w")  # fmt: skip
+def pa5_lneg1(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, -1.0))
+
+
+@alpha(f"{_D}__gap", FAMILY, "PA5", "Minus the 5-session sum of the PCA residual less its "
+       "cluster's leave-one-out mean (gamma fixed at 1, the gap to the cluster) over sd",
+       horizon="1w")  # fmt: skip
+def pa5_gap(p, c):
+    E = _pa5_engine(p, c)
+    gp = E["e"] - E["loc"]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        z = ops.delay(ops.ts_sum(gp, 5, 5) / (ops.ts_std(gp, 63, 40) * np.sqrt(5.0)), 1)
+    return _pa5_fin(p, c, -z)
+
+
+@alpha(f"{_D}__tri_l0", FAMILY, "PA5", "Minus the centred linear 60-session kernel of the "
+       "specific residual over sd, no local leg", horizon="1-2w")  # fmt: skip
+def pa5_tri_l0(p, c):
+    return _pa5_fin(p, c, -_pa5_tri(p, c))
+
+
+@alpha(f"{_D}__tri_lneg", FAMILY, "PA5", "Minus the 60-session kernel of the specific residual "
+       "minus 0.5 x the same kernel of gamma x local: both parts faded over 60 sessions",
+       horizon="1-2w")  # fmt: skip
+def pa5_tri_lneg(p, c):
+    tl = _pa5_tri(p, c, "gl")
+    return _pa5_fin(p, c, -_pa5_tri(p, c) - 0.5 * np.where(np.isfinite(tl), tl, 0.0))
+
+
+@alpha(f"{_D}__1530_l0", FAMILY, "PA5", "__1530 with lambda 0 (the specific leg, last 4 full "
+       "sessions plus the partial day t to 15:30)", horizon="1w")  # fmt: skip
+def pa5_1530_l0(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.0, snap=True))
+
+
+@alpha(f"{_D}__1530_lneg", FAMILY, "PA5", "__1530 with lambda -0.5 (fade both parts, partial "
+       "day t included)", horizon="1w")  # fmt: skip
+def pa5_1530_lneg(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, -0.5, snap=True))
+
+
+@alpha(f"{_D}__lneg_xsic", FAMILY, "PA5", "__lneg with the local factor from cluster members "
+       "outside the stock's sic2", horizon="1w")  # fmt: skip
+def pa5_lneg_xsic(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, -0.5, "locx"))
+
+
+@alpha(f"{_D}__loc_c24", FAMILY, "PA5", "The local leg alone with clusters of about 24 names "
+       "(broader themes)", horizon="1w")  # fmt: skip
+def pa5_loc_c24(p, c):
+    return _pa5_fin(p, c, _pa5_locleg(p, c, 5, size=24))
+
+
+@alpha(f"{_D}__loc_c6", FAMILY, "PA5", "The local leg alone with clusters of about 6 names "
+       "(tighter themes)", horizon="1w")  # fmt: skip
+def pa5_loc_c6(p, c):
+    return _pa5_fin(p, c, _pa5_locleg(p, c, 5, size=6))
+
+
+@alpha(f"{_D}__l0_c24", FAMILY, "PA5", "__l0 (specific leg alone) with clusters of about 24 "
+       "names", horizon="1w")  # fmt: skip
+def pa5_l0_c24(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.0, size=24))
+
+
+@alpha(f"{_D}__l0_c6", FAMILY, "PA5", "__l0 (specific leg alone) with clusters of about 6 names",
+       horizon="1w")  # fmt: skip
+def pa5_l0_c6(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.0, size=6))
+
+
+# ---- third batch (diagnosis: the 60-session kernel and the partial day t are the two forms
+# that work; the split is neutral at both. Tests: the kernel with the 15:30 day as its newest
+# day, on the specific part and on the whole residual)
+
+
+def _pa5_ctri_snap(x: np.ndarray, x15: np.ndarray, L: int = 60) -> np.ndarray:
+    """Row t: the centred linear kernel (``_ctri``) over rows t - L + 1 .. t - 1 of the daily
+    series x and the partial day t of x15 as the newest day; sd from the same L values."""
+    wt = np.arange(1, L + 1, dtype=np.float64) / L
+    wc = wt - wt.mean()
+    wcn = np.sqrt((wc * wc).sum())
+    T, N = x.shape
+    out = np.full((T, N), np.nan, dtype=x.dtype)
+    for t in range(L - 1, T):
+        w = np.concatenate([x[t - L + 1 : t], x15[t : t + 1]]).astype(np.float64)
+        fin = np.isfinite(w)
+        w0 = np.where(fin, w, 0.0)
+        n = fin.sum(0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mu = w0.sum(0) / n
+            sd = np.sqrt(((w0 - mu) ** 2 * fin).sum(0) / np.maximum(n - 1, 1))
+            v = (wc[:, None] * w0).sum(0) / (sd * wcn)
+        out[t] = np.where((n >= 0.8 * L) & (sd > 0) & fin[-1], v, np.nan)
+    return out
+
+
+def _pa5_tri_snap(p, c: Ctx, which: str = "spec", size: int = 12) -> np.ndarray:
+    def f():
+        e, lo, g, _, sp = _pa5_parts(p, c, size=size)
+        S = _pa5_engine(p, c, snap=True, size=size)
+        if which == "spec":
+            x15 = S["e15"] - ops.delay(g, 1) * S["loc15"]
+            return _pa5_ctri_snap(sp, x15)
+        return _pa5_ctri_snap(e, S["e15"])
+
+    return c.get(f"r2pa5_{_pa5_tag(size)}tri15_{which}", f)
+
+
+@alpha(f"{_D}__tri_1530", FAMILY, "PA5", "Minus the centred linear 60-session kernel of the "
+       "specific residual with the partial day t to 15:30 as its newest day", horizon="1-2w")  # fmt: skip
+def pa5_tri_1530(p, c):
+    return _pa5_fin(p, c, -_pa5_tri_snap(p, c))
+
+
+@alpha(f"{_D}__tri_e_1530", FAMILY, "PA5", "Control for __tri_1530: the same kernel of the "
+       "whole PCA residual (no split), names in a cluster", horizon="1-2w")  # fmt: skip
+def pa5_tri_e_1530(p, c):
+    lo = ops.delay(_pa5_engine(p, c)["loc"], 1)
+    return _pa5_fin(p, c, np.where(np.isfinite(lo), -_pa5_tri_snap(p, c, "e"), np.nan))
+
+
+# ---- plateau checks: the kernel length of the specific leg, and gamma's window
+
+
+def _pa5_tri_len(p, c: Ctx, L: int) -> np.ndarray:
+    def f():
+        sp = _pa5_parts(p, c)[4]
+        return ops.delay(_ctri(sp, L), 1)
+
+    return c.get(f"r2pa5_tri_spec_{L}", f)
+
+
+@alpha(f"{_D}__tri_l0_w30", FAMILY, "PA5", "__tri_l0 with a 30-session kernel (plateau check)",
+       horizon="1w")  # fmt: skip
+def pa5_tri_l0_w30(p, c):
+    return _pa5_fin(p, c, -_pa5_tri_len(p, c, 30))
+
+
+@alpha(f"{_D}__tri_l0_w120", FAMILY, "PA5", "__tri_l0 with a 120-session kernel (plateau "
+       "check)", horizon="2-4w")  # fmt: skip
+def pa5_tri_l0_w120(p, c):
+    return _pa5_fin(p, c, -_pa5_tri_len(p, c, 120))
+
+
+def _pa5_l0_gw(p, c: Ctx, w: int) -> np.ndarray:
+    """__l0 with gamma fitted over w sessions."""
+    E = _pa5_engine(p, c)
+    e, lo = E["e"], E["loc"]
+    g = _pa5_gamma(p, c, "loc", w)
+    sp = e - g * lo
+    sd = ops.delay(ops.ts_std(sp, 63, 40), 1)
+    se = ops.delay(ops.ts_sum(e, 5, 5), 1)
+    sl = ops.delay(ops.ts_sum(lo, 5, 5), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return -(se - ops.delay(g, 1) * sl) / (sd * np.sqrt(5.0))
+
+
+@alpha(f"{_D}__l0_g63", FAMILY, "PA5", "__l0 with gamma fitted over 63 sessions", horizon="1w")
+def pa5_l0_g63(p, c):
+    return _pa5_fin(p, c, _pa5_l0_gw(p, c, 63))
+
+
+@alpha(f"{_D}__l0_g252", FAMILY, "PA5", "__l0 with gamma fitted over 252 sessions",
+       horizon="1w")  # fmt: skip
+def pa5_l0_g252(p, c):
+    return _pa5_fin(p, c, _pa5_l0_gw(p, c, 252))
+
+
+# ---- fourth batch (diagnosis: the local leg reverts less as clusters get tighter: alone it is
+# -0.74 at h0 with clusters of about 24 names, -0.70 at 12 and -0.03 at 6 (0.49 after
+# momentum and reversal), and the specific leg gains from the split only with the tight
+# clusters, __l0_c6 1.25 / 1.11 against 1.15 / 0.99 at 12. Tests: the size plateau below 12,
+# following the local leg at size 6, and the two best timings, the partial day t and the
+# 60-session kernel, at size 6, with the no-split control for the partial day)
+
+
+@alpha(f"{_D}__l0_c4", FAMILY, "PA5", "__l0 (specific leg alone) with clusters of about 4 names",
+       horizon="1w")  # fmt: skip
+def pa5_l0_c4(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.0, size=4))
+
+
+@alpha(f"{_D}__l0_c8", FAMILY, "PA5", "__l0 (specific leg alone) with clusters of about 8 names",
+       horizon="1w")  # fmt: skip
+def pa5_l0_c8(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.0, size=8))
+
+
+@alpha(f"{_D}__loc_c4", FAMILY, "PA5", "The local leg alone with clusters of about 4 names",
+       horizon="1w")  # fmt: skip
+def pa5_loc_c4(p, c):
+    return _pa5_fin(p, c, _pa5_locleg(p, c, 5, size=4))
+
+
+@alpha(f"{_D}__c6", FAMILY, "PA5", "PA5 (lambda 0.5) with clusters of about 6 names",
+       horizon="1w")  # fmt: skip
+def pa5_c6(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.5, size=6))
+
+
+@alpha(f"{_D}__l1_c6", FAMILY, "PA5", "PA5 with lambda 1 and clusters of about 6 names",
+       horizon="1w")  # fmt: skip
+def pa5_l1_c6(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 1.0, size=6))
+
+
+@alpha(f"{_D}__1530_e", FAMILY, "PA5", "Control for __1530_l0: minus the whole PCA residual "
+       "over the last 4 full sessions plus the partial day t, over sd (no split)",
+       horizon="1w")  # fmt: skip
+def pa5_1530_e(p, c):
+    E = _pa5_engine(p, c)
+    S = _pa5_engine(p, c, snap=True)
+    e = E["e"]
+    se = ops.delay(ops.ts_sum(e, 4, 4), 1) + S["e15"]
+    sd = ops.delay(ops.ts_std(e, 63, 40), 1)
+    lo = ops.delay(E["loc"], 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        z = se / (sd * np.sqrt(5.0))
+    return _pa5_fin(p, c, np.where(np.isfinite(lo), -z, np.nan))
+
+
+@alpha(f"{_D}__1530_l0_c6", FAMILY, "PA5", "__1530_l0 with clusters of about 6 names",
+       horizon="1w")  # fmt: skip
+def pa5_1530_l0_c6(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.0, snap=True, size=6))
+
+
+@alpha(f"{_D}__tri_l0_c6", FAMILY, "PA5", "__tri_l0 (60-session kernel of the specific leg) with "
+       "clusters of about 6 names", horizon="1-2w")  # fmt: skip
+def pa5_tri_l0_c6(p, c):
+    def f():
+        return ops.delay(_ctri(_pa5_parts(p, c, size=6)[4]), 1)
+
+    return _pa5_fin(p, c, -c.get("r2pa5_s6_tri_spec", f))
+
+
+@alpha(f"{_D}__tri_1530_c6", FAMILY, "PA5", "__tri_1530 with clusters of about 6 names",
+       horizon="1-2w")  # fmt: skip
+def pa5_tri_1530_c6(p, c):
+    return _pa5_fin(p, c, -_pa5_tri_snap(p, c, size=6))
+
+
+# ---- fifth batch (diagnosis: the split pays with tight clusters. Specific leg alone, bars to
+# t-1, by cluster size 4 / 6 / 8 / 12 / 24: 1.39 / 1.25 / 1.13 / 1.15 / 1.14 at the best-gross
+# half-life, against 1.09 without the split; with the partial day t, size 6 gives 1.41 at h0
+# against 1.26 for the no-split control. And at size 6 following the local leg (lambda 0.5)
+# beats lambda 0, the catalogue's sign. Tests: the size plateau with the partial day, and the
+# catalogue's lambda with tight clusters)
+
+
+@alpha(f"{_D}__1530_l0_c4", FAMILY, "PA5", "__1530_l0 with clusters of about 4 names",
+       horizon="1w")  # fmt: skip
+def pa5_1530_l0_c4(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.0, snap=True, size=4))
+
+
+@alpha(f"{_D}__1530_l0_c8", FAMILY, "PA5", "__1530_l0 with clusters of about 8 names",
+       horizon="1w")  # fmt: skip
+def pa5_1530_l0_c8(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.0, snap=True, size=8))
+
+
+@alpha(f"{_D}__1530_c6", FAMILY, "PA5", "PA5 (lambda 0.5) with the partial day t and clusters "
+       "of about 6 names", horizon="1w")  # fmt: skip
+def pa5_1530_c6(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.5, snap=True, size=6))
+
+
+@alpha(f"{_D}__1530_c4", FAMILY, "PA5", "PA5 (lambda 0.5) with the partial day t and clusters "
+       "of about 4 names", horizon="1w")  # fmt: skip
+def pa5_1530_c4(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.5, snap=True, size=4))
+
+
+@alpha(f"{_D}__c4", FAMILY, "PA5", "PA5 (lambda 0.5) with clusters of about 4 names",
+       horizon="1w")  # fmt: skip
+def pa5_c4(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 0.5, size=4))
+
+
+# ---- sixth batch (diagnosis: with the partial day the catalogue's form gains from tighter
+# clusters at every step, 1.29 / 1.53 / 1.65 at h0 for sizes 12 / 6 / 4, above lambda 0 at
+# the same sizes. Tests: lambda 1 at size 4, the local leg alone at size 4 with the partial
+# day, and [exJ])
+
+
+@alpha(f"{_D}__1530_l1_c4", FAMILY, "PA5", "PA5 with lambda 1, the partial day t and clusters "
+       "of about 4 names", horizon="1w")  # fmt: skip
+def pa5_1530_l1_c4(p, c):
+    return _pa5_fin(p, c, _pa5(p, c, 5, 1.0, snap=True, size=4))
+
+
+@alpha(f"{_D}__loc_1530_c4", FAMILY, "PA5", "The local leg alone, partial day t included, "
+       "clusters of about 4 names", horizon="1w")  # fmt: skip
+def pa5_loc_1530_c4(p, c):
+    return _pa5_fin(p, c, _pa5_locleg(p, c, 5, True, size=4))
+
+
+@alpha(f"{_D}__1530_c4_exj", FAMILY, "PA5", "__1530_c4 with no position for 5 sessions after a "
+       "JUMP day ([exJ])", horizon="1w", gated=True)  # fmt: skip
+def pa5_1530_c4_exj(p, c):
+    return ops.gate(_pa5_fin(p, c, _pa5(p, c, 5, 0.5, snap=True, size=4)), ~_jump_recent(p, c))
