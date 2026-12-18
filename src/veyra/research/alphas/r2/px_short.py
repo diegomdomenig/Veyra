@@ -3775,3 +3775,373 @@ _ps55("__1530_iprev_full", "15:30 Z_3 times (1 + I), I on bars to t-1 (catalogue
 _ps55("__1530_iprev_hi", "-Z_3 at 15:30 only in the top third of the close-panel I", gated=True)(
     _ps55_mix_full(third="hi")
 )
+
+
+# --------------------------------------------------------------------------- PS56
+# PS56 ``rev_gate_ac_lag``: the one-day reversal gated on the stock's own autocorrelation at the
+# lag we actually trade, both signs (adapted from the old K19 ``dx_ac_gated_rev``, which faded
+# names with a negative lag-1 autocorrelation). Report:
+# docs/alpha_research/reports/px_short/PS56.md.
+# - rho_h on row t = corr(x(s), x(s+h)) over the pairs with s+h in t-w .. t-1 (at least 70% of w
+#   valid): full bars only, every pair complete at the close of t-1, so the same rho serves both
+#   timings. Row t of ts_corr(delay(x_prev, h), x_prev) is exactly that.
+# - Close panel (no ``1530``): signal z(d), d = t-1 (PS3's ``__cc1`` is -z(d)). The first return
+#   earned (close t -> close t+1) is x(d+2): lag 2; the next day held earns lag 3. So
+#   rho = mean(rho_2, rho_3).
+# - ``__1530``: signal z of close(t-1) -> 15:30(t) (PS14's Z_1 at 15:30); the return earned is
+#   x(t+1), about lag 1 of that bar. rho = rho_1 on full bars to t-1.
+# - Score = z * clip(rho, -0.3, 0.3) / 0.3: follow when rho > 0, fade when rho < 0.
+
+
+def _ps56(suffix: str, desc: str, horizon: str = "1-2d", **kw):
+    return alpha(f"r2_ps56_rev_gate_ac_lag{suffix}", FAMILY, "PS56", desc, horizon=horizon, **kw)
+
+
+def ps56_xs(p, c: Ctx, kind: str = "x") -> np.ndarray:
+    """The series the autocorrelation is measured on, row t holding day t-1: x (``x``), or
+    clip(x/sigma, +-3) (``z3``: robust to jumps; sigma of each day before that day)."""
+    if kind == "x":
+        return x_prev(p, c)
+    return c.get(
+        "r2ps56_z3s", lambda: np.clip(_div(x_prev(p, c), sig(p, c)), -3, 3).astype(np.float32)
+    )
+
+
+def ps56_rho(p, c: Ctx, h: int, w: int = 126, kind: str = "x") -> np.ndarray:
+    """rho_h on row t: pairs (x(s), x(s+h)) with s+h in t-w .. t-1, at least 70% of w valid."""
+
+    def f():
+        v = ps56_xs(p, c, kind)
+        return ops.ts_corr(ops.delay(v, h), v, w, int(np.ceil(0.7 * w)))
+
+    return c.get(f"r2ps56_rho{h}_{w}_{kind}", f)
+
+
+def _ps56_indmed(p, c: Ctx, v: np.ndarray) -> np.ndarray:
+    """Median of v over members with the same 2-digit SIC on row t (the all-member median where
+    fewer than 5 valid members share it)."""
+    out = np.full(v.shape, np.nan, dtype=np.float32)
+    sic, mem = c.sic, p.member
+    for t in range(v.shape[0]):
+        ok = mem[t] & np.isfinite(v[t]) & (sic[t] >= 0)
+        if ok.sum() < 5:
+            continue
+        g, vv = sic[t, ok].astype(np.int64), v[t, ok]
+        allm = np.median(vv)
+        o = np.lexsort((vv, g))
+        vs = vv[o]
+        n = np.bincount(g, minlength=100)
+        start = np.concatenate([[0], np.cumsum(n)[:-1]])
+        lo = np.clip(start + (n - 1) // 2, 0, len(vs) - 1)
+        hi = np.clip(start + n // 2, 0, len(vs) - 1)
+        med = np.where(n >= 5, 0.5 * (vs[lo] + vs[hi]), allm)
+        gi = np.clip(sic[t].astype(np.int64), 0, 99)
+        out[t] = np.where(sic[t] >= 0, med[gi], allm)
+    return out
+
+
+def ps56_rhom(
+    p, c: Ctx, lags=(2, 3), w: int = 126, kind: str = "x", shrink: bool = False
+) -> np.ndarray:
+    """The mean of rho_h over ``lags``; ``shrink``: halfway to its industry median that day."""
+
+    def f():
+        r = ps56_rho(p, c, lags[0], w, kind).astype(np.float32)
+        for h in lags[1:]:
+            r = r + ps56_rho(p, c, h, w, kind)
+        r = r / np.float32(len(lags))
+        if shrink:
+            r = np.float32(0.5) * r + np.float32(0.5) * _ps56_indmed(p, c, r)
+        return r.astype(np.float32)
+
+    lg = "".join(str(h) for h in lags)
+    return c.get(f"r2ps56_rhom{lg}_{w}_{kind}_{int(shrink)}", f)
+
+
+def ps56_rho1_now(p, c: Ctx, w: int = 126) -> np.ndarray:
+    """rho_1 read at 15:30 of t: the w-1 newest full pairs (x(s), x(s+1)), s+1 in t-w+1 .. t-1,
+    plus the partial pair (x(t-1), x(close t-1 -> 15:30 t)); at least 70% of w valid."""
+
+    def f():
+        b = x_prev(p, c)
+        a = ops.delay(b, 1)
+        a0, b0 = b, ps11_x0(p, c)
+        mp = int(np.ceil(0.7 * w))
+        T, N = b.shape
+        out = np.full((T, N), np.nan, dtype=np.float32)
+        for j in range(0, N, 512):
+            sl = slice(j, j + 512)
+            A, B = a[:, sl].astype(np.float64), b[:, sl].astype(np.float64)
+            ok = np.isfinite(A) & np.isfinite(B)
+            A, B = np.where(ok, A, 0.0), np.where(ok, B, 0.0)
+            A0, B0 = a0[:, sl].astype(np.float64), b0[:, sl].astype(np.float64)
+            k0 = np.isfinite(A0) & np.isfinite(B0)
+            A0, B0 = np.where(k0, A0, 0.0), np.where(k0, B0, 0.0)
+            rs = ops._rolling_sum
+            n = rs(ok.astype(np.float64), w - 1) + k0
+            sa, sb = rs(A, w - 1) + A0, rs(B, w - 1) + B0
+            saa, sbb = rs(A * A, w - 1) + A0 * A0, rs(B * B, w - 1) + B0 * B0
+            sab = rs(A * B, w - 1) + A0 * B0
+            with np.errstate(invalid="ignore", divide="ignore"):
+                cov = sab - sa * sb / n
+                r = cov / np.sqrt((saa - sa * sa / n) * (sbb - sb * sb / n))
+            r[(n < mp) | ~np.isfinite(r)] = np.nan
+            out[:, sl] = np.clip(r, -1, 1)
+        return out
+
+    return c.get(f"r2ps56_rho1now_{w}", f)
+
+
+def _ps56_g(r: np.ndarray, side: str = "both") -> np.ndarray:
+    """clip(rho, +-0.3)/0.3 in [-1, 1]; ``neg`` keeps only the fade side (rho < 0, the old
+    form), ``pos`` only the follow side."""
+    g = np.clip(r, -0.3, 0.3) / np.float32(0.3)
+    if side == "neg":
+        g = np.minimum(g, 0)
+    elif side == "pos":
+        g = np.maximum(g, 0)
+    return g.astype(np.float32)
+
+
+def _ps56_score(
+    lags=(2, 3),
+    w: int = 126,
+    now: bool = False,
+    k: int = 1,
+    side: str = "both",
+    kind: str = "x",
+    shrink: bool = False,
+    half: int = 0,
+    rnow: bool = False,
+):
+    """Z_k(d) * clip(rho, +-0.3)/0.3 (``now``: d = t at 15:30, else t-1). ``rnow``: rho_1 with
+    the partial pair of t. ``half`` 1 / -1: the more / less liquid half only (gated)."""
+
+    def fn(p, c):
+        r = ps56_rho1_now(p, c, w) if rnow else ps56_rhom(p, c, lags, w, kind, shrink)
+        s = ps14_zk(p, c, k, now) * _ps56_g(r, side)
+        if half:
+            s = ops.gate(s, (_half(p, c) >= 0) if half > 0 else (_half(p, c) < 0))
+        return s.astype(np.float32)
+
+    return fn
+
+
+def _ps56_third(which: str, lags=(2, 3), w: int = 126, now: bool = False, k: int = 1):
+    """A gate, not a tilt: -Z_k only in the bottom third of rho (``lo``, fade), or +Z_k only in
+    the top third (``hi``, follow); neutral elsewhere."""
+
+    def fn(p, c):
+        u = ops.cs_rank(ps56_rhom(p, c, lags, w), p.member) + np.float32(0.5)
+        z = ps14_zk(p, c, k, now)
+        with np.errstate(invalid="ignore"):
+            if which == "lo":
+                return ops.gate(-z, u <= 1 / 3)
+            return ops.gate(z, u >= 2 / 3)
+
+    return fn
+
+
+# ---- batch 1: planned before any result (close panel, d = t-1, w = 126 unless named)
+_ps56(
+    "",
+    "z(t-1) times clip(mean(rho_2, rho_3), +-0.3)/0.3: follow or fade yesterday's residual move "
+    "by the stock's own 126-session autocorrelation at the lags the trade earns (catalogue main)",
+)(_ps56_score())
+_ps56("__w63", "PS56 main with a 63-session window for rho")(_ps56_score(w=63))
+_ps56("__w252", "PS56 main with a 252-session window for rho")(_ps56_score(w=252))
+_ps56("__neg", "PS56 main, the fade side only (rho < 0; zero elsewhere)")(_ps56_score(side="neg"))
+_ps56("__pos", "PS56 main, the follow side only (rho > 0; zero elsewhere)")(_ps56_score(side="pos"))
+_ps56("__rho2", "PS56 main with rho_2 alone (the lag the unsmoothed book earns)")(
+    _ps56_score(lags=(2,))
+)
+_ps56("__lag1", "Doubt test: the lag-1 gate on the close panel, z(t-1) * clip(rho_1)/0.3")(
+    _ps56_score(lags=(1,))
+)
+_ps56(
+    "__lag1_neg",
+    "Doubt test, the old K19 form: z(t-1) * min(clip(rho_1)/0.3, 0) (fade only), 126 sessions",
+)(_ps56_score(lags=(1,), side="neg"))
+_ps56("__lag1_neg_w63", "The old K19 form with its own 63-session window")(
+    _ps56_score(lags=(1,), w=63, side="neg")
+)
+_ps56("__z3", "Z_3 to t-1 times clip(mean(rho_2, rho_3, rho_4))/0.3 (catalogue variant)")(
+    _ps56_score(lags=(2, 3, 4), k=3)
+)
+_ps56("__shrink", "PS56 main with rho shrunk halfway to its industry median that day")(
+    _ps56_score(shrink=True)
+)
+_ps56("__zr", "PS56 main with rho measured on clip(x/sigma, +-3): robust to single jumps")(
+    _ps56_score(kind="z3")
+)
+
+# ---- batch 1 (cont.): planned before any result. A gate, not a tilt (PS14); the halves (the
+# catalogue puts the follow side in the bottom half); the 15:30 panel, where the matched lag is 1.
+_ps56("__fade_lo", "-z(t-1) only in the bottom third of mean(rho_2, rho_3)", gated=True)(
+    _ps56_third("lo")
+)
+_ps56("__follow_hi", "+z(t-1) only in the top third of mean(rho_2, rho_3)", gated=True)(
+    _ps56_third("hi")
+)
+_ps56("__top", "PS56 main within the more liquid half", gated=True)(_ps56_score(half=1))
+_ps56("__bot", "PS56 main within the less liquid half", gated=True)(_ps56_score(half=-1))
+_ps56("__pos_top", "The follow side (rho > 0) within the more liquid half", gated=True)(
+    _ps56_score(side="pos", half=1)
+)
+_ps56("__pos_bot", "The follow side (rho > 0) within the less liquid half", gated=True)(
+    _ps56_score(side="pos", half=-1)
+)
+_ps56(
+    "__1530",
+    "z of close(t-1) -> 15:30(t) times clip(rho_1)/0.3, rho_1 on full bars to t-1: the 15:30 "
+    "form, where the return earned is one day after the signal bar",
+)(_ps56_score(lags=(1,), now=True))
+_ps56("__1530_neg", "__1530, the fade side only (rho_1 < 0)")(
+    _ps56_score(lags=(1,), now=True, side="neg")
+)
+_ps56("__1530_pos", "__1530, the follow side only (rho_1 > 0)")(
+    _ps56_score(lags=(1,), now=True, side="pos")
+)
+_ps56("__1530_rnow", "__1530 with rho_1 read at 15:30 (adds the partial pair of t)")(
+    _ps56_score(lags=(1,), now=True, rnow=True)
+)
+_ps56("__1530_rho2", "Doubt test at 15:30: the mismatched lag, z at 15:30 times clip(rho_2)/0.3")(
+    _ps56_score(lags=(2,), now=True)
+)
+_ps56("__1530_r12", "z at 15:30 times clip(mean(rho_1, rho_2))/0.3 (the lag earned and the next)")(
+    _ps56_score(lags=(1, 2), now=True)
+)
+_ps56("__1530_z3", "Z_3 to 15:30 times clip(mean(rho_1, rho_2, rho_3))/0.3", horizon="3-5d")(
+    _ps56_score(lags=(1, 2, 3), now=True, k=3)
+)
+
+# ---- batch 2: the close panel is weak (main 0.26 at h0; matched lag beats lag 1 only a little)
+# but the 15:30 form works (``__1530`` 1.22, IC t 6.4; mean(rho_1, rho_2) 1.45). Adding the
+# partial pair of t hurts (0.79). rho is barely a stock trait (rank correlation with the next
+# 126 sessions' rho_1 0.03, rho_2 0.01), so: is the 15:30 gate the stock's trait or its recent
+# path (skip 21 sessions; only the last 21), the window and lag plateau, robust and shrunk rho,
+# the halves and the follow side by half, a gate instead of a tilt, the gate net of liquidity
+# and volatility, and the ungated -z at 15:30 on the same names as the control.
+
+
+def ps56_rho_perp(p, c: Ctx, w: int = 126) -> np.ndarray:
+    """rho_1 net of R(liquidity) and R(sigma) (cross-sectional OLS each row, Frisch-Waugh),
+    plus its cross-sectional mean: the same level and scale, without what those two explain."""
+
+    def f():
+        mem = p.member
+        r = np.where(mem, ps56_rho(p, c, 1, w), np.nan).astype(np.float32)
+        a = np.where(mem, _half(p, c), np.nan).astype(np.float32)
+        b = ops.cs_rank(ps14_sig0(p, c), mem)
+        res = _ps31_perp(_ps31_perp(r, a), _ps31_perp(b, a))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            m = np.nanmean(np.where(np.isfinite(res), r, np.nan), axis=1)
+        return (res + m[:, None]).astype(np.float32)
+
+    return c.get(f"r2ps56_rhoperp_{w}", f)
+
+
+def _ps56_1530(
+    lags=(1,), w: int = 126, k: int = 1, skip: int = 0, kind: str = "x", shrink: bool = False
+):
+    """The 15:30 form with rho read ``skip`` sessions earlier (pairs ending at t-1-skip)."""
+
+    def fn(p, c):
+        r = ps56_rhom(p, c, lags, w, kind, shrink)
+        if skip:
+            r = ops.delay(r, skip)
+        return (ps14_zk(p, c, k, True) * _ps56_g(r)).astype(np.float32)
+
+    return fn
+
+
+@_ps56("__1530_perp", "__1530 with rho_1 net of R(liquidity) and R(sigma) (OLS each day)")
+def _ps56_1530_perp(p, c):
+    return (ps14_zk(p, c, 1, True) * _ps56_g(ps56_rho_perp(p, c))).astype(np.float32)
+
+
+@_ps56("__1530_z1_ctrl", "Control: -z of close(t-1) -> 15:30(t), ungated, on the names with rho_1")
+def _ps56_1530_z1_ctrl(p, c):
+    z = ps14_zk(p, c, 1, True)
+    return np.where(np.isfinite(ps56_rho(p, c, 1)), -z, np.nan).astype(np.float32)
+
+
+_ps56("__1530_skip21", "__1530 with rho_1 from pairs ending 21 sessions earlier (the trait)")(
+    _ps56_1530(skip=21)
+)
+_ps56("__1530_w21", "__1530 with rho_1 over the last 21 sessions only (the recent path)")(
+    _ps56_1530(w=21)
+)
+_ps56("__1530_w63", "__1530 with a 63-session window for rho_1")(_ps56_1530(w=63))
+_ps56("__1530_w252", "__1530 with a 252-session window for rho_1")(_ps56_1530(w=252))
+_ps56("__1530_r123", "z at 15:30 times clip(mean(rho_1, rho_2, rho_3))/0.3")(
+    _ps56_1530(lags=(1, 2, 3))
+)
+_ps56("__1530_shrink", "__1530 with rho_1 shrunk halfway to its industry median")(
+    _ps56_1530(shrink=True)
+)
+_ps56("__1530_zr", "__1530 with rho_1 on clip(x/sigma, +-3)")(_ps56_1530(kind="z3"))
+_ps56("__1530_k2", "Z_2 to 15:30 times clip(mean(rho_1, rho_2))/0.3")(_ps56_1530(lags=(1, 2), k=2))
+_ps56(
+    "__1530_lo", "-z at 15:30 only in the bottom third of rho_1 (a gate, not a tilt)", gated=True
+)(_ps56_third("lo", lags=(1,), now=True))
+_ps56("__1530_top", "__1530 within the more liquid half", gated=True)(
+    _ps56_score(lags=(1,), now=True, half=1)
+)
+_ps56("__1530_bot", "__1530 within the less liquid half", gated=True)(
+    _ps56_score(lags=(1,), now=True, half=-1)
+)
+_ps56("__1530_pos_top", "__1530's follow side (rho_1 > 0) within the more liquid half", gated=True)(
+    _ps56_score(lags=(1,), now=True, side="pos", half=1)
+)
+_ps56("__1530_pos_bot", "__1530's follow side (rho_1 > 0) within the less liquid half", gated=True)(
+    _ps56_score(lags=(1,), now=True, side="pos", half=-1)
+)
+
+# ---- batch 3: at 15:30 the gate is the recent path, not a stock trait: rho_1 over the last 21
+# sessions gives 2.16 at h0 (IC t 9.7) against 1.44 / 1.22 / 1.11 for 63 / 126 / 252, and rho_1
+# from pairs ending 21 sessions back keeps only 0.86. Around w = 21: the plateau (5, 10, 42),
+# robust rho, more lags, the sides and the halves; on the close panel the matched-lag gate and
+# the lag-1 doubt test redone at w = 21.
+_ps56("__1530_w5", "__1530 with rho_1 over the last 5 sessions (5 pairs, at least 4)")(
+    _ps56_1530(w=5)
+)
+_ps56("__1530_w10", "__1530 with rho_1 over the last 10 sessions")(_ps56_1530(w=10))
+_ps56("__1530_w42", "__1530 with rho_1 over the last 42 sessions")(_ps56_1530(w=42))
+_ps56("__1530_w21_zr", "__1530_w21 with rho_1 on clip(x/sigma, +-3)")(_ps56_1530(w=21, kind="z3"))
+_ps56("__1530_w21_r12", "z at 15:30 times clip(mean(rho_1, rho_2))/0.3, 21 sessions")(
+    _ps56_1530(lags=(1, 2), w=21)
+)
+_ps56("__1530_w21_neg", "__1530_w21, the fade side only (rho_1 < 0)")(
+    _ps56_score(lags=(1,), w=21, now=True, side="neg")
+)
+_ps56("__1530_w21_pos", "__1530_w21, the follow side only (rho_1 > 0)")(
+    _ps56_score(lags=(1,), w=21, now=True, side="pos")
+)
+_ps56("__1530_w21_top", "__1530_w21 within the more liquid half", gated=True)(
+    _ps56_score(lags=(1,), w=21, now=True, half=1)
+)
+_ps56("__1530_w21_bot", "__1530_w21 within the less liquid half", gated=True)(
+    _ps56_score(lags=(1,), w=21, now=True, half=-1)
+)
+_ps56("__w21", "PS56 main (close panel, mean(rho_2, rho_3)) over the last 21 sessions")(
+    _ps56_score(w=21)
+)
+_ps56("__lag1_w21", "Doubt test at w = 21: the close-panel lag-1 gate, z(t-1) * clip(rho_1)/0.3")(
+    _ps56_score(lags=(1,), w=21)
+)
+
+# ---- batch 4: around w = 21 the window is a hump (5 / 10 / 21 / 42 / 63: 1.03 / 1.68 / 2.16 /
+# 1.59 / 1.44), rho on clipped z beats rho on x (2.34 against 2.16), and the less liquid half
+# carries the edge (2.45 against 0.72). The two levers together, and whether the newest pairs
+# carry it (the 21-session rho read 5 sessions back).
+_ps56("__1530_w21_zr_top", "__1530_w21_zr within the more liquid half", gated=True)(
+    _ps56_score(lags=(1,), w=21, now=True, kind="z3", half=1)
+)
+_ps56("__1530_w21_zr_bot", "__1530_w21_zr within the less liquid half", gated=True)(
+    _ps56_score(lags=(1,), w=21, now=True, kind="z3", half=-1)
+)
+_ps56("__1530_w21_skip5", "__1530_w21 with rho_1 from pairs ending 5 sessions earlier")(
+    _ps56_1530(w=21, skip=5)
+)
