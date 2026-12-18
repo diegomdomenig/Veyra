@@ -2156,3 +2156,497 @@ def ea5_msz_lag63_vs(p, c):
        "inverse-volatility sizing", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
 def ea5_pm_o63vs(p, c):
     return _s5(p, c, "pm", h=63, decay=False)
+
+
+# =========================================================================== EA19
+# EA19 ``streak_break``: the first miss after a long run of beats tells holders that the
+# expectations machine has broken; investors who owned the stock for its reliability sell over
+# weeks. The first beat after a run of misses marks a turn that sceptics take time to accept.
+# Report: docs/alpha_research/reports/earnings/EA19.md.
+#
+# Built on EA1's release table (the same known session a, BEAT and SZ) and EA4's revenue
+# surprise (the same (row, col, fy, fp) keys). ``K`` counts the consecutive earlier releases
+# of the security with the same non-zero BEAT, ending at the previous release; a meet, a
+# release without a consensus or an earlier release past the look-back ends the run. K reads at
+# most 16 earlier releases (decision 12), whose price rows (row - 1) are at least ``LB12`` = 944
+# sessions before the release (EA1's rule): with a hold of at most 63 sessions a score reads
+# 62 + 944 + 1 = 1,007 sessions back; the SZ weight has EA1's chain (1,003).
+
+_EV19: dict[tuple, pl.DataFrame] = {}
+KMAX = 16  # most earlier releases K counts (decision 12)
+
+
+def _run_len(b: np.ndarray, r: np.ndarray, c: np.ndarray, target: float) -> np.ndarray:
+    """Per release (sorted by column, then row): the number of consecutive earlier releases
+    of the same column, ending at the previous one, with ``b == target``; at most ``KMAX``,
+    each with its price row (row - 1) at least ``r - LB12``."""
+    m = len(b)
+    k = np.zeros(m)
+    alive = np.ones(m, dtype=bool)
+    for i in range(1, KMAX + 1):
+        idx = np.arange(m) - i
+        ok = idx >= 0
+        j = np.where(ok, idx, 0)
+        alive &= ok & (c[j] == c) & (r[j] - 1 >= r - LB12) & (b[j] == target)
+        k += alive
+    return k
+
+
+def releases_ea19(p) -> pl.DataFrame:
+    """EA1's releases with EA19's fields, one row per release:
+
+    - ``beat`` (EA1: sign of actual - consensus EPS, 0 within half a cent), ``sz``, ``sd8``;
+    - ``kb`` / ``km``: K, the run of beats / misses ending at the previous release (at most 16
+      earlier releases, look-back above);
+    - ``rbeat``: the revenue beat (sign of EA4's ``rs``, 0 within 0.1%); ``krb`` / ``krm`` its
+      runs;
+    - ``brate``: (beats - misses) / n over the previous 8 releases with a BEAT (at least 4);
+    - ``gr`` (EA4: year-on-year revenue growth); ``xgr`` = consensus revenue / year-ago revenue
+      - 1, from EA4's fields as (1 + gr) / (1 + rs) - 1 (NaN where either is at its clip);
+    - ``upd`` (diagnosis only, decision 2).
+    """
+    key = _panel_key(p)
+    if key in _EV19:
+        return _EV19[key]
+    ev = releases(p).select("row", "col", "fy", "fp", "upd", "beat", "sz", "sd8", "sp")
+    r4 = releases_ea4(p).select("row", "col", "fy", "fp", "rs", "gr")
+    ev = ev.join(r4, on=["row", "col", "fy", "fp"], how="left").sort("col", "row", "fy", "fp")
+    rr, cc = ev["row"].to_numpy(), ev["col"].to_numpy()
+    b = ev["beat"].cast(pl.Float64).fill_null(np.nan).to_numpy()
+    rs = ev["rs"].cast(pl.Float64).fill_null(np.nan).to_numpy()
+    gr = ev["gr"].cast(pl.Float64).fill_null(np.nan).to_numpy()
+    rb = np.where(np.abs(rs) < 0.001, 0.0, np.sign(rs))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ok = np.isfinite(rs) & np.isfinite(gr) & (np.abs(rs) < 0.5) & (gr > -0.9) & (gr < 3)
+        xgr = np.where(ok, (1 + gr) / (1 + rs) - 1, np.nan)
+    has = np.isfinite(b)
+    brate = np.full(len(b), np.nan)
+    if has.any():
+        brate[has] = _nanstat(_prev_vals(b[has], rr[has], cc[has], 8, LB8), "mean", 4)
+    out = ev.with_columns(
+        pl.Series("kb", _run_len(b, rr, cc, 1.0)), pl.Series("km", _run_len(b, rr, cc, -1.0)),
+        pl.Series("rbeat", rb), pl.Series("krb", _run_len(rb, rr, cc, 1.0)),
+        pl.Series("krm", _run_len(rb, rr, cc, -1.0)), pl.Series("brate", brate),
+        pl.Series("xgr", xgr),
+    )  # fmt: skip
+    # catalogue BRK with beat-run threshold kmin (miss-run threshold 3), and its pieces
+    for kmin in (4, 6, 8):
+        out = out.with_columns(
+            pl.when((pl.col("beat") == -1) & (pl.col("kb") >= kmin))
+            .then(-pl.min_horizontal("kb", pl.lit(8)) / 8)
+            .when((pl.col("beat") == 1) & (pl.col("km") >= 3))
+            .then(pl.min_horizontal("km", pl.lit(8)) / 8)
+            .otherwise(None)
+            .alias(f"brk{kmin}")
+        )  # fmt: skip
+    asz = pl.col("sz").abs().clip(upper_bound=3)
+    out = out.with_columns(
+        (pl.col("brk4") * asz).alias("brk4_sz"),
+        (pl.col("brk6") * asz).alias("brk6_sz"),
+        pl.when((pl.col("rbeat") == -1) & (pl.col("krb") >= 4))
+        .then(-pl.min_horizontal("krb", pl.lit(8)) / 8)
+        .when((pl.col("rbeat") == 1) & (pl.col("krm") >= 3))
+        .then(pl.min_horizontal("krm", pl.lit(8)) / 8)
+        .otherwise(None)
+        .alias("rbrk4"),
+        # the control: a same-sized miss / beat without a streak (the complement of brk4)
+        pl.when(((pl.col("beat") == -1) & (pl.col("kb") < 4))
+                | ((pl.col("beat") == 1) & (pl.col("km") < 3)))
+        .then(pl.col("beat") * asz)
+        .otherwise(None)
+        .alias("nobrk_sz"),
+        # the record reading: a miss weighted by the beat record, a beat by the miss record
+        pl.when(pl.col("beat") == -1).then(-pl.col("brate").clip(lower_bound=0))
+        .when(pl.col("beat") == 1).then((-pl.col("brate")).clip(lower_bound=0))
+        .otherwise(None)
+        .alias("rec"),
+        # brk4 with 0 for the other releases with a BEAT (the comparison set of the gated forms)
+        pl.when(pl.col("beat").is_not_null() & pl.col("beat").is_not_nan())
+        .then(pl.col("brk4").fill_null(0))
+        .otherwise(None)
+        .alias("brk4_0"),
+    )  # fmt: skip
+    # NaN -> null (polars orders NaN above every number; see EA4)
+    out = out.with_columns(pl.col(pl.Float64).fill_nan(None))
+    _EV19[key] = out
+    return out
+
+
+def _lay19(p, field: str, where: pl.Expr | None = None) -> np.ndarray:
+    """``_lay`` on the EA19 table (a field may be an expression's alias via ``where``)."""
+    ev = releases_ea19(p)
+    if where is not None:
+        ev = ev.filter(where)
+    ev = ev.sort("row", "fy", "fp")
+    out = np.full((p.T, p.N), np.nan, dtype=np.float32)
+    v = ev[field].cast(pl.Float64).fill_null(np.nan).to_numpy()
+    r, c = ev["row"].to_numpy(), ev["col"].to_numpy()
+    ok = np.isfinite(v)
+    out[r[ok], c[ok]] = v[ok]
+    return out
+
+
+def _ev19(p, c: Ctx, field: str, name: str = "", where: pl.Expr | None = None) -> np.ndarray:
+    """A laid EA19 release field, cached as ``r2ea19_ev_<field>[__<name>]`` (the leak checks
+    seed these keys)."""
+    k = f"r2ea19_ev_{field}" + (f"__{name}" if name else "")
+    return c.get(k, lambda: _lay19(p, field, where))
+
+
+def _brk(p, c: Ctx, field: str = "brk4", h: int = 42, name: str = "",
+         where: pl.Expr | None = None) -> np.ndarray:  # fmt: skip
+    """``field`` held ``h`` sessions from each release's row; any release (EA1's ``rel``) ends
+    the previous one. NaN where no release is live, and on every name on sessions with fewer
+    than 30 live names."""
+    return _carry(_ev19(p, c, field, name, where), _ev(p, c, "rel"), h, False)
+
+
+def _vs_mkt(x: np.ndarray, c: Ctx) -> np.ndarray:
+    """Ungated form: on sessions with a live score, universe names without one get 0 (the
+    catalogue's "no position" before neutralisation: the events are ranked against the rest
+    of the universe); NaN on dead sessions."""
+    live = np.isfinite(x).any(axis=1, keepdims=True)
+    return np.where(np.isfinite(x), x, np.where(live & c.univ, 0, np.nan)).astype(np.float32)
+
+
+_N19 = "r2_ea19_streak_break"
+_DESC19 = (
+    "EA19: the first miss after a run of K >= 4 consensus EPS beats scores -min(K, 8)/8, the "
+    "first beat after K >= 3 misses +min(K, 8)/8 (K counts at most 16 earlier releases), from "
+    "the release's known session, against 0 for the rest of the universe"
+)
+
+
+@alpha(_N19, FAMILY, "EA19", _DESC19 + "; held 42 sessions (catalogue form)", horizon="1-3m")
+def ea19_main(p, c):
+    return _vs_mkt(_brk(p, c), c)
+
+
+@alpha(f"{_N19}__hold21", FAMILY, "EA19", _DESC19 + "; held 21 sessions", horizon="1m")
+def ea19_hold21(p, c):
+    return _vs_mkt(_brk(p, c, h=21), c)
+
+
+@alpha(f"{_N19}__hold63", FAMILY, "EA19", _DESC19 + "; held 63 sessions", horizon="1-3m")
+def ea19_hold63(p, c):
+    return _vs_mkt(_brk(p, c, h=63), c)
+
+
+@alpha(f"{_N19}__k6", FAMILY, "EA19",
+       _DESC19 + "; beat runs of K >= 6 only; held 42 sessions", horizon="1-3m")  # fmt: skip
+def ea19_k6(p, c):
+    return _vs_mkt(_brk(p, c, "brk6"), c)
+
+
+@alpha(f"{_N19}__k8", FAMILY, "EA19",
+       _DESC19 + "; beat runs of K >= 8 only; held 42 sessions", horizon="1-3m")  # fmt: skip
+def ea19_k8(p, c):
+    return _vs_mkt(_brk(p, c, "brk8"), c)
+
+
+@alpha(f"{_N19}__sz", FAMILY, "EA19",
+       _DESC19 + "; times min(|SZ|, 3) (EA1's scaled surprise); held 42 sessions",
+       horizon="1-3m")  # fmt: skip
+def ea19_sz(p, c):
+    return _vs_mkt(_brk(p, c, "brk4_sz"), c)
+
+
+@alpha(f"{_N19}__k6_sz", FAMILY, "EA19",
+       _DESC19 + "; beat runs of K >= 6 only, times min(|SZ|, 3); held 42 sessions (the "
+       "catalogue's expected best)", horizon="1-3m")  # fmt: skip
+def ea19_k6_sz(p, c):
+    return _vs_mkt(_brk(p, c, "brk6_sz"), c)
+
+
+@alpha(f"{_N19}__rev", FAMILY, "EA19",
+       "EA19 on revenue beats: the first revenue miss (actual below consensus revenue by "
+       "0.1% or more) after K >= 4 revenue beats scores -min(K, 8)/8, the first revenue beat "
+       "after K >= 3 misses +min(K, 8)/8; held 42 sessions, against 0 for the rest of the "
+       "universe", horizon="1-3m")  # fmt: skip
+def ea19_rev(p, c):
+    return _vs_mkt(_brk(p, c, "rbrk4"), c)
+
+
+@alpha(f"{_N19}__miss", FAMILY, "EA19",
+       _DESC19 + "; the broken beat runs only (the miss side); held 42 sessions",
+       horizon="1-3m")  # fmt: skip
+def ea19_miss(p, c):
+    return _vs_mkt(_brk(p, c, "brk4", name="miss", where=pl.col("beat") == -1), c)
+
+
+@alpha(f"{_N19}__beat", FAMILY, "EA19",
+       _DESC19 + "; the broken miss runs only (the beat side); held 42 sessions",
+       horizon="1-3m")  # fmt: skip
+def ea19_beat(p, c):
+    return _vs_mkt(_brk(p, c, "brk4", name="beat", where=pl.col("beat") == 1), c)
+
+
+# ---- EA19 controls and comparisons (planned with the first batch): the thesis says a broken
+# streak drifts more than a same-sized miss (beat) without one
+
+
+@alpha(f"{_N19}__ctrl_nostreak", FAMILY, "EA19",
+       "EA19 control: a same-sized miss / beat without a streak (misses after fewer than 4 "
+       "beats, beats after fewer than 3 misses), scored BEAT x min(|SZ|, 3); held 42 sessions, "
+       "against 0 for the rest of the universe", horizon="1-3m")  # fmt: skip
+def ea19_ctrl_nostreak(p, c):
+    return _vs_mkt(_brk(p, c, "nobrk_sz"), c)
+
+
+@alpha(f"{_N19}__miss_sz", FAMILY, "EA19",
+       _DESC19 + "; the broken beat runs only, times min(|SZ|, 3); held 42 sessions (pairs "
+       "with __ctrl_miss)", horizon="1-3m")  # fmt: skip
+def ea19_miss_sz(p, c):
+    return _vs_mkt(_brk(p, c, "brk4_sz", name="miss", where=pl.col("beat") == -1), c)
+
+
+@alpha(f"{_N19}__ctrl_miss", FAMILY, "EA19",
+       "EA19 control: misses after fewer than 4 beats (no beat streak), scored -min(|SZ|, 3); "
+       "held 42 sessions, against 0 for the rest of the universe (pairs with __miss_sz)",
+       horizon="1-3m")  # fmt: skip
+def ea19_ctrl_miss(p, c):
+    return _vs_mkt(_brk(p, c, "nobrk_sz", name="miss", where=pl.col("beat") == -1), c)
+
+
+@alpha(f"{_N19}__rel", FAMILY, "EA19",
+       _DESC19.replace("against 0 for the rest of the universe", "ranked among the names with "
+       "a live release (0 for releases without a break)") + "; held 42 sessions",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea19_rel(p, c):
+    return _brk(p, c, "brk4_0")
+
+
+@alpha(f"{_N19}__inmiss", FAMILY, "EA19",
+       "EA19 among misses only: a miss after K >= 4 beats scores -min(K, 8)/8, other misses "
+       "0, ranked among the names with a live miss; held 42 sessions: does a broken streak "
+       "drift more than a miss without one?", horizon="1-3m", gated=True)  # fmt: skip
+def ea19_inmiss(p, c):
+    return _brk(p, c, "brk4_0", name="miss", where=pl.col("beat") == -1)
+
+
+def _szc(p, c: Ctx, h: int = 42) -> np.ndarray:
+    """EA1's SZ clipped at +-3, held ``h`` sessions."""
+    return np.clip(_carry(_ev(p, c, "sz"), _ev(p, c, "rel"), h, False), -3, 3)
+
+
+@alpha(f"{_N19}__inmiss_xsz", FAMILY, "EA19",
+       "EA19 among misses only (see __inmiss), less its cross-sectional fit on the misses' "
+       "SZ (clipped at +-3): the break beyond a same-sized miss; held 42 sessions",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea19_inmiss_xsz(p, c):
+    s = _brk(p, c, "brk4_0", name="miss", where=pl.col("beat") == -1)
+    return _resid_on(s, np.where(np.isfinite(s), _szc(p, c), np.nan), c.univ)
+
+
+@alpha(f"{_N19}__xsz", FAMILY, "EA19",
+       "EA19 among the names with a live release (see __rel), less its cross-sectional fit "
+       "on SZ (clipped at +-3): the break beyond a same-sized surprise; held 42 sessions",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea19_xsz(p, c):
+    s = _brk(p, c, "brk4_0")
+    return _resid_on(s, np.where(np.isfinite(s), _szc(p, c), np.nan), c.univ)
+
+
+@alpha(f"{_N19}__rec", FAMILY, "EA19",
+       "EA19 as a record, not an unbroken run: a miss scores -max(B, 0), a beat "
+       "+max(-B, 0), where B = (beats - misses) / n over the previous 8 releases (at least "
+       "4); held 42 sessions, against 0 for the rest of the universe", horizon="1-3m")  # fmt: skip
+def ea19_rec(p, c):
+    return _vs_mkt(_brk(p, c, "rec"), c)
+
+
+@alpha(f"{_N19}__vs", FAMILY, "EA19", _DESC19 + "; held 42 sessions; inverse-volatility "
+       "sizing", horizon="1-3m", scale="vol")  # fmt: skip
+def ea19_vs(p, c):
+    return _vs_mkt(_brk(p, c), c)
+
+
+@alpha(f"{_N19}__ed30", FAMILY, "EA19",
+       "EA19 DIAGNOSTIC (decision 2, not tradable: the edit lag is known only today): the "
+       "catalogue form on records last edited within 30 days of the release", horizon="1-3m")  # fmt: skip
+def ea19_ed30(p, c):
+    return _vs_mkt(_brk(p, c, name="ed30", where=pl.col("upd") <= 30), c)
+
+
+@alpha(f"{_N19}__edlate", FAMILY, "EA19",
+       "EA19 DIAGNOSTIC (decision 2, not tradable): the catalogue form on records last edited "
+       "more than two years after the release", horizon="1-3m")  # fmt: skip
+def ea19_edlate(p, c):
+    return _vs_mkt(_brk(p, c, name="edlate", where=pl.col("upd") > 730), c)
+
+
+# ---- EA19 second round, after the event study (report section 3): the break is priced on the
+# release day (the reaction of a miss after K >= 4 beats is 0.8 sd larger than that of a
+# same-sized miss without a streak) and does not drift afterwards; misses after the longest
+# runs (K >= 8) and beats after miss runs partly reverse over the next month. Fade the
+# break for 21 or 42 sessions; and the record reading (beat rate, not an unbroken run), whose
+# miss-side coefficient over a+1 ... a+21 has the thesis's sign.
+
+
+@alpha(f"{_N19}__fade21", FAMILY, "EA19",
+       "EA19 reversed (overreaction to the break): the first miss after K >= 4 beats scores "
+       "+min(K, 8)/8, the first beat after K >= 3 misses -min(K, 8)/8, from the release's "
+       "known session; held 21 sessions, against 0 for the rest of the universe",
+       horizon="1m")  # fmt: skip
+def ea19_fade21(p, c):
+    return _vs_mkt(-_brk(p, c, h=21), c)
+
+
+@alpha(f"{_N19}__fade42", FAMILY, "EA19",
+       "EA19 reversed (see __fade21); held 42 sessions, against 0 for the rest of the "
+       "universe", horizon="1-3m")  # fmt: skip
+def ea19_fade42(p, c):
+    return _vs_mkt(-_brk(p, c), c)
+
+
+@alpha(f"{_N19}__fade21_k8", FAMILY, "EA19",
+       "EA19 reversed (see __fade21) on beat runs of K >= 8 only (where the event study's "
+       "rebound is); held 21 sessions, against 0 for the rest of the universe",
+       horizon="1m")  # fmt: skip
+def ea19_fade21_k8(p, c):
+    return _vs_mkt(-_brk(p, c, "brk8", h=21), c)
+
+
+@alpha(f"{_N19}__fade21_rxn", FAMILY, "EA19",
+       "EA19 reversal of the reaction: on a broken streak (as the catalogue form) the score is "
+       "minus EA1's 15:30 announcement reaction (close of a-1 to 15:30 of a less the "
+       "industry, over the 63-session volatility); held 21 sessions, against 0 for the rest "
+       "of the universe", horizon="1m")  # fmt: skip
+def ea19_fade21_rxn(p, c):
+    brk = _ev19(p, c, "brk4")
+    ev = np.where(np.isfinite(brk), -_reaction(p, c), np.nan).astype(np.float32)
+    return _vs_mkt(_carry(ev, _ev(p, c, "rel"), 21, False), c)
+
+
+@alpha(f"{_N19}__rec21", FAMILY, "EA19",
+       "EA19 as a record (see __rec): a miss scores -max(B, 0), a beat +max(-B, 0), B = "
+       "(beats - misses) / n over the previous 8 releases; held 21 sessions, against 0 for "
+       "the rest of the universe", horizon="1m")  # fmt: skip
+def ea19_rec21(p, c):
+    return _vs_mkt(_brk(p, c, "rec", h=21), c)
+
+
+@alpha(f"{_N19}__rec_inmiss", FAMILY, "EA19",
+       "EA19 record reading among misses only: a miss scores -B (B = (beats - misses) / n "
+       "over the previous 8 releases, at least 4), ranked among the names with a live miss: "
+       "does a habitual beater's miss drift more than another miss? Held 42 sessions",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea19_rec_inmiss(p, c):
+    return -_brk(p, c, "brate", name="miss", where=pl.col("beat") == -1)
+
+
+@alpha(f"{_N19}__rec_inmiss21", FAMILY, "EA19",
+       "EA19 record reading among misses only (see __rec_inmiss); held 21 sessions",
+       horizon="1m", gated=True)  # fmt: skip
+def ea19_rec_inmiss21(p, c):
+    return -_brk(p, c, "brate", name="miss", where=pl.col("beat") == -1, h=21)
+
+
+# ---- EA19 third round: the reversed form held 21 sessions (__fade21) earns 0.59 at h0 with
+# low P&L correlation to the controls. Its plateau (hold, threshold), sides, sizing and
+# magnitude, and its control: fading a same-sized miss / beat without a streak.
+
+
+def _fade(p, c: Ctx, field: str = "brk4", h: int = 21, name: str = "",
+          where: pl.Expr | None = None) -> np.ndarray:  # fmt: skip
+    return _vs_mkt(-_brk(p, c, field, h=h, name=name, where=where), c)
+
+
+_DESC19F = (
+    "EA19 reversed (overreaction to the break): the first miss after K >= 4 beats scores "
+    "+min(K, 8)/8, the first beat after K >= 3 misses -min(K, 8)/8, from the release's known "
+    "session, against 0 for the rest of the universe"
+)
+
+
+@alpha(f"{_N19}__fade10", FAMILY, "EA19", _DESC19F + "; held 10 sessions", horizon="2w")
+def ea19_fade10(p, c):
+    return _fade(p, c, h=10)
+
+
+@alpha(f"{_N19}__fade15", FAMILY, "EA19", _DESC19F + "; held 15 sessions", horizon="3w")
+def ea19_fade15(p, c):
+    return _fade(p, c, h=15)
+
+
+@alpha(f"{_N19}__fade21_k6", FAMILY, "EA19",
+       _DESC19F + "; beat runs of K >= 6 only; held 21 sessions", horizon="1m")  # fmt: skip
+def ea19_fade21_k6(p, c):
+    return _fade(p, c, "brk6")
+
+
+@alpha(f"{_N19}__fade21_vs", FAMILY, "EA19",
+       _DESC19F + "; held 21 sessions; inverse-volatility sizing", horizon="1m",
+       scale="vol")  # fmt: skip
+def ea19_fade21_vs(p, c):
+    return _fade(p, c)
+
+
+@alpha(f"{_N19}__fade21_miss", FAMILY, "EA19",
+       _DESC19F + "; the broken beat runs only (long side); held 21 sessions",
+       horizon="1m")  # fmt: skip
+def ea19_fade21_miss(p, c):
+    return _fade(p, c, name="miss", where=pl.col("beat") == -1)
+
+
+@alpha(f"{_N19}__fade21_beat", FAMILY, "EA19",
+       _DESC19F + "; the broken miss runs only (short side); held 21 sessions",
+       horizon="1m")  # fmt: skip
+def ea19_fade21_beat(p, c):
+    return _fade(p, c, name="beat", where=pl.col("beat") == 1)
+
+
+@alpha(f"{_N19}__fade21_z", FAMILY, "EA19",
+       _DESC19F + "; held 21 sessions; z-scored (the run length sizes the position)",
+       horizon="1m", transform="z")  # fmt: skip
+def ea19_fade21_z(p, c):
+    return _fade(p, c)
+
+
+@alpha(f"{_N19}__ctrl_fade21", FAMILY, "EA19",
+       "EA19 control for __fade21: a same-sized miss / beat without a streak (misses after "
+       "fewer than 4 beats, beats after fewer than 3 misses) scored -BEAT x min(|SZ|, 3); "
+       "held 21 sessions, against 0 for the rest of the universe", horizon="1m")  # fmt: skip
+def ea19_ctrl_fade21(p, c):
+    return _fade(p, c, "nobrk_sz")
+
+
+# ---- EA19 fourth round: __ctrl_fade21 (fading misses / beats without a streak) earns as much
+# as __fade21, so the reversed break must be read against the same-sized miss: the miss-side
+# control, and the break among misses beyond the size of the miss, both held 21 sessions.
+
+
+@alpha(f"{_N19}__ctrl_fade21_miss", FAMILY, "EA19",
+       "EA19 control for __fade21_miss: misses after fewer than 4 beats (no beat streak) "
+       "scored +min(|SZ|, 3); held 21 sessions, against 0 for the rest of the universe",
+       horizon="1m")  # fmt: skip
+def ea19_ctrl_fade21_miss(p, c):
+    return _fade(p, c, "nobrk_sz", name="miss", where=pl.col("beat") == -1)
+
+
+@alpha(f"{_N19}__fade21_inmiss_xsz", FAMILY, "EA19",
+       "EA19 reversed among misses only: a miss after K >= 4 beats scores +min(K, 8)/8, other "
+       "misses 0, less the cross-sectional fit on the misses' SZ (clipped at +-3), ranked "
+       "among the names with a live miss: the break beyond a same-sized miss; held 21 "
+       "sessions", horizon="1m", gated=True)  # fmt: skip
+def ea19_fade21_inmiss_xsz(p, c):
+    s = -_brk(p, c, "brk4_0", name="miss", where=pl.col("beat") == -1, h=21)
+    return _resid_on(s, np.where(np.isfinite(s), _szc(p, c, 21), np.nan), c.univ)
+
+
+# ---- EA19 decision-2 diagnostics for the reversed form (the event study's rebound of broken
+# beat runs is larger on records edited more than two years after the release)
+
+
+@alpha(f"{_N19}__fade21_ed30", FAMILY, "EA19",
+       "EA19 DIAGNOSTIC (decision 2, not tradable: the edit lag is known only today): "
+       "__fade21 on records last edited within 30 days of the release", horizon="1m")  # fmt: skip
+def ea19_fade21_ed30(p, c):
+    return _fade(p, c, name="ed30", where=pl.col("upd") <= 30)
+
+
+@alpha(f"{_N19}__fade21_edlate", FAMILY, "EA19",
+       "EA19 DIAGNOSTIC (decision 2, not tradable): __fade21 on records last edited more "
+       "than two years after the release", horizon="1m")  # fmt: skip
+def ea19_fade21_edlate(p, c):
+    return _fade(p, c, name="edlate", where=pl.col("upd") > 730)
