@@ -315,3 +315,83 @@ def test_holdings_asof_uses_latest_period_per_filer():
     h = pl.DataFrame({"accession": ["orig", "next"], "security_id": ["A", "A"], "shares": [1, 2]})
     assert H.holdings_asof(date(2020, 5, 14), h, f)["shares"].to_list() == [1]
     assert H.holdings_asof(date(2020, 5, 15), h, f)["shares"].to_list() == [2]
+
+
+# ------------------------------------------------------------------------------- batching
+
+
+def _multi_period_fixture() -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Filings over four report periods (one an odd date), plus one with no period; holding
+    rows with plain shares, options, small rows and a row of an unknown accession."""
+    periods = [date(2019, 3, 31), date(2019, 6, 30), date(2019, 9, 30), date(2019, 5, 15)]
+    acc, cik, per, scale = [], [], [], []
+    for i, p in enumerate(periods):
+        for f in range(3):
+            acc.append(f"p{i}f{f}")
+            cik.append(f + 1)
+            per.append(p)
+            scale.append(1000.0 if f < 2 else 1.0)
+    acc.append("nop")
+    cik.append(9)
+    per.append(None)
+    scale.append(1000.0)
+    filings = pl.DataFrame(
+        {"accession": acc, "filer_cik": cik, "period": per, "scale": scale},
+        schema_overrides={"period": pl.Date},
+    )
+    rows = []
+    for j, (a, s) in enumerate(zip(acc, scale, strict=True)):
+        k = 1.0 if s == 1000.0 else 1000.0  # same dollars whatever the unit
+        m = 1.0 + 0.01 * j  # prices differ by filer and period
+        for cusip, px in (("X", 50.0), ("Y", 20.0)):
+            rows.append((a, cusip, px * m * 10 * k, 10_000.0, "SH", None, "COM"))
+        # options: on X (with plain rows) and on Z (options only, but one period)
+        rows.append((a, "X", 3_000.0 * k, 5_000.0, "SH", "CALL", "COM"))
+        rows.append((a, "Z", 4_000.0 * m * k, 10_000.0, "SH", None, "CALL"))
+        if a.startswith("p1"):
+            rows.append((a, "Z", 300.0 * m * k, 10_000.0, "SH", None, "COM"))
+        rows.append((a, "Y", 1.0 * k, 10.0, "SH", None, "COM"))  # too small to price
+        rows.append((a, "X", 100.0 * k, 1_000.0, "PRN", None, "NOTE"))
+    rows.append(("ghost", "X", 5_000.0, 10_000.0, "SH", None, "COM"))
+    holdings = pl.DataFrame(
+        rows,
+        schema=["accession", "cusip", "value_filed", "shares", "sh_prn", "put_call", "title"],
+        orient="row",
+    ).with_columns(pl.lit("ISSUER").alias("issuer"))
+    return holdings, filings
+
+
+def _same(a: pl.DataFrame, b: pl.DataFrame) -> None:
+    cols = a.columns
+    assert sorted(cols) == sorted(b.columns)
+    a, b = a.sort(cols), b.select(cols).sort(cols)
+    assert a.height > 0
+    assert a.equals(b), (a, b)
+
+
+@pytest.mark.parametrize("n", [1, 2, 8])
+def test_by_periods_equals_one_pass(n):
+    rows, filings = _multi_period_fixture()
+    lf = rows.lazy()
+    _same(H.by_periods(H.consensus, lf, filings, n=n), H.consensus(lf, filings))
+    tot = H.by_periods(H.filing_totals, lf, filings, n=n)
+    _same(tot, H.filing_totals(lf, filings))
+    assert "nop" in tot["accession"].to_list()  # the filing with no period is kept once
+    assert tot["accession"].is_unique().all()
+    intervals = pl.DataFrame(
+        {
+            "cusip": ["X", "Y"],
+            "security_id": ["X@1", "Y@1"],
+            "from_period": [date(2019, 3, 31)] * 2,
+            "to_period": [date(2019, 9, 30)] * 2,
+        }
+    )
+    closes = pl.DataFrame(
+        {
+            "security_id": ["X@1"] * 3 + ["Y@1"] * 3,
+            "period": [date(2019, 3, 31), date(2019, 6, 30), date(2019, 9, 30)] * 2,
+            "close": [50.0, 51.0, 49.0, 20.0, 21.0, 19.0],
+        }
+    )
+    one = H.price_ratios(lf, filings, intervals, closes)
+    _same(H.by_periods(H.price_ratios, lf, filings, intervals, closes, n=n), one)
