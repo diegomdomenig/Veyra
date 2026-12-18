@@ -1176,3 +1176,400 @@ _reg19("disagree_rev_dsv", "As __disagree_rev with AS from the de-retailed ratio
        subset="disagree", comp="rev", src="dsv")  # fmt: skip
 _reg19("disagree_eps", "As __disagree with S from eps_sue only", subset="disagree",
        comp="eps")  # fmt: skip
+
+# =========================================================================== XS21
+# XS21 ``ea_insider_contra_response``: insiders trade against the reaction when the window
+# opens (Kolasinski & Li 2010 in spirit). Report: docs/alpha_research/reports/cross_source/XS21.md.
+# The trading window opens about two sessions after the release. A purchase after a miss, or
+# unusual selling after a beat, is an insider's view that the market read the quarter wrongly.
+#
+# Releases: XS18's SEC events a (a new eps_sue / revenue_sue, release-dated, known by 15:30 of
+# a; ``_any18``) and S, XS18's consensus-free surprise (``_s18``); ``rel="ea1"`` uses EA1's
+# release table (Benzinga / 8-K 2.02 known session) and its consensus surprise sz instead.
+# EAR2 = ar[a] + ar[a+1] (IN10's ``_ar``: log return less the 2-digit SIC mean), over sigma63[a]
+# (IN10's ``_sig63``): usable from a+2. R = sign(EAR2) if |EAR2| / sigma63 >= 1, else sign(SURP).
+# Insiders (catalogue X7, I3-I5, I13): EV_BUY = IN1's purchase owner-days (``_ev5``: code P, no
+# 10b5-1 flag, priced within 20% of the reference close, officers and directors who are
+# people, >= $10,000). EV_SELL = the same for discretionary sales (code S, no plan flag, not
+# linked to an exercise in the 3 calendar days before (XLINK) nor to a tax withholding or a
+# zero-strike unit conversion in the 5 days before (VLINK), link lines known by the sale's own
+# known date), >= $10,000. IS_15 = distinct sellers with K in (t-15, t]; SEAS = the mean of
+# IS_15 252, 504 and 756 sessions before; an abnormal sale is an EV_SELL at K with
+# IS_15 - SEAS > 0 (IABS_15). Events whose first trade is more than 63 sessions before K are
+# dropped. An event is in the post-release window when the name's latest release a has
+# K - a in [2, 15] (K in (a+1, a+15]).
+# Catalogue score: contra buy (R < 0) x = LB(dpV) (1 + |EAR2| / sigma63 / 3); abnormal sale
+# with R > 0 x = -LB(dsV) / 2; DEC(x, 40) summed over owners (insider catalogue I7, IN1's
+# ``_dec``: names with no live event 0, sessions with fewer than 20 live names NaN).
+# Timing: an insider event counts from K (public by 15:30) and is traded at the close of K;
+# EAR2 reads closes through a+1 <= K-1; market cap at K-1. Look-back: DEC 40 + the window 15
+# + the trade 63 + price bars 63 sessions; the seasonal baseline reads sales 756 + 15 sessions
+# back (each reading 63 more): at most 40 + 756 + 15 + 63 + 1 < 1,008.
+
+D21 = "XS21"
+H21 = "1-3m"
+_N21 = "r2_xs21_ea_insider_contra_response"
+STALE21 = 63  # sessions from the first trade date to K at most
+SEAS21 = (252, 504, 756)  # catalogue I13
+
+
+def _sell_lines21():
+    """Discretionary sale lines (catalogue I5's DS before the price band) of officers and
+    directors who are people, mapped to securities: ``security_id``, ``owner_cik``, ``known``,
+    ``trans_date``, ``shares``, ``price``. Cached per process (``_SELL21``)."""
+    import polars as pl
+
+    if "x" in _SELL21:
+        return _SELL21["x"]
+    from veyra.research.alphas.dx import _ev_common as E
+    from veyra.research.alphas.r2 import insider_trades as IT
+    from veyra.sec import insider as INS
+
+    base = pl.scan_parquet(INS.TRADES_PATH).filter(
+        pl.col("form").is_in(["4", "5"]), ~pl.col("amendment"), pl.col("in_universe"),
+        pl.col("known") <= _LAST, pl.col("trans_date").is_not_null(),
+        pl.col("trans_date") <= pl.col("filed"),
+        pl.col("trans_date") >= pl.col("filed") - pl.duration(days=1100),
+    )  # fmt: skip
+    person = ~pl.col("owner_name").fill_null("").str.to_lowercase().str.contains(IT._ENTITY)
+    inside = person & (
+        pl.col("is_officer").fill_null(False) | pl.col("is_director").fill_null(False)
+    )
+    plan = pl.col("plan_fn").fill_null(False) | pl.col("aff10b5one").fill_null(False)
+    s = (
+        base.filter(pl.col("code") == "S", ~pl.col("derivative"), pl.col("acq_disp") == "D",
+                    pl.col("shares") > 0, pl.col("price") > 0, inside, ~plan)
+        .select("issuer_cik", "owner_cik", "known", "trans_date", "shares", "price")
+        .collect()
+    )  # fmt: skip
+    # related owners (I3): the same line reported by two owners counts once (lowest CIK)
+    key = ["issuer_cik", "trans_date", "shares", "price"]
+    s = s.filter(pl.col("owner_cik") == pl.col("owner_cik").min().over(key))
+    xl = base.filter(~pl.col("derivative"), pl.col("code").is_in(["M", "X"]),
+                     pl.col("acq_disp") == "A")  # fmt: skip
+    zero = pl.col("exercise_price").is_null() | (pl.col("exercise_price") == 0)
+    vl = base.filter(
+        (pl.col("code") == "F") | (pl.col("derivative") & (pl.col("code") == "M") & zero)
+    )
+    s = s.with_row_index("i").sort("trans_date")
+    linked = []
+    for lf, days in ((xl, 3), (vl, 5)):
+        lk = (
+            lf.group_by("issuer_cik", "owner_cik", "trans_date")
+            .agg(pl.col("known").min().alias("lk"))
+            .rename({"trans_date": "ld"})
+            .collect()
+            .sort("ld")
+        )
+        j = s.join_asof(lk, left_on="trans_date", right_on="ld", by=["issuer_cik", "owner_cik"],
+                        strategy="backward")  # fmt: skip
+        hit = (
+            pl.col("ld").is_not_null()
+            & ((pl.col("trans_date") - pl.col("ld")).dt.total_days() <= days)
+            & (pl.col("lk") <= pl.col("known"))
+        )
+        linked.append(j.filter(hit)["i"])
+    drop = pl.concat(linked).unique()
+    s = s.filter(~pl.col("i").is_in(drop)).drop("i")
+    out = E.with_security(s, "issuer_cik").select(
+        "security_id", "owner_cik", "known", "trans_date", "shares", "price"
+    )
+    _SELL21["x"] = out
+    return out
+
+
+_SELL21: dict = {}  # the sale lines, read once per process
+
+
+def _ev_sell21(p, c: Ctx):
+    """EV_SELL owner-days on panel ``p``: (``r`` = row of K, ``c``, ``owner_cik``) with ``dsv``
+    (lines priced within 20% of the close of the trade session, or of K-1 when the trade is on
+    K), ``td0`` (row of the first trade) and ``lb`` = LB(dsV) on the market cap of K-1;
+    >= $10,000, first trade at most 63 sessions before K."""
+    import polars as pl
+
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    lines = _sell_lines21()
+    col, rk, rtd = IT._cols_rows(p, lines)
+    ok = (col >= 0) & (rk >= 1) & (rk < p.T)
+    col, rk, rtd = col[ok], rk[ok], rtd[ok]
+    lines = lines.filter(pl.Series(ok))
+    rpx = np.minimum(rtd, rk - 1)
+    good = rpx >= 0
+    px = np.full(len(rk), np.nan)
+    px[good] = np.asarray(p.close[rpx[good], col[good]], dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        band = np.abs(lines["price"].to_numpy() / px - 1.0) <= 0.2
+    lines = lines.with_columns(
+        pl.Series("r", rk), pl.Series("c", col), pl.Series("td", rtd),
+        (pl.col("shares") * pl.col("price")).alias("v"),
+    ).filter(pl.Series(band))  # fmt: skip
+    ev = lines.group_by("r", "c", "owner_cik").agg(
+        pl.col("v").sum().alias("dsv"), pl.col("td").min().alias("td0")
+    )
+    ev = ev.filter((pl.col("dsv") >= IT.MIN_VALUE) & (pl.col("r") - pl.col("td0") <= STALE21))
+    ev = ev.sort("r", "c", "owner_cik")
+    r, cc = ev["r"].to_numpy(), ev["c"].to_numpy()
+    mcap = np.asarray(c.fund("mcap")[r - 1, cc], dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        bps = 1e4 * ev["dsv"].to_numpy() / np.where(mcap > 0, mcap, np.nan)
+    return ev.with_columns(pl.Series("bps", bps),
+                           pl.Series("lb", np.minimum(np.log1p(bps), IT.LB_CAP)))  # fmt: skip
+
+
+def _iabs21(p, c: Ctx, ev, w: int = 15) -> np.ndarray:
+    """(T, N) IABS_w = max(IS_w - SEAS(IS_w), 0): IS_w = distinct sellers with K in (t-w, t];
+    SEAS the mean of IS_w at t-252, t-504, t-756 (at least two inside the panel, else NaN)."""
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    is_w = IT._live_owners(p, ev, w).astype(np.float32)
+    acc = np.zeros_like(is_w)
+    n = np.zeros((p.T, 1), dtype=np.float32)
+    for lag in SEAS21:
+        if lag < p.T:
+            acc[lag:] += is_w[:-lag]
+            n[lag:] += 1
+    with np.errstate(invalid="ignore", divide="ignore"):
+        seas = np.where(n >= 2, acc / n, np.nan)
+    return np.maximum(is_w - seas, np.float32(0.0)).astype(np.float32)
+
+
+def _rel21(c: Ctx, rel: str) -> tuple[np.ndarray, np.ndarray]:
+    """(last release row within 15 sessions, NaN if none; SURP at release rows): ``rel``
+    "sec" XS18's SEC events and S; "ea1" EA1's release rows and consensus surprise sz."""
+    if rel == "sec":
+        ev, s = _any18(c), _s18(c)
+    else:
+        from veyra.research.alphas.r2 import earnings as EA
+
+        ev = np.isfinite(EA._ev(c.p, c, "rel"))
+        s = EA._ev(c.p, c, "sz")
+    rows = np.arange(c.p.T, dtype=np.float32)[:, None]
+    last = ops.ffill(np.where(ev, rows, np.float32(np.nan)), limit=15)
+    return last, s
+
+
+def _tag21(p, c: Ctx, ev, rel: str = "sec", wout: int = 14):
+    """Per insider event (``r`` = K, ``c``): ``d`` = K - a of the latest release within 15
+    sessions (NaN if none), ``earz`` = EAR2 / sigma63[a] (NaN out of window), ``surp`` (S at a),
+    ``R`` (catalogue), and ``zout`` = Z(K - wout, K - 1) (IN10's ``_zev``: the abnormal move
+    over the wout sessions before K, through K-1)."""
+    import polars as pl
+
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    r, cc = ev["r"].to_numpy(), ev["c"].to_numpy()
+    last, s = _rel21(c, rel)
+    a = np.asarray(last[r, cc], dtype=np.float64)
+    inw = np.isfinite(a) & (r - a >= 2)
+    ai = np.where(inw, a, 1).astype(np.int64)
+    cs, sig = IT._ar_cs(c), IT._sig63(c)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        sg = np.asarray(sig[ai, cc], dtype=np.float64)
+        earz = (cs[ai + 1, cc] - cs[ai - 1, cc]) / np.where(sg > 0, sg, np.nan)
+        su = np.asarray(s[ai, cc], dtype=np.float64)
+    earz = np.where(inw & (ai >= 1), earz, np.nan)
+    su = np.where(inw, su, np.nan)
+    with np.errstate(invalid="ignore"):
+        R = np.where(np.abs(earz) >= 1, np.sign(earz), np.sign(np.nan_to_num(su)))
+    R = np.where(np.isfinite(earz), R, np.nan)
+    zout = IT._zev(c, r - wout, r - 1, cc)
+    return ev.with_columns(
+        pl.Series("d", np.where(np.isfinite(a), r - a, np.nan)), pl.Series("earz", earz),
+        pl.Series("surp", su), pl.Series("R", R), pl.Series("zout", zout),
+    )  # fmt: skip
+
+
+def _xs21(p, c: Ctx, *, legs: str = "both", form: str = "cat", subset: str = "contra",
+          H: int = 40, rel: str = "sec", win: tuple[int, int] = (2, 15), out: bool = False,
+          thr: float = 1.0, wout: int = 14, sform: str = "cat",
+          emax: float | None = None) -> np.ndarray:  # fmt: skip
+    """XS21 score: DEC(x, H) over insider events (IN1's ``_dec``).
+    ``legs`` "buy" / "sell" / "both". ``subset`` "contra" (buys with R < 0, abnormal sales with
+    R > 0), "conf" (buys with R > 0, abnormal sales with R < 0) or "all" (in-window, any R).
+    Buy ``form``: "cat" LB (1 + |e| / 3); "ctr" IN1's signed size ln((1 + bps) / 2) (1 + |e| / 3);
+    "ctr1" the signed size alone; "ear" -EAR2 / sigma63 (the reaction's reversal at the event).
+    Sale x = -LB(dsV) / 2 (``sform`` "cat"). ``win``: K - a in [lo, hi]. ``out``: events with
+    no release a in K-15 .. K (K - a > 15), R = sign(Z(K - wout, K - 1)) where |Z| >= ``thr``,
+    e = Z in place of EAR2 / sigma63. ``emax``: in-window events with |EAR2| / sigma63 < emax
+    only."""
+    import polars as pl
+
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    parts, xs = [], []
+    lo, hi = win
+    for side in ("buy", "sell"):
+        if legs not in (side, "both"):
+            continue
+        if side == "buy":
+            ev = IT._ev5(p, c).filter(pl.col("r") - pl.col("td0") <= STALE21)
+            ev = ev.with_columns(
+                pl.Series("lb", np.minimum(np.log1p(ev["bps"].to_numpy()), IT.LB_CAP))
+            )
+        else:
+            ev = _ev_sell21(p, c)
+        ev = _tag21(p, c, ev, rel, wout)
+        d, earz, R = ev["d"].to_numpy(), ev["earz"].to_numpy(), ev["R"].to_numpy()
+        if out:
+            z = ev["zout"].to_numpy()
+            with np.errstate(invalid="ignore"):
+                keep = ~(np.isfinite(d) & (d <= hi)) & (np.abs(z) >= thr)
+                R = np.where(keep, np.sign(z), np.nan)
+            e = z
+        else:
+            with np.errstate(invalid="ignore"):
+                keep = np.isfinite(d) & (d >= lo) & (d <= hi) & np.isfinite(R)
+                if emax is not None:
+                    keep &= np.abs(earz) < emax
+            e = earz
+        if side == "sell":
+            iabs = _iabs21(p, c, ev)
+            r, cc = ev["r"].to_numpy(), ev["c"].to_numpy()
+            keep &= iabs[r, cc] > 0
+        want = {"contra": -1.0 if side == "buy" else 1.0,
+                "conf": 1.0 if side == "buy" else -1.0}.get(subset)  # fmt: skip
+        if want is not None:
+            keep &= want == R
+        with np.errstate(invalid="ignore"):
+            amp = 1.0 + np.abs(e) / 3.0
+            if side == "sell":
+                x = -ev["lb"].to_numpy() / 2.0
+            elif form == "cat":
+                x = ev["lb"].to_numpy() * amp
+            elif form == "ctr":
+                x = (ev["lb"].to_numpy() - np.log(2.0)) * amp
+            elif form == "ctr1":
+                x = ev["lb"].to_numpy() - np.log(2.0)
+            elif form == "ear":
+                x = -e
+            else:
+                raise ValueError(form)
+        x = np.where(keep, x, np.nan)
+        parts.append(ev.select("r", "c"))
+        xs.append(x)
+    ev = pl.concat(parts)
+    return IT._dec(p, c, ev, np.concatenate(xs), H)
+
+
+def _ctrl_ear21(c: Ctx, H: int = 40, rel: str = "sec") -> np.ndarray:
+    """Control: the earnings reaction alone, -EAR2 / sigma63[a] from a+2 on every release,
+    decayed over H sessions (XS18's painting: a new release ends the old one; fewer than 30
+    live names -> NaN)."""
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    if rel == "sec":
+        ev = _any18(c)
+    else:
+        from veyra.research.alphas.r2 import earnings as EA
+
+        ev = np.isfinite(EA._ev(c.p, c, "rel"))
+    cs, sig = IT._ar_cs(c), IT._sig63(c)
+    T = c.p.T
+    e = np.full(cs.shape, np.nan, dtype=np.float32)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = np.asarray(sig[1 : T - 1], dtype=np.float64)
+        v = (cs[2:] - cs[: T - 2]) / np.where(s > 0, s, np.nan)  # rows a = 1 .. T-2
+    e[1 : T - 1] = np.where(ev[1 : T - 1], -v, np.nan)
+    x = _shift(e, 2)
+    return _paint18(x, _shift(ev, 2), H, "decay", 30)
+
+
+def _reg21(suffix: str, desc: str, *, transform: str = "rank", **kw):
+    name = _N21 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _xs21(p, c, **kw)
+
+    alpha(name, FAMILY, D21, desc, horizon=H21, transform=transform)(f)
+
+
+_D21 = ("Insider owner-days (officers and directors who are people, no 10b5-1 flag, >= $10,000) "
+        "known in K - a in [2, 15] after an earnings release a (XS18's SEC events); R = sign(EAR2) "
+        "if |EAR2| / sigma63 >= 1, else sign(SEC surprise S)")  # fmt: skip
+_CB = "; contra buys (R < 0) x = ln(1 + bps of mcap) (1 + |EAR2| / sigma63 / 3)"
+_CS = "; abnormal sales (IS_15 above its seasonal mean) after R > 0, x = -ln(1 + bps) / 2"
+_CTR = "; contra buys (R < 0) x = ln((1 + bps) / 2) (1 + |EAR2| / sigma63 / 3) (IN1's signed size)"
+# batch 1: the catalogue form and its variants (a)-(d), planned before any result
+_reg21("", _D21 + _CB + _CS + "; DEC(x, 40) summed over owners (catalogue (b))")
+_reg21("buy", _D21 + _CB + "; DEC(x, 40) (catalogue (a), buys only)", legs="buy")
+_reg21("buy_k2", _D21 + _CB + "; only K - a in [2, 3], DEC(x, 40) (catalogue (c))", legs="buy",
+       win=(2, 3))  # fmt: skip
+_reg21("conf", _D21 + "; confirming buys (R > 0) x = ln(1 + bps) (1 + |EAR2| / sigma63 / 3), "
+       "DEC(x, 40) (catalogue (d), the comparison)", legs="buy", subset="conf")  # fmt: skip
+_reg21("sell", _D21 + _CS + "; DEC(x, 40) (the sale leg alone)", legs="sell")
+_reg21("buy_ea1", "As __buy with EA1's release table (Benzinga / 8-K 2.02 known session) and "
+       "its consensus surprise sz in place of the SEC events and S", legs="buy",
+       rel="ea1")  # fmt: skip
+# batch 2: IN1's size sign (purchases above 1 bp of market cap for, smaller against; IN10's
+# lesson), planned with batch 1
+_reg21("ctr", _D21 + _CTR + "; DEC(x, 40)", legs="buy", form="ctr")
+_reg21("ctr_z", _D21 + _CTR + "; DEC(x, 40), z-scored", legs="buy", form="ctr", transform="z")
+_reg21("ctr_h10", _D21 + _CTR + "; DEC(x, 10) (short hold)", legs="buy", form="ctr", H=10)
+_reg21("ctr_all", _D21 + "; every in-window buy (any R), x = ln((1 + bps) / 2) (1 + |EAR2| / "
+       "sigma63 / 3), DEC(x, 40) (does the contra condition add to the size sign?)", legs="buy",
+       form="ctr", subset="all")  # fmt: skip
+_reg21("ctr_conf", _D21 + "; confirming buys (R > 0), x = ln((1 + bps) / 2) (1 + |EAR2| / "
+       "sigma63 / 3), DEC(x, 40)", legs="buy", form="ctr", subset="conf")  # fmt: skip
+_reg21("ctr_both", _D21 + _CTR + _CS + "; DEC(x, 40)", form="ctr")
+# batch 3: controls
+_reg21("out", "Control: the same contra buys outside the post-release window (no release in "
+       "K-15 .. K), R = sign(Z(K-14, K-1)) where |Z| >= 1 (abnormal move over the 14 sessions "
+       "before K), x = ln(1 + bps) (1 + |Z| / 3), DEC(x, 40)", legs="buy", out=True)  # fmt: skip
+_reg21("out_ctr", "Control: as __out with IN1's signed size, x = ln((1 + bps) / 2) (1 + |Z| / 3), "
+       "DEC(x, 40)", legs="buy", out=True, form="ctr")  # fmt: skip
+_reg21("ctrl_ear_ins", "Control: the reaction's reversal on the same name-days, x = -EAR2 / "
+       "sigma63 at every in-window buy (any R), DEC(x, 40)", legs="buy", subset="all",
+       form="ear")  # fmt: skip
+for _h in (40, 10):
+    alpha(_N21 + ("__ctrl_ear" if _h == 40 else f"__ctrl_ear_h{_h}"), FAMILY, D21,
+          f"Control: the earnings reaction alone, -EAR2 / sigma63[a] from a+2 on every SEC "
+          f"release event, decayed over {_h} sessions (XS18's painting)", horizon=H21,
+          transform="z", gated=True)(lambda p, c, _h=_h: _ctrl_ear21(c, _h))  # fmt: skip
+# batch 4 (after the event study, `evstudy.py`; batches 1-3 were planned before it): in the
+# window the size sign carries purchases, contra and confirming alike (>= 1 bp minus smaller:
+# +43 / +71 bp over 10 / 20 sessions after a negative reaction); large purchases after a mild
+# miss carry most of it, those after a large negative reaction do not, so the catalogue's
+# 1 + |EAR2| / sigma63 / 3 weight leans the wrong way; the spread builds over 20-40 sessions
+_reg21("ctr1", _D21 + "; contra buys (R < 0) x = ln((1 + bps) / 2) (signed size alone, no "
+       "reaction weight), DEC(x, 40)", legs="buy", form="ctr1")  # fmt: skip
+_reg21("ctr1_z", _D21 + "; as __ctr1, z-scored", legs="buy", form="ctr1", transform="z")
+_reg21("ctr1_h20", _D21 + "; as __ctr1, DEC(x, 20) (short hold)", legs="buy", form="ctr1", H=20)
+_reg21("ctr1_mild", _D21 + "; as __ctr1, only reactions |EAR2| / sigma63 < 2", legs="buy",
+       form="ctr1", emax=2.0)  # fmt: skip
+_reg21("ctr1_allin", _D21 + "; every in-window buy (any R), x = ln((1 + bps) / 2), DEC(x, 40) "
+       "(the size sign in the window, no contra condition)", legs="buy", form="ctr1",
+       subset="all")  # fmt: skip
+_reg21("ctr1_d8", _D21 + "; as __ctr1, only K - a in [8, 15] (late in the window)", legs="buy",
+       form="ctr1", win=(8, 15))  # fmt: skip
+_reg21("ctr1_ea1", "As __ctr1 with EA1's release table and consensus surprise sz in place of "
+       "the SEC events and S", legs="buy", form="ctr1", rel="ea1")  # fmt: skip
+# batch 5 (after batches 1-4: the size sign carries it, the reaction weight adds nothing (__ctr
+# 0.71 = __ctr1 0.71), and every in-window buy does as well as the contra ones; the controls'
+# P&L leaves 0.4 at h0): the same size sign on every purchase outside the window, the short
+# hold z-scored, and the main's size halves
+_reg21("out_ctr1_all", "Control: every buy outside the post-release window (no release in "
+       "K-15 .. K), x = ln((1 + bps) / 2) (signed size alone), DEC(x, 40)", legs="buy",
+       out=True, thr=0.0, form="ctr1", subset="all")  # fmt: skip
+_reg21("ctr1_z_h20", _D21 + "; as __ctr1, DEC(x, 20) (short hold), z-scored", legs="buy",
+       form="ctr1", H=20, transform="z")  # fmt: skip
+_reg21("ctr1_allin_z", _D21 + "; as __ctr1_allin (every in-window buy), z-scored", legs="buy",
+       form="ctr1", subset="all", transform="z")  # fmt: skip
+for _sm in (True, False):
+    alpha(
+        _N21 + ("__ctr1_z_small" if _sm else "__ctr1_z_large"),
+        FAMILY,
+        D21,
+        _D21 + "; as __ctr1_z, traded in the " + ("less" if _sm else "more") + " liquid half "
+        "of the universe only (63-session dollar volume through t-1)",
+        horizon=H21,
+        transform="z",
+        gated=True,
+    )(lambda p, c, _sm=_sm: ops.gate(_xs21(p, c, legs="buy", form="ctr1"), _half21(c, _sm)))
+
+
+def _half21(c: Ctx, small: bool) -> np.ndarray:
+    from veyra.research.alphas.r2 import insider_trades as IT
+
+    return IT._half(c, small)
