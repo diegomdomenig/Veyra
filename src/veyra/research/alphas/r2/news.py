@@ -551,3 +551,315 @@ def nw1_d3_av(p, c):
     x = _dsum(c, 3, "allquiet")
     a = ops.delay(ops.ts_mean(_av(c), 3, 3), 1)
     return np.where(a >= 1.25, x, np.nan).astype(np.float32)
+
+
+# =========================================================================== NW2
+# NW2 ``news_day_continuation``: investors under-react to firm news, so the move on a day with
+# a hard corporate article continues for several days. Report:
+# docs/alpha_research/reports/news/NW2.md. Data and windows as NW1 (above).
+# Flags (catalogue N4, R-window of session k, used from row k+1):
+# - HARDF[k]: a FOC (one ticker) non-LIST article with a CORP channel; HARD[k]: any non-LIST
+#   CORP article; NEWS[k]: any non-LIST article.
+# - ERNX[k]: a NARROW (1-2 tickers) earnings-channel article in the R-window of k or k-1.
+# Event construction (N6): x placed at row s = k+1; DECAY(x, s, H) = x (1 - (t-s)/H) on rows
+# s .. s+H-1; a newer event of the same name replaces the older one. Names with no live event
+# get 0 (gated); a session with fewer than 30 live universe names is NaN for every name.
+# 15:30 versions: the event is a FOC CORP article known by 15:30 of t (K-window) and the move
+# is the close(t-1) -> 15:30 move of t (z1530); entered at the close of t itself.
+
+D2 = "NW2"
+H2 = "weeks"
+MIN_LIVE = 30
+
+
+def _rfc(c: Ctx) -> np.ndarray:
+    """FOC (one ticker) non-LIST CORP articles in the R-window of k, at row k (event rows)."""
+    import polars as pl
+
+    return _count(c, "r2nw_rfc", "rr", (pl.col("n") == 1) & ~pl.col("lst") & pl.col("corp"))
+
+
+def _kfc(c: Ctx) -> np.ndarray:
+    """FOC non-LIST CORP articles known by 15:30 of row t (K-window)."""
+    import polars as pl
+
+    return _count(c, "r2nw_kfc", "kr", (pl.col("n") == 1) & ~pl.col("lst") & pl.col("corp"))
+
+
+def _kern(c: Ctx) -> np.ndarray:
+    """NARROW earnings-channel articles known by 15:30 of row t (K-window)."""
+    import polars as pl
+
+    return _count(c, "r2nw_kern", "kr", (pl.col("n") <= 2) & pl.col("ern"))
+
+
+def _ernx(c: Ctx) -> np.ndarray:
+    """ERNX[k] at row k (event rows): a NARROW earnings article in the R-window of k or k-1."""
+    e = _rern(c) >= 1
+    return e | _d1(e)
+
+
+def _ernx_k(c: Ctx) -> np.ndarray:
+    """Earnings flag for a K-window event at row t: a NARROW earnings article known by 15:30
+    of t, or in the R-window of t-1."""
+    return (_kern(c) >= 1) | _d1(_rern(c) >= 1)
+
+
+def _zpart(c: Ctx, part: str) -> np.ndarray:
+    """g[k] (``part`` "on": overnight) or zi[k] ("id": open -> close), industry-adjusted
+    over its own 63-session std (through k-1), clipped at +-6; event rows."""
+
+    def f():
+        p = c.p
+        r = np.where(p.suspect, np.nan, p.r_on if part == "on" else p.r_id)
+        a = _grp_demean(c, r, p.member)
+        s = ops.delay(ops.ts_std(a, 63, 40), 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip(a / s, -6, 6).astype(np.float32)
+
+    return c.get(f"r2nw_z{part}", f)
+
+
+def _events(x: np.ndarray, ev: np.ndarray, H: int, start: int = 1, shape: str = "decay",
+            skip: int = 0) -> np.ndarray:  # fmt: skip
+    """Event score: ``x`` at the event rows ``ev`` (row k), placed from row k+``start``+``skip``
+    for H rows; ``shape`` "decay" weights it 1 - a/H at age a (counted from k+``start``, so
+    ``skip`` drops the first rows of the same decay), "hold" weights 1. A newer event of a
+    name replaces the older one. NaN where no event is live."""
+    ev = ev & np.isfinite(x)
+    rows = np.arange(x.shape[0], dtype=np.float32)[:, None]
+    last = ops.ffill(np.where(ev, rows, np.float32(np.nan)))
+    val = ops.ffill(np.where(ev, x, np.float32(np.nan)))
+    if start:
+        last, val = ops.delay(last, start), ops.delay(val, start)
+    age = rows - last - start
+    live = (age >= skip) & (age < H)
+    w = np.float32(1.0) - age / np.float32(H) if shape == "decay" else np.float32(1.0)
+    with np.errstate(invalid="ignore"):
+        return np.where(live, val * w, np.float32(np.nan)).astype(np.float32)
+
+
+def _min_live(c: Ctx, s: np.ndarray, n: int = MIN_LIVE) -> np.ndarray:
+    """NaN for every name on sessions with fewer than ``n`` live universe names."""
+    k = (np.isfinite(s) & c.univ).sum(axis=1)
+    return np.where((k >= n)[:, None], s, np.float32(np.nan)).astype(np.float32)
+
+
+def _nw2(c: Ctx, *, ev: str = "hardf", ern: bool = False, zmin: float = 0.5, H: int = 5,
+         x: str = "z", shape: str = "decay", skip: int = 0, small: bool | None = None,
+         zmax: float | None = None) -> np.ndarray:  # fmt: skip
+    """NW2 on R-window events of session k, scored from row k+1. ``ev``: "hardf" (HARDF,
+    catalogue), "news" (NEWS), "hardnf" (HARD but not HARDF), "nonews" (NONEWS: contrast),
+    "all" (every name: the same-score control). ``ern``: earnings days allowed. ``zmin``:
+    |z[k]| floor; ``zmax``: |z[k]| cap. ``x``: "z", "sign", "on" (g[k]), "id" (zi[k]).
+    ``small``: True small half, False large half (at row k+1)."""
+    z = _z(c)
+    if ev == "hardf":
+        m = _rfc(c) >= 1
+    elif ev == "news":
+        m = _rx(c) >= 1
+    elif ev == "hardnf":
+        m = (_rc(c) >= 1) & (_rfc(c) == 0)
+    elif ev == "nonews":
+        m = _nonews_r(c)
+    else:
+        m = np.ones(z.shape, dtype=bool)
+    if not ern and ev != "all":
+        m = m & ~_ernx(c)
+    m = m & (np.abs(z) >= zmin)
+    if zmax is not None:
+        m &= np.abs(z) < zmax
+    if small is not None:
+        sm = np.zeros(z.shape, dtype=bool)
+        sm[:-1] = _small(c)[1:]  # size half at the close of k (row k+1's rule), event rows
+        m &= sm if small else ~sm
+    if x == "z":
+        v = z
+    elif x == "sign":
+        v = np.sign(z).astype(np.float32)
+    else:
+        v = _zpart(c, x)
+    return _min_live(c, _events(v, m, H, 1, shape, skip))
+
+
+def _reg2(suffix: str, desc: str, *, transform: str = "z", **kw):
+    name = "r2_nw2_news_day_continuation" + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _nw2(c, **kw)
+
+    alpha(name, FAMILY, D2, desc, horizon=H2, transform=transform, gated=True)(f)
+
+
+_reg2("", "z[k] (industry-adjusted move over sigma63) of a session k with a focused hard "
+      "corporate article (HARDF: one-ticker non-LIST CORP article in its close-to-close "
+      "window), no NARROW earnings article on k or k-1, |z| >= 0.5; decayed linearly over "
+      "rows k+1 .. k+5 (catalogue variant a)")  # fmt: skip
+_reg2("news", "As main on any NEWS day (a non-LIST article), not earnings (variant b)",
+      ev="news")  # fmt: skip
+_reg2("hardnf", "As main on HARD days without a focused CORP article (variant c)",
+      ev="hardnf")  # fmt: skip
+_reg2("ern", "As main with earnings days included (variant d)", ern=True)
+_reg2("h3", "As main, H = 3 (variant e)", H=3)
+_reg2("h10", "As main, H = 10 (variant e)", H=10)
+_reg2("h21", "As main, H = 21", H=21)
+_reg2("ctrl_all", "Control: the same score on every name (z[k], |z| >= 0.5, decayed over "
+      "k+1 .. k+5), news or not", ev="all")  # fmt: skip
+_reg2("ctrl_nonews", "Contrast: the same score on NONEWS days (no article of any kind)",
+      ev="nonews")  # fmt: skip
+_reg2("sign", "As main with x = sign(z[k]) (direction of the news day only)", x="sign")
+_reg2("on", "As main with x = g[k], the industry-adjusted overnight move of k over its own "
+      "sigma63", x="on")  # fmt: skip
+_reg2("id", "As main with x = zi[k], the industry-adjusted open -> close move of k over its "
+      "own sigma63", x="id")  # fmt: skip
+_reg2("small", "As main, small half only (market-cap rank > 1,000)", small=True)
+_reg2("large", "As main, large half only (market-cap rank <= 1,000)", small=False)
+
+
+def _nw2_1530(c: Ctx, *, ev: str = "hardf", ern: bool = False, zmin: float = 0.5,
+              H: int = 5, x: str = "z") -> np.ndarray:  # fmt: skip
+    """[1530] event at row t: ``ev`` "hardf" a FOC CORP article known by 15:30 of t (K-window)
+    and no earnings article (K-window of t or R-window of t-1), "news" (a non-LIST article
+    known by 15:30 of t, not earnings), "hard" (a non-LIST CORP article known by 15:30 of t,
+    not earnings), "nonews" (no article of any kind known by 15:30 of t: the contrast) or
+    "all" (every name); |z1530[t]| >= zmin. Row t
+    scores z1530[t]; rows t+1 .. t+H-1 score the full-day z[t] decayed as DECAY(., t, H).
+    ``x`` "id": the open -> 15:30 move of t (row t) and open -> close zi[t] (later rows)
+    instead, each over its own sigma63."""
+    z15 = _z1530(c)
+    m = np.abs(z15) >= zmin
+    if ev == "hardf":
+        m &= _kfc(c) >= 1
+    elif ev == "news":
+        m &= _kx(c) >= 1
+    elif ev == "hard":
+        m &= _kc(c) >= 1
+    elif ev == "nonews":
+        m &= _quiet_k(c, lists=True)
+    if ev not in ("all", "nonews") and not ern:
+        m &= ~_ernx_k(c)
+    x15, xl = (z15, _z(c)) if x == "z" else (_zid1530(c), _zpart(c, "id"))
+    today = np.where(m & np.isfinite(x15), x15, np.float32(np.nan))
+    # rows t+a (a = 1 .. H-1) continue the same decay, 1 - a/H, counted from the event row
+    later = _events(xl, m, H - 1, start=1, shape="decay") * ((H - 1) / np.float32(H))
+    s = np.where(np.isfinite(today), today, later).astype(np.float32)
+    return _min_live(c, s)
+
+
+@alpha("r2_nw2_news_day_continuation__1530", FAMILY, D2,
+       "[1530] a focused hard corporate article known by 15:30 of t (not earnings) and "
+       "|z1530[t]| >= 0.5: z1530[t] at row t, then the full-day z[t] decayed over t+1 .. t+4 "
+       "(H = 5 counted from t)", horizon=H2, transform="z", gated=True)  # fmt: skip
+def nw2_1530(p, c):
+    return _nw2_1530(c)
+
+
+@alpha("r2_nw2_news_day_continuation__ctrl_1530_all", FAMILY, D2,
+       "Control for __1530: the same score on every name with |z1530[t]| >= 0.5",
+       horizon=H2, transform="z", gated=True)  # fmt: skip
+def nw2_ctrl_1530_all(p, c):
+    return _nw2_1530(c, ev="all")
+
+
+# ---- NW2 round 2: the tails (the event study put the news-day drift in |z| >= 2-3)
+
+_reg2("z2_h10", "As main with |z[k]| >= 2, decayed over 10 sessions", zmin=2.0, H=10)
+_reg2("z3_h21", "As main with |z[k]| >= 3, decayed over 21 sessions", zmin=3.0, H=21)
+_reg2("news_z2_h10", "Any NEWS day (not earnings), |z[k]| >= 2, decayed over 10 sessions",
+      ev="news", zmin=2.0, H=10)  # fmt: skip
+_reg2("ctrl_all_z2_h10", "Control for __z2_h10: every name with |z[k]| >= 2, decayed over 10 "
+      "sessions", ev="all", zmin=2.0, H=10)  # fmt: skip
+
+
+@alpha("r2_nw2_news_day_continuation__1530_z2_h10", FAMILY, D2,
+       "[1530] as __1530 with |z1530[t]| >= 2 and H = 10", horizon=H2, transform="z",
+       gated=True)  # fmt: skip
+def nw2_1530_z2_h10(p, c):
+    return _nw2_1530(c, zmin=2.0, H=10)
+
+
+@alpha("r2_nw2_news_day_continuation__ctrl_1530_all_z2_h10", FAMILY, D2,
+       "Control for __1530_z2_h10: every name with |z1530[t]| >= 2", horizon=H2,
+       transform="z", gated=True)  # fmt: skip
+def nw2_ctrl_1530_all_z2_h10(p, c):
+    return _nw2_1530(c, ev="all", zmin=2.0, H=10)
+
+
+# ---- NW2 round 3: 15:30 entry with short holds; the slow drift of the intraday reaction
+
+
+def _zid1530(c: Ctx) -> np.ndarray:
+    """Industry-adjusted open -> 15:30 move of t over the 63-session std of the open -> close
+    move (through t-1), clipped at +-6; usable at row t."""
+
+    def f():
+        p = c.p
+        a = _grp_demean(c, c.r_id_1530, p.member)
+        r = np.where(p.suspect, np.nan, p.r_id)
+        s = ops.delay(ops.ts_std(_grp_demean(c, r, p.member), 63, 40), 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip(a / s, -6, 6).astype(np.float32)
+
+    return c.get("r2nw_zid1530", f)
+
+
+def _reg2k(suffix: str, desc: str, **kw):
+    name = f"r2_nw2_news_day_continuation__{suffix}"
+
+    def f(p, c):
+        return _nw2_1530(c, **kw)
+
+    alpha(name, FAMILY, D2, desc, horizon=H2, transform="z", gated=True)(f)
+
+
+_reg2k("1530_h2", "[1530] as __1530 held two sessions: z1530[t] at row t, z[t]/2 at t+1",
+       H=2)  # fmt: skip
+_reg2k("1530_z1", "[1530] as __1530 with |z1530[t]| >= 1", zmin=1.0)
+_reg2k("1530_z2_h5", "[1530] as __1530 with |z1530[t]| >= 2 (H = 5)", zmin=2.0)
+_reg2k("1530_z2_h3", "[1530] as __1530 with |z1530[t]| >= 2 and H = 3", zmin=2.0, H=3)
+_reg2k("1530_news_z2_h5", "[1530] any non-LIST article known by 15:30 of t (not earnings), "
+       "|z1530[t]| >= 2, H = 5", ev="news", zmin=2.0)  # fmt: skip
+_reg2k("ctrl_1530_all_z2_h5", "Control for __1530_z2_h5: every name with |z1530[t]| >= 2, "
+       "H = 5", ev="all", zmin=2.0)  # fmt: skip
+_reg2k("1530_id", "[1530] as __1530 scoring the intraday part: the open -> 15:30 move of t "
+       "(row t), then the open -> close move zi[t] (later rows), each over its own sigma63",
+       x="id")  # fmt: skip
+_reg2("id_hold63", "zi[k] (open -> close part of the news-day move) on HARDF, non-earnings "
+      "days with |z[k]| >= 0.5, held flat over k+1 .. k+63 (the slow drift)", x="id", H=63,
+      shape="hold")  # fmt: skip
+_reg2("sign_hold63", "sign(z[k]) on HARDF, non-earnings days with |z[k]| >= 0.5, held flat "
+      "over k+1 .. k+63", x="sign", H=63, shape="hold")  # fmt: skip
+_reg2("ctrl_all_id_hold63", "Control for __id_hold63: zi[k] on every name with |z[k]| >= 0.5, "
+      "held 63 sessions (the newest such day replaces older ones)", ev="all", x="id", H=63,
+      shape="hold")  # fmt: skip
+
+
+# ---- NW2 round 4: around the 15:30 big-move news score
+
+
+def _kc(c: Ctx) -> np.ndarray:
+    """Non-LIST CORP articles known by 15:30 of row t (K-window)."""
+    import polars as pl
+
+    return _count(c, "r2nw_kc", "kr", ~pl.col("lst") & pl.col("corp"))
+
+
+_reg2k("1530_news_z1_h5", "[1530] any non-LIST article known by 15:30 of t (not earnings), "
+       "|z1530[t]| >= 1, H = 5", ev="news", zmin=1.0)  # fmt: skip
+_reg2k("1530_news_z15_h5", "[1530] as __1530_news_z2_h5 with |z1530[t]| >= 1.5", ev="news",
+       zmin=1.5)  # fmt: skip
+_reg2k("1530_news_z3_h5", "[1530] as __1530_news_z2_h5 with |z1530[t]| >= 3", ev="news",
+       zmin=3.0)  # fmt: skip
+_reg2k("1530_news_z2_h3", "[1530] as __1530_news_z2_h5 with H = 3", ev="news", zmin=2.0, H=3)
+_reg2k("1530_news_z2_h10", "[1530] as __1530_news_z2_h5 with H = 10", ev="news", zmin=2.0,
+       H=10)  # fmt: skip
+_reg2k("1530_news_z2_h5_ern", "[1530] as __1530_news_z2_h5 with earnings days included",
+       ev="news", zmin=2.0, ern=True)  # fmt: skip
+_reg2k("1530_nonews_z2_h5", "Contrast: as __1530_news_z2_h5 on names with no article of any "
+       "kind known by 15:30 of t", ev="nonews", zmin=2.0)  # fmt: skip
+_reg2k("1530_hard_z2_h5", "[1530] a non-LIST CORP article known by 15:30 of t (not earnings, "
+       "any number of tickers up to 5), |z1530[t]| >= 2, H = 5", ev="hard", zmin=2.0)  # fmt: skip
+_reg2k("1530_news_id", "[1530] as __1530_id on any non-LIST article known by 15:30 of t (not "
+       "earnings)", ev="news", x="id")  # fmt: skip
+_reg2k("ctrl_1530_all_id", "Control for __1530_id: the same intraday-part score on every name "
+       "with |z1530[t]| >= 0.5", ev="all", x="id")  # fmt: skip
