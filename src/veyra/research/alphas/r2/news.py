@@ -1,0 +1,553 @@
+"""Round-2 alphas from the news catalogue (docs/alpha_research/ideas/news.md).
+
+Benzinga news is licensed for individual use: nothing here reads or keeps headline or article
+text. Only article ids, timestamps, ticker links and channel labels are used (counts).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from veyra.research import ops
+from veyra.research.alphas.base import Ctx, alpha
+
+FAMILY = "NW"
+
+
+# =========================================================================== NW1
+# NW1 ``nonews_reversal``: a move on a day with no article is mostly liquidity or noise
+# trading and reverts; news days carry information and revert less. Report:
+# docs/alpha_research/reports/news/NW1.md.
+#
+# Data: Benzinga article x ticker links (``clean/benzinga/news_tickers.parquet``) joined to the
+# article's channels (``news.parquet``: ``id``, ``channels``, ``id_lag_days`` only). An article
+# about one share class counts for every line of the same CIK. Articles with ``id_lag_days``
+# > 7 are dropped. LIST (N1): 6+ tickers or a WRAP channel.
+# Two alignments (catalogue N2), both on the New York publication time:
+# - K-window of row t: published from the 15:30 cut-off of t-1 up to the cut-off of t (12:30 on
+#   early closes); never earlier than Benzinga's own ``known`` session. Known at 15:30 of t.
+# - R-window of session k: published in (close of k-1, close of k] (16:00, 13:00 on early
+#   closes), matching the close-to-close return of k. These are "event rows": an R-window
+#   array at row k contains articles published after the 15:30 cut-off of k, so it is used
+#   from row k+1 only (every score below delays it).
+# Returns (N5): ar = ret (``ret_suspect`` bars dropped) minus the equal-weighted mean of the
+# members of the same 2-digit SIC (8+ names, else all members); sigma = std of ar over the 63
+# sessions before; z = ar / sigma clipped at +-6 (event rows). The 15:30 move of t uses
+# ``r_1530`` the same way, with sigma through t-1.
+
+D1 = "NW1"
+H1 = "days"
+_WRAP = ("markets", "movers", "pre-market outlook", "after-hours center")
+_CORP = (
+    "earnings", "guidance", "m&a", "m\\u0026a", "asset sales", "offerings", "financing",
+    "buybacks", "dividends", "stock split", "management", "contracts", "fda", "legal",
+)  # fmt: skip
+_ANA = (
+    "analyst ratings", "price target", "upgrades", "downgrades", "initiation", "reiteration",
+    "analyst color",
+)  # fmt: skip
+
+
+def _nw_links(c: Ctx):
+    """Article x panel column links, one row per (article, column), with the share-class
+    spread applied: polars frame ``kr`` (K-window row), ``rr`` (R-window row), ``col``, ``n``
+    (tickers on the article), ``lst`` (LIST), ``corp`` (a CORP channel), ``ana`` (an analyst
+    channel), ``ern`` (the earnings channel). Only articles published before the day after
+    the panel's last session."""
+    import datetime as dt
+
+    import polars as pl
+
+    from veyra import config
+    from veyra.qa.nyse_calendar import early_closes
+
+    key = "nw_links"
+    if key in c._cache:
+        return c._cache[key]
+    p = c.p
+    dts = p.dates.astype("datetime64[D]")
+    d0, d1 = dts[0].item(), dts[-1].item()
+    root = config.DATA_DIR / "clean" / "benzinga"
+    hi = dt.datetime.combine(d1 + dt.timedelta(days=1), dt.time(), tzinfo=dt.UTC)
+    lo = dt.datetime.combine(d0, dt.time(), tzinfo=dt.UTC)
+    nt = (
+        pl.scan_parquet(root / "news_tickers.parquet")
+        .filter(pl.col("security_id").is_not_null() & (pl.col("published") < hi)
+                & (pl.col("published") >= lo))
+        .select("id", "security_id", "published", "known", "n_tickers")
+        .unique(["id", "security_id"])
+        .collect()
+    )  # fmt: skip
+    ch = (
+        pl.scan_parquet(root / "news.parquet")
+        .filter((pl.col("published") < hi) & (pl.col("published") >= lo))
+        .select(
+            "id", "id_lag_days",
+            pl.col("channels").list.eval(pl.element().is_in(list(_WRAP))).list.any().alias("wrap"),
+            pl.col("channels").list.eval(pl.element().is_in(list(_CORP))).list.any().alias("corp"),
+            pl.col("channels").list.eval(pl.element().is_in(list(_ANA))).list.any().alias("ana"),
+            pl.col("channels").list.contains("earnings").alias("ern"),
+        )
+        .collect()
+    )  # fmt: skip
+    nt = nt.join(ch, on="id", how="inner").filter(pl.col("id_lag_days").fill_null(0) <= 7)
+    # New York wall time of publication
+    ny = nt["published"].dt.convert_time_zone("America/New_York")
+    pdate = ny.dt.date().to_numpy().astype("datetime64[D]")
+    mins = (ny.dt.hour().cast(pl.Int32) * 60 + ny.dt.minute().cast(pl.Int32)).to_numpy()
+    early = early_closes(d0.year - 1, d1.year + 1)
+    is_early = np.isin(pdate, np.array(sorted(early), dtype="datetime64[D]"))
+    cut = np.where(is_early, 12 * 60 + 30, 15 * 60 + 30)
+    close = np.where(is_early, 13 * 60, 16 * 60)
+    one = np.timedelta64(1, "D")
+    # K-window: published at or after the cut-off -> the next session
+    kkey = np.where(mins >= cut, pdate + one, pdate)
+    kr = np.searchsorted(dts, kkey, side="left")
+    kr_bz = np.searchsorted(dts, nt["known"].to_numpy().astype("datetime64[D]"), side="left")
+    kr = np.maximum(kr, kr_bz)
+    # R-window: published after the close -> the next session
+    rkey = np.where(mins > close, pdate + one, pdate)
+    rr = np.searchsorted(dts, rkey, side="left")
+    pos = {s: i for i, s in enumerate(p.ids)}
+    col = np.array([pos.get(s, -1) for s in nt["security_id"].to_list()], dtype=np.int64)
+    n = nt["n_tickers"].cast(pl.Int64).to_numpy()
+    df = pl.DataFrame({
+        "id": nt["id"], "kr": kr.astype(np.int64), "rr": rr.astype(np.int64), "col": col,
+        "n": n, "lst": (n >= 6) | nt["wrap"].to_numpy(), "corp": nt["corp"].to_numpy(),
+        "ana": nt["ana"].to_numpy(), "ern": nt["ern"].to_numpy(),
+    }).filter(pl.col("col") >= 0)  # fmt: skip
+    # share classes: an article on one line counts for every line of the same CIK
+    ciks = [x if x else f"_none_{i}" for i, x in enumerate(p.cik)]
+    code: dict[str, int] = {}
+    cc = np.array([code.setdefault(x, len(code)) for x in ciks], dtype=np.int64)
+    m = pl.DataFrame({"col": np.arange(p.N, dtype=np.int64), "cc": cc})
+    df = (
+        df.join(m, on="col").drop("col")
+        .join(m.rename({"col": "col2"}), on="cc")
+        .rename({"col2": "col"}).drop("cc")
+        .unique(["id", "col"])
+    )  # fmt: skip
+    c._cache[key] = df
+    return df
+
+
+def _count(c: Ctx, key: str, window: str, expr) -> np.ndarray:
+    """(T, N) number of articles matching ``expr`` placed at their ``window`` row ("kr" or
+    "rr"), as a ``ctx.get`` array under ``key`` (so a leak test can seed it)."""
+
+    def f():
+        L = _nw_links(c).filter(expr)
+        r, k = L[window].to_numpy(), L["col"].to_numpy()
+        ok = (r >= 0) & (r < c.p.T)
+        out = np.zeros(c.p.ret.shape, dtype=np.float32)
+        np.add.at(out, (r[ok], k[ok]), np.float32(1.0))
+        return out
+
+    return c.get(key, f)
+
+
+def _kx(c: Ctx) -> np.ndarray:
+    """Non-LIST articles known by 15:30 of row t (K-window)."""
+    import polars as pl
+
+    return _count(c, "r2nw_kx", "kr", ~pl.col("lst"))
+
+
+def _kl(c: Ctx) -> np.ndarray:
+    """LIST articles known by 15:30 of row t (K-window)."""
+    import polars as pl
+
+    return _count(c, "r2nw_kl", "kr", pl.col("lst"))
+
+
+def _rx(c: Ctx) -> np.ndarray:
+    """Non-LIST articles in the R-window of session k, at row k (event rows: delay to use)."""
+    import polars as pl
+
+    return _count(c, "r2nw_rx", "rr", ~pl.col("lst"))
+
+
+def _rl(c: Ctx) -> np.ndarray:
+    """LIST articles in the R-window of k, at row k (event rows)."""
+    import polars as pl
+
+    return _count(c, "r2nw_rl", "rr", pl.col("lst"))
+
+
+def _rc(c: Ctx) -> np.ndarray:
+    """Non-LIST CORP articles in the R-window of k, at row k (event rows)."""
+    import polars as pl
+
+    return _count(c, "r2nw_rc", "rr", ~pl.col("lst") & pl.col("corp"))
+
+
+def _r_ana_only(c: Ctx) -> np.ndarray:
+    """Non-LIST articles that are not analyst items, R-window of k at row k (event rows); a
+    news day with this at 0 is ANAONLY."""
+    import polars as pl
+
+    return _count(c, "r2nw_rxa", "rr", ~pl.col("lst") & ~pl.col("ana"))
+
+
+def _rern(c: Ctx) -> np.ndarray:
+    """NARROW (1-2 tickers) earnings-channel articles in the R-window of k, at row k."""
+    import polars as pl
+
+    return _count(c, "r2nw_rern", "rr", (pl.col("n") <= 2) & pl.col("ern"))
+
+
+# ---- returns
+
+
+def _grp_demean(c: Ctx, r: np.ndarray, mask: np.ndarray, min_n: int = 8) -> np.ndarray:
+    """r minus the equal-weighted mean of the ``mask`` names of its 2-digit SIC that session
+    (groups of ``min_n``+; otherwise the mean of all ``mask`` names). float32 out."""
+    sic = c.sic
+    out = np.full(r.shape, np.nan, dtype=np.float32)
+    for t in range(r.shape[0]):
+        ok = mask[t] & np.isfinite(r[t])
+        if ok.sum() < 2:
+            continue
+        rt = r[t].astype(np.float64)
+        g = np.clip(sic[t].astype(np.int64), 0, None)
+        okg = ok & (sic[t] >= 0)
+        s = np.bincount(g[okg], weights=rt[okg], minlength=100)
+        n = np.bincount(g[okg], minlength=100)
+        allm = rt[ok].mean()
+        with np.errstate(invalid="ignore", divide="ignore"):
+            gm = np.where(n >= min_n, s / n, allm)
+        mu = np.where(sic[t] >= 0, gm[g], allm)
+        out[t] = (rt - mu).astype(np.float32)
+    return out
+
+
+def _ar(c: Ctx) -> np.ndarray:
+    """Industry-adjusted return of session k at row k (event rows)."""
+
+    def f():
+        p = c.p
+        r = np.where(p.suspect, np.nan, p.ret)
+        return _grp_demean(c, r, p.member)
+
+    return c.get("r2nw_ar", f)
+
+
+def _sig(c: Ctx) -> np.ndarray:
+    """sigma63 of row t: std of ``ar`` over t-63 .. t-1 (known at the open of t)."""
+    return c.get("r2nw_sig", lambda: ops.delay(ops.ts_std(_ar(c), 63, 40), 1))
+
+
+def _z(c: Ctx) -> np.ndarray:
+    """z[k] = ar[k] / sigma63[k], clipped at +-6, at row k (event rows: delay to use)."""
+
+    def f():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip(_ar(c) / _sig(c), -6, 6).astype(np.float32)
+
+    return c.get("r2nw_z", f)
+
+
+def _z1530(c: Ctx) -> np.ndarray:
+    """Industry-adjusted close(t-1) -> 15:30 move of t over sigma63 (through t-1), clipped at
+    +-6; usable at row t."""
+
+    def f():
+        p = c.p
+        r = c.r_1530
+        a = _grp_demean(c, r, p.member)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip(a / _sig(c), -6, 6).astype(np.float32)
+
+    return c.get("r2nw_z1530", f)
+
+
+def _av(c: Ctx) -> np.ndarray:
+    """dv[k] / mean dv over k-63 .. k-1, at row k (event rows)."""
+
+    def f():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return (c.p.dv / ops.delay(c.dv_mean(63), 1)).astype(np.float32)
+
+    return c.get("r2nw_av", f)
+
+
+def _small(c: Ctx) -> np.ndarray:
+    """Small half at row t: universe rank by market cap at the close of t-1 above 1,000."""
+
+    def f():
+        mc = ops.delay(c.fund("mcap"), 1)
+        u = c.univ
+        out = np.zeros(mc.shape, dtype=bool)
+        for t in range(mc.shape[0]):
+            ok = u[t] & np.isfinite(mc[t])
+            if ok.sum() < 10:
+                continue
+            idx = np.flatnonzero(ok)
+            order = idx[np.argsort(-mc[t, idx], kind="stable")]
+            out[t, order[min(1000, len(idx) // 2) :]] = True  # half of a small test panel
+        return out
+
+    return c.get("r2nw_small", f)
+
+
+# ---- masks (row t; every R-window quantity delayed one session)
+
+
+def _nonews_r(c: Ctx) -> np.ndarray:
+    """NONEWS of session k at row k (event rows): no non-LIST and no LIST article."""
+    return (_rx(c) == 0) & (_rl(c) == 0)
+
+
+def _quiet_k(c: Ctx, lists: bool = False) -> np.ndarray:
+    """No non-LIST article known by 15:30 of t (``lists``: no LIST article either)."""
+    q = _kx(c) == 0
+    return q & (_kl(c) == 0) if lists else q
+
+
+def _d1(x: np.ndarray, fill=False) -> np.ndarray:
+    """Event-row array delayed one session (bool arrays keep ``fill`` in row 0)."""
+    if x.dtype == bool:
+        out = np.full(x.shape, fill, dtype=bool)
+        out[1:] = x[:-1]
+        return out
+    return ops.delay(x, 1)
+
+
+def _nw1(c: Ctx, *, mask: str = "nonews", zmin: float = 0.0, small: bool = False,
+         av_min: float | None = None, quiet: int = 0) -> np.ndarray:  # fmt: skip
+    """-z[t-1] on names whose session t-1 passes ``mask`` and with no non-LIST article known
+    on t; NaN elsewhere (gated). ``mask``: "nonews" (NONEWS, catalogue), "news" (NEWS: the
+    contrast), "all" (every name, the plain-reversal control), "nohard" (no non-LIST CORP
+    article: soft and analyst items allowed), "anaonly" (NONEWS or every non-LIST article an
+    analyst item). ``zmin``: |z| floor. ``small``: small half only. ``av_min``: dollar volume
+    of t-1 over its 63-session mean at least this. ``quiet``: also no non-LIST article in the
+    R-windows of t-1-quiet .. t-2."""
+    z = _d1(_z(c))
+    if mask == "nonews":
+        m = _d1(_nonews_r(c))
+    elif mask == "news":
+        m = _d1(_rx(c) >= 1)
+    elif mask == "nohard":
+        m = _d1(_rc(c) == 0)
+    elif mask == "anaonly":
+        m = _d1(_nonews_r(c) | ((_rx(c) >= 1) & (_r_ana_only(c) == 0)))
+    else:
+        m = np.ones(z.shape, dtype=bool)
+    if mask != "all":
+        m &= _quiet_k(c)
+    if zmin > 0:
+        m &= np.abs(z) >= zmin
+    if small:
+        m &= _small(c)
+    if av_min is not None:
+        m &= _d1(_av(c)) >= av_min
+    if quiet:
+        rx = _rx(c)
+        busy = ops.ts_sum((rx >= 1).astype(np.float32), quiet, 1)
+        m &= ops.delay(busy, 2) == 0
+    return ops.gate(-z, m & np.isfinite(z))
+
+
+def _reg1(suffix: str, desc: str, *, transform: str = "z", gated: bool = True, **kw):
+    name = "r2_nw1_nonews_reversal" + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _nw1(c, **kw)
+
+    alpha(name, FAMILY, D1, desc, horizon=H1, transform=transform, gated=gated)(f)
+
+
+_reg1("", "Minus the industry-adjusted standardised move of t-1 (z, clipped +-6) where t-1 had "
+      "no article (NONEWS: no non-LIST and no LIST article in its close-to-close window) and "
+      "no non-LIST article is known by 15:30 of t; 0 elsewhere (catalogue variant a)")  # fmt: skip
+_reg1("z1", "Main, only |z| >= 1 (catalogue variant b)", zmin=1.0)
+_reg1("small", "Main, small half only (market-cap rank > 1,000 at the close of t-1)",
+      small=True)  # fmt: skip
+_reg1("small_z1", "Main, small half and |z| >= 1 (the catalogue's expected best)", small=True,
+      zmin=1.0)  # fmt: skip
+_reg1("av", "Main, only where dollar volume of t-1 is at least 1.5x its 63-session mean "
+      "(volume without news)", av_min=1.5)  # fmt: skip
+_reg1("quiet5", "Main, and no non-LIST article in the 5 sessions before t-1 either "
+      "(a longer silence, NWC3)", quiet=5)  # fmt: skip
+_reg1("nohard", "As main with 'news' meaning a non-LIST CORP (hard corporate event) article: "
+      "moves on soft, analyst or list-only days count as no-news", mask="nohard")  # fmt: skip
+_reg1("ctrl_all", "Control: minus z of t-1 for every name (plain 1-day industry-adjusted "
+      "reversal, same z)", mask="all")  # fmt: skip
+_reg1("ctrl_news", "Contrast: minus z of t-1 only where t-1 was a NEWS day (a non-LIST "
+      "article); the thesis says this reverts less", mask="news")  # fmt: skip
+
+
+@alpha("r2_nw1_nonews_reversal__spread", FAMILY, D1,
+       "Full spread (catalogue variant d): -z[t-1] x (1 - 2 NEWS[t-1]) for every name: "
+       "reversal on no-news days, continuation on news days", horizon=H1, transform="z")  # fmt: skip
+def nw1_spread(p, c):
+    z = _d1(_z(c))
+    news = _d1(_rx(c) >= 1)
+    return np.where(news, z, -z).astype(np.float32)
+
+
+@alpha("r2_nw1_nonews_reversal__d3", FAMILY, D1,
+       "Three-day (catalogue variant c): minus the sum of z over t-3 .. t-1 where all three "
+       "sessions were NONEWS and no non-LIST article is known by 15:30 of t", horizon=H1,
+       transform="z", gated=True)  # fmt: skip
+def nw1_d3(p, c):
+    z = _z(c)
+    nn = _nonews_r(c).astype(np.float32)
+    s = ops.delay(ops.ts_sum(z, 3, 3), 1)
+    m = (ops.delay(ops.ts_sum(nn, 3, 3), 1) == 3) & _quiet_k(c) & np.isfinite(s)
+    return ops.gate(-s, m)
+
+
+@alpha("r2_nw1_nonews_reversal__half", FAMILY, D1,
+       "Main standardised within size half (catalogue variant e): z-scored separately among "
+       "the live names of each half", horizon=H1, transform="z", gated=True)  # fmt: skip
+def nw1_half(p, c):
+    x = _nw1(c)
+    sm = _small(c)
+    out = np.full(x.shape, np.nan, dtype=np.float32)
+    for part in (sm, ~sm):
+        m = part & np.isfinite(x)
+        out = np.where(m, ops.cs_zscore(x, m & c.univ, clip=None), out)
+    return out
+
+
+def _nw1_1530(c: Ctx, two_day: bool = False, lists: bool = True) -> np.ndarray:
+    """Minus the 15:30 move of t (close t-1 -> 15:30 t, industry-adjusted, over sigma63)
+    where no article (``lists``: of any kind; else non-LIST) is known by 15:30 of t.
+    ``two_day``: minus (z1530[t] + z[t-1]), with t-1 also NONEWS."""
+    x = _z1530(c)
+    m = _quiet_k(c, lists=lists)
+    if two_day:
+        x = x + _d1(_z(c))
+        m &= _d1(_nonews_r(c))
+    return ops.gate(-x, m & np.isfinite(x))
+
+
+@alpha("r2_nw1_nonews_reversal__1530", FAMILY, D1,
+       "[1530] minus today's industry-adjusted close(t-1)->15:30 move over sigma63, where no "
+       "article at all is known by 15:30 of t (published since 15:30 of t-1)", horizon=H1,
+       transform="z", gated=True)  # fmt: skip
+def nw1_1530(p, c):
+    return _nw1_1530(c)
+
+
+@alpha("r2_nw1_nonews_reversal__1530_d2", FAMILY, D1,
+       "[1530] minus (z1530[t] + z[t-1]) where t-1 was NONEWS and no article is known by "
+       "15:30 of t", horizon=H1, transform="z", gated=True)  # fmt: skip
+def nw1_1530_d2(p, c):
+    return _nw1_1530(c, two_day=True)
+
+
+# ---- NW1 round 2: multi-day quiet moves, volume without news, controls
+
+
+def _dsum(c: Ctx, w: int, mode: str = "allquiet", with1530: bool = False) -> np.ndarray:
+    """Minus a w-session sum of z over t-w .. t-1 (``with1530``: plus today's z1530).
+    ``mode`` "allquiet": all w sessions NONEWS, no non-LIST article known on t (``with1530``:
+    no article at all); "part": only the NONEWS sessions' z (news days add 0), no non-LIST
+    article known on t; "all": every name and session (the plain w-day reversal control)."""
+    z = _z(c)
+    if mode == "part":
+        z = np.where(_nonews_r(c), z, np.float32(0.0)).astype(np.float32)
+    s = ops.delay(ops.ts_sum(z, w, w), 1)
+    if with1530:
+        s = s + _z1530(c)
+    if mode == "all":
+        return (-s).astype(np.float32)
+    m = _quiet_k(c, lists=with1530) & np.isfinite(s)
+    if mode == "allquiet":
+        nn = _nonews_r(c).astype(np.float32)
+        m &= ops.delay(ops.ts_sum(nn, w, w), 1) == w
+    return ops.gate(-s, m)
+
+
+def _regd(suffix: str, desc: str, w: int, mode: str = "allquiet", with1530: bool = False):
+    name = f"r2_nw1_nonews_reversal__{suffix}"
+
+    def f(p, c):
+        return _dsum(c, w, mode, with1530)
+
+    alpha(name, FAMILY, D1, desc, horizon=H1, transform="z", gated=mode != "all")(f)
+
+
+_regd("ctrl_d3", "Control: minus the sum of z over t-3 .. t-1 for every name (3-day "
+      "industry-adjusted reversal)", 3, "all")  # fmt: skip
+_regd("d5", "Minus the sum of z over t-5 .. t-1 where all five sessions were NONEWS and no "
+      "non-LIST article is known by 15:30 of t", 5)  # fmt: skip
+_regd("ctrl_d5", "Control: minus the sum of z over t-5 .. t-1 for every name", 5, "all")
+_regd("d5part", "Minus the sum over t-5 .. t-1 of z on NONEWS sessions only (news-day moves "
+      "left out of the sum); no non-LIST article known by 15:30 of t", 5, "part")  # fmt: skip
+_regd("d2", "Minus z[t-2] + z[t-1], both sessions NONEWS, no non-LIST article known on t", 2)
+_regd("1530_d4", "[1530] minus (z1530[t] + sum of z over t-3 .. t-1), t-3 .. t-1 NONEWS and "
+      "no article known by 15:30 of t", 3, with1530=True)  # fmt: skip
+
+
+@alpha("r2_nw1_nonews_reversal__av2", FAMILY, D1,
+       "Main, only where dollar volume of t-1 is at least 2x its 63-session mean",
+       horizon=H1, transform="z", gated=True)  # fmt: skip
+def nw1_av2(p, c):
+    return _nw1(c, av_min=2.0)
+
+
+@alpha("r2_nw1_nonews_reversal__ctrl_av", FAMILY, D1,
+       "Control for __av: minus z of t-1 where dollar volume of t-1 is at least 1.5x its "
+       "63-session mean, news or not", horizon=H1, transform="z", gated=True)  # fmt: skip
+def nw1_ctrl_av(p, c):
+    z = _d1(_z(c))
+    m = (_d1(_av(c)) >= 1.5) & np.isfinite(z)
+    return ops.gate(-z, m)
+
+
+@alpha("r2_nw1_nonews_reversal__avw", FAMILY, D1,
+       "Main weighted by volume without news: -z[t-1] x ln(dollar volume of t-1 over its "
+       "63-session mean), floored at 0, on NONEWS names", horizon=H1, transform="z",
+       gated=True)  # fmt: skip
+def nw1_avw(p, c):
+    x = _nw1(c)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        w = np.maximum(np.log(_d1(_av(c))), 0)
+    return (x * w).astype(np.float32)
+
+
+@alpha("r2_nw1_nonews_reversal__rank", FAMILY, D1,
+       "Main with the rank transform (the z transform puts most weight on the largest moves)",
+       horizon=H1, transform="rank", gated=True)  # fmt: skip
+def nw1_rank(p, c):
+    return _nw1(c)
+
+
+# ---- NW1 round 3: around the 15:30 + quiet-days score
+
+
+_regd("ctrl_1530_d4", "Control for __1530_d4: minus (z1530[t] + sum of z over t-3 .. t-1) for "
+      "every name, news or not", 3, "all", with1530=True)  # fmt: skip
+_regd("1530_d6", "[1530] minus (z1530[t] + sum of z over t-5 .. t-1), t-5 .. t-1 NONEWS and "
+      "no article known by 15:30 of t", 5, with1530=True)  # fmt: skip
+
+
+@alpha("r2_nw1_nonews_reversal__1530_d4_nl", FAMILY, D1,
+       "As __1530_d4, but LIST articles allowed on every day (only non-LIST articles count as "
+       "news)", horizon=H1, transform="z", gated=True)  # fmt: skip
+def nw1_1530_d4_nl(p, c):
+    z = _z(c)
+    s = ops.delay(ops.ts_sum(z, 3, 3), 1) + _z1530(c)
+    q = (_rx(c) == 0).astype(np.float32)
+    m = (ops.delay(ops.ts_sum(q, 3, 3), 1) == 3) & _quiet_k(c) & np.isfinite(s)
+    return ops.gate(-s, m)
+
+
+@alpha("r2_nw1_nonews_reversal__1530_d4_vol", FAMILY, D1,
+       "__1530_d4 sized by inverse volatility (scale='vol')", horizon=H1, transform="z",
+       scale="vol", gated=True)  # fmt: skip
+def nw1_1530_d4_vol(p, c):
+    return _dsum(c, 3, "allquiet", True)
+
+
+@alpha("r2_nw1_nonews_reversal__d3_av", FAMILY, D1,
+       "__d3 only where the mean dollar volume of t-3 .. t-1 over its 63-session mean is at "
+       "least 1.25 (volume without news over the quiet days)", horizon=H1, transform="z",
+       gated=True)  # fmt: skip
+def nw1_d3_av(p, c):
+    x = _dsum(c, 3, "allquiet")
+    a = ops.delay(ops.ts_mean(_av(c), 3, 3), 1)
+    return np.where(a >= 1.25, x, np.nan).astype(np.float32)
