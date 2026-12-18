@@ -492,3 +492,683 @@ def fl18_xs_hl42(p, c):
       "sessions, cut at 168")  # fmt: skip
 def fl18_xs_b_first(p, c):
     return _fl18_decay(p, c, 42, order="b_first", xs=True)
+
+
+# =========================================================================== FL28
+# FL28 ``rare_item_reaction_drift``: follow the reaction to an 8-K whose items are unusual for
+# the firm (real news, under-reacted); fade or ignore the reaction to routine items.
+# Report: docs/alpha_research/reports/filings_events/FL28.md.
+#
+# Data: the SEC filing index (``filings.parquet``, per CIK; original 8-Ks only, 8-K/A left
+# out), CIK -> security through ``veyra.sec.insider.with_security``, read only up to
+# min(panel end, 2023-12-31). The one table-built input is the ``ctx.get`` key ``r2fl28_bits``
+# (float64, (T, N)): per security and ``known`` row, the union of the item sets of its 8-Ks
+# known that session, as a bit mask (bit 0 any 8-K, bit 1 accepted after that day's 15:30
+# cut-off of the previous day, i.e. known the next session; items from bit 2, ``_FL28_ITEMS``).
+# Two 8-Ks of a firm known on the same session are one event; a firm's habit counts sessions
+# with the item (4% of filing sessions carry two or more 8-Ks).
+#
+# Construction (catalogue; e = a security-session with an 8-K, t0 = its row):
+# - EA: a 2.02 on rows t0-1 .. t0+1 (known by t0+1); events are non-EA, members on t0, with
+#   items other than 9.01, and a firm history: an 8-K on rows t0-756 .. t0-504.
+# - rate_k = (sessions with item k on rows t0-756 .. t0-1 + the universe's count of k per
+#   firm-year over the same rows) / 4, a year; s_k = -ln(rate_k / 252); s(e) = max over e's
+#   items (not 9.01).
+# - u(e): the share of the pool's s below s(e) (ties half); pool = events of primary lines on
+#   rows t0-231 .. t0-1 (231, not the catalogue's 252, keeps the look-back inside 1,008).
+# - z0 = clip(ar[t0] / sigma, -3, 3): ar = return minus the equal-weighted mean of members of
+#   its 2-digit SIC (3+ names, else all members), suspect bars dropped; sigma = std of ar over
+#   rows t0-63 .. t0-1. Known after the close of t0: used from t0+1.
+# - score(t) = sum over events with t0 in t-H .. t-1 of (u - 0.5) x z0 (box(e, 1, H+1)).
+#   Names with no live event 0; a session with no live event anywhere NaN for every name.
+# Look-back (decision 12): at most H (<= 21) + 231 (pool) + 756 (habit) = 1,008 sessions.
+
+_FL28 = "r2_fl28_rare_item_reaction_drift"
+_FL28_ITEMS = (
+    "1.01", "1.02", "1.03", "1.04", "2.01", "2.02", "2.03", "2.04", "2.05", "2.06", "3.01",
+    "3.02", "3.03", "4.01", "4.02", "5.01", "5.02", "5.03", "5.04", "5.05", "5.06", "5.07",
+    "5.08", "6.01", "6.02", "6.03", "6.04", "6.05", "7.01", "8.01", "9.01",
+)  # fmt: skip
+_B_ANY, _B_LATE = 0, 1
+_BIT = {k: i + 2 for i, k in enumerate(_FL28_ITEMS)}
+_FL28_C, _FL28_P, _FL28_HIST = 756, 231, 504
+_FL28_DATA: dict[tuple, np.ndarray] = {}
+
+
+def _fl28_load(p) -> np.ndarray:
+    """(T, N) float64 bit mask of the 8-K item sets known on each row (see the header)."""
+    key = _panel_key(p)
+    if key in _FL28_DATA:
+        return _FL28_DATA[key]
+    from veyra.sec import filings as sec_filings
+    from veyra.sec.events import known_expr
+    from veyra.sec.insider import with_security
+
+    d0 = p.dates[0].astype("datetime64[D]").item() - _dt.timedelta(days=10)
+    end = min(p.dates[-1].astype("datetime64[D]").item(), _LAST)
+    f = (
+        sec_filings.load(per_cik=True, columns=["cik", "accn", "filed", "accepted", "form", "items"])
+        .filter((pl.col("form") == "8-K") & (pl.col("filed") <= end) & (pl.col("filed") >= d0))
+        .with_columns(known_expr().alias("known"))
+        .filter(pl.col("known") <= end)
+        .rename({"cik": "issuer_cik"})
+    )  # fmt: skip
+    f = with_security(f).unique(["security_id", "accn"])
+    ny = pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date()
+    late = pl.col("accepted").is_not_null() & (pl.col("known") > ny)
+    bit = pl.col("items").replace_strict(_BIT, default=None, return_dtype=pl.Int64)
+    rows = pl.concat([
+        f.select("security_id", "known", pl.lit(_B_ANY, pl.Int64).alias("b")),
+        f.filter(late).select("security_id", "known", pl.lit(_B_LATE, pl.Int64).alias("b")),
+        f.select("security_id", "known", pl.col("items").fill_null("").str.split(","))
+        .explode("items").with_columns(pl.col("items").str.strip_chars())
+        .select("security_id", "known", bit.alias("b")).drop_nulls("b"),
+    ]).unique()  # fmt: skip
+    g = rows.group_by("security_id", "known").agg(
+        pl.lit(2, pl.Int64).pow(pl.col("b")).sum().alias("m")
+    )
+    r = _rows(p, g["known"].to_numpy())
+    c = _cols(p, g["security_id"].to_list())
+    ok = (r < p.T) & (c >= 0)
+    out = np.zeros((p.T, p.N), dtype=np.float64)
+    np.add.at(out, (r[ok], c[ok]), g["m"].to_numpy().astype(np.float64)[ok])
+    _FL28_DATA[key] = out
+    return out
+
+
+def _fl28_bits(p, c) -> np.ndarray:
+    return c.get("r2fl28_bits", lambda: _fl28_load(p), double=True)
+
+
+def _fl28_cells(p, c) -> dict[str, np.ndarray]:
+    """Every security-row with an 8-K: ``r``, ``col``, ``m`` (int64 bit mask), sorted by row."""
+
+    def f():
+        b = np.nan_to_num(np.asarray(_fl28_bits(p, c), dtype=np.float64))
+        m = np.clip(np.round(b), 0, 2**53).astype(np.int64)
+        r, col = np.nonzero(m > 0)
+        return {"r": r.astype(np.int64), "col": col.astype(np.int64), "m": m[r, col]}
+
+    return c.get("r2fl28_cells", f)
+
+
+def _fl28_count(r, col, rq, cq, lo: int, hi: int, T: int) -> np.ndarray:
+    """For each query (rq, cq): the number of cells (r, col) with col == cq and r in
+    rq-hi .. rq-lo (rows clipped at 0)."""
+    keys = np.sort(col * (T + 1) + r)
+    base = cq * (T + 1)
+    a = base + np.maximum(rq - hi, 0)
+    b = base + np.maximum(rq - lo + 1, 0)
+    return (np.searchsorted(keys, b, side="left") - np.searchsorted(keys, a, side="left")).astype(
+        np.float64)  # fmt: skip
+
+
+def _fl28_ar(p, c) -> np.ndarray:
+    """Industry-adjusted simple return of row t (members' equal-weighted 2-digit SIC mean, 3+
+    names, else all members; suspect bars dropped). Full-day: an event-row quantity."""
+
+    def f():
+        x = np.where(p.suspect, np.nan, p.ret).astype(np.float64)
+        return _fl28_demean(c, x)
+
+    return c.get("r2fl28_ar", f)
+
+
+def _fl28_demean(c, x: np.ndarray) -> np.ndarray:
+    sic, mem = c.sic, c.p.member
+    out = np.full(x.shape, np.nan, dtype=np.float32)
+    for t in range(x.shape[0]):
+        ok = mem[t] & np.isfinite(x[t])
+        if ok.sum() < 2:
+            continue
+        xt = np.asarray(x[t], dtype=np.float64)
+        g = np.clip(sic[t].astype(np.int64), 0, None)
+        okg = ok & (sic[t] >= 0)
+        s = np.bincount(g[okg], weights=xt[okg], minlength=100)
+        n = np.bincount(g[okg], minlength=100)
+        allm = xt[ok].mean()
+        with np.errstate(invalid="ignore", divide="ignore"):
+            gm = np.where(n >= 3, s / np.maximum(n, 1), allm)
+        mu = np.where(sic[t] >= 0, gm[g], allm)
+        out[t] = (xt - mu).astype(np.float32)
+    return out
+
+
+def _fl28_sig(p, c) -> np.ndarray:
+    """Row t: std of ``ar`` over rows t-63 .. t-1 (40+ values)."""
+    return c.get("r2fl28_sig", lambda: ops.delay(ops.ts_std(_fl28_ar(p, c), 63, 40), 1))
+
+
+def _fl28_z0(p, c) -> np.ndarray:
+    """z0 at row t: clip(ar[t] / sigma[t], -3, 3) (full-day: usable from t+1)."""
+
+    def f():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip(_fl28_ar(p, c) / _fl28_sig(p, c), -3, 3).astype(np.float32)
+
+    return c.get("r2fl28_z0", f)
+
+
+def _fl28_z1530(p, c) -> np.ndarray:
+    """clip(industry-adjusted close(t-1) -> 15:30 return of t / sigma[t], -3, 3): usable at t."""
+
+    def f():
+        a = _fl28_demean(c, c.r_1530)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip(a / _fl28_sig(p, c), -3, 3).astype(np.float32)
+
+    return c.get("r2fl28_z1530", f)
+
+
+def _fl28_ev(p, c) -> dict[str, np.ndarray]:
+    """Event-level table (one row per security-row with an 8-K, sorted by row): ``r``, ``col``,
+    ``ok`` (non-EA on t0-1 .. t0+1, member on t0, an item other than 9.01, a firm history),
+    ``ea_b`` (a 2.02 on t0-1 .. t0 only), ``ea_f`` (a 2.02 on t0+1), ``late`` (some 8-K of
+    the session accepted after the previous session's cut-off), ``prim`` (primary line), and
+    the rarity scores ``s_max``, ``s_sum``, ``s_univ`` (universe base rate only, the firm's
+    habit ignored) and ``s_xs`` (max over items of s_k minus the universe-only s_k)."""
+
+    def f():
+        T = p.T
+        cl = _fl28_cells(p, c)
+        r, col, m = cl["r"], cl["col"], cl["m"]
+        has = {k: (m >> b) & 1 == 1 for k, b in _BIT.items()}
+        # 2.02 on t0-1, t0, t0+1
+        e202 = has["2.02"]
+        ea_cnt_b = _fl28_count(r[e202], col[e202], r, col, 0, 1, T)
+        ea_f = _fl28_count(r[e202], col[e202], r + 1, col, 0, 0, T) > 0
+        hist = _fl28_count(r, col, r, col, _FL28_HIST, _FL28_C, T) > 0
+        prim_panel = p.primary
+        prim = prim_panel[r, col]
+        mem = p.member[r, col]
+        nprim = np.concatenate([[0.0], np.cumsum(prim_panel.sum(axis=1), dtype=np.float64)])
+        # firm-years of primary lines over rows t0-C .. t0-1
+        lo_r = np.maximum(r - _FL28_C, 0)
+        fy = (nprim[r] - nprim[lo_r]) / 252.0
+        s_max = np.full(r.size, -np.inf)
+        s_sum = np.zeros(r.size)
+        s_univ = np.full(r.size, -np.inf)
+        s_xs = np.full(r.size, -np.inf)
+        s_seas = np.full(r.size, -np.inf)
+        s_lo = np.full(r.size, np.inf)
+        n_items = np.zeros(r.size, dtype=np.int64)
+        yrs = _FL28_C / 252.0 + 1.0
+        for k in _FL28_ITEMS:
+            if k in ("9.01", "2.02"):
+                continue
+            hk = has[k]
+            if not hk.any():
+                continue
+            cnt = _fl28_count(r[hk], col[hk], r, col, 1, _FL28_C, T)
+            daily = np.bincount(r[hk & prim], minlength=T + 1).astype(np.float64)
+            cum = np.concatenate([[0.0], np.cumsum(daily)])
+            with np.errstate(invalid="ignore", divide="ignore"):
+                avg = (cum[r] - cum[lo_r]) / fy  # universe count of k per firm-year
+                sk = -np.log((cnt + avg) / yrs / 252.0)
+                su = -np.log(avg / 252.0)
+            sk = np.where(np.isfinite(sk), sk, np.nan)
+            s_max = np.where(hk, np.fmax(s_max, sk), s_max)
+            s_sum = np.where(hk, s_sum + np.nan_to_num(sk), s_sum)
+            s_univ = np.where(hk, np.fmax(s_univ, su), s_univ)
+            s_xs = np.where(hk, np.fmax(s_xs, sk - su), s_xs)
+            # seasonal: the firm filed item k about one or two years before (+-21 sessions)
+            seas = (_fl28_count(r[hk], col[hk], r, col, 231, 273, T)
+                    + _fl28_count(r[hk], col[hk], r, col, 483, 525, T)) > 0  # fmt: skip
+            s_seas = np.where(hk & ~seas, np.fmax(s_seas, sk), s_seas)
+            s_lo = np.where(hk, np.fmin(s_lo, sk), s_lo)
+            n_items += hk
+        # a filing whose every item is seasonal ranks below every other one
+        s_seas = np.where(np.isfinite(s_seas), s_seas, s_lo - 100.0)
+        e507 = has["5.07"]
+        am = _fl28_count(r[e507], col[e507], r, col, 0, 5, T) > 0
+        ok_b = (ea_cnt_b == 0) & mem & (n_items > 0) & hist & np.isfinite(s_max) & (fy > 0)
+        ok = ok_b & ~ea_f
+        return {
+            "r": r, "col": col, "ok": ok, "ok_b": ok_b, "ea_b": ea_cnt_b > 0, "ea_f": ea_f,
+            "late": (m >> _B_LATE) & 1 == 1, "prim": prim, "n_items": n_items,
+            "has502only": has["5.02"] & (n_items == 1),
+            "s_max": s_max, "s_sum": s_sum, "s_univ": s_univ, "s_xs": s_xs, "s_seas": s_seas,
+            "am": am,
+        }  # fmt: skip
+
+    return c.get("r2fl28_ev", f)
+
+
+def _fl28_u(p, c, s: str = "s_max", ok_key: str = "ok") -> np.ndarray:
+    """u(e) for each event row of ``_fl28_ev``: the share of the pool's ``s`` below the
+    event's (ties count half); pool = valid (``ok``) events of primary lines on rows
+    t0-231 .. t0-1 (fewer than 50: NaN). NaN for events not valid under ``ok_key`` ("ok", or
+    "ok_b": the 2.02 check backward only, for entry at t0)."""
+
+    def f():
+        ev = _fl28_ev(p, c)
+        r, v = ev["r"], ev[s]
+        okv = ev[ok_key] & np.isfinite(v)
+        pool = ev["ok"] & np.isfinite(v) & ev["prim"]
+        pr, pv = r[pool], v[pool]
+        u = np.full(r.size, np.nan)
+        start = np.searchsorted(pr, np.arange(p.T + 1), side="left")
+        idx_by_row = np.searchsorted(r, np.arange(p.T + 1), side="left")
+        for t in range(p.T):
+            i0, i1 = idx_by_row[t], idx_by_row[t + 1]
+            if i1 == i0:
+                continue
+            a, b = start[max(t - _FL28_P, 0)], start[t]
+            if b - a < 50:
+                continue
+            ref = np.sort(pv[a:b])
+            x = v[i0:i1]
+            lo = np.searchsorted(ref, x, side="left")
+            hi = np.searchsorted(ref, x, side="right")
+            u[i0:i1] = (lo + 0.5 * (hi - lo)) / ref.size
+        u[~okv] = np.nan
+        return u
+
+    return c.get(f"r2fl28_u_{s}_{ok_key}", f)
+
+
+def _fl28_score(p, c, *, s: str = "s_max", H: int = 10, w: str = "centered",
+                zmin: float = 0.0, sel: str = "all", entry: str = "close",
+                gated: bool = False, react: str = "z", leg: str = "both") -> np.ndarray:  # fmt: skip
+    """score(t) = sum over valid events with t0 in t-H .. t-1 of weight x z0. ``w``:
+    "centered" u - 0.5 (catalogue), "rare" 1 if u > 2/3 else 0, "routine" 1 if u < 1/3 else
+    0, "one" (every event: the rarity-blind control), "minus1" u - 1. ``leg``: "both", "lo" (u < 0.5 only),
+    "hi" (u > 0.5 only). ``react``: "z" (z0), "cap1" (z0 clipped at +-1), "sign" (its sign),
+    "none" (1: the rarity level alone), "plus1" / "plus05" (1 + z0 or 1 + z0 / 2: the
+    level and the reaction together). ``zmin``: |z0| floor. ``sel``: "all", "late" (an
+    8-K accepted after the previous session's cut-off), "early" (all accepted by 15:30 of
+    t0), "x502" (not a bare 5.02), "xam" (no 5.07 on t0-5 .. t0: not an annual meeting).
+    ``entry`` "1530": the reaction to 15:30 of t0 (``z1530``) entered at t0, events in
+    t-H+1 .. t (EA checked on t0-1 .. t0 at entry, dropped from t0+1 if a 2.02 comes then).
+    No live event anywhere on a session: NaN for every name; ``gated``: NaN off events."""
+    ev = _fl28_ev(p, c)
+    u = _fl28_u(p, c, s, "ok_b" if entry == "1530" else "ok")
+    r, col = ev["r"], ev["col"]
+    if w == "centered":
+        wt = u - 0.5
+    elif w == "rare":
+        wt = np.where(u > 2 / 3, 1.0, 0.0)
+    elif w == "routine":
+        wt = np.where(u < 1 / 3, 1.0, 0.0)
+    elif w == "one":
+        wt = np.ones_like(u)
+    elif w == "minus1":  # every filer short, routine ones most: u - 1
+        wt = u - 1.0
+    else:
+        raise ValueError(w)
+    keep = np.isfinite(u)
+    if sel == "late":
+        keep &= ev["late"]
+    elif sel == "early":
+        keep &= ~ev["late"]
+    elif sel == "x502":
+        keep &= ~ev["has502only"]
+    elif sel == "xam":
+        keep &= ~ev["am"]
+    elif sel != "all":
+        raise ValueError(sel)
+    z = _fl28_z1530(p, c) if entry == "1530" else _fl28_z0(p, c)
+    zz = z[r, col].astype(np.float64)
+    keep &= np.isfinite(zz)
+    if zmin > 0:
+        keep &= np.abs(zz) >= zmin
+    if leg == "lo":
+        keep &= u < 0.5
+    elif leg == "hi":
+        keep &= u > 0.5
+    if react == "cap1":
+        zz = np.clip(zz, -1, 1)
+    elif react == "sign":
+        zz = np.sign(zz)
+    elif react == "none":
+        zz = np.ones_like(zz)
+    elif react.startswith("plus"):  # level + reaction: 1 + lam z0 ("plus05": lam 0.5)
+        zz = 1.0 + float(react[4:].replace("05", "0.5")) * zz
+    x = np.zeros((p.T, p.N), dtype=np.float32)
+    on = np.zeros((p.T, p.N), dtype=np.float32)
+    x[r[keep], col[keep]] = (wt[keep] * zz[keep]).astype(np.float32)
+    on[r[keep], col[keep]] = 1.0
+    if entry == "1530":
+        # held rows t0 .. t0+H-1; an event whose firm files a 2.02 at t0+1 is dropped then
+        rf, cf = r[keep & ev["ea_f"]], col[keep & ev["ea_f"]]
+        xf = np.zeros((p.T, p.N), dtype=np.float32)
+        of = np.zeros((p.T, p.N), dtype=np.float32)
+        ok_r = rf + 1 < p.T
+        xf[rf[ok_r] + 1, cf[ok_r]] = x[rf[ok_r], cf[ok_r]]
+        of[rf[ok_r] + 1, cf[ok_r]] = 1.0
+        sc = _lagsum(x, 0, H - 1) - _lagsum(xf, 0, H - 2)
+        live = _lagsum(on, 0, H - 1) - _lagsum(of, 0, H - 2) > 0.5
+    else:
+        sc = _lagsum(x, 1, H)
+        live = _lagsum(on, 1, H) > 0.5
+    sc = np.where(np.abs(sc) < 1e-7, 0.0, sc).astype(np.float32)
+    if gated:
+        sc = np.where(live, sc, np.nan).astype(np.float32)
+    sc[~live.any(axis=1)] = np.nan
+    return sc
+
+
+_D28 = (
+    "FL28 rare-item reaction drift: sum over non-earnings 8-Ks of (u - 0.5) x z0, u the rank "
+    "of the filing's item surprisal for the firm (rate = its sessions with the item over 756 "
+    "sessions plus the universe's rate, over 4 years) among the prior 231 sessions' filings, "
+    "z0 the industry-adjusted day-0 reaction over its 63-session sigma, clipped at 3"
+)
+
+
+def _a28(suffix: str, desc: str, **kw):
+    return alpha(f"{_FL28}{suffix}", FAMILY, "FL28", desc, horizon="weeks", **kw)
+
+
+@_a28("", _D28 + "; held sessions t0+1 .. t0+10")
+def fl28_main(p, c):
+    return _fl28_score(p, c)
+
+
+@_a28("__h5", _D28 + "; held sessions t0+1 .. t0+5")
+def fl28_h5(p, c):
+    return _fl28_score(p, c, H=5)
+
+
+@_a28("__h21", _D28 + "; held sessions t0+1 .. t0+21")
+def fl28_h21(p, c):
+    return _fl28_score(p, c, H=21)
+
+
+@_a28("__z", _D28 + "; held sessions t0+1 .. t0+10; z-transformed (the weight sizes the "
+      "bet)", transform="z")  # fmt: skip
+def fl28_z(p, c):
+    return _fl28_score(p, c)
+
+
+@_a28("__rare", "FL28 rare leg only: sum of z0 over non-earnings 8-Ks whose item surprisal "
+      "rank u is above 2/3 (rarity for the firm, see the main), held sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_rare(p, c):
+    return _fl28_score(p, c, w="rare")
+
+
+@_a28("__routine", "FL28 routine leg only: sum of z0 over non-earnings 8-Ks whose item "
+      "surprisal rank u is below 1/3, held sessions t0+1 .. t0+10 (expected to fade: a "
+      "negative result supports the thesis)")  # fmt: skip
+def fl28_routine(p, c):
+    return _fl28_score(p, c, w="routine")
+
+
+@_a28("__all", "FL28 control: sum of z0 over every non-earnings 8-K, rarity ignored (generic "
+      "filing-news momentum), held sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_all(p, c):
+    return _fl28_score(p, c, w="one")
+
+
+@_a28("__ssum", _D28.replace("item surprisal", "summed item surprisal")
+      + "; surprisal summed over the filing's items instead of the max; held t0+1 .. t0+10")  # fmt: skip
+def fl28_ssum(p, c):
+    return _fl28_score(p, c, s="s_sum")
+
+
+@_a28("__univ", _D28 + "; rarity from the universe's base rate of the item only (the firm's "
+      "own habit ignored); held sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_univ(p, c):
+    return _fl28_score(p, c, s="s_univ")
+
+
+@_a28("__xsfirm", _D28 + "; rarity measured against the universe's rate (firm surprisal minus "
+      "the universe-only surprisal: unusual for this firm, not rare in general); held "
+      "sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_xsfirm(p, c):
+    return _fl28_score(p, c, s="s_xs")
+
+
+@_a28("__z1", _D28 + "; only reactions with |z0| >= 1; held sessions t0+1 .. t0+10")
+def fl28_z1(p, c):
+    return _fl28_score(p, c, zmin=1.0)
+
+
+@_a28("__late", _D28 + "; only sessions with an 8-K accepted after the previous session's "
+      "15:30 cut-off (after-hours news); held sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_late(p, c):
+    return _fl28_score(p, c, sel="late")
+
+
+@_a28("__e1530", _D28.replace("the industry-adjusted day-0 reaction",
+      "the industry-adjusted reaction from the close of t0-1 to 15:30 of t0")
+      + "; entered at t0 (no one-day wait), held sessions t0 .. t0+9")  # fmt: skip
+def fl28_e1530(p, c):
+    return _fl28_score(p, c, entry="1530")
+
+
+@_a28("__gated", _D28 + "; held sessions t0+1 .. t0+10; only names with a live event are "
+      "ranked (others neutral)", gated=True)  # fmt: skip
+def fl28_gated(p, c):
+    return _fl28_score(p, c, gated=True)
+
+
+@_a28("__small", _D28 + "; held sessions t0+1 .. t0+10; the less liquid half only (63-session "
+      "dollar-volume rank through t-1; names outside neutral)", gated=True)  # fmt: skip
+def fl28_small(p, c):
+    return ops.gate(_fl28_score(p, c), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+# ---- FL28, second batch (after the first: the catalogue formula earns 0.54, from fading
+# routine-filing reactions and following rare ones; the rarity-blind control is flat; the
+# summed surprisal is better (0.71); large reactions (|z0| >= 1) do worse; 21 sessions decay)
+
+_DS = _D28.replace("item surprisal for the firm", "summed item surprisal for the firm")
+
+
+@_a28("__ssum_h5", _DS + "; held sessions t0+1 .. t0+5")
+def fl28_ssum_h5(p, c):
+    return _fl28_score(p, c, s="s_sum", H=5)
+
+
+@_a28("__ssum_h15", _DS + "; held sessions t0+1 .. t0+15")
+def fl28_ssum_h15(p, c):
+    return _fl28_score(p, c, s="s_sum", H=15)
+
+
+@_a28("__h7", _D28 + "; held sessions t0+1 .. t0+7")
+def fl28_h7(p, c):
+    return _fl28_score(p, c, H=7)
+
+
+@_a28("__h15", _D28 + "; held sessions t0+1 .. t0+15")
+def fl28_h15(p, c):
+    return _fl28_score(p, c, H=15)
+
+
+@_a28("__sign", _D28 + "; only the sign of z0 (large reactions get no extra weight); held "
+      "sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_sign(p, c):
+    return _fl28_score(p, c, react="sign")
+
+
+@_a28("__cap1", _D28 + "; z0 clipped at +-1 instead of 3; held sessions t0+1 .. t0+10")
+def fl28_cap1(p, c):
+    return _fl28_score(p, c, react="cap1")
+
+
+@_a28("__seas", _D28 + "; items the firm filed about one or two years before (+-21 sessions "
+      "around 252 and 504 sessions back) count as routine (an annual habit is not news); held "
+      "sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_seas(p, c):
+    return _fl28_score(p, c, s="s_seas")
+
+
+@_a28("__xam", _D28 + "; annual-meeting filings left out (a 5.07 on t0-5 .. t0); held "
+      "sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_xam(p, c):
+    return _fl28_score(p, c, sel="xam")
+
+
+@_a28("__x502", _D28 + "; bare 5.02 filings (officer change, no other item) left out; held "
+      "sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_x502(p, c):
+    return _fl28_score(p, c, sel="x502")
+
+
+@_a28("__lo", _D28 + "; only the routine half (u < 0.5: the fade leg); held sessions t0+1 .. "
+      "t0+10")  # fmt: skip
+def fl28_lo(p, c):
+    return _fl28_score(p, c, leg="lo")
+
+
+@_a28("__hi", _D28 + "; only the rare half (u > 0.5: the follow leg); held sessions t0+1 .. "
+      "t0+10")  # fmt: skip
+def fl28_hi(p, c):
+    return _fl28_score(p, c, leg="hi")
+
+
+@_a28("__level", "FL28 diagnostic: the rarity rank alone, u - 0.5 summed over non-earnings "
+      "8-Ks (no reaction), held sessions t0+1 .. t0+10: do rare-item filers drift up and "
+      "routine ones down whatever the reaction?")  # fmt: skip
+def fl28_level(p, c):
+    return _fl28_score(p, c, react="none")
+
+
+# ---- FL28, third batch (after the second: the rarity rank alone, without the reaction,
+# earns 1.09 and is uncorrelated with the reaction expressions; what carries it?)
+
+_DL = ("FL28 rarity level: u - 0.5 summed over non-earnings 8-Ks (no reaction), u the rank of "
+       "the filing's item surprisal for the firm among the prior 231 sessions' filings")  # fmt: skip
+
+
+@_a28("__level_h3", _DL + "; held sessions t0+1 .. t0+3")
+def fl28_level_h3(p, c):
+    return _fl28_score(p, c, react="none", H=3)
+
+
+@_a28("__level_h5", _DL + "; held sessions t0+1 .. t0+5")
+def fl28_level_h5(p, c):
+    return _fl28_score(p, c, react="none", H=5)
+
+
+@_a28("__level_h21", _DL + "; held sessions t0+1 .. t0+21")
+def fl28_level_h21(p, c):
+    return _fl28_score(p, c, react="none", H=21)
+
+
+@_a28("__level_e0", _DL + "; entered at t0 (no reaction is needed; 2.02 checked on t0-1 .. t0, "
+      "dropped at t0+1 if one comes then), held sessions t0 .. t0+9")  # fmt: skip
+def fl28_level_e0(p, c):
+    return _fl28_score(p, c, react="none", entry="1530")
+
+
+@_a28("__level_ssum", _DL.replace("item surprisal", "summed item surprisal")
+      + "; held sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_level_ssum(p, c):
+    return _fl28_score(p, c, react="none", s="s_sum")
+
+
+@_a28("__level_univ", _DL.replace("for the firm", "from the universe's base rate only")
+      + "; held sessions t0+1 .. t0+10 (is it the item type?)")  # fmt: skip
+def fl28_level_univ(p, c):
+    return _fl28_score(p, c, react="none", s="s_univ")
+
+
+@_a28("__level_xsfirm", _DL.replace("for the firm", "for the firm minus the universe-only "
+      "surprisal") + "; held sessions t0+1 .. t0+10 (is it the firm's own habit?)")  # fmt: skip
+def fl28_level_xsfirm(p, c):
+    return _fl28_score(p, c, react="none", s="s_xs")
+
+
+@_a28("__level_x502", _DL + "; bare 5.02 filings left out; held sessions t0+1 .. t0+10")
+def fl28_level_x502(p, c):
+    return _fl28_score(p, c, react="none", sel="x502")
+
+
+@_a28("__level_gated", _DL + "; held sessions t0+1 .. t0+10; only names with a live event "
+      "ranked (others neutral)", gated=True)  # fmt: skip
+def fl28_level_gated(p, c):
+    return _fl28_score(p, c, react="none", gated=True)
+
+
+@_a28("__any", "FL28 control: +1 for every non-earnings 8-K (rarity and reaction ignored), "
+      "held sessions t0+1 .. t0+10: is there a filing effect at all?")  # fmt: skip
+def fl28_any(p, c):
+    return _fl28_score(p, c, react="none", w="one")
+
+
+@_a28("__blend", _D28.replace("(u - 0.5) x z0", "(u - 0.5) x (1 + z0)")
+      + "; the rarity level and the reaction together; held sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_blend(p, c):
+    return _fl28_score(p, c, react="plus1")
+
+
+@_a28("__blend05", _D28.replace("(u - 0.5) x z0", "(u - 0.5) x (1 + z0 / 2)")
+      + "; the rarity level and half the reaction; held sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_blend05(p, c):
+    return _fl28_score(p, c, react="plus05")
+
+
+def _fl28_intensity(p, c) -> np.ndarray:
+    """Minus the number of sessions with a valid non-earnings 8-K in rows t-252 .. t-1."""
+
+    def f():
+        ev = _fl28_ev(p, c)
+        k = ev["ok"]
+        x = np.zeros((p.T, p.N), dtype=np.float32)
+        x[ev["r"][k], ev["col"][k]] = 1.0
+        return -_lagsum(x, 1, 252)
+
+    return c.get("r2fl28_intensity", f)
+
+
+@_a28("__ctrl_intensity", "FL28 control: minus the firm's count of sessions with a "
+      "non-earnings 8-K over the prior 252 sessions (a frequent filer as a trait, not an "
+      "event)")  # fmt: skip
+def fl28_ctrl_intensity(p, c):
+    return _fl28_intensity(p, c)
+
+
+# ---- FL28, fourth batch (after the third: the level is not the item type alone, the firm's
+# own habit carries most of it; every non-earnings 8-K filer underperforms (``__any`` -0.93),
+# uncorrelated with the level)
+
+
+@_a28("__level_any", "FL28 rarity level with the filing effect: u - 1 summed over non-earnings "
+      "8-Ks (every filer short, a routine filing most, a rare one hardly), u the rank of the "
+      "filing's item surprisal for the firm among the prior 231 sessions' filings; held "
+      "sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_level_any(p, c):
+    return _fl28_score(p, c, react="none", w="minus1")
+
+
+@_a28("__level_any_h5", "FL28 rarity level with the filing effect: u - 1 summed over "
+      "non-earnings 8-Ks, u the rank of the filing's item surprisal for the firm among the "
+      "prior 231 sessions' filings; held sessions t0+1 .. t0+5")  # fmt: skip
+def fl28_level_any_h5(p, c):
+    return _fl28_score(p, c, react="none", w="minus1", H=5)
+
+
+@_a28("__level_seas", _DL + "; items filed about one or two years before count as routine; held "
+      "sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_level_seas(p, c):
+    return _fl28_score(p, c, react="none", s="s_seas")
+
+
+@_a28("__level_xam", _DL + "; annual-meeting filings left out (a 5.07 on t0-5 .. t0); held "
+      "sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_level_xam(p, c):
+    return _fl28_score(p, c, react="none", sel="xam")
+
+
+@_a28("__level_late", _DL + "; only sessions with an 8-K accepted after the previous session's "
+      "15:30 cut-off; held sessions t0+1 .. t0+10")  # fmt: skip
+def fl28_level_late(p, c):
+    return _fl28_score(p, c, react="none", sel="late")
+
+
+@_a28("__level_z", _DL + "; held sessions t0+1 .. t0+10; z-transformed", transform="z")
+def fl28_level_z(p, c):
+    return _fl28_score(p, c, react="none")
+
+
+@_a28("__level_small", _DL + "; held sessions t0+1 .. t0+10; the less liquid half only (63-"
+      "session dollar-volume rank through t-1; names outside neutral)", gated=True)  # fmt: skip
+def fl28_level_small(p, c):
+    return ops.gate(_fl28_score(p, c, react="none"), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_a28("__ssum_x502", _DS + "; bare 5.02 filings left out; held sessions t0+1 .. t0+10")
+def fl28_ssum_x502(p, c):
+    return _fl28_score(p, c, s="s_sum", sel="x502")
