@@ -68,12 +68,7 @@ UNTESTABLE: dict[str, dict[str, str]] = {
     "r2_ps6_rev_ex_jump__jmp": {"same_day": "no jump on the tested rows"},
 }
 # fails a check for a known reason, expected to fail (strict): {name: {check: why}}
-KNOWN_FAIL: dict[str, dict[str, str]] = {
-    # TODO: being fixed by another agent (code review of 2026-12-17); remove once merged
-    "r2_pr3_ivol_term_structure__har": {
-        "lookback": "HAR term structure reads more than 1,008 sessions back (fix pending)"
-    },
-}
+KNOWN_FAIL: dict[str, dict[str, str]] = {}  # (r2_pr3 __har was here: now a 504-session window)
 
 # dx, rx and ix: {builder module: names}, two or three of those computed from the panel
 # alone (most dx, rx and ix alphas read event tables, filings or trade features from disk)
