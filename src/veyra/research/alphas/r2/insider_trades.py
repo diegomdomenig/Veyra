@@ -1118,3 +1118,478 @@ def in2_ctr0p5_z_fmv_h20(p, c):
        gated=True)  # fmt: skip
 def in2_ctr0p5_z_fmv_large(p, c):
     return ops.gate(_pay_score(p, c, field=_rctr(0.5), fmv=True), _half(c, False))
+
+
+# =========================================================================== IN5 buy_breadth
+# IN5 ``buy_breadth``: one buyer may have private reasons; several insiders buying within weeks
+# share a view of the firm, and the share of the roster buying says how widely it is held.
+# Events are IN1's EV_BUY owner-days (same lines, price band, $10,000 floor; ``_ev5``).
+# ``NB(t)`` = distinct owners with an event whose K is in (t - W, t], CEO, CFO, COO, president
+# or chair counted twice; ``ROSTER`` (catalogue I4) = officers and directors who are people
+# with a Form 3/4/5 known in the 400 calendar days up to t whose latest filing is not flagged
+# "no longer subject to Section 16" (IN2's ``_roster_lines``). Catalogue score: NB /
+# sqrt(|ROSTER| + 1) where NB >= 2, else 0; a session with fewer than 20 universe names with a
+# non-zero score is NaN for every name (catalogue I7).
+# Report: docs/alpha_research/reports/insider_trades/IN5.md.
+# Timing: as IN1 (an event counts from K, public by 15:30; its price band and market cap use
+# bars through K-1); roster filings count from their own K. Look-back: W - 1 <= 59 sessions of
+# events (each reading bars 63 sessions before it at most), 400 calendar days of roster
+# filings, and for the seasonal variant the same windows 252, 504 and 756 sessions back
+# (at most 756 + 59 sessions).
+
+W5 = 30  # NB window, sessions
+TIGHT5 = 5  # variant (c): buyers' trade dates within 5 sessions of each other
+ROSTER_DAYS = 400  # calendar days of roster filings (catalogue I4)
+
+
+def _ev5(p, c: Ctx, xsame: bool = False) -> pl.DataFrame:
+    """IN1's EV_BUY owner-day events (``_buy_lines``, the +-20% price band on the reference
+    close of K-1 or earlier, at least $10,000): one row per (``r``, ``c``, ``owner_cik``) with
+    ``dpv``, ``top``, ``td0`` and ``td1`` (rows of the first and last trade dates: the session
+    on or before each) and ``bps`` (value in bp of the market cap at K-1; NaN without one).
+    ``xsame``: drop lines whose (trade date, price to the cent) another owner of the issuer
+    also reported (insiders buying together at one price: an offering or placement), using
+    only lines known by the line's own K."""
+    lines = _buy_lines()
+    col, rk, rtd = _cols_rows(p, lines)
+    ok = (col >= 0) & (rk >= 1) & (rk < p.T)
+    col, rk, rtd = col[ok], rk[ok], rtd[ok]
+    lines = lines.filter(pl.Series(ok))
+    rpx = np.minimum(rtd, rk - 1)
+    good = rpx >= 0
+    px = np.full(len(rk), np.nan)
+    px[good] = np.asarray(p.close[rpx[good], col[good]], dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        band = np.abs(lines["price"].to_numpy() / px - 1.0) <= 0.2
+    lines = lines.with_columns(
+        pl.Series("r", rk), pl.Series("c", col), pl.Series("td", rtd),
+        (pl.col("shares") * pl.col("price")).alias("v"),
+    ).filter(pl.Series(band))  # fmt: skip
+    if xsame:
+        # owners at the same (column, trade date, price) known by this line's K
+        k = ["c", "td", "pc"]
+        lines = lines.with_columns((pl.col("price") * 100).round().cast(pl.Int64).alias("pc"))
+        first = lines.group_by(k + ["owner_cik"]).agg(pl.col("r").min().alias("r0"))
+        pairs = lines.select(k + ["r", "owner_cik"]).unique().join(first, on=k, suffix="_o")
+        n = (
+            pairs.filter(pl.col("r0") <= pl.col("r"))
+            .group_by(k + ["r", "owner_cik"])
+            .agg(pl.col("owner_cik_o").n_unique().alias("nown"))
+        )
+        lines = lines.join(n, on=k + ["r", "owner_cik"], how="left").filter(
+            pl.col("nown").fill_null(1) < 2
+        )
+    ev = lines.group_by("r", "c", "owner_cik").agg(
+        pl.col("v").sum().alias("dpv"), pl.col("top").any(),
+        pl.col("td").min().alias("td0"), pl.col("td").max().alias("td1"),
+    )  # fmt: skip
+    ev = ev.filter(pl.col("dpv") >= MIN_VALUE).sort("r", "c", "owner_cik")
+    r, cc = ev["r"].to_numpy(), ev["c"].to_numpy()
+    mcap = np.asarray(c.fund("mcap")[r - 1, cc], dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        bps = 1e4 * ev["dpv"].to_numpy() / np.where(mcap > 0, mcap, np.nan)
+    return ev.with_columns(pl.Series("bps", bps))
+
+
+def _live_owners(p, ev: pl.DataFrame, w: int) -> np.ndarray:
+    """(T, N) int32: at row t, the number of distinct owners per column with an event in ``ev``
+    whose row is in (t - w, t] (the union of each owner's windows [r, r + w))."""
+    out = np.zeros((p.T + 1, p.N), dtype=np.int32)
+    if ev.height:
+        f = ev.select("r", "c", "owner_cik").unique().sort("c", "owner_cik", "r")
+        gap = pl.col("r").diff().over("c", "owner_cik")
+        f = f.with_columns((gap.is_null() | (gap >= w)).cum_sum().alias("b"))
+        b = f.group_by("b").agg(pl.col("c").first(), pl.col("r").min().alias("s"),
+                                pl.col("r").max().alias("e"))  # fmt: skip
+        cc, s = b["c"].to_numpy(), b["s"].to_numpy()
+        e = np.minimum(b["e"].to_numpy() + w, p.T)
+        np.add.at(out, (s, cc), 1)
+        np.add.at(out, (e, cc), -1)
+    return np.cumsum(out, axis=0, dtype=np.int32)[: p.T]
+
+
+def _nb(p, c: Ctx, w: int = W5, top2: bool = True, where=None, xsame: bool = False) -> np.ndarray:
+    """``NB``: distinct buyers with an event in (t - w, t], TOP owners counted twice when
+    ``top2`` (``where``: a polars filter on the events; ``xsame``: see ``_ev5``). float32."""
+    ev = _ev5(p, c, xsame)
+    if where is not None:
+        ev = ev.filter(where)
+    nb = _live_owners(p, ev, w)
+    if top2:
+        nb = nb + _live_owners(p, ev.filter(pl.col("top")), w)
+    return nb.astype(np.float32)
+
+
+def _roster(p, c: Ctx) -> np.ndarray:
+    """(T, N) float32 ``|ROSTER|``: officers and directors who are people with a Form 3/4/5
+    known (first session on or after ``known``) in the 400 calendar days up to t, whose latest
+    such filing is not flagged "no longer subject to Section 16"."""
+
+    def build():
+        ro = _roster_lines()
+        col, rk, _ = _cols_rows(p, ro)
+        dates = p.dates.astype("datetime64[D]")
+        end = ro["known"].to_numpy().astype("datetime64[D]") + np.timedelta64(ROSTER_DAYS, "D")
+        stop = np.searchsorted(dates, end, "left")  # first session >= known + 400 days
+        f = (
+            ro.select("owner_cik", "nsub")
+            .with_columns(pl.Series("c", col), pl.Series("r", rk), pl.Series("x", stop))
+            .filter((pl.col("c") >= 0) & (pl.col("r") < p.T))
+            .group_by("c", "owner_cik", "r")
+            .agg(pl.col("nsub").any(), pl.col("x").max())
+            .sort("c", "owner_cik", "r")
+        )
+        nxt = pl.col("r").shift(-1).over("c", "owner_cik").fill_null(p.T)
+        f = f.with_columns(pl.min_horizontal(pl.col("x"), nxt).alias("x"))
+        f = f.filter(~pl.col("nsub") & (pl.col("x") > pl.col("r")))
+        out = np.zeros((p.T + 1, p.N), dtype=np.int32)
+        cc = f["c"].to_numpy()
+        np.add.at(out, (f["r"].to_numpy(), cc), 1)
+        np.add.at(out, (np.minimum(f["x"].to_numpy(), p.T), cc), -1)
+        return np.cumsum(out, axis=0, dtype=np.int32)[: p.T].astype(np.float32)
+
+    return c.get("r2in5_roster", build)
+
+
+def _thin(c: Ctx, s: np.ndarray, live: np.ndarray) -> np.ndarray:
+    """``s`` (float32) with NaN on every session with fewer than ``MIN_LIVE`` universe names
+    in ``live`` (catalogue I7; no position, not a 0 book)."""
+    s = s.astype(np.float32)
+    s[(live & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
+    return s
+
+
+def _breadth(p, c: Ctx, w: int = W5, top2: bool = True, where=None, k: int = 2,
+             denom: str = "sqrt", xsame: bool = False) -> np.ndarray:  # fmt: skip
+    """NB / sqrt(|ROSTER| + 1) (``denom`` "sqrt"; "lin": / (|ROSTER| + 1); "none": NB) where
+    NB >= ``k``, else 0."""
+    nb = _nb(p, c, w, top2, where, xsame)
+    if denom == "none":
+        d = np.float32(1.0)
+    else:
+        r1 = _roster(p, c) + np.float32(1.0)
+        d = np.sqrt(r1) if denom == "sqrt" else r1
+    live = nb >= k
+    return _thin(c, np.where(live, nb / d, np.float32(0.0)), live)
+
+
+_N5 = "r2_in5_buy_breadth"
+_DESC5 = (
+    "IN5: how many insiders are buying. NB = distinct officers and directors (people) with a "
+    "discretionary open-market purchase owner-day of at least $10,000 (IN1's EV_BUY: code P, "
+    "no 10b5-1 flag, priced within 20% of the close) known in the last W sessions, CEO, CFO, "
+    "COO, president or chair counted twice; ROSTER = officers and directors with a Form 3/4/5 "
+    "known in the 400 days up to t"
+)
+
+
+@alpha(_N5, FAMILY, "IN5", _DESC5 + "; score NB / sqrt(ROSTER + 1) where NB >= 2, else 0; "
+       "W = 30 sessions", horizon="1-3m")  # fmt: skip
+def in5_main(p, c):
+    return _breadth(p, c)
+
+
+@alpha(f"{_N5}__w10", FAMILY, "IN5", _DESC5 + "; score NB / sqrt(ROSTER + 1) where NB >= 2; "
+       "W = 10 sessions (variant a)", horizon="weeks")  # fmt: skip
+def in5_w10(p, c):
+    return _breadth(p, c, w=10)
+
+
+@alpha(f"{_N5}__w60", FAMILY, "IN5", _DESC5 + "; score NB / sqrt(ROSTER + 1) where NB >= 2; "
+       "W = 60 sessions (variant a)", horizon="1-3m")  # fmt: skip
+def in5_w60(p, c):
+    return _breadth(p, c, w=60)
+
+
+@alpha(f"{_N5}__ge3", FAMILY, "IN5", _DESC5 + "; 1 where NB >= 3, else 0; W = 30 sessions "
+       "(variant b)", horizon="1-3m")  # fmt: skip
+def in5_ge3(p, c):
+    nb = _nb(p, c)
+    return _thin(c, (nb >= 3).astype(np.float32), nb >= 3)
+
+
+def _tight(p, c: Ctx, w: int = W5, gap: int = TIGHT5, top2: bool = True) -> np.ndarray:
+    """Variant (c): at row t the largest tight cluster known by then among events with K in
+    (t - w, t]: for each event e, the distinct owners (TOP twice) with an event of the same
+    column known at most w - 1 sessions before e (and not after it) whose first trade date
+    is within ``gap`` sessions of e's; float32."""
+    ev = _ev5(p, c).select("r", "c", "owner_cik", "top", "td0").with_row_index("e")
+    o = ev.rename({"r": "r2", "owner_cik": "o2", "top": "top2", "td0": "td2"}).drop("e")
+    j = ev.join(o, on="c").filter(
+        (pl.col("r2") <= pl.col("r")) & (pl.col("r2") > pl.col("r") - w)
+        & ((pl.col("td2") - pl.col("td0")).abs() <= gap)
+    )  # fmt: skip
+    wt = pl.when(pl.col("top2") & top2).then(2).otherwise(1)
+    n = (
+        j.group_by("e", "o2").agg(pl.col("r").first(), pl.col("c").first(), wt.max().alias("wt"))
+        .group_by("e").agg(pl.col("r").first(), pl.col("c").first(), pl.col("wt").sum().alias("n"))
+    )  # fmt: skip
+    out = np.zeros((p.T, p.N), dtype=np.float32)
+    r, cc, x = n["r"].to_numpy(), n["c"].to_numpy(), n["n"].to_numpy().astype(np.float32)
+    for a in range(w):
+        m = r + a < p.T
+        np.maximum.at(out, (r[m] + a, cc[m]), x[m])
+    return out
+
+
+@alpha(f"{_N5}__tight", FAMILY, "IN5", _DESC5 + "; tight cluster: buyers whose first trade "
+       "dates are within 5 sessions of each other (variant c), count / sqrt(ROSTER + 1) where "
+       ">= 2; W = 30 sessions", horizon="1-3m")  # fmt: skip
+def in5_tight(p, c):
+    nb = _tight(p, c)
+    live = nb >= 2
+    s = np.where(live, nb / np.sqrt(_roster(p, c) + np.float32(1.0)), np.float32(0.0))
+    return _thin(c, s, live)
+
+
+@alpha(f"{_N5}__nb", FAMILY, "IN5", _DESC5 + "; NB alone, including single buyers, not scaled "
+       "by the roster (variant d; the control for the buyer count); W = 30 sessions",
+       horizon="1-3m")  # fmt: skip
+def in5_nb(p, c):
+    return _breadth(p, c, k=1, denom="none")
+
+
+@alpha(f"{_N5}__seas", FAMILY, "IN5", _DESC5 + "; NB minus SEAS(NB), the mean NB of the "
+       "windows ending 252, 504 and 756 sessions before (variant e); W = 30 sessions",
+       horizon="1-3m")  # fmt: skip
+def in5_seas(p, c):
+    nb = _nb(p, c)
+    seas = (ops.delay(nb, 252) + ops.delay(nb, 504) + ops.delay(nb, 756)) / np.float32(3.0)
+    s = nb - seas
+    live = np.isfinite(s) & (s != 0)
+    return _thin(c, np.where(np.isfinite(s), s, np.float32(0.0)), live)
+
+
+@alpha(f"{_N5}__frac", FAMILY, "IN5", _DESC5 + "; the share of the roster buying, NB / (ROSTER "
+       "+ 1) where NB >= 2; W = 30 sessions", horizon="1-3m")  # fmt: skip
+def in5_frac(p, c):
+    return _breadth(p, c, denom="lin")
+
+
+@alpha(f"{_N5}__eq", FAMILY, "IN5", _DESC5.replace(", CEO, CFO, COO, president or chair counted "
+       "twice", "") + " (every buyer counted once); score NB / sqrt(ROSTER + 1) where NB >= 2; "
+       "W = 30 sessions", horizon="1-3m")  # fmt: skip
+def in5_eq(p, c):
+    return _breadth(p, c, top2=False)
+
+
+def _signed(p, c: Ctx, w: int = W5, top2: bool = True, centre: float = 1.5, where=None):
+    """ln(NB / centre) where NB >= 1, else 0: single buyers count against, clusters for."""
+    nb = _nb(p, c, w, top2, where)
+    live = nb >= 1
+    with np.errstate(divide="ignore"):
+        s = np.where(live, np.log(np.maximum(nb, 1.0) / np.float32(centre)), np.float32(0.0))
+    return _thin(c, s, live)
+
+
+_SG = "; signed ln(NB / 1.5) where NB >= 1, else 0: a single buyer counts against, two or more for"
+
+
+@alpha(f"{_N5}__sgn", FAMILY, "IN5", _DESC5 + _SG + "; W = 30 sessions", horizon="1-3m")
+def in5_sgn(p, c):
+    return _signed(p, c)
+
+
+@alpha(f"{_N5}__sgn_z", FAMILY, "IN5", _DESC5 + _SG + "; W = 30 sessions, z-scored",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in5_sgn_z(p, c):
+    return _signed(p, c)
+
+
+@alpha(f"{_N5}__big", FAMILY, "IN5", _DESC5 + "; only purchases of at least 1 bp of market cap "
+       "(IN1's scale) count; NB / sqrt(ROSTER + 1) where NB >= 2; W = 30 sessions",
+       horizon="1-3m")  # fmt: skip
+def in5_big(p, c):
+    return _breadth(p, c, where=pl.col("bps") >= 1.0)
+
+
+@alpha(f"{_N5}__in", FAMILY, "IN5", _DESC5 + "; NB / sqrt(ROSTER + 1) where NB >= 2, ranked "
+       "among names with at least one live buyer only (does breadth order buyers?); W = 30 "
+       "sessions", horizon="1-3m", gated=True)  # fmt: skip
+def in5_in(p, c):
+    nb = _nb(p, c)
+    s = np.where(nb >= 2, nb / np.sqrt(_roster(p, c) + np.float32(1.0)), np.float32(0.0))
+    return _thin(c, ops.gate(s, nb >= 1), nb >= 1)
+
+
+@alpha(f"{_N5}__small", FAMILY, "IN5", _DESC5 + "; NB / sqrt(ROSTER + 1) where NB >= 2, traded "
+       "in the less liquid half only; W = 30 sessions", horizon="1-3m", gated=True)  # fmt: skip
+def in5_small(p, c):
+    return ops.gate(_breadth(p, c), _half(c, True))
+
+
+@alpha(f"{_N5}__large", FAMILY, "IN5", _DESC5 + "; NB / sqrt(ROSTER + 1) where NB >= 2, traded "
+       "in the more liquid half only; W = 30 sessions", horizon="1-3m", gated=True)  # fmt: skip
+def in5_large(p, c):
+    return ops.gate(_breadth(p, c), _half(c, False))
+
+
+# second round: clusters lose against single buyers (``__sgn`` -0.56: forward 40-session excess
+# return 2012-2021 is +9 bp for one buyer, -97 bp for two, -185 bp for five or more), mostly
+# where the cluster's purchases are small for the company; the seasonal excess (``__seas``,
+# 0.86 at h60, both sides paying) is the one reading that works. Its plateau and its two legs
+# (buying now that is new for the season; habitual buyers now silent), the roster scale on it,
+# breadth signed by IN1's market-cap scale, and clusters without same-price group purchases.
+
+
+def _seas(p, c: Ctx, w: int = W5, top2: bool = True, lags=(252, 504, 756), leg: str = "both",
+          roster: bool = False) -> np.ndarray:  # fmt: skip
+    """NB - SEAS(NB), SEAS = the mean NB of the windows ending ``lags`` sessions before (all
+    lags inside the panel, else no score). ``leg`` "new": NB where SEAS = 0, else 0; "hist":
+    -SEAS where NB = 0, else 0. ``roster``: divided by sqrt(|ROSTER| + 1)."""
+    nb = _nb(p, c, w, top2)
+    seas = sum(ops.delay(nb, k) for k in lags) / np.float32(len(lags))
+    if leg == "new":
+        s = np.where(seas == 0, nb, np.float32(0.0))
+    elif leg == "hist":
+        s = np.where(nb == 0, -seas, np.float32(0.0))
+    else:
+        s = nb - seas
+    if roster:
+        s = s / np.sqrt(_roster(p, c) + np.float32(1.0))
+    s = np.where(np.isfinite(seas), s, np.float32(np.nan))
+    live = np.isfinite(s) & (s != 0)
+    return _thin(c, np.where(np.isfinite(s), s, np.float32(0.0)), live)
+
+
+_SE = "; NB minus SEAS(NB), the mean NB of the windows ending 252, 504 and 756 sessions before"
+
+
+@alpha(f"{_N5}__seas_w10", FAMILY, "IN5", _DESC5 + _SE + "; W = 10 sessions", horizon="1-3m")
+def in5_seas_w10(p, c):
+    return _seas(p, c, w=10)
+
+
+@alpha(f"{_N5}__seas_w60", FAMILY, "IN5", _DESC5 + _SE + "; W = 60 sessions", horizon="1-3m")
+def in5_seas_w60(p, c):
+    return _seas(p, c, w=60)
+
+
+@alpha(f"{_N5}__seas1", FAMILY, "IN5", _DESC5 + "; NB minus NB of the window ending 252 "
+       "sessions before (one year only); W = 30 sessions", horizon="1-3m")  # fmt: skip
+def in5_seas1(p, c):
+    return _seas(p, c, lags=(252,))
+
+
+@alpha(f"{_N5}__seas_z", FAMILY, "IN5", _DESC5 + _SE + "; W = 30 sessions, z-scored",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in5_seas_z(p, c):
+    return _seas(p, c)
+
+
+@alpha(f"{_N5}__seas_new", FAMILY, "IN5", _DESC5 + "; NB where SEAS(NB) = 0 (no buying in the "
+       "same windows 252, 504, 756 sessions before), else 0: the new-for-the-season leg; W = 30 "
+       "sessions", horizon="1-3m")  # fmt: skip
+def in5_seas_new(p, c):
+    return _seas(p, c, leg="new")
+
+
+@alpha(f"{_N5}__seas_hist", FAMILY, "IN5", _DESC5 + "; -SEAS(NB) where NB = 0, else 0: the "
+       "habitual buyers who are silent now (windows ending 252, 504, 756 sessions before); "
+       "W = 30 sessions", horizon="1-3m")  # fmt: skip
+def in5_seas_hist(p, c):
+    return _seas(p, c, leg="hist")
+
+
+@alpha(f"{_N5}__seas_eq", FAMILY, "IN5", _DESC5 + _SE + "; every buyer counted once; W = 30 "
+       "sessions", horizon="1-3m")  # fmt: skip
+def in5_seas_eq(p, c):
+    return _seas(p, c, top2=False)
+
+
+@alpha(f"{_N5}__seas_ros", FAMILY, "IN5", _DESC5 + _SE + ", divided by sqrt(ROSTER + 1); W = 30 "
+       "sessions", horizon="1-3m")  # fmt: skip
+def in5_seas_ros(p, c):
+    return _seas(p, c, roster=True)
+
+
+@alpha(f"{_N5}__netbig", FAMILY, "IN5", _DESC5 + "; signed breadth: distinct buyers of at least "
+       "1 bp of market cap minus distinct buyers of less (IN1's scale), TOP twice; W = 30 "
+       "sessions", horizon="1-3m")  # fmt: skip
+def in5_netbig(p, c):
+    big = _nb(p, c, where=pl.col("bps") >= 1.0)
+    small = _nb(p, c, where=pl.col("bps") < 1.0)
+    s = big - small
+    live = (big + small) > 0
+    return _thin(c, s, live)
+
+
+@alpha(f"{_N5}__xsame", FAMILY, "IN5", _DESC5 + "; without purchases that another insider of "
+       "the issuer reported at the same trade date and price (group purchases in an offering "
+       "or placement); NB / sqrt(ROSTER + 1) where NB >= 2; W = 30 sessions",
+       horizon="1-3m")  # fmt: skip
+def in5_xsame(p, c):
+    return _breadth(p, c, xsame=True)
+
+
+@alpha(f"{_N5}__xsame_nb", FAMILY, "IN5", _DESC5 + "; without same-date same-price group "
+       "purchases; NB alone including single buyers; W = 30 sessions", horizon="1-3m")  # fmt: skip
+def in5_xsame_nb(p, c):
+    return _breadth(p, c, k=1, denom="none", xsame=True)
+
+
+# third round: SEAS works through its "habitual buyers now silent" leg (``__seas_hist`` 0.83 at
+# h0 and h60, P&L correlation with IN1/IN2 near 0); the new-for-the-season leg is weak. Is it
+# the season? The same legs against off-season windows (126, 378, 630 sessions back) and
+# against all past windows (every 63 sessions to 756), the window plateau of the silent leg,
+# and the size halves.
+
+_OFF = (126, 378, 630)  # half a year off each seasonal lag
+_PAST = tuple(range(63, 757, 63))  # every quarter back to three years
+
+
+@alpha(f"{_N5}__offseas", FAMILY, "IN5", _DESC5 + "; control for the season: NB minus the mean NB "
+       "of the windows ending 126, 378 and 630 sessions before (off-season); W = 30 sessions",
+       horizon="1-3m")  # fmt: skip
+def in5_offseas(p, c):
+    return _seas(p, c, lags=_OFF)
+
+
+@alpha(f"{_N5}__offseas_hist", FAMILY, "IN5", _DESC5 + "; control for the season: -(mean NB of "
+       "the windows ending 126, 378 and 630 sessions before) where NB = 0, else 0; W = 30 "
+       "sessions", horizon="1-3m")  # fmt: skip
+def in5_offseas_hist(p, c):
+    return _seas(p, c, lags=_OFF, leg="hist")
+
+
+@alpha(f"{_N5}__past_hist", FAMILY, "IN5", _DESC5 + "; past buying in general: -(mean NB of the "
+       "windows ending every 63 sessions from 63 to 756 before) where NB = 0, else 0; W = 30 "
+       "sessions", horizon="1-3m")  # fmt: skip
+def in5_past_hist(p, c):
+    return _seas(p, c, lags=_PAST, leg="hist")
+
+
+@alpha(f"{_N5}__seas_hist_w10", FAMILY, "IN5", _DESC5 + "; -SEAS(NB) where NB = 0, else 0 "
+       "(windows ending 252, 504, 756 sessions before); W = 10 sessions", horizon="1-3m")  # fmt: skip
+def in5_seas_hist_w10(p, c):
+    return _seas(p, c, w=10, leg="hist")
+
+
+@alpha(f"{_N5}__seas_hist_w60", FAMILY, "IN5", _DESC5 + "; -SEAS(NB) where NB = 0, else 0 "
+       "(windows ending 252, 504, 756 sessions before); W = 60 sessions", horizon="1-3m")  # fmt: skip
+def in5_seas_hist_w60(p, c):
+    return _seas(p, c, w=60, leg="hist")
+
+
+@alpha(f"{_N5}__seas_small", FAMILY, "IN5", _DESC5 + _SE + "; W = 30 sessions, traded in the less "
+       "liquid half only", horizon="1-3m", gated=True)  # fmt: skip
+def in5_seas_small(p, c):
+    return ops.gate(_seas(p, c), _half(c, True))
+
+
+@alpha(f"{_N5}__seas_large", FAMILY, "IN5", _DESC5 + _SE + "; W = 30 sessions, traded in the more "
+       "liquid half only", horizon="1-3m", gated=True)  # fmt: skip
+def in5_seas_large(p, c):
+    return ops.gate(_seas(p, c), _half(c, False))
+
+
+@alpha(f"{_N5}__seas_hist_small", FAMILY, "IN5", _DESC5 + "; -SEAS(NB) where NB = 0, else 0; W = "
+       "30 sessions, traded in the less liquid half only", horizon="1-3m", gated=True)  # fmt: skip
+def in5_seas_hist_small(p, c):
+    return ops.gate(_seas(p, c, leg="hist"), _half(c, True))
+
+
+@alpha(f"{_N5}__seas_hist_large", FAMILY, "IN5", _DESC5 + "; -SEAS(NB) where NB = 0, else 0; W = "
+       "30 sessions, traded in the more liquid half only", horizon="1-3m", gated=True)  # fmt: skip
+def in5_seas_hist_large(p, c):
+    return ops.gate(_seas(p, c, leg="hist"), _half(c, False))
