@@ -1617,3 +1617,335 @@ def _sh13_hvd_lowa_ctrl(p, c):
             return np.where(np.isfinite(A), np.where(hv, np.maximum(-A, 0), 0), np.nan)
 
     return _lagged(c.get("r2sh13_hvdlowa", f).astype(np.float32))
+
+
+# --------------------------------------------------------------------------- SH14
+#
+# SH14 ``rally_shorted_divergence``: a month-long rise with shorting rising into it. Over a
+# month, a stock that climbs while its shorting climbs is being sold by contrarians who think
+# it has overshot, and the rise reverses; one that climbs while shorting falls has lost its
+# sceptics, and the rise stands. With ``up = max(RR_s / (sigma sqrt s), 0)`` (SH12's
+# industry-relative return, at least 2s/3 days) and ``T`` SH4's shorting trend
+# ``tr = (M_s(q*) - m_l) / (sd_l / sqrt s)``, m_l and sd_l the mean and sd of the daily q*
+# over the l sessions before the short window (at least l/2; sd floored at its 20th
+# percentile across members, as in Z_w), clipped to +-5: ``raw = -up * T`` (0 where
+# RR_s <= 0), (s, l) = (21, 126). Report: docs/alpha_research/reports/short_selling/SH14.md.
+#
+# Timing: as SH12 (as-of row d, delayed one row). Look-back: at most 316 sessions
+# ((s, l) = (63, 252) plus one row of delay; the 12-1 momentum control reads 253).
+
+_N14 = "r2_sh14_rally_shorted_divergence"
+_DESC14 = (
+    "SH14: a month-long rise with shorting rising into it reverses, one with shorting "
+    "falling stands; raw = -up * T, up = max(RR_s / (sigma_63 sqrt s), 0) with RR_s the "
+    "industry-relative (leave-one-out SIC2) log return over s sessions, T = SH4's trend of "
+    "the daily FINRA logit short ratio q* (mean over the s sessions against the mean of the "
+    "l sessions before, in units of their sd / sqrt s, clipped to +-5); 0 where RR_s <= 0; "
+    "(s, l) = (21, 126) unless stated; FINRA files and bars through t-1"
+)
+
+
+def _sh14(suffix: str, desc: str, horizon: str = "1-4w", **kw):
+    return alpha(f"{_N14}{suffix}", FAMILY, "SH14", f"{_DESC14}; {desc}", horizon=horizon, **kw)
+
+
+def _qx14(p, c) -> np.ndarray:
+    """``q*`` (as-of row d) with the days of an earnings reaction blanked: NaN where the name
+    had a release (XS18's event row a, usable at a) on one of rows d-4 .. d."""
+
+    def f():
+        return np.where(_ea13(p, c, 5), np.nan, _q_daily(p, c)).astype(np.float32)
+
+    return c.get("r2sh14_qx", f)
+
+
+def _tr14(p, c, s: int, lb: int, kind: str = "q") -> np.ndarray:
+    """SH4's trend ``tr`` on the as-of row d. ``kind="vw"``: the short window's mean is the
+    volume-weighted ``Q_s`` in place of the mean of daily q*; ``"x"``: q* without the
+    earnings-reaction days (``_qx14``)."""
+
+    def f():
+        q = _qx14(p, c) if kind == "x" else _q_daily(p, c)
+        ms = _q_w(p, c, s) if kind == "vw" else ops.ts_mean(q, s, int(np.ceil(2 * s / 3)))
+        ml = ops.delay(ops.ts_mean(q, lb, lb // 2), s)
+        sl = _floor_sd(p, ops.delay(ops.ts_std(q, lb, lb // 2), s))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            tr = (ms - ml) / (sl / np.float32(np.sqrt(s)))
+        return np.clip(tr, -5, 5).astype(np.float32)
+
+    return c.get(f"r2sh14_tr{s}_{lb}_{kind}", f)
+
+
+def _rrz14(p, c, w: int) -> np.ndarray:
+    """``RR_w / (sigma sqrt w)`` on the as-of row d, at least 2w/3 days (missing days add 0)."""
+
+    def f():
+        rr = ops.ts_sum(_rr12(p, c), w, int(np.ceil(2 * w / 3)))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return (rr / (_sig12(p, c) * np.float32(np.sqrt(w)))).astype(np.float32)
+
+    return c.get(f"r2sh14_rrz{w}", f)
+
+
+def _raw14(p, c, s: int = 21, lb: int = 126, kind: str = "q") -> np.ndarray:
+    """``-up * T`` on the as-of row d; 0 where ``RR_s <= 0``; NaN without T or RR. ``kind``:
+    "q" SH4's trend, "vw" its volume-weighted form, "a" ``M_s(a)`` in place of T."""
+
+    def f():
+        z = _rrz14(p, c, s)
+        x = _A12(p, c, s) if kind == "a" else _tr14(p, c, s, lb, kind)
+        with np.errstate(invalid="ignore"):
+            out = np.where(np.isfinite(z) & np.isfinite(x), -np.maximum(z, 0) * x, np.nan)
+        return out.astype(np.float32)
+
+    return c.get(f"r2sh14_raw{s}_{lb}_{kind}", f)
+
+
+def _sh14_alpha(s: int = 21, lb: int = 126, kind: str = "q"):
+    def fn(p, c):
+        return _lagged(_raw14(p, c, s, lb, kind))
+
+    return fn
+
+
+# SH14, first batch (planned before any result): the catalogue's forms and the controls
+
+_sh14("", "(s, l) = (21, 126), rank transform (the catalogue's construction)")(_sh14_alpha())
+_sh14("__z", "(21, 126), z transform (do the tails carry it?)", transform="z")(_sh14_alpha())
+_sh14("__s10", "(s, l) = (10, 63), return window 10 sessions (catalogue variant)",
+      horizon="1-5d")(_sh14_alpha(10, 63))  # fmt: skip
+_sh14("__s63", "(s, l) = (63, 252), return window 63 sessions (catalogue variant)",
+      horizon="1-3m")(_sh14_alpha(63, 252))  # fmt: skip
+_sh14("__ma", "M_21(a) (the mean abnormal short ratio over the 21 sessions, SH12's a) in "
+      "place of T (catalogue variant)")(_sh14_alpha(21, 126, "a"))  # fmt: skip
+
+
+def _nearhi14(p, c) -> np.ndarray:
+    """As-of row d: the total-return index of d within 10% of its maximum over the 126
+    sessions ending at d (at least 84)."""
+
+    def f():
+        hi = ops.ts_max(p.logp, 126, 84)
+        with np.errstate(invalid="ignore"):
+            return p.logp >= hi + np.log(0.9)
+
+    return c.get("r2sh14_nearhi", f)
+
+
+@_sh14("__hi", "(21, 126), only names within 10% of their 126-session high (total-return "
+       "index); 0 for the other names (catalogue variant)")  # fmt: skip
+def _sh14_hi(p, c):
+    def f():
+        x = _raw14(p, c)
+        return np.where(_nearhi14(p, c), x, np.where(np.isfinite(x), 0, np.nan))
+
+    return _lagged(c.get("r2sh14_hi", f).astype(np.float32))
+
+
+@_sh14("__up_ctrl", "Control: -up alone ((21, 126) names: the month's rally reversal with no "
+       "short flow, 0 where RR_21 <= 0)")  # fmt: skip
+def _sh14_up_ctrl(p, c):
+    def f():
+        z, T = _rrz14(p, c, 21), _tr14(p, c, 21, 126)
+        with np.errstate(invalid="ignore"):
+            return np.where(np.isfinite(z) & np.isfinite(T), -np.maximum(z, 0), np.nan)
+
+    return _lagged(c.get("r2sh14_upctrl", f).astype(np.float32))
+
+
+@_sh14("__t_ctrl", "Control: -T alone ((21, 126), SH4's form: rising shorting with no price "
+       "condition)")  # fmt: skip
+def _sh14_t_ctrl(p, c):
+    return _lagged(-_tr14(p, c, 21, 126))
+
+
+@_sh14("__mom_ctrl", "Control: 12-1 momentum, the log total return from the close of d-252 "
+       "to the close of d-21 (through t-1)", horizon="1-3m")  # fmt: skip
+def _sh14_mom_ctrl(p, c):
+    def f():
+        lp = p.logp
+        return (ops.delay(lp, 21) - ops.delay(lp, 252)).astype(np.float32)
+
+    return _lagged(c.get("r2sh14_mom", f))
+
+
+# SH14, second batch (planned before any result): which winners to sell, the pure
+# interaction, earnings windows (XS19: around releases the short-volume sign flips), the
+# halves (the catalogue's 2020-21 squeeze doubt) and volume weighting
+
+
+def _sub14(p, c, top: bool) -> np.ndarray:
+    def f():
+        z, T = _rrz14(p, c, 21), _tr14(p, c, 21, 126)
+        r = _xr12(p, z)
+        with np.errstate(invalid="ignore"):
+            m = (r >= 0.3) if top else (r <= -0.3)
+        return np.where(m & np.isfinite(T), -T, np.nan).astype(np.float32)
+
+    return _lagged(c.get(f"r2sh14_sub{int(top)}", f))
+
+
+_sh14("__win_t", "among the top fifth of RR_21 / sigma only, score -T (which winners the "
+      "short sellers leaned against), not weighted by the size of the rise (gated)",
+      gated=True)(lambda p, c: _sub14(p, c, True))  # fmt: skip
+_sh14("__lose_t", "among the bottom fifth of RR_21 / sigma only, score -T (mirror: does T "
+      "say more after a rise than after a fall?; gated)",
+      gated=True)(lambda p, c: _sub14(p, c, False))  # fmt: skip
+
+
+@_sh14("__xa", "the pure interaction: raw residual (cross-sectional OLS among members, "
+       "inputs winsorised) on T, up, RR_21 / sigma and RR_5 / sigma")  # fmt: skip
+def _sh14_xa(p, c):
+    def f():
+        z = _rrz14(p, c, 21)
+        up = np.maximum(z, 0).astype(np.float32)
+        xs = [_tr14(p, c, 21, 126), up, z, _rrz(p, c, 5)]
+        return _resid(p, c, _raw14(p, c), xs)
+
+    return _lagged(c.get("r2sh14_xa", f))
+
+
+@_sh14("__xea", "(21, 126), names with an earnings release on t-21 .. t out (no position; "
+       "XS19: around releases off-exchange shorting behaves like buying, and the 21-session "
+       "trend window then holds one)")  # fmt: skip
+def _sh14_xea(p, c):
+    return np.where(_ea13(p, c, 22), np.nan, _lagged(_raw14(p, c))).astype(np.float32)
+
+
+@_sh14("__small", "(21, 126), traded in the less liquid half only (63-session dollar volume "
+       "through t-1; the catalogue's half S squeeze doubt)", gated=True)  # fmt: skip
+def _sh14_small(p, c):
+    return ops.gate(_lagged(_raw14(p, c)), _half(p, c, True), hold=5)
+
+
+@_sh14("__large", "(21, 126), traded in the more liquid half only (mirror)", gated=True)
+def _sh14_large(p, c):
+    return ops.gate(_lagged(_raw14(p, c)), _half(p, c, False), hold=5)
+
+
+_sh14("__vw", "(21, 126), T with the volume-weighted Q_21 in place of the mean of daily q* "
+      "(SH3, SH12: volume weighting helped)")(_sh14_alpha(21, 126, "vw"))  # fmt: skip
+
+
+# SH14, third batch (after the first two: at (21, 126) the product is mostly -T alone (P&L
+# correlation 0.69, residual -0.21 after it) and the rally condition subtracts (-T among the
+# top fifth of risers -0.33, the pure interaction -0.46); (63, 252) is the strongest form,
+# 0.88 at h0, 0.66 after every control. Its own controls, its pure interaction and the
+# window plateau)
+
+
+def _up_ctrl14(p, c, s: int, lb: int) -> np.ndarray:
+    def f():
+        z, T = _rrz14(p, c, s), _tr14(p, c, s, lb)
+        with np.errstate(invalid="ignore"):
+            return np.where(np.isfinite(z) & np.isfinite(T), -np.maximum(z, 0), np.nan)
+
+    return _lagged(c.get(f"r2sh14_upctrl{s}_{lb}", f).astype(np.float32))
+
+
+_sh14("__up63_ctrl", "Control: -up alone over 63 sessions ((63, 252) names, 0 where RR_63 <= "
+      "0)", horizon="1-3m")(lambda p, c: _up_ctrl14(p, c, 63, 252))  # fmt: skip
+_sh14("__t63_ctrl", "Control: -T alone at (s, l) = (63, 252) (SH4's variant, no price "
+      "condition)", horizon="1-3m")(lambda p, c: _lagged(-_tr14(p, c, 63, 252)))  # fmt: skip
+
+
+@_sh14("__s63_xa", "(63, 252), the pure interaction: raw residual (cross-sectional OLS among "
+       "members, inputs winsorised) on T, up, RR_63 / sigma, RR_21 / sigma and RR_5 / "
+       "sigma", horizon="1-3m")  # fmt: skip
+def _sh14_s63_xa(p, c):
+    def f():
+        z = _rrz14(p, c, 63)
+        up = np.maximum(z, 0).astype(np.float32)
+        xs = [_tr14(p, c, 63, 252), up, z, _rrz14(p, c, 21), _rrz(p, c, 5)]
+        return _resid(p, c, _raw14(p, c, 63, 252), xs)
+
+    return _lagged(c.get("r2sh14_xa63", f))
+
+
+_sh14("__s42", "(s, l) = (42, 168), return window 42 sessions (plateau between 21 and 63)",
+      horizon="1-3m")(_sh14_alpha(42, 168))  # fmt: skip
+_sh14("__s126", "(s, l) = (126, 252), return window 126 sessions (plateau beyond 63)",
+      horizon="1-3m")(_sh14_alpha(126, 252))  # fmt: skip
+
+
+# SH14, fourth batch (same diagnosis): earnings windows at the level of the shorting days
+# (a 63-session window always holds a release, so names cannot be dropped), volume weighting,
+# shape and the halves at (63, 252)
+
+_sh14("__xeaq", "(21, 126), T from q* without the earnings-reaction days (rows a .. a+4 of "
+      "every release blanked; XS19)")(_sh14_alpha(21, 126, "x"))  # fmt: skip
+_sh14("__s63_xeaq", "(63, 252), T from q* without the earnings-reaction days (rows a .. a+4 "
+      "of every release blanked; XS19)", horizon="1-3m")(_sh14_alpha(63, 252, "x"))  # fmt: skip
+_sh14("__s63_vw", "(63, 252), T with the volume-weighted Q_63 in place of the mean of daily "
+      "q*", horizon="1-3m")(_sh14_alpha(63, 252, "vw"))  # fmt: skip
+_sh14("__s63_z", "(63, 252), z transform", horizon="1-3m", transform="z")(_sh14_alpha(63, 252))
+
+
+@_sh14("__s63_small", "(63, 252), traded in the less liquid half only (63-session dollar "
+       "volume through t-1)", horizon="1-3m", gated=True)  # fmt: skip
+def _sh14_s63_small(p, c):
+    return ops.gate(_lagged(_raw14(p, c, 63, 252)), _half(p, c, True), hold=5)
+
+
+@_sh14("__s63_large", "(63, 252), traded in the more liquid half only (mirror)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def _sh14_s63_large(p, c):
+    return ops.gate(_lagged(_raw14(p, c, 63, 252)), _half(p, c, False), hold=5)
+
+
+# SH14, fifth batch (after the third: at (63, 252) the product is T alone again (-T at 63
+# earns 0.92 at h0, the pure interaction 0.01); the product's window curve is 0.77 / 0.25 /
+# 1.07 / 0.88 / 0.59 at s = 10 / 21 / 42 / 63 / 126. The control for the best window, its
+# pure interaction, and whether T says more among risers than among fallers at 63)
+
+_sh14("__t42_ctrl", "Control: -T alone at (s, l) = (42, 168), no price condition",
+      horizon="1-3m")(lambda p, c: _lagged(-_tr14(p, c, 42, 168)))  # fmt: skip
+
+
+@_sh14("__s42_xa", "(42, 168), the pure interaction: raw residual (cross-sectional OLS among "
+       "members, inputs winsorised) on T, up, RR_42 / sigma, RR_21 / sigma and RR_5 / "
+       "sigma", horizon="1-3m")  # fmt: skip
+def _sh14_s42_xa(p, c):
+    def f():
+        z = _rrz14(p, c, 42)
+        up = np.maximum(z, 0).astype(np.float32)
+        xs = [_tr14(p, c, 42, 168), up, z, _rrz14(p, c, 21), _rrz(p, c, 5)]
+        return _resid(p, c, _raw14(p, c, 42, 168), xs)
+
+    return _lagged(c.get("r2sh14_xa42", f))
+
+
+def _sub14s(p, c, s: int, lb: int, top: bool) -> np.ndarray:
+    """-T among the top (or bottom) fifth of RR_s / sigma only; NaN elsewhere."""
+
+    def f():
+        z, T = _rrz14(p, c, s), _tr14(p, c, s, lb)
+        r = _xr12(p, z)
+        with np.errstate(invalid="ignore"):
+            m = (r >= 0.3) if top else (r <= -0.3)
+        return np.where(m & np.isfinite(T), -T, np.nan).astype(np.float32)
+
+    return _lagged(c.get(f"r2sh14_sub{s}_{lb}_{int(top)}", f))
+
+
+_sh14("__s63_win_t", "(63, 252): among the top fifth of RR_63 / sigma only, score -T (gated)",
+      horizon="1-3m", gated=True)(lambda p, c: _sub14s(p, c, 63, 252, True))  # fmt: skip
+_sh14("__s63_lose_t", "(63, 252): among the bottom fifth of RR_63 / sigma only, score -T "
+      "(mirror; gated)", horizon="1-3m", gated=True)(
+    lambda p, c: _sub14s(p, c, 63, 252, False)
+)  # fmt: skip
+
+
+# SH14, sixth batch (after the fifth: at (63, 252) -T among the top fifth of risers earns
+# 0.68 against 0.15 among the bottom fifth, the thesis's conditioning, unlike at 21 (-0.33 /
+# -0.19); the earnings-day blanking lifted (63, 252) from 0.88 to 0.99. The same at the best
+# window, (42, 168))
+
+_sh14("__s42_xeaq", "(42, 168), T from q* without the earnings-reaction days (rows a .. a+4 "
+      "of every release blanked)", horizon="1-3m")(_sh14_alpha(42, 168, "x"))  # fmt: skip
+_sh14("__s42_win_t", "(42, 168): among the top fifth of RR_42 / sigma only, score -T (gated)",
+      horizon="1-3m", gated=True)(lambda p, c: _sub14s(p, c, 42, 168, True))  # fmt: skip
+_sh14("__s42_lose_t", "(42, 168): among the bottom fifth of RR_42 / sigma only, score -T "
+      "(mirror; gated)", horizon="1-3m", gated=True)(
+    lambda p, c: _sub14s(p, c, 42, 168, False)
+)  # fmt: skip
