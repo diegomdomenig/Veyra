@@ -113,21 +113,53 @@ def wide(items: list[str]) -> pl.DataFrame:
     return out.sort("cik", "end")
 
 
+def _first_published(r: pl.DataFrame, av: str, tol_days: int) -> pl.DataFrame:
+    """Rows of ``r`` (cik, end, payload, ``av``) with ``_m``: each row's own period end, and
+    the payload (``end`` included) of its period's first-published row. Per cik, period ends
+    within ``tol_days`` of the previous one are one period (52/53-week fiscal years and
+    restated ends); its first-published row has the earliest ``av`` (then the earliest end)."""
+    r = r.sort("cik", "end")
+    gap = pl.col("end").diff().over("cik").dt.total_days()
+    r = r.with_columns(
+        (gap.is_null() | (gap > tol_days)).cast(pl.Int64).cum_sum().over("cik").alias("_cl")
+    )
+    rep = r.sort(av, "end", nulls_last=True).group_by("cik", "_cl").first()
+    members = r.select("cik", "_cl", pl.col("end").alias("_m"))
+    return members.join(rep, on=["cik", "_cl"], how="left").drop("_cl").sort("_m")
+
+
 def lag_join(df: pl.DataFrame, cols: list[str], quarters: int, tol_days: int = 20) -> pl.DataFrame:
     """Adds ``<col>__l`` and ``<col>__av__l``: the same firm's values for the period ending
-    ``quarters`` quarters earlier (period end within ``tol_days`` of end - 91.3 x quarters)."""
+    ``quarters`` quarters earlier (period end within ``tol_days`` of end - 91.3 x quarters),
+    and ``end_l``, that period's end.
+
+    Each column is matched on its own, over the rows where it is present, so a period end
+    that carries only other items does not hide the lagged quarter. Period ends within
+    ``tol_days`` of each other count as one period, represented by its first-published row,
+    so a later-published near-duplicate end (a 52/53-week year) never wins the match.
+    ``end_l`` is the matched period's end over rows with any of ``cols`` present."""
     days = int(round(91.31 * quarters))
-    right = df.select(
-        "cik", pl.col("end").alias("end_l"),
-        *[pl.col(c).alias(f"{c}__l") for c in cols],
-        *[pl.col(f"{c}__av").alias(f"{c}__av__l") for c in cols],
-    ).sort("end_l")  # fmt: skip
-    left = df.with_columns((pl.col("end") - pl.duration(days=days)).alias("_t")).sort("_t")
-    out = left.join_asof(
-        right, left_on="_t", right_on="end_l", by="cik", strategy="nearest",
-        tolerance=f"{tol_days}d", check_sortedness=False,
-    )  # fmt: skip
-    return out.drop("_t").sort("cik", "end")
+    tol = f"{tol_days}d"
+    out = df.with_columns((pl.col("end") - pl.duration(days=days)).alias("_t")).sort("_t")
+
+    def attach(out: pl.DataFrame, r: pl.DataFrame) -> pl.DataFrame:
+        return out.join_asof(
+            r, left_on="_t", right_on="_m", by="cik", strategy="nearest", tolerance=tol,
+            check_sortedness=False,
+        ).drop("_m")  # fmt: skip
+
+    present = pl.any_horizontal(*[pl.col(c).is_not_null() for c in cols])
+    first_av = pl.min_horizontal(*[pl.col(f"{c}__av") for c in cols]).alias("_av")
+    r = df.filter(present).select("cik", "end", first_av)
+    out = attach(out, _first_published(r, "_av", tol_days).select("cik", "_m", end_l="end"))
+    for c in cols:
+        r = df.filter(pl.col(c).is_not_null()).select(
+            "cik", "end", pl.col(c).alias(f"{c}__l"), pl.col(f"{c}__av").alias(f"{c}__av__l")
+        )
+        r = _first_published(r, f"{c}__av__l", tol_days).drop("end")
+        out = attach(out, r)
+    order = [*df.columns, "end_l", *[f"{c}__l" for c in cols], *[f"{c}__av__l" for c in cols]]
+    return out.select(order).sort("cik", "end")
 
 
 def lay(

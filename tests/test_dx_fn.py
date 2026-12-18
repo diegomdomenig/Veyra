@@ -37,6 +37,39 @@ def test_lag_join_matches_same_quarter_a_year_earlier():
     assert two["x__l"][0] == 4.0
 
 
+def test_lag_join_ignores_rows_without_the_column():
+    # 2014-03-28 carries only y; it is nearer the target (2014-03-31) than x's own quarter
+    # end 2014-04-05, and must not hide it.
+    df = pl.DataFrame({
+        "cik": ["1"] * 3,
+        "end": [date(2014, 3, 28), date(2014, 4, 5), date(2015, 3, 31)],
+        "x": [None, 1.0, 5.0],
+        "x__av": [None, date(2014, 5, 1), date(2015, 5, 1)],
+        "y": [7.0, None, 8.0],
+        "y__av": [date(2014, 4, 20), None, date(2015, 5, 1)],
+    })  # fmt: skip
+    r = D.lag_join(df, ["x", "y"], 4).filter(pl.col("end") == date(2015, 3, 31)).row(0, named=True)
+    assert r["x__l"] == 1.0 and r["x__av__l"] == date(2014, 5, 1)
+    assert r["y__l"] == 7.0 and r["y__av__l"] == date(2014, 4, 20)
+    assert r["end_l"] == date(2014, 3, 28)  # first published of the two near-duplicate ends
+
+
+def test_lag_join_takes_first_published_of_near_duplicate_ends():
+    # One fiscal quarter tagged at two ends (52/53-week year): 2014-03-29 filed first, the
+    # nearer 2014-03-31 only in a later filing. The first-published value is the match.
+    df = pl.DataFrame({
+        "cik": ["1"] * 3,
+        "end": [date(2014, 3, 29), date(2014, 3, 31), date(2015, 3, 28)],
+        "x": [1.0, 1.1, 5.0],
+        "x__av": [date(2014, 5, 1), date(2015, 5, 1), date(2015, 5, 1)],
+    })  # fmt: skip
+    out = D.lag_join(df, ["x"], 4)
+    r = out.filter(pl.col("end") == date(2015, 3, 28)).row(0, named=True)
+    assert r["x__l"] == 1.0 and r["x__av__l"] == date(2014, 5, 1)
+    assert r["end_l"] == date(2014, 3, 29)
+    assert out.height == df.height and out.columns[: len(df.columns)] == df.columns
+
+
 def test_max_avail_is_latest_and_null_if_any_missing():
     df = pl.DataFrame({"a": [date(2015, 1, 2), date(2015, 1, 2)], "b": [date(2015, 3, 1), None]})
     v = df.select(D.max_avail("a", "b").alias("m"))["m"].to_list()
