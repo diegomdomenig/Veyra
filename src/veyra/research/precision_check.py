@@ -82,7 +82,7 @@ def stored(name: str) -> dict | None:
     from veyra.research import evaluate
 
     try:
-        s = evaluate.load(name, WINDOW)
+        s = evaluate.load(name, WINDOW, all_panels=True)  # the 2004-panel result it compares to
     except KeyError:
         return None
     head = s.summary.get("headline_version") or evaluate.version(s.summary["neutral"])
