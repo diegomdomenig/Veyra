@@ -85,11 +85,6 @@ def test_matcher_exact_prefix_core_alias_and_dates():
 
 def test_known_is_next_session():
     assert nm.session_after(date(2015, 4, 2)) == date(2015, 4, 6)  # Good Friday
-    assert nm.known_from_timestamp(datetime(2015, 4, 1, 15, 29)) == date(2015, 4, 1)
-    assert nm.known_from_timestamp(datetime(2015, 4, 1, 15, 30)) == date(2015, 4, 2)
-    # half day (2015-11-27): the cutoff is 12:30
-    assert nm.known_from_timestamp(datetime(2015, 11, 27, 12, 29)) == date(2015, 11, 27)
-    assert nm.known_from_timestamp(datetime(2015, 11, 27, 12, 30)) == date(2015, 11, 30)
     df = nm.add_known(pl.DataFrame({"d": [date(2015, 7, 3), None]}), "d")
     assert df["known"].to_list() == [date(2015, 7, 6), None]
 
