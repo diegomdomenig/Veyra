@@ -112,6 +112,8 @@ FILE_TAGS: dict[str, tuple[str, ...]] = {
     "r2/macro_etf.py": ("ma", "px", "in"),
     "r2/news.py": ("nw", "px", "in"),
     "r2/short_selling.py": ("sh", "px"),
+    "r2/alternative.py": ("al", "px"),
+    "r2/cross_source.py": ("fl", "nw", "px"),
     "dx/px_round3.py": ("in",), "dx/px_vol.py": ("px",), "dx/tx_llm.py": ("fl", "ll"),
 }  # fmt: skip
 
