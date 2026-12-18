@@ -502,3 +502,619 @@ def in1_usdctr_z(p, c):
     ev = _events(p, c)
     x = np.minimum(np.log(ev["dpv"].to_numpy() / 1e5), LB_CAP)
     return _dec(p, c, ev, x, 40)
+
+
+# =========================================================================== IN2 buy_vs_pay
+# IN2 ``buy_vs_pay``: what matters is how much of their own money an insider commits. Each
+# EV_BUY purchase (as IN1) is measured against the buyer's own equity pay, ``PAY`` (catalogue
+# I8): the value of the stock awards, units and options the issuer granted the owner in the
+# 400 calendar days before K (grant lines known by K; each valued at the close of its trade
+# session, or of its own K-1 if that is earlier, so never later than the purchase's K-1;
+# options at 0.35 of the stock price). r = dpV / max(PAY, $50,000); an owner without a grant
+# in the window takes the median PAY of the issuer's roster members of the same tier (officer
+# or outside director; owners with a Form 3/4/5 known in the 400 days whose latest filing in
+# that window is not flagged "no longer subject to Section 16"); with no such member the
+# event is dropped. x = ln(1 + r), capped at ln 6; score = DEC(x, 60).
+# Report: docs/alpha_research/reports/insider_trades/IN2.md.
+# Look-back: events at most H - 1 <= 119 sessions back; each reads grants and roster filings
+# at most 400 calendar days (about 276 sessions) before its K, and bars through K-1.
+
+PAY_DAYS = 400  # calendar days of grants in PAY (catalogue I8)
+PAY_FLOOR = 50_000.0  # r = dpV / max(PAY, $50,000)
+R_CAP = float(np.log(6.0))  # x = ln(1 + r) capped at ln 6
+OPT_VALUE = 0.35  # an at-the-money option's value as a share of the stock price
+
+
+def _person_inside(officer: pl.Expr, director: pl.Expr) -> pl.Expr:
+    person = ~pl.col("owner_name").fill_null("").str.to_lowercase().str.contains(_ENTITY)
+    return person & (officer.fill_null(False) | director.fill_null(False))
+
+
+@lru_cache(maxsize=1)
+def _pay_buy_lines() -> pl.DataFrame:
+    """IN1's discretionary purchase lines (``_buy_lines``) with ``off`` (the buyer is an
+    officer, not only a director) in place of ``top``."""
+    from veyra.sec import insider as INS
+
+    t = (
+        pl.scan_parquet(INS.TRADES_PATH)
+        .filter(
+            pl.col("code") == "P",
+            ~pl.col("derivative"),
+            pl.col("acq_disp") == "A",
+            pl.col("form").is_in(["4", "5"]),
+            ~pl.col("amendment"),
+            pl.col("in_universe"),
+            pl.col("known") <= LAST_KNOWN,
+            pl.col("trans_date").is_not_null(),
+            pl.col("trans_date") <= pl.col("filed"),
+            pl.col("trans_date") >= pl.col("filed") - pl.duration(days=1100),
+            pl.col("shares") > 0,
+            pl.col("price") > 0,
+        )
+        .select(
+            "issuer_cik",
+            "owner_cik",
+            "owner_name",
+            "is_officer",
+            "is_director",
+            "known",
+            "trans_date",
+            "shares",
+            "price",
+            "plan_fn",
+            "aff10b5one",
+        )  # fmt: skip
+        .collect()
+    )
+    plan = pl.col("plan_fn").fill_null(False) | pl.col("aff10b5one").fill_null(False)
+    t = t.filter(_person_inside(pl.col("is_officer"), pl.col("is_director")) & ~plan)
+    t = t.with_columns(pl.col("is_officer").fill_null(False).alias("off"))
+    key = ["issuer_cik", "trans_date", "shares", "price"]
+    t = t.filter(pl.col("owner_cik") == pl.col("owner_cik").min().over(key))
+    t = t.select("issuer_cik", "owner_cik", "known", "trans_date", "shares", "price", "off")
+    from veyra.research.alphas.dx import _ev_common as E
+
+    return E.with_security(t, "issuer_cik").select(
+        "security_id", "owner_cik", "known", "trans_date", "shares", "price", "off"
+    )
+
+
+@lru_cache(maxsize=1)
+def _grant_lines() -> pl.DataFrame:
+    """Catalogue I8's grant lines (code A, acquired, Form 4/5, no amendments, known by
+    2023-12-31): ``kind`` 0 = stock award (non-derivative; counted only if its price is null or
+    below 0.2 of the stock price, on the panel), 1 = unit (derivative, no exercise price),
+    2 = option (derivative, exercise price > 0); ``sh`` = shares, or underlying shares for
+    derivatives. Mapped to securities."""
+    from veyra.sec import insider as INS
+
+    t = (
+        pl.scan_parquet(INS.TRADES_PATH)
+        .filter(
+            pl.col("code") == "A",
+            pl.col("acq_disp") == "A",
+            pl.col("form").is_in(["4", "5"]),
+            ~pl.col("amendment"),
+            pl.col("in_universe"),
+            pl.col("known") <= LAST_KNOWN,
+            pl.col("trans_date").is_not_null(),
+            pl.col("trans_date") <= pl.col("filed"),
+            pl.col("trans_date") >= pl.col("filed") - pl.duration(days=1100),
+        )
+        .select(
+            "issuer_cik",
+            "owner_cik",
+            "known",
+            "trans_date",
+            "derivative",
+            "shares",
+            "underlying_shares",
+            "price",
+            "exercise_price",
+        )  # fmt: skip
+        .collect()
+    )
+    xp = pl.col("exercise_price").fill_null(0.0)
+    t = t.with_columns(
+        pl.when(~pl.col("derivative")).then(0).when(xp > 0).then(2).otherwise(1)
+        .cast(pl.Int8).alias("kind"),
+        pl.when(pl.col("derivative")).then(pl.col("underlying_shares"))
+        .otherwise(pl.col("shares")).alias("sh"),
+    ).filter(pl.col("sh") > 0)  # fmt: skip
+    t = t.select("issuer_cik", "owner_cik", "known", "trans_date", "kind", "sh", "price")
+    from veyra.research.alphas.dx import _ev_common as E
+
+    return E.with_security(t, "issuer_cik").select(
+        "security_id", "owner_cik", "known", "trans_date", "kind", "sh", "price"
+    )
+
+
+@lru_cache(maxsize=1)
+def _roster_lines() -> pl.DataFrame:
+    """Catalogue I4's ``ROSTER`` filings: every Form 3, 4 or 5 (amendments included) of an
+    officer or director who is a person, known by 2023-12-31: ``owner_cik``, ``known``,
+    ``off`` (officer) and ``nsub`` (the filing says the owner is no longer subject to Section
+    16). Mapped to securities."""
+    from veyra.sec import insider as INS
+
+    o = (
+        pl.scan_parquet(INS.OWNERS_PATH)
+        .filter(pl.col("in_universe"), pl.col("known") <= LAST_KNOWN)
+        .filter(_person_inside(pl.col("is_officer"), pl.col("is_director")))
+        .select(
+            "accn",
+            "issuer_cik",
+            "owner_cik",
+            "known",
+            pl.col("is_officer").fill_null(False).alias("off"),
+        )  # fmt: skip
+        .collect()
+    )
+    ns = [
+        pl.scan_parquet(path)
+        .filter(pl.col("in_universe"), pl.col("known") <= LAST_KNOWN, pl.col("not_subject_sec16"))
+        .select("accn")
+        .unique()
+        .collect()
+        for path in (INS.TRADES_PATH, INS.HOLDINGS_PATH)
+    ]
+    nsub = pl.concat(ns).unique().with_columns(pl.lit(True).alias("nsub"))
+    o = o.join(nsub, on="accn", how="left").with_columns(pl.col("nsub").fill_null(False))
+    o = o.select("issuer_cik", "owner_cik", "known", "off", "nsub")
+    from veyra.research.alphas.dx import _ev_common as E
+
+    return E.with_security(o, "issuer_cik").select(
+        "security_id", "owner_cik", "known", "off", "nsub"
+    )
+
+
+def _cols_rows(p, frame: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Panel column, row of ``known`` (first session on or after it) and row of the last
+    session on or before ``trans_date`` (if the frame has one) of each row of ``frame``."""
+    dates = p.dates.astype("datetime64[D]")
+    pos = {s: i for i, s in enumerate(p.ids)}
+    col = np.array([pos.get(s, -1) for s in frame["security_id"].to_list()], dtype=np.int64)
+    rk = np.searchsorted(dates, frame["known"].to_numpy().astype("datetime64[D]"), "left")
+    if "trans_date" not in frame.columns:
+        return col, rk, rk
+    td = frame["trans_date"].to_numpy().astype("datetime64[D]")
+    return col, rk, np.searchsorted(dates, td, "right") - 1
+
+
+def _grant_values(p, opt: float = OPT_VALUE, fmv: bool = False) -> pl.DataFrame:
+    """Each grant line's value (``val``) on panel ``p``, per (``c``, ``owner_cik``,
+    ``known``), with its running sum ``cum`` and count ``n`` over the owner's grants at that
+    column. Prices: the close of the grant's trade session, or of its own K-1 if earlier.
+    ``opt``: an option's value as a share of the stock price; ``fmv``: also count stock awards
+    reported at a price near the market (catalogue I8 counts only those priced below 0.2 of
+    it)."""
+    g = _grant_lines()
+    col, rk, rtd = _cols_rows(p, g)
+    rpx = np.minimum(rtd, rk - 1)
+    ok = (col >= 0) & (rpx >= 0) & (rk < p.T)
+    px = np.full(len(col), np.nan)
+    px[ok] = np.asarray(p.close[rpx[ok], col[ok]], dtype=np.float64)
+    kind = g["kind"].to_numpy()
+    price = g["price"].to_numpy()
+    with np.errstate(invalid="ignore"):
+        award = ~(price >= 0.2 * px) | fmv  # stock awards: price null or below 0.2 of the stock's
+        val = g["sh"].to_numpy() * px * np.where(kind == 2, opt, 1.0)
+    keep = ok & np.isfinite(val) & (val > 0) & ((kind != 0) | award)
+    out = (
+        g.select("owner_cik", "known")
+        .with_columns(pl.Series("c", col), pl.Series("val", val))
+        .filter(pl.Series(keep))
+        .group_by("c", "owner_cik", "known")
+        .agg(pl.col("val").sum(), pl.len().alias("k"))
+        .sort("c", "owner_cik", "known")
+    )
+    return out.with_columns(
+        pl.col("val").cum_sum().over("c", "owner_cik").alias("cum"),
+        pl.col("k").cum_sum().over("c", "owner_cik").alias("n"),
+    ).select("c", "owner_cik", "known", "cum", "n")
+
+
+def _pay_at(q: pl.DataFrame, gv: pl.DataFrame, owner: str = "owner_cik") -> pl.DataFrame:
+    """``q`` (``c``, ``owner``, ``day``) with ``pay`` and ``npay``: the sum and count of the
+    owner's grants known in (day - 400 days, day]."""
+    gv = gv.rename({"owner_cik": owner}) if owner != "owner_cik" else gv
+    q = q.with_columns((pl.col("day") - pl.duration(days=PAY_DAYS)).alias("day0"))
+    a = q.sort("day").join_asof(gv, left_on="day", right_on="known", by=["c", owner],
+                                strategy="backward").drop("known")  # fmt: skip
+    a = a.sort("day0").join_asof(
+        gv.rename({"cum": "cum0", "n": "n0"}), left_on="day0", right_on="known",
+        by=["c", owner], strategy="backward",
+    ).drop("known")  # fmt: skip
+    return a.with_columns(
+        (pl.col("cum").fill_null(0.0) - pl.col("cum0").fill_null(0.0)).alias("pay"),
+        (pl.col("n").fill_null(0) - pl.col("n0").fill_null(0)).alias("npay"),
+    ).drop("cum", "cum0", "n", "n0", "day0")
+
+
+def _pay_events(p, c: Ctx, **gkw) -> pl.DataFrame:
+    """IN2's EV_BUY events on panel ``p``: one row per (``r``, ``c``, ``owner_cik``) with
+    ``dpv``, ``off``, ``bps`` and ``lb`` (as IN1), ``pay`` (the owner's own PAY, or the roster
+    median of the same tier), ``own`` (the owner had a grant in the 400 days), ``ratio``
+    (dpV / max(pay, $50,000)) and ``x`` (ln(1 + ratio), capped at ln 6). Events with neither
+    an own grant nor a same-tier roster member are dropped. Bars through K-1 only. ``gkw``
+    go to ``_grant_values``."""
+    lines = _pay_buy_lines()
+    dates = p.dates.astype("datetime64[D]")
+    col, rk, rtd = _cols_rows(p, lines)
+    ok = (col >= 0) & (rk >= 1) & (rk < p.T)
+    col, rk, rtd = col[ok], rk[ok], rtd[ok]
+    lines = lines.filter(pl.Series(ok))
+    rpx = np.minimum(rtd, rk - 1)
+    good = rpx >= 0
+    px = np.full(len(rk), np.nan)
+    px[good] = np.asarray(p.close[rpx[good], col[good]], dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        band = np.abs(lines["price"].to_numpy() / px - 1.0) <= 0.2
+    lines = lines.with_columns(
+        pl.Series("r", rk), pl.Series("c", col),
+        (pl.col("shares") * pl.col("price")).alias("v"),
+    ).filter(pl.Series(band))  # fmt: skip
+    ev = lines.group_by("r", "c", "owner_cik").agg(
+        pl.col("v").sum().alias("dpv"), pl.col("off").any()
+    )
+    ev = ev.filter(pl.col("dpv") >= MIN_VALUE).sort("r", "c", "owner_cik")
+    r, cc = ev["r"].to_numpy(), ev["c"].to_numpy()
+    mcap = np.asarray(c.fund("mcap")[r - 1, cc], dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        bps = 1e4 * ev["dpv"].to_numpy() / np.where(mcap > 0, mcap, np.nan)
+    ev = ev.with_columns(
+        pl.Series("bps", bps), pl.Series("lb", np.minimum(np.log1p(bps), LB_CAP)),
+        pl.Series("day", dates[r]).cast(pl.Date), pl.Series("eid", np.arange(ev.height)),
+    )  # fmt: skip
+    gv = _grant_values(p, **gkw)
+    ev = _pay_at(ev, gv).sort("eid").with_columns((pl.col("npay") > 0).alias("own"))
+    # owners without a grant: the median PAY of the issuer's same-tier roster members
+    need = ev.filter(~pl.col("own")).select("eid", "c", "owner_cik", "day", "off")
+    ros = (
+        _roster_lines().with_columns(pl.Series("c", _cols_rows(p, _roster_lines())[0]))
+        .filter(pl.col("c") >= 0)
+        .group_by("c", "owner_cik", "known").agg(pl.col("off").last(), pl.col("nsub").any())
+        .sort("c", "owner_cik", "known")
+        .rename({"owner_cik": "m", "off": "m_off"})
+    )  # fmt: skip
+    pairs = need.join(ros.select("c", "m").unique(), on="c").filter(
+        pl.col("m") != pl.col("owner_cik")
+    )
+    pairs = pairs.sort("day").join_asof(ros, left_on="day", right_on="known", by=["c", "m"],
+                                        strategy="backward")  # fmt: skip
+    pairs = pairs.filter(
+        pl.col("known") > pl.col("day") - pl.duration(days=PAY_DAYS),
+        ~pl.col("nsub"),
+        pl.col("m_off") == pl.col("off"),
+    ).select("eid", "c", "m", "day")
+    med = _pay_at(pairs, gv, owner="m").group_by("eid").agg(pl.col("pay").median().alias("med"))
+    ev = ev.join(med, on="eid", how="left").sort("eid")
+    ev = ev.with_columns(
+        pl.when(pl.col("own")).then(pl.col("pay")).otherwise(pl.col("med")).alias("pay")
+    )
+    ev = ev.filter(pl.col("pay").is_not_null())
+    ratio = pl.col("dpv") / pl.max_horizontal(pl.col("pay"), pl.lit(PAY_FLOOR))
+    ev = ev.with_columns(ratio.alias("ratio"))
+    return ev.with_columns(pl.min_horizontal(pl.col("ratio").log1p(), pl.lit(R_CAP)).alias("x"))
+
+
+def _pay_score(p, c: Ctx, field="x", h: int = 60, where=None, **gkw) -> np.ndarray:
+    """``DEC(field, h)`` over IN2's events (``field``: a column name or a polars expression;
+    ``where``: a polars filter on the events; ``gkw``: how grants are valued)."""
+    ev = _pay_events(p, c, **gkw)
+    if where is not None:
+        ev = ev.filter(where)
+    e = pl.col(field) if isinstance(field, str) else field
+    x = ev.with_columns(e.cast(pl.Float64).alias("_x"))["_x"].to_numpy()
+    return _dec(p, c, ev, x, h)
+
+
+_N2 = "r2_in2_buy_vs_pay"
+_DESC2 = (
+    "IN2: discretionary open-market purchases (as IN1: code P, no 10b5-1 flag, priced within "
+    "20% of the close, officers and directors who are people, owner-days of at least $10,000) "
+    "measured against the buyer's own equity pay: r = value / max(PAY, $50,000), PAY = grants "
+    "of stock, units and options (at 0.35) in the 400 days before (else the same-tier roster "
+    "median)"
+)
+_X = "; x = ln(1 + r) capped at ln 6"
+
+
+@alpha(_N2, FAMILY, "IN2", _DESC2 + _X + ", linearly decayed over 60 sessions, summed over "
+       "owners", horizon="1-3m")  # fmt: skip
+def in2_main(p, c):
+    return _pay_score(p, c)
+
+
+@alpha(f"{_N2}__h20", FAMILY, "IN2", _DESC2 + _X + ", decayed over 20 sessions (variant a)",
+       horizon="1m")  # fmt: skip
+def in2_h20(p, c):
+    return _pay_score(p, c, h=20)
+
+
+@alpha(f"{_N2}__h120", FAMILY, "IN2", _DESC2 + _X + ", decayed over 120 sessions (variant a)",
+       horizon="3-6m")  # fmt: skip
+def in2_h120(p, c):
+    return _pay_score(p, c, h=120)
+
+
+@alpha(f"{_N2}__ge1", FAMILY, "IN2", _DESC2 + "; 1 per purchase of at least a year of equity "
+       "pay (r >= 1), decayed over 60 sessions (variant b)", horizon="1-3m")  # fmt: skip
+def in2_ge1(p, c):
+    return _pay_score(p, c, field=pl.lit(1.0), where=pl.col("ratio") >= 1.0)
+
+
+@alpha(f"{_N2}__off", FAMILY, "IN2", _DESC2 + _X + ", officers only, decayed over 60 sessions "
+       "(variant c)", horizon="1-3m")  # fmt: skip
+def in2_off(p, c):
+    return _pay_score(p, c, where=pl.col("off"))
+
+
+@alpha(f"{_N2}__dir", FAMILY, "IN2", _DESC2 + _X + ", outside directors only (the mirror of "
+       "variant c), decayed over 60 sessions", horizon="1-3m")  # fmt: skip
+def in2_dir(p, c):
+    return _pay_score(p, c, where=~pl.col("off"))
+
+
+@alpha(f"{_N2}__xlb", FAMILY, "IN2", _DESC2 + "; x = min(r, 5) x ln(1 + bps of market cap) "
+       "(capped at ln 51), decayed over 60 sessions (variant d)", horizon="1-3m")  # fmt: skip
+def in2_xlb(p, c):
+    return _pay_score(p, c, field=pl.min_horizontal(pl.col("ratio"), 5.0) * pl.col("lb"))
+
+
+@alpha(f"{_N2}__z", FAMILY, "IN2", _DESC2 + _X + ", decayed over 60 sessions, z-scored",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in2_z(p, c):
+    return _pay_score(p, c)
+
+
+@alpha(f"{_N2}__own", FAMILY, "IN2", _DESC2 + _X + ", only buyers with a grant of their own "
+       "in the 400 days (no roster fallback), decayed over 60 sessions",
+       horizon="1-3m")  # fmt: skip
+def in2_own(p, c):
+    return _pay_score(p, c, where=pl.col("own"))
+
+
+@alpha(f"{_N2}__in", FAMILY, "IN2", _DESC2 + _X + ", decayed over 60 sessions, ranked among "
+       "the names with a live purchase only (does r order buyers?)", horizon="1-3m",
+       gated=True)  # fmt: skip
+def in2_in(p, c):
+    s = _pay_score(p, c)
+    return ops.gate(s, s > 0)
+
+
+@alpha(f"{_N2}__large", FAMILY, "IN2", _DESC2 + _X + ", decayed over 60 sessions, traded in "
+       "the more liquid half only (catalogue: adds most in ranks 1-1,000)", horizon="1-3m",
+       gated=True)  # fmt: skip
+def in2_large(p, c):
+    return ops.gate(_pay_score(p, c), _half(c, False))
+
+
+@alpha(f"{_N2}__small", FAMILY, "IN2", _DESC2 + _X + ", decayed over 60 sessions, traded in "
+       "the less liquid half only", horizon="1-3m", gated=True)  # fmt: skip
+def in2_small(p, c):
+    return ops.gate(_pay_score(p, c), _half(c, True))
+
+
+# second round: the catalogue form is flat (styled 0.13) and r does not order buyers among
+# themselves (``__in``); event returns rise with r (r < 0.05: -30 bp over 40 sessions, r > 3:
+# +97 bp), but officers' purchases lose (``__off``) and r adds little to IN1's market-cap
+# scale in a pooled regression. As IN1, try the scale as a sign: small purchases against pay
+# count against.
+
+
+def _rctr(centre) -> pl.Expr:
+    """ln((1 + r) / (1 + centre)) with ln(1 + r) capped at ln 6: purchases above ``centre``
+    years of equity pay count for, smaller ones against (``centre``: a number or an
+    expression)."""
+    c0 = centre if isinstance(centre, pl.Expr) else pl.lit(float(centre))
+    return pl.col("x") - (1.0 + c0).log()
+
+
+_RC = "; signed x = ln((1 + r) / (1 + centre)) (ln(1 + r) capped at ln 6)"
+
+
+@alpha(f"{_N2}__ctr0p15_z", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.15, decayed over 60 "
+       "sessions, z-scored", horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr0p15_z(p, c):
+    return _pay_score(p, c, field=_rctr(0.15))
+
+
+@alpha(f"{_N2}__ctr0p5_z", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, decayed over 60 "
+       "sessions, z-scored", horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr0p5_z(p, c):
+    return _pay_score(p, c, field=_rctr(0.5))
+
+
+@alpha(f"{_N2}__ctr1_z", FAMILY, "IN2", _DESC2 + _RC + ", centre 1 (a year of equity pay), "
+       "decayed over 60 sessions, z-scored", horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr1_z(p, c):
+    return _pay_score(p, c, field=_rctr(1.0))
+
+
+@alpha(f"{_N2}__ctr0p5", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, decayed over 60 "
+       "sessions", horizon="1-3m")  # fmt: skip
+def in2_ctr0p5(p, c):
+    return _pay_score(p, c, field=_rctr(0.5))
+
+
+@alpha(f"{_N2}__ctrtier_z", FAMILY, "IN2", _DESC2 + _RC + ", centre by tier (officers 0.1, "
+       "outside directors 0.75: about each tier's median r), decayed over 60 sessions, "
+       "z-scored", horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctrtier_z(p, c):
+    return _pay_score(p, c, field=_rctr(pl.when(pl.col("off")).then(0.1).otherwise(0.75)))
+
+
+@alpha(f"{_N2}__both_z", FAMILY, "IN2", _DESC2 + "; signed x = ln((1 + r) / 1.5) + ln((1 + "
+       "bps of market cap) / 2) (IN1's signed scale added), decayed over 60 sessions, z-scored",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in2_both_z(p, c):
+    return _pay_score(p, c, field=_rctr(0.5) + pl.col("lb") - np.log(2.0))
+
+
+@alpha(f"{_N2}__agree", FAMILY, "IN2", _DESC2 + "; +1 when the purchase is large against both "
+       "pay (r >= 0.5) and market cap (>= 1 bp), -1 when small against both, else 0; decayed "
+       "over 60 sessions", horizon="1-3m")  # fmt: skip
+def in2_agree(p, c):
+    big_r, big_b = pl.col("ratio") >= 0.5, pl.col("bps") >= 1.0
+    return _pay_score(p, c, field=pl.when(big_r & big_b).then(1.0)
+                      .when(~big_r & ~big_b).then(-1.0).otherwise(0.0))  # fmt: skip
+
+
+@alpha(f"{_N2}__ge3", FAMILY, "IN2", _DESC2 + "; 1 per purchase of at least three years of "
+       "equity pay (r >= 3), decayed over 60 sessions", horizon="1-3m")  # fmt: skip
+def in2_ge3(p, c):
+    return _pay_score(p, c, field=pl.lit(1.0), where=pl.col("ratio") >= 3.0)
+
+
+@alpha(f"{_N2}__ctr0p5_z_large", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, decayed over 60 "
+       "sessions, z-scored, traded in the more liquid half only", horizon="1-3m",
+       transform="z", gated=True)  # fmt: skip
+def in2_ctr0p5_z_large(p, c):
+    return ops.gate(_pay_score(p, c, field=_rctr(0.5)), _half(c, False))
+
+
+@alpha(f"{_N2}__ctr0p5_z_small", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, decayed over 60 "
+       "sessions, z-scored, traded in the less liquid half only", horizon="1-3m",
+       transform="z", gated=True)  # fmt: skip
+def in2_ctr0p5_z_small(p, c):
+    return ops.gate(_pay_score(p, c, field=_rctr(0.5)), _half(c, True))
+
+
+# third round: the signed form works (``__ctr0p5_z`` styled 0.65 at h60, 0.50 at h0; P&L
+# correlation 0.46 with IN1's main, residual Sharpe 0.28 after it, 0.46 in the more liquid
+# half). Its plateau (centre, window), where it lives (officers or directors, own grants or
+# the roster fallback, events with a market cap), and a fixed-dollar control.
+
+
+@alpha(f"{_N2}__ctr0p3_z", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.3, decayed over 60 "
+       "sessions, z-scored", horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr0p3_z(p, c):
+    return _pay_score(p, c, field=_rctr(0.3))
+
+
+@alpha(f"{_N2}__ctr0p75_z", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.75, decayed over 60 "
+       "sessions, z-scored", horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr0p75_z(p, c):
+    return _pay_score(p, c, field=_rctr(0.75))
+
+
+@alpha(f"{_N2}__ctr0p5_z_h20", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, decayed over 20 "
+       "sessions, z-scored", horizon="1m", transform="z")  # fmt: skip
+def in2_ctr0p5_z_h20(p, c):
+    return _pay_score(p, c, field=_rctr(0.5), h=20)
+
+
+@alpha(f"{_N2}__ctr0p5_z_h120", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, decayed over 120 "
+       "sessions, z-scored", horizon="3-6m", transform="z")  # fmt: skip
+def in2_ctr0p5_z_h120(p, c):
+    return _pay_score(p, c, field=_rctr(0.5), h=120)
+
+
+@alpha(f"{_N2}__ctr0p5_z_off", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, officers only, "
+       "decayed over 60 sessions, z-scored", horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr0p5_z_off(p, c):
+    return _pay_score(p, c, field=_rctr(0.5), where=pl.col("off"))
+
+
+@alpha(f"{_N2}__ctr0p5_z_dir", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, outside directors "
+       "only, decayed over 60 sessions, z-scored", horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr0p5_z_dir(p, c):
+    return _pay_score(p, c, field=_rctr(0.5), where=~pl.col("off"))
+
+
+@alpha(f"{_N2}__ctr0p5_z_own", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, only buyers with a "
+       "grant of their own (no roster fallback), decayed over 60 sessions, z-scored",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr0p5_z_own(p, c):
+    return _pay_score(p, c, field=_rctr(0.5), where=pl.col("own"))
+
+
+@alpha(f"{_N2}__ctr0p5_z_mcap", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, only purchases "
+       "with a market cap at K-1 (IN1's event set), decayed over 60 sessions, z-scored",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr0p5_z_mcap(p, c):
+    return _pay_score(p, c, field=_rctr(0.5), where=pl.col("lb").is_finite())
+
+
+@alpha(f"{_N2}__usd_z", FAMILY, "IN2", _DESC2 + "; control for the pay scale: the same signed "
+       "form with a fixed $200,000 in place of PAY, ln((1 + value / $200,000) / 1.5) (ln(1 + "
+       "...) capped at ln 6), decayed over 60 sessions, z-scored", horizon="1-3m",
+       transform="z")  # fmt: skip
+def in2_usd_z(p, c):
+    fx = pl.min_horizontal((pl.col("dpv") / 200_000.0).log1p(), pl.lit(R_CAP)) - np.log(1.5)
+    return _pay_score(p, c, field=fx)
+
+
+# fourth round: a plateau over the centre (0.5-1) and the window (20-120 sessions); both
+# tiers positive; own grants alone keep it; a fixed-dollar denominator does not (``__usd_z``
+# 0.26). Robustness of PAY's definition (option value, awards reported at market prices) and
+# the 20-session window in the more liquid half, where IN2 adds most to IN1.
+
+
+@alpha(f"{_N2}__ctr0p5_z_opt0p25", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, options valued "
+       "at 0.25 of the stock price, decayed over 60 sessions, z-scored", horizon="1-3m",
+       transform="z")  # fmt: skip
+def in2_ctr0p5_z_opt0p25(p, c):
+    return _pay_score(p, c, field=_rctr(0.5), opt=0.25)
+
+
+@alpha(f"{_N2}__ctr0p5_z_opt0p5", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, options valued "
+       "at 0.5 of the stock price, decayed over 60 sessions, z-scored", horizon="1-3m",
+       transform="z")  # fmt: skip
+def in2_ctr0p5_z_opt0p5(p, c):
+    return _pay_score(p, c, field=_rctr(0.5), opt=0.5)
+
+
+@alpha(f"{_N2}__ctr0p5_z_fmv", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, PAY also counting "
+       "stock awards reported at a price near the market, decayed over 60 sessions, z-scored",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr0p5_z_fmv(p, c):
+    return _pay_score(p, c, field=_rctr(0.5), fmv=True)
+
+
+@alpha(f"{_N2}__ctr0p5_z_h40", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, decayed over 40 "
+       "sessions, z-scored", horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr0p5_z_h40(p, c):
+    return _pay_score(p, c, field=_rctr(0.5), h=40)
+
+
+@alpha(f"{_N2}__ctr0p5_z_h20_large", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, decayed over "
+       "20 sessions, z-scored, traded in the more liquid half only", horizon="1m",
+       transform="z", gated=True)  # fmt: skip
+def in2_ctr0p5_z_h20_large(p, c):
+    return ops.gate(_pay_score(p, c, field=_rctr(0.5), h=20), _half(c, False))
+
+
+# fifth round: counting stock awards reported at market prices in PAY helps (``__ctr0p5_z_fmv``
+# 0.77 vs 0.65); the option value does not matter. The plateau of that definition.
+
+
+@alpha(f"{_N2}__ctr0p3_z_fmv", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.3, PAY also counting "
+       "stock awards reported at a price near the market, decayed over 60 sessions, z-scored",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr0p3_z_fmv(p, c):
+    return _pay_score(p, c, field=_rctr(0.3), fmv=True)
+
+
+@alpha(f"{_N2}__ctr1_z_fmv", FAMILY, "IN2", _DESC2 + _RC + ", centre 1, PAY also counting stock "
+       "awards reported at a price near the market, decayed over 60 sessions, z-scored",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in2_ctr1_z_fmv(p, c):
+    return _pay_score(p, c, field=_rctr(1.0), fmv=True)
+
+
+@alpha(f"{_N2}__ctr0p5_z_fmv_h20", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, PAY also "
+       "counting stock awards reported at a price near the market, decayed over 20 sessions, "
+       "z-scored", horizon="1m", transform="z")  # fmt: skip
+def in2_ctr0p5_z_fmv_h20(p, c):
+    return _pay_score(p, c, field=_rctr(0.5), h=20, fmv=True)
+
+
+@alpha(f"{_N2}__ctr0p5_z_fmv_large", FAMILY, "IN2", _DESC2 + _RC + ", centre 0.5, PAY also "
+       "counting stock awards reported at a price near the market, decayed over 60 sessions, "
+       "z-scored, traded in the more liquid half only", horizon="1-3m", transform="z",
+       gated=True)  # fmt: skip
+def in2_ctr0p5_z_fmv_large(p, c):
+    return ops.gate(_pay_score(p, c, field=_rctr(0.5), fmv=True), _half(c, False))
