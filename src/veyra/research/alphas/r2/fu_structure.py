@@ -2189,3 +2189,785 @@ def fs78_pens(p, c):
 @_fs78("__nomask_sym", "No adoption mask, both legs at full weight (-ro)")
 def fs78_nomask_sym(p, c):
     return _fs78_sum(p, c, mask="none", dn_w=1.0)
+
+
+# --------------------------------------------------------------------------- FS88 line_item_withdrawal
+# FS88 ``line_item_withdrawal``: a firm stops reporting a line it used to report (cost of
+# revenue, operating income, R&D, an inventory stage, ...), removing a number that had started
+# to tell a bad story (disclosure withholding). Report:
+# docs/alpha_research/reports/fu_structure/FS88.md.
+#
+# Filings: original 10-K and 10-Q filings in ``facts.parquet`` that report total assets or net
+# income (transition reports and amendments left out), filed up to the panel's last year. A
+# watched item is present in a filing if any of its tags carries a value for any period
+# ("any": the line is gone from every column) or, in the ``cur`` variant, for the filing's own
+# period end. Withdrawal of item x at filing A: x absent from A and present in each of the
+# previous k filings of A's form (like with like). The catalogue asks for 6; for 10-Ks that
+# is 6 years of 10-Ks, past the decision-12 cap, so 10-Qs use the previous 6 10-Qs (about two
+# years) and 10-Ks the previous 3 10-Ks (2 with a 252-session hold); every input filing must
+# be filed within 1,400 - 1.46 x hold calendar days of the event (``_fs77_maxage``), so the
+# score never reads a filing more than about 1,400 days (under 1,008 sessions) back.
+# Tag switches: the item lists hold a few tags each, so a firm that moves a line to a tag
+# outside the list looks like a withdrawal. ``_fs88_switch`` reads the filing A's full company
+# facts (every standard tag, ``data/raw/sec/companyfacts``) and flags the event as a switch if
+# some other tag in A carries exactly the value x had for one of A's comparative periods in
+# the firm's filings of the previous 450 days. Switches are dropped unless stated.
+# ``gross_profit`` counts only if ``cogs`` is also absent from A. Adoption mask (fiscal year
+# of A from its net-income year-to-date start): ASC 606 (fiscal years starting 2017-12-16 to
+# 2018-12-15) for cogs, gross profit, receivables, the allowance and rpo; CECL (2019-12-16 to
+# 2020-12-15, the 2020 allowance tags) for the allowance and receivables. ASC 842 changes none
+# of the watched items. Known at A's ``filed`` + 1 day (``known``) or by the acceptance rule.
+# Score: minus the sum of the withdrawn items' weights over events known in the last h
+# sessions; universe names without one 0 where total assets are known; sessions with fewer
+# than 10 event names NaN for every name.
+
+_FS88_W = {
+    "cogs": 1.0, "gross_profit": 1.0, "op_income": 1.0, "rnd": 0.5, "sga": 0.5,
+    "receivables": 0.5, "inv_raw": 0.5, "inv_wip": 0.5, "inv_fg": 0.5,
+    "allowance_doubtful": 0.5, "warranty": 0.5, "rpo": 0.5, "buyback_auth_left": 0.5,
+}  # fmt: skip
+_FS88_CORE = ("cogs", "gross_profit", "op_income", "rnd", "sga", "receivables")
+_FS88_IS = ("cogs", "gross_profit", "op_income", "rnd", "sga")
+_FS88_FORMS = ("10-K", "10-Q")
+_FS88_NPREV = 8  # previous same-form filings tracked
+_FS88_GAP = {"10-K": 400, "10-Q": 200}  # most days since the previous filing of the form
+_FS88_MASK = {
+    (date(2017, 12, 16), date(2018, 12, 15)): (
+        "cogs", "gross_profit", "receivables", "allowance_doubtful", "rpo",
+    ),
+    (date(2019, 12, 16), date(2020, 12, 15)): ("allowance_doubtful", "receivables"),
+}  # fmt: skip
+_FS88_KMIN = 10  # fewest event names for a session to hold a book
+_FS88_SWDAYS = 450  # days of earlier filings whose values identify a tag switch
+_FS88_SWV = "v1"  # version of the switch table's file
+_FS88_FR: dict = {}
+
+
+def _fs88_last() -> date:
+    from veyra.research import panel as P
+
+    return date(P.DEV_END.year, 12, 31)
+
+
+def _fs88_facts(cut: date | None = None) -> pl.DataFrame:
+    """Rows (cik, item, start, end, val, form, accn, filed) of the watched items, assets and
+    net income in original 10-K/10-Q filings filed up to the panel's last year (and before
+    ``cut``), period ends before the filing date."""
+    from veyra.sec.fundamentals import FACTS_PATH
+    from veyra.sec.fundamentals_ext import FACTS_EXT_PATH
+
+    last = _fs88_last()
+    ext = [i for i in _FS88_W if i not in _FS88_CORE]
+
+    def scan(path, items):
+        lf = pl.scan_parquet(path).filter(
+            pl.col("item").is_in(items)
+            & pl.col("form").is_in(_FS88_FORMS)
+            & (pl.col("filed") <= last)
+            & (pl.col("end") < pl.col("filed"))
+        )
+        if cut is not None:
+            lf = lf.filter(pl.col("filed") < cut)
+        return lf.select("cik", "item", "start", "end", "val", "form", "accn", "filed")
+
+    return pl.concat(
+        [scan(FACTS_PATH, [*_FS88_CORE, "assets", "net_income"]), scan(FACTS_EXT_PATH, ext)]
+    ).collect()
+
+
+def _fs88_filings(f: pl.DataFrame) -> pl.DataFrame:
+    """One row per (cik, accn): form, filed, ``pend`` (latest period end of its assets or net
+    income), ``fys`` (fiscal-year start: the earliest net-income start ending at ``pend``), the
+    next filing of the CIK (any form: ``nx_accn``, ``nx_filed``) and ``known_acc``."""
+    from veyra.research.alphas.dx._ev_filing import FILINGS_PATH, known_expr
+
+    b = f.filter(pl.col("item").is_in(["assets", "net_income"]))
+    fil = b.group_by("cik", "accn", "form", "filed").agg(pl.col("end").max().alias("pend"))
+    fys = (
+        b.filter(pl.col("item") == "net_income")
+        .join(fil.select("cik", "accn", "pend"), on=["cik", "accn"])
+        .filter(pl.col("end") == pl.col("pend"))
+        .group_by("cik", "accn")
+        .agg(pl.col("start").min().alias("fys"))
+    )
+    acc = (
+        pl.scan_parquet(FILINGS_PATH)
+        .select("accn", "accepted")
+        .collect()
+        .unique("accn", keep="first")
+    )
+    return (
+        fil.join(fys, on=["cik", "accn"], how="left")
+        .join(acc, on="accn", how="left")
+        .with_columns(known_expr().alias("known_acc"))
+        .drop("accepted")
+        .sort("cik", "filed", "accn")
+        .with_columns(
+            pl.col("accn").shift(-1).over("cik").alias("nx_accn"),
+            pl.col("filed").shift(-1).over("cik").alias("nx_filed"),
+        )
+    )
+
+
+def _fs88_frame(how: str = "any", cut: date | None = None) -> pl.DataFrame:
+    """Candidate events: one row per (cik, filing A, watched item) where the item is absent
+    from A and present in the previous filing of A's form (``kind`` "out"), or present in A
+    and absent from that filing ("new"). Columns: cik, accn, form, filed, pend, fys,
+    known_acc, item, kind, ``run`` (consecutive previous same-form filings, up to 8, with the
+    item present for "out", absent for "new"), ``f1``..``f8`` (their filing dates),
+    ``cogs_p`` (cogs present in A), ``nx_p`` (the item present in the CIK's next filing of
+    any form) and ``nx_filed``. ``how``: "any" (present = any period) or "cur" (a value for
+    A's own period end)."""
+    f = _fs88_facts(cut)
+    fil = _fs88_filings(f)
+    w = f.filter(pl.col("item").is_in(list(_FS88_W)))
+    if how == "cur":
+        w = w.join(fil.select("cik", "accn", "pend"), on=["cik", "accn"]).filter(
+            pl.col("end") == pl.col("pend")
+        )
+    pres = w.select("cik", "accn", "item").unique()
+    cogs = pres.filter(pl.col("item") == "cogs").select(
+        "cik", "accn", pl.lit(1, pl.Int8).alias("cogs_p")
+    )
+    fil = fil.join(cogs, on=["cik", "accn"], how="left").with_columns(pl.col("cogs_p").fill_null(0))
+    g = ["cik", "form"]
+    out = []
+    for it in _FS88_W:
+        x = (
+            fil.join(
+                pres.filter(pl.col("item") == it).select("cik", "accn", pl.lit(1, pl.Int8).alias("p")),
+                on=["cik", "accn"],
+                how="left",
+            )
+            .with_columns(pl.col("p").fill_null(0))
+            .sort("cik", "form", "filed", "accn")
+        )  # fmt: skip
+        x = x.with_columns(
+            *[pl.col("p").shift(j).over(g).alias(f"p{j}") for j in range(1, _FS88_NPREV + 1)],
+            *[pl.col("filed").shift(j).over(g).alias(f"f{j}") for j in range(1, _FS88_NPREV + 1)],
+        )  # fmt: skip
+        nx = x.select("cik", pl.col("accn").alias("nx_accn"), pl.col("p").alias("nx_p"))
+        x = x.join(nx, on=["cik", "nx_accn"], how="left")
+        runs = []
+        for v in (1, 0):
+            alive = pl.lit(True)
+            run = pl.lit(0, pl.Int32)
+            for j in range(1, _FS88_NPREV + 1):
+                alive = alive & (pl.col(f"p{j}") == v).fill_null(False)
+                run = run + alive.cast(pl.Int32)
+            runs.append(run)
+        x = x.with_columns(
+            pl.when(pl.col("p") == 0).then(runs[0]).otherwise(runs[1]).alias("run"),
+            pl.when(pl.col("p") == 0).then(pl.lit("out")).otherwise(pl.lit("new")).alias("kind"),
+            pl.lit(it).alias("item"),
+        )
+        x = x.filter((pl.col("p") != pl.col("p1")) & pl.col("p1").is_not_null())
+        out.append(
+            x.select(
+                "cik", "accn", "form", "filed", "pend", "fys", "known_acc", "item", "kind",
+                "run", *[f"f{j}" for j in range(1, _FS88_NPREV + 1)], "cogs_p", "nx_p",
+                "nx_filed",
+            )
+        )  # fmt: skip
+    return pl.concat(out).sort("cik", "filed", "item")
+
+
+def _fs88_fr(how: str = "any") -> pl.DataFrame:
+    if how not in _FS88_FR:
+        _FS88_FR[how] = _fs88_frame(how)
+    return _FS88_FR[how]
+
+
+def _fs88_own_tags() -> dict[str, set]:
+    from veyra.sec.fundamentals import ITEMS as I1
+    from veyra.sec.fundamentals_ext import ITEMS as I2
+
+    return {it: {t for _, t, _ in (I1.get(it) or I2[it])[1]} for it in _FS88_W}
+
+
+def _fs88_switch_one(args) -> list[tuple]:
+    """Switch flags of one CIK's candidate events: (cik, accn, item, sw, tested, sw_tag)."""
+    import gzip
+    import json
+
+    from veyra import config
+
+    cik, cand, own = args
+    path = config.RAW_DIR / "sec" / "companyfacts" / f"CIK{cik}.json.gz"
+    try:
+        with gzip.open(path) as fh:
+            doc = json.loads(fh.read())
+    except (OSError, ValueError):
+        return [(cik, a, it, None, False, None) for a, it, _ in cand]
+    need = {a for a, _, _ in cand}
+    facts: dict[str, dict] = {}
+    for tax, block in (doc.get("facts") or {}).items():
+        if tax == "dei":
+            continue
+        for tag, body in block.items():
+            for f in (body.get("units") or {}).get("USD") or []:
+                a = f.get("accn")
+                if a in need and f.get("val") is not None:
+                    k = (f.get("start"), f.get("end"))
+                    facts.setdefault(a, {}).setdefault(k, []).append((tag, float(f["val"])))
+    out = []
+    for a, it, prior in cand:
+        fa = facts.get(a, {})
+        sw, tested, st = False, False, None
+        for s, e, v in prior:
+            lst = fa.get((s, e))
+            if not lst:
+                continue
+            tested = True
+            for tag, val in lst:
+                if tag not in own[it] and abs(val - v) <= 0.5:
+                    sw, st = True, tag
+                    break
+            if sw:
+                break
+        out.append((cik, a, it, sw, tested, st))
+    return out
+
+
+def _fs88_switch() -> pl.DataFrame:
+    """(cik, accn, item, sw, tested, sw_tag) for every "out" candidate of both presence
+    definitions; cached in ``data/research/fs88`` by the company-facts and facts tables."""
+    from veyra import config
+    from veyra.research.alphas.dx import _cache as K
+
+    if "sw" in _FS88_FR:
+        return _FS88_FR["sw"]
+    stamp = K.stamp(
+        ("raw/sec/companyfacts_manifest.parquet", "clean/sec/facts.parquet",
+         "clean/sec/facts_ext.parquet", "clean/sec/filings.parquet"), ()
+    )  # fmt: skip
+    path = config.DATA_DIR / "research" / "fs88" / f"switch_{_FS88_SWV}_{_fs88_last().year}_{stamp}.parquet"  # fmt: skip
+    if path.exists():
+        _FS88_FR["sw"] = pl.read_parquet(path)
+        return _FS88_FR["sw"]
+    cand = (
+        pl.concat([_fs88_fr("any"), _fs88_fr("cur")])
+        .filter(pl.col("kind") == "out")
+        .select("cik", "accn", "filed", "item")
+        .unique()
+    )
+    f = _fs88_facts().filter(pl.col("item").is_in(list(_FS88_W)) & (pl.col("val") != 0))
+    prior = (
+        cand.join(
+            f.select("cik", "item", "start", "end", "val", pl.col("filed").alias("pf")),
+            on=["cik", "item"],
+        )
+        .filter(
+            (pl.col("pf") < pl.col("filed"))
+            & (pl.col("pf") >= pl.col("filed") - pl.duration(days=_FS88_SWDAYS))
+        )
+        .select(
+            "cik", "accn", "item", pl.col("start").cast(pl.String), pl.col("end").cast(pl.String),
+            "val",
+        )
+        .unique()
+    )  # fmt: skip
+    own = _fs88_own_tags()
+    rows: list[tuple] = []
+    for (cik,), g in cand.join(prior, on=["cik", "accn", "item"], how="left").group_by(
+        "cik", maintain_order=True
+    ):
+        cl = []
+        for (a, it), h in g.group_by("accn", "item", maintain_order=True):
+            pr = [
+                (s, e, v)
+                for s, e, v in h.select("start", "end", "val").iter_rows()
+                if e is not None
+            ]
+            cl.append((a, it, pr))
+        rows.extend(_fs88_switch_one((cik, cl, own)))
+    df = pl.DataFrame(
+        rows,
+        schema={"cik": pl.String, "accn": pl.String, "item": pl.String, "sw": pl.Boolean,
+                "tested": pl.Boolean, "sw_tag": pl.String},
+        orient="row",
+    )  # fmt: skip
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.write_parquet(path)
+    _FS88_FR["sw"] = df
+    return df
+
+
+def _fs88_switch_in_one(args) -> list[tuple]:
+    """Switch-in flags of one CIK's new-line candidates: (cik, accn, item, sw, sw_tag). A new
+    line is a switch-in if a value it shows in A (any period) was reported under another
+    standard tag, for the same period, in an original 10-K/10-Q filed in the 450 days before
+    A."""
+    import gzip
+    import json
+    from datetime import timedelta
+
+    from veyra import config
+
+    cik, cand, own = args
+    path = config.RAW_DIR / "sec" / "companyfacts" / f"CIK{cik}.json.gz"
+    try:
+        with gzip.open(path) as fh:
+            doc = json.loads(fh.read())
+    except (OSError, ValueError):
+        return [(cik, a, it, None, None) for a, _, it, _ in cand]
+    idx: dict[tuple, list] = {}
+    for tax, block in (doc.get("facts") or {}).items():
+        if tax == "dei":
+            continue
+        for tag, body in block.items():
+            for f in (body.get("units") or {}).get("USD") or []:
+                if f.get("form") in _FS88_FORMS and f.get("val") is not None and f.get("filed"):
+                    k = (f.get("start"), f.get("end"))
+                    idx.setdefault(k, []).append((tag, float(f["val"]), f["filed"]))
+    out = []
+    for a, filed, it, vals in cand:
+        lo = (filed - timedelta(days=_FS88_SWDAYS)).isoformat()
+        hi = filed.isoformat()
+        sw, st = False, None
+        for s, e, v in vals:
+            for tag, val, fd in idx.get((s, e), ()):
+                if lo <= fd < hi and tag not in own[it] and abs(val - v) <= 0.5:
+                    sw, st = True, tag
+                    break
+            if sw:
+                break
+        out.append((cik, a, it, sw, st))
+    return out
+
+
+def _fs88_switch_in() -> pl.DataFrame:
+    """(cik, accn, item, sw, sw_tag) for every "new" candidate (both presence definitions);
+    cached like ``_fs88_switch``."""
+    from veyra import config
+    from veyra.research.alphas.dx import _cache as K
+
+    if "swin" in _FS88_FR:
+        return _FS88_FR["swin"]
+    stamp = K.stamp(
+        ("raw/sec/companyfacts_manifest.parquet", "clean/sec/facts.parquet",
+         "clean/sec/facts_ext.parquet", "clean/sec/filings.parquet"), ()
+    )  # fmt: skip
+    path = config.DATA_DIR / "research" / "fs88" / f"switchin_{_FS88_SWV}_{_fs88_last().year}_{stamp}.parquet"  # fmt: skip
+    if path.exists():
+        _FS88_FR["swin"] = pl.read_parquet(path)
+        return _FS88_FR["swin"]
+    cand = (
+        pl.concat([_fs88_fr("any"), _fs88_fr("cur")])
+        .filter(pl.col("kind") == "new")
+        .select("cik", "accn", "filed", "item")
+        .unique()
+    )
+    f = _fs88_facts().filter(pl.col("item").is_in(list(_FS88_W)) & (pl.col("val") != 0))
+    vals = cand.join(
+        f.select("cik", "accn", "item", pl.col("start").cast(pl.String),
+                 pl.col("end").cast(pl.String), "val"),
+        on=["cik", "accn", "item"],
+        how="left",
+    ).unique()  # fmt: skip
+    own = _fs88_own_tags()
+    rows: list[tuple] = []
+    for (cik,), g in vals.group_by("cik", maintain_order=True):
+        cl = []
+        for (a, fd, it), h in g.group_by("accn", "filed", "item", maintain_order=True):
+            vv = [(s, e, v) for s, e, v in h.select("start", "end", "val").iter_rows() if e]
+            cl.append((a, fd, it, vv))
+        rows.extend(_fs88_switch_in_one((cik, cl, own)))
+    df = pl.DataFrame(
+        rows,
+        schema={"cik": pl.String, "accn": pl.String, "item": pl.String, "sw": pl.Boolean,
+                "sw_tag": pl.String},
+        orient="row",
+    )  # fmt: skip
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.write_parquet(path)
+    _FS88_FR["swin"] = df
+    return df
+
+
+def _fs88_events(
+    how: str = "any", kq: int = 6, kk: int = 3, sw: str = "drop", mask: bool = True,
+    items: tuple | None = None, conf: bool = False, kind: str = "out", wmode: str = "w",
+    maxage: int = 1216, av: str = "known", gp: bool = True, form: str = "all",
+    nsw: str = "keep",
+) -> pl.DataFrame:  # fmt: skip
+    """Events as (cik, known, v). "out": the item absent from A and present in each of the
+    previous ``kq`` 10-Qs (``kk`` 10-Ks) of A's form, the last within 200 (400) days, every
+    one filed within ``maxage`` days of the known date. ``sw``: "drop" tag switches, "keep"
+    them, "only" switches. ``mask``: the adoption mask. ``items``: a subset of the watched
+    items. ``conf``: also absent from the CIK's next filing, known at that filing. "new": the
+    item present in A after ``kq`` (``kk``) absences, filings from 2014 on. Value: -weight
+    ("w") or -1 ("bin") for "out", +weight / +1 for "new". ``av``: "known" (filed + 1) or
+    "known_acc". ``gp``: gross profit counts only if cogs is absent too. ``form``: "all",
+    "10-K" or "10-Q". ``nsw`` (new lines): "keep", "drop" or "only" switch-ins
+    (``_fs88_switch_in``)."""
+    fr = _fs88_fr(how).filter(pl.col("kind") == kind)
+    k10 = pl.col("form") == "10-K"
+    need = pl.when(k10).then(kk).otherwise(kq)
+    fk = pl.when(k10).then(pl.col(f"f{kk}")).otherwise(pl.col(f"f{kq}"))
+    gap = pl.when(k10).then(_FS88_GAP["10-K"]).otherwise(_FS88_GAP["10-Q"])
+    kn = pl.col("filed") + pl.duration(days=1) if av == "known" else pl.col("known_acc")
+    if conf:
+        kn = pl.col("nx_filed") + pl.duration(days=1)
+    e = fr.with_columns(kn.alias("kn")).filter(
+        (pl.col("run") >= need)
+        & ((pl.col("filed") - pl.col("f1")).dt.total_days() <= gap)
+        & ((pl.col("kn") - fk).dt.total_days() <= maxage)
+    )
+    if conf:
+        e = e.filter((pl.col("nx_p") == 0).fill_null(False))
+    if kind == "new":
+        e = e.filter(pl.col("filed") >= date(2014, 1, 1))
+    if items is not None:
+        e = e.filter(pl.col("item").is_in(list(items)))
+    if form != "all":
+        e = e.filter(pl.col("form") == form)
+    if gp:
+        e = e.filter((pl.col("item") != "gross_profit") | (pl.col("cogs_p") == 0))
+    if mask:
+        for (lo, hi), its in _FS88_MASK.items():
+            e = e.filter(
+                ~(pl.col("item").is_in(list(its)) & pl.col("fys").is_between(lo, hi)).fill_null(
+                    False
+                )
+            )
+    if kind == "out" and sw != "keep":
+        s = _fs88_switch().select("cik", "accn", "item", "sw")
+        e = e.join(s, on=["cik", "accn", "item"], how="left").with_columns(
+            pl.col("sw").fill_null(False)
+        )
+        e = e.filter(pl.col("sw") if sw == "only" else ~pl.col("sw"))
+    if kind == "new" and nsw != "keep":
+        s = _fs88_switch_in().select("cik", "accn", "item", "sw")
+        e = e.join(s, on=["cik", "accn", "item"], how="left").with_columns(
+            pl.col("sw").fill_null(False)
+        )
+        e = e.filter(pl.col("sw") if nsw == "only" else ~pl.col("sw"))
+    wt = pl.col("item").replace_strict(_FS88_W, return_dtype=pl.Float64)
+    sign = -1.0 if kind == "out" else 1.0
+    v = wt * sign if wmode == "w" else pl.lit(sign)
+    return e.select("cik", pl.col("kn").alias("known"), v.alias("v"))
+
+
+def _fs88_ev(p, c: Ctx, **kw) -> np.ndarray:
+    """(T, N) sum of event values on the first session on or after their known date."""
+
+    def f():
+        from veyra.research.alphas.dx import _ev_common as E
+
+        ev = E.with_security(_fs88_events(**kw), "cik")
+        r = E.rows(p, ev["known"].to_numpy())
+        cc = E.cols(p, ev["security_id"].to_list())
+        return E.scatter(p, r, cc, ev["v"].to_numpy())
+
+    return c.get(f"r2fs88_ev_{_fs77_key(kw)}", f, double=True)
+
+
+def _fs88_sum(p, c: Ctx, h: int = 126, kmin: int = _FS88_KMIN, **kw) -> np.ndarray:
+    """Sum of event values known in the last ``h`` sessions. Universe names without an event:
+    0 where total assets are known, NaN otherwise; sessions where fewer than ``kmin`` names
+    have an event: NaN for every name."""
+    from veyra.research.alphas.dx import _ev_common as E
+
+    kw.setdefault("maxage", _fs77_maxage(h))
+    s = E.box(_fs88_ev(p, c, **kw), h)
+    on = s != 0
+    have = c.univ & (np.isfinite(c.fund("assets")) | on)
+    out = np.where(have, s, np.nan)
+    out[(on & have).sum(axis=1) < max(kmin, 1)] = np.nan
+    return out.astype(np.float32)
+
+
+def _fs88(name: str, desc: str, **kw):
+    return alpha(f"r2_fs88_line_item_withdrawal{name}", FAMILY, "FS88", desc, horizon="3-12m", **kw)
+
+
+@_fs88("", "Minus the summed weights of watched lines withdrawn in filings known in the last "
+       "126 sessions: a line (weight 1: cogs, gross profit, operating income; 0.5: R&D, SG&A, "
+       "receivables, inventory stages, allowance, warranty, rpo, remaining buyback "
+       "authorisation) absent from an original 10-Q (10-K) after being reported in each of "
+       "the previous six 10-Qs (three 10-Ks); tag switches (another tag carries the line's "
+       "comparative value) dropped; gross profit only with cogs gone; ASC 606 / CECL "
+       "adoption years masked; known at filed + 1; other names 0")  # fmt: skip
+def fs88_main(p, c):
+    return _fs88_sum(p, c)
+
+
+@_fs88("__raw", "As the main score, tag switches kept (the catalogue's 'item absent' as "
+       "extracted)")  # fmt: skip
+def fs88_raw(p, c):
+    return _fs88_sum(p, c, sw="keep")
+
+
+@_fs88("__swonly", "Tag switches only (diagnostic: the line moved to another tag)")
+def fs88_swonly(p, c):
+    return _fs88_sum(p, c, sw="only")
+
+
+@_fs88("__cur", "As the main score, a line counts as reported when it has a value for the "
+       "filing's own period end (withdrawn = no current value)")  # fmt: skip
+def fs88_cur(p, c):
+    return _fs88_sum(p, c, how="cur")
+
+
+@_fs88("__bin", "As the main score, every withdrawn line -1 (no weights)")
+def fs88_bin(p, c):
+    return _fs88_sum(p, c, wmode="bin")
+
+
+@_fs88("__is", "As the main score, income-statement lines only (cogs, gross profit, "
+       "operating income, R&D, SG&A)")  # fmt: skip
+def fs88_is(p, c):
+    return _fs88_sum(p, c, items=_FS88_IS)
+
+
+@_fs88("__conf", "Confirmed withdrawals: also absent from the firm's next filing (any form), "
+       "known at that filing")  # fmt: skip
+def fs88_conf(p, c):
+    return _fs88_sum(p, c, conf=True)
+
+
+@_fs88("__nomask", "As the main score without the adoption mask")
+def fs88_nomask(p, c):
+    return _fs88_sum(p, c, mask=False)
+
+
+@_fs88("__acc", "As the main score, events known by the acceptance rule")
+def fs88_acc(p, c):
+    return _fs88_sum(p, c, av="known_acc")
+
+
+@_fs88("__h21", "As the main score, events known in the last 21 sessions")
+def fs88_h21(p, c):
+    return _fs88_sum(p, c, h=21)
+
+
+@_fs88("__h63", "As the main score, events known in the last 63 sessions")
+def fs88_h63(p, c):
+    return _fs88_sum(p, c, h=63)
+
+
+@_fs88("__h252", "As the main score, events known in the last 252 sessions (10-Ks against "
+       "the previous two 10-Ks, for the look-back cap)")  # fmt: skip
+def fs88_h252(p, c):
+    return _fs88_sum(p, c, h=252, kk=2)
+
+
+@_fs88("__k10", "As the main score, withdrawals in 10-Ks only")
+def fs88_k10(p, c):
+    return _fs88_sum(p, c, form="10-K")
+
+
+@_fs88("__q10", "As the main score, withdrawals in 10-Qs only")
+def fs88_q10(p, c):
+    return _fs88_sum(p, c, form="10-Q")
+
+
+def _fs88_mix(p, c: Ctx, legs: list, h: int = 126, kmin: int = _FS88_KMIN) -> np.ndarray:
+    """Sum over ``legs`` [(multiplier, event kwargs), ...] of their event arrays, summed over
+    the last ``h`` sessions; as ``_fs88_sum`` otherwise."""
+    from veyra.research.alphas.dx import _ev_common as E
+
+    ma = _fs77_maxage(h)
+    e = sum(m * _fs88_ev(p, c, **({"maxage": ma} | kw)) for m, kw in legs)
+    s = E.box(e, h)
+    on = s != 0
+    have = c.univ & (np.isfinite(c.fund("assets")) | on)
+    out = np.where(have, s, np.nan)
+    out[(on & have).sum(axis=1) < kmin] = np.nan
+    return out.astype(np.float32)
+
+
+@_fs88("__new", "Lines newly reported after being absent from each of the previous six 10-Qs "
+       "(three 10-Ks), weighted as the main score, positive; filings from 2014 on")  # fmt: skip
+def fs88_new(p, c):
+    return _fs88_sum(p, c, kind="new")
+
+
+@_fs88("__sym", "Both legs: withdrawals negative (the main score) plus new lines positive")
+def fs88_sym(p, c):
+    return _fs88_mix(p, c, [(1.0, {}), (1.0, {"kind": "new"})])
+
+
+def _fs88_on_half(p, c: Ctx, x: np.ndarray, high: bool, **kw) -> np.ndarray:
+    """The score kept for event names where ``x`` is above (``high``) or below 0; other event
+    names 0; under 10 kept names: NaN."""
+    s = _fs88_sum(p, c, **kw)
+    with np.errstate(invalid="ignore"):
+        keep = (x > 0) if high else (x < 0)
+    out = np.where((s != 0) & ~keep, np.float32(0.0), s)
+    out[(np.nan_to_num(out) != 0).sum(axis=1) < _FS88_KMIN] = np.nan
+    return out.astype(np.float32)
+
+
+@_fs88("__mfall", "The main score only for event firms whose operating margin fell over the "
+       "last 252 sessions (first-reported basis); other event names 0")  # fmt: skip
+def fs88_mfall(p, c):
+    return _fs88_on_half(p, c, _fs78_dom(c), False)
+
+
+@_fs88("__mrise", "The main score only for event firms whose operating margin rose")
+def fs88_mrise(p, c):
+    return _fs88_on_half(p, c, _fs78_dom(c), True)
+
+
+def _fs88_tags(p, c: Ctx, chg: bool) -> np.ndarray:
+    """log of the number of distinct standard XBRL tags in the latest original 10-K/10-Q
+    (the FB6 per-filing count, known by the acceptance rule), held up to 252 sessions; with
+    ``chg``, its change against the same-form filing about a year earlier (the previous 10-K,
+    or the third previous 10-Q, filed 300-430 days before)."""
+
+    def f():
+        from veyra.research.alphas.dx import _ev2_filing as F
+        from veyra.research.alphas.dx import _ev_common as E
+
+        m = (
+            F.measures()
+            .filter(pl.col("n_tags") > 0)
+            .sort("cik", "filed", "accn")
+            .with_columns(pl.col("n_tags").cast(pl.Float64).log().alias("lt"))
+        )
+        if chg:
+            g = ["cik", "form"]
+            k10 = pl.col("form") == "10-K"
+            lt0 = (
+                pl.when(k10)
+                .then(pl.col("lt").shift(1).over(g))
+                .otherwise(pl.col("lt").shift(3).over(g))
+            )
+            fd0 = (
+                pl.when(k10)
+                .then(pl.col("filed").shift(1).over(g))
+                .otherwise(pl.col("filed").shift(3).over(g))
+            )
+            dd = (pl.col("filed") - fd0).dt.total_days()
+            m = m.with_columns(
+                pl.when(dd.is_between(300, 430)).then(pl.col("lt") - lt0).alias("x")
+            ).filter(pl.col("x").is_not_null())
+        else:
+            m = m.with_columns(pl.col("lt").alias("x"))
+        m = E.with_security(m, "cik").sort("known")
+        r = E.rows(p, m["known"].to_numpy())
+        cc = E.cols(p, m["security_id"].to_list())
+        return ops.ffill(E.scatter_nan(p, r, cc, m["x"].to_numpy()), 251)
+
+    return c.get(f"r2fs88_tags_{int(chg)}", f)
+
+
+@_fs88("__ctrl_ntags", "Control: minus log distinct standard XBRL tags in the latest 10-K/10-Q "
+       "(the dx_reporting_opacity count level), whole universe")  # fmt: skip
+def fs88_ctrl_ntags(p, c):
+    return np.where(c.univ, -_fs88_tags(p, c, False), np.nan).astype(np.float32)
+
+
+@_fs88("__ctrl_dntags", "Control (FS89's idea): change in log distinct XBRL tags against the "
+       "same-form filing a year earlier, whole universe (more detail long)")  # fmt: skip
+def fs88_ctrl_dntags(p, c):
+    return np.where(c.univ, _fs88_tags(p, c, True), np.nan).astype(np.float32)
+
+
+@_fs88("__ctrl_mom", "Control: 12-1 month momentum (log return over sessions t-252..t-22)")
+def fs88_ctrl_mom(p, c):
+    return ops.delay(ops.ts_sum(c.lr, 231, 185), 21).astype(np.float32)
+
+
+@_fs88("__ctrl_size", "Control: minus log market cap at 15:30 (small long)")
+def fs88_ctrl_size(p, c):
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return (-np.log(c.mcap_1530)).astype(np.float32)
+
+
+@_fs88("__ctrl_ag", "Control: minus asset growth (log total assets against 252 sessions "
+       "earlier, first-reported), whole universe")  # fmt: skip
+def fs88_ctrl_ag(p, c):
+    with np.errstate(invalid="ignore", divide="ignore"):
+        la = np.log(np.where(c.fund("assets") > 0, c.fund("assets"), np.nan))
+    return (-(la - ops.delay(la, 252))).astype(np.float32)
+
+
+# FS88 second round, after the first results and an event study (scratch ``event.py``, ex,
+# market-adjusted, one row per filing): withdrawals as a whole drift by about 0 (+0.1% at 63
+# sessions, +0.7% at 252; 1,192 filings), so the catalogue score is flat (-0.08 at h0).
+# Income-statement withdrawals drift down (-2.4% at 252, t -0.9; op income -6.5%, t -2.0),
+# mostly between sessions 126 and 252; other lines drift up (warranty, remaining buyback
+# authorisation). The catalogue's positive leg points the other way: lines newly reported
+# after six absences drift down strongly (-2.4% at 126, t -3.6; -5.2% at 252, t -4.8; 2,152
+# filings), most for inventory stages, receivables, cost of revenue and the allowance, and
+# for filings adding two or more lines (-25% at 252), in every year 2014-2021. So: new lines
+# scored negative (a changed business: new working capital, acquisitions), any change of the
+# line set negative, and the income-statement withdrawals held longer.
+
+
+@_fs88("__newneg", "New lines (absent from each of the previous six 10-Qs / three 10-Ks, "
+       "2014 on) scored negative: minus their summed weights over the last 126 sessions")  # fmt: skip
+def fs88_newneg(p, c):
+    return _fs88_mix(p, c, [(-1.0, {"kind": "new"})])
+
+
+@_fs88("__newneg_h63", "As __newneg, new lines of the last 63 sessions")
+def fs88_newneg_h63(p, c):
+    return _fs88_mix(p, c, [(-1.0, {"kind": "new"})], h=63)
+
+
+@_fs88("__newneg_h252", "As __newneg, new lines of the last 252 sessions (10-Ks after two "
+       "absent 10-Ks, for the look-back cap)")  # fmt: skip
+def fs88_newneg_h252(p, c):
+    return _fs88_mix(p, c, [(-1.0, {"kind": "new", "kk": 2})], h=252)
+
+
+@_fs88("__newneg_bin", "As __newneg, every new line -1 (no weights)")
+def fs88_newneg_bin(p, c):
+    return _fs88_mix(p, c, [(-1.0, {"kind": "new", "wmode": "bin"})])
+
+
+_FS88_WC = ("receivables", "inv_raw", "inv_wip", "inv_fg", "allowance_doubtful", "warranty")
+
+
+@_fs88("__newneg_wc", "As __newneg, working-capital lines only (receivables, inventory "
+       "stages, allowance, warranty)")  # fmt: skip
+def fs88_newneg_wc(p, c):
+    return _fs88_mix(p, c, [(-1.0, {"kind": "new", "items": _FS88_WC})])
+
+
+@_fs88("__chg", "Any change of the line set negative: minus the weights of withdrawn and of "
+       "new lines over the last 126 sessions")  # fmt: skip
+def fs88_chg(p, c):
+    return _fs88_mix(p, c, [(1.0, {}), (-1.0, {"kind": "new"})])
+
+
+@_fs88("__is_h252", "Income-statement withdrawals (cogs, gross profit, op income, R&D, SG&A) "
+       "of the last 252 sessions (10-Ks against two 10-Ks, for the look-back cap)")  # fmt: skip
+def fs88_is_h252(p, c):
+    return _fs88_sum(p, c, h=252, kk=2, items=_FS88_IS)
+
+
+@_fs88("__is_h63", "Income-statement withdrawals of the last 63 sessions")
+def fs88_is_h63(p, c):
+    return _fs88_sum(p, c, h=63, items=_FS88_IS)
+
+
+# FS88 third round: is a new line a real new disclosure or a re-tag (the line was shown before
+# under a tag outside the item's list)? Switch-ins: a value the new line shows in A was
+# reported for the same period under another tag in the 450 days before A.
+
+
+@_fs88("__newneg_xsw", "As __newneg, switch-ins dropped (a value of the new line already "
+       "reported under another tag in the previous 450 days)")  # fmt: skip
+def fs88_newneg_xsw(p, c):
+    return _fs88_mix(p, c, [(-1.0, {"kind": "new", "nsw": "drop"})])
+
+
+@_fs88("__newneg_insw", "As __newneg, switch-ins only (diagnostic: re-tagged lines)")
+def fs88_newneg_insw(p, c):
+    return _fs88_mix(p, c, [(-1.0, {"kind": "new", "nsw": "only"})])
+
+
+@_fs88("__newneg_h252_xsw", "As __newneg_h252, switch-ins dropped")
+def fs88_newneg_h252_xsw(p, c):
+    return _fs88_mix(p, c, [(-1.0, {"kind": "new", "kk": 2, "nsw": "drop"})], h=252)
+
+
+@_fs88("__newneg_wc_h252", "As __newneg_wc, new working-capital lines of the last 252 sessions "
+       "(10-Ks after two absent 10-Ks)")  # fmt: skip
+def fs88_newneg_wc_h252(p, c):
+    return _fs88_mix(p, c, [(-1.0, {"kind": "new", "kk": 2, "items": _FS88_WC})], h=252)
