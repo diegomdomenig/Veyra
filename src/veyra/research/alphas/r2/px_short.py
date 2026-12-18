@@ -1112,3 +1112,433 @@ def _ps11_mean_top(p, c):
 @_ps11("__z5_top", "-Z_5 to t-1 within the more liquid half (control for __top)", gated=True)
 def _ps11_z5_top(p, c):
     return ops.gate(ps11_z5(p, c, False), _half(p, c) >= 0)
+
+
+# --------------------------------------------------------------------------- PS14
+# PS14 ``liq_matched_horizon_rev``: the reversal lookback matched to the stock's liquidity
+# (Dai, Medhat, Novy-Marx & Rizova 2023: high-volatility stocks revert fast, on the latest
+# days; low-turnover stocks revert slowly, over longer windows). Report:
+# docs/alpha_research/reports/px_short/PS14.md.
+# - Z_k(d) = clip(sum of x over d-k+1 .. d / (sigma(d-k+1) * sqrt k), +-6), at least k-1 valid
+#   days and the newest valid; sigma(s) = std of x over s-63 .. s-1 (at least 40).
+# - Close panel (no suffix): d = t-1, every series delayed one row. ``__1530``: d = t, the
+#   newest day is close(t-1) -> 15:30(t) (x_on(t) plus the open -> 15:30 leg).
+# - slow = U(R(-turn) - R(sigma)) in [0, 1], turn = ADV / market cap (ADV = median dollar
+#   volume over t-63 .. t-1, market cap at the close of t-1; where the cap is missing the
+#   rank of -ADV stands in for the rank of -turn), sigma = sigma(t). The same slow at both
+#   timings (bars to t-1).
+# - Score = -[(1 - slow) * Z_a + slow * Z_b], (a, b) = (2, 10) for the catalogue's main.
+
+
+def _ps14(suffix: str, desc: str, horizon: str = "5-10d", **kw):
+    return alpha(
+        f"r2_ps14_liq_matched_horizon_rev{suffix}", FAMILY, "PS14", desc, horizon=horizon, **kw
+    )
+
+
+def ps14_sig0(p, c: Ctx) -> np.ndarray:
+    """sigma(t) on row t: std of x over t-63 .. t-1 (at least 40)."""
+    return ps11_sig(p, c, True)
+
+
+def ps14_zk_raw(p, c: Ctx, k: int, now: bool) -> np.ndarray:
+    """Z_k(d) on row t (d = t at 15:30, else t-1), not cached."""
+    x1 = x_prev(p, c)
+    if now:
+        S = ps11_x0(p, c)
+        if k > 1:
+            S = S + ops.ts_sum(x1, k - 1, k - 2)
+        den = ops.delay(ps14_sig0(p, c), k - 1)
+    else:
+        S = np.where(np.isfinite(x1), ops.ts_sum(x1, k, k - 1), np.nan)
+        den = ops.delay(ps14_sig0(p, c), k)
+    return _cl(_div(S, den * np.float32(np.sqrt(k))))
+
+
+def ps14_zk(p, c: Ctx, k: int, now: bool) -> np.ndarray:
+    return c.get(f"r2ps14_z{k}_{int(now)}", lambda: ps14_zk_raw(p, c, k, now))
+
+
+def ps14_turn(p, c: Ctx) -> np.ndarray:
+    """turn(t) = ADV(t) / market cap at the close of t-1 (NaN where the cap is missing)."""
+
+    def f():
+        mc = ops.delay(c.fund("mcap"), 1)
+        return _div(ps11_adv(p, c, "med"), np.where(mc > 0, mc, np.nan))
+
+    return c.get("r2ps14_turn", f)
+
+
+def ps14_ranks(p, c: Ctx) -> tuple[np.ndarray, np.ndarray]:
+    """(R(-turn), R(sigma)) over members on row t, in [-0.5, 0.5]. Where the cap is missing
+    the rank of -ADV stands in for R(-turn) (the catalogue's fallback, as a rank)."""
+
+    def f_turn():
+        mem = p.member
+        rt = ops.cs_rank(-ps14_turn(p, c), mem)
+        ra = ops.cs_rank(-ps11_adv(p, c, "med"), mem)
+        return np.where(np.isfinite(rt), rt, ra)
+
+    def f_sig():
+        return ops.cs_rank(ps14_sig0(p, c), p.member)
+
+    return c.get("r2ps14_rturn", f_turn), c.get("r2ps14_rsig", f_sig)
+
+
+def ps14_slow(p, c: Ctx, kind: str = "both") -> np.ndarray:
+    """slow in [0, 1]: high for low turnover and low volatility (``both``, the catalogue's
+    U(R(-turn) - R(sigma))), from turnover only (``turn``) or volatility only (``vol``)."""
+
+    def f():
+        rt, rs = ps14_ranks(p, c)
+        v = {"both": rt - rs, "turn": rt, "vol": -rs}[kind]
+        return ops.cs_rank(v, p.member) + np.float32(0.5)
+
+    return c.get(f"r2ps14_slow_{kind}", f)
+
+
+def _ps14_blend(a: int = 2, b: int = 10, now: bool = False, slow: str = "both"):
+    def fn(p, c):
+        s = ps14_slow(p, c, slow)
+        return -((1 - s) * ps14_zk(p, c, a, now) + s * ps14_zk(p, c, b, now))
+
+    return fn
+
+
+def _ps14_fixed(k: int, now: bool = False):
+    def fn(p, c):
+        return -ps14_zk(p, c, k, now)
+
+    return fn
+
+
+def _ps14_half(a: int = 2, b: int = 10, now: bool = False):
+    def fn(p, c):
+        return -0.5 * (ps14_zk(p, c, a, now) + ps14_zk(p, c, b, now))
+
+    return fn
+
+
+def _ps14_int(a: int = 2, b: int = 10, now: bool = False, slow: str = "both"):
+    """The interaction term alone: (Z_a - Z_b) * (slow - 0.5), the main minus the 50/50
+    blend."""
+
+    def fn(p, c):
+        s = ps14_slow(p, c, slow)
+        return (ps14_zk(p, c, a, now) - ps14_zk(p, c, b, now)) * (s - 0.5)
+
+    return fn
+
+
+def _ps14_kstar(lo: int = 2, hi: int = 10, now: bool = False):
+    """-Z_k with a per-stock lookback k = round(lo * (hi/lo)**slow): lo for the fastest names,
+    hi for the slowest, geometric in between."""
+
+    def fn(p, c):
+        s = ps14_slow(p, c)
+        with np.errstate(invalid="ignore"):
+            kk = np.rint(lo * (hi / lo) ** s)
+        out = np.full(s.shape, np.nan, dtype=np.float32)
+        for k in range(lo, hi + 1):
+            m = kk == k
+            if m.any():
+                out = np.where(m, -ps14_zk_raw(p, c, k, now), out)
+        return out
+
+    return fn
+
+
+def _ps14_kern(h_lo: float = 1.0, h_hi: float = 5.0, n: int = 21, now: bool = False):
+    """Exponential kernel with a per-stock half-life h = h_lo * (h_hi/h_lo)**slow sessions,
+    truncated at n days: score = -sum w_j x(d-j) / (sigma(d) * sqrt(sum w_j^2)), days with a
+    missing move left out; NaN where the newest move is missing."""
+
+    def fn(p, c):
+        s = ps14_slow(p, c)
+        h = h_lo * (h_hi / h_lo) ** s
+        x1 = x_prev(p, c)
+        S = np.zeros(s.shape, dtype=np.float64)
+        S2 = np.zeros(s.shape, dtype=np.float64)
+        ok0 = None
+        for j in range(n):
+            # day j back from d: at 15:30, day 0 is today's move to 15:30
+            x = ops.delay(x1, j - 1 if now else j) if (j or not now) else ps11_x0(p, c)
+            if j == 0:
+                ok0 = np.isfinite(x)
+            w = 0.5 ** (j / h)
+            fin = np.isfinite(x)
+            S += np.where(fin, w * x, 0.0)
+            S2 += np.where(fin, w * w, 0.0)
+        S[~ok0] = np.nan
+        den = ps14_sig0(p, c) if now else ops.delay(ps14_sig0(p, c), 1)
+        return -_cl(_div(S, den * np.sqrt(S2))).astype(np.float32)
+
+    return fn
+
+
+def _ps14_tercile(which: str, score_fn):
+    """``score_fn`` only in the fastest (slow < 1/3) or slowest (slow > 2/3) third."""
+
+    def fn(p, c):
+        s = ps14_slow(p, c)
+        with np.errstate(invalid="ignore"):
+            m = s < 1 / 3 if which == "fast" else s > 2 / 3
+        return ops.gate(score_fn(p, c), m)
+
+    return fn
+
+
+# ---- batch 1: planned before any result
+_ps14(
+    "",
+    "Minus the blend (1 - slow) * Z_2 + slow * Z_10 to t-1, slow = U(R(-turnover) - R(sigma)): "
+    "short lookback for volatile, high-turnover names, long for quiet, low-turnover ones",
+)(_ps14_blend())
+_ps14("__1530", "PS14 main on the 15:30 panel (Z_2 and Z_10 end at 15:30 of t)")(
+    _ps14_blend(now=True)
+)
+for _k, _hz in ((2, "1-3d"), (5, "3-5d"), (10, "5-10d")):
+    _ps14(f"__z{_k}", f"Control: fixed -Z_{_k} to t-1 for every name", horizon=_hz)(_ps14_fixed(_k))
+    _ps14(f"__1530_z{_k}", f"Control: fixed -Z_{_k} ending at 15:30 of t", horizon=_hz)(
+        _ps14_fixed(_k, True)
+    )
+_ps14("__half", "Control: the fixed 50/50 blend -(Z_2 + Z_10)/2 to t-1 (slow = 0.5 for all)")(
+    _ps14_half()
+)
+_ps14("__1530_half", "Control: the fixed 50/50 blend -(Z_2 + Z_10)/2 ending at 15:30 of t")(
+    _ps14_half(now=True)
+)
+_ps14(
+    "__int",
+    "Interaction alone: (Z_2 - Z_10) * (slow - 0.5) to t-1 (the main minus the 50/50 blend)",
+)(_ps14_int())
+_ps14("__1530_int", "Interaction alone at 15:30: (Z_2 - Z_10) * (slow - 0.5)")(_ps14_int(now=True))
+_ps14("__turn", "PS14 main with slow from turnover only: U(R(-turnover))")(_ps14_blend(slow="turn"))
+_ps14("__vol", "PS14 main with slow from volatility only: U(-R(sigma))")(_ps14_blend(slow="vol"))
+_ps14("__p1_5", "PS14 main with the lookback pair (Z_1, Z_5)", horizon="3-5d")(_ps14_blend(1, 5))
+_ps14("__p5_21", "PS14 main with the lookback pair (Z_5, Z_21)", horizon="2-4w")(_ps14_blend(5, 21))
+_ps14(
+    "__kstar",
+    "-Z_k with a per-stock lookback k = round(2 * 5**slow), 2 for the fastest names to 10 for "
+    "the slowest, to t-1",
+)(_ps14_kstar())
+_ps14(
+    "__kern",
+    "Exponential reversal kernel with a per-stock half-life 5**slow sessions (1 to 5), "
+    "truncated at 21 days, to t-1",
+)(_ps14_kern())
+for _w, _d in (("fast", "fastest third (slow < 1/3)"), ("slow", "slowest third (slow > 2/3)")):
+    for _k in (2, 10):
+        _ps14(f"__{_w}_z{_k}", f"-Z_{_k} to t-1 only in the {_d}: the sharp test", gated=True)(
+            _ps14_tercile(_w, _ps14_fixed(_k))
+        )
+
+# ---- batch 2: the sharp test came out the other way round (report, section 3): in the
+# slowest third -Z_2 beats -Z_10 (1.04 against 0.73 at h0); in the fastest third -Z_10 is
+# ahead at h0. Flip the matching, find which half of ``slow`` carries the short-lookback
+# edge, and repeat the sharp test at 15:30.
+
+
+def _ps14_mask(kind: str, lo: float, hi: float):
+    """slow (``kind``) within [lo, hi)."""
+
+    def fn(p, c):
+        s = ps14_slow(p, c, kind)
+        with np.errstate(invalid="ignore"):
+            return (s >= lo) & (s < hi)
+
+    return fn
+
+
+def _ps14_gated(score_fn, mask_fn):
+    def fn(p, c):
+        return ops.gate(score_fn(p, c), mask_fn(p, c))
+
+    return fn
+
+
+def _ps14_switch(ks=(10, 5, 2), now: bool = False, kind: str = "both"):
+    """Hard switch by slow tercile: -Z_ks[0] in the fastest third, -Z_ks[1] in the middle,
+    -Z_ks[2] in the slowest."""
+
+    def fn(p, c):
+        s = ps14_slow(p, c, kind)
+        out = np.full(s.shape, np.nan, dtype=np.float32)
+        for i, k in enumerate(ks):
+            with np.errstate(invalid="ignore"):
+                m = (s >= i / 3) & (s < (i + 1) / 3 + 1e-6)
+            out = np.where(m, -ps14_zk(p, c, k, now), out)
+        return out
+
+    return fn
+
+
+def _ps14_wz(k: int = 2, now: bool = False, kind: str = "both", power: float = 1.0):
+    """-Z_k weighted by slow**power: the short reversal leaned toward quiet, low-turnover
+    names without a hard gate."""
+
+    def fn(p, c):
+        return -ps14_zk(p, c, k, now) * ps14_slow(p, c, kind) ** power
+
+    return fn
+
+
+_ps14(
+    "__flip",
+    "PS14 with the matching reversed: -[slow * Z_2 + (1 - slow) * Z_10] (short lookback for "
+    "quiet, low-turnover names), to t-1",
+)(
+    lambda p, c: (
+        -(
+            ps14_slow(p, c) * ps14_zk(p, c, 2, False)
+            + (1 - ps14_slow(p, c)) * ps14_zk(p, c, 10, False)
+        )
+    )
+)
+_ps14("__1530_flip", "__flip ending at 15:30 of t")(
+    lambda p, c: (
+        -(
+            ps14_slow(p, c) * ps14_zk(p, c, 2, True)
+            + (1 - ps14_slow(p, c)) * ps14_zk(p, c, 10, True)
+        )
+    )
+)
+_ps14(
+    "__switch",
+    "Hard switch by slow tercile, to t-1: -Z_10 in the fastest third, -Z_5 in the middle, "
+    "-Z_2 in the slowest",
+)(_ps14_switch())
+_ps14("__1530_switch", "__switch ending at 15:30 of t")(_ps14_switch(now=True))
+_ps14(
+    "__wz2",
+    "-Z_2 to t-1 times slow: the 2-day reversal leaned toward quiet, low-turnover names",
+    horizon="1-3d",
+)(_ps14_wz())
+_ps14("__wz2_sq", "-Z_2 to t-1 times slow**2", horizon="1-3d")(_ps14_wz(power=2.0))
+_ps14("__1530_wz2", "-Z_2 at 15:30 times slow", horizon="1-3d")(_ps14_wz(now=True))
+_ps14(
+    "__slowh_z2", "-Z_2 to t-1 only in the slower half (slow >= 1/2)", gated=True, horizon="1-3d"
+)(_ps14_gated(_ps14_fixed(2), _ps14_mask("both", 0.5, 2.0)))
+for _k in (1, 3, 5):
+    _ps14(f"__slow_z{_k}", f"-Z_{_k} to t-1 only in the slowest third (plateau)", gated=True)(
+        _ps14_gated(_ps14_fixed(_k), _ps14_mask("both", 2 / 3, 2.0))
+    )
+for _kind, _lab in (("turn", "turnover"), ("vol", "volatility")):
+    for _k in (2, 10):
+        _ps14(
+            f"__slow{_kind}_z{_k}",
+            f"-Z_{_k} to t-1 only in the third with the lowest {_lab}",
+            gated=True,
+        )(_ps14_gated(_ps14_fixed(_k), _ps14_mask(_kind, 2 / 3, 2.0)))
+for _w, _lo, _hi in (("fast", 0.0, 1 / 3), ("slow", 2 / 3, 2.0)):
+    for _k in (2, 10):
+        _ps14(
+            f"__1530_{_w}_z{_k}",
+            f"-Z_{_k} ending at 15:30 only in the {_w}est third of slow (sharp test at 15:30)",
+            gated=True,
+        )(_ps14_gated(_ps14_fixed(_k, True), _ps14_mask("both", _lo, _hi)))
+
+# ---- batch 3: complete the sharp-test table (middle third), split the slowest third's -Z_2
+# by size, and the 1-month reversal control (PR2's form).
+for _k in (2, 10):
+    _ps14(f"__mid_z{_k}", f"-Z_{_k} to t-1 only in the middle third of slow", gated=True)(
+        _ps14_gated(_ps14_fixed(_k), _ps14_mask("both", 1 / 3, 2 / 3))
+    )
+
+
+@_ps14("__slow_z2_top", "__slow_z2 within the more liquid half", gated=True, horizon="1-3d")
+def _ps14_slow_z2_top(p, c):
+    m = _ps14_mask("both", 2 / 3, 2.0)(p, c) & (_half(p, c) >= 0)
+    return ops.gate(-ps14_zk(p, c, 2, False), m)
+
+
+@_ps14("__slow_z2_bot", "__slow_z2 within the less liquid half", gated=True, horizon="1-3d")
+def _ps14_slow_z2_bot(p, c):
+    m = _ps14_mask("both", 2 / 3, 2.0)(p, c) & (_half(p, c) < 0)
+    return ops.gate(-ps14_zk(p, c, 2, False), m)
+
+
+@_ps14("__rev21_ctrl", "Control: minus the 21-session log return through t-1 (1-month reversal)")
+def _ps14_rev21_ctrl(p, c):
+    lr = np.where(p.suspect, np.nan, c.lr)
+    return -ops.delay(ops.ts_sum(lr, 21, 15), 1)
+
+
+_ps14(
+    "__kern_fix",
+    "Control for __kern: the same truncated kernel with one half-life for every name "
+    "(sqrt 5 = 2.24 sessions, the geometric middle of 1 and 5), to t-1",
+)(_ps14_kern(5**0.5, 5**0.5))
+_ps14(
+    "__kern_flip",
+    "__kern with the matching reversed: half-life 5 sessions for the fastest names, 1 for "
+    "the slowest",
+)(_ps14_kern(5.0, 1.0))
+
+# ---- batch 4: in the slowest third the reversal is strong at every lookback and peaks at
+# k = 3 (``__slow_z3``); the conditioner says where reversal pays, not which lookback.
+# Thresholds, a smooth weight, 15:30, sizing, size halves and the 21-session conditioner.
+
+
+def ps14_slow21(p, c: Ctx) -> np.ndarray:
+    """slow on 21-session windows (PSC3's variant): U(R(-turn21) - R(sigma21)), turn21 = mean
+    dollar volume over t-21 .. t-1 / market cap at t-1 (the rank of -mean dollar volume where
+    the cap is missing), sigma21 = std of x over t-21 .. t-1 (at least 15)."""
+
+    def f():
+        mem = p.member
+        adv = ops.delay(ops.ts_mean(ps11_dv(p, c), 21, 15), 1)
+        mc = ops.delay(c.fund("mcap"), 1)
+        rt = ops.cs_rank(-_div(adv, np.where(mc > 0, mc, np.nan)), mem)
+        rt = np.where(np.isfinite(rt), rt, ops.cs_rank(-adv, mem))
+        rs = ops.cs_rank(ops.ts_std(x_prev(p, c), 21, 15), mem)
+        return ops.cs_rank(rt - rs, mem) + np.float32(0.5)
+
+    return c.get("r2ps14_slow21", f)
+
+
+def _ps14_slowk(k: int, lo: float = 2 / 3, now: bool = False, half: int = 0, s21: bool = False):
+    """-Z_k only where slow >= lo; ``half`` 1 / -1 keeps the more / less liquid half."""
+
+    def fn(p, c):
+        s = ps14_slow21(p, c) if s21 else ps14_slow(p, c)
+        with np.errstate(invalid="ignore"):
+            m = s >= lo
+        if half:
+            m = m & ((_half(p, c) >= 0) if half > 0 else (_half(p, c) < 0))
+        return ops.gate(-ps14_zk(p, c, k, now), m)
+
+    return fn
+
+
+_ps14("__slowh_z3", "-Z_3 to t-1 only in the slower half (slow >= 1/2)", gated=True)(
+    _ps14_slowk(3, 0.5)
+)
+_ps14("__slowq_z3", "-Z_3 to t-1 only in the slowest fifth (slow >= 0.8)", gated=True)(
+    _ps14_slowk(3, 0.8)
+)
+_ps14("__wz3_sq", "-Z_3 to t-1 times slow**2 (no gate)", horizon="3-5d")(_ps14_wz(3, power=2.0))
+_ps14("__1530_slow_z3", "-Z_3 ending at 15:30 only in the slowest third", gated=True)(
+    _ps14_slowk(3, now=True)
+)
+_ps14("__1530_slow_z5", "-Z_5 ending at 15:30 only in the slowest third", gated=True)(
+    _ps14_slowk(5, now=True)
+)
+_ps14(
+    "__slow_z3_vol",
+    "__slow_z3 sized by inverse volatility (scale='vol')",
+    gated=True,
+    scale="vol",
+)(_ps14_slowk(3))
+_ps14("__slow_z3_top", "__slow_z3 within the more liquid half", gated=True)(_ps14_slowk(3, half=1))
+_ps14("__slow_z3_bot", "__slow_z3 within the less liquid half", gated=True)(_ps14_slowk(3, half=-1))
+_ps14(
+    "__slow21_z3",
+    "-Z_3 to t-1 only in the slowest third of slow built on 21-session turnover and volatility",
+    gated=True,
+)(_ps14_slowk(3, s21=True))
+_ps14("__z3", "Control: fixed -Z_3 to t-1 for every name", horizon="3-5d")(_ps14_fixed(3))
+for _w, _lo, _hi in (("fast", 0.0, 1 / 3), ("mid", 1 / 3, 2 / 3)):
+    _ps14(f"__{_w}_z3", f"-Z_3 to t-1 only in the {_w} third of slow", gated=True)(
+        _ps14_gated(_ps14_fixed(3), _ps14_mask("both", _lo, _hi))
+    )
