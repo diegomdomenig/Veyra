@@ -4145,3 +4145,205 @@ _ps56("__1530_w21_zr_bot", "__1530_w21_zr within the less liquid half", gated=Tr
 _ps56("__1530_w21_skip5", "__1530_w21 with rho_1 from pairs ending 5 sessions earlier")(
     _ps56_1530(w=21, skip=5)
 )
+
+
+# --------------------------------------------------------------------------- PS62
+# PS62 ``weekly_lag_cont``: the same weekday in the last few weeks. Institutions that trade
+# on a weekly schedule repeat on the same weekday, so x at lags 5, 10, 15, ... before the
+# return earned should continue while the neighbouring lags revert (Bogousslavsky 2016).
+# Report: docs/alpha_research/reports/px_short/PS62.md.
+#
+# Timing. The score of row t is traded at the close of t and earns close t -> close t+1. The
+# term at lag L is the full bar t+1-L, so lag 5 is bar t-4. ``ps62_z`` holds
+# z(t-1) = clip(x(t-1)/sigma(t-1), +-6) on row t (PS3's ``__cc1`` without the minus), and
+# bar t+1-L is ``ps62_z`` delayed L-2 rows. Every bar used is a full bar at least 4 sessions
+# old, so the score is the same on the close and the 15:30 panels.
+#
+# By calendar: the M newest full bars (t-1 or older) whose weekday is that of session t+1
+# (the next session's date comes from the exchange calendar, known in advance).
+
+
+def _ps62(suffix: str, desc: str, horizon: str = "1-2d", **kw):
+    return alpha(f"r2_ps62_weekly_lag_cont{suffix}", FAMILY, "PS62", desc, horizon=horizon, **kw)
+
+
+def ps62_z(p, c: Ctx) -> np.ndarray:
+    """z of bar t-1 on row t: clip(x(t-1)/sigma(t-1), +-6), sigma over t-64 .. t-2."""
+    return c.get("r2ps62_z1", lambda: _cl(_div(x_prev(p, c), sig(p, c))))
+
+
+def ps62_lag(p, c: Ctx, lag: int) -> np.ndarray:
+    """z of bar t+1-lag on row t (lag >= 2: full bars only)."""
+    return ops.delay(ps62_z(p, c), lag - 2)
+
+
+def _ps62_mean(terms, min_n: int) -> np.ndarray:
+    """Mean of the valid terms, NaN where fewer than ``min_n`` are valid. ``terms`` yields
+    arrays one at a time (low memory)."""
+    s = n = None
+    for v in terms:
+        ok = np.isfinite(v)
+        if s is None:
+            s = np.zeros(v.shape, dtype=np.float32)
+            n = np.zeros(v.shape, dtype=np.int16)
+        s += np.where(ok, v, np.float32(0))
+        n += ok
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = s / np.maximum(n, 1)
+    return np.where(n >= min_n, out, np.float32(np.nan))
+
+
+def _ps62_need(m: int) -> int:
+    return (m + 1) // 2
+
+
+def ps62_count(p, c: Ctx, m: int, lag0: int = 5) -> np.ndarray:
+    """Mean of z at lags lag0, 2*lag0, ..., m*lag0 (at least half of them valid)."""
+    return _ps62_mean((ps62_lag(p, c, lag0 * j) for j in range(1, m + 1)), _ps62_need(m))
+
+
+def ps62_nbr(p, c: Ctx, lag: int) -> np.ndarray:
+    """Mean of z at lags lag-2, lag-1, lag+1, lag+2 (at least 2 valid)."""
+    return _ps62_mean((ps62_lag(p, c, lag + d) for d in (-2, -1, 1, 2)), 2)
+
+
+def ps62_net(p, c: Ctx, m: int) -> np.ndarray:
+    """Mean over j = 1..m of z(lag 5j) minus the mean of its four neighbours."""
+    terms = (ps62_lag(p, c, 5 * j) - ps62_nbr(p, c, 5 * j) for j in range(1, m + 1))
+    return _ps62_mean(terms, _ps62_need(m))
+
+
+def ps62_cal_rows(p, k: int) -> np.ndarray:
+    """For each row t, the row of ``ps62_z`` that holds the k-th newest full bar (t-1 or
+    older) on the weekday of session t+1; -1 where there is none."""
+    d = p.dates.astype("datetime64[D]")
+    wd = ((d.astype(np.int64) + 3) % 7).astype(np.int8)  # Monday = 0
+    nxt = np.empty_like(d)
+    nxt[:-1] = d[1:]
+    last = d[-1] + np.timedelta64(1, "D")
+    while (last.astype(np.int64) + 3) % 7 > 4:
+        last = last + np.timedelta64(1, "D")
+    nxt[-1] = last
+    wd_next = ((nxt.astype(np.int64) + 3) % 7).astype(np.int8)
+    rows = np.full(d.shape[0], -1, dtype=np.int64)
+    t_idx = np.arange(d.shape[0])
+    for w in range(7):
+        bars = np.flatnonzero(wd == w)
+        sel = t_idx[wd_next == w]
+        if not len(sel):
+            continue
+        pos = np.searchsorted(bars, sel - 1, side="right") - k  # bars <= t-1
+        ok = pos >= 0
+        rows[sel[ok]] = bars[pos[ok]] + 1  # bar s sits on row s+1 of ps62_z
+    return rows
+
+
+def ps62_cal_term(p, c: Ctx, k: int) -> np.ndarray:
+    z = ps62_z(p, c)
+    rows = ps62_cal_rows(p, k)
+    out = z[np.clip(rows, 0, None)]
+    out[rows < 0] = np.nan
+    return out
+
+
+def ps62_cal(p, c: Ctx, m: int) -> np.ndarray:
+    """Mean of z over the m newest full bars on the weekday of t+1 (at least half valid)."""
+    return _ps62_mean((ps62_cal_term(p, c, k) for k in range(1, m + 1)), _ps62_need(m))
+
+
+def _ps62_half(score_fn, top: bool):
+    def fn(p, c):
+        h = _half(p, c)
+        return ops.gate(score_fn(p, c), (h >= 0) if top else (h < 0))
+
+    return fn
+
+
+# ---- batch 1: planned before any result
+_ps62(
+    "",
+    "Mean of z = x/sigma at lags 5, 10, 15, 20 before the return earned (bars t-4, t-9, "
+    "t-14, t-19): the same weekday over the last four weeks, by count (catalogue, M = 4)",
+)(lambda p, c: ps62_count(p, c, 4))
+_ps62("__m1", "z at lag 5 alone (bar t-4)")(lambda p, c: ps62_count(p, c, 1))
+_ps62("__m2", "Mean of z at lags 5 and 10")(lambda p, c: ps62_count(p, c, 2))
+_ps62("__m8", "Mean of z at lags 5, 10, ..., 40 (eight weekly lags)")(
+    lambda p, c: ps62_count(p, c, 8)
+)
+_ps62(
+    "__cal4",
+    "Mean of z over the four newest full bars on the weekday of session t+1 (by calendar; "
+    "differs from the main in holiday weeks)",
+)(lambda p, c: ps62_cal(p, c, 4))
+_ps62("__cal8", "By calendar, the eight newest full bars on the weekday of session t+1")(
+    lambda p, c: ps62_cal(p, c, 8)
+)
+_ps62(
+    "__net1",
+    "Doubt test: z at lag 5 minus the mean of z at lags 3, 4, 6, 7 (strips plain reversal)",
+)(lambda p, c: ps62_net(p, c, 1))
+_ps62(
+    "__net4",
+    "Net of neighbours, M = 4: mean over the weekly lags 5m of z(5m) minus the mean of "
+    "z(5m-2), z(5m-1), z(5m+1), z(5m+2)",
+)(lambda p, c: ps62_net(p, c, 4))
+_ps62(
+    "__nbr4_ctrl",
+    "Control: mean over m = 1..4 of the neighbours' mean z (lags 5m-2, 5m-1, 5m+1, 5m+2), "
+    "the reversal part the net variant strips",
+)(lambda p, c: _ps62_mean((ps62_nbr(p, c, 5 * j) for j in range(1, 5)), 2))
+_ps62("__top", "Main within the more liquid half", gated=True)(
+    _ps62_half(lambda p, c: ps62_count(p, c, 4), top=True)
+)
+_ps62("__bot", "Main within the less liquid half", gated=True)(
+    _ps62_half(lambda p, c: ps62_count(p, c, 4), top=False)
+)
+
+# ---- batch 2: the planned set is flat (main -0.11 at h0, IC t 1.4) and the neighbours carry a
+# reversal (__nbr4_ctrl -0.87); net of neighbours is the best planned form (0.38-0.40). The lag
+# profile (report, section 3) has weak positive ICs at 5-6, 10-11, 15-16 and negative ones at
+# 4 and 13-14. The net form's M grid and halves; the 1-month reversal taken out globally; and
+# one form built on the profile (lags 5m and 5m+1: chosen after seeing it).
+_ps62("__net2", "Net of neighbours, M = 2 (weekly lags 5 and 10)")(lambda p, c: ps62_net(p, c, 2))
+_ps62("__net8", "Net of neighbours, M = 8 (weekly lags 5 .. 40)")(lambda p, c: ps62_net(p, c, 8))
+_ps62("__net4_top", "__net4 within the more liquid half", gated=True)(
+    _ps62_half(lambda p, c: ps62_net(p, c, 4), top=True)
+)
+_ps62("__net4_bot", "__net4 within the less liquid half", gated=True)(
+    _ps62_half(lambda p, c: ps62_net(p, c, 4), top=False)
+)
+
+
+def ps62_rev20(p, c: Ctx) -> np.ndarray:
+    """Mean z over lags 2 .. 21 (bars t-1 .. t-20; at least 15 valid)."""
+    return _ps62_mean((ps62_lag(p, c, k) for k in range(2, 22)), 15)
+
+
+_ps62(
+    "__perp",
+    "Main net of the 1-month move: residual of a cross-sectional OLS of the M = 4 weekly mean "
+    "on the mean z over lags 2 .. 21",
+)(lambda p, c: _ps31_perp(ps62_count(p, c, 4), ps62_rev20(p, c)))
+_ps62(
+    "__pair4",
+    "Post-hoc (from the lag profile): mean z at lags 5m and 5m+1, m = 1..4 (bars t-4, t-5, "
+    "t-9, t-10, ...)",
+)(lambda p, c: _ps62_mean((ps62_lag(p, c, 5 * j + d) for j in range(1, 5) for d in (0, 1)), 4))
+
+# ---- batch 3: stripping the 1-month reversal is what works (__perp 0.55 at h0, __net4 0.40,
+# __net4_top 0.57 against __net4_bot 0.17; the post-hoc __pair4 -0.17). The global form's halves
+# (the catalogue expects the top half) and M = 2 (the net form's best M).
+
+
+def ps62_perp(p, c: Ctx, m: int = 4) -> np.ndarray:
+    """The weekly mean of z (M = m) net of the mean z over lags 2 .. 21 (cross-sectional OLS)."""
+    return _ps31_perp(ps62_count(p, c, m), ps62_rev20(p, c))
+
+
+_ps62("__perp_top", "__perp within the more liquid half", gated=True)(
+    _ps62_half(lambda p, c: ps62_perp(p, c), top=True)
+)
+_ps62("__perp_bot", "__perp within the less liquid half", gated=True)(
+    _ps62_half(lambda p, c: ps62_perp(p, c), top=False)
+)
+_ps62("__perp_m2", "__perp with M = 2 (weekly lags 5 and 10)")(lambda p, c: ps62_perp(p, c, 2))
