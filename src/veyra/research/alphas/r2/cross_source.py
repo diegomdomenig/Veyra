@@ -1573,3 +1573,404 @@ def _half21(c: Ctx, small: bool) -> np.ndarray:
     from veyra.research.alphas.r2 import insider_trades as IT
 
     return IT._half(c, small)
+
+
+# =========================================================================== XS23
+# XS23 ``ea_surprise_x_cgo``: holders' paper gains slow the response to matching news
+# (Frazzini 2006). Report: docs/alpha_research/reports/cross_source/XS23.md.
+# Holders with gains sell into good news and holders with losses refuse to sell on bad news,
+# so the drift after an earnings surprise should be largest when the sign of the surprise
+# matches the sign of the holders' unrealised gain.
+#
+# Events: EA1's release table and known session a (EA4's table with the revenue surprise,
+# joined to EA1's on the same keys; no new dating). SURP = the mean of the available EA1 SZ
+# (EPS surprise over the firm's own surprise std) and EA4 RZ (revenue surprise over its own
+# std), catalogue X5; a release with neither has no event but still ends the name's older one.
+# CGO: OW38's institutional cost-basis gain, 1 - RP(a) / P(a-1) (ACT 13F filers, 13-quarter
+# average cost, ROLL clock), read at the release row a (``institutional_holdings``, unchanged).
+# m = 1[sign(CGO) = sign(SURP)]; catalogue score DECAY(SURP (0.5 + m (1 + 2 |rk(CGO)|)), a+1,
+# 60). Every release of a name ends its older event; sessions with fewer than 30 live names
+# have no score (NaN), names without a live event are outside the gate.
+#
+# Timing: row a uses the release (public by 15:30 of a, EA1's rule), RP(a) (13F reports known
+# by a) and the close of a-1. Entry at a+1 (catalogue) or a (``__a0``).
+# Look-back (decision 12): OW38's CGO at row a reads prices back to the first session of the
+# 13th quarter before the report quarter, at most 956 sessions before any row it is live
+# (checked on the panel dates). A score row reads CGO(a) at most ``_K23`` = 50 sessions after
+# a, so every DECAY kernel is truncated at a+50 (956 + 50 < 1,008; the catalogue's 60-session
+# kernel loses its last 10 rows, weights <= 0.17). The surprise scales read EA1's chain
+# (251 + 690 sessions before a). OW38's price-path controls (``__xlt``) read at most 828.
+
+D23 = "XS23"
+H23 = "1-3m"
+_N23 = "r2_xs23_ea_surprise_x_cgo"
+_K23 = 50  # sessions after a: CGO(a) reads <= 956 sessions, 956 + 50 < 1,008
+_XS23_TAB: dict[tuple, object] = {}
+
+
+def _tab23(p):
+    """Release table: (row, col, fy, fp) with ``surp`` (mean of the available sz, rz),
+    ``surp_own`` (the same over the components with their own scale only: sz with EA1's sd8,
+    rz with EA4's rown), ``sz``, ``rz``."""
+    import polars as pl
+
+    from veyra.research.alphas.r2 import earnings as EA
+
+    key = _panel_key(p)
+    if key in _XS23_TAB:
+        return _XS23_TAB[key]
+    t4 = EA.releases_ea4(p).select("row", "col", "fy", "fp", "rz", "rown", "sz")
+    t1 = EA.releases(p).select("row", "col", "fy", "fp", "sd8")
+    t = t4.join(t1, on=["row", "col", "fy", "fp"], how="left")
+    sz = t["sz"].cast(pl.Float64).to_numpy()
+    rz = t["rz"].cast(pl.Float64).to_numpy()
+    sd8 = t["sd8"].cast(pl.Float64).to_numpy()
+    rown = t["rown"].fill_null(False).to_numpy()
+
+    def mean2(a, b):
+        n = np.isfinite(a).astype(float) + np.isfinite(b).astype(float)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(n > 0, (np.nan_to_num(a) + np.nan_to_num(b)) / n, np.nan)
+
+    out = t.select("row", "col", "fy", "fp").with_columns(
+        pl.Series("surp", mean2(sz, rz)),
+        pl.Series("surp_own", mean2(np.where(np.isfinite(sd8), sz, np.nan),
+                                    np.where(rown, rz, np.nan))),
+        pl.Series("sz", sz), pl.Series("rz", rz),
+    )  # fmt: skip
+    _XS23_TAB[key] = out
+    return out
+
+
+def _ev23(c: Ctx, field: str) -> np.ndarray:
+    """(T, N) float32 NaN with each release's ``field`` at (row, col) (of two releases on one
+    row the later fiscal period wins); ``ctx.get`` key r2xs23_ev_<field> (the leak checks
+    seed it)."""
+
+    import polars as pl
+
+    def f():
+        ev = _tab23(c.p).sort("row", "fy", "fp")
+        out = np.full((c.p.T, c.p.N), np.nan, dtype=np.float32)
+        v = ev[field].cast(pl.Float64).to_numpy()
+        r, cc = ev["row"].to_numpy(), ev["col"].to_numpy()
+        ok = np.isfinite(v)
+        out[r[ok], cc[ok]] = v[ok]
+        return out
+
+    return c.get(f"r2xs23_ev_{field}", f)
+
+
+def _rel23(c: Ctx) -> np.ndarray:
+    """EA1's release marker (1 at every release row), key r2ea1_ev_rel."""
+    from veyra.research.alphas.r2 import earnings as EA
+
+    return EA._ev(c.p, c, "rel")
+
+
+def _cgo23(c: Ctx, kind: str = "raw") -> np.ndarray:
+    """CGO(t) per row, key r2xs23_cgo_<kind>: "raw" OW38's 1 - RP(t) / P(t-1) (ACT, 13-quarter
+    average cost, ROLL); "mf" the same over mutual-fund advisers (variant b); "p22" against
+    P(t-22); "fifo" first-in-first-out cost; "xlt" OW38's main score (z(CGO) residualised on
+    12-1 momentum, the 21-session return, PR46's price CGO, the 3-year return and the 3-year
+    mean-price ratio)."""
+    from veyra.research.alphas.r2 import institutional_holdings as IH
+
+    agg = {"cost": "avg13", "grp": "act", "clock": "roll", "meas": "rp", "minh": 1}
+
+    def f():
+        if kind == "xlt":
+            return IH._ow38(IH._ow1_key({"ctrl": "xlt"}), ctrl="xlt")(c.p, c)
+        if kind == "mf":
+            return IH._ow38_cgo(c.p, c, **{**agg, "grp": "mf"})
+        if kind == "fifo":
+            return IH._ow38_cgo(c.p, c, **{**agg, "cost": "fifo13"})
+        if kind == "p22":
+            return IH._ow38_cgo(c.p, c, lag=22, **agg)
+        return IH._ow38_cgo(c.p, c, **agg)
+
+    return c.get(f"r2xs23_cgo_{kind}", f)
+
+
+def _cz23(c: Ctx, kind: str) -> tuple[np.ndarray, np.ndarray]:
+    """(zc, rk) per row: CGO z-scored over the universe (clipped at 3; OW38's main score is
+    already a z) and its rank in [-0.5, 0.5]."""
+
+    def fz():
+        x = _cgo23(c, kind)
+        if kind == "xlt":
+            return x
+        return ops.cs_zscore(np.where(c.univ, x, np.nan).astype(np.float32), c.univ, clip=3.0)
+
+    zc = c.get(f"r2xs23_cz_{kind}", fz)
+    rk = c.get(f"r2xs23_crk_{kind}", lambda: ops.cs_rank(_cgo23(c, kind), c.univ))
+    return zc, rk
+
+
+def _carry23(ev: np.ndarray, rel: np.ndarray, H: int, lag: int, shape: str = "decay",
+             min_live: int = 30, kmax: int = _K23) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """Catalogue X12 on a release at row a: live in rows a+lag .. a+lag+H-1, truncated at
+    a+``kmax`` (default ``_K23``), ended by any later release of the name (``rel`` or a new ``ev``). Returns
+    (value, weight): the event's value carried, and 1 - (t - a - lag) / H for "decay" (1 for
+    "hold"); NaN where no event is live and on rows with fewer than ``min_live`` live
+    names."""
+    T = ev.shape[0]
+    rows = np.arange(T, dtype=np.float32)[:, None]
+    nan = np.float32(np.nan)
+    last_rel = ops.ffill(np.where(np.isfinite(rel) | np.isfinite(ev), rows, nan))
+    last_val = ops.ffill(np.where(np.isfinite(ev), rows, nan))
+    val = ops.ffill(ev)
+    age = rows - last_val
+    live = (np.isfinite(last_val) & (last_val == last_rel) & (age >= lag)
+            & (age <= min(lag + H - 1, kmax)))  # fmt: skip
+    w = (1 - (age - lag) / np.float32(H)) if shape == "decay" else np.ones_like(val)
+    few = live.sum(axis=1) < min_live
+    live[few] = False
+    v = np.where(live, val, nan).astype(np.float32)
+    w = np.where(live, w, nan).astype(np.float32)
+    return v, w
+
+
+def _xs23(c: Ctx, *, form: str = "cat", kind: str = "raw", surp: str = "surp", lag: int = 1,
+          H: int = 60, shape: str = "decay", subset: str | None = None) -> np.ndarray:  # fmt: skip
+    """XS23 score. At the release row a: S = ``surp`` ("surp", "surp_own", "sz", "rz"), CGO
+    of ``kind`` (``_cgo23``), m = 1[sign(CGO) = sign(S)], g = 1 + 2 |rk(CGO)|. ``form``:
+    "cat" S (0.5 + m g) (catalogue a); "surp" S alone; "cgo" zc alone (CGO's level on the
+    release names); "add" zs(S) + zs(zc) among the live names each session (variant d);
+    "inter" the catalogue's interaction term S m g residualised on S and zc among the live
+    names; "absint" |S| zc residualised on S, zc and |S|. ``subset`` "match" / "unmatch":
+    only releases with m = 1 / m = 0 (score S). Painted from a+``lag`` over ``H`` rows
+    (``shape`` "decay" or "hold"), truncated at a+50; a release without CGO has m = 0,
+    rk = 0 and zc missing."""
+    s = _ev23(c, surp)
+    rel = _rel23(c)
+    cg = _cgo23(c, kind)
+    zc, rk = _cz23(c, kind)
+    ok = np.isfinite(s)
+    with np.errstate(invalid="ignore"):
+        m = (np.sign(cg) == np.sign(s)) & (s != 0) & np.isfinite(cg)
+    g = 1 + 2 * np.abs(np.nan_to_num(rk))
+    if subset == "match":
+        ok &= m
+    elif subset == "unmatch":
+        ok &= ~m
+    if form in ("cat", "surp", "cgo"):
+        if form == "cat":
+            x = s * (0.5 + m * g)
+        elif form == "surp":
+            x = s
+        else:
+            x = np.where(np.isfinite(s), zc, np.nan)
+        x = np.where(ok, x, np.nan).astype(np.float32)
+        v, w = _carry23(x, rel, H, lag, shape)
+        return (v * w).astype(np.float32)
+    # forms combined among the live names each session: carry S, zc and the product
+    sv, w = _carry23(np.where(ok, s, np.nan).astype(np.float32), rel, H, lag, shape)
+    live = np.isfinite(sv)
+
+    def carried(x):
+        # the event's value of x at a, on the same live set as S (x NaN where missing)
+        z = np.where(ok, np.where(np.isfinite(x), x, np.float32(1e30)), np.nan)
+        v = _carry23(z.astype(np.float32), rel, H, lag, shape)[0]
+        return np.where(live & (v < 1e29), v, np.nan).astype(np.float32)
+
+    cv = carried(zc)
+    if form == "add":
+        out = ops.cs_zscore(sv, live, clip=3.0) + ops.cs_zscore(cv, live, clip=3.0)
+    elif form == "inter":
+        iv = carried(s * (m * g))
+        out = ops.cs_neutralize(iv, [sv, cv], live)
+    elif form == "absint":
+        iv = carried(np.abs(s) * zc)
+        out = ops.cs_neutralize(iv, [sv, cv, np.abs(sv)], live)
+    else:
+        raise ValueError(form)
+    return (out * w).astype(np.float32)
+
+
+def _reg23(suffix: str, desc: str, *, transform: str = "z", scale: str = "rank", **kw):
+    name = _N23 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _xs23(c, **kw)
+
+    alpha(name, FAMILY, D23, desc, horizon=H23, transform=transform, scale=scale,
+          gated=True)(f)  # fmt: skip
+
+
+_D23 = ("SURP (mean of EA1's own-scaled EPS surprise and EA4's own-scaled revenue surprise) at "
+        "the release; CGO = OW38's institutional cost-basis gain 1 - RP / P(a-1) (ACT 13F "
+        "filers, 13-quarter average cost, ROLL); m = 1[sign CGO = sign SURP]")  # fmt: skip
+_DK = "; decayed over 60 sessions from a+1, truncated at a+50 (decision 12)"
+# batch 1, planned before any result: the catalogue, its variants, the controls and timing
+_reg23("", _D23 + "; SURP (0.5 + m (1 + 2 |rk CGO|))" + _DK + " (catalogue a)")
+_reg23("surp", "Control: SURP alone" + _DK, form="surp")
+_reg23("cgo_ev", "Control: z(CGO) at the release alone, on the same release names" + _DK,
+       form="cgo")  # fmt: skip
+_reg23("match", _D23 + "; SURP on matched releases only (m = 1)" + _DK, form="surp",
+       subset="match")  # fmt: skip
+_reg23("unmatch", _D23 + "; SURP on unmatched releases only (m = 0, the complement)" + _DK,
+       form="surp", subset="unmatch")  # fmt: skip
+_reg23("rank", _D23 + "; catalogue score, rank transform" + _DK, transform="rank")
+_reg23("add", _D23 + "; zs(SURP) + zs(z CGO), each z-scored among the live release names "
+       "each session (variant d, the additive comparison)" + _DK, form="add")  # fmt: skip
+_reg23("inter", _D23 + "; pure interaction: SURP m (1 + 2 |rk CGO|) residualised on SURP and "
+       "z(CGO) among the live release names each session" + _DK, form="inter")  # fmt: skip
+_reg23("absint", _D23 + "; pure interaction, linear form: |SURP| z(CGO) residualised on SURP, "
+       "z(CGO) and |SURP| among the live release names" + _DK, form="absint")  # fmt: skip
+_reg23("mf", _D23 + "; CGO of mutual-fund advisers' cost basis only (variant b)" + _DK,
+       kind="mf")  # fmt: skip
+_reg23("xlt", _D23 + "; sign and rank from OW38's main score (CGO residualised on every "
+       "price path) in place of the raw CGO" + _DK, kind="xlt")  # fmt: skip
+_reg23("p22", _D23 + "; CGO against the close of a-22 (without the pre-release month)" + _DK,
+       kind="p22")  # fmt: skip
+_reg23("d21", _D23 + "; catalogue score decayed over 21 sessions from a+1 (short hold)", H=21)
+_reg23("a0", _D23 + "; catalogue score decayed over 60 sessions from a (entry at the release "
+       "session), truncated at a+50", lag=0)  # fmt: skip
+_reg23("own", _D23 + "; SURP over the components with their own scale only (EA5's lever)"
+       + _DK, surp="surp_own")  # fmt: skip
+# batch 2 (after batch 1 and the event study: no interaction. The additive form (d) does as
+# well as the catalogue, the pure interaction is flat, matched surprises drift no more per
+# unit than unmatched ones, and the raw CGO is mostly momentum (beta 0.6) and the pre-release
+# run-up. OW38's clean CGO (``xlt``) carries a level effect after releases; the surprise
+# drifts on a+1 and in months two and three, which entry at a, the own scale and a flat hold
+# capture (EA1/EA4's levers)): the comparisons with the clean CGO, the levers, variant (c)
+_DH = "; held flat from a to a+50 (51 sessions: the drift window the event study shows), "
+_reg23("xlt_add", _D23 + "; additive with the clean CGO: zs(SURP) + zs(OW38 main score) among "
+       "the live release names" + _DK, form="add", kind="xlt")  # fmt: skip
+_reg23("xlt_inter", _D23 + "; pure interaction with the clean CGO: SURP m (1 + 2 |rk|) "
+       "residualised on SURP and the OW38 main score among the live release names" + _DK,
+       form="inter", kind="xlt")  # fmt: skip
+_reg23("xlt_cgo_ev", "Control: OW38's main score at the release alone, on the release names"
+       + _DK, form="cgo", kind="xlt")  # fmt: skip
+_reg23("xlt_match", _D23 + "; SURP on releases whose sign matches OW38's main score only"
+       + _DK, form="surp", subset="match", kind="xlt")  # fmt: skip
+_reg23("xlt_unmatch", _D23 + "; SURP on releases whose sign does not match OW38's main score "
+       "(the complement of __xlt_match)" + _DK, form="surp", subset="unmatch",
+       kind="xlt")  # fmt: skip
+_reg23("xlt_a0", _D23 + "; sign and rank from OW38's main score; decayed over 60 sessions from "
+       "a (entry at the release session), truncated at a+50", kind="xlt", lag=0)  # fmt: skip
+_reg23("xlt_a0_d21", _D23 + "; sign and rank from OW38's main score; decayed over 21 sessions "
+       "from a (short hold)", kind="xlt", lag=0, H=21)  # fmt: skip
+_reg23("o50vs", _D23 + "; own-scale SURP" + _DH + "inverse-volatility sizing (EA1/EA4's "
+       "levers)", surp="surp_own", lag=0, H=51, shape="hold", scale="vol")  # fmt: skip
+_reg23("surp_o50vs", "Control: own-scale SURP alone" + _DH + "inverse-volatility sizing",
+       form="surp", surp="surp_own", lag=0, H=51, shape="hold", scale="vol")  # fmt: skip
+_reg23("xlt_o50vs", _D23 + "; sign and rank from OW38's main score; own-scale SURP" + _DH
+       + "inverse-volatility sizing", kind="xlt", surp="surp_own", lag=0, H=51, shape="hold",
+       scale="vol")  # fmt: skip
+_reg23("xlt_add_o50vs", _D23 + "; zs(own-scale SURP) + zs(OW38 main score) among the live "
+       "release names" + _DH + "inverse-volatility sizing", form="add", kind="xlt",
+       surp="surp_own", lag=0, H=51, shape="hold", scale="vol")  # fmt: skip
+_reg23("xlt_inter_o50vs", _D23 + "; pure interaction with the clean CGO (as __xlt_inter) on "
+       "own-scale SURP" + _DH + "inverse-volatility sizing", form="inter", kind="xlt",
+       surp="surp_own", lag=0, H=51, shape="hold", scale="vol")  # fmt: skip
+
+
+def _xs23_8k(c: Ctx, *, form: str = "cat", kind: str = "raw", H: int = 60) -> np.ndarray:
+    """Variant (c): hard non-earnings 8-Ks (XS11's ``h_k``: an original 8-K with an f8H item
+    and no item 2.02, known on t0), with no 2.02 8-K in the return windows of t0-1 and t0.
+    z0 = z[t0] clipped at +-3 (XS11's reaction: the industry-adjusted return of t0 over
+    sigma63), so the event starts at t0+1. CGO, its sign and rank are read at t0 (P(t0-1)).
+    ``form`` "cat": z0 (0.5 + m (1 + 2 |rk|)); "base": z0 alone. Every new hard 8-K ends the
+    name's older event. DECAY over ``H`` rows from t0+1, truncated at t0+50."""
+    ev = (_f11(c, "h_k") > 0) & np.isfinite(_z11(c))
+    ev = _shift(ev, 1) & (_win(_f11(c, "e_r"), 1, 2) == 0)
+    z0 = np.clip(ops.delay(_z11(c), 1), -3, 3)
+    cg = ops.delay(_cgo23(c, kind), 1)
+    rk = ops.delay(_cz23(c, kind)[1], 1)
+    with np.errstate(invalid="ignore"):
+        m = (np.sign(cg) == np.sign(z0)) & (z0 != 0) & np.isfinite(cg)
+    x = z0 * (0.5 + m * (1 + 2 * np.abs(np.nan_to_num(rk)))) if form == "cat" else z0
+    x = np.where(ev, x, np.nan).astype(np.float32)
+    rel = np.where(ev, np.float32(1.0), np.float32(np.nan))
+    v, w = _carry23(x, rel, H, 0, kmax=_K23 - 1)
+    return (v * w).astype(np.float32)
+
+
+for _suf, _form, _desc in (
+    ("8k", "cat", "z0 (0.5 + m (1 + 2 |rk CGO|)), m = 1[sign CGO = sign z0] (variant c)"),
+    ("8k_base", "base", "z0 alone (the base of variant c)"),
+):
+    alpha(_N23 + "__" + _suf, FAMILY, D23, "Hard non-earnings 8-Ks (XS11's f8H, no 2.02 "
+          "nearby): reaction z0 = the industry-adjusted return of the filing session over "
+          "sigma63, clipped +-3; " + _desc + "; decayed over 60 sessions from the next "
+          "session, truncated at 50 sessions after the filing", horizon=H23, transform="z",
+          gated=True)(lambda p, c, _form=_form: _xs23_8k(c, form=_form))  # fmt: skip
+# batch 3 (after batch 2: the clean CGO alone on the release names, decay-weighted, earns 1.01
+# at h0 with a P&L correlation of only 0.55 with OW38's main; the surprise adds nothing to it
+# and the pure interaction with the clean CGO is flat or negative). Is the clean CGO stronger
+# in the weeks after a release than outside them (news timing, not the surprise's sign)?
+
+
+def _xs23_win(c: Ctx, inside: bool, kind: str = "xlt") -> np.ndarray:
+    """The CGO score of ``kind`` (OW38's main score for "xlt") on universe names with an EA1
+    release in the last 51 sessions (a .. a+50; ``inside``), or on the other universe names
+    (the complement), flat; NaN elsewhere."""
+    rel = _rel23(c)
+    v = _carry23(rel, rel, 51, 0, "hold", min_live=0)[0]
+    live = np.isfinite(v)
+    zc = _cz23(c, kind)[0]
+    m = (live if inside else ~live) & c.univ
+    return np.where(m, zc, np.nan).astype(np.float32)
+
+
+for _suf, _ins, _desc in (
+    ("xlt_in", True, "on names with an earnings release in the last 51 sessions (a .. a+50)"),
+    (
+        "xlt_out",
+        False,
+        "on names without an earnings release in the last 51 sessions (the complement of __xlt_in)",
+    ),
+):
+    alpha(_N23 + "__" + _suf, FAMILY, D23, "Control for the news timing: OW38's main score "
+          "(clean CGO), held flat " + _desc, horizon=H23, transform="z",
+          gated=True)(lambda p, c, _ins=_ins: _xs23_win(c, _ins))  # fmt: skip
+_reg23("xlt_absint", _D23 + "; pure interaction, linear form, with the clean CGO: |SURP| x OW38 "
+       "main score residualised on SURP, the score and |SURP| among the live release names"
+       + _DK, form="absint", kind="xlt")  # fmt: skip
+# the decomposition in the levers' form (own-scale SURP, a .. a+50 flat, inverse-volatility)
+_reg23("xlt_cgo_o50vs", "Control: OW38's main score alone on the own-scale release names"
+       + _DH + "inverse-volatility sizing", form="cgo", kind="xlt", surp="surp_own", lag=0,
+       H=51, shape="hold", scale="vol")  # fmt: skip
+_reg23("xlt_absint_o50vs", _D23 + "; linear pure interaction with the clean CGO (as "
+       "__xlt_absint) on own-scale SURP" + _DH + "inverse-volatility sizing", form="absint",
+       kind="xlt", surp="surp_own", lag=0, H=51, shape="hold", scale="vol")  # fmt: skip
+_reg23("xlt_match_o50vs", _D23 + "; own-scale SURP on releases whose sign matches OW38's main "
+       "score only" + _DH + "inverse-volatility sizing", form="surp", subset="match",
+       kind="xlt", surp="surp_own", lag=0, H=51, shape="hold", scale="vol")  # fmt: skip
+_reg23("xlt_unmatch_o50vs", _D23 + "; own-scale SURP on the other releases (complement of "
+       "__xlt_match_o50vs)" + _DH + "inverse-volatility sizing", form="surp",
+       subset="unmatch", kind="xlt", surp="surp_own", lag=0, H=51, shape="hold",
+       scale="vol")  # fmt: skip
+# batch 4: plateau of the levers' form around __xlt_o50vs (hold length, sizing, SURP scale,
+# entry row, transform)
+_LV = {"kind": "xlt", "surp": "surp_own", "lag": 0, "shape": "hold"}
+for _suf, _kw, _sc, _tr, _desc in (
+    ("xlt_o30vs", {"H": 31}, "vol", "z", "held flat a .. a+30, inverse-volatility sizing"),
+    ("xlt_o40vs", {"H": 41}, "vol", "z", "held flat a .. a+40, inverse-volatility sizing"),
+    ("xlt_o50", {"H": 51}, "rank", "z", "held flat a .. a+50, rank sizing (no volatility scaling)"),
+    (
+        "xlt_o50vs_rank",
+        {"H": 51},
+        "vol",
+        "rank",
+        "held flat a .. a+50, inverse-volatility sizing, rank transform",
+    ),
+    (
+        "xlt_s50vs",
+        {"H": 51, "surp": "surp"},
+        "vol",
+        "z",
+        "every SURP (fallback scale included), held flat a .. a+50, inverse-volatility sizing",
+    ),
+    (
+        "xlt_o50vs_a1",
+        {"H": 50, "lag": 1},
+        "vol",
+        "z",
+        "held flat a+1 .. a+50 (catalogue entry row), inverse-volatility sizing",
+    ),
+):
+    _reg23(_suf, _D23 + "; sign and rank from OW38's main score; own-scale SURP unless stated; "
+           + _desc, transform=_tr, scale=_sc, **{**_LV, **_kw})  # fmt: skip
