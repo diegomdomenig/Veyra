@@ -578,3 +578,381 @@ _reg_i("x502_hold30", "As __x502_hold21, held flat 30 sessions", items="x502", H
 _reg_ii("allmoves_filed", "Control: every non-earnings |z[k]| >= 1.5 move with an 8-K from "
         "k-2 through k+4, article or not; -z[k] held 10 from k+5", filed="filed", pre=2,
         hard=False)  # fmt: skip
+
+
+# =========================================================================== XS18
+# XS18 ``ea_drift_news_silence``: a release nobody wrote about (Peress 2008 in spirit).
+# Report: docs/alpha_research/reports/cross_source/XS18.md.
+# The 8-K item 2.02 dates the release and XBRL gives the seasonal surprise in both halves. A
+# release that no Benzinga article covered (and that has no consensus) is absorbed slowly, so
+# its surprise should drift most.
+#
+# Events: session a where the SEC seasonal surprise ``eps_sue`` or ``revenue_sue`` takes a new
+# value (``Ctx.fund``: usable from the 8-K 2.02 release, accepted before 15:30 of a, else the
+# next session; quarters without a release before the 10-Q wait for it; 97% of `ex` events
+# are release-dated). S = mean of the fresh components' cross-sectional z among members that
+# day (clipped +-3).
+# SIL: no non-LIST Benzinga article (XS11's news panels: ids, times, tickers and channels only)
+# in the R rows a and a+1, so usable from a+2. NOC: no Benzinga earnings record with an EPS
+# consensus whose known session is in a-5 .. a+1 (presence only, no numbers read; presence may
+# have been filled in later: decision 2, see the report).
+# Score from the start row s = a+2: DECAY(S (1 + SIL + 0.5 NOC), s, 40) (catalogue). Every new
+# event of a name ends its older one, in the variant's subset or not. Sessions with fewer than
+# 30 live names have no score (NaN). Look-back: the release history (``__neglect``, ``__abn``)
+# reads at most 504 sessions before s; everything else at most 63 + 7 + the hold.
+
+D18 = "XS18"
+H18 = "1-3m"
+_N18 = "r2_xs18_ea_drift_news_silence"
+_XS18_BZ: dict[tuple, np.ndarray] = {}
+
+
+def _cik_spread(p, rows: np.ndarray, cols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(rows, cols) repeated on every panel line of the same CIK (share classes)."""
+    ciks = [x if x else f"_none_{i}" for i, x in enumerate(p.cik)]
+    code: dict[str, int] = {}
+    cc = np.array([code.setdefault(x, len(code)) for x in ciks], dtype=np.int64)
+    groups: dict[int, np.ndarray] = {}
+    for g in np.unique(cc):
+        groups[int(g)] = np.flatnonzero(cc == g)
+    rr, oo = [], []
+    for r, c in zip(rows, cols, strict=True):
+        if c < 0:
+            continue
+        for c2 in groups[int(cc[c])]:
+            rr.append(r)
+            oo.append(c2)
+    return np.array(rr, dtype=np.int64), np.array(oo, dtype=np.int64)
+
+
+def _xs18_est(p) -> np.ndarray:
+    """(T, N) float32: Benzinga earnings records (Q1-Q4, mapped) that carry an EPS consensus,
+    counted at the session they are known (``known_best``, else ``known``), on every line of
+    the security's CIK. Release dates <= min(panel end, 2023-12-31). Only the presence of the
+    consensus is read."""
+    import polars as pl
+
+    from veyra import config
+
+    key = _panel_key(p)
+    if key in _XS18_BZ:
+        return _XS18_BZ[key]
+    dts = p.dates.astype("datetime64[D]")
+    end = min(dts[-1].item(), _LAST)
+    bz = (
+        pl.scan_parquet(config.DATA_DIR / "clean" / "benzinga" / "earnings.parquet")
+        .filter(pl.col("security_id").is_not_null() & (pl.col("date") <= end)
+                & pl.col("fiscal_period").is_in(["Q1", "Q2", "Q3", "Q4"])
+                & pl.col("estimated_eps_raw").is_not_null())
+        .select("security_id", pl.coalesce("known_best", "known").alias("k"))
+        .drop_nulls("k")
+        .filter(pl.col("k") <= end)
+        .collect()
+    )  # fmt: skip
+    pos = {s: i for i, s in enumerate(p.ids)}
+    col = np.array([pos.get(s, -1) for s in bz["security_id"].to_list()], dtype=np.int64)
+    row = np.searchsorted(dts, bz["k"].to_numpy().astype("datetime64[D]"), side="left")
+    row, col = _cik_spread(p, row, col)
+    out = np.minimum(_lay(p, row, col), np.float32(1.0))
+    _XS18_BZ[key] = out
+    return out
+
+
+def _e18(c: Ctx) -> np.ndarray:
+    """Consensus records at their known row, under the ``ctx.get`` key r2xs18_est_k."""
+    return c.get("r2xs18_est_k", lambda: _xs18_est(c.p))
+
+
+def _chg18(x: np.ndarray) -> np.ndarray:
+    """True where ``x`` takes a new finite value (differs from row t-1)."""
+    prev = ops.delay(x, 1)
+    return np.isfinite(x) & ~(np.isfinite(prev) & (prev == x))
+
+
+def _zs18(c: Ctx, x: np.ndarray) -> np.ndarray:
+    """Cross-sectional z of ``x`` among members with a value each session, clipped +-3
+    (NaN off the members, and on sessions with fewer than 10 values). float32."""
+    m = c.p.member & np.isfinite(x)
+    xm = np.where(m, x, np.nan).astype(np.float64)
+    n = m.sum(axis=1, keepdims=True)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mu = np.nanmean(xm, axis=1, keepdims=True)
+        sd = np.nanstd(xm, axis=1, keepdims=True)
+        z = np.clip((xm - mu) / sd, -3, 3)
+    z = np.where((n >= 10) & m, z, np.nan)
+    return z.astype(np.float32)
+
+
+def _s18(c: Ctx, comp: str = "both") -> np.ndarray:
+    """S at the event row a (NaN elsewhere): ``comp`` "both" the mean of the fresh
+    components' z (eps_sue and revenue_sue), "eps" or "rev" one of them."""
+
+    def f():
+        e, r = c.fund("eps_sue"), c.fund("revenue_sue")
+        ce, cr = _chg18(e), _chg18(r)
+        if comp == "eps":
+            return np.where(ce, _zs18(c, e), np.nan).astype(np.float32)
+        if comp == "rev":
+            return np.where(cr, _zs18(c, r), np.nan).astype(np.float32)
+        a = np.where(ce, _zs18(c, e), np.nan)
+        b = np.where(cr, _zs18(c, r), np.nan)
+        n = np.isfinite(a).astype(np.float32) + np.isfinite(b).astype(np.float32)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            s = (np.nan_to_num(a) + np.nan_to_num(b)) / np.where(n > 0, n, np.nan)
+        return s.astype(np.float32)
+
+    return c.get(f"r2xs18_s_{comp}", f)
+
+
+def _any18(c: Ctx) -> np.ndarray:
+    """True at every event row a (a new eps_sue or revenue_sue)."""
+    return c.get("r2xs18_any",
+                 lambda: _chg18(c.fund("eps_sue")) | _chg18(c.fund("revenue_sue")))  # fmt: skip
+
+
+def _sil18(c: Ctx, news: str = "x", win: int = 2) -> np.ndarray:
+    """Article count over the R rows a+2-``win`` .. a+1 at the start row s = a+2 (``news``
+    "x" non-LIST, "all" any article, "xern" non-LIST articles less the NARROW earnings-
+    channel ones, floored at 0: coverage beyond the earnings note); reads rows <= s-1."""
+    if news == "xern":
+        n = _win(_n11(c, "x_r"), 1, win) - _win(_n11(c, "ern_r"), 1, win)
+        return np.maximum(n, np.float32(0.0))
+    return _win(_n11(c, f"{news}_r"), 1, win)
+
+
+def _cnorm18(c: Ctx, n: np.ndarray, win: int) -> np.ndarray:
+    """Catalogue variant (b), NW N8: the count ``n`` (at start row s) over the expected count
+    of an average member in ``win`` sessions, where the per-member rate is the universe's
+    non-LIST total over s-63 .. s-1 per session per member at s-1."""
+    x = _n11(c, "x_r")
+    tot = np.where(c.p.member, x, 0).sum(axis=1, dtype=np.float64)[:, None].astype(np.float32)
+    g = _win(tot, 1, 63) / np.float32(63)
+    nm = _shift(c.p.member.sum(axis=1, keepdims=True).astype(np.float32), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rate = g / nm
+        return (n / (win * rate)).astype(np.float32)
+
+
+def _hist18(c: Ctx, news: str, win: int) -> np.ndarray:
+    """At each start row s with an event: the share of the name's previous (up to 4) events
+    whose release was silent, over events with start rows in s-504 .. s-1 (NaN with fewer
+    than 2). Reads rows <= s-1."""
+
+    def f():
+        ev = _shift(_any18(c), 2)
+        sil = _sil18(c, news, win) == 0
+        T, N = ev.shape
+        out = np.full((T, N), np.nan, dtype=np.float32)
+        for j in range(N):
+            r = np.flatnonzero(ev[:, j])
+            if len(r) < 3:
+                continue
+            v = sil[r, j].astype(np.float32)
+            for k in range(2, len(r)):
+                lo = max(0, k - 4)
+                ok = r[lo:k] >= r[k] - 504
+                if ok.sum() >= 2:
+                    out[r[k], j] = v[lo:k][ok].mean()
+        return out
+
+    return c.get(f"r2xs18_hist_{news}{win}", f)
+
+
+def _paint18(x: np.ndarray, ends: np.ndarray, H: int, shape: str = "decay",
+             min_live: int = 30) -> np.ndarray:  # fmt: skip
+    """``_paint`` where every row of ``ends`` (any event of the name, kept or not) ends the
+    name's older event. NaN where no event is live and on rows with fewer than ``min_live``
+    live names."""
+    T, N = x.shape
+    out = np.full((T, N), np.nan, dtype=np.float32)
+    val = np.full(N, np.nan, dtype=np.float32)
+    age = np.full(N, 10**6, dtype=np.int64)
+    for t in range(T):
+        age += 1
+        e = ends[t]
+        val[e] = np.nan
+        age[e] = 10**6
+        new = np.isfinite(x[t])
+        val[new] = x[t, new]
+        age[new] = 0
+        live = (age < H) & np.isfinite(val)
+        if live.sum() < min_live:
+            continue
+        w = (1.0 - age[live] / H) if shape == "decay" else 1.0
+        out[t, live] = (val[live] * w).astype(np.float32)
+    return out
+
+
+def _xs18(c: Ctx, *, mult: str = "cat", subset: str | None = None, H: int = 40,
+          shape: str = "decay", comp: str = "both", news: str = "x", win: int = 2,
+          half: str | None = None, live: int = 30, lag: int = 2,
+          gap: float = 0.0) -> np.ndarray:  # fmt: skip
+    """XS18 score. At the start row s = a+``lag``: S (``comp``) times a multiplier ``mult``:
+    "cat" 1 + SIL + 0.5 NOC (catalogue); "none" 1; "sil" 1 + SIL; "sil2" 1 + 2 SIL; "noc"
+    1 + NOC; "noc2" 1 + 2 NOC; "count" 1 + 1/(1 + normalised count) + 0.5 NOC (variant b);
+    "neglect" 1 + the share of the previous (up to 4) releases that were silent; "abn" 1 +
+    SIL (1 - that share) (silent now though usually covered).
+    SIL: no ``news`` article in the R rows a+2-``win`` .. a+1 (``lag`` 2); with ``lag`` 1 in
+    the R row a and the K row a+1 (non-LIST); with ``lag`` 0 in the K row a (by 15:30 of a).
+    NOC: no consensus record known in a-5 .. min(a+1, s).
+    ``subset`` "silent" / "covered" / "noc": only those releases; "asym": covered releases
+    with S > 0 and silent ones with S < 0. ``half`` "small" / "large": market-cap half at s.
+    ``gap`` g > 0 (``lag`` 2 only): S - g x the reaction z (CAR(a, a+1) / (sigma63 sqrt 2),
+    clipped +-3) in place of S. Painted ``shape`` over ``H`` rows; ``live``: fewest live
+    names a session."""
+    s = ops.delay(_s18(c, comp), lag)
+    ends = _shift(_any18(c), lag)
+    if lag == 2:
+        n = _sil18(c, news, win)
+    elif lag == 1:
+        n = _win(_n11(c, "x_r"), 1, 1) + _n11(c, "x_k")
+    else:
+        n = _n11(c, "x_k")
+    sil = (n == 0).astype(np.float32)
+    noc = (_win(_e18(c), 1 if lag == 2 else 0, 5 + lag) == 0).astype(np.float32)
+    if gap > 0:
+        if lag != 2:
+            raise ValueError("gap needs lag 2")
+        ar, sg = _ar11(c), _sig11(c)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            car = ops.delay(ar, 2) + ops.delay(ar, 1)
+            rea = np.clip(car / (ops.delay(sg, 2) * np.float32(np.sqrt(2.0))), -3, 3)
+        s = (s - np.float32(gap) * rea).astype(np.float32)
+    if mult == "cat":
+        m = 1 + sil + 0.5 * noc
+    elif mult == "none":
+        m = np.ones_like(sil)
+    elif mult == "sil":
+        m = 1 + sil
+    elif mult == "sil2":
+        m = 1 + 2 * sil
+    elif mult == "noc":
+        m = 1 + noc
+    elif mult == "noc2":
+        m = 1 + 2 * noc
+    elif mult == "count":
+        m = 1 + 1 / (1 + _cnorm18(c, n, win)) + 0.5 * noc
+    elif mult == "neglect":
+        m = 1 + np.nan_to_num(_hist18(c, news, win))
+    elif mult == "abn":
+        m = 1 + sil * (1 - np.nan_to_num(_hist18(c, news, win), nan=1.0))
+    else:
+        raise ValueError(mult)
+    ok = np.isfinite(s)
+    if subset == "silent":
+        ok &= sil > 0
+    elif subset == "covered":
+        ok &= sil == 0
+    elif subset == "noc":
+        ok &= noc > 0
+    elif subset == "asym":
+        ok &= ((sil > 0) & (s < 0)) | ((sil == 0) & (s > 0))
+    if half is not None:
+        sm = _small11(c)
+        ok &= sm if half == "small" else ~sm
+    x = np.where(ok, s * m, np.nan).astype(np.float32)
+    return _paint18(x, ends, H, shape, live)
+
+
+def _reg18(suffix: str, desc: str, *, transform: str = "z", **kw):
+    name = _N18 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _xs18(c, **kw)
+
+    alpha(name, FAMILY, D18, desc, horizon=H18, transform=transform, gated=True)(f)
+
+
+_D18 = ("SEC seasonal surprise S (mean cross-sectional z of a new eps_sue / revenue_sue, "
+        "release-dated) from two sessions after the release")  # fmt: skip
+_reg18("", _D18 + ", times 1 + SIL + 0.5 NOC (SIL: no non-LIST Benzinga article in the return "
+       "windows of a and a+1; NOC: no Benzinga consensus), decayed over 40 sessions "
+       "(catalogue (a))")  # fmt: skip
+_reg18("base", _D18 + ", no multiplier (the base: plain SUE drift), decayed over 40 sessions",
+       mult="none")  # fmt: skip
+_reg18("silent", _D18 + ", silent releases only (no non-LIST article in a, a+1), no "
+       "multiplier; decayed over 40 sessions", mult="none", subset="silent")  # fmt: skip
+_reg18("covered", _D18 + ", covered releases only (the complement of __silent), no "
+       "multiplier; decayed over 40 sessions", mult="none", subset="covered")  # fmt: skip
+_reg18("sil", _D18 + ", times 1 + SIL (no consensus term); decayed over 40 sessions",
+       mult="sil")  # fmt: skip
+_reg18("noc", _D18 + ", times 1 + NOC (no silence term); decayed over 40 sessions",
+       mult="noc")  # fmt: skip
+_reg18("count", _D18 + ", times 1 + 1/(1 + article count over a, a+1 normalised by the "
+       "universe's trailing 63-session rate, NW N8) + 0.5 NOC (catalogue (b)); decayed over "
+       "40 sessions", mult="count")  # fmt: skip
+_reg18("small", "Catalogue (c): as main, small half only (market-cap rank > 1,000 at the "
+       "start row)", half="small")  # fmt: skip
+_reg18("large", "As main, large half only (market-cap rank <= 1,000 at the start row)",
+       half="large")  # fmt: skip
+_reg18("neglect", _D18 + ", times 1 + the share of the name's previous (up to 4, within 504 "
+       "sessions) releases that were silent (structural neglect); decayed over 40 sessions",
+       mult="neglect")  # fmt: skip
+_reg18("abn", _D18 + ", times 1 + SIL x (1 - the share of the previous releases that were "
+       "silent): silent now though usually covered; decayed over 40 sessions",
+       mult="abn")  # fmt: skip
+_reg18("eps", "As main with eps_sue only", comp="eps")
+_reg18("rev", "As main with revenue_sue only", comp="rev")
+_reg18("hold63", "As main, held flat 63 sessions", H=63, shape="hold")
+_reg18("d20", "As main, decayed over 20 sessions", H=20)
+_reg18("w3", "As main with silence over the return windows of a-1 .. a+1", win=3)
+_reg18("nolist", "As main with silence = no article of any kind (LIST articles count)",
+       news="all")  # fmt: skip
+_reg18("rank", "As main with the rank transform", transform="rank")
+# batch 2 (after the diagnosis: silent releases react less at a, a+1 but do not drift after
+# a+2; consensus-free releases drift more; the large half and revenue_sue carry the drift;
+# eps_sue's drift sits mostly in a+1, which a+2 entry misses)
+_reg18("a1", "Entry at a+1: S times 1 + SIL + 0.5 NOC with SIL = no non-LIST article in the "
+       "return window of a nor known by 15:30 of a+1; decayed over 40 sessions", lag=1)  # fmt: skip
+_reg18("a1_base", "Entry at a+1, no multiplier; decayed over 40 sessions", lag=1,
+       mult="none")  # fmt: skip
+_reg18("a0", "Entry at a (the release session): S times 1 + SIL + 0.5 NOC with SIL = no "
+       "non-LIST article known by 15:30 of a; decayed over 40 sessions", lag=0)  # fmt: skip
+_reg18("a0_base", "Entry at a, no multiplier; decayed over 40 sessions", lag=0, mult="none")
+_reg18("eps_a0_base", "Control: eps_sue only, entry at a, no multiplier (EA1's SUE pair in "
+       "this frame); decayed over 40 sessions", lag=0, mult="none", comp="eps")  # fmt: skip
+_reg18("rev_base", "revenue_sue only, no multiplier; decayed over 40 sessions from a+2",
+       comp="rev", mult="none")  # fmt: skip
+_reg18("rev_large", "revenue_sue only, catalogue multiplier, large half only", comp="rev",
+       half="large")  # fmt: skip
+_reg18("large_base", "Large half only, no multiplier", half="large", mult="none")
+_reg18("large_sil2", "Large half only, times 1 + 2 SIL (a silent release by a large firm is "
+       "unusual)", half="large", mult="sil2")  # fmt: skip
+_reg18("large_silent", "Large half, silent releases only, no multiplier; 10 live names "
+       "suffice", half="large", subset="silent", mult="none", live=10)  # fmt: skip
+_reg18("noc2", _D18 + ", times 1 + 2 NOC (the consensus term only, stronger); decayed over "
+       "40 sessions", mult="noc2")  # fmt: skip
+_reg18("noconly", _D18 + ", releases without a Benzinga consensus only, no multiplier",
+       subset="noc", mult="none")  # fmt: skip
+_reg18("asym", "Diagnosis-driven: covered releases with S > 0 and silent releases with S < 0 "
+       "only (the subsets that drifted), no multiplier", subset="asym", mult="none")  # fmt: skip
+_reg18("gap", "As main with S - 0.5 x the reaction z over a, a+1 (the part of the surprise the "
+       "first two days did not price)", gap=0.5)  # fmt: skip
+# batch 3 (silence adds nothing in batches 1-2; revenue surprise, the large half and entry at
+# a carry the drift: combine them, check plateaus, and try silence beyond the earnings note)
+_reg18("rev_large_base", "revenue_sue only, large half, no multiplier", comp="rev",
+       half="large", mult="none")  # fmt: skip
+_reg18("rev_a0", "revenue_sue only, entry at a, catalogue multiplier (SIL by 15:30 of a)",
+       comp="rev", lag=0)  # fmt: skip
+_reg18("large_a0", "Large half, entry at a, catalogue multiplier (SIL by 15:30 of a)",
+       half="large", lag=0)  # fmt: skip
+_reg18("rev_large_a0", "revenue_sue only, large half, entry at a, catalogue multiplier",
+       comp="rev", half="large", lag=0)  # fmt: skip
+_reg18("xern", "As main with SIL = no non-LIST article other than NARROW earnings-channel "
+       "ones in a, a+1 (nothing beyond the earnings note)", news="xern")  # fmt: skip
+_reg18("xern_silent", "Releases with nothing beyond the earnings note in a, a+1 only, no "
+       "multiplier", news="xern", subset="silent", mult="none")  # fmt: skip
+_reg18("xern_covered", "Complement of __xern_silent: releases with coverage beyond the "
+       "earnings note, no multiplier", news="xern", subset="covered", mult="none")  # fmt: skip
+_reg18("rev_large_d20", "As __rev_large, decayed over 20 sessions", comp="rev", half="large",
+       H=20)  # fmt: skip
+_reg18("rev_large_hold63", "As __rev_large, held flat 63 sessions", comp="rev", half="large",
+       H=63, shape="hold")  # fmt: skip
+_reg18("large_hold63", "As __large, held flat 63 sessions", half="large", H=63, shape="hold")
+# batch 4 (diag: revenue_sue drifts in the small half too, eps_sue does not after a+2)
+_reg18("rev_small", "revenue_sue only, catalogue multiplier, small half only (catalogue (c) "
+       "on the component that drifts there)", comp="rev", half="small")  # fmt: skip
+_reg18("rev_small_base", "revenue_sue only, small half only, no multiplier", comp="rev",
+       half="small", mult="none")  # fmt: skip
+_reg18("rev_hold63", "revenue_sue only, catalogue multiplier, held flat 63 sessions",
+       comp="rev", H=63, shape="hold")  # fmt: skip
