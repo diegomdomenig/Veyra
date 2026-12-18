@@ -2497,3 +2497,442 @@ _ps31(
 _ps31("__1530_perp_k1_vol", "__1530_perp_k1 sized by volatility (scale='vol')", scale="vol")(
     _ps31_k1()
 )
+
+
+# --------------------------------------------------------------------------- PS42
+# PS42 ``extreme_day_info_split``: big moves with news drift, big moves without news (price
+# pressure) revert. From the bar alone, a move that came mostly in the overnight gap and on
+# heavy volume is read as news. Report: docs/alpha_research/reports/px_short/PS42.md.
+# - z(d) = x(d)/sigma(d), not clipped, |z| capped at 8 (sigma(d): std of x over d-63 .. d-1,
+#   PS3's ``sig``). Event: |z| > thr (3).
+# - gs(d) = clip(x_on(d)/x(d), 0, 1): the share of the move that came overnight.
+# - av(d), abnormal dollar volume: ``dv`` the daily bar against its 63-session median (PS18's
+#   ``ps18_av1``, the catalogue's), ``reg`` the 09:30-15:30 window against the same window on
+#   earlier sessions (PS3's ``av1530``: no closing auction, no extended hours).
+# - info = 0.5 gs + 0.5 clip(av/2, 0, 1); ev(d) = sign(z) min(|z|, 8)/3 (2 info - 1): follow
+#   when info is high, fade when low.
+# - Score = carry(ev, H) = sum_{j<H} (1 - j/H) ev(d-j). Names with no event in the window are
+#   neutral (gated); a session with fewer than 30 live universe names is NaN for every name.
+# - Close panel (no ``1530``): d = t-1, full bars. ``__1530``: d = t, day t read at 15:30
+#   (close t-1 -> 15:30 move over sigma(t), x_on of t, 09:30-15:30 volume of t against its own
+#   norm); the older days t-1 .. t-H+1 from full bars with the 09:30-15:30 volume.
+# - ``news`` (validation, not a bar alpha): info = 1 if a non-LIST Benzinga article is linked
+#   to the stock (NW1/NW2 loaders; counts only): known by 15:30 of t for day t (K-window), in
+#   the close-to-close window for full days (R-window, used from the next row).
+
+_PS42_MIN_LIVE = 30
+
+
+def _ps42(suffix: str, desc: str, horizon: str = "3-5d", **kw):
+    return alpha(
+        f"r2_ps42_extreme_day_info_split{suffix}", FAMILY, "PS42", desc, horizon=horizon,
+        gated=True, **kw,
+    )  # fmt: skip
+
+
+def ps42_z(p, c: Ctx, now: bool) -> np.ndarray:
+    """z on row t, |z| capped at 8 (not clipped at 6): day t to 15:30 over sigma(t) (``now``)
+    or the full day t-1 over sigma(t-1)."""
+
+    def f():
+        if now:
+            v = _div(xon_now(p, c) + xl_now(p, c), ops.ts_std(x_prev(p, c), 63, 40))
+        else:
+            v = _div(x_prev(p, c), sig(p, c))
+        return np.clip(v, -8.0, 8.0)
+
+    return c.get(f"r2ps42_z{int(now)}", f)
+
+
+def ps42_gs(p, c: Ctx, now: bool) -> np.ndarray:
+    """gs on row t: clip(x_on/x, 0, 1) of day t to 15:30 (``now``) or of the full day t-1."""
+
+    def f():
+        if now:
+            on = xon_now(p, c)
+            tot = on + xl_now(p, c)
+        else:
+            on, tot = xon_prev(p, c), x_prev(p, c)
+        return np.clip(_div(on, tot), 0.0, 1.0)
+
+    return c.get(f"r2ps42_gs{int(now)}", f)
+
+
+def ps42_av(p, c: Ctx, now: bool, src: str = "reg") -> np.ndarray:
+    """av on row t: day t's 09:30-15:30 dollar volume (``now``; ``src`` must be "reg"), or day
+    t-1's: ``dv`` the daily bar against its 63-session median, ``reg`` its 09:30-15:30 window
+    against the same window on earlier sessions."""
+    if now:
+        if src != "reg":
+            raise ValueError("day t has only the 09:30-15:30 volume at 15:30")
+        return av1530(p, c)
+    if src == "dv":
+        return ps18_av1(p, c, "dv")
+    return c.get("r2ps42_av1reg", lambda: ops.delay(av1530(p, c), 1))
+
+
+def ps42_rec(p, c: Ctx, now: bool) -> np.ndarray:
+    """1 where the stock also had a full-day |z| > 3 within +-3 sessions of 63, 126, 189 or
+    252 sessions before day d (d = t with ``now``, else t-1), an earnings-like cadence."""
+
+    def f():
+        big = (np.abs(ps42_z(p, c, False)) > 3).astype(np.float32)  # row r: day r-1
+        s = 0 if now else 1
+        out = np.zeros(big.shape, dtype=bool)
+        for lag in (63, 126, 189, 252):
+            for k in range(-3, 4):
+                out |= ops.delay(big, s + lag - k - 1) > 0
+        return out.astype(np.float32)
+
+    return c.get(f"r2ps42_rec{int(now)}", f)
+
+
+def ps42_news(p, c: Ctx, now: bool) -> np.ndarray:
+    """1/0 news flag on row t (validation input): a non-LIST article known by 15:30 of t
+    (``now``), or published in the close-to-close window of t-1."""
+    from veyra.research.alphas.r2 import news as nw
+
+    if now:
+        return (nw._kx(c) >= 1).astype(np.float32)
+    r = ops.delay((nw._rx(c) >= 1).astype(np.float32), 1)
+    return np.where(np.isfinite(r), r, np.float32(0.0)).astype(np.float32)
+
+
+def ps42_info(p, c: Ctx, now: bool, info: str = "both", src: str = "reg") -> np.ndarray:
+    """info in [0, 1] on row t: ``both`` (catalogue: 0.5 gs + 0.5 clip(av/2, 0, 1)),
+    ``gap`` (gs), ``vol`` (clip(av/2, 0, 1)), ``rec`` (both, set to 1 on a recurring date),
+    ``news`` (the Benzinga flag), ``all`` (1: follow every big move, the control)."""
+    if info == "all":
+        return np.ones(p.ret.shape, dtype=np.float32)
+    if info == "news":
+        return ps42_news(p, c, now)
+    gs = ps42_gs(p, c, now)
+    va = np.clip(ps42_av(p, c, now, src) / np.float32(2.0), 0.0, 1.0)
+    if info == "gap":
+        return gs
+    if info == "vol":
+        return va
+    b = np.float32(0.5) * gs + np.float32(0.5) * va
+    if info == "both":
+        return b
+    if info == "rec":
+        return np.where(ps42_rec(p, c, now) > 0, np.float32(1.0), b).astype(np.float32)
+    raise ValueError(info)
+
+
+def ps42_ev(
+    p, c: Ctx, now: bool, thr: float = 3.0, info: str = "both", src: str = "reg",
+    side: str = "both",
+) -> np.ndarray:  # fmt: skip
+    """ev on row t (day t at 15:30 with ``now``, else the full day t-1): sign(z) min(|z|, 8)/3
+    (2 info - 1) where |z| > thr, NaN elsewhere. ``side`` "fade" keeps only events with
+    info < 0.5, "follow" only info > 0.5 (the other events are not live)."""
+    z = ps42_z(p, c, now)
+    w = np.float32(2.0) * ps42_info(p, c, now, info, src) - np.float32(1.0)
+    with np.errstate(invalid="ignore"):
+        live = np.abs(z) > thr
+        if side == "fade":
+            live &= w < 0
+        elif side == "follow":
+            live &= w > 0
+        e = z / np.float32(3.0) * w
+    return np.where(live & np.isfinite(e), e, np.float32(np.nan)).astype(np.float32)
+
+
+def _ps42_floor(c: Ctx, s: np.ndarray, n: int = _PS42_MIN_LIVE) -> np.ndarray:
+    """NaN for every name on sessions with fewer than ``n`` live universe names."""
+    k = (np.isfinite(s) & c.univ).sum(axis=1)
+    return np.where((k >= n)[:, None], s, np.float32(np.nan)).astype(np.float32)
+
+
+def ps42_carry(
+    p, c: Ctx, H: int = 5, now: bool = True, thr: float = 3.0, info: str = "both",
+    src: str = "reg", side: str = "both", day0: str = "same",
+) -> np.ndarray:  # fmt: skip
+    """carry(ev, H) = sum_{j<H} (1 - j/H) ev(d-j), gated to names with a live event, NaN on
+    thin sessions. ``now``: d = t (day t at 15:30, then full days t-1 ..); else d = t-1.
+    ``day0`` "all" scores day t (age 0) as a plain follow of the move whatever its info."""
+    e1 = ps42_ev(p, c, False, thr, info, src, side)
+    terms = []
+    if now:
+        i0, s0 = ("all", "both") if day0 == "all" else (info, side)
+        terms.append((ps42_ev(p, c, True, thr, i0, "reg", s0), 1.0))
+        terms += [(ops.delay(e1, j - 1), 1.0 - j / H) for j in range(1, H)]
+    else:
+        terms += [(ops.delay(e1, j), 1.0 - j / H) for j in range(H)]
+    S = np.zeros(e1.shape, dtype=np.float32)
+    live = np.zeros(e1.shape, dtype=bool)
+    for e, w in terms:
+        fin = np.isfinite(e)
+        S += np.where(fin, np.float32(w) * e, np.float32(0.0))
+        live |= fin
+    return _ps42_floor(c, ops.gate(S, live))
+
+
+def _ps42_score(**kw):
+    def fn(p, c):
+        return ps42_carry(p, c, **kw)
+
+    return fn
+
+
+def _ps42_half(score_fn, top: bool):
+    def fn(p, c):
+        s = score_fn(p, c)
+        h = _half(p, c)
+        with np.errstate(invalid="ignore"):
+            return _ps42_floor(c, ops.gate(s, h >= 0 if top else h < 0))
+
+    return fn
+
+
+# ---- batch 1: planned before any result
+_ps42(
+    "",
+    "Close panel (d = t-1): on days with |z| > 3, sign(z) min(|z|, 8)/3 (2 info - 1) with "
+    "info = 0.5 x overnight share of the move + 0.5 clip(av/2, 0, 1) (daily-bar dollar volume "
+    "against its 63-session median), carried 5 sessions with linear decay: catalogue main",
+)(_ps42_score(now=False, src="dv"))
+_ps42(
+    "__reg",
+    "Catalogue main with the 09:30-15:30 dollar volume against the same window on earlier "
+    "sessions (no closing auction, no extended hours)",
+)(_ps42_score(now=False, src="reg"))
+_ps42(
+    "__all",
+    "Control for the main: every |z| > 3 day of t-1 .. t-5 followed (info = 1), carried 5 "
+    "sessions; its negative is the plain fade of big moves",
+)(_ps42_score(now=False, info="all"))
+_ps42(
+    "__1530",
+    "Main at 15:30 (d = t): day t's close t-1 -> 15:30 move, overnight share and 09:30-15:30 "
+    "volume, then full days t-1 .. t-4 (09:30-15:30 volume), carried 5 sessions",
+)(_ps42_score())
+_ps42(
+    "__1530_all",
+    "Control for __1530: every |z| > 3 day followed (info = 1) at the same timing",
+)(_ps42_score(info="all"))
+_ps42("__1530_gap", "__1530 with info = overnight share only")(_ps42_score(info="gap"))
+_ps42("__1530_vol", "__1530 with info = clip(av/2, 0, 1) only (volume)")(_ps42_score(info="vol"))
+_ps42(
+    "__1530_rec",
+    "__1530 with info = 1 on a recurring date (a |z| > 3 day within +-3 sessions of 63, 126, "
+    "189 or 252 sessions before: earnings-like cadence)",
+)(_ps42_score(info="rec"))
+_ps42(
+    "__1530_split",
+    "__1530 with day t (age 0) followed whatever its info, the split from age 1 on (NW2: big "
+    "moves with or without news continue about a day)",
+)(_ps42_score(day0="all"))
+_ps42(
+    "__1530_news",
+    "Validation, not a bar alpha: __1530 with info = the Benzinga news flag (a non-LIST "
+    "article known by 15:30 for day t, in the close-to-close window for full days): the "
+    "upper bound of the bar classifier",
+)(_ps42_score(info="news"))
+_ps42(
+    "__1530_z", "__1530 with the winsorised z transform (sizes by the event value)", transform="z"
+)(_ps42_score())
+_ps42("__1530_h3", "__1530 carried 3 sessions", horizon="1-3d")(_ps42_score(H=3))
+_ps42("__1530_h10", "__1530 carried 10 sessions", horizon="5-10d")(_ps42_score(H=10))
+_ps42("__1530_t25", "__1530 with event threshold |z| > 2.5")(_ps42_score(thr=2.5))
+_ps42("__1530_t4", "__1530 with event threshold |z| > 4")(_ps42_score(thr=4.0))
+_ps42("__1530_fade", "__1530, low-info events only (info < 0.5: fade)")(_ps42_score(side="fade"))
+_ps42("__1530_follow", "__1530, high-info events only (info > 0.5: follow)")(
+    _ps42_score(side="follow")
+)
+
+
+# ---- batch 2: the event study (report, section 3) splits the big moves by age, not by side.
+# Every big move continues the next day (x(t+1): +0.06 sigma; the low-info fifth +0.15).
+# From t+2 on the low-info fifth (info < about 0.19: no supporting gap, light volume)
+# reverts (-0.16 sigma over t+2 .. t+5), the middle three fifths drift a little (+0.04) and
+# the top fifth is flat. The catalogue's linear 2 info - 1 fades the low-info moves on the
+# day they continue and follows the top fifth, which does nothing. Score by age instead:
+# a = 0 is day t (read at 15:30), a >= 1 the full day t-a; held flat over the stated ages.
+
+
+def _ps42_sel(p, c: Ctx, now: bool, sel: str, cut: float, src: str) -> np.ndarray:
+    """Event subset on row t: ``all``, ``lo`` (info < cut), ``mid`` (cut <= info < 0.75),
+    ``hi`` (info >= cut), ``nonews`` / ``news`` (the Benzinga flag, validation only)."""
+    if sel == "all":
+        return np.ones(p.ret.shape, dtype=bool)
+    if sel in ("nonews", "news"):
+        n = ps42_news(p, c, now) > 0
+        return ~n if sel == "nonews" else n
+    i = ps42_info(p, c, now, "both", src)
+    with np.errstate(invalid="ignore"):
+        if sel == "lo":
+            return i < cut
+        if sel == "mid":
+            return (i >= cut) & (i < 0.75)
+        if sel == "hi":
+            return i >= cut
+    raise ValueError(sel)
+
+
+def ps42_ages(
+    p, c: Ctx, parts, now: bool = True, thr: float = 3.0, cut: float = 0.25, src: str = "reg",
+    floor: int = _PS42_MIN_LIVE,
+) -> np.ndarray:  # fmt: skip
+    """Sum over ``parts`` = [(a0, a1, sel, sgn[, thr]), ...] of sgn sign(z) min(|z|, 8)/3 for
+    events (|z| > thr, the part's own thr if given) in subset ``sel`` aged a0 .. a1 sessions
+    (flat weight). ``sel`` "lw" is the low-info subset weighted 1 - info/cut (continuous).
+    With ``now`` age 0 is day t read at 15:30 and age a >= 1 the full day t-a; without it age
+    a is the full day t-1-a. Gated to names with a live term; NaN on sessions with fewer than
+    ``floor`` live names."""
+    base = {}
+
+    def ev(day0: bool, sel: str, th: float) -> np.ndarray:
+        k = (day0, sel, th)
+        if k not in base:
+            z = ps42_z(p, c, day0)
+            w = np.float32(1.0)
+            if sel == "lw":
+                w = 1 - ps42_info(p, c, day0, "both", src) / np.float32(cut)
+            with np.errstate(invalid="ignore"):
+                m = (np.abs(z) > th) & _ps42_sel(p, c, day0, "lo" if sel == "lw" else sel, cut, src)
+            e = z / np.float32(3.0) * w
+            base[k] = np.where(m, e, np.float32(np.nan)).astype(np.float32)
+        return base[k]
+
+    S = np.zeros(p.ret.shape, dtype=np.float32)
+    live = np.zeros(p.ret.shape, dtype=bool)
+    for part in parts:
+        a0, a1, sel, sgn = part[:4]
+        th = part[4] if len(part) > 4 else thr
+        for a in range(a0, a1 + 1):
+            day0 = now and a == 0
+            e = ev(True, sel, th) if day0 else ops.delay(ev(False, sel, th), a - 1 if now else a)
+            fin = np.isfinite(e)
+            S += np.where(fin, np.float32(sgn) * e, np.float32(0.0))
+            live |= fin
+    return _ps42_floor(c, ops.gate(S, live), floor)
+
+
+def _ps42_ages(parts, **kw):
+    def fn(p, c):
+        return ps42_ages(p, c, parts, **kw)
+
+    return fn
+
+
+_PS42_TS = [(0, 0, "all", 1), (1, 5, "lo", -1)]
+
+_ps42(
+    "__1530_d0",
+    "Every |z| > 3 move of day t to 15:30 followed for one session (age 0 only): the "
+    "next-day continuation alone",
+    horizon="1-2d",
+)(_ps42_ages([(0, 0, "all", 1)]))
+_ps42(
+    "__1530_lofade",
+    "Low-info big moves (info < 0.25: little gap, light 09:30-15:30 volume) faded at ages "
+    "1 .. 5 (skip the day they continue), flat weight",
+)(_ps42_ages([(1, 5, "lo", -1)]))
+_ps42(
+    "__1530_ts",
+    "Term structure: every big move followed at age 0 (day t at 15:30), low-info big moves "
+    "(info < 0.25) faded at ages 1 .. 5",
+)(_ps42_ages(_PS42_TS))
+_ps42(
+    "__1530_ts_mid",
+    "__1530_ts plus the middle-info moves (0.25 <= info < 0.75) followed at ages 1 .. 9",
+    horizon="5-10d",
+)(_ps42_ages(_PS42_TS + [(1, 9, "mid", 1)]))
+_ps42("__1530_ts_z", "__1530_ts with the winsorised z transform", transform="z")(
+    _ps42_ages(_PS42_TS)
+)
+_ps42("__1530_ts_c15", "__1530_ts with the low-info cut at 0.15")(_ps42_ages(_PS42_TS, cut=0.15))
+_ps42("__1530_ts_c35", "__1530_ts with the low-info cut at 0.35")(_ps42_ages(_PS42_TS, cut=0.35))
+_ps42(
+    "__1530_ts_news",
+    "Validation, not a bar alpha: __1530_ts with the fade on big moves without a non-LIST "
+    "Benzinga article (the true news flag) instead of low info",
+)(_ps42_ages([(0, 0, "all", 1), (1, 5, "nonews", -1)]))
+_ps42(
+    "__lofade",
+    "Close panel (d = t-1): low-info big moves of t-1 .. t-5 (info < 0.25, 09:30-15:30 "
+    "volume) faded, flat weight",
+)(_ps42_ages([(0, 4, "lo", -1)], now=False))
+
+
+# ---- batch 3: __1530_ts works (1.04 at h0, residual 0.98; z transform 1.15) but the cut is a
+# spike (0.15 / 0.25 / 0.35: 0.68 / 1.04 / 0.67), the parts alone are thin (the 30-name floor
+# leaves __1530_d0 live on 32% of sessions, __1530_lofade on 47%), and the event study puts
+# the reversal in the very lowest info and the largest moves. Smooth the cut, vary the ages and
+# thresholds of each part, the floor, the halves and the sizing.
+
+
+def _ps42_ts_half(top: bool, **kw):
+    def fn(p, c):
+        s = ps42_ages(p, c, _PS42_TS, floor=0, **kw)
+        h = _half(p, c)
+        with np.errstate(invalid="ignore"):
+            return _ps42_floor(c, ops.gate(s, h >= 0 if top else h < 0))
+
+    return fn
+
+
+_ps42(
+    "__1530_ts_w",
+    "__1530_ts with the fade weighted 1 - info/0.35 (continuous; 1 at info 0, 0 from 0.35)",
+)(_ps42_ages([(0, 0, "all", 1), (1, 5, "lw", -1)], cut=0.35))
+_ps42("__1530_ts_a3", "__1530_ts with the fade at ages 1 .. 3")(
+    _ps42_ages([(0, 0, "all", 1), (1, 3, "lo", -1)])
+)
+_ps42("__1530_ts_a9", "__1530_ts with the fade at ages 1 .. 9", horizon="5-10d")(
+    _ps42_ages([(0, 0, "all", 1), (1, 9, "lo", -1)])
+)
+_ps42("__1530_ts_d0t25", "__1530_ts with the age-0 follow on |z| > 2.5 (fade still |z| > 3)")(
+    _ps42_ages([(0, 0, "all", 1, 2.5), (1, 5, "lo", -1)])
+)
+_ps42("__1530_ts_fz4", "__1530_ts with the fade only on |z| > 4 (the follow on |z| > 3)")(
+    _ps42_ages([(0, 0, "all", 1), (1, 5, "lo", -1, 4.0)])
+)
+_ps42(
+    "__1530_lo_rt",
+    "Low-info big moves only (info < 0.25): followed at age 0, faded at ages 1 .. 5",
+)(_ps42_ages([(0, 0, "lo", 1), (1, 5, "lo", -1)]))
+_ps42("__1530_ts_f15", "__1530_ts with the live-name floor at 15 instead of 30")(
+    _ps42_ages(_PS42_TS, floor=15)
+)
+_ps42("__1530_d0_f15", "__1530_d0 with the live-name floor at 15", horizon="1-2d")(
+    _ps42_ages([(0, 0, "all", 1)], floor=15)
+)
+_ps42("__1530_lofade_f15", "__1530_lofade with the live-name floor at 15")(
+    _ps42_ages([(1, 5, "lo", -1)], floor=15)
+)
+_ps42("__1530_ts_top", "__1530_ts within the more liquid half (63-session dollar volume)")(
+    _ps42_ts_half(True)
+)
+_ps42("__1530_ts_bot", "__1530_ts within the less liquid half")(_ps42_ts_half(False))
+_ps42("__1530_ts_vol", "__1530_ts sized by volatility (scale='vol')", scale="vol")(
+    _ps42_ages(_PS42_TS)
+)
+
+
+# ---- batch 4: is it the info split or just the shape? The same term structure with the fade
+# on every big move (no info) and on the high-info moves only (the contrast).
+
+_ps42(
+    "__1530_ts_ctrl",
+    "Control for __1530_ts: every big move followed at age 0 and faded at ages 1 .. 5, "
+    "whatever its info",
+)(_ps42_ages([(0, 0, "all", 1), (1, 5, "all", -1)]))
+_ps42(
+    "__1530_ts_hi",
+    "Contrast for __1530_ts: every big move followed at age 0, the high-info ones (info >= "
+    "0.25) faded at ages 1 .. 5",
+)(_ps42_ages([(0, 0, "all", 1), (1, 5, "hi", -1)]))
+
+
+# ---- batch 5: the fade selects (fade every big move 0.21 at h0, the high-info ones 0.39,
+# the low-info ones 1.04). Plateau of the cut around 0.25 for the z-transform version.
+
+for _c in (0.20, 0.30):
+    _ps42(
+        f"__1530_ts_z_c{int(_c * 100)}",
+        f"__1530_ts_z with the low-info cut at {_c:.2f}",
+        transform="z",
+    )(_ps42_ages(_PS42_TS, cut=_c))
