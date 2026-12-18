@@ -2912,3 +2912,538 @@ def pa15_kmed_all(p, c):
        "(gated)", horizon="1-2w", gated=True)  # fmt: skip
 def pa15_kmed_exj(p, c):
     return ops.gate(_pa15_kfin(p, c, 0.21), ~_jump_recent(p, c))
+
+
+# --------------------------------------------------------------------------- PA20
+#
+# PA20 ``midspectrum_pc_flow``: eigenportfolios just below the main factors (ranks about
+# 16-60) are transient baskets (themes, crowded books, rotations) whose flows take days to
+# complete, so their returns continue for a few days, unlike single-stock residuals; the risk
+# model does not neutralise them. Extends old X2 (``dx_factor_daily_continuation``) to
+# statistical factors. Report: docs/alpha_research/reports/px_stat_arb/PA20.md.
+#
+# Engine. Every ``every`` sessions (rebuild rows r = 251 + every k, PA5's dates for 21), on the
+# 252 sessions of xw ending r, over universe names with >= 200 returns: the top 60 principal
+# components of the correlation matrix (as PA5: returns standardised, missing days 0) give
+# loadings B (return units, n x 60). Under those loadings, each row s in r - 62 .. r + every - 1
+# gets factor returns f_s from the cross-sectional OLS of x_s on [1, B] (x unclipped), and each
+# served row t in r + 1 .. r + every gets f15_t from the same regression of the partial-day
+# return (close t-1 to 15:30 of t). w_k = 1 / sd(f_k) over rows r - 62 .. r (the 63 sessions
+# ending at the rebuild; the catalogue's rolling sd_63, frozen per rebuild so that the
+# leave-self-out correction below is exact).
+# Score of session t (served by rebuild r, so loadings, w and every factor return come from
+# rows <= t - 1): sum_{k in band} B_ik w_k (sum_{j=1..n} f_k,t-j) / sqrt n; band 16-60, n 2.
+# ``snap``: the newest of the n days is the partial day t to 15:30 (f15_t). ``loo``: minus
+# the stock's own contribution to those factor returns (f = M A' y, so stock i adds
+# H_ik y_i to f_k, with H = A M; the correction is sum_k B_ik w_k H_ik y_i per day).
+# Eigenvector signs and order change between rebuilds; the score does not depend on them,
+# since every factor return in it is computed on the loadings in use.
+
+_H = "r2_pa20_midspectrum_pc_flow"
+_PA20_K = 60
+_PA20_WIN = 252
+_PA20_SDW = 63
+_PA20_NMAX = 5
+_PA20_BANDS = {"mid": (15, 60), "m1": (15, 30), "m2": (30, 60), "top": (0, 15), "all": (0, 60),
+               "none": (0, 0)}  # fmt: skip
+
+
+def _pa20_fit(y: np.ndarray, m: np.ndarray, B: np.ndarray, kb: np.ndarray,
+              w: np.ndarray | None = None, need: int = 20) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """(K + 1,) coefficients of the OLS of y[m] on [1, B[m]] (factor returns, intercept
+    first) and, with ``w``, the leave-self-out weights sum_{k in kb} B_ik w_k H_ik (n,),
+    H = A (A'A)^-1; NaN without K + ``need`` names."""
+    K, n = B.shape[1], B.shape[0]
+    f = np.full(K + 1, np.nan)
+    g = np.full(n, np.nan)
+    if m.sum() < K + need:
+        return f, g
+    A = np.column_stack([np.ones(m.sum()), B[m]])
+    M = np.linalg.inv(A.T @ A)
+    f = M @ (A.T @ y[m])
+    if w is not None:
+        H = A @ M
+        g[m] = (B[m][:, kb] * w[kb] * H[:, 1:][:, kb]).sum(1)
+    return f, g
+
+
+def _pa20_rebuilds(p, c: Ctx, every: int = 21) -> list[dict]:
+    """One dict per rebuild row r that a score row needs: ``r``, ``qc`` (columns), ``B`` (n,
+    K) loadings in return units, ``sd`` (n,) the names' window sd, ``ev`` the correlation
+    eigenvalues (all), ``w`` (K,) 1 / sd of the factor returns over rows r - 62 .. r, ``F``
+    (rows r - 62 .. r + every - 1, K + 1; column 0 the intercept), ``F15`` (rows r + 1 ..
+    r + every, K + 1) and ``g`` / ``g15`` (rows r - 4 .. r + every - 1 / the served rows, n):
+    the leave-self-out weights sum_{k in 16-60} B_ik w_k H_ik."""
+
+    def build():
+        xw = _xw(p, c)
+        x = _x(p, c)
+        x15 = c.r_1530
+        lo, hi = _PA20_BANDS["mid"]
+        s0 = max(c.start_row - 260, _PA5_FIRST + 1)
+        r = _PA5_FIRST + max((s0 - 1 - _PA5_FIRST) // every, 0) * every
+        out = []
+        while r < p.T - 1:
+            X = xw[r - _PA20_WIN + 1 : r + 1].astype(np.float64)
+            qc = np.flatnonzero(p.primary[r] & (np.isfinite(X).sum(0) >= 200))
+            K = min(_PA20_K, len(qc) // 4)
+            if lo >= K:
+                r += every
+                continue
+            Xm = X[:, qc]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                mu = np.nanmean(Xm, 0)
+                sd = np.sqrt(np.nanmean((Xm - mu) ** 2, 0))
+            sd = np.where(sd > 0, sd, 1.0)
+            Z = np.where(np.isfinite(Xm), (Xm - mu) / sd, 0.0)
+            _, sv, Vt = np.linalg.svd(Z, full_matrices=False)
+            B = (Vt[:K] * sd).T
+            n = len(qc)
+            kb = np.zeros(K, dtype=bool)
+            kb[lo : min(hi, K)] = True
+
+            def fit(y, s, w=None, B=B, kb=kb, qc=qc):
+                return _pa20_fit(y, np.isfinite(y) & p.primary[s, qc], B, kb, w)
+
+            last = min(r + every, p.T - 1)
+            rows = np.arange(r - _PA20_SDW + 1, last)
+            F = np.full((len(rows), K + 1), np.nan)
+            for j, s in enumerate(rows[rows <= r]):
+                F[j] = fit(np.asarray(x[s, qc], dtype=np.float64), s)[0]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                fsd = np.nanstd(F[:_PA20_SDW, 1:], 0, ddof=1)
+            w = np.where(fsd > 0, 1.0 / fsd, np.nan)
+            g = np.full((len(rows), n), np.nan, dtype=np.float32)
+            for j, s in enumerate(rows):
+                if s < r - _PA20_NMAX + 1:
+                    continue
+                F[j], gj = fit(np.asarray(x[s, qc], dtype=np.float64), s, w)
+                g[j] = gj
+            srv = np.arange(r + 1, last + 1)
+            F15 = np.full((len(srv), K + 1), np.nan)
+            g15 = np.full((len(srv), n), np.nan, dtype=np.float32)
+            for j, t in enumerate(srv):
+                y = np.log1p(np.asarray(x15[t, qc], dtype=np.float64))
+                F15[j], g15[j] = fit(y, t, w)
+            out.append(dict(r=r, qc=qc, B=B.astype(np.float32), sd=sd.astype(np.float32),
+                            ev=(sv**2 / _PA20_WIN).astype(np.float32), w=w, F=F, F15=F15,
+                            g=g, g15=g15, rows=rows, srv=srv))  # fmt: skip
+            r += every
+        return out
+
+    key = f"r2pa20_rebuilds{every}"
+    if key not in c._cache:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            c._cache[key] = build()
+    return c._cache[key]
+
+
+def _pa20(p, c: Ctx, band: str | tuple[int, int] = "mid", n: int = 2, snap: bool = False, norm: bool = True,
+          loo: bool = False, big: float | None = None, unit: str = "ret", spec: float = 0.0,
+          every: int = 21, rb: list[dict] | None = None) -> np.ndarray:  # fmt: skip
+    """The PA20 score before ``_pa5_fin`` (high = expected to rise), float32 (T, N).
+    ``norm``: factor moves in units of their sd (the catalogue) or raw (the fitted return
+    of the band); ``big``: only factors whose n-session z move exceeds it in absolute value;
+    ``unit``: loadings in return units (``ret``), per unit of the name's sd (``z``) or
+    eigenportfolio weights (``ep``, loading / sd^2); ``spec``: minus ``spec`` x the name's
+    own residual on all 60 factors over the same days, in the same units as the band's part
+    (only with ``norm=False``: X2's form). ``rb``: another engine's rebuilds (default the
+    252-session PCA every ``every`` sessions); for one built on the residual e^pca, ``x`` and
+    the partial day are e and e15. ``band``: a name in ``_PA20_BANDS``, a (first, end) pair of
+    0-based ranks, or ``edge``: PCs 2 .. the last eigenvalue above the Marchenko-Pastur edge
+    (1 + sqrt(n / 252))^2 of that rebuild."""
+    if rb is None:
+        rb = _pa20_rebuilds(p, c, every)
+        x, x15 = _x(p, c), None
+    else:
+        x, x15 = _pa5_engine(p, c)["e"], _pa5_engine(p, c, snap=True)["e15"]
+    lo, hi = (1, 0) if band == "edge" else _PA20_BANDS.get(band, band)
+    out = np.full((p.T, p.N), np.nan, dtype=c.float_dtype)
+    for R in rb:
+        qc, B, K = R["qc"], R["B"].astype(np.float64), R["B"].shape[1]
+        if band == "edge":
+            hi = int((R["ev"] > (1 + np.sqrt(len(qc) / _PA20_WIN)) ** 2).sum())
+        kb = np.zeros(K, dtype=bool)
+        kb[lo : min(hi, K)] = True
+        if not kb.any() and not spec:
+            continue
+        if unit == "z":
+            B = B / R["sd"][:, None]
+        elif unit == "ep":
+            B = B / (R["sd"][:, None].astype(np.float64) ** 2)
+        Bb = B[:, kb]
+        wb = R["w"][kb]
+        rows, srv = R["rows"], R["srv"]
+        for jt, t in enumerate(srv):
+            if t < c.start_row:
+                continue
+            past = [t - j for j in range(1, n + (0 if snap else 1))]
+            idx = np.searchsorted(rows, past)
+            fs = R["F"][idx].sum(0)
+            if snap:
+                fs = fs + R["F15"][jt]
+            if not np.all(np.isfinite(fs[1:][kb])):
+                continue
+            v = fs[1:][kb]
+            if norm:
+                v = v * wb / np.sqrt(n)
+                if big is not None:
+                    v = np.where(np.abs(v) > big, v, 0.0)
+            sc = Bb @ v
+            if loo:
+                own = np.zeros(len(qc))
+                for s, j in zip(past, idx, strict=True):
+                    own += R["g"][j] * np.asarray(x[s, qc], dtype=np.float64)
+                if snap:
+                    own += R["g15"][jt] * _pa20_y15(c, x15, t, qc)
+                sc = sc - own / np.sqrt(n)
+            if spec:
+                e = np.zeros(len(qc))
+                for s, j in zip(past, idx, strict=True):
+                    f = R["F"][j]
+                    e += np.asarray(x[s, qc], dtype=np.float64) - f[0] - R["B"] @ f[1:]
+                if snap:
+                    f = R["F15"][jt]
+                    e += _pa20_y15(c, x15, t, qc) - f[0] - R["B"] @ f[1:]
+                sc = sc - spec * e
+            out[t, qc] = sc
+    return out
+
+
+def _pa20_y15(c: Ctx, x15: np.ndarray | None, t: int, qc: np.ndarray) -> np.ndarray:
+    """The partial day t (close t-1 to 15:30) of the engine's input: log return or e15."""
+    if x15 is None:
+        return np.log1p(np.asarray(c.r_1530[t, qc], dtype=np.float64))
+    return np.asarray(x15[t, qc], dtype=np.float64)
+
+
+def _pa20_fin(p, c: Ctx, score: np.ndarray) -> np.ndarray:
+    """PA1's guards (STALE, YOUNG, PIN), demeaning and +-3 robust-sd winsorising."""
+    return _pa5_fin(p, c, score)
+
+
+# ---- first batch (planned before any result): the catalogue's form, window, rank band,
+# the main factors as a control, and its catalogue variants
+
+
+@alpha(_H, FAMILY, "PA20", "Continuation of mid-spectrum eigenportfolios: sum over PCs 16-60 "
+       "(252-session PCA of xw, rebuilt every 21 sessions) of loading x the factor's 2-session "
+       "return over its sd x sqrt 2; bars to t-1", horizon="1-3d")  # fmt: skip
+def pa20_main(p, c):
+    return _pa20_fin(p, c, _pa20(p, c))
+
+
+@alpha(f"{_H}__n1", FAMILY, "PA20", "PA20 on the last session's factor returns (n = 1)",
+       horizon="1-3d")  # fmt: skip
+def pa20_n1(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, n=1))
+
+
+@alpha(f"{_H}__n5", FAMILY, "PA20", "PA20 on 5-session factor returns (n = 5)",
+       horizon="1-3d")  # fmt: skip
+def pa20_n5(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, n=5))
+
+
+@alpha(f"{_H}__k16_30", FAMILY, "PA20", "PA20 on PCs 16-30 only (catalogue: stronger)",
+       horizon="1-3d")  # fmt: skip
+def pa20_k16_30(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band="m1"))
+
+
+@alpha(f"{_H}__k31_60", FAMILY, "PA20", "PA20 on PCs 31-60 only (catalogue: weaker)",
+       horizon="1-3d")  # fmt: skip
+def pa20_k31_60(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band="m2"))
+
+
+@alpha(f"{_H}__top", FAMILY, "PA20", "Control: the same continuation on the main factors, PCs "
+       "1-15 (what the risk model is meant to hold)", horizon="1-3d")  # fmt: skip
+def pa20_top(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band="top"))
+
+
+@alpha(f"{_H}__big", FAMILY, "PA20", "PA20 using only factors whose 2-session move exceeds "
+       "1.5 sd (catalogue variant)", horizon="1-3d")  # fmt: skip
+def pa20_big(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, big=1.5))
+
+
+@alpha(f"{_H}__loo", FAMILY, "PA20", "PA20 minus the stock's own contribution to the factor "
+       "returns (leave-self-out: sum_k B_ik w_k H_ik y_i per day)", horizon="1-3d")  # fmt: skip
+def pa20_loo(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, loo=True))
+
+
+@alpha(f"{_H}__raw", FAMILY, "PA20", "The 2-session return of the stock explained by PCs 16-60 "
+       "(sum B_ik f_k, no per-factor sd)", horizon="1-3d")  # fmt: skip
+def pa20_raw(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, norm=False))
+
+
+@alpha(f"{_H}__xspec", FAMILY, "PA20", "X2's form: the 2-session return explained by PCs 16-60 "
+       "minus the stock's residual on all 60 PCs over the same days (catalogue: minus the "
+       "own specific return)", horizon="1-3d")  # fmt: skip
+def pa20_xspec(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, norm=False, spec=1.0))
+
+
+@alpha(f"{_H}__z", FAMILY, "PA20", "PA20 with loadings per unit of the stock's sd (correlation "
+       "loadings, no tilt to volatile names)", horizon="1-3d")  # fmt: skip
+def pa20_z(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, unit="z"))
+
+
+@alpha(f"{_H}__1530", FAMILY, "PA20", "PA20 with the partial day t to 15:30 as the newer of the "
+       "2 days (factor returns from close t-1 to 15:30 on the same loadings)",
+       horizon="1-3d")  # fmt: skip
+def pa20_1530(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, snap=True))
+
+
+@alpha(f"{_H}__1530_n1", FAMILY, "PA20", "PA20 on the partial day t alone (factor returns from "
+       "close t-1 to 15:30)", horizon="1-3d")  # fmt: skip
+def pa20_1530_n1(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, n=1, snap=True))
+
+
+# ---- controls: 12-1 momentum and industry momentum at the round-2 timing (bars to t-1)
+
+
+def _pa20_mom(p, c: Ctx) -> np.ndarray:
+    def f():
+        s = ops.delay(ops.ts_sum(c.lr, 231, 184), 21)
+        return ops.delay(s / ops.ts_std(c.lr, 252, 200), 1)
+
+    return c.get("r2pa20_mom", f)
+
+
+@alpha(f"{_H}__mom_ctrl", FAMILY, "PA20", "Control: 12-1 momentum (sum of log returns t-252 .. "
+       "t-22 over the 252-session sd), bars to t-1", horizon="1-3m")  # fmt: skip
+def pa20_mom_ctrl(p, c):
+    return _pa20_mom(p, c)
+
+
+@alpha(f"{_H}__indmom_ctrl", FAMILY, "PA20", "Control: industry momentum, the 2-digit SIC "
+       "members' mean 12-1 log return, bars to t-1; market-neutral (industry neutralisation "
+       "would remove it)", neutral="market+style", horizon="1-3m")  # fmt: skip
+def pa20_indmom_ctrl(p, c):
+    s = ops.delay(ops.ts_sum(c.lr, 231, 184), 22)
+    return c.group_mean(s)
+
+
+# ---- transient baskets from recent co-movement (diagnosis of the 252-session PCA on ex
+# rows: only about 11 eigenvalues exceed the Marchenko-Pastur edge (~14.5 for 1,985 names);
+# PCs 16-60 sit inside the noise bulk (eigenvalues 11.6 to 6.1) and are as spread out as
+# random vectors (about 590 effective names, n / 3 for a random vector); their factor returns'
+# autocorrelation is +0.005 to +0.008 at lag 1 and about 0 or negative at lags 2-5, the lags a
+# score on bars to t-1 trades). A transient theme should show in the recent residual
+# co-movement instead: every 5 sessions, PCA of the last L = 63 sessions of PA5's e^pca (the
+# residual on the top 15 factors, loadings through s - 1), components above the MP edge for
+# (n, L), at most kmax, each spread over at least 20 effective names.
+
+
+def _pa20_trans_rebuilds(p, c: Ctx, L: int = 63, every: int = 5, kmax: int = 5) -> list[dict]:
+    """As ``_pa20_rebuilds`` on the residual e^pca: rebuild r (rows 251 + every k) takes the
+    names with at least 0.8 L residuals in rows r - L + 1 .. r, each day clipped to the median
+    +- 5 robust sd, standardised; components with eigenvalue above (1 + sqrt(n / L))^2 and
+    1 / sum v^4 >= 20, at most ``kmax``. ``F`` (rows r - 62 .. r + every - 1) and ``F15`` are
+    the OLS of e (e15 for the partial day) on [1, B]; ``g`` / ``g15`` the leave-self-out
+    weights over all kept components."""
+
+    def build():
+        e = _pa5_engine(p, c)["e"]
+        e15 = _pa5_engine(p, c, snap=True)["e15"]
+        s0 = max(c.start_row - 10, _PA5_FIRST + L + 1)
+        r = _PA5_FIRST + max((s0 - 1 - _PA5_FIRST) // every, 0) * every
+        out = []
+        while r < p.T - 1:
+            E = np.asarray(e[r - L + 1 : r + 1], dtype=np.float64)
+            qc = np.flatnonzero(p.primary[r] & (np.isfinite(E).sum(0) >= 0.8 * L))
+            if len(qc) < 100:
+                r += every
+                continue
+            Em = E[:, qc]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                med = np.nanmedian(Em, 1, keepdims=True)
+                mad = 1.4826 * np.nanmedian(np.abs(Em - med), 1, keepdims=True)
+                Em = np.clip(Em, med - 5 * mad, med + 5 * mad)
+                mu = np.nanmean(Em, 0)
+                sd = np.sqrt(np.nanmean((Em - mu) ** 2, 0))
+            sd = np.where(sd > 0, sd, 1.0)
+            Z = np.where(np.isfinite(Em), (Em - mu) / sd, 0.0)
+            _, sv, Vt = np.linalg.svd(Z, full_matrices=False)
+            ev = sv**2 / L
+            n = len(qc)
+            eff = 1.0 / (Vt**4).sum(1)
+            keep = np.flatnonzero((ev > (1 + np.sqrt(n / L)) ** 2) & (eff >= 20))[:kmax]
+            K = len(keep)
+            if K == 0:
+                r += every
+                continue
+            B = (Vt[keep] * sd).T
+            kb = np.ones(K, dtype=bool)
+            last = min(r + every, p.T - 1)
+            rows = np.arange(r - _PA20_SDW + 1, last)
+            F = np.full((len(rows), K + 1), np.nan)
+            for j, s in enumerate(rows[rows <= r]):
+                y = np.asarray(e[s, qc], dtype=np.float64)
+                F[j] = _pa20_fit(y, np.isfinite(y) & p.primary[s, qc], B, kb, None, 20)[0]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                fsd = np.nanstd(F[:_PA20_SDW, 1:], 0, ddof=1)
+            w = np.where(fsd > 0, 1.0 / fsd, np.nan)
+            g = np.full((len(rows), n), np.nan, dtype=np.float32)
+            for j, s in enumerate(rows):
+                if s < r - _PA20_NMAX + 1:
+                    continue
+                y = np.asarray(e[s, qc], dtype=np.float64)
+                F[j], g[j] = _pa20_fit(y, np.isfinite(y) & p.primary[s, qc], B, kb, w, 20)
+            srv = np.arange(r + 1, last + 1)
+            F15 = np.full((len(srv), K + 1), np.nan)
+            g15 = np.full((len(srv), n), np.nan, dtype=np.float32)
+            for j, t in enumerate(srv):
+                y = np.asarray(e15[t, qc], dtype=np.float64)
+                F15[j], g15[j] = _pa20_fit(y, np.isfinite(y) & p.primary[t, qc], B, kb, w, 20)
+            out.append(dict(r=r, qc=qc, B=B.astype(np.float32), sd=sd.astype(np.float32),
+                            ev=ev[keep].astype(np.float32), w=w, F=F, F15=F15, g=g, g15=g15,
+                            rows=rows, srv=srv, src="e"))  # fmt: skip
+            r += every
+        return out
+
+    key = f"r2pa20_trans{L}_{every}_{kmax}"
+    if key not in c._cache:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            c._cache[key] = build()
+    return c._cache[key]
+
+
+def _pa20_tr(p, c: Ctx, L: int = 63, every: int = 5, kmax: int = 5, **kw) -> np.ndarray:
+    return _pa20(p, c, band="all", rb=_pa20_trans_rebuilds(p, c, L, every, kmax), **kw)
+
+
+@alpha(f"{_H}__tr", FAMILY, "PA20", "Transient baskets: continuation of the eigenportfolios of "
+       "the last 63 sessions' PCA residual (top 15 out; components above the MP edge, at most "
+       "5, rebuilt every 5 sessions), 2-session factor moves over sd, own contribution "
+       "removed; bars to t-1", horizon="1-3d")  # fmt: skip
+def pa20_tr(p, c):
+    return _pa20_fin(p, c, _pa20_tr(p, c, loo=True))
+
+
+@alpha(f"{_H}__tr_nl", FAMILY, "PA20", "__tr without removing the stock's own contribution",
+       horizon="1-3d")  # fmt: skip
+def pa20_tr_nl(p, c):
+    return _pa20_fin(p, c, _pa20_tr(p, c))
+
+
+@alpha(f"{_H}__tr_1530", FAMILY, "PA20", "__tr with the partial day t to 15:30 as the newer of "
+       "the 2 days (residual of close t-1 to 15:30 on the same loadings)",
+       horizon="1-3d")  # fmt: skip
+def pa20_tr_1530(p, c):
+    return _pa20_fin(p, c, _pa20_tr(p, c, snap=True, loo=True))
+
+
+# ---- second reading of the diagnosis: the only positive autocorrelation is at lag 1
+# (factor return of t predicting t + 1), which only the partial day can reach; the main
+# factors (PCs 1-15) have the most of it (+0.017 at lag 1, +0.020 from the partial day t to
+# t + 1, against +0.006 / +0.009 for PCs 16-60)
+
+
+@alpha(f"{_H}__top_1530", FAMILY, "PA20", "Control: continuation of PCs 1-15 with the partial "
+       "day t to 15:30 as the newer of the 2 days", horizon="1-3d")  # fmt: skip
+def pa20_top_1530(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band="top", snap=True))
+
+
+@alpha(f"{_H}__top_1530_n1", FAMILY, "PA20", "Control: continuation of PCs 1-15 on the partial "
+       "day t alone", horizon="1-3d")  # fmt: skip
+def pa20_top_1530_n1(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band="top", n=1, snap=True))
+
+
+# ---- third batch. The 252-session forms are flat or negative (main -0.44 at h0, 0.06 at
+# h60; leave-self-out -0.53, so the loss is not the stock's own return in the factor returns:
+# mid factors revert at lags 2-5, as the autocorrelations said). Only X2's form (__xspec,
+# 1.02) earns, through its own-residual leg: control for it. The main factors and PCs 31-60
+# earn something only when smoothed to h60: try a month of factor returns.
+
+
+@alpha(f"{_H}__spec", FAMILY, "PA20", "Control for __xspec: minus the stock's residual on all "
+       "60 PCs over the last 2 sessions (return units), no factor leg", horizon="1-3d")  # fmt: skip
+def pa20_spec(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band="none", norm=False, spec=1.0))
+
+
+@alpha(f"{_H}__n21", FAMILY, "PA20", "PA20 on 21-session factor returns of PCs 16-60 (theme "
+       "momentum at a month)", horizon="1-4w")  # fmt: skip
+def pa20_n21(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, n=21))
+
+
+@alpha(f"{_H}__top_n21", FAMILY, "PA20", "Control: 21-session factor momentum of PCs 1-15",
+       horizon="1-4w")  # fmt: skip
+def pa20_top_n21(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band="top", n=21))
+
+
+# ---- fourth batch. Mid-spectrum factors do not continue even from the partial day (__1530:
+# 0.01 at h0), but the main factors do: PCs 1-15 with the partial day give 0.61 at h0
+# styled, 0.80 after momentum and reversal. The evaluator's risk model is sic2 plus beta,
+# volatility and size, so every statistical factor but the market is "below the risk model".
+# Which ranks carry it? (lag-1 autocorrelation by rank, ex: PC1 -0.03, PCs 2-15 mostly
+# +0.02 to +0.07; about 11 eigenvalues above the MP edge.)
+
+
+@alpha(f"{_H}__k2_15_1530", FAMILY, "PA20", "Continuation of PCs 2-15 (market factor out) with "
+       "the partial day t to 15:30 as the newer of the 2 days", horizon="1-3d")  # fmt: skip
+def pa20_k2_15_1530(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band=(1, 15), snap=True))
+
+
+@alpha(f"{_H}__edge_1530", FAMILY, "PA20", "Continuation of PCs 2 .. the last eigenvalue above "
+       "the Marchenko-Pastur edge (about 11), partial day as the newer of 2 days",
+       horizon="1-3d")  # fmt: skip
+def pa20_edge_1530(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band="edge", snap=True))
+
+
+@alpha(f"{_H}__k2_5_1530", FAMILY, "PA20", "Continuation of PCs 2-5 with the partial day as "
+       "the newer of 2 days", horizon="1-3d")  # fmt: skip
+def pa20_k2_5_1530(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band=(1, 5), snap=True))
+
+
+@alpha(f"{_H}__k6_15_1530", FAMILY, "PA20", "Continuation of PCs 6-15 (the lower main factors, "
+       "nearest the catalogue's band) with the partial day as the newer of 2 days",
+       horizon="1-3d")  # fmt: skip
+def pa20_k6_15_1530(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band=(5, 15), snap=True))
+
+
+@alpha(f"{_H}__k2_30_1530", FAMILY, "PA20", "Continuation of PCs 2-30 with the partial day as "
+       "the newer of 2 days (does the upper mid band add to the main factors?)",
+       horizon="1-3d")  # fmt: skip
+def pa20_k2_30_1530(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band=(1, 30), snap=True))
+
+
+@alpha(f"{_H}__k2_15_1530_n1", FAMILY, "PA20", "__k2_15_1530 on the partial day t alone "
+       "(window plateau)", horizon="1-3d")  # fmt: skip
+def pa20_k2_15_1530_n1(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band=(1, 15), n=1, snap=True))
+
+
+@alpha(f"{_H}__k2_15_1530_n3", FAMILY, "PA20", "__k2_15_1530 over 3 days: 2 full sessions and "
+       "the partial day t (window plateau)", horizon="1-3d")  # fmt: skip
+def pa20_k2_15_1530_n3(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band=(1, 15), n=3, snap=True))
+
+
+@alpha(f"{_H}__k2_15", FAMILY, "PA20", "__k2_15_1530 at the catalogue's timing (2 full sessions "
+       "to t-1): does the main-factor continuation need the partial day?",
+       horizon="1-3d")  # fmt: skip
+def pa20_k2_15(p, c):
+    return _pa20_fin(p, c, _pa20(p, c, band=(1, 15)))
