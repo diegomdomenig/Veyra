@@ -2032,3 +2032,395 @@ def fl34_re_up(p, c):
 @_a34("__bin21", _DBIN.format(w="t-20 .. t (held 21 sessions: the short-hold reading)"))
 def fl34_bin21(p, c):
     return _fl34_box(p, c, 0, 21, binary=True, wq=1.0)
+
+
+# =========================================================================== FL49
+# FL49 ``shelf_runup_hazard``: a firm with a fresh, unused non-automatic shelf holds an option
+# to issue and exercises it after a run-up; (open shelf, run-up) predicts an offering and weak
+# returns after it. Report: docs/alpha_research/reports/filings_events/FL49.md.
+#
+# Data: events.parquet rows (per security, dated at ``known``: public by 15:30 of that
+# session), read only up to min(panel end, 2023-12-31). The one table-built input is the
+# ``ctx.get`` key ``r2fl49_ev`` (float32, (T, N)): per security and ``known`` row a bit code,
+# 1 = an original non-automatic shelf (S-3, F-3), 2 = an original automatic shelf (S-3ASR,
+# F-3ASR), 4 = an offering prospectus (``offering``: 424B2 / 424B4 / 424B5) outside a bank's
+# note programme, 8 = one of those on form 424B4 / 424B5, 16 = a resale prospectus (424B7).
+# Amendments (S-3/A, ...) are left out.
+#
+# Construction (catalogue): Open(i, t) = the firm's latest non-automatic shelf was known on
+# rows t-251 .. t and no offering is known on a row from that shelf's row to t. U = z (members,
+# winsorised at +-3) of the industry-adjusted log return over rows t-63 .. t-1 (closes through
+# t-1; decision 1). Score = -Open x max(U, 0); others 0, sessions with no live name NaN.
+# Look-back (decision 12): the shelf window is 252 rows; automatic shelves "filed in the prior
+# 1,095 days" are 755 rows; the known-issuer window 756 rows; run-ups at most 126 rows (+1):
+# all within 1,008.
+
+_FL49 = "r2_fl49_shelf_runup_hazard"
+_FL49_NA, _FL49_AUTO, _FL49_OFF, _FL49_EQ, _FL49_RESALE = 1, 2, 4, 8, 16
+_FL49_DATA: dict[tuple, np.ndarray] = {}
+
+
+def _fl49_load(p) -> np.ndarray:
+    """(T, N) float32 bit code of the shelf and offering filings known on each row."""
+    key = _panel_key(p)
+    if key in _FL49_DATA:
+        return _FL49_DATA[key]
+    end = min(p.dates[-1].astype("datetime64[D]").item(), _LAST)
+    ev = (
+        pl.scan_parquet(_EVENTS)
+        .filter(
+            pl.col("event_type").is_in(["shelf_registration", "offering", "resale_offering"])
+            & ~pl.col("amendment").fill_null(False)
+            & ~pl.col("note_program").fill_null(False)
+            & (pl.col("known") <= end)
+        )
+        .select("security_id", "event_type", "form", "accn", "known")
+        .unique(["security_id", "accn", "event_type"])
+        .collect()
+    )
+    et, form = ev["event_type"].to_numpy(), ev["form"].to_numpy()
+    code = np.zeros(len(ev), dtype=np.int64)
+    shelf = et == "shelf_registration"
+    code[shelf & np.isin(form, ["S-3", "F-3"])] = _FL49_NA
+    code[shelf & np.isin(form, ["S-3ASR", "F-3ASR"])] = _FL49_AUTO
+    off = et == "offering"
+    code[off] = _FL49_OFF
+    code[off & np.isin(form, ["424B4", "424B5"])] |= _FL49_EQ
+    code[et == "resale_offering"] = _FL49_RESALE
+    r = _rows(p, ev["known"].to_numpy())
+    col = _cols(p, ev["security_id"].to_list())
+    ok = (r < p.T) & (col >= 0) & (code > 0)
+    out = np.zeros((p.T, p.N), dtype=np.int64)
+    np.bitwise_or.at(out, (r[ok], col[ok]), code[ok])
+    out = out.astype(np.float32)
+    _FL49_DATA[key] = out
+    return out
+
+
+def _fl49_code(p, c) -> np.ndarray:
+    return np.nan_to_num(c.get("r2fl49_ev", lambda: _fl49_load(p))).astype(np.int64)
+
+
+def _fl49_last(p, c, bits: int, w: int) -> np.ndarray:
+    """(T, N) float32: the row of the latest filing with a bit in ``bits`` on rows t-w+1 .. t
+    (NaN when there is none; reads only those rows)."""
+
+    def f():
+        rows = np.arange(p.T, dtype=np.float32)[:, None]
+        on = (_fl49_code(p, c) & bits) > 0
+        return ops.ffill(np.where(on, rows, np.float32(np.nan)), limit=w - 1).astype(np.float32)
+
+    return c.get(f"r2fl49_last_{bits}_{w}", f)
+
+
+def _fl49_open(p, c, kind: str = "na", w: int = 252) -> np.ndarray:
+    """Bool (T, N): an open shelf. "na": the latest non-automatic shelf known on rows
+    t-w+1 .. t with no offering known on a row from its row to t. "auto": the same for
+    automatic shelves within 755 rows (1,095 calendar days). "any": either. "none": no
+    shelf of either kind open (the placebo's set)."""
+
+    def f():
+        def one(bits, ww):
+            ls = _fl49_last(p, c, bits, ww)
+            lo = _fl49_last(p, c, _FL49_OFF, ww)
+            return np.isfinite(ls) & ~(lo >= ls)
+
+        if kind == "na":
+            return one(_FL49_NA, w)
+        if kind == "auto":
+            return one(_FL49_AUTO, 755)
+        o = one(_FL49_NA, w) | one(_FL49_AUTO, 755)
+        return o if kind == "any" else ~o
+
+    return c.get(f"r2fl49_open_{kind}_{w}", f)
+
+
+def _fl49_u(p, c, w: int = 63) -> np.ndarray:
+    """U: z over the universe (clipped at +-3) of the industry-adjusted log return over rows
+    t-w .. t-1 (closes through t-1); NaN with fewer than 2/3 of the w returns."""
+
+    def f():
+        rel = c.rel_lr
+        s = _lagsum(np.nan_to_num(rel), 1, w)
+        n = _lagsum(np.isfinite(rel).astype(np.float32), 1, w)
+        s = np.where(n >= (2 * w) // 3, s, np.nan).astype(np.float32)
+        return ops.cs_zscore(s, c.univ, clip=3.0)
+
+    return c.get(f"r2fl49_u_{w}", f)
+
+
+def _fl49_finish(p, s: np.ndarray) -> np.ndarray:
+    """Exact zeros; NaN rows where no member has a live (non-zero) score."""
+    s = np.where(np.abs(s) < 1e-7, 0.0, s).astype(np.float32)
+    live = np.isfinite(s) & (s != 0) & p.member
+    s[~live.any(axis=1)] = np.nan
+    return s
+
+
+def _fl49_score(p, c, w: int = 63, kind: str = "na", sw: int = 252, form: str = "pos",
+                known: float = 1.0) -> np.ndarray:  # fmt: skip
+    """-Open x f(U): ``form`` "pos" max(U, 0), "top" 1 for U in the universe's top fifth,
+    "one" 1 (the open flag alone). ``known``: multiplier for firms with an offering on rows
+    t-755 .. t (a known issuer)."""
+    u = _fl49_u(p, c, w)
+    if form == "pos":
+        x = np.maximum(u, 0)
+    elif form == "top":
+        x = (ops.cs_rank(u, c.univ) >= 0.3).astype(np.float32)
+        x = np.where(np.isfinite(u), x, np.nan)
+    else:
+        x = np.where(np.isfinite(u), np.float32(1), np.nan)
+    s = np.where(_fl49_open(p, c, kind, sw), -x, np.where(np.isfinite(u), 0.0, np.nan))
+    if known != 1.0:
+        k = np.isfinite(_fl49_last(p, c, _FL49_OFF, 756))
+        s = np.where(k, s * np.float32(known), s)
+    return _fl49_finish(p, s.astype(np.float32))
+
+
+_D49 = (
+    "FL49 shelf run-up hazard: minus Open x max(U, 0); Open = the firm's latest non-automatic "
+    "shelf (S-3, F-3, known by 15:30) known in the last 252 sessions with no offering "
+    "prospectus (424B2/4/5, no note programmes) known since; U = z over the universe of the "
+    "industry-adjusted log return over the {w} sessions to t-1; others 0, sessions with no "
+    "live name NaN"
+)
+
+
+def _a49(suffix: str, desc: str, **kw):
+    return alpha(f"{_FL49}{suffix}", FAMILY, "FL49", desc, horizon="1-3m", **kw)
+
+
+@_a49("", _D49.format(w=63))
+def fl49_main(p, c):
+    return _fl49_score(p, c, 63)
+
+
+@_a49("__u21", _D49.format(w=21))
+def fl49_u21(p, c):
+    return _fl49_score(p, c, 21)
+
+
+@_a49("__u126", _D49.format(w=126))
+def fl49_u126(p, c):
+    return _fl49_score(p, c, 126)
+
+
+@_a49("__auto", _D49.format(w=63) + "; automatic shelves (S-3ASR, F-3ASR) filed in the last "
+      "1,095 days (755 sessions) with no offering since also count as open")  # fmt: skip
+def fl49_auto(p, c):
+    return _fl49_score(p, c, 63, kind="any")
+
+
+@_a49("__known", _D49.format(w=63) + "; x 1.5 for a known issuer (an offering in the last 756 "
+      "sessions)")  # fmt: skip
+def fl49_known(p, c):
+    return _fl49_score(p, c, 63, known=1.5)
+
+
+@_a49("__top", _D49.format(w=63).replace("max(U, 0)", "1[U in the top fifth]"))
+def fl49_top(p, c):
+    return _fl49_score(p, c, 63, form="top")
+
+
+@_a49("__z", _D49.format(w=63) + "; z transform (the run-up sizes the short)", transform="z")
+def fl49_z(p, c):
+    return _fl49_score(p, c, 63)
+
+
+@_a49("__open", "FL49 decomposition, the open shelf alone: -Open (the firm's latest "
+      "non-automatic shelf known in the last 252 sessions, no offering since), whatever the "
+      "run-up; others 0")  # fmt: skip
+def fl49_open(p, c):
+    return _fl49_score(p, c, 63, form="one")
+
+
+@_a49("__gated", _D49.format(w=63) + "; ranked only among names with an open shelf (others "
+      "neutral)", gated=True)  # fmt: skip
+def fl49_gated(p, c):
+    return ops.gate(_fl49_score(p, c, 63), _fl49_open(p, c, "na"))
+
+
+@_a49("__small", _D49.format(w=63) + "; the less liquid half only (63-session dollar-volume "
+      "rank through t-1; others neutral)", gated=True)  # fmt: skip
+def fl49_small(p, c):
+    return ops.gate(_fl49_score(p, c, 63), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+_FL49_SIC = (28, 36, 38, 73)
+
+
+@_a49("__sic", _D49.format(w=63) + "; SIC 28, 36, 38 and 73 only (others neutral)",
+      gated=True)  # fmt: skip
+def fl49_sic(p, c):
+    return ops.gate(_fl49_score(p, c, 63), np.isin(c.sic, _FL49_SIC))
+
+
+@_a49("__ctrl_placebo", "FL49 placebo control: minus max(U, 0) for firms with no open shelf "
+      "of either kind (no unused non-automatic shelf from the last 252 sessions, no unused "
+      "automatic shelf from the last 1,095 days); U as in the main (63 sessions to t-1); "
+      "others 0")  # fmt: skip
+def fl49_ctrl_placebo(p, c):
+    u = _fl49_u(p, c, 63)
+    s = np.where(_fl49_open(p, c, "none"), -np.maximum(u, 0), np.where(np.isfinite(u), 0.0,
+                 np.nan))  # fmt: skip
+    return _fl49_finish(p, s.astype(np.float32))
+
+
+@_a49("__ctrl_mom3", "FL49 control: 3-month industry-adjusted momentum, U (z of the "
+      "industry-adjusted log return over the 63 sessions to t-1), every name")  # fmt: skip
+def fl49_ctrl_mom3(p, c):
+    return _fl49_u(p, c, 63)
+
+
+@_a49("__ctrl_runway", "FL49 control, the old dx_runway_offering_risk form: minus 1 / max("
+      "runway, 0.25) x (1 + rank of the 63-session return to t-1) for firms with a cash runway "
+      "under 5 quarters (cash over minus TTM free cash flow / 4, fundamentals as of t-1), a "
+      "shelf of any kind filed in the last 755 sessions and no 424B4/424B5 in the last 60; "
+      "others 0")  # fmt: skip
+def fl49_ctrl_runway(p, c):
+    cash = ops.delay(c.fund("cash"), 1)
+    fcf = ops.delay(c.fund("cfo_ttm") - np.nan_to_num(c.fund("capex_ttm")), 1)
+    burn = -fcf / 4.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rw = np.where(burn > 0, np.maximum(cash, 0) / burn, np.inf)
+    rw = np.where(np.isfinite(cash) & np.isfinite(fcf), rw, np.nan)
+    shelf = np.isfinite(_fl49_last(p, c, _FL49_NA | _FL49_AUTO, 755))
+    recent = np.isfinite(_fl49_last(p, c, _FL49_EQ, 60))
+    run = _lagsum(np.nan_to_num(c.lr), 1, 63)
+    run = ops.cs_rank(np.where(np.isfinite(ops.delay(c.lr, 1)), run, np.nan), c.univ) + 0.5
+    with np.errstate(invalid="ignore"):
+        active = (rw < 5) & shelf & ~recent
+        s = -(1.0 / np.maximum(rw, 0.25)) * (1.0 + np.nan_to_num(run))
+    s = np.where(c.univ, np.where(active, s, 0.0), np.nan)
+    return _fl49_finish(p, s.astype(np.float32))
+
+
+# ---- FL49, second batch (after the first: the open-shelf flag alone earns what the main earns
+# (``__open`` 0.43 at h0 against 0.44) and the run-up adds nothing among open names (``__gated``
+# -0.10). The ex event study (forward industry-adjusted returns of universe names) puts the
+# underperformance in the non-automatic shelf filers themselves, used or not: -460 bp over 63
+# sessions and -861 bp over 126 after the shelf; firms that already sold from it drift as much
+# (-420 / -884 bp), and offerings out of an open shelf drift -512 / -1,163 bp; automatic
+# shelves and firms without a shelf drift up. Here: the shelf filer, used or not, over hold
+# windows the event study supports; after the offering; the freshness decay; controls)
+
+
+def _fl49_shelf(p, c, w: int = 252, bits: int = _FL49_NA, lo: int = 0) -> np.ndarray:
+    """-1 for a firm with a filing in ``bits`` known on rows t-w+1 .. t-lo (others 0, NaN
+    without a run-up value, sessions with none NaN)."""
+    u = _fl49_u(p, c, 63)
+    on = _lagsum(((_fl49_code(p, c) & bits) > 0).astype(np.float32), lo, w - 1) > 0
+    s = np.where(np.isfinite(u), np.where(on, np.float32(-1), np.float32(0)), np.nan)
+    return _fl49_finish(p, s.astype(np.float32))
+
+
+_DSH = (
+    "FL49 shelf filer: -1 for a firm with a non-automatic shelf (S-3, F-3, known by 15:30) "
+    "known in the last {w} sessions, whether or not it has sold from it since; others 0, "
+    "sessions with none NaN"
+)
+
+
+@_a49("__shelf252", _DSH.format(w=252))
+def fl49_shelf252(p, c):
+    return _fl49_shelf(p, c, 252)
+
+
+@_a49("__shelf126", _DSH.format(w=126))
+def fl49_shelf126(p, c):
+    return _fl49_shelf(p, c, 126)
+
+
+@_a49("__shelf63", _DSH.format(w=63) + " (the short-hold reading)")
+def fl49_shelf63(p, c):
+    return _fl49_shelf(p, c, 63)
+
+
+@_a49("__shelf504", _DSH.format(w=504) + " (the long-hold reading)")
+def fl49_shelf504(p, c):
+    return _fl49_shelf(p, c, 504)
+
+
+@_a49("__shelf252_vol", _DSH.format(w=252) + "; risk-equalised sizing (scale vol)", scale="vol")
+def fl49_shelf252_vol(p, c):
+    return _fl49_shelf(p, c, 252)
+
+
+@_a49("__shelf_dec", "FL49 shelf filer, freshness-weighted: minus the sum over the firm's "
+      "non-automatic shelves known in the last 252 sessions of 0.5^(age / 63) (kernel cut at "
+      "252); z transform, so fresh shelves are shorted harder", transform="z")  # fmt: skip
+def fl49_shelf_dec(p, c):
+    u = _fl49_u(p, c, 63)
+    x = ((_fl49_code(p, c) & _FL49_NA) > 0).astype(np.float32)
+    s = -c.get("r2fl49_dec63", lambda: _ewsum_cut(x, 63, 252))
+    return _fl49_finish(p, np.where(np.isfinite(u), s, np.nan).astype(np.float32))
+
+
+@_a49("__post126", "FL49 after the takedown: -1 for 126 sessions from an offering prospectus "
+      "(424B2/4/5, no note programmes, known by 15:30) by a firm whose non-automatic shelf "
+      "was open (known in the 252 sessions before, unused) the session before; others 0, "
+      "sessions with none NaN")  # fmt: skip
+def fl49_post126(p, c):
+    def f():
+        off = (_fl49_code(p, c) & _FL49_OFF) > 0
+        was = ops.delay(_fl49_open(p, c, "na").astype(np.float32), 1) > 0
+        return (off & was).astype(np.float32)
+
+    x = c.get("r2fl49_takedown", f)
+    u = _fl49_u(p, c, 63)
+    on = _lagsum(x, 0, 125) > 0
+    s = np.where(np.isfinite(u), np.where(on, np.float32(-1), np.float32(0)), np.nan)
+    return _fl49_finish(p, s.astype(np.float32))
+
+
+@_a49("__ctrl_auto252", "FL49 control, automatic shelves: -1 for a firm with an automatic "
+      "shelf (S-3ASR, F-3ASR, known by 15:30) known in the last 252 sessions; others 0, "
+      "sessions with none NaN")  # fmt: skip
+def fl49_ctrl_auto252(p, c):
+    return _fl49_shelf(p, c, 252, bits=_FL49_AUTO)
+
+
+# ---- FL49, third batch (after the second: the shelf filer, used or not, held 252 sessions
+# earns 0.80 at h0 (risk-sized 0.93), but 126 and 504 give 0.40 and 0.49: check the plateau
+# between them, a delayed entry, the used / unused split, the run-up on this base and the
+# less liquid half)
+
+
+@_a49("__shelf189", _DSH.format(w=189))
+def fl49_shelf189(p, c):
+    return _fl49_shelf(p, c, 189)
+
+
+@_a49("__shelf378", _DSH.format(w=378))
+def fl49_shelf378(p, c):
+    return _fl49_shelf(p, c, 378)
+
+
+@_a49("__shelf252_skip21", _DSH.format(w=252).replace("known in the last 252 sessions",
+      "known on rows t-251 .. t-21 (entered 21 sessions after the shelf)"))  # fmt: skip
+def fl49_shelf252_skip21(p, c):
+    return _fl49_shelf(p, c, 252, lo=21)
+
+
+@_a49("__shelf252_used", "FL49 used shelves: -1 for a firm whose latest non-automatic shelf "
+      "(known in the last 252 sessions) has an offering prospectus known since (the "
+      "complement of the open flag among shelf filers); others 0, sessions with none NaN")  # fmt: skip
+def fl49_shelf252_used(p, c):
+    u = _fl49_u(p, c, 63)
+    on = np.isfinite(_fl49_last(p, c, _FL49_NA, 252)) & ~_fl49_open(p, c, "na")
+    s = np.where(np.isfinite(u), np.where(on, np.float32(-1), np.float32(0)), np.nan)
+    return _fl49_finish(p, s.astype(np.float32))
+
+
+@_a49("__shelf252_u", _DSH.format(w=252).replace("-1 for", "-(1 + max(U, 0)) for") + "; U as "
+      "in the main (z of the 63-session industry-adjusted return to t-1): the run-up orders "
+      "the shelf filers")  # fmt: skip
+def fl49_shelf252_u(p, c):
+    s = _fl49_shelf(p, c, 252)
+    return (s * (1 + np.maximum(_fl49_u(p, c, 63), 0))).astype(np.float32)
+
+
+@_a49("__shelf252_small", _DSH.format(w=252) + "; the less liquid half only (63-session "
+      "dollar-volume rank through t-1; others neutral)", gated=True)  # fmt: skip
+def fl49_shelf252_small(p, c):
+    return ops.gate(_fl49_shelf(p, c, 252), ops.delay(c.liq_rank(63), 1) < 0)
