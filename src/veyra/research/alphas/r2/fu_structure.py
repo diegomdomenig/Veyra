@@ -620,3 +620,500 @@ def fs29_bb_cont(p, c):
     with np.errstate(invalid="ignore", divide="ignore"):
         bb = live & (np.nan_to_num(_bbq(p, c), nan=0.0) / mc >= 0.001)
         return np.where(bb, (x < -0.001).astype(np.float32), np.nan).astype(np.float32)
+
+
+# --------------------------------------------------------------------------- FS42 bb_price_anchor
+# FS42 ``bb_price_anchor``: dollars spent on buybacks over shares bought is the firm's average
+# repurchase price in the quarter. Where the stock now trades below it, management has shown it
+# was willing to buy higher; programmes tend to step up and the level acts as an anchor.
+# Report: docs/alpha_research/reports/fu_structure/FS42.md.
+#
+# Timing (decision 1): a quarter's ``buyback_q`` and ``buyback_shares_q`` are usable from the
+# later of their ``avail`` (the day after the 10-Q/10-K); the earlier quarters of an anchor
+# only if they were available by then. One per-(cik, period end) frame holds a quarter and its
+# 3 predecessors; its row number is laid on the panel with ``dx._fn_data.lay`` (the latest
+# quarter available by session t), and the alphas gather from it. Prices: closes through t-1
+# only (the quarter's close range ends at the period end; the gap uses the close of t-1).
+# Split basis: closes are as traded, so prices of different dates are compared through
+# differences of the cumulative log split factor (``_fs42_cs``): only splits between the two
+# dates count, and the anchor is restated to the share basis of t-1 before it meets the close
+# of t-1. A repurchase price is tried in the basis of its period end and of
+# its filing (a filing may restate shares for a split after the quarter end); it is valid
+# only if within [0.8 x lowest close, 1.2 x highest close] of the quarter's 63 sessions.
+# Look-back (decision 12): at most 4 quarters plus the quarter's 63 sessions (about 15 months).
+
+_FS42_FRESH = 130  # days: the newest valid quarter must have ended within this many days of t
+_FS42_BAND = (0.8, 1.2)  # valid repurchase price: within these multiples of the close range
+_FS42_INT = 0.02  # buyback_ttm / market cap at which the intensity weight reaches 1
+_FS42_QW = 63  # sessions of a quarter for its close range and mean
+_FS42_FR: dict = {}
+
+
+def _fs42_frame() -> pl.DataFrame:
+    """One row per (cik, period end) with ``buyback_q`` > 0 and ``buyback_shares_q`` > 0:
+    ``P`` (raw repurchase price), ``Dq`` (dollars), ``end``, ``avail`` (the later of the two
+    items' ``avail``), the same for the 3 previous quarters (``P_l{k}``, ``Dq_l{k}``,
+    ``end_l{k}``; only quarters available by ``avail``), ``ttm`` (``buyback_ttm``, else the
+    sum of the available quarters) and ``auth`` (``buyback_auth_left`` at the period end),
+    both only if available by ``avail``."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    w = D.wide(["buyback_q", "buyback_shares_q", "buyback_ttm", "buyback_auth_left"])
+    fr = w.filter((pl.col("buyback_q") > 0) & (pl.col("buyback_shares_q") > 0)).with_columns(
+        (pl.col("buyback_q") / pl.col("buyback_shares_q")).alias("P"),
+        pl.col("buyback_q").alias("Dq"),
+        D.max_avail("buyback_q__av", "buyback_shares_q__av").alias("avail"),
+    )
+    # a period end on or after its availability (bad end dates, 0.02% of shown rows) is dropped:
+    # the quarter's close range must end before the decision
+    fr = fr.filter(pl.col("avail").is_not_null() & (pl.col("end") < pl.col("avail"))).with_columns(
+        pl.col("avail").alias("P__av"), pl.col("avail").alias("Dq__av")
+    )
+    for k in (1, 2, 3):
+        fr = D.lag_join(fr, ["P", "Dq"], k)
+        ok = pl.col("P__av__l") <= pl.col("avail")
+        fr = fr.with_columns(
+            pl.when(ok).then(pl.col("P__l")).alias(f"P_l{k}"),
+            pl.when(ok).then(pl.col("Dq__l")).alias(f"Dq_l{k}"),
+            pl.when(ok).then(pl.col("end_l")).alias(f"end_l{k}"),
+        ).drop("P__l", "Dq__l", "end_l", "P__av__l", "Dq__av__l")
+    qsum = pl.sum_horizontal("Dq", "Dq_l1", "Dq_l2", "Dq_l3")
+    fr = fr.with_columns(
+        pl.when(pl.col("buyback_ttm__av") <= pl.col("avail"))
+        .then(pl.col("buyback_ttm")).otherwise(qsum).alias("ttm"),
+        pl.when(pl.col("buyback_auth_left__av") <= pl.col("avail"))
+        .then(pl.col("buyback_auth_left")).alias("auth"),
+    )  # fmt: skip
+    cols = ["P", "Dq", "end"] + [f"{a}_l{k}" for k in (1, 2, 3) for a in ("P", "Dq", "end")]
+    return fr.select("cik", "avail", *cols, "ttm", "auth").sort("cik", "end").with_row_index("rid")
+
+
+def _fs42_fr() -> pl.DataFrame:
+    if "fr" not in _FS42_FR:
+        _FS42_FR["fr"] = _fs42_frame()
+    return _FS42_FR["fr"]
+
+
+def _fs42_rid(p, c: Ctx) -> np.ndarray:
+    """Row of ``_fs42_frame`` shown on the panel: the latest quarter available by t (NaN
+    where none; stale after 500 days, the freshness rule below is stricter)."""
+
+    def f():
+        from veyra.research.alphas.dx import _fn_data as D
+
+        fr = _fs42_fr()
+        v, _ = D.lay(p, fr.select("cik", "end", pl.col("rid").cast(pl.Float64).alias("x"),
+                                  "avail"))  # fmt: skip
+        return v.astype(np.float32)  # row numbers are exact in float32 (below 2**24)
+
+    return c.get("r2fs42_rid", f)
+
+
+def _fs42_age(p, c: Ctx) -> np.ndarray:
+    """Sessions since the shown quarter became available (NaN where none)."""
+
+    def f():
+        from veyra.research.alphas.dx import _fn_data as D
+
+        fr = _fs42_fr()
+        _, s = D.lay(p, fr.select("cik", "end", pl.col("rid").cast(pl.Float64).alias("x"),
+                                  "avail"))  # fmt: skip
+        t = np.arange(s.shape[0])[:, None]
+        return np.where(s >= 0, t - s, np.nan).astype(np.float32)
+
+    return c.get("r2fs42_age", f)
+
+
+def _fs42_cs(p, c: Ctx) -> np.ndarray:
+    """Cumulative log split factor through each session (0 before the first split)."""
+
+    def f():
+        s = np.asarray(p.split, dtype=np.float64) if p.split is not None else None
+        if s is None:
+            return np.zeros(p.ret.shape)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ls = np.where(np.isfinite(s) & (s > 0), np.log(s), 0.0)
+        return np.cumsum(ls, axis=0)
+
+    return c.get("r2fs42_cs", f, double=True)
+
+
+def _fs42_lca(p, c: Ctx) -> np.ndarray:
+    """Log close in the panel's first-session share basis (NaN where no close)."""
+
+    def f():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            lc = np.log(np.where(p.close > 0, p.close, np.nan).astype(np.float64))
+        return lc + _fs42_cs(p, c)
+
+    return c.get("r2fs42_lca", f, double=True)
+
+
+def _fs42_q(p, c: Ctx, what: str) -> np.ndarray:
+    """Over the 63 sessions ending at each session: min, max or mean of ``_fs42_lca``."""
+    fn = {"min": ops.ts_min, "max": ops.ts_max, "mean": ops.ts_mean}[what]
+    return c.get(f"r2fs42_q{what}", lambda: fn(_fs42_lca(p, c), _FS42_QW, 20))
+
+
+def _fs42_anc(p, c: Ctx, k_q: int = 2, kind: str = "bb") -> np.ndarray:
+    """Log anchor in the first-session share basis over the latest ``k_q`` quarters of the
+    shown row: the dollar-weighted mean of the valid repurchase prices (``kind`` "bb"), or of
+    the same quarters' mean log close (``kind`` "avg", the control). NaN where no quarter is
+    valid or the newest valid one ended more than 130 days before t."""
+
+    def f():
+        fr = _fs42_fr()
+        rid = _fs42_rid(p, c)
+        age = _fs42_age(p, c)
+        T, N = rid.shape
+        out = np.full((T, N), np.nan, dtype=np.float32)
+        ok = np.isfinite(rid) & np.isfinite(age)
+        ti, ii = np.nonzero(ok)
+        if len(ti) == 0:
+            return out
+        r = rid[ti, ii].astype(np.int64)
+        since = ti - age[ti, ii].astype(np.int64)
+        dd = p.dates.astype("datetime64[D]").astype(np.int64)
+        cs, lo, hi = _fs42_cs(p, c), _fs42_q(p, c, "min"), _fs42_q(p, c, "max")
+        mean = _fs42_q(p, c, "mean") if kind == "avg" else None
+        num = np.zeros(len(ti))
+        den = np.zeros(len(ti))
+        newest = np.full(len(ti), np.iinfo(np.int64).min)
+        for k in range(k_q):
+            sx = "" if k == 0 else f"_l{k}"
+            e = fr[f"end{sx}"].cast(pl.Date).cast(pl.Int64).fill_null(-(10**9)).to_numpy()[r]
+            pr = fr[f"P{sx}"].fill_null(np.nan).to_numpy()[r]
+            dq = fr[f"Dq{sx}"].fill_null(np.nan).to_numpy()[r]
+            eidx = np.searchsorted(dd, e, side="right") - 1
+            have = (eidx >= 0) & (eidx < since) & np.isfinite(pr) & (pr > 0) & (dq > 0)
+            eidx = np.clip(eidx, 0, T - 1)
+            fidx = np.clip(since - 1 if k == 0 else np.minimum(eidx + 42, since - 1), 0, T - 1)
+            qlo = lo[eidx, ii] + np.log(_FS42_BAND[0])
+            qhi = hi[eidx, ii] + np.log(_FS42_BAND[1])
+            with np.errstate(invalid="ignore", divide="ignore"):
+                lp = np.log(pr)
+                c1 = lp + cs[eidx, ii]
+                c2 = lp + cs[fidx, ii]
+                in1 = (c1 >= qlo) & (c1 <= qhi)
+                in2 = (c2 >= qlo) & (c2 <= qhi)
+            val = np.where(in1, c1, np.where(in2, c2, np.nan))
+            v = have & np.isfinite(val)
+            x = val if kind == "bb" else mean[eidx, ii].astype(np.float64)
+            v &= np.isfinite(x)
+            num += np.where(v, dq * np.exp(np.where(v, x, 0.0)), 0.0)
+            den += np.where(v, dq, 0.0)
+            newest = np.where(v, np.maximum(newest, e), newest)
+        fresh = (den > 0) & (dd[ti] - newest <= _FS42_FRESH) & (ti >= 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            # in the share basis of session t-1 (only splits after the price's date count)
+            a = np.log(num / den) - cs[np.maximum(ti - 1, 0), ii]
+        out[ti[fresh], ii[fresh]] = a[fresh]
+        return out
+
+    return c.get(f"r2fs42_anc{k_q}_{kind}", f)
+
+
+def _fs42_item(p, c: Ctx, col: str) -> np.ndarray:
+    """Frame column ``col`` (``ttm``, ``auth``) of the shown row."""
+
+    def f():
+        fr = _fs42_fr()
+        rid = _fs42_rid(p, c)
+        out = np.full(rid.shape, np.nan, dtype=np.float32)
+        ok = np.isfinite(rid)
+        vals = fr[col].cast(pl.Float64).fill_null(np.nan).to_numpy()
+        out[ok] = vals[rid[ok].astype(np.int64)]
+        return out
+
+    return c.get(f"r2fs42_{col}", f)
+
+
+def _fs42_lc1(p, c: Ctx) -> np.ndarray:
+    """Log close of t-1 (as traded: the share basis of t-1)."""
+
+    def f():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return ops.delay(np.log(np.where(p.close > 0, p.close, np.nan)), 1)
+
+    return c.get("r2fs42_lc1", f)
+
+
+def _fs42_gap(p, c: Ctx, k_q: int = 2, kind: str = "bb") -> np.ndarray:
+    """ln(anchor / close of t-1), both in the share basis of t-1."""
+    return (_fs42_anc(p, c, k_q, kind) - _fs42_lc1(p, c)).astype(np.float32)
+
+
+def _fs42_int(p, c: Ctx) -> np.ndarray:
+    """buyback_ttm / market cap of t-1 (NaN where unknown)."""
+    mc = ops.delay(c.fund("mcap"), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(mc > 0, _fs42_item(p, c, "ttm") / mc, np.nan).astype(np.float32)
+
+
+def _fs42_w(p, c: Ctx) -> np.ndarray:
+    """Intensity weight min(1, (buyback_ttm / mcap) / 2%); 0 where the ratio is unknown."""
+    return np.clip(np.nan_to_num(_fs42_int(p, c), nan=0.0) / _FS42_INT, 0.0, 1.0)
+
+
+def _fs42(name: str, desc: str, **kw):
+    kw.setdefault("gated", True)
+    return alpha(f"r2_fs42_bb_price_anchor{name}", FAMILY, "FS42", desc, horizon="1-3m", **kw)
+
+
+def _fs42_score(p, c: Ctx, k_q: int = 2, weight: bool = True, kind: str = "bb") -> np.ndarray:
+    g = _fs42_gap(p, c, k_q, kind)
+    s = g * _fs42_w(p, c) if weight else g
+    return ops.gate(s.astype(np.float32), np.isfinite(g))
+
+
+@_fs42("", "ln(anchor / close of t-1) x min(1, (buyback_ttm / mcap) / 2%); anchor = dollar-"
+       "weighted mean repurchase price (buyback_q / buyback_shares_q, split-adjusted, valid "
+       "within [0.8 x low, 1.2 x high] of the quarter's closes) over the last 2 quarters, the "
+       "newest ended within 130 days; names without a valid anchor at 0")  # fmt: skip
+def fs42_main(p, c):
+    return _fs42_score(p, c)
+
+
+@_fs42("__q1", "As the main score, anchor from the latest quarter only")
+def fs42_q1(p, c):
+    return _fs42_score(p, c, k_q=1)
+
+
+@_fs42("__q4", "As the main score, anchor over the last 4 quarters")
+def fs42_q4(p, c):
+    return _fs42_score(p, c, k_q=4)
+
+
+@_fs42("__nw", "ln(anchor / close of t-1) without the intensity weight")
+def fs42_nw(p, c):
+    return _fs42_score(p, c, weight=False)
+
+
+@_fs42("__pos", "The main score only where the price is below the anchor (other names at 0)")
+def fs42_pos(p, c):
+    g = _fs42_gap(p, c)
+    with np.errstate(invalid="ignore"):
+        return ops.gate((g * _fs42_w(p, c)).astype(np.float32), g > 0)
+
+
+def _fs42_r63(p, c: Ctx) -> np.ndarray:
+    """63-session log return through t-1."""
+    return c.get("r2fs42_r63", lambda: ops.delay(ops.ts_sum(c.lr, 63, 50), 1))
+
+
+@_fs42("__r63", "The main score residualised each session on the 63-session return through "
+       "t-1 among anchor names (is it reversal?)")  # fmt: skip
+def fs42_r63(p, c):
+    from veyra.research.alphas.dx import _fn_data as D
+
+    s = _fs42_score(p, c)
+    r = _fs42_r63(p, c)
+    return D.cs_resid(s, r, c.univ & np.isfinite(s) & np.isfinite(r)).astype(np.float32)
+
+
+@_fs42("__auth", "The main score only where the remaining authorisation exceeds two quarters "
+       "of pace (buyback_auth_left > buyback_ttm / 2); other names at 0")  # fmt: skip
+def fs42_auth(p, c):
+    s = _fs42_score(p, c)
+    au, tt = _fs42_item(p, c, "auth"), _fs42_item(p, c, "ttm")
+    with np.errstate(invalid="ignore"):
+        return ops.gate(s, au > tt / 2.0)
+
+
+@_fs42("__fix", "ln(anchor / close of the session before the filing became available) x "
+       "intensity: the gap the filing revealed, fixed while the quarter is shown (no later "
+       "price moves)")  # fmt: skip
+def fs42_fix(p, c):
+    anc = _fs42_anc(p, c)
+    age = _fs42_age(p, c)
+    lca, cs = _fs42_lca(p, c), _fs42_cs(p, c)
+    T, N = anc.shape
+    ok = np.isfinite(anc) & np.isfinite(age)
+    ti, ii = np.nonzero(ok)
+    j = ti - age[ti, ii].astype(np.int64) - 1
+    out = np.full((T, N), np.nan, dtype=np.float32)
+    keep = j >= 0
+    ti, ii, j = ti[keep], ii[keep], j[keep]
+    # the close of session j restated to the share basis of t-1 (splits between j and t-1)
+    out[ti, ii] = anc[ti, ii] - (lca[j, ii] - cs[ti - 1, ii])
+    return ops.gate((out * _fs42_w(p, c)).astype(np.float32), np.isfinite(out))
+
+
+@_fs42("__sig", "ln(anchor / close of t-1) / (63-session volatility of t-1 x sqrt(63)) x "
+       "intensity: the gap in units of the stock's quarterly volatility")  # fmt: skip
+def fs42_sig(p, c):
+    g = _fs42_gap(p, c)
+    v = ops.delay(c.vol63, 1) * np.float32(np.sqrt(63.0))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = np.where(v > 0, g / v, np.nan) * _fs42_w(p, c)
+    return ops.gate(s.astype(np.float32), np.isfinite(s))
+
+
+@_fs42("__ev63", "The main score only in the 63 sessions after the quarter became available "
+       "(the disclosure drift); other names at 0")  # fmt: skip
+def fs42_ev63(p, c):
+    s = _fs42_score(p, c)
+    return ops.gate(s, _fs42_age(p, c) < 63)
+
+
+@_fs42("__z", "The main score with a winsorised z transform", transform="z")
+def fs42_z(p, c):
+    return _fs42_score(p, c)
+
+
+@_fs42("__vs", "The main score sized by inverse volatility", scale="vol")
+def fs42_vs(p, c):
+    return _fs42_score(p, c)
+
+
+@_fs42("__leg", "Leg: 1 where the close of t-1 is more than 5% below the anchor, 0 for other "
+       "names with a valid anchor, no position elsewhere", gated=False)  # fmt: skip
+def fs42_leg(p, c):
+    g = _fs42_gap(p, c)
+    with np.errstate(invalid="ignore"):
+        return np.where(np.isfinite(g), (g > 0.05).astype(np.float32), np.nan).astype(np.float32)
+
+
+@_fs42("__ctrl_avg", "Control: the anchor replaced by the mean log close of the same valid "
+       "quarters (same dollar weights): price against its recent average, no buyback price")  # fmt: skip
+def fs42_ctrl_avg(p, c):
+    s = _fs42_score(p, c, kind="avg")
+    return ops.gate(s, np.isfinite(_fs42_anc(p, c)))
+
+
+@_fs42("__prem", "Diagnostic: ln(anchor) - mean log close of the same quarters (the firm "
+       "bought above its quarter's average price), among anchor names")  # fmt: skip
+def fs42_prem(p, c):
+    d = _fs42_anc(p, c) - _fs42_anc(p, c, kind="avg")
+    return ops.gate(d.astype(np.float32), np.isfinite(d))
+
+
+@_fs42("__ctrl_r63", "Control: minus the 63-session return through t-1 among anchor names")
+def fs42_ctrl_r63(p, c):
+    return ops.gate(-_fs42_r63(p, c), np.isfinite(_fs42_anc(p, c)))
+
+
+@_fs42("__ctrl_int", "Control: buyback_ttm / mcap of t-1 (clipped to [0, 0.2]) among anchor "
+       "names: buyback yield on the same names")  # fmt: skip
+def fs42_ctrl_int(p, c):
+    return ops.gate(np.clip(_fs42_int(p, c), 0.0, 0.2), np.isfinite(_fs42_anc(p, c)))
+
+
+# FS42 second round, after the first results and an event study (scratch): forward returns are
+# hump-shaped in the gap, not monotone. Names trading at or a little below the anchor (gap 0 to
+# +5%) do best over 21-63 sessions; names far below it (gap above about +15%, the firm paid
+# much more than today's price) do worst: a falling knife, not a bargain. The rank of the gap
+# is mostly price against its recent average (__ctrl_avg 0.40) and 63-session reversal.
+# Readings tested: the anchor as a support level (proximity), its band, and the deep-discount
+# leg; with controls for "price near its recent average" and for volatility.
+
+
+def _fs42_near(g: np.ndarray) -> np.ndarray:
+    return ops.gate((-np.abs(g)).astype(np.float32), np.isfinite(g))
+
+
+@_fs42("__near", "-|ln(anchor / close of t-1)|: proximity to the price the firm paid (the "
+       "anchor as a support level), among anchor names")  # fmt: skip
+def fs42_near(p, c):
+    return _fs42_near(_fs42_gap(p, c))
+
+
+@_fs42("__near_sig", "-|gap| / (63-session volatility of t-1 x sqrt(63)): proximity in units "
+       "of the stock's quarterly volatility (not a low-volatility proxy)")  # fmt: skip
+def fs42_near_sig(p, c):
+    g = _fs42_gap(p, c)
+    v = ops.delay(c.vol63, 1) * np.float32(np.sqrt(63.0))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return _fs42_near(np.where(v > 0, g / v, np.nan))
+
+
+@_fs42("__near_avg", "Control: -|ln(mean close of the same quarters / close of t-1)|: "
+       "proximity to the recent average price, no buyback price")  # fmt: skip
+def fs42_near_avg(p, c):
+    g = _fs42_gap(p, c, kind="avg")
+    return _fs42_near(np.where(np.isfinite(_fs42_anc(p, c)), g, np.nan))
+
+
+def _fs42_band(p, c: Ctx, lo: float, hi: float, sign: float = 1.0) -> np.ndarray:
+    """``sign`` where lo < gap <= hi, 0 for other names with a valid anchor, NaN elsewhere."""
+    g = _fs42_gap(p, c)
+    with np.errstate(invalid="ignore"):
+        s = np.where((g > lo) & (g <= hi), sign, 0.0)
+    return np.where(np.isfinite(g), s, np.nan).astype(np.float32)
+
+
+@_fs42("__band", "Leg: 1 where the close of t-1 is between 5% above and 15% below the anchor, "
+       "0 for other anchor names", gated=False)  # fmt: skip
+def fs42_band(p, c):
+    return _fs42_band(p, c, -0.05, 0.15)
+
+
+@_fs42("__band10", "Leg: 1 where the close of t-1 is within 10% of the anchor either way, 0 "
+       "for other anchor names", gated=False)  # fmt: skip
+def fs42_band10(p, c):
+    return _fs42_band(p, c, -0.10, 0.10)
+
+
+@_fs42("__knife", "Short leg: -1 where the close of t-1 is more than 20% below the anchor (the "
+       "firm paid far more than today's price), 0 for other anchor names", gated=False)  # fmt: skip
+def fs42_knife(p, c):
+    return _fs42_band(p, c, 0.20, np.inf, sign=-1.0)
+
+
+@_fs42("__int_near", "Blend: mean of the cross-sectional ranks of buyback_ttm / mcap and of "
+       "-|gap|, among anchor names")  # fmt: skip
+def fs42_int_near(p, c):
+    g = _fs42_gap(p, c)
+    m = np.isfinite(g)
+    it = np.clip(_fs42_int(p, c), 0.0, 0.2)
+    a = ops.cs_rank(it, m & np.isfinite(it))
+    b = ops.cs_rank(-np.abs(g), m)
+    return ops.gate(((a + b) / 2.0).astype(np.float32), m & np.isfinite(a) & np.isfinite(b))
+
+
+# FS42 third round: proximity to the anchor beats proximity to the same quarters' average close
+# (__near 0.32 vs __near_avg 0.13; __band10 0.65), and the catalogue's gap is reversal (P&L
+# correlation 0.96 with __ctrl_avg, 0.82 with __ctrl_r63). Is the band a plateau, does the
+# side matter (just below vs just above), does it need a large buyer, and is it the buyback
+# price or the recent average price?
+
+
+@_fs42("__band5", "Leg: 1 where the close of t-1 is within 5% of the anchor, 0 for other "
+       "anchor names", gated=False)  # fmt: skip
+def fs42_band5(p, c):
+    return _fs42_band(p, c, -0.05, 0.05)
+
+
+@_fs42("__band15", "Leg: 1 where the close of t-1 is within 15% of the anchor, 0 for other "
+       "anchor names", gated=False)  # fmt: skip
+def fs42_band15(p, c):
+    return _fs42_band(p, c, -0.15, 0.15)
+
+
+@_fs42("__below10", "Leg: 1 where the close of t-1 is 0-10% below the anchor (the firm paid a "
+       "little more than today's price), 0 for other anchor names", gated=False)  # fmt: skip
+def fs42_below10(p, c):
+    return _fs42_band(p, c, 0.0, 0.10)
+
+
+@_fs42("__above10", "Leg: 1 where the close of t-1 is 0-10% above the anchor, 0 for other "
+       "anchor names", gated=False)  # fmt: skip
+def fs42_above10(p, c):
+    return _fs42_band(p, c, -0.10, 0.0)
+
+
+@_fs42("__band10_avg", "Control: __band10 with the anchor replaced by the mean log close of the "
+       "same quarters (same names)", gated=False)  # fmt: skip
+def fs42_band10_avg(p, c):
+    g = _fs42_gap(p, c, kind="avg")
+    with np.errstate(invalid="ignore"):
+        s = np.where((g > -0.10) & (g <= 0.10), 1.0, 0.0)
+    return np.where(np.isfinite(_fs42_anc(p, c)) & np.isfinite(g), s, np.nan).astype(np.float32)
+
+
+@_fs42("__band10_big", "__band10 among firms buying at least 1% of market cap a year "
+       "(buyback_ttm / mcap >= 1%); other names out", gated=False)  # fmt: skip
+def fs42_band10_big(p, c):
+    s = _fs42_band(p, c, -0.10, 0.10)
+    with np.errstate(invalid="ignore"):
+        return np.where(_fs42_int(p, c) >= 0.01, s, np.nan).astype(np.float32)
