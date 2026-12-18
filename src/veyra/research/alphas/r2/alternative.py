@@ -603,3 +603,485 @@ def al1_ap_avol_d10_live1(p, c):
        "on every session with a live event"), horizon="weeks")  # fmt: skip
 def al1_ap_avol15_live1(p, c):
     return _score(p, c, form="cont", where=_AP & (pl.col("avol") >= np.log(1.5)), min_live=1)
+
+
+# =========================================================================== AL23
+# AL23 ``rec_event_surge``: recall events against the company's own rate. Repeated recalls
+# reveal a failing quality system; investors treat each recall as isolated, so the pattern is
+# priced late (catalogue section C). Report: docs/alpha_research/reports/alternative/AL23.md.
+#
+# Data: ``fda/recalls.parquet`` (enforcement reports from 2012-06; mapped rows only, known by
+# 2023-12-31). A recall event is one ``event_id`` of one company; its class is the most
+# serious ``classification`` among its rows known so far (a row known later with a more
+# serious class adds the difference of the weights on its own row: nothing is changed
+# retroactively). ``known`` is the session after the weekly report and counts from that row
+# (catalogue D0/D4: no reaction is used, so the event starts at k). Events are summed per
+# company (columns sharing a CIK) and the score goes to the company's universe line.
+#
+# Construction (catalogue): ``c`` = weighted count (3 Class I, 1 Class II, 0.25 Class III) of
+# events known in the trailing ``a`` sessions (rows t-a+1 .. t; 126 = 6 months); ``lam`` =
+# the count in the ``b`` = 504 sessions (24 months) before, times a / b_eff, where b_eff is
+# the number of those sessions with the recall table running (from 2012-06-21) and the
+# company's line on the panel. With b_eff under 252 sessions (12 months) ``lam`` is the
+# median own rate of the eligible companies with a recall in their (valid) base window, and
+# before any company has 12 months of base (to 2013-12) the median ``c`` of the eligible
+# companies with a recall. ``x`` = -SURGE(c, lam) = -(c - lam) / sqrt(lam + 1), 0 when c = 0.
+# ``SLOW(x, E_fda, M)``: recomputed on the first session of each month, ranked within E_fda
+# (pct rank - 0.5) and carried to the next recomputation. Sessions with fewer than 30
+# eligible names or fewer than 3 with a recall in the window have no score (NaN, not 0; see
+# AL1). Before the recent window is fully inside the table (2012-06 + a) there is no score.
+#
+# E_fda (catalogue D3, 5 years capped at 1,008 sessions by decision 12): E_drug of AL1, or a
+# mapped 510(k) / PMA decision, or a mapped recall known in the trailing 1,008 sessions.
+# Look-back: at most a + b = 756 sessions of recalls (a = 252), 1,008 of E_fda.
+
+REC_START = date(2012, 6, 21)  # first ``known`` of the recall table
+_CLS = {"Class I": 1, "Class II": 2, "Class III": 3}
+_WCAT = (3.0, 1.0, 0.25)  # catalogue weights of Class I, II, III
+
+
+@lru_cache(maxsize=1)
+def _recall_rows() -> pl.DataFrame:
+    """Mapped recall product rows known by 2023-12-31: ``security_id``, ``known``, ``event_id``,
+    ``kind`` (drug, device, food), ``map_method`` and ``cls`` (1 Class I, the most serious, ..
+    3; rows without a class count as 3)."""
+    r = pl.read_parquet(
+        ALT / "fda" / "recalls.parquet",
+        columns=["security_id", "known", "event_id", "kind", "classification", "map_method"],
+    ).filter(pl.col("known") <= LAST_KNOWN, pl.col("security_id").is_not_null())
+    cls = pl.col("classification").replace_strict(_CLS, default=3, return_dtype=pl.Int8)
+    return r.with_columns(cls.alias("cls")).drop("classification")
+
+
+@lru_cache(maxsize=1)
+def _device_rows() -> pl.DataFrame:
+    """(security_id, known) of mapped 510(k) and PMA decisions known by 2023-12-31 (E_dev)."""
+    out = []
+    for f in ("device_510k", "device_pma"):
+        d = pl.read_parquet(ALT / "fda" / f"{f}.parquet", columns=["security_id", "known"])
+        out.append(d.filter(pl.col("known") <= LAST_KNOWN, pl.col("security_id").is_not_null()))
+    return pl.concat(out).unique()
+
+
+def _multi(p) -> list[np.ndarray]:
+    """Column groups of panel ``p`` that are one company (two or more lines sharing a CIK)."""
+    by: dict[str, list[int]] = {}
+    for j, k in enumerate(p.cik):
+        if k:
+            by.setdefault(k, []).append(j)
+    return [np.array(v) for v in by.values() if len(v) > 1]
+
+
+def _co_sum(p, x: np.ndarray) -> np.ndarray:
+    """``x`` (T, N) with each column replaced by the sum over its company's columns."""
+    for g in _multi(p):
+        x[:, g] = x[:, g].sum(axis=1, keepdims=True)
+    return x
+
+
+def _daily(p, df: pl.DataFrame, w: np.ndarray) -> np.ndarray:
+    """(T, N) float64: the sum of ``w`` over the rows of ``df`` on the session of their
+    ``known`` (first session on or after it), per company."""
+    col, k = _rows_cols(p, df["security_id"].to_list(), df["known"].to_numpy())
+    ok = (col >= 0) & (k < p.T)
+    out = np.zeros((p.T, p.N), dtype=np.float64)
+    np.add.at(out, (k[ok], col[ok]), np.asarray(w, dtype=np.float64)[ok])
+    return _co_sum(p, out)
+
+
+def _present(p, df: pl.DataFrame) -> np.ndarray:
+    """(T, N) bool: the company has a row of ``df`` known in rows t-1007 .. t."""
+    d = _daily(p, df, np.ones(df.height)) > 0
+    rows = np.arange(p.T, dtype=np.int32)[:, None]
+    last = np.maximum.accumulate(np.where(d, rows, np.int32(-1)), axis=0)
+    return (last >= 0) & (rows - last < CAP)
+
+
+def _efda(p, c: Ctx, which: str = "fda") -> np.ndarray:
+    """Eligible set: ``fda`` E_fda (E_drug of AL1, a device decision or a recall in the
+    trailing 1,008 sessions), ``rec`` recalls only, ``all`` the universe; universe lines only."""
+    if which == "all":
+        return c.univ
+
+    def f():
+        e = _present(p, _recall_rows().select("security_id", "known"))
+        if which == "fda":
+            ed = _elig(p, c).astype(np.float64)
+            e = e | (_co_sum(p, ed) > 0) | _present(p, _device_rows())
+        return e
+
+    return c.get(f"al23_e_{which}", f) & c.univ
+
+
+def _recall_daily(p, unit: str = "ev", w: tuple = _WCAT, kinds: tuple | None = None,
+                  strict: bool = False) -> np.ndarray:  # fmt: skip
+    """(T, N) recall weight known on each session per company. ``unit``: ``ev`` events, their
+    class weight ``w`` (a later, more serious row of the event adds the difference on its own
+    row); ``n`` events, 1 each (on the first row known); ``rows`` product rows, each its class
+    weight. ``kinds`` keeps only those kinds (device, drug, food); ``strict`` only rows mapped
+    by an exact name match (catalogue D7)."""
+    r = _recall_rows()
+    if strict:
+        r = r.filter(pl.col("map_method") == "exact")
+    if kinds is not None:
+        r = r.filter(pl.col("kind").is_in(list(kinds)))
+    wt = np.asarray(w, dtype=np.float64)
+    if unit == "rows":
+        return _daily(p, r, wt[r["cls"].to_numpy() - 1])
+    e = (
+        r.group_by("security_id", "event_id", "known")
+        .agg(pl.col("cls").min())
+        .sort("security_id", "event_id", "known")
+        .with_columns(pl.col("cls").cum_min().over("security_id", "event_id").alias("cm"))
+    )
+    first = e.select(pl.struct("security_id", "event_id").is_first_distinct()).to_series()
+    if unit == "n":
+        return _daily(p, e.filter(first), np.ones(int(first.sum())))
+    now = wt[e["cm"].to_numpy() - 1]
+    prev = np.where(first.to_numpy(), 0.0, np.roll(now, 1))
+    return _daily(p, e, now - prev)
+
+
+def _months(p, freq: str) -> np.ndarray:
+    """Recomputation rows: first session of each month (``M``) or week (``W``), or all (``D``)."""
+    d = p.dates.astype("datetime64[D]")
+    if freq == "D":
+        return np.arange(p.T)
+    key = d.astype("datetime64[M]") if freq == "M" else (d - ((d.astype(np.int64) - 4) % 7))
+    return np.nonzero(np.r_[True, key[1:] != key[:-1]])[0]
+
+
+def _surge(p, c: Ctx, a: int = 126, b: int = 504, unit: str = "ev", w: tuple = _WCAT,
+           kinds: tuple | None = None, form: str = "surge", elig: str = "fda",
+           freq: str = "M", minb: int = 252, thr: float | None = None, own_only: bool = False,
+           raw: bool = False, strict: bool = False) -> np.ndarray:  # fmt: skip
+    """AL23 score (see the block comment). ``form``: ``surge`` -SURGE, 0 when c = 0 (the
+    catalogue); ``surge0`` -SURGE also when c = 0 (a quiet window against a high own rate
+    scores positive); ``neg`` min(-SURGE, 0) (surges only); ``level`` -c (no own rate).
+    ``thr``: x = -1 where SURGE >= thr (and c > 0), else 0. ``own_only``: names without 12
+    months of own base score 0 (no fallback rate). ``raw``: x itself instead of its rank
+    within E (for the z transform). A recomputation with fewer than 3 names with x != 0 has
+    no score."""
+    d = _recall_daily(p, unit, w, kinds, strict)
+    C = np.zeros((p.T + 1, p.N), dtype=np.float64)
+    np.cumsum(d, axis=0, out=C[1:])
+    del d
+    dates = p.dates.astype("datetime64[D]")
+    r0 = int(np.searchsorted(dates, np.datetime64(REC_START, "D"), "left"))
+    on = np.isfinite(np.asarray(p.logp)) & (np.arange(p.T)[:, None] >= r0)
+    F = np.zeros((p.T + 1, p.N), dtype=np.int32)
+    np.cumsum(on, axis=0, out=F[1:])
+    E = _efda(p, c, elig)
+    rows = _months(p, freq)
+    rows = rows[rows + 1 - a >= r0]
+    val = np.full((len(rows), p.N), np.nan, dtype=np.float32)
+    for i, t in enumerate(rows):
+        e = E[t]
+        if e.sum() < MIN_E:
+            continue
+        t1, t0 = t + 1 - a, max(t + 1 - a - b, 0)
+        cnt = C[t + 1, e] - C[t1, e]
+        if (cnt > 0).sum() < MIN_LIVE:
+            continue
+        base, beff = C[t1, e] - C[t0, e], (F[t1, e] - F[t0, e]).astype(np.float64)
+        valid = beff >= minb
+        with np.errstate(invalid="ignore", divide="ignore"):
+            own = base * a / beff
+        pool = own[valid & (base > 0)]
+        fb = np.median(pool) if len(pool) else np.median(cnt[cnt > 0])
+        lam = np.where(valid, own, fb)
+        sg = (cnt - lam) / np.sqrt(lam + 1.0)
+        x = {"surge": np.where(cnt > 0, -sg, 0.0), "surge0": -sg,
+             "neg": np.where(cnt > 0, np.minimum(-sg, 0.0), 0.0), "level": -cnt}[form]  # fmt: skip
+        if thr is not None:
+            x = np.where((cnt > 0) & (sg >= thr), -1.0, 0.0)
+        if own_only:
+            x = np.where(valid, x, 0.0)
+        if (x != 0).sum() < MIN_LIVE:
+            continue
+        out = np.full(p.N, np.nan)
+        out[e] = x
+        val[i] = out if raw else ops.cs_rank(out[None, :])[0]
+    if not len(rows):
+        return np.full((p.T, p.N), np.nan, dtype=np.float32)
+    pos = np.searchsorted(rows, np.arange(p.T), "right") - 1
+    s = np.where(pos[:, None] >= 0, val[np.clip(pos, 0, None)], np.nan)
+    return np.where(c.univ, s, np.nan).astype(np.float32)
+
+
+_N23 = "r2_al23_rec_event_surge"
+_D23 = (
+    "AL23: FDA recall events per company against its own rate, x = -SURGE(c, lam) = -(c - lam)"
+    " / sqrt(lam + 1), 0 when c = 0; lam from the 24 months before the window (median own rate"
+    " where under 12 months of base); ranked within E_fda (approval, trial, device decision or "
+    "recall in the trailing 1,008 sessions), recomputed monthly"
+)
+_W6 = "c = class-weighted events (3 I, 1 II, 0.25 III) known in the trailing 6 months"
+
+
+@alpha(_N23, FAMILY, "AL23", _D23 + "; " + _W6 + " (catalogue main)", horizon="3-12m")
+def al23_main(p, c):
+    return _surge(p, c)
+
+
+@alpha(f"{_N23}__m3", FAMILY, "AL23", _D23 + "; c over the trailing 3 months (63 sessions)",
+       horizon="3-12m")  # fmt: skip
+def al23_m3(p, c):
+    return _surge(p, c, a=63)
+
+
+@alpha(f"{_N23}__m12", FAMILY, "AL23", _D23 + "; c over the trailing 12 months (252 sessions)",
+       horizon="3-12m")  # fmt: skip
+def al23_m12(p, c):
+    return _surge(p, c, a=252)
+
+
+@alpha(f"{_N23}__unw", FAMILY, "AL23", _D23 + "; unweighted events in the trailing 6 months",
+       horizon="3-12m")  # fmt: skip
+def al23_unw(p, c):
+    return _surge(p, c, unit="n")
+
+
+@alpha(f"{_N23}__rows", FAMILY, "AL23", _D23 + "; class-weighted product rows instead of "
+       "events in the trailing 6 months (catalogue size?)", horizon="3-12m")  # fmt: skip
+def al23_rows(p, c):
+    return _surge(p, c, unit="rows")
+
+
+@alpha(f"{_N23}__dev", FAMILY, "AL23", _D23 + "; device recall events only, class-weighted, "
+       "trailing 6 months", horizon="3-12m")  # fmt: skip
+def al23_dev(p, c):
+    return _surge(p, c, kinds=("device",))
+
+
+@alpha(f"{_N23}__c0", FAMILY, "AL23", _D23 + "; " + _W6 + "; -SURGE also where c = 0 (a "
+       "quiet half-year against a high own rate scores positive)", horizon="3-12m")  # fmt: skip
+def al23_c0(p, c):
+    return _surge(p, c, form="surge0")
+
+
+@alpha(f"{_N23}__level", FAMILY, "AL23", _D23 + "; control: x = -c (the class-weighted count "
+       "of the trailing 6 months, no own rate)", horizon="3-12m")  # fmt: skip
+def al23_level(p, c):
+    return _surge(p, c, form="level")
+
+
+@alpha(f"{_N23}__neg", FAMILY, "AL23", _D23 + "; " + _W6 + "; surges only, x = min(-SURGE, "
+       "0)", horizon="3-12m")  # fmt: skip
+def al23_neg(p, c):
+    return _surge(p, c, form="neg")
+
+
+@alpha(f"{_N23}__rec", FAMILY, "AL23", _D23 + "; " + _W6 + "; eligible set: companies with a "
+       "mapped recall in the trailing 1,008 sessions only", horizon="3-12m")  # fmt: skip
+def al23_rec(p, c):
+    return _surge(p, c, elig="rec")
+
+
+@alpha(f"{_N23}__univ", FAMILY, "AL23", _D23 + "; " + _W6 + "; the whole universe as the "
+       "eligible set (0 for names without a recall)", horizon="3-12m")  # fmt: skip
+def al23_univ(p, c):
+    return _surge(p, c, elig="all")
+
+
+@alpha(f"{_N23}__wk", FAMILY, "AL23", _D23 + "; " + _W6 + "; recomputed weekly",
+       horizon="3-12m")  # fmt: skip
+def al23_wk(p, c):
+    return _surge(p, c, freq="W")
+
+
+@alpha(f"{_N23}__cls1", FAMILY, "AL23", _D23 + "; Class I events only (1 each), trailing 6 "
+       "months", horizon="3-12m")  # fmt: skip
+def al23_cls1(p, c):
+    return _surge(p, c, w=(1.0, 0.0, 0.0))
+
+
+# second batch (after the first 13): the edge sits in the surge tail. Monthly cross-sections
+# of E_fda (2012-2021): names with SURGE >= 2 (about 8 a month) trail by 77 bp over the next
+# 21 sessions, 92 bp over 22-63 and 148 bp over 64-126, in 7 of 9 years; SURGE 0-2 is mixed
+# (positive in 2012-14), and names below their own rate do not outperform (big ones lag). The
+# next ones keep the surges only, test the threshold, the window, the base, the control
+# group, the recomputation and the weighting.
+_S2 = "surges only, x = min(-SURGE, 0)"
+
+
+@alpha(f"{_N23}__flag2", FAMILY, "AL23", _D23 + "; " + _W6 + "; x = -1 where SURGE >= 2, "
+       "else 0", horizon="3-12m")  # fmt: skip
+def al23_flag2(p, c):
+    return _surge(p, c, thr=2.0)
+
+
+@alpha(f"{_N23}__flag1", FAMILY, "AL23", _D23 + "; " + _W6 + "; x = -1 where SURGE >= 1, "
+       "else 0", horizon="3-12m")  # fmt: skip
+def al23_flag1(p, c):
+    return _surge(p, c, thr=1.0)
+
+
+@alpha(f"{_N23}__neg_unw", FAMILY, "AL23", _D23 + "; unweighted events in the trailing 6 "
+       "months; " + _S2, horizon="3-12m")  # fmt: skip
+def al23_neg_unw(p, c):
+    return _surge(p, c, unit="n", form="neg")
+
+
+@alpha(f"{_N23}__neg_m3", FAMILY, "AL23", _D23 + "; c over the trailing 3 months; " + _S2,
+       horizon="3-12m")  # fmt: skip
+def al23_neg_m3(p, c):
+    return _surge(p, c, a=63, form="neg")
+
+
+@alpha(f"{_N23}__neg_m9", FAMILY, "AL23", _D23 + "; c over the trailing 9 months (189 "
+       "sessions); " + _S2, horizon="3-12m")  # fmt: skip
+def al23_neg_m9(p, c):
+    return _surge(p, c, a=189, form="neg")
+
+
+@alpha(f"{_N23}__neg_rec", FAMILY, "AL23", _D23 + "; " + _W6 + "; " + _S2 + "; eligible set: "
+       "companies with a mapped recall in the trailing 1,008 sessions only",
+       horizon="3-12m")  # fmt: skip
+def al23_neg_rec(p, c):
+    return _surge(p, c, form="neg", elig="rec")
+
+
+@alpha(f"{_N23}__neg_d", FAMILY, "AL23", _D23 + "; " + _W6 + "; " + _S2 + "; recomputed "
+       "every session", horizon="3-12m")  # fmt: skip
+def al23_neg_d(p, c):
+    return _surge(p, c, form="neg", freq="D")
+
+
+@alpha(f"{_N23}__neg_z", FAMILY, "AL23", _D23 + "; " + _W6 + "; " + _S2 + "; the value "
+       "itself z-scored (the size of the surge sets the weight)", horizon="3-12m",
+       transform="z")  # fmt: skip
+def al23_neg_z(p, c):
+    return _surge(p, c, form="neg", raw=True)
+
+
+@alpha(f"{_N23}__neg_b12", FAMILY, "AL23", _D23 + "; " + _W6 + "; " + _S2 + "; own rate from "
+       "the 12 months (252 sessions) before the window instead of 24", horizon="3-12m")  # fmt: skip
+def al23_neg_b12(p, c):
+    return _surge(p, c, b=252, form="neg", minb=189)
+
+
+@alpha(f"{_N23}__neg_own", FAMILY, "AL23", _D23 + "; " + _W6 + "; " + _S2 + "; own rate only: "
+       "names without 12 months of base score 0 (no median fallback)", horizon="3-12m")  # fmt: skip
+def al23_neg_own(p, c):
+    return _surge(p, c, form="neg", own_only=True)
+
+
+# third batch: a flag on SURGE >= 1 (x = -1, else 0) is the best so far (styled 1.03 at h0,
+# positive in 8 of 9 years, top 10 names 36% of P&L); the continuous forms trail it. Its
+# plateau over the threshold, the window, the weighting, the control group, the kind of
+# recall (generic-drug makers vs device makers), the mapping and the recomputation.
+_F1 = "x = -1 where SURGE >= 1, else 0"
+
+
+def _flag(desc: str) -> str:
+    return _D23 + "; " + desc
+
+
+@alpha(f"{_N23}__flag0", FAMILY, "AL23", _flag(_W6 + "; x = -1 where SURGE >= 0 (c above the "
+       "own rate), else 0"), horizon="3-12m")  # fmt: skip
+def al23_flag0(p, c):
+    return _surge(p, c, thr=0.0)
+
+
+@alpha(f"{_N23}__flag05", FAMILY, "AL23", _flag(_W6 + "; x = -1 where SURGE >= 0.5, else 0"),
+       horizon="3-12m")  # fmt: skip
+def al23_flag05(p, c):
+    return _surge(p, c, thr=0.5)
+
+
+@alpha(f"{_N23}__flag15", FAMILY, "AL23", _flag(_W6 + "; x = -1 where SURGE >= 1.5, else 0"),
+       horizon="3-12m")  # fmt: skip
+def al23_flag15(p, c):
+    return _surge(p, c, thr=1.5)
+
+
+@alpha(f"{_N23}__flag1_unw", FAMILY, "AL23", _flag("unweighted events in the trailing 6 "
+       "months; " + _F1), horizon="3-12m")  # fmt: skip
+def al23_flag1_unw(p, c):
+    return _surge(p, c, unit="n", thr=1.0)
+
+
+@alpha(f"{_N23}__flag1_m3", FAMILY, "AL23", _flag("c over the trailing 3 months; " + _F1),
+       horizon="3-12m")  # fmt: skip
+def al23_flag1_m3(p, c):
+    return _surge(p, c, a=63, thr=1.0)
+
+
+@alpha(f"{_N23}__flag1_m9", FAMILY, "AL23", _flag("c over the trailing 9 months; " + _F1),
+       horizon="3-12m")  # fmt: skip
+def al23_flag1_m9(p, c):
+    return _surge(p, c, a=189, thr=1.0)
+
+
+@alpha(f"{_N23}__flag1_rec", FAMILY, "AL23", _flag(_W6 + "; " + _F1 + "; eligible set: "
+       "companies with a mapped recall in the trailing 1,008 sessions only"),
+       horizon="3-12m")  # fmt: skip
+def al23_flag1_rec(p, c):
+    return _surge(p, c, thr=1.0, elig="rec")
+
+
+@alpha(f"{_N23}__flag1_univ", FAMILY, "AL23", _flag(_W6 + "; " + _F1 + "; the whole universe "
+       "as the eligible set"), horizon="3-12m")  # fmt: skip
+def al23_flag1_univ(p, c):
+    return _surge(p, c, thr=1.0, elig="all")
+
+
+@alpha(f"{_N23}__flag1_drug", FAMILY, "AL23", _flag("drug recall events only, class-weighted, "
+       "trailing 6 months; " + _F1), horizon="3-12m")  # fmt: skip
+def al23_flag1_drug(p, c):
+    return _surge(p, c, kinds=("drug",), thr=1.0)
+
+
+@alpha(f"{_N23}__flag1_dev", FAMILY, "AL23", _flag("device recall events only, "
+       "class-weighted, trailing 6 months; " + _F1), horizon="3-12m")  # fmt: skip
+def al23_flag1_dev(p, c):
+    return _surge(p, c, kinds=("device",), thr=1.0)
+
+
+@alpha(f"{_N23}__flag1_strict", FAMILY, "AL23", _flag(_W6 + "; " + _F1 + "; recall rows "
+       "mapped by exact name match only (catalogue D7)"), horizon="3-12m")  # fmt: skip
+def al23_flag1_strict(p, c):
+    return _surge(p, c, thr=1.0, strict=True)
+
+
+@alpha(f"{_N23}__flag1_own", FAMILY, "AL23", _flag(_W6 + "; " + _F1 + "; own rate only: "
+       "names without 12 months of base score 0"), horizon="3-12m")  # fmt: skip
+def al23_flag1_own(p, c):
+    return _surge(p, c, thr=1.0, own_only=True)
+
+
+@alpha(f"{_N23}__flag1_d", FAMILY, "AL23", _flag(_W6 + "; " + _F1 + "; recomputed every "
+       "session"), horizon="3-12m")  # fmt: skip
+def al23_flag1_d(p, c):
+    return _surge(p, c, thr=1.0, freq="D")
+
+
+# fourth batch: the flag holds over the threshold (SURGE >= 1, 1.5, 2: 1.03, 1.01, 0.89), the
+# weighting, the control group, the base and the recomputation, and comes from device recalls
+# (1.02; drug 0.53); but the window peaks at 6 months (3 months 0.73 at h40 and 0.12 at h0,
+# 9 months 0.40). The windows in between show whether 6 months is a plateau or a spike.
+
+
+@alpha(f"{_N23}__flag1_m4", FAMILY, "AL23", _flag("c over the trailing 4 months (84 "
+       "sessions); " + _F1), horizon="3-12m")  # fmt: skip
+def al23_flag1_m4(p, c):
+    return _surge(p, c, a=84, thr=1.0)
+
+
+@alpha(f"{_N23}__flag1_m5", FAMILY, "AL23", _flag("c over the trailing 5 months (105 "
+       "sessions); " + _F1), horizon="3-12m")  # fmt: skip
+def al23_flag1_m5(p, c):
+    return _surge(p, c, a=105, thr=1.0)
+
+
+@alpha(f"{_N23}__flag1_m7", FAMILY, "AL23", _flag("c over the trailing 7 months (147 "
+       "sessions); " + _F1), horizon="3-12m")  # fmt: skip
+def al23_flag1_m7(p, c):
+    return _surge(p, c, a=147, thr=1.0)
+
+
+@alpha(f"{_N23}__flag1_m8", FAMILY, "AL23", _flag("c over the trailing 8 months (168 "
+       "sessions); " + _F1), horizon="3-12m")  # fmt: skip
+def al23_flag1_m8(p, c):
+    return _surge(p, c, a=168, thr=1.0)
