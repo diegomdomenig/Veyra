@@ -2971,3 +2971,726 @@ def fs88_newneg_h252_xsw(p, c):
        "(10-Ks after two absent 10-Ks)")  # fmt: skip
 def fs88_newneg_wc_h252(p, c):
     return _fs88_mix(p, c, [(-1.0, {"kind": "new", "kk": 2, "items": _FS88_WC})], h=252)
+
+
+# --------------------------------------------------------------------------- FS90 fourteen_week_quarter
+# FS90 ``fourteen_week_quarter``: firms on a 52/53-week calendar have a 14-week quarter every
+# five or six years; its revenue is about 7% higher for no business reason, and the same
+# quarter a year later compares against it. Anticipation leg (+1): a fiscal Q4 predicted to
+# be 14 weeks long, from 10 sessions before its expected release through the release.
+# Anniversary leg (-1): the quarter four quarters after a long one, same window. Report:
+# docs/alpha_research/reports/fu_structure/FS90.md.
+#
+# Periods: every (start, end) of revenue or net income in an original 10-K/10-Q
+# (``facts.parquet``), first known at its first filing + 1 day. A long quarter is a direct
+# quarterly period of 96-100 days (end - start; 13 weeks are 90), or a fiscal Q4 derived as
+# the annual period's end minus its nine-month year-to-date end, known when both are; the
+# catalogue's "other quarters 89-93" reads the firm's other quarterly periods first known in
+# the 800 days before. Fiscal-year ends are the annual periods' ends and starts - 1 day,
+# each first known. Anticipation: from the firm's fiscal-year ends first known in the 800
+# days up to F0's (three under the look-back cap, the catalogue's four would read past it),
+# same weekday and 364/371 days apart, the rule "last weekday of the month" (A) or "weekday
+# nearest the month end" (B); the next year is 371 days if the rule says so (where both rules
+# fit and disagree, the event is "ambiguous" and kept only in the stated variants). The
+# extra week goes to fiscal Q4 (a long quarter last seen five or six years back is past the
+# cap); a long Q1-Q3 known inside the predicted year cancels the event from its filing.
+# Releases: 8-K item 2.02 (fundamentals' ``earnings_ann``, acceptance rule), Benzinga
+# ``known_best`` and the first filing of a period (for a period ending at most 10 days
+# before the target end). Expected release E: the long quarter's release + 364 days, or
+# F0's Q4 release + 371 days. Window: rows from k sessions before E (not before the event is
+# known) to the session before the target's release is known (the last row whose next
+# return holds the reaction), at most E + 15 sessions; then h sessions from the release.
+# Look-back (decision 12): no row more than 1,400 calendar days after the oldest input's
+# known date.
+
+_FS90_FORMS = ("10-K", "10-Q", "10-KT", "10-QT")
+_FS90_LONG = (96, 100)  # end - start (days) of a 14-week quarter (13 weeks: 90)
+_FS90_NORM = (89, 93)  # the firm's other quarters (catalogue)
+_FS90_HIST = 800  # days before a quantity's known date from which its history is read
+_FS90_RELMAX = 120  # days after a period end within which its release must come
+_FS90_CAPDAYS = 1400  # calendar days from the oldest input's known date to the session
+_FS90_CAP = 15  # sessions after E without a release: the window closes
+_FS90_SIC = (20, 35, 36, 52, 53, 54, 55, 56, 57, 58, 59)  # catalogue subset
+_FS90_FR: dict = {}
+
+
+def _fs90_periods(cut: date | None = None) -> pl.DataFrame:
+    """(cik, start, end, d, known): every (start, end) period of revenue or net income in an
+    original 10-K/10-Q (or transition report), d = end - start in days, known = the first
+    filing's date + 1 day."""
+    from veyra.sec.fundamentals import FACTS_PATH
+
+    lf = pl.scan_parquet(FACTS_PATH).filter(
+        pl.col("item").is_in(["revenue", "net_income"])
+        & pl.col("form").is_in(_FS90_FORMS)
+        & pl.col("start").is_not_null()
+        & (pl.col("end") < pl.col("filed"))
+    )
+    if cut is not None:
+        lf = lf.filter(pl.col("filed") < cut)
+    return (
+        lf.group_by("cik", "start", "end")
+        .agg(pl.col("filed").min())
+        .with_columns(
+            (pl.col("end") - pl.col("start")).dt.total_days().alias("d"),
+            (pl.col("filed") + pl.duration(days=1)).alias("known"),
+        )
+        .select("cik", "start", "end", "d", "known")
+        .collect()
+        .sort("cik", "end", "start")
+    )
+
+
+def _fs90_rel(per: pl.DataFrame, cut: date | None = None) -> pl.DataFrame:
+    """(cik, rel, pend): release dates (the first day a 15:30 decision can use them). 8-K
+    item 2.02 announcements and Benzinga releases have pend null; the first filing of each
+    period (``known``) has pend = the period end."""
+    from veyra import config
+
+    fund = config.DATA_DIR / "clean" / "sec" / "fundamentals.parquet"
+    bzp = config.DATA_DIR / "clean" / "benzinga" / "earnings.parquet"
+    a = (
+        pl.scan_parquet(fund)
+        .filter(pl.col("item") == "earnings_ann")
+        .select("cik", pl.col("avail").alias("rel"))
+    )
+    b = (
+        pl.scan_parquet(bzp)
+        .filter(
+            pl.col("cik").is_not_null()
+            & pl.col("known_best").is_not_null()
+            & (pl.col("date") <= pl.col("known_best"))
+        )
+        .select(pl.col("cik").cast(pl.String).str.zfill(10), pl.col("known_best").alias("rel"))
+    )
+    if cut is not None:
+        a = a.filter(pl.col("rel") < cut)
+        b = b.filter(pl.col("rel") < cut)
+    ab = pl.concat([a.collect(), b.collect()]).unique()
+    ab = ab.with_columns(pl.lit(None, pl.Date).alias("pend"))
+    f = per.group_by("cik", "end").agg(pl.col("known").min().alias("rel"))
+    f = f.select("cik", "rel", pl.col("end").alias("pend"))
+    return pl.concat([ab.select("cik", "rel", "pend"), f]).sort("cik", "rel")
+
+
+def _fs90_first_rel(ev: pl.DataFrame, rel: pl.DataFrame, after: str, out: str) -> pl.DataFrame:
+    """Adds ``out``: the first release dated after ``after`` (a period end) and within
+    ``_FS90_RELMAX`` days of it; a filing counts only for a period ending on or after
+    ``after`` - 10 days."""
+    j = (
+        ev.select("cik", after)
+        .unique()
+        .join(rel, on="cik", how="inner")
+        .filter(
+            (pl.col("rel") > pl.col(after))
+            & (pl.col("rel") <= pl.col(after) + pl.duration(days=_FS90_RELMAX))
+            & (pl.col("pend").is_null() | (pl.col("pend") >= pl.col(after) - pl.duration(days=10)))
+        )
+        .group_by("cik", after)
+        .agg(pl.col("rel").min().alias(out))
+    )
+    return ev.join(j, on=["cik", after], how="left")
+
+
+def _fs90_long(per: pl.DataFrame) -> pl.DataFrame:
+    """Long quarters (cik, start, end, d, known, src, n_oth, oth_ok, old, fy_d, fq, ak):
+    ``src`` "q" a direct quarterly period, "q4" a derived fiscal Q4; ``n_oth`` / ``oth_ok``
+    the firm's other quarterly periods first known in the ``_FS90_HIST`` days before (their
+    number, all 89-93 days); ``old`` the earliest of their known dates; ``fy_d`` the length
+    of the enclosing fiscal year and ``ak`` its known date (the first annual period
+    containing the quarter, null if none); ``fq`` the quarter's position in it (0-3)."""
+    q = per.filter(pl.col("d").is_between(80, 105))
+    direct = q.filter(pl.col("d").is_between(*_FS90_LONG)).with_columns(pl.lit("q").alias("src"))
+    ann = per.filter(pl.col("d").is_between(355, 377))
+    y9 = per.filter(pl.col("d").is_between(265, 280)).select(
+        "cik", "start", pl.col("end").alias("e9"), pl.col("known").alias("k9")
+    )
+    q4 = (
+        ann.join(y9, on=["cik", "start"], how="inner")
+        .with_columns(
+            ((pl.col("end") - pl.col("e9")).dt.total_days() - 1).alias("dq"),
+            pl.max_horizontal("known", "k9").alias("kq"),
+        )
+        .filter(pl.col("dq").is_between(*_FS90_LONG))
+        .select(
+            "cik",
+            (pl.col("e9") + pl.duration(days=1)).alias("start"),
+            "end",
+            pl.col("dq").alias("d"),
+            pl.col("kq").alias("known"),
+            pl.lit("q4").alias("src"),
+        )
+    )
+    lq = (
+        pl.concat([direct.select(q4.columns), q4])
+        .sort("known", "src")
+        .unique(["cik", "end"], keep="first", maintain_order=True)
+    )
+    oq = q.select("cik", pl.col("end").alias("oe"), pl.col("d").alias("od"),
+                  pl.col("known").alias("ok"))  # fmt: skip
+    oth = (
+        lq.select("cik", "end", pl.col("known").alias("kl"))
+        .join(oq, on="cik")
+        .filter(
+            (pl.col("ok") <= pl.col("kl"))
+            & (pl.col("ok") > pl.col("kl") - pl.duration(days=_FS90_HIST))
+            & ((pl.col("oe") - pl.col("end")).dt.total_days().abs() > 5)
+        )
+        .group_by("cik", "end")
+        .agg(
+            pl.len().alias("n_oth"),
+            pl.col("od").is_between(*_FS90_NORM).all().alias("oth_ok"),
+            pl.col("ok").min().alias("old"),
+        )
+    )
+    fy = (
+        lq.select("cik", "start", "end")
+        .join(
+            ann.select(
+                "cik",
+                pl.col("start").alias("as_"),
+                pl.col("end").alias("ae"),
+                pl.col("known").alias("ak"),
+            ),
+            on="cik",
+        )  # fmt: skip
+        .filter((pl.col("start") >= pl.col("as_")) & (pl.col("end") <= pl.col("ae")))
+        .sort("ak", "as_")
+        .unique(["cik", "end"], keep="first", maintain_order=True)
+        .with_columns(
+            (pl.col("ae") - pl.col("as_")).dt.total_days().alias("fy_d"),
+            ((pl.col("start") - pl.col("as_")).dt.total_days() / 91)
+            .round()
+            .cast(pl.Int8)
+            .alias("fq"),
+        )
+        .select("cik", "end", "fy_d", "fq", "ak")
+    )
+    return (
+        lq.join(oth, on=["cik", "end"], how="left")
+        .join(fy, on=["cik", "end"], how="left")
+        .sort("cik", "end")
+    )
+
+
+def _fs90_fye(per: pl.DataFrame) -> pl.DataFrame:
+    """(cik, fye, known): fiscal-year ends seen in annual periods (their end, and their start
+    - 1 day), each at its first known date."""
+    ann = per.filter(pl.col("d").is_between(355, 377))
+    a = pl.concat(
+        [
+            ann.select("cik", pl.col("end").alias("fye"), "known"),
+            ann.select("cik", (pl.col("start") - pl.duration(days=1)).alias("fye"), "known"),
+        ]
+    )
+    return a.group_by("cik", "fye").agg(pl.col("known").min()).sort("cik", "fye")
+
+
+def _fs90_mpos(f: date) -> tuple[int, int]:
+    """(month key, days from that month's last day) of a fiscal-year end; a date in the first
+    3 days of a month belongs to the previous month."""
+    from datetime import timedelta
+
+    if f.day <= 3:
+        m_end = f.replace(day=1) - timedelta(days=1)
+    else:
+        m_end = (f.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    return m_end.year * 12 + m_end.month, (f - m_end).days
+
+
+def _fs90_rule(hist: list[date]) -> tuple[str, int, int]:
+    """(rule, next year's length under A, under B) from consecutive fiscal-year ends ``hist``
+    of one weekday. A: the last weekday of the month (days -6..0 from its end); B: the
+    weekday nearest the month end (-3..+3). rule "A", "B", "AB" (both fit) or "" (neither,
+    or the month changes). Lengths 364 or 371 days."""
+    from datetime import timedelta
+
+    pos = [_fs90_mpos(f) for f in hist]
+    if len({k % 12 for k, _ in pos}) != 1:
+        return "", 0, 0
+    rule = ("A" if all(-6 <= d <= 0 for _, d in pos) else "") + (
+        "B" if all(-3 <= d <= 3 for _, d in pos) else ""
+    )
+    k0 = pos[-1][0]
+    kc, dc = _fs90_mpos(hist[-1] + timedelta(days=364))
+    same = kc == k0 + 12
+    na = 364 if (same and -6 <= dc <= 0) else 371
+    nb = 364 if (same and -3 <= dc <= 3) else 371
+    return rule, na, nb
+
+
+def _fs90_ant(per: pl.DataFrame) -> pl.DataFrame:
+    """Predictions (cik, f0, known, old, rule, na, nb, pred, nh) for each fiscal-year end F0:
+    the history is the firm's fiscal-year ends first known in the ``_FS90_HIST`` days up to
+    F0's known date, chained back from F0 at 364/371-day steps (at least 3, one weekday);
+    ``pred`` the next year's length where the rule is unambiguous (null where A and B fit and
+    disagree)."""
+    from datetime import timedelta
+
+    fy = _fs90_fye(per)
+    out = []
+    for (cik,), g in fy.group_by(["cik"], maintain_order=True):
+        fyes, kn = g["fye"].to_list(), g["known"].to_list()
+        for i, f0 in enumerate(fyes):
+            k0 = kn[i]
+            lo = k0 - timedelta(days=_FS90_HIST)
+            hist = [(f, k) for f, k in zip(fyes[:i], kn[:i], strict=True) if lo < k <= k0]
+            chain = [(f0, k0)]
+            for f, k in reversed(hist):
+                gap = (chain[-1][0] - f).days
+                if gap in (364, 371):
+                    chain.append((f, k))
+                elif gap > 371:
+                    break
+            if len(chain) < 3 or len({f.weekday() for f, _ in chain}) != 1:
+                continue
+            ds = [f for f, _ in reversed(chain)]
+            rule, na, nb = _fs90_rule(ds)
+            if not rule:
+                continue
+            pred = na if rule == "A" else nb if rule == "B" else (na if na == nb else None)
+            out.append((cik, f0, k0, min(k for _, k in chain), rule, na, nb, pred, len(ds)))
+    schema = {"cik": pl.String, "f0": pl.Date, "known": pl.Date, "old": pl.Date,
+              "rule": pl.String, "na": pl.Int32, "nb": pl.Int32, "pred": pl.Int32,
+              "nh": pl.Int32}  # fmt: skip
+    return pl.DataFrame(out, schema=schema, orient="row")
+
+
+def _fs90_frame(cut: date | None = None) -> pl.DataFrame:
+    """Events, one row per (cik, leg, target). leg "ann": the quarter four quarters after a
+    long one; "ant": a fiscal Q4 predicted long; "lq": the long quarter itself (for the
+    holds from its filing). Columns: ``end`` (the long quarter's end, or F0), ``tend`` (the
+    target's end: end + 364 days, F0 + 371, or the long quarter's end), ``E`` (expected
+    release: the long quarter's release + 364 days, or F0's Q4 release + 371 days; for "lq"
+    its known date), ``known`` (when the event can be formed), ``old`` (the earliest known
+    date of an input), ``R`` (the target's release: the first after its earliest possible
+    end; null if none), ``stop`` (cancelled from this date: a long Q1-Q3 known inside the
+    predicted year), ``amb``, ``rule``, ``src``, ``fy_d``, ``fq``, ``oth_ok``, ``n_oth``,
+    ``ak``. Built from facts and releases dated before ``cut`` (the truncation check)."""
+    per = _fs90_periods(cut)
+    rel = _fs90_rel(per, cut)
+    lq = _fs90_long(per)
+    cols = ["cik", "leg", "end", "tend", "E", "known", "old", "R", "stop", "amb", "rule",
+            "src", "fy_d", "fq", "oth_ok", "n_oth", "ak"]  # fmt: skip
+    # the long quarter itself, from its filing
+    lqe = lq.with_columns(
+        pl.lit("lq").alias("leg"),
+        pl.col("end").alias("tend"),
+        pl.col("known").alias("E"),
+        pl.col("old").fill_null(pl.col("known")),
+        pl.lit(None, pl.Date).alias("R"),
+        pl.lit(None, pl.Date).alias("stop"),
+        pl.lit(False).alias("amb"),
+        pl.lit("").alias("rule"),
+    )
+    # anniversary leg
+    an = _fs90_first_rel(lq, rel, "end", "RL").drop_nulls("RL")
+    an = an.with_columns(
+        pl.lit("ann").alias("leg"),
+        (pl.col("end") + pl.duration(days=364)).alias("tend"),
+        (pl.col("RL") + pl.duration(days=364)).alias("E"),
+        pl.max_horizontal("known", "RL").alias("known"),
+        pl.col("old").fill_null(pl.col("known")),
+        pl.lit(None, pl.Date).alias("stop"),
+        pl.lit(False).alias("amb"),
+        pl.lit("").alias("rule"),
+    )
+    an = _fs90_first_rel(an, rel, "tend", "R")
+    # anticipation leg
+    at = _fs90_ant(per).with_columns(
+        pl.col("pred").is_null().alias("amb"), pl.col("f0").alias("end")
+    )
+    at = _fs90_first_rel(at, rel, "end", "R0").drop_nulls("R0")
+    at = at.filter(pl.col("pred").is_null() | (pl.col("pred") == 371)).with_columns(
+        pl.lit("ant").alias("leg"),
+        (pl.col("f0") + pl.duration(days=371)).alias("tend"),
+        (pl.col("R0") + pl.duration(days=371)).alias("E"),
+        pl.max_horizontal("known", "R0").alias("known"),
+        pl.lit("fye").alias("src"),
+        pl.lit(None, pl.Int64).alias("fy_d"),
+        pl.lit(3, pl.Int8).alias("fq"),
+        pl.lit(True).alias("oth_ok"),
+        pl.lit(None, pl.UInt32).alias("n_oth"),
+        pl.lit(None, pl.Date).alias("ak"),
+        (pl.col("f0") + pl.duration(days=364)).alias("t0"),
+    )
+    at = _fs90_first_rel(at, rel, "t0", "R").drop("t0")
+    ins = (
+        at.select("cik", "f0")
+        .join(
+            lq.select(
+                "cik",
+                pl.col("start").alias("ls"),
+                pl.col("end").alias("le"),
+                pl.col("known").alias("lk"),
+            ),
+            on="cik",
+        )  # fmt: skip
+        .filter(
+            (pl.col("ls") > pl.col("f0")) & (pl.col("le") < pl.col("f0") + pl.duration(days=330))
+        )
+        .group_by("cik", "f0")
+        .agg(pl.col("lk").min().alias("stop"))
+    )
+    at = at.join(ins, on=["cik", "f0"], how="left")
+    fix = [pl.col("fy_d").cast(pl.Int64), pl.col("n_oth").cast(pl.UInt32),
+           pl.col("fq").cast(pl.Int8)]  # fmt: skip
+    parts = [x.with_columns(*fix).select(cols) for x in (lqe, an, at)]
+    return pl.concat(parts).sort("cik", "leg", "E")
+
+
+def _fs90_fr() -> pl.DataFrame:
+    if "fr" not in _FS90_FR:
+        _FS90_FR["fr"] = _fs90_frame()
+    return _FS90_FR["fr"]
+
+
+def _fs90_sel(leg: str, amb: bool = False, w53: bool = False, lit: bool = True,
+              fr: pl.DataFrame | None = None) -> pl.DataFrame:  # fmt: skip
+    """Events of one leg. ``lit`` (long quarters, "ann" and "lq"): the catalogue's 'other
+    quarters 89-93', at least 2 of them; ``w53``: the long quarter's fiscal year is 53 weeks
+    (366-375 days), the event formed only once that annual period is known; ``amb``
+    ("ant"): keep events where the two rules disagree."""
+    fr = _fs90_fr() if fr is None else fr
+    e = fr.filter(pl.col("leg") == leg)
+    if leg in ("ann", "lq"):
+        if lit:
+            e = e.filter(pl.col("oth_ok").fill_null(False) & (pl.col("n_oth") >= 2))
+        if w53:
+            e = e.filter(pl.col("fy_d").is_between(366, 375)).with_columns(
+                pl.max_horizontal("known", "ak").alias("known")
+            )
+    elif not amb:
+        e = e.filter(~pl.col("amb"))
+    return e
+
+
+def _fs90_win(p, ev: pl.DataFrame, k: int = 10, h: int = 0, cap: int = _FS90_CAP,
+              mode: str = "pre") -> np.ndarray:  # fmt: skip
+    """(T, N) count of live events per cell. ``mode`` "pre": rows from ``k`` sessions before
+    E (not before the event is known) to the session before the target's release is known,
+    at most E + ``cap``; then ``h`` sessions from the release session when the release came
+    within the window. "post": only the ``h`` sessions from the release. "from": ``h``
+    sessions from E (the "lq" holds from the filing). Rows stop at ``stop`` and more than
+    ``_FS90_CAPDAYS`` days after ``old`` (decision 12)."""
+    from veyra.research.alphas.dx import _ev_common as E
+
+    out = np.zeros((p.T, p.N), dtype=np.float32)
+    if ev.height == 0:
+        return out
+    ev = E.with_security(ev.rename({"known": "kev"}).with_columns(pl.col("E").alias("known")))
+    far = date(2100, 1, 1)
+    j = E.cols(p, ev["security_id"].to_list())
+    rE = E.rows(p, ev["E"].to_numpy())
+    rK = E.rows(p, ev["kev"].to_numpy())
+    rR = E.rows(p, ev["R"].fill_null(far).to_numpy())
+    rS = E.rows(p, ev["stop"].fill_null(far).to_numpy())
+    old = ev["old"].to_numpy().astype("datetime64[D]") + np.timedelta64(_FS90_CAPDAYS + 1, "D")
+    lim = np.minimum(rS, E.rows(p, old))
+    got = rR <= rE + cap
+    for i in np.nonzero(j >= 0)[0]:
+        spans = []
+        if mode == "pre":
+            spans.append((max(rE[i] - k, rK[i]), min(rR[i], rE[i] + cap + 1)))
+        if mode in ("pre", "post") and h > 0 and got[i]:
+            spans.append((max(rR[i], rK[i]), rR[i] + h))
+        if mode == "from":
+            spans.append((max(rE[i], rK[i]), rE[i] + h))
+        for a, b in spans:
+            b = min(b, lim[i], p.T)
+            if b > a:
+                out[a:b, j[i]] += 1.0
+    return out
+
+
+def _fs90_key(kw: dict) -> str:
+    return "_".join(f"{k}{kw[k]}" for k in sorted(kw))
+
+
+def _fs90_leg(p, c: Ctx, leg: str, k: int = 10, h: int = 0, mode: str = "pre",
+              **sel) -> np.ndarray:  # fmt: skip
+    """Cached window counts of one leg (``_fs90_sel`` options in ``sel``)."""
+    kw = {"leg": leg, "k": k, "h": h, "mode": mode} | sel
+    return c.get(f"r2fs90_w_{_fs90_key(kw)}",
+                 lambda: _fs90_win(p, _fs90_sel(leg, **sel), k=k, h=h, mode=mode))  # fmt: skip
+
+
+def _fs90_score(p, c: Ctx, legs: list, keep: np.ndarray | None = None, kmin: int = 1,
+                gate: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
+    """Sum over ``legs`` [(sign, leg kwargs), ...] of sign x live events. ``keep``: cells
+    where events count (others 0). Universe names without an event: 0; sessions with fewer
+    than ``kmin`` event names: NaN for every name (no position). ``gate``: names outside it
+    NaN (register with gated=True)."""
+    s = np.zeros((p.T, p.N), dtype=np.float32)
+    for sign, kw in legs:
+        s += np.float32(sign) * _fs90_leg(p, c, **kw)
+    if keep is not None:
+        s = np.where(keep, s, np.float32(0.0))
+    on = (s != 0) & c.univ
+    out = np.where(c.univ, s, np.float32(np.nan))
+    out[on.sum(axis=1) < max(kmin, 1)] = np.nan
+    if gate is not None:
+        out = ops.gate(out, gate | on)
+    return out.astype(np.float32)
+
+
+_FS90_ANT = (1.0, {"leg": "ant"})
+_FS90_ANN = (-1.0, {"leg": "ann"})
+
+
+def _fs90_small(p, c: Ctx) -> np.ndarray:
+    """Market cap below the universe median at the close of t-1."""
+
+    def f():
+        mc = ops.delay(c.fund("mcap"), 1)
+        med = np.nanmedian(np.where(c.univ & np.isfinite(mc), mc, np.nan), axis=1, keepdims=True)
+        with np.errstate(invalid="ignore"):
+            return (mc < med).astype(np.float32)
+
+    return c.get("r2fs90_small", f) > 0
+
+
+def _fs90(name: str, desc: str, **kw):
+    return alpha(f"r2_fs90_fourteen_week_quarter{name}", FAMILY, "FS90", desc, horizon="weeks",
+                 **kw)  # fmt: skip
+
+
+@_fs90("", "Anticipation +1: a fiscal Q4 predicted 14 weeks long (next fiscal year 371 days "
+       "by the firm's 52/53-week rule, inferred from its last three fiscal-year ends), from 10 "
+       "sessions before its expected release (F0's Q4 release + 371 days) through the release; "
+       "anniversary -1: the quarter four quarters after a quarter of 96-100 days (the other "
+       "quarters of 89-93 days), from 10 sessions before its expected release (the long "
+       "quarter's release + 364 days) through the release; other names 0; no event: no "
+       "position")  # fmt: skip
+def fs90_main(p, c):
+    return _fs90_score(p, c, [_FS90_ANT, _FS90_ANN])
+
+
+@_fs90("__ann", "Anniversary leg alone (-1)")
+def fs90_ann(p, c):
+    return _fs90_score(p, c, [_FS90_ANN])
+
+
+@_fs90("__ant", "Anticipation leg alone (+1)")
+def fs90_ant(p, c):
+    return _fs90_score(p, c, [_FS90_ANT])
+
+
+@_fs90("__amb", "As the main score, anticipation also where the two calendar rules fit the "
+       "history and disagree (ambiguous)")  # fmt: skip
+def fs90_amb(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "ant", "amb": True}), _FS90_ANN])
+
+
+@_fs90("__e5", "As the main score, entry 5 sessions before the expected release")
+def fs90_e5(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "ant", "k": 5}), (-1.0, {"leg": "ann", "k": 5})])
+
+
+@_fs90("__e20", "As the main score, entry 20 sessions before the expected release")
+def fs90_e20(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "ant", "k": 20}), (-1.0, {"leg": "ann", "k": 20})])
+
+
+@_fs90("__h5", "As the main score, held 5 more sessions from the release")
+def fs90_h5(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "ant", "h": 5}), (-1.0, {"leg": "ann", "h": 5})])
+
+
+@_fs90("__h21", "As the main score, held 21 more sessions from the release")
+def fs90_h21(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "ant", "h": 21}), (-1.0, {"leg": "ann", "h": 21})])
+
+
+@_fs90("__sic", "As the main score, events only in SIC2 20, 35, 36 and 52-59 (catalogue)")
+def fs90_sic(p, c):
+    return _fs90_score(p, c, [_FS90_ANT, _FS90_ANN], keep=np.isin(c.sic, _FS90_SIC))
+
+
+@_fs90("__small", "As the main score, events only in names with market cap below the "
+       "universe median at t-1 (catalogue: stronger in the smaller half)")  # fmt: skip
+def fs90_small(p, c):
+    return _fs90_score(p, c, [_FS90_ANT, _FS90_ANN], keep=_fs90_small(p, c))
+
+
+@_fs90("__w53", "As the main score, anniversary events only where the long quarter's fiscal "
+       "year is 53 weeks (formed once that annual period is known)")  # fmt: skip
+def fs90_w53(p, c):
+    return _fs90_score(p, c, [_FS90_ANT, (-1.0, {"leg": "ann", "w53": True})])
+
+
+@_fs90("__known21", "The long quarter itself (96-100 days, other quarters of 89-93 days), +1 "
+       "for 21 sessions from its first filing (event study: drift after it is known)")  # fmt: skip
+def fs90_known21(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "lq", "h": 21, "mode": "from"})])
+
+
+@_fs90("__known63", "As __known21, +1 for 63 sessions from the filing")
+def fs90_known63(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "lq", "h": 63, "mode": "from"})])
+
+
+@_fs90("__ant_amb_h21", "Anticipation alone, ambiguous predictions included, through the "
+       "release and 21 more sessions")  # fmt: skip
+def fs90_ant_amb_h21(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "ant", "amb": True, "h": 21})])
+
+
+def _fs90_prem(p, c: Ctx, w: int = 10) -> np.ndarray:
+    """Names with an expected release: from w sessions before (a release a year earlier +
+    364 days) through the session after (``dx._ev_earn.premium_panel`` on the union of 8-K
+    and Benzinga releases)."""
+    from veyra.research.alphas.dx import _ev_earn as EE
+    from veyra.research.alphas.rx import _event_build as EB
+
+    return c.get(f"r2fs90_prem{w}", lambda: EE.premium_panel(p, EB.ea_any(c), w)) > 0
+
+
+@_fs90("__vsrel", "As the main score, ranked only among names with an expected release in "
+       "the same window (other expected releasers 0: the earnings-announcement premium "
+       "hedged); names outside NaN", gated=True)  # fmt: skip
+def fs90_vsrel(p, c):
+    return _fs90_score(p, c, [_FS90_ANT, _FS90_ANN], gate=_fs90_prem(p, c))
+
+
+@_fs90("__ctrl_prem", "Control: +1 for every name from 10 sessions before its expected "
+       "release (a year after the last) through the session after; other names 0")  # fmt: skip
+def fs90_ctrl_prem(p, c):
+    s = np.where(_fs90_prem(p, c), np.float32(1.0), np.float32(0.0))
+    return np.where(c.univ, s, np.float32(np.nan)).astype(np.float32)
+
+
+# FS90 second round, after the first results and the event studies (scratch ``event*.py``,
+# ex, market-adjusted). The anticipation leg alone is the strongest (0.70 at h0); its window
+# also holds the earnings-announcement premium (the control ``__ctrl_prem`` earns 0.43), so
+# each leg is re-run ranked only among names with an expected release. The anniversary leg
+# drifts up into its release (+0.5% over the 10 sessions before) and falls on the release day
+# (-0.6% against -0.3% for all releases, log returns), so an entry 2 sessions before E tests
+# the reaction alone. After a long quarter is first filed its firm drifts up (+1.8% over 21
+# sessions, +3.4% over 63, against +0.4% / +0.7% after the same firms' other quarters):
+# ``__known63`` holds it; the control holds the other quarters of 52/53-week filers.
+
+
+def _fs90_nq(cut: date | None = None) -> pl.DataFrame:
+    """Normal quarters of 52/53-week filers, as "nq" events (cik, E = known, known, old, R,
+    stop): a direct quarterly period of 80-95 days whose firm's annual periods first known in
+    the ``_FS90_HIST`` days before are all 363 or 370 days long (at least one)."""
+    per = _fs90_periods(cut)
+    q = (
+        per.filter(pl.col("d").is_between(80, 95))
+        .sort("known")
+        .unique(["cik", "end"], keep="first", maintain_order=True)
+    )
+    ann = per.filter(pl.col("d").is_between(355, 377)).select(
+        "cik", pl.col("d").alias("ad"), pl.col("known").alias("ak")
+    )
+    ok = (
+        q.select("cik", "end", "known")
+        .join(ann, on="cik")
+        .filter(
+            (pl.col("ak") <= pl.col("known"))
+            & (pl.col("ak") > pl.col("known") - pl.duration(days=_FS90_HIST))
+        )
+        .group_by("cik", "end")
+        .agg(pl.col("ad").is_in([363, 370]).all().alias("w"), pl.col("ak").min().alias("old"))
+        .filter(pl.col("w"))
+    )
+    return (
+        q.join(ok, on=["cik", "end"], how="inner")
+        .with_columns(
+            pl.lit("nq").alias("leg"),
+            pl.col("known").alias("E"),
+            pl.lit(None, pl.Date).alias("R"),
+            pl.lit(None, pl.Date).alias("stop"),
+        )
+        .select("cik", "leg", "end", "E", "known", "old", "R", "stop")
+        .sort("cik", "E")
+    )
+
+
+def _fs90_leg2(p, c: Ctx, leg: str, k: int = 10, h: int = 0, mode: str = "pre",
+               **sel) -> np.ndarray:  # fmt: skip
+    """As ``_fs90_leg``; leg "nq" reads ``_fs90_nq``."""
+    if leg != "nq":
+        return _fs90_leg(p, c, leg, k=k, h=h, mode=mode, **sel)
+
+    def f():
+        if "nq" not in _FS90_FR:
+            _FS90_FR["nq"] = _fs90_nq()
+        return _fs90_win(p, _FS90_FR["nq"], k=k, h=h, mode=mode)
+
+    return c.get(f"r2fs90_w_{_fs90_key({'leg': leg, 'k': k, 'h': h, 'mode': mode})}", f)
+
+
+def _fs90_vs(p, c: Ctx, legs: list) -> np.ndarray:
+    """``_fs90_score`` ranked among names with an expected release (register gated=True)."""
+    return _fs90_score(p, c, legs, gate=_fs90_prem(p, c))
+
+
+@_fs90("__ant_vsrel", "Anticipation leg alone, ranked only among names with an expected "
+       "release in the same window (other expected releasers 0); names outside NaN",
+       gated=True)  # fmt: skip
+def fs90_ant_vsrel(p, c):
+    return _fs90_vs(p, c, [_FS90_ANT])
+
+
+@_fs90("__ann_vsrel", "Anniversary leg alone, ranked only among names with an expected "
+       "release in the same window (other expected releasers 0); names outside NaN",
+       gated=True)  # fmt: skip
+def fs90_ann_vsrel(p, c):
+    return _fs90_vs(p, c, [_FS90_ANN])
+
+
+@_fs90("__w53_vsrel", "As __w53, ranked only among names with an expected release in the "
+       "same window; names outside NaN", gated=True)  # fmt: skip
+def fs90_w53_vsrel(p, c):
+    return _fs90_vs(p, c, [_FS90_ANT, (-1.0, {"leg": "ann", "w53": True})])
+
+
+@_fs90("__ant_e5", "Anticipation leg alone, entry 5 sessions before the expected release")
+def fs90_ant_e5(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "ant", "k": 5})])
+
+
+@_fs90("__ant_e20", "Anticipation leg alone, entry 20 sessions before the expected release")
+def fs90_ant_e20(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "ant", "k": 20})])
+
+
+@_fs90("__ant_h5", "Anticipation leg alone, held 5 more sessions from the release")
+def fs90_ant_h5(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "ant", "h": 5})])
+
+
+@_fs90("__ant_h21", "Anticipation leg alone, held 21 more sessions from the release")
+def fs90_ant_h21(p, c):
+    return _fs90_score(p, c, [(1.0, {"leg": "ant", "h": 21})])
+
+
+@_fs90("__ant_small", "Anticipation leg alone, events only in names with market cap below "
+       "the universe median at t-1")  # fmt: skip
+def fs90_ant_small(p, c):
+    return _fs90_score(p, c, [_FS90_ANT], keep=_fs90_small(p, c))
+
+
+@_fs90("__ann_e2", "Anniversary leg alone, entry 2 sessions before the expected release (the "
+       "release reaction without the drift into it)")  # fmt: skip
+def fs90_ann_e2(p, c):
+    return _fs90_score(p, c, [(-1.0, {"leg": "ann", "k": 2})])
+
+
+@_fs90("__ant_known63", "Both readings of the long quarter, +1: the anticipation window "
+       "(main) and the 63 sessions from the long quarter's first filing (__known63)")  # fmt: skip
+def fs90_ant_known63(p, c):
+    return _fs90_score(p, c, [_FS90_ANT, (1.0, {"leg": "lq", "h": 63, "mode": "from"})])
+
+
+@_fs90("__ctrl_fil63", "Control for __known63: +1 for 63 sessions from the first filing of "
+       "every other quarter (80-95 days) of 52/53-week filers (annual periods of 363 or 370 "
+       "days)")  # fmt: skip
+def fs90_ctrl_fil63(p, c):
+    s = _fs90_leg2(p, c, "nq", h=63, mode="from")
+    on = (s != 0) & c.univ
+    out = np.where(c.univ, s, np.float32(np.nan))
+    out[on.sum(axis=1) < 1] = np.nan
+    return out.astype(np.float32)
