@@ -1490,3 +1490,236 @@ _reg4("ox_1530_z2_h5", "NW2's main on overnight news only: a non-LIST article of
 _reg4("dayonly_1530_z2_h5", "Contrast for __ox_1530_z2_h5: the article came only after the open "
       "(a non-LIST article known by 15:30 of t, none in the OVN slot)", ev="dayonly", gmin=0.0,
       zsel=2.0, x="1530", H=5)  # fmt: skip
+
+
+# =========================================================================== NW7
+# NW7 ``large_move_no_news_reversal``: a shock above 2.5 standard deviations with no article
+# before, on or after it is not information and reverses over two to four weeks; a movers-list
+# mention alone adds attention to a move with no cause. Report:
+# docs/alpha_research/reports/news/NW7.md. Data, windows, LIST rule, z and z1530 as NW1/NW2.
+# Every score is built on the decision row t = k+1 of a move on session k; at 15:30 of t the
+# R-windows of k-1 and k (published up to the close of k) and the K-window of t (published from
+# 15:30 of k to 15:30 of t) are all public. Catalogue event: |z[k]| >= 2.5, no non-LIST article
+# in the R-windows of k-1 and k, none in the K-window of k+1 (LIST articles allowed). x = -z[k],
+# DECAY(x, k+1, H): x (1 - a/H) on rows k+1+a, a < H; a newer event of a name replaces the
+# older one; an article after k+1 does not end the position (the event is point in time).
+# Names with no live event get 0 (gated); sessions with fewer than 30 live names are NaN.
+# ``__1530*`` enter on the move's own day k at 15:30: the move is z1530[k], "no news" is checked
+# on what is public then (R-window of k-1, K-window of k), and the rest of the catalogue's check
+# (the K-window of k+1, which holds the 15:30-16:00 articles of k) is applied at row k+1 as an
+# exit.
+
+D7 = "NW7"
+H7 = "weeks"
+B7 = "r2_nw7_large_move_no_news_reversal"
+
+
+def _nw7_mask(c: Ctx, ev: str, zmin: float, zmax: float | None = None):
+    """Events at the decision row t = k+1 for the move of session k: returns (mask, z[k] at
+    row t). ``ev``: "nonews" (catalogue: no non-LIST article in the R-windows of k-1 and k nor
+    in the K-window of t), "listonly" (the same with a LIST article in the R-window of k:
+    variant b), "nolist" (the same with no LIST article in the R-window of k either), "quiet5"
+    (catalogue, and no non-LIST article in the R-windows of k-6 .. k-2), "news" (a non-LIST
+    article in the R-window of k: the contrast), "hardf" (a focused CORP article in the
+    R-window of k, not earnings: variant e) or "all" (every name: the tail control)."""
+    z1 = _d1(_z(c))
+    rx = _rx(c)
+    m = np.isfinite(z1) & (np.abs(z1) >= zmin)
+    if zmax is not None:
+        m &= np.abs(z1) < zmax
+    quiet = (_d1(rx) == 0) & (_d1(_d1(rx)) == 0) & (_kx(c) == 0)
+    if ev == "nonews":
+        m &= quiet
+    elif ev == "listonly":
+        m &= quiet & (_d1(_rl(c)) >= 1)
+    elif ev == "nolist":
+        m &= quiet & (_d1(_rl(c)) == 0)
+    elif ev == "quiet5":
+        busy = ops.ts_sum((rx >= 1).astype(np.float32), 5, 1)
+        m &= quiet & (ops.delay(busy, 3) == 0)
+    elif ev == "news":
+        m &= _d1(rx) >= 1
+    elif ev == "hardf":
+        m &= (_d1(_rfc(c)) >= 1) & ~_d1(_ernx(c))
+    return m, z1
+
+
+def _nw7(c: Ctx, *, ev: str = "nonews", zmin: float = 2.5, zmax: float | None = None,
+         H: int = 10, x: str = "z", legs: str = "both", small: bool | None = None,
+         sign: float = -1.0, shape: str = "decay", vs_all: bool = False,
+         floor: int = MIN_LIVE, av: tuple[float, float] | None = None) -> np.ndarray:  # fmt: skip
+    """NW7 score: events of ``_nw7_mask`` placed from the decision row t = k+1 for H rows.
+    ``x``: "z" (sign x z[k]; catalogue), "sign" (sign x sign(z[k])) or "x1530" (sign x (z[k]
+    + z1530[k+1]): the move through 15:30 of the decision day). ``sign`` -1 fades, +1 follows.
+    ``legs`` "up" / "dn": one sign of z[k]. ``small``: size half at the close of k. ``shape``
+    "decay" (catalogue DECAY) or "hold". ``vs_all``: ungated book (``_vs_all``). ``av``: (lo,
+    hi) bounds on the dollar volume of k over its 63-session mean (volume without news)."""
+    m, z1 = _nw7_mask(c, ev, zmin, zmax)
+    if av is not None:
+        a = _d1(_av(c))
+        m &= (a >= av[0]) & (a < av[1])
+    if legs == "up":
+        m &= z1 > 0
+    elif legs == "dn":
+        m &= z1 < 0
+    if small is not None:
+        sm = _small(c)
+        m &= sm if small else ~sm
+    if x == "z":
+        v = z1
+    elif x == "sign":
+        v = np.sign(z1).astype(np.float32)
+    else:
+        v = (z1 + _z1530(c)).astype(np.float32)
+    s = _min_live(c, _events(np.float32(sign) * v, m, H, start=0, shape=shape), floor)
+    return _vs_all(c, s) if vs_all else s
+
+
+def _nw7_1530(c: Ctx, *, ev: str = "nonews", zmin: float = 2.5, H: int = 10,
+              exit_news: bool = True, legs: str = "both", shape: str = "decay",
+              vs_all: bool = False) -> np.ndarray:  # fmt: skip
+    """[1530] entered on the move's own day k: event at row k when |z1530[k]| >= zmin and
+    (``ev`` "nonews") no non-LIST article in the R-window of k-1 nor known by 15:30 of k; row k
+    scores -z1530[k], rows k+1 .. k+H-1 score -z[k] (1 - a/H). ``exit_news``: the position
+    ends at row k+1 if a non-LIST article is in the K-window of k+1 (known at 15:30 of k+1),
+    which completes the catalogue's check. ``legs`` "up" / "dn": one sign of z1530[k].
+    ``shape`` "hold": -z[k] flat on rows k+1 .. k+H-1. ``vs_all``: ungated book."""
+    z15 = _z1530(c)
+    m = np.isfinite(z15) & (np.abs(z15) >= zmin)
+    if legs == "up":
+        m &= z15 > 0
+    elif legs == "dn":
+        m &= z15 < 0
+    if ev == "nonews":
+        m &= (_d1(_rx(c)) == 0) & (_kx(c) == 0)
+    today = np.where(m, -z15, np.float32(np.nan))
+    ml = _d1(m)
+    if exit_news:
+        ml &= _kx(c) == 0
+    w = (H - 1) / np.float32(H) if shape == "decay" else np.float32(1.0)
+    later = _events(-_d1(_z(c)), ml, H - 1, start=0, shape=shape) * w
+    s = _min_live(c, np.where(np.isfinite(today), today, later).astype(np.float32))
+    return _vs_all(c, s) if vs_all else s
+
+
+def _reg7(suffix: str, desc: str, *, fn=None, scale: str = "rank", transform: str = "z", **kw):
+    name = B7 + (f"__{suffix}" if suffix else "")
+    g = fn or _nw7
+    gated = not kw.get("vs_all", False)
+
+    def f(p, c):
+        return g(c, **kw)
+
+    alpha(name, FAMILY, D7, desc, horizon=H7, scale=scale, transform=transform, gated=gated)(f)
+
+
+# ---- batch 1: the catalogue's variants (a)-(e), the controls, the 15:30 entries
+_reg7("", "Minus z[k] (industry-adjusted move of session k over sigma63) where |z[k]| >= 2.5 "
+      "and no non-LIST article is in the close-to-close windows of k-1 and k nor known by 15:30 "
+      "of k+1; decayed linearly over rows k+1 .. k+10 (catalogue variant a), standardised "
+      "among live event names")  # fmt: skip
+_reg7("listonly", "As main where the only coverage of k is a LIST article (movers list or 6+ "
+      "tickers; variant b)", ev="listonly")  # fmt: skip
+_reg7("nolist", "As main with no LIST article on k either (complement of variant b)",
+      ev="nolist")  # fmt: skip
+_reg7("z2", "As main with |z[k]| >= 2 (variant c)", zmin=2.0)
+_reg7("z3", "As main with |z[k]| >= 3 (variant c)", zmin=3.0)
+_reg7("h5", "As main, decayed over 5 sessions (variant d)", H=5)
+_reg7("h21", "As main, decayed over 21 sessions (variant d)", H=21)
+_reg7("e_hardf", "Contrast leg (variant e): +z[k] (follow the move) where |z[k]| >= 2.5 and k "
+      "had a focused hard corporate article (one-ticker non-LIST CORP), not earnings; decayed "
+      "over k+1 .. k+10", ev="hardf", sign=1.0)  # fmt: skip
+_reg7("ctrl_all", "Control (tail reversal): minus z[k] on every name with |z[k]| >= 2.5, news "
+      "or not, decayed over k+1 .. k+10", ev="all")  # fmt: skip
+_reg7("ctrl_news", "Contrast: minus z[k] where |z[k]| >= 2.5 and k had a non-LIST article "
+      "(the thesis says these revert less), decayed over k+1 .. k+10", ev="news")  # fmt: skip
+_reg7("1530", "[1530] entered on the move's day: |z1530[k]| >= 2.5, no non-LIST article in the "
+      "close-to-close window of k-1 nor known by 15:30 of k; -z1530[k] at row k, then -z[k] "
+      "decayed to k+9, ended at k+1 if a non-LIST article is known by 15:30 of k+1",
+      fn=_nw7_1530)  # fmt: skip
+_reg7("x1530", "As main scoring minus (z[k] + z1530[k+1]): the move through 15:30 of the "
+      "decision day, so a continuation on k+1 is faded too", x="x1530")  # fmt: skip
+
+
+# ---- batch 2: the dollar book loses at h0 where the event study reverts (sigma units): the up
+# leg carries the reversal, out to k+63; the long side (crashed names) and the largest weights
+# lose. One-signed books traded against the market; equal and risk-equalised weights.
+_reg7("up_h21", "Up leg only: minus z[k] of no-news moves with z[k] >= 2.5, decayed over 21 "
+      "sessions, against every other universe name at 0 (a short of the unexplained spikes)",
+      legs="up", H=21, vs_all=True)  # fmt: skip
+_reg7("dn_h21", "Down leg only: minus z[k] of no-news moves with z[k] <= -2.5, decayed over 21 "
+      "sessions, against every other name at 0 (a long of the unexplained drops)", legs="dn",
+      H=21, vs_all=True)  # fmt: skip
+_reg7("ctrl_all_up_h21", "Control for __up_h21: every name with z[k] >= 2.5, news or not, "
+      "decayed over 21, against every other name at 0", ev="all", legs="up", H=21,
+      vs_all=True)  # fmt: skip
+_reg7("up_hold42", "Up leg held flat for 42 sessions (the event study's up-move reversal runs "
+      "through k+63), against every other name at 0", legs="up", H=42, shape="hold",
+      vs_all=True)  # fmt: skip
+_reg7("sign", "As main with x = -sign(z[k]) (equal weights: the z transform puts the book on "
+      "the largest moves)", x="sign")  # fmt: skip
+_reg7("rank", "As main with the rank transform among live event names", transform="rank")
+_reg7("vol", "As main sized by inverse volatility (scale = vol)", scale="vol")
+_reg7("z2_h21", "As main with |z[k]| >= 2, decayed over 21 sessions", zmin=2.0, H=21)
+
+
+# ---- batch 3: both legs traded against the market (the gated book neutralises the event names
+# among themselves, within industry, which leaves few pairs; the one-signed vs-all legs earn at
+# h0); the up leg's horizon and its controls
+_reg7("vsall", "Main score traded against the market: ungated, every other universe name scores "
+      "0 (decayed over k+1 .. k+10)", vs_all=True)  # fmt: skip
+_reg7("vsall_h21", "As __vsall, decayed over 21 sessions", H=21, vs_all=True)
+_reg7("vsall_hold21", "As __vsall, held flat for 21 sessions (the event study's reversal runs "
+      "through k+22 on both signs)", H=21, shape="hold", vs_all=True)  # fmt: skip
+_reg7("ctrl_all_vsall_h21", "Control for __vsall_h21: every name with |z[k]| >= 2.5, news or "
+      "not, against every other name at 0", ev="all", H=21, vs_all=True)  # fmt: skip
+_reg7("ctrl_news_vsall_h21", "Contrast for __vsall_h21: names with a non-LIST article on k, "
+      "against every other name at 0", ev="news", H=21, vs_all=True)  # fmt: skip
+_reg7("up_h10", "Up leg decayed over 10 sessions (the catalogue's horizon), against every other "
+      "name at 0", legs="up", vs_all=True)  # fmt: skip
+_reg7("up_hold21", "Up leg held flat for 21 sessions, against every other name at 0",
+      legs="up", H=21, shape="hold", vs_all=True)  # fmt: skip
+_reg7("ctrl_all_up_hold42", "Control for __up_hold42: every name with z[k] >= 2.5, news or not, "
+      "held 42, against every other name at 0", ev="all", legs="up", H=42, shape="hold",
+      vs_all=True)  # fmt: skip
+_reg7("ctrl_news_up_hold42", "Contrast for __up_hold42: up moves (z[k] >= 2.5) with a non-LIST "
+      "article on k, held 42, against every other name at 0", ev="news", legs="up", H=42,
+      shape="hold", vs_all=True)  # fmt: skip
+
+
+# ---- batch 4: the movers-list variant (b) and the size halves in the readable vs-all book;
+# volume without news (PS42's bar reading of information); the up leg's threshold and horizon
+_reg7("listonly_vsall_h21", "Variant b against the market: LIST-only no-news moves (|z[k]| >= "
+      "2.5), minus z[k] decayed over 21 sessions, every other name at 0", ev="listonly", H=21,
+      vs_all=True)  # fmt: skip
+_reg7("vsall_hold21_small", "__vsall_hold21 in the small half (market-cap rank > 1,000)",
+      H=21, shape="hold", vs_all=True, small=True)  # fmt: skip
+_reg7("vsall_hold21_large", "__vsall_hold21 in the large half (market-cap rank <= 1,000)",
+      H=21, shape="hold", vs_all=True, small=False)  # fmt: skip
+_reg7("vsall_hold21_hiav", "__vsall_hold21 where dollar volume of k is at least 1.5x its "
+      "63-session mean (heavy volume without news: PS42 reads these as information)",
+      H=21, shape="hold", vs_all=True, av=(1.5, np.inf))  # fmt: skip
+_reg7("vsall_hold21_loav", "__vsall_hold21 where dollar volume of k is below 1.5x its "
+      "63-session mean", H=21, shape="hold", vs_all=True, av=(0.0, 1.5))  # fmt: skip
+_reg7("up_z2_hold42", "__up_hold42 with z[k] >= 2", zmin=2.0, legs="up", H=42, shape="hold",
+      vs_all=True)  # fmt: skip
+_reg7("up_z3_hold42", "__up_hold42 with z[k] >= 3", zmin=3.0, legs="up", H=42, shape="hold",
+      vs_all=True)  # fmt: skip
+_reg7("up_hold63", "Up leg held flat for 63 sessions (the event study's up-move reversal is "
+      "still running over k+43 .. k+63)", legs="up", H=63, shape="hold", vs_all=True)  # fmt: skip
+
+
+# ---- batch 5: around the up leg held 42 (size halves, movers-list only, entered on the move's
+# own day at 15:30: the event study shows no next-day continuation for no-news up moves)
+_reg7("up_hold42_small", "__up_hold42 in the small half (market-cap rank > 1,000)", legs="up",
+      H=42, shape="hold", vs_all=True, small=True)  # fmt: skip
+_reg7("up_hold42_large", "__up_hold42 in the large half (market-cap rank <= 1,000)", legs="up",
+      H=42, shape="hold", vs_all=True, small=False)  # fmt: skip
+_reg7("up_listonly_hold42", "__up_hold42 on LIST-only up moves (a movers-list or 6+ ticker "
+      "article and no other coverage: variant b)", ev="listonly", legs="up", H=42,
+      shape="hold", vs_all=True)  # fmt: skip
+_reg7("up_1530_hold42", "[1530] up leg entered on the move's day: z1530[k] >= 2.5, no non-LIST "
+      "article in the close-to-close window of k-1 nor known by 15:30 of k; -z1530[k] at row k, "
+      "then -z[k] held to k+41 against every other name at 0, ended at k+1 if a non-LIST "
+      "article is known by 15:30 of k+1", fn=_nw7_1530, legs="up", H=42, shape="hold",
+      vs_all=True)  # fmt: skip
