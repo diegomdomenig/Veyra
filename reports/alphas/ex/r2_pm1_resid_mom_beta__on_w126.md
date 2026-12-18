@@ -8,28 +8,28 @@ Family PM, catalogue idea PM1; neutralisation: industry+style; window ex (2012-0
 
 | metric | value |
 |---|---|
-| **Sharpe, gross, best-gross half-life (h=0)** | **0.21** |
-| Sharpe, gross, unsmoothed | 0.21 |
-| Sharpe, gross, after momentum and reversal (h=0 / h0) | -0.17 / -0.17 |
-| Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.20 / 0.20 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -164% / 12% / 49% |
-| rank IC (1 session ahead), mean | 0.0035 |
-| IC information ratio, annualised | 1.11 |
-| IC t-stat (Newey-West, 10 lags) | 3.55 |
+| **Sharpe, gross, best-gross half-life (h=0)** | **0.24** |
+| Sharpe, gross, unsmoothed | 0.24 |
+| Sharpe, gross, after momentum and reversal (h=0 / h0) | -0.11 / -0.11 |
+| Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.24 / 0.24 |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -120% / 12% / 43% |
+| rank IC (1 session ahead), mean | 0.0034 |
+| IC information ratio, annualised | 1.08 |
+| IC t-stat (Newey-West, 10 lags) | 3.44 |
 | years with positive IC | 70% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
-| event IC (scored names only), mean / t-stat | 0.0035 / 3.55 |
-| P&L t-stat, gross, unsmoothed (Newey-West) | 0.65 |
-| best-net smoothing half-life (sessions) | 20 |
-| Sharpe, gross, best-net half-life | 0.11 |
-| Sharpe, net of 5 bps/side, best-net half-life | -0.16 |
-| Sharpe, net of 5 bps/side, best-gross half-life | -0.44 |
-| Sharpe, net, traded one session later | -0.17 |
-| Sharpe, net of the cost model ($100M) | -0.41 |
-| annual return, net of 5 bps | -0.36% |
-| daily turnover | 2.9% |
-| cost-model cost a year | 0.90% |
-| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 0.27% / -0.00% |
+| event IC (scored names only), mean / t-stat | 0.0034 / 3.44 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 0.76 |
+| best-net smoothing half-life (sessions) | 5 |
+| Sharpe, gross, best-net half-life | 0.21 |
+| Sharpe, net of 5 bps/side, best-net half-life | -0.13 |
+| Sharpe, net of 5 bps/side, best-gross half-life | -0.41 |
+| Sharpe, net, traded one session later | -0.14 |
+| Sharpe, net of the cost model ($100M) | -0.45 |
+| annual return, net of 5 bps | -0.29% |
+| daily turnover | 3.9% |
+| cost-model cost a year | 1.18% |
+| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 0.38% / 0.08% |
 | beta to the equal-weighted market | 0.00 |
 | universe coverage | 100% |
 
@@ -39,18 +39,18 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 
 | metric | **industry+style** (headline) | industry |
 |---|---|---|
-| **Sharpe, gross, best-gross half-life** | 0.21 | 0.26 |
+| **Sharpe, gross, best-gross half-life** | 0.24 | 0.28 |
 | best-gross half-life | 0 | 2 |
-| Sharpe, gross, unsmoothed | 0.21 | 0.23 |
-| residual Sharpe after momentum and reversal | -0.17 | 0.27 |
-| Sharpe, gross, returns clipped at ±30% | 0.20 | 0.25 |
-| rank IC x 100 | 0.35 | 0.37 |
-| IC t-stat | 3.55 | 2.91 |
-| P&L t-stat, gross, unsmoothed | 0.65 | 0.73 |
-| Sharpe, gross, best-net half-life | 0.11 | 0.22 |
-| Sharpe, net of 5 bps/side, best-net half-life | -0.16 | 0.04 |
-| best-net half-life | 20 | 40 |
-| style R² | 0.63 | 0.64 |
+| Sharpe, gross, unsmoothed | 0.24 | 0.25 |
+| residual Sharpe after momentum and reversal | -0.11 | 0.29 |
+| Sharpe, gross, returns clipped at ±30% | 0.24 | 0.27 |
+| rank IC x 100 | 0.34 | 0.36 |
+| IC t-stat | 3.44 | 2.81 |
+| P&L t-stat, gross, unsmoothed | 0.76 | 0.78 |
+| Sharpe, gross, best-net half-life | 0.21 | 0.25 |
+| Sharpe, net of 5 bps/side, best-net half-life | -0.13 | 0.05 |
+| best-net half-life | 5 | 20 |
+| style R² | 0.62 | 0.59 |
 
 ## After momentum and short-term reversal
 
@@ -58,8 +58,8 @@ The daily gross P&L regressed on the gross returns of two rank long-short factor
 
 | book | Sharpe gross | residual Sharpe | beta momentum | beta reversal | R² |
 |---|---|---|---|---|---|
-| best-gross half-life (h=0) | 0.21 | **-0.17** | 0.37 | 0.02 | 0.60 |
-| unsmoothed (h0) | 0.21 | -0.17 | 0.37 | 0.02 | 0.60 |
+| best-gross half-life (h=0) | 0.24 | **-0.11** | 0.37 | 0.02 | 0.60 |
+| unsmoothed (h0) | 0.24 | -0.11 | 0.37 | 0.02 | 0.60 |
 
 ## Style attribution (daily gross P&L of the best-net half-life)
 
@@ -67,91 +67,91 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | mkt | beta | resvol | size | nlsize | liquidity | mom | rev | ltrev | liqtrend | divyld | btop | eyield | leverage | growth | R² | Sharpe net, residual |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0.01 | -0.08 | 0.23 | -0.02 | -0.00 | 0.14 | 0.76 | -0.05 | 0.35 | 0.10 | -0.21 | -0.29 | -0.31 | -0.17 | 0.29 | 0.63 | -0.82 |
+| 0.00 | -0.09 | 0.24 | -0.02 | -0.00 | 0.11 | 0.75 | -0.06 | 0.31 | 0.13 | -0.28 | -0.30 | -0.28 | -0.26 | 0.25 | 0.62 | -0.69 |
 
 ## Smoothing (EWMA half-life of the score)
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
-| 0 | -0.44 | 0.21 | -0.96% | 1.16% | 9.2% |
-| 2 | -0.20 | 0.21 | -0.43% | 0.63% | 5.0% |
-| 5 | -0.17 | 0.17 | -0.36% | 0.49% | 3.9% |
-| 10 | -0.16 | 0.14 | -0.36% | 0.41% | 3.3% |
-| 20 | -0.16 | 0.11 | -0.36% | 0.36% | 2.9% |
-| 40 | -0.16 | 0.09 | -0.37% | 0.32% | 2.6% |
-| 60 | -0.16 | 0.07 | -0.39% | 0.31% | 2.5% |
+| 0 | -0.41 | 0.24 | -0.89% | 1.17% | 9.3% |
+| 2 | -0.16 | 0.24 | -0.35% | 0.63% | 5.0% |
+| 5 | -0.13 | 0.21 | -0.29% | 0.49% | 3.9% |
+| 10 | -0.13 | 0.17 | -0.29% | 0.41% | 3.3% |
+| 20 | -0.14 | 0.13 | -0.31% | 0.36% | 2.9% |
+| 40 | -0.16 | 0.09 | -0.36% | 0.33% | 2.6% |
+| 60 | -0.17 | 0.07 | -0.39% | 0.31% | 2.5% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.35 | 0.35 | 0.34 | 0.34 | 0.32 | 0.32 | 0.31 | 0.31 | 0.31 | 0.30 | 0.30 | 0.28 | 0.27 | 0.27 | 0.27 | 0.27 | 0.26 | 0.26 | 0.25 | 0.25 |
+| IC x 100 | 0.34 | 0.34 | 0.33 | 0.32 | 0.31 | 0.31 | 0.30 | 0.30 | 0.31 | 0.29 | 0.29 | 0.27 | 0.26 | 0.26 | 0.25 | 0.26 | 0.24 | 0.25 | 0.24 | 0.24 |
 
 ## By year
 
-Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the best-net half-life (h=20).
+Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the best-net half-life (h=5).
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | 0.11 | -0.72 | -1.64 | -0.72 | -1.64 | -0.81 | -1.21 |
-| 2013 | 0.37 | 0.26 | -0.67 | 0.26 | -0.67 | -0.18 | -0.58 |
-| 2014 | 0.33 | -0.19 | -0.96 | -0.19 | -0.96 | -0.78 | -1.14 |
-| 2015 | 1.08 | 1.12 | 0.64 | 1.12 | 0.64 | 0.83 | 0.63 |
-| 2016 | -0.14 | -1.97 | -2.62 | -1.97 | -2.62 | -2.12 | -2.39 |
-| 2017 | 0.61 | 0.70 | -0.04 | 0.70 | -0.04 | 0.37 | 0.07 |
-| 2018 | -0.22 | -0.90 | -1.66 | -0.90 | -1.66 | -1.00 | -1.33 |
-| 2019 | -0.17 | -1.30 | -1.99 | -1.30 | -1.99 | -0.64 | -0.94 |
-| 2020 | 0.71 | 1.53 | 1.02 | 1.53 | 1.02 | 1.54 | 1.30 |
-| 2021 | 0.86 | 1.88 | 1.24 | 1.88 | 1.24 | 2.03 | 1.78 |
+| 2012 | 0.13 | -0.64 | -1.56 | -0.64 | -1.56 | -0.72 | -1.21 |
+| 2013 | 0.34 | 0.22 | -0.73 | 0.22 | -0.73 | 0.13 | -0.37 |
+| 2014 | 0.27 | -0.27 | -1.09 | -0.27 | -1.09 | -0.62 | -1.07 |
+| 2015 | 1.12 | 1.23 | 0.74 | 1.23 | 0.74 | 1.08 | 0.82 |
+| 2016 | -0.12 | -1.96 | -2.60 | -1.96 | -2.60 | -1.93 | -2.26 |
+| 2017 | 0.61 | 0.72 | -0.03 | 0.72 | -0.03 | 0.59 | 0.20 |
+| 2018 | -0.24 | -0.90 | -1.68 | -0.90 | -1.68 | -1.01 | -1.42 |
+| 2019 | -0.26 | -1.43 | -2.12 | -1.43 | -2.12 | -1.13 | -1.49 |
+| 2020 | 0.74 | 1.71 | 1.21 | 1.71 | 1.21 | 1.77 | 1.50 |
+| 2021 | 0.84 | 1.94 | 1.29 | 1.94 | 1.29 | 1.94 | 1.63 |
 
 ## Attribution of the gross P&L
 
 Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the gross P&L. Shares are of the total gross P&L of the window (signed: unstable when that total is near zero; the absolute share is not). Look at the largest name-days for bad bars (`suspect` marks flagged bars).
 
-### Book at the best-gross half-life (h=0), gross Sharpe 0.21
+### Book at the best-gross half-life (h=0), gross Sharpe 0.24
 
-- Top 1% of name-days: -164% of the gross P&L (12% of the absolute contributions); top 10 names: 49%.
-- Returns clipped at ±30%: gross Sharpe 0.20 (return a year 0.43% against 0.45%).
-- Against the market: long side 0.39% a year (Sharpe 0.33), short side 0.08% (Sharpe 0.07; positive = its names lagged the market); long share 84%. Raw: long 8.22%, short -7.77%.
+- Top 1% of name-days: -120% of the gross P&L (12% of the absolute contributions); top 10 names: 43%.
+- Returns clipped at ±30%: gross Sharpe 0.24 (return a year 0.51% against 0.53%).
+- Against the market: long side 0.42% a year (Sharpe 0.36), short side 0.12% (Sharpe 0.11; positive = its names lagged the market); long share 77%. Raw: long 8.28%, short -7.75%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
-| low | -27% | -0.12% | -0.14 | 0.35 |
-| mid | 31% | 0.14% | 0.12 | 0.33 |
-| high | 96% | 0.43% | 0.39 | 0.32 |
+| low | -11% | -0.06% | -0.06 | 0.35 |
+| mid | 30% | 0.16% | 0.14 | 0.33 |
+| high | 80% | 0.42% | 0.39 | 0.32 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| PBYI@2012-10-19 | PBYI | -0.054% | -12.0% | 1972 |
-| RUBI@2014-04-02 | MGNI | 0.043% | 9.5% | 819 |
-| NVDA@2004-01-02 | NVDA | 0.035% | 7.7% | 2517 |
-| PENN@2004-01-02 | PENN | 0.031% | 6.9% | 2517 |
-| BCEI@2011-12-15 |  | 0.030% | 6.6% | 1590 |
-| TDSC@2004-01-02 | DDD | 0.029% | 6.4% | 2434 |
-| LCC@2005-09-27 | AAL | 0.028% | 6.3% | 2516 |
-| FLGT@2016-09-29 | FLGT | 0.028% | 6.2% | 442 |
-| TSLA@2010-06-29 | TSLA | 0.027% | 6.0% | 2517 |
-| NVAX@2004-01-02 | NVAX | 0.027% | 5.9% | 985 |
+| PBYI@2012-10-19 | PBYI | -0.052% | -9.8% | 1951 |
+| RUBI@2014-04-02 | MGNI | 0.042% | 7.9% | 944 |
+| NVDA@2004-01-02 | NVDA | 0.034% | 6.5% | 2517 |
+| TDSC@2004-01-02 | DDD | 0.031% | 5.9% | 2434 |
+| BCEI@2011-12-15 |  | 0.030% | 5.7% | 1590 |
+| PENN@2004-01-02 | PENN | 0.030% | 5.7% | 2517 |
+| FLGT@2016-09-29 | FLGT | 0.029% | 5.4% | 442 |
+| LCC@2005-09-27 | AAL | 0.028% | 5.3% | 2516 |
+| NVAX@2004-01-02 | NVAX | 0.027% | 5.1% | 985 |
+| TSLA@2010-06-29 | TSLA | 0.027% | 5.0% | 2517 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00103 | 295.4% | -0.3039% | -6.7% |  |
-| 2020-05-06 | MGNX@2013-10-10 | MGNX | -0.00074 | 230.9% | -0.1702% | -3.8% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | 0.00081 | 199.7% | 0.1616% | 3.6% |  |
-| 2018-05-31 | SNTA@2007-02-06 | MDGL | 0.00097 | 145.0% | 0.1411% | 3.1% |  |
-| 2013-01-31 | CLN@2004-01-02 | CLSN | 0.00165 | -81.2% | -0.1341% | -3.0% | yes |
-| 2020-03-19 | PVAC@2016-12-28 | PVAC | 0.00087 | 146.0% | 0.1271% | 2.8% |  |
-| 2021-08-23 | TRIL@2014-12-19 | TRIL | 0.00067 | 188.8% | 0.1263% | 2.8% |  |
-| 2020-08-31 | AIMT@2015-08-06 | AIMT | 0.00072 | 171.6% | 0.1237% | 2.7% |  |
-| 2012-01-09 | INHX@2004-06-04 | INHX | 0.00086 | 140.1% | 0.1207% | 2.7% |  |
-| 2020-05-05 | PTLA@2013-05-22 | PTLA | -0.00090 | 130.0% | -0.1175% | -2.6% |  |
+| 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00101 | 295.4% | -0.2985% | -5.7% |  |
+| 2020-05-06 | MGNX@2013-10-10 | MGNX | -0.00074 | 230.9% | -0.1703% | -3.2% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | 0.00076 | 199.7% | 0.1527% | 2.9% |  |
+| 2018-05-31 | SNTA@2007-02-06 | MDGL | 0.00096 | 145.0% | 0.1390% | 2.6% |  |
+| 2020-03-19 | PVAC@2016-12-28 | PVAC | 0.00089 | 146.0% | 0.1297% | 2.5% |  |
+| 2013-01-31 | CLN@2004-01-02 | CLSN | 0.00155 | -81.2% | -0.1256% | -2.4% | yes |
+| 2020-08-31 | AIMT@2015-08-06 | AIMT | 0.00072 | 171.6% | 0.1239% | 2.3% |  |
+| 2012-01-09 | INHX@2004-06-04 | INHX | 0.00085 | 140.1% | 0.1187% | 2.2% |  |
+| 2020-05-05 | PTLA@2013-05-22 | PTLA | -0.00091 | 130.0% | -0.1179% | -2.2% |  |
+| 2016-06-29 | TSRO@2012-06-28 | TSRO | 0.00098 | 108.0% | 0.1055% | 2.0% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
 | low | mid | high |
 |---|---|---|
-| 0.19 | 0.37 | 0.49 |
+| 0.18 | 0.35 | 0.49 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **1,710**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **8,108**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
