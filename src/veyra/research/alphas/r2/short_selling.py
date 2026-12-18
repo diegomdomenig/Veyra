@@ -2810,3 +2810,404 @@ def _sh26_a10_vwx_ctrl(p, c):
             return np.where((cnt >= 7) & (den > 0), num / den, np.nan).astype(np.float32)
 
     return _lagged(-c.get("r2sh26_avwx10", f))
+
+
+# --------------------------------------------------------------------------- SH60
+#
+# SH60 ``ftd_persistence``: fails to deliver that persist mean the shares can't be found
+# (borrow is scarce, pessimists are shut out) and the stock is overpriced; a one-day spike is
+# usually operational. With ``fs(s) = F(s) / sh(s)`` the fails balance on settlement date s
+# over the shares outstanding, over the W most recent *visible* settlement dates (those of
+# every SEC half-month file with ``known <= t``): ``raw = -[fd_W(c) + 0.5 * 1(fend >= c)]``,
+# ``fd_W(c)`` the share of the window's dates with ``fs >= c``, ``fend`` the newest visible
+# date's ``fs``; W = 42, c = 0.05% unless stated. Names without fails score 0 (no row means
+# no fails). Report: docs/alpha_research/reports/short_selling/SH60.md.
+#
+# Data: ``clean/sec/ftd.parquet``, rows with ``publication_basis`` ``lag_rule`` (2009-07 to
+# 2020-11: ``known`` = period end + 24 days, then the next session) or ``last_modified``
+# (2020-12 on: the file's posting time, counted on its session if before 15:30). A settlement
+# date's rows are used only from its file's ``known`` session. The settlement-date grid is
+# every date some file lists (any security); a covered date without a row for a security is
+# 0. The two missing half-month files' dates are NaN (2019-10-01 .. 11, 14 October being a
+# settlement holiday as in every other year; 2023-08-15 .. 31); they become visible with the
+# next file. Visibility is made monotone (a date is visible once it and every earlier date
+# are known; the file has one inversion, around the 2013 funding lapse), so the visible
+# dates at t are a prefix of the grid and the W-window is its last W dates. A window needs
+# 0.7 W non-NaN dates; if the newest visible date is more than 60 sessions before t every
+# statistic is NaN. ``sh(s)`` = point-in-time market cap over the close of the session
+# before s (SH4's ``sh``). Look-back: at most 63 settlement dates plus the publication lag
+# (about 90 sessions in all) and one row.
+
+_N60 = "r2_sh60_ftd_persistence"
+_DESC60 = (
+    "SH60: persistent fails to deliver (shares can't be found) precede low returns; raw = "
+    "-[fd_W(c) + 0.5 * 1(fend >= c)], fs = SEC fails balance / shares outstanding, fd_W(c) = "
+    "share of the W latest visible settlement dates (files known by t) with fs >= c, fend = fs "
+    "on the newest visible date; W = 42 dates, c = 0.05% of shares unless stated"
+)
+_FTD_GAPS60 = (("2019-10-01", "2019-10-11"), ("2023-08-15", "2023-08-31"))
+_C60 = 5e-4  # 0.05% of shares
+
+
+def _sh60(suffix: str, desc: str, horizon: str = "1-3m", **kw):
+    return alpha(f"{_N60}{suffix}", FAMILY, "SH60", f"{_DESC60}; {desc}", horizon=horizon, **kw)
+
+
+def _tab60(p, c) -> dict:
+    """Fails on the settlement-date grid: ``F`` (J, N) balance in shares (0 on covered dates
+    without a row, NaN on the missing files' dates), ``srow`` (J,) the first session on or
+    after each settlement date, ``krow`` (J,) the session its file is known (``p.T`` when after
+    the panel). Seeded by the leak checks."""
+
+    def f():
+        import polars as pl
+
+        from veyra.research.alphas.dx.fl_short import FTD_PATH
+
+        dates = p.dates.astype("datetime64[D]")
+        last = dates[-1].item()
+        lf = pl.scan_parquet(FTD_PATH).filter(
+            pl.col("publication_basis").is_in(["lag_rule", "last_modified"])
+            & (pl.col("known") <= last)
+        )
+        cal = (lf.group_by("settlement_date").agg(pl.col("known").max())
+               .sort("settlement_date").collect())  # fmt: skip
+        sd = cal["settlement_date"].to_numpy().astype("datetime64[D]")
+        kn = cal["known"].to_numpy().astype("datetime64[D]")
+        gap = [g for a, b in _FTD_GAPS60 for g in dates[(dates >= np.datetime64(a))
+                                                       & (dates <= np.datetime64(b))]]  # fmt: skip
+        gap = np.array([g for g in gap if g not in set(sd)], dtype="datetime64[D]")
+        # a missing file's dates become visible with the next file
+        i = np.searchsorted(sd, gap)
+        gk = np.where(i < len(sd), kn[np.minimum(i, len(sd) - 1)], np.datetime64("2262-01-01"))
+        allsd = np.concatenate([sd, gap])
+        allkn = np.concatenate([kn, gk])
+        o = np.argsort(allsd, kind="stable")
+        allsd, allkn, isgap = allsd[o], allkn[o], np.r_[np.zeros(len(sd), bool),
+                                                         np.ones(len(gap), bool)][o]  # fmt: skip
+        ids = pl.DataFrame({"security_id": p.ids, "_c": np.arange(p.N, dtype=np.int64)})
+        rows = (lf.filter(pl.col("security_id").is_not_null())
+                .group_by("security_id", "settlement_date").agg(pl.col("quantity").sum())
+                .collect().join(ids, on="security_id", how="inner"))  # fmt: skip
+        F = np.zeros((len(allsd), p.N), dtype=np.float32)
+        F[isgap] = np.nan
+        j = np.searchsorted(allsd, rows["settlement_date"].to_numpy().astype("datetime64[D]"))
+        F[j, rows["_c"].to_numpy()] = rows["quantity"].to_numpy().astype(np.float32)
+        return {
+            "F": F,
+            "srow": np.searchsorted(dates, allsd).astype(np.int64),
+            "krow": np.searchsorted(dates, allkn).astype(np.int64),
+        }
+
+    return c.get("r2sh60_tab", f)
+
+
+def _fs60(p, c) -> np.ndarray:
+    """(J, N) ``fs = F / sh`` on the settlement-date grid; ``sh`` = point-in-time market cap
+    over the close of the session before the settlement date (NaN without one)."""
+
+    def f():
+        tab = _tab60(p, c)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            sh = np.where(p.close > 0, c.fund("mcap") / p.close, np.nan)
+        sh = np.where(sh > 0, sh, np.nan).astype(np.float32)
+        r = tab["srow"] - 1
+        shj = np.where((r >= 0)[:, None], sh[np.clip(r, 0, p.T - 1)], np.nan)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return (tab["F"] / shj).astype(np.float32)
+
+    return c.get("r2sh60_fs", f)
+
+
+def _run60(b: np.ndarray) -> np.ndarray:
+    """Longest run of consecutive True rows per column of a (W, N) boolean."""
+    cur = np.zeros(b.shape[1], dtype=np.int32)
+    best = np.zeros(b.shape[1], dtype=np.int32)
+    for row in b:
+        cur = np.where(row, cur + 1, 0)
+        best = np.maximum(best, cur)
+    return best
+
+
+def _stat60(p, c, kind: str, w: int = 42, cth: float = _C60) -> np.ndarray:
+    """(T, N) fails statistic ``kind`` over the ``w`` latest settlement dates visible at t
+    (session rows; NaN where the window has fewer than 0.7 w non-NaN dates or the newest
+    visible date is more than 60 sessions old). ``kind``: ``main`` fd + 0.5 1(fend >= c),
+    ``fd`` the share of dates with fs >= c, ``fend`` 1(fend >= c), ``fm`` mean, ``med``
+    median, ``fx`` maximum of fs, ``spike`` fm - med, ``run`` the longest run of consecutive
+    dates with fs >= c."""
+
+    def f():
+        tab, fs = _tab60(p, c), _fs60(p, c)
+        krow = np.maximum.accumulate(tab["krow"])  # visible once every earlier date is
+        srow = tab["srow"]
+        rows = np.arange(p.T)
+        v = np.searchsorted(krow, rows, side="right") - 1
+        out = np.full((p.T, p.N), np.nan, dtype=np.float32)
+        ok_t = (v >= w - 1) & (rows - srow[np.maximum(v, 0)] <= 60)
+        need = int(np.ceil(0.7 * w))
+        for u in np.unique(v[ok_t]):
+            win = fs[u - w + 1 : u + 1]
+            fin = np.isfinite(win)
+            n = fin.sum(axis=0)
+            with np.errstate(invalid="ignore"):
+                hit = fin & (win >= cth)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                if kind in ("main", "fd"):
+                    x = hit.sum(axis=0) / np.maximum(n, 1)
+                    if kind == "main":
+                        x = x + 0.5 * hit[-1]
+                elif kind == "fend":
+                    x = hit[-1].astype(np.float32)
+                elif kind == "fm":
+                    x = np.nanmean(win, axis=0)
+                elif kind == "med":
+                    x = np.nanmedian(win, axis=0)
+                elif kind == "fx":
+                    x = np.nanmax(win, axis=0)
+                elif kind == "spike":
+                    x = np.nanmean(win, axis=0) - np.nanmedian(win, axis=0)
+                elif kind == "run":
+                    x = _run60(hit).astype(np.float32)
+                else:
+                    raise ValueError(kind)
+            out[ok_t & (v == u)] = np.where(n >= need, x, np.nan)
+        return out
+
+    return c.get(f"r2sh60_{kind}_{w}_{cth:g}", f)
+
+
+def _sh60_alpha(kind: str = "main", w: int = 42, cth: float = _C60):
+    def fn(p, c):
+        return -_stat60(p, c, kind, w, cth)
+
+    return fn
+
+
+# SH60, first batch (planned before any result): the catalogue's construction, its threshold
+# and window variants, and the two other persistence readings it lists (the median of fs and
+# the longest run)
+
+_sh60("", "the catalogue's construction (expected strongest: 42 dates at 0.05%)")(_sh60_alpha())
+_sh60("__bp1", "threshold c = 0.01% of shares (catalogue variant)")(_sh60_alpha("main", 42, 1e-4))
+_sh60("__bp20", "threshold c = 0.2% of shares (catalogue variant)")(_sh60_alpha("main", 42, 2e-3))
+_sh60("__n10", "W = 10 settlement dates, about the latest file (catalogue variant)",
+      horizon="1-4w")(_sh60_alpha("main", 10))  # fmt: skip
+_sh60("__n21", "W = 21 settlement dates (catalogue variant)")(_sh60_alpha("main", 21))
+_sh60("__n63", "W = 63 settlement dates (catalogue variant)")(_sh60_alpha("main", 63))
+_sh60("__fd", "fd_42(0.05%) alone, without the newest-date term")(_sh60_alpha("fd"))
+_sh60("__med", "raw = -median of fs over the 42 dates (catalogue variant: it ignores spikes "
+      "too)")(_sh60_alpha("med"))  # fmt: skip
+_sh60("__run", "raw = -the longest run of consecutive dates with fs >= 0.05% in the 42 "
+      "(catalogue variant)")(_sh60_alpha("run"))  # fmt: skip
+
+
+# SH60, second batch (planned before any result): the catalogue's doubt test (the spike part
+# against the persistence), the level forms the day count competes with, the old file-mean
+# measure, and the persistence among failers only and net of the level
+
+_sh60("__spike_ctrl", "Control (the catalogue's doubt test): raw = -(fm_42 - the median of fs "
+      "over the 42 dates), the spike part")(_sh60_alpha("spike"))  # fmt: skip
+_sh60("__fm_ctrl", "Control: raw = -fm_42, the mean of fs over the 42 dates (the level, "
+      "spikes included)")(_sh60_alpha("fm"))  # fmt: skip
+_sh60("__fx_ctrl", "Control: raw = -the largest fs over the 42 dates (the spike's size)")(
+    _sh60_alpha("fx")
+)
+_sh60("__fm10_ctrl", "Control: raw = -fm_10, the mean of fs over the 10 latest dates (about "
+      "the latest file: dx_ftd_constraint's measure, on the shares at each date)",
+      horizon="1-4w")(_sh60_alpha("fm", 10))  # fmt: skip
+
+
+@_sh60("__among", "traded among names with at least one date at fs >= 0.05% in the 42 only "
+       "(gated): persistent against occasional failers", gated=True)  # fmt: skip
+def _sh60_among(p, c):
+    x = _stat60(p, c, "main")
+    with np.errstate(invalid="ignore"):
+        return ops.gate(-x, x > 0, hold=5)
+
+
+@_sh60("__xlvl", "raw = -(the catalogue's score residual, cross-sectional OLS among members, "
+       "inputs winsorised, on ln(fm_42 + 0.001%)): the day count net of the fails level")  # fmt: skip
+def _sh60_xlvl(p, c):
+    def f():
+        lv = np.log(_stat60(p, c, "fm") + np.float32(1e-5)).astype(np.float32)
+        return _resid(p, c, _stat60(p, c, "main"), [lv])
+
+    return -c.get("r2sh60_xlvl", f)
+
+
+# SH60, third batch (planned before any result): where the catalogue predicts it is stronger
+# (half S, volatile names, from 2018 high short interest) and the shape
+
+
+def _hivol60(p, c, high: bool) -> np.ndarray:
+    s = ops.delay(c.vol63, 1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        med = np.nanmedian(np.where(p.member, s, np.nan), axis=1, keepdims=True)
+    with np.errstate(invalid="ignore"):
+        return (s >= med) if high else (s < med)
+
+
+def _hisir60(p, c) -> np.ndarray:
+    """Members whose short interest over shares (latest FINRA report known at t; shares from
+    the close of t-1) is at or above the day's median; False where unknown (before 2018)."""
+
+    def f():
+        from veyra.research.alphas.dx.fl_short import short_interest
+
+        with np.errstate(invalid="ignore", divide="ignore"):
+            sh = ops.delay(np.where(p.close > 0, c.fund("mcap") / p.close, np.nan), 1)
+            sir = np.where(sh > 0, short_interest(p, c) / sh, np.nan)
+        sir = np.where(p.member, sir, np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(sir, axis=1, keepdims=True)
+        with np.errstate(invalid="ignore"):
+            return (sir >= med).astype(np.float32)
+
+    return c.get("r2sh60_hisir", f) > 0
+
+
+@_sh60("__small", "traded in the less liquid half only (63-session dollar volume through t-1; "
+       "catalogue: stronger in half S)", gated=True)  # fmt: skip
+def _sh60_small(p, c):
+    return ops.gate(-_stat60(p, c, "main"), _half(p, c, True), hold=5)
+
+
+@_sh60("__large", "traded in the more liquid half only (mirror)", gated=True)
+def _sh60_large(p, c):
+    return ops.gate(-_stat60(p, c, "main"), _half(p, c, False), hold=5)
+
+
+@_sh60("__hivol", "traded among names with above-median 63-session volatility (through t-1) "
+       "only (catalogue: stronger among volatile names)", gated=True)  # fmt: skip
+def _sh60_hivol(p, c):
+    return ops.gate(-_stat60(p, c, "main"), _hivol60(p, c, True), hold=5)
+
+
+@_sh60("__lovol", "traded among names with below-median volatility only (mirror)", gated=True)
+def _sh60_lovol(p, c):
+    return ops.gate(-_stat60(p, c, "main"), _hivol60(p, c, False), hold=5)
+
+
+@_sh60("__hisir", "traded among names with short interest over shares at or above the day's "
+       "median only (latest FINRA report known at t; 2018 on, no position before; catalogue: "
+       "stronger where sir is high)", gated=True)  # fmt: skip
+def _sh60_hisir(p, c):
+    x = ops.gate(-_stat60(p, c, "main"), _hisir60(p, c), hold=5)
+    live = np.isfinite(x).any(axis=1, keepdims=True)
+    return np.where(live, x, np.nan)
+
+
+_sh60("__z", "z transform (more persistent fails weigh more)", transform="z")(_sh60_alpha())
+
+
+# SH60, fourth batch (after the first three: every form earns 0.1-0.35 at h0 and twice that
+# smoothed; the 63-date window beats 42 and 10, and 0.01% beats 0.05% and 0.2%. A scratch
+# sort on ex shows why: the forward 63-session industry-relative return falls steeply with
+# fd_42 (about +0.4% for names without fails, -0.3% for fd up to 0.1, -2% to -12% for fd
+# above 0.1), but 95% of the failers sit in the flat first bucket, and the rank transform
+# gives the tail no more weight than them. Longer windows, the z transform and tail-only
+# books)
+
+_sh60("__n126", "W = 126 settlement dates (window curve past the catalogue's)")(
+    _sh60_alpha("main", 126)
+)
+_sh60("__n252", "W = 252 settlement dates (window curve)")(_sh60_alpha("main", 252))
+_sh60("__bp1_z", "threshold c = 0.01%, z transform", transform="z")(_sh60_alpha("main", 42, 1e-4))
+_sh60("__n63_z", "W = 63 dates, z transform", transform="z")(_sh60_alpha("main", 63))
+_sh60("__n126_z", "W = 126 dates, z transform", transform="z")(_sh60_alpha("main", 126))
+_sh60("__spike_z_ctrl", "Control (the doubt test in the z shape): raw = -(fm_42 - median), "
+      "z transform", transform="z")(_sh60_alpha("spike"))  # fmt: skip
+_sh60("__fm_z_ctrl", "Control: raw = -fm_42, z transform", transform="z")(_sh60_alpha("fm"))
+
+
+def _tail60(p, c, lo: float, w: int = 42, graded: bool = True) -> np.ndarray:
+    x = _stat60(p, c, "fd", w)
+    with np.errstate(invalid="ignore"):
+        hit = x >= lo
+    return np.where(hit, -(x if graded else 1.0), np.where(np.isfinite(x), 0.0, np.nan)).astype(
+        np.float32
+    )
+
+
+_sh60("__tail10_z", "tail book: raw = -fd_42 where fd_42 >= 0.1, else 0; z transform",
+      transform="z")(lambda p, c: _tail60(p, c, 0.1))  # fmt: skip
+_sh60("__tail25_z", "tail book: raw = -fd_42 where fd_42 >= 0.25, else 0; z transform",
+      transform="z")(lambda p, c: _tail60(p, c, 0.25))  # fmt: skip
+_sh60("__tail25", "tail flag: raw = -1 where fd_42 >= 0.25, else 0 (rank: two groups)")(
+    lambda p, c: _tail60(p, c, 0.25, graded=False)
+)
+
+
+# SH60, fourth batch, continued (after the third: the less liquid half earns 0.64 at h0 and
+# the more liquid half -0.37; the z transform lifts the whole book from 0.19 to 0.43): the
+# z shape and the longer window in the less liquid half (subset chosen after the split)
+
+
+@_sh60("__small_z", "the less liquid half only (gated), z transform", gated=True, transform="z")
+def _sh60_small_z(p, c):
+    return ops.gate(-_stat60(p, c, "main"), _half(p, c, True), hold=5)
+
+
+@_sh60("__n126_small", "W = 126 dates, the less liquid half only (gated)", gated=True)
+def _sh60_n126_small(p, c):
+    return ops.gate(-_stat60(p, c, "main", 126), _half(p, c, True), hold=5)
+
+
+# SH60, fifth batch (after the fourth: the z transform lifts every window (42: 0.43, 63:
+# 0.53, 126: 0.65) and the less liquid half (0.85); a tail flag at fd >= 0.25 earns 0.58; a
+# scratch double sort on ex finds persistence monotone within every spike bucket and the
+# spike part flat within persistence buckets, and the effect only among volatile names):
+# the z shape at the longer windows and in the subsets
+
+
+def _gz60(w: int, mask: str):
+    def fn(p, c):
+        m = {"small": lambda: _half(p, c, True), "large": lambda: _half(p, c, False),
+             "hivol": lambda: _hivol60(p, c, True)}[mask]()  # fmt: skip
+        return ops.gate(-_stat60(p, c, "main", w), m, hold=5)
+
+    return fn
+
+
+_sh60("__n252_z", "W = 252 dates, z transform", transform="z")(_sh60_alpha("main", 252))
+_sh60("__n126_small_z", "W = 126 dates, the less liquid half only (gated), z transform",
+      gated=True, transform="z")(_gz60(126, "small"))  # fmt: skip
+_sh60("__n252_small_z", "W = 252 dates, the less liquid half only (gated), z transform",
+      gated=True, transform="z")(_gz60(252, "small"))  # fmt: skip
+_sh60("__n126_large_z", "W = 126 dates, the more liquid half only (gated), z transform "
+      "(mirror)", gated=True, transform="z")(_gz60(126, "large"))  # fmt: skip
+_sh60("__hivol_z", "names with above-median volatility only (gated), z transform", gated=True,
+      transform="z")(_gz60(42, "hivol"))  # fmt: skip
+_sh60("__n126_hivol_z", "W = 126 dates, names with above-median volatility only (gated), z "
+      "transform", gated=True, transform="z")(_gz60(126, "hivol"))  # fmt: skip
+
+
+# SH60, sixth batch (after the fifth: W = 126 in the less liquid half with the z transform
+# earns 1.14 at h0 (252: 1.06; 42: 0.85); the more liquid half is flat at 126 too (0.12); the
+# volatile half earns 0.70): the plateau of that form (window 63, threshold 0.01%), the doubt
+# test at its form, and the short-interest subset in the z shape
+
+
+def _gzk60(kind: str, w: int, cth: float, mask: str):
+    def fn(p, c):
+        m = _hisir60(p, c) if mask == "hisir" else _half(p, c, True)
+        x = ops.gate(-_stat60(p, c, kind, w, cth), m, hold=5)
+        return np.where(np.isfinite(x).any(axis=1, keepdims=True), x, np.nan)
+
+    return fn
+
+
+_sh60("__n63_small_z", "W = 63 dates, the less liquid half only (gated), z transform",
+      gated=True, transform="z")(_gzk60("main", 63, _C60, "small"))  # fmt: skip
+_sh60("__n126_bp1_small_z", "W = 126 dates, c = 0.01%, the less liquid half only (gated), z "
+      "transform", gated=True, transform="z")(_gzk60("main", 126, 1e-4, "small"))  # fmt: skip
+_sh60("__n126_small_spike_z_ctrl", "Control (the doubt test at the best form): raw = -(fm_126 "
+      "- the median of fs over the 126 dates), the less liquid half only (gated), z transform",
+      gated=True, transform="z")(_gzk60("spike", 126, _C60, "small"))  # fmt: skip
+_sh60("__n126_hisir_z", "W = 126 dates, names with short interest over shares at or above the "
+      "day's median only (gated; 2018 on), z transform", gated=True,
+      transform="z")(_gzk60("main", 126, _C60, "hisir"))  # fmt: skip
