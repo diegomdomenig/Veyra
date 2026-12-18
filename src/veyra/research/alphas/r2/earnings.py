@@ -3162,3 +3162,536 @@ def ea24_pre_x4_small(p, c):
        transform="z", gated=True)  # fmt: skip
 def ea24_small_z(p, c):
     return ops.gate(_win24(p, c), _liq24(c) < 0)
+
+
+# =========================================================================== EA71
+# EA71 ``runup_reversal_into_release``: market makers do not want to carry inventory into a
+# release, so price pressure in the last days before a regular release date is larger than
+# usual and reverses at or just after it (So & Wang 2014). The recent industry-relative move
+# is faded only in the expected window W(2) of the next release of a regular reporter,
+# weighted by how large the name's earnings-day moves are relative to ordinary days (JR).
+# Report: docs/alpha_research/reports/earnings/EA71.md.
+#
+# Timing: the window is EA24's, from predicted dates only (X: the first session on or after
+# the release date of the same fiscal quarter a year earlier + 364 days, fixed at the latest
+# release a; rows X - k <= t <= X + 10 while no later release is known by 15:30 of t, so the
+# position held at the close of the last window row earns the first reaction). ar[t] = ret[t]
+# less the equal-weighted mean ret[t] of the universe names (one line per company) in the
+# same 2-digit SIC (at least 8, else all of them). RV_k[t] = -(ar[t-k] + ... + ar[t-1]) /
+# sigma63[t], sigma63[t] the std of ar over t-63 .. t-1: close to close through the close of
+# t-1, traded at the close of t. The ``1530`` variants end the move at 15:30 of t instead:
+# ar[t-k+1] + ... + ar[t-1] plus the industry-relative close(t-1) -> 15:30(t) return (the
+# snapshot, same industry rule), still traded at the close of t.
+# REG (regular reporter): the std of the release's known row minus the X the previous
+# release expected for it (sessions), over the latest release and the 7 before it (at least
+# 4, release rows at most REGLB71 sessions before a; errors beyond +-40 sessions clipped);
+# regular when <= REGMAX71 = 3 sessions (the catalogue's 4 calendar days). JR = ANNVOL /
+# sigma63[t], ANNVOL the mean |ar[a]| over the latest release and the 7 before it (at least 4,
+# price rows within LB8 sessions), laid at a + 1 (it contains the close of a).
+#
+# Look-back (decision 12): the window reads its release at most AGE24 - 1 = 99 sessions back;
+# REG reads releases at most REGLB71 = 560 sessions before it, each of whose X read the
+# release of the same quarter a year before the next (about 190 sessions earlier still):
+# 99 + 560 + 260 < 1,008. ANNVOL reads releases within LB8 = 690 sessions (99 + 690 = 789);
+# sigma63 and RV read 64 rows.
+
+REGMAX71 = 3  # sessions: a regular reporter's REG (catalogue: 4 calendar days)
+REGLB71 = 560  # REG: previous releases at most this many sessions before a
+_EV71: dict[tuple, pl.DataFrame] = {}
+
+
+def _indrel71(c: Ctx, x: np.ndarray) -> np.ndarray:
+    """x less the equal-weighted mean of x over the universe names in the same 2-digit SIC
+    (at least 8 that session; else over all universe names); float32."""
+    out = np.full(x.shape, np.nan, dtype=np.float32)
+    sic, uni = c.sic, c.univ
+    for t in range(x.shape[0]):
+        xt = x[t].astype(np.float64)
+        ok = uni[t] & np.isfinite(xt) & (sic[t] >= 0)
+        if not ok.any():
+            continue
+        g = sic[t, ok].astype(np.int64)
+        s = np.bincount(g, weights=xt[ok], minlength=100)
+        n = np.bincount(g, minlength=100)
+        mk = xt[ok].mean()
+        gm = np.where(n >= 8, s / np.maximum(n, 1), mk)
+        gi = sic[t].astype(np.int64)
+        out[t] = xt - np.where(gi >= 0, gm[np.clip(gi, 0, None)], mk)
+    return out
+
+
+def _ar71(c: Ctx) -> np.ndarray:
+    """Catalogue S3's ar[t] (close to close of t)."""
+    return c.get("r2ea71_ar", lambda: _indrel71(c, c.p.ret))
+
+
+def _ar1530_71(c: Ctx) -> np.ndarray:
+    """ar of the close(t-1) -> 15:30(t) return (``r_1530``), same industry rule."""
+    return c.get("r2ea71_ar1530", lambda: _indrel71(c, c.r_1530))
+
+
+def _sig71(c: Ctx) -> np.ndarray:
+    """sigma63[t]: std of ar over t-63 .. t-1."""
+    return c.get("r2ea71_sig", lambda: ops.delay(ops.ts_std(_ar71(c), 63), 1))
+
+
+def releases_ea71(p, c: Ctx) -> pl.DataFrame:
+    """EA24's releases (EA1's keys and X) with EA71's fields, one row per release:
+
+    - ``err``: the known row minus the X the previous release (the fiscal quarter before)
+      expected for it, clipped at +-40 sessions; NaN without one;
+    - ``reg``: the std (ddof 1) of ``err`` over this release and the 7 before it whose rows
+      are at most ``REGLB71`` sessions before a (at least 4);
+    - ``annvol``: the mean |ar[a]| over this release and the 7 before it (price rows within
+      ``LB8``; at least 4): usable from a + 1.
+    """
+    key = _panel_key(p)
+    if key in _EV71:
+        return _EV71[key]
+    ev = releases_ea24(p).select("row", "col", "fy", "fp", "x").sort("col", "row", "fy", "fp")
+    r, cc = ev["row"].to_numpy(), ev["col"].to_numpy()
+    x = ev["x"].cast(pl.Float64).fill_null(np.nan).to_numpy()
+    fp = np.array(ev["fp"].to_list(), dtype=object)
+    m = len(r)
+    err = np.full(m, np.nan)
+    if m > 1:
+        same = cc[1:] == cc[:-1]
+        nq = [_NEXTQ.get(a) == b for a, b in zip(fp[:-1], fp[1:], strict=True)]
+        nextq = np.array(nq, dtype=bool)
+        e = r[1:].astype(np.float64) - x[:-1]
+        err[1:] = np.where(same & nextq & np.isfinite(x[:-1]), np.clip(e, -40, 40), np.nan)
+    vals = np.column_stack([err, _prev_vals(err, r, cc, 7, REGLB71)])
+    cnt = np.isfinite(vals).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        reg = np.where(cnt >= 4, np.nanstd(vals, axis=1, ddof=1), np.nan)
+    ar = _ar71(c)
+    ear = np.abs(ar[r, cc].astype(np.float64)) if m else np.zeros(0)
+    annvol = _nanstat(np.column_stack([ear, _prev_vals(ear, r, cc, 7, LB8)]), "mean", 4)
+    out = ev.select("row", "col", "fy", "fp").with_columns(
+        pl.Series("err", err), pl.Series("reg", reg), pl.Series("annvol", annvol)
+    )
+    _EV71[key] = out
+    return out
+
+
+def _lay71(p, c: Ctx, field: str, shift: int, fill: float) -> np.ndarray:
+    """(T, N) float32 NaN with each release's ``field`` at (row + shift, col), ``fill`` where
+    the release has none (so that the latest release always wins a forward fill)."""
+    ev = releases_ea71(p, c).sort("row", "fy", "fp")
+    out = np.full((p.T, p.N), np.nan, dtype=np.float32)
+    v = ev[field].cast(pl.Float64).fill_null(np.nan).to_numpy()
+    v = np.where(np.isfinite(v), v, fill)
+    r, cc = ev["row"].to_numpy() + shift, ev["col"].to_numpy()
+    ok = r < p.T
+    out[r[ok], cc[ok]] = v[ok]
+    return out
+
+
+def _reg71(p, c: Ctx) -> np.ndarray:
+    """REG of the latest release known at t (1e3 where it has none)."""
+    return c.get("r2ea71_reg", lambda: ops.ffill(c.get(
+        "r2ea71_ev_reg", lambda: _lay71(p, c, "reg", 0, 1e3))))  # fmt: skip
+
+
+def _jr71(p, c: Ctx) -> np.ndarray:
+    """JR[t] = ANNVOL of the latest release (known from a + 1) / sigma63[t]; NaN without."""
+
+    def f():
+        av = ops.ffill(c.get("r2ea71_ev_annvol", lambda: _lay71(p, c, "annvol", 1, -1.0)))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(av >= 0, av / _sig71(c), np.nan).astype(np.float32)
+
+    return c.get("r2ea71_jr", f)
+
+
+def _move71(c: Ctx, k: int, at1530: bool = False) -> np.ndarray:
+    """The industry-relative move over the k sessions to the close of t-1 (``at1530``: the k
+    sessions to 15:30 of t: k-1 full days and the partial day t)."""
+
+    def f():
+        ar = _ar71(c)
+        if at1530:  # the partial day t and the k - 1 full days before it
+            m = _ar1530_71(c).astype(np.float32)
+            for j in range(1, k):
+                m = m + ops.delay(ar, j)
+        else:  # the k full days t-k .. t-1
+            m = ops.delay(ar, 1)
+            for j in range(2, k + 1):
+                m = m + ops.delay(ar, j)
+        return m.astype(np.float32)
+
+    return c.get(f"r2ea71_mv{k}" + ("_1530" if at1530 else ""), f)
+
+
+def _rv71(c: Ctx, k: int = 3, at1530: bool = False) -> np.ndarray:
+    """RV_k = -move / sigma63[t]."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return (-_move71(c, k, at1530) / _sig71(c)).astype(np.float32)
+
+
+def _w71(p, c: Ctx, k: int = 2) -> np.ndarray:
+    """Rows of W(k) of the latest release (EA24's window, predicted dates only)."""
+    return np.isfinite(_win24x(p, c, "x", -k, 10))
+
+
+def _ea71(p, c: Ctx, k: int = 3, w: int = 2, reg: bool = True, jr: bool = True,
+          at1530: bool = False, rv: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
+    """EA71 score: RV_k (or ``rv``) on the rows of W(w) (regular reporters only when ``reg``),
+    times 0.5 + the percentile rank of JR among the scored names when ``jr`` (names without
+    JR are dropped); NaN elsewhere and on sessions with fewer than ``MIN_LIVE`` names."""
+    on = _w71(p, c, w)
+    if reg:
+        on &= _reg71(p, c) <= REGMAX71
+    s = np.where(on, _rv71(c, k, at1530) if rv is None else rv, np.float32(np.nan))
+    if jr:
+        j = np.where(np.isfinite(s), _jr71(p, c), np.float32(np.nan))
+        s = s * (np.float32(1.0) + ops.cs_rank(j))  # 0.5 + pct, pct = rank + 0.5
+    s = s.astype(np.float32)
+    s[np.isfinite(s).sum(axis=1) < MIN_LIVE] = np.nan
+    return s
+
+
+_N71 = "r2_ea71_runup_reversal_into_release"
+_DESC71 = (
+    "EA71: minus the industry-relative move over the last k sessions over its 63-session "
+    "std, only in the expected window W(w) of the next release (X - w .. X + 10 until a "
+    "release is known; X: the next fiscal quarter's release date a year earlier + 364 days)"
+)
+
+
+# ---- EA71 batch 1: the catalogue form (k = 3, W(2), regular reporters, JR weight) and its
+# catalogue variants (look-back 1 / 5, all reporters, no JR weight, W(1)), z against rank,
+# and the size halves (catalogue: stronger in the smaller half)
+
+
+@alpha(_N71, FAMILY, "EA71", _DESC71 + "; k = 3, W(2), regular reporters, weighted by 0.5 + "
+       "the percentile rank of JR (earnings-day moves over ordinary days); ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea71_main(p, c):
+    return _ea71(p, c)
+
+
+@alpha(f"{_N71}__z", FAMILY, "EA71", _DESC71 + "; k = 3, W(2), regular reporters, JR "
+       "weight; z-scored", horizon="days", transform="z", gated=True)  # fmt: skip
+def ea71_z(p, c):
+    return _ea71(p, c)
+
+
+@alpha(f"{_N71}__lb1", FAMILY, "EA71", _DESC71 + "; k = 1, W(2), regular reporters, JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_lb1(p, c):
+    return _ea71(p, c, k=1)
+
+
+@alpha(f"{_N71}__lb5", FAMILY, "EA71", _DESC71 + "; k = 5, W(2), regular reporters, JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_lb5(p, c):
+    return _ea71(p, c, k=5)
+
+
+@alpha(f"{_N71}__allrep", FAMILY, "EA71", _DESC71 + "; k = 3, W(2), all reporters, JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_allrep(p, c):
+    return _ea71(p, c, reg=False)
+
+
+@alpha(f"{_N71}__nojr", FAMILY, "EA71", _DESC71 + "; k = 3, W(2), regular reporters, no JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_nojr(p, c):
+    return _ea71(p, c, jr=False)
+
+
+@alpha(f"{_N71}__w1", FAMILY, "EA71", _DESC71 + "; k = 3, W(1), regular reporters, JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_w1(p, c):
+    return _ea71(p, c, w=1)
+
+
+@alpha(f"{_N71}__small", FAMILY, "EA71", _DESC71 + "; k = 3, W(2), regular reporters, JR "
+       "weight, less liquid half (63-session dollar volume rank through t-1); ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea71_small(p, c):
+    return ops.gate(_ea71(p, c), _liq24(c) < 0)
+
+
+@alpha(f"{_N71}__large", FAMILY, "EA71", _DESC71 + "; k = 3, W(2), regular reporters, JR "
+       "weight, more liquid half (63-session dollar volume rank through t-1); ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea71_large(p, c):
+    return ops.gate(_ea71(p, c), _liq24(c) >= 0)
+
+
+# ---- EA71 batch 2 (planned with the first): the 15:30 timing (the move to 15:30 of t, as the
+# px_short reversals that worked best), the plain reversal in the window (all reporters, no
+# JR weight), a wider window W(5), the run-up accumulated since X - 5, the run-up on heavy
+# volume (inventory pressure needs volume), and the off-event control (the same RV on rows
+# outside every window, for the per-unit comparison)
+
+
+def _runup71(p, c: Ctx, lo: int = 5) -> np.ndarray:
+    """-(ar[X - lo] + ... + ar[t-1]) / sigma63[t] on rows t >= X - lo + 1 of the latest
+    release's window (X fixed at its release), else NaN."""
+    ar = _ar71(c)
+    rows = np.arange(ar.shape[0], dtype=np.float32)[:, None]
+    xr = _ev24(p, c, "x")
+    rel = _ev(p, c, "rel")
+    anyrel = np.isfinite(rel) | np.isfinite(xr)
+    x = ops.ffill(np.where(anyrel, np.where(np.isfinite(xr), xr, np.float32(-1e7)), np.nan))
+    cs = np.cumsum(np.nan_to_num(ar, nan=0.0), axis=0, dtype=np.float64)  # cs[t] = sum to t
+    T, N = ar.shape
+    with np.errstate(invalid="ignore"):
+        start = x - lo  # first summed row
+        ok = np.isfinite(x) & (rows - 1 >= start) & (start >= 1)
+    s0 = np.where(ok, start - 1, 0).astype(np.int64)
+    t1 = np.clip(np.arange(T) - 1, 0, None)[:, None]
+    cols = np.arange(N)[None, :]
+    m = cs[t1, cols] - cs[s0, cols]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = np.where(ok, -m / _sig71(c), np.nan)
+    return out.astype(np.float32)
+
+
+def _abvol71(c: Ctx) -> np.ndarray:
+    """log(mean dollar volume over t-3 .. t-1 / mean over t-63 .. t-4)."""
+
+    def f():
+        dv = c.p.dv.astype(np.float64)
+        a = ops.delay(ops.ts_mean(dv, 3, 3), 1)
+        b = ops.delay(ops.ts_mean(dv, 60, 40), 4)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.log(a / b).astype(np.float32)
+
+    return c.get("r2ea71_abvol", f)
+
+
+@alpha(f"{_N71}__1530", FAMILY, "EA71", _DESC71 + "; k = 3 ending at 15:30 of t (the partial "
+       "day t and t-2, t-1), W(2), regular reporters, JR weight; ranked", horizon="days",
+       gated=True)  # fmt: skip
+def ea71_1530(p, c):
+    return _ea71(p, c, at1530=True)
+
+
+@alpha(f"{_N71}__lb1_1530", FAMILY, "EA71", _DESC71 + "; k = 1 ending at 15:30 of t (the "
+       "partial day t only), W(2), regular reporters, JR weight; ranked", horizon="days",
+       gated=True)  # fmt: skip
+def ea71_lb1_1530(p, c):
+    return _ea71(p, c, k=1, at1530=True)
+
+
+@alpha(f"{_N71}__plain", FAMILY, "EA71", _DESC71 + "; k = 3, W(2), all reporters, no JR "
+       "weight (the plain reversal inside the window); ranked", horizon="days",
+       gated=True)  # fmt: skip
+def ea71_plain(p, c):
+    return _ea71(p, c, reg=False, jr=False)
+
+
+@alpha(f"{_N71}__w5", FAMILY, "EA71", _DESC71 + "; k = 3, W(5), regular reporters, JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_w5(p, c):
+    return _ea71(p, c, w=5)
+
+
+@alpha(f"{_N71}__cum", FAMILY, "EA71", "EA71: minus the industry-relative run-up from X - 5 "
+       "to the close of t-1 over its 63-session std, in W(2) (X: the next fiscal quarter's "
+       "release date a year earlier + 364 days), regular reporters, JR weight; ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea71_cum(p, c):
+    return _ea71(p, c, rv=_runup71(p, c, 5))
+
+
+@alpha(f"{_N71}__hiav", FAMILY, "EA71", _DESC71 + "; k = 3, W(2), regular reporters, JR "
+       "weight, only where the dollar volume of t-3 .. t-1 is above its 60-session mean "
+       "before; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_hiav(p, c):
+    return ops.gate(_ea71(p, c), _abvol71(c) > 0)
+
+
+@alpha(f"{_N71}__off_ctrl", FAMILY, "EA71", "EA71 CONTROL: minus the industry-relative move "
+       "over t-3 .. t-1 over its 63-session std, on every name outside the expected windows "
+       "W(2) of the next release and with no release known in t-4 .. t (plain off-event "
+       "reversal at the same scaling); ranked", horizon="days")  # fmt: skip
+def ea71_off_ctrl(p, c):
+    rel = np.isfinite(_ev(p, c, "rel"))
+    recent = rel.copy()
+    for j in range(1, 5):
+        recent |= ops.delay(rel.astype(np.float32), j) > 0
+    off = ~_w71(p, c, 2) & ~recent
+    return np.where(off, _rv71(c, 3), np.float32(np.nan)).astype(np.float32)
+
+
+# ---- EA71 batch 3, after batches 1-2 and the diagnostics (report section 3): the close-to-close
+# move to t-1 reverses no more inside W(2) than outside it (per unit 0.1x), but the partial
+# day t (close of t-1 to 15:30 of t) reverses about 7x as much per unit inside the window. The
+# partial-day form (``__lb1_1530``) on a plateau of the window, the reporters kept, the JR
+# weight, the look-back (k = 2), z, the size halves, and its off-event control; and the
+# close-to-close form in W(3) (the event study's reversal falls on X - 2) and W(10).
+
+
+def _off71(p, c: Ctx, rv: np.ndarray) -> np.ndarray:
+    """``rv`` on every name outside the windows W(2) with no release known in t-4 .. t."""
+    rel = np.isfinite(_ev(p, c, "rel"))
+    recent = rel.copy()
+    for j in range(1, 5):
+        recent |= ops.delay(rel.astype(np.float32), j) > 0
+    off = ~_w71(p, c, 2) & ~recent
+    return np.where(off, rv, np.float32(np.nan)).astype(np.float32)
+
+
+_D1530 = (
+    "EA71: minus the industry-relative move from the close of t-1 to 15:30 of t over its "
+    "63-session std, only in the expected window W(w) of the next release (X - w .. X + 10 "
+    "until a release is known; X: the next fiscal quarter's release date a year earlier + "
+    "364 days)"
+)
+
+
+@alpha(f"{_N71}__lb1_1530_all", FAMILY, "EA71", _D1530 + "; W(2), all reporters, JR weight; "
+       "ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_all(p, c):
+    return _ea71(p, c, k=1, at1530=True, reg=False)
+
+
+@alpha(f"{_N71}__lb1_1530_nojr", FAMILY, "EA71", _D1530 + "; W(2), regular reporters, no JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_nojr(p, c):
+    return _ea71(p, c, k=1, at1530=True, jr=False)
+
+
+@alpha(f"{_N71}__lb1_1530_plain", FAMILY, "EA71", _D1530 + "; W(2), all reporters, no JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_plain(p, c):
+    return _ea71(p, c, k=1, at1530=True, reg=False, jr=False)
+
+
+@alpha(f"{_N71}__lb1_1530_w1", FAMILY, "EA71", _D1530 + "; W(1), regular reporters, JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_w1(p, c):
+    return _ea71(p, c, k=1, at1530=True, w=1)
+
+
+@alpha(f"{_N71}__lb1_1530_w5", FAMILY, "EA71", _D1530 + "; W(5), regular reporters, JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_w5(p, c):
+    return _ea71(p, c, k=1, at1530=True, w=5)
+
+
+@alpha(f"{_N71}__lb1_1530_z", FAMILY, "EA71", _D1530 + "; W(2), regular reporters, JR "
+       "weight; z-scored", horizon="days", transform="z", gated=True)  # fmt: skip
+def ea71_lb1_1530_z(p, c):
+    return _ea71(p, c, k=1, at1530=True)
+
+
+@alpha(f"{_N71}__lb2_1530", FAMILY, "EA71", _DESC71 + "; k = 2 ending at 15:30 of t (the "
+       "partial day t and t-1), W(2), regular reporters, JR weight; ranked", horizon="days",
+       gated=True)  # fmt: skip
+def ea71_lb2_1530(p, c):
+    return _ea71(p, c, k=2, at1530=True)
+
+
+@alpha(f"{_N71}__lb1_1530_small", FAMILY, "EA71", _D1530 + "; W(2), regular reporters, JR "
+       "weight, less liquid half (63-session dollar volume rank through t-1); ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_small(p, c):
+    return ops.gate(_ea71(p, c, k=1, at1530=True), _liq24(c) < 0)
+
+
+@alpha(f"{_N71}__lb1_1530_large", FAMILY, "EA71", _D1530 + "; W(2), regular reporters, JR "
+       "weight, more liquid half (63-session dollar volume rank through t-1); ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_large(p, c):
+    return ops.gate(_ea71(p, c, k=1, at1530=True), _liq24(c) >= 0)
+
+
+@alpha(f"{_N71}__w3", FAMILY, "EA71", _DESC71 + "; k = 3, W(3), regular reporters, JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_w3(p, c):
+    return _ea71(p, c, w=3)
+
+
+@alpha(f"{_N71}__w10", FAMILY, "EA71", _DESC71 + "; k = 3, W(10), regular reporters, JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_w10(p, c):
+    return _ea71(p, c, w=10)
+
+
+@alpha(f"{_N71}__w5_plain", FAMILY, "EA71", _DESC71 + "; k = 3, W(5), all reporters, no JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_w5_plain(p, c):
+    return _ea71(p, c, w=5, reg=False, jr=False)
+
+
+@alpha(f"{_N71}__off1530_ctrl", FAMILY, "EA71", "EA71 CONTROL: minus the industry-relative "
+       "move from the close of t-1 to 15:30 of t over its 63-session std, on every name "
+       "outside the expected windows W(2) of the next release and with no release known in "
+       "t-4 .. t (plain off-event partial-day reversal); ranked", horizon="days")  # fmt: skip
+def ea71_off1530_ctrl(p, c):
+    return _off71(p, c, _rv71(c, 1, at1530=True))
+
+
+# ---- EA71 batch 4, after batch 3 and the partial-day diagnostics (report section 3): the
+# partial-day form earns most with every reporter and no JR weight (``__lb1_1530_plain``);
+# the reversal sits in the last row before the release and in the more liquid half, and does
+# not continue past t+1 (no hold). Its plateau: window W(1) / W(5) / W(10), z, k = 2, the size
+# halves, inverse-volatility sizing, and the irregular reporters alone.
+
+
+@alpha(f"{_N71}__lb1_1530_plain_z", FAMILY, "EA71", _D1530 + "; W(2), all reporters, no JR "
+       "weight; z-scored", horizon="days", transform="z", gated=True)  # fmt: skip
+def ea71_lb1_1530_plain_z(p, c):
+    return _ea71(p, c, k=1, at1530=True, reg=False, jr=False)
+
+
+@alpha(f"{_N71}__lb1_1530_plain_w1", FAMILY, "EA71", _D1530 + "; W(1), all reporters, no JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_plain_w1(p, c):
+    return _ea71(p, c, k=1, at1530=True, w=1, reg=False, jr=False)
+
+
+@alpha(f"{_N71}__lb1_1530_plain_w5", FAMILY, "EA71", _D1530 + "; W(5), all reporters, no JR "
+       "weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_plain_w5(p, c):
+    return _ea71(p, c, k=1, at1530=True, w=5, reg=False, jr=False)
+
+
+@alpha(f"{_N71}__lb1_1530_plain_w10", FAMILY, "EA71", _D1530 + "; W(10), all reporters, no "
+       "JR weight; ranked", horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_plain_w10(p, c):
+    return _ea71(p, c, k=1, at1530=True, w=10, reg=False, jr=False)
+
+
+@alpha(f"{_N71}__lb2_1530_plain", FAMILY, "EA71", _DESC71 + "; k = 2 ending at 15:30 of t "
+       "(the partial day t and t-1), W(2), all reporters, no JR weight; ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea71_lb2_1530_plain(p, c):
+    return _ea71(p, c, k=2, at1530=True, reg=False, jr=False)
+
+
+@alpha(f"{_N71}__lb1_1530_plain_large", FAMILY, "EA71", _D1530 + "; W(2), all reporters, no "
+       "JR weight, more liquid half (63-session dollar volume rank through t-1); ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_plain_large(p, c):
+    return ops.gate(_ea71(p, c, k=1, at1530=True, reg=False, jr=False), _liq24(c) >= 0)
+
+
+@alpha(f"{_N71}__lb1_1530_plain_small", FAMILY, "EA71", _D1530 + "; W(2), all reporters, no "
+       "JR weight, less liquid half (63-session dollar volume rank through t-1); ranked",
+       horizon="days", gated=True)  # fmt: skip
+def ea71_lb1_1530_plain_small(p, c):
+    return ops.gate(_ea71(p, c, k=1, at1530=True, reg=False, jr=False), _liq24(c) < 0)
+
+
+@alpha(f"{_N71}__lb1_1530_plain_vs", FAMILY, "EA71", _D1530 + "; W(2), all reporters, no JR "
+       "weight; ranked, inverse-volatility sized", horizon="days", scale="vol",
+       gated=True)  # fmt: skip
+def ea71_lb1_1530_plain_vs(p, c):
+    return _ea71(p, c, k=1, at1530=True, reg=False, jr=False)
+
+
+@alpha(f"{_N71}__lb1_1530_irreg", FAMILY, "EA71", _D1530 + "; W(2), irregular reporters only "
+       "(REG above 3 sessions or unknown), no JR weight; ranked", horizon="days",
+       gated=True)  # fmt: skip
+def ea71_lb1_1530_irreg(p, c):
+    s = _ea71(p, c, k=1, at1530=True, reg=False, jr=False)
+    s = np.where(_reg71(p, c) > REGMAX71, s, np.float32(np.nan)).astype(np.float32)
+    s[np.isfinite(s).sum(axis=1) < MIN_LIVE] = np.nan
+    return s
