@@ -2108,3 +2108,266 @@ def _pm59_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict 
 
 for _v in _PM59_VARIANTS:
     _pm59_register(*_v)
+
+
+# =========================================================================== PM64
+# PM64 ``dividend_month_premium``: the weeks before a predictable ex-dividend date (Hartzmark
+# & Solomon 2013). Dividend-seeking investors buy ahead of the ex-date, so a regular payer
+# earns an abnormal return in the weeks before its next ex-date; part of it reverses after.
+# Report: docs/alpha_research/reports/px_momentum/PM64.md.
+#
+# Data: ``p.div`` is the USD cash per share going ex on that session (``clean.prices``), and
+# ``p.ret`` is the total return ``(close * split + div) / prev_close - 1``: the ex-date's price
+# drop is not a loss in the evaluator.
+#
+# Timing: an ex-dividend date is declared weeks ahead, so a dividend is known on its ex-date
+# session at the latest; row t reads ``div`` through row t (``div`` is not a field the 15:30
+# rule moves) and closes through t - 1 only. Row t's position is taken at the close of t and
+# earns rows t+1, ...; k = d_hat - t is the number of sessions to the predicted ex-date, so
+# k = 1 means the next session is the predicted ex-date (held over it, the dividend is earned).
+#
+# Regular payer at row t (catalogue): at least 3 non-special dividends in rows t-399 ... t,
+# with a median gap g between consecutive ones of 55-70 (quarterly), 115-135 (semi-annual) or
+# 240-265 sessions (annual: impossible with 3 in 400 rows; ``minn=2`` admits annual payers on
+# one gap). Special = a dividend above 3x the median of the previous four dividends (any kind,
+# split-adjusted, within 600 rows before it; not recursive, so the whole score reads at most
+# 999 rows back). d_hat = last regular ex-date + round(g).
+
+_PM64_ID = "PM64"
+_PM64 = "r2_pm64_dividend_month_premium"
+_PM64_WIN = 400  # regular-payer window, rows t-399 ... t
+_PM64_SPEC = 600  # rows before a dividend searched for the previous four
+_PM64_BANDS = ((55, 70, 0), (115, 135, 1), (240, 265, 2))  # median gap -> frequency class
+
+
+def _pm64_events(p, minn: int = 3) -> dict[str, np.ndarray]:
+    """(T, N) float32 state arrays of the regular payers (NaN elsewhere): K = d_hat - t,
+    J = t - last regular ex-date, Y = that dividend over the close before its ex-date,
+    G = the median gap g, F = frequency class (0 quarterly, 1 semi-annual, 2 annual).
+    Only ``div`` through row t, ``split`` through row t and ``close`` through t - 1 are read."""
+    div = np.asarray(p.div)
+    T, N = div.shape
+    out = {k: np.full((T, N), np.nan, dtype=np.float32) for k in "KJYGF"}
+    close = np.asarray(p.close)
+    for i in range(N):
+        d = div[:, i]
+        ev = np.flatnonzero(np.isfinite(d) & (d > 0))
+        if ev.size < minn:
+            continue
+        sp = p.split[:, i].astype(np.float64)
+        ls = np.cumsum(np.log(np.where(np.isfinite(sp) & (sp > 0), sp, 1.0)))
+        amt = d[ev].astype(np.float64)
+        special = np.zeros(ev.size, dtype=bool)
+        for j in range(1, ev.size):
+            lo = j
+            while lo > 0 and j - lo < 4 and ev[j] - ev[lo - 1] <= _PM64_SPEC:
+                lo -= 1
+            if lo < j:  # previous dividends in the current share units
+                prev = amt[lo:j] * np.exp(ls[ev[lo:j]] - ls[ev[j]])
+                special[j] = amt[j] > 3.0 * np.median(prev)
+        reg = ev[~special]
+        ramt = amt[~special]
+        if reg.size < minn:
+            continue
+        for j in range(reg.size):
+            r0 = reg[j]
+            r1 = reg[j + 1] if j + 1 < reg.size else T
+            if r0 >= 1 and np.isfinite(close[r0 - 1, i]) and close[r0 - 1, i] > 0:
+                sf = sp[r0] if np.isfinite(sp[r0]) and sp[r0] > 0 else 1.0
+                y = ramt[j] * sf / float(close[r0 - 1, i])
+            else:
+                y = np.nan
+            # rows [r0, r1) split where an older dividend leaves the 400-row window
+            first = j
+            while first > 0 and reg[first - 1] > r0 - _PM64_WIN:
+                first -= 1
+            cuts = [r0] + [int(reg[m]) + _PM64_WIN for m in range(first, j)
+                           if r0 < reg[m] + _PM64_WIN < r1] + [r1]  # fmt: skip
+            for a, b in zip(cuts[:-1], cuts[1:], strict=True):
+                if b <= a:
+                    continue
+                w = reg[first : j + 1]
+                w = w[w > a - _PM64_WIN]  # dividends inside the window at rows a ... b - 1
+                if w.size < minn:
+                    continue
+                g = float(np.median(np.diff(w)))
+                cls = next((f for lo_, hi_, f in _PM64_BANDS if lo_ <= g <= hi_), None)
+                if cls is None:
+                    continue
+                rows = np.arange(a, b)
+                out["K"][a:b, i] = r0 + int(round(g)) - rows
+                out["J"][a:b, i] = rows - r0
+                out["Y"][a:b, i] = y
+                out["G"][a:b, i] = g
+                out["F"][a:b, i] = cls
+    return out
+
+
+def _pm64_state(p, c: Ctx, which: str, minn: int = 3) -> np.ndarray:
+    """One of the ``_pm64_events`` arrays, cached (all five are built in one pass)."""
+    key = f"r2pm64_ev{minn}_"
+    if key + which not in c.cached_keys():
+        for k, v in _pm64_events(p, minn).items():
+            c.get(key + k, lambda v=v: v)
+    return c.get(key + which, lambda: _pm64_events(p, minn)[which])
+
+
+def _pm64_balance(c: Ctx, pos: np.ndarray, other: np.ndarray) -> np.ndarray:
+    """pos (scores of the names in a leg, NaN elsewhere) with the other regular payers given
+    the constant that makes the payers' scores sum to zero over today's universe; 0 for
+    everyone else. NaN on a session with no name in a leg."""
+    u = c.univ
+    leg = np.isfinite(pos) & u
+    o = other & ~leg & u
+    tot = np.where(leg, pos, np.float32(0.0)).sum(axis=1, dtype=np.float64)
+    n_o = o.sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        k = np.where(n_o > 0, -tot / n_o, 0.0).astype(np.float32)
+    s = np.where(leg, pos, np.where(o, k[:, None], np.float32(0.0))).astype(np.float32)
+    s[leg.sum(axis=1) == 0] = np.nan
+    return s
+
+
+def _pm64_reg(p, c: Ctx, minn: int = 3, yq: float | None = None) -> np.ndarray:
+    """The regular payers at row t; with ``yq``, only those whose yield Y is at or above that
+    quantile of today's regular payers in the universe."""
+    reg = np.isfinite(_pm64_state(p, c, "K", minn))
+    if yq is not None:
+        y = _pm64_state(p, c, "Y", minn)
+        cut = np.nanquantile(np.where(reg & c.univ, y, np.nan), yq, axis=1)
+        reg &= y >= cut[:, None]
+    return reg
+
+
+def dividend_month_premium(p, c: Ctx, lo: int = 1, hi: int = 20, form: str = "bin",
+                           post: int = 0, pre: bool = True, minn: int = 3,
+                           yq: float | None = None) -> np.ndarray:  # fmt: skip
+    """Pre-ex leg: +1 (``form="bin"``) or +Y (``"yld"``) for regular payers with lo <= k <= hi
+    sessions to the predicted ex-date; post-ex leg (``post`` > 0): -1 (or -Y) for the ``post``
+    sessions from the last actual ex-date (J = 0 ... post - 1, the position taken at its
+    close); the other regular payers balance the legs to zero; non-payers 0. ``pre=False``
+    keeps the post leg only. ``yq``: only payers above this quantile of today's yield Y.
+    ``form="ydm"``: Y x (1 in the window - the share of today's payers in it), no balancing,
+    so the bet is graded by yield without a net tilt towards high yield."""
+    k = _pm64_state(p, c, "K", minn)
+    reg = _pm64_reg(p, c, minn, yq)
+    w = _pm64_state(p, c, "Y", minn) if form in ("yld", "ydm") else np.ones_like(k)
+    if form == "ydm":  # yield-graded, demeaned: Y x (in window - today's share in window)
+        inn = reg & (k >= lo) & (k <= hi)
+        n_in, n_reg = (inn & c.univ).sum(axis=1), (reg & c.univ).sum(axis=1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            share = np.where(n_reg > 0, n_in / n_reg, np.nan).astype(np.float32)
+        w = np.minimum(w, np.float32(0.25))
+        out = np.where(reg, w * (inn.astype(np.float32) - share[:, None]), np.float32(0.0))
+        out = np.where(np.isfinite(out), out, np.float32(0.0)).astype(np.float32)
+        out[n_in == 0] = np.nan
+        return out
+    leg = np.full_like(k, np.nan)
+    if pre:
+        leg = np.where(reg & (k >= lo) & (k <= hi), w, leg)
+    if post:
+        j = _pm64_state(p, c, "J", minn)
+        leg = np.where(reg & (j >= 0) & (j < post) & ~np.isfinite(leg), -w, leg)
+    return _pm64_balance(c, leg, reg)
+
+
+def dividend_month_premium_gated(p, c: Ctx, cond: str, **kw) -> np.ndarray:
+    """The score with the cross-section limited to a subset (names outside it neutral):
+    ``payers`` (the regular payers, or those above the ``yq`` yield quantile: in the window
+    against the other payers, everyone else out of the book), or a liquidity half
+    (``small``/``large``, 63-session dollar volume through t-1) of those payers."""
+    s = dividend_month_premium(p, c, **kw)
+    reg = _pm64_reg(p, c, kw.get("minn", 3), kw.get("yq"))
+    mask = reg if cond == "payers" else reg & _pm1_mask(p, c, cond)
+    return ops.gate(s, mask)
+
+
+def _pm64_ctrl(p, c: Ctx, which: str) -> np.ndarray:
+    K = _pm64_state(p, c, "K")
+    reg = np.isfinite(K)
+    if which == "payer":  # regular payer (1) against everyone else (0)
+        return np.where(c.univ, reg.astype(np.float32), np.nan).astype(np.float32)
+    # annualised yield of the last regular dividend: Y x (252 / g); 0 for non-payers
+    ay = _pm64_state(p, c, "Y") * (np.float32(252.0) / _pm64_state(p, c, "G"))
+    ay = np.where(reg, np.minimum(ay, np.float32(0.25)), np.float32(0.0))
+    if which == "yield":
+        return np.where(c.univ, ay, np.nan).astype(np.float32)
+    if which == "yield_rank":  # the yield among the regular payers only (used gated)
+        return ops.gate(np.where(reg, ay, np.nan).astype(np.float32), reg)
+    raise ValueError(which)
+
+
+_PM64_VARIANTS: list[tuple] = [
+    ("", "Regular payer whose predicted next ex-dividend date is 1-20 sessions ahead: +1; other regular payers balance to zero; non-payers 0 (catalogue main)", {}, "z"),
+    ("__yld", "Main scaled by the last dividend's yield (dividend / close before its ex-date): +Y in the window, payers balance", {"form": "yld"}, "z"),
+    ("__w10", "Main on a 10-session window: predicted ex-date 1-10 sessions ahead", {"hi": 10}, "z"),
+    ("__exitpre", "Main, out the day before the predicted ex-date (2-20 sessions ahead, not held over it)", {"lo": 2}, "z"),
+    ("__prepost10", "Main plus -1 for the 10 sessions from the actual ex-date (catalogue's post-ex leg)", {"post": 10}, "z"),
+    ("__last3", "Doubt clause: only the last 3 sessions before the predicted ex-date (1-3 ahead)", {"hi": 3}, "z"),
+    ("__k4to20", "Doubt clause: the window without its last 3 sessions (4-20 sessions ahead)", {"lo": 4}, "z"),
+    ("__payers", "Main within regular payers only (non-payers out of the book)", {"cond": "payers"}, "z", {"gated": True}),
+    ("__small", "Main within the less liquid half of the regular payers", {"cond": "small"}, "z", {"gated": True}),
+    ("__large", "Main within the more liquid half of the regular payers", {"cond": "large"}, "z", {"gated": True}),
+    ("__hiyld", "Main among the top-third yield regular payers only (others 0)", {"yq": 2 / 3}, "z"),
+    ("__ann", "Main with annual payers admitted (2 regular dividends in 400 sessions suffice)", {"minn": 2}, "z"),
+    ("__ctrl_post10", "Control: the post-ex leg alone, -1 for the 10 sessions from the actual ex-date, payers balance", {"post": 10, "pre": False}, "z"),
+    ("__ctrl_payer", "Control: regular dividend payer (1) against non-payers (0)", {"ctrl": "payer"}, "z"),
+    ("__ctrl_yield", "Control: annualised dividend yield level of the regular payers (non-payers 0)", {"ctrl": "yield"}, "z"),
+    ("__ctrl_yield_rank", "Control: annualised dividend yield rank within the regular payers", {"ctrl": "yield_rank"}, "rank", {"gated": True}),
+]  # fmt: skip
+
+# after batch 1 (h0 gross, styled): the catalogue main earns 0.23 (2012-14 1.38, 2015-18
+# -0.67, 2019-21 0.42); the yield carries it: yield-scaled 0.41, top-third yield payers 1.09
+# (subset IC t 3.1); the last 3 days alone 0.27, the window without them 0.10; post-ex leg
+# adds nothing (0.08 with it); halves: large 0.27, small 0.06. So: around the high-yield
+# payers, the yield cut (plateau), the window, the doubt clause and size within them
+_HY = {"yq": 2 / 3}
+_PM64_VARIANTS += [
+    ("__hiyld_payers", "Top-third yield regular payers only, in the window against the other top-third payers (everyone else out of the book)", {**_HY, "cond": "payers"}, "z", {"gated": True}),
+    ("__yq50", "Main among the top-half yield regular payers only (others 0)", {"yq": 0.5}, "z"),
+    ("__yq80", "Main among the top-fifth yield regular payers only (others 0)", {"yq": 0.8}, "z"),
+    ("__hiyld_yld", "Top-third yield payers, scaled by the yield (+Y in the window, payers balance)", {**_HY, "form": "yld"}, "z"),
+    ("__hiyld_last3", "Top-third yield payers, last 3 sessions before the predicted ex-date only", {**_HY, "hi": 3}, "z"),
+    ("__hiyld_k4to20", "Top-third yield payers, 4-20 sessions before the predicted ex-date", {**_HY, "lo": 4}, "z"),
+    ("__hiyld_w10", "Top-third yield payers, predicted ex-date 1-10 sessions ahead", {**_HY, "hi": 10}, "z"),
+    ("__hiyld_w30", "Top-third yield payers, predicted ex-date 1-30 sessions ahead", {**_HY, "hi": 30}, "z"),
+    ("__hiyld_exitpre", "Top-third yield payers, out the day before the predicted ex-date (2-20 ahead)", {**_HY, "lo": 2}, "z"),
+    ("__hiyld_prepost10", "Top-third yield payers, plus -1 for the 10 sessions from the actual ex-date", {**_HY, "post": 10}, "z"),
+    ("__hiyld_small", "Top-third yield payers, less liquid half only", {**_HY, "cond": "small"}, "z", {"gated": True}),
+    ("__hiyld_large", "Top-third yield payers, more liquid half only", {**_HY, "cond": "large"}, "z", {"gated": True}),
+    ("__ctrl_hiyld_post10", "Control: top-third yield payers, the post-ex leg alone (-1 for the 10 sessions from the actual ex-date)", {**_HY, "post": 10, "pre": False}, "z"),
+]  # fmt: skip
+
+
+# after batch 2: the high-yield book holds on every nearby setting (top half 0.86, third 1.09,
+# fifth 1.03; payers-only 1.05; yield-scaled 1.13); it is not the last 3 days (0.53 against
+# 0.91 without them); both halves earn (small 0.96, large 0.72); the window lengthens well
+# (10: 0.79, 20: 1.09, 30: 1.28), as the event study shows high-yield payers ahead 21-30
+# sessions out too. So: the window's edge (40), the 30-session window without its last 3 days,
+# yield-graded without a cut, and the 30-session window's payers-only and yield-scaled forms
+_PM64_VARIANTS += [
+    ("__hiyld_w40", "Top-third yield payers, predicted ex-date 1-40 sessions ahead (the window's edge)", {**_HY, "hi": 40}, "z"),
+    ("__hiyld_w30_k4", "Top-third yield payers, 4-30 sessions before the predicted ex-date (doubt clause on the 30-session window)", {**_HY, "lo": 4, "hi": 30}, "z"),
+    ("__ydm", "All regular payers, yield-graded without a cut: Y x (in the 20-session window - share of payers in it)", {"form": "ydm"}, "z"),
+    ("__hiyld_w30_payers", "Top-third yield payers only (others out of the book), window 1-30 sessions", {**_HY, "hi": 30, "cond": "payers"}, "z", {"gated": True}),
+    ("__hiyld_w30_yld", "Top-third yield payers, window 1-30 sessions, scaled by the yield", {**_HY, "hi": 30, "form": "yld"}, "z"),
+]  # fmt: skip
+
+
+def _pm64_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict | None = None):
+    kw = dict(kw)
+    fn = dividend_month_premium
+    if "ctrl" in kw:
+        which = kw.pop("ctrl")
+        fn, kw = (lambda p, c, which=which: _pm64_ctrl(p, c, which)), {}
+    elif "cond" in kw:
+        fn = dividend_month_premium_gated
+
+    @alpha(_PM64 + suffix, "PM", _PM64_ID, desc, horizon="1m", transform=transform,
+           **(opts or {}))  # fmt: skip
+    def _fn(p, c, kw=kw, fn=fn):
+        return fn(p, c, **kw)
+
+
+for _v in _PM64_VARIANTS:
+    _pm64_register(*_v)
