@@ -107,13 +107,7 @@ EXEMPT: dict[tuple[str, str], str] = {
 TRUNCATED: dict[str, str] = {}
 # real excesses fixed on another branch of the 2026-12-17 round (agent H3 owns these
 # modules): {base: why}. Strict: the test fails once one is fixed.
-PENDING: dict[str, str] = {
-    "dx_buyback_intensity_infreq": "q=24 quarters: dx/fn_fund2.py (agent H3)",
-    "dx_employee_exercise": "q=24 quarters: dx/fn_fund2.py (agent H3)",
-    "dx_moat_persistence": "q=24 quarters: dx/fn_fund2.py (agent H3)",
-    "dx_gov_distress_score": "half-life w/2 (63-252 sessions) without a cut-off (E.ewsum): "
-    "dx/ev_events.py and dx/_ev_common.py (agent H3)",
-}
+PENDING: dict[str, str] = {}
 
 DESC_PARAM = re.compile(r"\[([^=\]]+)=([^,\]]+), (rank|z)\]$")
 _UNIT_WORD = {"session": "sessions", "quarter": "quarters", "year": "years", "month": "months",
