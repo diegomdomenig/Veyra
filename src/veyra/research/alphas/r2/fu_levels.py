@@ -2230,3 +2230,431 @@ def fq46_xbp_vs(p, c):
        gated=True)  # fmt: skip
 def fq46_xbp_x28(p, c):
     return ops.gate(fq46_xbp(p, c), c.sic != 28)
+
+
+# --------------------------------------------------------------------------- FQ49 owner_earnings_yield
+# Earnings yields are distorted by accruals, by stock pay (added back in operating cash flow)
+# and by growth capex (a choice). Cash flow after stock pay and maintenance capex, before
+# interest, over enterprise value is the yield an acquirer would compute; the SBC-adjusted
+# profitability result suggests the same correction may revive value. Report:
+# docs/alpha_research/reports/fu_levels/FQ49.md.
+# Timing: one row per (cik, period end) with TTM operating cash flow, cash and assets all
+# tagged, dated t_Q = the latest ``avail`` of those three: the row exists only once all three
+# are public. Every other input of the period (stock pay, capex, D&A, interest, debt,
+# short-term investments, leases, pensions and the control items) counts only if it was
+# public by t_Q, else it is treated as untagged, so a later-published input never moves a row
+# later or changes it afterwards. Input rows whose period end is less than 10 days before
+# their ``avail`` are dropped (as FQ16). Market cap is the previous close's.
+# Look-back: TTM flows sum the last 4 quarters; the panel rule drops a period 500 days after
+# its end, so no input read is older than about 800 days (inside the 1,008-session cap).
+
+_FQ49_ITEMS = [
+    "cfo_ttm", "cash", "assets", "sbc_ttm", "sbc_expense_ttm", "capex_ttm", "dna_ttm",
+    "interest_expense_ttm", "lt_debt", "debt_current", "st_investments", "op_lease_liab",
+    "lease_commitments", "pension_liab", "op_income_ttm", "net_income_ttm", "equity",
+]  # fmt: skip
+_FQ49_CORE = ("cfo_ttm", "cash", "assets")  # a row exists once all three are public
+_FQ49_TAX = date(2018, 1, 1)  # TAU: 0.35 for period ends before, 0.21 from
+
+
+def _fq49_frame() -> pl.DataFrame:
+    """One row per (cik, period end) with the core items tagged, ``av`` (t_Q) and, with
+    inputs not public by t_Q treated as untagged (catalogue definitions):
+
+    - SBC = ``sbc_ttm``, else ``sbc_expense_ttm``, else 0;
+    - MCAP (maintenance capex) = min(nz(``capex_ttm``), ``dna_ttm``) where D&A is tagged,
+      else nz(``capex_ttm``) (capex and D&A floored at 0);
+    - INT = nz(``interest_expense_ttm``) x (1 - TAU), interest floored at 0;
+    - ``oe`` = CFO - SBC - MCAP + INT (variant a); ``oe_nosbc`` without the SBC charge (c);
+      ``oe_fcap`` with full capex (d); ``oe_eq`` = CFO - SBC - MCAP (levered, to equity);
+      ``sbc``, ``mcx`` (MCAP), ``gcx`` (capex - MCAP, growth capex);
+    - ``nd`` = DEBT - CASHX (DEBT = nz(lt_debt) + nz(debt_current), CASHX = cash +
+      nz(st_investments)); ``lease`` = LEASE + nz(pension_liab) (EV_all - EV);
+    - controls: ``ebit`` (TTM operating income), ``ni`` (TTM net income), ``eq`` (equity),
+      NaN where not tagged by t_Q; ``a`` (assets) and ``cfo`` (TTM CFO), core items."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = D.long_items(_FQ49_ITEMS).filter(
+        (pl.col("avail") - pl.col("end")).dt.total_days() >= _FQ16_MIN_LAG
+    )
+    w = None
+    for it in _FQ49_ITEMS:
+        part = df.filter(pl.col("item") == it).select(
+            "cik", "end", pl.col("value").alias(it), pl.col("avail").alias(f"{it}__av")
+        )
+        w = part if w is None else w.join(part, on=["cik", "end"], how="full", coalesce=True)
+    core = pl.all_horizontal(*[pl.col(c).is_not_null() for c in _FQ49_CORE])
+    w = w.filter(core).with_columns(_mx(*[f"{c}__av" for c in _FQ49_CORE]).alias("tq"))
+    tq = pl.col("tq")
+
+    def v(it: str) -> pl.Expr:  # the period's value of ``it`` if public by t_Q
+        return pl.when(pl.col(f"{it}__av") <= tq).then(pl.col(it))
+
+    def pos(x: pl.Expr) -> pl.Expr:
+        return pl.max_horizontal(x, pl.lit(0.0))
+
+    zero = pl.lit(0.0)
+    sbc = pl.coalesce(v("sbc_ttm"), v("sbc_expense_ttm"), zero)
+    capex = pos(pl.coalesce(v("capex_ttm"), zero))
+    dna = v("dna_ttm")
+    mcx = pl.when(dna.is_not_null()).then(pl.min_horizontal(capex, pos(dna))).otherwise(capex)
+    tau = pl.when(pl.col("end") < pl.lit(_FQ49_TAX)).then(0.35).otherwise(0.21)
+    intr = pos(pl.coalesce(v("interest_expense_ttm"), zero)) * (1.0 - tau)
+    cfo = pl.col("cfo_ttm")
+    debt = pl.coalesce(v("lt_debt"), zero) + pl.coalesce(v("debt_current"), zero)
+    cashx = pl.col("cash") + pl.coalesce(v("st_investments"), zero)
+    lease = pl.coalesce(v("op_lease_liab"), 0.8 * v("lease_commitments"), zero)
+    return w.select(
+        "cik", "end", tq.alias("av"),
+        (cfo - sbc - mcx + intr).alias("oe"),
+        (cfo - mcx + intr).alias("oe_nosbc"),
+        (cfo - sbc - capex + intr).alias("oe_fcap"),
+        (cfo - sbc - mcx).alias("oe_eq"),
+        sbc.alias("sbc"),
+        mcx.alias("mcx"),
+        (capex - mcx).alias("gcx"),
+        (debt - cashx).alias("nd"),
+        (lease + pl.coalesce(v("pension_liab"), zero)).alias("lease"),
+        v("op_income_ttm").alias("ebit"),
+        v("net_income_ttm").alias("ni"),
+        v("equity").alias("eq"),
+        pl.col("assets").alias("a"),
+        cfo.alias("cfo"),
+    )  # fmt: skip
+
+
+def _fq49_raw(p, c: Ctx, q: str) -> np.ndarray:
+    """Frame column ``q`` on the panel (``dx._fn_data.lay``: the latest row available by the
+    session, NaN where that row lacks ``q``), cached."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        fr = _FRAME.get("fq49")
+        if fr is None:
+            fr = _FRAME["fq49"] = _fq49_frame()
+        sel = fr.select("cik", "end", pl.col(q).alias("x"), pl.col("av").alias("avail"))
+        return D.lay(p, sel)[0]
+
+    return c.get(f"r2fq49_lay_{q}", f)
+
+
+def _fq49_mc(c: Ctx) -> np.ndarray:
+    """Market cap at the previous close (NaN where not positive)."""
+
+    def f():
+        mc = ops.delay(c.fund("mcap"), 1)
+        return np.where(mc > 0, mc, np.nan).astype(np.float32)
+
+    return c.get("r2fq49_mc", f)
+
+
+def _fq49_ev(p, c: Ctx, full: bool = False) -> np.ndarray:
+    """EV = market cap (previous close) + net debt, floored at 0.1 x market cap; with ``full``
+    EV_all (plus leases and pensions)."""
+
+    def f():
+        mc = _fq49_mc(c)
+        ev = mc + _fq49_raw(p, c, "nd")
+        if full:
+            ev = ev + _fq49_raw(p, c, "lease")
+        return np.maximum(ev, 0.1 * mc).astype(np.float32)
+
+    return c.get(f"r2fq49_ev{int(full)}", f)
+
+
+def _fq49_ratio(
+    p, c: Ctx, key: str, num, den: str = "ev", ind: bool = False, exfin: bool = True
+) -> np.ndarray:
+    """``num()`` over EV (``den`` "ev"), EV_all ("evall") or market cap ("mc"); financials
+    (2-digit SIC 60-67) NaN unless ``exfin`` is False; ``ind()``-demeaned if ``ind``.
+    Cached under ``key``."""
+
+    def f():
+        d = {"ev": lambda: _fq49_ev(p, c), "evall": lambda: _fq49_ev(p, c, True)}.get(
+            den, lambda: _fq49_mc(c)
+        )()
+        x = (num() / d).astype(np.float32)
+        if exfin:
+            sic = c.sic
+            x = np.where((sic >= 60) & (sic <= 67), np.nan, x).astype(np.float32)
+        return _ind(x, c.sic, c.univ) if ind else x
+
+    return c.get(f"r2fq49_{key}", f)
+
+
+def _fq49(name: str, desc: str, **kw):
+    return alpha(f"r2_fq49_owner_earnings_yield{name}", FAMILY, "FQ49", desc, horizon="6-12m", **kw)
+
+
+@_fq49("", "Owner earnings yield: (TTM operating cash flow - stock pay - maintenance capex "
+       "(min of capex and D&A) + after-tax interest expense) / enterprise value at the previous "
+       "close; ex-financials (variant a)")  # fmt: skip
+def fq49_main(p, c):
+    return _fq49_ratio(p, c, "main", lambda: _fq49_raw(p, c, "oe"))
+
+
+@_fq49("__all", "As the main score over EV_all: enterprise value plus operating leases and "
+       "pension liabilities (variant b)")  # fmt: skip
+def fq49_all(p, c):
+    return _fq49_ratio(p, c, "all", lambda: _fq49_raw(p, c, "oe"), den="evall")
+
+
+@_fq49("__nosbc", "As the main score without the stock-pay charge (variant c)")
+def fq49_nosbc(p, c):
+    return _fq49_ratio(p, c, "nosbc", lambda: _fq49_raw(p, c, "oe_nosbc"))
+
+
+@_fq49("__fcap", "As the main score with full capex instead of maintenance capex: an unlevered "
+       "free-cash-flow yield after stock pay (variant d)")  # fmt: skip
+def fq49_fcap(p, c):
+    return _fq49_ratio(p, c, "fcap", lambda: _fq49_raw(p, c, "oe_fcap"))
+
+
+@_fq49("__ind", "The main score minus its 2-digit-SIC median that session (variant e)")
+def fq49_ind(p, c):
+    return _fq49_ratio(p, c, "ind", lambda: _fq49_raw(p, c, "oe"), ind=True)
+
+
+@_fq49("__ctrl_ebit_ev", "Control: TTM operating income / enterprise value (the old ebit_ev "
+       "shape), same frame, EV and dating as the main; ex-financials")  # fmt: skip
+def fq49_ctrl_ebit_ev(p, c):
+    return _fq49_ratio(p, c, "ebit_ev", lambda: _fq49_raw(p, c, "ebit"))
+
+
+@_fq49("__ctrl_ep", "Control: TTM net income / previous close market cap (E/P); "
+       "ex-financials")  # fmt: skip
+def fq49_ctrl_ep(p, c):
+    return _fq49_ratio(p, c, "ep", lambda: _fq49_raw(p, c, "ni"), den="mc")
+
+
+@_fq49("__ctrl_bp_ind", "Control: book-to-price within industry, ind(equity / market cap); "
+       "ex-financials")  # fmt: skip
+def fq49_ctrl_bp_ind(p, c):
+    return _fq49_ratio(p, c, "bp_ind", lambda: _fq49_raw(p, c, "eq"), den="mc", ind=True)
+
+
+# planned with the first batch: which part of the correction carries it (the stock-pay charge
+# at equal unadjusted yield; owner earnings at equal accounting earnings yield), the yield to
+# shareholders instead of the firm, and the catalogue's prediction that the stock-pay charge
+# matters most in technology.
+
+
+@_fq49("__eq", "Owner earnings to equity: (TTM operating cash flow - stock pay - maintenance "
+       "capex) / previous close market cap (levered; no interest add-back)")  # fmt: skip
+def fq49_eq(p, c):
+    return _fq49_ratio(p, c, "eq", lambda: _fq49_raw(p, c, "oe_eq"), den="mc")
+
+
+@_fq49("__xsbc", "Rank of the main score less its fit on the rank of the yield without the "
+       "stock-pay charge (__nosbc): what the charge adds")  # fmt: skip
+def fq49_xsbc(p, c):
+    return _fq46_resid(p, c, fq49_main(p, c), [fq49_nosbc(p, c)], "fq49_xsbc")
+
+
+@_fq49("__xebit", "Rank of the main score less its fit on the rank of EBIT / EV: owner earnings "
+       "at equal accounting earnings yield")  # fmt: skip
+def fq49_xebit(p, c):
+    return _fq46_resid(p, c, fq49_main(p, c), [fq49_ctrl_ebit_ev(p, c)], "fq49_xebit")
+
+
+def _fq49_tech(c: Ctx) -> np.ndarray:
+    return np.isin(c.sic, _FQ4_TECH)
+
+
+@_fq49("__tech", "The main score within technology and drugs (2-digit SIC 28, 35, 36, 38, 73; "
+       "names outside at 0)", gated=True)  # fmt: skip
+def fq49_tech(p, c):
+    return ops.gate(fq49_main(p, c), _fq49_tech(c))
+
+
+@_fq49("__xtech", "The main score outside technology and drugs (names inside at 0)",
+       gated=True)  # fmt: skip
+def fq49_xtech(p, c):
+    return ops.gate(fq49_main(p, c), ~_fq49_tech(c))
+
+
+@_fq49("__nosbc_tech", "The yield without the stock-pay charge (__nosbc) within technology and "
+       "drugs (names outside at 0)", gated=True)  # fmt: skip
+def fq49_nosbc_tech(p, c):
+    return ops.gate(fq49_nosbc(p, c), _fq49_tech(c))
+
+
+@_fq49("__nosbc_xtech", "The yield without the stock-pay charge (__nosbc) outside technology "
+       "and drugs (names inside at 0)", gated=True)  # fmt: skip
+def fq49_nosbc_xtech(p, c):
+    return ops.gate(fq49_nosbc(p, c), ~_fq49_tech(c))
+
+
+# second round, after the first results: the catalogue score is nearly flat (0.14 at h0; plain
+# 0.17), a value bet with value's tilts (earnings-yield style +0.67, book-to-price +0.42,
+# momentum -0.50, beta to the momentum book -0.40), earning in 2012-14 only (1.03, then -0.07
+# and 0.04) and in the least liquid tercile. It still beats the plain yields (EBIT / EV -0.18,
+# E/P -0.06, book-to-price within industry -0.13). The stock-pay charge works against it: at
+# equal unadjusted yield it earns -0.64 (__xsbc), and dropping it lifts the score (0.23), inside
+# technology and outside alike. At equal EBIT / EV the cash and capex correction earns 0.39
+# (__xebit). Outside technology the yield earns 0.45, inside -0.01. Next: the correction at
+# equal value yields and momentum, without the stock-pay charge, among positive owner
+# earnings, by liquidity, and owner earnings as profitability (over assets) instead of value.
+
+
+@_fq49("__xebit_nosbc", "Rank of the yield without the stock-pay charge (__nosbc) less its fit "
+       "on the rank of EBIT / EV")  # fmt: skip
+def fq49_xebit_nosbc(p, c):
+    return _fq46_resid(p, c, fq49_nosbc(p, c), [fq49_ctrl_ebit_ev(p, c)], "fq49_xebit_nosbc")
+
+
+@_fq49("__xmom", "Rank of the main score less its fit on the rank of 12-1 momentum")
+def fq49_xmom(p, c):
+    return _fq46_resid(p, c, fq49_main(p, c), [_fq4_mom(c)], "fq49_xmom")
+
+
+@_fq49("__xbp", "Rank of the main score less its fit on the rank of book-to-price within "
+       "industry (__ctrl_bp_ind)")  # fmt: skip
+def fq49_xbp(p, c):
+    return _fq46_resid(p, c, fq49_main(p, c), [fq49_ctrl_bp_ind(p, c)], "fq49_xbp")
+
+
+@_fq49("__xval", "Rank of the main score less its fit on the ranks of EBIT / EV, E/P and "
+       "book-to-price within industry: owner earnings beyond the plain value yields")  # fmt: skip
+def fq49_xval(p, c):
+    xs = [fq49_ctrl_ebit_ev(p, c), fq49_ctrl_ep(p, c), fq49_ctrl_bp_ind(p, c)]
+    return _fq46_resid(p, c, fq49_main(p, c), xs, "fq49_xval")
+
+
+@_fq49("__pos", "The main score among firms with positive owner earnings only (others at 0)",
+       gated=True)  # fmt: skip
+def fq49_pos(p, c):
+    return ops.gate(fq49_main(p, c), _fq49_raw(p, c, "oe") > 0)
+
+
+@_fq49("__small", "The main score in the less liquid half (63-session dollar volume, previous "
+       "session) only", gated=True)  # fmt: skip
+def fq49_small(p, c):
+    return ops.gate(fq49_main(p, c), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_fq49("__big", "The main score in the more liquid half (63-session dollar volume, previous "
+       "session) only", gated=True)  # fmt: skip
+def fq49_big(p, c):
+    return ops.gate(fq49_main(p, c), ops.delay(c.liq_rank(63), 1) >= 0)
+
+
+@_fq49("__vs", "The main score sized by inverse volatility", scale="vol")
+def fq49_vs(p, c):
+    return fq49_main(p, c)
+
+
+def _fq49_per_a(p, c: Ctx, key: str, q: str) -> np.ndarray:
+    """Frame quantity ``q`` over the same row's assets (positive only); ex-financials."""
+
+    def f():
+        a = _fq49_raw(p, c, "a")
+        x = np.where(a > 0, _fq49_raw(p, c, q) / a, np.nan).astype(np.float32)
+        sic = c.sic
+        return np.where((sic >= 60) & (sic <= 67), np.nan, x).astype(np.float32)
+
+    return c.get(f"r2fq49_{key}", f)
+
+
+@_fq49("__oe_a", "Owner earnings over assets: (TTM operating cash flow - stock pay - "
+       "maintenance capex + after-tax interest) / assets; profitability instead of value")  # fmt: skip
+def fq49_oe_a(p, c):
+    return _fq49_per_a(p, c, "oe_a", "oe")
+
+
+@_fq49("__oe_a_nosbc", "As __oe_a without the stock-pay charge")
+def fq49_oe_a_nosbc(p, c):
+    return _fq49_per_a(p, c, "oe_a_nosbc", "oe_nosbc")
+
+
+# third round: at equal EBIT / EV the yield without the stock-pay charge earns 0.51 (__xebit_
+# nosbc) and the main at equal EBIT / EV, E/P and book-to-price 0.50 (__xval); at equal
+# momentum (0.16) or book-to-price (0.17) alone it stays flat, and among positive owner
+# earnings it is flat (0.06): what the plain yields miss is the gap between cash and
+# accounting earnings. Owner earnings over assets earn 0.41 (0.69 without the charge), but
+# that P&L is cash profitability (after FQ2 and FQ29's mains about 0.1 is left). Which part of
+# the correction carries it (operating cash flow alone, the capex treatment), and is the
+# residual reading a plateau over peer group, EV, sizing, liquidity and technology?
+
+
+def _fq49_cfo_ev(p, c: Ctx) -> np.ndarray:
+    return _fq49_ratio(p, c, "cfo_ev", lambda: _fq49_raw(p, c, "cfo"))
+
+
+@_fq49("__xval_nosbc", "Rank of the yield without the stock-pay charge (__nosbc) less its fit "
+       "on the ranks of EBIT / EV, E/P and book-to-price within industry")  # fmt: skip
+def fq49_xval_nosbc(p, c):
+    xs = [fq49_ctrl_ebit_ev(p, c), fq49_ctrl_ep(p, c), fq49_ctrl_bp_ind(p, c)]
+    return _fq46_resid(p, c, fq49_nosbc(p, c), xs, "fq49_xval_nosbc")
+
+
+@_fq49("__cfo_xebit", "Rank of TTM operating cash flow / EV less its fit on the rank of EBIT / "
+       "EV: the accrual part alone (no stock pay, capex or interest terms)")  # fmt: skip
+def fq49_cfo_xebit(p, c):
+    return _fq46_resid(p, c, _fq49_cfo_ev(p, c), [fq49_ctrl_ebit_ev(p, c)], "fq49_cfo_xebit")
+
+
+@_fq49("__xebit_fcap", "Rank of the full-capex yield (__fcap) less its fit on the rank of "
+       "EBIT / EV")  # fmt: skip
+def fq49_xebit_fcap(p, c):
+    return _fq46_resid(p, c, fq49_fcap(p, c), [fq49_ctrl_ebit_ev(p, c)], "fq49_xebit_fcap")
+
+
+# robustness of the chosen main (__xval_nosbc, 0.65 at h0). __cfo_xebit (0.40) and
+# __xebit_fcap (0.35) say operating cash flow carries most of the correction and maintenance
+# capex adds a little. Peer group, EV_all, sizing, liquidity halves and technology:
+
+
+def _fq49_xv(p, c: Ctx, key: str, ind: bool = False, den: str = "ev") -> np.ndarray:
+    """Rank of the yield without the stock-pay charge less its fit on the ranks of EBIT, E/P and
+    book-to-price within industry; the two yields over ``den`` (EV or EV_all), demeaned within
+    industry if ``ind``."""
+    sfx = f"{den}{'_ind' if ind else ''}"
+    y = _fq49_ratio(p, c, f"nosbc_{sfx}", lambda: _fq49_raw(p, c, "oe_nosbc"), den=den, ind=ind)
+    xs = [
+        _fq49_ratio(p, c, f"ebit_{sfx}", lambda: _fq49_raw(p, c, "ebit"), den=den, ind=ind),
+        _fq49_ratio(p, c, f"ep{'_ind' if ind else ''}", lambda: _fq49_raw(p, c, "ni"), den="mc",
+                    ind=ind),
+        fq49_ctrl_bp_ind(p, c),
+    ]  # fmt: skip
+    return _fq46_resid(p, c, y, xs, key)
+
+
+@_fq49("__xval_nosbc_ind", "__xval_nosbc with the owner earnings, EBIT and E/P yields demeaned "
+       "within industry (ind())")  # fmt: skip
+def fq49_xval_nosbc_ind(p, c):
+    return _fq49_xv(p, c, "fq49_xval_nosbc_ind", ind=True)
+
+
+@_fq49("__xval_nosbc_all", "__xval_nosbc with the owner earnings and EBIT yields over EV_all "
+       "(plus operating leases and pensions)")  # fmt: skip
+def fq49_xval_nosbc_all(p, c):
+    return _fq49_xv(p, c, "fq49_xval_nosbc_all", den="evall")
+
+
+@_fq49("__xval_nosbc_vs", "__xval_nosbc sized by inverse volatility", scale="vol")
+def fq49_xval_nosbc_vs(p, c):
+    return fq49_xval_nosbc(p, c)
+
+
+@_fq49("__xval_nosbc_small", "__xval_nosbc in the less liquid half (63-session dollar volume, "
+       "previous session) only", gated=True)  # fmt: skip
+def fq49_xval_nosbc_small(p, c):
+    return ops.gate(fq49_xval_nosbc(p, c), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_fq49("__xval_nosbc_big", "__xval_nosbc in the more liquid half only", gated=True)
+def fq49_xval_nosbc_big(p, c):
+    return ops.gate(fq49_xval_nosbc(p, c), ops.delay(c.liq_rank(63), 1) >= 0)
+
+
+@_fq49("__xval_nosbc_tech", "__xval_nosbc within technology and drugs (2-digit SIC 28, 35, 36, "
+       "38, 73; names outside at 0)", gated=True)  # fmt: skip
+def fq49_xval_nosbc_tech(p, c):
+    return ops.gate(fq49_xval_nosbc(p, c), _fq49_tech(c))
+
+
+@_fq49("__xval_nosbc_xtech", "__xval_nosbc outside technology and drugs (names inside at 0)",
+       gated=True)  # fmt: skip
+def fq49_xval_nosbc_xtech(p, c):
+    return ops.gate(fq49_xval_nosbc(p, c), ~_fq49_tech(c))
