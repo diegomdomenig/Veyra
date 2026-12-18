@@ -2412,3 +2412,503 @@ def pa7_1530_gap_n3(p, c):
        horizon="1-2w")  # fmt: skip
 def pa7_1530_gap_n10(p, c):
     return _pa5_fin(p, c, _pa7_gap_n(p, c, 10))
+
+
+# --------------------------------------------------------------------------- PA15
+#
+# PA15 ``ou_expected_drift``: the s-score says how far a residual is from its equilibrium but
+# not how fast that stock reverts. The expected h-session move of the fitted OU process, per
+# unit of residual risk, ranks stocks by what is expected to be earned (Avellaneda & Lee 2010
+# for the fit; Yeo & Papanicolaou 2017 on mis-estimated speeds, hence the shrinkage). Report:
+# docs/alpha_research/reports/px_stat_arb/PA15.md.
+#
+# Residual: PA5's e^pca (the catalogue's shared definition: the cross-sectional OLS of x_s on
+# [1, B], loadings B of the top 15 principal components rebuilt every 21 sessions from the 252
+# sessions before), so e of row s uses loadings estimated through s - 1. Clusters C(i): PA5's
+# residual-correlation clusters of about 12 names from the same rebuilds.
+# Fit for the score of session t (bars through d = t - 1): X = cumulative sum of e over rows
+# t - L .. t - 1 (L = 60; missing days count 0, at least 0.8 L finite); OLS X[n+1] = a + b X[n];
+# m = a / (1 - b), sigma_eq = sqrt(var(zeta) / (1 - b^2)), valid when 0 < b < 1 and
+# var(zeta) > 0. sigma_e = sd of e over rows t - 63 .. t - 1 (at least 40), computed in the
+# window (no running sums). b~ = (1 - lam) b + lam median(b over C(i) at t), NaN where the
+# name has no cluster or the cluster has fewer than 3 fitted members.
+# Score = (m - X_last) (1 - b~^h) / (sigma_e sqrt h), NaN when b~ is outside (0, 1); then
+# PA1's guards (STALE, YOUNG, PIN), cross-sectional demeaning and +-3 robust-sd winsorising.
+# The ``__1530`` forms add the partial day t: X_last + e^pca of close t-1 -> 15:30 of t on the
+# same loadings (PA5's ``e15``), with the fit unchanged (through t - 1).
+
+_F = "r2_pa15_ou_expected_drift"
+_PA15_KEYS = ("b", "m", "xl", "seq", "r2", "mp", "mn", "sde")
+
+
+def _pa15_fit(p, c: Ctx, L: int = 60) -> dict[str, np.ndarray]:
+    """Per score row t, from e^pca rows t - L .. t - 1, float32 (T, N): ``b`` (AR(1) slope of
+    the cumulative residual; NaN without 0.8 L finite days), ``m`` and ``seq`` (OU mean and
+    equilibrium sd; NaN unless 0 < b < 1 and var(zeta) > 0), ``xl`` (X_last), ``r2`` (the
+    AR(1) R^2), ``mp`` / ``mn`` (window means of X[n] and X[n+1], to re-derive m under
+    another slope) and ``sde`` (sd of e over rows t - 63 .. t - 1, at least 40 finite)."""
+
+    def build():
+        e = _pa5_engine(p, c)["e"]
+        T, N = e.shape
+        out = {k: np.full((T, N), np.nan, dtype=c.float_dtype) for k in _PA15_KEYS}
+        W = max(L, 63)
+        for t in range(max(c.start_row, W), T):
+            cols = np.flatnonzero(p.primary[t])
+            if len(cols) == 0:
+                continue
+            Ew = np.asarray(e[t - W : t][:, cols], dtype=np.float64)
+            Mw = np.isfinite(Ew)
+            Ew = np.where(Mw, Ew, 0.0)
+            n63 = Mw[-63:].sum(0)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                mu = Ew[-63:].sum(0) / n63
+                sde = np.sqrt(((Ew[-63:] - mu) ** 2 * Mw[-63:]).sum(0) / (n63 - 1))
+            out["sde"][t, cols] = np.where((n63 >= 40) & (sde > 0), sde, np.nan)
+            E = Ew[-L:]
+            nv = Mw[-L:].sum(0)
+            X = np.cumsum(E, 0)
+            xp, xn = X[:-1], X[1:]
+            mp, mn = xp.mean(0), xn.mean(0)
+            dp, dn = xp - mp, xn - mn
+            sxx, sxy, syy = (dp * dp).sum(0), (dp * dn).sum(0), (dn * dn).sum(0)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                b = sxy / sxx
+                a = mn - b * mp
+                vz = (syy - b * sxy) / (L - 1)
+                r2 = b * sxy / syy
+                m = a / (1 - b)
+                seq = np.sqrt(vz / (1 - b * b))
+            okn = (nv >= 0.8 * L) & (sxx > 0) & np.isfinite(b)
+            val = okn & (b > 0) & (b < 1) & (vz > 0)
+            out["b"][t, cols] = np.where(okn, b, np.nan)
+            out["r2"][t, cols] = np.where(okn, r2, np.nan)
+            out["xl"][t, cols] = np.where(okn, X[-1], np.nan)
+            out["mp"][t, cols] = np.where(okn, mp, np.nan)
+            out["mn"][t, cols] = np.where(okn, mn, np.nan)
+            out["m"][t, cols] = np.where(val, m, np.nan)
+            out["seq"][t, cols] = np.where(val, seq, np.nan)
+        return out
+
+    tag = f"r2pa15_fit{L}_"
+    if L != 60:
+        return build()
+    if f"{tag}b" not in c.cached_keys():
+        for k, v in build().items():
+            c._cache[f"{tag}{k}"] = v
+    return {k: c._cache[f"{tag}{k}"] for k in _PA15_KEYS}
+
+
+def _pa15_labels(p, c: Ctx, size: int = 12) -> np.ndarray:
+    """(T, N) int16 at row s: PA5's cluster of the name in the rebuild serving s (estimated
+    through s - 1); -1 when unassigned."""
+
+    def f():
+        lab = np.full((p.T, p.N), -1, dtype=np.int16)
+        for r, (qc, _, lb, _, _) in _pa5_rebuilds(p, c, size).items():
+            lab[r + 1 : min(r + 1 + _PA5_EVERY, p.T), qc] = lb.astype(np.int16)[None, :]
+        return lab
+
+    return c.get(f"r2pa15_lab{size}", f)
+
+
+def _grp_median(v: np.ndarray, g: np.ndarray, need: int = 3) -> np.ndarray:
+    """Median of the finite v within each group g >= 0 (one row), given to every member; NaN
+    for g < 0 or groups with fewer than ``need`` finite values."""
+    out = np.full(v.shape, np.nan, dtype=np.float64)
+    ok = np.isfinite(v) & (g >= 0)
+    if not ok.any():
+        return out
+    gi = g[ok].astype(np.int64)
+    vi = v[ok].astype(np.float64)
+    o = np.lexsort((vi, gi))
+    gs, vs = gi[o], vi[o]
+    G = int(gs.max()) + 1
+    cnt = np.bincount(gs, minlength=G)
+    st = np.concatenate([[0], np.cumsum(cnt)[:-1]])
+    lo = np.clip(st + (cnt - 1) // 2, 0, len(vs) - 1)
+    hi = np.clip(st + cnt // 2, 0, len(vs) - 1)
+    med = np.where(cnt >= need, 0.5 * (vs[lo] + vs[hi]), np.nan)
+    has = g >= 0
+    out[has] = med[np.clip(g[has].astype(np.int64), 0, G - 1)] if G else np.nan
+    out[has & (g >= G)] = np.nan
+    return out
+
+
+def _pa15_bmed(p, c: Ctx, to: str = "cl", L: int = 60) -> np.ndarray:
+    """(T, N) row-wise median of the fitted b over the name's group: ``cl`` (PA5 cluster of
+    ~12), ``sic`` (2-digit SIC), ``uni`` (all fitted names)."""
+
+    def f():
+        b = _pa15_fit(p, c, L)["b"]
+        if to == "uni":
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                med = np.nanmedian(b, axis=1, keepdims=True)
+            return np.where(np.isfinite(b), med, np.nan)
+        g = _pa15_labels(p, c) if to == "cl" else c.sic
+        out = np.full(b.shape, np.nan, dtype=c.float_dtype)
+        for t in range(c.start_row, p.T):
+            if np.isfinite(b[t]).any():
+                out[t] = _grp_median(b[t], g[t])
+        return out
+
+    if L != 60:
+        return f()
+    return c.get(f"r2pa15_bmed_{to}", f)
+
+
+def _pa15(p, c: Ctx, h: int = 5, lam: float = 0.5, to: str = "cl", L: int = 60,
+          refit: bool = False, snap: bool = False, unit: str = "sde",
+          speed: str = "drift") -> np.ndarray:  # fmt: skip
+    """The PA15 score before ``_finish`` (high = expected to rise). ``refit``: m re-derived
+    under b~ (OLS intercept at the fixed slope b~), so names whose own b is outside (0, 1)
+    keep a score; ``snap``: X_last moved to 15:30 of t; ``unit``: ``sde`` (per unit of
+    residual risk, sigma_e sqrt h), ``raw`` (return units); ``speed``: ``drift`` (the
+    catalogue's 1 - b~^h), ``s`` (the plain s-score on the same fit and names: the control),
+    ``dist`` ((m - X) / sigma_e, a constant speed: the other control), ``r2`` (drift x R^2)."""
+    F = _pa15_fit(p, c, L)
+    b = F["b"]
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        bt = b if lam == 0 else (1 - lam) * b + lam * _pa15_bmed(p, c, to, L)
+        ok = (bt > 0) & (bt < 1)
+        m = (F["mn"] - bt * F["mp"]) / (1 - bt) if refit else F["m"]
+        xl = F["xl"]
+        if snap:
+            xl = xl + _pa5_engine(p, c, snap=True)["e15"]
+        gap = m - xl
+        if speed == "s":
+            sc = np.where(np.isfinite(F["sde"]), gap / F["seq"], np.nan)
+        elif speed == "dist":
+            sc = gap / F["sde"]
+        else:
+            sc = gap * (1 - bt**h)
+            sc = sc / (F["sde"] * np.sqrt(h)) if unit == "sde" else sc
+            if speed == "r2":
+                sc = sc * F["r2"]
+    return np.where(ok, sc, np.nan)
+
+
+def _pa15_fin(p, c: Ctx, score: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
+    s = score if mask is None else np.where(mask, score, np.nan)
+    return _finish(p, c, -np.asarray(s, dtype=np.float64), None)
+
+
+# ---- the catalogue's form, its variants and the distance controls (planned before results)
+
+
+@alpha(_F, FAMILY, "PA15", "Expected 5-session OU move of the cumulative PCA residual e^pca "
+       "(60-session AR(1) fit, b shrunk halfway to its cluster median) over sigma_e sqrt 5: "
+       "(m - X) (1 - b~^5) / (sigma_e sqrt 5); bars to t-1", horizon="1-2w")  # fmt: skip
+def pa15_main(p, c):
+    return _pa15_fin(p, c, _pa15(p, c))
+
+
+@alpha(f"{_F}__s", FAMILY, "PA15", "Control: minus the OU s-score (m - X) / sigma_eq of the "
+       "same fit on the same names (plain distance from equilibrium)", horizon="1-2w")  # fmt: skip
+def pa15_s(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, speed="s"))
+
+
+@alpha(f"{_F}__dist", FAMILY, "PA15", "Control: (m - X) / sigma_e on the same names: the "
+       "expected drift with one speed for every name", horizon="1-2w")  # fmt: skip
+def pa15_dist(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, speed="dist"))
+
+
+@alpha(f"{_F}__h3", FAMILY, "PA15", "PA15 with h = 3", horizon="1w")
+def pa15_h3(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, h=3))
+
+
+@alpha(f"{_F}__h10", FAMILY, "PA15", "PA15 with h = 10", horizon="2w")
+def pa15_h10(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, h=10))
+
+
+@alpha(f"{_F}__nos", FAMILY, "PA15", "PA15 without shrinkage (the stock's own b)",
+       horizon="1-2w")  # fmt: skip
+def pa15_nos(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, lam=0.0))
+
+
+@alpha(f"{_F}__full", FAMILY, "PA15", "PA15 with the cluster's median b alone (full "
+       "shrinkage: speed as a cluster property)", horizon="1-2w")  # fmt: skip
+def pa15_full(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, lam=1.0))
+
+
+@alpha(f"{_F}__sic", FAMILY, "PA15", "PA15 with b shrunk halfway to its 2-digit SIC median",
+       horizon="1-2w")  # fmt: skip
+def pa15_sic(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, to="sic"))
+
+
+@alpha(f"{_F}__r2", FAMILY, "PA15", "PA15 x the AR(1) fit's R^2", horizon="1-2w")
+def pa15_r2(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, speed="r2"))
+
+
+@alpha(f"{_F}__refit", FAMILY, "PA15", "PA15 with m re-derived under the shrunk slope (OLS "
+       "intercept at b~), so names whose own b is outside (0, 1) keep a score",
+       horizon="1-2w")  # fmt: skip
+def pa15_refit(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, refit=True))
+
+
+@alpha(f"{_F}__raw", FAMILY, "PA15", "PA15 in return units: (m - X) (1 - b~^5), not divided "
+       "by residual risk", horizon="1-2w")  # fmt: skip
+def pa15_raw(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, unit="raw"))
+
+
+@alpha(f"{_F}__1530", FAMILY, "PA15", "PA15 with X_last moved to 15:30 of t (the partial "
+       "day's e^pca on the same loadings); fit through t-1", horizon="1-2w")  # fmt: skip
+def pa15_1530(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, snap=True))
+
+
+@alpha(f"{_F}__s_hl10", FAMILY, "PA15", "Control: the s-score of __s only where the fitted "
+       "half-life is at most 10 sessions (pca_s_fast's hard gate on the same residual)",
+       horizon="1-2w")  # fmt: skip
+def pa15_s_hl10(p, c):
+    b = _pa15_fit(p, c)["b"]
+    return _pa15_fin(p, c, _pa15(p, c, speed="s"), b <= 0.5 ** (1 / 10))
+
+
+# ---- second batch. Diagnosis of the first (ex rows): the fitted b has no persistence (rank
+# correlation 0.01 between non-overlapping 60-session windows), so neither shrinkage nor the
+# speed factor changes the ranking (main, -s and the constant-speed distance correlate 0.98-1.00
+# in P&L). But within a window, the distance's IC is about three times higher in the fastest
+# own-b tercile than in the slowest, while the cluster median's terciles point the other way.
+# So: tilt or gate by the name's own in-window speed; check the window length; [exJ]; and a
+# speed that might persist (the 252-session variance ratio of the residual).
+
+
+def _pa15_dist(p, c: Ctx, L: int = 60) -> np.ndarray:
+    """(m - X) / sigma_e on the names with a valid own fit (0 < b < 1), no cluster needed."""
+    F = _pa15_fit(p, c, L)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return (F["m"] - F["xl"]) / F["sde"]
+
+
+def _pa15_tilt(p, c: Ctx, speed: np.ndarray, sc: np.ndarray) -> np.ndarray:
+    """sc x (1 + cross-sectional rank of ``speed`` in [-0.5, 0.5]) over the names with a score:
+    weights from 0.5 (slowest) to 1.5 (fastest)."""
+    ok = np.isfinite(sc)
+    return sc * (1.0 + ops.cs_rank(np.where(ok, speed, np.nan), p.primary))
+
+
+def _pa15_fast(p, c: Ctx) -> np.ndarray:
+    """(T, N) bool: own in-window b below the day's median over the names with a distance."""
+    b = _pa15_fit(p, c)["b"]
+    b = np.where(np.isfinite(_pa15_dist(p, c)) & p.primary, b, np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        med = np.nanmedian(b, axis=1, keepdims=True)
+    return b < med
+
+
+def _pa15_vr(p, c: Ctx) -> np.ndarray:
+    """(T, N) at the score row t: variance ratio of e^pca over rows t - 252 .. t - 1, the
+    variance of overlapping 5-session sums over 5 x the daily variance (below 1: the
+    residual reverts within days)."""
+
+    def f():
+        e = _pa5_engine(p, c)["e"]
+        s5 = ops.ts_sum(e, 5, 5)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            vr = ops.ts_std(s5, 247, 190) ** 2 / (5 * ops.ts_std(e, 252, 200) ** 2)
+        return ops.delay(vr, 1)
+
+    return c.get("r2pa15_vr", f)
+
+
+@alpha(f"{_F}__s_nos", FAMILY, "PA15", "Expected 5-session drift per unit of equilibrium risk "
+       "with the stock's own b: (m - X) (1 - b^5) / sigma_eq (the strongest own-speed tilt)",
+       horizon="1-2w")  # fmt: skip
+def pa15_s_nos(p, c):
+    F = _pa15_fit(p, c)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        sc = (F["m"] - F["xl"]) * (1 - F["b"] ** 5) / F["seq"]
+    return _pa15_fin(p, c, np.where(np.isfinite(F["sde"]), sc, np.nan))
+
+
+@alpha(f"{_F}__tilt", FAMILY, "PA15", "The distance (m - X) / sigma_e weighted 0.5 to 1.5 by the "
+       "cross-sectional rank of the own in-window speed 1 - b", horizon="1-2w")  # fmt: skip
+def pa15_tilt(p, c):
+    F = _pa15_fit(p, c)
+    return _pa15_fin(p, c, _pa15_tilt(p, c, -F["b"], _pa15_dist(p, c)))
+
+
+@alpha(f"{_F}__tern", FAMILY, "PA15", "The distance ranked within terciles of the own "
+       "in-window b (each speed tercile fills the tails equally)", horizon="1-2w")  # fmt: skip
+def pa15_tern(p, c):
+    d = _pa15_dist(p, c)
+    b = np.where(np.isfinite(d) & p.primary, _pa15_fit(p, c)["b"], np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        q1, q2 = (np.nanpercentile(b, q, axis=1, keepdims=True) for q in (100 / 3, 200 / 3))
+    out = np.full(d.shape, np.nan, dtype=np.float64)
+    for m in (b < q1, (b >= q1) & (b < q2), b >= q2):
+        r = ops.cs_rank(d, p.primary & m)
+        out = np.where(np.isfinite(r), r, out)
+    return _pa15_fin(p, c, out)
+
+
+@alpha(f"{_F}__fast", FAMILY, "PA15", "The distance only in the faster half of own in-window b "
+       "(gated)", horizon="1-2w", gated=True)  # fmt: skip
+def pa15_fast(p, c):
+    return ops.gate(_pa15_fin(p, c, _pa15_dist(p, c)), _pa15_fast(p, c))
+
+
+@alpha(f"{_F}__slow", FAMILY, "PA15", "Control for __fast: the distance only in the slower half "
+       "(gated)", horizon="1-2w", gated=True)  # fmt: skip
+def pa15_slow(p, c):
+    d = _pa15_dist(p, c)
+    return ops.gate(_pa15_fin(p, c, d), ~_pa15_fast(p, c) & np.isfinite(d))
+
+
+@alpha(f"{_F}__w30", FAMILY, "PA15", "PA15 with a 30-session fit (window plateau)",
+       horizon="1w")  # fmt: skip
+def pa15_w30(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, L=30))
+
+
+@alpha(f"{_F}__w120", FAMILY, "PA15", "PA15 with a 120-session fit (window plateau)",
+       horizon="2-4w")  # fmt: skip
+def pa15_w120(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, L=120))
+
+
+@alpha(f"{_F}__exj", FAMILY, "PA15", "PA15, no position for 5 sessions after a JUMP day (gated)",
+       horizon="1-2w", gated=True)  # fmt: skip
+def pa15_exj(p, c):
+    return ops.gate(_pa15_fin(p, c, _pa15(p, c)), ~_jump_recent(p, c))
+
+
+@alpha(f"{_F}__vr", FAMILY, "PA15", "The distance weighted 0.5 to 1.5 by the rank of a slower "
+       "speed estimate: 1 - the 252-session variance ratio VR(5) of e^pca", horizon="1-2w")  # fmt: skip
+def pa15_vr(p, c):
+    return _pa15_fin(p, c, _pa15_tilt(p, c, -_pa15_vr(p, c), _pa15_dist(p, c)))
+
+
+# ---- third batch. Batch 2: own-speed tilts and gates do not help (the faster half alone is
+# weaker than the slower half, 0.98 against 1.16 at h0), and the slower half's P&L hardly
+# correlates with 1-month reversal or pca_s (0.18 / 0.23). For b near 1 the OU mean
+# m = a / (1 - b) extrapolates the window's drift (a linear trend gives b = 1 and a = slope),
+# so the score follows residual trends in slow names and fades deviations in fast ones. Split
+# the gap m - X_last into (m - mean X) and (mean X - X_last); the window-length plateau; and
+# the sign of the cluster speed (its terciles ran against the catalogue's prior).
+
+
+def _pa15_leg(p, c: Ctx, which: str) -> np.ndarray:
+    """``lev``: (mean of X over the window - X_last) / sigma_e, the deviation from the window
+    mean; ``drift``: (m - mean of X) / sigma_e, the OU mean's offset from it; both on the names
+    with a valid OU fit."""
+    F = _pa15_fit(p, c)
+    top = F["mp"] - F["xl"] if which == "lev" else F["m"] - F["mp"]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        v = top / F["sde"]
+    return np.where(np.isfinite(F["m"]), v, np.nan)
+
+
+@alpha(f"{_F}__lev", FAMILY, "PA15", "Reversal leg of the OU gap: (window mean of X - X_last) / "
+       "sigma_e on the names with a valid fit", horizon="1-2w")  # fmt: skip
+def pa15_lev(p, c):
+    return _pa15_fin(p, c, _pa15_leg(p, c, "lev"))
+
+
+@alpha(f"{_F}__drift", FAMILY, "PA15", "Extrapolation leg of the OU gap: (m - window mean of X) "
+       "/ sigma_e, large for b near 1 with a drift in the window", horizon="1-2w")  # fmt: skip
+def pa15_drift(p, c):
+    return _pa15_fin(p, c, _pa15_leg(p, c, "drift"))
+
+
+@alpha(f"{_F}__w45", FAMILY, "PA15", "PA15 with a 45-session fit (window plateau)",
+       horizon="1-2w")  # fmt: skip
+def pa15_w45(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, L=45))
+
+
+@alpha(f"{_F}__w90", FAMILY, "PA15", "PA15 with a 90-session fit (window plateau)",
+       horizon="2-4w")  # fmt: skip
+def pa15_w90(p, c):
+    return _pa15_fin(p, c, _pa15(p, c, L=90))
+
+
+@alpha(f"{_F}__clslow", FAMILY, "PA15", "The distance weighted 0.5 to 1.5 toward slower "
+       "clusters (rank of the cluster median b): the sign the cluster terciles showed",
+       horizon="1-2w")  # fmt: skip
+def pa15_clslow(p, c):
+    return _pa15_fin(p, c, _pa15_tilt(p, c, _pa15_bmed(p, c, "cl"), _pa15_dist(p, c)))
+
+
+# ---- fourth batch. Batch 3: the two legs of the gap are anticorrelated (P&L correlation
+# -0.94 at h0) and each is weaker alone (window-mean leg 1.01, drift leg -0.63) than their sum
+# (1.39). Algebra: m = mean X + mean(e) / (1 - b), so (m - X_last) is a kernel on the window's
+# residuals, sum_j e_j [1 / ((L - 1)(1 - b)) - (j - 1) / (L - 1)]: follow the oldest days, fade
+# the newest, with the crossing set by b (about day 13 of 60 at the median b = 0.92; day 5 for
+# fast names, day 50 for slow ones, which is why slow names follow the window's trend). Test
+# the kernel with a fixed crossing c, no OU fit: is the per-name b worth anything?
+
+
+def _pa15_kern(p, c: Ctx, cc: float, L: int = 60) -> np.ndarray:
+    """(T, N) at the score row t: sum over rows t - L .. t - 1 (j = 1 oldest) of
+    e_j (cc - (j - 1) / (L - 1)) / sigma_e (sigma_e of ``_pa15_fit``); missing days count 0,
+    at least 0.8 L finite."""
+
+    def f():
+        e = _pa5_engine(p, c)["e"]
+        sde = _pa15_fit(p, c)["sde"]
+        w = cc - np.arange(L, dtype=np.float64) / (L - 1)
+        out = np.full(e.shape, np.nan, dtype=c.float_dtype)
+        for t in range(max(c.start_row, L), p.T):
+            cols = np.flatnonzero(p.primary[t])
+            E = np.asarray(e[t - L : t][:, cols], dtype=np.float64)
+            fin = np.isfinite(E)
+            k = (w[:, None] * np.where(fin, E, 0.0)).sum(0)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                v = k / sde[t, cols]
+            out[t, cols] = np.where(fin.sum(0) >= 0.8 * L, v, np.nan)
+        return out
+
+    return c.get(f"r2pa15_kern{L}_{cc:g}", f)
+
+
+def _pa15_kfin(p, c: Ctx, cc: float, masked: bool = True) -> np.ndarray:
+    k = _pa15_kern(p, c, cc)
+    if masked:  # the names with a valid OU fit, as the OU forms
+        k = np.where(np.isfinite(_pa15_fit(p, c)["m"]), k, np.nan)
+    return _pa15_fin(p, c, k)
+
+
+@alpha(f"{_F}__kmed", FAMILY, "PA15", "The OU gap's kernel at a fixed crossing, no fit: sum of "
+       "the 60 window residuals x (0.21 - (j - 1) / 59) / sigma_e (0.21 = the median b's "
+       "1 / (59 (1 - b))), on the names with a valid fit", horizon="1-2w")  # fmt: skip
+def pa15_kmed(p, c):
+    return _pa15_kfin(p, c, 0.21)
+
+
+@alpha(f"{_F}__k10", FAMILY, "PA15", "__kmed with the crossing at 0.10 (fade more of the "
+       "window)", horizon="1-2w")  # fmt: skip
+def pa15_k10(p, c):
+    return _pa15_kfin(p, c, 0.10)
+
+
+@alpha(f"{_F}__k35", FAMILY, "PA15", "__kmed with the crossing at 0.35 (follow more of the "
+       "window)", horizon="1-2w")  # fmt: skip
+def pa15_k35(p, c):
+    return _pa15_kfin(p, c, 0.35)
+
+
+@alpha(f"{_F}__kmed_all", FAMILY, "PA15", "__kmed on every name with 48 of 60 residuals (no "
+       "OU validity filter)", horizon="1-2w")  # fmt: skip
+def pa15_kmed_all(p, c):
+    return _pa15_kfin(p, c, 0.21, masked=False)
+
+
+@alpha(f"{_F}__kmed_exj", FAMILY, "PA15", "__kmed, no position for 5 sessions after a JUMP day "
+       "(gated)", horizon="1-2w", gated=True)  # fmt: skip
+def pa15_kmed_exj(p, c):
+    return ops.gate(_pa15_kfin(p, c, 0.21), ~_jump_recent(p, c))
