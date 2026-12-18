@@ -25,7 +25,7 @@ TCJA = (date(2017, 12, 1), date(2018, 12, 31))
 
 GRID: dict[str, dict] = {
     # CA1: quarters over which repurchase frequency is measured
-    "buyback_intensity_infreq": {"param": "q", "values": (6, 12, 24), "base": 12},
+    "buyback_intensity_infreq": {"param": "q", "values": (6, 12, 16), "base": 12},
     # FN11: multiple of stock compensation charged against cash profitability (percent)
     "sbc_adjusted_quality": {"param": "k", "values": (50, 100, 200), "base": 100},
     # FN10: annual depreciation rate of organisation capital (percent)
@@ -49,7 +49,7 @@ GRID: dict[str, dict] = {
     # CA13: sessions the payout gap must already have been positive
     "payout_funding_gap": {"param": "l", "values": (126, 252, 504), "base": 252},
     # CA14: quarters of the firm's own history the option proceeds are z-scored against
-    "employee_exercise": {"param": "q", "values": (6, 12, 24), "base": 12},
+    "employee_exercise": {"param": "q", "values": (6, 12, 16), "base": 12},
 }
 
 
@@ -79,20 +79,37 @@ def _div(a, b):
         return np.where(b > 0, a / b, np.nan)
 
 
+QDAYS = 91.31  # days per quarter
+QTOL = 20  # slack on a window's oldest period end, days
+
+
+def _qwin(q: int) -> str:
+    """Calendar window reaching the period end ``q`` quarters back (with ``QTOL`` slack)."""
+    return f"{int(round(QDAYS * q)) + QTOL}d"
+
+
+def _qroll(col: str, stat: str, q: int, min_samples: int, current: bool) -> pl.Expr:
+    """Rolling ``stat`` (mean / std) of ``col`` per firm over its periods whose end is within
+    ``q`` quarters: the previous q (``current=False``, ends in [end - q quarters, end)) or
+    this one and the previous q - 1 (``current=True``). Calendar windows, not row counts, so a
+    missing quarter shortens the sample instead of reaching further back (the 16-quarter
+    cap of decision 12)."""
+    win = _qwin(q if not current else q - 1)
+    closed = "both" if current else "left"
+    e = pl.col(col)
+    r = (e.rolling_mean_by("end", win, min_samples=min_samples, closed=closed) if stat == "mean"
+         else e.rolling_std_by("end", win, min_samples=min_samples, closed=closed))  # fmt: skip
+    return r.over("cik")
+
+
 # --------------------------------------------------------------------------- CA1
 
 
 def _ca1_frame(q: int) -> pl.DataFrame:
     w = D.wide(["cfo_q", "buyback_q"]).filter(pl.col("cfo_q").is_not_null())
     w = w.with_columns(pl.col("buyback_q").fill_null(0.0).clip(0, None).alias("bb"))
-    w = w.with_columns(
-        (pl.col("bb") > 0)
-        .cast(pl.Float64)
-        .shift(1)
-        .rolling_mean(q, min_samples=max(q // 2, 3))
-        .over("cik")
-        .alias("freq")
-    )
+    w = w.with_columns((pl.col("bb") > 0).cast(pl.Float64).alias("_any"))
+    w = w.with_columns(_qroll("_any", "mean", q, max(q // 2, 3), current=False).alias("freq"))
     return w.with_columns(
         (pl.col("bb") * (1.0 - pl.col("freq"))).alias("x"),
         pl.max_horizontal("cfo_q__av", "buyback_q__av").alias("avail"),
@@ -132,18 +149,37 @@ D.register(
 # --------------------------------------------------------------------------- FN10
 
 
+ORG_Q = 16  # FN10: quarters of SG&A in the organisation-capital sum (the cap of decision 12)
+ORG_MIN_Q = 4  # FN10: quarters needed in that window
+
+
+def org_stock(ends: np.ndarray, sga: np.ndarray, d: int, n_q: int = ORG_Q,
+              min_q: int = ORG_MIN_Q) -> np.ndarray:  # fmt: skip
+    """Organisation capital of one firm at each of its quarters (``ends`` sorted
+    datetime64[D], ``sga`` quarterly SG&A): 0.3 x sum over the last ``n_q`` quarters k = 0..n_q-1
+    of (1 - d/4%)^k x SG&A_{t-k}, k by calendar distance. Quarters missing from the window are
+    filled at the weighted mean of those present (the sum is scaled by the full kernel's
+    weight over the present quarters' weight), so a short or gappy history is not read as low
+    capital; NaN with fewer than ``min_q`` quarters. Finite and seed-free: nothing older than
+    ``n_q`` quarters counts."""
+    dq = 1.0 - (d / 100.0) / 4.0
+    full = (dq ** np.arange(n_q)).sum()
+    e = ends.astype("datetime64[D]").astype(np.int64)
+    gap = e[:, None] - e[None, :]  # days from quarter j to quarter i
+    k = np.rint(gap / QDAYS).astype(np.int64)
+    inw = (gap >= 0) & (gap <= QDAYS * (n_q - 1) + QTOL)
+    w = np.where(inw, dq ** np.clip(k, 0, n_q - 1), 0.0)
+    n = inw.sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        oc = 0.3 * full * (w @ sga) / w.sum(axis=1)
+    return np.where(n >= min_q, oc, np.nan)
+
+
 def _org_frame(d: int) -> pl.DataFrame:
     w = D.wide(["sga_q", "assets"]).filter(pl.col("sga_q").is_not_null() & (pl.col("sga_q") > 0))
-    dq = 1.0 - (d / 100.0) / 4.0
-    g = 0.10
     out = []
     for _, part in w.group_by(["cik"], maintain_order=True):
-        s = part["sga_q"].to_numpy()
-        oc = np.empty(len(s))
-        prev = 0.3 * s[0] * 4.0 / (g + d / 100.0)  # steady-state start
-        for i, x in enumerate(s):
-            prev = dq * prev + 0.3 * x
-            oc[i] = prev
+        oc = org_stock(part["end"].to_numpy(), part["sga_q"].to_numpy().astype(np.float64), d)
         out.append(part.with_columns(pl.Series("oc", oc)))
     w = pl.concat(out)
     return w.with_columns(
@@ -161,8 +197,9 @@ def org_capital(p, c, d: int) -> np.ndarray:
 
 D.register(
     GRID, "FN10", "org_capital",
-    "Organisation capital: perpetual inventory of 30% of quarterly SG&A depreciated at d% a "
-    "year (steady-state start), over total assets",
+    "Organisation capital: 30% of quarterly SG&A over the last 16 quarters, each depreciated "
+    "at d% a year (missing quarters at the window's weighted mean, at least 4), over total "
+    "assets",
     "12m", org_capital,
 )  # fmt: skip
 
@@ -442,8 +479,8 @@ def _ca14_frame(q: int) -> pl.DataFrame:
     w = w.with_columns(pl.col("option_proceeds_q").fill_null(0.0).clip(0, None).alias("op"))
     mp = max(q // 2, 4)
     w = w.with_columns(
-        pl.col("op").shift(1).rolling_mean(q, min_samples=mp).over("cik").alias("mu"),
-        pl.col("op").shift(1).rolling_std(q, min_samples=mp).over("cik").alias("sd"),
+        _qroll("op", "mean", q, mp, current=False).alias("mu"),
+        _qroll("op", "std", q, mp, current=False).alias("sd"),
     )
     return w.with_columns(
         pl.when(pl.col("sd") > 0)
@@ -479,7 +516,7 @@ GRID.update(
         # FN8: horizon of the reserve-ratio changes, quarters
         "reserve_release": {"param": "q", "values": (2, 4, 8), "base": 4},
         # FN14: quarters over which gross-margin volatility is measured
-        "moat_persistence": {"param": "q", "values": (6, 12, 24), "base": 12},
+        "moat_persistence": {"param": "q", "values": (6, 12, 16), "base": 12},
         # FN15: weight on lease commitments (percent of the undiscounted total)
         "hidden_liabilities": {"param": "k", "values": (40, 80, 160), "base": 80},
     }
@@ -528,9 +565,7 @@ def _gm_vol_frame(q: int) -> pl.DataFrame:
         .alias("gm"),
         D.max_avail("gross_profit_q__av", "revenue_q__av").alias("avail"),
     )
-    return w.with_columns(
-        pl.col("gm").rolling_std(q, min_samples=max(q // 2, 4)).over("cik").alias("x")
-    )
+    return w.with_columns(_qroll("gm", "std", q, max(q // 2, 4), current=True).alias("x"))
 
 
 def _tnic_total(p, c) -> np.ndarray:

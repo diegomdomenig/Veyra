@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
+import pytest
 
 from veyra.research.alphas.dx import _fn_data as D
 from veyra.research.alphas.dx import _fn_geo as G
@@ -215,3 +216,140 @@ def test_segment_mix_uses_the_prior_years_best_margin_segment_from_the_same_fili
     out = mix_from_rows(s)
     assert out.height == 1 and np.isclose(out["x"][0], 0.40 - 0.50)
     assert out["avail"][0] == date(2017, 2, 20)
+
+
+# --------------------------------------------------------------------------- look-back cap
+# (decision 12: 4 years, 16 quarters)
+
+
+def test_dividend_initiation_needs_a_bar_and_a_quiet_spell_504_sessions_back():
+    from veyra.research.alphas.dx.fn_misc import dividend_events
+
+    T, N = 1400, 4
+    div = np.full((T, N), np.nan)
+    bar = np.ones((T, N), bool)
+    for j in range(N):
+        div[600:1000:63, j] = 1.0
+    bar[:500, 1] = False  # listed at session 500 (a spin-off or re-cut id): no bar at 96
+    div[300, 2] = 3.0  # a special 300 sessions before the first regular payment
+    div[:600, 3] = np.nan
+    div[100:400:63, 3] = 1.0  # paid until 352, then resumed at 600 (248 sessions)
+    e = dividend_events(div, np.ones((T, N)), bar)
+    assert e["init"][600, 0] == 1.0  # listed and quiet for 504 sessions
+    assert e["init"][:, 1].sum() == 0.0  # first in-panel payment of a new listing
+    assert e["init"][:, 2].sum() == 0.0  # a special within the 504 sessions
+    assert e["init"][:, 3].sum() == 0.0  # resumed within 504 sessions
+    assert e["init"][100, 3] == 0.0  # before session 504 nothing can be checked
+    early = np.full((T, 1), np.nan)
+    early[200:600:63, 0] = 1.0
+    assert dividend_events(early, np.ones((T, 1)))["init"].sum() == 0.0
+
+
+def _quarters(n, year=2010):
+    """Calendar quarter ends from March ``year``."""
+    md = [(3, 31), (6, 30), (9, 30), (12, 31)]
+    return [date(year + k // 4, *md[k % 4]) for k in range(n)]
+
+
+def test_quarter_windows_are_calendar_bounded():
+    from veyra.research.alphas.dx import fn_fund2 as F2
+
+    for name in ("buyback_intensity_infreq", "employee_exercise", "moat_persistence"):
+        assert max(F2.GRID[name]["values"]) == 16
+    ends = _quarters(20)
+    df = pl.DataFrame({"cik": ["1"] * 20, "end": ends, "x": [1.0] * 3 + [0.0] * 17})
+    df = df.filter(pl.col("end") != ends[10])  # a missing quarter
+    out = df.with_columns(
+        F2._qroll("x", "mean", 16, 3, current=False).alias("prev"),
+        F2._qroll("x", "std", 16, 3, current=True).alias("cur"),
+    )
+    last = out.row(-1, named=True)
+    # the previous 16 quarters are 3..18 (15 present): quarters 0-2 are not reached, though a
+    # count of 16 rows would reach quarter 2 across the gap
+    assert last["prev"] == 0.0
+    # at quarter 17: quarters 1..16, 15 present, two of them (1 and 2) with x = 1
+    assert out.filter(pl.col("end") == ends[17])["prev"][0] == pytest.approx(2 / 15)
+    assert out.filter(pl.col("end") == ends[18])["cur"][0] == 0.0  # quarters 3..18
+
+
+def test_org_capital_is_a_finite_sixteen_quarter_sum():
+    from veyra.research.alphas.dx import fn_fund2 as F2
+
+    ends = np.array(_quarters(24), dtype="datetime64[D]")
+    rng = np.random.default_rng(0)
+    s = rng.uniform(50, 150, 24)
+    d = 8
+    dq = 1 - 0.08 / 4
+    oc = F2.org_stock(ends, s, d)
+    want = 0.3 * sum(dq**k * s[23 - k] for k in range(16))
+    assert oc[23] == pytest.approx(want)
+    s2 = s.copy()
+    s2[:8] *= 10  # quarters 16 or more back do not count
+    assert F2.org_stock(ends, s2, d)[23] == pytest.approx(want)
+    assert np.isnan(oc[:3]).all() and np.isfinite(oc[3])  # at least 4 quarters
+    # a constant SG&A gives the full kernel whatever the history length or gaps
+    full = 0.3 * 100 * sum(dq**k for k in range(16))
+    keep = np.ones(24, bool)
+    keep[[5, 9, 20]] = False
+    oc2 = F2.org_stock(ends[keep], np.full(keep.sum(), 100.0), d)
+    np.testing.assert_allclose(oc2[3:], full)
+
+
+def test_jev_articles_wait_for_news_known(monkeypatch, tmp_path):
+    from datetime import datetime
+
+    from veyra.research.alphas.dx import fn_misc as M
+
+    jdir = tmp_path / "anon"
+    jdir.mkdir()
+    pub = [datetime(2015, 3, 2, 15), datetime(2015, 3, 2, 15), datetime(2015, 3, 3, 21)]
+    pl.DataFrame({
+        "id": [1, 2, 3], "security_id": ["A", "B", "A"], "materiality": [3.0, 2.0, 1.0],
+        "published": pub,
+    }).with_columns(pl.col("published").dt.replace_time_zone("UTC")).write_parquet(
+        jdir / "part-1.parquet")  # fmt: skip
+    # article 2 was backdated: news.parquet knows it from 2015-03-10 only
+    nk = [date(2015, 3, 2), date(2015, 3, 10), date(2015, 3, 4)]
+    pl.DataFrame({"id": [1, 2, 3], "known": nk}).write_parquet(tmp_path / "n.parquet")
+    monkeypatch.setattr(M, "JEV_ANON", jdir)
+    monkeypatch.setattr(M, "NEWS", tmp_path / "n.parquet")
+    d = M.jev_articles().sort("security_id", "ts")
+    assert d["known"].to_list() == [date(2015, 3, 2), date(2015, 3, 4), date(2015, 3, 10)]
+    p = _panel(n_days=80)  # daily, 2015-01-01 .. 2015-03-21
+    mx = M.jev_max_materiality(p)
+    row = {str(x): i for i, x in enumerate(p.dates)}
+    assert mx[row["2015-03-02"], 0] == 3.0 and mx[row["2015-03-04"], 0] == 1.0
+    assert mx[:, 1].tolist().index(2.0) == row["2015-03-10"]
+
+
+def test_quiet_termination_ignores_news_not_yet_known(monkeypatch, tmp_path):
+    from datetime import datetime
+
+    from veyra.research.alphas.dx import fn_misc as M
+
+    tr = tmp_path / "trials"
+    tr.mkdir()
+    k = date(2015, 3, 5)
+    pl.DataFrame({
+        "nct_id": ["N1", "N2", "N1", "N2"], "event": ["terminated"] * 2 + ["registered"] * 2,
+        "role": ["lead"] * 4, "security_id": ["A", "B", "A", "B"], "phase": ["PHASE3"] * 4,
+        "known": [k, k, date(2013, 1, 2), date(2013, 1, 2)],
+    }).write_parquet(tr / "events.parquet")  # fmt: skip
+    pl.DataFrame({"nct_id": ["N1", "N2"], "why_stopped": ["futility"] * 2,
+                  "phase": ["PHASE3"] * 2}).write_parquet(tr / "studies.parquet")  # fmt: skip
+    jdir = tmp_path / "anon"
+    jdir.mkdir()
+    pl.DataFrame({
+        "id": [1, 2], "security_id": ["A", "B"], "materiality": [3.0, 3.0],
+        "published": [datetime(2015, 3, 2, 15)] * 2,
+    }).with_columns(pl.col("published").dt.replace_time_zone("UTC")).write_parquet(
+        jdir / "part-1.parquet")  # fmt: skip
+    # B's article was backdated: public only after the termination
+    pl.DataFrame({"id": [1, 2], "known": [date(2015, 3, 2), date(2015, 3, 9)]}).write_parquet(
+        tmp_path / "n.parquet"
+    )
+    monkeypatch.setattr(E, "TRIALS", tr)
+    monkeypatch.setattr(M, "JEV_ANON", jdir)
+    monkeypatch.setattr(M, "NEWS", tmp_path / "n.parquet")
+    q = E.quiet_terminations()
+    assert q["security_id"].to_list() == ["B"]  # A had news before; B's came later

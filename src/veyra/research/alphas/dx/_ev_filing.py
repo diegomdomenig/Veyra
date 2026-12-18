@@ -36,10 +36,21 @@ def known_expr() -> pl.Expr:
 # --------------------------------------------------------------------------- FB1
 
 
-def lag_events(n_hist: int = 8, min_hist: int = 3, sd_floor: float = 2.0) -> pl.DataFrame:
+# FB1 history window: a previous filing counts when known within HIST_DAYS calendar days
+# (about 876 sessions) of the new one; with the longest hold (126 sessions) every FB1 value
+# reads filings known within the 1,008-session cap of decision 12
+HIST_DAYS = 1270
+
+
+def lag_events(n_hist: int = 8, min_hist: int = 3, sd_floor: float = 2.0,
+               hist_days: int = HIST_DAYS) -> pl.DataFrame:  # fmt: skip
     """Per original 10-K / 10-Q: lag = acceptance date (New York) - period end, in days; z =
-    (lag - mean of the same form's previous ``n_hist`` lags) / max(their std, ``sd_floor``),
-    with at least ``min_hist`` previous filings. Rows: cik, form, report, known, lag, z."""
+    (lag - mean of the same form's previous lags) / max(their std, ``sd_floor``). The
+    previous lags are those of the last ``n_hist`` filings of the form known within
+    ``hist_days`` calendar days before this one, and not after it (10-Q: up to 8; 10-K: up
+    to 3, one a year), at least ``min_hist`` of them (so a 10-K needs its three previous
+    annual reports). A report period filed twice keeps the earliest acceptance (a null
+    acceptance last). Rows: cik, form, report, known, lag, z."""
     f = (
         pl.scan_parquet(FILINGS_PATH)
         .filter(pl.col("form").is_in(["10-K", "10-Q"]) & pl.col("report").is_not_null())
@@ -53,15 +64,25 @@ def lag_events(n_hist: int = 8, min_hist: int = 3, sd_floor: float = 2.0) -> pl.
         )  # fmt: skip
         .with_columns((pl.col("acc_d") - pl.col("report")).dt.total_days().alias("lag"))
         .filter(pl.col("lag").is_between(1, 400))
-        .sort("cik", "form", "report", "accepted")
+        .sort("cik", "form", "report", "accepted", nulls_last=True)
         .unique(["cik", "form", "report"], keep="first", maintain_order=True)
     )
-    prev = pl.col("lag").shift(1)
+    grp = ["cik", "form"]
+    # a previous period's filing counts only once known (a late one may come after this one)
+    pk = [pl.col("known").shift(k).over(grp) for k in range(1, n_hist + 1)]
+    prev = [
+        pl.when(pk[k - 1].is_between(pl.col("known") - pl.duration(days=hist_days),
+                                     pl.col("known")))
+        .then(pl.col("lag").shift(k).over(grp).cast(pl.Float64))
+        for k in range(1, n_hist + 1)
+    ]  # fmt: skip
+    f = f.with_columns(pl.concat_list(prev).list.drop_nulls().alias("h"))
     f = f.with_columns(
-        prev.rolling_mean(n_hist, min_samples=min_hist).over("cik", "form").alias("mu"),
-        prev.rolling_std(n_hist, min_samples=min_hist).over("cik", "form").alias("sd"),
+        pl.col("h").list.mean().alias("mu"),
+        pl.col("h").list.std(ddof=1).alias("sd"),
+        pl.col("h").list.len().alias("nh"),
     )
-    f = f.with_columns(
+    f = f.filter(pl.col("nh") >= min_hist).with_columns(
         ((pl.col("lag") - pl.col("mu")) / pl.max_horizontal(pl.col("sd"), pl.lit(sd_floor)))
         .alias("z"))  # fmt: skip
     return f.drop_nulls("z").select("cik", "form", "report", "known", "lag", "z")

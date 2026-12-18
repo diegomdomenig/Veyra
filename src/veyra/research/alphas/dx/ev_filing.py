@@ -20,7 +20,8 @@ def _fb1(p, c, h):
 E.register(
     "FB1", "filing_lag_chg",
     "Minus the reporting lag of the latest 10-K/10-Q (acceptance - period end) against the "
-    "firm's previous 8 lags of the same form, in units of their std (floor 2 days), from "
+    "firm's previous lags of the same form (up to 8, known within 1,270 days: 10-Q up to 8, "
+    "10-K 3, at least 3), in units of their std (floor 2 days), from "
     "acceptance, held h sessions (a newer filing replaces it)",
     "h", (32, 63, 126), 63, _fb1, horizon="2m",
 )  # fmt: skip

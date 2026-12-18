@@ -19,6 +19,7 @@ import polars as pl
 from veyra import config
 from veyra.research import ops
 from veyra.research.alphas.dx import _ev_common as E
+from veyra.research.panel import LOOKBACK_SESSIONS
 
 EVENTS_PATH = config.DATA_DIR / "clean" / "sec" / "events.parquet"
 
@@ -60,13 +61,14 @@ def _ev1(p, c, w):
     for i, k in enumerate(SEVERITY):
         sev += SEVERITY[k] * ev[i]
         distinct += E.box(ev[i], int(w)) > 0
-    s = E.ewsum(sev, int(w) / 2) * (E.box(sev, int(w)) > 0)
+    s = E.ewsum(sev, int(w) / 2, cap=LOOKBACK_SESSIONS) * (E.box(sev, int(w)) > 0)
     return E.bars(p, np.where(distinct >= 2, -s, 0.0))
 
 
 E.register(
     "EV1", "gov_distress_score",
-    "Minus a severity-weighted, exponentially decayed (half-life w/2) count of warning filings "
+    "Minus a severity-weighted, exponentially decayed (half-life w/2, cut after 1,008 "
+    "sessions) count of warning filings "
     "(non-reliance 3, delisting notice 2, debt acceleration 2, late filing 2, auditor change 1, "
     "impairment 1, amended report 0.5), active when at least two distinct types fired in the "
     "last w sessions",

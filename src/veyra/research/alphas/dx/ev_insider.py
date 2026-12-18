@@ -79,7 +79,7 @@ E.register(
     "IN5", "insider_trait",
     "Insider trades (P/S, no plan flag) signed and weighted by the trader's past pre-earnings "
     "skill (mean signed 2-session abnormal announcement return after their trades in the 21 "
-    "sessions before announcements, shrunk by 3); summed over trades known in the last w "
-    "sessions",
+    "sessions before announcements, trades of the last 966 sessions, shrunk by 3); summed "
+    "over trades known in the last w sessions",
     "w", (10, 21, 42), 21, _in5, horizon="1m",
 )  # fmt: skip
