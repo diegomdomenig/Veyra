@@ -1576,3 +1576,583 @@ def ea4_loss_o63vs(p, c):
        horizon="1-3m", scale="vol", gated=True)  # fmt: skip
 def ea4_minrev_o63vs(p, c):
     return _own_hold(p, c, name="own_minrev", where=_OWN & (pl.col("estrev") >= 5e7))
+
+
+# =========================================================================== EA5
+# EA5 ``surp_rev_margin_split``: an EPS surprise comes from more revenue than expected or from
+# a wider margin than expected. The revenue part reflects demand and persists; the margin part
+# includes cost timing, tax and one-offs and persists less. The first-day reaction treats them
+# alike. Report: docs/alpha_research/reports/earnings/EA5.md.
+#
+# Timing: EA1's release table and known session a (the dating code is EA1's, line for line;
+# the (row, col, fy, fp) keys match EA1's table). Row a uses the release (public by 15:30 of a)
+# and the close of a-1 (the price that scales both parts). Close-based panels (liquidity rank)
+# are delayed one session.
+#
+# Look-back (decision 12): a score reads its release at most 62 sessions back (125 for the
+# ``__mar_lag63`` form, which holds the part from a+63); each part is standardised over the
+# releases of the trailing 252 sessions (rows r-251 ... r), each of which reads close[a-1]:
+# 125 + 251 + 1 = 377 sessions at most. The controls on EA1's and EA4's scaled surprises keep
+# their chains (62 + 251 + 690 = 1,003 at most; own-scale ones 62 + 690).
+
+_EV5: dict[tuple, pl.DataFrame] = {}
+ZW = 252  # trailing window of the cross-release z (sessions)
+ZMIN = 30  # fewest releases in that window for a z
+
+
+def _trailing_z(r: np.ndarray, v: np.ndarray, w: int = ZW) -> np.ndarray:
+    """Per release at row r: (v - mean) / std over the finite ``v`` of all releases with rows
+    in [r - w + 1, r] (at least ``ZMIN``), winsorised at +-3 (catalogue S4)."""
+    ok = np.isfinite(v)
+    out = np.full(len(v), np.nan)
+    if ok.sum() < ZMIN:
+        return out
+    rr, vv = r[ok], v[ok]
+    o = np.argsort(rr, kind="stable")
+    rr, vv = rr[o], vv[o].astype(np.float64)
+    c1 = np.concatenate([[0.0], np.cumsum(vv)])
+    c2 = np.concatenate([[0.0], np.cumsum(vv * vv)])
+    lo = np.searchsorted(rr, r - w + 1, "left")
+    hi = np.searchsorted(rr, r, "right")
+    n = (hi - lo).astype(np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        m = (c1[hi] - c1[lo]) / n
+        var = (c2[hi] - c2[lo] - n * m * m) / (n - 1)
+        z = (v - m) / np.sqrt(var)
+    return np.where(ok & (n >= ZMIN) & (var > 0), np.clip(z, -3, 3), np.nan)
+
+
+def releases_ea5(p) -> pl.DataFrame:
+    """EA1's releases with the revenue / margin split of the EPS surprise (catalogue EA5), one
+    row per release. ``P`` = close[a-1]. Only where actual and consensus EPS are both positive
+    and both revenues are positive (``ok``):
+
+    - ``rev`` = actual EPS * (1 - consensus / actual revenue) / P: the surprise at the actual
+      margin due to extra revenue; ``mar`` = (actual EPS * consensus / actual revenue -
+      consensus EPS) / P: the surprise at constant revenue. Each clipped at +-0.1 (they sum
+      to SP before the clip);
+    - ``zrev``, ``zmar``: each standardised over the releases of the trailing 252 sessions
+      (``ok`` ones), winsorised at +-3; ``s25`` = zrev + 0.25 zmar (the catalogue's score),
+      ``sneg`` = zrev - 0.5 zmar;
+    - ``sp5``: the plain EPS surprise (actual - consensus) / P, clipped at +-0.1, on the same
+      releases (the control); ``rs``: actual / consensus revenue - 1; ``ey``: actual EPS / P;
+    - the consensus-free pair, with the year-ago quarter (``previous_*``, street basis) in
+      place of the consensus, where actual and year-ago EPS and revenues are positive
+      (``yok``): ``yrev``, ``ymar``, their z's and ``ys25``;
+    - ``sz``, ``sd8`` (EA1) and ``rz``, ``rown`` (EA4) of the same release, for the controls;
+    - the split in percent of the consensus: ``ms`` = actual margin (EPS / revenue) over the
+      consensus margin - 1, ``msz`` = ms over the firm's own std (previous 8, at least 4);
+      where rz and msz both have their own scale: ``rz2``, ``msz2``, ``p25`` = rz + 0.25 msz,
+      ``pneg`` = rz - 0.5 msz; ``q25``: the same parts z-scored over the trailing year;
+      ``ypct``: the consensus-free pair in percent (own-scaled year-on-year revenue growth +
+      0.25 x own-scaled year-on-year margin change);
+    - ``upd`` (diagnosis only, decision 2).
+    """
+    key = _panel_key(p)
+    if key in _EV5:
+        return _EV5[key]
+    end = p.dates[-1].astype("datetime64[D]").item()
+    bz = (
+        pl.scan_parquet(_BZ)
+        .filter(
+            pl.col("security_id").is_not_null()
+            & pl.col("fiscal_period").is_in(["Q1", "Q2", "Q3", "Q4"])
+            & (pl.col("date") <= end)
+            & (pl.col("actual_eps_raw").is_not_null() | pl.col("actual_revenue").is_not_null())
+            & pl.col("security_id").is_in(list(p.ids))
+        )
+        .select(
+            "benzinga_id", "security_id", "date", "time_known", "known", "known_best",
+            pl.col("fiscal_year").alias("fy"), pl.col("fiscal_period").alias("fp"),
+            "actual_eps_raw", "estimated_eps_raw", "previous_eps_raw",
+            "actual_revenue", "estimated_revenue", "previous_revenue",
+            pl.col("updated_after_days").alias("upd"),
+        )
+        .collect()
+    )  # fmt: skip
+    # the known session a: EA1's rule, line for line
+    if bz.height:
+        k8 = _eight_k(bz["security_id"].unique().to_list())
+        m = (
+            bz.select("benzinga_id", "security_id", "date")
+            .join(k8, on="security_id")
+            .filter((pl.col("acc_date") - pl.col("date")).dt.total_days().abs() <= 1)
+            .group_by("benzinga_id")
+            .agg(pl.col("known8").min())
+        )
+        bz = bz.join(m, on="benzinga_id", how="left")
+    else:
+        bz = bz.with_columns(pl.lit(None, pl.Date).alias("known8"))
+    use_bz = (pl.col("date").dt.year() >= 2015) & pl.col("time_known").fill_null(False)
+    bz = bz.with_columns(
+        pl.when(use_bz).then(pl.col("known_best"))
+        .otherwise(pl.coalesce("known8", "known"))
+        .alias("a")
+    ).drop_nulls("a")  # fmt: skip
+    r = _rows(p, bz["a"].to_numpy())
+    r0 = _rows(p, bz["date"].to_numpy())
+    c = _cols(p, bz["security_id"].to_list())
+    ok = (r >= 1) & (r < p.T) & (c >= 0) & (r >= r0) & (r - r0 <= 3)
+    bz = bz.filter(pl.Series(ok)).with_columns(pl.Series("row", r[ok]), pl.Series("col", c[ok]))
+    bz = bz.sort("row").unique(["col", "fy", "fp"], keep="first").sort("col", "row", "fy", "fp")
+    rr, cc = bz["row"].to_numpy(), bz["col"].to_numpy()
+    P = p.close[rr - 1, cc].astype(np.float64) if len(rr) else np.zeros(0)
+
+    def col(n):
+        return bz[n].to_numpy().astype(np.float64)
+
+    ae, ee, pe = col("actual_eps_raw"), col("estimated_eps_raw"), col("previous_eps_raw")
+    ar, er, pr = col("actual_revenue"), col("estimated_revenue"), col("previous_revenue")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        good = (P > 0) & (ae > 0) & (ar > 0)
+        ok5 = good & (ee > 0) & (er > 0)
+        rev = np.where(ok5, np.clip(ae * (1 - er / ar) / P, -0.1, 0.1), np.nan)
+        mar = np.where(ok5, np.clip((ae * er / ar - ee) / P, -0.1, 0.1), np.nan)
+        sp5 = np.where(ok5, np.clip((ae - ee) / P, -0.1, 0.1), np.nan)
+        rs = np.where(ok5, ar / er - 1, np.nan)
+        ey = np.where(ok5, ae / P, np.nan)
+        yok = good & (pe > 0) & (pr > 0)
+        yrev = np.where(yok, np.clip(ae * (1 - pr / ar) / P, -0.1, 0.1), np.nan)
+        ymar = np.where(yok, np.clip((ae * pr / ar - pe) / P, -0.1, 0.1), np.nan)
+    zrev, zmar = _trailing_z(rr, rev), _trailing_z(rr, mar)
+    zyrev, zymar = _trailing_z(rr, yrev), _trailing_z(rr, ymar)
+    # second round: the split in percent of the consensus, each part over the firm's own
+    # history (EA4's lever). ms = the actual margin (EPS / revenue) over the consensus margin
+    # - 1, clipped at +-1; msz = ms over the std of the firm's previous 8 ms (at least 4,
+    # EA1's look-back rule; own scale only, no fallback), floored at 0.01, clipped at +-6
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ms = np.where(ok5, np.clip(ae * er / (ar * ee) - 1, -1, 1), np.nan)
+    msd8, hm = np.full(len(ms), np.nan), np.isfinite(ms)
+    if hm.any():
+        msd8[hm] = _prev_std(ms[hm], rr[hm], cc[hm], 8, LB8)[0]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        msz = np.where(np.isfinite(msd8), np.clip(ms / np.maximum(msd8, 0.01), -6, 6), np.nan)
+    # third round: the percent parts z-scored over the trailing year instead of the own history
+    # (units against own scale); and the consensus-free pair in percent, own-scaled: year-on-year
+    # revenue growth and margin change (year-ago quarter in place of the consensus), each over
+    # the std of the firm's previous 8 values (at least 4, EA1's look-back rule)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rs5 = np.where(ok5, np.clip(ar / er - 1, -0.5, 0.5), np.nan)
+        yg = np.where(yok, np.clip(ar / pr - 1, -0.9, 3), np.nan)
+        ym = np.where(yok, np.clip(ae * pr / (ar * pe) - 1, -1, 1), np.nan)
+    q25 = _trailing_z(rr, rs5) + 0.25 * _trailing_z(rr, ms)
+
+    def own_z(v, floor):
+        sd, h = np.full(len(v), np.nan), np.isfinite(v)
+        if h.any():
+            sd[h] = _prev_std(v[h], rr[h], cc[h], 8, LB8)[0]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(np.isfinite(sd), np.clip(v / np.maximum(sd, floor), -6, 6), np.nan)
+
+    ypct = own_z(yg, 0.01) + 0.25 * own_z(ym, 0.01)
+    # fourth round: the margin part of the firm's previous release (at most 126 sessions
+    # earlier), placed at this release
+    i = np.arange(len(rr))
+    j = np.maximum(i - 1, 0)
+    pv = (i > 0) & (cc[j] == cc) & (rr - rr[j] <= 126) & (rr > rr[j])
+    zmar_prev = np.where(pv, zmar[j], np.nan)
+    msz_prev = np.where(pv, msz[j], np.nan)
+    out = bz.select("row", "col", "fy", "fp", "upd").with_columns(
+        pl.Series("zmar_prev", zmar_prev), pl.Series("msz_prev", msz_prev),
+        pl.Series("q25", q25), pl.Series("ypct", ypct),
+        pl.Series("ms", ms), pl.Series("msd8", msd8), pl.Series("msz", msz),
+        pl.Series("ok", ok5), pl.Series("rev", rev), pl.Series("mar", mar),
+        pl.Series("zrev", zrev), pl.Series("zmar", zmar),
+        pl.Series("s25", zrev + 0.25 * zmar), pl.Series("sneg", zrev - 0.5 * zmar),
+        pl.Series("sp5", sp5), pl.Series("rs", rs), pl.Series("ey", ey),
+        pl.Series("yok", yok), pl.Series("yrev", yrev), pl.Series("ymar", ymar),
+        pl.Series("zyrev", zyrev), pl.Series("zymar", zymar),
+        pl.Series("ys25", zyrev + 0.25 * zymar),
+    )  # fmt: skip
+    ea1 = releases(p).select("row", "col", "fy", "fp", "sz", "sd8")
+    ea4 = releases_ea4(p).select("row", "col", "fy", "fp", "rz", "rown")
+    out = out.join(ea1, on=["row", "col", "fy", "fp"], how="left")
+    out = out.join(ea4, on=["row", "col", "fy", "fp"], how="left")
+    # NaN -> null: polars ranks NaN above every number, so a filter like zrev > 0 would keep
+    # releases without a value (EA4's trap)
+    out = out.with_columns(pl.col(pl.Float64).fill_nan(None))
+    # the percent split on releases where both parts have their own scale: EA4's rz and msz
+    both = pl.col("ok") & pl.col("rown").fill_null(False) & pl.col("msz").is_not_null()
+    out = out.with_columns(
+        pl.when(both).then(pl.col("rz")).alias("rz2"),
+        pl.when(both).then(pl.col("msz")).alias("msz2"),
+        pl.when(both).then(pl.col("rz") + 0.25 * pl.col("msz")).alias("p25"),
+        pl.when(both).then(pl.col("rz") - 0.5 * pl.col("msz")).alias("pneg"),
+    )
+    # fifth round: this release's percent split plus half the previous release's own-scaled
+    # margin surprise (0 where the previous one has none)
+    out = out.with_columns(
+        (pl.col("p25") + 0.5 * pl.col("msz_prev").fill_null(0.0)).alias("pm"),
+    )
+    _EV5[key] = out
+    return out
+
+
+def _lay5(p, field: str, where: pl.Expr | None = None) -> np.ndarray:
+    """``_lay`` on the EA5 table."""
+    ev = releases_ea5(p)
+    if where is not None:
+        ev = ev.filter(where)
+    ev = ev.sort("row", "fy", "fp")
+    out = np.full((p.T, p.N), np.nan, dtype=np.float32)
+    v = ev[field].cast(pl.Float64).to_numpy()
+    r, c = ev["row"].to_numpy(), ev["col"].to_numpy()
+    ok = np.isfinite(v)
+    out[r[ok], c[ok]] = v[ok]
+    return out
+
+
+def _ev5(p, c: Ctx, field: str, name: str = "", where: pl.Expr | None = None) -> np.ndarray:
+    """A laid EA5 release field (``where``: only those releases), cached in the context as
+    ``r2ea5_ev_<field>[__<name>]`` (the leak checks seed these keys)."""
+    k = f"r2ea5_ev_{field}" + (f"__{name}" if name else "")
+    return c.get(k, lambda: _lay5(p, field, where))
+
+
+def _s5(p, c: Ctx, field: str = "s25", h: int = 42, decay: bool = True, name: str = "",
+        where: pl.Expr | None = None) -> np.ndarray:  # fmt: skip
+    """EA5 score: ``field`` from each release's row, DECAY or HOLD over ``h`` sessions; any
+    release (EA1's ``rel``) ends the previous one, so loss-makers hold no position."""
+    return _carry(_ev5(p, c, field, name, where), _ev(p, c, "rel"), h, decay)
+
+
+_N5 = "r2_ea5_surp_rev_margin_split"
+_DESC5 = (
+    "EA5: the EPS surprise split into a revenue part, actual EPS x (1 - consensus / actual "
+    "revenue) / close[a-1], and a margin part, (actual EPS x consensus / actual revenue - "
+    "consensus EPS) / close[a-1], each clipped at +-0.1 and z-scored over the releases of the "
+    "trailing 252 sessions; only where actual and consensus EPS and revenue are positive; "
+    "from the release's known session"
+)
+
+
+@alpha(_N5, FAMILY, "EA5",
+       _DESC5 + "; score z(rev) + 0.25 z(margin), linear decay over 42 sessions (catalogue)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea5_main(p, c):
+    return _s5(p, c)
+
+
+@alpha(f"{_N5}__w0", FAMILY, "EA5", _DESC5 + "; score z(rev) alone (weights 1, 0), linear "
+       "decay over 42 sessions", horizon="1-3m", gated=True)  # fmt: skip
+def ea5_w0(p, c):
+    return _s5(p, c, "zrev")
+
+
+@alpha(f"{_N5}__wneg", FAMILY, "EA5", _DESC5 + "; score z(rev) - 0.5 z(margin) (weights 1, "
+       "-0.5), linear decay over 42 sessions", horizon="1-3m", gated=True)  # fmt: skip
+def ea5_wneg(p, c):
+    return _s5(p, c, "sneg")
+
+
+@alpha(f"{_N5}__mar", FAMILY, "EA5", _DESC5 + "; score z(margin) alone, linear decay over "
+       "42 sessions (the catalogue's doubt test)", horizon="1-3m", gated=True)  # fmt: skip
+def ea5_mar(p, c):
+    return _s5(p, c, "zmar")
+
+
+@alpha(f"{_N5}__ctrl_sp", FAMILY, "EA5",
+       "EA5 control: the plain EPS surprise (actual - consensus EPS) / close[a-1], clipped at "
+       "+-0.1, on EA5's releases (positive EPS and revenue), linear decay over 42 sessions",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea5_ctrl_sp(p, c):
+    return _s5(p, c, "sp5")
+
+
+@alpha(f"{_N5}__ed30", FAMILY, "EA5",
+       "EA5 DIAGNOSTIC (decision 2, not tradable: the edit lag is known only today): the "
+       "catalogue score on records last edited within 30 days of the release", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea5_ed30(p, c):
+    return _s5(p, c, name="ed30", where=pl.col("upd") <= 30)
+
+
+# ---- EA5 batch 1b, planned with the first: EA4 found the revenue drift in months two and
+# three and a flat 63-session hold with inverse-volatility sizing best; the same holding form
+# for each weighting, the controls in the same form, the consensus-free pair, and the margin
+# part's predicted reversal (held from a+63).
+
+
+@alpha(f"{_N5}__h63vs", FAMILY, "EA5", _DESC5 + "; score z(rev) + 0.25 z(margin), held 63 "
+       "sessions, inverse-volatility sizing", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea5_h63vs(p, c):
+    return _s5(p, c, h=63, decay=False)
+
+
+@alpha(f"{_N5}__rev_h63vs", FAMILY, "EA5", _DESC5 + "; score z(rev) alone, held 63 "
+       "sessions, inverse-volatility sizing", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea5_rev_h63vs(p, c):
+    return _s5(p, c, "zrev", h=63, decay=False)
+
+
+@alpha(f"{_N5}__mar_h63vs", FAMILY, "EA5", _DESC5 + "; score z(margin) alone, held 63 "
+       "sessions, inverse-volatility sizing", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea5_mar_h63vs(p, c):
+    return _s5(p, c, "zmar", h=63, decay=False)
+
+
+@alpha(f"{_N5}__wneg_h63vs", FAMILY, "EA5", _DESC5 + "; score z(rev) - 0.5 z(margin), held "
+       "63 sessions, inverse-volatility sizing", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea5_wneg_h63vs(p, c):
+    return _s5(p, c, "sneg", h=63, decay=False)
+
+
+@alpha(f"{_N5}__ctrl_sp_h63vs", FAMILY, "EA5",
+       "EA5 control: the plain EPS surprise on EA5's releases, held 63 sessions, inverse-"
+       "volatility sizing", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea5_ctrl_sp_h63vs(p, c):
+    return _s5(p, c, "sp5", h=63, decay=False)
+
+
+@alpha(f"{_N5}__ctrl_ea1", FAMILY, "EA5",
+       "EA5 control: EA1's main (the EPS surprise over the firm's own surprise std, own scale "
+       "only, held 63 sessions, inverse-volatility sizing) on EA5's releases", horizon="1-3m",
+       scale="vol", gated=True)  # fmt: skip
+def ea5_ctrl_ea1(p, c):
+    return _s5(p, c, "sz", h=63, decay=False, name="ok_own",
+               where=pl.col("ok") & pl.col("sd8").is_not_null())  # fmt: skip
+
+
+@alpha(f"{_N5}__ctrl_ea4", FAMILY, "EA5",
+       "EA5 control: EA4's main (the revenue surprise over the firm's own revenue-surprise "
+       "std, own scale only, held 63 sessions, inverse-volatility sizing) on EA5's releases",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea5_ctrl_ea4(p, c):
+    return _s5(p, c, "rz", h=63, decay=False, name="ok_rown",
+               where=pl.col("ok") & pl.col("rown").fill_null(False))  # fmt: skip
+
+
+@alpha(f"{_N5}__yoy_h63vs", FAMILY, "EA5",
+       "EA5 consensus-free pair (decision 2): the same split of the year-on-year EPS change "
+       "(year-ago quarter in place of the consensus, street basis), z(rev) + 0.25 z(margin), "
+       "where actual and year-ago EPS and revenue are positive; held 63 sessions, inverse-"
+       "volatility sizing", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea5_yoy_h63vs(p, c):
+    return _s5(p, c, "ys25", h=63, decay=False)
+
+
+@alpha(f"{_N5}__mar_lag63", FAMILY, "EA5",
+       _DESC5 + "; score z(margin) of the release 63 sessions earlier, held 63 sessions from "
+       "then (months 4-6; the catalogue predicts a reversal, a negative Sharpe)",
+       horizon="3-6m", gated=True)  # fmt: skip
+def ea5_mar_lag63(p, c):
+    ev = ops.delay(_ev5(p, c, "zmar"), 63)
+    rel = ops.delay(_ev(p, c, "rel"), 63)
+    return _carry(ev, rel, 63, False)
+
+
+# ---- EA5 second round, after batch 1 and the event study (report section 3): the price-scaled
+# revenue part (EPS/P x the revenue surprise) has no drift after a+1 and ranks mostly the
+# earnings yield; the revenue drift on the same releases lives in EA4's own-scaled revenue
+# surprise. So the split in percent of the consensus, each part over the firm's own history;
+# and the margin part's timing: early (a+2 ... a+21) and into the next release.
+
+_BOTH = "own2"  # name of the laid subset where both percent parts have their own scale
+
+
+@alpha(f"{_N5}__pct", FAMILY, "EA5",
+       "EA5 in percent, own-scaled: EA4's revenue surprise over the firm's own revenue-surprise "
+       "std, plus 0.25 x the margin surprise (actual EPS/revenue over the consensus margin - 1) "
+       "over the firm's own margin-surprise std (previous 8, at least 4); releases where both "
+       "have their own scale; linear decay over 42 sessions", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea5_pct(p, c):
+    return _s5(p, c, "p25")
+
+
+@alpha(f"{_N5}__pct_o63vs", FAMILY, "EA5",
+       "EA5 in percent, own-scaled: rz + 0.25 msz (see __pct), held 63 sessions, inverse-"
+       "volatility sizing", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea5_pct_o63vs(p, c):
+    return _s5(p, c, "p25", h=63, decay=False)
+
+
+@alpha(f"{_N5}__pneg_o63vs", FAMILY, "EA5",
+       "EA5 in percent, own-scaled: rz - 0.5 msz (weights 1, -0.5), held 63 sessions, inverse-"
+       "volatility sizing", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea5_pneg_o63vs(p, c):
+    return _s5(p, c, "pneg", h=63, decay=False)
+
+
+@alpha(f"{_N5}__msz_o63vs", FAMILY, "EA5",
+       "EA5 margin part alone in percent, own-scaled (msz, see __pct), on the releases of "
+       "__pct, held 63 sessions, inverse-volatility sizing", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea5_msz_o63vs(p, c):
+    return _s5(p, c, "msz2", h=63, decay=False)
+
+
+@alpha(f"{_N5}__rz2_o63vs", FAMILY, "EA5",
+       "EA5 revenue part alone in percent, own-scaled (EA4's rz) on the releases of __pct, "
+       "held 63 sessions, inverse-volatility sizing (the weights-(1, 0) point)",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea5_rz2_o63vs(p, c):
+    return _s5(p, c, "rz2", h=63, decay=False)
+
+
+def _age5(p, c: Ctx, field: str, h: int) -> np.ndarray:
+    """(T, N) sessions since the live release carrying ``field`` (HOLD ``h``), NaN where none
+    is live."""
+
+    def f():
+        rows = np.arange(p.T, dtype=np.float32)[:, None]
+        ev = np.where(np.isfinite(_ev5(p, c, field)), rows, np.float32(np.nan))
+        return rows - _carry(ev.astype(np.float32), _ev(p, c, "rel"), h, False)
+
+    return c.get(f"r2ea5_age_{field}_{h}", f)
+
+
+@alpha(f"{_N5}__mar_h21vs", FAMILY, "EA5", _DESC5 + "; score z(margin) alone, held 21 "
+       "sessions (the event study puts its drift in a+1 ... a+21), inverse-volatility sizing",
+       horizon="1m", scale="vol", gated=True)  # fmt: skip
+def ea5_mar_h21vs(p, c):
+    return _s5(p, c, "zmar", h=21, decay=False)
+
+
+@alpha(f"{_N5}__mar_pre", FAMILY, "EA5", _DESC5 + "; score z(margin) alone, held from 42 "
+       "sessions after the release until the next release's first session (at most 125): does "
+       "a margin surprise carry into the next quarter's release?", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea5_mar_pre(p, c):
+    return ops.gate(_s5(p, c, "zmar", h=126, decay=False), _age5(p, c, "zmar", 126) >= 42)
+
+
+@alpha(f"{_N5}__msz_pre", FAMILY, "EA5",
+       "EA5 margin part in percent, own-scaled (msz alone, all releases with its own scale), "
+       "held from 42 sessions after the release until the next release's first session (at "
+       "most 125)", horizon="1-3m", gated=True)  # fmt: skip
+def ea5_msz_pre(p, c):
+    return ops.gate(_s5(p, c, "msz", h=126, decay=False), _age5(p, c, "msz", 126) >= 42)
+
+
+@alpha(f"{_N5}__tails_h63vs", FAMILY, "EA5",
+       "EA5 DIAGNOSTIC: minus the absolute catalogue score |z(rev) + 0.25 z(margin)|, held 63 "
+       "sessions, inverse-volatility sizing (the event study's extreme quintiles lag the "
+       "middle ones)", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea5_tails_h63vs(p, c):
+    return -np.abs(_s5(p, c, h=63, decay=False))
+
+
+# ---- EA5 third round: the percent split (__pct_o63vs) on a plateau of the hold (42 / 84), the
+# z transform, units against own scale (trailing-year z of the percent parts), decision 2's
+# edit-lag diagnostic and the consensus-free pair in the same form
+
+
+@alpha(f"{_N5}__pct_o42vs", FAMILY, "EA5",
+       "EA5 in percent, own-scaled: rz + 0.25 msz (see __pct), held 42 sessions, inverse-"
+       "volatility sizing (plateau of the hold)", horizon="1-2m", scale="vol",
+       gated=True)  # fmt: skip
+def ea5_pct_o42vs(p, c):
+    return _s5(p, c, "p25", h=42, decay=False)
+
+
+@alpha(f"{_N5}__pct_o84vs", FAMILY, "EA5",
+       "EA5 in percent, own-scaled: rz + 0.25 msz (see __pct), held 84 sessions (in practice "
+       "until the next release), inverse-volatility sizing (plateau of the hold)",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea5_pct_o84vs(p, c):
+    return _s5(p, c, "p25", h=84, decay=False)
+
+
+@alpha(f"{_N5}__pct_z_o63vs", FAMILY, "EA5",
+       "EA5 __pct_o63vs with the z transform instead of rank (does magnitude matter?)",
+       horizon="1-3m", scale="vol", transform="z", gated=True)  # fmt: skip
+def ea5_pct_z_o63vs(p, c):
+    return _s5(p, c, "p25", h=63, decay=False)
+
+
+@alpha(f"{_N5}__pctz_h63vs", FAMILY, "EA5",
+       "EA5 in percent without own scaling: z(revenue surprise, clipped at +-0.5) + 0.25 "
+       "z(margin surprise), each z-scored over the releases of the trailing 252 sessions; "
+       "held 63 sessions, inverse-volatility sizing (units against own scale)",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea5_pctz_h63vs(p, c):
+    return _s5(p, c, "q25", h=63, decay=False)
+
+
+@alpha(f"{_N5}__pct_o63vs_ed30", FAMILY, "EA5",
+       "EA5 DIAGNOSTIC (decision 2, not tradable: the edit lag is known only today): "
+       "__pct_o63vs on records last edited within 30 days of the release", horizon="1-3m",
+       scale="vol", gated=True)  # fmt: skip
+def ea5_pct_o63vs_ed30(p, c):
+    return _s5(p, c, "p25", h=63, decay=False, name="ed30", where=pl.col("upd") <= 30)
+
+
+@alpha(f"{_N5}__ypct_o63vs", FAMILY, "EA5",
+       "EA5 consensus-free pair in percent (decision 2): year-on-year revenue growth over the "
+       "std of the firm's previous 8 growths, plus 0.25 x the year-on-year margin change over "
+       "its own std (year-ago quarter in place of the consensus, street basis; positive EPS "
+       "and revenue); held 63 sessions, inverse-volatility sizing", horizon="1-3m",
+       scale="vol", gated=True)  # fmt: skip
+def ea5_ypct_o63vs(p, c):
+    return _s5(p, c, "ypct", h=63, decay=False)
+
+
+# ---- EA5 fourth round: __mar_lag63 (the margin part held from a+63, months 4-6) earns and is
+# not explained by the controls; the catalogue expected a reversal. Its window is mostly the
+# quarter after the next release, so the cleaner reading: the previous release's margin part,
+# placed at this release and held over this quarter. (Look-back: 62 + 126 + 251 + 1 = 440
+# sessions for zmar_prev; 62 + 126 + 690 = 878 for msz_prev.)
+
+
+@alpha(f"{_N5}__mar_prev_h63vs", FAMILY, "EA5",
+       "EA5 margin persistence: z(margin part) of the firm's previous release (at most 126 "
+       "sessions earlier), placed at this release's known session, held 63 sessions, inverse-"
+       "volatility sizing", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea5_mar_prev_h63vs(p, c):
+    return _s5(p, c, "zmar_prev", h=63, decay=False)
+
+
+@alpha(f"{_N5}__msz_prev_h63vs", FAMILY, "EA5",
+       "EA5 margin persistence in percent: the own-scaled margin surprise (msz) of the firm's "
+       "previous release (at most 126 sessions earlier), placed at this release's known "
+       "session, held 63 sessions, inverse-volatility sizing", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea5_msz_prev_h63vs(p, c):
+    return _s5(p, c, "msz_prev", h=63, decay=False)
+
+
+@alpha(f"{_N5}__mar_lag63_vs", FAMILY, "EA5",
+       _DESC5 + "; score z(margin) of the release 63 sessions earlier, held 63 sessions from "
+       "then, inverse-volatility sizing (__mar_lag63 in the sizing of the other forms)",
+       horizon="3-6m", scale="vol", gated=True)  # fmt: skip
+def ea5_mar_lag63_vs(p, c):
+    ev = ops.delay(_ev5(p, c, "zmar"), 63)
+    rel = ops.delay(_ev(p, c, "rel"), 63)
+    return _carry(ev, rel, 63, False)
+
+
+# ---- EA5 fifth round: the previous release's own-scaled margin surprise (__msz_prev_h63vs)
+# earns 0.73 at h0 and keeps about 0.4 after the controls. A plateau of its hold, the same part
+# on a fixed delay (a+63, independent of when the next release comes), and the blend with this
+# release's percent split.
+
+
+@alpha(f"{_N5}__msz_prev_h42vs", FAMILY, "EA5",
+       "EA5 margin persistence in percent (see __msz_prev_h63vs), held 42 sessions from this "
+       "release, inverse-volatility sizing (plateau of the hold)", horizon="1-2m",
+       scale="vol", gated=True)  # fmt: skip
+def ea5_msz_prev_h42vs(p, c):
+    return _s5(p, c, "msz_prev", h=42, decay=False)
+
+
+@alpha(f"{_N5}__msz_lag63_vs", FAMILY, "EA5",
+       "EA5 own-scaled margin surprise in percent (msz) of the release 63 sessions earlier, "
+       "held 63 sessions from then (fixed delay, not anchored at the next release), inverse-"
+       "volatility sizing", horizon="3-6m", scale="vol", gated=True)  # fmt: skip
+def ea5_msz_lag63_vs(p, c):
+    ev = ops.delay(_ev5(p, c, "msz"), 63)
+    rel = ops.delay(_ev(p, c, "rel"), 63)
+    return _carry(ev, rel, 63, False)
+
+
+@alpha(f"{_N5}__pm_o63vs", FAMILY, "EA5",
+       "EA5 blend: this release's percent split (rz + 0.25 msz, own scales) plus 0.5 x the "
+       "previous release's own-scaled margin surprise (0 where it has none), held 63 sessions, "
+       "inverse-volatility sizing", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea5_pm_o63vs(p, c):
+    return _s5(p, c, "pm", h=63, decay=False)
