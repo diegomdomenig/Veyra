@@ -1519,3 +1519,317 @@ def _pm33_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict 
 
 for _v in _PM33_VARIANTS:
     _pm33_register(*_v)
+
+
+# =========================================================================== PM42
+# PM42 ``signed_volume_co``: volume that went with the price (Byun, Lim & Yun 2016, "Continuing
+# overreaction"). Overconfident investors trade more when prices confirm their view, so the
+# volume traded in the direction of each month's move measures an overreaction that keeps
+# building for months. Report: docs/alpha_research/reports/px_momentum/PM42.md.
+#
+# Blocks (rows s, data of s): m[s] = sum of x over the 21 rows ending at s (x = the
+# industry-relative log return ``rel_lr``, or the plain log return; suspect bars removed),
+# V[s] = sum of the volume measure over the same rows (dollar volume ``dv``, turnover dv / mcap,
+# or the 09:30-15:30 dollar volume of the minute bars). NaN unless 17 of the 21 rows are finite.
+# Block j at row t (u = t - 1) is row u - 21 (j - 1) of m and V, i.e. both delayed 1 + 21 (j - 1)
+# rows. Score = sum_j w_j sign(m_j) V_j / sum_j w_j V_j over the valid blocks (at least 80% of
+# them), w_j = j0 + nb - j (the catalogue's 14 - j for blocks 2-13). Nothing of day t is read.
+# Note: with V constant across months the ratio is the plain recency-weighted sign balance
+# (``nov``); volume enters only through its month-to-month variation (``vonly`` = the
+# difference).
+
+_PM42_ID = "PM42"
+_PM42 = "r2_pm42_signed_volume_co"
+
+
+def _pm42_ret(p, c: Ctx, src: str) -> np.ndarray:
+    """The daily return series whose monthly sign counts, rows s."""
+    if src == "rel":
+        return c.get("r2pm42_x_rel", lambda: np.where(p.suspect, np.nan, c.rel_lr))
+    if src == "raw":
+        return _leg_lr(p, c, "all")
+    if src == "e":  # market (own beta) and industry removed: PM10's residual
+        return _resid(p, c, "all")
+    raise ValueError(src)
+
+
+def _pm42_vol(p, c: Ctx, vol: str) -> np.ndarray:
+    """The daily volume measure, rows s (NaN where there is none)."""
+
+    def f():
+        dv = np.where(p.dv > 0, p.dv, np.nan)
+        if vol == "dv":
+            return dv
+        if vol == "to":  # turnover: dollar volume over the point-in-time market cap of s
+            mc = c.fund("mcap")
+            with np.errstate(invalid="ignore", divide="ignore"):
+                return np.where(mc > 0, dv / mc, np.nan)
+        if vol == "reg":  # 09:30-15:30 dollar volume (no extended hours, no closing auction)
+            v = c.snap("volume_1530") * c.snap("vwap_1530")
+            return np.where(v > 0, v, np.nan)
+        if vol == "one":  # a bar: every session counts the same (the sign balance)
+            return np.where(dv > 0, np.float32(1.0), np.float32(np.nan))
+        if vol == "idv":  # quiet sessions weigh more: 1 / dv (scaled for the daily sums)
+            return (np.float32(1e12) / dv).astype(np.float32)
+        raise ValueError(vol)
+
+    return c.get(f"r2pm42_v_{vol}", f)
+
+
+def _pm42_bsum(x: np.ndarray, n: int = 21, mp: int = 17) -> np.ndarray:
+    """Row s: sum of the finite x over rows s - n + 1 ... s, NaN unless mp are finite. Summed
+    directly (not by cumulative-sum differences) so that no row reads rounding from data
+    years back (the 4-year look-back test compares to 1e-7)."""
+    out = np.zeros(x.shape, dtype=np.float32)
+    cnt = np.zeros(x.shape, dtype=np.int16)
+    for k in range(n):
+        xk = ops.delay(x, k)
+        ok = np.isfinite(xk)
+        out += np.where(ok, xk, np.float32(0.0))
+        cnt += ok
+    return np.where(cnt >= mp, out, np.float32(np.nan))
+
+
+def _pm42_block_vol(p, c: Ctx, vol: str) -> np.ndarray:
+    return c.get(f"r2pm42_V_{vol}", lambda: _pm42_bsum(_pm42_vol(p, c, vol)))
+
+
+def _pm42_xnorm(c: Ctx, V: np.ndarray) -> np.ndarray:
+    """V over its median across the universe of the same row (a market-wide busy month does
+    not tilt the score)."""
+    out = np.full(V.shape, np.nan, dtype=V.dtype)
+    u = c.univ
+    for t in range(V.shape[0]):
+        ok = u[t] & np.isfinite(V[t]) & (V[t] > 0)
+        if ok.sum() >= 20:
+            out[t] = V[t] / np.median(V[t, ok])
+    return out
+
+
+def _pm42_core(p, c: Ctx, src: str, vol: str, j0: int, nb: int, wt: str,
+               form: str) -> np.ndarray:  # fmt: skip
+    m = c.get(f"r2pm42_m_{src}", lambda: _pm42_bsum(_pm42_ret(p, c, src)))
+    if vol.endswith("x"):  # the month's volume over the universe median of the same block
+        V = c.get(f"r2pm42_V_{vol}", lambda: _pm42_xnorm(c, _pm42_block_vol(p, c, vol[:-1])))
+    else:
+        V = _pm42_block_vol(p, c, vol)
+    shape, dt = m.shape, m.dtype
+    z = np.float32(0.0)
+    num, den, snum, sden, mnum, den1 = (np.zeros(shape, dtype=np.float32) for _ in range(6))
+    cnt = np.zeros(shape, dtype=np.int16)
+    for j in range(j0, j0 + nb):
+        w = np.float32(j0 + nb - j if wt == "lin" else 1.0)
+        mj = ops.delay(m, 1 + 21 * (j - 1))
+        vj = ops.delay(V, 1 + 21 * (j - 1))
+        with np.errstate(invalid="ignore"):
+            ok = np.isfinite(mj) & np.isfinite(vj) & (vj > 0)
+        sg = np.where(ok, np.sign(mj), z)
+        vv = np.where(ok, vj, z)
+        if form == "inv":  # quiet months weigh more: weights 1 / V
+            with np.errstate(divide="ignore"):
+                vv = np.where(ok, np.float32(1.0) / vj, z)
+        if form != "nov":
+            num += w * sg * vv
+            den += w * vv
+        if form == "paper":
+            den1 += vv
+        if form in ("nov", "vonly"):
+            snum += w * sg
+            sden += np.where(ok, w, z)
+        if form == "mag":
+            mnum += w * np.where(ok, mj, z) * vv
+        cnt += ok
+        del mj, vj, ok, sg, vv
+    valid = (cnt >= np.ceil(0.8 * nb)) & ((den > 0) | (form == "nov"))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if form in ("ratio", "inv"):  # catalogue: sum w sign V / sum w V (inv: V -> 1 / V)
+            out = num / den
+        elif form == "nov":  # the sign balance alone (no volume)
+            out = snum / sden
+        elif form == "vonly":  # what volume adds: ratio - sign balance
+            out = num / den - snum / sden
+        elif form == "paper":  # sum w SV / mean V (the paper's normalisation)
+            out = num / (den1 / cnt)
+        elif form == "mag":  # volume-weighted monthly return: sum w m V / sum w V
+            out = mnum / den
+        else:
+            raise ValueError(form)
+    return np.where(valid, out, np.nan).astype(dt)
+
+
+def signed_volume_co(p, c: Ctx, src: str = "rel", vol: str = "to", j0: int = 2, nb: int = 12,
+                     wt: str = "lin", form: str = "ratio") -> np.ndarray:  # fmt: skip
+    """The PM42 score at row t from monthly blocks j0 ... j0 + nb - 1 before t. Turnover falls
+    back to dollar volume where the market cap is missing (the ratio is scale-free per stock)."""
+    if form == "nov":  # volume enters only through the valid-block mask: use any bar
+        vol = "dv"
+    s = _pm42_core(p, c, src, vol, j0, nb, wt, form)
+    if vol in ("to", "tox"):
+        s = np.where(np.isfinite(s), s, _pm42_core(p, c, src, "dv" + vol[2:], j0, nb, wt, form))
+    return s
+
+
+def _pm42_daily(p, c: Ctx, vol: str = "dv", a: int = 252, b: int = 21,
+                src: str = "e") -> np.ndarray:  # fmt: skip
+    """Daily version: sum w_s sign(x[s]) V[s] / sum w_s V[s] over u - a + 1 ... u - b, the
+    weights linear (1 for the oldest session, a - b for the newest); 80% of the sessions."""
+    x = _pm42_ret(p, c, src)
+    v = _pm42_vol(p, c, vol)
+    W = a - b
+    T, N = x.shape
+    out = np.full(x.shape, np.nan, dtype=x.dtype)
+    idx = np.arange(T, dtype=np.float64)[:, None]
+    for j0_ in range(0, N, 1000):
+        sl = slice(j0_, j0_ + 1000)
+        xx, vv = x[:, sl].astype(np.float64), v[:, sl].astype(np.float64)
+        ok = np.isfinite(xx) & np.isfinite(vv)
+        vv = np.where(ok, vv / 1e6, 0.0)
+        sv = np.where(ok, np.sign(xx), 0.0) * vv
+        rs = ops._rolling_sum
+        n = rs(ok.astype(np.float64), W)
+        S1, S2 = rs(sv, W), rs(idx * sv, W)
+        D1, D2 = rs(vv, W), rs(idx * vv, W)
+        base = idx - W  # weight of row s at window end r: s - (r - W)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            r = (S2 - base * S1) / (D2 - base * D1)
+        r[: W - 1] = np.nan
+        out[:, sl] = np.where((n >= 0.8 * W) & ((D2 - base * D1) > 0), r, np.nan)
+    return ops.delay(out, b + 1)
+
+
+def _pm42_to_level(p, c: Ctx) -> np.ndarray:
+    """Row t: mean turnover (dv / mcap) over u - 251 ... u - 21 = t - 252 ... t - 22 (NaN where
+    the market cap is missing or fewer than 80% of the sessions have one)."""
+    return ops.delay(ops.ts_mean(_pm42_vol(p, c, "to"), 231, 185), 22)
+
+
+def _pm42_mom(p, c: Ctx) -> np.ndarray:
+    """Row t: plain 12-1 momentum (log return over t-252 ... t-22) as the sum of monthly blocks
+    2-12 (each needs 17 of 21 bars), summed directly: the control regressed out of a score that
+    can be nearly collinear with it, where cumulative-sum rounding from years back would show."""
+
+    def f():
+        m = c.get("r2pm42_m_raw", lambda: _pm42_bsum(_pm42_ret(p, c, "raw")))
+        out = np.zeros(m.shape, dtype=np.float32)
+        for j in range(2, 13):
+            out += ops.delay(m, 1 + 21 * (j - 1))  # NaN if any block is missing
+        return out
+
+    return c.get("r2pm42_mom", f)
+
+
+def signed_volume_co_x(p, c: Ctx, ctrl: tuple = ("mom",), **kw) -> np.ndarray:
+    """The score with controls regressed out across the universe each day: "mom" (plain 12-1
+    momentum), "nov" (the sign balance of the same blocks), "to" (turnover level), "rev21"."""
+    daily = kw.pop("daily", False)
+    xs = []
+    for k in ctrl:
+        if k == "mom":
+            xs.append(_pm42_mom(p, c))
+        elif k == "nov":
+            xs.append(signed_volume_co(p, c, **{**kw, "form": "nov"}))
+        elif k == "to":
+            xs.append(np.log(_pm42_to_level(p, c)))
+        elif k == "rev21":
+            xs.append(_pm1_window(c.lr, 21, 0, "sum"))
+        else:
+            raise ValueError(k)
+    fn = _pm42_daily if daily else signed_volume_co
+    return _pm6_xs(p, c, fn(p, c, **kw), xs)
+
+
+def signed_volume_co_gated(p, c: Ctx, cond: str, ctrl: tuple | None = None, **kw) -> np.ndarray:
+    s = signed_volume_co_x(p, c, ctrl, **kw) if ctrl else signed_volume_co(p, c, **kw)
+    return ops.gate(s, _pm1_mask(p, c, cond))
+
+
+# (suffix, description, keyword arguments, transform[, decorator options])
+_PM42_VARIANTS: list[tuple] = [
+    ("", "Signed turnover of monthly blocks 2-13 (industry-relative sign, weights 14-j) over weighted turnover (catalogue main)", {}, "z"),
+    ("__dv", "Main with dollar volume in place of turnover", {"vol": "dv"}, "z"),
+    ("__b1_12", "Main on blocks 1-12 (no skip month, as in the paper)", {"j0": 1}, "z"),
+    ("__eq", "Main with equal block weights", {"wt": "eq"}, "z"),
+    ("__b6", "Main on 6 blocks (2-7), weights 7-j+1", {"nb": 6}, "z"),
+    ("__raw", "Main with the sign of the plain monthly return (not industry-relative)", {"src": "raw"}, "z"),
+    ("__daily", "Daily: sum w sign(e) dv / sum w dv over u-251..u-21, linear weights", {"fn": "daily"}, "z"),
+    ("__nov", "Control: the recency-weighted sign balance of blocks 2-13 without volume", {"form": "nov"}, "z"),
+    ("__vonly", "What volume adds: main minus the sign balance without volume", {"form": "vonly"}, "z"),
+    ("__xmom", "Main with plain 12-1 momentum regressed out each day", {"ctrl": ("mom",)}, "z"),
+    ("__xboth", "Main with plain 12-1 momentum and the sign balance regressed out each day", {"ctrl": ("mom", "nov")}, "z"),
+    ("__small", "Main, less liquid half of the universe only (catalogue: stronger there)", {"cond": "small"}, "z", {"gated": True}),
+    ("__reg", "Main with the 09:30-15:30 minute-bar dollar volume (no extended hours, no auction)", {"vol": "reg"}, "z"),
+    ("__bench_mom", "Benchmark: plain 12-1 momentum, log return over t-252..t-22", {"fn": "mom"}, "rank"),
+    ("__bench_to", "Benchmark: turnover level, mean dv / mcap over t-252..t-22", {"fn": "to"}, "rank"),
+]  # fmt: skip
+
+# after batch 1: the main is a momentum book (P&L correlation 0.96 with 12-1 momentum) and 0.99
+# with the same blocks' sign balance without volume (__nov); what volume adds (__vonly) has a
+# negative IC (t -3.5), and after momentum and the sign balance (__xboth) t -4.6: volume in the
+# direction of the move reverts. The plain monthly sign beats the industry-relative one, the
+# daily form keeps a small residual, the less liquid half is worse. So: volume relative to the
+# market's that month, quiet months weighted up, the volume-weighted return, the daily form's
+# sign and controls, the more liquid half, a longer formation, the paper's literal form
+_PM42_VARIANTS += [
+    ("__mag", "Volume-weighted monthly return: sum w m_j TO_j / sum w TO_j, blocks 2-13", {"form": "mag"}, "z"),
+    ("__tox", "Main with each month's turnover over the universe median turnover of that month", {"vol": "tox"}, "z"),
+    ("__inv", "Quiet months weigh more: sum w sign / TO_j over sum w / TO_j, blocks 2-13", {"form": "inv"}, "z"),
+    ("__raw_dv", "Main with the plain monthly sign and dollar volume (the two better tweaks)", {"src": "raw", "vol": "dv"}, "z"),
+    ("__daily_raw", "Daily form with the sign of the plain daily return", {"fn": "daily", "src": "raw"}, "z"),
+    ("__daily_nov", "Daily form without volume: linear-weighted balance of residual up and down days", {"fn": "daily", "vol": "one"}, "z"),
+    ("__daily_xmom", "Daily form with plain 12-1 momentum regressed out each day", {"ctrl": ("mom",), "daily": True}, "z"),
+    ("__large", "Main, more liquid half of the universe only (contrast to __small)", {"cond": "large"}, "z", {"gated": True}),
+    ("__b24", "Main on blocks 2-25 (two years), weights 26-j", {"nb": 24}, "z"),
+    ("__paper", "Paper's literal form: blocks 1-12, plain sign, sum w SV / mean TO", {"j0": 1, "src": "raw", "form": "paper"}, "z"),
+]  # fmt: skip
+
+# after batch 2: every form stays a momentum book (0.31-0.47 styled). The plain monthly sign
+# with dollar volume is the best block form (__raw_dv 0.44, residual 0.26, plain 0.34); the
+# more liquid half beats the less liquid one (0.47 vs 0.13, against the catalogue); weighting
+# quiet months up (__inv) has the highest IC (t 4.8), again volume with the move does not
+# help. So: the plain-sign forms against their own no-volume control, with momentum out, the
+# quiet-month weights, the liquid half and a shorter formation
+_PM42_VARIANTS += [
+    ("__raw_nov", "Control: the plain monthly sign balance of blocks 2-13 without volume", {"src": "raw", "form": "nov"}, "z"),
+    ("__raw_inv", "Plain monthly sign, quiet months weigh more (weights 1 / dv)", {"src": "raw", "vol": "dv", "form": "inv"}, "z"),
+    ("__raw_dv_xmom", "__raw_dv with plain 12-1 momentum regressed out each day", {"src": "raw", "vol": "dv", "ctrl": ("mom",)}, "z"),
+    ("__raw_dv_xboth", "__raw_dv with plain 12-1 momentum and its sign balance regressed out each day", {"src": "raw", "vol": "dv", "ctrl": ("mom", "nov")}, "z"),
+    ("__raw_dv_large", "__raw_dv, more liquid half of the universe only", {"src": "raw", "vol": "dv", "cond": "large"}, "z", {"gated": True}),
+    ("__raw_dv_b6", "__raw_dv on 6 blocks (2-7)", {"src": "raw", "vol": "dv", "nb": 6}, "z"),
+]  # fmt: skip
+
+# after batch 2b: at the daily level volume hurts plainly. The residual up/down-day balance
+# without volume (__daily_nov) earns 0.50 (h10), residual 0.48, IC t 6.3; weighting the same
+# days by dollar volume (__daily) drops it to 0.41, IC t 3.7. So: quiet days weighted up, the
+# balance beyond momentum, and its window and skip
+_PM42_VARIANTS += [
+    ("__daily_inv", "Daily form with quiet sessions weighted up: weights 1 / dv", {"fn": "daily", "vol": "idv"}, "z"),
+    ("__daily_nov_xmom", "__daily_nov with plain 12-1 momentum regressed out each day", {"ctrl": ("mom",), "daily": True, "vol": "one"}, "z"),
+    ("__daily_nov_a126", "__daily_nov over u-125..u-21 (6-1 months)", {"fn": "daily", "vol": "one", "a": 126}, "z"),
+    ("__daily_nov_b5", "__daily_nov over u-251..u-5 (skip a week)", {"fn": "daily", "vol": "one", "b": 5}, "z"),
+    ("__daily_nov_raw", "__daily_nov with the sign of the plain daily return", {"fn": "daily", "vol": "one", "src": "raw"}, "z"),
+]  # fmt: skip
+
+
+def _pm42_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict | None = None):
+    kw = dict(kw)
+    fn = signed_volume_co
+    which = kw.pop("fn", None)
+    if which == "mom":
+        fn, kw = (lambda p, c: _pm33_mom(p, c)), {}
+    elif which == "to":
+        fn, kw = (lambda p, c: _pm42_to_level(p, c)), {}
+    elif which == "daily":
+        fn = _pm42_daily
+    elif "cond" in kw:
+        fn = signed_volume_co_gated
+    elif "ctrl" in kw:
+        fn = signed_volume_co_x
+
+    @alpha(_PM42 + suffix, "PM", _PM42_ID, desc, horizon="3-12m", transform=transform,
+           **(opts or {}))  # fmt: skip
+    def _fn(p, c, kw=kw, fn=fn):
+        return fn(p, c, **kw)
+
+
+for _v in _PM42_VARIANTS:
+    _pm42_register(*_v)
