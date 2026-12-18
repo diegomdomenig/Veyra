@@ -1666,3 +1666,567 @@ def fq29_ratio_inv(p, c):
 def fq29_persist(p, c):
     v = _fq29_val(p, c, "pers12")
     return np.where(_fq29_val(p, c, "sni12") > 0, v, np.nan).astype(np.float32)
+
+
+# --------------------------------------------------------------------------- FQ46 intangible_adj_bp
+# Book equity leaves out the research and organisation capital built through expensed spending
+# and includes goodwill paid in acquisitions; as intangibles grew, book-to-price stopped
+# measuring cheapness. Correcting book value should restore the value effect (Eisfeldt, Kim,
+# Papanikolaou 2022; Peters and Taylor 2017). Report:
+# docs/alpha_research/reports/fu_levels/FQ46.md.
+# Timing: one row per (cik, period end) with equity tagged, dated t_Q = the latest ``avail`` of
+# equity and that period's goodwill and intangibles. A quarter's R&D or SG&A (and a lagged
+# goodwill) counts only if it was public by t_Q, as in FQ29, so a late first report never
+# moves a row later. Input rows whose period end is less than 10 days before their ``avail``
+# are dropped (as FQ16). Market cap is the previous close's.
+# Look-back (decision 12): capital stocks by perpetual inventory over at most 16 quarters,
+# K = sum_k 0.95^k flow[-k] (20% a year), with no start value from before the window (the
+# catalogue's start at the first quarter with data would read the whole history). At each
+# session a score uses the longest window (16, 15, 14 or 13 quarters) whose oldest input's
+# ``avail`` is at most 1,440 calendar days old, else NaN.
+
+_FQ46_ITEMS = [
+    "equity", "goodwill", "intangibles", "rnd_q", "rnd_ttm", "sga_q", "sga_ttm",
+    "gross_profit_q", "op_income_q",
+]  # fmt: skip
+_FQ46_FLOWS = ("rnd", "sga", "sgax")
+_FQ46_DEP = 0.95  # quarterly survival of a capital stock: 0.95^4 = 0.81, 20% a year
+_FQ46_VERS = {16: (16, 15, 14, 13), 8: (8,)}  # windows laid per nominal window
+_FQ46_MAX_AGE = 1440  # calendar days, oldest input avail to session (< 1,008 sessions)
+_FQ46_GW_LAGS = 3  # __gwff: goodwill carried from up to 3 quarters back
+
+
+def _fq46_frame() -> pl.DataFrame:
+    """One row per (cik, period end) with equity tagged: ``av`` (t_Q), ``eq``, ``gw``
+    (nz(goodwill) of the period), ``gwff`` (goodwill of the period, else the latest of the
+    3 quarters before public by t_Q, else 0), ``intg`` (nz(intangibles)) and, per window V
+    (quarters k = 0..V-1), the capital stocks ``<f>V`` = sum 0.95^k flow_k of:
+
+    - ``rnd``: R&D, ``rnd_q``, else ``rnd_ttm`` / 4 (firms that report R&D only annually);
+    - ``sga``: SG&A, ``sga_q``, else ``sga_ttm`` / 4;
+    - ``sgax``: ``sga``, else gross profit - operating income - nz(R&D) of the quarter where
+      positive (an implied SG&A for firms that do not use the single SG&A tag).
+
+    Flows are floored at 0. A quarter whose flow is missing or not public by t_Q repeats the
+    previous (older) quarter's flow inside the window, and counts 0 before the first one
+    (the catalogue's rule). ``<f>iV``: the start value the window leaves out, extrapolated
+    from inside it: 0.95^V x 4 x (mean flow of the window's oldest 4 quarters) / 0.30 (the
+    catalogue's steady state, growth 10% + depreciation 20%). ``oldV``: the earliest
+    ``avail`` of any input the window's stocks read (t_Q if none)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = D.long_items(_FQ46_ITEMS).filter(
+        (pl.col("avail") - pl.col("end")).dt.total_days() >= _FQ16_MIN_LAG
+    )
+    w = None
+    for it in _FQ46_ITEMS:
+        part = df.filter(pl.col("item") == it).select(
+            "cik", "end", pl.col("value").alias(it), pl.col("avail").alias(f"{it}__av")
+        )
+        w = part if w is None else w.join(part, on=["cik", "end"], how="full", coalesce=True)
+    w = w.sort("cik", "end")
+    rq, rt, sq, st = "rnd_q", "rnd_ttm", "sga_q", "sga_ttm"
+    gp, oi = "gross_profit_q", "op_income_q"
+
+    def first(a: tuple[pl.Expr, pl.Expr], b: tuple[pl.Expr, pl.Expr], name: str) -> list:
+        """Of two candidate (value, avail) pairs, the one available first (``a`` on ties), so
+        that a candidate published later never displaces one already known."""
+        use_a = a[0].is_not_null() & (b[0].is_null() | (a[1] <= b[1]))
+        return [
+            pl.when(use_a).then(a[0]).otherwise(b[0]).alias(name),
+            pl.when(use_a).then(a[1]).otherwise(b[1]).alias(f"{name}__av"),
+        ]
+
+    def item(c: str, scale: float = 1.0) -> tuple[pl.Expr, pl.Expr]:
+        return pl.col(c) / scale, pl.col(f"{c}__av")
+
+    # implied SG&A: gross profit - operating income - R&D (R&D only if public by then)
+    imp_av = _mx(f"{gp}__av", f"{oi}__av")
+    rd_in = pl.when(pl.col(f"{rq}__av") <= imp_av).then(pl.col(rq)).otherwise(0.0)
+    imp = pl.col(gp) - pl.col(oi) - rd_in.fill_null(0.0)
+    has_imp = pl.col(gp).is_not_null() & pl.col(oi).is_not_null() & (imp > 0)
+    w = w.with_columns(
+        *first(item(rq), item(rt, 4.0), "rnd"),
+        *first(item(sq), item(st, 4.0), "sga"),
+        pl.when(has_imp).then(imp).alias("imp"),
+        pl.when(has_imp).then(imp_av).alias("imp__av"),
+    )
+    w = w.with_columns(*first(item("sga"), item("imp"), "sgax"))
+    # the oldest input an implied SG&A reads (its R&D may be published before its gross
+    # profit): dates the look-back, as ``<f>__av`` does for single-item flows
+    use_s = pl.col("sga").is_not_null() & (
+        pl.col("imp").is_null() | (pl.col("sga__av") <= pl.col("imp__av"))
+    )
+    imp_old = pl.min_horizontal(
+        f"{gp}__av", f"{oi}__av", pl.when(rd_in.is_not_null() & (rd_in != 0)).then(f"{rq}__av")
+    )
+    w = w.with_columns(
+        pl.when(pl.col("sgax").is_not_null())
+        .then(pl.when(use_s).then(pl.col("sga__av")).otherwise(imp_old))
+        .alias("sgaxo"),
+        pl.col("sgax__av").alias("sgaxo__av"),
+    )
+    fl = list(_FQ46_FLOWS)
+    base = w.select(
+        "cik", "end", *fl, *[f"{f}__av" for f in fl], "sgaxo", "sgaxo__av", "goodwill",
+        "goodwill__av",
+    )  # fmt: skip
+    out = w.filter(pl.col("equity").is_not_null()).with_columns(
+        _mx("equity__av", "goodwill__av", "intangibles__av").alias("tq"),
+        *[pl.col(f).alias(f"{f}_0") for f in [*fl, "sgaxo"]],
+        *[pl.col(f"{f}__av").alias(f"{f}__av_0") for f in [*fl, "sgaxo"]],
+    )
+    kmax = max(_FQ46_VERS)
+    for k in range(1, kmax):
+        cols = [*fl, "sgaxo", "goodwill"] if k <= _FQ46_GW_LAGS else [*fl, "sgaxo"]
+        j = D.lag_join(base, cols, k).select(
+            "cik", "end",
+            *[pl.col(f"{f}__l").alias(f"{f}_{k}") for f in cols],
+            *[pl.col(f"{f}__av__l").alias(f"{f}__av_{k}") for f in cols],
+        )  # fmt: skip
+        out = out.join(j, on=["cik", "end"], how="left")
+    tq = pl.col("tq")
+    gw_ff = pl.coalesce(
+        pl.col("goodwill"),
+        *[
+            pl.when(
+                pl.col(f"goodwill_{k}").is_not_null() & (pl.col(f"goodwill__av_{k}") <= tq)
+            ).then(pl.col(f"goodwill_{k}"))
+            for k in range(1, _FQ46_GW_LAGS + 1)
+        ],
+        pl.lit(0.0),
+    )
+    q = [
+        pl.col("equity").alias("eq"),
+        pl.col("goodwill").fill_null(0.0).alias("gw"),
+        gw_ff.alias("gwff"),
+        pl.col("intangibles").fill_null(0.0).alias("intg"),
+    ]
+    for vs in _FQ46_VERS.values():
+        for v in vs:
+            olds = []
+            for f in fl:
+                car, cav, terms = None, None, []
+                vals = {}
+                for k in range(v - 1, -1, -1):  # oldest first: a missing quarter repeats it
+                    pub = pl.col(f"{f}_{k}").is_not_null() & (pl.col(f"{f}__av_{k}") <= tq)
+                    x = pl.when(pub).then(pl.max_horizontal(pl.col(f"{f}_{k}"), pl.lit(0.0)))
+                    xa = pl.when(pub).then(
+                        pl.col(f"sgaxo_{k}") if f == "sgax" else pl.col(f"{f}__av_{k}")
+                    )
+                    car = x if car is None else pl.coalesce(x, car)
+                    cav = xa if cav is None else pl.coalesce(xa, cav)
+                    vals[k] = car
+                    terms.append(car.fill_null(0.0) * (_FQ46_DEP**k))
+                    olds.append(cav)
+                q.append(pl.sum_horizontal(*terms).alias(f"{f}{v}"))
+                oldest = [vals[k] for k in range(v - 4, v)]
+                q.append(
+                    (
+                        pl.mean_horizontal(*oldest).fill_null(0.0) * (4.0 / 0.30) * _FQ46_DEP**v
+                    ).alias(f"{f}i{v}")
+                )
+            q.append(pl.min_horizontal(tq, *olds).alias(f"old{v}"))
+    return out.select("cik", "end", tq.alias("av"), *q)
+
+
+def _fq46_raw(p, c: Ctx, q: str) -> np.ndarray:
+    """Frame column ``q`` on the panel (``dx._fn_data.lay``: the latest row available by the
+    session, NaN where that row lacks ``q``), cached; old-date columns as day numbers."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        fr = _FRAME.get("fq46")
+        if fr is None:
+            fr = _FRAME["fq46"] = _fq46_frame()
+        x = pl.col(q).cast(pl.Int32) if q.startswith("old") else pl.col(q)
+        return D.lay(p, fr.select("cik", "end", x.alias("x"), pl.col("av").alias("avail")))[0]
+
+    return c.get(f"r2fq46_lay_{q}", f, double=q.startswith("old"))
+
+
+def _fq46_stock(p, c: Ctx, col: str, w: int) -> np.ndarray:
+    """Capital-stock column ``col`` (``rnd``, ``sga``, ``sgax``, ``rndi``, ``sgai``) of nominal
+    window ``w`` on the panel: at each session the longest of the windows ``_FQ46_VERS[w]``
+    whose oldest input is at most ``_FQ46_MAX_AGE`` days old, else NaN."""
+
+    def f():
+        day = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+        out = np.full(p.ret.shape, np.nan, dtype=np.float32)
+        for v in sorted(_FQ46_VERS[w]):  # shortest first: a longer window overwrites
+            ok = (day - _fq46_raw(p, c, f"old{v}")) <= _FQ46_MAX_AGE
+            out = np.where(ok, _fq46_raw(p, c, f"{col}{v}"), out).astype(np.float32)
+        return out
+
+    return c.get(f"r2fq46_stk_{col}{w}", f)
+
+
+def _fq46_mc(c: Ctx) -> np.ndarray:
+    """1 / market cap at the previous close (NaN where not positive)."""
+
+    def f():
+        mc = ops.delay(c.fund("mcap"), 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(mc > 0, 1.0 / mc, np.nan).astype(np.float32)
+
+    return c.get("r2fq46_invmc", f)
+
+
+def _fq46_book(
+    p, c: Ctx, w: int = 16, ogc: float = 0.3, rd: bool = True, gw: str = "gw",
+    sga: str = "sga", init: bool = False,
+) -> np.ndarray:  # fmt: skip
+    """Intangible-adjusted book: equity - goodwill + RDC + ogc x SG&A capital (window ``w``);
+    with ``init`` the extrapolated start values are added."""
+    b = _fq46_raw(p, c, "eq") - _fq46_raw(p, c, gw)
+    if rd:
+        b = b + _fq46_stock(p, c, "rnd", w)
+        if init:
+            b = b + _fq46_stock(p, c, "rndi", w)
+    if ogc:
+        b = b + ogc * _fq46_stock(p, c, sga, w)
+        if init:
+            b = b + ogc * _fq46_stock(p, c, "sgai", w)
+    return b.astype(np.float32)
+
+
+def _fq46_ratio(p, c: Ctx, key: str, book, ind: bool = True, exfin: bool = False) -> np.ndarray:
+    """``book`` / market cap (previous close), ``ind()``-demeaned unless ``ind`` is False;
+    financials (2-digit SIC 60-67) kept unless ``exfin``. Cached under ``key``."""
+
+    def f():
+        x = (book() * _fq46_mc(c)).astype(np.float32)
+        if exfin:
+            sic = c.sic
+            x = np.where((sic >= 60) & (sic <= 67), np.nan, x).astype(np.float32)
+        return _ind(x, c.sic, c.univ) if ind else x
+
+    return c.get(f"r2fq46_{key}", f)
+
+
+def _fq46(name: str, desc: str, **kw):
+    return alpha(f"r2_fq46_intangible_adj_bp{name}", FAMILY, "FQ46", desc, horizon="6-12m", **kw)
+
+
+@_fq46("", "Intangible-adjusted book-to-price within industry: ind((equity - goodwill + R&D "
+       "capital + 0.3 x SG&A capital) / previous close market cap); capital stocks by perpetual "
+       "inventory at 20% a year over at most 16 quarters; financials included")  # fmt: skip
+def fq46_main(p, c):
+    return _fq46_ratio(p, c, "main", lambda: _fq46_book(p, c))
+
+
+@_fq46("__paper", "As the main score with 100% of SG&A capitalised (variant b, the paper's "
+       "version: SG&A + R&D at 20% a year)")  # fmt: skip
+def fq46_paper(p, c):
+    return _fq46_ratio(p, c, "paper", lambda: _fq46_book(p, c, ogc=1.0))
+
+
+@_fq46("__tbe", "Tangible book-to-price within industry: ind((equity - goodwill - other "
+       "intangibles) / market cap) (variant c)")  # fmt: skip
+def fq46_tbe(p, c):
+    return _fq46_ratio(
+        p, c, "tbe", lambda: _fq46_raw(p, c, "eq") - _fq46_raw(p, c, "gw") - _fq46_raw(p, c, "intg")
+    )
+
+
+@_fq46("__x", "The main ratio across industries, without ind() (variant d)")
+def fq46_x(p, c):
+    return _fq46_ratio(p, c, "x", lambda: _fq46_book(p, c), ind=False)
+
+
+@_fq46("__rdc", "R&D capital only: ind((equity - goodwill + R&D capital) / market cap) "
+       "(variant e)")  # fmt: skip
+def fq46_rdc(p, c):
+    return _fq46_ratio(p, c, "rdc", lambda: _fq46_book(p, c, ogc=0.0))
+
+
+@_fq46("__ctrl_bp_ind", "Control: plain book-to-price within industry, ind(equity / market "
+       "cap), same frame and dating as the main")  # fmt: skip
+def fq46_ctrl_bp_ind(p, c):
+    return _fq46_ratio(p, c, "bp_ind", lambda: _fq46_raw(p, c, "eq"))
+
+
+@_fq46("__ctrl_bp", "Control: plain book-to-price across industries, equity / market cap")
+def fq46_ctrl_bp(p, c):
+    return _fq46_ratio(p, c, "bp", lambda: _fq46_raw(p, c, "eq"), ind=False)
+
+
+@_fq46("__ctrl_gpa", "Control: gross profitability, TTM gross profit / assets (FQ4's "
+       "quantity); ex-financials")  # fmt: skip
+def fq46_ctrl_gpa(p, c):
+    return _fq4_val(p, c, "gp_a")
+
+
+@_fq46("__ctrl_mom", "Control: 12-1 momentum, log return over sessions t-252 .. t-22")
+def fq46_ctrl_mom(p, c):
+    return _fq4_mom(c)
+
+
+# construction and measurement, planned with the first batch: the 16-quarter cap (8 quarters,
+# and the start value the cap leaves out, extrapolated from inside the window), the SG&A tag
+# that half the firms do not use, goodwill missing in some quarters, the peer group (rank
+# within industry instead of the median), financials, sizing, and what the correction adds
+# to plain book-to-price.
+
+
+def _irank(x: np.ndarray, sic: np.ndarray, univ: np.ndarray) -> np.ndarray:
+    """``irank(x)`` of the catalogue: rank within the same 2-digit SIC that session (at least
+    8 names), else within the 1-digit SIC group, scaled to (-0.5, 0.5); NaN otherwise."""
+    ok = univ & np.isfinite(x) & (sic >= 0)
+    s2 = np.where(ok, sic, -1).astype(np.int32)
+    out = np.full_like(x, np.nan)
+    for g in np.unique(s2[s2 >= 0]):
+        m = s2 == g
+        big = (m.sum(axis=1) >= 8)[:, None]
+        out = np.where(m & big, ops.cs_rank(x, m), out)
+    for d in range(10):
+        m = ok & (s2 // 10 == d)
+        small = ~np.isfinite(out) & m
+        if not small.any():
+            continue
+        big = (m.sum(axis=1) >= 8)[:, None]
+        out = np.where(small & big, ops.cs_rank(x, m), out)
+    return out.astype(x.dtype)
+
+
+@_fq46("__q8", "As the main score with the capital stocks over 8 quarters instead of 16")
+def fq46_q8(p, c):
+    return _fq46_ratio(p, c, "q8", lambda: _fq46_book(p, c, w=8))
+
+
+@_fq46("__init", "As the main score plus the start values the 16-quarter window leaves out, "
+       "extrapolated from inside it (the window's oldest 4 quarters' mean flow x 4 / 0.30, "
+       "depreciated over the window); reads no data outside the window")  # fmt: skip
+def fq46_init(p, c):
+    return _fq46_ratio(p, c, "init", lambda: _fq46_book(p, c, init=True))
+
+
+@_fq46("__sgax", "As the main score with an implied SG&A (gross profit - operating income - "
+       "R&D) for quarters without the SG&A tag")  # fmt: skip
+def fq46_sgax(p, c):
+    return _fq46_ratio(p, c, "sgax", lambda: _fq46_book(p, c, sga="sgax"))
+
+
+@_fq46("__gwff", "As the main score with goodwill carried from up to 3 quarters back where the "
+       "period's goodwill is not tagged")  # fmt: skip
+def fq46_gwff(p, c):
+    return _fq46_ratio(p, c, "gwff", lambda: _fq46_book(p, c, gw="gwff"))
+
+
+@_fq46("__irank", "The main ratio ranked within its 2-digit SIC (1-digit if fewer than 8 "
+       "names) instead of minus the industry median")  # fmt: skip
+def fq46_irank(p, c):
+    def f():
+        x = _fq46_ratio(p, c, "x", lambda: _fq46_book(p, c), ind=False)
+        return _irank(x, c.sic, c.univ)
+
+    return c.get("r2fq46_irank", f)
+
+
+@_fq46("__exfin", "As the main score without financials (2-digit SIC 60-67)")
+def fq46_exfin(p, c):
+    return _fq46_ratio(p, c, "exfin", lambda: _fq46_book(p, c), exfin=True)
+
+
+@_fq46("__vs", "The main score sized by inverse volatility", scale="vol")
+def fq46_vs(p, c):
+    return _fq46_ratio(p, c, "main", lambda: _fq46_book(p, c))
+
+
+@_fq46("__int", "The correction alone: ind((R&D capital + 0.3 x SG&A capital - goodwill) / "
+       "market cap)")  # fmt: skip
+def fq46_int(p, c):
+    def book():
+        return (
+            _fq46_stock(p, c, "rnd", 16)
+            + 0.3 * _fq46_stock(p, c, "sga", 16)
+            - _fq46_raw(p, c, "gw")
+        )
+
+    return _fq46_ratio(p, c, "int", book)
+
+
+def _fq46_resid(p, c: Ctx, y: np.ndarray, xs: list[np.ndarray], key: str) -> np.ndarray:
+    """Rank of ``y`` less its OLS fit (with intercept) on the ranks of ``xs``, per session
+    over universe names with all of them; NaN elsewhere. Cached under ``key``."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        m = c.univ & np.isfinite(y)
+        for x in xs:
+            m &= np.isfinite(x)
+        r = D.cs_resid_multi(ops.cs_rank(y, m), [ops.cs_rank(x, m) for x in xs], m)
+        return np.where(m, r, np.nan).astype(np.float32)
+
+    return c.get(f"r2fq46_res_{key}", f)
+
+
+@_fq46("__xbp", "Rank of the main score less its fit on the rank of plain book-to-price within "
+       "industry: what the intangible correction adds")  # fmt: skip
+def fq46_xbp(p, c):
+    y = fq46_main(p, c)
+    x = fq46_ctrl_bp_ind(p, c)
+    return _fq46_resid(p, c, y, [x], "xbp")
+
+
+# second round, after the first results: the main earns 0.37 at h0 against -0.11 for plain
+# book-to-price within industry, but it is a value bet with the value tilts: book-to-price
+# style +0.57, momentum -0.64 (beta to the momentum book -0.31, R2 0.48; the residual after
+# momentum and reversal is 0.80), long side only, the least liquid tercile only (1.11, the
+# other two terciles -0.37 and 0.05), rank IC negative (t -2.7). R&D capital alone (0.53) and
+# tangible book (0.51) beat the main; SG&A capital lowers it (100%: 0.19). Where does the
+# catalogue's predicted strength sit (technology and health care), does the correction add
+# anything at equal momentum and profitability, and is it only illiquid names?
+
+_FQ46_TECH = (28, 35, 36, 38, 73, 80)  # drugs, computers, electronics, instruments, software,
+# health services: the catalogue's "technology and health care"
+
+
+def _fq46_tech(c: Ctx) -> np.ndarray:
+    return np.isin(c.sic, _FQ46_TECH)
+
+
+@_fq46("__tech", "The main score within technology and health care (2-digit SIC 28, 35, 36, "
+       "38, 73, 80; names outside at 0)", gated=True)  # fmt: skip
+def fq46_tech(p, c):
+    return ops.gate(fq46_main(p, c), _fq46_tech(c))
+
+
+@_fq46("__xtech", "The main score outside technology and health care (names inside at 0)",
+       gated=True)  # fmt: skip
+def fq46_xtech(p, c):
+    return ops.gate(fq46_main(p, c), ~_fq46_tech(c))
+
+
+@_fq46("__ctrl_bp_tech", "Control: plain book-to-price within industry, within technology and "
+       "health care only", gated=True)  # fmt: skip
+def fq46_ctrl_bp_tech(p, c):
+    return ops.gate(fq46_ctrl_bp_ind(p, c), _fq46_tech(c))
+
+
+@_fq46("__ctrl_bp_xtech", "Control: plain book-to-price within industry, outside technology and "
+       "health care only", gated=True)  # fmt: skip
+def fq46_ctrl_bp_xtech(p, c):
+    return ops.gate(fq46_ctrl_bp_ind(p, c), ~_fq46_tech(c))
+
+
+@_fq46("__xmom", "Rank of the main score less its fit on the rank of 12-1 momentum: "
+       "intangible-adjusted value at equal momentum")  # fmt: skip
+def fq46_xmom(p, c):
+    return _fq46_resid(p, c, fq46_main(p, c), [_fq4_mom(c)], "xmom")
+
+
+@_fq46("__xgpa", "Rank of the main score less its fit on the rank of gross profit / assets: "
+       "intangible-adjusted value at equal profitability (ex-financials, which lack gross "
+       "profit)")  # fmt: skip
+def fq46_xgpa(p, c):
+    return _fq46_resid(p, c, fq46_main(p, c), [_fq4_val(p, c, "gp_a")], "xgpa")
+
+
+@_fq46("__xmg", "Rank of the main score less its fit on the ranks of 12-1 momentum and gross "
+       "profit / assets")  # fmt: skip
+def fq46_xmg(p, c):
+    return _fq46_resid(p, c, fq46_main(p, c), [_fq4_mom(c), _fq4_val(p, c, "gp_a")], "xmg")
+
+
+@_fq46("__trd", "Tangible book plus R&D capital: ind((equity - goodwill - other intangibles + "
+       "R&D capital) / market cap): acquired intangibles out, home-grown R&D in")  # fmt: skip
+def fq46_trd(p, c):
+    def book():
+        return (
+            _fq46_raw(p, c, "eq") - _fq46_raw(p, c, "gw") - _fq46_raw(p, c, "intg")
+            + _fq46_stock(p, c, "rnd", 16)
+        )  # fmt: skip
+
+    return _fq46_ratio(p, c, "trd", book)
+
+
+@_fq46("__small", "The main score in the less liquid half (63-session dollar volume, previous "
+       "session) only", gated=True)  # fmt: skip
+def fq46_small(p, c):
+    return ops.gate(fq46_main(p, c), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_fq46("__big", "The main score in the more liquid half (63-session dollar volume, previous "
+       "session) only", gated=True)  # fmt: skip
+def fq46_big(p, c):
+    return ops.gate(fq46_main(p, c), ops.delay(c.liq_rank(63), 1) >= 0)
+
+
+# third round: the correction carries the edge, not the value bet. The correction alone
+# (__int: (R&D capital + 0.3 x SG&A capital - goodwill) / market cap within industry) earns
+# 0.88 at h0 (IC t +1.4, long side, anti-value: book-to-price style -0.41), and the main at
+# equal plain book-to-price (__xbp) 1.05, nearly style-free (book-to-price -0.11, momentum
+# +0.07, R2 to momentum and reversal 0.03) and positive in every era. Which of R&D capital,
+# SG&A capital and goodwill carries it (R&D capital to market value: Chan, Lakonishok,
+# Sougiannis 2001), and is __xbp a plateau over window, start value, SG&A source and sizing?
+
+
+@_fq46("__rdcap", "R&D capital yield: ind(R&D capital / market cap), 0 for firms without R&D")
+def fq46_rdcap(p, c):
+    return _fq46_ratio(p, c, "rdcap", lambda: _fq46_stock(p, c, "rnd", 16))
+
+
+@_fq46("__ogcap", "SG&A capital yield: ind(SG&A capital / market cap), 0 where SG&A is not "
+       "tagged")  # fmt: skip
+def fq46_ogcap(p, c):
+    return _fq46_ratio(p, c, "ogcap", lambda: _fq46_stock(p, c, "sga", 16))
+
+
+@_fq46("__gwp", "Goodwill yield, negative: ind(-goodwill / market cap)")
+def fq46_gwp(p, c):
+    return _fq46_ratio(p, c, "gwp", lambda: -_fq46_raw(p, c, "gw"))
+
+
+@_fq46("__int_sgax", "__int with the implied SG&A where the SG&A tag is missing")
+def fq46_int_sgax(p, c):
+    def book():
+        return (
+            _fq46_stock(p, c, "rnd", 16)
+            + 0.3 * _fq46_stock(p, c, "sgax", 16)
+            - _fq46_raw(p, c, "gw")
+        )
+
+    return _fq46_ratio(p, c, "int_sgax", book)
+
+
+@_fq46("__xbp_rdc", "R&D-only variant (__rdc) at equal plain book-to-price within industry "
+       "(rank residual)")  # fmt: skip
+def fq46_xbp_rdc(p, c):
+    return _fq46_resid(p, c, fq46_rdc(p, c), [fq46_ctrl_bp_ind(p, c)], "xbp_rdc")
+
+
+@_fq46("__xbp_q8", "__xbp with 8-quarter capital stocks")
+def fq46_xbp_q8(p, c):
+    return _fq46_resid(p, c, fq46_q8(p, c), [fq46_ctrl_bp_ind(p, c)], "xbp_q8")
+
+
+@_fq46("__xbp_init", "__xbp with the extrapolated start values (__init)")
+def fq46_xbp_init(p, c):
+    return _fq46_resid(p, c, fq46_init(p, c), [fq46_ctrl_bp_ind(p, c)], "xbp_init")
+
+
+@_fq46("__xbp_sgax", "__xbp with the implied SG&A (__sgax)")
+def fq46_xbp_sgax(p, c):
+    return _fq46_resid(p, c, fq46_sgax(p, c), [fq46_ctrl_bp_ind(p, c)], "xbp_sgax")
+
+
+@_fq46("__xbp_x", "Across industries: the main ratio without ind() at equal plain "
+       "book-to-price without ind()")  # fmt: skip
+def fq46_xbp_x(p, c):
+    return _fq46_resid(p, c, fq46_x(p, c), [fq46_ctrl_bp(p, c)], "xbp_x")
+
+
+@_fq46("__xbp_vs", "__xbp sized by inverse volatility", scale="vol")
+def fq46_xbp_vs(p, c):
+    return fq46_xbp(p, c)
+
+
+# robustness of the chosen main (__xbp): its largest name-days are drug developers' jumps
+# (MGNX, SRPT, ITCI); is it only SIC 28?
+
+
+@_fq46("__xbp_x28", "__xbp without drugs and chemicals (2-digit SIC 28; names there at 0)",
+       gated=True)  # fmt: skip
+def fq46_xbp_x28(p, c):
+    return ops.gate(fq46_xbp(p, c), c.sic != 28)
