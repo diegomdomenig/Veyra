@@ -80,6 +80,26 @@ def test_residuals_of_a_float32_panel_match_float64():
     np.testing.assert_allclose(e32[ok], e64[ok], rtol=1e-6, atol=1e-8)
 
 
+def test_a_small_industry_group_gets_the_same_residuals_on_float32():
+    """A stock whose 2-digit SIC group has fewer than 5 other members uses the market return
+    as its industry return, so I - m is exactly 0 and the two-factor fit has no solution (NaN),
+    on a float32 panel as on float64 (a float32 copy of the industry return once left rounding
+    noise there and the fit ran on it)."""
+    p, _, _ = leak.synthetic(T=600, N=30, seed=4)
+    sic = p.sic2.copy()
+    sic[:, :3] = 99  # a group of three
+    p64 = replace(_business_days(p), sic2=sic)
+    p32 = _f32(p64)
+    p64 = replace(p64, ret=p32.ret.astype(np.float64))
+    c32 = Ctx(p32)
+    assert PR._ind_loo(p32, c32).dtype == np.float64
+    e64, e32 = PR.resid(p64, Ctx(p64)), PR.resid(p32, c32)
+    assert not np.isfinite(e64[:, :3]).any()
+    np.testing.assert_array_equal(np.isfinite(e64), np.isfinite(e32))
+    ok = np.isfinite(e64)
+    np.testing.assert_allclose(e32[ok], e64[ok], rtol=1e-6, atol=1e-8)
+
+
 def test_pr17_value_sums_stay_exact_over_a_long_history():
     """The running sum over calendar days that PR17 differences over two-week windows is in
     double precision (it was float32)."""

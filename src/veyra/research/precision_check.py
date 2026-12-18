@@ -56,6 +56,15 @@ ALPHAS = (
     # px_risk
     "r2_pr2_lowrisk_short_leg_kink",
     "r2_pr3_ivol_term_structure",
+    "r2_pr3_ivol_term_structure__har",
+    "r2_pr2_lowrisk_short_leg_kink__max",
+    "r2_pr17_predicted_jump_premium",
+    "r2_pr17_predicted_jump_premium__annual",
+    # the other finished round-2 theses (added 2026-12-17, after the px_risk float32 fix)
+    "r2_ps11_voltime_rev",
+    "r2_ps11_voltime_rev__1530",
+    "r2_pm10_jump_mom",
+    "r2_lc59_flow_twin_rev__w1",
     # classic library alphas (never evaluated on ex: f64 against f32 only)
     "rev_5d",
     "mom_12_1",

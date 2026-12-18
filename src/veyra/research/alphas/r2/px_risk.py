@@ -55,7 +55,10 @@ def _ind_loo(p, c: Ctx) -> np.ndarray:
             out[t] = np.where((sic[t] >= 0) & (ni >= 5), v, m[t])
         return out
 
-    return c.get("r2pr_ind_loo", f)
+    # double precision: where the group is too small the value is the market return itself,
+    # so ``resid`` sees I - m == 0 exactly (a float32 copy left rounding noise there, and the
+    # two-factor fit then ran on that noise: huge residuals; precision check 2026-12-17)
+    return c.get("r2pr_ind_loo", f, double=True)
 
 
 def resid(p, c: Ctx, fit: int = 252) -> np.ndarray:
