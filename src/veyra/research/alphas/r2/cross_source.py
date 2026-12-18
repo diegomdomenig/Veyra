@@ -956,3 +956,223 @@ _reg18("rev_small_base", "revenue_sue only, small half only, no multiplier", com
        half="small", mult="none")  # fmt: skip
 _reg18("rev_hold63", "revenue_sue only, catalogue multiplier, held flat 63 sessions",
        comp="rev", H=63, shape="hold")  # fmt: skip
+
+
+# =========================================================================== XS19
+# XS19 ``ea_drift_short_response``: what short sellers did with the release (Engelberg, Reed
+# & Ringgenberg 2012 in spirit). Report: docs/alpha_research/reports/cross_source/XS19.md.
+# Short sellers read public news well: their off-exchange flow in the sessions from the
+# release sorts surprises into those that drift and those that fade.
+#
+# Surprise: XS18's SEC seasonal surprise S at the release row a (``_s18``: the mean cross-
+# sectional z of a new eps_sue / revenue_sue, clipped +-3; consensus-free, decision 2).
+# Short flow (short_selling catalogue): q* = logit of FINRA's daily SV / TV minus its median
+# over members (``short_selling._q_daily``, valid days only); the abnormal ratio a = Z_63(q*)
+# = (q*_d - mean) / max(sd, s0) over d-63 .. d-1 (32+ values), s0 the 20th percentile of the
+# sd across members that day, clipped +-5. AS = mean of a over the trade dates a+lo .. a+hi
+# (2/3 of them valid); FINRA's file for trade date d is known on d+1, so AS is usable from
+# a+hi+1. rk(AS) = cross-sectional rank among members on the trade date a+hi, in [-0.5, 0.5].
+# Score from the start row s = a+lag (lag > hi): conf = -sign(S) rk(AS) (positive when shorts
+# act with the surprise: light shorting after a beat, heavy after a miss), x = S (1 + 2 conf)
+# (catalogue (a)), DECAY(x, s, 30). Events without AS get conf = 0 (same event set as the
+# base). Each new event of a name ends its older one; sessions with fewer than 30 live names
+# have no score (NaN). Look-back: 63 + 1 (Z_63) + 5 (pre-release window) + the hold (at most
+# 63) sessions; dsv adds 64 (SH3).
+
+D19 = "XS19"
+H19 = "weeks"
+_N19 = "r2_xs19_ea_drift_short_response"
+
+
+def _floor19(p, s: np.ndarray) -> np.ndarray:
+    """``max(sd, s0)``, s0 the 20th percentile of ``sd`` across members that row."""
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        fl = np.nanquantile(np.where(p.member, s, np.nan), 0.2, axis=1, keepdims=True)
+    return np.maximum(s, fl.astype(s.dtype))
+
+
+def _a19(c: Ctx, src: str = "q") -> np.ndarray:
+    """Abnormal short ratio ``a = Z_63(x)`` on the as-of (trade-date) row d, x = q*
+    (``src="q"``) or SH26's de-retailed ratio dsv (``"dsv"``). Full-day data of d: use from
+    d+1."""
+    from veyra.research.alphas.r2 import short_selling as sh
+
+    def f():
+        p = c.p
+        x = sh._q_daily(p, c) if src == "q" else sh._dsv(p, c)
+        m = ops.delay(ops.ts_mean(x, 63, 32), 1)
+        s = _floor19(p, ops.delay(ops.ts_std(x, 63, 32), 1))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip((x - m) / s, -5, 5).astype(np.float32)
+
+    return c.get(f"r2xs19_a_{src}", f)
+
+
+def _as19(c: Ctx, lo: int, hi: int, src: str = "q", kind: str = "rank") -> np.ndarray:
+    """AS over the trade dates a+lo .. a+hi, on the as-of row a+hi (full-day data: use from
+    a+hi+1): ``kind`` "rank" rk among members, "raw" the mean itself."""
+
+    def f():
+        w = hi - lo + 1
+        m = ops.ts_mean(_a19(c, src), w, max(1, int(np.ceil(2 * w / 3))))
+        if kind == "raw":
+            return m
+        return ops.cs_rank(m, c.p.member).astype(np.float32)
+
+    return c.get(f"r2xs19_as_{src}_{lo}_{hi}_{kind}", f)
+
+
+def _at19(x: np.ndarray, hi: int, lag: int) -> np.ndarray:
+    """An as-of array on row a+hi, moved to the start row a+lag (lag > hi)."""
+    if lag <= hi:
+        raise ValueError("the trade date a+hi is known only from a+hi+1")
+    return ops.delay(x, lag - hi)
+
+
+def _xs19(c: Ctx, *, form: str = "cat", lo: int = 0, hi: int = 2, lag: int = 3,
+          src: str = "q", pre: tuple[int, int] | None = None, H: int = 30,
+          shape: str = "decay", comp: str = "both", half: str | None = None,
+          subset: str | None = None, k: float = 2.0, live: int = 30) -> np.ndarray:  # fmt: skip
+    """XS19 score at the start row s = a+``lag``. ``form``:
+    "cat" S (1 + k conf), conf = -sign(S) rk(AS) (catalogue (a), k = 2);
+    "base" S (the plain surprise drift: control);
+    "as" -rk(AS) on the event names (the plain short response, no surprise: control);
+    "add" S - k rk(AS) (additive: surprise plus short response, no interaction);
+    "chg" as "cat" with rk(AS - AS_pre), the response net of the flow over a-5 .. a-1;
+    ``pre`` (lo, hi) in place of (lo, hi) gives catalogue (c) (pre-release flow, e.g. (-5, -1)).
+    ``subset`` "agree" (conf > 0) / "disagree" (conf < 0) keeps those events with x = S;
+    ``half`` "small" / "large" (market-cap half at s); ``comp`` S from "both" / "eps" / "rev".
+    Painted ``shape`` over ``H`` rows."""
+    if pre is not None:
+        lo, hi = pre
+    s = ops.delay(_s18(c, comp), lag)
+    ends = _shift(_any18(c), lag)
+    if form == "chg":
+        d = _as19(c, lo, hi, src, "raw") - ops.delay(_as19(c, -5, -1, src, "raw"), hi + 1)
+        rk = _at19(ops.cs_rank(d, c.p.member).astype(np.float32), hi, lag)
+    else:
+        rk = _at19(_as19(c, lo, hi, src), hi, lag)
+    rk0 = np.nan_to_num(rk)
+    conf = -np.sign(s) * rk0
+    if form in ("cat", "chg"):
+        x = s * (1 + np.float32(k) * conf)
+    elif form == "base":
+        x = s
+    elif form == "as":
+        x = np.where(np.isfinite(s) & np.isfinite(rk), -rk, np.nan)
+    elif form == "add":
+        x = s - np.float32(k) * rk0
+    else:
+        raise ValueError(form)
+    ok = np.isfinite(x)
+    if subset == "agree":
+        ok &= np.isfinite(rk) & (conf > 0)
+        x = s
+    elif subset == "disagree":
+        ok &= np.isfinite(rk) & (conf < 0)
+        x = s
+    if half is not None:
+        sm = _small11(c)
+        ok &= sm if half == "small" else ~sm
+    x = np.where(ok, x, np.nan).astype(np.float32)
+    return _paint18(x, ends, H, shape, live)
+
+
+def _reg19(suffix: str, desc: str, *, transform: str = "z", gated: bool = True, **kw):
+    name = _N19 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _xs19(c, **kw)
+
+    alpha(name, FAMILY, D19, desc, horizon=H19, transform=transform, gated=gated)(f)
+
+
+_D19 = ("SEC seasonal surprise S (XS18's mean z of a new eps_sue / revenue_sue) from a+3, "
+        "conf = -sign(S) rk(AS), AS = mean abnormal FINRA short ratio Z_63(q*) over the trade "
+        "dates a .. a+2")  # fmt: skip
+_reg19("", _D19 + "; S (1 + 2 conf), decayed over 30 sessions (catalogue (a))")
+_reg19("base", "Control: the plain surprise drift, S from a+3 decayed over 30 sessions (no "
+       "short-volume conditioning)", form="base")  # fmt: skip
+_reg19("ctrl_as", "Control: the plain short response, -rk(AS) on release names from a+3 (AS "
+       "over a .. a+2), decayed over 30 sessions (no surprise)", form="as")  # fmt: skip
+_reg19("agree", _D19 + "; releases with conf > 0 only (shorts acted with the surprise), S "
+       "decayed over 30 sessions", subset="agree")  # fmt: skip
+_reg19("disagree", _D19 + "; releases with conf < 0 only (shorts acted against the surprise), "
+       "S decayed over 30 sessions", subset="disagree")  # fmt: skip
+_reg19("add", _D19 + "; additive S - 2 rk(AS) (no interaction), decayed over 30 sessions",
+       form="add")  # fmt: skip
+
+
+def _xs19_as_all(p, c):
+    """Control: -rk(M_3(a)) for every member, the abnormal short ratio over the last three
+    trade dates (t-3 .. t-1), no event."""
+    return -_at19(_as19(c, 0, 2), 0, 1)
+
+
+alpha(_N19 + "__ctrl_as_all", FAMILY, D19, "Control: the plain short-volume change for every "
+      "member, -rk of the mean abnormal FINRA short ratio Z_63(q*) over the trade dates t-3 .. "
+      "t-1 (no release, no surprise)", horizon="1-4w")(_xs19_as_all)  # fmt: skip
+# batch 2 (planned with batch 1): the catalogue's variants (b) and (c), the response net of the
+# pre-release flow, and the earliest entry (the release session's flow only, from a+1)
+_reg19("pre", "Catalogue (c): as main with AS over the pre-release trade dates a-5 .. a-1 "
+       "(anticipation, not reading); entry at a+3", pre=(-5, -1))  # fmt: skip
+_reg19("chg", "As main with conf from rk(AS - AS_pre): the abnormal short ratio over a .. a+2 "
+       "minus its mean over a-5 .. a-1 (the response net of the pre-release flow)",
+       form="chg")  # fmt: skip
+_reg19("dsv", "Catalogue (b): as main with AS from SH26's de-retailed short ratio dsv "
+       "(Z_63 of dsv) over a .. a+2", src="dsv")  # fmt: skip
+_reg19("a1", "As main with AS = the release session's abnormal short ratio only (trade date "
+       "a), entry at a+1", lo=0, hi=0, lag=1)  # fmt: skip
+_reg19("a1_base", "Control for __a1: the plain surprise drift from a+1, decayed over 30 "
+       "sessions", form="base", lo=0, hi=0, lag=1)  # fmt: skip
+# batch 3 (after batches 1-2 and the event study: post-release abnormal shorting is nearly
+# uncorrelated with S and the reaction; it predicts higher, not lower, returns; misses with
+# light shorting drift down most and misses with heavy shorting do not, so the releases where
+# shorts acted against the surprise drift, the opposite of the catalogue's prediction)
+_reg19("flip", _D19 + "; S (1 - 2 conf): the catalogue's weight with the sign the data show "
+       "(the continuous form of __disagree)", k=-2.0)  # fmt: skip
+_reg19("flip_k1", _D19 + "; S (1 - conf) (plateau of __flip's weight)", k=-1.0)
+_reg19("flip_dsv", "As __flip with AS from SH26's de-retailed short ratio dsv (is the flipped "
+       "sign retail facilitation?)", k=-2.0, src="dsv")  # fmt: skip
+_reg19("addflip", _D19 + "; additive S + 2 rk(AS) (base plus the negated short control)",
+       form="add", k=-2.0)  # fmt: skip
+_reg19("disagree_dsv", "As __disagree with AS from the de-retailed short ratio dsv",
+       subset="disagree", src="dsv")  # fmt: skip
+# batch 4: robustness of __disagree (horizon, halves, component, earliest flow)
+_reg19("disagree_hold63", "As __disagree, held flat 63 sessions", subset="disagree", H=63,
+       shape="hold")  # fmt: skip
+_reg19("base_hold63", "Control for __disagree_hold63: the plain surprise drift from a+3, held "
+       "flat 63 sessions", form="base", H=63, shape="hold")  # fmt: skip
+_reg19("disagree_large", "As __disagree, large half only (market-cap rank <= 1,000 at a+3)",
+       subset="disagree", half="large")  # fmt: skip
+_reg19("disagree_small", "As __disagree, small half only (market-cap rank > 1,000 at a+3)",
+       subset="disagree", half="small")  # fmt: skip
+_reg19("disagree_rev", "As __disagree with S from revenue_sue only", subset="disagree",
+       comp="rev")  # fmt: skip
+_reg19("rev_base", "Control for __disagree_rev: revenue_sue surprise drift from a+3, decayed "
+       "over 30 sessions", form="base", comp="rev")  # fmt: skip
+_reg19("disagree_a1", "As __disagree with AS = the release session's abnormal short ratio only "
+       "(trade date a), entry at a+1", subset="disagree", lo=0, hi=0, lag=1)  # fmt: skip
+# batch 5: __disagree on revenue_sue (0.96) - its complement, continuous forms, plateau
+_reg19("agree_rev", "Complement of __disagree_rev: revenue_sue releases with conf > 0",
+       subset="agree", comp="rev")  # fmt: skip
+_reg19("flip_rev", "As __flip with S from revenue_sue only", k=-2.0, comp="rev")
+_reg19("addflip_rev", "As __addflip with S from revenue_sue only", form="add", k=-2.0,
+       comp="rev")  # fmt: skip
+_reg19("disagree_rev_hold63", "As __disagree_rev, held flat 63 sessions", subset="disagree",
+       comp="rev", H=63, shape="hold")  # fmt: skip
+_reg19("disagree_rev_d15", "As __disagree_rev, decayed over 15 sessions", subset="disagree",
+       comp="rev", H=15)  # fmt: skip
+_reg19("disagree_rev_large", "As __disagree_rev, large half only", subset="disagree",
+       comp="rev", half="large")  # fmt: skip
+_reg19("disagree_rev_small", "As __disagree_rev, small half only", subset="disagree",
+       comp="rev", half="small")  # fmt: skip
+_reg19("disagree_rev_a1", "As __disagree_rev with AS = trade date a only, entry at a+1",
+       subset="disagree", comp="rev", lo=0, hi=0, lag=1)  # fmt: skip
+_reg19("disagree_rev_dsv", "As __disagree_rev with AS from the de-retailed ratio dsv",
+       subset="disagree", comp="rev", src="dsv")  # fmt: skip
+_reg19("disagree_eps", "As __disagree with S from eps_sue only", subset="disagree",
+       comp="eps")  # fmt: skip
