@@ -1606,3 +1606,440 @@ def fc6_frac10_state_vs(p, c):
       "volatility", scale="vol")  # fmt: skip
 def fc6_frac_state_vs(p, c):
     return _fc6_laid(p, c, "e", "frac")[0]
+
+
+# =========================================================================== FC8 profit_trend
+# FC8 ``profit_trend``: the trend of profitability over two years predicts returns beyond its
+# level and beyond the latest surprise (Akbas, Jiang and Koch 2017; twin momentum, Huang et al.).
+# Report: docs/alpha_research/reports/fu_changes/FC8.md.
+#
+# Per company x period end, each line's ratio ``y = line_q / assets[1]`` (``net_income_q /
+# equity[1]`` for ROE); the last n quarters' ratios (all required) are regressed on a time index
+# and, for the catalogue's form, a quarter-of-year intercept. With consecutive quarters the
+# seasonal-dummy slope is exactly mean_j(y[j] - y[j+4]) / 4 over the latest four quarters (the
+# change of the trailing-four-quarter sum over a year, / 16); the 12-quarter one is
+# mean_j(y[j] - y[j+8]) / 8.
+#
+# Timing (decision 1): every quantity is dated by the latest ``avail`` of every input it reads
+# (each quarter's line value and its scaler, the latest quarter included), so a value first
+# tagged in a later filing dates the row later rather than being used early (FC3's lesson).
+# Input rows whose period end is on or after their own availability date (mis-tagged XBRL)
+# are dropped. Rows exist only where the quantity exists, so whether a row exists never
+# depends on data published after its date (FC6's lesson). Laid with ``dx._fn_data.lay``.
+# Look-back (decision 12): the 8-quarter slope reads 9 quarters (the scaler of the oldest is
+# assets of q-8); the 12-quarter quantities read 13 and are blanked once the shown period end is
+# more than 1,461 - (13 x 91.31 + 20) days old, so no score reads a period end more than 4
+# years back (the 500-day panel rule alone would allow 4.6 years).
+
+_FC8F: dict[str, pl.DataFrame] = {}
+_FC8_ITEMS = ["gross_profit_q", "op_income_q", "cfo_q", "net_income_q", "assets", "equity"]
+_FC8_LINES = {  # line: (numerator, scaler)
+    "gp": ("gross_profit_q", "assets"),
+    "op": ("op_income_q", "assets"),
+    "cfo": ("cfo_q", "assets"),
+    "ni": ("net_income_q", "assets"),
+    "roe": ("net_income_q", "equity"),
+}
+_FC8_NQ = 12  # quarters of ratios kept per row (lags 0..11)
+_FC8_DEEP = {"s12d": 13, "t12d": 13}  # quarters read back, where past the 500-day rule's room
+_FC8_CAP_DAYS = 1461  # decision 12, calendar days
+
+
+def _fc8_wide() -> pl.DataFrame:
+    """``dx._fn_data.wide`` over the FC8 items, input rows with ``end >= avail`` dropped."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = D.long_items(_FC8_ITEMS).filter(pl.col("end") < pl.col("avail"))
+    out = None
+    for it in _FC8_ITEMS:
+        part = df.filter(pl.col("item") == it).select(
+            "cik", "end", pl.col("value").alias(it), pl.col("avail").alias(f"{it}__av")
+        )
+        out = part if out is None else out.join(part, on=["cik", "end"], how="full", coalesce=True)
+    return out.sort("cik", "end")
+
+
+def _fc8_design(n: int, dummies: bool) -> tuple[np.ndarray, np.ndarray, float]:
+    """For n quarters (column 0 the latest, at time n): the row vector giving the OLS slope on
+    the time index, the residual-maker matrix and the slope's variance factor."""
+    t = np.arange(n, 0, -1, dtype=np.float64)
+    if dummies:
+        X = np.column_stack([t] + [(np.arange(n) % 4 == s).astype(np.float64) for s in range(4)])
+    else:
+        X = np.column_stack([t, np.ones(n)])
+    inv = np.linalg.inv(X.T @ X)
+    a = (inv @ X.T)[0]
+    M = np.eye(n) - X @ inv @ X.T
+    return a, M, float(inv[0, 0])
+
+
+def _fc8_dedup(df: pl.DataFrame, av: str) -> pl.DataFrame:
+    """One row per firm and quarter: where a firm's period ends fall within 20 days of each
+    other (a fiscal-calendar change, a 52/53-week comparative), only the first published is
+    kept, so a period published later can never displace it in the nearest-quarter match."""
+    new = (pl.col("cik") != pl.col("cik").shift(1)) | (
+        (pl.col("end") - pl.col("end").shift(1)).dt.total_days() > 20
+    )
+    d = df.sort("cik", "end").with_columns(new.fill_null(True).cum_sum().alias("_g"))
+    d = d.sort(av, "end", nulls_last=True).group_by("_g", maintain_order=True).first()
+    return d.drop("_g").sort("cik", "end")
+
+
+def _fc8_line(w: pl.DataFrame, line: str) -> pl.DataFrame:
+    """Per (cik, end) where the line's ratio exists: the trend quantities of the last 8 or 12
+    quarters' ratios and the controls, each with its availability (``<q>__av``: the latest
+    input it reads) and the period end shown (``end``)."""
+    num, scl = _FC8_LINES[line]
+    # the scaler of the previous quarter, matched among periods that report it only (a period
+    # end tagged for another item alone, such as a stray 1 October, must not hide it)
+    sc = _fc8_dedup(w.filter(pl.col(scl).is_not_null()), f"{scl}__av").select(
+        "cik", pl.col("end").alias("end_l"), pl.col(scl).alias(f"{scl}_1"),
+        pl.col(f"{scl}__av").alias(f"{scl}__av_1"),
+    ).sort("end_l")  # fmt: skip
+    r = w.filter(pl.col(num).is_not_null()).select("cik", "end", num, f"{num}__av")
+    r = _fc8_dedup(r, f"{num}__av")
+    r = r.with_columns((pl.col("end") - pl.duration(days=91)).alias("_t")).sort("_t")
+    r = r.join_asof(
+        sc, left_on="_t", right_on="end_l", by="cik", strategy="nearest", tolerance="20d",
+        check_sortedness=False,
+    ).drop("_t", "end_l").sort("cik", "end")  # fmt: skip
+    ok = (pl.col(f"{scl}_1") > 0) & pl.col(num).is_not_null()
+    r = r.filter(ok).select(
+        "cik", "end",
+        (pl.col(num) / pl.col(f"{scl}_1")).alias("y"),
+        _mx(f"{num}__av", f"{scl}__av_1").alias("y__av"),
+    )  # fmt: skip
+    r = r.filter(pl.col("y").is_finite())
+    for k in range(1, _FC8_NQ):
+        r = _lag(r, ["y"], k, f"_{k}")
+    ycols = ["y"] + [f"y_{k}" for k in range(1, _FC8_NQ)]
+    acols = ["y__av"] + [f"y__av_{k}" for k in range(1, _FC8_NQ)]
+    Y = _fc6_np(r, ycols)
+    AV = _fc6_days(r, acols)
+    out: dict[str, np.ndarray] = {}
+
+    def put(q: str, val: np.ndarray, n: int) -> None:
+        ok = np.isfinite(Y[:, :n]).all(axis=1) & np.isfinite(val)
+        out[q] = np.where(ok, val, np.nan)
+        out[f"{q}__av"] = np.where(ok, AV[:, :n].max(axis=1), np.nan)
+
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for n, dm, q in ((8, True, "s8d"), (8, False, "s8"), (12, True, "s12d")):
+            a, M, v00 = _fc8_design(n, dm)
+            put(q, Y[:, :n] @ a, n)
+            if q in ("s8d", "s12d"):  # t statistic of the slope (``__t8``, ``__t12``)
+                res = Y[:, :n] @ M.T
+                s2 = (res**2).sum(axis=1) / (n - 5)
+                put(f"t{q[1:]}", (Y[:, :n] @ a) / np.sqrt(s2 * v00), n)
+        # twin momentum (FC8 e): mean of the last 2 quarters minus the mean of the last 8
+        put("tw", Y[:, :2].mean(axis=1) - Y[:, :8].mean(axis=1), 8)
+        # controls, on the main's rows and dating: the latest year-on-year change and the
+        # trailing-four-quarter level
+        put("yoy", Y[:, 0] - Y[:, 4], 8)
+        put("lvl", Y[:, :4].mean(axis=1), 8)
+        # second batch: the slope split into the latest change and the three before it
+        # (``__old``, ``__acc``), and the part of the plain slope the seasonal one lacks
+        # (``__seq``): s8 = (32 s8d + 42 seq) / 42, seq = sum_j b_j (y[j] + y[j+4]) / 42
+        d = Y[:, :4] - Y[:, 4:8]  # the four latest year-on-year changes
+        put("old", d[:, 1:].mean(axis=1), 8)
+        put("acc", d[:, 0] - d[:, 1:].mean(axis=1), 8)
+        b = np.array([1.5, 0.5, -0.5, -1.5])
+        put("seq", ((Y[:, :4] + Y[:, 4:8]) @ b) / 42, 8)
+        # third batch: seq = 2 x seas + dtr, the year-ago seasonal shape (``__seas``) and the
+        # trend of the year-on-year changes (``__dtr``)
+        put("seas", (Y[:, 4:8] @ b) / 42, 8)
+        put("dtr", (d @ b) / 42, 8)
+    cols = [pl.Series(k, v) for k, v in out.items()]
+    return r.select("cik", "end").with_columns(cols)
+
+
+def _fc8_frame(line: str) -> pl.DataFrame:
+    if line not in _FC8F:
+        if "w" not in _FC8F:
+            _FC8F["w"] = _fc8_wide()
+        _FC8F[line] = _fc8_line(_FC8F["w"], line)
+    return _FC8F[line]
+
+
+def _fc8_lay(p, line: str, q: str) -> tuple[np.ndarray, np.ndarray]:
+    """(values, age) of quantity ``q`` of a line's frame on the panel; rows only where it
+    exists; blanked where the oldest period end read would be past the 4-year cap."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    fr = _fc8_frame(line)
+    fr = fr.filter(pl.col(q).is_not_nan() & pl.col(q).is_not_null())
+    df = fr.select(
+        "cik", "end", pl.col(q).alias("x"), pl.col(f"{q}__av").cast(pl.Int32).cast(pl.Date)
+        .alias("avail")
+    )  # fmt: skip
+    v, s = D.lay(p, df)
+    a = D.age(s)
+    deep = _FC8_DEEP.get(q, 0)
+    if deep:
+        e, _ = D.lay(p, df.with_columns(pl.col("end").cast(pl.Int32).cast(pl.Float64).alias("x")))
+        today = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+        room = _FC8_CAP_DAYS - (deep * 91.31 + 20)
+        with np.errstate(invalid="ignore"):
+            v = np.where(today - e <= room, v, np.nan)
+    return v.astype(np.float32), a.astype(np.float32)
+
+
+def _fc8_laid(p, c: Ctx, line: str, q: str) -> tuple[np.ndarray, np.ndarray]:
+    """``_fc8_lay`` cached in the context (``r2fc8_v_<line>_<q>``, ``r2fc8_age_<line>_<q>``)."""
+    kv, ka = f"r2fc8_v_{line}_{q}", f"r2fc8_age_{line}_{q}"
+    if kv not in c.cached_keys() or ka not in c.cached_keys():
+        v, a = _fc8_lay(p, line, q)
+        c.get(kv, lambda: v)
+        c.get(ka, lambda: a)
+    return c.get(kv, lambda: None), c.get(ka, lambda: None)
+
+
+def _fc8_v(p, c: Ctx, line: str, q: str = "s8d") -> np.ndarray:
+    return _fc8_laid(p, c, line, q)[0]
+
+
+def _fc8_rank_mean(c: Ctx, xs: list[np.ndarray], min_n: int) -> np.ndarray:
+    """Mean of the centred cross-sectional ranks of ``xs`` where at least ``min_n`` exist."""
+    u = c.univ
+    tot = np.zeros(u.shape, dtype=np.float32)
+    cnt = np.zeros(u.shape, dtype=np.int16)
+    for x in xs:
+        r = ops.cs_rank(x, u)
+        ok = np.isfinite(r)
+        tot += np.where(ok, r, 0).astype(np.float32)
+        cnt += ok
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(cnt >= min_n, tot / cnt, np.nan).astype(np.float32)
+
+
+def _fc8(name: str, desc: str, **kw):
+    return alpha(f"r2_fc8_profit_trend{name}", FAMILY, "FC8", desc, horizon="3-12m", **kw)
+
+
+# --------------------------------------------------------------------------- FC8, first batch
+# planned before any result: the catalogue's variants (a-e), the slope without seasonal
+# intercepts (the paper's plain trend), the trend's t statistic (a reliable trend rather than a
+# big one), and the slope on the other lines.
+
+
+@_fc8("", "Slope of gross_profit_q / assets[1] over the last 8 quarters (all required) on a "
+      "time index with quarter-of-year intercepts; dated by the latest input, state (FC8 a)")  # fmt: skip
+def fc8_main(p, c):
+    return _fc8_v(p, c, "gp")
+
+
+@_fc8("__op", "The same slope on op_income_q / assets[1] (FC8 b; covers more firms)")
+def fc8_op(p, c):
+    return _fc8_v(p, c, "op")
+
+
+@_fc8("__cmb", "Gross-profit slope where it exists, else the operating-income slope, each "
+      "ranked (centred) within its own group (FC8 c)")  # fmt: skip
+def fc8_cmb(p, c):
+    def f():
+        u = c.univ
+        g, o = _fc8_v(p, c, "gp"), _fc8_v(p, c, "op")
+        rg = ops.cs_rank(g, u)
+        ro = ops.cs_rank(np.where(np.isfinite(g), np.nan, o), u)
+        return np.where(np.isfinite(rg), rg, ro).astype(np.float32)
+
+    return c.get("r2fc8_cmb", f)
+
+
+@_fc8("__q12", "Gross-profit slope over 12 quarters with quarter-of-year intercepts (FC8 d; "
+      "reads 13 quarters, blanked past the 4-year cap)")  # fmt: skip
+def fc8_q12(p, c):
+    return _fc8_v(p, c, "gp", "s12d")
+
+
+@_fc8("__twin", "Twin-momentum style (FC8 e): for NI / equity[1], NI / assets[1], CFO / "
+      "assets[1] and op income / assets[1], the mean of the last 2 quarters minus the mean of "
+      "the last 8; mean of the centred ranks (at least 2)")  # fmt: skip
+def fc8_twin(p, c):
+    def f():
+        xs = [_fc8_v(p, c, ln, "tw") for ln in ("roe", "ni", "cfo", "op")]
+        return _fc8_rank_mean(c, xs, 2)
+
+    return c.get("r2fc8_twin", f)
+
+
+@_fc8("__ols8", "Gross-profit / assets[1] slope over 8 quarters without quarter-of-year "
+      "intercepts (a plain time trend: weights the latest and oldest quarters most)")  # fmt: skip
+def fc8_ols8(p, c):
+    return _fc8_v(p, c, "gp", "s8")
+
+
+@_fc8("__t8", "t statistic of the main slope (8 quarters, quarter-of-year intercepts, 3 "
+      "degrees of freedom): a reliable trend rather than a large one")  # fmt: skip
+def fc8_t8(p, c):
+    return _fc8_v(p, c, "gp", "t8d")
+
+
+@_fc8("__t12", "t statistic of the 12-quarter seasonal slope of gross profit / assets[1] (7 "
+      "degrees of freedom)")  # fmt: skip
+def fc8_t12(p, c):
+    return _fc8_v(p, c, "gp", "t12d")
+
+
+@_fc8("__cfo", "The main slope on cfo_q / assets[1]")
+def fc8_cfo(p, c):
+    return _fc8_v(p, c, "cfo")
+
+
+@_fc8("__ni", "The main slope on net_income_q / assets[1] (ROA trend)")
+def fc8_ni(p, c):
+    return _fc8_v(p, c, "ni")
+
+
+@_fc8("__ctrl_gpa", "Control: the gross-profitability level, mean of the last 4 quarters' "
+      "gross_profit_q / assets[1] (same rows and dating as the main)")  # fmt: skip
+def fc8_ctrl_gpa(p, c):
+    return _fc8_v(p, c, "gp", "lvl")
+
+
+@_fc8("__ctrl_yoy", "Control: the latest year-on-year change of gross_profit_q / assets[1], "
+      "y - y[4] (same rows and dating as the main)")  # fmt: skip
+def fc8_ctrl_yoy(p, c):
+    return _fc8_v(p, c, "gp", "yoy")
+
+
+@_fc8("__xctrl", "The main slope minus its cross-sectional fit on the ranks of FC6's 12-quarter "
+      "EPS track record (state), ROA (net_income_ttm / assets) and the latest year-on-year "
+      "change (__ctrl_yoy): the trend beyond the steady-grower trait, the level and the news")  # fmt: skip
+def fc8_xctrl(p, c):
+    def f():
+        xs = [_fc6_laid(p, c, "e", "frac12")[0], _fc3_roa(c), _fc8_v(p, c, "gp", "yoy")]
+        return _fc3_xs(c, _fc8_v(p, c, "gp"), xs)
+
+    return c.get("r2fc8_xctrl", f)
+
+
+@_fc8("__xyoy", "The main slope minus its cross-sectional fit on the rank of the latest "
+      "year-on-year change: what the other three quarters' changes add")  # fmt: skip
+def fc8_xyoy(p, c):
+    return c.get("r2fc8_xyoy", lambda: _fc3_xs(c, _fc8_v(p, c, "gp"), [_fc8_v(p, c, "gp", "yoy")]))
+
+
+@_fc8("__vs", "The main slope sized by inverse volatility", scale="vol")
+def fc8_vs(p, c):
+    return _fc8_v(p, c, "gp")
+
+
+@_fc8("__small", "The main slope in the less liquid half (63-session dollar volume, previous "
+      "session) only; the catalogue predicts it is stronger there", gated=True)  # fmt: skip
+def fc8_small(p, c):
+    return ops.gate(_fc8_v(p, c, "gp"), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+# --------------------------------------------------------------------------- FC8, second batch
+# after the first: the catalogue's slope earns 0.53 (h60) but is 0.69-0.73 P&L-correlated with
+# the latest year-on-year change of the same ratio (0.59 alone), and beyond it the slope loses
+# (``__xyoy`` -0.58; beyond FC6's track record, ROA and the change ``__xctrl`` -0.53): the
+# seasonal slope is the mean of the four latest year-on-year changes, and given the latest one
+# the three older ones point the wrong way. The plain slope (no seasonal intercepts) earns more
+# (0.70). The gross-profitability level earns 0.76 and is only 0.1-0.2 correlated with the
+# slope. Next: the slope split into its latest and older changes, the acceleration, the part
+# of the plain slope that the seasonal one lacks, and the slope with the level.
+
+
+@_fc8("__old", "The mean of the three year-on-year changes of gross_profit_q / assets[1] before "
+      "the latest one (the trend without the latest change)")  # fmt: skip
+def fc8_old(p, c):
+    return _fc8_v(p, c, "gp", "old")
+
+
+@_fc8("__acc", "Acceleration of gross profitability: the latest year-on-year change of "
+      "gross_profit_q / assets[1] minus the mean of the three before it")  # fmt: skip
+def fc8_acc(p, c):
+    return _fc8_v(p, c, "gp", "acc")
+
+
+@_fc8("__seq", "The part of the plain 8-quarter slope (__ols8) that the seasonal slope lacks: "
+      "sum_j b_j (y[j] + y[j+4]) / 42, b = (1.5, 0.5, -0.5, -1.5) from the latest quarter "
+      "(recent quarters against earlier ones within the year, over two years)")  # fmt: skip
+def fc8_seq(p, c):
+    return _fc8_v(p, c, "gp", "seq")
+
+
+@_fc8("__lvl_tr", "Mean of the centred ranks of the gross-profitability level (__ctrl_gpa) and "
+      "the main slope: profitable and improving")  # fmt: skip
+def fc8_lvl_tr(p, c):
+    return c.get(
+        "r2fc8_lvl_tr",
+        lambda: _fc8_rank_mean(c, [_fc8_v(p, c, "gp", "lvl"), _fc8_v(p, c, "gp")], 2),
+    )
+
+
+@_fc8("__xlvl", "The main slope minus its cross-sectional fit on the rank of the "
+      "gross-profitability level: the trend beyond the level (the paper's claim)")  # fmt: skip
+def fc8_xlvl(p, c):
+    return c.get("r2fc8_xlvl", lambda: _fc3_xs(c, _fc8_v(p, c, "gp"), [_fc8_v(p, c, "gp", "lvl")]))
+
+
+@_fc8("__ols8_small", "The plain slope (__ols8) in the less liquid half (63-session dollar "
+      "volume, previous session) only", gated=True)  # fmt: skip
+def fc8_ols8_small(p, c):
+    return ops.gate(_fc8_v(p, c, "gp", "s8"), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+# --------------------------------------------------------------------------- FC8, third batch
+# after the second: the residual variants above regress the raw slope on ranks; the raw slope
+# is heavy-tailed, so for most names the residual is minus the fitted rank term and the books
+# mostly short the regressor (``__xyoy`` is -0.38 P&L-correlated with ``__ctrl_yoy``). Redone
+# below rank on rank. The older changes alone earn 0.48 and the acceleration 0.23. The
+# sequential part of the plain slope (``__seq``) earns 0.78 (h40) and the level with the
+# slope 0.91 (h60). Next: split ``__seq`` into last year's seasonal shape and the trend of the
+# year-on-year changes; the level with the plain slope.
+
+
+def _fc8_xs(c: Ctx, y: np.ndarray, xs: list[np.ndarray]) -> np.ndarray:
+    """``_fc3_xs`` on the centred rank of y (the raw slope is heavy-tailed)."""
+    return _fc3_xs(c, ops.cs_rank(y, c.univ), xs)
+
+
+@_fc8("__xctrl_r", "The rank of the main slope minus its cross-sectional fit on the ranks of "
+      "FC6's 12-quarter EPS track record (state), ROA (net_income_ttm / assets) and the latest "
+      "year-on-year change (__ctrl_yoy)")  # fmt: skip
+def fc8_xctrl_r(p, c):
+    def f():
+        xs = [_fc6_laid(p, c, "e", "frac12")[0], _fc3_roa(c), _fc8_v(p, c, "gp", "yoy")]
+        return _fc8_xs(c, _fc8_v(p, c, "gp"), xs)
+
+    return c.get("r2fc8_xctrl_r", f)
+
+
+@_fc8("__xyoy_r", "The rank of the main slope minus its cross-sectional fit on the rank of the "
+      "latest year-on-year change")  # fmt: skip
+def fc8_xyoy_r(p, c):
+    return c.get(
+        "r2fc8_xyoy_r", lambda: _fc8_xs(c, _fc8_v(p, c, "gp"), [_fc8_v(p, c, "gp", "yoy")])
+    )
+
+
+@_fc8("__xlvl_r", "The rank of the main slope minus its cross-sectional fit on the rank of the "
+      "gross-profitability level")  # fmt: skip
+def fc8_xlvl_r(p, c):
+    return c.get(
+        "r2fc8_xlvl_r", lambda: _fc8_xs(c, _fc8_v(p, c, "gp"), [_fc8_v(p, c, "gp", "lvl")])
+    )
+
+
+@_fc8("__seas", "Last year's seasonal shape: sum_j b_j y[j+4] / 42, b = (1.5, 0.5, -0.5, -1.5) "
+      "(the seasons of the latest quarters strong, the next quarter's season weak, a year ago)")  # fmt: skip
+def fc8_seas(p, c):
+    return _fc8_v(p, c, "gp", "seas")
+
+
+@_fc8("__dtr", "Trend of the year-on-year changes: sum_j b_j (y[j] - y[j+4]) / 42 = (1.5 d0 + "
+      "0.5 d1 - 0.5 d2 - 1.5 d3) / 42 (recent changes against older ones)")  # fmt: skip
+def fc8_dtr(p, c):
+    return _fc8_v(p, c, "gp", "dtr")
+
+
+@_fc8("__lvl_ols", "Mean of the centred ranks of the gross-profitability level and the plain "
+      "8-quarter slope (__ols8)")  # fmt: skip
+def fc8_lvl_ols(p, c):
+    return c.get(
+        "r2fc8_lvl_ols",
+        lambda: _fc8_rank_mean(c, [_fc8_v(p, c, "gp", "lvl"), _fc8_v(p, c, "gp", "s8")], 2),
+    )
