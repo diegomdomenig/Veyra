@@ -3001,3 +3001,609 @@ def _ma26_w504_h2(p, c):
         "over the A-day and the session after it", horizon="2d")  # fmt: skip
 def _ma26_lvl_h2_ctrl(p, c):
     return _win26(p, c, _s26(p, c, form="lvl"), 2)
+
+
+# --------------------------------------------------------------------------- MA31
+#
+# MA31 ``homebuilt_surprise_index_cyclical``: without consensus forecasts, a surprise index can
+# still be built from first prints against real-time trends. Runs of surprises persist, and the
+# economy's momentum reaches cyclical firms' earnings over the next quarter, so stocks with a
+# cyclical exposure within their industry should drift with the index. Report:
+# docs/alpha_research/reports/macro_etf/MA31.md.
+#
+# Surprises (``_events31``; strict ALFRED vintages, never a revised value): for each series in
+# ``SER31`` and each observation period P whose first vintage is not a backfill, the event
+# session s is the ``known`` of P's first vintage. y(P) is read from the vintage valid at s
+# (the release's own vintage); the trend is the mean of y over the previous 3 periods (4 for
+# the weekly claims) as they stood in the vintage valid on the session before s. ``SURP =
+# sign * (y(P) - trend)``; y is the level (``lvl``: unemployment rate, claims, the two regional
+# surveys), the change (``chg``: payrolls, thousands) or the monthly percentage change (``pct``);
+# the ``lvl`` form of the index uses 100 * log level for the ``pct`` series. Backfilled values
+# (published with a series' first vintage) are history for later trends from that vintage's
+# ``known`` on, never events. GDPNow (``surveys.parquet``): the change of the nowcast for the
+# same target quarter, on its ``known`` session (the session after the forecast date), from
+# 2014-08 (public from 2014-07-31; earlier rows were produced later). Several events of one
+# series known on the same session: the latest period (GDPNow: the sum).
+#
+# Stored (``Ctx.get`` keys, seedable): ``r2ma31_surp_<form>`` (T, K31) raw surprise on the row of
+# its ``known`` session, NaN elsewhere; ``r2ma31_alt`` (T, 3) the latest first print known at the
+# row of CFNAIMA3, WEI and RECPROUSM156N; ``r2ma31_etf_x`` (T, 7) log returns of ``ETF31``.
+#
+# In the alpha: each surprise is divided by the standard deviation of the series' previous
+# surprises (the last ``SD31_N`` known within ``SD31_SPAN`` sessions, at least ``SD31_MIN``) and
+# clipped at +-3; ``S[s]`` = their sum on session s; ``ESI[t] = sum_{j < KER} S[t-j]
+# exp(-j/decay)`` with KER = min(5 decay, ``KER31_MAX``); ``zESI = zt(ESI; ZT31_W)`` clipped at
+# +-3. Score = ``Bw(CYC) * zESI[t]`` (rank): ``CYC = (XLI + XLY + XLB)/3 - (XLP + XLU + XLV)/3``
+# purged of SPY, the standard shrunk exposure of e (504 sessions, refit every 21; MA16's
+# ``_joint_fit``). Releases known by 15:30 of t enter row t (class [R]).
+#
+# Look-back (decision 12): the catalogue's zt over 1,260 sessions exceeds the cap. Chain of the
+# index: trend values read from the vintage of s - 1 (at most 4 periods back: at most 103
+# sessions in 2008-2021, PERMIT) + scale 360 + kernel 150 + zt window 360 = at most 973 sessions
+# (``__chg21``: + 21 = 994). Exposure:
+# 252 (residual fit) + 504 + 5 + 6 + 21 = 788. Own-response exposure (``__own``): release rows
+# in the 504 + 5 + 6 + 21 sessions before t, each read with its own 360 + 103 chain: about 999.
+
+SER31 = (
+    ("PAYEMS", "chg", 1.0, "lab"),
+    ("UNRATE", "lvl", -1.0, "lab"),
+    ("ICSA", "lvl", -1.0, "lab"),
+    ("RSAFS", "pct", 1.0, "dem"),
+    ("INDPRO", "pct", 1.0, "prod"),
+    ("NEWORDER", "pct", 1.0, "prod"),
+    ("HOUST", "pct", 1.0, "dem"),
+    ("PERMIT", "pct", 1.0, "dem"),
+    ("HSN1F", "pct", 1.0, "dem"),
+    ("GACDFSA066MSFRBPHI", "lvl", 1.0, "prod"),
+    ("GACDISA066MSFRBNY", "lvl", 1.0, "prod"),
+)
+GDPN31 = len(SER31)  # column of the GDPNow revisions
+K31 = len(SER31) + 1
+SURV31 = (9, 10)  # the two regional surveys
+ALT31 = ("CFNAIMA3", "WEI", "RECPROUSM156N")
+GDPN31_FROM = "2014-08-01"
+ALT31_HOLD = 63  # sessions a first print of an ``ALT31`` series is carried
+OBS31_FROM = "2005-01-01"  # observation periods read (the panel starts 2008)
+SD31_SPAN = 360
+SD31_N = 36
+SD31_MIN = 12
+ZT31_W = 360
+KER31_MAX = 150
+ETF31 = ("SPY", "XLI", "XLY", "XLB", "XLP", "XLU", "XLV")
+
+
+def _vint31(series: list[str], last, cut=None):
+    """Vintage rows of ``series`` known by ``last`` (and by ``cut``: the table as it stood at
+    that date, later replacements not yet known)."""
+    import polars as pl
+
+    from veyra import config
+
+    lim = last if cut is None else min(last, cut)
+    v = (
+        pl.scan_parquet(config.DATA_DIR / "clean" / "macro" / "vintages.parquet")
+        .filter(pl.col("series_id").is_in(series) & (pl.col("known") <= lim)
+                & (pl.col("date") >= pl.lit(OBS31_FROM).str.to_date()))
+        .select("series_id", "date", "value", "realtime_start", "known", "known_end", "backfill")
+        .collect()
+    )  # fmt: skip
+    return v.with_columns(
+        pl.when(pl.col("known_end") > lim).then(None).otherwise(pl.col("known_end"))
+        .alias("known_end")
+    ).sort("series_id", "date", "realtime_start")  # fmt: skip
+
+
+def _ser_events31(v, form: str, sign: float, weekly: bool) -> list[tuple]:
+    """(obs, known, surprise, oldest_known_read) per event of one series' vintage rows."""
+    obs = v["date"].to_numpy().astype("datetime64[D]")
+    val = v["value"].cast(float).fill_null(np.nan).to_numpy()
+    kn = v["known"].to_numpy().astype("datetime64[D]")
+    ke = v["known_end"].to_numpy().astype("datetime64[D]")
+    bf = v["backfill"].to_numpy()
+    ou = np.unique(obs)
+    oi = np.searchsorted(ou, obs)
+    open_end = np.isnat(ke)
+    first_kn = np.full(len(ou), np.datetime64("NaT"), dtype="datetime64[D]")
+    first_bf = np.zeros(len(ou), dtype=bool)
+    order = np.lexsort((kn, oi))  # by period, then known
+    seen = np.zeros(len(ou), dtype=bool)
+    for r in order:
+        if not seen[oi[r]]:
+            seen[oi[r]] = True
+            first_kn[oi[r]] = kn[r]
+            first_bf[oi[r]] = bf[r]
+    ntr = 4 if weekly else 3
+    nb = ntr + (1 if form in ("chg", "pct") else 0)
+    ev = {}
+    for j in np.flatnonzero(~first_bf & ~np.isnat(first_kn)):
+        s = first_kn[j]
+        if j < nb:
+            continue
+        ev[s] = j  # several periods first known on one session: the latest
+    out = []
+    for s, j in sorted(ev.items()):
+        ma = (kn <= s) & (open_end | (ke > s))
+        mb = (kn < s) & (open_end | (ke >= s))
+        va = np.full(len(ou), np.nan)
+        vb = np.full(len(ou), np.nan)
+        kb = np.full(len(ou), np.datetime64("NaT"), dtype="datetime64[D]")
+        va[oi[ma]] = val[ma]
+        vb[oi[mb]] = val[mb]
+        kb[oi[mb]] = kn[mb]
+        if form == "lvl":
+            y = va[j]
+            tr = vb[j - ntr : j]
+        elif form == "chg":
+            y = va[j] - va[j - 1]
+            tr = np.diff(vb[j - nb : j])
+        elif form == "pct":
+            y = 100 * (va[j] / va[j - 1] - 1)
+            tr = 100 * (vb[j - nb + 1 : j] / vb[j - nb : j - 1] - 1)
+        elif form == "log":
+            y = 100 * np.log(va[j])
+            tr = 100 * np.log(vb[j - ntr : j])
+        else:
+            raise KeyError(form)
+        if not (np.isfinite(y) and np.isfinite(tr).all()):
+            continue
+        out.append((ou[j], s, sign * (y - tr.mean()), kb[j - nb : j].min()))
+    return out
+
+
+def _events31(last, form: str = "cat", cut=None):
+    """Events of every column of ``SER31`` plus GDPNow: polars frame (col, obs, known,
+    surp, oldest). ``form`` ``cat``: the catalogue's transforms; ``lvl``: 100 x log level
+    against its 3-period trend for the ``pct`` series. ``cut``: build on the data known by
+    that date only (truncation check)."""
+    import polars as pl
+
+    from veyra import config
+
+    names = [s for s, *_ in SER31]
+    v = _vint31(names, last, cut)
+    rows = []
+    for k, (s, f, sign, _g) in enumerate(SER31):
+        ff = "log" if (form == "lvl" and f == "pct") else f
+        for o, kn, x, old in _ser_events31(v.filter(pl.col("series_id") == s), ff, sign,
+                                           s == "ICSA"):  # fmt: skip
+            rows.append((k, o, kn, float(x), old))
+    lim = last if cut is None else min(last, cut)
+    g = (
+        pl.scan_parquet(config.DATA_DIR / "clean" / "macro" / "surveys.parquet")
+        .filter((pl.col("source") == "GDPNow") & (pl.col("series") == "GDP Nowcast")
+                & (pl.col("known") >= pl.lit(GDPN31_FROM).str.to_date())
+                & (pl.col("known") <= lim))
+        .select("period", "value", "released", "known")
+        .collect()
+        .sort("period", "released")
+        .with_columns(pl.col("value").diff().over("period").alias("rev"))
+        .filter(pl.col("rev").is_not_null())
+        .group_by("known")
+        .agg(pl.col("rev").sum(), pl.col("period").max(), pl.col("released").min())
+        .sort("known")
+    )  # fmt: skip
+    for o, kn, x, rel in zip(g["period"].to_list(), g["known"].to_list(), g["rev"].to_list(),
+                             g["released"].to_list(), strict=True):  # fmt: skip
+        rows.append((GDPN31, np.datetime64(o, "D"), np.datetime64(kn, "D"), float(x),
+                     np.datetime64(rel, "D")))  # fmt: skip
+    return pl.DataFrame(
+        {
+            "col": [r[0] for r in rows],
+            "obs": np.array([r[1] for r in rows], dtype="datetime64[D]"),
+            "known": np.array([r[2] for r in rows], dtype="datetime64[D]"),
+            "surp": [r[3] for r in rows],
+            "oldest": np.array([r[4] for r in rows], dtype="datetime64[D]"),
+        }
+    ).sort("col", "known")
+
+
+def _surp31_load(p, form: str = "cat", cut=None) -> np.ndarray:
+    """(T, K31) raw surprise on the row of its ``known`` session (first session on or after
+    it), NaN on rows without one."""
+    dates = p.dates.astype("datetime64[D]")
+    ev = _events31(dates[-1].item(), form, cut)
+    out = np.full((p.T, K31), np.nan)
+    r = np.searchsorted(dates, ev["known"].to_numpy().astype("datetime64[D]"))
+    col, x = ev["col"].to_numpy(), ev["surp"].to_numpy()
+    for rr, k, v in zip(r, col, x, strict=True):
+        if rr < p.T:
+            out[rr, k] = v if np.isnan(out[rr, k]) else out[rr, k] + v
+    return out
+
+
+def _alt31_load(p, cut=None) -> np.ndarray:
+    """(T, 3) the latest first print (strict: periods whose first vintage is not a backfill)
+    of each ``ALT31`` series known at the row, carried at most ``ALT31_HOLD`` rows; NaN
+    before the first."""
+    import polars as pl
+
+    dates = p.dates.astype("datetime64[D]")
+    v = _vint31(list(ALT31), dates[-1].item(), cut)
+    first = v.group_by("series_id", "date", maintain_order=True).first().filter(~pl.col("backfill"))
+    out = np.full((p.T, len(ALT31)), np.nan)
+    for j, s in enumerate(ALT31):
+        f = first.filter(pl.col("series_id") == s).sort("known", "date")
+        r = np.searchsorted(dates, f["known"].to_numpy().astype("datetime64[D]"))
+        o = f["date"].to_numpy().astype("datetime64[D]")
+        val = f["value"].to_numpy()
+        best = np.datetime64("1900-01-01")
+        col = np.full(p.T, np.nan)
+        for rr, oo, vv in zip(r, o, val, strict=True):
+            if rr < p.T and oo >= best:  # a later period, or the same period's same-day row
+                best = oo
+                col[rr] = vv
+        out[:, j] = ops.ffill(col[:, None], ALT31_HOLD)[:, 0]
+    return out
+
+
+def _etf31_load(p) -> np.ndarray:
+    """(T, len(ETF31)) full-day log total returns of the ETFs (by security_id)."""
+    from veyra.research import snapshot
+
+    ids = snapshot.etf_ids(ETF31)
+    missing = [k for k in ETF31 if k not in ids]
+    if missing:
+        raise KeyError(f"ETFs without a security_id: {missing}")
+    ser = snapshot.etf_series(p, {k: ids[k] for k in ETF31})
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.column_stack([np.log1p(ser[k]["ret"]) for k in ETF31])
+
+
+def surp31(p, c: Ctx, form: str = "cat") -> np.ndarray:
+    return c.get(f"r2ma31_surp_{form}", lambda: _surp31_load(p, form))
+
+
+def alt31(p, c: Ctx) -> np.ndarray:
+    return c.get("r2ma31_alt", lambda: _alt31_load(p))
+
+
+def cyc31(p, c: Ctx) -> np.ndarray:
+    """(T,) CYC = cyclical minus defensive sector SPDRs, purged of SPY (full-day: use through
+    t - 1)."""
+
+    def f():
+        x = c.get("r2ma31_etf_x", lambda: _etf31_load(p))
+        j = {k: i for i, k in enumerate(ETF31)}
+        cyc = (x[:, j["XLI"]] + x[:, j["XLY"]] + x[:, j["XLB"]]) / 3
+        dfn = (x[:, j["XLP"]] + x[:, j["XLU"]] + x[:, j["XLV"]]) / 3
+        return _purge(np.asarray(cyc - dfn, np.float64), [np.asarray(x[:, j["SPY"]], np.float64)])
+
+    return c.get("r2ma31_cyc", f)
+
+
+def expo31(p, c: Ctx, demean: bool = True) -> np.ndarray:
+    """(T, N) the standard shrunk exposure of e to CYC: ``Bw`` (minus the SIC2 median) or
+    ``B``."""
+    d = c.get("r2ma31_expo_cyc", lambda: _joint_fit(c, _e(p, c), cyc31(p, c)[:, None],
+                                                    ridge=0.0))  # fmt: skip
+    idx = np.arange(p.T) // EXPO_REFIT
+    B = d["B"][idx, :, 0]
+    return B - d["med"][idx, :, 0] if demean else B
+
+
+def std31(raw: np.ndarray) -> np.ndarray:
+    """(T, K) each surprise over the standard deviation of the same column's previous
+    surprises (the last ``SD31_N`` on rows t - SD31_SPAN .. t - 1, at least ``SD31_MIN``),
+    clipped at +-3; NaN where none."""
+    out = np.full(raw.shape, np.nan)
+    for k in range(raw.shape[1]):
+        rows = np.flatnonzero(np.isfinite(raw[:, k]))
+        v = raw[rows, k]
+        for j, t in enumerate(rows):
+            lo = max(0, j - SD31_N)
+            past = v[lo:j][rows[lo:j] >= t - SD31_SPAN]
+            if len(past) < SD31_MIN:
+                continue
+            sd = past.std(ddof=1)
+            if sd > 0:
+                out[t, k] = np.clip(v[j] / sd, -3, 3)
+    return out
+
+
+def _wts31(z: np.ndarray, cols: tuple[int, ...] | None, eq: bool) -> np.ndarray:
+    """(T, K) column weights: 1 on ``cols`` (default all), 0 elsewhere; ``eq``: divided by the
+    column's releases per 21 sessions over the last 63 (at least 1), so each series counts
+    about once a month."""
+    K = z.shape[1]
+    w = np.zeros((z.shape[0], K))
+    w[:, list(range(K)) if cols is None else list(cols)] = 1.0
+    if eq:
+        n = ops.ts_sum(np.isfinite(z).astype(np.float64), 63, 1)
+        w = w / np.maximum(n / 3.0, 1.0)
+    return w
+
+
+def esi31(p, c: Ctx, decay: int = 30, cols: tuple[int, ...] | None = None, form: str = "cat",
+          eq: bool = False) -> np.ndarray:  # fmt: skip
+    """(T,) ESI: the decayed sum of the standardised surprises known by row t (inclusive),
+    kernel truncated at min(5 decay, ``KER31_MAX``) rows; NaN until the first full kernel
+    after the first standardised surprise."""
+    z = std31(surp31(p, c, form))
+    S = np.nansum(np.where(np.isfinite(z), z, 0.0) * _wts31(z, cols, eq), axis=1)
+    ker = min(5 * decay, KER31_MAX)
+    w = np.exp(-np.arange(ker) / decay)
+    out = np.convolve(S, w)[: len(S)]
+    have = np.flatnonzero(np.isfinite(z).any(axis=1))
+    first = have[0] + ker if len(have) else len(S)
+    out[:first] = np.nan
+    return out
+
+
+def zt31(x: np.ndarray, w: int = ZT31_W, demean: bool = True) -> np.ndarray:
+    """(T,) time-series z-score of x against its last ``w`` rows (inclusive; all valid),
+    clipped at +-3. ``demean`` False: x over the window's root mean square."""
+    xx = np.asarray(x, np.float64)[:, None]
+    if demean:
+        m = ops.ts_mean(xx, w, w)[:, 0]
+        sd = ops.ts_std(xx, w, w)[:, 0]
+    else:
+        m = 0.0
+        sd = np.sqrt(ops.ts_mean(xx * xx, w, w)[:, 0])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        z = np.where(sd > 0, (x - m) / sd, np.nan)
+    return np.clip(z, -3, 3)
+
+
+def zesi31(p, c: Ctx, chg: int = 0, demean: bool = True, **kw) -> np.ndarray:
+    """(T,) zt(ESI) (``chg`` > 0: of ESI[t] - ESI[t - chg])."""
+    e = esi31(p, c, **kw)
+    if chg:
+        e = e - ops.delay(e[:, None], chg)[:, 0]
+    return zt31(e, demean=demean)
+
+
+def _sc31(p, c: Ctx, z: np.ndarray, B: np.ndarray | None = None) -> np.ndarray:
+    """(T, N) exposure x the row's index value (NaN on rows without one)."""
+    B = expo31(p, c) if B is None else B
+    return B * np.asarray(z, np.float32)[:, None]
+
+
+_MA31 = "r2_ma31_homebuilt_surprise_index_cyclical"
+_MA31_D = (
+    "Home-built surprise index x cyclical exposure: first prints of payrolls, unemployment, "
+    "claims, retail sales, industrial production, capital-goods orders, housing starts, permits, "
+    "new home sales, the Philadelphia and Empire surveys (strict ALFRED vintages) and GDPNow "
+    "revisions, each against its real-time trend, standardised, summed and decayed; the index's "
+    "time-series z-score times the stock's within-industry exposure to cyclical minus defensive "
+    "sectors"
+)
+
+
+def _reg31(suffix: str, desc: str, horizon: str = "1-3m", **kw):
+    name = _MA31 + (f"__{suffix}" if suffix else "")
+    return alpha(name, FAMILY, "MA31", f"{_MA31_D}: {desc}", horizon=horizon, **kw)
+
+
+@_reg31("", "decay 30 sessions, z-score over 360 sessions (the catalogue's main; its 1,260 "
+        "capped by the look-back rule)")  # fmt: skip
+def _ma31_main(p, c):
+    return _sc31(p, c, zesi31(p, c))
+
+
+@_reg31("d15", "decay 15 sessions")
+def _ma31_d15(p, c):
+    return _sc31(p, c, zesi31(p, c, decay=15))
+
+
+@_reg31("d60", "decay 60 sessions (kernel truncated at 150 sessions)")
+def _ma31_d60(p, c):
+    return _sc31(p, c, zesi31(p, c, decay=60))
+
+
+@_reg31("chg21", "the 21-session change of the index in place of its level")
+def _ma31_chg21(p, c):
+    return _sc31(p, c, zesi31(p, c, chg=21))
+
+
+@_reg31("nodm", "the index over its trailing root mean square, not demeaned (its own sign)")
+def _ma31_nodm(p, c):
+    return _sc31(p, c, zesi31(p, c, demean=False))
+
+
+@_reg31("cyc_ctrl", "control: the cyclical exposure alone, always long")
+def _ma31_cyc_ctrl(p, c):
+    return expo31(p, c)
+
+
+@_reg31("cycmom_ctrl", "control: the exposure signed by the purged CYC factor's return over "
+        "the 63 sessions through t-1 (factor momentum in place of the index)")  # fmt: skip
+def _ma31_cycmom_ctrl(p, c):
+    m = _past_sum(cyc31(p, c), 63)
+    return _sc31(p, c, np.sign(m))
+
+
+def _cols31(group: str) -> tuple[int, ...]:
+    return tuple(k for k, (_s, _f, _sg, g) in enumerate(SER31) if g == group)
+
+
+def own31(p, c: Ctx) -> np.ndarray:
+    """(T, N) ``Bw`` of the stock's own response to past surprises: per refit row t0 (every 21),
+    the OLS slope of the 5-session sum of e starting on a release session s (s .. s + 4) on
+    ``S[s]`` over the release sessions with s + 4 <= t0 - EXPO_GAP - 1 within the 504 sessions
+    before, shrunk to the SIC2 median by its standard error (x sqrt 5) and minus that median."""
+
+    def f():
+        z = std31(surp31(p, c))
+        S = np.nansum(np.where(np.isfinite(z), z, 0.0), axis=1)
+        rel = np.isfinite(z).any(axis=1)
+        e5 = ops.ts_sum(_e(p, c), SUM, SUM)
+        T, N = e5.shape
+        y = np.full((T, N), np.nan, dtype=np.float32)
+        y[: T - SUM + 1] = e5[SUM - 1 :]  # y[s] = e[s] + ... + e[s + 4]
+        Bw = np.full((T, N), np.nan, dtype=np.float32)
+        sic, univ = c.sic, c.univ
+        for t0 in range(0, T, EXPO_REFIT):
+            hi = t0 - EXPO_GAP
+            lo = hi - EXPO_WIN
+            if lo < 0:
+                continue
+            rows = np.flatnonzero(rel[lo : hi - SUM + 1]) + lo
+            if len(rows) < 30:
+                continue
+            yy = np.asarray(y[rows], dtype=np.float64)
+            xx = S[rows]
+            ok = np.isfinite(yy)
+            n = ok.sum(axis=0).astype(np.float64)
+            xv = np.where(ok, xx[:, None], 0.0)
+            yv = np.where(ok, yy, 0.0)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                sx, sy = xv.sum(0), yv.sum(0)
+                sxx = (xv * xv).sum(0) - sx * sx / n
+                sxy = (xv * yv).sum(0) - sx * sy / n
+                syy = (yv * yv).sum(0) - sy * sy / n
+                b = sxy / sxx
+                s2 = (syy - b * sxy) / (n - 2)
+                se = np.sqrt(np.maximum(s2, 0) / sxx) * np.sqrt(SUM)
+            good = (n >= 0.6 * len(rows)) & np.isfinite(b) & np.isfinite(se) & (se > 0)
+            m = good & univ[t0]
+            if m.sum() < 30:
+                continue
+            g = sic[t0].astype(np.int64)
+            mind = np.full(N, float(np.median(b[m])))
+            for s in np.unique(g[m]):
+                if s < 0:
+                    continue
+                gm = m & (g == s)
+                if gm.sum() >= 5:
+                    mind[g == s] = np.median(b[gm])
+            vb = float(np.var(b[m]))
+            tau2 = max(vb - float(np.mean(se[m] ** 2)), 0.1 * vb)
+            w = tau2 / (tau2 + se**2)
+            Bw[t0 : t0 + EXPO_REFIT] = np.where(good, w * b + (1 - w) * mind - mind, np.nan)
+        return Bw
+
+    return c.get("r2ma31_own", f)
+
+
+@_reg31("lab", "labour releases only (payrolls, unemployment rate, claims)")
+def _ma31_lab(p, c):
+    return _sc31(p, c, zesi31(p, c, cols=_cols31("lab")))
+
+
+@_reg31("prod", "production releases only (industrial production, capital-goods orders, the "
+        "Philadelphia and Empire surveys)")  # fmt: skip
+def _ma31_prod(p, c):
+    return _sc31(p, c, zesi31(p, c, cols=_cols31("prod")))
+
+
+@_reg31("dem", "demand releases only (retail sales, housing starts, permits, new home sales)")
+def _ma31_dem(p, c):
+    return _sc31(p, c, zesi31(p, c, cols=_cols31("dem")))
+
+
+@_reg31("nosurv", "without the two regional surveys (strict vintages only from 2014-15)")
+def _ma31_nosurv(p, c):
+    return _sc31(p, c, zesi31(p, c, cols=tuple(k for k in range(K31) if k not in SURV31)))
+
+
+@_reg31("nogdpn", "without the GDPNow revisions (the same releases over the whole window)")
+def _ma31_nogdpn(p, c):
+    return _sc31(p, c, zesi31(p, c, cols=tuple(k for k in range(K31) if k != GDPN31)))
+
+
+@_reg31("gdpn", "GDPNow revisions only (from 2014-08)")
+def _ma31_gdpn(p, c):
+    return _sc31(p, c, zesi31(p, c, cols=(GDPN31,)))
+
+
+@_reg31("lvl", "activity series as 100 x log level against the mean of the previous three "
+        "(in place of the monthly change against the previous three changes)")  # fmt: skip
+def _ma31_lvl(p, c):
+    return _sc31(p, c, zesi31(p, c, form="lvl"))
+
+
+@_reg31("eq", "each series weighted to count about once a month (claims and GDPNow down)")
+def _ma31_eq(p, c):
+    return _sc31(p, c, zesi31(p, c, eq=True))
+
+
+@_reg31("own", "exposure from the stock's own response to past surprises (slope of the "
+        "5-session residual return from the release day on the day's surprise sum)")  # fmt: skip
+def _ma31_own(p, c):
+    return _sc31(p, c, zesi31(p, c), own31(p, c))
+
+
+@_reg31("cfnai", "the latest first print of CFNAIMA3 (z-scored over 360 sessions) in place "
+        "of the index")  # fmt: skip
+def _ma31_cfnai(p, c):
+    return _sc31(p, c, zt31(alt31(p, c)[:, 0]))
+
+
+@_reg31("wei", "the latest first print of the weekly economic index (from 2020-04; z-scored "
+        "over 120 sessions) in place of the index")  # fmt: skip
+def _ma31_wei(p, c):
+    return _sc31(p, c, zt31(alt31(p, c)[:, 1], w=120))
+
+
+@_reg31("recpro", "minus the latest first print of the smoothed recession probability "
+        "(z-scored over 360 sessions) in place of the index")  # fmt: skip
+def _ma31_recpro(p, c):
+    return _sc31(p, c, -zt31(alt31(p, c)[:, 2]))
+
+
+@_reg31("small", "the main in half S only (ranks 1,001-2,000 by liquidity)", gated=True)
+def _ma31_small(p, c):
+    return ops.gate(_sc31(p, c, zesi31(p, c)), _half_s(c) & c.univ)
+
+
+@_reg31("mkt", "the un-demeaned exposure, neutralised to the market (and styles) only, so "
+        "cyclical industries rotate with the index too", neutral="market+style")  # fmt: skip
+def _ma31_mkt(p, c):
+    return _sc31(p, c, zesi31(p, c), expo31(p, c, demean=False))
+
+
+@_reg31("strong", "only on sessions with |zESI| >= 1 (no position otherwise)", gated=True)
+def _ma31_strong(p, c):
+    z = zesi31(p, c)
+    return ops.gate(_sc31(p, c, z), (np.abs(z) >= 1)[:, None] & c.univ)
+
+
+# ---- MA31, second round (after the first three batches, diag1 and diag2): the book is sign(zESI)
+# times a fixed cross-section, so its P&L is close to sign(z) x the cyclical-exposure book's. That
+# book loses when z < 0 and is flat when z > 0; the change form has the opposite sign to the level;
+# the release groups disagree; the market-neutral form (industries rotate too) is the strongest.
+# Here: the plateau of ``__mkt`` and of ``__lab``, and the asymmetric reading (``__neg``, chosen
+# after the sign split: see the report).
+
+
+@_reg31("mkt_d15", "``__mkt`` with decay 15", neutral="market+style")
+def _ma31_mkt_d15(p, c):
+    return _sc31(p, c, zesi31(p, c, decay=15), expo31(p, c, demean=False))
+
+
+@_reg31("mkt_d60", "``__mkt`` with decay 60 (kernel truncated at 150)", neutral="market+style")
+def _ma31_mkt_d60(p, c):
+    return _sc31(p, c, zesi31(p, c, decay=60), expo31(p, c, demean=False))
+
+
+@_reg31("mkt_chg21", "``__mkt`` with the 21-session change of the index", neutral="market+style")
+def _ma31_mkt_chg21(p, c):
+    return _sc31(p, c, zesi31(p, c, chg=21), expo31(p, c, demean=False))
+
+
+@_reg31("mkt_lab", "``__mkt`` with the labour-only index", neutral="market+style")
+def _ma31_mkt_lab(p, c):
+    return _sc31(p, c, zesi31(p, c, cols=_cols31("lab")), expo31(p, c, demean=False))
+
+
+@_reg31("lab_d15", "labour-only index, decay 15")
+def _ma31_lab_d15(p, c):
+    return _sc31(p, c, zesi31(p, c, decay=15, cols=_cols31("lab")))
+
+
+@_reg31("lab_d60", "labour-only index, decay 60 (kernel truncated at 150)")
+def _ma31_lab_d60(p, c):
+    return _sc31(p, c, zesi31(p, c, decay=60, cols=_cols31("lab")))
+
+
+@_reg31("neg", "only on sessions with zESI < 0 (short the cyclical exposure after weak data; no "
+        "position otherwise)", gated=True)  # fmt: skip
+def _ma31_neg(p, c):
+    z = zesi31(p, c)
+    return ops.gate(_sc31(p, c, z), (z < 0)[:, None] & c.univ)
+
+
+@_reg31("mkt_cyc_ctrl", "control: the un-demeaned cyclical exposure alone, always long, market "
+        "(and style) neutral", neutral="market+style")  # fmt: skip
+def _ma31_mkt_cyc_ctrl(p, c):
+    return expo31(p, c, demean=False)
