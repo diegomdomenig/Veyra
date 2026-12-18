@@ -2880,3 +2880,452 @@ for _suf, _kw, _tr, _desc in _OW67_VARIANTS_R5:
     alpha(_N67 + _suf, FAMILY, "OW67", _D67 + _desc, horizon="days", transform=_tr)(
         _ow67(_ow67_key(_kw), **_kw)
     )
+
+
+# =========================================================================================
+# OW73 · activist_track_record
+# =========================================================================================
+# Activists differ in clout. A track record computed from each filer's own past campaigns is
+# point in time where fame is not (catalogue E, S9). Report:
+# docs/alpha_research/reports/institutional_holdings/OW73.md.
+#
+# Events: OW67's first 13Ds (``_ow67_table(_OW67_WIN_LONG)``: non-index holder, pct >= 5, no
+# pure deal 13D), 15:30 clock (row K = ``known``). The filer is the EDGAR filer CIK of the
+# filing (``filer_cik``; every row has exactly one filer CIK, joint filers file under the one
+# CIK that submits; co-reporting persons are not matched).
+#
+# Campaigns (the record's inputs): every original Schedule 13D (not an amendment) by the filer
+# with pct >= 5 and not a pure deal 13D, on a panel security, at most one per (filer, subject
+# company) in a record window (the earliest). C = AR(k, k + 126), the S6 sector-relative return
+# (``_ow1_sector_rel``) summed over the campaign's known row and the next 126 rows; the clout
+# variant uses ar[k] + ar[k + 1]. A campaign enters the record of an event at K only once its
+# return is complete by the close of K - 1: k + 126 <= K - 1.
+#
+# Record: TR = sum C / (n + 3) over the filer's campaigns known in rows [K - rec, K - 127],
+# n >= nmin (default 2). tr = mid-rank percentile of TR among all filers with n >= nmin in the
+# same window at K (records that exist at K only). Value v (tr - 0.5) 2, fixed at entry, then
+# DECAY (or HOLD) over H rows from K.
+#
+# Look-back (decision 12): a score at t reads an event at most H - 1 + skip <= 125 rows back;
+# the event's value reads campaigns from K - rec, rec = 882 by default, so at most 1,007 rows;
+# the event's own first-filing and NSUBJ windows are 1,230 calendar days (at most 879 rows,
+# plus 125: 1,004). Decision 12 has no exception for records, so the catalogue's "from 2004"
+# runs as this trailing 3.5-year window. Filings known after ``LAST_KNOWN`` are never read.
+# No position = NaN (``_ow67_hold``).
+
+_OW73_REC = 882  # rows: campaigns known in [K - 882, K - 127] (with H <= 126: <= 1,007 back)
+_OW73_LAG = 127  # rows: C = AR(k, k + 126) is complete by the close of K - 1
+_OW73_MEMO: dict[tuple, object] = {}
+
+
+def _ow73_ar(p, c: Ctx) -> np.ndarray:
+    """S6 ``ar`` (float32 cache)."""
+    return c.get("r2ow73_ar", lambda: _ow1_sector_rel(p, c))
+
+
+def _ow73_camps(p, c: Ctx) -> dict[str, np.ndarray]:
+    """Campaigns on panel ``p`` sorted by row: ``filer`` (filer CIK string), ``subj`` (subject
+    CIK, else the security id), ``k`` (row of ``known``), ``c126`` = AR(k, k + 126) (NaN if the
+    window runs past the panel or holds no return), ``c2`` = ar[k] + ar[k + 1] (clout), ``d126``
+    = AR(k + 1, k + 126) (the drift after the filing day). One row per (filer, accession), the
+    first panel security of the filing."""
+    key = ("camps", LAST_KNOWN)
+    hit = _OW73_MEMO.get(key)
+    if hit is not None and hit[0] is p:
+        return hit[1]
+    cols = [
+        "security_id", "accn", "schedule", "amendment", "known", "subject_cik", "filer_cik",
+        "percent", "percent_last", "below5", "flag_deal", *_OW67_ACTFLAGS,
+    ]  # fmt: skip
+    s = pl.read_parquet(_OW67_STAKES, columns=cols).filter(
+        pl.col("known").is_not_null(), pl.col("known") <= LAST_KNOWN,
+        pl.col("filer_cik").is_not_null(), pl.col("security_id").is_not_null(),
+        pl.col("schedule") == "13D", ~pl.col("amendment").fill_null(False),
+    )  # fmt: skip
+    pct = (
+        pl.when(pl.col("below5").fill_null(False))
+        .then(0.0)
+        .otherwise(pl.coalesce("percent", "percent_last"))
+    )
+    act = pl.any_horizontal([pl.col(f).fill_null(False) for f in _OW67_ACTFLAGS])
+    s = s.filter((pct >= 5) & ~(pl.col("flag_deal").fill_null(False) & ~act))
+    pos = {x: i for i, x in enumerate(p.ids)}
+    s = s.with_columns(
+        pl.col("security_id").replace_strict(pos, default=-1, return_dtype=pl.Int64).alias("col")
+    ).filter(pl.col("col") >= 0)
+    s = s.sort("known", "accn", "security_id").unique(["filer_cik", "accn"], keep="first")
+    s = s.sort("known", "accn", "security_id")
+    dates = p.dates.astype("datetime64[D]")
+    k = np.searchsorted(dates, s["known"].to_numpy().astype("datetime64[D]"), "left")
+    col = s["col"].to_numpy()
+    T = len(dates)
+    keep = k < T
+    k, col = k[keep], col[keep]
+    filer = s["filer_cik"].to_numpy()[keep]
+    subj = s.select(pl.coalesce("subject_cik", "security_id")).to_series().to_numpy()[keep]
+    ar = _ow73_ar(p, c)
+    c126 = np.full(len(k), np.nan)
+    c2 = np.full(len(k), np.nan)
+    d126 = np.full(len(k), np.nan)
+    for i in range(len(k)):
+        x = ar[k[i] : k[i] + 127, col[i]].astype(np.float64)
+        if len(x) == 127 and np.isfinite(x).any():
+            c126[i] = np.nansum(x)
+        if len(x) == 127 and np.isfinite(x[1:]).any():
+            d126[i] = np.nansum(x[1:])
+        if len(x) >= 2 and np.isfinite(x[:2]).any():
+            c2[i] = np.nansum(x[:2])
+    out = {"filer": filer, "subj": subj, "k": k, "c126": c126, "c2": c2, "d126": d126}
+    _OW73_MEMO[key] = (p, out)
+    return out
+
+
+def _ow73_events(p, c: Ctx) -> dict[str, np.ndarray]:
+    """OW67 events with the long first-filing window (``_ow67_events``) plus ``filer``."""
+    key = ("ev", LAST_KNOWN)
+    hit = _OW73_MEMO.get(key)
+    if hit is not None and hit[0] is p:
+        return hit[1]
+    win = _OW67_WIN_LONG
+    e = dict(_ow67_events(p, c, win))
+    t = _ow67_table(win)
+    dates = p.dates.astype("datetime64[D]")
+    pos = {s: i for i, s in enumerate(p.ids)}
+    col = np.array([pos.get(x, -1) for x in t["security_id"].to_list()], dtype=np.int64)
+    k = np.searchsorted(dates, t["known"].to_numpy().astype("datetime64[D]"), "left")
+    ok = (col >= 0) & (k < len(dates)) & (k >= 11)
+    e["filer"] = t["filer_cik"].to_numpy()[ok]
+    assert len(e["filer"]) == len(e["k"]) and (k[ok] == e["k"]).all()
+    _OW73_MEMO[key] = (p, e)
+    return e
+
+
+def _ow73_inc_table(win: int) -> pl.DataFrame:
+    """OW70-style increases (filings known by ``LAST_KNOWN``): a Schedule 13D amendment by a
+    non-index holder (NSUBJ <= 50 in ``win`` days), not a pure deal 13D, whose pct is >= 5 and
+    at least 1 point above the same stake's previous filing (any schedule) known within ``win``
+    calendar days before: ``security_id``, ``known``, ``filer_cik``, ``dpct``."""
+    key = ("inc", win, LAST_KNOWN)
+    if key in _OW73_MEMO:
+        return _OW73_MEMO[key]
+    cols = [
+        "security_id", "schedule", "amendment", "accepted", "known", "subject_cik",
+        "filer_cik", "percent", "percent_last", "below5", "flag_deal", *_OW67_ACTFLAGS,
+    ]  # fmt: skip
+    s = pl.read_parquet(_OW67_STAKES, columns=cols).filter(
+        pl.col("known").is_not_null(), pl.col("known") <= LAST_KNOWN,
+        pl.col("filer_cik").is_not_null(),
+    )  # fmt: skip
+    s = s.sort("known", "accepted", nulls_last=True)
+    subj = s.select("filer_cik", "subject_cik", pl.col("known").alias("k2")).unique()
+    pct = (
+        pl.when(pl.col("below5").fill_null(False))
+        .then(0.0)
+        .otherwise(pl.coalesce("percent", "percent_last"))
+    )
+    act = pl.any_horizontal([pl.col(f).fill_null(False) for f in _OW67_ACTFLAGS])
+    m = s.filter(pl.col("security_id").is_not_null()).with_columns(
+        pct.alias("pct"), act.alias("act")
+    )
+    m = m.with_columns(
+        pl.col("known").shift(1).over("filer_cik", "security_id").alias("prev_known"),
+        pl.col("pct").shift(1).over("filer_cik", "security_id").alias("prev_pct"),
+    )
+    d = m.filter(
+        (pl.col("schedule") == "13D") & pl.col("amendment").fill_null(False)
+        & pl.col("prev_known").is_not_null()
+        & ((pl.col("known") - pl.col("prev_known")).dt.total_days() <= win)
+        & (pl.col("pct") >= 5) & ((pl.col("pct") - pl.col("prev_pct")) >= 1)
+        & ~(pl.col("flag_deal").fill_null(False) & ~pl.col("act"))
+    )  # fmt: skip
+    ev = d.select("filer_cik", "known").unique()
+    ns = (
+        ev.join(subj, on="filer_cik")
+        .filter(
+            (pl.col("k2") <= pl.col("known"))
+            & ((pl.col("known") - pl.col("k2")).dt.total_days() <= win)
+        )
+        .group_by("filer_cik", "known")
+        .agg(pl.col("subject_cik").n_unique().alias("nsubj"))
+    )
+    d = d.join(ns, on=["filer_cik", "known"], how="left").filter(
+        pl.col("nsubj").fill_null(0) <= _OW67_NSUBJ_MAX
+    )
+    out = d.select(
+        "security_id", "known", "filer_cik", (pl.col("pct") - pl.col("prev_pct")).alias("dpct")
+    ).sort("known", "security_id", "filer_cik")
+    _OW73_MEMO[key] = out
+    return out
+
+
+def _ow73_src(p, c: Ctx, src: str) -> dict[str, np.ndarray]:
+    """Events of source ``src``: "first" (``_ow73_events``), "inc" (``_ow73_inc_table`` on the
+    panel, v = 1, ``small`` from the 63-session dollar-volume rank at K-1) or "both"."""
+    if src == "first":
+        return _ow73_events(p, c)
+    key = ("src", src, LAST_KNOWN)
+    hit = _OW73_MEMO.get(key)
+    if hit is not None and hit[0] is p:
+        return hit[1]
+    t = _ow73_inc_table(_OW67_WIN_LONG)
+    dates = p.dates.astype("datetime64[D]")
+    pos = {s: i for i, s in enumerate(p.ids)}
+    col = np.array([pos.get(x, -1) for x in t["security_id"].to_list()], dtype=np.int64)
+    k = np.searchsorted(dates, t["known"].to_numpy().astype("datetime64[D]"), "left")
+    ok = (col >= 0) & (k < len(dates)) & (k >= 11)
+    k, col = k[ok], col[ok]
+    lq = c.liq_rank(63)
+    inc = {
+        "k": k, "col": col, "filer": t["filer_cik"].to_numpy()[ok], "v": np.ones(len(k)),
+        "small": np.asarray(lq[k - 1, col] < 0), "first": np.zeros(len(k), dtype=bool),
+    }  # fmt: skip
+    if src == "inc":
+        out = inc
+    elif src == "both":
+        e = _ow73_events(p, c)
+        f = {"k": e["k"], "col": e["col"], "filer": e["filer"], "v": e["v"], "small": e["small"]}
+        f["first"] = np.ones(len(e["k"]), dtype=bool)
+        out = {a: np.concatenate([f[a], inc[a]]) for a in f}
+    else:
+        raise ValueError(src)
+    _OW73_MEMO[key] = (p, out)
+    return out
+
+
+def _ow73_records(p, c: Ctx, meas: str = "c126", nmin: int = 2, rec: int = _OW73_REC,
+                  src: str = "first"):  # fmt: skip
+    """Per event of ``src`` (``_ow73_src`` order): ``n`` (the filer's campaigns in rows
+    [K - rec, K - 127] with a value, one per subject company, the earliest), ``tr_raw`` (sum of
+    ``meas`` / (n + 3); NaN if n < nmin), ``tr`` (mid-rank percentile of tr_raw among the
+    filers with n >= nmin in the same window; NaN if n < nmin) and ``nref`` (that count)."""
+    key = ("rec", meas, nmin, rec, src, LAST_KNOWN)
+    hit = _OW73_MEMO.get(key)
+    if hit is not None and hit[0] is p:
+        return hit[1]
+    e = _ow73_src(p, c, src)
+    cm = _ow73_camps(p, c)
+    ck, cval = cm["k"], cm[meas]
+    fin = np.isfinite(cval)
+    ck, cval, cf, cs = ck[fin], cval[fin], cm["filer"][fin], cm["subj"][fin]
+    fcode = {f: i for i, f in enumerate(sorted(set(cf.tolist()) | set(e["filer"].tolist())))}
+    cfi = np.array([fcode[f] for f in cf], dtype=np.int64)
+    pair = np.unique(np.stack([cfi, np.unique(cs, return_inverse=True)[1]]), axis=1,
+                     return_inverse=True)[1].ravel()  # fmt: skip
+    m = len(e["k"])
+    n = np.zeros(m, dtype=np.int64)
+    tr_raw = np.full(m, np.nan)
+    tr = np.full(m, np.nan)
+    nref = np.zeros(m, dtype=np.int64)
+    for i in range(m):
+        K = int(e["k"][i])
+        a = np.searchsorted(ck, K - rec, "left")
+        b = np.searchsorted(ck, K - _OW73_LAG, "right")
+        if b <= a:
+            continue
+        _, first = np.unique(pair[a:b], return_index=True)  # earliest campaign per pair
+        sel = a + first
+        f, x = cfi[sel], cval[sel]
+        nf = np.bincount(f, minlength=len(fcode))
+        sf = np.bincount(f, weights=x, minlength=len(fcode))
+        ref = nf >= nmin
+        trs = sf[ref] / (nf[ref] + 3)
+        me = fcode[e["filer"][i]]
+        n[i] = nf[me]
+        nref[i] = ref.sum()
+        if nf[me] >= nmin:
+            v = sf[me] / (nf[me] + 3)
+            tr_raw[i] = v
+            tr[i] = ((trs < v).sum() + 0.5 * (trs == v).sum()) / len(trs)
+    out = {"n": n, "tr_raw": tr_raw, "tr": tr, "nref": nref}
+    _OW73_MEMO[key] = (p, out)
+    return out
+
+
+def _ow73_lay(p, c: Ctx, *, meas: str = "c126", nmin: int = 2, val: str = "tr", H: int = 126,
+              shape: str = "decay", sel: str = "all", skip: int = 0, rec: int = _OW73_REC,
+              src: str = "first") -> np.ndarray:  # fmt: skip
+    """(T, N) OW73 score. Events with a record (n >= nmin) and ``sel`` ("all"; "good" / "poor":
+    tr above / below 0.5; OW67's "small", "act", ... joined by "&"); value ``val``: "tr"
+    (v (tr - 0.5) 2), "sgn" (v sign(tr - 0.5)), "exp" (v: experience only), "ctrl" (v for
+    every OW67 event, no record needed). ``src``: "first" (OW67 first 13Ds), "inc" (OW70-style
+    increases), "both". Held (``shape`` "hold") or linearly decayed over rows
+    K + skip .. K + skip + H - 1; overlapping events summed; NaN on rows without a live event."""
+    if H + skip > 126 or rec + H - 1 + skip > 1008:
+        raise ValueError("look-back past 1,008 rows")
+    e = _ow73_src(p, c, src)
+    r = _ow73_records(p, c, meas, nmin, rec, src)
+    tr = r["tr"]
+    has = np.isfinite(tr)
+    m = np.ones(len(tr), dtype=bool) if val == "ctrl" else has.copy()
+    for s in sel.split("&"):
+        if s == "good":
+            m = m & (tr > 0.5)
+        elif s == "poor":
+            m = m & (tr < 0.5)
+        elif s == "small" and src != "first":
+            m = m & e["small"]
+        elif s != "all":
+            m = m & _ow67_mask(e, s)
+    if val == "tr":
+        x = e["v"] * (np.nan_to_num(tr, nan=0.5) - 0.5) * 2
+    elif val == "sgn":
+        x = e["v"] * np.sign(np.nan_to_num(tr, nan=0.5) - 0.5)
+    elif val in ("exp", "ctrl"):
+        x = e["v"]
+    else:
+        raise ValueError(val)
+    T, N = p.ret.shape
+    row = e["k"] + skip
+    m = m & (row < T)
+    E = np.zeros((T, N), dtype=np.float64)
+    cnt = np.zeros((T, N), dtype=np.float32)
+    np.add.at(E, (row[m], e["col"][m]), x[m])
+    np.add.at(cnt, (row[m], e["col"][m]), 1.0)
+    return _ow67_hold(c, E, cnt, H, shape)
+
+
+def _ow73(key: str, **kw):
+    def f(p, c):
+        return c.get(f"r2ow73_{key}", lambda: _ow73_lay(p, c, **kw))
+
+    return f
+
+
+_N73 = "r2_ow73_activist_track_record"
+_D73 = (
+    "OW67 first 13D (non-index holder, pct >= 5, no pure deal 13D) by a filer with a "
+    "point-in-time record: TR = sum AR(k, k + 126) / (n + 3) over its campaigns known 127-882 "
+    "sessions before, percentile tr among filers with a record; value v (tr - 0.5) 2"
+)
+
+_OW73_VARIANTS = [
+    # suffix, kwargs, transform, description; planned before any result
+    ("", {}, "rank", "; n >= 2, DECAY 126 (catalogue main, a)"),
+    ("__h63", {"H": 63}, "rank", "; DECAY 63 (d)"),
+    ("__hold63", {"H": 63, "shape": "hold"}, "rank", "; HOLD 63 (d)"),
+    ("__hold126", {"shape": "hold"}, "rank", "; HOLD 126 (d)"),
+    ("__exp2", {"val": "exp"}, "rank", "; experience only: v for any filer with n >= 2"),
+    ("__exp5", {"val": "exp", "nmin": 5}, "rank", "; experience only: v if n >= 5 (b)"),
+    ("__clout", {"meas": "c2"}, "rank", "; clout: record of ar[k] + ar[k + 1] (c)"),
+    ("__clout_h5", {"meas": "c2", "H": 5, "shape": "hold"}, "rank", "; clout, HOLD 5 (c)"),
+    ("__good", {"sel": "good"}, "rank", "; good records only (tr > 0.5): the long side"),
+    ("__poor", {"sel": "poor"}, "rank", "; poor records only (tr < 0.5): the short side"),
+    ("__sgn", {"val": "sgn"}, "rank", "; value v sign(tr - 0.5)"),
+    ("__n1", {"nmin": 1}, "rank", "; n >= 1 (shrunk by n + 3; more events)"),
+    ("__evt_ctrl", {"val": "ctrl"}, "rank", "; control: every OW67 event, v, DECAY 126"),
+]
+for _suf, _kw, _tr, _desc in _OW73_VARIANTS:
+    alpha(_N73 + _suf, FAMILY, "OW73", _D73 + _desc, horizon="months", transform=_tr)(
+        _ow73(_ow67_key(_kw), **_kw)
+    )
+
+
+_OW73_VARIANTS_R2 = [
+    # after the ex event study (814 OW67 events; 216 with a filer record, n >= 2): the record
+    # does not rank the next 126 sessions (Spearman about 0), experienced filers show a small
+    # early drift (K+6 .. K+21 +0.8%, t 1.6). Record on the drift only, more events from
+    # increases, experience with a short hold, and the catalogue's less liquid half.
+    ("__drift", {"meas": "d126"}, "rank", "; record of the drift AR(k + 1, k + 126) only"),
+    ("__inc", {"src": "inc"}, "rank", "; OW70-style 13D/A increases (+1 pct point) only"),
+    ("__both", {"src": "both"}, "rank", "; first 13Ds and OW70-style increases"),
+    ("__exp2_hold21", {"val": "exp", "H": 21, "shape": "hold"}, "rank", "; n >= 2, v, HOLD 21"),
+    ("__exp2_small", {"val": "exp", "sel": "small"}, "rank", "; n >= 2, v, less liquid half"),
+    ("__small", {"sel": "small"}, "rank", "; less liquid half at K-1"),
+    ("__exp1", {"val": "exp", "nmin": 1}, "rank", "; experience only: v if n >= 1"),
+]
+for _suf, _kw, _tr, _desc in _OW73_VARIANTS_R2:
+    alpha(_N73 + _suf, FAMILY, "OW73", _D73 + _desc, horizon="months", transform=_tr)(
+        _ow73(_ow67_key(_kw), **_kw)
+    )
+
+
+_OW73_VARIANTS_R3 = [
+    # after batches 1-2: on all events the record and experience lose over 126 sessions, but
+    # experience with HOLD 21 (__exp2_hold21 0.36 at h0) and the record in the less liquid half
+    # (__small 0.36; experience alone there 0.02) are positive. Plateaus over the hold, the
+    # record at the short hold, and each side of the record in the less liquid half.
+    ("__exp2_hold10", {"val": "exp", "H": 10, "shape": "hold"}, "rank", "; n >= 2, v, HOLD 10"),
+    ("__exp2_hold42", {"val": "exp", "H": 42, "shape": "hold"}, "rank", "; n >= 2, v, HOLD 42"),
+    ("__exp2_hold63", {"val": "exp", "H": 63, "shape": "hold"}, "rank", "; n >= 2, v, HOLD 63"),
+    (
+        "__exp5_hold21",
+        {"val": "exp", "nmin": 5, "H": 21, "shape": "hold"},
+        "rank",
+        "; n >= 5, v, HOLD 21",
+    ),
+    ("__hold21", {"H": 21, "shape": "hold"}, "rank", "; record value, HOLD 21"),
+    (
+        "__small_hold21",
+        {"sel": "small", "H": 21, "shape": "hold"},
+        "rank",
+        "; less liquid half, HOLD 21",
+    ),
+    ("__small_h63", {"sel": "small", "H": 63}, "rank", "; less liquid half, DECAY 63"),
+    ("__small_good", {"sel": "small&good"}, "rank", "; less liquid half, good records only"),
+    ("__small_poor", {"sel": "small&poor"}, "rank", "; less liquid half, poor records only"),
+    (
+        "__small_drift",
+        {"sel": "small", "meas": "d126"},
+        "rank",
+        "; less liquid half, record of the drift AR(k + 1, k + 126)",
+    ),
+]
+for _suf, _kw, _tr, _desc in _OW73_VARIANTS_R3:
+    alpha(_N73 + _suf, FAMILY, "OW73", _D73 + _desc, horizon="months", transform=_tr)(
+        _ow73(_ow67_key(_kw), **_kw)
+    )
+
+
+_OW73_VARIANTS_R4 = [
+    # after batch 3: the record works in the less liquid half only (__small 0.36, __small_drift
+    # 0.52; experience alone there 0.02). The other half, and plateaus of __small_drift over the
+    # hold, the minimum record, the measure and each side.
+    ("__big", {"sel": "big"}, "rank", "; more liquid half at K-1"),
+    ("__big_drift", {"sel": "big", "meas": "d126"}, "rank", "; more liquid half, drift record"),
+    (
+        "__drift_hold21",
+        {"meas": "d126", "H": 21, "shape": "hold"},
+        "rank",
+        "; drift record, HOLD 21",
+    ),
+    (
+        "__small_drift_hold21",
+        {"sel": "small", "meas": "d126", "H": 21, "shape": "hold"},
+        "rank",
+        "; less liquid half, drift record, HOLD 21",
+    ),
+    (
+        "__small_drift_h63",
+        {"sel": "small", "meas": "d126", "H": 63},
+        "rank",
+        "; less liquid half, drift record, DECAY 63",
+    ),
+    (
+        "__small_drift_good",
+        {"sel": "small&good", "meas": "d126"},
+        "rank",
+        "; less liquid half, drift record, good records only",
+    ),
+    (
+        "__small_drift_poor",
+        {"sel": "small&poor", "meas": "d126"},
+        "rank",
+        "; less liquid half, drift record, poor records only",
+    ),
+    (
+        "__small_drift_n1",
+        {"sel": "small", "meas": "d126", "nmin": 1},
+        "rank",
+        "; less liquid half, drift record, n >= 1",
+    ),
+    (
+        "__small_clout",
+        {"sel": "small", "meas": "c2"},
+        "rank",
+        "; less liquid half, clout record (ar[k] + ar[k + 1])",
+    ),
+]
+for _suf, _kw, _tr, _desc in _OW73_VARIANTS_R4:
+    alpha(_N73 + _suf, FAMILY, "OW73", _D73 + _desc, horizon="months", transform=_tr)(
+        _ow73(_ow67_key(_kw), **_kw)
+    )
