@@ -48,6 +48,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import shutil
 import zipfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -1095,6 +1096,30 @@ def holdings_part(
     return r.select(HOLDING_COLS).sort("period", "filer_cik", "accession")
 
 
+PERIODS_PER_BATCH = 8  # report periods read at once by the full-table steps of ``build``
+
+
+def by_periods(fn, rows: pl.LazyFrame, filings: pl.DataFrame, *args, n: int = PERIODS_PER_BATCH):
+    """``fn(rows, filings, *args)`` run on the filings of ``n`` report periods at a time and
+    concatenated. Exact for steps that group within a filing or a (cusip, period): every
+    accession has one period. Run over all staged rows at once, ``consensus`` (a window over
+    cusip and period) does not stream and needed about 20 GB on the top-2000 candidates."""
+    periods = sorted(filings["period"].drop_nulls().unique().to_list())
+    batches = [
+        filings.filter(pl.col("period").is_in(periods[i : i + n]))
+        for i in range(0, len(periods), n)
+    ]
+    batches.append(filings.filter(pl.col("period").is_null()))  # every filing, exactly once
+    out = []
+    for f in batches:
+        if f.height:
+            acc = f["accession"].implode()
+            out.append(fn(rows.filter(pl.col("accession").is_in(acc)), f, *args))
+    return (
+        pl.concat(out, how="diagonal_relaxed") if out else fn(rows.head(0), filings.head(0), *args)
+    )
+
+
 def build(
     figi_minutes: float = 30.0,
     ids: list[str] | None = None,
@@ -1121,12 +1146,12 @@ def build(
     names = security_names(ids)
 
     filings = filings.with_columns(pl.col("scale_rule").alias("scale"))
-    cq = consensus(rows, filings)
+    cq = by_periods(consensus, rows, filings)
     periods = sorted(cq["period"].unique().to_list())
     closes = period_closes(periods, ids, sess)
     log.info("13F: %d CUSIP-quarters, %d security-quarters", cq.height, closes.height)
     m1 = build_map(cq, closes, names)
-    fix = unit_fix(price_ratios(rows, filings, map_intervals(m1), closes))
+    fix = unit_fix(by_periods(price_ratios, rows, filings, map_intervals(m1), closes))
     filings = (
         filings.join(fix, on="accession", how="left")
         .with_columns(pl.col("unit_fix").fill_null(1.0))
@@ -1134,7 +1159,7 @@ def build(
     )
     log.info("13F: %d filings rescaled", filings.filter(pl.col("unit_fix") != 1).height)
 
-    cq = consensus(rows, filings)
+    cq = by_periods(consensus, rows, filings)
     recent = cq.filter(pl.col("period") >= closes["period"].max() - timedelta(days=400))
     ask = (
         recent.filter(pl.col("n_filers") >= 3)
@@ -1158,16 +1183,28 @@ def build(
     write_parquet_atomic(cmap, CUSIP_MAP_PATH)
     iv = map_intervals(cmap)
 
-    filings = filings.join(filing_totals(rows, filings), on="accession", how="left")
+    filings = filings.join(by_periods(filing_totals, rows, filings), on="accession", how="left")
     filings = filings.join(scale_suspects(filings), on="accession", how="left").with_columns(
         pl.col("scale_suspect").fill_null(False)
     )
     log.info("13F: %d filings with suspect totals", filings["scale_suspect"].sum())
     write_parquet_atomic(filings.drop("scale_rule").rename({"scale": "value_scale"}), FILINGS_PATH)
+    # One staged part (a quarter's zip) at a time, then a streaming concat of the part files:
+    # a single lazy concat over all parts does not stream (the joins in ``holdings_part``) and
+    # reached 23 GB on the top-2000 candidates.
     tmp = HOLDINGS_PATH.with_name(f".{HOLDINGS_PATH.name}.tmp")
-    lf = pl.concat([holdings_part(pl.scan_parquet(p), filings, iv, closes) for p in parts])
-    lf.sink_parquet(tmp, compression="zstd", row_group_size=1 << 20)
+    part_dir = HOLDINGS_PATH.with_name(f".{HOLDINGS_PATH.stem}.parts")
+    shutil.rmtree(part_dir, ignore_errors=True)
+    part_dir.mkdir(parents=True)
+    for i, p in enumerate(parts):
+        holdings_part(pl.scan_parquet(p), filings, iv, closes).collect().write_parquet(
+            part_dir / f"{i:04d}.parquet", compression="zstd"
+        )
+    pl.scan_parquet(sorted(part_dir.glob("*.parquet"))).sink_parquet(
+        tmp, compression="zstd", row_group_size=1 << 20
+    )
     tmp.replace(HOLDINGS_PATH)
+    shutil.rmtree(part_dir, ignore_errors=True)
     n = pl.scan_parquet(HOLDINGS_PATH).select(pl.len()).collect().item()
     log.info("13F: %d holding rows written", n)
     return {"filings": filings.height, "cusip_pairs_ok": iv.height, "holding_rows": n}
