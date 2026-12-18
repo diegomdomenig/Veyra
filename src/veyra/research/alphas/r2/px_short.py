@@ -3325,3 +3325,453 @@ _ps45(
     "__1530_exp_up",
     "__1530_exp, only names above the close of t-1 at 15:30 of t (rebounding)",
 )(_ps45_exp_move(False))
+
+
+# --------------------------------------------------------------------------- PS55
+# PS55 ``rev_gate_illiq_shock``: reversal when the stock's own liquidity has just worsened
+# (Nagel 2012; Avramov, Chordia & Goyal 2006; the spread estimator is Abdi & Ranaldo 2017).
+# Report: docs/alpha_research/reports/px_short/PS55.md.
+# - Abdi-Ranaldo term (log prices on the total-return scale): eta*(s) = (H*(s) + L*(s))/2,
+#   q(s) = max(4 (logp(s) - eta*(s)) (logp(s) - eta*(s+1)), 0). With m(s) = ln(sqrt(high low)
+#   / close) of day s (as traded, one session): logp(s) - eta*(s) = -m(s) and
+#   logp(s) - eta*(s+1) = -r(s+1) - m(s+1). q(s) needs day s+1's bar, so it sits on row s+1
+#   (known at the close of s+1). NaN where either bar is ``suspect`` or has a bad range.
+# - Close panel (no ``1530``): d = t-1. S_5^2 = mean q over s = d-5 .. d-1 (rows t-5 .. t-1, at
+#   least 4), S_63^2 = mean q over s = d-63 .. d-1 (rows t-63 .. t-1, at least 40).
+# - ``__1530``: d = t. The newest term q(t-1) uses day t's 09:30-15:30 range and last trade
+#   (snapshot ``high_1530``, ``low_1530``, ``last_1530``, ``logp_1530``), never the full-day
+#   bar of t: logp(t-1) - eta*(t) = -(logp_1530(t) - logp(t-1)) - ln(sqrt(h l)_1530 / last).
+#   S_5^2 = mean of q over rows t-4 .. t-1 and that term (at least 4 of 5); S_63 as on the close
+#   panel (full terms only).
+# - sh = ln(S_5/S_63) (ranked, so the ratio of the means stands in), av_5 = PS11's ``ps11_av5``
+#   (5-day mean dollar volume over ADV, minus its cross-sectional median; at 15:30 today's
+#   partial volume over the stock's usual 15:30 share). I = R(sh) + R(-av_5) in [-1, 1].
+# - Z_k = PS14's ``ps14_zk`` (industry-relative, over sigma before the window, clipped +-6).
+# - Main: -Z_3 (1 + I). Gate term alone: -Z_3 I (the thesis's test).
+
+
+def _ps55(suffix: str, desc: str, horizon: str = "3-5d", **kw):
+    return alpha(
+        f"r2_ps55_rev_gate_illiq_shock{suffix}", FAMILY, "PS55", desc, horizon=horizon, **kw
+    )
+
+
+def ps55_mid(p, c: Ctx) -> np.ndarray:
+    """m(s) = ln(sqrt(high low) / close) of the full day s on its own row (as traded); NaN on
+    ``suspect`` bars and where low <= close <= high fails."""
+
+    def f():
+        h, lo, cl = p.high, p.low, p.close
+        with np.errstate(invalid="ignore", divide="ignore"):
+            m = np.float32(0.5) * (np.log(h / cl) + np.log(lo / cl))
+            ok = np.isfinite(m) & (lo > 0) & (lo <= cl) & (cl <= h) & ~p.suspect
+        return np.where(ok, m, np.float32(np.nan)).astype(np.float32)
+
+    return c.get("r2ps55_mid", f)
+
+
+def ps55_mid_now(p, c: Ctx) -> np.ndarray:
+    """ln(sqrt(high low) / last) of day t over 09:30-15:30 (snapshot), on row t."""
+
+    def f():
+        h, lo, la = c.snap("high_1530"), c.snap("low_1530"), c.snap("last_1530")
+        with np.errstate(invalid="ignore", divide="ignore"):
+            m = np.float32(0.5) * (np.log(h / la) + np.log(lo / la))
+            ok = np.isfinite(m) & (lo > 0) & (lo <= la) & (la <= h)
+        return np.where(ok, m, np.float32(np.nan)).astype(np.float32)
+
+    return c.get("r2ps55_mid0", f)
+
+
+def ps55_q(p, c: Ctx, raw: bool = False) -> np.ndarray:
+    """q(s) on row s+1 (known at the close of s+1). ``raw``: the product before the floor at
+    0 (for the mean-then-floor estimator)."""
+
+    def f():
+        m = ps55_mid(p, c)
+        r = np.where(p.suspect, np.float32(np.nan), c.lr)
+        with np.errstate(invalid="ignore"):
+            v = np.float32(4.0) * (-ops.delay(m, 1)) * (-r - m)
+            return (v if raw else np.maximum(v, np.float32(0.0))).astype(np.float32)
+
+    return c.get(f"r2ps55_q{'raw' if raw else ''}", f)
+
+
+def ps55_q_now(p, c: Ctx, raw: bool = False) -> np.ndarray:
+    """q(t-1) on row t, with day t read at 15:30 (no full-day field of t)."""
+
+    def f():
+        m1 = ops.delay(ps55_mid(p, c), 1)
+        r0 = (c.logp_1530 - ops.delay(p.logp, 1)).astype(np.float32)
+        r0 = np.where(np.abs(r0) < _LN5, r0, np.float32(np.nan))
+        with np.errstate(invalid="ignore"):
+            v = np.float32(4.0) * (-m1) * (-r0 - ps55_mid_now(p, c))
+            return (v if raw else np.maximum(v, np.float32(0.0))).astype(np.float32)
+
+    return c.get(f"r2ps55_q0{'raw' if raw else ''}", f)
+
+
+def ps55_s5(p, c: Ctx, now: bool, raw: bool = False) -> np.ndarray:
+    """S_5^2 on row t: the mean of the 5 newest q terms (at least 4 valid); ``raw`` floors
+    the mean at 0 instead of each term."""
+
+    def f():
+        q = ps55_q(p, c, raw)
+        if not now:
+            v = ops.delay(ops.ts_mean(q, 5, 4), 1)
+        else:
+            fin = np.isfinite(q).astype(np.float32)
+            s = ops.delay(ops.ts_sum(np.where(np.isfinite(q), q, np.float32(0)), 4, 1), 1)
+            n = ops.delay(ops.ts_sum(fin, 4, 1), 1)
+            q0 = ps55_q_now(p, c, raw)
+            s = np.where(np.isfinite(s), s, 0) + np.where(np.isfinite(q0), q0, 0)
+            n = np.where(np.isfinite(n), n, 0) + np.isfinite(q0)
+            v = np.where(n >= 4, s / np.maximum(n, 1), np.nan)
+        if raw:
+            v = np.maximum(v, 0)
+        return np.asarray(v, dtype=np.float32)
+
+    return c.get(f"r2ps55_s5_{int(now)}{'raw' if raw else ''}", f)
+
+
+def ps55_s63(p, c: Ctx, raw: bool = False) -> np.ndarray:
+    """S_63^2 on row t: mean of q over rows t-63 .. t-1 (at least 40), both timings."""
+
+    def f():
+        v = ops.delay(ops.ts_mean(ps55_q(p, c, raw), 63, 40), 1)
+        if raw:
+            v = np.maximum(v, 0)
+        return np.asarray(v, dtype=np.float32)
+
+    return c.get(f"r2ps55_s63{'raw' if raw else ''}", f)
+
+
+def ps55_sh(p, c: Ctx, now: bool, raw: bool = False) -> np.ndarray:
+    """S_5^2 / S_63^2 (rank-equivalent to sh = ln(S_5/S_63)); NaN where S_63 is 0."""
+    s63 = ps55_s63(p, c, raw)
+    return _div(ps55_s5(p, c, now, raw), np.where(s63 > 0, s63, np.nan)).astype(np.float32)
+
+
+def ps55_I(p, c: Ctx, kind: str = "both", now: bool = False) -> np.ndarray:
+    """The gate in [-1, 1]: ``both`` R(sh) + R(-av_5) (catalogue), ``spread`` 2 R(sh),
+    ``volume`` 2 R(-av_5), ``lvl`` R(S_63) + R(-av_5), ``lvlonly`` 2 R(S_63), ``ar2`` as
+    ``both`` with the mean-then-floor spread estimator."""
+
+    def f():
+        mem = p.member
+        if kind in ("both", "spread", "ar2"):
+            rs = ops.cs_rank(ps55_sh(p, c, now, kind == "ar2"), mem)
+        elif kind in ("lvl", "lvlonly"):
+            rs = ops.cs_rank(ps55_s63(p, c), mem)
+        if kind in ("spread", "lvlonly"):
+            return 2 * rs
+        rv = ops.cs_rank(-ps11_av5(p, c, now), mem)
+        if kind == "volume":
+            return 2 * rv
+        return rs + rv
+
+    return c.get(f"r2ps55_I_{kind}_{int(now)}", f)
+
+
+def _ps55_score(
+    k: int = 3, kind: str = "both", now: bool = False, form: str = "full", half: int = 0
+):
+    """``form`` "full": -Z_k (1 + I); "gate": -Z_k I. ``half`` 1 / -1: only the more / less
+    liquid half (gated)."""
+
+    def fn(p, c):
+        z = ps14_zk(p, c, k, now)
+        g = ps55_I(p, c, kind, now)
+        s = -z * g if form == "gate" else -z * (1 + g)
+        if half:
+            s = ops.gate(s, (_half(p, c) >= 0) if half > 0 else (_half(p, c) < 0))
+        return s.astype(np.float32)
+
+    return fn
+
+
+def _ps55_third(which: str, k: int = 3, kind: str = "both", now: bool = False):
+    """-Z_k only in the top (``hi``) or bottom (``lo``) third of I (gated)."""
+
+    def fn(p, c):
+        u = ops.cs_rank(ps55_I(p, c, kind, now), p.member) + np.float32(0.5)
+        with np.errstate(invalid="ignore"):
+            m = u >= 2 / 3 if which == "hi" else u <= 1 / 3
+        return ops.gate(-ps14_zk(p, c, k, now), m)
+
+    return fn
+
+
+# ---- batch 1: planned before any result (close panel, d = t-1)
+_ps55(
+    "",
+    "Minus Z_3 to t-1 times (1 + I), I = R(ln S_5/S_63) + R(-av_5): the Abdi-Ranaldo spread "
+    "and the 5-day volume against their norms (catalogue main)",
+)(_ps55_score())
+_ps55("__k1", "PS55 main with k = 1", horizon="1-2d")(_ps55_score(k=1))
+_ps55("__k5", "PS55 main with k = 5")(_ps55_score(k=5))
+_ps55("__gate", "The gate term alone: -Z_3 * I (the thesis's test)")(_ps55_score(form="gate"))
+_ps55("__gate_k1", "The gate term alone with k = 1", horizon="1-2d")(_ps55_score(k=1, form="gate"))
+_ps55("__gate_k5", "The gate term alone with k = 5")(_ps55_score(k=5, form="gate"))
+_ps55("__spread", "-Z_3 (1 + 2 R(sh)): the spread part only")(_ps55_score(kind="spread"))
+_ps55("__volume", "-Z_3 (1 + 2 R(-av_5)): the volume part only")(_ps55_score(kind="volume"))
+_ps55("__gate_spread", "-Z_3 * 2 R(sh): the spread gate term alone")(
+    _ps55_score(kind="spread", form="gate")
+)
+_ps55("__gate_volume", "-Z_3 * 2 R(-av_5): the volume gate term alone")(
+    _ps55_score(kind="volume", form="gate")
+)
+_ps55("__lvl", "-Z_3 (1 + R(S_63) + R(-av_5)): the spread level in place of the shock")(
+    _ps55_score(kind="lvl")
+)
+_ps55("__gate_lvl", "-Z_3 * 2 R(S_63): the spread-level gate term alone")(
+    _ps55_score(kind="lvlonly", form="gate")
+)
+
+# ---- batch 1 (cont.): planned before any result. Where it pays (thirds of I, PS14 found a gate
+# beats a tilt), the liquidity halves (the catalogue predicts the less liquid half), 15:30.
+_ps55("__hi", "-Z_3 only in the top third of I (liquidity just worsened)", gated=True)(
+    _ps55_third("hi")
+)
+_ps55("__lo", "-Z_3 only in the bottom third of I (liquidity just improved)", gated=True)(
+    _ps55_third("lo")
+)
+_ps55("__top", "PS55 main within the more liquid half", gated=True)(_ps55_score(half=1))
+_ps55("__bot", "PS55 main within the less liquid half", gated=True)(_ps55_score(half=-1))
+_ps55("__gate_top", "The gate term alone within the more liquid half", gated=True)(
+    _ps55_score(form="gate", half=1)
+)
+_ps55("__gate_bot", "The gate term alone within the less liquid half", gated=True)(
+    _ps55_score(form="gate", half=-1)
+)
+_ps55(
+    "__1530",
+    "PS55 main on the 15:30 panel: Z_3 ends at 15:30 of t, the newest spread term q(t-1) uses "
+    "day t's 09:30-15:30 range and last trade, av_5 today's partial volume",
+)(_ps55_score(now=True))
+_ps55("__1530_gate", "The gate term alone on the 15:30 panel")(_ps55_score(now=True, form="gate"))
+
+# ---- batch 2: the gate term alone carries the thesis (-Z_3 I: 1.12 at h0, residual 1.20, P&L
+# correlation with every reversal control within +-0.15; at 15:30 1.54). The spread shock
+# correlates 0.20 with a choppy recent path (-autocovariance of x over the same days), so:
+# the spread state before the move, the path alone, the spread net of the path, the
+# mean-then-floor estimator; at 15:30, the parts, k, the halves, and which input makes the
+# 15:30 gain (today's spread term or today's move). CLV controls (close location, PS2/PS33's
+# old winner) for the P&L regressions.
+
+
+def ps55_s5_lag(p, c: Ctx, lag: int = 3) -> np.ndarray:
+    """S_5^2 (close panel) over the terms ``lag`` sessions older: s = d-5-lag .. d-1-lag (rows
+    t-5-lag .. t-1-lag). lag 3 keeps every term off the days of Z_3 (d-2 .. d)."""
+    return c.get(f"r2ps55_s5lag{lag}", lambda: ops.delay(ops.ts_mean(ps55_q(p, c), 5, 4), 1 + lag))
+
+
+def ps55_ac(p, c: Ctx) -> np.ndarray:
+    """Path chop (close panel): -sum_{j=0..3} x(d-j) x(d-j-1) / sigma(d)^2, the negative
+    first-order autocovariance of x over the days of Z_5 (missing products count 0; NaN
+    where x(d) is missing)."""
+
+    def f():
+        x1 = x_prev(p, c)
+        s = np.zeros(x1.shape, dtype=np.float32)
+        for j in range(4):
+            v = ops.delay(x1, j) * ops.delay(x1, j + 1)
+            s += np.where(np.isfinite(v), v, np.float32(0))
+        s = np.where(np.isfinite(x1), -s, np.nan)
+        return _div(s, sig(p, c) ** 2).astype(np.float32)
+
+    return c.get("r2ps55_ac", f)
+
+
+def ps55_gate2(p, c: Ctx, kind: str) -> np.ndarray:
+    """Close-panel gates in [-1, 1] for batch 2: ``shlag`` 2 R(S_5 lagged 3 / S_63), ``ac``
+    2 R(path chop), ``shperp`` 2 R(R(sh) net of R(path chop) and R(|Z_3|), cross-sectional
+    OLS), ``ar2`` 2 R(sh) with the mean-then-floor estimator."""
+
+    def f():
+        mem = p.member
+        if kind == "shlag":
+            s63 = ps55_s63(p, c)
+            v = _div(ps55_s5_lag(p, c), np.where(s63 > 0, s63, np.nan))
+        elif kind == "ac":
+            v = ps55_ac(p, c)
+        elif kind == "shperp":
+            rs = ops.cs_rank(ps55_sh(p, c, False), mem)
+            ra = ops.cs_rank(ps55_ac(p, c), mem)
+            rz = ops.cs_rank(np.abs(ps14_zk(p, c, 3, False)), mem)
+            v = _ps31_perp(_ps31_perp(rs, ra), _ps31_perp(rz, ra))
+        elif kind == "ar2":
+            v = ps55_sh(p, c, False, raw=True)
+        return 2 * ops.cs_rank(v, mem)
+
+    return c.get(f"r2ps55_g2_{kind}", f)
+
+
+def _ps55_gate2(kind: str, k: int = 3):
+    def fn(p, c):
+        return (-ps14_zk(p, c, k, False) * ps55_gate2(p, c, kind)).astype(np.float32)
+
+    return fn
+
+
+def _ps55_mix(k: int = 3, kind: str = "both", half: int = 0):
+    """The gate term with Z_k ending at 15:30 and the close-panel gate I (bars to t-1 only)."""
+
+    def fn(p, c):
+        s = -ps14_zk(p, c, k, True) * ps55_I(p, c, kind, False)
+        if half:
+            s = ops.gate(s, (_half(p, c) >= 0) if half > 0 else (_half(p, c) < 0))
+        return s.astype(np.float32)
+
+    return fn
+
+
+def ps55_clv(p, c: Ctx, now: bool) -> np.ndarray:
+    """Close location (2 close - high - low)/(high - low): of day t-1 on row t (full bar), or
+    of day t at 15:30 (last trade in the 09:30-15:30 range; ``now``). 0 where high = low."""
+
+    def f():
+        if now:
+            h, lo, cl = c.snap("high_1530"), c.snap("low_1530"), c.snap("last_1530")
+        else:
+            h, lo, cl = p.high, p.low, p.close
+        rng = h - lo
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = np.where(rng > 0, (2 * cl - h - lo) / rng, np.where(rng == 0, 0, np.nan))
+        v = v.astype(np.float32)
+        return v if now else ops.delay(np.where(p.suspect, np.float32(np.nan), v), 1)
+
+    return c.get(f"r2ps55_clv{int(now)}", f)
+
+
+_ps55("__gate_shlag", "-Z_3 * 2 R(S_5/S_63) with S_5 over terms 3 sessions older (off Z_3's days)")(
+    _ps55_gate2("shlag")
+)
+_ps55("__gate_ac", "Path control: -Z_3 * 2 R(-autocovariance of x over the last 5 days)")(
+    _ps55_gate2("ac")
+)
+_ps55("__gate_shperp", "-Z_3 * 2 R(R(sh) net of R(path chop) and R(|Z_3|))")(_ps55_gate2("shperp"))
+_ps55("__gate_ar2", "-Z_3 * 2 R(sh), sh from the mean-then-floor Abdi-Ranaldo estimator")(
+    _ps55_gate2("ar2")
+)
+
+
+@_ps55("__clv_ctrl", "Control: minus the 5-day mean close location in the day's range, to t-1")
+def _ps55_clv_ctrl(p, c):
+    return -ops.ts_mean(ps55_clv(p, c, False), 5, 4)
+
+
+@_ps55(
+    "__1530_clv_ctrl",
+    "Control: minus today's close location at 15:30 (last trade in the 09:30-15:30 range)",
+    horizon="1-2d",
+)
+def _ps55_clv_ctrl0(p, c):
+    return -ps55_clv(p, c, True)
+
+
+_ps55("__1530_gate_spread", "The spread gate term alone at 15:30: -Z_3 * 2 R(sh)")(
+    _ps55_score(kind="spread", now=True, form="gate")
+)
+_ps55("__1530_gate_volume", "The volume gate term alone at 15:30: -Z_3 * 2 R(-av_5)")(
+    _ps55_score(kind="volume", now=True, form="gate")
+)
+_ps55("__1530_gate_k1", "The gate term alone at 15:30 with k = 1", horizon="1-2d")(
+    _ps55_score(k=1, now=True, form="gate")
+)
+_ps55("__1530_gate_k5", "The gate term alone at 15:30 with k = 5")(
+    _ps55_score(k=5, now=True, form="gate")
+)
+_ps55("__1530_gate_top", "__1530_gate within the more liquid half", gated=True)(
+    _ps55_score(now=True, form="gate", half=1)
+)
+_ps55("__1530_gate_bot", "__1530_gate within the less liquid half", gated=True)(
+    _ps55_score(now=True, form="gate", half=-1)
+)
+_ps55(
+    "__1530_gate_iprev",
+    "Z_3 ending at 15:30 times the close-panel gate I (bars to t-1 only): which input carries "
+    "the 15:30 gain",
+)(_ps55_mix())
+_ps55("__1530_hi", "-Z_3 at 15:30 only in the top third of I at 15:30", gated=True)(
+    _ps55_third("hi", now=True)
+)
+
+# ---- batch 3: at 15:30 the gate built on bars to t-1 (``__1530_gate_iprev``: 2.26 at h0, IC t
+# 9.5) beats the gate that adds today's partial terms (``__1530_gate`` 1.54): the liquidity
+# state of the last five full days, applied to a move that includes today. Its plateau (k,
+# the parts, the spread window), the halves, the "where" form, the catalogue's (1 + I) form,
+# and the ungated -Z_3 at 15:30 as the control.
+
+
+def ps55_sn(p, c: Ctx, n: int) -> np.ndarray:
+    """S_n^2 / S_63^2 on the close panel: the mean of the n newest q terms (rows t-n .. t-1,
+    at least n-1 valid) over the 63-term mean."""
+
+    def f():
+        s63 = ps55_s63(p, c)
+        sn = ops.delay(ops.ts_mean(ps55_q(p, c), n, n - 1), 1)
+        return _div(sn, np.where(s63 > 0, s63, np.nan)).astype(np.float32)
+
+    return c.get(f"r2ps55_sn{n}", f)
+
+
+def _ps55_iprev_n(n: int, k: int = 3):
+    """The 15:30 gate term with the close-panel I whose spread part uses n terms."""
+
+    def fn(p, c):
+        mem = p.member
+        g = ops.cs_rank(ps55_sn(p, c, n), mem) + ops.cs_rank(-ps11_av5(p, c, False), mem)
+        return (-ps14_zk(p, c, k, True) * g).astype(np.float32)
+
+    return fn
+
+
+def _ps55_mix_full(k: int = 3, kind: str = "both", third: str = ""):
+    """15:30 Z_k with the close-panel I: the catalogue's -Z_k (1 + I), or (``third`` hi / lo)
+    -Z_k only in that third of I (gated)."""
+
+    def fn(p, c):
+        g = ps55_I(p, c, kind, False)
+        z = ps14_zk(p, c, k, True)
+        if third:
+            u = ops.cs_rank(g, p.member) + np.float32(0.5)
+            with np.errstate(invalid="ignore"):
+                return ops.gate(-z, u >= 2 / 3 if third == "hi" else u <= 1 / 3)
+        return (-z * (1 + g)).astype(np.float32)
+
+    return fn
+
+
+_ps55("__1530_z3_ctrl", "Control: -Z_3 ending at 15:30 of t for every name (ungated)")(
+    _ps14_fixed(3, now=True)
+)
+_ps55("__1530_iprev_k1", "__1530_gate_iprev with k = 1 (day t to 15:30 alone)", horizon="1-2d")(
+    _ps55_mix(k=1)
+)
+_ps55("__1530_iprev_k2", "__1530_gate_iprev with k = 2", horizon="1-2d")(_ps55_mix(k=2))
+_ps55("__1530_iprev_k5", "__1530_gate_iprev with k = 5")(_ps55_mix(k=5))
+_ps55("__1530_iprev_spread", "15:30 Z_3 times the close-panel spread part 2 R(sh) alone")(
+    _ps55_mix(kind="spread")
+)
+_ps55("__1530_iprev_volume", "15:30 Z_3 times the close-panel volume part 2 R(-av_5) alone")(
+    _ps55_mix(kind="volume")
+)
+_ps55("__1530_iprev_s3", "__1530_gate_iprev with the spread over the 3 newest terms")(
+    _ps55_iprev_n(3)
+)
+_ps55("__1530_iprev_s10", "__1530_gate_iprev with the spread over the 10 newest terms")(
+    _ps55_iprev_n(10)
+)
+_ps55("__1530_iprev_top", "__1530_gate_iprev within the more liquid half", gated=True)(
+    _ps55_mix(half=1)
+)
+_ps55("__1530_iprev_bot", "__1530_gate_iprev within the less liquid half", gated=True)(
+    _ps55_mix(half=-1)
+)
+_ps55("__1530_iprev_full", "15:30 Z_3 times (1 + I), I on bars to t-1 (catalogue form)")(
+    _ps55_mix_full()
+)
+_ps55("__1530_iprev_hi", "-Z_3 at 15:30 only in the top third of the close-panel I", gated=True)(
+    _ps55_mix_full(third="hi")
+)
