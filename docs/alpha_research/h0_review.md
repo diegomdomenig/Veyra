@@ -61,7 +61,7 @@ These runs used the code from before the `lag_join` fix (e1bc5ea), the same code
 | EA2 | `__ez12_own63_vs` | 1.00 | 1.25 (60) | -0.50 | -0.06 (60) | same |  |  |  |
 | EA4 | `__own63_vs` | 0.83 | 0.83 (0) | -0.21 | -0.21 (0) | `__large_o63vs` | 0.93 | 0.79 | -0.73 |
 | FC1 | `__acc2` | 0.82 | 0.82 (0) | 1.19 | 1.19 (0) | `__acc2_vs` | 0.90 | 0.61 | 1.63* |
-| FC3 | `__tenq_mag_vs` | 0.89 | 0.89 (0) | 1.40 | 1.40 (0) | `__blend5_vs` | 0.96 | 0.77 | 1.00 |
+| FC3 | `__tenq_mag_vs` | 0.89 | 0.89 (0) | 1.38† | 1.38 (0) | `__blend5_vs` | 0.96 | 0.77 | 1.00 |
 | FC6 | `__frac12_state_vs` | 0.99 | 1.00 (60) | 0.44 | 0.69 (60) | `__frac12_vs` | 1.03 | 0.51 | 0.65* |
 | FL18 | `__b_first_hl42` | 0.90 | 0.90 (0) | 1.04 | 1.32 (60) | same |  |  |  |
 | FL28 | `__level` | 1.09 | 1.09 (0) | -0.60 | 0.03 (5) | same |  |  |  |
@@ -108,3 +108,5 @@ These runs used the code from before the `lag_join` fix (e1bc5ea), the same code
 | XS11 | `__pre2` | 0.86 | 1.12 (2) | -0.10 | 0.42 (5) | `__pre2_rank` | 0.92 | 0.67 | -0.20* |
 | XS18 | `__rev_large_hold63` | 0.66 | 0.82 (20) | -0.26 | -0.26 (0) | `__large_a0` | 0.74 | 0.59 | 0.17 |
 | XS19 | `__disagree_rev` | 0.96 | 0.96 (0) | -0.23 | -0.23 (0) | same |  |  |  |
+
+† FC3's `cf` run was replaced after the point-in-time fix of decision 15 (1.40 before, 1.38 after).
