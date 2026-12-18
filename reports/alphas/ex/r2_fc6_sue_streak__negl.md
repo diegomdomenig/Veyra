@@ -11,8 +11,8 @@ Family FU-C, catalogue idea FC6; neutralisation: industry+style; window ex (2012
 | **Sharpe, gross, best-gross half-life (h=0)** | **0.13** |
 | Sharpe, gross, unsmoothed | 0.13 |
 | Sharpe, gross, after momentum and reversal (h=0 / h0) | 0.08 / 0.08 |
-| Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.13 / 0.13 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -364% / 12% / 63% |
+| Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.12 / 0.12 |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -365% / 12% / 64% |
 | rank IC (1 session ahead), mean | 0.0014 |
 | IC information ratio, annualised | 0.84 |
 | IC t-stat (Newey-West, 10 lags) | 2.77 |
@@ -43,7 +43,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | best-gross half-life | 0 | 0 |
 | Sharpe, gross, unsmoothed | 0.13 | 0.12 |
 | residual Sharpe after momentum and reversal | 0.08 | 0.24 |
-| Sharpe, gross, returns clipped at ±30% | 0.13 | 0.15 |
+| Sharpe, gross, returns clipped at ±30% | 0.12 | 0.15 |
 | rank IC x 100 | 0.14 | 0.19 |
 | IC t-stat | 2.77 | 3.41 |
 | P&L t-stat, gross, unsmoothed | 0.44 | 0.37 |
@@ -110,38 +110,38 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=0), gross Sharpe 0.13
 
-- Top 1% of name-days: -364% of the gross P&L (12% of the absolute contributions); top 10 names: 63%.
-- Returns clipped at ±30%: gross Sharpe 0.13 (return a year 0.22% against 0.25%).
-- Against the market: long side 0.49% a year (Sharpe 0.29), short side -0.26% (Sharpe -0.13; positive = its names lagged the market); long share 210%. Raw: long 8.36%, short -8.11%.
+- Top 1% of name-days: -365% of the gross P&L (12% of the absolute contributions); top 10 names: 64%.
+- Returns clipped at ±30%: gross Sharpe 0.12 (return a year 0.22% against 0.25%).
+- Against the market: long side 0.49% a year (Sharpe 0.29), short side -0.26% (Sharpe -0.13; positive = its names lagged the market); long share 211%. Raw: long 8.36%, short -8.11%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
-| low | 101% | 0.25% | 0.21 | 0.34 |
+| low | 102% | 0.25% | 0.21 | 0.34 |
 | mid | 7% | 0.02% | 0.01 | 0.33 |
-| high | -8% | -0.02% | -0.02 | 0.33 |
+| high | -9% | -0.02% | -0.02 | 0.33 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| PBYI@2012-10-19 | PBYI | 0.136% | 54.1% | 1125 |
-| NVAX@2004-01-02 | NVAX | -0.099% | -39.5% | 702 |
-| BLNK@2018-02-14 | BLNK | 0.089% | 35.3% | 295 |
-| PRTA@2012-12-21 | PRTA | -0.081% | -32.3% | 1010 |
-| W@2014-10-02 | W | -0.075% | -30.0% | 1013 |
-| YELL@2004-01-02 | YRCW | 0.069% | 27.4% | 538 |
-| MOXC@2016-11-15 | MOXC | 0.062% | 24.7% | 8 |
-| SIG@2004-11-16 | SIG | 0.061% | 24.2% | 824 |
-| HEES@2006-01-31 | HEES | -0.060% | -24.0% | 911 |
-| ARVN@2018-09-27 | ARVN | 0.059% | 23.4% | 415 |
+| PBYI@2012-10-19 | PBYI | 0.136% | 54.3% | 1125 |
+| NVAX@2004-01-02 | NVAX | -0.099% | -39.6% | 702 |
+| BLNK@2018-02-14 | BLNK | 0.089% | 35.4% | 295 |
+| PRTA@2012-12-21 | PRTA | -0.081% | -32.4% | 1010 |
+| W@2014-10-02 | W | -0.075% | -30.1% | 1013 |
+| YELL@2004-01-02 | YRCW | 0.069% | 27.5% | 538 |
+| MOXC@2016-11-15 | MOXC | 0.062% | 24.8% | 8 |
+| SIG@2004-11-16 | SIG | 0.061% | 24.3% | 824 |
+| HEES@2006-01-31 | HEES | -0.060% | -24.1% | 911 |
+| ARVN@2018-09-27 | ARVN | 0.059% | 23.5% | 415 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2014-07-23 | PBYI@2012-10-19 | PBYI | 0.00180 | 295.4% | 0.5323% | 21.2% |  |
+| 2014-07-23 | PBYI@2012-10-19 | PBYI | 0.00180 | 295.4% | 0.5323% | 21.3% |  |
 | 2017-12-27 | WATT@2014-03-28 | WATT | 0.00305 | 168.1% | 0.5131% | 20.5% |  |
-| 2019-02-25 | ONCE@2015-01-30 | ONCE | 0.00402 | 120.1% | 0.4822% | 19.2% |  |
+| 2019-02-25 | ONCE@2015-01-30 | ONCE | 0.00402 | 120.1% | 0.4822% | 19.3% |  |
 | 2021-08-03 | ARCT@2017-11-16 | ARCT | -0.00632 | 68.1% | -0.4302% | -17.2% |  |
-| 2017-04-10 | STRP@2013-08-01 | STRP | -0.00264 | 151.2% | -0.3991% | -15.9% |  |
+| 2017-04-10 | STRP@2013-08-01 | STRP | -0.00264 | 151.2% | -0.3991% | -16.0% |  |
 | 2021-10-08 | CCXI@2012-02-08 | CCXI | -0.00391 | 96.0% | -0.3757% | -15.0% |  |
-| 2015-05-06 | GEVA@2011-11-04 | GEVA | -0.00319 | 112.2% | -0.3579% | -14.3% |  |
+| 2015-05-06 | GEVA@2011-11-04 | GEVA | -0.00319 | 112.2% | -0.3578% | -14.3% |  |
 | 2019-10-10 | RARX@2016-10-26 | RARX | 0.00346 | 101.1% | 0.3499% | 14.0% |  |
 | 2021-08-04 | MOXC@2016-11-15 | MOXC | -0.00901 | -35.6% | 0.3210% | 12.8% |  |
 | 2017-09-29 | ZGNX@2010-11-23 | ZGNX | 0.00180 | 172.2% | 0.3097% | 12.4% |  |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **30,242**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **47,882**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

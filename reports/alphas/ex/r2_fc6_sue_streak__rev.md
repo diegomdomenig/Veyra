@@ -79,7 +79,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 10 | 0.26 | 0.46 | 0.76% | 0.31% | 2.5% |
 | 20 | 0.25 | 0.44 | 0.72% | 0.29% | 2.3% |
 | 40 | 0.20 | 0.39 | 0.58% | 0.27% | 2.2% |
-| 60 | 0.19 | 0.37 | 0.53% | 0.27% | 2.2% |
+| 60 | 0.19 | 0.37 | 0.54% | 0.27% | 2.2% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
@@ -95,7 +95,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 |---|---|---|---|---|---|---|---|
 | 2012 | 0.44 | 0.25 | -0.42 | 0.25 | -0.42 | 0.14 | -0.19 |
 | 2013 | 0.31 | -0.61 | -1.43 | -0.61 | -1.43 | -0.28 | -0.67 |
-| 2014 | 0.73 | 1.27 | 0.44 | 1.27 | 0.44 | 1.67 | 1.28 |
+| 2014 | 0.73 | 1.26 | 0.44 | 1.26 | 0.44 | 1.67 | 1.28 |
 | 2015 | 1.55 | 1.66 | 1.22 | 1.66 | 1.22 | 1.77 | 1.55 |
 | 2016 | -0.27 | -1.59 | -1.98 | -1.59 | -1.98 | -1.79 | -1.98 |
 | 2017 | 1.79 | 2.55 | 2.01 | 2.55 | 2.01 | 2.69 | 2.45 |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,472**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **47,980**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

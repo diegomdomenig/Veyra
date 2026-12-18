@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.67 | 0.59 | 0.55 | 0.54 | 0.51 | 0.52 | 0.51 | 0.50 | 0.49 | 0.47 | 0.48 | 0.47 | 0.47 | 0.45 | 0.45 | 0.43 | 0.43 | 0.42 | 0.42 | 0.42 |
+| IC x 100 | 0.67 | 0.59 | 0.55 | 0.54 | 0.51 | 0.52 | 0.51 | 0.50 | 0.49 | 0.47 | 0.48 | 0.47 | 0.47 | 0.45 | 0.45 | 0.43 | 0.43 | 0.42 | 0.42 | 0.41 |
 
 ## By year
 
@@ -96,7 +96,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | 2012 | 0.99 | 1.50 | 0.42 | 1.50 | 0.42 | 0.57 | 0.07 |
 | 2013 | 0.58 | 0.63 | -0.70 | 0.63 | -0.70 | -0.27 | -0.88 |
 | 2014 | 0.65 | 1.14 | -0.43 | 1.14 | -0.43 | 1.45 | 0.77 |
-| 2015 | 1.40 | 2.25 | 1.40 | 2.25 | 1.40 | 1.52 | 1.11 |
+| 2015 | 1.40 | 2.25 | 1.39 | 2.25 | 1.39 | 1.52 | 1.11 |
 | 2016 | 0.57 | 0.08 | -0.80 | 0.08 | -0.80 | -1.12 | -1.48 |
 | 2017 | 1.37 | 2.85 | 1.74 | 2.85 | 1.74 | 0.90 | 0.41 |
 | 2018 | 0.28 | 0.35 | -0.85 | 0.35 | -0.85 | 0.24 | -0.24 |
@@ -129,7 +129,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | AA@2016-11-01 | AA | 0.028% | 3.1% | 890 |
 | W@2014-10-02 | W | -0.026% | -2.9% | 1413 |
 | PANW@2012-07-20 | PANW | -0.026% | -2.8% | 1921 |
-| LLY@2004-01-02 | LLY | -0.025% | -2.7% | 2297 |
+| LLY@2004-01-02 | LLY | -0.025% | -2.8% | 2297 |
 | WST@2004-01-02 | WST | 0.025% | 2.7% | 2289 |
 | DPZ@2004-07-13 | DPZ | 0.024% | 2.7% | 2153 |
 
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **30,410**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **48,218**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

@@ -12,9 +12,9 @@ Family FU-C, catalogue idea FC6; neutralisation: industry+style; window ex (2012
 | Sharpe, gross, unsmoothed | 0.60 |
 | Sharpe, gross, after momentum and reversal (h=60 / h0) | 0.63 / 0.49 |
 | Sharpe, gross, returns clipped at ±30% (h=60 / h0) | 0.80 / 0.72 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -41% / 12% / -2% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -40% / 12% / -2% |
 | rank IC (1 session ahead), mean | 0.0044 |
-| IC information ratio, annualised | 1.92 |
+| IC information ratio, annualised | 1.91 |
 | IC t-stat (Newey-West, 10 lags) | 5.55 |
 | years with positive IC | 100% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
@@ -50,7 +50,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | Sharpe, gross, best-net half-life | 0.69 | 0.46 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.29 | 0.18 |
 | best-net half-life | 60 | 60 |
-| style R² | 0.17 | 0.53 |
+| style R² | 0.17 | 0.52 |
 
 ## After momentum and short-term reversal
 
@@ -74,7 +74,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
 | 0 | -0.29 | 0.60 | -0.36% | 0.88% | 7.0% |
-| 2 | -0.12 | 0.47 | -0.16% | 0.51% | 4.1% |
+| 2 | -0.13 | 0.47 | -0.16% | 0.51% | 4.1% |
 | 5 | 0.05 | 0.54 | 0.06% | 0.38% | 3.0% |
 | 10 | 0.22 | 0.65 | 0.28% | 0.29% | 2.3% |
 | 20 | 0.24 | 0.66 | 0.31% | 0.27% | 2.2% |
@@ -94,15 +94,15 @@ Sharpe gross / net at the best-gross half-life (h=60), unsmoothed (h0) and at th
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | 0.55 | -0.09 | -0.49 | 0.52 | -0.41 | -0.09 | -0.49 |
-| 2013 | 0.36 | 0.95 | 0.40 | -0.15 | -1.37 | 0.95 | 0.40 |
-| 2014 | 0.07 | -0.14 | -0.56 | -1.02 | -2.06 | -0.14 | -0.56 |
-| 2015 | 0.51 | 2.05 | 1.55 | 1.68 | 0.59 | 2.05 | 1.55 |
-| 2016 | 0.09 | -0.06 | -0.52 | 0.32 | -0.65 | -0.06 | -0.52 |
+| 2013 | 0.36 | 0.95 | 0.39 | -0.17 | -1.39 | 0.95 | 0.39 |
+| 2014 | 0.07 | -0.14 | -0.55 | -1.01 | -2.05 | -0.14 | -0.55 |
+| 2015 | 0.51 | 2.06 | 1.56 | 1.69 | 0.60 | 2.06 | 1.56 |
+| 2016 | 0.09 | -0.08 | -0.53 | 0.31 | -0.66 | -0.08 | -0.53 |
 | 2017 | 0.73 | 1.81 | 1.37 | 1.07 | -0.01 | 1.81 | 1.37 |
 | 2018 | 0.54 | 1.42 | 1.04 | 1.35 | 0.45 | 1.42 | 1.04 |
-| 2019 | 0.67 | 0.95 | 0.56 | 1.11 | 0.23 | 0.95 | 0.56 |
+| 2019 | 0.66 | 0.95 | 0.56 | 1.11 | 0.23 | 0.95 | 0.56 |
 | 2020 | 0.07 | -0.19 | -0.57 | -0.16 | -0.85 | -0.19 | -0.57 |
-| 2021 | 0.78 | 1.01 | 0.69 | 1.33 | 0.65 | 1.01 | 0.69 |
+| 2021 | 0.78 | 1.02 | 0.69 | 1.33 | 0.65 | 1.02 | 0.69 |
 
 ## Attribution of the gross P&L
 
@@ -110,13 +110,13 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=60), gross Sharpe 0.69
 
-- Top 1% of name-days: -41% of the gross P&L (12% of the absolute contributions); top 10 names: -2%.
-- Returns clipped at ±30%: gross Sharpe 0.80 (return a year 0.98% against 0.87%).
+- Top 1% of name-days: -40% of the gross P&L (12% of the absolute contributions); top 10 names: -2%.
+- Returns clipped at ±30%: gross Sharpe 0.80 (return a year 0.97% against 0.87%).
 - Against the market: long side 0.78% a year (Sharpe 0.79), short side 0.09% (Sharpe 0.10; positive = its names lagged the market); long share 90%. Raw: long 8.65%, short -7.78%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
-| low | 42% | 0.36% | 0.49 | 0.30 |
+| low | 41% | 0.36% | 0.48 | 0.30 |
 | mid | 49% | 0.43% | 0.53 | 0.32 |
 | high | 9% | 0.08% | 0.10 | 0.39 |
 
@@ -136,14 +136,14 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
 | 2012-05-07 | VRTX@2004-01-02 | VRTX | -0.00381 | 55.4% | -0.2110% | -2.4% |  |
-| 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00097 | 171.6% | -0.1666% | -1.9% |  |
-| 2019-10-10 | RARX@2016-10-26 | RARX | 0.00138 | 101.1% | 0.1399% | 1.6% |  |
+| 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00097 | 171.6% | -0.1665% | -1.9% |  |
+| 2019-10-10 | RARX@2016-10-26 | RARX | 0.00138 | 101.1% | 0.1400% | 1.6% |  |
 | 2021-01-27 | GME@2004-01-02 | GME | -0.00102 | 134.8% | -0.1372% | -1.6% |  |
-| 2014-03-21 | ECYT@2011-02-04 | ECYT | 0.00144 | 92.4% | 0.1330% | 1.5% |  |
-| 2020-03-19 | GES@2004-01-02 | GES | -0.00102 | 124.5% | -0.1273% | -1.5% |  |
-| 2018-05-31 | SNTA@2007-02-06 | MDGL | 0.00086 | 145.0% | 0.1240% | 1.4% |  |
-| 2013-09-25 | MAKO@2008-02-14 | MAKO | 0.00151 | 82.2% | 0.1238% | 1.4% |  |
-| 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.00072 | 170.8% | -0.1236% | -1.4% |  |
+| 2014-03-21 | ECYT@2011-02-04 | ECYT | 0.00144 | 92.4% | 0.1331% | 1.5% |  |
+| 2020-03-19 | GES@2004-01-02 | GES | -0.00102 | 124.5% | -0.1272% | -1.5% |  |
+| 2018-05-31 | SNTA@2007-02-06 | MDGL | 0.00085 | 145.0% | 0.1239% | 1.4% |  |
+| 2013-09-25 | MAKO@2008-02-14 | MAKO | 0.00150 | 82.2% | 0.1237% | 1.4% |  |
+| 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.00072 | 170.8% | -0.1232% | -1.4% |  |
 | 2021-11-29 | KRYS@2017-09-20 | KRYS | -0.00099 | 121.7% | -0.1207% | -1.4% |  |
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.60
@@ -175,12 +175,12 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|---|---|---|
 | 2012-05-07 | VRTX@2004-01-02 | VRTX | -0.00386 | 55.4% | -0.2138% | -2.8% |  |
 | 2021-01-27 | GME@2004-01-02 | GME | -0.00140 | 134.8% | -0.1888% | -2.5% |  |
-| 2020-05-05 | PTLA@2013-05-22 | PTLA | 0.00120 | 130.0% | 0.1564% | 2.0% |  |
+| 2020-05-05 | PTLA@2013-05-22 | PTLA | 0.00120 | 130.0% | 0.1562% | 2.0% |  |
 | 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00089 | 171.6% | -0.1530% | -2.0% |  |
-| 2019-02-25 | ONCE@2015-01-30 | ONCE | -0.00126 | 120.1% | -0.1513% | -2.0% |  |
+| 2019-02-25 | ONCE@2015-01-30 | ONCE | -0.00126 | 120.1% | -0.1512% | -2.0% |  |
 | 2018-05-31 | SNTA@2007-02-06 | MDGL | 0.00102 | 145.0% | 0.1476% | 1.9% |  |
-| 2019-02-06 | MGNX@2013-10-10 | MGNX | -0.00113 | 130.4% | -0.1472% | -1.9% |  |
-| 2019-10-10 | RARX@2016-10-26 | RARX | 0.00139 | 101.1% | 0.1410% | 1.8% |  |
+| 2019-02-06 | MGNX@2013-10-10 | MGNX | -0.00113 | 130.4% | -0.1470% | -1.9% |  |
+| 2019-10-10 | RARX@2016-10-26 | RARX | 0.00140 | 101.1% | 0.1412% | 1.8% |  |
 | 2021-02-24 | GME@2004-01-02 | GME | -0.00127 | 103.9% | -0.1316% | -1.7% |  |
 | 2015-01-20 | FXCM@2010-12-02 | FXCM | -0.00141 | -87.3% | 0.1234% | 1.6% | yes |
 
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **30,844**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **47,378**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

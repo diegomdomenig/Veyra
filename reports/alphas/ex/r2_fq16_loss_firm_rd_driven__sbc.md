@@ -18,8 +18,8 @@ Family FU-Q, catalogue idea FQ16; neutralisation: industry+style; window ex (201
 | IC t-stat (Newey-West, 10 lags) | 4.95 |
 | years with positive IC | 80% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
-| event IC (scored names only), mean / t-stat | 0.0087 / 5.25 |
-| P&L t-stat, gross, unsmoothed (Newey-West) | 2.88 |
+| event IC (scored names only), mean / t-stat | 0.0087 / 5.26 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 2.89 |
 | best-net smoothing half-life (sessions) | 40 |
 | Sharpe, gross, best-net half-life | 0.99 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.84 |
@@ -46,7 +46,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | Sharpe, gross, returns clipped at ±30% | 1.23 | 1.12 |
 | rank IC x 100 | 0.79 | 1.10 |
 | IC t-stat | 4.95 | 5.89 |
-| P&L t-stat, gross, unsmoothed | 2.88 | 2.50 |
+| P&L t-stat, gross, unsmoothed | 2.89 | 2.50 |
 | Sharpe, gross, best-net half-life | 0.99 | 0.89 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.84 | 0.77 |
 | best-net half-life | 40 | 40 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.79 | 0.77 | 0.79 | 0.77 | 0.76 | 0.75 | 0.74 | 0.72 | 0.71 | 0.70 | 0.71 | 0.70 | 0.71 | 0.66 | 0.67 | 0.66 | 0.69 | 0.69 | 0.72 | 0.70 |
+| IC x 100 | 0.79 | 0.77 | 0.79 | 0.77 | 0.76 | 0.75 | 0.74 | 0.73 | 0.71 | 0.70 | 0.71 | 0.70 | 0.71 | 0.66 | 0.67 | 0.66 | 0.69 | 0.69 | 0.72 | 0.70 |
 
 ## By year
 
@@ -99,7 +99,7 @@ Sharpe gross / net at the best-gross half-life (h=40), unsmoothed (h0) and at th
 | 2015 | 0.31 | 0.82 | 0.66 | 0.96 | 0.79 | 0.82 | 0.66 |
 | 2016 | -0.29 | -1.88 | -2.05 | -1.40 | -1.57 | -1.88 | -2.05 |
 | 2017 | 0.40 | -0.71 | -0.86 | -0.58 | -0.75 | -0.71 | -0.86 |
-| 2018 | 2.04 | 2.03 | 1.88 | 1.82 | 1.65 | 2.03 | 1.88 |
+| 2018 | 2.04 | 2.02 | 1.87 | 1.82 | 1.65 | 2.02 | 1.87 |
 | 2019 | 0.58 | 0.42 | 0.26 | 0.40 | 0.23 | 0.42 | 0.26 |
 | 2020 | 1.23 | 2.68 | 2.53 | 2.43 | 2.26 | 2.68 | 2.53 |
 | 2021 | 1.79 | 1.48 | 1.33 | 1.27 | 1.11 | 1.48 | 1.33 |
@@ -135,12 +135,12 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2012-04-19 | HGSI@2004-01-02 | HGSI | -0.02566 | 97.6% | -2.5053% | -5.2% |  |
+| 2012-04-19 | HGSI@2004-01-02 | HGSI | -0.02566 | 97.6% | -2.5053% | -5.3% |  |
 | 2012-10-03 | AVII@2004-01-02 | SRPT | 0.01245 | 199.7% | 2.4862% | 5.2% |  |
 | 2012-03-28 | AMLN@2004-01-02 | AMLN | -0.03461 | 54.5% | -1.8848% | -3.9% |  |
 | 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.01014 | 170.8% | -1.7315% | -3.6% |  |
 | 2019-02-06 | MGNX@2013-10-10 | MGNX | 0.01216 | 130.4% | 1.5858% | 3.3% |  |
-| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00674 | 230.9% | 1.5563% | 3.3% |  |
+| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00674 | 230.9% | 1.5561% | 3.3% |  |
 | 2012-02-08 | IMA@2004-01-02 | ALR | -0.12030 | 8.6% | -1.0401% | -2.2% |  |
 | 2014-10-06 | SOLR@2008-07-24 | GTAT | -0.01103 | -92.8% | 1.0233% | 2.1% | yes |
 | 2012-08-02 | HTI@2004-11-01 | HALO | 0.02023 | -49.8% | -1.0066% | -2.1% |  |
@@ -148,15 +148,15 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.96
 
-- Top 1% of name-days: 1% of the gross P&L (13% of the absolute contributions); top 10 names: 14%.
+- Top 1% of name-days: 2% of the gross P&L (13% of the absolute contributions); top 10 names: 14%.
 - Returns clipped at ±30%: gross Sharpe 1.14 (return a year 5.14% against 4.85%).
-- Against the market: long side 3.88% a year (Sharpe 0.53), short side 0.87% (Sharpe 0.12; positive = its names lagged the market); long share 82%. Raw: long 11.76%, short -6.90%.
+- Against the market: long side 3.89% a year (Sharpe 0.53), short side 0.87% (Sharpe 0.12; positive = its names lagged the market); long share 82%. Raw: long 11.76%, short -6.90%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 41% | 1.98% | 0.60 | 0.41 |
 | mid | 24% | 1.17% | 0.36 | 0.37 |
-| high | 35% | 1.71% | 0.63 | 0.22 |
+| high | 35% | 1.71% | 0.64 | 0.22 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
@@ -178,10 +178,10 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2012-03-28 | AMLN@2004-01-02 | AMLN | -0.03615 | 54.5% | -1.9682% | -4.1% |  |
 | 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.01137 | 170.8% | -1.9411% | -4.0% |  |
 | 2019-02-06 | MGNX@2013-10-10 | MGNX | 0.01377 | 130.4% | 1.7962% | 3.7% |  |
-| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00689 | 230.9% | 1.5909% | 3.3% |  |
+| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00689 | 230.9% | 1.5907% | 3.3% |  |
 | 2014-10-06 | SOLR@2008-07-24 | GTAT | -0.01392 | -92.8% | 1.2912% | 2.7% | yes |
 | 2014-03-21 | ECYT@2011-02-04 | ECYT | 0.01269 | 92.4% | 1.1726% | 2.4% |  |
-| 2017-04-10 | STRP@2013-08-01 | STRP | -0.00722 | 151.2% | -1.0916% | -2.3% |  |
+| 2017-04-10 | STRP@2013-08-01 | STRP | -0.00722 | 151.2% | -1.0914% | -2.3% |  |
 | 2013-11-12 | VNDA@2006-04-12 | VNDA | 0.01134 | 95.9% | 1.0875% | 2.2% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,024**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **51,074**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

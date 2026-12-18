@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.71 | 0.71 | 0.73 | 0.71 | 0.71 | 0.70 | 0.69 | 0.68 | 0.66 | 0.66 | 0.66 | 0.65 | 0.65 | 0.62 | 0.61 | 0.62 | 0.64 | 0.63 | 0.66 | 0.64 |
+| IC x 100 | 0.71 | 0.71 | 0.74 | 0.71 | 0.71 | 0.70 | 0.69 | 0.68 | 0.66 | 0.66 | 0.66 | 0.65 | 0.65 | 0.62 | 0.61 | 0.62 | 0.64 | 0.63 | 0.66 | 0.64 |
 
 ## By year
 
@@ -98,11 +98,11 @@ Sharpe gross / net at the best-gross half-life (h=40), unsmoothed (h0) and at th
 | 2014 | 1.24 | 0.79 | 0.60 | 0.91 | 0.70 | 0.79 | 0.60 |
 | 2015 | 0.26 | 1.11 | 0.91 | 1.47 | 1.25 | 1.11 | 0.91 |
 | 2016 | 0.02 | -1.21 | -1.43 | -0.70 | -0.93 | -1.21 | -1.43 |
-| 2017 | -0.07 | -1.14 | -1.34 | -1.16 | -1.39 | -1.14 | -1.34 |
-| 2018 | 2.00 | 2.75 | 2.55 | 2.47 | 2.25 | 2.75 | 2.55 |
+| 2017 | -0.07 | -1.13 | -1.34 | -1.16 | -1.38 | -1.13 | -1.34 |
+| 2018 | 2.00 | 2.74 | 2.54 | 2.47 | 2.25 | 2.74 | 2.54 |
 | 2019 | 0.52 | 0.16 | -0.04 | 0.07 | -0.14 | 0.16 | -0.04 |
 | 2020 | 0.90 | 2.05 | 1.86 | 1.49 | 1.28 | 2.05 | 1.86 |
-| 2021 | 1.91 | 2.54 | 2.36 | 2.37 | 2.18 | 2.54 | 2.36 |
+| 2021 | 1.90 | 2.54 | 2.36 | 2.37 | 2.18 | 2.54 | 2.36 |
 
 ## Attribution of the gross P&L
 
@@ -111,8 +111,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 ### Book at the best-gross half-life (h=40), gross Sharpe 0.98
 
 - Top 1% of name-days: 32% of the gross P&L (12% of the absolute contributions); top 10 names: 31%.
-- Returns clipped at ±30%: gross Sharpe 1.21 (return a year 4.47% against 3.99%).
-- Against the market: long side 3.10% a year (Sharpe 0.53), short side 0.82% (Sharpe 0.14; positive = its names lagged the market); long share 79%. Raw: long 10.95%, short -6.96%.
+- Returns clipped at ±30%: gross Sharpe 1.21 (return a year 4.46% against 3.98%).
+- Against the market: long side 3.10% a year (Sharpe 0.53), short side 0.82% (Sharpe 0.14; positive = its names lagged the market); long share 79%. Raw: long 10.95%, short -6.97%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
@@ -139,8 +139,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2012-03-28 | AMLN@2004-01-02 | AMLN | -0.02754 | 54.5% | -1.4995% | -3.8% |  |
 | 2012-02-08 | IMA@2004-01-02 | ALR | -0.14212 | 8.6% | -1.2288% | -3.1% |  |
 | 2019-02-06 | MGNX@2013-10-10 | MGNX | 0.00937 | 130.4% | 1.2219% | 3.1% |  |
-| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00526 | 230.9% | 1.2149% | 3.1% |  |
-| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00686 | 168.1% | -1.1534% | -2.9% |  |
+| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00526 | 230.9% | 1.2148% | 3.1% |  |
+| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00686 | 168.1% | -1.1527% | -2.9% |  |
 | 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00619 | 171.6% | -1.0622% | -2.7% |  |
 | 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.00587 | 170.8% | -1.0021% | -2.5% |  |
 | 2012-02-03 | ZOLT@2004-01-02 | ZOLT | -0.02536 | 38.4% | -0.9746% | -2.4% |  |
@@ -177,10 +177,10 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2012-03-28 | AMLN@2004-01-02 | AMLN | -0.02986 | 54.5% | -1.6259% | -4.1% |  |
 | 2019-02-06 | MGNX@2013-10-10 | MGNX | 0.01093 | 130.4% | 1.4261% | 3.6% |  |
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00541 | 230.9% | 1.2484% | 3.1% |  |
-| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00670 | 168.1% | -1.1264% | -2.8% |  |
+| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00669 | 168.1% | -1.1254% | -2.8% |  |
 | 2012-02-08 | IMA@2004-01-02 | ALR | -0.12332 | 8.6% | -1.0662% | -2.7% |  |
 | 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.00597 | 170.8% | -1.0197% | -2.6% |  |
-| 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00558 | 171.6% | -0.9568% | -2.4% |  |
+| 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00558 | 171.6% | -0.9567% | -2.4% |  |
 | 2012-05-07 | VRTX@2004-01-02 | VRTX | 0.01722 | 55.4% | 0.9533% | 2.4% |  |
 | 2012-02-15 | ALNY@2004-05-28 | ALNY | 0.06467 | 14.3% | 0.9247% | 2.3% |  |
 
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,220**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **51,480**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

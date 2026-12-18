@@ -78,14 +78,14 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 5 | -0.05 | 0.18 | -0.21% | 0.67% | 5.3% |
 | 10 | -0.17 | 0.05 | -0.62% | 0.55% | 4.3% |
 | 20 | -0.27 | -0.08 | -0.98% | 0.46% | 3.6% |
-| 40 | -0.32 | -0.13 | -1.11% | 0.39% | 3.1% |
+| 40 | -0.31 | -0.13 | -1.11% | 0.39% | 3.1% |
 | 60 | -0.34 | -0.16 | -1.16% | 0.36% | 2.9% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | -0.05 | -0.07 | -0.08 | -0.08 | -0.09 | -0.11 | -0.10 | -0.11 | -0.10 | -0.08 | -0.06 | -0.07 | -0.09 | -0.06 | -0.06 | -0.06 | -0.08 | -0.04 | -0.07 | -0.08 |
+| IC x 100 | -0.05 | -0.07 | -0.07 | -0.08 | -0.09 | -0.11 | -0.10 | -0.11 | -0.10 | -0.08 | -0.06 | -0.07 | -0.09 | -0.06 | -0.06 | -0.05 | -0.08 | -0.04 | -0.07 | -0.08 |
 
 ## By year
 
@@ -112,7 +112,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 - Top 1% of name-days: 91% of the gross P&L (15% of the absolute contributions); top 10 names: 12%.
 - Returns clipped at ±30%: gross Sharpe 0.39 (return a year 1.65% against 1.65%).
-- Against the market: long side 2.01% a year (Sharpe 0.61), short side -0.37% (Sharpe -0.13; positive = its names lagged the market); long share 123%. Raw: long 9.89%, short -8.24%.
+- Against the market: long side 2.01% a year (Sharpe 0.61), short side -0.37% (Sharpe -0.13; positive = its names lagged the market); long share 123%. Raw: long 9.90%, short -8.24%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
@@ -122,7 +122,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| KMRT@2004-01-02 | SHLD | 0.287% | 17.3% | 104 |
+| KMRT@2004-01-02 | SHLD | 0.287% | 17.4% | 104 |
 | FLEX@2004-01-02 | FLEX | 0.198% | 12.0% | 1940 |
 | QCOM@2004-01-02 | QCOM | 0.178% | 10.8% | 1493 |
 | AAWW@2006-05-31 | AAWW | -0.167% | -10.1% | 1666 |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **20,792**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **57,486**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

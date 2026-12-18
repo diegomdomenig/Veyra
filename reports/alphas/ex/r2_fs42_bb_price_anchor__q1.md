@@ -12,7 +12,7 @@ Family FU-S, catalogue idea FS42; neutralisation: industry+style; window ex (201
 | Sharpe, gross, unsmoothed | 0.40 |
 | Sharpe, gross, after momentum and reversal (h=0 / h0) | 0.28 / 0.28 |
 | Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.40 / 0.40 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 51% / 13% / 18% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 52% / 13% / 18% |
 | rank IC (1 session ahead), mean | 0.0000 |
 | IC information ratio, annualised | 0.01 |
 | IC t-stat (Newey-West, 10 lags) | 0.02 |
@@ -110,7 +110,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=0), gross Sharpe 0.40
 
-- Top 1% of name-days: 51% of the gross P&L (13% of the absolute contributions); top 10 names: 18%.
+- Top 1% of name-days: 52% of the gross P&L (13% of the absolute contributions); top 10 names: 18%.
 - Returns clipped at ±30%: gross Sharpe 0.40 (return a year 1.42% against 1.41%).
 - Against the market: long side 1.74% a year (Sharpe 0.63), short side -0.34% (Sharpe -0.12; positive = its names lagged the market); long share 125%. Raw: long 9.62%, short -8.21%.
 
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **20,386**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **57,192**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

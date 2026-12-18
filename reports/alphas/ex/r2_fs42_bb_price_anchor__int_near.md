@@ -12,7 +12,7 @@ Family FU-S, catalogue idea FS42; neutralisation: industry+style; window ex (201
 | Sharpe, gross, unsmoothed | 0.59 |
 | Sharpe, gross, after momentum and reversal (h=5 / h0) | 1.16 / 1.06 |
 | Sharpe, gross, returns clipped at ±30% (h=5 / h0) | 0.69 / 0.55 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 56% / 20% / 11% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 57% / 20% / 11% |
 | rank IC (1 session ahead), mean | 0.0001 |
 | IC information ratio, annualised | 0.08 |
 | IC t-stat (Newey-West, 10 lags) | 0.26 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.01 | 0.02 | 0.05 | 0.01 | 0.01 | 0.04 | 0.03 | 0.03 | 0.02 | 0.07 | 0.08 | 0.06 | 0.04 | 0.06 | 0.04 | 0.06 | 0.06 | 0.07 | 0.06 | 0.05 |
+| IC x 100 | 0.01 | 0.02 | 0.05 | 0.02 | 0.01 | 0.04 | 0.03 | 0.03 | 0.02 | 0.07 | 0.08 | 0.06 | 0.04 | 0.06 | 0.04 | 0.07 | 0.06 | 0.07 | 0.06 | 0.05 |
 
 ## By year
 
@@ -110,7 +110,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=5), gross Sharpe 0.74
 
-- Top 1% of name-days: 56% of the gross P&L (20% of the absolute contributions); top 10 names: 11%.
+- Top 1% of name-days: 57% of the gross P&L (20% of the absolute contributions); top 10 names: 11%.
 - Returns clipped at ±30%: gross Sharpe 0.69 (return a year 1.82% against 1.95%).
 - Against the market: long side 1.43% a year (Sharpe 0.55), short side 0.50% (Sharpe 0.21; positive = its names lagged the market); long share 74%. Raw: long 9.31%, short -7.36%.
 
@@ -168,7 +168,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | COST@2004-01-02 | COST | -0.129% | -7.7% | 1870 |
 | EBAY@2004-01-02 | EBAY | 0.116% | 7.0% | 1365 |
 | MYGN@2004-01-02 | MYGN | 0.112% | 6.7% | 1018 |
-| DDS@2004-01-02 | DDS | 0.112% | 6.7% | 1392 |
+| DDS@2004-01-02 | DDS | 0.111% | 6.7% | 1392 |
 | CFR@2004-01-02 | CFR | -0.108% | -6.5% | 1405 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **21,478**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **56,702**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

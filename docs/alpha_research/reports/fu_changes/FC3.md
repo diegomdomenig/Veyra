@@ -263,3 +263,50 @@ Each cell shows, in order:
   - Fixed by renaming them `__line1..__line10`.
 - Evaluations waited little for a slot tonight. Each two-way evaluation took 11-20 s; the first batch of 14 ran in about 9 minutes.
 - No frame diagnostic printed anything from 2022 on: every frame was filtered to period end, availability and filing before 2022 first.
+
+## Point-in-time fix (2026-12-18)
+
+**What was wrong.**
+- **The quarter's date.** `t_Q` was the latest of the quarter's `assets`, `cfo_q` and `revenue_q` availability, ignoring missing ones. In real time, before the 10-Q, only the release's `revenue_q` existed. The quarter then appeared at the release with the 10-Q lines NaN, hiding the previous quarter. The full data dated it at the 10-Q and kept showing the previous quarter until then.
+  - The audit's real-data truncation check found the main `__tenq_mag_vs` cross-section 0.83-0.98 rank-correlated, full against real time, on the session before each cutoff.
+- **The score's history.** `brd_chg` and `brd_m4` were dated by the latest availability of the lagged scores (`av_hist`), which moves a row later when a lag is published late.
+- **Late inputs.** A lagged input published after `t_Q` blanked the whole signal where the full data had it, but not in real time (for example `assets[4]` in revenue growth G4, which needs it only as a fallback scaler). Likewise, a lease liability published after the assets changed `AX`.
+
+**The fix:**
+- `t_Q` = the first of the quarter's `assets` and `cfo_q` availability (both come only from the 10-Q/10-K), and not before its `revenue_q`. A quarter has no row until then, so real time and the full data both show the previous quarter until the 10-Q.
+  - In period ends of 2011-mid 2021: 85.5% of quarters have both items on the same date.
+  - 5.0% have `cfo_q` first published after the assets. Those are now dated at the assets, with the cash-flow signals missing.
+  - 3% have neither item and now have no row; before, they sat at the release with the score NaN.
+- Every input (value and date) first public after `t_Q` is treated as missing before the signals are computed (FC10's rule).
+- `AX` is dated at the assets. A lease liability published later counts as 0, as it did in real time.
+- `brd_chg` and `brd_m4` are dated at `t_Q`, and a previous quarter's score counts only if it was public by then.
+- Names, descriptions and the main are unchanged.
+
+**Truncation check after the fix** (cutoffs 2013-05-06, 2015-11-02, 2018-02-20, 2020-08-10, 2021-11-15):
+- **Frame side:** 0 moved, 0 missing, 0 date and 0 value mismatches at every cutoff, for all 19 quantities (`brd`, `brd_chg`, `brd_m4`, the 6 other breadth scores, `m1`-`m10`).
+- **Panel side:** 0 value and 0 age mismatches in the laid `m5`, `m6`, `m8`, `m9`, `m10`, `brd`, `brd_chg`, `brd_m4` and `brd_tenq`.
+  - 0 differing universe name-sessions for the main's `__tenq_mag` score and for `__blend5` (before vol sizing, which scales both sides by the same number).
+  - The last cutoff was checked on its 500 preceding sessions; the other four on every session before the cutoff.
+- **Other checks:** the seeded leak checks (scratch `FC3/leakcheck.py`) pass for all 49. `tests/test_alpha_lookback_static.py` and `tests/test_dx_fn.py` pass.
+
+**Re-run on `ex`.** All 49 FC3 expressions were re-run. The table gives gross Sharpe, before → after; "before" is the latest stored `ex` run on the current panel.
+
+| Expression | Styled h0 | Styled best (h) | Plain h0 | Plain best (h) |
+|---|---|---|---|---|
+| `__tenq_mag_vs` (main) | 0.89 → 0.89 | 0.89 (0) → 0.89 (0) | 0.75 → 0.75 | 0.75 (0) → 0.75 (0) |
+| `__blend5_vs` (runner-up, h0 pick) | 0.95 → 0.98 | 0.95 (0) → 0.98 (0) | 0.77 → 0.79 | 0.77 (0) → 0.79 (0) |
+| `__xesue_vs` (runner-up) | 0.66 → 0.69 | 0.66 (0) → 0.69 (0) | 0.58 → 0.61 | 0.58 (0) → 0.61 (0) |
+| `(catalogue)` | 0.52 → 0.54 | 0.52 (0) → 0.54 (0) | 0.44 → 0.45 | 0.44 (0) → 0.45 (0) |
+| `__late` | −0.20 → −0.08 | 0.22 (60) → 0.28 (60) | −0.28 → −0.08 | 0.07 → 0.14 |
+
+- The styled h0 rose by 0.01 on average over the 49 (mean absolute change 0.02).
+- Only `__late` moved by more than 0.1. It trades the score from 60 sessions after `t_Q`, so it depends most on when a quarter replaces the previous one.
+
+**`cf` re-run of the main** (one logged view, as approved):
+
+| `__tenq_mag_vs` on `cf` | Styled h0 · residual · IC t · net | Styled by year (h0) | Plain h0 · net | Plain by year (h0) | Half-lives (styled, h0 … h60) |
+|---|---|---|---|---|---|
+| Before | 1.40 · 1.83 · 3.5 · 0.95 | 2022 2.01, 2023 0.68 | 1.34 · 0.88 | 2022 1.80, 2023 0.80 | 1.40 / 1.26 / 1.20 / 1.15 / 1.07 / 0.99 / 0.98 |
+| After | 1.38 · 1.80 · 3.5 · 0.93 | 2022 2.00, 2023 0.66 | 1.31 · 0.85 | 2022 1.79, 2023 0.76 | 1.38 / 1.24 / 1.18 / 1.14 / 1.05 / 1.00 / 0.98 |
+
+- The main and its conclusions stand. The runners-up were not re-run on `cf`; their `ex` results moved by 0.03 or less.

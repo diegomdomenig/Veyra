@@ -74,7 +74,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
 | 0 | -0.30 | 0.37 | -0.50% | 0.88% | 7.0% |
-| 2 | -0.27 | 0.20 | -0.46% | 0.56% | 4.4% |
+| 2 | -0.27 | 0.20 | -0.47% | 0.56% | 4.4% |
 | 5 | -0.28 | 0.13 | -0.47% | 0.43% | 3.4% |
 | 10 | -0.19 | 0.16 | -0.32% | 0.35% | 2.8% |
 | 20 | -0.20 | 0.15 | -0.33% | 0.32% | 2.5% |
@@ -142,7 +142,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2013-01-31 | CLN@2004-01-02 | CLSN | 0.00203 | -81.2% | -0.1646% | -2.6% | yes |
 | 2018-05-31 | SNTA@2007-02-06 | MDGL | 0.00092 | 145.0% | 0.1330% | 2.1% |  |
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00056 | 230.9% | 0.1300% | 2.1% |  |
-| 2015-05-06 | GEVA@2011-11-04 | GEVA | -0.00116 | 112.2% | -0.1295% | -2.1% |  |
+| 2015-05-06 | GEVA@2011-11-04 | GEVA | -0.00115 | 112.2% | -0.1295% | -2.1% |  |
 | 2017-04-10 | STRP@2013-08-01 | STRP | -0.00084 | 151.2% | -0.1270% | -2.0% |  |
 | 2019-02-06 | MGNX@2013-10-10 | MGNX | 0.00093 | 130.4% | 0.1217% | 1.9% |  |
 
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,444**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **48,162**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

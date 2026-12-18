@@ -15,7 +15,7 @@ Family FU-S, catalogue idea FS42; neutralisation: industry+style; window ex (201
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 75% / 21% / 5% |
 | rank IC (1 session ahead), mean | -0.0001 |
 | IC information ratio, annualised | -0.08 |
-| IC t-stat (Newey-West, 10 lags) | -0.24 |
+| IC t-stat (Newey-West, 10 lags) | -0.25 |
 | years with positive IC | 50% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
 | event IC (scored names only), mean / t-stat | 0.0005 / 0.33 |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 1.02 | 0.89 |
 | Sharpe, gross, returns clipped at ±30% | 0.72 | 0.71 |
 | rank IC x 100 | -0.01 | -0.01 |
-| IC t-stat | -0.24 | -0.29 |
+| IC t-stat | -0.25 | -0.28 |
 | P&L t-stat, gross, unsmoothed | 2.28 | 2.17 |
 | Sharpe, gross, best-net half-life | 0.76 | 0.75 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.50 | 0.56 |
@@ -78,14 +78,14 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 5 | 0.49 | 0.77 | 1.27% | 0.47% | 3.8% |
 | 10 | 0.50 | 0.76 | 1.28% | 0.41% | 3.2% |
 | 20 | 0.50 | 0.75 | 1.23% | 0.35% | 2.8% |
-| 40 | 0.47 | 0.70 | 1.11% | 0.30% | 2.4% |
+| 40 | 0.47 | 0.70 | 1.10% | 0.30% | 2.4% |
 | 60 | 0.43 | 0.66 | 0.99% | 0.28% | 2.2% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | -0.01 | -0.01 | -0.01 | -0.01 | -0.02 | -0.01 | -0.01 | 0.01 | 0.01 | 0.01 | 0.01 | 0.01 | 0.02 | 0.02 | 0.02 | 0.02 | 0.02 | 0.02 | 0.04 | 0.03 |
+| IC x 100 | -0.01 | -0.01 | -0.01 | -0.01 | -0.01 | -0.01 | -0.01 | 0.01 | 0.01 | 0.01 | 0.01 | 0.01 | 0.02 | 0.02 | 0.02 | 0.02 | 0.02 | 0.02 | 0.04 | 0.03 |
 
 ## By year
 
@@ -101,7 +101,7 @@ Sharpe gross / net at the best-gross half-life (h=5), unsmoothed (h0) and at the
 | 2017 | -0.07 | 0.27 | -0.04 | 0.20 | -0.24 | 0.24 | -0.05 |
 | 2018 | -0.16 | -0.18 | -0.48 | -0.09 | -0.56 | -0.25 | -0.53 |
 | 2019 | 0.02 | 1.55 | 1.29 | 1.32 | 0.93 | 1.51 | 1.26 |
-| 2020 | -0.14 | 0.79 | 0.59 | 1.03 | 0.75 | 0.70 | 0.52 |
+| 2020 | -0.15 | 0.79 | 0.59 | 1.03 | 0.75 | 0.70 | 0.52 |
 | 2021 | -0.06 | 1.32 | 1.07 | 1.07 | 0.67 | 1.36 | 1.13 |
 
 ## Attribution of the gross P&L
@@ -116,7 +116,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
-| low | -44% | -0.89% | -0.53 | 0.24 |
+| low | -44% | -0.88% | -0.53 | 0.24 |
 | mid | 53% | 1.06% | 0.66 | 0.32 |
 | high | 91% | 1.82% | 0.97 | 0.44 |
 
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **21,016**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **56,450**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

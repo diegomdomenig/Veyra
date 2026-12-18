@@ -14,11 +14,11 @@ Family FU-Q, catalogue idea FQ16; neutralisation: industry+style; window ex (201
 | Sharpe, gross, returns clipped at ±30% (h=60 / h0) | 0.68 / 0.52 |
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 29% / 19% / 9% |
 | rank IC (1 session ahead), mean | 0.0016 |
-| IC information ratio, annualised | 0.96 |
-| IC t-stat (Newey-West, 10 lags) | 2.72 |
+| IC information ratio, annualised | 0.95 |
+| IC t-stat (Newey-West, 10 lags) | 2.71 |
 | years with positive IC | 50% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
-| event IC (scored names only), mean / t-stat | 0.0056 / 2.79 |
+| event IC (scored names only), mean / t-stat | 0.0055 / 2.79 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 1.12 |
 | best-net smoothing half-life (sessions) | 60 |
 | Sharpe, gross, best-net half-life | 0.50 |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.48 | 0.47 |
 | Sharpe, gross, returns clipped at ±30% | 0.68 | 0.64 |
 | rank IC x 100 | 0.16 | 0.22 |
-| IC t-stat | 2.72 | 3.54 |
+| IC t-stat | 2.71 | 3.54 |
 | P&L t-stat, gross, unsmoothed | 1.12 | 1.10 |
 | Sharpe, gross, best-net half-life | 0.50 | 0.44 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.37 | 0.33 |
@@ -102,7 +102,7 @@ Sharpe gross / net at the best-gross half-life (h=60), unsmoothed (h0) and at th
 | 2018 | 0.74 | 2.54 | 2.40 | 1.72 | 1.54 | 2.54 | 2.40 |
 | 2019 | 0.25 | -0.40 | -0.54 | -0.62 | -0.79 | -0.40 | -0.54 |
 | 2020 | 0.10 | 1.57 | 1.43 | 0.21 | 0.03 | 1.57 | 1.43 |
-| 2021 | 0.60 | 1.83 | 1.71 | 2.03 | 1.87 | 1.83 | 1.71 |
+| 2021 | 0.60 | 1.83 | 1.71 | 2.03 | 1.88 | 1.83 | 1.71 |
 
 ## Attribution of the gross P&L
 
@@ -118,7 +118,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|
 | low | 121% | 3.65% | 0.70 | 0.64 |
 | mid | -27% | -0.81% | -0.22 | 0.35 |
-| high | 6% | 0.19% | 0.37 | 0.02 |
+| high | 6% | 0.18% | 0.37 | 0.02 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
@@ -150,7 +150,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 - Top 1% of name-days: -15% of the gross P&L (13% of the absolute contributions); top 10 names: -28%.
 - Returns clipped at ±30%: gross Sharpe 0.52 (return a year 2.86% against 2.22%).
-- Against the market: long side 1.99% a year (Sharpe 0.25), short side 0.24% (Sharpe 0.03; positive = its names lagged the market); long share 89%. Raw: long 9.25%, short -7.03%.
+- Against the market: long side 1.99% a year (Sharpe 0.25), short side 0.24% (Sharpe 0.03; positive = its names lagged the market); long share 89%. Raw: long 9.26%, short -7.03%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
@@ -160,13 +160,13 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| HTI@2004-11-01 | HALO | 0.436% | 19.7% | 1553 |
+| HTI@2004-11-01 | HALO | 0.436% | 19.6% | 1553 |
 | FOLD@2007-05-31 | FOLD | -0.410% | -18.4% | 921 |
 | ITMN@2004-01-02 | ITMN | -0.353% | -15.9% | 413 |
 | STRP@2013-08-01 |  | -0.336% | -15.1% | 482 |
 | ITCI@2014-01-31 | ITCI | -0.333% | -15.0% | 1395 |
 | AXSM@2015-11-19 | AXSM | 0.324% | 14.6% | 467 |
-| TGTX@2013-05-30 | TGTX | 0.297% | 13.4% | 1239 |
+| TGTX@2013-05-30 | TGTX | 0.296% | 13.3% | 1239 |
 | SGMO@2004-01-02 | SGMO | 0.283% | 12.7% | 1674 |
 | AEGR@2010-10-22 | AEGR | -0.280% | -12.6% | 361 |
 | DXCM@2005-04-14 | DXCM | -0.260% | -11.7% | 503 |
@@ -181,7 +181,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00865 | 230.9% | 1.9973% | 9.0% |  |
 | 2014-03-21 | ECYT@2011-02-04 | ECYT | 0.02141 | 92.4% | 1.9785% | 8.9% |  |
 | 2012-08-02 | HTI@2004-11-01 | HALO | 0.03442 | -49.8% | -1.7127% | -7.7% |  |
-| 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00981 | 171.6% | -1.6839% | -7.6% |  |
+| 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00981 | 171.6% | -1.6835% | -7.6% |  |
 | 2014-01-07 | NBIX@2004-01-02 | NBIX | 0.01763 | 89.7% | 1.5813% | 7.1% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,738**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **51,410**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

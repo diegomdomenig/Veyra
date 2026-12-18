@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.67 | 0.59 | 0.55 | 0.54 | 0.51 | 0.52 | 0.51 | 0.50 | 0.49 | 0.47 | 0.48 | 0.47 | 0.47 | 0.45 | 0.45 | 0.43 | 0.43 | 0.42 | 0.42 | 0.42 |
+| IC x 100 | 0.67 | 0.59 | 0.55 | 0.54 | 0.51 | 0.52 | 0.51 | 0.50 | 0.49 | 0.47 | 0.48 | 0.47 | 0.47 | 0.45 | 0.45 | 0.43 | 0.43 | 0.42 | 0.42 | 0.41 |
 
 ## By year
 
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,402**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **46,636**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

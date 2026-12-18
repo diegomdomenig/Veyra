@@ -18,8 +18,8 @@ Family FU-C, catalogue idea FC6; neutralisation: industry+style; window ex (2012
 | IC t-stat (Newey-West, 10 lags) | 6.89 |
 | years with positive IC | 90% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
-| event IC (scored names only), mean / t-stat | 0.0082 / 7.38 |
-| P&L t-stat, gross, unsmoothed (Newey-West) | 1.55 |
+| event IC (scored names only), mean / t-stat | 0.0082 / 7.37 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 1.54 |
 | best-net smoothing half-life (sessions) | 0 |
 | Sharpe, gross, best-net half-life | 0.47 |
 | Sharpe, net of 5 bps/side, best-net half-life | -0.08 |
@@ -46,7 +46,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | Sharpe, gross, returns clipped at ±30% | 0.51 | 0.36 |
 | rank IC x 100 | 0.56 | 0.67 |
 | IC t-stat | 6.89 | 6.68 |
-| P&L t-stat, gross, unsmoothed | 1.55 | 0.92 |
+| P&L t-stat, gross, unsmoothed | 1.54 | 0.92 |
 | Sharpe, gross, best-net half-life | 0.47 | 0.30 |
 | Sharpe, net of 5 bps/side, best-net half-life | -0.08 | -0.10 |
 | best-net half-life | 0 | 0 |
@@ -96,7 +96,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | 2012 | 0.66 | 0.74 | -0.02 | 0.74 | -0.02 | 0.74 | -0.02 |
 | 2013 | 0.36 | -0.40 | -1.29 | -0.40 | -1.29 | -0.40 | -1.29 |
 | 2014 | 0.55 | 1.35 | 0.40 | 1.35 | 0.40 | 1.35 | 0.40 |
-| 2015 | 1.14 | 1.66 | 1.09 | 1.66 | 1.09 | 1.66 | 1.09 |
+| 2015 | 1.14 | 1.65 | 1.08 | 1.65 | 1.08 | 1.65 | 1.08 |
 | 2016 | 0.42 | -0.38 | -0.95 | -0.38 | -0.95 | -0.38 | -0.95 |
 | 2017 | 1.09 | 1.90 | 1.23 | 1.90 | 1.23 | 1.90 | 1.23 |
 | 2018 | 0.39 | 0.69 | -0.09 | 0.69 | -0.09 | 0.69 | -0.09 |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,640**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **47,728**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

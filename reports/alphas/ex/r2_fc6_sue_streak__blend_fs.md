@@ -12,7 +12,7 @@ Family FU-C, catalogue idea FC6; neutralisation: industry+style; window ex (2012
 | Sharpe, gross, unsmoothed | 0.73 |
 | Sharpe, gross, after momentum and reversal (h=0 / h0) | 0.58 / 0.58 |
 | Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.78 / 0.78 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -98% / 12% / 11% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -97% / 12% / 11% |
 | rank IC (1 session ahead), mean | 0.0076 |
 | IC information ratio, annualised | 2.87 |
 | IC t-stat (Newey-West, 10 lags) | 8.86 |
@@ -29,7 +29,7 @@ Family FU-C, catalogue idea FC6; neutralisation: industry+style; window ex (2012
 | annual return, net of 5 bps | 0.33% |
 | daily turnover | 2.2% |
 | cost-model cost a year | 0.74% |
-| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 0.82% / 0.04% |
+| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 0.81% / 0.04% |
 | beta to the equal-weighted market | -0.00 |
 | universe coverage | 87% |
 
@@ -94,10 +94,10 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | 0.92 | 1.34 | 0.53 | 1.34 | 0.53 | 0.38 | -0.02 |
-| 2013 | 0.79 | 1.07 | 0.24 | 1.07 | 0.24 | 0.01 | -0.46 |
-| 2014 | 0.70 | 1.43 | 0.67 | 1.43 | 0.67 | 1.13 | 0.70 |
+| 2013 | 0.79 | 1.06 | 0.24 | 1.06 | 0.24 | 0.01 | -0.46 |
+| 2014 | 0.70 | 1.44 | 0.68 | 1.44 | 0.68 | 1.13 | 0.70 |
 | 2015 | 1.43 | 2.35 | 1.82 | 2.35 | 1.82 | 2.05 | 1.69 |
-| 2016 | 0.55 | -0.30 | -0.82 | -0.30 | -0.82 | -0.71 | -1.04 |
+| 2016 | 0.55 | -0.30 | -0.83 | -0.30 | -0.83 | -0.72 | -1.04 |
 | 2017 | 1.44 | 2.37 | 1.77 | 2.37 | 1.77 | 1.16 | 0.78 |
 | 2018 | 0.42 | 0.25 | -0.38 | 0.25 | -0.38 | 0.54 | 0.19 |
 | 2019 | 0.12 | -0.91 | -1.52 | -0.91 | -1.52 | -0.06 | -0.43 |
@@ -110,7 +110,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=0), gross Sharpe 0.73
 
-- Top 1% of name-days: -98% of the gross P&L (12% of the absolute contributions); top 10 names: 11%.
+- Top 1% of name-days: -97% of the gross P&L (12% of the absolute contributions); top 10 names: 11%.
 - Returns clipped at ±30%: gross Sharpe 0.78 (return a year 1.24% against 1.19%).
 - Against the market: long side 0.97% a year (Sharpe 0.88), short side 0.21% (Sharpe 0.24; positive = its names lagged the market); long share 82%. Raw: long 8.85%, short -7.66%.
 
@@ -135,12 +135,12 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2014-01-09 | ICPT@2012-10-11 | ICPT | 0.00086 | 281.1% | 0.2424% | 2.0% |  |
+| 2014-01-09 | ICPT@2012-10-11 | ICPT | 0.00086 | 281.1% | 0.2428% | 2.0% |  |
 | 2012-10-03 | AVII@2004-01-02 | SRPT | 0.00109 | 199.7% | 0.2176% | 1.8% |  |
-| 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00053 | 295.4% | -0.1574% | -1.3% |  |
+| 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00053 | 295.4% | -0.1573% | -1.3% |  |
 | 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00090 | 171.6% | -0.1538% | -1.3% |  |
-| 2019-12-23 | ITCI@2014-01-31 | ITCI | 0.00078 | 193.5% | 0.1518% | 1.3% |  |
-| 2020-05-05 | PTLA@2013-05-22 | PTLA | 0.00111 | 130.0% | 0.1445% | 1.2% |  |
+| 2019-12-23 | ITCI@2014-01-31 | ITCI | 0.00078 | 193.5% | 0.1516% | 1.3% |  |
+| 2020-05-05 | PTLA@2013-05-22 | PTLA | 0.00111 | 130.0% | 0.1446% | 1.2% |  |
 | 2020-03-19 | GES@2004-01-02 | GES | -0.00097 | 124.5% | -0.1207% | -1.0% |  |
 | 2013-01-31 | CLN@2004-01-02 | CLSN | 0.00147 | -81.2% | -0.1193% | -1.0% | yes |
 | 2015-05-06 | GEVA@2011-11-04 | GEVA | -0.00103 | 112.2% | -0.1156% | -1.0% |  |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **31,292**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **46,734**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

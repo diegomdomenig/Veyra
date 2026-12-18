@@ -6,12 +6,16 @@ of the year-on-year growth from the previous quarter, scaled by the firm's own h
 accelerations. Report: docs/alpha_research/reports/fu_changes/FC1.md.
 
 Timing (decision 1): every quantity is built per company x period end from the XBRL tables
-and dated by the latest ``avail`` of every input it uses, lagged quarters included
-(``revenue_q`` and ``net_income_q`` from the earnings release when one came before the
-10-Q, counted from its acceptance day if accepted before 15:30; every other item from the
-filing date + 1 calendar day), then laid on the panel with ``dx._fn_data.lay``: row t shows
-the latest period whose inputs were all public by 15:30 of t. Nothing of the price panel is
-read except the previous session's liquidity rank in the conditioned variants.
+and dated at the quarter's own value's ``avail`` (``revenue_q`` and ``net_income_q`` from
+the earnings release when one came before the 10-Q, counted from its acceptance day if
+accepted before 15:30; every other item from the filing date + 1 calendar day). A lagged
+input (last year's value and assets, earlier quarters' growth, the standardisation history)
+counts only if it was public by then, else it is missing; so no row moves later and what a
+session shows never depends on a later filing (point-in-time fix 2026-12-18: the quantities
+were dated by the latest ``avail`` of every input, lags included). Laid on the panel with
+``dx._fn_data.lay``: row t shows the latest period whose own value was public by 15:30 of
+t. Nothing of the price panel is read except the previous session's liquidity rank in the
+conditioned variants.
 
 Look-back (decision 12): the standardised acceleration reads 13 quarters back (the
 acceleration of quarter q-8 compares growth of q-8 with q-9, i.e. values of q-12 and q-13),
@@ -58,9 +62,10 @@ def _standardise(df: pl.DataFrame, col: str, nlags: int = 8, min_n: int = 4) -> 
     """``col / sd`` (D4 recipe): sd = the standard deviation of the firm's previous
     ``nlags`` values of ``col`` (quarters q-1 ... q-nlags, at least ``min_n``), floored at
     20% of their mean absolute value; clipped to +-6. Adds ``<col>_sur`` and its
-    availability ``<col>_sur__av`` (the latest over the current value and the lags used;
-    the current value's own availability where the score cannot be computed, so a quarter
-    without a score hides older ones on the panel)."""
+    availability ``<col>_sur__av``: the quarter's own date ``<col>__av``. A previous value
+    counts only if it was public by then (one first published later is missing), so no row
+    moves later and what a session shows never depends on a later filing (point-in-time fix
+    2026-12-18; FC10's rule). A quarter without a score hides older ones on the panel."""
     base = df.select("cik", "end", col, f"{col}__av")
     w = base
     for k in range(1, nlags + 1):
@@ -69,9 +74,12 @@ def _standardise(df: pl.DataFrame, col: str, nlags: int = 8, min_n: int = 4) -> 
             on=["cik", "end"],
             how="left",
         )
-    h = np.column_stack(
-        [w[f"{col}_{k}"].to_numpy().astype(np.float64) for k in range(1, nlags + 1)]
-    )
+    own = pl.col(f"{col}__av")
+    h = np.column_stack([
+        w.select(pl.when(pl.col(f"{col}__av_{k}") <= own).then(pl.col(f"{col}_{k}")))
+        .to_series().cast(pl.Float64).fill_null(np.nan).to_numpy()
+        for k in range(1, nlags + 1)
+    ])  # fmt: skip
     h = np.where(np.isfinite(h), h, np.nan)
     n = np.isfinite(h).sum(axis=1)
     with np.errstate(invalid="ignore", divide="ignore"), warnings.catch_warnings():
@@ -83,17 +91,13 @@ def _standardise(df: pl.DataFrame, col: str, nlags: int = 8, min_n: int = 4) -> 
     ok = (n >= min_n) & np.isfinite(x) & (sd > 0)
     with np.errstate(invalid="ignore", divide="ignore"):
         s = np.where(ok, np.clip(x / sd, -6, 6), np.nan)
-    lag_av = [pl.when(pl.col(f"{col}_{k}").is_not_null()).then(pl.col(f"{col}__av_{k}"))
-              for k in range(1, nlags + 1)]  # fmt: skip
     return w.select(
         "cik", "end",
         pl.Series(f"{col}_sur", s),
-        pl.when(pl.col(f"{col}__av").is_not_null())
-        .then(_mx(f"{col}__av", *lag_av)).alias(f"{col}_sur__av"),
+        own.alias(f"{col}_sur__av"),
         # the scale itself, dated like the score (``__shrink``)
         pl.Series(f"{col}_sd", np.where(ok, sd, np.nan)),
-        pl.when(pl.col(f"{col}__av").is_not_null())
-        .then(_mx(f"{col}__av", *lag_av)).alias(f"{col}_sd__av"),
+        own.alias(f"{col}_sd__av"),
     )  # fmt: skip
 
 
@@ -105,65 +109,53 @@ def _growth(item: str, mode: str) -> pl.DataFrame:
       ``(x - x[4]) / max(|x[4]|, 0.01 x assets[4])``; clipped to [-2, 2] (D3).
     - ``mode="assets"`` (profit lines): ``g = SD4(x) / assets[4]`` (D3, D5).
     - ``mode="diff"``: ``g = SD4(x)`` in dollars (scaled by market cap on the panel).
+
+    Every quantity is dated at the quarter's own date ``y__av``; a lagged input (``x[4]``,
+    ``assets[4]``, a previous quarter's growth) counts only if it was public by then, else it
+    is missing (point-in-time fix 2026-12-18; FC10's rule).
     """
     from veyra.research.alphas.dx import _fn_data as D
 
     w = D.wide([item, "assets"]).rename({item: "y", f"{item}__av": "y__av"})
     w = w.filter(pl.col("y").is_not_null())
     w = D.lag_join(w, ["y", "assets"], 4)
-    y, y4, a4 = pl.col("y"), pl.col("y__l"), pl.col("assets__l")
-    a4 = pl.when(a4 > 0).then(a4)
+    own = pl.col("y__av")
+    y = pl.col("y")
+    y4 = pl.when(pl.col("y__av__l") <= own).then(pl.col("y__l"))
+    a4 = pl.when((pl.col("assets__av__l") <= own) & (pl.col("assets__l") > 0))
+    a4 = a4.then(pl.col("assets__l"))
     if mode == "log":
         pos = (y > 0) & (y4 > 0)
         den = pl.max_horizontal(y4.abs(), 0.01 * a4)
         g = pl.when(pos).then((y / y4).log()).otherwise((y - y4) / den).clip(-2.0, 2.0)
-        g_av = pl.when(pos).then(_mx("y__av", "y__av__l")).otherwise(
-            _mx("y__av", "y__av__l", "assets__av__l"))  # fmt: skip
     elif mode == "diff":  # in dollars, for a price-scaled score
         g = y - y4
-        g_av = _mx("y__av", "y__av__l")
     elif mode == "assets":
         g = (y - y4) / a4
-        g_av = _mx("y__av", "y__av__l", "assets__av__l")
     else:
         raise ValueError(mode)
     ok = g.is_finite()
     w = w.select(
         "cik", "end", "y", "y__av",
         pl.when(ok).then(g).alias("g"),
-        pl.when(ok).then(g_av).alias("g__av"),
+        pl.col("y__av").alias("g__av"),
     )  # fmt: skip
-    w = w.with_columns(pl.coalesce("g__av", "y__av").alias("g__av_any"))
     w = _lag(w, ["g"], 1, "_1")
     w = _lag(w, ["g"], 2, "_2")
     w = _lag(w, ["g"], 3, "_3")
     w = _lag(w, ["g"], 4, "_4")
-    g, gl = pl.col("g"), {k: pl.col(f"g_{k}") for k in (1, 2, 3, 4)}
+    g = pl.col("g")
+    gl = {k: pl.when(pl.col(f"g__av_{k}") <= own).then(pl.col(f"g_{k}")) for k in (1, 2, 3, 4)}
     m4 = (gl[1] + gl[2] + gl[3] + gl[4]) / 4
-
-    def av(x: pl.Expr, *ks: int) -> pl.Expr:
-        """The latest input's availability where x exists, else the quarter's own value's."""
-        return (
-            pl.when(x.is_not_null())
-            .then(_mx("g__av", *[f"g__av_{k}" for k in ks], "y__av"))
-            .otherwise(pl.col("y__av"))
-        )
-
     return w.select(
-        "cik", "end", "y", "y__av", "g",
-        pl.col("g__av_any").alias("g__av"),
-        (pl.col("g") - pl.col("g_1")).alias("acc"),
+        "cik", "end", "y", "y__av", "g", "g__av",
+        (g - gl[1]).alias("acc"), own.alias("acc__av"),
         # two-quarter acceleration g - g[2] (``__acc2``)
-        (pl.col("g") - pl.col("g_2")).alias("acc2"),
-        pl.when((pl.col("g") - pl.col("g_2")).is_not_null())
-        .then(_mx("g__av", "g__av_2", "y__av")).otherwise(pl.col("y__av")).alias("acc2__av"),
-        # the latest input's availability where acc exists, else the quarter's own value's
-        pl.when((pl.col("g") - pl.col("g_1")).is_not_null())
-        .then(_mx("g__av", "g__av_1", "y__av")).otherwise(pl.col("y__av")).alias("acc__av"),
+        (g - gl[2]).alias("acc2"), own.alias("acc2__av"),
         # three-quarter acceleration g - g[3] and growth against the mean of the previous
         # four quarters' growth (``__acc3``, ``__accm4``)
-        (g - gl[3]).alias("acc3"), av(g - gl[3], 3).alias("acc3__av"),
-        (g - m4).alias("accm4"), av(g - m4, 1, 2, 3, 4).alias("accm4__av"),
+        (g - gl[3]).alias("acc3"), own.alias("acc3__av"),
+        (g - m4).alias("accm4"), own.alias("accm4__av"),
     )  # fmt: skip
 
 
@@ -180,29 +172,28 @@ def _seas_frame() -> pl.DataFrame:
     """FC1(f), two-year version: ``s = ln(rev / rev[1])`` minus the mean of the same fiscal
     quarter's sequential change one and two years earlier, standardised by its own previous
     7 values (at least 4). The catalogue's three-year norm would read 21 quarters back with
-    its standardisation, past the 16-quarter cap of decision 12."""
+    its standardisation, past the 16-quarter cap of decision 12. Dated at the quarter's own
+    revenue availability; a lagged value counts only if public by then (as ``_growth``)."""
     from veyra.research.alphas.dx import _fn_data as D
 
     w = D.wide(["revenue_q"]).rename({"revenue_q": "y", "revenue_q__av": "y__av"})
     w = w.filter(pl.col("y").is_not_null())
     w = _lag(w, ["y"], 1, "_1")
-    pos = (pl.col("y") > 0) & (pl.col("y_1") > 0)
+    own = pl.col("y__av")
+    y1 = pl.when(pl.col("y__av_1") <= own).then(pl.col("y_1"))
+    pos = (pl.col("y") > 0) & (y1 > 0)
     w = w.select(
         "cik",
         "end",
         "y__av",
-        pl.when(pos).then((pl.col("y") / pl.col("y_1")).log()).alias("seq"),
-        pl.when(pos).then(_mx("y__av", "y__av_1")).alias("seq__av"),
+        pl.when(pos).then((pl.col("y") / y1).log()).alias("seq"),
+        own.alias("seq__av"),
     )
     w = _lag(w, ["seq"], 4, "_4")
     w = _lag(w, ["seq"], 8, "_8")
-    w = w.select(
-        "cik", "end",
-        (pl.col("seq") - (pl.col("seq_4") + pl.col("seq_8")) / 2).alias("s"),
-        pl.when((pl.col("seq") - pl.col("seq_4") - pl.col("seq_8")).is_not_null())
-        .then(_mx("seq__av", "seq__av_4", "seq__av_8", "y__av")).otherwise(pl.col("y__av"))
-        .alias("s__av"),
-    )  # fmt: skip
+    s4 = pl.when(pl.col("seq__av_4") <= own).then(pl.col("seq_4"))
+    s8 = pl.when(pl.col("seq__av_8") <= own).then(pl.col("seq_8"))
+    w = w.select("cik", "end", (pl.col("seq") - (s4 + s8) / 2).alias("s"), own.alias("s__av"))
     return _standardise(w, "s", nlags=7)
 
 
@@ -590,11 +581,13 @@ def fc1_acc2_blend_sue(p, c):
 # minus 0.5 (at least 6 available). Report: docs/alpha_research/reports/fu_changes/FC3.md.
 #
 # Timing: one row per company x period end (quarters with a ``revenue_q``), dated t_Q: the
-# latest of the quarter's own ``assets``, ``cfo_q`` and ``revenue_q`` availability (the
-# 10-Q/10-K filing date + 1). A signal counts only if every input it reads, current and
-# lagged quarters, was available by then (a value first reported in a later filing makes it
-# missing). Laid on the panel with ``dx._fn_data.lay``; a quarter whose score cannot be
-# computed hides older ones.
+# 10-Q/10-K filing date + 1, the first of the quarter's own ``assets`` and ``cfo_q``
+# availability (and not before its ``revenue_q``); a quarter has no row before its 10-Q. A
+# signal, and the score's change and four-quarter mean, counts only if every input it reads,
+# current and lagged quarters, was available by then (a value first reported in a later
+# filing makes it missing). Laid on the panel with ``dx._fn_data.lay``; a quarter whose score
+# cannot be computed hides older ones. (Point-in-time fix 2026-12-18: t_Q was the latest of
+# the three, ignoring missing ones, and the change was dated by its lags' availability.)
 # Look-back (decision 12): the signals read 5 quarters back (last year's asset turnover
 # divides by assets[5]); the change reads 6, the four-quarter mean 8.
 
@@ -638,16 +631,27 @@ def _fc3_frame() -> pl.DataFrame:
     w = D.wide(_FC3_ITEMS)
     w = w.filter(col("revenue_q").is_not_null() | col("assets").is_not_null())
     # assets without the ASC 842 lease liability (D5), for turnover compared across 2019
+    # (dated at the assets' filing; a lease liability first published later counts as 0, as
+    # it did in real time; point-in-time fix 2026-12-18)
+    lease = pl.when(col("op_lease_liab__av") <= col("assets__av")).then(col("op_lease_liab"))
     w = w.with_columns(
-        (col("assets") - col("op_lease_liab").fill_null(0.0)).alias("AX"),
-        pl.when(col("assets").is_not_null())
-        .then(_mx("assets__av", "op_lease_liab__av")).alias("AX__av"),
+        (col("assets") - lease.fill_null(0.0)).alias("AX"),
+        pl.when(col("assets").is_not_null()).then(col("assets__av")).alias("AX__av"),
     )  # fmt: skip
     w = _lag(w, [c for c in _FC3_ITEMS if c != "op_lease_liab"], 4, "_4")
     w = _lag(w, ["AX"], 1, "_1")
     w = _lag(w, ["AX"], 5, "_5")
-    w = w.filter(col("revenue_q").is_not_null())
-    own = _mx("assets__av", "cfo_q__av", "revenue_q__av")  # t_Q, the quarter's filing
+    # t_Q, the quarter's 10-Q/10-K: the first of its assets and cfo_q to be filed (neither comes
+    # from the release), and not before the revenue; a quarter has no row until then, so the
+    # panel shows the previous quarter until the 10-Q in real time as in the full data
+    # (point-in-time fix 2026-12-18: the latest of the three, ignoring missing ones, dated a
+    # quarter at the release in real time but at the 10-Q in the full data)
+    own = pl.max_horizontal(
+        col("revenue_q__av"), pl.min_horizontal(col("assets__av"), col("cfo_q__av"))
+    )
+    own = pl.when(col("assets__av").is_not_null() | col("cfo_q__av").is_not_null()).then(own)
+    w = w.filter(col("revenue_q").is_not_null() & col("revenue_q__av").is_not_null())
+    w = w.filter(own.is_not_null())
 
     def pos(e: pl.Expr) -> pl.Expr:
         return pl.when(e > 0).then(e)
@@ -691,6 +695,15 @@ def _fc3_frame() -> pl.DataFrame:
     def avn(c: str) -> str:  # availability column of an input
         return f"{c[:-2]}__av{c[-2:]}" if c[-2] == "_" and c[-1].isdigit() else f"{c}__av"
 
+    # an input first public after t_Q is missing (value and date), as in real time, rather
+    # than blanking the whole signal only where the full data has it (point-in-time fix)
+    w = w.with_columns(own.alias("av"))
+    own = col("av")
+    late = {c: col(avn(c)) > own for c in sorted({c for v in ins.values() for c in v})}
+    w = w.with_columns(
+        *[pl.when(~e).then(col(c)).alias(c) for c, e in late.items()],
+        *[pl.when(~e).then(col(avn(c))).alias(avn(c)) for c, e in late.items()],
+    )
     known = {k: _mx(*[avn(c) for c in ins[k]]) <= own for k in _FC3_K}
     m = {k: pl.when(e.is_finite() & known[k]).then(e) for k, e in m.items()}
     # the yes/no signals; 1, 4, 5 and 10 need no scaler
@@ -723,17 +736,18 @@ def _fc3_frame() -> pl.DataFrame:
         (_fc3_mean([B[k] for k in _FC3_TENQ], 3) - 0.5).alias("brd_tenq"),
     )
     # the score's history: change from the previous quarter, mean of the last four
+    # (dated ``av`` too: a previous quarter's score counts only if it was public by then)
     s = w.select("cik", "end", "brd", pl.col("av").alias("brd__av"))
     for k in (1, 2, 3):
         s = _lag(s, ["brd"], k, f"_{k}")
-    lags = [col("brd")] + [col(f"brd_{k}") for k in (1, 2, 3)]
-    lag_av = [pl.when(col(f"brd_{k}").is_not_null()).then(col(f"brd__av_{k}"))
-              for k in (1, 2, 3)]  # fmt: skip
+    bl = {
+        k: pl.when(col(f"brd__av_{k}") <= col("brd__av")).then(col(f"brd_{k}")) for k in (1, 2, 3)
+    }
+    lags = [col("brd")] + list(bl.values())
     s = s.select(
         "cik", "end",
-        (col("brd") - col("brd_1")).alias("brd_chg"),
+        (col("brd") - bl[1]).alias("brd_chg"),
         pl.when(col("brd").is_not_null()).then(_fc3_mean(lags, 3)).alias("brd_m4"),
-        _mx("brd__av", *lag_av).alias("av_hist"),
     )  # fmt: skip
     return w.join(s, on=["cik", "end"], how="left")
 
@@ -749,8 +763,7 @@ def _fc3_lay(p, q: str) -> tuple[np.ndarray, np.ndarray]:
     since the shown quarter became available)."""
     from veyra.research.alphas.dx import _fn_data as D
 
-    av = "av_hist" if q in ("brd_chg", "brd_m4") else "av"
-    df = _fc3_fr().select("cik", "end", pl.col(q).alias("x"), pl.col(av).alias("avail"))
+    df = _fc3_fr().select("cik", "end", pl.col(q).alias("x"), pl.col("av").alias("avail"))
     v, s = D.lay(p, df)
     return v.astype(np.float32), D.age(s).astype(np.float32)
 

@@ -97,7 +97,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | 2013 | 0.59 | -0.06 | -0.95 | -0.06 | -0.95 | -0.49 | -0.88 |
 | 2014 | 0.84 | 1.28 | 0.32 | 1.28 | 0.32 | 1.81 | 1.39 |
 | 2015 | 1.74 | 2.00 | 1.51 | 2.00 | 1.51 | 1.92 | 1.68 |
-| 2016 | 0.22 | -1.31 | -1.80 | -1.31 | -1.80 | -1.76 | -1.97 |
+| 2016 | 0.22 | -1.31 | -1.81 | -1.31 | -1.81 | -1.76 | -1.97 |
 | 2017 | 1.79 | 2.77 | 2.13 | 2.77 | 2.13 | 1.59 | 1.34 |
 | 2018 | 0.93 | 1.37 | 0.64 | 1.37 | 0.64 | 1.14 | 0.87 |
 | 2019 | 0.25 | -0.74 | -1.29 | -0.74 | -1.29 | -0.71 | -0.96 |
@@ -144,7 +144,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2020-05-05 | PTLA@2013-05-22 | PTLA | 0.00120 | 130.0% | 0.1559% | 1.1% |  |
 | 2013-01-31 | CLN@2004-01-02 | CLSN | 0.00163 | -81.2% | -0.1322% | -1.0% | yes |
 | 2019-06-06 | LJPC@2004-01-02 | LJPC | 0.00137 | 92.5% | 0.1271% | 0.9% |  |
-| 2014-10-06 | SOLR@2008-07-24 | GTAT | -0.00136 | -92.8% | 0.1264% | 0.9% | yes |
+| 2014-10-06 | SOLR@2008-07-24 | GTAT | -0.00136 | -92.8% | 0.1265% | 0.9% | yes |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **30,704**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **46,720**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

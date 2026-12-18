@@ -12,7 +12,7 @@ Family FU-C, catalogue idea FC6; neutralisation: industry+style; window ex (2012
 | Sharpe, gross, unsmoothed | -0.17 |
 | Sharpe, gross, after momentum and reversal (h=0 / h0) | -0.30 / -0.30 |
 | Sharpe, gross, returns clipped at ±30% (h=0 / h0) | -0.22 / -0.22 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 262% / 11% / 74% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 263% / 11% / 74% |
 | rank IC (1 session ahead), mean | 0.0015 |
 | IC information ratio, annualised | 1.01 |
 | IC t-stat (Newey-West, 10 lags) | 3.08 |
@@ -29,7 +29,7 @@ Family FU-C, catalogue idea FC6; neutralisation: industry+style; window ex (2012
 | annual return, net of 5 bps | -0.97% |
 | daily turnover | 3.2% |
 | cost-model cost a year | 0.99% |
-| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | -0.05% / -0.27% |
+| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | -0.05% / -0.26% |
 | beta to the equal-weighted market | -0.01 |
 | universe coverage | 100% |
 
@@ -46,7 +46,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | Sharpe, gross, returns clipped at ±30% | -0.22 | -0.05 |
 | rank IC x 100 | 0.15 | 0.16 |
 | IC t-stat | 3.08 | 2.96 |
-| P&L t-stat, gross, unsmoothed | -0.57 | -0.15 |
+| P&L t-stat, gross, unsmoothed | -0.57 | -0.14 |
 | Sharpe, gross, best-net half-life | -0.21 | -0.18 |
 | Sharpe, net of 5 bps/side, best-net half-life | -0.64 | -0.53 |
 | best-net half-life | 60 | 60 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.15 | 0.11 | 0.08 | 0.08 | 0.05 | 0.06 | 0.06 | 0.06 | 0.06 | 0.07 | 0.07 | 0.06 | 0.05 | 0.03 | 0.03 | 0.05 | 0.05 | 0.04 | 0.04 | 0.02 |
+| IC x 100 | 0.15 | 0.11 | 0.08 | 0.08 | 0.05 | 0.06 | 0.06 | 0.06 | 0.06 | 0.07 | 0.07 | 0.06 | 0.05 | 0.03 | 0.03 | 0.05 | 0.04 | 0.03 | 0.04 | 0.02 |
 
 ## By year
 
@@ -96,7 +96,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | 2012 | 0.34 | 2.60 | 1.73 | 2.60 | 1.73 | 2.11 | 1.76 |
 | 2013 | 0.53 | 1.18 | 0.23 | 1.18 | 0.23 | -0.24 | -0.82 |
 | 2014 | 0.18 | -0.63 | -1.61 | -0.63 | -1.61 | -0.43 | -1.04 |
-| 2015 | 0.53 | 1.26 | 0.45 | 1.26 | 0.45 | -0.67 | -1.11 |
+| 2015 | 0.53 | 1.25 | 0.45 | 1.25 | 0.45 | -0.67 | -1.11 |
 | 2016 | 0.33 | 0.54 | -0.32 | 0.54 | -0.32 | -0.47 | -0.95 |
 | 2017 | 0.26 | 1.65 | 0.62 | 1.65 | 0.62 | 0.93 | 0.37 |
 | 2018 | -0.20 | -2.22 | -3.10 | -2.22 | -3.10 | -2.73 | -3.26 |
@@ -110,7 +110,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=0), gross Sharpe -0.17
 
-- Top 1% of name-days: 262% of the gross P&L (11% of the absolute contributions); top 10 names: 74%.
+- Top 1% of name-days: 263% of the gross P&L (11% of the absolute contributions); top 10 names: 74%.
 - Returns clipped at ±30%: gross Sharpe -0.22 (return a year -0.37% against -0.30%).
 - Against the market: long side 0.24% a year (Sharpe 0.18), short side -0.54% (Sharpe -0.39; positive = its names lagged the market); long share -78%. Raw: long 8.10%, short -8.41%.
 
@@ -123,12 +123,12 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
 | MARA@2014-07-28 | MARA | -0.069% | 22.7% | 87 |
-| DRI@2004-01-02 | DRI | 0.058% | -19.2% | 1019 |
+| DRI@2004-01-02 | DRI | 0.058% | -19.1% | 1019 |
 | FATE@2013-10-01 | FATE | -0.058% | 18.9% | 382 |
 | FSLR@2006-11-17 | FSLR | 0.057% | -18.7% | 1295 |
 | NVAX@2004-01-02 | NVAX | -0.057% | 18.7% | 279 |
 | RECN@2004-01-02 | RGP | -0.055% | 18.1% | 812 |
-| MW@2004-01-02 | TLRD | -0.055% | 18.1% | 518 |
+| MW@2004-01-02 | TLRD | -0.055% | 18.0% | 518 |
 | AMC@2013-12-18 | AMC | 0.052% | -16.9% | 534 |
 | ESPR@2013-06-26 | ESPR | -0.050% | 16.5% | 623 |
 | PBF@2012-12-13 | PBF | -0.048% | 15.7% | 918 |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,584**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **47,672**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

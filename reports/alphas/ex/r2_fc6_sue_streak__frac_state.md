@@ -15,7 +15,7 @@ Family FU-C, catalogue idea FC6; neutralisation: industry+style; window ex (2012
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -72% / 12% / 19% |
 | rank IC (1 session ahead), mean | 0.0052 |
 | IC information ratio, annualised | 2.24 |
-| IC t-stat (Newey-West, 10 lags) | 6.83 |
+| IC t-stat (Newey-West, 10 lags) | 6.82 |
 | years with positive IC | 100% |
 | share of names scored exactly 0 (sparse above 50%) | 20% |
 | event IC (scored names only), mean / t-stat | 0.0060 / 6.82 |
@@ -45,8 +45,8 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.45 | 0.39 |
 | Sharpe, gross, returns clipped at ±30% | 0.68 | 0.43 |
 | rank IC x 100 | 0.52 | 0.67 |
-| IC t-stat | 6.83 | 6.34 |
-| P&L t-stat, gross, unsmoothed | 1.52 | 0.63 |
+| IC t-stat | 6.82 | 6.34 |
+| P&L t-stat, gross, unsmoothed | 1.52 | 0.62 |
 | Sharpe, gross, best-net half-life | 0.59 | 0.33 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.22 | 0.06 |
 | best-net half-life | 60 | 60 |
@@ -76,7 +76,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 0 | 0.06 | 0.47 | 0.09% | 0.34% | 2.7% |
 | 2 | 0.04 | 0.42 | 0.06% | 0.29% | 2.3% |
 | 5 | 0.05 | 0.42 | 0.06% | 0.28% | 2.2% |
-| 10 | 0.06 | 0.43 | 0.09% | 0.27% | 2.1% |
+| 10 | 0.06 | 0.43 | 0.08% | 0.27% | 2.1% |
 | 20 | 0.10 | 0.47 | 0.13% | 0.26% | 2.1% |
 | 40 | 0.15 | 0.53 | 0.21% | 0.25% | 2.0% |
 | 60 | 0.22 | 0.59 | 0.29% | 0.25% | 2.0% |
@@ -94,13 +94,13 @@ Sharpe gross / net at the best-gross half-life (h=60), unsmoothed (h0) and at th
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | 0.51 | -0.48 | -0.88 | -0.19 | -0.65 | -0.48 | -0.88 |
-| 2013 | 0.62 | 0.48 | 0.01 | 0.37 | -0.19 | 0.48 | 0.01 |
+| 2013 | 0.62 | 0.48 | 0.00 | 0.37 | -0.19 | 0.48 | 0.00 |
 | 2014 | 0.52 | 1.22 | 0.78 | 1.57 | 1.01 | 1.22 | 0.78 |
 | 2015 | 1.01 | 1.94 | 1.53 | 1.95 | 1.51 | 1.94 | 1.53 |
 | 2016 | 0.15 | -0.53 | -0.90 | -0.68 | -1.06 | -0.53 | -0.90 |
 | 2017 | 0.98 | 1.03 | 0.64 | 0.94 | 0.49 | 1.03 | 0.64 |
-| 2018 | 0.29 | 1.25 | 0.86 | 0.53 | 0.07 | 1.25 | 0.86 |
-| 2019 | 0.27 | 0.26 | -0.12 | -0.43 | -0.89 | 0.26 | -0.12 |
+| 2018 | 0.29 | 1.25 | 0.85 | 0.53 | 0.06 | 1.25 | 0.85 |
+| 2019 | 0.27 | 0.27 | -0.12 | -0.43 | -0.89 | 0.27 | -0.12 |
 | 2020 | 0.00 | -0.28 | -0.63 | -0.50 | -0.82 | -0.28 | -0.63 |
 | 2021 | 0.86 | 1.47 | 1.17 | 1.83 | 1.50 | 1.47 | 1.17 |
 
@@ -136,14 +136,14 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
 | 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00102 | 171.6% | -0.1745% | -2.2% |  |
-| 2018-09-18 | VKTX@2015-04-29 | VKTX | 0.00187 | 87.3% | 0.1634% | 2.1% |  |
+| 2018-09-18 | VKTX@2015-04-29 | VKTX | 0.00187 | 87.3% | 0.1637% | 2.1% |  |
 | 2019-10-10 | RARX@2016-10-26 | RARX | 0.00140 | 101.1% | 0.1411% | 1.8% |  |
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00060 | 230.9% | 0.1377% | 1.7% |  |
 | 2021-11-29 | KRYS@2017-09-20 | KRYS | -0.00105 | 121.7% | -0.1272% | -1.6% |  |
 | 2015-05-06 | GEVA@2011-11-04 | GEVA | -0.00112 | 112.2% | -0.1252% | -1.6% |  |
-| 2014-07-23 | PBYI@2012-10-19 | PBYI | 0.00041 | 295.4% | 0.1222% | 1.5% |  |
+| 2014-07-23 | PBYI@2012-10-19 | PBYI | 0.00041 | 295.4% | 0.1221% | 1.5% |  |
 | 2017-09-29 | ZGNX@2010-11-23 | ZGNX | -0.00068 | 172.2% | -0.1172% | -1.5% |  |
-| 2020-03-19 | GES@2004-01-02 | GES | -0.00087 | 124.5% | -0.1081% | -1.4% |  |
+| 2020-03-19 | GES@2004-01-02 | GES | -0.00087 | 124.5% | -0.1080% | -1.4% |  |
 | 2021-10-08 | CCXI@2012-02-08 | CCXI | -0.00110 | 96.0% | -0.1057% | -1.3% |  |
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.47
@@ -166,7 +166,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | BE@2018-07-25 | BE | 0.038% | 5.6% | 537 |
 | DPZ@2004-07-13 | DPZ | 0.033% | 4.9% | 2376 |
 | PAYC@2014-04-15 | PAYC | 0.032% | 4.8% | 1614 |
-| BAC@2004-01-02 | BAC | -0.030% | -4.4% | 2517 |
+| BAC@2004-01-02 | BAC | -0.030% | -4.5% | 2517 |
 | NBIX@2004-01-02 | NBIX | -0.030% | -4.4% | 2307 |
 | CREE@2004-01-02 | WOLF | -0.030% | -4.4% | 2506 |
 | POOL@2004-01-02 | POOL | 0.030% | 4.4% | 2517 |
@@ -175,7 +175,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|---|---|---|
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00072 | 230.9% | 0.1655% | 2.5% |  |
 | 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00093 | 171.6% | -0.1590% | -2.4% |  |
-| 2018-09-18 | VKTX@2015-04-29 | VKTX | 0.00171 | 87.3% | 0.1496% | 2.2% |  |
+| 2018-09-18 | VKTX@2015-04-29 | VKTX | 0.00171 | 87.3% | 0.1497% | 2.2% |  |
 | 2020-05-05 | PTLA@2013-05-22 | PTLA | 0.00115 | 130.0% | 0.1496% | 2.2% |  |
 | 2017-09-29 | ZGNX@2010-11-23 | ZGNX | -0.00074 | 172.2% | -0.1281% | -1.9% |  |
 | 2015-05-06 | GEVA@2011-11-04 | GEVA | -0.00108 | 112.2% | -0.1210% | -1.8% |  |
@@ -188,8 +188,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 0.44 | 0.57 | 0.54 |
+| 0.44 | 0.57 | 0.53 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **30,550**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **47,434**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

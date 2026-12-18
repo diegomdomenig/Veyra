@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.75 | 0.55 |
 | Sharpe, gross, returns clipped at ±30% | 1.00 | 0.59 |
 | rank IC x 100 | -0.10 | 0.14 |
-| IC t-stat | -0.86 | 1.23 |
+| IC t-stat | -0.86 | 1.24 |
 | P&L t-stat, gross, unsmoothed | 1.74 | 0.81 |
 | Sharpe, gross, best-net half-life | 0.74 | 0.40 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.53 | 0.26 |
@@ -77,7 +77,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 2 | 0.34 | 0.58 | 0.96% | 0.42% | 3.4% |
 | 5 | 0.32 | 0.56 | 0.91% | 0.40% | 3.2% |
 | 10 | 0.30 | 0.53 | 0.84% | 0.39% | 3.1% |
-| 20 | 0.34 | 0.56 | 0.94% | 0.38% | 3.0% |
+| 20 | 0.33 | 0.56 | 0.94% | 0.38% | 3.0% |
 | 40 | 0.45 | 0.67 | 1.26% | 0.38% | 3.0% |
 | 60 | 0.53 | 0.74 | 1.49% | 0.37% | 3.0% |
 
@@ -98,7 +98,7 @@ Sharpe gross / net at the best-gross half-life (h=60), unsmoothed (h0) and at th
 | 2014 | -0.61 | 0.98 | 0.77 | 0.60 | 0.35 | 0.98 | 0.77 |
 | 2015 | -0.66 | 1.10 | 0.86 | 0.98 | 0.71 | 1.10 | 0.86 |
 | 2016 | 0.49 | -0.42 | -0.68 | 0.01 | -0.27 | -0.42 | -0.68 |
-| 2017 | -0.01 | -1.13 | -1.35 | -0.94 | -1.19 | -1.13 | -1.35 |
+| 2017 | -0.02 | -1.13 | -1.34 | -0.94 | -1.19 | -1.13 | -1.34 |
 | 2018 | 0.18 | 3.10 | 2.86 | 2.26 | 1.98 | 3.10 | 2.86 |
 | 2019 | -0.56 | -1.05 | -1.28 | -1.04 | -1.30 | -1.05 | -1.28 |
 | 2020 | 0.00 | 1.50 | 1.27 | 0.62 | 0.33 | 1.50 | 1.27 |
@@ -140,7 +140,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00372 | 230.9% | 0.8593% | 4.1% |  |
 | 2012-04-19 | HGSI@2004-01-02 | HGSI | -0.00761 | 97.6% | -0.7430% | -3.5% |  |
 | 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.00384 | 170.8% | -0.6565% | -3.1% |  |
-| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00358 | 168.1% | -0.6016% | -2.8% |  |
+| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00358 | 168.1% | -0.6015% | -2.8% |  |
 | 2012-02-03 | ZOLT@2004-01-02 | ZOLT | 0.01486 | 38.4% | 0.5713% | 2.7% |  |
 | 2019-02-06 | MGNX@2013-10-10 | MGNX | 0.00391 | 130.4% | 0.5098% | 2.4% |  |
 | 2012-01-05 | DNDN@2004-01-02 | DNDN | -0.01239 | 39.7% | -0.4923% | -2.3% |  |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,094**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **51,466**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

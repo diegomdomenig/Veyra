@@ -76,7 +76,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 0 | 0.17 | 0.33 | 1.26% | 0.89% | 7.0% |
 | 2 | 0.22 | 0.35 | 1.55% | 0.73% | 5.8% |
 | 5 | 0.29 | 0.42 | 2.04% | 0.68% | 5.4% |
-| 10 | 0.36 | 0.49 | 2.49% | 0.66% | 5.2% |
+| 10 | 0.36 | 0.49 | 2.50% | 0.66% | 5.2% |
 | 20 | 0.34 | 0.48 | 2.33% | 0.63% | 5.0% |
 | 40 | 0.32 | 0.45 | 2.06% | 0.59% | 4.7% |
 | 60 | 0.37 | 0.50 | 2.29% | 0.58% | 4.6% |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.26 | 0.29 | 0.31 | 0.30 | 0.29 | 0.29 | 0.28 | 0.29 | 0.29 | 0.32 | 0.43 | 0.38 | 0.39 | 0.37 | 0.38 | 0.41 | 0.48 | 0.44 | 0.50 | 0.46 |
+| IC x 100 | 0.26 | 0.28 | 0.31 | 0.30 | 0.29 | 0.29 | 0.28 | 0.29 | 0.29 | 0.32 | 0.43 | 0.38 | 0.39 | 0.37 | 0.38 | 0.41 | 0.48 | 0.44 | 0.50 | 0.46 |
 
 ## By year
 
@@ -102,7 +102,7 @@ Sharpe gross / net at the best-gross half-life (h=60), unsmoothed (h0) and at th
 | 2018 | -0.90 | -0.69 | -0.84 | -1.40 | -1.57 | -0.69 | -0.84 |
 | 2019 | 0.79 | 2.15 | 2.02 | 1.30 | 1.15 | 2.15 | 2.02 |
 | 2020 | -0.11 | 0.20 | 0.07 | -0.78 | -0.91 | 0.20 | 0.07 |
-| 2021 | 1.24 | 1.27 | 1.11 | 1.50 | 1.31 | 1.27 | 1.11 |
+| 2021 | 1.23 | 1.28 | 1.11 | 1.50 | 1.31 | 1.28 | 1.11 |
 
 ## Attribution of the gross P&L
 
@@ -122,7 +122,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| CWEI@2004-01-02 |  | 0.650% | 20.9% | 639 |
+| CWEI@2004-01-02 |  | 0.650% | 20.8% | 639 |
 | TSRO@2012-06-28 |  | -0.554% | -17.8% | 1407 |
 | ANGI@2011-11-17 | ANGI | 0.458% | 14.7% | 874 |
 | W@2014-10-02 | W | -0.450% | -14.4% | 1458 |
@@ -150,13 +150,13 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 - Top 1% of name-days: 93% of the gross P&L (13% of the absolute contributions); top 10 names: -19%.
 - Returns clipped at ±30%: gross Sharpe 0.34 (return a year 2.36% against 2.40%).
-- Against the market: long side -1.93% a year (Sharpe -0.23), short side 4.35% (Sharpe 0.54; positive = its names lagged the market); long share -80%. Raw: long 5.88%, short -3.48%.
+- Against the market: long side -1.93% a year (Sharpe -0.23), short side 4.35% (Sharpe 0.54; positive = its names lagged the market); long share -80%. Raw: long 5.88%, short -3.49%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 24% | 0.57% | 0.13 | 0.32 |
 | mid | 61% | 1.47% | 0.27 | 0.36 |
-| high | 15% | 0.35% | 0.09 | 0.32 |
+| high | 15% | 0.36% | 0.09 | 0.32 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
@@ -181,7 +181,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2012-02-15 | DF@2004-01-02 | DF | 0.16065 | 10.3% | 1.6553% | 6.9% |  |
 | 2016-06-29 | TSRO@2012-06-28 | TSRO | -0.01522 | 108.0% | -1.6438% | -6.9% |  |
 | 2020-03-16 | BKD@2005-11-22 | BKD | 0.04356 | -36.0% | -1.5670% | -6.5% |  |
-| 2012-01-26 | CRK@2004-01-02 | CRK | 0.15022 | -9.3% | -1.4000% | -5.9% |  |
+| 2012-01-26 | CRK@2004-01-02 | CRK | 0.15022 | -9.3% | -1.4000% | -5.8% |  |
 | 2012-05-31 | END@2004-06-15 | END | 0.01878 | 70.5% | 1.3239% | 5.5% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **30,200**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **50,472**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

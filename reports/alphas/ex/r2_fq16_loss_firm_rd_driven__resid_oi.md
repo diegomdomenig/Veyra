@@ -29,7 +29,7 @@ Family FU-Q, catalogue idea FQ16; neutralisation: industry+style; window ex (201
 | annual return, net of 5 bps | 4.68% |
 | daily turnover | 4.2% |
 | cost-model cost a year | 3.39% |
-| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 3.74% / 1.64% |
+| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 3.73% / 1.64% |
 | beta to the equal-weighted market | -0.03 |
 | universe coverage | 14% |
 
@@ -75,11 +75,11 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 |---|---|---|---|---|---|
 | 0 | 0.86 | 1.03 | 4.49% | 0.62% | 4.9% |
 | 2 | 0.90 | 1.05 | 4.68% | 0.53% | 4.2% |
-| 5 | 0.88 | 1.03 | 4.54% | 0.51% | 4.0% |
+| 5 | 0.88 | 1.02 | 4.53% | 0.51% | 4.0% |
 | 10 | 0.85 | 1.00 | 4.38% | 0.49% | 3.9% |
 | 20 | 0.84 | 0.99 | 4.28% | 0.48% | 3.8% |
 | 40 | 0.90 | 1.04 | 4.50% | 0.46% | 3.7% |
-| 60 | 0.86 | 1.00 | 4.25% | 0.46% | 3.6% |
+| 60 | 0.86 | 1.00 | 4.24% | 0.46% | 3.6% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
@@ -98,11 +98,11 @@ Sharpe gross / net at the best-gross half-life (h=2), unsmoothed (h0) and at the
 | 2014 | 0.99 | 1.46 | 1.31 | 1.28 | 1.11 | 1.46 | 1.31 |
 | 2015 | 0.55 | 1.70 | 1.54 | 1.69 | 1.52 | 1.70 | 1.54 |
 | 2016 | -0.38 | -1.69 | -1.84 | -1.63 | -1.80 | -1.69 | -1.84 |
-| 2017 | 0.28 | -0.82 | -0.98 | -0.78 | -0.95 | -0.82 | -0.98 |
-| 2018 | 2.09 | 2.50 | 2.36 | 2.54 | 2.38 | 2.50 | 2.36 |
+| 2017 | 0.28 | -0.81 | -0.97 | -0.77 | -0.94 | -0.81 | -0.97 |
+| 2018 | 2.09 | 2.49 | 2.35 | 2.54 | 2.38 | 2.49 | 2.35 |
 | 2019 | 0.68 | 0.52 | 0.35 | 0.57 | 0.39 | 0.52 | 0.35 |
 | 2020 | 1.25 | 2.60 | 2.46 | 2.54 | 2.38 | 2.60 | 2.46 |
-| 2021 | 1.58 | 0.84 | 0.70 | 0.82 | 0.66 | 0.84 | 0.70 |
+| 2021 | 1.58 | 0.83 | 0.69 | 0.81 | 0.66 | 0.83 | 0.69 |
 
 ## Attribution of the gross P&L
 
@@ -112,7 +112,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 - Top 1% of name-days: 8% of the gross P&L (13% of the absolute contributions); top 10 names: 13%.
 - Returns clipped at ±30%: gross Sharpe 1.21 (return a year 5.71% against 5.46%).
-- Against the market: long side 3.74% a year (Sharpe 0.50), short side 1.64% (Sharpe 0.24; positive = its names lagged the market); long share 70%. Raw: long 11.61%, short -6.15%.
+- Against the market: long side 3.73% a year (Sharpe 0.50), short side 1.64% (Sharpe 0.24; positive = its names lagged the market); long share 70%. Raw: long 11.61%, short -6.15%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
@@ -150,13 +150,13 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 - Top 1% of name-days: 4% of the gross P&L (13% of the absolute contributions); top 10 names: 5%.
 - Returns clipped at ±30%: gross Sharpe 1.18 (return a year 5.59% against 5.36%).
-- Against the market: long side 3.79% a year (Sharpe 0.51), short side 1.48% (Sharpe 0.22; positive = its names lagged the market); long share 72%. Raw: long 11.66%, short -6.31%.
+- Against the market: long side 3.80% a year (Sharpe 0.51), short side 1.48% (Sharpe 0.22; positive = its names lagged the market); long share 72%. Raw: long 11.67%, short -6.31%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 33% | 1.75% | 0.52 | 0.41 |
 | mid | 25% | 1.32% | 0.41 | 0.36 |
-| high | 43% | 2.29% | 0.86 | 0.23 |
+| high | 43% | 2.30% | 0.86 | 0.23 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
@@ -176,7 +176,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2012-10-03 | AVII@2004-01-02 | SRPT | 0.01192 | 199.7% | 2.3812% | 4.4% |  |
 | 2012-04-19 | HGSI@2004-01-02 | HGSI | -0.02165 | 97.6% | -2.1132% | -3.9% |  |
 | 2012-03-28 | AMLN@2004-01-02 | AMLN | -0.03879 | 54.5% | -2.1123% | -3.9% |  |
-| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00772 | 230.9% | 1.7824% | 3.3% |  |
+| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00772 | 230.9% | 1.7825% | 3.3% |  |
 | 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.01039 | 170.8% | -1.7744% | -3.3% |  |
 | 2019-02-25 | ONCE@2015-01-30 | ONCE | -0.01202 | 120.1% | -1.4440% | -2.7% |  |
 | 2018-05-31 | SNTA@2007-02-06 | MDGL | -0.00890 | 145.0% | -1.2900% | -2.4% |  |
@@ -188,8 +188,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 0.55 | 0.58 | 1.62 |
+| 0.55 | 0.58 | 1.63 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,528**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **50,906**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

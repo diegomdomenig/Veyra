@@ -125,12 +125,12 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | VRTS@2009-01-02 | VRTS | -0.174% | -30.8% | 1526 |
 | QCOM@2004-01-02 | QCOM | 0.169% | 30.0% | 1493 |
 | MRC@2012-04-12 | MRC | -0.119% | -21.2% | 408 |
-| GCO@2004-01-02 | GCO | 0.117% | 20.8% | 820 |
+| GCO@2004-01-02 | GCO | 0.117% | 20.7% | 820 |
 | STMP@2004-01-02 | STMP | 0.109% | 19.4% | 532 |
 | PVH@2004-01-02 | PVH | 0.109% | 19.3% | 720 |
 | GPS@2004-01-02 | GPS | -0.106% | -18.8% | 1712 |
-| PLAY@2014-10-10 | PLAY | 0.104% | 18.5% | 728 |
-| CERN@2004-01-02 | CERN | 0.102% | 18.1% | 1120 |
+| PLAY@2014-10-10 | PLAY | 0.104% | 18.4% | 728 |
+| CERN@2004-01-02 | CERN | 0.102% | 18.0% | 1120 |
 | ILMN@2004-01-02 | ILMN | 0.101% | 18.0% | 445 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
@@ -139,7 +139,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2020-03-09 | MRC@2012-04-12 | MRC | 0.01275 | -51.4% | -0.6549% | -11.6% |  |
 | 2020-01-28 | DLPH@2017-12-05 | DLPH | 0.01072 | 59.8% | 0.6410% | 11.4% |  |
 | 2020-03-24 | TOL@2004-01-02 | TOL | 0.01534 | 39.1% | 0.5990% | 10.6% |  |
-| 2020-03-16 | TOL@2004-01-02 | TOL | 0.01682 | -29.3% | -0.4924% | -8.8% |  |
+| 2020-03-16 | TOL@2004-01-02 | TOL | 0.01682 | -29.3% | -0.4924% | -8.7% |  |
 | 2020-03-13 | EXTN@2015-11-04 | EXTN | 0.00836 | 55.7% | 0.4654% | 8.3% |  |
 | 2020-08-21 | CTR@2004-01-02 | CATO | 0.02097 | -21.5% | -0.4514% | -8.0% |  |
 | 2020-10-12 | DDS@2004-01-02 | DDS | 0.01670 | 27.0% | 0.4512% | 8.0% |  |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **20,666**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **56,646**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

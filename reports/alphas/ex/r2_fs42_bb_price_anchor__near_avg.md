@@ -95,7 +95,7 @@ Sharpe gross / net at the best-gross half-life (h=10), unsmoothed (h0) and at th
 |---|---|---|---|---|---|---|---|
 | 2012 | -0.03 | 1.06 | 0.65 | 0.32 | -1.06 | 1.06 | 0.65 |
 | 2013 | 0.11 | 0.20 | -0.20 | 0.50 | -0.63 | 0.20 | -0.20 |
-| 2014 | 0.04 | 0.57 | 0.05 | 0.48 | -1.17 | 0.57 | 0.05 |
+| 2014 | 0.05 | 0.57 | 0.05 | 0.48 | -1.17 | 0.57 | 0.05 |
 | 2015 | -0.00 | 0.95 | 0.59 | 0.67 | -0.70 | 0.95 | 0.59 |
 | 2016 | -0.02 | -0.61 | -1.03 | -1.39 | -2.71 | -0.61 | -1.03 |
 | 2017 | -0.24 | -0.17 | -0.55 | -0.55 | -1.70 | -0.17 | -0.55 |
@@ -179,7 +179,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2020-03-24 | LCC@2005-09-27 | AAL | -0.01469 | 35.8% | -0.5259% | 13.2% |  |
 | 2020-03-19 | DXC@2017-04-03 | DXC | -0.01537 | 33.9% | -0.5215% | 13.1% |  |
 | 2020-03-24 | YUM@2004-01-02 | YUM | -0.02099 | 23.2% | -0.4879% | 12.3% |  |
-| 2020-08-21 | CTR@2004-01-02 | CATO | -0.02210 | -21.5% | 0.4756% | -11.9% |  |
+| 2020-08-21 | CTR@2004-01-02 | CATO | -0.02210 | -21.5% | 0.4756% | -12.0% |  |
 | 2020-03-13 | EXTN@2015-11-04 | EXTN | -0.00823 | 55.7% | -0.4584% | 11.5% |  |
 | 2017-02-09 | VSTO@2015-02-10 | VSTO | -0.02373 | -18.6% | 0.4416% | -11.1% |  |
 | 2017-06-08 | NLNK@2011-11-11 | NLNK | -0.01007 | -41.2% | 0.4153% | -10.4% |  |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **21,296**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **56,926**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

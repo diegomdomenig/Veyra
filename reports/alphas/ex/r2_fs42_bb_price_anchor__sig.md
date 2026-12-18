@@ -14,8 +14,8 @@ Family FU-S, catalogue idea FS42; neutralisation: industry+style; window ex (201
 | Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.39 / 0.39 |
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 61% / 13% / 39% |
 | rank IC (1 session ahead), mean | -0.0007 |
-| IC information ratio, annualised | -0.40 |
-| IC t-stat (Newey-West, 10 lags) | -1.24 |
+| IC information ratio, annualised | -0.41 |
+| IC t-stat (Newey-West, 10 lags) | -1.25 |
 | years with positive IC | 50% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
 | event IC (scored names only), mean / t-stat | -0.0020 / -1.01 |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.33 | 0.23 |
 | Sharpe, gross, returns clipped at ±30% | 0.39 | 0.39 |
 | rank IC x 100 | -0.07 | -0.12 |
-| IC t-stat | -1.24 | -1.74 |
+| IC t-stat | -1.25 | -1.74 |
 | P&L t-stat, gross, unsmoothed | 1.18 | 1.22 |
 | Sharpe, gross, best-net half-life | 0.32 | 0.33 |
 | Sharpe, net of 5 bps/side, best-net half-life | -0.01 | 0.09 |
@@ -118,7 +118,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|
 | low | -24% | -0.34% | -0.25 | 0.21 |
 | mid | 28% | 0.40% | 0.23 | 0.31 |
-| high | 96% | 1.33% | 0.48 | 0.48 |
+| high | 96% | 1.34% | 0.48 | 0.48 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
@@ -126,8 +126,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | QCOM@2004-01-02 | QCOM | 0.136% | 9.8% | 1493 |
 | VRTS@2009-01-02 | VRTS | -0.134% | -9.6% | 1526 |
 | EBAY@2004-01-02 | EBAY | 0.132% | 9.4% | 1365 |
-| GTLS@2006-07-26 | GTLS | -0.097% | -6.9% | 74 |
 | HII@2011-03-31 | HII | 0.097% | 6.9% | 1691 |
+| GTLS@2006-07-26 | GTLS | -0.096% | -6.9% | 74 |
 | CFR@2004-01-02 | CFR | 0.096% | 6.9% | 1405 |
 | CERN@2004-01-02 | CERN | 0.096% | 6.9% | 1120 |
 | HTI@2004-11-01 | HALO | -0.095% | -6.8% | 401 |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **20,708**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **57,360**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

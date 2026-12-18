@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | -0.11 | -0.05 |
 | Sharpe, gross, returns clipped at ±30% | -0.13 | -0.05 |
 | rank IC x 100 | 0.02 | 0.56 |
-| IC t-stat | 0.12 | 3.74 |
+| IC t-stat | 0.12 | 3.75 |
 | P&L t-stat, gross, unsmoothed | -0.79 | -0.72 |
 | Sharpe, gross, best-net half-life | -0.26 | -0.20 |
 | Sharpe, net of 5 bps/side, best-net half-life | -0.44 | -0.29 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.02 | 0.02 | 0.01 | 0.01 | 0.02 | 0.02 | 0.03 | 0.03 | 0.03 | 0.03 | 0.02 | 0.01 | 0.01 | 0.01 | 0.02 | 0.00 | 0.00 | -0.01 | -0.01 | -0.02 |
+| IC x 100 | 0.02 | 0.01 | 0.01 | 0.01 | 0.02 | 0.02 | 0.03 | 0.03 | 0.03 | 0.03 | 0.02 | 0.01 | 0.01 | 0.01 | 0.02 | 0.00 | 0.00 | -0.01 | -0.01 | -0.02 |
 
 ## By year
 
@@ -118,7 +118,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|
 | low | -28% | 0.25% | 0.15 | 0.37 |
 | mid | 76% | -0.69% | -0.43 | 0.34 |
-| high | 52% | -0.48% | -0.45 | 0.29 |
+| high | 52% | -0.48% | -0.44 | 0.29 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
@@ -160,7 +160,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| ALNY@2004-05-28 | ALNY | -0.117% | 12.2% | 2514 |
+| ALNY@2004-05-28 | ALNY | -0.117% | 12.3% | 2514 |
 | DXCM@2005-04-14 | DXCM | -0.083% | 8.7% | 2480 |
 | TSLA@2010-06-29 | TSLA | -0.082% | 8.5% | 2456 |
 | AVII@2004-01-02 | SRPT | -0.074% | 7.8% | 2305 |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,332**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **50,360**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

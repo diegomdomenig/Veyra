@@ -212,3 +212,32 @@ Each cell shows, in order:
 - **The registry hash covers the whole module source.** I edited the module (appended batches) while earlier batches were queued or recorded, so each batch's rows carry a different module hash. Re-running an old name in a fresh process gives another hash (expected, but it means "the same alpha" is not one hash).
 - **The slot wait was about 37 minutes** before the first batch started. Each two-way evaluation then took about 12-50 s, much less than the 40-110 s in the brief.
 - **Process slip.** One diagnostic print of a frame (Apple's last 6 quarters, to check the construction) showed fundamentals for 2025-2026 periods (revenue and dates only, no returns or results). Afterwards I filtered every frame diagnostic to period ends before 2022. No score or evaluation used 2024+.
+
+## Point-in-time fix (2026-12-18)
+
+**What was wrong.** Every quantity was dated by the latest `avail` of all its inputs, lagged quarters included (`_standardise`, the `acc__av` / `acc2__av` dating in `_growth`, `_seas_frame`). When a lagged value (last year's revenue or assets, an earlier quarter's growth, a value in the standardisation history) was first published after the quarter's own value, the full data moved the row later. A real-time build (only filings public by then) showed the quarter at its own date instead, from fewer lags, or as NaN hiding older quarters. So what the panel showed on a date depended on a later filing.
+- The audit (real-data truncation at 5 cutoffs) found 0 differing universe name-sessions for the main `__acc2` and the h0 pick `__acc2_vs`, but value/age mismatches of up to about 1,500 cells per quantity and cutoff in the `acc_sur`-type, `acc3`, `accm4` and seasonal quantities.
+
+**The fix** (FC10's rule):
+- Every quantity of a quarter is dated at the quarter's own value's availability (`y__av`: the release for revenue and net income, the 10-Q for the other lines). Rows never move later.
+- A lagged input (`x[4]`, `assets[4]`, `g[1..4]`, the 8 (7 for the seasonal score) values of the standardisation history, the seasonal lags) counts only if it was public by then; otherwise it is missing.
+- `_standardise` is used only by FC1, so it was changed in place (signature unchanged). Alpha names, descriptions and the main are unchanged.
+
+**Truncation check after the fix.** Frames rebuilt from fundamentals rows with `avail` before each cutoff (2013-05-06, 2015-11-02, 2018-02-20, 2020-08-10, 2021-11-15) and compared with the full data:
+- Frame side: 0 moved, 0 missing, 0 date and 0 value mismatches for all 8 quantities (`g`, `acc`, `acc2`, `acc_sur`, `acc2_sur`, `acc_sd`, `acc3`, `accm4`) of all 7 lines, and for the seasonal score, at every cutoff.
+- Panel side (laid values and ages of up to 18 quantities across the lines and the seasonal score): 0 mismatches at every cutoff. `__acc2` held 60 sessions: 0 differing universe name-sessions. The last cutoff was checked on its 500 preceding sessions, the other four on every session before the cutoff.
+- The seeded leak checks (scratch `FC1/leakcheck.py`: same-day, future rows, 4-year look-back) pass for all 41; `tests/test_alpha_lookback_static.py` and `tests/test_dx_fn.py` pass. Scripts: scratch `FCfix/frames.py`, `laid.py`, `laid_lean.py`.
+
+**Re-run.** All 41 FC1 expressions re-run on `ex`. Gross Sharpe, before → after ("before" = the latest stored `ex` run on the current panel):
+
+| Expression | Styled h0 | Styled best (h) | Plain h0 | Plain best (h) |
+|---|---|---|---|---|
+| `__acc2` (main) | 0.81 → 0.81 | 0.81 (0) → 0.81 (0) | 0.56 → 0.55 | 0.56 (0) → 0.55 (0) |
+| `__decay` (runner-up) | 0.77 → 0.77 | 0.77 (0) → 0.77 (0) | 0.71 → 0.71 | 0.71 (0) → 0.71 (0) |
+| `__acc2_cfo` (runner-up) | 0.59 → 0.60 | 0.59 (0) → 0.60 (0) | 0.48 → 0.49 | 0.48 (0) → 0.49 (0) |
+| `__acc2_vs` (h0 pick) | 0.89 → 0.88 | 0.89 (0) → 0.88 (0) | 0.60 → 0.59 | 0.60 (0) → 0.59 (0) |
+| `(catalogue)` | 0.55 → 0.59 | 0.55 (0) → 0.59 (0) | 0.35 → 0.38 | 0.35 (0) → 0.38 (0) |
+| `__seas` | 0.36 → 0.31 | 0.37 (60) → 0.31 (0) | 0.21 → 0.34 | 0.21 (0) → 0.34 (0) |
+
+- Mean change of the styled h0 over the 41: +0.00 (mean absolute 0.02). Only `__seas` moved by more than 0.1 (plain +0.13, styled −0.05).
+- The main and the picks are unchanged to 0.01, as the audit predicted. The main stays `__acc2`; its `cf` result (section 5) stands, and no new `cf` run was made.

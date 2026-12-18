@@ -12,13 +12,13 @@ Family FU-Q, catalogue idea FQ29; neutralisation: industry+style; window ex (201
 | Sharpe, gross, unsmoothed | 0.63 |
 | Sharpe, gross, after momentum and reversal (h=0 / h0) | 0.83 / 0.83 |
 | Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.76 / 0.76 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -41% / 12% / 15% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -42% / 12% / 15% |
 | rank IC (1 session ahead), mean | 0.0064 |
 | IC information ratio, annualised | 1.92 |
 | IC t-stat (Newey-West, 10 lags) | 5.59 |
 | years with positive IC | 90% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
-| event IC (scored names only), mean / t-stat | 0.0064 / 5.59 |
+| event IC (scored names only), mean / t-stat | 0.0064 / 5.58 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 1.74 |
 | best-net smoothing half-life (sessions) | 0 |
 | Sharpe, gross, best-net half-life | 0.63 |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.83 | 0.42 |
 | Sharpe, gross, returns clipped at ±30% | 0.76 | 0.33 |
 | rank IC x 100 | 0.64 | 0.97 |
-| IC t-stat | 5.59 | 5.01 |
+| IC t-stat | 5.59 | 5.00 |
 | P&L t-stat, gross, unsmoothed | 1.74 | 0.54 |
 | Sharpe, gross, best-net half-life | 0.63 | 0.19 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.38 | 0.07 |
@@ -75,17 +75,17 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 |---|---|---|---|---|---|
 | 0 | 0.38 | 0.63 | 0.92% | 0.35% | 2.7% |
 | 2 | 0.35 | 0.58 | 0.86% | 0.29% | 2.3% |
-| 5 | 0.33 | 0.55 | 0.80% | 0.28% | 2.2% |
+| 5 | 0.33 | 0.55 | 0.79% | 0.28% | 2.2% |
 | 10 | 0.32 | 0.54 | 0.76% | 0.27% | 2.2% |
-| 20 | 0.31 | 0.53 | 0.74% | 0.27% | 2.1% |
-| 40 | 0.31 | 0.53 | 0.70% | 0.27% | 2.1% |
+| 20 | 0.31 | 0.53 | 0.73% | 0.27% | 2.1% |
+| 40 | 0.30 | 0.53 | 0.70% | 0.27% | 2.1% |
 | 60 | 0.30 | 0.53 | 0.68% | 0.27% | 2.1% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.64 | 0.63 | 0.61 | 0.61 | 0.60 | 0.61 | 0.61 | 0.61 | 0.60 | 0.59 | 0.59 | 0.59 | 0.59 | 0.59 | 0.59 | 0.59 | 0.59 | 0.60 | 0.59 | 0.58 |
+| IC x 100 | 0.64 | 0.63 | 0.61 | 0.61 | 0.60 | 0.61 | 0.61 | 0.60 | 0.60 | 0.59 | 0.59 | 0.59 | 0.58 | 0.59 | 0.59 | 0.59 | 0.59 | 0.59 | 0.59 | 0.58 |
 
 ## By year
 
@@ -93,15 +93,15 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | 0.55 | -0.31 | -0.68 | -0.31 | -0.68 | -0.31 | -0.68 |
+| 2012 | 0.55 | -0.32 | -0.68 | -0.32 | -0.68 | -0.32 | -0.68 |
 | 2013 | 0.18 | -0.70 | -1.09 | -0.70 | -1.09 | -0.70 | -1.09 |
 | 2014 | 0.67 | -0.19 | -0.50 | -0.19 | -0.50 | -0.19 | -0.50 |
 | 2015 | 0.62 | 1.36 | 1.08 | 1.36 | 1.08 | 1.36 | 1.08 |
 | 2016 | 0.90 | 2.97 | 2.68 | 2.97 | 2.68 | 2.97 | 2.68 |
-| 2017 | 0.82 | -0.28 | -0.57 | -0.28 | -0.57 | -0.28 | -0.57 |
-| 2018 | 0.96 | 1.49 | 1.20 | 1.49 | 1.20 | 1.49 | 1.20 |
+| 2017 | 0.82 | -0.27 | -0.56 | -0.27 | -0.56 | -0.27 | -0.56 |
+| 2018 | 0.95 | 1.47 | 1.18 | 1.47 | 1.18 | 1.47 | 1.18 |
 | 2019 | 0.20 | -0.68 | -0.96 | -0.68 | -0.96 | -0.68 | -0.96 |
-| 2020 | -0.26 | -0.99 | -1.19 | -0.99 | -1.19 | -0.99 | -1.19 |
+| 2020 | -0.26 | -1.00 | -1.19 | -1.00 | -1.19 | -1.00 | -1.19 |
 | 2021 | 1.81 | 2.82 | 2.65 | 2.82 | 2.65 | 2.82 | 2.65 |
 
 ## Attribution of the gross P&L
@@ -110,15 +110,15 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=0), gross Sharpe 0.63
 
-- Top 1% of name-days: -41% of the gross P&L (12% of the absolute contributions); top 10 names: 15%.
+- Top 1% of name-days: -42% of the gross P&L (12% of the absolute contributions); top 10 names: 15%.
 - Returns clipped at ±30%: gross Sharpe 0.76 (return a year 1.80% against 1.52%).
 - Against the market: long side 0.59% a year (Sharpe 0.42), short side 0.90% (Sharpe 0.43; positive = its names lagged the market); long share 39%. Raw: long 8.46%, short -6.95%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 77% | 1.17% | 1.07 | 0.31 |
-| mid | -9% | -0.13% | -0.11 | 0.34 |
-| high | 32% | 0.48% | 0.50 | 0.35 |
+| mid | -9% | -0.14% | -0.11 | 0.34 |
+| high | 32% | 0.48% | 0.51 | 0.35 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
@@ -135,13 +135,13 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00097 | 281.1% | -0.2716% | -1.8% |  |
-| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00139 | 168.1% | -0.2343% | -1.5% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00110 | 199.7% | -0.2206% | -1.5% |  |
-| 2021-11-02 | CD@2004-01-02 | CAR | 0.00184 | 108.3% | 0.1991% | 1.3% |  |
+| 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00097 | 281.1% | -0.2718% | -1.8% |  |
+| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00139 | 168.1% | -0.2333% | -1.5% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00110 | 199.7% | -0.2205% | -1.5% |  |
+| 2021-11-02 | CD@2004-01-02 | CAR | 0.00184 | 108.3% | 0.1990% | 1.3% |  |
 | 2012-04-19 | HGSI@2004-01-02 | HGSI | -0.00189 | 97.6% | -0.1844% | -1.2% |  |
-| 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00097 | 171.6% | -0.1667% | -1.1% |  |
-| 2018-02-14 | FOSL@2004-01-02 | FOSL | 0.00179 | 87.7% | 0.1571% | 1.0% |  |
+| 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00097 | 171.6% | -0.1668% | -1.1% |  |
+| 2018-02-14 | FOSL@2004-01-02 | FOSL | 0.00179 | 87.7% | 0.1568% | 1.0% |  |
 | 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00052 | 295.4% | -0.1529% | -1.0% |  |
 | 2016-01-29 | TMSTw@2014-06-19 | TMST | 0.00200 | 75.0% | 0.1498% | 1.0% |  |
 | 2012-02-23 | VVUS@2004-01-02 | VVUS | -0.00184 | 77.5% | -0.1430% | -0.9% |  |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **37,550**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **51,648**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

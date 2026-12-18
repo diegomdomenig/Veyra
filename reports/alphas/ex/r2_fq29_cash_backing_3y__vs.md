@@ -25,7 +25,7 @@ Family FU-Q, catalogue idea FQ29; neutralisation: industry+style; window ex (201
 | Sharpe, net of 5 bps/side, best-net half-life | 0.28 |
 | Sharpe, net of 5 bps/side, best-gross half-life | 0.28 |
 | Sharpe, net, traded one session later | 0.23 |
-| Sharpe, net of the cost model ($100M) | -0.06 |
+| Sharpe, net of the cost model ($100M) | -0.05 |
 | annual return, net of 5 bps | 0.43% |
 | daily turnover | 3.0% |
 | cost-model cost a year | 0.89% |
@@ -42,7 +42,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | **Sharpe, gross, best-gross half-life** | 0.69 | 0.55 |
 | best-gross half-life | 0 | 0 |
 | Sharpe, gross, unsmoothed | 0.69 | 0.55 |
-| residual Sharpe after momentum and reversal | 0.67 | 0.45 |
+| residual Sharpe after momentum and reversal | 0.67 | 0.46 |
 | Sharpe, gross, returns clipped at ±30% | 0.64 | 0.47 |
 | rank IC x 100 | 0.03 | -0.08 |
 | IC t-stat | 0.39 | -0.79 |
@@ -76,9 +76,9 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 0 | 0.28 | 0.69 | 0.43% | 0.38% | 3.0% |
 | 2 | 0.26 | 0.65 | 0.40% | 0.35% | 2.8% |
 | 5 | 0.26 | 0.64 | 0.39% | 0.34% | 2.7% |
-| 10 | 0.25 | 0.63 | 0.39% | 0.33% | 2.6% |
+| 10 | 0.25 | 0.64 | 0.39% | 0.33% | 2.6% |
 | 20 | 0.25 | 0.63 | 0.38% | 0.32% | 2.6% |
-| 40 | 0.22 | 0.60 | 0.34% | 0.32% | 2.5% |
+| 40 | 0.23 | 0.60 | 0.34% | 0.32% | 2.5% |
 | 60 | 0.20 | 0.58 | 0.30% | 0.32% | 2.5% |
 
 ## IC decay (rank IC against the return k sessions ahead)
@@ -98,7 +98,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | 2014 | 0.42 | 2.25 | 1.75 | 2.25 | 1.75 | 2.25 | 1.75 |
 | 2015 | 0.18 | 1.56 | 1.12 | 1.56 | 1.12 | 1.56 | 1.12 |
 | 2016 | -0.21 | -0.57 | -0.94 | -0.57 | -0.94 | -0.57 | -0.94 |
-| 2017 | 0.07 | 0.68 | 0.20 | 0.68 | 0.20 | 0.68 | 0.20 |
+| 2017 | 0.07 | 0.69 | 0.21 | 0.69 | 0.21 | 0.69 | 0.21 |
 | 2018 | 0.36 | 1.83 | 1.44 | 1.83 | 1.44 | 1.83 | 1.44 |
 | 2019 | -0.27 | -0.81 | -1.21 | -0.81 | -1.21 | -0.81 | -1.21 |
 | 2020 | -0.25 | 0.46 | 0.17 | 0.46 | 0.17 | 0.46 | 0.17 |
@@ -112,7 +112,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 - Top 1% of name-days: 48% of the gross P&L (11% of the absolute contributions); top 10 names: 18%.
 - Returns clipped at ±30%: gross Sharpe 0.64 (return a year 0.97% against 1.06%).
-- Against the market: long side 0.56% a year (Sharpe 0.37), short side 0.52% (Sharpe 0.42; positive = its names lagged the market); long share 52%. Raw: long 8.41%, short -7.36%.
+- Against the market: long side 0.56% a year (Sharpe 0.37), short side 0.52% (Sharpe 0.43; positive = its names lagged the market); long share 52%. Raw: long 8.41%, short -7.35%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
@@ -135,15 +135,15 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2014-01-09 | ICPT@2012-10-11 | ICPT | 0.00069 | 281.1% | 0.1938% | 1.8% |  |
+| 2014-01-09 | ICPT@2012-10-11 | ICPT | 0.00069 | 281.1% | 0.1937% | 1.8% |  |
 | 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00080 | 171.6% | -0.1364% | -1.3% |  |
 | 2017-09-29 | ZGNX@2010-11-23 | ZGNX | -0.00069 | 172.2% | -0.1181% | -1.1% |  |
 | 2020-09-14 | IMMU@2004-01-02 | IMMU | 0.00117 | 98.0% | 0.1144% | 1.1% |  |
 | 2020-03-19 | PVAC@2016-12-28 | PVAC | -0.00075 | 146.0% | -0.1101% | -1.0% |  |
-| 2021-11-18 | DRNA@2014-01-30 | DRNA | 0.00122 | 78.7% | 0.0957% | 0.9% |  |
+| 2021-11-18 | DRNA@2014-01-30 | DRNA | 0.00122 | 78.7% | 0.0958% | 0.9% |  |
 | 2017-12-27 | WATT@2014-03-28 | WATT | 0.00057 | 168.1% | 0.0954% | 0.9% |  |
-| 2020-04-06 | IMMU@2004-01-02 | IMMU | 0.00093 | 99.8% | 0.0923% | 0.9% |  |
-| 2021-11-02 | CD@2004-01-02 | CAR | 0.00084 | 108.3% | 0.0913% | 0.9% |  |
+| 2020-04-06 | IMMU@2004-01-02 | IMMU | 0.00093 | 99.8% | 0.0924% | 0.9% |  |
+| 2021-11-02 | CD@2004-01-02 | CAR | 0.00084 | 108.3% | 0.0914% | 0.9% |  |
 | 2014-07-23 | PBYI@2012-10-19 | PBYI | 0.00031 | 295.4% | 0.0907% | 0.9% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **37,158**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **52,824**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

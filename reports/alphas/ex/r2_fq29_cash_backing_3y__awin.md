@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.58 | 0.45 |
 | Sharpe, gross, returns clipped at ±30% | 0.58 | 0.46 |
 | rank IC x 100 | 0.04 | -0.08 |
-| IC t-stat | 0.48 | -0.70 |
+| IC t-stat | 0.48 | -0.69 |
 | P&L t-stat, gross, unsmoothed | 1.97 | 1.71 |
 | Sharpe, gross, best-net half-life | 0.61 | 0.54 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.29 | 0.31 |
@@ -75,7 +75,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 |---|---|---|---|---|---|
 | 0 | 0.29 | 0.61 | 0.55% | 0.35% | 2.7% |
 | 2 | 0.28 | 0.58 | 0.53% | 0.30% | 2.4% |
-| 5 | 0.29 | 0.57 | 0.54% | 0.29% | 2.3% |
+| 5 | 0.29 | 0.58 | 0.54% | 0.29% | 2.3% |
 | 10 | 0.29 | 0.57 | 0.53% | 0.28% | 2.2% |
 | 20 | 0.28 | 0.57 | 0.52% | 0.27% | 2.2% |
 | 40 | 0.26 | 0.55 | 0.48% | 0.27% | 2.1% |
@@ -117,8 +117,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | -2% | -0.02% | -0.02 | 0.33 |
-| mid | 55% | 0.63% | 0.64 | 0.33 |
-| high | 47% | 0.54% | 0.70 | 0.34 |
+| mid | 55% | 0.63% | 0.63 | 0.33 |
+| high | 47% | 0.54% | 0.71 | 0.34 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
@@ -135,15 +135,15 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2014-01-09 | ICPT@2012-10-11 | ICPT | 0.00132 | 281.1% | 0.3707% | 3.2% |  |
-| 2017-09-29 | ZGNX@2010-11-23 | ZGNX | -0.00208 | 172.2% | -0.3588% | -3.1% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00152 | 199.7% | -0.3033% | -2.7% |  |
-| 2020-03-19 | PVAC@2016-12-28 | PVAC | -0.00200 | 146.0% | -0.2926% | -2.6% |  |
+| 2014-01-09 | ICPT@2012-10-11 | ICPT | 0.00132 | 281.1% | 0.3706% | 3.2% |  |
+| 2017-09-29 | ZGNX@2010-11-23 | ZGNX | -0.00208 | 172.2% | -0.3587% | -3.1% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00152 | 199.7% | -0.3030% | -2.7% |  |
+| 2020-03-19 | PVAC@2016-12-28 | PVAC | -0.00200 | 146.0% | -0.2925% | -2.6% |  |
 | 2014-07-23 | PBYI@2012-10-19 | PBYI | 0.00082 | 295.4% | 0.2427% | 2.1% |  |
-| 2017-12-27 | WATT@2014-03-28 | WATT | 0.00143 | 168.1% | 0.2399% | 2.1% |  |
+| 2017-12-27 | WATT@2014-03-28 | WATT | 0.00143 | 168.1% | 0.2400% | 2.1% |  |
 | 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.00135 | 170.8% | -0.2311% | -2.0% |  |
 | 2014-10-06 | SOLR@2008-07-24 | GTAT | -0.00204 | -92.8% | 0.1894% | 1.7% | yes |
-| 2021-11-29 | KRYS@2017-09-20 | KRYS | -0.00148 | 121.7% | -0.1800% | -1.6% |  |
+| 2021-11-29 | KRYS@2017-09-20 | KRYS | -0.00148 | 121.7% | -0.1799% | -1.6% |  |
 | 2019-02-06 | MGNX@2013-10-10 | MGNX | -0.00132 | 130.4% | -0.1722% | -1.5% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **37,284**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **51,522**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

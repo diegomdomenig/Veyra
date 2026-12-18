@@ -46,7 +46,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | Sharpe, gross, returns clipped at ±30% | 1.07 | 0.66 |
 | rank IC x 100 | 0.62 | 0.81 |
 | IC t-stat | 7.78 | 7.27 |
-| P&L t-stat, gross, unsmoothed | 3.08 | 1.62 |
+| P&L t-stat, gross, unsmoothed | 3.08 | 1.63 |
 | Sharpe, gross, best-net half-life | 1.00 | 0.57 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.51 | 0.27 |
 | best-net half-life | 60 | 60 |
@@ -67,7 +67,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | mkt | beta | resvol | size | nlsize | liquidity | mom | rev | ltrev | liqtrend | divyld | btop | eyield | leverage | growth | R² | Sharpe net, residual |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0.02 | -0.05 | -0.11 | 0.13 | -0.06 | -0.06 | 0.24 | -0.02 | 0.33 | 0.06 | -0.14 | -0.20 | 0.12 | -0.11 | 0.12 | 0.24 | 0.19 |
+| 0.02 | -0.05 | -0.11 | 0.12 | -0.06 | -0.06 | 0.24 | -0.02 | 0.33 | 0.06 | -0.14 | -0.20 | 0.12 | -0.11 | 0.12 | 0.24 | 0.19 |
 
 ## Smoothing (EWMA half-life of the score)
 
@@ -94,15 +94,15 @@ Sharpe gross / net at the best-gross half-life (h=60), unsmoothed (h0) and at th
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | 0.83 | 0.57 | 0.10 | 0.86 | 0.33 | 0.57 | 0.10 |
-| 2013 | 0.65 | 1.76 | 1.08 | 1.34 | 0.61 | 1.76 | 1.08 |
-| 2014 | 0.40 | 0.63 | 0.06 | 0.81 | 0.15 | 0.63 | 0.06 |
-| 2015 | 1.00 | 1.93 | 1.35 | 2.37 | 1.76 | 1.93 | 1.35 |
-| 2016 | 0.28 | -0.35 | -0.87 | -0.21 | -0.73 | -0.35 | -0.87 |
+| 2013 | 0.64 | 1.76 | 1.08 | 1.33 | 0.59 | 1.76 | 1.08 |
+| 2014 | 0.40 | 0.63 | 0.07 | 0.82 | 0.16 | 0.63 | 0.07 |
+| 2015 | 1.00 | 1.93 | 1.35 | 2.37 | 1.77 | 1.93 | 1.35 |
+| 2016 | 0.28 | -0.36 | -0.88 | -0.22 | -0.74 | -0.36 | -0.88 |
 | 2017 | 1.09 | 1.92 | 1.37 | 2.20 | 1.59 | 1.92 | 1.37 |
-| 2018 | 0.54 | 1.11 | 0.63 | 1.08 | 0.54 | 1.11 | 0.63 |
-| 2019 | 0.48 | 1.10 | 0.61 | 0.57 | 0.02 | 1.10 | 0.61 |
-| 2020 | 0.05 | 0.25 | -0.16 | -0.05 | -0.44 | 0.25 | -0.16 |
-| 2021 | 0.92 | 1.89 | 1.49 | 2.07 | 1.63 | 1.89 | 1.49 |
+| 2018 | 0.54 | 1.11 | 0.64 | 1.08 | 0.54 | 1.11 | 0.64 |
+| 2019 | 0.48 | 1.10 | 0.61 | 0.57 | 0.03 | 1.10 | 0.61 |
+| 2020 | 0.05 | 0.25 | -0.17 | -0.04 | -0.44 | 0.25 | -0.17 |
+| 2021 | 0.92 | 1.90 | 1.49 | 2.07 | 1.63 | 1.90 | 1.49 |
 
 ## Attribution of the gross P&L
 
@@ -111,13 +111,13 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 ### Book at the best-gross half-life (h=60), gross Sharpe 1.00
 
 - Top 1% of name-days: -15% of the gross P&L (11% of the absolute contributions); top 10 names: 20%.
-- Returns clipped at ±30%: gross Sharpe 1.07 (return a year 1.20% against 1.14%).
+- Returns clipped at ±30%: gross Sharpe 1.07 (return a year 1.20% against 1.13%).
 - Against the market: long side 0.88% a year (Sharpe 0.57), short side 0.26% (Sharpe 0.19; positive = its names lagged the market); long share 77%. Raw: long 8.75%, short -7.61%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 20% | 0.23% | 0.36 | 0.28 |
-| mid | 52% | 0.60% | 0.86 | 0.31 |
+| mid | 52% | 0.59% | 0.85 | 0.31 |
 | high | 27% | 0.31% | 0.41 | 0.41 |
 
 | top names | ticker | P&L a year | share | sessions held |
@@ -135,13 +135,13 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00085 | 171.6% | -0.1458% | -1.3% |  |
+| 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00085 | 171.6% | -0.1457% | -1.3% |  |
 | 2012-01-26 | NFLX@2004-01-02 | NFLX | 0.00442 | 22.1% | 0.0976% | 0.9% |  |
 | 2012-01-10 | BWA@2004-01-02 | BWA | 0.00788 | 12.3% | 0.0965% | 0.9% |  |
 | 2020-09-02 | CORT@2004-04-14 | CORT | 0.00161 | 58.5% | 0.0941% | 0.8% |  |
 | 2012-01-26 | JCP@2004-01-02 | JCP | -0.00473 | 18.8% | -0.0889% | -0.8% |  |
 | 2020-05-05 | PTLA@2013-05-22 | PTLA | 0.00068 | 130.0% | 0.0885% | 0.8% |  |
-| 2019-10-10 | RARX@2016-10-26 | RARX | 0.00087 | 101.1% | 0.0877% | 0.8% |  |
+| 2019-10-10 | RARX@2016-10-26 | RARX | 0.00087 | 101.1% | 0.0879% | 0.8% |  |
 | 2012-02-28 | APOL@2004-01-02 | APOL | -0.00489 | -16.3% | 0.0796% | 0.7% |  |
 | 2012-05-16 | JCP@2004-01-02 | JCP | -0.00402 | -19.7% | 0.0792% | 0.7% |  |
 | 2012-09-04 | MRX@2004-01-02 | MRX | -0.00204 | 38.3% | -0.0782% | -0.7% |  |
@@ -155,7 +155,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 23% | 0.27% | 0.43 | 0.28 |
-| mid | 53% | 0.63% | 0.90 | 0.31 |
+| mid | 53% | 0.63% | 0.89 | 0.31 |
 | high | 24% | 0.28% | 0.37 | 0.41 |
 
 | top names | ticker | P&L a year | share | sessions held |
@@ -179,7 +179,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2012-01-26 | NFLX@2004-01-02 | NFLX | 0.00424 | 22.1% | 0.0934% | 0.8% |  |
 | 2012-01-10 | BWA@2004-01-02 | BWA | 0.00749 | 12.3% | 0.0918% | 0.8% |  |
 | 2012-05-16 | JCP@2004-01-02 | JCP | -0.00444 | -19.7% | 0.0876% | 0.7% |  |
-| 2019-10-10 | RARX@2016-10-26 | RARX | 0.00085 | 101.1% | 0.0860% | 0.7% |  |
+| 2019-10-10 | RARX@2016-10-26 | RARX | 0.00085 | 101.1% | 0.0861% | 0.7% |  |
 | 2012-02-28 | APOL@2004-01-02 | APOL | -0.00527 | -16.3% | 0.0857% | 0.7% |  |
 | 2020-09-02 | CORT@2004-04-14 | CORT | 0.00145 | 58.5% | 0.0846% | 0.7% |  |
 | 2012-09-04 | MRX@2004-01-02 | MRX | -0.00204 | 38.3% | -0.0782% | -0.7% |  |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **31,110**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **47,196**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

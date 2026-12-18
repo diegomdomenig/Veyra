@@ -12,7 +12,7 @@ Family FU-S, catalogue idea FS42; neutralisation: industry+style; window ex (201
 | Sharpe, gross, unsmoothed | -0.28 |
 | Sharpe, gross, after momentum and reversal (h=60 / h0) | 0.06 / -0.37 |
 | Sharpe, gross, returns clipped at ±30% (h=60 / h0) | 0.10 / -0.24 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -391% / 18% / 427% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -392% / 18% / 428% |
 | rank IC (1 session ahead), mean | 0.0000 |
 | IC information ratio, annualised | 0.02 |
 | IC t-stat (Newey-West, 10 lags) | 0.07 |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.06 | -0.01 |
 | Sharpe, gross, returns clipped at ±30% | 0.10 | 0.03 |
 | rank IC x 100 | 0.00 | 0.02 |
-| IC t-stat | 0.07 | 0.55 |
+| IC t-stat | 0.07 | 0.54 |
 | P&L t-stat, gross, unsmoothed | -0.91 | -0.92 |
 | Sharpe, gross, best-net half-life | 0.02 | -0.06 |
 | Sharpe, net of 5 bps/side, best-net half-life | -0.28 | -0.31 |
@@ -95,7 +95,7 @@ Sharpe gross / net at the best-gross half-life (h=60), unsmoothed (h0) and at th
 |---|---|---|---|---|---|---|---|
 | 2012 | 0.01 | -0.01 | -0.29 | 0.99 | 0.50 | -0.01 | -0.29 |
 | 2013 | -0.01 | 0.04 | -0.29 | -0.01 | -0.62 | 0.04 | -0.29 |
-| 2014 | 0.34 | -0.73 | -1.08 | -0.58 | -1.20 | -0.73 | -1.08 |
+| 2014 | 0.34 | -0.73 | -1.09 | -0.59 | -1.20 | -0.73 | -1.09 |
 | 2015 | -0.02 | -0.00 | -0.32 | -1.26 | -1.85 | -0.00 | -0.32 |
 | 2016 | -0.02 | 0.38 | 0.05 | -0.95 | -1.51 | 0.38 | 0.05 |
 | 2017 | 0.01 | -0.30 | -0.65 | -1.18 | -1.72 | -0.30 | -0.65 |
@@ -110,41 +110,41 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=60), gross Sharpe 0.02
 
-- Top 1% of name-days: -391% of the gross P&L (18% of the absolute contributions); top 10 names: 427%.
+- Top 1% of name-days: -392% of the gross P&L (18% of the absolute contributions); top 10 names: 428%.
 - Returns clipped at ±30%: gross Sharpe 0.10 (return a year 0.19% against 0.04%).
-- Against the market: long side 1.14% a year (Sharpe 0.55), short side -1.11% (Sharpe -0.55; positive = its names lagged the market); long share 3142%. Raw: long 9.02%, short -8.98%.
+- Against the market: long side 1.14% a year (Sharpe 0.55), short side -1.11% (Sharpe -0.55; positive = its names lagged the market); long share 3151%. Raw: long 9.02%, short -8.98%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
-| low | -1355% | -0.60% | -0.52 | 0.23 |
-| mid | -851% | -0.37% | -0.29 | 0.33 |
-| high | 2307% | 1.02% | 0.87 | 0.44 |
+| low | -1359% | -0.60% | -0.52 | 0.23 |
+| mid | -853% | -0.37% | -0.29 | 0.33 |
+| high | 2312% | 1.02% | 0.87 | 0.44 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| ETSY@2015-04-16 | ETSY | 0.121% | 274.6% | 918 |
-| PRI@2010-04-01 | PRI | -0.115% | -260.3% | 2301 |
-| VRTS@2009-01-02 | VRTS | 0.102% | 232.5% | 2179 |
-| ADS@2004-01-02 | ADS | -0.101% | -229.2% | 2517 |
-| LSI@2004-01-02 |  | 0.098% | 222.2% | 606 |
-| AAMC@2013-09-12 | AAMC | -0.093% | -212.3% | 231 |
-| AAPL@2004-01-02 | AAPL | 0.092% | 208.3% | 2250 |
-| JCOM@2004-01-02 | ZD | 0.084% | 190.2% | 2429 |
-| DATA@2013-05-17 |  | 0.082% | 185.7% | 583 |
-| ITG@2004-01-02 |  | -0.081% | -184.6% | 1822 |
+| ETSY@2015-04-16 | ETSY | 0.121% | 275.2% | 918 |
+| PRI@2010-04-01 | PRI | -0.115% | -260.9% | 2301 |
+| VRTS@2009-01-02 | VRTS | 0.102% | 233.0% | 2179 |
+| ADS@2004-01-02 | ADS | -0.101% | -229.8% | 2517 |
+| LSI@2004-01-02 |  | 0.098% | 222.7% | 606 |
+| AAMC@2013-09-12 | AAMC | -0.093% | -212.8% | 231 |
+| AAPL@2004-01-02 | AAPL | 0.092% | 208.8% | 2250 |
+| JCOM@2004-01-02 | ZD | 0.084% | 190.7% | 2429 |
+| DATA@2013-05-17 |  | 0.082% | 186.2% | 583 |
+| ITG@2004-01-02 |  | -0.081% | -185.1% | 1822 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2020-03-09 | CLR@2007-05-15 | CLR | -0.01003 | -52.5% | 0.5269% | 119.9% |  |
-| 2020-03-19 | PLAY@2014-10-10 | PLAY | -0.00670 | 76.6% | -0.5130% | -116.7% |  |
-| 2018-12-10 | TSRA@2004-01-02 | XPER | 0.01057 | 43.7% | 0.4622% | 105.1% |  |
-| 2020-03-09 | MRC@2012-04-12 | MRC | 0.00879 | -51.4% | -0.4516% | -102.7% |  |
-| 2020-03-09 | CLB@2004-01-02 | CLB | 0.00935 | -43.3% | -0.4049% | -92.1% |  |
-| 2020-03-24 | PLAY@2014-10-10 | PLAY | -0.00651 | 57.1% | -0.3720% | -84.6% |  |
-| 2021-06-18 | CAP@2007-05-16 | CAI | -0.00782 | 46.9% | -0.3666% | -83.4% |  |
-| 2012-04-30 | BKS@2004-01-02 | BKS | -0.00695 | 51.7% | -0.3591% | -81.7% |  |
-| 2020-03-10 | CLR@2007-05-15 | CLR | -0.01005 | 33.2% | -0.3337% | -75.9% |  |
-| 2016-02-12 | COUP@2014-03-07 | QUOT | -0.00939 | 35.4% | -0.3324% | -75.6% |  |
+| 2020-03-09 | CLR@2007-05-15 | CLR | -0.01003 | -52.5% | 0.5269% | 120.2% |  |
+| 2020-03-19 | PLAY@2014-10-10 | PLAY | -0.00670 | 76.6% | -0.5130% | -117.0% |  |
+| 2018-12-10 | TSRA@2004-01-02 | XPER | 0.01057 | 43.7% | 0.4622% | 105.4% |  |
+| 2020-03-09 | MRC@2012-04-12 | MRC | 0.00879 | -51.4% | -0.4516% | -103.0% |  |
+| 2020-03-09 | CLB@2004-01-02 | CLB | 0.00935 | -43.3% | -0.4049% | -92.3% |  |
+| 2020-03-24 | PLAY@2014-10-10 | PLAY | -0.00651 | 57.1% | -0.3720% | -84.8% |  |
+| 2021-06-18 | CAP@2007-05-16 | CAI | -0.00782 | 46.9% | -0.3666% | -83.6% |  |
+| 2012-04-30 | BKS@2004-01-02 | BKS | -0.00695 | 51.7% | -0.3591% | -81.9% |  |
+| 2020-03-10 | CLR@2007-05-15 | CLR | -0.01005 | 33.2% | -0.3337% | -76.1% |  |
+| 2016-02-12 | COUP@2014-03-07 | QUOT | -0.00939 | 35.4% | -0.3324% | -75.8% |  |
 
 ### Book at the unsmoothed (h=0), gross Sharpe -0.28
 
@@ -162,13 +162,13 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|
 | MRC@2012-04-12 | MRC | -0.156% | 24.5% | 408 |
 | LUK@2004-01-02 | JEF | 0.148% | -23.2% | 652 |
-| ETSY@2015-04-16 | ETSY | 0.148% | -23.2% | 440 |
+| ETSY@2015-04-16 | ETSY | 0.148% | -23.1% | 440 |
 | AMAT@2004-01-02 | AMAT | -0.140% | 21.9% | 1863 |
 | PRFT@2004-01-02 | PRFT | 0.127% | -19.9% | 174 |
-| ADS@2004-01-02 | ADS | -0.127% | 19.9% | 1585 |
+| ADS@2004-01-02 | ADS | -0.127% | 19.8% | 1585 |
 | QRVO@2015-01-02 | QRVO | 0.126% | -19.7% | 1010 |
 | AAWW@2006-05-31 | AAWW | -0.125% | 19.6% | 1666 |
-| QCOM@2004-01-02 | QCOM | 0.117% | -18.4% | 1493 |
+| QCOM@2004-01-02 | QCOM | 0.117% | -18.3% | 1493 |
 | HTI@2004-11-01 | HALO | -0.112% | 17.5% | 401 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
@@ -178,7 +178,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2021-06-18 | CAP@2007-05-16 | CAI | -0.01483 | 46.9% | -0.6951% | 10.9% |  |
 | 2020-03-24 | DXC@2017-04-03 | DXC | -0.01306 | 40.2% | -0.5254% | 8.2% |  |
 | 2020-03-09 | CLR@2007-05-15 | CLR | -0.00908 | -52.5% | 0.4767% | -7.5% |  |
-| 2020-03-13 | EXTN@2015-11-04 | EXTN | -0.00843 | 55.7% | -0.4692% | 7.4% |  |
+| 2020-03-13 | EXTN@2015-11-04 | EXTN | -0.00843 | 55.7% | -0.4692% | 7.3% |  |
 | 2020-08-21 | CTR@2004-01-02 | CATO | 0.02158 | -21.5% | -0.4646% | 7.3% |  |
 | 2020-03-18 | DLPH@2011-11-17 | APTV | -0.01471 | -30.6% | 0.4496% | -7.0% |  |
 | 2020-03-19 | DXC@2017-04-03 | DXC | -0.01268 | 33.9% | -0.4303% | 6.7% |  |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **20,932**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **57,136**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

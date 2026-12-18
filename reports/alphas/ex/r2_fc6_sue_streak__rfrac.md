@@ -12,7 +12,7 @@ Family FU-C, catalogue idea FC6; neutralisation: industry+style; window ex (2012
 | Sharpe, gross, unsmoothed | 0.34 |
 | Sharpe, gross, after momentum and reversal (h=2 / h0) | 0.06 / 0.05 |
 | Sharpe, gross, returns clipped at ±30% (h=2 / h0) | 0.47 / 0.46 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -181% / 12% / -28% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -182% / 12% / -28% |
 | rank IC (1 session ahead), mean | 0.0071 |
 | IC information ratio, annualised | 1.77 |
 | IC t-stat (Newey-West, 10 lags) | 5.38 |
@@ -79,7 +79,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 10 | 0.09 | 0.32 | 0.22% | 0.28% | 2.2% |
 | 20 | 0.09 | 0.32 | 0.21% | 0.26% | 2.0% |
 | 40 | 0.06 | 0.29 | 0.13% | 0.25% | 2.0% |
-| 60 | 0.07 | 0.30 | 0.14% | 0.25% | 2.0% |
+| 60 | 0.06 | 0.30 | 0.14% | 0.25% | 2.0% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
@@ -93,11 +93,11 @@ Sharpe gross / net at the best-gross half-life (h=2), unsmoothed (h0) and at the
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | 0.26 | -0.56 | -1.08 | -0.54 | -1.35 | -0.78 | -1.16 |
-| 2013 | 0.19 | -1.32 | -1.95 | -1.28 | -2.24 | -0.94 | -1.37 |
-| 2014 | 0.42 | 1.45 | 0.83 | 1.01 | 0.10 | 1.48 | 1.06 |
-| 2015 | 1.35 | 2.12 | 1.73 | 2.13 | 1.57 | 2.13 | 1.85 |
-| 2016 | -0.28 | -1.49 | -1.78 | -1.31 | -1.74 | -1.57 | -1.78 |
+| 2012 | 0.26 | -0.56 | -1.08 | -0.54 | -1.35 | -0.78 | -1.17 |
+| 2013 | 0.19 | -1.32 | -1.95 | -1.28 | -2.25 | -0.94 | -1.37 |
+| 2014 | 0.42 | 1.44 | 0.83 | 1.01 | 0.10 | 1.47 | 1.06 |
+| 2015 | 1.35 | 2.12 | 1.73 | 2.14 | 1.57 | 2.13 | 1.85 |
+| 2016 | -0.28 | -1.49 | -1.78 | -1.30 | -1.74 | -1.57 | -1.78 |
 | 2017 | 1.32 | 1.87 | 1.51 | 1.72 | 1.15 | 1.86 | 1.62 |
 | 2018 | 1.23 | 2.12 | 1.71 | 1.90 | 1.29 | 2.00 | 1.72 |
 | 2019 | 0.81 | -0.15 | -0.59 | 0.11 | -0.53 | -0.01 | -0.32 |
@@ -110,9 +110,9 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=2), gross Sharpe 0.35
 
-- Top 1% of name-days: -181% of the gross P&L (12% of the absolute contributions); top 10 names: -28%.
+- Top 1% of name-days: -182% of the gross P&L (12% of the absolute contributions); top 10 names: -28%.
 - Returns clipped at ±30%: gross Sharpe 0.47 (return a year 1.09% against 0.83%).
-- Against the market: long side 1.13% a year (Sharpe 0.75), short side -0.30% (Sharpe -0.23; positive = its names lagged the market); long share 136%. Raw: long 8.99%, short -8.16%.
+- Against the market: long side 1.13% a year (Sharpe 0.75), short side -0.30% (Sharpe -0.24; positive = its names lagged the market); long share 136%. Raw: long 8.99%, short -8.16%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
@@ -126,7 +126,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | NFLX@2004-01-02 | NFLX | 0.049% | 5.9% | 2502 |
 | NVAX@2004-01-02 | NVAX | -0.046% | -5.5% | 922 |
 | FTNT@2009-11-18 | FTNT | 0.045% | 5.4% | 2284 |
-| DDS@2004-01-02 | DDS | -0.044% | -5.2% | 2471 |
+| DDS@2004-01-02 | DDS | -0.044% | -5.3% | 2471 |
 | IMMU@2004-01-02 |  | -0.042% | -5.1% | 887 |
 | MSTR@2004-01-02 | MSTR | -0.042% | -5.1% | 2369 |
 | NTLA@2016-05-06 | NTLA | 0.041% | 4.9% | 583 |
@@ -138,18 +138,18 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2021-02-24 | GME@2004-01-02 | GME | -0.00301 | 103.9% | -0.3123% | -3.8% |  |
 | 2021-01-27 | GME@2004-01-02 | GME | -0.00163 | 134.8% | -0.2195% | -2.6% |  |
 | 2021-06-02 | KOSS@2004-01-02 | KOSS | -0.00316 | 68.6% | -0.2168% | -2.6% |  |
-| 2017-04-10 | STRP@2013-08-01 | STRP | -0.00120 | 151.2% | -0.1821% | -2.2% |  |
-| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00104 | 168.1% | -0.1750% | -2.1% |  |
+| 2017-04-10 | STRP@2013-08-01 | STRP | -0.00120 | 151.2% | -0.1820% | -2.2% |  |
+| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00104 | 168.1% | -0.1751% | -2.1% |  |
 | 2020-05-05 | PTLA@2013-05-22 | PTLA | 0.00134 | 130.0% | 0.1736% | 2.1% |  |
 | 2021-01-26 | GME@2004-01-02 | GME | -0.00158 | 92.7% | -0.1468% | -1.8% |  |
 | 2021-09-22 | MRIN@2013-03-22 | MRIN | -0.00236 | 61.9% | -0.1462% | -1.8% |  |
 | 2021-06-02 | AMC@2013-12-18 | AMC | -0.00150 | 95.2% | -0.1427% | -1.7% |  |
-| 2014-10-06 | SOLR@2008-07-24 | GTAT | -0.00143 | -92.8% | 0.1327% | 1.6% | yes |
+| 2014-10-06 | SOLR@2008-07-24 | GTAT | -0.00143 | -92.8% | 0.1328% | 1.6% | yes |
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.34
 
-- Top 1% of name-days: -183% of the gross P&L (11% of the absolute contributions); top 10 names: -29%.
-- Returns clipped at ±30%: gross Sharpe 0.46 (return a year 1.08% against 0.81%).
+- Top 1% of name-days: -183% of the gross P&L (11% of the absolute contributions); top 10 names: -30%.
+- Returns clipped at ±30%: gross Sharpe 0.46 (return a year 1.07% against 0.81%).
 - Against the market: long side 1.15% a year (Sharpe 0.77), short side -0.34% (Sharpe -0.26; positive = its names lagged the market); long share 142%. Raw: long 9.02%, short -8.21%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
@@ -168,7 +168,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | BOOT@2014-10-30 | BOOT | 0.043% | 5.3% | 1349 |
 | DDS@2004-01-02 | DDS | -0.043% | -5.2% | 2364 |
 | IMMU@2004-01-02 |  | -0.041% | -5.1% | 859 |
-| CREE@2004-01-02 | WOLF | -0.040% | -4.9% | 2257 |
+| CREE@2004-01-02 | WOLF | -0.040% | -5.0% | 2257 |
 | NBIX@2004-01-02 | NBIX | -0.040% | -4.9% | 2173 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
@@ -179,7 +179,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2020-05-05 | PTLA@2013-05-22 | PTLA | 0.00146 | 130.0% | 0.1900% | 2.3% |  |
 | 2017-04-10 | STRP@2013-08-01 | STRP | -0.00120 | 151.2% | -0.1810% | -2.2% |  |
 | 2021-01-29 | GME@2004-01-02 | GME | -0.00254 | 67.9% | -0.1726% | -2.1% |  |
-| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00102 | 168.1% | -0.1720% | -2.1% |  |
+| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00102 | 168.1% | -0.1722% | -2.1% |  |
 | 2021-01-26 | GME@2004-01-02 | GME | -0.00176 | 92.7% | -0.1630% | -2.0% |  |
 | 2021-02-02 | GME@2004-01-02 | GME | -0.00266 | -60.0% | 0.1599% | 2.0% |  |
 | 2019-02-06 | MGNX@2013-10-10 | MGNX | -0.00116 | 130.4% | -0.1517% | -1.9% |  |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **30,662**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **48,036**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

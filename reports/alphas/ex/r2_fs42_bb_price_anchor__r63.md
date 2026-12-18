@@ -11,7 +11,7 @@ Family FU-S, catalogue idea FS42; neutralisation: industry+style; window ex (201
 | **Sharpe, gross, best-gross half-life (h=0)** | **0.19** |
 | Sharpe, gross, unsmoothed | 0.19 |
 | Sharpe, gross, after momentum and reversal (h=0 / h0) | 0.33 / 0.33 |
-| Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.17 / 0.17 |
+| Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.18 / 0.18 |
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 137% / 13% / 85% |
 | rank IC (1 session ahead), mean | -0.0007 |
 | IC information ratio, annualised | -0.49 |
@@ -43,9 +43,9 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | best-gross half-life | 0 | 0 |
 | Sharpe, gross, unsmoothed | 0.19 | 0.21 |
 | residual Sharpe after momentum and reversal | 0.33 | 0.21 |
-| Sharpe, gross, returns clipped at ±30% | 0.17 | 0.19 |
+| Sharpe, gross, returns clipped at ±30% | 0.18 | 0.19 |
 | rank IC x 100 | -0.07 | -0.06 |
-| IC t-stat | -1.62 | -1.26 |
+| IC t-stat | -1.62 | -1.27 |
 | P&L t-stat, gross, unsmoothed | 0.62 | 0.66 |
 | Sharpe, gross, best-net half-life | 0.04 | 0.11 |
 | Sharpe, net of 5 bps/side, best-net half-life | -0.35 | -0.23 |
@@ -76,16 +76,16 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 0 | -0.72 | 0.19 | -1.89% | 2.15% | 17.1% |
 | 2 | -0.39 | 0.11 | -1.01% | 1.05% | 8.3% |
 | 5 | -0.35 | 0.04 | -0.90% | 0.75% | 6.0% |
-| 10 | -0.39 | -0.05 | -0.98% | 0.59% | 4.7% |
-| 20 | -0.43 | -0.13 | -1.05% | 0.47% | 3.8% |
-| 40 | -0.46 | -0.18 | -1.04% | 0.39% | 3.1% |
-| 60 | -0.47 | -0.20 | -1.04% | 0.35% | 2.8% |
+| 10 | -0.39 | -0.05 | -0.97% | 0.59% | 4.7% |
+| 20 | -0.43 | -0.13 | -1.04% | 0.47% | 3.8% |
+| 40 | -0.45 | -0.17 | -1.03% | 0.39% | 3.1% |
+| 60 | -0.47 | -0.20 | -1.03% | 0.35% | 2.8% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | -0.07 | -0.06 | -0.08 | -0.11 | -0.11 | -0.12 | -0.12 | -0.16 | -0.11 | -0.12 | -0.08 | -0.09 | -0.11 | -0.10 | -0.08 | -0.09 | -0.10 | -0.08 | -0.08 | -0.11 |
+| IC x 100 | -0.07 | -0.06 | -0.08 | -0.11 | -0.11 | -0.12 | -0.12 | -0.16 | -0.12 | -0.12 | -0.08 | -0.09 | -0.11 | -0.10 | -0.08 | -0.09 | -0.10 | -0.08 | -0.08 | -0.11 |
 
 ## By year
 
@@ -101,7 +101,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | 2017 | -0.03 | 0.42 | -0.57 | 0.42 | -0.57 | 0.55 | 0.13 |
 | 2018 | -0.10 | 0.04 | -0.86 | 0.04 | -0.86 | -0.62 | -0.99 |
 | 2019 | -0.02 | 1.25 | 0.24 | 1.25 | 0.24 | 1.42 | 1.02 |
-| 2020 | 0.07 | 0.28 | -0.31 | 0.28 | -0.31 | 0.72 | 0.44 |
+| 2020 | 0.07 | 0.29 | -0.31 | 0.29 | -0.31 | 0.73 | 0.45 |
 | 2021 | -0.08 | 0.84 | 0.02 | 0.84 | 0.02 | 0.92 | 0.57 |
 
 ## Attribution of the gross P&L
@@ -111,8 +111,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 ### Book at the best-gross half-life (h=0), gross Sharpe 0.19
 
 - Top 1% of name-days: 137% of the gross P&L (13% of the absolute contributions); top 10 names: 85%.
-- Returns clipped at ±30%: gross Sharpe 0.17 (return a year 0.45% against 0.51%).
-- Against the market: long side 1.33% a year (Sharpe 0.52), short side -0.84% (Sharpe -0.33; positive = its names lagged the market); long share 268%. Raw: long 9.22%, short -8.71%.
+- Returns clipped at ±30%: gross Sharpe 0.18 (return a year 0.46% against 0.51%).
+- Against the market: long side 1.34% a year (Sharpe 0.52), short side -0.84% (Sharpe -0.33; positive = its names lagged the market); long share 267%. Raw: long 9.22%, short -8.71%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
@@ -122,28 +122,28 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| VRTS@2009-01-02 | VRTS | -0.152% | -29.9% | 1526 |
-| QCOM@2004-01-02 | QCOM | 0.130% | 25.5% | 1493 |
+| VRTS@2009-01-02 | VRTS | -0.152% | -29.7% | 1526 |
+| QCOM@2004-01-02 | QCOM | 0.130% | 25.4% | 1493 |
 | KLIC@2004-01-02 | KLIC | -0.129% | -25.3% | 1248 |
 | CFR@2004-01-02 | CFR | 0.120% | 23.5% | 1405 |
-| AEIS@2004-01-02 | AEIS | 0.118% | 23.2% | 466 |
+| AEIS@2004-01-02 | AEIS | 0.118% | 23.1% | 466 |
 | KMRT@2004-01-02 | SHLD | 0.116% | 22.8% | 104 |
-| QLYS@2012-09-28 | QLYS | 0.113% | 22.3% | 461 |
-| MYGN@2004-01-02 | MYGN | 0.111% | 21.8% | 1018 |
-| STMP@2004-01-02 | STMP | 0.108% | 21.3% | 532 |
-| MRC@2012-04-12 | MRC | -0.101% | -20.0% | 408 |
+| QLYS@2012-09-28 | QLYS | 0.113% | 22.2% | 461 |
+| MYGN@2004-01-02 | MYGN | 0.111% | 21.7% | 1018 |
+| STMP@2004-01-02 | STMP | 0.108% | 21.2% | 532 |
+| MRC@2012-04-12 | MRC | -0.101% | -19.9% | 408 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
 | 2020-03-09 | MRC@2012-04-12 | MRC | 0.01101 | -51.4% | -0.5657% | -11.1% |  |
 | 2020-01-28 | DLPH@2017-12-05 | DLPH | 0.00944 | 59.8% | 0.5643% | 11.1% |  |
-| 2020-03-24 | DXC@2017-04-03 | DXC | -0.01371 | 40.2% | -0.5514% | -10.9% |  |
+| 2020-03-24 | DXC@2017-04-03 | DXC | -0.01371 | 40.2% | -0.5514% | -10.8% |  |
 | 2019-08-02 | ACOR@2006-02-10 | ACOR | -0.01037 | -48.9% | 0.5076% | 10.0% |  |
-| 2018-04-10 | PAY@2005-04-29 | PAY | 0.00975 | 51.9% | 0.5059% | 10.0% |  |
-| 2020-03-19 | DXC@2017-04-03 | DXC | -0.01478 | 33.9% | -0.5018% | -9.9% |  |
+| 2018-04-10 | PAY@2005-04-29 | PAY | 0.00975 | 51.9% | 0.5059% | 9.9% |  |
+| 2020-03-19 | DXC@2017-04-03 | DXC | -0.01478 | 33.9% | -0.5018% | -9.8% |  |
 | 2013-08-15 | VLTR@2004-07-29 | VLTR | 0.00888 | 54.8% | 0.4867% | 9.6% |  |
-| 2020-10-12 | DDS@2004-01-02 | DDS | 0.01611 | 27.0% | 0.4354% | 8.6% |  |
-| 2018-12-10 | TSRA@2004-01-02 | XPER | 0.00983 | 43.7% | 0.4301% | 8.5% |  |
+| 2020-10-12 | DDS@2004-01-02 | DDS | 0.01611 | 27.0% | 0.4354% | 8.5% |  |
+| 2018-12-10 | TSRA@2004-01-02 | XPER | 0.00983 | 43.7% | 0.4301% | 8.4% |  |
 | 2020-12-03 | WDR@2004-01-02 | WDR | -0.00846 | 50.4% | -0.4270% | -8.4% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **20,582**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **57,290**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

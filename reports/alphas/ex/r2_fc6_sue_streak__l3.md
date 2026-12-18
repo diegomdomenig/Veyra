@@ -29,13 +29,13 @@ Family FU-C, catalogue idea FC6; neutralisation: industry+style; window ex (2012
 | annual return, net of 5 bps | -0.12% |
 | daily turnover | 2.4% |
 | cost-model cost a year | 0.80% |
-| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 0.77% / -0.33% |
+| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 0.77% / -0.34% |
 | beta to the equal-weighted market | -0.00 |
 | universe coverage | 100% |
 
 ## Two neutralisations
 
-Headline: **industry+style** (judged style-neutral; a much higher result without it means the edge is style exposure); beside it: industry. Correlation of their daily gross P&L: 0.85.
+Headline: **industry+style** (judged style-neutral; a much higher result without it means the edge is style exposure); beside it: industry. Correlation of their daily gross P&L: 0.84.
 
 | metric | **industry+style** (headline) | industry |
 |---|---|---|
@@ -75,10 +75,10 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 |---|---|---|---|---|---|
 | 0 | -0.09 | 0.43 | -0.21% | 1.01% | 8.0% |
 | 2 | -0.07 | 0.32 | -0.18% | 0.68% | 5.4% |
-| 5 | -0.09 | 0.24 | -0.22% | 0.54% | 4.3% |
-| 10 | -0.13 | 0.18 | -0.29% | 0.45% | 3.6% |
+| 5 | -0.10 | 0.24 | -0.22% | 0.54% | 4.3% |
+| 10 | -0.13 | 0.18 | -0.30% | 0.45% | 3.6% |
 | 20 | -0.15 | 0.14 | -0.33% | 0.38% | 3.0% |
-| 40 | -0.13 | 0.16 | -0.26% | 0.33% | 2.6% |
+| 40 | -0.13 | 0.15 | -0.26% | 0.33% | 2.6% |
 | 60 | -0.06 | 0.22 | -0.12% | 0.31% | 2.4% |
 
 ## IC decay (rank IC against the return k sessions ahead)
@@ -96,7 +96,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | 2012 | 0.36 | 0.20 | -0.46 | 0.20 | -0.46 | -0.02 | -0.33 |
 | 2013 | 0.23 | -0.60 | -1.41 | -0.60 | -1.41 | -1.12 | -1.50 |
 | 2014 | 0.35 | 0.84 | -0.03 | 0.84 | -0.03 | 0.95 | 0.54 |
-| 2015 | 0.92 | 1.34 | 0.80 | 1.34 | 0.80 | 1.87 | 1.57 |
+| 2015 | 0.92 | 1.33 | 0.80 | 1.33 | 0.80 | 1.86 | 1.56 |
 | 2016 | 0.30 | 0.06 | -0.48 | 0.06 | -0.48 | -0.68 | -0.95 |
 | 2017 | 0.80 | 1.73 | 1.11 | 1.73 | 1.11 | -0.39 | -0.69 |
 | 2018 | 0.50 | 1.53 | 0.85 | 1.53 | 0.85 | 0.37 | 0.06 |
@@ -116,14 +116,14 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
-| low | 31% | 0.33% | 0.25 | 0.30 |
+| low | 31% | 0.32% | 0.25 | 0.30 |
 | mid | 57% | 0.59% | 0.47 | 0.34 |
 | high | 12% | 0.13% | 0.10 | 0.36 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
 | W@2014-10-02 | W | -0.104% | -10.0% | 906 |
-| NVAX@2004-01-02 | NVAX | -0.076% | -7.2% | 396 |
+| NVAX@2004-01-02 | NVAX | -0.076% | -7.3% | 396 |
 | AA@2016-11-01 | AA | 0.070% | 6.7% | 532 |
 | FLXN@2014-02-12 | FLXN | 0.060% | 5.7% | 773 |
 | PAYC@2014-04-15 | PAYC | 0.059% | 5.7% | 1345 |
@@ -135,7 +135,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2015-05-06 | GEVA@2011-11-04 | GEVA | -0.00259 | 112.2% | -0.2906% | -2.8% |  |
+| 2015-05-06 | GEVA@2011-11-04 | GEVA | -0.00258 | 112.2% | -0.2897% | -2.8% |  |
 | 2016-06-29 | TSRO@2012-06-28 | TSRO | -0.00248 | 108.0% | -0.2679% | -2.6% |  |
 | 2015-12-07 | GMCR@2004-01-02 | GMCR | -0.00344 | 71.9% | -0.2476% | -2.4% |  |
 | 2019-08-15 | PVTL@2018-04-20 | PVTL | 0.00349 | 68.7% | 0.2398% | 2.3% |  |
@@ -150,8 +150,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 0.24 | 0.49 | 0.50 |
+| 0.24 | 0.48 | 0.50 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,612**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **47,784**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

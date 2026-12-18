@@ -116,7 +116,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
-| low | -27% | -0.19% | -0.14 | 0.22 |
+| low | -28% | -0.19% | -0.14 | 0.22 |
 | mid | 3% | 0.02% | 0.01 | 0.31 |
 | high | 124% | 0.87% | 0.32 | 0.47 |
 
@@ -138,7 +138,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2013-08-15 | VLTR@2004-07-29 | VLTR | 0.01171 | 54.8% | 0.6416% | 9.1% |  |
 | 2018-04-10 | PAY@2005-04-29 | PAY | 0.01197 | 51.9% | 0.6210% | 8.9% |  |
 | 2020-03-16 | EXTN@2015-11-04 | EXTN | 0.01708 | -35.2% | -0.6006% | -8.6% |  |
-| 2015-02-11 | PIR@2004-01-02 | PIR | 0.02378 | -24.3% | -0.5787% | -8.3% |  |
+| 2015-02-11 | PIR@2004-01-02 | PIR | 0.02378 | -24.3% | -0.5787% | -8.2% |  |
 | 2020-03-19 | HCA@2011-03-10 | HCA | 0.02031 | 22.6% | 0.4581% | 6.5% |  |
 | 2021-06-18 | CAP@2007-05-16 | CAI | -0.00973 | 46.9% | -0.4560% | -6.5% |  |
 | 2020-03-13 | EXTN@2015-11-04 | EXTN | 0.00771 | 55.7% | 0.4295% | 6.1% |  |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **20,428**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **57,248**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

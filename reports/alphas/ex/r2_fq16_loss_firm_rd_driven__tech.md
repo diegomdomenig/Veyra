@@ -41,7 +41,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 |---|---|---|
 | **Sharpe, gross, best-gross half-life** | 0.80 | 0.70 |
 | best-gross half-life | 60 | 60 |
-| Sharpe, gross, unsmoothed | 0.72 | 0.67 |
+| Sharpe, gross, unsmoothed | 0.72 | 0.66 |
 | residual Sharpe after momentum and reversal | 0.81 | 0.79 |
 | Sharpe, gross, returns clipped at ±30% | 1.03 | 0.92 |
 | rank IC x 100 | 0.25 | 0.35 |
@@ -156,7 +156,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|
 | low | 32% | 1.36% | 0.33 | 0.42 |
 | mid | 16% | 0.68% | 0.18 | 0.37 |
-| high | 52% | 2.26% | 0.78 | 0.20 |
+| high | 52% | 2.25% | 0.78 | 0.20 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
@@ -181,7 +181,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2012-03-28 | AMLN@2004-01-02 | AMLN | -0.03912 | 54.5% | -2.1302% | -5.0% |  |
 | 2012-02-15 | ALNY@2004-05-28 | ALNY | 0.14807 | 14.3% | 2.1172% | 4.9% |  |
 | 2017-12-27 | WATT@2014-03-28 | WATT | -0.01194 | 168.1% | -2.0072% | -4.7% |  |
-| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00758 | 230.9% | 1.7502% | 4.1% |  |
+| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00758 | 230.9% | 1.7501% | 4.1% |  |
 | 2013-11-12 | VNDA@2006-04-12 | VNDA | 0.01766 | 95.9% | 1.6945% | 3.9% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,682**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **51,452**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

@@ -10,15 +10,15 @@ Family FU-C, catalogue idea FC6; neutralisation: industry+style; window ex (2012
 |---|---|
 | **Sharpe, gross, best-gross half-life (h=0)** | **0.68** |
 | Sharpe, gross, unsmoothed | 0.68 |
-| Sharpe, gross, after momentum and reversal (h=0 / h0) | 0.51 / 0.51 |
-| Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.78 / 0.78 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -65% / 12% / -4% |
+| Sharpe, gross, after momentum and reversal (h=0 / h0) | 0.50 / 0.50 |
+| Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.77 / 0.77 |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | -66% / 12% / -4% |
 | rank IC (1 session ahead), mean | 0.0060 |
 | IC information ratio, annualised | 2.41 |
 | IC t-stat (Newey-West, 10 lags) | 7.08 |
 | years with positive IC | 100% |
 | share of names scored exactly 0 (sparse above 50%) | 17% |
-| event IC (scored names only), mean / t-stat | 0.0070 / 7.25 |
+| event IC (scored names only), mean / t-stat | 0.0070 / 7.24 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 2.16 |
 | best-net smoothing half-life (sessions) | 60 |
 | Sharpe, gross, best-net half-life | 0.65 |
@@ -42,8 +42,8 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | **Sharpe, gross, best-gross half-life** | 0.68 | 0.35 |
 | best-gross half-life | 0 | 60 |
 | Sharpe, gross, unsmoothed | 0.68 | 0.27 |
-| residual Sharpe after momentum and reversal | 0.51 | 0.43 |
-| Sharpe, gross, returns clipped at ±30% | 0.78 | 0.48 |
+| residual Sharpe after momentum and reversal | 0.50 | 0.43 |
+| Sharpe, gross, returns clipped at ±30% | 0.77 | 0.48 |
 | rank IC x 100 | 0.60 | 0.77 |
 | IC t-stat | 7.08 | 6.64 |
 | P&L t-stat, gross, unsmoothed | 2.16 | 0.85 |
@@ -58,8 +58,8 @@ The daily gross P&L regressed on the gross returns of two rank long-short factor
 
 | book | Sharpe gross | residual Sharpe | beta momentum | beta reversal | R² |
 |---|---|---|---|---|---|
-| best-gross half-life (h=0) | 0.68 | **0.51** | 0.11 | 0.03 | 0.14 |
-| unsmoothed (h0) | 0.68 | 0.51 | 0.11 | 0.03 | 0.14 |
+| best-gross half-life (h=0) | 0.68 | **0.50** | 0.11 | 0.03 | 0.14 |
+| unsmoothed (h0) | 0.68 | 0.50 | 0.11 | 0.03 | 0.14 |
 
 ## Style attribution (daily gross P&L of the best-net half-life)
 
@@ -94,14 +94,14 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | 0.82 | 0.77 | -0.13 | 0.77 | -0.13 | 0.22 | -0.20 |
-| 2013 | 0.55 | -0.13 | -1.25 | -0.13 | -1.25 | 0.35 | -0.17 |
-| 2014 | 0.30 | -0.33 | -1.35 | -0.33 | -1.35 | 0.18 | -0.25 |
+| 2013 | 0.55 | -0.14 | -1.25 | -0.14 | -1.25 | 0.34 | -0.17 |
+| 2014 | 0.30 | -0.32 | -1.34 | -0.32 | -1.34 | 0.18 | -0.24 |
 | 2015 | 0.95 | 2.44 | 1.54 | 2.44 | 1.54 | 2.53 | 2.09 |
-| 2016 | 0.32 | 0.31 | -0.48 | 0.31 | -0.48 | -0.45 | -0.83 |
+| 2016 | 0.32 | 0.31 | -0.48 | 0.31 | -0.48 | -0.46 | -0.84 |
 | 2017 | 1.16 | 1.57 | 0.68 | 1.57 | 0.68 | 1.45 | 1.05 |
-| 2018 | 0.43 | 0.93 | 0.08 | 0.93 | 0.08 | 1.17 | 0.79 |
+| 2018 | 0.43 | 0.93 | 0.07 | 0.93 | 0.07 | 1.16 | 0.79 |
 | 2019 | 0.45 | 0.18 | -0.68 | 0.18 | -0.68 | 0.11 | -0.27 |
-| 2020 | 0.04 | -0.59 | -1.17 | -0.59 | -1.17 | -0.09 | -0.47 |
+| 2020 | 0.03 | -0.59 | -1.17 | -0.59 | -1.17 | -0.09 | -0.47 |
 | 2021 | 1.00 | 1.87 | 1.28 | 1.87 | 1.28 | 1.38 | 1.08 |
 
 ## Attribution of the gross P&L
@@ -110,8 +110,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=0), gross Sharpe 0.68
 
-- Top 1% of name-days: -65% of the gross P&L (12% of the absolute contributions); top 10 names: -4%.
-- Returns clipped at ±30%: gross Sharpe 0.78 (return a year 1.06% against 0.95%).
+- Top 1% of name-days: -66% of the gross P&L (12% of the absolute contributions); top 10 names: -4%.
+- Returns clipped at ±30%: gross Sharpe 0.77 (return a year 1.06% against 0.95%).
 - Against the market: long side 0.86% a year (Sharpe 0.81), short side 0.08% (Sharpe 0.09; positive = its names lagged the market); long share 91%. Raw: long 8.74%, short -7.78%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
@@ -138,12 +138,12 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2020-05-05 | PTLA@2013-05-22 | PTLA | 0.00127 | 130.0% | 0.1657% | 1.7% |  |
 | 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00096 | 171.6% | -0.1652% | -1.7% |  |
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00071 | 230.9% | 0.1646% | 1.7% |  |
-| 2018-09-18 | VKTX@2015-04-29 | VKTX | 0.00188 | 87.3% | 0.1644% | 1.7% |  |
-| 2019-02-25 | ONCE@2015-01-30 | ONCE | -0.00128 | 120.1% | -0.1531% | -1.6% |  |
+| 2018-09-18 | VKTX@2015-04-29 | VKTX | 0.00189 | 87.3% | 0.1646% | 1.7% |  |
+| 2019-02-25 | ONCE@2015-01-30 | ONCE | -0.00127 | 120.1% | -0.1530% | -1.6% |  |
 | 2019-10-10 | RARX@2016-10-26 | RARX | 0.00147 | 101.1% | 0.1482% | 1.6% |  |
-| 2021-01-27 | GME@2004-01-02 | GME | -0.00109 | 134.8% | -0.1476% | -1.5% |  |
+| 2021-01-27 | GME@2004-01-02 | GME | -0.00109 | 134.8% | -0.1476% | -1.6% |  |
 | 2012-01-26 | JCP@2004-01-02 | JCP | -0.00708 | 18.8% | -0.1331% | -1.4% |  |
-| 2015-05-06 | GEVA@2011-11-04 | GEVA | -0.00115 | 112.2% | -0.1285% | -1.3% |  |
+| 2015-05-06 | GEVA@2011-11-04 | GEVA | -0.00114 | 112.2% | -0.1283% | -1.3% |  |
 | 2021-02-08 | APPY@2007-08-28 | RIOT | 0.00311 | 40.2% | 0.1251% | 1.3% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **30,914**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **46,860**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

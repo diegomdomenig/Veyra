@@ -102,7 +102,7 @@ Sharpe gross / net at the best-gross half-life (h=40), unsmoothed (h0) and at th
 | 2018 | 2.16 | 2.29 | 2.13 | 2.33 | 2.16 | 2.29 | 2.13 |
 | 2019 | 0.01 | -0.99 | -1.15 | -0.56 | -0.74 | -0.99 | -1.15 |
 | 2020 | 0.59 | 1.60 | 1.43 | 0.90 | 0.71 | 1.60 | 1.43 |
-| 2021 | 2.36 | 3.04 | 2.89 | 2.68 | 2.51 | 3.04 | 2.89 |
+| 2021 | 2.35 | 3.04 | 2.89 | 2.68 | 2.51 | 3.04 | 2.89 |
 
 ## Attribution of the gross P&L
 
@@ -127,7 +127,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | HTI@2004-11-01 | HALO | 0.287% | 7.0% | 2001 |
 | SGEN@2004-01-02 | SGEN | 0.286% | 7.0% | 2476 |
 | ALNY@2004-05-28 | ALNY | -0.255% | -6.2% | 2517 |
-| EXAS@2004-01-02 | EXAS | -0.241% | -5.9% | 2314 |
+| EXAS@2004-01-02 | EXAS | -0.242% | -5.9% | 2314 |
 | CRM@2004-06-23 | CRM | 0.230% | 5.6% | 1203 |
 | HGSI@2004-01-02 |  | -0.226% | -5.5% | 130 |
 | ITMN@2004-01-02 |  | -0.218% | -5.3% | 630 |
@@ -138,13 +138,13 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2012-10-03 | AVII@2004-01-02 | SRPT | 0.02178 | 199.7% | 4.3509% | 10.6% |  |
 | 2012-04-19 | HGSI@2004-01-02 | HGSI | -0.02506 | 97.6% | -2.4468% | -6.0% |  |
 | 2012-01-05 | DNDN@2004-01-02 | DNDN | -0.05582 | 39.7% | -2.2181% | -5.4% |  |
-| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00698 | 230.9% | 1.6107% | 3.9% |  |
+| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00697 | 230.9% | 1.6101% | 3.9% |  |
 | 2019-02-06 | MGNX@2013-10-10 | MGNX | 0.01174 | 130.4% | 1.5306% | 3.7% |  |
 | 2012-02-03 | ZOLT@2004-01-02 | ZOLT | -0.03759 | 38.4% | -1.4450% | -3.5% |  |
 | 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00449 | 295.4% | -1.3257% | -3.2% |  |
 | 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.00773 | 170.8% | -1.3200% | -3.2% |  |
 | 2014-10-06 | SOLR@2008-07-24 | GTAT | -0.01404 | -92.8% | 1.3024% | 3.2% | yes |
-| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00746 | 168.1% | -1.2544% | -3.1% |  |
+| 2017-12-27 | WATT@2014-03-28 | WATT | -0.00746 | 168.1% | -1.2542% | -3.1% |  |
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.79
 
@@ -176,7 +176,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2012-10-03 | AVII@2004-01-02 | SRPT | 0.02465 | 199.7% | 4.9229% | 11.9% |  |
 | 2012-04-19 | HGSI@2004-01-02 | HGSI | -0.02524 | 97.6% | -2.4645% | -5.9% |  |
 | 2012-01-05 | DNDN@2004-01-02 | DNDN | -0.05754 | 39.7% | -2.2864% | -5.5% |  |
-| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00834 | 230.9% | 1.9266% | 4.6% |  |
+| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00834 | 230.9% | 1.9263% | 4.6% |  |
 | 2019-02-06 | MGNX@2013-10-10 | MGNX | 0.01278 | 130.4% | 1.6666% | 4.0% |  |
 | 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.00901 | 170.8% | -1.5386% | -3.7% |  |
 | 2012-02-03 | ZOLT@2004-01-02 | ZOLT | -0.03982 | 38.4% | -1.5304% | -3.7% |  |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **29,192**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **50,304**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

@@ -18,7 +18,7 @@ Family FU-S, catalogue idea FS42; neutralisation: industry+style; window ex (201
 | IC t-stat (Newey-West, 10 lags) | 0.01 |
 | years with positive IC | 40% |
 | share of names scored exactly 0 (sparse above 50%) | 56% |
-| event IC (scored names only), mean / t-stat | 0.0002 / 0.07 |
+| event IC (scored names only), mean / t-stat | 0.0002 / 0.08 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 0.62 |
 | best-net smoothing half-life (sessions) | 5 |
 | Sharpe, gross, best-net half-life | 0.45 |
@@ -73,7 +73,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
-| 0 | -1.18 | 0.20 | -3.15% | 3.42% | 27.1% |
+| 0 | -1.18 | 0.20 | -3.14% | 3.42% | 27.1% |
 | 2 | -0.38 | 0.34 | -1.02% | 1.66% | 13.2% |
 | 5 | -0.07 | 0.45 | -0.18% | 1.15% | 9.1% |
 | 10 | -0.15 | 0.26 | -0.41% | 0.87% | 6.9% |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.00 | 0.03 | 0.21 | 0.03 | -0.05 | -0.07 | 0.03 | 0.10 | 0.11 | 0.13 | 0.05 | 0.19 | 0.22 | 0.26 | 0.30 | 0.23 | 0.28 | 0.33 | 0.23 | 0.22 |
+| IC x 100 | 0.00 | 0.03 | 0.21 | 0.03 | -0.05 | -0.06 | 0.03 | 0.10 | 0.11 | 0.13 | 0.05 | 0.19 | 0.22 | 0.26 | 0.30 | 0.23 | 0.28 | 0.33 | 0.23 | 0.22 |
 
 ## By year
 
@@ -101,7 +101,7 @@ Sharpe gross / net at the best-gross half-life (h=5), unsmoothed (h0) and at the
 | 2017 | -0.56 | 0.91 | 0.29 | -0.50 | -2.05 | 0.91 | 0.29 |
 | 2018 | -0.46 | -0.41 | -0.94 | -0.90 | -2.38 | -0.41 | -0.94 |
 | 2019 | -0.07 | 0.31 | -0.34 | 0.53 | -1.11 | 0.31 | -0.34 |
-| 2020 | 0.64 | 0.64 | 0.29 | 0.42 | -0.58 | 0.64 | 0.29 |
+| 2020 | 0.65 | 0.64 | 0.29 | 0.42 | -0.57 | 0.64 | 0.29 |
 | 2021 | 0.91 | 1.16 | 0.73 | 1.79 | 0.50 | 1.16 | 0.73 |
 
 ## Attribution of the gross P&L
@@ -123,7 +123,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
 | AAWW@2006-05-31 | AAWW | 0.144% | 11.8% | 995 |
-| MYGN@2004-01-02 | MYGN | 0.132% | 10.9% | 1055 |
+| MYGN@2004-01-02 | MYGN | 0.132% | 10.8% | 1055 |
 | FII@2004-01-02 | FHI | 0.123% | 10.1% | 661 |
 | SYMC@2004-01-02 | NLOK | -0.120% | -9.8% | 1318 |
 | LOGM@2009-07-01 | LOGM | -0.112% | -9.2% | 1460 |
@@ -148,48 +148,48 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.20
 
-- Top 1% of name-days: 177% of the gross P&L (13% of the absolute contributions); top 10 names: 48%.
-- Returns clipped at ±30%: gross Sharpe 0.20 (return a year 0.54% against 0.52%).
-- Against the market: long side 1.85% a year (Sharpe 0.58), short side -1.33% (Sharpe -0.48; positive = its names lagged the market); long share 355%. Raw: long 9.73%, short -9.21%.
+- Top 1% of name-days: 176% of the gross P&L (13% of the absolute contributions); top 10 names: 48%.
+- Returns clipped at ±30%: gross Sharpe 0.20 (return a year 0.54% against 0.53%).
+- Against the market: long side 1.85% a year (Sharpe 0.58), short side -1.32% (Sharpe -0.48; positive = its names lagged the market); long share 352%. Raw: long 9.73%, short -9.21%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
-| low | 65% | 0.34% | 0.25 | 0.19 |
-| mid | -46% | -0.24% | -0.14 | 0.30 |
+| low | 66% | 0.34% | 0.25 | 0.19 |
+| mid | -45% | -0.24% | -0.14 | 0.30 |
 | high | 80% | 0.42% | 0.19 | 0.51 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| LOGM@2009-07-01 | LOGM | -0.163% | -31.2% | 1346 |
-| FII@2004-01-02 | FHI | 0.157% | 30.1% | 608 |
-| EBAY@2004-01-02 | EBAY | 0.145% | 27.8% | 1365 |
-| HTI@2004-11-01 | HALO | -0.139% | -26.6% | 401 |
-| ADBE@2004-01-02 | ADBE | -0.138% | -26.3% | 1820 |
-| ALXN@2004-01-02 | ALXN | 0.137% | 26.3% | 582 |
-| PRGS@2004-01-02 | PRGS | 0.131% | 25.1% | 1391 |
-| WDR@2004-01-02 |  | -0.130% | -24.9% | 2124 |
-| LCC@2005-09-27 | AAL | 0.129% | 24.6% | 641 |
-| IBOC@2004-01-02 | IBOC | 0.124% | 23.6% | 128 |
+| LOGM@2009-07-01 | LOGM | -0.163% | -31.1% | 1346 |
+| FII@2004-01-02 | FHI | 0.157% | 29.9% | 608 |
+| EBAY@2004-01-02 | EBAY | 0.145% | 27.6% | 1365 |
+| HTI@2004-11-01 | HALO | -0.139% | -26.5% | 401 |
+| ADBE@2004-01-02 | ADBE | -0.138% | -26.2% | 1820 |
+| ALXN@2004-01-02 | ALXN | 0.138% | 26.2% | 582 |
+| PRGS@2004-01-02 | PRGS | 0.131% | 24.9% | 1391 |
+| WDR@2004-01-02 |  | -0.130% | -24.8% | 2124 |
+| LCC@2005-09-27 | AAL | 0.129% | 24.4% | 641 |
+| IBOC@2004-01-02 | IBOC | 0.124% | 23.5% | 128 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2020-12-14 | ALXN@2004-01-02 | ALXN | 0.03385 | 29.2% | 0.9884% | 18.9% |  |
-| 2020-12-03 | WDR@2004-01-02 | WDR | -0.01906 | 50.4% | -0.9616% | -18.4% |  |
-| 2020-12-18 | QLYS@2012-09-28 | QLYS | 0.03547 | 18.7% | 0.6621% | 12.7% |  |
-| 2020-03-16 | SWKS@2004-01-02 | SWKS | 0.03589 | -18.2% | -0.6529% | -12.5% |  |
+| 2020-12-14 | ALXN@2004-01-02 | ALXN | 0.03385 | 29.2% | 0.9884% | 18.8% |  |
+| 2020-12-03 | WDR@2004-01-02 | WDR | -0.01906 | 50.4% | -0.9616% | -18.3% |  |
+| 2020-12-18 | QLYS@2012-09-28 | QLYS | 0.03547 | 18.7% | 0.6621% | 12.6% |  |
+| 2020-03-16 | SWKS@2004-01-02 | SWKS | 0.03589 | -18.2% | -0.6529% | -12.4% |  |
 | 2020-03-18 | MHP@2004-01-02 | SPGI | 0.04280 | -15.2% | -0.6502% | -12.4% |  |
 | 2015-02-11 | PIR@2004-01-02 | PIR | 0.02648 | -24.3% | -0.6445% | -12.3% |  |
 | 2021-01-06 | WFSL@2004-01-02 | WAFD | 0.06584 | 9.5% | 0.6228% | 11.9% |  |
 | 2020-03-24 | NUAN@2004-01-02 | NUAN | 0.04844 | 11.0% | 0.5338% | 10.2% |  |
-| 2020-03-24 | AAPL@2004-01-02 | AAPL | 0.05096 | 10.0% | 0.5112% | 9.8% |  |
+| 2020-03-24 | AAPL@2004-01-02 | AAPL | 0.05096 | 10.0% | 0.5112% | 9.7% |  |
 | 2020-03-16 | WLP@2004-01-02 | ANTM | 0.02931 | -17.1% | -0.5021% | -9.6% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
 | low | mid | high |
 |---|---|---|
-| -1.07 | -0.34 | 0.12 |
+| -1.05 | -0.34 | 0.12 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **21,870**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **56,282**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

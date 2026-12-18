@@ -77,7 +77,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 2 | 1.04 | 1.30 | 2.29% | 0.31% | 2.5% |
 | 5 | 0.99 | 1.24 | 2.17% | 0.30% | 2.3% |
 | 10 | 0.96 | 1.21 | 2.10% | 0.29% | 2.3% |
-| 20 | 0.96 | 1.20 | 2.07% | 0.28% | 2.2% |
+| 20 | 0.95 | 1.20 | 2.07% | 0.28% | 2.2% |
 | 40 | 0.96 | 1.20 | 2.07% | 0.27% | 2.2% |
 | 60 | 0.96 | 1.21 | 2.07% | 0.27% | 2.1% |
 
@@ -118,7 +118,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|
 | low | 40% | 1.23% | 1.19 | 0.33 |
 | mid | 27% | 0.83% | 0.80 | 0.34 |
-| high | 33% | 1.03% | 0.92 | 0.33 |
+| high | 33% | 1.03% | 0.91 | 0.33 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
@@ -135,14 +135,14 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00159 | 230.9% | 0.3667% | 1.2% |  |
+| 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00159 | 230.9% | 0.3664% | 1.2% |  |
 | 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00123 | 295.4% | -0.3645% | -1.2% |  |
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00119 | 281.1% | -0.3346% | -1.1% |  |
 | 2017-12-27 | WATT@2014-03-28 | WATT | -0.00178 | 168.1% | -0.2997% | -1.0% |  |
-| 2019-02-06 | MGNX@2013-10-10 | MGNX | 0.00196 | 130.4% | 0.2551% | 0.8% |  |
-| 2020-03-19 | PVAC@2016-12-28 | PVAC | 0.00153 | 146.0% | 0.2238% | 0.7% |  |
+| 2019-02-06 | MGNX@2013-10-10 | MGNX | 0.00195 | 130.4% | 0.2547% | 0.8% |  |
+| 2020-03-19 | PVAC@2016-12-28 | PVAC | 0.00153 | 146.0% | 0.2236% | 0.7% |  |
 | 2020-08-31 | AIMT@2015-08-06 | AIMT | -0.00123 | 171.6% | -0.2102% | -0.7% |  |
-| 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.00119 | 170.8% | -0.2025% | -0.7% |  |
+| 2014-02-25 | ITMN@2004-01-02 | ITMN | -0.00119 | 170.8% | -0.2024% | -0.7% |  |
 | 2012-10-03 | AVII@2004-01-02 | SRPT | 0.00098 | 199.7% | 0.1963% | 0.6% |  |
 | 2019-12-23 | ITCI@2014-01-31 | ITCI | -0.00098 | 193.5% | -0.1898% | -0.6% |  |
 
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **6,176**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **53,468**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

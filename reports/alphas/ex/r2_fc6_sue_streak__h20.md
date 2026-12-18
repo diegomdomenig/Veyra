@@ -96,7 +96,7 @@ Sharpe gross / net at the best-gross half-life (h=10), unsmoothed (h0) and at th
 | 2012 | 1.04 | 1.05 | -0.38 | 0.77 | -0.77 | 0.28 | -0.11 |
 | 2013 | 0.79 | -0.20 | -1.87 | 0.68 | -1.06 | -0.69 | -1.14 |
 | 2014 | 0.55 | 1.75 | -0.04 | 0.26 | -1.59 | 0.83 | 0.35 |
-| 2015 | 1.95 | 2.05 | 0.86 | 2.39 | 0.98 | 1.63 | 1.31 |
+| 2015 | 1.96 | 2.05 | 0.86 | 2.39 | 0.98 | 1.63 | 1.31 |
 | 2016 | 0.65 | -0.28 | -1.54 | -0.37 | -1.80 | -0.99 | -1.27 |
 | 2017 | 1.37 | 1.86 | 0.48 | 1.75 | 0.49 | 0.47 | 0.14 |
 | 2018 | 0.26 | 0.30 | -1.09 | -0.83 | -2.23 | 0.12 | -0.23 |
@@ -155,7 +155,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 88% | 0.85% | 0.43 | 0.30 |
-| mid | -2% | -0.02% | -0.01 | 0.33 |
+| mid | -2% | -0.01% | -0.01 | 0.33 |
 | high | 14% | 0.14% | 0.07 | 0.37 |
 
 | top names | ticker | P&L a year | share | sessions held |
@@ -188,8 +188,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 0.81 | 0.54 | 1.11 |
+| 0.81 | 0.53 | 1.11 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **30,298**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **47,644**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
