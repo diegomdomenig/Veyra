@@ -1086,3 +1086,493 @@ def _ez12_prompt(p) -> np.ndarray:
 def ea2_ez12_o63vs_pe(p, c):
     ev = c.get("r2ea2_ev_ez12__prompt", lambda: _ez12_prompt(p))
     return _carry(ev, _ev(p, c, "rel"), 63, False)
+
+
+# =========================================================================== EA4
+# EA4 ``rev_surp_z``: revenue is harder to manage than EPS and its surprises persist longer;
+# investors under-react to the revenue surprise separately from the EPS surprise. The score is
+# the revenue surprise against the consensus, scaled by the firm's own revenue-surprise
+# volatility. Report: docs/alpha_research/reports/earnings/EA4.md.
+#
+# Timing: EA1's release table and known session a (the same Benzinga rows and 8-K dating,
+# rebuilt here with the revenue fields; the (row, col, fy, fp) keys are EA1's). Row a uses the
+# release (public by 15:30 of a); the revenue surprise needs no price. Close-based panels
+# (liquidity rank) are delayed one session.
+#
+# Look-back (decision 12): a score reads its release at most 62 sessions back; the
+# revenue-surprise std reads previous releases at most LB8 = 690 sessions before (EA1's rule,
+# row - 1 >= a - 690); the fallback median spans 251 more sessions: 62 + 251 + 690 = 1,003.
+# The EPS surprise joined from EA1 has EA1's chain (at most 1,003 for ``sz``).
+
+_EV4: dict[tuple, pl.DataFrame] = {}
+
+
+def releases_ea4(p) -> pl.DataFrame:
+    """EA1's releases with the revenue surprise (catalogue EA4, S4), one row per release:
+
+    - ``rs`` = actual / consensus revenue - 1 (consensus > 0), clipped at +-0.5;
+    - ``rsd8``: std of the previous 8 ``rs`` (at least 4; EA1's look-back rule);
+    - ``rz`` = rs / max(rsd8, 0.002), clipped at +-6; with fewer than 4 previous values the
+      scale is the median ``rsd8`` of all releases in the trailing 252 sessions (of the stds
+      over at least 2 previous values where none has 4, as EA1); ``rown``: own scale;
+    - ``rm4``: the mean of ``rs`` and the previous 3 (at least 2 of them, same look-back
+      rule) over max(rsd8, 0.002), clipped at +-6, own scale only: the persistent part;
+    - ``sz``, ``sp``: EA1's scaled and price-scaled EPS surprise of the same release;
+    - ``gr`` = actual / year-ago revenue - 1, clipped at [-0.9, 3]; ``loss``: actual EPS < 0;
+      ``estrev``: the revenue consensus (dollars); ``fin``: 2-digit SIC 60-64 at a;
+    - ``upd`` (diagnosis only, decision 2).
+    """
+    key = _panel_key(p)
+    if key in _EV4:
+        return _EV4[key]
+    end = p.dates[-1].astype("datetime64[D]").item()
+    bz = (
+        pl.scan_parquet(_BZ)
+        .filter(
+            pl.col("security_id").is_not_null()
+            & pl.col("fiscal_period").is_in(["Q1", "Q2", "Q3", "Q4"])
+            & (pl.col("date") <= end)
+            & (pl.col("actual_eps_raw").is_not_null() | pl.col("actual_revenue").is_not_null())
+            & pl.col("security_id").is_in(list(p.ids))
+        )
+        .select(
+            "benzinga_id", "security_id", "date", "time_known", "known", "known_best",
+            pl.col("fiscal_year").alias("fy"), pl.col("fiscal_period").alias("fp"),
+            "actual_eps_raw", "actual_revenue", "estimated_revenue", "previous_revenue",
+            pl.col("updated_after_days").alias("upd"),
+        )
+        .collect()
+    )  # fmt: skip
+    # the known session a: EA1's rule, line for line
+    if bz.height:
+        k8 = _eight_k(bz["security_id"].unique().to_list())
+        m = (
+            bz.select("benzinga_id", "security_id", "date")
+            .join(k8, on="security_id")
+            .filter((pl.col("acc_date") - pl.col("date")).dt.total_days().abs() <= 1)
+            .group_by("benzinga_id")
+            .agg(pl.col("known8").min())
+        )
+        bz = bz.join(m, on="benzinga_id", how="left")
+    else:
+        bz = bz.with_columns(pl.lit(None, pl.Date).alias("known8"))
+    use_bz = (pl.col("date").dt.year() >= 2015) & pl.col("time_known").fill_null(False)
+    bz = bz.with_columns(
+        pl.when(use_bz).then(pl.col("known_best"))
+        .otherwise(pl.coalesce("known8", "known"))
+        .alias("a")
+    ).drop_nulls("a")  # fmt: skip
+    r = _rows(p, bz["a"].to_numpy())
+    r0 = _rows(p, bz["date"].to_numpy())
+    c = _cols(p, bz["security_id"].to_list())
+    ok = (r >= 1) & (r < p.T) & (c >= 0) & (r >= r0) & (r - r0 <= 3)
+    bz = bz.filter(pl.Series(ok)).with_columns(pl.Series("row", r[ok]), pl.Series("col", c[ok]))
+    bz = bz.sort("row").unique(["col", "fy", "fp"], keep="first").sort("col", "row", "fy", "fp")
+    rr, cc = bz["row"].to_numpy(), bz["col"].to_numpy()
+    act = bz["actual_revenue"].to_numpy().astype(np.float64)
+    est = bz["estimated_revenue"].to_numpy().astype(np.float64)
+    prv = bz["previous_revenue"].to_numpy().astype(np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rs = np.where((est > 0) & np.isfinite(act), np.clip(act / est - 1, -0.5, 0.5), np.nan)
+        gr = np.where((prv > 0) & np.isfinite(act), np.clip(act / prv - 1, -0.9, 3), np.nan)
+    has = np.isfinite(rs)
+    sd8, sd2 = np.full(len(rs), np.nan), np.full(len(rs), np.nan)
+    if has.any():
+        sd8[has] = _prev_std(rs[has], rr[has], cc[has], 8, LB8)[0]
+        sd2[has] = _prev_std(rs[has], rr[has], cc[has], 8, LB8, min_n=2)[0]
+    fb = _trailing_median(rr, sd8)
+    fb = np.where(np.isfinite(fb), fb, _trailing_median(rr, sd2))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rz = np.clip(rs / np.maximum(np.where(np.isfinite(sd8), sd8, fb), 0.002), -6, 6)
+    rm4 = np.full(len(rs), np.nan)
+    if has.any():
+        v = np.column_stack([rs[has], _prev_vals(rs[has], rr[has], cc[has], 3, LB8)])
+        m4 = _nanstat(v, "mean", 3)
+        with np.errstate(invalid="ignore"):
+            rm4[has] = np.clip(m4 / np.maximum(sd8[has], 0.002), -6, 6)
+    sic = p.sic2[rr, cc].astype(np.int64) if len(rr) else np.zeros(0, np.int64)
+    eps = bz["actual_eps_raw"].to_numpy().astype(np.float64)
+    out = bz.select("row", "col", "fy", "fp", "upd").with_columns(
+        pl.Series("rs", rs), pl.Series("rsd8", sd8), pl.Series("rz", rz),
+        pl.Series("rown", np.isfinite(sd8) & has), pl.Series("gr", gr),
+        pl.Series("loss", np.isfinite(eps) & (eps < 0)), pl.Series("estrev", est),
+        pl.Series("fin", (sic >= 60) & (sic <= 64)), pl.Series("rm4", rm4),
+    )  # fmt: skip
+    ea1 = releases(p).select("row", "col", "fy", "fp", "sz", "sp")
+    out = out.join(ea1, on=["row", "col", "fy", "fp"], how="left")
+    # NaN -> null: polars ranks NaN above every number, so a filter like gr >= 0.15 would
+    # keep releases without a value
+    out = out.with_columns(pl.col(pl.Float64).fill_nan(None))
+    _EV4[key] = out
+    return out
+
+
+def _lay4(p, field: str, where: pl.Expr | None = None) -> np.ndarray:
+    """``_lay`` on the EA4 table."""
+    ev = releases_ea4(p)
+    if where is not None:
+        ev = ev.filter(where)
+    ev = ev.sort("row", "fy", "fp")
+    out = np.full((p.T, p.N), np.nan, dtype=np.float32)
+    v = ev[field].cast(pl.Float64).to_numpy()
+    r, c = ev["row"].to_numpy(), ev["col"].to_numpy()
+    ok = np.isfinite(v)
+    out[r[ok], c[ok]] = v[ok]
+    return out
+
+
+def _ev4(p, c: Ctx, field: str, name: str = "", where: pl.Expr | None = None) -> np.ndarray:
+    """A laid EA4 release field (``where``: only those releases), cached in the context as
+    ``r2ea4_ev_<field>[__<name>]`` (the leak checks seed these keys)."""
+    k = f"r2ea4_ev_{field}" + (f"__{name}" if name else "")
+    return c.get(k, lambda: _lay4(p, field, where))
+
+
+def _rz(p, c: Ctx, field: str = "rz", h: int = 42, decay: bool = True, name: str = "",
+        where: pl.Expr | None = None) -> np.ndarray:  # fmt: skip
+    """EA4 score: ``field`` from each release's row, DECAY or HOLD over ``h`` sessions; any
+    release (EA1's ``rel``) ends the previous one."""
+    return _carry(_ev4(p, c, field, name, where), _ev(p, c, "rel"), h, decay)
+
+
+_N4 = "r2_ea4_rev_surp_z"
+_DESC4 = (
+    "EA4: revenue surprise (actual over consensus revenue - 1, clipped at +-0.5) scaled by the "
+    "std of the firm's previous 8 revenue surprises (at least 4; else the median scale of the "
+    "trailing 252 sessions), clipped at +-6, from the release's known session"
+)
+
+
+@alpha(_N4, FAMILY, "EA4", _DESC4 + "; linear decay over 42 sessions (variant a)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea4_main(p, c):
+    return _rz(p, c)
+
+
+@alpha(f"{_N4}__rs", FAMILY, "EA4",
+       "EA4 control (variant b): the raw revenue surprise, actual over consensus revenue - 1, "
+       "clipped at +-0.5, unscaled; linear decay over 42 sessions", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea4_rs(p, c):
+    return _rz(p, c, "rs")
+
+
+@alpha(f"{_N4}__xsz", FAMILY, "EA4",
+       "EA4 variant (c): the scaled revenue surprise less its cross-sectional fit on EA1's "
+       "scaled EPS surprise (both decayed over 42 sessions, among names where both are live)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea4_xsz(p, c):
+    return _resid_on(_rz(p, c), _sz(p, c), c.univ)
+
+
+@alpha(f"{_N4}__hold63", FAMILY, "EA4", _DESC4 + "; held 63 sessions (variant d)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea4_hold63(p, c):
+    return _rz(p, c, h=63, decay=False)
+
+
+@alpha(f"{_N4}__xfin", FAMILY, "EA4",
+       _DESC4 + "; excluding banks and insurers (2-digit SIC 60-64 at the release; variant e)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea4_xfin(p, c):
+    return _rz(p, c, name="xfin", where=~pl.col("fin"))
+
+
+@alpha(f"{_N4}__own", FAMILY, "EA4",
+       "EA4 main score only on releases with their own scale (at least 4 previous revenue "
+       "surprises; no fallback)", horizon="1-3m", gated=True)  # fmt: skip
+def ea4_own(p, c):
+    return _rz(p, c, name="own", where=pl.col("rown"))
+
+
+@alpha(f"{_N4}__vs", FAMILY, "EA4", _DESC4 + "; linear decay over 42 sessions; inverse-"
+       "volatility sizing", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_vs(p, c):
+    return _rz(p, c)
+
+
+@alpha(f"{_N4}__own63_vs", FAMILY, "EA4",
+       "EA4 on releases with their own scale (at least 4 previous revenue surprises), held 63 "
+       "sessions, inverse-volatility sizing (EA1's three levers)", horizon="1-3m",
+       scale="vol", gated=True)  # fmt: skip
+def ea4_own63_vs(p, c):
+    return _rz(p, c, h=63, decay=False, name="own", where=pl.col("rown"))
+
+
+@alpha(f"{_N4}__large", FAMILY, "EA4",
+       "EA4 main score on releases by the more liquid half of the universe (63-session dollar "
+       "volume rank through a-1, fixed at the release)", horizon="1-3m", gated=True)  # fmt: skip
+def ea4_large(p, c):
+    return ops.gate(_rz(p, c), _liq_at_release(p, c) >= 0)
+
+
+@alpha(f"{_N4}__small", FAMILY, "EA4",
+       "EA4 main score on releases by the less liquid half of the universe (63-session dollar "
+       "volume rank through a-1, fixed at the release)", horizon="1-3m", gated=True)  # fmt: skip
+def ea4_small(p, c):
+    return ops.gate(_rz(p, c), _liq_at_release(p, c) < 0)
+
+
+@alpha(f"{_N4}__minrev", FAMILY, "EA4",
+       "EA4 main score on releases with a revenue consensus of at least $50M for the quarter "
+       "(drops pre-revenue firms, where revenue is lumpy or ill-defined)", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea4_minrev(p, c):
+    return _rz(p, c, name="minrev", where=pl.col("estrev") >= 5e7)
+
+
+@alpha(f"{_N4}__growth", FAMILY, "EA4",
+       "EA4 main score on releases by fast growers (year-on-year revenue growth of the "
+       "reported quarter at least 15%; catalogue: stronger there)", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea4_growth(p, c):
+    return _rz(p, c, name="growth", where=pl.col("gr") >= 0.15)
+
+
+@alpha(f"{_N4}__loss", FAMILY, "EA4",
+       "EA4 main score on releases with a loss (actual EPS < 0; catalogue: stronger there)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea4_loss(p, c):
+    return _rz(p, c, name="loss", where=pl.col("loss"))
+
+
+@alpha(f"{_N4}__z", FAMILY, "EA4", _DESC4 + "; linear decay over 42 sessions, z-scored",
+       horizon="1-3m", transform="z", gated=True)  # fmt: skip
+def ea4_z(p, c):
+    return _rz(p, c)
+
+
+def _rsue_carried(c: Ctx, h: int = 42, decay: bool = True) -> np.ndarray:
+    x = c.fund("revenue_sue")
+    prev = ops.delay(x, 1)
+    new = np.isfinite(x) & ~(np.isfinite(prev) & (prev == x))
+    ev = np.where(new, x, np.nan).astype(np.float32)
+    return _carry(ev, ev, h, decay)
+
+
+@alpha(f"{_N4}__ctrl_rsue", FAMILY, "EA4",
+       "EA4 consensus-free pair (decision 2): SEC seasonal revenue surprise revenue_sue, from "
+       "the session it changes, linear decay over 42 sessions", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea4_ctrl_rsue(p, c):
+    return _rsue_carried(c)
+
+
+@alpha(f"{_N4}__ed30", FAMILY, "EA4",
+       "EA4 DIAGNOSTIC (decision 2, not tradable: the edit lag is known only today): main "
+       "score on records last edited within 30 days of the release", horizon="1-3m",
+       gated=True)  # fmt: skip
+def ea4_ed30(p, c):
+    return _rz(p, c, name="ed30", where=pl.col("upd") <= 30)
+
+
+@alpha(f"{_N4}__edlate", FAMILY, "EA4",
+       "EA4 DIAGNOSTIC (decision 2, not tradable): main score on records last edited more "
+       "than two years after the release", horizon="1-3m", gated=True)  # fmt: skip
+def ea4_edlate(p, c):
+    return _rz(p, c, name="edlate", where=pl.col("upd") > 730)
+
+
+# ---- EA4 second round, after the first 17 and the event study (report section 3): the
+# revenue drift sits in a+22 ... a+63, not in the first month, and is strongest on releases with
+# their own scale. Own-scale scores read no fallback, so a hold of up to 84 sessions stays inside
+# the cap: 83 + 690 = 773 sessions (``rm4``: 83 + 690 as well, all of its inputs in one window).
+
+_OWN = pl.col("rown")
+
+
+def _own_hold(p, c: Ctx, field: str = "rz", h: int = 63, name: str = "own",
+              where: pl.Expr = _OWN) -> np.ndarray:  # fmt: skip
+    return _rz(p, c, field, h=h, decay=False, name=name, where=where)
+
+
+def _age4(p, c: Ctx, h: int) -> np.ndarray:
+    """(T, N) sessions since the live own-scale release (HOLD ``h``), NaN where none is live."""
+
+    def f():
+        rows = np.arange(p.T, dtype=np.float32)[:, None]
+        ev = np.where(np.isfinite(_ev4(p, c, "rz", "own", _OWN)), rows, np.float32(np.nan))
+        return rows - _carry(ev.astype(np.float32), _ev(p, c, "rel"), h, False)
+
+    return c.get(f"r2ea4_age_{h}", f)
+
+
+@alpha(f"{_N4}__own63", FAMILY, "EA4",
+       "EA4 on releases with their own scale, held 63 sessions (rank sizing): lever by lever",
+       horizon="1-3m", gated=True)  # fmt: skip
+def ea4_own63(p, c):
+    return _own_hold(p, c)
+
+
+@alpha(f"{_N4}__own_vs", FAMILY, "EA4",
+       "EA4 on releases with their own scale, linear decay over 42 sessions, inverse-volatility "
+       "sizing: lever by lever", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_own_vs(p, c):
+    return _rz(p, c, name="own", where=_OWN)
+
+
+@alpha(f"{_N4}__own42_vs", FAMILY, "EA4",
+       "EA4 on releases with their own scale, held 42 sessions, inverse-volatility sizing "
+       "(plateau of the hold)", horizon="1-2m", scale="vol", gated=True)  # fmt: skip
+def ea4_own42_vs(p, c):
+    return _own_hold(p, c, h=42)
+
+
+@alpha(f"{_N4}__own84_vs", FAMILY, "EA4",
+       "EA4 on releases with their own scale, held 84 sessions (in practice until the next "
+       "release), inverse-volatility sizing (plateau of the hold)", horizon="1-3m",
+       scale="vol", gated=True)  # fmt: skip
+def ea4_own84_vs(p, c):
+    return _own_hold(p, c, h=84)
+
+
+@alpha(f"{_N4}__skip21_o84vs", FAMILY, "EA4",
+       "EA4 own scale, inverse-volatility sizing, held from 21 to 83 sessions after the "
+       "release only (the event study puts the drift in a+22 ... a+63)", horizon="1-3m",
+       scale="vol", gated=True)  # fmt: skip
+def ea4_skip21_o84vs(p, c):
+    return ops.gate(_own_hold(p, c, h=84), _age4(p, c, 84) >= 21)
+
+
+@alpha(f"{_N4}__first21_o84vs", FAMILY, "EA4",
+       "EA4 own scale, inverse-volatility sizing, held for the first 21 sessions after the "
+       "release only (complement of __skip21_o84vs)", horizon="1m", scale="vol",
+       gated=True)  # fmt: skip
+def ea4_first21_o84vs(p, c):
+    return ops.gate(_own_hold(p, c, h=84), _age4(p, c, 84) < 21)
+
+
+@alpha(f"{_N4}__sign_o63vs", FAMILY, "EA4",
+       "EA4 sign only (revenue beat +1, miss -1) on own-scale releases, held 63 sessions, "
+       "inverse-volatility sizing: is it the sign or the size?", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea4_sign_o63vs(p, c):
+    return np.sign(_own_hold(p, c)).astype(np.float32)
+
+
+@alpha(f"{_N4}__rs_o63vs", FAMILY, "EA4",
+       "EA4 control: the raw revenue surprise (unscaled) on the same own-scale releases, held "
+       "63 sessions, inverse-volatility sizing: does the scaling matter in the best form?",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_rs_o63vs(p, c):
+    return _own_hold(p, c, "rs", name="own", where=_OWN)
+
+
+@alpha(f"{_N4}__xsz_o63vs", FAMILY, "EA4",
+       "EA4 variant (c) in the best form: the own-scale revenue score (held 63, vol sizing) "
+       "less its cross-sectional fit on EA1's scaled EPS surprise (held 63)", horizon="1-3m",
+       scale="vol", gated=True)  # fmt: skip
+def ea4_xsz_o63vs(p, c):
+    return _resid_on(_own_hold(p, c), _sz(p, c, h=63, decay=False), c.univ)
+
+
+@alpha(f"{_N4}__m4_o63vs", FAMILY, "EA4",
+       "EA4 persistence: the mean of the latest and the previous 3 revenue surprises (at least "
+       "2 previous) over the firm's revenue-surprise std, own scale, held 63 sessions, "
+       "inverse-volatility sizing", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_m4_o63vs(p, c):
+    return _own_hold(p, c, "rm4", name="own", where=_OWN)
+
+
+@alpha(f"{_N4}__large_o63vs", FAMILY, "EA4",
+       "EA4 __own63_vs on the more liquid half (63-session dollar volume rank through a-1, "
+       "fixed at the release)", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_large_o63vs(p, c):
+    lq = _carry(_ev(p, c, "rel") * ops.delay(c.liq_rank(63), 1), _ev(p, c, "rel"), 63, False)
+    return ops.gate(_own_hold(p, c), lq >= 0)
+
+
+@alpha(f"{_N4}__small_o63vs", FAMILY, "EA4",
+       "EA4 __own63_vs on the less liquid half (63-session dollar volume rank through a-1, "
+       "fixed at the release)", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_small_o63vs(p, c):
+    lq = _carry(_ev(p, c, "rel") * ops.delay(c.liq_rank(63), 1), _ev(p, c, "rel"), 63, False)
+    return ops.gate(_own_hold(p, c), lq < 0)
+
+
+@alpha(f"{_N4}__xfin_o63vs", FAMILY, "EA4",
+       "EA4 __own63_vs excluding banks and insurers (2-digit SIC 60-64 at the release)",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_xfin_o63vs(p, c):
+    return _own_hold(p, c, name="own_xfin", where=_OWN & ~pl.col("fin"))
+
+
+@alpha(f"{_N4}__growth_o63vs", FAMILY, "EA4",
+       "EA4 __own63_vs on fast growers only (year-on-year revenue growth at least 15%)",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_growth_o63vs(p, c):
+    return _own_hold(p, c, name="own_growth", where=_OWN & (pl.col("gr") >= 0.15))
+
+
+@alpha(f"{_N4}__ctrl_rsue63_vs", FAMILY, "EA4",
+       "EA4 consensus-free pair in the best form: SEC revenue_sue, held 63 sessions from the "
+       "session it changes, inverse-volatility sizing", horizon="1-3m", scale="vol",
+       gated=True)  # fmt: skip
+def ea4_ctrl_rsue63_vs(p, c):
+    return _rsue_carried(c, 63, False)
+
+
+@alpha(f"{_N4}__o63vs_ed30", FAMILY, "EA4",
+       "EA4 DIAGNOSTIC (decision 2, not tradable): __own63_vs on records last edited within 30 "
+       "days of the release", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_o63vs_ed30(p, c):
+    return _own_hold(p, c, name="own_ed30", where=_OWN & (pl.col("upd") <= 30))
+
+
+@alpha(f"{_N4}__o63vs_edlate", FAMILY, "EA4",
+       "EA4 DIAGNOSTIC (decision 2, not tradable): __own63_vs on records last edited more than "
+       "two years after the release", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_o63vs_edlate(p, c):
+    return _own_hold(p, c, name="own_edlate", where=_OWN & (pl.col("upd") > 730))
+
+
+# ---- EA4 third round: is the own-scale revenue drift the first reaction continuing, the SEC
+# seasonal revenue surprise, or the EPS surprise? Plus the catalogue's conditioners in the best
+# form, and a plateau of the residual on the EPS surprise.
+
+
+@alpha(f"{_N4}__xear_o63vs", FAMILY, "EA4",
+       "EA4 __own63_vs less its cross-sectional fit on the 15:30 announcement reaction (close "
+       "of a-1 to 15:30 of a, industry-adjusted, over the 63-session volatility; held 63): the "
+       "part of the revenue surprise the first reaction did not price", horizon="1-3m",
+       scale="vol", gated=True)  # fmt: skip
+def ea4_xear_o63vs(p, c):
+    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 63, False)
+    return _resid_on(_own_hold(p, c), e, c.univ)
+
+
+@alpha(f"{_N4}__xrsue_o63vs", FAMILY, "EA4",
+       "EA4 __own63_vs less its cross-sectional fit on the SEC seasonal revenue surprise "
+       "revenue_sue (held 63 from the session it changes): what the consensus surprise adds",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_xrsue_o63vs(p, c):
+    return _resid_on(_own_hold(p, c), _rsue_carried(c, 63, False), c.univ)
+
+
+@alpha(f"{_N4}__z_o63vs", FAMILY, "EA4",
+       "EA4 __own63_vs with the z transform instead of rank (does magnitude matter?)",
+       horizon="1-3m", scale="vol", transform="z", gated=True)  # fmt: skip
+def ea4_z_o63vs(p, c):
+    return _own_hold(p, c)
+
+
+@alpha(f"{_N4}__xsz_o84vs", FAMILY, "EA4",
+       "EA4 __xsz_o63vs held 84 sessions (plateau): the own-scale revenue score less its "
+       "cross-sectional fit on EA1's scaled EPS surprise, both held 84", horizon="1-3m",
+       scale="vol", gated=True)  # fmt: skip
+def ea4_xsz_o84vs(p, c):
+    return _resid_on(_own_hold(p, c, h=84), _sz(p, c, h=84, decay=False), c.univ)
+
+
+@alpha(f"{_N4}__loss_o63vs", FAMILY, "EA4",
+       "EA4 __own63_vs on loss-making releases only (actual EPS < 0; catalogue: stronger there)",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_loss_o63vs(p, c):
+    return _own_hold(p, c, name="own_loss", where=_OWN & pl.col("loss"))
+
+
+@alpha(f"{_N4}__minrev_o63vs", FAMILY, "EA4",
+       "EA4 __own63_vs on releases with a revenue consensus of at least $50M for the quarter",
+       horizon="1-3m", scale="vol", gated=True)  # fmt: skip
+def ea4_minrev_o63vs(p, c):
+    return _own_hold(p, c, name="own_minrev", where=_OWN & (pl.col("estrev") >= 5e7))
