@@ -26,12 +26,15 @@ Build (``build``) -> ``data/clean/benzinga/earnings.parquet``:
   session after ``date``. ``known_best`` takes the 8-K's date instead when an 8-K item 2.02
   was accepted within a day of ``date`` and the Benzinga time is unknown or before
   ``TIMES_RELIABLE_FROM`` (the volume reaction agrees with it 79% of the time pre-2015,
-  against 70% for Benzinga's own; equal from 2015). From 2015, when that 8-K is known later
-  than Benzinga's time, ``known_best`` keeps Benzinga's only when a Benzinga article in the
-  Earnings channel about the security confirms the release point in time (``news_confirmed``:
-  published from ``CONFIRM_BEFORE`` before to ``CONFIRM_AFTER`` after Benzinga's time, before
-  the 8-K, itself known by Benzinga's ``known``); else it takes the later 8-K
-  (``known_best_source`` says which). Use ``known_best`` for trading.
+  against 70% for Benzinga's own; equal from 2015). Otherwise, when the 8-K item 2.02 matched
+  from a day before to ``SEC_WINDOW_DAYS`` after ``date`` is known later than Benzinga's
+  time, ``known_best`` keeps Benzinga's only when a Benzinga article in the Earnings channel
+  about the security confirms the release point in time (``news_confirmed``: about at most
+  ``CONFIRM_MAX_TICKERS`` tickers, published from Benzinga's time to ``CONFIRM_AFTER`` after
+  it, before the 8-K, itself known by Benzinga's ``known``); else it takes the later 8-K
+  (``known_best_source`` says which). An 8-K 2-7 days after Benzinga's date is the same
+  release with a wrong Benzinga date more often than not: volume spikes only on the 8-K's
+  session for 7.5% of them, 0% where both agree. Use ``known_best`` for trading.
 - ``security_id``: Benzinga's ticker is the company's *latest* one (Meta's 2012 releases are
   under META), so the security is found two ways: the one trading under the ticker on the
   release date (``pit``) and the latest holder of the ticker if it was listed on that date
@@ -74,13 +77,19 @@ CIK_GRACE_DAYS = 62  # security_ciks months are month-end snapshots
 # Before 2015 Benzinga's release times are often missing or wrong; known_best then takes the
 # 8-K's date when one was filed within a day (checked against volume spikes, see README).
 TIMES_RELIABLE_FROM = date(2015, 1, 1)
-# From 2015, an 8-K known after Benzinga's time overrides it unless a Benzinga Earnings-channel
-# article on the security, published this close to Benzinga's time, confirms the release.
-# 2015-2023 (table of 2026-12-10): 1,155 releases with the 8-K later; 554 confirmed (about 79%
-# with the volume spike on Benzinga's day, against 57-60% unconfirmed), 601 moved to the 8-K.
+# An 8-K item 2.02 known after Benzinga's time (accepted from a day before to SEC_WINDOW_DAYS
+# after Benzinga's date) overrides it unless a Benzinga Earnings-channel article on the
+# security, published this soon after Benzinga's time, confirms the release.
+# 2015-2023 (table of 2026-12-10, 8-K within a day only): 1,155 releases with the 8-K later;
+# 554 confirmed (about 79% with the volume spike on Benzinga's day, against 57-60%
+# unconfirmed), 601 moved to the 8-K. 2011-2023 (table of 2026-12-17): 2,102 releases with EPS
+# and the 8-K 2-7 days after Benzinga's date kept Benzinga's date; 7.5% had the volume spike
+# only on the 8-K's session, 0% where both agree: now the 8-K wins unless confirmed.
 CONFIRM_CHANNEL = "earnings"  # lower case
-CONFIRM_BEFORE = timedelta(minutes=10)
+# Articles from Benzinga's stated time on (an article minutes before can be a preview) to
+# CONFIRM_AFTER after it, about at most CONFIRM_MAX_TICKERS tickers (not a roundup).
 CONFIRM_AFTER = timedelta(minutes=60)
+CONFIRM_MAX_TICKERS = 2
 
 EPS_COLS = ("actual_eps", "estimated_eps", "previous_eps", "eps_surprise")
 FLOAT_COLS = EPS_COLS + (
@@ -543,8 +552,8 @@ def sec_audit(df: pl.DataFrame, filings: pl.DataFrame) -> pl.DataFrame:
 
 
 def load_confirming_news(security_ids: pl.Series | None = None) -> pl.DataFrame | None:
-    """Benzinga articles in the Earnings channel (security_id, published, known), not
-    backdated (``news.BACKDATED_LAG_DAYS``); None when the news tables are not built."""
+    """Benzinga articles in the Earnings channel (security_id, published, known, n_tickers),
+    not backdated (``news.BACKDATED_LAG_DAYS``); None when the news tables are not built."""
     from veyra.benzinga import news as N
 
     if not (N.INDEX_PATH.exists() and N.TICKERS_PATH.exists()):
@@ -559,17 +568,24 @@ def load_confirming_news(security_ids: pl.Series | None = None) -> pl.DataFrame 
         )
         .select("id")
     )
-    t = pl.scan_parquet(N.TICKERS_PATH).select("id", "security_id", "published", "known")
+    t = pl.scan_parquet(N.TICKERS_PATH).select(
+        "id", "security_id", "published", "known", "n_tickers"
+    )
     t = t.filter(pl.col("security_id").is_not_null())
     if security_ids is not None:
         t = t.filter(pl.col("security_id").is_in(security_ids.drop_nulls().unique().implode()))
-    return t.join(idx, on="id", how="semi").select("security_id", "published", "known").collect()
+    return (
+        t.join(idx, on="id", how="semi")
+        .select("security_id", "published", "known", "n_tickers")
+        .collect()
+    )
 
 
 def news_confirmed(df: pl.DataFrame, news: pl.DataFrame | None) -> pl.Series:
     """Per row of ``df`` (benzinga_id, security_id, announced_at, known, sec_accepted): whether
-    an article of ``news`` (security_id, published, known) on the security was published
-    within [announced_at - ``CONFIRM_BEFORE``, announced_at + ``CONFIRM_AFTER``], before
+    an article of ``news`` (security_id, published, known, n_tickers) on the security, about
+    at most ``CONFIRM_MAX_TICKERS`` tickers (not a roundup), was published within
+    [announced_at, announced_at + ``CONFIRM_AFTER``] (not before: a preview), before
     ``sec_accepted``, and was itself known by the release's ``known``: the release was public
     by then without the 8-K. Point in time: only articles usable at the release's session
     count."""
@@ -578,11 +594,15 @@ def news_confirmed(df: pl.DataFrame, news: pl.DataFrame | None) -> pl.Series:
     c = (
         df.select("benzinga_id", "security_id", "announced_at", "known", "sec_accepted")
         .drop_nulls(["security_id", "announced_at", "known"])
-        .join(news.rename({"known": "_nk"}), on="security_id")
+        .join(
+            news.select("security_id", "published", pl.col("known").alias("_nk"), "n_tickers"),
+            on="security_id",
+        )
         .filter(
             pl.col("published").is_between(
-                pl.col("announced_at") - CONFIRM_BEFORE, pl.col("announced_at") + CONFIRM_AFTER
+                pl.col("announced_at"), pl.col("announced_at") + CONFIRM_AFTER
             )
+            & (pl.col("n_tickers") <= CONFIRM_MAX_TICKERS)
             & (pl.col("sec_accepted").is_null() | (pl.col("published") < pl.col("sec_accepted")))
             & (pl.col("_nk") <= pl.col("known"))
         )
@@ -595,11 +615,14 @@ def news_confirmed(df: pl.DataFrame, news: pl.DataFrame | None) -> pl.Series:
 def best_known(df: pl.DataFrame, news: pl.DataFrame | None) -> pl.DataFrame:
     """Add ``known_best`` and ``known_best_source`` (``sec`` / ``benzinga`` /
     ``benzinga_news``) from known, sec_known, sec_gap_days, time_known, date (see the module
-    docstring). Never earlier than the 8-K matched within a day unless a point-in-time
-    article confirms Benzinga's earlier time."""
+    docstring). Never earlier than an 8-K matched from a day before to ``SEC_WINDOW_DAYS``
+    after ``date`` unless a point-in-time article confirms Benzinga's earlier time. An 8-K
+    more than a day *before* ``date`` never moves ``known_best`` earlier."""
     near = pl.col("sec_gap_days").is_between(-1, 1)
     sec_first = near & (~pl.col("time_known") | (pl.col("date") < TIMES_RELIABLE_FROM))
-    sec_later = near & (pl.col("sec_known") > pl.col("known"))
+    sec_later = pl.col("sec_gap_days").is_between(-1, SEC_WINDOW_DAYS) & (
+        pl.col("sec_known") > pl.col("known")
+    )
     df = df.with_columns(news_confirmed(df, news))
     return (
         df.with_columns(
