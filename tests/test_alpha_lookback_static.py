@@ -106,6 +106,7 @@ EXEMPT: dict[tuple[str, str], str] = {
 # half-lives past HL_MAX on a kernel with a cut-off: {base: why}
 TRUNCATED: dict[str, str] = {
     "r2_fl18_accountability_cluster": "decay kernels cut at min(4 half-lives, 504) sessions",
+    "r2_fl34_nt_late_filing_drift": "decay kernels cut at min(5 half-lives, 504) sessions",
 }
 # real excesses fixed on another branch of the 2026-12-17 round (agent H3 owns these
 # modules): {base: why}. Strict: the test fails once one is fixed.

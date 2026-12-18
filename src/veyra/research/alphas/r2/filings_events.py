@@ -1688,3 +1688,347 @@ def fl31_sil_split(p, c):
     ra, rb = ops.cs_rank(a, np.isfinite(a)), ops.cs_rank(b, np.isfinite(b))
     with np.errstate(invalid="ignore"):
         return np.nanmean(np.stack([ra, rb]), axis=0).astype(np.float32)
+
+
+# =========================================================================== FL34
+# FL34 ``nt_late_filing_drift``: an NT 10-K / NT 10-Q notice says the accounts are not ready;
+# the price falls at once, and the problems behind it keep coming out over the next months.
+# Report: docs/alpha_research/reports/filings_events/FL34.md.
+#
+# Data: ``late_filing`` rows of events.parquet (forms NT 10-K and NT 10-Q; amendments and NT
+# 20-F left out), per security, dated at ``known`` (public by 15:30 of that session), read only
+# up to min(panel end, 2023-12-31). The one table-built input is the ``ctx.get`` key
+# ``r2fl34_ev`` (float32, (T, N)): per security and ``known`` row a bit code, 1 = an NT 10-K,
+# 2 = an NT 10-Q, 4 = one of them accepted at or after 15:30 New York time (or on a non-session
+# day), i.e. known only the session after it was filed.
+#
+# Construction (catalogue; e = a notice, t0 = its ``known`` row, member on t0):
+# - dedup: a notice of the same form by the same firm within the 5 sessions before counts once
+#   (checked against the raw notices, so the rule does not chain);
+# - weight 1.5 for an NT 10-Q, 1 for an NT 10-K; score(t) = -sum_e weight x 0.5^((t - t0)/h)
+#   for t >= t0 (traded from the close of t0), kernel cut after min(5 h, 504) rows.
+# - Names with no live notice 0; a session where no member has a live notice: NaN for every
+#   name (no position; the book expires instead of being held).
+# Look-back (decision 12): kernel <= 504 rows, plus 504 for the first / repeat filters and 5
+# for the dedup (the 504 window covers it): at most 1,008.
+
+_FL34 = "r2_fl34_nt_late_filing_drift"
+_FL34_K, _FL34_Q, _FL34_AH = 1, 2, 4
+_FL34_DATA: dict[tuple, np.ndarray] = {}
+
+
+def _fl34_load(p) -> np.ndarray:
+    """(T, N) float32 bit code of the NT notices known on each row (see the header)."""
+    key = _panel_key(p)
+    if key in _FL34_DATA:
+        return _FL34_DATA[key]
+    end = min(p.dates[-1].astype("datetime64[D]").item(), _LAST)
+    ev = (
+        pl.scan_parquet(_EVENTS)
+        .filter(
+            (pl.col("event_type") == "late_filing")
+            & pl.col("form").is_in(["NT 10-K", "NT 10-Q"])
+            & ~pl.col("amendment").fill_null(False)
+            & (pl.col("known") <= end)
+        )
+        .select("security_id", "form", "accn", "accepted", "known")
+        .unique(["security_id", "accn"])
+        .collect()
+    )
+    acc = ev["accepted"].dt.convert_time_zone("America/New_York")
+    hm = (acc.dt.hour() * 60 + acc.dt.minute()).fill_null(24 * 60)
+    ah = (hm >= 15 * 60 + 30) | (acc.dt.date() != ev["known"])
+    code = np.where(ev["form"].to_numpy() == "NT 10-K", _FL34_K, _FL34_Q)
+    code = code | np.where(ah.fill_null(True).to_numpy(), _FL34_AH, 0)
+    r = _rows(p, ev["known"].to_numpy())
+    col = _cols(p, ev["security_id"].to_list())
+    ok = (r < p.T) & (col >= 0)
+    out = np.zeros((p.T, p.N), dtype=np.int64)
+    np.bitwise_or.at(out, (r[ok], col[ok]), code[ok].astype(np.int64))
+    out = out.astype(np.float32)
+    _FL34_DATA[key] = out
+    return out
+
+
+def _fl34_code(p, c) -> np.ndarray:
+    return np.nan_to_num(c.get("r2fl34_ev", lambda: _fl34_load(p))).astype(np.int64)
+
+
+def _fl34_days(p, c, kind: str = "kq", ah: str = "all") -> np.ndarray:
+    """(T, N) float32: notice days (member on t0) of the forms in ``kind`` ("k" NT 10-K, "q"
+    NT 10-Q), each form deduplicated within the 5 sessions before. ``ah``: "all", "ah"
+    (accepted after 15:30: the market had a night and a morning) or "day" (accepted before
+    15:30 of the known session)."""
+
+    def f():
+        code = _fl34_code(p, c)
+        out = np.zeros(code.shape, dtype=np.float32)
+        for k, b in (("k", _FL34_K), ("q", _FL34_Q)):
+            if k in kind:
+                out += _first_in(((code & b) > 0).astype(np.float32)).astype(np.float32)
+        if ah == "ah":
+            out *= (code & _FL34_AH) > 0
+        elif ah == "day":
+            out *= (code & _FL34_AH) == 0
+        return np.where(p.member, out, 0.0).astype(np.float32)
+
+    return c.get(f"r2fl34_days_{kind}_{ah}", f)
+
+
+def _fl34_prior(p, c, w: int = 504) -> np.ndarray:
+    """Bool: a raw NT notice (either form, member or not) on rows t-w .. t-1."""
+    return c.get(
+        f"r2fl34_prior_{w}",
+        lambda: _lagsum(((_fl34_code(p, c) & 3) > 0).astype(np.float32), 1, w) > 0,
+    )
+
+
+def _fl34_x(
+    p, c, wq: float = 1.5, wk: float = 1.0, ah: str = "all", which: str = "all"
+) -> np.ndarray:
+    """Weighted notice days: wq x NT 10-Q + wk x NT 10-K. ``which``: "all", "first" (no NT
+    on rows t0-504 .. t0-1) or "repeat" (one there)."""
+    x = np.float32(wq) * _fl34_days(p, c, "q", ah) + np.float32(wk) * _fl34_days(p, c, "k", ah)
+    if which == "first":
+        x = np.where(_fl34_prior(p, c), 0.0, x)
+    elif which == "repeat":
+        x = np.where(_fl34_prior(p, c), x, 0.0)
+    elif which != "all":
+        x = np.where(_fl34_cond(p, c, which), x, 0.0)
+    return x.astype(np.float32)
+
+
+def _fl34_cond(p, c, which: str) -> np.ndarray:
+    """Bool (T, N), the state of a notice on its row t0. "pre_dn" / "pre_up": the
+    industry-adjusted log return over rows t0-63 .. t0-1 (closes through t0-1) below / at or
+    above 0. "re_dn" / "re_up": the industry-adjusted log return from the close of t0-1 to
+    15:30 of t0 (the reaction to the notice so far; decision 1) below / at or above 0."""
+
+    def f():
+        if which.startswith("pre"):
+            v = _lagsum(np.nan_to_num(c.rel_lr), 1, 63)
+        else:
+            lr = np.log1p(c.r_1530).astype(np.float32)
+            v = np.nan_to_num(lr - c.group_mean(lr)).astype(np.float32)
+        return v < 0 if which.endswith("dn") else v >= 0
+
+    return c.get(f"r2fl34_cond_{which}", f)
+
+
+def _fl34_finish(p, s: np.ndarray, floor: int = 1) -> np.ndarray:
+    """Exact zeros; NaN rows where fewer than ``floor`` members have a live (non-zero) score
+    (default: none)."""
+    s = np.where(np.abs(s) < 1e-7, 0.0, s).astype(np.float32)
+    live = (s != 0) & p.member
+    s[live.sum(axis=1) < floor] = np.nan
+    return s
+
+
+def _fl34_decay(p, c, hl: float = 42, skip: int = 0, **kw) -> np.ndarray:
+    """-sum weight x 0.5^((t - t0 - skip)/hl) for t >= t0 + skip, kernel cut after
+    min(5 hl, 504) rows (from t0 + skip)."""
+    key = f"r2fl34_dec_{hl}_{skip}_" + "_".join(f"{k}{v}" for k, v in sorted(kw.items()))
+
+    def f():
+        x = _fl34_x(p, c, **kw)
+        if skip:
+            x = np.nan_to_num(ops.delay(x, skip)).astype(np.float32)
+        return -_ewsum_cut(x, hl, int(min(5 * hl, 504)))
+
+    return _fl34_finish(p, c.get(key, f))
+
+
+def _fl34_box(p, c, a: int = 0, b: int = 126, binary: bool = False, floor: int = 1,
+              **kw) -> np.ndarray:  # fmt: skip
+    """-sum weight x box(e, a, b): notices with t0 on rows t-b+1 .. t-a. ``binary``: -1 for a
+    name with any such notice. ``floor``: see ``_fl34_finish``."""
+    s = -_lagsum(_fl34_x(p, c, **kw), a, b - 1)
+    if binary:
+        s = -(s < 0).astype(np.float32)
+    return _fl34_finish(p, s, floor)
+
+
+_D34 = (
+    "FL34 late-filing drift: minus the sum over the firm's NT 10-K / NT 10-Q notices (known by "
+    "15:30, member on the known day, same form within 5 sessions counted once) of weight x "
+    "0.5^((t - t0)/h), weight 1.5 for an NT 10-Q and 1 for an NT 10-K, traded from the close "
+    "of the known day; others 0, sessions with no live notice NaN"
+)
+
+
+def _a34(suffix: str, desc: str, **kw):
+    return alpha(f"{_FL34}{suffix}", FAMILY, "FL34", desc, horizon="1-3m", **kw)
+
+
+@_a34("", _D34 + "; half-life 42 sessions, kernel cut at 210")
+def fl34_main(p, c):
+    return _fl34_decay(p, c, 42)
+
+
+@_a34("__hl21", _D34 + "; half-life 21 sessions, kernel cut at 105")
+def fl34_hl21(p, c):
+    return _fl34_decay(p, c, 21)
+
+
+@_a34("__hl84", _D34 + "; half-life 84 sessions, kernel cut at 420")
+def fl34_hl84(p, c):
+    return _fl34_decay(p, c, 84)
+
+
+@_a34("__eq", _D34.replace("weight 1.5 for an NT 10-Q and 1 for an NT 10-K", "equal weights")
+      + "; half-life 42 sessions, kernel cut at 210")  # fmt: skip
+def fl34_eq(p, c):
+    return _fl34_decay(p, c, 42, wq=1.0)
+
+
+@_a34("__first", _D34 + "; only a firm's first notice in 504 sessions (no NT of either form "
+      "on rows t0-504 .. t0-1); half-life 42 sessions, kernel cut at 210")  # fmt: skip
+def fl34_first(p, c):
+    return _fl34_decay(p, c, 42, which="first")
+
+
+@_a34("__repeat", _D34 + "; only repeat notices (another NT on rows t0-504 .. t0-1); "
+      "half-life 42 sessions, kernel cut at 210")  # fmt: skip
+def fl34_repeat(p, c):
+    return _fl34_decay(p, c, 42, which="repeat")
+
+
+@_a34("__box126", "FL34 late-filing drift: minus the sum of notice weights (1.5 NT 10-Q, 1 NT "
+      "10-K) over notices known on rows t-125 .. t (box(e, 0, 126)); others 0, sessions with "
+      "no live notice NaN")  # fmt: skip
+def fl34_box126(p, c):
+    return _fl34_box(p, c, 0, 126)
+
+
+@_a34("__ntq", _D34.replace("NT 10-K / NT 10-Q notices", "NT 10-Q notices") + "; NT 10-Q "
+      "only; half-life 42 sessions, kernel cut at 210")  # fmt: skip
+def fl34_ntq(p, c):
+    return _fl34_decay(p, c, 42, wk=0.0)
+
+
+@_a34("__ntk", _D34.replace("NT 10-K / NT 10-Q notices", "NT 10-K notices") + "; NT 10-K "
+      "only; half-life 42 sessions, kernel cut at 210")  # fmt: skip
+def fl34_ntk(p, c):
+    return _fl34_decay(p, c, 42, wq=0.0)
+
+
+@_a34("__skip1", _D34 + "; entered one session later (from t0+1: drops the first day after "
+      "the notice); half-life 42 sessions, kernel cut at 210")  # fmt: skip
+def fl34_skip1(p, c):
+    return _fl34_decay(p, c, 42, skip=1)
+
+
+@_a34("__gated", _D34 + "; ranked only among names with a live notice (others neutral); "
+      "half-life 42 sessions, kernel cut at 210", gated=True)  # fmt: skip
+def fl34_gated(p, c):
+    s = _fl34_decay(p, c, 42)
+    return ops.gate(s, s < 0)
+
+
+@_a34("__small", _D34 + "; the less liquid half only (63-session dollar-volume rank through "
+      "t-1; others neutral); half-life 42 sessions, kernel cut at 210", gated=True)  # fmt: skip
+def fl34_small(p, c):
+    return ops.gate(_fl34_decay(p, c, 42), ops.delay(c.liq_rank(63), 1) < 0)
+
+
+@_a34("__ctrl_short", "FL34 control, short every NT filer plain: -1 for a firm with any NT "
+      "10-K / NT 10-Q notice known on rows t-62 .. t (no weights, no decay); others 0, "
+      "sessions with none NaN")  # fmt: skip
+def fl34_ctrl_short(p, c):
+    return _fl34_box(p, c, 0, 63, binary=True, wq=1.0)
+
+
+# ---- FL34, second batch (after the first: under the rank transform the ~40 live names sit
+# at almost the same bottom rank, so weights and decay hardly matter (``__eq`` = main) and the
+# kernel length acts as a holding period: 105 / 126 / 210 / 420 sessions give 0.64 / 0.70 /
+# 0.78 / 0.50; the event study puts most of the drift 42-126 sessions after the notice. Here:
+# plain holding periods, a delayed entry, the z transform (so the decay shapes the weights),
+# a breadth floor and risk sizing)
+
+_DBIN = (
+    "FL34 late-filing drift, plain: -1 for a firm with an NT 10-K / NT 10-Q notice (known by "
+    "15:30, member on the known day) known on rows {w}; others 0, sessions with none NaN"
+)
+
+
+@_a34("__bin42", _DBIN.format(w="t-41 .. t (held 42 sessions)"))
+def fl34_bin42(p, c):
+    return _fl34_box(p, c, 0, 42, binary=True, wq=1.0)
+
+
+@_a34("__bin126", _DBIN.format(w="t-125 .. t (held 126 sessions)"))
+def fl34_bin126(p, c):
+    return _fl34_box(p, c, 0, 126, binary=True, wq=1.0)
+
+
+@_a34("__bin252", _DBIN.format(w="t-251 .. t (held 252 sessions)"))
+def fl34_bin252(p, c):
+    return _fl34_box(p, c, 0, 252, binary=True, wq=1.0)
+
+
+@_a34("__bin_d21", _DBIN.format(w="t-146 .. t-21 (entered 21 sessions after the notice, held "
+      "126)"))  # fmt: skip
+def fl34_bin_d21(p, c):
+    return _fl34_box(p, c, 21, 147, binary=True, wq=1.0)
+
+
+@_a34("__bin63_f10", _DBIN.format(w="t-62 .. t (held 63 sessions)") + "; breadth floor: a "
+      "session with fewer than 10 such members is NaN (no position)")  # fmt: skip
+def fl34_bin63_f10(p, c):
+    return _fl34_box(p, c, 0, 63, binary=True, wq=1.0, floor=10)
+
+
+@_a34("__z", _D34 + "; z transform (the decayed weight sizes the short); half-life 42 "
+      "sessions, kernel cut at 210", transform="z")  # fmt: skip
+def fl34_z(p, c):
+    return _fl34_decay(p, c, 42)
+
+
+@_a34("__z_hl84", _D34 + "; z transform; half-life 84 sessions, kernel cut at 420",
+      transform="z")  # fmt: skip
+def fl34_z_hl84(p, c):
+    return _fl34_decay(p, c, 84)
+
+
+@_a34("__vol", _D34 + "; risk-equalised sizing (scale vol); half-life 42 sessions, kernel cut "
+      "at 210", scale="vol")  # fmt: skip
+def fl34_vol(p, c):
+    return _fl34_decay(p, c, 42)
+
+
+# ---- FL34, third batch (after the second: the hold acts as the information horizon; the event
+# study puts the drift 42-126 sessions out, strongest after a prior decline (-815 bp over 126
+# sessions in the bottom third of the 63-session industry-adjusted return, against -133 bp in
+# the top third) and U-shaped in the day-0 reaction. Here: split the notices by the state
+# known at t0)
+
+_DC = _D34 + "; only notices {w}; half-life 42 sessions, kernel cut at 210"
+
+
+@_a34("__pre_dn", _DC.format(w="after a fall: industry-adjusted return over the 63 sessions "
+      "before the notice below 0"))  # fmt: skip
+def fl34_pre_dn(p, c):
+    return _fl34_decay(p, c, 42, which="pre_dn")
+
+
+@_a34("__pre_up", _DC.format(w="after no fall: industry-adjusted return over the 63 sessions "
+      "before the notice at or above 0"))  # fmt: skip
+def fl34_pre_up(p, c):
+    return _fl34_decay(p, c, 42, which="pre_up")
+
+
+@_a34("__re_dn", _DC.format(w="that fell on the notice day: industry-adjusted return from the "
+      "close before to 15:30 of the known day below 0"))  # fmt: skip
+def fl34_re_dn(p, c):
+    return _fl34_decay(p, c, 42, which="re_dn")
+
+
+@_a34("__re_up", _DC.format(w="that did not fall on the notice day: industry-adjusted return "
+      "from the close before to 15:30 of the known day at or above 0"))  # fmt: skip
+def fl34_re_up(p, c):
+    return _fl34_decay(p, c, 42, which="re_up")
+
+
+@_a34("__bin21", _DBIN.format(w="t-20 .. t (held 21 sessions: the short-hold reading)"))
+def fl34_bin21(p, c):
+    return _fl34_box(p, c, 0, 21, binary=True, wq=1.0)
