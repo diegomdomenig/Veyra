@@ -2456,3 +2456,427 @@ for _suf, _kw, _tr, _desc in _OW46_VARIANTS_R5:
     alpha(_N46 + _suf, FAMILY, "OW46", _D46 + _desc, horizon="weeks", transform=_tr)(
         _ow46(_ow1_key(_kw), **_kw)
     )
+
+
+# =========================================================================================
+# OW67 Â· 13d_first_fast
+# =========================================================================================
+# A new 13D is read first by specialists; generalists and index-aware holders adjust over the
+# next days, so the announcement move continues briefly (catalogue E, S9). Report:
+# docs/alpha_research/reports/institutional_holdings/OW67.md.
+#
+# Events: a stake's first filing on Schedule 13D (an original, not an amendment, with no
+# filing of the same (filer, security) stake in the ``_OW67_WIN`` calendar days before), by a
+# non-index holder (``NSUBJ``: at most 50 distinct subject companies filed on in the same
+# window), ``pct`` >= 5, and not a deal 13D (``flag_deal`` without an activist flag).
+# Value v = 1 + clip((pct - 5) / 5, 0, 2).
+#
+# Timing (decision 1). Clock "k" (the 15:30 version): an event enters at row K = ``known``,
+# the acceptance session if EDGAR accepted it before 15:30 ET, else the next session; the
+# position bought at the close of K earns from K+1. Clock "c" (the close version): every event
+# enters at the first session after its acceptance date (same-day events one session later),
+# i.e. what a close-of-day reader of EDGAR would trade. Per-event inputs read the 15:30
+# snapshot of K (``r_1530``) and full bars through K-1 only (liquidity rank, run-up).
+#
+# Look-back (decision 12): the first-filing and NSUBJ windows are ``_OW67_WIN`` = 1,380
+# calendar days (at most 986 sessions) before the event, and a score holds an event at most
+# H - 1 <= 20 sessions, so a score reads filings at most 1,006 sessions back. The long-hold
+# control (126 sessions) uses ``_OW67_WIN_LONG`` = 1,230 days (at most 879 + 125 sessions).
+# Filings known after ``LAST_KNOWN`` are never read. No position = NaN: a session with no live
+# event in the universe is NaN for every name; names without an event hold 0 (not gated).
+
+_OW67_STAKES = config.DATA_DIR / "clean" / "sec" / "stakes_filings.parquet"
+_OW67_ACTFLAGS = (
+    "flag_board",
+    "flag_strategic",
+    "flag_sale",
+    "flag_buyback",
+    "flag_management",
+    "flag_engagement",
+)
+_OW67_WIN = 1380  # calendar days: first-filing and NSUBJ windows (H <= 21)
+_OW67_WIN_LONG = 1230  # calendar days, for the 126-session long-hold control
+_OW67_NSUBJ_MAX = 50  # S9: non-index holder
+_OW67_CUT = 15 * 60 + 30  # 15:30 ET in minutes
+_OW67_MEMO: dict[tuple, object] = {}
+
+
+def _ow67_table(win: int) -> pl.DataFrame:
+    """OW67 events (one row per first 13D and security, filings known by ``LAST_KNOWN``):
+    ``security_id``, ``known``, ``acc_date`` (acceptance date, New York), ``acc_min``
+    (minutes after midnight, New York; null without an acceptance time), ``event_date``,
+    ``pct``, ``v``, ``act`` (an activist flag), ``fund`` (main reporting person not IN or CO),
+    ``filer_cik``."""
+    key = ("tab", win, LAST_KNOWN)
+    if key in _OW67_MEMO:
+        return _OW67_MEMO[key]
+    cols = [
+        "security_id", "schedule", "amendment", "accepted", "known", "event_date",
+        "subject_cik", "filer_cik", "percent", "percent_last", "below5", "person_types",
+        "flag_deal", *_OW67_ACTFLAGS,
+    ]  # fmt: skip
+    s = pl.read_parquet(_OW67_STAKES, columns=cols).filter(
+        pl.col("known").is_not_null(), pl.col("known") <= LAST_KNOWN,
+        pl.col("filer_cik").is_not_null(),
+    )  # fmt: skip
+    et = pl.col("accepted").dt.convert_time_zone("America/New_York")
+    s = s.with_columns(
+        et.dt.date().alias("acc_date"),
+        (et.dt.hour().cast(pl.Int32) * 60 + et.dt.minute().cast(pl.Int32)).alias("acc_min"),
+    ).sort("known", "accepted", nulls_last=True)
+    # NSUBJ: distinct subject companies the filer filed on (any schedule, mapped or not) with
+    # ``known`` in [known - win, known]
+    subj = s.select("filer_cik", "subject_cik", pl.col("known").alias("k2")).unique()
+    # previous filing of the same stake (filer, security), by acceptance order
+    m = s.filter(pl.col("security_id").is_not_null()).with_columns(
+        pl.col("known").shift(1).over("filer_cik", "security_id").alias("prev_known")
+    )
+    first = pl.col("prev_known").is_null() | (
+        (pl.col("known") - pl.col("prev_known")).dt.total_days() > win
+    )
+    pct = (
+        pl.when(pl.col("below5").fill_null(False))
+        .then(0.0)
+        .otherwise(pl.coalesce("percent", "percent_last"))
+    )
+    act = pl.any_horizontal([pl.col(f).fill_null(False) for f in _OW67_ACTFLAGS])
+    d = m.filter((pl.col("schedule") == "13D") & ~pl.col("amendment").fill_null(False) & first)
+    d = d.with_columns(pct.alias("pct"), act.alias("act")).filter(
+        (pl.col("pct") >= 5) & ~(pl.col("flag_deal").fill_null(False) & ~pl.col("act"))
+    )
+    ev = d.select("filer_cik", "known").unique()
+    ns = (
+        ev.join(subj, on="filer_cik")
+        .filter(
+            (pl.col("k2") <= pl.col("known"))
+            & ((pl.col("known") - pl.col("k2")).dt.total_days() <= win)
+        )
+        .group_by("filer_cik", "known")
+        .agg(pl.col("subject_cik").n_unique().alias("nsubj"))
+    )
+    d = d.join(ns, on=["filer_cik", "known"], how="left").filter(
+        pl.col("nsubj").fill_null(0) <= _OW67_NSUBJ_MAX
+    )
+    main_type = pl.col("person_types").list.first()
+    out = d.select(
+        "security_id", "known", "acc_date", "acc_min", "event_date", "pct",
+        (1 + ((pl.col("pct") - 5) / 5).clip(0, 2)).alias("v"), "act",
+        (main_type.is_not_null() & ~main_type.is_in(["IN", "CO"])).alias("fund"),
+        "filer_cik",
+    )  # fmt: skip
+    _OW67_MEMO[key] = out
+    return out
+
+
+def _ow67_events(p, c: Ctx, win: int = _OW67_WIN) -> dict[str, np.ndarray]:
+    """OW67 events on panel ``p``, as numpy columns: ``col``; ``k`` (row of ``known``, the
+    15:30 clock) and ``kc`` (row of the first session after the acceptance date, the close
+    clock); ``sd`` (accepted before 15:30 of a session, traded that day); ``v``, ``act``,
+    ``fund``; ``small`` (less liquid half: 63-session dollar-volume rank at K-1 below the
+    median); ``rx`` (industry-relative log return close K-1 -> 15:30 K, NaN without a
+    snapshot); ``ru`` (industry-relative log return over K-10 .. K-1)."""
+    key = ("ev", win, LAST_KNOWN)
+    hit = _OW67_MEMO.get(key)
+    if hit is not None and hit[0] is p:  # the same panel object, not a reused id
+        return hit[1]
+    t = _ow67_table(win)
+    dates = p.dates.astype("datetime64[D]")
+    pos = {s: i for i, s in enumerate(p.ids)}
+    col = np.array([pos.get(x, -1) for x in t["security_id"].to_list()], dtype=np.int64)
+    kn = t["known"].to_numpy().astype("datetime64[D]")
+    acc = t["acc_date"].to_numpy().astype("datetime64[D]")
+    k = np.searchsorted(dates, kn, "left")
+    acc_ok = ~np.isnat(acc)
+    kc = np.where(acc_ok, np.searchsorted(dates, np.where(acc_ok, acc, kn), "right"), k)
+    am = t["acc_min"].fill_null(24 * 60).to_numpy()
+    T = len(dates)
+    ok = (col >= 0) & (k < T) & (k >= 11)
+    k_safe = np.minimum(k, T - 1)
+    sd = ok & acc_ok & (am < _OW67_CUT) & (dates[k_safe] == np.where(acc_ok, acc, kn))
+    e = {
+        "col": col[ok], "k": k[ok], "kc": np.minimum(kc[ok], T), "sd": sd[ok],
+        "v": t["v"].to_numpy()[ok].astype(np.float64), "act": t["act"].to_numpy()[ok],
+        "fund": t["fund"].to_numpy()[ok],
+    }  # fmt: skip
+    r, cc = e["k"], e["col"]
+    lq = c.liq_rank(63)
+    e["small"] = np.asarray(lq[r - 1, cc] < 0)
+    # day-K reaction to 15:30 and run-up, industry-relative (members of the same SIC2 on the
+    # row, at least 3 with a value), computed on the event rows only
+    r1530, lr = c.r_1530, c.lr
+    sic, mem = c.sic, p.member
+    rx = np.full(len(r), np.nan)
+    ru = np.full(len(r), np.nan)
+
+    def rel(x_row, row, j):
+        okr = mem[row] & np.isfinite(x_row) & (sic[row] >= 0)
+        g = sic[row] == sic[row, j]
+        sel = okr & g
+        if sel.sum() < 3 or not np.isfinite(x_row[j]):
+            return np.nan
+        return x_row[j] - x_row[sel].mean()
+
+    for i in range(len(r)):
+        rx[i] = rel(np.log1p(r1530[r[i]].astype(np.float64)), r[i], cc[i])
+        acc_ru = 0.0
+        for a in range(1, 11):
+            v = rel(lr[r[i] - a].astype(np.float64), r[i] - a, cc[i])
+            acc_ru = acc_ru + (0.0 if not np.isfinite(v) else v)
+        ru[i] = acc_ru
+    e["rx"], e["ru"] = rx, ru
+    _OW67_MEMO[key] = (p, e)
+    return e
+
+
+def _ow67_mask(e: dict, sel: str) -> np.ndarray:
+    """Events kept by ``sel``: "all", "sd" (accepted before 15:30, same-day), "late" (the
+    others), "act", "fund", "actfund", "small" (less liquid half at K-1), "big", "pos" /
+    "neg" (day-K reaction to 15:30 above / below 0), "quiet" (its absolute value below 1%);
+    several joined by "&" are all required."""
+    m = np.ones(len(e["k"]), dtype=bool)
+    rx = e["rx"]
+    for s in sel.split("&"):
+        if s == "sd":
+            m = m & e["sd"]
+        elif s == "late":
+            m = m & ~e["sd"]
+        elif s == "act":
+            m = m & e["act"]
+        elif s == "fund":
+            m = m & e["fund"]
+        elif s == "actfund":
+            m = m & e["act"] & e["fund"]
+        elif s == "small":
+            m = m & e["small"]
+        elif s == "big":
+            m = m & ~e["small"]
+        elif s == "pos":
+            m = m & (rx > 0)
+        elif s == "neg":
+            m = m & (rx < 0)
+        elif s == "quiet":
+            m = m & (np.abs(rx) < 0.01)
+        elif s != "all":
+            raise ValueError(sel)
+    return m
+
+
+def _ow67_lay(p, c: Ctx, *, clock: str = "k", H: int = 5, sel: str = "all", val: str = "v",
+              shape: str = "hold", skip: int = 0, win: int = _OW67_WIN) -> np.ndarray:  # fmt: skip
+    """(T, N) OW67 score: each selected event's value held (``shape`` "hold") or linearly
+    decayed (``shape`` "decay": x (1 - a / H) at age a) over rows E .. E + H - 1, where E is
+    the entry row (``clock`` "k": ``known``; "c": the session after the acceptance date) plus
+    ``skip``; overlapping events of a name are summed. ``sel``: see ``_ow67_mask``. ``val``:
+    "v" (catalogue), "nv" (-v), "eq" (1), "rx" (the reaction, clipped at +-0.2), "vrx" (v x
+    sign of the reaction). Universe names without a live event get 0; a row with no live
+    event in the universe is NaN."""
+    e = _ow67_events(p, c, win)
+    m = _ow67_mask(e, sel)
+    rx = e["rx"]
+    if val == "v":
+        x = e["v"]
+    elif val == "eq":
+        x = np.ones(len(m))
+    elif val == "nv":
+        x = -e["v"]
+    elif val == "rx":
+        x = np.clip(rx, -0.2, 0.2)
+        m = m & np.isfinite(rx) & (rx != 0)
+    elif val == "vrx":
+        x = e["v"] * np.sign(rx)
+        m = m & np.isfinite(rx) & (rx != 0)
+    else:
+        raise ValueError(val)
+    T, N = p.ret.shape
+    row = (e["k"] if clock == "k" else e["kc"]) + skip
+    m = m & (row < T)
+    E = np.zeros((T, N), dtype=np.float64)
+    n = np.zeros((T, N), dtype=np.float32)
+    np.add.at(E, (row[m], e["col"][m]), x[m])
+    np.add.at(n, (row[m], e["col"][m]), 1.0)
+    return _ow67_hold(c, E, n, H, shape)
+
+
+def _ow67_hold(c: Ctx, E: np.ndarray, n: np.ndarray, H: int, shape: str) -> np.ndarray:
+    """Hold or linearly decay the event array ``E`` (values on entry rows; ``n`` the event
+    counts) over H rows; NaN outside the universe and on rows without a live event."""
+    T, N = E.shape
+    S = np.zeros((T, N), dtype=np.float64)
+    L = np.zeros((T, N), dtype=np.float32)
+    for a in range(H):
+        w = 1.0 if shape == "hold" else 1.0 - a / H
+        S[a:] += w * E[: T - a]
+        L[a:] += n[: T - a]
+    univ = c.univ
+    live = (L > 0) & univ
+    S = np.where(univ, S, np.nan)
+    S[~live.any(axis=1)] = np.nan
+    return S.astype(np.float32)
+
+
+def _ow67(key: str, **kw):
+    def f(p, c):
+        return c.get(f"r2ow67_{key}", lambda: _ow67_lay(p, c, **kw))
+
+    return f
+
+
+_N67 = "r2_ow67_13d_first_fast"
+_D67 = (
+    "First 13D of a stake (non-index holder, pct >= 5, no pure deal 13D), v = 1 + "
+    "clip((pct - 5) / 5, 0, 2) held H sessions from the entry row"
+)
+
+
+def _ow67_key(kw: dict) -> str:
+    return "_".join(f"{k}{v}" for k, v in sorted(kw.items())) or "main"
+
+
+_OW67_VARIANTS = [
+    # suffix, kwargs, transform, description
+    ("", {}, "rank", "; 15:30 clock (known), H = 5 (catalogue main)"),
+    ("__h1", {"H": 1}, "rank", "; H = 1: the first session after entry only"),
+    ("__h3", {"H": 3}, "rank", "; H = 3"),
+    ("__h10", {"H": 10}, "rank", "; H = 10"),
+    ("__h21", {"H": 21}, "rank", "; H = 21"),
+    ("__close", {"clock": "c"}, "rank", "; close clock: entry the session after acceptance"),
+    ("__close_h1", {"clock": "c", "H": 1}, "rank", "; close clock, H = 1"),
+    ("__sd", {"sel": "sd"}, "rank", "; only filings accepted before 15:30 (same-day, b)"),
+    ("__late", {"sel": "late"}, "rank", "; only filings accepted after 15:30 (next day, b)"),
+]
+for _suf, _kw, _tr, _desc in _OW67_VARIANTS:
+    alpha(_N67 + _suf, FAMILY, "OW67", _D67 + _desc, horizon="days", transform=_tr)(
+        _ow67(_ow67_key(_kw), **_kw)
+    )
+
+
+_OW67_VARIANTS_R2 = [
+    # who files and where (catalogue c, d; "stronger in ranks 1,001-2,000"), value and shape,
+    # planned with the first batch
+    ("__act", {"sel": "act"}, "rank", "; ACTFLAG required (variant c)"),
+    ("__fund", {"sel": "fund"}, "rank", "; main reporting person not IN or CO (variant d)"),
+    ("__actfund", {"sel": "actfund"}, "rank", "; ACTFLAG and funds only (c and d)"),
+    ("__small", {"sel": "small"}, "rank", "; less liquid half at K-1 (63-session $ volume)"),
+    ("__big", {"sel": "big"}, "rank", "; more liquid half at K-1"),
+    ("__eq", {"val": "eq"}, "rank", "; v = 1 (no stake-size weight)"),
+    ("__z", {}, "z", "; z transform (stake-size weight kept in the book)"),
+    ("__sd_h1", {"sel": "sd", "H": 1}, "rank", "; same-day filings, H = 1"),
+    ("__decay10", {"H": 10, "shape": "decay"}, "rank", "; DECAY(v, K, 10)"),
+]
+for _suf, _kw, _tr, _desc in _OW67_VARIANTS_R2:
+    alpha(_N67 + _suf, FAMILY, "OW67", _D67 + _desc, horizon="days", transform=_tr)(
+        _ow67(_ow67_key(_kw), **_kw)
+    )
+
+
+_OW67_VARIANTS_R3 = [
+    # after the event study: the whole announcement move (about +2% industry-relative, t 11)
+    # is in the price by 15:30 of K, and nothing follows over 21 sessions; K+22 .. K+63 is
+    # -1.35% (t -2.1). Does the reaction itself carry anything (continuation or reversal),
+    # do events the market has not yet reacted to drift, and is the later give-back real?
+    ("__rx", {"val": "rx"}, "rank", "; value = day-K reaction to 15:30 (+-0.2), signed"),
+    ("__pos", {"sel": "pos"}, "rank", "; events with a positive day-K reaction to 15:30"),
+    ("__neg", {"sel": "neg"}, "rank", "; events with a negative day-K reaction to 15:30"),
+    ("__quiet", {"sel": "quiet"}, "rank", "; events with |day-K reaction to 15:30| < 1%"),
+    (
+        "__fade",
+        {"val": "nv", "skip": 21, "H": 42, "win": _OW67_WIN_LONG},
+        "rank",
+        "; -v held K+21 .. K+62 (the later give-back; window 1,230 days)",
+    ),
+    (
+        "__d126_ctrl",
+        {"sel": "act", "val": "eq", "H": 126, "shape": "decay", "win": _OW67_WIN_LONG},
+        "rank",
+        "; control: the old dx_activist_13d_drift shape, ACTFLAG events, DECAY 126",
+    ),
+]
+for _suf, _kw, _tr, _desc in _OW67_VARIANTS_R3:
+    alpha(_N67 + _suf, FAMILY, "OW67", _D67 + _desc, horizon="days", transform=_tr)(
+        _ow67(_ow67_key(_kw), **_kw)
+    )
+
+
+def _ow67_ann_lay(p, c: Ctx, H: int = 5, nm: int = 5) -> np.ndarray:
+    """Control: the announcement-day move without a 13D. For each OW67 event with a day-K
+    reaction (15:30 clock), the ``nm`` universe names of the same row and the same
+    63-session dollar-volume decile at K-1, with no OW67 event in K-20 .. K, whose
+    industry-relative log return close K-1 -> 15:30 K is closest to the event's; each gets
+    the event's v, held H sessions."""
+    e = _ow67_events(p, c)
+    T, N = p.ret.shape
+    E = np.zeros((T, N), dtype=np.float64)
+    n = np.zeros((T, N), dtype=np.float32)
+    lq, r1530, sic, mem, univ = c.liq_rank(63), c.r_1530, c.sic, p.member, c.univ
+    recent: dict[int, set] = {}
+    for r, j in zip(e["k"], e["col"], strict=True):
+        for a in range(21):
+            recent.setdefault(int(r) + a, set()).add(int(j))
+    rows: dict[int, np.ndarray] = {}
+    for i in np.argsort(e["k"], kind="stable"):
+        r, j, rx = int(e["k"][i]), int(e["col"][i]), e["rx"][i]
+        if not np.isfinite(rx) or r >= T:
+            continue
+        if r not in rows:
+            x = np.log1p(r1530[r].astype(np.float64))
+            ok = mem[r] & np.isfinite(x) & (sic[r] >= 0)
+            g = np.clip(sic[r].astype(np.int64), 0, None)
+            s = np.bincount(g[ok], weights=x[ok], minlength=100)
+            k = np.bincount(g[ok], minlength=100)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                mu = np.where(k >= 3, s / k, np.nan)
+            rows[r] = np.where(sic[r] >= 0, x - mu[g], np.nan)
+        x = rows[r]
+        dec = np.floor((lq[r - 1].astype(np.float64) + 0.5) * 10).clip(0, 9)
+        cand = univ[r] & np.isfinite(x) & np.isfinite(dec) & (dec == dec[j])
+        cand[list(recent.get(r, ()))] = False
+        idx = np.flatnonzero(cand)
+        if len(idx) == 0:
+            continue
+        pick = idx[np.argsort(np.abs(x[idx] - rx), kind="stable")[:nm]]
+        E[r, pick] += e["v"][i]
+        n[r, pick] += 1.0
+    return _ow67_hold(c, E, n, H, "hold")
+
+
+alpha(
+    _N67 + "__ann_ctrl", FAMILY, "OW67", "Control for OW67: the announcement-day move without "
+    "a 13D. Per event, 5 names of the same $-volume decile, no OW67 event in 21 sessions, with "
+    "the closest industry-relative close K-1 -> 15:30 K return; v held 5 sessions",
+    horizon="days",
+)(lambda p, c: c.get("r2ow67_ann", lambda: _ow67_ann_lay(p, c)))  # fmt: skip
+
+
+_OW67_VARIANTS_R4 = [
+    # after batches 1-2: v and the transform never matter (1-3 live names a session, all at
+    # the top rank or clipped at z = 3), the whole move is priced by 15:30 of K, and only the
+    # less liquid half is above 0 (__small 0.16 at h0, __big -0.41), as the catalogue
+    # predicted. Is the small-name result a plateau over H, the clock, filing time and intent?
+    ("__small_h1", {"sel": "small", "H": 1}, "rank", "; less liquid half, H = 1"),
+    ("__small_h3", {"sel": "small", "H": 3}, "rank", "; less liquid half, H = 3"),
+    ("__small_h10", {"sel": "small", "H": 10}, "rank", "; less liquid half, H = 10"),
+    ("__small_h21", {"sel": "small", "H": 21}, "rank", "; less liquid half, H = 21"),
+    ("__small_close", {"sel": "small", "clock": "c"}, "rank", "; less liquid half, close clock"),
+    ("__small_sd", {"sel": "small&sd"}, "rank", "; less liquid half, same-day filings"),
+    ("__small_late", {"sel": "small&late"}, "rank", "; less liquid half, next-day filings"),
+    ("__small_act", {"sel": "small&act"}, "rank", "; less liquid half, ACTFLAG required"),
+    ("__small_vol", {"sel": "small"}, "rank", "; less liquid half, scale = vol"),
+]
+for _suf, _kw, _tr, _desc in _OW67_VARIANTS_R4:
+    alpha(
+        _N67 + _suf, FAMILY, "OW67", _D67 + _desc, horizon="days", transform=_tr,
+        scale="vol" if _suf.endswith("_vol") else "rank",
+    )(_ow67(_ow67_key(_kw), **_kw))  # fmt: skip
+
+
+_OW67_VARIANTS_R5 = [
+    # plateau of the best h0 expression (__small_act) over the hold
+    ("__small_act_h1", {"sel": "small&act", "H": 1}, "rank", "; __small_act, H = 1"),
+    ("__small_act_h3", {"sel": "small&act", "H": 3}, "rank", "; __small_act, H = 3"),
+    ("__small_act_h10", {"sel": "small&act", "H": 10}, "rank", "; __small_act, H = 10"),
+    ("__small_act_h21", {"sel": "small&act", "H": 21}, "rank", "; __small_act, H = 21"),
+]
+for _suf, _kw, _tr, _desc in _OW67_VARIANTS_R5:
+    alpha(_N67 + _suf, FAMILY, "OW67", _D67 + _desc, horizon="days", transform=_tr)(
+        _ow67(_ow67_key(_kw), **_kw)
+    )
