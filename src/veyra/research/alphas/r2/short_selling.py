@@ -1949,3 +1949,311 @@ _sh14("__s42_lose_t", "(42, 168): among the bottom fifth of RR_42 / sigma only, 
       "(mirror; gated)", horizon="1-3m", gated=True)(
     lambda p, c: _sub14s(p, c, 42, 168, False)
 )  # fmt: skip
+
+
+# --------------------------------------------------------------------------- SH4
+#
+# SH4 ``svr_trend``: a stock that is acquiring short sellers. The level of the short ratio is
+# partly structural; a rise against the stock's own norm means new sellers have arrived. With
+# q* the daily logit short ratio minus its median over members: ``tr = (M_s(q*) - m_l) /
+# (sd_l / sqrt s)``, m_l and sd_l the mean and sd of the daily q* over the l sessions before
+# the short window (at least l/2; sd floored at its 20th percentile across members, as in
+# Z_w), clipped to +-5; ``raw = -tr``. The trend is SH14's ``_tr14`` (SH4's T inside SH14), so
+# SH4's q*-based scores are SH14's T where the windows coincide. Report:
+# docs/alpha_research/reports/short_selling/SH4.md.
+#
+# Timing: as SH1 and SH14 (as-of row d, delayed one row). ``ln(sto)`` divides by the shares
+# outstanding known at d (point-in-time market cap over the close, one session earlier).
+# Look-back: at most 379 sessions ((s, l) = (126, 252) plus one row of delay).
+
+_N4 = "r2_sh4_svr_trend"
+_DESC4 = (
+    "SH4: a stock acquiring short sellers underperforms; raw = -T, T = the mean of the daily "
+    "FINRA logit short ratio q* (minus its daily median over members) over the last s "
+    "sessions against the mean of the l sessions before them, in units of their sd / sqrt s "
+    "(sd floored at its 20th percentile across members), clipped to +-5; (s, l) = (21, 126) "
+    "unless stated; FINRA files and bars through t-1"
+)
+
+
+def _sh4(suffix: str, desc: str, horizon: str = "1-3m", **kw):
+    return alpha(f"{_N4}{suffix}", FAMILY, "SH4", f"{_DESC4}; {desc}", horizon=horizon, **kw)
+
+
+def _shares4(p, c) -> np.ndarray:
+    """Shares outstanding known at d (as-of row d): point-in-time market cap over the close,
+    one session earlier (catalogue ``sh``)."""
+
+    def f():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            sh = np.where(p.close > 0, c.fund("mcap") / p.close, np.nan)
+        return ops.delay(np.where(sh > 0, sh, np.nan).astype(np.float32), 1)
+
+    return c.get("r2sh4_sh", f)
+
+
+def _lto4(p, c, what: str) -> np.ndarray:
+    """Log turnover on valid days (as-of row d), minus its median over members:
+    ``"sto"`` ln(SV / sh) (short turnover), ``"tvto"`` ln(TV / sh) (off-exchange turnover)."""
+
+    def f():
+        ok = _valid(p, c)
+        k, col = (K_SV, "short_volume") if what == "sto" else (K_TV, "total_volume")
+        v, sh = _finra(p, c, col, k), _shares4(p, c)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            x = np.where(ok & (v > 0) & (sh > 0), np.log(v / sh), np.nan)
+        return _demedian(x.astype(np.float32), p.member)
+
+    return c.get(f"r2sh4_l{what}", f)
+
+
+def _trx4(p, c, x: np.ndarray, s: int, lb: int, key: str, mode: str = "t") -> np.ndarray:
+    """SH4's trend of a daily series ``x`` (as-of row d). ``mode``: ``"t"`` the catalogue's
+    form (as ``_tr14``); ``"nf"`` without the sd floor; ``"d"`` the plain difference of means
+    ``M_s - m_l`` (no scaling)."""
+
+    def f():
+        ms = ops.ts_mean(x, s, int(np.ceil(2 * s / 3)))
+        ml = ops.delay(ops.ts_mean(x, lb, lb // 2), s)
+        if mode == "d":
+            return (ms - ml).astype(np.float32)
+        sl = ops.delay(ops.ts_std(x, lb, lb // 2), s)
+        if mode == "t":
+            sl = _floor_sd(p, sl)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            tr = (ms - ml) / (np.where(sl > 0, sl, np.nan) / np.float32(np.sqrt(s)))
+        return np.clip(tr, -5, 5).astype(np.float32)
+
+    return c.get(f"r2sh4_tr_{key}_{s}_{lb}_{mode}", f)
+
+
+def _tr4(p, c, s: int, lb: int, src: str = "q", mode: str = "t") -> np.ndarray:
+    """T on the as-of row d. ``src``: ``"q"`` daily q* (SH14's ``_tr14``), ``"x"`` q* without
+    the earnings-reaction days, ``"vw"`` the volume-weighted short window, ``"sto"``
+    ln(SV / sh), ``"tvto"`` ln(TV / sh), ``"offx"`` the off-exchange share."""
+    if src in ("q", "x", "vw") and mode == "t":
+        return _tr14(p, c, s, lb, src)
+    if src == "q":
+        return _trx4(p, c, _q_daily(p, c), s, lb, "q", mode)
+    if src == "offx":
+        return _trx4(p, c, _offx(p, c).astype(np.float32), s, lb, "offx", mode)
+    return _trx4(p, c, _lto4(p, c, src), s, lb, src, mode)
+
+
+def _sh4_alpha(s: int = 21, lb: int = 126, src: str = "q", mode: str = "t"):
+    def fn(p, c):
+        return _lagged(-_tr4(p, c, s, lb, src, mode))
+
+    return fn
+
+
+# SH4, first batch (planned before any result): the catalogue's windows and SH14's (42, 168),
+# plus a window curve (10, 126) to read the doubt clause (the sign of (5, 63) against the
+# slower windows)
+
+_sh4("", "(s, l) = (21, 126) (the catalogue's expected best; SH14's __t_ctrl)",
+     horizon="1-4w")(_sh4_alpha())  # fmt: skip
+_sh4("__s5", "(s, l) = (5, 63) (catalogue variant; the doubt clause's fast window)",
+     horizon="1-5d")(_sh4_alpha(5, 63))  # fmt: skip
+_sh4("__s10", "(s, l) = (10, 63) (window curve)", horizon="1-4w")(_sh4_alpha(10, 63))
+_sh4("__s42", "(s, l) = (42, 168) (SH14's best window; its __t42_ctrl)")(_sh4_alpha(42, 168))
+_sh4("__s63", "(s, l) = (63, 252) (catalogue variant; SH14's __t63_ctrl)")(_sh4_alpha(63, 252))
+_sh4("__s126", "(s, l) = (126, 252) (window curve)")(_sh4_alpha(126, 252))
+
+
+# SH4, second batch (planned before any result): the catalogue's ln(sto) form, and the
+# off-exchange turnover trend it contains (ln sto = ln svr + ln(TV / sh))
+
+_sh4("__sto", "T of ln(sto) = ln(SV / sh), short volume over shares outstanding, minus its "
+     "daily median (catalogue variant)", horizon="1-4w")(_sh4_alpha(21, 126, "sto"))  # fmt: skip
+_sh4("__sto_s5", "(5, 63), T of ln(sto)", horizon="1-5d")(_sh4_alpha(5, 63, "sto"))
+_sh4("__sto_s42", "(42, 168), T of ln(sto)")(_sh4_alpha(42, 168, "sto"))
+_sh4("__sto_s63", "(63, 252), T of ln(sto)")(_sh4_alpha(63, 252, "sto"))
+_sh4("__tvto42_ctrl", "Control: (42, 168), T of ln(TV / sh), the off-exchange turnover trend "
+     "(the volume part of ln sto, no shorting)")(_sh4_alpha(42, 168, "tvto"))  # fmt: skip
+
+
+# SH4, third batch (planned before any result): release days blanked in q* (XS19: around
+# releases off-exchange shorting behaves like buying; SH14 found it helped at 63)
+
+_sh4("__xeaq", "T from q* without the earnings-reaction days (the five sessions from each "
+     "release blanked)", horizon="1-4w")(_sh4_alpha(21, 126, "x"))  # fmt: skip
+_sh4("__s5_xeaq", "(5, 63), q* without the earnings-reaction days",
+     horizon="1-5d")(_sh4_alpha(5, 63, "x"))  # fmt: skip
+_sh4("__s42_xeaq", "(42, 168), q* without the earnings-reaction days")(_sh4_alpha(42, 168, "x"))
+_sh4("__s63_xeaq", "(63, 252), q* without the earnings-reaction days")(_sh4_alpha(63, 252, "x"))
+
+
+# SH4, fourth batch (planned before any result): the form at (42, 168): the scaling, the
+# shape, volume weighting, and what the trend is net of a venue-mix shift and of price
+
+_sh4("__s42_nf", "(42, 168), sd_l not floored (the catalogue's formula as written)")(
+    _sh4_alpha(42, 168, "q", "nf")
+)
+_sh4("__s42_d", "(42, 168), the plain change M_s - m_l, not scaled by the stock's own sd "
+     "(is it the size of the change or its surprise?)")(_sh4_alpha(42, 168, "q", "d"))  # fmt: skip
+_sh4("__s42_z", "(42, 168), z transform", transform="z")(_sh4_alpha(42, 168))
+_sh4("__s42_vw", "(42, 168), the short window's mean is the volume-weighted Q_42")(
+    _sh4_alpha(42, 168, "vw")
+)
+
+
+@_sh4("__s42_xoffx", "(42, 168), T residual (cross-sectional OLS among members, inputs "
+      "winsorised) on the same trend of the off-exchange share and of ln(TV / sh): new "
+      "shorting net of a shift in venue mix and volume")  # fmt: skip
+def _sh4_s42_xoffx(p, c):
+    def f():
+        xs = [_tr4(p, c, 42, 168, "offx"), _tr4(p, c, 42, 168, "tvto")]
+        return _resid(p, c, _tr4(p, c, 42, 168), xs)
+
+    return _lagged(-c.get("r2sh4_xoffx42", f))
+
+
+@_sh4("__s42_xrev", "(42, 168), T residual (cross-sectional OLS among members, inputs "
+      "winsorised) on RR_42 / sigma, RR_21 / sigma and RR_5 / sigma: the trend net of the "
+      "price moves it follows")  # fmt: skip
+def _sh4_s42_xrev(p, c):
+    def f():
+        xs = [_rrz14(p, c, 42), _rrz14(p, c, 21), _rrz(p, c, 5)]
+        return _resid(p, c, _tr4(p, c, 42, 168), xs)
+
+    return _lagged(-c.get("r2sh4_xrev42", f))
+
+
+# SH4, fifth batch (planned before any result): liquidity halves at (42, 168), and the
+# level controls (SH1's structural level and SH12's abnormal ratio at the trend's windows)
+
+
+@_sh4("__s42_small", "(42, 168), traded in the less liquid half only (63-session dollar "
+      "volume through t-1)", gated=True)  # fmt: skip
+def _sh4_s42_small(p, c):
+    return ops.gate(_lagged(-_tr4(p, c, 42, 168)), _half(p, c, True), hold=5)
+
+
+@_sh4("__s42_large", "(42, 168), traded in the more liquid half only (mirror)", gated=True)
+def _sh4_s42_large(p, c):
+    return ops.gate(_lagged(-_tr4(p, c, 42, 168)), _half(p, c, False), hold=5)
+
+
+_sh4("__a21_ctrl", "Control: -M_21(a), the level of SH12's abnormal short ratio (a = Z_63 of "
+     "q*) over 21 sessions", horizon="1-4w")(lambda p, c: _lagged(-_A12(p, c, 21)))  # fmt: skip
+_sh4("__a42_ctrl", "Control: -M_42(a), the level of SH12's abnormal short ratio over 42 "
+     "sessions")(lambda p, c: _lagged(-_A12(p, c, 42)))  # fmt: skip
+_sh4("__lvl42_ctrl", "Control: -(M_42(q*) ⟂ K), SH1's structural level over 42 sessions (the "
+     "short window's level, not its change)")(
+    lambda p, c: _lagged(-level(p, c, 42, "full", "mq"))
+)  # fmt: skip
+
+
+# SH4, sixth batch (after the first five: volume weighting the short window lifts (42, 168)
+# from 0.99 to 1.14 at h0 (IC t 3.8, every year positive); blanking the release days lifts
+# every window (5: 0.66 to 0.92, 42: 0.99 to 1.06); the window curve keeps rising to 126
+# (1.15); ln(sto) is flat because its turnover part has the opposite sign (-0.41); net of
+# the venue-mix and turnover trends (0.73) the trend loses a quarter). The volume-weighted
+# window plateau, both windows volume-weighted, volume weighting with release days blanked,
+# the window curve between 63 and 126, and the controls these results ask for
+
+
+def _qvw4(p, c, w: int, x: bool = False) -> np.ndarray:
+    """``Q_w`` (as-of row d); ``x=True``: without the earnings-reaction days (the rows a ..
+    a+4 of every release, as ``_qx14``) in the sums."""
+    if not x:
+        return _q_w(p, c, w)
+
+    def f():
+        ok = _valid(p, c) & ~_ea13(p, c, 5)
+        sv = np.where(ok, _finra(p, c, "short_volume", K_SV), np.nan).astype(np.float32)
+        tv = np.where(ok, _finra(p, c, "total_volume", K_TV), np.nan).astype(np.float32)
+        mp = max(1, (2 * w) // 3)
+        num, den = ops.ts_sum(sv, w, mp), ops.ts_sum(tv, w, mp)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            r = np.where(den > 0, num / den, np.nan)
+        return _demedian(_logit(r).astype(np.float32), p.member)
+
+    return c.get(f"r2sh4_qx{w}", f)
+
+
+def _trvw4(p, c, s: int, lb: int, x: bool = False, full: bool = False) -> np.ndarray:
+    """T with the volume-weighted short window ``Q_s`` (as-of row d). ``x``: release days
+    blanked in every input; ``full``: the long window's mean is the volume-weighted ``Q_l``
+    too (the sd stays that of the daily q*)."""
+
+    def f():
+        q = _qx14(p, c) if x else _q_daily(p, c)
+        ms = _qvw4(p, c, s, x)
+        mean_l = _qvw4(p, c, lb, x) if full else ops.ts_mean(q, lb, lb // 2)
+        ml = ops.delay(mean_l, s)
+        sl = _floor_sd(p, ops.delay(ops.ts_std(q, lb, lb // 2), s))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            tr = (ms - ml) / (sl / np.float32(np.sqrt(s)))
+        return np.clip(tr, -5, 5).astype(np.float32)
+
+    return c.get(f"r2sh4_trvw{s}_{lb}_{int(x)}{int(full)}", f)
+
+
+_sh4("__s5_vw", "(5, 63), the short window's mean is the volume-weighted Q_5",
+     horizon="1-5d")(_sh4_alpha(5, 63, "vw"))  # fmt: skip
+_sh4("__vw", "(21, 126), the short window's mean is the volume-weighted Q_21",
+     horizon="1-4w")(_sh4_alpha(21, 126, "vw"))  # fmt: skip
+_sh4("__s63_vw", "(63, 252), the short window's mean is the volume-weighted Q_63")(
+    _sh4_alpha(63, 252, "vw")
+)
+_sh4("__s126_vw", "(126, 252), the short window's mean is the volume-weighted Q_126")(
+    _sh4_alpha(126, 252, "vw")
+)
+_sh4("__s42_vwx", "(42, 168), volume-weighted short window, the earnings-reaction days (the "
+     "five sessions from each release) out of every input")(
+    lambda p, c: _lagged(-_trvw4(p, c, 42, 168, x=True))
+)  # fmt: skip
+_sh4("__s42_vw2", "(42, 168), both windows volume-weighted (Q_42 against the Q of the 168 "
+     "sessions before it; sd of the daily q*)")(
+    lambda p, c: _lagged(-_trvw4(p, c, 42, 168, full=True))
+)  # fmt: skip
+_sh4("__s84", "(s, l) = (84, 252) (window curve between 63 and 126)")(_sh4_alpha(84, 252))
+_sh4("__s126_xeaq", "(126, 252), q* without the earnings-reaction days")(_sh4_alpha(126, 252, "x"))
+_sh4("__offx42_ctrl", "Control: (42, 168), T of the off-exchange share offx = TV / V (the "
+     "venue-mix shift, no shorting)")(_sh4_alpha(42, 168, "offx"))  # fmt: skip
+
+
+@_sh4("__sto_s42_xtv", "(42, 168), T of ln(sto) residual (cross-sectional OLS among members, "
+      "inputs winsorised) on T of ln(TV / sh): the short turnover trend net of the "
+      "off-exchange turnover trend")  # fmt: skip
+def _sh4_sto_s42_xtv(p, c):
+    def f():
+        return _resid(p, c, _tr4(p, c, 42, 168, "sto"), [_tr4(p, c, 42, 168, "tvto")])
+
+    return _lagged(-c.get("r2sh4_stoxtv42", f))
+
+
+# SH4, seventh batch (after the sixth: the volume-weighted short window lifts every window (5:
+# 0.66 to 0.98, 21: 0.58 to 0.91, 126: 1.15 to 1.27), and with the release days out of every
+# input (42, 168) earns 1.26 (IC t 4.0, every year positive); both windows volume-weighted
+# earn only 1.00. The plateau of that form, and what the weighting adds on its own)
+
+
+def _sh4_vwx(s: int, lb: int):
+    def fn(p, c):
+        return _lagged(-_trvw4(p, c, s, lb, x=True))
+
+    return fn
+
+
+_sh4("__s5_vwx", "(5, 63), volume-weighted short window, the earnings-reaction days out",
+     horizon="1-5d")(_sh4_vwx(5, 63))  # fmt: skip
+_sh4("__vwx", "(21, 126), volume-weighted short window, the earnings-reaction days out",
+     horizon="1-4w")(_sh4_vwx(21, 126))  # fmt: skip
+_sh4("__s63_vwx", "(63, 252), volume-weighted short window, the earnings-reaction days out")(
+    _sh4_vwx(63, 252)
+)
+_sh4("__s126_vwx", "(126, 252), volume-weighted short window, the earnings-reaction days "
+     "out")(_sh4_vwx(126, 252))  # fmt: skip
+
+
+@_sh4("__vwgap42_ctrl", "Control: -(Q_42 - M_42(q*)), the volume-weighted short ratio over "
+      "42 sessions minus the mean of the daily ratios (shorting concentrated on heavy-volume "
+      "days; what the weighting adds, no trend)")  # fmt: skip
+def _sh4_vwgap42_ctrl(p, c):
+    def f():
+        return (_q_w(p, c, 42) - ops.ts_mean(_q_daily(p, c), 42, 28)).astype(np.float32)
+
+    return _lagged(-c.get("r2sh4_vwgap42", f))
