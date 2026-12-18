@@ -770,3 +770,450 @@ _sh3(
 _sh3("__slow_vw_large", "volume-weighted slow band, more liquid half only", gated=True)(
     _gated3(lambda p, c: _evw_band(p, c, 42, 168), lambda p, c: _half(p, c, False))
 )
+
+
+# --------------------------------------------------------------------------- SH12
+#
+# SH12 ``supplied_rally_reversal``: a rise that short sellers leaned against. When a stock
+# rises on an abnormally high short ratio, buyers demanded liquidity and short sellers
+# supplied it; liquidity suppliers are paid by a reversal. When it rises and shorts stay
+# away, nobody leaned against the move and it is more likely news. With ``a`` the abnormal
+# short ratio (``Z_63(q*)``: the day's ``q*`` against its own previous 63 sessions, in units
+# of their sd floored at the 20th percentile across members, clipped to +-5), ``A = M_w(a)``,
+# ``RR_w`` the industry-relative (leave-one-out SIC2) log return over w sessions and
+# ``up = max(RR_w / (sigma sqrt w), 0)``: ``raw = -up * A`` (0 where ``RR_w <= 0``), z
+# transform. Report: docs/alpha_research/reports/short_selling/SH12.md.
+#
+# Timing: as SH1, built on the as-of row d (FINRA file and full bar of d), delayed one row;
+# the 15:30 forms add the industry-relative return from the close of t-1 to 15:30 of t.
+# Look-back: at most 128 sessions (63-session sigma and Z_63 on a 5-session mean, one row of
+# delay; the 21-session controls).
+
+_N12 = "r2_sh12_supplied_rally_reversal"
+_DESC12 = (
+    "SH12: a rise that short sellers leaned against reverses; raw = -up * A, up = "
+    "max(RR_w / (sigma_63 sqrt w), 0) with RR_w the industry-relative (leave-one-out SIC2) "
+    "log return over w sessions, A = mean over the same w sessions of the abnormal FINRA "
+    "short ratio a = Z_63(q*) (q* = logit SV/TV minus its daily median, against the "
+    "stock's previous 63 sessions); 0 where RR_w <= 0; FINRA files and bars through t-1"
+)
+
+
+def _sh12(suffix: str, desc: str, horizon: str = "1-5d", **kw):
+    return alpha(f"{_N12}{suffix}", FAMILY, "SH12", f"{_DESC12}; {desc}", horizon=horizon, **kw)
+
+
+def _loo_rel(p, c, x: np.ndarray) -> np.ndarray:
+    """``x`` minus the equal-weighted mean of ``x`` over the other members of its 2-digit SIC
+    (at least 5 others; otherwise the mean over all other members), row by row (float64
+    inside, float32 out)."""
+    sic, mem = c.sic, p.member
+    out = np.full(x.shape, np.nan, dtype=np.float32)
+    for t in range(x.shape[0]):
+        xt = x[t].astype(np.float64)
+        ok = mem[t] & np.isfinite(xt) & (sic[t] >= 0)
+        if ok.sum() < 6:
+            continue
+        g = sic[t, ok].astype(np.int64)
+        s = np.bincount(g, weights=xt[ok], minlength=100)
+        n = np.bincount(g, minlength=100).astype(np.float64)
+        gi = np.clip(sic[t].astype(np.int64), 0, None)
+        si = np.where(ok, s[gi] - np.where(ok, xt, 0.0), s[gi])
+        ni = np.where(ok, n[gi] - 1, n[gi])
+        tot, cnt = xt[ok].sum(), ok.sum()
+        allm = np.where(ok, (tot - np.where(ok, xt, 0.0)) / (cnt - 1), tot / cnt)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ref = np.where((sic[t] >= 0) & (ni >= 5), si / ni, allm)
+        out[t] = np.where(mem[t] & np.isfinite(xt), xt - ref, np.nan)
+    return out
+
+
+def _rr12(p, c) -> np.ndarray:
+    """``rr``: industry-relative daily log return (as-of row d; NaN on ``ret_suspect``)."""
+
+    def f():
+        lr = np.where(p.suspect, np.nan, c.lr)
+        return _loo_rel(p, c, lr)
+
+    return c.get("r2sh12_rr", f)
+
+
+def _sig12(p, c) -> np.ndarray:
+    """``sigma``: sd of the daily log return over 63 sessions (at least 40), as-of row d."""
+
+    def f():
+        lr = np.where(p.suspect, np.nan, c.lr).astype(np.float32)
+        s = ops.ts_std(lr, 63, 40)
+        return np.where(s > 0, s, np.nan).astype(np.float32)
+
+    return c.get("r2sh12_sig", f)
+
+
+def _rrz(p, c, w: int) -> np.ndarray:
+    """``RR_w / (sigma sqrt w)`` on the as-of row d (all w days needed)."""
+
+    def f():
+        rr = ops.ts_sum(_rr12(p, c), w, w)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return (rr / (_sig12(p, c) * np.float32(np.sqrt(w)))).astype(np.float32)
+
+    return c.get(f"r2sh12_rrz{w}", f)
+
+
+def _floor_sd(p, s: np.ndarray) -> np.ndarray:
+    """``max(sd, s0)``, s0 the 20th percentile of sd across members that day."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        fl = np.nanquantile(np.where(p.member, s, np.nan), 0.2, axis=1, keepdims=True)
+    return np.maximum(s, fl.astype(s.dtype))
+
+
+def _abn(p, c) -> np.ndarray:
+    """``a = Z_63(q*)`` on the as-of row d: (q*_d - mean) / max(sd, s0), mean and sd over
+    d-63 .. d-1 (at least 32 values), clipped to +-5."""
+
+    def f():
+        q = _q_daily(p, c)
+        m = ops.delay(ops.ts_mean(q, 63, 32), 1)
+        s = _floor_sd(p, ops.delay(ops.ts_std(q, 63, 32), 1))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip((q - m) / s, -5, 5).astype(np.float32)
+
+    return c.get("r2sh12_a", f)
+
+
+def _A12(p, c, w: int) -> np.ndarray:
+    """``A = M_w(a)`` on the as-of row d (at least 2w/3 valid days)."""
+    mp = max(1, int(np.ceil(2 * w / 3)))
+    return c.get(f"r2sh12_A{w}", lambda: ops.ts_mean(_abn(p, c), w, mp))
+
+
+def _abn_vw(p, c, w: int) -> np.ndarray:
+    """Volume-weighted abnormal ratio over w sessions (as-of row d): the logit of
+    ``sum SV / sum TV`` over the w sessions (at least 2w/3 valid), minus its median over
+    members, against the stock's daily ``q*`` over the 63 sessions before the window (mean,
+    sd floored at the 20th percentile across members, clipped to +-5)."""
+
+    def f():
+        if w == 1:
+            return _abn(p, c)
+        qw = _q_w(p, c, w)
+        q = _q_daily(p, c)
+        m = ops.delay(ops.ts_mean(q, 63, 32), w)
+        s = _floor_sd(p, ops.delay(ops.ts_std(q, 63, 32), w))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip((qw - m) / s, -5, 5).astype(np.float32)
+
+    return c.get(f"r2sh12_avw{w}", f)
+
+
+def _raw12(p, c, w: int, kind: str = "a") -> np.ndarray:
+    """``-up * A`` on the as-of row d; 0 where ``RR_w <= 0``; NaN without ``A`` or ``RR``.
+    ``kind="vw"``: A from the volume-weighted abnormal ratio."""
+
+    def f():
+        z = _rrz(p, c, w)
+        A = _A12(p, c, w) if kind == "a" else _abn_vw(p, c, w)
+        with np.errstate(invalid="ignore"):
+            up = np.maximum(z, 0)
+            out = np.where(np.isfinite(z) & np.isfinite(A), -up * A, np.nan)
+        return out.astype(np.float32)
+
+    return c.get(f"r2sh12_raw{w}_{kind}", f)
+
+
+def _sh12_alpha(w: int, kind: str = "a"):
+    def fn(p, c):
+        return _lagged(_raw12(p, c, w, kind))
+
+    return fn
+
+
+_sh12("", "w = 3 sessions (the catalogue's construction, z transform)",
+      transform="z")(_sh12_alpha(3))  # fmt: skip
+_sh12("__w1", "w = 1 session (catalogue window)", transform="z")(_sh12_alpha(1))
+_sh12("__w5", "w = 5 sessions (catalogue window)", transform="z")(_sh12_alpha(5))
+_sh12("__rank", "w = 3, rank transform in place of z")(_sh12_alpha(3))
+_sh12("__vw", "w = 3; A from the volume-weighted short ratio over the 3 sessions against the "
+      "stock's 63 sessions before them (SH3: volume weighting helped the fast band)",
+      transform="z")(_sh12_alpha(3, "vw"))  # fmt: skip
+
+
+def _xr12(p, x: np.ndarray) -> np.ndarray:
+    return ops.cs_rank(x, p.member)
+
+
+@_sh12("__flag", "flag form, w = 3: among the top fifth of RR_3, -1 for the top third of A, "
+       "+1 for the bottom third, 0 between; other names out (gated)", gated=True)  # fmt: skip
+def _sh12_flag(p, c):
+    def f():
+        rr = ops.ts_sum(_rr12(p, c), 3, 3)
+        A = _A12(p, c, 3)
+        top = _xr12(p, rr) >= 0.3
+        ra = _xr12(p, A)
+        with np.errstate(invalid="ignore"):
+            s = np.where(ra >= 1 / 6, -1.0, np.where(ra <= -1 / 6, 1.0, 0.0))
+        return np.where(top & np.isfinite(ra), s, np.nan).astype(np.float32)
+
+    return _lagged(c.get("r2sh12_flag3", f))
+
+
+@_sh12("__win_a", "w = 3: among the top fifth of RR_3 / sigma only, score -A (which winners "
+       "short sellers leaned against), not weighted by the size of the rise (gated)",
+       gated=True)  # fmt: skip
+def _sh12_win_a(p, c):
+    def f():
+        z = _rrz(p, c, 3)
+        A = _A12(p, c, 3)
+        top = _xr12(p, z) >= 0.3
+        return np.where(top & np.isfinite(A), -A, np.nan).astype(np.float32)
+
+    return _lagged(c.get("r2sh12_wina3", f))
+
+
+@_sh12("__xrev", "w = 3, raw also residual (cross-sectional OLS among members, inputs "
+       "winsorised) on up, RR_5 / sigma and RR_21 / sigma: the shorting part beyond "
+       "reversal", transform="z")  # fmt: skip
+def _sh12_xrev(p, c):
+    def f():
+        z3 = _rrz(p, c, 3)
+        up = np.maximum(z3, 0).astype(np.float32)
+        return _resid(p, c, _raw12(p, c, 3), [up, _rrz(p, c, 5), _rrz(p, c, 21)])
+
+    return _lagged(c.get("r2sh12_xrev3", f))
+
+
+def _rr1530(p, c) -> np.ndarray:
+    """Industry-relative log return from the close of t-1 to 15:30 of t (row t)."""
+
+    def f():
+        # no ret_suspect mask: that flag is set on the full-day bar of t
+        with np.errstate(invalid="ignore"):
+            x = np.log1p(c.r_1530)
+        return _loo_rel(p, c, x.astype(np.float32))
+
+    return c.get("r2sh12_rr1530", f)
+
+
+@_sh12("__1530", "15:30 form: up = max(industry-relative return from the close of t-1 to "
+       "15:30 of t / sigma (through t-1), 0); A = a of d = t-1 (the latest FINRA file)",
+       transform="z")  # fmt: skip
+def _sh12_1530(p, c):
+    def f():
+        z = _rr1530(p, c) / _lagged(_sig12(p, c))
+        A = _lagged(_A12(p, c, 1))
+        with np.errstate(invalid="ignore"):
+            out = np.where(np.isfinite(z) & np.isfinite(A), -np.maximum(z, 0) * A, np.nan)
+        return out.astype(np.float32)
+
+    return c.get("r2sh12_1530", f)
+
+
+@_sh12("__small", "w = 3, traded in the less liquid half only (63-session dollar volume "
+       "through t-1; catalogue: stronger in half S)", transform="z", gated=True)  # fmt: skip
+def _sh12_small(p, c):
+    return ops.gate(_lagged(_raw12(p, c, 3)), _half(p, c, True), hold=5)
+
+
+@_sh12("__large", "w = 3, traded in the more liquid half only (mirror)", transform="z",
+       gated=True)  # fmt: skip
+def _sh12_large(p, c):
+    return ops.gate(_lagged(_raw12(p, c, 3)), _half(p, c, False), hold=5)
+
+
+# SH12 controls: what the conditioning on a recent rally owes to plain reversal, and what the
+# abnormal short ratio is worth alone
+
+
+@_sh12("__rev5_ctrl", "Control: minus the 5-session log return through t-1 (plain 5-day "
+       "reversal)")  # fmt: skip
+def _sh12_rev5_ctrl(p, c):
+    lr = np.where(p.suspect, np.nan, c.lr).astype(np.float32)
+    return _lagged(-ops.ts_sum(lr, 5, 4))
+
+
+@_sh12("__rev21_ctrl", "Control: minus the 21-session log return through t-1 (plain 1-month "
+       "reversal)", horizon="1-4w")  # fmt: skip
+def _sh12_rev21_ctrl(p, c):
+    lr = np.where(p.suspect, np.nan, c.lr).astype(np.float32)
+    return _lagged(-ops.ts_sum(lr, 21, 15))
+
+
+@_sh12("__up_ctrl", "Control: -up alone (w = 3; the rally reversal with no short flow, 0 "
+       "where RR_3 <= 0, z transform), on the same names as the main", transform="z")  # fmt: skip
+def _sh12_up_ctrl(p, c):
+    def f():
+        z = _rrz(p, c, 3)
+        A = _A12(p, c, 3)
+        with np.errstate(invalid="ignore"):
+            out = np.where(np.isfinite(z) & np.isfinite(A), -np.maximum(z, 0), np.nan)
+        return out.astype(np.float32)
+
+    return _lagged(c.get("r2sh12_upctrl3", f))
+
+
+@_sh12("__a_ctrl", "Control: -A alone (w = 3; the abnormal short ratio with no price "
+       "condition, SH9's form)")  # fmt: skip
+def _sh12_a_ctrl(p, c):
+    return _lagged(-_A12(p, c, 3))
+
+
+# SH12, second batch (after the first ex results: the product earns about as much as -A
+# alone, P&L correlation 0.61, residual after -A about 0.1; so is there any rally-specific
+# part?)
+
+_sh12("__w2", "w = 2 sessions (window plateau between 1 and 3)", transform="z")(_sh12_alpha(2))
+
+
+@_sh12("__lose_a", "w = 3: among the bottom fifth of RR_3 / sigma only, score -A (mirror of "
+       "__win_a: does the abnormal short ratio say more after a rise than after a fall?)",
+       gated=True)  # fmt: skip
+def _sh12_lose_a(p, c):
+    def f():
+        z = _rrz(p, c, 3)
+        A = _A12(p, c, 3)
+        bot = _xr12(p, z) <= -0.3
+        return np.where(bot & np.isfinite(A), -A, np.nan).astype(np.float32)
+
+    return _lagged(c.get("r2sh12_losea3", f))
+
+
+@_sh12("__xa", "w = 3, the pure interaction: raw residual (cross-sectional OLS among members, "
+       "inputs winsorised) on A, up, RR_5 / sigma and RR_21 / sigma", transform="z")  # fmt: skip
+def _sh12_xa(p, c):
+    def f():
+        z3 = _rrz(p, c, 3)
+        up = np.maximum(z3, 0).astype(np.float32)
+        xs = [_A12(p, c, 3), up, _rrz(p, c, 5), _rrz(p, c, 21)]
+        return _resid(p, c, _raw12(p, c, 3), xs)
+
+    return _lagged(c.get("r2sh12_xa3", f))
+
+
+# SH12, third batch (after the second: -A earns more among the losers, __lose_a 0.77, than
+# among the winners, __win_a 0.44 with a negative IC; the pure interaction __xa is 0.19; the
+# one-session window w = 1 kept the most after the controls)
+
+
+@_sh12("__w1_xa", "w = 1, the pure interaction: raw residual on A_1, up_1, RR_5 / sigma and "
+       "RR_21 / sigma (the day's rise against the same day's shorting)",
+       transform="z")  # fmt: skip
+def _sh12_w1_xa(p, c):
+    def f():
+        z1 = _rrz(p, c, 1)
+        up = np.maximum(z1, 0).astype(np.float32)
+        xs = [_A12(p, c, 1), up, _rrz(p, c, 5), _rrz(p, c, 21)]
+        return _resid(p, c, _raw12(p, c, 1), xs)
+
+    return _lagged(c.get("r2sh12_xa1", f))
+
+
+@_sh12("__jump_a", "jump days only: names whose industry-relative return on d is at least 2 "
+       "sigma, scored -a of d (shorting on the day of a sharp rise; gated, no hold)",
+       gated=True)  # fmt: skip
+def _sh12_jump_a(p, c):
+    def f():
+        z = _rrz(p, c, 1)
+        A = _A12(p, c, 1)
+        with np.errstate(invalid="ignore"):
+            m = (z >= 2) & np.isfinite(A)
+        return np.where(m, -A, np.nan).astype(np.float32)
+
+    return _lagged(c.get("r2sh12_jumpa", f))
+
+
+# SH12, fourth batch (after the third: the 15:30 form, today's rise to 15:30 against the
+# latest file's abnormal short ratio, is the strongest reading, 1.62 at h0, and keeps 1.35
+# after the reversal controls and -A; its own controls and variants)
+
+
+def _z1530(p, c) -> np.ndarray:
+    """Industry-relative return from the close of t-1 to 15:30 of t over sigma (through
+    t-1), row t."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return (_rr1530(p, c) / _lagged(_sig12(p, c))).astype(np.float32)
+
+
+def _raw1530(p, c, w: int = 1) -> np.ndarray:
+    """``-max(z1530, 0) * A_w`` (A of the as-of rows through t-1), row t."""
+
+    def f():
+        z = _z1530(p, c)
+        A = _lagged(_A12(p, c, w))
+        with np.errstate(invalid="ignore"):
+            out = np.where(np.isfinite(z) & np.isfinite(A), -np.maximum(z, 0) * A, np.nan)
+        return out.astype(np.float32)
+
+    return c.get("r2sh12_1530" if w == 1 else f"r2sh12_1530_w{w}", f)
+
+
+@_sh12("__1530_up_ctrl", "Control: -max(z1530, 0) alone, z1530 = industry-relative return "
+       "from the close of t-1 to 15:30 of t over sigma; same names as __1530 (0 for the "
+       "fallers), z transform", transform="z")  # fmt: skip
+def _sh12_1530_up_ctrl(p, c):
+    def f():
+        z = _z1530(p, c)
+        A = _lagged(_A12(p, c, 1))
+        with np.errstate(invalid="ignore"):
+            return np.where(np.isfinite(z) & np.isfinite(A), -np.maximum(z, 0), np.nan)
+
+    return c.get("r2sh12_1530_upctrl", f).astype(np.float32)
+
+
+@_sh12("__1530_rev_ctrl", "Control: -z1530 (two-sided reversal of the day's move to 15:30)")
+def _sh12_1530_rev_ctrl(p, c):
+    return -_z1530(p, c)
+
+
+@_sh12("__a1_ctrl", "Control: -a of d alone (the latest file's abnormal short ratio, no price "
+       "condition)")  # fmt: skip
+def _sh12_a1_ctrl(p, c):
+    return _lagged(-_A12(p, c, 1))
+
+
+@_sh12("__1530_xa", "15:30 form, the pure interaction: raw residual (cross-sectional OLS "
+       "among members, inputs winsorised) on a of d, max(z1530, 0), z1530, RR_5 / sigma and "
+       "RR_21 / sigma (through t-1)", transform="z")  # fmt: skip
+def _sh12_1530_xa(p, c):
+    def f():
+        z = _z1530(p, c)
+        xs = [_lagged(_A12(p, c, 1)), np.maximum(z, 0).astype(np.float32), z,
+              _lagged(_rrz(p, c, 5)), _lagged(_rrz(p, c, 21))]  # fmt: skip
+        return _resid(p, c, _raw1530(p, c), xs)
+
+    return c.get("r2sh12_1530_xa", f)
+
+
+_sh12("__1530_w3", "15:30 form with A = mean of a over d-2 .. d (3 files)", transform="z")(
+    lambda p, c: _raw1530(p, c, 3)
+)
+_sh12("__1530_rank", "15:30 form, rank transform")(lambda p, c: _raw1530(p, c))
+
+
+def _1530_sub(p, c, top: bool) -> np.ndarray:
+    def f():
+        z = _z1530(p, c)
+        A = _lagged(_A12(p, c, 1))
+        r = _xr12(p, z)
+        with np.errstate(invalid="ignore"):
+            m = (r >= 0.3) if top else (r <= -0.3)
+        return np.where(m & np.isfinite(A), -A, np.nan).astype(np.float32)
+
+    return c.get(f"r2sh12_1530_sub{int(top)}", f)
+
+
+_sh12("__1530_win_a", "15:30: among the top fifth of z1530 only, score -a of d (not weighted "
+      "by the size of the rise; gated)", gated=True)(lambda p, c: _1530_sub(p, c, True))  # fmt: skip
+_sh12("__1530_lose_a", "15:30: among the bottom fifth of z1530 only, score -a of d (mirror; "
+      "gated)", gated=True)(lambda p, c: _1530_sub(p, c, False))  # fmt: skip
+
+
+@_sh12("__1530_small", "15:30 form, less liquid half only (63-session dollar volume through "
+       "t-1)", transform="z", gated=True)  # fmt: skip
+def _sh12_1530_small(p, c):
+    return ops.gate(_raw1530(p, c), _half(p, c, True), hold=5)
+
+
+@_sh12("__1530_large", "15:30 form, more liquid half only", transform="z", gated=True)
+def _sh12_1530_large(p, c):
+    return ops.gate(_raw1530(p, c), _half(p, c, False), hold=5)
