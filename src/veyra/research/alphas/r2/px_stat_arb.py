@@ -3447,3 +3447,639 @@ def pa20_k2_15_1530_n3(p, c):
        horizon="1-3d")  # fmt: skip
 def pa20_k2_15(p, c):
     return _pa20_fin(p, c, _pa20(p, c, band=(1, 15)))
+
+
+# --------------------------------------------------------------------------- PA25
+#
+# PA25 ``cluster_rel_rev``: clusters built from residual correlations group true substitutes
+# across SIC lines; a stock's move away from its cluster mean over a few days is mostly
+# liquidity and reverts (Cartea, Cucuringu & Jin 2023; Avellaneda & Lee 2010). Report:
+# docs/alpha_research/reports/px_stat_arb/PA25.md.
+#
+# Inputs (catalogue shared definitions): x = ln(1 + ret) (NaN on ret_suspect); mkt = the
+# equal-weighted mean of x over U; beta = 0.7 b + 0.3 with b the 252-session OLS slope of xw on
+# mkt (at least 126), estimated through s - 1; e^mkt_s = x_s - beta mkt_s.
+# Groups, re-formed at PA5's rebuild rows r (every 21 sessions, from the 252 sessions of xw
+# ending r) and serving score rows r + 1 .. r + 21:
+#   c12 / c4: PA5's residual-correlation clusters of about 12 / 4 names (``_pa5_rebuilds``,
+#     clusters under 4 names unassigned), leave-one-out mean over at least 3 others;
+#   c3 / c2: the same clustering (``_pa5_clusters`` on the same shrunk residual correlation
+#     matrix) cut to about n / 3 and n / 2 groups, groups of 2 or more kept, at least 1 other;
+#   p1 / p3 / p10: the stock's own top-k residual-correlation peers, weights proportional to
+#     the correlation (a peer list, not a mutually consistent group);
+#   sic: the other members of the stock's sic2 among the same names (at least 5): the
+#     catalogue's doubt test, reversal demeaned within sic2.
+# For a score row t the group serving t is held fixed over the whole window (a frozen spread):
+# gap_s = e^mkt_s - group mean of e^mkt_s, s <= t - 1. Score forms: (a) minus the OU s-score
+# of gap (60 sessions, cumulative sum, valid for 0 < b < 1), half-life at most 15; (b) minus
+# the 5-session sum of gap over its 63-session sd x sqrt 5. ``__1530`` forms replace the oldest
+# day by the partial day t to 15:30 (the same gap on the 15:30 return, same beta and group).
+# Then PA1's guards (STALE, YOUNG, PIN), demeaning and +-3 robust-sd winsorising.
+
+_P = "r2_pa25_cluster_rel_rev"
+_PA25_PEERS = {"p1": 1, "p3": 3, "p10": 10}
+_PA25_SMALL = {"c2": (2, 2), "c3": (3, 2), "c3m4": (3, 4), "c4m2": (4, 2)}  # (size, smallest)
+_PA25_PA5 = {"c12": 12, "c6": 6, "c4": 4}
+
+
+def _pa25_x15(p, c: Ctx) -> np.ndarray:
+    """(T, N) row t: log return from the close of t - 1 to 15:30 of t."""
+
+    def f():
+        with np.errstate(invalid="ignore"):
+            return np.log1p(np.asarray(c.r_1530, dtype=np.float64))
+
+    return c.get("r2pa25_x15", f)
+
+
+def _pa25_mkt(p, c: Ctx, snap: bool = False) -> np.ndarray:
+    """(T,) equal-weighted mean over U of x (``snap``: of the 15:30 log return)."""
+
+    def f():
+        x = _pa25_x15(p, c) if snap else _x(p, c)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return np.nanmean(np.where(p.primary, x, np.nan), axis=1).astype(np.float32)
+
+    return c.get(f"r2pa25_mkt{'15' if snap else ''}", f)
+
+
+def _pa25_beta(p, c: Ctx) -> np.ndarray:
+    """Row s: 0.7 b + 0.3, b the 252-session OLS slope of xw on mkt through s - 1."""
+
+    def f():
+        b = ops.ts_beta(_xw(p, c), _pa25_mkt(p, c), 252, 126)
+        return 0.7 * ops.delay(b, 1) + 0.3
+
+    return c.get("r2pa25_beta", f)
+
+
+def _pa25_emkt(p, c: Ctx, snap: bool = False) -> np.ndarray:
+    """(T, N) e^mkt of day s (``snap``: of the partial day s to 15:30, same beta)."""
+
+    def f():
+        x = _pa25_x15(p, c) if snap else _x(p, c)
+        return x - _pa25_beta(p, c) * _pa25_mkt(p, c, snap)[:, None]
+
+    return c.get(f"r2pa25_emkt{'15' if snap else ''}", f)
+
+
+def _pa25_rebuilds(p, c: Ctx) -> dict:
+    """{r: {qc, c2, c3, pidx, pw}} at PA5's rebuild rows: the same names and shrunk residual
+    correlation matrix as ``_pa5_rebuilds``; labels of ``_pa5_clusters`` cut to about n / 2
+    and n / 3 groups (groups of 2 or more kept; ``c3m4``: n / 3, 4 or more; ``c4m2``: n / 4,
+    2 or more), and each name's top-10 peers by residual
+    correlation (``pidx`` column indices into qc, ``pw`` the correlations, descending)."""
+
+    def build():
+        xw = _xw(p, c)
+        s0 = max(c.start_row - 260, _PA5_FIRST + 1)
+        r = _PA5_FIRST + max((s0 - 1 - _PA5_FIRST) // _PA5_EVERY, 0) * _PA5_EVERY
+        out = {}
+        while r < p.T - 1:
+            X = xw[r - _PA5_WIN + 1 : r + 1].astype(np.float64)
+            okc = p.primary[r] & (np.isfinite(X).sum(0) >= 200)
+            qc = np.flatnonzero(okc)
+            if len(qc) >= 40:
+                Xm = X[:, qc]
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    mu = np.nanmean(Xm, 0)
+                    sd = np.sqrt(np.nanmean((Xm - mu) ** 2, 0))
+                sd = np.where(sd > 0, sd, 1.0)
+                Z = np.where(np.isfinite(Xm), (Xm - mu) / sd, 0.0)
+                k = min(_PA5_K, len(qc) // 4)
+                _, _, Vt = np.linalg.svd(Z, full_matrices=False)
+                V = Vt[:k]
+                E = Z - (Z @ V.T) @ V
+                E -= E.mean(0)
+                cov = E.T @ E
+                dd = np.sqrt(np.diag(cov))
+                dd = np.where(dd > 0, dd, 1.0)
+                R = 0.8 * cov / np.outer(dd, dd)
+                np.fill_diagonal(R, 1.0)
+                d = {"qc": qc}
+                for g, (sz, sm) in _PA25_SMALL.items():
+                    d[g] = _pa5_clusters(R, float(sz), int(round(40 * sz / 12)), sm)[0]
+                Rn = R.copy()
+                np.fill_diagonal(Rn, -np.inf)
+                kk = min(10, len(qc) - 1)
+                idx = np.argpartition(-Rn, kk - 1, axis=1)[:, :kk]
+                rho = np.take_along_axis(Rn, idx, 1)
+                o = np.argsort(-rho, axis=1)
+                d["pidx"] = np.take_along_axis(idx, o, 1)
+                d["pw"] = np.take_along_axis(rho, o, 1)
+                out[r] = d
+            r += _PA5_EVERY
+        return out
+
+    key = "r2pa25_rebuilds"
+    if key not in c._cache:
+        c._cache[key] = build()
+    return c._cache[key]
+
+
+def _pa25_groups(p, c: Ctx, grp: str) -> dict:
+    """{r: (qc, kind, data, need)}: ``lab`` (labels, -1 unassigned) or ``peer`` ((idx, w))."""
+    if grp in _PA25_PA5 or grp == "sic":
+        rb = _pa5_rebuilds(p, c, _PA25_PA5.get(grp, 12))
+        if grp == "sic":
+            return {r: (qc, "lab", sic, 5) for r, (qc, _, _, _, sic) in rb.items()}
+        return {r: (qc, "lab", lab, 3) for r, (qc, _, lab, _, _) in rb.items()}
+    rb = _pa25_rebuilds(p, c)
+    if grp in _PA25_SMALL:
+        need = _PA25_SMALL[grp][1] - 1
+        return {r: (d["qc"], "lab", d[grp], need) for r, d in rb.items()}
+    k = _PA25_PEERS[grp]
+    need = max(1, (k + 1) // 2)
+    return {r: (d["qc"], "peer", (d["pidx"][:, :k], np.clip(d["pw"][:, :k], 0.0, None)), need)
+            for r, d in rb.items()}  # fmt: skip
+
+
+def _pa25_pm(E: np.ndarray, kind: str, a, need: int) -> np.ndarray:
+    """(rows, n) group mean of E for each name, leaving the name out; NaN below ``need``."""
+    ok = np.isfinite(E)
+    E0 = np.where(ok, E, 0.0)
+    okf = ok.astype(np.float64)
+    if kind == "lab":
+        lab = np.asarray(a, dtype=np.int64)
+        G = int(lab.max()) + 1 if (lab >= 0).any() else 0
+        li = np.where(lab >= 0, lab, G)
+        M = np.zeros((len(lab), G + 1))
+        M[np.arange(len(lab)), li] = 1.0
+        S, C = E0 @ M, okf @ M
+        Si, ni = S[:, li] - E0, C[:, li] - okf
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where((lab >= 0)[None, :] & (ni >= need), Si / ni, np.nan)
+    idx, w = a
+    W = w[None] * ok[:, idx]
+    S = (E0[:, idx] * W).sum(-1)
+    Ws = W.sum(-1)
+    n = (ok[:, idx] & (w[None] > 0)).sum(-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where((n >= need) & (Ws > 0), S / Ws, np.nan)
+
+
+def _pa25_sd(v: np.ndarray, need: int = 40) -> np.ndarray:
+    ok = np.isfinite(v)
+    n = ok.sum(0)
+    v0 = np.where(ok, v, 0.0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mu = v0.sum(0) / n
+        sd = np.sqrt(((v0 - mu) ** 2 * ok).sum(0) / (n - 1))
+    return np.where((n >= need) & (sd > 0), sd, np.nan)
+
+
+_PA25_KEYS = ("s5", "s15", "g15", "sd", "ou", "hl", "ou15", "dz", "cm5", "cm15", "sdcm", "cabs")
+
+
+def _pa25_build(p, c: Ctx, grp: str, keys: tuple[str, ...]) -> dict[str, np.ndarray]:
+    """(T, N) at the score row t, group frozen at the one serving t: ``s5`` (sum of gap over
+    rows t - 5 .. t - 1), ``s15`` (rows t - 4 .. t - 1 plus the 15:30 gap of t), ``g15`` (the
+    15:30 gap of t alone), ``sd`` (sd of gap over rows t - 63 .. t - 1, at least 40), ``ou`` /
+    ``hl`` (OU s-score and half-life of gap over rows t - 60 .. t - 1, at least 48 finite; NaN
+    unless 0 < b < 1), ``ou15`` (the same s-score with the 15:30 gap added to X_last), ``dz``
+    ((X_last - mean X) / sd X of the same cumulative gap, no AR fit), ``cm5`` / ``cm15`` /
+    ``sdcm`` (the same
+    sums and sd of the group mean itself) and ``cabs`` (|sum of the group mean over rows
+    t - 21 .. t - 1|, at least 15 finite)."""
+    G = _pa25_groups(p, c, grp)
+    e = _pa25_emkt(p, c)
+    snap = any(k in ("s15", "g15", "ou15", "cm15") for k in keys)
+    e15 = _pa25_emkt(p, c, True) if snap else None
+    T, N = e.shape
+    out = {k: np.full((T, N), np.nan, dtype=c.float_dtype) for k in keys}
+    L = 60
+    for r, (qc, kind, a, need) in G.items():
+        t0, t1 = r + 1, min(r + 1 + _PA5_EVERY, T)
+        if t1 <= c.start_row - 5 or t0 >= t1:
+            continue
+        a0 = max(t0 - 1 - 62, 0)
+        E = np.asarray(e[a0 : t1 - 1, qc], dtype=np.float64)
+        pm = _pa25_pm(E, kind, a, need)
+        gap = E - pm
+        if snap:
+            E15 = np.asarray(e15[t0:t1, qc], dtype=np.float64)
+            pm15 = _pa25_pm(E15, kind, a, need)
+            g15 = E15 - pm15
+        for t in range(t0, t1):
+            j = t - 1 - a0
+            if j < L - 1:
+                continue
+            res = {}
+            if "s5" in keys:
+                res["s5"] = gap[j - 4 : j + 1].sum(0)
+            if "s15" in keys:
+                res["s15"] = gap[j - 3 : j + 1].sum(0) + g15[t - t0]
+            if "g15" in keys:
+                res["g15"] = g15[t - t0]
+            if "sd" in keys:
+                res["sd"] = _pa25_sd(gap[max(j - 62, 0) : j + 1])
+            if any(k in keys for k in ("ou", "hl", "ou15")):
+                w = gap[j - L + 1 : j + 1]
+                fin = np.isfinite(w)
+                X = np.cumsum(np.where(fin, w, 0.0), 0)
+                xp, xn = X[:-1], X[1:]
+                mp, mn = xp.mean(0), xn.mean(0)
+                dp, dn = xp - mp, xn - mn
+                sxx, sxy, syy = (dp * dp).sum(0), (dp * dn).sum(0), (dn * dn).sum(0)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    b = sxy / sxx
+                    m = (mn - b * mp) / (1 - b)
+                    vz = (syy - b * sxy) / (L - 1)
+                    seq = np.sqrt(vz / (1 - b * b))
+                    val = (fin.sum(0) >= 0.8 * L) & (sxx > 0) & (b > 0) & (b < 1) & (vz > 0)
+                    res["ou"] = np.where(val, (X[-1] - m) / seq, np.nan)
+                    res["hl"] = np.where(val, np.log(2.0) / -np.log(np.where(val, b, 0.5)), np.nan)
+                    if "ou15" in keys:
+                        res["ou15"] = np.where(val, (X[-1] + g15[t - t0] - m) / seq, np.nan)
+            if "dz" in keys:
+                w = gap[j - L + 1 : j + 1]
+                fin = np.isfinite(w)
+                X = np.cumsum(np.where(fin, w, 0.0), 0)
+                sx = X.std(0, ddof=1)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    res["dz"] = np.where((fin.sum(0) >= 0.8 * L) & (sx > 0),
+                                         (X[-1] - X.mean(0)) / sx, np.nan)  # fmt: skip
+            if "cm5" in keys:
+                res["cm5"] = pm[j - 4 : j + 1].sum(0)
+            if "cm15" in keys:
+                res["cm15"] = pm[j - 3 : j + 1].sum(0) + pm15[t - t0]
+            if "sdcm" in keys:
+                res["sdcm"] = _pa25_sd(pm[max(j - 62, 0) : j + 1])
+            if "cabs" in keys:
+                w = pm[max(j - 20, 0) : j + 1]
+                n = np.isfinite(w).sum(0)
+                res["cabs"] = np.where(n >= 15, np.abs(np.nansum(w, 0)), np.nan)
+            for k in keys:
+                out[k][t, qc] = res[k]
+    return out
+
+
+def _pa25_get(p, c: Ctx, grp: str, keys: tuple[str, ...]) -> dict[str, np.ndarray]:
+    """Cached ``_pa25_build`` outputs (one pass builds every missing key)."""
+    miss = tuple(k for k in keys if f"r2pa25_{grp}_{k}" not in c.cached_keys())
+    if miss:
+        for k, v in _pa25_build(p, c, grp, miss).items():
+            c._cache[f"r2pa25_{grp}_{k}"] = v
+    return {k: c._cache[f"r2pa25_{grp}_{k}"] for k in keys}
+
+
+def _pa25_z(p, c: Ctx, grp: str, snap: bool = False) -> np.ndarray:
+    """Form (b) before the sign: the 5-day gap sum over sd x sqrt 5."""
+    F = _pa25_get(p, c, grp, ("s15" if snap else "s5", "sd"))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return F["s15" if snap else "s5"] / (F["sd"] * np.sqrt(5.0))
+
+
+def _pa25_ou(p, c: Ctx, grp: str, max_hl: float | None = 15.0, snap: bool = False):
+    """Form (a) before the sign: the OU s-score of gap, NaN above the half-life cap."""
+    F = _pa25_get(p, c, grp, ("ou15" if snap else "ou", "hl"))
+    s = F["ou15" if snap else "ou"]
+    return s if max_hl is None else np.where(F["hl"] <= max_hl, s, np.nan)
+
+
+def _pa25_fin(p, c: Ctx, score: np.ndarray) -> np.ndarray:
+    return _pa5_fin(p, c, score)
+
+
+# ---- batch 1: the catalogue's forms at its cluster size (about 12) and the controls
+
+
+@alpha(_P, FAMILY, "PA25", "Minus the 60-session OU s-score of the gap between the stock's "
+       "market residual e^mkt and its residual-correlation cluster's leave-one-out mean "
+       "(clusters of ~12, frozen), half-life <= 15; bars to t-1", horizon="1-2w")  # fmt: skip
+def pa25_main(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c12"))
+
+
+@alpha(f"{_P}__ou_nohl", FAMILY, "PA25", "PA25 (a) without the half-life gate (does the gate "
+       "add anything?)", horizon="1-2w")  # fmt: skip
+def pa25_ou_nohl(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c12", None))
+
+
+@alpha(f"{_P}__sum5", FAMILY, "PA25", "Variant (b): minus the 5-session sum of the gap to the "
+       "cluster (~12) over its 63-session sd x sqrt 5; bars to t-1", horizon="1w")  # fmt: skip
+def pa25_sum5(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "c12"))
+
+
+@alpha(f"{_P}__mom", FAMILY, "PA25", "Variant (d): (b) plus 0.5 x the 5-session sum of the "
+       "cluster's leave-one-out mean e^mkt over its sd x sqrt 5 (cluster-momentum hedge)",
+       horizon="1w")  # fmt: skip
+def pa25_mom(p, c):
+    F = _pa25_get(p, c, "c12", ("cm5", "sdcm"))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        zc = F["cm5"] / (F["sdcm"] * np.sqrt(5.0))
+    return _pa25_fin(p, c, -_pa25_z(p, c, "c12") + 0.5 * np.where(np.isfinite(zc), zc, 0.0))
+
+
+@alpha(f"{_P}__theme", FAMILY, "PA25", "Variant (e): (b) times the cross-sectional rank (0-1] "
+       "of the cluster's absolute 21-session move (laggards inside a moving theme)",
+       horizon="1w")  # fmt: skip
+def pa25_theme(p, c):
+    z = -_pa25_z(p, c, "c12")
+    cabs = _pa25_get(p, c, "c12", ("cabs",))["cabs"]
+    rk = ops.cs_rank(np.where(np.isfinite(z), cabs, np.nan)) + 0.5
+    return _pa25_fin(p, c, z * rk)
+
+
+@alpha(f"{_P}__ctrl_sic", FAMILY, "PA25", "Control (doubt test): minus the 5-session sum of "
+       "e^mkt less its sic2 leave-one-out mean (at least 5 others, same names) over sd x "
+       "sqrt 5", horizon="1w")  # fmt: skip
+def pa25_ctrl_sic(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "sic"))
+
+
+def _pa25_e5(p, c: Ctx, snap: bool = False) -> np.ndarray:
+    e = _pa25_emkt(p, c)
+    s = ops.delay(ops.ts_sum(e, 4 if snap else 5, 4 if snap else 5), 1)
+    if snap:
+        s = s + _pa25_emkt(p, c, True)
+    sd = ops.delay(ops.ts_std(e, 63, 40), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return s / (sd * np.sqrt(5.0))
+
+
+@alpha(f"{_P}__ctrl_e5", FAMILY, "PA25", "Control: minus the 5-session sum of e^mkt over its sd "
+       "x sqrt 5 (no cluster), on the names with a cluster gap (~12)", horizon="1w")  # fmt: skip
+def pa25_ctrl_e5(p, c):
+    ok = np.isfinite(_pa25_z(p, c, "c12"))
+    return _pa25_fin(p, c, np.where(ok, -_pa25_e5(p, c), np.nan))
+
+
+@alpha(f"{_P}__ctrl_rev5", FAMILY, "PA25", "Control: plain 5-day reversal, minus the sum of x "
+       "over the last 5 sessions (guards as PA25)", horizon="1w")  # fmt: skip
+def pa25_ctrl_rev5(p, c):
+    return _pa25_fin(p, c, -ops.delay(ops.ts_sum(_x(p, c), 5, 5), 1))
+
+
+# ---- batch 2: group size (PA5: tight clusters of ~4 work, size 12 loses on the local leg)
+
+
+@alpha(f"{_P}__sum5_c4", FAMILY, "PA25", "(b) with PA5's clusters of about 4 names",
+       horizon="1w")  # fmt: skip
+def pa25_sum5_c4(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "c4"))
+
+
+@alpha(f"{_P}__sum5_c3", FAMILY, "PA25", "(b) with clusters cut to about n / 3 (groups of 2 "
+       "or more)", horizon="1w")  # fmt: skip
+def pa25_sum5_c3(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "c3"))
+
+
+@alpha(f"{_P}__sum5_c2", FAMILY, "PA25", "(b) with clusters cut to about n / 2 (mostly pairs "
+       "and triples)", horizon="1w")  # fmt: skip
+def pa25_sum5_c2(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "c2"))
+
+
+@alpha(f"{_P}__sum5_p1", FAMILY, "PA25", "(b) against the single most correlated residual peer "
+       "(a pair per stock)", horizon="1w")  # fmt: skip
+def pa25_sum5_p1(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "p1"))
+
+
+@alpha(f"{_P}__sum5_p3", FAMILY, "PA25", "(b) against the correlation-weighted mean of the top 3 "
+       "residual-correlation peers", horizon="1w")  # fmt: skip
+def pa25_sum5_p3(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "p3"))
+
+
+@alpha(f"{_P}__sum5_p10", FAMILY, "PA25", "(b) against the top 10 residual-correlation peers "
+       "(the rx_stat_pcpeer peer list at 5 sessions)", horizon="1w")  # fmt: skip
+def pa25_sum5_p10(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "p10"))
+
+
+@alpha(f"{_P}__c4", FAMILY, "PA25", "PA25 (a) (OU s-score, half-life <= 15) with clusters of "
+       "about 4 names", horizon="1-2w")  # fmt: skip
+def pa25_c4(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c4"))
+
+
+@alpha(f"{_P}__c2", FAMILY, "PA25", "PA25 (a) with clusters cut to about n / 2", horizon="1-2w")
+def pa25_c2(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c2"))
+
+
+# ---- batch 3: the partial day t to 15:30 (PA5: the 15:30 form is the strongest at h0)
+
+
+@alpha(f"{_P}__1530", FAMILY, "PA25", "(b) at size ~12 with the last 4 full sessions plus the "
+       "partial day t to 15:30", horizon="1w")  # fmt: skip
+def pa25_1530(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "c12", True))
+
+
+@alpha(f"{_P}__1530_c4", FAMILY, "PA25", "(b) with the partial day t and clusters of ~4",
+       horizon="1w")  # fmt: skip
+def pa25_1530_c4(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "c4", True))
+
+
+@alpha(f"{_P}__1530_c2", FAMILY, "PA25", "(b) with the partial day t and clusters cut to n / 2",
+       horizon="1w")  # fmt: skip
+def pa25_1530_c2(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "c2", True))
+
+
+@alpha(f"{_P}__1530_p3", FAMILY, "PA25", "(b) with the partial day t against the top 3 "
+       "residual-correlation peers", horizon="1w")  # fmt: skip
+def pa25_1530_p3(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "p3", True))
+
+
+@alpha(f"{_P}__ctrl_sic_1530", FAMILY, "PA25", "Control: the sic2-demeaned reversal with the "
+       "partial day t", horizon="1w")  # fmt: skip
+def pa25_ctrl_sic_1530(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "sic", True))
+
+
+@alpha(f"{_P}__ctrl_rev5_1530", FAMILY, "PA25", "Control: plain reversal over the last 4 full "
+       "sessions plus the partial day t", horizon="1w")  # fmt: skip
+def pa25_ctrl_rev5_1530(p, c):
+    s = ops.delay(ops.ts_sum(_x(p, c), 4, 4), 1) + _pa25_x15(p, c)
+    return _pa25_fin(p, c, -s)
+
+
+@alpha(f"{_P}__ctrl_pcpeer1_1530", FAMILY, "PA25", "Control (rx_stat_pcpeer_rev1 at decision-1 "
+       "timing): minus the partial day t's gap to the top 10 residual-correlation peers",
+       horizon="1d")  # fmt: skip
+def pa25_ctrl_pcpeer1_1530(p, c):
+    return _pa25_fin(p, c, -_pa25_get(p, c, "p10", ("g15",))["g15"])
+
+
+@alpha(f"{_P}__ou1530", FAMILY, "PA25", "PA25 (a) at size ~12 with the 15:30 gap of day t added "
+       "to the last cumulative value (fit through t-1)", horizon="1-2w")  # fmt: skip
+def pa25_ou1530(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c12", snap=True))
+
+
+@alpha(f"{_P}__ou1530_c4", FAMILY, "PA25", "PA25 (a) with clusters of ~4 and the 15:30 gap of "
+       "day t added to the last cumulative value", horizon="1-2w")  # fmt: skip
+def pa25_ou1530_c4(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c4", snap=True))
+
+
+@alpha(f"{_P}__ou1530_c2", FAMILY, "PA25", "PA25 (a) with clusters cut to n / 2 and the 15:30 "
+       "gap of day t", horizon="1-2w")  # fmt: skip
+def pa25_ou1530_c2(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c2", snap=True))
+
+
+# ---- batch 4 (diagnosis: the OU form at size ~4 is the best, 1.57 at h0 against 0.98 at
+# size 12 and 1.25 at n / 2; the 5-session sum gains less from size (0.78 -> ~1.05). Tests:
+# the size plateau of the OU form, the half-life gate's plateau, and [exJ])
+
+
+@alpha(f"{_P}__c6", FAMILY, "PA25", "PA25 (a) with PA5's clusters of about 6 names",
+       horizon="1-2w")  # fmt: skip
+def pa25_c6(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c6"))
+
+
+@alpha(f"{_P}__c3", FAMILY, "PA25", "PA25 (a) with clusters cut to about n / 3 (groups of 2 or "
+       "more)", horizon="1-2w")  # fmt: skip
+def pa25_c3(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c3"))
+
+
+@alpha(f"{_P}__c4_hl10", FAMILY, "PA25", "__c4 with the half-life capped at 10 sessions",
+       horizon="1-2w")  # fmt: skip
+def pa25_c4_hl10(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c4", 10.0))
+
+
+@alpha(f"{_P}__c4_hl30", FAMILY, "PA25", "__c4 with the half-life capped at 30 sessions",
+       horizon="1-2w")  # fmt: skip
+def pa25_c4_hl30(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c4", 30.0))
+
+
+@alpha(f"{_P}__c4_nohl", FAMILY, "PA25", "__c4 without the half-life gate (any 0 < b < 1)",
+       horizon="1-2w")  # fmt: skip
+def pa25_c4_nohl(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c4", None))
+
+
+@alpha(f"{_P}__c4_exj", FAMILY, "PA25", "__c4 with no position for 5 sessions after a JUMP day "
+       "([exJ])", horizon="1-2w", gated=True)  # fmt: skip
+def pa25_c4_exj(p, c):
+    return ops.gate(_pa25_fin(p, c, -_pa25_ou(p, c, "c4")), ~_jump_recent(p, c))
+
+
+# (diagnosis: is it the AR(1) fit and gate, or only a 60-session level? And the catalogue's
+# prediction that clusters crossing sic2 lines work better)
+
+
+@alpha(f"{_P}__dist_c4", FAMILY, "PA25", "Clusters of ~4: minus (X_last - mean X) / sd X of the "
+       "60-session cumulative gap (the OU distance without the AR(1) fit or gate)",
+       horizon="1-2w")  # fmt: skip
+def pa25_dist_c4(p, c):
+    return _pa25_fin(p, c, -_pa25_get(p, c, "c4", ("dz",))["dz"])
+
+
+def _pa25_xsic(p, c: Ctx, grp: str = "c4") -> np.ndarray:
+    """(T, N) bool at the score row t: the name's group (the one serving t) has a member in
+    another sic2 (sic2 as of the rebuild row)."""
+
+    def f():
+        out = np.zeros((p.T, p.N), dtype=np.float32)
+        rb = _pa5_rebuilds(p, c, _PA25_PA5[grp])
+        for r, (qc, _, lab, _, sic) in rb.items():
+            x = np.zeros(len(qc), dtype=bool)
+            for g in np.unique(lab[lab >= 0]):
+                m = lab == g
+                if len(np.unique(sic[m])) > 1:
+                    x[m] = True
+            out[r + 1 : min(r + 1 + _PA5_EVERY, p.T), qc[x]] = 1.0
+        return out
+
+    return c.get(f"r2pa25_xsic_{grp}", f) > 0
+
+
+@alpha(f"{_P}__c4_xsic", FAMILY, "PA25", "__c4 only for names whose cluster crosses sic2 lines "
+       "(the catalogue's prediction: stronger there); flat otherwise", horizon="1-2w",
+       gated=True)  # fmt: skip
+def pa25_c4_xsic(p, c):
+    return ops.gate(_pa25_fin(p, c, -_pa25_ou(p, c, "c4")), _pa25_xsic(p, c))
+
+
+@alpha(f"{_P}__c4_insic", FAMILY, "PA25", "__c4 only for names whose cluster lies within one "
+       "sic2 (the complement of __c4_xsic); flat otherwise", horizon="1-2w", gated=True)  # fmt: skip
+def pa25_c4_insic(p, c):
+    return ops.gate(_pa25_fin(p, c, -_pa25_ou(p, c, "c4")), ~_pa25_xsic(p, c))
+
+
+@alpha(f"{_P}__1530_c3", FAMILY, "PA25", "(b) with the partial day t and clusters cut to n / 3",
+       horizon="1w")  # fmt: skip
+def pa25_1530_c3(p, c):
+    return _pa25_fin(p, c, -_pa25_z(p, c, "c3", True))
+
+
+@alpha(f"{_P}__ou1530_c3", FAMILY, "PA25", "PA25 (a) with clusters cut to n / 3 and the 15:30 "
+       "gap of day t", horizon="1-2w")  # fmt: skip
+def pa25_ou1530_c3(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c3", snap=True))
+
+
+# ---- batch 5 (diagnosis: the half-life gate is a real filter at size 4: no gate / 30 / 15 /
+# 10 give 1.37 / 1.57 / 1.57 / 1.75 at h0, and the plain distance without the fit 1.34.
+# Tests: the gate's edge (5) and the 10-session gate at the other group sizes)
+
+
+@alpha(f"{_P}__c4_hl5", FAMILY, "PA25", "__c4 with the half-life capped at 5 sessions",
+       horizon="1w")  # fmt: skip
+def pa25_c4_hl5(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c4", 5.0))
+
+
+@alpha(f"{_P}__hl10", FAMILY, "PA25", "PA25 (a) at size ~12 with the half-life capped at 10",
+       horizon="1-2w")  # fmt: skip
+def pa25_hl10(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c12", 10.0))
+
+
+@alpha(f"{_P}__c2_hl10", FAMILY, "PA25", "PA25 (a) with clusters cut to n / 2 and the "
+       "half-life capped at 10", horizon="1-2w")  # fmt: skip
+def pa25_c2_hl10(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c2", 10.0))
+
+
+@alpha(f"{_P}__c3_hl10", FAMILY, "PA25", "PA25 (a) with clusters cut to n / 3 and the "
+       "half-life capped at 10", horizon="1-2w")  # fmt: skip
+def pa25_c3_hl10(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c3", 10.0))
+
+
+@alpha(f"{_P}__c6_hl10", FAMILY, "PA25", "PA25 (a) with clusters of ~6 and the half-life "
+       "capped at 10", horizon="1-2w")  # fmt: skip
+def pa25_c6_hl10(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c6", 10.0))
+
+
+@alpha(f"{_P}__ou1530_c4_hl10", FAMILY, "PA25", "__c4_hl10 with the 15:30 gap of day t added to "
+       "the last cumulative value", horizon="1-2w")  # fmt: skip
+def pa25_ou1530_c4_hl10(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c4", 10.0, snap=True))
+
+
+# ---- batch 6 (diagnosis: the OU form peaks at PA5's clusters of ~4 (h0 1.57; n / 3 and
+# n / 2 with groups of 2+ give 1.34 / 1.25, ~6 gives 1.16). Is it the cut (tight groups) or the
+# minimum of 4 members (a group mean over at least 3 others)? Tests: n / 3 keeping only groups
+# of 4+, and n / 4 keeping groups of 2+)
+
+
+@alpha(f"{_P}__c3m4", FAMILY, "PA25", "PA25 (a) with clusters cut to n / 3, only groups of 4 or "
+       "more kept (at least 3 others)", horizon="1-2w")  # fmt: skip
+def pa25_c3m4(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c3m4"))
+
+
+@alpha(f"{_P}__c4m2", FAMILY, "PA25", "PA25 (a) with clusters cut to n / 4, groups of 2 or more "
+       "kept (at least 1 other)", horizon="1-2w")  # fmt: skip
+def pa25_c4m2(p, c):
+    return _pa25_fin(p, c, -_pa25_ou(p, c, "c4m2"))
