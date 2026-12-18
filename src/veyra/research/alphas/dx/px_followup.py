@@ -14,7 +14,9 @@ Two kinds, kept apart in ``reports/daily_ideas/px_price.md``:
   - ``prospect_value`` (P8, second half): minus the Tversky-Kahneman prospect value of the
     stock's last K monthly (21-session) market-adjusted log returns (Barberis, Mukherjee &
     Wang 2016; alpha 0.88, lambda 2.25, gamma 0.61, delta 0.69), recomputed every 21
-    sessions and carried forward. Grid: K in {30, 60, 120} months.
+    sessions and carried forward. Grid: K in {30, 40, 47} months, base 47 (was {30, 60, 120},
+    base 60: with the 20-row forward fill, K above 47 reads past the 4-year look-back cap of
+    decision 12).
 """
 
 from __future__ import annotations
@@ -97,7 +99,8 @@ def prospect_value(p, c, months: int) -> np.ndarray:
 
 
 U.grid("prospect_value", "P8",
-       "Minus the prospect-theory value of the last K monthly market-adjusted returns",
+       "Minus the prospect-theory value of the last K monthly market-adjusted returns (K at "
+       "most 47 months, the 4-year cap; the base dx_prospect_value is K = 47, was 60)",
        prospect_value, P8B_GRID, "k47", horizon="1-12m", param="K months")  # fmt: skip
 
 # --------------------------------------------------------------------------- conditioners

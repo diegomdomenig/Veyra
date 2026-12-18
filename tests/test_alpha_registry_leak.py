@@ -32,7 +32,7 @@ from veyra.research.alphas import REGISTRY
 
 T, N = 400, 60  # same-day and future rows
 T_MID, N_MID = 700, 80  # for alphas with a long warm-up (PCA on 252 sessions, then 231 more)
-T_LONG, N_LONG = 1300, 80  # look-back cap (longer than 1,008 sessions)
+T_LONG, N_LONG = 1300, 80  # look-back cap (longer than 1,008 sessions; low-turnover names)
 CUTS = [100]  # look-back cut row
 CHECKS = ("same_day", "future_rows", "lookback")
 
@@ -66,6 +66,8 @@ UNTESTABLE: dict[str, dict[str, str]] = {
     "r2_pr17_predicted_jump_premium__neg_in": dict.fromkeys(CHECKS, "no gated name"),
     # jumps are rare: none on the tested same-day rows of either panel
     "r2_ps6_rev_ex_jump__jmp": {"same_day": "no jump on the tested rows"},
+    # its 935-session window (computed every 5 sessions) leaves no score on 400 rows
+    "dx_vshape_overhang__w935_rank": {"future_rows": "window longer than the short panel"},
 }
 # fails a check for a known reason, expected to fail (strict): {name: {check: why}}
 KNOWN_FAIL: dict[str, dict[str, str]] = {}  # (r2_pr3 __har was here: now a 504-session window)
@@ -78,7 +80,12 @@ SAMPLE: dict[str, list[str]] = {
     "dx.px_calendar": ["dx_mood_beta", "dx_spec_weekday_tilt"],
     "dx.px_factor": ["dx_factor_daily_continuation", "dx_latent_factor_mom"],
     "dx.px_followup": ["dx_ac_gated_rev", "dx_onvar_gated_rev", "dx_overnight_beta"],
-    "dx.px_price": ["dx_hi52_cross_event", "dx_info_day_momentum", "dx_ma_distance"],
+    "dx.px_price": [
+        "dx_hi52_cross_event",
+        "dx_info_day_momentum",
+        "dx_ma_distance",
+        "dx_vshape_overhang__w935_rank",
+    ],  # turnover-decayed, on 935 sessions
     "dx.px_round3": ["dx_auction_horizon_rev_d_plain"],
     "dx.px_vol": ["dx_downside_tail_beta", "dx_overnight_var_share"],
     "rx.fund": ["rx_fund_pmom126_k25", "rx_fund_rev1_ops"],
@@ -121,7 +128,9 @@ def mid():
 
 @pytest.fixture(scope="module")
 def long():
-    p, snap, fd = leak.synthetic(T=T_LONG, N=N_LONG, seed=1)
+    # half the names trade 0.05% of their market cap a day: turnover-decayed windows keep
+    # weight 4 years back (at 2% a day a window past the cap went unseen)
+    p, snap, fd = leak.synthetic(T=T_LONG, N=N_LONG, seed=1, low_turnover=True)
     post, known = leak.disk_inputs(p)
     return p, snap, fd, post, known
 
@@ -219,14 +228,18 @@ def test_sampled_dx_rx_ix_alpha(name, check, request, tmp_path, monkeypatch):
 PR17_Q12 = sorted(n for n in R2 if n.startswith("r2_pr17_predicted_jump_premium__annual_q12"))
 
 
+def test_there_are_seven_pr17_q12_alphas():
+    assert len(PR17_Q12) == 7
+
+
 @pytest.mark.parametrize("name", PR17_Q12)
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="TODO: reads past the cap")
-def test_pr17_annual_q12_reads_past_the_lookback_cap(name):
-    """Events 1,092 calendar days (12 quarters, about 752 sessions) back, -9 days of window,
-    each event defined on trailing windows (63-session median dollar volume, 63-session
-    idiosyncratic volatility of a residual with its own estimation window): the score reaches
-    a little more than 1,008 sessions back (it passes a cap of 1,040). Random inputs show it
-    only when an event falls in the few rows past the cap: this panel and cut do."""
+def test_pr17_annual_q12_keeps_to_the_lookback_cap(name):
+    """Events up to 1,095 calendar days (12 quarters and 3 days, about 756 sessions) back,
+    each defined on trailing windows (63-session median dollar volume, 63-session
+    idiosyncratic volatility of a residual with its own estimation window): with the
+    252-session fit the score reached about 1,070 sessions back (it passed a cap of 1,040 on
+    random data, and failed 1,008 on this panel and cut, where an event falls in the rows
+    past the cap). The year-3 events are now found on a 126-session fit: 945 sessions."""
     p, snap, fd = leak.synthetic(T=T_LONG, N=40, seed=1)
     post, known = leak.disk_inputs(p)
     with np.errstate(all="ignore"), warnings.catch_warnings():

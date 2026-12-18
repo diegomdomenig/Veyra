@@ -462,8 +462,11 @@ GRIDS["feb_13g_dump"] = D.grid(
 # --------------------------------------------------------------------------- O7
 
 
+# L at most 15 (was 20, 5 years; decision 12): 15 quarters of returns and the quarter the score
+# is used for make about 1,008 sessions; quarters that still reach past it are left out by date
+# (``O.skill_weighted``)
 def _o7(p, c, L):
-    return D.cached(p, f"o7_{L}_{price_tag(p)}",
+    return D.cached(p, f"o7_v2_{L}_{price_tag(p)}",
                     lambda: O.lay_quarters(p, O.skill_weighted(p, c.rel_lr, L), "score"))  # fmt: skip
 
 
@@ -471,8 +474,9 @@ GRIDS["skill_weighted_own"] = D.grid(
     "skill_weighted_own", "O7",
     lambda L: "Skill-weighted ownership: holdings-weighted mean skill of a stock's active 13F "
     f"holders (npos 10-500); skill = sum of the last <= {L} realised quarterly SIC2-relative "
-    "returns of the filer's reported book over (n + 4), at least 4 quarters",
-    _o7, (6, 12, 20), 12, "L", horizon="1-3m")  # fmt: skip
+    "returns of the filer's reported book (quarters within 4 years, 1,008 sessions, of the "
+    "score) over (n + 4), at least 4 quarters",
+    _o7, (6, 12, 15), 12, "L", horizon="1-3m")  # fmt: skip
 
 
 # --------------------------------------------------------------------------- O11

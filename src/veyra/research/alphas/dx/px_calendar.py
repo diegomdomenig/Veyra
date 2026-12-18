@@ -58,7 +58,8 @@ def weekday_seasonality(p, c, years: int) -> np.ndarray:
 
 U.grid("weekday_seasonality", "C1",
        "Mean industry-relative return on the coming session's weekday over the past Y years "
-       "(skip 20 sessions)", weekday_seasonality, C1_GRID, "y4", horizon="1d",
+       "(skip 20 sessions; capped at 4 years: Y = 4, the base dx_weekday_seasonality, holds "
+       "989 sessions, it held 1,008 before the cap)", weekday_seasonality, C1_GRID, "y4", horizon="1d",
        param="years")  # fmt: skip
 
 # --------------------------------------------------------------------------- C2
@@ -78,7 +79,8 @@ def dom_seasonality(p, c, months: int) -> np.ndarray:
 
 U.grid("dom_seasonality", "C2",
        "Mean industry-relative return on the coming session's trading day of the month "
-       "(1-10 from the start, last 10 from the end) over the past M months (skip 21 sessions)",
+       "(1-10 from the start, last 10 from the end) over the past M months (skip 21 sessions; "
+       "capped at 4 years: M = 48, the base dx_dom_seasonality, holds 988 sessions)",
        dom_seasonality, C2_GRID, "m48", horizon="1d", param="months")  # fmt: skip
 
 # --------------------------------------------------------------------------- C3
@@ -106,7 +108,8 @@ def seasonal_reversal(p, c, last_year: int) -> np.ndarray:
 
 U.grid("seasonal_reversal", "C3",
        "Minus the mean other-months return (the coming 252-session year minus its first 21 "
-       "sessions) over years 2..K ago", seasonal_reversal, C3_GRID, "k4", horizon="1m",
+       "sessions) over years 2..K ago (K at most 4, the 4-year cap: the base "
+       "dx_seasonal_reversal is K = 4, was 10)", seasonal_reversal, C3_GRID, "k4", horizon="1m",
        param="last year")  # fmt: skip
 
 # --------------------------------------------------------------------------- C4 / C5 timing
@@ -198,7 +201,8 @@ def industry_seasonality(p, c, last_year: int) -> np.ndarray:
 
 U.grid("factor_seasonality", "C7",
        "Industry seasonality: the SIC2 industry's mean return over the coming 21-session "
-       "window in years 2..K ago (market-neutral)", industry_seasonality, C7_GRID, "k4",
+       "window in years 2..K ago (market-neutral; K at most 4, the 4-year cap: the base "
+       "dx_factor_seasonality is K = 4, was 10)", industry_seasonality, C7_GRID, "k4",
        horizon="1m", neutral="market+style", param="last year")  # fmt: skip
 
 # --------------------------------------------------------------------------- post-hoc diagnostics

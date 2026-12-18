@@ -100,8 +100,8 @@ def _an4_setup(monkeypatch, T=30):
     split[10, 0], split[10, 1] = 2.0, 0.25
     p.close, p.split = close.astype(np.float32), split.astype(np.float32)
     p.ret = np.zeros((T, 2))
-    a = pl.DataFrame({"r": [5, 5, 15], "c": [0, 1, 1], "broker": ["A", "A", "B"],
-                      "pt_new": [120.0, 120.0, 480.0]})  # fmt: skip
+    a = pl.DataFrame({"r": [5, 5, 15], "r_pub": [5, 5, 15], "c": [0, 1, 1],
+                      "broker": ["A", "A", "B"], "pt_new": [120.0, 120.0, 480.0]})  # fmt: skip
     monkeypatch.setattr(N, "_analyst", lambda p: a)
     monkeypatch.setattr(E, "cached", lambda p, name, fn, *a, **k: np.asarray(fn(), np.float64))
     return p

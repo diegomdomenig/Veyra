@@ -16,7 +16,7 @@ Four reusable assertions:
   exposures the evaluator adds are held to the rule too;
 - ``assert_lookback_cap``: the 4-year look-back cap of decision 12. Changing every input
   older than ``LOOKBACK_SESSIONS`` (1,008) sessions before a row leaves the score at that row
-  unchanged (on ``synthetic(T=1300)`` or any panel longer than the cap).
+  unchanged (on ``synthetic(T=1300, low_turnover=True)`` or any panel longer than the cap).
 
 What stays fixed is what is observed by 15:30: the raw snapshot (``snapshot.RAW``: the last
 price, high, low, VWAP and volume before the cutoff), the open and ``r_on`` of t, filings.
@@ -81,16 +81,24 @@ SUSPECT_FLIP = 0.25  # share of names whose suspect flag of t is flipped
 DEFAULT_ROWS = 10  # random perturbed rows per same-day test (besides the block)
 DEFAULT_BLOCK = 42  # consecutive perturbed rows per same-day test: two 21-session periods
 REFIT_PERIODS = (252, 63, 21)  # refit schedules the tests align their rows and t0 to
+LOW_TURNOVER = 0.0005  # daily turnover of half the names in ``synthetic(low_turnover=True)``
 
 AlphaFn = Callable[[Panel, Ctx], np.ndarray]
 
 
 def synthetic(
-    T: int = 400, N: int = 60, seed: int = 0
+    T: int = 400, N: int = 60, seed: int = 0, low_turnover: bool = False
 ) -> tuple[Panel, dict[str, np.ndarray], dict[str, np.ndarray]]:
     """(panel, snapshot, fundamentals) of random but internally consistent data: the 15:30
     price is between the open and the close path, every snapshot field is NaN where a stock
-    has no 15:30 bar (about 2% of name-sessions)."""
+    has no 15:30 bar (about 2% of name-sessions).
+
+    The market cap is 50 x the dollar volume: every name trades about 2% of its shares a day.
+    With ``low_turnover`` every other name trades ``LOW_TURNOVER`` (0.05%) a day instead
+    (market cap 2,000 x the dollar volume), the rest stay at 2%: weights decayed by turnover
+    (a holder's cost basis, ``1 - turnover`` compounded) then keep about 60% of their weight
+    4 years back, where at 2% a day they keep 1e-9 and a window reaching past the look-back
+    cap would go unseen. The look-back data of ``check_alpha`` and the registry tests use it."""
     rng = np.random.default_rng(seed)
     ret = rng.normal(0, 0.02, (T, N))
     r_on = rng.normal(0, 0.008, (T, N))
@@ -137,7 +145,10 @@ def synthetic(
     for item in fundmod.ITEMS:
         v = rng.lognormal(20, 1.0, (q.max() + 1, N))
         fd[item] = v[q]
-    fd["mcap"] = p.dv * 50.0
+    mult = np.full(N, 50.0)
+    if low_turnover:
+        mult[1::2] = 1.0 / LOW_TURNOVER
+    fd["mcap"] = p.dv * mult[None, :]
     return p, snap, fd
 
 
@@ -623,7 +634,8 @@ def check_alpha(
     panel whose row t is the 15:30 state.
 
     The same-day and future-rows checks run on ``synthetic(T, N)``, the look-back check on
-    ``synthetic(T_long, N_long)`` (longer than the 1,008-session cap); the inputs of
+    ``synthetic(T_long, N_long, low_turnover=True)`` (longer than the 1,008-session cap, half
+    the names trading 0.05% of their shares a day); the inputs of
     ``disk_inputs`` are seeded. Inputs an alpha reads from disk under other ``ctx.get`` keys
     are read from the real data root against the synthetic panel (usually leaving no finite
     score); writes into the data root are refused while it runs. Cost: about ``1 + block +
@@ -650,7 +662,7 @@ def check_alpha(
                 except Exception as e:  # noqa: BLE001
                     out.append(_problem("future_rows", e))
         if lookback:
-            p, snap, fd = synthetic(T=T_long, N=N_long, seed=data_seed + 1)
+            p, snap, fd = synthetic(T=T_long, N=N_long, seed=data_seed + 1, low_turnover=True)
             post, known = disk_inputs(p)
             try:
                 assert_lookback_cap(alpha, p, snap, fd, cuts=1, seed=post | known,

@@ -69,15 +69,12 @@ def data():
 
 @pytest.fixture(scope="module")
 def long():
-    return leak.synthetic(T=1300, N=80, seed=1)
+    return leak.synthetic(T=1300, N=80, seed=1, low_turnover=True)
 
 
-# known look-back cap failures: {name: why}
-OVER_CAP = {
-    # TODO: decision 12 caps look-backs at 4 years; this reads years 2-10 (user to decide:
-    # a 2-4 year version, or an exemption)
-    "seasonality": "same calendar window in years 2-10 ago: up to 10 years back",
-}
+# known look-back cap failures: {name: why} (``seasonality``, years 2-10, is now
+# ``seasonality_4y``, years 2-4)
+OVER_CAP: dict[str, str] = {}
 SLOW = {n for n in NAMES if n.startswith("pca_s")}  # 3-4 s each on the long panel
 
 

@@ -9,7 +9,8 @@ exactly the risk model's inputs. Only the styles the evaluator does *not* neutra
 
 - X1 ``latent_factor_mom``: score = sum_k t-stat(factor k's return over the last L sessions) x
   exposure_ik (Ehsani & Linnainmaa 2022, Arnott, Kalesnik & Linnainmaa 2023). Grid: L in
-  {126, 252, 504}.
+  {63, 126, 252} (was {126, 252, 504}: the factor returns already read about 756 sessions
+  back, so L is at most 252 under the 4-year look-back cap of decision 12).
 - X2 ``factor_daily_continuation``: score = sum_k exposure_ik x factor k's return over the last
   L sessions minus the stock's specific return (return minus industry mean minus that factor
   part) over the same sessions: the factor part continues, the rest reverts. Grid: L in
