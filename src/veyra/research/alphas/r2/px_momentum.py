@@ -1102,3 +1102,196 @@ def _pm6_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict |
 
 for _v in _PM6_VARIANTS:
     _pm6_register(*_v)
+
+
+# =========================================================================== PM7
+# PM7 ``tug_resid_z``: intraday strength against overnight strength, each on its own scale
+# (adapted from Lou, Polk & Skouras 2019 and the old ``tug_12m``). Gains made overnight come
+# from attention-driven buyers at the open and fade; gains made in the session come from
+# institutional accumulation and continue. Report: docs/alpha_research/reports/px_momentum/PM7.md.
+#
+# Legs (rows s, data of s; PM6's ``_pm6_series``): xi = lr_id - ind(lr_id), xo = lr_on -
+# ind(lr_on), industry = 2-digit SIC mean over the members with data (at least 5, else the
+# member mean). Zi = T_xi(a, b), Zo = T_xo(a, b) at u = t - 1 (``_pm1_window``: every window ends
+# at t - 1 - b). Score = rk(Zi) - rk(Zo) over the universe of t. Nothing of day t is read.
+
+_PM7_ID = "PM7"
+_PM7 = "r2_pm7_tug_resid_z"
+
+
+def _pm7_leg(p, c: Ctx, leg: str, a: int, b: int, form: str) -> np.ndarray:
+    """Row t: the window statistic of the industry-relative leg ("id" or "on"; "id_raw" and
+    "on_raw" without the industry step)."""
+    if leg.endswith("_raw"):
+        x = _leg_lr(p, c, leg[:-4])
+        return _pm6_sign(x, a, b) if form == "sign" else _pm1_window(x, a, b, form)
+    return id_mom_term(p, c, base="rel" if leg == "id" else "on_rel", a=a, b=b, form=form)
+
+
+def tug_resid_z(p, c: Ctx, a: int = 252, b: int = 21, form: str = "t", wi: float = 1.0,
+                wo: float = 1.0, raw: bool = False) -> np.ndarray:  # fmt: skip
+    """The PM7 score at row t: wi * rk(Zi) - wo * rk(Zo) (a leg with weight 0 is not read).
+    ``form``: "t" (T-stat), "sum" (unscaled) or "sign" (up/down-day balance)."""
+    sfx = "_raw" if raw else ""
+    out = None
+    if wi:
+        out = wi * c.rank(_pm7_leg(p, c, "id" + sfx, a, b, form))
+    if wo:
+        on = -wo * c.rank(_pm7_leg(p, c, "on" + sfx, a, b, form))
+        out = on if out is None else out + on
+    return out
+
+
+def tug_diff(p, c: Ctx, a: int = 252, b: int = 21) -> np.ndarray:
+    """T-stat of the daily industry-relative tug d = xi - xo (one series, its own scale)."""
+    d = _pm6_series(p, c, "rel") - _pm6_series(p, c, "on_rel")
+    return _pm1_window(d, a, b)
+
+
+def tug_x(p, c: Ctx, ctrl: str = "tot", **kw) -> np.ndarray:
+    """The score with the 12-1 T-stat of the total log return (plain momentum) regressed out
+    across the universe each day (as PM6's ``__xmom``)."""
+    return _pm6_xs(p, c, tug_resid_z(p, c, **kw), [id_mom_term(p, c, base=ctrl)])
+
+
+def _pm7_mask(p, c: Ctx, cond: str) -> np.ndarray:
+    """Row t: the subset from data through t - 1. "small"/"large": less/more liquid half by
+    63-session dollar volume; "lowpx"/"hipx": nominal close of t - 1 below/above the median."""
+    if cond in ("lowpx", "hipx"):
+        rk = c.rank(ops.delay(p.close, 1))
+        return rk < 0 if cond == "lowpx" else rk >= 0
+    return _pm1_mask(p, c, cond)
+
+
+def tug_gated(p, c: Ctx, cond: str, fn: str = "score", **kw) -> np.ndarray:
+    f = {"score": tug_resid_z, "x": tug_x}[fn]
+    return ops.gate(f(p, c, **kw), _pm7_mask(p, c, cond))
+
+
+def tug_beta(p, c: Ctx, a: int = 252, b: int = 21) -> np.ndarray:
+    """rk(Zi) - rk(Zo) on the legs' beta-and-industry residuals (PM10's ``_resid``: the leg's
+    log return minus beta (known before s) times the equal-weighted market leg, minus the
+    industry mean): overnight strength beyond the stock's share of the overnight premium."""
+    zi = _pm1_window(_resid(p, c, "id"), a, b)
+    zo = _pm1_window(_resid(p, c, "on"), a, b)
+    return c.rank(zi) - c.rank(zo)
+
+
+def tug_sizecond(p, c: Ctx, a: int = 252, b: int = 21) -> np.ndarray:
+    """The catalogue's size prediction as one score: rk(Zi) - rk(Zo) in the less liquid half,
+    rk(Zi) alone in the more liquid half (where overnight strength does not fade)."""
+    ri = c.rank(_pm7_leg(p, c, "id", a, b, "t"))
+    ro = c.rank(_pm7_leg(p, c, "on", a, b, "t"))
+    small = _pm1_mask(p, c, "small")
+    return ri - np.where(small, ro, np.float32(0.0)).astype(ri.dtype)
+
+
+def tug_gated_tot(p, c: Ctx, side: str, **kw) -> np.ndarray:
+    """The main score among past winners ("win": 12-1 total-return T-stat above the median of
+    the universe, through t - 22) or past losers ("lose")."""
+    rk = c.rank(id_mom_term(p, c, base="tot"))
+    return ops.gate(tug_resid_z(p, c, **kw), rk >= 0 if side == "win" else rk < 0)
+
+
+def tug_loser(p, c: Ctx, mode: str, **kw) -> np.ndarray:
+    """The main score leaning on past losers (12-1 total-return T-stat through t - 22): "third"
+    gates to the bottom third; "w" weights every name by 1 - pct(total), so the worst losers
+    count fully and the best winners not at all (no gate)."""
+    rk = c.rank(id_mom_term(p, c, base="tot"))
+    s = tug_resid_z(p, c, **kw)
+    if mode == "third":
+        return ops.gate(s, rk < -1.0 / 6.0)
+    return s * (0.5 - rk)
+
+
+def tug_sizecond_form(p, c: Ctx, form: str = "sum", a: int = 252, b: int = 21) -> np.ndarray:
+    """``tug_sizecond`` on another window statistic of the legs (``form``)."""
+    ri = c.rank(_pm7_leg(p, c, "id", a, b, form))
+    ro = c.rank(_pm7_leg(p, c, "on", a, b, form))
+    small = _pm1_mask(p, c, "small")
+    return ri - np.where(small, ro, np.float32(0.0)).astype(ri.dtype)
+
+
+# (suffix, description, keyword arguments, transform[, decorator options])
+_PM7_VARIANTS: list[tuple] = [
+    ("", "rk(Zi) - rk(Zo), Z = T-stat of the industry-relative intraday / overnight return over t-252..t-22 (catalogue main)", {}, "z"),
+    ("__w126", "rk(Zi) - rk(Zo) over 6-1 months (catalogue b)", {"a": 126}, "z"),
+    ("__w63s0", "rk(Zi) - rk(Zo) over the last 63 sessions, no skip (catalogue c)", {"a": 63, "b": 0}, "z"),
+    ("__on", "Overnight leg alone: -rk(Zo), 12-1 (catalogue d)", {"wi": 0.0}, "z"),
+    ("__id", "Intraday leg alone: rk(Zi), 12-1 (contrast to __on)", {"wo": 0.0}, "z"),
+    ("__half", "rk(Zi) - 0.5 rk(Zo), 12-1 (catalogue e)", {"wo": 0.5}, "z"),
+    ("__bench_old", "Benchmark: raw 12-1 sum of intraday minus overnight log returns, ranked (old tug_12m, sign flipped)", {"raw": True, "form": "sum", "comb": "sum"}, "rank"),
+    ("__diff_t", "T-stat of the daily industry-relative intraday-minus-overnight return, 12-1", {"diff": True}, "z"),
+    ("__sign", "rk(up/down-day balance of xi) - rk(balance of xo), 12-1: consistency, not size", {"form": "sign"}, "z"),
+    ("__xmom", "Main with the total-return 12-1 T-stat regressed out each day (PM6 __xmom's twin)", {"fn": "x"}, "z"),
+    ("__on_xmom", "Overnight leg alone with the total-return 12-1 T-stat regressed out: overnight share at fixed total", {"fn": "x", "wi": 0.0}, "z"),
+    ("__on_small", "Overnight leg alone, less liquid half only (catalogue: stronger there)", {"cond": "small", "wi": 0.0}, "z", {"gated": True}),
+    ("__on_lowpx", "Overnight leg alone, below-median nominal price only (retail-heavy names)", {"cond": "lowpx", "wi": 0.0}, "z", {"gated": True}),
+]  # fmt: skip
+
+# after batch 1: the main (0.81 styled, residual 0.78) is PM6 __xmom again (P&L corr 0.95).
+# Next-day split: -Zo predicts the next overnight return negatively (IC -3.1%, t -18) and the
+# next open-to-close return positively (+0.9%, t 5.6), netting to ~0 close-to-close; it earns
+# styled only as a momentum hedge and in the least liquid third. So: beta-adjusted legs (the
+# overnight premium loads on beta), the catalogue's size split as one score, scaling and
+# industry (the raw-sum benchmark has the best h0), winners vs losers (the short side earns
+# twice the long), and the lookback plateau
+_PM7_VARIANTS += [
+    ("__beta", "rk(Zi) - rk(Zo) on beta- and industry-adjusted leg residuals, 12-1", {"fn": "beta"}, "z"),
+    ("__sizecond", "rk(Zi) - rk(Zo) in the less liquid half, rk(Zi) alone in the more liquid half, 12-1", {"fn": "sizecond"}, "z"),
+    ("__sum", "rk(Ri) - rk(Ro): unscaled industry-relative leg sums, 12-1", {"form": "sum"}, "z"),
+    ("__raw", "rk(Zi) - rk(Zo) on the raw legs (no industry step), 12-1", {"raw": True}, "z"),
+    ("__winners", "Main among past winners only (12-1 total T-stat above the median)", {"fn": "tot", "side": "win"}, "z", {"gated": True}),
+    ("__losers", "Main among past losers only (12-1 total T-stat below the median)", {"fn": "tot", "side": "lose"}, "z", {"gated": True}),
+    ("__w189", "rk(Zi) - rk(Zo) over 9-1 months", {"a": 189}, "z"),
+    ("__w378", "rk(Zi) - rk(Zo) over 18-1 months", {"a": 378}, "z"),
+    ("__m12_7", "rk(Zi) - rk(Zo) over months 12-7", {"b": 126}, "z"),
+]  # fmt: skip
+
+# after batch 2: the tug works among past losers (0.97, h0 0.84, residual 0.98, spread over the
+# size terciles) and not among past winners (0.35, h0 -0.13): the catalogue's "overnight gains
+# fade" is not what earns. The size split (__sizecond) is the steadiest (2019-21 about flat),
+# unscaled sums beat the T-stats (0.86, h0 0.68). Probe the loser form: a stricter cut, a
+# smooth weight instead of a gate, its window and scaling; and the size split on sums
+_PM7_VARIANTS += [
+    ("__losers_sum", "Unscaled-leg tug (rk(Ri) - rk(Ro)) among past losers only, 12-1", {"fn": "tot", "side": "lose", "form": "sum"}, "z", {"gated": True}),
+    ("__losers_w126", "Main among past losers only, legs over 6-1 (loser split stays 12-1)", {"fn": "tot", "side": "lose", "a": 126}, "z", {"gated": True}),
+    ("__losers_w378", "Main among past losers only, legs over 18-1 (split stays 12-1)", {"fn": "tot", "side": "lose", "a": 378}, "z", {"gated": True}),
+    ("__losers_third", "Main among the bottom third by 12-1 total T-stat only", {"fn": "loser", "mode": "third"}, "z", {"gated": True}),
+    ("__loserw", "Main weighted by 1 - pct(12-1 total T-stat): losers count fully, winners not at all", {"fn": "loser", "mode": "w"}, "z"),
+    ("__sizecond_sum", "__sizecond on unscaled leg sums", {"fn": "sizecond_form"}, "z"),
+]  # fmt: skip
+
+
+def _pm7_bench_old(p, c: Ctx) -> np.ndarray:
+    """Old tug_12m with the sign flipped: R(lr_id) - R(lr_on) over 12-1, raw sums."""
+    return _pm1_window(_leg_lr(p, c, "id"), 252, 21, "sum") - _pm1_window(
+        _leg_lr(p, c, "on"), 252, 21, "sum"
+    )
+
+
+def _pm7_register(suffix: str, desc: str, kw: dict, transform: str, opts: dict | None = None):
+    kw = dict(kw)
+    if kw.pop("comb", None) == "sum":
+        fn, kw = _pm7_bench_old, {}
+    elif kw.pop("diff", False):
+        fn = tug_diff
+    elif "cond" in kw:
+        fn = tug_gated
+    elif kw.get("fn") == "x":
+        kw.pop("fn")
+        fn = tug_x
+    elif kw.get("fn") in ("beta", "sizecond", "tot", "loser", "sizecond_form"):
+        fn = {"beta": tug_beta, "sizecond": tug_sizecond, "tot": tug_gated_tot,
+              "loser": tug_loser, "sizecond_form": tug_sizecond_form}[kw.pop("fn")]  # fmt: skip
+    else:
+        fn = tug_resid_z
+
+    @alpha(_PM7 + suffix, "PM", _PM7_ID, desc, horizon="3-12m", transform=transform,
+           **(opts or {}))  # fmt: skip
+    def _fn(p, c, kw=kw, fn=fn):
+        return fn(p, c, **kw)
+
+
+for _v in _PM7_VARIANTS:
+    _pm7_register(*_v)
