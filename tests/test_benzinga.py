@@ -4,7 +4,7 @@ ticker mapping through reused symbols, SEC audit."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import polars as pl
@@ -461,11 +461,28 @@ def test_known_best_never_before_a_later_8k_without_news():
                 sec_known=date(2019, 3, 5),
             ),  # fmt: skip
             _rel(benzinga_id="far", sec_gap_days=3, sec_known=date(2019, 3, 8)),
+            _rel(benzinga_id="week", sec_gap_days=7, sec_known=date(2019, 3, 12)),
+            _rel(benzinga_id="too_far", sec_gap_days=8, sec_known=date(2019, 3, 13)),
+            _rel(benzinga_id="before", sec_gap_days=-3, sec_known=date(2019, 3, 4)),
             _rel(
                 benzinga_id="old",
                 date=date(2014, 3, 5),
                 known=date(2014, 3, 5),
                 sec_known=date(2014, 3, 4),
+            ),  # fmt: skip
+            _rel(
+                benzinga_id="old_far",
+                date=date(2014, 3, 5),
+                known=date(2014, 3, 5),
+                sec_gap_days=4,
+                sec_known=date(2014, 3, 10),
+            ),  # fmt: skip
+            _rel(
+                benzinga_id="old_before",
+                date=date(2014, 3, 5),
+                known=date(2014, 3, 5),
+                sec_gap_days=-4,
+                sec_known=date(2014, 3, 3),
             ),  # fmt: skip
         ]
     )
@@ -474,8 +491,14 @@ def test_known_best_never_before_a_later_8k_without_news():
     got = dict(zip(out["benzinga_id"], pairs, strict=True))
     assert got["later"] == (date(2019, 3, 6), "sec")
     assert got["agree"] == (date(2019, 3, 5), "benzinga")
-    assert got["far"] == (date(2019, 3, 5), "benzinga")  # not the same release
+    # an 8-K 2-7 days after Benzinga's date wins unless an article confirms Benzinga's time
+    assert got["far"] == (date(2019, 3, 8), "sec")
+    assert got["week"] == (date(2019, 3, 12), "sec")
+    assert got["too_far"] == (date(2019, 3, 5), "benzinga")  # outside the 8-K window
+    assert got["before"] == (date(2019, 3, 5), "benzinga")  # never earlier than Benzinga's
     assert got["old"] == (date(2014, 3, 4), "sec")  # before 2015 the 8-K wins either way
+    assert got["old_far"] == (date(2014, 3, 10), "sec")
+    assert got["old_before"] == (date(2014, 3, 5), "benzinga")  # only within a day
 
 
 def test_known_best_keeps_benzinga_when_an_article_confirms():
@@ -485,20 +508,45 @@ def test_known_best_keeps_benzinga_when_an_article_confirms():
             _rel(benzinga_id="late_art", security_id="T@2004"),
             _rel(benzinga_id="preview", security_id="U@2004"),
             _rel(benzinga_id="unknown_art", security_id="V@2004"),
+            _rel(benzinga_id="just_before", security_id="W@2004"),
+            _rel(benzinga_id="roundup", security_id="X@2004"),
+            _rel(benzinga_id="two_tickers", security_id="Y@2004"),
+            _rel(
+                benzinga_id="far_ok",
+                security_id="Z@2004",
+                sec_gap_days=3,
+                sec_accepted=datetime(2019, 3, 8, 21, 0, tzinfo=UTC),
+                sec_known=date(2019, 3, 11),
+            ),
         ]  # fmt: skip
     )
+    at = datetime(2019, 3, 5, 12, 0, tzinfo=UTC)  # Benzinga's time
     news_df = pl.DataFrame(
         {
-            "security_id": ["S@2004", "T@2004", "U@2004", "V@2004"],
-            "published": [
-                datetime(2019, 3, 5, 12, 20, tzinfo=UTC),  # 20 min after Benzinga's time
-                datetime(2019, 3, 5, 14, 0, tzinfo=UTC),  # two hours after: too far
-                datetime(2019, 3, 5, 9, 0, tzinfo=UTC),  # hours before: a preview
-                datetime(2019, 3, 5, 12, 5, tzinfo=UTC),
+            "security_id": [
+                "S@2004",
+                "T@2004",
+                "U@2004",
+                "V@2004",
+                "W@2004",
+                "X@2004",
+                "Y@2004",
+                "Z@2004",
             ],
-            # the last article itself was only usable the next session (inserted late)
-            "known": [date(2019, 3, 5), date(2019, 3, 5), date(2019, 3, 5), date(2019, 3, 6)],
-        }
+            "published": [
+                at + timedelta(minutes=20),  # 20 min after Benzinga's time
+                at + timedelta(hours=2),  # two hours after: too far
+                at - timedelta(hours=3),  # hours before: a preview
+                at + timedelta(minutes=5),
+                at - timedelta(minutes=5),  # minutes before: may still be a preview
+                at + timedelta(minutes=5),
+                at,
+                at + timedelta(minutes=30),
+            ],
+            # the fourth article itself was only usable the next session (inserted late)
+            "known": [date(2019, 3, 5)] * 3 + [date(2019, 3, 6)] + [date(2019, 3, 5)] * 4,
+            "n_tickers": [1, 1, 1, 1, 1, 3, 2, 1],
+        }  # fmt: skip
     )
     out = earnings.best_known(df, news_df)
     pairs = zip(out["known_best"], out["known_best_source"], strict=True)
@@ -507,3 +555,7 @@ def test_known_best_keeps_benzinga_when_an_article_confirms():
     assert got["late_art"] == (date(2019, 3, 6), "sec")
     assert got["preview"] == (date(2019, 3, 6), "sec")
     assert got["unknown_art"] == (date(2019, 3, 6), "sec")
+    assert got["just_before"] == (date(2019, 3, 6), "sec")
+    assert got["roundup"] == (date(2019, 3, 6), "sec")  # 3 tickers: a roundup
+    assert got["two_tickers"] == (date(2019, 3, 5), "benzinga_news")  # published at the time
+    assert got["far_ok"] == (date(2019, 3, 5), "benzinga_news")  # 8-K 3 days later, confirmed

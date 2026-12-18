@@ -59,6 +59,42 @@ def test_early_closes():
     assert C.is_early_close(date(2019, 11, 29)) and not C.is_early_close(date(2019, 11, 27))
 
 
+# NYSE 13:00 closes 2008-2026, written out from the published NYSE calendars (not derived
+# from the rule): the day after Thanksgiving, July 3 and December 24 when a Monday-Thursday
+# session. No early close in years where July 3 / December 24 is a weekend or the observed
+# holiday itself (July 3 2009/2015/2020/2026, December 24 2010/2021), nor on the Friday before
+# a weekend July 4 / Christmas (July 2 2010/2021, December 23 2011/2016/2022).
+NYSE_EARLY_CLOSES_2008_2026 = {
+    date(2008, 7, 3), date(2008, 11, 28), date(2008, 12, 24),
+    date(2009, 11, 27), date(2009, 12, 24),
+    date(2010, 11, 26),
+    date(2011, 11, 25),
+    date(2012, 7, 3), date(2012, 11, 23), date(2012, 12, 24),
+    date(2013, 7, 3), date(2013, 11, 29), date(2013, 12, 24),
+    date(2014, 7, 3), date(2014, 11, 28), date(2014, 12, 24),
+    date(2015, 11, 27), date(2015, 12, 24),
+    date(2016, 11, 25),
+    date(2017, 7, 3), date(2017, 11, 24),
+    date(2018, 7, 3), date(2018, 11, 23), date(2018, 12, 24),
+    date(2019, 7, 3), date(2019, 11, 29), date(2019, 12, 24),
+    date(2020, 11, 27), date(2020, 12, 24),
+    date(2021, 11, 26),
+    date(2022, 11, 25),
+    date(2023, 7, 3), date(2023, 11, 24),
+    date(2024, 7, 3), date(2024, 11, 29), date(2024, 12, 24),
+    date(2025, 7, 3), date(2025, 11, 28), date(2025, 12, 24),
+    date(2026, 11, 27), date(2026, 12, 24),
+}  # fmt: skip
+
+
+def test_early_closes_pinned_2008_2026():
+    assert C.early_closes(2008, 2026) == NYSE_EARLY_CLOSES_2008_2026
+    assert all(C.is_session(d) for d in NYSE_EARLY_CLOSES_2008_2026)
+    # the vectorised helpers use the same list
+    early = set(C._early_series().filter(C._early_series().dt.year().is_between(2008, 2026)))
+    assert early == NYSE_EARLY_CLOSES_2008_2026
+
+
 def test_cutoff_scalar_and_known_session():
     assert C.cutoff_minute(date(2019, 11, 27)) == 15 * 60 + 30
     assert C.cutoff_minute(date(2019, 11, 29)) == 12 * 60 + 30
