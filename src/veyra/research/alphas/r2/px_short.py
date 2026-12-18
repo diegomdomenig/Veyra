@@ -1542,3 +1542,400 @@ for _w, _lo, _hi in (("fast", 0.0, 1 / 3), ("mid", 1 / 3, 2 / 3)):
     _ps14(f"__{_w}_z3", f"-Z_3 to t-1 only in the {_w} third of slow", gated=True)(
         _ps14_gated(_ps14_fixed(3), _ps14_mask("both", _lo, _hi))
     )
+
+
+# --------------------------------------------------------------------------- PS18
+# PS18 ``lowvol_move_rev``: fade the part of a short move made on thin volume (Campbell,
+# Grossman & Wang 1993; Cooper 1999). Report: docs/alpha_research/reports/px_short/PS18.md.
+# - z(d) = clip(x(d)/sigma(d), +-6), sigma(d) = std of x over d-63 .. d-1 (PS6's ``ps6_z1``).
+# - av(d) = ln(dv(d)/ADV(d)) minus its cross-sectional median over members on d, ADV(d) =
+#   median dollar volume over d-63 .. d-1 (at least 40). ``nt`` is the same on the trade
+#   count.
+# - Per-day weight w_j = clip(1 - av(d-j), 0, 2) (thin days weigh more); the mirror
+#   clip(1 + av, 0, 2). X = sum_{j<k} w_j z(d-j); score = -X/sqrt k. The newest day must have
+#   a move and at least k-1 of the k days; a day with a move but no volume weighs 1.
+# - Close panel (no suffix): d = t-1, every series delayed one row. ``__1530``: d = t, day t
+#   is close(t-1) -> 15:30(t) over sigma(t) (``ps6_z0``) with its 09:30-15:30 dollar volume
+#   against the same window on earlier days (``av1530``).
+
+
+def _ps18(suffix: str, desc: str, horizon: str = "3-5d", **kw):
+    return alpha(f"r2_ps18_lowvol_move_rev{suffix}", FAMILY, "PS18", desc, horizon=horizon, **kw)
+
+
+def _xs_demed(a: np.ndarray, mem: np.ndarray) -> np.ndarray:
+    a = np.where(mem & np.isfinite(a), a, np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        med = np.nanmedian(a, axis=1)
+    return (a - med[:, None]).astype(np.float32)
+
+
+def ps18_av1(p, c: Ctx, src: str = "dv") -> np.ndarray:
+    """av(t-1) on row t (``src`` "dv": dollar volume against its 63-session median; "nt": the
+    trade count against its own median), minus the cross-sectional median over members."""
+
+    def f():
+        if src == "dv":
+            v, norm = ps11_dv(p, c), ps11_adv(p, c, "med")
+        else:
+            v = np.where(p.trades > 0, p.trades.astype(np.float64), np.nan)
+            norm = ops.delay(_ts_median(v, 63, 40), 1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            a = np.log(v / norm)
+        return ops.delay(_xs_demed(a, p.member), 1)
+
+    return c.get(f"r2ps18_av1_{src}", f)
+
+
+def ps18_avperp(p, c: Ctx) -> np.ndarray:
+    """av(t-1) with the part explained by the day's own move size removed: the residual of a
+    cross-sectional OLS of av on |z| and a constant over members that day (row t, day t-1)."""
+
+    def f():
+        a = ps18_av1(p, c).astype(np.float64)
+        z = np.abs(ps6_z1(p, c)).astype(np.float64)
+        ok = np.isfinite(a) & np.isfinite(z)
+        n = np.maximum(ok.sum(1), 1)[:, None]
+        a0, z0 = np.where(ok, a, 0.0), np.where(ok, z, 0.0)
+        ma, mz = a0.sum(1, keepdims=True) / n, z0.sum(1, keepdims=True) / n
+        da, dz = np.where(ok, a - ma, 0.0), np.where(ok, z - mz, 0.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            b = (da * dz).sum(1, keepdims=True) / (dz * dz).sum(1, keepdims=True)
+        b = np.where(np.isfinite(b), b, 0.0)
+        return np.where(ok, a - ma - b * (z - mz), np.nan).astype(np.float32)
+
+    return c.get("r2ps18_avperp", f)
+
+
+def ps18_w(av: np.ndarray, kind: str) -> np.ndarray:
+    """Per-day weight from av: ``thin`` clip(1 - av, 0, 2) (the catalogue's), ``mirror``
+    clip(1 + av, 0, 2), ``one`` 1 (plain), ``thinonly`` 2 on below-median days, 0 above,
+    ``thickonly`` the reverse, ``thin2`` / ``mirror2`` the steeper clip(1 -/+ 2 av, 0, 3),
+    ``int`` clip(av, -1, 1) (the interaction alone: main minus plain, sign flipped). A
+    missing av weighs 1 (0 for ``int``)."""
+    with np.errstate(invalid="ignore"):
+        if kind == "thin":
+            w = np.clip(1 - av, 0, 2)
+        elif kind == "mirror":
+            w = np.clip(1 + av, 0, 2)
+        elif kind == "one":
+            w = np.ones_like(av)
+        elif kind == "thinonly":
+            w = np.where(av < 0, 2.0, 0.0)
+        elif kind == "thickonly":
+            w = np.where(av >= 0, 2.0, 0.0)
+        elif kind == "thin2":
+            w = np.clip(1 - 2 * av, 0, 3)
+        elif kind == "mirror2":
+            w = np.clip(1 + 2 * av, 0, 3)
+        elif kind == "int":
+            return np.where(np.isfinite(av), np.clip(av, -1, 1), 0.0)
+        else:
+            raise ValueError(kind)
+    return np.where(np.isfinite(av), w, 1.0)
+
+
+def ps18_days(p, c: Ctx, k: int, now: bool = False, src: str = "dv"):
+    """Yield (z, av) of the k newest days, newest first. ``src``: "dv", "nt", "perp" (av net of
+    the move size) or "rank" (1 - 2 R(av): the cross-sectional rank weight, returned as av so
+    that clip(1 - av, 0, 2) gives it)."""
+    z1 = ps6_z1(p, c)
+    if src == "perp":
+        a1 = ps18_avperp(p, c)
+    elif src == "rank":
+        a1 = c.get("r2ps18_avrank", lambda: 2 * ops.cs_rank(ps18_av1(p, c), p.member))
+    else:
+        a1 = ps18_av1(p, c, src)
+    if now:
+        yield ps6_z0(p, c), av1530(p, c)
+        k -= 1
+        for j in range(k):
+            yield ops.delay(z1, j), ops.delay(a1, j)
+    else:
+        for j in range(k):
+            yield ops.delay(z1, j), ops.delay(a1, j)
+
+
+def ps18_x(p, c: Ctx, k: int = 3, kind: str = "thin", now: bool = False, src: str = "dv"):
+    """X = sum of w_j z(d-j) over the k newest days; NaN where the newest move is missing or
+    fewer than k-1 days have a move."""
+    X = nv = ok0 = None
+    for j, (z, a) in enumerate(ps18_days(p, c, k, now, src)):
+        fin = np.isfinite(z)
+        if j == 0:
+            ok0 = fin
+            X, nv = np.zeros(z.shape, dtype=np.float32), np.zeros(z.shape, dtype=np.float32)
+        X += np.where(fin, ps18_w(a, kind) * z, 0.0).astype(np.float32)
+        nv += fin
+    X[~ok0 | (nv < k - 1)] = np.nan
+    return X
+
+
+def _ps18_score(k: int = 3, kind: str = "thin", now: bool = False, src: str = "dv"):
+    def fn(p, c):
+        sgn = 1.0 if kind == "int" else -1.0
+        return np.float32(sgn / np.sqrt(k)) * ps18_x(p, c, k, kind, now, src)
+
+    return fn
+
+
+def _ps18_half(score_fn, top: bool):
+    def fn(p, c):
+        h = _half(p, c)
+        with np.errstate(invalid="ignore"):
+            return ops.gate(score_fn(p, c), h >= 0 if top else h < 0)
+
+    return fn
+
+
+# ---- batch 1: planned before any result
+_ps18(
+    "",
+    "Minus the sum over the last 3 days (to t-1) of z weighted by clip(1 - av, 0, 2), over "
+    "sqrt 3: the part of the move made on below-normal dollar volume weighs more (catalogue "
+    "main, k = 3)",
+)(_ps18_score())
+_ps18("__k1", "PS18 main with k = 1 (t-1 only)", horizon="1-2d")(_ps18_score(1))
+_ps18("__k5", "PS18 main with k = 5")(_ps18_score(5))
+_ps18(
+    "__mirror",
+    "Mirror (registered diagnostic): weights clip(1 + av, 0, 2), the heavy-volume part of the "
+    "move weighs more, k = 3",
+)(_ps18_score(kind="mirror"))
+_ps18("__ctrl", "Control: plain -sum z / sqrt 3 over the same days (weight 1)")(
+    _ps18_score(kind="one")
+)
+_ps18("__ctrl_k1", "Control: plain -z(t-1)", horizon="1-2d")(_ps18_score(1, "one"))
+_ps18("__ctrl_k5", "Control: plain -sum z / sqrt 5 over t-1 .. t-5")(_ps18_score(5, "one"))
+_ps18(
+    "__int",
+    "Interaction alone: + sum of clip(av, -1, 1) * z over the last 3 days / sqrt 3 (the main "
+    "minus the plain reversal; positive = heavy-volume moves continue, thin ones revert)",
+)(_ps18_score(kind="int"))
+_ps18("__nt", "PS18 main with the weight from the trade count (nt) instead of dollar volume")(
+    _ps18_score(src="nt")
+)
+_ps18(
+    "__avperp",
+    "PS18 main with av net of the day's move size (cross-sectional OLS of av on |z| each "
+    "day): thin for its move, not just quiet because nothing happened",
+)(_ps18_score(src="perp"))
+_ps18(
+    "__rk",
+    "PS18 main with a rank weight 1 - 2 R(av) in [0, 2] (relative to the other names that "
+    "day) instead of clip(1 - av, 0, 2)",
+)(_ps18_score(src="rank"))
+_ps18(
+    "__thin5",
+    "Only the below-median-volume days of the last 5 (weight 2, the others 0): -sum / sqrt 5",
+)(_ps18_score(5, "thinonly"))
+_ps18(
+    "__thick5",
+    "Only the above-median-volume days of the last 5 (weight 2, the others 0): -sum / sqrt 5",
+)(_ps18_score(5, "thickonly"))
+_ps18(
+    "__1530",
+    "PS18 main at 15:30: day t (close t-1 -> 15:30, 09:30-15:30 dollar volume against its "
+    "own norm) and t-1, t-2",
+)(_ps18_score(now=True))
+_ps18("__1530_ctrl", "Control at 15:30: plain -sum z / sqrt 3 over day t, t-1, t-2")(
+    _ps18_score(kind="one", now=True)
+)
+_ps18("__1530_mirror", "Mirror at 15:30")(_ps18_score(kind="mirror", now=True))
+for _top, _lab in ((True, "top"), (False, "bot")):
+    _hn = "more" if _top else "less"
+    _ps18(f"__{_lab}", f"PS18 main within the {_hn} liquid half", gated=True)(
+        _ps18_half(_ps18_score(), _top)
+    )
+    _ps18(f"__mirror_{_lab}", f"Mirror within the {_hn} liquid half", gated=True)(
+        _ps18_half(_ps18_score(kind="mirror"), _top)
+    )
+    _ps18(f"__ctrl_{_lab}", f"Plain control within the {_hn} liquid half", gated=True)(
+        _ps18_half(_ps18_score(kind="one"), _top)
+    )
+
+# ---- batch 2: the halves split as the catalogue predicted (report, section 3): in the more
+# liquid half the thin-volume weight beats the plain reversal and the mirror (0.96 against
+# 0.86 / 0.86 at h0); in the less liquid half the mirror wins (0.95 against 0.91, thin 0.80).
+# The interaction alone in each half, one book that uses each half's side, the plateau in
+# the liquid half, and PS14's slow third.
+
+
+def _ps18_split(k: int = 3, top: str = "thin", bot: str = "mirror", now: bool = False):
+    """One book: the ``top`` weight in the more liquid half, the ``bot`` weight in the less
+    liquid half."""
+
+    def fn(p, c):
+        h = _half(p, c)
+        a = _ps18_score(k, top, now)(p, c)
+        b = _ps18_score(k, bot, now)(p, c)
+        with np.errstate(invalid="ignore"):
+            return np.where(h >= 0, a, np.where(h < 0, b, np.nan))
+
+    return fn
+
+
+def _ps18_slow(score_fn, lo: float = 2 / 3):
+    """``score_fn`` only in PS14's slowest third (slow >= 2/3: low turnover, low volatility)."""
+
+    def fn(p, c):
+        s = ps14_slow(p, c)
+        with np.errstate(invalid="ignore"):
+            return ops.gate(score_fn(p, c), s >= lo)
+
+    return fn
+
+
+for _top, _lab in ((True, "top"), (False, "bot")):
+    _hn = "more" if _top else "less"
+    _ps18(
+        f"__int_{_lab}",
+        f"Interaction alone (+ sum clip(av, -1, 1) z / sqrt 3) within the {_hn} liquid half",
+        gated=True,
+    )(_ps18_half(_ps18_score(kind="int"), _top))
+_ps18(
+    "__split",
+    "One book: thin-volume weights clip(1 - av, 0, 2) in the more liquid half, the mirror "
+    "clip(1 + av, 0, 2) in the less liquid half, k = 3",
+)(_ps18_split())
+_ps18("__split_k5", "__split with k = 5")(_ps18_split(5))
+for _k in (2, 5):
+    _ps18(f"__top_k{_k}", f"PS18 main with k = {_k} within the more liquid half", gated=True)(
+        _ps18_half(_ps18_score(_k), True)
+    )
+    _ps18(f"__ctrl_top_k{_k}", f"Plain control, k = {_k}, more liquid half", gated=True)(
+        _ps18_half(_ps18_score(_k, "one"), True)
+    )
+for _src, _d in (("nt", "trade-count"), ("perp", "move-size-neutral"), ("rank", "rank")):
+    _ps18(f"__top_{_src}", f"PS18 main with the {_d} weight, more liquid half", gated=True)(
+        _ps18_half(_ps18_score(src=_src), True)
+    )
+_ps18(
+    "__top_steep",
+    "Steeper thin-volume weight clip(1 - 2 av, 0, 3), more liquid half",
+    gated=True,
+)(_ps18_half(_ps18_score(kind="thin2"), True))
+_ps18(
+    "__mirror_bot_steep",
+    "Steeper mirror clip(1 + 2 av, 0, 3), less liquid half",
+    gated=True,
+)(_ps18_half(_ps18_score(kind="mirror2"), False))
+_ps18("__mirror_bot_k5", "Mirror with k = 5, less liquid half", gated=True)(
+    _ps18_half(_ps18_score(5, "mirror"), False)
+)
+_ps18("__ctrl_bot_k5", "Plain control, k = 5, less liquid half", gated=True)(
+    _ps18_half(_ps18_score(5, "one"), False)
+)
+_ps18("__1530_top", "PS18 main at 15:30, more liquid half", gated=True)(
+    _ps18_half(_ps18_score(now=True), True)
+)
+_ps18("__1530_ctrl_top", "Plain control at 15:30, more liquid half", gated=True)(
+    _ps18_half(_ps18_score(kind="one", now=True), True)
+)
+_ps18("__1530_mirror_bot", "Mirror at 15:30, less liquid half", gated=True)(
+    _ps18_half(_ps18_score(kind="mirror", now=True), False)
+)
+_ps18("__1530_ctrl_bot", "Plain control at 15:30, less liquid half", gated=True)(
+    _ps18_half(_ps18_score(kind="one", now=True), False)
+)
+for _kind, _d in (("thin", "thin-volume weight"), ("one", "plain"), ("mirror", "mirror")):
+    _sfx = {"thin": "", "one": "_ctrl", "mirror": "_mirror"}[_kind]
+    _ps18(f"__slow{_sfx}", f"PS18 {_d}, k = 3, only in PS14's slowest third", gated=True)(
+        _ps18_slow(_ps18_score(kind=_kind))
+    )
+
+# ---- batch 3: in PS14's slowest third the mirror wins clearly (1.44 against plain 1.31 and
+# thin 1.05 at h0): in quiet, rarely traded names the part of the move made on heavy volume
+# reverts most (Campbell, Grossman & Wang's sign). Plateau over k and steepness, volume net of
+# the move size, trade count, the thirds table, the slower half, 15:30 and the size halves.
+
+
+def _ps18_band(score_fn, lo: float, hi: float = 2.0, half: int = 0):
+    """``score_fn`` where PS14's slow is in [lo, hi); ``half`` 1 / -1 also keeps only the more
+    / less liquid half."""
+
+    def fn(p, c):
+        s = ps14_slow(p, c)
+        with np.errstate(invalid="ignore"):
+            m = (s >= lo) & (s < hi)
+            if half:
+                h = _half(p, c)
+                m = m & ((h >= 0) if half > 0 else (h < 0))
+        return ops.gate(score_fn(p, c), m)
+
+    return fn
+
+
+_S3 = 2 / 3
+for _k in (2, 5):
+    _ps18(f"__slow_mirror_k{_k}", f"Mirror, k = {_k}, slowest third", gated=True)(
+        _ps18_band(_ps18_score(_k, "mirror"), _S3)
+    )
+    _ps18(f"__slow_ctrl_k{_k}", f"Plain, k = {_k}, slowest third", gated=True)(
+        _ps18_band(_ps18_score(_k, "one"), _S3)
+    )
+_ps18("__slow_mirror_steep", "Steeper mirror clip(1 + 2 av, 0, 3), slowest third", gated=True)(
+    _ps18_band(_ps18_score(kind="mirror2"), _S3)
+)
+for _src, _d in (("perp", "av net of the move size"), ("nt", "trade count"), ("rank", "rank")):
+    _ps18(f"__slow_mirror_{_src}", f"Mirror with the {_d} weight, slowest third", gated=True)(
+        _ps18_band(_ps18_score(kind="mirror", src=_src), _S3)
+    )
+_ps18(
+    "__slow_int",
+    "Interaction alone (+ sum clip(av, -1, 1) z / sqrt 3), slowest third",
+    gated=True,
+)(_ps18_band(_ps18_score(kind="int"), _S3))
+for _kind in ("thick", "thin"):
+    _ps18(
+        f"__slow_{_kind}5",
+        f"Only the {'above' if _kind == 'thick' else 'below'}-median-volume days of the last 5, "
+        "slowest third",
+        gated=True,
+    )(_ps18_band(_ps18_score(5, f"{_kind}only"), _S3))
+for _w, _lo, _hi in (("fast", 0.0, 1 / 3), ("mid", 1 / 3, _S3)):
+    _ps18(f"__{_w}_mirror", f"Mirror, k = 3, {_w} third of slow", gated=True)(
+        _ps18_band(_ps18_score(kind="mirror"), _lo, _hi)
+    )
+    _ps18(f"__{_w}_ctrl", f"Plain, k = 3, {_w} third of slow", gated=True)(
+        _ps18_band(_ps18_score(kind="one"), _lo, _hi)
+    )
+_ps18("__slowh_mirror", "Mirror, k = 3, slower half of slow (slow >= 1/2)", gated=True)(
+    _ps18_band(_ps18_score(kind="mirror"), 0.5)
+)
+_ps18("__1530_slow_mirror", "Mirror at 15:30, slowest third", gated=True)(
+    _ps18_band(_ps18_score(kind="mirror", now=True), _S3)
+)
+_ps18("__1530_slow_ctrl", "Plain at 15:30, slowest third", gated=True)(
+    _ps18_band(_ps18_score(kind="one", now=True), _S3)
+)
+for _h, _lab in ((1, "top"), (-1, "bot")):
+    _hn = "more" if _h > 0 else "less"
+    _ps18(f"__slow_mirror_{_lab}", f"Mirror, slowest third, {_hn} liquid half", gated=True)(
+        _ps18_band(_ps18_score(kind="mirror"), _S3, half=_h)
+    )
+
+# ---- batch 4: the mirror holds in the slowest third at every k, steeper is better (1.54),
+# and the move-size-neutral volume is as good (1.51); the interaction alone there is -1.39 at
+# h0. Combine the two, register the interaction with its paying sign, and widen the subset.
+_ps18(
+    "__slow_mirror_steep_perp",
+    "Steeper mirror clip(1 + 2 av, 0, 3) on av net of the move size, slowest third",
+    gated=True,
+)(_ps18_band(_ps18_score(kind="mirror2", src="perp"), _S3))
+_ps18(
+    "__slow_volrev",
+    "Interaction with its paying sign: - sum clip(av, -1, 1) z / sqrt 3 over the last 3 days "
+    "(fade the heavy-volume part, follow the thin part), slowest third",
+    gated=True,
+)(_ps18_band(lambda p, c: -_ps18_score(kind="int")(p, c), _S3))
+_ps18(
+    "__slow_thick3", "Only the above-median-volume days of the last 3, slowest third", gated=True
+)(_ps18_band(_ps18_score(3, "thickonly"), _S3))
+_ps18("__slowh_mirror_steep", "Steeper mirror, slower half of slow", gated=True)(
+    _ps18_band(_ps18_score(kind="mirror2"), 0.5)
+)
+_ps18("__1530_slow_mirror_steep", "Steeper mirror at 15:30, slowest third", gated=True)(
+    _ps18_band(_ps18_score(kind="mirror2", now=True), _S3)
+)
