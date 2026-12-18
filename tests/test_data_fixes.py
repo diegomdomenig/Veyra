@@ -457,6 +457,31 @@ def test_remap_ids_rekeys_a_cache_to_the_recut_map():
     assert identity.remap_ids(df, _tmap(recut=True), _tmap(recut=True)).equals(df)
 
 
+def test_remap_ids_keeps_null_ids_and_moves_rows_of_a_vanished_id():
+    def tm(rows):
+        return pl.DataFrame(rows, schema=["security_id", "ticker", "start_date", "end_date"],
+                            orient="row")  # fmt: skip
+
+    d = date
+    old = tm([("AAA@2004-01-02", "AAA", d(2004, 1, 2), d(2009, 12, 31)),
+              ("AAA@2004-01-02", "BBB", d(2010, 1, 4), d(2015, 12, 31))])  # fmt: skip
+    new = tm([("AAA@2004-01-02X", "AAA", d(2004, 1, 2), d(2009, 12, 31)),
+              ("BBB@2010-01-04", "BBB", d(2010, 1, 4), d(2015, 12, 31))])  # fmt: skip
+    df = pl.DataFrame({
+        "security_id": ["AAA@2004-01-02", None, "AAA@2004-01-02", "AAA@2004-01-02", "CCC@2004-01-02"],
+        "date": [d(2012, 1, 3), d(2012, 1, 3), d(2020, 6, 1), d(2005, 1, 3), d(2012, 1, 3)],
+    })  # fmt: skip
+    out = identity.remap_ids(df, old, new)
+    assert out.height == df.height
+    assert out["security_id"].to_list() == [
+        "BBB@2010-01-04",
+        None,  # a null id is kept, not dropped
+        "BBB@2010-01-04",  # after the old id's last segment: the holder of its last ticker
+        "AAA@2004-01-02X",
+        "CCC@2004-01-02",  # never in the old map: unchanged
+    ]
+
+
 def test_no_delisting_override_on_a_manual_link():
     """A line ``identity.MANUAL_LINKS`` joins to its successor does not stop at the link, so
     an override there would match nothing (``reviewed_not_found``)."""

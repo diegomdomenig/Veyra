@@ -376,7 +376,9 @@ def remap_ids(
     cols = ["security_id", "ticker", "start_date", "end_date"]
     old, new = old_tmap.select(cols), new_tmap.select(cols)
     changed = old.join(new, on=cols, how="anti")["security_id"].unique()
-    hit = pl.col("security_id").is_in(changed.implode())
+    hit = (
+        pl.col("security_id").is_in(changed.implode()).fill_null(False)
+    )  # null ids stay as they are
     todo = df.with_row_index("_i").filter(hit)
     if todo.is_empty():
         return df
@@ -406,6 +408,34 @@ def remap_ids(
         )
         .select(todo.columns)
     )
+    # A row whose date no old segment covers keeps its id; if that id no longer exists, it goes
+    # to the security holding the old id's last ticker at the old id's last date (else its first
+    # ticker at its first date), so no row is left on an id the new map does not know.
+    new_ids = new.get_column("security_id").unique().implode()
+    gone = ~pl.col("security_id").is_in(new_ids)
+    if moved.select(gone.any()).item():
+        span = old.sort("start_date").group_by("security_id").agg(
+            pl.col("ticker").last().alias("_tl"), pl.col("end_date").max().alias("_dl"),
+            pl.col("ticker").first().alias("_tf"), pl.col("start_date").min().alias("_df"))  # fmt: skip
+
+        def holder(t: str, d: str) -> pl.DataFrame:
+            q = span.select("security_id", pl.col(t).alias("ticker"), pl.col(d).alias("d"))
+            m = q.join(new, on="ticker").filter(pl.col("d").is_between("start_date", "end_date"))
+            return m.group_by("security_id").agg(pl.col("security_id_right").first().alias("_to"))
+
+        to = holder("_tl", "_dl").join(holder("_tf", "_df"), on="security_id", how="full",
+                                       coalesce=True, suffix="_f")  # fmt: skip
+        to = to.select("security_id", pl.coalesce("_to", "_to_f").alias("_to"))
+        moved = (
+            moved.join(to, on="security_id", how="left")
+            .with_columns(
+                pl.when(gone)
+                .then(pl.coalesce("_to", "security_id"))
+                .otherwise(pl.col("security_id"))
+                .alias("security_id")
+            )  # fmt: skip
+            .select(todo.columns)
+        )
     return pl.concat([df.with_row_index("_i").filter(~hit), moved]).sort("_i").drop("_i")
 
 
