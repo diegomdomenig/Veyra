@@ -3146,3 +3146,656 @@ def fc12_lag4_w1_n20(p, c):
 @_fc12("__lag4_w1_n100", f"{_L4}: {_W12} (count rule 100 names), w = 1")
 def fc12_lag4_w1_n100(p, c):
     return _fc12_win(p, c, -_fc12_F(p, c, how="s3"), w=1, n=100)
+
+
+# =========================================================================== FC22 profit_crossing
+# FC22 ``profit_crossing``: investors under-react to loss and profit announcements
+# (Balakrishnan, Bartov and Faurel 2010), and the first profit after a run of losses also
+# changes who may own the stock (screens and index rules that require positive GAAP
+# earnings). Report: docs/alpha_research/reports/fu_changes/FC22.md.
+#
+# Quarterly frame (per company x quarter q where ``net_income_q`` exists), dated at the
+# quarter's own ``net_income_q`` availability ``av`` (the release, t_R, when one came before
+# the 10-Q; else the 10-Q). The previous eight quarters' net income, each as first reported
+# (the fundamentals tables keep the first-reported value) and counted only if public by
+# ``av`` (decision 15; an unknown quarter ends the run). ``neg_run`` / ``pos_run`` = how many
+# of the quarters just before q were all negative / all positive. ``a1`` = assets[1] (public
+# by ``av``). Up-event at ``av``: net_income_q > 0 after at least 4 losses; down-event:
+# net_income_q < 0 after at least 4 profits. Score = +-min(|net_income_q| / a1 / 0.01, 1)
+# (needs a1). The event fires at the release that first shows the crossing, never earlier.
+#
+# TTM frames (FC22 b-d), dated at the TTM value's own availability (the 10-Q/10-K, t_Q):
+# x = net_income_ttm (b), op_income_ttm (c) or cfo_ttm - capex_ttm (d) and x[1], the previous
+# quarter's, public by then. Up: x > 0 > x[1]; down: x < 0 < x[1]; for (b) the quarter's
+# net_income_q must also be public by then and have the same sign (the index rule). Score =
+# +-min(|x| / a1 / 0.04, 1).
+#
+# Only event rows are laid on the panel (``dx._fn_data.lay``), so an event is shown from its
+# date until the firm's next event of the same kind; HOLD(score, h) keeps it while its age is
+# below h sessions (120 in the catalogue; a firm's events of one kind are at least two
+# quarters apart). Input rows with a period end on or after their own availability are
+# dropped; period ends within 20 days keep only the first published (FC8's dedup). Universe
+# names without a live event score 0 (D8); sessions with fewer than ``_FC22_N`` live events
+# have no position (NaN; the evaluator would scale a thin book to gross 1).
+#
+# Look-back (decision 12): the run reads at most 8 quarters before q, the TTM crossing 7
+# (x[1] sums q-1 .. q-4 ... the TTM of q-1 covers q-4); with a 120-session hold the oldest
+# period end read is about 2.9 years before the score date.
+
+_FC22F: dict[str, pl.DataFrame] = {}
+_FC22_ITEMS = ["net_income_q", "assets", "net_income_ttm", "op_income_ttm", "cfo_ttm",
+               "capex_ttm"]  # fmt: skip
+_FC22_HOLD = 120  # HOLD(score, 120) of the catalogue
+_FC22_NL = 8  # past quarters of net income read for the run
+_FC22_N = 30  # count rule: at least this many live events on a session
+_FC22_TTM = {"ni": ["net_income_ttm"], "oi": ["op_income_ttm"], "fcf": ["cfo_ttm", "capex_ttm"]}
+
+
+def _fc22_wide() -> pl.DataFrame:
+    """``wide`` over the FC22 items, input rows with ``end >= avail`` dropped (cached)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    if "wide" not in _FC22F:
+        df = D.long_items(_FC22_ITEMS).filter(pl.col("end") < pl.col("avail"))
+        out = None
+        for it in _FC22_ITEMS:
+            part = df.filter(pl.col("item") == it).select(
+                "cik", "end", pl.col("value").alias(it), pl.col("avail").alias(f"{it}__av")
+            )
+            out = part if out is None else out.join(part, on=["cik", "end"], how="full",
+                                                    coalesce=True)  # fmt: skip
+        _FC22F["wide"] = out.sort("cik", "end")
+    return _FC22F["wide"]
+
+
+def _fc22_known(c: str, k: int = 0) -> pl.Expr:
+    """``c`` (lag ``k``: the ``_lag`` column ``<c>_<k>``) where its availability is on or
+    before the row's ``av``, else null."""
+    v, avc = (f"{c}_{k}", f"{c}__av_{k}") if k else (c, f"{c}__av")
+    return pl.when(pl.col(avc) <= pl.col("av")).then(pl.col(v))
+
+
+def _fc22_qframe() -> pl.DataFrame:
+    """Per (cik, end) where ``net_income_q`` exists, dated ``av`` (its own availability):
+    ``ni``, ``a1`` (assets[1], public by ``av``, > 0), ``roa`` = ni / a1, ``neg_run`` /
+    ``pos_run`` (how many of the 8 quarters just before were consecutively negative /
+    positive, each public by ``av``), ``mag`` = min(|ni| / a1 / 0.01, 1)."""
+    if "q" in _FC22F:
+        return _FC22F["q"]
+    col = pl.col
+    w = _fc22_wide().select("cik", "end", "net_income_q", "net_income_q__av", "assets",
+                            "assets__av")  # fmt: skip
+    w = _lag(w, ["assets"], 1, "_1")
+    for k in range(1, _FC22_NL + 1):
+        w = _lag(w, ["net_income_q"], k, f"_{k}")
+    b = w.filter(col("net_income_q").is_not_null()).with_columns(
+        col("net_income_q__av").alias("av")
+    )
+    b = _fc8_dedup(b, "av")
+    a1 = _fc22_known("assets", 1)
+    lags = b.select([_fc22_known("net_income_q", k).alias(f"l{k}")
+                     for k in range(1, _FC22_NL + 1)])  # fmt: skip
+    L = lags.to_numpy().astype(np.float64)
+    L = np.where(np.isfinite(L), L, np.nan)
+
+    def run(m: np.ndarray) -> np.ndarray:
+        # leading consecutive True count
+        return np.cumprod(m, axis=1).sum(axis=1).astype(np.float64)
+
+    with np.errstate(invalid="ignore"):
+        neg, pos = run(L < 0), run(L > 0)
+    ni = col("net_income_q")
+    out = b.select(
+        "cik", "end", "av",
+        ni.alias("ni"),
+        pl.when(a1 > 0).then(a1).alias("a1"),
+    ).with_columns(
+        pl.Series("neg_run", neg), pl.Series("pos_run", pos),
+        (col("ni") / col("a1")).alias("roa"),
+        (col("ni").abs() / col("a1") / 0.01).clip(0, 1).alias("mag"),
+    )  # fmt: skip
+    _FC22F["q"] = out.sort("cik", "end")
+    return _FC22F["q"]
+
+
+def _fc22_tframe(kind: str) -> pl.DataFrame:
+    """Per (cik, end) where the TTM value exists, dated ``av`` (its own availability):
+    ``x`` (``kind``: "ni" net_income_ttm, "oi" op_income_ttm, "fcf" cfo_ttm - capex_ttm),
+    ``x1`` (the previous quarter's, public by ``av``), ``q`` (net_income_q of the quarter,
+    public by ``av``), ``a1`` (assets[1], public by ``av``, > 0), ``mag`` = min(|x| / a1 /
+    0.04, 1)."""
+    key = f"t_{kind}"
+    if key in _FC22F:
+        return _FC22F[key]
+    col = pl.col
+    cols = _FC22_TTM[kind]
+    w = _fc22_wide()
+    w = _lag(w, ["assets"], 1, "_1")
+    w = _lag(w, cols, 1, "_1")
+    m = cols[0]
+    b = w.filter(col(m).is_not_null()).with_columns(col(f"{m}__av").alias("av"))
+    b = _fc8_dedup(b, "av")
+    if kind == "fcf":
+        x = pl.when(col("capex_ttm__av") <= col("av")).then(col("cfo_ttm") - col("capex_ttm"))
+        x1 = _fc22_known("cfo_ttm", 1) - _fc22_known("capex_ttm", 1)
+    else:
+        x, x1 = col(m), _fc22_known(m, 1)
+    a1 = _fc22_known("assets", 1)
+    out = b.select(
+        "cik", "end", "av",
+        x.alias("x"), x1.alias("x1"),
+        _fc22_known("net_income_q").alias("q"),
+        pl.when(a1 > 0).then(a1).alias("a1"),
+    ).with_columns((col("x").abs() / col("a1") / 0.04).clip(0, 1).alias("mag"))  # fmt: skip
+    _FC22F[key] = out.sort("cik", "end")
+    return _FC22F[key]
+
+
+def _fc22_events(ev: str) -> pl.DataFrame:
+    """Event rows (cik, end, av, ``x`` = the signed score, ``s`` = its sign) of event kind
+    ``ev``: "q<k>" quarterly crossing after at least k quarters of the other sign (k = 4 in
+    the catalogue), "t_ni" / "t_oi" / "t_fcf" the TTM crossings; controls: "loss" every
+    quarter with net_income_q < 0 (down only), "r13" a crossing after 1-3 quarters of the
+    other sign."""
+    col = pl.col
+    if ev == "loss":
+        f = _fc22_qframe()
+        up, dn = pl.lit(False), col("ni") < 0
+    elif ev == "r13":
+        f = _fc22_qframe()
+        up = (col("ni") > 0) & col("neg_run").is_between(1, 3)
+        dn = (col("ni") < 0) & col("pos_run").is_between(1, 3)
+    elif ev.startswith("q"):
+        k = int(ev[1:])
+        f = _fc22_qframe()
+        up = (col("ni") > 0) & (col("neg_run") >= k)
+        dn = (col("ni") < 0) & (col("pos_run") >= k)
+    else:
+        kind = ev[2:]
+        f = _fc22_tframe(kind)
+        up = (col("x") > 0) & (col("x1") < 0)
+        dn = (col("x") < 0) & (col("x1") > 0)
+        if kind == "ni":  # the latest quarter has the new sign too (the index rule)
+            up, dn = up & (col("q") > 0), dn & (col("q") < 0)
+    s = pl.when(up).then(1.0).when(dn).then(-1.0)
+    e = f.with_columns(s.alias("s")).filter(col("s").is_not_null() & col("mag").is_not_null())
+    return e.select("cik", "end", "av", (col("s") * col("mag")).alias("x"), "s", "mag")
+
+
+def _fc22_lay(p, ev: str, q: str = "x") -> tuple[np.ndarray, np.ndarray]:
+    """(value, age) of the latest event of kind ``ev`` on the panel (column ``q``: "x" the
+    score, "s" its sign, "mag" its size), from its date on."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = _fc22_events(ev).select("cik", "end", pl.col(q).cast(pl.Float64).alias("x"),
+                                 pl.col("av").alias("avail"))  # fmt: skip
+    v, s = D.lay(p, df)
+    return v.astype(np.float32), D.age(s).astype(np.float32)
+
+
+def _fc22_laid(p, c: Ctx, ev: str, q: str = "x") -> tuple[np.ndarray, np.ndarray]:
+    """``_fc22_lay`` cached in the context (``r2fc22_v_<ev>_<q>``, ``r2fc22_age_<ev>``)."""
+    kv, ka = f"r2fc22_v_{ev}_{q}", f"r2fc22_age_{ev}"
+    if kv not in c.cached_keys() or ka not in c.cached_keys():
+        v, a = _fc22_lay(p, ev, q)
+        c.get(kv, lambda: v)
+        c.get(ka, lambda: a)
+    return c.get(kv, lambda: None), c.get(ka, lambda: None)
+
+
+def _fc22_held(p, c: Ctx, ev: str = "q4", hold: int = _FC22_HOLD, q: str = "x",
+               side: int = 0, lo: int = 0) -> np.ndarray:  # fmt: skip
+    """HOLD(score, hold): the event's value from its date for ``hold`` sessions (``lo`` > 0:
+    only sessions ``lo`` .. hold - 1 after it), NaN otherwise; ``side`` +1 / -1 keeps up- /
+    down-events only."""
+    v, a = _fc22_laid(p, c, ev, q)
+    with np.errstate(invalid="ignore"):
+        ok = (a < hold) & (a >= lo)
+        if side:
+            ok &= np.sign(_fc22_laid(p, c, ev, "s")[0]) == side
+    return np.where(ok, v, np.nan).astype(np.float32)
+
+
+def _fc22_book(c: Ctx, x: np.ndarray, n: int = _FC22_N) -> np.ndarray:
+    """D8: ``x`` for the live events, 0 for the other universe names, on sessions with at
+    least ``n`` live events in the universe; NaN for every name on the others."""
+    live = np.isfinite(x) & c.univ
+    k = live.sum(axis=1)
+    out = np.where(live, x, np.float32(0)).astype(np.float32)
+    return np.where((k >= n)[:, None], out, np.nan).astype(np.float32)
+
+
+def _fc22_ev(p, c: Ctx, ev: str = "q4", hold: int = _FC22_HOLD, q: str = "x", side: int = 0,
+             lo: int = 0, n: int = _FC22_N) -> np.ndarray:  # fmt: skip
+    """The event book (D8): HOLD(score, hold) of event kind ``ev`` for the live events, 0 for
+    the other universe names, NaN on sessions with fewer than ``n`` live events."""
+    return _fc22_book(c, _fc22_held(p, c, ev, hold, q, side, lo), n)
+
+
+def _fc22_size(c: Ctx) -> np.ndarray:
+    """Market-cap rank in [-0.5, 0.5] over the universe, previous session."""
+    return c.get("r2fc22_mcap_rank", lambda: ops.delay(c.rank(c.fund("mcap")), 1))
+
+
+def _fc22(name: str, desc: str, **kw):
+    return alpha(f"r2_fc22_profit_crossing{name}", FAMILY, "FC22", desc, horizon="3-12m", **kw)
+
+
+_E22 = ("Up-event at the release (t_R) of a quarter with net_income_q > 0 after at least four "
+        "consecutive losses (each as first reported and public by then), down-event at "
+        "net_income_q < 0 after at least four profits; score +-min(|net_income_q| / "
+        "assets[1] / 0.01, 1)")  # fmt: skip
+_B22 = "other universe names 0; no position on sessions with fewer than 30 live events"
+
+
+# --------------------------------------------------------------------------- FC22, first batch
+# planned before any result: the catalogue's main (a) and variants (b-e), the hold (decision
+# 14: 120 sessions, and 60, 20 and 5), the z transform (graded weights on a sparse book), the
+# up and down legs alone, the run length (2 and 8 quarters), mid caps (catalogue: up-crossings
+# strongest there), inverse-vol sizing, and two controls: profitability (ROA level) and the
+# latest EPS surprise on the main's event names.
+
+
+@_fc22("", f"{_E22}; held 120 sessions; {_B22} (FC22 a)")
+def fc22_main(p, c):
+    return _fc22_ev(p, c)
+
+
+@_fc22("__z", f"{_E22}; held 120 sessions; {_B22}; winsorised z-score instead of rank",
+       transform="z")  # fmt: skip
+def fc22_z(p, c):
+    return _fc22_ev(p, c)
+
+
+@_fc22("__h60", f"{_E22}; held 60 sessions; {_B22}")
+def fc22_h60(p, c):
+    return _fc22_ev(p, c, hold=60)
+
+
+@_fc22("__h20", f"{_E22}; held 20 sessions; {_B22}")
+def fc22_h20(p, c):
+    return _fc22_ev(p, c, hold=20)
+
+
+@_fc22("__h5", f"{_E22}; held 5 sessions; {_B22}")
+def fc22_h5(p, c):
+    return _fc22_ev(p, c, hold=5)
+
+
+@_fc22("__up", f"Up-crossings only: {_E22}; held 120 sessions; down-events and {_B22}")
+def fc22_up(p, c):
+    return _fc22_ev(p, c, side=1)
+
+
+@_fc22("__dn", f"Down-crossings only: {_E22}; held 120 sessions; up-events and {_B22}")
+def fc22_dn(p, c):
+    return _fc22_ev(p, c, side=-1)
+
+
+@_fc22("__ttm", "net_income_ttm crossing zero (x > 0 > x[1] or x < 0 < x[1], x[1] the previous "
+       "quarter's, public by then) with the quarter's net_income_q of the new sign, dated at the "
+       "10-Q (t_Q); score +-min(|net_income_ttm| / assets[1] / 0.04, 1); held 120 sessions; "
+       f"{_B22} (FC22 b, the index rule)")  # fmt: skip
+def fc22_ttm(p, c):
+    return _fc22_ev(p, c, "t_ni")
+
+
+@_fc22("__oi", "op_income_ttm crossing zero (x > 0 > x[1] or x < 0 < x[1]), dated at the 10-Q; "
+       "score +-min(|op_income_ttm| / assets[1] / 0.04, 1); held 120 sessions; "
+       f"{_B22} (FC22 c)")  # fmt: skip
+def fc22_oi(p, c):
+    return _fc22_ev(p, c, "t_oi")
+
+
+@_fc22("__fcf", "cfo_ttm - capex_ttm crossing zero (x > 0 > x[1] or x < 0 < x[1]), dated at the "
+       "10-Q; score +-min(|x| / assets[1] / 0.04, 1); held 120 sessions; "
+       f"{_B22} (FC22 d)")  # fmt: skip
+def fc22_fcf(p, c):
+    return _fc22_ev(p, c, "t_fcf")
+
+
+@_fc22("__lvl", "The paper's level signal: net_income_q / assets[1] of the latest quarter (from "
+       "its release, kept at most 120 sessions), long the top and short the bottom decile of "
+       "the universe (equal weight), other names 0 (FC22 e)", gated=True)  # fmt: skip
+def fc22_lvl(p, c):
+    def f():
+        v, a = _fc22_roa(p, c)
+        with np.errstate(invalid="ignore"):
+            r = c.rank(np.where(a < _FC22_HOLD, v, np.nan).astype(np.float32))
+            return np.where(r >= 0.4, 1.0, np.where(r <= -0.4, -1.0, np.nan)).astype(np.float32)
+
+    return c.get("r2fc22_lvl", f)
+
+
+def _fc22_roa(p, c: Ctx) -> tuple[np.ndarray, np.ndarray]:
+    """(value, age) of the latest quarter's net_income_q / assets[1] on the panel, from its
+    release (``r2fc22_v_roa``, ``r2fc22_age_roa``)."""
+    if "r2fc22_v_roa" not in c.cached_keys() or "r2fc22_age_roa" not in c.cached_keys():
+        from veyra.research.alphas.dx import _fn_data as D
+
+        fr = _fc22_qframe()
+        v, s = D.lay(p, fr.select("cik", "end", pl.col("roa").alias("x"),
+                                  pl.col("av").alias("avail")))  # fmt: skip
+        a = D.age(s).astype(np.float32)
+        c.get("r2fc22_v_roa", lambda: v.astype(np.float32))
+        c.get("r2fc22_age_roa", lambda: a)
+    return c.get("r2fc22_v_roa", lambda: None), c.get("r2fc22_age_roa", lambda: None)
+
+
+@_fc22("__run2", "Up-event at the release of a quarter with net_income_q > 0 after at least two "
+       "consecutive losses, down-event after at least two profits; score +-min(|net_income_q| "
+       f"/ assets[1] / 0.01, 1); held 120 sessions; {_B22}")  # fmt: skip
+def fc22_run2(p, c):
+    return _fc22_ev(p, c, "q2")
+
+
+@_fc22("__run8", "Up-event at the release of a quarter with net_income_q > 0 after at least eight "
+       "consecutive losses, down-event after at least eight profits; score +-min(|net_income_q| "
+       f"/ assets[1] / 0.01, 1); held 120 sessions; {_B22}")  # fmt: skip
+def fc22_run8(p, c):
+    return _fc22_ev(p, c, "q8")
+
+
+@_fc22("__mid", f"{_E22}; held 120 sessions; only events in the middle third of the universe by "
+       "market cap (previous session); other names 0; no position on sessions with fewer than "
+       "30 such events")  # fmt: skip
+def fc22_mid(p, c):
+    x = _fc22_held(p, c)
+    r = _fc22_size(c)
+    with np.errstate(invalid="ignore"):
+        return _fc22_book(c, np.where(np.abs(r) <= 1 / 6, x, np.nan))
+
+
+@_fc22("__vs", f"{_E22}; held 120 sessions; {_B22}; sized by inverse volatility", scale="vol")
+def fc22_vs(p, c):
+    return _fc22_ev(p, c)
+
+
+@_fc22("__ctrl_roa", "Control (profitability): net_income_ttm / assets, the panel's "
+       "point-in-time values, all names")  # fmt: skip
+def fc22_ctrl_roa(p, c):
+    a = c.fund("assets")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(a > 0, c.fund("net_income_ttm") / a, np.nan).astype(np.float32)
+
+
+@_fc22("__ctrl_sue", "Control on the main's book: the latest EPS SUE (from the release) for the "
+       f"names with a live event, held 120 sessions; {_B22}")  # fmt: skip
+def fc22_ctrl_sue(p, c):
+    x = _fc22_held(p, c)
+    return _fc22_book(c, np.where(np.isfinite(x), c.fund("eps_sue"), np.nan))
+
+
+# --------------------------------------------------------------------------- FC22, second batch
+# after the first: the catalogue's main earns 0.31 at h0, the down leg alone 0.58 and the up
+# leg alone -0.31; shorter holds earn more (60: 0.48, 20: 0.79, 5: 0.67). The event study
+# (ex events, industry-adjusted): up-crossings react +258 bp on the release day and then
+# drift nowhere (+28 bp by session 5, -51 bp by 120; in mid caps +75 bp by 5, then -387 bp by
+# 120, t -2.1); down-crossings drift -89 bp by session 20 and -128 bp by 40 (t -4.8, -5.4),
+# most of it in the first 20 sessions (calendar-time -5.1 bp a day, t -3.7). The FCF crossing
+# (d) earns 1.10: ups +140 bp by 120 (t 2.5), downs -90 bp by 20. Next: the hold plateau,
+# each leg at short holds, the FCF crossing's hold, legs and z, and the two crossings together.
+
+
+def _fc22_blend(p, c: Ctx, hold: int = _FC22_HOLD) -> np.ndarray:
+    """The quarterly net-income crossing plus the FCF crossing (each held ``hold`` sessions;
+    a name with only one has that one)."""
+    a, b = _fc22_held(p, c, "q4", hold), _fc22_held(p, c, "t_fcf", hold)
+    both = np.isfinite(a) | np.isfinite(b)
+    return np.where(both, np.nan_to_num(a) + np.nan_to_num(b), np.nan).astype(np.float32)
+
+
+_F22 = ("cfo_ttm - capex_ttm crossing zero (x > 0 > x[1] or x < 0 < x[1]), dated at the 10-Q; "
+        "score +-min(|x| / assets[1] / 0.04, 1)")  # fmt: skip
+
+
+@_fc22("__h40", f"{_E22}; held 40 sessions; {_B22}")
+def fc22_h40(p, c):
+    return _fc22_ev(p, c, hold=40)
+
+
+@_fc22("__h10", f"{_E22}; held 10 sessions; {_B22}")
+def fc22_h10(p, c):
+    return _fc22_ev(p, c, hold=10)
+
+
+@_fc22("__dn_h20", f"Down-crossings only: {_E22}; held 20 sessions; up-events and {_B22}")
+def fc22_dn_h20(p, c):
+    return _fc22_ev(p, c, hold=20, side=-1)
+
+
+@_fc22("__dn_h40", f"Down-crossings only: {_E22}; held 40 sessions; up-events and {_B22}")
+def fc22_dn_h40(p, c):
+    return _fc22_ev(p, c, hold=40, side=-1)
+
+
+@_fc22("__dn_h5", f"Down-crossings only: {_E22}; held 5 sessions; up-events and {_B22}")
+def fc22_dn_h5(p, c):
+    return _fc22_ev(p, c, hold=5, side=-1)
+
+
+@_fc22("__up_h20", f"Up-crossings only: {_E22}; held 20 sessions; down-events and {_B22}")
+def fc22_up_h20(p, c):
+    return _fc22_ev(p, c, hold=20, side=1)
+
+
+@_fc22("__up_h5", f"Up-crossings only: {_E22}; held 5 sessions; down-events and {_B22}")
+def fc22_up_h5(p, c):
+    return _fc22_ev(p, c, hold=5, side=1)
+
+
+@_fc22("__fcf_h60", f"{_F22}; held 60 sessions; {_B22}")
+def fc22_fcf_h60(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=60)
+
+
+@_fc22("__fcf_h20", f"{_F22}; held 20 sessions; {_B22}")
+def fc22_fcf_h20(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=20)
+
+
+@_fc22("__fcf_h5", f"{_F22}; held 5 sessions; {_B22}")
+def fc22_fcf_h5(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=5)
+
+
+@_fc22("__fcf_z", f"{_F22}; held 120 sessions; {_B22}; winsorised z-score instead of rank",
+       transform="z")  # fmt: skip
+def fc22_fcf_z(p, c):
+    return _fc22_ev(p, c, "t_fcf")
+
+
+@_fc22("__fcf_up", f"Up-crossings only: {_F22}; held 120 sessions; down-events and {_B22}")
+def fc22_fcf_up(p, c):
+    return _fc22_ev(p, c, "t_fcf", side=1)
+
+
+@_fc22("__fcf_dn", f"Down-crossings only: {_F22}; held 120 sessions; up-events and {_B22}")
+def fc22_fcf_dn(p, c):
+    return _fc22_ev(p, c, "t_fcf", side=-1)
+
+
+@_fc22("__blend", "The main's events plus the FCF crossing's (FC22 d), scores added where a "
+       f"name has both; each held 120 sessions; {_B22}")  # fmt: skip
+def fc22_blend(p, c):
+    return _fc22_book(c, _fc22_blend(p, c))
+
+
+@_fc22("__blend_h20", "The main's events plus the FCF crossing's (FC22 d), scores added where "
+       f"a name has both; each held 20 sessions; {_B22}")  # fmt: skip
+def fc22_blend_h20(p, c):
+    return _fc22_book(c, _fc22_blend(p, c, 20))
+
+
+# --------------------------------------------------------------------------- FC22, third batch
+# after the second: the quarterly crossing peaks at a 40-session hold (0.91; 20: 0.79, 10:
+# 0.76) and its down leg alone at 20 (1.16; 40: 1.06, 5: 0.72). The up leg is too thin to
+# trade at short holds (about 60 universe up-events a year: ``__up_h5`` never reaches 30 live
+# events, ``__up_h20`` trades on few sessions) and earns nothing at 120 (-0.31). The FCF
+# crossing gains as the hold shortens (120: 1.10, 60: 1.02, 20: 1.14, 5: 1.64): it is dated
+# at the 10-Q, where FC10 found the cash-flow news is priced within days. Next: the FCF
+# crossing's plateau (hold, count rule, z, vol), its legs, controls on its book (FC10's FCF
+# surprise and the EPS SUE), the down leg's plateau and SUE control, and the TTM crossings
+# (b, c) at a short hold.
+
+
+def _fc22_ctrl(c: Ctx, book: np.ndarray, x: np.ndarray, n: int = _FC22_N) -> np.ndarray:
+    """``x`` on exactly the names and sessions of an event book (``book``: the held events
+    before ``_fc22_book``; x missing there counts as 0), 0 for the other universe names, NaN
+    on sessions with fewer than ``n`` live events."""
+    live = np.isfinite(book) & c.univ
+    k = live.sum(axis=1)
+    out = np.where(live, np.nan_to_num(x), np.float32(0)).astype(np.float32)
+    return np.where((k >= n)[:, None], out, np.nan).astype(np.float32)
+
+
+@_fc22("__fcf_h2", f"{_F22}; held 2 sessions; {_B22}")
+def fc22_fcf_h2(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=2)
+
+
+@_fc22("__fcf_h3", f"{_F22}; held 3 sessions; {_B22}")
+def fc22_fcf_h3(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=3)
+
+
+@_fc22("__fcf_h10", f"{_F22}; held 10 sessions; {_B22}")
+def fc22_fcf_h10(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=10)
+
+
+@_fc22("__fcf_h5_n50", f"{_F22}; held 5 sessions; other universe names 0; no position on "
+       "sessions with fewer than 50 live events")  # fmt: skip
+def fc22_fcf_h5_n50(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=5, n=50)
+
+
+@_fc22("__fcf_h5_n10", f"{_F22}; held 5 sessions; other universe names 0; no position on "
+       "sessions with fewer than 10 live events")  # fmt: skip
+def fc22_fcf_h5_n10(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=5, n=10)
+
+
+@_fc22("__fcf_h5_z", f"{_F22}; held 5 sessions; {_B22}; winsorised z-score instead of rank",
+       transform="z")  # fmt: skip
+def fc22_fcf_h5_z(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=5)
+
+
+@_fc22("__fcf_h5_vs", f"{_F22}; held 5 sessions; {_B22}; sized by inverse volatility",
+       scale="vol")  # fmt: skip
+def fc22_fcf_h5_vs(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=5)
+
+
+@_fc22("__fcf_up_h20", f"Up-crossings only: {_F22}; held 20 sessions; down-events and {_B22}")
+def fc22_fcf_up_h20(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=20, side=1)
+
+
+@_fc22("__fcf_dn_h20", f"Down-crossings only: {_F22}; held 20 sessions; up-events and {_B22}")
+def fc22_fcf_dn_h20(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=20, side=-1)
+
+
+@_fc22("__ctrl_fsur_h5", "Control on the __fcf_h5 book: FC10's standardised seasonal change of "
+       "(2 x (cfo_q - capex_q) - net_income_q) / assets[1] (the FCF surprise at the 10-Q) for "
+       f"the same names and sessions; {_B22}")  # fmt: skip
+def fc22_ctrl_fsur_h5(p, c):
+    return _fc22_ctrl(c, _fc22_held(p, c, "t_fcf", 5), _fc10_laid(p, c, "d_fcf_sur")[0])
+
+
+@_fc22("__ctrl_fosur_h5", "Control on the __fcf_h5 book: FC10's standardised seasonal change of "
+       "(cfo_q - capex_q) / assets[1] (the free-cash part alone) for the same names and "
+       f"sessions; {_B22}")  # fmt: skip
+def fc22_ctrl_fosur_h5(p, c):
+    return _fc22_ctrl(c, _fc22_held(p, c, "t_fcf", 5), _fc10_laid(p, c, "d_fcfo_sur")[0])
+
+
+@_fc22("__ctrl_sue_fh5", "Control on the __fcf_h5 book: the latest EPS SUE for the same names "
+       f"and sessions; {_B22}")  # fmt: skip
+def fc22_ctrl_sue_fh5(p, c):
+    return _fc22_ctrl(c, _fc22_held(p, c, "t_fcf", 5), c.fund("eps_sue"))
+
+
+@_fc22("__dn_h10", f"Down-crossings only: {_E22}; held 10 sessions; up-events and {_B22}")
+def fc22_dn_h10(p, c):
+    return _fc22_ev(p, c, hold=10, side=-1)
+
+
+@_fc22("__dn_h20_z", f"Down-crossings only: {_E22}; held 20 sessions; up-events and {_B22}; "
+       "winsorised z-score instead of rank", transform="z")  # fmt: skip
+def fc22_dn_h20_z(p, c):
+    return _fc22_ev(p, c, hold=20, side=-1)
+
+
+@_fc22("__dn_h20_vs", f"Down-crossings only: {_E22}; held 20 sessions; up-events and {_B22}; "
+       "sized by inverse volatility", scale="vol")  # fmt: skip
+def fc22_dn_h20_vs(p, c):
+    return _fc22_ev(p, c, hold=20, side=-1)
+
+
+@_fc22("__ctrl_sue_dn_h20", "Control on the __dn_h20 book: the latest EPS SUE (from the "
+       f"release) for the same names and sessions; {_B22}")  # fmt: skip
+def fc22_ctrl_sue_dn_h20(p, c):
+    return _fc22_ctrl(c, _fc22_held(p, c, hold=20, side=-1), c.fund("eps_sue"))
+
+
+@_fc22("__ttm_h20", "net_income_ttm crossing zero with the quarter's net_income_q of the new "
+       "sign, dated at the 10-Q; score +-min(|net_income_ttm| / assets[1] / 0.04, 1); held 20 "
+       f"sessions; {_B22}")  # fmt: skip
+def fc22_ttm_h20(p, c):
+    return _fc22_ev(p, c, "t_ni", hold=20)
+
+
+@_fc22("__oi_h20", "op_income_ttm crossing zero, dated at the 10-Q; score +-min(|op_income_ttm| "
+       f"/ assets[1] / 0.04, 1); held 20 sessions; {_B22}")  # fmt: skip
+def fc22_oi_h20(p, c):
+    return _fc22_ev(p, c, "t_oi", hold=20)
+
+
+# --------------------------------------------------------------------------- FC22, fourth batch
+# after the third: the FCF crossing held 5 sessions earns 1.64 (z 1.70), but FC10's FCF
+# surprise on exactly its names and sessions earns 1.66 (P&L correlation 0.72), and the hold
+# and count rule move it a lot (3: 0.89, 10: 1.04; count rule 10: 1.35, 50: 0.28). The down
+# leg of the quarterly crossing held 20 sessions earns 1.16 (vol 1.21), and 1.08 is left
+# after the FC6, FC10, FC12, EA1 and EA4 mains and the ROA level. Next: is it the crossing or
+# any loss? Controls with every loss quarter and with a crossing after a short run (1-3
+# quarters); and the FCF crossing's hold around 5.
+
+
+@_fc22("__ctrl_loss_h20", "Control: every quarter with net_income_q < 0 at its release (any "
+       "history), score -min(|net_income_q| / assets[1] / 0.01, 1), held 20 sessions; "
+       f"{_B22}")  # fmt: skip
+def fc22_ctrl_loss_h20(p, c):
+    return _fc22_ev(p, c, "loss", hold=20)
+
+
+@_fc22("__r13_dn_h20", "Down-crossings after a short run: net_income_q < 0 at the release after "
+       "1-3 consecutive profits (not 4 or more), score -min(|net_income_q| / assets[1] / 0.01, "
+       f"1), held 20 sessions; up-events and {_B22}")  # fmt: skip
+def fc22_r13_dn_h20(p, c):
+    return _fc22_ev(p, c, "r13", hold=20, side=-1)
+
+
+@_fc22("__r13_h40", "Crossings after a short run (1-3 quarters of the other sign, not 4 or "
+       "more), both legs, score +-min(|net_income_q| / assets[1] / 0.01, 1), held 40 sessions; "
+       f"{_B22}")  # fmt: skip
+def fc22_r13_h40(p, c):
+    return _fc22_ev(p, c, "r13", hold=40)
+
+
+@_fc22("__fcf_h4", f"{_F22}; held 4 sessions; {_B22}")
+def fc22_fcf_h4(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=4)
+
+
+@_fc22("__fcf_h7", f"{_F22}; held 7 sessions; {_B22}")
+def fc22_fcf_h7(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=7)
+
+
+@_fc22("__fcf_h7_z", f"{_F22}; held 7 sessions; {_B22}; winsorised z-score instead of rank",
+       transform="z")  # fmt: skip
+def fc22_fcf_h7_z(p, c):
+    return _fc22_ev(p, c, "t_fcf", hold=7)
