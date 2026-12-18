@@ -2936,3 +2936,392 @@ for _c in (0.20, 0.30):
         f"__1530_ts_z with the low-info cut at {_c:.2f}",
         transform="z",
     )(_ps42_ages(_PS42_TS, cut=_c))
+
+
+# --------------------------------------------------------------------------- PS45
+# PS45 ``rule201_trigger_daily``: when a stock trades 10% below its prior close, Rule 201 (from
+# 2011-02-28) bars short sales at or below the national best bid for the rest of that day and
+# all of the next. Bird, Ruchti, Barardehi & Karolyi (OFR WP 23-08) find about 35 bp a day of
+# extra return while restricted against near misses, with no give-back. Report:
+# docs/alpha_research/reports/px_short/PS45.md.
+# - m(d) = low(d) / close(d-1) - 1: the session low against the prior (official, repaired)
+#   close, both as traded. The catalogue's (1 + r_on) low / open - 1 is the same number on days
+#   without a split or a dividend; on a day with either, m is NaN (the rule uses the unadjusted
+#   prior close). Also NaN where the bar of d-1 is ``suspect`` (bad prior close) and, for full
+#   days, where the bar of d is.
+# - The low. At 15:30 (d = t) only a breach before 15:30 is known: the tick summary's
+#   ``low_1530`` (lowest price-eligible regular trade 09:30-15:30 by the consolidated high/low
+#   rule: no odd lots, no out-of-sequence or average-price prints; known at 15:30), the minute
+#   bars' snapshot ``low_1530`` where the tick row is missing. Never the full-day low for day t.
+#   For full days (d <= t-1) the tick summary's regular-session ``low`` (known the next
+#   session), the daily bar's low where the tick row is missing.
+# - ev(d) = +1 if m <= -0.10 (triggered), -1 if -0.10 < m <= -0.07 (near miss), 0 for other
+#   names with an m; NaN without one.
+# - Score = ev held H sessions without decay (overlapping events add): on the 15:30 panel day
+#   t at 15:30 (age 0: the position earns close t -> close t+1, the restricted day), then full
+#   days t-1 .. t-H+1; on the close panel d = t-1 .. t-H (the restricted day has passed: the
+#   "no give-back" test). The hold is part of the thesis (the restriction lasts one more
+#   session); H = 1 is the thesis, longer H tests the give-back.
+# - Not gated (unless ``__g``): names without an event hold 0 and rank in the middle, so each
+#   event name is hedged by its industry (and the styles) after neutralisation. A session with
+#   fewer than ``floor`` event names among universe members is NaN for every name.
+
+_PS45_TRIG = -0.10
+_PS45_NEAR = -0.07
+
+
+def _ps45(suffix: str, desc: str, horizon: str = "1-2d", **kw):
+    return alpha(
+        f"r2_ps45_rule201_trigger_daily{suffix}", FAMILY, "PS45", desc, horizon=horizon, **kw
+    )
+
+
+def ps45_low(p, c: Ctx, now: bool, src: str = "tick") -> np.ndarray:
+    """The session low on the row of its own session, as traded. ``now``: 09:30-15:30 (known
+    at 15:30); else the regular session (known the next session). ``src`` "tick": the tick
+    summary, the minute bars (``now``) or the daily bar where it has no row; "mb": the minute
+    bars' snapshot low (``now``) or the daily bar."""
+
+    def f():
+        mb = (c.snap("low_1530") if now else p.low).astype(np.float64)
+        if src == "mb":
+            v = mb
+        elif src == "tick":
+            tk = ps31_tick(p, c, "low_1530" if now else "low").astype(np.float64)
+            v = np.where(np.isfinite(tk) & (tk > 0), tk, mb)
+        else:
+            raise ValueError(src)
+        return np.where(np.isfinite(v) & (v > 0), v, np.nan)
+
+    return c.get(f"r2ps45_low{int(now)}_{src}", f, double=True)
+
+
+def ps45_m(p, c: Ctx, now: bool, src: str = "tick") -> np.ndarray:
+    """m on row t: day t's 09:30-15:30 low against the close of t-1 (``now``), or day t-1's
+    regular-session low against the close of t-2. NaN on a split or dividend day and where the
+    prior close's bar (or, for a full day, the day's own bar) is ``suspect``."""
+
+    def f():
+        low = ps45_low(p, c, now, src)
+        pc = ops.delay(p.close.astype(np.float64), 1)
+        sp = p.split.astype(np.float64)
+        dv = p.div.astype(np.float64)
+        ok = (~np.isfinite(sp) | (sp == 1.0)) & (~np.isfinite(dv) | (dv == 0.0))
+        ok[1:] &= ~p.suspect[:-1]
+        ok[0] = False
+        if not now:
+            ok &= ~p.suspect
+        with np.errstate(invalid="ignore", divide="ignore"):
+            m = low / pc - 1.0
+        m = np.where(ok & np.isfinite(m) & (pc > 0), m, np.nan).astype(np.float32)
+        return ops.delay(m, 1) if not now else m
+
+    return c.get(f"r2ps45_m{int(now)}_{src}", f)
+
+
+def ps45_ev(
+    p, c: Ctx, now: bool, kind: str = "pair", near: float = _PS45_NEAR, deep: float = -1.0,
+    src: str = "tick",
+) -> np.ndarray:  # fmt: skip
+    """ev on row t (day t at 15:30 with ``now``, else the full day t-1), 0 for names with an m
+    and no event, NaN without an m. ``kind`` "pair": +1 triggered (deep < m <= -0.10), -1 near
+    miss (-0.10 < m <= near); "trig": the +1 leg only; "near": the -1 leg only; "all": +1 for
+    every m <= near (the control: the same falls without the threshold split)."""
+    m = ps45_m(p, c, now, src)
+    with np.errstate(invalid="ignore"):
+        trig = (m <= _PS45_TRIG) & (m > deep)
+        nm = (m > _PS45_TRIG) & (m <= near)
+        if kind == "pair":
+            e = np.where(trig, 1.0, np.where(nm, -1.0, 0.0))
+        elif kind == "trig":
+            e = np.where(trig, 1.0, 0.0)
+        elif kind == "near":
+            e = np.where(nm, -1.0, 0.0)
+        elif kind == "all":
+            e = np.where(m <= near, 1.0, 0.0)
+        else:
+            raise ValueError(kind)
+    return np.where(np.isfinite(m), e, np.nan).astype(np.float32)
+
+
+def ps45_expiry(p, c: Ctx, src: str = "tick") -> np.ndarray:
+    """The catalogue's "after expiry" leg at 15:30, on row t: -1 if day t-1 (full session)
+    triggered and day t has not re-triggered by 15:30 (its restriction covered day t and ends
+    at the close of t, so the position earns the first unrestricted day t+1); 0 for other names
+    with both m; NaN otherwise."""
+    m1, m0 = ps45_m(p, c, False, src), ps45_m(p, c, True, src)
+    with np.errstate(invalid="ignore"):
+        e = np.where((m1 <= _PS45_TRIG) & (m0 > _PS45_TRIG), -1.0, 0.0)
+    return np.where(np.isfinite(m1) & np.isfinite(m0), e, np.nan).astype(np.float32)
+
+
+def _ps45_floor(c: Ctx, s: np.ndarray, floor: int) -> np.ndarray:
+    """NaN for every name on sessions with fewer than ``floor`` universe names whose score is
+    non-zero (no live event: no position, decision of 2026-12-18 on dead sessions)."""
+    k = (np.isfinite(s) & (s != 0) & c.univ).sum(axis=1)
+    return np.where((k >= floor)[:, None], s, np.float32(np.nan)).astype(np.float32)
+
+
+def _ps45_sum(terms: list[np.ndarray]) -> np.ndarray:
+    """Sum of event arrays, NaN as 0, finite where any term is."""
+    S = np.zeros(terms[0].shape, dtype=np.float32)
+    fin = np.zeros(terms[0].shape, dtype=bool)
+    for e in terms:
+        f = np.isfinite(e)
+        S += np.where(f, e, np.float32(0.0))
+        fin |= f
+    return np.where(fin, S, np.float32(np.nan)).astype(np.float32)
+
+
+def ps45_score(
+    p, c: Ctx, H: int = 1, now: bool = True, kind: str = "pair", near: float = _PS45_NEAR,
+    deep: float = -1.0, src: str = "tick", half: int = 0, gate: bool = False,
+    floor: int = 3, expiry: float = 0.0,
+) -> np.ndarray:  # fmt: skip
+    """ev held H sessions without decay: ``now`` day t at 15:30 then full days t-1 ..
+    t-H+1; else full days t-1 .. t-H. ``half`` +1 / -1 keeps events of the more / less liquid
+    half only (63-session dollar volume through t-1). ``expiry`` adds that multiple of the
+    after-expiry leg (``ps45_expiry``). ``gate``: names without an event are NaN (register with
+    ``gated=True``)."""
+    e1 = ps45_ev(p, c, False, kind, near, deep, src)
+    if now:
+        terms = [ps45_ev(p, c, True, kind, near, deep, src)]
+        terms += [ops.delay(e1, j - 1) for j in range(1, H)]
+    else:
+        terms = [ops.delay(e1, j) for j in range(H)]
+    if expiry:
+        terms.append(np.float32(expiry) * ps45_expiry(p, c, src))
+    S = _ps45_sum(terms)
+    if half:
+        h = _half(p, c)
+        with np.errstate(invalid="ignore"):
+            keep = (h >= 0) if half > 0 else (h < 0)
+        S = np.where(keep | ~np.isfinite(S), S, np.float32(0.0)).astype(np.float32)
+    if gate:
+        S = ops.gate(S, S != 0)
+    return _ps45_floor(c, S, floor)
+
+
+def _ps45_score(**kw):
+    def fn(p, c):
+        return ps45_score(p, c, **kw)
+
+    return fn
+
+
+# ---- batch 1: planned before any result
+_ps45(
+    "",
+    "Close panel (d = t-1): +1 if day t-1's regular-session low was 10% or more below the "
+    "close of t-2 (Rule 201 triggered), -1 for near misses (7-10% below), 0 for other names, "
+    "held 1 session; the restricted day has passed: the catalogue's no-give-back test",
+)(_ps45_score(now=False))
+_ps45(
+    "__1530",
+    "15:30 (d = t): +1 if day t's 09:30-15:30 low (tick summary) is 10% or more below the close "
+    "of t-1 (Rule 201 triggered before 15:30), -1 for near misses (7-10%), 0 for other names, "
+    "held 1 session: the position earns the restricted day t+1. Catalogue main",
+)(_ps45_score())
+for _h in (2, 3):
+    _ps45(
+        f"__1530_h{_h}",
+        f"__1530 held {_h} sessions (events of day t at 15:30 and full days t-1 .. t-{_h - 1}): "
+        "catalogue H",
+    )(_ps45_score(H=_h))
+_ps45(
+    "__1530_nb8",
+    "__1530 with the near-miss band (-10%, -8%]: catalogue variant",
+)(_ps45_score(near=-0.08))
+_ps45(
+    "__1530_trig",
+    "__1530, the triggered names alone (+1; every other name 0): catalogue variant",
+)(_ps45_score(kind="trig"))
+_ps45(
+    "__1530_near",
+    "__1530, the near misses alone (-1; every other name 0): the other leg",
+)(_ps45_score(kind="near"))
+_ps45(
+    "__1530_all_ctrl",
+    "Control: +1 for every name whose 09:30-15:30 low is 7% or more below the close of t-1 "
+    "(the same large falls, no threshold split), held 1 session",
+)(_ps45_score(kind="all"))
+
+
+def _ps45_exp(p, c):
+    return _ps45_floor(c, ps45_expiry(p, c), 3)
+
+
+_ps45(
+    "__1530_exp",
+    "After-expiry leg alone: -1 if day t-1 triggered (full session) and day t has not "
+    "re-triggered by 15:30, so the position earns the first unrestricted day: catalogue variant",
+)(_ps45_exp)
+_ps45(
+    "__1530_comb",
+    "__1530 plus the after-expiry leg (-1 on names triggered on day t-1 and not again by 15:30 "
+    "of t)",
+)(_ps45_score(expiry=1.0))
+_ps45(
+    "__1530_rd13",
+    "__1530 with the triggered side cut to (-13%, -10%]: names just past the threshold against "
+    "names just short of it (a discontinuity design; deeper falls are news and continue)",
+)(_ps45_score(deep=-0.13))
+_ps45(
+    "__1530_mb",
+    "__1530 with the minute bars' 15:30 snapshot low instead of the tick summary's (source check)",
+)(_ps45_score(src="mb"))
+_ps45(
+    "__1530_g",
+    "__1530 gated: only event names are scored and neutralised among themselves (no hedge by "
+    "the non-event names)",
+    gated=True,
+)(_ps45_score(gate=True))
+_ps45("__1530_top", "__1530, events in the more liquid half only")(_ps45_score(half=1))
+_ps45("__1530_bot", "__1530, events in the less liquid half only")(_ps45_score(half=-1))
+_ps45("__1530_vol", "__1530 sized by volatility (scale='vol')", scale="vol")(_ps45_score())
+
+
+# ---- batch 2: the restricted-day premium is not there (triggered names do worse than near
+# misses on the restricted day, -13 bp), and the loss is largest on the first unrestricted day
+# (-27 bp against near misses, age 1), then fades (age 2 -6 bp, ages 3+ about 0): the
+# catalogue's "after expiry" leg (delayed shorting) carries the thesis. Scored by age a since
+# the event day (a = 0: day t by 15:30; a >= 1: the full session t-a).
+
+
+def ps45_aged(
+    p, c: Ctx, ages: tuple[int, ...] = (1,), kind: str = "trig", deep: float = -1.0,
+    retrig: bool = False, near: float = _PS45_NEAR,
+) -> np.ndarray:  # fmt: skip
+    """Sum over ``ages`` of the event value of the session t-a on row t: "trig" -1 where it
+    triggered (deep < m <= -0.10); "pair" also +1 for its near misses; "all" -1 for every
+    m <= near (the control). Unless ``retrig``, an event of age a >= 1 counts only if the stock
+    has not triggered again since (full sessions t-a+1 .. t-1, and day t by 15:30): its
+    restriction has ended by the close of t. 0 for names with an m and no event, NaN
+    without one."""
+    m0 = ps45_m(p, c, True)
+    m1 = ps45_m(p, c, False)
+    terms = []
+    for a in ages:
+        mm = m0 if a == 0 else ops.delay(m1, a - 1)
+        with np.errstate(invalid="ignore"):
+            trig = (mm <= _PS45_TRIG) & (mm > deep)
+            nm = (mm > _PS45_TRIG) & (mm <= near)
+            if kind == "trig":
+                e = np.where(trig, -1.0, 0.0)
+            elif kind == "pair":
+                e = np.where(trig, -1.0, np.where(nm, 1.0, 0.0))
+            elif kind == "all":
+                e = np.where(mm <= near, -1.0, 0.0)
+            else:
+                raise ValueError(kind)
+            if a >= 1 and not retrig:
+                again = m0 <= _PS45_TRIG
+                for j in range(1, a):
+                    again |= ops.delay(m1, j - 1) <= _PS45_TRIG
+                ok = np.isfinite(mm) & np.isfinite(m0)
+                e = np.where(again, 0.0, e)
+            else:
+                ok = np.isfinite(mm)
+        terms.append(np.where(ok, e, np.nan).astype(np.float32))
+    return _ps45_sum(terms)
+
+
+def _ps45_aged(half: int = 0, floor: int = 3, **kw):
+    def fn(p, c):
+        S = ps45_aged(p, c, **kw)
+        if half:
+            h = _half(p, c)
+            with np.errstate(invalid="ignore"):
+                keep = (h >= 0) if half > 0 else (h < 0)
+            S = np.where(keep | ~np.isfinite(S), S, np.float32(0.0)).astype(np.float32)
+        return _ps45_floor(c, S, floor)
+
+    return fn
+
+
+_ps45(
+    "__1530_exp_pair",
+    "After expiry against near misses: -1 if day t-1 triggered (not again by 15:30 of t), +1 if "
+    "day t-1 was a near miss (7-10% below) and day t has not triggered by 15:30",
+)(_ps45_aged(kind="pair"))
+_ps45(
+    "__1530_exp_all_ctrl",
+    "Control for __1530_exp: -1 for every name whose day t-1 low was 7% or more below the close "
+    "of t-2 and has not triggered by 15:30 of t (the same falls, no threshold split)",
+)(_ps45_aged(kind="all"))
+_ps45(
+    "__1530_exp_rd13",
+    "__1530_exp with the day t-1 depth cut to (-13%, -10%]: just past the threshold",
+)(_ps45_aged(deep=-0.13))
+_ps45(
+    "__1530_exp_x30",
+    "__1530_exp without falls deeper than 30% (they rebound)",
+)(_ps45_aged(deep=-0.30))
+_ps45(
+    "__1530_exp_any",
+    "__1530_exp counting names that triggered again on day t by 15:30 too (still restricted on "
+    "t+1)",
+)(_ps45_aged(retrig=True))
+_ps45(
+    "__1530_exp_a12",
+    "After expiry held over the first two unrestricted days: -1 on names triggered on day t-1 "
+    "or t-2 and not again since (longer-hold variant; the age profile has -27 / -6 bp at ages "
+    "1 / 2 against near misses)",
+)(_ps45_aged(ages=(1, 2)))
+_ps45(
+    "__1530_exp_a13",
+    "After expiry held over the first three unrestricted days (ages 1-3)",
+)(_ps45_aged(ages=(1, 2, 3)))
+_ps45(
+    "__1530_ts",
+    "Short the triggered names from the trigger (day t by 15:30, the restricted day ahead) "
+    "through the first unrestricted day (age 1, not triggered again)",
+)(_ps45_aged(ages=(0, 1)))
+_ps45("__1530_exp_top", "__1530_exp, events in the more liquid half only")(_ps45_aged(half=1))
+_ps45("__1530_exp_bot", "__1530_exp, events in the less liquid half only")(_ps45_aged(half=-1))
+_ps45("__1530_exp_vol", "__1530_exp sized by volatility (scale='vol')", scale="vol")(_ps45_aged())
+_ps45("__1530_exp_f1", "__1530_exp with a floor of 1 event name a session")(_ps45_aged(floor=1))
+_ps45("__1530_exp_f5", "__1530_exp with a floor of 5 event names a session")(_ps45_aged(floor=5))
+
+
+# ---- batch 3: is the step at -10% (the rule) or anywhere (depth)? A placebo band just short of
+# the threshold at age 1; and the after-expiry names split by day t's move to 15:30 (the event
+# study: -11 bp when back above the prior close by 15:30, -32 bp when still falling).
+
+
+def _ps45_plac(p, c):
+    """-1 on names whose day t-1 low was 8.5-10% below the close of t-2 (just short of the
+    trigger) and that have not triggered by 15:30 of t; 0 for other names with both m."""
+    m1, m0 = ps45_m(p, c, False), ps45_m(p, c, True)
+    with np.errstate(invalid="ignore"):
+        e = np.where((m1 > _PS45_TRIG) & (m1 <= -0.085) & (m0 > _PS45_TRIG), -1.0, 0.0)
+    e = np.where(np.isfinite(m1) & np.isfinite(m0), e, np.nan).astype(np.float32)
+    return _ps45_floor(c, e, 3)
+
+
+def _ps45_exp_move(down: bool):
+    def fn(p, c):
+        e = ps45_expiry(p, c)
+        r = c.r_1530
+        with np.errstate(invalid="ignore"):
+            keep = (r <= 0) if down else (r > 0)
+        e = np.where(keep | ~np.isfinite(e), e, np.float32(0.0)).astype(np.float32)
+        e = np.where(np.isfinite(r), e, np.float32(np.nan)).astype(np.float32)
+        return _ps45_floor(c, e, 3)
+
+    return fn
+
+
+_ps45(
+    "__1530_exp_plac",
+    "Placebo for __1530_exp: -1 on names whose day t-1 low was 8.5-10% below the close of t-2 "
+    "(just short of the Rule 201 trigger) and not triggered by 15:30 of t",
+)(_ps45_plac)
+_ps45(
+    "__1530_exp_dn",
+    "__1530_exp, only names at or below the close of t-1 at 15:30 of t (still falling)",
+)(_ps45_exp_move(True))
+_ps45(
+    "__1530_exp_up",
+    "__1530_exp, only names above the close of t-1 at 15:30 of t (rebounding)",
+)(_ps45_exp_move(False))
