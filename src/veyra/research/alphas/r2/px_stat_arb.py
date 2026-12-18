@@ -4750,3 +4750,751 @@ def pa26_blend_1530_lag(p, c):
     a = ops.cs_rank(_pa26(p, c, form="z15"))
     b = ops.cs_rank(_pa26(p, c, form="d15", lag=1))
     return np.where(np.isfinite(a) & np.isfinite(b), 0.5 * (a + b), np.nan)
+
+
+# --------------------------------------------------------------------------- PA27
+#
+# PA27 ``pci_pairs``: a pair spread has a permanent part. Splitting the spread into a random
+# walk and an AR(1) (partial cointegration, Clegg & Krauss 2018) and trading only the AR(1)
+# state keeps a pair useful after a real relative repricing instead of stopping it out.
+# Report: docs/alpha_research/reports/px_stat_arb/PA27.md.
+#
+# Rebuilds at PA5's rows r (every 21 sessions, as PA26), each on the 252 sessions ending r,
+# serving score rows r + 1 .. r + 21 with frozen pairs and parameters. Names: primary at r,
+# sic2 known, at least 200 returns and 240 log prices in the window (missing log prices filled
+# from the neighbouring session). Candidate pairs as ``pairs.form``: same sic2 at r, other
+# cik, correlation of xw over the window >= 0.5. Both directions: W = logp_y - a - beta
+# logp_x, a and beta by OLS over the window. Model (PA8): W = M + R, M_t = rho M_t-1 + e_M,
+# R_t = R_t-1 + e_R; q = sigma_M^2 / sigma_R^2; R2_MR = [2 q / (1 + rho)] / [2 q / (1 + rho)
+# + 1] (the AR share of the variance of dW); half-life ln 2 / -ln rho.
+#   fit ``w`` (default, all candidates): Whittle maximum likelihood on the periodogram of dW
+#     (the PCI model makes dW's spectrum sigma_R^2 [1 + q 2 (1 - cos w) / (1 - 2 rho cos w +
+#     rho^2)]), sigma profiled out, a (rho, log q) grid evaluated for every pair at once as a
+#     matrix product and refined by a parabola in each coordinate; the likelihood-ratio
+#     statistic against a pure random walk (q = 0) comes with it.
+#   fit ``kf`` (variant, on the stored subset): the exact Gaussian likelihood from the Kalman
+#     filter (M_0 at its stationary variance, R_0 = W_0 - M_0, sigma profiled out) maximised
+#     on a local grid around the Whittle estimate.
+#   direction: the one with the higher R2_MR; the Engle-Granger control keeps the one with the
+#     lower ADF t (as ``pairs.form``).
+# Eligible: half-life 2-20, beta 0.2-5, R2_MR >= floor (variants: the likelihood-ratio test at
+# the 5% value of the null simulated under the same pipeline). Each stock keeps its k best
+# eligible pairs by R2_MR (stored: every eligible pair; the exact fit only on the union of
+# every stock's top 10 by R2_MR, plain and LR-tested; variants rank by the LR or cap R2_MR).
+# Daily, with the parameters frozen, the Kalman filter runs forward from the window start: M^
+# through t - 1, z = M^ / sd(M^) (sd over the window after a 21-session burn-in). The pair is
+# stopped (NaN) for the rest of the period once |z| > 4 on a row it serves. Score_i = minus
+# the mean over its pairs of the signed z (+z where i is y, -z where i is x), then PA1's guards
+# (STALE, YOUNG, PIN), demeaning and +-3 robust-sd winsorising (``_pa5_fin``). ``__1530``: one
+# provisional Kalman update with the spread at 15:30 of t (``logp_1530``). Every input is from
+# rows <= t - 1 (plus the 15:30 price of t where said).
+
+_R = "r2_pa27_pci_pairs"
+_PA27_VER = 2  # bump when the rebuild code changes (disk cache key)
+_PA27_W = 252
+_PA27_KEEP = 10  # pairs stored per stock and gate at a rebuild (the largest k of the variants)
+_PA27_CORR = 0.5
+_PA27_BETA = (0.2, 5.0)
+_PA27_HL = (2.0, 20.0)
+_PA27_EG = -3.34  # Engle-Granger 5% value for a pair with a constant (``pairs.Params``)
+_PA27_LR95 = 6.1  # 5% value of the Whittle LR, simulated: correlated random walks, same pipeline
+_PA27_RHO = np.round(np.arange(0.30, 0.9801, 0.02), 4)
+_PA27_LQ = np.round(np.arange(-2.4, 2.4001, 0.2), 4)  # log10 q
+_PA27_BURN = 21
+
+
+def _pa27_wgrid() -> tuple[np.ndarray, ...]:
+    """Whittle grid: (inverse unit spectra (G, J), mean log unit spectrum (G,), rho (G,),
+    log10 q (G,)) over the Fourier frequencies of the 251 daily changes."""
+    n = _PA27_W - 1
+    J = n // 2
+    w = 2 * np.pi * np.arange(1, J + 1) / n
+    rho, lq = (a.ravel() for a in np.meshgrid(_PA27_RHO, _PA27_LQ, indexing="ij"))
+    h = 2 * (1 - np.cos(w))[None] / (1 - 2 * rho[:, None] * np.cos(w)[None] + rho[:, None] ** 2)
+    f = 1 + (10.0**lq)[:, None] * h
+    return 1 / f, np.log(f).mean(1), rho, lq
+
+
+def _pa27_r2(rho: np.ndarray, q: np.ndarray) -> np.ndarray:
+    v = 2 * q / (1 + rho)
+    return v / (v + 1)
+
+
+def _pa27_whittle(dW: np.ndarray, grid) -> tuple[np.ndarray, ...]:
+    """Whittle fit of the PCI model to the columns of dW (n, P): (rho, q, LR against a pure
+    random walk). Grid argmin, then a parabola through the neighbours in each coordinate."""
+    invF, cg, rho_g, lq_g = grid
+    J = invF.shape[1]
+    Fz = np.fft.rfft(dW, axis=0)[1 : J + 1]
+    pg = Fz.real**2 + Fz.imag**2
+    pg /= np.maximum(pg.mean(0), 1e-300)
+    obj = np.log(invF @ pg / J) + cg[:, None]  # (G, P): -log likelihood / J, profiled; RW = 0
+    nr, nq = len(_PA27_RHO), len(_PA27_LQ)
+    Og = obj.reshape(nr, nq, -1)
+    g = np.argmin(obj, 0)
+    ir, iq = np.divmod(g, nq)
+    P = np.arange(obj.shape[1])
+
+    def vertex(om, o0, op):
+        den = om - 2 * o0 + op
+        with np.errstate(invalid="ignore", divide="ignore"):
+            d = np.where(den > 0, 0.5 * (om - op) / den, 0.0)
+        return np.clip(d, -0.5, 0.5)
+
+    irm, irp = np.clip(ir - 1, 0, nr - 1), np.clip(ir + 1, 0, nr - 1)
+    iqm, iqp = np.clip(iq - 1, 0, nq - 1), np.clip(iq + 1, 0, nq - 1)
+    o0 = Og[ir, iq, P]
+    dr = np.where((ir > 0) & (ir < nr - 1), vertex(Og[irm, iq, P], o0, Og[irp, iq, P]), 0.0)
+    dq = np.where((iq > 0) & (iq < nq - 1), vertex(Og[ir, iqm, P], o0, Og[ir, iqp, P]), 0.0)
+    rho = _PA27_RHO[ir] + dr * (_PA27_RHO[1] - _PA27_RHO[0])
+    q = 10.0 ** (_PA27_LQ[iq] + dq * (_PA27_LQ[1] - _PA27_LQ[0]))
+    lr = np.maximum(-2 * J * o0, 0.0)
+    return rho, q, lr
+
+
+def _pa27_kf(Wd: np.ndarray, rho: np.ndarray, q: np.ndarray, ll: bool = False):
+    """Kalman filter of the PCI model on the columns of Wd (T', P), parameters per column
+    (sigma_R = 1; the filter does not depend on the scale). M_0 at its stationary variance,
+    R_0 = W_0 - M_0; a NaN row is a prediction only. Returns (M, R, K) with M, R (T', P) the
+    filtered states and K the last gain of M, or with ``ll`` (sum log S, sum v^2 / S, n): the
+    pieces of the profiled exact log-likelihood."""
+    T_, P = Wd.shape
+    f11 = q / (1 - rho**2)
+    f12, f22 = -f11, f11.copy()
+    m = np.zeros(P)
+    rr = np.where(np.isfinite(Wd[0]), Wd[0], 0.0)
+    K = np.zeros(P)
+    if ll:
+        sls, svs, nn = np.zeros(P), np.zeros(P), np.zeros(P)
+    else:
+        M, R = np.full((T_, P), np.nan), np.full((T_, P), np.nan)
+        M[0], R[0] = m, rr
+    r2_, q_ = rho * rho, q
+    for t in range(1, T_):
+        p11, p12, p22 = r2_ * f11 + q_, rho * f12, f22 + 1
+        mp = rho * m
+        w = Wd[t]
+        ok = np.isfinite(w)
+        a1, a2 = p11 + p12, p12 + p22
+        S = a1 + a2
+        K = a1 / S
+        v = np.where(ok, w - mp - rr, 0.0)
+        m = mp + np.where(ok, K * v, 0.0)
+        rr = np.where(ok, w - m, rr)
+        f11 = np.where(ok, p11 - a1 * a1 / S, p11)
+        f12 = np.where(ok, p12 - a1 * a2 / S, p12)
+        f22 = np.where(ok, p22 - a2 * a2 / S, p22)
+        if ll:
+            sls += np.where(ok, np.log(S), 0.0)
+            svs += v * v / S
+            nn += ok
+        else:
+            M[t], R[t] = m, rr
+    if ll:
+        return sls, svs, nn
+    return M, R, K
+
+
+def _pa27_kf_local(Wc: np.ndarray, rho0: np.ndarray, q0: np.ndarray) -> tuple[np.ndarray, ...]:
+    """Exact profiled likelihood of the PCI model maximised on a local grid (rho +- 0.04,
+    log10 q +- 0.4) around (rho0, q0): (rho, q, LR against a pure random walk)."""
+    n = Wc.shape[0] - 1
+    dW = np.diff(Wc, axis=0)
+    ll_rw = -0.5 * n * np.log(np.maximum((dW * dW).mean(0), 1e-300))
+    best = np.full(len(rho0), -np.inf)
+    br, bq = rho0.copy(), q0.copy()
+    for dr in (-0.04, 0.0, 0.04):
+        rho = np.clip(rho0 + dr, 0.05, 0.995)
+        for dq in (-0.4, 0.0, 0.4):
+            q = q0 * 10.0**dq
+            sls, svs, nn = _pa27_kf(Wc, rho, q, ll=True)
+            llv = -0.5 * (sls + nn * np.log(np.maximum(svs / nn, 1e-300)))
+            up = llv > best
+            best = np.where(up, llv, best)
+            br, bq = np.where(up, rho, br), np.where(up, q, bq)
+    return br, bq, np.maximum(2 * (best - ll_rw), 0.0)
+
+
+def _pa27_fit(Ly: np.ndarray, Lx: np.ndarray, grid) -> dict[str, np.ndarray]:
+    """One direction for the columns of Ly, Lx (W, P) (filled log prices): OLS a, beta; the
+    in-sample spread's ADF t, half-life, sd, sd of its change; the Whittle PCI fit."""
+    xm, ym = Lx.mean(0), Ly.mean(0)
+    xc, yc = Lx - xm, Ly - ym
+    with np.errstate(invalid="ignore", divide="ignore"):
+        b = (xc * yc).sum(0) / (xc * xc).sum(0)
+    Wc = yc - b * xc
+    adf, ehl, sd, sdd = _pa26_adf(Wc)
+    rho, q, lr = _pa27_whittle(np.diff(Wc, axis=0), grid)
+    return {"a": ym - b * xm, "b": b, "adf": adf, "ehl": ehl, "sd": sd, "sdd": sdd,
+            "rho": rho, "q": q, "r2": _pa27_r2(rho, q), "lr": lr}  # fmt: skip
+
+
+def _pa27_topk(st: np.ndarray, key: np.ndarray, k: int, key2: np.ndarray | None = None):
+    """bool mask of the entries among each stock's k largest ``key`` (ties by the larger
+    ``key2``, then by position)."""
+    if len(st) == 0:
+        return np.zeros(0, dtype=bool)
+    k2 = np.zeros(len(st)) if key2 is None else key2
+    o = np.lexsort((np.arange(len(st)), -k2, -key, st))
+    s = st[o]
+    i = np.arange(len(s))
+    start = np.maximum.accumulate(np.where(np.r_[True, s[1:] != s[:-1]], i, 0))
+    out = np.zeros(len(st), dtype=bool)
+    out[o[i - start < k]] = True
+    return out
+
+
+def _pa27_pairtop(y: np.ndarray, x: np.ndarray, key: np.ndarray, ok: np.ndarray, k: int,
+                  key2: np.ndarray | None = None):  # fmt: skip
+    """bool (P,): pairs among the k best by ``key`` (then ``key2``) of either leg, over the
+    ``ok`` pairs."""
+    P = len(y)
+    j = np.flatnonzero(ok)
+    st = np.r_[y[j], x[j]]
+    k2 = None if key2 is None else np.r_[key2[j], key2[j]]
+    m = _pa27_topk(st, np.r_[key[j], key[j]], k, k2)
+    out = np.zeros(P, dtype=bool)
+    out[np.r_[j, j][m]] = True
+    return out
+
+
+def _pa27_hl(rho: np.ndarray) -> np.ndarray:
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(
+            (rho > 0) & (rho < 1),
+            np.log(2.0) / -np.log(np.where((rho > 0) & (rho < 1), rho, 0.5)),
+            np.nan,
+        )
+
+
+def _pa27_one(p, c: Ctx, r: int, cik: np.ndarray, grid) -> dict | None:
+    """One rebuild: {"pci": fields of the stored pairs in their PCI direction, "eg": the same
+    in their Engle-Granger direction, "stats": counts}. Fields: y, x (panel columns), a, b,
+    adf, ehl, sd, sdd, rho, q, r2, lr (Whittle) and, for "pci", rho_k, q_k, r2_k, lr_k (exact
+    likelihood on the local grid)."""
+    W = _PA27_W
+    if r - W + 1 < 0:
+        return None
+    X = np.asarray(_xw(p, c)[r - W + 1 : r + 1], dtype=np.float64)
+    L = np.asarray(p.logp[r - W + 1 : r + 1], dtype=np.float64)
+    okc = p.primary[r] & (p.sic2[r] >= 0)
+    okc &= (np.isfinite(X).sum(0) >= 200) & (np.isfinite(L).sum(0) >= 240)
+    qc = np.flatnonzero(okc)
+    n = len(qc)
+    if n < 40:
+        return None
+    Xm = X[:, qc]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        mu = np.nanmean(Xm, 0)
+        sdx = np.sqrt(np.nanmean((Xm - mu) ** 2, 0))
+    sdx = np.where(sdx > 0, sdx, 1.0)
+    Z = np.where(np.isfinite(Xm), (Xm - mu) / sdx, 0.0)
+    cov = Z.T @ Z
+    dd = np.sqrt(np.diag(cov))
+    dd = np.where(dd > 0, dd, 1.0)
+    Rc = cov / np.outer(dd, dd)
+    del cov, Z
+    s2, ck = p.sic2[r, qc].astype(np.int64), cik[qc]
+    ia, ib = np.triu_indices(n, 1)
+    m = (s2[ia] == s2[ib]) & (ck[ia] != ck[ib])
+    ia, ib = ia[m], ib[m]
+    m = Rc[ia, ib] >= _PA27_CORR
+    ia, ib = ia[m], ib[m]
+    del Rc
+    Lq = _pa26_fill(L[:, qc])
+    P = len(ia)
+    keys = ("a", "b", "adf", "ehl", "sd", "sdd", "rho", "q", "r2", "lr")
+    pci = {k: np.full(P, np.nan) for k in keys}
+    eg = {k: np.full(P, np.nan) for k in keys}
+    flip_p, flip_e = np.zeros(P, dtype=bool), np.zeros(P, dtype=bool)
+    for s0 in range(0, P, 8000):
+        sl = slice(s0, min(s0 + 8000, P))
+        La, Lb = Lq[:, ia[sl]], Lq[:, ib[sl]]
+        d1, d2 = _pa27_fit(La, Lb, grid), _pa27_fit(Lb, La, grid)
+        fp = np.nan_to_num(d2["r2"], nan=-1.0) > np.nan_to_num(d1["r2"], nan=-1.0)
+        fe = np.nan_to_num(d2["adf"], nan=np.inf) < np.nan_to_num(d1["adf"], nan=np.inf)
+        flip_p[sl], flip_e[sl] = fp, fe
+        for k in keys:
+            pci[k][sl] = np.where(fp, d2[k], d1[k])
+            eg[k][sl] = np.where(fe, d2[k], d1[k])
+    yp, xp = np.where(flip_p, ib, ia), np.where(flip_p, ia, ib)
+    ye, xe = np.where(flip_e, ib, ia), np.where(flip_e, ia, ib)
+    with np.errstate(invalid="ignore"):
+        hl = _pa27_hl(pci["rho"])
+        okp = (hl >= _PA27_HL[0]) & (hl <= _PA27_HL[1])
+        okp &= (pci["b"] >= _PA27_BETA[0]) & (pci["b"] <= _PA27_BETA[1])
+        oke = (eg["adf"] <= _PA27_EG) & (eg["ehl"] >= _PA27_HL[0]) & (eg["ehl"] <= _PA27_HL[1])
+        oke &= (eg["b"] >= _PA27_BETA[0]) & (eg["b"] <= _PA27_BETA[1])
+        r2 = np.nan_to_num(pci["r2"], nan=-1.0)
+        r2k, lrk = np.round(r2, 2), np.nan_to_num(pci["lr"], nan=0.0)
+        # stored: every eligible pair; the exact fit only on each stock's top 10 by R2_MR
+        # (plain and among those passing the LR test)
+        kfm = _pa27_pairtop(yp, xp, r2k, okp, _PA27_KEEP, lrk)
+        kfm |= _pa27_pairtop(yp, xp, r2k, okp & (pci["lr"] >= _PA27_LR95), _PA27_KEEP, lrk)
+        keep_p, keep_e = okp, oke
+        stats = {
+            "names": n,
+            "cand": P,
+            "pci50": int((okp & (r2 >= 0.5)).sum()),
+            "pci50_lr": int((okp & (r2 >= 0.5) & (pci["lr"] >= _PA27_LR95)).sum()),
+            "eg": int(oke.sum()),
+            "names_pci50": len(np.unique(np.r_[yp[okp & (r2 >= 0.5)], xp[okp & (r2 >= 0.5)]])),
+            "names_eg": len(np.unique(np.r_[ye[oke], xe[oke]])),
+        }
+    out = {"stats": stats}
+    for nm, d, keep, y, x in (("pci", pci, keep_p, yp, xp), ("eg", eg, keep_e, ye, xe)):
+        j = np.flatnonzero(keep)
+        o = {k: d[k][j] for k in keys}
+        o["y"], o["x"] = qc[y[j]].astype(np.int32), qc[x[j]].astype(np.int32)
+        if nm == "pci":  # exact fit on the kfm pairs, NaN elsewhere (empty sets give empty fields)
+            jk = np.flatnonzero(kfm[j])
+            Wc = Lq[:, y[j[jk]]] - o["a"][jk] - o["b"][jk] * Lq[:, x[j[jk]]]
+            fk = _pa27_kf_local(Wc, o["rho"][jk], o["q"][jk])
+            for nk, v in zip(("rho_k", "q_k", "lr_k"), fk, strict=True):
+                o[nk] = np.full(len(j), np.nan)
+                o[nk][jk] = v
+            o["r2_k"] = _pa27_r2(o["rho_k"], o["q_k"])
+        out[nm] = o
+    return out
+
+
+def _pa27_rebuilds(p, c: Ctx) -> dict:
+    """{r: ``_pa27_one``} for every rebuild row the score rows need (PA26's rows); kept on
+    disk under the research directory (key: code version, panel contents, first rebuild row)
+    when the context persists."""
+    key = "r2pa27_rb"
+    if key in c._cache:
+        return c._cache[key]
+    rows = _pa26_rows(p, c)
+    f = None
+    if c._persist and rows:
+        import hashlib
+        import pickle
+
+        from veyra.research.alphas.base import price_tag
+        from veyra.research.panel import research_dir
+
+        h = hashlib.blake2b(digest_size=8)
+        for a in (p.logp, p.primary, p.sic2, np.asarray(p.dates)):
+            h.update(np.ascontiguousarray(a).view(np.uint8))
+        h.update("|".join(map(str, p.ids)).encode())
+        f = (
+            research_dir()
+            / "r2_pa27"
+            / f"v{_PA27_VER}_{price_tag(p)}_{h.hexdigest()}_{rows[0]}_{p.T}.pkl"
+        )
+        if f.exists():
+            with open(f, "rb") as fh:
+                c._cache[key] = pickle.load(fh)
+            return c._cache[key]
+    cik = np.array([hash(k) if k else -1 - i for i, k in enumerate(p.cik)], dtype=np.int64)
+    grid = _pa27_wgrid()
+    out = {}
+    for r in rows:
+        one = _pa27_one(p, c, r, cik, grid)
+        if one is not None:
+            out[r] = one
+    if f is not None:
+        import os
+        import pickle
+
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f"{f.stem}.{os.getpid()}.tmp")
+        with open(tmp, "wb") as fh:
+            pickle.dump(out, fh, protocol=5)
+        try:
+            os.replace(tmp, f)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+    c._cache[key] = out
+    return out
+
+
+def _pa27_select(d: dict, fit: str, floor: float, k: int, lr: bool, cap: float = 2.0,
+                 rank: str = "r2"):  # fmt: skip
+    """Entries (stock column, pair index, sign: +1 y, -1 x) and the pair fields of one rebuild
+    under a selection: ``fit`` "w" (Whittle), "kf" (exact likelihood, on the pairs that have
+    it) or "eg" (Engle-Granger control: ADF t <= -3.34, half-life 2-20, ranked by the ADF t);
+    PCI fits need half-life 2-20, beta 0.2-5, floor <= R2_MR < cap (and the LR test with
+    ``lr``), ranked by R2_MR (to 2 decimals, ties by the LR) or with ``rank="lr"`` by the LR."""
+    D = d["eg" if fit == "eg" else "pci"]
+    y, x = D["y"].astype(np.int64), D["x"].astype(np.int64)
+    sfx = "_k" if fit == "kf" else ""
+    with np.errstate(invalid="ignore"):
+        if fit == "eg":
+            ok = (D["adf"] <= _PA27_EG) & (D["ehl"] >= _PA27_HL[0]) & (D["ehl"] <= _PA27_HL[1])
+            key, key2 = -np.nan_to_num(D["adf"], nan=0.0), None
+            rho, q = D["rho"], D["q"]
+        else:
+            rho, q = D["rho" + sfx], D["q" + sfx]
+            hl = _pa27_hl(rho)
+            r2 = np.nan_to_num(D["r2" + sfx], nan=-1.0)
+            ok = (hl >= _PA27_HL[0]) & (hl <= _PA27_HL[1]) & (r2 >= floor) & (r2 < cap)
+            ok &= np.isfinite(D["r2" + sfx])
+            if lr:
+                ok &= D["lr" + sfx] >= _PA27_LR95
+            key, key2 = np.round(r2, 2), np.nan_to_num(D["lr" + sfx], nan=0.0)
+            if rank == "lr":
+                key, key2 = key2, r2
+        ok &= (D["b"] >= _PA27_BETA[0]) & (D["b"] <= _PA27_BETA[1])
+    j = np.flatnonzero(ok)
+    st = np.r_[y[j], x[j]]
+    pj = np.r_[j, j]
+    sg = np.r_[np.ones(len(j)), -np.ones(len(j))]
+    m = _pa27_topk(st, np.r_[key[j], key[j]], k, None if key2 is None else np.r_[key2[j], key2[j]])
+    st, pj, sg = st[m], pj[m], sg[m]
+    used, inv = np.unique(pj, return_inverse=True)
+    pf = {"y": y[used], "x": x[used], "a": D["a"][used], "b": D["b"][used], "sd": D["sd"][used],
+          "sdd": D["sdd"][used], "rho": rho[used], "q": q[used],
+          "r2": np.nan_to_num(D["r2" + sfx][used], nan=0.0)}  # fmt: skip
+    return st, inv, sg, pf
+
+
+_PA27_FORMS = ("z", "z15", "raw", "raw15", "dw15", "dm15")
+
+
+def _pa27_build(p, c: Ctx, fit: str, floor: float, k: int, lr: bool, forms: tuple[str, ...],
+                lag: int = 0, wt: bool = False, cap: float = 2.0,
+                rank: str = "r2") -> dict[str, np.ndarray]:  # fmt: skip
+    """(T, N) stock scores at the score row t from the rebuild serving t (before the guards;
+    high = the stock is rich against its pairs): the mean over the stock's pairs of the signed
+    pair reading (``wt``: weighted by R2_MR). Pair readings: ``z`` M^(t - 1) / sd(M^);
+    ``z15`` M^ after a provisional update with the spread at 15:30 of t; ``raw`` the spread
+    W(t - 1) / sd(W); ``raw15`` W at 15:30 / sd(W); ``dw15`` (W at 15:30 - W(t - 5)) / (sd(dW)
+    sqrt 5); ``dm15`` (M^ at 15:30 - M^(t - 5)) / (sd of M^'s 5-session change). A level
+    reading is stopped (NaN) for the rest of the period once |reading| > 4 on a row served.
+    ``lag``: rebuild r serves rows r + 1 + 21 lag .. r + 21 (lag + 1) (the filter runs on)."""
+    import scipy.sparse as sp
+
+    rb = _pa27_rebuilds(p, c)
+    lp = p.logp
+    l15 = (
+        np.asarray(c.logp_1530, dtype=np.float64)
+        if {"z15", "raw15", "dw15", "dm15"} & set(forms)
+        else None
+    )
+    T, N, W = p.T, p.N, _PA27_W
+    out = {f: np.full((T, N), np.nan, dtype=c.float_dtype) for f in forms}
+    for r, d in rb.items():
+        t0, t1 = r + 1 + lag * _PA5_EVERY, min(r + 1 + (lag + 1) * _PA5_EVERY, T)
+        if t0 >= t1:
+            continue
+        st, inv, sg, pf = _pa27_select(d, fit, floor, k, lr, cap, rank)
+        if len(st) == 0:
+            continue
+        y, x = pf["y"], pf["x"]
+        w0 = r - W + 1
+        legs, li = np.unique(np.r_[y, x], return_inverse=True)
+        Lw = _pa26_fill(np.asarray(lp[w0 : r + 1][:, legs], dtype=np.float64))
+        Ls = np.asarray(lp[r + 1 : t1 - 1][:, legs], dtype=np.float64)  # data rows r+1 .. t1-2
+        Lall = np.vstack([Lw, Ls])
+        ly, lx = li[: len(y)], li[len(y) :]
+        Wd = Lall[:, ly] - pf["a"] - pf["b"] * Lall[:, lx]  # data rows w0 .. t1 - 2
+        Mh, Rh, Kl = _pa27_kf(Wd, pf["rho"], pf["q"])
+        sdm = np.nanstd(Mh[_PA27_BURN:W], axis=0, ddof=1)
+        dm5 = Mh[_PA27_BURN + 5 : W] - Mh[_PA27_BURN : W - 5]
+        sdm5 = np.nanstd(dm5, axis=0, ddof=1)
+        rows = np.arange(t0, t1)
+        j = rows - 1 - w0  # data row t - 1
+        reads = {}
+        with np.errstate(invalid="ignore", divide="ignore"):
+            if l15 is not None:
+                L15 = np.asarray(l15[rows][:, legs], dtype=np.float64)
+                W15 = L15[:, ly] - pf["a"] - pf["b"] * L15[:, lx]
+                mp = pf["rho"] * Mh[j]
+                m15 = mp + Kl * (W15 - mp - Rh[j])
+            if "z" in forms:
+                reads["z"] = Mh[j] / sdm
+            if "z15" in forms:
+                reads["z15"] = m15 / sdm
+            if "raw" in forms:
+                reads["raw"] = Wd[j] / pf["sd"]
+            if "raw15" in forms:
+                reads["raw15"] = W15 / pf["sd"]
+            if "dw15" in forms:
+                reads["dw15"] = (W15 - Wd[j - 4]) / (pf["sdd"] * np.sqrt(5.0))
+            if "dm15" in forms:
+                reads["dm15"] = (m15 - Mh[j - 4]) / sdm5
+            # the stop: |level| > 4 on a data row served (t0 - 1 .. t - 1)
+            for f, base in (("z", Mh / sdm), ("raw", Wd / pf["sd"])):
+                if f in reads or f + "15" in reads:
+                    big = np.abs(base[t0 - 1 - w0 : t1 - 1 - w0]) > 4
+                    stop = np.maximum.accumulate(big, axis=0)
+                    for g in (f, f + "15"):
+                        if g in reads:
+                            reads[g] = np.where(stop | (np.abs(reads[g]) > 4), np.nan, reads[g])
+        wv = pf["r2"][inv] if wt else np.ones(len(inv))
+        A = sp.csr_matrix((sg * wv, (inv, st)), shape=(len(y), N))
+        A1 = sp.csr_matrix((np.ones(len(inv)), (inv, st)), shape=(len(y), N))
+        for f, v in reads.items():
+            ok = np.isfinite(v)
+            num = (A.T @ np.where(ok, v, 0.0).T).T
+            den = (A1.T @ ok.T.astype(np.float64)).T
+            with np.errstate(invalid="ignore", divide="ignore"):
+                out[f][rows] = np.where(den > 0, num / den, np.nan)
+    return out
+
+
+def _pa27_get(p, c: Ctx, fit: str = "w", floor: float = 0.5, k: int = 5, lr: bool = False,
+              form: str = "z", lag: int = 0, wt: bool = False, cap: float = 2.0,
+              rank: str = "r2") -> np.ndarray:  # fmt: skip
+    """Cached ``_pa27_build`` reading."""
+    key = f"r2pa27_{fit}_{floor}_{k}_{int(lr)}_{lag}_{int(wt)}_{cap}_{rank}_{form}"
+    if key not in c.cached_keys():
+        c._cache[key] = _pa27_build(p, c, fit, floor, k, lr, (form,), lag, wt, cap, rank)[form]
+    return c._cache[key]
+
+
+def _pa27(p, c: Ctx, form: str = "z", **kw) -> np.ndarray:
+    """The score after the guards: minus the stock's mean signed pair reading."""
+    return _pa5_fin(p, c, -_pa27_get(p, c, form=form, **kw))
+
+
+# ---- batch 1 (planned before any result): the catalogue's form and its variants (R2_MR
+# floor, pairs per stock, the likelihood-ratio test), the fit (exact likelihood), PA8's
+# weighted form, the timing (15:30), the same pairs' plain spread, the PA26 lessons (spread
+# change at 15:30, the previous rebuild's fit) and the Engle-Granger pair controls
+
+
+@alpha(_R, FAMILY, "PA27", "Minus the mean signed z of the Kalman-filtered AR(1) state M^ (/ its "
+       "in-window sd) of the stock's 5 best same-sic2 pairs by R2_MR (random walk + AR(1) "
+       "spread, Whittle ML fit every 21 sessions on 252, R2_MR >= 0.5, half-life 2-20); bars "
+       "to t-1", horizon="1-3w")  # fmt: skip
+def pa27_main(p, c):
+    return _pa27(p, c)
+
+
+@alpha(f"{_R}__r3", FAMILY, "PA27", "PA27 with the R2_MR floor at 0.3", horizon="1-3w")
+def pa27_r3(p, c):
+    return _pa27(p, c, floor=0.3)
+
+
+@alpha(f"{_R}__r7", FAMILY, "PA27", "PA27 with the R2_MR floor at 0.7", horizon="1-3w")
+def pa27_r7(p, c):
+    return _pa27(p, c, floor=0.7)
+
+
+@alpha(f"{_R}__k3", FAMILY, "PA27", "PA27 with each stock's 3 best pairs", horizon="1-3w")
+def pa27_k3(p, c):
+    return _pa27(p, c, k=3)
+
+
+@alpha(f"{_R}__k10", FAMILY, "PA27", "PA27 with each stock's 10 best pairs", horizon="1-3w")
+def pa27_k10(p, c):
+    return _pa27(p, c, k=10)
+
+
+@alpha(f"{_R}__lr", FAMILY, "PA27", "PA27 with pairs also passing the likelihood-ratio test "
+       "against a pure random walk (5% value simulated under the same pipeline)",
+       horizon="1-3w")  # fmt: skip
+def pa27_lr(p, c):
+    return _pa27(p, c, lr=True)
+
+
+@alpha(f"{_R}__kf", FAMILY, "PA27", "PA27 with the exact Kalman likelihood (local grid around "
+       "the Whittle fit) for the parameters, the selection and the filter", horizon="1-3w")  # fmt: skip
+def pa27_kf(p, c):
+    return _pa27(p, c, fit="kf")
+
+
+@alpha(f"{_R}__wt", FAMILY, "PA27", "PA8's weighted form: no R2_MR floor, each pair's z weighted "
+       "by its R2_MR (5 best pairs)", horizon="1-3w")  # fmt: skip
+def pa27_wt(p, c):
+    return _pa27(p, c, floor=0.0, wt=True)
+
+
+@alpha(f"{_R}__1530", FAMILY, "PA27", "PA27 with M^ after a provisional Kalman update on the "
+       "spread at 15:30 of t (logp_1530 of both legs)", horizon="1-3w")  # fmt: skip
+def pa27_1530(p, c):
+    return _pa27(p, c, form="z15")
+
+
+@alpha(f"{_R}__raw", FAMILY, "PA27", "Same pairs, the plain spread: minus the mean signed "
+       "W(t-1) / sd(W), stopped above 4 (does trading only the AR state help?)",
+       horizon="1-3w")  # fmt: skip
+def pa27_raw(p, c):
+    return _pa27(p, c, form="raw")
+
+
+@alpha(f"{_R}__dw5_1530", FAMILY, "PA27", "Same pairs, minus the change of the spread from the "
+       "close of t-5 to 15:30 of t over sd(dW) sqrt 5 (PA26's best reading)", horizon="1w")  # fmt: skip
+def pa27_dw5_1530(p, c):
+    return _pa27(p, c, form="dw15")
+
+
+@alpha(f"{_R}__lag", FAMILY, "PA27", "PA27 served by the previous rebuild's pairs and parameters "
+       "(the filter runs on; every M^ at least 21 sessions out of sample)", horizon="1-3w")  # fmt: skip
+def pa27_lag(p, c):
+    return _pa27(p, c, lag=1)
+
+
+@alpha(f"{_R}__ctrl_eg", FAMILY, "PA27", "Control (rx_stat_coint at decision-1 timing): same "
+       "candidates, Engle-Granger pairs (ADF t <= -3.34, half-life 2-20), each stock's 3 best by "
+       "ADF t, minus the mean signed spread z at t-1", horizon="1-3w")  # fmt: skip
+def pa27_ctrl_eg(p, c):
+    return _pa27(p, c, fit="eg", k=3, form="raw")
+
+
+@alpha(f"{_R}__ctrl_eg5", FAMILY, "PA27", "Control: __ctrl_eg with 5 pairs per stock "
+       "(like-for-like with the main)", horizon="1-3w")  # fmt: skip
+def pa27_ctrl_eg5(p, c):
+    return _pa27(p, c, fit="eg", k=5, form="raw")
+
+
+# ---- batch 2 (diagnosis: the selected pairs are near-pure AR (median R2_MR 0.996, 79% above
+# 0.95), so M^ ~ W and the main (0.81) ~ the plain spread on the same pairs (0.78), below the
+# Engle-Granger control (0.93 / 0.99); R2_MR >= 0.5 passes 37% of candidates (45% of
+# simulated non-cointegrated pairs), so the floor selects little. The LR test (1.11) and the
+# exact likelihood (1.00) help; 15:30 helps (0.95); the spread change at 15:30 is 1.60. At the
+# pair level fading M^ beats fading W only for R2_MR 0.8-0.95, where the RW part is material.
+# Tests: the partial band R2_MR < 0.95, ranking by the LR, the exact fit with the LR test, the
+# LR selection at 15:30, the change of M^, the lag device on the changes, the EG controls at
+# 15:30)
+
+
+@alpha(f"{_R}__band", FAMILY, "PA27", "PA27 on partially cointegrated pairs only: 0.5 <= R2_MR "
+       "< 0.95 (a material random-walk part)", horizon="1-3w")  # fmt: skip
+def pa27_band(p, c):
+    return _pa27(p, c, cap=0.95)
+
+
+@alpha(f"{_R}__band_raw", FAMILY, "PA27", "Control for __band: the same pairs, the plain spread "
+       "W(t-1) / sd(W)", horizon="1-3w")  # fmt: skip
+def pa27_band_raw(p, c):
+    return _pa27(p, c, cap=0.95, form="raw")
+
+
+@alpha(f"{_R}__band_lr", FAMILY, "PA27", "__band with the likelihood-ratio test", horizon="1-3w")
+def pa27_band_lr(p, c):
+    return _pa27(p, c, cap=0.95, lr=True)
+
+
+@alpha(f"{_R}__bylr", FAMILY, "PA27", "PA27 with each stock's 5 pairs of largest LR against a "
+       "pure random walk (R2_MR >= 0.5, half-life 2-20)", horizon="1-3w")  # fmt: skip
+def pa27_bylr(p, c):
+    return _pa27(p, c, rank="lr")
+
+
+@alpha(f"{_R}__kf_lr", FAMILY, "PA27", "__kf (exact likelihood) with the likelihood-ratio test",
+       horizon="1-3w")  # fmt: skip
+def pa27_kf_lr(p, c):
+    return _pa27(p, c, fit="kf", lr=True)
+
+
+@alpha(f"{_R}__lr_1530", FAMILY, "PA27", "__lr with M^ after a provisional update at 15:30 of t",
+       horizon="1-3w")  # fmt: skip
+def pa27_lr_1530(p, c):
+    return _pa27(p, c, lr=True, form="z15")
+
+
+@alpha(f"{_R}__dm5_1530", FAMILY, "PA27", "Minus the change of M^ from the close of t-5 to 15:30 "
+       "of t over its in-window sd (the AR state's recent move)", horizon="1w")  # fmt: skip
+def pa27_dm5_1530(p, c):
+    return _pa27(p, c, form="dm15")
+
+
+@alpha(f"{_R}__dw5_1530_lag", FAMILY, "PA27", "__dw5_1530 served by the previous rebuild's pairs "
+       "and hedge (every spread value out of sample)", horizon="1w")  # fmt: skip
+def pa27_dw5_1530_lag(p, c):
+    return _pa27(p, c, form="dw15", lag=1)
+
+
+@alpha(f"{_R}__dm5_1530_lag", FAMILY, "PA27", "__dm5_1530 served by the previous rebuild",
+       horizon="1w")  # fmt: skip
+def pa27_dm5_1530_lag(p, c):
+    return _pa27(p, c, form="dm15", lag=1)
+
+
+@alpha(f"{_R}__ctrl_eg_1530", FAMILY, "PA27", "Control: __ctrl_eg5 with the spread at 15:30 of t",
+       horizon="1-3w")  # fmt: skip
+def pa27_ctrl_eg_1530(p, c):
+    return _pa27(p, c, fit="eg", k=5, form="raw15")
+
+
+@alpha(f"{_R}__ctrl_eg_dw5_1530", FAMILY, "PA27", "Control: the Engle-Granger pairs' spread "
+       "change from the close of t-5 to 15:30 of t (5 pairs), like-for-like with __dw5_1530",
+       horizon="1w")  # fmt: skip
+def pa27_ctrl_eg_dw5_1530(p, c):
+    return _pa27(p, c, fit="eg", k=5, form="dw15")
+
+
+# ---- batch 3 (diagnosis: on genuinely partial pairs (0.5 <= R2_MR < 0.95) fading M^ beats
+# fading the plain spread, 1.11 against 0.78, and with the LR test the band reaches 1.61 (IC t
+# 1.8): the thesis works where the random-walk part is material and the AR part is
+# evidenced. The 15:30 update lifts the LR selection (1.11 -> 1.39). The change readings are
+# 1.60 (spread or M^), and the lag device does not help them here. Tests: the band with the
+# LR test at 15:30, its plain-spread control, its plateau (pairs per stock, band edges, the
+# floor), the change of M^ on the band, and level-change blends as in PA26)
+
+
+@alpha(f"{_R}__band_lr_1530", FAMILY, "PA27", "__band_lr with M^ after a provisional update at "
+       "15:30 of t", horizon="1-3w")  # fmt: skip
+def pa27_band_lr_1530(p, c):
+    return _pa27(p, c, cap=0.95, lr=True, form="z15")
+
+
+@alpha(f"{_R}__band_lr_raw", FAMILY, "PA27", "Control for __band_lr: the same pairs, the plain "
+       "spread W(t-1) / sd(W)", horizon="1-3w")  # fmt: skip
+def pa27_band_lr_raw(p, c):
+    return _pa27(p, c, cap=0.95, lr=True, form="raw")
+
+
+@alpha(f"{_R}__band_lr_k3", FAMILY, "PA27", "__band_lr with each stock's 3 best pairs",
+       horizon="1-3w")  # fmt: skip
+def pa27_band_lr_k3(p, c):
+    return _pa27(p, c, cap=0.95, lr=True, k=3)
+
+
+@alpha(f"{_R}__band_lr_k10", FAMILY, "PA27", "__band_lr with each stock's 10 best pairs",
+       horizon="1-3w")  # fmt: skip
+def pa27_band_lr_k10(p, c):
+    return _pa27(p, c, cap=0.95, lr=True, k=10)
+
+
+@alpha(f"{_R}__band90_lr", FAMILY, "PA27", "__band_lr with R2_MR < 0.9", horizon="1-3w")
+def pa27_band90_lr(p, c):
+    return _pa27(p, c, cap=0.9, lr=True)
+
+
+@alpha(f"{_R}__band98_lr", FAMILY, "PA27", "__band_lr with R2_MR < 0.98", horizon="1-3w")
+def pa27_band98_lr(p, c):
+    return _pa27(p, c, cap=0.98, lr=True)
+
+
+@alpha(f"{_R}__band_lr_r3", FAMILY, "PA27", "__band_lr with the R2_MR floor at 0.3",
+       horizon="1-3w")  # fmt: skip
+def pa27_band_lr_r3(p, c):
+    return _pa27(p, c, floor=0.3, cap=0.95, lr=True)
+
+
+@alpha(f"{_R}__band_lr_dm5_1530", FAMILY, "PA27", "__dm5_1530 (the change of M^ to 15:30) on "
+       "the __band_lr pairs", horizon="1w")  # fmt: skip
+def pa27_band_lr_dm5_1530(p, c):
+    return _pa27(p, c, cap=0.95, lr=True, form="dm15")
+
+
+def _pa27_blend(a: np.ndarray, b: np.ndarray, union: bool = False) -> np.ndarray:
+    """Equal blend of the cross-sectional ranks (centred); ``union``: the mean of the ranks
+    a name has, else only names with both."""
+    ra, rb_ = ops.cs_rank(a), ops.cs_rank(b)
+    if union:
+        n = np.isfinite(ra).astype(np.float64) + np.isfinite(rb_)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(n > 0, (np.nan_to_num(ra) + np.nan_to_num(rb_)) / n, np.nan)
+    return np.where(np.isfinite(ra) & np.isfinite(rb_), 0.5 * (ra + rb_), np.nan)
+
+
+@alpha(f"{_R}__blend_1530", FAMILY, "PA27", "Equal blend of the ranks of __band_lr_1530 (the AR "
+       "state on partial pairs) and __dm5_1530 (the change of M^ on the main's pairs), names "
+       "with either (union)", horizon="1-2w")  # fmt: skip
+def pa27_blend_1530(p, c):
+    a = _pa27(p, c, cap=0.95, lr=True, form="z15")
+    return _pa27_blend(a, _pa27(p, c, form="dm15"), union=True)
+
+
+@alpha(f"{_R}__blendi_1530", FAMILY, "PA27", "__blend_1530 on names with both readings only",
+       horizon="1-2w")  # fmt: skip
+def pa27_blendi_1530(p, c):
+    a = _pa27(p, c, cap=0.95, lr=True, form="z15")
+    return _pa27_blend(a, _pa27(p, c, form="dm15"))
