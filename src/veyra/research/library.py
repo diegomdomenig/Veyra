@@ -308,7 +308,7 @@ def _prepare(names: list[str], window: str, v: str | None, two_way: bool | None)
 
 
 # bump to check every alpha again (e.g. after the leak harness gains a check)
-LEAK_CHECK_VERSION = 1
+LEAK_CHECK_VERSION = 2  # 2 (2026-12-18): a score constant across names is untestable, not a pass
 
 
 def leak_checks_path() -> Path:

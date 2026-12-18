@@ -216,6 +216,25 @@ def test_check_alpha_reports_untestable_and_errors():
                    "future_rows: error: KeyError: 'needs a table'"]  # fmt: skip
 
 
+def test_check_alpha_calls_a_score_constant_across_names_untestable():
+    """An alpha built on an event table with no rows for the synthetic ids scores 0 everywhere:
+    every check would pass on it without testing anything, so each reports it untestable
+    (2026-12-18). A score that does vary is still tested."""
+    out = leak.check_alpha(lambda p, c: np.zeros(p.ret.shape), T=300, N=20, T_long=1100,
+                           N_long=10)  # fmt: skip
+    assert [m.split(":")[0] for m in out] == ["same_day", "future_rows", "lookback"]
+    assert all("untestable on synthetic data" in m and "varies across names" in m for m in out)
+    # one name off the constant (here reading the next day's return) makes it testable, and
+    # the leak is caught
+    def leaky(p, c):
+        s = np.zeros(p.ret.shape)
+        s[:-1, 0] = np.nan_to_num(p.ret[1:, 0])
+        return s
+
+    out = leak.check_alpha(leaky, T=300, N=20, lookback=False)
+    assert out and not any("untestable" in m for m in out)
+
+
 def test_check_alpha_seeds_the_etf_series():
     """An r2 alpha reading the ETF series gets synthetic ones, not the real data root."""
     from veyra.research.alphas import REGISTRY

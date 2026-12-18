@@ -55,6 +55,30 @@ MID: dict[str, tuple[str, ...]] = {
 
 # no finite score on synthetic data (the check would test nothing): {name: {check: why}}
 UNTESTABLE: dict[str, dict[str, str]] = {
+    # score constant across names on synthetic data: the event / fundamentals tables they read
+    # have no rows for the synthetic ids, so every check passed on a constant (0) without
+    # testing anything (counted as passes until 2026-12-18). Their timing was checked with
+    # seeded tables in the thesis reports (docs/alpha_research/reports/).
+    **{
+        n: dict.fromkeys(c, "constant score: its tables have no rows for the synthetic ids")
+        for n, c in {
+            "dx_div_raise_miss": ("future_rows", "lookback"),
+            "r2_al1_fda_decision_reaction_drift": CHECKS,
+            "r2_ea1_surp_firmz": CHECKS,
+            "r2_fc1_growth_accel_sur": CHECKS,
+            "r2_fl18_accountability_cluster": CHECKS,
+            "r2_fq2_cbop_true": CHECKS,
+            "r2_fs29_cover_vs_bs_gap": CHECKS,
+            "r2_in1_buy_scaled": CHECKS,
+            "r2_lc11_passenger_rev": CHECKS,
+            "r2_ma4_credit_leads_equity": ("same_day", "future_rows"),
+            "r2_ow1_skill_trade_follow": CHECKS,
+            "r2_pr17_predicted_jump_premium": CHECKS,
+            "r2_sh1_svr_level_structural": CHECKS,
+            "r2_xs11_uncovered_filing": CHECKS,
+            "r2_xs11_unfiled_news_move": CHECKS,
+        }.items()
+    },
     # gated to names whose ETF regression R2 is high: none on random data
     "r2_pa1_etf_resid_s__r2hi": dict.fromkeys(CHECKS, "no name passes the R2 gate"),
     # read the ticker map from the data root directly (not through ctx.get), so they cannot

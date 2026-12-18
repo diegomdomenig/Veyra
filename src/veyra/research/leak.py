@@ -349,8 +349,9 @@ def _perturb_rows(
         pick = rng.choice(rest, size=min(rows, rest.size), replace=False) if rest.size else []
         rows = sorted({*fixed, *(int(t) for t in pick)})
     rows = [int(t) for t in rows]
-    if not any(np.isfinite(base[t]).any() for t in rows):
-        raise AssertionError(f"no finite {what} on the tested rows: the test checks nothing")
+    if not any(_varies(base[t]) for t in rows):
+        raise AssertionError(f"no finite {what} that varies across names on the tested rows: "
+                             "the test checks nothing")  # fmt: skip
     for t in rows:
         p2, f2 = _move_close(p, fund, t, rng)
         extra = {k: _bump(v, t, rng) for k, v in (post_cutoff or {}).items()}
@@ -448,8 +449,9 @@ def assert_no_future_rows(
     t0s = future_t0s(p.T, start_row) if t0 is None else ([t0] if isinstance(t0, int) else t0)
     t0s = sorted(int(t) for t in t0s)
     base = _score(fn, p, snap, fund, start_row, seed)
-    if not any(np.isfinite(base[max(t - 20, 0) : t + 1]).any() for t in t0s):
-        raise AssertionError("no finite score before t0: the test checks nothing")
+    if not any(_varies(base[max(t - 20, 0) : t + 1]) for t in t0s):
+        raise AssertionError("no finite score that varies across names before t0: the test "
+                             "checks nothing")  # fmt: skip
     # one draw of every changed input from the first t0 on; each t0 takes its rows after t0
     lo = slice(t0s[0] + 1, None)
     fields = {
@@ -531,8 +533,9 @@ def assert_lookback_cap(
     cuts = [int(c) for c in cuts]
     base = _score(fn, p, snap, fund, start_row, seed)
     checked = base[min(cuts) + max_lookback :]
-    if not np.isfinite(checked).any():
-        raise AssertionError("no finite score on the checked rows: the test checks nothing")
+    if not _varies(checked):
+        raise AssertionError("no finite score that varies across names on the checked rows: "
+                             "the test checks nothing")  # fmt: skip
     if atol is None:
         atol = 1e-9 * float(np.nanmax(np.abs(checked)))
     for c in cuts:
@@ -604,6 +607,20 @@ def _problem(check: str, e: BaseException) -> str:
         head = "untestable on synthetic data: " if "checks nothing" in str(e) else ""
         return f"{check}: {head}{' | '.join(msg[:5])}"[:600]
     return f"{check}: error: {type(e).__name__}: {e}"[:600]
+
+
+def _varies(x: np.ndarray) -> bool:
+    """True when some row of ``x`` (or the single row ``x``) holds two different finite values.
+    A score constant across names on every tested row (all 0, as an alpha built on an event
+    table that has no rows for the synthetic ids gives) carries nothing a check could catch:
+    the checks report it "untestable" instead of passing it (2026-12-18)."""
+    x = np.asarray(x, dtype=np.float64)
+    ok = np.isfinite(x)
+    if not ok.any():
+        return False
+    lo = np.where(ok, x, np.inf).min(axis=-1)
+    hi = np.where(ok, x, -np.inf).max(axis=-1)
+    return bool(np.any(hi > lo))
 
 
 def check_alpha(
