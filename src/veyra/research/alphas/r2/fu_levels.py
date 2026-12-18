@@ -1170,3 +1170,499 @@ def fq16_ctrl_oi_nord(p, c):
        "at all?)")  # fmt: skip
 def fq16_tag(p, c):
     return _fq16_in_loss(p, c, np.where(_fq16_rdtag(p, c), 1.0, -1.0))
+
+
+# --------------------------------------------------------------------------- FQ29 cash_backing_3y
+# Over one year cash and earnings differ for good reasons; over three years they should
+# converge. A firm whose cumulative free cash flow stays far below its cumulative earnings has
+# built up assets of doubtful value, and a correction follows (Sloan 1996; Richardson, Sloan,
+# Soliman, Tuna 2005). Report: docs/alpha_research/reports/fu_levels/FQ29.md.
+# Timing: one row per (cik, period end) for quarters with net income, operating cash flow and
+# assets all tagged, dated t_Q = the latest ``avail`` of those three. An older quarter's flows
+# (and the year-earlier assets, capex, D&A) count only if they were public by t_Q, so a late
+# first report of an old quarter never moves a row later or changes it afterwards. Input rows
+# whose period end is less than 10 days before their ``avail`` are dropped (as FQ16).
+# Look-back (decision 12): at most 16 quarters (12 in the main score), and a score is blanked
+# on sessions more than 1,440 calendar days after its oldest input's ``avail``.
+
+_FQ29_FLOWS = ("net_income_q", "cfo_q", "capex_q", "dna_q")
+_FQ29_ITEMS = [*_FQ29_FLOWS, "assets"]
+_FQ29_WINDOWS = (4, 8, 12, 16)  # quarters summed
+_FQ29_MAX_AGE = 1440  # calendar days, oldest input avail to session (< 1,008 sessions)
+
+
+def _fq29_need(n: int) -> int:
+    """Quarters needed in an n-quarter window: all 4 for one year, else max(6, n / 2)
+    (the catalogue's ``hist``)."""
+    return 4 if n == 4 else max(6, n // 2)
+
+
+def _fq29_frame() -> pl.DataFrame:
+    """One row per (cik, period end) with ``av`` (t_Q) and, per window n (quarters k = 0..n-1
+    with net income and CFO both public by t_Q; capex and D&A 0 where not public by then), the
+    window sums annualised (x 4 / quarters counted) over A_avg = (assets + assets 4 quarters
+    earlier) / 2, or assets alone:
+
+    - ``sni<n>`` net income; ``scfo<n>`` CFO; ``sfcf<n>`` CFO - capex;
+    - ``acc<n>`` = sfcf - sni (the catalogue score: cash backing, high = cash-backed);
+    - ``oacc<n>`` = scfo - sni (operating accruals only, variant b);
+    - ``ratio<n>`` = sum FCF / sum net income clipped to [-1, 3], where sum net income > 0;
+    - ``wc<n>`` = scfo - sdna - sni (minus accruals other than D&A) and ``inv<n>`` = sdna - scapex
+      (minus net investment), only where D&A is counted in every quarter used; acc = wc + inv;
+    - ``old<n>``: the earliest ``avail`` of any input the window's quantities read.
+
+    A window with fewer quarters than ``_fq29_need`` gives NaN (the row still hides older ones).
+    ``accaw12``: acc12 over the mean of assets now and 4, 8 and 12 quarters earlier."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = D.long_items(_FQ29_ITEMS).filter(
+        (pl.col("avail") - pl.col("end")).dt.total_days() >= _FQ16_MIN_LAG
+    )
+    w = None
+    for it in _FQ29_ITEMS:
+        part = df.filter(pl.col("item") == it).select(
+            "cik", "end", pl.col("value").alias(it), pl.col("avail").alias(f"{it}__av")
+        )
+        w = part if w is None else w.join(part, on=["cik", "end"], how="full", coalesce=True)
+    w = w.sort("cik", "end")
+    ni, cf, cx, dn = _FQ29_FLOWS
+    fl = list(_FQ29_FLOWS)
+    cur = pl.col(ni).is_not_null() & pl.col(cf).is_not_null() & pl.col("assets").is_not_null()
+    out = w.filter(cur).with_columns(
+        _mx(f"{ni}__av", f"{cf}__av", "assets__av").alias("tq"),
+        *[pl.col(c).alias(f"{c}_0") for c in fl],
+        *[pl.col(f"{c}__av").alias(f"{c}__av_0") for c in fl],
+    )
+    # lagged quarters are matched among periods that have the item(s) needed, so a period end
+    # with other items only (a 52/53-week or transition date) cannot hide a real quarter
+    wq = w.filter(pl.col(ni).is_not_null() & pl.col(cf).is_not_null())
+    wa = w.filter(pl.col("assets").is_not_null())
+    for k in range(1, max(_FQ29_WINDOWS)):
+        j = D.lag_join(wq, fl, k).select(
+            "cik", "end",
+            *[pl.col(f"{c}__l").alias(f"{c}_{k}") for c in fl],
+            *[pl.col(f"{c}__av__l").alias(f"{c}__av_{k}") for c in fl],
+        )  # fmt: skip
+        out = out.join(j, on=["cik", "end"], how="left")
+    for k in (4, 8, 12):
+        j = D.lag_join(wa, ["assets"], k).select(
+            "cik",
+            "end",
+            pl.col("assets__l").alias(f"a_{k}"),
+            pl.col("assets__av__l").alias(f"a__av_{k}"),
+        )
+        out = out.join(j, on=["cik", "end"], how="left")
+    tq = pl.col("tq")
+
+    def pub(c: str, k: int) -> pl.Expr:  # value of c in quarter k, public by t_Q
+        return pl.col(f"{c}_{k}").is_not_null() & (pl.col(f"{c}__av_{k}") <= tq)
+
+    def apub(k: int) -> pl.Expr:
+        return (
+            pl.col(f"a_{k}").is_not_null() & (pl.col(f"a__av_{k}") <= tq) & (pl.col(f"a_{k}") > 0)
+        )
+
+    cols = []
+    for k in range(max(_FQ29_WINDOWS)):
+        v = pub(ni, k) & pub(cf, k)
+        ucx, udn = v & pub(cx, k), v & pub(dn, k)
+        cols += [
+            v.alias(f"v_{k}"),
+            pl.when(v).then(pl.col(f"{ni}_{k}")).otherwise(0.0).alias(f"ni_{k}"),
+            pl.when(v).then(pl.col(f"{cf}_{k}")).otherwise(0.0).alias(f"cf_{k}"),
+            pl.when(ucx).then(pl.col(f"{cx}_{k}")).otherwise(0.0).alias(f"cx_{k}"),
+            pl.when(udn).then(pl.col(f"{dn}_{k}")).otherwise(0.0).alias(f"dn_{k}"),
+            udn.alias(f"udn_{k}"),
+            pl.when(v).then(
+                pl.min_horizontal(
+                    pl.col(f"{ni}__av_{k}"), pl.col(f"{cf}__av_{k}"),
+                    pl.when(ucx).then(pl.col(f"{cx}__av_{k}")),
+                    pl.when(udn).then(pl.col(f"{dn}__av_{k}")),
+                )
+            ).alias(f"o_{k}"),
+        ]  # fmt: skip
+    out = out.with_columns(cols)
+    a = pl.col("assets")
+    a_avg = pl.when(apub(4)).then((a + pl.col("a_4")) / 2).otherwise(a)
+    a_av_old = pl.when(apub(4)).then(pl.col("a__av_4")).otherwise(pl.col("assets__av"))
+    aw = [a, *[pl.when(apub(k)).then(pl.col(f"a_{k}")) for k in (4, 8, 12)]]
+    a_win = pl.mean_horizontal(*aw)
+    aw_old = pl.min_horizontal(
+        pl.col("assets__av"), *[pl.when(apub(k)).then(pl.col(f"a__av_{k}")) for k in (4, 8, 12)]
+    )
+    out = out.with_columns(
+        pl.when(a_avg > 0).then(a_avg).alias("a_avg"),
+        pl.when(a_win > 0).then(a_win).alias("a_win"),
+        a_av_old.alias("a_old"),
+        aw_old.alias("aw_old"),
+    )
+    q = []
+    for n in _FQ29_WINDOWS:
+        ks = range(n)
+        cnt = pl.sum_horizontal(*[pl.col(f"v_{k}").cast(pl.Int32) for k in ks])
+        ndn = pl.sum_horizontal(*[pl.col(f"udn_{k}").cast(pl.Int32) for k in ks])
+        ok = cnt >= _fq29_need(n)
+        s_ni = pl.sum_horizontal(*[pl.col(f"ni_{k}") for k in ks])
+        s_cf = pl.sum_horizontal(*[pl.col(f"cf_{k}") for k in ks])
+        s_cx = pl.sum_horizontal(*[pl.col(f"cx_{k}") for k in ks])
+        s_dn = pl.sum_horizontal(*[pl.col(f"dn_{k}") for k in ks])
+        f = 4.0 / cnt.cast(pl.Float64)  # annualised
+
+        def per(x: pl.Expr, den: str = "a_avg", ok=ok, f=f) -> pl.Expr:
+            return pl.when(ok).then(x * f / pl.col(den))
+
+        okd = ok & (ndn == cnt)
+        q += [
+            per(s_ni).alias(f"sni{n}"),
+            per(s_cf).alias(f"scfo{n}"),
+            per(s_cf - s_cx).alias(f"sfcf{n}"),
+            per(s_cf - s_cx - s_ni).alias(f"acc{n}"),
+            per(s_cf - s_ni).alias(f"oacc{n}"),
+            pl.when(ok & (s_ni > 0))
+            .then(((s_cf - s_cx) / s_ni).clip(-1.0, 3.0))
+            .alias(f"ratio{n}"),
+            pl.when(ok & (s_ni > 0)).then((s_cf - s_cx) / s_ni).alias(f"rraw{n}"),
+            pl.when(ok & (s_ni > 0)).then(s_cf / s_ni).alias(f"rcfo{n}"),
+            pl.when(okd & (s_ni > 0)).then((s_cf - s_dn) / s_ni).alias(f"rwc{n}"),
+            pl.when(okd & (s_ni > 0)).then((s_dn - s_cx) / s_ni).alias(f"rinv{n}"),
+            per(s_cf - s_dn - s_ni, ok=okd).alias(f"wc{n}"),
+            per(s_dn - s_cx, ok=okd).alias(f"inv{n}"),
+            pl.min_horizontal(*[pl.col(f"o_{k}") for k in ks], pl.col("a_old")).alias(f"old{n}"),
+        ]
+        if n == 12:
+            q += [
+                per(s_cf - s_cx - s_ni, den="a_win").alias("accaw12"),
+                pl.min_horizontal(*[pl.col(f"o_{k}") for k in ks], pl.col("aw_old")).alias(
+                    "oldaw12"
+                ),
+            ]
+    # the two years before the latest one (quarters 4-11, at least 4 counted): dated and
+    # aged with the 12-quarter window
+    ks = range(4, 12)
+    cnt = pl.sum_horizontal(*[pl.col(f"v_{k}").cast(pl.Int32) for k in ks])
+    s_old = pl.sum_horizontal(
+        *[pl.col(f"cf_{k}") - pl.col(f"cx_{k}") - pl.col(f"ni_{k}") for k in ks]
+    )
+    q.append(
+        pl.when(cnt >= 4)
+        .then(s_old * 4.0 / cnt.cast(pl.Float64) / pl.col("a_avg"))
+        .alias("accold12")
+    )
+    # persistence: share of the three trailing years (quarters 4j..4j+3, at least 3 counted;
+    # at least 2 such years) in which free cash flow covered net income
+    yrs, cov = [], []
+    for j in range(3):
+        kj = range(4 * j, 4 * j + 4)
+        okj = pl.sum_horizontal(*[pl.col(f"v_{k}").cast(pl.Int32) for k in kj]) >= 3
+        gap = pl.sum_horizontal(
+            *[pl.col(f"cf_{k}") - pl.col(f"cx_{k}") - pl.col(f"ni_{k}") for k in kj]
+        )
+        yrs.append(okj.cast(pl.Int32))
+        cov.append((okj & (gap >= 0)).cast(pl.Int32))
+    ny = pl.sum_horizontal(*yrs)
+    q.append(pl.when(ny >= 2).then(pl.sum_horizontal(*cov) / ny.cast(pl.Float64)).alias("pers12"))
+    return out.select("cik", "end", tq.alias("av"), *q)
+
+
+def _fq29_old(q: str) -> str:
+    """The ``old`` column that dates the oldest input of quantity ``q``."""
+    if q == "accaw12":
+        return "oldaw12"
+    return "old" + "".join(ch for ch in q if ch.isdigit())
+
+
+def _fq29_lay(p, c: Ctx, q: str) -> np.ndarray:
+    """FQ29 quantity ``q`` on the panel (``dx._fn_data.lay``: the latest row available by the
+    session, NaN where that row lacks ``q``), blanked where its oldest input is more than
+    ``_FQ29_MAX_AGE`` calendar days old."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    fr = _FRAME.get("fq29")
+    if fr is None:
+        fr = _FRAME["fq29"] = _fq29_frame()
+    v, _ = D.lay(p, fr.select("cik", "end", pl.col(q).alias("x"), pl.col("av").alias("avail")))
+    oc = _fq29_old(q)
+
+    def old():
+        sel = fr.select(
+            "cik", "end", pl.col(oc).cast(pl.Int32).alias("x"), pl.col("av").alias("avail")
+        )
+        return D.lay(p, sel)[0]
+
+    o = c.get(f"r2fq29_{oc}", old, double=True)
+    day = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+    with np.errstate(invalid="ignore"):
+        return np.where(day - o <= _FQ29_MAX_AGE, v, np.nan).astype(np.float32)
+
+
+def _fq29_val(p, c: Ctx, q: str) -> np.ndarray:
+    """FQ29 quantity ``q`` on the panel (cached), NaN for financials (2-digit SIC 60-67)."""
+    v = c.get(f"r2fq29_lay_{q}", lambda: _fq29_lay(p, c, q))
+    sic = c.sic
+    return np.where((sic >= 60) & (sic <= 67), np.nan, v).astype(np.float32)
+
+
+def _fq29(name: str, desc: str, **kw):
+    return alpha(f"r2_fq29_cash_backing_3y{name}", FAMILY, "FQ29", desc, horizon="6-12m", **kw)
+
+
+@_fq29("", "Cash backing over 12 quarters: (sum of free cash flow - sum of net income) / "
+       "average assets, annualised (at least 6 of the 12 quarters); ex-financials")  # fmt: skip
+def fq29_main(p, c):
+    return _fq29_val(p, c, "acc12")
+
+
+@_fq29("__cfo", "As the main score with operating cash flow instead of free cash flow (no "
+       "capex): 12-quarter operating accruals (variant b)")  # fmt: skip
+def fq29_cfo(p, c):
+    return _fq29_val(p, c, "oacc12")
+
+
+@_fq29("__q8", "As the main score over 8 quarters (at least 6; variant c)")
+def fq29_q8(p, c):
+    return _fq29_val(p, c, "acc8")
+
+
+@_fq29("__q16", "As the main score over 16 quarters (at least 8; variant c)")
+def fq29_q16(p, c):
+    return _fq29_val(p, c, "acc16")
+
+
+@_fq29("__ratio", "Sum of free cash flow / sum of net income over 12 quarters, clipped to "
+       "[-1, 3], firms with positive summed net income only (variant d)")  # fmt: skip
+def fq29_ratio(p, c):
+    return _fq29_val(p, c, "ratio12")
+
+
+@_fq29("__vs", "The main score sized by inverse volatility", scale="vol")
+def fq29_vs(p, c):
+    return _fq29_val(p, c, "acc12")
+
+
+@_fq29("__ind", "The main score minus its 2-digit-SIC median that session (capital intensity "
+       "differs by industry)")  # fmt: skip
+def fq29_ind(p, c):
+    return c.get("r2fq29_ind", lambda: _ind(_fq29_val(p, c, "acc12"), c.sic, c.univ))
+
+
+@_fq29("__awin", "As the main score over the mean of assets now and 4, 8 and 12 quarters "
+       "earlier (the window's assets)")  # fmt: skip
+def fq29_awin(p, c):
+    return _fq29_val(p, c, "accaw12")
+
+
+@_fq29("__ctrl_acc1y", "Control: one-year operating accruals, (CFO - net income) / average "
+       "assets over the last 4 quarters (Sloan's accruals, cash-flow form)")  # fmt: skip
+def fq29_ctrl_acc1y(p, c):
+    return _fq29_val(p, c, "oacc4")
+
+
+@_fq29("__ctrl_fcf1y", "Control: the main score over the last 4 quarters only (one-year cash "
+       "backing, FCF - net income)")  # fmt: skip
+def fq29_ctrl_fcf1y(p, c):
+    return _fq29_val(p, c, "acc4")
+
+
+@_fq29("__ctrl_prof", "Control: plain profitability, net income over the last 4 quarters / "
+       "average assets (ROA)")  # fmt: skip
+def fq29_ctrl_prof(p, c):
+    return _fq29_val(p, c, "sni4")
+
+
+@_fq29("__ctrl_sni", "Control: net income over 12 quarters / average assets, annualised (the "
+       "earnings half of the main score)")  # fmt: skip
+def fq29_ctrl_sni(p, c):
+    return _fq29_val(p, c, "sni12")
+
+
+@_fq29("__ctrl_sfcf", "Control: free cash flow over 12 quarters / average assets, annualised "
+       "(the cash half of the main score)")  # fmt: skip
+def fq29_ctrl_sfcf(p, c):
+    return _fq29_val(p, c, "sfcf12")
+
+
+@_fq29("__inv", "Minus net investment over 12 quarters: (D&A - capex) / average assets, "
+       "annualised (the investment part of the main score)")  # fmt: skip
+def fq29_inv(p, c):
+    return _fq29_val(p, c, "inv12")
+
+
+@_fq29("__wc", "Accruals other than D&A over 12 quarters: (CFO - D&A - net income) / average "
+       "assets, annualised (the main score less its investment part)")  # fmt: skip
+def fq29_wc(p, c):
+    return _fq29_val(p, c, "wc12")
+
+
+# second round, after the first results: the catalogue score earns 0.65 but its IC is flat
+# (t 0.4) and it leans against earnings yield (-0.46): loss-makers, whose write-downs and
+# non-cash charges put net income far below cash flow, rank as "cash-backed". The ratio among
+# firms with positive summed earnings (variant d) is style-neutral, has IC t 2.2 and earns
+# 0.64 (plain 0.76), mostly on the short side (earnings not backed by cash). Is the ratio the
+# thesis, does three years add to one, and what is the main score at equal profitability?
+
+
+def _fq29_ratio(p, c: Ctx, q: str, lo: float = -1.0, hi: float = 3.0) -> np.ndarray:
+    """Unclipped ratio quantity ``q`` clipped to [lo, hi]."""
+    return np.clip(_fq29_val(p, c, q), lo, hi).astype(np.float32)
+
+
+def _fq29_resid(p, c: Ctx, yq: str, xq: str, prof: bool = False) -> np.ndarray:
+    """Rank of quantity ``yq`` less its OLS fit on the rank of ``xq``, per session over
+    universe names with both (and positive 12-quarter earnings if ``prof``); NaN elsewhere."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        y, x = _fq29_val(p, c, yq), _fq29_val(p, c, xq)
+        m = c.univ & np.isfinite(y) & np.isfinite(x)
+        if prof:
+            m &= _fq29_val(p, c, "sni12") > 0
+        ry, rx = ops.cs_rank(y, m), ops.cs_rank(x, m)
+        return np.where(m, D.cs_resid(ry, rx, m), np.nan).astype(np.float32)
+
+    return c.get(f"r2fq29_res_{yq}_{xq}_{int(prof)}", f)
+
+
+@_fq29("__ratio_vs", "__ratio sized by inverse volatility", scale="vol")
+def fq29_ratio_vs(p, c):
+    return _fq29_val(p, c, "ratio12")
+
+
+@_fq29("__ratio_cfo", "Sum of operating cash flow / sum of net income over 12 quarters, clipped "
+       "to [-1, 3], positive summed net income only (no capex)")  # fmt: skip
+def fq29_ratio_cfo(p, c):
+    return _fq29_ratio(p, c, "rcfo12")
+
+
+@_fq29("__ratio_q8", "__ratio over 8 quarters (at least 6)")
+def fq29_ratio_q8(p, c):
+    return _fq29_val(p, c, "ratio8")
+
+
+@_fq29("__ratio_q16", "__ratio over 16 quarters (at least 8)")
+def fq29_ratio_q16(p, c):
+    return _fq29_val(p, c, "ratio16")
+
+
+@_fq29("__ratio_c2", "__ratio clipped to [-1, 2] instead of [-1, 3]")
+def fq29_ratio_c2(p, c):
+    return _fq29_ratio(p, c, "rraw12", -1.0, 2.0)
+
+
+@_fq29("__ratio_c5", "__ratio clipped to [-2, 5] instead of [-1, 3]")
+def fq29_ratio_c5(p, c):
+    return _fq29_ratio(p, c, "rraw12", -2.0, 5.0)
+
+
+@_fq29("__ctrl_ratio1y", "Control: __ratio over the last 4 quarters only (one-year FCF / net "
+       "income, positive net income)")  # fmt: skip
+def fq29_ctrl_ratio1y(p, c):
+    return _fq29_val(p, c, "ratio4")
+
+
+@_fq29("__ratio_x1y", "Rank of __ratio less its fit on the rank of the one-year ratio, among "
+       "firms with both: the multi-year part")  # fmt: skip
+def fq29_ratio_x1y(p, c):
+    return _fq29_resid(p, c, "ratio12", "ratio4")
+
+
+@_fq29("__prof", "The main score among firms with positive 12-quarter net income only")
+def fq29_prof(p, c):
+    v = _fq29_val(p, c, "acc12")
+    return np.where(_fq29_val(p, c, "sni12") > 0, v, np.nan).astype(np.float32)
+
+
+@_fq29("__resid_ni", "Rank of the main score less its fit on the rank of 12-quarter net income "
+       "/ assets: cash backing at equal profitability")  # fmt: skip
+def fq29_resid_ni(p, c):
+    return _fq29_resid(p, c, "acc12", "sni12")
+
+
+@_fq29("__x1y", "Rank of the main score less its fit on the rank of the one-year score "
+       "(__ctrl_fcf1y): what three years add to one")  # fmt: skip
+def fq29_x1y(p, c):
+    return _fq29_resid(p, c, "acc12", "acc4")
+
+
+@_fq29("__old", "The main score over quarters 4-11 only (the two years before the latest; "
+       "at least 4 counted): do the older years carry anything?")  # fmt: skip
+def fq29_old(p, c):
+    return _fq29_val(p, c, "accold12")
+
+
+# third round: at equal 12-quarter profitability the main score earns 1.11 (__resid_ni, IC t
+# 3.6) and among profitable firms 0.92 (__prof): the catalogue score's flaw was its tilt
+# toward loss-makers. Three years add little to one (__x1y 0.19, the one-year control 0.95).
+# Among profitable firms CFO / net income predicts with the wrong sign (-0.23) while FCF / net
+# income earns 0.64: is the ratio's edge its capex part? Plateau and the one-year analogue of
+# the equal-profitability reading.
+
+
+def _fq29_resid_multi(p, c: Ctx, yq: str, xqs: tuple[str, ...]) -> np.ndarray:
+    """Rank of quantity ``yq`` less its OLS fit (with intercept) on the ranks of ``xqs``, per
+    session over universe names with all of them; NaN elsewhere."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        y = _fq29_val(p, c, yq)
+        xs = [_fq29_val(p, c, q) for q in xqs]
+        m = c.univ & np.isfinite(y)
+        for x in xs:
+            m &= np.isfinite(x)
+        r = D.cs_resid_multi(ops.cs_rank(y, m), [ops.cs_rank(x, m) for x in xs], m)
+        return np.where(m, r, np.nan).astype(np.float32)
+
+    return c.get(f"r2fq29_resm_{yq}_{'_'.join(xqs)}", f)
+
+
+@_fq29("__resid_ni_vs", "__resid_ni sized by inverse volatility", scale="vol")
+def fq29_resid_ni_vs(p, c):
+    return _fq29_resid(p, c, "acc12", "sni12")
+
+
+@_fq29("__resid_ni_q8", "__resid_ni over 8 quarters: the 8-quarter score at equal 8-quarter "
+       "profitability")  # fmt: skip
+def fq29_resid_ni_q8(p, c):
+    return _fq29_resid(p, c, "acc8", "sni8")
+
+
+@_fq29("__resid_ni_q16", "__resid_ni over 16 quarters: the 16-quarter score at equal 16-quarter "
+       "profitability")  # fmt: skip
+def fq29_resid_ni_q16(p, c):
+    return _fq29_resid(p, c, "acc16", "sni16")
+
+
+@_fq29("__ctrl_resid1y", "Control: the one-year score (__ctrl_fcf1y) at equal one-year "
+       "profitability (rank residual on the rank of 4-quarter net income / assets)")  # fmt: skip
+def fq29_ctrl_resid1y(p, c):
+    return _fq29_resid(p, c, "acc4", "sni4")
+
+
+@_fq29("__resid_ni_x1y", "Rank of the main score less its fit on the ranks of 12-quarter net "
+       "income / assets and the one-year score: what three years add at equal profitability")  # fmt: skip
+def fq29_resid_ni_x1y(p, c):
+    return _fq29_resid_multi(p, c, "acc12", ("sni12", "acc4"))
+
+
+@_fq29("__resid_roa", "Rank of the main score less its fit on the rank of one-year net income / "
+       "assets (current ROA instead of 12-quarter profitability)")  # fmt: skip
+def fq29_resid_roa(p, c):
+    return _fq29_resid(p, c, "acc12", "sni4")
+
+
+@_fq29("__ratio_wc", "Among firms with positive 12-quarter net income: (CFO - D&A) / net income "
+       "over 12 quarters (the ratio's working-capital part)")  # fmt: skip
+def fq29_ratio_wc(p, c):
+    return _fq29_val(p, c, "rwc12")
+
+
+@_fq29("__ratio_inv", "Among firms with positive 12-quarter net income: (D&A - capex) / net "
+       "income over 12 quarters (the ratio's investment part)")  # fmt: skip
+def fq29_ratio_inv(p, c):
+    return _fq29_val(p, c, "rinv12")
+
+
+@_fq29("__persist", "Among firms with positive 12-quarter net income: the share of the three "
+       "trailing years in which free cash flow covered net income (persistent cash backing)")  # fmt: skip
+def fq29_persist(p, c):
+    v = _fq29_val(p, c, "pers12")
+    return np.where(_fq29_val(p, c, "sni12") > 0, v, np.nan).astype(np.float32)
