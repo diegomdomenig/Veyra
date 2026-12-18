@@ -2490,3 +2490,360 @@ _reg51("iabs_k1_ctrl", "Control: " + _D51 + "; -1[IABS >= 1] (the k = 1 bearish 
 _reg51("ctr_iabs_k1_z", "Control: as __ctr_bear_flow_k1_z without the short condition: minus "
        "1[IABS >= 1]; " + _CB51, transform="z",
        fn=lambda p, c: _ctrbear51(p, c, k=1, cond=False))  # fmt: skip
+
+
+# =========================================================================== XS110
+# XS110 ``hf_pressure_in_funding_stress``: levered holders' pressure when funding tightens
+# (Brunnermeier & Pedersen 2009). Report:
+# docs/alpha_research/reports/cross_source/XS110.md.
+# Holder-pressure moves come from forced selling, strongest when the holders are levered hedge
+# funds and funding conditions worsen. Catalogue: score = P (1 + max(S, 0)) - rk(C) max(S - 1, 0).
+#
+# P: OW46's signal, ORTH(HP[HF, LEV, w]) (``institutional_holdings._ow46``, its cache keys and
+#   conventions: 13F reports known by the snapshot S(q), live S(q) .. S(q+1); returns through
+#   t-1); w = 21 as the catalogue writes it; ``press`` "w10" the OW46 catalogue form and "main"
+#   OW46's main (all HF advisers, winning holders only, w = 10).
+# C: OWC5, log(1 + DTL) ranked within market-cap deciles (rk in [-0.5, 0.5]); DTL = sum over
+#   HF advisers (OW46's HF set; the snapshot clock) of the position value at the quarter-end
+#   close x P(t-1) / P(q) (split-adjusted close) / the 63-session mean dollar volume through
+#   t-1; market cap of t-1. Names without an HF holder have DTL = 0.
+# S: mean of three z-scores, each against its own trailing 252 rows (126+ values): the
+#   21-session change of BAA10Y (the latest observation known at the decision: its first
+#   value, from its ``known`` session, or ``known_est`` for observations ALFRED backfilled
+#   before its first vintage of 2014-01), the VIX level and VIX / VIX3M (Cboe closes, known the
+#   next session: closes through t-1). "nfci": the z-score of the latest first-print NFCI
+#   (each weekly observation's first ALFRED vintage, never a revised value, kept only when
+#   it is within 21 days of the observation: from 2011-05) against the 52 first prints
+#   before it and itself.
+# Time-series scaling of a cross-sectional book is removed by the evaluator (scores are
+# transformed per row, then scaled to gross 1), so the catalogue's (b) trades exactly as P;
+# the stress conditioning is tested by session-gated books (no position = NaN on the other
+# sessions) and in the report's scratch diagnostics. Look-back: 252 + 21 rows of macro data,
+# 52 NFCI prints (about 260 sessions), OW46's two quarters of holdings, 64 rows of returns.
+
+_N110 = "r2_xs110_hf_pressure_in_funding_stress"
+_CUT110: _dt.date | None = None  # leak tests only: read macro rows known by this date
+_S110_WIN = 252
+_S110_MIN = 126
+_REB110 = 20  # sessions of the rebound leg (catalogue d)
+
+
+def _asof110(dates: np.ndarray, known, obs, val) -> np.ndarray:
+    """(T,) value of the latest observation (largest ``obs``) whose ``known`` <= each date."""
+    k = np.asarray(known).astype("datetime64[D]")
+    o = np.asarray(obs).astype("datetime64[D]").astype(np.int64)
+    v = np.asarray(val, dtype=np.float64)
+    if v.size == 0:
+        return np.full(len(dates), np.nan)
+    order = np.lexsort((o, k))
+    k, o, v = k[order], o[order], v[order]
+    run = np.maximum.accumulate(o)
+    best = np.maximum.accumulate(np.where(o == run, np.arange(o.size), 0))
+    pos = np.searchsorted(k, dates, side="right") - 1
+    return np.where(pos >= 0, v[best[np.maximum(pos, 0)]], np.nan)
+
+
+def _mac110(p) -> dict[str, np.ndarray]:
+    """(T,) float64 inputs known at the 15:30 decision of each row: ``vix``, ``vix3m`` (closes
+    of t-1), ``baa`` (latest BAA10Y known), ``nfci`` (latest first print) and ``nfciz`` (its
+    z-score against the 52 first prints before it and itself, 26+)."""
+    import polars as pl
+
+    from veyra import config
+
+    d = config.DATA_DIR / "clean" / "macro"
+    dates = p.dates.astype("datetime64[D]")
+    last = min(_LAST, dates[-1].astype(object))
+    if _CUT110 is not None:
+        last = min(last, _CUT110)
+    out = {}
+    cb = (
+        pl.scan_parquet(d / "cboe.parquet")
+        .filter(pl.col("index").is_in(["VIX", "VIX3M"]) & (pl.col("known") <= last))
+        .select("index", "date", "close", "known")
+        .collect()
+    )
+    for nm in ("VIX", "VIX3M"):
+        v = cb.filter(pl.col("index") == nm)
+        out[nm.lower()] = _asof110(dates, v["known"], v["date"], v["close"])
+    vt = pl.scan_parquet(d / "vintages.parquet")
+    b = (
+        vt.filter(pl.col("series_id") == "BAA10Y")
+        .with_columns(
+            pl.when(pl.col("backfill")).then(pl.col("known_est")).otherwise(pl.col("known"))
+            .alias("kn")
+        )
+        .drop_nulls("kn")
+        .sort("date", "realtime_start")
+        .group_by("date", maintain_order=True)
+        .first()
+        .filter((pl.col("kn") <= last) & pl.col("value").is_not_null())
+        .collect()
+    )  # fmt: skip
+    out["baa"] = _asof110(dates, b["kn"], b["date"], b["value"])
+    n = (
+        vt.filter((pl.col("series_id") == "NFCI") & ~pl.col("backfill").fill_null(False))
+        .sort("date", "realtime_start")
+        .group_by("date", maintain_order=True)
+        .first()
+        .filter(
+            (pl.col("known") <= last)
+            & pl.col("value").is_not_null()
+            & ((pl.col("known") - pl.col("date")).dt.total_days() <= 21)
+        )
+        .sort("date")
+        .collect()
+    )  # first prints: the observation's first vintage within 21 days of its date (older
+    # observations first appear in ALFRED as revised history, not as their own release)
+    x = n["value"].to_numpy().astype(np.float64)
+    z = np.full(x.size, np.nan)
+    for i in range(x.size):
+        w = x[max(0, i - 52) : i + 1]
+        if w.size >= 26 and w.std() > 0:
+            z[i] = (x[i] - w.mean()) / w.std()
+    out["nfci"] = _asof110(dates, n["known"], n["date"], x)
+    out["nfciz"] = _asof110(dates, n["known"], n["date"], z)
+    return out
+
+
+def _tz110(x: np.ndarray, win: int = _S110_WIN, mn: int = _S110_MIN) -> np.ndarray:
+    """(T,) z-score of x[t] against x over rows t-win+1 .. t (``mn``+ finite values)."""
+    out = np.full(x.size, np.nan)
+    for t in range(x.size):
+        w = x[max(0, t - win + 1) : t + 1]
+        w = w[np.isfinite(w)]
+        if w.size >= mn and np.isfinite(x[t]) and w.std() > 0:
+            out[t] = (x[t] - w.mean()) / w.std()
+    return out
+
+
+def _s110(p, c: Ctx, kind: str = "cat") -> np.ndarray:
+    """(T,) stress S_t known at the decision of row t. "cat": mean of z(21-session change of
+    BAA10Y), z(VIX), z(VIX / VIX3M), all three needed; "nfci": z of the first-print NFCI;
+    "baa" / "vix" / "slope": one component alone."""
+
+    def f():
+        m = _mac110(p)
+        if kind == "nfci":
+            return m["nfciz"]
+        baa = m["baa"]
+        dbaa = baa - np.concatenate([np.full(21, np.nan), baa[:-21]])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            comp = {"baa": _tz110(dbaa), "vix": _tz110(m["vix"]),
+                    "slope": _tz110(m["vix"] / m["vix3m"])}  # fmt: skip
+        if kind in comp:
+            return comp[kind]
+        z = np.vstack(list(comp.values()))
+        return np.where(np.isfinite(z).all(axis=0), z.mean(axis=0), np.nan)
+
+    return np.asarray(c.get(f"r2xs110_s_{kind}", lambda: f()[:, None]), dtype=np.float64)[:, 0]
+
+
+def _crowd110(p, c: Ctx) -> np.ndarray:
+    """(T, N) OWC5: log(1 + DTL) ranked within market-cap deciles of t-1, in [-0.5, 0.5]."""
+    from veyra.research.alphas.r2 import institutional_holdings as IH
+
+    def f():
+        b = IH._ow46_base(p, c)
+        T, N = p.T, p.N
+        dates = p.dates.astype("datetime64[D]")
+        qrow = np.searchsorted(dates, np.array(b.qs, dtype="datetime64[D]"), side="right") - 1
+        close = np.asarray(p.close, dtype=np.float64)
+        spl = np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0).astype(np.float64)
+        lspl = np.cumsum(np.log(spl), axis=0)
+        del spl
+        val = np.full((T, N), np.nan)
+        for j, fj in enumerate(b.fil):
+            if fj is None or fj.height == 0 or qrow[j] < 0:
+                continue
+            a, e = IH._ow46_windows(b, p, j, "snap")
+            keep = fj["hf"].to_numpy() & (a < e)
+            if not keep.any():
+                continue
+            vs = np.asarray(b.V[j][np.flatnonzero(keep)].sum(axis=0), dtype=np.float64).ravel()
+            r0, r1, rq = max(int(a[keep].min()), 1), int(e[keep].max()), int(qrow[j])
+            pr = np.arange(r0, r1) - 1  # prices of t-1
+            with np.errstate(invalid="ignore", divide="ignore"):
+                ratio = close[pr] / close[rq][None, :] * np.exp(lspl[pr] - lspl[rq][None, :])
+            val[r0:r1] = np.where(vs[None, :] > 0, vs[None, :] * ratio, 0.0)
+        del close, lspl
+        dv = ops.delay(np.asarray(c.dv_mean(63), dtype=np.float64), 1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            x = np.log1p(np.where(dv > 0, val / dv, np.nan))
+        del val, dv
+        univ = c.univ
+        mc = ops.delay(np.asarray(c.fund("mcap"), dtype=np.float64), 1)
+        ok = univ & np.isfinite(x) & np.isfinite(mc) & (mc > 0)
+        dec = np.floor((ops.cs_rank(mc, ok) + 0.5) * 10)
+        dec = np.where(np.isfinite(dec), np.clip(dec, 0, 9), -1)
+        out = np.full((T, N), np.nan)
+        for k in range(10):
+            mk = ok & (dec == k)
+            out = np.where(mk, ops.cs_rank(x, mk), out)
+        return out.astype(np.float32)
+
+    return c.get("r2xs110_owc5", f)  # not "r2xs110_crowd": the __crowd score's key
+
+
+def _press110(p, c: Ctx, press: str = "w21") -> np.ndarray:
+    """(T, N) the pressure signal P (OW46's score, float32, NaN without an HF holder)."""
+    from veyra.research.alphas.r2 import institutional_holdings as IH
+
+    kw = {
+        "w21": {"w": 21},
+        "w10": {},
+        "main": {"g": "one", "pos": True},
+        "neg21": {"w": 21, "neg": True},
+        "act21": {"grp": "act", "g": "one", "w": 21},
+        "neg10": {"neg": True},
+        "main21": {"g": "one", "pos": True, "w": 21},
+        "actneg21": {"grp": "act", "g": "one", "w": 21, "neg": True},
+        "act10": {"grp": "act", "g": "one"},
+    }[press]
+    return IH._ow46(IH._ow1_key(kw), **kw)(p, c)
+
+
+def _reb110(s: np.ndarray, hi: float = 1.0, lo: float = 0.5, H: int = _REB110) -> np.ndarray:
+    """(T,) bool: rows t0 .. t0+H-1 after S falls below ``lo`` at t0, once S has been above
+    ``hi`` since it was last below ``lo`` (catalogue d's rebound window)."""
+    out = np.zeros(s.size, dtype=bool)
+    armed, until = False, -1
+    for t in range(s.size):
+        if not np.isfinite(s[t]):
+            continue
+        if s[t] > hi:
+            armed = True
+        elif armed and s[t] < lo:
+            armed, until = False, t + H
+        if t < until:
+            out[t] = True
+    return out
+
+
+def _xs110(p, c: Ctx, *, form: str = "cat", press: str = "w21", skind: str = "cat",
+           thr: float = 1.0, k: float = 1.0, press2: str = "neg21") -> np.ndarray:  # fmt: skip
+    """Score (T, N) float32 on the universe. ``form``:
+    "cat" P (1 + max(S, 0)) - rk(C) max(S - thr, 0) (a); "press" P (1 + max(S, 0)) (b);
+    "crowd" -rk(C) on sessions with S > thr, NaN elsewhere (c); "reb" +rk(C) in the 20
+    sessions after S falls below 0.5 following S > thr, NaN elsewhere (d); "cycle" (c) and (d)
+    together; "eq" as "cat" with both terms z-scored (the crowding term weighted k);
+    "xc" P (1 + max(S, 0) (1 + 2 rk(C))), stress amplifying pressure in crowded names;
+    "hi" / "lo" P on sessions with S > thr / S <= thr only (NaN elsewhere); "crowd_all" -rk(C)
+    every session (control); "mix" z(P) + k max(S - thr, 0) z(P2) (stress tilts the book to
+    the second pressure, ``press2``)."""
+    univ = c.univ
+    s = _s110(p, c, skind)
+    sp = np.maximum(np.nan_to_num(s), 0.0)[:, None]
+    nan = np.float32(np.nan)
+    if form in ("cat", "press", "eq", "xc", "hi", "lo"):
+        P = _press110(p, c, press)
+    if form in ("cat", "crowd", "reb", "cycle", "eq", "xc", "crowd_all"):
+        C = _crowd110(p, c)
+    if form == "cat":
+        sc = np.maximum(np.nan_to_num(s) - thr, 0.0)[:, None]
+        x = np.nan_to_num(P) * (1 + sp) - np.nan_to_num(C) * sc
+        x = np.where(np.isfinite(P) | ((sc > 0) & np.isfinite(C)), x, nan)
+    elif form == "press":
+        x = P * (1 + sp)
+    elif form == "eq":
+        zp = ops.cs_zscore(P, univ, clip=3.0)
+        zc = ops.cs_zscore(C, univ, clip=3.0)
+        sc = np.maximum(np.nan_to_num(s) - thr, 0.0)[:, None]
+        x = np.nan_to_num(zp) * (1 + sp) - k * np.nan_to_num(zc) * sc
+        x = np.where(np.isfinite(zp) | ((sc > 0) & np.isfinite(zc)), x, nan)
+    elif form == "xc":
+        x = P * (1 + sp * (1 + 2 * np.nan_to_num(C)))
+    elif form in ("hi", "lo"):
+        on = (s > thr) if form == "hi" else (np.isfinite(s) & (s <= thr))
+        x = np.where(on[:, None], P, nan)
+    elif form == "crowd":
+        x = np.where((s > thr)[:, None], -C, nan)
+    elif form == "reb":
+        x = np.where(_reb110(s, hi=thr)[:, None], C, nan)
+    elif form == "cycle":
+        x = np.where((s > thr)[:, None], -C, np.where(_reb110(s, hi=thr)[:, None], C, nan))
+    elif form == "crowd_all":
+        x = -C
+    elif form == "mix":
+        zp = ops.cs_zscore(_press110(p, c, press), univ, clip=3.0)
+        zn = ops.cs_zscore(_press110(p, c, press2), univ, clip=3.0)
+        sc = np.maximum(np.nan_to_num(s) - thr, 0.0)[:, None]
+        x = np.nan_to_num(zp) + k * sc * np.nan_to_num(zn)
+        x = np.where(np.isfinite(zp) | ((sc > 0) & np.isfinite(zn)), x, nan)
+    else:
+        raise ValueError(form)
+    return np.where(univ, x, nan).astype(np.float32)
+
+
+_D110 = ("Hedge-fund holder pressure in funding stress: P = OW46's ORTH(HP[HF, LEV, w]); "
+         "C = OWC5, log(1 + HF value price-updated to t-1 / 63-session dollar volume) ranked "
+         "within market-cap deciles; S = mean z (own trailing 252 sessions) of the 21-session "
+         "change in BAA10Y, VIX and VIX / VIX3M, closes to t-1")  # fmt: skip
+
+
+def _reg110(suffix: str, desc: str, *, transform: str = "z", **kw):
+    name = _N110 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return c.get(f"r2xs110_{suffix or 'cat'}", lambda: _xs110(p, c, **kw))
+
+    alpha(name, FAMILY, "XS110", _D110 + desc, horizon="weeks", transform=transform)(f)
+
+
+# batch 1 (planned before any result): the catalogue form and its variants, the stress
+# definition (NFCI), the session-gated doubt books and the cross-sectional reading
+_reg110("", "; catalogue (a): P (1 + max(S, 0)) - rk(C) max(S - 1, 0), w = 21")
+_reg110("press", "; (b) pressure term only P (1 + max(S, 0)): trades as P (per-row scaling)",
+        form="press")  # fmt: skip
+_reg110("crowd", "; (c) crowding term only: -rk(C) on sessions with S > 1, none elsewhere",
+        form="crowd")  # fmt: skip
+_reg110("reb", "; (d) the rebound: +rk(C) for 20 sessions after S falls below 0.5 following "
+        "S > 1, none elsewhere", form="reb")  # fmt: skip
+_reg110("cycle", "; (c) and (d) together: -rk(C) while S > 1, +rk(C) in the rebound window",
+        form="cycle")  # fmt: skip
+_reg110("nfci", "; (a) with S = z of the first-print NFCI against its trailing 52 prints",
+        skind="nfci")  # fmt: skip
+_reg110("hi", "; P on sessions with S > 0 only (stress above its trailing norm)", form="hi",
+        thr=0.0)  # fmt: skip
+_reg110("lo_ctrl", "; control: P on sessions with S <= 0 only", form="lo", thr=0.0)
+_reg110("xc", "; P (1 + max(S, 0) (1 + 2 rk(C))): stress raises the pressure weight of crowded "
+        "names", form="xc")  # fmt: skip
+_reg110("eq", "; (a) with P and C both z-scored, so the crowding term is not swamped",
+        form="eq")  # fmt: skip
+_reg110("main", "; (a) with OW46's main as P (all HF advisers, winning holders, w = 10)",
+        press="main")  # fmt: skip
+_reg110("crowd_all_ctrl", "; control: -rk(C) on every session", form="crowd_all")
+
+# batch 2 (after batch 1: the S-scaling is flat for the pressure book (tercile Sharpes 1.38 /
+# 0.46 / 1.06), but on S > 1 sessions it earns 2.4 and OW46's losing-holder cut, flat overall,
+# earns all its P&L there; (a) on OW46's main gains 0.2 over it; the crowding term pays in
+# 2020 only. Is the stress pay-off in the losing holders, and is the main's gain a plateau?)
+_reg110("neg_s1", "; losing HF holders' pressure (OW46's neg cut, w = 21) on sessions with S > 1 "
+        "only: the forced-selling reading", form="hi", press="neg21")  # fmt: skip
+_reg110("negw10_s1", "; losing HF holders' pressure, w = 10, on sessions with S > 1 only",
+        form="hi", press="neg10")  # fmt: skip
+_reg110("neg_s0", "; losing HF holders' pressure (w = 21) on sessions with S > 0 only", form="hi",
+        press="neg21", thr=0.0)  # fmt: skip
+_reg110("act_neg_s1_ctrl", "; control: losing ACT holders' pressure (w = 21) on sessions with "
+        "S > 1 only", form="hi", press="actneg21")  # fmt: skip
+_reg110("hi1", "; P on sessions with S > 1 only", form="hi")
+_reg110("mix", "; z(P) + max(S, 0) z(P_neg): stress tilts the book to losing HF holders (w = 21)",
+        form="mix", thr=0.0)  # fmt: skip
+_reg110("w10", "; (a) with OW46's catalogue form as P (w = 10)", press="w10")
+_reg110("main_w21", "; (a) with OW46's main at w = 21 (all HF advisers, winning holders)",
+        press="main21")  # fmt: skip
+_reg110("main_eq", "; (a) on OW46's main with P and C both z-scored", form="eq", press="main")
+_reg110("main_nfci", "; (a) on OW46's main, S = z of the first-print NFCI", press="main",
+        skind="nfci")  # fmt: skip
+_reg110("main_t05", "; (a) on OW46's main, the crowding term from S > 0.5", press="main",
+        thr=0.5)  # fmt: skip
+_reg110("main_t2", "; (a) on OW46's main, the crowding term from S > 2", press="main", thr=2.0)
+
+# batch 3 (after batch 2: the main's gain over OW46's main sits on S > 1 sessions, mostly
+# 2020; is it the crowding leg on any pressure book, and which stress input carries it?)
+_reg110("act_ctrl", "; control: (a) with the all-ACT-filer pressure (OW46's __act, w = 10) as P",
+        press="act10")  # fmt: skip
+_reg110("main_vix", "; (a) on OW46's main, S = z of the VIX level alone", press="main",
+        skind="vix")  # fmt: skip
+_reg110("main_baa", "; (a) on OW46's main, S = z of the 21-session change in BAA10Y alone",
+        press="main", skind="baa")  # fmt: skip
