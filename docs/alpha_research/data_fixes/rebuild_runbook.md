@@ -193,3 +193,18 @@ Any research cache keyed by security_id or built on the old universe is stale. d
 - The possible identity errors of the CIK review (CBLpC, KGS, MOTV and the SPAC pairs) are now re-cut (see the table); HCAC, which had the same SPAC reuse, too.
 - Not reviewed: about 630 one-word prefix heads of the name matcher (13,700 rows; the largest left are DELPHI, TRANE, BRADY, KING, GARMIN, I2, QUEST, OPKO, CYTEC). Quest Medical is not Quest Diagnostics.
 - Non-economic share classes other than Rumble's are not listed; local data gives counts by class but not their economic rights.
+
+## Run of 2026-12-17
+
+Run in this order after the code-review fixes (main 9802465 onwards); every check above passed except as noted.
+
+- Identity: 5,688 breaks, 36,133 securities, 5,895 links, 79 spinoff factors, recut 108. `CBS@2006-01-03` no longer exists: the VIA.B line now runs on as CBS, VIAC and PARA (parent link).
+- Re-key: 83.4M intraday rows moved in 1,201 files (tick-trade and minute features, daily features, quote spreads, minute flat files, per-security minute files), 0 on ids missing from the new map.
+- Prices: all stats as expected. RY 2005, TD 2006 and CNI 2020 have 3 dividends: Massive has no record of the fourth in any currency.
+- Details top-up: 3,051, then 46, then 1 requests.
+- Universe: PIT check 0 differences on all three cutoffs; 15,661 of 528,000 member-months changed, mostly the same companies under new ids; re-run after SEC changed nothing. 85 member-months keep a null `pit_name` (second share classes such as GOOGL and LBRDK in 2015-2016).
+- SEC: 102,975 accessions listed by several CIKs (top-2000 CIK set). `CHUX@2004-01-02` has no CIK row: it is never a member once WageWorks is cut off.
+- Delistings: 4 closed-end fund overrides dropped (decision 13), 6 new stops labelled (SBTV, FRC, XRTX merger; NAB voluntary; TARO, PQE forced_stable); 0 unclassified. WATG's override is not found: it is never a member in the rebuilt universe.
+- Panel: 2008-01-02 to 2023-12-29, 4,027 sessions, 4,547 securities, float32; fund and snapshot rebuilt.
+- Steps 5 and 7 from disk after the early-close cutoff fix. The 13F build ran out of memory (over 23 GB); its full-table steps now run by batches of report periods (exact; peak about 10 GB).
+- Research caches (dx, rx, ix, intraday event tables) rebuild on first use under their new keys.
