@@ -76,6 +76,13 @@ identity.remap_ids(df, old, new, on="session_date").write_parquet(path)  # or on
 
 Only securities whose segments changed are touched. Each row goes to whichever security holds, in the new map, the ticker it had on that date.
 
+Re-key every store, listed explicitly (the run of 2026-12-17 missed the 2022-2026 tick-trade parts, which put other companies' auction prints into 2022-23 closes):
+- `data/clean/intraday/trades/parts/<year>/*.parquet` (2004-2021) and `data/clean/intraday/trades/parts_holdout/<year>/*.parquet` (2022-2026; ids only, a data-only correction: log it in `holdout_log.md`)
+- `data/clean/intraday/parts`, the daily features, quote spreads, `data/raw/minute/flat` and the per-security `data/raw/minute/<year>/<id>.parquet` files
+- any other table built before the identity step and not rebuilt in steps 5 and 7
+
+Then run the id check (`veyra.qa` stale-id check): every security-keyed table's ids must be in the new `security_master.parquet`, and each trade feature's ticker must equal the bar's ticker for its (id, date).
+
 Warning: the tick-trade and minute flat-file downloaders record a scope hash per session (trades) or month (flat) in `_manifest.parquet`. The hash covers every (ticker, security_id) window in scope, so the re-cut and the new universe change it for nearly every past session. Both downloaders now keep a finished session or month whose hash alone changed, and report it as `scope_changed_kept`. They re-fetch only for a new feature version, a month that gained sessions, an error, a missing file, or when run with `--refetch-changed-scope` (`refetch_changed_scope=True`); for trades that flag re-downloads terabytes, so re-key the existing parts with `identity.remap_ids` as above instead. Past sessions are not re-fetched for securities that newly entered scope: treat a non-zero `scope_changed_kept` as a coverage note, not an error. The quote downloader (`intraday/quotes.py`) has the same per-session check without the guard: don't run it over past years after the rebuild.
 
 ## 3. Prices
@@ -142,6 +149,11 @@ uv run veyra sec build
 - Check `filings.parquet`: one row per `accn`; Southern Co's 8-Ks reporting item 2.02 sit under 0000092122, not Alabama Power's 0000003153; `filing_ciks.parquet` lists both.
 - Text: refresh the targets so each accession is under its owner CIK, then rebuild the sections: `text.targets(refresh=True)` (reads the cached submissions pages; it fetches only pages that are missing) and `text.build(rebuild=True)`, then the features. The raw filings need no new download. Refresh the cached 8-K targets the same way (`eightk.targets(refresh=True)`, and `r2_overnight.targets/late_targets(refresh=True)`).
 - Rebuild every other SEC table keyed by security_id from what is on disk: `sec fundamentals-ext`, `sec insider --build-only`, `sec 13f --build-only`, `sec fsds --build-only`, `sec stakes --build-only`, `sec nport --build-only`, `sec 13f-text --build-only`, `sec events --build-only` and `sec text`. Or re-key them with `identity.remap_ids` where the build would fetch.
+- Order matters:
+  - `sec 13f` writes `cusip_map.parquet`, which `sec nport` and `sec stakes` read: build 13F first.
+  - The text features (`features.parquet`, `major_customers.parquet`) come from the sections: rebuild them after the sections, then `veyra links` (customer edges).
+  - Build `fundamentals` after any change to the cutoff rules: its announced items use `filings.announcements()`.
+- Also rebuild or re-key `sec/merger_terms.parquet`.
 
 ## 6. Delistings
 
@@ -171,11 +183,15 @@ Rebuild these, or re-key them with `identity.remap_ids`, before using them:
 - news (Massive and Benzinga)
 - Benzinga earnings
 - FINRA (`veyra shorts build`)
-- alt data: health, gov, wikipedia, congress (health and patents pick up the stricter name matcher: about 3,000 fewer mapped rows)
+- alt data: health, gov, wikipedia (including `article_map` / `map_resolved`, not only the page views), patents (`firm_cpc`), congress (health and patents pick up the stricter name matcher: about 3,000 fewer mapped rows)
+- FINRA Reg SHO threshold list (`finra/threshold.parquet`)
+- `links/mcap_quarter_end.parquet`
 - intraday event tables and features
 - the dashboard catalog
 
-Any research cache keyed by security_id or built on the old universe is stale. dx and rx caches handle this themselves (their keys follow the tables, the identity files and the code); ix does not yet.
+Any research cache keyed by security_id or built on the old universe is stale. dx, rx and ix caches handle this themselves (their keys follow the tables, the identity files and the code). Research-round tables under `data/research` do not: `intraday/r2_earnings/{paths,analyst_articles}.parquet` and `llm/units/*.parquet` must be rebuilt (or re-keyed) by hand, and must reach 2023-12-31 for `cf`.
+
+Finish with the stale-id check over all of `data/clean` and `data/research`: no file may hold an id missing from the security master.
 
 ## 8. Panel and alphas (decision 12)
 
@@ -207,4 +223,12 @@ Run in this order after the code-review fixes (main 9802465 onwards); every chec
 - Delistings: 4 closed-end fund overrides dropped (decision 13), 6 new stops labelled (SBTV, FRC, XRTX merger; NAB voluntary; TARO, PQE forced_stable); 0 unclassified. WATG's override is not found: it is never a member in the rebuilt universe.
 - Panel: 2008-01-02 to 2023-12-29, 4,027 sessions, 4,547 securities, float32; fund and snapshot rebuilt.
 - Steps 5 and 7 from disk after the early-close cutoff fix. The 13F build ran out of memory (over 23 GB); its full-table steps now run by batches of report periods (exact; peak about 10 GB).
-- Research caches (dx, rx, ix, intraday event tables) rebuild on first use under their new keys.
+- Research caches (dx, rx, ix) rebuild on first use under their new keys.
+- The second code review found that this run missed several things:
+  - The 2022-2026 tick-trade parts were not re-keyed. About 10 members got another company's auction closes in 2022-23 (TT −70% and HWM +90% on 2022-01-03).
+  - Tables left on old ids: nport (built before `cusip_map`), wikipedia, the FINRA threshold list, merger_terms, patents firm_cpc and `links/mcap_quarter_end`.
+  - The text features were not rebuilt after the sections.
+  - Fundamentals were built before the early-close fix.
+  - The research-round tables were never rebuilt.
+
+  All of these are redone in the run of 2026-12-18.
