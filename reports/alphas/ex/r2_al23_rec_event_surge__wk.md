@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.03 | 0.05 | 0.08 | 0.11 | 0.13 | 0.11 | 0.12 | 0.08 | 0.12 | 0.17 | 0.18 | 0.21 | 0.19 | 0.16 | 0.17 | 0.15 | 0.15 | 0.16 | 0.12 | 0.12 |
+| IC x 100 | 0.03 | 0.05 | 0.08 | 0.11 | 0.14 | 0.11 | 0.12 | 0.09 | 0.12 | 0.17 | 0.18 | 0.21 | 0.19 | 0.16 | 0.16 | 0.15 | 0.15 | 0.16 | 0.12 | 0.12 |
 
 ## By year
 
@@ -93,8 +93,8 @@ Sharpe gross / net at the best-gross half-life (h=20), unsmoothed (h0) and at th
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | -5.25 | -1.75 | -1.98 | -1.75 | -1.98 | -1.75 | -1.98 |
-| 2013 | -0.05 | -0.36 | -0.61 | -0.59 | -1.00 | -0.36 | -0.61 |
+| 2012 | -5.08 | -1.74 | -1.98 | -1.74 | -1.98 | -1.74 | -1.98 |
+| 2013 | -0.04 | -0.36 | -0.61 | -0.59 | -1.00 | -0.36 | -0.61 |
 | 2014 | 0.66 | 0.98 | 0.72 | 0.28 | -0.05 | 0.98 | 0.72 |
 | 2015 | 0.36 | 2.49 | 2.29 | 2.30 | 1.99 | 2.49 | 2.29 |
 | 2016 | -0.12 | 0.42 | 0.23 | -0.09 | -0.34 | 0.42 | 0.23 |
@@ -126,7 +126,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | MNK@2013-07-01 | MNK | 0.333% | 17.3% | 1299 |
 | VRX@2004-01-02 | BHC | 0.306% | 15.9% | 2271 |
 | CYBX@2004-01-02 | LIVN | 0.191% | 9.9% | 2271 |
-| MYL@2004-01-02 |  | 0.186% | 9.7% | 1998 |
+| MYL@2004-01-02 |  | 0.186% | 9.6% | 1998 |
 | ISRG@2004-01-02 | ISRG | 0.183% | 9.5% | 2271 |
 | BAX@2004-01-02 | BAX | 0.176% | 9.1% | 2271 |
 | ABBVw@2012-12-10 | ABBV | -0.163% | -8.5% | 2035 |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **25,412**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **78,304**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

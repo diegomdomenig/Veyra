@@ -12,13 +12,13 @@ Family AL, catalogue idea AL32; neutralisation: industry+style; window ex (2012-
 | Sharpe, gross, unsmoothed | 0.18 |
 | Sharpe, gross, after momentum and reversal (h=60 / h0) | 0.42 / 0.25 |
 | Sharpe, gross, returns clipped at ±30% (h=60 / h0) | 0.46 / 0.32 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 259% / 14% / 260% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 260% / 14% / 260% |
 | rank IC (1 session ahead), mean | 0.0021 |
 | IC information ratio, annualised | 0.37 |
 | IC t-stat (Newey-West, 10 lags) | 1.21 |
 | years with positive IC | 60% |
 | share of names scored exactly 0 (sparse above 50%) | 89% |
-| event IC (scored names only), mean / t-stat | 0.0005 / 0.07 |
+| event IC (scored names only), mean / t-stat | 0.0004 / 0.06 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 0.57 |
 | best-net smoothing half-life (sessions) | 60 |
 | Sharpe, gross, best-net half-life | 0.34 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.21 | 0.23 | 0.21 | 0.23 | 0.26 | 0.21 | 0.19 | 0.14 | 0.15 | 0.15 | 0.10 | 0.06 | 0.07 | 0.03 | 0.04 | 0.05 | 0.04 | 0.02 | 0.01 | 0.02 |
+| IC x 100 | 0.21 | 0.23 | 0.21 | 0.23 | 0.26 | 0.21 | 0.18 | 0.14 | 0.15 | 0.15 | 0.10 | 0.05 | 0.07 | 0.03 | 0.03 | 0.05 | 0.04 | 0.02 | 0.01 | 0.02 |
 
 ## By year
 
@@ -110,7 +110,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=60), gross Sharpe 0.34
 
-- Top 1% of name-days: 259% of the gross P&L (14% of the absolute contributions); top 10 names: 260%.
+- Top 1% of name-days: 260% of the gross P&L (14% of the absolute contributions); top 10 names: 260%.
 - Returns clipped at ±30%: gross Sharpe 0.46 (return a year 1.87% against 1.51%).
 - Against the market: long side 1.84% a year (Sharpe 0.24), short side -0.33% (Sharpe -0.05; positive = its names lagged the market); long share 122%. Raw: long 9.71%, short -8.19%.
 
@@ -129,16 +129,16 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | AMGN@2004-01-02 | AMGN | 0.336% | 22.2% | 2517 |
 | GILD@2004-01-02 | GILD | 0.316% | 20.9% | 2517 |
 | ESPR@2013-06-26 | ESPR | 0.312% | 20.6% | 1762 |
-| PFE@2004-01-02 | PFE | 0.303% | 20.0% | 2517 |
+| PFE@2004-01-02 | PFE | 0.302% | 20.0% | 2517 |
 | ABBVw@2012-12-10 | ABBV | 0.292% | 19.3% | 2035 |
 | MED@2004-01-02 | MED | 0.288% | 19.0% | 1738 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.01152 | 230.9% | 2.6598% | 17.6% |  |
-| 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00612 | 295.4% | -1.8072% | -12.0% |  |
+| 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00612 | 295.4% | -1.8073% | -12.0% |  |
 | 2019-12-16 | AXSM@2015-11-19 | AXSM | 0.02558 | 70.5% | 1.8046% | 11.9% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00742 | 199.7% | -1.4822% | -9.8% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00743 | 199.7% | -1.4834% | -9.8% |  |
 | 2016-09-29 | ITCI@2014-01-31 | ITCI | 0.02330 | -63.6% | -1.4814% | -9.8% |  |
 | 2017-03-20 | ESPR@2013-06-26 | ESPR | 0.01839 | 74.1% | 1.3637% | 9.0% |  |
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00430 | 281.1% | -1.2081% | -8.0% |  |
@@ -162,19 +162,19 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|
 | PCYC@2004-01-02 |  | 0.578% | 62.7% | 857 |
 | ESPR@2013-06-26 | ESPR | 0.534% | 58.0% | 1762 |
-| VNDA@2006-04-12 | VNDA | 0.457% | 49.7% | 2098 |
+| VNDA@2006-04-12 | VNDA | 0.457% | 49.6% | 2098 |
 | AVII@2004-01-02 | SRPT | -0.410% | -44.6% | 2328 |
 | ITCI@2014-01-31 | ITCI | -0.380% | -41.3% | 1595 |
 | LLY@2004-01-02 | LLY | 0.355% | 38.6% | 2517 |
 | RDUS@2014-06-06 | RDUS | -0.337% | -36.6% | 1660 |
-| ISIS@2004-01-02 | IONS | 0.329% | 35.7% | 2517 |
-| RARX@2016-10-26 |  | 0.326% | 35.4% | 274 |
-| BTAI@2018-03-08 | BTAI | 0.323% | 35.1% | 442 |
+| ISIS@2004-01-02 | IONS | 0.329% | 35.8% | 2517 |
+| RARX@2016-10-26 |  | 0.326% | 35.3% | 274 |
+| BTAI@2018-03-08 | BTAI | 0.323% | 35.0% | 442 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
 | 2019-10-10 | RARX@2016-10-26 | RARX | 0.03263 | 101.1% | 3.2987% | 35.9% |  |
-| 2016-09-29 | ITCI@2014-01-31 | ITCI | 0.03362 | -63.6% | -2.1380% | -23.3% |  |
+| 2016-09-29 | ITCI@2014-01-31 | ITCI | 0.03362 | -63.6% | -2.1380% | -23.2% |  |
 | 2013-04-19 | VRTX@2004-01-02 | VRTX | 0.02848 | 61.9% | 1.7633% | 19.2% |  |
 | 2021-11-05 | DCPH@2017-09-28 | DCPH | 0.02317 | -75.5% | -1.7494% | -19.0% |  |
 | 2021-01-29 | NVAX@2004-01-02 | NVAX | 0.02418 | 64.9% | 1.5686% | 17.1% |  |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **33,742**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **79,193**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

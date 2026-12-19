@@ -46,7 +46,9 @@ def test_common_word_heads_need_agreeing_tails():
                 "Summit Product Development, LLC", "Buckeye International, Inc."):  # fmt: skip
         assert _best(m, raw) == set(), raw
     # the same heads with a tail that agrees with the security's own
-    assert _best(m, "EAGLE PHARMS") == {("EGRX", "core_prefix")}
+    assert _best(m, "EAGLE PHARMACEUTICAL") == {("EGRX", "core_prefix")}
+    # (an FDA abbreviation spelled out is the exact name: ``ABBREVIATIONS``)
+    assert _best(m, "EAGLE PHARMS") == {("EGRX", "exact"), ("EGRX", "compact")}
     assert _best(m, "Buckeye Technologies Inc.") == {("BKI", "core_prefix")}
     assert _best(m, "Cardinal Healthcare") == {("CAH", "core_prefix")}
     # exact names are untouched
@@ -102,3 +104,29 @@ def test_reviewed_aliases_and_denials():
                 "Noble Systems Corporation", "ICON Medical Corp.", "Eagle Technology, LLC"):  # fmt: skip
         assert _best(m, raw) == set(), raw
     assert ("MRK", "exact") in _best(m, "Merck & Co., Inc.")
+
+
+def test_fda_abbreviations_spelled_out():
+    keys = {"SAREPTA THERAPEUTICS": "SRPT", "AMICUS THERAPEUTICS": "FOLD",
+            "EDISON INTERNATIONAL": "EIX", "DISCOVERY": "DISCA"}  # fmt: skip
+    m = _matcher(keys)
+    assert S.expand("SAREPTA THERAPS") == "SAREPTA THERAPEUTICS"
+    assert _best(m, "SAREPTA THERAPS INC") == {("SRPT", "exact"), ("SRPT", "compact")}
+    assert _best(m, "AMICUS THERAP US") == {("FOLD", "prefix")}
+    # a spelled-out word as a generic tail adds no guess
+    assert _best(m, "EDISON THERAPS LLC") == set()
+    assert _best(m, "DISCOVERY THERAP") == set()
+    # the rule can be turned off (the mapping before 2026-12-18)
+    off = _matcher(keys)
+    off.expand_abbrev = False
+    assert _best(off, "SAREPTA THERAPS INC") == set()
+
+
+def test_map_events_one_row_per_security():
+    m = _matcher({"SAREPTA THERAPEUTICS": "SRPT"})
+    ev = pl.DataFrame({"name": ["SAREPTA THERAPEUTICS INC", "SAREPTA THERAPS"],
+                       "d": [date(2016, 9, 19)] * 2})  # fmt: skip
+    out = m.map_events(ev, "name", "d")
+    assert out.height == 2  # exact and compact tie: not two rows each
+    assert out["map_method"].to_list() == ["exact", "exact"]
+    assert out["n_lines"].to_list() == [1, 1]

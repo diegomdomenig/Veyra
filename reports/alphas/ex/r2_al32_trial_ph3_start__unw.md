@@ -15,10 +15,10 @@ Family AL, catalogue idea AL32; neutralisation: industry+style; window ex (2012-
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 152% / 13% / 149% |
 | rank IC (1 session ahead), mean | 0.0020 |
 | IC information ratio, annualised | 0.38 |
-| IC t-stat (Newey-West, 10 lags) | 1.20 |
+| IC t-stat (Newey-West, 10 lags) | 1.19 |
 | years with positive IC | 60% |
 | share of names scored exactly 0 (sparse above 50%) | 87% |
-| event IC (scored names only), mean / t-stat | -0.0020 / -0.34 |
+| event IC (scored names only), mean / t-stat | -0.0021 / -0.34 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 1.28 |
 | best-net smoothing half-life (sessions) | 60 |
 | Sharpe, gross, best-net half-life | 0.58 |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.66 | 0.32 |
 | Sharpe, gross, returns clipped at ±30% | 0.72 | 0.35 |
 | rank IC x 100 | 0.20 | 1.14 |
-| IC t-stat | 1.20 | 3.51 |
+| IC t-stat | 1.19 | 3.51 |
 | P&L t-stat, gross, unsmoothed | 1.28 | 0.32 |
 | Sharpe, gross, best-net half-life | 0.58 | 0.16 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.44 | 0.09 |
@@ -94,7 +94,7 @@ Sharpe gross / net at the best-gross half-life (h=60), unsmoothed (h0) and at th
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | 0.36 | 0.67 | 0.52 | 0.94 | 0.71 | 0.67 | 0.52 |
-| 2013 | 0.50 | 0.99 | 0.85 | 1.01 | 0.81 | 0.99 | 0.85 |
+| 2013 | 0.49 | 0.99 | 0.85 | 1.01 | 0.81 | 0.99 | 0.85 |
 | 2014 | -0.15 | -0.06 | -0.19 | 0.22 | 0.03 | -0.06 | -0.19 |
 | 2015 | -0.46 | 1.46 | 1.29 | 0.04 | -0.21 | 1.46 | 1.29 |
 | 2016 | 0.56 | -0.50 | -0.66 | -1.19 | -1.39 | -0.50 | -0.66 |
@@ -142,7 +142,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00416 | 281.1% | -1.1701% | -4.7% |  |
 | 2017-03-20 | ESPR@2013-06-26 | ESPR | 0.01475 | 74.1% | 1.0937% | 4.4% |  |
 | 2016-09-29 | ITCI@2014-01-31 | ITCI | 0.01674 | -63.6% | -1.0642% | -4.3% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00516 | 199.7% | -1.0304% | -4.1% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00516 | 199.7% | -1.0298% | -4.1% |  |
 | 2017-10-18 | SPPI@2004-01-02 | SPPI | 0.02593 | 36.0% | 0.9341% | 3.8% |  |
 | 2018-05-23 | CARA@2014-01-31 | CARA | 0.02110 | 42.8% | 0.9023% | 3.6% |  |
 
@@ -154,7 +154,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
-| low | 57% | 1.08% | 0.36 | 0.20 |
+| low | 57% | 1.09% | 0.36 | 0.20 |
 | mid | -1% | -0.02% | -0.01 | 0.26 |
 | high | 44% | 0.84% | 0.29 | 0.54 |
 
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **33,686**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **79,431**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

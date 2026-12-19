@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.13 | 0.09 |
 | Sharpe, gross, returns clipped at ±30% | 0.28 | 0.21 |
 | rank IC x 100 | 1.36 | 0.91 |
-| IC t-stat | 3.37 | 2.67 |
+| IC t-stat | 3.37 | 2.65 |
 | P&L t-stat, gross, unsmoothed | -0.04 | -0.07 |
 | Sharpe, gross, best-net half-life | 0.13 | 0.12 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.03 | 0.05 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 1.36 | 1.34 | 1.33 | 1.37 | 1.35 | 1.33 | 1.36 | 1.31 | 1.27 | 1.30 | 1.21 | 1.23 | 1.25 | 1.19 | 1.23 | 1.29 | 1.28 | 1.30 | 1.27 | 1.26 |
+| IC x 100 | 1.36 | 1.34 | 1.33 | 1.37 | 1.35 | 1.33 | 1.35 | 1.31 | 1.27 | 1.30 | 1.21 | 1.23 | 1.24 | 1.18 | 1.23 | 1.28 | 1.28 | 1.30 | 1.27 | 1.26 |
 
 ## By year
 
@@ -93,8 +93,8 @@ Sharpe gross / net at the best-gross half-life (h=20), unsmoothed (h0) and at th
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | 2.70 | -0.53 | -0.61 | 0.12 | 0.01 | -0.53 | -0.61 |
-| 2013 | 0.71 | 0.26 | 0.17 | -1.06 | -1.16 | 0.26 | 0.17 |
+| 2012 | 2.68 | -0.53 | -0.61 | 0.12 | 0.02 | -0.53 | -0.61 |
+| 2013 | 0.70 | 0.26 | 0.17 | -1.06 | -1.16 | 0.26 | 0.17 |
 | 2014 | 0.42 | -0.03 | -0.13 | -0.07 | -0.19 | -0.03 | -0.13 |
 | 2015 | 0.24 | 0.72 | 0.61 | -0.18 | -0.35 | 0.72 | 0.61 |
 | 2016 | 1.64 | -1.08 | -1.18 | -1.67 | -1.81 | -1.08 | -1.18 |
@@ -123,7 +123,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
 | AXSM@2015-11-19 | AXSM | 0.977% | 94.5% | 695 |
-| PCYC@2004-01-02 |  | 0.910% | 88.0% | 687 |
+| PCYC@2004-01-02 |  | 0.910% | 87.9% | 687 |
 | ISIS@2004-01-02 | IONS | 0.844% | 81.6% | 2347 |
 | ESPR@2013-06-26 | ESPR | 0.805% | 77.8% | 1762 |
 | SNTA@2007-02-06 | MDGL | -0.719% | -69.5% | 1271 |
@@ -148,41 +148,41 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the unsmoothed (h=0), gross Sharpe -0.01
 
-- Top 1% of name-days: -4088% of the gross P&L (27% of the absolute contributions); top 10 names: -2811%.
+- Top 1% of name-days: -4094% of the gross P&L (27% of the absolute contributions); top 10 names: -2815%.
 - Returns clipped at ±30%: gross Sharpe 0.18 (return a year 1.37% against -0.12%).
 - Against the market: long side 0.45% a year (Sharpe 0.04), short side -0.58% (Sharpe -0.06; positive = its names lagged the market); long share -340%. Raw: long 7.31%, short -7.43%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 291% | -0.34% | -0.06 | 0.35 |
-| mid | 428% | -0.51% | -0.08 | 0.35 |
-| high | -619% | 0.73% | 0.22 | 0.16 |
+| mid | 429% | -0.51% | -0.08 | 0.35 |
+| high | -620% | 0.73% | 0.22 | 0.16 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| ESPR@2013-06-26 | ESPR | 1.081% | -916.8% | 1759 |
-| AXSM@2015-11-19 | AXSM | 0.900% | -763.0% | 695 |
-| SNTA@2007-02-06 | MDGL | -0.778% | 659.9% | 1168 |
-| PCYC@2004-01-02 |  | 0.699% | -592.5% | 510 |
-| AKBA@2014-03-20 | AKBA | 0.664% | -563.0% | 168 |
-| VNDA@2006-04-12 | VNDA | 0.658% | -557.5% | 1947 |
-| ISIS@2004-01-02 | IONS | 0.638% | -540.7% | 2167 |
-| RARE@2014-01-31 | RARE | 0.638% | -540.6% | 1739 |
-| ITCI@2014-01-31 | ITCI | -0.622% | 527.6% | 1592 |
-| MGNX@2013-10-10 | MGNX | -0.561% | 475.7% | 1739 |
+| ESPR@2013-06-26 | ESPR | 1.081% | -918.1% | 1759 |
+| AXSM@2015-11-19 | AXSM | 0.900% | -764.1% | 695 |
+| SNTA@2007-02-06 | MDGL | -0.778% | 660.9% | 1168 |
+| PCYC@2004-01-02 |  | 0.699% | -593.3% | 510 |
+| AKBA@2014-03-20 | AKBA | 0.664% | -563.8% | 168 |
+| VNDA@2006-04-12 | VNDA | 0.658% | -558.3% | 1947 |
+| ISIS@2004-01-02 | IONS | 0.638% | -541.6% | 2167 |
+| RARE@2014-01-31 | RARE | 0.638% | -541.4% | 1739 |
+| ITCI@2014-01-31 | ITCI | -0.622% | 528.3% | 1592 |
+| MGNX@2013-10-10 | MGNX | -0.561% | 476.4% | 1739 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2016-09-29 | ITCI@2014-01-31 | ITCI | 0.08117 | -63.6% | -5.1618% | 438.2% |  |
-| 2019-10-10 | RARX@2016-10-26 | RARX | 0.04915 | 101.1% | 4.9689% | -421.8% |  |
-| 2017-03-20 | ESPR@2013-06-26 | ESPR | 0.05364 | 74.1% | 3.9771% | -337.6% |  |
-| 2019-09-09 | ACAD@2004-05-27 | ACAD | 0.05059 | 63.2% | 3.1988% | -271.6% |  |
-| 2021-11-05 | DCPH@2017-09-28 | DCPH | 0.04215 | -75.5% | -3.1827% | 270.2% |  |
-| 2019-12-16 | AXSM@2015-11-19 | AXSM | 0.04469 | 70.5% | 3.1530% | -267.7% |  |
-| 2021-01-29 | NVAX@2004-01-02 | NVAX | 0.04778 | 64.9% | 3.0992% | -263.1% |  |
-| 2021-12-22 | ALLK@2018-07-19 | ALLK | 0.03024 | -89.9% | -2.7173% | 230.7% | yes |
-| 2021-03-09 | ACAD@2004-05-27 | ACAD | 0.05939 | -45.3% | -2.6934% | 228.7% |  |
-| 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00839 | 295.4% | -2.4797% | 210.5% |  |
+| 2016-09-29 | ITCI@2014-01-31 | ITCI | 0.08117 | -63.6% | -5.1618% | 438.8% |  |
+| 2019-10-10 | RARX@2016-10-26 | RARX | 0.04915 | 101.1% | 4.9689% | -422.4% |  |
+| 2017-03-20 | ESPR@2013-06-26 | ESPR | 0.05364 | 74.1% | 3.9771% | -338.1% |  |
+| 2019-09-09 | ACAD@2004-05-27 | ACAD | 0.05059 | 63.2% | 3.1988% | -272.0% |  |
+| 2021-11-05 | DCPH@2017-09-28 | DCPH | 0.04215 | -75.5% | -3.1827% | 270.6% |  |
+| 2019-12-16 | AXSM@2015-11-19 | AXSM | 0.04469 | 70.5% | 3.1530% | -268.1% |  |
+| 2021-01-29 | NVAX@2004-01-02 | NVAX | 0.04778 | 64.9% | 3.0992% | -263.5% |  |
+| 2021-12-22 | ALLK@2018-07-19 | ALLK | 0.03024 | -89.9% | -2.7173% | 231.0% | yes |
+| 2021-03-09 | ACAD@2004-05-27 | ACAD | 0.05939 | -45.3% | -2.6934% | 229.0% |  |
+| 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00839 | 295.4% | -2.4797% | 210.8% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **34,638**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **79,361**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

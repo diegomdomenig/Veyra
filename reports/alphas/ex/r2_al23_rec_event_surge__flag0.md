@@ -15,17 +15,17 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 31% / 16% / 28% |
 | rank IC (1 session ahead), mean | 0.0091 |
 | IC information ratio, annualised | 1.44 |
-| IC t-stat (Newey-West, 10 lags) | 4.67 |
+| IC t-stat (Newey-West, 10 lags) | 4.68 |
 | years with positive IC | 90% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
-| event IC (scored names only), mean / t-stat | 0.0091 / 4.67 |
+| event IC (scored names only), mean / t-stat | 0.0091 / 4.68 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 2.47 |
 | best-net smoothing half-life (sessions) | 20 |
 | Sharpe, gross, best-net half-life | 0.75 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.57 |
 | Sharpe, net of 5 bps/side, best-gross half-life | 0.57 |
 | Sharpe, net, traded one session later | 0.54 |
-| Sharpe, net of the cost model ($100M) | 0.36 |
+| Sharpe, net of the cost model ($100M) | 0.37 |
 | annual return, net of 5 bps | 1.68% |
 | daily turnover | 2.4% |
 | cost-model cost a year | 0.91% |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.69 | 0.49 |
 | Sharpe, gross, returns clipped at ±30% | 0.75 | 0.48 |
 | rank IC x 100 | 0.91 | 0.25 |
-| IC t-stat | 4.67 | 1.82 |
+| IC t-stat | 4.68 | 1.83 |
 | P&L t-stat, gross, unsmoothed | 2.47 | 1.98 |
 | Sharpe, gross, best-net half-life | 0.75 | 0.59 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.57 | 0.46 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.91 | 0.90 | 0.91 | 0.91 | 0.88 | 0.89 | 0.90 | 0.89 | 0.87 | 0.87 | 0.85 | 0.83 | 0.82 | 0.80 | 0.79 | 0.80 | 0.78 | 0.78 | 0.79 | 0.76 |
+| IC x 100 | 0.91 | 0.90 | 0.91 | 0.91 | 0.88 | 0.89 | 0.90 | 0.89 | 0.87 | 0.88 | 0.85 | 0.83 | 0.82 | 0.80 | 0.79 | 0.80 | 0.78 | 0.77 | 0.79 | 0.76 |
 
 ## By year
 
@@ -94,7 +94,7 @@ Sharpe gross / net at the best-gross half-life (h=10), unsmoothed (h0) and at th
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | nan | n/a | n/a | n/a | n/a | n/a | n/a |
-| 2013 | 0.45 | -0.01 | -0.25 | 0.20 | -0.08 | -0.05 | -0.29 |
+| 2013 | 0.46 | -0.00 | -0.25 | 0.20 | -0.08 | -0.05 | -0.29 |
 | 2014 | 1.26 | 0.99 | 0.73 | 0.45 | 0.15 | 1.25 | 0.98 |
 | 2015 | 0.86 | 2.36 | 2.16 | 2.54 | 2.30 | 2.13 | 1.94 |
 | 2016 | 1.09 | 0.67 | 0.47 | 0.23 | 0.01 | 0.80 | 0.60 |
@@ -188,8 +188,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 1.19 | 1.02 | 0.46 |
+| 1.19 | 1.02 | 0.47 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **26,154**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **76,554**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

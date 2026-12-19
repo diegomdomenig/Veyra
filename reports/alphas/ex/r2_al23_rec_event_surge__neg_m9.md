@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.74 | 0.72 | 0.72 | 0.72 | 0.71 | 0.71 | 0.71 | 0.68 | 0.68 | 0.68 | 0.66 | 0.66 | 0.64 | 0.63 | 0.62 | 0.62 | 0.62 | 0.62 | 0.62 | 0.61 |
+| IC x 100 | 0.74 | 0.71 | 0.72 | 0.72 | 0.71 | 0.71 | 0.71 | 0.68 | 0.68 | 0.68 | 0.66 | 0.66 | 0.64 | 0.63 | 0.62 | 0.62 | 0.61 | 0.61 | 0.61 | 0.61 |
 
 ## By year
 
@@ -94,7 +94,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | nan | n/a | n/a | n/a | n/a | n/a | n/a |
-| 2013 | -0.09 | -0.03 | -0.29 | -0.03 | -0.29 | -0.31 | -0.53 |
+| 2013 | -0.09 | -0.03 | -0.29 | -0.03 | -0.29 | -0.30 | -0.53 |
 | 2014 | 1.20 | 1.13 | 0.84 | 1.13 | 0.84 | 1.44 | 1.18 |
 | 2015 | 0.93 | 1.31 | 1.10 | 1.31 | 1.10 | 1.25 | 1.06 |
 | 2016 | 0.90 | 1.15 | 0.93 | 1.15 | 0.93 | 1.60 | 1.41 |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **25,860**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **77,877**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

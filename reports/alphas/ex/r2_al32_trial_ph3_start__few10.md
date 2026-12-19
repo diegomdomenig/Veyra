@@ -18,7 +18,7 @@ Family AL, catalogue idea AL32; neutralisation: industry+style; window ex (2012-
 | IC t-stat (Newey-West, 10 lags) | 3.35 |
 | years with positive IC | 90% |
 | share of names scored exactly 0 (sparse above 50%) | 93% |
-| event IC (scored names only), mean / t-stat | 0.0045 / 0.65 |
+| event IC (scored names only), mean / t-stat | 0.0045 / 0.64 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 0.84 |
 | best-net smoothing half-life (sessions) | 60 |
 | Sharpe, gross, best-net half-life | 0.47 |
@@ -29,7 +29,7 @@ Family AL, catalogue idea AL32; neutralisation: industry+style; window ex (2012-
 | annual return, net of 5 bps | 2.20% |
 | daily turnover | 3.5% |
 | cost-model cost a year | 2.58% |
-| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 3.47% / -0.57% |
+| long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 3.47% / -0.56% |
 | beta to the equal-weighted market | -0.00 |
 | universe coverage | 9% |
 
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.50 | 0.46 |
 | Sharpe, gross, returns clipped at ±30% | 0.58 | 0.55 |
 | rank IC x 100 | 1.02 | 0.86 |
-| IC t-stat | 3.35 | 2.92 |
+| IC t-stat | 3.35 | 2.91 |
 | P&L t-stat, gross, unsmoothed | 0.84 | 0.80 |
 | Sharpe, gross, best-net half-life | 0.47 | 0.46 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.36 | 0.36 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 1.02 | 0.98 | 1.03 | 1.06 | 1.05 | 0.94 | 0.94 | 0.88 | 0.87 | 0.90 | 0.82 | 0.77 | 0.87 | 0.86 | 0.88 | 0.91 | 0.96 | 0.91 | 0.97 | 0.99 |
+| IC x 100 | 1.02 | 0.98 | 1.03 | 1.06 | 1.05 | 0.94 | 0.94 | 0.88 | 0.87 | 0.90 | 0.82 | 0.77 | 0.87 | 0.86 | 0.88 | 0.91 | 0.96 | 0.91 | 0.97 | 0.98 |
 
 ## By year
 
@@ -112,7 +112,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 - Top 1% of name-days: 251% of the gross P&L (17% of the absolute contributions); top 10 names: 176%.
 - Returns clipped at ±30%: gross Sharpe 0.58 (return a year 3.15% against 2.89%).
-- Against the market: long side 3.47% a year (Sharpe 0.34), short side -0.57% (Sharpe -0.06; positive = its names lagged the market); long share 119%. Raw: long 11.32%, short -8.43%.
+- Against the market: long side 3.47% a year (Sharpe 0.34), short side -0.56% (Sharpe -0.06; positive = its names lagged the market); long share 119%. Raw: long 11.32%, short -8.43%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
@@ -123,7 +123,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
 | AXSM@2015-11-19 | AXSM | 0.838% | 29.0% | 695 |
-| PCYC@2004-01-02 |  | 0.612% | 21.2% | 857 |
+| PCYC@2004-01-02 |  | 0.613% | 21.2% | 857 |
 | REGN@2004-01-02 | REGN | 0.603% | 20.8% | 2517 |
 | WPI@2004-01-02 |  | 0.563% | 19.4% | 2116 |
 | BTAI@2018-03-08 | BTAI | 0.519% | 17.9% | 442 |
@@ -137,18 +137,18 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|---|---|---|
 | 2019-12-16 | AXSM@2015-11-19 | AXSM | 0.03854 | 70.5% | 2.7192% | 9.4% |  |
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.01103 | 230.9% | 2.5478% | 8.8% |  |
-| 2013-04-19 | VRTX@2004-01-02 | VRTX | 0.03955 | 61.9% | 2.4485% | 8.5% |  |
+| 2013-04-19 | VRTX@2004-01-02 | VRTX | 0.03954 | 61.9% | 2.4478% | 8.5% |  |
 | 2015-09-16 | ITCI@2014-01-31 | ITCI | 0.02806 | 86.9% | 2.4375% | 8.4% |  |
 | 2016-09-29 | ITCI@2014-01-31 | ITCI | 0.03464 | -63.6% | -2.2029% | -7.6% |  |
 | 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00727 | 295.4% | -2.1470% | -7.4% |  |
-| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.02118 | 97.6% | 2.0676% | 7.2% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00884 | 199.7% | -1.7658% | -6.1% |  |
+| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.02118 | 97.6% | 2.0679% | 7.2% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00884 | 199.7% | -1.7659% | -6.1% |  |
 | 2017-10-18 | SPPI@2004-01-02 | SPPI | 0.04667 | 36.0% | 1.6817% | 5.8% |  |
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00586 | 281.1% | -1.6482% | -5.7% |  |
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.27
 
-- Top 1% of name-days: 404% of the gross P&L (22% of the absolute contributions); top 10 names: 206%.
+- Top 1% of name-days: 403% of the gross P&L (22% of the absolute contributions); top 10 names: 206%.
 - Returns clipped at ±30%: gross Sharpe 0.46 (return a year 3.04% against 1.96%).
 - Against the market: long side 2.91% a year (Sharpe 0.26), short side -0.95% (Sharpe -0.11; positive = its names lagged the market); long share 149%. Raw: long 10.99%, short -9.03%.
 
@@ -163,7 +163,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | PCYC@2004-01-02 |  | 0.912% | 46.6% | 824 |
 | ESPR@2013-06-26 | ESPR | 0.770% | 39.3% | 1762 |
 | WPI@2004-01-02 |  | 0.665% | 34.0% | 2083 |
-| AXSM@2015-11-19 | AXSM | 0.622% | 31.8% | 695 |
+| AXSM@2015-11-19 | AXSM | 0.622% | 31.7% | 695 |
 | REGN@2004-01-02 | REGN | 0.562% | 28.7% | 2484 |
 | ALKS@2004-01-02 | ALKS | 0.518% | 26.4% | 2484 |
 | ITCI@2014-01-31 | ITCI | -0.482% | -24.6% | 1595 |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **35,044**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **78,402**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

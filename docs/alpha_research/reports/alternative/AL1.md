@@ -189,3 +189,68 @@ The three were first run on `cf` before the dead-session fix of section 3, point
 - **D4's "score 0 for all" on dead sessions** freezes and rescales the last book under smoothing (section 3, point 6). This is not a harness bug, but the catalogue's wording leads into it. Worth a line in `implementation.md`: "no position for everyone" must be NaN, not 0.
 - **Sparse theses and the 3-live-names rule:** with about 100 relevant decisions a year, the book holds 3-4 names on a minority of sessions. Results then depend on which sessions trade. The evaluator's Sharpe over all sessions, with zero P&L on dead ones, hides how few days carry it. A "share of sessions with a position" column in the summary would help.
 - **D7 strict-match run:** 1,664 of 1,951 mapped material approvals use `alias` and only 94 `exact`, so a strict-only run has too few events to test. `__ap_avol_nomap` (the clean mapping without my re-map) is the stricter check I could run.
+
+## 8. Correction 2026-12-18: sponsor mapping fixed in `alt/sponsors.py`; the CRL data is survivorship-biased
+
+**Mapping.** The abbreviation fix this report asked for (section 7) is now in the shared matcher, and the clean FDA tables were rebuilt with it (`veyra health build --only fda`).
+- `veyra.alt.sponsors.ABBREVIATIONS` spells out THERAPS, THERAP, PHARMS, PHARM, PHARMA, BIOPHARMS, HLTHCARE, HLTH, LABS, BIOSCI(S), PRODS, INTL, MEDCL and INDS. `Matcher.candidates` then runs the same rules, with the same date windows, on the spelled-out name.
+- A prefix rule fires on the spelled-out name only if its head keeps a spelled-out word. As a generic tail the word would add guesses: this module's own re-map had mapped "EDISON THERAPS LLC" to Edison International (EIX), and an unrestricted rule also gives "DISCOVERY THERAP" to Discovery Communications.
+- A `BDSI` alias was added: BDSI to 2022-03-22, Collegium (COLL) after. It adds 4 material approvals in 2014-2021.
+- `map_events` now keeps one row per (event, security). Before, "exact" and "compact" tied in rank and both fired, so 312 approval rows (and 37 CRL, 2,676 recall, 3,532 device and 107 FAERS rows) were duplicated. AL1 de-duplicated its events, so it was not affected.
+- The module's own `_remap` is retired: the main expressions read the clean mapping. `__nomap` and `__ap_avol_nomap` now map with the abbreviation rule turned off (`Matcher.expand_abbrev = False`), which reproduces the clean table as it was before. They keep their meaning.
+
+**Match counts.** Material approvals (original NDA/BLA and efficacy supplements, status AP), mapped:
+
+| | 2008-2021 | 2012-2021 | 2008-2023 |
+|---|---|---|---|
+| clean table before | 1,559 | 1,259 | 1,831 |
+| this module's own re-map (what sections 2-6 used) | 1,602 | 1,295 | 1,880 |
+| clean table now | 1,629 | 1,321 | 1,912 |
+
+- No approval mapped before is lost or moved to another company.
+- One wrong mapping is corrected: "SUPERNUS PHARMS" went to Indivior (INDV) from 2023-08, and now goes to Supernus.
+- Compared with this module's re-map, the new table adds 31 material approvals (none lost). The re-map missed the truncated "THERAP", for example United Therapeutics (Tyvaso 2009, Orenitram 2013, Unituxin 2015), Halozyme, Corcept, PTC, Amicus, Horizon and Jazz's "JAZZ PHARMS THERAP". It also misses BDSI.
+- **Sample check of new matches.** I read all 23 sponsor names behind the 77 new material approvals of 2008-2023: Sarepta, Heron, Acadia, Karyopharm, Global Blood, TG, Esperion, Keryx, United Therapeutics, Kyprolis under Onyx/Amgen, GE Healthcare, OSI, NPS, Akcea and others. The names are right. About 9 of the 77 are dated before the listed holder owned the drug:
+  - ANI's six (Arimidex, Atacand and Vancocin supplements 2009-2011 put on BioSante's line, before the 2013 reverse merger);
+  - Orbactiv 2014 (The Medicines Company's, held by Melinta now);
+  - Ravicti 2013 (Hyperion's, Horizon's from 2015);
+  - Emflaza 2017-02-09 (Marathon's; PTC bought it a month later).
+
+  This is the table's known caveat that the sponsor is the current application holder (`sponsor_current`). It applies to the old mapping too and is not new with this fix.
+
+**Re-run on `ex` (styled h0 gross, old → new; plain in brackets).** All 35 AL1 expressions were re-run.
+- Unchanged: the main `__ap_avol` 0.33 → 0.33 (0.43 → 0.43; best 0.41 at h20 both times), `__ap_avol_d10` 0.65 → 0.65, `__ap_avol_z` 0.34 → 0.34, `__ap_avol_univ`, `__ap_avol3`, `__ap_avol_thr`, `__avol` 0.32 → 0.32, `__ap_few`, and both `__nomap` versions (−0.21 → −0.20, 0.26 → 0.26).
+- Changed by up to 0.13:
+
+  | Expression | Styled h0 | Plain h0 | Styled best |
+  |---|---|---|---|
+  | catalogue main | −0.12 → −0.20 | −0.05 → −0.15 | 0.19 → 0.20 |
+  | `__ap` | −0.26 → −0.35 | −0.20 → −0.31 | 0.32 → 0.32 |
+  | `__d40` | −0.30 → −0.43 | | |
+  | `__hold10` | −0.15 → −0.02 | | |
+  | `__ap_unsigned` | 0.06 → −0.07 | | |
+  | `__ap_late` | −0.08 → −0.19 | | 0.42 → 0.46 |
+  | `__ap_univ_d40` | −0.39 → −0.51 | | |
+  | `__ap_z` | −0.29 → −0.38 | | |
+  | `__ap_avol_d40` | −0.06 → −0.16 | | 0.29 → 0.09 |
+  | `__ap_d63` | 0.01 → −0.08 | | |
+  | `__ap_novol` | 0.05 → 0.10 | | |
+  | `__ap_rzvol_d10` | −0.10 → −0.05 | | 0.17 → 0.25 |
+
+- **The main would not change.** Its numbers are identical to two decimals, so the added approvals gave it no new live, volume-confirmed position. The broader readings move down a little with the added small biotechs (section 3 point 5 already noted that their large reactions reverse as often as they continue).
+- Sections 2-6 keep the numbers as run; the stored `ex` results are now the new ones. `cf` was not re-run.
+
+**CRLs: what the source covers.** `crls.parquet` is openFDA's `transparency/crl`, letters FDA itself published from 2025-07-10.
+- Among letters dated to 2023, 295 of 297 have `approval_status = Approved`. 2 are "Unapproved" (2020 and 2023), and neither maps to a universe company.
+- 2009-2023 hold 1-48 letters a year: 80 complete response letters to 2023 map to universe lines, 82 letters of all types.
+- So the file holds the letters of applications that were approved later, which is a hindsight-selected sample. A letter in this data says the drug will be approved, which no one knew on the letter date. Section 7 said this already; the coverage check confirms it for every year, not only 2012-2021.
+
+**Registered alphas that read CRLs.**
+- As events, signed by the reaction: AL1's catalogue main, `__hold10`, `__d40`, `__crlclear` (never scores), `__nomap` and `__avol`. The other 29 AL1 expressions use approvals only.
+- As membership of the eligible set E_drug: every AL1 expression, AL23 through E_fda (all 40), and AL32 (all 34). There a letter only adds a company to the control group in the trailing 1,008 sessions. Nearly all such companies are in E_drug anyway, through approvals or trials. The bias there is small but not zero.
+
+**A non-biased source.**
+- FDA did not publish letters before July 2025, so no historical FDA file covers letters of drugs that were never approved.
+- The point-in-time record is the company's own disclosure: 8-K and press releases. The project's Benzinga news (`data/clean/benzinga/news.parquet`, individual licence) has 377 headlines mentioning a complete response letter in 2009-2023, about 26-55 a year from 2012. That is a usable, outcome-neutral event set once it is matched to tickers and screened.
+- EDGAR full-text search of 8-Ks is the other route.
+- Neither needs a new download for the Benzinga route. Building it is a new task for the owner to approve.

@@ -13,9 +13,9 @@ Family AL, catalogue idea AL1; neutralisation: industry+style; window ex (2012-0
 | Sharpe, gross, after momentum and reversal (h=0 / h0) | 0.25 / 0.25 |
 | Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.31 / 0.31 |
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 123% / 44% / -28% |
-| rank IC (1 session ahead), mean | -0.0007 |
+| rank IC (1 session ahead), mean | -0.0006 |
 | IC information ratio, annualised | -0.06 |
-| IC t-stat (Newey-West, 10 lags) | -0.08 |
+| IC t-stat (Newey-West, 10 lags) | -0.07 |
 | years with positive IC | 40% |
 | share of names scored exactly 0 (sparse above 50%) | 98% |
 | event IC (scored names only), mean / t-stat | n/a / n/a |
@@ -44,8 +44,8 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | Sharpe, gross, unsmoothed | 0.32 | 0.45 |
 | residual Sharpe after momentum and reversal | 0.25 | 0.43 |
 | Sharpe, gross, returns clipped at ±30% | 0.31 | 0.44 |
-| rank IC x 100 | -0.07 | 1.23 |
-| IC t-stat | -0.08 | 1.31 |
+| rank IC x 100 | -0.06 | 1.24 |
+| IC t-stat | -0.07 | 1.32 |
 | P&L t-stat, gross, unsmoothed | 1.09 | 1.48 |
 | Sharpe, gross, best-net half-life | 0.32 | 0.45 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.19 | 0.36 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | -0.07 | 0.65 | 0.78 | 0.90 | 0.64 | 0.56 | 0.32 | -0.24 | -0.61 | -0.49 | -0.39 | -0.38 | -0.37 | -0.07 | 0.30 | 1.03 | 0.74 | 0.85 | 1.16 | 0.78 |
+| IC x 100 | -0.06 | 0.66 | 0.78 | 0.91 | 0.65 | 0.57 | 0.33 | -0.23 | -0.61 | -0.49 | -0.39 | -0.38 | -0.37 | -0.07 | 0.31 | 1.03 | 0.75 | 0.85 | 1.16 | 0.78 |
 
 ## By year
 
@@ -93,7 +93,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | 4.30 | 0.91 | 0.82 | 0.91 | 0.82 | 0.91 | 0.82 |
+| 2012 | 4.40 | 0.91 | 0.82 | 0.91 | 0.82 | 0.91 | 0.82 |
 | 2013 | nan | n/a | n/a | n/a | n/a | n/a | n/a |
 | 2014 | 1.36 | -2.00 | -2.09 | -2.00 | -2.09 | -2.00 | -2.09 |
 | 2015 | -4.91 | -0.25 | -0.31 | -0.25 | -0.31 | -0.25 | -0.31 |
@@ -122,7 +122,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| GILD@2004-01-02 | GILD | -0.653% | -45.9% | 456 |
+| GILD@2004-01-02 | GILD | -0.653% | -46.0% | 456 |
 | ESPR@2013-06-26 | ESPR | 0.472% | 33.2% | 407 |
 | ALNY@2004-05-28 | ALNY | -0.439% | -30.9% | 456 |
 | BIIB@2004-01-02 | BIIB | -0.342% | -24.0% | 456 |
@@ -150,8 +150,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 0.20 | -0.41 | -0.50 |
+| 0.20 | -0.41 | -0.48 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **18,328**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **76,134**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

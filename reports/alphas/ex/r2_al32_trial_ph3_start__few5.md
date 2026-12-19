@@ -15,7 +15,7 @@ Family AL, catalogue idea AL32; neutralisation: industry+style; window ex (2012-
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 237% / 18% / 165% |
 | rank IC (1 session ahead), mean | 0.0095 |
 | IC information ratio, annualised | 0.87 |
-| IC t-stat (Newey-West, 10 lags) | 3.01 |
+| IC t-stat (Newey-West, 10 lags) | 3.00 |
 | years with positive IC | 90% |
 | share of names scored exactly 0 (sparse above 50%) | 94% |
 | event IC (scored names only), mean / t-stat | 0.0126 / 1.58 |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.49 | 0.49 |
 | Sharpe, gross, returns clipped at ±30% | 0.56 | 0.55 |
 | rank IC x 100 | 0.95 | 0.71 |
-| IC t-stat | 3.01 | 2.39 |
+| IC t-stat | 3.00 | 2.39 |
 | P&L t-stat, gross, unsmoothed | 0.57 | 0.73 |
 | Sharpe, gross, best-net half-life | 0.49 | 0.52 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.38 | 0.43 |
@@ -94,7 +94,7 @@ Sharpe gross / net at the best-gross half-life (h=60), unsmoothed (h0) and at th
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | 1.34 | 0.12 | 0.02 | 0.43 | 0.25 | 0.12 | 0.02 |
-| 2013 | 0.27 | 0.94 | 0.83 | 1.41 | 1.25 | 0.94 | 0.83 |
+| 2013 | 0.26 | 0.94 | 0.83 | 1.41 | 1.25 | 0.94 | 0.83 |
 | 2014 | -0.24 | -0.25 | -0.35 | 0.01 | -0.14 | -0.25 | -0.35 |
 | 2015 | 0.57 | 1.72 | 1.61 | 0.45 | 0.27 | 1.72 | 1.61 |
 | 2016 | 1.41 | -0.48 | -0.61 | -1.69 | -1.83 | -0.48 | -0.61 |
@@ -117,7 +117,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 18% | 0.58% | 0.13 | 0.31 |
-| mid | 41% | 1.33% | 0.29 | 0.35 |
+| mid | 42% | 1.33% | 0.29 | 0.35 |
 | high | 40% | 1.29% | 0.39 | 0.33 |
 
 | top names | ticker | P&L a year | share | sessions held |
@@ -137,7 +137,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|---|---|---|
 | 2019-12-16 | AXSM@2015-11-19 | AXSM | 0.04447 | 70.5% | 3.1373% | 9.8% |  |
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.01298 | 230.9% | 2.9968% | 9.4% |  |
-| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.02982 | 97.6% | 2.9116% | 9.1% |  |
+| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.02982 | 97.6% | 2.9118% | 9.1% |  |
 | 2015-09-16 | ITCI@2014-01-31 | ITCI | 0.03145 | 86.9% | 2.7321% | 8.5% |  |
 | 2016-09-29 | ITCI@2014-01-31 | ITCI | 0.04084 | -63.6% | -2.5970% | -8.1% |  |
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00833 | 281.1% | -2.3422% | -7.3% |  |
@@ -156,7 +156,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|
 | low | 22% | 0.32% | 0.06 | 0.31 |
 | mid | 11% | 0.16% | 0.03 | 0.35 |
-| high | 66% | 0.93% | 0.24 | 0.32 |
+| high | 66% | 0.94% | 0.24 | 0.32 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
@@ -167,9 +167,9 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | SNTA@2007-02-06 | MDGL | -0.566% | -40.1% | 1302 |
 | AKBA@2014-03-20 | AKBA | 0.556% | 39.4% | 168 |
 | ITCI@2014-01-31 | ITCI | -0.516% | -36.6% | 1595 |
-| ISIS@2004-01-02 | IONS | 0.505% | 35.8% | 2484 |
+| ISIS@2004-01-02 | IONS | 0.506% | 35.8% | 2484 |
 | OPK@2007-06-13 | OPK | 0.491% | 34.8% | 1288 |
-| RARE@2014-01-31 | RARE | 0.489% | 34.7% | 1742 |
+| RARE@2014-01-31 | RARE | 0.489% | 34.6% | 1742 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
@@ -180,7 +180,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2021-11-05 | DCPH@2017-09-28 | DCPH | 0.03326 | -75.5% | -2.5108% | -17.8% |  |
 | 2021-01-29 | NVAX@2004-01-02 | NVAX | 0.03759 | 64.9% | 2.4382% | 17.3% |  |
 | 2017-03-20 | ESPR@2013-06-26 | ESPR | 0.03179 | 74.1% | 2.3568% | 16.7% |  |
-| 2014-01-30 | ALXN@2004-01-02 | ALXN | 0.10502 | 21.1% | 2.2201% | 15.8% |  |
+| 2014-01-30 | ALXN@2004-01-02 | ALXN | 0.10502 | 21.1% | 2.2201% | 15.7% |  |
 | 2021-12-22 | ALLK@2018-07-19 | ALLK | 0.02395 | -89.9% | -2.1520% | -15.3% | yes |
 | 2016-02-08 | BCRX@2004-01-02 | BCRX | 0.02782 | -71.0% | -1.9752% | -14.0% |  |
 
@@ -188,8 +188,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 1.06 | 0.84 | 0.71 |
+| 1.06 | 0.84 | 0.72 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **34,316**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **78,458**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

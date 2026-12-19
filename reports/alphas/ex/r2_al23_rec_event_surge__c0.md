@@ -12,7 +12,7 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | Sharpe, gross, unsmoothed | 0.52 |
 | Sharpe, gross, after momentum and reversal (h=2 / h0) | 0.57 / 0.54 |
 | Sharpe, gross, returns clipped at ±30% (h=2 / h0) | 0.48 / 0.46 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 80% / 14% / 97% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 79% / 14% / 97% |
 | rank IC (1 session ahead), mean | 0.0006 |
 | IC information ratio, annualised | 0.15 |
 | IC t-stat (Newey-West, 10 lags) | 0.45 |
@@ -79,13 +79,13 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 10 | 0.34 | 0.52 | 1.00% | 0.33% | 2.6% |
 | 20 | 0.31 | 0.49 | 0.94% | 0.31% | 2.5% |
 | 40 | 0.26 | 0.43 | 0.79% | 0.30% | 2.4% |
-| 60 | 0.22 | 0.39 | 0.70% | 0.30% | 2.4% |
+| 60 | 0.23 | 0.39 | 0.70% | 0.30% | 2.4% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.06 | 0.08 | 0.06 | 0.07 | 0.06 | 0.07 | 0.08 | 0.09 | 0.08 | 0.08 | 0.04 | 0.04 | -0.00 | -0.02 | -0.04 | -0.03 | -0.00 | 0.02 | 0.02 | -0.01 |
+| IC x 100 | 0.06 | 0.08 | 0.06 | 0.07 | 0.06 | 0.07 | 0.08 | 0.09 | 0.08 | 0.08 | 0.04 | 0.04 | -0.00 | -0.02 | -0.04 | -0.03 | -0.00 | 0.01 | 0.02 | -0.01 |
 
 ## By year
 
@@ -110,7 +110,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=2), gross Sharpe 0.55
 
-- Top 1% of name-days: 80% of the gross P&L (14% of the absolute contributions); top 10 names: 97%.
+- Top 1% of name-days: 79% of the gross P&L (14% of the absolute contributions); top 10 names: 97%.
 - Returns clipped at ±30%: gross Sharpe 0.48 (return a year 1.22% against 1.60%).
 - Against the market: long side 1.39% a year (Sharpe 0.29), short side 0.21% (Sharpe 0.04; positive = its names lagged the market); long share 87%. Raw: long 8.28%, short -6.69%.
 
@@ -126,7 +126,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | RDYN@2006-06-28 | CSII | 0.259% | 16.2% | 1616 |
 | CYBX@2004-01-02 | LIVN | 0.176% | 11.0% | 2266 |
 | HTWR@2009-02-25 |  | 0.165% | 10.3% | 820 |
-| VIVO@2004-01-02 | VIVO | 0.164% | 10.3% | 2266 |
+| VIVO@2004-01-02 | VIVO | 0.164% | 10.2% | 2266 |
 | MNK@2013-07-01 | MNK | 0.156% | 9.8% | 1302 |
 | INSP@2018-05-03 | INSP | 0.137% | 8.6% | 674 |
 | QDEL@2004-01-02 | QDEL | 0.134% | 8.4% | 2266 |
@@ -137,7 +137,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|---|---|---|
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | 0.01125 | 281.1% | 3.1628% | 19.8% |  |
 | 2016-06-27 | HTWR@2009-02-25 | HTWR | 0.01164 | 92.8% | 1.0800% | 6.8% |  |
-| 2019-08-05 | ALLK@2018-07-19 | ALLK | 0.00916 | 110.5% | 1.0128% | 6.4% |  |
+| 2019-08-05 | ALLK@2018-07-19 | ALLK | 0.00916 | 110.5% | 1.0128% | 6.3% |  |
 | 2021-01-26 | VIR@2019-10-11 | VIR | 0.00944 | 74.3% | 0.7015% | 4.4% |  |
 | 2020-12-09 | ITEK@2015-02-18 | RCKT | 0.00839 | 83.4% | 0.7001% | 4.4% |  |
 | 2014-01-10 | ICPT@2012-10-11 | ICPT | 0.01088 | 61.6% | 0.6706% | 4.2% |  |
@@ -166,7 +166,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | VIVO@2004-01-02 | VIVO | 0.157% | 10.5% | 2266 |
 | HTWR@2009-02-25 |  | 0.149% | 10.0% | 820 |
 | MNK@2013-07-01 | MNK | 0.143% | 9.6% | 1302 |
-| QDEL@2004-01-02 | QDEL | 0.135% | 9.1% | 2266 |
+| QDEL@2004-01-02 | QDEL | 0.135% | 9.0% | 2266 |
 | INSP@2018-05-03 | INSP | 0.130% | 8.7% | 674 |
 | UNFI@2004-01-02 | UNFI | -0.129% | -8.7% | 1007 |
 | ALLK@2018-07-19 | ALLK | 0.122% | 8.2% | 610 |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **24,964**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **76,428**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

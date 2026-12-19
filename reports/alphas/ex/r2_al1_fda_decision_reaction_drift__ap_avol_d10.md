@@ -44,8 +44,8 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | Sharpe, gross, unsmoothed | 0.65 | 0.57 |
 | residual Sharpe after momentum and reversal | 0.68 | 0.60 |
 | Sharpe, gross, returns clipped at ±30% | 0.61 | 0.56 |
-| rank IC x 100 | 1.73 | 2.62 |
-| IC t-stat | 0.79 | 1.56 |
+| rank IC x 100 | 1.73 | 2.61 |
+| IC t-stat | 0.79 | 1.55 |
 | P&L t-stat, gross, unsmoothed | 1.85 | 1.85 |
 | Sharpe, gross, best-net half-life | 0.65 | 0.57 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.54 | 0.50 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 1.73 | 1.38 | 1.12 | 2.32 | 3.86 | 3.25 | 3.10 | -0.78 | 0.12 | 1.35 | 2.89 | 3.16 | 2.84 | 1.35 | -0.93 | -1.25 | -2.13 | -0.36 | -1.75 | -0.82 |
+| IC x 100 | 1.73 | 1.38 | 1.13 | 2.32 | 3.86 | 3.25 | 3.10 | -0.78 | 0.12 | 1.35 | 2.90 | 3.16 | 2.83 | 1.35 | -0.93 | -1.24 | -2.12 | -0.35 | -1.75 | -0.83 |
 
 ## By year
 
@@ -93,7 +93,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | -2.49 | 0.17 | 0.05 | 0.17 | 0.05 | 0.17 | 0.05 |
+| 2012 | -2.55 | 0.17 | 0.05 | 0.17 | 0.05 | 0.17 | 0.05 |
 | 2013 | nan | n/a | n/a | n/a | n/a | n/a | n/a |
 | 2014 | -1.95 | -0.10 | -0.18 | -0.10 | -0.18 | -0.10 | -0.18 |
 | 2015 | nan | n/a | n/a | n/a | n/a | n/a | n/a |
@@ -150,8 +150,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 4.17 | -0.46 | 1.41 |
+| 4.17 | -0.46 | 1.40 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **18,244**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **75,098**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

@@ -123,7 +123,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
 | REGN@2004-01-02 | REGN | 1.144% | 144.8% | 1048 |
-| EXEL@2004-01-02 | EXEL | 1.007% | 127.4% | 996 |
+| EXEL@2004-01-02 | EXEL | 1.007% | 127.5% | 996 |
 | VNDA@2006-04-12 | VNDA | 0.854% | 108.1% | 934 |
 | EPZM@2013-05-31 | EPZM | 0.735% | 93.1% | 892 |
 | LJPC@2004-01-02 | LJPC | -0.603% | -76.4% | 280 |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **18,412**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **75,224**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

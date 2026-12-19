@@ -18,7 +18,7 @@ Family AL, catalogue idea AL32; neutralisation: industry+style; window ex (2012-
 | IC t-stat (Newey-West, 10 lags) | 1.81 |
 | years with positive IC | 60% |
 | share of names scored exactly 0 (sparse above 50%) | 87% |
-| event IC (scored names only), mean / t-stat | -0.0032 / -0.48 |
+| event IC (scored names only), mean / t-stat | -0.0031 / -0.48 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 1.26 |
 | best-net smoothing half-life (sessions) | 60 |
 | Sharpe, gross, best-net half-life | 0.59 |
@@ -28,7 +28,7 @@ Family AL, catalogue idea AL32; neutralisation: industry+style; window ex (2012-
 | Sharpe, net of the cost model ($100M) | 0.16 |
 | annual return, net of 5 bps | 2.05% |
 | daily turnover | 2.9% |
-| cost-model cost a year | 1.69% |
+| cost-model cost a year | 1.70% |
 | long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 2.81% / -0.14% |
 | beta to the equal-weighted market | -0.01 |
 | universe coverage | 9% |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.66 | 0.37 |
 | Sharpe, gross, returns clipped at ±30% | 0.73 | 0.41 |
 | rank IC x 100 | 0.31 | 1.14 |
-| IC t-stat | 1.81 | 3.62 |
+| IC t-stat | 1.81 | 3.61 |
 | P&L t-stat, gross, unsmoothed | 1.26 | 0.44 |
 | Sharpe, gross, best-net half-life | 0.59 | 0.22 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.45 | 0.14 |
@@ -94,7 +94,7 @@ Sharpe gross / net at the best-gross half-life (h=60), unsmoothed (h0) and at th
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | 0.55 | 0.69 | 0.55 | 1.00 | 0.78 | 0.69 | 0.55 |
-| 2013 | 0.59 | 1.20 | 1.06 | 1.18 | 0.99 | 1.20 | 1.06 |
+| 2013 | 0.59 | 1.20 | 1.06 | 1.19 | 0.99 | 1.20 | 1.06 |
 | 2014 | -0.09 | -0.04 | -0.17 | 0.22 | 0.04 | -0.04 | -0.17 |
 | 2015 | -0.30 | 1.63 | 1.47 | 0.19 | -0.05 | 1.63 | 1.47 |
 | 2016 | 0.71 | -0.66 | -0.82 | -1.32 | -1.51 | -0.66 | -0.82 |
@@ -129,7 +129,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | BTAI@2018-03-08 | BTAI | 0.351% | 13.2% | 442 |
 | ESPR@2013-06-26 | ESPR | 0.312% | 11.7% | 1762 |
 | JAZZ@2007-06-01 | JAZZ | 0.309% | 11.6% | 2517 |
-| AMGN@2004-01-02 | AMGN | 0.284% | 10.7% | 2517 |
+| AMGN@2004-01-02 | AMGN | 0.284% | 10.6% | 2517 |
 | MED@2004-01-02 | MED | 0.280% | 10.5% | 1738 |
 | ABBVw@2012-12-10 | ABBV | 0.271% | 10.2% | 2035 |
 
@@ -139,17 +139,17 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2019-12-16 | AXSM@2015-11-19 | AXSM | 0.02919 | 70.5% | 2.0597% | 7.7% |  |
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00864 | 230.9% | 1.9960% | 7.5% |  |
 | 2015-09-16 | ITCI@2014-01-31 | ITCI | 0.01845 | 86.9% | 1.6031% | 6.0% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00649 | 199.7% | -1.2960% | -4.9% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00650 | 199.7% | -1.2975% | -4.9% |  |
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00456 | 281.1% | -1.2823% | -4.8% |  |
 | 2016-09-29 | ITCI@2014-01-31 | ITCI | 0.01866 | -63.6% | -1.1868% | -4.5% |  |
 | 2017-03-20 | ESPR@2013-06-26 | ESPR | 0.01575 | 74.1% | 1.1680% | 4.4% |  |
 | 2017-10-18 | SPPI@2004-01-02 | SPPI | 0.02884 | 36.0% | 1.0391% | 3.9% |  |
-| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.00982 | 97.6% | 0.9586% | 3.6% |  |
+| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.00982 | 97.6% | 0.9589% | 3.6% |  |
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.40
 
 - Top 1% of name-days: 207% of the gross P&L (16% of the absolute contributions); top 10 names: 122%.
-- Returns clipped at ±30%: gross Sharpe 0.62 (return a year 2.82% against 2.00%).
+- Returns clipped at ±30%: gross Sharpe 0.62 (return a year 2.82% against 2.01%).
 - Against the market: long side 1.94% a year (Sharpe 0.23), short side 0.03% (Sharpe 0.00; positive = its names lagged the market); long share 98%. Raw: long 9.81%, short -7.81%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **33,644**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **78,318**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

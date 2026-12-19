@@ -12,10 +12,10 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | Sharpe, gross, unsmoothed | 0.60 |
 | Sharpe, gross, after momentum and reversal (h=10 / h0) | 0.62 / 0.61 |
 | Sharpe, gross, returns clipped at ±30% (h=10 / h0) | 0.58 / 0.57 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 113% / 17% / 65% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 114% / 17% / 65% |
 | rank IC (1 session ahead), mean | 0.0020 |
 | IC information ratio, annualised | 0.39 |
-| IC t-stat (Newey-West, 10 lags) | 1.21 |
+| IC t-stat (Newey-West, 10 lags) | 1.20 |
 | years with positive IC | 70% |
 | share of names scored exactly 0 (sparse above 50%) | 4% |
 | event IC (scored names only), mean / t-stat | 0.0019 / 1.07 |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.62 | 0.53 |
 | Sharpe, gross, returns clipped at ±30% | 0.58 | 0.49 |
 | rank IC x 100 | 0.20 | 0.12 |
-| IC t-stat | 1.21 | 0.81 |
+| IC t-stat | 1.20 | 0.81 |
 | P&L t-stat, gross, unsmoothed | 1.96 | 1.87 |
 | Sharpe, gross, best-net half-life | 0.61 | 0.57 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.42 | 0.39 |
@@ -94,7 +94,7 @@ Sharpe gross / net at the best-gross half-life (h=10), unsmoothed (h0) and at th
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | nan | n/a | n/a | n/a | n/a | n/a | n/a |
-| 2013 | 0.01 | -0.28 | -0.55 | -0.11 | -0.42 | -0.27 | -0.52 |
+| 2013 | 0.01 | -0.28 | -0.55 | -0.11 | -0.42 | -0.26 | -0.51 |
 | 2014 | 0.49 | 0.98 | 0.72 | 0.40 | 0.11 | 1.18 | 0.92 |
 | 2015 | 0.40 | 2.72 | 2.50 | 2.67 | 2.40 | 2.54 | 2.34 |
 | 2016 | 0.52 | 0.20 | -0.00 | -0.18 | -0.39 | 0.28 | 0.09 |
@@ -110,7 +110,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=10), gross Sharpe 0.61
 
-- Top 1% of name-days: 113% of the gross P&L (17% of the absolute contributions); top 10 names: 65%.
+- Top 1% of name-days: 114% of the gross P&L (17% of the absolute contributions); top 10 names: 65%.
 - Returns clipped at ±30%: gross Sharpe 0.58 (return a year 1.68% against 1.84%).
 - Against the market: long side 1.26% a year (Sharpe 0.28), short side 0.59% (Sharpe 0.12; positive = its names lagged the market); long share 68%. Raw: long 8.15%, short -6.31%.
 
@@ -124,11 +124,11 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 |---|---|---|---|---|
 | RDYN@2006-06-28 | CSII | 0.405% | 22.0% | 1616 |
 | MNK@2013-07-01 | MNK | 0.376% | 20.4% | 1302 |
-| VRX@2004-01-02 | BHC | 0.243% | 13.2% | 2266 |
-| WPI@2004-01-02 |  | -0.219% | -11.9% | 1865 |
+| VRX@2004-01-02 | BHC | 0.244% | 13.2% | 2266 |
+| WPI@2004-01-02 |  | -0.220% | -11.9% | 1865 |
 | MYL@2004-01-02 |  | 0.209% | 11.3% | 1993 |
 | LCI@2004-01-02 | LCI | 0.186% | 10.1% | 1639 |
-| HTWR@2009-02-25 |  | 0.178% | 9.7% | 820 |
+| HTWR@2009-02-25 |  | 0.178% | 9.6% | 820 |
 | STJ@2004-01-02 |  | -0.168% | -9.1% | 1028 |
 | ABBVw@2012-12-10 | ABBV | -0.162% | -8.8% | 2035 |
 | CYBX@2004-01-02 | LIVN | 0.157% | 8.5% | 2266 |
@@ -148,7 +148,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.60
 
-- Top 1% of name-days: 87% of the gross P&L (17% of the absolute contributions); top 10 names: 84%.
+- Top 1% of name-days: 86% of the gross P&L (17% of the absolute contributions); top 10 names: 84%.
 - Returns clipped at ±30%: gross Sharpe 0.57 (return a year 1.66% against 1.81%).
 - Against the market: long side 1.20% a year (Sharpe 0.27), short side 0.61% (Sharpe 0.13; positive = its names lagged the market); long share 66%. Raw: long 8.09%, short -6.29%.
 
@@ -166,7 +166,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | IART@2004-01-02 | IART | 0.196% | 10.8% | 2266 |
 | LCI@2004-01-02 | LCI | 0.182% | 10.1% | 1639 |
 | STJ@2004-01-02 |  | -0.171% | -9.5% | 1028 |
-| VRX@2004-01-02 | BHC | 0.168% | 9.3% | 2266 |
+| VRX@2004-01-02 | BHC | 0.169% | 9.3% | 2266 |
 | COO@2004-01-02 | COO | 0.158% | 8.7% | 2266 |
 | ISRG@2004-01-02 | ISRG | 0.156% | 8.6% | 2266 |
 | SPNC@2004-01-02 |  | -0.145% | -8.0% | 842 |
@@ -188,8 +188,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 0.55 | 0.30 | -0.10 |
+| 0.55 | 0.31 | -0.10 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **24,922**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **76,372**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

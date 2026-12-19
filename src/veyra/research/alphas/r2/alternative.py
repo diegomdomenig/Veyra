@@ -11,10 +11,10 @@ Data (``data/clean/alt/fda``, card ``docs/alpha_research/cards/alternative.md``)
 - the eligible set ``E_drug`` (catalogue D3): a company with a mapped approval row of any kind
   or a lead-sponsor interventional trial registration known in the trailing 1,008 sessions
   (the catalogue's 5 years, capped by decision 12);
-- sponsor names the clean table left unmapped only because of FDA abbreviations ("SAREPTA
-  THERAPS INC", "HERON THERAPS INC", "ACADIA PHARMS INC") are mapped again here with the
-  project's own matcher (``veyra.alt.sponsors.Matcher``) after spelling the abbreviations
-  out (``_EXPAND``); ``__nomap`` keeps the clean table's mapping only.
+- sponsor names: the clean table's mapping. Since 2026-12-18 its matcher spells out FDA
+  abbreviations ("SAREPTA THERAPS INC", "HERON THERAPS INC", "ACADIA PHARMS INC";
+  ``veyra.alt.sponsors.ABBREVIATIONS``), which this module first did on its own (``_remap``,
+  retired). ``__nomap`` keeps the mapping without that rule (``_mapped``).
 - Only rows known by 2023-12-31 are read.
 
 Timing (decision 1, catalogue D2): an FDA row has no time of day; ``known`` is the session
@@ -30,7 +30,6 @@ prior-approval count.
 
 from __future__ import annotations
 
-import re
 from datetime import date
 from functools import lru_cache
 
@@ -49,39 +48,24 @@ MIN_LIVE = 3  # catalogue D4: fewer live events on a session -> score 0 for all
 MIN_E = 30  # catalogue D4: fewer names in E -> score 0 for all
 MIN_IND = 8  # catalogue D2: industry mean needs 8 members, else the market
 
-# FDA sponsor-name abbreviations the clean table's matcher does not expand
-_EXPAND = (
-    (r"\bTHERAPS\b", "THERAPEUTICS"), (r"\bBIOPHARMS\b", "BIOPHARMACEUTICALS"),
-    (r"\bPHARMS\b", "PHARMACEUTICALS"), (r"\bPHARMA\b", "PHARMACEUTICALS"),
-    (r"\bHLTHCARE\b", "HEALTHCARE"), (r"\bLABS\b", "LABORATORIES"),
-    (r"\bBIOSCIS?\b", "BIOSCIENCES"), (r"\bPRODS\b", "PRODUCTS"), (r"\bINTL\b", "INTERNATIONAL"),
-)  # fmt: skip
 
-
-def _expand(s: str) -> str:
-    for a, b in _EXPAND:
-        s = re.sub(a, b, s)
-    return s
-
-
-def _remap(df: pl.DataFrame, name_col: str, date_col: str) -> pl.DataFrame:
-    """``df`` (with the clean table's ``security_id``) plus the rows its matcher left unmapped
-    that map once the FDA abbreviations are spelled out (same matcher, same rules)."""
+@lru_cache(maxsize=1)
+def _matcher_unexpanded():
     from veyra.alt.sponsors import Matcher
 
-    un = df.filter(pl.col("security_id").is_null()).with_columns(
-        pl.col(name_col).fill_null("").map_elements(_expand, return_dtype=pl.String).alias("_n")
-    )
-    un = un.filter(pl.col("_n") != pl.col(name_col).fill_null(""))
-    if un.height == 0:
-        return df.filter(pl.col("security_id").is_not_null())
-    m = Matcher.load().map_events(un.drop("security_id", "map_method", "n_lines"), "_n", date_col)
-    m = (
-        m.filter(pl.col("security_id").is_not_null())
-        .with_columns(pl.concat_str(pl.lit("remap_"), pl.col("map_method")).alias("map_method"))
-        .drop("_n")
-    )
-    return pl.concat([df.filter(pl.col("security_id").is_not_null()), m.select(df.columns)])
+    m = Matcher.load()
+    m.expand_abbrev = False
+    return m
+
+
+def _mapped(df: pl.DataFrame, name_col: str, date_col: str, remap: bool) -> pl.DataFrame:
+    """The mapped rows of a clean FDA table: its own mapping (``remap``), or the mapping without
+    the matcher's abbreviation rule (``__nomap``: the clean table as it was before 2026-12-18)."""
+    if remap:
+        return df.drop_nulls("security_id")
+    ev = df.drop("security_id", "map_method", "n_lines").unique(maintain_order=True)
+    m = _matcher_unexpanded().map_events(ev, name_col, date_col)
+    return m.drop_nulls("security_id").select(df.columns)
 
 
 @lru_cache(maxsize=2)
@@ -93,7 +77,7 @@ def _fda_rows(remap: bool = True) -> pl.DataFrame:
     a = pl.read_parquet(ALT / "fda" / "approvals.parquet").filter(
         pl.col("material"), pl.col("status") == "AP", pl.col("known") <= LAST_KNOWN
     )
-    a = _remap(a, "sponsor_name", "action_date") if remap else a.drop_nulls("security_id")
+    a = _mapped(a, "sponsor_name", "action_date", remap)
     a = a.select(
         "security_id", "known", pl.lit("AP").alias("kind"),
         (pl.col("submission_type") == "ORIG").alias("orig"),
@@ -102,7 +86,7 @@ def _fda_rows(remap: bool = True) -> pl.DataFrame:
     r = pl.read_parquet(ALT / "fda" / "crls.parquet").filter(
         pl.col("letter_type") == "COMPLETE RESPONSE", pl.col("known") <= LAST_KNOWN
     )
-    r = _remap(r, "company_name", "letter_date") if remap else r.drop_nulls("security_id")
+    r = _mapped(r, "company_name", "letter_date", remap)
     r = r.select(
         "security_id", "known", pl.lit("CRL").alias("kind"), pl.lit(True).alias("orig"),
         pl.col("application_numbers").alias("app"),
@@ -126,7 +110,7 @@ def _presence_rows(remap: bool = True) -> pl.DataFrame:
         ALT / "fda" / "approvals.parquet",
         columns=["security_id", "known", "sponsor_name", "action_date", "map_method", "n_lines"],
     ).filter(pl.col("known") <= LAST_KNOWN)
-    a = _remap(a, "sponsor_name", "action_date") if remap else a.drop_nulls("security_id")
+    a = _mapped(a, "sponsor_name", "action_date", remap)
     t = (
         pl.scan_parquet(ALT / "trials" / "events.parquet")
         .filter(
@@ -420,8 +404,8 @@ def al1_ap_z(p, c):
     return _score(p, c, where=_AP)
 
 
-@alpha(f"{_N}__nomap", FAMILY, "AL1", _DESC + "; catalogue main on the clean table's mapping "
-       "only (no abbreviation re-mapping)", horizon="weeks")  # fmt: skip
+@alpha(f"{_N}__nomap", FAMILY, "AL1", _DESC + "; catalogue main on the sponsor mapping "
+       "without the abbreviation rule (the clean table before 2026-12-18)", horizon="weeks")  # fmt: skip
 def al1_nomap(p, c):
     return _score(p, c, remap=False)
 
@@ -557,8 +541,8 @@ def al1_ap_avol_z(p, c):
 
 
 @alpha(f"{_N}__ap_avol_nomap", FAMILY, "AL1", _avol_desc("approvals only, volume-confirmed "
-       "reactions (2x), x = clip(RZ, +-4), decayed over 20, on the clean table's mapping "
-       "only"), horizon="weeks")  # fmt: skip
+       "reactions (2x), x = clip(RZ, +-4), decayed over 20, on the sponsor mapping without the "
+       "abbreviation rule"), horizon="weeks")  # fmt: skip
 def al1_ap_avol_nomap(p, c):
     return _score(p, c, form="cont", where=_AP & _AVOL, remap=False)
 

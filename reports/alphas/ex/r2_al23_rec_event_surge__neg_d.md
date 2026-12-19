@@ -11,7 +11,7 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | **Sharpe, gross, best-gross half-life (h=10)** | **0.87** |
 | Sharpe, gross, unsmoothed | 0.70 |
 | Sharpe, gross, after momentum and reversal (h=10 / h0) | 0.80 / 0.66 |
-| Sharpe, gross, returns clipped at ±30% (h=10 / h0) | 0.84 / 0.67 |
+| Sharpe, gross, returns clipped at ±30% (h=10 / h0) | 0.85 / 0.67 |
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 10% / 16% / 54% |
 | rank IC (1 session ahead), mean | 0.0089 |
 | IC information ratio, annualised | 1.37 |
@@ -26,7 +26,7 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | Sharpe, net of 5 bps/side, best-gross half-life | 0.68 |
 | Sharpe, net, traded one session later | 0.68 |
 | Sharpe, net of the cost model ($100M) | 0.47 |
-| annual return, net of 5 bps | 2.04% |
+| annual return, net of 5 bps | 2.05% |
 | daily turnover | 2.7% |
 | cost-model cost a year | 0.97% |
 | long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 1.49% / 1.12% |
@@ -43,7 +43,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | best-gross half-life | 10 | 10 |
 | Sharpe, gross, unsmoothed | 0.70 | 0.56 |
 | residual Sharpe after momentum and reversal | 0.80 | 0.55 |
-| Sharpe, gross, returns clipped at ±30% | 0.84 | 0.52 |
+| Sharpe, gross, returns clipped at ±30% | 0.85 | 0.52 |
 | rank IC x 100 | 0.89 | 0.27 |
 | IC t-stat | 4.40 | 1.94 |
 | P&L t-stat, gross, unsmoothed | 2.28 | 1.85 |
@@ -74,9 +74,9 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
 | 0 | 0.44 | 0.70 | 1.34% | 0.55% | 4.4% |
-| 2 | 0.51 | 0.73 | 1.55% | 0.41% | 3.3% |
+| 2 | 0.52 | 0.73 | 1.55% | 0.41% | 3.3% |
 | 5 | 0.62 | 0.82 | 1.88% | 0.37% | 2.9% |
-| 10 | 0.68 | 0.87 | 2.04% | 0.34% | 2.7% |
+| 10 | 0.68 | 0.87 | 2.05% | 0.34% | 2.7% |
 | 20 | 0.68 | 0.86 | 2.03% | 0.32% | 2.5% |
 | 40 | 0.58 | 0.76 | 1.72% | 0.30% | 2.4% |
 | 60 | 0.47 | 0.65 | 1.39% | 0.29% | 2.3% |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.89 | 0.86 | 0.87 | 0.85 | 0.87 | 0.90 | 0.92 | 0.92 | 0.95 | 0.95 | 0.92 | 0.97 | 0.94 | 0.93 | 0.95 | 0.92 | 0.93 | 0.94 | 0.92 | 0.92 |
+| IC x 100 | 0.89 | 0.86 | 0.87 | 0.85 | 0.87 | 0.90 | 0.92 | 0.93 | 0.95 | 0.95 | 0.92 | 0.97 | 0.94 | 0.94 | 0.95 | 0.93 | 0.93 | 0.94 | 0.92 | 0.92 |
 
 ## By year
 
@@ -93,8 +93,8 @@ Sharpe gross / net at the best-gross half-life (h=10), unsmoothed (h0) and at th
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | -1.67 | -0.75 | -0.87 | -0.71 | -0.86 | -0.75 | -0.87 |
-| 2013 | 0.50 | 0.27 | 0.03 | 0.22 | -0.14 | 0.27 | 0.03 |
+| 2012 | -1.55 | -0.74 | -0.86 | -0.70 | -0.85 | -0.74 | -0.86 |
+| 2013 | 0.51 | 0.27 | 0.03 | 0.23 | -0.14 | 0.27 | 0.03 |
 | 2014 | 1.28 | 0.74 | 0.49 | 0.33 | -0.02 | 0.74 | 0.49 |
 | 2015 | 0.83 | 2.27 | 2.07 | 2.14 | 1.86 | 2.27 | 2.07 |
 | 2016 | 1.05 | 0.67 | 0.46 | 0.22 | -0.05 | 0.67 | 0.46 |
@@ -111,7 +111,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 ### Book at the best-gross half-life (h=10), gross Sharpe 0.87
 
 - Top 1% of name-days: 10% of the gross P&L (16% of the absolute contributions); top 10 names: 54%.
-- Returns clipped at ±30%: gross Sharpe 0.84 (return a year 2.45% against 2.61%).
+- Returns clipped at ±30%: gross Sharpe 0.85 (return a year 2.45% against 2.61%).
 - Against the market: long side 1.49% a year (Sharpe 0.35), short side 1.12% (Sharpe 0.23; positive = its names lagged the market); long share 57%. Raw: long 8.48%, short -5.87%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
@@ -123,7 +123,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
 | MNK@2013-07-01 | MNK | 0.434% | 16.6% | 1302 |
-| RDYN@2006-06-28 | CSII | 0.314% | 12.1% | 1616 |
+| RDYN@2006-06-28 | CSII | 0.314% | 12.0% | 1616 |
 | AKN@2004-11-24 | AKRX | 0.218% | 8.4% | 1517 |
 | ENDP@2004-01-02 | ENDP | 0.179% | 6.9% | 1704 |
 | ABT@2004-01-02 | ABT | -0.176% | -6.8% | 2273 |
@@ -167,7 +167,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | ABT@2004-01-02 | ABT | -0.199% | -9.4% | 2273 |
 | ENDP@2004-01-02 | ENDP | 0.161% | 7.6% | 1704 |
 | MYL@2004-01-02 |  | 0.161% | 7.6% | 2000 |
-| ICUI@2004-01-02 | ICUI | -0.158% | -7.5% | 2273 |
+| ICUI@2004-01-02 | ICUI | -0.158% | -7.4% | 2273 |
 | CNMD@2004-01-02 | CNMD | -0.148% | -7.0% | 2273 |
 | ALGN@2004-01-02 | ALGN | 0.144% | 6.8% | 1969 |
 
@@ -188,8 +188,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 1.05 | 0.91 | 0.48 |
+| 1.05 | 0.92 | 0.49 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **25,902**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **77,772**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

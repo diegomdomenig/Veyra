@@ -12,13 +12,13 @@ Family AL, catalogue idea AL32; neutralisation: industry+style; window ex (2012-
 | Sharpe, gross, unsmoothed | 0.43 |
 | Sharpe, gross, after momentum and reversal (h=20 / h0) | 0.58 / 0.45 |
 | Sharpe, gross, returns clipped at ±30% (h=20 / h0) | 0.61 / 0.55 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 161% / 14% / 76% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 160% / 14% / 76% |
 | rank IC (1 session ahead), mean | 0.0041 |
 | IC information ratio, annualised | 0.75 |
 | IC t-stat (Newey-West, 10 lags) | 2.49 |
 | years with positive IC | 70% |
 | share of names scored exactly 0 (sparse above 50%) | 80% |
-| event IC (scored names only), mean / t-stat | -0.0081 / -1.47 |
+| event IC (scored names only), mean / t-stat | -0.0080 / -1.47 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 1.40 |
 | best-net smoothing half-life (sessions) | 20 |
 | Sharpe, gross, best-net half-life | 0.53 |
@@ -110,7 +110,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=20), gross Sharpe 0.53
 
-- Top 1% of name-days: 161% of the gross P&L (14% of the absolute contributions); top 10 names: 76%.
+- Top 1% of name-days: 160% of the gross P&L (14% of the absolute contributions); top 10 names: 76%.
 - Returns clipped at ±30%: gross Sharpe 0.61 (return a year 2.66% against 2.72%).
 - Against the market: long side 3.09% a year (Sharpe 0.35), short side -0.33% (Sharpe -0.04; positive = its names lagged the market); long share 112%. Raw: long 10.92%, short -8.20%.
 
@@ -122,7 +122,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| PCYC@2004-01-02 |  | 0.461% | 16.9% | 857 |
+| PCYC@2004-01-02 |  | 0.462% | 16.9% | 857 |
 | AXSM@2015-11-19 | AXSM | 0.397% | 14.6% | 695 |
 | JAZZ@2007-06-01 | JAZZ | 0.369% | 13.5% | 2517 |
 | AVII@2004-01-02 | SRPT | -0.355% | -13.0% | 2328 |
@@ -136,11 +136,11 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.01392 | 230.9% | 3.2138% | 11.8% |  |
-| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.02589 | 97.6% | 2.5271% | 9.3% |  |
+| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.02589 | 97.6% | 2.5273% | 9.3% |  |
 | 2021-11-29 | KRYS@2017-09-20 | KRYS | 0.01759 | 121.7% | 2.1398% | 7.9% |  |
 | 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00695 | 295.4% | -2.0546% | -7.6% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.01003 | 199.7% | -2.0032% | -7.4% |  |
-| 2013-03-28 | ZONA@2004-01-02 | RPRX | 0.02370 | 76.3% | 1.8090% | 6.6% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.01004 | 199.7% | -2.0055% | -7.4% |  |
+| 2013-03-28 | ZONA@2004-01-02 | RPRX | 0.02368 | 76.3% | 1.8077% | 6.6% |  |
 | 2015-09-16 | ITCI@2014-01-31 | ITCI | 0.01964 | 86.9% | 1.7063% | 6.3% |  |
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00533 | 281.1% | -1.4971% | -5.5% |  |
 | 2020-09-03 | AKBA@2014-03-20 | AKBA | 0.01971 | -73.5% | -1.4483% | -5.3% |  |
@@ -149,7 +149,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.43
 
 - Top 1% of name-days: 179% of the gross P&L (14% of the absolute contributions); top 10 names: 83%.
-- Returns clipped at ±30%: gross Sharpe 0.55 (return a year 2.47% against 2.19%).
+- Returns clipped at ±30%: gross Sharpe 0.55 (return a year 2.47% against 2.20%).
 - Against the market: long side 2.22% a year (Sharpe 0.25), short side -0.02% (Sharpe -0.00; positive = its names lagged the market); long share 101%. Raw: long 10.07%, short -7.87%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
@@ -177,11 +177,11 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00730 | 295.4% | -2.1566% | -9.8% |  |
 | 2021-11-29 | KRYS@2017-09-20 | KRYS | 0.01496 | 121.7% | 1.8193% | 8.3% |  |
 | 2019-10-10 | RARX@2016-10-26 | RARX | 0.01776 | 101.1% | 1.7954% | 8.2% |  |
-| 2013-03-28 | ZONA@2004-01-02 | RPRX | 0.02150 | 76.3% | 1.6411% | 7.5% |  |
+| 2013-03-28 | ZONA@2004-01-02 | RPRX | 0.02148 | 76.3% | 1.6398% | 7.5% |  |
 | 2015-09-16 | ITCI@2014-01-31 | ITCI | 0.01827 | 86.9% | 1.5874% | 7.2% |  |
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00550 | 281.1% | -1.5454% | -7.0% |  |
 | 2016-06-29 | TSRO@2012-06-28 | TSRO | 0.01408 | 108.0% | 1.5206% | 6.9% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00751 | 199.7% | -1.4999% | -6.8% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00752 | 199.7% | -1.5017% | -6.8% |  |
 | 2020-09-03 | AKBA@2014-03-20 | AKBA | 0.01928 | -73.5% | -1.4168% | -6.5% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **33,826**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **78,542**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

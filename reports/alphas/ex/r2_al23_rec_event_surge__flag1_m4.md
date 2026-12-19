@@ -12,7 +12,7 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | Sharpe, gross, unsmoothed | 0.55 |
 | Sharpe, gross, after momentum and reversal (h=20 / h0) | 0.85 / 0.50 |
 | Sharpe, gross, returns clipped at ±30% (h=20 / h0) | 0.87 / 0.48 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 35% / 22% / 45% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 34% / 22% / 45% |
 | rank IC (1 session ahead), mean | 0.0109 |
 | IC information ratio, annualised | 1.36 |
 | IC t-stat (Newey-West, 10 lags) | 4.33 |
@@ -73,19 +73,19 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
-| 0 | 0.36 | 0.55 | 1.55% | 0.56% | 4.4% |
+| 0 | 0.36 | 0.55 | 1.56% | 0.56% | 4.4% |
 | 2 | 0.44 | 0.62 | 1.88% | 0.50% | 4.0% |
-| 5 | 0.56 | 0.72 | 2.36% | 0.46% | 3.7% |
+| 5 | 0.56 | 0.72 | 2.37% | 0.46% | 3.7% |
 | 10 | 0.68 | 0.84 | 2.87% | 0.43% | 3.4% |
 | 20 | 0.76 | 0.91 | 3.04% | 0.39% | 3.1% |
-| 40 | 0.68 | 0.83 | 2.53% | 0.35% | 2.8% |
+| 40 | 0.68 | 0.83 | 2.54% | 0.35% | 2.8% |
 | 60 | 0.55 | 0.70 | 1.95% | 0.33% | 2.6% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 1.09 | 1.08 | 1.08 | 1.07 | 1.05 | 1.02 | 1.03 | 0.98 | 1.00 | 0.97 | 0.94 | 0.93 | 0.90 | 0.90 | 0.93 | 0.97 | 0.95 | 0.94 | 0.92 | 0.92 |
+| IC x 100 | 1.09 | 1.08 | 1.08 | 1.07 | 1.05 | 1.02 | 1.04 | 0.98 | 1.00 | 0.97 | 0.94 | 0.93 | 0.90 | 0.90 | 0.94 | 0.97 | 0.95 | 0.94 | 0.92 | 0.92 |
 
 ## By year
 
@@ -93,8 +93,8 @@ Sharpe gross / net at the best-gross half-life (h=20), unsmoothed (h0) and at th
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | -0.97 | -0.01 | -0.18 | -0.04 | -0.23 | -0.01 | -0.18 |
-| 2013 | 1.26 | 1.09 | 0.87 | 1.77 | 1.48 | 1.09 | 0.87 |
+| 2012 | -0.99 | -0.01 | -0.18 | -0.04 | -0.22 | -0.01 | -0.18 |
+| 2013 | 1.27 | 1.09 | 0.87 | 1.78 | 1.48 | 1.09 | 0.87 |
 | 2014 | 1.50 | 0.71 | 0.51 | -0.23 | -0.46 | 0.71 | 0.51 |
 | 2015 | 0.85 | 2.01 | 1.84 | 1.81 | 1.60 | 2.01 | 1.84 |
 | 2016 | 1.65 | 1.00 | 0.81 | 0.82 | 0.61 | 1.00 | 0.81 |
@@ -110,14 +110,14 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=20), gross Sharpe 0.91
 
-- Top 1% of name-days: 35% of the gross P&L (22% of the absolute contributions); top 10 names: 45%.
+- Top 1% of name-days: 34% of the gross P&L (22% of the absolute contributions); top 10 names: 45%.
 - Returns clipped at ±30%: gross Sharpe 0.87 (return a year 3.29% against 3.66%).
 - Against the market: long side 1.52% a year (Sharpe 0.35), short side 2.11% (Sharpe 0.38; positive = its names lagged the market); long share 42%. Raw: long 8.69%, short -5.03%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 36% | 1.32% | 0.59 | 0.18 |
-| mid | 38% | 1.37% | 0.57 | 0.23 |
+| mid | 38% | 1.38% | 0.58 | 0.23 |
 | high | 26% | 0.97% | 0.38 | 0.51 |
 
 | top names | ticker | P&L a year | share | sessions held |
@@ -135,7 +135,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2019-12-26 | SPPI@2004-01-02 | SPPI | -0.04232 | -60.0% | 2.5391% | 7.0% |  |
+| 2019-12-26 | SPPI@2004-01-02 | SPPI | -0.04232 | -60.0% | 2.5391% | 6.9% |  |
 | 2019-08-09 | VRAY@2016-03-31 | VRAY | -0.04647 | -54.0% | 2.5094% | 6.9% |  |
 | 2020-09-14 | NABI@2004-01-02 | VXRT | -0.03507 | 46.8% | -1.6408% | -4.5% |  |
 | 2016-03-15 | VRX@2004-01-02 | VRX | -0.03106 | -51.5% | 1.5983% | 4.4% |  |
@@ -150,20 +150,20 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 - Top 1% of name-days: -2% of the gross P&L (25% of the absolute contributions); top 10 names: 14%.
 - Returns clipped at ±30%: gross Sharpe 0.48 (return a year 1.96% against 2.34%).
-- Against the market: long side 1.16% a year (Sharpe 0.26), short side 1.15% (Sharpe 0.20; positive = its names lagged the market); long share 50%. Raw: long 8.33%, short -5.99%.
+- Against the market: long side 1.16% a year (Sharpe 0.26), short side 1.15% (Sharpe 0.20; positive = its names lagged the market); long share 50%. Raw: long 8.34%, short -5.99%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 41% | 0.97% | 0.41 | 0.18 |
-| mid | 17% | 0.41% | 0.17 | 0.22 |
+| mid | 18% | 0.41% | 0.17 | 0.22 |
 | high | 41% | 0.96% | 0.33 | 0.52 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
 | VRX@2004-01-02 | BHC | 0.455% | 19.4% | 2307 |
 | MNK@2013-07-01 | MNK | 0.299% | 12.8% | 1302 |
-| MDT@2004-01-02 | MDT | -0.272% | -11.6% | 2307 |
-| ABMD@2004-01-02 | ABMD | 0.266% | 11.4% | 2307 |
+| MDT@2004-01-02 | MDT | -0.273% | -11.6% | 2307 |
+| ABMD@2004-01-02 | ABMD | 0.267% | 11.4% | 2307 |
 | ABT@2004-01-02 | ABT | -0.251% | -10.7% | 2307 |
 | SPPI@2004-01-02 | SPPI | 0.241% | 10.3% | 1382 |
 | VRAY@2016-03-31 | VRAY | 0.226% | 9.7% | 273 |
@@ -188,8 +188,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 1.20 | 0.93 | 0.55 |
+| 1.20 | 0.94 | 0.55 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **26,616**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **76,960**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

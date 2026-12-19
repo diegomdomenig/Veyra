@@ -144,7 +144,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2016-08-04 | EXEL@2004-01-02 | EXEL | 0.13170 | 17.9% | 2.3563% | 11.9% |  |
 | 2017-12-05 | HRTX@2014-01-23 | HRTX | -0.23352 | -9.6% | 2.2467% | 11.4% |  |
 | 2017-12-18 | HRTX@2014-01-23 | HRTX | -0.23054 | 9.3% | -2.1498% | -10.9% |  |
-| 2012-01-10 | REGN@2004-01-02 | REGN | 0.15671 | 13.7% | 2.1444% | 10.9% |  |
+| 2012-01-10 | REGN@2004-01-02 | REGN | 0.15669 | 13.7% | 2.1441% | 10.9% |  |
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.01
 
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **17,544**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **75,490**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

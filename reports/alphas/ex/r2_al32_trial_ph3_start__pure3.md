@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.28 | 0.29 | 0.27 | 0.29 | 0.31 | 0.26 | 0.24 | 0.20 | 0.18 | 0.20 | 0.17 | 0.14 | 0.14 | 0.12 | 0.10 | 0.13 | 0.14 | 0.12 | 0.14 | 0.14 |
+| IC x 100 | 0.28 | 0.29 | 0.26 | 0.29 | 0.31 | 0.26 | 0.24 | 0.20 | 0.18 | 0.20 | 0.17 | 0.14 | 0.14 | 0.11 | 0.10 | 0.13 | 0.13 | 0.12 | 0.14 | 0.14 |
 
 ## By year
 
@@ -129,7 +129,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | BTAI@2018-03-08 | BTAI | 0.360% | 12.2% | 442 |
 | ESPR@2013-06-26 | ESPR | 0.318% | 10.8% | 1762 |
 | AMGN@2004-01-02 | AMGN | 0.306% | 10.4% | 2517 |
-| JAZZ@2007-06-01 | JAZZ | 0.303% | 10.3% | 2517 |
+| JAZZ@2007-06-01 | JAZZ | 0.304% | 10.3% | 2517 |
 | ABBVw@2012-12-10 | ABBV | 0.291% | 9.9% | 2035 |
 | REGN@2004-01-02 | REGN | 0.288% | 9.8% | 2517 |
 
@@ -141,7 +141,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00466 | 281.1% | -1.3090% | -4.4% |  |
 | 2016-09-29 | ITCI@2014-01-31 | ITCI | 0.02021 | -63.6% | -1.2850% | -4.4% |  |
 | 2017-03-20 | ESPR@2013-06-26 | ESPR | 0.01684 | 74.1% | 1.2487% | 4.2% |  |
-| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.01114 | 97.6% | 1.0871% | 3.7% |  |
+| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.01114 | 97.6% | 1.0875% | 3.7% |  |
 | 2017-10-18 | SPPI@2004-01-02 | SPPI | 0.02869 | 36.0% | 1.0338% | 3.5% |  |
 | 2018-05-23 | CARA@2014-01-31 | CARA | 0.02303 | 42.8% | 0.9847% | 3.3% |  |
 | 2021-01-29 | NVAX@2004-01-02 | NVAX | 0.01494 | 64.9% | 0.9693% | 3.3% |  |
@@ -161,7 +161,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
 | ESPR@2013-06-26 | ESPR | 0.542% | 19.8% | 1762 |
-| PCYC@2004-01-02 |  | 0.516% | 18.8% | 857 |
+| PCYC@2004-01-02 |  | 0.516% | 18.9% | 857 |
 | AXSM@2015-11-19 | AXSM | 0.514% | 18.8% | 695 |
 | VNDA@2006-04-12 | VNDA | 0.365% | 13.3% | 2098 |
 | LLY@2004-01-02 | LLY | 0.330% | 12.1% | 2517 |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **34,092**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **79,263**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

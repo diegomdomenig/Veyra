@@ -74,7 +74,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | half-life | Sharpe net | Sharpe gross | return net | cost a year | turnover |
 |---|---|---|---|---|---|
 | 0 | 0.55 | 0.78 | 1.67% | 0.46% | 3.7% |
-| 2 | 0.55 | 0.76 | 1.65% | 0.43% | 3.4% |
+| 2 | 0.55 | 0.76 | 1.66% | 0.43% | 3.4% |
 | 5 | 0.49 | 0.70 | 1.48% | 0.39% | 3.1% |
 | 10 | 0.48 | 0.67 | 1.43% | 0.36% | 2.9% |
 | 20 | 0.48 | 0.66 | 1.44% | 0.33% | 2.7% |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.40 | 0.38 | 0.39 | 0.38 | 0.34 | 0.33 | 0.33 | 0.32 | 0.28 | 0.28 | 0.29 | 0.28 | 0.24 | 0.26 | 0.24 | 0.24 | 0.23 | 0.26 | 0.27 | 0.23 |
+| IC x 100 | 0.40 | 0.38 | 0.39 | 0.38 | 0.34 | 0.33 | 0.33 | 0.32 | 0.28 | 0.29 | 0.30 | 0.29 | 0.24 | 0.26 | 0.24 | 0.24 | 0.23 | 0.26 | 0.28 | 0.23 |
 
 ## By year
 
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **25,356**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **78,269**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

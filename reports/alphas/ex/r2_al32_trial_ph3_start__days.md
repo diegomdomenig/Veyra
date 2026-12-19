@@ -13,12 +13,12 @@ Family AL, catalogue idea AL32; neutralisation: industry+style; window ex (2012-
 | Sharpe, gross, after momentum and reversal (h=60 / h0) | 0.66 / 0.49 |
 | Sharpe, gross, returns clipped at ±30% (h=60 / h0) | 0.74 / 0.63 |
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 142% / 13% / 138% |
-| rank IC (1 session ahead), mean | 0.0031 |
+| rank IC (1 session ahead), mean | 0.0030 |
 | IC information ratio, annualised | 0.55 |
-| IC t-stat (Newey-West, 10 lags) | 1.77 |
+| IC t-stat (Newey-West, 10 lags) | 1.76 |
 | years with positive IC | 60% |
 | share of names scored exactly 0 (sparse above 50%) | 86% |
-| event IC (scored names only), mean / t-stat | -0.0031 / -0.47 |
+| event IC (scored names only), mean / t-stat | -0.0030 / -0.47 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 1.31 |
 | best-net smoothing half-life (sessions) | 60 |
 | Sharpe, gross, best-net half-life | 0.59 |
@@ -44,8 +44,8 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | Sharpe, gross, unsmoothed | 0.42 | 0.14 |
 | residual Sharpe after momentum and reversal | 0.66 | 0.37 |
 | Sharpe, gross, returns clipped at ±30% | 0.74 | 0.41 |
-| rank IC x 100 | 0.31 | 1.14 |
-| IC t-stat | 1.77 | 3.60 |
+| rank IC x 100 | 0.30 | 1.14 |
+| IC t-stat | 1.76 | 3.60 |
 | P&L t-stat, gross, unsmoothed | 1.31 | 0.44 |
 | Sharpe, gross, best-net half-life | 0.59 | 0.22 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.46 | 0.14 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.31 | 0.32 | 0.30 | 0.32 | 0.32 | 0.29 | 0.28 | 0.25 | 0.24 | 0.25 | 0.20 | 0.15 | 0.18 | 0.15 | 0.16 | 0.17 | 0.18 | 0.16 | 0.17 | 0.19 |
+| IC x 100 | 0.30 | 0.32 | 0.30 | 0.32 | 0.32 | 0.29 | 0.28 | 0.25 | 0.24 | 0.25 | 0.20 | 0.15 | 0.18 | 0.15 | 0.16 | 0.17 | 0.18 | 0.16 | 0.17 | 0.19 |
 
 ## By year
 
@@ -125,7 +125,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | AXSM@2015-11-19 | AXSM | 0.650% | 24.3% | 695 |
 | LLY@2004-01-02 | LLY | 0.410% | 15.4% | 2517 |
 | GILD@2004-01-02 | GILD | 0.405% | 15.2% | 2517 |
-| PCYC@2004-01-02 |  | 0.365% | 13.7% | 857 |
+| PCYC@2004-01-02 |  | 0.366% | 13.7% | 857 |
 | BTAI@2018-03-08 | BTAI | 0.355% | 13.3% | 442 |
 | ESPR@2013-06-26 | ESPR | 0.322% | 12.1% | 1762 |
 | JAZZ@2007-06-01 | JAZZ | 0.317% | 11.9% | 2517 |
@@ -139,12 +139,12 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2019-12-16 | AXSM@2015-11-19 | AXSM | 0.02900 | 70.5% | 2.0457% | 7.7% |  |
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.00859 | 230.9% | 1.9844% | 7.4% |  |
 | 2015-09-16 | ITCI@2014-01-31 | ITCI | 0.01827 | 86.9% | 1.5873% | 6.0% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00642 | 199.7% | -1.2819% | -4.8% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00642 | 199.7% | -1.2832% | -4.8% |  |
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00453 | 281.1% | -1.2730% | -4.8% |  |
 | 2017-03-20 | ESPR@2013-06-26 | ESPR | 0.01655 | 74.1% | 1.2274% | 4.6% |  |
 | 2016-09-29 | ITCI@2014-01-31 | ITCI | 0.01845 | -63.6% | -1.1734% | -4.4% |  |
 | 2017-10-18 | SPPI@2004-01-02 | SPPI | 0.02859 | 36.0% | 1.0301% | 3.9% |  |
-| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.00968 | 97.6% | 0.9448% | 3.5% |  |
+| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.00968 | 97.6% | 0.9451% | 3.5% |  |
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.42
 
@@ -182,7 +182,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2013-04-19 | VRTX@2004-01-02 | VRTX | 0.02419 | 61.9% | 1.4973% | 7.3% |  |
 | 2019-09-09 | ACAD@2004-05-27 | ACAD | 0.02289 | 63.2% | 1.4473% | 7.0% |  |
 | 2016-02-08 | BCRX@2004-01-02 | BCRX | 0.01839 | -71.0% | -1.3058% | -6.4% |  |
-| 2014-01-13 | ALNY@2004-05-28 | ALNY | 0.03142 | 40.9% | 1.2847% | 6.3% |  |
+| 2014-01-13 | ALNY@2004-05-28 | ALNY | 0.03142 | 40.9% | 1.2847% | 6.2% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **34,148**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **78,388**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

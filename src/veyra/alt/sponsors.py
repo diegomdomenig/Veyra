@@ -37,6 +37,10 @@ whose window covers it:
    to name a company (``PREFIX_AMBIGUOUS``: Summit, Universal, Orion, Rubicon...) matches
    only through ``core_prefix`` with trailing words that agree with the security's own
    ("Eagle Pharms" -> Eagle Pharmaceuticals; "Summit Medical" is not Summit Therapeutics).
+5. *abbreviations*: Drugs@FDA abbreviates sponsor words ("SAREPTA THERAPS INC", "ACADIA
+   PHARMS INC"); the rules above run again on the name with ``ABBREVIATIONS`` spelled out
+   (a prefix rule only with a head that keeps a spelled-out word). Added 2026-12-18: 77
+   more material approvals mapped in 2008-2023.
 
 A security name is used only if ``distinctive`` (4+ letters and two words, or one word
 outside the stop-lists), so "General" or "First" match nothing. If the best rule points
@@ -759,6 +763,9 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("ATLASSIAN", "TEAM", D(2015, 12, 10), None),
     ("CUMMINS", "CMI", D(2004, 1, 2), None),
     ("COLLEGIUM", "COLL", D(2015, 5, 7), None),
+    # Drugs@FDA lists BioDelivery Sciences as "BDSI"; Collegium closed its purchase 2022-03-22
+    ("BDSI", "BDSI", D(2004, 1, 2), D(2022, 3, 22)),
+    ("BDSI", "COLL", D(2022, 3, 23), None),
     ("ZIMMER", "ZMH", D(2004, 1, 2), D(2015, 6, 26)),
     ("ZIMMER", "ZBH", D(2015, 6, 29), None),
     ("WRIGHT MEDICAL", "WMGI", D(2004, 1, 2), D(2020, 11, 10)),
@@ -840,6 +847,34 @@ def norm(name: str | None) -> str:
     s = re.sub(r"\bL L C\b", "LLC", s)
     s = re.sub(r"\b(AKTIENGESELLSCHAFT|GMBH|B V|S A|S P A|K K|S A S|A S|A G)\b", " ", s)
     return " ".join(ciks.words(s))
+
+
+# Drugs@FDA's abbreviated sponsor words ("SAREPTA THERAPS INC", "ACADIA PHARMS INC", "KERYX
+# BIOPHARMS"), spelled out. A name rule only: ``Matcher.candidates`` tries the spelled-out name
+# with the same rules and date windows as the raw one, so nothing depends on later events.
+ABBREVIATIONS = {
+    "THERAPS": "THERAPEUTICS",
+    "THERAP": "THERAPEUTICS",
+    "BIOPHARMS": "BIOPHARMACEUTICALS",
+    "PHARMS": "PHARMACEUTICALS",
+    "PHARM": "PHARMACEUTICALS",
+    "PHARMA": "PHARMACEUTICALS",
+    "HLTHCARE": "HEALTHCARE",
+    "HLTH": "HEALTH",
+    "LABS": "LABORATORIES",
+    "BIOSCI": "BIOSCIENCES",
+    "BIOSCIS": "BIOSCIENCES",
+    "PRODS": "PRODUCTS",
+    "INTL": "INTERNATIONAL",
+    "MEDCL": "MEDICAL",
+    "INDS": "INDUSTRIES",
+}
+
+
+def expand(key: str) -> str:
+    """A normalised name with the ``ABBREVIATIONS`` spelled out ("SAREPTA THERAPS" ->
+    "SAREPTA THERAPEUTICS")."""
+    return " ".join(ABBREVIATIONS.get(w, w) for w in key.split())
 
 
 def distinctive(key: str) -> bool:
@@ -990,7 +1025,11 @@ MATCH_SCHEMA = {
 
 class Matcher:
     """Maps raw names to securities over time. Build once (``Matcher.load()``), then
-    ``match_names`` a list of raw names and ``map_events`` an events frame."""
+    ``match_names`` a list of raw names and ``map_events`` an events frame.
+    ``expand_abbrev = False`` (set before the first match) turns off the ``ABBREVIATIONS``
+    rule, for a before/after comparison."""
+
+    expand_abbrev = True
 
     def __init__(self, spans: pl.DataFrame, tickers: pl.DataFrame, lines: dict[str, list[str]]):
         self.spans = spans
@@ -1051,11 +1090,12 @@ class Matcher:
                 out.append((k, sid, max(a, s), min(b, e)))
         return out
 
-    def candidates(self, raw: str) -> list[tuple[str | None, date, date, str]]:
+    def candidates(self, raw: str, min_head: int = 1) -> list[tuple[str | None, date, date, str]]:
         """(security_id or None, valid_from, valid_to, method) for one raw name, every rule
         that fires (``map_events`` keeps the best one valid at the event date). A None
-        security marks a known non-universe company (alias to an unlisted parent)."""
-        if raw in self._cache:
+        security marks a known non-universe company (alias to an unlisted parent).
+        ``min_head``: the prefix rules use heads of at least this many words."""
+        if min_head == 1 and raw in self._cache:
             return self._cache[raw]
         out: list[tuple[str | None, date, date, str]] = []
         k = norm(raw)
@@ -1081,7 +1121,7 @@ class Matcher:
             out += [(sid, a, b, "exact") for sid, a, b in self.by_key.get(k, [])]
             out += [(sid, a, b, "core") for sid, a, b in self.by_core.get(k, [])]
             ws = k.split()
-            for n in range(len(ws) - 1, 0, -1):
+            for n in range(len(ws) - 1, min_head - 1, -1):
                 head, tail = " ".join(ws[:n]), ws[n:]
                 if not all(w in GENERIC for w in tail):
                     break
@@ -1095,7 +1135,16 @@ class Matcher:
                         for sid, a, b, st in self.core_tails[head]
                         if not weak or _tail_agrees(tail, st)
                     ]
-        self._cache[raw] = out
+        kx = expand(k)
+        if self.expand_abbrev and kx != k:
+            # FDA abbreviations spelled out ("SAREPTA THERAPS" -> "SAREPTA THERAPEUTICS"): the
+            # same rules again on the spelled-out name (``map_events`` keeps the best one), but
+            # a prefix rule only with a head that keeps a spelled-out word: as a generic tail
+            # it would add guesses ("EDISON THERAPS" is not Edison International)
+            first = next(i for i, w in enumerate(k.split()) if w in ABBREVIATIONS)
+            out += self.candidates(kx, min_head=first + 1)
+        if min_head == 1:
+            self._cache[raw] = out
         return out
 
     def match_names(self, names: list[str]) -> pl.DataFrame:
@@ -1138,7 +1187,9 @@ class Matcher:
         j = (
             j.filter(pl.col("security_id").is_not_null())
             .select("_row", "security_id", pl.col("method").alias("map_method"))
-            .unique()
+            # "exact" and "compact" tie in rank and fire together: one row per security
+            .sort("_row", "security_id", pl.col("map_method") == "compact")
+            .unique(["_row", "security_id"], keep="first", maintain_order=True)
             .with_columns(pl.len().over("_row").cast(pl.Int32).alias("n_lines"))
         )
         return idx.join(j, on="_row", how="left").drop("_row")

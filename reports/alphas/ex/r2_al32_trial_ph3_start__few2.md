@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.29 | 0.34 |
 | Sharpe, gross, returns clipped at ±30% | 0.30 | 0.32 |
 | rank IC x 100 | 1.09 | 0.84 |
-| IC t-stat | 3.01 | 2.57 |
+| IC t-stat | 3.01 | 2.56 |
 | P&L t-stat, gross, unsmoothed | 0.27 | 0.26 |
 | Sharpe, gross, best-net half-life | 0.30 | 0.36 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.21 | 0.29 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 1.09 | 1.12 | 1.17 | 1.26 | 1.27 | 1.19 | 1.24 | 1.11 | 1.19 | 1.18 | 1.04 | 1.02 | 1.00 | 0.84 | 0.84 | 0.84 | 0.84 | 0.77 | 0.78 | 0.89 |
+| IC x 100 | 1.09 | 1.12 | 1.17 | 1.26 | 1.27 | 1.19 | 1.24 | 1.11 | 1.19 | 1.18 | 1.04 | 1.02 | 1.00 | 0.84 | 0.84 | 0.84 | 0.83 | 0.77 | 0.78 | 0.88 |
 
 ## By year
 
@@ -93,8 +93,8 @@ Sharpe gross / net at the best-gross half-life (h=40), unsmoothed (h0) and at th
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | 1.81 | 0.66 | 0.57 | 0.61 | 0.43 | 0.66 | 0.57 |
-| 2013 | -0.26 | 0.42 | 0.33 | 0.41 | 0.31 | 0.42 | 0.33 |
+| 2012 | 1.80 | 0.66 | 0.57 | 0.61 | 0.43 | 0.66 | 0.57 |
+| 2013 | -0.27 | 0.42 | 0.33 | 0.41 | 0.31 | 0.42 | 0.33 |
 | 2014 | -0.09 | -0.21 | -0.29 | -0.08 | -0.19 | -0.21 | -0.29 |
 | 2015 | 0.71 | 2.05 | 1.96 | 1.44 | 1.29 | 2.05 | 1.96 |
 | 2016 | 2.04 | -0.37 | -0.50 | -0.85 | -1.00 | -0.37 | -0.50 |
@@ -123,7 +123,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
 | PCYC@2004-01-02 |  | 1.047% | 42.5% | 832 |
-| ISIS@2004-01-02 | IONS | 0.900% | 36.6% | 2492 |
+| ISIS@2004-01-02 | IONS | 0.901% | 36.6% | 2492 |
 | BTAI@2018-03-08 | BTAI | 0.868% | 35.2% | 442 |
 | INSY@2013-05-02 | INSY | 0.800% | 32.5% | 1166 |
 | MRNA@2018-12-07 | MRNA | 0.756% | 30.7% | 525 |
@@ -136,19 +136,19 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
 | 2014-01-13 | ALNY@2004-05-28 | ALNY | 0.12869 | 40.9% | 5.2613% | 21.4% |  |
-| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.04911 | 97.6% | 4.7947% | 19.5% |  |
+| 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.04911 | 97.6% | 4.7949% | 19.5% |  |
 | 2015-09-16 | ITCI@2014-01-31 | ITCI | 0.05069 | 86.9% | 4.4032% | 17.9% |  |
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.01589 | 230.9% | 3.6699% | 14.9% |  |
 | 2013-10-30 | NUVA@2004-05-13 | NUVA | 0.14200 | 22.3% | 3.1710% | 12.9% |  |
 | 2013-06-03 | SNTA@2007-02-06 | SNTA | 0.08256 | -34.0% | -2.8081% | -11.4% |  |
 | 2021-07-19 | CYTK@2004-04-29 | CYTK | 0.06733 | 40.4% | 2.7204% | 11.1% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.01249 | 199.7% | -2.4938% | -10.1% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.01248 | 199.7% | -2.4935% | -10.1% |  |
 | 2021-01-29 | NVAX@2004-01-02 | NVAX | 0.03599 | 64.9% | 2.3346% | 9.5% |  |
 | 2017-03-20 | ESPR@2013-06-26 | ESPR | 0.02875 | 74.1% | 2.1315% | 8.7% |  |
 
 ### Book at the unsmoothed (h=0), gross Sharpe 0.08
 
-- Top 1% of name-days: 745% of the gross P&L (30% of the absolute contributions); top 10 names: 478%.
+- Top 1% of name-days: 744% of the gross P&L (30% of the absolute contributions); top 10 names: 477%.
 - Returns clipped at ±30%: gross Sharpe 0.20 (return a year 1.70% against 0.74%).
 - Against the market: long side 1.81% a year (Sharpe 0.15), short side -1.03% (Sharpe -0.11; positive = its names lagged the market); long share 232%. Raw: long 8.63%, short -7.90%.
 
@@ -160,14 +160,14 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| ISIS@2004-01-02 | IONS | 1.065% | 144.8% | 2247 |
+| ISIS@2004-01-02 | IONS | 1.065% | 144.7% | 2247 |
 | RARE@2014-01-31 | RARE | 0.959% | 130.3% | 1716 |
 | AKBA@2014-03-20 | AKBA | 0.818% | 111.2% | 168 |
 | INSY@2013-05-02 | INSY | 0.776% | 105.5% | 1151 |
 | SNTA@2007-02-06 | MDGL | -0.765% | -104.0% | 1182 |
 | RDUS@2014-06-06 | RDUS | -0.757% | -102.8% | 1634 |
-| RARX@2016-10-26 |  | 0.717% | 97.5% | 274 |
-| BTAI@2018-03-08 | BTAI | 0.716% | 97.3% | 431 |
+| RARX@2016-10-26 |  | 0.717% | 97.4% | 274 |
+| BTAI@2018-03-08 | BTAI | 0.716% | 97.2% | 431 |
 | MGNX@2013-10-10 | MGNX | -0.715% | -97.2% | 1716 |
 | PCYC@2004-01-02 |  | 0.700% | 95.1% | 613 |
 
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **35,016**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **78,416**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

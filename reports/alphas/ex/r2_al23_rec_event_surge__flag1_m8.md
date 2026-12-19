@@ -12,7 +12,7 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | Sharpe, gross, unsmoothed | 0.66 |
 | Sharpe, gross, after momentum and reversal (h=0 / h0) | 0.60 / 0.60 |
 | Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.62 / 0.62 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 23% / 20% / 18% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 24% / 20% / 18% |
 | rank IC (1 session ahead), mean | 0.0099 |
 | IC information ratio, annualised | 1.38 |
 | IC t-stat (Newey-West, 10 lags) | 4.47 |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.60 | 0.53 |
 | Sharpe, gross, returns clipped at ±30% | 0.62 | 0.48 |
 | rank IC x 100 | 0.99 | 0.35 |
-| IC t-stat | 4.47 | 2.43 |
+| IC t-stat | 4.47 | 2.44 |
 | P&L t-stat, gross, unsmoothed | 2.21 | 2.03 |
 | Sharpe, gross, best-net half-life | 0.66 | 0.61 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.47 | 0.48 |
@@ -77,15 +77,15 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 2 | 0.45 | 0.62 | 1.57% | 0.38% | 3.0% |
 | 5 | 0.40 | 0.57 | 1.42% | 0.35% | 2.8% |
 | 10 | 0.37 | 0.53 | 1.29% | 0.33% | 2.6% |
-| 20 | 0.32 | 0.48 | 1.11% | 0.31% | 2.5% |
-| 40 | 0.22 | 0.37 | 0.73% | 0.30% | 2.4% |
+| 20 | 0.32 | 0.48 | 1.12% | 0.31% | 2.5% |
+| 40 | 0.22 | 0.37 | 0.74% | 0.30% | 2.4% |
 | 60 | 0.14 | 0.29 | 0.46% | 0.29% | 2.3% |
 
 ## IC decay (rank IC against the return k sessions ahead)
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.99 | 0.99 | 0.97 | 0.93 | 0.87 | 0.87 | 0.87 | 0.83 | 0.84 | 0.85 | 0.82 | 0.83 | 0.80 | 0.81 | 0.84 | 0.81 | 0.81 | 0.81 | 0.80 | 0.79 |
+| IC x 100 | 0.99 | 0.99 | 0.97 | 0.93 | 0.87 | 0.88 | 0.87 | 0.83 | 0.84 | 0.85 | 0.82 | 0.83 | 0.80 | 0.81 | 0.84 | 0.81 | 0.81 | 0.81 | 0.80 | 0.79 |
 
 ## By year
 
@@ -94,7 +94,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | nan | n/a | n/a | n/a | n/a | n/a | n/a |
-| 2013 | 0.46 | 0.12 | -0.14 | 0.12 | -0.14 | 0.12 | -0.14 |
+| 2013 | 0.47 | 0.12 | -0.14 | 0.12 | -0.14 | 0.12 | -0.14 |
 | 2014 | 1.78 | 1.34 | 1.09 | 1.34 | 1.09 | 1.34 | 1.09 |
 | 2015 | 0.87 | 0.74 | 0.54 | 0.74 | 0.54 | 0.74 | 0.54 |
 | 2016 | 1.04 | 1.37 | 1.17 | 1.37 | 1.17 | 1.37 | 1.17 |
@@ -110,14 +110,14 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=0), gross Sharpe 0.66
 
-- Top 1% of name-days: 23% of the gross P&L (20% of the absolute contributions); top 10 names: 18%.
+- Top 1% of name-days: 24% of the gross P&L (20% of the absolute contributions); top 10 names: 18%.
 - Returns clipped at ±30%: gross Sharpe 0.62 (return a year 2.05% against 2.29%).
 - Against the market: long side 1.50% a year (Sharpe 0.35), short side 0.82% (Sharpe 0.15; positive = its names lagged the market); long share 65%. Raw: long 8.17%, short -5.88%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 43% | 0.99% | 0.49 | 0.18 |
-| mid | 19% | 0.44% | 0.20 | 0.23 |
+| mid | 19% | 0.44% | 0.21 | 0.23 |
 | high | 38% | 0.86% | 0.39 | 0.48 |
 
 | top names | ticker | P&L a year | share | sessions held |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **26,714**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **77,128**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

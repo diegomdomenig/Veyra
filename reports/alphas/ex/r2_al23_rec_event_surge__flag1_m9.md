@@ -16,7 +16,7 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | rank IC (1 session ahead), mean | 0.0084 |
 | IC information ratio, annualised | 1.21 |
 | IC t-stat (Newey-West, 10 lags) | 3.89 |
-| years with positive IC | 70% |
+| years with positive IC | 80% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
 | event IC (scored names only), mean / t-stat | 0.0084 / 3.89 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 1.32 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.84 | 0.84 | 0.83 | 0.80 | 0.78 | 0.79 | 0.77 | 0.74 | 0.75 | 0.78 | 0.75 | 0.78 | 0.77 | 0.76 | 0.76 | 0.77 | 0.76 | 0.77 | 0.77 | 0.76 |
+| IC x 100 | 0.84 | 0.84 | 0.83 | 0.80 | 0.78 | 0.78 | 0.77 | 0.74 | 0.75 | 0.78 | 0.75 | 0.78 | 0.77 | 0.76 | 0.76 | 0.77 | 0.76 | 0.77 | 0.77 | 0.75 |
 
 ## By year
 
@@ -94,7 +94,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | nan | n/a | n/a | n/a | n/a | n/a | n/a |
-| 2013 | -0.00 | 0.16 | -0.07 | 0.16 | -0.07 | -0.10 | -0.31 |
+| 2013 | 0.00 | 0.16 | -0.07 | 0.16 | -0.07 | -0.09 | -0.31 |
 | 2014 | 1.77 | 1.07 | 0.80 | 1.07 | 0.80 | 1.31 | 1.07 |
 | 2015 | 0.73 | 0.97 | 0.77 | 0.97 | 0.77 | 1.13 | 0.95 |
 | 2016 | 1.13 | 1.28 | 1.08 | 1.28 | 1.08 | 2.05 | 1.88 |
@@ -150,8 +150,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 1.18 | 0.75 | 0.37 |
+| 1.18 | 0.76 | 0.37 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **26,322**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **77,156**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

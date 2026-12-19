@@ -45,8 +45,8 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.88 | 0.70 |
 | Sharpe, gross, returns clipped at ±30% | 0.93 | 0.67 |
 | rank IC x 100 | 1.02 | 0.30 |
-| IC t-stat | 4.80 | 2.16 |
-| P&L t-stat, gross, unsmoothed | 3.10 | 2.65 |
+| IC t-stat | 4.80 | 2.17 |
+| P&L t-stat, gross, unsmoothed | 3.10 | 2.64 |
 | Sharpe, gross, best-net half-life | 0.96 | 0.79 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.79 | 0.67 |
 | best-net half-life | 5 | 2 |
@@ -76,7 +76,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 | 0 | 0.75 | 0.94 | 2.68% | 0.44% | 3.5% |
 | 2 | 0.78 | 0.95 | 2.74% | 0.39% | 3.1% |
 | 5 | 0.79 | 0.96 | 2.79% | 0.37% | 2.9% |
-| 10 | 0.79 | 0.95 | 2.77% | 0.34% | 2.7% |
+| 10 | 0.79 | 0.95 | 2.78% | 0.34% | 2.7% |
 | 20 | 0.75 | 0.91 | 2.62% | 0.32% | 2.6% |
 | 40 | 0.64 | 0.80 | 2.18% | 0.31% | 2.4% |
 | 60 | 0.55 | 0.70 | 1.81% | 0.30% | 2.4% |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 1.02 | 1.00 | 1.00 | 1.01 | 0.98 | 0.96 | 0.97 | 0.95 | 0.93 | 0.95 | 0.94 | 0.92 | 0.87 | 0.87 | 0.84 | 0.85 | 0.85 | 0.83 | 0.84 | 0.80 |
+| IC x 100 | 1.02 | 1.00 | 1.01 | 1.01 | 0.98 | 0.96 | 0.97 | 0.95 | 0.94 | 0.96 | 0.94 | 0.93 | 0.87 | 0.87 | 0.84 | 0.85 | 0.85 | 0.83 | 0.84 | 0.80 |
 
 ## By year
 
@@ -94,7 +94,7 @@ Sharpe gross / net at the best-gross half-life (h=5), unsmoothed (h0) and at the
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | nan | n/a | n/a | n/a | n/a | n/a | n/a |
-| 2013 | 1.02 | 0.96 | 0.74 | 1.09 | 0.85 | 0.96 | 0.74 |
+| 2013 | 1.03 | 0.96 | 0.74 | 1.09 | 0.85 | 0.96 | 0.74 |
 | 2014 | 1.47 | 1.43 | 1.20 | 1.26 | 1.01 | 1.43 | 1.20 |
 | 2015 | 0.93 | 1.83 | 1.65 | 1.86 | 1.67 | 1.83 | 1.65 |
 | 2016 | 0.77 | 1.11 | 0.91 | 0.36 | 0.14 | 1.11 | 0.91 |
@@ -117,15 +117,15 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 26% | 0.89% | 0.49 | 0.17 |
-| mid | 44% | 1.47% | 0.67 | 0.23 |
+| mid | 44% | 1.48% | 0.67 | 0.23 |
 | high | 30% | 1.02% | 0.45 | 0.50 |
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
 | RDYN@2006-06-28 | CSII | 0.344% | 10.2% | 1616 |
-| MNK@2013-07-01 | MNK | 0.330% | 9.8% | 1302 |
+| MNK@2013-07-01 | MNK | 0.330% | 9.7% | 1302 |
 | HTWR@2009-02-25 |  | 0.298% | 8.8% | 820 |
-| AKN@2004-11-24 | AKRX | 0.245% | 7.3% | 1510 |
+| AKN@2004-11-24 | AKRX | 0.245% | 7.2% | 1510 |
 | ENDP@2004-01-02 | ENDP | 0.231% | 6.8% | 1697 |
 | ABT@2004-01-02 | ABT | -0.210% | -6.2% | 2266 |
 | JNJ@2004-01-02 | JNJ | -0.195% | -5.8% | 2266 |
@@ -154,7 +154,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
-| low | 25% | 0.82% | 0.45 | 0.17 |
+| low | 24% | 0.82% | 0.45 | 0.17 |
 | mid | 46% | 1.53% | 0.68 | 0.23 |
 | high | 30% | 0.99% | 0.43 | 0.50 |
 
@@ -168,8 +168,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | ENDP@2004-01-02 | ENDP | 0.230% | 6.9% | 1697 |
 | JNJ@2004-01-02 | JNJ | -0.200% | -6.0% | 2266 |
 | HSP@2004-05-03 |  | -0.178% | -5.3% | 692 |
-| MYL@2004-01-02 |  | 0.173% | 5.2% | 1993 |
 | SYK@2004-01-02 | SYK | -0.173% | -5.2% | 2266 |
+| MYL@2004-01-02 |  | 0.173% | 5.2% | 1993 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **25,944**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **78,073**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

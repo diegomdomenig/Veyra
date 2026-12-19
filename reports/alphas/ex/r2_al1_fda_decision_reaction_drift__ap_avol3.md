@@ -13,9 +13,9 @@ Family AL, catalogue idea AL1; neutralisation: industry+style; window ex (2012-0
 | Sharpe, gross, after momentum and reversal (h=0 / h0) | 0.14 / 0.14 |
 | Sharpe, gross, returns clipped at ±30% (h=0 / h0) | 0.09 / 0.09 |
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 291% / 47% / 213% |
-| rank IC (1 session ahead), mean | -0.0069 |
-| IC information ratio, annualised | -0.67 |
-| IC t-stat (Newey-West, 10 lags) | -0.36 |
+| rank IC (1 session ahead), mean | -0.0067 |
+| IC information ratio, annualised | -0.66 |
+| IC t-stat (Newey-West, 10 lags) | -0.35 |
 | years with positive IC | 40% |
 | share of names scored exactly 0 (sparse above 50%) | 98% |
 | event IC (scored names only), mean / t-stat | n/a / n/a |
@@ -44,8 +44,8 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | Sharpe, gross, unsmoothed | 0.11 | 0.22 |
 | residual Sharpe after momentum and reversal | 0.14 | 0.25 |
 | Sharpe, gross, returns clipped at ±30% | 0.09 | 0.23 |
-| rank IC x 100 | -0.69 | 3.37 |
-| IC t-stat | -0.36 | 2.29 |
+| rank IC x 100 | -0.67 | 3.39 |
+| IC t-stat | -0.35 | 2.30 |
 | P&L t-stat, gross, unsmoothed | 0.36 | 0.74 |
 | Sharpe, gross, best-net half-life | 0.11 | 0.22 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.05 | 0.18 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | -0.69 | 1.30 | 0.87 | 0.25 | 0.41 | 1.30 | 1.12 | 0.19 | 0.68 | 0.08 | -0.21 | -1.61 | -1.76 | -0.72 | -0.11 | 0.03 | 0.79 | 0.83 | -0.09 | -0.28 |
+| IC x 100 | -0.67 | 1.32 | 0.89 | 0.27 | 0.42 | 1.31 | 1.14 | 0.21 | 0.70 | 0.10 | -0.20 | -1.59 | -1.75 | -0.71 | -0.09 | 0.04 | 0.79 | 0.84 | -0.09 | -0.29 |
 
 ## By year
 
@@ -93,7 +93,7 @@ Sharpe gross / net at the best-gross half-life (h=0), unsmoothed (h0) and at the
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | 4.43 | 1.12 | 1.08 | 1.12 | 1.08 | 1.12 | 1.08 |
+| 2012 | 4.56 | 1.12 | 1.08 | 1.12 | 1.08 | 1.12 | 1.08 |
 | 2013 | nan | n/a | n/a | n/a | n/a | n/a | n/a |
 | 2014 | 12.04 | 0.53 | 0.43 | 0.53 | 0.43 | 0.53 | 0.43 |
 | 2015 | -4.91 | -0.25 | -0.31 | -0.25 | -0.31 | -0.25 | -0.31 |
@@ -112,7 +112,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 - Top 1% of name-days: 291% of the gross P&L (47% of the absolute contributions); top 10 names: 213%.
 - Returns clipped at ±30%: gross Sharpe 0.09 (return a year 0.23% against 0.27%).
-- Against the market: long side -0.83% a year (Sharpe -0.34), short side 1.10% (Sharpe 0.56; positive = its names lagged the market); long share -304%. Raw: long 0.22%, short 0.05%.
+- Against the market: long side -0.83% a year (Sharpe -0.34), short side 1.10% (Sharpe 0.56; positive = its names lagged the market); long share -305%. Raw: long 0.22%, short 0.05%.
 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
@@ -122,7 +122,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| EPZM@2013-05-31 | EPZM | 0.435% | 161.1% | 86 |
+| EPZM@2013-05-31 | EPZM | 0.435% | 161.2% | 86 |
 | HZNP@2011-07-28 | HZNP | 0.272% | 100.6% | 101 |
 | CCXI@2012-02-08 | CCXI | -0.235% | -86.9% | 6 |
 | VVUS@2004-01-02 | VVUS | 0.217% | 80.3% | 12 |
@@ -135,23 +135,23 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2020-06-24 | EPZM@2013-05-31 | EPZM | -0.23459 | -10.1% | 2.3804% | 88.2% |  |
+| 2020-06-24 | EPZM@2013-05-31 | EPZM | -0.23459 | -10.1% | 2.3804% | 88.3% |  |
 | 2020-07-14 | KPTI@2013-11-06 | KPTI | 0.19685 | 8.4% | 1.6579% | 61.5% |  |
-| 2012-08-08 | HZNP@2011-07-28 | HZNP | -0.14450 | -11.0% | 1.5932% | 59.1% |  |
+| 2012-08-08 | HZNP@2011-07-28 | HZNP | -0.14450 | -11.0% | 1.5931% | 59.1% |  |
 | 2021-10-12 | CCXI@2012-02-08 | CCXI | 0.13427 | -11.1% | -1.4919% | -55.3% |  |
-| 2012-08-07 | VVUS@2004-01-02 | VVUS | 0.15301 | 9.2% | 1.4133% | 52.4% |  |
+| 2012-08-07 | VVUS@2004-01-02 | VVUS | 0.15300 | 9.2% | 1.4132% | 52.4% |  |
 | 2020-07-13 | KPTI@2013-11-06 | KPTI | 0.19702 | -7.1% | -1.3978% | -51.8% |  |
 | 2020-07-09 | EPZM@2013-05-31 | EPZM | -0.20021 | -6.6% | 1.3306% | 49.3% |  |
 | 2018-01-02 | XENT@2014-07-24 | XENT | 0.17912 | 7.4% | 1.3268% | 49.2% |  |
 | 2018-01-05 | LJPC@2004-01-02 | LJPC | 0.17851 | -7.4% | -1.3159% | -48.8% |  |
-| 2012-08-14 | HZNP@2011-07-28 | HZNP | -0.15924 | -7.9% | 1.2648% | 46.9% |  |
+| 2012-08-14 | HZNP@2011-07-28 | HZNP | -0.15923 | -7.9% | 1.2648% | 46.9% |  |
 
 ## IC by liquidity tercile (63-session dollar volume)
 
 | low | mid | high |
 |---|---|---|
-| 0.92 | 2.52 | -2.79 |
+| 0.92 | 2.52 | -2.77 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **18,230**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **75,070**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

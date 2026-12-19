@@ -15,10 +15,10 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 17% / 21% / 40% |
 | rank IC (1 session ahead), mean | 0.0110 |
 | IC information ratio, annualised | 1.43 |
-| IC t-stat (Newey-West, 10 lags) | 4.63 |
+| IC t-stat (Newey-West, 10 lags) | 4.64 |
 | years with positive IC | 90% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
-| event IC (scored names only), mean / t-stat | 0.0110 / 4.63 |
+| event IC (scored names only), mean / t-stat | 0.0110 / 4.64 |
 | P&L t-stat, gross, unsmoothed (Newey-West) | 3.11 |
 | best-net smoothing half-life (sessions) | 10 |
 | Sharpe, gross, best-net half-life | 1.00 |
@@ -26,7 +26,7 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | Sharpe, net of 5 bps/side, best-gross half-life | 0.83 |
 | Sharpe, net, traded one session later | 0.82 |
 | Sharpe, net of the cost model ($100M) | 0.63 |
-| annual return, net of 5 bps | 3.06% |
+| annual return, net of 5 bps | 3.07% |
 | daily turnover | 3.0% |
 | cost-model cost a year | 1.14% |
 | long leg / short leg excess return a year (best-net half-life; a leg is positive when it made money against the market) | 1.63% / 2.05% |
@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.96 | 0.82 |
 | Sharpe, gross, returns clipped at ±30% | 0.97 | 0.77 |
 | rank IC x 100 | 1.10 | 0.44 |
-| IC t-stat | 4.63 | 2.83 |
+| IC t-stat | 4.64 | 2.84 |
 | P&L t-stat, gross, unsmoothed | 3.11 | 2.78 |
 | Sharpe, gross, best-net half-life | 1.00 | 0.89 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.84 | 0.76 |
@@ -75,8 +75,8 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 |---|---|---|---|---|---|
 | 0 | 0.70 | 0.95 | 2.54% | 0.69% | 5.5% |
 | 2 | 0.77 | 0.97 | 2.82% | 0.49% | 3.9% |
-| 5 | 0.83 | 1.01 | 3.04% | 0.42% | 3.3% |
-| 10 | 0.84 | 1.00 | 3.06% | 0.38% | 3.0% |
+| 5 | 0.83 | 1.01 | 3.05% | 0.42% | 3.3% |
+| 10 | 0.84 | 1.00 | 3.07% | 0.38% | 3.0% |
 | 20 | 0.77 | 0.93 | 2.80% | 0.35% | 2.8% |
 | 40 | 0.61 | 0.77 | 2.15% | 0.32% | 2.5% |
 | 60 | 0.47 | 0.63 | 1.60% | 0.31% | 2.5% |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 1.10 | 1.10 | 1.09 | 1.07 | 1.11 | 1.11 | 1.10 | 1.08 | 1.08 | 1.07 | 1.07 | 0.99 | 1.01 | 1.07 | 1.05 | 1.02 | 1.05 | 1.07 | 1.06 | 1.04 |
+| IC x 100 | 1.10 | 1.11 | 1.09 | 1.08 | 1.11 | 1.11 | 1.10 | 1.08 | 1.08 | 1.08 | 1.07 | 1.00 | 1.02 | 1.07 | 1.05 | 1.02 | 1.05 | 1.07 | 1.06 | 1.04 |
 
 ## By year
 
@@ -93,8 +93,8 @@ Sharpe gross / net at the best-gross half-life (h=5), unsmoothed (h0) and at the
 
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
-| 2012 | -1.16 | 0.44 | 0.05 | 0.65 | 0.24 | 0.40 | 0.02 |
-| 2013 | 1.12 | 1.27 | 1.02 | 1.45 | 1.09 | 1.09 | 0.86 |
+| 2012 | -1.04 | 0.45 | 0.07 | 0.66 | 0.25 | 0.41 | 0.04 |
+| 2013 | 1.13 | 1.27 | 1.02 | 1.45 | 1.09 | 1.09 | 0.86 |
 | 2014 | 1.62 | 1.26 | 1.02 | 1.41 | 1.06 | 1.48 | 1.25 |
 | 2015 | 1.00 | 1.56 | 1.37 | 1.37 | 1.09 | 1.59 | 1.42 |
 | 2016 | 1.13 | 1.42 | 1.22 | 0.72 | 0.42 | 1.59 | 1.40 |
@@ -169,7 +169,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | SPNC@2004-01-02 |  | -0.185% | -5.4% | 842 |
 | ABMD@2004-01-02 | ABMD | 0.183% | 5.3% | 2273 |
 | IART@2004-01-02 | IART | -0.172% | -5.0% | 2273 |
-| BSX@2004-01-02 | BSX | -0.154% | -4.4% | 2273 |
+| BSX@2004-01-02 | BSX | -0.153% | -4.4% | 2273 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
@@ -188,8 +188,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 1.05 | 1.14 | 0.55 |
+| 1.05 | 1.15 | 0.55 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **26,224**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **76,778**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

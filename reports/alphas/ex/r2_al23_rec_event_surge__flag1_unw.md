@@ -19,7 +19,7 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | years with positive IC | 90% |
 | share of names scored exactly 0 (sparse above 50%) | 0% |
 | event IC (scored names only), mean / t-stat | 0.0105 / 4.50 |
-| P&L t-stat, gross, unsmoothed (Newey-West) | 3.18 |
+| P&L t-stat, gross, unsmoothed (Newey-West) | 3.19 |
 | best-net smoothing half-life (sessions) | 10 |
 | Sharpe, gross, best-net half-life | 1.00 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.84 |
@@ -46,7 +46,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | Sharpe, gross, returns clipped at ±30% | 0.95 | 0.73 |
 | rank IC x 100 | 1.05 | 0.40 |
 | IC t-stat | 4.50 | 2.40 |
-| P&L t-stat, gross, unsmoothed | 3.18 | 2.79 |
+| P&L t-stat, gross, unsmoothed | 3.19 | 2.79 |
 | Sharpe, gross, best-net half-life | 1.00 | 0.87 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.84 | 0.75 |
 | best-net half-life | 10 | 5 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 1.05 | 1.04 | 1.04 | 1.05 | 1.04 | 1.02 | 1.00 | 0.99 | 0.98 | 1.01 | 0.97 | 0.95 | 0.92 | 0.93 | 0.93 | 0.94 | 0.94 | 0.95 | 0.94 | 0.95 |
+| IC x 100 | 1.05 | 1.04 | 1.04 | 1.05 | 1.04 | 1.02 | 1.00 | 0.99 | 0.99 | 1.01 | 0.97 | 0.95 | 0.92 | 0.93 | 0.93 | 0.94 | 0.94 | 0.95 | 0.94 | 0.95 |
 
 ## By year
 
@@ -94,7 +94,7 @@ Sharpe gross / net at the best-gross half-life (h=10), unsmoothed (h0) and at th
 | year | IC x 100 | gross, best gross | net, best gross | gross h0 | net h0 | gross, best net | net, best net |
 |---|---|---|---|---|---|---|---|
 | 2012 | nan | n/a | n/a | n/a | n/a | n/a | n/a |
-| 2013 | 0.76 | 0.51 | 0.27 | 1.04 | 0.76 | 0.51 | 0.27 |
+| 2013 | 0.77 | 0.51 | 0.28 | 1.04 | 0.77 | 0.51 | 0.28 |
 | 2014 | 1.44 | 2.04 | 1.81 | 1.35 | 1.09 | 2.04 | 1.81 |
 | 2015 | 1.09 | 1.48 | 1.32 | 1.56 | 1.37 | 1.48 | 1.32 |
 | 2016 | 1.26 | 1.31 | 1.12 | 0.14 | -0.09 | 1.31 | 1.12 |
@@ -117,7 +117,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | liquidity tercile | share of P&L | return a year | Sharpe | gross exposure |
 |---|---|---|---|---|
 | low | 46% | 1.67% | 0.75 | 0.19 |
-| mid | 31% | 1.11% | 0.52 | 0.22 |
+| mid | 31% | 1.12% | 0.52 | 0.22 |
 | high | 24% | 0.87% | 0.37 | 0.50 |
 
 | top names | ticker | P&L a year | share | sessions held |
@@ -130,8 +130,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | IPXL@2004-01-02 |  | 0.197% | 5.4% | 1363 |
 | ABT@2004-01-02 | ABT | -0.196% | -5.4% | 2266 |
 | LCI@2004-01-02 | LCI | 0.183% | 5.0% | 1639 |
-| SPPI@2004-01-02 | SPPI | 0.172% | 4.7% | 1341 |
-| BDX@2004-01-02 | BDX | -0.171% | -4.7% | 2266 |
+| SPPI@2004-01-02 | SPPI | 0.173% | 4.7% | 1341 |
+| BDX@2004-01-02 | BDX | -0.172% | -4.7% | 2266 |
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
@@ -188,8 +188,8 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | low | mid | high |
 |---|---|---|
-| 1.30 | 1.02 | 0.62 |
+| 1.30 | 1.03 | 0.62 |
 
 ## Trials
 
-Trials in this window, every evaluation counted: **26,504**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **77,422**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

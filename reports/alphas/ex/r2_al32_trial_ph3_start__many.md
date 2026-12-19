@@ -122,7 +122,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| LLY@2004-01-02 | LLY | 0.547% | 40.4% | 2517 |
+| LLY@2004-01-02 | LLY | 0.547% | 40.3% | 2517 |
 | REGN@2004-01-02 | REGN | 0.540% | 39.8% | 2517 |
 | VRTX@2004-01-02 | VRTX | 0.497% | 36.7% | 2517 |
 | ABBVw@2012-12-10 | ABBV | 0.458% | 33.7% | 2035 |
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **34,372**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **79,151**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

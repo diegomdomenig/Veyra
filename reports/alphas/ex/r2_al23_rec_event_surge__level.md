@@ -12,7 +12,7 @@ Family AL, catalogue idea AL23; neutralisation: industry+style; window ex (2012-
 | Sharpe, gross, unsmoothed | 0.77 |
 | Sharpe, gross, after momentum and reversal (h=2 / h0) | 0.70 / 0.67 |
 | Sharpe, gross, returns clipped at ±30% (h=2 / h0) | 0.81 / 0.78 |
-| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 18% / 13% / 10% |
+| share of gross P&L from the top 1% of name-days (signed / absolute) / top 10 names | 19% / 13% / 10% |
 | rank IC (1 session ahead), mean | 0.0077 |
 | IC information ratio, annualised | 1.63 |
 | IC t-stat (Newey-West, 10 lags) | 5.18 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.77 | 0.76 | 0.76 | 0.76 | 0.76 | 0.77 | 0.77 | 0.77 | 0.74 | 0.74 | 0.74 | 0.73 | 0.73 | 0.69 | 0.69 | 0.70 | 0.70 | 0.69 | 0.69 | 0.68 |
+| IC x 100 | 0.77 | 0.76 | 0.76 | 0.76 | 0.76 | 0.78 | 0.77 | 0.77 | 0.75 | 0.75 | 0.74 | 0.73 | 0.73 | 0.69 | 0.69 | 0.70 | 0.70 | 0.69 | 0.69 | 0.68 |
 
 ## By year
 
@@ -110,7 +110,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ### Book at the best-gross half-life (h=2), gross Sharpe 0.80
 
-- Top 1% of name-days: 18% of the gross P&L (13% of the absolute contributions); top 10 names: 10%.
+- Top 1% of name-days: 19% of the gross P&L (13% of the absolute contributions); top 10 names: 10%.
 - Returns clipped at ±30%: gross Sharpe 0.81 (return a year 2.19% against 2.23%).
 - Against the market: long side 1.58% a year (Sharpe 0.36), short side 0.67% (Sharpe 0.15; positive = its names lagged the market); long share 70%. Raw: long 8.47%, short -6.24%.
 
@@ -173,7 +173,7 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | largest name-days | id | ticker | weight | return | P&L | share | suspect |
 |---|---|---|---|---|---|---|---|
-| 2019-12-26 | SPPI@2004-01-02 | SPPI | -0.01662 | -60.0% | 0.9971% | 4.7% |  |
+| 2019-12-26 | SPPI@2004-01-02 | SPPI | -0.01662 | -60.0% | 0.9971% | 4.6% |  |
 | 2018-10-01 | AKN@2004-11-24 | AKRX | -0.01467 | -58.7% | 0.8613% | 4.0% |  |
 | 2016-03-15 | VRX@2004-01-02 | VRX | -0.01475 | -51.5% | 0.7592% | 3.5% |  |
 | 2019-08-09 | VRAY@2016-03-31 | VRAY | -0.01144 | -54.0% | 0.6178% | 2.9% |  |
@@ -192,4 +192,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **25,090**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **77,534**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.

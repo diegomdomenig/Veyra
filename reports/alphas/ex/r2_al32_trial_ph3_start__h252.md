@@ -45,7 +45,7 @@ Headline: **industry+style** (judged style-neutral; a much higher result without
 | residual Sharpe after momentum and reversal | 0.35 | 0.36 |
 | Sharpe, gross, returns clipped at ±30% | 0.50 | 0.50 |
 | rank IC x 100 | 0.33 | 0.60 |
-| IC t-stat | 2.00 | 2.86 |
+| IC t-stat | 2.00 | 2.85 |
 | P&L t-stat, gross, unsmoothed | 1.04 | 0.83 |
 | Sharpe, gross, best-net half-life | 0.32 | 0.27 |
 | Sharpe, net of 5 bps/side, best-net half-life | 0.18 | 0.16 |
@@ -85,7 +85,7 @@ Correlation of the P&L with each factor's daily return (market = equal-weighted 
 
 | k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| IC x 100 | 0.33 | 0.32 | 0.32 | 0.34 | 0.33 | 0.30 | 0.33 | 0.34 | 0.32 | 0.34 | 0.34 | 0.34 | 0.36 | 0.39 | 0.40 | 0.39 | 0.39 | 0.37 | 0.39 | 0.41 |
+| IC x 100 | 0.33 | 0.32 | 0.32 | 0.34 | 0.33 | 0.30 | 0.33 | 0.34 | 0.33 | 0.34 | 0.34 | 0.34 | 0.36 | 0.39 | 0.39 | 0.39 | 0.39 | 0.37 | 0.39 | 0.41 |
 
 ## By year
 
@@ -122,12 +122,12 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 | top names | ticker | P&L a year | share | sessions held |
 |---|---|---|---|---|
-| PCYC@2004-01-02 |  | 0.494% | 30.0% | 857 |
+| PCYC@2004-01-02 |  | 0.495% | 30.1% | 857 |
 | ESPR@2013-06-26 | ESPR | 0.377% | 22.9% | 1762 |
 | NVAX@2004-01-02 | NVAX | 0.346% | 21.0% | 985 |
 | REGN@2004-01-02 | REGN | 0.307% | 18.7% | 2517 |
 | ARIA@2004-01-02 |  | 0.296% | 18.0% | 1257 |
-| ISIS@2004-01-02 | IONS | 0.283% | 17.2% | 2517 |
+| ISIS@2004-01-02 | IONS | 0.284% | 17.2% | 2517 |
 | TSRO@2012-06-28 |  | 0.283% | 17.2% | 1407 |
 | AERI@2013-10-25 | AERI | 0.275% | 16.7% | 1723 |
 | MGNX@2013-10-10 | MGNX | 0.267% | 16.2% | 1742 |
@@ -138,11 +138,11 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 | 2020-05-06 | MGNX@2013-10-10 | MGNX | 0.01451 | 230.9% | 3.3498% | 20.4% |  |
 | 2014-07-23 | PBYI@2012-10-19 | PBYI | -0.00873 | 295.4% | -2.5794% | -15.7% |  |
 | 2012-04-19 | HGSI@2004-01-02 | HGSI | 0.02006 | 97.6% | 1.9587% | 11.9% |  |
-| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00947 | 199.7% | -1.8908% | -11.5% |  |
+| 2012-10-03 | AVII@2004-01-02 | SRPT | -0.00948 | 199.7% | -1.8936% | -11.5% |  |
 | 2014-01-09 | ICPT@2012-10-11 | ICPT | -0.00644 | 281.1% | -1.8098% | -11.0% |  |
 | 2020-05-05 | PTLA@2013-05-22 | PTLA | 0.01262 | 130.0% | 1.6406% | 10.0% |  |
 | 2021-11-29 | KRYS@2017-09-20 | KRYS | 0.01246 | 121.7% | 1.5157% | 9.2% |  |
-| 2013-03-28 | ZONA@2004-01-02 | RPRX | 0.01891 | 76.3% | 1.4437% | 8.8% |  |
+| 2013-03-28 | ZONA@2004-01-02 | RPRX | 0.01890 | 76.3% | 1.4432% | 8.8% |  |
 | 2015-09-16 | ITCI@2014-01-31 | ITCI | 0.01392 | 86.9% | 1.2091% | 7.4% |  |
 | 2019-10-10 | RARX@2016-10-26 | RARX | 0.01154 | 101.1% | 1.1669% | 7.1% |  |
 
@@ -154,4 +154,4 @@ Contributions are `w[t-1] * ret[t]` per name and session, so they add up to the 
 
 ## Trials
 
-Trials in this window, every evaluation counted: **34,484**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
+Trials in this window, every evaluation counted: **78,640**. For information, not added to it: the top-1000 research before the reset ran 11,336 in-sample trials.
