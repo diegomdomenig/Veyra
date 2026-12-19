@@ -2207,3 +2207,391 @@ _reg35f("xmom", "As main with the own 42-session return and the 12-1 month retur
         "t-252 .. t-22) regressed out together per session over the live names", _an35_xm)  # fmt: skip
 _reg35f("e_xmom", "As xmom with each item's signed direction e (rating change, else pt_dir)",
         _an35_xm, src="e")  # fmt: skip
+
+
+# =========================================================================== AN52
+# AN52 ``pt_batch_relative``: brokers often refresh a whole sector at once. The common part of such
+# a batch is the broker's sector view, which industry neutralisation removes anyway; who was
+# raised more than its batch-mates is the analyst's stock selection. Report:
+# docs/alpha_research/reports/analyst_actions/AN52.md.
+#
+# Events: AN32's item rows (G6 base-chain dT, 0 where |dT| < 0.01) with a named broker. A batch is
+# one broker's items of one known session k on companies of one 2-digit SIC (``Ctx.sic`` of the
+# tagged column at k), with at least 4 companies. x = (dT - batch mean) / max(batch sd, 0.02),
+# clipped to +-3, placed with DECAY(x, k, 42) from row k (known by 15:30 of k, traded at the close
+# of k) on every column of the company; overlaps summed; NaN where nothing is live; sessions with
+# fewer than 20 live universe names NaN. Gated, transform "z", industry + style (the evaluator's
+# industry is the same 2-digit SIC, so batch-mates are hedged against each other).
+
+D52 = "AN52"
+H52 = "1-3 months"
+B52 = "r2_an52_pt_batch_relative"
+_AN52_FLOOR = 0.02  # floor of the batch sd
+
+
+def _an52_items(c: Ctx, src: str = "dT"):
+    """Named-broker item rows for the batches (polars, cached per ``src``): ``cc``, ``col``,
+    ``k``, ``broker``, ``s2`` (2-digit SIC of the tagged column at k; rows without one dropped)
+    and the item value ``v``:
+
+    - "dT": AN32's rows, v = base-chain dT (0 where |dT| < 0.01);
+    - "e": AN33's route (c) rows with gapP, v = e = dT - gapP (clipped to +-0.7);
+    - "gap": the same rows, v = gapP clipped to +-0.7 (control: the price part of dT);
+    - "dir": every IT row with a target direction: v = pt_dir, else the sign of the base-chain dT
+      (unchanged = 0); rows with neither dropped;
+    - "init": initiations (action 2) with a valid target, v = U (upside at issue);
+    - "U": every item with a valid target, v = U (no old target needed);
+    - "Unoinit": the same without initiations (action 2)."""
+    import polars as pl
+
+    key = f"r2an52_items_{src}"
+    if key in c._cache:
+        return c._cache[key]
+    nb = pl.col("broker") != ""
+    if src == "dT":
+        r = _an32_rows(c).filter(nb).with_columns(pl.col("dT").alias("v"))
+    elif src in ("e", "gap"):
+        r = _an33_rows(c).filter(nb & _an33_filt("")).with_columns(pl.col(src).alias("v"))
+    elif src == "dir":
+        d = _an32_rows(c).filter(nb).select("cc", "broker", "k", "dT")
+        r = _it(c).filter(nb).join(d, on=["cc", "broker", "k"], how="left")
+        r = r.with_columns(
+            pl.when(pl.col("pt_dir") != 0)
+            .then(pl.col("pt_dir").cast(pl.Float64))
+            .otherwise(pl.col("dT").sign())
+            .alias("v")
+        )
+    elif src == "init":
+        r = _targets(c).filter(nb & pl.col("valid") & (pl.col("action") == 2))
+        r = r.with_columns(pl.col("U").alias("v"))
+    elif src == "U":
+        r = _targets(c).filter(nb & pl.col("valid")).with_columns(pl.col("U").alias("v"))
+    elif src == "Unoinit":
+        r = _targets(c).filter(nb & pl.col("valid") & (pl.col("action").fill_null(-9) != 2))
+        r = r.with_columns(pl.col("U").alias("v"))
+    else:
+        raise ValueError(src)
+    r = r.select("cc", "col", "k", "broker", pl.col("v").cast(pl.Float64)).filter(
+        pl.col("v").is_not_null() & pl.col("v").is_finite()
+    )
+    s2 = c.sic[r["k"].to_numpy(), r["col"].to_numpy()].astype(np.int64)
+    r = r.with_columns(pl.Series("s2", s2)).filter(pl.col("s2") >= 0).sort("k", "cc", "broker")
+    c._cache[key] = r
+    return r
+
+
+def _an52_roll(r, W: int):
+    """Rolling batches: for each item, the same broker's items in the same 2-digit SIC with known
+    row in k-W+1 .. k (the item itself and same-session items included; nothing later). Adds
+    ``n``, ``mu``, ``sd`` (sample sd, 0 for one item), ``m_up`` and ``m_dn`` over that set."""
+    import polars as pl
+
+    g = r.select(pl.struct("broker", "s2").rank("dense").cast(pl.Int64)).to_series().to_numpy()
+    k = r["k"].to_numpy().astype(np.int64)
+    v = r["v"].to_numpy().astype(np.float64)
+    key = g * 1_000_000 + k
+    o = np.argsort(key, kind="stable")
+    ks, vs = key[o], v[o]
+    lo = np.searchsorted(ks, ks - W + 1, side="left")
+    hi = np.searchsorted(ks, ks, side="right")
+    cs = [np.r_[0.0, np.cumsum(a)] for a in (np.ones_like(vs), vs, vs * vs, vs > 0, vs < 0)]
+    n, s1, s2, up, dn = (a[hi] - a[lo] for a in cs)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        sd = np.sqrt(np.maximum(s2 - s1 * s1 / n, 0.0) / np.maximum(n - 1, 1))
+    out = {}
+    for nm, a in (("n", n), ("mu", s1 / n), ("sd", np.where(n > 1, sd, 0.0)), ("m_up", up),
+                  ("m_dn", dn)):  # fmt: skip
+        b = np.empty_like(a)
+        b[o] = a
+        out[nm] = b
+    return r.with_columns(
+        pl.Series("n", np.rint(out["n"]).astype(np.int64)),
+        pl.Series("mu", out["mu"]),
+        pl.Series("sd", out["sd"]),
+        pl.Series("m_up", np.rint(out["m_up"]).astype(np.int64)),
+        pl.Series("m_dn", np.rint(out["m_dn"]).astype(np.int64)),
+    )
+
+
+def _an52_batch(c: Ctx, src: str = "dT", grp: str = "sic", nmin: int = 4):
+    """Batch rows (polars, cached): ``_an52_items(src)`` grouped by broker and k, and by ``s2``
+    when ``grp`` is "sic" ("all": the broker-session across industries; "sicw{W}": rolling, the
+    broker's items in the same SIC known in k-W+1 .. k, ``_an52_roll``; "none": no batching,
+    every item kept). Batches with at least ``nmin`` companies are kept. Added columns: ``n``
+    (batch size), ``mu`` (batch mean of v), ``x`` (relative value: (v - mu) / max(sd, 0.02)
+    clipped to +-3; for "dir" +1/m on the m raised and -1/n on the n cut items of a batch with
+    both, 0 for unchanged items and for batches without both)."""
+    import polars as pl
+
+    key = f"r2an52_batch_{src}_{grp}_{nmin}"
+    if key in c._cache:
+        return c._cache[key]
+    r = _an52_items(c, src)
+    if grp == "none":
+        out = r.with_columns(pl.lit(1).alias("n"), pl.lit(0.0).alias("mu"), pl.col("v").alias("x"))
+        c._cache[key] = out
+        return out
+    v = pl.col("v")
+    if grp.startswith("sicw"):
+        r = _an52_roll(r, int(grp[4:])).filter(pl.col("n") >= nmin)
+    else:
+        g = ["broker", "k"] + (["s2"] if grp == "sic" else [])
+        r = r.with_columns(
+            pl.len().over(g).alias("n"),
+            v.mean().over(g).alias("mu"),
+            v.std().over(g).fill_null(0.0).alias("sd"),
+            (v > 0).sum().over(g).alias("m_up"),
+            (v < 0).sum().over(g).alias("m_dn"),
+        ).filter(pl.col("n") >= nmin)
+    if src == "dir":
+        mixed = (pl.col("m_up") > 0) & (pl.col("m_dn") > 0)
+        x = (
+            pl.when(mixed & (v > 0))
+            .then(1.0 / pl.col("m_up"))
+            .when(mixed & (v < 0))
+            .then(-1.0 / pl.col("m_dn"))
+            .otherwise(0.0)
+        )
+    else:
+        x = ((v - pl.col("mu")) / pl.max_horizontal(pl.col("sd"), pl.lit(_AN52_FLOOR))).clip(-3, 3)
+    out = r.with_columns(x.alias("x")).drop("sd", "m_up", "m_dn")
+    c._cache[key] = out
+    return out
+
+
+def _an52_x(c: Ctx, src: str = "dT", grp: str = "sic", nmin: int = 4, val: str = "x") -> np.ndarray:
+    """(T, N) seedable ``ctx.get`` array ``r2an52_{val}_{src}_{grp}_{nmin}``: the sum of the batch
+    rows' ``val`` ("x" relative, "v" raw item value, "mu" batch mean) at row k (known by 15:30 of
+    k) on every column of the company."""
+
+    def f():
+        b = _an52_batch(c, src, grp, nmin)
+        return _spread(c, b, b[val].to_numpy())
+
+    return c.get(f"r2an52_{val}_{src}_{grp}_{nmin}", f)
+
+
+def _an52(
+    c: Ctx,
+    *,
+    src: str = "dT",
+    grp: str = "sic",
+    nmin: int = 4,
+    val: str = "x",
+    H: int = 42,
+    size: str | None = None,
+    xown: bool = False,
+    ctrl_mom: bool = False,
+    ungated: bool = False,
+) -> np.ndarray:
+    """AN52 score: DECAY(``_an52_x``, k, ``H``) from row k (overlaps summed, NaN where nothing is
+    live); ``ctrl_mom``: control, the stock's own 42-session log return through t-1 on the live
+    names; ``size`` "small" / "large": ranks 1,001-2,000 / 1-1,000 at t; ``xown``: the own
+    42-session return regressed out per session over the live names; ``ungated``: every other
+    universe name of a live session at 0. Fewer than 20 live universe names -> NaN."""
+    s = _place(_an52_x(c, src, grp, nmin, val), H, "decay")
+    if ctrl_mom:
+        s = np.where(np.isfinite(s), _an32_own(c, 42), np.nan).astype(np.float32)
+    if size is not None:
+        sm = _small(c)
+        s = np.where(sm if size == "small" else (~sm & c.univ), s, np.float32(np.nan))
+    s = _min_live(c, s)
+    if xown:
+        s = _min_live(c, _an33_resid(c, s, _an32_own(c, 42)))
+    if ungated:
+        day = np.isfinite(s).any(axis=1)[:, None]
+        s = np.where(np.isfinite(s), s, np.where(day & c.univ, np.float32(0), np.nan))
+    return s.astype(np.float32)
+
+
+def _reg52(
+    suffix: str,
+    desc: str,
+    *,
+    transform: str = "z",
+    gated: bool = True,
+    neutral: str | None = None,
+    **kw,
+):
+    name = B52 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _an52(c, **kw)
+
+    reg = alpha(name, FAMILY, D52, desc, neutral, H52, transform=transform, gated=gated)
+    reg(f)
+
+
+_reg52(
+    "",
+    "Who was raised more than its batch-mates (Benzinga analyst items, G6 base chain): a batch is "
+    "one named broker's target changes in one known session on companies of one 2-digit SIC, at "
+    "least 4 companies; x = (dT - batch mean) / max(batch sd, 0.02) clipped to +-3, DECAY(x, k, 42) "
+    "from row k; overlaps summed; gated z",
+)
+_reg52("h21", "As main, DECAY over 21 sessions", H=21)
+_reg52("h63", "As main, DECAY over 63 sessions", H=63)
+_reg52("n3", "As main with batches of at least 3 companies", nmin=3)
+_reg52("n6", "As main with batches of at least 6 companies", nmin=6)
+_reg52(
+    "xind",
+    "Batches across all industries: one broker's target changes in one session, at least 6 "
+    "companies, x relative to the broker-session mean and sd",
+    grp="all",
+    nmin=6,
+)
+_reg52(
+    "xind_mkt",
+    "As xind, market + style neutralisation",
+    grp="all",
+    nmin=6,
+    neutral="market+style",
+)
+_reg52(
+    "e",
+    "As main with e = dT - gapP (route (c) items: the change in the broker's stated upside since "
+    "its previous target) in place of dT",
+    src="e",
+)
+_reg52(
+    "dir",
+    "Direction only, in a mixed batch (at least one raise and one cut): +1/m on the m raised, "
+    "-1/n on the n cut companies (pt_dir, else the sign of dT), DECAY 42",
+    src="dir",
+)
+_reg52(
+    "init",
+    "Sector launch: at least 4 initiations by one broker in one 2-digit SIC and session, x = the "
+    "upside at issue U relative to the launch's mean and sd, DECAY 42",
+    src="init",
+)
+_reg52("mkt", "As main, market + style neutralisation", neutral="market+style")
+_reg52("large", "As main, ranks 1-1,000 only (market cap at t-1)", size="large")
+_reg52("small", "As main, ranks 1,001-2,000 only", size="small")
+_reg52(
+    "xown",
+    "As main with the stock's own 42-session log return through t-1 regressed out per session "
+    "over the live names",
+    xown=True,
+)
+_reg52(
+    "ctrl_raw",
+    "Control: the raw dT (not relative) of the main's batch items, DECAY 42 (is relative better "
+    "than raw on the same names?)",
+    val="v",
+)
+_reg52(
+    "ctrl_mu",
+    "Control: the batch mean dT (the broker's sector view) on the batch items, DECAY 42, market + "
+    "style (industry neutralisation removes it by construction)",
+    val="mu",
+    neutral="market+style",
+)
+_reg52(
+    "ctrl_unb",
+    "Control: unbatched dT, every named-broker target change, DECAY(dT, k, 42); overlaps summed",
+    grp="none",
+    val="v",
+)
+_reg52(
+    "ctrl_gap",
+    "Control: the batch-relative price move since each broker's previous target (gapP in place "
+    "of dT, route (c) items): is the relative raise relative momentum?",
+    src="gap",
+)
+_reg52(
+    "ctrl_mom",
+    "Control: the stock's own 42-session log return through t-1 on the main's live names",
+    ctrl_mom=True,
+)
+
+# Added after the counts, before any evaluation: same-session batches are rare in 2014-2018
+# (2-14 a year; the main book has a session with 20+ live names on none of 2015-2017). Two
+# broader forms of the same idea: rolling batches (the broker's same-industry changes of the last
+# 5 or 21 sessions) and the upside at issue U in place of dT (every item with a valid target, so
+# no old target is needed; the broker's relative upside across a sector refresh).
+_reg52(
+    "w5",
+    "As main with rolling batches: the broker's target changes in the same 2-digit SIC known in "
+    "the last 5 sessions (through k), at least 4",
+    grp="sicw5",
+)
+_reg52(
+    "w21",
+    "As w5 over the last 21 sessions",
+    grp="sicw21",
+)
+_reg52(
+    "u",
+    "As main with the upside at issue U = T / P[k-1] - 1 in place of dT, on every item with a "
+    "valid target (no old target needed): batch = one broker, one session, one 2-digit SIC, at "
+    "least 4 companies",
+    src="U",
+)
+
+# Added after batches 1-5 (ex): the dT batch book is flat (main 0.02 at h0): the batch-relative
+# price move since each broker's previous target loses (``__ctrl_gap`` -0.51), and the part of
+# the relative change beyond it wins (``__e`` 0.88), as in AN33. The upside at issue (``__u``,
+# 0.85, every session, about 180 names a day) is the broad form. Its plateau over hold and batch
+# size, both neutralisations, size halves, the own return out, cross-industry batches, and its
+# controls (raw U on the same items; unbatched U); e with rolling and cross-industry batches.
+_reg52("u_h21", "As u, DECAY over 21 sessions", src="U", H=21)
+_reg52("u_h63", "As u, DECAY over 63 sessions", src="U", H=63)
+_reg52("u_n3", "As u with batches of at least 3 companies", src="U", nmin=3)
+_reg52("u_n6", "As u with batches of at least 6 companies", src="U", nmin=6)
+_reg52("u_mkt", "As u, market + style neutralisation", src="U", neutral="market+style")
+_reg52("u_large", "As u, ranks 1-1,000 only (market cap at t-1)", src="U", size="large")
+_reg52("u_small", "As u, ranks 1,001-2,000 only", src="U", size="small")
+_reg52(
+    "u_xown",
+    "As u with the stock's own 42-session log return through t-1 regressed out per session over "
+    "the live names",
+    src="U",
+    xown=True,
+)
+_reg52(
+    "u_xind",
+    "As u with batches across all industries: one broker's targets in one session, at least 6 "
+    "companies",
+    src="U",
+    grp="all",
+    nmin=6,
+)
+_reg52(
+    "u_ctrl_raw",
+    "Control: the raw upside at issue U (not relative) of u's batch items, DECAY 42",
+    src="U",
+    val="v",
+)
+_reg52(
+    "u_ctrl_unb",
+    "Control: unbatched U, every named-broker item with a valid target, DECAY(U, k, 42); "
+    "overlaps summed",
+    src="U",
+    grp="none",
+    val="v",
+)
+_reg52(
+    "e_w21",
+    "As e with rolling batches: the broker's route (c) changes in the same 2-digit SIC known in "
+    "the last 21 sessions (through k), at least 4",
+    src="e",
+    grp="sicw21",
+)
+_reg52(
+    "e_xind",
+    "As e with batches across all industries (one broker-session, at least 6 companies)",
+    src="e",
+    grp="all",
+    nmin=6,
+)
+
+# Added after the post-hoc batches (ex): u's P&L correlates 0.74 with the sector-launch book
+# (``__init``). The same batches without initiations: is the relative upside of a sector refresh
+# informative on its own?
+_reg52(
+    "u_noinit",
+    "As u without initiations: batches of one broker's non-initiation items with a valid target "
+    "in one session and 2-digit SIC, at least 4 companies",
+    src="Unoinit",
+)
