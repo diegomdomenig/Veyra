@@ -3607,3 +3607,388 @@ def _ma31_neg(p, c):
         "(and style) neutral", neutral="market+style")  # fmt: skip
 def _ma31_mkt_cyc_ctrl(p, c):
     return expo31(p, c, demean=False)
+
+
+# --------------------------------------------------------------------------- MA56
+#
+# MA56 ``slope_x_bank_slope_beta``: lenders' margins follow the slope of the curve with a lag of
+# several quarters, as assets and deposits reprice; reported margins and analysts' estimates
+# adjust slowly. Within financials (SIC2 60-67), the stocks most exposed to the slope should
+# drift in the direction of its recent change and level. Report:
+# docs/alpha_research/reports/macro_etf/MA56.md.
+#
+# Yields (FRED ``DGS10``, ``DGS3MO``, ``DGS2``, class [C]): per observation date the first
+# published value; an observation counts from its ``known`` session (``known_est`` for backfilled
+# rows, none after 2005-06). Stored (``Ctx.get`` keys, seedable):
+# - ``r2ma56_yk`` (T, 3): the three yields of the latest observation date known by 15:30 of the row
+#   (all three published; usually the observation of t-1, sometimes t-2);
+# - ``r2ma56_ych`` (T, 3): the daily change (bp) on the observation's own row (session r against
+#   session r-1, both observed), NaN where the change was not known within ``LAG56`` sessions of r;
+# - ``r2ma56_ykr`` (T, 1): the row at which the change on row r became known.
+#
+# Factors: ``LVL`` = change of DGS10, ``SLP3`` = change of DGS10 - DGS3MO, ``SLP2`` = change of
+# DGS10 - DGS2 (bp), purged of g_SPY with the trailing 252-session slope through s-1. Exposures:
+# ``[joint]`` ridge on (LVL, SLP3) (MA16's ``_joint_fit``), the catalogue's [756] window capped at
+# ``W16_LONG`` = 700 sessions (ending EXPO_GAP + 1 = 6 sessions before the refit row, refit every
+# 21; the changes in it are known by the refit row since LAG56 = 6). ``B`` is used un-demeaned
+# within the set (the catalogue's rule; the evaluator's industry neutraliser demeans by SIC2).
+#
+# State, from ``r2ma56_yk`` only (rows through t): ``S = DGS10 - DGS3MO``; ``c = (S[t] - S[t-k]) /
+# std of k-session changes over ZW56 rows``; ``l = zt(S; ZW56)``; state = c + 0.5 l. Score =
+# ``B(SLP3) x state`` within SIC2 60-67 (gated: other names hold no position). The evaluator
+# ranks and scales each row to gross 1, so the score is sign(state) x rank(B): a timing bet on
+# one book (see the report).
+#
+# Look-back (decision 12): exposure 252 (residual fit and purge slope) + 700 + 4 + 6 + 20 = 982;
+# state: the catalogue's 2,520-session windows capped at ZW56 = 720: k + 720 + the publication
+# lag (at most 6) = at most 978 sessions (k = 252).
+
+YLD56 = ("DGS10", "DGS3MO", "DGS2")
+LAG56 = EXPO_GAP + 1  # a change is used in an exposure only if known within this many sessions
+ZW56 = 720
+FIN56 = (60, 67)
+W56 = W16_LONG
+OBS56_FROM = "2005-01-01"
+
+
+def _yld56_load(p, cut=None) -> dict[str, np.ndarray]:
+    """The three stored yield arrays (see the block header). ``cut``: the vintage table as it
+    stood at that date (rows known after it removed), for the truncation check."""
+    import datetime as _dt
+
+    import polars as pl
+
+    from veyra import config
+
+    dates = p.dates.astype("datetime64[D]")
+    last = dates[-1].item()
+    lim = last if cut is None else min(last, cut)
+    v = (
+        pl.scan_parquet(config.DATA_DIR / "clean" / "macro" / "vintages.parquet")
+        .filter(
+            pl.col("series_id").is_in(list(YLD56))
+            & pl.col("date").is_between(_dt.date.fromisoformat(OBS56_FROM), last)
+        )
+        .with_columns(
+            pl.when(pl.col("backfill")).then(pl.col("known_est")).otherwise(pl.col("known"))
+            .alias("kn")
+        )
+        .filter(pl.col("kn") <= lim)
+        .collect()
+        .sort("series_id", "date", "realtime_start")
+        .group_by("series_id", "date", maintain_order=True)
+        .first()
+        .drop_nulls("value")
+    )  # fmt: skip
+    w = None
+    for j, s in enumerate(YLD56):
+        f = v.filter(pl.col("series_id") == s).select(
+            "date", pl.col("value").alias(f"v{j}"), pl.col("kn").alias(f"k{j}")
+        )
+        w = f if w is None else w.join(f, on="date", how="inner")
+    w = w.sort("date")
+    obs = w["date"].to_numpy().astype("datetime64[D]")
+    kn = np.max([w[f"k{j}"].to_numpy().astype("datetime64[D]") for j in range(3)], axis=0)
+    val = np.column_stack([w[f"v{j}"].cast(pl.Float64).to_numpy() for j in range(3)])
+    T = p.T
+    orow = np.searchsorted(dates, obs)
+    krow = np.searchsorted(dates, kn)  # first session on or after the known date
+    on = (orow < T) & (dates[np.minimum(orow, T - 1)] == obs)
+    # known-at levels: the latest observation (largest date) with krow <= t
+    yk = np.full((T, 3), np.nan)
+    best = np.full(T, -1, dtype=np.int64)
+    for i in range(len(obs)):
+        if krow[i] < T:
+            best[krow[i]] = max(best[krow[i]], i)
+    run = -1
+    for t in range(T):
+        run = max(run, best[t])
+        if run >= 0:
+            yk[t] = val[run]
+    # daily changes on the observation's own row (consecutive sessions both observed)
+    lev = np.full((T, 3), np.nan)
+    kr_row = np.full(T, np.nan)
+    lev[orow[on]] = val[on]
+    kr_row[orow[on]] = krow[on]
+    ych = (lev - ops.delay(lev, 1)) * 100.0
+    kr = np.fmax(kr_row, ops.delay(kr_row[:, None], 1)[:, 0])
+    kr[~np.isfinite(ych).all(axis=1)] = np.nan
+    late = ~(kr - np.arange(T) <= LAG56)
+    ych[late] = np.nan
+    return {"yk": yk, "ych": ych, "ykr": kr[:, None]}
+
+
+def _y56(p, c: Ctx, kind: str) -> np.ndarray:
+    return c.get(f"r2ma56_{kind}", lambda: _yld56_load(p)[kind], double=True)
+
+
+def fac56(p, c: Ctx, tag: str) -> np.ndarray:
+    """(T,) daily yield factor ``tag`` (bp) on its observation row, purged of g_SPY (full-day
+    data of the row: used through t - 6 in the exposures)."""
+
+    def f():
+        ch = np.asarray(_y56(p, c, "ych"), np.float64)
+        raw = {
+            "lvl": ch[:, 0], "slp3": ch[:, 0] - ch[:, 1], "slp2": ch[:, 0] - ch[:, 2],
+            "sht": ch[:, 2],
+        }[tag]  # fmt: skip
+        return _purge(raw, [np.asarray(_x(p, c, "SPY"), np.float64)])
+
+    return c.get(f"r2ma56_f_{tag}", f)
+
+
+def expo56(p, c: Ctx, tags: tuple[str, ...] = ("lvl", "slp3"), tag: str = "slp3",
+           win: int = W56, demean: bool = False) -> np.ndarray:  # fmt: skip
+    """(T, N) the joint shrunk exposure of e to factor ``tag`` among ``tags`` (``B``, or ``Bw``
+    = B minus its SIC2 median)."""
+
+    def f():
+        F = np.column_stack([fac56(p, c, t) for t in tags])
+        return _joint_fit(c, _e(p, c), F, win, ridge=0.1 if len(tags) > 1 else 0.0)
+
+    d = c.get("r2ma56_expo_" + "_".join(tags) + f"_w{win}", f)
+    idx = np.arange(p.T) // EXPO_REFIT
+    k = tags.index(tag)
+    B = d["B"][idx, :, k]
+    return B - d["med"][idx, :, k] if demean else B
+
+
+def slope56(p, c: Ctx, ser: str = "slp3") -> np.ndarray:
+    """(T,) the series known at row t: ``slp3`` DGS10 - DGS3MO, ``slp2`` DGS10 - DGS2, ``lvl``
+    DGS10 (percent)."""
+    yk = np.asarray(_y56(p, c, "yk"), np.float64)
+    return {"slp3": yk[:, 0] - yk[:, 1], "slp2": yk[:, 0] - yk[:, 2], "lvl": yk[:, 0]}[ser]
+
+
+def state56(p, c: Ctx, form: str = "cat", ser: str = "slp3", k: int = 126,
+            w: int = ZW56) -> np.ndarray:  # fmt: skip
+    """(T,) the catalogue's state on the known-at series: ``chg`` c = k-session change over the
+    std of k-session changes in the last ``w`` rows; ``lvl`` l = zt(S; w); ``cat`` c + 0.5 l."""
+    S = slope56(p, c, ser)
+    ch = S - ops.delay(S[:, None], k)[:, 0]
+    sd = ops.ts_std(ch[:, None], w, w)[:, 0]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cc = np.where(sd > 0, ch / sd, np.nan)
+    if form == "chg":
+        return cc
+    lv = zt31(S, w)
+    return lv if form == "lvl" else cc + 0.5 * lv
+
+
+def _known_sum56(p, c: Ctx, F: np.ndarray, k: int) -> np.ndarray:
+    """(T,) sum of the daily factor F over rows t-k .. t-1 whose change was known by row t."""
+    kr = np.asarray(_y56(p, c, "ykr"), np.float64)[:, 0]
+    rows = np.arange(p.T)
+    out = np.zeros(p.T)
+    for j in range(1, k + 1):
+        Fj = ops.delay(F[:, None], j)[:, 0]
+        kj = ops.delay(kr[:, None], j)[:, 0]
+        out += np.where(np.isfinite(Fj) & (kj <= rows), Fj, 0.0)
+    out[:k] = np.nan
+    return out
+
+
+def fin56(c: Ctx, lo: int = FIN56[0], hi: int = FIN56[1]) -> np.ndarray:
+    """(T, N) universe members with a 2-digit SIC in lo..hi."""
+    s = c.sic
+    return c.univ & (s >= lo) & (s <= hi)
+
+
+def _sc56(p, c: Ctx, st: np.ndarray, B: np.ndarray | None = None,
+          mask: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
+    """(T, N) exposure x the row's state, within ``mask`` (default the SIC2 60-67 set)."""
+    B = expo56(p, c) if B is None else B
+    m = fin56(c) if mask is None else mask
+    return ops.gate(B * np.asarray(st, np.float32)[:, None], m)
+
+
+_MA56 = "r2_ma56_slope_x_bank_slope_beta"
+_MA56_D = (
+    "Slope x bank slope beta: within financials (SIC2 60-67), the stock's joint exposure to "
+    "daily changes of the ten-year minus three-month Treasury slope (with the ten-year level; "
+    "both purged of SPY, 700 sessions, through t-6) times the slope's state (its 126-session change "
+    "over the deviation of such changes plus half its z-score, over 720 sessions, from yields "
+    "known by t)"
+)
+
+
+def _reg56(suffix: str, desc: str, horizon: str = "3-12m", **kw):
+    name = _MA56 + (f"__{suffix}" if suffix else "")
+    return alpha(name, FAMILY, "MA56", f"{_MA56_D}: {desc}", horizon=horizon, gated=True, **kw)
+
+
+@_reg56("", "the catalogue's main: B(SLP3) x (c + 0.5 l), ranked within SIC2 60-67 (its 2,520 "
+        "and 756 windows capped by the look-back rule)")  # fmt: skip
+def _ma56_main(p, c):
+    return _sc56(p, c, state56(p, c))
+
+
+@_reg56("chg126", "the 126-session change of the slope only")
+def _ma56_chg126(p, c):
+    return _sc56(p, c, state56(p, c, "chg", k=126))
+
+
+@_reg56("chg63", "the 63-session change of the slope only")
+def _ma56_chg63(p, c):
+    return _sc56(p, c, state56(p, c, "chg", k=63))
+
+
+@_reg56("chg252", "the 252-session change of the slope only")
+def _ma56_chg252(p, c):
+    return _sc56(p, c, state56(p, c, "chg", k=252))
+
+
+@_reg56("lvl", "the level of the slope only (its z-score over 720 sessions)")
+def _ma56_lvl(p, c):
+    return _sc56(p, c, state56(p, c, "lvl"))
+
+
+@_reg56("perp126", "the state is the sum of the SPY-purged daily slope changes over the last "
+        "126 sessions (the part of the slope's move the equity market does not explain)")  # fmt: skip
+def _ma56_perp126(p, c):
+    return _sc56(p, c, _known_sum56(p, c, fac56(p, c, "slp3"), 126))
+
+
+@_reg56("b_ctrl", "control: B(SLP3) alone within SIC2 60-67, always long")
+def _ma56_b_ctrl(p, c):
+    return ops.gate(expo56(p, c), fin56(c))
+
+
+# ---- MA56, second batch (planned before the first results): the catalogue's other variants
+# (the 2s10s slope, banks only, insurers with the level, an all-stock version), the exposure
+# window, size, letting SIC2 groups rotate (MA31's lesson), the size of the state (the
+# evaluator keeps only its sign), and MA2 built minimally as the doubt test's control.
+
+
+@_reg56("2s10", "the 2s10s slope (DGS10 - DGS2) in place of the 3-month slope, for the "
+        "exposure (joint with LVL) and the state")  # fmt: skip
+def _ma56_2s10(p, c):
+    B = expo56(p, c, ("lvl", "slp2"), "slp2")
+    return _sc56(p, c, state56(p, c, ser="slp2"), B)
+
+
+@_reg56("w504", "exposure window 504 sessions (the standard one) in place of 700")
+def _ma56_w504(p, c):
+    return _sc56(p, c, state56(p, c), expo56(p, c, win=EXPO_WIN))
+
+
+@_reg56("bank", "banks only (SIC2 60)")
+def _ma56_bank(p, c):
+    return _sc56(p, c, state56(p, c), mask=fin56(c, 60, 60))
+
+
+@_reg56("ins", "insurers only (SIC2 63): B(LVL) from the same joint fit x the 126-session "
+        "change of DGS10 over the deviation of such changes (reinvestment yields)")  # fmt: skip
+def _ma56_ins(p, c):
+    B = expo56(p, c, tag="lvl")
+    return _sc56(p, c, state56(p, c, "chg", ser="lvl"), B, fin56(c, 63, 63))
+
+
+@_reg56("all", "all stocks, with the within-industry exposure Bw (B minus its SIC2 median)")
+def _ma56_all(p, c):
+    return _sc56(p, c, state56(p, c), expo56(p, c, demean=True), c.univ)
+
+
+@_reg56("mkt", "the main neutralised to the market (and styles) only, so the SIC2 groups of "
+        "the set (banks, brokers, insurers) rotate with the state too", neutral="market+style")  # fmt: skip
+def _ma56_mkt(p, c):
+    return _sc56(p, c, state56(p, c))
+
+
+@_reg56("small", "the main in half S only (the less liquid half by 63-session dollar volume)")
+def _ma56_small(p, c):
+    return _sc56(p, c, state56(p, c), mask=fin56(c) & _half_s(c))
+
+
+@_reg56("strong", "the main only on sessions with |state| >= 1 (no position otherwise)")
+def _ma56_strong(p, c):
+    st = state56(p, c)
+    return _sc56(p, c, st, mask=fin56(c) & (np.abs(st) >= 1)[:, None])
+
+
+def ma2_56(p, c: Ctx, k: int = 10, mask: np.ndarray | None = None) -> np.ndarray:
+    """MA2's main, built minimally as a control: ``[joint]`` exposures on LVL and SLP (2s10s),
+    504 sessions; IMP = Bw(SLP) x the winsorised purged slope changes of t-k .. t-1 known by t;
+    orthogonal to OWN(k) over ``mask`` (default the universe) and gated to it."""
+    m = c.univ if mask is None else mask
+    S = _known_sum56(p, c, _winsor(fac56(p, c, "slp2")), k)
+    v = expo56(p, c, ("lvl", "slp2"), "slp2", EXPO_WIN, demean=True) * S[:, None].astype(np.float32)
+    return ops.gate(_orth(v, [own(p, c, k)], m), m)
+
+
+@_reg56("ma2_ctrl", "control: MA2's main (IMP_orth(SLP; 10) over the universe), built here "
+        "because MA2 has no run on this panel", horizon="1-4w")  # fmt: skip
+def _ma56_ma2_ctrl(p, c):
+    return ma2_56(p, c)
+
+
+@_reg56("ma2fin_ctrl", "control: MA2's main within SIC2 60-67 only (orthogonalised within the "
+        "set)", horizon="1-4w")  # fmt: skip
+def _ma56_ma2fin_ctrl(p, c):
+    return ma2_56(p, c, mask=fin56(c))
+
+
+# ---- MA56, round 2 (after the first batch): the book is exactly sign(state) x the B(SLP3) book,
+# and that book loses after the slope has steepened: the timing is the wrong way round, and most of
+# it is not the same-session factor move. Here: the drift read as an under-reaction (the move the
+# exposure implies over the last k sessions, orthogonal to the stock's own move: MA2 at the
+# thesis's horizons), and the single-factor slope exposure (not joint with the level).
+
+
+def imp56(p, c: Ctx, k: int, B: np.ndarray | None = None, mask: np.ndarray | None = None):
+    """(T, N) B(SLP3) x the purged slope changes of t-k .. t-1 known by t, orthogonal to OWN(k)
+    within ``mask`` (default the SIC2 60-67 set) and gated to it."""
+    m = fin56(c) if mask is None else mask
+    B = expo56(p, c) if B is None else B
+    S = _known_sum56(p, c, fac56(p, c, "slp3"), k)
+    return ops.gate(_orth(B * S[:, None].astype(np.float32), [own(p, c, k)], m), m)
+
+
+@_reg56("imp126", "under-reaction form: B(SLP3) x the purged slope move of the last 126 "
+        "sessions, orthogonal to the stock's own residual move over them")  # fmt: skip
+def _ma56_imp126(p, c):
+    return imp56(p, c, 126)
+
+
+@_reg56("imp63", "under-reaction form over 63 sessions")
+def _ma56_imp63(p, c):
+    return imp56(p, c, 63)
+
+
+@_reg56("imp21", "under-reaction form over 21 sessions", horizon="1-3m")
+def _ma56_imp21(p, c):
+    return imp56(p, c, 21)
+
+
+@_reg56("single", "the main with the single-factor slope exposure (SLP3 alone, not joint with "
+        "the level)")  # fmt: skip
+def _ma56_single(p, c):
+    return _sc56(p, c, state56(p, c), expo56(p, c, ("slp3",)))
+
+
+@_reg56("single_ctrl", "control: the single-factor B(SLP3) alone within SIC2 60-67, always long")
+def _ma56_single_ctrl(p, c):
+    return ops.gate(expo56(p, c, ("slp3",)), fin56(c))
+
+
+# ---- MA56, round 3 (after the persistence diagnostic): with the 3-month yield at the floor, daily
+# changes of the 10y-3m slope and of the 10-year level correlate 0.96-0.99 in 2009-2015, so the joint
+# fit cannot separate them and the joint B(SLP3) barely persists across windows (rank correlation
+# 0.11 at 700 sessions; the single-factor B(SLP3) 0.41). Here: the single-factor exposure for banks
+# and for the 2s10s slope, and the shortest change of the state (21 sessions) to complete its grid.
+
+
+@_reg56("chg21", "the 21-session change of the slope only", horizon="1-3m")
+def _ma56_chg21(p, c):
+    return _sc56(p, c, state56(p, c, "chg", k=21))
+
+
+@_reg56("bank_single", "banks only (SIC2 60), single-factor B(SLP3)")
+def _ma56_bank_single(p, c):
+    return _sc56(p, c, state56(p, c), expo56(p, c, ("slp3",)), fin56(c, 60, 60))
+
+
+@_reg56("2s10_single", "the 2s10s slope with the single-factor exposure B(SLP2) and the 2s10s "
+        "state")  # fmt: skip
+def _ma56_2s10_single(p, c):
+    return _sc56(p, c, state56(p, c, ser="slp2"), expo56(p, c, ("slp2",), "slp2"))
