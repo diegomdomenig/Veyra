@@ -169,6 +169,7 @@ UNTESTABLE: dict[str, dict[str, str]] = {
             "r2_fq86_fscore": CHECKS,
             "r2_fq88_qmj_legs": CHECKS,
             "r2_an1_rc_quiet_signed": CHECKS,
+            "r2_an14_rc_valuation_vs_fundamental": CHECKS,
             "r2_in35_no_sell_into_strength": CHECKS,
             "r2_in50_vest_retention": CHECKS,
             "r2_in61_gift_family_transfer": CHECKS,

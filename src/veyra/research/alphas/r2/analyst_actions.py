@@ -855,3 +855,258 @@ _reg1("muted_all_up", "Up leg of muted_all: unconfirmed upgrades only, every oth
 _reg1("muted_all_dn", "Down leg of muted_all: unconfirmed downgrades only, every other "
       "universe name at 0 (ungated rank)", cls="all", H=10, react=(-99.0, 0.66), leg="dn",
       transform="rank", gated=False)  # fmt: skip
+
+
+# =========================================================================== AN14
+# AN14 ``rc_valuation_vs_fundamental``: a rating change read together with the target stated
+# with it. F (fundamental): a * pt_dir > 0 (downgrade with a cut target, upgrade with a raised
+# one); V (valuation): a * pt_dir < 0; N: pt_dir = 0 (no target direction in the item). F should
+# drift, V should not. Report: docs/alpha_research/reports/analyst_actions/AN14.md.
+#
+# Events: IT rows with a = +-1, joined to their G6 target fields (``_targets``: U at issue, dT
+# on the base chain). Per company and known session k the sums of a by cell are kept in
+# seedable arrays (``r2an14_*``). Score: x per company-session from the cell signs, placed with
+# DECAY(x, k, H) at row k (traded at the close of k); overlaps summed; NaN where nothing is
+# live; sessions with fewer than 20 live universe names NaN. Gated, transform "z".
+
+D14 = "AN14"
+H14 = "1-3 months"
+B14 = "r2_an14_rc_valuation_vs_fundamental"
+
+
+def _an14_rows(c: Ctx):
+    """RC rows of IT (a = +-1; every one has a broker) with their target fields (polars,
+    cached): ``cell`` (+1 F, -1 V, 0 N on the parsed pt_dir), ``pdx`` (extended target
+    direction: pt_dir, else sign(dT) when |dT| >= 0.01, else 0 when dT exists and the target is
+    unchanged, else null), ``cellx`` (+1 a * pdx > 0, -1 a * pdx <= 0, 0 pdx unknown),
+    ``mag`` (1 + min(|dT|, 0.5) / 0.25 where dT exists, else 1), ``U`` (upside at issue)."""
+    import polars as pl
+
+    key = "r2an14_rows"
+    if key in c._cache:
+        return c._cache[key]
+    rc = _it(c).filter(pl.col("a") != 0)
+    tg = _targets(c).select("cc", "broker", "k", "col", "U", "dT")
+    rc = rc.join(tg, on=["cc", "broker", "k", "col"], how="left").with_columns(
+        pl.col("U").fill_null(np.nan), pl.col("dT").fill_null(np.nan)
+    )
+    ap = pl.col("a").cast(pl.Int16) * pl.col("pt_dir").cast(pl.Int16)
+    hd = pl.col("dT").is_finite()
+    pdx = (
+        pl.when(pl.col("pt_dir") != 0).then(pl.col("pt_dir").cast(pl.Float64))
+        .when(hd & (pl.col("dT").abs() >= 0.01)).then(pl.col("dT").sign())
+        .when(hd).then(pl.lit(0.0))
+        .otherwise(pl.lit(None, dtype=pl.Float64))
+    )  # fmt: skip
+    rc = rc.with_columns(
+        pl.when(ap > 0).then(1).when(ap < 0).then(-1).otherwise(0).cast(pl.Int8).alias("cell"),
+        pdx.alias("pdx"),
+        pl.when(hd).then(1 + pl.col("dT").abs().clip(0, 0.5) / 0.25).otherwise(1.0).alias("mag"),
+    ).with_columns(
+        pl.when(pl.col("pdx").is_null()).then(0)
+        .when(pl.col("a").cast(pl.Float64) * pl.col("pdx") > 0).then(1)
+        .otherwise(-1).cast(pl.Int8).alias("cellx")
+    )  # fmt: skip
+    c._cache[key] = rc
+    return rc
+
+
+def _an14_panel(c: Ctx, key: str, filt, val=None) -> np.ndarray:
+    """(T, N) seedable ``ctx.get`` array ``key``: the sum of ``val`` (default 1) over the AN14
+    RC rows matching ``filt``, at row k (known by 15:30 of k), on every column of the company."""
+    import polars as pl
+
+    def f():
+        d = _an14_rows(c).filter(filt)
+        if val is None:
+            return _spread(c, d, np.ones(d.height))
+        return _spread(c, d, d.select(val.cast(pl.Float64)).to_series().to_numpy())
+
+    return c.get(key, f)
+
+
+def _an14_x(c: Ctx, mode: str) -> np.ndarray:
+    """Event value x at row k (company-session) for ``mode``:
+    "base" sign(sF - sV) with sF, sV the signs of the summed a of the F and V rows;
+    "base_up" / "base_dn" the same on upgrades / downgrades only (still two-signed); "upx"
+    within upgrades, +1 with a raised target (F) and -1 without one (N or V); "f", "v",
+    "n" one cell with sign a; "nov" every RC except V (sign of the summed a of F and N rows);
+    "all" every RC; "vrev" every RC with V reversed, sign(sign(F + N) - sV); "grade"
+    sF + 0.5 sN - sV; "mag" the F rows' summed a * mag minus sV; "ext"
+    sign(sFx - sVx) on the extended classification; "fx" / "vx" its cells; "dhard" -1 for a
+    downgrade with U <= 0 (new target at or below the price); "dsoft" -1 for a downgrade with
+    U > 0.1."""
+    import polars as pl
+
+    a = pl.col("a")
+    if mode in (
+        "base",
+        "base_up",
+        "base_dn",
+        "f",
+        "v",
+        "n",
+        "nov",
+        "all",
+        "grade",
+        "mag",
+        "vrev",
+        "upx",
+    ):
+        f = _an14_panel(c, "r2an14_f", pl.col("cell") == 1, a)
+        v = _an14_panel(c, "r2an14_v", pl.col("cell") == -1, a)
+        n = _an14_panel(c, "r2an14_n", pl.col("cell") == 0, a)
+        sf, sv, sn = np.sign(f), np.sign(v), np.sign(n)
+        if mode == "base":
+            x = np.sign(sf - sv)
+        elif mode == "base_up":
+            x = (sf > 0).astype(np.float32) - (sv > 0)
+        elif mode == "base_dn":
+            x = (sv < 0).astype(np.float32) - (sf < 0)
+        elif mode == "upx":
+            x = (sf > 0).astype(np.float32) - ((sn > 0) | (sv > 0))
+        elif mode == "f":
+            x = sf
+        elif mode == "v":
+            x = sv
+        elif mode == "n":
+            x = sn
+        elif mode == "nov":
+            x = np.sign(f + n)
+        elif mode == "all":
+            x = np.sign(f + v + n)
+        elif mode == "vrev":
+            x = np.sign(np.sign(f + n) - sv)
+        elif mode == "grade":
+            x = sf + 0.5 * sn - sv
+        else:
+            fm = _an14_panel(c, "r2an14_fmag", pl.col("cell") == 1, a * pl.col("mag"))
+            x = fm - sv
+        return np.asarray(x, dtype=np.float32)
+    if mode in ("ext", "fx", "vx"):
+        fx = np.sign(_an14_panel(c, "r2an14_fx", pl.col("cellx") == 1, a))
+        vx = np.sign(_an14_panel(c, "r2an14_vx", pl.col("cellx") == -1, a))
+        x = {"ext": np.sign(fx - vx), "fx": fx, "vx": vx}[mode]
+        return np.asarray(x, dtype=np.float32)
+    if mode == "dhard":
+        d = _an14_panel(c, "r2an14_dhard", (a == -1) & (pl.col("U") <= 0))
+        return np.where(d > 0, -1, 0).astype(np.float32)
+    if mode == "dsoft":
+        d = _an14_panel(c, "r2an14_dsoft", (a == -1) & (pl.col("U") > 0.1))
+        return np.where(d > 0, -1, 0).astype(np.float32)
+    raise ValueError(mode)
+
+
+def _an14(c: Ctx, *, mode: str = "base", H: int = 42, shape: str = "decay",
+          react: tuple[float, float] | None = None, ra: bool = False, leg: str | None = None,
+          size: str | None = None) -> np.ndarray:  # fmt: skip
+    """AN14 score: x = ``_an14_x(mode)``; ``react`` (lo, hi): events whose 15:30 reaction
+    sign(x) * z1530[k] lies in [lo, hi) only (AN1's tape-confirmation filter; ``ra``: measured
+    on the sign of the company-session's summed a instead of x, for modes that reverse V); ``leg``
+    "up" /
+    "dn": one side, every other live-session universe name at 0 (register ungated);
+    ``size`` "small" / "large": gated to ranks 1,001-2,000 / 1-1,000 at row t. DECAY / HOLD over
+    ``H`` from row k; fewer than 20 live names -> NaN."""
+    x = _an14_x(c, mode)
+    if react is not None:
+        sx = np.sign(_an14_x(c, "all")) if ra else np.sign(x)
+        ax = sx * np.nan_to_num(_z1530(c), nan=0.0)
+        x = np.where((ax >= react[0]) & (ax < react[1]), x, 0).astype(np.float32)
+    if leg == "up":
+        x = np.where(x > 0, x, 0).astype(np.float32)
+    elif leg == "dn":
+        x = np.where(x < 0, x, 0).astype(np.float32)
+    s = _place(x, H, shape)
+    if size is not None:
+        sm = _small(c)
+        s = np.where(sm if size == "small" else (~sm & c.univ), s, np.float32(np.nan))
+    s = _min_live(c, s)
+    if leg is not None or mode in ("dhard", "dsoft"):  # one-sided: the rest of the universe at 0
+        day = np.isfinite(s).any(axis=1)[:, None]
+        s = np.where(np.isfinite(s), s, np.where(day & c.univ, np.float32(0), np.nan))
+    return s.astype(np.float32)
+
+
+def _reg14(suffix: str, desc: str, *, transform: str = "z", gated: bool = True, **kw):
+    name = B14 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _an14(c, **kw)
+
+    alpha(name, FAMILY, D14, desc, horizon=H14, transform=transform, gated=gated)(f)
+
+
+_reg14("", "Rating changes read with the target direction stated with them (Benzinga analyst "
+       "items): x = sign(sF - sV) per company and known session k, F = a * pt_dir > 0 "
+       "(fundamental), V = a * pt_dir < 0 (valuation), N (no target direction) left out; "
+       "DECAY(x, k, 42) from row k (traded at the close of k); gated z")  # fmt: skip
+_reg14("h10", "As main, DECAY over 10 sessions (short hold)", H=10)
+_reg14("h21", "As main, DECAY over 21 sessions", H=21)
+_reg14("h63", "As main, DECAY over 63 sessions", H=63)
+_reg14("f", "Cell F only (downgrade with a cut target, upgrade with a raised one), sign a, "
+       "DECAY 42", mode="f")  # fmt: skip
+_reg14("v", "Cell V only (rating change against its target direction), sign a, DECAY 42: the "
+       "doubt-test cell", mode="v")  # fmt: skip
+_reg14("n", "Cell N only (no target direction parsed), sign a, DECAY 42", mode="n")
+_reg14("nov", "Every rating change except V, sign a, DECAY 42 (does dropping V help the "
+       "all-changes book?)", mode="nov")  # fmt: skip
+_reg14("all", "Control: every rating change, sign a, DECAY 42", mode="all")
+_reg14("grade", "Graded: x = sF + 0.5 sN - sV (F full, N half, V reversed), DECAY 42",
+       mode="grade")  # fmt: skip
+_reg14("mag", "F weighted by the target change: a * (1 + min(|dT|, 0.5) / 0.25) on the base "
+       "chain where dT exists (1 otherwise), minus sV; DECAY 42", mode="mag")  # fmt: skip
+_reg14("ext", "As main on the extended classification: target direction from pt_dir, else "
+       "the sign of dT (base chain), an unchanged target (|dT| < 0.01) counted as V", mode="ext")  # fmt: skip
+_reg14("dn_hard", "Hard downgrades: new target at or below the price (U <= 0), short leg "
+       "against every other universe name at 0 (ungated rank), DECAY 42", mode="dhard",
+       transform="rank", gated=False)  # fmt: skip
+_reg14("dn_soft", "Soft downgrades: new target still above the price (U > 0.1), short leg "
+       "against every other universe name at 0 (ungated rank), DECAY 42", mode="dsoft",
+       transform="rank", gated=False)  # fmt: skip
+_reg14("up", "Main on upgrades only: +1 with a raised target (F), -1 with a cut target (V), "
+       "DECAY 42", mode="base_up")  # fmt: skip
+_reg14("dn", "Main on downgrades only: -1 with a cut target (F), +1 with a raised target (V), "
+       "DECAY 42", mode="base_dn")  # fmt: skip
+
+# Added after the event study (ex, simple returns): F does not drift more than N or V once the
+# 15:30 reaction is known; the drift sits in unconfirmed changes (a * z1530[k] < 0.66, AN1),
+# where V does not drift; upgrades with a raised target drift in both eras.
+_reg14("muted", "Main restricted to rating changes the tape has not confirmed by 15:30 of k "
+       "(a * z1530[k] < 0.66, AN1's cut): x = sign(sF - sV), DECAY 21", mode="base", H=21,
+       react=(-99.0, 0.66), ra=True)  # fmt: skip
+_reg14("f_muted", "Cell F, unconfirmed by 15:30 of k (a * z1530[k] < 0.66), sign a, DECAY 21",
+       mode="f", H=21, react=(-99.0, 0.66))  # fmt: skip
+_reg14("muted_nov", "Every unconfirmed rating change (a * z1530[k] < 0.66) except V, sign a, "
+       "DECAY 21: AN1's main without the V cell", mode="nov", H=21, react=(-99.0, 0.66))  # fmt: skip
+_reg14("muted_vrev", "Every unconfirmed rating change (a * z1530[k] < 0.66), sign a, with the V "
+       "cell reversed (-a), DECAY 21", mode="vrev", H=21, react=(-99.0, 0.66), ra=True)  # fmt: skip
+_reg14("f_up", "Upgrades with a raised target (cell F, up leg) against every other universe "
+       "name at 0 (ungated rank), DECAY 42", mode="f", leg="up", transform="rank",
+       gated=False)  # fmt: skip
+
+# Added after batch 4: the F cell's up leg (upgrade with a raised target) is the one part that
+# drifts in both eras; controls (N and all upgrades), the F-vs-rest contrast within upgrades,
+# horizon and the 15:30 cut; and the horizon plateau of ``__muted_nov``.
+_reg14("f_up_h21", "As f_up, DECAY 21", mode="f", leg="up", H=21, transform="rank", gated=False)
+_reg14("f_up_h63", "As f_up, DECAY 63", mode="f", leg="up", H=63, transform="rank", gated=False)
+_reg14("f_up_muted", "As f_up on upgrades the tape has not confirmed by 15:30 of k (z1530[k] < "
+       "0.66)", mode="f", leg="up", react=(-99.0, 0.66), transform="rank", gated=False)  # fmt: skip
+_reg14("n_up", "Control: upgrades without a target direction (cell N, up leg) against every "
+       "other universe name at 0 (ungated rank), DECAY 42", mode="n", leg="up",
+       transform="rank", gated=False)  # fmt: skip
+_reg14("all_up", "Control: every upgrade against every other universe name at 0 (ungated "
+       "rank), DECAY 42", mode="all", leg="up", transform="rank", gated=False)  # fmt: skip
+_reg14("upx", "Within upgrades: +1 with a raised target (F), -1 without one (N or V), DECAY 42 "
+       "(gated z: upgraded names only)", mode="upx")  # fmt: skip
+_reg14("muted_nov_h10", "As muted_nov, DECAY 10", mode="nov", H=10, react=(-99.0, 0.66))
+_reg14("muted_nov_h42", "As muted_nov, DECAY 42", mode="nov", H=42, react=(-99.0, 0.66))
+_reg14("muted_vrev_h10", "As muted_vrev, DECAY 10", mode="vrev", H=10, react=(-99.0, 0.66),
+       ra=True)  # fmt: skip
+
+# Added after batch 5: plateau of ``__muted_vrev`` over the cut and a longer hold.
+_reg14("muted_vrev12", "As muted_vrev with the looser cut a * z1530[k] < 1.2", mode="vrev", H=21,
+       react=(-99.0, 1.2), ra=True)  # fmt: skip
+_reg14("muted_vrev0", "As muted_vrev with the stricter cut a * z1530[k] < 0", mode="vrev", H=21,
+       react=(-99.0, 0.0), ra=True)  # fmt: skip
+_reg14("muted_vrev_h42", "As muted_vrev, DECAY 42", mode="vrev", H=42, react=(-99.0, 0.66),
+       ra=True)  # fmt: skip
