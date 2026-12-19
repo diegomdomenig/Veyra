@@ -4347,3 +4347,270 @@ _ps62("__perp_bot", "__perp within the less liquid half", gated=True)(
     _ps62_half(lambda p, c: ps62_perp(p, c), top=False)
 )
 _ps62("__perp_m2", "__perp with M = 2 (weekly lags 5 and 10)")(lambda p, c: ps62_perp(p, c, 2))
+
+
+# --------------------------------------------------------------------------- PS2
+# PS2 ``rev_three_leg``: the three legs of a day mix news and pressure differently. Overnight
+# (a) is mostly news, open -> VWAP (b) is untested, VWAP -> close (c) is end-of-day pressure.
+# Report: docs/alpha_research/reports/px_short/PS2.md.
+# - Legs of day s (industry-relative, PS3's ``_ind_rel``): a = x_on/sigma_on, b = ovx/sigma_id,
+#   c = cvx/sigma_id, each clipped at +-6; ov = ln(vwap/open), cv = ln(close/vwap), so
+#   ov + cv = r_id. sigma_leg(s) = std of the leg's x over s-63 .. s-1 (at least 40).
+# - Score = sum_{j<k} 2^(-j/2) [lambda a - b - 2c](d-j); lambda = +0.5, k = 3 (catalogue main).
+#   The newest day is required; an older missing day counts 0, at least k-1 days valid.
+# - Close panel (no ``1530``): d = t-1, every leg a full bar delayed one row (PS3's ``_clean``).
+# - ``__1530``: d = t. Day t is cut at 15:30: a(t) = x_on(t) (the open of t), b(t) =
+#   ln(vwap_1530/open), c(t) = ln(last_1530/vwap_1530) (minute-bar snapshot, 09:30-15:30),
+#   over sigma(t) from full bars t-63 .. t-1; days t-1, t-2, ... are full bars. No close,
+#   full-day VWAP or ``suspect`` flag of t is read (gaps/legs beyond the PS3 bounds are NaN).
+# - Single legs (``__leg_*``) are scored as reversals (-leg), so a negative Sharpe for ``a``
+#   means the overnight leg continues.
+
+
+def _ps2(suffix: str, desc: str, horizon: str = "1-2d", **kw):
+    return alpha(f"r2_ps2_rev_three_leg{suffix}", FAMILY, "PS2", desc, horizon=horizon, **kw)
+
+
+def _ps2_log(num: np.ndarray, den: np.ndarray, bound: float) -> np.ndarray:
+    with np.errstate(invalid="ignore", divide="ignore"):
+        v = np.log(num.astype(np.float64) / den.astype(np.float64))
+    return np.where(np.isfinite(v) & (np.abs(v) < bound), v, np.nan)
+
+
+def ps2_ovx_prev(p, c: Ctx) -> np.ndarray:
+    """ovx(t-1): industry-relative ln(vwap/open) of the full day t-1, on row t."""
+    return c.get("r2ps2_ovx1", lambda: _ind_rel(p, c, _clean(p, _ps2_log(p.vwap, p.open, _LN5))))
+
+
+def ps2_ovx_now(p, c: Ctx) -> np.ndarray:
+    """Industry-relative ln(vwap_1530/open) of t: open -> VWAP over 09:30-15:30, on row t."""
+    return c.get(
+        "r2ps2_ovx0",
+        lambda: _ind_rel(p, c, _ps2_log(c.snap("vwap_1530"), p.open, _LN5)),
+    )
+
+
+def ps2_cvx_now(p, c: Ctx) -> np.ndarray:
+    """Industry-relative ln(last_1530/vwap_1530) of t: the 15:30 price against the 09:30-15:30
+    VWAP, on row t (same 0.5 bound as ``cvx_prev``)."""
+    return c.get(
+        "r2ps2_cvx0",
+        lambda: _ind_rel(p, c, _ps2_log(c.snap("last_1530"), c.snap("vwap_1530"), 0.5)),
+    )
+
+
+def ps2_sig0(p, c: Ctx, leg: str) -> np.ndarray:
+    """sigma_leg(t) on row t: std of the leg's x over t-63 .. t-1 (full bars, at least 40)."""
+    src = {"on": xon_prev, "id": xid_prev}[leg]
+    return c.get(f"r2ps2_sig0_{leg}", lambda: ops.ts_std(src(p, c), 63, 40))
+
+
+def ps2_leg(p, c: Ctx, leg: str, now: bool) -> np.ndarray:
+    """clip(leg / sigma, +-6) of day d on row t (d = t to 15:30 if ``now``, else t-1)."""
+
+    def f():
+        if leg == "a":
+            num = xon_now(p, c) if now else xon_prev(p, c)
+            den = ps2_sig0(p, c, "on") if now else sig(p, c, "on")
+        else:
+            if leg == "b":
+                num = ps2_ovx_now(p, c) if now else ps2_ovx_prev(p, c)
+            else:
+                num = ps2_cvx_now(p, c) if now else cvx_prev(p, c)
+            den = ps2_sig0(p, c, "id") if now else sig(p, c, "id")
+        return _cl(_div(num, den)).astype(np.float32)
+
+    return c.get(f"r2ps2_L{leg}{int(now)}", f)
+
+
+def ps2_kern(p, c: Ctx, leg: str, k: int, now: bool) -> np.ndarray:
+    """sum_{j<k} 2^(-j/2) leg(d-j) on row t; newest day required, older missing days count
+    0, at least max(k-1, 1) days valid."""
+    new = ps2_leg(p, c, leg, now)
+    old = ps2_leg(p, c, leg, False)  # day t-1 on row t
+    ok = np.isfinite(new)
+    s = np.where(ok, new, np.float32(0.0)).astype(np.float32)
+    n = ok.astype(np.int16)
+    for j in range(1, k):
+        v = ops.delay(old, j - 1 if now else j)
+        f = np.isfinite(v)
+        s += np.where(f, v, np.float32(0.0)) * np.float32(2.0 ** (-j / 2))
+        n += f
+    return np.where(ok & (n >= max(k - 1, 1)), s, np.float32(np.nan))
+
+
+def _ps2_score(k: int = 3, lam: float = 0.5, now: bool = False):
+    def fn(p, c):
+        a = ps2_kern(p, c, "a", k, now)
+        b = ps2_kern(p, c, "b", k, now)
+        cc = ps2_kern(p, c, "c", k, now)
+        return np.float32(lam) * a - b - np.float32(2.0) * cc
+
+    return fn
+
+
+def _ps2_leg(leg: str, k: int = 3, now: bool = False):
+    def fn(p, c):
+        return -ps2_kern(p, c, leg, k, now)
+
+    return fn
+
+
+def _ps2_half(score_fn, top: bool):
+    def fn(p, c):
+        h = _half(p, c)
+        return ops.gate(score_fn(p, c), (h >= 0) if top else (h < 0))
+
+    return fn
+
+
+# ---- batch 1: planned before any result. The catalogue's grid (k in {1, 3, 5}, lambda in
+# {-0.5, 0, +0.5}, one at a time around the main) and the three single legs, on both panels;
+# the b leg by size half (the catalogue expects it stronger in the bottom half).
+_PS2_PANELS = (
+    (False, "", "__", "close panel, d = t-1"),
+    (True, "__1530", "__1530_", "d = t to 15:30"),
+)
+for _now, _main, _pre, _pan in _PS2_PANELS:
+    _ps2(
+        _main,
+        f"Sum over the 3 newest days ({_pan}) of 2^(-j/2) (0.5 a - b - 2c): a = overnight, "
+        "b = open -> VWAP, c = VWAP -> close legs in sigma units"
+        + (" (catalogue main)" if not _now else ""),
+    )(_ps2_score(3, 0.5, _now))
+    _ps2(f"{_pre}k1", f"The three-leg score on the newest day only ({_pan})")(
+        _ps2_score(1, 0.5, _now)
+    )
+    _ps2(f"{_pre}k5", f"The three-leg score over the 5 newest days ({_pan})", horizon="1-5d")(
+        _ps2_score(5, 0.5, _now)
+    )
+    _ps2(f"{_pre}lneg", f"lambda = -0.5: the overnight leg reverted too ({_pan})")(
+        _ps2_score(3, -0.5, _now)
+    )
+    _ps2(f"{_pre}l0", f"lambda = 0: the overnight leg left out ({_pan})")(_ps2_score(3, 0.0, _now))
+    for _leg, _what in (("a", "overnight"), ("b", "open -> VWAP"), ("c", "VWAP -> close")):
+        _ps2(
+            f"{_pre}leg_{_leg}",
+            f"Diagnostic: minus the {_what} leg alone, 2^(-j/2) over the 3 newest days ({_pan})",
+        )(_ps2_leg(_leg, 3, _now))
+    _ps2(
+        f"{_pre}leg_b_top",
+        f"Minus the open -> VWAP leg (3 days, {_pan}) within the more liquid half",
+        gated=True,
+    )(_ps2_half(_ps2_leg("b", 3, _now), top=True))
+    _ps2(
+        f"{_pre}leg_b_bot",
+        f"Minus the open -> VWAP leg (3 days, {_pan}) within the less liquid half",
+        gated=True,
+    )(_ps2_half(_ps2_leg("b", 3, _now), top=False))
+
+for _leg, _what in (("b", "open -> VWAP"), ("c", "VWAP -> 15:30")):
+    _ps2(
+        f"__1530_k1_leg_{_leg}",
+        f"Diagnostic: minus today's {_what} leg alone, to 15:30 (the purest test of the leg)",
+    )(_ps2_leg(_leg, 1, True))
+
+
+# ---- controls: the old library's leg reversals, retimed to decision 1 (the originals read the
+# close of t and were filled at that same close). Raw log returns, as the old code.
+
+
+@_ps2(
+    "__cv_d1_ctrl",
+    "Control: the old rev_close_vwap traded one session later, -ln(close/vwap) of t-1",
+)
+def _ps2_cv_d1(p, c):
+    return -_clean(p, _ps2_log(p.close, p.vwap, 0.5))
+
+
+@_ps2(
+    "__cv1530_ctrl",
+    "Control: the old rev_close_vwap at 15:30, -ln(last_1530/vwap_1530) of t",
+)
+def _ps2_cv1530(p, c):
+    return -_ps2_log(c.snap("last_1530"), c.snap("vwap_1530"), 0.5)
+
+
+@_ps2(
+    "__id5_1530_ctrl",
+    "Control: the old rev_id_5d at 15:30, minus ln(last_1530/open) of t plus the open-to-close "
+    "log returns of t-1 .. t-4",
+    horizon="1w",
+)
+def _ps2_id5(p, c):
+    now = _ps2_log(c.snap("last_1530"), p.open, _LN5)
+    old = ops.ts_sum(_clean(p, c.lr_id), 4, 3)
+    return -(now + old)
+
+
+@_ps2(
+    "__on5_ctrl",
+    "Control: the old rev_on_5d as written, minus the overnight log returns of t .. t-4 (the "
+    "gap of t is known at the open)",
+    horizon="1w",
+)
+def _ps2_on5(p, c):
+    lo = np.where(np.abs(c.lr_on) > _LN5, np.nan, c.lr_on)
+    return -ops.ts_sum(lo, 5, 4)
+
+
+# ---- batch 2 (added after seeing batch 1): on the close panel the c leg alone beats the
+# catalogue's blend (1.17 against 0.97 at h0) and -b has no residual after the reversal
+# factors (0.04); at 15:30 every reading is weaker than on the close panel, but the day-t b leg
+# has the larger IC (t 3.0). So: the c leg's look-back plateau and halves (the halves also
+# stand in for tick-VWAP and fallback-VWAP names), and the doubt test as a book: -b net of -c
+# and the matching reversal, on each panel.
+
+
+def _ps2_perp(y: np.ndarray, *xs: np.ndarray) -> np.ndarray:
+    """Residual of a per-row cross-sectional OLS of y on xs and a constant (NaN where any is,
+    rows with fewer than 30 valid names NaN)."""
+    ok = np.isfinite(y)
+    for x in xs:
+        ok &= np.isfinite(x)
+    out = np.full(y.shape, np.nan, dtype=np.float32)
+    for t in np.flatnonzero(ok.sum(1) >= 30):
+        o = ok[t]
+        X = np.column_stack([np.ones(o.sum())] + [x[t, o].astype(np.float64) for x in xs])
+        yy = y[t, o].astype(np.float64)
+        b, *_ = np.linalg.lstsq(X, yy, rcond=None)
+        out[t, o] = (yy - X @ b).astype(np.float32)
+    return out
+
+
+_ps2("__leg_c_k1", "Minus the VWAP -> close leg of t-1 alone (close panel), over sigma_id")(
+    _ps2_leg("c", 1, False)
+)
+_ps2(
+    "__leg_c_k5",
+    "Minus the VWAP -> close leg, 2^(-j/2) over the 5 newest full days (close panel)",
+    horizon="1-5d",
+)(_ps2_leg("c", 5, False))
+_ps2("__leg_c_top", "__leg_c within the more liquid half", gated=True)(
+    _ps2_half(_ps2_leg("c", 3, False), top=True)
+)
+_ps2("__leg_c_bot", "__leg_c within the less liquid half", gated=True)(
+    _ps2_half(_ps2_leg("c", 3, False), top=False)
+)
+
+
+@_ps2(
+    "__leg_b_perp",
+    "Doubt test (close panel): minus the open -> VWAP leg (3 days) net of minus the VWAP -> "
+    "close leg (3 days) and -Z_3, by cross-sectional OLS",
+)
+def _ps2_b_perp(p, c):
+    return _ps2_perp(
+        -ps2_kern(p, c, "b", 3, False), -ps2_kern(p, c, "c", 3, False), -ps14_zk(p, c, 3, False)
+    )
+
+
+@_ps2(
+    "__1530_k1_leg_b_perp",
+    "Doubt test at 15:30: minus today's open -> VWAP leg net of minus today's VWAP -> 15:30 "
+    "leg and -z of close t-1 -> 15:30, by cross-sectional OLS",
+)
+def _ps2_b_perp_now(p, c):
+    return _ps2_perp(
+        -ps2_kern(p, c, "b", 1, True), -ps2_kern(p, c, "c", 1, True), -ps14_zk(p, c, 1, True)
+    )
