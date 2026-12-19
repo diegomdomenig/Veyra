@@ -1917,3 +1917,293 @@ _reg34(
 # (drift to k+63, both eras); its plateau over the hold.
 _reg34("up_h21", "As up (raise-after-fall leg, ungated z), DECAY 21", leg="up", H=21, gated=False)
 _reg34("up_h63", "As up (raise-after-fall leg, ungated z), DECAY 63", leg="up", H=63, gated=False)
+
+
+# =========================================================================== AN35
+# AN35 ``pt_breadth``: how many brokers raise their target against how many cut it, over the
+# last w sessions. Direction only (``pt_dir``), so no old target and no parsed dollar amount is
+# needed. Report: docs/alpha_research/reports/analyst_actions/AN35.md.
+#
+# Items: every IT row (G1). A named broker (broker != "") counts with its latest item on the
+# company with k in t-w+1 .. t (a later item of the same broker replaces the earlier one, whatever
+# its direction); the anonymous rows of a company-session (broker "") count as one anonymous
+# broker for that session, with direction sign(sum of pt_dir) (G1: at most one per
+# company-session). R = live brokers whose item has direction +1, C = -1, N = live brokers.
+# Score: breadth = (R - C) / (R + C + 2) on the names with a live item (N > 0; 0 when none of
+# them has a direction), NaN elsewhere (gated); sessions with fewer than 20 live universe names
+# NaN; transform "z". An item enters at row k (known by 15:30 of k, traded at the close of k).
+
+D35 = "AN35"
+H35 = "1-3 months"
+B35 = "r2_an35_pt_breadth"
+_AN35_EWL = 126  # sessions: cut-off of the exponentially weighted (EW) version's kernel
+
+
+def _an35_rows(c: Ctx):
+    """IT rows for breadth (polars, cached): named-broker rows as they are, plus one row per
+    company-session for its anonymous rows; columns ``cc``, ``k``, ``col``, ``named``, the
+    direction sources ``pt`` (pt_dir), ``e`` (G1 signed item: the rating change, else pt_dir) and
+    ``xd`` (pt_dir, else the sign of the base-chain target change dT when |dT| >= 0.01), the
+    broker group ``gb`` (company x broker; each anonymous company-session its own group) and
+    ``nxt`` (the next row k of the group, 10**9 if none)."""
+    import polars as pl
+
+    key = "r2an35_rows"
+    if key in c._cache:
+        return c._cache[key]
+    it = _it(c).select("id", "cc", "broker", "k", "col", "pt_dir", "e")
+    tg = _targets(c).select("id", "dT")
+    it = it.join(tg, on="id", how="left").with_columns(pl.col("dT").fill_null(np.nan))
+    d = pl.col("dT")
+    xd = (
+        pl.when(pl.col("pt_dir") != 0).then(pl.col("pt_dir").cast(pl.Float64))
+        .when(d.is_finite() & (d.abs() >= 0.01)).then(d.sign())
+        .otherwise(0.0)
+    )  # fmt: skip
+    it = it.with_columns(
+        pl.col("pt_dir").cast(pl.Float64).alias("pt"), pl.col("e").cast(pl.Float64), xd.alias("xd")
+    ).select("cc", "broker", "k", "col", "pt", "e", "xd")
+    nm = it.filter(pl.col("broker") != "").with_columns(pl.lit(True).alias("named"))
+    an = (
+        it.filter(pl.col("broker") == "")
+        .group_by("cc", "k")
+        .agg(pl.col("col").min(), pl.col("pt").sum().sign(), pl.col("e").sum().sign(),
+             pl.col("xd").sum().sign(), pl.col("broker").first())
+        .with_columns(pl.lit(False).alias("named"))
+        .select(nm.columns)
+    )  # fmt: skip
+    r = pl.concat([nm, an], how="vertical_relaxed").sort("cc", "broker", "k", "col")
+    gb = r.select(pl.struct("cc", "broker").rank("dense").cast(pl.Int64)).to_series().to_numpy()
+    anon = ~r["named"].to_numpy()
+    gb = np.where(anon, -1 - np.arange(r.height), gb).astype(np.int64)
+    r = r.with_columns(pl.Series("gb", gb))
+    r = r.with_columns(pl.col("k").shift(-1).over("gb").fill_null(10**9).alias("nxt"))
+    c._cache[key] = r
+    return r
+
+
+def _an35_win(
+    c: Ctx, w: int, src: str = "pt", ftag: str = "", hl: int | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Seedable (T, N) arrays ``r2an35_{R,C,N}{w}_{src}_{ftag}`` (``hl``: ``..e{hl}_..``): the
+    number of live brokers whose latest item has direction ``src`` = +1 (R), -1 (C), and of all
+    live brokers (N). An item with known row k is live on rows k .. min(k + w, the group's next
+    item) - 1. ``hl``: exponentially weighted counts instead, weight 2^(-(t - k) / hl), live up
+    to ``_AN35_EWL`` sessions (w is ignored). ``ftag`` "named": named brokers only."""
+    import polars as pl
+
+    T = c.p.T
+    L = _AN35_EWL if hl else w
+
+    def live(which: str):
+        r = _an35_rows(c)
+        if ftag == "named":
+            r = r.filter(pl.col("named"))
+        if which in ("R", "C"):
+            r = r.filter(pl.col(src) == (1.0 if which == "R" else -1.0))
+        k = r["k"].to_numpy()
+        end = np.minimum(k + L, r["nxt"].to_numpy())
+        v = np.exp2(k / hl) if hl else np.ones(r.height)
+        d = _spread(c, r, v, dtype=np.float64)
+        ok = end < T
+        d -= _spread(c, r.filter(pl.Series(ok)).with_columns(pl.Series("k", end[ok])), v[ok],
+                     dtype=np.float64)  # fmt: skip
+        out = np.cumsum(d, axis=0)
+        del d
+        if hl:
+            out *= np.exp2(-np.arange(T, dtype=np.float64) / hl)[:, None]
+        out[np.abs(out) < 1e-9] = 0.0
+        return out.astype(np.float32)
+
+    tag = f"e{hl}" if hl else f"{w}"
+    R = c.get(f"r2an35_R{tag}_{src}_{ftag}", lambda: live("R"))
+    C = c.get(f"r2an35_C{tag}_{src}_{ftag}", lambda: live("C"))
+    N = c.get(f"r2an35_N{tag}__{ftag}", lambda: live("N"))
+    return R, C, N
+
+
+def _an35(
+    c: Ctx,
+    *,
+    w: int = 42,
+    src: str = "pt",
+    ftag: str = "",
+    hl: int | None = None,
+    den: str = "rc",
+    gate: str = "any",
+    xown: bool = False,
+    ctrl_mom: bool = False,
+    size: str | None = None,
+    ungated: bool = False,
+) -> np.ndarray:
+    """AN35 score at row t from ``_an35_win``: ``den`` "rc" (R - C) / (R + C + 2) (catalogue),
+    "nb" (R - C) / (NB + 2) (NB: distinct named brokers over the last 252 sessions, G5), "frac"
+    (R - C) / (R + C) (0 when R + C = 0), "net" R - C; ``gate`` "any": names with a live item,
+    "dir": names with a live directional item (R + C > 0); ``ctrl_mom``: control, the own
+    w-session log return through t-1 on the same names; ``size`` "small" / "large": ranks
+    1,001-2,000 / 1-1,000 at t; ``xown``: the own w-session (42 for the EW version) log return
+    through t-1 regressed out per session over the live names; ``ungated``: every other universe
+    name of a live session at 0. Fewer than 20 live universe names -> NaN."""
+    R, C, N = _an35_win(c, w, src, ftag, hl)
+    R = R.astype(np.float64)
+    C = C.astype(np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if den == "rc":
+            sc = (R - C) / (R + C + 2)
+        elif den == "nb":
+            sc = (R - C) / (_nb(c).astype(np.float64) + 2)
+        elif den == "frac":
+            sc = np.where(R + C > 0, (R - C) / (R + C), 0.0)
+        elif den == "net":
+            sc = R - C
+        else:
+            raise ValueError(den)
+    has = N > 0 if gate == "any" else (R + C) > 0
+    sc = np.where(has, sc, np.nan).astype(np.float32)
+    del R, C
+    ow = 42 if hl else w
+    if ctrl_mom:
+        sc = np.where(np.isfinite(sc), _an32_own(c, ow), np.nan).astype(np.float32)
+    if size is not None:
+        sm = _small(c)
+        sc = np.where(sm if size == "small" else (~sm & c.univ), sc, np.float32(np.nan))
+    sc = _min_live(c, sc)
+    if xown:
+        sc = _min_live(c, _an33_resid(c, sc, _an32_own(c, ow)))
+    if ungated:
+        day = np.isfinite(sc).any(axis=1)[:, None]
+        sc = np.where(np.isfinite(sc), sc, np.where(day & c.univ, np.float32(0), np.nan))
+    return sc.astype(np.float32)
+
+
+def _reg35(
+    suffix: str,
+    desc: str,
+    *,
+    transform: str = "z",
+    gated: bool = True,
+    neutral: str | None = None,
+    **kw,
+):
+    name = B35 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _an35(c, **kw)
+
+    reg = alpha(name, FAMILY, D35, desc, neutral, H35, transform=transform, gated=gated)
+    reg(f)
+
+
+_reg35(
+    "",
+    "Target-direction breadth (Benzinga analyst items, every row; anonymous rows count as one "
+    "broker per company-session): over the last 42 sessions, R = brokers whose latest item "
+    "raised the target (pt_dir +1), C = those whose latest item cut it; (R - C) / (R + C + 2) "
+    "on the names with a live item; no position without one; gated z",
+)
+_reg35("w10", "As main over the last 10 sessions (short hold)", w=10)
+_reg35("w21", "As main over the last 21 sessions", w=21)
+_reg35("w63", "As main over the last 63 sessions", w=63)
+_reg35("w126", "As main over the last 126 sessions", w=126)
+_reg35("nb", "As main with the denominator NB + 2 (NB: distinct named brokers with any item on "
+       "the company over the last 252 sessions)", den="nb")  # fmt: skip
+_reg35("ew", "As main with exponentially weighted counts (half-life 21 sessions, each broker's "
+       "latest item, kernel cut at 126 sessions)", hl=21)  # fmt: skip
+_reg35("frac", "As main with (R - C) / (R + C), no +2 shrinkage (0 when no live item has a "
+       "direction)", den="frac")  # fmt: skip
+_reg35("dir", "As main on the names with a live directional item only (R + C > 0)", gate="dir")
+_reg35("rank", "As main with the rank transform", transform="rank")
+_reg35("named", "As main on named brokers only (anonymous rows dropped: the 2021-Q2 format "
+       "change)", ftag="named")  # fmt: skip
+_reg35("e", "As main with each item's signed direction e: the rating change (upgrade +1, "
+       "downgrade -1), else pt_dir", src="e")  # fmt: skip
+_reg35("xd", "As main with the direction pt_dir, else the sign of the base-chain target change "
+       "(new target against the broker's previous one, |ln ratio| >= 0.01)", src="xd")  # fmt: skip
+_reg35("large", "As main, ranks 1-1,000 only (market cap at t-1)", size="large")
+_reg35("small", "As main, ranks 1,001-2,000 only", size="small")
+_reg35("ug", "As main with every other universe name of a live session at 0 (ungated: 0 if "
+       "none)", ungated=True, gated=False)  # fmt: skip
+_reg35("mkt", "As main, market + style neutralisation", neutral="market+style")
+_reg35("xown", "As main with the stock's own 42-session log return through t-1 regressed out "
+       "per session over the live names (the doubt test: the chase removed)", xown=True)  # fmt: skip
+_reg35("ctrl_mom", "Control: the stock's own 42-session log return through t-1 on the main's "
+       "names (is breadth price momentum?)", ctrl_mom=True)  # fmt: skip
+
+# Added after batches 1-4 (ex): regressing the stock's own 42-session return out of breadth per
+# session (``__xown``, 0.84) lifts the main (0.51), and the directional-names gate (``__dir``,
+# 0.71) beats the any-item gate: the own return on the same names loses at h0 (``__ctrl_mom``
+# -0.51), and the names with a live item but no direction dilute the book. The plateau of the
+# residualised form over the window, with the own-return window separated from the breadth
+# window, both levers together, the rating-change source, size halves, and a coverage-intensity
+# control (are the P&L's names direction or attention?).
+
+
+def _an35_xo(c: Ctx, *, ow: int, **kw) -> np.ndarray:
+    """``_an35`` with the stock's own ``ow``-session log return through t-1 regressed out per
+    session over the live names (the breadth window and the own-return window set apart)."""
+    sc = _an35(c, **kw)
+    return _min_live(c, _an33_resid(c, sc, _an32_own(c, ow)))
+
+
+def _an35_n(c: Ctx, w: int = 42) -> np.ndarray:
+    """Control: the number of live brokers N (any direction) on the names with a live item."""
+    _, _, N = _an35_win(c, w)
+    return _min_live(c, np.where(N > 0, N, np.nan).astype(np.float32))
+
+
+def _reg35f(suffix: str, desc: str, fn, *, transform: str = "z", neutral: str | None = None, **kw):
+    def f(p, c):
+        return fn(c, **kw)
+
+    reg = alpha(B35 + f"__{suffix}", FAMILY, D35, desc, neutral, H35, transform=transform,
+                gated=True)  # fmt: skip
+    reg(f)
+
+
+_reg35("xown_w21", "As xown over 21 sessions (breadth window and own return)", w=21, xown=True)
+_reg35("xown_w63", "As xown over 63 sessions (breadth window and own return)", w=63, xown=True)
+_reg35("xown_w126", "As xown over 126 sessions (breadth window and own return)", w=126,
+       xown=True)  # fmt: skip
+_reg35("dir_xown", "As xown on the names with a live directional item only (R + C > 0)",
+       gate="dir", xown=True)  # fmt: skip
+_reg35("e_xown", "As xown with each item's signed direction e (rating change, else pt_dir)",
+       src="e", xown=True)  # fmt: skip
+_reg35("xown_mkt", "As xown, market + style neutralisation", xown=True, neutral="market+style")
+_reg35("xown_large", "As xown, ranks 1-1,000 only (market cap at t-1)", size="large", xown=True)
+_reg35("xown_small", "As xown, ranks 1,001-2,000 only", size="small", xown=True)
+_reg35f("xown_o21", "As main (42-session breadth) with the own 21-session log return through t-1 "
+        "regressed out per session", _an35_xo, ow=21)  # fmt: skip
+_reg35f("ctrl_n", "Control: the number of live brokers (any direction, latest item in the last "
+        "42 sessions) on the main's names, rank transform (attention, not direction)", _an35_n,
+        transform="rank")  # fmt: skip
+
+# Added after the post-hoc batches (ex): the P&L of xown still correlates 0.62 with 12-1 month
+# momentum (``mom_12_1``; the main 0.76). Breadth with both the own 42-session return and the
+# 12-1 month return regressed out: what is left beyond price momentum at both horizons.
+
+
+def _an35_xm(c: Ctx, **kw) -> np.ndarray:
+    """``_an35`` with the own 42-session log return (t-42 .. t-1) and the 12-1 month log return
+    (t-252 .. t-22) regressed out together per session (OLS with intercept over the live
+    universe names, at least 20)."""
+    sc = _an35(c, **kw)
+    o42 = _an32_own(c, 42)
+    m12 = c.get(
+        "r2an35_mom12_1",
+        lambda: np.nan_to_num(ops.delay(ops.ts_sum(c.lr, 231, 115), 22)),
+    )
+    out = np.full(sc.shape, np.nan, dtype=np.float32)
+    m = np.isfinite(sc) & c.univ
+    for t in np.flatnonzero(m.sum(axis=1) >= MIN_LIVE):
+        j = m[t]
+        X = np.column_stack([np.ones(j.sum()), o42[t, j], m12[t, j]]).astype(np.float64)
+        y = sc[t, j].astype(np.float64)
+        b, *_ = np.linalg.lstsq(X, y, rcond=None)
+        out[t, j] = (y - X[:, 1:] @ b[1:] - b[0]).astype(np.float32)
+    return _min_live(c, out)
+
+
+_reg35f("xmom", "As main with the own 42-session return and the 12-1 month return (sessions "
+        "t-252 .. t-22) regressed out together per session over the live names", _an35_xm)  # fmt: skip
+_reg35f("e_xmom", "As xmom with each item's signed direction e (rating change, else pt_dir)",
+        _an35_xm, src="e")  # fmt: skip
