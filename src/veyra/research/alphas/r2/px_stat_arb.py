@@ -6587,3 +6587,347 @@ def pa37_1530(p, c):
 def pa37_ctrl_emkt_1530(p, c):
     ok = np.isfinite(_pa37_raw(p, c))
     return _pa5_fin(p, c, np.where(ok, -_pa25_e5(p, c, True), np.nan))
+
+
+# --------------------------------------------------------------------------- PA50
+# PA50 share_class_z (catalogue section C): two classes of one company are claims on the same
+# cash flows, so short-term moves in their price ratio are one-sided flow in one class and
+# revert. Report: docs/alpha_research/reports/px_stat_arb/PA50.md.
+#
+# Class pairs (the common setup of PA50-PA54), at each score row t:
+# - candidates: two securities with the same cik (the panel's latest cik) that are both
+#   universe members on t, primary or not (membership is decided at the formation date);
+# - guard: at least 120 joint daily returns in the 126 sessions through t-1 that correlate at
+#   least 0.90 (screens out classes with different rights and tracking stocks of other
+#   groups), no missing bar in t-5 .. t-1 (STALE), and tickers of t-1 with the same root
+#   (``_pa50_root``: the latest cik joins two companies when one later took over the other's
+#   ticker, e.g. ACE / old Chubb, Tyco / old JCI, which correlate above 0.90 while a stock
+#   deal is pending);
+# - A is the line with the higher 63-session mean dollar volume through t-1, B the other. With
+#   three or more lines each line pairs with the most liquid line of its company that passes
+#   the guard with it and trades more than it (Liberty's tracking stocks share one cik and
+#   pair within their group);
+# - r = logp_A - logp_B on the total-return index: dividends are reinvested, so a dividend
+#   that differs between the classes moves neither r nor z;
+# - z = (r_d - mean over L of r) / sd over L of r, d = t - 1 (bars through t-1); Score_A = -z,
+#   Score_B = +z, z clipped at +-3; a line in two pairs sums its two scores. The score is
+#   symmetric in A and B, so their order matters only for which line is the anchor.
+# Everything else is NaN. The evaluator trades only the primary line of each company
+# (Ctx.univ = Panel.primary), so a registered PA50 score is evaluated as its primary leg
+# against the market; the two-leg pair book is measured in the report's scratch script.
+# Headline neutralisation: market (about 12 names a day; an industry demean zeroes them, and
+# the style regression needs 13 names), with market + style beside it.
+
+_PA50 = "r2_pa50_share_class_z"
+_PA50_RHO = 0.90
+
+
+def _pa50_cands(p) -> np.ndarray:
+    """(P, 2) columns (i < j) with the same cik that are both members on some session."""
+    by: dict[str, list[int]] = {}
+    for j, k in enumerate(p.cik):
+        if k:
+            by.setdefault(k, []).append(j)
+    out = []
+    for js in by.values():
+        for a, i in enumerate(js):
+            for j in js[a + 1 :]:
+                if (p.member[:, i] & p.member[:, j]).any():
+                    out.append((i, j))
+    return np.array(out, dtype=np.int64).reshape(-1, 2)
+
+
+def _pa50_same_root(a: str, b: str) -> bool:
+    """Two tickers of share classes of one company: with '.', '-' and '/' removed, their
+    common prefix is at least the shorter ticker's length less one (GOOG / GOOGL, BRK.A /
+    BRK.B, DISCA / DISCK, Z / ZG), so not ACE / CB or TYC / JCI."""
+    a, b = (s.upper().replace(".", "").replace("-", "").replace("/", "") for s in (a, b))
+    k = 0
+    while k < min(len(a), len(b)) and a[k] == b[k]:
+        k += 1
+    return k >= max(1, min(len(a), len(b)) - 1)
+
+
+def _pa50_root(p, cand: np.ndarray) -> np.ndarray:
+    """(T, P) bool at the score row t: the two lines' tickers on t - 1 (the ticker map's
+    dated segments, the last known one carried over a gap) have the same root
+    (``_pa50_same_root``). The panel's cik is each security's latest, so a security that
+    later took over another company's ticker (the old Chubb Corp line, which became Chubb Ltd,
+    the former ACE) shares a cik with that company for years before; the dated tickers are
+    point in time and tell the two apart."""
+    from veyra.clean import identity
+
+    T = p.T
+    out = np.zeros((T, len(cand)), dtype=bool)
+    if len(cand) == 0:
+        return out
+    cols = np.unique(cand).tolist()
+    tm = identity.load_ticker_map().select("security_id", "ticker", "start_date", "end_date")
+    tm = tm.filter(tm["security_id"].is_in([p.ids[j] for j in cols])).sort("start_date")
+    dates = np.asarray(p.dates).astype("datetime64[D]")
+    tick: dict[int, np.ndarray] = {}
+    for j in cols:
+        arr = np.full(T, None, dtype=object)
+        for tk, s, e in tm.filter(tm["security_id"] == p.ids[j]).drop("security_id").iter_rows():
+            lo = int(np.searchsorted(dates, np.datetime64(s, "D")))
+            hi = T if e is None else int(np.searchsorted(dates, np.datetime64(e, "D"), "right"))
+            arr[lo:hi] = tk
+        last = None
+        for t in range(T):  # the last known ticker over a gap
+            if arr[t] is None:
+                arr[t] = last
+            else:
+                last = arr[t]
+        tick[j] = arr
+    memo: dict[tuple[str, str], bool] = {}
+    for k, (i, j) in enumerate(cand.tolist()):
+        ok = np.zeros(T, dtype=bool)
+        for t, (a, b) in enumerate(zip(tick[i], tick[j], strict=True)):
+            if a is not None and b is not None:
+                if (a, b) not in memo:
+                    memo[(a, b)] = _pa50_same_root(a, b)
+                ok[t] = memo[(a, b)]
+        out[1:, k] = ok[:-1]  # the tickers of t - 1
+    return out
+
+
+def _pa50_pairs(p, c: Ctx) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(cand (P, 2), used (T, P) bool, a_first (T, P) bool): the class pairs in use at each
+    score row t, and whether the pair's first column is its A line (more liquid)."""
+
+    def f():
+        cand = _pa50_cands(p)
+        T, P = p.T, len(cand)
+        if P == 0:
+            return {"cand": cand, "used": np.zeros((T, 0), bool), "a1": np.zeros((T, 0), bool)}
+        cols = np.unique(cand)
+        x = _x(p, c)
+        dv = ops.delay(ops.ts_mean(np.asarray(p.dv[:, cols], dtype=np.float64), 63, 40), 1)
+        fin = np.isfinite(np.asarray(p.ret[:, cols], dtype=np.float64)).astype(np.float64)
+        fresh = ops.delay(ops._rolling_sum(fin, 5), 1) >= 5
+        pos = {int(k): n for n, k in enumerate(cols)}
+        a, b = [pos[int(i)] for i in cand[:, 0]], [pos[int(j)] for j in cand[:, 1]]
+        xi = np.asarray(x[:, cand[:, 0]], dtype=np.float64)
+        xj = np.asarray(x[:, cand[:, 1]], dtype=np.float64)
+        rho = ops.delay(ops.ts_corr(xi, xj, 126, 120), 1)
+        dva, dvb = dv[:, a], dv[:, b]
+        with np.errstate(invalid="ignore"):
+            live = (
+                p.member[:, cand[:, 0]] & p.member[:, cand[:, 1]] & (rho >= _PA50_RHO)
+                & fresh[:, a] & fresh[:, b] & np.isfinite(dva) & np.isfinite(dvb)
+            )  # fmt: skip
+            live &= c.get("r2pa50_root", lambda: _pa50_root(p, cand))
+            a1 = dva >= dvb  # the first column is A
+        # each line keeps only its most liquid partner among the live pairs where it is B
+        lo = np.where(a1, np.asarray(b)[None, :], np.asarray(a)[None, :])
+        key = np.where(live, np.where(a1, dva, dvb), -np.inf)
+        best = np.full((T, len(cols)), -np.inf)
+        for k in range(P):
+            np.maximum.at(best, (np.arange(T), lo[:, k]), key[:, k])
+        used = live & (key >= np.take_along_axis(best, lo, axis=1))
+        return {"cand": cand, "used": used, "a1": a1}
+
+    if "r2pa50_pairs" not in c._cache:  # a dict, kept like PA37's formations
+        c._cache["r2pa50_pairs"] = f()
+    d = c._cache["r2pa50_pairs"]
+    return d["cand"], d["used"], d["a1"]
+
+
+def _pa50_level(p, c: Ctx, src: str, cols: np.ndarray) -> np.ndarray:
+    """(T, len(cols)) float64 log price level: ``c`` the close (total-return index), ``vw`` the
+    session VWAP on the same index (logp + ln(vwap / close), same-session prices), ``c1530``
+    the last trade before 15:30 of the row (``logp_1530``), ``vw1530`` the 09:30-15:30 VWAP of
+    the row on the same index."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if src == "c":
+            return np.asarray(p.logp[:, cols], dtype=np.float64)
+        if src == "vw":
+            return np.asarray(p.logp[:, cols], dtype=np.float64) + np.log(
+                np.asarray(p.vwap[:, cols], dtype=np.float64)
+                / np.asarray(p.close[:, cols], dtype=np.float64)
+            )
+        l15 = np.asarray(c.logp_1530[:, cols], dtype=np.float64)
+        if src == "c1530":
+            return l15
+        return l15 + np.log(
+            np.asarray(c.snap("vwap_1530")[:, cols], dtype=np.float64)
+            / np.asarray(c.last_1530[:, cols], dtype=np.float64)
+        )
+
+
+def _pa50_z(p, c: Ctx, form: str = "z", L: int = 63, src: str = "c",
+            now: str | None = None) -> np.ndarray:  # fmt: skip
+    """(T, P) pair z at the score row t (NaN where the pair is not in use), of r = first
+    column - second column, before clipping.
+
+    ``form``: ``z`` (r_d - mean_L) / sd_L; ``ewm`` (r_d - EWMA mean, half-life 20) / the
+    63-session sd of r - EWMA; ``dr5`` (r_d - r_{d-5}) / (sd_63(dr) sqrt 5). History through
+    d = t - 1 on the ``src`` level. ``now``: the current value is r at 15:30 of t on that
+    level (``c1530`` or ``vw1530``) instead of r_d; the mean and sd stay on rows <= t - 1."""
+
+    def f():
+        cand, used, _ = _pa50_pairs(p, c)
+        if len(cand) == 0:
+            return np.zeros((p.T, 0))
+        lv = _pa50_level(p, c, src, cand[:, 0]) - _pa50_level(p, c, src, cand[:, 1])
+        mp = max(int(0.8 * L), 2)
+        if form == "z":
+            m, s = ops.ts_mean(lv, L, mp), ops.ts_std(lv, L, mp)
+        elif form == "ewm":
+            m = ops.ewm(lv, 20.0, max_gap=5)
+            s = ops.ts_std(lv - m, 63, 50)
+        elif form == "dr5":
+            m = ops.delay(lv, 5)
+            s = ops.ts_std(lv - ops.delay(lv, 1), 63, 50) * np.sqrt(5.0)
+        else:
+            raise ValueError(form)
+        if now is None:
+            cur = ops.delay(lv, 1)
+        else:
+            cur = _pa50_level(p, c, now, cand[:, 0]) - _pa50_level(p, c, now, cand[:, 1])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            z = (cur - ops.delay(m, 1)) / ops.delay(s, 1)
+        z[~used | ~np.isfinite(z)] = np.nan
+        return z
+
+    return c.get(f"r2pa50_z_{form}_{L}_{src}_{now}", f, double=True)
+
+
+def _pa50_exdiv(p, c: Ctx) -> np.ndarray:
+    """(T, P) bool at the score row t: an ex-dividend session in t-5 .. t-1 on which the two
+    lines' dividend yields differ (one pays and the other not, or the yields differ by more
+    than 10%)."""
+    cand, _, _ = _pa50_pairs(p, c)
+
+    def y(cols):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = np.asarray(p.div[:, cols], dtype=np.float64) / ops.delay(
+                np.asarray(p.close[:, cols], dtype=np.float64), 1
+            )
+        return np.nan_to_num(v, nan=0.0, posinf=0.0)
+
+    ya, yb = y(cand[:, 0]), y(cand[:, 1])
+    hi = np.maximum(ya, yb)
+    diff = (hi > 0) & (np.abs(ya - yb) > 0.1 * hi)
+    return ops.delay(ops._rolling_sum(diff.astype(np.float64), 5), 1) > 0
+
+
+def _pa50_score(p, c: Ctx, z: np.ndarray) -> np.ndarray:
+    """(T, N) score from the (T, P) pair z: clipped at +-3, -z on the first column and +z on
+    the second (a line in two pairs sums them); NaN for every other name."""
+    cand, _, _ = _pa50_pairs(p, c)
+    out = np.zeros(p.ret.shape, dtype=np.float32)
+    has = np.zeros(p.ret.shape, dtype=bool)
+    zc = np.clip(z, -3.0, 3.0)
+    for k, (i, j) in enumerate(cand):
+        ok = np.isfinite(zc[:, k])
+        out[ok, i] -= zc[ok, k]
+        out[ok, j] += zc[ok, k]
+        has[ok, i] = True
+        has[ok, j] = True
+    out[~has] = np.nan
+    return out
+
+
+def _pa50(p, c: Ctx, **kw) -> np.ndarray:
+    return _pa50_score(p, c, _pa50_z(p, c, **kw))
+
+
+@alpha(_PA50, FAMILY, "PA50", "Share-class pairs (same cik, both members, 126-session return "
+       "correlation >= 0.90): minus the 63-session z of the log price ratio of the two lines "
+       "on the more liquid line A, plus it on B; bars to t-1", neutral="market",
+       transform="z", horizon="1w")  # fmt: skip
+def pa50_main(p, c):
+    return _pa50(p, c)
+
+
+@alpha(f"{_PA50}__m21", FAMILY, "PA50", "PA50 with the mean and sd of the ratio over 21 "
+       "sessions", neutral="market", transform="z", horizon="1w")  # fmt: skip
+def pa50_m21(p, c):
+    return _pa50(p, c, L=21)
+
+
+@alpha(f"{_PA50}__m126", FAMILY, "PA50", "PA50 with the mean and sd of the ratio over 126 "
+       "sessions", neutral="market", transform="z", horizon="1w")  # fmt: skip
+def pa50_m126(p, c):
+    return _pa50(p, c, L=126)
+
+
+@alpha(f"{_PA50}__ewm20", FAMILY, "PA50", "PA50 against an exponentially weighted mean of the "
+       "ratio (half-life 20 sessions), over the 63-session sd of the deviation",
+       neutral="market", transform="z", horizon="1w")  # fmt: skip
+def pa50_ewm20(p, c):
+    return _pa50(p, c, form="ewm")
+
+
+@alpha(f"{_PA50}__dr5", FAMILY, "PA50", "Minus the 5-session change of the ratio over its "
+       "63-session daily sd x sqrt 5 on A (plus on B): the recent move, not the level",
+       neutral="market", transform="z", horizon="1w")  # fmt: skip
+def pa50_dr5(p, c):
+    return _pa50(p, c, form="dr5")
+
+
+@alpha(f"{_PA50}__stop", FAMILY, "PA50", "PA50 with the pair dropped for 21 sessions after "
+       "its |z| exceeds 4 (the shared pair stop)", neutral="market", transform="z",
+       horizon="1w")  # fmt: skip
+def pa50_stop(p, c):
+    z = _pa50_z(p, c)
+    with np.errstate(invalid="ignore"):
+        big = (np.abs(z) > 4).astype(np.float64)
+    return _pa50_score(p, c, np.where(ops._rolling_sum(big, 21) > 0, np.nan, z))
+
+
+@alpha(f"{_PA50}__vw", FAMILY, "PA50", "PA50 on the ratio of the two lines' session VWAPs "
+       "([VW]: removes the bid-ask bounce of the close)", neutral="market", transform="z",
+       horizon="1w")  # fmt: skip
+def pa50_vw(p, c):
+    return _pa50(p, c, src="vw")
+
+
+@alpha(f"{_PA50}__1530", FAMILY, "PA50", "PA50 with the current ratio at the 15:30 snapshot "
+       "of t (both lines), against the 63-session mean and sd of the close ratio to t-1",
+       neutral="market", transform="z", horizon="1w")  # fmt: skip
+def pa50_1530(p, c):
+    return _pa50(p, c, now="c1530")
+
+
+@alpha(f"{_PA50}__vw1530", FAMILY, "PA50", "PA50 on VWAP: the ratio of the two lines' "
+       "09:30-15:30 VWAPs of t against the 63-session mean and sd of the session-VWAP ratio",
+       neutral="market", transform="z", horizon="1w")  # fmt: skip
+def pa50_vw1530(p, c):
+    return _pa50(p, c, src="vw", now="vw1530")
+
+
+@alpha(f"{_PA50}__exdiv", FAMILY, "PA50", "PA50 with no position in the 5 sessions after an "
+       "ex-dividend date on which the two classes' dividend yields differ", neutral="market",
+       transform="z", horizon="1w")  # fmt: skip
+def pa50_exdiv(p, c):
+    return _pa50_score(p, c, np.where(_pa50_exdiv(p, c), np.nan, _pa50_z(p, c)))
+
+
+@alpha(f"{_PA50}__rank", FAMILY, "PA50", "Control: PA50 with the evaluator's rank transform "
+       "instead of z", neutral="market", horizon="1w")  # fmt: skip
+def pa50_rank(p, c):
+    return _pa50(p, c)
+
+
+@alpha(f"{_PA50}__indneut", FAMILY, "PA50", "Control: PA50 under the default industry + style "
+       "neutralisation (industry only beside it)", transform="z", horizon="1w")  # fmt: skip
+def pa50_indneut(p, c):
+    return _pa50(p, c)
+
+
+# ---- after batch 1 (post-hoc): the 15:30 form's plateau over the mean window (the two-leg
+# pair book scored 3.2 at 15:30 against 2.0 on bars to t-1)
+
+
+@alpha(f"{_PA50}__1530_m21", FAMILY, "PA50", "__1530 with the mean and sd of the close ratio "
+       "over 21 sessions", neutral="market", transform="z", horizon="1w")  # fmt: skip
+def pa50_1530_m21(p, c):
+    return _pa50(p, c, L=21, now="c1530")
+
+
+@alpha(f"{_PA50}__1530_m126", FAMILY, "PA50", "__1530 with the mean and sd of the close ratio "
+       "over 126 sessions", neutral="market", transform="z", horizon="1w")  # fmt: skip
+def pa50_1530_m126(p, c):
+    return _pa50(p, c, L=126, now="c1530")
