@@ -1,0 +1,857 @@
+"""Round-2 alphas from the analyst-actions catalogue (docs/alpha_research/ideas/analyst_actions.md).
+
+Benzinga licence: analyst headlines are read in memory only, by the fixed parser
+``veyra.research.intraday.alphas.r2_earnings.parse_rating`` (imported, not copied), and turned
+into structured fields at once. Nothing here keeps, prints or quotes a headline or article
+text: the disk caches hold ids, security ids, times, broker keys, action codes, target numbers
+and channel flags only.
+
+Shared helpers (catalogue G0-G7), built once for every AN thesis. Each returns either a polars
+frame (kept in ``Ctx._cache``) or a (T, N) array under a ``ctx.get`` key (seedable in leak
+checks):
+
+- ``_bz_tables()``: the two Benzinga tables, 2010-01-01 .. 2023-12-31 New York (filtered on the
+  publication time before anything is collected), cached on disk under
+  ``<research dir>/r2_an/`` (numbers only): ``items`` (one row per single-ticker analyst-channel
+  article: id, security_id, ny, known, broker, action, pt_dir, pt_old, pt_new) and ``arts`` (one
+  row per article x security for non-analyst articles with at most two tickers: security_id,
+  known, ny, ern) for the G7 news flags.
+- ``_company(p)``: company code per panel column (same CIK = same company, G1).
+- ``_it(c)``: the G1 item table ``IT`` on the panel: deduplicated items with ``cc`` (company),
+  ``col`` (tagged column), ``k`` (known row, 15:30 rule, never before Benzinga's ``known``),
+  ``ny`` / ``ny0`` (latest / first publication time of the deduplicated group), ``slot``
+  (0 PRE, 1 INTRA, 2 LATE), ``a`` (+1 UP / -1 DN / 0), ``e`` (signed item), ``news`` / ``ern``
+  (G7 flags), ``nrow``.
+- ``_items_panel(c, key, filt, val)``: (T, N) sum of ``val`` over the IT rows matching
+  ``filt``, at row k, spread to every column of the company (seedable ``ctx.get`` key).
+- G3: ``_ar``, ``_ar_on``, ``_sig``, ``_sig_on``, ``_z`` (event rows: row k holds session k's
+  full-day value; delay to use), ``_move`` (G7 MOVE flag usable at row k), ``_small``.
+- G4: ``_decay`` / ``_hold`` (overlapping events summed, NaN where nothing is live) and
+  ``_min_live``.
+- G5: ``_nb`` (distinct brokers over k in t-251 .. t) and ``_ni`` (deduplicated items in a
+  trailing window).
+- G2 / G6: ``_cum`` (cumulative split factor), ``_P`` (split-adjusted close, P = close x cum:
+  the direction was checked on AAPL's 7-for-1 of 2014-06-09), ``_targets`` (valid target,
+  T, U, base-chain T0, dT, gapP per item) and ``_tp_book`` (live target book in upside terms:
+  TPn, IU and friends).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from veyra.research import ops
+from veyra.research.alphas.base import Ctx, alpha
+
+FAMILY = "AN"
+NY = "America/New_York"
+_AN_V = "an_v1"
+_LO = (2010, 1, 1)  # first New York publication date read (2010-2011 serve as history)
+_HI = (2024, 1, 1)  # first New York publication date NOT read (never 2024+)
+_ANA7 = (
+    "analyst ratings", "price target", "upgrades", "downgrades", "initiation", "reiteration",
+    "analyst color",
+)  # fmt: skip
+_ERN = ("earnings", "guidance")
+MIN_LIVE = 20  # G4: sessions with fewer live names hold no book
+
+
+# =========================================================================== shared data (G1)
+
+
+def _bz_tables():
+    """(items, arts) polars frames, built once and kept on disk (numbers only).
+
+    ``items``: single-ticker Benzinga articles in any of the six analyst channels published
+    from 2010-01-01 to 2023-12-31 New York time, parsed by ``parse_rating``: id, security_id,
+    ny (naive New York), known (Benzinga's 15:30-rule session, backdating included), broker,
+    action, pt_dir, pt_old, pt_new.
+    ``arts``: article x security links (at most two tickers) of articles in none of the six
+    analyst channels nor ``analyst color``, same dates: security_id, known, ny, ern (channel
+    ``earnings`` or ``guidance``)."""
+    import datetime as dt
+    import hashlib
+    import os
+    from pathlib import Path
+
+    import polars as pl
+
+    from veyra import config
+    from veyra.research import panel as P
+    from veyra.research import sources
+    from veyra.research.intraday.alphas import r2_earnings as R
+
+    if "tabs" in _MEMO:
+        return _MEMO["tabs"]
+    h = hashlib.blake2b(digest_size=8)
+    h.update(f"{_AN_V}|{_LO}|{_HI}|".encode())
+    h.update(Path(R.__file__).read_bytes())  # the parser
+    h.update(sources.files(("clean/benzinga/news.parquet",
+                            "clean/benzinga/news_tickers.parquet")).encode())  # fmt: skip
+    root = P.research_dir() / "r2_an"
+    pi = root / f"items_{h.hexdigest()}.parquet"
+    pa = root / f"arts_{h.hexdigest()}.parquet"
+    if pi.exists() and pa.exists():
+        out = (pl.read_parquet(pi), pl.read_parquet(pa))
+        _MEMO["tabs"] = out
+        return out
+    bz = config.DATA_DIR / "clean" / "benzinga"
+    # New York midnight of Jan 1 is 05:00 UTC (EST): exact publication-date bounds
+    lo = dt.datetime(*_LO, 5, tzinfo=dt.UTC)
+    hi = dt.datetime(*_HI, 5, tzinfo=dt.UTC)
+    win = (pl.col("published") >= lo) & (pl.col("published") < hi)
+    nt = (
+        pl.scan_parquet(bz / "news_tickers.parquet")
+        .filter(win & pl.col("security_id").is_not_null() & (pl.col("n_tickers") == 1))
+        .select("id", "security_id", "published", "known")
+    )
+    art = (
+        pl.scan_parquet(bz / "news.parquet")
+        .filter(win & pl.col("channels").list.eval(pl.element().is_in(list(_ANA7[:6])))
+                .list.any().fill_null(False))
+        .select("id", "title")
+    )  # fmt: skip
+    df = nt.join(art, on="id", how="inner").collect()
+    parsed = [R.parse_rating(s or "") for s in df["title"].to_list()]
+    df = df.drop("title")
+    ps = pl.DataFrame(parsed, schema={"broker": pl.String, "action": pl.Int8, "pt_dir": pl.Int8,
+                                      "pt_old": pl.Float64, "pt_new": pl.Float64})  # fmt: skip
+    del parsed
+    items = pl.concat([df, ps], how="horizontal").with_columns(
+        pl.col("published").dt.convert_time_zone(NY).dt.replace_time_zone(None).alias("ny")
+    ).select("id", "security_id", "ny", "known", "broker", "action", "pt_dir", "pt_old",
+             "pt_new").sort("ny", "id")  # fmt: skip
+    del df, ps
+    nt2 = (
+        pl.scan_parquet(bz / "news_tickers.parquet")
+        .filter(win & pl.col("security_id").is_not_null() & (pl.col("n_tickers") <= 2))
+        .select("id", "security_id", "published", "known")
+    )
+    ch = (
+        pl.scan_parquet(bz / "news.parquet")
+        .filter(win)
+        .select(
+            "id",
+            pl.col("channels").list.eval(pl.element().is_in(list(_ANA7))).list.any()
+            .fill_null(False).alias("ana"),
+            pl.col("channels").list.eval(pl.element().is_in(list(_ERN))).list.any()
+            .fill_null(False).alias("ern"),
+        )
+    )  # fmt: skip
+    arts = (
+        nt2.join(ch, on="id", how="inner")
+        .filter(~pl.col("ana"))
+        .unique(["id", "security_id"])
+        .with_columns(pl.col("published").dt.convert_time_zone(NY).dt.replace_time_zone(None)
+                      .alias("ny"))
+        .select("security_id", "known", "ny", "ern")
+        .collect()
+    )  # fmt: skip
+    for path, tab in ((pi, items), (pa, arts)):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.parquet")
+            tab.write_parquet(tmp)
+            os.replace(tmp, path)
+        except OSError:  # read-only (leak checks) or a concurrent writer: keep it in memory
+            pass
+    _MEMO["tabs"] = (items, arts)
+    return items, arts
+
+
+_MEMO: dict = {}
+
+
+def _company(p) -> np.ndarray:
+    """(N,) int64 company code: columns with the same CIK share a code (G1 company mapping);
+    a column without a CIK is its own company."""
+    code: dict[str, int] = {}
+    ciks = [x if x else f"_none_{i}" for i, x in enumerate(p.cik)]
+    return np.array([code.setdefault(x, len(code)) for x in ciks], dtype=np.int64)
+
+
+def _known_rows(p, known, ny) -> np.ndarray:
+    """Known row: the first session on or after Benzinga's ``known`` date, and never before
+    the 15:30 rule on the New York time ``ny`` (``dx._ev_common.ny_session``). T if after the
+    panel."""
+    from veyra.research.alphas.dx import _ev_common as E
+
+    d = np.asarray(known).astype("datetime64[D]")
+    r = np.searchsorted(c_dates(p), d, side="left")
+    return np.maximum(r, E.ny_session(p, np.asarray(ny).astype("datetime64[m]")))
+
+
+def c_dates(p) -> np.ndarray:
+    return p.dates.astype("datetime64[D]")
+
+
+def _it(c: Ctx):
+    """G1 item table ``IT`` on the panel (polars, cached in the context), one row per
+    deduplicated item, sorted by (k, cc, broker):
+
+    - ``cc`` company code, ``col`` tagged panel column, ``k`` known row (< T);
+    - ``broker`` ("" = anonymous), ``action`` (+1, -1, 0, 2 or null), ``pt_dir``, ``pt_old``,
+      ``pt_new`` (NaN = none);
+    - ``ny`` latest and ``ny0`` first publication time (naive New York) of the group;
+      ``nrow`` raw rows merged;
+    - ``a``: +1 UP, -1 DN, else 0 (RC = a != 0); ``e``: a for RC rows, else pt_dir;
+    - ``slot`` from ``ny0``: 1 INTRA (09:30 <= t < 15:30 cut-off of k, on k), 2 LATE (cut-off
+      <= t < close of the session before k, on that session), 0 PRE (everything else: after
+      the close of k-1 up to 09:30 of k, weekends and holidays, and late-inserted items);
+    - ``news``: G7 NEWS, a non-analyst article with at most two tickers on the company with
+      known row in k-2 .. k published before ``ny0``; ``ern``: the same restricted to the
+      ``earnings`` / ``guidance`` channels (ERN).
+
+    Deduplication (G1): rows with a broker are merged on (company, broker, k), keeping the
+    latest row's fields and filling a null action, a zero pt_dir and missing targets from the
+    latest earlier row that has them; anonymous rows (broker "") are merged on (company, k,
+    action, pt_dir, pt_new). ``ny0`` (the first appearance) dates the slot and the news
+    flags: "published earlier than the item" means before the item was first public."""
+    import polars as pl
+
+    from veyra.qa.nyse_calendar import cutoff_minutes
+
+    key = "r2an_it"
+    if key in c._cache:
+        return c._cache[key]
+    p = c.p
+    items, _ = _bz_tables()
+    pos = {s: i for i, s in enumerate(p.ids)}
+    col = np.array([pos.get(s, -1) for s in items["security_id"].to_list()], dtype=np.int64)
+    df = items.with_columns(pl.Series("col", col)).filter(pl.col("col") >= 0)
+    k = _known_rows(p, df["known"].to_numpy(), df["ny"].to_numpy())
+    cc = _company(p)
+    df = df.with_columns(pl.Series("k", k.astype(np.int64)),
+                         pl.Series("cc", cc[df["col"].to_numpy()]),
+                         pl.col("broker").fill_null(""))  # fmt: skip
+    df = df.filter(pl.col("k") < p.T).sort("ny", "id")
+    nan = float("nan")
+    agg = [
+        pl.col("id").last(), pl.col("col").last(), pl.col("ny").last(),
+        pl.col("ny").first().alias("ny0"), pl.len().alias("nrow"),
+    ]  # fmt: skip
+    b = (
+        df.filter(pl.col("broker") != "")
+        .group_by("cc", "broker", "k", maintain_order=True)
+        .agg(*agg, pl.col("action").drop_nulls().last(),
+             pl.col("pt_dir").filter(pl.col("pt_dir") != 0).last(),
+             pl.col("pt_new").filter(pl.col("pt_new").is_not_nan()).last(),
+             pl.col("pt_old").filter(pl.col("pt_old").is_not_nan()).last())
+    )  # fmt: skip
+    a = (
+        df.filter(pl.col("broker") == "")
+        .with_columns(pl.col("pt_new").fill_nan(-1.0).alias("_pk"),
+                      pl.col("action").fill_null(-9).alias("_ak"))  # fmt: skip
+        .group_by("cc", "k", "_ak", "pt_dir", "_pk", maintain_order=True)
+        .agg(*agg, pl.col("broker").first(), pl.col("action").first(),
+             pl.col("pt_new").first(),
+             pl.col("pt_old").filter(pl.col("pt_old").is_not_nan()).last())
+        .drop("_ak", "_pk")
+    )  # fmt: skip
+    cols = ["cc", "broker", "k", "id", "col", "ny", "ny0", "nrow", "action", "pt_dir",
+            "pt_new", "pt_old"]  # fmt: skip
+    it = pl.concat([b.select(cols), a.select(cols)], how="vertical_relaxed").with_columns(
+        pl.col("pt_dir").fill_null(0).cast(pl.Int8),
+        pl.col("pt_new").fill_null(nan), pl.col("pt_old").fill_null(nan),
+    )  # fmt: skip
+    it = it.with_columns(
+        pl.when(pl.col("action").is_in([1, -1])).then(pl.col("action")).otherwise(0)
+        .cast(pl.Int8).alias("a")
+    ).with_columns(
+        pl.when(pl.col("a") != 0).then(pl.col("a")).otherwise(pl.col("pt_dir")).cast(pl.Int8)
+        .alias("e")
+    ).sort("k", "cc", "broker", "ny")  # fmt: skip
+    # slot (G1) from the first appearance
+    dts = c_dates(p)
+    kk = it["k"].to_numpy()
+    ny0 = it["ny0"].to_numpy().astype("datetime64[m]")
+    d0 = ny0.astype("datetime64[D]")
+    m0 = (ny0 - d0.astype("datetime64[m]")).astype(np.int64)
+    kd = dts[kk]
+    pdd = dts[np.maximum(kk - 1, 0)]
+    cut_k, cut_p = cutoff_minutes(kd), cutoff_minutes(pdd)
+    intra = (d0 == kd) & (m0 >= 570) & (m0 < cut_k)
+    late = (d0 == pdd) & (m0 >= cut_p) & (m0 < cut_p + 30)
+    slot = np.where(intra, 1, np.where(late, 2, 0)).astype(np.int8)
+    it = it.with_columns(pl.Series("slot", slot), pl.int_range(pl.len()).alias("_i"))
+    # G7 NEWS / ERN: an article on the company known in k-2 .. k, published before ny0
+    g = _art_first(c)
+    news = np.zeros(it.height, dtype=bool)
+    ern = np.zeros(it.height, dtype=bool)
+    for d in (0, 1, 2):
+        j = (
+            it.select("_i", "cc", (pl.col("k") - d).alias("kr"), "ny0")
+            .join(g, on=["cc", "kr"], how="left")
+            .sort("_i")
+        )
+        news |= (j["n_any"] < j["ny0"]).fill_null(False).to_numpy()
+        ern |= (j["n_ern"] < j["ny0"]).fill_null(False).to_numpy()
+    it = it.with_columns(pl.Series("news", news), pl.Series("ern", ern)).drop("_i")
+    c._cache[key] = it
+    return it
+
+
+def _art_first(c: Ctx):
+    """Non-analyst articles (at most two tickers) per (company ``cc``, known row ``kr``): the
+    earliest publication time ``n_any`` and the earliest of the earnings / guidance ones
+    ``n_ern`` (null if none)."""
+    import polars as pl
+
+    key = "r2an_artfirst"
+    if key in c._cache:
+        return c._cache[key]
+    p = c.p
+    _, arts = _bz_tables()
+    pos = {s: i for i, s in enumerate(p.ids)}
+    col = np.array([pos.get(s, -1) for s in arts["security_id"].to_list()], dtype=np.int64)
+    ok = col >= 0
+    A = arts.filter(pl.Series(ok))
+    kr = _known_rows(p, A["known"].to_numpy(), A["ny"].to_numpy())
+    cc = _company(p)[col[ok]]
+    g = (
+        pl.DataFrame({"cc": cc, "kr": kr.astype(np.int64), "ny": A["ny"], "ern": A["ern"]})
+        .filter(pl.col("kr") < p.T)
+        .group_by("cc", "kr")
+        .agg(pl.col("ny").min().alias("n_any"),
+             pl.col("ny").filter(pl.col("ern")).min().alias("n_ern"))
+    )  # fmt: skip
+    c._cache[key] = g
+    return g
+
+
+def _spread(c: Ctx, df, val: np.ndarray, dtype=np.float32) -> np.ndarray:
+    """(T, N) sum of ``val`` over the rows of ``df`` (columns ``k`` and ``cc``) at row k,
+    added to every panel column of the company."""
+    p = c.p
+    out = np.zeros(p.ret.shape, dtype=np.float64)
+    if df.height == 0:
+        return out.astype(dtype)
+    cc = _company(p)
+    order = np.argsort(cc, kind="stable")
+    starts = np.searchsorted(cc[order], np.arange(cc.max() + 2), side="left")
+    k = df["k"].to_numpy()
+    g = df["cc"].to_numpy()
+    v = np.asarray(val, dtype=np.float64)
+    n = starts[g + 1] - starts[g]
+    rep = np.repeat(np.arange(len(g)), n)
+    off = np.arange(len(rep)) - np.repeat(np.cumsum(n) - n, n)
+    cols = order[starts[g][rep] + off]
+    np.add.at(out, (k[rep], cols), v[rep])
+    return out.astype(dtype)
+
+
+def _items_panel(c: Ctx, key: str, filt=None, val=None) -> np.ndarray:
+    """(T, N) seedable ``ctx.get`` array ``key``: the sum over IT rows matching the polars
+    expression ``filt`` of the expression ``val`` (default 1: a count), at row k (known by
+    15:30 of k), on every column of the company."""
+    import polars as pl
+
+    def f():
+        it = _it(c)
+        d = it.filter(filt) if filt is not None else it
+        if val is None:
+            return _spread(c, d, np.ones(d.height))
+        return _spread(c, d, d.select(val.cast(pl.Float64)).to_series().to_numpy())
+
+    return c.get(key, f)
+
+
+# =========================================================================== G3 returns
+
+
+def _grp_demean(c: Ctx, r: np.ndarray, mask: np.ndarray, min_n: int = 8) -> np.ndarray:
+    """r minus the equal-weighted mean of the ``mask`` names of its 2-digit SIC that session
+    (``min_n``+ names; otherwise the mean of all ``mask`` names). float32."""
+    sic = c.sic
+    out = np.full(r.shape, np.nan, dtype=np.float32)
+    for t in range(r.shape[0]):
+        ok = mask[t] & np.isfinite(r[t])
+        if ok.sum() < 2:
+            continue
+        rt = r[t].astype(np.float64)
+        g = np.clip(sic[t].astype(np.int64), 0, None)
+        okg = ok & (sic[t] >= 0)
+        s = np.bincount(g[okg], weights=rt[okg], minlength=100)
+        n = np.bincount(g[okg], minlength=100)
+        allm = rt[ok].mean()
+        with np.errstate(invalid="ignore", divide="ignore"):
+            gm = np.where(n >= min_n, s / n, allm)
+        mu = np.where(sic[t] >= 0, gm[g], allm)
+        out[t] = (rt - mu).astype(np.float32)
+    return out
+
+
+def _ar(c: Ctx) -> np.ndarray:
+    """G3 ``ar[k]``: simple return of k (``ret_suspect`` bars dropped) minus the equal-weighted
+    mean of the universe members of its 2-digit SIC (8+ names, else all members). Row k holds
+    session k's full-day value (event rows: usable from row k+1)."""
+    return c.get("r2an_ar", lambda: _grp_demean(c, np.where(c.p.suspect, np.nan, c.p.ret),
+                                                c.p.member))  # fmt: skip
+
+
+def _ar_on(c: Ctx) -> np.ndarray:
+    """G3 ``ar_on[k]``: the same on the overnight return ``r_on`` (usable at row k)."""
+    return c.get("r2an_ar_on", lambda: _grp_demean(c, np.where(c.p.suspect, np.nan, c.p.r_on),
+                                                   c.p.member))  # fmt: skip
+
+
+def _sig(c: Ctx) -> np.ndarray:
+    """G3 ``sigma[t]``: std of ``ar`` over t-63 .. t-1 (40+ values), usable at row t."""
+    return c.get("r2an_sig", lambda: ops.delay(ops.ts_std(_ar(c), 63, 40), 1))
+
+
+def _sig_on(c: Ctx) -> np.ndarray:
+    """G3 ``sigma_on[t]``: std of ``ar_on`` over t-63 .. t-1."""
+    return c.get("r2an_sig_on", lambda: ops.delay(ops.ts_std(_ar_on(c), 63, 40), 1))
+
+
+def _z(c: Ctx) -> np.ndarray:
+    """G3 ``z[k] = ar[k] / sigma[k]``, clipped at +-6 (event rows: usable from row k+1)."""
+
+    def f():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip(_ar(c) / _sig(c), -6, 6).astype(np.float32)
+
+    return c.get("r2an_z", f)
+
+
+def _z1530(c: Ctx) -> np.ndarray:
+    """Industry-adjusted close(t-1) -> 15:30 move of t (``r_1530``, members' SIC means as in
+    ``ar``) over sigma[t] (through t-1), clipped at +-6; usable at row t."""
+
+    def f():
+        a = _grp_demean(c, c.r_1530, c.p.member)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.clip(a / _sig(c), -6, 6).astype(np.float32)
+
+    return c.get("r2an_z1530", f)
+
+
+def _move(c: Ctx, zmin: float = 2.0) -> np.ndarray:
+    """G7 ``MOVE`` at row k: max(|z[k-1]|, |z[k-2]|) >= ``zmin`` (bool; closes through k-1)."""
+    az = np.nan_to_num(np.abs(_z(c)), nan=0.0)
+    m = np.zeros(az.shape, dtype=bool)
+    m[1:] = az[:-1] >= zmin
+    m[2:] |= az[:-2] >= zmin
+    return m
+
+
+def _small(c: Ctx) -> np.ndarray:
+    """Ranks 1,001-2,000 at row t: universe rank by market cap at the close of t-1 above
+    1,000 (half of a small test panel)."""
+
+    def f():
+        mc = ops.delay(c.fund("mcap"), 1)
+        u = c.univ
+        out = np.zeros(mc.shape, dtype=bool)
+        for t in range(mc.shape[0]):
+            ok = u[t] & np.isfinite(mc[t])
+            if ok.sum() < 10:
+                continue
+            idx = np.flatnonzero(ok)
+            order = idx[np.argsort(-mc[t, idx], kind="stable")]
+            out[t, order[min(1000, len(idx) // 2) :]] = True
+        return out
+
+    return c.get("r2an_small", f)
+
+
+# =========================================================================== G4 event -> score
+
+
+def _place(x: np.ndarray, H: int, shape: str = "decay") -> np.ndarray:
+    """G4 ``DECAY(x, k, H)`` (``shape`` "decay": x (1 - a/H) at age a = 0 .. H-1) or
+    ``HOLD(x, k, H)`` ("hold": x for H rows) of the event values ``x`` (row k = start row;
+    0 or NaN = no event). Overlapping events are summed. NaN where no event is live."""
+    ev = np.isfinite(x) & (x != 0)
+    xv = np.where(ev, x, 0).astype(np.float32)
+    out = np.zeros(x.shape, dtype=np.float32)
+    live = np.zeros(x.shape, dtype=bool)
+    for a in range(H):
+        w = np.float32(1.0 - a / H) if shape == "decay" else np.float32(1.0)
+        if a == 0:
+            out += w * xv
+            live |= ev
+        else:
+            out[a:] += w * xv[:-a]
+            live[a:] |= ev[:-a]
+    return np.where(live, out, np.float32(np.nan)).astype(np.float32)
+
+
+def _min_live(c: Ctx, s: np.ndarray, n: int = MIN_LIVE) -> np.ndarray:
+    """NaN for every name on sessions with fewer than ``n`` live universe names (G4)."""
+    k = (np.isfinite(s) & c.univ).sum(axis=1)
+    return np.where((k >= n)[:, None], s, np.float32(np.nan)).astype(np.float32)
+
+
+# =========================================================================== G5 coverage
+
+
+def _nb(c: Ctx, life: int = 252) -> np.ndarray:
+    """G5 ``NB[t]``: distinct brokers (broker != "") with any item on the company with k in
+    t-``life``+1 .. t, on every column of the company (float32; known at 15:30 of t)."""
+    import polars as pl
+
+    def f():
+        it = _it(c).filter(pl.col("broker") != "").select("cc", "broker", "k").unique()
+        it = it.sort("cc", "broker", "k").with_columns(
+            pl.col("k").shift(-1).over("cc", "broker").alias("nxt")
+        )
+        T = c.p.T
+        k = it["k"].to_numpy()
+        end = np.minimum(k + life, it["nxt"].fill_null(10**9).to_numpy())
+        d = np.zeros((T + 1, c.p.N), dtype=np.float32)
+        add = _spread(c, it, np.ones(it.height))
+        d[:T] += add
+        ok = end < T
+        rem = _spread(c, it.filter(pl.Series(ok)).with_columns(pl.Series("k", end[ok])),
+                      np.ones(int(ok.sum())))  # fmt: skip
+        d[:T] -= rem
+        return np.cumsum(d[:T], axis=0, dtype=np.float64).astype(np.float32)
+
+    return c.get(f"r2an_nb{life}", f)
+
+
+def _ni(c: Ctx, w: int) -> np.ndarray:
+    """G5 ``NI_w[t]``: deduplicated items (all rows) on the company with k in t-w+1 .. t."""
+
+    def f():
+        x = _items_panel(c, "r2an_nitem")
+        cs = np.cumsum(x, axis=0, dtype=np.float64)
+        out = cs.copy()
+        out[w:] -= cs[:-w]
+        return out.astype(np.float32)
+
+    return c.get(f"r2an_ni{w}", f)
+
+
+# =========================================================================== G2 / G6 targets
+
+
+def _cum(c: Ctx) -> np.ndarray:
+    """G2 cumulative split factor through t (float64): the product of ``split`` (new shares
+    per old share taking effect that session) up to and including row t."""
+    s = c.p.split
+    return c.get("r2an_cum", lambda: np.cumprod(np.where(np.isfinite(s) & (s > 0), s, 1.0),
+                                                axis=0, dtype=np.float64), double=True)  # fmt: skip
+
+
+def _P(c: Ctx) -> np.ndarray:
+    """G2 split-adjusted close ``P[t] = close[t] x cum[t]`` (float64; in the units of the
+    panel's first row). The catalogue writes close / cum; with ``split`` = new shares per old
+    share that would drop by split^2 at a split. Checked on AAPL's 7-for-1 (2014-06-09):
+    close x cum is continuous."""
+    return c.get("r2an_P", lambda: c.p.close.astype(np.float64) * _cum(c), double=True)
+
+
+def _targets(c: Ctx, max_days: int = 400):
+    """G6 per item (IT rows with a target, on the tagged column; polars, cached):
+    ``T`` (split-adjusted target, P units), ``U = T / P[k-1] - 1``, ``valid`` (T / P[k-1] in
+    [0.2, 5]), ``T0`` (base chain: (a) the headline ``pt_old`` on the same basis, else (c) the
+    same broker's previous valid T on the company known 1 .. ``max_days`` calendar days
+    earlier; dropped when ``pt_dir`` disagrees with sign(T - T0)), ``dT = ln(T / T0)`` clipped
+    to +-0.7, ``k0`` (that previous item's row) and ``gapP = ln(P[k-1] / P[k0-1])``.
+
+    Split basis: a target stated on the session of a split (split[k] != 1) is read on the
+    pre-split basis (cum[k-1]) or the post-split one (cum[k]), whichever puts it nearer the
+    last close. Route (b) of G6 (the text rule) is not built."""
+    import polars as pl
+
+    key = "r2an_targets"
+    if key in c._cache:
+        return c._cache[key]
+    it = _it(c).filter(pl.col("pt_new").is_finite() & (pl.col("pt_new") > 0)
+                       & (pl.col("k") >= 2))  # fmt: skip
+    cum = _cum(c)
+    P = _P(c)
+    k = it["k"].to_numpy()
+    col = it["col"].to_numpy()
+    pc = P[k - 1, col]
+    f0, f1 = cum[k - 1, col], cum[k, col]
+    pt = it["pt_new"].to_numpy()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        u0, u1 = np.abs(np.log(pt * f0 / pc)), np.abs(np.log(pt * f1 / pc))
+        fac = np.where((f1 != f0) & (u1 < u0), f1, f0)
+        T = pt * fac
+        ratio = T / pc
+        valid = np.isfinite(ratio) & (ratio >= 0.2) & (ratio <= 5)
+        po = it["pt_old"].to_numpy()
+        Ta = po * fac
+        ok_a = np.isfinite(Ta) & (Ta > 0) & valid & (np.abs(np.log(Ta / T)) <= np.log(5))
+    dts = c_dates(c.p)
+    t = it.with_columns(
+        pl.Series("T", np.where(valid, T, np.nan)), pl.Series("U", np.where(valid, ratio - 1, np.nan)),
+        pl.Series("valid", valid), pl.Series("Ta", np.where(ok_a, Ta, np.nan)),
+        pl.Series("day", dts[k]),
+    )  # fmt: skip
+    # (c) the same broker's previous valid target on the company
+    v = t.filter(pl.col("valid") & (pl.col("broker") != "")).sort("cc", "broker", "k")
+    v = v.with_columns(
+        pl.col("T").shift(1).over("cc", "broker").alias("Tc"),
+        pl.col("k").shift(1).over("cc", "broker").alias("k0"),
+        pl.col("day").shift(1).over("cc", "broker").alias("d0"),
+        pl.col("col").shift(1).over("cc", "broker").alias("col0"),
+    ).with_columns(
+        pl.when((pl.col("day") - pl.col("d0")).dt.total_days() <= max_days)
+        .then(pl.col("Tc")).alias("Tc"),
+        pl.when((pl.col("day") - pl.col("d0")).dt.total_days() <= max_days)
+        .then(pl.col("k0")).alias("k0"),
+    ).select("cc", "broker", "k", "Tc", "k0", "col0")  # fmt: skip
+    t = t.join(v, on=["cc", "broker", "k"], how="left")
+    T0 = np.where(np.isfinite(t["Ta"].to_numpy()), t["Ta"].to_numpy(),
+                  t["Tc"].fill_null(np.nan).to_numpy())  # fmt: skip
+    Tn = t["T"].to_numpy()
+    pdir = t["pt_dir"].to_numpy()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        bad = (pdir != 0) & (np.sign(Tn - T0) != pdir)
+        T0 = np.where(bad, np.nan, T0)
+        dT = np.clip(np.log(Tn / T0), -0.7, 0.7)
+    k0 = t["k0"].fill_null(-1).to_numpy()
+    c0 = t["col0"].fill_null(-1).to_numpy()
+    okg = (k0 >= 1) & (c0 >= 0)
+    pk0 = np.where(okg, P[np.maximum(k0 - 1, 0), np.maximum(c0, 0)], np.nan)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        gapP = np.log(P[t["k"].to_numpy() - 1, t["col"].to_numpy()] / pk0)
+    t = t.with_columns(pl.Series("T0", T0), pl.Series("dT", dT), pl.Series("gapP", gapP),
+                       pl.Series("k0", np.where(okg, k0, -1))).drop("Ta", "Tc", "col0", "day")  # fmt: skip
+    c._cache[key] = t
+    return t
+
+
+def _tp_book(c: Ctx, A: int = 126) -> dict[str, np.ndarray]:
+    """G6 live target book at t, in upside terms so that share classes and splits cancel: for
+    each company and broker (broker != "") the latest valid target with k <= t and age <= ``A``
+    sessions, read as u = T / P_tag[t-1] - 1 on its tagged column. (T, N) float32 arrays on
+    every column of the company: ``TPn`` (brokers in the book), ``IU`` (median u, clipped to
+    [-0.9, 3], needs TPn >= 2), ``IUmean``, ``IUhi``, ``IUlo``, ``IUsd``. Memory: expands each
+    target over its live rows (tens of millions of rows)."""
+    import polars as pl
+
+    key = f"r2an_tpbook{A}"
+    if key in c._cache:
+        return c._cache[key]
+    T = c.p.T
+    tg = _targets(c).filter(pl.col("valid") & (pl.col("broker") != "")).sort("cc", "broker", "k")
+    tg = tg.with_columns(pl.col("k").shift(-1).over("cc", "broker").alias("nxt"))
+    tg = tg.with_columns(pl.min_horizontal(pl.col("k") + A, pl.col("nxt").fill_null(10**9),
+                                           pl.lit(T)).alias("end"))  # fmt: skip
+    ex = tg.select("cc", "col", "T", pl.int_ranges("k", "end").alias("t")).explode("t")
+    ex = ex.filter(pl.col("t") >= 1)
+    P = _P(c)
+    tt = ex["t"].to_numpy()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        u = ex["T"].to_numpy() / P[tt - 1, ex["col"].to_numpy()] - 1
+    ex = ex.select("cc", "t").with_columns(pl.Series("u", u)).filter(pl.col("u").is_finite())
+    g = ex.group_by("cc", "t").agg(
+        pl.len().alias("n"), pl.col("u").median().alias("med"), pl.col("u").mean().alias("mean"),
+        pl.col("u").max().alias("hi"), pl.col("u").min().alias("lo"), pl.col("u").std().alias("sd"),
+    )  # fmt: skip
+    del ex
+    g = g.rename({"t": "k"})
+    out = {}
+    cnt = _spread(c, g, g["n"].to_numpy())
+    out["TPn"] = cnt
+    has = cnt > 0
+    for nm, colname in (("IU", "med"), ("IUmean", "mean"), ("IUhi", "hi"), ("IUlo", "lo"),
+                        ("IUsd", "sd")):  # fmt: skip
+        v = _spread(c, g, g[colname].fill_null(np.nan).to_numpy())
+        out[nm] = np.where(has, v, np.float32(np.nan)).astype(np.float32)
+    out["IU"] = np.where(cnt >= 2, np.clip(out["IU"], -0.9, 3), np.float32(np.nan)).astype(
+        np.float32
+    )
+    c._cache[key] = out
+    return out
+
+
+# =========================================================================== AN1
+# AN1 ``rc_quiet_signed``: a rating change that follows no news and no price move is the
+# analyst's own information, which the market absorbs over weeks. Report:
+# docs/alpha_research/reports/analyst_actions/AN1.md.
+#
+# Events: IT rows with a = +-1 (UP / DN). Per company and known session k the signed sums of a
+# are kept in three seedable arrays by news class: ``r2an1_s_nn`` (no NEWS), ``r2an1_s_ne``
+# (NEWS but not ERN), ``r2an1_s_er`` (ERN). MOVE (max |z| of k-1, k-2 >= 2) comes from prices.
+# QUIET = no NEWS, no ERN, no MOVE; PROMPTED = MOVE or ERN. Score: x = sign of the sum of a over
+# the class's events of (company, k), placed with DECAY(x, k, H) at row k (traded at the close
+# of k); overlapping events summed; NaN where nothing is live; sessions with fewer than 20 live
+# universe names NaN. Gated, transform "z" (the evaluator's winsorised z = G4's standardising).
+
+D1 = "AN1"
+H1 = "weeks"
+B1 = "r2_an1_rc_quiet_signed"
+
+
+def _an1_sums(c: Ctx) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(no-news, news-not-earnings, earnings) sums of a over RC items at row k."""
+    import polars as pl
+
+    rc = pl.col("a") != 0
+    nn = _items_panel(c, "r2an1_s_nn", rc & ~pl.col("news") & ~pl.col("ern"), pl.col("a"))
+    ne = _items_panel(c, "r2an1_s_ne", rc & pl.col("news") & ~pl.col("ern"), pl.col("a"))
+    er = _items_panel(c, "r2an1_s_er", rc & pl.col("ern"), pl.col("a"))
+    return nn, ne, er
+
+
+def _an1_x(c: Ctx, cls: str = "quiet") -> np.ndarray:
+    """Signed sum of a of the class's RC events at row k: "quiet" (no NEWS, no ERN, no
+    MOVE), "px" (no MOVE; news ignored), "nonews" (no NEWS / ERN; moves ignored),
+    "prompted" (MOVE or ERN: the doubt-test contrast), "nonquiet" (the complement of
+    quiet), "all" (every RC event)."""
+    nn, ne, er = _an1_sums(c)
+    mv = _move(c)
+    tot = nn + ne + er
+    if cls == "quiet":
+        return np.where(mv, 0, nn).astype(np.float32)
+    if cls == "px":
+        return np.where(mv, 0, tot).astype(np.float32)
+    if cls == "nonews":
+        return nn
+    if cls == "prompted":
+        return np.where(mv, tot, er).astype(np.float32)
+    if cls == "nonquiet":
+        return np.where(mv, tot, ne + er).astype(np.float32)
+    return tot
+
+
+def _an1(c: Ctx, *, cls: str = "quiet", H: int = 21, shape: str = "decay", agg: str = "sign",
+         leg: str | None = None, nbw: bool = False, nbmax: float | None = None,
+         size: str | None = None, slot: str | None = None,
+         react: tuple[float, float] | None = None, unabs: bool = False,
+         xrev: bool = False) -> np.ndarray:  # fmt: skip
+    """AN1 score. ``agg`` "sign" (x = sign of the summed a) or "sum" (x = the net count).
+    ``leg`` "up" / "dn": one side only (ungated book: 0 for every other name, see the
+    registrations). ``nbw``: x / sqrt(1 + NB[k]). ``nbmax``: events with NB[k] <= nbmax only.
+    ``size`` "small" / "large": the score gated to ranks 1,001-2,000 / 1-1,000 at row t.
+    ``slot``: "pre" / "intra" items only (needs separate sums, see ``_an1_slot``).
+    ``react`` (lo, hi): events whose 15:30 reaction sign(x) * z1530[k] lies in [lo, hi) only
+    (the tape's verdict by the decision time). ``unabs``: x * clip(1 - sign(x) * z1530[k] / 2,
+    0, 2), more weight where the stock has not moved with the change. ``xrev``: control, x =
+    -sign(z1530[k]) on the same event name-days (a 15:30 reversal on event names)."""
+    x = _an1_x(c, cls) if slot is None else _an1_slot(c, slot)
+    x = np.sign(x).astype(np.float32) if agg == "sign" else x
+    if react is not None or unabs or xrev:
+        zr = np.nan_to_num(_z1530(c), nan=0.0)
+        ax = np.sign(x) * zr
+        if react is not None:
+            x = np.where((ax >= react[0]) & (ax < react[1]), x, 0).astype(np.float32)
+        if unabs:
+            x = (x * np.clip(1 - ax / 2, 0, 2)).astype(np.float32)
+        if xrev:
+            x = np.where(x != 0, -np.sign(zr), 0).astype(np.float32)
+    if leg == "up":
+        x = np.where(x > 0, x, 0).astype(np.float32)
+    elif leg == "dn":
+        x = np.where(x < 0, x, 0).astype(np.float32)
+    if nbmax is not None:
+        x = np.where(_nb(c) <= nbmax, x, 0).astype(np.float32)
+    if nbw:
+        x = (x / np.sqrt(1.0 + _nb(c))).astype(np.float32)
+    s = _place(x, H, shape)
+    if size is not None:
+        sm = _small(c)
+        s = np.where(sm if size == "small" else (~sm & c.univ), s, np.float32(np.nan))
+    s = _min_live(c, s)
+    if leg is not None:  # one-sided: every other live-session universe name at 0
+        day = np.isfinite(s).any(axis=1)[:, None]
+        s = np.where(np.isfinite(s), s, np.where(day & c.univ, np.float32(0), np.nan))
+    return s.astype(np.float32)
+
+
+def _an1_slot(c: Ctx, slot: str) -> np.ndarray:
+    """Quiet signed sums of a over items of one publication slot ("pre": PRE or LATE, known
+    at the open of k; "intra": published during k before the cut-off)."""
+    import polars as pl
+
+    sl = pl.col("slot") == 1 if slot == "intra" else pl.col("slot") != 1
+    q = (pl.col("a") != 0) & ~pl.col("news") & ~pl.col("ern") & sl
+    x = _items_panel(c, f"r2an1_s_nn_{slot}", q, pl.col("a"))
+    return np.where(_move(c), 0, x).astype(np.float32)
+
+
+def _reg1(suffix: str, desc: str, *, transform: str = "z", gated: bool = True, **kw):
+    name = B1 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _an1(c, **kw)
+
+    alpha(name, FAMILY, D1, desc, horizon=H1, transform=transform, gated=gated)(f)
+
+
+_reg1("", "QUIET rating changes (Benzinga analyst items, UP +1 / DN -1; no non-analyst article "
+      "on k-2 .. k before the item, no earnings article, max |z| of k-1, k-2 < 2): x = sign of "
+      "the summed a per company and known session k, DECAY(x, k, 21) from row k (traded at "
+      "the close of k); overlaps summed; gated z")  # fmt: skip
+_reg1("h10", "As main, DECAY over 10 sessions", H=10)
+_reg1("h5", "As main, DECAY over 5 sessions (added after the event study: the drift sits in "
+      "k+1 .. k+5)", H=5)  # fmt: skip
+_reg1("h42", "As main, DECAY over 42 sessions", H=42)
+_reg1("hold21", "As main, HOLD(x, k, 21) instead of the linear decay", shape="hold")
+_reg1("sum", "As main with x = the net number of quiet rating changes (not its sign)",
+      agg="sum")  # fmt: skip
+_reg1("rank", "As main with the rank transform", transform="rank")
+_reg1("up", "Up leg: quiet upgrades only, DECAY 21, every other universe name at 0 "
+      "(ungated rank: upgraded names against the rest)", leg="up", transform="rank",
+      gated=False)  # fmt: skip
+_reg1("dn", "Down leg: quiet downgrades only, DECAY 21, every other universe name at 0 "
+      "(ungated rank)", leg="dn", transform="rank", gated=False)  # fmt: skip
+_reg1("px", "Quiet by price only: rating changes without MOVE, news ignored", cls="px")
+_reg1("nonews", "Quiet by news only: rating changes without a NEWS / ERN article, moves "
+      "ignored", cls="nonews")  # fmt: skip
+_reg1("nbw", "As main with x / sqrt(1 + NB[k]) (NB: distinct brokers over the last 252 "
+      "sessions)", nbw=True)  # fmt: skip
+_reg1("ctrl_prompted", "Doubt-test contrast: PROMPTED rating changes (MOVE or ERN), same "
+      "construction", cls="prompted")  # fmt: skip
+_reg1("ctrl_nonquiet", "Contrast: every rating change that is not QUIET (NEWS, ERN or MOVE)",
+      cls="nonquiet")  # fmt: skip
+_reg1("ctrl_all", "Control: every rating change, no quiet filter", cls="all")
+_reg1("small", "As main, ranks 1,001-2,000 only (market cap at t-1)", size="small")
+_reg1("large", "As main, ranks 1-1,000 only", size="large")
+_reg1("nb5", "As main, events with NB[k] <= 5 only (thinly covered)", nbmax=5)
+_reg1("pre", "As main, items known at the open of k only (PRE and LATE slots)", slot="pre")
+_reg1("intra", "As main, items published during session k before the cut-off only (INTRA)",
+      slot="intra")  # fmt: skip
+
+# Reaction-conditioned expressions (added after the event study: the quiet drift after k sits in
+# the events the 15:30 tape has not yet confirmed, a * z1530[k] below ~0.66; events with a large
+# move already in the direction of the change reverse in 2017-2021).
+_reg1("muted", "Quiet rating changes the tape has not confirmed by 15:30 of k (sign(x) * "
+      "z1530[k] < 0.66, about the lower 40%), DECAY 10", H=10, react=(-99.0, 0.66))  # fmt: skip
+_reg1("muted_h5", "As muted, DECAY 5", H=5, react=(-99.0, 0.66))
+_reg1("muted_h21", "As muted, DECAY 21", H=21, react=(-99.0, 0.66))
+_reg1("muted0", "As muted with the stricter cut sign(x) * z1530[k] < 0 (moved against the "
+      "change)", H=10, react=(-99.0, 0.0))  # fmt: skip
+_reg1("muted12", "As muted with the looser cut sign(x) * z1530[k] < 1.2 (about the lower 60%)",
+      H=10, react=(-99.0, 1.2))  # fmt: skip
+_reg1("muted_all", "As muted on every rating change (no quiet filter): does the filter still "
+      "matter once the reaction is known?", cls="all", H=10, react=(-99.0, 0.66))  # fmt: skip
+_reg1("unabs", "Quiet rating changes weighted by clip(1 - sign(x) * z1530[k] / 2, 0, 2) (more "
+      "weight the less the stock moved with the change), DECAY 10", H=10, unabs=True)  # fmt: skip
+_reg1("ctrl_confirmed", "Contrast: quiet rating changes with sign(x) * z1530[k] >= 2 (already "
+      "confirmed by the tape), DECAY 10", H=10, react=(2.0, 99.0))  # fmt: skip
+_reg1("ctrl_rev", "Control: on the quiet event name-days, x = -sign(z1530[k]) (a 15:30 "
+      "reversal of the event-day move, no analyst direction), DECAY 10", H=10, xrev=True)  # fmt: skip
+
+# Plateau of the reaction-conditioned book without the quiet filter (added after batch 2:
+# ``__muted_all`` was the broadest and steadiest of the reaction family).
+_reg1("muted_all_h5", "As muted_all, DECAY 5", cls="all", H=5, react=(-99.0, 0.66))
+_reg1("muted_all_h21", "As muted_all, DECAY 21", cls="all", H=21, react=(-99.0, 0.66))
+_reg1("muted_all0", "As muted_all with sign(x) * z1530[k] < 0", cls="all", H=10,
+      react=(-99.0, 0.0))  # fmt: skip
+_reg1("muted_all12", "As muted_all with sign(x) * z1530[k] < 1.2", cls="all", H=10,
+      react=(-99.0, 1.2))  # fmt: skip
+_reg1("muted_px", "As muted on rating changes without MOVE (news ignored), DECAY 10", cls="px",
+      H=10, react=(-99.0, 0.66))  # fmt: skip
+_reg1("muted_nonews", "As muted on rating changes without a NEWS / ERN article (moves "
+      "ignored), DECAY 10", cls="nonews", H=10, react=(-99.0, 0.66))  # fmt: skip
+
+# Robustness of ``__muted_all`` (added after batch 4): size halves and the two legs.
+_reg1("muted_all_small", "As muted_all, ranks 1,001-2,000 only", cls="all", H=10,
+      react=(-99.0, 0.66), size="small")  # fmt: skip
+_reg1("muted_all_large", "As muted_all, ranks 1-1,000 only", cls="all", H=10,
+      react=(-99.0, 0.66), size="large")  # fmt: skip
+_reg1("muted_all_up", "Up leg of muted_all: unconfirmed upgrades only, every other universe "
+      "name at 0 (ungated rank)", cls="all", H=10, react=(-99.0, 0.66), leg="up",
+      transform="rank", gated=False)  # fmt: skip
+_reg1("muted_all_dn", "Down leg of muted_all: unconfirmed downgrades only, every other "
+      "universe name at 0 (ungated rank)", cls="all", H=10, react=(-99.0, 0.66), leg="dn",
+      transform="rank", gated=False)  # fmt: skip
