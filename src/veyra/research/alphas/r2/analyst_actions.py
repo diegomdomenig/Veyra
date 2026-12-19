@@ -1110,3 +1110,275 @@ _reg14("muted_vrev0", "As muted_vrev with the stricter cut a * z1530[k] < 0", mo
        react=(-99.0, 0.0), ra=True)  # fmt: skip
 _reg14("muted_vrev_h42", "As muted_vrev, DECAY 42", mode="vrev", H=42, react=(-99.0, 0.66),
        ra=True)  # fmt: skip
+
+
+# =========================================================================== AN32
+# AN32 ``pt_rev_own_prev``: target revisions carry news that the market absorbs over weeks.
+# The change is read against each broker's own previous target (G6 base chain: (a) the headline
+# pt_old, else (c) the same broker's previous valid target on the company within 400 calendar
+# days), so it covers every year, not only 2012. Report:
+# docs/alpha_research/reports/analyst_actions/AN32.md.
+#
+# Events: items with a finite base-chain dT (``_targets``), |dT| < 0.01 set to 0 (unchanged).
+# Score: rev_w[t] = mean of dT over the company's items with k in t-w+1 .. t, the latest per
+# broker (a later item of the same broker on the company with a dT replaces the earlier one;
+# anonymous items count one each); NaN where there is none (gated: no position); sessions with
+# fewer than 20 live universe names NaN; transform "z" (G4's winsorised standardisation). An
+# item enters at row k (known by 15:30 of k, traded at the close of k). Route (b) of G6 (the
+# "+text" chain) is not built.
+
+D32 = "AN32"
+H32 = "1-3 months"
+B32 = "r2_an32_pt_rev_own_prev"
+_AN32_N0 = 63  # sessions since T0 assumed for route (a) items without a previous broker item
+
+
+def _an32_rows(c: Ctx):
+    """Items with a finite base-chain dT (polars, cached), with ``route`` (1 = (a) headline
+    pt_old, 3 = (c) the broker's previous target), ``dT`` (0 where |dT| < 0.01), ``n0`` (sessions
+    k - k0 since the broker's previous target item, NaN if none within 400 days), ``sig``
+    (sigma[k] of the tagged column, ar std over k-63 .. k-1), ``zc`` (z1530[k] of the tagged
+    column, NaN -> 0: the 15:30 move of the known session), ``gb`` (latest-per-broker group:
+    company x broker; each anonymous item its own group) and ``nxt`` (the next row k of the
+    same group, 10**9 if none)."""
+    import polars as pl
+
+    key = "r2an32_rows"
+    if key in c._cache:
+        return c._cache[key]
+    t = _targets(c).filter(pl.col("dT").is_finite())
+    po, pn = pl.col("pt_old"), pl.col("pt_new")
+    ra = po.is_finite() & (po > 0) & ((po / pn).log().abs() <= np.log(5))
+    t = t.with_columns(
+        pl.when(ra).then(1).otherwise(3).cast(pl.Int8).alias("route"),
+        pl.when(pl.col("dT").abs() < 0.01).then(0.0).otherwise(pl.col("dT")).alias("dT"),
+        pl.when(pl.col("k0") >= 0).then((pl.col("k") - pl.col("k0")).cast(pl.Float64))
+        .otherwise(np.nan).alias("n0"),
+    ).sort("cc", "broker", "k", "col")  # fmt: skip
+    k = t["k"].to_numpy()
+    col = t["col"].to_numpy()
+    sig = _sig(c)[k, col].astype(np.float64)
+    zc = np.nan_to_num(_z1530(c)[k, col].astype(np.float64), nan=0.0)
+    gb = t.select(pl.struct("cc", "broker").rank("dense").cast(pl.Int64)).to_series().to_numpy()
+    anon = (t["broker"] == "").to_numpy()
+    gb = np.where(anon, -1 - np.arange(t.height), gb).astype(np.int64)
+    t = t.with_columns(pl.Series("sig", sig), pl.Series("zc", zc), pl.Series("gb", gb))
+    t = t.with_columns(pl.col("k").shift(-1).over("gb").fill_null(10**9).alias("nxt"))
+    c._cache[key] = t
+    return t
+
+
+def _an32_val(r, val: str) -> np.ndarray:
+    """Item value: "dT", "sign" (sign of dT, 0 unchanged) or "vol" (dT / (sigma[k] *
+    sqrt(n0)), n0 = sessions since the broker's previous target, 63 where unknown, clipped to
+    5 .. 400)."""
+    d = r["dT"].to_numpy().astype(np.float64)
+    if val == "dT":
+        return d
+    if val == "sign":
+        return np.sign(d)
+    if val == "vol":
+        n0 = np.clip(np.nan_to_num(r["n0"].to_numpy(), nan=_AN32_N0), 5, 400)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = d / (r["sig"].to_numpy() * np.sqrt(n0))
+        return np.where(np.isfinite(v), v, 0.0)
+    raise ValueError(val)
+
+
+def _an32_filt(tag: str):
+    """Item filter: "d03" |dT| >= 0.03; "rc" / "ra" route (c) / (a) only; "mu" unconfirmed by
+    15:30 of k (sign(dT) * z1530[k] < 0.66, AN1's cut); "mu0" sign(dT) * z1530[k] < 0; "cf"
+    confirmed (sign(dT) * z1530[k] >= 0.66, dT != 0)."""
+    import polars as pl
+
+    sz = pl.col("dT").sign() * pl.col("zc")
+    return {
+        "d03": pl.col("dT").abs() >= 0.03,
+        "rc": pl.col("route") == 3,
+        "ra": pl.col("route") == 1,
+        "mu": sz < 0.66,
+        "mu0": sz < 0,
+        "cf": (sz >= 0.66) & (pl.col("dT") != 0),
+    }[tag]
+
+
+def _an32_win(c: Ctx, w: int, val: str = "dT", ftag: str = "") -> tuple[np.ndarray, np.ndarray]:
+    """Seedable (T, N) arrays ``r2an32_s{w}_{val}_{ftag}`` (sum of the item values) and
+    ``r2an32_n{w}_{ftag}`` (number of items) over the company's live items at row t: an item
+    with known row k is live on rows k .. min(k + w, next item of its broker group) - 1, so each
+    broker counts with its latest item in t-w+1 .. t. ``ftag`` filters the items (``_an32_filt``)
+    after the latest-per-broker rule (a later filtered-out item still replaces an earlier one)."""
+    import polars as pl
+
+    T = c.p.T
+
+    def live(vals: bool):
+        r = _an32_rows(c)
+        if ftag:
+            r = r.filter(_an32_filt(ftag))
+        k = r["k"].to_numpy()
+        end = np.minimum(k + w, r["nxt"].to_numpy())
+        v = _an32_val(r, val) if vals else np.ones(r.height)
+        d = _spread(c, r, v, dtype=np.float64)
+        ok = end < T
+        d -= _spread(c, r.filter(pl.Series(ok)).with_columns(pl.Series("k", end[ok])), v[ok],
+                     dtype=np.float64)  # fmt: skip
+        out = np.cumsum(d, axis=0)
+        out[np.abs(out) < 1e-9] = 0.0
+        return out.astype(np.float32)
+
+    s = c.get(f"r2an32_s{w}_{val}_{ftag}", lambda: live(True))
+    n = c.get(f"r2an32_n{w}_{ftag}", lambda: live(False))
+    return s, n
+
+
+def _an32_cons(c: Ctx, lag: int = 63, A: int = 126) -> np.ndarray:
+    """Consensus revision ``ln(TPmean[t] / TPmean[t-lag])`` over the brokers (broker != "")
+    live in the target book (latest valid target, age <= ``A`` sessions) at both t and t-lag,
+    on every column of the company; NaN where no broker is live at both dates. Seedable key
+    ``r2an32_cons{lag}_{A}``."""
+    import polars as pl
+
+    def f():
+        T = c.p.T
+        tg = (
+            _targets(c).filter(pl.col("valid") & (pl.col("broker") != ""))
+            .select("cc", "broker", "k", "T").sort("cc", "broker", "k")
+        )  # fmt: skip
+        tg = tg.with_columns(pl.struct("cc", "broker").rank("dense").cast(pl.Int64).alias("gb"))
+        tg = tg.with_columns(pl.col("k").shift(-1).over("gb").alias("nxt"))
+        tg = tg.with_columns(pl.min_horizontal(pl.col("k") + A, pl.col("nxt").fill_null(10**9),
+                                               pl.lit(T)).alias("end"))  # fmt: skip
+        ex = (
+            tg.select("gb", "cc", pl.col("T").cast(pl.Float32),
+                      pl.int_ranges("k", "end", dtype=pl.Int32).alias("t"))
+            .explode("t").drop_nulls("t")
+        )  # fmt: skip
+        del tg
+        old = ex.select("gb", (pl.col("t") + lag).alias("t"), pl.col("T").alias("T0"))
+        old = old.filter(pl.col("t") < T)
+        g = (
+            ex.join(old, on=["gb", "t"], how="inner")
+            .group_by("cc", "t")
+            .agg(pl.col("T").cast(pl.Float64).mean().alias("m1"),
+                 pl.col("T0").cast(pl.Float64).mean().alias("m0"))
+        )  # fmt: skip
+        del ex, old
+        g = g.rename({"t": "k"}).with_columns(pl.col("k").cast(pl.Int64))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = np.log(g["m1"].to_numpy() / g["m0"].to_numpy())
+        v = np.where(np.isfinite(v), np.clip(v, -0.7, 0.7), 0.0)
+        val = _spread(c, g, v, dtype=np.float64)
+        has = _spread(c, g, np.ones(g.height), dtype=np.float64) > 0
+        return np.where(has, val, np.nan).astype(np.float32)
+
+    return c.get(f"r2an32_cons{lag}_{A}", f)
+
+
+def _an32_own(c: Ctx, w: int) -> np.ndarray:
+    """The stock's own w-session log return through t-1 (closes of t-w-1 .. t-1; 0 where
+    missing)."""
+    return c.get(f"r2an32_own{w}",
+                 lambda: np.nan_to_num(ops.delay(ops.ts_sum(c.lr, w, max(w // 2, 1)), 1)))  # fmt: skip
+
+
+def _an32(c: Ctx, *, w: int = 42, val: str = "dT", ftag: str = "", agg: str = "mean",
+          own: bool = False, ctrl_mom: bool = False, size: str | None = None,
+          cons: int | None = None) -> np.ndarray:  # fmt: skip
+    """AN32 score at row t: ``agg`` "mean" (sum / count of the live items: the catalogue's
+    rev_w) or "sum" over the company's live items (``_an32_win``); ``own``: minus the stock's
+    own w-session log return through t-1 (the old idea's form); ``ctrl_mom``: control, the own
+    w-session return on the same names (is the book only price momentum?); ``cons``: the
+    consensus version over ``cons`` sessions instead; ``size`` "small" / "large": ranks
+    1,001-2,000 / 1-1,000 at t. NaN without a live item; fewer than 20 live names -> NaN."""
+    if cons is not None:
+        sc = _an32_cons(c, cons)
+    else:
+        s, n = _an32_win(c, w, val, ftag)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            sc = np.where(n > 0, s / n if agg == "mean" else s, np.nan)
+    if own or ctrl_mom:
+        o = _an32_own(c, w)
+        sc = np.where(np.isfinite(sc), o if ctrl_mom else sc - o, np.nan)
+    sc = sc.astype(np.float32)
+    if size is not None:
+        sm = _small(c)
+        sc = np.where(sm if size == "small" else (~sm & c.univ), sc, np.float32(np.nan))
+    return _min_live(c, sc)
+
+
+def _reg32(suffix: str, desc: str, *, transform: str = "z", gated: bool = True, **kw):
+    name = B32 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _an32(c, **kw)
+
+    alpha(name, FAMILY, D32, desc, horizon=H32, transform=transform, gated=gated)(f)
+
+
+_reg32("", "Target revision momentum on each broker's own previous target (Benzinga analyst "
+       "items, G6 base chain: headline old target, else the same broker's previous valid "
+       "target within 400 days): mean of dT = ln(T / T0) over the company's items known in the "
+       "last 42 sessions, latest per broker; no position without one; gated z")  # fmt: skip
+_reg32("w10", "As main over the last 10 sessions (short hold)", w=10)
+_reg32("w21", "As main over the last 21 sessions", w=21)
+_reg32("w63", "As main over the last 63 sessions", w=63)
+_reg32("own", "As main minus the stock's own 42-session log return through t-1 (the old "
+       "idea's form: the revision beyond the price move)", own=True)  # fmt: skip
+_reg32("own_w21", "As own over 21 sessions (the old dx_pt_rev_mom window)", w=21, own=True)
+_reg32("vol", "As main with each dT divided by sigma[k] * sqrt(sessions since the broker's "
+       "previous target; 63 if unknown, clipped 5 .. 400)", val="vol")  # fmt: skip
+_reg32("sign", "As main with the sign of dT (direction only; unchanged = 0)", val="sign")
+_reg32("sum", "As main with the sum of dT over the live brokers (not the mean)", agg="sum")
+_reg32("d03", "As main on revisions with |dT| >= 0.03 only", ftag="d03")
+_reg32("rc", "As main on route (c) revisions only (old target = the broker's previous target, "
+       "not the headline)", ftag="rc")  # fmt: skip
+_reg32("cons", "Consensus version: ln(TPmean[t] / TPmean[t-63]) over the brokers live in the "
+       "target book (age <= 126 sessions) at both dates", cons=63)  # fmt: skip
+_reg32("small", "As main, ranks 1,001-2,000 only (market cap at t-1)", size="small")
+_reg32("large", "As main, ranks 1-1,000 only", size="large")
+_reg32("muted", "As main on revisions the tape has not confirmed by 15:30 of their known "
+       "session k (sign(dT) * z1530[k] < 0.66, AN1's cut)", ftag="mu")  # fmt: skip
+_reg32("ctrl_conf", "Contrast: as main on revisions already confirmed by 15:30 of k (sign(dT) "
+       "* z1530[k] >= 0.66)", ftag="cf")  # fmt: skip
+_reg32("ctrl_mom", "Control: the stock's own 42-session log return through t-1 on the main's "
+       "names (is the book price momentum?)", ctrl_mom=True)  # fmt: skip
+
+# Added after batches 1-2 (ex): the main correlates 0.62 with the own-return control on its
+# names, and the P&L left after that control is 0.75; minus the own return scores 0.76-0.77.
+# The revision orthogonal to the own move (per-session fit on the live names, no fixed slope
+# of 1), the own-return plateau over w, and the control for the 21-session form.
+
+
+def _an32_xown(c: Ctx, w: int = 42, ow: int | None = None) -> np.ndarray:
+    """The main's rev_w with the stock's own ``ow``-session (default ``w``) log return through
+    t-1 regressed out: per session, an OLS of rev on [1, own] over the live universe names (at
+    least 20), the residual kept; NaN without a live item."""
+    sc = _an32(c, w=w).astype(np.float64)
+    o = _an32_own(c, ow or w).astype(np.float64)
+    out = np.full(sc.shape, np.nan, dtype=np.float32)
+    m = np.isfinite(sc) & c.univ & np.isfinite(o)
+    for t in np.flatnonzero(m.sum(axis=1) >= MIN_LIVE):
+        j = m[t]
+        x = o[t, j] - o[t, j].mean()
+        y = sc[t, j] - sc[t, j].mean()
+        den = x @ x
+        b = (x @ y) / den if den > 0 else 0.0
+        out[t, j] = (y - b * x).astype(np.float32)
+    return out
+
+
+def _reg32x(suffix: str, desc: str, **kw):
+    def f(p, c):
+        return _an32_xown(c, **kw)
+
+    alpha(B32 + f"__{suffix}", FAMILY, D32, desc, horizon=H32, transform="z", gated=True)(f)
+
+
+_reg32x("xown", "As main with the stock's own 42-session log return through t-1 regressed out "
+        "per session over the live names (the revision orthogonal to the price move)")  # fmt: skip
+_reg32x("xown_w21", "As xown over 21 sessions (window and own return)", w=21)
+_reg32("own_w10", "As own over 10 sessions", w=10, own=True)
+_reg32("own_w63", "As own over 63 sessions", w=63, own=True)
+_reg32("ctrl_mom_w21", "Control: the stock's own 21-session log return through t-1 on the "
+       "w21 names (the price part of own_w21)", w=21, ctrl_mom=True)  # fmt: skip
