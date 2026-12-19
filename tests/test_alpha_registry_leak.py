@@ -165,6 +165,7 @@ UNTESTABLE: dict[str, dict[str, str]] = {
             "r2_nw39_channel_reaction_drift": CHECKS,
             "r2_nw41_rumor_unconfirmed_fade": CHECKS,
             "r2_pa36_slow_twins": CHECKS,
+            "r2_sh76_constraint_x_disagreement": CHECKS,
             "r2_sh77_short_constraint_index": CHECKS,
             "r2_xs21_ea_insider_contra_response": CHECKS,
             "r2_xs23_ea_surprise_x_cgo": CHECKS,

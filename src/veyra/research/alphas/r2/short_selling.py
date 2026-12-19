@@ -3608,3 +3608,299 @@ _sh77("__fails_n126_z", "fails only (components 1-3), fd_126 in component 1, z t
 _sh77("__fails_n126_small_z", "fails only (components 1-3), fd_126 in component 1, the less "
       "liquid half only (gated), z transform", gated=True,
       transform="z")(_g77("fails", 126))  # fmt: skip
+
+
+# --------------------------------------------------------------------------- SH76
+# SH76 ``constraint_x_disagreement``: a short-sale constraint only causes overpricing when
+# investors disagree; then the price is set by the optimists (Miller 1977; Boehme, Danielsen
+# & Sorescu 2006). Either condition alone should do little. Disagreement
+# ``DIS = xr(xz(ln M_63(to)) + xz(sd_63(a)))``: high turnover (``to = V / sh``) and short
+# sellers whose activity swings (``a`` the abnormal short ratio of SH12);
+# ``raw = -max(xr(CI), 0) * max(DIS, 0)``, ``CI`` SH77's constraint index (``"all"``, the
+# catalogue's six components, is the planned form; the fails-only index over 126 dates, SH77's
+# main, is a variant). Report: docs/alpha_research/reports/short_selling/SH76.md.
+#
+# Timing: ``to`` and ``a`` are built on the trade-date (as-of) row d from the full bar and
+# FINRA file of d, over the catalogue's valid days, then delayed one row, so the score of t
+# reads bars and FINRA files through t-1; shares are SH4's (market cap over close, known at
+# d). ``CI`` is known at t (SH77). Look-back: 63 sessions for ``to``; 63 + 63 for ``sd(a)``;
+# CI about 190 sessions.
+
+_N76 = "r2_sh76_constraint_x_disagreement"
+_DESC76 = (
+    "SH76: overpricing needs both a short-sale constraint and disagreement: DIS = xr(xz(ln "
+    "M_63(V / sh)) + xz(sd of the abnormal short ratio a over 63 sessions)), FINRA files and "
+    "bars through t-1; CI = SH77's constraint index known at t; raw = -max(xr(CI), 0) * "
+    "max(DIS, 0)"
+)
+
+
+def _sh76(suffix: str, desc: str, horizon: str = "1-3m", **kw):
+    return alpha(f"{_N76}{suffix}", FAMILY, "SH76", f"{_DESC76}; {desc}", horizon=horizon, **kw)
+
+
+def _to76(p, c) -> np.ndarray:
+    """(T, N) ``ln M_63(to)`` on the known row t: turnover ``V / sh`` over the 63 sessions
+    through t-1 (catalogue's valid days, at least 42)."""
+
+    def f():
+        ok = _valid(p, c)
+        sh = _shares4(p, c)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            to = np.where(ok & (sh > 0), p.volume / sh, np.nan).astype(np.float32)
+            m = ops.ts_mean(to, 63, 42)
+            return _lagged(np.where(m > 0, np.log(m), np.nan).astype(np.float32))
+
+    return c.get("r2sh76_lnto63", f)
+
+
+def _sda76(p, c) -> np.ndarray:
+    """(T, N) standard deviation of ``a`` over the 63 sessions through t-1 (at least 42)."""
+    return c.get("r2sh76_sda63", lambda: _lagged(ops.ts_std(_abn(p, c), 63, 42)))
+
+
+def dis76(p, c, which: str = "both") -> np.ndarray:
+    """(T, N) ``DIS`` on the known row t, ``xr`` in [-0.5, 0.5] among members: ``"both"`` the
+    catalogue's (turnover and the swing of short activity), ``"to"`` turnover only, ``"sda"``
+    the swing only. NaN where a part is missing."""
+
+    def f():
+        parts = {"to": (_to76,), "sda": (_sda76,), "both": (_to76, _sda76)}[which]
+        s = None
+        for g in parts:
+            z = _xz77(p, g(p, c), False)
+            s = z if s is None else s + z
+        return ops.cs_rank(s, p.member)
+
+    return c.get(f"r2sh76_dis_{which}", f)
+
+
+def _cir76(p, c, ci="all", w_fd: int = 42) -> np.ndarray:
+    """(T, N) ``xr(CI)`` among members."""
+    tag = ci if isinstance(ci, str) else "_".join(map(str, ci))
+    return c.get(f"r2sh76_cir_{tag}_{w_fd}",
+                 lambda: ops.cs_rank(constraint_index(p, c, ci, w_fd), p.member))  # fmt: skip
+
+
+def _prod76(p, c, ci="all", w_fd: int = 42, dis: str = "both", kind: str = "prod",
+            lo: float = 0.0) -> np.ndarray:  # fmt: skip
+    """``-max(xr(CI) - lo, 0) * max(DIS, 0)`` (``kind="prod"``) or the minimum of the two
+    hinges (``"min"``)."""
+    a = np.maximum(_cir76(p, c, ci, w_fd) - np.float32(lo), 0)
+    b = np.maximum(dis76(p, c, dis), 0)
+    return -(a * b) if kind == "prod" else -np.minimum(a, b)
+
+
+def _sh76_alpha(**kw):
+    def fn(p, c):
+        return _prod76(p, c, **kw)
+
+    return fn
+
+
+# SH76, first batch (planned before any result): the catalogue's product and its three
+# variants, the pure interaction, and the doubt test's parts as books
+
+_sh76("", "the catalogue's product, CI with all six components (fd_42), rank")(_sh76_alpha())
+_sh76("__dto", "DIS from turnover only (catalogue variant)")(_sh76_alpha(dis="to"))
+_sh76("__fails_n126", "CI = the fails-only index with the day count over 126 dates (SH77's "
+      "main index; catalogue variant: CI from fails only)")(
+    _sh76_alpha(ci="fails", w_fd=126)
+)  # fmt: skip
+_sh76("__min", "the minimum of the two hinges in place of the product (catalogue variant)")(
+    _sh76_alpha(kind="min")
+)
+
+
+@_sh76("__xint", "the pure interaction: the product's cross-sectional residual (OLS among "
+       "members, inputs winsorised) on xr(CI), DIS and their two hinges (doubt test)")  # fmt: skip
+def _sh76_xint(p, c):
+    ci, d = _cir76(p, c), dis76(p, c)
+    xs = [ci, d, np.maximum(ci, 0), np.maximum(d, 0)]
+    return _resid(p, c, _prod76(p, c), xs)
+
+
+_sh76("__cihi_ctrl", "Control: -max(xr(CI), 0) alone (the constraint hinge, no DIS)")(
+    lambda p, c: -np.maximum(_cir76(p, c), 0)
+)
+_sh76("__dishi_ctrl", "Control: -max(DIS, 0) alone (the disagreement hinge, no CI)")(
+    lambda p, c: -np.maximum(dis76(p, c), 0)
+)
+_sh76("__dis_ctrl", "Control: -DIS alone (two-sided)")(lambda p, c: -dis76(p, c))
+_sh76("__add_ctrl", "Control: the two hinges added, -(max(xr(CI), 0) + max(DIS, 0)) (the "
+      "additive model the product must beat)")(
+    lambda p, c: -(np.maximum(_cir76(p, c), 0) + np.maximum(dis76(p, c), 0))
+)  # fmt: skip
+_sh76("__to_ctrl", "Control: -ln M_63(V / sh) alone (plain turnover, through t-1)")(
+    lambda p, c: -_to76(p, c)
+)
+
+
+def _vol76(p, c) -> np.ndarray:
+    """(T, N) ``ln sigma_63``: log standard deviation of daily log returns over the 63 sessions
+    through t-1 (at least 40; suspect bars dropped)."""
+
+    def f():
+        lr = np.where(p.suspect, np.nan, c.lr).astype(np.float32)
+        s = ops.ts_std(lr, 63, 40)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return _lagged(np.where(s > 0, np.log(s), np.nan).astype(np.float32))
+
+    return c.get("r2sh76_lnsig63", f)
+
+
+_sh76("__vol_ctrl", "Control: -ln sigma_63 of log returns through t-1 (volatility alone; the "
+      "styled version removes it, the plain one keeps it)")(lambda p, c: -_vol76(p, c))  # fmt: skip
+
+
+# SH76, second batch (planned before any result, from SH60 / SH77: their information sat in
+# the top of the constraint sort and in the less liquid half, and the z transform helped):
+# the shape, the predicted subset, and the interaction read inside one corner at a time
+
+
+def _g76(p, c, x: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    return ops.gate(x, mask, hold=5)
+
+
+def _ge76(x: np.ndarray, v: float) -> np.ndarray:
+    with np.errstate(invalid="ignore"):
+        return x >= v
+
+
+_sh76("__z", "the catalogue's product, z transform", transform="z")(_sh76_alpha())
+_sh76("__small_z", "the catalogue's product, the less liquid half only (63-session dollar "
+      "volume through t-1; gated), z transform", gated=True, transform="z")(
+    lambda p, c: _g76(p, c, _prod76(p, c), _half(p, c, True))
+)  # fmt: skip
+_sh76("__fails_n126_small_z", "CI = fails-only index over 126 dates, the less liquid half only "
+      "(gated), z transform", gated=True, transform="z")(
+    lambda p, c: _g76(p, c, _prod76(p, c, "fails", 126), _half(p, c, True))
+)  # fmt: skip
+_sh76("__ci10", "the CI hinge moved to its top tenth: -max(xr(CI) - 0.4, 0) * max(DIS, 0) "
+      "(SH77: the effect sits in CI's top decile)", transform="z")(_sh76_alpha(lo=0.4))  # fmt: skip
+_sh76("__in_ci20", "inside the most constrained fifth only (xr(CI) >= 0.3; gated): -DIS (does "
+      "disagreement sort constrained stocks?)", gated=True)(
+    lambda p, c: _g76(p, c, -dis76(p, c), _ge76(_cir76(p, c), 0.3))
+)  # fmt: skip
+_sh76("__in_dis20", "inside the fifth with the most disagreement only (DIS >= 0.3; gated): "
+      "-xr(CI) (does the constraint sort high-disagreement stocks?)", gated=True)(
+    lambda p, c: _g76(p, c, -_cir76(p, c), _ge76(dis76(p, c), 0.3))
+)  # fmt: skip
+_sh76("__in_dislo20", "mirror: inside the fifth with the least disagreement only (DIS <= -0.3; "
+      "gated): -xr(CI) (the thesis predicts little here)", gated=True)(
+    lambda p, c: _g76(p, c, -_cir76(p, c), _ge76(-dis76(p, c), 0.3))
+)  # fmt: skip
+
+
+# SH76, third batch (after the first two and scratch sorts on ex: the product earns nothing
+# (-0.10 at h0) and is 0.86-0.92 correlated with its parts; inside the most constrained fifth
+# -DIS loses (-0.86): constrained names with more "disagreement" do better. On simple returns
+# (a first sort on log returns was biased by volatility drag) the two halves of DIS interact
+# with CI in opposite directions: in a Fama-MacBeth fit of the forward 63-session return on
+# xr(CI), DIS and their hinge product (half S, with volatility and liquidity controls), the
+# turnover product is -9.7 (t -3.9) and the short-ratio swing product +4.6 (t +2.3), so the
+# catalogue's sum cancels; the linear turnover term is positive (+1.2, t +2.4)): the
+# turnover-only product in the predicted half, the pure turnover interaction net of the
+# linear parts, and the swing read the other way (constrained names whose shorting does not
+# move: the borrow is stuck)
+
+
+def _xint76(p, c, ci="all", w_fd: int = 42, dis: str = "to", small: bool = False) -> np.ndarray:
+    """The hinge product's cross-sectional residual on xr(CI) and DIS (OLS among members, or
+    among members of the less liquid half; inputs winsorised): what the corner adds beyond
+    the two linear parts."""
+    ci_r, d = _cir76(p, c, ci, w_fd), dis76(p, c, dis)
+    m = p.member & _half(p, c, True) if small else p.member
+    y = ops.cs_winsorize(_prod76(p, c, ci, w_fd, dis), 0.01, m)
+    r0 = max(c.start_row - 400, 0)
+    out = np.full(y.shape, np.nan, dtype=np.float32)
+    out[r0:] = ops.cs_neutralize(y[r0:], [ci_r[r0:], d[r0:]], m[r0:])
+    return out
+
+
+_sh76("__dto_small_z", "DIS from turnover only, the less liquid half only (gated), z transform",
+      gated=True, transform="z")(
+    lambda p, c: _g76(p, c, _prod76(p, c, dis="to"), _half(p, c, True))
+)  # fmt: skip
+_sh76("__dto_fails_n126_small_z", "DIS from turnover only, CI = fails-only index over 126 "
+      "dates, the less liquid half only (gated), z transform", gated=True, transform="z")(
+    lambda p, c: _g76(p, c, _prod76(p, c, "fails", 126, "to"), _half(p, c, True))
+)  # fmt: skip
+_sh76("__xto", "the pure turnover interaction: the turnover-only product's cross-sectional "
+      "residual on xr(CI) and DIS (turnover), z transform", transform="z")(
+    lambda p, c: _xint76(p, c)
+)  # fmt: skip
+_sh76("__xto_small_z", "the pure turnover interaction fitted among the less liquid half, that "
+      "half only (gated), z transform", gated=True, transform="z")(
+    lambda p, c: _g76(p, c, _xint76(p, c, small=True), _half(p, c, True))
+)  # fmt: skip
+
+
+@_sh76("__stuck_small_z", "the swing read the other way: -max(xr(CI), 0) * max(-xr(sd_63(a)), "
+       "0), constrained names whose short ratio does not move (the borrow is stuck), the less "
+       "liquid half only (gated), z transform", gated=True, transform="z")  # fmt: skip
+def _sh76_stuck_small_z(p, c):
+    x = -(np.maximum(_cir76(p, c), 0) * np.maximum(-dis76(p, c, "sda"), 0))
+    return _g76(p, c, x, _half(p, c, True))
+
+
+# SH76, fourth batch (after the third: in the less liquid half the pure turnover interaction
+# earns 0.34 styled / 0.40 plain while the whole-universe one is flat; the stuck-borrow
+# product earns 0.72, about what SH77's index alone earns in that form (0.75)): the
+# constraint hinge alone in the same form (the fair control), the stuck product net of its
+# linear parts, the catalogue's DIS as a pure interaction in half S, and the turnover
+# interaction on the fails-only index (plateau)
+
+
+def _stuck76(p, c) -> np.ndarray:
+    return -(np.maximum(_cir76(p, c), 0) * np.maximum(-dis76(p, c, "sda"), 0))
+
+
+def _xres76(p, c, y: np.ndarray, xs: list[np.ndarray]) -> np.ndarray:
+    """``y``'s cross-sectional residual on ``xs`` among members of the less liquid half (OLS,
+    ``y`` winsorised), that half only."""
+    m = p.member & _half(p, c, True)
+    yw = ops.cs_winsorize(y, 0.01, m)
+    r0 = max(c.start_row - 400, 0)
+    out = np.full(y.shape, np.nan, dtype=np.float32)
+    out[r0:] = ops.cs_neutralize(yw[r0:], [x[r0:] for x in xs], m[r0:])
+    return _g76(p, c, out, _half(p, c, True))
+
+
+_sh76("__cihi_small_z_ctrl", "Control: -max(xr(CI), 0) alone, the less liquid half only "
+      "(gated), z transform (the constraint hinge in the form of the third batch)", gated=True,
+      transform="z")(lambda p, c: _g76(p, c, -np.maximum(_cir76(p, c), 0), _half(p, c, True)))  # fmt: skip
+_sh76("__xstuck_small_z", "the stuck-borrow product's residual on xr(CI) and xr(sd_63(a)) among "
+      "the less liquid half, that half only (gated), z transform", gated=True, transform="z")(
+    lambda p, c: _xres76(p, c, _stuck76(p, c), [_cir76(p, c), dis76(p, c, "sda")])
+)  # fmt: skip
+_sh76("__xint_small_z", "the catalogue's product (DIS from turnover and swing) as a pure "
+      "interaction: its residual on xr(CI) and DIS among the less liquid half, that half only "
+      "(gated), z transform", gated=True, transform="z")(
+    lambda p, c: _xres76(p, c, _prod76(p, c), [_cir76(p, c), dis76(p, c)])
+)  # fmt: skip
+_sh76("__xto_fails_n126_small_z", "the pure turnover interaction on the fails-only index over "
+      "126 dates, fitted among the less liquid half, that half only (gated), z transform",
+      gated=True, transform="z")(
+    lambda p, c: _xres76(p, c, _prod76(p, c, "fails", 126, "to"),
+                         [_cir76(p, c, "fails", 126), dis76(p, c, "to")])
+)  # fmt: skip
+
+
+# SH76, fifth batch (after the fourth: the stuck-borrow product keeps 0.40 after the
+# constraint hinge in its own form, and its pure interaction earns 0.47; the turnover
+# interaction adds nothing after the hinge): robustness of the stuck reading on the
+# fails-only index and on all names
+
+
+def _stuckf76(p, c) -> np.ndarray:
+    return -(np.maximum(_cir76(p, c, "fails", 126), 0) * np.maximum(-dis76(p, c, "sda"), 0))
+
+
+_sh76("__stuck_fails_n126_small_z", "the stuck-borrow product on the fails-only index over 126 "
+      "dates, the less liquid half only (gated), z transform", gated=True, transform="z")(
+    lambda p, c: _g76(p, c, _stuckf76(p, c), _half(p, c, True))
+)  # fmt: skip
+_sh76("__stuck_z", "the stuck-borrow product, all names, z transform", transform="z")(
+    lambda p, c: _stuck76(p, c)
+)  # fmt: skip
