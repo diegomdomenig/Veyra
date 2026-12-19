@@ -6152,3 +6152,576 @@ def fc35_g4_h90(p, c):
        f"the G4 form); {_B35}")  # fmt: skip
 def fc35_g4_all_h60(p, c):
     return _fc35_ev(p, c, _fc35_x(p, c, "g"), h=60, sect="all", ia=False)
+
+
+# =========================================================================== FC63 asset_growth_by_funding
+# FC63 ``asset_growth_by_funding``: plain asset growth did nothing in the old test; the anomaly
+# is about over-investment financed from outside. Growth paid for with new debt and equity is
+# the bad kind; growth paid for with retained operating cash is not (Cooper, Gulen and Schill
+# 2008; Bradshaw, Richardson and Sloan 2006). Report:
+# docs/alpha_research/reports/fu_changes/FC63.md.
+#
+# Per company x period end (rows where ``assets`` exists), dated at the quarter's own ``av``,
+# the availability of its ``assets`` (t_Q, the 10-Q/10-K: D2); near-duplicate period ends keep
+# the first published (``_fc8_dedup``). Every other input counts only if it was public by
+# ``av`` (decision 15): the quarter's balance-sheet and TTM flow items, and last year's
+# (``lag_join``, 4 quarters, 20-day rule) assets, lease liability and debt. Missing flow items
+# and missing debt items are 0 (catalogue); ``net_income_ttm`` is required.
+#
+# ``AX = assets - L`` (D5), with ``L`` = ``op_lease_liab``. The lease liability is tagged in
+# about 85% of 10-K quarters from 2019 but in only about 55% of 10-Q quarters, so a quarter
+# without the tag takes the firm's latest lease liability of a period ending up to 300 days
+# earlier (so a third quarter reaches the 10-K), if public by ``av`` (else 0). Last year's ``L`` is the same at q-4 (0 before ASC 842
+# by construction). ``dA = SD4(AX) / AX[4]``; ``xd = SD4(lt_debt + debt_current) / AX[4]``;
+# ``xe = (equity_issued_ttm + option_proceeds_ttm - buyback_ttm) / AX[4]``; ``ext = xd + xe``;
+# ``ret = (net_income_ttm - dividends_paid_ttm - buyback_ttm) / AX[4]``; score ``s = ret -
+# ext`` (the buyback cancels: s = (net income - dividends - SD4(debt) - equity issued - option
+# proceeds) / AX[4]). ``cg = max(capex_ttm - cfo_ttm, 0) / AX[4]`` (FC63 e). The raw-assets
+# form (``dAr``, ``sr``: the same over ``assets[4]`` without the lease adjustment) is NaN where
+# the comparison straddles 2019-01-01 or the firm's lease liability appears between q-4 and q
+# (D7's ASC 842 guard). Ratios are clipped before any transform or regression: dA [-1, 3],
+# every flow ratio and s [-2, 2]. Added in batch 2: ``ni = net_income_ttm / AX[4]`` (profitable
+# growers) and ``rc = (cfo_ttm - dividends_paid_ttm - buyback_ttm) / AX[4]`` (retained operating
+# cash, the thesis's own wording, in place of net income).
+#
+# Book: a state signal, carried daily from the latest 10-Q (until the next quarter replaces
+# it; the panel rule drops quarters ended more than 500 days earlier); growers only (``dA >
+# 0.05`` in the catalogue), other names neutral (gated); sessions with fewer than 30 live
+# names have no position (never binding here).
+#
+# Look-back (decision 12): last year's balance sheet and TTM flows (q-3 ... q), 4 quarters.
+
+_FC63F: dict[str, pl.DataFrame] = {}
+_FC63_N = 30  # count rule: at least this many live names on a session
+_FC63_ITEMS = ["assets", "op_lease_liab", "lt_debt", "debt_current", "equity_issued_ttm",
+               "option_proceeds_ttm", "buyback_ttm", "dividends_paid_ttm", "net_income_ttm",
+               "capex_ttm", "cfo_ttm", "debt_issued_ttm", "debt_repaid_ttm"]  # fmt: skip
+_FC63_BS = ["assets", "op_lease_liab", "lt_debt", "debt_current"]
+_FC63_LEASE_DAYS = 300  # a missing lease liability takes the latest one this many days back
+_FC63_Q = ("s", "dA", "ext", "xd", "xe", "ret", "cg", "sf", "dAr", "sr", "lr", "ni", "rc")
+
+
+def _fc63_lease(r: pl.DataFrame, lw: pl.DataFrame, end: str, out: str) -> pl.DataFrame:
+    """Adds ``out``: the firm's lease liability of the latest period ending in (``end`` - 300
+    days, ``end``] among those public by the row's ``av`` (else null)."""
+    col = pl.col
+    k = r.select("cik", "end", "av", col(end).alias("_e")).filter(col("_e").is_not_null())
+    k = k.join(lw, on="cik", how="inner").filter(
+        (col("_le") <= col("_e")) & (col("_le") > col("_e") - pl.duration(days=_FC63_LEASE_DAYS))
+        & (col("_lav") <= col("av"))
+    )  # fmt: skip
+    k = k.group_by("cik", "end").agg(col("_lv").sort_by("_le").last().alias(out))
+    return r.join(k, on=["cik", "end"], how="left")
+
+
+def _fc63_frame() -> pl.DataFrame:
+    """Per (cik, end): ``av`` (t_Q) and the FC63 ratios (see the section comment), every input
+    counted only if public by ``av``."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    if "f" in _FC63F:
+        return _FC63F["f"]
+    col = pl.col
+    df = D.long_items(_FC63_ITEMS).filter(col("end") < col("avail"))
+    w = None
+    for it in _FC63_ITEMS:
+        part = df.filter(col("item") == it).select(
+            "cik", "end", col("value").alias(it), col("avail").alias(f"{it}__av")
+        )
+        w = part if w is None else w.join(part, on=["cik", "end"], how="full", coalesce=True)
+    w = w.sort("cik", "end")
+    base = w.filter(col("assets").is_not_null() & col("assets__av").is_not_null())
+    base = _fc8_dedup(base.with_columns(col("assets__av").alias("av")), "av")
+    g = D.lag_join(base, _FC63_BS, 4)
+
+    def k(c: str, lag: bool = False) -> pl.Expr:  # the value if public by av, else null
+        a, x = (f"{c}__av__l", f"{c}__l") if lag else (f"{c}__av", c)
+        return pl.when(_fc10_known(a)).then(col(x))
+
+    g = g.select(
+        "cik", "end", "av", "end_l",
+        *[k(c).alias(f"k_{c}") for c in _FC63_ITEMS],
+        *[k(c, True).alias(f"k4_{c}") for c in _FC63_BS],
+    )  # fmt: skip
+    # lease liability: the quarter's own, else the latest of a period up to 300 days earlier
+    lw = df.filter(col("item") == "op_lease_liab").select(
+        "cik", col("end").alias("_le"), col("value").alias("_lv"), col("avail").alias("_lav")
+    )
+    g = _fc63_lease(g, lw, "end", "_L")
+    g = _fc63_lease(g, lw, "end_l", "_L4")
+    L = pl.coalesce(col("k_op_lease_liab"), col("_L"))
+    L4 = pl.coalesce(col("k4_op_lease_liab"), col("_L4"))
+    g = g.with_columns(
+        (col("k_assets") - L.fill_null(0)).alias("AX"),
+        (col("k4_assets") - L4.fill_null(0)).alias("AX4"),
+        (col("k_lt_debt").fill_null(0) + col("k_debt_current").fill_null(0)).alias("_D"),
+        (col("k4_lt_debt").fill_null(0) + col("k4_debt_current").fill_null(0)).alias("_D4"),
+        (L.is_not_null() != L4.is_not_null()).alias("_lsw"),  # lease liability appears / goes
+    )  # fmt: skip
+    z = lambda c: col(f"k_{c}").fill_null(0)  # noqa: E731  missing flow items 0
+    eq = z("equity_issued_ttm") + z("option_proceeds_ttm") - z("buyback_ttm")
+    ret = col("k_net_income_ttm") - z("dividends_paid_ttm") - z("buyback_ttm")
+    dfl = pl.when(col("k_debt_issued_ttm").is_not_null() | col("k_debt_repaid_ttm").is_not_null())
+    dflow = dfl.then(z("debt_issued_ttm") - z("debt_repaid_ttm")).otherwise(col("_D") - col("_D4"))
+    ok = (col("AX4") > 0) & col("k_assets").is_not_null() & col("k4_assets").is_not_null()
+    okr = ok & col("k_net_income_ttm").is_not_null()
+    a4, ar4 = col("AX4"), col("k4_assets")
+    straddle = (col("end_l") < pl.date(2019, 1, 1)) & (col("end") >= pl.date(2019, 1, 1))
+    okraw = okr & (ar4 > 0) & ~straddle & ~col("_lsw")
+
+    def cl(e: pl.Expr, lo: float = -2.0, hi: float = 2.0) -> pl.Expr:
+        return pl.when(e.is_finite()).then(e.clip(lo, hi))
+
+    f = g.select(
+        "cik", "end", "av",
+        pl.when(ok).then(cl((col("AX") - a4) / a4, -1, 3)).alias("dA"),
+        pl.when(okr).then(cl((ret - (col("_D") - col("_D4")) - eq) / a4)).alias("s"),
+        pl.when(okr).then(cl(((col("_D") - col("_D4")) + eq) / a4)).alias("ext"),
+        pl.when(okr).then(cl((col("_D") - col("_D4")) / a4)).alias("xd"),
+        pl.when(okr).then(cl(eq / a4)).alias("xe"),
+        pl.when(okr).then(cl(ret / a4)).alias("ret"),
+        pl.when(okr).then(cl((ret - dflow - eq) / a4)).alias("sf"),
+        pl.when(ok & col("k_cfo_ttm").is_not_null())
+        .then(cl((z("capex_ttm") - col("k_cfo_ttm")).clip(lower_bound=0) / a4)).alias("cg"),
+        pl.when(okraw).then(cl((col("k_assets") - ar4) / ar4, -1, 3)).alias("dAr"),
+        pl.when(okraw).then(cl((ret - (col("_D") - col("_D4")) - eq) / ar4)).alias("sr"),
+        pl.when(ok).then(L.fill_null(0) / a4).alias("lr"),
+        pl.when(okr).then(cl(col("k_net_income_ttm") / a4)).alias("ni"),
+        pl.when(ok & col("k_cfo_ttm").is_not_null())
+        .then(cl((col("k_cfo_ttm") - z("dividends_paid_ttm") - z("buyback_ttm")) / a4)).alias("rc"),
+    )  # fmt: skip
+    _FC63F["f"] = f.sort("cik", "end")
+    return _FC63F["f"]
+
+
+def _fc63_lay(p, q: str) -> tuple[np.ndarray, np.ndarray]:
+    """(values, age) of FC63 frame column ``q`` on the panel, dated at the quarter's ``av`` (a
+    NaN hides older quarters). The oldest period read is q-4, inside the 500-day panel rule's
+    room, so no extra blanking is needed."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = _fc63_frame().select("cik", "end", pl.col(q).cast(pl.Float64).alias("x"),
+                              pl.col("av").alias("avail"))  # fmt: skip
+    v, s = D.lay(p, df)
+    return v.astype(np.float32), D.age(s).astype(np.float32)
+
+
+def _fc63_v(p, c: Ctx, q: str) -> np.ndarray:
+    """``_fc63_lay`` values cached in the context (``r2fc63_v_<q>``; the age, the same for
+    every column of the frame, as ``r2fc63_age``)."""
+    k = f"r2fc63_v_{q}"
+    if k not in c.cached_keys():
+        v, a = _fc63_lay(p, q)
+        c.get(k, lambda: v)
+        if "r2fc63_age" not in c.cached_keys():
+            c.get("r2fc63_age", lambda: a)
+    return c.get(k, lambda: None)
+
+
+_FC63_GATE = {  # growers (and other subsets), on the shown quarter
+    "g05": ("dA", 0.05), "g0": ("dA", 0.0), "g10": ("dA", 0.10), "g20": ("dA", 0.20),
+    "e05": ("ext", 0.05), "r05": ("dAr", 0.05),
+}  # fmt: skip
+
+
+def _fc63_gate(p, c: Ctx, gate: str | None) -> np.ndarray | None:
+    """Names in the subset ``gate`` (``_FC63_GATE``: column above threshold); None = all."""
+    if gate is None:
+        return None
+    q, th = _FC63_GATE[gate]
+
+    def f():
+        with np.errstate(invalid="ignore"):
+            return _fc63_v(p, c, q) > th
+
+    return c.get(f"r2fc63_gate_{gate}", f)
+
+
+def _fc63_x(p, c: Ctx, k: str) -> np.ndarray:
+    """The raw score, signed so that high = expected to outperform: "s" ret - ext (the main),
+    "ext" -ext, "xd" -SD4(debt) / AX[4], "xe" -(equity issued + option proceeds - buyback) /
+    AX[4], "ret" +ret, "dA" -dA, "cg" -max(capex - cfo, 0) / AX[4], "sf" ret - ext with debt
+    flows where tagged, "sr" the main on raw assets (ASC 842 guard), "sh" -ext / dA (the share
+    of the growth paid from outside, clipped +-3)."""
+
+    def f():
+        if k == "sh":
+            with np.errstate(invalid="ignore", divide="ignore"):
+                return -np.clip(_fc63_v(p, c, "ext") / _fc63_v(p, c, "dA"), -3, 3)
+        sg = -1.0 if k in ("ext", "xd", "xe", "dA", "cg") else 1.0
+        return sg * _fc63_v(p, c, k)
+
+    return c.get(f"r2fc63_x_{k}", lambda: f().astype(np.float32))
+
+
+def _fc63_resid(p, c: Ctx, y: str = "s", xs: tuple[str, ...] = ("dA",),
+                gate: str | None = "g05") -> np.ndarray:  # fmt: skip
+    """Per session, over universe names in ``gate`` with y and every x finite (at least 30):
+    y minus its OLS fit on the frame columns xs (with an intercept); NaN elsewhere."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        Y = _fc63_x(p, c, y)
+        X = [_fc63_v(p, c, k) for k in xs]
+        pop = c.univ & np.isfinite(Y)
+        g = _fc63_gate(p, c, gate)
+        if g is not None:
+            pop &= g
+        for x in X:
+            pop &= np.isfinite(x)
+        r = D.cs_resid_multi(Y.astype(np.float64), [x.astype(np.float64) for x in X], pop)
+        return r.astype(np.float32)
+
+    return c.get(f"r2fc63_r_{y}_{'_'.join(xs)}_{gate}", f)
+
+
+def _fc63_ev(p, c: Ctx, x: np.ndarray, gate: str | None = "g05", n: int = _FC63_N) -> np.ndarray:
+    """The FC63 book: the state score x of the latest quarter on names in ``gate`` (others
+    neutral), on sessions with at least ``n`` live names (NaN otherwise)."""
+    g = _fc63_gate(p, c, gate)
+    z = x if g is None else np.where(g, x, np.nan)
+    return _fc10_min_n(c, z.astype(np.float32), n)
+
+
+def _fc63(name: str, desc: str, **kw):
+    kw.setdefault("gated", True)
+    return alpha(f"r2_fc63_asset_growth_by_funding{name}", FAMILY, "FC63", desc, horizon="3-12m",
+                 **kw)  # fmt: skip
+
+
+_S63 = ("ret - ext over AX[4] (AX = assets - op lease liability): ret = net income - dividends - "
+        "buyback (TTM), ext = SD4(lt_debt + debt_current) + equity issued + option proceeds - "
+        "buyback (TTM); public by the 10-Q")  # fmt: skip
+_G63 = "growers only (SD4(AX) / AX[4] > 0.05)"
+_B63 = "state of the latest 10-Q; other names neutral; no position with fewer than 30 live names"
+
+
+# --------------------------------------------------------------------------- FC63, first batch
+# planned before any result: the catalogue's main (a) and variants (b) -ext alone, (c) its debt
+# and equity parts, (d) -dA among externally funded firms, (e) capex beyond internal funds; the
+# z transform; the main residualised on dA among growers (the funding mix at equal growth: the
+# brief's question); the share of the growth paid from outside (-ext / dA); +ret alone (the
+# self-funded side); the growth gate's plateau (dA > 0 / 0.10 / 0.20) and no gate; plain asset
+# growth (-dA, all names) as the control; market + style neutralisation (funding mix differs
+# strongly by industry); the raw-assets form with the ASC 842 guard (is the lease adjustment
+# needed?); and debt flows in place of the balance-sheet change where tagged.
+
+
+@_fc63("", f"{_S63}; {_G63}; {_B63} (FC63 a)")
+def fc63_main(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "s"))
+
+
+@_fc63("__z", "The main with a winsorised z-score instead of rank", transform="z")
+def fc63_z(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "s"))
+
+
+@_fc63("__ext", f"-ext alone (external funding over AX[4]); {_G63}; {_B63} (FC63 b)")
+def fc63_ext(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "ext"))
+
+
+@_fc63("__debt", f"-SD4(lt_debt + debt_current) / AX[4] (the debt part of ext); {_G63}; {_B63} "
+       "(FC63 c)")  # fmt: skip
+def fc63_debt(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "xd"))
+
+
+@_fc63("__eq", "-(equity issued + option proceeds - buyback) / AX[4] (the equity part of ext); "
+       f"{_G63}; {_B63} (FC63 c)")  # fmt: skip
+def fc63_eq(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "xe"))
+
+
+@_fc63("__dg", f"-dA among externally funded firms (ext > 0.05); {_B63} (FC63 d)")
+def fc63_dg(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "dA"), gate="e05")
+
+
+@_fc63("__cgap", "-max(capex_ttm - cfo_ttm, 0) / AX[4] (capex beyond internal funds), every name "
+       f"with cfo_ttm; {_B63} (FC63 e)", gated=False)  # fmt: skip
+def fc63_cgap(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "cg"), gate=None)
+
+
+@_fc63("__cgap_z", "__cgap with a winsorised z-score (sizes the bet by the gap)", transform="z",
+       gated=False)  # fmt: skip
+def fc63_cgap_z(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "cg"), gate=None)
+
+
+@_fc63("__xda", "The main residualised each session (OLS) on dA (clipped [-1, 3]) over growers: "
+       f"the funding mix at equal growth; {_B63}")  # fmt: skip
+def fc63_xda(p, c):
+    return _fc63_ev(p, c, _fc63_resid(p, c))
+
+
+@_fc63("__share", f"-ext / dA (the share of the growth paid from outside, clipped +-3); {_G63}; "
+       f"{_B63}")  # fmt: skip
+def fc63_share(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "sh"))
+
+
+@_fc63("__ret", f"+ret alone (retained funds over AX[4]); {_G63}; {_B63}")
+def fc63_ret(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "ret"))
+
+
+@_fc63("__g0", f"The main among firms with dA > 0 (gate plateau); {_B63}")
+def fc63_g0(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "s"), gate="g0")
+
+
+@_fc63("__g10", f"The main among firms with dA > 0.10 (gate plateau); {_B63}")
+def fc63_g10(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "s"), gate="g10")
+
+
+@_fc63("__g20", f"The main among firms with dA > 0.20 (gate plateau); {_B63}")
+def fc63_g20(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "s"), gate="g20")
+
+
+@_fc63("__all", f"ret - ext for every name, no growth gate; {_B63}", gated=False)
+def fc63_all(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "s"), gate=None)
+
+
+@_fc63("__ctrl_ag", "Control: plain asset growth, -SD4(AX) / AX[4], every name, at the 10-Q; "
+       f"{_B63}", gated=False)  # fmt: skip
+def fc63_ctrl_ag(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "dA"), gate=None)
+
+
+@_fc63("__ms", "The main neutralised to market + style instead of industry (funding mix differs "
+       "by industry)", neutral="market+style")  # fmt: skip
+def fc63_ms(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "s"))
+
+
+@_fc63("__raw", "The main on raw assets (no lease adjustment), NaN where the comparison straddles "
+       "2019-01-01 or the lease liability appears (ASC 842 guard); growers on raw assets; "
+       f"{_B63}")  # fmt: skip
+def fc63_raw(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "sr"), gate="r05")
+
+
+@_fc63("__flow", "The main with debt flows (debt issued - repaid, TTM) in place of SD4(debt) "
+       f"where either is tagged; {_G63}; {_B63}")  # fmt: skip
+def fc63_flow(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "sf"))
+
+
+# --------------------------------------------------------------------------- FC63, second batch
+# after the first batch and the portfolio sorts (all chosen after seeing FC63 results): every
+# reading is flat on styled h0 (catalogue main -0.09, z 0.14, -ext -0.03, debt 0.10, equity
+# -0.07, residualised on dA 0.16, capex gap 0.47 / z 0.22; plain asset growth -0.22), while
+# the rank IC is positive (t 3-6). The main loads on earnings yield (factor correlation 0.49)
+# through net income and loses in 2019-20 with value; its largest name-days are shorts in
+# loss-making, equity-funded biotech that jumped. In monthly sorts on simple returns the
+# thesis is reversed at 3-12 months: self-funded growers trail (-53 bp at +252) and debt- and
+# equity-funded growers lead, means and medians; among growers the bad quintile of -ext is
+# the one just below zero (small payouts), with t -4.2. So: the main with the fundamental
+# styles (value, earnings yield, leverage, growth) neutralised as well; the funding question
+# among profitable growers only (internal funds exist); retained operating cash in place of
+# net income (the thesis's wording); -ext at equal growth and profitability; growth that
+# neither external nor retained funds explain (stock-paid deals, operating liabilities); the
+# size halves; and the z transform where it helped.
+
+
+def _fc63_evm(p, c: Ctx, x: np.ndarray, gate: str | None = "g05",
+              mask: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
+    """``_fc63_ev`` on names in ``gate`` and ``mask`` (others neutral)."""
+    if mask is not None:
+        x = np.where(mask, x, np.nan)
+    return _fc63_ev(p, c, x, gate)
+
+
+def _fc63_prof(p, c: Ctx) -> np.ndarray:
+    """Profitable on the shown quarter: net_income_ttm > 0."""
+    with np.errstate(invalid="ignore"):
+        return _fc63_v(p, c, "ni") > 0
+
+
+def _fc63_oth(p, c: Ctx) -> np.ndarray:
+    """-(dA - ext - ret), clipped +-3: growth neither external nor retained funds explain."""
+
+    def f():
+        v = {q: _fc63_v(p, c, q) for q in ("dA", "ext", "ret")}
+        return -np.clip(v["dA"] - v["ext"] - v["ret"], -3, 3).astype(np.float32)
+
+    return c.get("r2fc63_x_oth", f)
+
+
+_N63F = "industry+style:beta,vol,size,btop,eyield,leverage,growth"
+
+
+@_fc63("__xfund", "The main neutralised also to the fundamental styles (book-to-price, earnings "
+       "yield, leverage, revenue growth): funding net of value and profitability",
+       neutral=_N63F)  # fmt: skip
+def fc63_xfund(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "s"))
+
+
+@_fc63("__z_xfund", "__xfund with a winsorised z-score", transform="z", neutral=_N63F)
+def fc63_z_xfund(p, c):
+    return _fc63_ev(p, c, _fc63_x(p, c, "s"))
+
+
+@_fc63("__prof", f"The main among profitable growers (net_income_ttm > 0); {_B63}")
+def fc63_prof(p, c):
+    return _fc63_evm(p, c, _fc63_x(p, c, "s"), mask=_fc63_prof(p, c))
+
+
+@_fc63("__prof_z", "__prof with a winsorised z-score", transform="z")
+def fc63_prof_z(p, c):
+    return _fc63_evm(p, c, _fc63_x(p, c, "s"), mask=_fc63_prof(p, c))
+
+
+@_fc63("__ext_prof", f"-ext among profitable growers (net_income_ttm > 0); {_B63}")
+def fc63_ext_prof(p, c):
+    return _fc63_evm(p, c, _fc63_x(p, c, "ext"), mask=_fc63_prof(p, c))
+
+
+@_fc63("__cfo", "rc - ext over AX[4], rc = cfo_ttm - dividends - buyback (retained operating cash, "
+       f"in place of net income); {_G63}; {_B63}")  # fmt: skip
+def fc63_cfo(p, c):
+    def f():
+        return (_fc63_v(p, c, "rc") - _fc63_v(p, c, "ext")).astype(np.float32)
+
+    return _fc63_ev(p, c, c.get("r2fc63_x_sc", f))
+
+
+@_fc63("__xext", "-ext residualised each session (OLS) on dA and ret over growers: external "
+       f"funding at equal growth and retained earnings; {_B63}")  # fmt: skip
+def fc63_xext(p, c):
+    return _fc63_ev(p, c, _fc63_resid(p, c, "ext", ("dA", "ret")))
+
+
+@_fc63("__oth", "-(dA - ext - ret): growth that neither external nor retained funds explain "
+       f"(stock-paid deals, operating liabilities), clipped +-3; {_G63}; {_B63}")  # fmt: skip
+def fc63_oth(p, c):
+    return _fc63_ev(p, c, _fc63_oth(p, c))
+
+
+@_fc63("__small", f"The main in the smaller half by market cap (previous session); {_B63}")
+def fc63_small(p, c):
+    return _fc63_evm(p, c, _fc63_x(p, c, "s"), mask=_fc22_size(c) <= 0)
+
+
+@_fc63("__large", f"The main in the larger half by market cap (previous session); {_B63}")
+def fc63_large(p, c):
+    return _fc63_evm(p, c, _fc63_x(p, c, "s"), mask=_fc22_size(c) > 0)
+
+
+@_fc63("__xda_z", "__xda (the main residualised on dA over growers) with a winsorised z-score",
+       transform="z")  # fmt: skip
+def fc63_xda_z(p, c):
+    return _fc63_ev(p, c, _fc63_resid(p, c))
+
+
+# --------------------------------------------------------------------------- FC63, third batch
+# after the second (chosen after seeing FC63 results): with retained operating cash in place
+# of net income (``__cfo``, rc - ext) the book earns 0.50 styled h0, IC t 6.9, residual after
+# momentum and reversal 0.53; neutralising the fundamental styles turns the net-income main
+# negative (-0.26), profitable growers alone are flat (0.06), -ext at equal growth and
+# retained earnings 0.28, -ext among profitable growers 0.21, the unexplained growth -0.55
+# (the wrong sign). rc - ext equals the net-income main minus accruals ((ni - cfo) / AX[4]),
+# so: the plateau of the cash form over the growth gate (none, dA > 0, 0.10, 0.20), the z
+# transform, its parts (+rc alone: cash profitability; accruals alone on the same book), the
+# cash form at equal growth, its size halves, and both other neutralisations (market + style,
+# and with the fundamental styles).
+
+
+def _fc63_sc(p, c: Ctx) -> np.ndarray:
+    """rc - ext: retained operating cash minus external funding, over AX[4]."""
+
+    def f():
+        return (_fc63_v(p, c, "rc") - _fc63_v(p, c, "ext")).astype(np.float32)
+
+    return c.get("r2fc63_x_sc", f)
+
+
+def _fc63_rsc(p, c: Ctx) -> np.ndarray:
+    """rc - ext residualised each session (OLS) on dA over growers (at least 30)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        y, x = _fc63_sc(p, c), _fc63_v(p, c, "dA")
+        pop = c.univ & np.isfinite(y) & np.isfinite(x) & _fc63_gate(p, c, "g05")
+        r = D.cs_resid_multi(y.astype(np.float64), [x.astype(np.float64)], pop)
+        return r.astype(np.float32)
+
+    return c.get("r2fc63_r_sc_dA", f)
+
+
+_C63 = ("rc - ext over AX[4], rc = cfo_ttm - dividends - buyback (retained operating cash), ext "
+        "= SD4(debt) + equity issued + option proceeds - buyback (TTM)")  # fmt: skip
+
+
+@_fc63("__cfo_z", "__cfo with a winsorised z-score", transform="z")
+def fc63_cfo_z(p, c):
+    return _fc63_ev(p, c, _fc63_sc(p, c))
+
+
+@_fc63("__cfo_all", f"{_C63}, every name (no growth gate); {_B63}", gated=False)
+def fc63_cfo_all(p, c):
+    return _fc63_ev(p, c, _fc63_sc(p, c), gate=None)
+
+
+@_fc63("__cfo_g0", f"{_C63}, firms with dA > 0 (gate plateau); {_B63}")
+def fc63_cfo_g0(p, c):
+    return _fc63_ev(p, c, _fc63_sc(p, c), gate="g0")
+
+
+@_fc63("__cfo_g10", f"{_C63}, firms with dA > 0.10 (gate plateau); {_B63}")
+def fc63_cfo_g10(p, c):
+    return _fc63_ev(p, c, _fc63_sc(p, c), gate="g10")
+
+
+@_fc63("__cfo_g20", f"{_C63}, firms with dA > 0.20 (gate plateau); {_B63}")
+def fc63_cfo_g20(p, c):
+    return _fc63_ev(p, c, _fc63_sc(p, c), gate="g20")
+
+
+@_fc63("__rc", f"Control: +rc alone (retained operating cash over AX[4]); {_G63}; {_B63}")
+def fc63_rc(p, c):
+    return _fc63_ev(p, c, _fc63_v(p, c, "rc"))
+
+
+@_fc63("__ctrl_acc", "Control: accruals on the same book, -(net_income_ttm - cfo_ttm) / AX[4] "
+       f"(__cfo minus the catalogue main); {_G63}; {_B63}")  # fmt: skip
+def fc63_ctrl_acc(p, c):
+    def f():
+        return (_fc63_v(p, c, "rc") - _fc63_v(p, c, "ret")).astype(np.float32)
+
+    return _fc63_ev(p, c, c.get("r2fc63_x_acc", f))
+
+
+@_fc63("__cfo_xda", f"{_C63}, residualised each session (OLS) on dA over growers (equal growth); "
+       f"{_B63}")  # fmt: skip
+def fc63_cfo_xda(p, c):
+    return _fc63_ev(p, c, _fc63_rsc(p, c))
+
+
+@_fc63("__cfo_small", f"__cfo in the smaller half by market cap (previous session); {_B63}")
+def fc63_cfo_small(p, c):
+    return _fc63_evm(p, c, _fc63_sc(p, c), mask=_fc22_size(c) <= 0)
+
+
+@_fc63("__cfo_large", f"__cfo in the larger half by market cap (previous session); {_B63}")
+def fc63_cfo_large(p, c):
+    return _fc63_evm(p, c, _fc63_sc(p, c), mask=_fc22_size(c) > 0)
+
+
+@_fc63("__cfo_ms", "__cfo neutralised to market + style instead of industry (funding mix differs "
+       "by industry)", neutral="market+style")  # fmt: skip
+def fc63_cfo_ms(p, c):
+    return _fc63_ev(p, c, _fc63_sc(p, c))
+
+
+@_fc63("__cfo_xfund", "__cfo neutralised also to the fundamental styles (book-to-price, earnings "
+       "yield, leverage, revenue growth)", neutral=_N63F)  # fmt: skip
+def fc63_cfo_xfund(p, c):
+    return _fc63_ev(p, c, _fc63_sc(p, c))
