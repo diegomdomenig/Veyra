@@ -3317,3 +3317,499 @@ def fl78_fo90_post21(p, c):
 @_a78("__fo90_b7_post", _DPOST.format(n=9, L=90, kinds="424B7 resale by selling holders only"))
 def fl78_fo90_b7_post(p, c):
     return _fl78_fo(p, c, L=(90,), bits=_FL78_B7, win=(0, 10))
+
+
+# =========================================================================== FL91
+# FL91 ``declaration_delay``: boards declare the regular dividend on a schedule; when the
+# usual date passes with no declaration the board is deliberating, mostly about a cut.
+# Report: docs/alpha_research/reports/filings_events/FL91.md.
+#
+# Data: Massive's cash-dividend records (``raw/dividends.parquet``; one snapshot, fetched
+# 2026-12-09, with no availability column), amount > 0 in the record's currency (Canadian
+# cross-listings pay CAD), mapped to securities through the ticker map on the ex-date
+# (``veyra.clean.prices._resolve_security``: the record's own ticker period, else for USD the
+# security that later carries the ticker, resolved record by record; see
+# ``_fl91_records``), one record per (security, ex-date, amount). A record is known from the first
+# session after its ``declaration_date`` (catalogue convention); one without a declaration
+# date (or with one on or after its ex-date) is known only at its ex-date and has no
+# declaration date for E or the regularity test (never filled from the ex-date). Records are
+# read only when known by min(panel end, 2023-12-31). ``ctx.get`` keys, float32 (T, N) at the
+# known row: ``r2fl91_ex`` ex-date and ``r2fl91_dec`` declaration date (days since 1970; 0 =
+# none), ``r2fl91_amt`` cash per share. Two records of a security known on one session: the
+# one with the later ex-date moves to the next free session (later, never earlier).
+#
+# State, updated on each known row k of a security from its records known on rows k-630 .. k:
+# - regular records: split-adjusted amount within 0.5x-2x the window's median (a
+#   non-recursive form of the convention's amount rule; its spacing rule is replaced by the
+#   year-over-year date test below);
+# - L = the regular record with the latest ex-date; A = the regular record whose ex-date is
+#   nearest ex(L) - 364 days (within max(7, 0.3 x median spacing) days); B = the regular
+#   record after A. E = decl(B) + 364 days (the same quarter's declaration last year + 364)
+#   when B is dated; ``__med``: E = decl(L) + the median gap between dated declarations. E must
+#   fall 7-400 days after the session k.
+# - regular payer: at least 6 dated regular declarations in the window, and the SD of their
+#   year-over-year shifts (decl - the dated decl nearest 364 days before, within 30 days,
+#   - 364) under 6 days over at least 3 shifts.
+# Score (catalogue): from the first session after E + g calendar days (g = 7) with no new
+# record known, -1; from the first session after E + 30, -2; it ends at the next known record
+# of the security, R = 63 sessions after the flag starts, or 378 sessions after k. Members only;
+# others 0, sessions with no live name NaN.
+# Look-back (decision 12): a flag on row t comes from a state at k >= t - 377, which reads
+# records known on rows k-630 .. k and the splits on those rows: within rows t-1007 .. t. The
+# deal-spell filter (``__xdeal``) reads target events up to 378 + 252 rows back.
+
+_FL91 = "r2_fl91_declaration_delay"
+_FL91_DIVS = config.RAW_DIR / "dividends.parquet"
+_FL91_W, _FL91_HMAX = 630, 378
+_FL91_DATA: dict[tuple, dict[str, np.ndarray]] = {}
+_FL91_UPD: dict[tuple, np.ndarray] = {}
+_FL91_TGT, _FL91_DONE, _FL91_TERM, _FL91_DELIST = 1, 2, 4, 8
+
+
+def _fl91_records(p, end: _dt.date | None = None) -> pl.DataFrame:
+    """Dividend records of panel securities known by min(panel end, ``end``, 2023-12-31):
+    col, ex, dec (days since 1970; dec -1 when none), amt, known (panel row)."""
+    from veyra.clean import identity, prices
+
+    last = min(p.dates[-1].astype("datetime64[D]").item(), _LAST, end or _LAST)
+    raw = (
+        pl.read_parquet(
+            _FL91_DIVS,
+            columns=["ticker", "ex_dividend_date", "declaration_date", "cash_amount", "currency"],
+        )  # fmt: skip
+        .with_columns(
+            pl.col("ex_dividend_date").str.to_date(strict=False).alias("event_date"),
+            pl.col("declaration_date").str.to_date(strict=False).alias("dec"),
+        )
+        .filter(pl.col("event_date").is_not_null() & (pl.col("cash_amount") > 0))
+        # a declaration date on or after the ex-date is not used (known at the ex-date)
+        .with_columns(
+            pl.when(pl.col("dec") < pl.col("event_date")).then(pl.col("dec")).alias("dec")
+        )
+        .filter(pl.coalesce(pl.col("dec"), pl.col("event_date")) <= last)
+        .with_row_index("_eid")
+    )
+    tmap = identity.load_ticker_map().select("security_id", "ticker", "start_date", "end_date")
+    # Each record on its own ticker's period (``current_ticker=False``); a USD record with no
+    # such period goes to the security that later carries the ticker (Massive files some
+    # history under the current ticker: Atlantica's 2015 dividends under AY, though it traded
+    # as ABY). The fallback is resolved on those records alone: the clean bars' guard ("only
+    # into a ticker period with no records of its own") reads every record, also later ones,
+    # so a later record could drop an earlier one (the truncation check found it). A
+    # point-in-time guard replaces it below.
+    ev = raw.select("_eid", "ticker", "event_date")
+    own = prices._resolve_security(ev, tmap, current_ticker=False).select("_eid", "security_id")
+    rest = raw.filter(pl.col("currency") == "USD").join(own, on="_eid", how="anti")
+    fb = prices._resolve_security(rest.select("_eid", "ticker", "event_date"), tmap)
+    sec = pl.concat([
+        own.with_columns(pl.lit(False).alias("fb")),
+        fb.select("_eid", "security_id").with_columns(pl.lit(True).alias("fb")),
+    ])  # fmt: skip
+    d = raw.join(sec, on="_eid")
+    pdates = p.dates.astype("datetime64[D]")
+    ex = d["event_date"].to_numpy().astype("datetime64[D]")
+    dec = d["dec"].to_numpy().astype("datetime64[D]")
+    has = ~np.isnat(dec)
+    known = np.where(
+        has,
+        np.searchsorted(pdates, np.where(has, dec, ex), side="right"),
+        np.searchsorted(pdates, ex, side="left"),
+    )
+    out = pl.DataFrame({
+        "col": _cols(p, d["security_id"].to_list()),
+        "ex": ex.astype(np.int64),
+        "dec": np.where(has, dec.astype("datetime64[D]").astype(np.int64), -1),
+        "amt": d["cash_amount"].to_numpy(),
+        "known": known,
+        "fb": d["fb"].to_numpy(),
+    })  # fmt: skip
+    # known inside the panel: from its first session (earlier records are not read)
+    first = np.where(has, dec, ex - np.timedelta64(1, "D")) >= pdates[0]
+    ok = (out["col"] >= 0) & (out["known"] < p.T) & pl.Series(first)
+    out = out.filter(ok)
+    out = out.filter(pdates[out["known"].to_numpy()] <= np.datetime64(last))
+    # guard against importing another company's history (a reverse merger's ticker): a
+    # fallback record is dropped when the security already has an own-ticker record known
+    # by then with an ex-date in the 100 days up to its own
+    own_r = out.filter(~pl.col("fb")).select("col", pl.col("ex").alias("ex_o"),
+                                             pl.col("known").alias("kn_o"))  # fmt: skip
+    clash = (
+        out.with_row_index("_i").filter(pl.col("fb"))
+        .join(own_r, on="col")
+        .filter((pl.col("kn_o") <= pl.col("known")) & (pl.col("ex_o") <= pl.col("ex"))
+                & (pl.col("ex_o") >= pl.col("ex") - 100))
+        .select("_i").unique()
+    )  # fmt: skip
+    out = out.with_row_index("_i").join(clash, on="_i", how="anti").drop("_i", "fb")
+    # one record per (security, ex-date, amount): the first known
+    return (
+        out.sort("col", "ex", "amt", "known", "dec")
+        .unique(["col", "ex", "amt"], keep="first", maintain_order=True)
+        .sort("col", "known", "ex", "amt")
+    )
+
+
+def _fl91_load(p, end: _dt.date | None = None) -> dict[str, np.ndarray]:
+    """``ex``, ``dec``, ``amt`` (T, N) float32 at each record's known row (see the header)."""
+    key = (*_panel_key(p), end)
+    if key in _FL91_DATA:
+        return _FL91_DATA[key]
+    r = _fl91_records(p, end)
+    col, kn = r["col"].to_numpy(), r["known"].to_numpy().copy()
+    # one record per (row, col): a collision moves to the next free row of its column
+    taken: set[tuple[int, int]] = set()
+    for i in range(len(kn)):
+        while (int(kn[i]), int(col[i])) in taken:
+            kn[i] += 1
+        taken.add((int(kn[i]), int(col[i])))
+    ok = kn < p.T
+    out = {}
+    for name, v in (("ex", r["ex"].to_numpy()), ("dec", np.maximum(r["dec"].to_numpy(), 0)),
+                    ("amt", r["amt"].to_numpy())):  # fmt: skip
+        a = np.zeros((p.T, p.N), dtype=np.float32)
+        a[kn[ok], col[ok]] = v[ok]
+        out[name] = a
+    _FL91_DATA[key] = out
+    return out
+
+
+def _fl91_get(p, c, k: str) -> np.ndarray:
+    return c.get(f"r2fl91_{k}", lambda: _fl91_load(p)[k])
+
+
+def _fl91_updates(p, c, emode: str = "yoy") -> np.ndarray:
+    """One row per known record (state update): col, k, k_next, E (days; -1 when none), reg
+    (1 regular payer), sd, n_dated, early (1 when this record is a dated regular declaration
+    at least 7 days before the previous state's E of a regular payer), lag (decl - previous
+    E, days; NaN when not comparable), ratio (this record's split-adjusted amount over the
+    previous L's, for a record with a later ex-date; diagnostics only), regular (1 when this
+    record is regular). ``early`` needs the previous update within 357 rows (look-back)."""
+    ex_p = _fl91_get(p, c, "ex")
+    dec_p = _fl91_get(p, c, "dec")
+    amt_p = _fl91_get(p, c, "amt")
+    pdays = p.dates.astype("datetime64[D]").astype(np.int64)
+    sp = p.split if p.split is not None else np.ones((p.T, p.N), dtype=np.float32)
+    rr, cc = np.nonzero(np.nan_to_num(ex_p) > 1000)
+    o = np.lexsort((rr, cc))
+    rr, cc = rr[o], cc[o]
+    rows_out = []
+    starts = np.searchsorted(cc, np.arange(p.N + 1), side="left")
+    for j in np.unique(cc):
+        rows = rr[starts[j] : starts[j + 1]]
+        ex = np.rint(ex_p[rows, j].astype(np.float64)).astype(np.int64)
+        dec = np.rint(np.nan_to_num(dec_p[rows, j]).astype(np.float64)).astype(np.int64)
+        dec = np.where(dec > 1000, dec, -1)
+        amt = np.nan_to_num(amt_p[rows, j].astype(np.float64))
+        s = sp[:, j].astype(np.float64)
+        ls = np.cumsum(np.log(np.where(np.isfinite(s) & (s > 0), s, 1.0)))
+        n = len(rows)
+        prev_E, prev_reg, prev_Lex, prev_k = -1, False, -(10**9), -(10**9)
+        prev_La, prev_Lr = np.nan, 0  # previous L's cash amount and known row
+        lo = 0
+        for u in range(n):
+            k = int(rows[u])
+            while rows[lo] < k - _FL91_W:
+                lo += 1
+            w = slice(lo, u + 1)
+            # amounts on the share basis of row k (splits between each record and k)
+            adj = amt[w] * np.exp(ls[rows[w]] - ls[k])
+            med = np.median(adj)
+            regm = (adj >= 0.5 * med) & (adj <= 2.0 * med) & (adj > 0)
+            idx = np.nonzero(regm)[0]
+            E, reg, sd, nd = -1, False, np.nan, 0
+            early, lag, ratio = 0, np.nan, np.nan
+            this_reg = bool(regm[-1])
+            if ex[u] > prev_Lex and prev_La > 0:
+                ratio = adj[-1] / (prev_La * np.exp(ls[prev_Lr] - ls[k]))
+            if this_reg and dec[u] > 0 and prev_E > 0 and ex[u] > prev_Lex:
+                lag = float(dec[u] - prev_E)
+                if prev_reg and dec[u] <= prev_E - 7 and k - prev_k < _FL91_HMAX - 21:
+                    early = 1
+            Lex, La, Lr = prev_Lex, prev_La, prev_Lr
+            if len(idx):
+                gi = np.arange(lo, u + 1)[idx]
+                gx = ex[gi]
+                gd = dec[gi]
+                oo = np.argsort(gx, kind="stable")
+                gi, gx, gd = gi[oo], gx[oo], gd[oo]
+                Lex, La, Lr = int(gx[-1]), float(amt[gi[-1]]), int(rows[gi[-1]])
+                dd = np.unique(gd[gd > 0])
+                nd = len(dd)
+                if nd >= 2:
+                    sh = []
+                    for x in dd:
+                        dif = x - dd - 364
+                        m = np.abs(dif) <= 30
+                        if m.any():
+                            sh.append(dif[m][np.argmin(np.abs(dif[m]))])
+                    if len(sh) >= 3:
+                        sd = float(np.std(sh, ddof=1))
+                reg = nd >= 6 and np.isfinite(sd) and sd < 6.0
+                ux = np.unique(gx)
+                spacing = float(np.median(np.diff(ux))) if len(ux) >= 2 else np.nan
+                if emode == "yoy" and np.isfinite(spacing):
+                    tol = max(7.0, 0.3 * spacing)
+                    dist = np.abs(gx - (gx[-1] - 364))
+                    a = int(np.argmin(dist))
+                    if dist[a] <= tol and a + 1 < len(gx) and gd[a + 1] > 0:
+                        E = int(gd[a + 1]) + 364
+                elif emode == "med" and gd[-1] > 0 and len(dd) >= 2:
+                    gaps = np.diff(dd)
+                    gaps = gaps[gaps > 7]
+                    if len(gaps):
+                        E = int(gd[-1] + np.median(gaps))
+                if E > 0 and not (pdays[k] + 7 <= E <= pdays[k] + 400):
+                    E = -1
+            k_next = int(rows[u + 1]) if u + 1 < n else p.T
+            rows_out.append((j, k, k_next, E, float(reg), sd, nd, early, lag, ratio,
+                             float(this_reg)))  # fmt: skip
+            prev_E, prev_reg, prev_Lex, prev_La, prev_Lr, prev_k = E, reg, Lex, La, Lr, k
+    if not rows_out:
+        return np.zeros((0, 11))
+    return np.array(rows_out, dtype=np.float64)
+
+
+def _fl91_upd(p, c, emode: str = "yoy") -> np.ndarray:
+    """``_fl91_updates``, memoised on the panel and the input arrays (shared by the alphas of
+    a batch, whose context drops its own intermediates between alphas)."""
+    arrs = [_fl91_get(p, c, k) for k in ("ex", "dec", "amt")]
+    sp = p.split if p.split is not None else np.zeros(1)
+    key = (_panel_key(p), emode, *(float(np.nansum(a, dtype=np.float64)) for a in arrs),
+           float(np.nansum(sp, dtype=np.float64)))  # fmt: skip
+    if key not in _FL91_UPD:
+        if len(_FL91_UPD) > 6:
+            _FL91_UPD.clear()
+        _FL91_UPD[key] = _fl91_updates(p, c, emode)
+    return _FL91_UPD[key]
+
+
+def _fl91_deal(p, c) -> np.ndarray:
+    """(T, N) bool: an open target spell (catalogue convention, see ``_fl91_spells``)."""
+    return c.get("r2fl91_spell", lambda: _fl91_spells(p, c).astype(np.float32)) > 0
+
+
+def _fl91_deal_load(p, end: _dt.date | None = None) -> np.ndarray:
+    """(T, N) float32 bit code at the known row: 1 target-side event, 2 8-K 2.01 or 5.01,
+    4 8-K 1.02, 8 delisting (events known by min(panel end, ``end``, 2023-12-31))."""
+    end = min(p.dates[-1].astype("datetime64[D]").item(), _LAST, end or _LAST)
+    tgt = (
+        (pl.col("side") == "target") & pl.col("event_type").is_in(
+            ["merger_communication", "tender_offer_third_party", "tender_offer_response",
+             "merger_proxy"])
+    ) | ((pl.col("event_type") == "going_private") & (pl.col("role") == "subject"))  # fmt: skip
+    code = (
+        pl.when(tgt).then(_FL91_TGT)
+        .when(pl.col("event_type").is_in(["8k_2.01", "8k_5.01"])).then(_FL91_DONE)
+        .when(pl.col("event_type") == "8k_1.02").then(_FL91_TERM)
+        .when(pl.col("event_type") == "delisting").then(_FL91_DELIST)
+        .otherwise(0)
+    )  # fmt: skip
+    e = (
+        pl.scan_parquet(_EVENTS)
+        .filter(pl.col("known") <= end, pl.col("security_id").is_not_null())
+        .select("security_id", "known", code.alias("code"))
+        .filter(pl.col("code") > 0)
+        .unique()
+        .collect()
+    )
+    r = _rows(p, e["known"].to_numpy())
+    col = _cols(p, e["security_id"].to_list())
+    ok = (r < p.T) & (col >= 0)
+    a = np.zeros((p.T, p.N), dtype=np.int64)
+    np.bitwise_or.at(a, (r[ok], col[ok]), e["code"].to_numpy()[ok].astype(np.int64))
+    return a.astype(np.float32)
+
+
+def _fl91_spells(p, c) -> np.ndarray:
+    """Open target spells: a spell starts at a target-side event with none in the 252 rows
+    before; it is open from that row until a completion (2.01 / 5.01) or delisting row
+    (inclusive), a termination (a 1.02 with no completion or delisting on the 10 rows after
+    it: closed from the 10th), or 378 rows."""
+    d = np.rint(np.nan_to_num(c.get("r2fl91_deal", lambda: _fl91_deal_load(p)))).astype(np.int64)
+    out = np.zeros((p.T, p.N), dtype=bool)
+    for j in np.nonzero((d & _FL91_TGT).any(axis=0))[0]:
+        col = d[:, j]
+        tr = np.nonzero(col & _FL91_TGT)[0]
+        for i, s in enumerate(tr):
+            if i > 0 and s - tr[i - 1] <= 252:
+                continue
+            e = min(s + 378, p.T)
+            for r in range(s, e):
+                x = col[r]
+                if x & (_FL91_DONE | _FL91_DELIST):
+                    e = r + 1
+                    break
+                if x & _FL91_TERM and r + 10 < p.T:
+                    nxt = col[r + 1 : r + 11]
+                    if not (nxt & (_FL91_DONE | _FL91_DELIST)).any():
+                        e = r + 10
+                        break
+            out[s:e, j] = True
+    return out
+
+
+def _fl91_finish(p, s: np.ndarray) -> np.ndarray:
+    """Members only (0 for non-members); NaN rows where no member has a live score."""
+    s = np.where(p.member, s, 0.0).astype(np.float32)
+    s[~(s != 0).any(axis=1)] = np.nan
+    return s
+
+
+def _fl91_score(p, c, g: int = 7, R: int = 63, two: bool = True, emode: str = "yoy",
+                reg: bool = True, early: bool = False, only30: bool = False,
+                xdeal: bool = False, cycle: bool = False, until30: bool = False,
+                raw: bool = False) -> np.ndarray:  # fmt: skip
+    """The flag score (see the header). ``only30``: -1 only from E + 30. ``until30``: the
+    flag ends at E + 30 (late, before the probable omission). ``early``: + 1 on rows k ..
+    k+20 of an early declaration. ``xdeal``: 0 in open target spells. ``cycle`` (control):
+    -1 on the flag window of every state of a regular payer, whether or not a record came
+    (ends only at R or 378 rows after k). ``raw``: the summed paint, before ``_fl91_finish``."""
+    U = _fl91_upd(p, c, emode)
+    pdays = p.dates.astype("datetime64[D]").astype(np.int64)
+    s = np.zeros((p.T, p.N), dtype=np.float32)
+    for j, k, kn, E, rg, *_r in U[:, :5]:
+        if E <= 0 or (reg and rg < 1):
+            continue
+        j, k, kn, E = int(j), int(k), int(kn), int(E)
+        s1 = int(np.searchsorted(pdays, E + g, side="right"))
+        s2 = int(np.searchsorted(pdays, E + 30, side="right"))
+        stop = min(s1 + R, k + _FL91_HMAX, p.T) if cycle else min(kn, s1 + R, k + _FL91_HMAX)
+        if until30:
+            stop = min(stop, s2)
+        a = max(s2, s1) if only30 else s1
+        if a < stop:
+            s[a:stop, j] -= 1.0
+        if two and not only30 and max(s2, s1) < stop:
+            s[max(s2, s1) : stop, j] -= 1.0
+    if early:
+        for j, k in U[U[:, 7] > 0][:, :2]:
+            s[int(k) : min(int(k) + 21, p.T), int(j)] += 1.0
+    if xdeal:
+        s[_fl91_deal(p, c)] = 0.0
+    return s if raw else _fl91_finish(p, s)
+
+
+def _fl91_vs(p, c, R: int = 63, **kw) -> np.ndarray:
+    """Gated: among regular payers in the cycle window of a state (``cycle``, rows from E +
+    7 for R sessions), -1 where the late flag is live, 0 for the on-time payers; NaN outside
+    (members only)."""
+    win = _fl91_score(p, c, R=R, cycle=True, two=False, raw=True, **kw) != 0
+    late = _fl91_score(p, c, R=R, two=False, raw=True, **kw) != 0
+    s = np.where(late, -1.0, 0.0).astype(np.float32)
+    return np.where(p.member & (win | late), s, np.nan).astype(np.float32)
+
+
+_D91 = (
+    "FL91 dividend declaration delay: for regular payers (>= 6 dated regular declarations in "
+    "the last 630 sessions, SD of year-over-year date shifts under 6 days), E = the same "
+    "quarter's declaration date last year + 364 days; with no new dividend record known, -1 "
+    "from the first session after E + {g} days and -2 after E + 30, ending when a record is "
+    "known or {R} sessions after the flag starts; members only, others 0, sessions with no "
+    "live name NaN"
+)
+
+
+def _a91(suffix: str, desc: str, **kw):
+    return alpha(f"{_FL91}{suffix}", FAMILY, "FL91", desc, horizon="1-3m", **kw)
+
+
+@_a91("", _D91.format(g=7, R=63))
+def fl91_main(p, c):
+    return _fl91_score(p, c)
+
+
+@_a91("__g5", _D91.format(g=5, R=63))
+def fl91_g5(p, c):
+    return _fl91_score(p, c, g=5)
+
+
+@_a91("__g14", _D91.format(g=14, R=63))
+def fl91_g14(p, c):
+    return _fl91_score(p, c, g=14)
+
+
+@_a91("__med", _D91.format(g=7, R=63).replace(
+    "E = the same quarter's declaration date last year + 364 days",
+    "E = the latest declaration + the firm's median gap between declarations"))  # fmt: skip
+def fl91_med(p, c):
+    return _fl91_score(p, c, emode="med")
+
+
+@_a91("__early", _D91.format(g=7, R=63) + "; plus +1 on the 21 sessions from a regular "
+      "declaration known at least 7 days before E")  # fmt: skip
+def fl91_early(p, c):
+    return _fl91_score(p, c, early=True)
+
+
+@_a91("__noreg", _D91.format(g=7, R=63).replace(
+    "for regular payers (>= 6 dated regular declarations in the last 630 sessions, SD of "
+    "year-over-year date shifts under 6 days)", "for every payer with an E (no regularity "
+    "filter)"))  # fmt: skip
+def fl91_noreg(p, c):
+    return _fl91_score(p, c, reg=False)
+
+
+@_a91("__omit", _D91.format(g=7, R=63).replace(
+    "-1 from the first session after E + 7 days and -2 after E + 30",
+    "-1 only from the first session after E + 30 days (probable omission)"))  # fmt: skip
+def fl91_omit(p, c):
+    return _fl91_score(p, c, only30=True)
+
+
+@_a91("__xdeal", _D91.format(g=7, R=63) + "; 0 in open target deal spells")
+def fl91_xdeal(p, c):
+    return _fl91_score(p, c, xdeal=True)
+
+
+@_a91("__h21", _D91.format(g=7, R=21))
+def fl91_h21(p, c):
+    return _fl91_score(p, c, R=21)
+
+
+@_a91("__h126", _D91.format(g=7, R=126))
+def fl91_h126(p, c):
+    return _fl91_score(p, c, R=126)
+
+
+@_a91("__ctrl_cycle", "FL91 control (dividend cycle, not lateness): -1 from the first session "
+      "after E + 7 days and -2 after E + 30 for every regular payer state, whether or not a "
+      "new record comes, for 63 sessions; members only, others 0, sessions with no live name "
+      "NaN")  # fmt: skip
+def fl91_ctrl_cycle(p, c):
+    return _fl91_score(p, c, cycle=True)
+
+
+# ---- FL91, second batch (after the first and the scratch event study on ex rows: the late
+# flag's returns fall in the first weeks after E + 7 and turn up after E + 30, where the late
+# group is half cuts and omissions already priced; regular payers right after an on-time
+# declaration also lag (-31 bp over 63 sessions, the dividend-month pattern). Post hoc: shorter
+# holds, the window before E + 30 only, and late against on-time payers in the same window.
+
+
+@_a91("__h10", _D91.format(g=7, R=10) + "; post hoc")
+def fl91_h10(p, c):
+    return _fl91_score(p, c, R=10)
+
+
+@_a91("__pre30", _D91.format(g=7, R=63).replace(
+    "-1 from the first session after E + 7 days and -2 after E + 30",
+    "-1 from the first session after E + 7 days until E + 30 (before the probable omission)")
+    + "; post hoc")  # fmt: skip
+def fl91_pre30(p, c):
+    return _fl91_score(p, c, until30=True)
+
+
+@_a91("__vs_ontime", "FL91 late against on-time (gated, post hoc): among regular payers in the "
+      "63 sessions from E + 7 days (E as in the main), -1 while no new dividend record is "
+      "known, 0 for those whose record came; names outside the window neutral; members only",
+      gated=True)  # fmt: skip
+def fl91_vs_ontime(p, c):
+    return _fl91_vs(p, c)
+
+
+@_a91("__vs_ontime_h21", "FL91 late against on-time (gated, post hoc): among regular payers "
+      "in the 21 sessions from E + 7 days (E as in the main), -1 while no new dividend record "
+      "is known, 0 for those whose record came; names outside the window neutral; members "
+      "only", gated=True)  # fmt: skip
+def fl91_vs_ontime_h21(p, c):
+    return _fl91_vs(p, c, R=21)
