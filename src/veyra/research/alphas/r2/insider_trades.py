@@ -5893,3 +5893,766 @@ def in76_ctrl_unw_sell(p, c):
        horizon="1-3m")  # fmt: skip
 def in76_ctrl_neg_sell(p, c):
     return _sc76(p, c, form="neg", side=-1)
+
+
+# =========================================================================== IN80 dual_insider_relative
+# IN80 ``dual_insider_relative``: a person who is an insider at two companies knows both. If they
+# sell one and hold or buy the other, the difference is a ranking by someone with inside
+# knowledge of each; what they do not sell is information too.
+# - Owners: officers and directors who are people (catalogue I4's ROSTER, IN27's interval rule:
+#   a Form 3/4/5 counts from its K for 400 calendar days or until the owner's next filing at the
+#   issuer; none after a "no longer subject to Section 16" filing). ``off`` = the latest filing
+#   says officer (else an outside director). The same reporting-owner CIK at several issuers is
+#   one person. Issuers are the universe's lines (``c.univ``: one line per company) at t.
+# - Owner-days (catalogue I3, I5): IN1's discretionary purchase lines (``_buy_lines``) and XS21's
+#   discretionary sale lines (``cross_source._sell_lines21``), priced within +-20% of the close
+#   of the trade session (or of K-1), trade date at most 63 sessions before K; no value floor.
+#   ``net`` = dpV - dsV per (column, owner, K).
+# - a(o, i, t) = (sum of net over K in (t - W, t]) / max(STAKEV(o, i, t), $50,000), clipped to
+#   +-1; 0 where the owner has no owner-day at i in the window. STAKEV = STAKE (IN27/IN32's
+#   accounts: the latest shares_after per account known at t, 400-day staleness, split basis)
+#   x the close of t-1; $50,000 where STAKE is missing.
+# - For owners with >= 2 universe issuers on their roster at t and at least one issuer with an
+#   owner-day in the window: rel(o, i) = a(o, i) - the mean of a(o, j) over their other
+#   issuers. Score = sum over owners of rel; names without such an owner score 0; a session with
+#   fewer than 20 names with a score is NaN for every name (catalogue I7).
+# Timing table (row t traded at the close of t):
+#   roster filings, trade lines and stake reports count from their own K (known by 15:30; a late
+#   Form 4/5 counts from its K, never from its trade date); the owner's issuer set at t is the
+#   roster as known at t; prices: the band uses the close of the trade session or K-1, STAKEV
+#   the close of t-1; c.univ and c.sic at t (rebalance and SIC as known).
+# Look-back: owner-days W - 1 <= 125 sessions back, each reading a trade date at most 63
+# sessions earlier; roster filings and stake reports 400 calendar days (about 276 sessions)
+# back, a stake report's split basis 21 sessions more: at most 297 sessions.
+# Report: docs/alpha_research/reports/insider_trades/IN80.md.
+
+W80 = 63  # window of owner-days, sessions
+FLOOR80 = 50_000.0  # a = net / max(STAKEV, $50,000)
+STALE80 = 63  # sessions from a line's trade date to its K at most
+SGN80 = 10_000.0  # variant (b): |net| of at least $10,000 counts as a trade
+CHUNK80 = 2_000_000  # daily rows expanded per block of owners (memory)
+
+
+def _roster_lines80(owners: list) -> pl.DataFrame:
+    """IN2's ``_roster_lines`` restricted to ``owners`` (owner CIKs), read lazily so that only
+    their filings are loaded (memory): ``security_id``, ``owner_cik``, ``known``, ``off``,
+    ``nsub``."""
+    from veyra.sec import insider as INS
+
+    o = (
+        pl.scan_parquet(INS.OWNERS_PATH)
+        .filter(
+            pl.col("in_universe"),
+            pl.col("known") <= LAST_KNOWN,
+            pl.col("owner_cik").is_in(owners),
+        )  # fmt: skip
+        .filter(_person_inside(pl.col("is_officer"), pl.col("is_director")))
+        .select(
+            "accn",
+            "issuer_cik",
+            "owner_cik",
+            "known",
+            pl.col("is_officer").fill_null(False).alias("off"),
+        )  # fmt: skip
+        .collect(engine="streaming")
+    )
+    ns = [
+        pl.scan_parquet(path)
+        .filter(
+            pl.col("in_universe"),
+            pl.col("known") <= LAST_KNOWN,
+            pl.col("not_subject_sec16"),
+        )  # fmt: skip
+        .select("accn")
+        .unique()
+        .collect(engine="streaming")
+        for path in (INS.TRADES_PATH, INS.HOLDINGS_PATH)
+    ]
+    nsub = pl.concat(ns).unique().with_columns(pl.lit(True).alias("nsub"))
+    o = o.join(nsub, on="accn", how="left").with_columns(pl.col("nsub").fill_null(False))
+    o = o.select("issuer_cik", "owner_cik", "known", "off", "nsub")
+    from veyra.research.alphas.dx import _ev_common as E
+
+    return E.with_security(o, "issuer_cik").select(
+        "security_id", "owner_cik", "known", "off", "nsub"
+    )
+
+
+def _stake_lines80(owners: list) -> pl.DataFrame:
+    """IN27's ``_stake_lines27`` (catalogue I6's stake reports, non-derivative common stock)
+    restricted to ``owners``, read lazily so that only their lines are loaded (memory)."""
+    from veyra.sec import insider as INS
+
+    title = pl.col("security_title").fill_null("").str.to_lowercase()
+    common = title.str.contains(_COMMON27) & ~title.str.contains(_NOTCOMMON27)
+    keep = [
+        pl.col("owner_cik").is_in(owners), pl.col("in_universe"), ~pl.col("amendment"),
+        pl.col("known") <= LAST_KNOWN, common, ~pl.col("derivative"),
+        pl.col("shares_after").is_not_null(), pl.col("shares_after") >= 0,
+        _person_inside(pl.col("is_officer"), pl.col("is_director")),
+    ]  # fmt: skip
+    nat = pl.col("nature").fill_null("").str.to_lowercase().str.replace_all(r"[^a-z0-9]", "")
+    acct = pl.when(pl.col("ownership") == "I").then(pl.lit("I") + nat).otherwise(pl.lit("D"))
+    cols = ["issuer_cik", "owner_cik", "known", "accepted", "accn", "line_sk", "d", "acct",
+            "shares_after"]  # fmt: skip
+    t = (
+        pl.scan_parquet(INS.TRADES_PATH)
+        .filter(
+            *keep,
+            pl.col("form").is_in(["4", "5"]),
+            pl.col("trans_date").is_not_null(),
+            pl.col("trans_date") <= pl.col("filed"),
+            pl.col("trans_date") >= pl.col("filed") - pl.duration(days=1100),
+        )  # fmt: skip
+        .with_columns(pl.col("trans_date").alias("d"), acct.alias("acct"))
+        .select(cols)
+    )
+    h = (
+        pl.scan_parquet(INS.HOLDINGS_PATH)
+        .filter(*keep, pl.col("form").is_in(["3", "4", "5"]))
+        .with_columns(
+            pl.min_horizontal(pl.col("period").fill_null(pl.col("known")), pl.col("known")).alias(
+                "d"
+            ),
+            acct.alias("acct"),
+        )  # fmt: skip
+        .select(cols)
+    )
+    k = ["issuer_cik", "owner_cik", "acct", "known"]
+    f = (
+        pl.concat([t, h])
+        .collect(engine="streaming")
+        .sort(k + ["accepted", "accn", "d", "line_sk"])
+        .group_by(k, maintain_order=True)
+        .agg(pl.col("d").last(), pl.col("shares_after").last().alias("sa"))
+    )
+    from veyra.research.alphas.dx import _ev_common as E
+
+    return E.with_security(f.rename({"d": "trans_date"}), "issuer_cik").select(
+        "security_id", "owner_cik", "known", "trans_date", "acct", "sa"
+    )
+
+
+def _stake_acct80(p, c: Ctx, owners: list) -> pl.DataFrame:
+    """IN32's ``_stake_acct32`` on ``_stake_lines80(owners)``: account intervals (``c``,
+    ``owner_cik``, ``acct``, ``sr``, ``se``, ``v``) sorted by ``sr``."""
+    f = _stake_lines80(owners)
+    col, rk, rd = _cols_rows(p, f)
+    ok = (col >= 0) & (rk < p.T)
+    f, col, rk, rd = f.filter(pl.Series(ok)), col[ok], rk[ok], rd[ok]
+    rd = np.clip(rd, np.maximum(rk - SPLIT_LAG27, 0), rk)
+    v = f["sa"].to_numpy() / _scum27(p, c)[np.minimum(rd, p.T - 1), col]
+    x = _stop27(p, f["known"], STAKE_DAYS27)
+    g = (
+        f.select("owner_cik", "acct", "known")
+        .with_columns(
+            pl.Series("c", col), pl.Series("r", rk), pl.Series("x", x), pl.Series("v", v)
+        )  # fmt: skip
+        .sort("c", "owner_cik", "acct", "r", "known", maintain_order=True)
+        .group_by("c", "owner_cik", "acct", "r", maintain_order=True)
+        .agg(pl.col("v").last(), pl.col("x").last())
+    )
+    nxt = pl.col("r").shift(-1).over("c", "owner_cik", "acct").fill_null(p.T)
+    g = g.with_columns(pl.min_horizontal(pl.col("x"), nxt).alias("e"))
+    g = g.filter(pl.col("e") > pl.col("r"))
+    return g.select("c", "owner_cik", "acct", pl.col("r").alias("sr"), pl.col("e").alias("se"),
+                    "v").sort("sr")  # fmt: skip
+
+
+def _roster80(p, c: Ctx) -> pl.DataFrame:
+    """ROSTER intervals of officers and directors who are people with an owner-day on the panel
+    (``_omap80``): (``c``, ``owner_cik``, ``r``,
+    ``e``, ``off``): from the K of a filing (row ``r``) to 400 days after or the owner's next
+    filing at the column (``e``, exclusive), none after a "no longer subject" filing; ``off``:
+    that filing says officer. Contiguous intervals with the same ``off`` are merged."""
+
+    def build():
+        ro = _roster_lines80(_omap80(p, c)["owner_cik"].to_list())
+        col, rk, _ = _cols_rows(p, ro)
+        stop = _stop27(p, ro["known"], ROSTER_DAYS)
+        f = (
+            ro.select("owner_cik", "nsub", "off")
+            .with_columns(pl.Series("c", col), pl.Series("r", rk), pl.Series("x", stop))
+            .filter((pl.col("c") >= 0) & (pl.col("r") < p.T))
+            .group_by("c", "owner_cik", "r")
+            .agg(pl.col("nsub").any(), pl.col("off").any(), pl.col("x").max())
+            .sort("c", "owner_cik", "r")
+        )
+        nxt = pl.col("r").shift(-1).over("c", "owner_cik").fill_null(p.T)
+        f = f.with_columns(pl.min_horizontal(pl.col("x"), nxt).alias("e"))
+        f = f.filter(~pl.col("nsub") & (pl.col("e") > pl.col("r"))).sort("c", "owner_cik", "r")
+        new = (
+            (pl.col("c") != pl.col("c").shift(1))
+            | (pl.col("owner_cik") != pl.col("owner_cik").shift(1))
+            | (pl.col("r") != pl.col("e").shift(1))
+            | (pl.col("off") != pl.col("off").shift(1))
+        ).fill_null(True)
+        f = f.with_columns(new.cum_sum().alias("b"))
+        f = f.group_by("b", maintain_order=True).agg(
+            pl.col("c").first(), pl.col("owner_cik").first(), pl.col("r").min(),
+            pl.col("e").max(), pl.col("off").first(),
+        )  # fmt: skip
+        return f.select("c", pl.col("owner_cik").cast(pl.String), "r", "e", "off")
+
+    return c.get("r2in80_roster", build)
+
+
+def _od80(p, c: Ctx) -> pl.DataFrame:
+    """Owner-days (``r`` = row of K, ``c``, ``owner_cik``) with ``dpv``, ``dsv`` and ``net`` =
+    dpv - dsv: IN1's discretionary purchase lines and XS21's discretionary sale lines priced
+    within +-20% of the close of the trade session (or of K-1), trade date at most 63 sessions
+    before K, no value floor."""
+
+    def build():
+        from veyra.research.alphas.r2 import cross_source as CS
+
+        parts = []
+        for lines, side in ((_buy_lines(), "b"), (CS._sell_lines21(), "s")):
+            col, rk, rtd = _cols_rows(p, lines)
+            ok = (col >= 0) & (rk >= 1) & (rk < p.T) & (rk - rtd <= STALE80)
+            col, rk, rtd = col[ok], rk[ok], rtd[ok]
+            lines = lines.filter(pl.Series(ok))
+            rpx = np.minimum(rtd, rk - 1)
+            good = rpx >= 0
+            px = np.full(len(rk), np.nan)
+            px[good] = np.asarray(p.close[rpx[good], col[good]], dtype=np.float64)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                band = np.abs(lines["price"].to_numpy() / px - 1.0) <= 0.2
+            v = lines["shares"].to_numpy() * lines["price"].to_numpy()
+            parts.append(
+                pl.DataFrame(
+                    {"r": rk, "c": col, "owner_cik": lines["owner_cik"], "v": v, "side": side}
+                ).filter(pl.Series(band))  # fmt: skip
+            )
+        k = ["r", "c", "owner_cik"]
+        od = pl.concat(parts).group_by(k).agg(
+            pl.col("v").filter(pl.col("side") == "b").sum().alias("dpv"),
+            pl.col("v").filter(pl.col("side") == "s").sum().alias("dsv"),
+        )  # fmt: skip
+        od = od.with_columns((pl.col("dpv") - pl.col("dsv")).alias("net"))
+        return od.with_columns(pl.col("owner_cik").cast(pl.String)).sort(k)
+
+    return c.get("r2in80_od", build)
+
+
+def _multi80(p, c: Ctx) -> pl.DataFrame:
+    """(``owner_cik``, ``o``): ``_omap80``'s owners with two or more columns among their roster
+    intervals on the panel (the only owners who can have two universe companies at some t; the
+    rest are dropped before the daily rows are built, for memory: an exact filter)."""
+
+    def build():
+        m = _roster80(p, c).group_by("owner_cik").agg(pl.col("c").n_unique().alias("nc"))
+        m = m.filter(pl.col("nc") >= 2).select("owner_cik")
+        return _omap80(p, c).join(m, on="owner_cik").sort("o")
+
+    return c.get("r2in80_multi", build)
+
+
+def _odi80(p, c: Ctx) -> pl.DataFrame:
+    """``_od80`` with ``owner_cik`` replaced by an integer code (UInt32, in the order of the
+    CIK strings; ``_omap80``)."""
+
+    def build():
+        return (
+            _od80(p, c)
+            .join(_omap80(p, c), on="owner_cik")
+            .drop("owner_cik")
+            .rename({"o": "owner_cik"})
+        )
+
+    return c.get("r2in80_odi", build)
+
+
+def _omap80(p, c: Ctx) -> pl.DataFrame:
+    """(``owner_cik``, ``o``): an integer code per owner with an owner-day on the panel."""
+    return c.get(
+        "r2in80_omap",
+        lambda: _od80(p, c).select("owner_cik").unique().sort("owner_cik").with_row_index("o"),
+    )
+
+
+def _ad80(p, c: Ctx, w: int = W80) -> pl.DataFrame:
+    """Daily rows (``t``, ``c``, ``owner_cik``: ``_omap80``'s integer code) for every universe
+    issuer on the roster of an owner who, at t, has >= 2 universe issuers on the roster and an
+    owner-day at one of them with K in (t - w, t]: ``off``, ``net`` (sum over the owner-days at
+    this issuer in the window), ``k`` (their number), ``stk`` (STAKEV at t, NaN where STAKE is
+    missing) and ``a`` = clip(net / max(STAKEV, $50,000), -1, 1), 0 where k == 0. Owners with
+    fewer issuers or no owner-day there are dropped here (every score needs both)."""
+
+    def build():
+        od = _odi80(p, c)
+        if od.height == 0:  # no owner-day on this panel (the gate's synthetic ids)
+            sch = {"t": pl.Int64, "c": pl.Int64, "owner_cik": pl.UInt32, "off": pl.Boolean}
+            sch |= {"net": pl.Float64, "k": pl.Int64, "stk": pl.Float64, "a": pl.Float64}
+            return pl.DataFrame(schema=sch)
+        om = _multi80(p, c)
+        od = od.filter(pl.col("owner_cik").is_in(om["o"].implode()))
+        ro = _roster80(p, c).join(om, on="owner_cik").drop("owner_cik").rename({"o": "owner_cik"})
+        f = od.select("owner_cik", "r").unique().sort("owner_cik", "r")
+        gap = pl.col("r").diff().over("owner_cik")
+        f = f.with_columns((gap.is_null() | (gap >= w)).cum_sum().alias("b"))
+        sp = f.group_by("b").agg(
+            pl.col("owner_cik").first(), pl.col("r").min().alias("s"),
+            (pl.col("r").max() + w).alias("x"),
+        )  # fmt: skip
+        j = ro.join(sp.drop("b"), on="owner_cik").with_columns(
+            pl.max_horizontal("r", "s").alias("a0"),
+            pl.min_horizontal("e", "x", pl.lit(p.T)).alias("a1"),
+        )  # fmt: skip
+        j = j.filter(pl.col("a1") > pl.col("a0")).sort("owner_cik", "c", "a0")
+        del f, sp, ro
+        # expand to daily rows in blocks of whole owners (memory)
+        g2 = ["owner_cik", "t"]
+        a0, a1 = j["a0"].to_numpy(), j["a1"].to_numpy()
+        n = a1 - a0
+        own = j["owner_cik"].to_numpy()
+        first = np.flatnonzero(np.r_[True, own[1:] != own[:-1]])
+        cum = np.cumsum(n)[first - 1].astype(np.int64)
+        cum[0] = 0
+        cuts = first[np.r_[0, np.flatnonzero(np.diff(cum // CHUNK80)) + 1]].tolist() + [len(n)]
+        univ = np.asarray(c.univ, dtype=bool)
+        jc, joff = j["c"].to_numpy().astype(np.int32), j["off"].to_numpy()
+        parts = []
+        for lo, hi in zip(cuts[:-1], cuts[1:], strict=True):
+            nn = n[lo:hi]
+            idx = np.repeat(np.arange(lo, hi, dtype=np.int32), nn)
+            t = (np.arange(nn.sum()) - np.repeat(np.cumsum(nn) - nn, nn)).astype(np.int32)
+            t += a0[idx].astype(np.int32)
+            cc = jc[idx]
+            keep = univ[t, cc]
+            idx, t, cc = idx[keep], t[keep], cc[keep]
+            parts.append(
+                pl.DataFrame({"t": t, "c": cc, "owner_cik": own[idx], "off": joff[idx]}).filter(
+                    pl.len().over(g2) >= 2
+                )
+            )
+        del j
+        d = (
+            pl.concat(parts)
+            .with_columns(pl.col("t").cast(pl.Int64), pl.col("c").cast(pl.Int64))
+            .sort("t")
+        )
+        del parts
+        # window sums of net and counts by running sums at t and t - w
+        k = ["c", "owner_cik"]
+        g = (
+            od.sort(k + ["r"])
+            .with_columns(
+                pl.col("net").cum_sum().over(k).alias("cn"),
+                pl.int_range(1, pl.len() + 1).over(k).alias("ck"),
+            )
+            .select(k + ["r", "cn", "ck"])
+            .sort("r")
+        )  # fmt: skip
+        d = d.with_columns((pl.col("t") - w).alias("tw"))
+        d = d.join_asof(g, left_on="t", right_on="r", by=k, strategy="backward").drop("r")
+        d = d.sort("tw").join_asof(
+            g.rename({"cn": "cn0", "ck": "ck0"}), left_on="tw", right_on="r", by=k,
+            strategy="backward",
+        ).drop("r")  # fmt: skip
+        d = (
+            d.with_columns(
+                (pl.col("cn").fill_null(0.0) - pl.col("cn0").fill_null(0.0)).alias("net"),
+                (pl.col("ck").fill_null(0) - pl.col("ck0").fill_null(0)).alias("k"),
+            )
+            .with_columns(pl.when(pl.col("k") > 0).then(pl.col("net")).otherwise(0.0).alias("net"))
+            .select("t", "c", "owner_cik", "off", "net", "k")
+            .filter((pl.col("k") > 0).any().over(g2))
+        )  # fmt: skip
+        # STAKEV at t (traded issuers only: a is 0 elsewhere)
+        q = d.filter(pl.col("k") > 0).select("c", "owner_cik", "t")
+        st = _stake_acct80(p, c, om["owner_cik"].to_list()).join(om, on="owner_cik")
+        st = st.drop("owner_cik")
+        st = st.rename({"o": "owner_cik"}).sort("sr")
+        sk = _stake_at32(st, q, "t")
+        del st, q
+        tt, sc = sk["t"].to_numpy(), sk["c"].to_numpy()
+        r1 = np.maximum(tt - 1, 0)
+        pv = _scum27(p, c)[r1, sc] * np.asarray(p.close[r1, sc], dtype=np.float64)
+        sk = sk.with_columns(pl.Series("stk", sk["stk"].to_numpy() * np.where(tt >= 1, pv, np.nan)))
+        d = d.join(sk, on=["c", "owner_cik", "t"], how="left")
+        stk = d["stk"].fill_null(np.nan).to_numpy()
+        with np.errstate(invalid="ignore"):
+            den = np.where(np.isfinite(stk) & (stk > FLOOR80), stk, FLOOR80)
+        a = np.clip(d["net"].to_numpy() / den, -1.0, 1.0)
+        a = np.where(d["k"].to_numpy() > 0, a, 0.0)
+        return d.with_columns(pl.Series("stk", stk), pl.Series("a", a)).sort("t", "owner_cik", "c")
+
+    return c.get(f"r2in80_ad{w}", build)
+
+
+def _rel80(p, c: Ctx, w: int = W80, pair: str = "all", who: str = "all",
+           sgn: bool = False) -> pl.DataFrame:  # fmt: skip
+    """``_ad80``'s rows of owners with >= 2 universe issuers and a traded issuer at t, with
+    ``rel`` = a - the mean of a over the owner's other issuers and ``tr`` (an owner-day at this
+    issuer in the window). ``pair``: "all"; "same" (other issuers in the same 2-digit SIC
+    only); "diff" (other issuers in another SIC only). ``who``: "all", or "offdir" (owners who
+    are an officer at one issuer and an outside director at another at t). ``sgn``: a = the
+    sign of net, where |net| >= $10,000 (smaller nets count as no trade)."""
+    d = _ad80(p, c, w)
+    if sgn:
+        tr = (d["k"] > 0) & (d["net"].abs() >= SGN80)
+        d = d.with_columns(
+            pl.Series("tr", tr), pl.when(tr).then(pl.col("net").sign()).otherwise(0.0).alias("a")
+        )  # fmt: skip
+    else:
+        d = d.with_columns((pl.col("k") > 0).alias("tr"))
+    g = ["owner_cik", "t"]
+    d = d.with_columns(
+        pl.len().over(g).alias("n"), pl.col("a").sum().over(g).alias("A"),
+        pl.col("tr").sum().over(g).alias("ntr"), pl.col("off").sum().over(g).alias("noff"),
+    ).filter((pl.col("n") >= 2) & (pl.col("ntr") >= 1))  # fmt: skip
+    if who == "offdir":
+        d = d.filter((pl.col("noff") >= 1) & (pl.col("noff") < pl.col("n")))
+    if pair == "all":
+        return d.with_columns(
+            (pl.col("a") - (pl.col("A") - pl.col("a")) / (pl.col("n") - 1)).alias("rel")
+        )
+    sic = np.asarray(c.sic)[d["t"].to_numpy(), d["c"].to_numpy()]
+    gs = g + ["sic"]
+    d = d.with_columns(pl.Series("sic", sic)).with_columns(
+        pl.len().over(gs).alias("ns"), pl.col("a").sum().over(gs).alias("As"),
+        pl.col("tr").sum().over(gs).alias("ntrs"),
+    )  # fmt: skip
+    if pair == "same":
+        d = d.filter((pl.col("sic") >= 0) & (pl.col("ns") >= 2) & (pl.col("ntrs") >= 1))
+        rel = pl.col("a") - (pl.col("As") - pl.col("a")) / (pl.col("ns") - 1)
+    else:
+        nd = pl.col("n") - pl.col("ns")
+        d = d.filter((pl.col("sic") >= 0) & (nd >= 1)
+                     & (pl.col("tr") | (pl.col("ntr") - pl.col("ntrs") >= 1)))  # fmt: skip
+        rel = pl.col("a") - (pl.col("A") - pl.col("As")) / nd
+    return d.with_columns(rel.alias("rel"))
+
+
+def _sc80(p, c: Ctx, w: int = W80, form: str = "rel", pair: str = "all", who: str = "all",
+          sgn: bool = False, live: bool = False) -> np.ndarray:  # fmt: skip
+    """Score: the sum over owners of ``form`` per (t, issuer): "rel" (catalogue); "traded"
+    (rel on the issuers the owner traded only); "notsold" (rel on the issuers they did not trade:
+    minus the mean of their other issuers' a); "own" (the owner's own a, traded issuers only,
+    no comparison). 0 for names without a term; NaN on sessions with fewer than 20 names with
+    one, and for every name without one when ``live``."""
+    d = _rel80(p, c, w, pair, who, sgn)
+    if form == "traded":
+        d = d.filter(pl.col("tr"))
+    elif form == "notsold":
+        d = d.filter(~pl.col("tr"))
+    x = (d["a"] if form == "own" else d["rel"]).to_numpy().astype(np.float64)
+    if form == "own":
+        m = d["tr"].to_numpy()
+        d, x = d.filter(pl.Series(m)), x[m]
+    t, cc = d["t"].to_numpy(), d["c"].to_numpy()
+    out = np.zeros((p.T, p.N), dtype=np.float64)
+    np.add.at(out, (t, cc), x)
+    on = np.zeros((p.T, p.N), dtype=bool)
+    on[t, cc] = True
+    out = _thin(c, out.astype(np.float32), on)
+    if live:
+        out[~on] = np.nan
+    return out
+
+
+_N80 = "r2_in80_dual_insider_relative"
+_DESC80 = (
+    "IN80: one person, several companies: which one do they favour? Officers and directors "
+    "(people, same reporting-owner CIK) on the roster of 2 or more universe companies at t; a(o, "
+    "i) = (discretionary purchases - discretionary sales by the owner at i with K in the last W "
+    "sessions) / max(STAKEV(o, i), $50,000), clipped to +-1, 0 where the owner did not trade "
+    "there; rel(o, i) = a(o, i) - the mean of a(o, j) over the owner's other companies, for "
+    "owners with a trade at one of them in the window"
+)
+_CAT80 = "; score = sum of rel over owners (0 for names without one)"
+
+
+@alpha(_N80, FAMILY, "IN80", _DESC80 + ", W = 63" + _CAT80, horizon="1-3m")
+def in80_main(p, c):
+    return _sc80(p, c)
+
+
+@alpha(_N80 + "__w126", FAMILY, "IN80", _DESC80 + ", W = 126" + _CAT80, horizon="1-3m")
+def in80_w126(p, c):
+    return _sc80(p, c, w=126)
+
+
+@alpha(_N80 + "__w21", FAMILY, "IN80", _DESC80 + ", W = 21 (short hold)" + _CAT80,
+       horizon="1-3m")  # fmt: skip
+def in80_w21(p, c):
+    return _sc80(p, c, w=21)
+
+
+@alpha(_N80 + "__sgn", FAMILY, "IN80", _DESC80 + ", W = 63; a = sign of the net value where "
+       "it is at least $10,000 (variant b)" + _CAT80, horizon="1-3m")  # fmt: skip
+def in80_sgn(p, c):
+    return _sc80(p, c, sgn=True)
+
+
+@alpha(_N80 + "__same", FAMILY, "IN80", _DESC80 + ", W = 63; the other companies in the same "
+       "2-digit SIC only (variant c)" + _CAT80, horizon="1-3m")  # fmt: skip
+def in80_same(p, c):
+    return _sc80(p, c, pair="same")
+
+
+@alpha(_N80 + "__diff", FAMILY, "IN80", _DESC80 + ", W = 63; the other companies in another "
+       "2-digit SIC only (variant c)" + _CAT80, horizon="1-3m")  # fmt: skip
+def in80_diff(p, c):
+    return _sc80(p, c, pair="diff")
+
+
+@alpha(_N80 + "__offdir", FAMILY, "IN80", _DESC80 + ", W = 63; only owners who are an officer "
+       "at one company and an outside director at another (variant d)" + _CAT80,
+       horizon="1-3m")  # fmt: skip
+def in80_offdir(p, c):
+    return _sc80(p, c, who="offdir")
+
+
+@alpha(_N80 + "__z", FAMILY, "IN80", _DESC80 + ", W = 63" + _CAT80 + "; z transform",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in80_z(p, c):
+    return _sc80(p, c)
+
+
+@alpha(_N80 + "__live", FAMILY, "IN80", _DESC80 + ", W = 63" + _CAT80.replace(
+       "0 for names without one", "no position for names without one"), horizon="1-3m")  # fmt: skip
+def in80_live(p, c):
+    return _sc80(p, c, live=True)
+
+
+@alpha(_N80 + "__mkt", FAMILY, "IN80", _DESC80 + ", W = 63" + _CAT80 + "; market + style "
+       "neutral (the comparison runs across industries)", neutral="market+style",
+       horizon="1-3m")  # fmt: skip
+def in80_mkt(p, c):
+    return _sc80(p, c)
+
+
+@alpha(_N80 + "__notsold", FAMILY, "IN80", _DESC80 + ", W = 63; the not-traded leg only: on "
+       "companies where the owner did not trade, rel = -(the mean a of their other companies); "
+       "score = its sum over owners (doubt test)", horizon="1-3m")  # fmt: skip
+def in80_notsold(p, c):
+    return _sc80(p, c, form="notsold")
+
+
+@alpha(_N80 + "__traded", FAMILY, "IN80", _DESC80 + ", W = 63; the traded leg only: rel on the "
+       "companies where the owner traded; score = its sum over owners (doubt test)",
+       horizon="1-3m")  # fmt: skip
+def in80_traded(p, c):
+    return _sc80(p, c, form="traded")
+
+
+@alpha(_N80 + "__ctrl_own", FAMILY, "IN80", _DESC80 + ", W = 63; control: the owner's own a on "
+       "the companies they traded, no comparison; score = its sum over owners",
+       horizon="1-3m")  # fmt: skip
+def in80_ctrl_own(p, c):
+    return _sc80(p, c, form="own")
+
+
+# IN80 batch 3 (after batches 1-2): the not-traded leg carries the result and the traded leg
+# loses, so the not-traded leg gets its own forms, its sides and characteristic controls (does
+# any company of a trading multi-company insider do as well, whatever the trade?).
+
+
+def _ns80(p, c: Ctx, w: int = W80, sel: str = "all", x: str = "rel", sgn: bool = False,
+          rows: str = "ns") -> np.ndarray:  # fmt: skip
+    """Score over the rows of ``_rel80`` (``rows`` "ns": the companies the owner did not trade;
+    "all": every company of an active owner). ``sel``: "all"; "sell" (rel > 0 there: the owner
+    is a net seller elsewhere); "buy" (rel < 0: a net buyer elsewhere). ``x``: "rel", or "one"
+    (+1 per owner: a characteristic control). Summed over owners; 0 for names without a term;
+    NaN on sessions with fewer than 20 names with one."""
+    d = _rel80(p, c, w, sgn=sgn)
+    if rows == "ns":
+        d = d.filter(~pl.col("tr"))
+    if sel == "sell":
+        d = d.filter(pl.col("rel") > 0)
+    elif sel == "buy":
+        d = d.filter(pl.col("rel") < 0)
+    v = np.ones(d.height) if x == "one" else d["rel"].to_numpy().astype(np.float64)
+    t, cc = d["t"].to_numpy(), d["c"].to_numpy()
+    out = np.zeros((p.T, p.N), dtype=np.float64)
+    np.add.at(out, (t, cc), v)
+    on = np.zeros((p.T, p.N), dtype=bool)
+    on[t, cc] = True
+    return _thin(c, out.astype(np.float32), on)
+
+
+_NS80 = (
+    ", W = {w}; the not-traded leg: on companies where the owner did not trade, rel = -(the "
+    "mean a of their other companies)"
+)
+
+
+@alpha(_N80 + "__ns_sell", FAMILY, "IN80", _DESC80 + _NS80.format(w=63) + ", where the owner is a "
+       "net seller elsewhere (rel > 0); score = its sum over owners", horizon="1-3m")  # fmt: skip
+def in80_ns_sell(p, c):
+    return _ns80(p, c, sel="sell")
+
+
+@alpha(_N80 + "__ns_buy", FAMILY, "IN80", _DESC80 + _NS80.format(w=63) + ", where the owner is a "
+       "net buyer elsewhere (rel < 0); score = its sum over owners", horizon="1-3m")  # fmt: skip
+def in80_ns_buy(p, c):
+    return _ns80(p, c, sel="buy")
+
+
+@alpha(_N80 + "__ctrl_nsany", FAMILY, "IN80", _DESC80 + ", W = 63; control: +1 per owner on "
+       "every company where an active owner did not trade, whatever they did elsewhere",
+       horizon="1-3m")  # fmt: skip
+def in80_ctrl_nsany(p, c):
+    return _ns80(p, c, x="one")
+
+
+@alpha(_N80 + "__ctrl_any", FAMILY, "IN80", _DESC80 + ", W = 63; control: +1 per owner on every "
+       "company of an active owner, traded or not", horizon="1-3m")  # fmt: skip
+def in80_ctrl_any(p, c):
+    return _ns80(p, c, x="one", rows="all")
+
+
+@alpha(_N80 + "__ns_w21", FAMILY, "IN80", _DESC80 + _NS80.format(w=21) + "; score = its sum over "
+       "owners", horizon="1-3m")  # fmt: skip
+def in80_ns_w21(p, c):
+    return _ns80(p, c, w=21)
+
+
+@alpha(_N80 + "__ns_w126", FAMILY, "IN80", _DESC80 + _NS80.format(w=126) + "; score = its sum "
+       "over owners", horizon="1-3m")  # fmt: skip
+def in80_ns_w126(p, c):
+    return _ns80(p, c, w=126)
+
+
+@alpha(_N80 + "__ns_sgn", FAMILY, "IN80", _DESC80 + _NS80.format(w=63) + ", a = the sign of the "
+       "net value where it is at least $10,000; score = its sum over owners", horizon="1-3m")  # fmt: skip
+def in80_ns_sgn(p, c):
+    return _ns80(p, c, sgn=True)
+
+
+@alpha(_N80 + "__ns_mkt", FAMILY, "IN80", _DESC80 + _NS80.format(w=63) + "; score = its sum over "
+       "owners; market + style neutral", neutral="market+style", horizon="1-3m")  # fmt: skip
+def in80_ns_mkt(p, c):
+    return _ns80(p, c)
+
+
+# IN80 batch 4 (after batch 3): split the comparison by side (the thesis's own case is "sells
+# one, holds the other"), a pure within-person book (names with a term only), a longer window
+# for the not-traded leg, and its characteristic control at W = 126.
+
+
+def _side80(p, c: Ctx, w: int = W80) -> pl.DataFrame:
+    """``_ad80``'s rows with the window's purchases and sales apart: ``ab`` = clip(dpV / max(
+    STAKEV, $50,000), 0, 1) and ``as`` = clip(-dsV / max(STAKEV, $50,000), -1, 0), each 0 where
+    the owner has no owner-day of that side at the issuer in the window; ``tb``, ``ts``: such an
+    owner-day exists."""
+
+    def build():
+        d = _ad80(p, c, w)
+        if d.height == 0:  # no owner-day on this panel (the gate's synthetic ids)
+            e = [pl.lit(False).alias("tb"), pl.lit(False).alias("ts")]
+            e += [pl.lit(0.0).alias("ab"), pl.lit(0.0).alias("as")]
+            return d.select("t", "c", "owner_cik").with_columns(e)
+        od = _odi80(p, c)
+        k = ["c", "owner_cik"]
+        g = (
+            od.sort(k + ["r"])
+            .with_columns(
+                pl.col("dpv").cum_sum().over(k).alias("cb"),
+                pl.col("dsv").cum_sum().over(k).alias("cs"),
+                (pl.col("dpv") > 0).cast(pl.Int64).cum_sum().over(k).alias("kb"),
+                (pl.col("dsv") > 0).cast(pl.Int64).cum_sum().over(k).alias("ks"),
+            )
+            .select(k + ["r", "cb", "cs", "kb", "ks"])
+            .sort("r")
+        )  # fmt: skip
+        g0 = g.rename({"cb": "cb0", "cs": "cs0", "kb": "kb0", "ks": "ks0"})
+        q = (
+            d.filter(pl.col("k") > 0)
+            .select("t", "c", "owner_cik", (pl.col("t") - w).alias("tw"))
+            .sort("t")
+            .join_asof(g, left_on="t", right_on="r", by=k, strategy="backward")
+            .drop("r")
+            .sort("tw")
+            .join_asof(g0, left_on="tw", right_on="r", by=k, strategy="backward")
+            .drop("r")
+        )  # fmt: skip
+        z = [pl.col(x).fill_null(0) for x in ("cb", "cs", "kb", "ks", "cb0", "cs0", "kb0", "ks0")]
+        q = q.with_columns(z).select(
+            "t", "c", "owner_cik", (pl.col("cb") - pl.col("cb0")).alias("dpw"),
+            (pl.col("cs") - pl.col("cs0")).alias("dsw"), (pl.col("kb") - pl.col("kb0")).alias("nb"),
+            (pl.col("ks") - pl.col("ks0")).alias("nsl"),
+        )  # fmt: skip
+        d = d.join(q, on=["t", "c", "owner_cik"], how="left").with_columns(
+            pl.col("dpw").fill_null(0.0), pl.col("dsw").fill_null(0.0),
+            (pl.col("nb").fill_null(0) > 0).alias("tb"), (pl.col("nsl").fill_null(0) > 0).alias("ts"),
+        )  # fmt: skip
+        stk = d["stk"].to_numpy()
+        with np.errstate(invalid="ignore"):
+            den = np.where(np.isfinite(stk) & (stk > FLOOR80), stk, FLOOR80)
+        ab = np.where(d["tb"].to_numpy(), np.clip(d["dpw"].to_numpy() / den, 0.0, 1.0), 0.0)
+        a_s = np.where(d["ts"].to_numpy(), np.clip(-d["dsw"].to_numpy() / den, -1.0, 0.0), 0.0)
+        return d.select("t", "c", "owner_cik", "tb", "ts").with_columns(
+            pl.Series("ab", ab), pl.Series("as", a_s)
+        )
+
+    return c.get(f"r2in80_side{w}", build)
+
+
+def _ss80(p, c: Ctx, w: int = W80, side: str = "sell", live: bool = False) -> np.ndarray:
+    """The catalogue score with a from one side only (``side`` "sell": a = clip(-dsV / max(
+    STAKEV, $50,000), -1, 0); "buy": a = clip(dpV / max(STAKEV, $50,000), 0, 1)): owners with >= 2
+    universe issuers and an owner-day of that side at one of them in the window; rel = a - the
+    mean of a over their other issuers, summed over owners. ``live``: no position for names
+    without a term (a within-person book)."""
+    d = _side80(p, c, w)
+    a, tr = ("as", "ts") if side == "sell" else ("ab", "tb")
+    d = d.select("t", "c", "owner_cik", pl.col(a).alias("a"), pl.col(tr).alias("tr"))
+    g = ["owner_cik", "t"]
+    d = d.with_columns(
+        pl.len().over(g).alias("n"), pl.col("a").sum().over(g).alias("A"),
+        pl.col("tr").sum().over(g).alias("ntr"),
+    ).filter((pl.col("n") >= 2) & (pl.col("ntr") >= 1))  # fmt: skip
+    rel = (d["a"] - (d["A"] - d["a"]) / (d["n"] - 1)).to_numpy().astype(np.float64)
+    t, cc = d["t"].to_numpy(), d["c"].to_numpy()
+    out = np.zeros((p.T, p.N), dtype=np.float64)
+    np.add.at(out, (t, cc), rel)
+    on = np.zeros((p.T, p.N), dtype=bool)
+    on[t, cc] = True
+    out = _thin(c, out.astype(np.float32), on)
+    if live:
+        out[~on] = np.nan
+    return out
+
+
+_SIDE80 = ", W = 63; a from {s} only: a = clip({f} / max(STAKEV, $50,000)), 0 without one"
+
+
+@alpha(_N80 + "__sellside", FAMILY, "IN80", _DESC80 + _SIDE80.format(s="sales", f="-dsV")
+       + _CAT80, horizon="1-3m")  # fmt: skip
+def in80_sellside(p, c):
+    return _ss80(p, c, side="sell")
+
+
+@alpha(_N80 + "__sellside_live", FAMILY, "IN80", _DESC80 + _SIDE80.format(s="sales", f="-dsV")
+       + "; score = sum of rel over owners, no position for names without one (long the "
+       "companies not sold against the ones sold, within the same people)", horizon="1-3m")  # fmt: skip
+def in80_sellside_live(p, c):
+    return _ss80(p, c, side="sell", live=True)
+
+
+@alpha(_N80 + "__buyside", FAMILY, "IN80", _DESC80 + _SIDE80.format(s="purchases", f="dpV")
+       + _CAT80, horizon="1-3m")  # fmt: skip
+def in80_buyside(p, c):
+    return _ss80(p, c, side="buy")
+
+
+@alpha(_N80 + "__ns_w252", FAMILY, "IN80", _DESC80 + _NS80.format(w=252) + "; score = its sum "
+       "over owners (plateau check)", horizon="3-12m")  # fmt: skip
+def in80_ns_w252(p, c):
+    return _ns80(p, c, w=252)
+
+
+@alpha(_N80 + "__ctrl_nsany_w126", FAMILY, "IN80", _DESC80 + ", W = 126; control: +1 per owner "
+       "on every company where an active owner did not trade, whatever they did elsewhere",
+       horizon="1-3m")  # fmt: skip
+def in80_ctrl_nsany_w126(p, c):
+    return _ns80(p, c, w=126, x="one")
+
+
+@alpha(_N80 + "__ns_w126_mkt", FAMILY, "IN80", _DESC80 + _NS80.format(w=126) + "; score = its "
+       "sum over owners; market + style neutral", neutral="market+style", horizon="1-3m")  # fmt: skip
+def in80_ns_w126_mkt(p, c):
+    return _ns80(p, c, w=126)
