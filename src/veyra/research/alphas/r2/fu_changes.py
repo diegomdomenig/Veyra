@@ -4716,3 +4716,453 @@ def fc32_rev_fade_h10(p, c):
 @_fc32("__xint_h5", f"__xint (|e| c residualised on e and c) held 5 sessions; {_B32}")
 def fc32_xint_h5(p, c):
     return _fc32_ev(p, c, _fc32_xint(p, c), h=5)
+
+
+# =========================================================================== FC33 accruals_at_filing
+# FC33 ``accruals_at_filing``: quarterly accruals predict returns from the filing date, beyond
+# the earnings surprise. Informed traders act on them only when the earnings news was good, so
+# after bad earnings news the accrual information is priced more slowly (Battalio, Lerman,
+# Livnat and Mendenhall 2012). Report: docs/alpha_research/reports/fu_changes/FC33.md.
+#
+# Per company x period end (rows where cfo_q, net_income_q and assets exist): ``acc =
+# (net_income_q - cfo_q) / ((assets + assets[1]) / 2)``, its seasonal adjustment ``acc_s =
+# acc - (acc[4] + acc[8]) / 2`` and the one-year form ``acc - acc[4]``. Each quarter is dated
+# at its own ``av``, the latest availability of its cfo_q, net_income_q and assets (in
+# practice the 10-Q/10-K, t_Q). Every other input counts only if it was public by ``av``
+# (decision 15): last quarter's assets, the lagged accruals acc[4] and acc[8] (each at its
+# own quarter's date), the TTM sums, the same quarter's release surprises ``eps_sue`` /
+# ``revenue_sue`` (joined on cik and period end), and FC10's ``SUR(cfo_q / A1)`` and
+# ``SUR((ni - cfo) / A1)`` (joined from FC10's frame); one first published later is missing,
+# so no row moves later. Rows where acc cannot be computed are still laid (NaN) and hide
+# older quarters. ``gap`` = business days from t_R (revenue_q's availability, else
+# net_income_q's) to ``av``.
+#
+# Score = -acc_s, HOLD(score, 20) from t_Q (age = sessions since ``av``; 0 = the first
+# session the 10-Q is usable). Live names take the score, other names are neutral (gated);
+# sessions with fewer than 50 live names have no position (FC10's count rule).
+#
+# Look-back (decision 12): acc_s reads 9 quarters back (acc[8] is scaled by the assets of
+# q-9), inside the panel's 500-day rule; the FC10 SUR inputs and the release surprises read
+# 13 and are blanked once the shown period end is too old (FC10's ``_fc10_lay`` rule).
+
+_FC33F: dict[str, pl.DataFrame] = {}
+_FC33_H = 20  # HOLD(score, 20) of the catalogue
+_FC33_N = 50  # count rule: at least this many live names on a session
+_FC33_WIN = 63  # population of the cross-sectional residuals: 10-Q usable in the last 63
+_FC33_DEPTH = {"acr_sur": 13, "c": 13, "esue": 13, "rsue": 13}  # quarters read back
+
+
+def _fc33_frame() -> pl.DataFrame:
+    """Per (cik, end): ``av``, ``acc``, ``acc_s``, ``acc_s4``, the TTM level ``acc_ttm``,
+    FC10's ``acr_sur`` and ``c``, the release's ``esue`` / ``rsue`` and ``gap``; every input
+    other than the quarter's own cfo_q, net_income_q and assets counted only if public by
+    ``av``."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    if "f" in _FC33F:
+        return _FC33F["f"]
+    col = pl.col
+    w = _fc10_wide()
+    w = _lag(w, ["assets"], 1, "_1")
+    w = _lag(w, ["assets"], 4, "_4")
+    base = w.filter(
+        col("cfo_q").is_not_null() & col("net_income_q").is_not_null() & (col("assets") > 0)
+    ).with_columns(_mx("cfo_q__av", "net_income_q__av", "assets__av").alias("av"))
+    base = _fc8_dedup(base, "av")
+    den = pl.when(_fc10_known("assets__av_1") & (col("assets_1") > 0)).then(
+        0.5 * (col("assets") + col("assets_1"))
+    )
+    ttm_ok = _fc10_known("cfo_ttm__av", "net_income_ttm__av", "assets__av_4") & (
+        col("assets_4") > 0
+    )
+    ttm = (col("net_income_ttm") - col("cfo_ttm")) / (0.5 * (col("assets") + col("assets_4")))
+    rev_ok = _fc10_known("revenue_q__av")
+    r = base.select(
+        "cik", "end", "av",
+        ((col("net_income_q") - col("cfo_q")) / den).alias("acc"),
+        pl.when(ttm_ok).then(ttm).alias("acc_ttm"),
+        pl.when(rev_ok).then(col("revenue_q__av")).otherwise(col("net_income_q__av")).alias("_tr"),
+    )  # fmt: skip
+    tr = r["_tr"].to_numpy().astype("datetime64[D]")
+    av = r["av"].to_numpy().astype("datetime64[D]")
+    gap = np.maximum(np.busday_count(tr, av), 0).astype(np.float64)
+    r = r.with_columns(pl.Series("gap", gap)).drop("_tr")
+    # seasonal adjustment: the same fiscal quarter one and two years earlier, each public by av
+    a = r.filter(col("acc").is_finite()).select("cik", "end", "av", "acc",
+                                                col("av").alias("acc__av"))  # fmt: skip
+    a = _lag(a, ["acc"], 4, "_4")
+    a = _lag(a, ["acc"], 8, "_8")
+    k4, k8 = col("acc__av_4") <= col("av"), col("acc__av_8") <= col("av")
+    s = a.select(
+        "cik", "end",
+        pl.when(k4 & k8).then(col("acc") - 0.5 * (col("acc_4") + col("acc_8"))).alias("acc_s"),
+        pl.when(k4).then(col("acc") - col("acc_4")).alias("acc_s4"),
+    )  # fmt: skip
+    r = r.join(s, on=["cik", "end"], how="left")
+    f10 = _fc10_fr().select("cik", "end", col("av").alias("_av10"),
+                            col("d_acr_sur").alias("acr_sur"), col("d_cfo_sur").alias("c"))  # fmt: skip
+    r = r.join(f10, on=["cik", "end"], how="left")
+    su = D.wide(["eps_sue", "revenue_sue"])
+    r = r.join(su, on=["cik", "end"], how="left")
+    known = {"acr_sur": "_av10", "c": "_av10", "esue": "eps_sue__av", "rsue": "revenue_sue__av"}
+    src = {"acr_sur": "acr_sur", "c": "c", "esue": "eps_sue", "rsue": "revenue_sue"}
+    r = r.select(
+        "cik", "end", "av", "acc", "acc_s", "acc_s4", "acc_ttm", "gap",
+        *[pl.when(col(known[k]) <= col("av")).then(col(src[k])).alias(k) for k in known],
+    )  # fmt: skip
+    _FC33F["f"] = r.sort("cik", "end")
+    return _FC33F["f"]
+
+
+def _fc33_lay(p, q: str) -> tuple[np.ndarray, np.ndarray]:
+    """(values, age) of FC33 frame column ``q`` on the panel, dated at the quarter's ``av``;
+    blanked where the oldest period end read would be more than 4 years old."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = _fc33_frame().select("cik", "end", pl.col(q).cast(pl.Float64).alias("x"),
+                              pl.col("av").alias("avail"))  # fmt: skip
+    v, s = D.lay(p, df)
+    room = _FC10_CAP_DAYS - (_FC33_DEPTH.get(q, 9) * 91.31 + 20)
+    if room < 500:  # the panel rule drops periods ended more than 500 days earlier
+        e, _ = D.lay(p, df.with_columns(pl.col("end").cast(pl.Int32).cast(pl.Float64).alias("x")))
+        today = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+        with np.errstate(invalid="ignore"):
+            v = np.where(today - e <= room, v, np.nan)
+    return v.astype(np.float32), D.age(s).astype(np.float32)
+
+
+def _fc33_v(p, c: Ctx, q: str) -> np.ndarray:
+    """``_fc33_lay`` values cached in the context (``r2fc33_v_<q>``; the age, the same for
+    every column of the frame, as ``r2fc33_age``)."""
+    k = f"r2fc33_v_{q}"
+    if k not in c.cached_keys():
+        v, a = _fc33_lay(p, q)
+        c.get(k, lambda: v)
+        if "r2fc33_age" not in c.cached_keys():
+            c.get("r2fc33_age", lambda: a)
+    return c.get(k, lambda: None)
+
+
+def _fc33_age(p, c: Ctx) -> np.ndarray:
+    """Sessions since the shown quarter's 10-Q became usable."""
+    if "r2fc33_age" not in c.cached_keys():
+        _fc33_v(p, c, "acc_s")
+    return c.get("r2fc33_age", lambda: None)
+
+
+_FC33_X = {  # input: (frame column, sign); high = expected to outperform
+    "s": ("acc_s", -1.0), "s4": ("acc_s4", -1.0), "lvl": ("acc", -1.0), "ttm": ("acc_ttm", -1.0),
+    "sur": ("acr_sur", -1.0), "c": ("c", 1.0), "e": ("esue", 1.0), "r": ("rsue", 1.0),
+}  # fmt: skip
+
+
+def _fc33_x(p, c: Ctx, k: str) -> np.ndarray:
+    """An input on the panel, signed: "s" -acc_s (the main), "s4" -(acc - acc[4]), "lvl"
+    -acc, "ttm" -TTM accruals over mean assets, "sur" -SUR((ni - cfo) / A1), "c" SUR(cfo /
+    A1), "e" eps_sue, "r" revenue_sue."""
+    q, sg = _FC33_X[k]
+    return (sg * _fc33_v(p, c, q)).astype(np.float32)
+
+
+def _fc33_resid(p, c: Ctx, y: str = "s", xs: tuple[str, ...] = ("e",)) -> np.ndarray:
+    """Per session, over universe names whose 10-Q became usable in the last 63 sessions with
+    y and every x finite (at least 30): y minus its OLS fit on xs (with an intercept)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        a = _fc33_age(p, c)
+        Y = _fc33_x(p, c, y)
+        X = [_fc33_x(p, c, k) for k in xs]
+        with np.errstate(invalid="ignore"):
+            pop = c.univ & (a < _FC33_WIN) & np.isfinite(Y)
+        for x in X:
+            pop &= np.isfinite(x)
+        r = D.cs_resid_multi(Y.astype(np.float64), [x.astype(np.float64) for x in X], pop)
+        return r.astype(np.float32)
+
+    return c.get(f"r2fc33_r_{y}_{'_'.join(xs)}", f)
+
+
+def _fc33_ev(p, c: Ctx, x: np.ndarray, h: int = _FC33_H, mask: np.ndarray | None = None,
+             n: int = _FC33_N) -> np.ndarray:  # fmt: skip
+    """HOLD(x, h) from the 10-Q (D6), restricted to ``mask`` (others neutral), on sessions
+    with at least ``n`` live names (NaN on the others)."""
+    a = _fc33_age(p, c)
+    with np.errstate(invalid="ignore"):
+        y = np.where(a < h, x, np.nan)
+        if mask is not None:
+            y = np.where(mask, y, np.nan)
+    return _fc10_min_n(c, y.astype(np.float32), n)
+
+
+def _fc33_on(p, c: Ctx, k: str, h: int = _FC33_H) -> np.ndarray:
+    """Input ``k`` held h sessions on the names and sessions of the main's book at hold h."""
+    book = _fc33_ev(p, c, _fc33_x(p, c, "s"), h)
+    return np.where(np.isfinite(book), _fc33_x(p, c, k), np.nan).astype(np.float32)
+
+
+def _fc33(name: str, desc: str, **kw):
+    kw.setdefault("gated", True)
+    return alpha(f"r2_fc33_accruals_at_filing{name}", FAMILY, "FC33", desc, horizon="1m", **kw)
+
+
+_S33 = ("acc = (net_income_q - cfo_q) / mean of assets and assets[1]; acc_s = acc minus the "
+        "mean of acc[4] and acc[8] (each public by the 10-Q)")  # fmt: skip
+_B33 = "other names neutral; no position on sessions with fewer than 50 live names"
+
+
+# --------------------------------------------------------------------------- FC33, first batch
+# planned before any result: the catalogue's main (a) and variants (b-f: held 60, the
+# unadjusted level, eps_sue < 0 / >= 0, gap >= 2) with gap < 2 as the doubt test's contrast;
+# holds of 5 and 10 (FC31: the 10-Q's cash news is priced within about ten sessions), the z
+# transform, inverse-vol sizing, the size halves; the forms: residualised on the release's
+# EPS surprise ("beyond the earnings surprise"), residualised on FC31's cash-flow surprise
+# (what accruals add to it), the one-year seasonal adjustment, FC10's standardised accrual
+# change, the TTM level dated at the 10-Q (the old ``accruals`` as an event); controls on the
+# main's book: the cash-flow surprise SUR(cfo / A1) and eps_sue.
+
+
+@_fc33("", f"{_S33}; score -acc_s, held 20 sessions from the 10-Q; {_B33} (FC33 a)")
+def fc33_main(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"))
+
+
+@_fc33("__h60", f"The main held 60 sessions from the 10-Q; {_B33} (FC33 b)")
+def fc33_h60(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"), h=60)
+
+
+@_fc33("__lvl", f"The unadjusted level -acc, held 20 sessions from the 10-Q; {_B33} (FC33 c)")
+def fc33_lvl(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "lvl"))
+
+
+@_fc33("__eneg", "The main where the same quarter's eps_sue < 0 (bad earnings news; catalogue: "
+       f"slower and longer); {_B33} (FC33 d)")  # fmt: skip
+def fc33_eneg(p, c):
+    with np.errstate(invalid="ignore"):
+        return _fc33_ev(p, c, _fc33_x(p, c, "s"), mask=_fc33_x(p, c, "e") < 0)
+
+
+@_fc33("__epos", "The main where the same quarter's eps_sue >= 0 (good earnings news; "
+       f"catalogue: faster and smaller); {_B33} (FC33 e)")  # fmt: skip
+def fc33_epos(p, c):
+    with np.errstate(invalid="ignore"):
+        return _fc33_ev(p, c, _fc33_x(p, c, "s"), mask=_fc33_x(p, c, "e") >= 0)
+
+
+@_fc33("__gap2", "The main where the 10-Q came 2 or more business days after the release (the "
+       f"accruals are new at the 10-Q); {_B33} (FC33 f)")  # fmt: skip
+def fc33_gap2(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"), mask=_fc33_v(p, c, "gap") >= 2)
+
+
+@_fc33("__gap01", "Doubt test: the main where the 10-Q came with the release or a business day "
+       f"after it; {_B33}")  # fmt: skip
+def fc33_gap01(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"), mask=_fc33_v(p, c, "gap") < 2)
+
+
+@_fc33("__h5", f"The main held 5 sessions from the 10-Q; {_B33}")
+def fc33_h5(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"), h=5)
+
+
+@_fc33("__h10", f"The main held 10 sessions from the 10-Q; {_B33}")
+def fc33_h10(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"), h=10)
+
+
+@_fc33("__z", "The main, winsorised z-score instead of rank", transform="z")
+def fc33_z(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"))
+
+
+@_fc33("__vs", "The main sized by inverse volatility", scale="vol")
+def fc33_vs(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"))
+
+
+@_fc33("__small", "The main in the smaller half by market cap (previous session); other names "
+       "neutral")  # fmt: skip
+def fc33_small(p, c):
+    return ops.gate(_fc33_ev(p, c, _fc33_x(p, c, "s")), _fc22_size(c) < 0)
+
+
+@_fc33("__large", "The main in the larger half by market cap (previous session); other names "
+       "neutral")  # fmt: skip
+def fc33_large(p, c):
+    return ops.gate(_fc33_ev(p, c, _fc33_x(p, c, "s")), _fc22_size(c) >= 0)
+
+
+@_fc33("__xsue", "-acc_s minus its cross-sectional OLS fit on the same quarter's eps_sue, each "
+       "session over names whose 10-Q became usable in the last 63 sessions (accruals beyond "
+       f"the earnings surprise); held 20 sessions; {_B33}")  # fmt: skip
+def fc33_xsue(p, c):
+    return _fc33_ev(p, c, _fc33_resid(p, c, "s", ("e",)))
+
+
+@_fc33("__xc", "-acc_s minus its cross-sectional OLS fit on SUR(cfo_q / assets[1]) (FC31's "
+       "cash-flow surprise), each session over names whose 10-Q became usable in the last 63 "
+       f"sessions (what accruals add to it); held 20 sessions; {_B33}")  # fmt: skip
+def fc33_xc(p, c):
+    return _fc33_ev(p, c, _fc33_resid(p, c, "s", ("c",)))
+
+
+@_fc33("__s4", f"One-year seasonal adjustment: -(acc - acc[4]), held 20 sessions; {_B33}")
+def fc33_s4(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s4"))
+
+
+@_fc33("__sur", "FC10's standardised accrual change -SUR((net_income_q - cfo_q) / assets[1]) "
+       f"(own-history scaled), held 20 sessions; {_B33}")  # fmt: skip
+def fc33_sur(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "sur"))
+
+
+@_fc33("__ttm", "The TTM level -(net_income_ttm - cfo_ttm) / mean of assets and assets[4], "
+       f"dated at the 10-Q and held 20 sessions (the old accruals as an event); {_B33}")  # fmt: skip
+def fc33_ttm(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "ttm"))
+
+
+@_fc33("__ctrl_c", "Control on the main's book: SUR(cfo_q / assets[1]) (FC31's cash-flow "
+       "surprise), held 20 sessions from the 10-Q")  # fmt: skip
+def fc33_ctrl_c(p, c):
+    return _fc33_on(p, c, "c")
+
+
+@_fc33("__ctrl_e", "Control on the main's book: the same quarter's eps_sue (plain earnings "
+       "drift from the 10-Q), held 20 sessions")  # fmt: skip
+def fc33_ctrl_e(p, c):
+    return _fc33_on(p, c, "e")
+
+
+# --------------------------------------------------------------------------- FC33, second batch
+# after the first: the catalogue's main earns 0.90 at h0 (IC t 4.1), held 10 1.34, held 5
+# 1.13, held 60 0.92; inverse vol 1.06. The (d) / (e) split runs against the catalogue
+# (eps_sue < 0 0.62, >= 0 0.92), and gap barely matters as a book (gap >= 2 0.81, < 2 0.73).
+# Residualised on the cash-flow surprise (OLS on raw values) it keeps 0.68 but IC t 1.0. The
+# event study from the 10-Q (ex rows): -acc_s drifts 14 bp by +5 and +10, then fades; after
+# bad news (d) the drift is over by +5 (16 bp, then 6 bp at +10), after good news (e) it lasts
+# (20 bp at +10, 27 bp at +60), the opposite of the catalogue's speeds; with gap >= 2 the
+# accrual news is priced in 3-5 sessions (day -1 only 4 bp), with gap < 2 it drifts for 40
+# sessions after a large release-day reaction. A Fama-MacBeth regression on ranks within each
+# 10-Q day gives -acc_s 31 bp (t 2.8) over +1..+5 beside eps_sue and c (c 21 bp, t 1.9): on
+# ranks, accruals add to the cash-flow surprise. Next: the hold plateau (3, 15), the residual
+# on ranks (beyond c; beyond e and c), the doubt splits at both horizons (held 5 and 60), the
+# gap split at the horizon each side's drift suggests, sizing at hold 10, the level held 60,
+# and the cash-flow surprise on the hold-10 book.
+
+
+def _fc33_resid_rk(p, c: Ctx, y: str = "s", xs: tuple[str, ...] = ("c",)) -> np.ndarray:
+    """``_fc33_resid`` on the centred ranks within the population (names whose 10-Q became
+    usable in the last 63 sessions with y and every x finite): robust to the accrual ratio's
+    outliers, which drive an OLS on raw values."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        a = _fc33_age(p, c)
+        Y = _fc33_x(p, c, y)
+        X = [_fc33_x(p, c, k) for k in xs]
+        with np.errstate(invalid="ignore"):
+            pop = c.univ & (a < _FC33_WIN) & np.isfinite(Y)
+        for x in X:
+            pop &= np.isfinite(x)
+        Yr = ops.cs_rank(Y, pop).astype(np.float64)
+        Xr = [ops.cs_rank(x, pop).astype(np.float64) for x in X]
+        return D.cs_resid_multi(Yr, Xr, pop).astype(np.float32)
+
+    return c.get(f"r2fc33_rr_{y}_{'_'.join(xs)}", f)
+
+
+def _fc33_split(p, c: Ctx, side: str, h: int) -> np.ndarray:
+    """The main held h sessions on one side of a split: "eneg" eps_sue < 0, "epos" >= 0,
+    "g2" gap >= 2, "g01" gap < 2."""
+    with np.errstate(invalid="ignore"):
+        m = {
+            "eneg": lambda: _fc33_x(p, c, "e") < 0,
+            "epos": lambda: _fc33_x(p, c, "e") >= 0,
+            "g2": lambda: _fc33_v(p, c, "gap") >= 2,
+            "g01": lambda: _fc33_v(p, c, "gap") < 2,
+        }[side]()
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"), h=h, mask=m)
+
+
+@_fc33("__h3", f"The main held 3 sessions from the 10-Q; {_B33}")
+def fc33_h3(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"), h=3)
+
+
+@_fc33("__h15", f"The main held 15 sessions from the 10-Q; {_B33}")
+def fc33_h15(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"), h=15)
+
+
+@_fc33("__xc_rk", "The rank of -acc_s minus its cross-sectional OLS fit on the rank of SUR(cfo_q "
+       "/ assets[1]), ranks over names whose 10-Q became usable in the last 63 sessions; held 20 "
+       f"sessions; {_B33}")  # fmt: skip
+def fc33_xc_rk(p, c):
+    return _fc33_ev(p, c, _fc33_resid_rk(p, c, "s", ("c",)))
+
+
+@_fc33("__xc_rk_h10", f"__xc_rk held 10 sessions from the 10-Q; {_B33}")
+def fc33_xc_rk_h10(p, c):
+    return _fc33_ev(p, c, _fc33_resid_rk(p, c, "s", ("c",)), h=10)
+
+
+@_fc33("__xec_rk_h10", "The rank of -acc_s minus its fit on the ranks of eps_sue and SUR(cfo_q / "
+       f"assets[1]) (as __xc_rk); held 10 sessions; {_B33}")  # fmt: skip
+def fc33_xec_rk_h10(p, c):
+    return _fc33_ev(p, c, _fc33_resid_rk(p, c, "s", ("e", "c")), h=10)
+
+
+@_fc33("__eneg_h5", f"Doubt test: __eneg (eps_sue < 0) held 5 sessions; {_B33}")
+def fc33_eneg_h5(p, c):
+    return _fc33_split(p, c, "eneg", 5)
+
+
+@_fc33("__epos_h5", f"Doubt test: __epos (eps_sue >= 0) held 5 sessions; {_B33}")
+def fc33_epos_h5(p, c):
+    return _fc33_split(p, c, "epos", 5)
+
+
+@_fc33("__eneg_h60", f"Doubt test: __eneg (eps_sue < 0) held 60 sessions; {_B33}")
+def fc33_eneg_h60(p, c):
+    return _fc33_split(p, c, "eneg", 60)
+
+
+@_fc33("__epos_h60", f"Doubt test: __epos (eps_sue >= 0) held 60 sessions; {_B33}")
+def fc33_epos_h60(p, c):
+    return _fc33_split(p, c, "epos", 60)
+
+
+@_fc33("__gap2_h5", f"__gap2 (accruals new at the 10-Q) held 5 sessions; {_B33}")
+def fc33_gap2_h5(p, c):
+    return _fc33_split(p, c, "g2", 5)
+
+
+@_fc33("__gap01_h60", f"__gap01 (10-Q with or a day after the release) held 60 sessions; {_B33}")
+def fc33_gap01_h60(p, c):
+    return _fc33_split(p, c, "g01", 60)
+
+
+@_fc33("__vs_h10", "The main held 10 sessions, sized by inverse volatility", scale="vol")
+def fc33_vs_h10(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"), h=10)
+
+
+@_fc33("__z_h10", "The main held 10 sessions, winsorised z-score instead of rank", transform="z")
+def fc33_z_h10(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "s"), h=10)
+
+
+@_fc33("__lvl_h60", f"The unadjusted level -acc held 60 sessions from the 10-Q; {_B33}")
+def fc33_lvl_h60(p, c):
+    return _fc33_ev(p, c, _fc33_x(p, c, "lvl"), h=60)
+
+
+@_fc33("__ctrl_c_h10", "Control on the hold-10 book: SUR(cfo_q / assets[1]) (FC31's cash-flow "
+       "surprise), held 10 sessions from the 10-Q")  # fmt: skip
+def fc33_ctrl_c_h10(p, c):
+    return _fc33_on(p, c, "c", 10)

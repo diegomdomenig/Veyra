@@ -158,6 +158,7 @@ UNTESTABLE: dict[str, dict[str, str]] = {
             "r2_xs110_hf_pressure_in_funding_stress": CHECKS,
             "r2_fc31_cfo_resid_10q": CHECKS,
             "r2_fc32_cash_confirmation": CHECKS,
+            "r2_fc33_accruals_at_filing": CHECKS,
             "r2_fl91_declaration_delay": CHECKS,
             "r2_fq66_value_remeasured_composite": CHECKS,
             "r2_in35_no_sell_into_strength": CHECKS,
