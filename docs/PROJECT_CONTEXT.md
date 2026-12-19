@@ -2,7 +2,7 @@
 
 **Who this is for:** an agent (or person) writing about Veyra for Diego's personal website. It explains what the project is, how it was built, what has been found so far, and what may and may not be said publicly. Read it first, then read the code and reports it points to.
 
-**Last updated:** 2026-12-16. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
+**Last updated:** 2026-12-19. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
 
 ---
 
@@ -31,6 +31,7 @@ So far the platform has:
 | Daily strategies | Built and compared in-sample; two tested on 2020-21 |
 | Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
+| Round 2 alpha research, first wave (2026-12-17 to 12-19) | **Done**: 157 priority-A theses from 20 new idea catalogues, about 5,800 expressions tested on 2012-2021, one fixed expression per thesis (plus two runners-up) checked once on 2022-23 (see §6.0) |
 | Reset to top 2,000 (2026-12-16) | Universe built; data being extended to the new names; four-part code review merged (look-ahead and cache fixes, about 850 tests passing); alpha map added to the dashboard |
 | Live trading | **None.** All results are backtests. |
 
@@ -95,6 +96,15 @@ These are documented in `README.md` ("limitations") and `reports/data_quality.md
 - **Gross vs net.** Alphas are kept or dropped on their **gross** (before-cost) signal, because costs are managed when alphas are combined and smoothed. Strategies are judged **net** of costs.
 
 ## 6. The alpha library: what works and what doesn't
+
+### 6.0 Round 2 on the top 2,000 (2026-12-17 to 12-19)
+
+After the reset, about 2,100 new alpha theses were written in 20 catalogues, one per data cluster (prices, fundamentals, filings, insiders, 13F holdings, short selling, news, analyst actions, macro and ETFs, alternative data, cross-source ideas). The first wave implemented and tested the **157 priority-A theses whose data was ready**, each by its own research subagent working to a shared brief.
+
+- **Protocol.** Exploration on 2012-2021 only. Each thesis states its prediction and the result that would make it doubtful *before* any test, then fixes one main expression by judgement (breadth, consistency, a plateau over nearby settings, not just the top Sharpe) before a single logged look at 2022-2023. 2024-2026 stays unread. Every expression and every 2022-23 look is counted.
+- **Point-in-time checks.** Besides the automated leak tests, each thesis rebuilds its inputs on data cut at several dates and requires zero differences from the full build. These checks found and fixed several subtle look-aheads before evaluation, and showed that several strong-looking old-library alphas had traded on the same closing price they read.
+- **Results in one line.** Many catalogue theses failed their own doubt test; the useful findings were often a narrower or different expression found along the way. Fast price-reaction and 15:30 reversal ideas, and most analyst-rating ideas, looked good on 2012-2021 and weakened or reversed on 2022-23. Slower fundamentals ideas (cash profitability, inventory versus sales, peers' earnings surprises as a nowcast for late reporters) held up best.
+- **Status.** No alpha has been kept or dropped yet; that selection, a batch of data fixes and a full re-run come next, before any strategy is built. Per-thesis reports: `docs/alpha_research/reports/`; decisions: `docs/alpha_research/decisions.md`.
 
 About 1,580 alpha variants are registered (many are grid cells of one idea). An idea catalogue of about 175 literature-based ideas (`docs/research_ideas.md`) plus about 230 newer ideas (`docs/daily_ideas/`) drove the work.
 
@@ -226,10 +236,11 @@ What this says:
 
 ## 8. What's next
 
-1. **Finish the data for the top 2,000** (SEC filings, minute bars and trades for the new names), then rebuild the research caches for 2012-2023.
-2. **Raise alpha quality**: rerun the library on the wider universe and the longer window, and build better general alphas from the data already held, judged by walk-forward validation.
-3. Later: a gradient-boosted model (XGBoost) that uses the alphas as features to predict each stock's next-day return (a winsorised z-score), also validated walk-forward.
-4. Intraday alphas once the minute data is in; options data when available.
+1. **Round 2 wrap-up (next):** apply the data and point-in-time fixes found during the first wave, re-run, and choose which round-2 alphas to keep; then the remaining priority-A theses whose data is not yet ready.
+2. **Finish the data for the top 2,000** (SEC filings, minute bars and trades for the new names), then rebuild the research caches for 2012-2023.
+3. **Raise alpha quality**: rerun the library on the wider universe and the longer window, and build better general alphas from the data already held, judged by walk-forward validation.
+4. Later: a gradient-boosted model (XGBoost) that uses the alphas as features to predict each stock's next-day return (a winsorised z-score), also validated walk-forward.
+5. Intraday alphas once the minute data is in; options data when available.
 
 ## 9. Publishing rules (please follow)
 
