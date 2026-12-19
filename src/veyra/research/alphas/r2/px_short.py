@@ -4614,3 +4614,205 @@ def _ps2_b_perp_now(p, c):
     return _ps2_perp(
         -ps2_kern(p, c, "b", 1, True), -ps2_kern(p, c, "c", 1, True), -ps14_zk(p, c, 1, True)
     )
+
+
+# --------------------------------------------------------------------------- PS33
+# PS33 ``clv_resid``: what in close location carries the signal. The old ``clv_5d`` (minus the
+# 5-day mean CLV, traded on the close it read) was one of the best old signals, but CLV is
+# correlated with the day's return and with close-vs-VWAP, both known to revert. Report:
+# docs/alpha_research/reports/px_short/PS33.md.
+# - CLV(s) = (2 close - high - low)/(high - low), 0 where high = low (PS55's ``ps55_clv``).
+# - u(s) = CLV(s) net of z(s), cv(s)/sigma_id(s) and x_on(s)/sigma_on(s) (each clipped at +-6;
+#   cv = ln(close/vwap), raw as the catalogue writes it), by a cross-sectional OLS with a
+#   constant over the members of row t that have all four values (at least 30 names).
+#   fit(s) = CLV(s) - u(s), the part the three controls explain.
+# - Score = -sum_{j<k} 2^(-j/2) u(d-j), k = 3 for the catalogue main. The newest day is
+#   required; an older missing day counts 0, at least max(k-1, 1) days valid (PS2's kernel).
+# - Close panel (no ``1530``): d = t-1, every input a full bar delayed one row.
+# - ``__1530``: d = t. Day t is cut at 15:30: CLV from last_1530 in the 09:30-15:30 range,
+#   z = industry-relative close(t-1) -> 15:30(t) over sigma(t), cv = ln(last_1530/vwap_1530),
+#   x_on(t) from the open of t; days t-1, t-2, ... are the close panel's full bars.
+
+
+def _ps33(suffix: str, desc: str, horizon: str = "1-2d", **kw):
+    return alpha(f"r2_ps33_clv_resid{suffix}", FAMILY, "PS33", desc, horizon=horizon, **kw)
+
+
+def ps33_cvs(p, c: Ctx, now: bool) -> np.ndarray:
+    """clip(cv / sigma_id, +-6) of day d on row t, cv = ln(close/vwap) (raw, not
+    industry-relative), d = t to 15:30 (``now``: last_1530/vwap_1530) or t-1 (full bar)."""
+
+    def f():
+        if now:
+            cv = _ps2_log(c.snap("last_1530"), c.snap("vwap_1530"), 0.5)
+            den = ps2_sig0(p, c, "id")
+        else:
+            cv = _clean(p, _ps2_log(p.close, p.vwap, 0.5))
+            den = sig(p, c, "id")
+        return _cl(_div(cv, den)).astype(np.float32)
+
+    return c.get(f"r2ps33_cvs{int(now)}", f)
+
+
+def _ps33_perp(y: np.ndarray, xs: list, mask: np.ndarray) -> np.ndarray:
+    """Residual of a per-row cross-sectional OLS of y on xs and a constant over ``mask`` names
+    with every value finite (rows with fewer than 30 such names NaN)."""
+    ok = mask & np.isfinite(y)
+    for x in xs:
+        ok &= np.isfinite(x)
+    out = np.full(y.shape, np.nan, dtype=np.float32)
+    for t in np.flatnonzero(ok.sum(1) >= 30):
+        o = ok[t]
+        X = np.column_stack([np.ones(o.sum())] + [x[t, o].astype(np.float64) for x in xs])
+        yy = y[t, o].astype(np.float64)
+        b, *_ = np.linalg.lstsq(X, yy, rcond=None)
+        out[t, o] = (yy - X @ b).astype(np.float32)
+    return out
+
+
+def ps33_u(p, c: Ctx, now: bool, regs: str = "zco") -> np.ndarray:
+    """u(d) on row t: CLV of day d net of the controls named in ``regs`` (z = z, c = cv/sigma_id,
+    o = x_on/sigma_on), by cross-sectional OLS over the members of row t."""
+
+    def f():
+        src = {
+            "z": lambda: ps14_zk(p, c, 1, now),
+            "c": lambda: ps33_cvs(p, c, now),
+            "o": lambda: ps2_leg(p, c, "a", now),
+        }
+        return _ps33_perp(ps55_clv(p, c, now), [src[r]() for r in regs], p.member)
+
+    return c.get(f"r2ps33_u{int(now)}_{regs}", f)
+
+
+def ps33_fit(p, c: Ctx, now: bool) -> np.ndarray:
+    """fit(d) = CLV(d) - u(d): the part of close location the three controls explain."""
+    return c.get(f"r2ps33_fit{int(now)}", lambda: ps55_clv(p, c, now) - ps33_u(p, c, now))
+
+
+def ps33_wide(p, c: Ctx) -> np.ndarray:
+    """0.5 + U(hl(d) / median hl over d-63 .. d-1) on row t (d = t-1, full bars, at least 40
+    days in the median; hl = ln(high/low)). Ranked over the members of row t."""
+
+    def f():
+        hl = _ps2_log(p.high, p.low, _LN5)
+        med = ops.delay(_ts_median(hl, 63, 40), 1)
+        hr = _clean(p, _div(hl, np.where(med > 0, med, np.nan)))
+        return (0.5 + (ops.cs_rank(hr, p.member) + 0.5)).astype(np.float32)
+
+    return c.get("r2ps33_wide", f)
+
+
+def ps33_kern(new: np.ndarray, old: np.ndarray, k: int, now: bool) -> np.ndarray:
+    """sum_{j<k} 2^(-j/2) v(d-j) on row t: ``new`` holds day d on row t, ``old`` the close
+    panel's day t-1 on row t. Newest day required, older missing days count 0, at least
+    max(k-1, 1) days valid."""
+    ok = np.isfinite(new)
+    s = np.where(ok, new, np.float32(0.0)).astype(np.float32)
+    n = ok.astype(np.int16)
+    for j in range(1, k):
+        v = ops.delay(old, j - 1 if now else j)
+        f = np.isfinite(v)
+        s += np.where(f, v, np.float32(0.0)) * np.float32(2.0 ** (-j / 2))
+        n += f
+    return np.where(ok & (n >= max(k - 1, 1)), s, np.float32(np.nan))
+
+
+def _ps33_score(k: int = 3, now: bool = False, part: str = "u", wide: bool = False):
+    """Minus the kernel of ``part``: ``u`` (the residual), ``clv`` (raw close location), or
+    ``u_z`` / ``u_c`` (CLV net of z alone / of cv/sigma_id alone)."""
+
+    def fn(p, c):
+        def day(nw):
+            if part == "clv":
+                return ps55_clv(p, c, nw)
+            return ps33_u(p, c, nw, {"u": "zco", "u_z": "z", "u_c": "c"}[part])
+
+        old = day(False)
+        if wide:
+            old = old * ps33_wide(p, c)
+        new = day(True) if now else old
+        return -ps33_kern(new, old, k, now)
+
+    return fn
+
+
+# ---- batch 1: planned before any result. The catalogue's grid (k in {1, 3, 5}, the
+# wide-range weight), the raw-CLV book with the same kernel (the doubt test's benchmark), CLV
+# net of each control alone (which control absorbs CLV), the 15:30 readings, and the old
+# clv_5d retimed, with its decomposition into the residual and the explained part.
+_ps33(
+    "",
+    "Minus 2^(-j/2) over the 3 newest full days (close panel) of CLV net of z, cv/sigma_id "
+    "and x_on/sigma_on (catalogue main)",
+)(_ps33_score(3))
+_ps33("__k1", "Minus the residual close location u of t-1 alone (close panel)")(_ps33_score(1))
+_ps33("__k5", "Minus u, 2^(-j/2) over the 5 newest full days", horizon="1-5d")(_ps33_score(5))
+_ps33("__wide", "Main with u weighted by 0.5 + U(range / its 63-day median): wide-range days more")(
+    _ps33_score(3, wide=True)
+)
+_ps33("__raw", "Raw close location, minus 2^(-j/2) CLV over the 3 newest full days (benchmark)")(
+    _ps33_score(3, part="clv")
+)
+_ps33("__perp_z", "Diagnostic: minus the kernel (k = 3) of CLV net of z alone")(
+    _ps33_score(3, part="u_z")
+)
+_ps33("__perp_cv", "Diagnostic: minus the kernel (k = 3) of CLV net of cv/sigma_id alone")(
+    _ps33_score(3, part="u_c")
+)
+_ps33("__1530", "Main on the 15:30 panel: u of t to 15:30, then full days t-1, t-2")(
+    _ps33_score(3, now=True)
+)
+_ps33("__1530_k1", "Minus u of t to 15:30 alone (CLV of the 15:30 price in the 09:30-15:30 range)")(
+    _ps33_score(1, now=True)
+)
+_ps33("__1530_raw", "Raw CLV kernel (k = 3) on the 15:30 panel")(
+    _ps33_score(3, now=True, part="clv")
+)
+
+
+@_ps33(
+    "__clv5_ctrl",
+    "Control: the old clv_5d a session later, minus the 5-day mean close location of t-1 .. t-5",
+    horizon="1-5d",
+)
+def _ps33_clv5(p, c):
+    h, lo, cl = (getattr(p, k).astype(np.float64) for k in ("high", "low", "close"))
+    rng = h - lo
+    with np.errstate(divide="ignore", invalid="ignore"):
+        v = np.where(rng > 0, ((cl - lo) - (h - cl)) / rng, np.nan)
+    return -ops.delay(ops.ts_mean(v, 5, 4), 1).astype(np.float32)
+
+
+@_ps33(
+    "__dec_u",
+    "Decomposition of the retimed clv_5d: minus the 5-day mean of u (the residual part)",
+    horizon="1-5d",
+)
+def _ps33_dec_u(p, c):
+    return -ops.ts_mean(ps33_u(p, c, False), 5, 4)
+
+
+@_ps33(
+    "__dec_fit",
+    "Decomposition of the retimed clv_5d: minus the 5-day mean of CLV - u (the explained part)",
+    horizon="1-5d",
+)
+def _ps33_dec_fit(p, c):
+    return -ops.ts_mean(ps33_fit(p, c, False), 5, 4)
+
+
+# ---- batch 2 (added after seeing batch 1): u earns 1.22 at h0 with a residual of 0.70 after
+# raw CLV, PS2's c leg and the 1-day / 5-day reversal books, but its rank IC is negative
+# (t -2.4); CLV net of z alone (``__perp_z``) is the top h0 (1.38). So: the main by liquidity
+# half, the main sized by value (z transform; the rank IC and the P&L disagree), and the
+# look-back plateau of ``__perp_z``.
+_ps33("__top", "Main within the more liquid half", gated=True)(_ps2_half(_ps33_score(3), top=True))
+_ps33("__bot", "Main within the less liquid half", gated=True)(_ps2_half(_ps33_score(3), top=False))
+_ps33("__zt", "Main with the z transform (sized by the value of u, not its rank)", transform="z")(
+    _ps33_score(3)
+)
+_ps33("__perp_z_k1", "CLV net of z alone, day t-1 only", horizon="1-2d")(_ps33_score(1, part="u_z"))
+_ps33("__perp_z_k5", "CLV net of z alone, 2^(-j/2) over the 5 newest full days", horizon="1-5d")(
+    _ps33_score(5, part="u_z")
+)
