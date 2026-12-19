@@ -5791,3 +5791,378 @@ def fq89_xst_small(p, c):
        gated=True)  # fmt: skip
 def fq89_xst_big(p, c):
     return ops.gate(_fq89_mean(p, c, _FQ89_XST), _fq53_top(c))
+
+
+# --------------------------------------------------------------------------- FQ90 profit_threshold_cross
+# Many holders need positive trailing earnings (index eligibility, quality and value screens).
+# When a firm's four-quarter net income first turns positive, the set of possible holders
+# widens and buying follows over weeks; release dating gives the day. Report:
+# docs/alpha_research/reports/fu_levels/FQ90.md.
+# Frame (decision 15): one row per (cik, quarter) with the flow tagged (``net_income_q``,
+# release-dated; ``op_income_q`` or FCF = ``cfo_q`` - nz(``capex_q``), 10-Q dated), dated t_Q =
+# its own ``avail``. Near-duplicate period ends (within 20 days) keep the first published. Each
+# lagged quarter (1-11, ``lag_join``: matched over rows where the flow is present, first-published
+# row of a period) counts only if public by t_Q, so no row moves later. Values are as first
+# reported (the table never replaces them with restatements). S4_j = the sum of quarters j .. j+3
+# (all four known), j = 0 .. 8. Input rows whose period end is less than 10 days before their
+# ``avail`` are dropped (FQ16). Incl. financials.
+# Events: up = S4_0 > 0, the latest quarter > 0, and S4_j <= 0 at every observed j = 1 .. L (at
+# least 3/4 of L observed); down = S4_0 < 0 after S4_j > 0 at every observed j = 1 .. L. An event
+# is laid from t_Q (the session the quarter is usable); score = sign x exp(-age / h), 0 after 3h;
+# names without a live event 0; sessions with fewer than 20 live universe names have no position.
+# Look-back (decision 12): 12 quarters of flows (about 3 years), inside the 4-year cap.
+
+_FQ90_SRC = {"ni": "net_income_q", "oi": "op_income_q"}  # "fcf": cfo_q - nz(capex_q)
+_FQ90_LAGS = 11  # lagged quarters read (S4 at j = 0 .. 8)
+_FQ90_MIN_LIVE = 20  # live universe names a session needs for a position (analyst_actions G4)
+
+
+def _fq90_dedup(df: pl.DataFrame, av: str) -> pl.DataFrame:
+    """One row per firm and quarter: where a firm's period ends fall within 20 days of each
+    other, only the first published is kept (as FC8)."""
+    new = (pl.col("cik") != pl.col("cik").shift(1)) | (
+        (pl.col("end") - pl.col("end").shift(1)).dt.total_days() > 20
+    )
+    d = df.sort("cik", "end").with_columns(new.fill_null(True).cum_sum().alias("_g"))
+    d = d.sort(av, "end", nulls_last=True).group_by("_g", maintain_order=True).first()
+    return d.drop("_g").sort("cik", "end")
+
+
+def _fq90_series(src: str) -> pl.DataFrame:
+    """(cik, end, x, x__av): the quarterly flow ``src`` per period, deduplicated. FCF = CFO less
+    capex (counted if public by the CFO's ``avail``, else 0), dated by the CFO."""
+    if src == "fcf":
+        w = _fq66_wide(["cfo_q", "capex_q"]).filter(pl.col("cfo_q").is_not_null())
+        cx = pl.when(pl.col("capex_q__av") <= pl.col("cfo_q__av")).then(pl.col("capex_q"))
+        s = w.select(
+            "cik", "end", (pl.col("cfo_q") - cx.fill_null(0.0)).alias("x"),
+            pl.col("cfo_q__av").alias("x__av"),
+        )  # fmt: skip
+    else:
+        it = _FQ90_SRC[src]
+        s = _fq66_wide([it]).filter(pl.col(it).is_not_null())
+        s = s.select("cik", "end", pl.col(it).alias("x"), pl.col(f"{it}__av").alias("x__av"))
+    return _fq90_dedup(s, "x__av")
+
+
+def _fq90_frame(src: str = "ni") -> pl.DataFrame:
+    """Per (cik, quarter): ``av`` (t_Q), ``v0`` (the quarter's flow) and ``s4_0`` .. ``s4_8``
+    (four-quarter sums ending j quarters back, each quarter counted only if public by t_Q)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    key = f"fq90_{src}"
+    if key in _FRAME:
+        return _FRAME[key]
+    s = _fq90_series(src)
+    out = s.with_columns(pl.col("x").alias("v_0"))
+    for k in range(1, _FQ90_LAGS + 1):
+        j = D.lag_join(s, ["x"], k).select(
+            "cik", "end", pl.col("x__l").alias(f"v_{k}"), pl.col("x__av__l").alias(f"a_{k}")
+        )
+        out = out.join(j, on=["cik", "end"], how="left")
+    tq = pl.col("x__av")
+    vs = [pl.col("v_0")] + [
+        pl.when(pl.col(f"a_{k}") <= tq).then(pl.col(f"v_{k}")) for k in range(1, _FQ90_LAGS + 1)
+    ]
+    s4 = [(vs[j] + vs[j + 1] + vs[j + 2] + vs[j + 3]).alias(f"s4_{j}") for j in range(9)]
+    _FRAME[key] = out.select("cik", "end", tq.alias("av"), pl.col("x").alias("v0"), *s4)
+    return _FRAME[key]
+
+
+def _fq90_events(src: str = "ni", n: int = 8) -> pl.DataFrame:
+    """Event rows of the frame: (cik, end, av, sign, s4): +1 where the four-quarter sum turns
+    positive (the latest quarter positive too) after ``n`` quarters at or below 0, -1 where it
+    turns negative after ``n`` quarters above 0 (at least 3/4 of the ``n`` observed)."""
+    f = _fq90_frame(src)
+    prev = [pl.col(f"s4_{j}") for j in range(1, n + 1)]
+    nobs = pl.sum_horizontal(*[x.is_not_null().cast(pl.Int32) for x in prev])
+    npos = pl.sum_horizontal(*[(x > 0).fill_null(False).cast(pl.Int32) for x in prev])
+    need = (3 * n + 3) // 4
+    s0 = pl.col("s4_0")
+    up = (s0 > 0) & (pl.col("v0") > 0) & (nobs >= need) & (npos == 0)
+    dn = (s0 < 0) & (nobs >= need) & (npos == nobs)
+    sign = pl.when(up).then(1.0).when(dn).then(-1.0).otherwise(0.0)
+    return (
+        f.select("cik", "end", "av", sign.alias("sign"), s0.alias("s4"))
+        .filter(pl.col("sign") != 0)
+        .sort("cik", "end")
+    )
+
+
+def _fq90_ev(p, c: Ctx, src: str = "ni", n: int = 8) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The latest event of each name laid on the panel: (sign, age in sessions since the
+    session its quarter became usable, S4 at the event); NaN where none. Cached."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    key = f"r2fq90_{src}_n{n}"
+
+    def lay(col: str):
+        def f():
+            e = _fq90_events(src, n)
+            x = "sign" if col == "age" else col
+            v, since = D.lay(
+                p, e.select("cik", "end", pl.col(x).alias("x"), pl.col("av").alias("avail"))
+            )
+            if col == "sign":
+                return v.astype(np.float32)
+            if col == "s4":
+                return v
+            t = np.arange(p.T)[:, None]
+            return np.where(since >= 0, t - since, np.nan).astype(np.float32)
+
+        return f
+
+    sg = c.get(f"{key}_sign", lay("sign"))
+    age = c.get(f"{key}_age", lay("age"))
+    s4 = c.get(f"{key}_s4", lay("s4"))
+    return sg, age, s4
+
+
+def _fq90_score(
+    p, c: Ctx, src: str = "ni", n: int = 8, h: int = 42, side: int = 0, sub=None,
+    mag: bool = False,
+) -> np.ndarray:  # fmt: skip
+    """sign x exp(-age / h) for events of age below 3h (``side`` +1 / -1: that sign only),
+    0 for universe names without a live event, NaN on sessions with fewer than
+    ``_FQ90_MIN_LIVE`` live names. ``sub``: a mask the live events must be in (the score is then
+    NaN outside it, for ``gated=True``). ``mag``: times the rank (0, 1] of |S4| / market cap at
+    the previous close across the session's live events."""
+    sg, age, s4 = _fq90_ev(p, c, src, n)
+    with np.errstate(invalid="ignore"):
+        live = c.univ & np.isfinite(sg) & (age < 3 * h)
+        if side:
+            live &= sg * side > 0
+        if sub is not None:
+            live &= sub
+        x = np.where(live, sg * np.exp(-age / h), 0.0).astype(np.float32)
+        if mag:
+            m = np.abs(s4) / _fq53_mc(c)
+            r = ops.cs_rank(np.where(live, m, np.nan), live) + 0.5
+            x = np.where(live, x * np.where(np.isfinite(r), r, 0.5), 0.0).astype(np.float32)
+    x = np.where(c.univ if sub is None else c.univ & sub, x, np.nan)
+    x[live.sum(axis=1) < _FQ90_MIN_LIVE] = np.nan
+    return x.astype(np.float32)
+
+
+def _fq90(name: str, desc: str, **kw):
+    return alpha(
+        f"r2_fq90_profit_threshold_cross{name}", FAMILY, "FQ90", desc, horizon="1-3m", **kw
+    )
+
+
+@_fq90("", "Trailing-year net income (sum of the last four release-dated net_income_q) turns "
+       "positive, latest quarter positive, after 8 quarters at or below 0 (+1), or turns "
+       "negative after 8 quarters above 0 (-1); sign x exp(-age / 42) from the release, 0 after "
+       "3h; incl. financials")  # fmt: skip
+def fq90_main(p, c):
+    return _fq90_score(p, c)
+
+
+@_fq90("__h21", "As the catalogue form, decay h = 21 sessions (held 63)")
+def fq90_h21(p, c):
+    return _fq90_score(p, c, h=21)
+
+
+@_fq90("__h84", "As the catalogue form, decay h = 84 sessions (held 252)")
+def fq90_h84(p, c):
+    return _fq90_score(p, c, h=84)
+
+
+@_fq90("__n4", "As the catalogue form, previous streak of 4 quarters (at least 3 observed)")
+def fq90_n4(p, c):
+    return _fq90_score(p, c, n=4)
+
+
+@_fq90("__n2", "As the catalogue form, previous streak of 2 quarters (both observed)")
+def fq90_n2(p, c):
+    return _fq90_score(p, c, n=2)
+
+
+@_fq90("__up", "Up-events only (catalogue form, streak 8): one-signed, long the new profit makers")
+def fq90_up(p, c):
+    return _fq90_score(p, c, side=1)
+
+
+@_fq90("__dn", "Down-events only (catalogue form, streak 8): one-signed, short the new loss makers")
+def fq90_dn(p, c):
+    return _fq90_score(p, c, side=-1)
+
+
+@_fq90("__n4_up", "Up-events only, streak 4")
+def fq90_n4_up(p, c):
+    return _fq90_score(p, c, n=4, side=1)
+
+
+@_fq90("__n4_dn", "Down-events only, streak 4")
+def fq90_n4_dn(p, c):
+    return _fq90_score(p, c, n=4, side=-1)
+
+
+@_fq90("__z", "As the catalogue form, z-scored so the exp decay grades the bet", transform="z")
+def fq90_z(p, c):
+    return _fq90_score(p, c)
+
+
+@_fq90("__mag", "Catalogue form times the rank of |trailing net income| / market cap among live "
+       "events (magnitude variant), z-scored", transform="z")  # fmt: skip
+def fq90_mag(p, c):
+    return _fq90_score(p, c, mag=True)
+
+
+@_fq90("__oi", "Operating income (op_income_q, 10-Q dated) in place of net income, streak 8")
+def fq90_oi(p, c):
+    return _fq90_score(p, c, src="oi")
+
+
+@_fq90("__fcf", "Free cash flow (cfo_q - capex_q, 10-Q dated) in place of net income, streak 8")
+def fq90_fcf(p, c):
+    return _fq90_score(p, c, src="fcf")
+
+
+@_fq90("__mkt", "As the catalogue form, neutralised to market and styles (a market-wide holder "
+       "story, not an industry one)", neutral="market+style")  # fmt: skip
+def fq90_mkt(p, c):
+    return _fq90_score(p, c)
+
+
+@_fq90("__big", "As the catalogue form, events in the 1,000 largest names (previous-close market "
+       "cap) only", gated=True)  # fmt: skip
+def fq90_big(p, c):
+    return _fq90_score(p, c, sub=_fq53_top(c))
+
+
+@_fq90("__small", "As the catalogue form, events outside the 1,000 largest names only", gated=True)
+def fq90_small(p, c):
+    return _fq90_score(p, c, sub=~_fq53_top(c))
+
+
+@_fq90("__n4_big", "Streak 4, events in the 1,000 largest names only", gated=True)
+def fq90_n4_big(p, c):
+    return _fq90_score(p, c, n=4, sub=_fq53_top(c))
+
+
+@_fq90("__n4_small", "Streak 4, events outside the 1,000 largest names only", gated=True)
+def fq90_n4_small(p, c):
+    return _fq90_score(p, c, n=4, sub=~_fq53_top(c))
+
+
+@_fq90("__ctrl_sue", "Control: plain post-earnings drift, the latest release's eps_sue clipped at "
+       "+-6, held until the next release")  # fmt: skip
+def fq90_ctrl_sue(p, c):
+    with np.errstate(invalid="ignore"):
+        return np.clip(c.fund("eps_sue"), -6.0, 6.0).astype(np.float32)
+
+
+# second round, after the first results: the catalogue form is flat (-0.08) and so are its
+# net-income variants; the free-cash-flow version earns 0.53 (IC t 2.8), both sides positive. So:
+# the free-cash-flow crossing over the catalogue's own grid (streak, sides, decay, size halves,
+# market neutralisation), and the net-income up-events on a broader streak-2 book.
+
+
+@_fq90("__fcf_n4", "Free-cash-flow crossing, streak 4 (at least 3 observed)")
+def fq90_fcf_n4(p, c):
+    return _fq90_score(p, c, src="fcf", n=4)
+
+
+@_fq90("__fcf_h21", "Free-cash-flow crossing, decay h = 21 sessions (held 63)")
+def fq90_fcf_h21(p, c):
+    return _fq90_score(p, c, src="fcf", h=21)
+
+
+@_fq90("__fcf_h84", "Free-cash-flow crossing, decay h = 84 sessions (held 252)")
+def fq90_fcf_h84(p, c):
+    return _fq90_score(p, c, src="fcf", h=84)
+
+
+@_fq90("__fcf_up", "Free-cash-flow crossing, up-events only")
+def fq90_fcf_up(p, c):
+    return _fq90_score(p, c, src="fcf", side=1)
+
+
+@_fq90("__fcf_dn", "Free-cash-flow crossing, down-events only")
+def fq90_fcf_dn(p, c):
+    return _fq90_score(p, c, src="fcf", side=-1)
+
+
+@_fq90("__fcf_mkt", "Free-cash-flow crossing, neutralised to market and styles",
+       neutral="market+style")  # fmt: skip
+def fq90_fcf_mkt(p, c):
+    return _fq90_score(p, c, src="fcf")
+
+
+@_fq90("__fcf_big", "Free-cash-flow crossing, events in the 1,000 largest names only", gated=True)
+def fq90_fcf_big(p, c):
+    return _fq90_score(p, c, src="fcf", sub=_fq53_top(c))
+
+
+@_fq90("__fcf_small", "Free-cash-flow crossing, events outside the 1,000 largest names only",
+       gated=True)  # fmt: skip
+def fq90_fcf_small(p, c):
+    return _fq90_score(p, c, src="fcf", sub=~_fq53_top(c))
+
+
+@_fq90("__n2_up", "Net-income up-events only, streak 2 (a broader up book)")
+def fq90_n2_up(p, c):
+    return _fq90_score(p, c, n=2, side=1)
+
+
+# third round, after the second: the free-cash-flow crossing earns more on a streak of 4 (0.97)
+# than of 8 (0.53), mostly from the down-events (FCF turning negative: 0.72 alone, up-events 0.06);
+# net-income up-events improve as the book broadens (streak 8 / 4 / 2: 0.13 / 0.18 / 0.32). So: a
+# plateau around the streak-4 FCF form (streak 2, sides, decay, market neutralisation, size halves)
+# and the size halves of the streak-2 net-income up book (the catalogue predicts the larger half).
+
+
+@_fq90("__fcf_n2", "Free-cash-flow crossing, streak 2 (both observed)")
+def fq90_fcf_n2(p, c):
+    return _fq90_score(p, c, src="fcf", n=2)
+
+
+@_fq90("__fcf_n4_up", "Free-cash-flow crossing, streak 4, up-events only")
+def fq90_fcf_n4_up(p, c):
+    return _fq90_score(p, c, src="fcf", n=4, side=1)
+
+
+@_fq90("__fcf_n4_dn", "Free-cash-flow crossing, streak 4, down-events only")
+def fq90_fcf_n4_dn(p, c):
+    return _fq90_score(p, c, src="fcf", n=4, side=-1)
+
+
+@_fq90("__fcf_n4_h21", "Free-cash-flow crossing, streak 4, decay h = 21 sessions (held 63)")
+def fq90_fcf_n4_h21(p, c):
+    return _fq90_score(p, c, src="fcf", n=4, h=21)
+
+
+@_fq90("__fcf_n4_h84", "Free-cash-flow crossing, streak 4, decay h = 84 sessions (held 252)")
+def fq90_fcf_n4_h84(p, c):
+    return _fq90_score(p, c, src="fcf", n=4, h=84)
+
+
+@_fq90("__fcf_n4_mkt", "Free-cash-flow crossing, streak 4, neutralised to market and styles",
+       neutral="market+style")  # fmt: skip
+def fq90_fcf_n4_mkt(p, c):
+    return _fq90_score(p, c, src="fcf", n=4)
+
+
+@_fq90("__fcf_n4_big", "Free-cash-flow crossing, streak 4, events in the 1,000 largest names only",
+       gated=True)  # fmt: skip
+def fq90_fcf_n4_big(p, c):
+    return _fq90_score(p, c, src="fcf", n=4, sub=_fq53_top(c))
+
+
+@_fq90("__fcf_n4_small", "Free-cash-flow crossing, streak 4, events outside the 1,000 largest "
+       "names only", gated=True)  # fmt: skip
+def fq90_fcf_n4_small(p, c):
+    return _fq90_score(p, c, src="fcf", n=4, sub=~_fq53_top(c))
+
+
+@_fq90("__n2_up_big", "Net-income up-events, streak 2, in the 1,000 largest names only",
+       gated=True)  # fmt: skip
+def fq90_n2_up_big(p, c):
+    return _fq90_score(p, c, n=2, side=1, sub=_fq53_top(c))
+
+
+@_fq90("__n2_up_small", "Net-income up-events, streak 2, outside the 1,000 largest names only",
+       gated=True)  # fmt: skip
+def fq90_n2_up_small(p, c):
+    return _fq90_score(p, c, n=2, side=1, sub=~_fq53_top(c))
