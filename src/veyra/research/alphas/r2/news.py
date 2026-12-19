@@ -2869,3 +2869,207 @@ _reg41("k5_svol", "Post-hoc: as k5, risk-equalised sizing (scale vol: weights ov
 _reg41("1530", "Post-hoc [1530]: a NARROW rumour article known by 15:30 of t with CAR(t-1, t at "
        "15:30) >= +2%; -zr on rows t .. t+14, same confirmation exit (a confirmation known by "
        "15:30 of t blanks row t)", rum="k1530", start=0)  # fmt: skip
+
+
+# =========================================================================== NW71
+# NW71 ``busy_day_distraction``: when many firms report on the same day, each firm's news gets
+# less attention and its reaction is completed more slowly (Hirshleifer, Lim and Teoh 2009, for
+# earnings; here applied to non-earnings news). Report: docs/alpha_research/reports/news/NW71.md.
+# Data, windows, LIST rule, share-class spread, z, z1530 and the earnings flags as NW1/NW2.
+# Channel labels and counts only; no headline or article text.
+# - Busy count n[k]: universe (primary) names with a NARROW (1-2 tickers) earnings-channel
+#   article in the R-window of k (close of k-1 to close of k). Event rows: usable from k+1.
+# - B[k]: percentile of n[k] among n[k-251 .. k] (mid-rank for ties, in [0, 1]); NaN until the
+#   full 252-session window exists.
+# - Event (catalogue): HARDF[k] (a FOC non-LIST CORP article in the R-window of k), not ERNX[k],
+#   |z[k]| >= 0.5. x = z[k] B[k]; DECAY(x, k+1, 10). A newer event replaces the older one.
+# - Variants: B from the universe total of non-LIST article links relative to its trailing 63-
+#   session mean (b); B from the competing earnings names outside / inside the stock's own sic2
+#   (c); busy-day dummy B >= 0.8 (d); thin days, universe dollar volume in the bottom decile of
+#   the trailing 252 sessions (e). Contrasts: quiet days (B <= 0.2) and the inverted weight
+#   z (1 - B). The matched control (z alone on the same events, H = 10) is NW2's ``__h10``.
+# - 15:30 version: HARDF known by 15:30 of t (K-window), not earnings, |z1530[t]| >= 0.5, and B
+#   from the names with a NARROW earnings article known by 15:30 of t (K-window count).
+
+D71 = "NW71"
+H71 = "weeks"
+B71 = "r2_nw71_busy_day_distraction"
+
+
+def _pct_trail(v: np.ndarray, w: int = 252) -> np.ndarray:
+    """Percentile of v[k] among v[k-w+1 .. k] (the trailing ``w`` rows ending at k; mid-rank for
+    ties), in [0, 1]. ``v`` is (T,) or (T, G). NaN until a full window of finite values."""
+    v = np.asarray(v, dtype=np.float64)
+    V = v[:, None] if v.ndim == 1 else v
+    out = np.full(V.shape, np.nan, dtype=np.float32)
+    for k in range(w - 1, V.shape[0]):
+        win = V[k - w + 1 : k + 1]
+        x = V[k]
+        ok = np.isfinite(win).all(0) & np.isfinite(x)
+        lt = (win < x).sum(0)
+        eq = (win == x).sum(0)
+        out[k] = np.where(ok, (lt + 0.5 * (eq - 1)) / (w - 1), np.nan)
+    return out[:, 0] if v.ndim == 1 else out
+
+
+def _nw71_n(c: Ctx, kind: str = "ern") -> np.ndarray:
+    """(T,) universe-wide busy measure at row k. ``kind``: "ern" names with a NARROW earnings
+    article in the R-window of k (event rows); "kern" the same known by 15:30 of row t (K-window,
+    usable at t); "tot" non-LIST article links of universe names in the R-window of k over their
+    mean over k-63 .. k-1 (G[k]); "dv" universe dollar volume of session k (event rows)."""
+    u = c.univ
+    if kind == "ern":
+        return ((_rern(c) >= 1) & u).sum(1).astype(np.float64)
+    if kind == "kern":
+        return ((_kern(c) >= 1) & u).sum(1).astype(np.float64)
+    if kind == "tot":
+        tot = np.where(u, np.nan_to_num(_rx(c)), 0).sum(1, dtype=np.float64)
+        g = np.full(tot.shape, np.nan)
+        cs = np.concatenate([[0.0], np.cumsum(tot)])
+        g[63:] = (cs[63:-1] - cs[:-64]) / 63.0
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(g > 0, tot / g, np.nan)
+    dv = np.where(u & np.isfinite(c.p.dv), c.p.dv, 0).sum(1, dtype=np.float64)
+    return np.where(u.any(1), dv, np.nan)
+
+
+def _nw71_b(c: Ctx, kind: str = "ern") -> np.ndarray:
+    """(T, N) B at row k (event rows unless ``kind`` is "kern"). ``kind`` as ``_nw71_n``, or
+    "out" / "in": competing earnings names outside / inside the stock's own sic2 (by sic2 code,
+    its percentile over the trailing 252 rows), NaN for names without a sic2."""
+    T, N = c.p.ret.shape
+    if kind in ("out", "in"):
+        e = (_rern(c) >= 1) & c.univ
+        sic = c.sic
+        cnt = np.zeros((T, 100), dtype=np.float64)
+        for t in range(T):
+            g = sic[t][e[t] & (sic[t] >= 0)].astype(np.int64)
+            cnt[t] = np.bincount(np.clip(g, 0, 99), minlength=100)[:100]
+        v = cnt if kind == "in" else e.sum(1)[:, None] - cnt
+        P = _pct_trail(v)
+        g = np.clip(sic.astype(np.int64), 0, 99)
+        out = np.take_along_axis(P, g, axis=1)
+        return np.where(sic >= 0, out, np.float32(np.nan)).astype(np.float32)
+    b = _pct_trail(_nw71_n(c, kind))
+    return np.broadcast_to(b[:, None], (T, N)).astype(np.float32)
+
+
+def _nw71(c: Ctx, *, bk: str = "ern", form: str = "mult", thr: float = 0.8, H: int = 10,
+          x: str = "z", small: bool | None = None, ev: str = "hardf") -> np.ndarray:  # fmt: skip
+    """NW71 on R-window events of session k (HARDF, not ERNX, |z[k]| >= 0.5), scored from row
+    k+1 with DECAY(., k+1, H). ``bk``: which B (``_nw71_b``). ``form``: "mult" x = v B (the
+    catalogue), "inv" v (1 - B), "hi" v on events with B >= ``thr`` only, "lo" v on events with
+    B <= ``thr`` only, "none" v (B ignored; the matched control). ``x``: v = "z" or "sign".
+    ``ev``: "hardf" (the catalogue's events), "all" (every name with |z[k]| >= 0.5: control) or
+    "nonews" (NONEWS names, no article of any kind: control) or "ern" (a NARROW earnings
+    article in the R-window of k: the paper's own setting)."""
+    z = _z(c)
+    if ev == "hardf":
+        m = (_rfc(c) >= 1) & ~_ernx(c)
+    elif ev == "nonews":
+        m = _nonews_r(c)
+    elif ev == "ern":
+        m = _rern(c) >= 1
+    else:
+        m = np.ones(z.shape, dtype=bool)
+    m = m & (np.abs(z) >= 0.5)
+    v = z if x == "z" else np.sign(z).astype(np.float32)
+    if form == "none":
+        xv = v
+    else:
+        b = _nw71_b(c, bk)
+        m &= np.isfinite(b)
+        if form == "mult":
+            xv = v * b
+        elif form == "inv":
+            xv = v * (np.float32(1.0) - b)
+        else:
+            m &= (b >= thr) if form == "hi" else (b <= thr)
+            xv = v
+    if small is not None:
+        sm = np.zeros(z.shape, dtype=bool)
+        sm[:-1] = _small(c)[1:]  # size half at the close of k (row k+1's rule), event rows
+        m &= sm if small else ~sm
+    return _min_live(c, _events(xv.astype(np.float32), m, H, 1, "decay"))
+
+
+def _nw71_1530(c: Ctx, *, form: str = "mult", thr: float = 0.8, H: int = 10) -> np.ndarray:
+    """[1530] event at row t: a FOC CORP article known by 15:30 of t, no earnings article (K-window
+    of t or R-window of t-1), |z1530[t]| >= 0.5. B = percentile of the names with a NARROW
+    earnings article known by 15:30 of t among the trailing 252 rows. Row t scores z1530[t] B;
+    rows t+1 .. t+H-1 score z[t] B on the same decay (1 - a/H at age a)."""
+    z15 = _z1530(c)
+    b = _nw71_b(c, "kern")
+    m = (np.abs(z15) >= 0.5) & (_kfc(c) >= 1) & ~_ernx_k(c) & np.isfinite(b)
+    if form == "mult":
+        w = b
+    else:
+        m &= b >= thr
+        w = np.ones_like(b)
+    today = np.where(m & np.isfinite(z15), z15 * w, np.float32(np.nan))
+    later = _events(_z(c) * w, m, H - 1, start=1, shape="decay") * ((H - 1) / np.float32(H))
+    s = np.where(np.isfinite(today), today, later).astype(np.float32)
+    return _min_live(c, s)
+
+
+def _reg71(suffix: str, desc: str, *, fn=None, **kw):
+    name = B71 + (f"__{suffix}" if suffix else "")
+    g = fn or _nw71
+
+    def f(p, c):
+        return g(c, **kw)
+
+    alpha(name, FAMILY, D71, desc, horizon=H71, transform="z", gated=True)(f)
+
+
+# ---- NW71 batch 1: the catalogue's variants (a)-(e), the contrasts, horizon, sign, 15:30
+_reg71("", "Hard news on a busy day: z[k] (industry-adjusted move over sigma63) of a session k "
+       "with a focused hard corporate article (HARDF), not earnings (ERNX), |z| >= 0.5, times "
+       "B[k], the percentile of the number of universe names with a NARROW earnings article "
+       "that session among the trailing 252 sessions; decayed over rows k+1 .. k+10 (variant a)")  # fmt: skip
+_reg71("tot", "As main, B from the universe total of non-LIST article links of session k over "
+       "its mean over the 63 sessions before (variant b)", bk="tot")  # fmt: skip
+_reg71("out", "As main, B from the earnings names outside the stock's own sic2 (variant c)",
+       bk="out")  # fmt: skip
+_reg71("in", "As main, B from the earnings names inside the stock's own sic2 (variant c)",
+       bk="in")  # fmt: skip
+_reg71("busy", "As main with B as a dummy: z[k] on events with B >= 0.8 only (variant d)",
+       form="hi")  # fmt: skip
+_reg71("busy_out", "Busy dummy on the outside-sic2 B: z[k] on events with B_out >= 0.8 only "
+       "(variants c and d)", bk="out", form="hi")  # fmt: skip
+_reg71("thin", "Thin days: z[k] on events of sessions whose universe dollar volume is in the "
+       "bottom decile of the trailing 252 sessions (variant e)", bk="dv", form="lo", thr=0.1)  # fmt: skip
+_reg71("quiet", "Contrast: z[k] on events with B <= 0.2 only (quiet days; the thesis says these "
+       "drift least)", form="lo", thr=0.2)  # fmt: skip
+_reg71("inv", "Contrast: the inverted weight z[k] (1 - B[k])", form="inv")
+_reg71("sign", "As main with x = sign(z[k]) B[k] (direction only)", x="sign")
+_reg71("h5", "As main, decayed over 5 sessions", H=5)
+_reg71("h21", "As main, decayed over 21 sessions", H=21)
+_reg71("1530", "[1530] a focused hard corporate article known by 15:30 of t (not earnings), "
+       "|z1530[t]| >= 0.5: z1530[t] B at row t, then z[t] B decayed over t+1 .. t+9; B from the "
+       "names with a NARROW earnings article known by 15:30 of t", fn=_nw71_1530)  # fmt: skip
+
+# ---- NW71 batch 2 controls (added after the ex event study, before any evaluation): the busy-day
+# pattern of the event study shows up as much on no-news names, so the same score on every name
+# and on NONEWS names tests whether B modulates news drift or every move.
+_reg71("ctrl_all", "Control: z[k] B[k] on every name with |z[k]| >= 0.5, news or not, decayed "
+       "over rows k+1 .. k+10", ev="all")  # fmt: skip
+_reg71("ctrl_nonews", "Control: z[k] B[k] on NONEWS names (no article of any kind on k), |z| >= "
+       "0.5, decayed over rows k+1 .. k+10", ev="nonews")  # fmt: skip
+
+# ---- NW71 batch 4 (post-hoc, labelled; after batches 1-3 and the second event study): B adds
+# nothing to the matched control (NW2 __h10) and the busy dummy loses, except B from the article
+# total (variant b); busy-day drift sits in the least liquid tercile (event study, return units).
+# Does the paper's own setting (earnings news) show it here? Is the variant-b reading robust?
+_reg71("ern", "Post-hoc: the paper's setting: z[k] B[k] on names with a NARROW earnings article "
+       "in the close-to-close window of k, |z| >= 0.5, decayed over rows k+1 .. k+10", ev="ern")  # fmt: skip
+_reg71("ern_ctrl", "Post-hoc control for __ern: z[k] alone on the same earnings events", ev="ern",
+       form="none")  # fmt: skip
+_reg71("ern_busy", "Post-hoc: z[k] on earnings events with B >= 0.8 only", ev="ern", form="hi")
+_reg71("tot_inv", "Post-hoc contrast for __tot: the inverted weight z[k] (1 - B_tot[k])", bk="tot",
+       form="inv")  # fmt: skip
+_reg71("tot_busy", "Post-hoc: z[k] on events with B_tot >= 0.8 only (variant b as a dummy)",
+       bk="tot", form="hi")  # fmt: skip
+_reg71("tot_h21", "Post-hoc: as __tot, decayed over 21 sessions", bk="tot", H=21)
+_reg71("small", "Post-hoc: as main, small half only (market-cap rank > 1,000)", small=True)
+_reg71("tot_small", "Post-hoc: as __tot, small half only", bk="tot", small=True)
