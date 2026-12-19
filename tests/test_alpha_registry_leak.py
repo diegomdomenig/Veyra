@@ -163,6 +163,7 @@ UNTESTABLE: dict[str, dict[str, str]] = {
             "r2_fq66_value_remeasured_composite": CHECKS,
             "r2_fq83_knn_peer_value_gap": CHECKS,
             "r2_in35_no_sell_into_strength": CHECKS,
+            "r2_in50_vest_retention": CHECKS,
             "r2_ma56_slope_x_bank_slope_beta": CHECKS,
             "r2_nw39_channel_reaction_drift": CHECKS,
             "r2_nw41_rumor_unconfirmed_fade": CHECKS,

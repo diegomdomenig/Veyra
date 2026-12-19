@@ -4408,3 +4408,561 @@ def in35_vs_z1p75(p, c):
        "session)"), horizon="1-3m", gated=True)  # fmt: skip
 def in35_vs_qw_z1p25(p, c):
     return _vs35(p, c, thr=1.25, sil="qw")
+
+
+# =========================================================================== IN50 vest_retention
+# IN50 ``vest_retention``: each vesting date puts freely saleable shares in an insider's hands;
+# keeping more of them than the insider usually does is a decision to hold at this price.
+# - Lines: non-derivative lines of officers and directors who are people (catalogue I1, I4):
+#   F (disposed: shares withheld for tax), M or A (acquired) and S (disposed), each counting from
+#   its K; ``top`` from the filing's title (IN1's rule).
+# - Vest event (catalogue I9): owner x security x trade date d with F lines. fshares = F shares;
+#   vested = the owner's M / A acquisition shares dated d or d - 1 if at least fshares and the
+#   implied withholding fshares / vested is at least 20% (an A line on d is often a new grant:
+#   a third of the A-matched events imply less than 20% withheld), else fshares / 0.4;
+#   net = vested - fshares; val = net x close(d) as traded; events with val >= $25,000.
+# - Usable row U = 3 sessions after the last session on or before d + W calendar days (a sale
+#   on that session is due 2 business days later and known after 15:30 at worst the day
+#   after), or the K of the event's first F line if later (events whose vest filing comes more
+#   than 42 sessions after the window's last session are dropped). Every input counts only if its K
+#   <= U: F and M / A lines, and the S lines. kept = 1 - (S shares with trade dates d .. d + W,
+#   split-adjusted to d, K <= U) / net, clipped to [0, 1]; frozen at U (a sale filed after U
+#   never changes it).
+# - base = the owner's mean kept over previous vests (d' in [d - 1,095 days, d), U' <= U), at
+#   least 3; dev = kept - base.
+# - Score: the val-weighted mean of dev over events with U in (t - H, t] (carried H = 126
+#   sessions after the last event); NaN for names without one, and on sessions with fewer than
+#   20 live universe names.
+# Report: docs/alpha_research/reports/insider_trades/IN50.md.
+# Timing: every line counts from its K (public by 15:30); close(d) is read at U > d.
+# Look-back: events usable in the last 125 sessions; an event reads lines from d - 1 (about 25
+# sessions before U, at most about 42 + 42 with W = 60 and a late vest filing) and base reads
+# vests from d - 1,095 days (about 755 sessions): at most about 965 sessions (< 1,008).
+
+W50 = 30  # calendar days after the vest in which the owner's sales count
+LAG50 = 3  # sessions from the window's last session to U
+MINV50 = 25_000.0  # net x close(d) >= $25,000
+BASE_DAYS50 = 1095  # base: previous vests within 3 years
+BASE_N50 = 3  # ... at least this many
+H50 = 126  # sessions a vest event is carried
+WH50 = 0.4  # assumed withholding rate without usable acquisition lines
+WMIN50 = 0.2  # acquisition lines implying less withholding than this are not the vest
+STALE50 = 42  # sessions: a vest filed later than this after the window's last session is dropped
+
+
+@lru_cache(maxsize=1)
+def _vlines50() -> pl.DataFrame:
+    """Non-derivative F (``kind`` "F", disposed), M / A ("V", acquired) and S ("S", disposed)
+    lines of officers and directors who are people (catalogue I1 filters via
+    ``_sale_base25``): ``security_id``, ``owner_cik``, ``known``, ``trans_date``, ``kind``,
+    ``shares``, ``plan`` (10b5-1 flag) and ``top`` (CEO, CFO, COO, president or chair on the
+    filing)."""
+    person = ~pl.col("owner_name").fill_null("").str.to_lowercase().str.contains(_ENTITY)
+    officer = pl.col("is_officer").fill_null(False)
+    inside = person & (officer | pl.col("is_director").fill_null(False))
+    title = (
+        pl.when(
+            pl.col("officer_title").is_null()
+            | pl.col("officer_title").str.to_lowercase().str.contains("see remarks")
+        )
+        .then(pl.col("other_text"))
+        .otherwise(pl.col("officer_title"))
+        .fill_null("")
+        .str.to_lowercase()
+        .str.replace_all(_VP, " ")
+    )
+    code, ad = pl.col("code"), pl.col("acq_disp")
+    kind = (
+        pl.when((code == "F") & (ad == "D")).then(pl.lit("F"))
+        .when(code.is_in(["M", "A"]) & (ad == "A")).then(pl.lit("V"))
+        .when((code == "S") & (ad == "D")).then(pl.lit("S"))
+    )  # fmt: skip
+    plan = pl.col("plan_fn").fill_null(False) | pl.col("aff10b5one").fill_null(False)
+    t = (
+        _sale_base25()
+        .filter(~pl.col("derivative"), pl.col("shares") > 0, inside)
+        .select(
+            "issuer_cik",
+            "owner_cik",
+            "known",
+            "trans_date",
+            kind.alias("kind"),
+            "shares",
+            plan.alias("plan"),
+            (officer & title.str.contains(_TOP)).alias("top"),
+        )  # fmt: skip
+        .filter(pl.col("kind").is_not_null())
+        .collect()
+    )
+    from veyra.research.alphas.dx import _ev_common as E
+
+    k = ["security_id", "owner_cik", "known", "trans_date", "kind", "shares", "plan", "top"]
+    return E.with_security(t, "issuer_cik").select(k).sort(k)
+
+
+def _vest50(p, c: Ctx, w: int = W50, src: str = "all", wh: str = "guard") -> pl.DataFrame:
+    """Cached ``_vest_build50``."""
+    return c.get(f"r2in50_vest_{w}_{src}_{wh}", lambda: _vest_build50(p, c, w, src, wh))
+
+
+def _vest_build50(p, c: Ctx, w: int, src: str, wh: str) -> pl.DataFrame:
+    """Vest events: one row per (column ``c``, ``owner_cik``, trade date ``d``) with ``val`` >=
+    $25,000 and U on the panel: ``u`` (usable row), ``net``, ``val``, ``kept``, ``top``,
+    ``late`` (S shares in the window filed after U; diagnostic only), ``base`` and ``nb`` (the
+    number of previous vests in it; null base where fewer than 3). ``src`` "np": non-PLAN S
+    lines only in the numerator; ``wh`` "cat": the catalogue's rule without the 20% check,
+    "fixed": vested = fshares / 0.4 always."""
+    L = _vlines50()
+    col, rk, rtd = _cols_rows(p, L)
+    ok = (col >= 0) & (rk < p.T) & (rtd >= 0)
+    oc = ["c", "owner_cik"]
+    key = oc + ["trans_date"]
+    L = (
+        L.select("owner_cik", "trans_date", "kind", "shares", "plan", "top")
+        .with_columns(pl.Series("c", col), pl.Series("k", rk), pl.Series("td", rtd))
+        .filter(pl.Series(ok))
+    )
+    dates = p.dates.astype("datetime64[D]")
+    F = L.filter(pl.col("kind") == "F")
+    ev = F.group_by(key).agg(pl.col("k").min().alias("k0"), pl.col("td").first())
+    d = ev["trans_date"].to_numpy().astype("datetime64[D]")
+    rs = np.searchsorted(dates, d + np.timedelta64(w, "D"), "right") - 1
+    u = np.maximum(rs + LAG50, ev["k0"].to_numpy())
+    ev = ev.with_columns(pl.Series("u", u.astype(np.int64)), pl.Series("rs", rs.astype(np.int64)))
+    ev = ev.filter((pl.col("u") < p.T) & (pl.col("u") - pl.col("rs") <= STALE50))
+    eu = ev.select(key + ["u"])
+    fs = (
+        F.join(eu, on=key)
+        .filter(pl.col("k") <= pl.col("u"))
+        .group_by(key)
+        .agg(pl.col("shares").sum().alias("fs"), pl.col("top").any())
+    )
+    V = L.filter(pl.col("kind") == "V").select(oc + ["trans_date", "shares", "k"])
+    V = pl.concat([V, V.with_columns(pl.col("trans_date") + pl.duration(days=1))])
+    vs = (
+        V.join(eu, on=key)
+        .filter(pl.col("k") <= pl.col("u"))
+        .group_by(key)
+        .agg(pl.col("shares").sum().alias("vs"))
+    )
+    ev = ev.join(fs, on=key).join(vs, on=key, how="left")
+    vsc = pl.col("vs").fill_null(0.0)
+    use = vsc >= pl.col("fs")
+    if wh == "guard":
+        use = use & (pl.col("fs") >= WMIN50 * vsc)
+    if wh == "fixed":
+        use = pl.lit(False)
+    vested = pl.when(use).then(vsc).otherwise(pl.col("fs") / WH50)
+    ev = ev.with_columns((vested - pl.col("fs")).alias("net")).filter(pl.col("net") > 0)
+    r, cc = ev["td"].to_numpy(), ev["c"].to_numpy()
+    px = np.asarray(p.close[r, cc], dtype=np.float64)
+    ev = ev.with_columns(pl.Series("val", ev["net"].to_numpy() * px)).filter(
+        pl.col("val").is_finite() & (pl.col("val") >= MINV50)
+    )
+    # S shares in the window, split-adjusted: cumulative sums per owner on the panel's first
+    # share basis, differenced at d + w and d - 1, minus the lines filed after U
+    sc = _scum27(p, c)
+    S = L.filter(pl.col("kind") == "S")
+    if src == "np":
+        S = S.filter(~pl.col("plan"))
+    S = S.with_columns(
+        pl.Series("sa", S["shares"].to_numpy() / sc[S["td"].to_numpy(), S["c"].to_numpy()])
+    )
+    Sd = (
+        S.group_by(key)
+        .agg(pl.col("sa").sum())
+        .sort(key)
+        .with_columns(pl.col("sa").cum_sum().over(oc).alias("cs"))
+        .select(oc + [pl.col("trans_date").alias("sd"), "cs"])
+        .sort("sd")
+    )
+    ev = ev.with_columns(
+        (pl.col("trans_date") + pl.duration(days=w)).alias("hi"),
+        (pl.col("trans_date") - pl.duration(days=1)).alias("lo"),
+    )
+    for b in ("hi", "lo"):
+        ev = ev.sort(b).join_asof(Sd, left_on=b, right_on="sd", by=oc, strategy="backward",
+                                  check_sortedness=False)  # fmt: skip
+        ev = ev.rename({"cs": f"cs_{b}"}).drop("sd")
+    lt = S.filter(pl.col("k") > pl.col("td") + LAG50).select(
+        oc + [pl.col("trans_date").alias("sd"), "k", "sa"]
+    )
+    late = (
+        ev.select(key + ["u", "hi"])
+        .join(lt, on=oc)
+        .filter(
+            (pl.col("sd") >= pl.col("trans_date"))
+            & (pl.col("sd") <= pl.col("hi"))
+            & (pl.col("k") > pl.col("u"))
+        )  # fmt: skip
+        .group_by(key)
+        .agg(pl.col("sa").sum().alias("late"))
+    )
+    ev = ev.join(late, on=key, how="left").with_columns(pl.col("late").fill_null(0.0))
+    f0 = sc[ev["td"].to_numpy(), ev["c"].to_numpy()]
+    win = (ev["cs_hi"].fill_null(0.0) - ev["cs_lo"].fill_null(0.0)).to_numpy()
+    sold = (win - ev["late"].to_numpy()) * f0
+    kept = np.clip(1.0 - sold / ev["net"].to_numpy(), 0.0, 1.0)
+    ev = ev.with_columns(pl.Series("kept", kept), pl.Series("late", ev["late"].to_numpy() * f0))
+    ev = ev.select(key + ["td", "rs", "u", "net", "val", "kept", "late", "top"])
+    # base: previous vests within 3 years, by cumulative sums per owner (all previous vests
+    # with d' < d have U' <= U unless their F filing was late: those are corrected below)
+    ev = ev.sort(key).with_columns(
+        pl.col("kept").cum_sum().over(oc).alias("ck"), pl.int_range(1, pl.len() + 1)
+        .over(oc).alias("cn"),
+    )  # fmt: skip
+    cum = ev.select(oc + [pl.col("trans_date").alias("bd"), "ck", "cn"]).sort("bd")
+    for b, lag in (("b1", 1), ("b0", BASE_DAYS50 + 1)):
+        ev = ev.with_columns((pl.col("trans_date") - pl.duration(days=lag)).alias(b)).sort(b)
+        ev = ev.join_asof(cum, left_on=b, right_on="bd", by=oc, strategy="backward",
+                          check_sortedness=False, suffix=f"_{b}")  # fmt: skip
+        ev = ev.drop("bd", b)
+    lv = ev.filter(pl.col("u") > pl.col("rs") + LAG50).select(
+        oc + [pl.col("trans_date").alias("dl"), pl.col("u").alias("ul"), "kept"]
+    )
+    corr = (
+        ev.select(key + ["u"])
+        .join(lv.rename({"kept": "kl"}), on=oc)
+        .filter(
+            (pl.col("dl") < pl.col("trans_date"))
+            & (pl.col("dl") >= pl.col("trans_date") - pl.duration(days=BASE_DAYS50))
+            & (pl.col("ul") > pl.col("u"))
+        )  # fmt: skip
+        .group_by(key)
+        .agg(pl.col("kl").sum(), pl.len().alias("nl"))
+    )
+    ev = ev.join(corr, on=key, how="left")
+    sk = (pl.col("ck_b1").fill_null(0.0) - pl.col("ck_b0").fill_null(0.0)
+          - pl.col("kl").fill_null(0.0))  # fmt: skip
+    nb = (pl.col("cn_b1").fill_null(0) - pl.col("cn_b0").fill_null(0)
+          - pl.col("nl").fill_null(0))  # fmt: skip
+    ev = ev.with_columns(nb.alias("nb"), sk.alias("sk"))
+    ev = ev.with_columns(
+        pl.when(pl.col("nb") >= BASE_N50).then(pl.col("sk") / pl.col("nb")).alias("base")
+    )
+    return ev.select(
+        key + ["td", "rs", "u", "net", "val", "kept", "late", "top", "base", "nb"]
+    ).sort("u", "c", "owner_cik", "trans_date")
+
+
+def _wmean50(p, c: Ctx, ev: pl.DataFrame, x: np.ndarray, wt: np.ndarray, h: int = H50,
+             live: bool = True) -> np.ndarray:  # fmt: skip
+    """At row t the ``wt``-weighted mean of ``x`` over the events with U in (t - h, t]; NaN
+    where there is none, and (``live``) on sessions with fewer than ``MIN_LIVE`` universe names
+    with one. float32."""
+    u, cc = ev["u"].to_numpy(), ev["c"].to_numpy()
+    ok = np.isfinite(x) & np.isfinite(wt) & (wt > 0)
+    u, cc, x, wt = u[ok], cc[ok], x[ok].astype(np.float64), wt[ok].astype(np.float64)
+    e = np.minimum(u + h, p.T)
+    num = np.zeros((p.T + 1, p.N), dtype=np.float64)
+    np.add.at(num, (u, cc), wt * x)
+    np.add.at(num, (e, cc), -wt * x)
+    den = np.zeros((p.T + 1, p.N), dtype=np.float64)
+    np.add.at(den, (u, cc), wt)
+    np.add.at(den, (e, cc), -wt)
+    cnt = np.zeros((p.T + 1, p.N), dtype=np.int32)
+    np.add.at(cnt, (u, cc), 1)
+    np.add.at(cnt, (e, cc), -1)
+    on = np.cumsum(cnt, axis=0)[:-1] > 0
+    del cnt
+    num = np.cumsum(num, axis=0)[:-1]
+    den = np.cumsum(den, axis=0)[:-1]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = np.where(on, num / den, np.nan).astype(np.float32)
+    if live:
+        out[(on & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
+    return out
+
+
+def _sc50(p, c: Ctx, x: str = "dev", w: int = W50, h: int = H50, src: str = "all",
+          wh: str = "guard", who: str = "all", wt: str = "val") -> np.ndarray:  # fmt: skip
+    """The issuer score over vest events: ``x`` "dev" (kept - base), "lvl" (kept, every
+    event), "lvlb" (kept, events with a base), "base" (base alone: the firm-trait control);
+    ``who`` "top": TOP owners' vests only; ``wt`` "val" (net x close(d)) or "eq"."""
+    ev = _vest50(p, c, w, src, wh)
+    if who == "top":
+        ev = ev.filter(pl.col("top"))
+    if x != "lvl":
+        ev = ev.filter(pl.col("base").is_not_null())
+    v = {
+        "dev": ev["kept"] - ev["base"], "lvl": ev["kept"], "lvlb": ev["kept"],
+        "base": ev["base"],
+    }[x].to_numpy().astype(np.float64)  # fmt: skip
+    wv = ev["val"].to_numpy() if wt == "val" else np.ones(ev.height)
+    return _wmean50(p, c, ev, v, wv, h)
+
+
+def _yoy50(p, c: Ctx, h: int = 63) -> np.ndarray:
+    """Variant (e): the val-weighted mean kept of the vests usable in the last ``h`` sessions
+    minus the same 252 sessions earlier (NaN unless both exist)."""
+    ev = _vest50(p, c)
+    q = _wmean50(p, c, ev, ev["kept"].to_numpy(), ev["val"].to_numpy(), h, live=False)
+    out = (q - ops.delay(q, 252)).astype(np.float32)
+    out[(np.isfinite(out) & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
+    return out
+
+
+_N50 = "r2_in50_vest_retention"
+_DESC50 = (
+    "IN50: how much vested stock insiders keep. Vest event (catalogue I9): an officer or "
+    "director (person) with non-derivative F (tax withholding) lines on trade date d; vested = "
+    "the owner's code M or A acquisitions dated d or d - 1 if at least the F shares and implying "
+    "at least 20% withheld, else F shares / 0.4; net = vested - F shares; net x close(d) >= "
+    "$25,000. kept = 1 - (the owner's code S shares, any plan status, with trade dates d .. d + "
+    "W calendar days, split-adjusted, filed by U) / net, clipped to [0, 1]; U = 3 sessions "
+    "after the window's last session (or the vest filing's K if later); base = the owner's "
+    "mean kept over their previous vests within 3 years usable by U (at least 3); dev = kept - "
+    "base"
+)
+_CAT50 = "; score = the net-value-weighted mean of dev over the vests usable in the last H sessions"
+
+
+@alpha(_N50, FAMILY, "IN50", _DESC50 + _CAT50 + " (carried); W = 30, H = 126", horizon="1-3m")
+def in50_main(p, c):
+    return _sc50(p, c)
+
+
+@alpha(f"{_N50}__lvl", FAMILY, "IN50", _DESC50 + "; score = the net-value-weighted mean of kept "
+       "(no baseline) over every vest usable in the last 126 sessions; W = 30 (variant a)",
+       horizon="1-3m")  # fmt: skip
+def in50_lvl(p, c):
+    return _sc50(p, c, x="lvl")
+
+
+@alpha(f"{_N50}__lvlb", FAMILY, "IN50", _DESC50 + "; doubt test: the net-value-weighted mean of "
+       "kept (no baseline) over the main's vests (those with a base) usable in the last 126 "
+       "sessions; W = 30", horizon="1-3m")  # fmt: skip
+def in50_lvlb(p, c):
+    return _sc50(p, c, x="lvlb")
+
+
+@alpha(f"{_N50}__ctrl_base", FAMILY, "IN50", _DESC50 + "; firm-trait control: the "
+       "net-value-weighted mean of base alone (the owners' usual kept) over the main's vests "
+       "usable in the last 126 sessions; W = 30", horizon="1-3m")  # fmt: skip
+def in50_ctrl_base(p, c):
+    return _sc50(p, c, x="base")
+
+
+@alpha(f"{_N50}__w10", FAMILY, "IN50", _DESC50 + _CAT50 + " (carried); W = 10 (variant b), H = "
+       "126", horizon="1-3m")  # fmt: skip
+def in50_w10(p, c):
+    return _sc50(p, c, w=10)
+
+
+@alpha(f"{_N50}__w60", FAMILY, "IN50", _DESC50 + _CAT50 + " (carried); W = 60 (variant b), H = "
+       "126", horizon="1-3m")  # fmt: skip
+def in50_w60(p, c):
+    return _sc50(p, c, w=60)
+
+
+@alpha(f"{_N50}__top", FAMILY, "IN50", _DESC50 + _CAT50 + " (carried), vests of CEO, CFO, COO, "
+       "president or chair only (variant c); W = 30, H = 126", horizon="1-3m")  # fmt: skip
+def in50_top(p, c):
+    return _sc50(p, c, who="top")
+
+
+@alpha(f"{_N50}__np", FAMILY, "IN50", _DESC50.replace("any plan status", "without a 10b5-1 flag "
+       "(variant d)") + _CAT50 + " (carried); W = 30, H = 126", horizon="1-3m")  # fmt: skip
+def in50_np(p, c):
+    return _sc50(p, c, src="np")
+
+
+@alpha(f"{_N50}__yoy", FAMILY, "IN50", _DESC50 + "; variant (e): the net-value-weighted mean kept "
+       "of the vests usable in the last 63 sessions minus the same measure 252 sessions earlier "
+       "(the firm's change against the same quarter a year before); W = 30", horizon="1-3m")  # fmt: skip
+def in50_yoy(p, c):
+    return _yoy50(p, c)
+
+
+@alpha(f"{_N50}__h63", FAMILY, "IN50", _DESC50 + _CAT50 + "; W = 30, H = 63 (shorter hold)",
+       horizon="1-3m")  # fmt: skip
+def in50_h63(p, c):
+    return _sc50(p, c, h=63)
+
+
+@alpha(f"{_N50}__h21", FAMILY, "IN50", _DESC50 + _CAT50 + "; W = 30, H = 21 (short hold)",
+       horizon="1-3m")  # fmt: skip
+def in50_h21(p, c):
+    return _sc50(p, c, h=21)
+
+
+@alpha(f"{_N50}__eq", FAMILY, "IN50", _DESC50 + "; score = the equal-weighted mean of dev over the "
+       "vests usable in the last 126 sessions (carried); W = 30", horizon="1-3m")  # fmt: skip
+def in50_eq(p, c):
+    return _sc50(p, c, wt="eq")
+
+
+@alpha(f"{_N50}__cat", FAMILY, "IN50", _DESC50.replace(" and implying at least 20% withheld", "")
+       + _CAT50 + " (carried); W = 30, H = 126; the catalogue's vested rule without the 20% "
+       "withholding check", horizon="1-3m")  # fmt: skip
+def in50_cat(p, c):
+    return _sc50(p, c, wh="cat")
+
+
+@alpha(f"{_N50}__f40", FAMILY, "IN50", _DESC50 + _CAT50 + " (carried); W = 30, H = 126; vested = "
+       "F shares / 0.4 always (acquisition lines ignored)", horizon="1-3m")  # fmt: skip
+def in50_f40(p, c):
+    return _sc50(p, c, wh="fixed")
+
+
+@alpha(f"{_N50}__z", FAMILY, "IN50", _DESC50 + _CAT50 + " (carried); W = 30, H = 126; z-scored",
+       horizon="1-3m", transform="z")  # fmt: skip
+def in50_z(p, c):
+    return _sc50(p, c)
+
+
+@alpha(f"{_N50}__small", FAMILY, "IN50", _DESC50 + _CAT50 + " (carried); W = 30, H = 126; traded "
+       "in the less liquid half of the universe only (63-session dollar volume through t-1)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def in50_small(p, c):
+    return ops.gate(_sc50(p, c), _half(c, True))
+
+
+@alpha(f"{_N50}__large", FAMILY, "IN50", _DESC50 + _CAT50 + " (carried); W = 30, H = 126; traded "
+       "in the more liquid half of the universe only (63-session dollar volume through t-1)",
+       horizon="1-3m", gated=True)  # fmt: skip
+def in50_large(p, c):
+    return ops.gate(_sc50(p, c), _half(c, False))
+
+
+@alpha(f"{_N50}__mkt", FAMILY, "IN50", _DESC50 + _CAT50 + " (carried); W = 30, H = 126; "
+       "neutralised to market and style instead of industry", horizon="1-3m",
+       neutral="market+style")  # fmt: skip
+def in50_mkt(p, c):
+    return _sc50(p, c)
+
+
+# IN50 batch 2 (after the first results): the firm-level change form (variant e) generalised,
+# and the momentum residual (kept falls after run-ups: Spearman -0.11 with the 126-session
+# excess return before the vest).
+
+
+def _yoy50g(p, c: Ctx, h: int = 63, lags=(252,), need: int = 1, w: int = W50,
+            src: str = "all", wt: str = "val") -> np.ndarray:  # fmt: skip
+    """The weighted mean kept of the vests usable in the last ``h`` sessions minus its mean at
+    the ``lags`` (at least ``need`` of them with a value); NaN otherwise."""
+    ev = _vest50(p, c, w, src)
+    wv = ev["val"].to_numpy() if wt == "val" else np.ones(ev.height)
+    q = _wmean50(p, c, ev, ev["kept"].to_numpy(), wv, h, live=False)
+    acc = np.zeros(q.shape, dtype=np.float32)
+    n = np.zeros(q.shape, dtype=np.float32)
+    for lag in lags:
+        x = ops.delay(q, lag)
+        ok = np.isfinite(x)
+        acc += np.where(ok, x, np.float32(0.0))
+        n += ok
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = np.where(n >= need, q - acc / n, np.float32(np.nan)).astype(np.float32)
+    out[(np.isfinite(out) & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
+    return out
+
+
+_YOY50 = (
+    "; variant (e): the net-value-weighted mean kept of the vests usable in the last H "
+    "sessions minus the same measure"
+)
+
+
+@alpha(f"{_N50}__yoy_h126", FAMILY, "IN50", _DESC50 + _YOY50 + " 252 sessions earlier; W = 30, "
+       "H = 126", horizon="1-3m")  # fmt: skip
+def in50_yoy_h126(p, c):
+    return _yoy50g(p, c, h=126)
+
+
+@alpha(f"{_N50}__yoy3", FAMILY, "IN50", _DESC50 + _YOY50 + " averaged over 252, 504 and 756 "
+       "sessions earlier (at least two; the firm's seasonal norm); W = 30, H = 63",
+       horizon="1-3m")  # fmt: skip
+def in50_yoy3(p, c):
+    return _yoy50g(p, c, lags=(252, 504, 756), need=2)
+
+
+@alpha(f"{_N50}__yoy_np", FAMILY, "IN50", _DESC50.replace("any plan status", "without a 10b5-1 "
+       "flag") + _YOY50 + " 252 sessions earlier; W = 30, H = 63", horizon="1-3m")  # fmt: skip
+def in50_yoy_np(p, c):
+    return _yoy50g(p, c, src="np")
+
+
+@alpha(f"{_N50}__yoy_eq", FAMILY, "IN50", _DESC50 + _YOY50.replace("net-value-weighted",
+       "equal-weighted") + " 252 sessions earlier; W = 30, H = 63", horizon="1-3m")  # fmt: skip
+def in50_yoy_eq(p, c):
+    return _yoy50g(p, c, wt="eq")
+
+
+@alpha(f"{_N50}__yoy_w60", FAMILY, "IN50", _DESC50 + _YOY50 + " 252 sessions earlier; W = 60, "
+       "H = 63", horizon="1-3m")  # fmt: skip
+def in50_yoy_w60(p, c):
+    return _yoy50g(p, c, w=60)
+
+
+@alpha(f"{_N50}__xmr", FAMILY, "IN50", _DESC50 + _CAT50 + " (carried), W = 30, H = 126; its "
+       "residual each session on the ranks of 12-1 momentum and 1-month reversal (insiders "
+       "keep less after run-ups)", horizon="1-3m")  # fmt: skip
+def in50_xmr(p, c):
+    return _xmr27(p, c, _sc50(p, c))
+
+
+@alpha(f"{_N50}__yoy_xmr", FAMILY, "IN50", _DESC50 + _YOY50 + " 252 sessions earlier, W = 30, H "
+       "= 63; its residual each session on the ranks of 12-1 momentum and 1-month reversal",
+       horizon="1-3m")  # fmt: skip
+def in50_yoy_xmr(p, c):
+    return _xmr27(p, c, _yoy50g(p, c))
+
+
+@alpha(f"{_N50}__sell", FAMILY, "IN50", _DESC50 + _CAT50 + " (carried), W = 30, H = 126, over the "
+       "vests of owners who sold at earlier vests only (base < 0.9)", horizon="1-3m")  # fmt: skip
+def in50_sell(p, c):
+    ev = _vest50(p, c).filter(pl.col("base") < 0.9)
+    return _wmean50(p, c, ev, (ev["kept"] - ev["base"]).to_numpy(), ev["val"].to_numpy())
+
+
+# IN50 batch 3: the owner-level counterpart of the seasonal change (each owner against their
+# own vest about a year earlier, the same tranche in an annual schedule) and the change form's
+# window H.
+
+
+def _sdev50(p, c: Ctx, h: int = 63, tol: int = 30) -> np.ndarray:
+    """The val-weighted mean, over the vests usable in the last ``h`` sessions, of kept minus
+    the kept of the same owner's vest nearest to d - 365 days (within ``tol`` days). Vests
+    whose own filing came after their window's planned U are never used as the earlier vest,
+    so every match is known by U."""
+    ev = _vest50(p, c)
+    oc = ["c", "owner_cik"]
+    prev = (
+        ev.filter(pl.col("u") <= pl.col("rs") + LAG50)
+        .select(oc + [pl.col("trans_date").alias("dp"), pl.col("kept").alias("kp")])
+        .sort("dp")
+    )
+    q = ev.with_columns((pl.col("trans_date") - pl.duration(days=365)).alias("d1")).sort("d1")
+    j = q.join_asof(prev, left_on="d1", right_on="dp", by=oc, strategy="nearest",
+                    tolerance=f"{tol}d", check_sortedness=False)  # fmt: skip
+    j = j.filter(pl.col("kp").is_not_null())
+    return _wmean50(p, c, j, (j["kept"] - j["kp"]).to_numpy(), j["val"].to_numpy(), h)
+
+
+_SDEV50 = (
+    "; score = the net-value-weighted mean, over the vests usable in the last H sessions, of "
+    "kept minus the kept of the same owner's vest nearest to d - 365 days (within 30 days)"
+)
+
+
+@alpha(f"{_N50}__sdev", FAMILY, "IN50", _DESC50 + _SDEV50 + "; W = 30, H = 63", horizon="1-3m")
+def in50_sdev(p, c):
+    return _sdev50(p, c)
+
+
+@alpha(f"{_N50}__sdev_h126", FAMILY, "IN50", _DESC50 + _SDEV50 + "; W = 30, H = 126",
+       horizon="1-3m")  # fmt: skip
+def in50_sdev_h126(p, c):
+    return _sdev50(p, c, h=126)
+
+
+@alpha(f"{_N50}__yoy_h21", FAMILY, "IN50", _DESC50 + _YOY50 + " 252 sessions earlier; W = 30, "
+       "H = 21", horizon="1-3m")  # fmt: skip
+def in50_yoy_h21(p, c):
+    return _yoy50g(p, c, h=21)
+
+
+@alpha(f"{_N50}__yoy_h42", FAMILY, "IN50", _DESC50 + _YOY50 + " 252 sessions earlier; W = 30, "
+       "H = 42", horizon="1-3m")  # fmt: skip
+def in50_yoy_h42(p, c):
+    return _yoy50g(p, c, h=42)
