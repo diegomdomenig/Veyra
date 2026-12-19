@@ -4260,3 +4260,459 @@ def fc31_esue_h10(p, c):
 @_fc31("__esue_z_h5", "__esue_h5 with a winsorised z-score instead of rank", transform="z")
 def fc31_esue_z_h5(p, c):
     return _fc31_ev(p, c, h=5, xs=("esue", "rsue"))
+
+
+# =========================================================================== FC32 cash_confirmation
+# FC32 ``cash_confirmation``: after a release-day earnings surprise, the 10-Q either backs it
+# with cash or does not. A confirmed surprise keeps drifting; an unconfirmed one fades
+# (motivated by Battalio, Lerman, Livnat and Mendenhall 2012). Report:
+# docs/alpha_research/reports/fu_changes/FC32.md.
+#
+# Per company x period end, on FC10's frame (``_fc10_fr``: rows where cfo_q, net_income_q and
+# the previous quarter's assets exist, dated at the quarter's own ``av``, in practice the
+# 10-Q/10-K, t_Q): ``c = clip(SUR(cfo_q / assets[1]), +-3) / 3`` (FC10's ``d_cfo_sur``) and
+# the same quarter's release surprise ``e = clip(eps_sue, +-3) / 3`` (``revenue_sue`` in
+# variant c), joined on (cik, end) and counted only if public by ``av`` (it is public from
+# the release, t_R <= t_Q; the few quarters where it was first published later get no e:
+# decision 15, a row never moves later). ``conf = sign(e) x c`` in [-1, 1]. Score =
+# ``e x (0.5 + 0.5 conf)`` = 0.5 e + 0.5 |e| c, held h = 60 sessions from t_Q (age =
+# sessions since ``av``; 0 = the first session the 10-Q is usable). Between t_R and t_Q there
+# is no score (``__fill`` carries 0.5 e there). Live names (age < h, e and c finite) take the
+# score, other names are neutral (gated); sessions with fewer than 50 live names have no
+# position (FC10's count rule).
+#
+# Look-back (decision 12): c reads 13 quarters back and eps_sue 12; both are blanked once the
+# shown period end is too old (FC10's ``_fc10_lay`` rule).
+
+_FC32F: dict[str, pl.DataFrame] = {}
+_FC32_H = 60  # HOLD(score, 60) of the catalogue
+_FC32_N = 50  # count rule: at least this many live names on a session
+_FC32_WIN = 63  # population of the confirmation thirds: 10-Q usable within the last 63 sessions
+
+
+def _fc32_frame() -> pl.DataFrame:
+    """FC10's frame rows (cik, end, av) with the same quarter's ``eps_sue`` and
+    ``revenue_sue``, each null unless public by ``av``."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    if "f" not in _FC32F:
+        su = D.wide(["eps_sue", "revenue_sue"])
+        r = _fc10_fr().select("cik", "end", "av").join(su, on=["cik", "end"], how="left")
+        _FC32F["f"] = r.select(
+            "cik", "end", "av",
+            *[pl.when(pl.col(f"{k}__av") <= pl.col("av")).then(pl.col(k)).alias(k)
+              for k in ("eps_sue", "revenue_sue")],
+        )  # fmt: skip
+    return _FC32F["f"]
+
+
+def _fc32_lay(p, q: str) -> np.ndarray:
+    """FC32 frame column ``q`` on the panel, dated at the quarter's ``av``; blanked where the
+    oldest period end read would be more than 4 years old (``_fc10_lay``'s rule, 13
+    quarters)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = _fc32_frame().select("cik", "end", pl.col(q).cast(pl.Float64).alias("x"),
+                              pl.col("av").alias("avail"))  # fmt: skip
+    v, _ = D.lay(p, df)
+    room = _FC10_CAP_DAYS - (_fc10_depth("d_cfo_sur") * 91.31 + 20)
+    e, _ = D.lay(p, df.with_columns(pl.col("end").cast(pl.Int32).cast(pl.Float64).alias("x")))
+    today = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+    with np.errstate(invalid="ignore"):
+        v = np.where(today - e <= room, v, np.nan)
+    return v.astype(np.float32)
+
+
+def _fc32_in(p, c: Ctx, k: str) -> np.ndarray:
+    """An input, clipped to +-3 and divided by 3, for the quarter whose 10-Q is shown: "c"
+    SUR(cfo_q / A1), "e" eps_sue, "r" revenue_sue."""
+
+    def f():
+        if k == "c":
+            x = _fc10_laid(p, c, "d_cfo_sur")[0]
+        else:
+            x = _fc32_lay(p, {"e": "eps_sue", "r": "revenue_sue"}[k])
+        return (np.clip(x, -3, 3) / 3).astype(np.float32)
+
+    return c.get(f"r2fc32_in_{k}", f)
+
+
+def _fc32_raw(p, c: Ctx, form: str = "a", s: str = "e") -> np.ndarray:
+    """The score before holding, NaN unless both the surprise ``s`` and c are finite: "a"
+    e (0.5 + 0.5 conf); "b" e x conf (fade); "add" 0.5 e + 0.5 c; "e" e alone; "c" c
+    alone."""
+    e, cc = _fc32_in(p, c, s), _fc32_in(p, c, "c")
+    conf = np.sign(e) * cc
+    x = {
+        "a": lambda: e * (0.5 + 0.5 * conf),
+        "b": lambda: e * conf,
+        "add": lambda: 0.5 * e + 0.5 * cc,
+        "e": lambda: np.where(np.isfinite(cc), e, np.nan),
+        "c": lambda: np.where(np.isfinite(e), cc, np.nan),
+    }[form]()
+    return x.astype(np.float32)
+
+
+def _fc32_ev(p, c: Ctx, x: np.ndarray, h: int = _FC32_H, mask: np.ndarray | None = None,
+             n: int = _FC32_N) -> np.ndarray:  # fmt: skip
+    """HOLD(x, h) from the 10-Q (D6), restricted to ``mask`` (others neutral), on sessions
+    with at least ``n`` live names (NaN on the others)."""
+    a = _fc31_age(p, c)
+    with np.errstate(invalid="ignore"):
+        y = np.where(a < h, x, np.nan)
+    if mask is not None:
+        y = np.where(mask, y, np.nan)
+    return _fc10_min_n(c, y, n)
+
+
+def _fc32_third(p, c: Ctx, s: str = "e") -> np.ndarray:
+    """The confirmation third of the shown quarter, fixed on its 10-Q's first session: +1
+    where conf is above the upper tercile of conf over the universe names whose 10-Q became
+    usable in the last 63 sessions (that session), -1 below the lower tercile, 0 between;
+    NaN where conf is missing."""
+
+    def f():
+        a = _fc31_age(p, c)
+        e, cc = _fc32_in(p, c, s), _fc32_in(p, c, "c")
+        conf = np.sign(e) * cc
+        with np.errstate(invalid="ignore"):
+            pop = c.univ & (a < _FC32_WIN) & np.isfinite(conf)
+        srt = np.sort(np.where(pop, conf, np.nan), axis=1)  # NaN last
+        n = pop.sum(axis=1)
+        t = np.arange(a.shape[0])
+        lo = np.where(n >= 30, srt[t, np.maximum((n - 1) // 3, 0)], np.nan)
+        hi = np.where(n >= 30, srt[t, np.maximum(2 * (n - 1) // 3, 0)], np.nan)
+        with np.errstate(invalid="ignore"):
+            k = np.where(conf > hi[:, None], 1.0, np.where(conf < lo[:, None], -1.0, 0.0))
+            k = np.where(np.isfinite(conf) & np.isfinite(lo)[:, None], k, np.nan)
+            idx = np.where(np.isfinite(a), t[:, None] - a, 0).astype(np.int64)
+        k0 = np.take_along_axis(k, idx, axis=0)
+        return np.where(np.isfinite(a), k0, np.nan).astype(np.float32)
+
+    return c.get(f"r2fc32_third_{s}", f)
+
+
+def _fc32(name: str, desc: str, **kw):
+    kw.setdefault("gated", True)
+    return alpha(f"r2_fc32_cash_confirmation{name}", FAMILY, "FC32", desc, horizon="1-3m", **kw)
+
+
+_S32 = ("e = clip(eps_sue, +-3) / 3 (the release), c = clip(SUR(cfo_q / assets[1]), +-3) / 3 "
+        "(the 10-Q), conf = sign(e) x c")  # fmt: skip
+_B32 = "other names neutral; no position on sessions with fewer than 50 live names"
+
+
+# --------------------------------------------------------------------------- FC32, first batch
+# planned before any result: the catalogue's main (a) and variants (b-e: the fade score, the
+# revenue surprise, |e| > 1/3, holds of 20 and 120), a 5-session hold (FC31: the 10-Q's
+# cash-flow news is priced within about three sessions), the z transform, inverse-vol sizing,
+# gap >= 2 (cash flow new at the 10-Q); the doubt test as books: e held 60 sessions on the
+# confirmed, middle and contradicted thirds of conf, and the fade score on the contradicted
+# third (prediction b); controls on the main's book: e alone (plain earnings drift from the
+# 10-Q), c alone and the additive 0.5 e + 0.5 c (no interaction); and the main with 0.5 e
+# carried from the release until the 10-Q (``__fill``).
+
+
+@_fc32("", f"{_S32}; score e x (0.5 + 0.5 conf), held 60 sessions from the 10-Q; {_B32} "
+       "(FC32 a)")  # fmt: skip
+def fc32_main(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c))
+
+
+@_fc32("__fade", f"{_S32}; score e x conf (= |e| c: bets against a contradicted surprise), "
+       f"held 60 sessions from the 10-Q; {_B32} (FC32 b)")  # fmt: skip
+def fc32_fade(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "b"))
+
+
+@_fc32("__rev", f"The main with revenue_sue in place of eps_sue; {_B32} (FC32 c)")
+def fc32_rev(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, s="r"))
+
+
+@_fc32("__big", "The main where |e| > 1/3 (|eps_sue| > 1); other names neutral (FC32 d)")
+def fc32_big(p, c):
+    e = _fc32_in(p, c, "e")
+    with np.errstate(invalid="ignore"):
+        return _fc32_ev(p, c, _fc32_raw(p, c), mask=np.abs(e) > 1 / 3)
+
+
+@_fc32("__h20", f"The main held 20 sessions from the 10-Q; {_B32} (FC32 e)")
+def fc32_h20(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c), h=20)
+
+
+@_fc32("__h120", f"The main held 120 sessions from the 10-Q; {_B32} (FC32 e)")
+def fc32_h120(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c), h=120)
+
+
+@_fc32("__h5", f"The main held 5 sessions from the 10-Q; {_B32}")
+def fc32_h5(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c), h=5)
+
+
+@_fc32("__z", "The main, winsorised z-score instead of rank", transform="z")
+def fc32_z(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c))
+
+
+@_fc32("__vs", "The main sized by inverse volatility", scale="vol")
+def fc32_vs(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c))
+
+
+@_fc32("__gap2", "The main where the 10-Q came 2 or more business days after the release (the "
+       "cash flow is new at the 10-Q); other names neutral")  # fmt: skip
+def fc32_gap2(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c), mask=_fc10_laid(p, c, "gap")[0] >= 2)
+
+
+@_fc32("__conf_hi", "Doubt test: e alone, held 60 sessions from the 10-Q, on the confirmed "
+       "third (conf above the upper tercile of the last 63 sessions' 10-Qs, fixed at the "
+       "10-Q); other names neutral")  # fmt: skip
+def fc32_conf_hi(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "e"), mask=_fc32_third(p, c) == 1)
+
+
+@_fc32("__conf_mid", "Doubt test: e alone, held 60 sessions from the 10-Q, on the middle third "
+       "of conf; other names neutral")  # fmt: skip
+def fc32_conf_mid(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "e"), mask=_fc32_third(p, c) == 0)
+
+
+@_fc32("__conf_lo", "Doubt test: e alone, held 60 sessions from the 10-Q, on the contradicted "
+       "third of conf (below the lower tercile); other names neutral")  # fmt: skip
+def fc32_conf_lo(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "e"), mask=_fc32_third(p, c) == -1)
+
+
+@_fc32("__fade_lo", "Prediction b: the fade score e x conf on the contradicted third of conf "
+       "only (it bets against the surprise there); other names neutral")  # fmt: skip
+def fc32_fade_lo(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "b"), mask=_fc32_third(p, c) == -1)
+
+
+@_fc32("__ctrl_e", "Control on the main's book: e = clip(eps_sue, +-3) / 3 alone (plain "
+       "earnings drift), held 60 sessions from the 10-Q")  # fmt: skip
+def fc32_ctrl_e(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "e"))
+
+
+@_fc32("__ctrl_c", "Control on the main's book: c = clip(SUR(cfo_q / A1), +-3) / 3 alone, "
+       "held 60 sessions from the 10-Q")  # fmt: skip
+def fc32_ctrl_c(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "c"))
+
+
+@_fc32("__ctrl_add", "Control on the main's book: 0.5 e + 0.5 c (the two surprises added, no "
+       "interaction), held 60 sessions from the 10-Q")  # fmt: skip
+def fc32_ctrl_add(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "add"))
+
+
+@_fc32("__fill", "The main, and from a newer release until its 10-Q 0.5 x clip(eps_sue, +-3) "
+       "/ 3 of that release (the main's expected score before c is known), held at most 60 "
+       f"sessions from the release; {_B32}")  # fmt: skip
+def fc32_fill(p, c):
+    from veyra.research.alphas.dx import _fn_data as D
+
+    a = _fc31_age(p, c)
+    es = c.fund("eps_sue")
+    ar = D.age_of_change(es).astype(np.float32)
+    with np.errstate(invalid="ignore"):
+        y = np.where(a < _FC32_H, _fc32_raw(p, c), np.nan)
+        pre = (ar < _FC32_H) & ((ar < a) | ~np.isfinite(a))  # a release newer than the 10-Q
+        y = np.where(pre, 0.5 * np.clip(es, -3, 3) / 3, y)
+    return _fc10_min_n(c, y.astype(np.float32))
+
+
+# --------------------------------------------------------------------------- FC32, second batch
+# after the first: the catalogue's main earns 0.09 at h0 (IC t 6.1, but years from -1.9 to
+# 2.3); on the same book e alone earns -0.01 and c alone 0.61, the fade score |e| c 0.52. The
+# event study (ex rows): from the 10-Q the release surprise has no drift left (+5 bp by +60,
+# t 0.4), while the 10-Q's cash-flow surprise drifts 12-18 bp over the first 10 sessions. The
+# confirmed third's e drifts and the contradicted third's reverses, but in a Fama-MacBeth
+# regression of the CAR on e, c and |e| c the interaction is zero at 5, 20 and 60 sessions:
+# the thirds' order is c's own effect. Next: the forms that carry c, held for its information
+# horizon (main and fade held 5-20 sessions, c alone held 10), the concordance book (only
+# where e and c agree), the pure interaction (|e| c residualised on e and c), the surprise held
+# from the release with the 10-Q scaling it by (1 + conf) against the same without the
+# scaling, and the revenue forms (fade, and the surprise alone).
+
+
+def _fc32_agree(p, c: Ctx, s: str = "e") -> np.ndarray:
+    """Concordance: sign(e) x min(|e|, |c|) where e and c have the same (non-zero) sign, 0
+    where they disagree, NaN unless both are finite."""
+    e, cc = _fc32_in(p, c, s), _fc32_in(p, c, "c")
+    same = (np.sign(e) == np.sign(cc)) & (e != 0)
+    x = np.where(same, np.sign(e) * np.fmin(np.abs(e), np.abs(cc)), 0.0)
+    return np.where(np.isfinite(e) & np.isfinite(cc), x, np.nan).astype(np.float32)
+
+
+def _fc32_xint(p, c: Ctx, s: str = "e") -> np.ndarray:
+    """The pure interaction: per session, over universe names whose 10-Q became usable in the
+    last 63 sessions with e and c finite (at least 30), |e| c minus its OLS fit on e and c
+    (with an intercept); NaN elsewhere."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        a = _fc31_age(p, c)
+        e, cc = _fc32_in(p, c, s), _fc32_in(p, c, "c")
+        with np.errstate(invalid="ignore"):
+            pop = c.univ & (a < _FC32_WIN) & np.isfinite(e) & np.isfinite(cc)
+        y = (np.abs(e) * cc).astype(np.float64)
+        r = D.cs_resid_multi(y, [e.astype(np.float64), cc.astype(np.float64)], pop)
+        return r.astype(np.float32)
+
+    return c.get(f"r2fc32_xint_{s}", f)
+
+
+def _fc32_tr(p, c: Ctx, h: int = _FC32_H, scale: bool = True) -> np.ndarray:
+    """The release's surprise e = clip(eps_sue, +-3) / 3 (the panel item, from the session it
+    changes, t_R) held h sessions from the release; with ``scale``, from the quarter's 10-Q on
+    (a 10-Q usable at or after the release) e x (1 + conf), conf = sign(e) x c. Sessions with
+    fewer than 50 live names have no position."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    es = c.fund("eps_sue")
+    ar = D.age_of_change(es).astype(np.float32)
+    e = (np.clip(es, -3, 3) / 3).astype(np.float32)
+    with np.errstate(invalid="ignore"):
+        x = e
+        if scale:
+            a, cc = _fc31_age(p, c), _fc32_in(p, c, "c")
+            post = (a <= ar) & np.isfinite(cc)
+            x = np.where(post, e * (1 + np.sign(e) * cc), e)
+        y = np.where(ar < h, x, np.nan).astype(np.float32)
+    return _fc10_min_n(c, y)
+
+
+@_fc32("__h10", f"The main held 10 sessions from the 10-Q; {_B32}")
+def fc32_h10(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c), h=10)
+
+
+@_fc32("__fade_h5", f"__fade (e x conf = |e| c) held 5 sessions from the 10-Q; {_B32}")
+def fc32_fade_h5(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "b"), h=5)
+
+
+@_fc32("__fade_h10", f"__fade (e x conf = |e| c) held 10 sessions from the 10-Q; {_B32}")
+def fc32_fade_h10(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "b"), h=10)
+
+
+@_fc32("__fade_h20", f"__fade (e x conf = |e| c) held 20 sessions from the 10-Q; {_B32}")
+def fc32_fade_h20(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "b"), h=20)
+
+
+@_fc32("__ctrl_c_h10", "Control on the __h10 book: c = clip(SUR(cfo_q / A1), +-3) / 3 alone, "
+       "held 10 sessions from the 10-Q")  # fmt: skip
+def fc32_ctrl_c_h10(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "c"), h=10)
+
+
+@_fc32("__agree", "Concordance: sign(e) x min(|e|, |c|) where the release surprise and the "
+       f"10-Q's cash-flow surprise agree, 0 where they disagree; held 60 sessions from the "
+       f"10-Q; {_B32}")  # fmt: skip
+def fc32_agree(p, c):
+    return _fc32_ev(p, c, _fc32_agree(p, c))
+
+
+@_fc32("__agree_h10", f"__agree held 10 sessions from the 10-Q; {_B32}")
+def fc32_agree_h10(p, c):
+    return _fc32_ev(p, c, _fc32_agree(p, c), h=10)
+
+
+@_fc32("__xint", "The pure interaction: |e| c residualised each session on e and c over names "
+       f"whose 10-Q became usable in the last 63 sessions; held 60 sessions; {_B32}")  # fmt: skip
+def fc32_xint(p, c):
+    return _fc32_ev(p, c, _fc32_xint(p, c))
+
+
+@_fc32("__xint_h20", f"__xint held 20 sessions from the 10-Q; {_B32}")
+def fc32_xint_h20(p, c):
+    return _fc32_ev(p, c, _fc32_xint(p, c), h=20)
+
+
+@_fc32("__tr", "e = clip(eps_sue, +-3) / 3 held 60 sessions from the release; from the "
+       "quarter's 10-Q on e x (1 + conf), conf = sign(e) x c (the 10-Q confirms or cancels "
+       "the drift position); other names neutral; no position on sessions with fewer than 50 "
+       "live names")  # fmt: skip
+def fc32_tr(p, c):
+    return _fc32_tr(p, c)
+
+
+@_fc32("__tr_ctrl", "Control for __tr: e = clip(eps_sue, +-3) / 3 held 60 sessions from the "
+       "release, not scaled at the 10-Q (plain earnings drift)")  # fmt: skip
+def fc32_tr_ctrl(p, c):
+    return _fc32_tr(p, c, scale=False)
+
+
+@_fc32("__tr_h20", "__tr held 20 sessions from the release")
+def fc32_tr_h20(p, c):
+    return _fc32_tr(p, c, h=20)
+
+
+@_fc32("__tr_ctrl_h20", "__tr_ctrl held 20 sessions from the release")
+def fc32_tr_ctrl_h20(p, c):
+    return _fc32_tr(p, c, h=20, scale=False)
+
+
+@_fc32("__rev_fade", "__fade with revenue_sue in place of eps_sue: |r| c, r = clip(revenue_sue, "
+       f"+-3) / 3; held 60 sessions from the 10-Q; {_B32}")  # fmt: skip
+def fc32_rev_fade(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "b", s="r"))
+
+
+@_fc32("__rev_ctrl", "Control on the __rev book: r = clip(revenue_sue, +-3) / 3 alone, held 60 "
+       "sessions from the 10-Q")  # fmt: skip
+def fc32_rev_ctrl(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "e", s="r"))
+
+
+# --------------------------------------------------------------------------- FC32, third batch
+# after the second: the fade score |e| c earns 1.57 / 1.42 / 0.85 held 5 / 10 / 20 sessions
+# (60: 0.52), below c alone on the same book (held 10: 1.73); the pure interaction is flat or
+# negative (held 60: -0.07, IC t -3.1); the release-dated drift scaled at the 10-Q by
+# (1 + conf) earns 0.47 against 0.41 unscaled (held 20: 0.44 against 0.37); the revenue fade
+# 0.64 at 60. Next: the short-hold plateau of the fade (3 sessions, z at 5 and 10), c alone on
+# the 5-session book, the revenue fade held 5 and 10, and the pure interaction held 5.
+
+
+@_fc32("__fade_h3", f"__fade (e x conf = |e| c) held 3 sessions from the 10-Q; {_B32}")
+def fc32_fade_h3(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "b"), h=3)
+
+
+@_fc32("__fade_z_h5", "__fade_h5 with a winsorised z-score instead of rank", transform="z")
+def fc32_fade_z_h5(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "b"), h=5)
+
+
+@_fc32("__fade_z_h10", "__fade_h10 with a winsorised z-score instead of rank", transform="z")
+def fc32_fade_z_h10(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "b"), h=10)
+
+
+@_fc32("__ctrl_c_h5", "Control on the __h5 book: c = clip(SUR(cfo_q / A1), +-3) / 3 alone, "
+       "held 5 sessions from the 10-Q")  # fmt: skip
+def fc32_ctrl_c_h5(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "c"), h=5)
+
+
+@_fc32("__rev_fade_h5", f"__rev_fade (|r| c) held 5 sessions from the 10-Q; {_B32}")
+def fc32_rev_fade_h5(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "b", s="r"), h=5)
+
+
+@_fc32("__rev_fade_h10", f"__rev_fade (|r| c) held 10 sessions from the 10-Q; {_B32}")
+def fc32_rev_fade_h10(p, c):
+    return _fc32_ev(p, c, _fc32_raw(p, c, "b", s="r"), h=10)
+
+
+@_fc32("__xint_h5", f"__xint (|e| c residualised on e and c) held 5 sessions; {_B32}")
+def fc32_xint_h5(p, c):
+    return _fc32_ev(p, c, _fc32_xint(p, c), h=5)
