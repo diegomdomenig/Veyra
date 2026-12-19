@@ -3,6 +3,8 @@
 Benzinga news is licensed for individual use: nothing here keeps, prints or quotes headline or
 article text. Article ids, timestamps, ticker links and channel labels are used (counts); NW41
 reads title and teaser in memory only to set a keyword flag (W_DEAL) and drops the text at once.
+NW73 reads title and teaser (and the body, for its body variant) in memory only to compute token-
+overlap numbers, keeping nothing of the text.
 """
 
 from __future__ import annotations
@@ -3073,3 +3075,452 @@ _reg71("tot_busy", "Post-hoc: z[k] on events with B_tot >= 0.8 only (variant b a
 _reg71("tot_h21", "Post-hoc: as __tot, decayed over 21 sessions", bk="tot", H=21)
 _reg71("small", "Post-hoc: as main, small half only (market-cap rank > 1,000)", small=True)
 _reg71("tot_small", "Post-hoc: as __tot, small half only", bk="tot", small=True)
+
+
+# =========================================================================== NW73
+# NW73 ``stale_news_fade``: some investors trade on an article without checking that it repeats
+# what is already known, so the reaction to a stale article is an overreaction that reverses
+# within a week (Tetlock 2011). Report: docs/alpha_research/reports/news/NW73.md. Data, windows,
+# LIST rule, share-class spread, z, z1530 and the earnings flags as NW1/NW2 (above).
+# Text (licence): title + teaser, and the HTML body for ``__body``, are read in memory only to
+# compute token-overlap numbers. No text or token is kept, cached, logged or printed; the disk
+# cache (under the gitignored data/ tree) holds numbers only.
+# - Tokens T(a): lower-cased, tags stripped, split on non-alphanumerics, less a fixed English
+#   stop-word list and the company's own tickers on the article.
+# - stale(a), per article x company (non-LIST articles; a company = every line of one CIK): max
+#   over the company's 10 most recent earlier non-LIST articles b within 30 calendar days of
+#   |T(a) & T(b)| / |T(a)|. b counts only if published before a and its final version
+#   (``last_updated``) is no later than a's, so every input is known once a's own final version
+#   is. NaN without such b ("needs at least one earlier article").
+# - Body (variant e): tokens of title + teaser + body text on both sides; articles without a
+#   body keep their title + teaser value.
+# - Structural (variant c, no overlap): an earlier non-LIST article of the company with the same
+#   ticker list and a shared channel group (N3; no group counts as its own group) in the
+#   R-window of one of the 5 sessions before, or a W_UPD word in the title; 1 or 0.
+# - ST[k]: mean stale over the company's non-LIST articles in the R-window of k whose final
+#   version is known by the 15:30 cut-off of k+1 (known_safe <= k+1). Event rows: used from k+1.
+# - Event (catalogue): |z[k]| >= 0.75, not ERNX[k], ST[k] defined; x = -z[k] ST[k];
+#   DECAY(x, k+1, 5); a newer event replaces the older one. Gated, transform z; sessions with
+#   fewer than 30 live names are NaN.
+
+D73 = "NW73"
+H73 = "days"
+B73 = "r2_nw73_stale_news_fade"
+_NW73_V = "v1"  # bump when the per-article build below changes (disk cache key)
+_STOP73_TXT = (
+    "a about above after again against all am an and any are aren as at be because been before "
+    "being below between both but by can cannot could couldn d did didn do does doesn doing don "
+    "down during each few for from further had hadn has hasn have haven having he her here hers "
+    "herself him himself his how i if in into is isn it its itself just ll m ma me more most "
+    "mustn my myself no nor not now o of off on once only or other our ours ourselves out over "
+    "own re s same shan she should shouldn so some such t than that the their theirs them "
+    "themselves then there these they this those through to too under until up ve very was "
+    "wasn we were weren what when where which while who whom why will with won would wouldn y "
+    "you your yours yourself yourselves"
+)  # fmt: skip
+_STOP73 = frozenset(_STOP73_TXT.split())
+_W_UPD = frozenset(("update", "updated", "correction"))
+_GRP73 = (
+    ("earnings", "guidance"), ("m&a", "m\\u0026a"), ("rumors",), ("asset sales",),
+    ("offerings", "financing"), ("buybacks", "dividends"), ("stock split",), ("management",),
+    ("contracts",), ("fda",), ("legal",), ("short sellers", "short ideas"), ("insider trades",),
+    ("hedge funds",), ("ipos",), _PROMO, _ANA, _WRAP,
+)  # fmt: skip
+_NW73_COLS = ("id", "cc", "kr", "rr", "ks", "npv", "st", "stu", "sc")
+
+
+def _nw73_build(c: Ctx, body: bool = True):
+    """Per (article, company) numbers for every non-LIST article linked to a panel line, as a
+    polars frame with columns ``_NW73_COLS``: ``cc`` company code (one per CIK), ``kr`` / ``rr``
+    K- and R-window rows, ``ks`` known_safe row (NW41), ``npv`` earlier articles that count,
+    ``st`` title + teaser staleness, ``stu`` the same with body text (NaN without a body), ``sc``
+    the structural flag. Reads only articles published before the day after the panel's last
+    session; text is tokenised in memory and dropped."""
+    import collections
+    import datetime as dt
+    import re
+    import sys
+
+    import polars as pl
+
+    from veyra import config
+    from veyra.benzinga.news import html_to_text
+    from veyra.qa.nyse_calendar import early_closes
+
+    p = c.p
+    dts = p.dates.astype("datetime64[D]")
+    d0, d1 = dts[0].item(), dts[-1].item()
+    hi = dt.datetime.combine(d1 + dt.timedelta(days=1), dt.time(), tzinfo=dt.UTC)
+    lo = dt.datetime.combine(d0, dt.time(), tzinfo=dt.UTC)
+    root = config.DATA_DIR / "clean" / "benzinga"
+    ciks = [x if x else f"_none_{i}" for i, x in enumerate(p.cik)]
+    code: dict[str, int] = {}
+    ccol = np.array([code.setdefault(x, len(code)) for x in ciks], dtype=np.int64)
+    L = _nw_links(c).filter(~pl.col("lst")).select("id", "kr", "rr", "col")
+    empty = pl.DataFrame({k: [] for k in _NW73_COLS}, schema={
+        "id": pl.Int64, "cc": pl.Int64, "kr": pl.Int64, "rr": pl.Int64, "ks": pl.Int64,
+        "npv": pl.Int32, "st": pl.Float32, "stu": pl.Float32, "sc": pl.Float32,
+    })  # fmt: skip
+    if L.height == 0:
+        return empty
+    L = L.with_columns(pl.Series("cc", ccol[L["col"].to_numpy()]))
+    A = L.group_by(["id", "cc"]).agg(pl.col("kr").min(), pl.col("rr").min())
+    ids = A.select("id").unique()
+    # the company's own tickers on the article (removed from its tokens)
+    pos = {s: i for i, s in enumerate(p.ids)}
+    nt = (
+        pl.scan_parquet(root / "news_tickers.parquet")
+        .filter(pl.col("security_id").is_not_null() & (pl.col("published") < hi)
+                & (pl.col("published") >= lo))
+        .select("id", "ticker", "security_id")
+        .collect()
+        .join(ids, on="id", how="semi")
+    )  # fmt: skip
+    col2 = np.array([pos.get(s, -1) for s in nt["security_id"].to_list()], dtype=np.int64)
+    nt = nt.with_columns(pl.Series("cc", np.where(col2 >= 0, ccol[np.maximum(col2, 0)], -1)))
+    own = (
+        nt.filter(pl.col("cc") >= 0)
+        .group_by(["id", "cc"])
+        .agg(pl.col("ticker").str.to_lowercase().unique().alias("own"))
+    )  # fmt: skip
+    gbits = pl.lit(0, dtype=pl.Int32)
+    for i, labs in enumerate(_GRP73):
+        has = pl.col("channels").list.eval(pl.element().is_in(list(labs))).list.any()
+        gbits = gbits + has.fill_null(False).cast(pl.Int32) * (1 << i)
+    meta = (
+        pl.scan_parquet(root / "news.parquet")
+        .filter((pl.col("published") < hi) & (pl.col("published") >= lo))
+        .select(
+            "id", "published", "last_updated", pl.col("body_len").fill_null(0),
+            pl.col("tickers").list.sort().list.join(",").fill_null("").alias("tick"),
+            gbits.alias("g"),
+        )
+        .collect()
+        .unique("id", keep="first")
+        .join(ids, on="id", how="semi")
+    )  # fmt: skip
+    A = A.join(meta, on="id", how="inner").join(own, on=["id", "cc"], how="left")
+    # known_safe row: the later of the K-window row and the first session whose 15:30 cut-off
+    # is at or after last_updated (NW41)
+    lu = A["last_updated"].fill_null(A["published"]).dt.convert_time_zone("America/New_York")
+    ldate = lu.dt.date().to_numpy().astype("datetime64[D]")
+    mins = (lu.dt.hour().cast(pl.Int32) * 60 + lu.dt.minute().cast(pl.Int32)).to_numpy()
+    early = np.array(sorted(early_closes(d0.year - 1, d1.year + 1)), dtype="datetime64[D]")
+    cut = np.where(np.isin(ldate, early), 12 * 60 + 30, 15 * 60 + 30)
+    lrow = np.searchsorted(dts, np.where(mins > cut, ldate + np.timedelta64(1, "D"), ldate))
+    A = A.with_columns(
+        pl.Series("ks", np.maximum(A["kr"].to_numpy(), lrow).astype(np.int64)),
+        pl.col("published").dt.epoch("us").alias("pub"),
+        pl.max_horizontal(pl.col("published"), pl.col("last_updated").fill_null(pl.col("published")))
+        .dt.epoch("us").alias("tau"),
+        pl.col("published").dt.year().alias("yr"),
+    ).sort(["pub", "id", "cc"])  # fmt: skip
+    n = A.height
+    npv = np.zeros(n, dtype=np.int32)
+    st = np.full(n, np.nan, dtype=np.float32)
+    stu = np.full(n, np.nan, dtype=np.float32)
+    sc = np.zeros(n, dtype=np.float32)
+    tag_re, sp_re = re.compile(r"<[^>]*>"), re.compile(r"[^a-z0-9]+")
+
+    def toks(s: str) -> set[str]:
+        return {sys.intern(w) for w in sp_re.split(tag_re.sub(" ", s.lower()))} - _STOP73 - {""}
+
+    d30 = 30 * 86400 * 10**6
+    hist: dict[int, collections.deque] = collections.defaultdict(collections.deque)
+    last_sc: dict[tuple, tuple[int, int]] = {}
+    yrs = A["yr"].to_numpy()
+    bdir = root / "news_body"
+    i0 = 0
+    for y in np.unique(yrs):
+        i1 = i0 + int((yrs == y).sum())
+        ch = A.slice(i0, i1 - i0)
+        cid = ch.select("id").unique()
+        tx = (
+            pl.scan_parquet(root / "news.parquet")
+            .filter((pl.col("published") < hi) & (pl.col("published") >= lo)
+                    & pl.col("id").is_in(cid["id"]))
+            .select("id", pl.col("title").fill_null(""), pl.col("teaser").fill_null(""))
+            .collect()
+            .unique("id", keep="first")
+        )  # fmt: skip
+        title = dict(zip(tx["id"].to_list(), tx["title"].to_list(), strict=True))
+        teaser = dict(zip(tx["id"].to_list(), tx["teaser"].to_list(), strict=True))
+        del tx
+        bod: dict[int, str] = {}
+        if body:
+            bid = ch.filter(pl.col("body_len") > 0).select("id").unique()
+            # bodies are stored by UTC publication year; never a year after the panel's end
+            files = [bdir / f"{y}.parquet"] if y <= d1.year else []
+            files = [f for f in files if f.exists()]
+            if files and bid.height:
+                bx = (
+                    pl.scan_parquet(files).filter(pl.col("id").is_in(bid["id"]))
+                    .select("id", "body").collect().unique("id", keep="first")
+                )  # fmt: skip
+                bod = dict(zip(bx["id"].to_list(), bx["body"].to_list(), strict=True))
+                del bx
+        cols = [ch[k].to_list() for k in ("id", "cc", "pub", "tau", "rr", "tick", "g", "own",
+                                          "body_len")]  # fmt: skip
+        last_id, base, ubase, upd = None, set(), None, False
+        for j, (aid, cv, pub, tau, rr, tick, g, ownl, bl) in enumerate(zip(*cols, strict=True)):
+            i = i0 + j
+            if aid != last_id:
+                tt = title.get(aid, "")
+                upd = not _W_UPD.isdisjoint(sp_re.split(tag_re.sub(" ", tt.lower())))
+                base = toks(tt + " " + teaser.get(aid, ""))
+                b = bod.get(aid) if bl else None
+                ubase = (base | toks(html_to_text(b))) if b else None
+                last_id = aid
+            drop = set(ownl or ())
+            Ta = base - drop
+            Tu = (ubase - drop) if ubase is not None else None
+            hq = hist[cv]
+            while hq and pub - hq[0][0] > d30:
+                hq.popleft()
+            k, s1, s2 = 0, -1.0, -1.0
+            for pb, tb, Tb, Tub in reversed(hq):
+                if pb >= pub or tb > tau:
+                    continue
+                k += 1
+                if Ta:
+                    s1 = max(s1, len(Ta & Tb) / len(Ta))
+                if Tu:
+                    s2 = max(s2, len(Tu & Tub) / len(Tu))
+                if k == 10:
+                    break
+            npv[i] = k
+            if k and Ta:
+                st[i] = s1
+            if k and Tu:
+                stu[i] = s2
+            hq.append((pub, tau, Ta, Tu if Tu is not None else Ta))
+            if len(hq) > 40:
+                hq.popleft()
+            # structural: same ticker list and channel group in the R-window of k-5 .. k-1
+            hit = upd
+            for bit in [q for q in range(len(_GRP73)) if g >> q & 1] or [31]:
+                key = (cv, tick, bit)
+                lr, pr = last_sc.get(key, (-99, -99))
+                cand = lr if lr < rr else pr
+                hit = hit or 1 <= rr - cand <= 5
+                if lr != rr:
+                    last_sc[key] = (rr, lr)
+            sc[i] = 1.0 if hit else 0.0
+        del title, teaser, bod, cols
+        i0 = i1
+    return A.select("id", "cc", "kr", "rr", "ks").with_columns(
+        pl.Series("npv", npv), pl.Series("st", st), pl.Series("stu", stu), pl.Series("sc", sc)
+    )  # fmt: skip
+
+
+def _nw73_tab(c: Ctx):
+    """``_nw73_build`` for the panel, kept on disk (numbers only) under the research directory,
+    keyed on the version, the panel's sessions, lines and CIKs, and the Benzinga tables."""
+    import hashlib
+    import os
+
+    import polars as pl
+
+    from veyra.research import panel as P
+    from veyra.research import sources
+
+    key = "nw73_tab"
+    if key in c._cache:
+        return c._cache[key]
+    p = c.p
+    h = hashlib.blake2b(digest_size=8)
+    h.update(f"{_NW73_V}|".encode())
+    h.update(np.ascontiguousarray(p.dates).view(np.uint8))
+    h.update("|".join(p.ids).encode())
+    h.update("|".join(x or "" for x in p.cik).encode())
+    h.update(sources.files(("clean/benzinga/news.parquet", "clean/benzinga/news_tickers.parquet",
+                            "clean/benzinga/news_body/*.parquet")).encode())  # fmt: skip
+    path = P.research_dir() / "r2_nw73" / f"stale_{h.hexdigest()}.parquet"
+    if path.exists():
+        tab = pl.read_parquet(path)
+    else:
+        tab = _nw73_build(c)
+        if tab.height:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.parquet")
+            tab.write_parquet(tmp)
+            try:
+                os.replace(tmp, path)
+            except OSError:
+                tmp.unlink(missing_ok=True)
+    c._cache[key] = tab
+    return tab
+
+
+def _nw73_day(c: Ctx, what: str) -> np.ndarray:
+    """(T, N) day means as ``ctx.get`` keys (seedable). R-window of k at row k (event rows:
+    delay to use), over the company's non-LIST articles whose final version is known by the
+    cut-off of k+1: "st" mean stale (articles with an earlier article), "stu" the same with
+    body text where there is a body, "st0" stale with articles that have no earlier article at
+    0, "sc" mean structural flag (every article). K-window (known by 15:30 of row t): "stk"
+    mean stale of the articles known by t (final version known by t). NaN: no such article."""
+    import polars as pl
+
+    def f():
+        tab = _nw73_tab(c)
+        L = _nw_links(c).filter(~pl.col("lst")).select("id", "col")
+        ciks = [x if x else f"_none_{i}" for i, x in enumerate(c.p.cik)]
+        code: dict[str, int] = {}
+        ccol = np.array([code.setdefault(x, len(code)) for x in ciks], dtype=np.int64)
+        out = np.full(c.p.ret.shape, np.nan, dtype=np.float32)
+        if L.height == 0 or tab.height == 0:
+            return out
+        L = L.with_columns(pl.Series("cc", ccol[L["col"].to_numpy()]))
+        win = "kr" if what == "stk" else "rr"
+        ok = pl.col("ks") <= (pl.col("kr") if what == "stk" else pl.col("rr") + 1)
+        val = {
+            "st": pl.col("st"), "stk": pl.col("st"), "sc": pl.col("sc"),
+            "stu": pl.when(pl.col("stu").is_not_nan()).then(pl.col("stu")).otherwise(pl.col("st")),
+            "st0": pl.when(pl.col("npv") == 0).then(pl.lit(0.0, pl.Float32)).otherwise(pl.col("st")),
+        }[what]  # fmt: skip
+        T = tab.filter(ok).select("id", "cc", win, val.alias("v")).filter(
+            pl.col("v").is_not_null() & pl.col("v").is_not_nan()
+        )  # fmt: skip
+        J = T.join(L, on=["id", "cc"], how="inner")
+        r, k = J[win].to_numpy(), J["col"].to_numpy()
+        v = J["v"].to_numpy().astype(np.float64)
+        m = (r >= 0) & (r < c.p.T)
+        s = np.zeros(out.shape, dtype=np.float64)
+        n = np.zeros(out.shape, dtype=np.float64)
+        np.add.at(s, (r[m], k[m]), v[m])
+        np.add.at(n, (r[m], k[m]), 1.0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out = np.where(n > 0, s / n, np.nan).astype(np.float32)
+        return out
+
+    return c.get(f"r2nw73_{what}", f)
+
+
+def _nw73(c: Ctx, *, st: str = "st", zmin: float = 0.75, zmax: float | None = None, H: int = 5,
+          form: str = "mult", hi: float = 0.6, lo: float = 0.2,
+          small: bool | None = None) -> np.ndarray:  # fmt: skip
+    """NW73 on R-window events of session k (|z[k]| >= ``zmin``, not ERNX[k], staleness sv[k] =
+    ``_nw73_day(c, st)`` defined), scored from row k+1 with DECAY(., k+1, H). ``form``: "mult"
+    x = -z sv (catalogue), "none" x = -z on the same events (matched control), "hi" -z on events
+    with sv >= ``hi`` only, "lo" +z on events with sv <= ``lo`` only (fresh news continues),
+    "spread" both of those in one book, "cen" -z (sv - the median sv of the session's events).
+    ``small``: size half at the close of k (row k+1's rule)."""
+    import warnings
+
+    z = _z(c)
+    sv = _nw73_day(c, st)
+    m = ~_ernx(c) & (np.abs(z) >= zmin) & np.isfinite(sv)
+    if zmax is not None:
+        m &= np.abs(z) < zmax
+    if small is not None:
+        sm = np.zeros(z.shape, dtype=bool)
+        sm[:-1] = _small(c)[1:]
+        m &= sm if small else ~sm
+    if form == "mult":
+        v = -z * sv
+    elif form == "none":
+        v = -z
+    elif form == "hi":
+        m &= sv >= hi
+        v = -z
+    elif form == "lo":
+        m &= sv <= lo
+        v = z
+    elif form == "spread":
+        m &= (sv >= hi) | (sv <= lo)
+        v = np.where(sv >= hi, -z, z)
+    else:  # "cen"
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(np.where(m, sv, np.nan), axis=1, keepdims=True)
+        v = -z * (sv - med)
+    return _min_live(c, _events(np.asarray(v, dtype=np.float32), m, H, 1, "decay"))
+
+
+def _nw73_1530(c: Ctx, *, H: int = 5, zmin: float = 0.75, form: str = "mult", hi: float = 0.6,
+               lo: float = 0.2) -> np.ndarray:  # fmt: skip
+    """[1530] event at row t: non-LIST articles known by 15:30 of t whose final version is known
+    by then, with staleness Sk[t] (``stk``), no earnings article (K-window of t or R-window of
+    t-1), |z1530[t]| >= ``zmin``. Row t scores -z1530[t] w; rows t+1 .. t+H-1 score -z[t] w on
+    the same linear decay. ``form``: "mult" w = Sk (catalogue); "spread" w = 1 where Sk >=
+    ``hi`` and -1 where Sk <= ``lo`` (other events dropped)."""
+    z15 = _z1530(c)
+    sv = _nw73_day(c, "stk")
+    m = (np.abs(z15) >= zmin) & ~_ernx_k(c) & np.isfinite(sv)
+    if form == "spread":
+        m &= (sv >= hi) | (sv <= lo)
+        sv = np.where(sv >= hi, np.float32(1.0), np.float32(-1.0))
+    today = np.where(m & np.isfinite(z15), -z15 * sv, np.float32(np.nan))
+    later = _events(-_z(c) * sv, m, H - 1, start=1, shape="decay") * ((H - 1) / np.float32(H))
+    s = np.where(np.isfinite(today), today, later).astype(np.float32)
+    return _min_live(c, s)
+
+
+def _reg73(suffix: str, desc: str, *, fn=None, **kw):
+    name = B73 + (f"__{suffix}" if suffix else "")
+    g = fn or _nw73
+
+    def f(p, c):
+        return g(c, **kw)
+
+    alpha(name, FAMILY, D73, desc, horizon=H73, transform="z", gated=True)(f)
+
+
+# ---- NW73 batch 1: the catalogue's variants (a)-(e), the matched control and contrasts
+_reg73("", "Fade moves on stale news: -z[k] (industry-adjusted move over sigma63) x ST[k], the "
+       "mean token overlap of the day's non-LIST articles (title + teaser) with the company's "
+       "10 previous articles within 30 days, on sessions with |z| >= 0.75 and no NARROW "
+       "earnings article on k or k-1; decayed over rows k+1 .. k+5 (variant a)")  # fmt: skip
+_reg73("d60", "As main with a dummy: -z[k] on events with ST >= 0.6 only (variant b)",
+       form="hi")  # fmt: skip
+_reg73("struct", "Structural staleness, no overlap: -z[k] x the share of the day's articles with "
+       "an earlier article of the same ticker list and channel group in the 5 sessions before, "
+       "or an update / correction word in the title (variant c)", st="sc")  # fmt: skip
+_reg73("struct_d", "Structural staleness as a dummy: -z[k] on events where at least half the "
+       "day's articles are structurally stale (variant c)", st="sc", form="hi", hi=0.5)  # fmt: skip
+_reg73("fresh", "Contrast leg: +z[k] on events with ST <= 0.2 (fresh news continues; variant d)",
+       form="lo")  # fmt: skip
+_reg73("spread", "Both legs in one book: -z[k] where ST >= 0.6, +z[k] where ST <= 0.2 (variants "
+       "b + d)", form="spread")  # fmt: skip
+_reg73("body", "As main with body text: overlap of title + teaser + body tokens where the "
+       "article has a body, title + teaser otherwise (variant e)", st="stu")  # fmt: skip
+_reg73("ctrl_z", "Matched control: -z[k] on the same events as the main, no staleness weight",
+       form="none")  # fmt: skip
+_reg73("cen", "-z[k] x (ST[k] - the median ST of the session's events): stale moves faded, "
+       "fresh ones followed, size held by z", form="cen")  # fmt: skip
+_reg73("hist0", "As main with articles that have no earlier article within 30 days counted as "
+       "fully fresh (ST 0) instead of left out", st="st0")  # fmt: skip
+
+# ---- NW73 batch 2 (planned with batch 1): horizon, move size, size halves, 15:30 entry
+_reg73("h3", "As main, decayed over rows k+1 .. k+3", H=3)
+_reg73("h10", "As main, decayed over rows k+1 .. k+10", H=10)
+_reg73("z2", "As main on large moves only, |z[k]| >= 2", zmin=2.0)
+_reg73("small", "As main, small half only (market-cap rank > 1,000)", small=True)
+_reg73("large", "As main, large half only (market-cap rank <= 1,000)", small=False)
+_reg73("1530", "[1530] articles known by 15:30 of t (final version known by then), not earnings, "
+       "|z1530[t]| >= 0.75: -z1530[t] x their mean staleness at row t, then -z[t] x the same "
+       "staleness decayed over t+1 .. t+4", fn=_nw73_1530)  # fmt: skip
+
+# ---- NW73 batch 3 (post-hoc, labelled; after batch 1): the fade of stale news is flat at h0
+# (main 0.05, ST >= 0.6 dummy -0.06) while the contrast leg works (fresh news, +z where ST <= 0.2:
+# 0.42; both legs: 0.67). The ex event study had shown that news days whose articles have no
+# earlier article continue (k+2..k+11 +0.06%), so they belong with the fresh leg. Plateau of the
+# two cut-offs, body text, size halves, a structural contrast and the 15:30 entry of the spread.
+_reg73("fresh0", "Post-hoc: +z[k] on events with ST0 <= 0.2, where an article without an earlier "
+       "article within 30 days counts as fresh (ST 0)", st="st0", form="lo")  # fmt: skip
+_reg73("spread0", "Post-hoc: as __spread on ST0 (articles without an earlier article count as "
+       "fresh)", st="st0", form="spread")  # fmt: skip
+_reg73("spread_b", "Post-hoc: as __spread with cut-offs 0.5 / 0.25", form="spread", hi=0.5,
+       lo=0.25)  # fmt: skip
+_reg73("spread_c", "Post-hoc: as __spread with cut-offs 0.7 / 0.15", form="spread", hi=0.7,
+       lo=0.15)  # fmt: skip
+_reg73("spread_body", "Post-hoc: as __spread on the body-text staleness (variant e)", st="stu",
+       form="spread")  # fmt: skip
+_reg73("spread_small", "Post-hoc: as __spread, small half only", form="spread", small=True)
+_reg73("spread_large", "Post-hoc: as __spread, large half only", form="spread", small=False)
+_reg73("struct_spread", "Post-hoc: structural contrast: -z[k] where at least half the day's "
+       "articles are structurally stale, +z[k] where none is", st="sc", form="spread", hi=0.5,
+       lo=0.0)  # fmt: skip
+_reg73("1530_spread", "Post-hoc [1530]: as __1530 with the two legs: -z1530[t] (then -z[t]) where "
+       "the staleness of the articles known by 15:30 of t is >= 0.6, +z where it is <= 0.2",
+       fn=_nw73_1530, form="spread")  # fmt: skip
