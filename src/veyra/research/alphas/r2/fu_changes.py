@@ -5166,3 +5166,490 @@ def fc33_lvl_h60(p, c):
        "surprise), held 10 sessions from the 10-Q")  # fmt: skip
 def fc33_ctrl_c_h10(p, c):
     return _fc33_on(p, c, "c", 10)
+
+
+# =========================================================================== FC34 tenq_news_composite
+# FC34 ``tenq_news_composite``: several items appear only in the 10-Q. Each is a weak signal;
+# together they say whether the full statements were better or worse than the release
+# suggested. Report: docs/alpha_research/reports/fu_changes/FC34.md.
+#
+# Per company x period end (rows where ``assets`` exists), dated at the quarter's own ``av``,
+# the availability of its ``assets`` (t_Q, the 10-Q/10-K: D2). Five components, each a
+# standardised seasonal change SUR (D4, the ``_fc10_change`` recipe), clipped +-3 and signed so
+# that positive is good: +SUR(cfo_q / assets[1]) (FC10's ``d_cfo_sur``, FC31's ``c``, joined
+# from FC10's frame); -SUR(inventory / cogs_ttm); -SUR(receivables / revenue_q);
+# +SUR(deferred_rev_cur / revenue_ttm), its seasonal change NaN where the two periods compared
+# straddle 2018-01-01 (ASC 606, D7); -SUR(sbc_q / revenue_q). ``N`` = the mean of the
+# available components (at least 2); ``B`` = the same over the four components other than
+# cash flow (FC34 e). Every input counts only if it was public by ``av`` (decision 15): the
+# quarter's own items (one filed later is missing), last quarter's assets, every lagged value
+# in the SUR history (each at its own quarter's date), FC10's cash-flow surprise, and the
+# same quarter's release surprises ``eps_sue`` / ``revenue_sue`` (joined on cik and period
+# end; clipped +-6 as D4, their raw tails reach 1e13); so no row moves later. ``gap`` =
+# business days from t_R (revenue_q's availability, else net_income_q's) to ``av``.
+#
+# Each session, over the universe names whose 10-Q became usable in the last 63 sessions with
+# N, eps_sue and revenue_sue (at least 30), ``r`` = N minus its OLS fit on (eps_sue,
+# revenue_sue) (``cs_resid_multi``). Score = DECAY(r, h) = r x (1 - age / h) for age < h
+# (h = 20 in the catalogue; age = sessions since ``av``, 0 = the first session the 10-Q is
+# usable); names without a live score are neutral (gated); sessions with fewer than 50 live
+# names have no position (FC10's count rule).
+#
+# Look-back (decision 12): the SUR quantities read 13 quarters back (the 8th lag of the
+# seasonal change compares q-8 with q-12; the cash-flow scaler is the assets of q-13); they are
+# blanked once the shown period end is too old (FC10's ``_fc10_lay`` rule), as are the release
+# surprises (12 quarters).
+
+_FC34F: dict[str, pl.DataFrame] = {}
+_FC34_H = 20  # DECAY(r, 20) of the catalogue
+_FC34_N = 50  # count rule: at least this many live names on a session
+_FC34_WIN = 63  # regression population: 10-Q usable within the last 63 sessions
+_FC34_ITEMS = ["assets", "net_income_q", "revenue_q", "revenue_ttm", "cogs_ttm", "inventory",
+               "receivables", "deferred_rev_cur", "sbc_q"]  # fmt: skip
+# component: (numerator, scaler, sign); high = expected to outperform
+_FC34_COMP = {"inv": ("inventory", "cogs_ttm", -1.0), "rec": ("receivables", "revenue_q", -1.0),
+              "dr": ("deferred_rev_cur", "revenue_ttm", 1.0), "sbc": ("sbc_q", "revenue_q", -1.0)}  # fmt: skip
+_FC34_ALL = ("cfo", "inv", "rec", "dr", "sbc")
+_FC34_BS = ("inv", "rec", "dr", "sbc")
+
+
+def _fc34_change(r: pl.DataFrame, k: str, guard=None) -> pl.DataFrame:
+    """``_fc10_change`` (SD4 of ``y_<k>`` and its standardisation by its previous 8 values,
+    each public by the row's ``av``), with the seasonal change set to NaN where the two
+    periods compared straddle the date ``guard`` (D7)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    y, dk = f"y_{k}", f"d_{k}"
+    w = r.select("cik", "end", "av", y, pl.col("av").alias(f"{y}__av"))
+    w = D.lag_join(w.filter(pl.col(y).is_not_null()), [y], 4)
+    d = pl.when(pl.col(f"{y}__av__l") <= pl.col("av")).then(pl.col(y) - pl.col(f"{y}__l"))
+    if guard is not None:
+        d = pl.when(D.straddles("end_l", "end", guard).fill_null(False)).then(None).otherwise(d)
+    w = w.select("cik", "end", "av", d.alias(dk), pl.col("av").alias(f"{dk}__av"))
+    h = w
+    for j in range(1, 9):
+        lg = _lag(w.select("cik", "end", dk, f"{dk}__av"), [dk], j, f"_{j}")
+        h = h.join(lg.select("cik", "end", f"{dk}_{j}", f"{dk}__av_{j}"), on=["cik", "end"],
+                   how="left")  # fmt: skip
+    H = np.column_stack([
+        h.select(pl.when(pl.col(f"{dk}__av_{j}") <= pl.col("av")).then(pl.col(f"{dk}_{j}")))
+        .to_series().to_numpy().astype(np.float64)
+        for j in range(1, 9)
+    ])  # fmt: skip
+    H = np.where(np.isfinite(H), H, np.nan)
+    n = np.isfinite(H).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        sd = np.fmax(np.nanstd(H, axis=1, ddof=1), 0.2 * np.nanmean(np.abs(H), axis=1))
+        x = h[dk].to_numpy().astype(np.float64)
+        ok = (n >= 4) & np.isfinite(x) & (sd > 0)
+        s = np.where(ok, np.clip(x / sd, -6, 6), np.nan)
+    return h.select("cik", "end", pl.Series(f"{dk}_sur", s))
+
+
+def _fc34_frame() -> pl.DataFrame:
+    """Per (cik, end): ``av`` (t_Q), the signed clipped components ``cfo``, ``inv``, ``rec``,
+    ``dr``, ``sbc``, the composites ``N`` (all five) and ``B`` (no cash flow), the release's
+    ``esue`` / ``rsue`` and ``gap``; every input counted only if public by ``av``."""
+    import datetime as dt
+
+    from veyra.research.alphas.dx import _fn_data as D
+
+    if "f" in _FC34F:
+        return _FC34F["f"]
+    col = pl.col
+    df = D.long_items(_FC34_ITEMS).filter(col("end") < col("avail"))
+    w = None
+    for it in _FC34_ITEMS:
+        part = df.filter(col("item") == it).select(
+            "cik", "end", col("value").alias(it), col("avail").alias(f"{it}__av")
+        )
+        w = part if w is None else w.join(part, on=["cik", "end"], how="full", coalesce=True)
+    w = w.sort("cik", "end")
+    base = w.filter(col("assets").is_not_null() & col("assets__av").is_not_null())
+    base = _fc8_dedup(base.with_columns(col("assets__av").alias("av")), "av")
+
+    def ratio(num: str, den: str) -> pl.Expr:
+        ok = _fc10_known(f"{num}__av", f"{den}__av") & (col(den) > 0) & (col(num) >= 0)
+        return pl.when(ok).then(col(num) / col(den))
+
+    # t_R: revenue_q's availability, else net_income_q's, each only if public by av (else no
+    # release came before the 10-Q: gap 0)
+    tr = (
+        pl.when(_fc10_known("revenue_q__av")).then(col("revenue_q__av"))
+        .when(_fc10_known("net_income_q__av")).then(col("net_income_q__av"))
+        .otherwise(col("av"))
+    )  # fmt: skip
+    r = base.select(
+        "cik", "end", "av",
+        *[ratio(n, s).alias(f"y_{k}") for k, (n, s, _) in _FC34_COMP.items()],
+        tr.alias("_tr"),
+    )  # fmt: skip
+    tr = r["_tr"].to_numpy().astype("datetime64[D]")
+    av = r["av"].to_numpy().astype("datetime64[D]")
+    gap = np.maximum(np.busday_count(tr, av), 0).astype(np.float64)
+    r = r.with_columns(pl.Series("gap", gap)).drop("_tr")
+    for k in _FC34_COMP:
+        g = dt.date(2018, 1, 1) if k == "dr" else None
+        r = r.join(_fc34_change(r, k, g), on=["cik", "end"], how="left")
+    f10 = _fc10_fr().select("cik", "end", col("av").alias("_av10"), col("d_cfo_sur").alias("_c"))
+    r = r.join(f10, on=["cik", "end"], how="left")
+    su = D.wide(["eps_sue", "revenue_sue"])
+    r = r.join(su, on=["cik", "end"], how="left")
+
+    def comp(x: pl.Expr, sg: float) -> pl.Expr:
+        return pl.when(x.is_not_null() & x.is_finite()).then(sg * x.clip(-3, 3))
+
+    cfo = pl.when(col("_av10") <= col("av")).then(col("_c"))
+    r = r.select(
+        "cik", "end", "av", "gap",
+        comp(cfo, 1.0).alias("cfo"),
+        *[comp(col(f"d_{k}_sur"), sg).alias(k) for k, (_, _, sg) in _FC34_COMP.items()],
+        pl.when(col("eps_sue__av") <= col("av")).then(col("eps_sue").clip(-6, 6)).alias("esue"),
+        pl.when(col("revenue_sue__av") <= col("av"))
+        .then(col("revenue_sue").clip(-6, 6)).alias("rsue"),
+    )  # fmt: skip
+
+    def mean(ks: tuple[str, ...]) -> pl.Expr:
+        n = pl.sum_horizontal(*[col(k).is_not_null().cast(pl.Int32) for k in ks])
+        return pl.when(n >= 2).then(pl.mean_horizontal(*[col(k) for k in ks]))
+
+    r = r.with_columns(mean(_FC34_ALL).alias("N"), mean(_FC34_BS).alias("B"))
+    _FC34F["f"] = r.sort("cik", "end")
+    return _FC34F["f"]
+
+
+def _fc34_lay(p, q: str) -> tuple[np.ndarray, np.ndarray]:
+    """(values, age) of FC34 frame column ``q`` on the panel, dated at the quarter's ``av`` (a
+    NaN hides older quarters); blanked where the oldest period end read (13 quarters back for
+    the SUR quantities) would be more than 4 years old."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = _fc34_frame().select("cik", "end", pl.col(q).cast(pl.Float64).alias("x"),
+                              pl.col("av").alias("avail"))  # fmt: skip
+    v, s = D.lay(p, df)
+    if q != "gap":
+        room = _FC10_CAP_DAYS - (13 * 91.31 + 20)
+        e, _ = D.lay(p, df.with_columns(pl.col("end").cast(pl.Int32).cast(pl.Float64).alias("x")))
+        today = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+        with np.errstate(invalid="ignore"):
+            v = np.where(today - e <= room, v, np.nan)
+    return v.astype(np.float32), D.age(s).astype(np.float32)
+
+
+def _fc34_v(p, c: Ctx, q: str) -> np.ndarray:
+    """``_fc34_lay`` values cached in the context (``r2fc34_v_<q>``; the age, the same for
+    every column of the frame, as ``r2fc34_age``)."""
+    k = f"r2fc34_v_{q}"
+    if k not in c.cached_keys():
+        v, a = _fc34_lay(p, q)
+        c.get(k, lambda: v)
+        if "r2fc34_age" not in c.cached_keys():
+            c.get("r2fc34_age", lambda: a)
+    return c.get(k, lambda: None)
+
+
+def _fc34_age(p, c: Ctx) -> np.ndarray:
+    """Sessions since the shown quarter's 10-Q became usable."""
+    if "r2fc34_age" not in c.cached_keys():
+        _fc34_v(p, c, "N")
+    return c.get("r2fc34_age", lambda: None)
+
+
+def _fc34_resid(p, c: Ctx, y: str = "N", xs: tuple[str, ...] = ("esue", "rsue")) -> np.ndarray:
+    """Per session, over universe names whose 10-Q became usable in the last 63 sessions with
+    y and every x finite (at least 30): y minus its OLS fit on xs (with an intercept); NaN
+    elsewhere. ``xs=()``: y itself (not residualised)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    if not xs:
+        return _fc34_v(p, c, y)
+
+    def f():
+        a = _fc34_age(p, c)
+        Y = _fc34_v(p, c, y)
+        X = [_fc34_v(p, c, k) for k in xs]
+        with np.errstate(invalid="ignore"):
+            pop = c.univ & (a < _FC34_WIN) & np.isfinite(Y)
+        for x in X:
+            pop &= np.isfinite(x)
+        r = D.cs_resid_multi(Y.astype(np.float64), [x.astype(np.float64) for x in X], pop)
+        return r.astype(np.float32)
+
+    return c.get(f"r2fc34_r_{y}_{'_'.join(xs)}", f)
+
+
+def _fc34_ev(p, c: Ctx, y: str = "N", h: int = _FC34_H, xs: tuple[str, ...] = ("esue", "rsue"),
+             mask: np.ndarray | None = None, n: int = _FC34_N) -> np.ndarray:  # fmt: skip
+    """The FC34 book: DECAY(r, h) from the 10-Q of ``y`` residualised on ``xs``, restricted to
+    ``mask`` (others neutral), on sessions with at least ``n`` live names (NaN otherwise)."""
+    a = _fc34_age(p, c)
+    x = _fc34_resid(p, c, y, xs)
+    with np.errstate(invalid="ignore"):
+        z = np.where(a < h, x * (1 - a / np.float32(h)), np.nan)
+        if mask is not None:
+            z = np.where(mask, z, np.nan)
+    return _fc10_min_n(c, z.astype(np.float32), n)
+
+
+def _fc34(name: str, desc: str, **kw):
+    kw.setdefault("gated", True)
+    return alpha(f"r2_fc34_tenq_news_composite{name}", FAMILY, "FC34", desc, horizon="1m", **kw)
+
+
+_N34 = ("N = mean of the available 10-Q components (at least 2), each a seasonal surprise "
+        "SUR clipped +-3 and signed good-positive: +cfo_q / assets[1], -inventory / cogs_ttm, "
+        "-receivables / revenue_q, +deferred_rev_cur / revenue_ttm (ASC 606 guard), -sbc_q / "
+        "revenue_q")  # fmt: skip
+_R34 = ("residualised each session (OLS) on the release's eps_sue and revenue_sue over names "
+        "whose 10-Q became usable in the last 63 sessions")  # fmt: skip
+_B34 = "other names neutral; no position on sessions with fewer than 50 live names"
+
+
+# --------------------------------------------------------------------------- FC34, first batch
+# planned before any result: the catalogue's main (a) and variants (b-f: DECAY 10 / 60, not
+# residualised, the four components without cash flow, gap >= 2); DECAY 5 and 3 (added from
+# the findings of FC31-FC33, where the 10-Q's information was priced within about 3-5
+# sessions and the shortest holds held up best on cf, not from any FC34 result); the
+# no-cash-flow composite at DECAY 5 and residualised also on the cash-flow surprise (what the
+# other components add to FC31); the z transform; the size halves (prediction: stronger in
+# the smaller half); and each component alone, residualised the same way.
+
+
+@_fc34("", f"{_N34}; {_R34}; DECAY 20 from the 10-Q; {_B34} (FC34 a)")
+def fc34_main(p, c):
+    return _fc34_ev(p, c)
+
+
+@_fc34("__h10", f"The main at DECAY 10; {_B34} (FC34 b)")
+def fc34_h10(p, c):
+    return _fc34_ev(p, c, h=10)
+
+
+@_fc34("__h60", f"The main at DECAY 60; {_B34} (FC34 c)")
+def fc34_h60(p, c):
+    return _fc34_ev(p, c, h=60)
+
+
+@_fc34("__h5", "The main at DECAY 5 (from FC31-FC33: the 10-Q's news is priced within 3-5 "
+       f"sessions); {_B34}")  # fmt: skip
+def fc34_h5(p, c):
+    return _fc34_ev(p, c, h=5)
+
+
+@_fc34("__h3", f"The main at DECAY 3 (from FC31-FC33, as __h5); {_B34}")
+def fc34_h3(p, c):
+    return _fc34_ev(p, c, h=3)
+
+
+@_fc34("__raw", f"N itself, not residualised, DECAY 20 from the 10-Q; {_B34} (FC34 d)")
+def fc34_raw(p, c):
+    return _fc34_ev(p, c, xs=())
+
+
+@_fc34("__bs", "B = the mean of the four components other than cash flow (inventory, "
+       f"receivables, deferred revenue, stock pay; at least 2), {_R34}; DECAY 20; {_B34} "
+       "(FC34 e)")  # fmt: skip
+def fc34_bs(p, c):
+    return _fc34_ev(p, c, "B")
+
+
+@_fc34("__bs_h5", f"__bs at DECAY 5; {_B34}")
+def fc34_bs_h5(p, c):
+    return _fc34_ev(p, c, "B", h=5)
+
+
+@_fc34("__bsx", "B residualised on eps_sue, revenue_sue and the cash-flow surprise SUR(cfo_q "
+       f"/ assets[1]) (what the other components add to FC31); DECAY 20; {_B34}")  # fmt: skip
+def fc34_bsx(p, c):
+    return _fc34_ev(p, c, "B", xs=("esue", "rsue", "cfo"))
+
+
+@_fc34("__gap2", "The main where the 10-Q came 2 or more business days after the release; "
+       f"{_B34} (FC34 f)")  # fmt: skip
+def fc34_gap2(p, c):
+    return _fc34_ev(p, c, mask=_fc34_v(p, c, "gap") >= 2)
+
+
+@_fc34("__z", "The main, winsorised z-score instead of rank", transform="z")
+def fc34_z(p, c):
+    return _fc34_ev(p, c)
+
+
+@_fc34("__small", "The main in the smaller half by market cap (previous session); other names "
+       "neutral")  # fmt: skip
+def fc34_small(p, c):
+    return ops.gate(_fc34_ev(p, c), _fc22_size(c) < 0)
+
+
+@_fc34("__large", "The main in the larger half by market cap (previous session); other names "
+       "neutral")  # fmt: skip
+def fc34_large(p, c):
+    return ops.gate(_fc34_ev(p, c), _fc22_size(c) >= 0)
+
+
+@_fc34("__cfo", f"Component alone: +SUR(cfo_q / assets[1]) clipped +-3, {_R34}; DECAY 20; "
+       f"{_B34}")  # fmt: skip
+def fc34_cfo(p, c):
+    return _fc34_ev(p, c, "cfo")
+
+
+@_fc34("__inv", f"Component alone: -SUR(inventory / cogs_ttm) clipped +-3, {_R34}; DECAY 20; "
+       f"{_B34}")  # fmt: skip
+def fc34_inv(p, c):
+    return _fc34_ev(p, c, "inv")
+
+
+@_fc34("__rec", f"Component alone: -SUR(receivables / revenue_q) clipped +-3, {_R34}; DECAY "
+       f"20; {_B34}")  # fmt: skip
+def fc34_rec(p, c):
+    return _fc34_ev(p, c, "rec")
+
+
+@_fc34("__dr", "Component alone: +SUR(deferred_rev_cur / revenue_ttm) clipped +-3 (ASC 606 "
+       f"guard), {_R34}; DECAY 20; {_B34}")  # fmt: skip
+def fc34_dr(p, c):
+    return _fc34_ev(p, c, "dr")
+
+
+@_fc34("__sbc", f"Component alone: -SUR(sbc_q / revenue_q) clipped +-3, {_R34}; DECAY 20; "
+       f"{_B34}")  # fmt: skip
+def fc34_sbc(p, c):
+    return _fc34_ev(p, c, "sbc")
+
+
+# --------------------------------------------------------------------------- FC34, second batch
+# after the first batch and the event study (all chosen after seeing FC34 results): the
+# composite earns 0.95 at DECAY 20, 1.10 at 5 and 10, 1.24 at 3, and the cash-flow component
+# alone 1.10 at DECAY 20; the four other components earn 0.40 (inventory), 0.52
+# (receivables), -0.12 (deferred revenue) and -0.22 (stock pay), and their mean 0.34 (0.19
+# after the cash-flow surprise). From the 10-Q, the cash-flow residual drifts 18.5 bp by +3,
+# the composite 10.5 bp and the other four components' mean 4.0 bp; in a joint Fama-MacBeth
+# over +1..+3 inventory, receivables and stock pay keep 10-17 bp each beside cash flow (t
+# 1.1-2.1) and deferred revenue nothing; deferred revenue and the non-cash mean drift only
+# over 60 sessions (+34 bp). So: the plateau of the short holds (DECAY 2) and the z
+# transform there; the composite weighted half cash flow, half the mean of the other
+# components (equal weights give the weak components four fifths of it); cash flow with the
+# two working-capital components only (the ones with a positive short-horizon coefficient);
+# the non-cash composite and its slow components at DECAY 60; the cash-flow component alone
+# at DECAY 3 and 5 (is the composite better than its cash-flow part at the same hold?).
+
+
+def _fc34_mix(p, c: Ctx, y: str) -> None:
+    """Caches ``r2fc34_v_<y>`` for the mixed composites, from the laid components (all of one
+    shown quarter, so this equals the frame-level formula): "H" = the mean of cash flow and
+    the mean of the available other components, where N exists; "W" = the mean of the
+    available cash-flow, inventory and receivables components (at least 2)."""
+    k = f"r2fc34_v_{y}"
+    if k in c.cached_keys():
+        return
+
+    def f():
+        cf = _fc34_v(p, c, "cfo")
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            if y == "H":
+                o = np.nanmean(np.stack([_fc34_v(p, c, q) for q in _FC34_BS]), axis=0)
+                x = np.nanmean(np.stack([cf, o]), axis=0)
+                return np.where(np.isfinite(_fc34_v(p, c, "N")), x, np.nan).astype(np.float32)
+            xs = np.stack([cf, _fc34_v(p, c, "inv"), _fc34_v(p, c, "rec")])
+            x = np.nanmean(xs, axis=0)
+            return np.where(np.isfinite(xs).sum(axis=0) >= 2, x, np.nan).astype(np.float32)
+
+    c.get(k, f)
+
+
+@_fc34("__h2", f"The main at DECAY 2 (plateau of the short holds); {_B34}")
+def fc34_h2(p, c):
+    return _fc34_ev(p, c, h=2)
+
+
+@_fc34("__z_h3", "__h3 with a winsorised z-score instead of rank", transform="z")
+def fc34_z_h3(p, c):
+    return _fc34_ev(p, c, h=3)
+
+
+@_fc34("__z_h5", "__h5 with a winsorised z-score instead of rank", transform="z")
+def fc34_z_h5(p, c):
+    return _fc34_ev(p, c, h=5)
+
+
+@_fc34("__z_h10", "__h10 with a winsorised z-score instead of rank", transform="z")
+def fc34_z_h10(p, c):
+    return _fc34_ev(p, c, h=10)
+
+
+@_fc34("__half", "H = half the cash-flow component plus half the mean of the other available "
+       f"components (names where N exists), {_R34}; DECAY 20; {_B34}")  # fmt: skip
+def fc34_half(p, c):
+    _fc34_mix(p, c, "H")
+    return _fc34_ev(p, c, "H")
+
+
+@_fc34("__half_h5", f"__half at DECAY 5; {_B34}")
+def fc34_half_h5(p, c):
+    _fc34_mix(p, c, "H")
+    return _fc34_ev(p, c, "H", h=5)
+
+
+@_fc34("__wc", "W = the mean of the cash-flow, inventory and receivables components (at least "
+       f"2), {_R34}; DECAY 20; {_B34}")  # fmt: skip
+def fc34_wc(p, c):
+    _fc34_mix(p, c, "W")
+    return _fc34_ev(p, c, "W")
+
+
+@_fc34("__bs_h60", f"__bs (no cash flow) at DECAY 60; {_B34}")
+def fc34_bs_h60(p, c):
+    return _fc34_ev(p, c, "B", h=60)
+
+
+@_fc34("__dr_h60", f"__dr (deferred revenue alone) at DECAY 60; {_B34}")
+def fc34_dr_h60(p, c):
+    return _fc34_ev(p, c, "dr", h=60)
+
+
+@_fc34("__rec_h60", f"__rec (receivables alone) at DECAY 60; {_B34}")
+def fc34_rec_h60(p, c):
+    return _fc34_ev(p, c, "rec", h=60)
+
+
+@_fc34("__cfo_h3", f"__cfo (the cash-flow component alone) at DECAY 3; {_B34}")
+def fc34_cfo_h3(p, c):
+    return _fc34_ev(p, c, "cfo", h=3)
+
+
+@_fc34("__cfo_h5", f"__cfo (the cash-flow component alone) at DECAY 5; {_B34}")
+def fc34_cfo_h5(p, c):
+    return _fc34_ev(p, c, "cfo", h=5)
+
+
+# --------------------------------------------------------------------------- FC34, third batch
+# after the second (chosen after seeing FC34 results): the composite earns 1.72 at DECAY 2 and
+# 1.39-1.56 with z at DECAY 3-10; the half-cash-flow weighting earns 1.61 at DECAY 5 (0.99 at
+# 20); the cash-flow component alone 1.97 / 2.04 at DECAY 3 / 5; cash flow with the two
+# working-capital components 1.07 at 20; the slow non-cash readings 0.30-0.53 at DECAY 60.
+# The plateaus: z at DECAY 2, and the half weighting at DECAY 3 and 10 and with z at 5.
+
+
+@_fc34("__z_h2", "__h2 with a winsorised z-score instead of rank", transform="z")
+def fc34_z_h2(p, c):
+    return _fc34_ev(p, c, h=2)
+
+
+@_fc34("__half_h3", f"__half at DECAY 3; {_B34}")
+def fc34_half_h3(p, c):
+    _fc34_mix(p, c, "H")
+    return _fc34_ev(p, c, "H", h=3)
+
+
+@_fc34("__half_h10", f"__half at DECAY 10; {_B34}")
+def fc34_half_h10(p, c):
+    _fc34_mix(p, c, "H")
+    return _fc34_ev(p, c, "H", h=10)
+
+
+@_fc34("__half_z_h5", "__half_h5 with a winsorised z-score instead of rank", transform="z")
+def fc34_half_z_h5(p, c):
+    _fc34_mix(p, c, "H")
+    return _fc34_ev(p, c, "H", h=5)
