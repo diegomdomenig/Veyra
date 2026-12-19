@@ -3891,3 +3891,520 @@ def in32_vsrun_noiii_h30(p, c):
     ev = _sel32(_ev32(p, c).with_columns(pl.lit(True).alias("stop")), iii="any")
     live = _live_owners(p, ev.select("r", "c", "owner_cik"), 30) > 0
     return ops.gate(_ps32(p, c, h=30, iii="any"), live)
+
+
+# =========================================================================== IN35 no_sell_into_strength
+# IN35 ``no_sell_into_strength``: in a firm whose insiders reliably sell into strength, a strong
+# run-up followed by an open trading window with no sales means they expect more.
+# - Sale lines: every code S non-derivative disposal of an officer or director who is a person,
+#   except VLINK sales (IN25's ``_sell_nv25``: 10b5-1 plan and exercise-linked sales included).
+# - (i) habitual: at least 3 distinct owners with such a sale known in each of the windows
+#   (t - 252, t], (t - 504, t - 252] and (t - 756, t - 504] (IN5's ``_live_owners``).
+# - (ii) strength: Z(t - 63, t - 1) >= 1.5 (catalogue I2; IN10's ``_zpanel``).
+# - (iii) opportunity: the issuer's WINSTART (catalogue I11) fell 10 to 40 sessions before t.
+#   I11 is built at the first session of each calendar quarter, from the trade dates of the
+#   non-PLAN P and S lines of officers and directors (people) whose earliest line was known
+#   before that session, over the 12 previous quarters (at least 20 distinct trade days):
+#   q_day = the session number within the quarter (capped at 63); dens(q) = the share of
+#   trade days with q_day within +-3 of q (circular); OPEN = dens > 1.5 x 7/63; WINSTART = the
+#   first q_day of the longest (circular) run of OPEN days (no window if every day is open).
+#   The quarter's WINSTART session is its WINSTART-th session (its last if it has fewer); t is
+#   measured from the latest WINSTART session on or before t (this quarter's, else the last).
+#   Fallback (``__fb``): (ii) has held on each of the last 31 sessions (30 have passed).
+# - (iv) silence: no such sale known in the last 40 sessions (K in (t - 40, t]).
+# - Score +1 while (i)-(iv) hold, for at most 40 sessions of a run; 0 for other names; NaN on
+#   sessions with fewer than 20 live universe names (catalogue I7).
+# Report: docs/alpha_research/reports/insider_trades/IN35.md.
+# Timing: filings count from K (public by 15:30); silence is judged only on filings known by t
+# (a late Form 4 filed after t breaks silence from its own K on, never before); the window uses
+# trade days whose lines were known before the quarter's first session; Z reads ar through
+# t - 1. Look-back: (i) reaches 756 sessions; I11 12 quarters before the quarter of WINSTART,
+# at most about 900 sessions before t; Z 63 + 63 sessions; holds add at most 59 (< 1,008).
+
+HAB35 = 3  # (i): distinct selling owners needed in each of the 3 previous years
+YEAR35 = 252  # sessions in a year
+STR35 = 1.5  # (ii): Z(t - 63, t - 1) >= 1.5
+LO35, HI35 = 10, 40  # (iii): WINSTART 10 to 40 sessions before t
+FB35 = 30  # fallback (iii): (ii) has held for at least 30 sessions
+SIL35 = 40  # (iv): no sale known in the last 40 sessions
+CAP35 = 40  # +1 for at most 40 sessions of a run
+QD35 = 63  # I11: q_day bins
+WQ35 = 12  # I11: trade days of the 12 previous quarters
+WMIN35 = 20  # I11: at least 20 distinct trade days
+HI252_35 = float(np.log(0.97))  # variant (a): logp within 3% of its 252-session high
+
+
+@lru_cache(maxsize=1)
+def _wlines35() -> pl.DataFrame:
+    """I11's trade lines: the non-PLAN P (IN1's ``_buy_lines``) and S (``_slines32``) lines of
+    officers and directors who are people: (``security_id``, ``known``, ``trans_date``)."""
+    k = ["security_id", "known", "trans_date"]
+    b = _buy_lines().select(k)
+    s = _slines32().filter(~pl.col("plan")).select(k)
+    return pl.concat([b, s]).unique().sort(k)
+
+
+def _dsw35(p, c: Ctx) -> np.ndarray:
+    """(T, N) float32: sessions since the latest WINSTART session on or before t (catalogue
+    I11, built at each quarter's first session; see the section comment); NaN without one."""
+
+    def build():
+        d = p.dates.astype("datetime64[D]")
+        qi = _per32(d, "q")
+        rows = np.arange(p.T)
+        first = np.r_[True, qi[1:] != qi[:-1]]
+        f_rows = np.flatnonzero(first)
+        jrow = np.cumsum(first) - 1  # panel quarter of each row
+        qd = rows - f_rows[jrow]  # q_day - 1
+        e_rows = np.r_[f_rows[1:], p.T] - 1
+        w = _wlines35()
+        col, rk, rtd = _cols_rows(p, w)
+        ok = (col >= 0) & (rtd >= 0) & (rk < p.T)
+        g = (
+            pl.DataFrame({"c": col[ok], "td": rtd[ok], "k": rk[ok]})
+            .group_by("c", "td")
+            .agg(pl.col("k").min())
+            .sort("c", "td")
+        )
+        cc, td, kk = g["c"].to_numpy(), g["td"].to_numpy(), g["k"].to_numpy()
+        tj, tb = jrow[td], np.minimum(qd[td], QD35 - 1)
+        wsr = np.full((len(f_rows), p.N), -1, dtype=np.int32)
+        for j, f0 in enumerate(f_rows):
+            m = (kk < f0) & (tj >= j - WQ35) & (tj < j)
+            if not m.any():
+                continue
+            h = np.zeros((p.N, QD35))
+            np.add.at(h, (cc[m], tb[m]), 1.0)
+            n = h.sum(axis=1)
+            dens = sum(np.roll(h, -o, axis=1) for o in range(-3, 4))
+            op = (dens > 1.5 * 7.0 / QD35 * n[:, None]) & (n >= WMIN35)[:, None]
+            dbl = np.concatenate([op, op], axis=1)
+            run = np.zeros(p.N, dtype=np.int64)
+            best = np.zeros(p.N, dtype=np.int64)
+            end = np.zeros(p.N, dtype=np.int64)
+            for q in range(2 * QD35):
+                run = (run + 1) * dbl[:, q]
+                b = run > best
+                best = np.where(b, run, best)
+                end = np.where(b, q, end)
+            valid = (best > 0) & (best < QD35)
+            start = (end - best + 1) % QD35
+            wsr[j] = np.where(valid, np.minimum(f0 + start, e_rows[j]), -1)
+        cur = wsr[jrow]
+        prv = wsr[np.maximum(jrow - 1, 0)]
+        prv[jrow == 0] = -1
+        use = np.where((cur >= 0) & (cur <= rows[:, None]), cur, prv)
+        return np.where(use >= 0, rows[:, None] - use, np.nan).astype(np.float32)
+
+    return c.get("r2in35_dsw", build)
+
+
+def _sales35(p, c: Ctx) -> pl.DataFrame:
+    """``_sell_nv25``'s sale lines on the panel: (``r`` = row of K, ``c``, ``owner_cik``,
+    ``plan``: 10b5-1 flag), one row per distinct tuple."""
+
+    def build():
+        pk = _sell_plan27().with_columns(pl.lit(True).alias("plan"))
+        lines = (
+            _sell_nv25()
+            .join(pk, on=_SKEY27, how="left")
+            .with_columns(pl.col("plan").fill_null(False))
+        )
+        col, rk, _ = _cols_rows(p, lines)
+        ok = (col >= 0) & (rk < p.T)
+        return (
+            lines.select("owner_cik", "plan")
+            .with_columns(pl.Series("c", col), pl.Series("r", rk))
+            .filter(pl.Series(ok))
+            .unique()
+            .sort("r", "c", "owner_cik", "plan")
+        )
+
+    return c.get("r2in35_sales", build)
+
+
+def _scnt35(p, c: Ctx, src: str = "all") -> np.ndarray:
+    """(T + 1, N) int32: row t + 1 holds the number of sale lines (``_sales35``; ``src`` "np":
+    without a 10b5-1 flag) known by row t."""
+
+    def build():
+        s = _sales35(p, c)
+        if src == "np":
+            s = s.filter(~pl.col("plan"))
+        f = np.zeros((p.T + 1, p.N), dtype=np.int32)
+        np.add.at(f, (s["r"].to_numpy() + 1, s["c"].to_numpy()), 1)
+        return np.cumsum(f, axis=0, dtype=np.int32)
+
+    return c.get(f"r2in35_scnt_{src}", build)
+
+
+def _quiet35(p, c: Ctx, src: str = "all", w: int = SIL35) -> np.ndarray:
+    """(T, N) bool: no sale line (``_scnt35``) known in rows t - w + 1 .. t."""
+    sc = _scnt35(p, c, src)
+    idx = np.arange(1, p.T + 1)
+    return (sc[1:] - sc[np.maximum(idx - w, 0)]) == 0
+
+
+def _qwin35(p, c: Ctx) -> np.ndarray:
+    """(T, N) bool: no sale line (``_scnt35``) known since the latest WINSTART session
+    (``_dsw35``: rows t - dsw .. t); False without a window."""
+    d = _dsw35(p, c)
+    sc = _scnt35(p, c)
+    rows = np.arange(p.T)
+    lo = np.clip(rows[:, None] - np.nan_to_num(d, nan=0.0).astype(np.int64), 0, None)
+    q = (sc[1:] - np.take_along_axis(sc, lo, axis=0)) == 0
+    return q & np.isfinite(d)
+
+
+def _hab35(p, c: Ctx, k: int = HAB35) -> np.ndarray:
+    """(T, N) bool (i): at least ``k`` distinct sellers (``_sales35``) known in each of the
+    windows (t - 252, t], (t - 504, t - 252] and (t - 756, t - 504]."""
+
+    def build():
+        lo = _live_owners(p, _sales35(p, c).select("r", "c", "owner_cik"), YEAR35) >= k
+        h = lo.copy()
+        for lag in (YEAR35, 2 * YEAR35):
+            d = np.zeros_like(lo)
+            d[lag:] = lo[:-lag]
+            h &= d
+        return h
+
+    return c.get(f"r2in35_hab{k}", build)
+
+
+def _strong35(p, c: Ctx, thr: float = STR35, strength: str = "z") -> np.ndarray:
+    """(T, N) bool (ii): Z(t - 63, t - 1) >= ``thr`` (``strength`` "z"), or logp(t - 1) within
+    3% of its high over t - 252 .. t - 1 ("hi")."""
+    with np.errstate(invalid="ignore"):
+        if strength == "z":
+            return _zpanel(c, 63) >= np.float32(thr)
+        lp = ops.delay(np.asarray(p.logp, dtype=np.float64), 1)
+        return lp >= ops.ts_max(lp, YEAR35) + HI252_35
+
+
+def _state35(p, c: Ctx, thr: float = STR35, win: str = "i11", sil: str = "all",
+             hab: int = HAB35, strength: str = "z") -> np.ndarray:  # fmt: skip
+    """(T, N) bool: universe names where (i)-(iv) hold at t. ``win`` (iii): "i11" (WINSTART 10
+    to 40 sessions before t), "fb" (the fallback: (ii) held on each of the last 31 sessions),
+    "none"; ``sil`` (iv): "all" (no sale known in the last 40 sessions), "np" (no sale without
+    a 10b5-1 flag), "rel" (NS <= 0.25 SEAS(NS), IN25's EV_SELL count over 63 sessions), "none"
+    (dropped), "sell" (fails: a sale known in the last 40 sessions), "qw" (no sale known since
+    the latest WINSTART session, ``_qwin35``)."""
+    st = np.asarray(c.univ, dtype=bool) & _hab35(p, c, hab)  # a new array (cached ones untouched)
+    s2 = _strong35(p, c, thr, strength)
+    st &= s2
+    if win == "i11":
+        d = _dsw35(p, c)
+        with np.errstate(invalid="ignore"):
+            st &= (d >= LO35) & (d <= HI35)
+    elif win == "fb":
+        cs = np.cumsum(s2, axis=0, dtype=np.int32)
+        run = cs.copy()
+        run[FB35 + 1 :] -= cs[: -(FB35 + 1)]
+        st &= run >= FB35 + 1
+    if sil in ("all", "np"):
+        st &= _quiet35(p, c, sil)
+    elif sil == "qw":
+        st &= _qwin35(p, c)
+    elif sil == "sell":
+        st &= ~_quiet35(p, c)
+    elif sil == "rel":
+        ns = _ns25(p, c)
+        b = _seas25(p, c, ns, W25)
+        with np.errstate(invalid="ignore"):
+            st &= (ns <= np.float32(0.25) * b) & (b > 0)
+    return st
+
+
+def _cap35(st: np.ndarray, cap: int = CAP35) -> np.ndarray:
+    """``st`` on the first ``cap`` sessions of each run only."""
+    out = np.zeros_like(st)
+    rl = np.zeros(st.shape[1], dtype=np.int32)
+    for t in range(st.shape[0]):
+        rl = np.where(st[t], np.minimum(rl + 1, cap + 1), 0)
+        out[t] = st[t] & (rl <= cap)
+    return out
+
+
+def _hold35(p, c: Ctx, st: np.ndarray, h: int, src: str = "all") -> np.ndarray:
+    """Event form: held from the first session of a run of ``st`` (onset) for ``h`` sessions,
+    ending at the first sale line (``_scnt35``) known after the onset."""
+    rows = np.arange(p.T, dtype=np.int32)[:, None]
+    prev = np.zeros_like(st)
+    prev[1:] = st[:-1]
+    lo = np.maximum.accumulate(np.where(st & ~prev, rows, -1), axis=0)
+    sc = _scnt35(p, c, src)
+    ls = np.maximum.accumulate(np.where(sc[1:] > sc[:-1], rows, -1), axis=0)
+    return (lo >= 0) & (rows - lo < h) & (ls < lo)
+
+
+def _out35(c: Ctx, on: np.ndarray, x=None) -> np.ndarray:
+    """float32 score: 1 (or ``x``) where ``on``, else 0; NaN on sessions with fewer than 20
+    live universe names."""
+    out = (on if x is None else np.where(on, x, 0.0)).astype(np.float32)
+    out[(on & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
+    return out
+
+
+def _sc35(p, c: Ctx, hold: int = 0, cap: int = CAP35, **kw) -> np.ndarray:
+    """+1 while ``_state35`` holds (at most ``cap`` sessions of a run), or with ``hold`` the
+    event form (``_hold35``)."""
+    st = _state35(p, c, **kw)
+    if hold:
+        on = _hold35(p, c, st, hold, "np" if kw.get("sil") == "np" else "all")
+    else:
+        on = _cap35(st, cap)
+    return _out35(c, on)
+
+
+_N35 = "r2_in35_no_sell_into_strength"
+_DESC35 = (
+    "IN35: the price is up, the window is open, and the usual sellers are absent. (i) at "
+    "least 3 distinct officers or directors (people) with a sale (code S, VLINK excluded) "
+    "known in each of the 3 previous years; (ii) Z(t - 63, t - 1) >= 1.5 (industry-relative "
+    "log return over sigma63 sqrt(63)); (iii) the firm's usual trading window (catalogue I11: "
+    "the densest run of its insiders' non-plan trade days by session of the quarter, over 12 "
+    "previous quarters) opened 10 to 40 sessions before t; (iv) no such sale known in the last "
+    "40 sessions"
+)
+_CAT35 = "; score +1 while all hold, for at most 40 sessions of a run, 0 elsewhere"
+
+
+@alpha(_N35, FAMILY, "IN35", _DESC35 + _CAT35, horizon="1-3m")
+def in35_main(p, c):
+    return _sc35(p, c)
+
+
+@alpha(f"{_N35}__fb", FAMILY, "IN35", _DESC35.replace("(iii) the firm's", "(iii) [replaced by "
+       "the catalogue's fallback: (ii) has held for at least 30 sessions] the firm's") + _CAT35,
+       horizon="1-3m")  # fmt: skip
+def in35_fb(p, c):
+    return _sc35(p, c, win="fb")
+
+
+@alpha(f"{_N35}__z1", FAMILY, "IN35", _DESC35.replace(">= 1.5", ">= 1") + _CAT35
+       + " (variant a: strength 1)", horizon="1-3m")  # fmt: skip
+def in35_z1(p, c):
+    return _sc35(p, c, thr=1.0)
+
+
+@alpha(f"{_N35}__z0p5", FAMILY, "IN35", _DESC35.replace(">= 1.5", ">= 0.5") + _CAT35
+       + " (strength 0.5: the catalogue's 2 leaves no session with 20 live names)",
+       horizon="1-3m")  # fmt: skip
+def in35_z0p5(p, c):
+    return _sc35(p, c, thr=0.5)
+
+
+@alpha(f"{_N35}__hi", FAMILY, "IN35", _DESC35 + _CAT35 + "; (ii) replaced by: the log total "
+       "return index at t - 1 within 3% of its high over the 252 sessions before t (variant a)",
+       horizon="1-3m")  # fmt: skip
+def in35_hi(p, c):
+    return _sc35(p, c, strength="hi")
+
+
+@alpha(f"{_N35}__rel", FAMILY, "IN35", _DESC35 + _CAT35 + "; (iv) replaced by relative silence: "
+       "NS <= 0.25 SEAS(NS), NS = distinct discretionary sellers (IN25's EV_SELL) known in the "
+       "last 63 sessions, SEAS its mean over the windows a year, two and three years back "
+       "(variant b)", horizon="1-3m")  # fmt: skip
+def in35_rel(p, c):
+    return _sc35(p, c, sil="rel")
+
+
+@alpha(f"{_N35}__np", FAMILY, "IN35", _DESC35 + _CAT35 + "; (iv) on sales without a 10b5-1 flag "
+       "only (plan sales do not break the silence; variant c)", horizon="1-3m")  # fmt: skip
+def in35_np(p, c):
+    return _sc35(p, c, sil="np")
+
+
+@alpha(f"{_N35}__nowin", FAMILY, "IN35", _DESC35.replace("(iii) the firm's", "(iii) [dropped] "
+       "the firm's") + _CAT35 + " (does the window matter?)", horizon="1-3m")  # fmt: skip
+def in35_nowin(p, c):
+    return _sc35(p, c, win="none")
+
+
+_EV35 = ("; event form: +1 from the first session all hold for H sessions, ending at the first "
+         "sale known after it; 0 elsewhere")  # fmt: skip
+
+
+@alpha(f"{_N35}__h20", FAMILY, "IN35", _DESC35 + _EV35 + "; H = 20 (variant d)",
+       horizon="1-3m")  # fmt: skip
+def in35_h20(p, c):
+    return _sc35(p, c, hold=20)
+
+
+@alpha(f"{_N35}__h40", FAMILY, "IN35", _DESC35 + _EV35 + "; H = 40 (variant d)",
+       horizon="1-3m")  # fmt: skip
+def in35_h40(p, c):
+    return _sc35(p, c, hold=40)
+
+
+@alpha(f"{_N35}__h60", FAMILY, "IN35", _DESC35 + _EV35 + "; H = 60 (variant d)",
+       horizon="1-3m")  # fmt: skip
+def in35_h60(p, c):
+    return _sc35(p, c, hold=60)
+
+
+# controls and the doubt test: names meeting (i)-(iii) whatever their selling, those meeting
+# (i)-(iii) that did sell (momentum-matched contrast), the silent against the selling among
+# them, and plain 63-session momentum
+@alpha(f"{_N35}__ctrl_all", FAMILY, "IN35", _DESC35.replace("; (iv) no such sale known in the "
+       "last 40 sessions", "") + "; control: (i)-(iii) whatever the selling; score +1 while "
+       "they hold, for at most 40 sessions of a run, 0 elsewhere", horizon="1-3m")  # fmt: skip
+def in35_ctrl_all(p, c):
+    return _sc35(p, c, sil="none")
+
+
+@alpha(f"{_N35}__ctrl_sell", FAMILY, "IN35", _DESC35.replace("(iv) no such sale", "(iv) "
+       "failed: such a sale") + "; control: the momentum-matched names whose insiders did sell; "
+       "score +1 while all hold, for at most 40 sessions of a run, 0 elsewhere",
+       horizon="1-3m")  # fmt: skip
+def in35_ctrl_sell(p, c):
+    return _sc35(p, c, sil="sell")
+
+
+@alpha(f"{_N35}__vs", FAMILY, "IN35", _DESC35.replace("; (iv) no such sale known in the last 40 "
+       "sessions", "") + "; doubt test: traded only among names meeting (i)-(iii) (at most 40 "
+       "sessions of a run): +1 if no such sale is known in the last 40 sessions, -1 if one is",
+       horizon="1-3m", gated=True)  # fmt: skip
+def in35_vs(p, c):
+    base = _cap35(_state35(p, c, sil="none"))
+    x = np.where(_quiet35(p, c), np.float32(1.0), np.float32(-1.0))
+    g = ops.gate(x, base)
+    g[(base & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
+    return g
+
+
+@alpha(f"{_N35}__ctrl_mom63", FAMILY, "IN35", "IN35 control: plain 63-session momentum, the log "
+       "total return from t - 64 to t - 1, every name", horizon="1-3m")  # fmt: skip
+def in35_ctrl_mom63(p, c):
+    lp = np.asarray(p.logp, dtype=np.float64)
+    out = np.full(lp.shape, np.nan, dtype=np.float32)
+    out[64:] = (lp[63:-1] - lp[:-64]).astype(np.float32)
+    return out
+
+
+# Batch 1, after counting live names (no returns seen): the catalogue form has a median of 1-6
+# live names a session on ex (2,434 of 2,519 sessions below 20, so no position), so readings
+# that keep the idea with a usable book: silence since the window opened (``qw``) in place of
+# the last 40 sessions, a lower strength bar, the event form at strength 1, two habitual
+# sellers, strength graded among the silent, and the silent-vs-selling contrast at strength 1.
+_QW35 = ("; (iv) replaced by: no such sale known since the window opened (the WINSTART "
+         "session)")  # fmt: skip
+
+
+@alpha(f"{_N35}__qw", FAMILY, "IN35", _DESC35 + _CAT35 + _QW35, horizon="1-3m")
+def in35_qw(p, c):
+    return _sc35(p, c, sil="qw")
+
+
+@alpha(f"{_N35}__z1_qw", FAMILY, "IN35", _DESC35.replace(">= 1.5", ">= 1") + _CAT35 + _QW35,
+       horizon="1-3m")  # fmt: skip
+def in35_z1_qw(p, c):
+    return _sc35(p, c, thr=1.0, sil="qw")
+
+
+@alpha(f"{_N35}__z1_h60", FAMILY, "IN35", _DESC35.replace(">= 1.5", ">= 1") + _EV35 + "; H = 60",
+       horizon="1-3m")  # fmt: skip
+def in35_z1_h60(p, c):
+    return _sc35(p, c, thr=1.0, hold=60)
+
+
+@alpha(f"{_N35}__hab2_z1", FAMILY, "IN35", _DESC35.replace("least 3 distinct", "least 2 "
+       "distinct").replace(">= 1.5", ">= 1") + _CAT35, horizon="1-3m")  # fmt: skip
+def in35_hab2_z1(p, c):
+    return _sc35(p, c, thr=1.0, hab=2)
+
+
+@alpha(f"{_N35}__zg_qw", FAMILY, "IN35", _DESC35.replace(">= 1.5", "> 0") + _QW35 + "; score "
+       "min(Z, 4) while all hold, for at most 40 sessions of a run, 0 elsewhere; z transform "
+       "(strength sizes the bet)", horizon="1-3m", transform="z")  # fmt: skip
+def in35_zg_qw(p, c):
+    on = _cap35(_state35(p, c, thr=0.0, sil="qw") & (_zpanel(c, 63) > 0))
+    return _out35(c, on, np.minimum(_zpanel(c, 63), np.float32(4.0)))
+
+
+@alpha(f"{_N35}__vs_z1", FAMILY, "IN35", _DESC35.replace(">= 1.5", ">= 1").replace(
+       "; (iv) no such sale known in the last 40 sessions", "") + "; doubt test: traded only "
+       "among names meeting (i)-(iii) (at most 40 sessions of a run): +1 if no such sale is "
+       "known in the last 40 sessions, -1 if one is", horizon="1-3m", gated=True)  # fmt: skip
+def in35_vs_z1(p, c):
+    base = _cap35(_state35(p, c, thr=1.0, sil="none"))
+    x = np.where(_quiet35(p, c), np.float32(1.0), np.float32(-1.0))
+    g = ops.gate(x, base)
+    g[(base & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
+    return g
+
+
+# Round 2 (after batch 1 and the event study, diag1): every thesis-sign state is flat or
+# negative at h0, but the silent-vs-selling contrast among names meeting (i)-(iii) makes 0.59
+# at strength 1.5 and -0.03 at strength 1. Is the contrast a plateau? The same contrast with a
+# lower bar, without the window, with silence measured since the window opened, on non-plan
+# sales only, and with strength as a 252-session high.
+def _vs35(p, c: Ctx, thr: float = STR35, win: str = "i11", sil: str = "all",
+          strength: str = "z") -> np.ndarray:  # fmt: skip
+    """Gated contrast among names meeting (i)-(iii) (at most 40 sessions of a run): +1 where
+    the silence test ``sil`` ("all" / "np": ``_quiet35``; "qw": ``_qwin35``) holds, -1 where
+    it fails; NaN outside and on sessions with fewer than 20 such names."""
+    base = _cap35(_state35(p, c, thr=thr, win=win, sil="none", strength=strength))
+    q = _qwin35(p, c) if sil == "qw" else _quiet35(p, c, sil)
+    g = ops.gate(np.where(q, np.float32(1.0), np.float32(-1.0)), base)
+    g[(base & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
+    return g
+
+
+_VS35 = ("; traded only among names meeting (i)-(iii) (at most 40 sessions of a run): +1 if no "
+         "such sale is known in the last 40 sessions, -1 if one is")  # fmt: skip
+_DESC35_3 = _DESC35.replace("; (iv) no such sale known in the last 40 sessions", "")
+
+
+@alpha(f"{_N35}__vs_z0p5", FAMILY, "IN35", _DESC35_3.replace(">= 1.5", ">= 0.5") + _VS35,
+       horizon="1-3m", gated=True)  # fmt: skip
+def in35_vs_z0p5(p, c):
+    return _vs35(p, c, thr=0.5)
+
+
+@alpha(f"{_N35}__vs_nowin", FAMILY, "IN35", _DESC35_3.replace("(iii) the firm's", "(iii) "
+       "[dropped] the firm's") + _VS35, horizon="1-3m", gated=True)  # fmt: skip
+def in35_vs_nowin(p, c):
+    return _vs35(p, c, win="none")
+
+
+@alpha(f"{_N35}__vs_qw", FAMILY, "IN35", _DESC35_3 + _VS35.replace("in the last 40 sessions",
+       "since the window opened (the WINSTART session)"), horizon="1-3m",
+       gated=True)  # fmt: skip
+def in35_vs_qw(p, c):
+    return _vs35(p, c, sil="qw")
+
+
+@alpha(f"{_N35}__vs_np", FAMILY, "IN35", _DESC35_3 + _VS35.replace("no such sale", "no such "
+       "sale without a 10b5-1 flag"), horizon="1-3m", gated=True)  # fmt: skip
+def in35_vs_np(p, c):
+    return _vs35(p, c, sil="np")
+
+
+@alpha(f"{_N35}__vs_hi", FAMILY, "IN35", _DESC35_3 + _VS35 + "; (ii) replaced by: the log total "
+       "return index at t - 1 within 3% of its high over the 252 sessions before t",
+       horizon="1-3m", gated=True)  # fmt: skip
+def in35_vs_hi(p, c):
+    return _vs35(p, c, strength="hi")
+
+
+# Round 3: the contrast pays at strength 1.5 (0.59; silence since the window 0.55) but not at
+# 1 or 0.5, nor without the window. A plateau check on the strength bar around 1.5.
+@alpha(f"{_N35}__vs_z1p25", FAMILY, "IN35", _DESC35_3.replace(">= 1.5", ">= 1.25") + _VS35,
+       horizon="1-3m", gated=True)  # fmt: skip
+def in35_vs_z1p25(p, c):
+    return _vs35(p, c, thr=1.25)
+
+
+@alpha(f"{_N35}__vs_z1p75", FAMILY, "IN35", _DESC35_3.replace(">= 1.5", ">= 1.75") + _VS35,
+       horizon="1-3m", gated=True)  # fmt: skip
+def in35_vs_z1p75(p, c):
+    return _vs35(p, c, thr=1.75)
+
+
+@alpha(f"{_N35}__vs_qw_z1p25", FAMILY, "IN35", _DESC35_3.replace(">= 1.5", ">= 1.25")
+       + _VS35.replace("in the last 40 sessions", "since the window opened (the WINSTART "
+       "session)"), horizon="1-3m", gated=True)  # fmt: skip
+def in35_vs_qw_z1p25(p, c):
+    return _vs35(p, c, thr=1.25, sil="qw")
