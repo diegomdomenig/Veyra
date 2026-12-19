@@ -3799,3 +3799,464 @@ def fc22_fcf_h7(p, c):
        transform="z")  # fmt: skip
 def fc22_fcf_h7_z(p, c):
     return _fc22_ev(p, c, "t_fcf", hold=7)
+
+
+# =========================================================================== FC31 cfo_resid_10q
+# FC31 ``cfo_resid_10q``: the release dates earnings; cash flow arrives with the 10-Q days or
+# weeks later. The part of the cash-flow surprise that the earnings surprise does not predict
+# is news on the filing date, and filings get far less attention than releases (Battalio,
+# Lerman, Livnat and Mendenhall 2012). Report: docs/alpha_research/reports/fu_changes/FC31.md.
+#
+# Per company x period end, on FC10's frame (``_fc10_fr``; rows where cfo_q, net_income_q and
+# the previous quarter's assets exist, dated at the quarter's own ``av``, in practice the
+# 10-Q/10-K, t_Q; every lagged input counts only if public by ``av``): ``c = SUR(cfo_q /
+# assets[1])`` (FC10's ``d_cfo_sur``), ``e = SUR(net_income_q / assets[1])`` (``d_ni_sur``,
+# the same recipe through ``_fc10_change``; net income itself is public from the release,
+# t_R <= t_Q), the free-cash form ``SUR((cfo_q - capex_q) / assets[1])`` (``d_fcfo_sur``)
+# and the release-to-10-Q ``gap`` (business days). Laid with ``dx._fn_data.lay``; the age is
+# sessions since ``av`` (0 = the first session the 10-Q is usable).
+#
+# Each session, over the universe names whose 10-Q became usable in the last 63 sessions (age
+# < 63) with both c and e (at least 30), ``r`` = c minus its OLS fit on e (``cs_resid``), so
+# the regression uses only quarters already public. Score = DECAY(r, h) = r x (1 - age / h)
+# for age < h (h = 20 in the catalogue), no score otherwise; names without a live score are
+# neutral (gated); sessions with fewer than 50 live names have no position at all (FC10's
+# count rule: the evaluator would scale a thin off-season book to gross 1).
+#
+# Look-back (decision 12): the SUR quantities read 13 quarters back and are blanked once the
+# shown period end is too old (FC10's ``_fc10_lay`` rule), so no score reads a period end more
+# than 4 years back; the population window is 63 sessions.
+
+_FC31F: dict[str, pl.DataFrame] = {}
+_FC31_WIN = 63  # regression population: 10-Q usable within the last 63 sessions
+_FC31_H = 20  # DECAY(r, 20) of the catalogue
+_FC31_N = 50  # count rule: at least this many live names on a session
+
+
+def _fc31_frame() -> pl.DataFrame:
+    """FC10's frame rows (cik, end, av) with ``d_ni_sur`` = SUR(net_income_q / assets[1])
+    (``_fc10_change`` on y = net income over the previous quarter's assets)."""
+    if "f" not in _FC31F:
+        r = _fc10_fr().with_columns((pl.col("y_acr") + pl.col("y_cfo")).alias("y_ni"))
+        ch = _fc10_change(r, "ni").select("cik", "end", "d_ni_sur")
+        _FC31F["f"] = r.select("cik", "end", "av").join(ch, on=["cik", "end"], how="left")
+    return _FC31F["f"]
+
+
+def _fc31_lay(p, q: str) -> np.ndarray:
+    """Values of FC31 frame column ``q`` on the panel, dated at the quarter's ``av``; blanked
+    where the oldest period end read would be more than 4 years old (``_fc10_lay``'s rule)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = _fc31_frame().select("cik", "end", pl.col(q).cast(pl.Float64).alias("x"),
+                              pl.col("av").alias("avail"))  # fmt: skip
+    v, _ = D.lay(p, df)
+    room = _FC10_CAP_DAYS - (_fc10_depth(q) * 91.31 + 20)
+    e, _ = D.lay(p, df.with_columns(pl.col("end").cast(pl.Int32).cast(pl.Float64).alias("x")))
+    today = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+    with np.errstate(invalid="ignore"):
+        v = np.where(today - e <= room, v, np.nan)
+    return v.astype(np.float32)
+
+
+def _fc31_laid(p, c: Ctx, q: str) -> np.ndarray:
+    """``_fc31_lay`` cached in the context (``r2fc31_v_<q>``)."""
+    return c.get(f"r2fc31_v_{q}", lambda: _fc31_lay(p, q))
+
+
+def _fc31_age(p, c: Ctx) -> np.ndarray:
+    """Sessions since the latest quarter's 10-Q became usable (FC10's frame dates)."""
+    return _fc10_laid(p, c, "d_cfo_sur")[1]
+
+
+def _fc31_x(p, c: Ctx, k: str) -> np.ndarray:
+    """An input on the panel: "c" SUR(cfo / A1), "f" SUR((cfo - capex) / A1), "e" SUR(ni /
+    A1), "esue" / "rsue" the release's EPS / revenue surprise (panel items)."""
+    if k == "c":
+        return _fc10_laid(p, c, "d_cfo_sur")[0]
+    if k == "f":
+        return _fc10_laid(p, c, "d_fcfo_sur")[0]
+    if k == "e":
+        return _fc31_laid(p, c, "d_ni_sur")
+    return c.fund({"esue": "eps_sue", "rsue": "revenue_sue"}[k])
+
+
+def _fc31_resid(p, c: Ctx, y: str = "c", xs: tuple[str, ...] = ("e",), rank: bool = False,
+                win: int = _FC31_WIN) -> np.ndarray:  # fmt: skip
+    """Per session, over universe names with age < ``win`` and y and every x finite (at
+    least 30): y minus its OLS fit on xs (with an intercept); NaN elsewhere. ``rank``: on the
+    centred ranks within that population."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        a = _fc31_age(p, c)
+        Y = _fc31_x(p, c, y)
+        X = [_fc31_x(p, c, k) for k in xs]
+        with np.errstate(invalid="ignore"):
+            pop = c.univ & (a < win) & np.isfinite(Y)
+        for x in X:
+            pop &= np.isfinite(x)
+        if rank:
+            Y = ops.cs_rank(Y, pop)
+            X = [ops.cs_rank(x, pop) for x in X]
+        r = D.cs_resid_multi(Y.astype(np.float64), [x.astype(np.float64) for x in X], pop)
+        return r.astype(np.float32)
+
+    return c.get(f"r2fc31_r_{y}_{'_'.join(xs)}_{int(rank)}_{win}", f)
+
+
+def _fc31_decay(p, c: Ctx, x: np.ndarray, h: int = _FC31_H, frz: bool = False) -> np.ndarray:
+    """DECAY(x, h) = x (1 - age / h) for age < h, NaN otherwise. ``frz``: x taken on the
+    quarter's first session (age 0) and kept, instead of each session's value."""
+    a = _fc31_age(p, c)
+    if frz:
+        t = np.arange(a.shape[0], dtype=np.float32)[:, None]
+        with np.errstate(invalid="ignore"):
+            idx = np.where(np.isfinite(a), t - a, 0).astype(np.int64)
+        x = np.where(np.isfinite(a), np.take_along_axis(x, idx, axis=0), np.nan)
+    with np.errstate(invalid="ignore"):
+        return np.where(a < h, x * (1 - a / np.float32(h)), np.nan).astype(np.float32)
+
+
+def _fc31_ev(p, c: Ctx, h: int = _FC31_H, n: int = _FC31_N, frz: bool = False,
+             **kw) -> np.ndarray:  # fmt: skip
+    """The FC31 book: DECAY(r, h) of the residual (``_fc31_resid`` keywords), on sessions with
+    at least ``n`` live names (NaN on the others)."""
+    return _fc10_min_n(c, _fc31_decay(p, c, _fc31_resid(p, c, **kw), h, frz), n)
+
+
+def _fc31_crowd(p, c: Ctx) -> np.ndarray:
+    """For each name, how many universe names' 10-Qs became usable on its own 10-Q's first
+    session (the filing day's crowding); NaN where there is none."""
+
+    def f():
+        a = _fc31_age(p, c)
+        n0 = ((a == 0) & c.univ).sum(axis=1).astype(np.float32)
+        t = np.arange(a.shape[0], dtype=np.float32)[:, None]
+        with np.errstate(invalid="ignore"):
+            idx = np.where(np.isfinite(a), t - a, 0).astype(np.int64)
+        return np.where(np.isfinite(a), n0[idx], np.nan).astype(np.float32)
+
+    return c.get("r2fc31_crowd", f)
+
+
+def _fc31(name: str, desc: str, **kw):
+    kw.setdefault("gated", True)
+    return alpha(f"r2_fc31_cfo_resid_10q{name}", FAMILY, "FC31", desc, horizon="1m", **kw)
+
+
+_R31 = ("r = SUR(cfo_q / assets[1]) minus its cross-sectional OLS fit on SUR(net_income_q / "
+        "assets[1]), each session over names whose 10-Q became usable in the last 63 sessions")  # fmt: skip
+_B31 = "other names neutral; no position on sessions with fewer than 50 live names"
+
+
+# --------------------------------------------------------------------------- FC31, first batch
+# planned before any result: the catalogue's main (a) and variants (b-f: h = 5 / 60, free cash
+# flow, gap >= 2, the plain difference), a 2-session decay (FC10 found the 10-Q's cash-flow
+# news priced in two sessions), the residual on the release's EPS and revenue surprises, the
+# residual frozen at the 10-Q, the z transform and inverse-vol sizing; the doubt tests as gated
+# subsets (gap 0, EPS surprise >= 0 / < 0, smaller / larger half, crowded / quiet 10-Q days);
+# controls on the same book: c itself (not residualised) and e alone.
+
+
+@_fc31("", f"{_R31}; score DECAY(r, 20) from the 10-Q; {_B31} (FC31 a)")
+def fc31_main(p, c):
+    return _fc31_ev(p, c)
+
+
+@_fc31("__h5", f"{_R31}; DECAY(r, 5) from the 10-Q; {_B31} (FC31 b)")
+def fc31_h5(p, c):
+    return _fc31_ev(p, c, h=5)
+
+
+@_fc31("__h60", f"{_R31}; DECAY(r, 60) from the 10-Q; {_B31} (FC31 c)")
+def fc31_h60(p, c):
+    return _fc31_ev(p, c, h=60)
+
+
+@_fc31("__h2", f"{_R31}; DECAY(r, 2) from the 10-Q (FC10's event horizon); {_B31}")
+def fc31_h2(p, c):
+    return _fc31_ev(p, c, h=2)
+
+
+@_fc31("__fcf", "The main with free cash flow: SUR((cfo_q - capex_q) / assets[1]) residualised "
+       f"on SUR(net_income_q / assets[1]); DECAY 20; {_B31} (FC31 d)")  # fmt: skip
+def fc31_fcf(p, c):
+    return _fc31_ev(p, c, y="f")
+
+
+@_fc31("__gap2", "The main where the 10-Q came 2 or more business days after the release "
+       "(FC31 e); other names neutral")  # fmt: skip
+def fc31_gap2(p, c):
+    return ops.gate(_fc31_ev(p, c), _fc10_laid(p, c, "gap")[0] >= 2)
+
+
+@_fc31("__gap0", "The main where the 10-Q came with the release (gap 0, or no earlier release): "
+       "the doubt test against __gap2; other names neutral")  # fmt: skip
+def fc31_gap0(p, c):
+    return ops.gate(_fc31_ev(p, c), _fc10_laid(p, c, "gap")[0] == 0)
+
+
+@_fc31("__diff", "The plain difference c - e, SUR(cfo_q / A1) - SUR(net_income_q / A1), "
+       f"DECAY 20 from the 10-Q; {_B31} (FC31 f)")  # fmt: skip
+def fc31_diff(p, c):
+    x = _fc31_x(p, c, "c") - _fc31_x(p, c, "e")
+    return _fc10_min_n(c, _fc31_decay(p, c, x))
+
+
+@_fc31("__esue", "SUR(cfo_q / A1) residualised on the release's EPS and revenue surprises "
+       f"(eps_sue, revenue_sue) instead of e; DECAY 20; {_B31}")  # fmt: skip
+def fc31_esue(p, c):
+    return _fc31_ev(p, c, xs=("esue", "rsue"))
+
+
+@_fc31("__frz", f"{_R31}, taken on the 10-Q's first session and kept (not re-fitted each "
+       f"session); DECAY 20; {_B31}")  # fmt: skip
+def fc31_frz(p, c):
+    return _fc31_ev(p, c, frz=True)
+
+
+@_fc31("__z", "The main, winsorised z-score instead of rank", transform="z")
+def fc31_z(p, c):
+    return _fc31_ev(p, c)
+
+
+@_fc31("__vs", "The main sized by inverse volatility", scale="vol")
+def fc31_vs(p, c):
+    return _fc31_ev(p, c)
+
+
+@_fc31("__epos", "The main where the release's EPS surprise was >= 0 (Battalio et al.: "
+       "informed traders act on filings only after good earnings news); other names neutral")  # fmt: skip
+def fc31_epos(p, c):
+    return ops.gate(_fc31_ev(p, c), c.fund("eps_sue") >= 0)
+
+
+@_fc31("__eneg", "The main where the release's EPS surprise was < 0; other names neutral")
+def fc31_eneg(p, c):
+    return ops.gate(_fc31_ev(p, c), c.fund("eps_sue") < 0)
+
+
+@_fc31("__small", "The main in the smaller half by market cap (previous session); other names "
+       "neutral")  # fmt: skip
+def fc31_small(p, c):
+    return ops.gate(_fc31_ev(p, c), _fc22_size(c) < 0)
+
+
+@_fc31("__large", "The main in the larger half by market cap (previous session); other names "
+       "neutral")  # fmt: skip
+def fc31_large(p, c):
+    return ops.gate(_fc31_ev(p, c), _fc22_size(c) >= 0)
+
+
+@_fc31("__crowd", "The main where at least 40 universe names' 10-Qs became usable on the same "
+       "session as the name's own (crowded days); other names neutral")  # fmt: skip
+def fc31_crowd(p, c):
+    return ops.gate(_fc31_ev(p, c), _fc31_crowd(p, c) >= 40)
+
+
+@_fc31("__quiet", "The main where fewer than 40 universe names' 10-Qs became usable on the same "
+       "session as the name's own (quiet days); other names neutral")  # fmt: skip
+def fc31_quiet(p, c):
+    return ops.gate(_fc31_ev(p, c), _fc31_crowd(p, c) < 40)
+
+
+@_fc31("__ctrl_c", "Control on the main's book: c = SUR(cfo_q / A1) itself, not residualised, "
+       "DECAY 20 from the 10-Q")  # fmt: skip
+def fc31_ctrl_c(p, c):
+    x = _fc31_decay(p, c, _fc31_x(p, c, "c"))
+    return np.where(np.isfinite(_fc31_ev(p, c)), x, np.nan).astype(np.float32)
+
+
+@_fc31("__ctrl_e", "Control on the main's book: e = SUR(net_income_q / A1) alone (public since "
+       "the release), DECAY 20 from the 10-Q")  # fmt: skip
+def fc31_ctrl_e(p, c):
+    x = _fc31_decay(p, c, _fc31_x(p, c, "e"))
+    return np.where(np.isfinite(_fc31_ev(p, c)), x, np.nan).astype(np.float32)
+
+
+# --------------------------------------------------------------------------- FC31, second batch
+# after the first: the catalogue's DECAY 20 earns 1.18 at h0, DECAY 5 1.94, DECAY 2 2.08,
+# DECAY 60 0.93; the z transform lifts DECAY 20 to 1.53 (it keeps the decay's weights, which a
+# rank of a mostly-decayed book flattens). The event study (ex rows; next-session returns by
+# sessions since the 10-Q) puts the information on the first two sessions: 9.2 bp (t 7.1) on
+# the first, 2.4 bp (t 2.0) on the second, nothing after. Next: the hold plateau (1, 3, 10, a
+# flat 2-session hold), z at the short decays, the count rule, the forms and the doubt splits
+# at DECAY 5 (the short horizon with a broader book than DECAY 2), controls there, and a
+# median split of filing-day crowding (added after seeing its distribution: median 121 names).
+
+
+def _fc31_sub(p, c: Ctx, mask: np.ndarray, h: int = 5, **kw) -> np.ndarray:
+    """The FC31 book at DECAY h restricted to ``mask`` (names outside neutral)."""
+    return ops.gate(_fc31_ev(p, c, h=h, **kw), mask)
+
+
+def _fc31_on(p, c: Ctx, k: str, h: int) -> np.ndarray:
+    """Input ``k`` (``_fc31_x``) at DECAY h on the names and sessions of the DECAY h book."""
+    x = _fc31_decay(p, c, _fc31_x(p, c, k), h)
+    return np.where(np.isfinite(_fc31_ev(p, c, h=h)), x, np.nan).astype(np.float32)
+
+
+@_fc31("__h1", f"{_R31}; the 10-Q's first session only (DECAY 1); {_B31}")
+def fc31_h1(p, c):
+    return _fc31_ev(p, c, h=1)
+
+
+@_fc31("__h3", f"{_R31}; DECAY(r, 3) from the 10-Q; {_B31}")
+def fc31_h3(p, c):
+    return _fc31_ev(p, c, h=3)
+
+
+@_fc31("__h10", f"{_R31}; DECAY(r, 10) from the 10-Q; {_B31}")
+def fc31_h10(p, c):
+    return _fc31_ev(p, c, h=10)
+
+
+@_fc31("__hold2", f"{_R31}; r held flat for the 10-Q's first 2 sessions (no decay); {_B31}")
+def fc31_hold2(p, c):
+    a = _fc31_age(p, c)
+    with np.errstate(invalid="ignore"):
+        x = np.where(a < 2, _fc31_resid(p, c), np.nan).astype(np.float32)
+    return _fc10_min_n(c, x)
+
+
+@_fc31("__z_h2", "__h2 with a winsorised z-score instead of rank", transform="z")
+def fc31_z_h2(p, c):
+    return _fc31_ev(p, c, h=2)
+
+
+@_fc31("__z_h5", "__h5 with a winsorised z-score instead of rank", transform="z")
+def fc31_z_h5(p, c):
+    return _fc31_ev(p, c, h=5)
+
+
+@_fc31("__z_h10", "__h10 with a winsorised z-score instead of rank", transform="z")
+def fc31_z_h10(p, c):
+    return _fc31_ev(p, c, h=10)
+
+
+@_fc31("__h2_n20", "__h2 with the count rule at 20 live names")
+def fc31_h2_n20(p, c):
+    return _fc31_ev(p, c, h=2, n=20)
+
+
+@_fc31("__h2_n100", "__h2 with the count rule at 100 live names")
+def fc31_h2_n100(p, c):
+    return _fc31_ev(p, c, h=2, n=100)
+
+
+@_fc31("__fcf_h5", "__fcf (free cash flow residualised on e) at DECAY 5")
+def fc31_fcf_h5(p, c):
+    return _fc31_ev(p, c, h=5, y="f")
+
+
+@_fc31("__esue_h5", "__esue (c residualised on the release's EPS and revenue surprises) at DECAY 5")
+def fc31_esue_h5(p, c):
+    return _fc31_ev(p, c, h=5, xs=("esue", "rsue"))
+
+
+@_fc31("__frz_h5", "__frz (residual taken on the 10-Q's first session and kept) at DECAY 5")
+def fc31_frz_h5(p, c):
+    return _fc31_ev(p, c, h=5, frz=True)
+
+
+@_fc31("__rk_h5", "The residual on the centred ranks of c and e within the population; DECAY 5")
+def fc31_rk_h5(p, c):
+    return _fc31_ev(p, c, h=5, rank=True)
+
+
+@_fc31("__gap2_h5", "__h5 where the 10-Q came 2 or more business days after the release")
+def fc31_gap2_h5(p, c):
+    return _fc31_sub(p, c, _fc10_laid(p, c, "gap")[0] >= 2)
+
+
+@_fc31("__gap1_h5", "__h5 where the 10-Q came 1 business day after the release")
+def fc31_gap1_h5(p, c):
+    return _fc31_sub(p, c, _fc10_laid(p, c, "gap")[0] == 1)
+
+
+@_fc31("__gap0_h5", "__h5 where the 10-Q came with the release (gap 0, or no earlier release)")
+def fc31_gap0_h5(p, c):
+    return _fc31_sub(p, c, _fc10_laid(p, c, "gap")[0] == 0)
+
+
+@_fc31("__epos_h5", "__h5 where the release's EPS surprise was >= 0")
+def fc31_epos_h5(p, c):
+    return _fc31_sub(p, c, c.fund("eps_sue") >= 0)
+
+
+@_fc31("__eneg_h5", "__h5 where the release's EPS surprise was < 0")
+def fc31_eneg_h5(p, c):
+    return _fc31_sub(p, c, c.fund("eps_sue") < 0)
+
+
+@_fc31("__small_h5", "__h5 in the smaller half by market cap (previous session)")
+def fc31_small_h5(p, c):
+    return _fc31_sub(p, c, _fc22_size(c) < 0)
+
+
+@_fc31("__large_h5", "__h5 in the larger half by market cap (previous session)")
+def fc31_large_h5(p, c):
+    return _fc31_sub(p, c, _fc22_size(c) >= 0)
+
+
+@_fc31("__crowd_h5", "__h5 where at least 40 universe names' 10-Qs became usable on the name's "
+       "own first session (crowded)")  # fmt: skip
+def fc31_crowd_h5(p, c):
+    return _fc31_sub(p, c, _fc31_crowd(p, c) >= 40)
+
+
+@_fc31("__quiet_h5", "__h5 where fewer than 40 universe names' 10-Qs became usable on the name's "
+       "own first session (quiet)")  # fmt: skip
+def fc31_quiet_h5(p, c):
+    return _fc31_sub(p, c, _fc31_crowd(p, c) < 40)
+
+
+@_fc31("__crowd120_h5", "__h5 where at least 120 universe names' 10-Qs became usable on the "
+       "name's own first session (above the median day)")  # fmt: skip
+def fc31_crowd120_h5(p, c):
+    return _fc31_sub(p, c, _fc31_crowd(p, c) >= 120)
+
+
+@_fc31("__quiet120_h5", "__h5 where fewer than 120 universe names' 10-Qs became usable on the "
+       "name's own first session (below the median day)")  # fmt: skip
+def fc31_quiet120_h5(p, c):
+    return _fc31_sub(p, c, _fc31_crowd(p, c) < 120)
+
+
+@_fc31("__ctrl_c_h5", "Control on the __h5 book: c = SUR(cfo_q / A1) itself, DECAY 5")
+def fc31_ctrl_c_h5(p, c):
+    return _fc31_on(p, c, "c", 5)
+
+
+@_fc31("__ctrl_e_h5", "Control on the __h5 book: e = SUR(net_income_q / A1) alone, DECAY 5")
+def fc31_ctrl_e_h5(p, c):
+    return _fc31_on(p, c, "e", 5)
+
+
+@_fc31("__ctrl_c_h2", "Control on the __h2 book: c = SUR(cfo_q / A1) itself, DECAY 2")
+def fc31_ctrl_c_h2(p, c):
+    return _fc31_on(p, c, "c", 2)
+
+
+# --------------------------------------------------------------------------- FC31, third batch
+# after the second: the information is on the 10-Q's first sessions (DECAY 1 / 2 / 3 / 5 / 10
+# = 2.16 / 2.08 / 1.88 / 1.94 / 1.77; z at DECAY 5 2.05). Residualising c on the release's
+# own surprises (EPS and revenue SUE) instead of e does best at DECAY 5 (2.13, IC t 8.5): the
+# plateau of that form over the decay and with the z transform.
+
+
+@_fc31("__esue_h2", "__esue (c residualised on the release's EPS and revenue surprises) at DECAY 2")
+def fc31_esue_h2(p, c):
+    return _fc31_ev(p, c, h=2, xs=("esue", "rsue"))
+
+
+@_fc31("__esue_h10", "__esue (c residualised on the release's EPS and revenue surprises) at "
+       "DECAY 10")  # fmt: skip
+def fc31_esue_h10(p, c):
+    return _fc31_ev(p, c, h=10, xs=("esue", "rsue"))
+
+
+@_fc31("__esue_z_h5", "__esue_h5 with a winsorised z-score instead of rank", transform="z")
+def fc31_esue_z_h5(p, c):
+    return _fc31_ev(p, c, h=5, xs=("esue", "rsue"))
