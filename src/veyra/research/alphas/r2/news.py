@@ -2371,3 +2371,237 @@ _reg19("topcov10", "Main (catalogue sign) among the 10% of names with the highes
        "days in their size half, gated", covq=0.9, gated=True)  # fmt: skip
 _reg19("topcov20", "Main (catalogue sign) among the 20% of names with the highest share of news "
        "days in their size half, gated", covq=0.8, gated=True)  # fmt: skip
+
+
+# =========================================================================== NW39
+# NW39 ``channel_reaction_drift``: event types differ in how hard they are to value. Reactions
+# to legal, management, guidance and contract news should be completed slowly (drift), those to
+# rumours and short-seller pieces should overshoot (reverse). Report:
+# docs/alpha_research/reports/news/NW39.md. Data, LIST rule, share-class spread, z, z1530 and
+# the earnings flag as NW1/NW2 (above). Channel labels only; no headline or article text.
+# Groups (catalogue N3), from the channel labels of FOC (one-ticker) non-LIST articles: MNA,
+# RUM, CAP, PAY, MGT, CON, FDA, LEG, GUID (guidance, outside ERNX), INS, SHORT, ASSET. Each
+# group is a bit of one (T, N) bitmask per window, so the leak test can seed a single key.
+# Event (catalogue): a FOC article in group g in the R-window of k (close of k-1 to close of k)
+# with |z[k]| >= 0.5; x = z[k]; DECAY(x, k+1, 10). One single per group (x = +z, the drift
+# sign), and a composite with signs fixed in the catalogue before any result: +z for LEG,
+# MGT, CON, FDA, GUID, CAP; -z for RUM, SHORT; 0 for MNA, PAY, INS, ASSET. The composite is the
+# sum of the signed group scores (each group's newer event replaces its older one); names whose
+# signed sum is 0 (no signed group live, or groups cancelling) hold no position (NaN).
+
+D39 = "NW39"
+H39 = "weeks"
+B39 = "r2_nw39_channel_reaction_drift"
+_G39 = (
+    ("MNA", ("m&a", "m\\u0026a")), ("RUM", ("rumors",)), ("CAP", ("offerings", "financing")),
+    ("PAY", ("buybacks", "dividends")), ("MGT", ("management",)), ("CON", ("contracts",)),
+    ("FDA", ("fda",)), ("LEG", ("legal",)), ("GUID", ("guidance",)), ("INS", ("insider trades",)),
+    ("SHORT", ("short sellers", "short ideas")), ("ASSET", ("asset sales",)),
+)  # fmt: skip
+_GBIT = {g: i for i, (g, _) in enumerate(_G39)}
+SIGN39 = (
+    ("LEG", 1.0), ("MGT", 1.0), ("CON", 1.0), ("FDA", 1.0), ("GUID", 1.0), ("CAP", 1.0),
+    ("RUM", -1.0), ("SHORT", -1.0),
+)  # fmt: skip
+
+
+def _nw39_bits(c: Ctx, window: str = "rr") -> np.ndarray:
+    """(T, N) bitmask (float32 holding integers < 4096) of the groups of the FOC non-LIST
+    articles placed at their ``window`` row: "rr" (R-window of k, event rows: delay to use) or
+    "kr" (known by 15:30 of row t). Bit i = group ``_G39[i]``. A ``ctx.get`` key, seedable."""
+    import datetime as dt
+
+    import polars as pl
+
+    from veyra import config
+
+    def f():
+        dts = c.p.dates.astype("datetime64[D]")
+        d0, d1 = dts[0].item(), dts[-1].item()
+        hi = dt.datetime.combine(d1 + dt.timedelta(days=1), dt.time(), tzinfo=dt.UTC)
+        lo = dt.datetime.combine(d0, dt.time(), tzinfo=dt.UTC)
+        bits = pl.lit(0, dtype=pl.Int32)
+        for i, (_, labs) in enumerate(_G39):
+            has = pl.col("channels").list.eval(pl.element().is_in(list(labs))).list.any()
+            bits = bits + has.fill_null(False).cast(pl.Int32) * (1 << i)
+        ch = (
+            pl.scan_parquet(config.DATA_DIR / "clean" / "benzinga" / "news.parquet")
+            .filter((pl.col("published") < hi) & (pl.col("published") >= lo))
+            .select("id", bits.alias("bits"))
+            .filter(pl.col("bits") > 0)
+            .collect()
+            .unique("id", keep="first")
+        )  # fmt: skip
+        L = (
+            _nw_links(c).filter((pl.col("n") == 1) & ~pl.col("lst"))
+            .join(ch, on="id", how="inner")
+        )  # fmt: skip
+        r, k = L[window].to_numpy(), L["col"].to_numpy()
+        b = L["bits"].to_numpy().astype(np.int32)
+        ok = (r >= 0) & (r < c.p.T)
+        out = np.zeros(c.p.ret.shape, dtype=np.int32)
+        np.bitwise_or.at(out, (r[ok], k[ok]), b[ok])
+        return out.astype(np.float32)
+
+    return c.get("r2nw39_rg" if window == "rr" else "r2nw39_kg", f)
+
+
+def _gmask(bits: np.ndarray, g: str) -> np.ndarray:
+    """Names with an article of group ``g`` in a bitmask array."""
+    return (np.nan_to_num(bits).astype(np.int32) & (1 << _GBIT[g])) != 0
+
+
+def _rfoc(c: Ctx) -> np.ndarray:
+    """FOC non-LIST articles of any channel in the R-window of k, at row k (event rows)."""
+    import polars as pl
+
+    return _count(c, "r2nw39_rf", "rr", (pl.col("n") == 1) & ~pl.col("lst"))
+
+
+def _z2(c: Ctx) -> np.ndarray:
+    """z2 of session k at row k+1 (event rows of k+1: usable from row k+2): CAR(k, k+1) over
+    sigma63[k] sqrt(2), clipped at +-6."""
+    ar, sg = _ar(c), _sig(c)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        v = (_d1(ar) + ar) / (_d1(sg) * np.float32(np.sqrt(2.0)))
+    return np.clip(v, -6, 6).astype(np.float32)
+
+
+def _nw39(c: Ctx, *, groups=SIGN39, H: int = 10, zmin: float = 0.5, zmax: float | None = None,
+          x: str = "z", shape: str = "decay", ern_all: bool = False,
+          small: bool | None = None, legs: str = "both", min_live: int = MIN_LIVE,
+          vs_all: bool = False) -> np.ndarray:  # fmt: skip
+    """NW39 on R-window events of session k, scored from row k+1 (k+2 for ``x`` "z2").
+    ``groups``: (group, sign) pairs, summed; group "FOC" = any FOC non-LIST article (the
+    all-news control). Event: an article of the group on k with zmin <= |z[k]| (< zmax); GUID
+    (and every group if ``ern_all``) not ERNX. ``x``: "z" (z[k]), "sign" (sign z[k]), "z2"
+    (the two-day reaction, from row k+2), "one" (+1: the any-move control). ``legs``: "neg" /
+    "pos" keep events with z[k] < 0 / > 0. ``small``: size half at the close of k."""
+    z = _z(c)
+    base = np.abs(z) >= zmin
+    if zmax is not None:
+        base &= np.abs(z) < zmax
+    if legs != "both":
+        base &= _asym_mask(z, legs)
+    if small is not None:
+        sm = np.zeros(z.shape, dtype=bool)
+        sm[:-1] = _small(c)[1:]
+        base &= sm if small else ~sm
+    if x == "z":
+        v = z
+    elif x == "sign":
+        v = np.sign(z).astype(np.float32)
+    elif x == "one":
+        v = np.where(np.isfinite(z), np.float32(1.0), np.float32(np.nan))
+    else:
+        v = _z2(c)
+    ernx = _ernx(c)
+    bits = _nw39_bits(c, "rr") if any(g != "FOC" for g, _ in groups) else None
+    tot = np.zeros(z.shape, dtype=np.float32)
+    live = np.zeros(z.shape, dtype=bool)
+    for g, sgn in groups:
+        m = (_rfoc(c) >= 1) if g == "FOC" else _gmask(bits, g)
+        if g == "GUID" or ern_all:
+            m = m & ~ernx
+        m &= base
+        if x == "z2":
+            m = _d1(m) & np.isfinite(v)
+        e = _events(v, m, H, 1, shape)
+        ok = np.isfinite(e)
+        live |= ok
+        tot += np.float32(sgn) * np.where(ok, e, np.float32(0.0))
+        del e, ok, m
+    s = np.where(live & (tot != 0), tot, np.float32(np.nan)).astype(np.float32)
+    s = _min_live(c, s, min_live)
+    return _vs_all(c, s) if vs_all else s
+
+
+def _nw39_1530(c: Ctx, *, groups=SIGN39, H: int = 10, zmin: float = 0.5,
+               min_live: int = MIN_LIVE) -> np.ndarray:  # fmt: skip
+    """[1530] the composite entered on the news day: event at row t = a FOC article of the
+    group known by 15:30 of t (K-window; GUID not earnings: no NARROW earnings article known
+    by 15:30 of t or in the R-window of t-1) with |z1530[t]| >= zmin. Row t scores
+    sign_g z1530[t]; rows t+1 .. t+H-1 score sign_g z[t] on the same decay (1 - a/H at age a)."""
+    z15, z = _z1530(c), _z(c)
+    bits = _nw39_bits(c, "kr")
+    ek = _ernx_k(c)
+    tot = np.zeros(z.shape, dtype=np.float32)
+    live = np.zeros(z.shape, dtype=bool)
+    for g, sgn in groups:
+        m = _gmask(bits, g) & (np.abs(z15) >= zmin) & np.isfinite(z15)
+        if g == "GUID":
+            m &= ~ek
+        today = np.where(m, z15, np.float32(np.nan))
+        later = _events(z, m, H - 1, start=1, shape="decay") * ((H - 1) / np.float32(H))
+        e = np.where(np.isfinite(today), today, later)
+        ok = np.isfinite(e)
+        live |= ok
+        tot += np.float32(sgn) * np.where(ok, e, np.float32(0.0))
+    s = np.where(live & (tot != 0), tot, np.float32(np.nan)).astype(np.float32)
+    return _min_live(c, s, min_live)
+
+
+def _reg39(suffix: str, desc: str, *, fn=None, gated: bool = True, transform: str = "z", **kw):
+    name = B39 + (f"__{suffix}" if suffix else "")
+    g = fn or _nw39
+
+    def f(p, c):
+        return g(c, **kw)
+
+    alpha(name, FAMILY, D39, desc, horizon=H39, transform=transform, gated=gated)(f)
+
+
+_reg39("", "Composite with the catalogue's fixed signs: for each FOC (one-ticker) non-LIST "
+       "article of session k in a channel group with |z[k]| >= 0.5, +z[k] for legal, "
+       "management, contracts, fda, guidance (not earnings days) and offerings/financing, -z[k] "
+       "for rumours and short-seller items, decayed over rows k+1 .. k+10; signed group scores "
+       "summed (variant b)")  # fmt: skip
+for _g, _labs in _G39:
+    _reg39(f"g_{_g.lower()}", f"Single group {_g} ({', '.join(_labs)}): +z[k] of a FOC article "
+           f"in the group with |z[k]| >= 0.5"
+           + (", not an earnings day (ERNX)" if _g == "GUID" else "")
+           + ", decayed over rows k+1 .. k+10 (variant a; the sign is the drift); sessions "
+           "with fewer than 10 live names empty", groups=((_g, 1.0),), min_live=10)  # fmt: skip
+_reg39("h5", "Composite, H = 5 (variant c)", H=5)
+_reg39("h21", "Composite, H = 21 (variant c)", H=21)
+_reg39("z2", "Composite on the two-day reaction z2 = CAR(k, k+1) / (sigma63 sqrt 2), from row "
+       "k+2, decayed over 10 rows (variant d)", x="z2")  # fmt: skip
+_reg39("small", "Composite, small half only (market-cap rank > 1,000; variant e)", small=True)
+_reg39("large", "Composite, large half only (the complement of variant e)", small=False)
+_reg39("noern", "Composite with every group outside earnings days (ERNX), not only guidance",
+       ern_all=True)  # fmt: skip
+_reg39("sign", "Composite with x = sign(z[k]) (the direction of the reaction only)", x="sign")
+_reg39("1530", "[1530] composite entered on the news day: FOC group article known by 15:30 of "
+       "t, |z1530| >= 0.5; sign_g z1530[t] at row t, then sign_g z[t] decayed over t+1 .. t+9",
+       fn=_nw39_1530)  # fmt: skip
+_reg39("ctrl_grp", "Control: the composite's events (the eight signed groups) with every sign "
+       "+1 (plain continuation of the same events)",
+       groups=tuple((g, 1.0) for g, _ in SIGN39))  # fmt: skip
+_reg39("ctrl_foc", "Control (all news): +z[k] on every FOC non-LIST article of any channel with "
+       "|z[k]| >= 0.5, decayed over rows k+1 .. k+10", groups=(("FOC", 1.0),))  # fmt: skip
+_reg39("ctrl_short", "Control (any move): -1 on every name with a FOC article in one of the "
+       "eight signed groups, decayed over rows k+1 .. k+10, against every other name at 0",
+       groups=tuple((g, -1.0) for g, _ in SIGN39), zmin=0.0, x="one", vs_all=True,
+       gated=False)  # fmt: skip
+
+# ---- NW39 batch 4 (after the ex event study and the first runs; post-hoc, labelled): 3 of
+# the 8 fixed signs match the ex drift (LEG, FDA, CAP drift the wrong way; RUM and SHORT
+# continue instead of reversing); the unsigned control on the same events beats the composite.
+# The re-signed composite takes each group's sign from the ex event study (sign(z) x
+# CAR(k+2 .. k+11)): fitted on ex, so its ex result is in-sample by construction.
+_RESIGN39 = (
+    ("MNA", 1.0), ("RUM", 1.0), ("CAP", -1.0), ("PAY", -1.0), ("MGT", 1.0), ("CON", 1.0),
+    ("FDA", -1.0), ("LEG", -1.0), ("GUID", 1.0), ("INS", 1.0), ("SHORT", 1.0), ("ASSET", 1.0),
+)  # fmt: skip
+_reg39("posthoc_resign", "Post-hoc (signs fitted on the ex event study): the composite over all "
+       "12 groups with +z for MNA, RUM, MGT, CON, GUID, INS, SHORT, ASSET and -z for CAP, PAY, "
+       "FDA, LEG", groups=_RESIGN39)  # fmt: skip
+_reg39("all12", "Unsigned continuation on all 12 groups: +z[k] for a FOC article in any group "
+       "(GUID not earnings), |z| >= 0.5, decayed over rows k+1 .. k+10",
+       groups=tuple((g, 1.0) for g, _ in _G39))  # fmt: skip
+_reg39("posthoc_mgt_con", "Post-hoc: +z on management and contracts articles only (the two "
+       "groups whose ex drift had t above 1 with the fixed sign)",
+       groups=(("MGT", 1.0), ("CON", 1.0)))  # fmt: skip
+_reg39("g_rum_h5", "Post-hoc: single group RUM (+z, the continuation the ex single found, against "
+       "the catalogue's -z) held on a shorter decay, H = 5 (the single peaked at h2)",
+       groups=(("RUM", 1.0),), H=5, min_live=10)  # fmt: skip
