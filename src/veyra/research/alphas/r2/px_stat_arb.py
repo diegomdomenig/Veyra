@@ -6171,3 +6171,419 @@ def pa36_1530(p, c):
        "15:30 of t (like for like with __1530)", horizon="1w")  # fmt: skip
 def pa36_ctrl_match_1530(p, c):
     return _pa36(p, c, "match", snap=True)
+
+
+# --------------------------------------------------------------------------- PA37
+#
+# PA37 ``small_vs_large_twin``: small caps have fewer arbitrageurs and noisier prices, liquid
+# large caps are priced efficiently, so a small stock's deviation from a replica built from
+# large caps is mostly the small stock's error and should close from its side.
+# Report: docs/alpha_research/reports/px_stat_arb/PA37.md.
+#
+# Formation at PA5's rows r (every 21 sessions, ``_pa26_rows``) on the 252 sessions ending r,
+# serving score rows r + 1 .. r + 21 with frozen coefficients. Names: primary at r with at
+# least 200 returns of xw in the window. Tiers at r: L = the top half of those names by
+# 63-session mean dollar volume through r (about universe ranks 1-1,000), S the rest. For each
+# tier-S stock i:
+#   candidates: the 30 tier-L names (other cik) with the highest correlation of xw over the
+#     window (each name standardised, a missing day counted as 0);
+#   fit: the non-negative elastic net of xw_i on the standardised candidates (ridge part
+#     lambda2 = 0.05 in correlation units) at the knot of its path where a ninth name would
+#     enter (the smallest penalty with at most 8 names; positive LARS on the augmented Gram, as
+#     PA26), with the Zou-Hastie (1 + lambda2) rescaling. ``nnls``: NNLS refit on the same
+#     names (PA26 found the shrunk hedge leaves part of the common move in the spread).
+#     Coefficients in return units: beta_j = b_j sd_i / sd_j;
+#   residual eps = x_i - sum_j beta_j x_j on unclipped x. The fitted intercept (the window's
+#     drift) is left out, as Avellaneda & Lee drop the drift. Where a candidate's bar is
+#     missing, the replica is scaled up by the share of sum |beta| present (NaN below one half).
+# Score row t: z = the sum of eps over t - n .. t - 1 (all n present) / (sigma sqrt n), sigma
+# the 63-session sd of eps through t - 1 (at least 40), all with the frozen coefficients. A
+# stock whose |z| exceeds 4 on a row of the period is dropped until the next formation (the
+# shared basket stop). Score -z, then PA1's guards (STALE, YOUNG, PIN), demeaning and +-3
+# robust-sd winsorising (``_pa5_fin``). Tier-L names: NaN.
+# Replicas of the controls: ``small`` (30 tier-S candidates: the doubt test), ``all`` (30
+# candidates from both tiers), ``large`` (tier-L stocks against tier-L candidates: the
+# catalogue's comparison, scored on tier L), ``sic`` (tier-L candidates in the stock's sic2),
+# ``etf`` (PA1's replica: OLS of xw_i on SPY and the stock's best-fit ETF over the same window).
+# Every input is from rows <= r for the fit and <= t - 1 for the score (``snap``: plus the
+# 15:30 snapshot of t).
+
+_V = "r2_pa37_small_vs_large_twin"
+_PA37_W = 252
+_PA37_NC = 30
+_PA37_K = 8
+_PA37_L2 = 0.05
+_PA37_SD = 63
+_PA37_OU = 60
+_PA37_HL = 15.0
+# replica -> (scored tier, candidate tier (A: both), same sic2 only)
+_PA37_REP = {
+    "L": ("S", "L", False),
+    "sic": ("S", "L", True),
+    "small": ("S", "S", False),
+    "all": ("S", "A", False),
+    "large": ("L", "L", False),
+    "etf": ("S", "-", False),
+}
+
+
+def _pa37_fit(Gs: np.ndarray, bs: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Active positions, elastic-net coefficients and their NNLS refit (standardised units)
+    for the Gram ``Gs`` (unit diagonal) and correlations ``bs`` with the target."""
+    l2 = _PA37_L2
+    Ga = (Gs + l2 * np.eye(len(bs))) / (1.0 + l2)
+    A, g = _pa26_plars(Ga, bs / np.sqrt(1.0 + l2), _PA37_K)[_PA37_K]
+    return A, np.sqrt(1.0 + l2) * g, _pa26_nnls(Gs, bs, A)
+
+
+def _pa37_one(p, c: Ctx, r: int, cik: np.ndarray, rep: str) -> dict | None:
+    """One formation: {qc: scored panel columns, idx (n, 8) replica columns (panel column, or
+    N + ETF column for ``etf``; -1 unused), en / nnls (n, 8) coefficients in return units,
+    big: tier-L panel columns}."""
+    W = _PA37_W
+    if r - W + 1 < 0 or r + 1 >= p.T:
+        return None
+    X = np.asarray(_xw(p, c)[r - W + 1 : r + 1], dtype=np.float64)
+    qc = np.flatnonzero(p.primary[r] & (np.isfinite(X).sum(0) >= 200))
+    n = len(qc)
+    if n < 40:
+        return None
+    Xm = X[:, qc]
+    del X
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        mu = np.nanmean(Xm, 0)
+        sd = np.sqrt(np.nanmean((Xm - mu) ** 2, 0))
+        dvm = np.nanmean(np.asarray(p.dv[r - 62 : r + 1][:, qc], dtype=np.float64), 0)
+    sd = np.where(sd > 0, sd, 1.0)
+    big = np.zeros(n, dtype=bool)
+    big[np.argsort(-np.where(np.isfinite(dvm), dvm, -np.inf), kind="stable")[: n // 2]] = True
+    tier, pool, sic = _PA37_REP[rep]
+    ti = np.flatnonzero(big if tier == "L" else ~big)
+    K = _PA37_K
+    idx = np.full((len(ti), K), -1, dtype=np.int64)
+    ben, bnn = np.zeros((len(ti), K)), np.zeros((len(ti), K))
+    r2 = np.full(len(ti), np.nan)
+    if rep == "etf":
+        E = _etf(p, c, "x")[r - W + 1 : r + 1]
+        q = _qualified(p, c)[r]
+        ka = _assign(p, c, _CAND_ALL)[0][r + 1, qc[ti]].astype(np.int64)
+        Y = Xm[:, ti]
+        My = np.isfinite(Y).astype(np.float64)
+        f1 = E[:, _SPY]
+        F2 = E[:, list(_CAND_ALL)]
+        Wm = (np.isfinite(F2) & np.isfinite(f1)[:, None]).astype(np.float64)
+        Wm[:, ~q[list(_CAND_ALL)]] = 0.0
+        _, b1, b2, r2a, nn = _moments(np.where(My > 0, Y, 0.0), My, np.nan_to_num(f1),
+                                      np.nan_to_num(F2), Wm)  # fmt: skip
+        pos = {k: j for j, k in enumerate(_CAND_ALL)}
+        jj = np.array([pos.get(int(k), -1) for k in ka], dtype=np.int64)
+        rr = np.arange(len(ti))
+        jc = np.clip(jj, 0, None)
+        ok = (jj >= 0) & (nn[jc, rr] >= 0.8 * W) & np.isfinite(b1[jc, rr]) & np.isfinite(b2[jc, rr])
+        idx[ok, 0], idx[ok, 1] = p.N + _SPY, p.N + ka[ok]
+        ben[ok, 0], ben[ok, 1] = b1[jc, rr][ok], b2[jc, rr][ok]
+        r2[ok] = r2a[jc, rr][ok]
+        return {"qc": qc[ti], "idx": idx, "en": ben, "nnls": ben.copy(), "big": qc[big], "r2": r2}
+    Z = np.where(np.isfinite(Xm), (Xm - mu) / sd, 0.0)
+    del Xm
+    cov = Z.T @ Z
+    dd = np.sqrt(np.diag(cov))
+    dd = np.where(dd > 0, dd, 1.0)
+    R = cov / np.outer(dd, dd)
+    del cov, Z
+    ck = cik[qc]
+    Rt = R[ti]
+    Rt[ck[ti][:, None] == ck[None, :]] = -np.inf  # itself and other lines of one company
+    if pool != "A":
+        Rt[:, ~big if pool == "L" else big] = -np.inf
+    if sic:
+        s2 = np.asarray(p.sic2[r, qc], dtype=np.int64)
+        Rt[(s2[ti][:, None] != s2[None, :]) | (s2[ti][:, None] < 0)] = -np.inf
+    nc = min(_PA37_NC, n - 1)
+    top = np.argpartition(-Rt, nc - 1, axis=1)[:, :nc]
+    rt = np.take_along_axis(Rt, top, 1)
+    del Rt
+    for k, i in enumerate(ti):
+        cd = top[k][np.isfinite(rt[k])]
+        if len(cd) == 0:
+            continue
+        A, be, bn = _pa37_fit(R[np.ix_(cd, cd)], R[cd, i])
+        if len(A) == 0:
+            continue
+        j = cd[A]
+        s = sd[i] / sd[j]
+        idx[k, : len(A)], ben[k, : len(A)], bnn[k, : len(A)] = qc[j], be * s, bn * s
+        r2[k] = 2.0 * be @ R[j, i] - be @ R[np.ix_(j, j)] @ be  # in-window, standardised
+    return {"qc": qc[ti], "idx": idx, "en": ben, "nnls": bnn, "big": qc[big], "r2": r2}
+
+
+def _pa37_rebuilds(p, c: Ctx, rep: str = "L") -> dict:
+    """{r: ``_pa37_one``} for PA26's rows and the one before them (for ``lag``)."""
+    key = f"r2pa37_rb_{rep}"
+    if key not in c._cache:
+        cik = _pa36_cik(p)
+        rows = _pa26_rows(p, c)
+        out = {}
+        for r in [rows[0] - _PA5_EVERY, *rows] if rows else []:
+            one = _pa37_one(p, c, r, cik, rep)
+            if one is not None:
+                out[r] = one
+        c._cache[key] = out
+    return c._cache[key]
+
+
+def _pa37_resid(Xr: np.ndarray, st: np.ndarray, idx: np.ndarray, bt: np.ndarray) -> np.ndarray:
+    """(rows, n) residual x_i - replica for the rows of ``Xr`` (rows, columns); the replica is
+    scaled up by the share of sum |beta| present, NaN below one half or without a replica."""
+    has = idx >= 0
+    V = Xr[:, np.where(has, idx, 0)]  # (rows, n, K)
+    fin = np.isfinite(V) & has
+    ab = np.abs(bt) * has
+    wall = ab.sum(1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        wp = np.where(fin, ab, 0.0).sum(-1)
+        rep = (np.where(fin, V, 0.0) * bt).sum(-1) * (wall / wp)
+        rep = np.where((wp >= 0.5 * wall) & (wall > 0), rep, np.nan)
+    return Xr[:, st] - rep
+
+
+def _pa37_build(p, c: Ctx, rep: str = "L", fit: str = "en", n: int = 5, lag: int = 0,
+                snap: bool = False, ou: bool = False) -> np.ndarray:  # fmt: skip
+    """(T, N) z at the score row t (high = the stock is rich against its replica). ``lag``:
+    formation r serves rows r + 1 + 21 lag .. r + 21 (lag + 1) (every residual out of sample).
+    ``snap`` (post-hoc lever): the sum is the n - 1 full sessions to t - 1 plus the partial day
+    t (same coefficients and sigma); the stop still runs on the full-session z, and a 15:30
+    reading above 4 in size is left out. ``ou``: kept only where the OU fit of the 60-session
+    cumulative residual through t - 1 is valid (0 < b < 1) with a half-life of at most 15."""
+    rb = _pa37_rebuilds(p, c, rep)
+    T, L = p.T, _PA37_SD
+    x = _x(p, c)
+    etf = rep == "etf"
+    E = _etf(p, c, "x") if etf else None
+    x15 = _pa25_x15(p, c) if snap else None
+    E15 = _etf(p, c, "x1530") if etf and snap else None
+    out = np.full((T, p.N), np.nan, dtype=c.float_dtype)
+    for r in sorted(rb):
+        d = rb.get(r - lag * _PA5_EVERY)
+        t0, t1 = r + 1, min(r + 1 + _PA5_EVERY, T)
+        a0 = t0 - L
+        if d is None or t0 >= t1 or a0 < 0 or len(d["qc"]) == 0:
+            continue
+        st, idx, bt = d["qc"], d["idx"], d[fit]
+        Xr = np.asarray(x[a0 : t1 - 1], dtype=np.float64)
+        if etf:
+            Xr = np.hstack([Xr, np.asarray(E[a0 : t1 - 1], dtype=np.float64)])
+        e = _pa37_resid(Xr, st, idx, bt)
+        del Xr
+        fin = np.isfinite(e)
+        S0 = np.where(fin, e, 0.0)
+        z0 = np.zeros((1, S0.shape[1]))
+        cs = np.vstack([z0, np.cumsum(S0, 0)])
+        c2 = np.vstack([z0, np.cumsum(S0 * S0, 0)])
+        cn = np.vstack([z0, np.cumsum(fin, 0)])
+        rows = np.arange(t0, t1)
+        xx = rows - a0  # exclusive end of each score row's data (row t - 1 included)
+        m = cn[xx] - cn[xx - L]
+        s1, s2 = cs[xx] - cs[xx - L], c2[xx] - c2[xx - L]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            sd = np.sqrt(np.clip((s2 - s1 * s1 / m) / (m - 1), 0.0, None))
+            sd = np.where((m >= 40) & (sd > 0), sd, np.nan)
+            g = np.where(cn[xx] - cn[xx - n] == n, cs[xx] - cs[xx - n], np.nan)
+            z = g / (sd * np.sqrt(n))
+            stop = np.maximum.accumulate(np.abs(z) > 4, axis=0)
+            if snap:
+                X15 = np.asarray(x15[rows], dtype=np.float64)
+                if etf:
+                    X15 = np.hstack([X15, np.asarray(E15[rows], dtype=np.float64)])
+                e15 = _pa37_resid(X15, st, idx, bt)
+                g15 = np.where(cn[xx] - cn[xx - n + 1] == n - 1, cs[xx] - cs[xx - n + 1], np.nan)
+                z = (g15 + e15) / (sd * np.sqrt(n))
+                z = np.where(np.abs(z) <= 4, z, np.nan)
+        z = np.where(stop, np.nan, z)
+        if ou:
+            H = _PA37_OU
+            for k, t in enumerate(rows):
+                Xc = np.cumsum(S0[t - a0 - H : t - a0], 0)
+                xp_, xn_ = Xc[:-1], Xc[1:]
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    mp_, mn_ = xp_.mean(0), xn_.mean(0)
+                    b = ((xp_ - mp_) * (xn_ - mn_)).mean(0) / ((xp_ - mp_) ** 2).mean(0)
+                    hl = np.log(2.0) / -np.log(np.where((b > 0) & (b < 1), b, np.nan))
+                z[k] = np.where(hl <= _PA37_HL, z[k], np.nan)
+        out[t0:t1, st] = z
+    return out
+
+
+def _pa37_raw(p, c: Ctx, rep: str = "L", fit: str = "en", n: int = 5, lag: int = 0,
+              snap: bool = False, ou: bool = False) -> np.ndarray:  # fmt: skip
+    key = f"r2pa37_{rep}_{fit}_{n}_{lag}_{int(snap)}_{int(ou)}"
+    if key not in c.cached_keys():
+        c._cache[key] = _pa37_build(p, c, rep, fit, n, lag, snap, ou)
+    return c._cache[key]
+
+
+def _pa37_hi(p, c: Ctx, rep: str = "L") -> np.ndarray:
+    """(T, N) bool at the score row t: the stock's in-window R^2 against its ``rep`` replica at
+    the formation serving t is at or above the median over that formation's scored names."""
+    key = f"r2pa37_hi_{rep}"
+    if key not in c._cache:
+        out = np.zeros((p.T, p.N), dtype=bool)
+        for r, d in _pa37_rebuilds(p, c, rep).items():
+            t0, t1 = r + 1, min(r + 1 + _PA5_EVERY, p.T)
+            v = d["r2"]
+            if t0 < t1 and np.isfinite(v).any():
+                with np.errstate(invalid="ignore"):
+                    out[t0:t1, d["qc"]] = v >= np.nanmedian(v)
+        c._cache[key] = out
+    return c._cache[key]
+
+
+def _pa37(p, c: Ctx, rep: str = "L", fit: str = "en", n: int = 5, lag: int = 0,
+          snap: bool = False, ou: bool = False, exj: bool = False,
+          hi: str | None = None) -> np.ndarray:  # fmt: skip
+    """The score after the guards: minus the stock's z against its replica (``hi``: only the
+    stocks in the top half of the in-window R^2 against the ``hi`` replica)."""
+    z = _pa37_raw(p, c, rep, fit, n, lag, snap, ou)
+    if exj:
+        z = np.where(_jump_recent(p, c), np.nan, z)
+    if hi is not None:
+        z = np.where(_pa37_hi(p, c, hi), z, np.nan)
+    return _pa5_fin(p, c, -z)
+
+
+# ---- batch 1 (planned before any result): the catalogue's form, its grid (3 / 10 sessions,
+# OU-gated, same-sic2 candidates), [exJ], and two forms borrowed from PA26's lessons before
+# any PA37 result (NNLS refit of the selected names; the previous formation's coefficients)
+
+
+@alpha(_V, FAMILY, "PA37", "Tier S only: minus the 5-session sum of the residual against a "
+       "frozen replica of at most 8 of the 30 most correlated tier-L names (non-negative "
+       "elastic net on 252 sessions, refitted every 21) over its 63-session sd x sqrt 5; "
+       "bars to t-1", horizon="1w")  # fmt: skip
+def pa37_main(p, c):
+    return _pa37(p, c)
+
+
+@alpha(f"{_V}__n3", FAMILY, "PA37", "PA37 with the residual summed over 3 sessions",
+       horizon="1w")  # fmt: skip
+def pa37_n3(p, c):
+    return _pa37(p, c, n=3)
+
+
+@alpha(f"{_V}__n10", FAMILY, "PA37", "PA37 with the residual summed over 10 sessions",
+       horizon="1-2w")  # fmt: skip
+def pa37_n10(p, c):
+    return _pa37(p, c, n=10)
+
+
+@alpha(f"{_V}__ou", FAMILY, "PA37", "PA37 kept only where the OU fit of the 60-session "
+       "cumulative residual is valid with a half-life of at most 15 sessions",
+       horizon="1w")  # fmt: skip
+def pa37_ou(p, c):
+    return _pa37(p, c, ou=True)
+
+
+@alpha(f"{_V}__sic", FAMILY, "PA37", "PA37 with the tier-L candidates taken from the stock's "
+       "own sic2 only", horizon="1w")  # fmt: skip
+def pa37_sic(p, c):
+    return _pa37(p, c, rep="sic")
+
+
+@alpha(f"{_V}__exj", FAMILY, "PA37", "PA37 [exJ]: NaN for 5 sessions after a JUMP day",
+       horizon="1w")  # fmt: skip
+def pa37_exj(p, c):
+    return _pa37(p, c, exj=True)
+
+
+@alpha(f"{_V}__nnls", FAMILY, "PA37", "PA37 with the elastic net's names refitted by "
+       "non-negative least squares (an unshrunk hedge)", horizon="1w")  # fmt: skip
+def pa37_nnls(p, c):
+    return _pa37(p, c, fit="nnls")
+
+
+@alpha(f"{_V}__lag", FAMILY, "PA37", "PA37 with the previous formation's replica (every "
+       "residual at least 21 sessions out of sample)", horizon="1w")  # fmt: skip
+def pa37_lag(p, c):
+    return _pa37(p, c, lag=1)
+
+
+# ---- batch 1 controls (planned): the doubt test (small-cap peers as the replica), both tiers
+# as candidates, the same construction within tier L (the catalogue's comparison), PA1's ETF
+# replica, and the market as the replica (5-session e^mkt reversal on the same names)
+
+
+@alpha(f"{_V}__ctrl_small", FAMILY, "PA37", "Control (doubt test): PA37 with the replica built "
+       "from the 30 most correlated tier-S names instead of tier L", horizon="1w")  # fmt: skip
+def pa37_ctrl_small(p, c):
+    return _pa37(p, c, rep="small")
+
+
+@alpha(f"{_V}__ctrl_all", FAMILY, "PA37", "Control: PA37 with the replica built from the 30 "
+       "most correlated names of either tier", horizon="1w")  # fmt: skip
+def pa37_ctrl_all(p, c):
+    return _pa37(p, c, rep="all")
+
+
+@alpha(f"{_V}__ctrl_large", FAMILY, "PA37", "Control (the catalogue's comparison): the same "
+       "construction for tier-L stocks against tier-L candidates, scored on tier L",
+       horizon="1w")  # fmt: skip
+def pa37_ctrl_large(p, c):
+    return _pa37(p, c, rep="large")
+
+
+@alpha(f"{_V}__ctrl_etf", FAMILY, "PA37", "Control: PA37 with PA1's replica, OLS on SPY and "
+       "the stock's best-fit sector or industry ETF over the same 252 sessions",
+       horizon="1w")  # fmt: skip
+def pa37_ctrl_etf(p, c):
+    return _pa37(p, c, rep="etf")
+
+
+@alpha(f"{_V}__ctrl_emkt", FAMILY, "PA37", "Control: minus the 5-session sum of e^mkt over its "
+       "sd x sqrt 5 (the market as the replica), on the names PA37 scores", horizon="1w")  # fmt: skip
+def pa37_ctrl_emkt(p, c):
+    ok = np.isfinite(_pa37_raw(p, c))
+    return _pa5_fin(p, c, np.where(ok, -_pa25_e5(p, c), np.nan))
+
+
+# ---- batch 2 (after batch 1: every tier-S replica gives the same book, 0.80-0.83 at h0 with
+# the market as replica at 0.73, while tier L against tier L scores 0.89 with a positive IC;
+# the replica explains too little of a small stock's variance to change its residual): the
+# doubt test on the half of the stocks the large-cap replica fits best, both tiers against a
+# large-cap replica (twice the breadth), and the 15:30 lever of PA32 / PA36 (post-hoc)
+
+
+@alpha(f"{_V}__r2hi", FAMILY, "PA37", "PA37 on the half of the tier-S stocks with the highest "
+       "in-window R^2 against their large-cap replica", horizon="1w")  # fmt: skip
+def pa37_r2hi(p, c):
+    return _pa37(p, c, hi="L")
+
+
+@alpha(f"{_V}__ctrl_small_r2hi", FAMILY, "PA37", "Control (doubt test on well-hedged names): "
+       "the tier-S replica on the same stocks as __r2hi", horizon="1w")  # fmt: skip
+def pa37_ctrl_small_r2hi(p, c):
+    return _pa37(p, c, rep="small", hi="L")
+
+
+@alpha(f"{_V}__both", FAMILY, "PA37", "PA37 on both tiers: tier-S stocks as PA37, tier-L stocks "
+       "against a replica of other tier-L names (__ctrl_large)", horizon="1w")  # fmt: skip
+def pa37_both(p, c):
+    a, b = _pa37_raw(p, c), _pa37_raw(p, c, "large")
+    return _pa5_fin(p, c, -np.where(np.isfinite(a), a, b))
+
+
+@alpha(f"{_V}__1530", FAMILY, "PA37", "PA37 with the sum ending at 15:30 of t: the last 4 full "
+       "sessions plus the partial day (same replica and sd)", horizon="1w")  # fmt: skip
+def pa37_1530(p, c):
+    return _pa37(p, c, snap=True)
+
+
+# ---- batch 3 (after __1530 scored 1.33): the like-for-like control at 15:30 (post-hoc)
+
+
+@alpha(f"{_V}__ctrl_emkt_1530", FAMILY, "PA37", "Control: __ctrl_emkt with the sum ending at "
+       "15:30 of t (the market as the replica, like for like with __1530)",
+       horizon="1w")  # fmt: skip
+def pa37_ctrl_emkt_1530(p, c):
+    ok = np.isfinite(_pa37_raw(p, c))
+    return _pa5_fin(p, c, np.where(ok, -_pa25_e5(p, c, True), np.nan))
