@@ -4339,3 +4339,450 @@ def fq83_evrev_plag21_small(p, c):
        "2-digit SIC industry less the firm's own")  # fmt: skip
 def fq83_ctrl_sic_evrev(p, c):
     return _fq83_sic_den(p, c, "rev")
+
+
+# --------------------------------------------------------------------------- FQ86 fscore
+# Nine yes/no checks of profitability, funding and efficiency separate improving from
+# deteriorating firms; the market is slow to use information that is public but scattered over
+# the statements, most of all among cheap and neglected stocks (Piotroski 2000). Report:
+# docs/alpha_research/reports/fu_levels/FQ86.md.
+# Checks (one point each; a check whose inputs are missing counts 0.5; at least 6 computable):
+# (1) NI > 0; (2) CFO > 0 (the sign of NI / A_lag and CFO / A_lag); (3) NI / A_lag above its value
+# 4 quarters earlier; (4) CFO > NI; (5) nz(lt_debt) / A_avg below its value 4 quarters earlier
+# (no debt at both dates = 1); (6) current ratio above 4 quarters earlier; (7) nz(equity issued,
+# TTM) < 0.01 x A; (8) gross margin above 4 quarters earlier; (9) revenue / A_lag above 4
+# quarters earlier. Ex-financials. NI, CFO, gross profit, revenue and equity issued are TTM.
+# Timing (decision 15): one frame row per (cik, period end) with assets, TTM net income and TTM
+# CFO all tagged, dated t_Q = the latest ``avail`` of those three; every other input of the
+# period and every lagged input (4 and 8 quarters back, ``lag_join``) counts only if public by
+# t_Q, else it is missing (nz items: 0). Input rows whose period end is less than 10 days before
+# their ``avail`` are dropped (FQ16). A row whose score cannot be computed is NaN and hides the
+# older period. Look-back: assets 8 quarters back at most (the ROA and turnover a year
+# earlier); the panel rule drops a period 500 days after its end. Inside the 4-year cap.
+
+_FQ86_ITEMS = [
+    "assets", "net_income_ttm", "cfo_ttm", "lt_debt", "current_assets", "current_liabilities",
+    "equity_issued_ttm", "gross_profit_ttm", "revenue_ttm",
+]  # fmt: skip
+_FQ86_CORE = ("assets", "net_income_ttm", "cfo_ttm")  # a row exists once all three are public
+_FQ86_LAG4 = (
+    "assets", "net_income_ttm", "lt_debt", "current_assets", "current_liabilities",
+    "gross_profit_ttm", "revenue_ttm",
+)  # fmt: skip
+_FQ86_NEED = 6  # computable checks (or ranked quantities) a score needs
+_FQ86_LEVEL = (1, 2, 4, 7)  # checks on levels; the other five compare with a year earlier
+_FQ86_CHANGE = (3, 5, 6, 8, 9)
+
+
+def _fq86_frame() -> pl.DataFrame:
+    """One row per (cik, period end) with the core items tagged: ``av`` (t_Q); ``c1`` .. ``c9``
+    the checks (1.0 pass, 0.0 fail, null if not computable); ``n`` the number computable;
+    ``f`` the F-score (sum, 0.5 per missing check; null if ``n`` < 6); ``flv`` and ``fch``
+    the level (1, 2, 4, 7) and change (3, 5, 6, 8, 9) sub-scores (at least 3 computable);
+    ``q1`` .. ``q9`` the quantities behind the checks, signed so that higher passes:
+    NI / A_lag, CFO / A_lag, d(NI / A_lag), (CFO - NI) / A_lag, -d(nz(lt_debt) / A_avg),
+    d(current ratio), -nz(equity issued) / A, d(gross margin), d(revenue / A_lag); d = change
+    against 4 quarters earlier."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    w = _fq66_wide(_FQ86_ITEMS)
+    core = pl.all_horizontal(*[pl.col(c).is_not_null() for c in _FQ86_CORE])
+    out = w.filter(core).with_columns(_mx(*[f"{c}__av" for c in _FQ86_CORE]).alias("tq"))
+    for k, cols in ((4, _FQ86_LAG4), (8, ("assets",))):
+        base = w.select("cik", "end", *cols, *[f"{c}__av" for c in cols])
+        j = D.lag_join(base, list(cols), k).select(
+            "cik", "end",
+            *[pl.col(f"{c}__l").alias(f"{c}_{k}") for c in cols],
+            *[pl.col(f"{c}__av__l").alias(f"{c}_{k}__av") for c in cols],
+        )  # fmt: skip
+        out = out.join(j, on=["cik", "end"], how="left")
+    tq = pl.col("tq")
+    v = _fq66_pub
+    zero = pl.lit(0.0)
+
+    def lag(it: str, k: int) -> pl.Expr:
+        return pl.when(pl.col(f"{it}_{k}__av") <= tq).then(pl.col(f"{it}_{k}"))
+
+    def pos(x: pl.Expr) -> pl.Expr:
+        return pl.when(x > 0).then(x)
+
+    ni, cfo, a = pl.col("net_income_ttm"), pl.col("cfo_ttm"), pos(pl.col("assets"))
+    a4, a8 = pos(lag("assets", 4)), pos(lag("assets", 8))
+    ni4 = lag("net_income_ttm", 4)
+    roa, roa4 = ni / a4, ni4 / a8
+    aavg = pl.when(a4.is_not_null()).then((a + a4) / 2).otherwise(a)
+    aavg4 = pl.when(a8.is_not_null()).then((a4 + a8) / 2).otherwise(a4)
+    ltd, ltd4 = pl.coalesce(v("lt_debt"), zero), pl.coalesce(lag("lt_debt", 4), zero)
+    lev, lev4 = ltd / aavg, ltd4 / aavg4
+    cr = v("current_assets") / pos(v("current_liabilities"))
+    cr4 = lag("current_assets", 4) / pos(lag("current_liabilities", 4))
+    rev, rev4 = pos(v("revenue_ttm")), pos(lag("revenue_ttm", 4))
+    gm, gm4 = v("gross_profit_ttm") / rev, lag("gross_profit_ttm", 4) / rev4
+    ato, ato4 = rev / a4, rev4 / a8
+    iss = pl.coalesce(v("equity_issued_ttm"), zero)
+    q = {
+        1: roa, 2: cfo / a4, 3: roa - roa4, 4: (cfo - ni) / a4, 5: lev4 - lev, 6: cr - cr4,
+        7: -iss / a, 8: gm - gm4, 9: ato - ato4,
+    }  # fmt: skip
+    nodebt = (ltd == 0) & (ltd4 == 0)
+    chk = {
+        1: ni > 0, 2: cfo > 0, 3: roa > roa4, 4: cfo > ni,
+        5: pl.when(lev.is_not_null() & lev4.is_not_null()).then(nodebt | (lev < lev4)),
+        6: cr > cr4, 7: iss < 0.01 * a, 8: gm > gm4, 9: ato > ato4,
+    }  # fmt: skip
+    out = out.select(
+        "cik", "end", tq.alias("av"),
+        *[chk[i].cast(pl.Float64).alias(f"c{i}") for i in chk],
+        *[q[i].alias(f"q{i}") for i in q],
+    )  # fmt: skip
+
+    def part(ids: tuple[int, ...], need: int) -> tuple[pl.Expr, pl.Expr]:
+        n = pl.sum_horizontal(*[pl.col(f"c{i}").is_not_null().cast(pl.Int32) for i in ids])
+        s = pl.sum_horizontal(*[pl.col(f"c{i}").fill_null(0.5) for i in ids])
+        return n, pl.when(n >= need).then(s)
+
+    n, f = part(tuple(range(1, 10)), _FQ86_NEED)
+    return out.with_columns(
+        n.alias("n"), f.alias("f"),
+        part(_FQ86_LEVEL, 3)[1].alias("flv"), part(_FQ86_CHANGE, 3)[1].alias("fch"),
+    )  # fmt: skip
+
+
+def _fq86_lay(p, q: str) -> np.ndarray:
+    """Frame column ``q`` laid on the panel (latest row available by the session, NaN where
+    that row lacks ``q``), uncached; float64."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    fr = _FRAME.get("fq86")
+    if fr is None:
+        fr = _FRAME["fq86"] = _fq86_frame()
+    return D.lay(p, fr.select("cik", "end", pl.col(q).alias("x"), pl.col("av").alias("avail")))[0]
+
+
+def _fq86_raw(p, c: Ctx, q: str) -> np.ndarray:
+    """Frame column ``q`` on the panel, cached."""
+    return c.get(f"r2fq86_lay_{q}", lambda: _fq86_lay(p, q))
+
+
+def _fq86_val(p, c: Ctx, q: str) -> np.ndarray:
+    """Frame column ``q`` on the panel, NaN for financials and unknown SIC."""
+    return np.where(_fq53_exfin(c), _fq86_raw(p, c, q), np.nan).astype(np.float32)
+
+
+def _fq86_cont(p, c: Ctx) -> np.ndarray:
+    """Variant d: mean of the cross-sectional ranks (ex-financial universe) of the nine
+    quantities ``q1`` .. ``q9``, at least 6 present. The laid quantities are read through a
+    lean view (not cached)."""
+
+    def f():
+        cl = _Fq66Lean(c)
+        m = c.univ & _fq53_exfin(c)
+
+        def ranks():
+            for i in range(1, 10):
+                x = cl.get(f"r2fq86_lay_q{i}", lambda i=i: _fq86_lay(p, f"q{i}"))
+                yield ops.cs_rank(x.astype(np.float32), m).astype(np.float32)
+
+        return _fq66_mean(ranks(), need=_FQ86_NEED)
+
+    return c.get("r2fq86_cont", f)
+
+
+def _fq86_cheap(p, c: Ctx) -> np.ndarray:
+    """The cheapest third of the ex-financial universe by intangible-adjusted book / market
+    cap (FQ46a's IBE at the previous close, FQ46's builder via ``_fq66_comp``)."""
+
+    def f():
+        x = _fq66_comp(p, c, "ibe")
+        m = c.univ & np.isfinite(x)
+        return (ops.cs_rank(x, m) > 1 / 6) & m
+
+    return c.get("r2fq86_cheap", f)
+
+
+def _fq86(name: str, desc: str, **kw):
+    return alpha(f"r2_fq86_fscore{name}", FAMILY, "FQ86", desc, horizon="6-12m", **kw)
+
+
+@_fq86("", "Piotroski F-score: nine yes/no checks (positive NI and CFO, rising ROA, CFO > NI, "
+       "falling leverage, rising current ratio, no equity issued, rising gross margin, rising "
+       "asset turnover), changes against 4 quarters earlier; missing check 0.5, at least 6 "
+       "computable; ex-financials (variant a)")  # fmt: skip
+def fq86_main(p, c):
+    return _fq86_val(p, c, "f")
+
+
+@_fq86("__cheap", "The F-score in the cheapest third by intangible-adjusted book / market cap "
+       "(FQ46a) only (variant b, the paper's setting)", gated=True)  # fmt: skip
+def fq86_cheap(p, c):
+    return ops.gate(fq86_main(p, c), _fq86_cheap(p, c))
+
+
+@_fq86("__small", "The F-score outside the 1,000 largest names only (variant c)", gated=True)
+def fq86_small(p, c):
+    return ops.gate(fq86_main(p, c), ~_fq53_top(c))
+
+
+@_fq86("__big", "The F-score in the 1,000 largest names by previous-close market cap only "
+       "(complement of variant c)", gated=True)  # fmt: skip
+def fq86_big(p, c):
+    return ops.gate(fq86_main(p, c), _fq53_top(c))
+
+
+@_fq86("__cont", "Continuous F-score: mean cross-sectional rank of the nine quantities behind "
+       "the checks, at least 6 present (variant d)")  # fmt: skip
+def fq86_cont(p, c):
+    return _fq86_cont(p, c)
+
+
+@_fq86("__cont_small", "__cont outside the 1,000 largest names only", gated=True)
+def fq86_cont_small(p, c):
+    return ops.gate(_fq86_cont(p, c), ~_fq53_top(c))
+
+
+@_fq86("__cont_cheap", "__cont in the cheapest third by IBE / market cap only", gated=True)
+def fq86_cont_cheap(p, c):
+    return ops.gate(_fq86_cont(p, c), _fq86_cheap(p, c))
+
+
+@_fq86("__cheap_small", "The F-score among the cheapest third by IBE / market cap outside the "
+       "1,000 largest names (where the paper found it)", gated=True)  # fmt: skip
+def fq86_cheap_small(p, c):
+    return ops.gate(fq86_main(p, c), _fq86_cheap(p, c) & ~_fq53_top(c))
+
+
+@_fq86("__hl", "Piotroski's high-minus-low: +1 for F-score >= 7, -1 for F-score <= 3, the "
+       "middle at 0", gated=True)  # fmt: skip
+def fq86_hl(p, c):
+    f = fq86_main(p, c)
+    s = np.where(f >= 7, 1.0, np.where(f <= 3, -1.0, np.nan)).astype(np.float32)
+    return ops.gate(s, np.isfinite(s))
+
+
+@_fq86("__lvl", "Level checks only: sum of checks 1, 2, 4 and 7 (positive NI, positive CFO, "
+       "CFO > NI, no equity issued); missing 0.5")  # fmt: skip
+def fq86_lvl(p, c):
+    return _fq86_val(p, c, "flv")
+
+
+@_fq86("__chg", "Change checks only: sum of checks 3, 5, 6, 8 and 9 (ROA, leverage, current "
+       "ratio, gross margin, asset turnover against 4 quarters earlier); missing 0.5, at "
+       "least 3 computable (overlaps FU-C)")  # fmt: skip
+def fq86_chg(p, c):
+    return _fq86_val(p, c, "fch")
+
+
+@_fq86("__vs", "The F-score sized by inverse volatility", scale="vol")
+def fq86_vs(p, c):
+    return fq86_main(p, c)
+
+
+@_fq86("__mkt", "The F-score neutralised to market and styles instead of industry: the checks "
+       "are absolute (signs and own changes), not industry-relative", neutral="market+style")  # fmt: skip
+def fq86_mkt(p, c):
+    return fq86_main(p, c)
+
+
+@_fq86("__xcbop", "Doubt test: rank of the F-score less its fit on the rank of cash-based "
+       "operating profitability CBOP / A_lag (FQ2a): what the checks add at equal CBOP")  # fmt: skip
+def fq86_xcbop(p, c):
+    return _fq46_resid(p, c, fq86_main(p, c), [_fq2_val(p, c, "cbop_al")], "fq86_xcbop")
+
+
+@_fq86("__xcfo", "Rank of the F-score less its fit on the rank of (CFO + R&D) / A_lag (FQ2's "
+       "main quantity, wider coverage than CBOP)")  # fmt: skip
+def fq86_xcfo(p, c):
+    return _fq46_resid(p, c, fq86_main(p, c), [_fq2_val(p, c, "cfo_al")], "fq86_xcfo")
+
+
+def _fq86_check(p, c: Ctx, i: int) -> np.ndarray:
+    return _fq86_val(p, c, f"c{i}")
+
+
+@_fq86("__c1", "Control (one check alone): NI > 0 (1, else 0; missing no position)")
+def fq86_c1(p, c):
+    return _fq86_check(p, c, 1)
+
+
+@_fq86("__c2", "Control (one check alone): CFO > 0")
+def fq86_c2(p, c):
+    return _fq86_check(p, c, 2)
+
+
+@_fq86("__c3", "Control (one check alone): NI / A_lag above 4 quarters earlier")
+def fq86_c3(p, c):
+    return _fq86_check(p, c, 3)
+
+
+@_fq86("__c4", "Control (one check alone): CFO > NI")
+def fq86_c4(p, c):
+    return _fq86_check(p, c, 4)
+
+
+@_fq86("__c5", "Control (one check alone): lt_debt / A_avg below 4 quarters earlier (no debt "
+       "at both dates passes)")  # fmt: skip
+def fq86_c5(p, c):
+    return _fq86_check(p, c, 5)
+
+
+@_fq86("__c6", "Control (one check alone): current ratio above 4 quarters earlier")
+def fq86_c6(p, c):
+    return _fq86_check(p, c, 6)
+
+
+@_fq86("__c7", "Control (one check alone): equity issued (TTM) under 1% of assets")
+def fq86_c7(p, c):
+    return _fq86_check(p, c, 7)
+
+
+@_fq86("__c8", "Control (one check alone): gross margin above 4 quarters earlier")
+def fq86_c8(p, c):
+    return _fq86_check(p, c, 8)
+
+
+@_fq86("__c9", "Control (one check alone): revenue / A_lag above 4 quarters earlier")
+def fq86_c9(p, c):
+    return _fq86_check(p, c, 9)
+
+
+# second round, after the first results: every form has a strong rank IC (t 3.4-7.8) but a weak
+# P&L. The book loses on the jumps of loss-making research firms held short (SRPT, ALNY, NBIX,
+# AIMT, ICPT) and in the most liquid tercile; clipped at +-30% the main doubles. So: sizing by
+# inverse volatility, the research firms out (FQC16), and the continuous form's doubt tests and
+# parts.
+
+
+def _fq86_cont_part(p, c: Ctx, ids: tuple[int, ...], key: str) -> np.ndarray:
+    """Mean cross-sectional rank (ex-financial universe) of the quantities ``q<i>`` for i in
+    ``ids``, at least half (rounded up) present; laid quantities read through a lean view."""
+
+    def f():
+        cl = _Fq66Lean(c)
+        m = c.univ & _fq53_exfin(c)
+
+        def ranks():
+            for i in ids:
+                x = cl.get(f"r2fq86_lay_q{i}", lambda i=i: _fq86_lay(p, f"q{i}"))
+                yield ops.cs_rank(x.astype(np.float32), m).astype(np.float32)
+
+        return _fq66_mean(ranks(), need=(len(ids) + 1) // 2)
+
+    return c.get(f"r2fq86_cont_{key}", f)
+
+
+@_fq86("__cont_vs", "__cont sized by inverse volatility", scale="vol")
+def fq86_cont_vs(p, c):
+    return _fq86_cont(p, c)
+
+
+@_fq86("__xres", "The F-score without pre-revenue research firms (TTM revenue under twice R&D, "
+       "FQC16): they fail the profit, cash and issuance checks by design")  # fmt: skip
+def fq86_xres(p, c):
+    return np.where(_research(c), np.nan, fq86_main(p, c)).astype(np.float32)
+
+
+@_fq86("__cont_xres", "__cont without pre-revenue research firms (FQC16)")
+def fq86_cont_xres(p, c):
+    return np.where(_research(c), np.nan, _fq86_cont(p, c)).astype(np.float32)
+
+
+@_fq86("__cont_xres_vs", "__cont_xres sized by inverse volatility", scale="vol")
+def fq86_cont_xres_vs(p, c):
+    return fq86_cont_xres(p, c)
+
+
+@_fq86("__cont_xcbop", "Doubt test of __cont: its rank less the fit on the rank of CBOP / A_lag "
+       "(FQ2a)")  # fmt: skip
+def fq86_cont_xcbop(p, c):
+    return _fq46_resid(p, c, _fq86_cont(p, c), [_fq2_val(p, c, "cbop_al")], "fq86_cont_xcbop")
+
+
+@_fq86("__cont_xcfo", "__cont at equal (CFO + R&D) / A_lag (FQ2's main quantity)")
+def fq86_cont_xcfo(p, c):
+    return _fq46_resid(p, c, _fq86_cont(p, c), [_fq2_val(p, c, "cfo_al")], "fq86_cont_xcfo")
+
+
+@_fq86("__cont_lvl", "Continuous level part: mean rank of NI / A_lag, CFO / A_lag, (CFO - NI) "
+       "/ A_lag and -equity issued / A (quantities of checks 1, 2, 4, 7)")  # fmt: skip
+def fq86_cont_lvl(p, c):
+    return _fq86_cont_part(p, c, _FQ86_LEVEL, "lvl")
+
+
+@_fq86("__cont_chg", "Continuous change part: mean rank of the changes in ROA, leverage "
+       "(negative), current ratio, gross margin and asset turnover against 4 quarters earlier "
+       "(quantities of checks 3, 5, 6, 8, 9; overlaps FU-C)")  # fmt: skip
+def fq86_cont_chg(p, c):
+    return _fq86_cont_part(p, c, _FQ86_CHANGE, "chg")
+
+
+@_fq86("__cont_mkt", "__cont neutralised to market and styles instead of industry",
+       neutral="market+style")  # fmt: skip
+def fq86_cont_mkt(p, c):
+    return _fq86_cont(p, c)
+
+
+@_fq86("__cont_big", "__cont in the 1,000 largest names by previous-close market cap only",
+       gated=True)  # fmt: skip
+def fq86_cont_big(p, c):
+    return ops.gate(_fq86_cont(p, c), _fq53_top(c))
+
+
+# third round: if the market is slow to put the scattered statement information together, the
+# return should come in the months after the filing; the "fresh" form holds a name only in the
+# first 63 sessions after the filing that revealed its score.
+
+
+def _fq86_age(p, c: Ctx) -> np.ndarray:
+    """Sessions since the shown F-score row (every ``q<i>`` and check is laid from the same
+    row) became available; NaN where none."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        fr = _FRAME.get("fq86")
+        if fr is None:
+            fr = _FRAME["fq86"] = _fq86_frame()
+        df = fr.select("cik", "end", pl.col("f").alias("x"), pl.col("av").alias("avail"))
+        _, s = D.lay(p, df)
+        t = np.arange(s.shape[0])[:, None]
+        return np.where(s >= 0, t - s, np.nan).astype(np.float32)
+
+    return c.get("r2fq86_age", f)
+
+
+@_fq86("__fresh", "The F-score only in the 63 sessions after the filing that revealed it",
+       gated=True)  # fmt: skip
+def fq86_fresh(p, c):
+    return ops.gate(fq86_main(p, c), _fq86_age(p, c) <= 63)
+
+
+@_fq86("__cont_fresh", "__cont only in the 63 sessions after the filing that revealed it",
+       gated=True)  # fmt: skip
+def fq86_cont_fresh(p, c):
+    return ops.gate(_fq86_cont(p, c), _fq86_age(p, c) <= 63)
+
+
+# fourth round, robustness of __cont_lvl (the level half of variant d, the strongest F-score
+# form): sizing, and which level quantity carries it.
+
+
+@_fq86("__cont_lvl_vs", "__cont_lvl sized by inverse volatility", scale="vol")
+def fq86_cont_lvl_vs(p, c):
+    return _fq86_cont_part(p, c, _FQ86_LEVEL, "lvl")
+
+
+@_fq86("__cont_lvl_noiss", "__cont_lvl without the issuance quantity: mean rank of NI / A_lag, "
+       "CFO / A_lag and (CFO - NI) / A_lag")  # fmt: skip
+def fq86_cont_lvl_noiss(p, c):
+    return _fq86_cont_part(p, c, (1, 2, 4), "lvl_noiss")
+
+
+@_fq86("__cont_lvl_noacc", "__cont_lvl without the accrual quantity: mean rank of NI / A_lag, "
+       "CFO / A_lag and -equity issued / A")  # fmt: skip
+def fq86_cont_lvl_noacc(p, c):
+    return _fq86_cont_part(p, c, (1, 2, 7), "lvl_noacc")
+
+
+@_fq86("__cont_fresh21", "__cont only in the 21 sessions after the filing that revealed it "
+       "(the 63-session window of __cont_fresh spans nearly a whole quarter)", gated=True)  # fmt: skip
+def fq86_cont_fresh21(p, c):
+    return ops.gate(_fq86_cont(p, c), _fq86_age(p, c) <= 21)
