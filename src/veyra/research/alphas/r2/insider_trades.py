@@ -5429,3 +5429,467 @@ def in61_ctrl_all_h250(p, c):
        horizon="1-3m")  # fmt: skip
 def in61_wide_h60(p, c):
     return _sc61(p, c, kind="fami", h=60)
+
+
+# =========================================================================== IN76 owner_skill
+# IN76 ``owner_skill``: some insiders trade on what they know and some for liquidity, and the
+# habit persists. An insider whose past purchases and sales were followed by returns in the
+# right direction deserves more weight today.
+# Owner-days: IN5's EV_BUY (``_ev5``) and XS21's EV_SELL lines (``_evs76``: the same price
+# band, $10,000 floor), both with the first trade at most 63 sessions before K. Sales carry
+# ``frac_sold`` = DS shares / (DS shares + ``after``), ``after`` = shares_after of the owner's
+# latest direct-ownership code S line known at K (catalogue I3, I6).
+# Record (catalogue I12): the owner-days on the company's primary line, collapsed to owner x
+# company x calendar month of the first trade. Point in time, every owner-day of a month makes
+# a new version of the month's event: sign = sign of the net value (purchases - sales) of the
+# month's owner-days known by then, K = its own K. out = sign x CAR(K+1, K+h) / (sigma63[K]
+# sqrt(h)) (``ar``: IN10's industry-relative log return; sigma63 over K-63 .. K-1). A version
+# is usable from row K+h+1 until the month's next owner-day is known (the newer version then
+# takes over, usable h+1 sessions after its own K) or t - K > REC76.
+# SKILL_h(o, t) = sum out / (n + 5) over the owner's usable versions, at any company; SZ = its
+# cross-sectional z-score over the owners with n >= 3 on that session (at least 30 owners).
+# Catalogue score: for each owner-day at K, x = sign x max(SZ(K), 0) x size (LB(dpV) for
+# purchases, 0.5 + frac_sold for sales); owners with n < 3 get 0; DEC(x, 60) summed over
+# owners (IN1's ``_dec``: no live event 0, fewer than 20 live names NaN).
+# Timing table (row t traded at the close of t):
+#   an owner-day counts from K (known by 15:30); LB uses the market cap of K-1, the price band
+#     the close of the trade session (or K-1); frac_sold reads lines known at K;
+#   the SKILL attached at K reads versions with K' + h + 1 <= K (CAR through K'+h <= K-1,
+#     sigma63 through K'-1) whose month had no newer owner-day known by K; the z-score uses
+#     the same set for every owner at K;
+#   trans_date only assigns the month and the staleness rule, never a row.
+# Look-back: a score reads owner-days up to 59 sessions back (DEC 60; 119 for the 120 form);
+# their SKILL reads versions with K - K' <= 780, each reading sigma63 (63 sessions) and its
+# month's earlier owner-days (first trade >= K' - 84): 119 + 780 + 84 + 1 < 1,008.
+# Report: docs/alpha_research/reports/insider_trades/IN76.md.
+
+H76 = 63  # record horizon h, sessions
+REC76 = 780  # a record version counts while t - K' <= 780 sessions
+NMIN76 = 3  # usable versions needed for SZ
+SHR76 = 5.0  # SKILL = sum out / (n + 5)
+D76 = 60  # DEC horizon of the score
+STALE76 = 63  # sessions from the first trade to K at most
+MINOWN76 = 30  # owners needed for the cross-sectional z of SKILL
+AVG76 = 0.4  # variant (c): E[max(Z, 0)] of a standard normal, the average weight
+
+
+@lru_cache(maxsize=1)
+def _after76() -> pl.DataFrame:
+    """``shares_after`` (``sa``) of the direct-ownership code S non-derivative lines of
+    officers and directors (people): ``security_id``, ``owner_cik``, ``known``,
+    ``trans_date``, ``line_sk``, ``sa``."""
+    t = (
+        _sale_lines25(_sale_base25())
+        .filter(
+            pl.col("ownership") == "D",
+            pl.col("shares_after").is_not_null(),
+            pl.col("shares_after") >= 0,
+        )  # fmt: skip
+        .select(
+            "issuer_cik",
+            "owner_cik",
+            "known",
+            "trans_date",
+            "line_sk",
+            pl.col("shares_after").alias("sa"),
+        )  # fmt: skip
+        .collect()
+    )
+    from veyra.research.alphas.dx import _ev_common as E
+
+    return E.with_security(t, "issuer_cik").select(
+        "security_id", "owner_cik", "known", "trans_date", "line_sk", "sa"
+    )
+
+
+def _evs76(p, c: Ctx) -> pl.DataFrame:
+    """EV_SELL owner-days (XS21's discretionary sale lines, the +-20% band on the close of the
+    trade session or of K-1, >= $10,000, first trade at most 63 sessions before K): (``r``,
+    ``c``, ``owner_cik``) with ``dsv``, ``dss`` (shares), ``td0``, ``sa`` (``after``, NaN
+    without a direct line known at K) and ``frac`` (frac_sold)."""
+    from veyra.research.alphas.r2 import cross_source as CS
+
+    lines = CS._sell_lines21()
+    col, rk, rtd = _cols_rows(p, lines)
+    ok = (col >= 0) & (rk >= 1) & (rk < p.T)
+    col, rk, rtd = col[ok], rk[ok], rtd[ok]
+    lines = lines.filter(pl.Series(ok))
+    rpx = np.minimum(rtd, rk - 1)
+    good = rpx >= 0
+    px = np.full(len(rk), np.nan)
+    px[good] = np.asarray(p.close[rpx[good], col[good]], dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        band = np.abs(lines["price"].to_numpy() / px - 1.0) <= 0.2
+    lines = lines.with_columns(
+        pl.Series("r", rk), pl.Series("c", col), pl.Series("td", rtd),
+        (pl.col("shares") * pl.col("price")).alias("v"),
+    ).filter(pl.Series(band))  # fmt: skip
+    k = ["r", "c", "owner_cik"]
+    ev = lines.group_by(k).agg(
+        pl.col("v").sum().alias("dsv"), pl.col("shares").sum().alias("dss"),
+        pl.col("td").min().alias("td0"),
+    )  # fmt: skip
+    ev = ev.filter((pl.col("dsv") >= MIN_VALUE) & (pl.col("r") - pl.col("td0") <= STALE76))
+    a = _after76()
+    acol, ark, _ = _cols_rows(p, a)
+    aok = (acol >= 0) & (ark < p.T)
+    a = (
+        a.with_columns(pl.Series("r", ark), pl.Series("c", acol))
+        .filter(pl.Series(aok))
+        .group_by(k)
+        .agg(pl.col("sa").sort_by("trans_date", "line_sk").last())
+    )
+    ev = ev.join(a, on=k, how="left").sort(k)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        dss, sa = ev["dss"].to_numpy(), ev["sa"].fill_null(np.nan).to_numpy()
+        frac = dss / (dss + sa)
+    return ev.with_columns(pl.Series("sa", sa), pl.Series("frac", frac))
+
+
+def _od76(p, c: Ctx) -> pl.DataFrame:
+    """EV_BUY and EV_SELL owner-days: (``r``, ``c``, ``owner_cik``, ``s`` = +1 / -1) with ``v``
+    (dpV or dsV), ``size`` (LB(dpV) on the market cap of K-1; 0.5 + frac_sold for sales, 1
+    where frac_sold is missing), ``td0`` and ``frac``."""
+
+    def build():
+        b = _ev5(p, c).filter(pl.col("r") - pl.col("td0") <= STALE76)
+        lb = np.minimum(np.log1p(b["bps"].fill_null(np.nan).to_numpy()), LB_CAP)
+        b = b.select(
+            "r", "c", "owner_cik", pl.lit(1, pl.Int8).alias("s"), pl.col("dpv").alias("v"),
+            pl.Series("size", lb), "td0", pl.lit(None, pl.Float64).alias("frac"),
+        )  # fmt: skip
+        s = _evs76(p, c)
+        fr = s["frac"].to_numpy()
+        s = s.select(
+            "r", "c", "owner_cik", pl.lit(-1, pl.Int8).alias("s"), pl.col("dsv").alias("v"),
+            pl.Series("size", 0.5 + np.where(np.isfinite(fr), fr, 0.5)), "td0", "frac",
+        )  # fmt: skip
+        k = ["r", "c", "owner_cik", "s"]
+        return pl.concat([b, s.with_columns(pl.col("td0").cast(b["td0"].dtype))]).sort(k)
+
+    return c.get("r2in76_od", build)
+
+
+def _vers76(p, c: Ctx, h: int = H76) -> pl.DataFrame:
+    """Record versions (see the section comment): ``owner_cik``, ``K``, ``sg`` (sign of the
+    month's net value known at K), ``out``, ``t0`` = K + h + 1 and ``t1`` (first row it no
+    longer counts), for versions with t1 > t0 and a finite ``out``."""
+
+    def build():
+        od = _od76(p, c).filter(pl.col("td0") >= 0)
+        r, cc = od["r"].to_numpy(), od["c"].to_numpy()
+        prim = np.asarray(p.primary, dtype=bool)[r, cc]
+        od = od.filter(pl.Series(prim))
+        dates = p.dates.astype("datetime64[D]")
+        m = dates[od["td0"].to_numpy()].astype("datetime64[M]").astype(np.int64)
+        g = ["owner_cik", "c", "m"]
+        v = (
+            od.with_columns(
+                pl.Series("m", m), (pl.col("s").cast(pl.Float64) * pl.col("v")).alias("net")
+            )  # fmt: skip
+            .group_by(g + ["r"])
+            .agg(pl.col("net").sum())
+            .sort(g + ["r"])
+            .with_columns(
+                pl.col("net").cum_sum().over(g).alias("cum"),
+                pl.col("r").shift(-1).over(g).alias("nxt"),
+            )
+        )
+        K, cc = v["r"].to_numpy(), v["c"].to_numpy()
+        sg = np.sign(v["cum"].to_numpy())
+        ok = (K + h < p.T) & (sg != 0)
+        cs, sig = _ar_cs(c), _sig63(c)
+        out = np.full(len(K), np.nan)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            s = np.asarray(sig[K[ok], cc[ok]], dtype=np.float64)
+            car = cs[K[ok] + h, cc[ok]] - cs[K[ok], cc[ok]]
+            out[ok] = sg[ok] * car / (np.where(s > 0, s, np.nan) * np.sqrt(h))
+        nxt = v["nxt"].fill_null(p.T + REC76 + 1).to_numpy()
+        t1 = np.minimum(nxt, K + REC76 + 1)
+        v = v.select("owner_cik", "c", "m", pl.col("r").alias("K")).with_columns(
+            pl.Series("sg", sg), pl.Series("out", out), pl.Series("t0", K + h + 1),
+            pl.Series("t1", t1),
+        )  # fmt: skip
+        return v.filter(pl.col("out").is_finite() & (pl.col("t1") > pl.col("t0")))
+
+    return c.get(f"r2in76_vers{h}", build)
+
+
+def _skill76(p, c: Ctx, h: int = H76, side: str = "all") -> tuple:
+    """Owner skill as step functions: a frame (``owner_cik``, ``t``, ``S`` = sum out, ``n``)
+    whose row holds from t to the owner's next row, and the daily cross-sectional ``mu``,
+    ``sd`` and count of SKILL = S / (n + 5) over owners with n >= 3. ``side``: "all", or
+    "buy" / "sell" (versions whose sign is a purchase / sale; catalogue variant b)."""
+
+    def build():
+        v = _vers76(p, c, h)
+        if side != "all":
+            v = v.filter(pl.col("sg") == (1.0 if side == "buy" else -1.0))
+        tie = ["K", "c", "m"]
+        d = pl.concat([
+            v.select("owner_cik", pl.col("t0").alias("t"), pl.col("out").alias("do"),
+                     pl.lit(1).alias("dn"), *tie),
+            v.select("owner_cik", pl.col("t1").alias("t"), (-pl.col("out")).alias("do"),
+                     pl.lit(-1).alias("dn"), *tie),
+        ]).filter(pl.col("t") < p.T)  # fmt: skip
+        d = d.sort("owner_cik", "t", "dn", *tie).with_columns(
+            pl.col("do").cum_sum().over("owner_cik").alias("S"),
+            pl.col("dn").cum_sum().over("owner_cik").alias("n"),
+        )
+        st = d.group_by("owner_cik", "t", maintain_order=True).agg(
+            pl.col("S").last(), pl.col("n").last()
+        )
+        st = st.with_columns(pl.col("t").shift(-1).over("owner_cik").fill_null(p.T).alias("t1"))
+        st = st.with_columns(pl.when(pl.col("n") == 0).then(0.0).otherwise(pl.col("S")).alias("S"))
+        q = st.filter(pl.col("n") >= NMIN76)
+        t0, t1 = q["t"].to_numpy(), q["t1"].to_numpy()
+        sk = q["S"].to_numpy() / (q["n"].to_numpy() + SHR76)
+        acc = np.zeros((3, p.T + 1))
+        for i, w in enumerate((np.ones_like(sk), sk, sk * sk)):
+            np.add.at(acc[i], t0, w)
+            np.add.at(acc[i], t1, -w)
+        n, s1, s2 = np.cumsum(acc, axis=1)[:, : p.T]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mu = np.where(n >= MINOWN76, s1 / n, np.nan)
+            sd = np.sqrt(np.maximum(s2 / n - mu * mu, 0.0))
+            sd = np.where(sd > 0, sd, np.nan)
+        return st.select("owner_cik", "t", "S", "n").sort("t"), mu, sd, n
+
+    return c.get(f"r2in76_skill{h}_{side}", build)
+
+
+def _ev76(p, c: Ctx, h: int = H76, bs: bool = False) -> pl.DataFrame:
+    """``_od76``'s owner-days with the owner's record at K: ``n`` (usable versions), ``sk``
+    (SKILL) and ``sz`` (its z-score among owners with n >= 3; NaN when n < 3). ``bs``: purchases
+    scored on the purchase record and sales on the sale record (catalogue variant b)."""
+
+    def look(ev, side):
+        st, mu, sd, _ = _skill76(p, c, h, side)
+        j = (
+            ev.with_row_index("i")
+            .sort("r")
+            .join_asof(st, left_on="r", right_on="t", by="owner_cik", strategy="backward")
+            .sort("i")
+        )
+        n = j["n"].fill_null(0).to_numpy()
+        sk = j["S"].fill_null(0.0).to_numpy() / (n + SHR76)
+        r = j["r"].to_numpy()
+        with np.errstate(invalid="ignore"):
+            sz = np.where(n >= NMIN76, (sk - mu[r]) / sd[r], np.nan)
+        return n, sk, sz
+
+    def build():
+        ev = _od76(p, c)
+        if not bs:
+            n, sk, sz = look(ev, "all")
+        else:
+            n, sk, sz = (np.empty(ev.height) for _ in range(3))
+            for side, sv in (("buy", 1), ("sell", -1)):
+                m = (ev["s"] == sv).to_numpy()
+                n[m], sk[m], sz[m] = look(ev.filter(pl.Series(m)), side)
+        return ev.with_columns(pl.Series("n", n), pl.Series("sk", sk), pl.Series("sz", sz))
+
+    return c.get(f"r2in76_ev{h}_{int(bs)}", build)
+
+
+def _x76(ev: pl.DataFrame, form: str = "cat", sized: bool = True) -> np.ndarray:
+    """x per owner-day. ``form`` "cat": sign max(SZ, 0) (owners with n < 3: 0); "neg": sign
+    max(-SZ, 0) (the negative-skill sleeve); "lin": sign clip(SZ, -3, 3); "unk": "cat" with
+    unknown owners at the average weight 0.4; "rec": sign where n >= 3 (a record, any skill);
+    "unw": sign for every owner-day; "hi": sign where SZ > 1. Times ``size`` when ``sized``."""
+    s = ev["s"].to_numpy().astype(np.float64)
+    sz = ev["sz"].to_numpy()
+    known = np.isfinite(sz)
+    z = np.where(known, sz, 0.0)
+    w = {
+        "cat": np.maximum(z, 0.0),
+        "neg": np.maximum(-z, 0.0),
+        "lin": np.clip(z, -3.0, 3.0),
+        "unk": np.where(known, np.maximum(z, 0.0), AVG76),
+        "rec": known.astype(np.float64),
+        "unw": np.ones(len(s)),
+        "hi": (z > 1.0).astype(np.float64),
+    }[form]
+    x = s * w
+    return x * ev["size"].to_numpy() if sized else x
+
+
+def _sc76(p, c: Ctx, form: str = "cat", h: int = H76, d: int = D76, side: int = 0,
+          bs: bool = False, sized: bool = True) -> np.ndarray:  # fmt: skip
+    """DEC(x, d) over the owner-days (``side`` +1 purchases only, -1 sales only, 0 both)."""
+    ev = _ev76(p, c, h, bs)
+    if side:
+        ev = ev.filter(pl.col("s") == side)
+    return _dec(p, c, ev, _x76(ev, form, sized), d)
+
+
+_N76 = "r2_in76_owner_skill"
+_DESC76 = (
+    "IN76: follow the insiders whose past trades worked. Owner-days of discretionary purchases "
+    "and sales of at least $10,000 by officers and directors (people), first trade at most 63 "
+    "sessions before K; the owner's record: owner x company x month events (sign of the net "
+    "value known at each owner-day's K), out = sign x CAR(K+1, K+h) / (sigma63 sqrt(h)) usable "
+    "from K+h+1, kept for 780 sessions; SKILL = sum out / (n + 5) at any company, SZ = its "
+    "z-score over owners with n >= 3 usable events"
+)
+_CAT76 = "; x = sign x max(SZ, 0) x size (LB(dpV) for purchases, 0.5 + frac_sold for sales)"
+
+
+@alpha(_N76, FAMILY, "IN76", _DESC76 + ", h = 63" + _CAT76 + "; score DEC(x, 60)",
+       horizon="1-3m")  # fmt: skip
+def in76_main(p, c):
+    return _sc76(p, c)
+
+
+@alpha(f"{_N76}__h21", FAMILY, "IN76", _DESC76 + ", h = 21 (variant a)" + _CAT76
+       + "; score DEC(x, 60)", horizon="1-3m")  # fmt: skip
+def in76_h21(p, c):
+    return _sc76(p, c, h=21)
+
+
+@alpha(f"{_N76}__h126", FAMILY, "IN76", _DESC76 + ", h = 126 (variant a)" + _CAT76
+       + "; score DEC(x, 60)", horizon="1-3m")  # fmt: skip
+def in76_h126(p, c):
+    return _sc76(p, c, h=126)
+
+
+@alpha(f"{_N76}__bs", FAMILY, "IN76", _DESC76 + ", h = 63; purchases scored on the purchase "
+       "record, sales on the sale record (variant b)" + _CAT76 + "; score DEC(x, 60)",
+       horizon="1-3m")  # fmt: skip
+def in76_bs(p, c):
+    return _sc76(p, c, bs=True)
+
+
+@alpha(f"{_N76}__unk", FAMILY, "IN76", _DESC76 + ", h = 63" + _CAT76 + "; owners with fewer "
+       "than 3 usable events at the average weight 0.4 instead of 0 (variant c); score "
+       "DEC(x, 60)", horizon="1-3m")  # fmt: skip
+def in76_unk(p, c):
+    return _sc76(p, c, form="unk")
+
+
+@alpha(f"{_N76}__ctrl_neg", FAMILY, "IN76", _DESC76 + ", h = 63; doubt-test control, the "
+       "negative-skill sleeve (variant d): x = sign x max(-SZ, 0) x size; score DEC(x, 60)",
+       horizon="1-3m")  # fmt: skip
+def in76_ctrl_neg(p, c):
+    return _sc76(p, c, form="neg")
+
+
+@alpha(f"{_N76}__ctrl_unw", FAMILY, "IN76", _DESC76 + ", h = 63; doubt-test control, the same "
+       "owner-days unweighted: x = sign x size for every owner-day; score DEC(x, 60)",
+       horizon="1-3m")  # fmt: skip
+def in76_ctrl_unw(p, c):
+    return _sc76(p, c, form="unw")
+
+
+@alpha(f"{_N76}__ctrl_rec", FAMILY, "IN76", _DESC76 + ", h = 63; control: x = sign x size "
+       "for owners with a record (n >= 3), whatever its skill; score DEC(x, 60)",
+       horizon="1-3m")  # fmt: skip
+def in76_ctrl_rec(p, c):
+    return _sc76(p, c, form="rec")
+
+
+@alpha(
+    f"{_N76}__lin",
+    FAMILY,
+    "IN76",
+    _DESC76 + ", h = 63; x = sign x clip(SZ, -3, 3) x size "
+    "(owners with a bad record traded against); score DEC(x, 60)",
+    horizon="1-3m",
+)
+def in76_lin(p, c):
+    return _sc76(p, c, form="lin")
+
+
+@alpha(f"{_N76}__z", FAMILY, "IN76", _DESC76 + ", h = 63" + _CAT76 + "; score DEC(x, 60), "
+       "winsorised z transform (the skill weights size the bet)", horizon="1-3m",
+       transform="z")  # fmt: skip
+def in76_z(p, c):
+    return _sc76(p, c)
+
+
+@alpha(f"{_N76}__hi", FAMILY, "IN76", _DESC76 + ", h = 63; x = sign x size where SZ > 1 (the "
+       "best records only); score DEC(x, 60)", horizon="1-3m")  # fmt: skip
+def in76_hi(p, c):
+    return _sc76(p, c, form="hi")
+
+
+@alpha(f"{_N76}__buy", FAMILY, "IN76", _DESC76 + ", h = 63" + _CAT76 + "; purchases only; "
+       "score DEC(x, 60)", horizon="1-3m")  # fmt: skip
+def in76_buy(p, c):
+    return _sc76(p, c, side=1)
+
+
+@alpha(f"{_N76}__sell", FAMILY, "IN76", _DESC76 + ", h = 63" + _CAT76 + "; sales only; score "
+       "DEC(x, 60)", horizon="1-3m")  # fmt: skip
+def in76_sell(p, c):
+    return _sc76(p, c, side=-1)
+
+
+@alpha(f"{_N76}__d30", FAMILY, "IN76", _DESC76 + ", h = 63" + _CAT76 + "; score DEC(x, 30) "
+       "(short hold)", horizon="1-3m")  # fmt: skip
+def in76_d30(p, c):
+    return _sc76(p, c, d=30)
+
+
+@alpha(f"{_N76}__d120", FAMILY, "IN76", _DESC76 + ", h = 63" + _CAT76 + "; score DEC(x, 120) "
+       "(long hold)", horizon="3-12m")  # fmt: skip
+def in76_d120(p, c):
+    return _sc76(p, c, d=120)
+
+
+@alpha(f"{_N76}__mkt", FAMILY, "IN76", _DESC76 + ", h = 63" + _CAT76 + "; score DEC(x, 60); "
+       "market + style neutral (insiders' records are not an industry story)",
+       horizon="1-3m", neutral="market+style")  # fmt: skip
+def in76_mkt(p, c):
+    return _sc76(p, c)
+
+
+# IN76 batch 3, added after batches 1-2: the skill is in the sales (purchases' records do not
+# persist), so the sale sleeve gets its own forms and its own unweighted control.
+_SELL76 = "; sales only"
+
+
+@alpha(f"{_N76}__h252", FAMILY, "IN76", _DESC76 + ", h = 252 (variant a, one step past 126)"
+       + _CAT76 + "; score DEC(x, 60)", horizon="1-3m")  # fmt: skip
+def in76_h252(p, c):
+    return _sc76(p, c, h=252)
+
+
+@alpha(f"{_N76}__lin_h126", FAMILY, "IN76", _DESC76 + ", h = 126; x = sign x clip(SZ, -3, 3) x "
+       "size; score DEC(x, 60)", horizon="1-3m")  # fmt: skip
+def in76_lin_h126(p, c):
+    return _sc76(p, c, form="lin", h=126)
+
+
+@alpha(f"{_N76}__sell_h126", FAMILY, "IN76", _DESC76 + ", h = 126" + _CAT76 + _SELL76
+       + "; score DEC(x, 60)", horizon="1-3m")  # fmt: skip
+def in76_sell_h126(p, c):
+    return _sc76(p, c, h=126, side=-1)
+
+
+@alpha(f"{_N76}__sell_lin", FAMILY, "IN76", _DESC76 + ", h = 63; x = sign x clip(SZ, -3, 3) x "
+       "size" + _SELL76 + " (a sale by an owner with a bad record is a buy); score DEC(x, 60)",
+       horizon="1-3m")  # fmt: skip
+def in76_sell_lin(p, c):
+    return _sc76(p, c, form="lin", side=-1)
+
+
+@alpha(f"{_N76}__sell_unk", FAMILY, "IN76", _DESC76 + ", h = 63" + _CAT76 + _SELL76 + "; "
+       "owners with fewer than 3 usable events at the average weight 0.4; score DEC(x, 60)",
+       horizon="1-3m")  # fmt: skip
+def in76_sell_unk(p, c):
+    return _sc76(p, c, form="unk", side=-1)
+
+
+@alpha(f"{_N76}__ctrl_unw_sell", FAMILY, "IN76", _DESC76 + ", h = 63; doubt-test control for "
+       "the sale sleeve: x = -(0.5 + frac_sold) for every sale, unweighted; score DEC(x, 60)",
+       horizon="1-3m")  # fmt: skip
+def in76_ctrl_unw_sell(p, c):
+    return _sc76(p, c, form="unw", side=-1)
+
+
+@alpha(f"{_N76}__ctrl_neg_sell", FAMILY, "IN76", _DESC76 + ", h = 63; doubt-test control for "
+       "the sale sleeve: x = sign x max(-SZ, 0) x size" + _SELL76 + "; score DEC(x, 60)",
+       horizon="1-3m")  # fmt: skip
+def in76_ctrl_neg_sell(p, c):
+    return _sc76(p, c, form="neg", side=-1)

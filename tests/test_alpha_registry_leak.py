@@ -168,6 +168,7 @@ UNTESTABLE: dict[str, dict[str, str]] = {
             "r2_in35_no_sell_into_strength": CHECKS,
             "r2_in50_vest_retention": CHECKS,
             "r2_in61_gift_family_transfer": CHECKS,
+            "r2_in76_owner_skill": CHECKS,
             "r2_ma56_slope_x_bank_slope_beta": CHECKS,
             "r2_ma63_subindustry_etf_momentum": CHECKS,
             "r2_nw39_channel_reaction_drift": CHECKS,
