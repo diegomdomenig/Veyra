@@ -2974,3 +2974,337 @@ _reg57("ls_dn", "As ls on downgrades only: short the good brokers' downgrades, l
        "brokers' downgrades", form="ls", leg=-1)  # fmt: skip
 _reg57("vol_side", "As main with the volatility-scaled skill measured separately per side",
        yf="vol", side=True)  # fmt: skip
+
+
+# =========================================================================== AN78
+# AN78 ``sr_defended_drop``: after a sharp fall, brokers either defend the stock (an upgrade, or a
+# maintained rating or target held or raised) or capitulate (a downgrade or a large target cut).
+# A defence says those who know the company best think the market overreacted. Report:
+# docs/alpha_research/reports/analyst_actions/AN78.md.
+#
+# Shock day d: z[d] = ar[d] / sigma[d] <= -3 (G3: a full-day move, known after the close of d) on
+# a universe line at d. Responses: IT items on the company with k in d .. d+w (w = 2; each known
+# by 15:30 of its k <= d+w). Per distinct broker (anonymous rows: one broker per company-session),
+# the broker is in D if any of its items is a DN, has dT <= -0.15 (G6 base chain) or has pt_dir =
+# -1 with dT missing, and in F if any is an UP or a MAINT / NOACT item with pt_dir >= 0 (a broker
+# can be in both). def = (F - D) / (F + D + 1), needs F + D >= 1, placed on the shocked column
+# with DECAY(def, d+w+1, 21): first traded at the close of d+3, so no input is later than 15:30 of
+# d+2. Overlaps summed; NaN where nothing is live; sessions with fewer than 20 live universe names
+# NaN. Gated, transform "z". New helpers only (``_an78_*``); the shared ones are used unchanged.
+
+D78 = "AN78"
+H78 = "weeks"
+B78 = "r2_an78_sr_defended_drop"
+_AN78_CUT = -0.15  # a target cut of at least 15% (ln) is a capitulation
+
+
+def _an78_items(c: Ctx):
+    """IT rows with their AN78 response class (polars, cached): ``cc``, ``k``, ``slot``,
+    ``broker``, ``bkey`` (the broker, or "~<k>" for the one anonymous broker of a
+    company-session), ``a``, ``dT`` (G6 base chain, NaN if none), ``isD`` (DN, or dT <= -0.15, or
+    pt_dir = -1 with dT missing), ``isF`` (UP, or MAINT / NOACT with pt_dir >= 0) and ``cut``
+    (MAINT / NOACT with dT < 0: a cut that the half-fall variant may count as a defence)."""
+    import polars as pl
+
+    key = "r2an78_items"
+    if key in c._cache:
+        return c._cache[key]
+    it = _it(c).join(_targets(c).select("id", "dT"), on="id", how="left")
+    mn = pl.col("action").is_null() | (pl.col("action") == 0)
+    dt = pl.col("dT")
+    out = it.with_columns(dt.fill_null(float("nan"))).with_columns(
+        ((pl.col("a") == -1) | (dt <= _AN78_CUT) | ((pl.col("pt_dir") == -1) & dt.is_nan()))
+        .alias("isD"),
+        ((pl.col("a") == 1) | (mn & (pl.col("pt_dir") >= 0))).alias("isF"),
+        (mn & (dt < 0)).alias("cut"),
+        pl.when(pl.col("broker") != "").then(pl.col("broker"))
+        .otherwise(pl.lit("~") + pl.col("k").cast(pl.String)).alias("bkey"),
+    ).select("cc", "k", "slot", "broker", "bkey", "a", "dT", "isD", "isF", "cut")  # fmt: skip
+    c._cache[key] = out
+    return out
+
+
+def _an78_shocks(c: Ctx, thr: float = -3.0):
+    """Shock days (polars, cached): one row per universe line and session d with z[d] <= ``thr``
+    (z: G3, clipped at -6): ``sid``, ``d``, ``col``, ``cc``, ``z``, ``ar`` (ar[d]) and ``nb``
+    (NB[d-1]: distinct brokers with an item over the 252 sessions to d-1)."""
+    import polars as pl
+
+    key = f"r2an78_shocks_{thr:g}"
+    if key in c._cache:
+        return c._cache[key]
+    z = _z(c)
+    with np.errstate(invalid="ignore"):
+        d, j = np.nonzero((z <= thr) & c.univ)
+    nb = _nb(c)
+    out = pl.DataFrame({
+        "sid": np.arange(len(d), dtype=np.int64), "d": d.astype(np.int64),
+        "col": j.astype(np.int64), "cc": _company(c.p)[j].astype(np.int64),
+        "z": z[d, j].astype(np.float64), "ar": _ar(c)[d, j].astype(np.float64),
+        "nb": np.where(d >= 1, nb[np.maximum(d - 1, 0), j], 0).astype(np.float64),
+    })  # fmt: skip
+    c._cache[key] = out
+    return out
+
+
+def _an78_resp(c: Ctx, thr: float = -3.0, w: int = 2, post: bool = False, named: bool = False,
+               half: bool = False):  # fmt: skip
+    """Per shock (``_an78_shocks``): ``F`` and ``D`` (distinct brokers defending / capitulating
+    with an item on the company with k in d .. d+``w``) and ``nbk`` (distinct brokers with any
+    item there). ``post``: items published before the open of d (k = d, slot PRE or LATE) are
+    left out, so only responses to the fall count. ``named``: named brokers only. ``half``: a
+    MAINT / NOACT cut smaller than half the fall (dT > 0.5 ar[d]) counts as a defence."""
+    import polars as pl
+
+    key = f"r2an78_resp_{thr:g}_{w}_{int(post)}_{int(named)}_{int(half)}"
+    if key in c._cache:
+        return c._cache[key]
+    S = _an78_shocks(c, thr)
+    it = _an78_items(c)
+    if named:
+        it = it.filter(pl.col("broker") != "")
+    e = (
+        S.select("sid", "d", "cc", "ar")
+        .with_columns(pl.int_ranges(pl.col("d"), pl.col("d") + w + 1).alias("k"))
+        .explode("k")
+    )
+    j = e.join(it, on=["cc", "k"], how="inner")
+    if post:
+        j = j.filter((pl.col("k") > pl.col("d")) | (pl.col("slot") == 1))
+    if half:
+        sm = pl.col("cut") & (pl.col("dT") > 0.5 * pl.col("ar")) & (pl.col("a") != -1)
+        j = j.with_columns((pl.col("isD") & ~sm).alias("isD"), (pl.col("isF") | sm).alias("isF"))
+    g = j.group_by("sid", "bkey").agg(pl.col("isD").any(), pl.col("isF").any())
+    r = g.group_by("sid").agg(
+        pl.col("isF").sum().cast(pl.Int64).alias("F"), pl.col("isD").sum().cast(pl.Int64).alias("D"),
+        pl.len().cast(pl.Int64).alias("nbk"),
+    )  # fmt: skip
+    out = (
+        S.join(r, on="sid", how="left")
+        .with_columns(pl.col("F", "D", "nbk").fill_null(0))
+        .sort("sid")
+    )
+    c._cache[key] = out
+    return out
+
+
+def _an78_x(c: Ctx, thr: float = -3.0, w: int = 2, form: str = "def", post: bool = False,
+            named: bool = False, half: bool = False, lag: int = 1,
+            nbmin: float = 3.0) -> np.ndarray:  # fmt: skip
+    """(T, N) seedable ``ctx.get`` array ``r2an78_x_...``: the event value at the start row
+    s = d + w + ``lag`` on the shocked column; NaN where no event starts (an event value may be
+    0). ``form``: "def" (F - D) / (F + D + 1) where F + D >= 1 (the catalogue); "sign" sign(F -
+    D); "nr3" def, plus 0 for covered shocks (NB[d-1] >= ``nbmin``) with no item at all in the
+    window (a third state); "defleg" / "capleg" def where def > 0 / < 0 only; controls: "shock"
+    1 on every shock (short-term reversal after a large fall), "noresp" 1 on covered shocks with
+    no item, "resp" 1 on shocks with F + D >= 1, "mag" -z[d] on shocks with F + D >= 1 (the fall's
+    size on the main's events)."""
+
+    def f():
+        S = _an78_resp(c, thr, w, post, named, half)
+        F = S["F"].to_numpy().astype(np.float64)
+        D = S["D"].to_numpy().astype(np.float64)
+        nbk = S["nbk"].to_numpy()
+        resp = (F + D) >= 1
+        dv = (F - D) / (F + D + 1)
+        cov = (nbk == 0) & (S["nb"].to_numpy() >= nbmin)
+        one = np.ones(len(F))
+        v, ok = {
+            "def": (dv, resp),
+            "sign": (np.sign(F - D), resp),
+            "nr3": (np.where(resp, dv, 0.0), resp | cov),
+            "defleg": (dv, resp & (dv > 0)),
+            "capleg": (dv, resp & (dv < 0)),
+            "shock": (one, np.ones(len(F), dtype=bool)),
+            "noresp": (one, cov),
+            "resp": (one, resp),
+            "mag": (-S["z"].to_numpy(), resp),
+        }[form]
+        s = S["d"].to_numpy() + w + lag
+        ok = ok & (s < c.p.T)
+        out = np.full(c.p.ret.shape, np.nan, dtype=np.float32)
+        out[s[ok], S["col"].to_numpy()[ok]] = v[ok]
+        return out
+
+    key = f"r2an78_x_{thr:g}_{w}_{form}_{int(post)}_{int(named)}_{int(half)}_{lag}_{nbmin:g}"
+    return c.get(key, f)
+
+
+def _an78_place(x: np.ndarray, H: int, zero_live: bool = False) -> np.ndarray:
+    """``DECAY(x, s, H)`` of the event values ``x`` (NaN = no event; overlaps summed). With
+    ``zero_live`` an event of value 0 is live (finite 0, e.g. the third state); otherwise it is
+    no event, as in ``_place``. NaN where nothing is live."""
+    ev = np.isfinite(x) if zero_live else (np.isfinite(x) & (x != 0))
+    xv = np.where(ev, x, 0).astype(np.float32)
+    out = np.zeros(x.shape, dtype=np.float32)
+    live = np.zeros(x.shape, dtype=bool)
+    for a in range(H):
+        wt = np.float32(1.0 - a / H)
+        if a == 0:
+            out += wt * xv
+            live |= ev
+        else:
+            out[a:] += wt * xv[:-a]
+            live[a:] |= ev[:-a]
+    return np.where(live, out, np.float32(np.nan)).astype(np.float32)
+
+
+def _an78(
+    c: Ctx,
+    *,
+    H: int = 21,
+    size: str | None = None,
+    ungated: bool = False,
+    **kw,
+) -> np.ndarray:
+    """AN78 score: DECAY(``_an78_x(**kw)``, s, ``H``) (s = d + w + lag); the third state
+    ("nr3") keeps its 0 events live. ``size`` "small" / "large": ranks 1,001-2,000 / 1-1,000 at
+    row t; fewer than 20 live universe names -> NaN; ``ungated``: every other universe name of a
+    live session at 0 (register ungated)."""
+    x = _an78_x(c, **kw)
+    s = _an78_place(x, H, zero_live=kw.get("form") == "nr3")
+    if size is not None:
+        sm = _small(c)
+        s = np.where(sm if size == "small" else (~sm & c.univ), s, np.float32(np.nan))
+    s = _min_live(c, s)
+    if ungated:
+        day = np.isfinite(s).any(axis=1)[:, None]
+        s = np.where(np.isfinite(s), s, np.where(day & c.univ, np.float32(0), np.nan))
+    return s.astype(np.float32)
+
+
+def _reg78(
+    suffix: str,
+    desc: str,
+    *,
+    transform: str = "z",
+    gated: bool = True,
+    neutral: str | None = None,
+    **kw,
+):
+    name = B78 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _an78(c, **kw)
+
+    alpha(name, FAMILY, D78, desc, neutral, H78, transform=transform, gated=gated)(f)
+
+
+_reg78(
+    "",
+    "Analysts defend a stock after a sharp fall (Benzinga analyst items): shock day d with z[d] = "
+    "ar[d] / sigma[d] <= -3; per distinct broker with an item on the company known in d .. d+2, "
+    "D = a downgrade, a target cut of 15%+ or a cut of unknown size, F = an upgrade or a "
+    "maintained / no-action item with the target held or raised; def = (F - D) / (F + D + 1), "
+    "DECAY(def, d+3, 21) on the shocked line; gated z",
+)
+_reg78("z25", "As main with the shock threshold z[d] <= -2.5", thr=-2.5)
+_reg78("z4", "As main with the shock threshold z[d] <= -4", thr=-4.0)
+_reg78("w1", "As main with the response window d .. d+1, DECAY from d+2", w=1)
+_reg78("w5", "As main with the response window d .. d+5, DECAY from d+6", w=5)
+_reg78("half", "As main with a maintained / no-action target cut smaller than half the fall (dT "
+       "> 0.5 ar[d]) counted as a defence", half=True)  # fmt: skip
+_reg78("nr3", "As main plus covered shocks (NB[d-1] >= 3 brokers) with no analyst item in "
+       "d .. d+2 as a third state at 0 (live, between defended and capitulated)", form="nr3")  # fmt: skip
+_reg78("sign", "As main with x = sign(F - D) (direction of the verdict only)", form="sign")
+_reg78("post", "As main on responses only: items published before the open of d (the news that "
+       "may have caused the fall) left out", post=True)  # fmt: skip
+_reg78("named", "As main on named brokers only (anonymous items left out)", named=True)
+_reg78("s2", "As main started one session earlier, DECAY(def, d+2, 21): items known by 15:30 of "
+       "d+2 are usable at the close of d+2", lag=0)  # fmt: skip
+_reg78("h10", "As main, DECAY over 10 sessions", H=10)
+_reg78("h42", "As main, DECAY over 42 sessions", H=42)
+_reg78("large", "As main, ranks 1-1,000 only (market cap at t-1)", size="large")
+_reg78("small", "As main, ranks 1,001-2,000 only", size="small")
+_reg78("mkt", "As main, market + style neutralisation (a thin event book keeps names alone in "
+       "their industry)", neutral="market+style")  # fmt: skip
+_reg78("ug", "As main, ungated: the shocked names against every other universe name at 0",
+       ungated=True, gated=False)  # fmt: skip
+_reg78("defleg", "Defended leg: shocks with def > 0 only, against every other universe name at 0 "
+       "(ungated z), DECAY 21", form="defleg", ungated=True, gated=False)  # fmt: skip
+_reg78("capleg", "Capitulated leg: shocks with def < 0 only, against every other universe name "
+       "at 0 (ungated z), DECAY 21", form="capleg", ungated=True, gated=False)  # fmt: skip
+_reg78("ctrl_shock", "Control: every shock (z[d] <= -3) at +1, DECAY(1, d+3, 21), against every "
+       "other universe name at 0 (short-term reversal after a large fall)", form="shock",
+       ungated=True, gated=False)  # fmt: skip
+_reg78("ctrl_noresp", "Control: covered shocks (NB[d-1] >= 3) with no analyst item in d .. d+2 at "
+       "+1, against every other universe name at 0", form="noresp", ungated=True,
+       gated=False)  # fmt: skip
+_reg78("ctrl_resp", "Control: shocks with a defending or capitulating broker at +1 whatever the "
+       "verdict, against every other universe name at 0", form="resp", ungated=True,
+       gated=False)  # fmt: skip
+_reg78("ctrl_mag", "Control: the main's events scored by the size of the fall (-z[d]) instead of "
+       "the verdict, gated z (is the verdict a proxy for the fall?)", form="mag")  # fmt: skip
+
+# Added after the doubt test (scratch event study, before any evaluation): the verdict is priced on
+# d+1 (defended minus capitulated +0.92%, t 9.9) and d+2 (+0.30%, t 2.8), then nothing (d+3 -0.03%;
+# d+4 .. d+24 -0.24%, t -1.0). The earliest legal start: responses known by 15:30 of d+1 (k in
+# d .. d+1), traded from the close of d+1, so that d+2 is earned; and its short-hold twin.
+_reg78("w1s", "As main with the response window d .. d+1 and the start at d+1: DECAY(def, d+1, 21) "
+       "(items known by 15:30 of d+1)", w=1, lag=0)  # fmt: skip
+_reg78("w1s_h5", "As w1s, DECAY over 5 sessions", w=1, lag=0, H=5)
+
+# Added after batches 1-5 (ex) and a second event study: the catalogue form is negative (-0.36;
+# defended falls do worse than capitulated ones after d+3), while shocks with any verdict rebound
+# against the universe (``__ctrl_resp`` 0.69; no response 0.00). Within responders, verdicts the
+# price has already followed by 15:30 of d+2 reverse (FM slope on def -0.73, t -2.2, d+3 .. d+23)
+# and the others do not (+0.30, t 0.6): AN1's tape verdict. The verdict book split by the price's
+# reaction, and the plateau of the responded-fall reversal.
+
+
+def _an78_move(c: Ctx, back: int) -> np.ndarray:
+    """(T, N) seedable ``ctx.get`` array ``r2an78_move_{back}``: the industry-adjusted move from
+    the close of t-``back`` to 15:30 of t (G3 ar of sessions t-back+1 .. t-1 plus the 15:30
+    move of t), over sigma[t]; known at the decision of t."""
+
+    def f():
+        cs = np.cumsum(np.nan_to_num(_ar(c)).astype(np.float64), axis=0)
+        mv = np.zeros(cs.shape, dtype=np.float64)
+        if back >= 2:
+            mv[back:] = cs[back - 1 : -1] - cs[:-back]
+        sg = _sig(c).astype(np.float64)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out = mv / sg + np.nan_to_num(_z1530(c), nan=0.0)
+        return np.where(np.isfinite(out), out, 0.0).astype(np.float32)
+
+    return c.get(f"r2an78_move_{back}", f)
+
+
+def _an78m(c: Ctx, *, react: tuple[float, float], H: int = 21, **kw) -> np.ndarray:
+    """AN78 score on the events whose verdict the price has (not) followed: sign(x) * the move
+    from the close of d to 15:30 of the start row s (``_an78_move(s - d)``) in [lo, hi); then
+    as ``_an78`` (DECAY over ``H``, gated, fewer than 20 live names -> NaN)."""
+    x = _an78_x(c, **kw)
+    back = kw.get("w", 2) + kw.get("lag", 1)
+    vm = np.sign(x) * _an78_move(c, back)
+    x = np.where((vm >= react[0]) & (vm < react[1]), x, np.float32(np.nan)).astype(np.float32)
+    return _min_live(c, _an78_place(x, H)).astype(np.float32)
+
+
+def _reg78m(suffix: str, desc: str, **kw):
+    name = B78 + f"__{suffix}"
+
+    def f(p, c):
+        return _an78m(c, **kw)
+
+    alpha(name, FAMILY, D78, desc, None, H78, transform="z", gated=True)(f)
+
+
+_reg78m("muted", "As main started at d+2 (items known by 15:30 of d+2) on the verdicts the price has "
+        "not followed: sign(def) * (ar[d+1] + the 15:30 move of d+2) / sigma[d+2] < 0, DECAY 21",
+        w=2, lag=0, react=(-99.0, 0.0))  # fmt: skip
+_reg78m("ctrl_conf", "Contrast: as muted on the verdicts the price has already followed (sign(def) * "
+        "move >= 0), DECAY 21", w=2, lag=0, react=(0.0, 99.0))  # fmt: skip
+_reg78("resp_post", "As ctrl_resp on responses only (items published before the open of d left "
+       "out): shocks with a defending or capitulating broker at +1, ungated", form="resp",
+       post=True, ungated=True, gated=False)  # fmt: skip
+_reg78("resp_mkt", "As ctrl_resp, market + style neutralisation", form="resp", ungated=True,
+       gated=False, neutral="market+style")  # fmt: skip
+_reg78("resp_h10", "As ctrl_resp, DECAY over 10 sessions", form="resp", ungated=True,
+       gated=False, H=10)  # fmt: skip
+_reg78("resp_h42", "As ctrl_resp, DECAY over 42 sessions", form="resp", ungated=True,
+       gated=False, H=42)  # fmt: skip
+_reg78("resp_large", "As ctrl_resp, ranks 1-1,000 only", form="resp", ungated=True, gated=False,
+       size="large")  # fmt: skip
+_reg78("resp_small", "As ctrl_resp, ranks 1,001-2,000 only", form="resp", ungated=True,
+       gated=False, size="small")  # fmt: skip
