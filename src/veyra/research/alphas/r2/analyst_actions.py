@@ -2595,3 +2595,382 @@ _reg52(
     "in one session and 2-digit SIC, at least 4 companies",
     src="Unoinit",
 )
+
+
+# =========================================================================== G8 broker statistics
+# Catalogue G8: broker statistics as of row t, from events fully realised by t-1. Built for AN57
+# (the first broker thesis) and meant for the later ones (AN58-AN61, AN78, AN79, ...): give
+# ``_g8_stat`` any event frame with a broker code, a known row, a value and a realisation row.
+#
+# - Brokers (``_g8_it``): the named-broker IT rows (broker != ""), coded densely over the sorted
+#   broker keys of the panel's IT. Codes belong to one context (a cut build has fewer keys):
+#   compare builds on (T, N) panels or per-event values, never on codes.
+# - Eligibility (``_g8_elig``): broker b is eligible at row t when at least 30 of its
+#   deduplicated items have k in t-504 .. t-1 (all known before the decision of t). Parse-noise
+#   keys never reach it.
+# - Statistics (``_g8_stat``): every event has a known row ``k``, a value ``y`` and a
+#   realisation row ``r``: the first row whose 15:30 decision may use y (y's last input is the
+#   close of session r-1). It enters its broker's running sums at row r and leaves at row
+#   k+W+1 (the window is k >= t-W). For SK_rc (``_g8_skill``) with horizon h,
+#   y = a * CAR(k+1, k+h) on the tagged column (G3 ``ar``: industry-adjusted simple returns, a
+#   missing day counts 0); its last return is session k+h, so r = k+h+1 ("k+h <= t-1"). For
+#   IM_rc, y = a * ar[k] and r = k+1.
+# - Percentiles (``_g8_pct``): at row t over the brokers eligible at t with a finite statistic,
+#   ties averaged, (rank - 1) / (m - 1) in [0, 1]; NaN on rows with fewer than 10 such brokers.
+# The (T, B) arrays live in ``Ctx._cache``, not under seedable ``ctx.get`` keys: a leak check
+# seeds the item table itself (synthetic Benzinga tables in ``_MEMO``; see the AN57 report).
+
+_G8_ELIG_W = 504  # eligibility window (sessions)
+_G8_ELIG_N = 30  # items needed in it
+_G8_W = 756  # statistics window: events with k >= t - 756
+_G8_SHRINK = 30.0  # SK = mean * n / (n + 30)
+_G8_MIN_B = 10  # fewer ranked brokers on a row -> no percentile
+
+
+def _g8_it(c: Ctx):
+    """(frame, keys): the named-broker IT rows (broker != "") with ``bc``, the broker's index in
+    ``keys`` (numpy array of the sorted broker keys of this panel's IT). Cached in the context."""
+    import polars as pl
+
+    key = "r2an_g8_it"
+    if key not in c._cache:
+        it = _it(c).filter(pl.col("broker") != "")
+        names = it["broker"].to_list()
+        keys = np.array(sorted(set(names)), dtype=str)
+        bc = np.searchsorted(keys, np.array(names, dtype=keys.dtype)) if names else np.zeros(0)
+        c._cache[key] = (it.with_columns(pl.Series("bc", bc.astype(np.int32))), keys)
+    return c._cache[key]
+
+
+def _g8_elig(c: Ctx, W: int = _G8_ELIG_W, nmin: int = _G8_ELIG_N) -> np.ndarray:
+    """(T, B) bool: broker b is eligible at row t (at least ``nmin`` of its deduplicated items
+    have k in t-W .. t-1). Cached in the context."""
+    key = f"r2an_g8_elig_{W}_{nmin}"
+    if key not in c._cache:
+        it, keys = _g8_it(c)
+        T = c.p.T
+        k = it["k"].to_numpy().astype(np.int64)
+        b = it["bc"].to_numpy().astype(np.int64)
+        d = np.zeros((T + 1, len(keys)), dtype=np.int32)
+        np.add.at(d, (np.minimum(k + 1, T), b), 1)
+        np.add.at(d, (np.minimum(k + W + 1, T), b), -1)
+        c._cache[key] = np.cumsum(d[:T], axis=0, dtype=np.int32) >= nmin
+    return c._cache[key]
+
+
+def _g8_stat(c: Ctx, ev, W: int = _G8_W) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Running sums per broker of the realised events of ``ev`` (polars: ``bc``, ``k``, ``r``,
+    ``y``): (n, s1, s2), each (T, B) float64, at row t over the events with r <= t and
+    k >= t - W (an event enters at row r and leaves at row k + W + 1). Events with y not finite
+    or r beyond the panel never count."""
+    T, B = c.p.T, len(_g8_it(c)[1])
+    k = ev["k"].to_numpy().astype(np.int64)
+    r = ev["r"].to_numpy().astype(np.int64)
+    b = ev["bc"].to_numpy().astype(np.int64)
+    y = ev["y"].to_numpy().astype(np.float64)
+    ok = (r <= k + W) & (r < T) & np.isfinite(y)
+    k, r, b, y = k[ok], r[ok], b[ok], y[ok]
+    out = []
+    for v in (np.ones_like(y), y, y * y):
+        d = np.zeros((T + 1, B), dtype=np.float64)
+        np.add.at(d, (r, b), v)
+        np.add.at(d, (np.minimum(k + W + 1, T), b), -v)
+        out.append(np.cumsum(d[:T], axis=0))
+        del d
+    return out[0], out[1], out[2]
+
+
+def _g8_rc_events(c: Ctx, h: int = 21, imp: bool = False, yf: str = "car"):
+    """G8 rating-change events (polars, cached): the RC rows (a = +-1) of named brokers with
+    ``bc``, ``k``, ``col``, ``cc``, ``a``, the value ``y`` and its realisation row ``r``:
+    skill (``imp`` False): y = a * CAR(k+1, k+h) of the tagged column (G3 ``ar``, a missing day
+    counts 0), r = k + h + 1; impact (``imp`` True, IM_rc): y = a * ar[k], r = k + 1. ``yf``
+    "vol": y / (sigma[k] * sqrt(h)) (sigma[k]: G3, std of ar over k-63 .. k-1; impact: y /
+    sigma[k]), events without sigma dropped; "hit": sign(y). y is NaN when the window runs past
+    the panel."""
+    import polars as pl
+
+    key = f"r2an_g8_rc_{'im' if imp else h}_{yf}"
+    if key in c._cache:
+        return c._cache[key]
+    it, _ = _g8_it(c)
+    ev = it.filter(pl.col("a") != 0).select("bc", "k", "col", "cc", "a")
+    T = c.p.T
+    k = ev["k"].to_numpy().astype(np.int64)
+    j = ev["col"].to_numpy().astype(np.int64)
+    a = ev["a"].to_numpy().astype(np.float64)
+    ar = _ar(c)
+    if imp:
+        y = a * np.nan_to_num(ar[k, j].astype(np.float64), nan=0.0)
+        r = k + 1
+    else:
+        car = np.zeros(len(k), dtype=np.float64)
+        for d in range(1, h + 1):
+            kd = np.minimum(k + d, T - 1)
+            car += np.nan_to_num(ar[kd, j].astype(np.float64), nan=0.0)
+        y = np.where(k + h < T, a * car, np.nan)
+        r = k + h + 1
+    if yf == "vol":
+        y = y / (_sig(c)[k, j].astype(np.float64) * np.sqrt(1 if imp else h))
+    elif yf == "hit":
+        y = np.sign(y)
+    elif yf != "car":
+        raise ValueError(yf)
+    out = ev.with_columns(pl.Series("y", y), pl.Series("r", r))
+    c._cache[key] = out
+    return out
+
+
+def _g8_skill(c: Ctx, h: int = 21, *, W: int = _G8_W, shrink: float = _G8_SHRINK, side: int = 0,
+              stat: str = "shrunk", imp: bool = False, yf: str = "car") -> np.ndarray:  # fmt: skip
+    """(T, B) float32 rating-change statistic of each broker at row t from its events realised
+    by t-1 with k >= t - W (G8); NaN where it has none. ``stat`` "shrunk": SK_rc = mean(y) *
+    n / (n + shrink); "mean": mean(y); "t": mean / (sd / sqrt(n)), needs n >= 3 (precision-aware
+    skill). ``side`` +1 / -1: the broker's upgrades / downgrades only. ``imp``: IM_rc's values
+    (y = a * ar[k]). ``yf``: the event value (``_g8_rc_events``). Cached in the context."""
+    import polars as pl
+
+    key = f"r2an_g8_sk_{'im' if imp else h}_{yf}_{W}_{shrink}_{side}_{stat}"
+    if key in c._cache:
+        return c._cache[key]
+    ev = _g8_rc_events(c, h, imp, yf)
+    if side:
+        ev = ev.filter(pl.col("a") == side)
+    n, s1, s2 = _g8_stat(c, ev, W)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        m = s1 / n
+        if stat == "shrunk":
+            v = m * n / (n + shrink)
+        elif stat == "mean":
+            v = m
+        elif stat == "t":
+            sd = np.sqrt(np.maximum(s2 / n - m * m, 0.0) * n / np.maximum(n - 1, 1))
+            v = np.where(n >= 2.5, m / (sd / np.sqrt(n)), np.nan)
+        else:
+            raise ValueError(stat)
+    out = np.where(n > 0.5, v, np.nan).astype(np.float32)
+    del n, s1, s2, m, v
+    c._cache[key] = out
+    return out
+
+
+def _g8_pct(c: Ctx, v: np.ndarray, W: int = _G8_ELIG_W, nmin: int = _G8_ELIG_N,
+            min_b: int = _G8_MIN_B) -> np.ndarray:  # fmt: skip
+    """(T, B) float32 percentile of the broker statistic ``v`` at row t among the brokers
+    eligible at t (``_g8_elig(W, nmin)``) with a finite value: (rank - 1) / (m - 1), ties
+    averaged, in [0, 1]; NaN elsewhere and on rows with fewer than ``min_b`` such brokers."""
+    from scipy.stats import rankdata
+
+    ok = _g8_elig(c, W, nmin) & np.isfinite(v)
+    out = np.full(v.shape, np.nan, dtype=np.float32)
+    for t in np.flatnonzero(ok.sum(axis=1) >= min_b):
+        j = np.flatnonzero(ok[t])
+        out[t, j] = ((rankdata(v[t, j], method="average") - 1.0) / (len(j) - 1)).astype(np.float32)
+    return out
+
+
+# =========================================================================== AN57
+# AN57 ``bk_skill_rc``: brokers differ persistently in stock-picking skill; the market reacts more
+# to the good ones, but not enough. Follow the rating changes of brokers whose past changes were
+# followed by drift. Report: docs/alpha_research/reports/analyst_actions/AN57.md.
+#
+# Events: RC rows (UP +1 / DN -1) of named brokers. For an event of broker b with known row k,
+# p = the percentile at row k of b's skill SK_rc (G8: mean of a * CAR(k'+1, k'+h) over b's RC
+# events with k'+h <= k-1 and k' >= k-756, times n / (n + 30); h = 21) among the brokers
+# eligible at k (30+ items in k-504 .. k-1) with a realised event; no p (no event) if b is not
+# eligible or has none. x = a * max(0, 2p - 1), summed per company and known session k (G4),
+# placed with DECAY(x, k, 42) from row k (traded at the close of k); overlaps summed; NaN where
+# nothing is live; sessions with fewer than 20 live universe names NaN. Gated, transform "z".
+
+D57 = "AN57"
+H57 = "1-3 months"
+B57 = "r2_an57_bk_skill_rc"
+
+
+def _an57_p(c: Ctx, h: int = 21, W: int = _G8_W, stat: str = "shrunk", side: bool = False,
+            yf: str = "car", imp: bool = False):  # fmt: skip
+    """Per RC event of a named broker (polars, cached): ``bc``, ``k``, ``col``, ``cc``, ``a``
+    and ``p``, the percentile at row k of the broker's skill (``_g8_skill``: events realised by
+    k-1) among the brokers eligible at k; with ``side`` the skill on the broker's events of
+    the event's own side (upgrades for an UP, downgrades for a DN); ``yf`` the event value of
+    the skill ("car", "vol", "hit"); ``imp``: the broker's day-0 impact IM_rc in place of the
+    skill (a control). NaN if the broker is not eligible at k or has no realised event."""
+    import polars as pl
+
+    key = f"r2an57_p_{h}_{W}_{stat}_{int(side)}_{yf}_{int(imp)}"
+    if key in c._cache:
+        return c._cache[key]
+    ev = _g8_rc_events(c, h).select("bc", "k", "col", "cc", "a")
+    k = ev["k"].to_numpy().astype(np.int64)
+    b = ev["bc"].to_numpy().astype(np.int64)
+    a = ev["a"].to_numpy()
+    kw = dict(W=W, stat=stat, yf=yf, imp=imp)
+    if side:
+        pu = _g8_pct(c, _g8_skill(c, h, side=1, **kw))[k, b]
+        pd = _g8_pct(c, _g8_skill(c, h, side=-1, **kw))[k, b]
+        p = np.where(a > 0, pu, pd)
+    else:
+        p = _g8_pct(c, _g8_skill(c, h, **kw))[k, b]
+    out = ev.with_columns(pl.Series("p", p.astype(np.float64)))
+    c._cache[key] = out
+    return out
+
+
+def _an57_x(c: Ctx, form: str = "top", h: int = 21, W: int = _G8_W, stat: str = "shrunk",
+            side: bool = False, yf: str = "car", imp: bool = False,
+            leg: int = 0) -> np.ndarray:  # fmt: skip
+    """(T, N) seedable ``ctx.get`` array ``r2an57_x_{form}_{h}_{W}_{stat}_{side}_{yf}_{imp}_{leg}``
+    (the last three only when not "car" / False / 0): the sum of the
+    events' x at row k on every column of the company. ``form`` "top": a * max(0, 2p - 1) (the
+    catalogue); "ls": a * (2p - 1) (fades the bottom half); "bot": a * max(0, 1 - 2p) (the
+    bottom half followed: the doubt contrast); "t3": a where p >= 2/3 (top third); "eq": a on
+    every event with a p (the same events unweighted); "ls3": a * (+1 top third, -1 bottom
+    third, 0 between). ``leg`` +1 / -1: upgrades / downgrades only."""
+
+    def f():
+        e = _an57_p(c, h, W, stat, side, yf, imp)
+        a = e["a"].to_numpy().astype(np.float64)
+        p = e["p"].to_numpy()
+        ok = np.isfinite(p)
+        p0 = np.where(ok, p, 0.5)
+        x = {
+            "top": a * np.maximum(0.0, 2 * p0 - 1),
+            "ls": a * (2 * p0 - 1),
+            "bot": a * np.maximum(0.0, 1 - 2 * p0),
+            "t3": a * (p0 >= 2.0 / 3.0),
+            "eq": a,
+            "ls3": a * ((p0 >= 2.0 / 3.0).astype(float) - (p0 < 1.0 / 3.0)),
+        }[form]
+        if leg:
+            ok &= a == leg
+        return _spread(c, e, np.where(ok, x, 0.0))
+
+    tail = ("" if yf == "car" else f"_{yf}") + ("_im" if imp else "") + (f"_l{leg}" if leg else "")
+    return c.get(f"r2an57_x_{form}_{h}_{W}_{stat}_{int(side)}{tail}", f)
+
+
+def _an57(
+    c: Ctx,
+    *,
+    form: str = "top",
+    h: int = 21,
+    W: int = _G8_W,
+    stat: str = "shrunk",
+    side: bool = False,
+    yf: str = "car",
+    imp: bool = False,
+    leg: int = 0,
+    H: int = 42,
+    react: tuple[float, float] | None = None,
+    size: str | None = None,
+    ungated: bool = False,
+) -> np.ndarray:
+    """AN57 score: DECAY(``_an57_x``, k, ``H``) from row k (overlaps summed, NaN where nothing is
+    live). ``react`` (lo, hi): company-sessions whose 15:30 reaction sign(x) * z1530[k] lies in
+    [lo, hi) only (AN1's tape verdict); ``size`` "small" / "large": ranks 1,001-2,000 / 1-1,000
+    at t; ``ungated``: every other universe name of a live session at 0. Fewer than 20 live
+    universe names -> NaN."""
+    x = _an57_x(c, form, h, W, stat, side, yf, imp, leg)
+    if react is not None:
+        ax = np.sign(x) * np.nan_to_num(_z1530(c), nan=0.0)
+        x = np.where((ax >= react[0]) & (ax < react[1]), x, 0).astype(np.float32)
+    s = _place(x, H, "decay")
+    if size is not None:
+        sm = _small(c)
+        s = np.where(sm if size == "small" else (~sm & c.univ), s, np.float32(np.nan))
+    s = _min_live(c, s)
+    if ungated:
+        day = np.isfinite(s).any(axis=1)[:, None]
+        s = np.where(np.isfinite(s), s, np.where(day & c.univ, np.float32(0), np.nan))
+    return s.astype(np.float32)
+
+
+def _reg57(
+    suffix: str,
+    desc: str,
+    *,
+    transform: str = "z",
+    gated: bool = True,
+    neutral: str | None = None,
+    **kw,
+):
+    name = B57 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _an57(c, **kw)
+
+    alpha(name, FAMILY, D57, desc, neutral, H57, transform=transform, gated=gated)(f)
+
+
+_MUTED = (-99.0, 0.66)  # AN1: changes the tape has not confirmed by 15:30 of k
+
+_reg57(
+    "",
+    "Rating changes of skilled brokers (Benzinga analyst items, UP +1 / DN -1, named brokers): p = "
+    "percentile at k of the broker's skill (mean a * CAR(k'+1, k'+21) over its rating changes "
+    "realised by k-1 within 756 sessions, shrunk n / (n + 30)) among eligible brokers (30+ items "
+    "in the last 504 sessions); x = a * max(0, 2p - 1), DECAY(x, k, 42) from row k; gated z",
+)
+_reg57("h5", "As main with the skill measured over k'+1 .. k'+5", h=5)
+_reg57("h63", "As main with the skill measured over k'+1 .. k'+63", h=63)
+_reg57("ls", "Long-short in skill: x = a * (2p - 1), following the top half and fading the "
+       "bottom half", form="ls")  # fmt: skip
+_reg57("side", "As main with the skill measured separately on the broker's upgrades and on its "
+       "downgrades (an UP uses the upgrade skill, a DN the downgrade skill)", side=True)  # fmt: skip
+_reg57("w966", "As main with the skill window 966 sessions (the catalogue's longer-memory "
+       "variant: the longest window that keeps the score, with its 42-session decay, inside the "
+       "1,008-session cap)", W=966)  # fmt: skip
+_reg57("t3", "Top third of brokers only: x = a where p >= 2/3, DECAY 42", form="t3")
+_reg57("tstat", "As main with the skill as a t-statistic (mean / standard error over the "
+       "realised events, 3+ events) in place of the shrunk mean", stat="t")  # fmt: skip
+_reg57("d21", "As main, DECAY over 21 sessions", H=21)
+_reg57("d63", "As main, DECAY over 63 sessions", H=63)
+_reg57("muted", "As main on the changes the tape has not confirmed by 15:30 of k (sign(x) * "
+       "z1530[k] < 0.66, AN1), DECAY 21", react=_MUTED, H=21)  # fmt: skip
+_reg57("small", "As main, ranks 1,001-2,000 only (market cap at t-1)", size="small")
+_reg57("large", "As main, ranks 1-1,000 only", size="large")
+_reg57("mkt", "As main, market + style neutralisation", neutral="market+style")
+_reg57("ctrl_eq", "Control: the same events (eligible brokers with a skill) unweighted, x = a, "
+       "DECAY 42", form="eq")  # fmt: skip
+_reg57("ctrl_bot", "Doubt contrast: the bottom half of brokers followed, x = a * max(0, 1 - 2p), "
+       "DECAY 42", form="bot")  # fmt: skip
+_reg57("ctrl_muted_eq", "Control: muted's events unweighted (x = a, sign(x) * z1530[k] < 0.66), "
+       "DECAY 21", form="eq", react=_MUTED, H=21)  # fmt: skip
+
+# Added after the doubt test (scratch event study, before any evaluation): the broker's mean
+# a * CAR does not persist (rank correlation between three-year blocks 0.13 / -0.21, split-half
+# reliability near 0), while its day-0 impact does (0.7). Noisier-tailed events may swamp the
+# mean: skill on volatility-scaled drift and on the hit rate; and the impact-ranked control.
+_reg57("vol", "As main with the skill on volatility-scaled drift: a * CAR(k'+1, k'+21) / "
+       "(sigma[k'] * sqrt(21)), sigma: std of ar over the 63 sessions before k'", yf="vol")  # fmt: skip
+_reg57("hit", "As main with the skill as the hit rate: the mean of sign(a * CAR(k'+1, k'+21))",
+       yf="hit")  # fmt: skip
+_reg57("ctrl_im", "Control: brokers ranked by their day-0 impact IM_rc (mean a * ar[k'] over "
+       "their rating changes realised by k-1) in place of the skill, x = a * max(0, 2p - 1)",
+       imp=True)  # fmt: skip
+
+# Added after batches 1-4 (ex): the catalogue form (0.54) is close to the same events unweighted
+# (``__ctrl_eq`` 0.50, P&L correlation 0.71), while the long-short form ``__ls`` (0.59), which
+# cancels the common drift of rating changes, is uncorrelated with every control and positive in
+# both eras. Volatility-scaled skill (``__vol`` 0.68) and side-specific skill (``__side`` 0.66)
+# lift the catalogue form. The plateau of ``__ls`` over the skill measure, horizon and hold, a
+# thirds version, size halves, market + style, its upgrade and downgrade legs, and the two
+# levers of the catalogue form together.
+_reg57("ls_h5", "As ls with the skill over k'+1 .. k'+5", form="ls", h=5)
+_reg57("ls_h63", "As ls with the skill over k'+1 .. k'+63", form="ls", h=63)
+_reg57("ls_vol", "As ls with the volatility-scaled skill", form="ls", yf="vol")
+_reg57("ls_side", "As ls with the side-specific skill", form="ls", side=True)
+_reg57("ls_tstat", "As ls with the skill as a t-statistic", form="ls", stat="t")
+_reg57("ls_d21", "As ls, DECAY over 21 sessions", form="ls", H=21)
+_reg57("ls_d63", "As ls, DECAY over 63 sessions", form="ls", H=63)
+_reg57("ls3", "Thirds: x = a for the top third of brokers, -a for the bottom third, 0 between, "
+       "DECAY 42", form="ls3")  # fmt: skip
+_reg57("ls_large", "As ls, ranks 1-1,000 only", form="ls", size="large")
+_reg57("ls_small", "As ls, ranks 1,001-2,000 only", form="ls", size="small")
+_reg57("ls_mkt", "As ls, market + style neutralisation", form="ls", neutral="market+style")
+_reg57("ls_up", "As ls on upgrades only: long the good brokers' upgrades, short the poor "
+       "brokers' upgrades", form="ls", leg=1)  # fmt: skip
+_reg57("ls_dn", "As ls on downgrades only: short the good brokers' downgrades, long the poor "
+       "brokers' downgrades", form="ls", leg=-1)  # fmt: skip
+_reg57("vol_side", "As main with the volatility-scaled skill measured separately per side",
+       yf="vol", side=True)  # fmt: skip
