@@ -7655,3 +7655,412 @@ def pa59_bal_p05(p, c):
        "twice the own leg's weight", horizon="1-2d")  # fmt: skip
 def pa59_bal_p2(p, c):
     return _pa59_balw(p, c, 2.0)
+
+
+# --------------------------------------------------------------------------- PA60
+#
+# PA60 ``ll_dimson_multilag``: slow-adjusting stocks respond to market, industry and cluster
+# moves over several days, not one. Their distributed-lag betas times the aggregate's recent
+# moves give the catch-up still due after a one-day skip (Dimson 1979; Hou & Moskowitz 2005).
+# Report: docs/alpha_research/reports/px_stat_arb/PA60.md.
+#
+# Inputs (catalogue shared definitions): x = ln(1 + ret) (NaN on ret_suspect); x15 =
+# ln(1 + r_1530), close of t - 1 to 15:30 of t. Aggregates A of row s, all leave-one-out (the
+# stock never enters its own aggregate):
+#   market: the equal-weighted mean of x over the other U (primary) names (at least 20);
+#   ind: the equal-weighted mean of x over the other U names of the stock's sic2 (``Ctx.sic``;
+#     at least 5 others, NaN otherwise), minus market;
+#   cl: the equal-weighted mean of x over the other members of the stock's PA5 cluster C(i)
+#     (about n / 12 names from the shrunk e^pca correlation of the 252 sessions to the rebuild
+#     row r, every 21 sessions, serving rows r + 1 .. r + 21; at least 3 others), minus market;
+#   etf: x of the stock's ETF e*(i) (PA1's assignment, built through t - 1), minus market.
+# A15 is the same of x15 (the 15:30 forms).
+# Fit: at refit rows r (every 5 sessions from row 251) the OLS of x_tau on (1, A_tau, A_tau-k
+# for k in the lags) over tau = r - 252 .. r - 1 (at least 126 complete rows), served to rows
+# r .. r + 4; so row t uses tau <= t - 1. Each b_k is shrunk halfway to its median over the U
+# names of the same tier and sic2 at r (at least 5 with a fit; else the tier's median); tier L
+# = the top 1,000 U names by 63-session mean dollar volume through r - 1, S the rest.
+# Forecast at row t (traded at the close of t, predicting t + 1): f_A = sum over k = 2..4 of
+# b_k A_{t+1-k}, i.e. A of t - 1, t - 2, t - 3. ``__1530``: the fit with lags 1-4, plus
+# b_1 A15_t. ``__short``: (beta_5 - beta_1) x (A_{t-1} + A_{t-2} + A_{t-3}), beta_5 the
+# 252-session slope of overlapping 5-session sums of x on those of A, beta_1 the daily slope,
+# both through t - 1 (unshrunk).
+# Score = (f_ind + f_cl) / sigma (``__agg_*``: one aggregate), sigma = 63-session sd of x
+# through t - 1 (at least 40); then PA1's guards (STALE, YOUNG, PIN), demeaning and +-3
+# robust-sd winsorising (``_pa5_fin``).
+#
+# Timing (decision 1; row t is traded at the close of t; nothing reads the close of t):
+#   form          A read                       b fitted on      known at
+#   (main)        A_{t-1}, A_{t-2}, A_{t-3}    tau <= t - 1     close of t - 1
+#   __1530        + A15_t (with b_1)           tau <= t - 1     15:30 of t
+#   __short       A_{t-1} + A_{t-2} + A_{t-3}  tau <= t - 1     close of t - 1
+# A_{t-1} uses the clusters / ETF assignment serving row t - 1 (built through t - 2).
+# No smoothing. Look-back: 252 + 4 + 4 sessions for b, 252 for the clusters, 376 for PIN.
+
+_PA60 = "r2_pa60_ll_dimson_multilag"
+_PA60_W = 252
+_PA60_MIN = 126
+_PA60_EVERY = 5
+_PA60_FIRST = 251  # first refit row (absolute)
+
+
+def _pa60_xs(p, c: Ctx, snap: bool) -> np.ndarray:
+    return _pa25_x15(p, c) if snap else _x(p, c)
+
+
+def _pa60_mkt(p, c: Ctx, snap: bool = False) -> np.ndarray:
+    """(T, N) row s: the equal-weighted mean of x (``snap``: x15) over the other U names."""
+
+    def f():
+        x_ = _pa60_xs(p, c, snap)
+        out = np.full(x_.shape, np.nan, dtype=np.float32)
+        for t0 in range(0, x_.shape[0], 256):
+            x = np.asarray(x_[t0 : t0 + 256], dtype=np.float64)
+            ok = p.primary[t0 : t0 + 256] & np.isfinite(x)
+            x0 = np.where(ok, x, 0.0)
+            S = x0.sum(1, keepdims=True)
+            n = ok.sum(1, keepdims=True).astype(np.float64)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                m = (S - x0) / (n - ok)
+            out[t0 : t0 + 256] = np.where(n >= 20, m, np.nan)
+        return out
+
+    return c.get(f"r2pa60_mkt{'15' if snap else ''}", f)
+
+
+def _pa60_ind(p, c: Ctx, snap: bool) -> np.ndarray:
+    x_, m_, sic = _pa60_xs(p, c, snap), _pa60_mkt(p, c, snap), c.sic
+    out = np.full(x_.shape, np.nan, dtype=np.float32)
+    for s in range(x_.shape[0]):
+        g = sic[s].astype(np.int64)
+        has = g >= 0
+        xs = np.asarray(x_[s], dtype=np.float64)
+        ok = has & p.primary[s] & np.isfinite(xs)
+        if not ok.any():
+            continue
+        gg = np.where(has, g, 0)
+        S = np.bincount(gg[ok], weights=xs[ok], minlength=100)
+        n = np.bincount(gg[ok], minlength=100)
+        ni = n[gg] - ok
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = (S[gg] - np.where(ok, xs, 0.0)) / ni - m_[s]
+        out[s] = np.where(has & (ni >= 5), v, np.nan)
+    return out
+
+
+def _pa60_cl(p, c: Ctx, snap: bool) -> np.ndarray:
+    x_, m_ = _pa60_xs(p, c, snap), _pa60_mkt(p, c, snap)
+    T = x_.shape[0]
+    out = np.full(x_.shape, np.nan, dtype=np.float32)
+    for r, (qc, kd, a, need) in _pa25_groups(p, c, "c12").items():
+        t0, t1 = r + 1, min(r + 1 + _PA5_EVERY, T)
+        if t0 >= t1:
+            continue
+        E = np.asarray(x_[t0:t1][:, qc], dtype=np.float64)
+        E = np.where(p.primary[t0:t1][:, qc], E, np.nan)
+        out[t0:t1, qc] = _pa25_pm(E, kd, a, need) - m_[t0:t1][:, qc]
+    return out
+
+
+def _pa60_etf(p, c: Ctx, snap: bool) -> np.ndarray:
+    xe = np.asarray(_etf(p, c, "x1530" if snap else "x"), dtype=np.float64)
+    a = _assign(p, c, _CAND_ALL)[0].astype(np.int64)
+    v = np.take_along_axis(xe, np.clip(a, 0, None), axis=1)
+    with np.errstate(invalid="ignore"):
+        return np.where(a >= 0, v - _pa60_mkt(p, c, snap), np.nan).astype(np.float32)
+
+
+def _pa60_A(p, c: Ctx, agg: str, snap: bool = False) -> np.ndarray:
+    """(T, N) the leave-one-out aggregate ``agg`` (market / ind / cl / etf) of row s; all but
+    market net of market (see the section notes)."""
+    if agg == "market":
+        return _pa60_mkt(p, c, snap)
+    fn = {"ind": _pa60_ind, "cl": _pa60_cl, "etf": _pa60_etf}[agg]
+    return c.get(f"r2pa60_A_{agg}{'15' if snap else ''}", lambda: fn(p, c, snap))
+
+
+def _pa60_refits(T: int, lags: tuple[int, ...]) -> np.ndarray:
+    rows = np.arange(_PA60_FIRST, T, _PA60_EVERY)
+    return rows[rows >= _PA60_W + max(lags)]
+
+
+def _pa60_ols(p, c: Ctx, agg: str, lags: tuple[int, ...]) -> np.ndarray:
+    """(refits, N, len(lags)) float32: the slopes on A_tau-k (k in ``lags``) of the OLS of x_tau
+    on (1, A_tau, A_tau-k ...) over tau = r - 252 .. r - 1 at each refit row r (unshrunk)."""
+    A, y = _pa60_A(p, c, agg), _x(p, c)
+    T, N = y.shape
+    regl = (0, *lags)
+    K = len(regl) + 1
+    rows = _pa60_refits(T, lags)
+    out = np.full((len(rows), N, len(lags)), np.nan, dtype=np.float32)
+
+    def win(v):
+        z = np.zeros((T + 1, v.shape[1]))
+        np.cumsum(v, axis=0, out=z[1:])
+        return z[rows] - z[rows - _PA60_W]
+
+    for j0 in range(0, N, 256):
+        j1 = min(j0 + 256, N)
+        Y = np.asarray(y[:, j0:j1], dtype=np.float64)
+        Aj = np.asarray(A[:, j0:j1], dtype=np.float64)
+        X = [np.ones_like(Y)] + [ops.delay(Aj, k) for k in regl]
+        ok = np.isfinite(Y)
+        for v in X[1:]:
+            ok &= np.isfinite(v)
+        Y = np.where(ok, Y, 0.0)
+        X = [np.where(ok, v, 0.0) for v in X]
+        M = np.empty((len(rows), j1 - j0, K, K))
+        V = np.empty((len(rows), j1 - j0, K))
+        for a_ in range(K):
+            for b_ in range(a_, K):
+                M[:, :, a_, b_] = M[:, :, b_, a_] = win(X[a_] * X[b_])
+            V[:, :, a_] = win(X[a_] * Y)
+        good = M[:, :, 0, 0] >= _PA60_MIN
+        M[~good] = np.eye(K)
+        V[~good] = 0.0
+        try:
+            sol = np.linalg.solve(M, V[..., None])[..., 0]
+        except np.linalg.LinAlgError:
+            sol = (np.linalg.pinv(M) @ V[..., None])[..., 0]
+        sol[~good] = np.nan
+        out[:, j0:j1] = sol[:, :, 2:]
+    return out
+
+
+def _pa60_shrink(p, c: Ctx, B: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """B (refits, N, lags) shrunk halfway to the median over the U names of the same tier and
+    sic2 at the refit row (at least 5; else the tier's median)."""
+    dvm = ops.delay(ops.ts_mean(p.dv, 63, 40), 1)
+    sic = c.sic
+    out = np.full(B.shape, np.nan, dtype=np.float32)
+    for i, r in enumerate(rows):
+        u = p.primary[r] & np.isfinite(dvm[r])
+        if u.sum() < 20:
+            continue
+        d = np.asarray(dvm[r], dtype=np.float64)
+        thr = np.sort(d[u])[::-1][min(1000, u.sum()) - 1]
+        tier = np.where(np.isfinite(d) & (d >= thr), 1, 0)
+        g = sic[r].astype(np.int64)
+        key = np.where(g >= 0, tier * 100 + g, -1)
+        for j in range(B.shape[2]):
+            v = B[i, :, j].astype(np.float64)
+            pop = u & np.isfinite(v)
+            if pop.sum() < 10:
+                continue
+            tm = np.array([np.median(v[pop & (tier == k)]) if (pop & (tier == k)).any()
+                           else np.median(v[pop]) for k in (0, 1)])  # fmt: skip
+            gm = np.full(200, np.nan)
+            pk = pop & (key >= 0)
+            ks, vs = key[pk], v[pk]
+            o = np.lexsort((vs, ks))
+            ks, vs = ks[o], vs[o]
+            uk, lo, cnt = np.unique(ks, return_index=True, return_counts=True)
+            med = 0.5 * (vs[lo + (cnt - 1) // 2] + vs[lo + cnt // 2])
+            gm[uk[cnt >= 5]] = med[cnt >= 5]
+            m_ = np.where(key >= 0, gm[np.clip(key, 0, None)], np.nan)
+            m_ = np.where(np.isfinite(m_), m_, tm[tier])
+            out[i, :, j] = 0.5 * v + 0.5 * m_
+    return out
+
+
+def _pa60_fit(p, c: Ctx, agg: str, lags: tuple[int, ...] = (2, 3, 4), snap1: bool = False,
+              keep_b: bool = False, shrink: bool = True) -> dict:  # fmt: skip
+    """{k: b_k A_{t+1-k}} at the score row t (float32), b_k shrunk and served from the last
+    refit row <= t. The lag-1 piece needs ``snap1`` (A15_t: the full day t is not known at
+    15:30). ``keep_b``: also the served b_k under ``b<k>``."""
+    if 1 in lags and not snap1:
+        raise ValueError("lag 1 reads the close of t: use the 15:30 aggregate (snap1)")
+    T, N = p.ret.shape
+    rows = _pa60_refits(T, lags)
+    B = _pa60_ols(p, c, agg, lags)
+    if shrink:
+        B = _pa60_shrink(p, c, B, rows)
+    ri = np.full(T, -1, dtype=np.int64)
+    for i, r in enumerate(rows):
+        ri[r : min(r + _PA60_EVERY, T)] = i
+    srv = ri >= 0
+    A = _pa60_A(p, c, agg)
+    out = {}
+    for j, k in enumerate(lags):
+        bk = np.full((T, N), np.nan, dtype=np.float32)
+        bk[srv] = B[ri[srv], :, j]
+        Ak = _pa60_A(p, c, agg, True) if k == 1 else ops.delay(A, k - 1)
+        out[k] = (bk * Ak).astype(np.float32)
+        if keep_b:
+            out[f"b{k}"] = bk
+    return out
+
+
+def _pa60_f(p, c: Ctx, agg: str, form: str = "base") -> np.ndarray:
+    """(T, N) f_A at row t: ``base`` (lags 2-4), ``1530`` (lags 1-4, lag 1 at 15:30), ``l1``
+    (the lag-1 piece of the 1530 fit alone)."""
+    key = f"r2pa60_f_{agg}_{form}"
+    if key not in c._cache:
+        if form == "base":
+            P = _pa60_fit(p, c, agg)
+            c._cache[key] = (P[2] + P[3] + P[4]).astype(np.float32)
+        else:
+            P = _pa60_fit(p, c, agg, (1, 2, 3, 4), snap1=True)
+            c._cache[f"r2pa60_f_{agg}_l1"] = P[1]
+            c._cache[f"r2pa60_f_{agg}_1530"] = (P[1] + P[2] + P[3] + P[4]).astype(np.float32)
+    return c._cache[key]
+
+
+def _pa60_short(p, c: Ctx, agg: str) -> np.ndarray:
+    """(T, N) (beta_5 - beta_1) x (A_{t-1} + A_{t-2} + A_{t-3}), betas through t - 1."""
+
+    def f():
+        A, y = _pa60_A(p, c, agg), _x(p, c)
+        b5 = ops.ts_beta(ops.ts_sum(y, 5, 5), ops.ts_sum(A, 5, 5), _PA60_W, _PA60_MIN)
+        b1 = ops.ts_beta(y, A, _PA60_W, _PA60_MIN)
+        return ops.delay(b5 - b1, 1) * ops.delay(ops.ts_sum(A, 3, 3), 1)
+
+    return c.get(f"r2pa60_short_{agg}", f)
+
+
+def _pa60_sd(p, c: Ctx) -> np.ndarray:
+    return c.get("r2pa60_sd", lambda: ops.delay(ops.ts_std(_x(p, c), 63, 40), 1))
+
+
+def _pa60(p, c: Ctx, aggs: tuple[str, ...] = ("ind", "cl"), form: str = "base") -> np.ndarray:
+    """The PA60 score: the sum over ``aggs`` of the forecast ``form`` (base / 1530 / l1 /
+    short / sum3, the last the control with every b = 1) over sigma."""
+    f = None
+    for a in aggs:
+        if form == "short":
+            v = _pa60_short(p, c, a)
+        elif form == "sum3":
+            v = ops.delay(ops.ts_sum(_pa60_A(p, c, a), 3, 3), 1)
+        else:
+            v = _pa60_f(p, c, a, form)
+        f = v if f is None else f + v
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = f / _pa60_sd(p, c)
+    return _pa5_fin(p, c, s)
+
+
+# ---- batch 1 (planned before any result, including 2 controls)
+
+
+@alpha(_PA60, FAMILY, "PA60", "Dimson multi-lag catch-up: (f_ind + f_cl) / sd, f_A = sum over "
+       "lags 2-4 of b_k x the aggregate's move of t-1, t-2, t-3 (industry and cluster, "
+       "leave-one-out, net of market); b_k from a 252-session OLS refitted every 5 sessions, "
+       "shrunk to the tier x sic2 median", horizon="1-5d")  # fmt: skip
+def pa60_main(p, c):
+    return _pa60(p, c)
+
+
+@alpha(f"{_PA60}__mkt", FAMILY, "PA60", "PA60 (industry + cluster, lags 2-4) neutralised to "
+       "market + style: keeps the industry-level catch-up bet", neutral="market+style",
+       horizon="1-5d")  # fmt: skip
+def pa60_mkt(p, c):
+    return _pa60(p, c)
+
+
+@alpha(f"{_PA60}__agg_ind_mkt", FAMILY, "PA60", "PA60 with the industry aggregate alone "
+       "(lags 2-4 of the sic2 leave-one-out mean net of market), market + style",
+       neutral="market+style", horizon="1-5d")  # fmt: skip
+def pa60_agg_ind_mkt(p, c):
+    return _pa60(p, c, ("ind",))
+
+
+@alpha(f"{_PA60}__agg_cl", FAMILY, "PA60", "PA60 with the cluster aggregate alone (lags 2-4 of "
+       "the leave-one-out cluster mean net of market)", horizon="1-5d")  # fmt: skip
+def pa60_agg_cl(p, c):
+    return _pa60(p, c, ("cl",))
+
+
+@alpha(f"{_PA60}__agg_market", FAMILY, "PA60", "PA60 with the market aggregate alone (Dimson's "
+       "form: lags 2-4 of the leave-one-out equal-weighted market)", horizon="1-5d")  # fmt: skip
+def pa60_agg_market(p, c):
+    return _pa60(p, c, ("market",))
+
+
+@alpha(f"{_PA60}__agg_etf", FAMILY, "PA60", "PA60 with the stock's sector or industry ETF e*(i) "
+       "net of market as the aggregate (lags 2-4)", horizon="1-5d")  # fmt: skip
+def pa60_agg_etf(p, c):
+    return _pa60(p, c, ("etf",))
+
+
+@alpha(f"{_PA60}__1530", FAMILY, "PA60", "PA60 (industry + cluster) with lag 1 added: the fit "
+       "on lags 1-4, and b_1 x the aggregate's return from the close of t-1 to 15:30 of t",
+       horizon="1-5d")  # fmt: skip
+def pa60_1530(p, c):
+    return _pa60(p, c, form="1530")
+
+
+@alpha(f"{_PA60}__1530_mkt", FAMILY, "PA60", "PA60 with the 15:30 lag 1 (industry + cluster), "
+       "market + style", neutral="market+style", horizon="1-5d")  # fmt: skip
+def pa60_1530_mkt(p, c):
+    return _pa60(p, c, form="1530")
+
+
+@alpha(f"{_PA60}__short", FAMILY, "PA60", "PA60's shortcut: (beta on 5-session sums - daily "
+       "beta) x the aggregate's last 3 daily moves, industry + cluster", horizon="1-5d")  # fmt: skip
+def pa60_short(p, c):
+    return _pa60(p, c, form="short")
+
+
+@alpha(f"{_PA60}__ctrl_l1_1530", FAMILY, "PA60", "Control: the 15:30 lag-1 term alone, b_1 x "
+       "the aggregate's return from the close of t-1 to 15:30 of t (industry + cluster, b_1 "
+       "from the lags 1-4 fit)", horizon="1-2d")  # fmt: skip
+def pa60_ctrl_l1_1530(p, c):
+    return _pa60(p, c, form="l1")
+
+
+@alpha(f"{_PA60}__ctrl_sum3_mkt", FAMILY, "PA60", "Control: every b = 1, the industry and "
+       "cluster aggregates' moves of t-1, t-2, t-3 summed, over sd; market + style",
+       neutral="market+style", horizon="1-5d")  # fmt: skip
+def pa60_ctrl_sum3_mkt(p, c):
+    return _pa60(p, c, form="sum3")
+
+
+# ---- batch 2 (post-hoc, after batch 1 and the doubt test in the report). Lags 2-4 carry
+# nothing: their fitted b_k have medians near 0 and are positive for about half the names, and
+# neither the b-weighted pieces nor the raw lagged aggregates predict t + 1 (all |t| < 2). The
+# 15:30 lag-1 term alone (``__ctrl_l1_1530``) is the one strong expression. These split it by
+# aggregate and neutralisation, and refit b_1 without lags 2-4 (``__l1fit_1530``).
+
+
+def _pa60_l1fit(p, c: Ctx, agg: str) -> np.ndarray:
+    """(T, N) b_1 A15_t with b_1 from the fit on (1, A_tau, A_tau-1) alone, shrunk."""
+    key = f"r2pa60_f_{agg}_l1fit"
+    if key not in c._cache:
+        c._cache[key] = _pa60_fit(p, c, agg, (1,), snap1=True)[1]
+    return c._cache[key]
+
+
+def _pa60b(p, c: Ctx, aggs: tuple[str, ...] = ("ind", "cl"), form: str = "l1") -> np.ndarray:
+    f = None
+    for a in aggs:
+        v = _pa60_l1fit(p, c, a) if form == "l1fit" else _pa60_f(p, c, a, form)
+        f = v if f is None else f + v
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = f / _pa60_sd(p, c)
+    return _pa5_fin(p, c, s)
+
+
+@alpha(f"{_PA60}__ctrl_l1_1530_ind", FAMILY, "PA60", "Control: the 15:30 lag-1 term of the "
+       "industry aggregate alone (b_1 from the lags 1-4 fit x the sic2 leave-one-out return "
+       "net of market from the close of t-1 to 15:30 of t)", horizon="1-2d")  # fmt: skip
+def pa60_ctrl_l1_1530_ind(p, c):
+    return _pa60b(p, c, ("ind",))
+
+
+@alpha(f"{_PA60}__ctrl_l1_1530_cl", FAMILY, "PA60", "Control: the 15:30 lag-1 term of the "
+       "cluster aggregate alone", horizon="1-2d")  # fmt: skip
+def pa60_ctrl_l1_1530_cl(p, c):
+    return _pa60b(p, c, ("cl",))
+
+
+@alpha(f"{_PA60}__ctrl_l1_1530_mkt", FAMILY, "PA60", "Control: the 15:30 lag-1 term (industry "
+       "+ cluster), market + style", neutral="market+style", horizon="1-2d")  # fmt: skip
+def pa60_ctrl_l1_1530_mkt(p, c):
+    return _pa60b(p, c)
+
+
+@alpha(f"{_PA60}__l1fit_1530", FAMILY, "PA60", "The 15:30 lag-1 term (industry + cluster) with "
+       "b_1 from a fit on the same-day and lag-1 aggregate only (no lags 2-4)",
+       horizon="1-2d")  # fmt: skip
+def pa60_l1fit_1530(p, c):
+    return _pa60b(p, c, form="l1fit")
