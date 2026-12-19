@@ -4966,3 +4966,466 @@ def in50_yoy_h21(p, c):
        "H = 42", horizon="1-3m")  # fmt: skip
 def in50_yoy_h42(p, c):
     return _yoy50g(p, c, h=42)
+
+
+# =========================================================================== IN61 gift_family_transfer
+# IN61 ``gift_family_transfer``: estate planning rewards moving stock to the family just before
+# it rises (gift tax is set on today's value; a grantor trust pays off only if the stock rises
+# afterwards), so an insider who moves a large block to family trusts is acting on a view that
+# the price is low. The old library treated every large gift as bearish and lost.
+# - Lines: code G non-derivative lines (Form 4/5, no amendments, catalogue I1's filters via
+#   ``_sale_base25``) of officers and directors who are people (PERSON INSIDE), shares > 0.
+#   Related owners (I3): a disposal line reported with the same issuer, trade date and shares
+#   by two owners counts once (the lower CIK).
+# - Family transfer: a G disposal (``acq_disp`` D) whose own ``nature`` names a GRAT or an
+#   annuity, or for which the same owner has a G acquisition (``acq_disp`` A, ``ownership`` I)
+#   dated within 3 calendar days whose ``nature`` names a trust, GRAT, annuity, family member,
+#   LLC, partnership or LP (``FAM61``; word boundaries on son, grat, llc, lp so that "jackson"
+#   or "help" do not match). Point in time: the event's row E is the K of the disposal, or the
+#   K of the earliest matching acquisition line if that is later (the match is known only
+#   then).
+# - Other gift (the doubt-test control, IN62's gift set): a G disposal with no own GRAT nature
+#   and no matching family acquisition known by its K; event row E = its K. ``char``: a G
+#   acquisition of the same owner within 3 days naming a foundation or charity, known by K.
+#   ``all``: every G disposal at its K (the old all-gifts reading). ``fami`` (wider family):
+#   the match may be an indirect G acquisition of any nature but a charity's (many name none);
+#   ``out``: no such match known by K (the stock left the insider's reported holdings).
+# - Per (kind, column, owner, E): val = sum of shares x px(trade date) (the close of the
+#   trade's session, or of E - 1 if that is earlier: bars through E - 1 only); shares on the
+#   column's split basis; frac = shares / STAKE(E - 1) (catalogue I6 via IN27's account
+#   intervals; STAKE(E) + shares when no stake is valid at E - 1); kept if val >= $500,000 or
+#   frac >= 5%. ``found``: STAKEV(E - 1) >= 1% of mcap(E - 1); ``lag``: sessions from the
+#   earliest trade date to E; ``f5``: a Form 5 line; ``ys``: a trade date from 15 November to
+#   31 December; ``ret``: log return over the 126 sessions to E - 1; ``lb``: LB(val).
+# - Score: DEC(x, H) over the events (catalogue I7), x = 1 per owner, H = 120 (NaN on sessions
+#   with fewer than 20 live universe names).
+# Report: docs/alpha_research/reports/insider_trades/IN61.md.
+# Timing: every line counts from its K (public by 15:30); the event is traded at the close of
+# E; trade dates only describe a known gift and pick its price (through E - 1). Look-back: the
+# score reads events H - 1 <= 249 sessions back; an event reads lines (and the close of their
+# trade date) at most STALE61 = 504 sessions before E (later reports are dropped), stake
+# reports 400 days plus 21 sessions, and the 126-session return: at most 249 + 504 = 753
+# sessions (< 1,008).
+
+FAM61 = (
+    r"trust|\bgrats?\b|annuity|family|spouse|wife|husband|child|\bsons?\b|daughter|\bllc\b|"
+    r"partnership|\bl\.?p\.?(\b|$)"
+)
+GRAT61 = r"\bgrats?\b|annuity"
+CHAR61 = r"foundation|found'n|charit|donor|endow"
+MATCH61 = 3  # calendar days between the disposal and the family acquisition
+VMIN61 = 500_000.0  # val >= $500,000 ...
+FMIN61 = 0.05  # ... or >= 5% of STAKE
+H61 = 120  # DEC horizon, sessions
+PROMPT61 = 5  # variant (d): reported within 5 sessions of the trade
+FOUND61 = 0.01  # variant (b): STAKEV >= 1% of mcap
+RET61 = 126  # sessions of the return before E (variant __fall)
+STALE61 = 504  # sessions: a gift reported more than this after its trade date is dropped
+
+
+@lru_cache(maxsize=1)
+def _glines61() -> pl.DataFrame:
+    """Code G non-derivative lines of officers and directors who are people (catalogue I1's
+    filters via ``_sale_base25``; shares > 0): ``security_id``, ``owner_cik``, ``known``,
+    ``trans_date``, ``ad`` (``acq_disp``), ``own`` (``ownership``), ``nat`` (lower-case
+    ``nature``), ``shares``, ``f5`` (Form 5) and ``top`` (CEO, CFO, COO, president or chair on
+    the filing). Disposals reported identically by two owners count once (lower CIK)."""
+    person = ~pl.col("owner_name").fill_null("").str.to_lowercase().str.contains(_ENTITY)
+    officer = pl.col("is_officer").fill_null(False)
+    inside = person & (officer | pl.col("is_director").fill_null(False))
+    title = (
+        pl.when(
+            pl.col("officer_title").is_null()
+            | pl.col("officer_title").str.to_lowercase().str.contains("see remarks")
+        )
+        .then(pl.col("other_text"))
+        .otherwise(pl.col("officer_title"))
+        .fill_null("")
+        .str.to_lowercase()
+        .str.replace_all(_VP, " ")
+    )
+    t = (
+        _sale_base25()
+        .filter(
+            pl.col("code") == "G",
+            ~pl.col("derivative"),
+            pl.col("shares") > 0,
+            pl.col("acq_disp").is_in(["A", "D"]),
+            inside,
+        )  # fmt: skip
+        .select(
+            "issuer_cik",
+            "owner_cik",
+            "known",
+            "trans_date",
+            pl.col("acq_disp").alias("ad"),
+            pl.col("ownership").fill_null("D").alias("own"),
+            pl.col("nature").fill_null("").str.to_lowercase().alias("nat"),
+            "shares",
+            (pl.col("form") == "5").alias("f5"),
+            (officer & title.str.contains(_TOP)).alias("top"),
+        )  # fmt: skip
+        .collect()
+    )
+    key = ["issuer_cik", "trans_date", "shares", "ad"]
+    t = t.filter(
+        (pl.col("ad") == "A") | (pl.col("owner_cik") == pl.col("owner_cik").min().over(key))
+    )
+    from veyra.research.alphas.dx import _ev_common as E
+
+    k = ["security_id", "owner_cik", "known", "trans_date", "ad", "own", "nat", "shares", "f5",
+         "top"]  # fmt: skip
+    return E.with_security(t, "issuer_cik").select(k).sort(k)
+
+
+def _gev61(p, c: Ctx) -> pl.DataFrame:
+    """Cached ``_gev_build61``."""
+    return c.get("r2in61_gev", lambda: _gev_build61(p, c))
+
+
+def _gmatch61(d: pl.DataFrame, a: pl.DataFrame, name: str) -> pl.DataFrame:
+    """For each disposal ``i`` of ``d``, the earliest K row (``name``) of the acquisitions of
+    ``a`` by the same owner at the same column dated within ``MATCH61`` calendar days."""
+    j = d.select("i", "c", "owner_cik", "trans_date").join(
+        a.select("c", "owner_cik", pl.col("trans_date").alias("ta"), pl.col("k").alias(name)),
+        on=["c", "owner_cik"],
+    )  # fmt: skip
+    j = j.filter((pl.col("trans_date") - pl.col("ta")).dt.total_days().abs() <= MATCH61)
+    return j.group_by("i").agg(pl.col(name).min())
+
+
+def _gev_build61(p, c: Ctx) -> pl.DataFrame:
+    """Gift events: one row per (``kind``, column ``c``, ``owner_cik``, row ``r`` = E) with
+    ``val``, ``sh`` (shares, split basis), ``frac``, ``found``, ``lag`` (sessions from the
+    earliest trade date to E), ``f5``, ``top``, ``grat`` (a GRAT or annuity line), ``char``,
+    ``ys`` (a trade date 15 Nov - 31 Dec), ``bps``, ``lb`` and ``ret``. ``kind``: "fam"
+    (family transfers), "fami" (the same with a matching indirect acquisition of any nature
+    but a charity's), "oth" (other gifts: no family match known by K), "out" (no indirect
+    acquisition match known by K: the stock left the insider's reported holdings) and "all"
+    (every disposal at its K)."""
+    g = _glines61()
+    col, rk, rtd = _cols_rows(p, g)
+    ok = (col >= 0) & (rk >= 1) & (rk < p.T) & (rtd >= 0)
+    ln = g.with_columns(pl.Series("c", col), pl.Series("k", rk), pl.Series("td", rtd))
+    ln = ln.filter(pl.Series(ok))
+    acq = ln.filter((pl.col("ad") == "A") & (pl.col("own") == "I"))
+    d = ln.filter(pl.col("ad") == "D").with_row_index("i")
+    d = (
+        d.join(_gmatch61(d, acq.filter(pl.col("nat").str.contains(FAM61)), "ka"), on="i",
+               how="left")
+        .join(_gmatch61(d, acq.filter(pl.col("nat").str.contains(GRAT61)), "kg"), on="i",
+              how="left")
+        .join(_gmatch61(d, ln.filter((pl.col("ad") == "A")
+                                     & pl.col("nat").str.contains(CHAR61)), "kc"), on="i",
+              how="left")
+        .join(_gmatch61(d, acq.filter(~pl.col("nat").str.contains(CHAR61)), "ki"), on="i",
+              how="left")
+    )  # fmt: skip
+    own_g = pl.col("nat").str.contains(GRAT61)
+    k = pl.col("k")
+    ka, ki = pl.col("ka"), pl.col("ki")
+    e_fam = pl.when(own_g).then(k).when(ka.is_not_null()).then(pl.max_horizontal(k, ka))
+    e_fami = pl.when(own_g).then(k).when(ki.is_not_null()).then(pl.max_horizontal(k, ki))
+    oth = ~own_g & (ka.is_null() | (ka > k))
+    out = ~own_g & (ki.is_null() | (ki > k))
+    char = pl.col("kc").is_not_null() & (pl.col("kc") <= k)
+    base = d.with_columns(char.alias("char"))
+    # grat: the disposal names a GRAT, or a GRAT acquisition matches it known by the event row
+    grat = own_g | (pl.col("kg").is_not_null() & (pl.col("kg") <= pl.col("r")))
+    parts = [
+        base.filter(e_fam.is_not_null()).with_columns(e_fam.alias("r"), pl.lit("fam").alias("kind")),
+        base.filter(e_fami.is_not_null()).with_columns(e_fami.alias("r"), pl.lit("fami").alias("kind")),
+        base.filter(oth).with_columns(k.alias("r"), pl.lit("oth").alias("kind")),
+        base.filter(out).with_columns(k.alias("r"), pl.lit("out").alias("kind")),
+        base.with_columns(k.alias("r"), pl.lit("all").alias("kind")),
+    ]  # fmt: skip
+    f = pl.concat([x.with_columns(grat.alias("grat")).select(
+        "kind", "c", "owner_cik", "r", "td", "trans_date", "shares", "f5", "top", "grat", "char"
+    ) for x in parts]).filter(
+        (pl.col("r") < p.T) & (pl.col("r") - pl.col("td") <= STALE61))  # fmt: skip
+    r, cc, td = f["r"].to_numpy(), f["c"].to_numpy(), f["td"].to_numpy()
+    rpx = np.minimum(td, r - 1)
+    px = np.asarray(p.close[rpx, cc], dtype=np.float64)
+    sc = _scum27(p, c)
+    sh = f["shares"].to_numpy()
+    md = f["trans_date"].dt.month().cast(pl.Int32) * 100 + f["trans_date"].dt.day().cast(pl.Int32)
+    md = md.to_numpy()
+    f = f.with_columns(
+        pl.Series("v", sh * px).fill_nan(None), pl.Series("sh", sh / sc[td, cc]),
+        pl.Series("ys1", md >= 1115),
+    )  # fmt: skip
+    ev = (
+        f.group_by("kind", "c", "owner_cik", "r")
+        .agg(
+            pl.col("v").fill_null(0.0).sum().alias("val"),
+            pl.col("sh").sum(),
+            pl.col("td").min(),
+            pl.col("f5").any(),
+            pl.col("top").any(),
+            pl.col("grat").any(),
+            pl.col("char").any(),
+            pl.col("ys1").any().alias("ys"),
+        )  # fmt: skip
+        .sort("kind", "r", "c", "owner_cik")
+    )
+    # STAKE before the gift (catalogue I6): at E - 1, or at E plus the gift when none is valid
+    sk = _stake_acct32(p, c)
+    oc = ["c", "owner_cik"]
+    q = ev.select(oc + ["r"]).unique().with_columns((pl.col("r") - 1).alias("r1"))
+    s0 = _stake_at32(sk, q, "r1").rename({"stk": "s0"})
+    s1 = _stake_at32(sk, q, "r").rename({"stk": "s1"})
+    ev = (
+        ev.with_columns((pl.col("r") - 1).alias("r1"))
+        .join(s0, on=oc + ["r1"], how="left")
+        .join(s1, on=oc + ["r"], how="left")
+    )
+    pre = pl.when(pl.col("s0") > 0).then(pl.col("s0")).otherwise(pl.col("s1") + pl.col("sh"))
+    ev = ev.with_columns(pre.alias("stk")).drop("s0", "s1", "r1")
+    r, cc = ev["r"].to_numpy(), ev["c"].to_numpy()
+    mcap = np.asarray(c.fund("mcap")[r - 1, cc], dtype=np.float64)
+    cl = np.asarray(p.close[r - 1, cc], dtype=np.float64)
+    lp = np.asarray(p.logp, dtype=np.float64)
+    stk = ev["stk"].fill_null(np.nan).to_numpy()
+    val = ev["val"].fill_null(np.nan).to_numpy()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mc = np.where(mcap > 0, mcap, np.nan)
+        stakev = stk * sc[r - 1, cc] * cl
+        bps = 1e4 * val / mc
+        ret = np.where(r > RET61, lp[r - 1, cc] - lp[np.maximum(r - 1 - RET61, 0), cc], np.nan)
+        frac = ev["sh"].to_numpy() / np.where(stk > 0, stk, np.nan)
+    return ev.with_columns(
+        pl.Series("frac", frac).fill_nan(None), pl.Series("found", stakev >= FOUND61 * mc),
+        (pl.col("r") - pl.col("td")).alias("lag"), pl.Series("bps", bps).fill_nan(None),
+        pl.Series("lb", np.minimum(np.log1p(bps), LB_CAP)).fill_nan(None),
+        pl.Series("ret", ret).fill_nan(None),
+    ).drop("td")  # fmt: skip
+
+
+def _sel61(p, c: Ctx, kind: str = "fam", vmin: float = VMIN61, fmin: float = FMIN61,
+           where=None) -> pl.DataFrame:  # fmt: skip
+    """The events of ``kind`` with val >= ``vmin`` or frac >= ``fmin`` (``where``: a polars
+    filter on them)."""
+    ev = _gev61(p, c).filter(pl.col("kind") == kind)
+    ev = ev.filter(((pl.col("val") >= vmin) | (pl.col("frac") >= fmin)).fill_null(False))
+    return ev if where is None else ev.filter(where)
+
+
+def _sc61(p, c: Ctx, kind: str = "fam", h: int = H61, x: str = "one", **kw) -> np.ndarray:
+    """DEC(x, h) over ``_sel61``'s events; x = 1 per owner ("one") or LB(val) ("lb")."""
+    ev = _sel61(p, c, kind, **kw)
+    xx = np.ones(ev.height) if x == "one" else ev[x].fill_null(np.nan).to_numpy()
+    return _dec(p, c, ev, xx, h)
+
+
+_N61 = "r2_in61_gift_family_transfer"
+_DESC61 = (
+    "IN61: stock moved to the family when it is cheap. Family transfer: a code G disposal by an "
+    "officer or director (person) whose own nature names a GRAT or annuity, or with a G "
+    "acquisition by the same owner in an indirect account named as a trust, GRAT, annuity, "
+    "family member, LLC or partnership dated within 3 calendar days (counted from the later "
+    "K of the pair); per owner and known session, worth >= $500,000 at the trade's close or "
+    ">= 5% of the owner's stake"
+)
+_DEC61 = "; x = 1 per owner, score DEC(x, H) from the event's K"
+_OTH61 = (
+    "IN61 doubt-test control (IN62's gift set): code G disposals by officers and directors "
+    "(people) with no GRAT nature and no matching family acquisition known by their K; per "
+    "owner and known session, worth >= $500,000 at the trade's close or >= 5% of the owner's "
+    "stake; x = +1 per owner (the same sign as the family transfers), score DEC(x, H)"
+)
+
+
+@alpha(_N61, FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120", horizon="3-12m")
+def in61_main(p, c):
+    return _sc61(p, c)
+
+
+@alpha(f"{_N61}__h60", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 60 (variant a)",
+       horizon="1-3m")  # fmt: skip
+def in61_h60(p, c):
+    return _sc61(p, c, h=60)
+
+
+@alpha(f"{_N61}__h250", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 250 (variant a)",
+       horizon="3-12m")  # fmt: skip
+def in61_h250(p, c):
+    return _sc61(p, c, h=250)
+
+
+@alpha(f"{_N61}__z", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; winsorised z transform "
+       "(the sparse book sized by the decayed sum)", horizon="3-12m", transform="z")  # fmt: skip
+def in61_z(p, c):
+    return _sc61(p, c)
+
+
+@alpha(f"{_N61}__mkt", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; neutralised to market and "
+       "style instead of industry", horizon="3-12m", neutral="market+style")  # fmt: skip
+def in61_mkt(p, c):
+    return _sc61(p, c)
+
+
+@alpha(f"{_N61}__ctrl_oth", FAMILY, "IN61", _OTH61 + ", H = 120", horizon="3-12m")
+def in61_ctrl_oth(p, c):
+    return _sc61(p, c, kind="oth")
+
+
+@alpha(f"{_N61}__ctrl_all", FAMILY, "IN61", _OTH61.replace(
+    "with no GRAT nature and no matching family acquisition known by their K", "of any "
+    "recipient (the old all-gifts reading)") + ", H = 120", horizon="3-12m")  # fmt: skip
+def in61_ctrl_all(p, c):
+    return _sc61(p, c, kind="all")
+
+
+@alpha(f"{_N61}__found", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; owners whose stake is "
+       "worth >= 1% of the market cap at E - 1 only (founders, variant b)", horizon="3-12m")  # fmt: skip
+def in61_found(p, c):
+    return _sc61(p, c, where=pl.col("found"))
+
+
+@alpha(f"{_N61}__nofound", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; owners whose stake is "
+       "worth < 1% of the market cap at E - 1 (not founders; the contrast to variant b)",
+       horizon="3-12m")  # fmt: skip
+def in61_nofound(p, c):
+    return _sc61(p, c, where=~pl.col("found"))
+
+
+@alpha(f"{_N61}__v250k", FAMILY, "IN61", _DESC61.replace("$500,000", "$250,000") + _DEC61
+       + ", H = 120 (variant c)", horizon="3-12m")  # fmt: skip
+def in61_v250k(p, c):
+    return _sc61(p, c, vmin=250_000.0)
+
+
+@alpha(f"{_N61}__v2m", FAMILY, "IN61", _DESC61.replace("$500,000", "$2,000,000") + _DEC61
+       + ", H = 120 (variant c)", horizon="3-12m")  # fmt: skip
+def in61_v2m(p, c):
+    return _sc61(p, c, vmin=2_000_000.0)
+
+
+@alpha(f"{_N61}__prompt", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; only events whose "
+       "earliest trade date is at most 5 sessions before E (prompt reports, variant d)",
+       horizon="3-12m")  # fmt: skip
+def in61_prompt(p, c):
+    return _sc61(p, c, where=pl.col("lag") <= PROMPT61)
+
+
+@alpha(f"{_N61}__late", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; only events whose "
+       "earliest trade date is more than 5 sessions before E (late reports, the contrast to "
+       "variant d)", horizon="3-12m")  # fmt: skip
+def in61_late(p, c):
+    return _sc61(p, c, where=pl.col("lag") > PROMPT61)
+
+
+@alpha(f"{_N61}__grat", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; only transfers with a "
+       "GRAT or annuity named (on the disposal or the matching acquisition)", horizon="3-12m")  # fmt: skip
+def in61_grat(p, c):
+    return _sc61(p, c, where=pl.col("grat"))
+
+
+@alpha(f"{_N61}__offseas", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; only transfers with no "
+       "trade date from 15 November to 31 December (a chosen date, not the tax calendar)",
+       horizon="3-12m")  # fmt: skip
+def in61_offseas(p, c):
+    return _sc61(p, c, where=~pl.col("ys"))
+
+
+@alpha(f"{_N61}__fall", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; only transfers after a "
+       "fall (log return over the 126 sessions to E - 1 below 0: the stock is cheap)",
+       horizon="3-12m")  # fmt: skip
+def in61_fall(p, c):
+    return _sc61(p, c, where=pl.col("ret") < 0)
+
+
+@alpha(f"{_N61}__lb_z", FAMILY, "IN61", _DESC61 + "; x = LB(val) (ln(1 + bps of the market cap "
+       "at E - 1), capped at ln 51) per owner, score DEC(x, 120); winsorised z transform",
+       horizon="3-12m", transform="z")  # fmt: skip
+def in61_lb_z(p, c):
+    return _sc61(p, c, x="lb")
+
+
+@alpha(f"{_N61}__small", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; traded in the less "
+       "liquid half of the universe only (63-session dollar volume through t-1)",
+       horizon="3-12m", gated=True)  # fmt: skip
+def in61_small(p, c):
+    return ops.gate(_sc61(p, c), _half(c, True))
+
+
+@alpha(f"{_N61}__large", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; traded in the more "
+       "liquid half of the universe only (63-session dollar volume through t-1)",
+       horizon="3-12m", gated=True)  # fmt: skip
+def in61_large(p, c):
+    return ops.gate(_sc61(p, c), _half(c, False))
+
+
+@alpha(f"{_N61}__wide", FAMILY, "IN61", _DESC61.replace("in an indirect account named as a trust, "
+       "GRAT, annuity, family member, LLC or partnership", "in an indirect account of any "
+       "nature but a charity's (the stock stays in the insider's reported holdings)") + _DEC61
+       + ", H = 120", horizon="3-12m")  # fmt: skip
+def in61_wide(p, c):
+    return _sc61(p, c, kind="fami")
+
+
+@alpha(f"{_N61}__ctrl_out", FAMILY, "IN61", _OTH61.replace("no matching family acquisition",
+       "no matching indirect acquisition of any nature (the stock left the insider's reported "
+       "holdings)") + ", H = 120", horizon="3-12m")  # fmt: skip
+def in61_ctrl_out(p, c):
+    return _sc61(p, c, kind="out")
+
+
+@alpha(f"{_N61}__ctrl_char", FAMILY, "IN61", _OTH61 + ", H = 120; only gifts with a matching G "
+       "acquisition of the same owner naming a foundation or charity (IN62 variant b)",
+       horizon="3-12m")  # fmt: skip
+def in61_ctrl_char(p, c):
+    return _sc61(p, c, kind="oth", where=pl.col("char"))
+
+
+# IN61 batch 3, written after batches 1-2 and the event study: the wider family set (any
+# indirect account but a charity's), its horizon, promptness and owners; and the doubt-test
+# control at the same horizon.
+_WIDE61 = _DESC61.replace(
+    "in an indirect account named as a trust, GRAT, annuity, family member, LLC or partnership",
+    "in an indirect account of any nature but a charity's (the stock stays in the insider's "
+    "reported holdings)",
+)
+
+
+@alpha(f"{_N61}__wide_h250", FAMILY, "IN61", _WIDE61 + _DEC61 + ", H = 250", horizon="3-12m")
+def in61_wide_h250(p, c):
+    return _sc61(p, c, kind="fami", h=250)
+
+
+@alpha(f"{_N61}__wide_prompt", FAMILY, "IN61", _WIDE61 + _DEC61 + ", H = 120; only events whose "
+       "earliest trade date is at most 5 sessions before E (prompt reports)", horizon="3-12m")  # fmt: skip
+def in61_wide_prompt(p, c):
+    return _sc61(p, c, kind="fami", where=pl.col("lag") <= PROMPT61)
+
+
+@alpha(f"{_N61}__wide_nofound", FAMILY, "IN61", _WIDE61 + _DEC61 + ", H = 120; owners whose "
+       "stake is worth < 1% of the market cap at E - 1 (not founders)", horizon="3-12m")  # fmt: skip
+def in61_wide_nofound(p, c):
+    return _sc61(p, c, kind="fami", where=~pl.col("found"))
+
+
+@alpha(f"{_N61}__wide_mkt", FAMILY, "IN61", _WIDE61 + _DEC61 + ", H = 120; neutralised to market "
+       "and style instead of industry", horizon="3-12m", neutral="market+style")  # fmt: skip
+def in61_wide_mkt(p, c):
+    return _sc61(p, c, kind="fami")
+
+
+@alpha(f"{_N61}__nofound_prompt", FAMILY, "IN61", _DESC61 + _DEC61 + ", H = 120; owners whose "
+       "stake is worth < 1% of the market cap at E - 1 (not founders), events whose earliest "
+       "trade date is at most 5 sessions before E (prompt reports)", horizon="3-12m")  # fmt: skip
+def in61_nofound_prompt(p, c):
+    return _sc61(p, c, where=~pl.col("found") & (pl.col("lag") <= PROMPT61))
+
+
+@alpha(f"{_N61}__ctrl_all_h250", FAMILY, "IN61", _OTH61.replace(
+    "with no GRAT nature and no matching family acquisition known by their K", "of any "
+    "recipient (the old all-gifts reading)") + ", H = 250", horizon="3-12m")  # fmt: skip
+def in61_ctrl_all_h250(p, c):
+    return _sc61(p, c, kind="all", h=250)
+
+
+@alpha(f"{_N61}__wide_h60", FAMILY, "IN61", _WIDE61 + _DEC61 + ", H = 60 (shorter hold)",
+       horizon="1-3m")  # fmt: skip
+def in61_wide_h60(p, c):
+    return _sc61(p, c, kind="fami", h=60)
