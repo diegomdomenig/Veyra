@@ -5811,3 +5811,363 @@ def pa32_1530_z_exj(p, c):
        "transform (like-for-like with __1530_z)", horizon="1-3m", transform="z")  # fmt: skip
 def pa32_ctrl_pa23_1530_z(p, c):
     return _pa32(p, c, "ctrl", snap=True)
+
+
+# --------------------------------------------------------------------------- PA36
+#
+# PA36 ``slow_twins``: some pairs share fundamentals (their weekly returns correlate highly) but
+# at least one leg adjusts slowly (their daily returns correlate much less: the Epps effect). In
+# such a pair a daily gap is unfinished price discovery, so it closes. Report:
+# docs/alpha_research/reports/px_stat_arb/PA36.md.
+#
+# Inputs (catalogue shared definitions): e^mkt = x - beta mkt (``_pa25_emkt``: beta = 0.7 b +
+# 0.3, b the 252-session slope of xw on mkt through s - 1); its clipped twin ew = xw - beta mkt
+# is used only to estimate correlations and hedge ratios.
+# Formation at PA5's rebuild rows r (every 21 sessions, ``_pa26_rows``), serving score rows
+# r + 1 .. r + 21, on the 504 sessions of ew ending r (data to t - 1 only): names primary at r
+# with at least 450 of the 504 residuals. rho_d = daily correlation (each name demeaned, a
+# missing day counts 0); rho_w = correlation of the non-overlapping 5-session sums (blocks end
+# at r; ``b10``: 10-session sums). T_5(i): the 5 partners of other cik with the largest
+# rho_w - rho_d among those with rho_w >= the floor (0.5; 0.4 / 0.6 variants). beta_ij = rho_w
+# sd_w(i) / sd_w(j) from the same block sums, clipped to [0.2, 5]. Pairs are directed: i's score
+# averages over i's own list.
+# Controls on the same formation: ``match`` (the catalogue's doubt test: for each T_5 partner j
+# of i, the unused name k of other cik, outside T_5(i), with rho_d(i, k) nearest rho_d(i, j):
+# ordinary correlation peers with the same rho_d, no selection on the weekly-daily gap),
+# ``topd`` (the 5 highest rho_d: ordinary correlation peers), ``topw`` (the 5 highest rho_w,
+# no rho_d term) and ``anti`` (batch 2: the same candidates, rho_w >= 0.5, but the 5 with the
+# smallest rho_w - rho_d); beta as above.
+# Daily (unclipped e^mkt): spread s_ij(u) = e_i(u) - beta_ij e_j(u); gap = sum of s_ij over
+# the n sessions t - n .. t - 1 (all present); sigma_ij = 63-session sd of s_ij through t - 1
+# (at least 40); z_ij = gap / (sigma_ij sqrt n). Stop (shared guard): a pair with |z| > 4 at a
+# score row of the period is dropped from that row to the next rebuild. Stock score = minus the
+# mean z over its live pairs. ``slow``: only pairs where i is the leg with fewer trades (median
+# daily trades over the 63 sessions to r). ``exj``: pairs with a JUMP on either leg in t-5 ..
+# t-1 left out. Then PA1's guards (STALE, YOUNG, PIN), demeaning and +-3 robust-sd winsorising.
+
+_U = "r2_pa36_slow_twins"
+_PA36_W = 504
+_PA36_K = 5
+_PA36_MINOBS = 450
+_PA36_SD = 63
+_PA36_BETA = (0.2, 5.0)
+# selection -> (block length, rho_w floor, kind)
+_PA36_SELS = {"f50": (5, 0.5, "gap"), "f40": (5, 0.4, "gap"), "f60": (5, 0.6, "gap"),
+              "b10": (10, 0.5, "gap"), "match": (5, 0.5, "match"), "topd": (5, None, "topd"),
+              "topw": (5, None, "topw"), "f70": (5, 0.7, "gap"), "anti": (5, 0.5, "anti")}  # fmt: skip
+
+
+def _pa36_ew(p, c: Ctx) -> np.ndarray:
+    """(T, N) the clipped market residual xw - beta mkt (estimation only)."""
+    return c.get("r2pa36_ew", lambda: _xw(p, c) - _pa25_beta(p, c) * _pa25_mkt(p, c)[:, None])
+
+
+def _pa36_corr(Z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Correlation matrix and sd of the (already demeaned, zero-filled) columns of Z."""
+    G = Z.T @ Z
+    sd = np.sqrt(np.clip(np.diag(G), 0.0, None))
+    sd = np.where(sd > 0, sd, np.nan)
+    return G / np.outer(sd, sd), sd
+
+
+def _pa36_mats(p, c: Ctx, r: int, cik: np.ndarray) -> dict | None:
+    """The formation matrices at row r: {"qc", "rd", "rw": {5: (rho_w, sd_w), 10: ...}, "ban"}
+    (``ban``: the name itself and other lines of its company)."""
+    W = _PA36_W
+    w0 = r - W + 1
+    if w0 < 0:
+        return None
+    X = np.asarray(_pa36_ew(p, c)[w0 : r + 1], dtype=np.float64)
+    okc = p.primary[r] & (np.isfinite(X).sum(0) >= _PA36_MINOBS)
+    qc = np.flatnonzero(okc)
+    if len(qc) < 40:
+        return None
+    X = X[:, qc]
+    fin = np.isfinite(X)
+    mu = np.where(fin, X, 0.0).sum(0) / fin.sum(0)
+    Z = np.where(fin, X - mu, 0.0)
+    rd, _ = _pa36_corr(Z)
+    rw = {}
+    for b in (5, 10):
+        m = (W // b) * b
+        B = Z[W - m :].reshape(m // b, b, len(qc)).sum(1)
+        rw[b] = _pa36_corr(B - B.mean(0))
+    ck = cik[qc]
+    ban = ck[:, None] == ck[None, :]
+    np.fill_diagonal(ban, True)
+    return {"qc": qc, "rd": rd, "rw": rw, "ban": ban}
+
+
+def _pa36_top(key: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
+    """(row, col) of each row's k largest finite entries of key (-inf = not allowed)."""
+    kk = min(k, key.shape[1] - 1)
+    idx = np.argpartition(-key, kk - 1, axis=1)[:, :kk]
+    v = np.take_along_axis(key, idx, 1)
+    rr = np.broadcast_to(np.arange(key.shape[0])[:, None], idx.shape)
+    ok = np.isfinite(v)
+    return rr[ok], idx[ok]
+
+
+def _pa36_match(rd: np.ndarray, ban: np.ndarray, i: np.ndarray, j: np.ndarray):
+    """For each (i, j) of T_5, the unused partner k of i (not banned, outside T_5(i)) with
+    rho_d(i, k) nearest rho_d(i, j), chosen in the order of i's list."""
+    used = ban.copy()
+    used[i, j] = True
+    first = np.r_[True, i[1:] != i[:-1]]  # i is sorted: slot = position in its stock's list
+    run = np.cumsum(first) - 1
+    starts = np.flatnonzero(first)
+    slot = np.arange(len(i)) - starts[run]
+    ki, kk = [], []
+    for s in range(int(slot.max()) + 1 if len(i) else 0):
+        sel = slot == s
+        ii, jj = i[sel], j[sel]
+        D = np.abs(rd[ii] - rd[ii, jj][:, None])
+        D[used[ii]] = np.inf
+        k = np.argmin(D, axis=1)
+        ok = np.isfinite(D[np.arange(len(ii)), k])
+        ki.append(ii[ok])
+        kk.append(k[ok])
+        used[ii[ok], k[ok]] = True
+    if not ki:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    return np.concatenate(ki), np.concatenate(kk)
+
+
+def _pa36_one(p, c: Ctx, r: int, cik: np.ndarray, trades: bool = True) -> dict | None:
+    """One formation at row r: {sel: (st, pt, beta, rho_w, rho_d)} (absolute columns) and
+    "tr": the median daily trades over the 63 sessions to r ((N,), NaN outside the set)."""
+    M = _pa36_mats(p, c, r, cik)
+    if M is None:
+        return None
+    qc, rd, rw, ban = M["qc"], M["rd"], M["rw"], M["ban"]
+    out: dict = {}
+    for sel, (b, floor, kind) in _PA36_SELS.items():
+        w, sdw = rw[b]
+        with np.errstate(invalid="ignore"):
+            if kind == "gap":
+                key = np.where(~ban & (w >= floor) & np.isfinite(rd), w - rd, -np.inf)
+            elif kind == "topd":
+                key = np.where(~ban & np.isfinite(rd), rd, -np.inf)
+            elif kind == "topw":
+                key = np.where(~ban & np.isfinite(w), w, -np.inf)
+            elif kind == "anti":  # the reverse selection: the smallest rho_w - rho_d
+                key = np.where(~ban & (w >= floor) & np.isfinite(rd), rd - w, -np.inf)
+        if kind == "match":
+            i0, j0 = out["_f50ij"]
+            i, j = _pa36_match(np.where(np.isfinite(rd), rd, np.inf), ban, i0, j0)
+        else:
+            i, j = _pa36_top(key, _PA36_K)
+        beta = np.clip(w[i, j] * sdw[i] / sdw[j], *_PA36_BETA)
+        good = np.isfinite(beta)
+        i, j = i[good], j[good]
+        if sel == "f50":
+            out["_f50ij"] = (i, j)
+        out[sel] = (qc[i].astype(np.int32), qc[j].astype(np.int32), beta[good],
+                    w[i, j].astype(np.float32), rd[i, j].astype(np.float32))  # fmt: skip
+    out.pop("_f50ij")
+    if trades:
+        tr = np.full(p.N, np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            tr[qc] = np.nanmedian(np.asarray(p.trades[max(r - 62, 0) : r + 1][:, qc],
+                                             dtype=np.float64), 0)  # fmt: skip
+        out["tr"] = tr
+    return out
+
+
+def _pa36_cik(p) -> np.ndarray:
+    return np.array([hash(v) if v else -1 - i for i, v in enumerate(p.cik)], dtype=np.int64)
+
+
+def _pa36_rebuilds(p, c: Ctx) -> dict:
+    """{r: ``_pa36_one``} for every rebuild row the score rows need (PA26's rows)."""
+    key = "r2pa36_rb"
+    if key not in c._cache:
+        cik = _pa36_cik(p)
+        out = {}
+        for r in _pa26_rows(p, c):
+            one = _pa36_one(p, c, r, cik)
+            if one is not None:
+                out[r] = one
+        c._cache[key] = out
+    return c._cache[key]
+
+
+def _pa36_build(p, c: Ctx, sel: str = "f50", n: int = 5, slow: bool = False,
+                exj: bool = False, snap: bool = False) -> np.ndarray:  # fmt: skip
+    """(T, N) at the score row t (before the guards; high = the stock is rich against its
+    partners): the mean over the stock's live pairs of z_ij = gap / (sigma sqrt n). ``snap``
+    (post-hoc lever): the gap is the n - 1 full sessions to t - 1 plus the partial day t to
+    15:30 (same beta and sigma); the stop still runs on the full-session z, and a 15:30 reading
+    above 4 in size is left out."""
+    import scipy.sparse as sp
+
+    rb = _pa36_rebuilds(p, c)
+    T, N, L = p.T, p.N, _PA36_SD
+    e = _pa25_emkt(p, c)
+    e15 = _pa25_emkt(p, c, True) if snap else None
+    jmp = _jump_recent(p, c) if exj else None
+    out = np.full((T, N), np.nan, dtype=c.float_dtype)
+    for r, d in rb.items():
+        t0, t1 = r + 1, min(r + 1 + _PA5_EVERY, T)
+        st, pt, be = d[sel][:3]
+        if slow:
+            with np.errstate(invalid="ignore"):
+                k = d["tr"][st] < d["tr"][pt]
+            st, pt, be = st[k], pt[k], be[k]
+        if t0 >= t1 or len(st) == 0:
+            continue
+        a = r - L + 1  # first data row read (sigma of the first score row)
+        Ee = np.asarray(e[a : t1 - 1], dtype=np.float64)
+        S = Ee[:, st] - be * Ee[:, pt]
+        fin = np.isfinite(S)
+        S0 = np.where(fin, S, 0.0)
+        z0 = np.zeros((1, S.shape[1]))
+        cs = np.vstack([z0, np.cumsum(S0, 0)])
+        c2 = np.vstack([z0, np.cumsum(S0 * S0, 0)])
+        cn = np.vstack([z0, np.cumsum(fin, 0)])
+        rows = np.arange(t0, t1)
+        x = rows - a  # exclusive end of each score row's data (row t - 1 included)
+        m = cn[x] - cn[x - L]
+        s1, s2 = cs[x] - cs[x - L], c2[x] - c2[x - L]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            sd = np.sqrt(np.clip((s2 - s1 * s1 / m) / (m - 1), 0.0, None))
+            sd = np.where((m >= 40) & (sd > 0), sd, np.nan)
+            g = np.where(cn[x] - cn[x - n] == n, cs[x] - cs[x - n], np.nan)
+            z = g / (sd * np.sqrt(n))
+            stop = np.maximum.accumulate(np.abs(z) > 4, axis=0)
+            if snap:
+                E15 = np.asarray(e15[rows], dtype=np.float64)
+                s15 = E15[:, st] - be * E15[:, pt]
+                g15 = np.where(cn[x] - cn[x - n + 1] == n - 1, cs[x] - cs[x - n + 1], np.nan)
+                z = (g15 + s15) / (sd * np.sqrt(n))
+                z = np.where(np.abs(z) <= 4, z, np.nan)
+        live = np.isfinite(z) & ~stop
+        if exj:
+            jr = jmp[rows]
+            live &= ~(jr[:, st] | jr[:, pt])
+        E = len(st)
+        A = sp.csr_matrix((np.ones(E), (np.arange(E), st)), shape=(E, N))
+        num = (A.T @ np.where(live, z, 0.0).T).T
+        den = (A.T @ live.T.astype(np.float64)).T
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[rows] = np.where(den > 0, num / den, np.nan)
+    return out
+
+
+def _pa36(p, c: Ctx, sel: str = "f50", n: int = 5, slow: bool = False, exj: bool = False,
+          snap: bool = False) -> np.ndarray:  # fmt: skip
+    """The score after the guards: minus the stock's mean pair z."""
+    key = f"r2pa36_{sel}_{n}_{int(slow)}_{int(exj)}_{int(snap)}"
+    if key not in c.cached_keys():
+        c._cache[key] = _pa36_build(p, c, sel, n, slow, exj, snap)
+    return _pa5_fin(p, c, -c._cache[key])
+
+
+# ---- batch 1 (planned before any result): the catalogue's form (floor 0.5, 5-session sums and
+# blocks), its grid (floor 0.4 / 0.6, sums over 3 / 10, 10-session blocks, the slow leg only),
+# [exJ], and three controls on the same formation: ordinary peers with the same rho_d (the
+# catalogue's doubt test), the top 5 by rho_d and the top 5 by rho_w
+
+
+@alpha(_U, FAMILY, "PA36", "Minus the mean over the stock's 5 slow twins (other cik, weekly "
+       "residual correlation >= 0.5, largest weekly minus daily correlation over 504 sessions, "
+       "re-formed every 21) of the 5-session gap e_i - beta e_j over its 63-session sd x sqrt 5, "
+       "beta from 5-session sums; bars to t-1", horizon="1w")  # fmt: skip
+def pa36_main(p, c):
+    return _pa36(p, c, "f50")
+
+
+@alpha(f"{_U}__fl40", FAMILY, "PA36", "PA36 with the weekly correlation floor at 0.4",
+       horizon="1w")  # fmt: skip
+def pa36_fl40(p, c):
+    return _pa36(p, c, "f40")
+
+
+@alpha(f"{_U}__fl60", FAMILY, "PA36", "PA36 with the weekly correlation floor at 0.6",
+       horizon="1w")  # fmt: skip
+def pa36_fl60(p, c):
+    return _pa36(p, c, "f60")
+
+
+@alpha(f"{_U}__n3", FAMILY, "PA36", "PA36 with the gap summed over 3 sessions", horizon="1w")
+def pa36_n3(p, c):
+    return _pa36(p, c, "f50", n=3)
+
+
+@alpha(f"{_U}__n10", FAMILY, "PA36", "PA36 with the gap summed over 10 sessions", horizon="1-2w")
+def pa36_n10(p, c):
+    return _pa36(p, c, "f50", n=10)
+
+
+@alpha(f"{_U}__b10", FAMILY, "PA36", "PA36 with the weekly correlation (and beta) from "
+       "non-overlapping 10-session sums", horizon="1w")  # fmt: skip
+def pa36_b10(p, c):
+    return _pa36(p, c, "b10")
+
+
+@alpha(f"{_U}__slow", FAMILY, "PA36", "PA36 scoring only the leg with fewer trades (median daily "
+       "trades over the 63 sessions to the rebuild)", horizon="1w")  # fmt: skip
+def pa36_slow(p, c):
+    return _pa36(p, c, "f50", slow=True)
+
+
+@alpha(f"{_U}__exj", FAMILY, "PA36", "PA36 leaving out pairs with a JUMP day on either leg in "
+       "the last 5 sessions", horizon="1w")  # fmt: skip
+def pa36_exj(p, c):
+    return _pa36(p, c, "f50", exj=True)
+
+
+@alpha(f"{_U}__ctrl_match", FAMILY, "PA36", "Control (doubt test): the same gap score against "
+       "ordinary correlation peers with the same daily correlation as each slow twin, chosen "
+       "without the weekly-daily gap", horizon="1w")  # fmt: skip
+def pa36_ctrl_match(p, c):
+    return _pa36(p, c, "match")
+
+
+@alpha(f"{_U}__ctrl_topd", FAMILY, "PA36", "Control: the same gap score against the 5 peers with "
+       "the highest daily residual correlation", horizon="1w")  # fmt: skip
+def pa36_ctrl_topd(p, c):
+    return _pa36(p, c, "topd")
+
+
+@alpha(f"{_U}__ctrl_topw", FAMILY, "PA36", "Control: the same gap score against the 5 peers with "
+       "the highest weekly residual correlation, no daily term", horizon="1w")  # fmt: skip
+def pa36_ctrl_topw(p, c):
+    return _pa36(p, c, "topw")
+
+
+# ---- batch 2 (added after seeing batch 1; diagnosis on ex rows, scratch diag.py): the
+# weekly-daily gap is sampling noise. Across disjoint 504-session windows its correlation over
+# candidate pairs is 0.007; T_5 pairs selected at 0.122 show 0.007 two years later (all
+# candidates 0.006); the partner sets overlap less than random candidates do (0.24 against
+# 0.28; consecutive rebuilds 0.47 against 0.43). Most stocks have fewer than 5 candidates, so
+# T_5 is close to "every peer with rho_w >= 0.5", and the floor carries the result (0.4 / 0.5 /
+# 0.6: 0.98 / 1.07 / 1.16 at h0). Tests: the reverse selection on the same candidates (the
+# direct test of the selection), the floor at 0.7 (the edge of the plateau), and PA32's 15:30
+# lever on the main and on the matched control (post-hoc, like for like)
+
+
+@alpha(f"{_U}__ctrl_anti", FAMILY, "PA36", "Control: the same candidates (weekly correlation "
+       ">= 0.5) but the 5 with the smallest weekly minus daily correlation (fast twins)",
+       horizon="1w")  # fmt: skip
+def pa36_ctrl_anti(p, c):
+    return _pa36(p, c, "anti")
+
+
+@alpha(f"{_U}__fl70", FAMILY, "PA36", "PA36 with the weekly correlation floor at 0.7",
+       horizon="1w")  # fmt: skip
+def pa36_fl70(p, c):
+    return _pa36(p, c, "f70")
+
+
+@alpha(f"{_U}__1530", FAMILY, "PA36", "PA36 with the gap ending at 15:30 of t: the last 4 full "
+       "sessions plus the partial day (same beta and sd)", horizon="1w")  # fmt: skip
+def pa36_1530(p, c):
+    return _pa36(p, c, "f50", snap=True)
+
+
+@alpha(f"{_U}__ctrl_match_1530", FAMILY, "PA36", "Control: __ctrl_match with the gap ending at "
+       "15:30 of t (like for like with __1530)", horizon="1w")  # fmt: skip
+def pa36_ctrl_match_1530(p, c):
+    return _pa36(p, c, "match", snap=True)
