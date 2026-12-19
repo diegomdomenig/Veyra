@@ -3256,3 +3256,600 @@ def fq53_split_plag5(p, c):
 @_fq53("__split_plag5_small", "__split_plag5 outside the 1,000 largest names only", gated=True)
 def fq53_split_plag5_small(p, c):
     return ops.gate(fq53_split_plag5(p, c), ~_fq53_top(c))
+
+
+# --------------------------------------------------------------------------- FQ66 value_remeasured_composite
+# If value is mismeasured, not dead, a composite of the corrected measures should work where the
+# old composite of book, earnings, cash-flow and sales yields did not (Goncalves and Leonard
+# 2023). Report: docs/alpha_research/reports/fu_levels/FQ66.md.
+# Components (catalogue), each a raw yield ranked within its 2-digit SIC (irank), ex-financials:
+# IBE / market cap (FQ46a, FQ46's frame and builder); owner earnings / EV (FQ49a, FQ49's frame);
+# (gross profit - stock pay) / EV (FQ50b); margin-normalised operating income / EV (FQ55c);
+# covered net payout / market cap (FQ58a); taxable income / market cap (FQ69). FQ50, FQ55, FQ58
+# and FQ69 are built here in their minimal catalogue form, as FQ66 components (those theses get
+# their own implementations later). EV is FQ49's: market cap at the previous close plus net debt
+# laid on FQ49's timing, floored at 0.1 x market cap.
+# Timing (decision 15): each new component has its own frame, one row per (cik, period end) with
+# its core items tagged, dated t_Q = the latest ``avail`` of those; every other input of the
+# period, and every lagged year, counts only if public by t_Q. Input rows whose period end is
+# less than 10 days before their ``avail`` are dropped (FQ16). Tax quantities are missing for
+# period ends in the TCJA window (2017-12-01 to 2018-12-31).
+# Look-back (decision 12): the catalogue's 5-year mean margin runs as its 4-year version (TTM
+# margins at lags 0, 4, 8 and 12 quarters: 16 quarters of flows). At each session the score uses
+# that median where its oldest input's ``avail`` is at most 1,440 calendar days old, else the
+# 3-year median (lags 0, 4, 8) under the same rule, else NaN. FQ46's capital stocks follow
+# FQ46's rule; everything else reads at most 4 quarters.
+
+_FQ66_TCJA = (date(2017, 12, 1), date(2018, 12, 31))  # period ends with tax quantities missing
+_FQ66_MAX_AGE = 1440  # calendar days, oldest input avail to session (< 1,008 sessions)
+_FQ66_NE = {4: (0, 4, 8, 12), 3: (0, 4, 8)}  # margin windows: points -> annual lags used
+_FQ66_COMPS = ("ibe", "oey", "gpev", "ney", "npy", "tiy")
+_FQ66_NEED = 3  # components a composite needs
+
+
+def _fq66_wide(items: list[str]) -> pl.DataFrame:
+    """``dx._fn_data.wide`` of ``items`` without input rows whose period end is less than 10
+    days before their ``avail`` (as FQ16)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = D.long_items(items).filter(
+        (pl.col("avail") - pl.col("end")).dt.total_days() >= _FQ16_MIN_LAG
+    )
+    w = None
+    for it in items:
+        part = df.filter(pl.col("item") == it).select(
+            "cik", "end", pl.col("value").alias(it), pl.col("avail").alias(f"{it}__av")
+        )
+        w = part if w is None else w.join(part, on=["cik", "end"], how="full", coalesce=True)
+    return w.sort("cik", "end")
+
+
+def _fq66_pub(it: str) -> pl.Expr:
+    """The period's value of ``it`` if public by the row's t_Q (column ``tq``)."""
+    return pl.when(pl.col(f"{it}__av") <= pl.col("tq")).then(pl.col(it))
+
+
+def _fq66_pos(x: pl.Expr) -> pl.Expr:
+    return pl.max_horizontal(x, pl.lit(0.0))
+
+
+def _fq66_gp_frame() -> pl.DataFrame:
+    """FQ50b numerator: one row per (cik, period end) with TTM gross profit tagged, t_Q its
+    ``avail``; ``gpx`` = gross profit - SBC (SBC = ``sbc_ttm``, else ``sbc_expense_ttm``, else
+    0, counted only if public by t_Q), ``gp`` = gross profit."""
+    w = _fq66_wide(["gross_profit_ttm", "sbc_ttm", "sbc_expense_ttm"])
+    w = w.filter(pl.col("gross_profit_ttm").is_not_null()).with_columns(
+        pl.col("gross_profit_ttm__av").alias("tq")
+    )
+    sbc = pl.coalesce(_fq66_pub("sbc_ttm"), _fq66_pub("sbc_expense_ttm"), pl.lit(0.0))
+    gp = pl.col("gross_profit_ttm")
+    return w.select("cik", "end", pl.col("tq").alias("av"), (gp - sbc).alias("gpx"), gp.alias("gp"))
+
+
+def _fq66_np_frame() -> pl.DataFrame:
+    """FQ58a numerator: one row per (cik, period end) with TTM operating cash flow tagged, t_Q
+    its ``avail``; payment items (tagged only when paid) count 0 when untagged or not public by
+    t_Q. PAY = dividends + buybacks; FCF = CFO - capex; ``npy`` = min(PAY, max(FCF - SBC, 0))
+    - equity issued; ``npu`` = PAY - equity issued (uncapped, FQ58b)."""
+    items = [
+        "cfo_ttm", "capex_ttm", "sbc_ttm", "sbc_expense_ttm", "dividends_paid_ttm",
+        "buyback_ttm", "equity_issued_ttm",
+    ]  # fmt: skip
+    w = _fq66_wide(items)
+    w = w.filter(pl.col("cfo_ttm").is_not_null()).with_columns(pl.col("cfo_ttm__av").alias("tq"))
+    zero = pl.lit(0.0)
+
+    def nz(it: str) -> pl.Expr:
+        return _fq66_pos(pl.coalesce(_fq66_pub(it), zero))
+
+    sbc = pl.coalesce(_fq66_pub("sbc_ttm"), _fq66_pub("sbc_expense_ttm"), zero)
+    pay = nz("dividends_paid_ttm") + nz("buyback_ttm")
+    fcf = pl.col("cfo_ttm") - nz("capex_ttm")
+    cov = pl.min_horizontal(pay, _fq66_pos(fcf - sbc))
+    iss = nz("equity_issued_ttm")
+    return w.select(
+        "cik", "end", pl.col("tq").alias("av"), (cov - iss).alias("npy"), (pay - iss).alias("npu")
+    )
+
+
+def _fq66_ti_frame() -> pl.DataFrame:
+    """FQ69 numerator: taxable income TI = current tax / TAU, from ``tax_current_ttm``, else
+    ``taxes_paid_ttm``: of the two, the one available first (``tax_current_ttm`` on ties), so a
+    later-published one never displaces a known value. One row per (cik, period end) with either
+    tagged, t_Q the chosen item's ``avail``; ``ti`` NaN for period ends in the TCJA window
+    (the row is kept, so an older value does not show through). TAU = 0.35 for period ends
+    before 2018, 0.21 from."""
+    a, b = "tax_current_ttm", "taxes_paid_ttm"
+    w = _fq66_wide([a, b])
+    use_a = pl.col(a).is_not_null() & (
+        pl.col(b).is_null() | (pl.col(f"{a}__av") <= pl.col(f"{b}__av"))
+    )
+    val = pl.when(use_a).then(pl.col(a)).otherwise(pl.col(b))
+    av = pl.when(use_a).then(pl.col(f"{a}__av")).otherwise(pl.col(f"{b}__av"))
+    tau = pl.when(pl.col("end") < pl.lit(_FQ49_TAX)).then(0.35).otherwise(0.21)
+    tcja = (pl.col("end") >= pl.lit(_FQ66_TCJA[0])) & (pl.col("end") <= pl.lit(_FQ66_TCJA[1]))
+    w = w.filter(pl.col(a).is_not_null() | pl.col(b).is_not_null())
+    return w.select(
+        "cik", "end", av.alias("av"), pl.when(~tcja).then(val / tau).alias("ti"),
+        (val / tau).alias("ti_all"),
+    )  # fmt: skip
+
+
+def _fq66_ne_frame() -> pl.DataFrame:
+    """FQ55c numerator: one row per (cik, period end) with TTM revenue and operating income
+    tagged, t_Q the later ``avail``; m_k = TTM operating income / TTM revenue (revenue > 0) of
+    the period k quarters back (k = 0, 4, 8, 12), counted only if public by t_Q. ``neV`` =
+    revenue x median of the margins of window V (V = 4: lags 0-12, at least 3 present; V = 3:
+    lags 0-8, all present), revenue > 0; ``oldV``: the earliest ``avail`` of any margin input
+    it uses."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    rev, oi = "revenue_ttm", "op_income_ttm"
+    w = _fq66_wide([rev, oi])
+    has = (pl.col(rev) > 0) & pl.col(oi).is_not_null()
+    w = w.with_columns(
+        pl.when(has).then(pl.col(oi) / pl.col(rev)).alias("m"),
+        pl.when(has).then(_mx(f"{rev}__av", f"{oi}__av")).alias("m__av"),
+        pl.when(has).then(pl.min_horizontal(f"{rev}__av", f"{oi}__av")).alias("mo"),
+    ).with_columns(pl.col("m__av").alias("mo__av"))
+    base = w.select("cik", "end", "m", "m__av", "mo", "mo__av")
+    out = w.filter(pl.col(rev).is_not_null() & pl.col(oi).is_not_null()).with_columns(
+        _mx(f"{rev}__av", f"{oi}__av").alias("tq"),
+        pl.col("m").alias("m_0"),
+        pl.col("m__av").alias("m__av_0"),
+        pl.col("mo").alias("mo_0"),
+    )
+    for k in sorted({k for ks in _FQ66_NE.values() for k in ks} - {0}):
+        j = D.lag_join(base, ["m", "mo"], k).select(
+            "cik", "end",
+            pl.col("m__l").alias(f"m_{k}"), pl.col("m__av__l").alias(f"m__av_{k}"),
+            pl.col("mo__l").alias(f"mo_{k}"),
+        )  # fmt: skip
+        out = out.join(j, on=["cik", "end"], how="left")
+    tq = pl.col("tq")
+    q = []
+    for v, ks in _FQ66_NE.items():
+        ms = {k: pl.when(pl.col(f"m__av_{k}") <= tq).then(pl.col(f"m_{k}")) for k in ks}
+        n = pl.sum_horizontal(*[m.is_not_null().cast(pl.Int32) for m in ms.values()])
+        med = pl.concat_list(list(ms.values())).list.drop_nulls().list.median()
+        ok = (n >= 3) & (pl.col(rev) > 0)  # V = 3: all three points
+        old = pl.min_horizontal(
+            *[pl.when(m.is_not_null()).then(pl.col(f"mo_{k}")) for k, m in ms.items()]
+        )
+        q += [
+            pl.when(ok).then(pl.col(rev) * med).alias(f"ne{v}"),
+            pl.when(ok).then(old).alias(f"old{v}"),
+        ]
+    return out.select("cik", "end", tq.alias("av"), *q)
+
+
+_FQ66_FRAMES = {
+    "gp": _fq66_gp_frame,
+    "np": _fq66_np_frame,
+    "ti": _fq66_ti_frame,
+    "ne": _fq66_ne_frame,
+}
+
+
+def _fq66_raw(p, c: Ctx, fr: str, q: str) -> np.ndarray:
+    """Column ``q`` of FQ66 frame ``fr`` on the panel (``dx._fn_data.lay``: the latest row
+    available by the session, NaN where that row lacks ``q``), cached; ``old*`` as day numbers."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        key = f"fq66{fr}"
+        df = _FRAME.get(key)
+        if df is None:
+            df = _FRAME[key] = _FQ66_FRAMES[fr]()
+        x = pl.col(q).cast(pl.Int32) if q.startswith("old") else pl.col(q)
+        return D.lay(p, df.select("cik", "end", x.alias("x"), pl.col("av").alias("avail")))[0]
+
+    return c.get(f"r2fq66_lay_{fr}_{q}", f, double=q.startswith("old"))
+
+
+def _fq66_ne(p, c: Ctx) -> np.ndarray:
+    """Margin-normalised operating income: the 4-year median where its oldest input is at most
+    ``_FQ66_MAX_AGE`` days old, else the 3-year median under the same rule, else NaN."""
+
+    def f():
+        day = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+        out = np.full(p.ret.shape, np.nan, dtype=np.float32)
+        for v in sorted(_FQ66_NE):  # shortest first: a longer window overwrites
+            ok = (day - _fq66_raw(p, c, "ne", f"old{v}")) <= _FQ66_MAX_AGE
+            out = np.where(ok, _fq66_raw(p, c, "ne", f"ne{v}"), out).astype(np.float32)
+        return out
+
+    return c.get("r2fq66_ne", f)
+
+
+def _fq66_grank(x: np.ndarray, key: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(rank, group size) of each element of the 1-D ``x`` within its group ``key``: average
+    0-based position among equal values, scaled to [-0.5, 0.5] as ``ops.cs_rank``."""
+    o = np.lexsort((x, key))
+    ks, vs = key[o], x[o]
+    n = o.size
+    newg = np.r_[True, ks[1:] != ks[:-1]]
+    gid = np.cumsum(newg) - 1
+    gstart = np.flatnonzero(newg)[gid]
+    cnt = np.bincount(gid)[gid]
+    pos = np.arange(n) - gstart
+    tid = np.cumsum(newg | np.r_[True, vs[1:] != vs[:-1]]) - 1
+    avg = (np.bincount(tid, weights=pos) / np.bincount(tid))[tid]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = np.where(cnt > 1, avg / (cnt - 1) - 0.5, 0.0)
+    rank, size = np.empty(n), np.empty(n, dtype=np.int64)
+    rank[o], size[o] = r, cnt
+    return rank, size
+
+
+def _fq66_irank(x: np.ndarray, sic: np.ndarray, univ: np.ndarray, block: int = 256) -> np.ndarray:
+    """``_irank`` (FQ46) by one sort per block of sessions instead of one full-panel rank per
+    SIC code: rank within the same 2-digit SIC that session (at least 8 names), else within the
+    1-digit SIC group (at least 8), scaled to (-0.5, 0.5); NaN otherwise."""
+    out = np.full(x.shape, np.nan, dtype=np.float32)
+    for t0 in range(0, x.shape[0], block):
+        xb, sb = x[t0 : t0 + block], sic[t0 : t0 + block].astype(np.int64)
+        ok = univ[t0 : t0 + block] & np.isfinite(xb) & (sb >= 0)
+        r, j = np.nonzero(ok)
+        if r.size == 0:
+            continue
+        v, s2 = xb[r, j].astype(np.float64), sb[r, j]
+        r2, n2 = _fq66_grank(v, r * 1000 + s2)
+        r1, n1 = _fq66_grank(v, r * 1000 + 100 + s2 // 10)
+        val = np.where(n2 >= 8, r2, np.where(n1 >= 8, r1, np.nan))
+        out[t0 + r, j] = val
+    return out
+
+
+class _Fq66Lean:
+    """A view of a context that computes what is not cached yet without caching it, so a
+    component's intermediate grids (FQ46's capital-stock layers, laid frame columns) are freed
+    once the component is built; arrays already cached (shared panels, seeded inputs) are
+    read as usual."""
+
+    def __init__(self, c: Ctx):
+        self._c = c
+
+    def __getattr__(self, name):
+        return getattr(self._c, name)
+
+    def get(self, key: str, fn, double: bool = False) -> np.ndarray:
+        if key in self._c.cached_keys():
+            return self._c.get(key, fn, double)
+        v = fn()
+        if not double and isinstance(v, np.ndarray) and v.dtype == np.float64:
+            return v.astype(np.float32)
+        return v
+
+
+def _fq66_comp(p, c: Ctx, k: str) -> np.ndarray:
+    """Component yield ``k`` (raw, before ranking), NaN for financials and unknown SIC; built
+    on a lean view of the context (nothing cached)."""
+    c = _Fq66Lean(c)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if k == "ibe":
+            x = _fq46_book(p, c) * _fq46_mc(c)
+        elif k == "oey":
+            x = _fq49_raw(p, c, "oe") / _fq49_ev(p, c)
+        elif k == "gpev":
+            x = _fq66_raw(p, c, "gp", "gpx") / _fq49_ev(p, c)
+        elif k == "ney":
+            x = _fq66_ne(p, c) / _fq49_ev(p, c)
+        elif k == "npy":
+            x = _fq66_raw(p, c, "np", "npy") / _fq49_mc(c)
+        elif k == "tiy":
+            x = np.clip(_fq66_raw(p, c, "ti", "ti") / _fq49_mc(c), -0.2, 0.5)
+        else:
+            raise KeyError(k)
+    return np.where(_fq53_exfin(c), x, np.nan).astype(np.float32)
+
+
+def _fq66_rank_of(x: np.ndarray, c: Ctx, how: str) -> np.ndarray:
+    """``x`` ranked within industry (``how`` "i": irank) or across the ex-financial universe
+    ("x": xrank), scaled to (-0.5, 0.5)."""
+    if how == "i":
+        return _fq66_irank(x, c.sic, c.univ)
+    return ops.cs_rank(x, c.univ & _fq53_exfin(c)).astype(np.float32)
+
+
+def _fq66_rank(p, c: Ctx, k: str, how: str = "i") -> np.ndarray:
+    """Component ``k`` ranked (``_fq66_rank_of``), cached."""
+    return c.get(f"r2fq66_r{how}_{k}", lambda: _fq66_rank_of(_fq66_comp(p, c, k), c, how))
+
+
+def _fq66_mean(rs, need: int = _FQ66_NEED) -> np.ndarray:
+    """Mean of the available ranks (an iterable, consumed one at a time), NaN where fewer than
+    ``need`` are present."""
+    n = s = None
+    for r in rs:
+        fin = np.isfinite(r)
+        if n is None:
+            n = np.zeros(r.shape, dtype=np.int8)
+            s = np.zeros(r.shape, dtype=np.float32)
+        n += fin
+        s += np.where(fin, r, 0.0).astype(np.float32)
+        del r, fin
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(n >= need, s / n, np.nan).astype(np.float32)
+
+
+def _fq66_composite(p, c: Ctx, how: str = "i", drop: str = "") -> np.ndarray:
+    """Equal-weight composite of the components' ranks (``how``), without ``drop``; component
+    ranks already cached are reused, the others are built one at a time and not kept."""
+    ks = [k for k in _FQ66_COMPS if k != drop]
+
+    def rank(k):
+        key = f"r2fq66_r{how}_{k}"
+        if key in c.cached_keys():
+            return c.get(key, lambda: None)
+        return _fq66_rank_of(_fq66_comp(p, c, k), c, how)
+
+    return c.get(f"r2fq66_comp_{how}_{drop}", lambda: _fq66_mean(rank(k) for k in ks))
+
+
+def _fq66_old(p, c: Ctx) -> np.ndarray:
+    """The old ``value_composite`` rebuilt like for like: mean irank of book / price, TTM
+    earnings / price, TTM operating cash flow / price, TTM sales / price (FQ49's and FQ53's
+    frames) and TTM operating income / EV (FQ49's), at least 3 of 5, ex-financials."""
+
+    def f():
+        cl = _Fq66Lean(c)
+        ex = _fq53_exfin(c)
+
+        def part(num: str, src: str, den: str):
+            raw = _fq53_raw(p, cl, num) if src == "fq53" else _fq49_raw(p, cl, num)
+            d = _fq49_ev(p, cl) if den == "ev" else _fq49_mc(cl)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                x = np.where(ex, raw / d, np.nan).astype(np.float32)
+            return _fq66_irank(x, c.sic, c.univ)
+
+        specs = [("eq", "fq49", "mc"), ("ni", "fq49", "mc"), ("cfo", "fq49", "mc"),
+                 ("rev", "fq53", "mc"), ("ebit", "fq49", "ev")]  # fmt: skip
+        return _fq66_mean(part(*s) for s in specs)
+
+    return c.get("r2fq66_old", f)
+
+
+def _fq66(name: str, desc: str, **kw):
+    return alpha(
+        f"r2_fq66_value_remeasured_composite{name}", FAMILY, "FQ66", desc, horizon="6-12m", **kw
+    )
+
+
+@_fq66("", "Corrected value composite: mean of the within-industry ranks of intangible-adjusted "
+       "book / price (FQ46a), owner earnings / EV (FQ49a), (gross profit - stock pay) / EV "
+       "(FQ50b), margin-normalised operating income / EV (FQ55c), covered net payout yield "
+       "(FQ58a) and taxable income yield (FQ69), at least 3 present; ex-financials (variant a)")  # fmt: skip
+def fq66_main(p, c):
+    return _fq66_composite(p, c)
+
+
+@_fq66("__xr", "As the main score with each component ranked across the universe (xrank) "
+       "instead of within industry (variant c)")  # fmt: skip
+def fq66_xr(p, c):
+    return _fq66_composite(p, c, how="x")
+
+
+@_fq66("__ctrl_old", "Control: the old value_composite rebuilt like for like: mean "
+       "within-industry rank of book / price, earnings / price, operating cash flow / price, "
+       "sales / price and EBIT / EV, at least 3 of 5, previous close; ex-financials")  # fmt: skip
+def fq66_ctrl_old(p, c):
+    return _fq66_old(p, c)
+
+
+# components alone, as controls of the composite (FQ66 components, not those theses' mains)
+
+
+@_fq66("__ctrl_ibe", "Control (FQ66 component, FQ46a): within-industry rank of "
+       "intangible-adjusted book / market cap; ex-financials")  # fmt: skip
+def fq66_ctrl_ibe(p, c):
+    return _fq66_rank(p, c, "ibe")
+
+
+@_fq66("__ctrl_oey", "Control (FQ66 component, FQ49a): within-industry rank of owner earnings "
+       "/ EV; ex-financials")  # fmt: skip
+def fq66_ctrl_oey(p, c):
+    return _fq66_rank(p, c, "oey")
+
+
+@_fq66("__ctrl_gpev", "Control (FQ66 component, FQ50b): within-industry rank of (TTM gross "
+       "profit - stock pay) / EV; ex-financials")  # fmt: skip
+def fq66_ctrl_gpev(p, c):
+    return _fq66_rank(p, c, "gpev")
+
+
+@_fq66("__ctrl_ney", "Control (FQ66 component, FQ55c): within-industry rank of TTM revenue x "
+       "median TTM operating margin over the last 4 fiscal years (3 if the oldest is past the "
+       "cap) / EV; ex-financials")  # fmt: skip
+def fq66_ctrl_ney(p, c):
+    return _fq66_rank(p, c, "ney")
+
+
+@_fq66("__ctrl_npy", "Control (FQ66 component, FQ58a): within-industry rank of (dividends + "
+       "buybacks capped at free cash flow after stock pay - equity issued) / market cap; "
+       "ex-financials")  # fmt: skip
+def fq66_ctrl_npy(p, c):
+    return _fq66_rank(p, c, "npy")
+
+
+@_fq66("__ctrl_tiy", "Control (FQ66 component, FQ69): within-industry rank of taxable income "
+       "(current tax, else cash taxes, over the statutory rate) / market cap, clipped to "
+       "[-0.2, 0.5], missing in the TCJA window; ex-financials")  # fmt: skip
+def fq66_ctrl_tiy(p, c):
+    return _fq66_rank(p, c, "tiy")
+
+
+# leave-one-out (variant b): which component carries the composite
+
+
+@_fq66("__drop_ibe", "As the main score without intangible-adjusted book / price")
+def fq66_drop_ibe(p, c):
+    return _fq66_composite(p, c, drop="ibe")
+
+
+@_fq66("__drop_oey", "As the main score without owner earnings / EV")
+def fq66_drop_oey(p, c):
+    return _fq66_composite(p, c, drop="oey")
+
+
+@_fq66("__drop_gpev", "As the main score without (gross profit - stock pay) / EV")
+def fq66_drop_gpev(p, c):
+    return _fq66_composite(p, c, drop="gpev")
+
+
+@_fq66("__drop_ney", "As the main score without margin-normalised operating income / EV")
+def fq66_drop_ney(p, c):
+    return _fq66_composite(p, c, drop="ney")
+
+
+@_fq66("__drop_npy", "As the main score without the covered net payout yield")
+def fq66_drop_npy(p, c):
+    return _fq66_composite(p, c, drop="npy")
+
+
+@_fq66("__drop_tiy", "As the main score without the taxable income yield")
+def fq66_drop_tiy(p, c):
+    return _fq66_composite(p, c, drop="tiy")
+
+
+# the doubt test by size (ranks 1,001-2,000 separately), the trap filter (variant d), and what
+# the composite adds at equal old composite (FQ46 and FQ49 found their edge there)
+
+
+@_fq66("__big", "The main score in the 1,000 largest names by previous-close market cap only",
+       gated=True)  # fmt: skip
+def fq66_big(p, c):
+    return ops.gate(fq66_main(p, c), _fq53_top(c))
+
+
+@_fq66("__small", "The main score outside the 1,000 largest names only", gated=True)
+def fq66_small(p, c):
+    return ops.gate(fq66_main(p, c), ~_fq53_top(c))
+
+
+@_fq66("__ctrl_old_big", "Control: the rebuilt old composite (__ctrl_old) in the 1,000 largest "
+       "names only", gated=True)  # fmt: skip
+def fq66_ctrl_old_big(p, c):
+    return ops.gate(fq66_ctrl_old(p, c), _fq53_top(c))
+
+
+@_fq66("__ctrl_old_small", "Control: the rebuilt old composite (__ctrl_old) outside the 1,000 "
+       "largest names only", gated=True)  # fmt: skip
+def fq66_ctrl_old_small(p, c):
+    return ops.gate(fq66_ctrl_old(p, c), ~_fq53_top(c))
+
+
+@_fq66("__xold", "Rank of the main score less its fit on the rank of the rebuilt old composite "
+       "(__ctrl_old): what the remeasurement adds at equal plain value")  # fmt: skip
+def fq66_xold(p, c):
+    return _fq46_resid(p, c, fq66_main(p, c), [fq66_ctrl_old(p, c)], "fq66_xold")
+
+
+def _fq66_quality(p, c: Ctx) -> np.ndarray:
+    """FQ52's Q, minimal: cross-sectional percentile (0-1, ex-financials) of the mean
+    within-industry rank of the believable-earnings parts already built here: CBOP / A_lag
+    (FQ2a), 12-quarter cash backing (FQ29a) and minus the stock-pay burden (FQ4a), at least 2
+    of 3. FQ89's tax-backed earnings, loss frequency and serial special items are not built."""
+
+    def f():
+        cl = _Fq66Lean(c)
+        xs = [
+            lambda: _fq2_val(p, cl, "cbop_al"),
+            lambda: _fq29_val(p, cl, "acc12"),
+            lambda: -_fq4_val(p, cl, "b_gp"),
+        ]
+        q = _fq66_mean((_fq66_irank(x().astype(np.float32), c.sic, c.univ) for x in xs), need=2)
+        return (ops.cs_rank(q, c.univ & _fq53_exfin(c)) + 0.5).astype(np.float32)
+
+    return c.get("r2fq66_quality", f)
+
+
+@_fq66("__trap", "The main score with FQ52's trap filter: names in the cheap half (score > 0) "
+       "whose believable-earnings percentile is below 0.3 set to 0 (variant d)")  # fmt: skip
+def fq66_trap(p, c):
+    def f():
+        v = fq66_main(p, c)
+        with np.errstate(invalid="ignore"):
+            trap = (v > 0) & (_fq66_quality(p, c) < 0.3)
+        return np.where(trap, 0.0, v).astype(np.float32)
+
+    return c.get("r2fq66_trap", f)
+
+
+# second round, after the first results: the composite earns 0.11 at h0 (plain 0.14) against
+# -0.06 for the old composite rebuilt like for like (the stored old value_composite: 0.04, plain
+# 0.13), so it is nearly as flat as the old one: the catalogue's doubt test fires on the whole
+# composite. At equal old composite (__xold) it earns 0.47 (residual after momentum and reversal
+# 1.00), as FQ46 and FQ49 found for their corrections. Is that reading robust to how plain value
+# is held equal (the five old yields separately, the three yields FQ49 used, momentum too), by
+# size, and across industries?
+
+_FQ66_OLD = (("eq", "fq49", "mc"), ("ni", "fq49", "mc"), ("cfo", "fq49", "mc"),
+             ("rev", "fq53", "mc"), ("ebit", "fq49", "ev"))  # fmt: skip
+
+
+def _fq66_old_part(p, c: Ctx, i: int) -> np.ndarray:
+    """Within-industry rank of the old composite's yield ``i`` (``_FQ66_OLD``), cached."""
+
+    def f():
+        num, src, den = _FQ66_OLD[i]
+        cl = _Fq66Lean(c)
+        raw = _fq53_raw(p, cl, num) if src == "fq53" else _fq49_raw(p, cl, num)
+        d = _fq49_ev(p, cl) if den == "ev" else _fq49_mc(cl)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            x = np.where(_fq53_exfin(c), raw / d, np.nan).astype(np.float32)
+        return _fq66_irank(x, c.sic, c.univ)
+
+    return c.get(f"r2fq66_oldp{i}", f)
+
+
+@_fq66("__xold5", "Rank of the main score less its fit on the ranks of the five old yields "
+       "separately (book, earnings, cash flow and sales to price, EBIT / EV; each within "
+       "industry)")  # fmt: skip
+def fq66_xold5(p, c):
+    xs = [_fq66_old_part(p, c, i) for i in range(len(_FQ66_OLD))]
+    return _fq46_resid(p, c, fq66_main(p, c), xs, "fq66_xold5")
+
+
+@_fq66("__xval3", "Rank of the main score less its fit on the ranks of EBIT / EV, E/P and "
+       "book-to-price within industry (FQ49's __xval set)")  # fmt: skip
+def fq66_xval3(p, c):
+    xs = [fq49_ctrl_ebit_ev(p, c), fq49_ctrl_ep(p, c), fq49_ctrl_bp_ind(p, c)]
+    return _fq46_resid(p, c, fq66_main(p, c), xs, "fq66_xval3")
+
+
+@_fq66("__xold_mom", "Rank of the main score less its fit on the ranks of the old composite and "
+       "12-1 momentum")  # fmt: skip
+def fq66_xold_mom(p, c):
+    return _fq46_resid(p, c, fq66_main(p, c), [fq66_ctrl_old(p, c), _fq4_mom(c)], "fq66_xold_mom")
+
+
+@_fq66("__xold_xr", "The components ranked across the universe (__xr) at equal old composite "
+       "ranked the same way")  # fmt: skip
+def fq66_xold_xr(p, c):
+    def old():
+        cl = _Fq66Lean(c)
+        ex = _fq53_exfin(c)
+
+        def part(i):
+            num, src, den = _FQ66_OLD[i]
+            raw = _fq53_raw(p, cl, num) if src == "fq53" else _fq49_raw(p, cl, num)
+            d = _fq49_ev(p, cl) if den == "ev" else _fq49_mc(cl)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                x = np.where(ex, raw / d, np.nan).astype(np.float32)
+            return ops.cs_rank(x, c.univ & ex).astype(np.float32)
+
+        return _fq66_mean(part(i) for i in range(len(_FQ66_OLD)))
+
+    return _fq46_resid(p, c, fq66_xr(p, c), [c.get("r2fq66_old_xr", old)], "fq66_xold_xr")
+
+
+@_fq66("__xold_big", "__xold in the 1,000 largest names by previous-close market cap only",
+       gated=True)  # fmt: skip
+def fq66_xold_big(p, c):
+    return ops.gate(fq66_xold(p, c), _fq53_top(c))
+
+
+@_fq66("__xold_small", "__xold outside the 1,000 largest names only", gated=True)
+def fq66_xold_small(p, c):
+    return ops.gate(fq66_xold(p, c), ~_fq53_top(c))
