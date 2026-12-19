@@ -1,7 +1,8 @@
 """Round-2 alphas from the news catalogue (docs/alpha_research/ideas/news.md).
 
-Benzinga news is licensed for individual use: nothing here reads or keeps headline or article
-text. Only article ids, timestamps, ticker links and channel labels are used (counts).
+Benzinga news is licensed for individual use: nothing here keeps, prints or quotes headline or
+article text. Article ids, timestamps, ticker links and channel labels are used (counts); NW41
+reads title and teaser in memory only to set a keyword flag (W_DEAL) and drops the text at once.
 """
 
 from __future__ import annotations
@@ -2605,3 +2606,266 @@ _reg39("posthoc_mgt_con", "Post-hoc: +z on management and contracts articles onl
 _reg39("g_rum_h5", "Post-hoc: single group RUM (+z, the continuation the ex single found, against "
        "the catalogue's -z) held on a shorter decay, H = 5 (the single peaked at h2)",
        groups=(("RUM", 1.0),), H=5, min_live=10)  # fmt: skip
+
+
+# =========================================================================== NW41
+# NW41 ``rumor_unconfirmed_fade``: most takeover rumours come to nothing; the pop is given back
+# over the following weeks unless a deal article arrives. Report:
+# docs/alpha_research/reports/news/NW41.md. Data, LIST rule, share-class spread, ar and
+# sigma63 as NW1/NW2 (above).
+# Rumour (catalogue): a NARROW (1-2 tickers) article with the ``rumors`` channel in the R-window
+# of session k (published from the close of k-1 to the close of k). CAR(k-1, k) = ar[k-1] +
+# ar[k]; zr = CAR / (sigma63[k] sqrt 2), clipped at +-6. Event: CAR >= +2%; score -zr on rows
+# k+1 .. k+15 (a newer rumour of the name replaces the older one).
+# Confirmation: a non-LIST article with the ``m&a`` channel and a W_DEAL word (N7) in its title
+# + teaser, not itself tagged ``rumors`` (an article tagged both is a further rumour: many
+# rumour headlines carry "to acquire"; ``__conf_lit`` keeps the catalogue's literal rule). It is
+# placed at its known_safe row (N1: the session of its 15:30 cut-off, or later if the article was
+# edited after that cut-off) and ends a live event from that row on, if it became known on or
+# after the rumour's session k. Only the word flag is kept; no text is stored or logged.
+# Books: "vs all" (the thesis's one-sided fade: the rumoured names against every other universe
+# name at 0, ungated) or gated (graded among the live events only). The z transform clips a
+# sparse vs-all book at +-3, so its event names carry nearly equal weight there.
+
+D41 = "NW41"
+H41 = "weeks"
+B41 = "r2_nw41_rumor_unconfirmed_fade"
+_W_DEAL = (
+    "to acquire", "to be acquired", "definitive agreement", "merger agreement", "agree",
+    "agrees", "agreed", "complete", "completes", "completed", "confirm", "confirms", "confirmed",
+)  # fmt: skip
+
+
+def _nw41_links(c: Ctx):
+    """``_nw_links`` rows of articles with the ``rumors`` or ``m&a`` channel, plus ``rum``,
+    ``mna``, ``deal`` (a W_DEAL word in the lower-cased, tag-stripped title + teaser; the text
+    itself is dropped at once) and ``ks`` (known_safe row: the later of the K-window row and the
+    first session whose 15:30 cut-off is at or after ``last_updated``)."""
+    import datetime as dt
+
+    import polars as pl
+
+    from veyra import config
+    from veyra.qa.nyse_calendar import early_closes
+
+    key = "nw41_links"
+    if key in c._cache:
+        return c._cache[key]
+    dts = c.p.dates.astype("datetime64[D]")
+    d0, d1 = dts[0].item(), dts[-1].item()
+    hi = dt.datetime.combine(d1 + dt.timedelta(days=1), dt.time(), tzinfo=dt.UTC)
+    lo = dt.datetime.combine(d0, dt.time(), tzinfo=dt.UTC)
+    mna_labs = ["m&a", "m\\u0026a"]
+    txt = (
+        pl.concat_str([pl.col("title").fill_null(""), pl.col("teaser").fill_null("")],
+                      separator=" ")
+        .str.to_lowercase().str.replace_all(r"<[^>]*>", " ").str.replace_all(r"[^a-z0-9]+", " ")
+    )  # fmt: skip
+    txt = pl.lit(" ") + txt + pl.lit(" ")
+    deal = pl.any_horizontal([txt.str.contains(f" {w} ", literal=True) for w in _W_DEAL])
+    ch = (
+        pl.scan_parquet(config.DATA_DIR / "clean" / "benzinga" / "news.parquet")
+        .filter((pl.col("published") < hi) & (pl.col("published") >= lo))
+        .select(
+            "id", "last_updated",
+            pl.col("channels").list.contains("rumors").alias("rum"),
+            pl.col("channels").list.eval(pl.element().is_in(mna_labs)).list.any().alias("mna"),
+            deal.alias("deal"),
+        )
+        .filter(pl.col("rum") | pl.col("mna"))
+        .collect()
+        .unique("id", keep="first")
+    )  # fmt: skip
+    L = _nw_links(c).select("id", "kr", "rr", "col", "n", "lst").join(ch, on="id", how="inner")
+    lu = L["last_updated"].dt.convert_time_zone("America/New_York")
+    ldate = lu.dt.date().to_numpy().astype("datetime64[D]")
+    mins = (lu.dt.hour().cast(pl.Int32) * 60 + lu.dt.minute().cast(pl.Int32)).to_numpy()
+    early = np.array(sorted(early_closes(d0.year - 1, d1.year + 1)), dtype="datetime64[D]")
+    cut = np.where(np.isin(ldate, early), 12 * 60 + 30, 15 * 60 + 30)
+    lrow = np.searchsorted(dts, np.where(mins > cut, ldate + np.timedelta64(1, "D"), ldate))
+    ks = np.maximum(L["kr"].to_numpy(), np.where(L["last_updated"].is_null().to_numpy(), 0, lrow))
+    L = L.drop("last_updated").with_columns(pl.Series("ks", ks.astype(np.int64)))
+    c._cache[key] = L
+    return L
+
+
+def _nw41_cnt(c: Ctx, what: str) -> np.ndarray:
+    """(T, N) article counts as ``ctx.get`` keys (seedable in a leak test). Event rows (R-window
+    of k at row k; delay to use): "rr" NARROW rumour articles, "rrs" the same whose final version
+    was known by the cut-off of k+1 (known_safe <= k+1). Known rows (usable at row t): "ck"
+    confirmations (non-LIST m&a + W_DEAL, not tagged rumors) at their known_safe row, "cl" the
+    literal rule (rumour-tagged ones included), "kr" NARROW rumour articles at their K-window
+    row (published from 15:30 of t-1 to 15:30 of t)."""
+    import polars as pl
+
+    def f():
+        L = _nw41_links(c)
+        rum = pl.col("rum") & (pl.col("n") <= 2)
+        win, expr = {
+            "rr": ("rr", rum), "rrs": ("rr", rum & (pl.col("ks") <= pl.col("rr") + 1)),
+            "kr": ("kr", rum),
+            "ck": ("ks", ~pl.col("lst") & pl.col("mna") & pl.col("deal") & ~pl.col("rum")),
+            "cl": ("ks", ~pl.col("lst") & pl.col("mna") & pl.col("deal")),
+        }[what]  # fmt: skip
+        L = L.filter(expr)
+        r, k = L[win].to_numpy(), L["col"].to_numpy()
+        ok = (r >= 0) & (r < c.p.T)
+        out = np.zeros(c.p.ret.shape, dtype=np.float32)
+        np.add.at(out, (r[ok], k[ok]), np.float32(1.0))
+        return out
+
+    return c.get(f"r2nw41_{what}", f)
+
+
+def _nw41_sec(c: Ctx) -> np.ndarray:
+    """Merger / tender filings and item-1.01 / 2.01 8-Ks known at row t (the old
+    ``dx_rumor_fade``'s confirmation source), as a seedable ``ctx.get`` key."""
+
+    def f():
+        from veyra.research.alphas.dx import _ev_news as EN
+
+        return EN.deal_filings_panel(c.p)
+
+    return c.get("r2nw41_sec", f)
+
+
+def _nw41_car(c: Ctx) -> tuple[np.ndarray, np.ndarray]:
+    """CAR(k-1, k) and zr = CAR / (sigma63[k] sqrt 2) clipped at +-6, at row k (event rows)."""
+    ar = _ar(c)
+    car = (np.nan_to_num(_d1(ar)) + ar).astype(np.float32)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        zr = np.clip(car / (_sig(c) * np.float32(np.sqrt(2.0))), -6, 6).astype(np.float32)
+    return car, zr
+
+
+def _nw41_car1530(c: Ctx) -> tuple[np.ndarray, np.ndarray]:
+    """[1530] CAR(t-1, t at 15:30) = ar[t-1] + the industry-adjusted close(t-1) -> 15:30 move of
+    t, and zr over sigma63[t] sqrt 2 clipped at +-6, usable at row t."""
+
+    def f():
+        return _grp_demean(c, c.r_1530, c.p.member)
+
+    a15 = c.get("r2nw41_a1530", f)
+    car = (np.nan_to_num(_d1(_ar(c))) + a15).astype(np.float32)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        zr = np.clip(car / (_sig(c) * np.float32(np.sqrt(2.0))), -6, 6).astype(np.float32)
+    return car, zr
+
+
+def _nw41(c: Ctx, *, thr: float = 0.02, H: int = 15, start: int = 1, conf: str = "news",
+          legs: str = "pos", x: str = "zr", rum: str = "rr", nopend: bool = False,
+          thr_hi: float | None = None,
+          small: bool | None = None, vs_all: bool = True, floor: int = 5) -> np.ndarray:  # fmt: skip
+    """NW41 on rumour events of session k: x placed on rows k+``start`` .. k+``start``+H-1, NaN
+    from the first row at which a confirmation known on or after row k is known. ``thr``:
+    CAR(k-1, k) >= thr ("pos"; "neg": <= -thr, the down-rumours; "both"). ``conf``: "news"
+    (catalogue, rumour-tagged items excluded), "lit" (the literal rule), "sec" (merger, tender
+    and 1.01 / 2.01 8-K filings), "none" (no exit). ``x``: "zr" (-zr), "one" (-sign CAR).
+    ``rum``: "rr" (rumour articles), "rrs" (only those not edited after the cut-off of k+1),
+    "k1530" (a rumour article known by 15:30 of row t, with CAR(t-1, t at 15:30); event rows are
+    decision rows, so use ``start`` 0),
+    "pop" (every name: the any-pop control), "nonrum" (no rumour article: the control). ``nopend``:
+    drop events with a confirmation known in rows k-63 .. k-1 (an announced deal pending).
+    ``thr_hi``: |CAR| below it only. ``small``: size half at the close of k. ``vs_all``: one-sided book against every other name
+    at 0; else gated among live events. ``floor``: sessions with fewer live names are NaN."""
+    car, zr = _nw41_car1530(c) if rum == "k1530" else _nw41_car(c)
+    if rum == "k1530":
+        m = _nw41_cnt(c, "kr") >= 1
+    elif rum in ("rr", "rrs"):
+        m = _nw41_cnt(c, rum) >= 1
+    elif rum == "nonrum":
+        m = _nw41_cnt(c, "rr") == 0
+    else:
+        m = np.ones(car.shape, dtype=bool)
+    m &= np.isfinite(car) & np.isfinite(zr)
+    if thr_hi is not None:
+        m &= np.abs(car) < thr_hi
+    if legs == "pos":
+        m &= car >= thr
+    elif legs == "neg":
+        m &= car <= -thr
+    else:
+        m &= np.abs(car) >= thr
+    if small is not None:
+        sm = np.zeros(car.shape, dtype=bool)
+        sm[:-1] = _small(c)[1:]
+        m &= sm if small else ~sm
+    v = -zr if x == "zr" else -np.sign(car).astype(np.float32)
+    if conf == "none":
+        cc = np.zeros(car.shape, dtype=np.float32)
+    else:
+        cf = _nw41_sec(c) if conf == "sec" else _nw41_cnt(c, "ck" if conf == "news" else "cl")
+        cc = np.cumsum(np.nan_to_num(cf) > 0, axis=0, dtype=np.int32).astype(np.float32)
+    prev = _d1(cc)  # confirmations known through row k-1
+    prev[0] = 0.0
+    if nopend:
+        m &= (prev - ops.delay(prev, 63).astype(np.float32)) <= 0
+    rows = np.arange(car.shape[0], dtype=np.float32)[:, None]
+    last = ops.delay(ops.ffill(np.where(m, rows, np.float32(np.nan))), start)
+    val = ops.delay(ops.ffill(np.where(m, v, np.float32(np.nan))), start)
+    base = ops.delay(ops.ffill(np.where(m, prev, np.float32(np.nan))), start)
+    age = rows - last - start
+    with np.errstate(invalid="ignore"):
+        live = (age >= 0) & (age < H) & (cc - base <= 0)
+        s = np.where(live, val, np.float32(np.nan)).astype(np.float32)
+    s = _min_live(c, s, floor)
+    return _vs_all(c, s) if vs_all else s
+
+
+def _reg41(suffix: str, desc: str, *, scale: str = "rank", **kw):
+    name = B41 + (f"__{suffix}" if suffix else "")
+    gated = not kw.get("vs_all", True)
+
+    def f(p, c):
+        return _nw41(c, **kw)
+
+    alpha(name, FAMILY, D41, desc, horizon=H41, transform="z", gated=gated, scale=scale)(f)
+
+
+_reg41("", "Fade unconfirmed takeover rumours: a NARROW rumors-channel article in the close-to-"
+       "close window of session k with CAR(k-1, k) >= +2%; -zr (CAR over sigma63 sqrt 2, cap 6) "
+       "on rows k+1 .. k+15, ended from the row a confirming m&a article (W_DEAL word, not "
+       "rumour-tagged, known_safe) is known; against every other name at 0 (variant a)")  # fmt: skip
+_reg41("gated", "As main, gated: graded among the live rumour events only (larger pops shorted "
+       "against smaller ones)", vs_all=False, floor=10)  # fmt: skip
+_reg41("w10", "As main, window 10 rows (variant b)", H=10)
+_reg41("w30", "As main, window 30 rows (variant b)", H=30)
+_reg41("k2", "As main, starting at row k+2 (variant c), 15 rows", start=2)
+_reg41("k3", "As main, starting at row k+3, 15 rows (past the rumour's short continuation)",
+       start=3)  # fmt: skip
+_reg41("k5", "As main, starting at row k+5, 15 rows", start=5)
+_reg41("thr5", "As main, CAR(k-1, k) >= +5% (variant d)", thr=0.05)
+_reg41("neg", "Down-rumours faded upward: CAR(k-1, k) <= -2%, +|zr| on rows k+1 .. k+15, same "
+       "exit, against every other name (variant e)", legs="neg")  # fmt: skip
+_reg41("both", "Both signs faded: |CAR(k-1, k)| >= 2%, -zr (variants a + e)", legs="both")
+_reg41("noconf", "Control: as main with no confirmation exit (does the exit matter?)",
+       conf="none")  # fmt: skip
+_reg41("conf_lit", "As main with the catalogue's literal confirmation (any m&a article with a "
+       "W_DEAL word, rumour-tagged ones included)", conf="lit")  # fmt: skip
+_reg41("ksafe", "As main, rumour articles edited after the cut-off of k+1 dropped (known_safe "
+       "robustness)", rum="rrs")  # fmt: skip
+_reg41("nopend", "As main, events with a confirmation known in the 63 rows before k dropped (a "
+       "rumour about a name with an announced deal)", nopend=True)  # fmt: skip
+_reg41("small", "As main, small half only (market-cap rank > 1,000)", small=True)
+_reg41("large", "As main, large half only (market-cap rank <= 1,000)", small=False)
+_reg41("ctrl_sec", "Control (old dx_rumor_fade's source): as main with the exit on merger / "
+       "tender filings and item-1.01 / 2.01 8-Ks known by the row", conf="sec")  # fmt: skip
+_reg41("ctrl_pop", "Control (any pop): -zr on every name with CAR(k-1, k) >= +2%, rumour or not, "
+       "rows k+1 .. k+15, same exit, against every other name", rum="pop")  # fmt: skip
+_reg41("ctrl_nonrum", "Control: as ctrl_pop on names without a rumour article on k", rum="nonrum")
+
+# ---- NW41 batch 3 (post-hoc, labelled; after the ex event study and the first two batches): the
+# fade runs to k+31 and pops of 10% or more do not fade (they look like real deals); a later
+# start lifts h0 (k5 0.53 against 0.28 for the main); rumoured names are volatile.
+_reg41("k5_w30", "Post-hoc: as main, starting at row k+5, 30 rows", start=5, H=30)
+_reg41("band", "Post-hoc: as main, 2% <= CAR(k-1, k) < 10% (pops of 10%+ did not fade in the ex "
+       "event study)", thr_hi=0.10)  # fmt: skip
+_reg41("k5_band", "Post-hoc: band 2-10% and start at row k+5, 15 rows", thr_hi=0.10, start=5)
+_reg41("k5_svol", "Post-hoc: as k5, risk-equalised sizing (scale vol: weights over each name's "
+       "63-session volatility)", start=5, scale="vol")  # fmt: skip
+
+# ---- NW41 batch 4 (post-hoc, after the old dx_rumor_fade's same-close run): enter on the
+# rumour's own day at 15:30, which keeps the first session after the pop.
+_reg41("1530", "Post-hoc [1530]: a NARROW rumour article known by 15:30 of t with CAR(t-1, t at "
+       "15:30) >= +2%; -zr on rows t .. t+14, same confirmation exit (a confirmation known by "
+       "15:30 of t blanks row t)", rum="k1530", start=0)  # fmt: skip
