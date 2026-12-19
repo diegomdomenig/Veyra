@@ -3308,3 +3308,333 @@ _reg78("resp_large", "As ctrl_resp, ranks 1-1,000 only", form="resp", ungated=Tr
        size="large")  # fmt: skip
 _reg78("resp_small", "As ctrl_resp, ranks 1,001-2,000 only", form="resp", ungated=True,
        gated=False, size="small")  # fmt: skip
+
+
+# =========================================================================== AN79
+# AN79 ``sr_confirmed_move``: a large move that analysts confirm (several brokers' signed items the
+# same way within two days) is about fundamentals and continues; a large move no analyst reacts
+# to, in a stock they cover, is more likely liquidity or sentiment, and reverts. Report:
+# docs/alpha_research/reports/analyst_actions/AN79.md.
+#
+# Shock day d: |z[d]| >= 2.5 (G3 z = ar[d] / sigma[d], a full-day move known after the close of d)
+# on a universe line at d; s = sign(z[d]). Responses: IT items on the company with k in d .. d+2
+# (each known by 15:30 of its k <= d+2). Per distinct broker (anonymous rows: one broker per
+# company-session, as AN78), the broker is in Cs if any of its items has e = s and in Co if any has
+# e = -s (G1 signed item); conf = |Cs| - |Co|. x = s * min(conf, 5) / 2 if conf >= 2 (confirmed);
+# x = -0.5 s if NB[d-1] >= 4 and the company has no item at all in d .. d+2 (unconfirmed,
+# covered); otherwise no event. DECAY(x, d+3, 21) on the shocked line: first traded at the close
+# of d+3, so no input is later than 15:30 of d+2. Overlaps summed; NaN where nothing is live;
+# sessions with fewer than 20 live universe names NaN. Gated, transform "z". New helpers only
+# (``_an79_*``); the shared ones (``_it``, ``_z``, ``_nb``, ``_company``, ``_art_first``,
+# ``_place``, ``_small``, ``_min_live``) are used unchanged.
+
+D79 = "AN79"
+H79 = "weeks"
+B79 = "r2_an79_sr_confirmed_move"
+
+
+def _an79_items(c: Ctx):
+    """IT rows for AN79 (polars, cached): ``cc``, ``k``, ``slot``, ``broker``, ``bkey`` (the
+    broker, or "~<k>" for the one anonymous broker of a company-session) and ``e`` (G1 signed
+    item: a for a rating change, else pt_dir)."""
+    import polars as pl
+
+    key = "r2an79_items"
+    if key in c._cache:
+        return c._cache[key]
+    out = _it(c).with_columns(
+        pl.when(pl.col("broker") != "").then(pl.col("broker"))
+        .otherwise(pl.lit("~") + pl.col("k").cast(pl.String)).alias("bkey"),
+    ).select("cc", "k", "slot", "broker", "bkey", "e")  # fmt: skip
+    c._cache[key] = out
+    return out
+
+
+def _an79_shocks(c: Ctx, thr: float = 2.5):
+    """Shock days (polars, cached): one row per universe line and session d with |z[d]| >=
+    ``thr`` (z: G3, clipped at +-6): ``sid``, ``d``, ``col``, ``cc``, ``z``, ``s`` (sign of z),
+    ``nb`` (NB[d-1]: distinct brokers with an item over the 252 sessions to d-1), and the shock's
+    news flags from non-analyst articles (at most two tickers) on the company with known row in
+    d-1 .. d (published from 15:30 of d-2 to 15:30 of d): ``news`` (any such article) and ``ern``
+    (one in the earnings / guidance channels: G7's proxy for a results day)."""
+    import polars as pl
+
+    key = f"r2an79_shocks_{thr:g}"
+    if key in c._cache:
+        return c._cache[key]
+    z = _z(c)
+    with np.errstate(invalid="ignore"):
+        d, j = np.nonzero((np.abs(z) >= thr) & c.univ)
+    nb = _nb(c)
+    S = pl.DataFrame({
+        "sid": np.arange(len(d), dtype=np.int64), "d": d.astype(np.int64),
+        "col": j.astype(np.int64), "cc": _company(c.p)[j].astype(np.int64),
+        "z": z[d, j].astype(np.float64),
+        "nb": np.where(d >= 1, nb[np.maximum(d - 1, 0), j], 0).astype(np.float64),
+    }).with_columns(pl.col("z").sign().cast(pl.Int8).alias("s"))  # fmt: skip
+    g = _art_first(c).select(
+        "cc", "kr", pl.lit(True).alias("nw"), pl.col("n_ern").is_not_null().alias("er")
+    )
+    fl = (
+        S.select("sid", "cc", "d")
+        .with_columns(pl.int_ranges(pl.col("d") - 1, pl.col("d") + 1).alias("kr"))
+        .explode("kr")
+        .join(g, on=["cc", "kr"], how="inner")
+        .group_by("sid")
+        .agg(pl.col("nw").any().alias("news"), pl.col("er").any().alias("ern"))
+    )
+    out = (
+        S.join(fl, on="sid", how="left")
+        .with_columns(pl.col("news", "ern").fill_null(False))
+        .sort("sid")
+    )
+    c._cache[key] = out
+    return out
+
+
+def _an79_resp(c: Ctx, thr: float = 2.5, w: int = 2, sub: str = "all", named: bool = False):
+    """Per shock (``_an79_shocks``): ``Cs`` / ``Co`` (distinct brokers with an item of signed
+    value e = s / e = -s on the company with k in d .. d+``w``), ``conf`` = Cs - Co, and ``nbk``
+    (distinct brokers with any item there; always all items, whatever ``sub`` / ``named``).
+    ``sub`` selects the items that count for Cs / Co: "all"; "post" (items published before the
+    open of d, i.e. k = d with slot PRE or LATE, left out: responses to the move only); "pre"
+    (those items only: news that may have caused the move). ``named``: named brokers only for
+    Cs / Co."""
+    import polars as pl
+
+    key = f"r2an79_resp_{thr:g}_{w}_{sub}_{int(named)}"
+    if key in c._cache:
+        return c._cache[key]
+    S = _an79_shocks(c, thr)
+    it = _an79_items(c)
+    e = (
+        S.select("sid", "d", "cc", "s")
+        .with_columns(pl.int_ranges(pl.col("d"), pl.col("d") + w + 1).alias("k"))
+        .explode("k")
+    )
+    j = e.join(it, on=["cc", "k"], how="inner")
+    nbk = j.group_by("sid").agg(pl.col("bkey").n_unique().cast(pl.Int64).alias("nbk"))
+    pre = (pl.col("k") == pl.col("d")) & (pl.col("slot") != 1)
+    if sub == "post":
+        j = j.filter(~pre)
+    elif sub == "pre":
+        j = j.filter(pre)
+    if named:
+        j = j.filter(pl.col("broker") != "")
+    g = j.group_by("sid", "bkey").agg(
+        (pl.col("e") == pl.col("s")).any().alias("cs"),
+        (pl.col("e") == -pl.col("s")).any().alias("co"),
+    )
+    r = g.group_by("sid").agg(
+        pl.col("cs").sum().cast(pl.Int64).alias("Cs"), pl.col("co").sum().cast(pl.Int64).alias("Co")
+    )
+    out = (
+        S.join(nbk, on="sid", how="left")
+        .join(r, on="sid", how="left")
+        .with_columns(pl.col("nbk", "Cs", "Co").fill_null(0))
+        .with_columns((pl.col("Cs") - pl.col("Co")).alias("conf"))
+        .sort("sid")
+    )
+    c._cache[key] = out
+    return out
+
+
+def _an79_x(
+    c: Ctx,
+    thr: float = 2.5,
+    w: int = 2,
+    form: str = "cat",
+    sub: str = "all",
+    named: bool = False,
+    ern: bool | None = None,
+    news: bool | None = None,
+    cmin: int = 2,
+    nbmin: float = 4.0,
+    lag: int = 1,
+    side: int = 0,
+) -> np.ndarray:
+    """(T, N) seedable ``ctx.get`` array ``r2an79_x_...``: the event value at the start row
+    s = d + w + ``lag`` on the shocked column; NaN where no event starts. Confirmed: conf >=
+    ``cmin``; unconfirmed: no item at all in d .. d+w and NB[d-1] >= ``nbmin``. ``form``: "cat"
+    (catalogue: s min(conf, 5) / 2 confirmed, -0.5 s unconfirmed); "conf" / "unc" (one leg);
+    "sign" (s / -s); "nbdiv" (confirmed 2.5 s min(conf / max(NB[d-1], 1), 1)); "net" (|conf| >=
+    cmin: s clip(conf, -5, 5) / 2, so analysts against the move count too); controls: "att"
+    (the brokers with any item, nbk >= cmin, in place of conf: attention, not direction) and
+    "shock" (s on every shock: does a large move continue at all?). ``ern`` / ``news``: shocks
+    with (True) or without (False) the flag only. ``side`` +1 / -1: up / down moves only."""
+
+    def f():
+        S = _an79_resp(c, thr, w, sub, named)
+        s = S["s"].to_numpy().astype(np.float64)
+        conf = S["conf"].to_numpy().astype(np.float64)
+        nbk = S["nbk"].to_numpy().astype(np.float64)
+        nb = S["nb"].to_numpy()
+        cf = conf >= cmin
+        unc = (nbk == 0) & (nb >= nbmin)
+        xc = s * np.minimum(conf, 5) / 2
+        xu = -0.5 * s
+        if form == "cat":
+            v, ok = np.where(cf, xc, xu), cf | unc
+        elif form == "conf":
+            v, ok = xc, cf
+        elif form == "unc":
+            v, ok = xu, unc
+        elif form == "sign":
+            v, ok = np.where(cf, s, -s), cf | unc
+        elif form == "nbdiv":
+            v, ok = np.where(cf, 2.5 * s * np.minimum(conf / np.maximum(nb, 1), 1), xu), cf | unc
+        elif form == "net":
+            a = np.abs(conf) >= cmin
+            v, ok = np.where(a, s * np.clip(conf, -5, 5) / 2, xu), a | unc
+        elif form == "att":
+            a = nbk >= cmin
+            v, ok = np.where(a, s * np.minimum(nbk, 5) / 2, xu), a | unc
+        elif form == "shock":
+            v, ok = s, np.ones(len(s), dtype=bool)
+        else:
+            raise ValueError(form)
+        if ern is not None:
+            ok = ok & (S["ern"].to_numpy() == ern)
+        if news is not None:
+            ok = ok & (S["news"].to_numpy() == news)
+        if side:
+            ok = ok & (s == side)
+        st = S["d"].to_numpy() + w + lag
+        ok = ok & (st < c.p.T)
+        out = np.full(c.p.ret.shape, np.nan, dtype=np.float32)
+        out[st[ok], S["col"].to_numpy()[ok]] = v[ok]
+        return out
+
+    key = (
+        f"r2an79_x_{thr:g}_{w}_{form}_{sub}_{int(named)}_{ern}_{news}_{cmin}_{nbmin:g}_{lag}_{side}"
+    )
+    return c.get(key, f)
+
+
+def _an79(
+    c: Ctx,
+    *,
+    H: int = 21,
+    size: str | None = None,
+    ungated: bool = False,
+    **kw,
+) -> np.ndarray:
+    """AN79 score: DECAY(``_an79_x(**kw)``, s, ``H``) (s = d + w + lag). ``size`` "small" /
+    "large": ranks 1,001-2,000 / 1-1,000 at row t; fewer than 20 live universe names -> NaN;
+    ``ungated``: every other universe name of a live session at 0 (register ungated)."""
+    s = _place(_an79_x(c, **kw), H)
+    if size is not None:
+        sm = _small(c)
+        s = np.where(sm if size == "small" else (~sm & c.univ), s, np.float32(np.nan))
+    s = _min_live(c, s)
+    if ungated:
+        day = np.isfinite(s).any(axis=1)[:, None]
+        s = np.where(np.isfinite(s), s, np.where(day & c.univ, np.float32(0), np.nan))
+    return s.astype(np.float32)
+
+
+def _reg79(
+    suffix: str,
+    desc: str,
+    *,
+    transform: str = "z",
+    gated: bool = True,
+    neutral: str | None = None,
+    **kw,
+):
+    name = B79 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _an79(c, **kw)
+
+    alpha(name, FAMILY, D79, desc, neutral, H79, transform=transform, gated=gated)(f)
+
+
+_reg79(
+    "",
+    "Large moves that analysts confirm continue, those they ignore revert (Benzinga analyst "
+    "items): shock day d with |z[d]| = |ar[d]| / sigma[d] >= 2.5, s = sign(z[d]); conf = distinct "
+    "brokers with a signed item (rating change, else target direction) equal to s minus those "
+    "with -s, items known in d .. d+2; x = s min(conf, 5) / 2 if conf >= 2, x = -0.5 s if "
+    "NB[d-1] >= 4 brokers and no item at all in d .. d+2; DECAY(x, d+3, 21) on the shocked line; "
+    "gated z",
+)
+_reg79("z2", "As main with the shock threshold |z[d]| >= 2", thr=2.0)
+_reg79("z3", "As main with the shock threshold |z[d]| >= 3", thr=3.0)
+_reg79("conf", "Confirmed leg only: x = s min(conf, 5) / 2 where conf >= 2", form="conf")
+_reg79("unc", "Unconfirmed leg only: x = -0.5 s on covered shocks with no item", form="unc")
+_reg79("nbdiv", "As main with the confirmed weight 2.5 s min(conf / NB[d-1], 1) (the share of "
+       "the stock's brokers that confirm)", form="nbdiv")  # fmt: skip
+_reg79("sign", "As main with equal weights: s confirmed, -s unconfirmed", form="sign")
+_reg79("net", "As main with brokers against the move counted: x = s clip(conf, -5, 5) / 2 where "
+       "|conf| >= 2", form="net")  # fmt: skip
+_reg79("c1", "As main with one net confirming broker enough (conf >= 1: x = 0.5 s)", cmin=1)
+_reg79("post", "As main with conf counted on responses only: items published before the open "
+       "of d (the news that may have caused the move) left out", sub="post")  # fmt: skip
+_reg79("pre", "Contrast: as main with conf counted on the items published before the open of d "
+       "only (the likely cause of the move, not a response)", sub="pre")  # fmt: skip
+_reg79("named", "As main with conf counted on named brokers only", named=True)
+_reg79("noern", "As main on shocks without an earnings / guidance article known in d-1 .. d",
+       ern=False)  # fmt: skip
+_reg79("ern", "As main on shocks with an earnings / guidance article known in d-1 .. d only "
+       "(overlaps post-earnings drift)", ern=True)  # fmt: skip
+_reg79("unc_nonews", "Unconfirmed leg on shocks without any non-analyst article known in d-1 .. "
+       "d (no news, no analyst: liquidity or sentiment)", form="unc", news=False)  # fmt: skip
+_reg79("unc_news", "Contrast: unconfirmed leg on shocks with a non-analyst article known in "
+       "d-1 .. d", form="unc", news=True)  # fmt: skip
+_reg79("s2", "As main started one session earlier, DECAY(x, d+2, 21): items known by 15:30 of "
+       "d+2 are usable at the close of d+2", lag=0)  # fmt: skip
+_reg79("h10", "As main, DECAY over 10 sessions", H=10)
+_reg79("h42", "As main, DECAY over 42 sessions", H=42)
+_reg79("large", "As main, ranks 1-1,000 only (market cap at t-1)", size="large")
+_reg79("small", "As main, ranks 1,001-2,000 only", size="small")
+_reg79("mkt", "As main, market + style neutralisation (a thin event book keeps names alone in "
+       "their industry)", neutral="market+style")  # fmt: skip
+_reg79("ug", "As main, ungated: the shocked names against every other universe name at 0",
+       ungated=True, gated=False)  # fmt: skip
+_reg79("ctrl_att", "Control: as main with the brokers with any item (attention) in place of the "
+       "net confirming brokers: x = s min(nbk, 5) / 2 where nbk >= 2", form="att")  # fmt: skip
+_reg79("ctrl_shock", "Control: x = s on every shock (|z[d]| >= 2.5), DECAY(x, d+3, 21), gated z: "
+       "does a large move continue or revert without analysts?", form="shock")  # fmt: skip
+
+# Added after the doubt test (scratch event study, before any evaluation): confirmation is priced on
+# d+1 .. d+3 (CONF - UNC +0.94%, t 8.6; d+1 +0.74%, t 9.3), then nothing (d+4 .. d+24 -0.07%).
+# Confirmed up moves keep drifting against uncovered ones (d+4 .. d+45 +1.02%, t 3.1), while
+# confirmed down moves rebound (-0.92%, t -1.9). The two sides separately, and the confirmed up
+# leg against the universe over the 42-session horizon the event study shows.
+_reg79("up", "As main on up moves only (z[d] >= 2.5)", side=1)
+_reg79("dn", "As main on down moves only (z[d] <= -2.5)", side=-1)
+_reg79("conf_up_ug", "Confirmed up moves only (conf >= 2, x = min(conf, 5) / 2), DECAY 42, against "
+       "every other universe name at 0 (ungated z)", form="conf", side=1, H=42, ungated=True,
+       gated=False)  # fmt: skip
+
+# Added after batches 1-6 (ex): the main is 0.86 correlated with the direction-free attention control
+# (``__ctrl_att``) and has no residual after 1-day, 5-day and 1-month reversal; the expressions
+# that keep something are the earlier start (``__s2``, which earns d+3: CONF - UNC +0.09%, t 2.0,
+# UNC -0.06% that day) and the lower threshold (``__z2``). Their combination, the earliest legal
+# start (responses known by 15:30 of d+1, earning d+2 and d+3), and the plateau around them.
+_reg79("z2_s2", "As main with |z[d]| >= 2 and the start at d+2 (DECAY(x, d+2, 21))", thr=2.0, lag=0)
+_reg79("z175_s2", "As z2_s2 with |z[d]| >= 1.75", thr=1.75, lag=0)
+_reg79("w1s", "As main with the response window d .. d+1 and the start at d+1: DECAY(x, d+1, 21) "
+       "(items known by 15:30 of d+1)", w=1, lag=0)  # fmt: skip
+_reg79("z2_w1s", "As w1s with |z[d]| >= 2", thr=2.0, w=1, lag=0)
+_reg79("s2_h42", "As s2, DECAY over 42 sessions", lag=0, H=42)
+_reg79("z2_s2_h42", "As z2_s2, DECAY over 42 sessions", thr=2.0, lag=0, H=42)
+_reg79("z2_s2_large", "As z2_s2, ranks 1-1,000 only (market cap at t-1)", thr=2.0, lag=0,
+       size="large")  # fmt: skip
+_reg79("z2_s2_mkt", "As z2_s2, market + style neutralisation", thr=2.0, lag=0,
+       neutral="market+style")  # fmt: skip
+
+# Added after the post-hoc batch and a third event study: at the windows a d+2 start earns, the
+# confirmed-minus-unconfirmed sort is flat (|z| >= 2: d+3 .. d+23 +0.07%, t 0.4) and unconfirmed
+# moves revert no more than uncovered ones, yet ``__z2_s2`` earns 0.88. Its legs and its two
+# direction-free controls at the same threshold and timing: where does the P&L come from?
+_reg79("z2_s2_unc", "Unconfirmed leg of z2_s2: x = -0.5 s on covered shocks (|z[d]| >= 2) with no "
+       "item, DECAY(x, d+2, 21)", form="unc", thr=2.0, lag=0)  # fmt: skip
+_reg79("z2_s2_conf", "Confirmed leg of z2_s2: x = s min(conf, 5) / 2 where conf >= 2 (|z[d]| >= 2), "
+       "DECAY(x, d+2, 21)", form="conf", thr=2.0, lag=0)  # fmt: skip
+_reg79("z2_s2_ctrl_shock", "Control for z2_s2: x = s on every shock (|z[d]| >= 2), DECAY(x, d+2, 21), "
+       "gated z", form="shock", thr=2.0, lag=0)  # fmt: skip
+_reg79("z2_s2_ctrl_att", "Control for z2_s2: the brokers with any item (attention) in place of conf, "
+       "x = s min(nbk, 5) / 2 where nbk >= 2, -0.5 s unconfirmed (|z[d]| >= 2), DECAY(x, d+2, 21)",
+       form="att", thr=2.0, lag=0)  # fmt: skip
