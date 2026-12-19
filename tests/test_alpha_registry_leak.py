@@ -176,6 +176,7 @@ UNTESTABLE: dict[str, dict[str, str]] = {
             "r2_an14_rc_valuation_vs_fundamental": CHECKS,
             "r2_an32_pt_rev_own_prev": CHECKS,
             "r2_an33_pt_rev_net_of_price": CHECKS,
+            "r2_an34_pt_against_price": CHECKS,
             "r2_in35_no_sell_into_strength": CHECKS,
             "r2_in50_vest_retention": CHECKS,
             "r2_in61_gift_family_transfer": CHECKS,

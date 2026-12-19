@@ -1636,3 +1636,284 @@ _reg33(
 _reg33("vol_w10", "As vol over the last 10 sessions", w=10, val="evol")
 _reg33("vol_w21", "As vol over the last 21 sessions", w=21, val="evol")
 _reg33("vol_w63", "As vol over the last 63 sessions", w=63, val="evol")
+
+
+# =========================================================================== AN34
+# AN34 ``pt_against_price``: a target raised after the stock has fallen, or cut after it has risen,
+# cannot be price-chasing; it is the analyst's cleanest statement. Report:
+# docs/alpha_research/reports/analyst_actions/AN34.md.
+#
+# Events (base): AN33's item rows (route (c): T0 = the same broker's previous valid target, known
+# at row k0; gapP = ln(P[k-1] / P[k0-1]), prices through k-1) with |dT| >= 0.03, |gapP| >= 0.05 and
+# sign(dT) != sign(gapP): +1 leg "raise after a fall", -1 leg "cut after a rise". Item value
+# x = sign(dT) * (1 + min(|gapP|, 0.5) / 0.25), summed per company and known session k (G4),
+# placed with DECAY(x, k, 42) from row k (traded at the close of k); overlaps summed; NaN where
+# nothing is live; sessions with fewer than 20 live universe names NaN. Gated, transform "z".
+# The no-old-target version reads every IT row with a parsed target direction pt_dir and the
+# tagged column's own 63-session log return through k-1 (closes k-64 .. k-1).
+
+D34 = "AN34"
+H34 = "1-3 months"
+B34 = "r2_an34_pt_against_price"
+_AN34_DT = 0.03  # minimum |dT| of an event
+_AN34_GAP = 0.05  # minimum |gapP| of an event (base)
+_AN34_MOVE = 0.10  # minimum |own 63-session return| (no-old-target version)
+
+
+def _an34_mag(m: np.ndarray) -> np.ndarray:
+    """The catalogue's weight 1 + min(|move|, 0.5) / 0.25 (1 to 3)."""
+    return 1.0 + np.minimum(np.abs(m), 0.5) / 0.25
+
+
+def _an34_x(c: Ctx, mode: str = "ag", ftag: str = "", g: float = _AN34_GAP) -> np.ndarray:
+    """(T, N) seedable ``ctx.get`` array ``r2an34_x_{mode}_{ftag}_{g}``: the sum of the item
+    values x at row k (known by 15:30 of k) on every column of the company. Items: AN33's rows
+    with ``_an33_filt(ftag)`` ("" route (c); "rac" plus dated route (a) items), |dT| >= 0.03 and
+    |gapP| >= ``g``. ``mode``: "ag" against the price (sign(dT) != sign(gapP)), x = sign(dT) *
+    (1 + min(|gapP|, 0.5) / 0.25); "ags" the same events, x = sign(dT); "wi" control, with the
+    price (sign(dT) = sign(gapP)), x as "ag"; "rev" control, every such item, x = -sign(gapP) *
+    (1 + min(|gapP|, 0.5) / 0.25) (the reversal of the move, target direction ignored); "np" the
+    no-old-target version on every IT row with pt_dir != 0: x = pt_dir * (1 + min(|o|, 0.5) /
+    0.25) where pt_dir * o < 0 and |o| >= 0.10, o = the tagged column's own 63-session log
+    return through k-1; "npw" its with-the-price contrast (pt_dir * o > 0, |o| >= 0.10)."""
+    import polars as pl
+
+    def f():
+        if mode in ("np", "npw"):
+            it = _it(c).filter(pl.col("pt_dir") != 0)
+            o = _an32_own(c, 63)[it["k"].to_numpy(), it["col"].to_numpy()].astype(np.float64)
+            d = it["pt_dir"].to_numpy().astype(np.float64)
+            ok = (np.abs(o) >= _AN34_MOVE) & ((d * o < 0) if mode == "np" else (d * o > 0))
+            return _spread(c, it.filter(pl.Series(ok)), (d * _an34_mag(o))[ok])
+        r = _an33_rows(c).filter(_an33_filt(ftag))
+        d = r["dT"].to_numpy().astype(np.float64)
+        gp = r["gapP"].to_numpy().astype(np.float64)
+        big = (np.abs(d) >= _AN34_DT) & (np.abs(gp) >= g)
+        same = np.sign(d) == np.sign(gp)
+        if mode in ("ag", "ags"):
+            ok = big & ~same
+        elif mode == "wi":
+            ok = big & same
+        elif mode == "rev":
+            ok = big
+        else:
+            raise ValueError(mode)
+        if mode == "ags":
+            v = np.sign(d)
+        elif mode == "rev":
+            v = -np.sign(gp) * _an34_mag(gp)
+        else:
+            v = np.sign(d) * _an34_mag(gp)
+        return _spread(c, r.filter(pl.Series(ok)), v[ok])
+
+    return c.get(f"r2an34_x_{mode}_{ftag}_{g:g}", f)
+
+
+def _an34(
+    c: Ctx,
+    *,
+    mode: str = "ag",
+    ftag: str = "",
+    g: float = _AN34_GAP,
+    H: int = 42,
+    shape: str = "decay",
+    leg: str | None = None,
+    size: str | None = None,
+    ungated: bool = False,
+    ctrl_rev63: bool = False,
+) -> np.ndarray:
+    """AN34 score: x = ``_an34_x(mode, ftag, g)`` placed with DECAY / HOLD over ``H`` from row k;
+    ``leg`` "up" / "dn": one side only; ``size`` "small" / "large": ranks 1,001-2,000 / 1-1,000
+    at row t; ``ctrl_rev63``: control, minus the stock's own 63-session log return through t-1
+    on the names live in the book (is it 3-month reversal?). Fewer than 20 live universe names
+    -> NaN. ``leg`` or ``ungated``: every other universe name of a live session at 0 (register
+    ungated: the event names against the rest of the universe)."""
+    x = _an34_x(c, mode, ftag, g)
+    if leg == "up":
+        x = np.where(x > 0, x, 0).astype(np.float32)
+    elif leg == "dn":
+        x = np.where(x < 0, x, 0).astype(np.float32)
+    s = _place(x, H, shape)
+    if ctrl_rev63:
+        s = np.where(np.isfinite(s), -_an32_own(c, 63), np.nan).astype(np.float32)
+    if size is not None:
+        sm = _small(c)
+        s = np.where(sm if size == "small" else (~sm & c.univ), s, np.float32(np.nan))
+    s = _min_live(c, s)
+    if leg is not None or ungated:
+        day = np.isfinite(s).any(axis=1)[:, None]
+        s = np.where(np.isfinite(s), s, np.where(day & c.univ, np.float32(0), np.nan))
+    return s.astype(np.float32)
+
+
+def _reg34(
+    suffix: str,
+    desc: str,
+    *,
+    transform: str = "z",
+    gated: bool = True,
+    neutral: str | None = None,
+    **kw,
+):
+    name = B34 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _an34(c, **kw)
+
+    reg = alpha(name, FAMILY, D34, desc, neutral, H34, transform=transform, gated=gated)
+    reg(f)
+
+
+_reg34(
+    "",
+    "Target moved against the price (Benzinga analyst items, route (c): old target = the same "
+    "broker's previous valid target within 400 days): |dT| >= 0.03, |gapP| >= 0.05 and sign(dT) "
+    "!= sign(gapP), gapP = ln(P[k-1] / P[k0-1]) the move since that target; x = sign(dT) * (1 + "
+    "min(|gapP|, 0.5) / 0.25), DECAY(x, k, 42) from row k; overlaps summed; gated z",
+)
+_reg34("h10", "As main, DECAY over 10 sessions (short hold)", H=10)
+_reg34("h21", "As main, DECAY over 21 sessions", H=21)
+_reg34("h63", "As main, DECAY over 63 sessions", H=63)
+_reg34("sign", "As main with x = sign(dT) (no weight on the size of the price move)", mode="ags")
+_reg34(
+    "rac",
+    "As main plus route (a) items whose headline old target matches the broker's previous "
+    "target (within 2%), so that gapP dates it (more 2012 items)",
+    ftag="rac",
+)
+_reg34("g10", "As main with |gapP| >= 0.10 (a larger move against the target)", g=0.10)
+_reg34(
+    "up",
+    "Raise-after-fall leg only (dT > 0 after gapP < 0) against every other universe name at 0 "
+    "(ungated z), DECAY 42",
+    leg="up",
+    gated=False,
+)
+_reg34(
+    "dn",
+    "Cut-after-rise leg only (dT < 0 after gapP > 0) against every other universe name at 0 "
+    "(ungated z), DECAY 42",
+    leg="dn",
+    gated=False,
+)
+_reg34(
+    "ug",
+    "As main, ungated: both legs against every other universe name at 0 (a thin event book "
+    "keeps its weights under industry neutralisation)",
+    ungated=True,
+    gated=False,
+)
+_reg34(
+    "mkt",
+    "As main, neutralised to market + style instead of industry + style (a thin event book "
+    "loses names alone in their industry)",
+    neutral="market+style",
+)
+_reg34(
+    "nopt",
+    "No-old-target version (every item with a parsed target direction pt_dir): pt_dir * own63 < "
+    "0 with |own63| >= 0.10, own63 = the stock's own 63-session log return through k-1; x = "
+    "pt_dir * (1 + min(|own63|, 0.5) / 0.25), DECAY(x, k, 42); gated z",
+    mode="np",
+)
+_reg34(
+    "nopt_up",
+    "No-old-target raise-after-fall leg (pt_dir > 0, own63 <= -0.10) against every other "
+    "universe name at 0 (ungated z), DECAY 42",
+    mode="np",
+    leg="up",
+    gated=False,
+)
+_reg34(
+    "nopt_dn",
+    "No-old-target cut-after-rise leg (pt_dir < 0, own63 >= 0.10) against every other universe "
+    "name at 0 (ungated z), DECAY 42",
+    mode="np",
+    leg="dn",
+    gated=False,
+)
+_reg34("large", "As main, ranks 1-1,000 only (market cap at t-1)", size="large")
+_reg34("small", "As main, ranks 1,001-2,000 only", size="small")
+_reg34(
+    "ctrl_with",
+    "Contrast (doubt test): targets moved with the price (sign(dT) = sign(gapP), same "
+    "thresholds), x = sign(dT) * (1 + min(|gapP|, 0.5) / 0.25), DECAY 42",
+    mode="wi",
+)
+_reg34(
+    "ctrl_rev",
+    "Control: every revision with |dT| >= 0.03 and |gapP| >= 0.05, x = -sign(gapP) * (1 + "
+    "min(|gapP|, 0.5) / 0.25) (reversal of the move since the old target, target direction "
+    "ignored), DECAY 42",
+    mode="rev",
+)
+_reg34(
+    "ctrl_rev63",
+    "Control: minus the stock's own 63-session log return through t-1 on the main's names (is "
+    "the book 3-month reversal?)",
+    ctrl_rev63=True,
+)
+_reg34(
+    "ctrl_nopt_with",
+    "Contrast: the no-old-target version with the price (pt_dir * own63 > 0, |own63| >= 0.10), "
+    "x = pt_dir * (1 + min(|own63|, 0.5) / 0.25), DECAY 42",
+    mode="npw",
+)
+
+# Added after batches 1-2 (ex): the gated book is thin (median 30-50 event names a day), and the
+# industry neutralisation among its names zeroes every name alone in its industry (27% of the
+# event names; the traded weights correlate 0.71 with the score). Market + style (``__mkt``,
+# 0.87) and the ungated book against the rest of the universe (``__ug``, 0.76, still industry
+# neutral) keep the events. Plateau of both over the hold, the weight, size, the no-old-target
+# version, and the 3-month-reversal control on the same names under the same neutralisation.
+_MS = "market+style"
+_reg34("mkt_h10", "As mkt, DECAY over 10 sessions", H=10, neutral=_MS)
+_reg34("mkt_h21", "As mkt, DECAY over 21 sessions", H=21, neutral=_MS)
+_reg34("mkt_h63", "As mkt, DECAY over 63 sessions", H=63, neutral=_MS)
+_reg34("mkt_sign", "As mkt with x = sign(dT)", mode="ags", neutral=_MS)
+_reg34("mkt_rac", "As mkt plus the dated route (a) items (rac)", ftag="rac", neutral=_MS)
+_reg34("mkt_large", "As mkt, ranks 1-1,000 only (market cap at t-1)", size="large", neutral=_MS)
+_reg34("mkt_small", "As mkt, ranks 1,001-2,000 only", size="small", neutral=_MS)
+_reg34("ug_h21", "As ug, DECAY over 21 sessions", H=21, ungated=True, gated=False)
+_reg34("ug_h63", "As ug, DECAY over 63 sessions", H=63, ungated=True, gated=False)
+_reg34("nopt_mkt", "As nopt (no old target), market + style neutralisation", mode="np", neutral=_MS)
+_reg34(
+    "nopt_ug",
+    "As nopt (no old target), ungated: both legs against every other universe name at 0",
+    mode="np",
+    ungated=True,
+    gated=False,
+)
+_reg34(
+    "ctrl_rev63_mkt",
+    "Control: minus the own 63-session log return through t-1 on the mkt book's names, market + "
+    "style",
+    ctrl_rev63=True,
+    neutral=_MS,
+)
+_reg34(
+    "ctrl_rev63_ug",
+    "Control: minus the own 63-session log return through t-1 on the ug book's names, every "
+    "other universe name at 0 (ungated)",
+    ctrl_rev63=True,
+    ungated=True,
+    gated=False,
+)
+_reg34(
+    "ctrl_with_mkt",
+    "Contrast: as ctrl_with (targets moved with the price), market + style",
+    mode="wi",
+    neutral=_MS,
+)
+_reg34(
+    "ctrl_rev_mkt",
+    "Control: as ctrl_rev (reversal of the move since the old target on every big revision), "
+    "market + style",
+    mode="rev",
+    neutral=_MS,
+)
+
+# Added after batches 3-6 (ex): the raise-after-fall leg is the one the event study supports
+# (drift to k+63, both eras); its plateau over the hold.
+_reg34("up_h21", "As up (raise-after-fall leg, ungated z), DECAY 21", leg="up", H=21, gated=False)
+_reg34("up_h63", "As up (raise-after-fall leg, ungated z), DECAY 63", leg="up", H=63, gated=False)
