@@ -3211,3 +3211,400 @@ _sh60("__n126_small_spike_z_ctrl", "Control (the doubt test at the best form): r
 _sh60("__n126_hisir_z", "W = 126 dates, names with short interest over shares at or above the "
       "day's median only (gated; 2018 on), z transform", gated=True,
       transform="z")(_gzk60("main", 126, _C60, "hisir"))  # fmt: skip
+
+
+# --------------------------------------------------------------------------- SH77
+#
+# SH77 ``short_constraint_index``: we have no borrow fees; several weak signs of a tight
+# lending market, combined, should mark the stocks where pessimists are shut out and the
+# price is too high (Miller). ``CI`` = the mean of the available components, each as ``xz``
+# (cross-sectional z among members, winsorised at the 1st/99th percentiles, clipped to +-3):
+#   1. ``fd_42(0.05%)``: persistent fails (SH60's statistic);
+#   2. ``ln(fm_126 + 0.001%)``: the level of fails over about six months;
+#   3. ``1(frun_42 >= 5)``: rebuilt Reg SHO threshold status (SH61: a run of at least five
+#      consecutive visible settlement dates with ``F >= 10,000`` shares and ``fs >= 0.5%``);
+#   4. ``max(-M_21(a), 0) * 1(fd_42 > 0)``: shorting fell while fails were present (the
+#      borrow ran out); ``a`` the abnormal short ratio of SH12 (FINRA files through t-1);
+#   5. ``1(fewer than 252 sessions since the first bar)``: a young stock, little to lend;
+#   6. from 2018, ``ln(sir + 0.001)``: short interest over shares (latest FINRA report known at
+#      t, carried at most 25 sessions; shares from the close of t-1), capped at 1.
+# ``raw = -CI``. Report: docs/alpha_research/reports/short_selling/SH77.md.
+#
+# Reusable helpers (SH76, SHC1, SH79, SH80): ``constraint_index(p, c, which)`` returns the
+# (T, N) CI panel on session rows (higher = harder to short); ``which="fails"`` is the
+# fails-only version (components 1-3, one definition for 2012-2023); ``ci_component(p, c, k)``
+# returns component k (1-6) raw and ``ci_xz(p, c, k)`` its xz.
+#
+# Timing (decision 15): every component is dated at its public availability. The fails
+# statistics use only settlement dates whose SEC file is known at t (SH60's ``_tab60`` /
+# ``_stat60``: rule-dated ``known`` before December 2020, the posting time after); ``a`` is
+# built on FINRA files through t-1 (the as-of row delayed one session); short interest is used
+# from its ``known`` session (the session after FINRA's publication); the first-bar age reads
+# bars through t-1. Binary components (3, 5) are z-scored without winsorising: a flag held by
+# fewer than 1% of members would otherwise be clipped to 0 everywhere. A name has a CI only
+# where its fails statistic ``fd_42`` exists (shares outstanding known). Look-back: at most
+# 126 visible settlement dates plus the publication lag (about 190 sessions); the young flag
+# reads bars back to t-1,008.
+
+_N77 = "r2_sh77_short_constraint_index"
+_DESC77 = (
+    "SH77: a short-constraint index CI = mean of the available xz components (fd_42(0.05%) "
+    "persistent fails; ln(fm_126 + 0.001%) fails level; 1(frun_42 >= 5) rebuilt threshold "
+    "status; max(-M_21(a), 0) * 1(fd_42 > 0) shorting fell while fails present; a young-stock "
+    "flag (< 252 sessions since the first bar); from 2018 ln(sir + 0.001)); raw = -CI; SEC "
+    "fails files and FINRA short interest used from their known session"
+)
+_CI_BINARY = (3, 5, 7, 8)
+_CI_SETS = {"all": (1, 2, 3, 4, 5, 6), "fails": (1, 2, 3), "nosir": (1, 2, 3, 4, 5)}
+
+
+def _sh77(suffix: str, desc: str, horizon: str = "1-3m", **kw):
+    return alpha(f"{_N77}{suffix}", FAMILY, "SH77", f"{_DESC77}; {desc}", horizon=horizon, **kw)
+
+
+def _frun77(p, c, w: int = 42, fmin: float = 1e4, cth: float = 5e-3) -> np.ndarray:
+    """(T, N) ``frun_w``: the longest run of consecutive settlement dates, among the ``w``
+    latest visible at t, with ``F >= fmin`` shares and ``fs >= cth`` (SH61's Reg SHO
+    threshold condition). Same window and NaN rules as SH60's ``_stat60``."""
+
+    def f():
+        tab, fs = _tab60(p, c), _fs60(p, c)
+        krow = np.maximum.accumulate(tab["krow"])
+        srow = tab["srow"]
+        rows = np.arange(p.T)
+        v = np.searchsorted(krow, rows, side="right") - 1
+        out = np.full((p.T, p.N), np.nan, dtype=np.float32)
+        ok_t = (v >= w - 1) & (rows - srow[np.maximum(v, 0)] <= 60)
+        need = int(np.ceil(0.7 * w))
+        for u in np.unique(v[ok_t]):
+            win, F = fs[u - w + 1 : u + 1], tab["F"][u - w + 1 : u + 1]
+            fin = np.isfinite(win)
+            with np.errstate(invalid="ignore"):
+                F = np.nan_to_num(F, nan=0.0)
+                hit = fin & (win >= cth) & (F >= fmin)  # noqa: SIM300
+            x = _run60(hit).astype(np.float32)
+            out[ok_t & (v == u)] = np.where(fin.sum(axis=0) >= need, x, np.nan)
+        return out
+
+    return c.get(f"r2sh77_frun_{w}_{fmin:g}_{cth:g}", f)
+
+
+def _young77(p, c, age: int = 252) -> np.ndarray:
+    """(T, N) 1 where the stock's first bar is fewer than ``age`` sessions before t (a bar at
+    t-1 and none in rows t-1,007 .. t-age), 0 for other names with a bar at t-1, NaN without
+    one. Rows before 1,008 sessions of panel exist are NaN."""
+
+    def f():
+        bar = np.isfinite(p.close) & (p.close > 0)
+        cs = np.cumsum(bar, axis=0, dtype=np.int32)
+        cs = np.vstack([np.zeros((1, p.N), np.int32), cs])  # cs[k] = bars in rows < k
+        t = np.arange(p.T)
+        lo, hi = np.clip(t - 1007, 0, None), np.clip(t - age + 1, 0, None)
+        old = (cs[hi] - cs[lo]) > 0  # a bar in rows t-1007 .. t-age
+        prev = ops.delay(bar.astype(np.float32), 1) > 0
+        out = np.where(prev, (~old).astype(np.float32), np.nan).astype(np.float32)
+        out[: min(1007, p.T)] = np.nan
+        return out
+
+    return c.get(f"r2sh77_young_{age}", f)
+
+
+def _sir77(p, c) -> np.ndarray:
+    """(T, N) ``sir``: latest FINRA short interest known at t (carried at most 25 sessions)
+    over shares outstanding at the close of t-1, capped at 1 (NaN before 2018)."""
+
+    def f():
+        import polars as pl
+
+        from veyra.research.alphas.dx.fl_short import SI_PATH, short_interest
+
+        # a panel whose ids match no report (the leak checks' synthetic one) has no short
+        # interest: skip the dx loader, which would write its disk cache
+        n = "fl_si" in c.cached_keys() or (
+            pl.scan_parquet(SI_PATH).filter(pl.col("security_id").is_in(list(p.ids)))
+            .select(pl.len()).collect().item())  # fmt: skip
+        if not n:
+            return np.full((p.T, p.N), np.nan, dtype=np.float32)
+        sh = _shares4(p, c)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            s = np.where(sh > 0, short_interest(p, c) / sh, np.nan)
+        return np.minimum(s, 1.0).astype(np.float32)
+
+    return c.get("r2sh77_sir", f)
+
+
+def ci_component(p, c, k: int, w_fd: int = 42) -> np.ndarray:
+    """(T, N) raw component ``k`` of SH77's constraint index on session rows (higher = harder
+    to short): 1-6 the catalogue's (see the SH77 header); two broader flags added after the
+    first results: 7 = young under 504 sessions since the first bar (the universe admits few
+    names under 252), 8 = the near-threshold flag ``1(frun_42 >= 5)`` at ``fs >= 0.25%``
+    (SH61's variant). ``w_fd`` sets the window of the fails day count in components 1 and 4
+    (42 in the catalogue)."""
+
+    def f():
+        if k == 1:
+            return _stat60(p, c, "fd", w_fd)
+        if k == 2:
+            return np.log(_stat60(p, c, "fm", 126) + np.float32(1e-5)).astype(np.float32)
+        if k == 3:
+            r = _frun77(p, c, 42)
+            with np.errstate(invalid="ignore"):
+                return np.where(np.isfinite(r), (r >= 5).astype(np.float32), np.nan)
+        if k == 4:
+            ma = _lagged(_A12(p, c, 21))  # M_21(a) over FINRA files through t-1
+            fd = _stat60(p, c, "fd", w_fd)
+            with np.errstate(invalid="ignore"):
+                x = np.maximum(-ma, 0) * (fd > 0)
+            return np.where(np.isfinite(fd), np.nan_to_num(x, nan=0.0), np.nan).astype(np.float32)
+        if k == 5:
+            return _young77(p, c)
+        if k == 6:
+            with np.errstate(invalid="ignore", divide="ignore"):
+                return np.log(_sir77(p, c) + np.float32(1e-3)).astype(np.float32)
+        if k == 7:
+            return _young77(p, c, 504)
+        if k == 8:
+            r = _frun77(p, c, 42, 1e4, 2.5e-3)
+            with np.errstate(invalid="ignore"):
+                return np.where(np.isfinite(r), (r >= 5).astype(np.float32), np.nan)
+        raise ValueError(k)
+
+    return c.get(f"r2sh77_comp{k}_{w_fd if k in (1, 4) else 42}", f)
+
+
+def _xz77(p, x: np.ndarray, binary: bool) -> np.ndarray:
+    """``xz``: cross-sectional z among members, winsorised at the 1st/99th percentiles (not
+    for binary flags), clipped to +-3; NaN on rows where the component does not vary."""
+    m = p.member
+    xw = x if binary else ops.cs_winsorize(x, 0.01, m)
+    return ops.cs_zscore(xw, m, clip=3.0)
+
+
+def ci_xz(p, c, k: int, w_fd: int = 42) -> np.ndarray:
+    """(T, N) ``xz`` of component ``k`` (see ``ci_component``)."""
+    return c.get(f"r2sh77_xz{k}_{w_fd if k in (1, 4) else 42}",
+                 lambda: _xz77(p, ci_component(p, c, k, w_fd), k in _CI_BINARY))  # fmt: skip
+
+
+def constraint_index(p, c, which: str = "all", w_fd: int = 42) -> np.ndarray:
+    """SH77's short-constraint index ``CI`` (T, N) on session rows, known at t (higher =
+    harder to short): the mean of the available ``xz`` components. ``which``: ``"all"`` the
+    catalogue's six (short interest from 2018), ``"fails"`` components 1-3 (fails only, one
+    definition for 2012-2023), ``"nosir"`` 1-5, or a tuple of component numbers. NaN where
+    the name's fails day count ``fd`` is missing. Use ``xr(CI)`` (``ops.cs_rank``) for SHC1's
+    gate. ``w_fd``: window of the fails day count (42 in the catalogue)."""
+    ks = _CI_SETS[which] if isinstance(which, str) else tuple(which)
+    tag = which if isinstance(which, str) else "_".join(map(str, ks))
+
+    def f():
+        s = np.zeros((p.T, p.N), dtype=np.float32)
+        n = np.zeros((p.T, p.N), dtype=np.float32)
+        for k in ks:
+            z = ci_xz(p, c, k, w_fd)
+            ok = np.isfinite(z)
+            s += np.where(ok, z, 0)
+            n += ok
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ci = np.where(n > 0, s / n, np.nan)
+        return np.where(np.isfinite(ci_component(p, c, 1, w_fd)), ci, np.nan).astype(np.float32)
+
+    return c.get(f"r2sh77_ci_{tag}_{w_fd}", f)
+
+
+def _sh77_ci(which="all", w_fd: int = 42):
+    def fn(p, c):
+        return -constraint_index(p, c, which, w_fd)
+
+    return fn
+
+
+def _sh77_one(k: int):
+    def fn(p, c):
+        return -ci_xz(p, c, k)
+
+    return fn
+
+
+# SH77, first batch (planned before any result): the catalogue's index, the fails-only and
+# no-short-interest versions, and the doubt test (each component alone)
+
+_sh77("", "the catalogue's index (all six components where available), rank")(_sh77_ci())
+_sh77("__fails", "fails only (components 1-3), one definition for 2012-2023")(_sh77_ci("fails"))
+_sh77("__nosir", "components 1-5 (no short interest), one definition for 2012-2023")(
+    _sh77_ci("nosir")
+)
+_sh77("__c1_fd", "component 1 alone: -xz(fd_42(0.05%)), persistent fails (doubt test)")(
+    _sh77_one(1)
+)
+_sh77("__c2_fm", "component 2 alone: -xz(ln(fm_126 + 0.001%)), the fails level (doubt test)")(
+    _sh77_one(2)
+)
+_sh77("__c3_thr", "component 3 alone: -xz(1(frun_42 >= 5)), rebuilt threshold status (doubt "
+      "test; rank: two groups)")(_sh77_one(3))  # fmt: skip
+_sh77("__c4_dry", "component 4 alone: -xz(max(-M_21(a), 0) * 1(fd_42 > 0)), shorting fell "
+      "while fails were present (doubt test)")(_sh77_one(4))  # fmt: skip
+_sh77("__c5_young", "component 5 alone: -xz(young-stock flag, < 252 sessions since the first "
+      "bar) (doubt test; rank: two groups)")(_sh77_one(5))  # fmt: skip
+_sh77("__c6_sir", "component 6 alone: -xz(ln(sir + 0.001)), short interest over shares (2018 "
+      "on; doubt test)")(_sh77_one(6))  # fmt: skip
+
+
+def _pcw77(p, c, ks: tuple, L: int = 504, step: int = 21) -> np.ndarray:
+    """(T, len(ks)) weights of the first principal component of the components' xz (their
+    pooled correlation over member cells of the trailing ``L`` sessions, rows t-L .. t-1,
+    every 3rd row), refitted every ``step`` sessions; sign set so the weights sum to more
+    than 0; a component finite on under 20% of the window's cells gets weight 0. NaN rows
+    until a full window exists."""
+
+    def f():
+        Z = [ci_xz(p, c, k) for k in ks]
+        W = np.full((p.T, len(ks)), np.nan, dtype=np.float64)
+        m = p.member
+        for r in range(L, p.T, step):
+            rr = np.arange(r - L, r, 3)
+            zs = [np.where(m[rr], z[rr], np.nan).astype(np.float64).ravel() for z in Z]
+            base = np.isfinite(zs[0]) if zs else None
+            fin = [np.isfinite(z) for z in zs]
+            use = [i for i in range(len(ks)) if fin[i].sum() >= 0.2 * base.sum() and base.sum() > 0]
+            if len(use) < 2:
+                continue
+            C = np.eye(len(use))
+            for a_, i in enumerate(use):
+                for b_, j in enumerate(use[a_ + 1 :], a_ + 1):
+                    both = fin[i] & fin[j]
+                    zi, zj = zs[i][both], zs[j][both]
+                    den = np.sqrt((zi * zi).mean() * (zj * zj).mean())
+                    C[a_, b_] = C[b_, a_] = (zi * zj).mean() / den if den > 0 else 0.0
+            ev, vec = np.linalg.eigh(C)
+            v = vec[:, -1] * (1 if vec[:, -1].sum() > 0 else -1)
+            wr = np.zeros(len(ks))
+            wr[use] = v
+            W[r : r + step] = wr
+        return W
+
+    key = "_".join(map(str, ks))
+    return c.get(f"r2sh77_pcw_{key}_{L}", f, double=True)
+
+
+def constraint_index_pc(p, c, which: str = "all") -> np.ndarray:
+    """``CI`` with first-principal-component weights (trailing 504 sessions) in place of the
+    equal mean: sum of w_k xz_k over the finite components / the sum of their |w_k|."""
+    ks = _CI_SETS[which]
+
+    def f():
+        W = _pcw77(p, c, ks)
+        s = np.zeros((p.T, p.N), dtype=np.float32)
+        n = np.zeros((p.T, p.N), dtype=np.float32)
+        for i, k in enumerate(ks):
+            z = ci_xz(p, c, k)
+            w = W[:, i : i + 1].astype(np.float32)
+            ok = np.isfinite(z) & np.isfinite(w) & (w != 0)
+            s += np.where(ok, z * w, 0)
+            n += np.where(ok, np.abs(w), 0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ci = np.where(n > 0, s / n, np.nan)
+        return np.where(np.isfinite(ci_component(p, c, 1)), ci, np.nan).astype(np.float32)
+
+    return c.get(f"r2sh77_cipc_{which}", f)
+
+
+_sh77("__pc", "weights from the first principal component of the components over the "
+      "trailing 504 sessions (refitted every 21), in place of the equal mean")(
+    lambda p, c: -constraint_index_pc(p, c, "all")
+)  # fmt: skip
+
+
+# SH77, second batch (planned before any result): the shape (SH60 found the information in
+# the tail, which the rank transform hides), the predicted subset (half S) and its mirror,
+# and SH60's longer persistence window (126 dates) in components 1 and 4
+
+
+def _g77(which="all", w_fd: int = 42, mask: str = "small"):
+    def fn(p, c):
+        return ops.gate(-constraint_index(p, c, which, w_fd), _half(p, c, mask == "small"),
+                        hold=5)  # fmt: skip
+
+    return fn
+
+
+_sh77("__z", "the catalogue's index, z transform (the most constrained weigh more)",
+      transform="z")(_sh77_ci())  # fmt: skip
+_sh77("__fails_z", "fails only (components 1-3), z transform", transform="z")(_sh77_ci("fails"))
+_sh77("__small", "the catalogue's index, the less liquid half only (63-session dollar volume "
+      "through t-1; gated; catalogue: stronger in half S)", gated=True)(_g77())  # fmt: skip
+_sh77("__small_z", "the catalogue's index, the less liquid half only (gated), z transform",
+      gated=True, transform="z")(_g77())  # fmt: skip
+_sh77("__large_z", "the catalogue's index, the more liquid half only (gated), z transform "
+      "(mirror)", gated=True, transform="z")(_g77(mask="large"))  # fmt: skip
+_sh77("__fails_small_z", "fails only (components 1-3), the less liquid half only (gated), z "
+      "transform", gated=True, transform="z")(_g77("fails"))  # fmt: skip
+_sh77("__n126", "components 1 and 4 on fd_126 (the day count over 126 dates, SH60's best "
+      "window) in place of fd_42")(_sh77_ci("all", 126))  # fmt: skip
+_sh77("__n126_small_z", "fd_126 in components 1 and 4, the less liquid half only (gated), z "
+      "transform", gated=True, transform="z")(_g77("all", 126))  # fmt: skip
+
+
+# SH77, third batch (after the first two and a scratch sort on ex: the forward 63-session
+# industry-relative return is flat over CI's lowest nine deciles and falls only in the top
+# one (-2.3%, -3.2% in half S); the rebuilt threshold flag alone earns the most at h0 but
+# marks a median 3 names a day (-9% over 63 sessions); the young flag is empty on most days
+# because the universe needs about a year of history (a median 0 young members, 63 under 504
+# sessions); short interest sorts the right way (top decile -1.6%) but loses money as a
+# styled book over 2018-2021): a tail book on CI, broader versions of the two flags, and the
+# index with them
+
+
+def _tail77(p, c, which="all", top: float = 0.1) -> np.ndarray:
+    """-1 for members in the top ``top`` share of CI that day (cross-sectional rank among
+    members with a CI), 0 for the other members with a CI."""
+    ci = constraint_index(p, c, which)
+    r = ops.cs_rank(ci, p.member)
+    with np.errstate(invalid="ignore"):
+        return np.where(np.isfinite(r), -(r >= 0.5 - top).astype(np.float32), np.nan)
+
+
+_sh77("__top10", "tail book: -1 for the top tenth of CI each day, 0 for the rest (rank: two "
+      "groups)")(lambda p, c: _tail77(p, c, "all", 0.1))  # fmt: skip
+_sh77("__top5", "tail book: -1 for the top twentieth of CI each day, 0 for the rest")(
+    lambda p, c: _tail77(p, c, "all", 0.05)
+)
+_sh77("__c7_young2", "young flag under 504 sessions since the first bar alone (the universe "
+      "admits few names under 252; rank: two groups)")(_sh77_one(7))  # fmt: skip
+_sh77("__c8_near", "near-threshold flag alone: -1(frun_42 >= 5) at fs >= 0.25% of shares and "
+      "F >= 10,000 (SH61's variant; rank: two groups)")(_sh77_one(8))  # fmt: skip
+_sh77("__broad", "the index with the broader flags: components 1, 2, 4, 6, the near-threshold "
+      "flag (8) and the young flag under 504 sessions (7)")(_sh77_ci((1, 2, 4, 6, 7, 8)))  # fmt: skip
+
+
+# the same form for the components, so the composite can be judged against its parts
+
+
+def _g77one(k: int):
+    def fn(p, c):
+        return ops.gate(-ci_xz(p, c, k), _half(p, c, True), hold=5)
+
+    return fn
+
+
+_sh77("__c2_small_z", "component 2 alone (-xz(ln(fm_126 + 0.001%))), the less liquid half "
+      "only (gated), z transform", gated=True, transform="z")(_g77one(2))  # fmt: skip
+_sh77("__c3_small", "component 3 alone (rebuilt threshold flag), the less liquid half only "
+      "(gated; rank: two groups)", gated=True)(_g77one(3))  # fmt: skip
+_sh77("__c4_small_z", "component 4 alone (shorting fell while fails were present), the less "
+      "liquid half only (gated), z transform", gated=True, transform="z")(_g77one(4))  # fmt: skip
+
+
+# SH77, fourth batch (after the third: in the less liquid half with the z transform the
+# fails level alone (component 2, 0.90) matches the fails-only index (0.88) and beats the
+# catalogue's index (0.75); the young flags and short interest lose money as books, against
+# their sorts; the dry-up component earns only when smoothed; the threshold flags are strong
+# but hold a median 3 names a day): the fails-only index on SH60's longer persistence window
+
+_sh77("__fails_n126", "fails only (components 1-3), fd_126 in component 1, rank")(
+    _sh77_ci("fails", 126)
+)
+_sh77("__fails_n126_z", "fails only (components 1-3), fd_126 in component 1, z transform",
+      transform="z")(_sh77_ci("fails", 126))  # fmt: skip
+_sh77("__fails_n126_small_z", "fails only (components 1-3), fd_126 in component 1, the less "
+      "liquid half only (gated), z transform", gated=True,
+      transform="z")(_g77("fails", 126))  # fmt: skip
