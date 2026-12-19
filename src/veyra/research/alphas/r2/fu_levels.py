@@ -5298,3 +5298,496 @@ def fq88_safe_fall(p, c):
 def fq88_safe_xmains_fall(p, c):
     x = _fq88_x(p, c, _fq88_leg(p, c, "safe"), "mains", "safe_xmains")
     return np.where(_fq88_fall(p, c), x, np.nan).astype(np.float32)
+
+
+# --------------------------------------------------------------------------- FQ89 believable_earnings_composite
+# Each check on earnings (cash received, tax paid, stock pay counted, no serial one-offs, few
+# losses) is noisy alone; a firm that passes all of them has profits that are real and
+# repeatable, while the market prices the reported number. Report:
+# docs/alpha_research/reports/fu_levels/FQ89.md.
+# Components (catalogue), each ranked within its 2-digit SIC (irank, FQ66's builder), mean of
+# those present, at least 3 of 6, ex-financials: CBOP / A_lag (FQ2a, FQ2's frame); 12-quarter cash
+# backing (FQ29a, FQ29's frame); tax-backed earnings (FQ67a before its ``ind``); minus the
+# stock-pay burden (FQ4a, FQ4's frame); minus the loss frequency (FQ26a); minus serial special
+# items (FQ15a, 12 quarters). FQ15, FQ26 and FQ67 are built here in minimal catalogue form, as
+# FQ89 components (registered as FQ89 controls, not as those theses' mains).
+# Timing (decision 15): every component keeps its own availability, laid on the panel
+# separately, so on a session the composite combines each component's latest known value. The
+# new frames: tax, one row per (cik, period end) with TTM pretax income and a cash-tax item
+# tagged, t_Q = the later of the pretax income's ``avail`` and the first tax item's; loss
+# frequency, one row per (cik, quarter) with ``net_income_q`` tagged, t_Q its ``avail`` (the
+# earnings release where there is one); special items, one row per (cik, quarter) with
+# ``revenue_q`` and assets tagged, t_Q the later ``avail`` (the 10-Q or 10-K, never the release
+# alone). In each, a lagged quarter or any other input counts only if public by t_Q. Input rows
+# whose period end is less than 10 days before their ``avail`` are dropped (FQ16).
+# Look-back (decision 12): the tax ratio reads TTM items 8 quarters back (12 quarters of
+# flows); loss frequency and special items read 12 quarters and are blanked on sessions more
+# than 1,440 calendar days after their oldest input's ``avail`` (as FQ29). Inside the 4-year cap.
+
+_FQ89_COMPS = ("cbop", "cb3", "tax", "sbc", "loss", "spec")
+_FQ89_CONF = ("cb3", "tax", "sbc")  # variant c: the confirmation items, no profitability level
+_FQ89_N = 12  # quarters in the loss-frequency and special-item windows (at least 6 present)
+_FQ89_MAX_AGE = 1440  # calendar days, oldest input avail to session (< 1,008 sessions)
+_FQ89_CHG = ("restructuring_q", "asset_impairment_q", "goodwill_impairment_q")
+
+
+def _fq89_tau(end: pl.Expr) -> pl.Expr:
+    return pl.when(end < pl.lit(_FQ49_TAX)).then(0.35).otherwise(0.21)
+
+
+def _fq89_tcja(end: pl.Expr) -> pl.Expr:
+    return (end >= pl.lit(_FQ66_TCJA[0])) & (end <= pl.lit(_FQ66_TCJA[1]))
+
+
+def _fq89_tax_frame() -> pl.DataFrame:
+    """FQ67a: one row per (cik, period end) with TTM pretax income and ``taxes_paid_ttm`` or
+    ``tax_current_ttm`` tagged; t_Q = the later of the pretax income's ``avail`` and the first
+    tax item's. At lags k = 0, 4, 8 quarters: TAXP_k = cash taxes paid, else current tax (each
+    counted only if public by t_Q), TI_k = TAXP_k / TAU (by the lag's period end), PT_k = TTM
+    pretax income; a lag counts if both are known and its period end is outside the TCJA window.
+    ``r`` = sum TI / sum PT clipped to [0, 2], at least 2 lags, sum PT > 0 (else NaN)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    tp, tc, pt = "taxes_paid_ttm", "tax_current_ttm", "pretax_income_ttm"
+    cols = (tp, tc, pt)
+    w = _fq66_wide(list(cols))
+    has = pl.col(pt).is_not_null() & (pl.col(tp).is_not_null() | pl.col(tc).is_not_null())
+    out = w.filter(has).with_columns(
+        _mx(f"{pt}__av", pl.min_horizontal(f"{tp}__av", f"{tc}__av")).alias("tq")
+    )
+    for k in (4, 8):
+        j = D.lag_join(w, list(cols), k).select(
+            "cik", "end", pl.col("end_l").alias(f"end_{k}"),
+            *[pl.col(f"{c}__l").alias(f"{c}_{k}") for c in cols],
+            *[pl.col(f"{c}__av__l").alias(f"{c}_{k}__av") for c in cols],
+        )  # fmt: skip
+        out = out.join(j, on=["cik", "end"], how="left")
+    tq = pl.col("tq")
+
+    def get(it: str, k: int) -> pl.Expr:
+        if k == 0:
+            return pl.when(pl.col(f"{it}__av") <= tq).then(pl.col(it))
+        return pl.when(pl.col(f"{it}_{k}__av") <= tq).then(pl.col(f"{it}_{k}"))
+
+    tis, pts, oks = [], [], []
+    for k in (0, 4, 8):
+        end = pl.col("end") if k == 0 else pl.col(f"end_{k}")
+        taxp = pl.coalesce(get(tp, k), get(tc, k))
+        ptk = get(pt, k)
+        ok = taxp.is_not_null() & ptk.is_not_null() & ~_fq89_tcja(end).fill_null(True)
+        oks.append(ok)
+        tis.append(pl.when(ok).then(taxp / _fq89_tau(end)).otherwise(0.0))
+        pts.append(pl.when(ok).then(ptk).otherwise(0.0))
+    n = pl.sum_horizontal(*[o.cast(pl.Int32) for o in oks])
+    spt, sti = pl.sum_horizontal(*pts), pl.sum_horizontal(*tis)
+    r = pl.when((n >= 2) & (spt > 0)).then((sti / spt).clip(0.0, 2.0))
+    return out.select("cik", "end", tq.alias("av"), r.alias("r"))
+
+
+def _fq89_loss_frame() -> pl.DataFrame:
+    """FQ26a: one row per (cik, quarter) with ``net_income_q`` tagged, t_Q its ``avail``.
+    Over the quarter and the 11 before it (each counted only if public by t_Q; at least 6),
+    ``lf`` = -(quarters with a loss) / (quarters counted); ``old`` the earliest ``avail`` used."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    ni = "net_income_q"
+    w = _fq66_wide([ni])
+    out = w.filter(pl.col(ni).is_not_null()).with_columns(
+        pl.col(f"{ni}__av").alias("tq"), pl.col(ni).alias("v_0"), pl.col(f"{ni}__av").alias("a_0")
+    )
+    for k in range(1, _FQ89_N):
+        j = D.lag_join(w, [ni], k).select(
+            "cik", "end", pl.col(f"{ni}__l").alias(f"v_{k}"), pl.col(f"{ni}__av__l").alias(f"a_{k}")
+        )
+        out = out.join(j, on=["cik", "end"], how="left")
+    tq = pl.col("tq")
+    vs = [pl.when(pl.col(f"a_{k}") <= tq).then(pl.col(f"v_{k}")) for k in range(_FQ89_N)]
+    n = pl.sum_horizontal(*[v.is_not_null().cast(pl.Int32) for v in vs])
+    nl = pl.sum_horizontal(*[(v < 0).fill_null(False).cast(pl.Int32) for v in vs])
+    old = pl.min_horizontal(
+        *[pl.when(v.is_not_null()).then(pl.col(f"a_{k}")) for k, v in enumerate(vs)]
+    )
+    ok = n >= 6
+    return out.select(
+        "cik", "end", tq.alias("av"),
+        pl.when(ok).then(-nl.cast(pl.Float64) / n.cast(pl.Float64)).alias("lf"),
+        pl.when(ok).then(old).alias("old"),
+    )  # fmt: skip
+
+
+def _fq89_spec_frame() -> pl.DataFrame:
+    """FQ15a: one row per (cik, quarter) with ``revenue_q`` and assets tagged, t_Q the later
+    ``avail``. Over the quarter and the 11 before it, a quarter counts if its ``revenue_q`` is
+    public by t_Q (at least 6). Its charge = restructuring + asset impairment + goodwill
+    impairment (quarterly, each counted only if public by t_Q and positive; untagged = no
+    charge); c_q = charge > 0.001 x that quarter's assets (public by t_Q, else the row's).
+    FREQ = mean c_q; SIZE = sum of charges x 12 / quarters counted, over A_avg (assets now and 4
+    quarters back if public, else now). ``ss`` = -FREQ x min(SIZE, 0.3); ``fr`` = -FREQ;
+    ``old`` the earliest ``avail`` used."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    rev = "revenue_q"
+    cols = (rev, "assets", *_FQ89_CHG)
+    w = _fq66_wide(list(cols))
+    core = pl.col(rev).is_not_null() & pl.col("assets").is_not_null()
+    out = w.filter(core).with_columns(
+        _mx(f"{rev}__av", "assets__av").alias("tq"),
+        *[pl.col(c).alias(f"{c}_0") for c in cols],
+        *[pl.col(f"{c}__av").alias(f"{c}_0__av") for c in cols],
+    )
+    for k in range(1, _FQ89_N):
+        j = D.lag_join(w, list(cols), k).select(
+            "cik", "end",
+            *[pl.col(f"{c}__l").alias(f"{c}_{k}") for c in cols],
+            *[pl.col(f"{c}__av__l").alias(f"{c}_{k}__av") for c in cols],
+        )  # fmt: skip
+        out = out.join(j, on=["cik", "end"], how="left")
+    tq = pl.col("tq")
+
+    def get(it: str, k: int) -> pl.Expr:
+        return pl.when(pl.col(f"{it}_{k}__av") <= tq).then(pl.col(f"{it}_{k}"))
+
+    a0 = pl.when(pl.col("assets") > 0).then(pl.col("assets"))
+    a4 = get("assets", 4)
+    a_avg = pl.when(a4 > 0).then((a0 + a4) / 2).otherwise(a0)
+    cnt, flags, chgs, olds = [], [], [], []
+    for k in range(_FQ89_N):
+        v = get(rev, k).is_not_null()
+        ch = pl.sum_horizontal(
+            *[_fq66_pos(pl.coalesce(get(it, k), pl.lit(0.0))) for it in _FQ89_CHG]
+        )
+        ak = get("assets", k)
+        ak = pl.when(ak > 0).then(ak).otherwise(a0)
+        cnt.append(v.cast(pl.Int32))
+        flags.append((v & (ch > 0.001 * ak)).fill_null(False).cast(pl.Int32))
+        chgs.append(pl.when(v).then(ch).otherwise(0.0))
+        olds.append(pl.when(v).then(pl.col(f"{rev}_{k}__av")))
+    n = pl.sum_horizontal(*cnt)
+    ok = (n >= 6) & a_avg.is_not_null()
+    freq = pl.sum_horizontal(*flags).cast(pl.Float64) / n.cast(pl.Float64)
+    size = pl.sum_horizontal(*chgs) * _FQ89_N / n.cast(pl.Float64) / a_avg
+    return out.select(
+        "cik", "end", tq.alias("av"),
+        pl.when(ok).then(-freq * pl.min_horizontal(size, pl.lit(0.3))).alias("ss"),
+        pl.when(ok).then(-freq).alias("fr"),
+        pl.when(ok).then(pl.min_horizontal(*olds)).alias("old"),
+    )  # fmt: skip
+
+
+_FQ89_FRAMES = {"tax": _fq89_tax_frame, "loss": _fq89_loss_frame, "spec": _fq89_spec_frame}
+
+
+def _fq89_lay(p, fr: str, q: str) -> np.ndarray:
+    """Column ``q`` of FQ89 frame ``fr`` laid on the panel (latest row available by the
+    session, NaN where that row lacks ``q``), uncached; ``old`` as day numbers."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    key = f"fq89{fr}"
+    df = _FRAME.get(key)
+    if df is None:
+        df = _FRAME[key] = _FQ89_FRAMES[fr]()
+    x = pl.col(q).cast(pl.Int32) if q == "old" else pl.col(q)
+    return D.lay(p, df.select("cik", "end", x.alias("x"), pl.col("av").alias("avail")))[0]
+
+
+def _fq89_q(p, c: Ctx, fr: str, q: str) -> np.ndarray:
+    """FQ89 frame quantity on the panel, cached; the loss and special-item quantities are
+    blanked where their oldest input is more than ``_FQ89_MAX_AGE`` calendar days old."""
+
+    def f():
+        v = _fq89_lay(p, fr, q)
+        if fr != "tax":
+            day = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+            with np.errstate(invalid="ignore"):
+                v = np.where(day - _fq89_lay(p, fr, "old") <= _FQ89_MAX_AGE, v, np.nan)
+        return v.astype(np.float32)
+
+    return c.get(f"r2fq89_lay_{fr}_{q}", f)
+
+
+def _fq89_comp(p, c: Ctx, k: str) -> np.ndarray:
+    """Component ``k`` (raw, higher = more believable earnings), NaN for financials and unknown
+    SIC; built on a lean view of the context (nothing new cached)."""
+    cl = _Fq66Lean(c)
+    if k == "cbop":
+        x = _fq2_val(p, cl, "cbop_al")
+    elif k == "cb3":
+        x = _fq29_val(p, cl, "acc12")
+    elif k == "sbc":
+        x = -_fq4_val(p, cl, "b_gp")
+    elif k == "tax":
+        x = _fq89_q(p, cl, "tax", "r")
+    elif k == "loss":
+        x = _fq89_q(p, cl, "loss", "lf")
+    elif k == "spec":
+        x = _fq89_q(p, cl, "spec", "ss")
+    else:
+        raise KeyError(k)
+    return np.where(_fq53_exfin(c), x, np.nan).astype(np.float32)
+
+
+def _fq89_rank(p, c: Ctx, k: str, how: str = "i") -> np.ndarray:
+    """Component ``k`` ranked within industry (``how`` "i") or across the ex-financial
+    universe ("x"), cached."""
+    return c.get(f"r2fq89_r{how}_{k}", lambda: _fq66_rank_of(_fq89_comp(p, c, k), c, how))
+
+
+def _fq89_mean(p, c: Ctx, ks: tuple[str, ...], how: str = "i") -> np.ndarray:
+    """Mean of the components' ranks, at least half of them (rounded up) present."""
+    return _fq66_mean((_fq89_rank(p, c, k, how) for k in ks), need=(len(ks) + 1) // 2)
+
+
+def _fq89_main(p, c: Ctx) -> np.ndarray:
+    return c.get("r2fq89_main", lambda: _fq89_mean(p, c, _FQ89_COMPS))
+
+
+def _fq89_drop(p, c: Ctx, k: str) -> np.ndarray:
+    return _fq89_mean(p, c, tuple(x for x in _FQ89_COMPS if x != k))
+
+
+def _fq89_x(p, c: Ctx, y: np.ndarray, on: str, key: str) -> np.ndarray:
+    """Rank of ``y`` less its daily cross-sectional OLS fit on the ranks of the controls ``on``:
+    "cbop" CBOP / A_lag (FQ2a); "mains" FQ2's main quantity (CFO + R&D) / A_lag, FQ86's main
+    score (mean rank of its level quantities) and FQ88's PROF leg."""
+    if on == "cbop":
+        xs = [_fq2_val(p, c, "cbop_al")]
+    else:
+        xs = [
+            _fq2_val(p, c, "cfo_al"),
+            _fq86_cont_part(p, c, _FQ86_LEVEL, "lvl"),
+            _fq88_leg(p, c, "prof"),
+        ]
+    return _fq46_resid(p, c, y, xs, f"fq89_{key}")
+
+
+def _fq89(name: str, desc: str, **kw):
+    return alpha(
+        f"r2_fq89_believable_earnings_composite{name}", FAMILY, "FQ89", desc, horizon="6-12m", **kw
+    )
+
+
+@_fq89("", "Believable earnings: mean within-industry rank of CBOP / A_lag (FQ2a), 12-quarter "
+       "cash backing (FQ29a), tax-backed earnings (FQ67a), -stock-pay burden (FQ4a), -loss "
+       "frequency (FQ26a) and -serial special items (FQ15a), at least 3 present; ex-financials "
+       "(variant a)")  # fmt: skip
+def fq89_main(p, c):
+    return _fq89_main(p, c)
+
+
+@_fq89("__drop_cbop", "Drop-one (variant b): the composite without CBOP / A_lag")
+def fq89_drop_cbop(p, c):
+    return _fq89_drop(p, c, "cbop")
+
+
+@_fq89("__drop_cb3", "Drop-one (variant b): the composite without the 12-quarter cash backing")
+def fq89_drop_cb3(p, c):
+    return _fq89_drop(p, c, "cb3")
+
+
+@_fq89("__drop_tax", "Drop-one (variant b): the composite without tax-backed earnings")
+def fq89_drop_tax(p, c):
+    return _fq89_drop(p, c, "tax")
+
+
+@_fq89("__drop_sbc", "Drop-one (variant b): the composite without the stock-pay burden")
+def fq89_drop_sbc(p, c):
+    return _fq89_drop(p, c, "sbc")
+
+
+@_fq89("__drop_loss", "Drop-one (variant b): the composite without the loss frequency")
+def fq89_drop_loss(p, c):
+    return _fq89_drop(p, c, "loss")
+
+
+@_fq89("__drop_spec", "Drop-one (variant b): the composite without serial special items")
+def fq89_drop_spec(p, c):
+    return _fq89_drop(p, c, "spec")
+
+
+@_fq89("__conf", "Confirmation only (variant c): mean within-industry rank of cash backing, "
+       "tax-backed earnings and -stock-pay burden, at least 2 present (no profitability level)")  # fmt: skip
+def fq89_conf(p, c):
+    return _fq89_mean(p, c, _FQ89_CONF)
+
+
+@_fq89("__xr", "The composite with each component ranked across the ex-financial universe "
+       "(xrank) instead of within industry (variant d)")  # fmt: skip
+def fq89_xr(p, c):
+    return _fq89_mean(p, c, _FQ89_COMPS, how="x")
+
+
+@_fq89("__vs", "The composite sized by inverse volatility", scale="vol")
+def fq89_vs(p, c):
+    return _fq89_main(p, c)
+
+
+@_fq89("__ctrl_tax", "Control (component, FQ67a minimal): 3 years of cash taxes grossed up "
+       "at the statutory rate over 3 years of pretax income, clipped to [0, 2]; ex-financials")  # fmt: skip
+def fq89_ctrl_tax(p, c):
+    return _fq89_comp(p, c, "tax")
+
+
+@_fq89("__ctrl_loss", "Control (component, FQ26a minimal): -share of loss quarters in the last "
+       "12 (release-dated net income, at least 6); ex-financials")  # fmt: skip
+def fq89_ctrl_loss(p, c):
+    return _fq89_comp(p, c, "loss")
+
+
+@_fq89("__ctrl_spec", "Control (component, FQ15a minimal): -(share of quarters with a "
+       "restructuring or impairment charge above 0.1% of assets) x min(charges / average "
+       "assets, 0.3), 12 quarters; ex-financials")  # fmt: skip
+def fq89_ctrl_spec(p, c):
+    return _fq89_comp(p, c, "spec")
+
+
+@_fq89("__xcbop", "Doubt test: rank of the composite less its daily fit on the rank of CBOP / "
+       "A_lag (is it better than FQ2a alone?)")  # fmt: skip
+def fq89_xcbop(p, c):
+    return _fq89_x(p, c, _fq89_main(p, c), "cbop", "xcbop")
+
+
+@_fq89("__xmains", "Doubt test: the composite at equal FQ2, FQ86 and FQ88 mains ((CFO + R&D) / "
+       "A_lag, F-score level quantities, QMJ profitability leg), rank residual")  # fmt: skip
+def fq89_xmains(p, c):
+    return _fq89_x(p, c, _fq89_main(p, c), "mains", "xmains")
+
+
+@_fq89("__conf_xmains", "Doubt test: the confirmation items (variant c) at equal FQ2, FQ86 and "
+       "FQ88 mains, rank residual")  # fmt: skip
+def fq89_conf_xmains(p, c):
+    return _fq89_x(p, c, _fq89_mean(p, c, _FQ89_CONF), "mains", "conf_xmains")
+
+
+@_fq89("__xres", "The composite without pre-revenue research firms (TTM revenue under twice "
+       "R&D, FQC16): they fail the profit, loss and cash checks by design")  # fmt: skip
+def fq89_xres(p, c):
+    return np.where(_research(c), np.nan, _fq89_main(p, c)).astype(np.float32)
+
+
+@_fq89("__small", "The composite outside the 1,000 largest names only", gated=True)
+def fq89_small(p, c):
+    return ops.gate(_fq89_main(p, c), ~_fq53_top(c))
+
+
+@_fq89("__big", "The composite in the 1,000 largest names by previous-close market cap only",
+       gated=True)  # fmt: skip
+def fq89_big(p, c):
+    return ops.gate(_fq89_main(p, c), _fq53_top(c))
+
+
+# second round, after the first results: the composite earns 0.24 at h0, a third of CBOP / A_lag
+# alone (0.73). Drop-one: without the stock-pay burden 0.79, without tax-backed earnings 0.39,
+# without the loss frequency 0.47; without serial special items 0.03, without cash backing 0.02,
+# without CBOP -0.06. Alone, tax-backed earnings lose (-0.45, IC t -2.4) and the loss frequency
+# is flat (0.07). The composite's P&L correlates 0.67 with FQ66's value composite and 0.70 with
+# the stock-pay burden: few losses, little stock pay and high cash taxes are value tilts, and value
+# lost in 2012-2021. So: the four components that add (no stock pay, no tax), the thesis's "passes
+# all of them" read literally (share of checks passed, the weakest check), and the composite at
+# equal plain value.
+
+_FQ89_XST = ("cbop", "cb3", "loss", "spec")  # without the stock-pay burden and tax-backed earnings
+
+
+def _fq89_agg(p, c: Ctx, ks: tuple[str, ...], how: str) -> np.ndarray:
+    """Across the components' within-industry ranks, at least half of them present: ``how``
+    "pass" the share above their industry median (rank > 0), "min" the lowest rank."""
+    n = acc = None
+    for k in ks:
+        r = _fq89_rank(p, c, k)
+        fin = np.isfinite(r)
+        if n is None:
+            n = np.zeros(r.shape, dtype=np.int8)
+            acc = np.full(r.shape, np.inf if how == "min" else 0.0, dtype=np.float32)
+        n += fin
+        if how == "min":
+            acc = np.where(fin, np.minimum(acc, r), acc).astype(np.float32)
+        else:
+            acc += (fin & (r > 0)).astype(np.float32)
+    ok = n >= (len(ks) + 1) // 2
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = acc if how == "min" else acc / n
+    return np.where(ok, out, np.nan).astype(np.float32)
+
+
+@_fq89("__xst", "The composite of CBOP / A_lag, cash backing, -loss frequency and -serial special "
+       "items, at least 2 present (without the stock-pay burden and tax-backed earnings)")  # fmt: skip
+def fq89_xst(p, c):
+    return _fq89_mean(p, c, _FQ89_XST)
+
+
+@_fq89("__xst_vs", "__xst sized by inverse volatility", scale="vol")
+def fq89_xst_vs(p, c):
+    return _fq89_mean(p, c, _FQ89_XST)
+
+
+@_fq89("__drop_sbc_vs", "__drop_sbc sized by inverse volatility", scale="vol")
+def fq89_drop_sbc_vs(p, c):
+    return _fq89_drop(p, c, "sbc")
+
+
+@_fq89("__pass", "Share of the six checks passed (component above its industry median), at "
+       "least 3 computable: the thesis's 'passes all of them' read literally")  # fmt: skip
+def fq89_pass(p, c):
+    return _fq89_agg(p, c, _FQ89_COMPS, "pass")
+
+
+@_fq89("__min", "The weakest check: the lowest within-industry rank of the six components, at "
+       "least 3 computable")  # fmt: skip
+def fq89_min(p, c):
+    return _fq89_agg(p, c, _FQ89_COMPS, "min")
+
+
+@_fq89("__pass_xst", "__pass over the four components of __xst (at least 2 computable)")
+def fq89_pass_xst(p, c):
+    return _fq89_agg(p, c, _FQ89_XST, "pass")
+
+
+@_fq89("__xval", "Rank of the composite less its daily fit on the rank of the old value "
+       "composite (FQ66's like-for-like rebuild: book, earnings, CFO, sales to price, EBIT / "
+       "EV): believable earnings at equal valuation")  # fmt: skip
+def fq89_xval(p, c):
+    return _fq46_resid(p, c, _fq89_main(p, c), [_fq66_old(p, c)], "fq89_xval")
+
+
+@_fq89("__xst_xcbop", "Doubt test: __xst at equal CBOP / A_lag (FQ2a), rank residual")
+def fq89_xst_xcbop(p, c):
+    return _fq89_x(p, c, _fq89_mean(p, c, _FQ89_XST), "cbop", "xst_xcbop")
+
+
+@_fq89("__xst_xmains", "Doubt test: __xst at equal FQ2, FQ86 and FQ88 mains, rank residual")
+def fq89_xst_xmains(p, c):
+    return _fq89_x(p, c, _fq89_mean(p, c, _FQ89_XST), "mains", "xst_xmains")
+
+
+# third round, after the second: without the stock-pay burden and tax-backed earnings (__xst) the
+# composite earns 0.97 (1.15 sized by inverse volatility), above CBOP / A_lag alone (0.73), and
+# its P&L no longer leans on value (correlation -0.08 with FQ66). __xst was chosen after the
+# drop-one table, so: a plateau over its own drop-one, xrank, and the size halves.
+
+
+@_fq89("__xst_drop_loss", "__xst without the loss frequency: CBOP / A_lag, cash backing and "
+       "-serial special items, at least 2 present")  # fmt: skip
+def fq89_xst_drop_loss(p, c):
+    return _fq89_mean(p, c, ("cbop", "cb3", "spec"))
+
+
+@_fq89("__xst_drop_spec", "__xst without serial special items: CBOP / A_lag, cash backing and "
+       "-loss frequency, at least 2 present")  # fmt: skip
+def fq89_xst_drop_spec(p, c):
+    return _fq89_mean(p, c, ("cbop", "cb3", "loss"))
+
+
+@_fq89("__xst_xr", "__xst with each component ranked across the ex-financial universe (xrank)")
+def fq89_xst_xr(p, c):
+    return _fq89_mean(p, c, _FQ89_XST, how="x")
+
+
+@_fq89("__xst_small", "__xst outside the 1,000 largest names only", gated=True)
+def fq89_xst_small(p, c):
+    return ops.gate(_fq89_mean(p, c, _FQ89_XST), ~_fq53_top(c))
+
+
+@_fq89("__xst_big", "__xst in the 1,000 largest names by previous-close market cap only",
+       gated=True)  # fmt: skip
+def fq89_xst_big(p, c):
+    return ops.gate(_fq89_mean(p, c, _FQ89_XST), _fq53_top(c))
