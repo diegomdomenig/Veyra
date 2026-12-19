@@ -6931,3 +6931,374 @@ def pa50_1530_m21(p, c):
        "over 126 sessions", neutral="market", transform="z", horizon="1w")  # fmt: skip
 def pa50_1530_m126(p, c):
     return _pa50(p, c, L=126, now="c1530")
+
+
+# --------------------------------------------------------------------------- PA57
+#
+# PA57 ``ll_big_small_ind``: industry news is priced first in the large, closely followed names
+# of an industry and reaches its smaller names days later (Hou 2007; Lo & MacKinlay 1990).
+# Report: docs/alpha_research/reports/px_stat_arb/PA57.md.
+#
+# Inputs (catalogue shared definitions): x = ln(1 + ret) (NaN on ret_suspect); x_on =
+# ln(1 + r_on), previous close to the open (clipped each row to the median +- 5 x 1.4826 x MAD
+# of the row: ret_suspect is a full-day flag, so it is not used on the open of t); x15 =
+# ln(1 + r_1530), close of t - 1 to 15:30 of t. mkt, mkt_on, mkt15: their equal-weighted
+# means over U (primary). beta = PA25's (0.7 b + 0.3, b through s - 1). e = x - beta mkt, and
+# the same for e_on and e15 with the same beta.
+# Industries at row s: the stock's sic2 (``Ctx.sic``) among the U names of s; eligible with at
+# least 8 names. Leaders at row s: the top 30% (rounded up) of an eligible industry's names by
+# 63-session mean dollar volume through s - 1 (``__mcap``: market capitalisation at s - 1).
+# Lead series: A_s = the leaders' mean of e_s weighted by that 63-session dollar volume (A_on,s
+# and A15,s the same of e_on, e15), leaving the stock itself out when it is a leader. The
+# control aggregate (``__ctrl_ind*``) is the leave-one-out equal-weighted mean of e over every
+# name of the industry, with every name scored (``rx_stat_lagbeta_ind``'s aggregate).
+# gamma_k at row t: the slope on A_{tau-k} of the 252-session OLS (at least 126 rows) of e_tau
+# on (1, A_tau, A_{tau-k}) over tau <= t - 1 (``lag_beta_signal`` with the contemporaneous
+# lead as a regressor, solved exactly); shrunk halfway to the median over the industry's
+# followers at t. sigma = 63-session sd of x through t - 1 (at least 40).
+#
+# Timing (decision 1; row t is traded at the close of t):
+#   form       lead                          known at       gamma    reads from day t
+#   (main)     A_{t-1} + A_on,t               09:30 of t     gamma_1  the open of t
+#   __plain    A_{t-1}                        close of t-1   gamma_2  nothing
+#   __on_mkt   A_on,t                         09:30 of t     gamma_1  the open of t
+#   __1530     A_{t-1} + A15,t                15:30 of t     gamma_1  last trade before 15:30
+# A_{t-1} is day t-1's close-to-close residual of the leaders chosen at row t-1 (dollar volume
+# through t-2). gamma_2 (slope on A_{tau-2}) is the matched lag for a lead read at t-1 and a
+# return from the close of t to the close of t+1.
+# Score = gamma (shrunk) x lead / sigma on followers (U names of an eligible industry that are
+# not leaders at t); leaders NaN (``__vsled``: 0, so the industry-neutral book holds followers
+# against leaders). Then PA1's guards (STALE, YOUNG, PIN), demeaning and +-3 robust-sd
+# winsorising (``_pa5_fin``). No smoothing; ``__ewm2`` is the catalogue's half-life-2 lead.
+# Look-back: 252 + 2 sessions for gamma, 63 + 1 for the leaders, 376 for PIN.
+
+_PA57 = "r2_pa57_ll_big_small_ind"
+
+
+def _pa57_xon(p, c: Ctx) -> np.ndarray:
+    """(T, N) ln(1 + r_on) of row t (close of t - 1 to the open of t), clipped per row."""
+
+    def f():
+        with np.errstate(invalid="ignore"):
+            x = np.log1p(np.asarray(p.r_on, dtype=np.float64))
+        return _winsor(x, p.member)
+
+    return c.get("r2pa57_xon", f)
+
+
+def _pa57_e(p, c: Ctx, kind: str) -> np.ndarray:
+    """(T, N) market residual of row s: ``x`` the full day s, ``on`` the overnight into s,
+    ``15`` close of s - 1 to 15:30 of s; all with PA25's beta through s - 1."""
+    if kind == "x":
+        return _pa25_emkt(p, c)
+    if kind == "15":
+        return _pa25_emkt(p, c, True)
+
+    def f():
+        x = _pa57_xon(p, c)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            m = np.nanmean(np.where(p.primary, x, np.nan), axis=1)
+        return x - _pa25_beta(p, c) * m[:, None]
+
+    return c.get("r2pa57_eon", f)
+
+
+def _pa57_struct(p, c: Ctx, by: str = "dv") -> dict[str, np.ndarray]:
+    """Row s: ``g`` the industry (sic2) of eligible U names (-1 otherwise), ``lead`` the leader
+    flag, ``w`` the leaders' weight (63-session mean dollar volume through s - 1)."""
+    key = f"r2pa57_struct_{by}"
+    if key in c._cache:
+        return c._cache[key]
+    dvm = ops.delay(ops.ts_mean(p.dv, 63, 40), 1)
+    size = dvm if by == "dv" else ops.delay(c.fund("mcap"), 1)
+    sic = c.sic
+    T, N = dvm.shape
+    g = np.full((T, N), -1, dtype=np.int16)
+    lead = np.zeros((T, N), dtype=bool)
+    for s in range(T):
+        ok = p.primary[s] & (sic[s] >= 0) & np.isfinite(size[s]) & np.isfinite(dvm[s])
+        idx = np.nonzero(ok)[0]
+        if len(idx) == 0:
+            continue
+        gs = sic[s, idx].astype(np.int64)
+        cnt = np.bincount(gs, minlength=100)
+        el = cnt[gs] >= 8
+        idx, gs = idx[el], gs[el]
+        if len(idx) == 0:
+            continue
+        o = np.lexsort((idx, -size[s, idx].astype(np.float64), gs))
+        idx, gs = idx[o], gs[o]
+        first = np.searchsorted(gs, gs, side="left")
+        pos = np.arange(len(gs)) - first
+        k = np.ceil(0.3 * cnt[gs])
+        g[s, idx] = gs
+        lead[s, idx] = pos < k
+    w = np.where(lead, dvm, 0.0).astype(np.float32)
+    c._cache[key] = {"g": g, "lead": lead, "w": w}
+    return c._cache[key]
+
+
+def _pa57_A(p, c: Ctx, kind: str, by: str = "dv", agg: str = "lead") -> np.ndarray:
+    """(T, N) the aggregate of the stock's industry on row s, the stock left out: ``lead`` the
+    leaders' dollar-volume-weighted mean of e (kind), ``ind`` the equal-weighted mean of e over
+    every eligible name. NaN outside eligible industries."""
+
+    def f():
+        S = _pa57_struct(p, c, by)
+        E = _pa57_e(p, c, kind)
+        out = np.full(E.shape, np.nan, dtype=np.float32)
+        for s in range(E.shape[0]):
+            gi = S["g"][s]
+            ok = gi >= 0
+            if not ok.any():
+                continue
+            e = E[s].astype(np.float64)
+            fin = ok & np.isfinite(e)
+            wv = (S["w"][s].astype(np.float64) if agg == "lead" else np.ones(len(e))) * fin
+            ev = np.where(fin, e, 0.0)
+            gg = np.where(ok, gi, 0).astype(np.int64)
+            num = np.bincount(gg[fin], weights=(wv * ev)[fin], minlength=100)
+            den = np.bincount(gg[fin], weights=wv[fin], minlength=100)
+            n_ = num[gg] - wv * ev
+            d_ = den[gg] - wv
+            with np.errstate(invalid="ignore", divide="ignore"):
+                out[s] = np.where(ok & (d_ > 1e-9 * den[gg]), n_ / d_, np.nan)
+        return out
+
+    return c.get(f"r2pa57_A_{kind}_{by}_{agg}", f)
+
+
+def _pa57_ols2(y: np.ndarray, a: np.ndarray, b: np.ndarray, w: int = 252,
+               mp: int = 126) -> np.ndarray:  # fmt: skip
+    """Row s: the slope on b of the OLS of y on (1, a, b) over rows s - w + 1 .. s where all
+    three are finite (at least mp of them); float32."""
+    T, N = y.shape
+    out = np.full((T, N), np.nan, dtype=np.float32)
+    for j0 in range(0, N, 512):
+        j1 = min(j0 + 512, N)
+        Y, A, B = (np.asarray(v[:, j0:j1], dtype=np.float64) for v in (y, a, b))
+        ok = np.isfinite(Y) & np.isfinite(A) & np.isfinite(B)
+        Y, A, B = (np.where(ok, v, 0.0) for v in (Y, A, B))
+        n = ops._rolling_sum(ok.astype(np.float64), w)
+        sy, sa, sb = (ops._rolling_sum(v, w) for v in (Y, A, B))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            caa = ops._rolling_sum(A * A, w) - sa * sa / n
+            cbb = ops._rolling_sum(B * B, w) - sb * sb / n
+            cab = ops._rolling_sum(A * B, w) - sa * sb / n
+            cay = ops._rolling_sum(A * Y, w) - sa * sy / n
+            cby = ops._rolling_sum(B * Y, w) - sb * sy / n
+            det = caa * cbb - cab * cab
+            slope = (caa * cby - cab * cay) / det
+        slope[(n < mp) | ~np.isfinite(slope) | ~(det > 1e-18)] = np.nan
+        out[:, j0:j1] = slope
+    return out
+
+
+def _pa57_gamma(p, c: Ctx, k: int, by: str = "dv", agg: str = "lead") -> np.ndarray:
+    """(T, N) gamma_k at row t, fitted over tau <= t - 1 (unshrunk)."""
+
+    def f():
+        A = _pa57_A(p, c, "x", by, agg)
+        return ops.delay(_pa57_ols2(_pa57_e(p, c, "x"), A, ops.delay(A, k)), 1)
+
+    return c.get(f"r2pa57_gam{k}_{by}_{agg}", f)
+
+
+def _pa57_shrink(gam: np.ndarray, g: np.ndarray, fol: np.ndarray) -> np.ndarray:
+    """gamma shrunk halfway to the median over the industry's followers on the same row."""
+    out = np.full(gam.shape, np.nan, dtype=np.float32)
+    for s in range(gam.shape[0]):
+        ok = fol[s] & np.isfinite(gam[s])
+        if not ok.any():
+            continue
+        idx = np.nonzero(ok)[0]
+        gs = g[s, idx].astype(np.int64)
+        v = gam[s, idx].astype(np.float64)
+        o = np.lexsort((v, gs))
+        gs, v, idx = gs[o], v[o], idx[o]
+        lo = np.searchsorted(gs, gs, side="left")
+        hi = np.searchsorted(gs, gs, side="right")
+        med = 0.5 * (v[lo + (hi - lo - 1) // 2] + v[lo + (hi - lo) // 2])
+        out[s, idx] = 0.5 * v + 0.5 * med
+    return out
+
+
+def _pa57(p, c: Ctx, lead: str = "on", by: str = "dv", agg: str = "lead", gam: str = "fit",
+          leaders: str = "nan", tier: str | None = None, ewm2: bool = False) -> np.ndarray:  # fmt: skip
+    """The PA57 score (see the section notes). ``lead``: plain / on / on_t / 1530 / 1530_t /
+    w5 (the leaders' residuals summed over t-5 .. t-1, all present); ``gam``: fit (gamma_1,
+    gamma_2 for plain) or one; ``tier``: S or L (63-session dollar volume through t - 1 below /
+    above the U median)."""
+    S = _pa57_struct(p, c, by)
+    A = _pa57_A(p, c, "x", by, agg)
+    prev = ops.delay(ops.ewm(A, 2.0, max_gap=0) if ewm2 else A, 1)
+    legs = {
+        "plain": lambda: prev,
+        "on": lambda: prev + _pa57_A(p, c, "on", by, agg),
+        "on_t": lambda: _pa57_A(p, c, "on", by, agg),
+        "1530": lambda: prev + _pa57_A(p, c, "15", by, agg),
+        "1530_t": lambda: _pa57_A(p, c, "15", by, agg),
+        "w5": lambda: ops.delay(ops.ts_sum(A, 5, 5), 1),
+    }
+    L = legs[lead]()
+    fol = (S["g"] >= 0) & (~S["lead"] if agg == "lead" else True)
+    if gam == "one":
+        G = np.ones(L.shape, dtype=np.float32)
+    else:
+        G = _pa57_shrink(_pa57_gamma(p, c, 2 if lead == "plain" else 1, by, agg), S["g"], fol)
+    sd = ops.delay(ops.ts_std(_x(p, c), 63, 40), 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s = np.where(fol, G * L / sd, np.nan)
+    if leaders == "zero":
+        s = np.where(S["lead"] & (S["g"] >= 0), 0.0, s)
+    if tier is not None:
+        dvm = ops.delay(ops.ts_mean(p.dv, 63, 40), 1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(np.where(p.primary, dvm, np.nan), axis=1, keepdims=True)
+        s = np.where((dvm < med) if tier == "S" else (dvm >= med), s, np.nan)
+    return _pa5_fin(p, c, s)
+
+
+# ---- batch 1 (planned before any result)
+
+
+@alpha(_PA57, FAMILY, "PA57", "Industry leaders (top 30% of an sic2 by dollar volume) to "
+       "followers: gamma (252-session lag slope on the leaders' residual, shrunk to the "
+       "industry median) x (leaders' residual of t-1 + their overnight residual into t) / sd",
+       horizon="1-3d")  # fmt: skip
+def pa57_main(p, c):
+    return _pa57(p, c)
+
+
+@alpha(f"{_PA57}__mkt", FAMILY, "PA57", "PA57 (ON-t) neutralised to market + style: the "
+       "industry-level bet that followers catch up with their leaders", neutral="market+style",
+       horizon="1-3d")  # fmt: skip
+def pa57_mkt(p, c):
+    return _pa57(p, c)
+
+
+@alpha(f"{_PA57}__plain", FAMILY, "PA57", "PA57 on bars to t-1: matched-lag gamma (slope on "
+       "the lead two sessions back) x the leaders' residual of t-1 / sd", horizon="1-3d")  # fmt: skip
+def pa57_plain(p, c):
+    return _pa57(p, c, lead="plain")
+
+
+@alpha(f"{_PA57}__plain_mkt", FAMILY, "PA57", "PA57 on bars to t-1 (matched-lag gamma), "
+       "market + style", neutral="market+style", horizon="1-3d")  # fmt: skip
+def pa57_plain_mkt(p, c):
+    return _pa57(p, c, lead="plain")
+
+
+@alpha(f"{_PA57}__on_mkt", FAMILY, "PA57", "PA57's overnight leg alone: gamma x the leaders' "
+       "overnight residual into t / sd, market + style", neutral="market+style",
+       horizon="1-3d")  # fmt: skip
+def pa57_on_mkt(p, c):
+    return _pa57(p, c, lead="on_t")
+
+
+@alpha(f"{_PA57}__1530", FAMILY, "PA57", "PA57 with the leaders' residual from the close of "
+       "t-1 to 15:30 of t in place of the overnight one", horizon="1-3d")  # fmt: skip
+def pa57_1530(p, c):
+    return _pa57(p, c, lead="1530")
+
+
+@alpha(f"{_PA57}__1530_mkt", FAMILY, "PA57", "PA57 at 15:30 (leaders' residual of t-1 plus "
+       "close of t-1 to 15:30 of t), market + style", neutral="market+style", horizon="1-3d")  # fmt: skip
+def pa57_1530_mkt(p, c):
+    return _pa57(p, c, lead="1530")
+
+
+@alpha(f"{_PA57}__g1_mkt", FAMILY, "PA57", "PA57 (ON-t) with gamma = 1: the leaders' residual "
+       "of t-1 plus overnight / the follower's sd, market + style", neutral="market+style",
+       horizon="1-3d")  # fmt: skip
+def pa57_g1_mkt(p, c):
+    return _pa57(p, c, gam="one")
+
+
+@alpha(f"{_PA57}__s_mkt", FAMILY, "PA57", "PA57 (ON-t) on followers in the less liquid half "
+       "(tier S) only, market + style", neutral="market+style", horizon="1-3d")  # fmt: skip
+def pa57_s_mkt(p, c):
+    return _pa57(p, c, tier="S")
+
+
+@alpha(f"{_PA57}__vsled", FAMILY, "PA57", "PA57 (ON-t) with the leaders scored 0 instead of "
+       "no position, so the industry-neutral book holds followers against their leaders",
+       horizon="1-3d")  # fmt: skip
+def pa57_vsled(p, c):
+    return _pa57(p, c, leaders="zero")
+
+
+@alpha(f"{_PA57}__ewm2_mkt", FAMILY, "PA57", "PA57 (ON-t) with the leaders' past residuals as "
+       "an exponentially weighted mean, half-life 2 sessions, market + style",
+       neutral="market+style", horizon="1-3d")  # fmt: skip
+def pa57_ewm2_mkt(p, c):
+    return _pa57(p, c, ewm2=True)
+
+
+@alpha(f"{_PA57}__mcap_mkt", FAMILY, "PA57", "PA57 (ON-t) with leaders chosen by market "
+       "capitalisation at t-1, market + style", neutral="market+style", horizon="1-3d")  # fmt: skip
+def pa57_mcap_mkt(p, c):
+    return _pa57(p, c, by="mcap")
+
+
+@alpha(f"{_PA57}__z_mkt", FAMILY, "PA57", "PA57 (ON-t), market + style, with the z transform "
+       "(the size of the leaders' move sizes the bet across industries)",
+       neutral="market+style", transform="z", horizon="1-3d")  # fmt: skip
+def pa57_z_mkt(p, c):
+    return _pa57(p, c)
+
+
+@alpha(f"{_PA57}__ctrl_ind", FAMILY, "PA57", "Control (rx_stat_lagbeta_ind at decision-1 "
+       "timing): every name, the industry's equal-weighted leave-one-out residual of t-1 plus "
+       "overnight, same gamma fit", horizon="1-3d")  # fmt: skip
+def pa57_ctrl_ind(p, c):
+    return _pa57(p, c, agg="ind")
+
+
+@alpha(f"{_PA57}__ctrl_ind_mkt", FAMILY, "PA57", "Control: the industry equal-weighted "
+       "aggregate (every name scored), ON-t, market + style", neutral="market+style",
+       horizon="1-3d")  # fmt: skip
+def pa57_ctrl_ind_mkt(p, c):
+    return _pa57(p, c, agg="ind")
+
+
+# ---- batch 2 (post-hoc, after batch 1 and the industry-level test in the report: the leaders'
+# residual does not predict the followers' next-day residual at any timing, and the fitted
+# gamma scored below gamma = 1). The pure industry-level forms (gamma = 1) at each timing,
+# Hou's weekly lead, and the equal-weighted industry control at the other two timings.
+
+
+@alpha(f"{_PA57}__g1_plain_mkt", FAMILY, "PA57", "PA57 on bars to t-1 with gamma = 1: the "
+       "leaders' residual of t-1 / the follower's sd, market + style", neutral="market+style",
+       horizon="1-3d")  # fmt: skip
+def pa57_g1_plain_mkt(p, c):
+    return _pa57(p, c, lead="plain", gam="one")
+
+
+@alpha(f"{_PA57}__g1_1530_mkt", FAMILY, "PA57", "PA57 at 15:30 with gamma = 1: the leaders' "
+       "residual of t-1 plus close of t-1 to 15:30 of t / the follower's sd, market + style",
+       neutral="market+style", horizon="1-3d")  # fmt: skip
+def pa57_g1_1530_mkt(p, c):
+    return _pa57(p, c, lead="1530", gam="one")
+
+
+@alpha(f"{_PA57}__w5_g1_mkt", FAMILY, "PA57", "Hou's weekly lead: the leaders' residuals "
+       "summed over the last 5 sessions to t-1 / the follower's sd (gamma = 1), market + style",
+       neutral="market+style", horizon="1w")  # fmt: skip
+def pa57_w5_g1_mkt(p, c):
+    return _pa57(p, c, lead="w5", gam="one")
+
+
+@alpha(f"{_PA57}__ctrl_ind_plain", FAMILY, "PA57", "Control: the industry equal-weighted "
+       "aggregate (every name scored) on bars to t-1, matched-lag gamma", horizon="1-3d")  # fmt: skip
+def pa57_ctrl_ind_plain(p, c):
+    return _pa57(p, c, lead="plain", agg="ind")
+
+
+@alpha(f"{_PA57}__ctrl_ind_1530", FAMILY, "PA57", "Control (rx_stat_lagbeta_ind's closest "
+       "decision-1 form): the industry equal-weighted aggregate of t-1 plus close of t-1 to "
+       "15:30 of t, every name scored", horizon="1-3d")  # fmt: skip
+def pa57_ctrl_ind_1530(p, c):
+    return _pa57(p, c, lead="1530", agg="ind")
