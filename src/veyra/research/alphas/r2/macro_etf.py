@@ -3992,3 +3992,660 @@ def _ma56_bank_single(p, c):
         "state")  # fmt: skip
 def _ma56_2s10_single(p, c):
     return _sc56(p, c, state56(p, c, ser="slp2"), expo56(p, c, ("slp2",), "slp2"))
+
+
+# --------------------------------------------------------------------------- MA63
+#
+# MA63 ``subindustry_etf_momentum``: industry momentum is strong, but the evaluator's industry
+# neutraliser removes it at the 2-digit SIC level. Industry ETFs define groups finer than SIC2 or
+# cutting across it (semiconductors, biotech, regional banks, oil services, homebuilders, gold
+# miners ...). A stock's residual return after its SIC2 industry (``e``) still loads on these
+# groups' ETF spreads, and the groups have momentum of their own. Report:
+# docs/alpha_research/reports/macro_etf/MA63.md.
+#
+# ETF set (fixed from names before any return was seen): every security the security master types
+# ``ETF`` whose name, on the ticker segment covering the date of use (``ticker_map``: the name
+# changes with the ticker, so a fund renamed into or out of an industry counts only while its name
+# says so), matches one of the industry patterns ``IND63`` and none of the exclusions ``EXCL63``
+# (leveraged or inverse, not US-only, not plain equity, factor or size screens, the sector SPDRs,
+# a company or its preferred, cross-industry themes). An ETF is used at a refit row t0 only once
+# it has ``BARS63`` = 756 valid daily returns in the 756 sessions through t0-1 (95%), its
+# 63-session median dollar volume through t0-1 is above $5M and its name qualifies at t0; dead
+# funds count while they traded (no list from today).
+#
+# Inputs (``Ctx.get`` keys, seedable): ``r2ma63_x`` (T, 12 + J) log total returns (SPY, the 11
+# sector SPDRs, then the J name-selected ETFs; full-day data of the row), ``r2ma63_dv`` (T, 12 + J)
+# dollar volume (same), ``r2ma63_lab`` (T, J) the industry code of the name on the row (NaN: name
+# does not qualify), ``r2ma63_card`` (T, J) 1 for the card's eleven (SMH, IBB, XBI, OIH, XOP, KBE,
+# KRE, XHB, ITB, XRT, GDX) on every row.
+#
+# Spread ``s_j[u]`` = g_j[u] - a g_SPY[u] - b g_SEC[u]: OLS (with intercept, slopes applied)
+# over the 252 sessions through u-1 on SPY and the sector SPDR whose correlation with g_j over
+# those sessions is highest (at least 200 joint observations; XLRE and XLC enter once they have
+# them). Loadings ``L``: ``[joint]`` ridge (penalty 0.1 x the mean diagonal of the centred X'X)
+# of 5-session sums of ``e`` on the 5-sums of the available spreads, 504 sessions ending
+# EXPO_GAP + 1 = 6 sessions before the refit row (every 21), shrunk to the SIC2 median by the
+# sandwich standard error x sqrt 5 (MA15's estimator; the set of spreads changes by block).
+# Score: ``raw_i[t] = sum_j L_ij sum_{u=t-w}^{t-1} s_j[u]`` (w = 126 for the main), ranked.
+#
+# Look-back (decision 12): refit hold 20 + gap 6 + window 504 + 4 (5-sums) + 252 (purge and
+# sector choice of the oldest spread, and the residual fit of the oldest e) = 786 sessions; the
+# availability rule reads 756 + 20 = 776. Inside the 1,008 cap.
+
+SEC63 = ("SPY", "XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY", "XLRE", "XLC")
+CARD63 = ("SMH", "IBB", "XBI", "OIH", "XOP", "KBE", "KRE", "XHB", "ITB", "XRT", "GDX")
+NS63 = len(SEC63)
+IND63 = (  # (label, pattern); the first match wins
+    ("reit", r"\breits?\b|real estate"),
+    ("internet", r"internet|online retail|e-commerce|social media"),
+    ("software", r"software|cloud computing|cyber"),
+    ("semis", r"semicond"),
+    ("hardware", r"networking|technology hardware|telecom|wireless"),
+    ("biotech", r"biotech"),
+    ("pharma", r"pharma"),
+    ("meddev", r"medical device|health ?care equipment"),
+    ("hcserv", r"health ?care (?:provider|serv|svcs)"),
+    ("regbank", r"regional bank|community bank"),
+    ("bank", r"\bbank|banking"),
+    ("insur", r"insur"),
+    ("capmkt", r"capital market|broker|securities exchange"),
+    ("homebuild", r"homebuild|home construction"),
+    ("construct", r"building & construction|construction"),
+    ("restaurant", r"restaurant"),
+    ("retail", r"\bretail"),
+    ("food", r"\bfood|beverage"),
+    ("leisure", r"leisure|entertainment|\bmedia\b|gaming|casino|lodging|hotel"),
+    ("aero", r"aerospace|defen[cs]e"),
+    ("airline", r"airline|\bjets\b"),
+    ("transport", r"transport|shipping|trucking|railroad"),
+    ("oilserv", r"oil (?:& gas )?(?:services|equipment)|oil service|oil & gas equipment"),
+    ("refiner", r"refiner"),
+    ("midstream", r"\bmlp\b|midstream|pipeline|energy infrastructure"),
+    ("eandp", r"oil & gas|exploration|natural gas|unconventional oil|oil equities"),
+    ("gold", r"gold miners|gold explorers|silver miners|precious metals miners"),
+    (
+        "metals",
+        r"metals (?:&|and) mining|\bmining\b|\bsteel\b|\bcoal\b|uranium|aluminum|copper|"
+        r"lithium|rare earth",
+    ),
+    ("solar", r"\bsolar\b"),
+    ("agri", r"agribusiness|fertili[sz]er|potash|farming"),
+    ("chem", r"chemical"),
+    ("auto", r"\bauto\b|automobile"),
+)
+BRAND63 = r"global x(?: fds| funds)?|u\.s\. global (?=jets)"  # fund brands, not a region
+EXCL63 = "|".join((
+    r"\b[23]x\b|ultra|\bbull\b|\bbear\b|inverse|\bshort\b|leverag|decline of",
+    r"global|international|\bintl\b|world|emerging|\bem\b|europe|china|asia|japan|ex-u\.?s|ex us|"
+    r"developed|canada|india|brazil|latin|pacific|israel|far east|frontier|gems|acwi|eafe|"
+    r"north americ|mexico|africa|russia|korea",
+    r"bond|treasury|\bmuni|income|preferred|mortgage-backed|futures|commodit|crude|strategy|"
+    r"covered call|buywrite|k-1|\bnotes\b|\betns?\b|physical|currency|hedged|dividend|yield|"
+    r"greenhaven",
+    r"alphadex|multifactor|multi-factor|momentum|equal weight|smallcap|small cap|small-cap|midcap|"
+    r"mid cap|revenue|quality|\besg\b|sustainab|low vol|minimum vol",
+    r"select sector",
+    r"\binc\b|\bcorp\b|\bpfd\b|series [a-z]\b|%|redeemable|\bshs\b",
+    r"contra|us-1|credit|\bsri\b|green|big data|new tech|real estate tech|disrupt",
+    r"natural resources|water|robot|artificial intelligence|\bai\b|innovat|blockchain|next gen|"
+    r"nextg|disruptive|autonomous|future|internet of things|fintech|millennial|aging|wellness|"
+    r"fitness|founder|guru|activist|brands|digital|clean|low carbon|progressive|breakthrough|"
+    r"revolution|healthtech|smart|(?<!energy )infrastructure|\b5g\b|nuclear energy",
+))  # fmt: skip
+BARS63 = 756
+DV63 = 5e6
+SPAN63 = 252  # spread regression and sector choice
+SPMIN63 = 200
+_ETF63_MEMO: dict[tuple, dict[str, np.ndarray]] = {}
+
+
+def ind63_code(name: str | None) -> int:
+    """Index into ``IND63`` of a fund name's industry, -1 when it is not a single US industry
+    fund under the rule (block comment)."""
+    import re
+
+    n = re.sub(BRAND63, " ", (name or "").lower())
+    if re.search(EXCL63, n):
+        return -1
+    for k, (_, pat) in enumerate(IND63):
+        if re.search(pat, n):
+            return k
+    return -1
+
+
+def etf63_segments(first, last):
+    """The qualifying ticker segments (security_id, ticker, start_date, end_date, name, code) of
+    ETF-typed securities that overlap [first, last]."""
+    import polars as pl
+
+    from veyra import config
+
+    sm = pl.read_parquet(config.DATA_DIR / "clean" / "security_master.parquet",
+                         columns=["security_id", "type"])  # fmt: skip
+    etf = sm.filter(pl.col("type") == "ETF")["security_id"].implode()
+    seg = pl.read_parquet(
+        config.DATA_DIR / "clean" / "ticker_map.parquet",
+        columns=["security_id", "ticker", "start_date", "end_date", "name"],
+    ).filter(
+        pl.col("security_id").is_in(etf)
+        & (pl.col("start_date") <= last)
+        & (pl.col("end_date") >= first)
+    )
+    code = [ind63_code(n) for n in seg["name"].to_list()]
+    seg = seg.with_columns(pl.Series("code", code, dtype=pl.Int64))
+    return seg.filter(pl.col("code") >= 0).sort("security_id", "start_date")
+
+
+def _etf63_load(p) -> dict[str, np.ndarray]:
+    """The four stored arrays of the block comment."""
+    key = (p.T, str(p.dates[0]), str(p.dates[-1]))
+    if key in _ETF63_MEMO:
+        return _ETF63_MEMO[key]
+    import polars as pl
+
+    from veyra.clean import prices
+    from veyra.research import snapshot
+
+    dates = p.dates.astype("datetime64[D]")
+    first, last = dates[0].item(), dates[-1].item()
+    seg = etf63_segments(first, last)
+    sec = snapshot.etf_ids(SEC63)
+    missing = [k for k in SEC63 if k not in sec]
+    if missing:
+        raise KeyError(f"ETFs without a security_id: {missing}")
+    ind = sorted(set(seg["security_id"].to_list()) - set(sec.values()))
+    ids = [sec[k] for k in SEC63] + ind
+    col = {s: j for j, s in enumerate(ids)}
+    bars = (
+        prices.scan_research()
+        .filter(
+            pl.col("security_id").is_in(pl.Series(ids, dtype=pl.String).implode())
+            & pl.col("date").is_between(first, last)
+        )
+        .select("security_id", "date", "ret", "dollar_volume")
+        .collect()
+    )
+    T, K, J = p.T, len(ids), len(ind)
+    bd = bars["date"].to_numpy().astype("datetime64[D]")
+    rows = np.searchsorted(dates, bd)
+    ok = (rows < T) & (dates[np.minimum(rows, T - 1)] == bd)
+    cols = np.array([col[s] for s in bars["security_id"].to_list()], dtype=np.int64)
+    x = np.full((T, K), np.nan)
+    dv = np.full((T, K), np.nan)
+    ret = bars["ret"].cast(pl.Float64).fill_null(np.nan).to_numpy()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        x[rows[ok], cols[ok]] = np.log1p(ret[ok])
+    dv[rows[ok], cols[ok]] = bars["dollar_volume"].cast(pl.Float64).fill_null(np.nan).to_numpy()[ok]
+    lab = np.full((T, J), np.nan)
+    for sid, s0, s1, cd in seg.select("security_id", "start_date", "end_date", "code").iter_rows():
+        if sid not in col or col[sid] < NS63:
+            continue
+        r0 = np.searchsorted(dates, np.datetime64(s0, "D"))
+        r1 = np.searchsorted(dates, np.datetime64(s1, "D"), side="right")
+        lab[r0:r1, col[sid] - NS63] = cd
+    card_ids = set(snapshot.etf_ids(CARD63).values())
+    card = np.tile(np.array([[1.0 if s in card_ids else 0.0 for s in ind]]), (T, 1))
+    out = {"x": x, "dv": dv, "lab": lab, "card": card, "ids": np.array(ind)}
+    _ETF63_MEMO.clear()
+    _ETF63_MEMO[key] = out
+    return out
+
+
+def _etf63(p, c: Ctx, kind: str) -> np.ndarray:
+    return c.get(f"r2ma63_{kind}", lambda: _etf63_load(p)[kind], double=True)
+
+
+def _win63(v: np.ndarray, w: int, skip: int = 0) -> np.ndarray:
+    """Sum of v over rows t-w .. t-1-skip on row t (float64; partial windows at the start)."""
+    cs = np.zeros((v.shape[0] + 1,) + v.shape[1:])
+    np.cumsum(v, axis=0, out=cs[1:])
+    T = v.shape[0]
+    hi = np.arange(T) - skip
+    lo = np.maximum(np.arange(T) - w, 0)
+    return cs[np.maximum(hi, 0)] - cs[np.minimum(lo, np.maximum(hi, 0))]
+
+
+def spread63(p, c: Ctx) -> np.ndarray:
+    """(T, J) spread s_j of the row's own day (full-day data: used through t-1)."""
+
+    def f():
+        X = np.asarray(_etf63(p, c, "x"), np.float64)
+        spy, y = X[:, 0], X[:, NS63:]
+        best = np.full(y.shape, -np.inf)
+        s = np.full(y.shape, np.nan)
+        for k in range(1, NS63):
+            b = X[:, k]
+            m = (np.isfinite(spy) & np.isfinite(b))[:, None] & np.isfinite(y)
+            a0 = np.where(m, spy[:, None], 0.0)
+            b0 = np.where(m, b[:, None], 0.0)
+            y0 = np.where(m, y, 0.0)
+            n = _win63(m.astype(np.float64), SPAN63)
+            sa, sb, sy = (_win63(v, SPAN63) for v in (a0, b0, y0))
+            with np.errstate(invalid="ignore", divide="ignore"):
+                caa = _win63(a0 * a0, SPAN63) - sa * sa / n
+                cbb = _win63(b0 * b0, SPAN63) - sb * sb / n
+                cyy = _win63(y0 * y0, SPAN63) - sy * sy / n
+                cab = _win63(a0 * b0, SPAN63) - sa * sb / n
+                cay = _win63(a0 * y0, SPAN63) - sa * sy / n
+                cby = _win63(b0 * y0, SPAN63) - sb * sy / n
+                det = caa * cbb - cab * cab
+                ba = (cay * cbb - cby * cab) / det
+                bb = (cby * caa - cay * cab) / det
+                corr = cby / np.sqrt(cbb * cyy)
+                res = y - ba * spy[:, None] - bb * b[:, None]
+            okk = (n >= SPMIN63) & np.isfinite(corr) & (det > 0)
+            upd = okk & (corr > best)
+            best[upd] = corr[upd]
+            s[upd] = res[upd]
+        return s
+
+    return c.get("r2ma63_s", f, double=True)
+
+
+def dvmed63(p, c: Ctx) -> np.ndarray:
+    """(T, J) median dollar volume of the name-selected ETFs over rows t-63 .. t-1 (0 where
+    fewer than 50 of them have a bar)."""
+
+    def f():
+        import warnings
+
+        from numpy.lib.stride_tricks import sliding_window_view
+
+        dv = np.asarray(_etf63(p, c, "dv"), np.float64)[:, NS63:]
+        med = np.zeros(dv.shape)
+        v = sliding_window_view(dv, 63, axis=0)  # (T-62, J, 63): rows r .. r+62
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mm = np.nanmedian(v, axis=2)
+        mm[~(np.isfinite(v).sum(axis=2) >= 50)] = 0.0
+        med[63:] = mm[:-1]  # row t: rows t-63 .. t-1
+        return med
+
+    return c.get("r2ma63_dvmed", f, double=True)
+
+
+def avail63(p, c: Ctx) -> np.ndarray:
+    """(T, J) bool: the ETF may be used on row t (name qualifies at t; BARS63 sessions of bars
+    and a 63-session median dollar volume above DV63, both through t-1)."""
+
+    def f():
+        X = np.asarray(_etf63(p, c, "x"), np.float64)[:, NS63:]
+        lab = np.asarray(_etf63(p, c, "lab"))
+        nb = _win63(np.isfinite(X).astype(np.float64), BARS63)
+        return np.isfinite(lab) & (nb >= 0.95 * BARS63) & (dvmed63(p, c) > DV63)
+
+    return c.get("r2ma63_av", f)
+
+
+def _cols63(p, c: Ctx, t0: int, mode: str) -> np.ndarray:
+    """Spreads used by the block starting at row t0: ``all`` the available ones, ``card`` the
+    card's eleven among them, ``ind1`` the most liquid (63-session median dollar volume through
+    t0-1) of each industry code."""
+    cols = np.flatnonzero(avail63(p, c)[t0])
+    if mode == "card":
+        cols = cols[np.asarray(_etf63(p, c, "card"))[t0, cols] > 0]
+    elif mode == "ind1" and len(cols):
+        lab = np.asarray(_etf63(p, c, "lab"))[t0, cols]
+        dvm = dvmed63(p, c)[t0, cols]
+        keep = [cols[m][np.argmax(dvm[m])] for g in np.unique(lab) for m in [lab == g]]
+        cols = np.sort(np.array(keep, dtype=np.int64))
+    return cols
+
+
+def _ridge63(X: np.ndarray, Y: np.ndarray, M: np.ndarray, ridge: float):
+    """Per column of Y (W, G), the ridge fit of Y on X (W, K) over the rows where M (W, G) is
+    true, with intercept: slopes and their sandwich standard errors x sqrt(SUM), (G, K) each.
+    Columns observed on every row share one inverse."""
+    W, K = X.shape
+    G = Y.shape[1]
+    b = np.full((G, K), np.nan)
+    se = np.full((G, K), np.nan)
+    eye = np.eye(K)
+    full = M.all(axis=0)
+    if full.any():
+        f = np.flatnonzero(full)
+        sx = X.sum(axis=0)
+        Sxx = X.T @ X - np.outer(sx, sx) / W
+        Ainv = np.linalg.inv(Sxx + ridge * np.diagonal(Sxx).mean() * eye)
+        Yf = Y[:, f]
+        sy = Yf.sum(axis=0)
+        Sxy = X.T @ Yf - np.outer(sx, sy) / W
+        Syy = (Yf * Yf).sum(axis=0) - sy * sy / W
+        bf = (Ainv @ Sxy).T
+        rss = Syy - 2 * (bf * Sxy.T).sum(axis=1) + np.einsum("fi,ij,fj->f", bf, Sxx, bf)
+        s2 = np.maximum(rss, 0) / max(W - K - 1, 1)
+        dg = ((Ainv @ Sxx) * Ainv).sum(axis=1)
+        b[f] = bf
+        se[f] = np.sqrt(s2[:, None] * np.maximum(dg, 0)[None, :]) * np.sqrt(SUM)
+    part = np.flatnonzero(~full)
+    XX = (X[:, :, None] * X[:, None, :]).reshape(W, K * K) if len(part) else None
+    for a in range(0, len(part), 400):
+        q = part[a : a + 400]
+        Mq = M[:, q].astype(np.float64)
+        Yq = np.where(M[:, q], Y[:, q], 0.0)
+        nq = Mq.sum(axis=0)
+        sx = Mq.T @ X
+        Sxx = (Mq.T @ XX).reshape(-1, K, K) - sx[:, :, None] * sx[:, None, :] / nq[:, None, None]
+        sy = Yq.sum(axis=0)
+        Sxy = Yq.T @ X - sx * sy[:, None] / nq[:, None]
+        Syy = (Yq * Yq).sum(axis=0) - sy * sy / nq
+        lam = ridge * np.diagonal(Sxx, axis1=1, axis2=2).mean(axis=1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            Ainv = np.linalg.inv(Sxx + lam[:, None, None] * eye)
+        bq = np.einsum("gij,gj->gi", Ainv, Sxy)
+        rss = Syy - 2 * (bq * Sxy).sum(axis=1) + np.einsum("gi,gij,gj->g", bq, Sxx, bq)
+        s2 = np.maximum(rss, 0) / np.maximum(nq - K - 1, 1)
+        dg = ((Ainv @ Sxx) * Ainv).sum(axis=2)
+        b[q] = bq
+        se[q] = np.sqrt(s2[:, None] * np.maximum(dg, 0)) * np.sqrt(SUM)
+    return b, se
+
+
+def fit63(p, c: Ctx, mode: str = "all", ridge: float = 0.1, win: int = EXPO_WIN,
+          gap: int = EXPO_GAP) -> list:  # fmt: skip
+    """Per refit block r (rows r*21 .. r*21+20): None, or (cols, idx, B, med, sd): the spreads
+    used (indexes into J), the stocks with a loading (indexes into N), the shrunk loadings B and
+    their SIC2 medians, (len(idx), len(cols)) float32, and each spread's daily standard deviation
+    over the fit window. Block r uses e and spreads through row r*21 - gap - 1 (``gap`` = w + 1
+    for the ``oos`` forms: the fit ends before the momentum window starts)."""
+
+    def f():
+        e5 = ops.ts_sum(_e(p, c), SUM, SUM)
+        s = spread63(p, c)
+        sv = np.isfinite(s)
+        S5 = ops.ts_sum(np.where(sv, s, 0.0), SUM, SUM)
+        V5 = ops.ts_sum(sv.astype(np.float64), SUM, SUM)
+        T = e5.shape[0]
+        univ, sic = c.univ, c.sic
+        out = []
+        for t0 in range(0, T, EXPO_REFIT):
+            hi = t0 - gap
+            lo = hi - win
+            blk = None
+            cols = _cols63(p, c, t0, mode) if lo >= 0 else np.zeros(0, dtype=np.int64)
+            if len(cols):
+                cols = cols[(V5[lo:hi, cols] == SUM).mean(axis=0) >= 0.9]
+            inu = np.flatnonzero(univ[t0 : t0 + EXPO_REFIT].any(axis=0))
+            if len(cols) and len(inu) >= 30:
+                X = np.where(V5[lo:hi, cols] == SUM, S5[lo:hi, cols], 0.0)
+                y = np.asarray(e5[lo:hi, inu], np.float64)
+                M = np.isfinite(y)
+                g = M.sum(axis=0) >= int(0.6 * win)
+                stocks = inu[g]
+                b, se = _ridge63(X, y[:, g], M[:, g], ridge)
+                ok = np.isfinite(b).all(axis=1) & np.isfinite(se).all(axis=1) & (se > 0).all(axis=1)
+                m = ok & univ[t0, stocks]
+                if m.sum() >= 30:
+                    gs = sic[t0, stocks].astype(np.int64)
+                    med = np.tile(np.median(b[m], axis=0), (len(stocks), 1))
+                    for s_ in np.unique(gs[m]):
+                        gm = m & (gs == s_)
+                        if s_ >= 0 and gm.sum() >= 5:
+                            med[gs == s_] = np.median(b[gm], axis=0)
+                    vb = np.var(b[m], axis=0)
+                    tau2 = np.maximum(vb - np.mean(se[m] ** 2, axis=0), 0.1 * vb)
+                    w = tau2 / (tau2 + se**2)
+                    B = w * b + (1 - w) * med
+                    with np.errstate(invalid="ignore"):
+                        sd = np.nanstd(s[lo:hi, cols], axis=0)
+                    blk = (cols, stocks[ok], B[ok].astype(np.float32),
+                           med[ok].astype(np.float32), sd)  # fmt: skip
+            out.append(blk)
+        return out
+
+    return c.get(f"r2ma63_fit_{mode}_{ridge}_{win}_{gap}", f)
+
+
+def mom63(p, c: Ctx, w: int = 126, skip: int = 0, z: bool = False) -> np.ndarray:
+    """(T, J) spread j summed over rows t-w .. t-1-skip (a missing day counts 0); ``z``: over
+    its 252-session daily standard deviation through t-1 x sqrt(w - skip)."""
+
+    def f():
+        s = spread63(p, c)
+        ok = np.isfinite(s)
+        m = _win63(np.where(ok, s, 0.0), w, skip)
+        if z:
+            n = _win63(ok.astype(np.float64), SPAN63)
+            s1 = _win63(np.where(ok, s, 0.0), SPAN63)
+            s2 = _win63(np.where(ok, s * s, 0.0), SPAN63)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                sd = np.sqrt(np.maximum(s2 - s1 * s1 / n, 0) / (n - 1))
+                m = np.where(n >= SPMIN63, m / (sd * np.sqrt(w - skip)), np.nan)
+        return m
+
+    return c.get(f"r2ma63_mom_{w}_{skip}_{int(z)}", f, double=True)
+
+
+def score63(p, c: Ctx, fit: list, mom: np.ndarray, kind: str = "B") -> np.ndarray:
+    """(T, N) sum_j L_ij mom_j[t] over the block's spreads: ``B`` the shrunk loadings, ``Bw`` minus
+    their SIC2 median, ``top1`` only the spread with the largest |B| x its standard deviation."""
+    T = p.T
+    out = np.full(p.ret.shape, np.nan, dtype=np.float32)
+    for r, blk in enumerate(fit):
+        if blk is None:
+            continue
+        cols, idx, B, med, sd = blk
+        rows = slice(r * EXPO_REFIT, min((r + 1) * EXPO_REFIT, T))
+        Mm = np.nan_to_num(np.asarray(mom[rows][:, cols], np.float64))
+        if kind == "top1":
+            j = np.argmax(np.abs(B) * sd[None, :], axis=1)
+            out[rows, idx] = Mm[:, j] * B[np.arange(len(idx)), j][None, :]
+        else:
+            L = B - med if kind == "Bw" else B
+            out[rows, idx] = Mm @ np.asarray(L, np.float64).T
+    return out
+
+
+_MA63 = "r2_ma63_subindustry_etf_momentum"
+_MA63_D = (
+    "Sub-industry ETF momentum (MA63): the stock's joint ridge loadings of its SIC2-residual "
+    "5-session returns on the industry ETFs' spreads (purged of SPY and the closest sector SPDR), "
+    "times each spread's recent sum"
+)
+
+
+def _reg63(suffix: str, desc: str, horizon: str = "1-3m", **kw):
+    name = _MA63 + (f"__{suffix}" if suffix else "")
+    return alpha(name, FAMILY, "MA63", f"{_MA63_D}: {desc}", horizon=horizon, **kw)
+
+
+def _sc63(p, c, w: int = 126, skip: int = 0, mode: str = "all", ridge: float = 0.1,
+          kind: str = "B", z: bool = False, oos: bool = False,
+          win: int = EXPO_WIN) -> np.ndarray:  # fmt: skip
+    fit = fit63(p, c, mode, ridge, win, w + 1 if oos else EXPO_GAP)
+    return score63(p, c, fit, mom63(p, c, w, skip, z), kind)
+
+
+@_reg63("", "every available industry ETF, spread sums over rows t-126 .. t-1 (the catalogue's "
+        "main)")  # fmt: skip
+def _ma63_main(p, c):
+    return _sc63(p, c)
+
+
+@_reg63("w21", "spread sums over 21 sessions")
+def _ma63_w21(p, c):
+    return _sc63(p, c, 21)
+
+
+@_reg63("w63", "spread sums over 63 sessions")
+def _ma63_w63(p, c):
+    return _sc63(p, c, 63)
+
+
+@_reg63("w252s21", "spread sums over rows t-252 .. t-22 (skip the last month)")
+def _ma63_w252s21(p, c):
+    return _sc63(p, c, 252, 21)
+
+
+@_reg63("top1", "only the spread with the largest standardised loading (|L| x the spread's sd)")
+def _ma63_top1(p, c):
+    return _sc63(p, c, kind="top1")
+
+
+@_reg63("card11", "the card's eleven industry ETFs only (as available)")
+def _ma63_card11(p, c):
+    return _sc63(p, c, mode="card")
+
+
+@_reg63("ind1", "one ETF per industry code, the most liquid at the refit (fewer, less collinear "
+        "spreads)")  # fmt: skip
+def _ma63_ind1(p, c):
+    return _sc63(p, c, mode="ind1")
+
+
+@_reg63("ridge1", "ridge penalty 1.0 x the mean diagonal (ten times the standard)")
+def _ma63_ridge1(p, c):
+    return _sc63(p, c, ridge=1.0)
+
+
+@_reg63("bw", "loadings minus their SIC2 median (Bw)")
+def _ma63_bw(p, c):
+    return _sc63(p, c, kind="Bw")
+
+
+@_reg63("zmom", "each spread's sum over its 252-session sd x sqrt 126 (risk-adjusted trend)")
+def _ma63_zmom(p, c):
+    return _sc63(p, c, z=True)
+
+
+@_reg63("mkt", "the main neutralised to market and style instead of industry (keeps the SIC2 "
+        "mean of the score)", neutral="market+style")  # fmt: skip
+def _ma63_mkt(p, c):
+    return _sc63(p, c)
+
+
+@_reg63("orth", "the main orthogonal to the stock's own residual momentum (e summed over rows "
+        "t-126 .. t-1), each day over the universe")  # fmt: skip
+def _ma63_orth(p, c):
+    return _orth(_sc63(p, c), [own(p, c, 126)], c.univ)
+
+
+@_reg63("indmom_ctrl", "control: SIC2 industry momentum, the members' mean log return summed "
+        "over rows t-126 .. t-1; market+style neutral (industry neutralisation removes it)",
+        neutral="market+style")  # fmt: skip
+def _ma63_indmom_ctrl(p, c):
+    return c.group_mean(ops.delay(ops.ts_sum(c.lr, 126, 100), 1))
+
+
+@_reg63("mom61_ctrl", "control: 6-1 stock momentum, log returns summed over rows t-126 .. t-22 "
+        "over the 252-session sd through t-1")  # fmt: skip
+def _ma63_mom61_ctrl(p, c):
+    return ops.delay(ops.ts_sum(c.lr, 105, 84), 22) / ops.delay(ops.ts_std(c.lr, 252, 200), 1)
+
+
+@_reg63("own_ctrl", "control: the stock's own SIC2-residual momentum, e summed over rows t-126 .. "
+        "t-1")  # fmt: skip
+def _ma63_own_ctrl(p, c):
+    return own(p, c, 126)
+
+
+# ---- MA63, round 2 (after the first batch: the main's P&L is 59% explained by the 12-1 momentum
+# book, beta 0.39, residual -0.58 at h0). The loadings are fitted on a window that contains the
+# momentum window, so sum_j L_ij sum s_j is largely the in-sample fitted part of the stock's OWN
+# residual return over those sessions (40-odd collinear spreads overfit: in-window weekly R2 4-13%,
+# out-of-sample daily R2 0.16%). Here the loadings are fitted on the 504 sessions that end before
+# the momentum window starts (``oos``: gap = w + 1), so the score holds only the groups' moves.
+
+
+@_reg63("oos", "loadings fitted on the 504 sessions before the momentum window (no overlap with "
+        "the stock's own returns in it), spread sums over rows t-126 .. t-1")  # fmt: skip
+def _ma63_oos(p, c):
+    return _sc63(p, c, oos=True)
+
+
+@_reg63("oos_w21", "as __oos, spread sums over 21 sessions")
+def _ma63_oos_w21(p, c):
+    return _sc63(p, c, 21, oos=True)
+
+
+@_reg63("oos_w63", "as __oos, spread sums over 63 sessions")
+def _ma63_oos_w63(p, c):
+    return _sc63(p, c, 63, oos=True)
+
+
+@_reg63("oos_w252s21", "as __oos, spread sums over rows t-252 .. t-22; the fit window is 470 "
+        "sessions so the look-back stays inside the cap")  # fmt: skip
+def _ma63_oos_w252s21(p, c):
+    return _sc63(p, c, 252, 21, oos=True, win=470)
+
+
+@_reg63("oos_ind1", "as __oos, one ETF per industry code (the most liquid at the refit)")
+def _ma63_oos_ind1(p, c):
+    return _sc63(p, c, mode="ind1", oos=True)
+
+
+@_reg63("oos_card11", "as __oos, the card's eleven industry ETFs only")
+def _ma63_oos_card11(p, c):
+    return _sc63(p, c, mode="card", oos=True)
+
+
+@_reg63("oos_top1", "as __oos, only the spread with the largest standardised loading")
+def _ma63_oos_top1(p, c):
+    return _sc63(p, c, kind="top1", oos=True)
+
+
+# ---- MA63, round 3 (after round 2: with out-of-window loadings the 126-session form is flat, 0.04
+# at h0, and the short windows are negative (21 sessions -0.42, 63 sessions -0.37); only the
+# 12-1 form is positive, 0.32 at h0). Here: the plateau around 12-1 (6-1, 9-1, 12-0), and the 12-1
+# form with fewer spreads, the card's eleven, a heavier ridge, risk-adjusted sums and market+style
+# neutralisation. Fits ending before a 252-session window use 470 sessions (look-back cap).
+
+
+@_reg63("oos_w126s21", "as __oos, spread sums over rows t-126 .. t-22 (6-1)")
+def _ma63_oos_w126s21(p, c):
+    return _sc63(p, c, 126, 21, oos=True)
+
+
+@_reg63("oos_w189s21", "as __oos, spread sums over rows t-189 .. t-22 (9-1)")
+def _ma63_oos_w189s21(p, c):
+    return _sc63(p, c, 189, 21, oos=True)
+
+
+@_reg63("oos_w252", "as __oos, spread sums over rows t-252 .. t-1 (no skip), fit over 470 sessions")
+def _ma63_oos_w252(p, c):
+    return _sc63(p, c, 252, oos=True, win=470)
+
+
+@_reg63("oos_w252s21_ind1", "as __oos_w252s21, one ETF per industry code")
+def _ma63_oos_w252s21_ind1(p, c):
+    return _sc63(p, c, 252, 21, mode="ind1", oos=True, win=470)
+
+
+@_reg63("oos_w252s21_card11", "as __oos_w252s21, the card's eleven industry ETFs only")
+def _ma63_oos_w252s21_card11(p, c):
+    return _sc63(p, c, 252, 21, mode="card", oos=True, win=470)
+
+
+@_reg63("oos_w252s21_ridge1", "as __oos_w252s21, ridge penalty 1.0 x the mean diagonal")
+def _ma63_oos_w252s21_ridge1(p, c):
+    return _sc63(p, c, 252, 21, ridge=1.0, oos=True, win=470)
+
+
+@_reg63("oos_w252s21_z", "as __oos_w252s21, each spread's sum over its 252-session sd x sqrt 231")
+def _ma63_oos_w252s21_z(p, c):
+    return _sc63(p, c, 252, 21, z=True, oos=True, win=470)
+
+
+@_reg63("oos_w252s21_mkt", "as __oos_w252s21, neutralised to market and style instead of industry",
+        neutral="market+style")  # fmt: skip
+def _ma63_oos_w252s21_mkt(p, c):
+    return _sc63(p, c, 252, 21, oos=True, win=470)
+
+
+# ---- MA63, round 3b (after __oos_ind1, 0.34 at h0: one spread per industry is the best 126-session
+# form): its window plateau.
+
+
+@_reg63("oos_ind1_w63", "as __oos_ind1, spread sums over 63 sessions")
+def _ma63_oos_ind1_w63(p, c):
+    return _sc63(p, c, 63, mode="ind1", oos=True)
+
+
+@_reg63("oos_ind1_w126s21", "as __oos_ind1, spread sums over rows t-126 .. t-22 (6-1)")
+def _ma63_oos_ind1_w126s21(p, c):
+    return _sc63(p, c, 126, 21, mode="ind1", oos=True)
+
+
+@_reg63("oos_ind1_w189s21", "as __oos_ind1, spread sums over rows t-189 .. t-22 (9-1)")
+def _ma63_oos_ind1_w189s21(p, c):
+    return _sc63(p, c, 189, 21, mode="ind1", oos=True)
