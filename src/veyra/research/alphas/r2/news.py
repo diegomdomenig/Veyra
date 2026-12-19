@@ -3524,3 +3524,306 @@ _reg73("struct_spread", "Post-hoc: structural contrast: -z[k] where at least hal
 _reg73("1530_spread", "Post-hoc [1530]: as __1530 with the two legs: -z1530[t] (then -z[t]) where "
        "the staleness of the articles known by 15:30 of t is >= 0.6, +z where it is <= 0.2",
        fn=_nw73_1530, form="spread")  # fmt: skip
+
+
+# =========================================================================== NW78
+# NW78 ``same_article_laggard``: a two-company story concerns both firms; when one moves and the
+# other does not, the laggard has not been priced yet. Report:
+# docs/alpha_research/reports/news/NW78.md. Data, windows, LIST rule, share-class spread, z and
+# z1530 as NW1/NW2 (above). Ticker links and channel labels only; no headline or article text.
+# - Articles: non-LIST, no analyst channel (ANA), no m&a channel (target and acquirer diverge by
+#   design), with exactly ``nt`` tickers (2; 3 for variant b) that map to ``nt`` different
+#   universe companies (primary lines) at the article's row. The article is the link; no graph.
+#   One event per (session, name, partner set), however many such articles the pair has.
+# - Wide sets (``nt`` 0, added after the ex event study): articles with 2-5 tickers of which at
+#   least two are universe companies; a name's partners are the other universe companies on any
+#   of its such articles that session, and its reference is the partner with the largest |z|.
+# - Partners: (T, N, S) arrays of the partner columns of each universe name at the article's
+#   row: R-window of k (published from the close of k-1 to the close of k; event rows, used
+#   from row k+1) or K-window (known by 15:30 of t). ``ctx.get`` keys, so a leak test can seed
+#   them. S = 4 slots (pairs: 4 partners; triples: 2 articles of 2 partners; wide: 8 partners).
+# - Event (catalogue), per pair: d = z_A[k] - z_B[k]; |d| >= 1.5 and max(|z_A|, |z_B|) >= 1.5.
+#   The laggard (smaller |z|) gets x = sign(z_lead) |d| / 2 = (z_lead - z_lag) / 2; the leader
+#   holds no position. A name with several events in one session takes their mean. DECAY(x,
+#   k+1, 3); a newer event replaces the older one. Transform z.
+# - Book: ungated (every other universe name scores 0 on a session with a live event; sessions
+#   without one are NaN). The catalogue's events are about 1.3 a session (3 live names at H =
+#   3): the gated book (live names neutralised among themselves, 30-name floor) would be empty,
+#   and an industry with one live name leaves it no position. So each laggard is traded against
+#   its industry instead.
+# - Three-ticker articles (variant b): the leader is the largest |z| of the three; each other
+#   member with |z_lead - z_i| >= 1.5 (and |z_lead| >= 1.5) is a laggard, x = (z_lead - z_i) / 2.
+# - 15:30 version: articles known by 15:30 of t; roles, event rule and x from z1530[t] at row t;
+#   rows t+1 .. t+H-1 score (z_lead[t] - z_lag[t]) / 2 from the full-day moves of the same roles,
+#   on the same decay.
+
+D78 = "NW78"
+H78 = "days"
+B78 = "r2_nw78_same_article_laggard"
+_S78 = 4  # partner slots per name and session (pairs, triples)
+_SW78 = 8  # partner slots for the wide sets
+_MNA78 = ("m&a", "m\\u0026a")
+_CH78 = {"con": ("contracts",), "leg": ("legal",), "fda": ("fda",)}
+
+
+def _nw78_flags(c: Ctx):
+    """Channel flags per article (articles published in the panel's span): polars frame ``id``,
+    ``mna`` and one column per ``_CH78`` group."""
+    import datetime as dt
+
+    import polars as pl
+
+    from veyra import config
+
+    key = "nw78_flags"
+    if key in c._cache:
+        return c._cache[key]
+    dts = c.p.dates.astype("datetime64[D]")
+    d0, d1 = dts[0].item(), dts[-1].item()
+    hi = dt.datetime.combine(d1 + dt.timedelta(days=1), dt.time(), tzinfo=dt.UTC)
+    lo = dt.datetime.combine(d0, dt.time(), tzinfo=dt.UTC)
+
+    def has(labs):
+        return pl.col("channels").list.eval(pl.element().is_in(list(labs))).list.any()
+
+    df = (
+        pl.scan_parquet(config.DATA_DIR / "clean" / "benzinga" / "news.parquet")
+        .filter((pl.col("published") < hi) & (pl.col("published") >= lo))
+        .select("id", has(_MNA78).fill_null(False).alias("mna"),
+                *(has(v).fill_null(False).alias(k) for k, v in _CH78.items()))
+        .collect()
+        .unique("id", keep="first")
+    )  # fmt: skip
+    c._cache[key] = df
+    return df
+
+
+def _nw78_partners(c: Ctx, window: str = "rr", nt: int = 2, ch: str | None = None) -> np.ndarray:
+    """(T, N, S) float32 partner columns of each universe name on its articles at their
+    ``window`` row ("rr": R-window of k, event rows; "kr": known by 15:30 of t); NaN in empty
+    slots. nt = 2: articles with two tickers, two universe companies, one partner per slot; nt =
+    3: three of each, the two partners of one article in slots (2j, 2j+1); nt = 0 (wide): 2-5
+    tickers with at least two universe companies, the union of the session's partners, one per
+    slot (``_SW78`` slots). ``ch``: only articles with that channel group (``_CH78``)."""
+    import polars as pl
+
+    def f():
+        T, N = c.p.T, c.p.N
+        fl = _nw78_flags(c).filter(~pl.col("mna"))
+        if ch is not None:
+            fl = fl.filter(pl.col(ch))
+        nsel = (pl.col("n") >= 2) & (pl.col("n") <= 5) if nt == 0 else pl.col("n") == nt
+        L = (
+            _nw_links(c).filter(nsel & ~pl.col("lst") & ~pl.col("ana"))
+            .join(fl.select("id"), on="id", how="inner")
+            .select("id", pl.col(window).alias("r"), "col")
+        )  # fmt: skip
+        r, k = L["r"].to_numpy(), L["col"].to_numpy()
+        ok = (r >= 0) & (r < T)
+        ok[ok] = c.univ[r[ok], k[ok]]
+        L = L.filter(pl.Series(ok)).unique(["id", "r", "col"])
+        nu = pl.len().over("id", "r")
+        L = L.filter(nu >= 2 if nt == 0 else nu == nt)  # universe companies on the article
+        if nt in (0, 2):
+            E = (
+                L.join(L.rename({"col": "p0"}), on=["id", "r"])
+                .filter(pl.col("col") != pl.col("p0"))
+                .select("r", "col", "p0")
+            )  # fmt: skip
+            pc = ["p0"]
+        else:
+            E = (
+                L.join(L.rename({"col": "p0"}), on=["id", "r"])
+                .join(L.rename({"col": "p1"}), on=["id", "r"])
+                .filter((pl.col("col") != pl.col("p0")) & (pl.col("col") != pl.col("p1"))
+                        & (pl.col("p0") < pl.col("p1")))
+                .select("r", "col", "p0", "p1")
+            )  # fmt: skip
+            pc = ["p0", "p1"]
+        S = _SW78 if nt == 0 else _S78
+        E = E.unique().sort(["r", "col", *pc])
+        E = E.with_columns(pl.int_range(pl.len()).over("r", "col").alias("slot"))
+        E = E.filter(pl.col("slot") < S // len(pc))
+        out = np.full((T, N, S), np.nan, dtype=np.float32)
+        rr, cc = E["r"].to_numpy(), E["col"].to_numpy()
+        sl = E["slot"].to_numpy() * len(pc)
+        for j, name in enumerate(pc):
+            out[rr, cc, sl + j] = E[name].to_numpy().astype(np.float32)
+        return out
+
+    return c.get(f"r2nw78_{window[0]}{nt}{ch or ''}", f)
+
+
+def _nw78_x(c: Ctx, P: np.ndarray, nt: int, za: np.ndarray, zv: np.ndarray, *,
+            role: str = "lag", form: str = "x", zmin: float = 1.5, dmin: float = 1.5,
+            size: str | None = None) -> np.ndarray:  # fmt: skip
+    """(T, N) value at the event rows of the partner array ``P`` (NaN elsewhere). Roles (leader:
+    the largest |z| of the article, or of the name's wide partner set) and the event rule
+    (|z_lead - z_lag| >= ``dmin``, |z_lead| >= ``zmin``) from ``za``; values from ``zv`` (the
+    same array except in the 15:30 version's later rows). Per name and session, the mean over
+    its events of:
+    - role "lag" (the name is a laggard): form "x" (z_lead - z_own) / 2 (catalogue), "lead"
+      z_lead / 2 (the partner's move only), "own" -z_own / 2 (the laggard's own reversal);
+    - role "lead" (the name is the leader): -z_own / 2 (the mirror: fade the leader);
+    - role "both" (pairs): (z_partner - z_own) / 2 for laggard and leader alike (convergence).
+    ``size``: laggard events where the laggard's market cap at the close of k is "small"er or
+    "big"ger than the leader's."""
+    T, N, S = P.shape
+    rows = np.arange(T)[:, None]
+    tot = np.zeros((T, N), dtype=np.float64)
+    cnt = np.zeros((T, N), dtype=np.float32)
+    mc = c.fund("mcap") if size else None
+    step = {2: 1, 3: 2, 0: S}[nt]
+    aa = np.abs(za)
+    with np.errstate(invalid="ignore"):
+        for j in range(0, S, step):
+            own = np.isfinite(za) & np.isfinite(zv)
+            best = np.full((T, N), -1.0, dtype=np.float32)  # largest partner |z| so far
+            ref = np.zeros((T, N), dtype=np.int64)
+            nval = np.zeros((T, N), dtype=np.int8)
+            idx, val = [], []
+            for q in range(step):
+                pj = P[:, :, j + q]
+                v = np.isfinite(pj)
+                ii = np.where(v, np.rint(pj), 0).astype(np.int64)
+                v &= (ii >= 0) & (ii < N)
+                ii = np.where(v, ii, 0)
+                ap = np.abs(za[rows, ii])
+                v &= np.isfinite(ap)
+                up = v & (ap > best)
+                best = np.where(up, ap, best)
+                ref = np.where(up, ii, ref)
+                nval += v
+                idx.append(ii)
+                val.append(v)
+            ok = own & ((nval == step) if nt == 3 else (nval >= 1))
+            if not ok.any():
+                continue
+            ra, rv = za[rows, ref], zv[rows, ref]
+            ok &= np.isfinite(rv)
+            lag = ok & (aa < best) & (np.abs(ra - za) >= dmin) & (best >= zmin)
+            far = np.zeros((T, N), dtype=bool)
+            for ii, v in zip(idx, val, strict=True):
+                far |= v & (np.abs(za - za[rows, ii]) >= dmin)
+            lead = ok & (aa > best) & far & (aa >= zmin)
+            if size is not None:
+                mr = mc[rows, ref]
+                lag &= (mc < mr) if size == "small" else (mc > mr)
+            if role == "lag":
+                m = lag
+                x = {"x": (rv - zv) / 2, "lead": rv / 2, "own": -zv / 2}[form]
+            elif role == "lead":
+                m = lead
+                x = -zv / 2
+            else:
+                m = lag | lead
+                x = (rv - zv) / 2
+            tot += np.where(m, x, 0.0)
+            cnt += m
+            del lag, lead, m, x, ra, rv, ok, far, best, ref
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan).astype(np.float32)
+
+
+def _nw78(c: Ctx, *, nt: int = 2, ch: str | None = None, role: str = "lag", form: str = "x",
+          H: int = 3, zmin: float = 1.5, dmin: float = 1.5, size: str | None = None,
+          gate: int = 0) -> np.ndarray:  # fmt: skip
+    """NW78 on R-window articles of session k: the event value of ``_nw78_x`` at row k, placed
+    at row k+1 and decayed linearly over H rows; ungated (``_vs_all``), or with ``gate`` > 0
+    the live names only, NaN on sessions with fewer than ``gate`` of them."""
+    z = _z(c)
+    x = _nw78_x(c, _nw78_partners(c, "rr", nt, ch), nt, z, z, role=role, form=form, zmin=zmin,
+                dmin=dmin, size=size)  # fmt: skip
+    s = _events(x, np.isfinite(x), H, 1, "decay")
+    return _min_live(c, s, gate) if gate else _vs_all(c, s)
+
+
+def _nw78_1530(c: Ctx, *, nt: int = 2, H: int = 3, role: str = "lag", form: str = "x",
+               zmin: float = 1.5, dmin: float = 1.5) -> np.ndarray:  # fmt: skip
+    """[1530] articles known by 15:30 of t; roles, event rule and value from z1530[t] at row t;
+    rows t+1 .. t+H-1 the value from the full-day z[t] of the same roles, on the same linear
+    decay (1 - a/H at age a); ungated."""
+    z15, z = _z1530(c), _z(c)
+    P = _nw78_partners(c, "kr", nt)
+    kw = dict(role=role, form=form, zmin=zmin, dmin=dmin)
+    today = _nw78_x(c, P, nt, z15, z15, **kw)
+    lx = _nw78_x(c, P, nt, z15, z, **kw)
+    later = _events(lx, np.isfinite(today), H - 1, start=1, shape="decay")
+    later = later * ((H - 1) / np.float32(H))
+    s = np.where(np.isfinite(today), today, later).astype(np.float32)
+    return _vs_all(c, s)
+
+
+def _reg78(suffix: str, desc: str, *, fn=None, neutral: str | None = None, **kw):
+    name = B78 + (f"__{suffix}" if suffix else "")
+    g = fn or _nw78
+
+    def f(p, c):
+        return g(c, **kw)
+
+    alpha(name, FAMILY, D78, desc, neutral=neutral, horizon=H78, transform="z",
+          gated=bool(kw.get("gate")))(f)  # fmt: skip
+
+
+# ---- NW78 batch 1 (planned before any result): the catalogue's variants (a)-(e), the 15:30
+# entry, the two halves of x (partner's move, own reversal) as controls, the convergence pair
+# and the laggard's relative size. Ungated: each laggard against every other name at 0.
+_reg78("", "Two-company articles (exactly two tickers, two universe companies; not LIST, analyst "
+       "or m&a) in the close-to-close window of k: where |z_A - z_B| >= 1.5 and max |z| >= 1.5 "
+       "(z: industry-adjusted move over sigma63), the laggard (smaller |z|) scores (z_lead - "
+       "z_lag) / 2, the leader nothing; decayed over rows k+1 .. k+3; every other universe name "
+       "0 (variant a)")  # fmt: skip
+_reg78("tri", "As main on three-ticker articles (three universe companies): leader = largest |z|; "
+       "each other member with |z_lead - z_i| >= 1.5 scores (z_lead - z_i) / 2 (variant b)",
+       nt=3)  # fmt: skip
+for _k, _labs in _CH78.items():
+    _reg78(_k, f"As main on {', '.join(_labs)}-channel articles only (variant c)", ch=_k)
+_reg78("mirror", "Mirror (variant d): the leader of each event scores -z_lead / 2 (fade the "
+       "mover), the laggard nothing", role="lead")  # fmt: skip
+_reg78("h1", "As main, held one row (k+1; variant e)", H=1)
+_reg78("h5", "As main, decayed over rows k+1 .. k+5 (variant e)", H=5)
+_reg78("1530", "[1530] two-company articles known by 15:30 of t: roles and (z_lead - z_lag) / 2 "
+       "from z1530[t] at row t, then from the full-day z[t] of the same roles decayed over t+1 "
+       ".. t+2", fn=_nw78_1530)  # fmt: skip
+_reg78("ctrl_lead", "Control (partner only): the laggard of each event scores z_lead / 2",
+       form="lead")  # fmt: skip
+_reg78("ctrl_own", "Control (own reversal only): the laggard of each event scores -z_lag / 2",
+       form="own")  # fmt: skip
+_reg78("pair", "Convergence pair: laggard and leader both score (z_partner - z_own) / 2 (main "
+       "plus the leader faded by the same amount)", role="both")  # fmt: skip
+_reg78("small_lag", "As main, events where the laggard's market cap at the close of k is below "
+       "the leader's", size="small")  # fmt: skip
+_reg78("big_lag", "As main, events where the laggard's market cap at the close of k is above "
+       "the leader's", size="big")  # fmt: skip
+
+# ---- NW78 batch 2 (added after the ex event study, before any evaluation): the catalogue's
+# events are 1.3 a session (3 live names), and the laggard's drift is weak (k+2..k+4 +0.09%
+# over matched names, t 0.7). Wider article sets for breadth: 2-5 tickers with at least two
+# universe companies, the session's largest co-tagged mover as the leader; thresholds 1.5 / 1.0
+# / 0 (11 events a session at 1.0), the hold, the 15:30 entry and the own-reversal control.
+_reg78("wide", "Wide sets: articles with 2-5 tickers (at least two universe companies; not LIST, "
+       "analyst or m&a) in the close-to-close window of k; leader = the co-tagged name with the "
+       "largest |z| that session; a name with |z_lead - z_own| >= 1 and |z_lead| >= 1 above its "
+       "own |z| scores (z_lead - z_own) / 2, decayed over rows k+1 .. k+3", nt=0, zmin=1.0,
+       dmin=1.0)  # fmt: skip
+_reg78("wide_strict", "As __wide at the catalogue's thresholds (1.5 / 1.5)", nt=0)
+_reg78("wide_z0", "As __wide without thresholds (every name below its largest co-tagged mover)",
+       nt=0, zmin=0.0, dmin=0.0)  # fmt: skip
+_reg78("wide_h5", "As __wide, decayed over rows k+1 .. k+5", nt=0, zmin=1.0, dmin=1.0, H=5)
+_reg78("wide_1530", "[1530] as __wide on articles known by 15:30 of t with z1530[t] at row t, "
+       "then the full-day z[t] of the same roles over t+1 .. t+2", fn=_nw78_1530, nt=0,
+       zmin=1.0, dmin=1.0)  # fmt: skip
+_reg78("wide_ctrl_own", "Control: the laggards of __wide score their own reversal, -z_own / 2",
+       nt=0, zmin=1.0, dmin=1.0, form="own")  # fmt: skip
+
+# ---- NW78 batch 3 (post-hoc, labelled; after batches 1-2): in an ungated book of a few names
+# among ~2,000 at 0, the z transform clips every event at +-3, so the graded x has no effect
+# (main and __ctrl_lead, the sign of z_lead, trade the same book). The wide sets are broad
+# enough (median 24 live names at H = 3, 38 at H = 5) to gate: live names only, z-scored and
+# neutralised among themselves, against the market and styles (an industry with one live name
+# would leave it no position), so the size of x counts.
+_reg78("wide_g", "Post-hoc: __wide gated (live names only, at least 10), neutralised to market "
+       "and styles", nt=0, zmin=1.0, dmin=1.0, gate=10, neutral="market+style")  # fmt: skip
+_reg78("wide_h5_g", "Post-hoc: __wide_h5 gated (live names only, at least 10), neutralised to "
+       "market and styles", nt=0, zmin=1.0, dmin=1.0, H=5, gate=10,
+       neutral="market+style")  # fmt: skip

@@ -174,6 +174,7 @@ UNTESTABLE: dict[str, dict[str, str]] = {
             "r2_nw41_rumor_unconfirmed_fade": CHECKS,
             "r2_nw71_busy_day_distraction": CHECKS,
             "r2_nw73_stale_news_fade": CHECKS,
+            "r2_nw78_same_article_laggard": CHECKS,
             "r2_pa36_slow_twins": CHECKS,
             "r2_pa50_share_class_z": CHECKS,
             "r2_sh76_constraint_x_disagreement": CHECKS,
