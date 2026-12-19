@@ -5653,3 +5653,502 @@ def fc34_half_h10(p, c):
 def fc34_half_z_h5(p, c):
     _fc34_mix(p, c, "H")
     return _fc34_ev(p, c, "H", h=5)
+
+
+# =========================================================================== FC35 inventory_surprise_10q
+# FC35 ``inventory_surprise_10q``: inventory rising faster than cost of sales means unsold
+# goods, markdowns and lower production ahead; analysts miss it, and it is disclosed in the
+# filing (Thomas and Zhang 2002; Kesavan and Mani 2013). Report:
+# docs/alpha_research/reports/fu_changes/FC35.md.
+#
+# Per company x period end (rows where ``assets`` exists), dated at the quarter's own ``av``,
+# the availability of its ``assets`` (t_Q, the 10-Q/10-K: D2). ``d = 365 x inventory /
+# cogs_ttm`` (days of inventory); its standardised seasonal surprise ``SUR(d)`` (D4, the
+# ``_fc34_change`` recipe: SD4 over the sd of its previous 8 values, at least 4, floored at 20%
+# of their mean absolute value, clipped +-6; the factor 365 cancels). Where the cogs series has
+# no SUR, the same on ``inventory / revenue_ttm`` (the catalogue's "else revenue_ttm"; each
+# series is standardised on its own history, never mixed within one SD4). ``ia = inventory /
+# assets`` of the same quarter. The G4 form ``gi = G4(inventory) - G4(revenue_q)`` (D3; last
+# year's inventory, revenue and assets each public by ``av``). The same quarter's release
+# surprises ``eps_sue`` / ``revenue_sue`` (joined on cik and period end, public by ``av``,
+# clipped +-6 as FC34: their raw tails reach 1e13). ``gap`` = business days from t_R
+# (revenue_q's availability, else net_income_q's, each only if public by ``av``: FC34's fixed
+# rule) to ``av``. Every input counts only if it was public by ``av`` (decision 15), so no row
+# moves later.
+#
+# Eligible names (catalogue): 2-digit SIC 20-39 or 50-59 on the panel (as last known at the
+# session) and ``ia > 5%``. Score = -SUR(d), DECAY(score, h) = score x (1 - age / h) for age <
+# h (h = 40 in the catalogue; age = sessions since ``av``, 0 = the first session the 10-Q is
+# usable); other names neutral (gated); sessions with fewer than ``_FC35_N`` live names have no
+# position (FC10's count rule).
+#
+# Look-back (decision 12): SUR reads 13 quarters back (its 8th lagged seasonal change compares
+# q-8 with q-12) and the release surprises 12; they are blanked once the shown period end is
+# too old (FC10's ``_fc10_lay`` rule). The G4 form reads 4 quarters back.
+
+_FC35F: dict[str, pl.DataFrame] = {}
+_FC35_H = 40  # DECAY(score, 40) of the catalogue
+_FC35_N = 30  # count rule: at least this many live names on a session
+_FC35_WIN = 63  # regression population: 10-Q usable within the last 63 sessions
+_FC35_IA = 0.05  # inventory / assets above 5% (catalogue)
+_FC35_ITEMS = ["assets", "inventory", "cogs_ttm", "revenue_ttm", "revenue_q", "net_income_q"]
+_FC35_DEPTH = {"sur": 13, "src": 13, "esue": 13, "rsue": 13, "gi": 4, "ginv": 4, "grev": 4,
+               "ia": 0, "gap": 0}  # fmt: skip
+
+
+def _fc35_g4(x: pl.Expr, x4: pl.Expr, a4: pl.Expr) -> pl.Expr:
+    """G4 (D3): ln(x / x[4]) when both are positive, else (x - x[4]) / max(|x[4]|, 0.01 x
+    assets[4]); clipped to [-2, 2]."""
+    den = pl.max_horizontal(x4.abs(), 0.01 * a4)
+    g = pl.when((x > 0) & (x4 > 0)).then((x / x4).log()).otherwise((x - x4) / den)
+    return pl.when(g.is_finite()).then(g.clip(-2, 2))
+
+
+def _fc35_frame() -> pl.DataFrame:
+    """Per (cik, end): ``av`` (t_Q), ``sur`` = SUR(inventory / cogs_ttm), else SUR(inventory /
+    revenue_ttm) (``src`` 1 / 0), ``ia`` = inventory / assets, ``gi`` = G4(inventory) -
+    G4(revenue_q), the release's ``esue`` / ``rsue`` (clipped +-6) and ``gap``; every input
+    counted only if public by ``av``."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    if "f" in _FC35F:
+        return _FC35F["f"]
+    col = pl.col
+    df = D.long_items(_FC35_ITEMS).filter(col("end") < col("avail"))
+    w = None
+    for it in _FC35_ITEMS:
+        part = df.filter(col("item") == it).select(
+            "cik", "end", col("value").alias(it), col("avail").alias(f"{it}__av")
+        )
+        w = part if w is None else w.join(part, on=["cik", "end"], how="full", coalesce=True)
+    w = w.sort("cik", "end")
+    base = w.filter(col("assets").is_not_null() & col("assets__av").is_not_null())
+    base = _fc8_dedup(base.with_columns(col("assets__av").alias("av")), "av")
+
+    def ratio(num: str, den: str) -> pl.Expr:
+        ok = _fc10_known(f"{num}__av", f"{den}__av") & (col(den) > 0) & (col(num) >= 0)
+        return pl.when(ok).then(col(num) / col(den))
+
+    # t_R: revenue_q's availability, else net_income_q's, each only if public by av (FC34)
+    tr = (
+        pl.when(_fc10_known("revenue_q__av")).then(col("revenue_q__av"))
+        .when(_fc10_known("net_income_q__av")).then(col("net_income_q__av"))
+        .otherwise(col("av"))
+    )  # fmt: skip
+    # G4 inputs: this quarter's inventory and revenue and last year's, each public by av
+    g = D.lag_join(base.select("cik", "end", "av", "inventory", "inventory__av", "revenue_q",
+                               "revenue_q__av", "assets", "assets__av"),
+                   ["inventory", "revenue_q", "assets"], 4)  # fmt: skip
+    kn = _fc10_known("inventory__av", "revenue_q__av", "inventory__av__l", "revenue_q__av__l",
+                     "assets__av__l")  # fmt: skip
+    gin = _fc35_g4(col("inventory"), col("inventory__l"), col("assets__l"))
+    grv = _fc35_g4(col("revenue_q"), col("revenue_q__l"), col("assets__l"))
+    okg = kn & (col("assets__l") > 0)
+    g = g.select(
+        "cik", "end",
+        pl.when(okg).then(gin - grv).alias("gi"),
+        pl.when(okg & (gin - grv).is_finite()).then(gin).alias("ginv"),
+        pl.when(okg & (gin - grv).is_finite()).then(grv).alias("grev"),
+    )  # fmt: skip
+    r = base.select(
+        "cik", "end", "av",
+        ratio("inventory", "cogs_ttm").alias("y_c"),
+        ratio("inventory", "revenue_ttm").alias("y_r"),
+        ratio("inventory", "assets").alias("ia"),
+        tr.alias("_tr"),
+    )  # fmt: skip
+    tr = r["_tr"].to_numpy().astype("datetime64[D]")
+    av = r["av"].to_numpy().astype("datetime64[D]")
+    gap = np.maximum(np.busday_count(tr, av), 0).astype(np.float64)
+    r = r.with_columns(pl.Series("gap", gap)).drop("_tr")
+    for k in ("c", "r"):
+        r = r.join(_fc34_change(r, k), on=["cik", "end"], how="left")
+    r = r.join(g, on=["cik", "end"], how="left")
+    su = D.wide(["eps_sue", "revenue_sue"])
+    r = r.join(su, on=["cik", "end"], how="left")
+    sc, sr = col("d_c_sur"), col("d_r_sur")
+    has_c = sc.is_not_null() & sc.is_finite()
+    has_r = sr.is_not_null() & sr.is_finite()
+    r = r.select(
+        "cik", "end", "av", "gap", "ia", "gi", "ginv", "grev",
+        pl.when(has_c).then(sc).when(has_r).then(sr).alias("sur"),
+        pl.when(has_c).then(1.0).when(has_r).then(0.0).alias("src"),
+        pl.when(col("eps_sue__av") <= col("av")).then(col("eps_sue").clip(-6, 6)).alias("esue"),
+        pl.when(col("revenue_sue__av") <= col("av"))
+        .then(col("revenue_sue").clip(-6, 6)).alias("rsue"),
+    )  # fmt: skip
+    _FC35F["f"] = r.sort("cik", "end")
+    return _FC35F["f"]
+
+
+def _fc35_lay(p, q: str) -> tuple[np.ndarray, np.ndarray]:
+    """(values, age) of FC35 frame column ``q`` on the panel, dated at the quarter's ``av`` (a
+    NaN hides older quarters); blanked where the oldest period end read would be more than 4
+    years old."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    df = _fc35_frame().select("cik", "end", pl.col(q).cast(pl.Float64).alias("x"),
+                              pl.col("av").alias("avail"))  # fmt: skip
+    v, s = D.lay(p, df)
+    room = _FC10_CAP_DAYS - (_FC35_DEPTH.get(q, 13) * 91.31 + 20)
+    if room < 500:  # the panel rule drops periods ended more than 500 days earlier
+        e, _ = D.lay(p, df.with_columns(pl.col("end").cast(pl.Int32).cast(pl.Float64).alias("x")))
+        today = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+        with np.errstate(invalid="ignore"):
+            v = np.where(today - e <= room, v, np.nan)
+    return v.astype(np.float32), D.age(s).astype(np.float32)
+
+
+def _fc35_v(p, c: Ctx, q: str) -> np.ndarray:
+    """``_fc35_lay`` values cached in the context (``r2fc35_v_<q>``; the age, the same for
+    every column of the frame, as ``r2fc35_age``)."""
+    k = f"r2fc35_v_{q}"
+    if k not in c.cached_keys():
+        v, a = _fc35_lay(p, q)
+        c.get(k, lambda: v)
+        if "r2fc35_age" not in c.cached_keys():
+            c.get("r2fc35_age", lambda: a)
+    return c.get(k, lambda: None)
+
+
+def _fc35_age(p, c: Ctx) -> np.ndarray:
+    """Sessions since the shown quarter's 10-Q became usable."""
+    if "r2fc35_age" not in c.cached_keys():
+        _fc35_v(p, c, "sur")
+    return c.get("r2fc35_age", lambda: None)
+
+
+_FC35_SECT = {  # 2-digit SIC sets on the panel
+    "cat": lambda s: ((s >= 20) & (s <= 39)) | ((s >= 50) & (s <= 59)),  # the catalogue's
+    "ret": lambda s: (s >= 52) & (s <= 59),  # retail (FC35 d)
+    "non": lambda s: ((s >= 20) & (s <= 39)) | ((s >= 50) & (s <= 51)),  # the catalogue's, ex retail
+    "all": lambda s: np.ones(s.shape, dtype=bool),  # no filter
+}  # fmt: skip
+
+
+def _fc35_elig(p, c: Ctx, sect: str = "cat", ia: bool = True) -> np.ndarray:
+    """Eligible names: 2-digit SIC in the set ``sect`` (as last known at the session) and,
+    with ``ia``, inventory / assets of the shown quarter above 5%."""
+
+    def f():
+        m = _FC35_SECT[sect](c.sic.astype(np.int16))
+        if ia:
+            with np.errstate(invalid="ignore"):
+                m = m & (_fc35_v(p, c, "ia") > _FC35_IA)
+        return m
+
+    return c.get(f"r2fc35_elig_{sect}_{int(ia)}", f)
+
+
+def _fc35_x(p, c: Ctx, k: str) -> np.ndarray:
+    """The raw score, signed so that high = expected to outperform: "s" -SUR(d) (the main),
+    "b" -max(SUR(d), 0) (builds only, FC35 e), "u" -min(SUR(d), 0) (cuts only, the other side
+    of the inverted U), "g" -(G4(inventory) - G4(revenue_q)) (FC35 c), "gn" -G4(inventory) and
+    "gr" +G4(revenue_q) (its two parts, on the same rows)."""
+
+    def f():
+        if k in ("g", "gn", "gr"):
+            q, sg = {"g": ("gi", -1), "gn": ("ginv", -1), "gr": ("grev", 1)}[k]
+            return sg * _fc35_v(p, c, q)
+        s = _fc35_v(p, c, "sur")
+        if k == "b":
+            return -np.fmax(s, 0) + 0 * s
+        if k == "u":
+            return -np.fmin(s, 0) + 0 * s
+        return -s
+
+    return c.get(f"r2fc35_x_{k}", lambda: f().astype(np.float32))
+
+
+def _fc35_resid(p, c: Ctx, y: str = "s", xs: tuple[str, ...] = ("esue", "rsue"),
+                sect: str = "cat") -> np.ndarray:  # fmt: skip
+    """Per session, over eligible universe names whose 10-Q became usable in the last 63
+    sessions with y and every x finite (at least 30): y minus its OLS fit on xs (with an
+    intercept); NaN elsewhere."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        a = _fc35_age(p, c)
+        Y = _fc35_x(p, c, y)
+        X = [_fc35_v(p, c, k) for k in xs]
+        with np.errstate(invalid="ignore"):
+            pop = c.univ & (a < _FC35_WIN) & np.isfinite(Y) & _fc35_elig(p, c, sect)
+        for x in X:
+            pop &= np.isfinite(x)
+        r = D.cs_resid_multi(Y.astype(np.float64), [x.astype(np.float64) for x in X], pop)
+        return r.astype(np.float32)
+
+    return c.get(f"r2fc35_r_{y}_{'_'.join(xs)}_{sect}", f)
+
+
+def _fc35_ev(p, c: Ctx, x: np.ndarray, h: int | None = _FC35_H, sect: str = "cat",
+             ia: bool = True, mask: np.ndarray | None = None, n: int = _FC35_N) -> np.ndarray:  # fmt: skip
+    """The FC35 book: DECAY(x, h) from the 10-Q (``h=None``: the state, held until the next
+    quarter), on eligible names (``sect``, ``ia``) and ``mask`` (others neutral), on sessions
+    with at least ``n`` live names (NaN otherwise)."""
+    a = _fc35_age(p, c)
+    with np.errstate(invalid="ignore"):
+        z = x if h is None else np.where(a < h, x * (1 - a / np.float32(h)), np.nan)
+        z = np.where(_fc35_elig(p, c, sect, ia), z, np.nan)
+        if mask is not None:
+            z = np.where(mask, z, np.nan)
+    return _fc10_min_n(c, z.astype(np.float32), n)
+
+
+def _fc35(name: str, desc: str, **kw):
+    kw.setdefault("gated", True)
+    return alpha(f"r2_fc35_inventory_surprise_10q{name}", FAMILY, "FC35", desc, horizon="1m", **kw)
+
+
+_S35 = ("-SUR(d), d = 365 x inventory / cogs_ttm (else inventory / revenue_ttm), the seasonal "
+        "surprise standardised by its previous 8 values, public by the 10-Q")  # fmt: skip
+_E35 = "SIC 20-39 or 50-59 and inventory / assets > 5%"
+_B35 = "other names neutral; no position on sessions with fewer than 30 live names"
+
+
+# --------------------------------------------------------------------------- FC35, first batch
+# planned before any result: the catalogue's main (a) and variants (b) state, (c) the G4 form,
+# (d) retail only, (e) builds only; the other side of the inverted U (cuts only) and the
+# non-retail rest as contrasts; DECAY 5 and 3 (added from FC31-FC34, where the 10-Q's
+# information was priced within about 1-5 sessions and the shortest holds held up best on cf,
+# not from any FC35 result); the score residualised on the release's surprises (what the
+# filing adds); the z transform; the prediction's split on revenue_sue and the doubt test
+# (builds with revenue_sue > 0 against <= 0); no SIC / inventory filter (what the filter does
+# to breadth and signal).
+
+
+@_fc35("", f"{_S35}; {_E35}; DECAY 40 from the 10-Q; {_B35} (FC35 a)")
+def fc35_main(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"))
+
+
+@_fc35("__state", f"{_S35}; {_E35}; held until the next quarter replaces it (state); {_B35} "
+       "(FC35 b)")  # fmt: skip
+def fc35_state(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), h=None)
+
+
+@_fc35("__g4", "-(G4(inventory) - G4(revenue_q)), last year's values public by the 10-Q; "
+       f"{_E35}; DECAY 40; {_B35} (FC35 c)")  # fmt: skip
+def fc35_g4(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "g"))
+
+
+@_fc35("__retail", f"The main in retail only (SIC 52-59, inventory / assets > 5%); {_B35} (FC35 "
+       "d)")  # fmt: skip
+def fc35_retail(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), sect="ret")
+
+
+@_fc35("__nonret", "The main outside retail (SIC 20-39 or 50-51, inventory / assets > 5%): the "
+       f"contrast to __retail; {_B35}")  # fmt: skip
+def fc35_nonret(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), sect="non")
+
+
+@_fc35("__builds", f"Builds only: -max(SUR(d), 0), 0 for the other eligible names; {_E35}; "
+       f"DECAY 40; {_B35} (FC35 e)")  # fmt: skip
+def fc35_builds(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "b"))
+
+
+@_fc35("__builds_z", "__builds with a winsorised z-score (sizes the bet by the build)",
+       transform="z")  # fmt: skip
+def fc35_builds_z(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "b"))
+
+
+@_fc35("__cuts_z", "Cuts only: -min(SUR(d), 0), 0 for the other eligible names (the other side "
+       f"of the inverted U); {_E35}; DECAY 40; winsorised z; {_B35}", transform="z")  # fmt: skip
+def fc35_cuts_z(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "u"))
+
+
+@_fc35("__h5", "The main at DECAY 5 (from FC31-FC34: the 10-Q's news is priced within 1-5 "
+       f"sessions); {_B35}")  # fmt: skip
+def fc35_h5(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), h=5)
+
+
+@_fc35("__h3", f"The main at DECAY 3 (from FC31-FC34, as __h5); {_B35}")
+def fc35_h3(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), h=3)
+
+
+@_fc35("__sue", "-SUR(d) residualised each session (OLS) on the release's eps_sue and "
+       "revenue_sue (clipped +-6) over eligible names whose 10-Q became usable in the last 63 "
+       f"sessions; DECAY 40; {_B35}")  # fmt: skip
+def fc35_sue(p, c):
+    return _fc35_ev(p, c, _fc35_resid(p, c))
+
+
+@_fc35("__z", "The main, winsorised z-score instead of rank", transform="z")
+def fc35_z(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"))
+
+
+@_fc35("__rneg", "The main where the release's revenue_sue <= 0 (prediction: stronger); "
+       f"{_B35}")  # fmt: skip
+def fc35_rneg(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), mask=_fc35_v(p, c, "rsue") <= 0)
+
+
+@_fc35("__rpos", f"The main where the release's revenue_sue > 0; {_B35}")
+def fc35_rpos(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), mask=_fc35_v(p, c, "rsue") > 0)
+
+
+@_fc35("__builds_rpos_z", "Doubt test: __builds_z where revenue_sue > 0 (builds alongside "
+       f"growing revenue); {_B35}", transform="z")  # fmt: skip
+def fc35_builds_rpos_z(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "b"), mask=_fc35_v(p, c, "rsue") > 0)
+
+
+@_fc35("__builds_rneg_z", "Doubt test: __builds_z where revenue_sue <= 0 (builds with weak "
+       f"revenue); {_B35}", transform="z")  # fmt: skip
+def fc35_builds_rneg_z(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "b"), mask=_fc35_v(p, c, "rsue") <= 0)
+
+
+@_fc35("__all", "The main without the SIC or inventory / assets filter (every name with the "
+       f"ratio); DECAY 40; {_B35}")  # fmt: skip
+def fc35_all(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), sect="all", ia=False)
+
+
+# --------------------------------------------------------------------------- FC35, second batch
+# after the first batch and the event study (all chosen after seeing FC35 results): the
+# catalogue's main earns 0.44 at DECAY 40, DECAY 3 / 5 only 0.31 / 0.28 (unlike FC31-FC34,
+# the inventory news is not priced in a few sessions), the state 0.33, the G4 form 0.36 (IC t
+# 3.7). From the 10-Q, -SUR(d) drifts 7 bp by +3, 12 by +20 and 31 by +60 (t 2.2); a
+# Fama-MacBeth over +1..+60 gives 102 bp (t 4.9), 105 bp (t 3.0) beside the release surprises
+# and FC34's cash-flow component; a third of the drift comes between +40 and +60, around the
+# next quarter's release (the gap >= 2 events gain 48 bp by +60, nearly all after +20). The
+# G4 form takes over from -SUR(d) at +60 when both are in the regression. So: DECAY 60 and a
+# flat 60-session hold; -SUR(d) held only over the next quarter's pre-release window (from 20
+# or 10 sessions before the expected release to the session after it: Thomas and Zhang's
+# channel is the next quarter's earnings); the residualised and G4 forms at DECAY 60; their
+# rank mean; the z transform at DECAY 60; and the SIC filter without the inventory / assets
+# floor (breadth).
+
+
+def _fc35_pre(p, c: Ctx, w: int) -> np.ndarray:
+    """True from ``w`` sessions before the next expected release (a release one year earlier
+    + 364 days, SEC 8-K or Benzinga) through the session after the actual release (FS90's
+    ``premium_panel`` window)."""
+    from veyra.research.alphas.dx import _ev_earn as EE
+    from veyra.research.alphas.rx import _event_build as EB
+
+    return c.get(f"r2fc35_prem{w}", lambda: EE.premium_panel(p, EB.ea_any(c), w)) > 0
+
+
+def _fc35_mix(p, c: Ctx) -> np.ndarray:
+    """The mean of the centred ranks of -SUR(d) and -(G4(inventory) - G4(revenue_q)) over the
+    eligible universe names showing both (NaN elsewhere)."""
+
+    def f():
+        s, g = _fc35_x(p, c, "s"), _fc35_x(p, c, "g")
+        m = c.univ & _fc35_elig(p, c) & np.isfinite(s) & np.isfinite(g)
+        return (0.5 * (ops.cs_rank(s, m) + ops.cs_rank(g, m))).astype(np.float32)
+
+    return c.get("r2fc35_x_mix", f)
+
+
+@_fc35("__h60", f"The main at DECAY 60; {_B35}")
+def fc35_h60(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), h=60)
+
+
+@_fc35("__hold60", f"{_S35}; {_E35}; held flat 60 sessions from the 10-Q; {_B35}")
+def fc35_hold60(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), h=None, mask=_fc35_age(p, c) < 60)
+
+
+@_fc35("__pre20", f"{_S35} of the latest 10-Q; {_E35}; held from 20 sessions before the next "
+       "expected release through the session after it (the next quarter's earnings channel); "
+       f"{_B35}")  # fmt: skip
+def fc35_pre20(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), h=None, mask=_fc35_pre(p, c, 20))
+
+
+@_fc35("__pre10", f"__pre20 with the window from 10 sessions before the expected release; {_B35}")
+def fc35_pre10(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), h=None, mask=_fc35_pre(p, c, 10))
+
+
+@_fc35("__sue_h60", f"__sue (residualised on eps_sue and revenue_sue) at DECAY 60; {_B35}")
+def fc35_sue_h60(p, c):
+    return _fc35_ev(p, c, _fc35_resid(p, c), h=60)
+
+
+@_fc35("__g4_h60", f"__g4 (the G4 form) at DECAY 60; {_B35}")
+def fc35_g4_h60(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "g"), h=60)
+
+
+@_fc35("__mix_h60", "The mean of the centred ranks of -SUR(d) and -(G4(inventory) - "
+       f"G4(revenue_q)) over eligible names with both; {_E35}; DECAY 60; {_B35}")  # fmt: skip
+def fc35_mix_h60(p, c):
+    return _fc35_ev(p, c, _fc35_mix(p, c), h=60)
+
+
+@_fc35("__z_h60", "__h60 with a winsorised z-score instead of rank", transform="z")
+def fc35_z_h60(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), h=60)
+
+
+@_fc35("__noia", "The main in SIC 20-39 or 50-59 without the inventory / assets floor (every "
+       f"name with the ratio); DECAY 40; {_B35}")  # fmt: skip
+def fc35_noia(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "s"), ia=False)
+
+
+# --------------------------------------------------------------------------- FC35, third batch
+# after the second (chosen after seeing FC35 results): DECAY 60 lifts every form (-SUR(d) 0.53,
+# residualised 0.65, G4 form 0.72 with IC t 4.8, rank mean 0.58; flat 60-session hold 0.51);
+# the pre-release windows lose (-0.14, -0.52), so the drift is not the next release's
+# reaction alone; without the inventory / assets floor 0.30. The G4 form reacts on day -1 (30
+# bp) as well as day 0: its revenue part is public at the release. So: its two parts alone
+# (is it inventory or revenue growth?), the G4 form residualised on the release's surprises,
+# its plateau over the hold (flat 60, DECAY 90; the next 10-Q replaces the quarter at about
+# 63 sessions either way), the z transform, and without the SIC / inventory filter (breadth).
+
+
+@_fc35("__g4inv_h60", "-G4(inventory) alone (rows of the G4 form); "
+       f"{_E35}; DECAY 60; {_B35}")  # fmt: skip
+def fc35_g4inv_h60(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "gn"), h=60)
+
+
+@_fc35("__g4rev_h60", "Control: +G4(revenue_q) alone (revenue growth, public at the release; rows "
+       f"of the G4 form); {_E35}; DECAY 60 from the 10-Q; {_B35}")  # fmt: skip
+def fc35_g4rev_h60(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "gr"), h=60)
+
+
+@_fc35("__g4_sue_h60", "-(G4(inventory) - G4(revenue_q)) residualised each session (OLS) on "
+       "eps_sue and revenue_sue (clipped +-6) over eligible names whose 10-Q became usable in the "
+       f"last 63 sessions; DECAY 60; {_B35}")  # fmt: skip
+def fc35_g4_sue_h60(p, c):
+    return _fc35_ev(p, c, _fc35_resid(p, c, "g"), h=60)
+
+
+@_fc35("__g4_z_h60", "__g4_h60 with a winsorised z-score instead of rank", transform="z")
+def fc35_g4_z_h60(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "g"), h=60)
+
+
+@_fc35("__g4_hold60", f"__g4 held flat 60 sessions from the 10-Q; {_B35}")
+def fc35_g4_hold60(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "g"), h=None, mask=_fc35_age(p, c) < 60)
+
+
+@_fc35("__g4_h90", f"__g4 at DECAY 90 (plateau; the next 10-Q replaces the quarter); {_B35}")
+def fc35_g4_h90(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "g"), h=90)
+
+
+@_fc35("__g4_all_h60", "__g4_h60 without the SIC or inventory / assets filter (every name with "
+       f"the G4 form); {_B35}")  # fmt: skip
+def fc35_g4_all_h60(p, c):
+    return _fc35_ev(p, c, _fc35_x(p, c, "g"), h=60, sect="all", ia=False)
