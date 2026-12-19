@@ -3904,3 +3904,219 @@ _sh76("__stuck_fails_n126_small_z", "the stuck-borrow product on the fails-only 
 _sh76("__stuck_z", "the stuck-borrow product, all names, z transform", transform="z")(
     lambda p, c: _stuck76(p, c)
 )  # fmt: skip
+
+
+# --------------------------------------------------------------------------- SH79
+# SH79 ``flow_in_constrained_names``: when shorting is expensive or hard, only sellers with
+# strong information bother, so the same abnormal short flow should predict more in
+# constrained stocks (Diamond & Verrecchia 1987). ``raw = -M_10(a) * (xr(CI) + 1)``: SH12's
+# abnormal short ratio ``a = Z_63(q*)`` averaged over the last 10 FINRA files, weighted from
+# 0.5 in the least constrained stock to 1.5 in the most (``CI`` SH77's constraint index, the
+# catalogue's six components). The plain ``-M_10(a)`` (SH9's form; SH26's ``__a10_ctrl``) is
+# the control the weight must beat. Report: docs/alpha_research/reports/short_selling/SH79.md.
+#
+# Timing: ``M_w(a)`` is built on the as-of row d from the FINRA file and full bar of d and
+# delayed one row, so the score of t reads FINRA files and bars through t-1 (as SH12 and
+# SH26); ``CI`` is known at t (SH77). Look-back: ``a`` reads 63 + w sessions back; ``CI``
+# about 190 sessions (its young flag reads bars back to t-1,007).
+
+_N79 = "r2_sh79_flow_in_constrained_names"
+_DESC79 = (
+    "SH79: abnormal short flow says more where shorting is costly; raw = -M_w(a) * (xr(CI) + "
+    "1), a = Z_63(q*) the abnormal FINRA short ratio (SH12; files through t-1), CI = SH77's "
+    "constraint index known at t (weight 0.5 in the least to 1.5 in the most constrained "
+    "stock); w = 10 unless stated"
+)
+
+
+def _sh79(suffix: str, desc: str, horizon: str = "1-4w", **kw):
+    return alpha(f"{_N79}{suffix}", FAMILY, "SH79", f"{_DESC79}; {desc}", horizon=horizon, **kw)
+
+
+def _fa79(p, c, w: int = 10, src: str = "a") -> np.ndarray:
+    """(T, N) ``-M_w`` of the flow series on the known row t (FINRA files through t-1):
+    ``"a"`` SH12's abnormal short ratio, ``"dsv"`` SH26's ``Z_63(dsv)``."""
+    x = _A12(p, c, w) if src == "a" else _m26(p, c, w, "dsv")
+    return c.get(f"r2sh79_fa_{w}_{src}", lambda: -_lagged(x))
+
+
+def _sh79_alpha(w: int = 10, src: str = "a", ci="all", w_fd: int = 42, steep: bool = False):
+    def fn(p, c):
+        r = _cir76(p, c, ci, w_fd)
+        wt = 2 * (r + np.float32(0.5)) if steep else r + np.float32(1)
+        return _fa79(p, c, w, src) * wt
+
+    return fn
+
+
+def _size79(p, c) -> np.ndarray:
+    """1.5 in the less liquid half, 0.5 in the more liquid half (63-session dollar volume
+    through t-1); NaN without a liquidity rank."""
+    lr = ops.delay(c.liq_rank(63), 1)
+    with np.errstate(invalid="ignore"):
+        return np.where(np.isfinite(lr), np.where(lr < 0, 1.5, 0.5), np.nan).astype(np.float32)
+
+
+def _ctrl79(p, c, w: int = 10) -> np.ndarray:
+    """``-M_w(a)`` on the names with a CI (the sample of the weighted forms)."""
+    return np.where(np.isfinite(_cir76(p, c)), _fa79(p, c, w), np.nan)
+
+
+# SH79, first batch (planned before any result): the catalogue's form and its variants
+# (windows, CI from fails only, the size half as the constraint proxy, Z_63(dsv) in place of
+# a), the plain control, a steeper weight, and the pure interaction
+
+_sh79("", "the catalogue's form, rank")(_sh79_alpha())
+_sh79("__w5", "w = 5 (catalogue window)")(_sh79_alpha(5))
+_sh79("__w21", "w = 21 (catalogue window)")(_sh79_alpha(21))
+_sh79("__fails", "CI from fails only (SH77's components 1-3; catalogue variant)")(
+    _sh79_alpha(ci="fails")
+)
+_sh79("__fails_n126", "CI = the fails-only index with the day count over 126 dates (SH77's "
+      "main index)")(_sh79_alpha(ci="fails", w_fd=126))  # fmt: skip
+_sh79("__size", "the size half as the constraint proxy: weight 1.5 in the less liquid half, "
+      "0.5 in the more liquid half (63-session dollar volume through t-1; catalogue "
+      "variant)")(lambda p, c: _fa79(p, c) * _size79(p, c))  # fmt: skip
+_sh79("__dsv", "Z_63(dsv), SH26's directional short ratio net of retail facilitation, in "
+      "place of a (catalogue variant)")(_sh79_alpha(src="dsv"))  # fmt: skip
+_sh79("__a10_ctrl", "Control: the plain -M_10(a) (no weight) on the names with a CI: the "
+      "book the weight must beat (SH26's __a10_ctrl on the same sample)")(
+    lambda p, c: _ctrl79(p, c)
+)  # fmt: skip
+_sh79("__steep", "a steeper weight 2 * (xr(CI) + 0.5): 0 in the least to 2 in the most "
+      "constrained stock")(_sh79_alpha(steep=True))  # fmt: skip
+
+
+@_sh79("__xint", "the pure interaction: xr(-M_10(a)) * xr(CI), residual of a cross-sectional "
+       "OLS among members on xr(-M_10(a)) and xr(CI) (inputs winsorised)")  # fmt: skip
+def _sh79_xint(p, c):
+    f, r = ops.cs_rank(_fa79(p, c), p.member), _cir76(p, c)
+    return _resid(p, c, f * r, [f, r])
+
+
+# SH79, second batch (planned before any result): the doubt test as books, -M_10(a) traded
+# inside one band of CI at a time (gated, 5-session hold): the catalogue predicts the top third
+# earns at least 1.5 times the bottom third; CI is concentrated in the less liquid half, where
+# SH26 found -M_10(a) weakest, so the bands are also cut within each liquidity half
+
+
+def _band79(p, c, lo: float, hi: float, half: str = "all") -> np.ndarray:
+    """Members whose xr(CI) is in [lo, hi] (ranked among the half's members for
+    ``half="small"`` / ``"large"``)."""
+    ci = constraint_index(p, c, "all")
+    m = p.member if half == "all" else p.member & _half(p, c, half == "small")
+    r = ops.cs_rank(ci, m)
+    with np.errstate(invalid="ignore"):
+        return (r >= lo) & (r <= hi)
+
+
+def _in79(lo: float, hi: float, half: str = "all"):
+    def fn(p, c):
+        return ops.gate(_fa79(p, c), _band79(p, c, lo, hi, half), hold=5)
+
+    return fn
+
+
+_T1, _T2 = -1 / 6, 1 / 6
+_sh79("__in_cilo", "-M_10(a) inside CI's bottom third only (gated; doubt test)",
+      gated=True)(_in79(-0.5, _T1))  # fmt: skip
+_sh79("__in_cimid", "-M_10(a) inside CI's middle third only (gated; doubt test)",
+      gated=True)(_in79(_T1, _T2))  # fmt: skip
+_sh79("__in_cihi", "-M_10(a) inside CI's top third only (gated; doubt test)",
+      gated=True)(_in79(_T2, 0.5))  # fmt: skip
+_sh79("__in_ci10", "-M_10(a) inside CI's top tenth only (gated; SH77: CI's information sits in "
+      "its top decile)", gated=True)(_in79(0.4, 0.5))  # fmt: skip
+_sh79("__in_s_cilo", "-M_10(a) inside the less liquid half's bottom third of CI (ranked within "
+      "the half; gated; doubt test net of size)", gated=True)(_in79(-0.5, _T1, "small"))  # fmt: skip
+_sh79("__in_s_cihi", "-M_10(a) inside the less liquid half's top third of CI (ranked within the "
+      "half; gated)", gated=True)(_in79(_T2, 0.5, "small"))  # fmt: skip
+_sh79("__in_l_cilo", "-M_10(a) inside the more liquid half's bottom third of CI (ranked within "
+      "the half; gated)", gated=True)(_in79(-0.5, _T1, "large"))  # fmt: skip
+_sh79("__in_l_cihi", "-M_10(a) inside the more liquid half's top third of CI (ranked within the "
+      "half; gated)", gated=True)(_in79(_T2, 0.5, "large"))  # fmt: skip
+
+
+# SH79, third batch (after the first two and a scratch sort on ex: the weight hurts, the
+# catalogue's form 0.41 against the plain -M_10(a) 0.50, the steeper weight 0.36 and the pure
+# interaction -0.53 (IC t -3.1); as books, -M_10(a) earns 1.19 in CI's bottom third, 0.05 in
+# the middle and -0.04 in the top, within each liquidity half too (0.83 / 0.05 in half S,
+# 0.69 / -0.04 in half L); the plain book's P&L is all on its long side (names whose shorting
+# fell), and that side is what fails in constrained names; the facilitation part of a is
+# smaller there, not larger): the weight inverted, the easy-to-short subset made broader and
+# defined without terciles, its window plateau, and Z_63(dsv) in the two extreme bands (the
+# market-maker clause)
+
+
+def _sh79_inv(steep: bool = False):
+    def fn(p, c):
+        r = _cir76(p, c)
+        wt = 2 * (np.float32(0.5) - r) if steep else np.float32(1) - r
+        return _fa79(p, c) * wt
+
+    return fn
+
+
+def _in79x(lo: float, hi: float, w: int = 10, src: str = "a", ci="all", w_fd: int = 42):
+    def fn(p, c):
+        r = _cir76(p, c, ci, w_fd)
+        with np.errstate(invalid="ignore"):
+            mask = (r >= lo) & (r <= hi)
+        return ops.gate(_fa79(p, c, w, src), mask, hold=5)
+
+    return fn
+
+
+def _nofail79(p, c) -> np.ndarray:
+    """Members with no visible settlement date in the last 42 with fails >= 0.05% of shares
+    (SH77's component 1 is 0)."""
+    fd = ci_component(p, c, 1, 42)
+    with np.errstate(invalid="ignore"):
+        return fd == 0
+
+
+_sh79("__inv", "the weight inverted: -M_10(a) * (1 - xr(CI)), 1.5 in the least to 0.5 in the "
+      "most constrained stock")(_sh79_inv())  # fmt: skip
+_sh79("__inv_steep", "the weight inverted and steeper: -M_10(a) * 2 * (0.5 - xr(CI)), 2 in the "
+      "least to 0 in the most constrained stock")(_sh79_inv(True))  # fmt: skip
+_sh79("__in_cilo2", "-M_10(a) inside CI's bottom two thirds only (gated): the easy-to-short "
+      "subset, broader", gated=True)(_in79x(-0.5, _T2))  # fmt: skip
+_sh79("__in_cilo_fails", "-M_10(a) inside the bottom third of the fails-only CI over 126 dates "
+      "(SH77's main index; gated)", gated=True)(_in79x(-0.5, _T1, ci="fails", w_fd=126))  # fmt: skip
+_sh79("__in_cilo_w5", "-M_5(a) inside CI's bottom third only (gated; window plateau)",
+      gated=True)(_in79x(-0.5, _T1, 5))  # fmt: skip
+_sh79("__in_cilo_w21", "-M_21(a) inside CI's bottom third only (gated; window plateau)",
+      gated=True)(_in79x(-0.5, _T1, 21))  # fmt: skip
+_sh79("__in_nofail", "-M_10(a) among names with no visible settlement date in the last 42 with "
+      "fails >= 0.05% of shares only (gated): easy to short without a tercile cut", gated=True)(
+    lambda p, c: ops.gate(_fa79(p, c), _nofail79(p, c), hold=5)
+)  # fmt: skip
+_sh79("__dsv_in_cilo", "-M_10(Z_63(dsv)) (retail facilitation removed) inside CI's bottom third "
+      "only (gated; the market-maker clause)", gated=True)(_in79x(-0.5, _T1, src="dsv"))  # fmt: skip
+_sh79("__dsv_in_cihi", "-M_10(Z_63(dsv)) inside CI's top third only (gated; the market-maker "
+      "clause: does removing facilitation restore the flow's information where shorting is "
+      "hard?)", gated=True)(_in79x(_T2, 0.5, src="dsv"))  # fmt: skip
+
+
+# SH79, fourth batch (after the third: the inverted weight beats the plain book (0.64, steeper
+# 0.78); -M_10(a) in CI's bottom third holds over windows (0.92 / 1.19 / 1.14 at w = 5 / 10 /
+# 21) and on the fails-only index (0.89), and Z_63(dsv) earns 1.21 there but -0.39 in the top
+# third, so removing retail facilitation does not restore the flow's information where
+# shorting is hard; "no fails at all" alone earns 0.59): CI without its flow component (4,
+# max(-M_21(a), 0) while fails are present, which ties CI to the flow being sorted), so that
+# the band is chosen on lending data only
+
+_CI79 = (1, 2, 3, 6)  # SH77's components without the flow part (4) and the empty young flag (5)
+
+_sh79("__in_cilo_xflow", "-M_10(a) inside the bottom third of CI built without its flow "
+      "component (SH77 components 1, 2, 3 and 6: fails day count, fails level, threshold flag, "
+      "short interest from 2018; gated)", gated=True)(_in79x(-0.5, _T1, ci=_CI79))  # fmt: skip
+_sh79("__in_cilo_xflow_w21", "-M_21(a) inside the bottom third of CI without its flow "
+      "component (gated)", gated=True)(_in79x(-0.5, _T1, 21, ci=_CI79))  # fmt: skip
+_sh79("__dsv_in_cilo_xflow", "-M_10(Z_63(dsv)) inside the bottom third of CI without its flow "
+      "component (gated)", gated=True)(_in79x(-0.5, _T1, src="dsv", ci=_CI79))  # fmt: skip
+
+
+@_sh79("__inv_steep_xflow", "the inverted steep weight on CI without its flow component: "
+       "-M_10(a) * 2 * (0.5 - xr(CI)), all names")  # fmt: skip
+def _sh79_inv_steep_xflow(p, c):
+    return _fa79(p, c) * 2 * (np.float32(0.5) - _cir76(p, c, _CI79))

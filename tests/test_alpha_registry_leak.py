@@ -170,6 +170,7 @@ UNTESTABLE: dict[str, dict[str, str]] = {
             "r2_pa36_slow_twins": CHECKS,
             "r2_sh76_constraint_x_disagreement": CHECKS,
             "r2_sh77_short_constraint_index": CHECKS,
+            "r2_sh79_flow_in_constrained_names": CHECKS,
             "r2_xs21_ea_insider_contra_response": CHECKS,
             "r2_xs23_ea_surprise_x_cgo": CHECKS,
             "r2_xs51_insider_vs_short": CHECKS,
