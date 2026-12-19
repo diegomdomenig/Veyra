@@ -35,7 +35,7 @@ Every thesis refers to these. An implementer should build them once. Items marke
 - Broker-based theses use rows with `broker` ≠ "" only, and report 2012-2020 and 2021-2023 separately, because the share of rows with a broker drops at the 2021-Q2 format change. Theses that don't need the broker use all rows.
 - Events are built for all securities; scores are kept for universe members only.
 
-**G2. Prices.** `cum[t]` = cumulative product of `split` through *t*, exactly as the old code (`_ev_news.target_panels`). `P[t] = close[t] / cum[t]` is the split-adjusted close. The implementer should confirm the direction on one known split before use. Across days use `logp` for returns and `P` only against targets.
+**G2. Prices.** `cum[t]` = cumulative product of `split` through *t*, exactly as the old code (`_ev_news.target_panels`). `P[t] = close[t] / cum[t]` is the split-adjusted close. The implementer should confirm the direction on one known split before use. *(Implementation note, AN1 2026-12-19: the direction above is backwards. `close / cum` drops by the split factor squared at a split; the split-adjusted close is `P = close × cum`, checked on AAPL 2014-06-09 and 2020-08-31. The helpers in `r2/analyst_actions.py` use `close × cum`.)* Across days use `logp` for returns and `P` only against targets.
 
 **G3. Returns and volume.**
 - `ar[t]` = `ret[t]` minus the equal-weighted mean `ret[t]` of universe members in the same `sic2` (at least 8 names; else all members). `ar_on[t]` is the same on `r_on`.

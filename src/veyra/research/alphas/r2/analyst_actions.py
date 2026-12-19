@@ -1382,3 +1382,257 @@ _reg32("own_w10", "As own over 10 sessions", w=10, own=True)
 _reg32("own_w63", "As own over 63 sessions", w=63, own=True)
 _reg32("ctrl_mom_w21", "Control: the stock's own 21-session log return through t-1 on the "
        "w21 names (the price part of own_w21)", w=21, ctrl_mom=True)  # fmt: skip
+
+
+# =========================================================================== AN33
+# AN33 ``pt_rev_net_of_price``: most target changes only follow the price; the news is the
+# change beyond what the price move since the broker's previous target explains. Report:
+# docs/alpha_research/reports/analyst_actions/AN33.md.
+#
+# Events: AN32's item rows (``_an32_rows``: base-chain dT, 0 where |dT| < 0.01, latest-per-broker
+# groups) of route (c) (T0 = the same broker's previous valid target, known at row k0), with
+# gapP = ln(P[k-1] / P[k0-1]) from ``_targets`` (split-adjusted closes P = close x cum; the
+# close before the new item's known session against the close before the old target's known
+# session: prices through k-1, so usable at row k). e = dT - gapP (clipped to +-0.7) is the
+# change in the broker's stated log upside. Score: the mean of e over the company's live items
+# (k in t-w+1 .. t, the latest per broker, as AN32), w = 42; NaN where there is none (gated);
+# sessions with fewer than 20 live universe names NaN; transform "z".
+
+D33 = "AN33"
+H33 = "1-3 months"
+B33 = "r2_an33_pt_rev_net_of_price"
+_AN33_FIT = 504  # sessions of items in the monthly pooled fit of dT on gapP
+_AN33_MINFIT = 200  # items needed for a fit
+
+
+def _an33_rows(c: Ctx):
+    """AN32 item rows (polars, cached) with ``gap`` (gapP clipped to +-0.7), ``e`` (dT - gapP,
+    clipped to +-0.7), ``ma`` (route (a) item whose headline old target is within 2% of the same
+    broker's previous valid target, so that gapP dates it) and ``eb`` (dT minus the fitted
+    a + b * gap of the pooled OLS of dT on gap over the route (c) items with k in the 504
+    sessions to the last month end before k; NaN before the first fit). ``nxt`` (the next item
+    of the broker group) is AN32's, computed before any filter."""
+    import polars as pl
+
+    key = "r2an33_rows"
+    if key in c._cache:
+        return c._cache[key]
+    r = _an32_rows(c)
+    v = (
+        _targets(c)
+        .filter(pl.col("valid") & (pl.col("broker") != ""))
+        .sort("cc", "broker", "k")
+        .with_columns(pl.col("T").shift(1).over("cc", "broker").alias("Tp"))
+        .select("cc", "broker", "k", "Tp")
+    )
+    r = r.join(v, on=["cc", "broker", "k"], how="left")
+    g = r["gapP"].to_numpy().astype(np.float64)
+    d = r["dT"].to_numpy().astype(np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        e = np.clip(d - g, -0.7, 0.7)
+        tp = r["Tp"].fill_null(np.nan).to_numpy()
+        ma = (r["route"].to_numpy() == 1) & (
+            np.abs(np.log(r["T0"].to_numpy() / tp)) <= np.log(1.02)
+        )
+    gc_ = np.clip(g, -0.7, 0.7)
+    # monthly pooled fit on the route (c) items known by each month end
+    k = r["k"].to_numpy()
+    mon = c.p.dates.astype("datetime64[M]").astype(np.int64)
+    me = np.flatnonzero(np.r_[mon[1:] != mon[:-1], True])  # month-end rows
+    rc = (r["route"].to_numpy() == 3) & np.isfinite(g)
+    eb = np.full(len(k), np.nan)
+    for i, m in enumerate(me):
+        f = rc & (k <= m) & (k > m - _AN33_FIT)
+        if f.sum() < _AN33_MINFIT:
+            continue
+        b, a = np.polyfit(gc_[f], d[f], 1)
+        nxt = me[i + 1] if i + 1 < len(me) else 10**9
+        j = (k > m) & (k <= nxt)
+        eb[j] = d[j] - a - b * gc_[j]
+    r = r.with_columns(
+        pl.Series("gap", gc_),
+        pl.Series("e", e),
+        pl.Series("ma", ma),
+        pl.Series("eb", np.clip(eb, -0.7, 0.7)),
+    ).drop("Tp")
+    c._cache[key] = r
+    return r
+
+
+def _an33_val(r, val: str) -> np.ndarray:
+    """Item value: "e" (dT - gapP), "dT" (raw revision), "gap" (gapP, the price part), "eb"
+    (residual of the monthly pooled fit of dT on gapP) or "evol" (e / (sigma[k] * sqrt(n0)),
+    n0 = sessions since the broker's previous target, clipped 5 .. 400)."""
+    if val in ("e", "dT", "gap", "eb"):
+        return r[val].to_numpy().astype(np.float64)
+    if val == "evol":
+        n0 = np.clip(np.nan_to_num(r["n0"].to_numpy(), nan=_AN32_N0), 5, 400)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return r["e"].to_numpy() / (r["sig"].to_numpy() * np.sqrt(n0))
+    raise ValueError(val)
+
+
+def _an33_filt(tag: str):
+    """Item filter (always gapP finite): "" route (c); "chg" route (c) with a changed target
+    (dT != 0); "rac" route (c) plus route (a) items dated by a matching previous target."""
+    import polars as pl
+
+    base = pl.col("gapP").is_finite()
+    rc = pl.col("route") == 3
+    return {
+        "": base & rc,
+        "chg": base & rc & (pl.col("dT") != 0),
+        "rac": base & (rc | pl.col("ma")),
+    }[tag]
+
+
+def _an33_win(c: Ctx, w: int, val: str = "e", ftag: str = "") -> tuple[np.ndarray, np.ndarray]:
+    """Seedable (T, N) arrays ``r2an33_s{w}_{val}_{ftag}`` (sum of the item values) and
+    ``r2an33_n{w}_{val}_{ftag}`` (number of items) over the company's live items at row t (as
+    ``_an32_win``: live on rows k .. min(k + w, next item of the broker group) - 1). Items with a
+    non-finite value are dropped after the latest-per-broker rule."""
+    import polars as pl
+
+    T = c.p.T
+
+    def live(vals: bool):
+        r = _an33_rows(c).filter(_an33_filt(ftag))
+        v = _an33_val(r, val)
+        ok = np.isfinite(v)
+        r, v = r.filter(pl.Series(ok)), v[ok]
+        if not vals:
+            v = np.ones(r.height)
+        k = r["k"].to_numpy()
+        end = np.minimum(k + w, r["nxt"].to_numpy())
+        d = _spread(c, r, v, dtype=np.float64)
+        ok = end < T
+        d -= _spread(
+            c, r.filter(pl.Series(ok)).with_columns(pl.Series("k", end[ok])), v[ok], np.float64
+        )
+        out = np.cumsum(d, axis=0)
+        out[np.abs(out) < 1e-9] = 0.0
+        return out.astype(np.float32)
+
+    s = c.get(f"r2an33_s{w}_{val}_{ftag}", lambda: live(True))
+    n = c.get(f"r2an33_n{w}_{val}_{ftag}", lambda: live(False))
+    return s, n
+
+
+def _an33_resid(c: Ctx, sc: np.ndarray, o: np.ndarray) -> np.ndarray:
+    """Per session, the residual of an OLS of ``sc`` on [1, o] over the live universe names (at
+    least 20); NaN elsewhere."""
+    out = np.full(sc.shape, np.nan, dtype=np.float32)
+    m = np.isfinite(sc) & c.univ & np.isfinite(o)
+    for t in np.flatnonzero(m.sum(axis=1) >= MIN_LIVE):
+        j = m[t]
+        x = o[t, j].astype(np.float64)
+        y = sc[t, j].astype(np.float64)
+        x, y = x - x.mean(), y - y.mean()
+        den = x @ x
+        b = (x @ y) / den if den > 0 else 0.0
+        out[t, j] = (y - b * x).astype(np.float32)
+    return out
+
+
+def _an33(
+    c: Ctx,
+    *,
+    w: int = 42,
+    val: str = "e",
+    ftag: str = "",
+    xown: bool = False,
+    ctrl_mom: bool = False,
+    size: str | None = None,
+) -> np.ndarray:
+    """AN33 score at row t: the mean of ``val`` over the company's live items (``_an33_win``);
+    ``xown``: the stock's own w-session log return through t-1 regressed out per session;
+    ``ctrl_mom``: control, the own w-session return on the same names; ``size`` "small" /
+    "large": ranks 1,001-2,000 / 1-1,000 at t. NaN without a live item; fewer than 20 live
+    names -> NaN."""
+    s, n = _an33_win(c, w, val, ftag)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        sc = np.where(n > 0, s / n, np.nan).astype(np.float32)
+    if ctrl_mom:
+        sc = np.where(np.isfinite(sc), _an32_own(c, w), np.nan).astype(np.float32)
+    if size is not None:
+        sm = _small(c)
+        sc = np.where(sm if size == "small" else (~sm & c.univ), sc, np.float32(np.nan))
+    sc = _min_live(c, sc)
+    if xown:
+        sc = _min_live(c, _an33_resid(c, sc, _an32_own(c, w)))
+    return sc
+
+
+def _reg33(suffix: str, desc: str, *, transform: str = "z", gated: bool = True, **kw):
+    name = B33 + (f"__{suffix}" if suffix else "")
+
+    def f(p, c):
+        return _an33(c, **kw)
+
+    alpha(name, FAMILY, D33, desc, horizon=H33, transform=transform, gated=gated)(f)
+
+
+_reg33(
+    "",
+    "Target change beyond the price move (Benzinga analyst items, route (c): old target = the "
+    "same broker's previous valid target within 400 days): e = ln(T / T0) - ln(P[k-1] / "
+    "P[k0-1]), the change in the broker's stated upside; mean of e over the company's items "
+    "known in the last 42 sessions, latest per broker; no position without one; gated z",
+)
+_reg33("w10", "As main over the last 10 sessions (short hold)", w=10)
+_reg33("w21", "As main over the last 21 sessions", w=21)
+_reg33("w63", "As main over the last 63 sessions", w=63)
+_reg33(
+    "slope",
+    "As main with e = the residual of dT on gapP from a pooled OLS refitted each month end on "
+    "the items of the trailing 504 sessions (estimated, not unit, pass-through of the price)",
+    val="eb",
+)
+_reg33(
+    "vol",
+    "As main with e divided by sigma[k] * sqrt(sessions since the broker's previous target)",
+    val="evol",
+)
+_reg33(
+    "chg",
+    "As main on changed targets only (dT != 0): an unchanged target makes e = -gapP, a pure "
+    "price-reversal bet",
+    ftag="chg",
+)
+_reg33(
+    "rac",
+    "As main plus route (a) items whose headline old target matches the broker's previous "
+    "target (within 2%), so that gapP dates it (more 2012 items)",
+    ftag="rac",
+)
+_reg33(
+    "xown",
+    "As main with the stock's own 42-session log return through t-1 regressed out per session",
+    xown=True,
+)
+_reg33("large", "As main, ranks 1-1,000 only (market cap at t-1)", size="large")
+_reg33("small", "As main, ranks 1,001-2,000 only", size="small")
+_reg33(
+    "ctrl_dT",
+    "Control (doubt test): the raw revision dT on the main's items (route (c) with gapP), no "
+    "price adjustment",
+    val="dT",
+)
+_reg33(
+    "ctrl_gap",
+    "Control: gapP alone on the main's items (the price move since the broker's previous "
+    "target: the stale part of the revision)",
+    val="gap",
+)
+_reg33(
+    "ctrl_mom",
+    "Control: the stock's own 42-session log return through t-1 on the main's names",
+    ctrl_mom=True,
+)
+
+# Added after batches 1-2 (ex): dividing e by sigma[k] * sqrt(n0) (``__vol``, 1.04) and the
+# 21-session window (``__w21``, 1.04) were the two levers that lifted the main (0.83); the
+# plateau of the scaled form over the window.
+_reg33("vol_w10", "As vol over the last 10 sessions", w=10, val="evol")
+_reg33("vol_w21", "As vol over the last 21 sessions", w=21, val="evol")
+_reg33("vol_w63", "As vol over the last 63 sessions", w=63, val="evol")
