@@ -4816,3 +4816,168 @@ _ps33("__perp_z_k1", "CLV net of z alone, day t-1 only", horizon="1-2d")(_ps33_s
 _ps33("__perp_z_k5", "CLV net of z alone, 2^(-j/2) over the 5 newest full days", horizon="1-5d")(
     _ps33_score(5, part="u_z")
 )
+
+
+# --------------------------------------------------------------------------- PS34
+# PS34 ``cvwap_run``: closing pressure that builds over days. One day's close above VWAP
+# reverts; several days in a row of closing above VWAP mean someone is buying into every close
+# (benchmarked or index flow), and that pressure unwinds over days once the buyer is done, so a
+# multi-day sum should survive the one-day wait better than the single day. Report:
+# docs/alpha_research/reports/px_short/PS34.md.
+# - c(s) = clip(cvx(s)/sigma_id(s), +-6): PS2's c leg (``ps2_leg(.., "c", ..)``); cvx is the
+#   industry-relative ln(close/vwap), sigma_id(s) the std of x_id over s-63 .. s-1.
+# - P = sum_{j<k} 2^(-j/h) c(d-j); score = -P; (k, h) = (5, 3) is the catalogue main. The newest
+#   day is required; an older missing day counts 0, at least max(k-1, 1) days valid (PS2's
+#   rule). The grid's (1, -) and (3, 2) are PS2's ``__leg_c_k1`` and ``__leg_c`` (identical
+#   scores), so they are not registered again.
+# - Close panel (no ``1530``): d = t-1, every input a full bar delayed one row. ``__1530``: c(t)
+#   = industry-relative ln(last_1530/vwap_1530) over sigma_id(t) (PS2's 15:30 c leg), then the
+#   full bars of t-1, t-2, ...
+# - ``__dp``: c(s) clip(1 + av(s), 0, 3), av = ln(dv/ADV) minus its cross-sectional median, ADV
+#   the median dv over s-63 .. s-1 (PS18's ``ps18_av1``). ``__rng``: c(s) replaced by the
+#   industry-relative cv(s)/hl(s), hl = ln(high/low), clipped at +-1, 0 when high = low.
+
+
+def _ps34(suffix: str, desc: str, horizon: str = "3-5d", **kw):
+    return alpha(f"r2_ps34_cvwap_run{suffix}", FAMILY, "PS34", desc, horizon=horizon, **kw)
+
+
+def ps34_rng(p, c: Ctx) -> np.ndarray:
+    """Industry-relative cv/hl of the full day t-1 on row t (cv = ln(close/vwap), hl =
+    ln(high/low); clipped at +-1, 0 when high = low)."""
+
+    def f():
+        cv = _ps2_log(p.close, p.vwap, 0.5)
+        hl = _ps2_log(p.high, p.low, _LN5)
+        r = np.where(hl > 0, _div(cv, np.where(hl > 0, hl, np.nan)), np.nan)
+        r = np.where((hl == 0) & np.isfinite(cv), 0.0, r)
+        return _ind_rel(p, c, _clean(p, np.clip(r, -1.0, 1.0)))
+
+    return c.get("r2ps34_rng1", f)
+
+
+def ps34_dp(p, c: Ctx) -> np.ndarray:
+    """c(t-1) clip(1 + av(t-1), 0, 3) on row t: the c leg weighted by dollar pressure."""
+
+    def f():
+        w = np.clip(np.float32(1.0) + ps18_av1(p, c), 0.0, 3.0)
+        return (ps2_leg(p, c, "c", False) * w).astype(np.float32)
+
+    return c.get("r2ps34_dp1", f)
+
+
+def ps34_day(p, c: Ctx, kind: str) -> np.ndarray:
+    """Day t-1's value on row t: ``c`` (the c leg), ``dp`` (dollar-pressure weighted) or
+    ``rng`` (range-normalised)."""
+    if kind == "dp":
+        return ps34_dp(p, c)
+    if kind == "rng":
+        return ps34_rng(p, c)
+    return ps2_leg(p, c, "c", False)
+
+
+def ps34_kern(
+    new: np.ndarray, old: np.ndarray, k: int, h: float, now: bool, skip0: bool = False
+) -> np.ndarray:
+    """sum_{j<k} 2^(-j/h) v(d-j) on row t: ``new`` holds day d on row t, ``old`` the close
+    panel's day t-1 on row t. Newest day required, older missing days count 0, at least
+    max(k-1, 1) days valid. ``skip0`` leaves the newest day out of the sum (same names)."""
+    ok = np.isfinite(new)
+    if skip0:
+        s = np.zeros(new.shape, dtype=np.float32)
+    else:
+        s = np.where(ok, new, np.float32(0.0)).astype(np.float32)
+    n = ok.astype(np.int16)
+    for j in range(1, k):
+        v = ops.delay(old, j - 1 if now else j)
+        f = np.isfinite(v)
+        s += np.where(f, v, np.float32(0.0)) * np.float32(2.0 ** (-j / h))
+        n += f
+    return np.where(ok & (n >= max(k - 1, 1)), s, np.float32(np.nan))
+
+
+def ps34_cons(new: np.ndarray, old: np.ndarray, k: int, now: bool) -> np.ndarray:
+    """|sum of sign(v)| / number of valid days over the k newest days: 1 when every day closed
+    on the same side of VWAP, 0 when the sides balance."""
+    ok = np.isfinite(new)
+    s = np.where(ok, np.sign(new), np.float32(0.0)).astype(np.float32)
+    n = ok.astype(np.float32)
+    for j in range(1, k):
+        v = ops.delay(old, j - 1 if now else j)
+        f = np.isfinite(v)
+        s += np.where(f, np.sign(v), np.float32(0.0))
+        n += f
+    return np.abs(s) / np.maximum(n, np.float32(1.0))
+
+
+def _ps34_score(
+    k: int = 5,
+    h: float = 3.0,
+    now: bool = False,
+    kind: str = "c",
+    skip0: bool = False,
+    cons: bool = False,
+):
+    def fn(p, c):
+        old = ps34_day(p, c, kind)
+        new = ps2_leg(p, c, "c", True) if now else old
+        P = ps34_kern(new, old, k, h, now, skip0)
+        if cons:
+            P = P * ps34_cons(new, old, k, now)
+        return -P
+
+    return fn
+
+
+# ---- batch 1: planned before any result. The catalogue's grid (k, h) = (5, 3) main and
+# (10, 5) (its (1, -) and (3, 2) are PS2's ``__leg_c_k1`` / ``__leg_c``), the two weightings
+# (dollar pressure, range), a run reading (same-side consistency), the doubt test as a book
+# (the main without the newest day), the size halves (closing-auction flow is expected in the
+# top half), the 15:30 panel, and the main sized by value (PS2's rank IC was near zero while
+# its book earned).
+_ps34(
+    "",
+    "Minus 2^(-j/3) over the 5 newest full days (close panel) of the industry-relative "
+    "ln(close/VWAP) over sigma_id (catalogue main)",
+)(_ps34_score(5, 3.0))
+_ps34("__k10", "Minus 2^(-j/5) c over the 10 newest full days", horizon="5-10d")(
+    _ps34_score(10, 5.0)
+)
+_ps34(
+    "__old",
+    "Doubt test: the main without the newest day (days t-2 .. t-5 only, the same names)",
+)(_ps34_score(5, 3.0, skip0=True))
+_ps34("__zt", "Main with the z transform (sized by the value of P, not its rank)", transform="z")(
+    _ps34_score(5, 3.0)
+)
+_ps34(
+    "__dp",
+    "Main with each day's c weighted by dollar pressure, clip(1 + av, 0, 3)",
+)(_ps34_score(5, 3.0, kind="dp"))
+_ps34(
+    "__rng",
+    "Main with c replaced by the range-normalised ln(close/VWAP) / ln(high/low), industry-relative",
+)(_ps34_score(5, 3.0, kind="rng"))
+_ps34(
+    "__cons",
+    "Main times the same-side consistency of the 5 days (|sum of signs| / days): runs count "
+    "fully, alternating days fade",
+)(_ps34_score(5, 3.0, cons=True))
+_ps34("__top", "Main within the more liquid half", gated=True)(
+    _ps2_half(_ps34_score(5, 3.0), top=True)
+)
+_ps34("__bot", "Main within the less liquid half", gated=True)(
+    _ps2_half(_ps34_score(5, 3.0), top=False)
+)
+_ps34(
+    "__1530",
+    "Main on the 15:30 panel: c of t to 15:30 (last_1530 / vwap_1530), then full days t-1 .. t-4",
+)(_ps34_score(5, 3.0, now=True))
+
+
+# ---- batch 2 (added after seeing batch 1): every weighting lands at 1.18-1.22 at h0 and the
+# lag profile of single days (report, section 3) is flat over j = 0 .. 4 and noise beyond, so
+# the decay weights may not matter: the flat 5-day sum checks the shape of the plateau.
+_ps34("__flat", "Minus the plain sum of c over the 5 newest full days (no decay weights)")(
+    _ps34_score(5, float("inf"))
+)
