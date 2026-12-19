@@ -5498,3 +5498,316 @@ def pa27_blend_1530(p, c):
 def pa27_blendi_1530(p, c):
     a = _pa27(p, c, cap=0.95, lr=True, form="z15")
     return _pa27_blend(a, _pa27(p, c, form="dm15"))
+
+
+# --------------------------------------------------------------------------- PA23 / PA32
+#
+# PA32 ``fresh_divergence``: pair gaps that are going to close do so quickly; the longer a gap
+# has stayed open, the more likely it reflects real news about one leg. Weighting each open
+# gap by its freshness concentrates the bet on liquidity-driven gaps (Engelberg, Gao &
+# Jagannathan 2009). Built on PA23 ``distance_pairs`` (the pair set and z_ij, K = 5; PA23 has no
+# report of its own yet, and its plain spread score is registered here as PA32's control).
+# Report: docs/alpha_research/reports/px_stat_arb/PA32.md.
+#
+# Formation (PA23, the distance method of Gatev, Goetzmann & Rouwenhorst 2006) at PA5's rebuild
+# rows r (every 21 sessions), on the 252 sessions w0 = r - 251 .. r, serving score rows r + 1
+# .. r + 21 (data to t - 1 >= r only): names primary at r with sic2 known and at least 250 of
+# the 252 log prices (a missing one filled from the neighbouring session); P_i = logp_i -
+# logp_i(w0); each stock keeps the K partners in its sic2 at r (other cik) with the lowest sum
+# of (P_i - P_j)^2 over the window; sigma_ij = sd of P_i - P_j over the window. Daily, the same
+# normalisation extended: z_ij(s) = (P_i(s) - P_j(s)) / sigma_ij on data rows s <= t - 1 (log
+# prices forward-filled for the state; a reading needs both bars of s). A pair with |z| > 4 on
+# a data row from r on is dropped for the rest of the period (every form).
+# age_ij(s): sessions since |z_ij| last rose through 1.5 (|z(u)| >= 1.5 > |z(u - 1)|, u <= s),
+# on the pair's own z from the window start w0 (where z = 0), so a pair re-formed at a refresh
+# starts its history afresh under the new definition and never inherits an age.
+# Scores (high = rich; the alpha is minus it): PA23 (``__ctrl_pa23``) the mean over the stock's
+# live pairs of clip(z, -4, 4); PA32 the mean over the live pairs of z * wgt * 1[|z| >= 1.5]
+# with wgt = exp(-age / tau) (tau 3, 5, 10), 1[age <= 10] (the hard cut) or |z(d) - z(d - 2)|
+# (the speed of opening); ``__exj``: a pair with a JUMP on either leg in t-5 .. t-1 is left
+# out. Then PA1's guards (STALE, YOUNG, PIN), demeaning and +-3 robust-sd winsorising
+# (``_pa5_fin``). Every input is from rows <= t - 1.
+
+_S = "r2_pa32_fresh_divergence"
+_PA32_W = 252
+_PA32_K = 5
+_PA32_OPEN = 1.5
+
+
+def _pa32_one(p, c: Ctx, r: int, cik: np.ndarray, k: int = _PA32_K) -> dict | None:
+    """One PA23 formation at row r: {"st": stock column, "pt": partner column (one entry per
+    stock and partner), "sd": sigma_ij over the window}."""
+    W = _PA32_W
+    w0 = r - W + 1
+    if w0 < 0:
+        return None
+    L = np.asarray(p.logp[w0 : r + 1], dtype=np.float64)
+    okc = p.primary[r] & (p.sic2[r] >= 0) & (np.isfinite(L).sum(0) >= W - 2)
+    qc = np.flatnonzero(okc)
+    if len(qc) < 40:
+        return None
+    Lq = _pa26_fill(L[:, qc])
+    P = Lq - Lq[0]
+    s2, ck = p.sic2[r, qc].astype(np.int64), cik[qc]
+    si, pj = [], []
+    for g in np.unique(s2):
+        m = np.flatnonzero(s2 == g)
+        if len(m) < 2:
+            continue
+        Pg = P[:, m]
+        n2 = (Pg * Pg).sum(0)
+        ssd = n2[:, None] + n2[None, :] - 2 * (Pg.T @ Pg)
+        ssd[ck[m][:, None] == ck[m][None, :]] = np.inf  # itself and other lines of its company
+        kk = min(k, len(m) - 1)
+        o = np.argsort(ssd, axis=1, kind="stable")[:, :kk]
+        ok = np.isfinite(np.take_along_axis(ssd, o, 1))
+        rr = np.broadcast_to(np.arange(len(m))[:, None], o.shape)
+        si.append(m[rr[ok]])
+        pj.append(m[o[ok]])
+    if not si:
+        return None
+    i, j = np.concatenate(si), np.concatenate(pj)
+    sd = (P[:, i] - P[:, j]).std(0, ddof=1)
+    good = sd > 0
+    return {"st": qc[i[good]].astype(np.int32), "pt": qc[j[good]].astype(np.int32),
+            "sd": sd[good]}  # fmt: skip
+
+
+def _pa32_rebuilds(p, c: Ctx, k: int = _PA32_K) -> dict:
+    """{r: ``_pa32_one``} for every rebuild row the score rows need (PA26's rows)."""
+    key = f"r2pa32_rb_{k}"
+    if key not in c._cache:
+        cik = np.array([hash(v) if v else -1 - i for i, v in enumerate(p.cik)], dtype=np.int64)
+        out = {}
+        for r in _pa26_rows(p, c):
+            one = _pa32_one(p, c, r, cik, k)
+            if one is not None:
+                out[r] = one
+        c._cache[key] = out
+    return c._cache[key]
+
+
+def _pa32_state(p, c: Ctx, r: int, d: dict, t1: int) -> tuple[np.ndarray, ...]:
+    """One formation's pair state on data rows w0 .. t1 - 2 (E entries): z, both bars present,
+    age (NaN where |z| < 1.5), the stop (from row r on; row index s - w0) and the
+    normalisation base logp(w0) of the stock and of the partner (E,)."""
+    W = _PA32_W
+    w0 = r - W + 1
+    st, pt = d["st"], d["pt"]
+    legs, li = np.unique(np.r_[st, pt], return_inverse=True)
+    Lr = np.asarray(p.logp[w0 : t1 - 1][:, legs], dtype=np.float64)
+    Lf = _pa26_fill(Lr)
+    b0 = Lf[0].copy()
+    Lf = Lf - b0
+    ls, lp_ = li[: len(st)], li[len(st) :]
+    Z = (Lf[:, ls] - Lf[:, lp_]) / d["sd"]
+    has = np.isfinite(Lr[:, ls]) & np.isfinite(Lr[:, lp_])
+    op = np.abs(Z) >= _PA32_OPEN
+    cr = op.copy()
+    cr[1:] &= ~op[:-1]
+    idx = np.arange(Z.shape[0])[:, None]
+    last = np.maximum.accumulate(np.where(cr, idx, -1), axis=0)
+    age = np.where(op & (last >= 0), idx - last, np.nan)
+    stop = np.zeros(Z.shape, dtype=bool)
+    stop[W - 1 :] = np.maximum.accumulate(np.abs(Z[W - 1 :]) > 4, axis=0)
+    return Z, has, age, stop, b0[ls], b0[lp_]
+
+
+_PA32_TAU = {"d3": 3.0, "d5": 5.0, "d10": 10.0}
+
+
+def _pa32_build(p, c: Ctx, form: str, exj: bool = False, k: int = _PA32_K,
+                snap: bool = False) -> np.ndarray:  # fmt: skip
+    """(T, N) at the score row t (before the guards; high = the stock is rich against its
+    pairs): the mean over the stock's live pairs of the pair reading at d = t - 1. ``ctrl``:
+    clip(z, -4, 4) (PA23); ``d3``/``d5``/``d10``: z exp(-age / tau) on open gaps (|z| >= 1.5),
+    0 on the others; ``cut10``: z on gaps opened at most 10 sessions ago; ``speed``: z |z(d) -
+    z(d - 2)| on open gaps; ``old``: minus z on gaps open more than 15 sessions (follow them).
+    ``exj``: pairs with a JUMP on either leg in t-5 .. t-1 left out. ``snap``: the reading is
+    z at 15:30 of t (``logp_1530`` of both legs, same normalisation and sigma); its age is 0 if
+    the gap opened on the partial day, else the age at d + 1; the speed runs from d - 1; a
+    reading above 4 in size is left out (the stop on the full sessions still applies)."""
+    import scipy.sparse as sp
+
+    rb = _pa32_rebuilds(p, c, k)
+    T, N, W = p.T, p.N, _PA32_W
+    jmp = _jump_recent(p, c) if exj else None
+    l15 = np.asarray(c.logp_1530, dtype=np.float64) if snap else None
+    out = np.full((T, N), np.nan, dtype=c.float_dtype)
+    for r, d in rb.items():
+        t0, t1 = r + 1, min(r + 1 + _PA5_EVERY, T)
+        if t0 >= t1 or len(d["st"]) == 0:
+            continue
+        w0 = r - W + 1
+        Z, has, age, stop, bs, bp = _pa32_state(p, c, r, d, t1)
+        rows = np.arange(t0, t1)
+        j = rows - 1 - w0  # data row t - 1
+        zj, aj, zp = Z[j], age[j], Z[j - 2]
+        live = has[j] & ~stop[j]
+        with np.errstate(invalid="ignore"):
+            if snap:
+                L15 = l15[rows]
+                z15 = ((L15[:, d["st"]] - bs) - (L15[:, d["pt"]] - bp)) / d["sd"]
+                was = np.abs(zj) >= _PA32_OPEN
+                aj = np.where(np.abs(z15) >= _PA32_OPEN, np.where(was, aj + 1, 0.0), np.nan)
+                zj, zp = z15, Z[j - 1]
+                live = ~stop[j] & np.isfinite(z15) & (np.abs(z15) <= 4)
+            if form == "ctrl":
+                v = np.clip(zj, -4.0, 4.0)
+            else:
+                opn = np.abs(zj) >= _PA32_OPEN
+                if form in _PA32_TAU:
+                    wgt = np.exp(-aj / _PA32_TAU[form])
+                elif form == "cut10":
+                    wgt = (aj <= 10).astype(np.float64)
+                elif form == "speed":
+                    wgt = np.abs(zj - zp)
+                elif form == "old":
+                    wgt = -(aj > 15).astype(np.float64)
+                else:
+                    raise ValueError(form)
+                v = np.where(opn, zj * wgt, 0.0)
+        if exj:
+            jr = jmp[rows]
+            live &= ~(jr[:, d["st"]] | jr[:, d["pt"]])
+        live &= np.isfinite(v)
+        E = len(d["st"])
+        A = sp.csr_matrix((np.ones(E), (np.arange(E), d["st"])), shape=(E, N))
+        num = (A.T @ np.where(live, v, 0.0).T).T
+        den = (A.T @ live.T.astype(np.float64)).T
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[rows] = np.where(den > 0, num / den, np.nan)
+    return out
+
+
+def _pa32(p, c: Ctx, form: str = "d5", exj: bool = False, k: int = _PA32_K,
+         snap: bool = False) -> np.ndarray:  # fmt: skip
+    """The score after the guards: minus the stock's mean pair reading."""
+    key = f"r2pa32_{form}_{int(exj)}_{k}_{int(snap)}"
+    if key not in c.cached_keys():
+        c._cache[key] = _pa32_build(p, c, form, exj, k, snap)
+    return _pa5_fin(p, c, -c._cache[key])
+
+
+# ---- batch 1 (planned before any result): the catalogue's form (decay 5), its grid (decay 3
+# and 10, the hard cut at 10 sessions, the speed of opening, [exJ] on either leg) and the
+# control, PA23's plain spread on the same pairs
+
+
+@alpha(_S, FAMILY, "PA32", "Minus the mean over the stock's 5 distance pairs (same sic2, lowest "
+       "sum of squared normalised-price gaps over 252 sessions, re-formed every 21) of z "
+       "exp(-age / 5) on gaps with |z| >= 1.5, age = sessions since |z| rose through 1.5; bars "
+       "to t-1", horizon="1-3w")  # fmt: skip
+def pa32_main(p, c):
+    return _pa32(p, c, "d5")
+
+
+@alpha(f"{_S}__d3", FAMILY, "PA32", "PA32 with the age decay at 3 sessions", horizon="1-2w")
+def pa32_d3(p, c):
+    return _pa32(p, c, "d3")
+
+
+@alpha(f"{_S}__d10", FAMILY, "PA32", "PA32 with the age decay at 10 sessions", horizon="1-3w")
+def pa32_d10(p, c):
+    return _pa32(p, c, "d10")
+
+
+@alpha(f"{_S}__cut10", FAMILY, "PA32", "PA32 with a hard cut: z on open gaps whose crossing was "
+       "at most 10 sessions ago, unweighted", horizon="1-3w")  # fmt: skip
+def pa32_cut10(p, c):
+    return _pa32(p, c, "cut10")
+
+
+@alpha(f"{_S}__speed", FAMILY, "PA32", "PA32 weighting open gaps by the speed of opening, |z(d) - "
+       "z(d-2)|, instead of the age decay", horizon="1-2w")  # fmt: skip
+def pa32_speed(p, c):
+    return _pa32(p, c, "speed")
+
+
+@alpha(f"{_S}__exj", FAMILY, "PA32", "PA32 leaving out pairs with a JUMP day on either leg in "
+       "the last 5 sessions", horizon="1-3w")  # fmt: skip
+def pa32_exj(p, c):
+    return _pa32(p, c, "d5", exj=True)
+
+
+@alpha(f"{_S}__ctrl_pa23", FAMILY, "PA32", "Control (PA23 distance_pairs, the unweighted spread): "
+       "minus the mean over the same 5 pairs of clip(z, -4, 4), every gap at full weight",
+       horizon="1-3m")  # fmt: skip
+def pa32_ctrl_pa23(p, c):
+    return _pa32(p, c, "ctrl")
+
+
+# ---- batch 2 (added after seeing batch 1; diagnosis on ex rows: the age gradient is real but
+# the base is weak. The plain PA23 spread is 0.26 at h0 and the decay doubles it (0.56). Open
+# gaps 0-2 sessions old converge the next day (t 2.0 at the pair level), gaps open more than 30
+# sessions keep widening (stock rank IC -0.68%, t -2.7): old gaps continue. Under the rank
+# transform a stock holding only old gaps (score near 0, sign of the old gap) still gets a
+# visible weight, so the book leans on gaps that continue; and with bars to t-1 the day-t move
+# of the fastest-closing (freshest) gaps is lost. Tests: the z transform (weight sizes the
+# bet), the 15:30 reading, both, the 15:30 control, and the old gaps followed on their own)
+
+
+@alpha(f"{_S}__z", FAMILY, "PA32", "PA32 with the z transform instead of rank, so the age weight "
+       "sizes the bet (old gaps near zero weight)", horizon="1-3w", transform="z")  # fmt: skip
+def pa32_z(p, c):
+    return _pa32(p, c, "d5")
+
+
+@alpha(f"{_S}__1530", FAMILY, "PA32", "PA32 read at 15:30 of t: z from logp_1530 of both legs, "
+       "age 0 for a gap that opened on the partial day", horizon="1-2w")  # fmt: skip
+def pa32_1530(p, c):
+    return _pa32(p, c, "d5", snap=True)
+
+
+@alpha(f"{_S}__1530_z", FAMILY, "PA32", "__1530 with the z transform", horizon="1-2w",
+       transform="z")  # fmt: skip
+def pa32_1530_z(p, c):
+    return _pa32(p, c, "d5", snap=True)
+
+
+@alpha(f"{_S}__ctrl_pa23_1530", FAMILY, "PA32", "Control: the PA23 plain spread read at 15:30 "
+       "of t (like-for-like with __1530)", horizon="1-3m")  # fmt: skip
+def pa32_ctrl_pa23_1530(p, c):
+    return _pa32(p, c, "ctrl", snap=True)
+
+
+@alpha(f"{_S}__old", FAMILY, "PA32", "The other side of the thesis: follow gaps open more than 15 "
+       "sessions (plus the mean of z over them, zero for other pairs)", horizon="1-3w")  # fmt: skip
+def pa32_old(p, c):
+    return _pa32(p, c, "old")
+
+
+# ---- batch 3 (added after seeing batch 2: the 15:30 reading and the z transform each help and
+# add up, __1530_z 0.89 at h0 against 0.32 for the like-for-like plain spread; following old
+# gaps is flat at h0 and 0.42 at h40, a slow continuation. Tests, the plateau of __1530_z: the
+# decay at 3 and 10, the hard cut, [exJ] on either leg, and the control with the z transform)
+
+
+@alpha(f"{_S}__1530_z_d3", FAMILY, "PA32", "__1530_z with the age decay at 3 sessions",
+       horizon="1-2w", transform="z")  # fmt: skip
+def pa32_1530_z_d3(p, c):
+    return _pa32(p, c, "d3", snap=True)
+
+
+@alpha(f"{_S}__1530_z_d10", FAMILY, "PA32", "__1530_z with the age decay at 10 sessions",
+       horizon="1-2w", transform="z")  # fmt: skip
+def pa32_1530_z_d10(p, c):
+    return _pa32(p, c, "d10", snap=True)
+
+
+@alpha(f"{_S}__1530_z_cut10", FAMILY, "PA32", "__1530_z with the hard cut (gaps opened at most "
+       "10 sessions ago, unweighted)", horizon="1-2w", transform="z")  # fmt: skip
+def pa32_1530_z_cut10(p, c):
+    return _pa32(p, c, "cut10", snap=True)
+
+
+@alpha(f"{_S}__1530_z_exj", FAMILY, "PA32", "__1530_z leaving out pairs with a JUMP day on "
+       "either leg in the last 5 sessions", horizon="1-2w", transform="z")  # fmt: skip
+def pa32_1530_z_exj(p, c):
+    return _pa32(p, c, "d5", exj=True, snap=True)
+
+
+@alpha(f"{_S}__ctrl_pa23_1530_z", FAMILY, "PA32", "Control: __ctrl_pa23_1530 with the z "
+       "transform (like-for-like with __1530_z)", horizon="1-3m", transform="z")  # fmt: skip
+def pa32_ctrl_pa23_1530_z(p, c):
+    return _pa32(p, c, "ctrl", snap=True)
