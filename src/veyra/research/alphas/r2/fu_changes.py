@@ -6725,3 +6725,734 @@ def fc63_cfo_ms(p, c):
        "yield, leverage, revenue growth)", neutral=_N63F)  # fmt: skip
 def fc63_cfo_xfund(p, c):
     return _fc63_ev(p, c, _fc63_sc(p, c))
+
+
+# =========================================================================== FC82 early_reporter_nowcast
+# FC82 ``early_reporter_nowcast``: close peers share demand and cost shocks, so the surprises of
+# those that report first are a nowcast for those that report later; under-reaction to it shows
+# as drift into the late reporter's own release (Ramnath 2002; the caution: Thomas and Zhang
+# 2008 find late announcers overreact and correct at their own release). Report:
+# docs/alpha_research/reports/fu_changes/FC82.md.
+#
+# Own side (the firm i waiting). ``el`` = the period end of i's latest released quarter, from
+# FC12's release frame (``_fc12_rel``: t_R = the first availability of the quarter's eps_q,
+# revenue_q or net_income_q; near-duplicate period ends keep the first published), laid at that
+# t_R. Expected period end ``en = el + 91`` days. ``E_R`` (D11) = t_R of the quarter three back
+# (the same fiscal quarter a year before the coming one, public by i's latest t_R) + 364 days,
+# else i's latest t_R + 91 (also where the prediction is not 21-182 days after it), laid at the
+# latest t_R. Waiting: from the first session the score exists until i's next release is known
+# (the laid ``el`` moves on), at most E_R + 10 sessions and 120 days after ``en``.
+#
+# Peer side. Each peer's surprise of a quarter is the frame row of ``<item>_sue`` for that period
+# end, dated at its own availability (the release; near-duplicate ends keep the first published)
+# and clipped +-3, with the same peer's previous-quarter surprise (``lag_join``, public by then)
+# for variant (d). Laid on the panel, a peer shows its latest released quarter; it counts for i
+# at t when that quarter's end is within +-45 days of i's ``en``. The surprise of a quarter is
+# never read from the panel's latest-surprise item (which moves on to later quarters).
+#
+# Peers (D10): ``KNN`` = the 15 nearest universe members, rebuilt on the last session on or
+# before 30 June from that session's laid fundamentals and market cap (used from the next session
+# to the next formation). Candidates: universe members with the same 2-digit SIC (the same
+# 1-digit SIC if fewer than 20), the same CIK excluded. Features: ln(mcap), revenue_ttm / assets,
+# gross_profit_ttm / revenue_ttm (op_income_ttm / revenue_ttm if missing), rnd_ttm / revenue_ttm
+# (0 if missing), capex_ttm / assets, ln(revenue_ttm / revenue_ttm 252 sessions earlier);
+# winsorised at 1/99% over the candidates, z-scored within the candidate pool (missing = 0), at
+# least 4 of 6 known, Euclidean distance. Focal names need not be members at the formation (a
+# name joining the universe later in the year has peers).
+#
+# Score = N, the mean over i's peers that have reported the coming quarter of their clipped
+# surprise (at least 3 such peers), while i is waiting; other names neutral (gated); no position
+# on sessions with fewer than ``_FC82_N`` live names (FC10's count rule).
+#
+# Look-back (decision 12): surprises are the fundamentals table's (8 quarters of seasonal
+# changes); the release frame reads t_R three quarters back; the KNN features read 252 sessions
+# back. The panel rule drops a period 500 days after its end. Inside the 4-year cap.
+
+_FC82F: dict[str, pl.DataFrame] = {}
+_FC82_K = 15  # D10: 15 nearest
+_FC82_POOL = 20  # D10: 1-digit SIC if fewer than 20 same-SIC2 candidates
+_FC82_MINP = 3  # at least 3 peers that have reported the quarter
+_FC82_TOL = 45  # peer period ends within +-45 days of the expected one
+_FC82_AFTER = 10  # waiting ends at most 10 sessions after E_R (D11)
+_FC82_STALE = 120  # ... and 120 days after the expected period end
+_FC82_N = 30  # count rule: at least this many live names on a session
+
+
+def _fc82_sue(item: str) -> pl.DataFrame:
+    """Per (cik, end) where ``<item>_sue`` exists: ``av`` (its availability, the release),
+    ``s`` (clipped +-3), ``sp`` (the previous quarter's, public by ``av``, clipped +-3) and
+    ``endd`` (the period end as a day number)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    if item not in _FC82F:
+        col = pl.col
+        df = D.long_items([f"{item}_sue"]).filter(col("end") < col("avail")).select(
+            "cik", "end", col("value").alias("s"), col("avail").alias("av"))  # fmt: skip
+        df = df.filter(col("s").is_not_null() & col("s").is_finite())
+        df = _fc8_dedup(df, "av").with_columns(col("av").alias("s__av"))
+        df = D.lag_join(df, ["s"], 1)
+        sp = pl.when(col("s__av__l") <= col("av")).then(col("s__l"))
+        _FC82F[item] = df.select(
+            "cik", "end", "av", col("s").clip(-3, 3).alias("s"), sp.clip(-3, 3).alias("sp"),
+            col("end").cast(pl.Int32).cast(pl.Float64).alias("endd"),
+        ).sort("cik", "end")  # fmt: skip
+    return _FC82F[item]
+
+
+def _fc82_rel() -> pl.DataFrame:
+    """Per (cik, end) of FC12's release frame: ``av`` = t_R, ``endd`` (period end) and ``er``
+    (E_R, D11), day numbers."""
+    if "rel" not in _FC82F:
+        r = _fc12_rel()
+        rel = pl.col("rel")
+        fb = rel + pl.duration(days=91)
+        er = pl.coalesce(pl.col("rel_3") + pl.duration(days=364), fb)
+        near, far = rel + pl.duration(days=20), rel + pl.duration(days=182)
+        er = pl.when((er > near) & (er <= far)).then(er).otherwise(fb)
+        _FC82F["rel"] = r.select(
+            "cik", "end", rel.alias("av"), "endd",
+            er.cast(pl.Int32).cast(pl.Float64).alias("er"),
+        ).sort("cik", "end")  # fmt: skip
+    return _FC82F["rel"]
+
+
+def _fc82_lay(p, fr: str, q: str) -> np.ndarray:
+    """Column ``q`` of frame ``fr`` ("revenue" / "eps": the surprise frames; "rel": the release
+    frame) laid on the panel at the row's ``av``."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    src = _fc82_rel() if fr == "rel" else _fc82_sue(fr)
+    x = pl.col(q).cast(pl.Float64).alias("x")
+    df = src.select("cik", "end", x, pl.col("av").alias("avail"))
+    return D.lay(p, df)[0].astype(np.float32)
+
+
+def _fc82_v(p, c: Ctx, fr: str, q: str) -> np.ndarray:
+    """``_fc82_lay`` cached as ``r2fc82_v_<fr>_<q>`` (the leak checks seed these)."""
+    return c.get(f"r2fc82_v_{fr}_{q}", lambda: _fc82_lay(p, fr, q))
+
+
+def _fc82_days(p) -> np.ndarray:
+    return p.dates.astype("datetime64[D]").astype(np.int64).astype(np.float64)
+
+
+def _fc82_pos(p, c: Ctx) -> np.ndarray:
+    """Sessions from E_R (t minus the first session on or after E_R) while i waits for the
+    quarter after its latest released one: t <= E_R + 10 sessions and at most 120 days after
+    the expected period end; NaN elsewhere."""
+
+    def f():
+        days = _fc82_days(p)
+        e = _fc82_v(p, c, "rel", "er")
+        el = _fc82_v(p, c, "rel", "endd")
+        idx = np.searchsorted(days, np.where(np.isfinite(e), e, np.inf))
+        pos = (np.arange(len(days))[:, None] - idx).astype(np.float32)
+        del idx
+        with np.errstate(invalid="ignore"):
+            ok = np.isfinite(e) & np.isfinite(el) & (pos <= _FC82_AFTER)
+            ok &= days[:, None] - (el + 91) <= _FC82_STALE
+        return np.where(ok, pos, np.nan).astype(np.float32)
+
+    return c.get("r2fc82_pos", f)
+
+
+def _fc82_form_rows(p) -> np.ndarray:
+    """KNN formation rows: the last session on or before 30 June of each year."""
+    d = p.dates.astype("datetime64[D]")
+    yrs = np.unique(d.astype("datetime64[Y]").astype(int) + 1970)
+    rows = []
+    for y in yrs:
+        r = np.searchsorted(d, np.datetime64(f"{y}-06-30"), side="right") - 1
+        if r >= 0 and d[r].astype("datetime64[Y]").astype(int) + 1970 == y:
+            rows.append(r)
+    return np.array(sorted(set(rows)), dtype=np.int64)
+
+
+def _fc82_feats(c: Ctx, r: int) -> np.ndarray:
+    """(N, 6) raw D10 features at session r (fundamentals laid by r, market cap at r's close)."""
+
+    def f(it: str, row: int = r) -> np.ndarray:
+        return c.fund(it)[row].astype(np.float64)
+
+    mc, rev, a = f("mcap"), f("revenue_ttm"), f("assets")
+    gp, oi, rd, cx = f("gross_profit_ttm"), f("op_income_ttm"), f("rnd_ttm"), f("capex_ttm")
+    rev0 = f("revenue_ttm", max(r - 252, 0))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rp, ap = rev > 0, a > 0
+        X = np.column_stack([
+            np.where(mc > 0, np.log(mc), np.nan),
+            np.where(ap, rev / a, np.nan),
+            np.where(rp, np.where(np.isfinite(gp), gp, oi) / rev, np.nan),
+            np.where(rp, np.where(np.isfinite(rd), rd, 0.0) / rev, np.nan),
+            np.where(ap, np.abs(cx) / a, np.nan),
+            np.where(rp & (rev0 > 0), np.log(rev / rev0), np.nan),
+        ])  # fmt: skip
+    return np.where(np.isfinite(X), X, np.nan)
+
+
+def _fc82_knn_at(p, c: Ctx, r: int, k: int = _FC82_K) -> np.ndarray:
+    """(N, k) column indices of each name's D10 peers formed at session r (-1: none)."""
+    X = _fc82_feats(c, r)
+    N = X.shape[0]
+    sic = c.sic[r].astype(np.int64)
+    known = np.isfinite(X).sum(axis=1)
+    focal = np.isfinite(X[:, 0]) & (known >= 4) & (sic >= 0)
+    cand = focal & c.univ[r]
+    out = np.full((N, k), -1, dtype=np.int32)
+    if cand.sum() < 2:
+        return out
+    lo = np.nanpercentile(X[cand], 1, axis=0)
+    hi = np.nanpercentile(X[cand], 99, axis=0)
+    Xw = np.clip(X, lo, hi)
+    cik = np.array([str(x) if x else f"_{j}" for j, x in enumerate(p.cik)], dtype=object)
+    s1 = sic // 10
+    for g in np.unique(sic[focal]):
+        fi = np.flatnonzero(focal & (sic == g))
+        pool = np.flatnonzero(cand & (sic == g))
+        if pool.size < _FC82_POOL:
+            pool = np.flatnonzero(cand & (s1 == g // 10))
+        if pool.size < 2:
+            continue
+        P = Xw[pool]
+        mu, sd = np.nanmean(P, axis=0), np.nanstd(P, axis=0)
+        sd = np.where(sd > 0, sd, 1.0)
+        Zp = np.nan_to_num((P - mu) / sd)
+        Zf = np.nan_to_num((Xw[fi] - mu) / sd)
+        D2 = ((Zf[:, None, :] - Zp[None, :, :]) ** 2).sum(axis=2)
+        D2[cik[fi][:, None] == cik[pool][None, :]] = np.inf  # itself and its other lines
+        kk = min(k, pool.size)
+        nn = np.argsort(D2, axis=1, kind="stable")[:, :kk]
+        ok = np.isfinite(np.take_along_axis(D2, nn, axis=1))
+        out[fi, :kk] = np.where(ok, pool[nn], -1)
+    return out
+
+
+def _fc82_knn(p, c: Ctx) -> tuple[np.ndarray, np.ndarray]:
+    """(peers (Y, N, K) int32, krow (T,) the formation in use at each session, -1 none). A
+    set formed at row r is used from r + 1 to the next formation row."""
+
+    def f():
+        rows = _fc82_form_rows(p)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            P = np.stack([_fc82_knn_at(p, c, int(r)) for r in rows]) if rows.size else np.full(
+                (0, p.N, _FC82_K), -1, np.int32)  # fmt: skip
+        return P
+
+    P = c.get("r2fc82_knn", f, double=True)
+    rows = _fc82_form_rows(p)
+    krow = np.searchsorted(rows, np.arange(p.T), side="left") - 1  # latest formation < t
+    return P, krow
+
+
+def _fc82_N(p, c: Ctx, fr: str = "revenue", how: str = "mean") -> tuple[np.ndarray, np.ndarray]:
+    """(N, n): the mean over i's KNN peers whose latest released quarter ends within +-45 days
+    of i's expected period end of their clipped surprise (``how="mean"``) or of their surprise
+    minus their previous quarter's (``"news"``, both required), and the number n of such
+    peers; N is NaN where n < 3."""
+    kN, kn = f"r2fc82_N_{fr}_{how}", f"r2fc82_n_{fr}_{how}"
+    if kN in c.cached_keys():
+        return c.get(kN, lambda: None), c.get(kn, lambda: None)
+    P, krow = _fc82_knn(p, c)
+    el = _fc82_v(p, c, "rel", "endd")
+    pe = _fc82_v(p, c, fr, "endd")
+    s = _fc82_v(p, c, fr, "s")
+    sp = _fc82_v(p, c, fr, "sp") if how == "news" else None
+    T, N = el.shape
+    outN = np.full((T, N), np.nan, dtype=np.float32)
+    outn = np.zeros((T, N), dtype=np.float32)
+    for y in range(P.shape[0]):
+        rows = np.flatnonzero(krow == y)
+        if rows.size == 0:
+            continue
+        Py = P[y]
+        val = Py >= 0
+        Pc = np.where(val, Py, 0)
+        for a in range(0, rows.size, 32):
+            rr = rows[a : a + 32]
+            PE = pe[rr][:, Pc]
+            S = s[rr][:, Pc]
+            en = (el[rr] + 91)[:, :, None]
+            with np.errstate(invalid="ignore"):
+                ok = val[None] & np.isfinite(S) & (np.abs(PE - en) <= _FC82_TOL)
+                if sp is not None:
+                    SP = sp[rr][:, Pc]
+                    ok &= np.isfinite(SP)
+                    S = S - SP
+                cnt = ok.sum(axis=2)
+                m = np.where(ok, S, 0).sum(axis=2, dtype=np.float64) / np.maximum(cnt, 1)
+            outN[rr] = np.where(cnt >= _FC82_MINP, m, np.nan)
+            outn[rr] = cnt
+    c.get(kN, lambda: outN)
+    c.get(kn, lambda: outn)
+    return outN, outn
+
+
+def _fc82_Nsic(p, c: Ctx, fr: str = "revenue") -> np.ndarray:
+    """FC82 (c): the mean over universe members with the same 2-digit SIC (itself excluded),
+    weighted by market cap at the previous close, of the clipped surprise of those whose latest
+    released quarter ends within +-45 days of i's expected period end; at least 3."""
+
+    def f():
+        el = _fc82_v(p, c, "rel", "endd")
+        pe = _fc82_v(p, c, fr, "endd")
+        s = _fc82_v(p, c, fr, "s")
+        mc = ops.delay(c.fund("mcap"), 1)
+        sic = c.sic
+        T, N = el.shape
+        out = np.full((T, N), np.nan, dtype=np.float32)
+        B = 1.0e6  # key = sic x B + period end (day numbers are below 1e5)
+        for t in range(T):
+            m = c.univ[t] & np.isfinite(pe[t]) & np.isfinite(s[t]) & (mc[t] > 0) & (sic[t] >= 0)
+            fi = np.flatnonzero(np.isfinite(el[t]) & (sic[t] >= 0))
+            if m.sum() < _FC82_MINP or fi.size == 0:
+                continue
+            j = np.flatnonzero(m)
+            key = sic[t, j].astype(np.float64) * B + pe[t, j]
+            o = np.argsort(key, kind="stable")
+            key, w = key[o], mc[t, j[o]].astype(np.float64)
+            ws = w * s[t, j[o]]
+            cw = np.r_[0.0, np.cumsum(w)]
+            cs = np.r_[0.0, np.cumsum(ws)]
+            cn = np.arange(key.size + 1, dtype=np.float64)
+            q = sic[t, fi].astype(np.float64) * B + el[t, fi] + 91
+            lo = np.searchsorted(key, q - _FC82_TOL, side="left")
+            hi = np.searchsorted(key, q + _FC82_TOL, side="right")
+            sw, ss, nn = cw[hi] - cw[lo], cs[hi] - cs[lo], cn[hi] - cn[lo]
+            with np.errstate(invalid="ignore"):
+                me = m[fi] & (np.abs(pe[t, fi] - (el[t, fi] + 91)) <= _FC82_TOL)
+            wi = np.where(me, mc[t, fi], 0.0)
+            sw, ss, nn = sw - wi, ss - wi * np.where(me, s[t, fi], 0.0), nn - me
+            with np.errstate(invalid="ignore", divide="ignore"):
+                out[t, fi] = np.where((nn >= _FC82_MINP) & (sw > 0), ss / sw, np.nan)
+        return out
+
+    return c.get(f"r2fc82_Nsic_{fr}", f)
+
+
+def _fc82_ev(p, c: Ctx, x: np.ndarray, leg: str = "all", mask: np.ndarray | None = None,
+             n: int = _FC82_N) -> np.ndarray:  # fmt: skip
+    """The FC82 book: x on waiting names (``leg`` "all": until the release, at most E_R + 10;
+    "pre": up to three sessions before E_R, i.e. sold at the close two sessions before it;
+    "rel": from two sessions before E_R to the release) and ``mask``; others neutral; NaN on
+    sessions with fewer than ``n`` live names."""
+    pos = _fc82_pos(p, c)
+    with np.errstate(invalid="ignore"):
+        live = np.isfinite(pos) & np.isfinite(x)
+        if leg == "pre":
+            live &= pos <= -3
+        elif leg == "rel":
+            live &= pos >= -2
+        if mask is not None:
+            live &= mask
+    return _fc10_min_n(c, np.where(live, x, np.nan).astype(np.float32), n)
+
+
+def _fc82(name: str, desc: str, **kw):
+    kw.setdefault("gated", True)
+    return alpha(f"r2_fc82_early_reporter_nowcast{name}", FAMILY, "FC82", desc, horizon="weeks",
+                 **kw)  # fmt: skip
+
+
+_N82 = ("N = mean clipped (+-3) revenue_sue of the firm's 15 KNN peers (D10) whose latest "
+        "released quarter ends within 45 days of its expected period end (at least 3), each "
+        "dated at the peer's own release")  # fmt: skip
+_W82 = ("while the firm waits for its own release of that quarter (at most 10 sessions after its "
+        "expected release date); other names neutral; no position on sessions with fewer than "
+        "30 live names")  # fmt: skip
+
+
+# --------------------------------------------------------------------------- FC82, first batch
+# planned before any result: the catalogue's variants (a) revenue_sue / KNN, (b) eps_sue, (c)
+# 2-digit SIC peers weighted by market cap, (d) the news in the nowcast, (e) exit two sessions
+# before E_R, and its complement (the release leg alone) for the doubt test; the mean of the
+# revenue and EPS nowcasts; z (the size of N should size the bet); at least 5 peers; the
+# prediction's size split; market + style neutralisation (N is partly an industry-level signal,
+# which industry neutralisation removes); the firm's own latest surprise on the same book
+# (control: does N only proxy for the firm's own surprise persistence).
+
+
+@_fc82("", f"{_N82}; {_W82} (FC82 a)")
+def fc82_main(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0])
+
+
+@_fc82("__eps", f"{_N82.replace('revenue_sue', 'eps_sue')}; {_W82} (FC82 b)")
+def fc82_eps(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c, "eps")[0])
+
+
+@_fc82("__sic", "N = market-cap weighted (previous close) mean clipped revenue_sue of the other "
+       "universe members with the same 2-digit SIC whose latest released quarter ends within 45 "
+       f"days of the firm's expected period end (at least 3); {_W82} (FC82 c)")  # fmt: skip
+def fc82_sic(p, c):
+    return _fc82_ev(p, c, _fc82_Nsic(p, c))
+
+
+@_fc82("__news", "The news in the nowcast: the same KNN peers' mean of (clipped revenue_sue minus "
+       f"their previous quarter's, public by their release); {_W82} (FC82 d)")  # fmt: skip
+def fc82_news(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c, how="news")[0])
+
+
+@_fc82("__pre2", f"{_N82}; held only until the close two sessions before the expected release "
+       "date E_R (the drift before the release; FC82 e)")  # fmt: skip
+def fc82_pre2(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0], leg="pre")
+
+
+@_fc82("__rel2", f"{_N82}; held only from two sessions before the expected release date E_R to "
+       "the release (the release leg; complement of __pre2)")  # fmt: skip
+def fc82_rel2(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0], leg="rel")
+
+
+def _fc82_comb(p, c: Ctx) -> np.ndarray:
+    def f():
+        a, b = _fc82_N(p, c)[0], _fc82_N(p, c, "eps")[0]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return np.nanmean(np.stack([a, b]), axis=0).astype(np.float32)
+
+    return c.get("r2fc82_comb", f)
+
+
+@_fc82("__comb", "Mean of the revenue_sue and eps_sue nowcasts (either alone where only one "
+       f"exists); {_W82}")  # fmt: skip
+def fc82_comb(p, c):
+    return _fc82_ev(p, c, _fc82_comb(p, c))
+
+
+@_fc82("__z", f"{_N82}; {_W82}; z transform (the size of N sizes the bet)", transform="z")
+def fc82_z(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0])
+
+
+@_fc82("__n5", f"The main with at least 5 reported peers (a more reliable nowcast); {_W82}")
+def fc82_n5(p, c):
+    N, n = _fc82_N(p, c)
+    return _fc82_ev(p, c, np.where(n >= 5, N, np.nan))
+
+
+@_fc82("__small", f"The main in the smaller half by market cap (previous session); {_W82}")
+def fc82_small(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0], mask=_fc22_size(c) <= 0)
+
+
+@_fc82("__big", f"The main in the larger half by market cap (previous session); {_W82}")
+def fc82_big(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0], mask=_fc22_size(c) > 0)
+
+
+@_fc82("__mkt", f"{_N82}; {_W82}; neutralised to market + style (N is partly industry-wide)",
+       neutral="market+style")  # fmt: skip
+def fc82_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0])
+
+
+@_fc82("__ctrl_own", "Control: the firm's own latest clipped revenue_sue (its previous quarter) "
+       "on the main's book (names and sessions where the main has a score)")  # fmt: skip
+def fc82_ctrl_own(p, c):
+    N = _fc82_N(p, c)[0]
+    own = _fc82_v(p, c, "revenue", "s")
+    return _fc82_ev(p, c, np.where(np.isfinite(N), own, np.nan))
+
+
+# --------------------------------------------------------------------------- FC82, second batch
+# after batch 1: industry neutralisation removes most of the nowcast (styled 0.43 against 0.85
+# neutralised to market + style, IC t 2.2 against 4.7): N is largely news about the peer group,
+# which is mostly the firm's own industry. The catalogue's variants and the splits are re-run
+# under market + style. Controls for what N might proxy: the same peers' surprises for the
+# quarter a firm has just reported (firms already out: is it industry-wide drift or specific to
+# the late reporters?), the KNN peers' return over the last 21 sessions (the price counterpart:
+# the old peer-return ideas), N residualised on it, and the firm's own last surprise. The old
+# rx_fund peer-return alphas, delayed one session (they read the close of the session they
+# trade and rebuild their peer graphs from that session's data), as controls.
+
+
+def _fc82_Noff(p, c: Ctx, fr: str = "revenue", off: int = 0) -> np.ndarray:
+    """N with the expected period end ``el + off`` (``off=0``: the same peers' surprises for the
+    quarter the firm has itself last released); at least 3 peers."""
+
+    def f():
+        P, krow = _fc82_knn(p, c)
+        el = _fc82_v(p, c, "rel", "endd")
+        pe = _fc82_v(p, c, fr, "endd")
+        s = _fc82_v(p, c, fr, "s")
+        out = np.full(el.shape, np.nan, dtype=np.float32)
+        for y in range(P.shape[0]):
+            rows = np.flatnonzero(krow == y)
+            val = P[y] >= 0
+            Pc = np.where(val, P[y], 0)
+            for a in range(0, rows.size, 32):
+                rr = rows[a : a + 32]
+                S = s[rr][:, Pc]
+                with np.errstate(invalid="ignore"):
+                    ok = val[None] & np.isfinite(S)
+                    ok &= np.abs(pe[rr][:, Pc] - (el[rr] + off)[:, :, None]) <= _FC82_TOL
+                cnt = ok.sum(axis=2)
+                m = np.where(ok, S, 0).sum(axis=2, dtype=np.float64) / np.maximum(cnt, 1)
+                out[rr] = np.where(cnt >= _FC82_MINP, m, np.nan)
+        return out
+
+    return c.get(f"r2fc82_Noff_{fr}_{off}", f)
+
+
+def _fc82_pret(p, c: Ctx, w: int = 21) -> np.ndarray:
+    """Mean over the firm's KNN peers (all 15, those with data) of their ``w``-session log
+    return through the previous close."""
+
+    def f():
+        P, krow = _fc82_knn(p, c)
+        x = ops.delay(ops.ts_sum(c.lr, w), 1)
+        out = np.full(x.shape, np.nan, dtype=np.float32)
+        for y in range(P.shape[0]):
+            rows = np.flatnonzero(krow == y)
+            val = P[y] >= 0
+            Pc = np.where(val, P[y], 0)
+            for a in range(0, rows.size, 32):
+                rr = rows[a : a + 32]
+                V = x[rr][:, Pc]
+                ok = val[None] & np.isfinite(V)
+                cnt = ok.sum(axis=2)
+                m = np.where(ok, V, 0).sum(axis=2, dtype=np.float64) / np.maximum(cnt, 1)
+                out[rr] = np.where(cnt >= _FC82_MINP, m, np.nan)
+        return out
+
+    return c.get(f"r2fc82_pret_{w}", f)
+
+
+def _fc82_x(p, c: Ctx, y: np.ndarray, xs: list[np.ndarray], key: str) -> np.ndarray:
+    """Per session, over the main's live universe names with y and every x finite (at least
+    30): y minus its OLS fit on xs (with an intercept); NaN elsewhere."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    def f():
+        with np.errstate(invalid="ignore"):
+            pop = c.univ & np.isfinite(_fc82_pos(p, c)) & np.isfinite(y)
+        for x in xs:
+            pop &= np.isfinite(x)
+        r = D.cs_resid_multi(y.astype(np.float64), [x.astype(np.float64) for x in xs], pop)
+        return r.astype(np.float32)
+
+    return c.get(f"r2fc82_x_{key}", f)
+
+
+def _fc82_rx(p, c: Ctx, name: str) -> np.ndarray:
+    """An old alpha's score delayed one session (15:30 timing)."""
+    from veyra.research.alphas.base import REGISTRY
+
+    return ops.delay(REGISTRY[name].fn(p, c), 1).astype(np.float32)
+
+
+_M82 = "neutralised to market + style"
+
+
+def _fc82m(name: str, desc: str, **kw):
+    kw.setdefault("neutral", "market+style")
+    return _fc82(name, desc, **kw)
+
+
+@_fc82m("__eps_mkt", f"__eps (eps_sue nowcast, FC82 b); {_M82}")
+def fc82_eps_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c, "eps")[0])
+
+
+@_fc82m("__sic_mkt", f"__sic (2-digit SIC peers weighted by market cap, FC82 c); {_M82}")
+def fc82_sic_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_Nsic(p, c))
+
+
+@_fc82m("__news_mkt", f"__news (N minus the same peers' previous-quarter surprises, FC82 d); "
+        f"{_M82}")  # fmt: skip
+def fc82_news_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c, how="news")[0])
+
+
+@_fc82m("__pre2_mkt", f"__pre2 (exit two sessions before E_R, FC82 e); {_M82}")
+def fc82_pre2_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0], leg="pre")
+
+
+@_fc82m("__rel2_mkt", f"__rel2 (from two sessions before E_R to the release); {_M82}")
+def fc82_rel2_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0], leg="rel")
+
+
+@_fc82m("__z_mkt", f"{_N82}; {_W82}; z transform; {_M82}", transform="z")
+def fc82_z_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0])
+
+
+@_fc82m("__comb_mkt", f"__comb (mean of the revenue and EPS nowcasts); {_M82}")
+def fc82_comb_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_comb(p, c))
+
+
+@_fc82m("__n5_mkt", f"__n5 (at least 5 reported peers); {_M82}")
+def fc82_n5_mkt(p, c):
+    N, n = _fc82_N(p, c)
+    return _fc82_ev(p, c, np.where(n >= 5, N, np.nan))
+
+
+@_fc82m("__small_mkt", f"__small (smaller half by market cap); {_M82}")
+def fc82_small_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0], mask=_fc22_size(c) <= 0)
+
+
+@_fc82m("__big_mkt", f"__big (larger half by market cap); {_M82}")
+def fc82_big_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_N(p, c)[0], mask=_fc22_size(c) > 0)
+
+
+@_fc82m("__ctrl_own_mkt", f"__ctrl_own (the firm's own last revenue_sue on the main's book); "
+        f"{_M82}")  # fmt: skip
+def fc82_ctrl_own_mkt(p, c):
+    N = _fc82_N(p, c)[0]
+    own = _fc82_v(p, c, "revenue", "s")
+    return _fc82_ev(p, c, np.where(np.isfinite(N), own, np.nan))
+
+
+@_fc82m("__ctrl_done_mkt", "Control: firms already out, for 20 sessions after their own release: "
+        "the mean clipped revenue_sue of their KNN peers for the same quarter (period ends "
+        "within 45 days of their own latest; at least 3); other names neutral; no position on "
+        f"sessions with fewer than 30 such names; {_M82}")  # fmt: skip
+def fc82_ctrl_done_mkt(p, c):
+    from veyra.research.alphas.dx import _fn_data as D
+
+    age = c.get("r2fc82_relage", lambda: D.age_of_change(_fc82_v(p, c, "rel", "endd")))
+    x = _fc82_Noff(p, c, "revenue", 0)
+    with np.errstate(invalid="ignore"):
+        z = np.where((age <= 20) & np.isfinite(x), x, np.nan)
+    return _fc10_min_n(c, z.astype(np.float32), _FC82_N)
+
+
+@_fc82m("__ctrl_pret_mkt", "Control: the KNN peers' mean 21-session log return through the "
+        f"previous close, on the main's book; {_M82}")  # fmt: skip
+def fc82_ctrl_pret_mkt(p, c):
+    N = _fc82_N(p, c)[0]
+    return _fc82_ev(p, c, np.where(np.isfinite(N), _fc82_pret(p, c), np.nan))
+
+
+@_fc82m("__xpret_mkt", "N residualised each session (OLS over live names) on the KNN peers' mean "
+        f"21-session return through the previous close; {_W82}; {_M82}")  # fmt: skip
+def fc82_xpret_mkt(p, c):
+    N = _fc82_N(p, c)[0]
+    return _fc82_ev(p, c, _fc82_x(p, c, N, [_fc82_pret(p, c)], "pret21"))
+
+
+@_fc82("__ctrl_rx_rev1_style", "Control: rx_fund_rev1_style (style-kNN peers, 1-day peer-spread "
+       "reversal) delayed one session", gated=False)  # fmt: skip
+def fc82_ctrl_rx_rev1_style(p, c):
+    return _fc82_rx(p, c, "rx_fund_rev1_style")
+
+
+@_fc82("__ctrl_rx_revmom_fm", "Control: rx_fund_revmom_fm (fundamental and macro kNN peers: "
+       "peer-spread reversal plus 12-1 month peer momentum) delayed one session", gated=False)  # fmt: skip
+def fc82_ctrl_rx_revmom_fm(p, c):
+    return _fc82_rx(p, c, "rx_fund_revmom_fm")
+
+
+@_fc82("__ctrl_rx_pmom126", "Control: rx_fund_pmom126_k25 (fundamental kNN peers' 126-session "
+       "residual return) delayed one session", gated=False)  # fmt: skip
+def fc82_ctrl_rx_pmom126(p, c):
+    return _fc82_rx(p, c, "rx_fund_pmom126_k25")
+
+
+# --------------------------------------------------------------------------- FC82, third batch
+# after batch 2 (market + style: the main 0.85, z 0.86, the pre-release leg 0.60, the release leg
+# 0.37; the firms already out earn 0.66 on the same peers' news; the peers' return 0.22) and the
+# event study (most of the top-minus-bottom drift comes in the first 5 sessions after entry):
+# short and capped holds from entry, the plateau over the peer set (10 and 25 nearest, +-30
+# days), and N residualised on the firm's own last surprise.
+
+
+def _fc82_Ngen(p, c: Ctx, k: int = _FC82_K, tol: int = _FC82_TOL,
+               fr: str = "revenue") -> np.ndarray:  # fmt: skip
+    """N over the ``k`` nearest D10 peers (formed as ``_fc82_knn_at``) whose latest released
+    quarter ends within ``tol`` days of the expected period end; at least 3 peers."""
+
+    def f():
+        rows = _fc82_form_rows(p)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            P = c.get(f"r2fc82_knn_{k}", lambda: np.stack([_fc82_knn_at(p, c, int(r), k)
+                                                           for r in rows]), double=True)  # fmt: skip
+        krow = np.searchsorted(rows, np.arange(p.T), side="left") - 1
+        el = _fc82_v(p, c, "rel", "endd")
+        pe = _fc82_v(p, c, fr, "endd")
+        s = _fc82_v(p, c, fr, "s")
+        out = np.full(el.shape, np.nan, dtype=np.float32)
+        for y in range(P.shape[0]):
+            rr_all = np.flatnonzero(krow == y)
+            val = P[y] >= 0
+            Pc = np.where(val, P[y], 0)
+            for a in range(0, rr_all.size, 32):
+                rr = rr_all[a : a + 32]
+                S = s[rr][:, Pc]
+                with np.errstate(invalid="ignore"):
+                    ok = val[None] & np.isfinite(S)
+                    ok &= np.abs(pe[rr][:, Pc] - (el[rr] + 91)[:, :, None]) <= tol
+                cnt = ok.sum(axis=2)
+                m = np.where(ok, S, 0).sum(axis=2, dtype=np.float64) / np.maximum(cnt, 1)
+                out[rr] = np.where(cnt >= _FC82_MINP, m, np.nan)
+        return out
+
+    return c.get(f"r2fc82_Ngen_{fr}_{k}_{tol}", f)
+
+
+def _fc82_epage(p, c: Ctx) -> np.ndarray:
+    """Sessions since the name first had the main's score in the current waiting episode (the
+    first live session = 0); NaN where it has none."""
+
+    def f():
+        pos = _fc82_pos(p, c)
+        live = np.isfinite(pos) & np.isfinite(_fc82_N(p, c)[0])
+        el = _fc82_v(p, c, "rel", "endd")
+        prev = np.vstack([np.zeros((1, live.shape[1]), bool), live[:-1]])
+        pel = np.vstack([np.full((1, el.shape[1]), np.nan, el.dtype), el[:-1]])
+        start = live & ~(prev & (pel == el))
+        t = np.arange(live.shape[0])[:, None]
+        idx = np.maximum.accumulate(np.where(start, t, -1), axis=0)
+        return np.where(live & (idx >= 0), t - idx, np.nan).astype(np.float32)
+
+    return c.get("r2fc82_epage", f)
+
+
+@_fc82m("__h5_mkt", f"{_N82}; held for the first 5 sessions of the waiting episode only (at most "
+        f"until the release); {_M82}")  # fmt: skip
+def fc82_h5_mkt(p, c):
+    with np.errstate(invalid="ignore"):
+        m = _fc82_epage(p, c) < 5
+    return _fc82_ev(p, c, _fc82_N(p, c)[0], mask=m)
+
+
+@_fc82m("__h10_mkt", f"{_N82}; held for the first 10 sessions of the waiting episode only (at "
+        f"most until the release); {_M82}")  # fmt: skip
+def fc82_h10_mkt(p, c):
+    with np.errstate(invalid="ignore"):
+        m = _fc82_epage(p, c) < 10
+    return _fc82_ev(p, c, _fc82_N(p, c)[0], mask=m)
+
+
+@_fc82m("__k10_mkt", f"The main with the 10 nearest peers (plateau); {_W82}; {_M82}")
+def fc82_k10_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_Ngen(p, c, k=10))
+
+
+@_fc82m("__k25_mkt", f"The main with the 25 nearest peers (plateau); {_W82}; {_M82}")
+def fc82_k25_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_Ngen(p, c, k=25))
+
+
+@_fc82m("__tol30_mkt", "The main with peer period ends within 30 days of the expected one "
+        f"(plateau); {_W82}; {_M82}")  # fmt: skip
+def fc82_tol30_mkt(p, c):
+    return _fc82_ev(p, c, _fc82_Ngen(p, c, tol=30))
+
+
+@_fc82m("__xown_mkt", "N residualised each session (OLS over live names) on the firm's own last "
+        f"clipped revenue_sue; {_W82}; {_M82}")  # fmt: skip
+def fc82_xown_mkt(p, c):
+    N = _fc82_N(p, c)[0]
+    return _fc82_ev(p, c, _fc82_x(p, c, N, [_fc82_v(p, c, "revenue", "s")], "own"))
