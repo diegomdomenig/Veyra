@@ -51,6 +51,7 @@ MID: dict[str, tuple[str, ...]] = {
     **{n: ("same_day", "future_rows") for n in _PM2},
     "r2_pr3_ivol_term_structure__rise_xrev": ("same_day", "future_rows"),
     "r2_ps6_rev_ex_jump__jmp": ("future_rows",),
+    "r2_pa59_ll_overnight_peer_gap": ("same_day", "future_rows"),
 }
 
 # no finite score on synthetic data (the check would test nothing): {name: {check: why}}

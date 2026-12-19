@@ -7302,3 +7302,356 @@ def pa57_ctrl_ind_plain(p, c):
        "15:30 of t, every name scored", horizon="1-3d")  # fmt: skip
 def pa57_ctrl_ind_1530(p, c):
     return _pa57(p, c, lead="1530", agg="ind")
+
+
+# --------------------------------------------------------------------------- PA59
+#
+# PA59 ``ll_overnight_peer_gap``: overnight news moves a stock's peers at the open; a stock
+# whose opening auction is thin, or that nobody connects to the news, opens only part of the
+# way. Some of the catch-up happens by 15:30; for slow names the rest arrives over the next
+# sessions. Report: docs/alpha_research/reports/px_stat_arb/PA59.md.
+#
+# Inputs (catalogue shared definitions, PA57's helpers): x_on = ln(1 + r_on), previous close
+# to the open of t, clipped each row to the median +- 5 x 1.4826 x MAD (``_pa57_xon``); x15 =
+# ln(1 + r_1530), close of t - 1 to 15:30 of t; x = ln(1 + ret) (NaN on ret_suspect). mkt,
+# mkt_on, mkt15: their equal-weighted means over U (primary). beta = PA25's (0.7 b + 0.3, b
+# through s - 1). Residuals g_on = x_on - beta mkt_on, g15 = x15 - beta mkt15, e = x - beta mkt.
+# Peers P_10(i): PA25's ``p10`` peers (top 10 by the shrunk e^pca residual correlation over the
+# 252 sessions of xw to the rebuild row r, every 21 sessions, serving rows r + 1 .. r + 21;
+# weights proportional to the correlation; at least 5 with data). G_k,s = the weighted peer
+# mean of the residual of kind k on row s, with the peers serving s. Alternatives to the peers:
+# ``__etf`` the stock's ETF e*(i) (PA1's assignment, R^2 through t - 1) with G = x_on,e* -
+# beta_e mkt_on (beta_e: 252-session slope of the ETF's x on mkt through s - 1; the ETF's
+# overnight return is (1 + ret) open / close - 1 of its own row, as ``snapshot.etf_series``
+# builds r_1530); ``__lead`` PA57's industry leaders (dollar-volume-weighted, leave-one-out).
+# b_k = the 252-session OLS slope (at least 126) of the stock's residual of kind k on G_k,
+# same day, over tau <= t - 1, clipped to [0, 2]. sigma_k = 63-session sd of the stock's
+# residual of kind k through t - 1 (at least 40).
+#
+# Timing (decision 1; row t is traded at the close of t; nothing reads the close of t):
+#   form        peer term          own term   b      sigma    known at
+#   (main)      b G_on,t           g_on,t     b_on   sd g_on  09:30 of t (the open of t)
+#   __1530      b G15,t            g15,t      b_x    sd e     15:30 of t (last trade before it)
+#   __on1530    b G_on,t           g15,t      b_on   sd e     15:30 of t
+# Score = (b G - own) / sigma; ``__peer`` keeps the first term, ``__own`` minus the second,
+# on the same names. Then PA1's guards (STALE, YOUNG, PIN), demeaning and +-3 robust-sd
+# winsorising (``_pa5_fin``). No smoothing. Look-back: 252 + 1 for b, 252 for the peers, 252
+# for beta, 376 for PIN: within the 1,008-session cap.
+
+_PA59 = "r2_pa59_ll_overnight_peer_gap"
+
+
+def _pa59_mon(p, c: Ctx) -> np.ndarray:
+    """(T,) mkt_on: the equal-weighted mean of the clipped x_on over U."""
+
+    def f():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return np.nanmean(np.where(p.primary, _pa57_xon(p, c), np.nan), axis=1)
+
+    return c.get("r2pa59_mon", f, double=True)
+
+
+def _pa59_peer(p, c: Ctx, kind: str) -> np.ndarray:
+    """(T, N) G_kind: the P_10 correlation-weighted mean of the residual of kind ``kind``
+    (``on`` / ``15`` / ``x``) on row s, with the peers serving s (built through s - 1)."""
+
+    def f():
+        E = _pa57_e(p, c, kind)
+        T = E.shape[0]
+        out = np.full(E.shape, np.nan, dtype=np.float32)
+        for r, (qc, kd, a, need) in _pa25_groups(p, c, "p10").items():
+            t0, t1 = r + 1, min(r + 1 + _PA5_EVERY, T)
+            if t0 >= t1:
+                continue
+            out[t0:t1, qc] = _pa25_pm(np.asarray(E[t0:t1, qc], dtype=np.float64), kd, a, need)
+        return out
+
+    return c.get(f"r2pa59_G_{kind}", f)
+
+
+def _pa59_etf_xon(p, c: Ctx) -> np.ndarray:
+    """(T, K) the ETFs' overnight log return into row s: (1 + ret) open / close - 1 of the
+    row (previous close to the open, adjusted like ``snapshot.etf_series``'s r_1530)."""
+
+    def f():
+        from veyra.research import snapshot
+
+        ids = snapshot.etf_ids(ETFS)
+        ser = snapshot.etf_series(p, {k: ids[k] for k in ETFS})
+        out = np.full((p.T, len(ETFS)), np.nan)
+        for j, k in enumerate(ETFS):
+            s = ser[k]
+            with np.errstate(invalid="ignore", divide="ignore"):
+                r = np.where(s["close"] > 0, (1.0 + s["ret"]) * s["open"] / s["close"] - 1.0,
+                             np.nan)  # fmt: skip
+                out[:, j] = np.log1p(r)
+        return out
+
+    return c.get("r2pa59_etf_xon", f)
+
+
+def _pa59_etf_G(p, c: Ctx) -> np.ndarray:
+    """(T, N) G of ``__etf``: the overnight residual into row s of the stock's ETF e*(i)."""
+
+    def f():
+        ex = np.asarray(_etf(p, c, "x"), dtype=np.float64)
+        be = ops.delay(ops.ts_beta(ex, _pa25_mkt(p, c).astype(np.float64), 252, 126), 1)
+        ge = _pa59_etf_xon(p, c) - be * _pa59_mon(p, c)[:, None]
+        a = _assign(p, c, _CAND_ALL)[0].astype(np.int64)
+        v = np.take_along_axis(ge, np.clip(a, 0, None), axis=1)
+        return np.where(a >= 0, v, np.nan).astype(np.float32)
+
+    return c.get("r2pa59_G_etf", f)
+
+
+def _pa59_G(p, c: Ctx, peers: str, kind: str) -> np.ndarray:
+    if peers == "p10":
+        return _pa59_peer(p, c, kind)
+    if peers == "lead":
+        return _pa57_A(p, c, kind)
+    if kind != "on":
+        raise ValueError("the ETF peer term exists only overnight")
+    return _pa59_etf_G(p, c)
+
+
+def _pa59_b(p, c: Ctx, peers: str, kind: str) -> np.ndarray:
+    """(T, N) b at row t: the 252-session slope of the stock's residual of kind ``kind`` on
+    G of the same kind and day, over tau <= t - 1, clipped to [0, 2]."""
+
+    def f():
+        b = ops.ts_beta(_pa57_e(p, c, kind), _pa59_G(p, c, peers, kind), 252, 126)
+        return np.clip(ops.delay(b, 1), 0.0, 2.0)
+
+    return c.get(f"r2pa59_b_{peers}_{kind}", f)
+
+
+def _pa59_sd(p, c: Ctx, kind: str) -> np.ndarray:
+    return c.get(f"r2pa59_sd_{kind}",
+                 lambda: ops.delay(ops.ts_std(_pa57_e(p, c, kind), 63, 40), 1))  # fmt: skip
+
+
+_PA59_FORMS = {  # form -> (peer kind, own kind, b kind, sigma kind)
+    "on": ("on", "on", "on", "on"),
+    "1530": ("15", "15", "x", "x"),
+    "on1530": ("on", "15", "on", "x"),
+}
+
+
+def _pa59(p, c: Ctx, form: str = "on", peers: str = "p10", leg: str = "both",
+          tier: str | None = None) -> np.ndarray:  # fmt: skip
+    """The PA59 score (see the section notes): ``leg`` both / peer / own; ``tier`` S (63-session
+    dollar volume through t - 1 below the U median), gated."""
+    kp, ko, kb, ks = _PA59_FORMS[form]
+    G = _pa59_G(p, c, peers, kp)
+    b = _pa59_b(p, c, peers, kb)
+    own = _pa57_e(p, c, ko)
+    sd = _pa59_sd(p, c, ks)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        pt, ot = b * G / sd, own / sd
+        ok = np.isfinite(pt) & np.isfinite(ot)
+        s = {"both": pt - ot, "peer": pt, "own": -ot}[leg]
+    s = _pa5_fin(p, c, np.where(ok, s, np.nan))
+    if tier is not None:
+        dvm = ops.delay(ops.ts_mean(p.dv, 63, 40), 1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(np.where(p.primary, dvm, np.nan), axis=1, keepdims=True)
+        s = ops.gate(s, dvm < med)
+    return s
+
+
+# ---- batch 1 (planned before any result, including 2 controls: the own-gap legs)
+
+
+@alpha(_PA59, FAMILY, "PA59", "Overnight peer gap (ON-t): (b x the P_10 peers' overnight "
+       "market residual into t - the stock's own) / sd of its overnight residual; b = "
+       "252-session slope of own on peers' overnight residual, clipped to [0, 2]",
+       horizon="1-2d")  # fmt: skip
+def pa59_main(p, c):
+    return _pa59(p, c)
+
+
+@alpha(f"{_PA59}__mkt", FAMILY, "PA59", "PA59 (ON-t) neutralised to market + style",
+       neutral="market+style", horizon="1-2d")  # fmt: skip
+def pa59_mkt(p, c):
+    return _pa59(p, c)
+
+
+@alpha(f"{_PA59}__peer", FAMILY, "PA59", "PA59's peer leg alone: b x the peers' overnight "
+       "residual into t / sd (catch-up with the peers)", horizon="1-2d")  # fmt: skip
+def pa59_peer(p, c):
+    return _pa59(p, c, leg="peer")
+
+
+@alpha(f"{_PA59}__own", FAMILY, "PA59", "Control, PA59's own leg alone: minus the stock's "
+       "overnight residual into t / sd (gap reversal), on the same names", horizon="1-2d")  # fmt: skip
+def pa59_own(p, c):
+    return _pa59(p, c, leg="own")
+
+
+@alpha(f"{_PA59}__1530", FAMILY, "PA59", "PA59 at 15:30: (b x the peers' residual from the "
+       "close of t-1 to 15:30 of t - the stock's own) / sd; b on full-day residuals",
+       horizon="1-2d")  # fmt: skip
+def pa59_1530(p, c):
+    return _pa59(p, c, form="1530")
+
+
+@alpha(f"{_PA59}__1530_mkt", FAMILY, "PA59", "PA59 at 15:30, market + style",
+       neutral="market+style", horizon="1-2d")  # fmt: skip
+def pa59_1530_mkt(p, c):
+    return _pa59(p, c, form="1530")
+
+
+@alpha(f"{_PA59}__1530_peer", FAMILY, "PA59", "PA59 at 15:30, the peer leg alone: b x the "
+       "peers' residual from the close of t-1 to 15:30 of t / sd", horizon="1-2d")  # fmt: skip
+def pa59_1530_peer(p, c):
+    return _pa59(p, c, form="1530", leg="peer")
+
+
+@alpha(f"{_PA59}__1530_own", FAMILY, "PA59", "Control, PA59 at 15:30, the own leg alone: minus "
+       "the stock's residual from the close of t-1 to 15:30 of t / sd, on the same names",
+       horizon="1-2d")  # fmt: skip
+def pa59_1530_own(p, c):
+    return _pa59(p, c, form="1530", leg="own")
+
+
+@alpha(f"{_PA59}__on1530", FAMILY, "PA59", "PA59, the unfilled overnight news: (b x the peers' "
+       "overnight residual into t - the stock's residual from the close of t-1 to 15:30 of "
+       "t) / sd", horizon="1-2d")  # fmt: skip
+def pa59_on1530(p, c):
+    return _pa59(p, c, form="on1530")
+
+
+@alpha(f"{_PA59}__etf", FAMILY, "PA59", "PA59 (ON-t) with the stock's sector or industry ETF "
+       "e*(i) in place of the peers: (b x the ETF's overnight residual - own) / sd",
+       horizon="1-2d")  # fmt: skip
+def pa59_etf(p, c):
+    return _pa59(p, c, peers="etf")
+
+
+@alpha(f"{_PA59}__lead", FAMILY, "PA59", "PA59 (ON-t) with PA57's industry leaders (top 30% of "
+       "an sic2 by dollar volume, leave-one-out) as the peers", horizon="1-2d")  # fmt: skip
+def pa59_lead(p, c):
+    return _pa59(p, c, peers="lead")
+
+
+@alpha(f"{_PA59}__s", FAMILY, "PA59", "PA59 (ON-t) on the less liquid half (63-session dollar "
+       "volume below the U median, tier S), gated", gated=True, horizon="1-2d")  # fmt: skip
+def pa59_s(p, c):
+    return _pa59(p, c, tier="S")
+
+
+# ---- batch 2 (post-hoc, after batch 1 and the diagnostics in the report). The two legs' daily
+# P&L correlate -0.71 and the main's P&L is 0.95 the own leg's: with sigma_on scaling the own
+# gap has several times the peer term's dispersion, so the catalogue's sum ranks almost by the
+# own gap. ``__bal`` gives the legs equal weight (each robust-z per row, clipped at +-3, then
+# summed); ``__peer_xo`` keeps the part of the peer term not explained by the own gap (per-row
+# OLS residual of the peer term on the own term over the scored names); ``__b1`` sets b = 1.
+
+
+def _pa59_rz(v: np.ndarray) -> np.ndarray:
+    """Each row standardised to (v - median) / (1.4826 MAD), clipped at +-3."""
+    out = np.full(v.shape, np.nan)
+    for t in range(v.shape[0]):
+        ok = np.isfinite(v[t])
+        if ok.sum() < 20:
+            continue
+        med = np.median(v[t, ok])
+        mad = 1.4826 * np.median(np.abs(v[t, ok] - med))
+        if mad > 0:
+            out[t] = np.clip((v[t] - med) / mad, -3.0, 3.0)
+    return out
+
+
+def _pa59x(p, c: Ctx, form: str = "on", how: str = "bal", b1: bool = False) -> np.ndarray:
+    """Batch-2 forms of the PA59 score: ``how`` bal (equal-weight robust-z legs), xo (the peer
+    term net of the own term, per-row OLS residual) or both (the catalogue's sum)."""
+    kp, ko, kb, ks = _PA59_FORMS[form]
+    G = _pa59_G(p, c, "p10", kp)
+    b = 1.0 if b1 else _pa59_b(p, c, "p10", kb)
+    own = _pa57_e(p, c, ko)
+    sd = _pa59_sd(p, c, ks)
+    bad = _guards(p, c) | ~p.primary
+    with np.errstate(invalid="ignore", divide="ignore"):
+        pt = np.asarray(b * G / sd, dtype=np.float64)
+        ot = -np.asarray(own / sd, dtype=np.float64)
+    ok = np.isfinite(pt) & np.isfinite(ot) & ~bad
+    pt, ot = np.where(ok, pt, np.nan), np.where(ok, ot, np.nan)
+    if how == "both":
+        s = pt + ot
+    elif how == "bal":
+        s = _pa59_rz(pt) + _pa59_rz(ot)
+    else:
+        s = np.full(pt.shape, np.nan)
+        for t in range(pt.shape[0]):
+            m_ = ok[t]
+            if m_.sum() < 50:
+                continue
+            A = np.column_stack([np.ones(m_.sum()), ot[t, m_]])
+            coef = np.linalg.lstsq(A, pt[t, m_], rcond=None)[0]
+            s[t, m_] = pt[t, m_] - A @ coef
+    return _pa5_fin(p, c, s)
+
+
+@alpha(f"{_PA59}__bal", FAMILY, "PA59", "PA59 (ON-t) with the two legs at equal weight: robust "
+       "z of the peer term (b x peers' overnight residual / sd) plus robust z of minus the own "
+       "overnight residual / sd", horizon="1-2d")  # fmt: skip
+def pa59_bal(p, c):
+    return _pa59x(p, c)
+
+
+@alpha(f"{_PA59}__1530_bal", FAMILY, "PA59", "PA59 at 15:30 with the two legs at equal weight "
+       "(robust z of each, summed)", horizon="1-2d")  # fmt: skip
+def pa59_1530_bal(p, c):
+    return _pa59x(p, c, form="1530")
+
+
+@alpha(f"{_PA59}__peer_xo", FAMILY, "PA59", "PA59's peer leg (ON-t) net of the own gap: each "
+       "day's cross-sectional OLS residual of the peer term on minus the own overnight "
+       "residual", horizon="1-2d")  # fmt: skip
+def pa59_peer_xo(p, c):
+    return _pa59x(p, c, how="xo")
+
+
+@alpha(f"{_PA59}__1530_peer_xo", FAMILY, "PA59", "PA59's peer leg at 15:30 net of the own "
+       "move to 15:30 (each day's cross-sectional OLS residual)", horizon="1-2d")  # fmt: skip
+def pa59_1530_peer_xo(p, c):
+    return _pa59x(p, c, form="1530", how="xo")
+
+
+@alpha(f"{_PA59}__b1", FAMILY, "PA59", "PA59 (ON-t) with b = 1: (the peers' overnight residual "
+       "- the stock's own) / sd", horizon="1-2d")  # fmt: skip
+def pa59_b1(p, c):
+    return _pa59x(p, c, how="both", b1=True)
+
+
+# ---- batch 3 (post-hoc plateau of ``__bal``: the peer leg's weight against the own leg's)
+
+
+def _pa59_balw(p, c: Ctx, wp: float, form: str = "on") -> np.ndarray:
+    """``__bal`` with the peer leg's robust z weighted ``wp`` (the own leg's weight 1)."""
+    kp, ko, kb, ks = _PA59_FORMS[form]
+    G = _pa59_G(p, c, "p10", kp)
+    b = _pa59_b(p, c, "p10", kb)
+    own = _pa57_e(p, c, ko)
+    sd = _pa59_sd(p, c, ks)
+    bad = _guards(p, c) | ~p.primary
+    with np.errstate(invalid="ignore", divide="ignore"):
+        pt = np.asarray(b * G / sd, dtype=np.float64)
+        ot = -np.asarray(own / sd, dtype=np.float64)
+    ok = np.isfinite(pt) & np.isfinite(ot) & ~bad
+    s = wp * _pa59_rz(np.where(ok, pt, np.nan)) + _pa59_rz(np.where(ok, ot, np.nan))
+    return _pa5_fin(p, c, s)
+
+
+@alpha(f"{_PA59}__bal_p05", FAMILY, "PA59", "PA59 balanced legs (ON-t) with the peer leg at "
+       "half the own leg's weight", horizon="1-2d")  # fmt: skip
+def pa59_bal_p05(p, c):
+    return _pa59_balw(p, c, 0.5)
+
+
+@alpha(f"{_PA59}__bal_p2", FAMILY, "PA59", "PA59 balanced legs (ON-t) with the peer leg at "
+       "twice the own leg's weight", horizon="1-2d")  # fmt: skip
+def pa59_bal_p2(p, c):
+    return _pa59_balw(p, c, 2.0)
