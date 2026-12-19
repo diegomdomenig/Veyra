@@ -3853,3 +3853,489 @@ def fq66_xold_big(p, c):
 @_fq66("__xold_small", "__xold outside the 1,000 largest names only", gated=True)
 def fq66_xold_small(p, c):
     return ops.gate(fq66_xold(p, c), ~_fq53_top(c))
+
+
+# --------------------------------------------------------------------------- FQ83 knn_peer_value_gap
+# SIC codes group firms with different economics and split firms with the same. The 20 nearest
+# neighbours in the space of margins, growth, asset mix and size are better comparables; a firm
+# priced below them converges (cf. Bhojraj and Lee 2002). Report:
+# docs/alpha_research/reports/fu_levels/FQ83.md.
+# Timing (decision 15): one frame row per (cik, period end) with TTM revenue, assets and cash
+# all tagged, dated t_Q = the latest ``avail`` of those three; every other input of the period
+# (gross profit, operating income, SG&A, R&D, PP&E, capex, debt, short-term investments) and
+# the revenue a year earlier count only if public by t_Q. Input rows whose period end is less
+# than 10 days before their ``avail`` are dropped (FQ16). Peers are formed on the last session
+# of each month from that session's laid features (filings public by the session before) and
+# used from that session to the session before the next formation; candidates need a finite
+# multiple at the formation session (market cap at the previous close). The daily multiple
+# uses EV at the previous close and the latest laid gross profit and net debt.
+# Look-back: TTM flows and the revenue a year earlier (at most 8 quarters of flows); the panel
+# rule drops a period 500 days after its end. Inside the 4-year cap.
+
+_FQ83_ITEMS = [
+    "revenue_ttm", "assets", "cash", "gross_profit_ttm", "op_income_ttm", "sga_ttm", "rnd_ttm",
+    "ppe", "capex_ttm", "lt_debt", "debt_current", "st_investments",
+]  # fmt: skip
+_FQ83_CORE = ("revenue_ttm", "assets", "cash")  # a row exists once all three are public
+_FQ83_FEATS = ("lna", "gm", "om", "sga", "rd", "g", "ppa", "cxa", "dta", "ato", "cxr")
+_FQ83_K = 20  # peers
+_FQ83_CLUSTERS = 30  # variant e
+
+
+def _fq83_frame() -> pl.DataFrame:
+    """One row per (cik, period end) with the core items tagged, ``av`` (t_Q), ``id`` (the
+    CIK, to exclude a firm's own share classes from its peers) and, with inputs not public by
+    t_Q treated as untagged (nz: counted 0):
+
+    - features: ``lna`` = ln A; ``gm`` = GP / revenue; ``om`` = OI / revenue; ``sga`` =
+      nz(SG&A) / revenue; ``rd`` = nz(R&D) / revenue; ``g`` = revenue / revenue a year
+      earlier - 1; ``ppa`` = PP&E / A; ``cxa`` = CASHX / A; ``dta`` = DEBT / A; ``ato`` =
+      revenue / A; ``cxr`` = nz(capex) / revenue (revenue-based ratios need revenue > 0, A > 0
+      for the asset ratios);
+    - multiples' inputs: ``gp`` (TTM gross profit), ``rev`` (TTM revenue), ``nd`` = DEBT -
+      CASHX (DEBT = nz(lt_debt) + nz(debt_current), CASHX = cash + nz(st_investments))."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    w = _fq66_wide(_FQ83_ITEMS)
+    base = w.select("cik", "end", "revenue_ttm", "revenue_ttm__av")
+    core = pl.all_horizontal(*[pl.col(c).is_not_null() for c in _FQ83_CORE])
+    out = w.filter(core).with_columns(_mx(*[f"{c}__av" for c in _FQ83_CORE]).alias("tq"))
+    j = D.lag_join(base, ["revenue_ttm"], 4).select(
+        "cik", "end", pl.col("revenue_ttm__l").alias("rev_l4"),
+        pl.col("revenue_ttm__av__l").alias("rev_l4__av"),
+    )  # fmt: skip
+    out = out.join(j, on=["cik", "end"], how="left")
+    tq = pl.col("tq")
+    v = _fq66_pub
+    zero = pl.lit(0.0)
+
+    def nz(it: str) -> pl.Expr:
+        return pl.coalesce(v(it), zero)
+
+    rev, a = pl.col("revenue_ttm"), pl.col("assets")
+    rp, ap = rev > 0, a > 0
+    revl = pl.when(pl.col("rev_l4__av") <= tq).then(pl.col("rev_l4"))
+    debt = nz("lt_debt") + nz("debt_current")
+    cashx = pl.col("cash") + nz("st_investments")
+    gp = v("gross_profit_ttm")
+    return out.select(
+        "cik", "end", tq.alias("av"), pl.col("cik").cast(pl.Float64).alias("id"),
+        pl.when(ap).then(a.log()).alias("lna"),
+        pl.when(rp).then(gp / rev).alias("gm"),
+        pl.when(rp).then(v("op_income_ttm") / rev).alias("om"),
+        pl.when(rp).then(_fq66_pos(nz("sga_ttm")) / rev).alias("sga"),
+        pl.when(rp).then(_fq66_pos(nz("rnd_ttm")) / rev).alias("rd"),
+        pl.when(rp & (revl > 0)).then(rev / revl - 1.0).alias("g"),
+        pl.when(ap).then(v("ppe") / a).alias("ppa"),
+        pl.when(ap).then(cashx / a).alias("cxa"),
+        pl.when(ap).then(debt / a).alias("dta"),
+        pl.when(ap).then(rev / a).alias("ato"),
+        pl.when(rp).then(_fq66_pos(nz("capex_ttm")) / rev).alias("cxr"),
+        gp.alias("gp"),
+        rev.alias("rev"),
+        (debt - cashx).alias("nd"),
+    )  # fmt: skip
+
+
+def _fq83_lay(p, q: str) -> np.ndarray:
+    """Frame column ``q`` laid on the panel (latest row available by the session), uncached;
+    float64."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    fr = _FRAME.get("fq83")
+    if fr is None:
+        fr = _FRAME["fq83"] = _fq83_frame()
+    return D.lay(p, fr.select("cik", "end", pl.col(q).alias("x"), pl.col("av").alias("avail")))[0]
+
+
+def _fq83_raw(p, c: Ctx, q: str) -> np.ndarray:
+    """Frame column ``q`` on the panel, cached (``id`` kept in float64)."""
+    return c.get(f"r2fq83_lay_{q}", lambda: _fq83_lay(p, q), double=q == "id")
+
+
+def _fq83_ends(p) -> np.ndarray:
+    """Formation rows: the last session of each month."""
+    month = p.dates.astype("datetime64[M]")
+    return np.flatnonzero(np.r_[month[1:] != month[:-1], True])
+
+
+def _fq83_y(p, c: Ctx, den: str = "gp", lag: int = 1) -> np.ndarray:
+    """ln(EV / ``den``) (``den`` "gp": TTM gross profit; "rev": TTM revenue), ``den`` > 0, EV =
+    market cap ``lag`` closes back + net debt, floored at 0.1 x market cap; ex-financials."""
+
+    def f():
+        mc = _fq53_mc(c, lag)
+        ev = np.maximum(mc + _fq83_raw(p, c, "nd"), 0.1 * mc)
+        d = _fq83_raw(p, c, den)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            y = np.where(d > 0, np.log(ev / d), np.nan)
+        return np.where(_fq53_exfin(c), y, np.nan).astype(np.float32)
+
+    return c.get(f"r2fq83_y_{den}{lag}", f)
+
+
+def _fq83_feats(p, c: Ctx) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(rows, X, id) at the formation rows: X (n_rows, N, 11) the features winsorised at the
+    1st and 99th percentiles and z-scored over eligible names (universe, ex-financials, assets
+    tagged), missing set to 0, NaN for ineligible names; ``id`` the CIK (n_rows, N). Laid
+    columns are read through a lean view (not cached)."""
+
+    def f():
+        cl = _Fq66Lean(c)
+        rows = _fq83_ends(p)
+        ids = cl.get("r2fq83_lay_id", lambda: _fq83_lay(p, "id"), double=True)[rows]
+        raw = {q: cl.get(f"r2fq83_lay_{q}", lambda q=q: _fq83_lay(p, q))[rows] for q in _FQ83_FEATS}
+        elig = c.univ[rows] & _fq53_exfin(c)[rows] & np.isfinite(raw["lna"]) & np.isfinite(ids)
+        X = np.full((rows.size, ids.shape[1], len(_FQ83_FEATS)), np.nan, dtype=np.float32)
+        for i in range(rows.size):
+            e = elig[i]
+            if e.sum() < 3 * _FQ83_K:
+                continue
+            for j, q in enumerate(_FQ83_FEATS):
+                x = raw[q][i, e].astype(np.float64)
+                fin = np.isfinite(x)
+                z = np.zeros(x.size)
+                if fin.sum() >= 10:
+                    lo, hi = np.percentile(x[fin], [1, 99])
+                    xw = np.clip(x[fin], lo, hi)
+                    sd = xw.std()
+                    if sd > 0:
+                        z[fin] = (xw - xw.mean()) / sd
+                X[i, e, j] = z
+        return rows, X, ids
+
+    return c.get("r2fq83_feats", f)
+
+
+def _fq83_peers(p, c: Ctx, y: np.ndarray, key: str, k: int = _FQ83_K, sic1: bool = False,
+                feats: tuple[int, ...] | None = None) -> list:  # fmt: skip
+    """Per formation row t0: (t0, t1, targets, peers): the eligible names (column indices),
+    and for each its ``k`` nearest candidates by Euclidean distance over the features (column
+    indices; -1 where fewer exist). Candidates: eligible names with a finite ``y`` at t0, other
+    CIKs, and with ``sic1`` the same 1-digit SIC. Used on rows t0 .. t1 - 1. Cached."""
+
+    def f():
+        rows, X, ids = _fq83_feats(p, c)
+        sic = c.sic
+        out = []
+        for i, t0 in enumerate(rows):
+            t1 = int(rows[i + 1]) if i + 1 < rows.size else y.shape[0]
+            Xi = X[i] if feats is None else X[i][:, list(feats)]
+            tg = np.flatnonzero(np.isfinite(Xi[:, 0]))
+            cand = tg[np.isfinite(y[t0, tg])]
+            if cand.size < 3 * k:
+                continue
+            A, B = Xi[tg].astype(np.float64), Xi[cand].astype(np.float64)
+            d2 = (A * A).sum(1)[:, None] + (B * B).sum(1)[None, :] - 2.0 * A @ B.T
+            d2[ids[i, tg][:, None] == ids[i, cand][None, :]] = np.inf
+            if sic1:
+                s1 = sic[t0] // 10
+                d2[s1[tg][:, None] != s1[cand][None, :]] = np.inf
+            nn = np.argpartition(d2, k - 1, axis=1)[:, :k]
+            pe = cand[nn]
+            pe[~np.isfinite(np.take_along_axis(d2, nn, axis=1))] = -1
+            out.append((int(t0), t1, tg, pe.astype(np.int32)))
+        return out
+
+    return c.get(f"r2fq83_peers_{key}", f)
+
+
+def _fq83_gap(y: np.ndarray, forms: list, pz: bool = False) -> np.ndarray:
+    """score[t, i] = median over i's peers of y[t] - y[t, i] (at least half the peers with a
+    finite y); with ``pz`` divided by the peers' scaled MAD (floored at 0.1)."""
+    import warnings
+
+    out = np.full(y.shape, np.nan, dtype=np.float32)
+    for t0, t1, tg, pe in forms:
+        Y = y[t0:t1]
+        V = Y[:, np.where(pe >= 0, pe, 0)]
+        V[:, pe < 0] = np.nan
+        n = np.isfinite(V).sum(axis=2)
+        with np.errstate(invalid="ignore", divide="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med = np.nanmedian(V, axis=2)
+            s = med - Y[:, tg]
+            if pz:
+                mad = 1.4826 * np.nanmedian(np.abs(V - med[..., None]), axis=2)
+                s = s / np.maximum(mad, 0.1)
+        s[n < (pe.shape[1] + 1) // 2] = np.nan
+        out[t0:t1, tg] = s
+    return out
+
+
+def _fq83_score(p, c: Ctx, key: str, den: str = "gp", lag: int = 1, pz: bool = False,
+                **kw) -> np.ndarray:  # fmt: skip
+    """The peer gap of ln(EV / ``den``) (``_fq83_gap``), peers by ``_fq83_peers(**kw)``."""
+
+    def f():
+        y = _fq83_y(p, c, den, lag)
+        return _fq83_gap(y, _fq83_peers(p, c, y, f"{den}{lag}_{key}", **kw), pz)
+
+    return c.get(f"r2fq83_s_{den}{lag}_{key}_{int(pz)}", f)
+
+
+def _fq83_kmeans(X: np.ndarray, k: int, iters: int = 50, seed: int = 0) -> np.ndarray:
+    """Labels of a k-means fit (k-means++ start, fixed seed, Lloyd iterations)."""
+    rng = np.random.default_rng(seed)
+    n = X.shape[0]
+    C = [X[rng.integers(n)]]
+    d2 = ((X - C[0]) ** 2).sum(1)
+    for _ in range(1, k):
+        C.append(X[rng.choice(n, p=d2 / d2.sum())] if d2.sum() > 0 else X[rng.integers(n)])
+        d2 = np.minimum(d2, ((X - C[-1]) ** 2).sum(1))
+    C = np.array(C)
+    lab = np.zeros(n, dtype=np.int64)
+    for it in range(iters):
+        D2 = (X * X).sum(1)[:, None] + (C * C).sum(1)[None, :] - 2.0 * X @ C.T
+        new = D2.argmin(1)
+        if it and (new == lab).all():
+            break
+        lab = new
+        for j in range(k):
+            m = lab == j
+            if m.any():
+                C[j] = X[m].mean(0)
+    return lab
+
+
+def _fq83_cluster(p, c: Ctx, den: str = "gp") -> np.ndarray:
+    """Variant e: median ln(EV / ``den``) of the name's k-means cluster (30 clusters fitted on
+    the eligible names at each formation) less its own, the median over cluster members with
+    a finite multiple (at least 5)."""
+
+    def f():
+        y = _fq83_y(p, c, den)
+        rows, X, _ = _fq83_feats(p, c)
+        out = np.full(y.shape, np.nan, dtype=np.float32)
+        for i, t0 in enumerate(rows):
+            t1 = int(rows[i + 1]) if i + 1 < rows.size else y.shape[0]
+            tg = np.flatnonzero(np.isfinite(X[i][:, 0]))
+            if tg.size < 3 * _FQ83_CLUSTERS:
+                continue
+            lab = _fq83_kmeans(X[i][tg].astype(np.float64), _FQ83_CLUSTERS)
+            for t in range(t0, t1):
+                yt = y[t, tg]
+                med = np.full(_FQ83_CLUSTERS, np.nan)
+                for j in range(_FQ83_CLUSTERS):
+                    v = yt[(lab == j) & np.isfinite(yt)]
+                    if v.size >= 5:
+                        med[j] = np.median(v)
+                out[t, tg] = med[lab] - yt
+        return out
+
+    return c.get(f"r2fq83_km_{den}", f)
+
+
+def _fq83_sic(p, c: Ctx, lag: int = 1) -> np.ndarray:
+    """Control: the same multiple against its industry: median ln(EV / GP) of the 2-digit SIC
+    that session (at least 8 names, else the 1-digit group) less its own (-``ind(y)``)."""
+    return c.get(f"r2fq83_sic{lag}", lambda: -_ind(_fq83_y(p, c, "gp", lag), c.sic, c.univ))
+
+
+def _fq83(name: str, desc: str, **kw):
+    return alpha(f"r2_fq83_knn_peer_value_gap{name}", FAMILY, "FQ83", desc, horizon="3-12m", **kw)
+
+
+@_fq83("", "Median ln(EV / gross profit) of the 20 nearest firms (other CIKs) in a space of "
+       "11 z-scored fundamentals (size, margins, SG&A and R&D intensity, revenue growth, asset "
+       "mix, leverage, turnover, capex intensity), formed monthly, less the firm's own; daily "
+       "EV at the previous close; ex-financials (variant a)")  # fmt: skip
+def fq83_main(p, c):
+    return _fq83_score(p, c, "k20")
+
+
+@_fq83("__k10", "As the main score with the 10 nearest firms (variant b)")
+def fq83_k10(p, c):
+    return _fq83_score(p, c, "k10", k=10)
+
+
+@_fq83("__k40", "As the main score with the 40 nearest firms (variant b)")
+def fq83_k40(p, c):
+    return _fq83_score(p, c, "k40", k=40)
+
+
+@_fq83("__sic1", "As the main score with peers restricted to the same 1-digit SIC (variant c)")
+def fq83_sic1(p, c):
+    return _fq83_score(p, c, "sic1", sic1=True)
+
+
+@_fq83("__evrev", "As the main score on ln(EV / revenue), so loss-makers and firms without a "
+       "gross-profit tag are included (variant d)")  # fmt: skip
+def fq83_evrev(p, c):
+    return _fq83_score(p, c, "k20", den="rev")
+
+
+@_fq83("__kmeans", "Median ln(EV / gross profit) of the firm's k-means cluster (30 clusters in "
+       "the same feature space, refitted monthly) less its own (variant e)")  # fmt: skip
+def fq83_kmeans(p, c):
+    return _fq83_cluster(p, c)
+
+
+@_fq83("__pz", "The main gap divided by the dispersion (scaled MAD, floored at 0.1) of the "
+       "peers' multiples: cheapness in units of how tightly the peers are priced")  # fmt: skip
+def fq83_pz(p, c):
+    return _fq83_score(p, c, "k20", pz=True)
+
+
+@_fq83("__mkt", "The main score neutralised to market and styles instead of industry: the "
+       "peers cross SIC lines, so industry neutralisation re-imposes the SIC view",
+       neutral="market+style")  # fmt: skip
+def fq83_mkt(p, c):
+    return fq83_main(p, c)
+
+
+@_fq83("__small", "The main score outside the 1,000 largest names only", gated=True)
+def fq83_small(p, c):
+    return ops.gate(fq83_main(p, c), ~_fq53_top(c))
+
+
+@_fq83("__big", "The main score in the 1,000 largest names by previous-close market cap only",
+       gated=True)  # fmt: skip
+def fq83_big(p, c):
+    return ops.gate(fq83_main(p, c), _fq53_top(c))
+
+
+@_fq83("__evrev_small", "__evrev outside the 1,000 largest names only (variant d's expected "
+       "home)", gated=True)  # fmt: skip
+def fq83_evrev_small(p, c):
+    return ops.gate(fq83_evrev(p, c), ~_fq53_top(c))
+
+
+@_fq83("__ctrl_sic", "Control (doubt test): median ln(EV / gross profit) of the 2-digit SIC "
+       "industry (at least 8 names, else the 1-digit group) less the firm's own")  # fmt: skip
+def fq83_ctrl_sic(p, c):
+    return _fq83_sic(p, c)
+
+
+@_fq83("__ctrl_sic_small", "__ctrl_sic outside the 1,000 largest names only", gated=True)
+def fq83_ctrl_sic_small(p, c):
+    return ops.gate(fq83_ctrl_sic(p, c), ~_fq53_top(c))
+
+
+@_fq83("__ctrl_sic_mkt", "__ctrl_sic neutralised to market and styles (compare with __mkt)",
+       neutral="market+style")  # fmt: skip
+def fq83_ctrl_sic_mkt(p, c):
+    return fq83_ctrl_sic(p, c)
+
+
+@_fq83("__ctrl_y", "Control: minus ln(EV / gross profit), plain value with no peer adjustment")
+def fq83_ctrl_y(p, c):
+    return -_fq83_y(p, c)
+
+
+@_fq83("__xsic", "Rank of the main score less its fit on the rank of __ctrl_sic: what the "
+       "kNN peers add over the industry median")  # fmt: skip
+def fq83_xsic(p, c):
+    return _fq46_resid(p, c, fq83_main(p, c), [fq83_ctrl_sic(p, c)], "fq83_xsic")
+
+
+@_fq83("__plag21", "Doubt test: the main score with market cap 21 sessions old in every "
+       "multiple: is the gap a slow value signal or a recent-price reversal?")  # fmt: skip
+def fq83_plag21(p, c):
+    return _fq83_score(p, c, "k20", lag=21)
+
+
+@_fq83("__ctrl_sic_plag21", "Doubt test: __ctrl_sic with market cap 21 sessions old")
+def fq83_ctrl_sic_plag21(p, c):
+    return _fq83_sic(p, c, lag=21)
+
+
+# second round, after the first results: the main earns 0.16 at h0, as much as the same multiple
+# against its SIC industry (__ctrl_sic 0.16, P&L correlation 0.96, 0.03 left after it): the doubt
+# test fires. 84% of the peers sit outside the firm's 2-digit SIC, yet the score is mostly the
+# firm's own multiple (daily rank correlation 0.87 with -y). It is anti-momentum (P&L correlation
+# -0.70 with 12-1 momentum) and lives in ranks 1,001-2,000 (0.62, the largest 1,000 -0.32); with
+# a month-old price it loses (-0.11). What do the peers add at equal momentum and own multiple?
+
+
+@_fq83("__xmom", "Rank of the main score less its fit on the rank of 12-1 momentum")
+def fq83_xmom(p, c):
+    return _fq46_resid(p, c, fq83_main(p, c), [_fq4_mom(c)], "fq83_xmom")
+
+
+@_fq83("__ctrl_sic_xmom", "Control: __ctrl_sic at equal 12-1 momentum (rank residual)")
+def fq83_ctrl_sic_xmom(p, c):
+    return _fq46_resid(p, c, fq83_ctrl_sic(p, c), [_fq4_mom(c)], "fq83_ctrl_sic_xmom")
+
+
+@_fq83("__xsic_mom", "Rank of the main score less its fit on the ranks of __ctrl_sic and 12-1 "
+       "momentum: what the kNN peers add at equal industry gap and momentum")  # fmt: skip
+def fq83_xsic_mom(p, c):
+    xs = [fq83_ctrl_sic(p, c), _fq4_mom(c)]
+    return _fq46_resid(p, c, fq83_main(p, c), xs, "fq83_xsic_mom")
+
+
+@_fq83("__xy", "Rank of the main score less its fit on the rank of the firm's own multiple "
+       "(__ctrl_y): the peers' multiple at equal own multiple")  # fmt: skip
+def fq83_xy(p, c):
+    return _fq46_resid(p, c, fq83_main(p, c), [fq83_ctrl_y(p, c)], "fq83_xy")
+
+
+@_fq83("__xmom_small", "__xmom outside the 1,000 largest names only", gated=True)
+def fq83_xmom_small(p, c):
+    return ops.gate(fq83_xmom(p, c), ~_fq53_top(c))
+
+
+@_fq83("__ctrl_sic_xmom_small", "__ctrl_sic_xmom outside the 1,000 largest names only",
+       gated=True)  # fmt: skip
+def fq83_ctrl_sic_xmom_small(p, c):
+    return ops.gate(fq83_ctrl_sic_xmom(p, c), ~_fq53_top(c))
+
+
+@_fq83("__xsic_small", "__xsic outside the 1,000 largest names only: do the kNN peers add over "
+       "the industry median where the gap earns?", gated=True)  # fmt: skip
+def fq83_xsic_small(p, c):
+    return ops.gate(fq83_xsic(p, c), ~_fq53_top(c))
+
+
+@_fq83("__nosize", "As the main score with peers found without size (ln assets): neighbours "
+       "by economics only")  # fmt: skip
+def fq83_nosize(p, c):
+    return _fq83_score(p, c, "nosize", feats=tuple(range(1, len(_FQ83_FEATS))))
+
+
+@_fq83("__evrev_xmom", "__evrev (ln(EV / revenue), loss-makers included, the broadest book) at "
+       "equal 12-1 momentum")  # fmt: skip
+def fq83_evrev_xmom(p, c):
+    return _fq46_resid(p, c, fq83_evrev(p, c), [_fq4_mom(c)], "fq83_evrev_xmom")
+
+
+# third round, robustness of the ranks 1,001-2,000 forms: __small 0.62 (482 names a session) and
+# __evrev_small 0.58 (660 names, residual after momentum and reversal 0.91). Plateau over the
+# number of peers, the industry-median control of the same multiple, and the month-old price.
+
+
+def _fq83_sic_den(p, c: Ctx, den: str, lag: int = 1) -> np.ndarray:
+    """``_fq83_sic`` for ln(EV / ``den``)."""
+    return c.get(f"r2fq83_sic_{den}{lag}", lambda: -_ind(_fq83_y(p, c, den, lag), c.sic, c.univ))
+
+
+@_fq83("__evrev_k10_small", "__evrev with the 10 nearest firms, outside the 1,000 largest "
+       "names only", gated=True)  # fmt: skip
+def fq83_evrev_k10_small(p, c):
+    return ops.gate(_fq83_score(p, c, "k10", den="rev", k=10), ~_fq53_top(c))
+
+
+@_fq83("__evrev_k40_small", "__evrev with the 40 nearest firms, outside the 1,000 largest "
+       "names only", gated=True)  # fmt: skip
+def fq83_evrev_k40_small(p, c):
+    return ops.gate(_fq83_score(p, c, "k40", den="rev", k=40), ~_fq53_top(c))
+
+
+@_fq83("__ctrl_sic_evrev_small", "Control (doubt test of __evrev_small): median ln(EV / "
+       "revenue) of the 2-digit SIC industry less the firm's own, outside the 1,000 largest "
+       "names only", gated=True)  # fmt: skip
+def fq83_ctrl_sic_evrev_small(p, c):
+    return ops.gate(_fq83_sic_den(p, c, "rev"), ~_fq53_top(c))
+
+
+@_fq83("__evrev_plag21_small", "Doubt test: __evrev_small with market cap 21 sessions old",
+       gated=True)  # fmt: skip
+def fq83_evrev_plag21_small(p, c):
+    return ops.gate(_fq83_score(p, c, "k20", den="rev", lag=21), ~_fq53_top(c))
+
+
+@_fq83("__ctrl_sic_evrev", "Control (doubt test of __evrev): median ln(EV / revenue) of the "
+       "2-digit SIC industry less the firm's own")  # fmt: skip
+def fq83_ctrl_sic_evrev(p, c):
+    return _fq83_sic_den(p, c, "rev")
