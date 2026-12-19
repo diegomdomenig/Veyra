@@ -4786,3 +4786,515 @@ def fq86_cont_lvl_noacc(p, c):
        "(the 63-session window of __cont_fresh spans nearly a whole quarter)", gated=True)  # fmt: skip
 def fq86_cont_fresh21(p, c):
     return ops.gate(_fq86_cont(p, c), _fq86_age(p, c) <= 21)
+
+
+# --------------------------------------------------------------------------- FQ88 qmj_legs
+# Quality-minus-junk combines profitability, safety and payout (Asness, Frazzini, Pedersen 2019).
+# Profitability is known to work here; the open question is whether safety and payout carry
+# return of their own once profitability is held. Report:
+# docs/alpha_research/reports/fu_levels/FQ88.md.
+# Legs (catalogue). z(x) = cross-sectional z-score of the rank of x over the ex-financial
+# universe; a leg = z(mean of its components' z), at least half of them present.
+# PROF: GP / A, NI / equity (equity > 0), NI / A, CFO / A, GP / revenue, -(NI - CFO) / A (TTM).
+# SAFE: -DEBT / A, -O-score (FQ35a), -earnings volatility (FQ24b). PAY: -nz(equity issued) /
+# market cap, uncapped net payout yield (FQ58b, FQ66's minimal frame), 3-year net payout /
+# 3-year gross profit. score = PROF + SAFE + PAY (all three present). Ex-financials. Market cap
+# is the previous close's. FQ24b and FQ35a are built here in minimal form as FQ88 components
+# (registered as FQ88 controls, not as those theses' mains).
+# Timing (decision 15): the statement frame has one row per (cik, period end) with assets, TTM
+# net income and TTM CFO tagged, dated t_Q = the latest ``avail`` of those three; every other
+# input of the period and every lagged input (4 and 8 quarters back, ``lag_join``) counts only if
+# public by t_Q (payment items: 0). The earnings-volatility frame has one row per (cik, quarter)
+# with ``net_income_q`` tagged, dated by its ``avail`` (the earnings release where there is one);
+# older quarters and assets count only if public by then. Input rows whose period end is less
+# than 10 days before their ``avail`` are dropped (FQ16).
+# Look-back (decision 12): the 3-year payout reads TTM items 8 quarters back (12 quarters of
+# flows); the earnings volatility reads up to 16 quarters of net income: at each session the
+# longest window of 12, 11 or 10 seasonal changes whose oldest input is at most 1,440 calendar
+# days old (as FQ53), else NaN. Inside the 4-year cap.
+
+_FQ88_ITEMS = [
+    "assets", "net_income_ttm", "cfo_ttm", "gross_profit_ttm", "revenue_ttm", "equity",
+    "liabilities", "current_assets", "current_liabilities", "lt_debt", "debt_current",
+    "equity_issued_ttm", "dividends_paid_ttm", "buyback_ttm",
+]  # fmt: skip
+_FQ88_CORE = ("assets", "net_income_ttm", "cfo_ttm")  # a row exists once all three are public
+_FQ88_PAYL = ("gross_profit_ttm", "dividends_paid_ttm", "buyback_ttm", "equity_issued_ttm")
+_FQ88_EV_N = (12, 11, 10)  # earnings-volatility windows (seasonal changes, >= 6), longest first
+_FQ88_MAX_AGE = 1440  # calendar days, oldest volatility input to session (< 1,008 sessions)
+_FQ88_LEGS = {
+    "prof": ("gpa", "roe", "roa", "cfoa", "gm", "acc"),
+    "safe": ("lev", "osc", "evol"),
+    "pay": ("iss", "npu", "pay3"),
+}
+
+
+def _fq88_frame() -> pl.DataFrame:
+    """One row per (cik, period end) with the core items tagged: ``av`` (t_Q) and, with inputs
+    not public by t_Q treated as untagged, the PROF quantities ``gpa`` = GP / A, ``roe`` = NI /
+    equity (equity > 0), ``roa`` = NI / A, ``cfoa`` = CFO / A, ``gm`` = GP / revenue (revenue >
+    0), ``acc`` = -(NI - CFO) / A; ``lev`` = -DEBT / A; ``osc`` = -O-score (FQ35a: Ohlson 1980
+    with NI = TTM net income, CFO / TL for funds from operations, TL = liabilities else A -
+    equity; null unless every term is computable); ``iss`` = nz(TTM equity issued) (over market
+    cap on the panel); ``pay3`` = sum over lags 0, 4, 8 of (nz dividends + nz buybacks - nz
+    equity issued) / sum of TTM gross profit at the same lags (all three present, sum > 0)."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    w = _fq66_wide(_FQ88_ITEMS)
+    core = pl.all_horizontal(*[pl.col(c).is_not_null() for c in _FQ88_CORE])
+    out = w.filter(core).with_columns(_mx(*[f"{c}__av" for c in _FQ88_CORE]).alias("tq"))
+    for k, cols in ((4, ("net_income_ttm", *_FQ88_PAYL)), (8, _FQ88_PAYL)):
+        base = w.select("cik", "end", *cols, *[f"{c}__av" for c in cols])
+        j = D.lag_join(base, list(cols), k).select(
+            "cik", "end",
+            *[pl.col(f"{c}__l").alias(f"{c}_{k}") for c in cols],
+            *[pl.col(f"{c}__av__l").alias(f"{c}_{k}__av") for c in cols],
+        )  # fmt: skip
+        out = out.join(j, on=["cik", "end"], how="left")
+    tq = pl.col("tq")
+    v = _fq66_pub
+    zero = pl.lit(0.0)
+
+    def lag(it: str, k: int) -> pl.Expr:
+        return pl.when(pl.col(f"{it}_{k}__av") <= tq).then(pl.col(f"{it}_{k}"))
+
+    def pos(x: pl.Expr) -> pl.Expr:
+        return pl.when(x > 0).then(x)
+
+    def nz(x: pl.Expr) -> pl.Expr:
+        return _fq66_pos(pl.coalesce(x, zero))
+
+    ni, cfo, a = pl.col("net_income_ttm"), pl.col("cfo_ttm"), pos(pl.col("assets"))
+    gp, rev, eq = v("gross_profit_ttm"), pos(v("revenue_ttm")), v("equity")
+    tl = pl.coalesce(v("liabilities"), a - eq)
+    ca, cl = v("current_assets"), v("current_liabilities")
+    debt = pl.coalesce(v("lt_debt"), zero) + pl.coalesce(v("debt_current"), zero)
+    ni4 = lag("net_income_ttm", 4)
+    sab = ni.abs() + ni4.abs()
+    chg = pl.when(sab > 0).then((ni - ni4) / sab).otherwise(0.0)
+    o = (
+        -1.32 - 0.407 * (a / 1e6).log() + 6.03 * tl / a - 1.43 * (ca - cl) / a
+        + 0.0757 * cl / pos(ca) - 1.72 * (tl > a).cast(pl.Float64) - 2.37 * ni / a
+        - 1.83 * cfo / pos(tl) + 0.285 * ((ni < 0) & (ni4 < 0)).cast(pl.Float64) - 0.521 * chg
+    )  # fmt: skip
+    o = pl.when(ni4.is_not_null()).then(o)
+    pays, gps = [], []
+    for k in (0, 4, 8):
+        get = v if k == 0 else (lambda it, k=k: lag(it, k))
+        pays.append(
+            nz(get("dividends_paid_ttm")) + nz(get("buyback_ttm")) - nz(get("equity_issued_ttm"))
+        )
+        gps.append(get("gross_profit_ttm"))
+    sgp = pl.sum_horizontal(*gps)
+    ok3 = pl.all_horizontal(*[g.is_not_null() for g in gps]) & (sgp > 0)
+    return out.select(
+        "cik", "end", tq.alias("av"),
+        (gp / a).alias("gpa"), (ni / pos(eq)).alias("roe"), (ni / a).alias("roa"),
+        (cfo / a).alias("cfoa"), (gp / rev).alias("gm"), ((cfo - ni) / a).alias("acc"),
+        (-debt / a).alias("lev"), (-o).alias("osc"), nz(v("equity_issued_ttm")).alias("iss"),
+        pl.when(ok3).then(pl.sum_horizontal(*pays) / sgp).alias("pay3"),
+    )  # fmt: skip
+
+
+def _fq88_ev_frame() -> pl.DataFrame:
+    """FQ24b: one row per (cik, quarter) with ``net_income_q`` tagged, ``av`` = its ``avail``
+    (t_Q). x_k = (NI_k - NI_{k+4}) / A_avg_k for quarter k back (k = 0 the row's quarter),
+    A_avg_k the mean of assets at quarters k and k + 4 (those public by t_Q and positive; at
+    the release the row's own assets are usually not out yet, so A_avg_0 is the year-earlier
+    assets). ``evV`` = std of x_k over k < V (at least 6 present; V = 12, 11, 10); ``oldV``: the
+    earliest ``avail`` of any input it uses."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    w = _fq66_wide(["net_income_q", "assets"])
+    nl = max(_FQ88_EV_N) + 4
+    out = w.filter(pl.col("net_income_q").is_not_null()).with_columns(
+        pl.col("net_income_q__av").alias("tq"),
+        pl.col("net_income_q").alias("ni_0"),
+        pl.col("net_income_q__av").alias("ni__av_0"),
+        pl.col("assets").alias("a_0"),
+        pl.col("assets__av").alias("a__av_0"),
+    )
+    for it, nm in (("net_income_q", "ni"), ("assets", "a")):
+        base = w.select("cik", "end", it, f"{it}__av")
+        for k in range(1, nl):
+            j = D.lag_join(base, [it], k).select(
+                "cik", "end",
+                pl.col(f"{it}__l").alias(f"{nm}_{k}"), pl.col(f"{it}__av__l").alias(f"{nm}__av_{k}"),
+            )  # fmt: skip
+            out = out.join(j, on=["cik", "end"], how="left")
+    tq = pl.col("tq")
+
+    def ni(k: int) -> pl.Expr:
+        return pl.when(pl.col(f"ni__av_{k}") <= tq).then(pl.col(f"ni_{k}"))
+
+    def ass(k: int) -> pl.Expr:
+        return pl.when((pl.col(f"a__av_{k}") <= tq) & (pl.col(f"a_{k}") > 0)).then(pl.col(f"a_{k}"))
+
+    def old(k: int) -> pl.Expr:  # earliest avail of quarter k's inputs that are used
+        return pl.min_horizontal(
+            pl.col(f"ni__av_{k}"), pl.col(f"ni__av_{k + 4}"),
+            pl.when(ass(k).is_not_null()).then(pl.col(f"a__av_{k}")),
+            pl.when(ass(k + 4).is_not_null()).then(pl.col(f"a__av_{k + 4}")),
+        )  # fmt: skip
+
+    xs = [(ni(k) - ni(k + 4)) / pl.mean_horizontal(ass(k), ass(k + 4)) for k in range(nl - 4)]
+    q = []
+    for nv in _FQ88_EV_N:
+        n = pl.sum_horizontal(*[x.is_not_null().cast(pl.Int32) for x in xs[:nv]])
+        sd = pl.concat_list(xs[:nv]).list.drop_nulls().list.std()
+        ok = n >= 6
+        od = pl.min_horizontal(*[pl.when(xs[k].is_not_null()).then(old(k)) for k in range(nv)])
+        q += [pl.when(ok).then(sd).alias(f"ev{nv}"), pl.when(ok).then(od).alias(f"old{nv}")]
+    return out.select("cik", "end", tq.alias("av"), *q)
+
+
+_FQ88_FRAMES = {"st": _fq88_frame, "ev": _fq88_ev_frame}
+
+
+def _fq88_lay(p, fr: str, q: str) -> np.ndarray:
+    """Column ``q`` of FQ88 frame ``fr`` laid on the panel (latest row available by the
+    session, NaN where that row lacks ``q``), uncached; ``old*`` as day numbers."""
+    from veyra.research.alphas.dx import _fn_data as D
+
+    key = f"fq88{fr}"
+    df = _FRAME.get(key)
+    if df is None:
+        df = _FRAME[key] = _FQ88_FRAMES[fr]()
+    x = pl.col(q).cast(pl.Int32) if q.startswith("old") else pl.col(q)
+    return D.lay(p, df.select("cik", "end", x.alias("x"), pl.col("av").alias("avail")))[0]
+
+
+def _fq88_raw(p, c: Ctx, fr: str, q: str) -> np.ndarray:
+    """Column ``q`` of FQ88 frame ``fr`` on the panel, cached."""
+    return c.get(f"r2fq88_lay_{fr}_{q}", lambda: _fq88_lay(p, fr, q), double=q.startswith("old"))
+
+
+def _fq88_evol(p, c: Ctx) -> np.ndarray:
+    """FQ24b earnings volatility: at each session the longest window (12, 11 or 10 seasonal
+    changes) whose oldest input is at most 1,440 calendar days old, else NaN. The window
+    layers are laid here and not kept."""
+
+    def f():
+        day = p.dates.astype("datetime64[D]").astype(np.int64)[:, None]
+        out = np.full(p.ret.shape, np.nan, dtype=np.float32)
+        for nv in sorted(_FQ88_EV_N):  # shortest first: a longer window overwrites
+            ok = (day - _fq88_lay(p, "ev", f"old{nv}")) <= _FQ88_MAX_AGE
+            out = np.where(ok, _fq88_lay(p, "ev", f"ev{nv}"), out).astype(np.float32)
+        return out
+
+    return c.get("r2fq88_evol", f)
+
+
+def _fq88_comp(p, c: Ctx, k: str) -> np.ndarray:
+    """Component ``k`` (raw, higher = better quality), NaN for financials and unknown SIC;
+    built on a lean view of the context (nothing new cached)."""
+    c = _Fq66Lean(c)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if k == "evol":
+            x = -_fq88_evol(p, c)
+        elif k == "iss":
+            x = -_fq88_raw(p, c, "st", "iss") / _fq49_mc(c)
+        elif k == "npu":
+            x = _fq66_raw(p, c, "np", "npu") / _fq49_mc(c)
+        else:
+            x = _fq88_raw(p, c, "st", k)
+    return np.where(_fq53_exfin(c), x, np.nan).astype(np.float32)
+
+
+def _fq88_zr(x: np.ndarray, c: Ctx, how: str = "x") -> np.ndarray:
+    """z-score of the rank of ``x`` over the ex-financial universe (``how`` "x"), or of its
+    within-industry rank (``how`` "i", FQ66's irank)."""
+    m = c.univ & _fq53_exfin(c)
+    r = _fq66_irank(x, c.sic, c.univ) if how == "i" else ops.cs_rank(x, m)
+    return ops.cs_zscore(r.astype(np.float32), m, clip=None).astype(np.float32)
+
+
+def _fq88_leg(p, c: Ctx, leg: str, how: str = "x") -> np.ndarray:
+    """Leg ``leg`` (prof, safe, pay): z of the mean of its components' z, at least half of
+    them present; components built one at a time and not kept."""
+
+    def f():
+        ks = _FQ88_LEGS[leg]
+        zs = (_fq88_zr(_fq88_comp(p, c, k), c, how) for k in ks)
+        mean = _fq66_mean(zs, need=(len(ks) + 1) // 2)
+        return ops.cs_zscore(mean, c.univ & _fq53_exfin(c), clip=None).astype(np.float32)
+
+    return c.get(f"r2fq88_leg_{how}_{leg}", f)
+
+
+def _fq88_sum(p, c: Ctx, legs: tuple[str, ...], how: str = "x") -> np.ndarray:
+    """Sum of the legs (NaN unless all are present)."""
+    s = _fq88_leg(p, c, legs[0], how).copy()
+    for leg in legs[1:]:
+        s += _fq88_leg(p, c, leg, how)
+    return s
+
+
+def _fq88_x(p, c: Ctx, y: np.ndarray, on: str, key: str) -> np.ndarray:
+    """Rank of ``y`` less its daily cross-sectional OLS fit on the ranks of the controls
+    ``on``: "cbop" CBOP / A_lag (FQ2a); "prof" the PROF leg; "mains" FQ2's main quantity
+    (CFO + R&D) / A_lag and FQ86's main score (mean rank of its level quantities)."""
+    if on == "cbop":
+        xs = [_fq2_val(p, c, "cbop_al")]
+    elif on == "prof":
+        xs = [_fq88_leg(p, c, "prof")]
+    else:
+        xs = [_fq2_val(p, c, "cfo_al"), _fq86_cont_part(p, c, _FQ86_LEVEL, "lvl")]
+    return _fq46_resid(p, c, y, xs, f"fq88_{key}")
+
+
+def _fq88(name: str, desc: str, **kw):
+    return alpha(f"r2_fq88_qmj_legs{name}", FAMILY, "FQ88", desc, horizon="6-12m", **kw)
+
+
+@_fq88("", "Quality minus junk: PROF + SAFE + PAY, each leg the z of the mean z-scored rank of "
+       "its components (profitability ratios; -debt / assets, -O-score, -earnings volatility; "
+       "-equity issued / market cap, net payout yield, 3-year net payout / gross profit); "
+       "ex-financials (variant a)")  # fmt: skip
+def fq88_main(p, c):
+    return _fq88_sum(p, c, ("prof", "safe", "pay"))
+
+
+@_fq88("__safe", "SAFE leg alone: -debt / assets, -O-score (FQ35a), -earnings volatility "
+       "(FQ24b) (variant b)")  # fmt: skip
+def fq88_safe(p, c):
+    return _fq88_leg(p, c, "safe")
+
+
+@_fq88("__pay", "PAY leg alone: -equity issued / market cap, uncapped net payout yield "
+       "(FQ58b), 3-year net payout / 3-year gross profit (variant c)")  # fmt: skip
+def fq88_pay(p, c):
+    return _fq88_leg(p, c, "pay")
+
+
+@_fq88("__prof", "Control: PROF leg alone (GP / A, ROE, ROA, CFO / A, gross margin, "
+       "-accruals / A)")  # fmt: skip
+def fq88_prof(p, c):
+    return _fq88_leg(p, c, "prof")
+
+
+@_fq88("__sp", "SAFE + PAY without profitability (the two legs the thesis asks about)")
+def fq88_sp(p, c):
+    return _fq88_sum(p, c, ("safe", "pay"))
+
+
+@_fq88("__safe_xcbop", "Doubt test: rank of SAFE less its daily fit on the rank of CBOP / "
+       "A_lag (FQ2a) (variant d)")  # fmt: skip
+def fq88_safe_xcbop(p, c):
+    return _fq88_x(p, c, _fq88_leg(p, c, "safe"), "cbop", "safe_xcbop")
+
+
+@_fq88("__pay_xcbop", "Doubt test: rank of PAY less its daily fit on the rank of CBOP / A_lag "
+       "(FQ2a) (variant e)")  # fmt: skip
+def fq88_pay_xcbop(p, c):
+    return _fq88_x(p, c, _fq88_leg(p, c, "pay"), "cbop", "pay_xcbop")
+
+
+@_fq88("__sp_xcbop", "Doubt test: rank of SAFE + PAY less its daily fit on the rank of CBOP / "
+       "A_lag (FQ2a) (variant f)")  # fmt: skip
+def fq88_sp_xcbop(p, c):
+    return _fq88_x(p, c, _fq88_sum(p, c, ("safe", "pay")), "cbop", "sp_xcbop")
+
+
+@_fq88("__safe_xmains", "Doubt test: SAFE at equal FQ2 and FQ86 mains ((CFO + R&D) / A_lag "
+       "and the F-score level quantities), rank residual")  # fmt: skip
+def fq88_safe_xmains(p, c):
+    return _fq88_x(p, c, _fq88_leg(p, c, "safe"), "mains", "safe_xmains")
+
+
+@_fq88("__pay_xmains", "Doubt test: PAY at equal FQ2 and FQ86 mains, rank residual")
+def fq88_pay_xmains(p, c):
+    return _fq88_x(p, c, _fq88_leg(p, c, "pay"), "mains", "pay_xmains")
+
+
+@_fq88("__sp_xmains", "Doubt test: SAFE + PAY at equal FQ2 and FQ86 mains, rank residual")
+def fq88_sp_xmains(p, c):
+    return _fq88_x(p, c, _fq88_sum(p, c, ("safe", "pay")), "mains", "sp_xmains")
+
+
+@_fq88("__safe_xprof", "SAFE at equal PROF (its own profitability leg), rank residual")
+def fq88_safe_xprof(p, c):
+    return _fq88_x(p, c, _fq88_leg(p, c, "safe"), "prof", "safe_xprof")
+
+
+@_fq88("__pay_xprof", "PAY at equal PROF, rank residual")
+def fq88_pay_xprof(p, c):
+    return _fq88_x(p, c, _fq88_leg(p, c, "pay"), "prof", "pay_xprof")
+
+
+@_fq88("__sp_xprof", "SAFE + PAY at equal PROF, rank residual")
+def fq88_sp_xprof(p, c):
+    return _fq88_x(p, c, _fq88_sum(p, c, ("safe", "pay")), "prof", "sp_xprof")
+
+
+# components alone, as controls of the legs (FQ88 components, not FQ24's, FQ35's or FQ58's mains)
+
+
+@_fq88("__ctrl_lev", "Control (SAFE component): -(lt_debt + debt_current) / assets")
+def fq88_ctrl_lev(p, c):
+    return _fq88_comp(p, c, "lev")
+
+
+@_fq88("__ctrl_osc", "Control (SAFE component, FQ35a minimal): -Ohlson O-score")
+def fq88_ctrl_osc(p, c):
+    return _fq88_comp(p, c, "osc")
+
+
+@_fq88("__ctrl_evol", "Control (SAFE component, FQ24b minimal): -std of seasonal changes in "
+       "quarterly net income over average assets, 12 changes (release-dated)")  # fmt: skip
+def fq88_ctrl_evol(p, c):
+    return _fq88_comp(p, c, "evol")
+
+
+@_fq88("__ctrl_iss", "Control (PAY component): -equity issued (TTM) / market cap")
+def fq88_ctrl_iss(p, c):
+    return _fq88_comp(p, c, "iss")
+
+
+@_fq88("__ctrl_npu", "Control (PAY component, FQ58b): (dividends + buybacks - equity issued) "
+       "/ market cap, TTM")  # fmt: skip
+def fq88_ctrl_npu(p, c):
+    return _fq88_comp(p, c, "npu")
+
+
+@_fq88("__ctrl_pay3", "Control (PAY component): 3-year net payout / 3-year gross profit")
+def fq88_ctrl_pay3(p, c):
+    return _fq88_comp(p, c, "pay3")
+
+
+# expression variants of the total
+
+
+@_fq88("__vs", "The total sized by inverse volatility", scale="vol")
+def fq88_vs(p, c):
+    return _fq88_sum(p, c, ("prof", "safe", "pay"))
+
+
+@_fq88("__ir", "The total with each component ranked within its 2-digit SIC (irank) instead "
+       "of across the universe")  # fmt: skip
+def fq88_ir(p, c):
+    return _fq88_sum(p, c, ("prof", "safe", "pay"), how="i")
+
+
+@_fq88("__mkt", "The total neutralised to market and styles instead of industry (the paper "
+       "ranks across the whole market)", neutral="market+style")  # fmt: skip
+def fq88_mkt(p, c):
+    return _fq88_sum(p, c, ("prof", "safe", "pay"))
+
+
+@_fq88("__small", "The total outside the 1,000 largest names only", gated=True)
+def fq88_small(p, c):
+    return ops.gate(_fq88_sum(p, c, ("prof", "safe", "pay")), ~_fq53_top(c))
+
+
+@_fq88("__big", "The total in the 1,000 largest names by previous-close market cap only",
+       gated=True)  # fmt: skip
+def fq88_big(p, c):
+    return ops.gate(_fq88_sum(p, c, ("prof", "safe", "pay")), _fq53_top(c))
+
+
+# second round, after the first results: PROF carries the total (0.91 alone against 0.55); PAY
+# loses (-0.22) through its issuance component (-0.65: in 2012-2021 equity issuers, largely
+# research firms, outran their fundamentals, as FQ86's check 7 found); SAFE earns 0.45 alone but
+# little at equal profitability. So: the total without PAY, PAY without issuance, sizing by
+# inverse volatility, the research firms out (FQC16), and leverage, the strongest SAFE component,
+# at equal profitability.
+
+
+def _fq88_part(p, c: Ctx, comps: tuple[str, ...], key: str) -> np.ndarray:
+    """A leg built from the components ``comps`` only: z of the mean of their z-scored ranks,
+    at least half present."""
+
+    def f():
+        zs = (_fq88_zr(_fq88_comp(p, c, k), c) for k in comps)
+        mean = _fq66_mean(zs, need=(len(comps) + 1) // 2)
+        return ops.cs_zscore(mean, c.univ & _fq53_exfin(c), clip=None).astype(np.float32)
+
+    return c.get(f"r2fq88_part_{key}", f)
+
+
+@_fq88("__ps", "PROF + SAFE: the total without the payout leg")
+def fq88_ps(p, c):
+    return _fq88_sum(p, c, ("prof", "safe"))
+
+
+@_fq88("__ps_vs", "PROF + SAFE sized by inverse volatility", scale="vol")
+def fq88_ps_vs(p, c):
+    return _fq88_sum(p, c, ("prof", "safe"))
+
+
+@_fq88("__prof_vs", "Control: PROF leg sized by inverse volatility", scale="vol")
+def fq88_prof_vs(p, c):
+    return _fq88_leg(p, c, "prof")
+
+
+@_fq88("__safe_vs", "SAFE leg sized by inverse volatility", scale="vol")
+def fq88_safe_vs(p, c):
+    return _fq88_leg(p, c, "safe")
+
+
+@_fq88("__pay_noiss", "PAY without the issuance component: net payout yield (FQ58b) and "
+       "3-year net payout / 3-year gross profit, at least one present")  # fmt: skip
+def fq88_pay_noiss(p, c):
+    return _fq88_part(p, c, ("npu", "pay3"), "pay_noiss")
+
+
+@_fq88("__noiss", "PROF + SAFE + PAY with PAY built without the issuance component")
+def fq88_noiss(p, c):
+    s = _fq88_sum(p, c, ("prof", "safe"))
+    return s + _fq88_part(p, c, ("npu", "pay3"), "pay_noiss")
+
+
+@_fq88("__xres", "The total without pre-revenue research firms (TTM revenue under twice R&D, "
+       "FQC16): they fail the profit, safety and issuance tests by design")  # fmt: skip
+def fq88_xres(p, c):
+    return np.where(_research(c), np.nan, _fq88_sum(p, c, ("prof", "safe", "pay"))).astype(
+        np.float32
+    )
+
+
+@_fq88("__ps_xres", "PROF + SAFE without pre-revenue research firms (FQC16)")
+def fq88_ps_xres(p, c):
+    return np.where(_research(c), np.nan, _fq88_sum(p, c, ("prof", "safe"))).astype(np.float32)
+
+
+@_fq88("__lev_xprof", "Leverage (-debt / assets) at equal PROF, rank residual")
+def fq88_lev_xprof(p, c):
+    return _fq88_x(p, c, _fq88_comp(p, c, "lev"), "prof", "lev_xprof")
+
+
+@_fq88("__lev_xmains", "Leverage (-debt / assets) at equal FQ2 and FQ86 mains, rank residual")
+def fq88_lev_xmains(p, c):
+    return _fq88_x(p, c, _fq88_comp(p, c, "lev"), "mains", "lev_xmains")
+
+
+# third round: the catalogue predicts residual safety earns mainly in falling markets. Split by
+# the equal-weighted universe's return over the previous 63 sessions (known at t), SAFE at equal
+# FQ2 and FQ86 mains earned 1.90 when it was negative (24% of sessions) and -1.06 otherwise. The
+# timed forms hold the leg only on such sessions (no position otherwise); added after that split.
+
+
+def _fq88_fall(p, c: Ctx, w: int = 63) -> np.ndarray:
+    """(T, 1) True on sessions where the summed equal-weighted universe return of the ``w``
+    sessions before (t - w .. t - 1, all known at t) is negative."""
+    r = np.where(c.univ, p.ret, np.nan)
+    n = np.isfinite(r).sum(axis=1)
+    s = np.nansum(r, axis=1, dtype=np.float64)
+    ew = np.where(n > 0, s / np.maximum(n, 1), 0.0)
+    cs = np.concatenate([[0.0], np.cumsum(ew)])
+    t = np.arange(ew.size)
+    trail = np.where(t >= w, cs[t] - cs[np.maximum(t - w, 0)], np.nan)
+    return (trail < 0)[:, None]
+
+
+@_fq88("__safe_fall", "SAFE leg held only on sessions after a falling market (equal-weighted "
+       "universe return over the previous 63 sessions below 0); no position otherwise")  # fmt: skip
+def fq88_safe_fall(p, c):
+    return np.where(_fq88_fall(p, c), _fq88_leg(p, c, "safe"), np.nan).astype(np.float32)
+
+
+@_fq88("__safe_xmains_fall", "SAFE at equal FQ2 and FQ86 mains (rank residual), held only on "
+       "sessions after a falling market (previous 63 sessions); no position otherwise")  # fmt: skip
+def fq88_safe_xmains_fall(p, c):
+    x = _fq88_x(p, c, _fq88_leg(p, c, "safe"), "mains", "safe_xmains")
+    return np.where(_fq88_fall(p, c), x, np.nan).astype(np.float32)
