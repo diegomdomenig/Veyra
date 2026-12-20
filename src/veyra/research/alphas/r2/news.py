@@ -2552,12 +2552,12 @@ _reg39("", "Composite with the catalogue's fixed signs: for each FOC (one-ticker
        "management, contracts, fda, guidance (not earnings days) and offerings/financing, -z[k] "
        "for rumours and short-seller items, decayed over rows k+1 .. k+10; signed group scores "
        "summed (variant b)")  # fmt: skip
-for _g, _labs in _G39:
-    _reg39(f"g_{_g.lower()}", f"Single group {_g} ({', '.join(_labs)}): +z[k] of a FOC article "
+for _grp39, _labs in _G39:
+    _reg39(f"g_{_grp39.lower()}", f"Single group {_grp39} ({', '.join(_labs)}): +z[k] of a FOC article "
            f"in the group with |z[k]| >= 0.5"
-           + (", not an earnings day (ERNX)" if _g == "GUID" else "")
+           + (", not an earnings day (ERNX)" if _grp39 == "GUID" else "")
            + ", decayed over rows k+1 .. k+10 (variant a; the sign is the drift); sessions "
-           "with fewer than 10 live names empty", groups=((_g, 1.0),), min_live=10)  # fmt: skip
+           "with fewer than 10 live names empty", groups=((_grp39, 1.0),), min_live=10)  # fmt: skip
 _reg39("h5", "Composite, H = 5 (variant c)", H=5)
 _reg39("h21", "Composite, H = 21 (variant c)", H=21)
 _reg39("z2", "Composite on the two-day reaction z2 = CAR(k, k+1) / (sigma63 sqrt 2), from row "
