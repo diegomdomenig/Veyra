@@ -553,7 +553,12 @@ def check_target(
     if linked != root:
         sealed.add(linked)
     where = path.parent.resolve()
-    if not where.is_relative_to(root) or any(where.is_relative_to(s) for s in sealed):
+    # Paths are resolved, so a write through one of the root's links lands outside the root
+    # and is refused. The holdout root may itself sit inside the sealed root (data/ho_root):
+    # what counts is that the resolved file is under the holdout root.
+    if not where.is_relative_to(root) or any(
+        where.is_relative_to(s) and not root.is_relative_to(s) for s in sealed
+    ):
         raise PermissionError(
             f"the holdout delisting table must be written under the holdout data root {root} "
             f"and outside the sealed data root ({', '.join(map(str, sorted(sealed)))}); "

@@ -112,6 +112,39 @@ def test_holdout_delistings_never_go_into_the_sealed_root(tmp_path):
     assert D.check_target(end, ok, **kw) == ok
 
 
+def test_holdout_root_inside_the_sealed_root(tmp_path):
+    """The project's layout: data/ho_root inside data/, its clean/ a link to data/clean. A
+    file under the holdout root itself is allowed; one through the clean/ link is refused."""
+    from datetime import date
+
+    import pytest
+
+    from veyra.clean import delistings as D
+
+    sealed = tmp_path / "data"
+    root = sealed / "ho_root"
+    (sealed / "clean").mkdir(parents=True)
+    root.mkdir()
+    end = date(2026, 12, 31)
+    kw = {"holdout_open": True, "data_dir": root, "sealed_root": sealed}
+    ok = root / "holdout" / "delistings.parquet"
+    assert D.check_target(end, ok, **kw) == ok
+    for bad in (sealed / "clean" / "delistings.parquet", sealed / "d.parquet"):
+        with pytest.raises(PermissionError):
+            D.check_target(end, bad, **kw)
+    link = root / "clean"
+    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(sealed / "clean")],
+                       capture_output=True, text=True) if os.name == "nt" else None  # fmt: skip
+    if r is None or r.returncode != 0:
+        try:
+            link.symlink_to(sealed / "clean", target_is_directory=True)
+        except OSError:
+            pytest.skip("cannot make a directory link here")
+    with pytest.raises(PermissionError):
+        D.check_target(end, link / "delistings.parquet", **kw)
+    assert D.check_target(end, ok, **kw) == ok
+
+
 def test_sealed_load_drops_holdout_rows(tmp_path):
     from datetime import date
 
