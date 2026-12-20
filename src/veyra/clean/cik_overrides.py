@@ -345,6 +345,19 @@ CIK_OVERRIDES: tuple[tuple[str, str | None, str], ...] = (
     # pre-merger CIK Massive gave as a 13F filer's (Westfield Capital): dated, see DATED_CIKS.
     ("WCN@2004-01-02", "0001318220", "Waste Connections Inc (Progressive Waste renamed, 2016-06-01); was the same; dated, see DATED_CIKS"),
     ("WMGI@2004-01-02", "0001492658", "Wright Medical Group NV (Tornier renamed, 2015-10-01); was the same; dated, see DATED_CIKS"),
+    # Acquirers that took the target's ticker (identity.IDENTITY_BREAKS and MANUAL_LINKS,
+    # 2026-12-19): each line pinned to its own issuer, the acquirer's line under the renamed
+    # company's CIK, the target's old line under its own.
+    ("SBC@2004-01-02", "0000732717", "SBC Communications, renamed AT&T Inc 2005 (SBC->T link)"),
+    ("T@2004-01-02", "0000005907", "AT&T Corp, to its purchase by SBC (2005-11-30); was 0000732717 AT&T INC"),
+    ("PBCP@2004-01-02", "0001070154", "Provident New York Bancorp, renamed Sterling Bancorp 2013 (PBNY->STL link)"),
+    ("STL@2004-01-02", "0000093451", "Sterling Bancorp (NY), to its merger into Provident (2013-10-31); was 0001070154"),
+    ("RCKB@2005-05-23", "0001501364", "Rockville Financial, renamed United Financial Bancorp 2014 (RCKB->UBNK link)"),
+    ("UBNK@2005-07-13", "0001319572", "United Financial Bancorp (old), to its merger into Rockville (2014-04-30); was 0001501364"),
+    ("ACE@2004-01-02", "0000896159", "ACE Ltd, renamed Chubb Ltd 2016 (ACE->CB link)"),
+    ("CB@2004-01-02", "0000020171", "Chubb Corp, to its purchase by ACE (2016-01-14); was 0000896159 Chubb Ltd"),
+    ("BDGE@2008-06-09", "0000846617", "Bridge Bancorp, renamed Dime Community Bancshares 2021 (BDGE->DCOM link)"),
+    ("DCOM@2004-01-02", "0001005409", "Dime Community Bancshares (old), to its merger into Bridge (2021-01-29); was 0000846617"),
 )  # fmt: skip
 
 # Non-master (security, CIK) pairs that pass the name check in ``sec.ciks`` but belong to

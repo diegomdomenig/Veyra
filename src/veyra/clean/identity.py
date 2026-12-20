@@ -147,6 +147,15 @@ IDENTITY_BREAKS: tuple[tuple[str, str, str, str, str], ...] = (
     # returns). The target stops (a merger delisting); ``MANUAL_LINKS`` runs the acquirer on.
     ("TCB@2004-01-02", "2019-08-01", "TCF", "TCF", "old TCF Financial merged into Chemical Financial (0.5081 per share); TCF is Chemical renamed"),
     ("AM@2014-11-05", "2019-03-13", "AM", "AM", "Antero Midstream Partners LP bought by AMGP (1.635 shares + $3.415); AM is AMGP renamed"),
+    # The same, found by the point-in-time company review (2026-12-19): the line's CIK
+    # switches to that of a line whose last bar is the day before, and the line's own return
+    # on that bar is the exchange ratio (CB -14.0%, STL -20.2%, T +24.3%, DCOM +59.8%, UBNK
+    # -22.4%) while the acquirer's close runs on within 2%.
+    ("T@2004-01-02", "2005-12-01", "T", "T", "AT&T Corp bought by SBC (0.77942 per share); T is SBC renamed AT&T Inc"),
+    ("STL@2004-01-02", "2013-11-01", "STL", "STL", "old Sterling Bancorp merged into Provident New York (1.2625 per share); STL is Provident renamed"),
+    ("UBNK@2005-07-13", "2014-05-01", "UBNK", "UBNK", "old United Financial merged into Rockville Financial (1.3472 per share); UBNK is Rockville renamed"),
+    ("CB@2004-01-02", "2016-01-15", "CB", "CB", "Chubb Corp bought by ACE ($62.93 + 0.6019 shares); CB is ACE renamed Chubb Ltd"),
+    ("DCOM@2004-01-02", "2021-02-01", "DCOM", "DCOM", "old Dime Community merged into Bridge Bancorp (0.648 per share); DCOM is Bridge renamed"),
     # False links on price continuity (2026-12-17).
     ("DTHK@2004-01-02", "2004-05-04", "ADSX", "DTHK", "DigitalThink bought by Convergys; ADSX is Applied Digital"),
     ("VANS@2004-01-02", "2004-07-01", "WCG", "VANS", "Vans bought by VF for cash; WCG is WellCare's IPO"),
@@ -256,6 +265,11 @@ MANUAL_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("CFCO", "2017-11-30", "FG", "2017-12-01", "CF Corp renamed FGL Holdings (CIK 1668428)"),
     ("CHFC", "2019-07-31", "TCF", "2019-08-01", "Chemical Financial renamed TCF Financial Corp (CIK 19612; 42.04 -> 41.18)"),
     ("AMGP", "2019-03-12", "AM", "2019-03-13", "Antero Midstream GP renamed Antero Midstream Corp (CIK 1623925; 12.54 -> 12.54)"),
+    ("SBC", "2005-11-30", "T", "2005-12-01", "SBC Communications renamed AT&T Inc (CIK 732717; 24.91 -> 25.30)"),
+    ("PBNY", "2013-10-31", "STL", "2013-11-01", "Provident New York Bancorp renamed Sterling Bancorp (CIK 1070154; 11.72 -> 11.77)"),
+    ("RCKB", "2014-04-30", "UBNK", "2014-05-01", "Rockville Financial renamed United Financial Bancorp (CIK 1501364)"),
+    ("ACE", "2016-01-14", "CB", "2016-01-15", "ACE Ltd renamed Chubb Ltd (CIK 896159; 111.02 -> 109.38)"),
+    ("BDGE", "2021-01-29", "DCOM", "2021-02-01", "Bridge Bancorp renamed Dime Community Bancshares (CIK 846617)"),
     # The long-gap rule cuts a line no FIGI or CIK bridges; this one is one company.
     ("DNJR", "2019-11-04", "DNJR", "2020-03-25", "Golden Bull Limited, halted Nov 2019 to Mar 2020 (later Bit Digital)"),
     # SPACs whose lines the long-gap rule ends at the merger: on the CIK alone the linker can
