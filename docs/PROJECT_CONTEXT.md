@@ -2,7 +2,7 @@
 
 **Who this is for:** an agent (or person) writing about Veyra for Diego's personal website. It explains what the project is, how it was built, what has been found so far, and what may and may not be said publicly. Read it first, then read the code and reports it points to.
 
-**Last updated:** 2026-12-19. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
+**Last updated:** 2026-12-20. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
 
 ---
 
@@ -33,6 +33,8 @@ So far the platform has:
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
 | Round 2 alpha research, first wave (2026-12-17 to 12-19) | **Done**: 157 priority-A theses from 20 new idea catalogues, about 5,800 expressions tested on 2012-2021, one fixed expression per thesis (plus two runners-up) checked once on 2022-23 (see §6.0) |
 | Reset to top 2,000 (2026-12-16) | Universe built; data being extended to the new names; four-part code review merged (look-ahead and cache fixes, about 850 tests passing); alpha map added to the dashboard |
+| Data fixes and rebuild 3 (2026-12-19) | **Done**: identity and point-in-time company fixes, a spinoff review, and research caches rebuilt for 2012-2023 |
+| Strategy 1 on the top 2,000 (2026-12-20) | **Done**: alphas as model features (equal weight, ridge, XGBoost, LightGBM), searched in-sample, frozen, run once on 2024-2026: net Sharpe 0.28-0.37 (see §7) |
 | Live trading | **None.** All results are backtests. |
 
 ## 3. How the project was built
@@ -234,12 +236,31 @@ What this says:
 - **Two alphas went blank** late in the holdout because their input data stopped: one relied on news headlines stating the old analyst price target (which stopped appearing in 2025), the other on patent data that ends in 2024. They were left as frozen rather than fixed after the fact.
 - The 2020-21 figures here differ slightly from the earlier pseudo-holdout log (1.14 / 0.90 / 1.16) because one intraday-slot alpha that was wrongly blank in 2020-21 now has data.
 
+**Strategy 1 on the top 2,000, 2026-12-20** (`docs/alpha_research/strategy1_freeze.md`, `docs/alpha_research/strategy1_holdout_result.md`). This was a pipeline test after the reset, not a strategy meant for trading.
+
+- **Inputs.** 34 alphas from the round-2 library were used as features. One more was dropped before the holdout because its input data stopped in 2026.
+- **Models.** Four models predict each stock's 1- or 5-day industry-relative return: equal weight, pooled ridge regression, XGBoost and LightGBM.
+- **Validation and choices.** Each model was validated walk-forward on 2012-2023 (refit every January, 2016-2023 test years). XGBoost settings were chosen from a flat region of a 70-setting search, not from the best point.
+- **Freeze and look.** Each model was frozen with a smoothed, cost-aware book at $10M, then run once on 2024-2026 (data to 2026-12-08). 109 strategy trials were counted.
+
+| Strategy | In-sample net (2016-23) | **2024-26 gross** | **2024-26 net** | 2024 | 2025 | 2026 |
+|---|---|---|---|---|---|---|
+| Equal weight | 1.23 | 0.93 | **0.37** | 0.76 | 0.20 | 0.29 |
+| Ridge regression | 0.80 | 0.86 | **0.29** | 0.68 | 0.15 | 0.20 |
+| XGBoost | 0.44 | 0.91 | **0.28** | 1.09 | -0.01 | 0.04 |
+| LightGBM | 0.17 | 1.16 | **0.35** | 1.02 | -0.05 | 0.33 |
+
+What this says:
+- **Machine learning did not beat equal weight.** In-sample, the simple average of the alphas won clearly. Out of sample, all four are within noise of each other.
+- **The edge is out of sample but small.** Net Sharpe 0.3-0.4 over about three years is not statistically distinguishable from zero.
+- **Costs and smoothing.** Unsmoothed, every model's gross Sharpe on the holdout is about 1.2, but trading every signal change costs more than it earns. Smoothing the book (half-life 10 days) cuts trading cost by about three quarters and is what makes the net positive.
+
 ## 8. What's next
 
-1. **Round 2 wrap-up (next):** apply the data and point-in-time fixes found during the first wave, re-run, and choose which round-2 alphas to keep; then the remaining priority-A theses whose data is not yet ready.
+1. **Round 2 wrap-up (next):** the data and point-in-time fixes are applied (rebuild 3); re-run the whole round-2 library on the rebuilt data and choose which alphas to keep; then the remaining priority-A theses whose data is not yet ready.
 2. **Finish the data for the top 2,000** (SEC filings, minute bars and trades for the new names), then rebuild the research caches for 2012-2023.
 3. **Raise alpha quality**: rerun the library on the wider universe and the longer window, and build better general alphas from the data already held, judged by walk-forward validation.
-4. Later: a gradient-boosted model (XGBoost) that uses the alphas as features to predict each stock's next-day return (a winsorised z-score), also validated walk-forward.
+4. Done as a first pipeline test (strategy 1, §7). Next: better feature sets (more and more diverse alphas), composites, and models judged against the equal-weight baseline.
 5. Intraday alphas once the minute data is in; options data when available.
 
 ## 9. Publishing rules (please follow)
@@ -247,7 +268,7 @@ What this says:
 **Safe to publish:**
 - the description, method, architecture and lessons in this file;
 - aggregate backtest statistics (Sharpe ratios, returns, turnover) clearly labelled with their window (in-sample 2012-2019, pseudo-holdout 2020-21, holdout 2022-2026);
-- the 2022-2026 holdout results in §7, always with the in-sample figures beside them and the note that they are not statistically significant;
+- the 2022-2026 holdout results and the strategy-1 2024-2026 results in §7, always with the in-sample figures beside them and the note that they are not statistically significant;
 - charts of aggregate strategy P&L;
 - names and plain descriptions of alpha ideas;
 - links to code in the repository, if Diego chooses to make it public.
