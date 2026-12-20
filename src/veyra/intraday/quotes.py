@@ -889,25 +889,34 @@ def main(argv: Sequence[str] | None = None) -> None:
     p.add_argument("--workers", type=int, default=MAX_DAYS, help=f"days in flight, <= {MAX_DAYS}")
     p.add_argument("--max-minutes", type=float, help="start no new session after this long")
     p.add_argument("--days", help="comma-separated sessions (default: the fixed sample)")
-    sub.add_parser("status")
-    sub.add_parser("combine")
-    sub.add_parser("sample", help="print the sampled sessions")
+    p.add_argument("--years", help="sample years, e.g. 2012-2023 (default: SAMPLE_YEARS)")
+    for name in ("status", "combine"):
+        sub.add_parser(name)
+    sp = sub.add_parser("sample", help="print the sampled sessions")
+    sp.add_argument("--years", help="sample years, e.g. 2012-2023")
+    ap.add_argument("--root", type=Path, default=ROOT, help="day files and manifest")
+    ap.add_argument("--out", type=Path, default=OUT, help="combined file")
     args = ap.parse_args(argv)
+    years = tuple(M._years(args.years)) if getattr(args, "years", None) else SAMPLE_YEARS
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     for noisy in ("botocore", "boto3", "urllib3", "s3transfer", "httpx"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     if args.cmd == "status":
         with pl.Config(tbl_rows=40, tbl_cols=12):
-            print(status())
+            print(status(args.root))
     elif args.cmd == "combine":
-        df = combine()
-        print(f"{df.height} rows, {df['session_date'].n_unique()} sessions -> {OUT}")
+        df = combine(args.root, args.out)
+        print(f"{df.height} rows, {df['session_date'].n_unique()} sessions -> {args.out}")
     elif args.cmd == "sample":
-        print("\n".join(d.isoformat() for d in sample_sessions(M.trading_sessions())))
+        print("\n".join(d.isoformat() for d in sample_sessions(M.trading_sessions(), years)))
     else:
-        days = [date.fromisoformat(x) for x in args.days.split(",")] if args.days else None
-        print(run(days, workers=args.workers, max_minutes=args.max_minutes))
-        combine()
+        days = (
+            [date.fromisoformat(x) for x in args.days.split(",")]
+            if args.days
+            else sample_sessions(M.trading_sessions(), years)
+        )
+        print(run(days, workers=args.workers, max_minutes=args.max_minutes, root=args.root))
+        combine(args.root, args.out)
 
 
 if __name__ == "__main__":

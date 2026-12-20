@@ -1,0 +1,484 @@
+thesis_id,family,family_name,role,lens,priority,data_tags,execution,horizon
+LL8,F1,Opening gap that under-reflects the sector or cross-asset move,core,LL,PA,bars;session_tick;news;edgar;daily;macro_cal,continuous,30-90 min (H)
+LL22,F1,Opening gap that under-reflects the sector or cross-asset move,variant,LL,PB,bars;session_tick;news;edgar;daily;macro_cal,continuous,30-60 min (H)
+LL100,F1,Opening gap that under-reflects the sector or cross-asset move,variant,LL,PA,bars;session_tick;news;edgar;daily;macro_cal,continuous,30-90 min (H)
+EV139,F1,Opening gap that under-reflects the sector or cross-asset move,duplicate,EV,PB,bars;session_tick;news;edgar;daily;macro_cal,continuous,intraday (09:35 to 10:30 or close)
+TS26,F2,"Opening gap: fade it without news, follow it with news or heavy volume",core,TS,PA,bars;session_tick;news;edgar;daily,auction+cont,hours
+LL58,F2,"Opening gap: fade it without news, follow it with news or heavy volume",duplicate,LL,PA,bars;session_tick;news;edgar;daily,auction+cont,30-90 min (H)
+FL29,F2,"Opening gap: fade it without news, follow it with news or heavy volume",variant,FL,PB,bars;session_tick;news;edgar;daily,auction+cont,09:35 to 10:30 (fade) or to close (go)
+EV13,F2,"Opening gap: fade it without news, follow it with news or heavy volume",duplicate,EV,PA,bars;session_tick;news;edgar;daily,auction+cont,intraday (open to close)
+TS32,F2,"Opening gap: fade it without news, follow it with news or heavy volume",variant,TS,PB,bars;session_tick;news;edgar;daily,auction+cont,hours
+TS36,F2,"Opening gap: fade it without news, follow it with news or heavy volume",variant,TS,PB,bars;session_tick;news;edgar;daily,auction+cont,hours
+TS103,F2,"Opening gap: fade it without news, follow it with news or heavy volume",variant,TS,PC,bars;session_tick;news;edgar;daily,auction+cont,hours
+TS28,F2,"Opening gap: fade it without news, follow it with news or heavy volume",opposite,TS,PB,bars;session_tick;news;edgar;daily,auction+cont,hours
+TS5,F3,"Index ETF opening gap and pre-market move: fade small, follow large",core,TS,PB,bars;macro_cal,auction+cont,hours
+TS14,F3,"Index ETF opening gap and pre-market move: fade small, follow large",variant,TS,PB,bars;macro_cal,auction+cont,minutes
+EV140,F3,"Index ETF opening gap and pre-market move: fade small, follow large",variant,EV,PC,bars;macro_cal,auction+cont,intraday (open to 10:30)
+FL26,F4,Attention stocks open rich and fade,core,FL,PA,bars;session_tick;news;daily,auction;auction+cont,open to close (or to 11:00)
+EV21,F4,Attention stocks open rich and fade,duplicate,EV,PA,bars;session_tick;news;daily,auction;auction+cont,intraday (open to close)
+TS29,F4,Attention stocks open rich and fade,duplicate,TS,PB,bars;session_tick;news;daily,auction;auction+cont,to close
+FL27,F4,Attention stocks open rich and fade,variant,FL,PB,bars;session_tick;news;daily,auction;auction+cont,open to midday or close
+EV43,F4,Attention stocks open rich and fade,variant,EV,PC,bars;session_tick;news;daily,auction;auction+cont,"days (next open to close, up to 5 sessions)"
+EV44,F4,Attention stocks open rich and fade,variant,EV,PA,bars;session_tick;news;daily,auction;auction+cont,intraday (open to 11:00 or close)
+FL28,F5,Limit-on-open orders away from fair value,core,FL,PB,bars;session_tick;news;edgar,passive_limit;auction+cont,open to 10:00-10:30
+TS27,F5,Limit-on-open orders away from fair value,duplicate,TS,PA,bars;session_tick;news;edgar,passive_limit;auction+cont,hours
+FL30,F6,Late NYSE opening print fades,core,FL,PC,session_tick;bars;news;daily,continuous,5-30 minutes after the print
+TS34,F6,Late NYSE opening print fades,duplicate,TS,PC,session_tick;bars;news;daily,continuous,minutes
+FL97,F7,Sector ETFs mispriced before their stocks open,core,FL,PB,bars;session_tick,continuous,2-15 minutes
+FL33,F8,Special opening quotation on expiry Fridays,core,FL,PB,bars;session_tick;index_cal;daily,continuous,open to 10:00
+FL9,F9,Price jump at closing-imbalance publication continues,core,FL,PB,bars;daily,continuous,5-10 minutes
+FL11,F10,Fade the late-day move with a closing-auction order,core,FL,PA,bars;news;edgar;session_tick;index_cal,auction;auction+cont,close to next open
+FL10,F10,Fade the late-day move with a closing-auction order,variant,FL,PB,bars;news;edgar;session_tick;index_cal,auction;auction+cont,15:59 to next open or 10:00
+FL44,F10,Fade the late-day move with a closing-auction order,variant,FL,PB,bars;news;edgar;session_tick;index_cal,auction;auction+cont,close to next open or close
+FL12,F11,Limit-on-close orders away from the pre-cut-off price,core,FL,PA,bars;session_tick;news,passive_limit;auction,close to next open
+TS88,F11,Limit-on-close orders away from the pre-cut-off price,duplicate,TS,PA,bars;session_tick;news,passive_limit;auction,overnight
+FL13,F12,Closing print far from the late VWAP reverts,core,FL,PB,session_tick;bars,auction+cont,next open to next close (or 1-3 days)
+TS89,F12,Closing print far from the late VWAP reverts,duplicate,TS,PA,session_tick;bars,auction+cont,overnight
+FL20,F13,"Index bought at a weak close, sold at the next open",core,FL,PB,bars;session_tick;daily,auction,close to next open
+TS4,F13,"Index bought at a weak close, sold at the next open",duplicate,TS,PB,bars;session_tick;daily,auction,overnight
+FL99,F14,Market move after the cut-off that the auction could not absorb,core,FL,PC,bars;session_tick;daily,passive_limit,close to next open
+LL59,F15,"The day's residual traded at the close: reversal without news, continuation with it",core,LL,PA,bars;news;edgar;analyst;earnings;daily,auction,overnight to 1 session (O)
+FL32,F15,"The day's residual traded at the close: reversal without news, continuation with it",duplicate,FL,PB,bars;news;edgar;analyst;earnings;daily,auction,close to next open
+TS90,F15,"The day's residual traded at the close: reversal without news, continuation with it",duplicate,TS,PA,bars;news;edgar;analyst;earnings;daily,auction,overnight
+EV8,F15,"The day's residual traded at the close: reversal without news, continuation with it",duplicate,EV,PA,bars;news;edgar;analyst;earnings;daily,auction,overnight (15:30 to next open or close)
+TS91,F15,"The day's residual traded at the close: reversal without news, continuation with it",opposite,TS,PB,bars;news;edgar;analyst;earnings;daily,auction,overnight
+LL62,F16,Overnight and intraday return components persist by stock,core,LL,PB,daily;session_tick,auction,close-to-open and open-to-close (O)
+FL23,F16,Overnight and intraday return components persist by stock,duplicate,FL,PA,daily;session_tick,auction,close to open
+TS92,F16,Overnight and intraday return components persist by stock,duplicate,TS,PA,daily;session_tick,auction,overnight
+FL24,F16,Overnight and intraday return components persist by stock,variant,FL,PB,daily;session_tick,auction,open to close
+TS93,F16,Overnight and intraday return components persist by stock,duplicate,TS,PB,daily;session_tick,auction,to close
+LL72,F17,High beta earns at night and loses by day,core,LL,PB,daily,auction,close-to-open and open-to-close (O)
+FL25,F17,High beta earns at night and loses by day,duplicate,FL,PB,daily,auction,"close to open, and open to close"
+TS94,F17,High beta earns at night and loses by day,duplicate,TS,PB,daily,auction,overnight
+FL91,F18,Thin after-hours moves without news revert by the open,core,FL,PC,bars;news;edgar;session_tick;earnings,passive_limit;auction+cont,after hours to the next open
+EV46,F18,Thin after-hours moves without news revert by the open,variant,EV,PC,bars;news;edgar;session_tick;earnings,passive_limit;auction+cont,overnight (after-hours to next open or 10:30)
+FL93,F19,Smart money index: first half hour against the last hour,core,FL,PC,bars,auction,days
+TS20,F19,Smart money index: first half hour against the last hour,duplicate,TS,PC,bars,auction,days
+FL4,F20,First half hour predicts the last half hour,core,FL,PA,bars;session_tick;macro_cal,auction+cont,30 minutes
+TS1,F20,First half hour predicts the last half hour,duplicate,TS,PA,bars;session_tick;macro_cal,auction+cont,to close
+LL68,F20,First half hour predicts the last half hour,variant,LL,PB,bars;session_tick;macro_cal,auction+cont,15:30 to close (M)
+EV142,F20,First half hour predicts the last half hour,variant,EV,PC,bars;session_tick;macro_cal,auction+cont,intraday (15:30 to close)
+LL60,F20,First half hour predicts the last half hour,variant,LL,PB,bars;session_tick;macro_cal,auction+cont,30 min (M)
+TS41,F20,First half hour predicts the last half hour,variant,TS,PB,bars;session_tick;macro_cal,auction+cont,to close
+FL1,F21,"Day-so-far move continues into the close (leveraged ETFs, hedging), then reverses overnight",core,FL,PA,bars;daily;news,auction+cont;auction,15:30 (or 15:00) to the close
+TS2,F21,"Day-so-far move continues into the close (leveraged ETFs, hedging), then reverses overnight",duplicate,TS,PA,bars;daily;news,auction+cont;auction,to close
+FL2,F21,"Day-so-far move continues into the close (leveraged ETFs, hedging), then reverses overnight",variant,FL,PA,bars;daily;news,auction+cont;auction,15:30 to close
+TS85,F21,"Day-so-far move continues into the close (leveraged ETFs, hedging), then reverses overnight",variant,TS,PB,bars;daily;news,auction+cont;auction,to close
+FL6,F21,"Day-so-far move continues into the close (leveraged ETFs, hedging), then reverses overnight",variant,FL,PB,bars;daily;news,auction+cont;auction,15:30 to close
+FL3,F21,"Day-so-far move continues into the close (leveraged ETFs, hedging), then reverses overnight",opposite,FL,PB,bars;daily;news,auction+cont;auction,close to next open or 10:30
+TS3,F21,"Day-so-far move continues into the close (leveraged ETFs, hedging), then reverses overnight",duplicate,TS,PB,bars;daily;news,auction+cont;auction,overnight
+FL5,F22,Trend or revert: choosing the intraday rule by regime,core,FL,PB,bars;daily;index_cal;macro_cal,continuous,30-60 minutes
+FL79,F22,Trend or revert: choosing the intraday rule by regime,variant,FL,PC,bars;daily;index_cal;macro_cal,continuous,"30 minutes, 12:00-15:30 on expiry days"
+TS23,F22,Trend or revert: choosing the intraday rule by regime,variant,TS,PC,bars;daily;index_cal;macro_cal,continuous,hours
+TS24,F22,Trend or revert: choosing the intraday rule by regime,variant,TS,PB,bars;daily;index_cal;macro_cal,continuous,to close
+TS66,F22,Trend or revert: choosing the intraday rule by regime,variant,TS,PC,bars;daily;index_cal;macro_cal,continuous,hours
+TS11,F22,Trend or revert: choosing the intraday rule by regime,opposite,TS,PB,bars;daily;index_cal;macro_cal,continuous,hours
+TS6,F23,Index intraday trend beyond a noise band from the open,core,TS,PA,bars,continuous,to close
+TS10,F23,Index intraday trend beyond a noise band from the open,variant,TS,PB,bars,continuous,to close
+TS30,F24,Opening-range and range breakouts,core,TS,PA,bars;session_tick;news;daily,continuous,to close
+TS7,F24,Opening-range and range breakouts,variant,TS,PB,bars;session_tick;news;daily,continuous,to close
+TS31,F24,Opening-range and range breakouts,variant,TS,PB,bars;session_tick;news;daily,continuous,to close
+TS54,F24,Opening-range and range breakouts,variant,TS,PB,bars;session_tick;news;daily,continuous,to close
+TS57,F24,Opening-range and range breakouts,variant,TS,PC,bars;session_tick;news;daily,continuous,minutes
+FL36,F24,Opening-range and range breakouts,variant,FL,PC,bars;session_tick;news;daily,continuous,09:45 to close
+LL74,F24,Opening-range and range breakouts,variant,LL,PB,bars;session_tick;news;daily,continuous,60 min to close (C)
+FL34,F25,"Morning after a rout: forced selling, then bounce or continuation",core,FL,PB,bars;daily;session_tick,continuous,10:30 to close
+TS18,F25,"Morning after a rout: forced selling, then bounce or continuation",duplicate,TS,PB,bars;daily;session_tick,continuous,hours
+TS96,F25,"Morning after a rout: forced selling, then bounce or continuation",variant,TS,PB,bars;daily;session_tick,continuous,hours
+TS9,F25,"Morning after a rout: forced selling, then bounce or continuation",opposite,TS,PB,bars;daily;session_tick,continuous,hours
+FL85,F26,Midday moves on thin volume revert,core,FL,PB,bars;news;macro_cal,continuous;passive_limit,30-60 minutes
+TS58,F26,Midday moves on thin volume revert,duplicate,TS,PC,bars;news;macro_cal,continuous;passive_limit,hours
+TS8,F26,Midday moves on thin volume revert,variant,TS,PC,bars;news;macro_cal,continuous;passive_limit,hours
+TS44,F27,One-bar dislocations on thin trading revert,core,TS,PA,bars;news;nbbo,continuous;passive_limit,minutes
+TS12,F27,One-bar dislocations on thin trading revert,variant,TS,PB,bars;news;nbbo,continuous;passive_limit,minutes
+TS64,F27,One-bar dislocations on thin trading revert,variant,TS,PB,bars;news;nbbo,continuous;passive_limit,hours
+LL83,F27,One-bar dislocations on thin trading revert,variant,LL,PA,bars;news;nbbo,continuous;passive_limit,5-30 min (M)
+TS42,F28,Morning residual move continues in the afternoon when made on volume or smoothly,core,TS,PB,bars;news,continuous,hours
+TS43,F28,Morning residual move continues in the afternoon when made on volume or smoothly,variant,TS,PA,bars;news,continuous,hours
+TS55,F29,Range and climax exhaustion fades,core,TS,PB,bars;daily;news,continuous,hours
+TS56,F29,Range and climax exhaustion fades,variant,TS,PB,bars;daily;news,continuous,hours
+LL63,F30,"Distance from the session VWAP: revert, unless the stock never revisits it",core,LL,PC,bars;news,continuous,to close (C)
+FL82,F30,"Distance from the session VWAP: revert, unless the stock never revisits it",duplicate,FL,PC,bars;news,continuous,14:00 to close
+TS47,F30,"Distance from the session VWAP: revert, unless the stock never revisits it",duplicate,TS,PB,bars;news,continuous,hours
+TS48,F30,"Distance from the session VWAP: revert, unless the stock never revisits it",opposite,TS,PB,bars;news,continuous,to close
+FL80,F31,"Round-number price levels: stall on first touch, run on a break",core,FL,PC,bars;news,continuous;passive_limit,15-60 minutes
+TS52,F31,"Round-number price levels: stall on first touch, run on a break",variant,TS,PC,bars;news,continuous;passive_limit,minutes
+FL81,F32,"Prior-day, pre-market and 52-week extremes: stall or break",core,FL,PC,bars;daily;news,continuous,15-60 minutes (stall) or to the close (break)
+TS49,F32,"Prior-day, pre-market and 52-week extremes: stall or break",variant,TS,PB,bars;daily;news,continuous,hours
+TS51,F32,"Prior-day, pre-market and 52-week extremes: stall or break",variant,TS,PB,bars;daily;news,continuous,days
+TS35,F32,"Prior-day, pre-market and 52-week extremes: stall or break",variant,TS,PC,bars;daily;news,continuous,hours
+TS53,F32,"Prior-day, pre-market and 52-week extremes: stall or break",variant,TS,PB,bars;daily;news,continuous,hours
+TS50,F32,"Prior-day, pre-market and 52-week extremes: stall or break",opposite,TS,PB,bars;daily;news,continuous,hours
+TS104,F33,"Reference levels from past days (gap zones, anchored VWAP)",core,TS,PC,bars;daily;earnings,continuous;passive_limit,hours
+TS105,F33,"Reference levels from past days (gap zones, anchored VWAP)",variant,TS,PC,bars;daily;earnings,continuous;passive_limit,days
+LL51,F34,"Intraday residual shock: fade it without news, follow it with news, volume or an informed footprint",core,LL,PA,bars;news;edgar;analyst;bucket_tick,continuous;passive_limit,30 min to close (C)
+TS46,F34,"Intraday residual shock: fade it without news, follow it with news, volume or an informed footprint",duplicate,TS,PA,bars;news;edgar;analyst;bucket_tick,continuous;passive_limit,hours
+EV6,F34,"Intraday residual shock: fade it without news, follow it with news, volume or an informed footprint",duplicate,EV,PA,bars;news;edgar;analyst;bucket_tick,continuous;passive_limit,intraday (30 min to close)
+LL52,F34,"Intraday residual shock: fade it without news, follow it with news, volume or an informed footprint",opposite,LL,PA,bars;news;edgar;analyst;bucket_tick,continuous;passive_limit,30 min to next close (O)
+LL53,F34,"Intraday residual shock: fade it without news, follow it with news, volume or an informed footprint",variant,LL,PB,bars;news;edgar;analyst;bucket_tick,continuous;passive_limit,60 min to close (C)
+EV7,F34,"Intraday residual shock: fade it without news, follow it with news, volume or an informed footprint",opposite,EV,PB,bars;news;edgar;analyst;bucket_tick,continuous;passive_limit,overnight (to the close and next open)
+TS45,F34,"Intraday residual shock: fade it without news, follow it with news, volume or an informed footprint",opposite,TS,PA,bars;news;edgar;analyst;bucket_tick,continuous;passive_limit,hours
+LL54,F35,"Continuous residual mean reversion (s-score, PCA)",core,LL,PB,bars;news,continuous,hours to 2 sessions (H)
+LL55,F35,"Continuous residual mean reversion (s-score, PCA)",variant,LL,PB,bars;news,continuous,60 min to close (C)
+TS59,F36,Relative strength in a market sell-off against beta catch-up,core,TS,PB,bars;news;session_tick;daily,continuous;auction,hours
+LL69,F36,Relative strength in a market sell-off against beta catch-up,variant,LL,PB,bars;news;session_tick;daily,continuous;auction,1-3 sessions (D)
+LL79,F36,Relative strength in a market sell-off against beta catch-up,variant,LL,PB,bars;news;session_tick;daily,continuous;auction,to close and next session (O)
+LL64,F36,Relative strength in a market sell-off against beta catch-up,opposite,LL,PB,bars;news;session_tick;daily,continuous;auction,30-90 min (H)
+TS39,F37,Promotional gaps and vertical runners in small names deflate,core,TS,PB,bars;news;edgar;earnings;daily,auction;continuous,to close
+TS40,F37,Promotional gaps and vertical runners in small names deflate,variant,TS,PC,bars;news;edgar;earnings;daily,auction;continuous,hours
+TS95,F38,Short-term (5-day) reversal timed with intraday information,core,TS,PB,daily;bars;earnings,auction;continuous,overnight
+TS97,F38,Short-term (5-day) reversal timed with intraday information,variant,TS,PB,daily;bars;earnings,auction;continuous,days
+TS99,F39,Recent positive jumps are overdone,core,TS,PB,bars,auction,days
+LL78,F40,Dispersion regime decides whether morning residuals continue or revert,core,LL,PA,bars,continuous,to close (C)
+LL107,F41,ETF-driven days: intra-sector residuals revert,core,LL,PA,bars;news,continuous,to close / next close (O)
+FL71,F42,"Short squeezes: continuation into the close, contagion, then reversal",core,FL,PB,bars;daily;news,continuous;auction,trigger to close; next day's first half hour fade
+TS62,F42,"Short squeezes: continuation into the close, contagion, then reversal",duplicate,TS,PB,bars;daily;news,continuous;auction,to close
+LL50,F42,"Short squeezes: continuation into the close, contagion, then reversal",variant,LL,PB,bars;daily;news,continuous;auction,"30 min to close, then 1-3 sessions of reversal (C)"
+FL19,F43,Short sellers cover before the close and before the weekend,core,FL,PC,daily;bars,continuous,15:15 to close
+TS87,F43,Short sellers cover before the close and before the weekend,variant,TS,PB,daily;bars,continuous,to close
+FL35,F43,Short sellers cover before the close and before the weekend,variant,FL,PC,daily;bars,continuous,Friday 14:00 to close; Monday open to 12:00
+FL66,F44,Rule 201 short-sale restriction: bounce at the trigger and the day after,core,FL,PB,bars;daily;news;earnings,continuous;auction,minutes to the close
+TS60,F44,Rule 201 short-sale restriction: bounce at the trigger and the day after,duplicate,TS,PA,bars;daily;news;earnings,continuous;auction,to close
+EV27,F44,Rule 201 short-sale restriction: bounce at the trigger and the day after,variant,EV,PC,bars;daily;news;earnings,continuous;auction,overnight (trigger to next close; then day 3)
+FL67,F44,Rule 201 short-sale restriction: bounce at the trigger and the day after,variant,FL,PB,bars;daily;news;earnings,continuous;auction,close of the trigger day to close of day +1; then close of +1 to 11:00 on +2
+FL68,F45,Trading pauses and halts: reopening overshoot,core,FL,PC,bars;news;edgar,continuous;passive_limit,5-30 minutes after the reopen
+TS61,F45,Trading pauses and halts: reopening overshoot,duplicate,TS,PC,bars;news;edgar,continuous;passive_limit,minutes
+EV28,F45,Trading pauses and halts: reopening overshoot,duplicate,EV,PC,bars;news;edgar,continuous;passive_limit,minutes (5-30 min after reopening)
+LL115,F45,Trading pauses and halts: reopening overshoot,variant,LL,PC,bars;news;edgar,continuous;passive_limit,5-30 min after reopening (M)
+FL69,F46,Near a LULD band: pinned or pulled back,core,FL,PC,bars;daily;news,continuous,1-10 minutes
+FL98,F47,Crossing below five dollars forces some holders out,core,FL,PC,bars,continuous;auction,trigger to the close; 1-3 sessions
+LL1,F48,Industry leader's intraday shock: followers catch up,core,LL,PA,bars;news;earnings;daily,continuous;auction,15-90 min (H)
+LL6,F48,Industry leader's intraday shock: followers catch up,variant,LL,PB,bars;news;earnings;daily,continuous;auction,30 min to close (C)
+LL44,F48,Industry leader's intraday shock: followers catch up,variant,LL,PB,bars;news;earnings;daily,continuous;auction,15-60 min (H)
+LL20,F48,Industry leader's intraday shock: followers catch up,variant,LL,PA,bars;news;earnings;daily,continuous;auction,close to next open (O)
+LL84,F48,Industry leader's intraday shock: followers catch up,opposite,LL,PB,bars;news;earnings;daily,continuous;auction,15-60 min (H)
+LL13,F49,Sector ETF jump: slow members follow,core,LL,PA,bars;daily,continuous;auction,5-45 min (H)
+LL17,F49,Sector ETF jump: slow members follow,variant,LL,PB,bars;daily,continuous;auction,15-60 min (H)
+LL113,F49,Sector ETF jump: slow members follow,variant,LL,PB,bars;daily,continuous;auction,close to next open (O)
+LL3,F50,Large-cap tier leads the small-cap tier within an industry,core,LL,PB,bars;daily,continuous;auction,30 min (M)
+LL5,F50,Large-cap tier leads the small-cap tier within an industry,variant,LL,PB,bars;daily,continuous;auction,30-60 min (H)
+LL117,F50,Large-cap tier leads the small-cap tier within an industry,variant,LL,PC,bars;daily,continuous;auction,to close (C)
+LL114,F50,Large-cap tier leads the small-cap tier within an industry,variant,LL,PA,bars;daily,continuous;auction,"overnight, and next open to close (O)"
+LL10,F51,"Estimated lead-lag coefficients at 5 minutes (lag betas, asymmetry graph)",core,LL,PB,bars;daily,continuous,15-60 min (H)
+LL4,F51,"Estimated lead-lag coefficients at 5 minutes (lag betas, asymmetry graph)",variant,LL,PA,bars;daily,continuous,30-60 min (H)
+LL11,F51,"Estimated lead-lag coefficients at 5 minutes (lag betas, asymmetry graph)",variant,LL,PC,bars;daily,continuous,30 min (M)
+LL9,F52,Rolling LASSO of 1-minute returns finds today's leaders,core,LL,PC,bars,continuous;passive_limit,1-5 min (M)
+LL102,F53,"ETFs predicting one another (index ETFs, sparse VAR)",core,LL,PB,bars,continuous,5-30 min (M)
+LL16,F53,"ETFs predicting one another (index ETFs, sparse VAR)",variant,LL,PB,bars,continuous,5-30 min (M)
+LL67,F54,"Morning industry move persists to the close, owned through laggard members",core,LL,PA,bars;news;macro_cal,continuous,to close (C)
+LL12,F54,"Morning industry move persists to the close, owned through laggard members",variant,LL,PA,bars;news;macro_cal,continuous,noon to close (C)
+LL75,F54,"Morning industry move persists to the close, owned through laggard members",variant,LL,PC,bars;news;macro_cal,continuous,30 min (M)
+LL109,F54,"Morning industry move persists to the close, owned through laggard members",variant,LL,PB,bars;news;macro_cal,continuous,to close (C)
+EV149,F54,"Morning industry move persists to the close, owned through laggard members",variant,EV,PC,bars;news;macro_cal,continuous,"intraday (10:30 to close, next close)"
+LL14,F55,"A heavyweight's own news: unrelated members dragged (fade), true peers lag (follow)",core,LL,PA,bars;news;earnings;daily,continuous;auction+cont,hours to next close (O)
+EV153,F55,"A heavyweight's own news: unrelated members dragged (fade), true peers lag (follow)",duplicate,EV,PC,bars;news;earnings;daily,continuous;auction+cont,intraday (T+15 to close)
+LL81,F55,"A heavyweight's own news: unrelated members dragged (fade), true peers lag (follow)",variant,LL,PB,bars;news;earnings;daily,continuous;auction+cont,30 min to close (C)
+LL15,F55,"A heavyweight's own news: unrelated members dragged (fade), true peers lag (follow)",opposite,LL,PB,bars;news;earnings;daily,continuous;auction+cont,to close (C)
+LL7,F56,Stale prices and quotes after a fast leader or index move,core,LL,PB,nbbo;bars,continuous;passive_limit,1-10 min (M)
+LL110,F56,Stale prices and quotes after a fast leader or index move,variant,LL,PB,nbbo;bars,continuous;passive_limit,10 seconds to 5 min (M)
+LL65,F57,ETF against a synthetic basket of its members,core,LL,PB,bars;daily,continuous,5-30 min (M)
+FL51,F57,ETF against a synthetic basket of its members,duplicate,FL,PC,bars;daily,continuous,30 minutes to close
+LL80,F58,Breadth against the cap-weighted index or sector ETF,core,LL,PB,bars;news,continuous,60 min to close (C)
+TS21,F58,Breadth against the cap-weighted index or sector ETF,duplicate,TS,PB,bars;news,continuous,hours
+LL82,F58,Breadth against the cap-weighted index or sector ETF,variant,LL,PC,bars;news,continuous,to close (C)
+LL66,F59,Near-duplicate ETF pairs,core,LL,PB,bars,continuous,15 min to close (C)
+LL70,F60,Style factors trend within the day,core,LL,PB,bars;daily,continuous,midday to close (C)
+LL71,F61,Detecting a quant deleveraging day by 11:00,core,LL,PC,bars;daily,continuous;auction,"same day, then 2-5 sessions (D)"
+LL43,F62,Residuals against alternative peer definitions,core,LL,PA,bars;daily;analyst;news,auction;auction+cont,60 min to close (C)
+LL38,F62,Residuals against alternative peer definitions,variant,LL,PC,bars;daily;analyst;news,auction;auction+cont,to next close (O)
+LL41,F62,Residuals against alternative peer definitions,variant,LL,PB,bars;daily;analyst;news,auction;auction+cont,to next close (O)
+LL76,F62,Residuals against alternative peer definitions,variant,LL,PC,bars;daily;analyst;news,auction;auction+cont,overnight to 2 sessions (O)
+LL57,F63,Statistical pairs that diverge inside the day,core,LL,PB,bars;daily;news,continuous,hours to 3 sessions (H)
+LL73,F63,Statistical pairs that diverge inside the day,variant,LL,PB,bars;daily;news,continuous,to close or next close (O)
+LL56,F64,Two share classes of one company,core,LL,PA,bars,passive_limit;continuous,minutes to hours (H)
+LL46,F65,Listed parents and their listed stakes,core,LL,PB,bars;daily;edgar,passive_limit;continuous,30 min to 2 sessions (H)
+LL47,F66,Stock-merger arbitrage inside the day and in the first days,core,LL,PC,bars;edgar;filing_text;llm;news,passive_limit;continuous,5-60 min (H)
+EV105,F66,Stock-merger arbitrage inside the day and in the first days,variant,EV,PC,bars;edgar;filing_text;llm;news,passive_limit;continuous,"days (entry T+30 or open + 30 min, exit 3-10 sessions)"
+LL25,F67,"Peers' opening reaction to a linked firm's news: follow if it under-reacted, fade if it over-reacted",core,LL,PA,bars;earnings;edgar;news;daily;llm,auction+cont;continuous,open to close (C)
+LL23,F67,"Peers' opening reaction to a linked firm's news: follow if it under-reacted, fade if it over-reacted",variant,LL,PA,bars;earnings;edgar;news;daily;llm,auction+cont;continuous,09:45 to close (C)
+EV64,F67,"Peers' opening reaction to a linked firm's news: follow if it under-reacted, fade if it over-reacted",duplicate,EV,PA,bars;earnings;edgar;news;daily;llm,auction+cont;continuous,intraday (open or 10:00 to close)
+LL21,F67,"Peers' opening reaction to a linked firm's news: follow if it under-reacted, fade if it over-reacted",variant,LL,PA,bars;earnings;edgar;news;daily;llm,auction+cont;continuous,open to close (C)
+LL24,F67,"Peers' opening reaction to a linked firm's news: follow if it under-reacted, fade if it over-reacted",variant,LL,PB,bars;earnings;edgar;news;daily;llm,auction+cont;continuous,2-60 min (H)
+LL26,F67,"Peers' opening reaction to a linked firm's news: follow if it under-reacted, fade if it over-reacted",opposite,LL,PA,bars;earnings;edgar;news;daily;llm,auction+cont;continuous,09:35 to close (C)
+EV79,F67,"Peers' opening reaction to a linked firm's news: follow if it under-reacted, fade if it over-reacted",duplicate,EV,PC,bars;earnings;edgar;news;daily;llm,auction+cont;continuous,intraday (open or 10:00 to close)
+LL32,F68,Sign of the read-across: contagion or competitive gain,core,LL,PA,bars;news;llm;daily,continuous,15 min to close (C)
+LL2,F68,Sign of the read-across: contagion or competitive gain,variant,LL,PA,bars;news;llm;daily,continuous,30 min to close (C)
+EV152,F68,Sign of the read-across: contagion or competitive gain,variant,EV,PB,bars;news;llm;daily,continuous,"days (T+10 entry, exit close to 3 sessions)"
+LL29,F69,Customer and supplier shocks reach linked firms late,core,LL,PA,bars;daily;earnings;edgar;news,continuous;auction,same day to 5 sessions (D)
+LL30,F69,Customer and supplier shocks reach linked firms late,variant,LL,PB,bars;daily;earnings;edgar;news,continuous;auction,same day to 3 sessions (D)
+LL31,F69,Customer and supplier shocks reach linked firms late,variant,LL,PB,bars;daily;earnings;edgar;news,continuous;auction,close to 3 sessions (D)
+EV66,F69,Customer and supplier shocks reach linked firms late,duplicate,EV,PB,bars;daily;earnings;edgar;news,continuous;auction,"days (10:00 entry, exit close to 3 sessions)"
+EV150,F70,"Strong events pushed through other link graphs (co-mention, technology, all graphs)",core,EV,PA,bars;news;daily,continuous;auction,"intraday (T+10 to close, next close)"
+EV151,F70,"Strong events pushed through other link graphs (co-mention, technology, all graphs)",variant,EV,PB,bars;news;daily,continuous;auction,intraday (T+10 to close)
+LL37,F70,"Strong events pushed through other link graphs (co-mention, technology, all graphs)",variant,LL,PB,bars;news;daily,continuous;auction,30 min to next close (O)
+LL42,F70,"Strong events pushed through other link graphs (co-mention, technology, all graphs)",variant,LL,PC,bars;news;daily,continuous;auction,close to 3 sessions (D)
+LL116,F71,Firms affected by a story but not tagged in it,core,LL,PA,news;llm;filing_text;edgar;bars,continuous,15 min to 2 sessions (D)
+EV26,F71,Firms affected by a story but not tagged in it,duplicate,EV,PA,news;llm;filing_text;edgar;bars,continuous,"intraday (30 min to close, next open)"
+EV154,F71,Firms affected by a story but not tagged in it,variant,EV,PB,news;llm;filing_text;edgar;bars,continuous,"intraday (T+5 to close, next close)"
+LL35,F72,A takeover bid re-rates the remaining targets,core,LL,PB,news;edgar;bars;daily,continuous,same day to 5 sessions (D)
+EV37,F72,A takeover bid re-rates the remaining targets,duplicate,EV,PB,news;edgar;bars;daily,continuous,"intraday (open or T+5 to close, next close)"
+LL36,F73,Trial and FDA outcomes read through to drugs in the same class,core,LL,PB,news;llm;filing_text;bars,continuous,hours to 3 sessions (D)
+EV155,F73,Trial and FDA outcomes read through to drugs in the same class,duplicate,EV,PB,news;llm;filing_text;bars,continuous,"days (T+15 entry, exit close to 3 sessions)"
+LL39,F74,A crash spills into the crashed stock's holders' other positions,core,LL,PB,daily;bars;news,auction;continuous,close to 3 sessions (D)
+LL48,F75,The wrong ticker moves,core,LL,PC,bars;daily;news,continuous;passive_limit,30 min to next close (O)
+LL49,F76,One firm's equity offering warns of its peers',core,LL,PC,edgar;daily;bars,auction,1-5 sessions (D)
+LL45,F77,Retail theme spillover from the attention leader,core,LL,PB,bars;session_tick;news;bucket_tick,continuous;auction,"15 min to close, then overnight reversal (C)"
+LL108,F77,Retail theme spillover from the attention leader,variant,LL,PB,bars;session_tick;news;bucket_tick,continuous;auction,overnight to 3 sessions (D)
+LL103,F78,Cyclical sectors lead the index,core,LL,PC,bars,continuous;auction,60 min to next open (O)
+LL97,F78,Cyclical sectors lead the index,variant,LL,PC,bars,continuous;auction,60 min to next close (O)
+LL98,F78,Cyclical sectors lead the index,variant,LL,PB,bars,continuous;auction,30 min to close (C)
+FL31,F79,First-half-hour signed flow continues; an exhausted price drive fades,core,FL,PB,session_tick;bars;news,continuous,10:00 to 13:00 or close
+TS37,F79,First-half-hour signed flow continues; an exhausted price drive fades,duplicate,TS,PA,session_tick;bars;news,continuous,to close
+TS33,F79,First-half-hour signed flow continues; an exhausted price drive fades,opposite,TS,PB,session_tick;bars;news,continuous,hours
+FL14,F80,The day's signed flow continues into the close,core,FL,PB,session_tick;bars,auction+cont,15:30 to close
+TS78,F80,The day's signed flow continues into the close,variant,TS,PA,session_tick;bars,auction+cont,to close
+TS67,F81,"Metaorder footprint: join while it runs, fade when it stops",core,TS,PA,bucket_tick;session_tick;bars;news,continuous;auction,hours
+FL15,F81,"Metaorder footprint: join while it runs, fade when it stops",duplicate,FL,PB,bucket_tick;session_tick;bars;news,continuous;auction,"13:00 to close, then 1-2 days the other way"
+FL16,F81,"Metaorder footprint: join while it runs, fade when it stops",variant,FL,PB,bucket_tick;session_tick;bars;news,continuous;auction,10:00 to close; exhaustion leg 1-5 days
+TS69,F81,"Metaorder footprint: join while it runs, fade when it stops",opposite,TS,PB,bucket_tick;session_tick;bars;news,continuous;auction,hours
+FL83,F82,"Detectors for new parent orders (round-time starts, clockwork slicing, trade-size jumps)",core,FL,PB,bucket_tick;bars;news;missing,continuous,25-55 minutes
+FL84,F82,"Detectors for new parent orders (round-time starts, clockwork slicing, trade-size jumps)",variant,FL,PC,bucket_tick;bars;news;missing,continuous,15-60 minutes
+TS74,F82,"Detectors for new parent orders (round-time starts, clockwork slicing, trade-size jumps)",variant,TS,PC,bucket_tick;bars;news;missing,continuous,hours
+FL72,F83,"Block prints: sales revert, purchases persist",core,FL,PB,bucket_tick,continuous,15-60 minutes
+TS71,F83,"Block prints: sales revert, purchases persist",duplicate,TS,PB,bucket_tick,continuous,hours
+LL111,F83,"Block prints: sales revert, purchases persist",variant,LL,PC,bucket_tick,continuous,to close and 2 sessions (D)
+FL73,F84,Odd-lot imbalance as the footprint of informed algorithms,core,FL,PC,bucket_tick,continuous,30-120 minutes
+TS73,F84,Odd-lot imbalance as the footprint of informed algorithms,duplicate,TS,PC,bucket_tick,continuous,hours
+TS70,F85,Intermarket sweeps mark urgent traders,core,TS,PB,bucket_tick,continuous,hours
+TS72,F86,Off-exchange share tells who made the move,core,TS,PB,bucket_tick;session_tick,continuous;auction,hours
+FL75,F86,Off-exchange share tells who made the move,variant,FL,PC,bucket_tick;session_tick,continuous;auction,15:30 to 1-3 days
+TS80,F87,Qualified contingent trades as a tell on option positioning,core,TS,PC,bucket_tick,auction,days
+TS68,F88,Signed flow that the price does not follow,core,TS,PA,bucket_tick;session_tick;bars;news;edgar,continuous;auction,hours
+TS79,F88,Signed flow that the price does not follow,variant,TS,PB,bucket_tick;session_tick;bars;news;edgar,continuous;auction,overnight
+TS65,F88,Signed flow that the price does not follow,variant,TS,PC,bucket_tick;session_tick;bars;news;edgar,continuous;auction,hours
+EV16,F88,Signed flow that the price does not follow,opposite,EV,PC,bucket_tick;session_tick;bars;news;edgar,continuous;auction,intraday (30 min to close)
+FL74,F89,"Retail flow: contrarian retail buying is right, herding retail buying is wrong",core,FL,PB,session_tick;bucket_tick;bars;news,auction;continuous,"15:30 to close, overnight and next day"
+TS75,F89,"Retail flow: contrarian retail buying is right, herding retail buying is wrong",duplicate,TS,PB,session_tick;bucket_tick;bars;news,auction;continuous,days
+TS76,F89,"Retail flow: contrarian retail buying is right, herding retail buying is wrong",variant,TS,PA,session_tick;bucket_tick;bars;news,auction;continuous,days
+TS38,F89,"Retail flow: contrarian retail buying is right, herding retail buying is wrong",variant,TS,PB,session_tick;bucket_tick;bars;news,auction;continuous,to close
+TS22,F89,"Retail flow: contrarian retail buying is right, herding retail buying is wrong",variant,TS,PC,session_tick;bucket_tick;bars;news,auction;continuous,hours
+FL18,F90,"Retail inventory into the close: day traders flatten, or wholesalers cover",core,FL,PB,session_tick;bars,continuous,15:30 to close
+TS86,F90,"Retail inventory into the close: day traders flatten, or wholesalers cover",duplicate,TS,PB,session_tick;bars,continuous,to close
+TS77,F90,"Retail inventory into the close: day traders flatten, or wholesalers cover",opposite,TS,PB,session_tick;bars,continuous,to close
+EV18,F91,"After an event, side with the non-retail flow",core,EV,PB,bucket_tick;news;edgar;earnings,continuous,overnight (to the close and next close)
+EV72,F91,"After an event, side with the non-retail flow",variant,EV,PB,bucket_tick;news;edgar;earnings,continuous,"days (10:00 entry, exit close or 1-3 sessions)"
+LL104,F92,Peers' order flow predicts the stock,core,LL,PA,session_tick;bucket_tick,continuous,to close (C)
+LL105,F92,Peers' order flow predicts the stock,variant,LL,PB,session_tick;bucket_tick,continuous,15-30 min (M)
+LL106,F93,ETF signed flow transmitted to members,core,LL,PB,bucket_tick;session_tick;bars,continuous,30 min to close (C)
+FL50,F93,ETF signed flow transmitted to members,variant,FL,PB,bucket_tick;session_tick;bars,continuous,15:30 to close; reversal next day
+FL90,F94,Passive spread capture where the tick or the opening spread is wide,core,FL,PB,nbbo;bars,passive_limit,minutes
+TS100,F94,Passive spread capture where the tick or the opening spread is wide,duplicate,TS,PB,nbbo;bars,passive_limit,minutes
+TS82,F94,Passive spread capture where the tick or the opening spread is wide,variant,TS,PB,nbbo;bars,passive_limit,minutes
+TS102,F94,Passive spread capture where the tick or the opening spread is wide,variant,TS,PC,nbbo;bars,passive_limit,minutes
+TS81,F95,Next-minute return from the last minutes' signed flow,core,TS,PC,bucket_tick;missing,passive_limit,minutes
+TS83,F96,Market makers widen before a move,core,TS,PC,nbbo;news,passive_limit,hours
+TS84,F97,A morning volume shock without a price move earns a visibility premium,core,TS,PB,bars;earnings;index_cal,continuous,days
+LL77,F98,Resting limit orders far from a sector- or VWAP-anchored fair value,core,LL,PA,bars;news,passive_limit,30 min to close (C)
+TS101,F98,Resting limit orders far from a sector- or VWAP-anchored fair value,duplicate,TS,PB,bars;news,passive_limit,hours
+TS25,F98,Resting limit orders far from a sector- or VWAP-anchored fair value,variant,TS,PB,bars;news,passive_limit,minutes
+LL112,F98,Resting limit orders far from a sector- or VWAP-anchored fair value,variant,LL,PB,bars;news,passive_limit,5-30 min (M)
+FL62,F99,Issuer buybacks support the stock intraday (Rule 10b-18),core,FL,PB,daily;edgar;earnings;bars,continuous;auction,11:00 to 15:45
+FL63,F99,Issuer buybacks support the stock intraday (Rule 10b-18),variant,FL,PC,daily;edgar;earnings;bars,continuous;auction,15:50 to close; overnight rebound
+FL17,F100,"Arbitrageurs retreat before the close: overpriced stocks rise late, give it back overnight",core,FL,PB,daily,auction+cont;auction,"15:30 to close, then close to open"
+EV1,F101,Fresh story confirmed by price and volume drifts; a move nobody traded fades,core,EV,PA,news;edgar;bars;nbbo,continuous,intraday (15 min to close)
+EV2,F101,Fresh story confirmed by price and volume drifts; a move nobody traded fades,variant,EV,PB,news;edgar;bars;nbbo,continuous,intraday (30 min to close)
+EV4,F101,Fresh story confirmed by price and volume drifts; a move nobody traded fades,variant,EV,PB,news;edgar;bars;nbbo,continuous,overnight (to the close and next open)
+EV9,F101,Fresh story confirmed by price and volume drifts; a move nobody traded fades,variant,EV,PB,news;edgar;bars;nbbo,continuous,intraday (to the close)
+EV15,F101,Fresh story confirmed by price and volume drifts; a move nobody traded fades,variant,EV,PB,news;edgar;bars;nbbo,continuous,"days (entry intraday, exit in 1-3 sessions)"
+EV50,F101,Fresh story confirmed by price and volume drifts; a move nobody traded fades,variant,EV,PB,news;edgar;bars;nbbo,continuous,intraday (2 min to close)
+EV159,F101,Fresh story confirmed by price and volume drifts; a move nobody traded fades,variant,EV,PB,news;edgar;bars;nbbo,continuous,intraday (spread-normal time to close)
+EV17,F101,Fresh story confirmed by price and volume drifts; a move nobody traded fades,opposite,EV,PC,news;edgar;bars;nbbo,continuous,intraday (30-60 min)
+EV3,F102,"Stories that bring attention, not information, fade",core,EV,PB,news;bars;session_tick;daily,continuous,intraday (30 min to close)
+EV5,F102,"Stories that bring attention, not information, fade",variant,EV,PB,news;bars;session_tick;daily,continuous,overnight (to the close and next day)
+EV45,F102,"Stories that bring attention, not information, fade",variant,EV,PB,news;bars;session_tick;daily,continuous,intraday (list time + 20 min to close)
+EV47,F102,"Stories that bring attention, not information, fade",variant,EV,PC,news;bars;session_tick;daily,continuous,intraday (15 min to close)
+EV49,F102,"Stories that bring attention, not information, fade",variant,EV,PC,news;bars;session_tick;daily,continuous,intraday (to the close; variant days)
+EV11,F103,"News after the close, before the open or over the weekend: drift from the open",core,EV,PB,news;edgar;bars,auction+cont,intraday (next open to 10:30 or close)
+EV12,F103,"News after the close, before the open or over the weekend: drift from the open",variant,EV,PA,news;edgar;bars,auction+cont,intraday (open to 10:30)
+EV14,F103,"News after the close, before the open or over the weekend: drift from the open",variant,EV,PB,news;edgar;bars,auction+cont,intraday (Monday open to close)
+EV19,F104,A news day's move held overnight into the next morning,core,EV,PA,news;edgar;analyst;earnings;insider;macro_cal;bars,auction;auction+cont,overnight (MOC day 1 to 10:30 day 2)
+EV10,F104,A news day's move held overnight into the next morning,variant,EV,PB,news;edgar;analyst;earnings;insider;macro_cal;bars,auction;auction+cont,overnight (MOC to next open or 10:30)
+EV20,F104,A news day's move held overnight into the next morning,variant,EV,PB,news;edgar;analyst;earnings;insider;macro_cal;bars,auction;auction+cont,overnight (MOC to next 10:00)
+EV148,F104,A news day's move held overnight into the next morning,variant,EV,PB,news;edgar;analyst;earnings;insider;macro_cal;bars,auction;auction+cont,"days (15:30 decision, MOC entry, exit 1-3 sessions)"
+EV156,F104,A news day's move held overnight into the next morning,variant,EV,PA,news;edgar;analyst;earnings;insider;macro_cal;bars,auction;auction+cont,overnight (MOC to next MOO or MOC)
+EV22,F105,"An LLM reads the story: direction, materiality, novelty, complexity",core,EV,PA,news;llm;bars,continuous,intraday (5 min to close)
+EV23,F105,"An LLM reads the story: direction, materiality, novelty, complexity",variant,EV,PB,news;llm;bars,continuous,intraday (15 min to close)
+EV24,F105,"An LLM reads the story: direction, materiality, novelty, complexity",variant,EV,PB,news;llm;bars,continuous,"days (entry intraday, 1-3 sessions)"
+EV25,F105,"An LLM reads the story: direction, materiality, novelty, complexity",variant,EV,PA,news;llm;bars,continuous,intraday (5 min to close)
+EV52,F106,Policy and political news mapped to sectors by an LLM,core,EV,PC,news;llm;bars,continuous,intraday (10 min to close)
+EV53,F107,"Litigation and investigations, separated from solicitation noise",core,EV,PC,news;llm;bars,continuous,"days (entry intraday, exit 1-3 sessions)"
+EV48,F108,Reported unusual option activity as a stand-in for option flow,core,EV,PB,news;llm;earnings,continuous,"days (entry intraday, exit 1-3 sessions)"
+EV36,F109,Takeover rumours fade without confirmation,core,EV,PB,news;llm;edgar;bars,continuous,"days (entry intraday, exit 1-5 sessions)"
+EV41,F110,Activist short-seller reports,core,EV,PB,news;llm;bars,continuous,"days (entry intraday, exit 1-5 sessions)"
+EV42,F111,Abrupt executive departures,core,EV,PB,news;edgar;filing_text;llm;bars,continuous;auction+cont,"days (entry intraday or open, exit 1-5 sessions)"
+EV83,F111,Abrupt executive departures,duplicate,EV,PB,news;edgar;filing_text;llm;bars,continuous;auction+cont,"days (entry T+5 or open, exit 1-5 sessions)"
+EV29,F112,"FDA and trial outcomes: drift, or sell the news",core,EV,PB,news;llm;edgar;daily;bars,continuous,overnight (to the close and next close)
+EV30,F112,"FDA and trial outcomes: drift, or sell the news",opposite,EV,PC,news;llm;edgar;daily;bars,continuous,"days (entry intraday, exit in 1-5 sessions)"
+EV33,F113,Buyback and self-tender announcements,core,EV,PB,news;edgar;llm;daily;bars,continuous;auction+cont,"days (entry intraday, exit 1-5 sessions)"
+EV104,F113,Buyback and self-tender announcements,variant,EV,PC,news;edgar;llm;daily;bars,continuous;auction+cont,"days (entry T+2 or next open, exit 1-10 sessions)"
+EV34,F114,"Dividend raises, cuts, initiations and specials",core,EV,PB,news;llm;daily;bars,continuous,"days (entry intraday, exit 1-5 sessions)"
+EV35,F115,Stock split announcements,core,EV,PC,news;llm;bars,continuous;auction+cont,"days (entry intraday or next open, exit 1-5 sessions)"
+EV38,F116,Acquirers keep falling on stock-financed deals,core,EV,PB,edgar;news;llm;daily;bars,continuous;auction+cont,"days (entry at open or T+10, exit 1-5 sessions)"
+EV40,F117,"Contracts and material agreements, and their terminations",core,EV,PB,news;edgar;filing_text;llm;daily;bars,continuous,"days (entry intraday or next open, exit 1-3 sessions)"
+EV85,F117,"Contracts and material agreements, and their terminations",variant,EV,PB,news;edgar;filing_text;llm;daily;bars,continuous,"days (entry T+15 or open, exit 1-3 sessions)"
+EV88,F117,"Contracts and material agreements, and their terminations",variant,EV,PC,news;edgar;filing_text;llm;daily;bars,continuous,"days (entry T+10 or open, exit 1-3 sessions)"
+EV160,F118,Resting limits in the first minutes after an event,core,EV,PC,news;edgar;earnings;bars,passive_limit,minutes (fill to +5-15 min)
+EV60,F118,Resting limits in the first minutes after an event,variant,EV,PC,news;edgar;earnings;bars,passive_limit,overnight (after-hours to next open)
+EV54,F119,Earnings day: the first half hour sets the direction,core,EV,PA,earnings;edgar;bars;session_tick,continuous,intraday (10:00 to close)
+EV57,F119,Earnings day: the first half hour sets the direction,variant,EV,PB,earnings;edgar;bars;session_tick,continuous,intraday (break to close)
+EV56,F120,Opening gap against the reported surprise,core,EV,PB,earnings;daily;bars,auction+cont;continuous,intraday (open to close)
+EV55,F120,Opening gap against the reported surprise,variant,EV,PA,earnings;daily;bars,auction+cont;continuous,"days (10:00 entry, exit close or 1-3 sessions)"
+EV71,F120,Opening gap against the reported surprise,variant,EV,PB,earnings;daily;bars,auction+cont;continuous,"intraday (open or 10:00 to close, next close)"
+EV58,F121,Earnings: where the stock opens relative to its extended-hours path,core,EV,PB,earnings;edgar;bars,auction+cont,intraday (open to 11:00 or close)
+EV59,F121,Earnings: where the stock opens relative to its extended-hours path,variant,EV,PA,earnings;edgar;bars,auction+cont,intraday (next open to close)
+EV61,F122,"Post-earnings drift joined at the reaction-day close, with attention conditioners",core,EV,PA,earnings;edgar;bars;session_tick,auction;auction+cont,"days (MOC day 1, exit 1-5 sessions)"
+EV78,F122,"Post-earnings drift joined at the reaction-day close, with attention conditioners",variant,EV,PB,earnings;edgar;bars;session_tick,auction;auction+cont,overnight (15:30 to close and next open)
+EV68,F122,"Post-earnings drift joined at the reaction-day close, with attention conditioners",variant,EV,PB,earnings;edgar;bars;session_tick,auction;auction+cont,"days (10:00 or MOC entry, exit 1-5 sessions)"
+EV69,F122,"Post-earnings drift joined at the reaction-day close, with attention conditioners",variant,EV,PC,earnings;edgar;bars;session_tick,auction;auction+cont,"days (Friday MOC or Monday MOO entry, exit 1-5 sessions)"
+EV62,F123,The rare earnings release during the session,core,EV,PB,earnings;edgar;news;bars,continuous,intraday (5 min to close)
+EV39,F124,Guidance changes and pre-announcements outside the scheduled release,core,EV,PA,news;edgar;earnings;llm;bars,continuous;auction+cont,"days (entry intraday or open, exit 1-3 sessions)"
+EV63,F124,Guidance changes and pre-announcements outside the scheduled release,variant,EV,PB,news;edgar;earnings;llm;bars,continuous;auction+cont,"days (entry intraday or open, exit 1-5 sessions)"
+LL34,F124,Guidance changes and pre-announcements outside the scheduled release,variant,LL,PB,news;edgar;earnings;llm;bars,continuous;auction+cont,minutes to 2 sessions (D)
+EV73,F125,An LLM compares the new guidance range with the previous one,core,EV,PA,earnings;edgar;filing_text;llm,auction+cont;continuous,"intraday (open or T+5 to close, next close)"
+LL28,F126,Reporters' read-through to the sector ETF,core,LL,PB,earnings;edgar;bars;daily,continuous,09:45 to close (C)
+EV67,F126,Reporters' read-through to the sector ETF,duplicate,EV,PB,earnings;edgar;bars;daily,continuous,intraday (open or 10:00 to close)
+LL27,F127,"Firms yet to report, priced from peers that have: under- or over-reaction",core,LL,PB,earnings;edgar;daily;bars,auction,1-5 sessions (D)
+EV77,F127,"Firms yet to report, priced from peers that have: under- or over-reaction",duplicate,EV,PB,earnings;edgar;daily;bars,auction,overnight (MOC before release to next MOC)
+LL118,F127,"Firms yet to report, priced from peers that have: under- or over-reaction",variant,LL,PB,earnings;edgar;daily;bars,auction,"hours, through the second release (O)"
+EV65,F127,"Firms yet to report, priced from peers that have: under- or over-reaction",opposite,EV,PB,earnings;edgar;daily;bars,auction,overnight (MOC before own release to next open or close)
+EV76,F128,Holding scheduled reporters through the release (announcement premium),core,EV,PB,earnings;news;llm;daily,auction,overnight (MOC before release to next MOC)
+EV74,F129,The 10-Q or 10-K as the event,core,EV,PB,edgar;filing_text;earnings;daily,continuous;auction+cont,"days (entry at T+5 or next open, exit 3-10 sessions)"
+EV75,F129,The 10-Q or 10-K as the event,variant,EV,PB,edgar;filing_text;earnings;daily,continuous;auction+cont,"days (entry T+15 or next open, exit 1-5 sessions)"
+EV81,F130,"Silent 8-Ks: follow a confirmed move (all items, 7.01, bursts, pre-filing flow, LLM read)",core,EV,PA,edgar;filing_text;llm;news;bars;bucket_tick,continuous,"intraday (15 min to close, next close)"
+EV108,F130,"Silent 8-Ks: follow a confirmed move (all items, 7.01, bursts, pre-filing flow, LLM read)",variant,EV,PB,edgar;filing_text;llm;news;bars;bucket_tick,continuous,"intraday (15 min to close, next close)"
+EV90,F130,"Silent 8-Ks: follow a confirmed move (all items, 7.01, bursts, pre-filing flow, LLM read)",variant,EV,PB,edgar;filing_text;llm;news;bars;bucket_tick,continuous,"intraday (15 min to close, next close)"
+EV94,F130,"Silent 8-Ks: follow a confirmed move (all items, 7.01, bursts, pre-filing flow, LLM read)",variant,EV,PB,edgar;filing_text;llm;news;bars;bucket_tick,continuous,intraday (T+2 to close)
+EV95,F130,"Silent 8-Ks: follow a confirmed move (all items, 7.01, bursts, pre-filing flow, LLM read)",variant,EV,PC,edgar;filing_text;llm;news;bars;bucket_tick,continuous,"overnight (entry at the 2nd or 3rd filing, exit close or next close)"
+EV82,F130,"Silent 8-Ks: follow a confirmed move (all items, 7.01, bursts, pre-filing flow, LLM read)",variant,EV,PA,edgar;filing_text;llm;news;bars;bucket_tick,continuous,"intraday (2 min to close, next close)"
+EV84,F131,Accounting and listing red flags,core,EV,PB,edgar;filing_text;llm;bars,continuous;auction+cont,"days (entry T+5 or open, exit 3-10 sessions)"
+EV87,F131,Accounting and listing red flags,variant,EV,PC,edgar;filing_text;llm;bars,continuous;auction+cont,"days (entry T+10 or open, exit 1-5 sessions)"
+EV102,F131,Accounting and listing red flags,variant,EV,PB,edgar;filing_text;llm;bars,continuous;auction+cont,"days (entry T+5 or next open, exit 3-10 sessions)"
+EV103,F131,Accounting and listing red flags,variant,EV,PC,edgar;filing_text;llm;bars,continuous;auction+cont,"days (entry T+10 or next open, exit 3-10 sessions)"
+EV86,F132,"Restructuring charges and impairments, signed by prior performance",core,EV,PC,edgar;daily;bars,continuous,"days (entry T+10 or open, exit 1-5 sessions)"
+EV92,F133,"Timing of disclosure as a signal (Friday evening, late evening, late 8-Ks, changed release slot)",core,EV,PB,edgar;earnings;bars,auction+cont;continuous,"days (Monday MOO entry, exit close to 3 sessions)"
+EV93,F133,"Timing of disclosure as a signal (Friday evening, late evening, late 8-Ks, changed release slot)",variant,EV,PC,edgar;earnings;bars,auction+cont;continuous,intraday (next open to close)
+EV91,F133,"Timing of disclosure as a signal (Friday evening, late evening, late 8-Ks, changed release slot)",variant,EV,PB,edgar;earnings;bars,auction+cont;continuous,"days (entry T+10 or open, exit 1-5 sessions)"
+EV70,F133,"Timing of disclosure as a signal (Friday evening, late evening, late 8-Ks, changed release slot)",variant,EV,PB,edgar;earnings;bars,auction+cont;continuous,"days (entry at first tradeable point, exit 1-3 sessions)"
+EV31,F134,"Overnight follow-ons and secondaries: open pressure, then rebound",core,EV,PA,edgar;news;llm;bars,auction+cont;continuous,"intraday (open to close, next days)"
+FL64,F134,"Overnight follow-ons and secondaries: open pressure, then rebound",duplicate,FL,PB,edgar;news;llm;bars,auction+cont;continuous,"first day 10:30 to close, and 1-5 days"
+EV98,F134,"Overnight follow-ons and secondaries: open pressure, then rebound",variant,EV,PB,edgar;news;llm;bars,auction+cont;continuous,intraday (open to close; variant days)
+EV32,F134,"Overnight follow-ons and secondaries: open pressure, then rebound",variant,EV,PB,edgar;news;llm;bars,auction+cont;continuous,overnight (to the close and next open)
+EV96,F135,"Shelf, at-the-market and PIPE supply overhang",core,EV,PC,edgar;daily;filing_text;llm;bars,continuous,"days (entry T+10 or next open, exit 5-20 sessions or at the offering)"
+EV97,F135,"Shelf, at-the-market and PIPE supply overhang",variant,EV,PB,edgar;daily;filing_text;llm;bars,continuous,"days (entry T+15, exit 3-10 sessions)"
+EV89,F135,"Shelf, at-the-market and PIPE supply overhang",variant,EV,PC,edgar;daily;filing_text;llm;bars,continuous,"days (entry T+10 or open, exit 3-10 sessions)"
+EV99,F136,Activist and blockholder filings,core,EV,PA,edgar;filing_text;daily;bars,continuous;auction+cont,"days (entry T+2 or next open, exit 1-10 sessions)"
+EV100,F136,Activist and blockholder filings,variant,EV,PB,edgar;filing_text;daily;bars,continuous;auction+cont,"days (entry T+2 or next open, exit 1-10 sessions)"
+EV106,F136,Activist and blockholder filings,variant,EV,PC,edgar;filing_text;daily;bars,continuous;auction+cont,"days (entry T+2 or next open, exit 1-10 sessions)"
+LL40,F136,Activist and blockholder filings,variant,LL,PC,edgar;filing_text;daily;bars,continuous;auction+cont,same day to 5 sessions (D)
+EV101,F136,Activist and blockholder filings,variant,EV,PC,edgar;filing_text;daily;bars,continuous;auction+cont,"days (entry T+2 or next open, exit 1-5 sessions)"
+EV51,F137,The story about a filing that is already public,core,EV,PB,news;edgar;insider;bars,continuous,intraday (5 min to close)
+EV110,F138,"Insider purchases (Form 4), timed by acceptance",core,EV,PA,insider;edgar;bars;daily,continuous;auction+cont,"days (entry T+1, exit close to 5 sessions)"
+EV111,F138,"Insider purchases (Form 4), timed by acceptance",variant,EV,PA,insider;edgar;bars;daily,continuous;auction+cont,"days (next MOO, exit close to 5 sessions)"
+EV112,F138,"Insider purchases (Form 4), timed by acceptance",variant,EV,PA,insider;edgar;bars;daily,continuous;auction+cont,"days (entry T+1 or next MOO, exit 3-10 sessions)"
+EV113,F138,"Insider purchases (Form 4), timed by acceptance",variant,EV,PA,insider;edgar;bars;daily,continuous;auction+cont,"days (entry T+1 or next MOO, exit 3-10 sessions)"
+EV114,F138,"Insider purchases (Form 4), timed by acceptance",variant,EV,PB,insider;edgar;bars;daily,continuous;auction+cont,"days (entry T+1 or next MOO, exit 3-10 sessions)"
+EV115,F138,"Insider purchases (Form 4), timed by acceptance",variant,EV,PB,insider;edgar;bars;daily,continuous;auction+cont,"overnight (T+1 to close, next close)"
+EV116,F138,"Insider purchases (Form 4), timed by acceptance",variant,EV,PB,insider;edgar;bars;daily,continuous;auction+cont,"days (entry T+1 or next MOO, exit when filings stop or 10 sessions)"
+EV118,F138,"Insider purchases (Form 4), timed by acceptance",variant,EV,PB,insider;edgar;bars;daily,continuous;auction+cont,"days (entry T+1 or next MOO, exit 1-5 sessions)"
+EV119,F138,"Insider purchases (Form 4), timed by acceptance",opposite,EV,PC,insider;edgar;bars;daily,continuous;auction+cont,"days (entry T+15 or next MOO, exit 1-5 sessions)"
+EV117,F139,Large discretionary insider sales and Form 144 notices,core,EV,PC,insider;edgar,continuous,"days (entry T+1 or next MOO, exit 3-10 sessions)"
+EV109,F139,Large discretionary insider sales and Form 144 notices,variant,EV,PC,insider;edgar,continuous,"days (entry T+2 or next open, exit 1-5 sessions)"
+EV120,F140,Insiders buying across an industry,core,EV,PC,insider;daily,auction,"days (15:30 decision, MOC entry, exit 5-10 sessions)"
+FL65,F141,IPO lock-up expiry supply,core,FL,PC,edgar;filing_text;llm;daily,auction;auction+cont,close of day −3 to the unlock-day close; intraday leg open to 11:00
+EV122,F142,"Rating changes: follow the change, unless it is a recap or a popular open",core,EV,PA,analyst;bars;session_tick;news,auction+cont;continuous;auction,intraday (open or 09:45 to close)
+EV121,F142,"Rating changes: follow the change, unless it is a recap or a popular open",variant,EV,PB,analyst;bars;session_tick;news,auction+cont;continuous;auction,"intraday (5 min to close, next close)"
+EV123,F142,"Rating changes: follow the change, unless it is a recap or a popular open",variant,EV,PB,analyst;bars;session_tick;news,auction+cont;continuous;auction,intraday (open to close)
+EV131,F142,"Rating changes: follow the change, unless it is a recap or a popular open",variant,EV,PB,analyst;bars;session_tick;news,auction+cont;continuous;auction,"days (MOC day 0, exit 3-10 sessions)"
+EV132,F142,"Rating changes: follow the change, unless it is a recap or a popular open",opposite,EV,PB,analyst;bars;session_tick;news,auction+cont;continuous;auction,intraday (open to 11:00)
+EV134,F142,"Rating changes: follow the change, unless it is a recap or a popular open",opposite,EV,PC,analyst;bars;session_tick;news,auction+cont;continuous;auction,intraday (T+10 to close)
+EV124,F143,Calls against the recent move are informative; calls piling on fade,core,EV,PA,analyst;earnings;daily;bars,continuous;auction+cont,"days (open or T+5 entry, exit close to 3 sessions)"
+EV80,F143,Calls against the recent move are informative; calls piling on fade,variant,EV,PB,analyst;earnings;daily;bars,continuous;auction+cont,"days (entry at T+5 or open, exit 1-5 sessions)"
+EV126,F144,"Which calls matter: clusters, influential brokers, initiations, sell ratings",core,EV,PB,analyst;daily,auction+cont,"days (open or T+5 entry, exit close to 3 sessions)"
+EV125,F144,"Which calls matter: clusters, influential brokers, initiations, sell ratings",variant,EV,PB,analyst;daily,auction+cont,"days (open or trigger + 5 min, exit close to 3 sessions)"
+EV129,F144,"Which calls matter: clusters, influential brokers, initiations, sell ratings",variant,EV,PB,analyst;daily,auction+cont,"days (open or T+5 entry, exit close to 5 sessions)"
+EV133,F144,"Which calls matter: clusters, influential brokers, initiations, sell ratings",variant,EV,PB,analyst;daily,auction+cont,"days (open or T+5 entry, exit 3-10 sessions)"
+EV127,F145,Price-target changes,core,EV,PB,analyst;bars,auction+cont;auction,"days (09:35 or MOC entry, exit close to 3 sessions)"
+EV128,F145,Price-target changes,variant,EV,PB,analyst;bars,auction+cont;auction,"days (open or T+5 entry, exit close to 3 sessions)"
+LL33,F146,A rating change on one firm moves its peers next,core,LL,PB,analyst;bars;daily,continuous,"09:45 to close, and 2 sessions (C)"
+EV130,F146,A rating change on one firm moves its peers next,duplicate,EV,PB,analyst;bars;daily,continuous,intraday (open or T+10 to close)
+LL18,F147,Scheduled releases reach the matched sectors and stocks late,core,LL,PB,macro_cal;bars;daily,continuous,5-60 min (H)
+EV143,F147,Scheduled releases reach the matched sectors and stocks late,duplicate,EV,PB,macro_cal;bars;daily,continuous,intraday (10:05 to 11:00 or close)
+LL85,F148,TLT moves reach rate-sensitive equities late (including FOMC days),core,LL,PA,bars;daily;macro_cal,continuous;auction,15-60 min (H)
+LL86,F148,TLT moves reach rate-sensitive equities late (including FOMC days),variant,LL,PB,bars;daily;macro_cal,continuous;auction,15-90 min (H)
+LL99,F148,TLT moves reach rate-sensitive equities late (including FOMC days),variant,LL,PC,bars;daily;macro_cal,continuous;auction,30 min to close (C)
+LL19,F148,TLT moves reach rate-sensitive equities late (including FOMC days),variant,LL,PC,bars;daily;macro_cal,continuous;auction,15:00 to next close (O)
+EV138,F148,TLT moves reach rate-sensitive equities late (including FOMC days),duplicate,EV,PB,bars;daily;macro_cal,continuous;auction,intraday (14:10 to close)
+LL90,F149,Oil moves reach energy equities late (including the weekly EIA report),core,LL,PA,bars;daily;missing,continuous;auction,10-60 min (H)
+LL92,F149,Oil moves reach energy equities late (including the weekly EIA report),variant,LL,PB,bars;daily;missing,continuous;auction,30 min to close (C)
+LL91,F149,Oil moves reach energy equities late (including the weekly EIA report),variant,LL,PB,bars;daily;missing,continuous;auction,2-45 min (H)
+EV144,F149,Oil moves reach energy equities late (including the weekly EIA report),duplicate,EV,PB,bars;daily;missing,continuous;auction,intraday (10:35 to 12:00 or close)
+LL95,F149,Oil moves reach energy equities late (including the weekly EIA report),opposite,LL,PC,bars;daily;missing,continuous;auction,overnight to next close (O)
+LL93,F150,Gold moves reach miners late,core,LL,PB,bars;macro_cal;daily,continuous,10-60 min (H)
+EV145,F150,Gold moves reach miners late,variant,EV,PC,bars;macro_cal;daily,continuous,intraday (5 min after the release to close)
+LL87,F151,"Credit ETFs priced stale: HYG against equities, in both directions",core,LL,PB,bars;daily;macro_cal,continuous;auction,30 min to next close (O)
+LL88,F151,"Credit ETFs priced stale: HYG against equities, in both directions",variant,LL,PC,bars;daily;macro_cal,continuous;auction,overnight (O)
+LL89,F151,"Credit ETFs priced stale: HYG against equities, in both directions",variant,LL,PB,bars;daily;macro_cal,continuous;auction,60 min to next close (O)
+TS17,F151,"Credit ETFs priced stale: HYG against equities, in both directions",variant,TS,PB,bars;daily;macro_cal,continuous;auction,to close
+EV146,F151,"Credit ETFs priced stale: HYG against equities, in both directions",opposite,EV,PC,bars;daily;macro_cal,continuous;auction,intraday (5-60 min after the release)
+LL94,F152,Rates regime decides the style rotation,core,LL,PB,bars;daily,continuous,60 min to close (C)
+LL101,F152,Rates regime decides the style rotation,variant,LL,PB,bars;daily,continuous,to close (C)
+LL96,F153,Cross-asset risk-appetite composite traded through the beta spread,core,LL,PB,bars;daily,continuous,midday to close (C)
+EV136,F154,"FOMC day path: statement, press conference, minutes",core,EV,PC,macro_cal;bars,continuous;auction,intraday (14:30 to close)
+EV137,F154,"FOMC day path: statement, press conference, minutes",variant,EV,PC,macro_cal;bars,continuous;auction,"overnight (15:30 to close, next open, next close)"
+EV147,F154,"FOMC day path: statement, press conference, minutes",variant,EV,PC,macro_cal;bars,continuous;auction,intraday (14:10 to close)
+FL87,F155,The pre-FOMC drift,core,FL,PB,macro_cal;bars,continuous;auction+cont,14:00 the day before to 13:55 on the day
+EV135,F155,The pre-FOMC drift,duplicate,EV,PB,macro_cal;bars,continuous;auction+cont,overnight (previous MOC to 13:55 on the statement day)
+TS19,F155,The pre-FOMC drift,duplicate,TS,PC,macro_cal;bars,continuous;auction+cont,overnight
+EV141,F156,High beta earns on macro announcement days,core,EV,PB,macro_cal;daily,auction,overnight (previous MOC to announcement-day MOC)
+LL61,F157,"Same half hour, day after day",core,LL,PC,bars;session_tick;bucket_tick,auction+cont;continuous,30 min (M)
+FL7,F157,"Same half hour, day after day",duplicate,FL,PA,bars;session_tick;bucket_tick,auction+cont;continuous,30 minutes
+TS98,F157,"Same half hour, day after day",duplicate,TS,PB,bars;session_tick;bucket_tick,auction+cont;continuous,hours
+FL8,F157,"Same half hour, day after day",variant,FL,PB,bars;session_tick;bucket_tick,auction+cont;continuous,30 minutes
+TS13,F157,"Same half hour, day after day",variant,TS,PC,bars;session_tick;bucket_tick,auction+cont;continuous,hours
+FL39,F158,"S&P 500 changes: announcement to effective date, and the after-hours path",core,FL,PB,index_cal;bars;news,auction;auction+cont;passive_limit,days (median 6 calendar days)
+FL40,F158,"S&P 500 changes: announcement to effective date, and the after-hours path",variant,FL,PB,index_cal;bars;news,auction;auction+cont;passive_limit,13:00 to close on `last_before`; then close to +1 to +5 days
+FL41,F158,"S&P 500 changes: announcement to effective date, and the after-hours path",variant,FL,PB,index_cal;bars;news,auction;auction+cont;passive_limit,minutes after the announcement to the next open
+EV107,F158,"S&P 500 changes: announcement to effective date, and the after-hours path",opposite,EV,PC,index_cal;bars;news,auction;auction+cont;passive_limit,intraday (next open to 11:00; then days)
+FL95,F159,"Index events we cannot see, inferred from the tape",core,FL,PB,session_tick;bars;news;llm;earnings,auction+cont,next open to 3-5 sessions
+FL96,F159,"Index events we cannot see, inferred from the tape",variant,FL,PB,session_tick;bars;news;llm;earnings,auction+cont,next open to 3-5 sessions (the effective date is unknown: usually 3-7 sessions later)
+FL42,F160,Russell reconstitution,core,FL,PB,index_cal;daily;session_tick;bars,auction;passive_limit,"rank day to effective close (weeks), plus the effective day's afternoon"
+FL43,F160,Russell reconstitution,variant,FL,PB,index_cal;daily;session_tick;bars,auction;passive_limit,Friday 15:59 to Monday open or close
+FL45,F161,Quarterly share-count updates at the index rebalance,core,FL,PB,edgar;daily;index_cal,auction,days before the rebalance to its close; reversal after
+FL46,F162,Equal-weight index rebalancing,core,FL,PB,index_cal;daily,auction,"days to the rebalance close, reversal after"
+FL47,F163,Rule-based index changes predicted from their formulas,core,FL,PB,index_cal;daily,auction,days to the rebalance close
+FL48,F164,Predicted Nasdaq-100 reconstitution,core,FL,PC,daily,auction,weeks
+FL49,F165,Index funds buy new shares after stock-financed deals and large offerings,core,FL,PC,edgar;daily;index_cal,continuous;auction,"1-5 days, plus the implementation day's afternoon"
+FL92,F166,Index members overshoot on big index-flow days,core,FL,PB,daily;session_tick;bars,auction,`T_cut` to the next open or close
+FL76,F167,"Expiry-day strike pinning, and its release",core,FL,PB,index_cal;bars;news,continuous;auction,13:00 to close on expiry Fridays
+TS63,F167,"Expiry-day strike pinning, and its release",duplicate,TS,PB,index_cal;bars;news,continuous;auction,to close
+FL77,F167,"Expiry-day strike pinning, and its release",variant,FL,PC,index_cal;bars;news,continuous;auction,Friday close to the next 1-3 sessions
+FL78,F168,"Large caps in expiry week, by leg",core,FL,PC,index_cal;bars,auction+cont,"Monday open to Friday open of expiry week, by leg"
+FL89,F169,"Futures settlement and fix windows (oil, gold, Treasuries)",core,FL,PC,bars,continuous,14:30 to 15:15
+TS15,F169,"Futures settlement and fix windows (oil, gold, Treasuries)",variant,TS,PC,bars,continuous,minutes
+FL88,F169,"Futures settlement and fix windows (oil, gold, Treasuries)",variant,FL,PC,bars,continuous,09:45 to 10:45
+FL38,F170,The morning trend ends at the European close,core,FL,PC,bars,continuous,11:30 to 13:00
+TS16,F170,The morning trend ends at the European close,duplicate,TS,PC,bars,continuous,hours
+FL52,F171,Balanced-fund rebalancing between stocks and bonds,core,FL,PB,bars;daily,continuous;auction,"last 1-3 sessions of the month, concentrated 15:00 to close; reversal over 1-3 days"
+FL56,F171,Balanced-fund rebalancing between stocks and bonds,variant,FL,PC,bars;daily,continuous;auction,the last hour on the 1-5 sessions after a large relative move
+FL53,F172,Where in the day the turn-of-month return is earned,core,FL,PB,bars,auction;auction+cont,overnight and intraday legs on sessions −1 to +3
+FL54,F173,Month's best sectors sold into month end,core,FL,PC,bars,continuous;auction,last session 15:00 to close; reversal 1-2 days
+FL55,F174,Bond index duration extension at month end,core,FL,PC,bars,continuous,last session 13:00 to close
+FL21,F175,Quarter-end marking and window dressing,core,FL,PB,daily;bars,continuous;auction,"last 30 minutes of the quarter, then overnight to next close"
+FL57,F175,Quarter-end marking and window dressing,variant,FL,PC,daily;bars,continuous;auction,last 3 sessions and first 3 of the quarter
+FL58,F176,Tax-loss selling ends at year end,core,FL,PC,daily;session_tick,auction,last 5 sessions of the year (and of October) into the first 5 of the next period
+FL59,F177,Dividend pay-date reinvestment,core,FL,PA,daily;session_tick,auction,previous close (or the open) to the pay-date close; reversal 1-3 days
+FL60,F177,Dividend pay-date reinvestment,variant,FL,PB,daily;session_tick,auction,"the pay day (previous close to close), with intraday legs tested"
+FL61,F178,Dividend capture around the ex-date,core,FL,PB,daily,continuous;auction,cum-day 14:00 to close; ex-day open to close
+FL86,F179,Pre-holiday and early-close sessions,core,FL,PC,bars,auction;continuous,the pre-holiday session by legs; on early closes 12:30 to 13:00
+TS106,F179,Pre-holiday and early-close sessions,variant,TS,PC,bars,auction;continuous,to close
+FL94,F180,Friday-afternoon de-risking in stressed markets,core,FL,PC,daily;bars,continuous;auction,Friday 14:00 to close; close to Monday open
+FL22,F181,Volatility-control funds sell the close the day after a shock,core,FL,PC,daily,continuous,15:00 to close on day t+1
+FL37,F182,Execution day of a forward split,core,FL,PC,daily,auction,open to close on the execution day
+FL70,F183,Reg SHO threshold list: forced buy-ins at the open,core,FL,PC,daily,auction+cont,previous close to 09:45-10:00
+EV157,F184,"Independent events that agree, or contradict",core,EV,PB,news;edgar;insider;analyst,continuous,"days (entry at the second event's T+2 or next MOO, exit 3-10 sessions)"
+EV158,F185,A scheduled event passes with no surprise,core,EV,PC,earnings;macro_cal;bars,continuous,"intraday (confirmation time to close, next close)"
