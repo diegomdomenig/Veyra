@@ -793,9 +793,11 @@ def run_holdout(frozen: Path, allow_ho: bool = False) -> Path:
     d = setup(list(specs[0].features), holdout=True, allow_ho=True)
     ho0 = int(np.searchsorted(d.dates, np.datetime64(P.HOLDOUT_START, "D")))
     once = ho0 if cfg.get("refit", "once") == "once" else None
-    frames = []
+    frames, daily, fits = [], [], {}
     for e, spec in zip(entries, specs, strict=True):
-        f = fit_predict(d, spec, once_from=once)
+        if spec not in fits:  # one fit per spec, shared by its books
+            fits[spec] = fit_predict(d, spec, once_from=once)
+        f = fits[spec]
         first = d.row(spec.first_test_year)
         bk = e["book"]
         if bk["kind"] == "lib":
@@ -805,11 +807,15 @@ def run_holdout(frozen: Path, allow_ho: bool = False) -> Path:
             dl = optimiser_book(d, fu, first, spec.horizon, bk["kappa"], calib_last=ho0 - 1)
         st = book_stats(dl, d.dates[first])
         frames.append(_rows_frame(spec, json.dumps(bk), st, name=e["name"]))
+        daily.append(pl.DataFrame({k: dl[k] for k in ("date", "gross", "net", "cost", "borrow",
+                                                      "turnover", "names")})
+                     .with_columns(pl.col("date").cast(pl.Date), name=pl.lit(e["name"])))  # fmt: skip
         _log_holdout(e["name"], st, e.get("is_sr_net"))
     res = pl.concat(frames, how="diagonal_relaxed")
     out = config.REPORTS_DIR / "strategy1_holdout.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     write_parquet_atomic(res, out.with_suffix(".parquet"))
+    write_parquet_atomic(pl.concat(daily), out.with_name("strategy1_holdout_daily.parquet"))
     L = ["# Strategy 1 on the holdout", "", f"Frozen strategies: `{frozen}`; refit "
          f"{cfg.get('refit', 'once')}. Net under the cost model at ${AUM / 1e6:.0f}M with "
          "per-name borrow.", "", "| strategy | period | SR gross | SR net | turnover | cost/yr |",
