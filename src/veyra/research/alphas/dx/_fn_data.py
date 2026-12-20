@@ -128,7 +128,9 @@ def _first_published(r: pl.DataFrame, av: str, tol_days: int) -> pl.DataFrame:
     return members.join(rep, on=["cik", "_cl"], how="left").drop("_cl").sort("_m")
 
 
-def lag_join(df: pl.DataFrame, cols: list[str], quarters: int, tol_days: int = 20) -> pl.DataFrame:
+def lag_join(
+    df: pl.DataFrame, cols: list[str], quarters: int, tol_days: int = 20, asof: str | None = None
+) -> pl.DataFrame:
     """Adds ``<col>__l`` and ``<col>__av__l``: the same firm's values for the period ending
     ``quarters`` quarters earlier (period end within ``tol_days`` of end - 91.3 x quarters),
     and ``end_l``, that period's end.
@@ -137,27 +139,51 @@ def lag_join(df: pl.DataFrame, cols: list[str], quarters: int, tol_days: int = 2
     that carries only other items does not hide the lagged quarter. Period ends within
     ``tol_days`` of each other count as one period, represented by its first-published row,
     so a later-published near-duplicate end (a 52/53-week year) never wins the match.
-    ``end_l`` is the matched period's end over rows with any of ``cols`` present."""
+    ``end_l`` is the matched period's end over rows with any of ``cols`` present.
+
+    ``asof`` (a date column of ``df``, optional): match only periods public by the row's
+    ``asof`` (their first-published row's availability on or before it), so a period first
+    published later (two period ends within the tolerance after a fiscal-calendar change)
+    cannot hide one that was public. Without it the nearest period wins, public or not."""
     days = int(round(91.31 * quarters))
     tol = f"{tol_days}d"
     out = df.with_columns((pl.col("end") - pl.duration(days=days)).alias("_t")).sort("_t")
+    if asof is not None:
+        out = out.with_row_index("_i")
 
-    def attach(out: pl.DataFrame, r: pl.DataFrame) -> pl.DataFrame:
-        return out.join_asof(
-            r, left_on="_t", right_on="_m", by="cik", strategy="nearest", tolerance=tol,
-            check_sortedness=False,
-        ).drop("_m")  # fmt: skip
+    def attach(out: pl.DataFrame, r: pl.DataFrame, av: str) -> pl.DataFrame:
+        kw = dict(left_on="_t", right_on="_m", by="cik", tolerance=tol, check_sortedness=False)
+        if asof is None:
+            return out.join_asof(r, strategy="nearest", **kw).drop("_m")
+        # the first public of: the nearest period, the nearest before and the nearest after
+        # (periods are over tol_days apart, so each side of the target has at most one)
+        pay = [c for c in r.columns if c not in ("cik", "_m")]
+        key = out.select("_i", "cik", "_t", asof)
+        m = None
+        for i, s in enumerate(("nearest", "backward", "forward")):
+            j = key.join_asof(r, strategy=s, **kw).select(
+                "_i", *[pl.col(c).alias(f"{c}#{i}") for c in pay],
+                (pl.col(av) <= pl.col(asof)).fill_null(False).alias(f"_ok#{i}"),
+            )  # fmt: skip
+            m = j if m is None else m.join(j, on="_i", how="left")
+        pick = []
+        for c in pay:
+            e = pl.when(pl.col("_ok#0")).then(pl.col(f"{c}#0"))
+            e = e.when(pl.col("_ok#1")).then(pl.col(f"{c}#1"))
+            pick.append(e.when(pl.col("_ok#2")).then(pl.col(f"{c}#2")).alias(c))
+        return out.join(m.select("_i", *pick), on="_i", how="left")
 
     present = pl.any_horizontal(*[pl.col(c).is_not_null() for c in cols])
     first_av = pl.min_horizontal(*[pl.col(f"{c}__av") for c in cols]).alias("_av")
     r = df.filter(present).select("cik", "end", first_av)
-    out = attach(out, _first_published(r, "_av", tol_days).select("cik", "_m", end_l="end"))
+    r = _first_published(r, "_av", tol_days).select("cik", "_m", "_av", end_l="end")
+    out = attach(out, r, "_av").drop("_av")
     for c in cols:
         r = df.filter(pl.col(c).is_not_null()).select(
             "cik", "end", pl.col(c).alias(f"{c}__l"), pl.col(f"{c}__av").alias(f"{c}__av__l")
         )
         r = _first_published(r, f"{c}__av__l", tol_days).drop("end")
-        out = attach(out, r)
+        out = attach(out, r, f"{c}__av__l")
     order = [*df.columns, "end_l", *[f"{c}__l" for c in cols], *[f"{c}__av__l" for c in cols]]
     return out.select(order).sort("cik", "end")
 

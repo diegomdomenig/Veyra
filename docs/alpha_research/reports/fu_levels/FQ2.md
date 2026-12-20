@@ -179,3 +179,16 @@ All are slow signals. Turnover is about 3% a day. The best gross half-life is h0
   - I built one per-period frame (`_fq2_frame`, process-memoised) and laid each quantity. That was fast enough: each version evaluated in 11-18 s, and a 13-alpha batch took about 7 minutes including setup.
   - The `dx_fn` disk cache was not used: its key covers only the dx modules' code.
 - **Data:** no prepaid-expense or accrued-liability items, so the BS build has 4 of the paper's 6 working-capital lines. Whether `sga` includes R&D is unknown (card open question); it likely weakens every OP-based build.
+
+## Point-in-time fix (2026-12-19)
+
+**What was wrong.** Each quantity was dated by the latest `avail` of every input, lagged ones included. An input first published later (a TTM line or year-ago value first tagged in a later filing) moved the row later in the full data, while a real-time build showed it at the quarter's 10-Q. Before the fix 15 of the 16 quantities failed the decision-15 truncation check at 5 cutoffs (0.06-5.8% of rows, almost all rows shown earlier in real time; `acq_al` also had rows only the full data showed).
+
+**The fix** (decision 15, `_first_known`):
+- Each quantity is dated at the first `avail` of its own period's inputs at which it can be computed from inputs public by then, and keeps the value computed then.
+- Fallbacks (gross profit - SG&A else operating income + R&D, the deferred-revenue tags, stock pay), working-capital lags and assets a year earlier count only if public by then. DRT and CBOP / A_lag are fixed when first known, and their lagged values are those.
+- Definitions, names and the main are unchanged. About 6% of rows of the CBOP quantities are now dated earlier (with the inputs known then); 17-43 rows per quantity whose lag came only after the quarter's own inputs are now missing (990 for `acq_al`, mostly period ends without assets).
+
+Real-data truncation check (frames rebuilt from fundamentals rows with `avail` before each cutoff, compared with the full build on what the panel sees before it; 33 cutoffs 2010-2023): 0 differences after the fix. Scripts: scratch `fixes/trunc.py`.
+
+**Re-run:** pending, on `ex` after the panel rebuild (coordinator; list in scratch `fixes/fq_rerun.md`). The `cf` result above predates the fix.

@@ -310,3 +310,11 @@ Each cell shows, in order:
 | After | 1.38 · 1.80 · 3.5 · 0.93 | 2022 2.00, 2023 0.66 | 1.31 · 0.85 | 2022 1.79, 2023 0.76 | 1.38 / 1.24 / 1.18 / 1.14 / 1.05 / 1.00 / 0.98 |
 
 - The main and its conclusions stand. The runners-up were not re-run on `cf`; their `ex` results moved by 0.03 or less.
+
+## Point-in-time fix 2 (2026-12-19)
+
+**What was wrong.** The frame kept only period ends with revenue or assets before the lags were matched. A year-ago quarter whose net income and CFO were public but whose revenue was first published later (a new filer's restated history) was matchable only once that revenue appeared. So b4 / b5 (and rarely m8, m9) were missing in real time but present in the full data. This gave 3-12 value differences at 2 of 5 cutoffs.
+
+**The fix:** every period end is kept for the lags (each column is matched over the rows where it is present; inputs public after t_Q still do not count). 429 `b4` and 224 `b5` signals are filled in, and a few dozen composite values change (`brd` 6, `brd_m4` 24 of 143,009 rows). `m1`-`m3`, `m5`-`m7` and `m10` are unchanged. 0 truncation differences at 33 cutoffs.
+
+**Re-run:** pending, on `ex` after the panel rebuild (coordinator; list in scratch `fixes/fq_rerun.md`). The `cf` result above predates the fix.

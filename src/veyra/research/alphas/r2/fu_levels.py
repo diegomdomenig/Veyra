@@ -5,12 +5,17 @@ of profit that arrived in cash; it predicts returns better than accrual-based pr
 absorbs the accrual anomaly (Ball, Gerakos, Linnainmaa, Nikolaev 2016). Report:
 docs/alpha_research/reports/fu_levels/FQ2.md.
 
-Timing (decision 1): every quantity is built per company x period end from the XBRL tables,
-dated by the latest ``avail`` (filing date + 1 calendar day) of every input it uses, lagged
-periods included, and laid on the panel with ``dx._fn_data.lay``: row t shows the latest
-period whose inputs were all public by the session before t. Market cap, where used, is the
-previous close's. Look-back (decision 12): at most 8 quarters (the change of FQ2 against a
-year earlier reads assets 8 quarters back), well inside the 16-quarter cap.
+Timing (decision 15): every quantity is built per company x period end from the XBRL tables
+and dated t_Q, the first ``avail`` (filing date + 1 calendar day) of the period's own inputs at
+which it can be computed from inputs public by then; its value is the one computed then. Every
+other input of the period, every lagged input and every fallback counts only if it was public
+by t_Q, so a late first report never moves a row later or changes it afterwards. Laid on the
+panel with ``dx._fn_data.lay``: row t shows the latest period whose quantity was public by
+the session before t. (Point-in-time fix 2026-12-19, owner-approved: the quantities were dated
+by the latest ``avail`` of every input, lagged periods included, so a late input moved a row
+later; FQ2, FQ4, FQ16 and FQ46 frames.) Market cap, where used, is the previous close's.
+Look-back (decision 12): at most 8 quarters (the change of FQ2 against a year earlier reads
+assets 8 quarters back), well inside the 16-quarter cap.
 """
 
 from __future__ import annotations
@@ -42,6 +47,36 @@ def _mx(*cols: str | pl.Expr) -> pl.Expr:
     return pl.max_horizontal(*[pl.col(c) if isinstance(c, str) else c for c in cols])
 
 
+def _avc(c: str) -> str:
+    """Availability column of frame column ``c`` (``<x>__av``; ``<x>__av__l`` for a lagged
+    ``<x>__l`` of ``dx._fn_data.lag_join``)."""
+    return f"{c[:-3]}__av__l" if c.endswith("__l") else f"{c}__av"
+
+
+def _first_known(w: pl.DataFrame, specs: dict) -> pl.DataFrame:
+    """Decision-15 dating (point-in-time fix 2026-12-19). ``specs``: name -> (f, own), f(get)
+    the quantity's expression with every input read through ``get(col)`` (the column where
+    its availability is on or before T, else null) and ``own`` the period's own input columns.
+    Adds ``<name>`` and ``<name>__av``: t_Q = the first ``avail`` of an own input at which the
+    quantity is finite from inputs public by then, and its value then. Inputs (lagged ones
+    included) first public after t_Q never count, so no row moves later or changes later."""
+    exprs = []
+    for name, (f, own) in specs.items():
+        cand = []
+        for o in own:
+            t = pl.col(_avc(o))
+
+            def get(c: str, t: pl.Expr = t) -> pl.Expr:
+                return pl.when(pl.col(_avc(c)) <= t).then(pl.col(c))
+
+            e = f(get)
+            cand.append((t, e, e.is_finite().fill_null(False)))
+        tq = pl.min_horizontal(*[pl.when(ok).then(t) for t, _, ok in cand])
+        val = pl.coalesce(*[pl.when(ok & (t == tq)).then(e) for t, e, ok in cand])
+        exprs += [val.alias(name), tq.alias(f"{name}__av")]
+    return w.with_columns(exprs)
+
+
 def _fq2_frame() -> pl.DataFrame:
     """One row per (cik, period end) with the FQ2 quantities and their availability
     (``<q>`` and ``<q>__av``). Catalogue definitions (shared section of fu_levels.md):
@@ -53,117 +88,106 @@ def _fq2_frame() -> pl.DataFrame:
     - CBOP = OP - d(receivables) - d(inventory) + d(payables) + d(DRT), defined when OP is and
       at least one of receivables, inventory and payables is tagged at both dates.
     - A_lag = assets[-4]; A_avg = (A + A_lag) / 2, or A without the lag.
-    """
+
+    Dating (decision 15, ``_first_known``): each quantity at the first ``avail`` of its own
+    period's inputs at which it can be computed, every input (fallbacks, nz terms, lagged
+    values) counting only if public by then; DRT is fixed when first known, and a lagged DRT
+    or CBOP / A_lag is that value (point-in-time fix 2026-12-19: dated by the latest ``avail``
+    of every input, lags included)."""
     from veyra.research.alphas.dx import _fn_data as D
 
     w = D.wide(_FQ2_ITEMS)
     gp, sga, oi, rnd = "gross_profit_ttm", "sga_ttm", "op_income_ttm", "rnd_ttm"
-    both = pl.col(gp).is_not_null() & pl.col(sga).is_not_null()
-    has_oi = pl.col(oi).is_not_null()
     dr, drc, drn = "deferred_rev", "deferred_rev_cur", "deferred_rev_noncur"
-    w = w.with_columns(
-        pl.when(both).then(pl.col(gp) - pl.col(sga))
-        .when(has_oi).then(pl.col(oi) + pl.col(rnd).fill_null(0.0))
-        .alias("op"),
-        pl.when(both).then(_mx(f"{gp}__av", f"{sga}__av"))
-        .when(has_oi).then(_mx(f"{oi}__av", f"{rnd}__av"))
-        .alias("op__av"),
-        pl.when(pl.col(dr).is_not_null()).then(pl.col(dr))
-        .when(pl.col(drc).is_not_null()).then(pl.col(drc) + pl.col(drn).fill_null(0.0))
-        .alias("drt"),
-        pl.when(pl.col(dr).is_not_null()).then(pl.col(f"{dr}__av"))
-        .when(pl.col(drc).is_not_null()).then(_mx(f"{drc}__av", f"{drn}__av"))
-        .alias("drt__av"),
-        # stock pay: the cash-flow add-back, else the note's expense, else 0
-        pl.coalesce(pl.col("sbc_ttm"), pl.col("sbc_expense_ttm"), pl.lit(0.0)).alias("sbc"),
-        pl.when(pl.col("sbc_ttm").is_not_null()).then(pl.col("sbc_ttm__av"))
-        .when(pl.col("sbc_expense_ttm").is_not_null()).then(pl.col("sbc_expense_ttm__av"))
-        .alias("sbc__av"),
-        (pl.col("cfo_ttm") + pl.col(rnd).fill_null(0.0)).alias("cfo_rd"),
-        _mx("cfo_ttm__av", f"{rnd}__av").alias("cfo_rd__av"),
-    )  # fmt: skip
-    lagged = [*_WC, "drt", "assets"]
-    w = D.lag_join(w, lagged, 4)
-    terms, avs = {}, {}
-    for x in [*_WC, "drt"]:
-        used = pl.col(x).is_not_null() & pl.col(f"{x}__l").is_not_null()
-        if x == "drt":
-            used = used & ~D.straddles("end_l", "end", _ASC606)
-        terms[x] = pl.when(used).then(pl.col(x) - pl.col(f"{x}__l")).otherwise(0.0)
-        avs[x] = pl.when(used).then(_mx(f"{x}__av", f"{x}__av__l"))
-        w = w.with_columns(used.alias(f"u_{x}"))
-    n_wc = sum(pl.col(f"u_{x}").cast(pl.Int32) for x in _WC)
-    acc_nodr = -terms["receivables"] - terms["inventory"] + terms["payables"]
-    ok = pl.col("op").is_not_null() & (n_wc >= 1)
-    a_lag = pl.when(pl.col("assets__l") > 0).then(pl.col("assets__l"))
-    a_avg = (
-        pl.when(pl.col("assets__l") > 0)
-        .then((pl.col("assets") + pl.col("assets__l")) / 2)
-        .otherwise(pl.col("assets"))
-    )
-    a_avg = pl.when(a_avg > 0).then(a_avg)
-    w = w.with_columns(
-        pl.when(ok).then(acc_nodr + terms["drt"]).alias("acc"),
-        pl.when(ok).then(acc_nodr).alias("acc_nodr"),
-        _mx("op__av", *avs.values()).alias("cb__av"),  # CBOP's own inputs
-        _mx("op__av", avs["receivables"], avs["inventory"], avs["payables"]).alias("cbn__av"),
-        a_lag.alias("a_lag"),
-        a_avg.alias("a_avg"),
-    )
-    w = w.with_columns(
-        (pl.col("op") + pl.col("acc")).alias("cbop"),
-        (pl.col("op") + pl.col("acc_nodr")).alias("cbop_nodr"),
-    )
-    lav = "assets__av__l"
-    out = w.select(
-        "cik", "end",
-        (pl.col("cbop") / pl.col("a_lag")).alias("cbop_al"),
-        _mx("cb__av", lav).alias("cbop_al__av"),
-        (pl.col("cbop_nodr") / pl.col("a_lag")).alias("cbop_nodr_al"),
-        _mx("cbn__av", lav).alias("cbop_nodr_al__av"),
-        ((pl.col("cbop") - pl.col("sbc")) / pl.col("a_lag")).alias("cbop_sbc_al"),
-        _mx("cb__av", lav, "sbc__av").alias("cbop_sbc_al__av"),
-        (pl.col("cbop") / pl.col("a_avg")).alias("cbop_aavg"),
-        _mx("cb__av", lav, "assets__av").alias("cbop_aavg__av"),
-        (pl.col("op") / pl.col("a_lag")).alias("op_al"),
-        _mx("op__av", lav).alias("op_al__av"),
-        (pl.col("acc") / pl.col("a_lag")).alias("acc_al"),
-        _mx("cb__av", lav).alias("acc_al__av"),
-        (pl.col("cfo_rd") / pl.col("a_lag")).alias("cfo_al"),
-        _mx("cfo_rd__av", lav).alias("cfo_al__av"),
+    s1, s2, cfo, ni, dna = "sbc_ttm", "sbc_expense_ttm", "cfo_ttm", "net_income_ttm", "dna_ttm"
+
+    def drt(g):
+        return (
+            pl.when(g(dr).is_not_null()).then(g(dr))
+            .when(g(drc).is_not_null()).then(g(drc) + g(drn).fill_null(0.0))
+        )  # fmt: skip
+
+    w = _first_known(w, {"drt": (drt, (dr, drc, drn))})
+    w = D.lag_join(w, [*_WC, "drt", "assets"], 4)
+
+    def op(g):
+        both = g(gp).is_not_null() & g(sga).is_not_null()
+        return (
+            pl.when(both).then(g(gp) - g(sga))
+            .when(g(oi).is_not_null()).then(g(oi) + g(rnd).fill_null(0.0))
+        )  # fmt: skip
+
+    def sbc(g):  # stock pay: the cash-flow add-back, else the note's expense, else 0
+        return pl.coalesce(g(s1), g(s2), pl.lit(0.0))
+
+    def cfo_rd(g):
+        return g(cfo) + g(rnd).fill_null(0.0)
+
+    def a_lag(g):
+        return pl.when(g("assets__l") > 0).then(g("assets__l"))
+
+    def a_avg(g):
+        x = pl.when(g("assets__l") > 0).then((g("assets") + g("assets__l")) / 2)
+        x = x.otherwise(g("assets"))
+        return pl.when(x > 0).then(x)
+
+    def acc(g, with_dr: bool = True):
+        t, n = {}, []
+        for x in [*_WC, "drt"]:
+            used = g(x).is_not_null() & g(f"{x}__l").is_not_null()
+            if x == "drt":
+                used = used & ~D.straddles("end_l", "end", _ASC606)
+            else:
+                n.append(used.cast(pl.Int32))
+            t[x] = pl.when(used).then(g(x) - g(f"{x}__l")).otherwise(0.0)
+        a = -t["receivables"] - t["inventory"] + t["payables"]
+        if with_dr:
+            a = a + t["drt"]
+        return pl.when(op(g).is_not_null() & (sum(n) >= 1)).then(a)
+
+    def cbop(g, with_dr: bool = True):
+        return op(g) + acc(g, with_dr)
+
+    OP = (gp, sga, oi, rnd)
+    CB = (*OP, *_WC, "drt")
+    SBC = (s1, s2)
+    specs = {
+        "cbop_al": (lambda g: cbop(g) / a_lag(g), CB),
+        "cbop_nodr_al": (lambda g: cbop(g, False) / a_lag(g), (*OP, *_WC)),
+        "cbop_sbc_al": (lambda g: (cbop(g) - sbc(g)) / a_lag(g), (*CB, *SBC)),
+        "cbop_aavg": (lambda g: cbop(g) / a_avg(g), (*CB, "assets")),
+        "op_al": (lambda g: op(g) / a_lag(g), OP),
+        "acc_al": (lambda g: acc(g) / a_lag(g), CB),
+        "cfo_al": (lambda g: cfo_rd(g) / a_lag(g), (cfo, rnd)),
         # OP less total accruals from the cash-flow statement (net income - CFO)
-        ((pl.col("op") + pl.col("cfo_ttm") - pl.col("net_income_ttm")) / pl.col("a_lag"))
-        .alias("cfacc_al"),
-        _mx("op__av", "cfo_ttm__av", "net_income_ttm__av", lav).alias("cfacc_al__av"),
-        ((pl.col("cfo_rd") - pl.col("sbc")) / pl.col("a_lag")).alias("cfo_sbc_al"),
+        "cfacc_al": (lambda g: (op(g) + g(cfo) - g(ni)) / a_lag(g), (*OP, cfo, ni)),
+        "cfo_sbc_al": (lambda g: (cfo_rd(g) - sbc(g)) / a_lag(g), (cfo, rnd, *SBC)),
         # working-capital accruals read from the cash-flow statement: CFO - net income less
         # its two large non-cash add-backs (D&A, stock pay); needs D&A tagged
-        ((pl.col("cfo_ttm") - pl.col("net_income_ttm") - pl.col("dna_ttm") - pl.col("sbc"))
-         / pl.col("a_lag")).alias("wccf_al"),
-        _mx("cfo_ttm__av", "net_income_ttm__av", "dna_ttm__av", "sbc__av", lav)
-        .alias("wccf_al__av"),
-        ((pl.col("op") + pl.col("cfo_ttm") - pl.col("net_income_ttm") - pl.col("dna_ttm")
-          - pl.col("sbc")) / pl.col("a_lag")).alias("cfwc_al"),
-        _mx("op__av", "cfo_ttm__av", "net_income_ttm__av", "dna_ttm__av", "sbc__av", lav)
-        .alias("cfwc_al__av"),
-        (pl.col("cfo_ttm") / pl.col("a_lag")).alias("cfo0_al"),
-        _mx("cfo_ttm__av", lav).alias("cfo0_al__av"),
-        (pl.col("cfo_rd") / pl.col("a_avg")).alias("cfo_aavg"),
-        _mx("cfo_rd__av", lav, "assets__av").alias("cfo_aavg__av"),
+        "wccf_al": (
+            lambda g: (g(cfo) - g(ni) - g(dna) - sbc(g)) / a_lag(g), (cfo, ni, dna, *SBC)
+        ),
+        "cfwc_al": (
+            lambda g: (op(g) + g(cfo) - g(ni) - g(dna) - sbc(g)) / a_lag(g),
+            (*OP, cfo, ni, dna, *SBC),
+        ),
+        "cfo0_al": (lambda g: g(cfo) / a_lag(g), (cfo,)),
+        "cfo_aavg": (lambda g: cfo_rd(g) / a_avg(g), (cfo, rnd, "assets")),
         # cash paid for acquisitions over the year / assets a year earlier (0 if untagged:
         # the item is tagged only when non-zero)
-        (pl.col("acquisitions_ttm").fill_null(0.0) / pl.col("a_lag")).alias("acq_al"),
-        _mx("assets__av", lav, "acquisitions_ttm__av").alias("acq_al__av"),
-        _mx("cfo_rd__av", "sbc__av", lav).alias("cfo_sbc_al__av"),
-        pl.col("cbop"),
-        pl.col("cb__av").alias("cbop__av"),
-    )  # fmt: skip
-    # the same firm's CBOP / A_lag four quarters earlier (assets 8 quarters back)
+        "acq_al": (
+            lambda g: g("acquisitions_ttm").fill_null(0.0) / a_lag(g),
+            ("assets", "acquisitions_ttm"),
+        ),
+        "cbop": (cbop, CB),
+    }  # fmt: skip
+    w = _first_known(w, specs)
+    out = w.select("cik", "end", *[c for q in specs for c in (q, f"{q}__av")])
+    # the same firm's CBOP / A_lag four quarters earlier (assets 8 quarters back), as known
+    # when the current one was
     out = D.lag_join(out, ["cbop_al"], 4)
-    return out.with_columns(
-        (pl.col("cbop_al") - pl.col("cbop_al__l")).alias("cbop_chg"),
-        _mx("cbop_al__av", "cbop_al__av__l").alias("cbop_chg__av"),
-    )
+    chg = {"cbop_chg": (lambda g: g("cbop_al") - g("cbop_al__l"), ("cbop_al",))}
+    return _first_known(out, chg).drop("end_l", "cbop_al__l", "cbop_al__av__l")
 
 
 FQ2_QUANTITIES = (
@@ -458,8 +482,9 @@ def fq2_blend(p, c):
 # Stock pay is a real cost paid in dilution; investors who follow non-GAAP earnings and
 # operating cash flow (both add it back) over-price firms that hand a large share of their
 # gross profit to employees in stock. Report: docs/alpha_research/reports/fu_levels/FQ4.md.
-# Same timing as FQ2: per-period quantities dated by the latest ``avail`` of their inputs and
-# laid with ``dx._fn_data.lay``; market cap is the previous close's. Look-back: at most 4
+# Same timing as FQ2 (decision 15, ``_first_known``; point-in-time fix 2026-12-19): each
+# quantity dated at the first ``avail`` of its own inputs at which it can be computed, later
+# inputs not counted; laid with ``dx._fn_data.lay``; market cap is the previous close's. Look-back: at most 4
 # quarters (the change against a year earlier), inside the 16-quarter cap.
 
 _FQ4_ITEMS = [
@@ -474,70 +499,71 @@ def _fq4_frame() -> pl.DataFrame:
     (``<q>`` and ``<q>__av``). Catalogue definitions:
 
     - SBC = ``sbc_ttm`` (cash-flow add-back), else ``sbc_expense_ttm`` (the note), else 0
-      where ``cfo_ttm`` is present (dated by CFO then); ``tagged`` marks a real SBC value.
+      where ``cfo_ttm`` is present; ``b_gp_tag`` keeps ``b_gp`` where SBC was a real value.
     - Burden B = SBC / GP for GP > 0; where GP is missing, SBC / (0.4 x revenue) for
       revenue > 0; missing for GP <= 0. Ratios are clipped at 2.
+
+    Dating (decision 15, ``_first_known``): each quantity at the first ``avail`` of its own
+    period's inputs at which it can be computed, every input (fallbacks, lagged values)
+    counting only if public by then; a lagged burden is the value fixed when it was first
+    known (point-in-time fix 2026-12-19: dated by the latest ``avail`` of every input).
     """
     from veyra.research.alphas.dx import _fn_data as D
 
     w = D.wide(_FQ4_ITEMS)
     gp, rev, cfo, oi = "gross_profit_ttm", "revenue_ttm", "cfo_ttm", "op_income_ttm"
     s1, s2 = "sbc_ttm", "sbc_expense_ttm"
-    w = w.with_columns(
-        pl.when(pl.col(s1).is_not_null()).then(pl.col(s1))
-        .when(pl.col(s2).is_not_null()).then(pl.col(s2))
-        .when(pl.col(cfo).is_not_null()).then(pl.lit(0.0))
-        .alias("sbc"),
-        pl.when(pl.col(s1).is_not_null()).then(pl.col(f"{s1}__av"))
-        .when(pl.col(s2).is_not_null()).then(pl.col(f"{s2}__av"))
-        .when(pl.col(cfo).is_not_null()).then(pl.col(f"{cfo}__av"))
-        .alias("sbc__av"),
-        (pl.col(s1).is_not_null() | pl.col(s2).is_not_null()).alias("tagged"),
-        # the catalogue's denominator: GP if present (positive only), else 0.4 x revenue
-        pl.when(pl.col(gp).is_not_null()).then(pl.when(pl.col(gp) > 0).then(pl.col(gp)))
-        .when(pl.col(rev) > 0).then(0.4 * pl.col(rev))
-        .alias("gpd"),
-        pl.when(pl.col(gp).is_not_null()).then(pl.col(f"{gp}__av"))
-        .otherwise(pl.col(f"{rev}__av"))
-        .alias("gpd__av"),
-    )  # fmt: skip
+
+    def sbc(g):
+        return (
+            pl.when(g(s1).is_not_null()).then(g(s1))
+            .when(g(s2).is_not_null()).then(g(s2))
+            .when(g(cfo).is_not_null()).then(pl.lit(0.0))
+        )  # fmt: skip
+
+    def gpd(g):  # the catalogue's denominator: GP if present (positive only), else 0.4 x revenue
+        return (
+            pl.when(g(gp).is_not_null()).then(pl.when(g(gp) > 0).then(g(gp)))
+            .when(g(rev) > 0).then(0.4 * g(rev))
+        )  # fmt: skip
 
     def ratio(num: pl.Expr, den: pl.Expr) -> pl.Expr:
         return pl.when(den > 0).then(pl.min_horizontal(num / den, pl.lit(_FQ4_CAP)))
 
-    sbc = pl.col("sbc")
-    w = w.with_columns(
-        ratio(sbc, pl.col("gpd")).alias("b_gp"),
-        _mx("sbc__av", "gpd__av").alias("b_gp__av"),
-    )
+    def pos_a(g):
+        return pl.when(g("assets") > 0).then(g("assets"))
+
+    SBC = (s1, s2, cfo)
+    w = _first_known(w, {"b_gp": (lambda g: ratio(sbc(g), gpd(g)), (*SBC, gp, rev))})
     w = D.lag_join(w, ["b_gp", rev], 4)
-    adj = pl.col(oi) + sbc  # "adjusted" operating income: stock pay added back
+    specs = {
+        "b_rev": (lambda g: ratio(sbc(g), g(rev)), (*SBC, rev)),
+        "b_cfo": (lambda g: ratio(sbc(g), g(cfo)), SBC),
+        # "adjusted" operating income: stock pay added back
+        "b_adj": (lambda g: ratio(sbc(g), g(oi) + sbc(g)), (*SBC, oi)),
+        "b_chg": (lambda g: g("b_gp") - g("b_gp__l"), ("b_gp",)),
+        "sbc_usd": (sbc, SBC),
+        "gp_a": (lambda g: g(gp) / pos_a(g), (gp, "assets")),
+        "cfo_a": (lambda g: g(cfo) / pos_a(g), (cfo, "assets")),
+        "rev_g": (
+            lambda g: pl.when((g(rev) > 0) & (g(f"{rev}__l") > 0))
+            .then((g(rev) / g(f"{rev}__l")).log()),
+            (rev,),
+        ),
+    }  # fmt: skip
+    w = _first_known(w, specs)
+    bav = pl.col("b_gp__av")
+    tagged = (pl.col(f"{s1}__av") <= bav) | (pl.col(f"{s2}__av") <= bav)  # SBC tagged by then
     out = w.select(
         "cik", "end",
         "b_gp", "b_gp__av",
-        pl.when(pl.col("tagged")).then(pl.col("b_gp")).alias("b_gp_tag"),
-        pl.col("b_gp__av").alias("b_gp_tag__av"),
-        ratio(sbc, pl.col(rev)).alias("b_rev"),
-        _mx("sbc__av", f"{rev}__av").alias("b_rev__av"),
-        ratio(sbc, pl.col(cfo)).alias("b_cfo"),
-        _mx("sbc__av", f"{cfo}__av").alias("b_cfo__av"),
-        ratio(sbc, adj).alias("b_adj"),
-        _mx("sbc__av", f"{oi}__av").alias("b_adj__av"),
-        (pl.col("b_gp") - pl.col("b_gp__l")).alias("b_chg"),
-        _mx("b_gp__av", "b_gp__av__l").alias("b_chg__av"),
-        sbc.alias("sbc_usd"),
-        pl.col("sbc__av").alias("sbc_usd__av"),
-        pl.when(pl.col("assets") > 0).then(pl.col(gp) / pl.col("assets")).alias("gp_a"),
-        _mx(f"{gp}__av", "assets__av").alias("gp_a__av"),
-        pl.when(pl.col("assets") > 0).then(pl.col(cfo) / pl.col("assets")).alias("cfo_a"),
-        _mx(f"{cfo}__av", "assets__av").alias("cfo_a__av"),
+        pl.when(tagged.fill_null(False)).then(pl.col("b_gp")).alias("b_gp_tag"),
+        bav.alias("b_gp_tag__av"),
+        *[c for q in specs for c in (q, f"{q}__av")],
         # inputs of the style residual (__style): book, sales, earnings, sales growth
         pl.col("equity").alias("eq"), pl.col("equity__av").alias("eq__av"),
         pl.col(rev).alias("rev"), pl.col(f"{rev}__av").alias("rev__av"),
         pl.col("net_income_ttm").alias("ni"), pl.col("net_income_ttm__av").alias("ni__av"),
-        pl.when((pl.col(rev) > 0) & (pl.col(f"{rev}__l") > 0))
-        .then((pl.col(rev) / pl.col(f"{rev}__l")).log()).alias("rev_g"),
-        _mx(f"{rev}__av", f"{rev}__av__l").alias("rev_g__av"),
     )  # fmt: skip
     return out
 
@@ -851,9 +877,11 @@ def fq4_xwin_style(p, c):
 # A loss fully explained by R&D is an investment; a loss before R&D is a failing business.
 # Investors lump both together as "unprofitable" (Darrough and Ye 2007). Report:
 # docs/alpha_research/reports/fu_levels/FQ16.md.
-# Timing: every quantity of one (cik, period end) row shares one availability, the latest
-# ``avail`` (filing date + 1 calendar day) of every input the row has, the lagged assets
-# included, so all FQ16 quantities on a session show the same period. Input rows whose period
+# Timing (decision 15): every quantity of one (cik, period end) row shares one availability,
+# t_Q = the later ``avail`` (filing date + 1 calendar day) of the period's operating income and
+# assets (both needed), so all FQ16 quantities on a session show the same period; every other
+# input, and the lagged assets, counts only if public by t_Q (point-in-time fix 2026-12-19: the
+# row was dated by the latest ``avail`` of every input it had, lags included). Input rows whose period
 # end is less than 10 days before their ``avail`` (about 70 rows before 2022, several with
 # period ends years after the filing) are dropped. Look-back: assets 4 quarters back.
 
@@ -887,30 +915,34 @@ def _fq16_frame() -> pl.DataFrame:
         )
         w = part if w is None else w.join(part, on=["cik", "end"], how="full", coalesce=True)
     w = D.lag_join(w.sort("cik", "end"), ["assets"], 4)
-    has_l = pl.col("assets__l") > 0
-    a_avg = (
-        pl.when(has_l)
-        .then((pl.col("assets") + pl.col("assets__l")) / 2)
-        .otherwise(pl.col("assets"))
-    )
+    # t_Q: operating income and assets both public (point-in-time fix 2026-12-19)
+    tq = pl.max_horizontal("op_income_ttm__av", "assets__av")
+    w = w.with_columns(
+        pl.when(pl.col("op_income_ttm").is_not_null() & pl.col("assets").is_not_null())
+        .then(tq).alias("tq")
+    )  # fmt: skip
+
+    def v(c: str) -> pl.Expr:  # the period's (or lagged) value if public by t_Q
+        return pl.when(pl.col(_avc(c)) <= pl.col("tq")).then(pl.col(c))
+
+    has_l = v("assets__l") > 0
+    a_avg = pl.when(has_l).then((pl.col("assets") + v("assets__l")) / 2).otherwise(pl.col("assets"))
     w = w.with_columns(
         pl.when(a_avg > 0).then(a_avg).alias("a_avg"),
-        pl.when(has_l).then(pl.col("assets__av__l")).alias("al__av"),
-        pl.coalesce(pl.col("sbc_ttm"), pl.col("sbc_expense_ttm"), pl.lit(0.0)).alias("sbc"),
+        pl.coalesce(v("sbc_ttm"), v("sbc_expense_ttm"), pl.lit(0.0)).alias("sbc"),
     )
-    ok = pl.col("op_income_ttm").is_not_null() & pl.col("a_avg").is_not_null()
-    av = _mx(*[f"{it}__av" for it in _FQ16_ITEMS], "al__av")
+    ok = pl.col("tq").is_not_null() & pl.col("a_avg").is_not_null()
     a = pl.col("a_avg")
     return w.select(
         "cik", "end",
-        pl.when(ok).then(av).alias("av"),
+        pl.when(ok).then(pl.col("tq")).alias("av"),
         (pl.col("op_income_ttm") / a).alias("oi_a"),
-        (pl.col("rnd_ttm").fill_null(0.0) / a).alias("rd_a"),
-        (pl.col("gross_profit_ttm") / a).alias("gp_a"),
+        (v("rnd_ttm").fill_null(0.0) / a).alias("rd_a"),
+        (v("gross_profit_ttm") / a).alias("gp_a"),
         (pl.col("sbc") / a).alias("sbc_a"),
-        (pl.col("cfo_ttm") / a).alias("cfo_a"),
-        (pl.col("revenue_ttm") / a).alias("rev_a"),
-        pl.col("rnd_ttm").is_not_null().cast(pl.Float64).alias("rd_tag"),
+        (v("cfo_ttm") / a).alias("cfo_a"),
+        (v("revenue_ttm") / a).alias("rev_a"),
+        v("rnd_ttm").is_not_null().cast(pl.Float64).alias("rd_tag"),
     )  # fmt: skip
 
 
@@ -1674,10 +1706,11 @@ def fq29_persist(p, c):
 # measuring cheapness. Correcting book value should restore the value effect (Eisfeldt, Kim,
 # Papanikolaou 2022; Peters and Taylor 2017). Report:
 # docs/alpha_research/reports/fu_levels/FQ46.md.
-# Timing: one row per (cik, period end) with equity tagged, dated t_Q = the latest ``avail`` of
-# equity and that period's goodwill and intangibles. A quarter's R&D or SG&A (and a lagged
-# goodwill) counts only if it was public by t_Q, as in FQ29, so a late first report never
-# moves a row later. Input rows whose period end is less than 10 days before their ``avail``
+# Timing (decision 15): one row per (cik, period end) with equity tagged, dated t_Q = the
+# equity's ``avail``. That period's goodwill and intangibles, a quarter's R&D or SG&A (and a
+# lagged goodwill) count only if public by t_Q, as in FQ29, so a late first report never moves
+# a row later (point-in-time fix 2026-12-19: t_Q was the latest ``avail`` of equity, goodwill
+# and intangibles, so a goodwill or intangibles value first reported later moved it). Input rows whose period end is less than 10 days before their ``avail``
 # are dropped (as FQ16). Market cap is the previous close's.
 # Look-back (decision 12): capital stocks by perpetual inventory over at most 16 quarters,
 # K = sum_k 0.95^k flow[-k] (20% a year), with no start value from before the window (the
@@ -1769,25 +1802,29 @@ def _fq46_frame() -> pl.DataFrame:
     fl = list(_FQ46_FLOWS)
     base = w.select(
         "cik", "end", *fl, *[f"{f}__av" for f in fl], "sgaxo", "sgaxo__av", "goodwill",
-        "goodwill__av",
+        "goodwill__av", pl.col("equity__av").alias("tq"),
     )  # fmt: skip
     out = w.filter(pl.col("equity").is_not_null()).with_columns(
-        _mx("equity__av", "goodwill__av", "intangibles__av").alias("tq"),
+        pl.col("equity__av").alias("tq"),
         *[pl.col(f).alias(f"{f}_0") for f in [*fl, "sgaxo"]],
         *[pl.col(f"{f}__av").alias(f"{f}__av_0") for f in [*fl, "sgaxo"]],
     )
     kmax = max(_FQ46_VERS)
     for k in range(1, kmax):
         cols = [*fl, "sgaxo", "goodwill"] if k <= _FQ46_GW_LAGS else [*fl, "sgaxo"]
-        j = D.lag_join(base, cols, k).select(
+        # only quarters public by t_Q are matched (point-in-time fix 2026-12-19: a quarter end
+        # first published later could win the nearest match and hide the public one)
+        j = D.lag_join(base, cols, k, asof="tq").select(
             "cik", "end",
             *[pl.col(f"{f}__l").alias(f"{f}_{k}") for f in cols],
             *[pl.col(f"{f}__av__l").alias(f"{f}__av_{k}") for f in cols],
         )  # fmt: skip
         out = out.join(j, on=["cik", "end"], how="left")
     tq = pl.col("tq")
+    gw0 = pl.when(pl.col("goodwill__av") <= tq).then(pl.col("goodwill"))  # public by t_Q
+    intg = pl.when(pl.col("intangibles__av") <= tq).then(pl.col("intangibles"))
     gw_ff = pl.coalesce(
-        pl.col("goodwill"),
+        gw0,
         *[
             pl.when(
                 pl.col(f"goodwill_{k}").is_not_null() & (pl.col(f"goodwill__av_{k}") <= tq)
@@ -1798,9 +1835,9 @@ def _fq46_frame() -> pl.DataFrame:
     )
     q = [
         pl.col("equity").alias("eq"),
-        pl.col("goodwill").fill_null(0.0).alias("gw"),
+        gw0.fill_null(0.0).alias("gw"),
         gw_ff.alias("gwff"),
-        pl.col("intangibles").fill_null(0.0).alias("intg"),
+        intg.fill_null(0.0).alias("intg"),
     ]
     for vs in _FQ46_VERS.values():
         for v in vs:

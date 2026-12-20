@@ -117,8 +117,11 @@ def _growth(item: str, mode: str) -> pl.DataFrame:
     from veyra.research.alphas.dx import _fn_data as D
 
     w = D.wide([item, "assets"]).rename({item: "y", f"{item}__av": "y__av"})
-    w = w.filter(pl.col("y").is_not_null())
+    # lags matched before keeping the rows with ``item``: assets a year back are matched over
+    # every period end with assets, not only those whose ``item`` (perhaps first published
+    # after t_Q) is in the data (point-in-time fix 2026-12-19)
     w = D.lag_join(w, ["y", "assets"], 4)
+    w = w.filter(pl.col("y").is_not_null())
     own = pl.col("y__av")
     y = pl.col("y")
     y4 = pl.when(pl.col("y__av__l") <= own).then(pl.col("y__l"))
@@ -628,8 +631,11 @@ def _fc3_frame() -> pl.DataFrame:
     from veyra.research.alphas.dx import _fn_data as D
 
     col = pl.col
+    # every period end is kept for the lags (each column is matched over the rows where it is
+    # present): a row kept only where revenue or assets exist made a lagged quarter's value
+    # matchable only once its revenue or assets were published, possibly after t_Q
+    # (point-in-time fix 2026-12-19)
     w = D.wide(_FC3_ITEMS)
-    w = w.filter(col("revenue_q").is_not_null() | col("assets").is_not_null())
     # assets without the ASC 842 lease liability (D5), for turnover compared across 2019
     # (dated at the assets' filing; a lease liability first published later counts as 0, as
     # it did in real time; point-in-time fix 2026-12-18)
@@ -1257,10 +1263,11 @@ def _fc6_sue_frame(item: str, sue: str) -> pl.DataFrame:
 
 
 def _fc6_cons_frame() -> pl.DataFrame:
-    """FC6 (e), per (cik, end) dated t_Q (the quarter's ``assets``; the later of its revenue
-    and operating-income values where assets are missing): share of the last 8 quarters with
-    SD4(revenue_q) > 0 and SD4(op_income_q) > 0 (both public by t_Q; at least 6, the current
-    one required), minus 0.5."""
+    """FC6 (e), per (cik, end) dated t_Q (the quarter's ``assets``; a quarter without assets
+    has no row): share of the last 8 quarters with SD4(revenue_q) > 0 and SD4(op_income_q) > 0
+    (both public by t_Q; at least 6, the current one required), minus 0.5. (Point-in-time fix
+    2026-12-19: a quarter whose assets were missing was dated by its revenue and operating
+    income, so assets first published later moved the row later.)"""
     from veyra.research.alphas.dx import _fn_data as D
 
     r = _fc6_signs("revenue_q")
@@ -1274,7 +1281,7 @@ def _fc6_cons_frame() -> pl.DataFrame:
         .join(o.select(keep).rename({c: f"o{c}" for c in keep[2:]}), on=["cik", "end"], how="inner")
         .join(a, on=["cik", "end"], how="left")
     )
-    w = w.with_columns(pl.coalesce("assets__av", _mx("sg__av", "osg__av")).alias("av"))
+    w = w.filter(pl.col("assets__av").is_not_null()).with_columns(pl.col("assets__av").alias("av"))
     cur = [("sg", "sg__av", "osg", "osg__av")] + [
         (f"sg_{k}", f"sg__av_{k}", f"osg_{k}", f"osg__av_{k}") for k in range(1, _FC6_K)
     ]
@@ -3826,6 +3833,13 @@ def fc22_fcf_h7_z(p, c):
 # Look-back (decision 12): the SUR quantities read 13 quarters back and are blanked once the
 # shown period end is too old (FC10's ``_fc10_lay`` rule), so no score reads a period end more
 # than 4 years back; the population window is 63 sessions.
+#
+# The release's surprises (``__esue*`` forms, the main ``__esue_z_h5`` among them, and the
+# ``__epos`` / ``__eneg`` splits): the same quarter's ``eps_sue`` / ``revenue_sue``, joined on
+# (cik, period end) to the 10-Q's quarter and counted only if public by its ``av`` (FC32's
+# frame), clipped to +-6 as FC34. Definition changed 2026-12-19 (owner-approved fix): they were
+# the panel items, the latest release's raw surprise (tails to 1e13 in the OLS residual, and
+# not always the 10-Q's own quarter).
 
 _FC31F: dict[str, pl.DataFrame] = {}
 _FC31_WIN = 63  # regression population: 10-Q usable within the last 63 sessions
@@ -3871,14 +3885,16 @@ def _fc31_age(p, c: Ctx) -> np.ndarray:
 
 def _fc31_x(p, c: Ctx, k: str) -> np.ndarray:
     """An input on the panel: "c" SUR(cfo / A1), "f" SUR((cfo - capex) / A1), "e" SUR(ni /
-    A1), "esue" / "rsue" the release's EPS / revenue surprise (panel items)."""
+    A1), "esue" / "rsue" the EPS / revenue surprise of the 10-Q's own quarter's release
+    (public by the 10-Q; FC32's frame), clipped to +-6 (fix 2026-12-19: the panel items)."""
     if k == "c":
         return _fc10_laid(p, c, "d_cfo_sur")[0]
     if k == "f":
         return _fc10_laid(p, c, "d_fcfo_sur")[0]
     if k == "e":
         return _fc31_laid(p, c, "d_ni_sur")
-    return c.fund({"esue": "eps_sue", "rsue": "revenue_sue"}[k])
+    item = {"esue": "eps_sue", "rsue": "revenue_sue"}[k]
+    return c.get(f"r2fc31_{k}", lambda: np.clip(_fc32_lay(p, item), -6, 6).astype(np.float32))
 
 
 def _fc31_resid(p, c: Ctx, y: str = "c", xs: tuple[str, ...] = ("e",), rank: bool = False,
@@ -4029,12 +4045,12 @@ def fc31_vs(p, c):
 @_fc31("__epos", "The main where the release's EPS surprise was >= 0 (Battalio et al.: "
        "informed traders act on filings only after good earnings news); other names neutral")  # fmt: skip
 def fc31_epos(p, c):
-    return ops.gate(_fc31_ev(p, c), c.fund("eps_sue") >= 0)
+    return ops.gate(_fc31_ev(p, c), _fc31_x(p, c, "esue") >= 0)
 
 
 @_fc31("__eneg", "The main where the release's EPS surprise was < 0; other names neutral")
 def fc31_eneg(p, c):
-    return ops.gate(_fc31_ev(p, c), c.fund("eps_sue") < 0)
+    return ops.gate(_fc31_ev(p, c), _fc31_x(p, c, "esue") < 0)
 
 
 @_fc31("__small", "The main in the smaller half by market cap (previous session); other names "
@@ -4182,12 +4198,12 @@ def fc31_gap0_h5(p, c):
 
 @_fc31("__epos_h5", "__h5 where the release's EPS surprise was >= 0")
 def fc31_epos_h5(p, c):
-    return _fc31_sub(p, c, c.fund("eps_sue") >= 0)
+    return _fc31_sub(p, c, _fc31_x(p, c, "esue") >= 0)
 
 
 @_fc31("__eneg_h5", "__h5 where the release's EPS surprise was < 0")
 def fc31_eneg_h5(p, c):
-    return _fc31_sub(p, c, c.fund("eps_sue") < 0)
+    return _fc31_sub(p, c, _fc31_x(p, c, "esue") < 0)
 
 
 @_fc31("__small_h5", "__h5 in the smaller half by market cap (previous session)")
@@ -4872,7 +4888,10 @@ def _fc33_resid(p, c: Ctx, y: str = "s", xs: tuple[str, ...] = ("e",)) -> np.nda
     def f():
         a = _fc33_age(p, c)
         Y = _fc33_x(p, c, y)
-        X = [_fc33_x(p, c, k) for k in xs]
+        # the surprises clipped to +-6 as FC34 (fix 2026-12-19, owner-approved: raw ``eps_sue``
+        # has tails to 1e13; ``__xsue``)
+        X = [np.clip(_fc33_x(p, c, k), -6, 6) if k in ("e", "r") else _fc33_x(p, c, k)
+             for k in xs]  # fmt: skip
         with np.errstate(invalid="ignore"):
             pop = c.univ & (a < _FC33_WIN) & np.isfinite(Y)
         for x in X:

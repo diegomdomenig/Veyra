@@ -169,3 +169,13 @@ All names start with `r2_fq4_sbc_burden`. Each version's cell shows:
 - **The IC and the P&L disagree in sign for the dilution yield** (`__mcap`: IC t +1.4/+2.5, P&L −0.67/−0.43). This is not a bug as far as I can tell: the IC ranks every name equally, and the book is driven by the extremes. It is worth remembering when reading IC t alone.
 - **Release-window gating churns the book.** The gated window adds about 20% daily turnover. `ops.gate(..., hold=k)` does not help, because the subset itself rotates. A window score that fades in and out (a smooth weight in place of a hard gate) would need the score to carry the weight. That is possible inside the alpha, but I did not try it.
 - **Data:** `sbc_ttm` covers about 75-79% of firm-quarters and `sbc_expense_ttm` adds a little. The rest are zero-filled where CFO exists, as the catalogue says. `__tagged` shows the zero fill makes no difference.
+
+## Point-in-time fix (2026-12-19)
+
+**What was wrong.** As FQ2 (same timing): quantities dated by the latest `avail` of their inputs, so a stock-pay, gross-profit or revenue value first published later moved a row later. 7 of 13 quantities failed the truncation check (0.1-5.5% of rows).
+
+**The fix** (decision 15, FQ2's `_first_known`): each quantity at the first `avail` of its own inputs at which it can be computed; later inputs do not count. The burden is fixed when first known (SBC from the tag, the note or 0 with CFO; GP, else 0.4 x revenue, as known then), and `b_chg` compares with the lagged burden as known then. `b_gp_tag` keeps `b_gp` where SBC was tagged by its date (3,320 of 120,149 rows lose it: SBC was first tagged after the burden was known). `eq`, `rev`, `ni`, `gp_a`, `cfo_a` are unchanged. Definitions and names unchanged.
+
+Real-data truncation check (frames rebuilt from fundamentals rows with `avail` before each cutoff, compared with the full build on what the panel sees before it; 33 cutoffs 2010-2023): 0 differences after the fix. Scripts: scratch `fixes/trunc.py`.
+
+**Re-run:** pending, on `ex` after the panel rebuild (coordinator; list in scratch `fixes/fq_rerun.md`). The `cf` result above predates the fix.

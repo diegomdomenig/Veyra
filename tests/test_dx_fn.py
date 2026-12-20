@@ -70,6 +70,28 @@ def test_lag_join_takes_first_published_of_near_duplicate_ends():
     assert out.height == df.height and out.columns[: len(df.columns)] == df.columns
 
 
+def test_lag_join_asof_matches_only_periods_public_by_then():
+    # After a fiscal-calendar change two quarter ends 27 days apart (two periods) both lie
+    # within 20 days of the target 2014-03-31; the nearer, 2014-04-10, was first published
+    # after the row's as-of date, so with ``asof`` the public 2014-03-14 is the match.
+    df = pl.DataFrame({
+        "cik": ["1"] * 3,
+        "end": [date(2014, 3, 14), date(2014, 4, 10), date(2015, 3, 31)],
+        "x": [1.0, 1.1, 5.0],
+        "x__av": [date(2014, 5, 1), date(2015, 6, 1), date(2015, 5, 1)],
+        "asof": [date(2014, 5, 1), date(2015, 6, 1), date(2015, 5, 1)],
+    })  # fmt: skip
+    pick = pl.col("end") == date(2015, 3, 31)
+    assert D.lag_join(df, ["x"], 4).filter(pick)["x__l"][0] == 1.1  # nearest, public or not
+    r = D.lag_join(df, ["x"], 4, asof="asof").filter(pick).row(0, named=True)
+    assert r["x__l"] == 1.0 and r["x__av__l"] == date(2014, 5, 1)
+    assert r["end_l"] == date(2014, 3, 14)
+    early = df.with_columns(pl.lit(date(2014, 4, 1)).alias("asof"))
+    assert D.lag_join(early, ["x"], 4, asof="asof").filter(pick)["x__l"][0] is None
+    out = D.lag_join(df, ["x"], 4, asof="asof")
+    assert out.height == df.height and out.columns[: len(df.columns)] == df.columns
+
+
 def test_max_avail_is_latest_and_null_if_any_missing():
     df = pl.DataFrame({"a": [date(2015, 1, 2), date(2015, 1, 2)], "b": [date(2015, 3, 1), None]})
     v = df.select(D.max_avail("a", "b").alias("m"))["m"].to_list()

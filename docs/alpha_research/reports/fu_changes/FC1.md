@@ -241,3 +241,11 @@ Each cell shows, in order:
 
 - Mean change of the styled h0 over the 41: +0.00 (mean absolute 0.02). Only `__seas` moved by more than 0.1 (plain +0.13, styled −0.05).
 - The main and the picks are unchanged to 0.01, as the audit predicted. The main stays `__acc2`; its `cf` result (section 5) stands, and no new `cf` run was made.
+
+## Point-in-time fix 2 (2026-12-19)
+
+**What was wrong.** In `_growth` the rows without the line's own value were dropped before last year's quarter and assets were matched. For the assets-scaled lines, a year-ago quarter whose assets were public but whose line value was first published later could be matched only once that value appeared. So `g` (and rarely `acc3`) was missing in real time but present in the full data. A 33-cutoff sweep found 1-2 rows at 2 cutoffs (net income).
+
+**The fix:** the lags are matched before that filter, over every period end (inputs public after the quarter's own value still do not count). In the assets-scaled lines (net income, CFO, gross profit, operating income, inventory) 1-92 values change per quantity; the revenue frame (the main `__acc2`) and the market-cap-scaled lines are unchanged. 0 truncation differences at 33 cutoffs. 10 expressions change: `__acc2_cfo`, `__acc2_comp`, `__acc2_gp`, `__acc2_op`, `__cfo`, `__comp`, `__gp`, `__ni`, `__op`, `__rev_cfo`.
+
+**Re-run:** pending, on `ex` after the panel rebuild (coordinator; list in scratch `fixes/fq_rerun.md`). The `cf` result above predates the fix.

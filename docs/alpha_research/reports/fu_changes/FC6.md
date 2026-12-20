@@ -200,3 +200,11 @@ All names start with `r2_fc6_sue_streak`. Each cell shows, in order:
 - **`lag_join`'s nearest match is not point in time.** Where two period ends fall within the tolerance (52/53-week calendars), a period published later can be chosen. Here it touched 4-7 rows of the consistency frame, always toward fewer quarters. A version that only matches periods public by the row's own date would close it.
 - **Line endings.** `fu_changes.py` is CRLF in the checkout. `sed -i` (Git Bash) silently rewrote it to LF once. I restored CRLF at once; git saw only my additions throughout. Edit through Python or the Edit tool.
 - **The P&L file's `gross_best` column is at the best-net half-life**, not the best-gross one. Era Sharpes must take `gross_h{halflife_gross}`.
+
+## Point-in-time fix (2026-12-19)
+
+**What was wrong.** The consistency frame (`__cons`) dated a quarter at its assets' `avail`, or by its revenue and operating income where assets were missing. Assets first published later moved such a row later (1-3 rows at 2 of 5 cutoffs).
+
+**The fix:** a quarter without assets has no row (186 of 92,763 rows), so every row is dated at its 10-Q's assets. 0 truncation differences at 33 cutoffs. The EPS and revenue frames (the main and the other expressions) were clean and are unchanged.
+
+**Re-run:** pending, on `ex` after the panel rebuild (coordinator; list in scratch `fixes/fq_rerun.md`). The `cf` result above predates the fix.
