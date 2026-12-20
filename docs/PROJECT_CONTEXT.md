@@ -27,7 +27,7 @@ So far the platform has:
 |---|---|
 | Data platform (prices, universe, SEC, news, intraday) | Built and validated |
 | Daily alpha library | About 1,580 registered alpha variants; 70 kept for strategies |
-| Intraday (minute-level) research | Two agent research rounds done (in-sample); finalists not yet chosen |
+| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 483 theses written, not yet tested |
 | Daily strategies | Built and compared in-sample; two tested on 2020-21 |
 | Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
@@ -175,6 +175,8 @@ Two research rounds tested sparse, triggered trades held from minutes to a day (
 The cross-cutting pattern: **gaps with news keep going, moves without news reverse.**
 
 None of these has been tested outside 2012-2019 yet. They are candidates, not results.
+
+**Round 3 (ideation done 2026-12-20).** Four agents, starting from a clean slate (no earlier results shown), wrote 483 intraday theses for a book of about $1M on the top 2,000 plus 33 ETFs (`docs/alpha_research/intraday3/ideas/`): lead-lag between related stocks and assets (118), forced and predictable flows such as auctions, rebalances and dividends (99), news, filings, earnings, insider and analyst events (160), and single-stock and ETF time-series rules (106). Holding periods run from minutes to days, chosen per thesis; many use the opening and closing auctions to keep costs near 1 bp a side. Nothing has been tested yet.
 
 ## 7. Strategies: combining alphas
 

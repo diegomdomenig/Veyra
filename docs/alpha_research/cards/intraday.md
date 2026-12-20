@@ -2,7 +2,7 @@
 
 *Facts about the data, for the implementing and ideation agents. Built from the code (`src/veyra/intraday/minute.py`, `flat.py`, `features.py`, `trades.py`, `trades_features.py`, `quotes.py`, `src/veyra/research/intraday/bars.py`, `calendar.py` and `src/veyra/research/exec1530.py`) and the data on disk on 2026-12-16.*
 
-> **Coverage note.** The minute bars cover the top 2,000 from 2004. The tick-trade features cover the **old top 1,000** for every year; the download for the top 2,000 is **still running** (section 3). The tables built from minute bars for research (daily features, 5-minute panel) still cover the old top 1,000 and must be rebuilt.
+> **Coverage note (updated 2026-12-20).** Everything now covers the **top 2,000 plus the ETFs**: the minute bars from 2004, the tick-trade features from 2005 (about 2,030 securities a session; 2004 is thin), the daily features 2004-2026 and the 5-minute panel 2011-2023 (rebuilt 2026-12-19). Sections below that describe the old top 1,000 or a running download are history.
 
 ## General rules
 
@@ -38,14 +38,14 @@
 - **Volume definition.** Daily volume (`clean/bars`) counts every volume-eligible trade of the calendar day, extended hours included: in 2019 it equalled the tick features' `volume_all` exactly (median ratio 1.00) and was 3.5% above regular-session volume with the closing auction. It is about 17% above the sum of the minute bars, mostly because of the NYSE closing auction ([decision 1](../decisions.md)).
 - A median of **77% of regular-session minute volume trades by 15:30** (bars starting 09:30-15:29; June 2019 check, as in decision 1).
 
-## 2. Research tables built from minute bars (old top 1,000; rebuild)
+## 2. Research tables built from minute bars (top 2,000; rebuilt 2026-12-19)
 
 **Daily features:** `data/clean/intraday/daily_features.parquet`, one row per security-session (`veyra.intraday.features`).
 - Fields: regular-session `open`, `high`, `low`, `close`, `volume`, `vwap`, `trades`, `n_minutes`; `last_min_close` (the 15:59 bar); `close_auction` and `close_auction_volume` (the 16:00 bar: Nasdaq's cross, but for NYSE names the first after-hours trade or null); `vwap_last30`, `volume_last30`, `share_last30` (15:30-16:00); `ret_first30` (last close before 10:00 over the open); `pre_volume`, `post_volume`, `overnight_volume`; `vwap_method` (`bar` = exact REST VWAP, `hlc3` = volume-weighted (high + low + close) / 3 from flat bars, `mixed`); `vwap_hlc3`, `vwap_last30_hlc3`; `daily_*` copies of the daily bar, `last_min_vs_close_bp`, `unbarred_volume`.
-- **Stale.** Built on 2026-12-10 for the old top 1,000 (about 1,130-1,250 securities a year). The research file holds 2004-2021; 2022-2023 sit in `daily_features_holdout.parquet` because the holdout started in 2022 when it was built. It needs a rebuild for the top 2,000 and the new holdout (2024 on).
+- **Rebuilt 2026-12-19 for the top 2,000** (about 2,200-2,480 securities a year). The research file holds 2004-2023; 2024-2026 sit in `daily_features_holdout.parquet`.
 - Most of the full-session columns are known only the next session.
 
-**5-minute bar panel:** `data/research/intraday/bars5/<year>/` (`veyra.research.intraday.bars`), 78 buckets a session. Bucket *k* holds the minute bars that start in [09:30 + 5*k*, 09:30 + 5*k* + 5), so it is known at 09:30 + 5(*k* + 1): **bucket 71 ends at 15:30**. Fields: `open`, `high`, `low`, `close` (carried forward), `vwap` (REST VWAP where present, else hlc3), `volume`, `trades`, plus Abdi-Ranaldo spread inputs per half hour. Built for 2011-2021 on the old top 1,000 panel; the panel refuses another universe, so it must be rebuilt.
+**5-minute bar panel:** `data/research/intraday/bars5/<year>/` (`veyra.research.intraday.bars`), 78 buckets a session. Bucket *k* holds the minute bars that start in [09:30 + 5*k*, 09:30 + 5*k* + 5), so it is known at 09:30 + 5(*k* + 1): **bucket 71 ends at 15:30**. Fields: `open`, `high`, `low`, `close` (carried forward), `vwap` (REST VWAP where present, else hlc3), `volume`, `trades`, plus Abdi-Ranaldo spread inputs per half hour. Rebuilt 2026-12-19 for 2011-2023 on the current top-2,000 panel (v12) plus the ETFs; holdout years are built only in open mode.
 
 ## 3. Tick-trade features
 
@@ -53,7 +53,9 @@
 
 **Table:** `data/clean/intraday/trades/parts/<year>/<YYYY-MM>.parquet` (to 2021) and `parts_holdout/<year>/` (2022 on; the folder name is historical). Read through `veyra.intraday.trades.scan()`, which returns 2004-2023 and never the holdout.
 
-**Coverage (manifest, 2026-12-16 evening):**
+**Coverage (manifest, checked 2026-12-20): done.** Every session of 2005-2026 covers the top 2,000 plus the ETFs, about 2,010-2,040 securities a session (2004 is thin: a median of 20). The history of the download follows.
+
+**Coverage (manifest, 2026-12-16 evening; history):**
 - Every session of 2004-2026 is done for the **old top 1,000 plus the ETFs**: about 1,030 securities a session (2004 is thin: a median of 20).
 - **The top-2,000 download is running.** It goes 2023 first, then back to 2012, then 2011-2004, then the holdout. Done so far: **2023-01-03 to 2023-04-28** (about 2,030-2,040 securities a session); May 2023 is in progress. Every other session still covers only the old top 1,000.
 - Check `trades/_manifest.parquet` before relying on a year: `n_securities` above about 1,500 means the session covers the top 2,000.
@@ -87,7 +89,7 @@
 
 For session *t*, cut at 15:30 ET (12:30 on early closes). Two sources give it.
 
-**From the tick-trade features** (exact to the trade; old top 1,000 now, top 2,000 when the download ends):
+**From the tick-trade features** (exact to the trade; top 2,000 from 2005):
 
 | Field | Definition |
 |---|---|
@@ -130,7 +132,7 @@ For session *t*, cut at 15:30 ET (12:30 on early closes). Two sources give it.
 
 - Tick-trade features for ranks 1,001-2,000: only 2023-01 to 2023-04 so far (section 3).
 - Exact VWAP from minute bars: only REST bars (old top 1,000, 2012-2021). Elsewhere it is approximate, or comes from the trade features.
-- Daily features and the 5-minute panel: old top 1,000 only; rebuild needed.
+- Daily features and the 5-minute panel: rebuilt for the top 2,000 on 2026-12-19 (done).
 - The intraday-derived event tables of the old library stop at 2019-12-31 and are rebuilt through 2023 ([decision 6](../decisions.md)).
 - Quoted spreads: one session a month, 2012-2021, old top 1,000.
 - `close_clean` in the daily bars is set to the closing-auction print when the daily close is more than 1% away from it, using the trade features, so for the new names it lacks that repair until their trades are in.

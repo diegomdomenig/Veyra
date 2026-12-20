@@ -36,7 +36,7 @@ Benzinga articles (`clean/benzinga/news.parquet`) with any of these channels: `a
 
 **Built by** `veyra.research.intraday.alphas.r2_earnings.analyst_articles(lo, hi)`, which joins `news_tickers` (single-ticker, mapped) to the analyst-channel articles and runs `parse_rating` on each headline.
 
-**Existing cache:** `data/research/intraday/r2_earnings/analyst_articles.parquet`, 2010-01 to **2019-12-31 only**, about 284k rows (232k from 2012). It is **being rebuilt through 2023**, with the rating level added ([decision 6](../decisions.md)); running the builder for 2012-2023 gives about 455k rows. Every analyst idea assumes the rebuild; until it lands, nothing after 2019 can be tested.
+**Cache:** `data/research/intraday/r2_earnings/analyst_articles.parquet`. **Updated 2026-12-20:** the file on disk now runs 2009-08 to 2023-12-29, about 508k rows (rebuilt 2026-12-19); its columns are `id`, `security_id`, `ny`, `broker`, `action`, `pt_dir`, `pt_old`, `pt_new`, so check whether the rating level has been added before relying on it. Earlier text: 2010-01 to 2019-12-31 only, about 284k rows (232k from 2012). It is **being rebuilt through 2023**, with the rating level added ([decision 6](../decisions.md)); running the builder for 2012-2023 gives about 455k rows. Every analyst idea assumes the rebuild; until it lands, nothing after 2019 can be tested.
 
 **Fields (one row per article):**
 
