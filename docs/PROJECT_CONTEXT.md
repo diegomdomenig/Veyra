@@ -254,6 +254,7 @@ What this says:
 - **Machine learning did not beat equal weight.** In-sample, the simple average of the alphas won clearly. Out of sample, all four are within noise of each other.
 - **The edge is out of sample but small.** Net Sharpe 0.3-0.4 over about three years is not statistically distinguishable from zero.
 - **Costs and smoothing.** Unsmoothed, every model's gross Sharpe on the holdout is about 1.2, but trading every signal change costs more than it earns. Smoothing the book (half-life 10 days) cuts trading cost by about three quarters and is what makes the net positive.
+- **How it trades** (equal weight, $10M). It holds about 1,980 stocks, roughly half long and half short, at about $5,000 each. The smoothing nudges almost every position a little each day: about 1,975 names get a trade, but the median trade is about $150. About 430 names make half of a day's traded value, and only about 12 trades a day are $1,000 or more. Daily turnover is about 4% of the book (an average holding of about 50 trading days). Trading costs are about 1% a year and borrow about 0.5%; beta to the market is about zero. A Strategy 1 tab in the local research dashboard shows all of this over time (2026-12-20).
 
 ## 8. What's next
 

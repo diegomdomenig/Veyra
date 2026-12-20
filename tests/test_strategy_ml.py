@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from datetime import date
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -247,6 +248,48 @@ def test_nothing_after_2023_is_read(tmp_path):
         np.testing.assert_array_equal(x, y)
     with pytest.raises(PermissionError, match="sealed"):
         sm.setup(NAMES, holdout=True, allow_ho=True, p=p, ctx=ctx, scores_dir=sd)
+
+
+def test_trade_profile_of_a_hand_built_book(world):
+    """Names held, opened, closed and flipped, trades by size, legs, concentration, hard to
+    borrow and volume participation on a four-session book whose trades are known."""
+    p, ctx, _ = world
+    a, N = 100, p.ret.shape[1]
+    bt = slice(a, a + 4)
+    ret = p.ret.copy()
+    ret[bt] = 0.0
+    ret[a + 1, 0] = 0.10
+    rate = np.full(p.ret.shape, borrow.GC_RATE, dtype=np.float32)
+    rate[:, 2] = borrow.HTB_RATE
+    d = SimpleNamespace(p=replace(p, ret=ret), ctx=ctx, rate=rate)
+    W = np.zeros((4, N), dtype=np.float32)
+    W[0, :2] = W[1, :2] = (0.5, -0.5)
+    W[2, :4] = W[3, :4] = (-0.25, 0.0, -0.25, 0.5)
+    pr = sm.trade_profile(d, W, bt)
+    r1 = float(ret[a + 1, 0])
+    assert pr["n_long"].tolist() == [0, 1, 1, 1] and pr["n_short"].tolist() == [0, 1, 1, 2]
+    assert np.allclose(pr["long"][1:], 0.5) and np.allclose(pr["short"][1:], 0.5)
+    assert pr["opened"].tolist() == [0, 2, 0, 2]
+    assert pr["closed"].tolist() == [0, 0, 0, 1]
+    assert pr["flipped"].tolist() == [0, 0, 0, 1]
+    # close 1 (row 2): only S0 trades, back from 0.5 * (1 + r) to 0.5 ($500k at $10M)
+    assert pr["traded"].tolist() == [0, 2, 1, 4]
+    assert pr["traded_1000"].tolist() == [0, 2, 1, 4] and pr["traded_5000"].tolist() == [0, 2, 1, 4]
+    # close 2 (row 3): trades of 0.75, 0.5, 0.5 and 0.25 of $10M
+    assert pr["trade_p50"][3] == pytest.approx(5e6) and pr["trade_p50"][2] == pytest.approx(
+        0.5 * r1 * sm.AUM
+    )
+    assert pr["trade_p90"][3] == pytest.approx(np.quantile([7.5e6, 5e6, 5e6, 2.5e6], 0.9))
+    assert pr["trade_p50"][0] == 0.0
+    assert pr["n50"].tolist() == [0, 1, 1, 2] and pr["n90"].tolist() == [0, 2, 1, 4]
+    assert pr["pnl_long"][1] == pytest.approx(0.5 * r1) and pr["pnl_short"][1] == 0.0
+    assert np.allclose(pr["max_pos"][1:], 0.5) and np.allclose(pr["top10"][1:], 1.0)
+    assert pr["htb_short"].tolist() == [0.0, 0.0, 0.0, 0.25]
+    adv0 = float(np.mean(p.dv[a - borrow.ADV_WINDOW : a + 1, 0]))  # dv is flat over time
+    assert pr["part_max"][2] == pytest.approx(0.5 * r1 * sm.AUM / adv0, rel=1e-5)
+    u = ctx.univ[a + 1]
+    assert pr["mkt"][1] == pytest.approx(r1 * u[0] / u.sum())
+    assert pr["mkt"][2] == 0.0
 
 
 def test_holdout_run_refused_when_sealed(tmp_path):

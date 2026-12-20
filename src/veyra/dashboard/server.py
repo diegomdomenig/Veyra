@@ -8,6 +8,9 @@ Round 2 (``veyra.dashboard.r2``): ``GET /api/r2/snapshot`` (built on first use),
 ``GET /api/r2/pnl?name=<alpha>`` (one alpha's weekly cumulative P&L and its most and least
 correlated alphas), ``GET /api/r2/report?id=<thesis>`` (the thesis report, as text) and
 ``POST /api/r2/refresh``.
+
+Strategy 1 (``veyra.dashboard.s1``): ``GET /api/s1/snapshot`` (the frozen strategies' daily
+performance and trade profile, rebuilt when its files change).
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from veyra.dashboard import alpha_map, build, r2
+from veyra.dashboard import alpha_map, build, r2, s1
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +55,14 @@ class Handler(BaseHTTPRequestHandler):
         path, query = url.path, parse_qs(url.query)
         if path.startswith("/api/r2/"):
             self._r2(path, query)
+            return
+        if path == "/api/s1/snapshot":
+            try:
+                with _lock:
+                    self._json(s1.load())
+            except Exception as e:  # noqa: BLE001 - report the failure to the page
+                log.exception("dashboard s1 request failed")
+                self._json({"error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
             return
         if path == "/api/snapshot":
             with _lock:

@@ -53,7 +53,8 @@ Commands (``uv run python -m veyra.research.strategy_ml <command>``), in order: 
 --labels ...`` and ``optimise --labels ... --kappas ...`` on the chosen region and baselines,
 ``report`` again. After the settings are frozen in a JSON file (``run_holdout``), on the
 opened holdout's data root only: ``coverage --ho --allow-ho`` (names per month, no returns)
-and ``holdout --frozen <file> --allow-ho``.
+and ``holdout --frozen <file> --allow-ho``; then ``profile --frozen <file> --allow-ho`` (the
+daily trade profile of the frozen books for the dashboard, checked equal to the holdout run).
 """
 
 from __future__ import annotations
@@ -480,18 +481,110 @@ def return_units(d: Data, f: np.ndarray, horizon: int, neutral: str) -> np.ndarr
 # --------------------------------------------------------------------------- books
 
 
-def _daily(d: Data, W: np.ndarray, bt: slice) -> dict[str, np.ndarray]:
+HELD = 1e-6  # a weight above this (of gross 1) counts as a held name
+PROFILE_SIZES = (100, 500, 1000, 5000)  # trade sizes counted per session, in dollars at AUM
+
+
+def _daily(d: Data, W: np.ndarray, bt: slice, profile: bool = False) -> dict[str, np.ndarray]:
     """Daily P&L of target weights ``W`` on panel rows ``bt``: cost model at ``AUM``,
-    per-name borrow."""
+    per-name borrow; with ``profile``, also ``trade_profile``'s columns."""
     p = d.p
     res = backtest.run(W, p.ret[bt], p.dates[bt], suspect=p.suspect[bt],
                        spread=d.cm["spread"][bt], impact=d.cm["impact"][bt], aum=AUM,
                        borrow_bps=0.0)  # fmt: skip
     fee = borrow.charge(W, d.rate[bt])
     held = np.zeros(W.shape[0])
-    held[1:] = (np.abs(W[:-1]) > 1e-6).sum(axis=1)
-    return {"date": res.dates, "gross": res.gross, "net": res.net - fee, "cost": res.cost,
-            "borrow": fee, "turnover": res.turnover, "names": held}  # fmt: skip
+    held[1:] = (np.abs(W[:-1]) > HELD).sum(axis=1)
+    out = {"date": res.dates, "gross": res.gross, "net": res.net - fee, "cost": res.cost,
+           "borrow": fee, "turnover": res.turnover, "names": held}  # fmt: skip
+    if profile:
+        out.update(trade_profile(d, W, bt))
+    return out
+
+
+def trade_profile(d: Data, W: np.ndarray, bt: slice) -> dict[str, np.ndarray]:
+    """Per session of ``_daily`` (rows ``bt``), on ``backtest.run``'s timing: row t describes
+    the book held over session t, i.e. after trading at close t-1, and the trades made at that
+    close (as ``turnover`` and ``cost`` do), at ``AUM``. A trade is what ``backtest.run``
+    charges: the target less the previous book grown by the session's return. Only
+    ``pnl_long`` / ``pnl_short`` (session t's P&L of the longs and shorts held over it; their
+    sum is ``gross``) and ``mkt`` are of session t itself.
+
+    ``n_long`` / ``n_short``: names held (|weight| > ``HELD``; their sum is ``names``);
+    ``long`` / ``short``: their gross weight; ``traded``: names with a trade of at least $1,
+    ``traded_<k>`` at least each of ``PROFILE_SIZES`` dollars; ``trade_p50`` / ``trade_p90``:
+    the median and 90th percentile trade in dollars (trades of $1 or more); ``n50`` / ``n90``: the fewest names that make 50% /
+    90% of the day's traded value; ``opened`` / ``closed`` / ``flipped``: names entered,
+    exited, or switched between long and short; ``max_pos`` the largest |weight|, ``top10``
+    the share of gross in the 10 largest; ``htb_short``: short weight in hard-to-borrow names
+    (``borrow.HTB_RATE``); ``part_max`` / ``part_w``: a trade over the name's 21-session mean
+    dollar volume known at the trade (``borrow.ADV_WINDOW``), largest and trade-weighted mean;
+    ``mkt``: the universe's equal-weighted return."""
+    p, ctx = d.p, d.ctx
+    w = np.nan_to_num(np.asarray(W, dtype=np.float64))
+    r = np.nan_to_num(np.asarray(p.ret[bt], dtype=np.float64))
+    T = w.shape[0]
+    prev = np.zeros_like(w)
+    prev[1:] = w[:-1]
+    q = np.abs(w - prev * (1.0 + r))
+    q[0] = np.abs(w[0])
+    usd = q * AUM
+    hold, was = np.abs(w) > HELD, np.abs(prev) > HELD
+    out: dict[str, np.ndarray] = {
+        "n_long": (w > HELD).sum(axis=1).astype(np.float64),
+        "n_short": (w < -HELD).sum(axis=1).astype(np.float64),
+        "long": np.clip(w, 0, None).sum(axis=1),
+        "short": np.clip(-w, 0, None).sum(axis=1),
+    }
+    pnl = np.zeros_like(w)
+    pnl[1:] = w[:-1] * r[1:]
+    out["pnl_long"] = np.where(prev > 0, pnl, 0.0).sum(axis=1)
+    out["pnl_short"] = np.where(prev < 0, pnl, 0.0).sum(axis=1)
+    del pnl
+    out["traded"] = (usd >= 1.0).sum(axis=1).astype(np.float64)
+    for k in PROFILE_SIZES:
+        out[f"traded_{k}"] = (usd >= k).sum(axis=1).astype(np.float64)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # sessions with no trade
+        qs = np.nanquantile(np.where(usd >= 1.0, usd, np.nan), (0.5, 0.9), axis=1)
+    out["trade_p50"], out["trade_p90"] = np.nan_to_num(qs[0]), np.nan_to_num(qs[1])
+    srt = -np.sort(-q, axis=1)
+    cum = np.cumsum(srt, axis=1)
+    tot = cum[:, -1:]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        share = np.where(tot > 0, cum / tot, 1.0)
+    for lvl in (50, 90):
+        out[f"n{lvl}"] = np.where(tot[:, 0] > 0, (share < lvl / 100 - 1e-12).sum(axis=1) + 1, 0)
+        out[f"n{lvl}"] = out[f"n{lvl}"].astype(np.float64)
+    del srt, cum, share
+    out["opened"] = (hold & ~was).sum(axis=1).astype(np.float64)
+    out["closed"] = (was & ~hold).sum(axis=1).astype(np.float64)
+    out["flipped"] = (hold & was & (np.sign(w) != np.sign(prev))).sum(axis=1).astype(np.float64)
+    a = np.abs(w)
+    gross = a.sum(axis=1)
+    out["max_pos"] = a.max(axis=1)
+    top = -np.partition(-a, 9, axis=1)[:, :10].sum(axis=1)  # the 10 largest |weights|
+    out["top10"] = np.where(gross > 0, top / np.where(gross > 0, gross, 1.0), 0.0)
+    del a
+    out["htb_short"] = (np.clip(-w, 0, None) * (d.rate[bt] >= borrow.HTB_RATE)).sum(axis=1)
+    lo = max(0, bt.start - borrow.ADV_WINDOW - 1)
+    dv = np.asarray(p.dv[lo : bt.stop], dtype=np.float64)
+    adv = ops.delay(ops.ts_mean(dv, borrow.ADV_WINDOW, borrow.ADV_WINDOW // 2), 1)[bt.start - lo :]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        part = np.where((usd >= 1.0) & (adv > 0), usd / adv, np.nan)
+    ok = np.isfinite(part)
+    part = np.where(ok, part, 0.0)
+    out["part_max"] = part.max(axis=1)
+    tv = np.where(ok, usd, 0.0).sum(axis=1)
+    out["part_w"] = np.where(tv > 0, (part * usd).sum(axis=1) / np.where(tv > 0, tv, 1.0), 0.0)
+    for k, v in out.items():  # close t -> row t + 1, as backtest.run books them
+        if k not in ("pnl_long", "pnl_short"):
+            out[k] = np.concatenate(([0.0], v[:-1]))
+    u = np.asarray(ctx.univ[bt], dtype=bool)
+    n = u.sum(axis=1)
+    out["mkt"] = np.where(n > 0, np.where(u, r, 0.0).sum(axis=1) / np.maximum(n, 1), 0.0)
+    assert all(len(v) == T for v in out.values())
+    return out
 
 
 def _bt(d: Data, first: int) -> slice:
@@ -499,10 +592,12 @@ def _bt(d: Data, first: int) -> slice:
 
 
 def library_books(
-    d: Data, f: np.ndarray, first: int, halflives: tuple[float, ...] = HALFLIVES
-) -> dict[float, dict]:
+    d: Data, f: np.ndarray, first: int, halflives: tuple[float, ...] = HALFLIVES,
+    profile: bool = False,
+) -> dict[float, dict]:  # fmt: skip
     """Daily P&L of the forecast ``f`` (cube rows; only rows from ``first`` used) through the
-    library pipeline at each half-life, threshold-list names never shorted more."""
+    library pipeline at each half-life, threshold-list names never shorted more (with
+    ``profile``, also ``trade_profile``'s columns)."""
     p, ctx = d.p, d.ctx
     bt = _bt(d, first)
     raw = np.full(p.ret.shape, np.nan, dtype=np.float32)
@@ -513,7 +608,7 @@ def library_books(
     for h in halflives:
         W = evaluate.weights(x, ctx, BOOK_NEUTRAL, h, first_row=bt.start, rows=bt)
         W = borrow.no_new_shorts(W, p.ret[bt], d.listed[bt])
-        out[h] = _daily(d, W, bt)
+        out[h] = _daily(d, W, bt, profile)
     return out
 
 
@@ -827,6 +922,55 @@ def run_holdout(frozen: Path, allow_ho: bool = False) -> Path:
     return out
 
 
+PROFILE_FILE = "strategy1_profile_daily.parquet"
+CHECKED = ("gross", "net", "cost", "borrow", "turnover", "names")
+
+
+def run_profile(frozen: Path, names: list[str], allow_ho: bool = False) -> Path:
+    """Daily ``trade_profile`` of the frozen library-book strategies ``names`` of ``frozen``,
+    rebuilt exactly as ``run_holdout`` built them (same fits, refit, books), for the research
+    dashboard. Not a new trial: it reproduces a logged holdout run, and its P&L must equal
+    that run's saved daily P&L (``strategy1_holdout_daily.parquet``), or nothing is written.
+    Needs the opened holdout and ``allow_ho``."""
+    require_holdout(allow_ho)
+    saved = pl.read_parquet(config.REPORTS_DIR / "strategy1_holdout_daily.parquet")
+    cfg = json.loads(Path(frozen).read_text(encoding="utf-8"))
+    entries = [e for e in cfg["strategies"] if e["name"] in set(names)]
+    if {e["name"] for e in entries} != set(names):
+        raise SystemExit(f"not in {frozen}: {sorted(set(names) - {e['name'] for e in entries})}")
+    if any(e["book"]["kind"] != "lib" for e in entries):
+        raise SystemExit("the profile covers library books only")
+    specs = [Spec.from_json(e["spec"]) for e in entries]
+    d = setup(list(specs[0].features), holdout=True, allow_ho=True)
+    ho0 = int(np.searchsorted(d.dates, np.datetime64(P.HOLDOUT_START, "D")))
+    once = ho0 if cfg.get("refit", "once") == "once" else None
+    frames, fits = [], {}
+    for e, spec in zip(entries, specs, strict=True):
+        if spec not in fits:
+            fits[spec] = fit_predict(d, spec, once_from=once)
+        hl = e["book"]["halflife"]
+        dl = library_books(d, fits[spec], d.row(spec.first_test_year), (hl,), profile=True)[hl]
+        frames.append(pl.DataFrame(dl).with_columns(pl.col("date").cast(pl.Date),
+                                                    name=pl.lit(e["name"])))  # fmt: skip
+        log.info("profiled %s", e["name"])
+    out = pl.concat(frames)
+    j = out.join(saved, on=["name", "date"], how="left", suffix="_saved")
+    if j.height != out.height or j["gross_saved"].null_count():
+        raise RuntimeError("the saved holdout run has no row for some profiled sessions")
+    diff = {c: float((j[c] - j[f"{c}_saved"]).abs().max()) for c in CHECKED}
+    legs = float((out["pnl_long"] + out["pnl_short"] - out["gross"]).abs().max())
+    held = float((out["n_long"] + out["n_short"] - out["names"]).abs().max())
+    log.info("max abs difference from the saved run: %s; legs vs gross %.3g; longs + shorts "
+             "vs names %.0f", diff, legs, held)  # fmt: skip
+    if max(diff.values()) > 1e-9:
+        raise RuntimeError(f"the rebuilt books differ from the saved holdout run: {diff}")
+    if legs > 1e-9 or held > 0:
+        raise RuntimeError(f"the profile disagrees with the book: legs {legs}, names {held}")
+    path = config.REPORTS_DIR / PROFILE_FILE
+    write_parquet_atomic(out, path)
+    return path
+
+
 def _log_holdout(name: str, st: list[dict], frozen_is: float | None) -> None:
     by = {s["period"]: s for s in st}
     ho, is_ = by["ho"], by["is"]
@@ -867,7 +1011,7 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m veyra.research.strategy_ml", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     ap.add_argument("command", choices=("coverage", "plan", "search", "baselines", "seeds",
-                                        "optimise", "report", "holdout"))  # fmt: skip
+                                        "optimise", "report", "holdout", "profile"))  # fmt: skip
     ap.add_argument("--features", default="strategy1", choices=sorted(FEATURE_SETS))
     ap.add_argument("--drop", nargs="*", default=[], help="alphas left out of the feature set")
     ap.add_argument("--horizons", type=int, nargs="+", default=[1, 5])
@@ -881,6 +1025,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--frozen", type=Path, help="holdout: the frozen strategies (JSON)")
     ap.add_argument("--allow-ho", action="store_true", help="holdout runs (VEYRA_HOLDOUT=open)")
     ap.add_argument("--ho", action="store_true", help="coverage: through the opened holdout")
+    ap.add_argument("--names", nargs="*", default=["s1_ew_h10", "s1_linear_h10", "s1_xgb_h10",
+                                                    "s1_lgbm_h10"],
+                    help="profile: the frozen entries")  # fmt: skip
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.first_test_year > P.IS_END.year:
@@ -902,6 +1049,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "holdout":
         print(f"wrote {run_holdout(args.frozen, args.allow_ho)}")
+        return
+    if args.command == "profile":
+        print(f"wrote {run_profile(args.frozen, args.names, args.allow_ho)}")
         return
     d = setup(names, holdout=args.ho, allow_ho=args.allow_ho)
     if args.command == "coverage":
