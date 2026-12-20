@@ -338,3 +338,17 @@ After the second code review's fixes (main 87a038b onwards). Scripts are in the 
   - Units rebuilt for 2012-2023 on the top 2,000. 149,469 new units have no answer, estimated at $26.
   - `llm.CAP` ($40 in all, $26.16 spent before) allows only part of that: `risk_new` (about $5.40) and as much of `plans` as fits. The rest (`release`, about $12.80) waits for the owner. Until then TX7, TX9, TX11 and CA2 run on `ex` with the answers on hand (top 1,000 to 2021) and raise on `cf`.
 - `qa.stale_ids`: 0 files in `data/clean` and `data/research` with ids missing from the security master; trade-part tickers match the bars.
+## Run of 2026-12-19 (rebuild 3: data fixes 9-12, spinoff review, point-in-time company)
+
+Code at main 1f07473. Scripts in the session scratchpad (`rb3/`): phase1.sh, phase1b.sh, phase2.sh, phase3.sh, check_prices.py, cmp_ftd.py. Old maps kept as `*_before_recut3.parquet`.
+
+- Identity: 36,275 securities, 5,763 links, 5,699 breaks, 23 spinoff_parent links, 79 derived spinoff factors; recut 118.
+- Re-key: 13 old ids changed; 10.9M rows moved in 872 files (trade and intraday parts, minute files), 0 orphans; 2022-2026 trade parts 8,619 rows (ids only, logged in the holdout log); stale clean tables (wikipedia maps, patents, threshold, merger terms, quarter-end caps) 0 ids left missing.
+- Prices: all `*_without_bar` 0, `identity_breaks_recut` 118, `parent_links` 23 (21 unvalued), `gap_unvalued` 3,112. The 15 named bars of the spinoff review and fixes 11a/12 match (BAX +0.6%, HPQ +5.0%, SBC 2022-04-11 +6.2%, CR +4.7%, LTD +6.9%, UA/UAA, CNI, VCG, FTI null...). TCF 2019-08-01 on the CHFC line is -2.0% (was +92.6%). The build peaks at about 15 GB: run it alone (the first attempt was stopped by the memory guard with a test run alongside).
+- Details top-up: 5 requests. Universe: PIT check 0 differences (also after SEC).
+- SEC: `security_ciks` has `filer_since` (no nulls); WCN, WMGI dated rows and VARI as listed above.
+- Delistings: 1,766 stops, 82 reviewed, 0 not found; 1 unclassified (BXS, as before, dlret 0).
+- Memory: the FINRA/FTD build (about 19 GB) and `veyra links` (about 19 GB) were stopped by the guard. FTD now dedups and maps one settlement year at a time (1f07473: same 28,211,371 rows, identical apart from moved ids). `veyra links` passed alone with `POLARS_MAX_THREADS=4` (peak 18.5 GB): run it alone.
+- Panel: 2008-01-02 to 2023-12-29, 4,027 sessions, 4,554 securities, cache version 12, `company` present; ACE and CB both primary on 2015-06-30 with different codes; GOOG/GOOGL and FWONA/FWONK share codes.
+- Research tables: rx/news_jev/r2_edgar re-keyed (0 missing); LLM units re-keyed and rebuilt (no LLM calls); price-derived intraday caches moved to `data/research/_stale_rb3`; bars5 2011-2023, ix_news, analyst articles (508,079) and earnings paths rebuilt. Old r2_an and u2000 rx caches moved to `_stale_rb3/u2000` to rebuild on use.
+- `qa.stale_ids` after all of this: only `research/r2_edgar/i6_units_meta.parquet` (1 row on UAA@2016-12-07) and the moved caches; to re-key when i6 is next run.
