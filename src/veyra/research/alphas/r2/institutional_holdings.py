@@ -914,8 +914,10 @@ def _ow23_base(p, c: Ctx) -> _Ow23Base:
             nf = ff.size
 
             def cnt(x, w=None, fi=fi, nf=nf):
+                # float64 always: np.bincount gives int64 on an empty ``fi`` even with weights,
+                # and the quarters' frames are stacked (a quarter with no matched rows)
                 return np.bincount(fi, weights=x if w is None else np.where(x, w, 0.0),
-                                   minlength=nf)  # fmt: skip
+                                   minlength=nf).astype(np.float64)  # fmt: skip
 
             aum0 = cnt(held, sp * np.where(held, clp, 0.0))
             nprev = cnt(held.astype(np.float64))
