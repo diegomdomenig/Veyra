@@ -224,10 +224,13 @@ def solve_day(
     mu: float,
     iters: int,
     start: np.ndarray | None = None,
+    lb: np.ndarray | None = None,
 ) -> np.ndarray:
     """One session's book over n tradable names (see the module docstring). ``groups`` are
     industry codes 0..G-1, ``X`` (n, k) style exposures with unit-norm columns, ``c`` and ``m``
-    the cost coefficients already multiplied by kappa."""
+    the cost coefficients already multiplied by kappa. ``lb``: lower bounds on the weights
+    (-inf for none, at most ``w0``): the proximal step of a 1-D convex term plus ``w >= lb`` is
+    the unbounded step raised to ``lb``."""
     ng = int(groups.max()) + 1 if len(groups) else 0
     cnt = np.maximum(np.bincount(groups, minlength=ng), 1).astype(np.float64)
     L = lam * float(s2.max()) + mu * (1.0 + X.shape[1])
@@ -243,6 +246,8 @@ def solve_day(
     tk = 1.0
     for _ in range(iters):
         xn = prox(y - step * grad(y), w0, tc, tm)
+        if lb is not None:
+            xn = np.maximum(xn, lb)
         tn = (1.0 + np.sqrt(1.0 + 4.0 * tk * tk)) / 2.0
         y = xn + ((tk - 1.0) / tn) * (xn - x)
         x, tk = xn, tn
@@ -262,6 +267,8 @@ class Inputs:
     univ: np.ndarray
     sic: np.ndarray
     X: np.ndarray  # (k, R, N) style exposures
+    # (R, N) bool or None: names that may not be shorted more than their drifted position
+    no_short: np.ndarray | None = None
 
 
 def variance(ctx: Ctx) -> np.ndarray:
@@ -304,26 +311,32 @@ def run_book(inp: Inputs, cfg: Config, lam: float, med_s2: float | None = None) 
         Xd = Xd / np.where(nrm > 0, nrm, 1.0)
         c = cfg.kappa * np.nan_to_num(inp.hs[t, o])
         m = cfg.kappa * np.nan_to_num(inp.im[t, o]) * np.sqrt(cfg.aum)
+        lb = None
+        if inp.no_short is not None:
+            lb = np.where(inp.no_short[t, o], np.minimum(w0[o], 0.0), -np.inf)
         w = np.zeros(N)
-        w[o] = solve_day(inp.f[t, o], inp.s2[t, o], c, m, w0[o], g, Xd, lam, mu, cfg.iters)
+        w[o] = solve_day(inp.f[t, o], inp.s2[t, o], c, m, w0[o], g, Xd, lam, mu, cfg.iters,
+                         lb=lb)  # fmt: skip
         W[t] = w
         prev = w
     return W
 
 
-def calibrate(inp: Inputs, cfg: Config, rows: slice, rounds: int = 3) -> tuple[float, np.ndarray]:
+def calibrate(
+    inp: Inputs, cfg: Config, rows: slice, rounds: int = 3, med_s2: float | None = None
+) -> tuple[float, np.ndarray]:
     """Risk aversion giving mean gross ``cfg.gross`` over ``rows`` (positions only, no
-    returns), and the book at that value."""
+    returns), and the book at that value (``med_s2``: see ``run_book``)."""
     with np.errstate(invalid="ignore", divide="ignore"):
         g0 = np.nansum(np.abs(inp.f) / inp.s2, axis=1)[rows]
     lam = float(np.mean(g0[g0 > 0])) / cfg.gross
-    W = run_book(inp, cfg, lam)
+    W = run_book(inp, cfg, lam, med_s2)
     for _ in range(rounds - 1):
         gross = float(np.abs(W[rows]).sum(axis=1).mean())
         if abs(gross / cfg.gross - 1) < 0.03:
             break
         lam *= gross / cfg.gross
-        W = run_book(inp, cfg, lam)
+        W = run_book(inp, cfg, lam, med_s2)
     return lam, W
 
 
@@ -384,17 +397,21 @@ def assess(
     }
 
 
-def _record(label: str, cfg: dict, window: str, s: dict) -> None:
-    """Append one optimiser configuration to the trial registry (counted by the DSR). Safe
-    to call from several processes at once (``slots.registry_lock``)."""
+def _record(
+    label: str, cfg: dict, window: str, s: dict, family: str = "combiner",
+    neutral: str = "optimiser", halflife: float = 0.0,
+) -> None:  # fmt: skip
+    """Append one optimiser configuration (or another strategy book: ``family``, ``neutral``
+    and ``halflife`` say which) to the trial registry (counted by the DSR). Safe to call from
+    several processes at once (``slots.registry_lock``)."""
     from veyra.research import slots
 
     evaluate.REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
     row = pl.DataFrame(
         [{"created": datetime.now(UTC).isoformat(timespec="seconds"), "git": evaluate._git_rev(),
-          "panel": evaluate.current_panel(), "alpha": label, "family": "combiner", "idea": "2.4", "window": window,
+          "panel": evaluate.current_panel(), "alpha": label, "family": family, "idea": "2.4", "window": window,
           "config": hashlib.sha1(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:12],
-          "neutral": "optimiser", "halflife": 0.0, "headline": True,
+          "neutral": neutral, "halflife": float(halflife), "headline": True,
           "sharpe_net": s["sharpe_net_model"], "sharpe_gross": s["sharpe_gross"],
           "turnover": s["turnover"], "ic_mean": float("nan"), "ic_t_nw": float("nan")}]
     )  # fmt: skip
