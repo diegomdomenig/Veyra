@@ -15,7 +15,7 @@ Data (``data/clean/alt/fda``, card ``docs/alpha_research/cards/alternative.md``)
   abbreviations ("SAREPTA THERAPS INC", "HERON THERAPS INC", "ACADIA PHARMS INC";
   ``veyra.alt.sponsors.ABBREVIATIONS``), which this module first did on its own (``_remap``,
   retired). ``__nomap`` keeps the mapping without that rule (``_mapped``).
-- Only rows known by 2023-12-31 are read.
+- Only rows known by ``LAST_KNOWN`` are read (2023-12-31 sealed; the holdout end when open).
 
 Timing (decision 1, catalogue D2): an FDA row has no time of day; ``known`` is the session
 after the action (or letter) date, row ``k``. The decision may have become public during
@@ -39,11 +39,13 @@ import polars as pl
 from veyra import config
 from veyra.research import ops
 from veyra.research.alphas.base import Ctx, alpha
-from veyra.research.panel import companies, company_at, company_cols, company_reduce
+from veyra.research.panel import DEV_END, companies, company_at, company_cols, company_reduce
 
 FAMILY = "AL"
 ALT = config.DATA_DIR / "clean" / "alt"
-LAST_KNOWN = date(2023, 12, 31)  # never read rows known from 2024 on
+# last ``known`` date read: the panel's end (``panel.DEV_END``): 2023-12-31 while the holdout is
+# sealed, never a holdout row; the holdout end when it is open (its own data root)
+LAST_KNOWN = DEV_END
 CAP = 1008  # decision 12: sessions of look-back for E_drug and the approval history
 MIN_LIVE = 3  # catalogue D4: fewer live events on a session -> score 0 for all
 MIN_E = 30  # catalogue D4: fewer names in E -> score 0 for all
@@ -71,7 +73,7 @@ def _mapped(df: pl.DataFrame, name_col: str, date_col: str, remap: bool) -> pl.D
 
 @lru_cache(maxsize=2)
 def _fda_rows(remap: bool = True) -> pl.DataFrame:
-    """Mapped FDA decisions known by 2023-12-31: ``security_id``, ``known``, ``kind`` ("AP"
+    """Mapped FDA decisions known by ``LAST_KNOWN``: ``security_id``, ``known``, ``kind`` ("AP"
     material approval, "CRL" complete response letter), ``orig`` (original application),
     ``app`` (application numbers, a list) and ``after_crl`` (an approval of an application
     with an earlier known CRL)."""
@@ -105,7 +107,7 @@ def _fda_rows(remap: bool = True) -> pl.DataFrame:
 @lru_cache(maxsize=2)
 def _presence_rows(remap: bool = True) -> pl.DataFrame:
     """(security_id, known) of every mapped approval row (any kind), complete response letter
-    and lead-sponsor interventional trial registration known by 2023-12-31: membership of
+    and lead-sponsor interventional trial registration known by ``LAST_KNOWN``: membership of
     ``E_drug``."""
     a = pl.read_parquet(
         ALT / "fda" / "approvals.parquet",
@@ -596,7 +598,7 @@ def al1_ap_avol15_live1(p, c):
 # priced late (catalogue section C). Report: docs/alpha_research/reports/alternative/AL23.md.
 #
 # Data: ``fda/recalls.parquet`` (enforcement reports from 2012-06; mapped rows only, known by
-# 2023-12-31). A recall event is one ``event_id`` of one company; its class is the most
+# ``LAST_KNOWN``). A recall event is one ``event_id`` of one company; its class is the most
 # serious ``classification`` among its rows known so far (a row known later with a more
 # serious class adds the difference of the weights on its own row: nothing is changed
 # retroactively). ``known`` is the session after the weekly report and counts from that row
@@ -627,7 +629,7 @@ _WCAT = (3.0, 1.0, 0.25)  # catalogue weights of Class I, II, III
 
 @lru_cache(maxsize=1)
 def _recall_rows() -> pl.DataFrame:
-    """Mapped recall product rows known by 2023-12-31: ``security_id``, ``known``, ``event_id``,
+    """Mapped recall product rows known by ``LAST_KNOWN``: ``security_id``, ``known``, ``event_id``,
     ``kind`` (drug, device, food), ``map_method`` and ``cls`` (1 Class I, the most serious, ..
     3; rows without a class count as 3)."""
     r = pl.read_parquet(
@@ -640,7 +642,7 @@ def _recall_rows() -> pl.DataFrame:
 
 @lru_cache(maxsize=1)
 def _device_rows() -> pl.DataFrame:
-    """(security_id, known) of mapped 510(k) and PMA decisions known by 2023-12-31 (E_dev)."""
+    """(security_id, known) of mapped 510(k) and PMA decisions known by ``LAST_KNOWN`` (E_dev)."""
     out = []
     for f in ("device_510k", "device_pma"):
         d = pl.read_parquet(ALT / "fda" / f"{f}.parquet", columns=["security_id", "known"])
@@ -1069,7 +1071,7 @@ def al23_flag1_m8(p, c):
 # (catalogue section E). Report: docs/alpha_research/reports/alternative/AL32.md.
 #
 # Data: ``trials/events.parquet``, ``event = registered``, ``role = lead``, interventional,
-# mapped, known by 2023-12-31 (one ClinicalTrials.gov snapshot of 2026-12-10). ``known`` is
+# mapped, known by ``LAST_KNOWN`` (one ClinicalTrials.gov snapshot of 2026-12-10). ``known`` is
 # the session after the record's first posting (``study_first_post_date``), the only point-
 # in-time date of a trial's start the snapshot holds. The trial's own start date
 # (``start_date``) is today's value (the actual start replaces the planned one) and is not
@@ -1095,7 +1097,7 @@ _PHASES = {"late": ["PHASE3"], "mid": ["PHASE2"], "early": ["EARLY_PHASE1", "PHA
 
 @lru_cache(maxsize=1)
 def _trial_rows() -> pl.DataFrame:
-    """Mapped lead-sponsor interventional trial registrations known by 2023-12-31:
+    """Mapped lead-sponsor interventional trial registrations known by ``LAST_KNOWN``:
     ``security_id``, ``known``, ``nct_id``, ``phase``, ``p23`` (a Phase 2/3 trial), ``ckeys``
     (condition keys: lower case, punctuation and extra spaces removed, healthy volunteers
     dropped) and ``map_method``."""
@@ -1517,7 +1519,7 @@ def al32_ls_h126_noalias(p, c):
 # (catalogue section F; it rebuilds the information in the KPSS value from our own returns, for
 # every company). Report: docs/alpha_research/reports/alternative/AL48.md.
 #
-# Data: ``patents/weekly.parquet`` (security x grant week, ``patents`` > 0, known by 2023-12-31;
+# Data: ``patents/weekly.parquet`` (security x grant week, ``patents`` > 0, known by ``LAST_KNOWN``;
 # ``known`` is the grant-date session, the next session when the Tuesday is a holiday). Per
 # company (lines sharing a CIK) the batch size of a week is the largest count over its lines (a
 # patent mapped to two lines of one company counts once). ``__strict`` rebuilds the weeks from
@@ -1548,7 +1550,7 @@ PAT_MED = 756  # __big: the company's grant weeks of the previous 3 years set it
 
 @lru_cache(maxsize=2)
 def _pat_rows(strict: bool = False) -> pl.DataFrame:
-    """Mapped grant weeks known by 2023-12-31: ``security_id``, ``known``, ``patents`` (distinct
+    """Mapped grant weeks known by ``LAST_KNOWN``: ``security_id``, ``known``, ``patents`` (distinct
     patents granted that week). ``strict``: from ``patent_firms`` with exact name matches only
     (catalogue D7: the KPSS permno bridge and the alias table dropped)."""
     if strict:
@@ -2359,7 +2361,7 @@ def al48_diff_quiet2_rare_strict(p, c):
 # report: docs/alpha_research/reports/alternative/AL62.md.
 #
 # Data: ``patents/firm_cpc.parquet`` (CPC classes of every mapped firm patent; known by
-# 2023-12-31). A patent's classes are those printed at issue (``source = at_issue``) when it has
+# ``LAST_KNOWN``). A patent's classes are those printed at issue (``source = at_issue``) when it has
 # them (grants from 2013-05), else the current ones (mild taxonomy hindsight before 2013,
 # catalogue D8). Each patent contributes its assignee ``share`` split equally over its distinct
 # classes (``cpc_subclass``; ``__grp`` ``cpc_group``). Company level: lines sharing a CIK are
@@ -2394,7 +2396,7 @@ TP_LIVE = 3  # a score needs at least 3 peers with a finite return sum
 
 @lru_cache(maxsize=4)
 def _cpc_rows(level: str = "sub", strict: bool = False) -> pl.DataFrame:
-    """Firm patent classes known by 2023-12-31: ``security_id``, ``known``, ``pid`` (patent
+    """Firm patent classes known by ``LAST_KNOWN``: ``security_id``, ``known``, ``pid`` (patent
     code), ``cls`` (class code), ``w`` (assignee share / distinct classes of the patent). At
     issue where the patent has classes at issue, else current."""
     col = "cpc_subclass" if level == "sub" else "cpc_group"

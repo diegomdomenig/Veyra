@@ -17,12 +17,12 @@ is the log return K-22 .. K-1. The position taken at the close of K earns from K
 
 Look-back (decision 12): a score at row t reads events at most ``H`` - 1 sessions back
 (H <= 120) and those events read at most 63 sessions before them, so at most 183 sessions.
-Only Form 4/5 lines known by 2023-12-31 are read.
+Only Form 4/5 lines known by ``LAST_KNOWN`` are read (2023-12-31 sealed; the holdout end when
+open).
 """
 
 from __future__ import annotations
 
-from datetime import date
 from functools import lru_cache
 
 import numpy as np
@@ -30,9 +30,12 @@ import polars as pl
 
 from veyra.research import ops
 from veyra.research.alphas.base import Ctx, alpha
+from veyra.research.panel import DEV_END
 
 FAMILY = "IN"
-LAST_KNOWN = date(2023, 12, 31)  # never read filings known from 2024 on
+# last ``known`` date read: the panel's end (``panel.DEV_END``): 2023-12-31 while the holdout is
+# sealed, never a holdout filing; the holdout end when it is open (its own data root)
+LAST_KNOWN = DEV_END
 MIN_LIVE = 20  # catalogue I7: fewer names with a live event on a session -> no score
 MIN_VALUE = 10_000.0  # EV_BUY: owner-day discretionary purchases of at least $10,000
 LB_CAP = float(np.log(51.0))  # LB(x) = ln(1 + bps(x)), capped at ln 51
@@ -583,7 +586,7 @@ def _pay_buy_lines() -> pl.DataFrame:
 @lru_cache(maxsize=1)
 def _grant_lines() -> pl.DataFrame:
     """Catalogue I8's grant lines (code A, acquired, Form 4/5, no amendments, known by
-    2023-12-31): ``kind`` 0 = stock award (non-derivative; counted only if its price is null or
+    ``LAST_KNOWN``): ``kind`` 0 = stock award (non-derivative; counted only if its price is null or
     below 0.2 of the stock price, on the panel), 1 = unit (derivative, no exercise price),
     2 = option (derivative, exercise price > 0); ``sh`` = shares, or underlying shares for
     derivatives. Mapped to securities."""
@@ -633,7 +636,7 @@ def _grant_lines() -> pl.DataFrame:
 @lru_cache(maxsize=1)
 def _roster_lines() -> pl.DataFrame:
     """Catalogue I4's ``ROSTER`` filings: every Form 3, 4 or 5 (amendments included) of an
-    officer or director who is a person, known by 2023-12-31: ``owner_cik``, ``known``,
+    officer or director who is a person, known by ``LAST_KNOWN``: ``owner_cik``, ``known``,
     ``off`` (officer) and ``nsub`` (the filing says the owner is no longer subject to Section
     16). Mapped to securities."""
     from veyra.sec import insider as INS
@@ -2774,7 +2777,7 @@ def _stake_lines27(cls: bool = False) -> pl.DataFrame:
     """Catalogue I6's stake reports: non-derivative common-stock lines (title matches
     ``_COMMON27`` and not ``_NOTCOMMON27``) with ``shares_after`` >= 0 of officers and
     directors who are people, from Form 4/5 trade lines (catalogue I1's filters) and Form 3/4/5
-    holding lines, no amendments, known by 2023-12-31. One row per (issuer, owner, account,
+    holding lines, no amendments, known by ``LAST_KNOWN``. One row per (issuer, owner, account,
     known): the last line by acceptance, filing, date and line order. Mapped to securities:
     ``security_id``, ``owner_cik``, ``known``, ``trans_date`` (the line's trade date, or a
     holding's period date, never after ``known``), ``acct`` and ``sa`` (shares after).
@@ -2855,7 +2858,7 @@ def _sell_plan27() -> pl.DataFrame:
 @lru_cache(maxsize=1)
 def _roster_top27() -> pl.DataFrame:
     """(``security_id``, ``owner_cik``, ``known``) of Form 3/4/5 filings (owners table, known by
-    2023-12-31) where the owner is a person and an officer titled CEO, CFO, COO, president or
+    ``LAST_KNOWN``) where the owner is a person and an officer titled CEO, CFO, COO, president or
     chair (IN1's title rule)."""
     from veyra.sec import insider as INS
 
@@ -3464,7 +3467,7 @@ TOPW32 = 2.0  # TOP owners count twice
 @lru_cache(maxsize=1)
 def _slines32() -> pl.DataFrame:
     """Every code S non-derivative disposal of an officer or director who is a person
-    (``_sale_lines25``: catalogue I1's filters, no amendments, known by 2023-12-31): one row
+    (``_sale_lines25``: catalogue I1's filters, no amendments, known by ``LAST_KNOWN``): one row
     per (``security_id``, ``owner_cik``, ``known``, ``trans_date``, ``plan``); ``plan``: the
     line has a 10b5-1 flag (``plan_fn`` or ``aff10b5one``; catalogue I5's PLAN)."""
     plan = pl.col("plan_fn").fill_null(False) | pl.col("aff10b5one").fill_null(False)

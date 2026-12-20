@@ -10,7 +10,8 @@ Shared helpers (catalogue G0-G7), built once for every AN thesis. Each returns e
 frame (kept in ``Ctx._cache``) or a (T, N) array under a ``ctx.get`` key (seedable in leak
 checks):
 
-- ``_bz_tables()``: the two Benzinga tables, 2010-01-01 .. 2023-12-31 New York (filtered on the
+- ``_bz_tables()``: the two Benzinga tables, 2010-01-01 .. the end of the panel's last year
+  (``_HI``: 2023-12-31 sealed) New York (filtered on the
   publication time before anything is collected), cached on disk under
   ``<research dir>/r2_an/`` (numbers only): ``items`` (one row per single-ticker analyst-channel
   article: id, security_id, ny, known, broker, action, pt_dir, pt_old, pt_new) and ``arts`` (one
@@ -42,12 +43,15 @@ import numpy as np
 
 from veyra.research import ops
 from veyra.research.alphas.base import Ctx, alpha
+from veyra.research.panel import DEV_END
 
 FAMILY = "AN"
 NY = "America/New_York"
 _AN_V = "an_v1"
 _LO = (2010, 1, 1)  # first New York publication date read (2010-2011 serve as history)
-_HI = (2024, 1, 1)  # first New York publication date NOT read (never 2024+)
+# first New York publication date NOT read: the year after the panel's end (``panel.DEV_END``),
+# (2024, 1, 1) while the holdout is sealed (never 2024+), (2027, 1, 1) when it is open
+_HI = (DEV_END.year + 1, 1, 1)
 _ANA7 = (
     "analyst ratings", "price target", "upgrades", "downgrades", "initiation", "reiteration",
     "analyst color",
@@ -63,7 +67,8 @@ def _bz_tables():
     """(items, arts) polars frames, built once and kept on disk (numbers only).
 
     ``items``: single-ticker Benzinga articles in any of the six analyst channels published
-    from 2010-01-01 to 2023-12-31 New York time, parsed by ``parse_rating``: id, security_id,
+    from 2010-01-01 to the end of the panel's last year (``_HI``) New York time, parsed by
+    ``parse_rating``: id, security_id,
     ny (naive New York), known (Benzinga's 15:30-rule session, backdating included), broker,
     action, pt_dir, pt_old, pt_new.
     ``arts``: article x security links (at most two tickers) of articles in none of the six

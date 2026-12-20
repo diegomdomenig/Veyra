@@ -14,10 +14,12 @@ import numpy as np
 
 from veyra.research import ops
 from veyra.research.alphas.base import Ctx, alpha
-from veyra.research.panel import company_spread, company_spread_df
+from veyra.research.panel import DEV_END, company_spread, company_spread_df
 
 FAMILY = "XS"
-_LAST = _dt.date(2023, 12, 31)  # never read 2024+ (decision 9)
+# last date read: the panel's end (``panel.DEV_END``): 2023-12-31 while the holdout is sealed
+# (decision 9: never 2024+), the holdout end when it is open (its own data root)
+_LAST = DEV_END
 
 
 # =========================================================================== XS11
@@ -31,7 +33,7 @@ _LAST = _dt.date(2023, 12, 31)  # never read 2024+ (decision 9)
 # Data (both ready): the SEC filing index (``filings.parquet``, per CIK, 8-K items and EDGAR
 # acceptance time; CIK -> security through ``veyra.sec.insider.with_security``) and Benzinga
 # article x ticker links with channels (``news_tickers.parquet`` / ``news.parquet``: ids,
-# timestamps, tickers, channels only). Both read only up to min(panel end, 2023-12-31).
+# timestamps, tickers, channels only). Both read only up to min(panel end, ``_LAST``).
 #
 # Timing (decision 1, catalogue X0/X2). Two alignments, both from the item's own timestamp:
 # - K rows ("known"): the first session whose 15:30 cut-off (12:30 on early closes) is at or
@@ -610,7 +612,7 @@ def _cik_spread(p, rows: np.ndarray, cols: np.ndarray) -> tuple[np.ndarray, np.n
 def _xs18_est(p) -> np.ndarray:
     """(T, N) float32: Benzinga earnings records (Q1-Q4, mapped) that carry an EPS consensus,
     counted at the session they are known (``known_best``, else ``known``), on every line of
-    the security's CIK. Release dates <= min(panel end, 2023-12-31). Only the presence of the
+    the security's CIK. Release dates <= min(panel end, ``_LAST``). Only the presence of the
     consensus is read."""
     import polars as pl
 

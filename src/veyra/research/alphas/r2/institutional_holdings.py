@@ -16,8 +16,8 @@ for q: the first session after the filing date from 2013-Q2 on, the acceptance d
 Every price-based input of a trade is fixed at the quarter end (close, splits, market cap,
 63-session dollar volume at the last session on or before q), long before k(f, q). Trade
 skill uses sector-relative returns over S(q)+1 .. S(q+1) (S = the second session after the
-45-day deadline) and is usable from row S(q+1)+1. Filings known after 2023-12-31 are never
-read.
+45-day deadline) and is usable from row S(q+1)+1. Filings known after ``LAST_KNOWN`` are
+never read (2023-12-31 sealed; the holdout end when open).
 
 Look-back (decision 12): with L = 12 quarters of track record, a score reads holdings at most
 L + 2 quarters and about 50 days back (about 3.7 years, 930 sessions): the oldest trade in
@@ -38,9 +38,12 @@ from scipy import sparse
 
 from veyra import config
 from veyra.research.alphas.base import Ctx, alpha
+from veyra.research.panel import DEV_END
 
 FAMILY = "OW"
-LAST_KNOWN = date(2023, 12, 31)  # never read filings known from 2024 on
+# last ``known`` date read: the panel's end (``panel.DEV_END``): 2023-12-31 while the holdout is
+# sealed, never a holdout filing; the holdout end when it is open (its own data root)
+LAST_KNOWN = DEV_END
 
 
 # =========================================================================================

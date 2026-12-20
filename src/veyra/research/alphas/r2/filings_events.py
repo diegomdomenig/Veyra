@@ -13,10 +13,13 @@ import polars as pl
 from veyra import config
 from veyra.research import ops
 from veyra.research.alphas.base import alpha
+from veyra.research.panel import DEV_END
 
 FAMILY = "FL"
 _EVENTS = config.DATA_DIR / "clean" / "sec" / "events.parquet"
-_LAST = _dt.date(2023, 12, 31)  # never read 2024+ (decision 9)
+# last date read: the panel's end (``panel.DEV_END``): 2023-12-31 while the holdout is sealed
+# (decision 9: never 2024+), the holdout end when it is open (its own data root)
+_LAST = DEV_END
 
 
 def _panel_key(p) -> tuple:
@@ -501,7 +504,7 @@ def fl18_xs_b_first(p, c):
 #
 # Data: the SEC filing index (``filings.parquet``, per CIK; original 8-Ks only, 8-K/A left
 # out), CIK -> security through ``veyra.sec.insider.with_security``, read only up to
-# min(panel end, 2023-12-31). The one table-built input is the ``ctx.get`` key ``r2fl28_bits``
+# min(panel end, ``_LAST``). The one table-built input is the ``ctx.get`` key ``r2fl28_bits``
 # (float64, (T, N)): per security and ``known`` row, the union of the item sets of its 8-Ks
 # known that session, as a bit mask (bit 0 any 8-K, bit 1 accepted after that day's 15:30
 # cut-off of the previous day, i.e. known the next session; items from bit 2, ``_FL28_ITEMS``).
@@ -1180,7 +1183,7 @@ def fl28_ssum_x502(p, c):
 # well over the next 1-3 months. Report: docs/alpha_research/reports/filings_events/FL31.md.
 #
 # Data: the 8-K item sets of FL28 (``_fl28_load``: filings.parquet per CIK, original 8-Ks,
-# CIK -> security, read only up to min(panel end, 2023-12-31)) under this thesis's own
+# CIK -> security, read only up to min(panel end, ``_LAST``)) under this thesis's own
 # ``ctx.get`` key ``r2fl31_bits``, and M&A events from events.parquet (``r2fl31_mna``: per
 # security and ``known`` row, the number of Rule 425, merger proxy, S-4/F-4, SC TO-T, SC
 # 14D9 and SC 13E3 filings and 8-K items 2.01 and 5.01).
@@ -1697,7 +1700,7 @@ def fl31_sil_split(p, c):
 #
 # Data: ``late_filing`` rows of events.parquet (forms NT 10-K and NT 10-Q; amendments and NT
 # 20-F left out), per security, dated at ``known`` (public by 15:30 of that session), read only
-# up to min(panel end, 2023-12-31). The one table-built input is the ``ctx.get`` key
+# up to min(panel end, ``_LAST``). The one table-built input is the ``ctx.get`` key
 # ``r2fl34_ev`` (float32, (T, N)): per security and ``known`` row a bit code, 1 = an NT 10-K,
 # 2 = an NT 10-Q, 4 = one of them accepted at or after 15:30 New York time (or on a non-session
 # day), i.e. known only the session after it was filed.
@@ -2040,7 +2043,7 @@ def fl34_bin21(p, c):
 # returns after it. Report: docs/alpha_research/reports/filings_events/FL49.md.
 #
 # Data: events.parquet rows (per security, dated at ``known``: public by 15:30 of that
-# session), read only up to min(panel end, 2023-12-31). The one table-built input is the
+# session), read only up to min(panel end, ``_LAST``). The one table-built input is the
 # ``ctx.get`` key ``r2fl49_ev`` (float32, (T, N)): per security and ``known`` row a bit code,
 # 1 = an original non-automatic shelf (S-3, F-3), 2 = an original automatic shelf (S-3ASR,
 # F-3ASR), 4 = an offering prospectus (``offering``: 424B2 / 424B4 / 424B5) outside a bank's
@@ -2431,7 +2434,7 @@ def fl49_shelf252_small(p, c):
 # off; their accumulation is the signal, and a rare warning counts for more than a common one.
 # Report: docs/alpha_research/reports/filings_events/FL73.md.
 #
-# Data (read only up to min(panel end, 2023-12-31), from the panel's first session):
+# Data (read only up to min(panel end, ``_LAST``), from the panel's first session):
 # - events.parquet, original filings only: 8-K items 4.02, 4.01, 2.04, 2.06, 3.01, 5.04, 5.05;
 #   NT 10-K / NT 10-Q (``late_filing``); 10-Q/A (``periodic_amendment``);
 # - filings.parquet, original 8-Ks (CIK -> security via ``veyra.sec.insider.with_security``):
@@ -3039,7 +3042,7 @@ def fl73_z_hard_hl21(p, c):
 # Data: ``lockup_expiry`` rows of events.parquet (X = ``event_date``: the pricing session plus
 # the lock-up length parsed from the final prospectus, else 180 days with ``estimated``; the
 # row is ``known`` once that prospectus is public), read only for rows known up to
-# min(panel end, 2023-12-31). ``ctx.get`` key ``r2fl78_lk``: at each row's known row, the
+# min(panel end, ``_LAST``). ``ctx.get`` key ``r2fl78_lk``: at each row's known row, the
 # number of sessions from the known row to X (0 elsewhere). X past the panel's last session
 # is counted in weekdays (no holidays) beyond it.
 #
@@ -3333,7 +3336,7 @@ def fl78_fo90_b7_post(p, c):
 # session after its ``declaration_date`` (catalogue convention); one without a declaration
 # date (or with one on or after its ex-date) is known only at its ex-date and has no
 # declaration date for E or the regularity test (never filled from the ex-date). Records are
-# read only when known by min(panel end, 2023-12-31). ``ctx.get`` keys, float32 (T, N) at the
+# read only when known by min(panel end, ``_LAST``). ``ctx.get`` keys, float32 (T, N) at the
 # known row: ``r2fl91_ex`` ex-date and ``r2fl91_dec`` declaration date (days since 1970; 0 =
 # none), ``r2fl91_amt`` cash per share. Two records of a security known on one session: the
 # one with the later ex-date moves to the next free session (later, never earlier).
@@ -3367,7 +3370,7 @@ _FL91_TGT, _FL91_DONE, _FL91_TERM, _FL91_DELIST = 1, 2, 4, 8
 
 
 def _fl91_records(p, end: _dt.date | None = None) -> pl.DataFrame:
-    """Dividend records of panel securities known by min(panel end, ``end``, 2023-12-31):
+    """Dividend records of panel securities known by min(panel end, ``end``, ``_LAST``):
     col, ex, dec (days since 1970; dec -1 when none), amt, known (panel row)."""
     from veyra.clean import identity, prices
 
@@ -3590,7 +3593,7 @@ def _fl91_deal(p, c) -> np.ndarray:
 
 def _fl91_deal_load(p, end: _dt.date | None = None) -> np.ndarray:
     """(T, N) float32 bit code at the known row: 1 target-side event, 2 8-K 2.01 or 5.01,
-    4 8-K 1.02, 8 delisting (events known by min(panel end, ``end``, 2023-12-31))."""
+    4 8-K 1.02, 8 delisting (events known by min(panel end, ``end``, ``_LAST``))."""
     end = min(p.dates[-1].astype("datetime64[D]").item(), _LAST, end or _LAST)
     tgt = (
         (pl.col("side") == "target") & pl.col("event_type").is_in(
