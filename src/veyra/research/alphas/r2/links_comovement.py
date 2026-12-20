@@ -316,13 +316,12 @@ def _passengers(c: Ctx, mode: str, thr: float = 2.0, max_n: int = 5, peer: str =
     nxt = L0.with_columns(pl.col("row") - 1).filter(pl.col("row") >= 0)
     L = {"d": L0, "next": nxt, "both": pl.concat([L0, nxt])}[art]
     r, k = L["row"].to_numpy(), L["col"].to_numpy()
-    code: dict[str, int] = {}
-    cik = np.array([code.setdefault(x, len(code)) if x else -1 - i for i, x in enumerate(c.p.cik)],
-                   dtype=np.int64)  # fmt: skip
+    from veyra.research.panel import company_at
+
     L = L.with_columns(
         pl.Series("z", Z[r, k].astype(np.float64)),
         pl.Series("s", c.sic[r, k].astype(np.int64)),
-        pl.Series("k", cik[k]),
+        pl.Series("k", company_at(c.p, r, k)),  # the company on the event row
     ).filter(pl.col("z").is_not_nan())
     # join on the row too: with "both" an article appears at two event rows
     P = L.join(L.select("id", "row", "col", "z", "s", "k"), on=["id", "row"], suffix="_j").filter(

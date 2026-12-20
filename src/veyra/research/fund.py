@@ -35,7 +35,9 @@ log = logging.getLogger(__name__)
 # 3 (2026-12-17, decision 12): the panel's first session in the name (the panel starts 4 years
 # before the first evaluated session), arrays read in the panel's float type
 # 4 (2026-12-17, review): the panel's price hash in the name (``price_tag``)
-CACHE_VERSION = 4  # bump when the way items are laid on the panel changes
+# 5 (2026-12-19): CIK bounds point in time (``sec.ciks.for_ids``), company per session
+# (``Panel.company``) in ``mcap`` and in ``price_tag``
+CACHE_VERSION = 5  # bump when the way items are laid on the panel changes
 
 # flows are trailing twelve months unless named _q; stocks are the latest balance sheet
 ITEMS = (
@@ -54,8 +56,8 @@ _PRICE_TAGS: dict[int, tuple[weakref.ref, str]] = {}
 
 
 def price_tag(p) -> str:
-    """Short hash of the panel fields ``mcap`` is computed from (``_PRICE_FIELDS`` and the
-    CIKs). Memoised per panel object (about half a second on the top-2000 panel)."""
+    """Short hash of the panel fields ``mcap`` is computed from (``_PRICE_FIELDS``, the
+    CIKs and the companies). Memoised per panel object (about half a second on the top-2000 panel)."""
     hit = _PRICE_TAGS.get(id(p))
     if hit is not None and hit[0]() is p:
         return hit[1]
@@ -71,6 +73,9 @@ def price_tag(p) -> str:
     ciks = getattr(p, "cik", None)
     ciks = () if ciks is None else ciks
     h.update("|".join("" if c is None else str(c) for c in ciks).encode())
+    co = getattr(p, "company", None)
+    if co is not None:
+        h.update(np.ascontiguousarray(co).view(np.uint8))
     tag = h.hexdigest()
     with contextlib.suppress(TypeError):  # no weak references (a test stand-in): not memoised
         _PRICE_TAGS[id(p)] = (weakref.ref(p), tag)

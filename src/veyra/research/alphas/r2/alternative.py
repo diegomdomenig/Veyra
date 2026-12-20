@@ -39,6 +39,7 @@ import polars as pl
 from veyra import config
 from veyra.research import ops
 from veyra.research.alphas.base import Ctx, alpha
+from veyra.research.panel import companies, company_at, company_cols, company_reduce
 
 FAMILY = "AL"
 ALT = config.DATA_DIR / "clean" / "alt"
@@ -647,20 +648,10 @@ def _device_rows() -> pl.DataFrame:
     return pl.concat(out).unique()
 
 
-def _multi(p) -> list[np.ndarray]:
-    """Column groups of panel ``p`` that are one company (two or more lines sharing a CIK)."""
-    by: dict[str, list[int]] = {}
-    for j, k in enumerate(p.cik):
-        if k:
-            by.setdefault(k, []).append(j)
-    return [np.array(v) for v in by.values() if len(v) > 1]
-
-
 def _co_sum(p, x: np.ndarray) -> np.ndarray:
-    """``x`` (T, N) with each column replaced by the sum over its company's columns."""
-    for g in _multi(p):
-        x[:, g] = x[:, g].sum(axis=1, keepdims=True)
-    return x
+    """``x`` (T, N) with each entry replaced by the sum over the lines of its company that
+    session (``panel.company_reduce``)."""
+    return company_reduce(p, x, "sum")
 
 
 def _daily(p, df: pl.DataFrame, w: np.ndarray) -> np.ndarray:
@@ -1134,12 +1125,10 @@ def _trial_rows() -> pl.DataFrame:
     )  # fmt: skip
 
 
-def _comp(p) -> np.ndarray:
-    """Company index of each panel column: columns sharing a CIK are one company."""
-    key: dict[str, int] = {}
-    return np.array(
-        [key.setdefault(k or f"_{j}", len(key)) for j, k in enumerate(p.cik)], dtype=np.int64
-    )
+def _comp(p, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+    """Company index (>= 0) of each (row, column): the line's point-in-time company on the
+    row (``panel.company_at``, shifted by N); share classes of one company share it."""
+    return company_at(p, rows, cols) + p.N
 
 
 def _regs(p, phase: str = "late", pure: bool = False, strict: bool | str = False) -> pl.DataFrame:
@@ -1156,8 +1145,8 @@ def _regs(p, phase: str = "late", pure: bool = False, strict: bool | str = False
         r = r.filter(pl.col("map_method") == "exact")
     col, k = _rows_cols(p, r["security_id"].to_list(), r["known"].to_numpy())
     ok = (col >= 0) & (k < p.T)
-    co = _comp(p)
-    r = r.filter(pl.Series(ok)).with_columns(pl.Series("co", co[col[ok]]), pl.Series("k", k[ok]))
+    co = _comp(p, k[ok], col[ok])
+    r = r.filter(pl.Series(ok)).with_columns(pl.Series("co", co), pl.Series("k", k[ok]))
     return (
         r.sort("co", "k", "nct_id")
         .unique(["co", "nct_id"], keep="first", maintain_order=True)
@@ -1244,12 +1233,14 @@ def _al32(p, c: Ctx, phase: str = "late", form: str = "w", h: int = 63, shape: s
         ev = ev.filter(pl.col("n") <= nmax)
     n = ev["n"].to_numpy().astype(np.float64)
     x = {"w": 1.0 / (1.0 + n), "unw": np.ones_like(n), "sqrt": 1.0 / np.sqrt(1.0 + n)}[form]
-    co = _comp(p)
-    cols = pl.DataFrame({"co": co, "c": np.arange(p.N, dtype=np.int64)})
+    # every line of the company on the registration row
+    e, cc = company_cols(p, ev["k"].to_numpy(), ev["co"].to_numpy() - p.N)
     ev = (
         ev.with_columns(pl.Series("x", x), (pl.col("k") + delay).alias("s"),
                         pl.lit(1 << 30, dtype=pl.Int64).alias("life"))
-        .join(cols, on="co")
+        .with_row_index("_e").with_columns(pl.col("_e").cast(pl.Int64))
+        .join(pl.DataFrame({"_e": e, "c": cc}), on="_e", maintain_order="right")
+        .drop("_e")
     )  # fmt: skip
     return _place(p, c, ev, ev["x"].to_numpy(), h, shape, _e32(p, c, elig), min_live)
 
@@ -1581,10 +1572,9 @@ def _pat_rows(strict: bool = False) -> pl.DataFrame:
 
 
 def _co_max(p, x: np.ndarray) -> np.ndarray:
-    """``x`` (T, N) with each column replaced by the maximum over its company's columns."""
-    for g in _multi(p):
-        x[:, g] = x[:, g].max(axis=1, keepdims=True)
-    return x
+    """``x`` (T, N) with each entry replaced by the maximum over the lines of its company that
+    session (``panel.company_reduce``)."""
+    return company_reduce(p, x, "max")
 
 
 def _grants(p, c: Ctx, strict: bool = False) -> np.ndarray:
@@ -2435,14 +2425,6 @@ def _cpc_rows(level: str = "sub", strict: bool = False) -> pl.DataFrame:
     return f.select("security_id", "known", "pid", "cls", "w").collect()
 
 
-def _rep(p) -> np.ndarray:
-    """(N,) the company's representative panel column (lowest column sharing the CIK)."""
-    rep = np.arange(p.N)
-    for g in _multi(p):
-        rep[g] = g.min()
-    return rep
-
-
 def _tp_table(p, level: str, strict: bool) -> tuple[np.ndarray, ...]:
     """Company-level class rows sorted by known row: (k, co, cls, w); a patent counts once per
     company (largest share over its lines, first known row)."""
@@ -2454,7 +2436,7 @@ def _tp_table(p, level: str, strict: bool) -> tuple[np.ndarray, ...]:
     k = np.searchsorted(dates, kn, "left")
     ok = (kn >= dates[0]) & (k < p.T)  # nothing known before the panel's first session
     t = pl.DataFrame(
-        {"k": k[ok], "co": _rep(p)[r["col"].to_numpy()[ok]], "pid": r["pid"].to_numpy()[ok],
+        {"k": k[ok], "co": _comp(p, k[ok], r["col"].to_numpy()[ok]), "pid": r["pid"].to_numpy()[ok],
          "cls": r["cls"].to_numpy()[ok], "w": r["w"].to_numpy()[ok]}
     )  # fmt: skip
     t = (
@@ -2480,7 +2462,7 @@ def _tp_graph(p, c: Ctx, level: str = "sub", strict: bool = False) -> dict:
     k, co, cls, w = _tp_table(p, level, strict)
     ncls = int(cls.max()) + 1 if len(cls) else 1
     e = _epat(p, c, "pat", strict)
-    rep = _rep(p)
+    nco = int(companies(p).max()) + p.N + 1  # ``_comp`` codes
     sic = c.sic
     rows = _months(p, "M")
     rows = rows[rows >= max(c.start_row - 70, 0)]
@@ -2490,8 +2472,8 @@ def _tp_graph(p, c: Ctx, level: str = "sub", strict: bool = False) -> dict:
         cols = np.flatnonzero(e[m])
         if hi <= lo or len(cols) < TP_NPEER + 1:
             continue
-        M = sparse.csr_matrix((w[lo:hi], (co[lo:hi], cls[lo:hi])), shape=(p.N, ncls))
-        V = M[rep[cols]]
+        M = sparse.csr_matrix((w[lo:hi], (co[lo:hi], cls[lo:hi])), shape=(nco, ncls))
+        V = M[_comp(p, np.full(len(cols), m), cols)]
         nrm = np.sqrt(np.asarray(V.multiply(V).sum(axis=1)).ravel())
         have = nrm > 0
         cols, V, nrm = cols[have], V[have], nrm[have]

@@ -31,7 +31,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 from veyra.research import ops
-from veyra.research.panel import Panel
+from veyra.research.panel import Panel, company_row
 
 log = logging.getLogger(__name__)
 
@@ -108,10 +108,8 @@ def form(p: Panel, f: int, params: Params = Params()) -> list[dict]:
         with np.errstate(invalid="ignore"):
             sel = C[a, b] >= params.min_corr
         a, b = a[sel], b[sel]
-        ciks = [p.cik[i] for i in idx]
-        diff = np.array(
-            [ciks[i] is None or ciks[i] != ciks[j] for i, j in zip(a, b, strict=True)], dtype=bool
-        )
+        co = company_row(p, f + 1)[idx]  # one company on the trading session: no pair
+        diff = co[a] != co[b]
         a, b = a[diff], b[diff]
         if len(a) == 0:
             continue

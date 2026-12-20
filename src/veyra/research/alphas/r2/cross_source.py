@@ -14,6 +14,7 @@ import numpy as np
 
 from veyra.research import ops
 from veyra.research.alphas.base import Ctx, alpha
+from veyra.research.panel import company_spread, company_spread_df
 
 FAMILY = "XS"
 _LAST = _dt.date(2023, 12, 31)  # never read 2024+ (decision 9)
@@ -207,17 +208,9 @@ def _xs11_news(p) -> dict[str, np.ndarray]:
         "lst": (n >= 6) | nt["wrap"].to_numpy(), "corp": nt["corp"].to_numpy(),
         "ern": nt["ern"].to_numpy(),
     }).filter(pl.col("col") >= 0)  # fmt: skip
-    # share classes: an article on one line counts for every line of the same CIK
-    ciks = [x if x else f"_none_{i}" for i, x in enumerate(p.cik)]
-    code: dict[str, int] = {}
-    cc = np.array([code.setdefault(x, len(code)) for x in ciks], dtype=np.int64)
-    m = pl.DataFrame({"col": np.arange(p.N, dtype=np.int64), "cc": cc})
-    df = (
-        df.join(m, on="col").drop("col")
-        .join(m.rename({"col": "col2"}), on="cc")
-        .rename({"col2": "col"}).drop("cc")
-        .unique(["id", "col"])
-    )  # fmt: skip
+    # share classes: an article on one line counts for every line of the same company on
+    # its publication row (``Panel.company``)
+    df = company_spread_df(p, df, "rr").unique(["id", "col"])
 
     def lay(sel, w):
         d = df.filter(sel)
@@ -608,21 +601,10 @@ _XS18_BZ: dict[tuple, np.ndarray] = {}
 
 
 def _cik_spread(p, rows: np.ndarray, cols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(rows, cols) repeated on every panel line of the same CIK (share classes)."""
-    ciks = [x if x else f"_none_{i}" for i, x in enumerate(p.cik)]
-    code: dict[str, int] = {}
-    cc = np.array([code.setdefault(x, len(code)) for x in ciks], dtype=np.int64)
-    groups: dict[int, np.ndarray] = {}
-    for g in np.unique(cc):
-        groups[int(g)] = np.flatnonzero(cc == g)
-    rr, oo = [], []
-    for r, c in zip(rows, cols, strict=True):
-        if c < 0:
-            continue
-        for c2 in groups[int(cc[c])]:
-            rr.append(r)
-            oo.append(c2)
-    return np.array(rr, dtype=np.int64), np.array(oo, dtype=np.int64)
+    """(rows, cols) repeated on every panel line of the same company on the row (share
+    classes, ``panel.company_spread``); columns < 0 dropped."""
+    e, c2 = company_spread(p, rows, cols)
+    return np.asarray(rows, dtype=np.int64)[e], c2
 
 
 def _xs18_est(p) -> np.ndarray:

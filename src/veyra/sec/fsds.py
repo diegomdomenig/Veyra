@@ -1219,14 +1219,8 @@ def class_market_cap(p, cf: pl.DataFrame | None = None, ciks=None,
                 turn = dv[t0:t1, j] / np.where(np.isfinite(own), own, total)
             ok = fresh & np.isfinite(total) & (turn >= lo_t) & (turn <= hi_t)
             mc[t0:t1, j] = np.where(ok, total, np.nan)
-    groups: dict[str, list[int]] = {}
-    for j, c in enumerate(p.cik):
-        if c:
-            groups.setdefault(c, []).append(j)
-    for js in groups.values():
-        if len(js) < 2:
-            continue
-        sub, liq = mc[:, js], np.where(np.isfinite(mc[:, js]), np.nan_to_num(dv[:, js]), -1.0)
-        best = sub[np.arange(len(sub)), np.argmax(liq, axis=1)]
-        mc[:, js] = np.where(np.isfinite(close[:, js]), best[:, None], np.nan)
-    return mc
+    from veyra.research.panel import company_best
+
+    # lines of one company that session (``Panel.company``) take the most liquid line's figure
+    liq = np.where(np.isfinite(mc), np.nan_to_num(dv), -1.0)
+    return company_best(p, mc, liq, np.isfinite(close))

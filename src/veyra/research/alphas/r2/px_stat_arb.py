@@ -36,6 +36,7 @@ import numpy as np
 
 from veyra.research import ops
 from veyra.research.alphas.base import Ctx, alpha
+from veyra.research.panel import companies, company_row
 
 FAMILY = "PX-A"
 
@@ -4119,7 +4120,7 @@ def pa25_c4m2(p, c):
 # robust-sd winsorising. Every input is from rows <= t - 1 (``z15``: plus the 15:30 price of t).
 
 _Q = "r2_pa26_sparse_basket_coint"
-_PA26_VER = 1  # bump when the rebuild code changes (disk cache key)
+_PA26_VER = 2  # bump when the rebuild code changes (disk cache key); 2: company point in time
 _PA26_NC = 30
 _PA26_FITS = {"b5": 5, "b3": 3, "l5": 5, "o3": 3, "p1": 1, "pa": 1}  # fit -> max names
 # candidate set -> (candidate ranking, fit window, linear time trend in the fit)
@@ -4376,10 +4377,9 @@ def _pa26_rebuilds(p, c: Ctx, cand: str = "raw") -> dict:
             with open(f, "rb") as fh:
                 c._cache[key] = pickle.load(fh)
             return c._cache[key]
-    cik = np.array([hash(k) if k else -1 - i for i, k in enumerate(p.cik)], dtype=np.int64)
     out = {}
     for r in rows:
-        one = _pa26_one(p, c, r, cand, cik)
+        one = _pa26_one(p, c, r, cand, company_row(p, r))
         if one is not None:
             out[r] = one
     if f is not None:
@@ -4790,7 +4790,7 @@ def pa26_blend_1530_lag(p, c):
 # rows <= t - 1 (plus the 15:30 price of t where said).
 
 _R = "r2_pa27_pci_pairs"
-_PA27_VER = 2  # bump when the rebuild code changes (disk cache key)
+_PA27_VER = 3  # bump when the rebuild code changes (disk cache key); 3: company point in time
 _PA27_W = 252
 _PA27_KEEP = 10  # pairs stored per stock and gate at a rebuild (the largest k of the variants)
 _PA27_CORR = 0.5
@@ -5088,11 +5088,10 @@ def _pa27_rebuilds(p, c: Ctx) -> dict:
             with open(f, "rb") as fh:
                 c._cache[key] = pickle.load(fh)
             return c._cache[key]
-    cik = np.array([hash(k) if k else -1 - i for i, k in enumerate(p.cik)], dtype=np.int64)
     grid = _pa27_wgrid()
     out = {}
     for r in rows:
-        one = _pa27_one(p, c, r, cik, grid)
+        one = _pa27_one(p, c, r, company_row(p, r), grid)
         if one is not None:
             out[r] = one
     if f is not None:
@@ -5577,10 +5576,9 @@ def _pa32_rebuilds(p, c: Ctx, k: int = _PA32_K) -> dict:
     """{r: ``_pa32_one``} for every rebuild row the score rows need (PA26's rows)."""
     key = f"r2pa32_rb_{k}"
     if key not in c._cache:
-        cik = np.array([hash(v) if v else -1 - i for i, v in enumerate(p.cik)], dtype=np.int64)
         out = {}
         for r in _pa26_rows(p, c):
-            one = _pa32_one(p, c, r, cik, k)
+            one = _pa32_one(p, c, r, company_row(p, r), k)
             if one is not None:
                 out[r] = one
         c._cache[key] = out
@@ -5975,18 +5973,18 @@ def _pa36_one(p, c: Ctx, r: int, cik: np.ndarray, trades: bool = True) -> dict |
     return out
 
 
-def _pa36_cik(p) -> np.ndarray:
-    return np.array([hash(v) if v else -1 - i for i, v in enumerate(p.cik)], dtype=np.int64)
+def _pa36_cik(p, r: int) -> np.ndarray:
+    """(N,) company codes on row ``r`` (``panel.company_row``): one company then, one code."""
+    return company_row(p, r)
 
 
 def _pa36_rebuilds(p, c: Ctx) -> dict:
     """{r: ``_pa36_one``} for every rebuild row the score rows need (PA26's rows)."""
     key = "r2pa36_rb"
     if key not in c._cache:
-        cik = _pa36_cik(p)
         out = {}
         for r in _pa26_rows(p, c):
-            one = _pa36_one(p, c, r, cik)
+            one = _pa36_one(p, c, r, _pa36_cik(p, r))
             if one is not None:
                 out[r] = one
         c._cache[key] = out
@@ -6322,11 +6320,10 @@ def _pa37_rebuilds(p, c: Ctx, rep: str = "L") -> dict:
     """{r: ``_pa37_one``} for PA26's rows and the one before them (for ``lag``)."""
     key = f"r2pa37_rb_{rep}"
     if key not in c._cache:
-        cik = _pa36_cik(p)
         rows = _pa26_rows(p, c)
         out = {}
         for r in [rows[0] - _PA5_EVERY, *rows] if rows else []:
-            one = _pa37_one(p, c, r, cik, rep)
+            one = _pa37_one(p, c, r, _pa36_cik(p, r), rep)
             if one is not None:
                 out[r] = one
         c._cache[key] = out
@@ -6717,6 +6714,11 @@ def _pa50_pairs(p, c: Ctx) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
                 & fresh[:, a] & fresh[:, b] & np.isfinite(dva) & np.isfinite(dvb)
             )  # fmt: skip
             live &= c.get("r2pa50_root", lambda: _pa50_root(p, cand))
+            # one company on t - 1 (``Panel.company``: Liberty's tracking stocks are not)
+            co = companies(p)
+            same = np.zeros((T, P), dtype=bool)
+            same[1:] = co[:-1, cand[:, 0]] == co[:-1, cand[:, 1]]
+            live &= same
             a1 = dva >= dvb  # the first column is A
         # each line keeps only its most liquid partner among the live pairs where it is B
         lo = np.where(a1, np.asarray(b)[None, :], np.asarray(a)[None, :])

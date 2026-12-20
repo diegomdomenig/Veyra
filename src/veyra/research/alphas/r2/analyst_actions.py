@@ -16,7 +16,7 @@ checks):
   article: id, security_id, ny, known, broker, action, pt_dir, pt_old, pt_new) and ``arts`` (one
   row per article x security for non-analyst articles with at most two tickers: security_id,
   known, ny, ern) for the G7 news flags.
-- ``_company(p)``: company code per panel column (same CIK = same company, G1).
+- ``_company(p, rows, cols)``: company code of a column on a row (``Panel.company``, G1).
 - ``_it(c)``: the G1 item table ``IT`` on the panel: deduplicated items with ``cc`` (company),
   ``col`` (tagged column), ``k`` (known row, 15:30 rule, never before Benzinga's ``known``),
   ``ny`` / ``ny0`` (latest / first publication time of the deduplicated group), ``slot``
@@ -162,12 +162,13 @@ def _bz_tables():
 _MEMO: dict = {}
 
 
-def _company(p) -> np.ndarray:
-    """(N,) int64 company code: columns with the same CIK share a code (G1 company mapping);
-    a column without a CIK is its own company."""
-    code: dict[str, int] = {}
-    ciks = [x if x else f"_none_{i}" for i, x in enumerate(p.cik)]
-    return np.array([code.setdefault(x, len(code)) for x in ciks], dtype=np.int64)
+def _company(p, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+    """int64 company code of each (row, column) (G1 company mapping): the point-in-time
+    company of the line on that row (``panel.company_at``; share classes share a code, a
+    line without a known company has its own)."""
+    from veyra.research.panel import company_at
+
+    return company_at(p, rows, cols)
 
 
 def _known_rows(p, known, ny) -> np.ndarray:
@@ -220,9 +221,9 @@ def _it(c: Ctx):
     col = np.array([pos.get(s, -1) for s in items["security_id"].to_list()], dtype=np.int64)
     df = items.with_columns(pl.Series("col", col)).filter(pl.col("col") >= 0)
     k = _known_rows(p, df["known"].to_numpy(), df["ny"].to_numpy())
-    cc = _company(p)
+    cc = _company(p, k, df["col"].to_numpy())
     df = df.with_columns(pl.Series("k", k.astype(np.int64)),
-                         pl.Series("cc", cc[df["col"].to_numpy()]),
+                         pl.Series("cc", cc),
                          pl.col("broker").fill_null(""))  # fmt: skip
     df = df.filter(pl.col("k") < p.T).sort("ny", "id")
     nan = float("nan")
@@ -307,7 +308,7 @@ def _art_first(c: Ctx):
     ok = col >= 0
     A = arts.filter(pl.Series(ok))
     kr = _known_rows(p, A["known"].to_numpy(), A["ny"].to_numpy())
-    cc = _company(p)[col[ok]]
+    cc = _company(p, kr, col[ok])
     g = (
         pl.DataFrame({"cc": cc, "kr": kr.astype(np.int64), "ny": A["ny"], "ern": A["ern"]})
         .filter(pl.col("kr") < p.T)
@@ -319,24 +320,20 @@ def _art_first(c: Ctx):
     return g
 
 
-def _spread(c: Ctx, df, val: np.ndarray, dtype=np.float32) -> np.ndarray:
+def _spread(c: Ctx, df, val: np.ndarray, dtype=np.float32, at: np.ndarray | None = None
+            ) -> np.ndarray:  # fmt: skip
     """(T, N) sum of ``val`` over the rows of ``df`` (columns ``k`` and ``cc``) at row k,
-    added to every panel column of the company."""
+    added to every panel column of the company ``cc`` on row ``at`` (default k)."""
+    from veyra.research.panel import company_cols
+
     p = c.p
     out = np.zeros(p.ret.shape, dtype=np.float64)
     if df.height == 0:
         return out.astype(dtype)
-    cc = _company(p)
-    order = np.argsort(cc, kind="stable")
-    starts = np.searchsorted(cc[order], np.arange(cc.max() + 2), side="left")
     k = df["k"].to_numpy()
-    g = df["cc"].to_numpy()
     v = np.asarray(val, dtype=np.float64)
-    n = starts[g + 1] - starts[g]
-    rep = np.repeat(np.arange(len(g)), n)
-    off = np.arange(len(rep)) - np.repeat(np.cumsum(n) - n, n)
-    cols = order[starts[g][rep] + off]
-    np.add.at(out, (k[rep], cols), v[rep])
+    e, cols = company_cols(p, k if at is None else at, df["cc"].to_numpy())
+    np.add.at(out, (k[e], cols), v[e])
     return out.astype(dtype)
 
 
@@ -504,8 +501,9 @@ def _nb(c: Ctx, life: int = 252) -> np.ndarray:
         add = _spread(c, it, np.ones(it.height))
         d[:T] += add
         ok = end < T
+        # removed from the lines it was added to (the company on its own row)
         rem = _spread(c, it.filter(pl.Series(ok)).with_columns(pl.Series("k", end[ok])),
-                      np.ones(int(ok.sum())))  # fmt: skip
+                      np.ones(int(ok.sum())), at=k[ok])  # fmt: skip
         d[:T] -= rem
         return np.cumsum(d[:T], axis=0, dtype=np.float64).astype(np.float32)
 
@@ -1222,7 +1220,7 @@ def _an32_win(c: Ctx, w: int, val: str = "dT", ftag: str = "") -> tuple[np.ndarr
         d = _spread(c, r, v, dtype=np.float64)
         ok = end < T
         d -= _spread(c, r.filter(pl.Series(ok)).with_columns(pl.Series("k", end[ok])), v[ok],
-                     dtype=np.float64)  # fmt: skip
+                     dtype=np.float64, at=k[ok])  # fmt: skip
         out = np.cumsum(d, axis=0)
         out[np.abs(out) < 1e-9] = 0.0
         return out.astype(np.float32)
@@ -1506,9 +1504,8 @@ def _an33_win(c: Ctx, w: int, val: str = "e", ftag: str = "") -> tuple[np.ndarra
         end = np.minimum(k + w, r["nxt"].to_numpy())
         d = _spread(c, r, v, dtype=np.float64)
         ok = end < T
-        d -= _spread(
-            c, r.filter(pl.Series(ok)).with_columns(pl.Series("k", end[ok])), v[ok], np.float64
-        )
+        d -= _spread(c, r.filter(pl.Series(ok)).with_columns(pl.Series("k", end[ok])), v[ok],
+                     np.float64, at=k[ok])  # fmt: skip
         out = np.cumsum(d, axis=0)
         out[np.abs(out) < 1e-9] = 0.0
         return out.astype(np.float32)
@@ -2007,7 +2004,7 @@ def _an35_win(
         d = _spread(c, r, v, dtype=np.float64)
         ok = end < T
         d -= _spread(c, r.filter(pl.Series(ok)).with_columns(pl.Series("k", end[ok])), v[ok],
-                     dtype=np.float64)  # fmt: skip
+                     dtype=np.float64, at=k[ok])  # fmt: skip
         out = np.cumsum(d, axis=0)
         del d
         if hl:

@@ -3,7 +3,7 @@ came to share a CIK through a merger are two companies until then. Synthetic dat
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import polars as pl
@@ -208,6 +208,144 @@ def test_panel_load_splits_merger_partners(monkeypatch):
     assert p.ids == ["A", "B"]
     np.testing.assert_array_equal(p.primary[:, 0], [True] * 4)
     np.testing.assert_array_equal(p.primary[:, 1], [True, True, False, False])
+    # ``Panel.company``: two companies in January, one in February
+    np.testing.assert_array_equal(p.company[:, 0] == p.company[:, 1], [False, False, True, True])
     monkeypatch.setattr(panel, "security_ciks", lambda: None)
     q = panel.load(end=date(2008, 2, 4), size=2000, start=date(2008, 1, 2))
     assert not q.primary[:, 1].any()
+
+
+def _bsc(rows, since: dict | None = None) -> pl.DataFrame:
+    """security_ciks rows with ``master`` (the line's latest CIK)."""
+    df = _sc([r[:4] for r in rows], since)
+    return df.with_columns(pl.Series("master", [r[4] for r in rows]))
+
+
+def test_bounds_merger_partners_read_their_own_filings():
+    """``sec.ciks.for_ids``: B carried C until the merger, A carried M all along. B reads M
+    only from the day after C's last month; A does not read C."""
+    sc = _bsc([("A", "M", date(2004, 1, 30), date(2023, 12, 29), True),
+               ("B", "C", date(2004, 1, 30), date(2016, 8, 31), False),
+               ("B", "M", date(2016, 9, 30), date(2023, 12, 29), True)])  # fmt: skip
+    a, b = ciks._bounds(sc, ["A", "B"])
+    assert a == [("M", None, None)]
+    assert ("M", date(2016, 9, 1), None) in b
+    assert [t[0] for t in b] == ["C", "M"]
+
+
+def test_bounds_master_open_after_a_subsidiary_window():
+    """A line's earlier window under a subsidiary or old filer, while no other line carried
+    the master, leaves the master open (Chesapeake, Spire, McClatchy)."""
+    sc = _bsc([("A", "S", date(2004, 1, 30), date(2010, 6, 30), False),
+               ("A", "M", date(2010, 7, 30), date(2023, 12, 29), True)])  # fmt: skip
+    (a,) = ciks._bounds(sc, ["A"])
+    assert ("M", None, None) in a
+    assert ("S", date(2004, 1, 30) - timedelta(days=ciks.BEFORE_DAYS),
+            date(2010, 6, 30) + timedelta(days=ciks.AFTER_DAYS)) in a  # fmt: skip
+
+
+def test_bounds_share_classes_still_pool():
+    """GOOG carries Google Inc.'s CIK G before Alphabet's M; GOOGL has only M. Both read G."""
+    sc = _bsc([("GOOG", "G", date(2004, 9, 30), date(2015, 12, 31), False),
+               ("GOOG", "M", date(2016, 1, 29), date(2023, 12, 29), True),
+               ("GOOGL", "M", date(2016, 1, 29), date(2023, 12, 29), True)])  # fmt: skip
+    goog, googl = ciks._bounds(sc, ["GOOG", "GOOGL"])
+    assert goog == googl
+    assert ("M", None, None) in goog and "G" in [t[0] for t in goog]
+
+
+def test_bounds_window_starts_at_first_filing():
+    sc = _bsc([("A", "P", date(2004, 1, 30), date(2010, 6, 30), False),
+               ("A", "M", None, None, True)], since={"P": date(2008, 3, 1)})  # fmt: skip
+    (a,) = ciks._bounds(sc, ["A"])
+    assert ("P", date(2008, 3, 1) - timedelta(days=ciks.BEFORE_DAYS),
+            date(2010, 6, 30) + timedelta(days=ciks.AFTER_DAYS)) in a  # fmt: skip
+
+
+def test_tracking_stocks_are_companies_of_their_own(monkeypatch):
+    """Liberty: FWONA/FWONK one company, LSXMA/LSXMK another; LMCA and LMCK one company
+    before the 2016 recapitalisation (no tracking stock yet) and the Media Group after."""
+    from veyra.clean import cik_overrides as CO
+
+    monkeypatch.setattr(CO, "TRACKING_STOCKS", (
+        ("FA", "2017-01-25", "2099-12-31", "F1", ""), ("FK", "2017-01-25", "2099-12-31", "F1", ""),
+        ("SA", "2016-04-18", "2099-12-31", "SXM", ""), ("SK", "2016-04-18", "2099-12-31", "SXM", ""),
+        ("LA", "2016-04-18", "2099-12-31", "F1", ""), ("LK", "2016-04-18", "2099-12-31", "F1", ""),
+    ))  # fmt: skip
+    f0, f1 = date(2016, 3, 31), date(2018, 6, 29)
+    u = _u([(f0, "LA", "L", 1), (f0, "LK", "L", 2), (f0, "SA", "L", 3),
+            (f1, "FA", "L", 1), (f1, "FK", "L", 2), (f1, "SA", "L", 3), (f1, "SK", "L", 4)])  # fmt: skip
+    sc = _sc([(s, "L", date(2012, 1, 31), date(2023, 12, 29)) for s in ("LA", "LK", "SA", "SK",
+                                                                       "FA", "FK")])  # fmt: skip
+    for s in (sc, None):
+        p = _primary(u, s)
+        # before the recapitalisation: one company (LA primary only)
+        assert p[(f0, "LA")] and not p[(f0, "LK")] and not p[(f0, "SA")]
+        # after: one primary per tracking stock
+        assert p[(f1, "FA")] and not p[(f1, "FK")] and p[(f1, "SA")] and not p[(f1, "SK")]
+
+
+def test_tracking_hand_list_well_formed():
+    from veyra.clean import cik_overrides as CO
+
+    t = CO.tracking()
+    assert t.height == len(CO.TRACKING_STOCKS)
+    assert (t["first"] <= t["last"]).all()
+    for (sid,), g in t.group_by("security_id"):
+        g = g.sort("first")
+        assert "@" in sid
+        assert (g["first"].shift(-1).drop_nulls() > g["last"].head(g.height - 1)).all()
+
+
+def _panel(company: np.ndarray, cik: list) -> panel.Panel:
+    T, N = company.shape
+    z = np.zeros((T, N))
+    b = np.ones((T, N), bool)
+    return panel.Panel(
+        dates=np.arange(T).astype("datetime64[D]"), ids=[f"S{j}" for j in range(N)], ret=z,
+        logp=z, dv=z, suspect=~b, member=b, primary=b, sic2=np.zeros((T, N), np.int16),
+        cik=cik, formation=np.zeros(T, bool), company=company,
+    )  # fmt: skip
+
+
+def test_company_fill_carries_codes_over_non_member_sessions():
+    c = np.array([[-1, -1, 4], [2, -1, 4], [-1, -1, -1], [3, -1, 5]], dtype=np.int32)
+    out = panel.company_fill(c)
+    np.testing.assert_array_equal(out[:, 0], [2, 2, 2, 3])
+    np.testing.assert_array_equal(out[:, 1], [-2, -2, -2, -2])
+    np.testing.assert_array_equal(out[:, 2], [4, 4, 4, 5])
+
+
+def test_company_helpers_follow_the_session():
+    # columns 0 and 1 share a latest CIK; one company only from row 2 (a merger); column 2
+    # is alone
+    co = np.array([[0, 1, 2], [0, 1, 2], [0, 0, 2], [0, 0, 2]], dtype=np.int32)
+    p = _panel(co, ["M", "M", "X"])
+    assert list(panel.company_row(p, 1)) == [0, 1, 2]
+    e, c = panel.company_spread(p, np.array([1, 3, 0]), np.array([0, 0, -1]))
+    assert list(zip(e.tolist(), c.tolist(), strict=True)) == [(0, 0), (1, 0), (1, 1)]
+    x = np.arange(12, dtype=np.float64).reshape(4, 3)
+    s = panel.company_reduce(p, x.copy(), "sum")
+    np.testing.assert_array_equal(s[:, 0], [0, 3, 6 + 7, 9 + 10])
+    np.testing.assert_array_equal(s[:, 1], [1, 4, 13, 19])
+    m = panel.company_reduce(p, x.copy(), "max")
+    np.testing.assert_array_equal(m[:, 0], [0, 3, 7, 10])
+    liq = np.array([[1, 5, 0], [1, 5, 0], [1, 5, 0], [9, 5, 0]], dtype=np.float64)
+    bst = panel.company_best(p, x.copy(), liq, np.ones((4, 3), bool))
+    np.testing.assert_array_equal(bst[:, 0], [0, 3, 7, 9])
+    np.testing.assert_array_equal(bst[:, 1], [1, 4, 7, 9])
+    df = pl.DataFrame({"row": [1, 3], "col": [0, 0], "v": [1.0, 2.0]})
+    out = panel.company_spread_df(p, df, "row")
+    assert out.rows() == [(1, 0, 1.0), (3, 0, 2.0), (3, 1, 2.0)]
+    # without ``company``: the latest CIK on every session
+    q = _panel(co, ["M", "M", "X"])
+    q.company = None
+    assert list(panel.company_row(q, 0)) == [0, 0, 1]
+
+
+def test_save_and_load_keep_company(tmp_path):
+    co = np.array([[0, 1], [0, 0]], dtype=np.int32)
+    p = _panel(co, ["M", None])
+    panel.save(p, tmp_path / "p.npz")
+    q = panel.load_file(tmp_path / "p.npz")
+    np.testing.assert_array_equal(q.company, co)

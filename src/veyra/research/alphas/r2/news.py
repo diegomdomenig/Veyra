@@ -13,6 +13,7 @@ import numpy as np
 
 from veyra.research import ops
 from veyra.research.alphas.base import Ctx, alpha
+from veyra.research.panel import companies, company_at, company_spread_df
 
 FAMILY = "NW"
 
@@ -119,17 +120,9 @@ def _nw_links(c: Ctx):
         "n": n, "lst": (n >= 6) | nt["wrap"].to_numpy(), "corp": nt["corp"].to_numpy(),
         "ana": nt["ana"].to_numpy(), "ern": nt["ern"].to_numpy(),
     }).filter(pl.col("col") >= 0)  # fmt: skip
-    # share classes: an article on one line counts for every line of the same CIK
-    ciks = [x if x else f"_none_{i}" for i, x in enumerate(p.cik)]
-    code: dict[str, int] = {}
-    cc = np.array([code.setdefault(x, len(code)) for x in ciks], dtype=np.int64)
-    m = pl.DataFrame({"col": np.arange(p.N, dtype=np.int64), "cc": cc})
-    df = (
-        df.join(m, on="col").drop("col")
-        .join(m.rename({"col": "col2"}), on="cc")
-        .rename({"col2": "col"}).drop("cc")
-        .unique(["id", "col"])
-    )  # fmt: skip
+    # share classes: an article on one line counts for every line of the same company on
+    # its publication row (``Panel.company``)
+    df = company_spread_df(p, df, "rr").unique(["id", "col"])
     c._cache[key] = df
     return df
 
@@ -3106,7 +3099,7 @@ _reg71("tot_small", "Post-hoc: as __tot, small half only", bk="tot", small=True)
 D73 = "NW73"
 H73 = "days"
 B73 = "r2_nw73_stale_news_fade"
-_NW73_V = "v1"  # bump when the per-article build below changes (disk cache key)
+_NW73_V = "v2"  # bump when the per-article build below changes (disk cache key); v2: PIT company
 _STOP73_TXT = (
     "a about above after again against all am an and any are aren as at be because been before "
     "being below between both but by can cannot could couldn d did didn do does doesn doing don "
@@ -3126,13 +3119,20 @@ _GRP73 = (
     ("contracts",), ("fda",), ("legal",), ("short sellers", "short ideas"), ("insider trades",),
     ("hedge funds",), ("ipos",), _PROMO, _ANA, _WRAP,
 )  # fmt: skip
+
+
+def _cc73(p, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+    """Company code (>= 0) of each (row, column): ``panel.company_at`` shifted by N."""
+    return company_at(p, rows, cols) + p.N
+
+
 _NW73_COLS = ("id", "cc", "kr", "rr", "ks", "npv", "st", "stu", "sc")
 
 
 def _nw73_build(c: Ctx, body: bool = True):
     """Per (article, company) numbers for every non-LIST article linked to a panel line, as a
-    polars frame with columns ``_NW73_COLS``: ``cc`` company code (one per CIK), ``kr`` / ``rr``
-    K- and R-window rows, ``ks`` known_safe row (NW41), ``npv`` earlier articles that count,
+    polars frame with columns ``_NW73_COLS``: ``cc`` company code (``Panel.company`` on the
+    publication row), ``kr`` / ``rr`` K- and R-window rows, ``ks`` known_safe row (NW41), ``npv`` earlier articles that count,
     ``st`` title + teaser staleness, ``stu`` the same with body text (NaN without a body), ``sc``
     the structural flag. Reads only articles published before the day after the panel's last
     session; text is tokenised in memory and dropped."""
@@ -3153,9 +3153,6 @@ def _nw73_build(c: Ctx, body: bool = True):
     hi = dt.datetime.combine(d1 + dt.timedelta(days=1), dt.time(), tzinfo=dt.UTC)
     lo = dt.datetime.combine(d0, dt.time(), tzinfo=dt.UTC)
     root = config.DATA_DIR / "clean" / "benzinga"
-    ciks = [x if x else f"_none_{i}" for i, x in enumerate(p.cik)]
-    code: dict[str, int] = {}
-    ccol = np.array([code.setdefault(x, len(code)) for x in ciks], dtype=np.int64)
     L = _nw_links(c).filter(~pl.col("lst")).select("id", "kr", "rr", "col")
     empty = pl.DataFrame({k: [] for k in _NW73_COLS}, schema={
         "id": pl.Int64, "cc": pl.Int64, "kr": pl.Int64, "rr": pl.Int64, "ks": pl.Int64,
@@ -3163,7 +3160,8 @@ def _nw73_build(c: Ctx, body: bool = True):
     })  # fmt: skip
     if L.height == 0:
         return empty
-    L = L.with_columns(pl.Series("cc", ccol[L["col"].to_numpy()]))
+    # company of the line on the article's publication row (``Panel.company``)
+    L = L.with_columns(pl.Series("cc", _cc73(p, L["rr"].to_numpy(), L["col"].to_numpy())))
     A = L.group_by(["id", "cc"]).agg(pl.col("kr").min(), pl.col("rr").min())
     ids = A.select("id").unique()
     # the company's own tickers on the article (removed from its tokens)
@@ -3177,7 +3175,10 @@ def _nw73_build(c: Ctx, body: bool = True):
         .join(ids, on="id", how="semi")
     )  # fmt: skip
     col2 = np.array([pos.get(s, -1) for s in nt["security_id"].to_list()], dtype=np.int64)
-    nt = nt.with_columns(pl.Series("cc", np.where(col2 >= 0, ccol[np.maximum(col2, 0)], -1)))
+    nt = nt.join(L.group_by("id").agg(pl.col("rr").min().alias("_rr")), on="id", how="left")
+    rr2 = nt["_rr"].fill_null(0).to_numpy()
+    cc2 = _cc73(p, rr2, np.maximum(col2, 0))
+    nt = nt.drop("_rr").with_columns(pl.Series("cc", np.where(col2 >= 0, cc2, -1)))
     own = (
         nt.filter(pl.col("cc") >= 0)
         .group_by(["id", "cc"])
@@ -3333,6 +3334,7 @@ def _nw73_tab(c: Ctx):
     h.update(np.ascontiguousarray(p.dates).view(np.uint8))
     h.update("|".join(p.ids).encode())
     h.update("|".join(x or "" for x in p.cik).encode())
+    h.update(np.ascontiguousarray(companies(p)).view(np.uint8))
     h.update(sources.files(("clean/benzinga/news.parquet", "clean/benzinga/news_tickers.parquet",
                             "clean/benzinga/news_body/*.parquet")).encode())  # fmt: skip
     path = P.research_dir() / "r2_nw73" / f"stale_{h.hexdigest()}.parquet"
@@ -3363,14 +3365,12 @@ def _nw73_day(c: Ctx, what: str) -> np.ndarray:
 
     def f():
         tab = _nw73_tab(c)
-        L = _nw_links(c).filter(~pl.col("lst")).select("id", "col")
-        ciks = [x if x else f"_none_{i}" for i, x in enumerate(c.p.cik)]
-        code: dict[str, int] = {}
-        ccol = np.array([code.setdefault(x, len(code)) for x in ciks], dtype=np.int64)
+        L = _nw_links(c).filter(~pl.col("lst")).select("id", "rr", "col")
         out = np.full(c.p.ret.shape, np.nan, dtype=np.float32)
         if L.height == 0 or tab.height == 0:
             return out
-        L = L.with_columns(pl.Series("cc", ccol[L["col"].to_numpy()]))
+        cc = _cc73(c.p, L["rr"].to_numpy(), L["col"].to_numpy())
+        L = L.with_columns(pl.Series("cc", cc)).drop("rr")
         win = "kr" if what == "stk" else "rr"
         ok = pl.col("ks") <= (pl.col("kr") if what == "stk" else pl.col("rr") + 1)
         val = {

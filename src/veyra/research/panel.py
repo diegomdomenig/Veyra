@@ -163,7 +163,8 @@ class Panel:
     # (T, N) int16, 2-digit SIC as last known at the formation date (``sic2_asof``); -1 on
     # non-member sessions and before any known code
     sic2: np.ndarray
-    cik: list[str | None]  # (N,) latest CIK, to recognise two lines of one company
+    cik: list[str | None]  # (N,) latest CIK (every line it ever had: use ``companies`` for
+    # "two lines of one company")
     formation: np.ndarray  # (T,) bool, session is a universe formation date
     # Bar detail (float32). Prices are as traded that session (not split-adjusted): use them
     # within a session only, or through the return series below across sessions.
@@ -181,6 +182,12 @@ class Panel:
     r_on: np.ndarray | None = None  # previous close -> open, with split and dividend
     r_id: np.ndarray | None = None  # open -> close
     r_vwap: np.ndarray | None = None  # previous VWAP -> VWAP, with split and dividend
+    # (T, N) int32 point-in-time company (``company_keys``) of the line on each session: equal
+    # codes >= 0 are one company that session; -1 - j (column j) a line without a known
+    # company. From the formation date governing the session, carried over the sessions the
+    # line is not a member (back to its first). Read it through ``companies`` (which falls
+    # back to the latest CIK for a panel without it).
+    company: np.ndarray | None = None
 
     @property
     def T(self) -> int:  # noqa: N802
@@ -264,9 +271,11 @@ def company_keys(u: pl.DataFrame, sc: pl.DataFrame | None) -> pl.DataFrame:
        GOOG was still Google Inc.).
 
     ``company`` is the latest CIK and the CIK at ``f``; null where ``cik`` is null. Without
-    ``sc`` (or rows for a line) the line's latest CIK decides, as before."""
+    ``sc`` (or rows for a line) the line's latest CIK decides, as before. A tracking stock
+    (``cik_overrides.TRACKING_STOCKS``) adds its group: Liberty's tracking stocks are
+    companies of their own, the classes of one tracking stock one company."""
     if sc is None or sc.height == 0:
-        return u.with_columns(pl.col("cik").alias("company"))
+        return _tracking(u.with_columns(pl.col("cik").alias("company")))
     since = pl.col("filer_since") if "filer_since" in sc.columns else pl.lit(None, pl.Date)
     w = sc.select(
         "security_id",
@@ -324,12 +333,42 @@ def company_keys(u: pl.DataFrame, sc: pl.DataFrame | None) -> pl.DataFrame:
     )  # the latest CIK, if a line of the group carries it at f
     best = pl.col("_pit").sort_by(pl.col("rank").fill_null(1 << 30)).drop_nulls().first().over(grp)
     pit_or_join = pl.coalesce(pl.col("_pit"), holder, best, pl.col("cik"))
-    return out.with_columns(
-        pl.when(pl.col("cik").is_null())
-        .then(None)
-        .otherwise(pl.concat_str(pl.col("cik"), pl.lit("|"), pit_or_join))
-        .alias("company")
-    ).drop("_pit")
+    return (
+        out.with_columns(
+            pl.when(pl.col("cik").is_null())
+            .then(None)
+            .otherwise(pl.concat_str(pl.col("cik"), pl.lit("|"), pit_or_join))
+            .alias("company")
+        )
+        .drop("_pit")
+        .pipe(_tracking)
+    )
+
+
+def _tracking(u: pl.DataFrame) -> pl.DataFrame:
+    """``company`` with the tracking-stock group of the line on its formation date added."""
+    from veyra.clean import cik_overrides
+
+    t = cik_overrides.tracking()
+    if t.height == 0:
+        return u
+    f = pl.col("formation_date")
+    grp = (
+        u.select("formation_date", "security_id").unique()
+        .join(t, on="security_id")
+        .filter((pl.col("first") <= f) & (f <= pl.col("last")))
+        .select("formation_date", "security_id", pl.col("group").alias("_grp"))
+    )  # fmt: skip
+    return (
+        u.join(grp, on=["formation_date", "security_id"], how="left")
+        .with_columns(
+            pl.when(pl.col("_grp").is_not_null() & pl.col("company").is_not_null())
+            .then(pl.concat_str(pl.col("company"), pl.lit("|"), pl.col("_grp")))
+            .otherwise(pl.col("company"))
+            .alias("company")
+        )
+        .drop("_grp")
+    )
 
 
 def check_end(end: date | None) -> None:
@@ -374,10 +413,11 @@ def load(
             pl.col("company").is_null()
             | (pl.col("rank") == pl.col("rank").min().over("formation_date", "company"))
         ).alias("primary"),
+        (pl.col("company").rank("dense") - 1).cast(pl.Int32).alias("company_code"),
     )
     days = universe.daily(size).filter(pl.col("date").is_between(first, cal["date"].max()))
     mem = days.join(
-        u.select("formation_date", "security_id", "primary", "sic2"),
+        u.select("formation_date", "security_id", "primary", "sic2", "company_code"),
         on=["formation_date", "security_id"],
     ).with_columns(pl.lit(True).alias("member"))
     # the securities with a member day in the panel's sessions (none before ``start`` counts)
@@ -454,6 +494,7 @@ def load(
     member = arr(mem, "member", bool, False)
     primary = arr(mem, "primary", bool, False)
     sic2 = arr(mem, "sic2", np.int16, -1)
+    company = company_fill(arr(mem, "company_code", np.int32, -1))
 
     cik_of = dict(
         u.sort("formation_date").group_by("security_id").agg(pl.col("cik").last()).iter_rows()
@@ -477,8 +518,137 @@ def load(
         sic2=sic2,
         cik=[cik_of.get(i) for i in ids],
         formation=formation,
+        company=company,
         **extra,
     )
+
+
+def company_fill(code: np.ndarray) -> np.ndarray:
+    """In place on (T, N) int32 company codes, -1 on non-member sessions: each -1 takes the
+    line's last code before it (its first code before its first membership); a line never
+    with a code gets -1 - j. Returns ``code``."""
+    T, N = code.shape
+    if T == 0:
+        return code
+    has = code >= 0
+    idx = np.where(has, np.arange(T)[:, None], 0)
+    np.maximum.accumulate(idx, axis=0, out=idx)
+    filled = np.take_along_axis(code, idx, axis=0)
+    first = np.argmax(has, axis=0)
+    lead = np.arange(T)[:, None] < first[None, :]
+    filled = np.where(lead, code[first, np.arange(N)][None, :], filled)
+    filled = np.where(has.any(axis=0)[None, :], filled, -1 - np.arange(N, dtype=np.int32)[None, :])
+    code[:] = filled
+    return code
+
+
+def companies(p: Panel) -> np.ndarray:
+    """(T, N) company codes of ``p`` (``Panel.company``): lines with the same code on a session
+    are one company then. A panel without it (an old file, a synthetic panel) gets the latest
+    CIK's, the same on every session (a read-only view)."""
+    co = getattr(p, "company", None)
+    if co is not None:
+        return co
+    key: dict[str, int] = {}
+    row = np.array([key.setdefault(c, len(key)) if c else -1 - j for j, c in enumerate(p.cik)],
+                   dtype=np.int32)  # fmt: skip
+    return np.broadcast_to(row, (len(p.dates), len(row)))
+
+
+def company_row(p: Panel, t: int) -> np.ndarray:
+    """(N,) int64 company codes on session ``t`` (clipped to the panel)."""
+    C = companies(p)
+    return C[min(max(int(t), 0), C.shape[0] - 1)].astype(np.int64)
+
+
+def company_at(p: Panel, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+    """int64 company code of each (row, column), rows clipped to the panel."""
+    C = companies(p)
+    r = np.clip(np.asarray(rows, dtype=np.int64), 0, C.shape[0] - 1)
+    return C[r, np.asarray(cols, dtype=np.int64)].astype(np.int64)
+
+
+def company_groups(p: Panel) -> list[np.ndarray]:
+    """Column groups that are one company on some session (lines of one latest CIK, the
+    widest a company can be); refine with ``companies`` per session."""
+    by: dict[str, list[int]] = {}
+    for j, c in enumerate(p.cik):
+        if c:
+            by.setdefault(c, []).append(j)
+    return [np.array(v, dtype=np.int64) for v in by.values() if len(v) > 1]
+
+
+def company_cols(p: Panel, rows: np.ndarray, codes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(event index, column) of every line whose company code on the event's row (clipped
+    to the panel) is the event's ``codes``, sorted by event then column."""
+    C = companies(p)
+    rows = np.clip(np.asarray(rows, dtype=np.int64), 0, C.shape[0] - 1)
+    codes = np.asarray(codes, dtype=np.int64)
+    # the (code, column) pairs that occur: where a column's code changes, and on row 0
+    t, j = np.nonzero(np.vstack([np.ones((1, C.shape[1]), bool), C[1:] != C[:-1]]))
+    pc = np.unique(np.stack([C[t, j].astype(np.int64), j.astype(np.int64)], axis=1), axis=0)
+    lo = np.searchsorted(pc[:, 0], codes, side="left")
+    n = np.searchsorted(pc[:, 0], codes, side="right") - lo
+    e = np.repeat(np.arange(len(codes), dtype=np.int64), n)
+    off = np.arange(len(e), dtype=np.int64) - np.repeat(np.cumsum(n) - n, n)
+    c = pc[np.repeat(lo, n) + off, 1]
+    keep = C[rows[e], c] == codes[e]
+    return e[keep], c[keep]
+
+
+def company_spread(p: Panel, rows: np.ndarray, cols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(event index, column) of every line of the same company as each event's column on
+    the event's row (``rows`` clipped to the panel for the company): an event on one share
+    class counts for every class of the company then. Includes the event's own column;
+    columns < 0 are dropped. Sorted by event then column."""
+    cols = np.asarray(cols, dtype=np.int64)
+    ev = np.flatnonzero(cols >= 0)
+    rows = np.asarray(rows, dtype=np.int64)[ev]
+    e, c = company_cols(p, rows, company_at(p, rows, cols[ev]))
+    return ev[e], c
+
+
+def company_spread_df(p: Panel, df: pl.DataFrame, row: str, col: str = "col") -> pl.DataFrame:
+    """``df`` with each row repeated for every line of the company of its column ``col`` on
+    its row ``row`` (``company_spread``), ``col`` set to that line; same columns, in event
+    order."""
+    e, c = company_spread(p, df[row].to_numpy(), df[col].to_numpy())
+    pick = pl.DataFrame({"_e": e.astype(np.int64), "_c": c.astype(np.int64)})
+    return (
+        df.with_row_index("_e")
+        .with_columns(pl.col("_e").cast(pl.Int64))
+        .join(pick, on="_e", maintain_order="right")
+        .with_columns(pl.col("_c").cast(df.schema[col]).alias(col))
+        .select(df.columns)
+    )
+
+
+def company_reduce(p: Panel, x: np.ndarray, how: str = "sum") -> np.ndarray:
+    """In place on (T, N) ``x``: each entry replaced by the sum (``how="sum"``) or maximum
+    (``"max"``) over the lines of its company that session (NaN propagates). Returns ``x``."""
+    C = companies(p)
+    fill, red = {"sum": (0.0, np.sum), "max": (-np.inf, np.max)}[how]
+    for g in company_groups(p):
+        sub = x[:, g].copy()
+        cg = C[:, g]
+        for a in range(len(g)):
+            x[:, g[a]] = red(np.where(cg == cg[:, [a]], sub, fill), axis=1)
+    return x
+
+
+def company_best(p: Panel, x: np.ndarray, liq: np.ndarray, has: np.ndarray) -> np.ndarray:
+    """In place on (T, N) ``x``: on each session each line of a company of two or more lines
+    takes the value of the company's line with the highest ``liq`` that session (the first
+    such line on a tie), NaN where ``has`` is false. Returns ``x``."""
+    C = companies(p)
+    T = x.shape[0]
+    for g in company_groups(p):
+        sub, lq, cg = x[:, g].copy(), liq[:, g], C[:, g]
+        for a in range(len(g)):
+            same = cg == cg[:, [a]]
+            best = np.argmax(np.where(same, lq, -np.inf), axis=1)
+            x[:, g[a]] = np.where(has[:, g[a]], sub[np.arange(T), best], np.nan)
+    return x
 
 
 def end_membership_at_breaks(
@@ -568,7 +738,9 @@ RET_COLS = ("r_on", "r_id", "r_vwap")
 # securities without a member day from then on left out, float fields float32 (``PRECISION``).
 # 11 (2026-12-19): the company of ``primary`` is point in time (``company_keys``), from
 # ``security_ciks``, which is now an input of the stamp.
-CACHE_VERSION = 11  # bump when the panel's content changes
+# 12 (2026-12-19): ``Panel.company``, the point-in-time company per session; Liberty's
+# tracking stocks are companies of their own (``cik_overrides.TRACKING_STOCKS``).
+CACHE_VERSION = 12  # bump when the panel's content changes
 
 
 def input_stamp(end: date | None = DEV_END, size: int = universe.SIZE, ticks: bool = True) -> str:
@@ -687,7 +859,8 @@ _ARRAYS = ("dates", "ret", "logp", "dv", "suspect", "member", "primary", "sic2",
 
 def save(p: Panel, path) -> None:
     """Write the panel to an .npz file (for worker processes and the cache)."""
-    opt = {k: getattr(p, k) for k in BAR_COLS + RET_COLS if getattr(p, k) is not None}
+    opt = {k: getattr(p, k) for k in BAR_COLS + RET_COLS + ("company",)
+           if getattr(p, k) is not None}  # fmt: skip
     np.savez(
         path,
         **{k: getattr(p, k) for k in _ARRAYS},
@@ -706,7 +879,7 @@ def load_file(path) -> Panel:
     def get(k):
         return m[k] if k in m else z[k]
 
-    opt = {k: get(k) for k in BAR_COLS + RET_COLS if k in z.files}
+    opt = {k: get(k) for k in BAR_COLS + RET_COLS + ("company",) if k in z.files}
     return Panel(
         **{k: get(k) for k in _ARRAYS},
         **opt,

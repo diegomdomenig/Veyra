@@ -357,6 +357,7 @@ CIK_OVERRIDES: tuple[tuple[str, str | None, str], ...] = (
     ("ACE@2004-01-02", "0000896159", "ACE Ltd, renamed Chubb Ltd 2016 (ACE->CB link)"),
     ("CB@2004-01-02", "0000020171", "Chubb Corp, to its purchase by ACE (2016-01-14); was 0000896159 Chubb Ltd"),
     ("BDGE@2008-06-09", "0000846617", "Bridge Bancorp, renamed Dime Community Bancshares 2021 (BDGE->DCOM link)"),
+    ("CR@2004-01-02", "0000025445", "Crane Co / Crane Holdings, Crane NXT from 2023-04-04 (PARENT_LINKS CR -> CXT); the spun-off Crane Company (0001944013) is CR@2023-04-04"),
     ("DCOM@2004-01-02", "0001005409", "Dime Community Bancshares (old), to its merger into Bridge (2021-01-29); was 0000846617"),
 )  # fmt: skip
 
@@ -414,6 +415,61 @@ DATED_CIKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("WMGI@2004-01-02", "0001137861", "2004-01-01", "2015-10-01", "Wright Medical Group Inc, to its merger with Tornier (TRNX)"),
     ("WMGI@2004-01-02", "0001492658", "2015-10-02", "2020-12-31", "Tornier NV, renamed Wright Medical Group NV at the merger"),
 )  # fmt: skip
+
+
+# Tracking stocks: share classes of one issuer (one CIK) that track separate businesses, each
+# a company of its own for the panel's one-primary-line-per-company rule
+# (``research.panel.company_keys``), while share classes of the same tracking stock stay one
+# company (FWONA with FWONK, like GOOG with GOOGL). Owner decision 2026-12-19. Rows:
+# (security_id, first, last, group, note); a line is in ``group`` on formation dates in
+# [first, last], so a line whose tracking stock changes (LMCA became the Media Group stock in
+# the 2016 recapitalisation) has one row per stock. Lines of one CIK outside every row stay
+# one company. Reviewed against the universe through 2023: only Liberty Media (0001560385)
+# and Liberty Interactive (0001355096) have tracking stocks among lines that share a latest
+# CIK (Liberty Global's LiLAC, Loews' Carolina Group, Applera's Celera and the Braves and Live
+# groups already have CIKs of their own). Bump ``research.panel.CACHE_VERSION`` on a change.
+TRACKING_STOCKS: tuple[tuple[str, str, str, str, str], ...] = (
+    # Liberty Media Corp (2006 restructuring, CIK 0001355096 to 2011, then Liberty Interactive)
+    ("LINTA@2006-05-10", "2006-05-10", "2099-12-31", "Liberty Interactive",
+     "Liberty Interactive group, QVC Group from 2014-10, Qurate Retail from 2018-04"),
+    ("LINTB@2006-05-10", "2006-05-10", "2099-12-31", "Liberty Interactive", "class B"),
+    ("QRTEB@2018-03-16", "2018-03-16", "2099-12-31", "Liberty Interactive", "class B"),
+    ("LCAPA@2006-05-10", "2006-05-10", "2011-09-22", "Liberty Capital",
+     "split off with Liberty Starz as Liberty Media Corp 2011-09-23"),
+    ("LMC.B@2004-01-02", "2006-05-10", "2011-09-22", "Liberty Capital", "LCAPB"),
+    ("LMDIA@2008-03-04", "2008-03-04", "2009-11-19", "Liberty Entertainment",
+     "split off 2009-11-19 (Liberty Entertainment Inc, merged into DirecTV)"),
+    ("LMDIB@2008-03-06", "2008-03-06", "2009-11-19", "Liberty Entertainment", "class B"),
+    ("LSTZA@2009-11-20", "2009-11-20", "2011-09-22", "Liberty Starz", "LSTZA"),
+    ("LSTZB@2009-11-24", "2009-11-24", "2011-09-22", "Liberty Starz", "class B"),
+    ("LVNTA@2012-08-10", "2012-08-10", "2018-03-09", "Liberty Ventures",
+     "split off as GCI Liberty 2018-03"),
+    ("LVNTB@2012-08-15", "2012-08-15", "2018-03-09", "Liberty Ventures", "class B"),
+    # Liberty Media Corp (0001560385): the 2016-04-15 recapitalisation into three groups
+    ("LSTZA@2009-11-20", "2016-04-18", "2099-12-31", "Liberty SiriusXM", "LSXMA"),
+    ("LSXMK@2016-04-18", "2016-04-18", "2099-12-31", "Liberty SiriusXM", "class C"),
+    ("LSXMB@2016-04-21", "2016-04-21", "2099-12-31", "Liberty SiriusXM", "class B"),
+    ("LMC.B@2004-01-02", "2016-04-18", "2099-12-31", "Liberty Media Group",
+     "LMCA: the Media Group stock, renamed Formula One Group (FWONA) 2017-01-24"),
+    ("LMCK@2014-07-24", "2016-04-18", "2099-12-31", "Liberty Media Group",
+     "LMCK, renamed FWONK 2017-01-24"),
+    ("FWONA@2017-01-25", "2017-01-25", "2099-12-31", "Liberty Media Group", "Formula One"),
+    ("FWONK@2017-01-25", "2017-01-25", "2099-12-31", "Liberty Media Group", "Formula One"),
+    ("BATRA@2016-04-18", "2016-04-18", "2023-07-18", "Liberty Braves",
+     "split off as Atlanta Braves Holdings 2023-07-18"),
+    ("BATRK@2016-04-18", "2016-04-18", "2023-07-18", "Liberty Braves", "class C"),
+    ("LLYVA@2023-08-04", "2023-08-04", "2099-12-31", "Liberty Live", "created 2023-08-03"),
+    ("LLYVK@2023-08-04", "2023-08-04", "2099-12-31", "Liberty Live", "class C"),
+)  # fmt: skip
+
+
+def tracking() -> pl.DataFrame:
+    """``TRACKING_STOCKS`` as (security_id, first, last, group)."""
+    return pl.DataFrame(
+        [(s, date.fromisoformat(a), date.fromisoformat(b), g) for s, a, b, g, _ in TRACKING_STOCKS],
+        schema={"security_id": pl.String, "first": pl.Date, "last": pl.Date, "group": pl.String},
+        orient="row",
+    )
 
 
 def table() -> pl.DataFrame:

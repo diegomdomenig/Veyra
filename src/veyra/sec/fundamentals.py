@@ -573,22 +573,18 @@ def _mean_dv(dv: np.ndarray, w: int) -> np.ndarray:
 
 
 def market_cap(p, fund: pl.DataFrame, ciks=None) -> np.ndarray:
-    """Company market cap, on every line of the company (``p.cik``): the figure of its most
-    liquid line that has a credible one (``line_market_cap``). Classes trade at different
-    prices, so a count in one class's units gives a credible figure only on that line."""
+    """Company market cap, on every line of the company that session (``Panel.company``):
+    the figure of its most liquid line that has a credible one (``line_market_cap``). Classes
+    trade at different prices, so a count in one class's units gives a credible figure only on
+    that line. ``ciks`` defaults to ``sec.ciks.for_ids``."""
+    from veyra.research.panel import company_best
+    from veyra.sec import ciks as cik_hist
+
+    ciks = cik_hist.for_ids(p.ids) if ciks is None else ciks
     mc = line_market_cap(p, fund, ciks)
     dv = _mean_dv(p.dv.astype(np.float64), TURNOVER_WINDOW)
-    groups: dict[str, list[int]] = {}
-    for j, c in enumerate(p.cik):
-        if c:
-            groups.setdefault(c, []).append(j)
-    for js in groups.values():
-        if len(js) < 2:
-            continue
-        sub, liq = mc[:, js], np.where(np.isfinite(mc[:, js]), np.nan_to_num(dv[:, js]), -1.0)
-        best = sub[np.arange(len(sub)), np.argmax(liq, axis=1)]
-        has_bar = np.isfinite(p.close[:, js])
-        mc[:, js] = np.where(has_bar, best[:, None], np.nan)
+    liq = np.where(np.isfinite(mc), np.nan_to_num(dv), -1.0)
+    company_best(p, mc, liq, np.isfinite(p.close))
     # Gaps only: multi-class companies whose company-facts count is one class (V, STZ, BRK...)
     # get the sum over classes from the notes data sets' cover-page counts.
     from veyra.sec import fsds

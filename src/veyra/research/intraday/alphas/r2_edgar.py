@@ -276,6 +276,8 @@ def panel_is() -> P.Panel:
             out = np.full((a.shape[0], len(ids)), fill, dtype=a.dtype)
             out[:, has] = a[:, take[has]]
             kw[f.name] = out
+        if "company" in kw:  # a line missing from the daily panel: a company of its own
+            kw["company"] = P.company_fill(kw["company"])
         del p
         _PANEL = P.Panel(**kw)
     return _PANEL

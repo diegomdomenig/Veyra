@@ -42,14 +42,6 @@ def _pos(p) -> dict[str, int]:
     return {s: i for i, s in enumerate(p.ids)}
 
 
-def _cik_cols(p) -> dict[str, list[int]]:
-    out: dict[str, list[int]] = {}
-    for j, c in enumerate(p.cik):
-        if c:
-            out.setdefault(str(c).zfill(10), []).append(j)
-    return out
-
-
 def _scatter(p, rows: np.ndarray, cols: np.ndarray, vals: np.ndarray, how: str = "sum"):
     """(T, N) array with ``vals`` placed at (rows, cols); duplicates summed (or max)."""
     out = np.zeros((p.T, p.N))
@@ -197,18 +189,22 @@ def shocks(c, k: float = 3.0, m: float = 2.0, vol_w: int = 60) -> np.ndarray:
 def insider(c) -> dict[str, np.ndarray]:
     """Open-market insider trades by filing session (Form 4 accepted after 15:30 ET counts
     from the next session): ``buy``/``sell`` = number of distinct insiders buying/selling,
-    ``net`` = (buy - sell) dollar value over the session's dollar volume."""
+    ``net`` = (buy - sell) dollar value over the session's dollar volume. A filing counts for
+    the lines whose issuer CIK it was when it was filed (``sec.insider.with_security``: the
+    bounds of ``sec.ciks.for_ids``), not for a line that took the CIK later in a merger."""
+    from veyra.sec import insider as INS
 
     def f():
         p = c.p
-        cc = _cik_cols(p)
+        smap = INS.security_map(list(p.ids))
+        cc = smap["issuer_cik"].unique().to_list()
         df = (
             pl.scan_parquet(INSIDER_PATH)
             .filter(
                 pl.col("code").is_in(["P", "S"])
                 & ~pl.col("derivative")
                 & (pl.col("form") == "4")
-                & pl.col("issuer_cik").is_in(list(cc))
+                & pl.col("issuer_cik").is_in(cc)
                 & (pl.col("known") >= pl.date(2004, 1, 1))
             )  # fmt: skip
             .with_columns((pl.col("shares") * pl.col("price")).alias("val"))
@@ -216,11 +212,13 @@ def insider(c) -> dict[str, np.ndarray]:
             .agg(pl.col("owner_cik").n_unique().alias("n"), pl.col("val").sum())
             .collect()
         )
+        df = INS.with_security(df, smap)  # one row per (filing day, line)
+        pos = _pos(p)
+        cols = np.array([pos[s] for s in df["security_id"].to_list()], dtype=np.int64)
         rows = _rows(p, df["known"].to_numpy())
         buy = np.zeros((p.T, p.N))
         sell = np.zeros((p.T, p.N))
         net = np.zeros((p.T, p.N))
-        ciks = df["issuer_cik"].to_list()
         codes = df["code"].to_list()
         nn = df["n"].to_numpy().astype(np.float64)
         vv = np.nan_to_num(df["val"].to_numpy().astype(np.float64))
@@ -228,13 +226,13 @@ def insider(c) -> dict[str, np.ndarray]:
             t = rows[i]
             if t >= p.T:
                 continue
-            for j in cc[ciks[i]]:
-                if codes[i] == "P":
-                    buy[t, j] += nn[i]
-                    net[t, j] += vv[i]
-                else:
-                    sell[t, j] += nn[i]
-                    net[t, j] -= vv[i]
+            j = cols[i]
+            if codes[i] == "P":
+                buy[t, j] += nn[i]
+                net[t, j] += vv[i]
+            else:
+                sell[t, j] += nn[i]
+                net[t, j] -= vv[i]
         fin = np.isfinite(p.ret)
         dv = np.where(p.dv > 0, p.dv, np.nan)
         with np.errstate(invalid="ignore", divide="ignore"):

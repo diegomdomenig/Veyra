@@ -298,8 +298,8 @@ def segments(p, kind: str, which: str = "active", exsic: bool = False
                 continue
             cm = Q.cols[sel]
             S = M[np.ix_(sel, sel)].copy()
-            cik = np.array([p.cik[c] or f"_{c}" for c in cm])
-            S[cik[:, None] == cik[None, :]] = 0.0
+            co = P.company_row(p, a)[cm]  # the company on the segment's first session
+            S[co[:, None] == co[None, :]] = 0.0
             if exsic:
                 s2 = p.sic2[a, cm]
                 S[(s2[:, None] == s2[None, :]) & (s2[:, None] >= 0)] = 0.0

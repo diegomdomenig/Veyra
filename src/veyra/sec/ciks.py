@@ -295,44 +295,109 @@ AFTER_DAYS = 120  # ... until this long after its last month (its final 10-K)
 
 def for_ids(ids: list[str]) -> list[list[tuple[str, date | None, date | None]]]:
     """CIKs of each security, in ``ids`` order, as (cik, first, last) availability bounds:
-    the master CIK unbounded, any other CIK only around the months it was the security's
+    any CIK other than the master only around the months it was the security's
     (``BEFORE_DAYS``, ``AFTER_DAYS``), since a predecessor can go on filing as another
-    company (Alcoa Inc. became Arconic when Alcoa Corp. took the AA ticker).
+    company (Alcoa Inc. became Arconic when Alcoa Corp. took the AA ticker); the master CIK
+    unbounded, or, for a line that carried another CIK before its master while another line
+    among ``ids`` carried the master (a merger joined two companies under the master), from
+    the day after that CIK's last month: Johnson Controls reads Tyco's filings only from
+    the 2016 merger.
 
     Securities among ``ids`` that share a master CIK (lines of one company) pool their CIK
-    histories: the snapshots know Google Inc.'s CIK only for GOOG, not for GOOGL. Only
-    ``ids`` pool, so a preferred share of an acquired company does not lend the acquirer
-    its CIK."""
+    histories: the snapshots know Google Inc.'s CIK only for GOOG, not for GOOGL. A line
+    takes another line's CIK only if it carried no other CIK over that CIK's months, so two
+    companies a merger later put under one CIK do not read each other's filings (ACE and
+    Chubb Corp before 2016). This is the point-in-time company of
+    ``research.panel.company_keys``. Only ``ids`` pool, so a preferred share of an acquired
+    company does not lend the acquirer its CIK."""
     df = pl.read_parquet(PATH) if PATH.exists() else build()
     return _bounds(df, ids)
 
 
 def _bounds(df: pl.DataFrame, ids: list[str]) -> list[list[tuple[str, date | None, date | None]]]:
     """``for_ids`` on a ``security_ciks`` table. Rows marked ``dated`` (``DATED_CIKS``: a
-    security with two issuers in its life) keep their exact window, master or not."""
+    security with two issuers in its life) keep their exact window, master or not, and are
+    neither pooled nor bound the master. A window counts from its CIK's first EDGAR filing
+    (``filer_since``, when present)."""
     df = df.filter(pl.col("security_id").is_in(ids))
     if "dated" not in df.columns:
         df = df.with_columns(pl.lit(False).alias("dated"))
+    if "filer_since" not in df.columns:
+        df = df.with_columns(pl.lit(None, pl.Date).alias("filer_since"))
     df = df.with_columns(pl.col("dated").fill_null(False))
     dated = df.filter(pl.col("dated"))
-    df = df.filter(~pl.col("dated"))
+    df = df.filter(~pl.col("dated")).with_columns(
+        # a window starts no earlier than its CIK's first filing
+        pl.when(pl.col("first").is_not_null() & pl.col("filer_since").is_not_null())
+        .then(pl.max_horizontal("first", "filer_since"))
+        .otherwise(pl.col("first"))
+        .alias("first")
+    )
+    df = df.filter(
+        pl.col("first").is_null() | pl.col("last").is_null() | (pl.col("first") <= pl.col("last"))
+    )
     master = df.filter(pl.col("master")).select("security_id", pl.col("cik").alias("company"))
     df = df.join(master, on="security_id", how="left").with_columns(
         pl.col("company").fill_null(pl.col("security_id"))
     )
-    pooled = df.group_by("company", "cik").agg(
-        pl.col("master").any(),
-        (pl.col("first").min() - timedelta(days=BEFORE_DAYS)).alias("lo"),
-        (pl.col("last").max() + timedelta(days=AFTER_DAYS)).alias("hi"),
-    )
-    by = df.select("security_id", "company").unique().join(pooled, on="company")
-    m: dict[str, set[tuple]] = {}
-    for sid, cik, is_master, lo, hi in by.select(
-        "security_id", "cik", "master", "lo", "hi"
+    rows: dict[str, list[tuple]] = {}
+    company: dict[str, str] = {}
+    for sid, cik, first, last, is_master, co in df.select(
+        "security_id", "cik", "first", "last", "master", "company"
     ).iter_rows():
-        m.setdefault(sid, set()).add(
-            (cik, None, None) if is_master or lo is None else (cik, lo, hi)
-        )
+        rows.setdefault(sid, []).append((cik, first, last, bool(is_master)))
+        company[sid] = co
+    lines: dict[str, list[str]] = {}
+    for sid, co in company.items():
+        lines.setdefault(co, []).append(sid)
+
+    def other_at(sid: str, cik: str, first, last) -> bool:
+        """Whether ``sid`` carried a CIK other than ``cik`` over [first, last]."""
+        for c, f, l_, _ in rows[sid]:
+            if c == cik or f is None or l_ is None:
+                continue
+            if f <= last and l_ >= first:
+                return True
+        return False
+
+    m: dict[str, set[tuple]] = {}
+    for sid, own in rows.items():
+        out = m.setdefault(sid, set())
+        mc = next((c for c, _, _, is_m in own if is_m), None)
+        # the master: from the day after the last other CIK that ended before it, if
+        # another line carried the master CIK over those months (the master was then
+        # another company: a merger); a subsidiary's or an old filer's window before a
+        # master that filed all along (Chesapeake, Spire, McClatchy) leaves it open
+        if mc is not None:
+            starts = [f for c, f, _, _ in own if c == mc and f is not None]
+            lo = None
+            if starts:
+                prev = [(f, l_) for c, f, l_, _ in own if c != mc and l_ is not None
+                        and f is not None and l_ < min(starts)]  # fmt: skip
+                held = [(f, l_) for t in lines[company[sid]] if t != sid
+                        for c, f, l_, _ in rows[t]
+                        if c == mc and f is not None and l_ is not None]  # fmt: skip
+                if any(f <= l2 and l_ >= f2 for f, l_ in prev for f2, l2 in held):
+                    lo = max(l_ for _, l_ in prev) + timedelta(days=1)
+            out.add((mc, lo, None))
+        # every other CIK: own windows and the windows of lines of the same company that
+        # carried it while this line carried no other CIK
+        pool: dict[str, list[tuple]] = {}
+        for t in lines[company[sid]]:
+            for c, f, l_, is_m in rows[t]:
+                if c == mc or is_m:
+                    continue
+                if t != sid and f is not None and l_ is not None and other_at(sid, c, f, l_):
+                    continue
+                pool.setdefault(c, []).append((f, l_))
+        for c, ws in pool.items():
+            fs = [f for f, _ in ws]
+            ls = [l_ for _, l_ in ws]
+            if any(f is None for f in fs) or any(l_ is None for l_ in ls):
+                out.add((c, None, None))
+            else:
+                out.add((c, min(fs) - timedelta(days=BEFORE_DAYS),
+                         max(ls) + timedelta(days=AFTER_DAYS)))  # fmt: skip
     for sid, cik, lo, hi in dated.select("security_id", "cik", "first", "last").iter_rows():
         m.setdefault(sid, set()).add((cik, lo, hi))
     return [sorted(m.get(i, ()), key=lambda t: (t[0], t[1] or date.min)) for i in ids]
