@@ -155,6 +155,8 @@ IDENTITY_BREAKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("STL@2004-01-02", "2013-11-01", "STL", "STL", "old Sterling Bancorp merged into Provident New York (1.2625 per share); STL is Provident renamed"),
     ("UBNK@2005-07-13", "2014-05-01", "UBNK", "UBNK", "old United Financial merged into Rockville Financial (1.3472 per share); UBNK is Rockville renamed"),
     ("CB@2004-01-02", "2016-01-15", "CB", "CB", "Chubb Corp bought by ACE ($62.93 + 0.6019 shares); CB is ACE renamed Chubb Ltd"),
+    ("UARM@2005-11-18", "2016-12-07", "UA", "UA", "Under Armour class A became UAA; UA is class C (was UA.C)"),
+    ("CR@2004-01-02", "2023-04-04", "CR", "CR", "Crane Holdings became Crane NXT (CXT); CR is the spun-off Crane Company"),
     ("DCOM@2004-01-02", "2021-02-01", "DCOM", "DCOM", "old Dime Community merged into Bridge Bancorp (0.648 per share); DCOM is Bridge renamed"),
     # False links on price continuity (2026-12-17).
     ("DTHK@2004-01-02", "2004-05-04", "ADSX", "DTHK", "DigitalThink bought by Convergys; ADSX is Applied Digital"),
@@ -269,6 +271,10 @@ MANUAL_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("PBNY", "2013-10-31", "STL", "2013-11-01", "Provident New York Bancorp renamed Sterling Bancorp (CIK 1070154; 11.72 -> 11.77)"),
     ("RCKB", "2014-04-30", "UBNK", "2014-05-01", "Rockville Financial renamed United Financial Bancorp (CIK 1501364)"),
     ("ACE", "2016-01-14", "CB", "2016-01-15", "ACE Ltd renamed Chubb Ltd (CIK 896159; 111.02 -> 109.38)"),
+    # Under Armour's ticker swap (2016-12-07): class A UA became UAA and class C UA.C took UA;
+    # the UA line ran from class A into class C. Each class keeps its own line.
+    ("UA", "2016-12-06", "UAA", "2016-12-07", "Under Armour class A renamed UAA (CIK 1336917; 30.94 -> 32.27)"),
+    ("UA.C", "2016-12-06", "UA", "2016-12-07", "Under Armour class C renamed UA (CIK 1336917; 25.41 -> 27.03)"),
     ("BDGE", "2021-01-29", "DCOM", "2021-02-01", "Bridge Bancorp renamed Dime Community Bancshares (CIK 846617)"),
     # The long-gap rule cuts a line no FIGI or CIK bridges; this one is one company.
     ("DNJR", "2019-11-04", "DNJR", "2020-03-25", "Golden Bull Limited, halted Nov 2019 to Mar 2020 (later Bit Digital)"),
@@ -318,6 +324,8 @@ PARENT_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("BAM", "2022-12-09", "BN", "2022-12-12", "Brookfield Asset Management Inc renamed Brookfield Corp; BAM is the manager spinoff"),
     ("MSGE", "2023-04-20", "SPHR", "2023-04-21", "MSG Entertainment became Sphere Entertainment (CIK 1795250)"),
     ("LAC", "2023-10-03", "LAAC", "2023-10-04", "Lithium Americas became Lithium Americas (Argentina) (CIK 1440972)"),
+    ("CR", "2023-04-03", "CXT", "2023-04-04", "Crane Holdings became Crane NXT (CIK 25445) at the Crane Company (CR, CIK 1944013) spinoff; valued by prices.MANUAL_FACTORS"),
+    ("LB", "2021-08-02", "BBWI", "2021-08-03", "L Brands became Bath & Body Works (CIK 701985) at the Victoria's Secret (VSCO) spinoff; valued by prices.MANUAL_FACTORS"),
     ("NCR", "2023-10-16", "VYX", "2023-10-17", "NCR Corp became NCR Voyix (CIK 70866) at the NCR Atleos (NATL) spinoff"),
 )  # fmt: skip
 
@@ -363,14 +371,23 @@ def recut(tmap: pl.DataFrame) -> pl.DataFrame:
 def resolve_ids(df: pl.DataFrame, tmap: pl.DataFrame, on: str = "date") -> pl.DataFrame:
     """Move hand-list rows (security_id, ``on``) keyed to a security id from before a re-cut
     to the security that holds the bar now: a row dated on or after a break of its security
-    goes to the holder of the latest such break bar. Rows are unchanged before the identity
-    rebuild (the listed security still holds the break bar) and for securities without
-    breaks."""
+    goes to the holder of the latest such break bar, except a row on the break date itself
+    while the listed security still has a bar that day under another ticker (the parent's
+    link bar of ``PARENT_LINKS``: Crane NXT's first CXT bar on the day the new Crane took
+    CR). Rows are unchanged before the identity rebuild (the listed security still holds the
+    break bar) and for securities without breaks."""
     h = _break_holders(tmap).filter(pl.col("holder") != pl.col("security_id"))
     if df.is_empty() or h.is_empty():
         return df
     h = h.select("security_id", pl.col("date").alias("_bd"), pl.col("holder").alias("_new"))
-    return (
+    own = (
+        tmap.select("security_id", pl.col("start_date").alias("_s"), pl.col("end_date").alias("_e"))
+        .join(h.select("security_id", "_bd").unique(), on="security_id")
+        .filter((pl.col("_s") <= pl.col("_bd")) & (pl.col("_bd") <= pl.col("_e")))
+        .select("security_id", "_bd", pl.lit(True).alias("_own"))
+        .unique()
+    )  # the listed security's own bar on a break date (a parent link)
+    out = (
         df.with_row_index("_i")
         .sort(on)
         .join_asof(
@@ -381,9 +398,18 @@ def resolve_ids(df: pl.DataFrame, tmap: pl.DataFrame, on: str = "date") -> pl.Da
             strategy="backward",
             check_sortedness=False,
         )
-        .with_columns(pl.coalesce("_new", "security_id").alias("security_id"))
+        .join(own, on=["security_id", "_bd"], how="left")
+    )
+    stay = pl.col("_own").fill_null(False) & (pl.col(on) == pl.col("_bd"))
+    return (
+        out.with_columns(
+            pl.when(stay)
+            .then(pl.col("security_id"))
+            .otherwise(pl.coalesce("_new", "security_id"))
+            .alias("security_id")
+        )
         .sort("_i")
-        .drop("_i", "_bd", "_new")
+        .drop("_i", "_bd", "_new", "_own")
     )
 
 

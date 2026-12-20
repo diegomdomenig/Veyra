@@ -358,6 +358,10 @@ MANUAL_FACTORS: tuple[tuple[str, str, float, str], ...] = (
     ("POSTw@2012-01-27", "2022-03-11", 1 + 1.267788 * 24.52 / 66.71,
      "BellRing Brands shares distributed, 1.267788 BRBR per POST share (BRBR closed 24.52, POST "
      "66.71): -33.5% -> -2.5%"),
+    # L Brands became Bath & Body Works (``identity.PARENT_LINKS`` LB -> BBWI, new map only)
+    ("LTD@2004-01-02", "2021-08-03", 1 + 1 / 3 * 58.23 / 66.00,
+     "Victoria's Secret spinoff, 1 VSCO per 3 LB (VSCO closed 58.23, BBWI 66.00); on the BBWI link "
+     "bar: unvalued -> +6.9% (LB 79.92 the day before)"),
     ("T@2004-01-02", "2022-04-11", 1 + 0.241917 * 24.78 / 19.63,
      "WarnerMedia spun off and merged into Warner Bros. Discovery, 0.241917 WBD per T share (WBD "
      "closed 24.78, T 19.63): -18.7% -> +6.2%"),
@@ -368,9 +372,12 @@ MANUAL_FACTORS: tuple[tuple[str, str, float, str], ...] = (
      "closed 19.13, FNF 38.54): -4.5% -> -1.3%"),
     ("FBHSw@2011-09-16", "2022-12-15", 1 + 1 * 7.70 / 57.62,
      "MasterBrand spinoff, 1 MBC per FBIN share (MBC closed 7.70, FBIN 57.62): -6.9% -> +5.5%"),
-    ("CR@2004-01-02", "2023-04-04", 1 + 1 * 40.82 / 79.00,
-     "Crane separation: the CR line runs on into the new Crane Company; Crane NXT (CXT) is the old "
-     "parent, 1 CXT per CR share (CXT closed 40.82, CR 79.00): -31.0% -> +4.7%"),
+    # Crane separation: once the identity layer is rebuilt the old line runs on as Crane NXT
+    # (``identity.PARENT_LINKS`` CR -> CXT; the new Crane Company is CR@2023-04-04) and this
+    # row stays on its CXT link bar (``identity.resolve_ids``). Valued on that bar only.
+    ("CR@2004-01-02", "2023-04-04", 1 + 1 * 79.00 / 40.82,
+     "Crane Company spinoff, 1 new CR per Crane Holdings share, which became Crane NXT (CR closed "
+     "79.00, CXT 40.82); on the CXT link bar: unvalued -> +4.7% (CR 114.42 the day before)"),
     ("BWA@2004-01-02", "2023-07-05", 1 + 1 / 5 * 36.75 / 43.18,
      "PHINIA spinoff, 1 PHIN per 5 BWA (PHIN closed 36.75, BWA 43.18): -13.5% -> +1.2%"),
     ("LSTZA@2009-11-20", "2023-08-04", 1 + 1 / 4 * 35.73 / 23.60,
@@ -499,14 +506,12 @@ UNVALUED_ACTIONS: tuple[tuple[str, str, str], ...] = (
     # Distributions paid in a currency the dividend step skips (2026-12-17).
     ("TIWI@2004-01-02", "2005-09-06", "Telesystem International: CAD 17.01 return of capital"),
     ("TIWI@2004-01-02", "2005-09-19", "Telesystem International: CAD 1.79 return of capital"),
-    # Spinoff review (2026-12-19): distributions with no US price on our tape, a spinoff whose
-    # first days trade too thinly to value, and a share-class ticker swap.
+    # Spinoff review (2026-12-19): distributions with no US price on our tape and a spinoff
+    # whose first days trade too thinly to value. (Under Armour's 2016-12-07 class ticker swap
+    # is an identity re-cut now: ``identity.IDENTITY_BREAKS`` and ``MANUAL_LINKS``.)
     ("PNX@2004-01-02", "2009-01-02",
      "Virtus spinoff, 1 per 20; VRTS traded thinly (+-35% days) and PNX jumped 44% the day before, "
      "so the ex-day cannot be valued from the first close"),
-    ("UARM@2005-11-18", "2016-12-07",
-     "ticker swap: class A became UAA, class C took UA; the line runs from class A (30.94) into "
-     "class C (27.03); identity fix pending"),
     ("FTI@2004-01-02", "2021-02-16",
      "Technip Energies spinoff, listed on Euronext Paris only (no price on our tape)"),
     ("CNHI@2013-09-30", "2022-01-03",

@@ -325,7 +325,8 @@ def test_identity_hand_lists_are_well_formed():
     # every parent link carries on the old line of a no-gap break, the session before it,
     # except the renamed parents of spinoffs that kept their own ticker (2026-12-18)
     old_lines = {(p, d) for _, d, _, p, _ in identity.IDENTITY_BREAKS}
-    renamed = {("HB", "2008-04-01"), ("JDSU", "2015-08-04"), ("NCR", "2023-10-17")}
+    renamed = {("HB", "2008-04-01"), ("JDSU", "2015-08-04"), ("NCR", "2023-10-17"),
+               ("LB", "2021-08-03")}  # fmt: skip
     for a, da, b, db, _ in identity.PARENT_LINKS:
         assert (a, db) in old_lines or (a, db) in renamed, (a, db)
         assert (date.fromisoformat(db) - date.fromisoformat(da)).days <= 4
