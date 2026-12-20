@@ -279,7 +279,8 @@ def build(ticker_map: pl.DataFrame | None = None) -> pl.DataFrame:
                 pl.lit(known).alias("known"),
             )
         )
-    df = pl.concat(frames).drop_nulls("settlement_date")
+    df = pl.concat(frames, rechunk=False).drop_nulls("settlement_date")
+    del frames
     # a second-half file often starts on the 15th, and the 2004Q1 archive holds 2004-04-01:
     # harmless, since a row is known from its own file. Only rows after the period end
     # would make the publication rule too early.
@@ -289,13 +290,21 @@ def build(ticker_map: pl.DataFrame | None = None) -> pl.DataFrame:
     df = df.with_columns(
         pl.min_horizontal("period_start", pl.col("settlement_date").min().over("file"))
     )
-    # a (settlement date, CUSIP) in two files: keep the earliest-known copy
+    # a (settlement date, CUSIP) in two files: keep the earliest-known copy. The key and the
+    # security mapping (by symbol and date) never cross a settlement year, so both run one year
+    # at a time: the same table, at a fraction of the peak memory of one pass.
     n = df.height
-    df = df.sort("known").unique(["settlement_date", "cusip", "symbol"], keep="first")
+    year = df["settlement_date"].dt.year()
+    parts = []
+    for y in year.unique().sort().to_list():
+        part = df.filter(year == y).sort("known")
+        part = part.unique(["settlement_date", "cusip", "symbol"], keep="first")
+        parts.append(map_security(part, "settlement_date", "symbol", ticker_map))
+    del df, year
+    df = pl.concat(parts).sort("settlement_date", "symbol")
+    del parts
     if df.height < n:
         log.info("ftd: %d duplicate rows dropped", n - df.height)
-    df = map_security(df, "settlement_date", "symbol", ticker_map)
-    df = df.sort("settlement_date", "symbol")
     write_parquet_atomic(df, PATH)
     log.info(
         "ftd: %d rows, %s..%s, %.1f%% mapped",
