@@ -43,7 +43,7 @@ import io
 import logging
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -268,11 +268,14 @@ def reduce_stream(
     rules: dict[int, tuple[bool, bool, bool]],
     primary: dict[str, int] | None = None,
     flush_rows: int = FLUSH_ROWS,
+    product: Product | None = None,
 ) -> DayResult:
     """Features of every security in ``allowed`` (ticker, security_id) from one day's gzipped
-    trades CSV, read in record batches. A ticker's trades are reduced once a later ticker
-    appears; a ticker that comes back afterwards raises ``NotGroupedError``."""
+    trades CSV, read in record batches, reduced by ``product`` (default ``SESSION``). A
+    ticker's trades are reduced once a later ticker appears; a ticker that comes back
+    afterwards raises ``NotGroupedError``."""
     t0 = time.monotonic()
+    prod = product or SESSION
     s = TF.Session.of(d, TF.early_close_day(d))
     scope = pa.array(allowed["ticker"].to_list(), pa.string())
     combos: dict[str | None, int] = {}
@@ -284,7 +287,7 @@ def reduce_stream(
 
     def reduce(df: pl.DataFrame) -> None:
         if df.height:
-            outs.append(TF.session_features(df, s, primary))
+            outs.append(prod.reduce(df, s, primary))
 
     def prepare(tbl: pa.Table) -> pl.DataFrame:
         df = pl.from_arrow(tbl)
@@ -340,7 +343,7 @@ def reduce_stream(
             n_pending = pending[0].height
     if pending:
         reduce(pl.concat(pending))
-    res.frame = pl.concat(outs) if outs else pl.DataFrame(schema=TF.FEATURE_SCHEMA)
+    res.frame = pl.concat(outs) if outs else pl.DataFrame(schema=dict(prod.schema))
     res.seconds = time.monotonic() - t0
     return res
 
@@ -351,6 +354,7 @@ def process_day(
     allowed: pl.DataFrame,
     rules: dict[int, tuple[bool, bool, bool]],
     primary: dict[str, int] | None = None,
+    product: Product | None = None,
 ) -> DayResult:
     """Stream one day from S3 and reduce it; ``frame`` is None if the file does not exist."""
     from botocore.exceptions import ClientError
@@ -363,7 +367,9 @@ def process_day(
             return DayResult(d, None)
         raise
     try:
-        res = reduce_stream(io.BufferedReader(raw, 8 << 20), d, allowed, rules, primary)
+        res = reduce_stream(
+            io.BufferedReader(raw, 8 << 20), d, allowed, rules, primary, product=product
+        )
         res.gz_bytes = raw.pos
     finally:
         raw.close()
@@ -387,14 +393,52 @@ class Plan:
         )
         return a.unique("ticker", keep="first", maintain_order=True)
 
-    def spec(self, d: date) -> str:
-        h = hashlib.sha1(FEATURE_VERSION.encode())
+    def spec(self, d: date, version: str = FEATURE_VERSION) -> str:
+        h = hashlib.sha1(version.encode())
         for tk, sid in self.allowed(d).sort("ticker").iter_rows():
             h.update(f"{tk}|{sid};".encode())
-        return f"v{FEATURE_VERSION}:{h.hexdigest()[:16]}"
+        return f"v{version}:{h.hexdigest()[:16]}"
+
+
+@dataclass(frozen=True)
+class Product:
+    """What one pass over the trade files produces: ``reduce`` (one security-session's
+    trades -> rows), the output ``schema``, ``finish`` (a month's rows -> the stored part) and
+    the folder ``root`` with its own manifest. ``version`` enters every session's spec, so a
+    new version reprocesses every session of that product."""
+
+    name: str
+    version: str
+    root: Path
+    reduce: Callable[[pl.DataFrame, TF.Session, Mapping[str, int] | None], pl.DataFrame]
+    schema: Mapping[str, pl.DataType]
+    finish: Callable[[pl.DataFrame, Plan], pl.DataFrame]
+
+
+def _finish_sessions(df: pl.DataFrame, plan: Plan) -> pl.DataFrame:
+    """Session features: ``known`` = the next session."""
+    nxt = TF.next_sessions(df["session_date"].unique().to_list(), plan.sessions)
+    known = pl.DataFrame(
+        {"session_date": list(nxt), "_k": list(nxt.values())},
+        schema={"session_date": pl.Date, "_k": pl.Date},
+    )
+    return (
+        df.drop("known")
+        .join(known, on="session_date", how="left")
+        .rename({"_k": "known"})
+        .select(list(TF.FEATURE_SCHEMA))
+        .sort("session_date", "security_id")
+    )
+
+
+SESSION = Product(
+    "session", FEATURE_VERSION, OUT_DIR, TF.session_features, TF.FEATURE_SCHEMA, _finish_sessions
+)
 
 
 def load_plan(root: Path = OUT_DIR) -> Plan:
+    """Scope windows, sessions, primary exchanges and condition rules. The condition table
+    lives under ``root`` (the session product's folder: every product shares it)."""
     windows, sessions, _ = FL.all_windows()
     sm = pl.read_parquet(
         config.DATA_DIR / "clean" / "security_master.parquet",
@@ -436,8 +480,11 @@ def _write_manifest(done: dict[date, dict[str, Any]], root: Path) -> None:
     write_parquet_atomic(df.sort("session_date"), root / "_manifest.parquet")
 
 
-def _finish_month(y: int, m: int, days: list[date], plan: Plan, root: Path) -> Path | None:
+def _finish_month(
+    y: int, m: int, days: list[date], plan: Plan, root: Path, product: Product | None = None
+) -> Path | None:
     """Assemble a month's part from its day files (and any earlier part), then drop them."""
+    prod = product or SESSION
     path = month_path(y, m, root)
     files = [day_path(d, root) for d in days if day_path(d, root).exists()]
     frames = [pl.read_parquet(f) for f in files]
@@ -447,19 +494,7 @@ def _finish_month(y: int, m: int, days: list[date], plan: Plan, root: Path) -> P
         frames.insert(0, old)
     if not frames:
         return None
-    df = pl.concat(frames, how="vertical_relaxed")
-    nxt = TF.next_sessions(df["session_date"].unique().to_list(), plan.sessions)
-    known = pl.DataFrame(
-        {"session_date": list(nxt), "_k": list(nxt.values())},
-        schema={"session_date": pl.Date, "_k": pl.Date},
-    )
-    df = (
-        df.drop("known")
-        .join(known, on="session_date", how="left")
-        .rename({"_k": "known"})
-        .select(list(TF.FEATURE_SCHEMA))
-        .sort("session_date", "security_id")
-    )
+    df = prod.finish(pl.concat(frames, how="vertical_relaxed"), plan)
     write_parquet_atomic(df, path)
     for f in files:
         f.unlink()
@@ -473,11 +508,12 @@ def run(
     years: Sequence[int] = PRIORITY_YEARS,
     workers: int = MAX_GETS,
     max_minutes: float | None = None,
-    root: Path = OUT_DIR,
+    root: Path | None = None,
     plan: Plan | None = None,
     s3: Any = None,
     days: Sequence[date] | None = None,
     refetch_changed_scope: bool = False,
+    product: Product | None = None,
 ) -> dict[str, Any]:
     """Process every pending session of ``years`` (in that order), ``workers`` days at a time
     (one S3 GET each). Stops starting new days after ``max_minutes``; finished days are kept,
@@ -486,7 +522,9 @@ def run(
     A finished session whose scope hash changed is kept as it is and counted in
     ``scope_changed_kept`` (see ``is_done``); ``refetch_changed_scope`` fetches it again."""
     workers = max(1, min(workers, MAX_GETS))
-    plan = plan or load_plan(root)
+    prod = product or SESSION
+    root = root or prod.root
+    plan = plan or load_plan()
     man = read_manifest(root)
     done: dict[date, dict[str, Any]] = {r["session_date"]: r for r in man.iter_rows(named=True)}
     rank = {y: i for i, y in enumerate(years)}
@@ -501,7 +539,7 @@ def run(
     specs: dict[date, str] = {}
     kept = 0
     for d in cand:
-        spec = plan.spec(d)
+        spec = plan.spec(d, prod.version)
         specs[d] = spec
         rec = done.get(d)
         if rec is not None and is_done(rec, spec, refetch_changed_scope):
@@ -546,9 +584,8 @@ def run(
                 stop = True
                 return
             d, _ = nxt
-            inflight[pool.submit(process_day, s3, d, plan.allowed(d), plan.rules, plan.primary)] = (
-                nxt
-            )
+            fut = pool.submit(process_day, s3, d, plan.allowed(d), plan.rules, plan.primary, prod)
+            inflight[fut] = nxt
 
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -585,7 +622,7 @@ def run(
                             rec.update(
                                 n_rows=res.n_rows,
                                 n_scope=res.n_scope,
-                                n_securities=res.frame.height,
+                                n_securities=res.frame["security_id"].n_unique(),
                                 n_unknown_cond=sum(res.unknown.values()),
                                 unknown_codes=";".join(f"{k}:{v}" for k, v in res.unknown.items()),
                                 gz_bytes=res.gz_bytes,
@@ -599,9 +636,14 @@ def run(
                         _write_manifest(done, root)
                     ym = (d.year, d.month)
                     complete = _month_complete(
-                        month_days.get(ym, []), done, specs, plan, refetch_changed_scope
+                        month_days.get(ym, []),
+                        done,
+                        specs,
+                        plan,
+                        refetch_changed_scope,
+                        prod.version,
                     )
-                    if complete and _finish_month(*ym, month_days[ym], plan, root):
+                    if complete and _finish_month(*ym, month_days[ym], plan, root, prod):
                         stats["months"] += 1
                         log.info("month %d-%02d written", *ym)
                 submit(pool)
@@ -623,11 +665,13 @@ def _month_complete(
     specs: dict[date, str],
     plan: Plan,
     refetch_changed_scope: bool = False,
+    version: str = FEATURE_VERSION,
 ) -> bool:
     """Every session of the month is in the manifest (ok or missing) under its current spec
     (or, unless ``refetch_changed_scope``, its feature version: ``is_done``)."""
     return bool(days) and all(
-        is_done(done.get(x), specs.get(x) or plan.spec(x), refetch_changed_scope) for x in days
+        is_done(done.get(x), specs.get(x) or plan.spec(x, version), refetch_changed_scope)
+        for x in days
     )
 
 

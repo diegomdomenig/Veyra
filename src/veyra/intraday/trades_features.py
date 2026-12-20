@@ -45,6 +45,9 @@ CLOSE_X = 16
 OFF_OPEN = 32
 OFF_CLOSE = 64
 UNKNOWN = 128
+ISO = 256  # intermarket sweep (14)
+QCT = 512  # contingent or qualified contingent trade (52, 53)
+REOPEN = 1024  # market center reopening trade or prints (18, 28): a halt or pause ended
 
 OPEN_AUCTION_CODES = frozenset({17, 25})
 CLOSE_AUCTION_CODES = frozenset({8, 19})
@@ -52,6 +55,9 @@ OFFICIAL_OPEN_CODES = frozenset({16})
 OFFICIAL_CLOSE_CODES = frozenset({15})
 OUT_OF_SEQUENCE_CODES = frozenset({13, 32, 33})
 AVERAGE_PRICE_CODES = frozenset({2})
+ISO_CODES = frozenset({14})
+QCT_CODES = frozenset({52, 53})
+REOPEN_CODES = frozenset({18, 28})
 
 TRF_EXCHANGE = 4
 ODD_LOT = 100
@@ -146,6 +152,12 @@ def combo_flags(combo: str | None, rules: Mapping[int, tuple[bool, bool, bool]])
         f |= OFF_OPEN
     if cs & OFFICIAL_CLOSE_CODES:
         f |= OFF_CLOSE
+    if cs & ISO_CODES:
+        f |= ISO
+    if cs & QCT_CODES:
+        f |= QCT
+    if cs & REOPEN_CODES:
+        f |= REOPEN
     return f
 
 

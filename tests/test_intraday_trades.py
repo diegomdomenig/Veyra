@@ -30,6 +30,9 @@ RULES = {
     32: (True, True, False),  # sold out of sequence
     37: (True, False, False),  # odd lot
     41: (True, True, True),  # trade thru exempt
+    28: (True, True, True),  # re-opening prints
+    52: (True, False, False),  # contingent
+    53: (True, False, False),  # qualified contingent
 }
 
 
@@ -75,7 +78,9 @@ def test_combo_flags():
     assert TF.combo_flags("16", RULES) == TF.OFF_OPEN
     assert TF.combo_flags("32", RULES) == TF.VOL  # out of sequence: volume only
     assert TF.combo_flags("2", RULES) == TF.VOL
-    assert TF.combo_flags("14,41", RULES) == reg
+    assert TF.combo_flags("14,41", RULES) == reg | TF.ISO
+    assert TF.combo_flags("53,52,41", RULES) == TF.VOL | TF.QCT
+    assert TF.combo_flags("28", RULES) & TF.REOPEN
     assert TF.combo_flags("999", RULES) & TF.UNKNOWN
     assert not TF.combo_flags("999", RULES) & TF.VOL
 
@@ -361,7 +366,7 @@ def test_run_resumes(tmp_path, monkeypatch):
     plan = _plan(days)
     calls: list[date] = []
 
-    def fake(s3, d, allowed, rules, primary=None):
+    def fake(s3, d, allowed, rules, primary=None, product=None):
         calls.append(d)
         if d == days[1] and len(calls) <= 2:
             raise RuntimeError("boom")
