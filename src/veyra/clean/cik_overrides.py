@@ -329,6 +329,11 @@ CIK_OVERRIDES: tuple[tuple[str, str | None, str], ...] = (
     ("FG@2017-12-01", "0001668428", "CF Corp, renamed FGL Holdings; was 0001585064 Fidelity & Guaranty Life; no such id once the CFCO->FG link (identity.MANUAL_LINKS) is built"),
     ("CFCO@2016-07-20", "0001668428", "CF Corp, renamed FGL Holdings (identity.MANUAL_LINKS CFCO->FG, 2017); its FG segment carries old FGL's 0001585064"),
     ("MR@2019-03-01", "0001600470", "Montage Resources (Eclipse Resources renamed); was none; no such id once the ECR->MR link (identity.MANUAL_LINKS) is built"),
+    # Acquirers that took the target's ticker (identity.IDENTITY_BREAKS and MANUAL_LINKS,
+    # 2026-12-18): the master takes the last segment's CIK, which the snapshots give as the
+    # target's.
+    ("CHFC@2004-01-02", "0000019612", "Chemical Financial, renamed TCF Financial 2019 (CHFC->TCF link); its TCF segment carries old TCF's 0000814184"),
+    ("AM@2014-11-05", "0001598968", "Antero Midstream Partners LP (to 2019-03-12); its segment carries AMGP's 0001623925 (AMGP->AM link)"),
     ("WAGE@2012-05-10", "0001158863", "WageWorks; was 0001350381 InnerWorkings"),
     ("WPT@2013-08-09", "0001574963", "World Point Terminals; was none"),
     ("SDRL@2022-10-14", "0001737706", "Seadrill Ltd, re-listed 2022 (cut from ALPpQ@2017-09-12, which carried Alabama Power's 0000003153)"),
@@ -357,6 +362,10 @@ CIK_REJECTS: tuple[tuple[str, str, str], ...] = (
     ("KGS@2023-06-29", "0001389030", "Quicksilver Gas Services / Crestwood Midstream; the new line is Kodiak Gas Services (2023)"),
     ("LCA@2019-06-06", "0001653247", "Landcadia I, became Waitr; the new line is Landcadia II, then Golden Nugget Online"),
     ("MOTV@2021-02-01", "0001112422", "Motive Inc (2004-05); the new line is Motive Capital Corp (2020), then Forge Global"),
+    # Merger ticker takeovers (identity.IDENTITY_BREAKS, 2026-12-18): the target's CIK on
+    # the acquirer's line from the snapshots of the shared ticker, and the reverse.
+    ("CHFC@2004-01-02", "0000814184", "old TCF Financial; the TCF segment from 2019-08-01 is Chemical renamed"),
+    ("AM@2014-11-05", "0001623925", "Antero Midstream GP / Corp; the AM LP line ends 2019-03-12"),
 )  # fmt: skip
 
 # Securities with two issuer CIKs in their life, each valid only in its window (filing

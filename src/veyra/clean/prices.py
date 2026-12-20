@@ -318,18 +318,41 @@ def load_bars() -> pl.DataFrame:
     )
 
 
+OWN_STREAM_DAYS = 100  # an own-ticker record this recent blocks a current-ticker record
+IMPORT_MAX_YIELD = 1.0  # a current-ticker cash amount above the close: another company's
+# Lines whose current ticker carries another company's history before a share exchange: no
+# current-ticker record dated before it (reviewed 2026-12-18; the plausible-amount imports the
+# two rules above cannot see)
+NO_CURRENT_TICKER_BEFORE: tuple[tuple[str, str, str], ...] = (
+    ("VRX@2004-01-02", "2010-09-28", "BHC's 2008-2010 records are Biovail's, before the exchange"),
+)
+
+
 def _resolve_security(
-    events: pl.DataFrame, tmap: pl.DataFrame, current_ticker: bool = True
+    events: pl.DataFrame,
+    tmap: pl.DataFrame,
+    current_ticker: bool = True,
+    closes: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
-    """(_eid, ticker, event_date) -> (_eid, security_id, via).
+    """(_eid, ticker, event_date[, value]) -> (_eid, security_id, via).
 
     Usually the ticker's own segment around the date (``via = "ticker"``; the nearest one when
     a reused symbol has two). Massive also files many historical actions under the company's
     *current* ticker (ArcBest's 2004-2013 dividends are under ARCB, though it traded as ABFS):
     those go to the security that later carries the ticker and was trading on the date
-    (``via = "current_ticker"``), if exactly one did, and only into a ticker period with no
-    records of its own. Otherwise a reverse merger imports the other party's history: MCHB's
-    2012 dividends are the old Mechanics Bank's, not HomeStreet's, which became MCHB in 2025.
+    (``via = "current_ticker"``), if exactly one did, unless the record looks imported (a
+    reverse merger imports the other party's history: MCHB's 2012 dividends are the old
+    Mechanics Bank's, not HomeStreet's, which became MCHB in 2025). Point in time
+    (2026-12-18), for cash dividends (``closes`` given): a current-ticker record is dropped only
+    if its security has a record of its
+    own dated in the ``OWN_STREAM_DAYS`` up to it (a parallel stream of its own then), or if
+    ``value`` (a cash amount) is above ``IMPORT_MAX_YIELD`` of the security's last close
+    before the date (``closes``: security_id, date, close). The old guard (any own record in
+    that ticker period, at any date) also dropped real history on both sides of it: CenturyLink's
+    2011-2020 dividends (filed under LUMN, after CTL records to 2010) and Atlantica's 2015 ones
+    (under AY, before ABY records from 2016). Splits keep the ticker-period guard: there the
+    point-in-time rule would admit about 47 records in 2008-2023, most of them reverse-merger
+    imports (DINO's 1-for-50 on HollyFrontier's line in 2020).
     ``current_ticker=False`` skips that fallback (records in another currency: a foreign
     issuer's symbol a US line takes years later, Newpark's OTC NPKI in 2024, is not its
     history)."""
@@ -358,19 +381,61 @@ def _resolve_security(
     if not current_ticker:
         return own.drop("start_date")
     rest = events.join(own, on="_eid", how="anti")
-    has_own = own.select("security_id", "start_date").unique()
     holders = seg.select("ticker", "security_id").unique()
+    if closes is None:  # splits: the ticker-period guard (a later own record also blocks)
+        has_own = own.select("security_id", "start_date").unique()
+        later = (
+            rest.join(holders, on="ticker")
+            .join(seg.drop("ticker"), on="security_id")
+            .filter(near("start_date", "end_date"))
+            .select("_eid", "security_id", "start_date")
+            .unique()
+            .filter(pl.len().over("_eid") == 1)
+            .join(has_own, on=["security_id", "start_date"], how="anti")
+            .with_columns(pl.lit("current_ticker").alias("via"))
+        )
+        return pl.concat([own, later]).drop("start_date")
     later = (
         rest.join(holders, on="ticker")
         .join(seg.drop("ticker"), on="security_id")
         .filter(near("start_date", "end_date"))
-        .select("_eid", "security_id", "start_date")
-        .unique()
+        .select("_eid", "security_id", "event_date", *(["value"] if "value" in rest.columns else []))
+        .unique(["_eid", "security_id"])
         .filter(pl.len().over("_eid") == 1)
-        .join(has_own, on=["security_id", "start_date"], how="anti")
-        .with_columns(pl.lit("current_ticker").alias("via"))
     )
-    return pl.concat([own, later]).drop("start_date")
+    # point in time: only own records dated on or before the record (within OWN_STREAM_DAYS)
+    own_dates = (
+        own.join(events.select("_eid", "event_date"), on="_eid")
+        .select("security_id", pl.col("event_date").alias("_own"))
+        .unique()
+        .sort("security_id", "_own")
+    )
+    later = later.sort("security_id", "event_date").join_asof(
+        own_dates, left_on="event_date", right_on="_own", by="security_id",
+        strategy="backward", check_sortedness=False,
+    )  # fmt: skip
+    stream = (pl.col("event_date") - pl.col("_own")).dt.total_days() <= OWN_STREAM_DAYS
+    later = later.filter(~stream.fill_null(False))
+    if "value" in later.columns:
+        later = later.join_asof(
+            closes.sort("security_id", "date").select(
+                "security_id", (pl.col("date") + pl.duration(days=1)).alias("_after"), "close"
+            ),
+            left_on="event_date", right_on="_after", by="security_id",
+            strategy="backward", check_sortedness=False,
+        )  # fmt: skip
+        later = later.filter(~(pl.col("value") > IMPORT_MAX_YIELD * pl.col("close")).fill_null(False))
+    if NO_CURRENT_TICKER_BEFORE:
+        cut = pl.DataFrame(
+            [(sid, date.fromisoformat(d)) for sid, d, _ in NO_CURRENT_TICKER_BEFORE],
+            schema={"security_id": pl.String, "_cut": pl.Date},
+            orient="row",
+        )
+        later = later.join(cut, on="security_id", how="left").filter(
+            pl.col("_cut").is_null() | (pl.col("event_date") >= pl.col("_cut"))
+        )
+    later = later.select("_eid", "security_id", pl.lit("current_ticker").alias("via"))
+    return pl.concat([own.drop("start_date"), later])
 
 
 def _asof_to_bars(
@@ -387,7 +452,14 @@ def _asof_to_bars(
     reverse split, traded as AGEND) lands on that ticker's bar. ``current_ticker`` as in
     ``_resolve_security``."""
     ev = events.with_row_index("_eid")
-    sec = _resolve_security(ev.select("_eid", "ticker", "event_date"), tmap, current_ticker)
+    cash = "cash_amount" in ev.columns and "close" in bars.columns
+    cols = ["_eid", "ticker", "event_date"]
+    sec = _resolve_security(
+        ev.select(*cols, pl.col("cash_amount").alias("value")) if cash else ev.select(cols),
+        tmap,
+        current_ticker,
+        closes=bars.select("security_id", "date", "close") if cash else None,
+    )
     keys = bars.select("security_id", pl.col("date").alias("bar_date")).sort("bar_date")
     prev = keys.select(
         "security_id",

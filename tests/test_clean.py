@@ -216,12 +216,14 @@ def test_events_follow_the_security():
 
 
 def test_current_ticker_records_never_override_own_records():
-    """HomeStreet (HMST) became MCHB in 2025; MCHB's 2012 records are another company's."""
+    """HomeStreet (HMST) became MCHB in 2025; MCHB's 2012 records are another company's (the old
+    Mechanics Bank's: $85 a share on a $25 stock)."""
     bars = pl.DataFrame(
         {
-            "ticker": ["HMST", "HMST", "MCHB"],
-            "date": [date(2012, 3, 7), date(2012, 5, 23), date(2025, 9, 2)],
-            "security_id": ["H"] * 3,
+            "ticker": ["HMST", "HMST", "HMST", "MCHB"],
+            "date": [date(2012, 3, 6), date(2012, 3, 7), date(2012, 5, 23), date(2025, 9, 2)],
+            "security_id": ["H"] * 4,
+            "close": [25.0, 25.0, 25.0, 30.0],
         }
     )
     tmap = _tmap(
@@ -232,12 +234,45 @@ def test_current_ticker_records_never_override_own_records():
         {
             "ticker": ["HMST", "MCHB"],
             "event_date": [date(2012, 5, 23), date(2012, 3, 7)],
-            "v": [0.11, 85.0],
+            "cash_amount": [0.11, 85.0],
         }
     )
-    out, st = prices._asof_to_bars(events, bars, tmap, ["v"])
-    assert out["v"].to_list() == [0.11]
+    out, st = prices._asof_to_bars(events, bars, tmap, ["cash_amount"])
+    assert out["cash_amount"].to_list() == [0.11]
     assert st == {"unmatched": 1, "via_current_ticker": 0}
+
+
+def test_current_ticker_guard_is_point_in_time():
+    """CenturyLink: CTL records to 2010, its 2011-2020 history filed under LUMN (the line's later
+    ticker). Atlantica: 2015 records under AY, ABY records from 2016. Neither is dropped by own
+    records at other dates; a LUMN record within 100 days after a CTL one is (a parallel
+    stream)."""
+    days = [date(2010, 12, 3), date(2010, 12, 20), date(2011, 6, 2), date(2015, 8, 26), date(2016, 3, 1)]
+    bars = pl.DataFrame(
+        {
+            "ticker": ["CTL", "CTL", "CTL", "ABY", "ABY"],
+            "date": days,
+            "security_id": ["C", "C", "C", "A", "A"],
+            "close": [40.0] * 5,
+        }
+    )
+    tmap = _tmap(
+        ("C", "CTL", date(2004, 1, 2), date(2020, 9, 17)),
+        ("C", "LUMN", date(2020, 9, 18), date(2026, 1, 2)),
+        ("A", "ABY", date(2014, 6, 13), date(2017, 11, 10)),
+        ("A", "AY", date(2017, 11, 13), date(2026, 1, 2)),
+    )
+    events = pl.DataFrame(
+        {
+            "ticker": ["CTL", "LUMN", "LUMN", "AY", "ABY"],
+            "event_date": days,
+            "cash_amount": [0.725, 0.725, 0.725, 0.4, 0.4],
+        }
+    )
+    out, st = prices._asof_to_bars(events, bars, tmap, ["cash_amount"])
+    got = sorted(zip(out["security_id"].to_list(), out["event_date"].to_list(), strict=True))
+    assert got == [("A", days[3]), ("A", days[4]), ("C", days[0]), ("C", days[2])]
+    assert st["via_current_ticker"] == 2
 
 
 def test_infer_missing_split():

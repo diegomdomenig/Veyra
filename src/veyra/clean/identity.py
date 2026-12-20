@@ -141,6 +141,12 @@ IDENTITY_BREAKS: tuple[tuple[str, str, str, str, str], ...] = (
     # (QVCA, 27.93 -> 27.93), which MANUAL_LINKS joins. The linker had LVNTA run on as QRTEA
     # on the shared CIK (53.42 -> 27.39, -48.7%). 2026-12-18.
     ("LVNTA@2012-08-10", "2018-03-12", "QRTEA", "LVNTA", "Liberty Ventures redeemed into GCI Liberty; QRTEA is QVCA renamed"),
+    # Mergers in which the legal acquirer took the target's ticker the day after the target's
+    # last bar, while the target's holders were paid in acquirer shares at a ratio far from 1
+    # (2026-12-18, the fix-9 scan: TCF's +92.6% and AM's -47.4% were the exchange ratio, not
+    # returns). The target stops (a merger delisting); ``MANUAL_LINKS`` runs the acquirer on.
+    ("TCB@2004-01-02", "2019-08-01", "TCF", "TCF", "old TCF Financial merged into Chemical Financial (0.5081 per share); TCF is Chemical renamed"),
+    ("AM@2014-11-05", "2019-03-13", "AM", "AM", "Antero Midstream Partners LP bought by AMGP (1.635 shares + $3.415); AM is AMGP renamed"),
     # False links on price continuity (2026-12-17).
     ("DTHK@2004-01-02", "2004-05-04", "ADSX", "DTHK", "DigitalThink bought by Convergys; ADSX is Applied Digital"),
     ("VANS@2004-01-02", "2004-07-01", "WCG", "VANS", "Vans bought by VF for cash; WCG is WellCare's IPO"),
@@ -248,6 +254,8 @@ MANUAL_LINKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("NEWM", "2019-11-19", "GCI", "2019-11-20", "New Media Investment renamed Gannett Co (CIK 1579684)"),
     ("ERI", "2020-07-20", "CZR", "2020-07-21", "Eldorado Resorts renamed Caesars Entertainment Inc (CIK 1590895)"),
     ("CFCO", "2017-11-30", "FG", "2017-12-01", "CF Corp renamed FGL Holdings (CIK 1668428)"),
+    ("CHFC", "2019-07-31", "TCF", "2019-08-01", "Chemical Financial renamed TCF Financial Corp (CIK 19612; 42.04 -> 41.18)"),
+    ("AMGP", "2019-03-12", "AM", "2019-03-13", "Antero Midstream GP renamed Antero Midstream Corp (CIK 1623925; 12.54 -> 12.54)"),
     # The long-gap rule cuts a line no FIGI or CIK bridges; this one is one company.
     ("DNJR", "2019-11-04", "DNJR", "2020-03-25", "Golden Bull Limited, halted Nov 2019 to Mar 2020 (later Bit Digital)"),
     # SPACs whose lines the long-gap rule ends at the merger: on the CIK alone the linker can
