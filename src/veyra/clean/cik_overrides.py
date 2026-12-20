@@ -337,6 +337,14 @@ CIK_OVERRIDES: tuple[tuple[str, str | None, str], ...] = (
     ("WAGE@2012-05-10", "0001158863", "WageWorks; was 0001350381 InnerWorkings"),
     ("WPT@2013-08-09", "0001574963", "World Point Terminals; was none"),
     ("SDRL@2022-10-14", "0001737706", "Seadrill Ltd, re-listed 2022 (cut from ALPpQ@2017-09-12, which carried Alabama Power's 0000003153)"),
+    # Point-in-time company review (2026-12-19, ``research.panel.company_keys``). A master CIK
+    # that passed the name check but is another company's: Varian Inc. carried Varian
+    # Medical's, so the two were one company and only one tradable while both were members.
+    ("VARI@2004-01-02", "0001079028", "Varian Inc (acquired by Agilent 2010); was 0000203527 VARIAN MEDICAL SYSTEMS INC"),
+    # Lines that ran on as the merged company under the other party's CIK; their own
+    # pre-merger CIK Massive gave as a 13F filer's (Westfield Capital): dated, see DATED_CIKS.
+    ("WCN@2004-01-02", "0001318220", "Waste Connections Inc (Progressive Waste renamed, 2016-06-01); was the same; dated, see DATED_CIKS"),
+    ("WMGI@2004-01-02", "0001492658", "Wright Medical Group NV (Tornier renamed, 2015-10-01); was the same; dated, see DATED_CIKS"),
 )  # fmt: skip
 
 # Non-master (security, CIK) pairs that pass the name check in ``sec.ciks`` but belong to
@@ -366,6 +374,13 @@ CIK_REJECTS: tuple[tuple[str, str, str], ...] = (
     # the acquirer's line from the snapshots of the shared ticker, and the reverse.
     ("CHFC@2004-01-02", "0000814184", "old TCF Financial; the TCF segment from 2019-08-01 is Chemical renamed"),
     ("AM@2014-11-05", "0001623925", "Antero Midstream GP / Corp; the AM LP line ends 2019-03-12"),
+    # Point-in-time company review (2026-12-19): CIKs that would make a line another company
+    # than its siblings on a date (``research.panel.company_keys``).
+    ("VARI@2004-01-02", "0000203527", "Varian Medical Systems; the line is Varian Inc (0001079028)"),
+    ("LINTA@2006-05-10", "0001669600", "Liberty Expedia Holdings (from 2016); the line is Liberty Interactive / QVC Group (0001355096)"),
+    ("LMDIA@2008-03-04", "0000869614", "an older Liberty Media Corporation filer; Liberty Entertainment was a tracking stock of 0001355096"),
+    ("FWONK@2017-01-25", "0000869614", "an older Liberty Media Corporation filer; the line is Liberty Media Corp (0001560385)"),
+    ("FWONA@2017-01-25", "0000869614", "an older Liberty Media Corporation filer; the line is Liberty Media Corp (0001560385)"),
 )  # fmt: skip
 
 # Securities with two issuer CIKs in their life, each valid only in its window (filing
@@ -377,6 +392,14 @@ DATED_CIKS: tuple[tuple[str, str, str, str, str], ...] = (
     ("ANR@2005-02-15", "0001301063", "2009-07-31", "2016-12-31", "Foundation Coal Holdings, renamed Alpha Natural Resources at the merger"),
     ("SDRL@2010-04-15", "0001351413", "2010-01-01", "2018-07-01", "Seadrill Ltd (old), to the 2018 restructuring"),
     ("SDRL@2010-04-15", "0001737706", "2018-07-02", "2020-12-31", "Seadrill Ltd (new SDRL Ltd), listed 2018-07-02"),
+    # Point-in-time company review (2026-12-19): the line ran on as the merged company, whose
+    # CIK is the other party's; before the merger it was its own issuer, which Massive gives
+    # as a 13F filer's CIK (Westfield Capital), so it had no CIK of its own and the two
+    # members were one company.
+    ("WCN@2004-01-02", "0001057058", "2004-01-01", "2016-06-01", "Waste Connections Inc (Delaware), to its merger with Progressive Waste (BIN)"),
+    ("WCN@2004-01-02", "0001318220", "2016-06-02", "2099-12-31", "Progressive Waste Solutions, renamed Waste Connections at the merger"),
+    ("WMGI@2004-01-02", "0001137861", "2004-01-01", "2015-10-01", "Wright Medical Group Inc, to its merger with Tornier (TRNX)"),
+    ("WMGI@2004-01-02", "0001492658", "2015-10-02", "2020-12-31", "Tornier NV, renamed Wright Medical Group NV at the merger"),
 )  # fmt: skip
 
 

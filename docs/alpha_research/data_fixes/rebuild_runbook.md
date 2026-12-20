@@ -32,6 +32,7 @@ The fixes are in code (merged into main 2026-12-17, with decision 12; the top-20
 | Return across a long pause is unknown (code review) | `prices.MAX_GAP_SESSIONS` (30) | The first bar more than 30 sessions after its security's previous bar is `ret_unknown` (flag `gap_unvalued`); `tr_index` stays flat there. About 3,100 bars, 0 on member sessions. |
 | Spinoff parents linked to their old line (code review) | `identity.PARENT_LINKS` | 18 links (`link_reason` "spinoff_parent"): VIA/VIA.B→CBS/CBS.A, ACV→SBH, FAF→CLGX, ALEX→MATX, NWS/NWSA→FOX/FOXA, GCI→TGNA, ENR→EPC, MSG→MSGN, AA→ARNC→HWM, DLPH→APTV, IR→TT, AAN→PRG, BAM→BN, MSGE→SPHR, LAC→LAAC. The link bar's return is null unless a spinoff factor values it. Two more no-gap spinoff breaks: AA 2016-11-01 (Alcoa Corp) and FOXA/FOX 2019-03-19 (Fox Corp). Acquirers that took the target's ticker joined by hand: GDI→IR, NEWM→GCI, ERI→CZR, CFCO→FG (CIK override for CFCO@2016-07-20). |
 | TMST in January 2016, and AROC in March 2020 | `data_fixes/split_review.csv` | Both are real moves. No change. |
+| Point-in-time company for the panel's `primary` line (2026-12-19) | `research/panel.company_keys`, `sec.ciks` `filer_since`, `cik_overrides` (VARI; WCN and WMGI dated; 5 rejects) | Lines that later came to share a CIK through a merger are two companies until then: 15 pairs, 795 member-months (593 from 2008) gain a primary line. See "Point-in-time company" below and `company_pit_review.csv`. |
 
 Hand-list rows keyed to an id from before a re-cut follow the bar to its new security (`identity.resolve_ids`): the Liberty Capital split (`UNVALUED_ACTIONS`, L@2004-01-02, 2008-03-04) moves to LCAPA@2006-05-10, and the Envision factor (`MANUAL_FACTORS`, ASCA@2004-01-02, 2016-12-02) moves to EVHC@2013-08-14.
 
@@ -199,6 +200,26 @@ Finish with the stale-id check over all of `data/clean` and `data/research`: no 
 - Rebuild the research panel with the decision 12 code: start January 2008 for `ex`, float32 fields, and the 4-year lookback cap.
 - `research/panel.py` reads `delistings.load()` and the `identity_break` flags from the bars. After the re-cut no bar is flagged; the old lines simply stop, and the delisting return is booked on their first missing session.
 - Re-run the pilot and the dozen alphas that decision 12 names for the float32 comparison. Expect small changes from the corrected data itself, separate from precision: the re-cut securities, the 5 performance stops, the UCO and TIWI bars, and fundamentals under corrected CIKs.
+
+## Point-in-time company (2026-12-19)
+
+The panel keeps one tradable (`primary`) line per company. The company used to be the latest CIK of each security (the master CIK), which also joins two companies that a later merger put under one CIK. While both were members only the better-ranked one was tradable, for every alpha: ACE and old Chubb (2,034 sessions from 2008), Johnson Controls and Tyco (2,204), Knight and Swift (1,467), IAC and Match (922), BancorpSouth and Cadence (904), HRG and Spectrum Brands (755), Tornier and Wright Medical (210), and 8 more.
+
+What changed:
+- `panel.company_keys`: two lines of one latest CIK are one company on a formation date only if they carried the same CIK then. A line's CIK at the date comes from its own windows in `security_ciks` (name-checked monthly records and the dated hand rows): a window holding the date; else the last window before it; else the line's latest CIK, if that CIK already filed with EDGAR (SBC before its first record); else the line joins its company's line that holds the latest CIK, or its best-ranked line (GOOGL before its first record, while GOOG was Google Inc.). A window counts only from its CIK's first EDGAR filing, so a record that gives an old line a later company's CIK is ignored before that company existed. Lines with different latest CIKs are never joined; nothing is newly merged.
+- `sec.ciks.build` adds `filer_since` (each CIK's first EDGAR filing, from the cached submissions; it fetches only documents not cached) to `security_ciks.parquet`.
+- `cik_overrides`: VARI@2004-01-02 (Varian Inc.) had Varian Medical's CIK as its master: now 0001079028, and the 0000203527 pair is rejected. WCN@2004-01-02 and WMGI@2004-01-02 ran on as the merged company under the other party's CIK, and Massive gave their own pre-merger CIK as Westfield Capital's (a 13F filer): both are dated (Waste Connections 0001057058 to 2016-06-01; Wright Medical Group 0001137861 to 2015-10-01). Rejected as records of another filer: LINTA 0001669600 (Liberty Expedia), LMDIA, FWONK and FWONA 0000869614 (an older Liberty Media Corporation filer). FWONA's and most of FWONK's rows are holdout-year records: a data-only change.
+- Panel `CACHE_VERSION` 11; `security_ciks.parquet` is now in the panel's input stamp.
+
+Which steps pick it up: step 1 (the VARI, WCN and WMGI master CIKs), step 4 (the universe's `cik` column: VARI's changes), step 5 (`sec.ciks.build`: rejects, dated rows, `filer_since`), step 8 (the panel). The panel reads `security_ciks.parquet`, so build it after step 5. Without the file it warns and falls back to the latest CIK.
+
+Check after rebuilding:
+- `security_ciks.parquet` has a `filer_since` column, null only for CIKs EDGAR does not know. WCN@2004-01-02 and WMGI@2004-01-02 have exactly two `dated` rows each; VARI@2004-01-02 has 0001079028 and no 0000203527; LINTA@2006-05-10 has no 0001669600; LMDIA, FWONK and FWONA have no 0000869614.
+- `panel.company_keys(universe.load(2000).filter("member"), panel.security_ciks())` against the latest-CIK grouping: about 795 member-months (593 from 2008) gain a primary line and none loses one; the 15 pairs split are those of `company_pit_review.csv` with `verdict` = split, each only before its merger (ANR/FCL are one company on the merger-day formation, 2009-07-31, with ANR primary).
+- The 35 other groups (share classes: GOOG/GOOGL, BRK.A/BRK.B, FOX/FOXA, NWS/NWSA, LEN/LEN.B, HEI/HEI.A, DISCA/DISCK, LBTYA/LBTYK, Z/ZG, UA/UAA...; Liberty tracking stocks) keep one primary line in every month.
+- In the panel, ACE@2004-01-02 and CB@2004-01-02 are both `primary` on their member sessions from 2008 until ACE's last bar (2016-01-14), JCI@2004-01-02 and TYC@2004-01-02 until TYC's (2016-09-02), KNGT@2004-01-02 and SWFT@2010-12-16 until SWFT's (2017-09-08).
+
+Not changed: `Panel.cik` stays the latest CIK of each security. Alphas that exclude same-company pairs or key fundamentals by it (`pairs.py`, several r2 modules such as `px_stat_arb` and `cross_source`, `fundamentals.market_cap`) still treat the 15 pairs as one company before their merger, and `sec.ciks.for_ids` still pools their CIK histories (ACE reads Chubb Corp's filings and old Chubb reads ACE's before 2016).
 
 ## Not applied yet (coordinator handles during the rebuild)
 

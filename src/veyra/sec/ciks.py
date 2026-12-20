@@ -169,6 +169,31 @@ def edgar_names(ciks: list[str], workers: int = 8) -> dict[str, list[str]]:
         return dict(zip(ciks, ex.map(lambda c: _fetch_names(client, c), ciks), strict=True))
 
 
+def first_filing(doc: dict) -> date | None:
+    """The date of a submissions document's oldest filing: the earliest ``filingFrom`` of its
+    extra pages, or the oldest of its recent filings."""
+    f = doc.get("filings") or {}
+    days = [x.get("filingFrom") for x in f.get("files") or [] if x.get("filingFrom")]
+    recent = (f.get("recent") or {}).get("filingDate") or []
+    days += [min(recent)] if recent else []
+    return date.fromisoformat(min(days)) if days else None
+
+
+def filer_since(ciks: list[str], workers: int = 8) -> pl.DataFrame:
+    """(cik, filer_since): each CIK's first EDGAR filing (``first_filing``; null when EDGAR
+    has none). A CIK cannot be a security's issuer before it (``research.panel.company_keys``:
+    Alphabet before 2015, a Massive record giving an old line a later company's CIK). Reads
+    the cached submissions; fetches only documents not cached yet."""
+    from veyra.sec.client import SecClient
+
+    with SecClient() as client, ThreadPoolExecutor(max_workers=workers) as ex:
+        docs = ex.map(lambda c: first_filing(submissions_page(client, f"CIK{c}.json")), ciks)
+        return pl.DataFrame(
+            {"cik": ciks, "filer_since": list(docs)},
+            schema={"cik": pl.String, "filer_since": pl.Date},
+        )
+
+
 def _members() -> list[str]:
     """Securities that were ever universe members: the only ones fundamentals are used for."""
     u = pl.read_parquet(config.universe_path(),
@@ -177,7 +202,8 @@ def _members() -> list[str]:
 
 
 def build() -> pl.DataFrame:
-    """CIKs of every security that was ever a universe member."""
+    """CIKs of every security that was ever a universe member, with each CIK's first EDGAR
+    filing (``filer_since``)."""
     tm = pl.read_parquet(
         config.DATA_DIR / "clean" / "ticker_map.parquet",
         columns=["security_id", "ticker", "start_date", "end_date"],
@@ -226,6 +252,7 @@ def build() -> pl.DataFrame:
     log.info("security CIKs: %d rejected on name (%d master)", rej.height,
              rej["master"].sum())  # fmt: skip
     out = reviewed_rows(out.filter(pl.col("name_ok")).drop("name_ok"), tm)
+    out = out.join(filer_since(out["cik"].unique().sort().to_list()), on="cik", how="left")
     write_parquet_atomic(out, PATH)
     return out
 

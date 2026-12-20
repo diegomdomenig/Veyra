@@ -1,0 +1,51 @@
+tickers,security_ids,latest_cik,verdict,months_together,first_month,last_month,months_split,split_first,split_last,sessions_split,sessions_split_2008,newly_primary,fix,note
+JCI/TYC,JCI@2004-01-02 TYC@2004-01-02,0000833444,split,141,2004-12-31,2016-08-31,141,2004-12-31,2016-08-31,2958,2204,JCI@2004-01-02 TYC@2004-01-02,rule,Johnson Controls Inc (0000053669) and Tyco (0000833444) until the 2016-09-02 merger; the JCI line runs on as Johnson Controls International under Tyco's CIK
+ACE/CB,ACE@2004-01-02 CB@2004-01-02,0000896159,split,133,2004-12-31,2015-12-31,133,2004-12-31,2015-12-31,2788,2034,ACE@2004-01-02 CB@2004-01-02,rule,ACE Ltd (0000896159) and Chubb Corp (0000020171) until ACE bought Chubb 2016-01-14; the CB line runs on as Chubb Ltd under ACE's CIK (identity question, not changed here: the CB line's 2016-01-15 bar goes from old Chubb to Chubb Ltd, ret -14.0%)
+BIN/WCN,BIN@2009-06-05 WCN@2004-01-02,0001318220,split,70,2010-08-31,2016-05-31,70,2010-08-31,2016-05-31,1468,1468,BIN@2009-06-05,DATED_CIKS,"Progressive Waste (0001318220) and Waste Connections Inc (0001057058) until the 2016-06-01 merger; WCN had a 13F filer's CIK in Massive, now dated"
+KNX/SWFT,KNGT@2004-01-02 SWFT@2010-12-16,0001492691,split,70,2011-11-30,2017-08-31,70,2011-11-30,2017-08-31,1467,1467,KNGT@2004-01-02 SWFT@2010-12-16,rule,Knight Transportation (0000929452) and Swift (0001492691) until the 2017-09-08 merger
+VAR/VARI,VAR@2004-01-02 VARI@2004-01-02,0000203527,split,65,2004-12-31,2010-04-30,65,2004-12-31,2010-04-30,1361,607,VARI@2004-01-02,CIK_OVERRIDES + CIK_REJECTS,Varian Medical (0000203527) and Varian Inc (0001079028): VARI carried Varian Medical's CIK; different companies throughout
+MRK/SGP,MRK@2004-01-02 SGP@2004-01-02,0000310158,split,59,2004-12-31,2009-10-30,59,2004-12-31,2009-10-30,1237,483,SGP@2004-01-02,rule,Merck (0000064978) and Schering-Plough (0000310158) until the 2009-11-03 merger (Schering-Plough renamed Merck)
+AMR/LCC,AMR@2004-01-02 LCC@2005-09-27,0000006201,split,45,2006-09-29,2011-06-30,45,2006-09-29,2011-06-30,941,627,AMR@2004-01-02 LCC@2005-09-27,rule,AMR (0000006201) and US Airways (0000701345) until the 2013-12-09 merger
+IAC/MTCH,IACI@2004-01-02 MTCH@2015-11-19,0000891103,split,44,2016-11-30,2020-06-30,44,2016-11-30,2020-06-30,922,922,MTCH@2015-11-19,rule,IAC (0000891103) and Match Group (0001575189) until the 2020-06-30 separation
+BXS/CADE,BXS@2004-01-02 CADE@2017-04-13,0001299939,split,43,2018-03-29,2021-09-30,43,2018-03-29,2021-09-30,904,904,BXS@2004-01-02 CADE@2017-04-13,rule,"BancorpSouth (0000701853, then 0001299939) and Cadence Bancorporation (0001614184) until the 2021-10-29 merger"
+ANR/FCL,ANR@2005-02-15 FCL@2004-12-09,0001301063,split,43,2006-01-31,2009-07-31,42,2006-01-31,2009-06-30,881,399,ANR@2005-02-15 FCL@2004-12-09,rule (DATED_CIKS),Alpha Natural Resources (0001310243) and Foundation Coal (0001301063) until the 2009-07-31 merger; one company on the merger-day formation
+SPB/HRG,SPB@2010-03-18 ZAP@2004-01-02,0000109177,split,36,2015-07-31,2018-06-29,36,2015-07-31,2018-06-29,755,755,ZAP@2004-01-02,rule,Spectrum Brands Holdings (0001487730) and HRG Group (0000109177) until the 2018-07-13 merger
+PBNY/STL,PBCP@2004-01-02 STL@2004-01-02,0001070154,split,17,2008-11-28,2010-03-31,17,2008-11-28,2010-03-31,356,356,PBCP@2004-01-02 STL@2004-01-02,rule,Provident New York Bancorp (0001070154) and Sterling Bancorp (0000093451) until the 2013-10-31 merger (identity question, not changed here: the STL line's 2013-11-01 bar goes from old Sterling to Provident renamed Sterling, ret -20.2%)
+SBC/T,SBC@2004-01-02 T@2004-01-02,0000732717,split,11,2004-12-31,2005-10-31,11,2004-12-31,2005-10-31,231,0,T@2004-01-02,rule,SBC Communications (0000732717) and AT&T Corp (0000005907) until the 2005-11-18 merger; before the panel start
+TRNX/WMGI,TRNX@2011-02-03 WMGI@2004-01-02,0001492658,split,10,2014-12-31,2015-09-30,10,2014-12-31,2015-09-30,210,210,TRNX@2011-02-03,DATED_CIKS,"Tornier (0001492658) and Wright Medical Group Inc (0001137861) until the 2015-10-01 merger; WMGI had a 13F filer's CIK in Massive, now dated"
+NTLI/TLWT,NTLI@2004-01-02 TLWT@2004-07-19,0001270400,split,9,2005-06-30,2006-02-28,9,2005-06-30,2006-02-28,189,0,TLWT@2004-07-19,rule,NTL (0000906347) and Telewest (0001270400) until the 2006-03-03 merger; before the panel start
+BRK.A/BRK.B,BRK.A@2004-01-02 BRK.B@2004-01-02,0001067983,unchanged,228,2004-12-31,2023-11-30,0,,,0,0,"",none,share classes of one company
+LBTYA/LBTYK,LBTYA@2004-06-08 LBTYK@2005-09-07,0001570585,unchanged,208,2006-08-31,2023-11-30,0,,,0,0,"",none,share classes of one company
+HEI.A/HEI,HEI.A@2004-01-02 HEI@2004-01-02,0000046619,unchanged,166,2008-11-28,2023-11-30,0,,,0,0,"",none,share classes of one company
+FOXA/FOX,NWS.A@2004-11-12 NWS@2004-01-02,0001308161,unchanged,161,2005-10-31,2019-02-28,0,,,0,0,"",none,share classes of one company
+DISCA/DISCK,DISCA@2005-07-21 DISCK@2008-09-18,0001437107,unchanged,150,2009-10-30,2022-03-31,0,,,0,0,"",none,share classes of one company
+CMCSA/CMCSK,CMCSA@2004-01-02 CMCSK@2004-01-02,0001166691,unchanged,132,2004-12-31,2015-11-30,0,,,0,0,"",none,share classes of one company
+NWS/NWSA,NWS@2013-07-01 NWSA@2013-07-01,0001564708,unchanged,113,2014-07-31,2023-11-30,0,,,0,0,"",none,share classes of one company
+GOOG/GOOGL,GOOG@2004-08-19 GOOGL@2014-04-03,0001652044,unchanged,105,2015-03-31,2023-11-30,0,,,0,0,"",none,share classes of one company
+LBRDA/LBRDK,LBRDA@2014-11-05 LBRDK@2014-11-05,0001611983,unchanged,95,2016-01-29,2023-11-30,0,,,0,0,"",none,share classes of one company
+MOLXA/MOLX,MOLAE@2004-11-17 MOLX@2004-01-02,0000067472,unchanged,94,2006-02-28,2013-11-29,0,,,0,0,"",none,share classes of one company
+Z/ZG,Z@2011-07-20 ZG@2015-08-17,0001617640,unchanged,89,2016-07-29,2023-11-30,0,,,0,0,"",none,share classes of one company
+LGF.B/LGF.A,LGF.B@2016-12-09 LGF@2004-01-02,0000929351,unchanged,73,2017-11-30,2023-11-30,0,,,0,0,"",none,share classes of one company
+UAA/UA,UAA@2016-12-07 UARM@2005-11-18,0001336917,unchanged,73,2017-11-30,2023-11-30,0,,,0,0,"",none,share classes of one company
+LEN.B/LEN,LEN.B@2004-01-02 LEN@2004-01-02,0000920760,unchanged,71,2004-12-31,2023-11-30,0,,,0,0,"",none,share classes of one company
+VIAB/VIA,VIA.B@2006-01-03 VIA@2006-01-03,0001339947,unchanged,67,2008-10-31,2014-04-30,0,,,0,0,"",none,share classes of one company
+CWEN.A/CWEN,NYLD.A@2015-05-15 NYLD@2013-07-17,0001567683,unchanged,60,2018-12-31,2023-11-30,0,,,0,0,"",none,share classes of one company
+LILA/LILAK,LILA@2015-07-02 LILAK@2015-07-02,0001712184,unchanged,59,2016-07-29,2021-05-28,0,,,0,0,"",none,share classes of one company
+QVCA/LVNTA,LINTA@2006-05-10 LVNTA@2012-08-10,0001355096,unchanged,56,2013-07-31,2018-02-28,0,,,0,0,"",CIK_REJECTS (LINTA 0001669600 Liberty Expedia),tracking stocks of one Liberty issuer: still one company (open question)
+FOX/FOXA,FOX@2019-03-19 FOXA@2019-03-19,0001754301,unchanged,46,2020-02-28,2023-11-30,0,,,0,0,"",none,share classes of one company
+FWONA/FWONK/LSXMA/LSXMK,FWONA@2017-01-25 FWONK@2017-01-25 LSTZA@2009-11-20 LSXMK@2016-04-18,0001560385,unchanged,45,2020-03-31,2023-11-30,0,,,0,0,"",CIK_REJECTS (FWONA/FWONK 0000869614),tracking stocks of one Liberty issuer: still one company (open question)
+CMG.B/CMG,CMG.B@2006-10-13 CMG@2006-01-26,0001058090,unchanged,27,2007-09-28,2009-11-30,0,,,0,0,"",none,share classes of one company
+SPWRB/SPWRA,SPWR@2005-11-17 SPWRA@2008-09-30,0000867773,unchanged,26,2009-09-30,2011-10-31,0,,,0,0,"",none,share classes of one company
+FWONK/LSXMA/LSXMK,FWONK@2017-01-25 LSTZA@2009-11-20 LSXMK@2016-04-18,0001560385,unchanged,26,2018-01-31,2020-02-28,0,,,0,0,"",CIK_REJECTS (FWONK 0000869614),tracking stocks of one Liberty issuer: still one company (open question)
+CENT/CENTA,CENT@2004-01-02 CENTA@2007-02-06,0000887733,unchanged,23,2009-02-27,2010-12-31,0,,,0,0,"",none,share classes of one company
+LMCA/LMCK,LMC.B@2004-01-02 LMCK@2014-07-24,0001560385,unchanged,18,2015-07-31,2016-12-30,0,,,0,0,"",none,tracking stocks of one Liberty issuer: still one company (open question)
+CBS/CBS.A,VIA.B@2004-01-02 VIA@2004-01-02,0000813828,unchanged,18,2004-12-31,2006-05-31,0,,,0,0,"",none,share classes of one company
+GME.B/GME,GME.B@2004-11-15 GME@2004-01-02,0001326380,unchanged,16,2005-10-31,2007-01-31,0,,,0,0,"",none,share classes of one company
+FSL.B/FSL,FSL.B@2004-12-03 FSL@2004-07-16,0001272547,unchanged,13,2005-11-30,2006-11-30,0,,,0,0,"",none,share classes of one company
+LSXMA/LSXMK,LSTZA@2009-11-20 LSXMK@2016-04-18,0001560385,unchanged,10,2017-03-31,2017-12-29,0,,,0,0,"",none,tracking stocks of one Liberty issuer: still one company (open question)
+NMG.A/NMG.B,NMG.A@2004-01-02 NMG.B@2004-01-02,0000819539,unchanged,6,2005-04-29,2005-09-30,0,,,0,0,"",none,share classes of one company
+LINTA/LMDIA,LINTA@2006-05-10 LMDIA@2008-03-04,0001355096,unchanged,3,2009-08-31,2009-10-30,0,,,0,0,"",CIK_REJECTS (LMDIA 0000869614),tracking stocks of one Liberty issuer: still one company (open question)
+MWA.B/MWA,MWA.B@2006-12-15 MWA@2006-05-26,0001350593,unchanged,3,2008-10-31,2008-12-31,0,,,0,0,"",none,share classes of one company
+TDS.S/TDS,TDS.S@2005-05-16 TDS@2004-01-02,0001051512,unchanged,2,2011-11-30,2011-12-30,0,,,0,0,"",none,share classes of one company
+UHAL.B/UHAL,UHALB@2022-11-10 UHALQ@2004-01-02,0000004457,unchanged,2,2023-10-31,2023-11-30,0,,,0,0,"",none,share classes of one company
+MCDT/MCDTA,MCDT@2004-01-02 MCDTA@2004-01-02,0000731502,unchanged,1,2004-12-31,2004-12-31,0,,,0,0,"",none,share classes of one company

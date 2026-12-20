@@ -223,6 +223,115 @@ def sic2_asof(u: pl.DataFrame) -> pl.DataFrame:
     return u.with_columns(sic.fill_null(-1).alias("sic2"))
 
 
+def security_ciks() -> pl.DataFrame | None:
+    """The (security, CIK) windows of ``sec.ciks`` (``security_ciks.parquet``), or ``None``
+    when the table is missing (then ``company_keys`` falls back to the latest CIK)."""
+    from veyra.sec import ciks
+
+    if not ciks.PATH.exists():
+        log.warning("panel: %s missing; one company per latest CIK", ciks.PATH)
+        return None
+    cols = pl.read_parquet_schema(ciks.PATH)
+    want = ["security_id", "cik", "first", "last", "filer_since"]
+    return pl.read_parquet(ciks.PATH, columns=[c for c in want if c in cols])
+
+
+def company_keys(u: pl.DataFrame, sc: pl.DataFrame | None) -> pl.DataFrame:
+    """Add ``company`` to universe rows (formation_date, security_id, cik, rank): the key of
+    the issuer each line had on its formation date, so that two lines are one company only
+    while they are, not because one later took the other's CIK (old Chubb and ACE, which
+    became Chubb Ltd; Johnson Controls and Tyco, which became Johnson Controls
+    International; Knight and Swift; IAC and Match).
+
+    ``cik`` is the security's latest CIK, which joins every line of a company and, wrongly,
+    lines a merger later joined. Lines of one latest CIK are cut apart on a formation date
+    ``f`` by the CIK each carried at ``f``, read from its own windows in ``sc``
+    (``security_ciks``: security_id, cik, first, last; the name-checked monthly records and
+    the hand-dated ``DATED_CIKS``). A window counts only from its CIK's first EDGAR filing
+    (``filer_since``, when present): a CIK cannot be an issuer before it exists (Alphabet's
+    before 2015, a record that gives an older line a later company's CIK). The line's CIK
+    at ``f`` is, in order:
+
+    1. that of a window holding ``f`` (the latest CIK first, then the latest-starting);
+    2. that of the last window ended before ``f`` (the issuer last seen);
+    3. its latest CIK, if a window of it starts after ``f`` and no other window holds or
+       precedes ``f`` (before the line's first record; SBC Communications, renamed AT&T
+       Inc.). Another CIK first seen after ``f`` is no evidence for ``f``: Massive leaves
+       many lines without a CIK for years, then gives a related filer's;
+    4. that of a window with no dates (a latest CIK no monthly record shows);
+    5. unknown: the line joins the line of its latest CIK that holds that CIK at ``f``, or
+       else its best-ranked line with a known CIK (GOOGL before its first record, while
+       GOOG was still Google Inc.).
+
+    ``company`` is the latest CIK and the CIK at ``f``; null where ``cik`` is null. Without
+    ``sc`` (or rows for a line) the line's latest CIK decides, as before."""
+    if sc is None or sc.height == 0:
+        return u.with_columns(pl.col("cik").alias("company"))
+    since = pl.col("filer_since") if "filer_since" in sc.columns else pl.lit(None, pl.Date)
+    w = sc.select(
+        "security_id",
+        pl.col("cik").alias("_c"),
+        pl.col("first").alias("_lo"),
+        pl.col("last").alias("_hi"),
+        since.alias("_since"),
+    )
+    f = pl.col("formation_date")
+    keys = u.filter(pl.col("cik").is_not_null()).select("formation_date", "security_id", "cik")
+    j = (
+        keys.unique()
+        .join(w, on="security_id")
+        .filter(pl.col("_since").is_null() | (pl.col("_since") <= f))
+    )
+    dated = pl.col("_lo").is_not_null() | pl.col("_hi").is_not_null()
+    lo_ok = pl.col("_lo").is_null() | (pl.col("_lo") <= f)
+    hi_ok = pl.col("_hi").is_null() | (pl.col("_hi") >= f)
+    # step and order within the step (lower sorts first)
+    step = (
+        pl.when(dated & lo_ok & hi_ok)
+        .then(1)
+        .when(dated & pl.col("_hi").is_not_null() & (pl.col("_hi") < f))
+        .then(2)
+        .when(dated & (pl.col("_lo") > f))
+        .then(pl.when(pl.col("_c") == pl.col("cik")).then(3))  # other later CIKs: no evidence
+        .otherwise(4)
+    )
+    order = (
+        pl.when(pl.col("_step") == 1)
+        .then(
+            # the latest CIK first, then the latest-starting window
+            pl.when(pl.col("_c") == pl.col("cik"))
+            .then(-(1 << 40))
+            .otherwise(-pl.col("_lo").cast(pl.Int64, strict=False).fill_null(-(1 << 30)))
+        )
+        .when(pl.col("_step") == 2)
+        .then(-pl.col("_hi").cast(pl.Int64))
+        .when(pl.col("_step") == 3)
+        .then(pl.col("_lo").cast(pl.Int64))
+        .otherwise(pl.when(pl.col("_c") == pl.col("cik")).then(0).otherwise(1))
+    )
+    pit = (
+        j.with_columns(step.alias("_step"))
+        .filter(pl.col("_step").is_not_null())
+        .with_columns(order.alias("_ord"))
+        .sort("formation_date", "security_id", "_step", "_ord", "_c")
+        .unique(["formation_date", "security_id"], keep="first", maintain_order=True)
+        .select("formation_date", "security_id", pl.col("_c").alias("_pit"))
+    )
+    out = u.join(pit, on=["formation_date", "security_id"], how="left")
+    grp = ["formation_date", "cik"]
+    holder = (
+        pl.when(pl.col("_pit") == pl.col("cik")).then(pl.col("_pit")).max().over(grp)
+    )  # the latest CIK, if a line of the group carries it at f
+    best = pl.col("_pit").sort_by(pl.col("rank").fill_null(1 << 30)).drop_nulls().first().over(grp)
+    pit_or_join = pl.coalesce(pl.col("_pit"), holder, best, pl.col("cik"))
+    return out.with_columns(
+        pl.when(pl.col("cik").is_null())
+        .then(None)
+        .otherwise(pl.concat_str(pl.col("cik"), pl.lit("|"), pit_or_join))
+        .alias("company")
+    ).drop("_pit")
+
+
 def check_end(end: date | None) -> None:
     """``PermissionError`` if a panel through ``end`` (``None``: all data) would reach the
     sealed holdout: any ``end`` after ``SEALED_END`` while ``config.HOLDOUT_OPEN`` is off."""
@@ -258,11 +367,12 @@ def load(
     if end is not None:
         u = u.filter(pl.col("effective_start") <= end)
     # One line per company: where two classes of one company are members (GOOG/GOOGL,
-    # BRK.A/BRK.B), only the better-ranked one is "primary".
-    u = u.with_columns(
+    # BRK.A/BRK.B), only the better-ranked one is "primary". The company is point in time
+    # (``company_keys``): two lines that later came to share a CIK through a merger stay two.
+    u = company_keys(u, security_ciks()).with_columns(
         (
-            pl.col("cik").is_null()
-            | (pl.col("rank") == pl.col("rank").min().over("formation_date", "cik"))
+            pl.col("company").is_null()
+            | (pl.col("rank") == pl.col("rank").min().over("formation_date", "company"))
         ).alias("primary"),
     )
     days = universe.daily(size).filter(pl.col("date").is_between(first, cal["date"].max()))
@@ -456,7 +566,9 @@ RET_COLS = ("r_on", "r_id", "r_vwap")
 # delisting returns, and the input stamp in the file name.
 # 8 (2026-12-17, decision 12): starts 4 years before the first evaluated session (2008),
 # securities without a member day from then on left out, float fields float32 (``PRECISION``).
-CACHE_VERSION = 10  # bump when the panel's content changes
+# 11 (2026-12-19): the company of ``primary`` is point in time (``company_keys``), from
+# ``security_ciks``, which is now an input of the stamp.
+CACHE_VERSION = 11  # bump when the panel's content changes
 
 
 def input_stamp(end: date | None = DEV_END, size: int = universe.SIZE, ticks: bool = True) -> str:
@@ -464,7 +576,8 @@ def input_stamp(end: date | None = DEV_END, size: int = universe.SIZE, ticks: bo
     clean bars (path, size and modification time of every part through ``end``'s year), the
     tick-trade summary parts the session VWAP reads (path, size and modification time of the
     monthly files of the years ``trades.scan`` opens, through ``end``'s year: a re-keyed or
-    rebuilt part changes the stamp), the universe file and the delisting table, and the
+    rebuilt part changes the stamp), the universe file, the delisting table and the security
+    CIKs (``company_keys``), and the
     tick-trade manifest (its rows through ``end``: session, spec, status, fetch time). Missing
     inputs hash as missing. ``ticks=False`` leaves the manifest out (the file-name stamp, see
     ``cache_path``), not the parts."""
@@ -497,6 +610,9 @@ def input_stamp(end: date | None = DEV_END, size: int = universe.SIZE, ticks: bo
         h.update(man.select(cols).sort("session_date").write_csv().encode())
     stat(config.universe_path(size))
     stat(delistings.PATH)
+    from veyra.sec import ciks
+
+    stat(ciks.PATH)
     return h.hexdigest()
 
 
