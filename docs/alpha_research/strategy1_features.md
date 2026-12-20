@@ -6,6 +6,9 @@ cross-sectional z-score of forward returns, then a mapping to positions with liq
 short-borrow limits). It is not meant to be traded. If a good strategy comes out of it, that is a
 bonus.
 
+Fund size for strategy 1: **$10M** (owner, 2026-12-19). It sets the ADV caps and the impact
+costs. The cost model's library default (`research.costs.AUM`, $100M) stays unchanged.
+
 Gross Sharpe below is the headline (market+style neutral) h0 book on the pre-rebuild panel
 (`panel_v10`): `ex` = 2012-2021, `cf` = 2022-2023 (one logged look). PR2 had no cf view. All 35
 are re-scored on the rebuilt panel after the 2026-12-19 data-fix batch, so these numbers will
