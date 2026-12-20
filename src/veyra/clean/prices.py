@@ -44,6 +44,12 @@ after it, 8 of 1,062 are beyond 10% (each checked as a real move) and none beyon
 (``ret_unknown`` instead), and every changed split day is reviewed one by one
 (``docs/alpha_research/data_fixes/split_review.csv``).
 
+Spinoff review (2026-12-19, ``docs/alpha_research/data_fixes/spinoff_review.csv``): spinoff
+ex-days and splits that Massive and the derived factors miss (BAX 2015-07-01 -44.4%, HPQ
+2015-11-02 -48.7%, CNI's 2:1 split 2013-12-02) are valued by hand in ``MANUAL_FACTORS`` (the
+parent's distribution ratio times the spinoff's first regular-way close), ``SPLIT_OVERRIDES``
+(missed splits) or, where no price values the distribution, ``UNVALUED_ACTIONS``.
+
 Raw dollar volume (``dollar_volume = vwap * volume``) needs no adjustment.
 Layout: ``data/clean/bars/YYYY/part-N.parquet``; read with ``scan()``.
 """
@@ -119,6 +125,268 @@ MANUAL_FACTORS: tuple[tuple[str, str, float, str], ...] = (
      "Envision Healthcare Holdings into AmSurg (Envision Healthcare Corp), 0.334 per share"),
     ("UCO@2004-01-02", "2015-11-04", (12.60 + 0.5 * 15.37) / 12.60,
      "Exterran Corp spinoff, 1 EXTN per 2 EXH (EXTN closed 15.37); EXH became Archrock (AROC)"),
+    # Spinoff review (2026-12-19, docs/alpha_research/data_fixes/spinoff_review.csv): ex-days
+    # still at split factor 1, valued with the parent's distribution ratio (EDGAR) and the
+    # spinoff's first regular-way close; two missing special cash distributions likewise.
+    # Notes give the bar's return before -> after.
+    ("DISH@2004-01-02", "2008-01-02", 1 + 1 / 5 * 32.59 / 32.10,
+     "EchoStar spinoff, 1 SATS per 5 DISH (SATS closed 32.59, DISH 32.10): -14.9% -> +2.4%"),
+    ("INSP@2004-01-02", "2008-01-09", 1 + 9.00 / 8.61,
+     "special cash dividend of $9.00 per share, missing from Massive's dividends (INSP closed "
+     "8.61): -51.9% -> -1.6%"),
+    ("BLC@2004-01-02", "2008-02-11", 1 + 1 / 5 * 14.40 / 13.24,
+     "A. H. Belo spinoff, 1 AHC per 5 BLC (AHC closed 14.40, BLC 13.24): -19.1% -> -1.5%"),
+    ("CEY@2004-01-02", "2008-07-03", 1 + 1 / 2 * 31.30 / 20.14,
+     "Lender Processing Services spinoff, 1 LPS per 2 FIS (LPS closed 31.30, FIS 20.14): -45.9% -> "
+     "-3.9%"),
+    ("FTI@2004-01-02", "2008-08-01", 1 + 0.216 * 13.15 / 58.43,
+     "John Bean Technologies spinoff, 0.216 JBT per FTI share (JBT closed 13.15, FTI 58.43): -5.4% "
+     "-> -0.8%"),
+    ("PCH@2004-01-02", "2008-12-17", 1 + 1 / 3.5 * 15.50 / 26.09,
+     "Clearwater Paper spinoff, 1 CLW per 3.5 PCH (CLW closed 15.50, PCH 26.09): -10.0% -> +5.3%"),
+    ("PDLI@2004-01-02", "2008-12-19", 1 + 1 / 5 * 13.00 / 6.75,
+     "Facet Biotech spinoff, 1 FACT per 5 PDLI (FACT closed 13.00, PDLI 6.75): -25.0% -> +3.9%"),
+    ("MYGN@2004-01-02", "2009-07-01", 1 + 1 / 4 * 4.03 / 26.02,
+     "Myriad Pharmaceuticals spinoff (the rest of the -27% is a real move), 1 MYRX per 4 MYGN "
+     "(MYRX closed 4.03, MYGN 26.02): -27.0% -> -24.2%"),
+    ("OCN@2004-01-02", "2009-08-10", 1 + 1 / 3 * 12.20 / 10.13,
+     "Altisource spinoff, 1 ASPS per 3 OCN (ASPS closed 12.20, OCN 10.13): -24.5% -> +5.9%"),
+    ("TWX@2004-01-02", "2009-12-10", 1 + 1 / 11 * 23.52 / 30.45,
+     "AOL spinoff, 1 AOL per 11 TWX (AOL closed 23.52, TWX 30.45): -2.9% -> +3.9%"),
+    ("CVC@2004-01-02", "2010-02-10", 1 + 1 / 4 * 17.50 / 22.10,
+     "Madison Square Garden spinoff, 1 MSG per 4 CVC (MSG closed 17.50, CVC 22.10): -15.4% -> "
+     "+1.4%"),
+    ("PPDI@2004-01-02", "2010-07-01", 1 + 1 / 12 * 9.85 / 24.49,
+     "Furiex spinoff, 1 FURX per 12 PPDI (FURX closed 9.85, PPDI 24.49): -3.6% -> -0.4%"),
+    ("CVC@2004-01-02", "2011-07-01", 1 + 1 / 4 * 39.85 / 25.96,
+     "AMC Networks spinoff, 1 AMCX per 4 CVC (AMCX closed 39.85, CVC 25.96): -28.3% -> -0.8%"),
+    ("FST@2004-01-02", "2011-10-03", 1 + 0.61248511 * 5.74 / 8.89,
+     "Lone Pine Resources spinoff, 0.61248511 LPR per FST share (LPR closed 5.74, FST 8.89): "
+     "-38.3% -> -13.8%"),
+    ("FO@2004-01-02", "2011-10-04", 1 + 1 * 12.30 / 44.75,
+     "Fortune Brands Home & Security spinoff, 1 FBHS per BEAM share (FBHS closed 12.30, BEAM "
+     "44.75): -17.4% -> +5.3%"),
+    ("IDT@2004-01-02", "2011-10-31", 1 + 1 * 8.30 / 11.50,
+     "Genie Energy spinoff, 1 GNE per IDT share (GNE closed 8.30, IDT 11.50): -44.9% -> -5.1%"),
+    ("MAR@2004-01-02", "2011-11-22", 1 + 1 / 10 * 18.09 / 28.87,
+     "Marriott Vacations Worldwide spinoff, 1 VAC per 10 MAR (VAC closed 18.09, MAR 28.87): -4.5% "
+     "-> +1.5%"),
+    ("WMB@2004-01-02", "2012-01-03", 1 + 1 / 3 * 18.10 / 26.82,
+     "WPX Energy spinoff, 1 WPX per 3 WMB (WPX closed 18.10, WMB 26.82): -18.8% -> -0.5%"),
+    ("SUN@2004-01-02", "2012-01-18", 1 + 0.53046 * 12.86 / 37.07,
+     "SunCoke Energy spinoff, 0.53046 SXC per SUN share (SXC closed 12.86, SUN 37.07): -12.4% -> "
+     "+3.7%"),
+    ("RAH@2004-01-02", "2012-02-06", 1 + 1 / 2 * 26.89 / 75.63,
+     "Post Holdings spinoff, 1 POST per 2 RAH (POST closed 26.89, RAH 75.63): -15.3% -> -0.3%"),
+    ("COP@2004-01-02", "2012-05-01", 1 + 1 / 2 * 32.76 / 56.51,
+     "Phillips 66 spinoff, 1 PSX per 2 COP (PSX closed 32.76, COP 56.51): -21.1% -> +1.8%"),
+    ("MWV@2004-01-02", "2012-05-01", 1 + 0.32986547 * 11.00 / 28.99,
+     "consumer and office products spun off into ACCO, 0.32986547 ACCO per MWV share (ACCO closed "
+     "11.00, MWV 28.99): -8.9% -> +2.5%"),
+    ("CMVT@2004-01-02", "2012-11-01", 1 + 1 / 10 * 29.08 / 3.395,
+     "Comverse Inc spinoff, 1 CNSI per 10 CMVT (CNSI closed 29.08, CMVT 3.395): -48.4% -> -4.3%"),
+    ("COV@2007-07-02", "2013-07-01", 1 + 1 / 8 * 44.00 / 57.41,
+     "Mallinckrodt spinoff, 1 MNK per 8 COV (MNK closed 44.00, COV 57.41): -8.6% -> +0.1%"),
+    ("IDT@2004-01-02", "2013-08-01", 1 + 1 / 2 * 5.67 / 19.27,
+     "Straight Path spinoff, 1 STRP per 2 IDT (STRP closed 5.67, IDT 19.27): -6.8% -> +6.9%"),
+    ("MUR@2004-01-02", "2013-09-03", 1 + 1 / 4 * 37.51 / 59.80,
+     "Murphy USA spinoff, 1 MUSA per 4 MUR (MUSA closed 37.51, MUR 59.80): -11.3% -> +2.6%"),
+    ("IR@2004-01-02", "2013-12-02", 1 + 1 / 3 * 43.14 / 55.56,
+     "Allegion spinoff, 1 ALLE per 3 IR (ALLE closed 43.14, IR 55.56): -22.2% -> -2.1%"),
+    ("DOV@2004-01-02", "2014-03-03", 1 + 1 / 2 * 31.30 / 79.10,
+     "Knowles spinoff, 1 KN per 2 DOV (KN closed 31.30, DOV 79.10): -16.1% -> +0.5%"),
+    ("NOI@2004-01-02", "2014-06-02", 1 + 1 / 4 * 35.50 / 74.19,
+     "NOW Inc spinoff, 1 DNOW per 4 NOV (DNOW closed 35.50, NOV 74.19): -9.4% -> +1.5%"),
+    ("OIS@2004-01-02", "2014-06-02", 1 + 2 * 23.25 / 61.61,
+     "Civeo spinoff, 2 CVEO per OIS share (CVEO closed 23.25, OIS 61.61): -42.7% -> +0.5%"),
+    ("ENSG@2007-11-09", "2014-06-03", 1 + 1 * 20.66 / 29.53,
+     "CareTrust REIT spinoff, 1 CTRE per ENSG share (CTRE closed 20.66, ENSG 29.53): -37.9% -> "
+     "+5.6%"),
+    ("THRX@2004-10-05", "2014-06-03", 1 + 1 / 3.5 * 23.51 / 23.10,
+     "Theravance Biopharma spinoff, 1 TBPH per 3.5 THRX (TBPH closed 23.51, THRX 23.10): -19.4% -> "
+     "+4.1%"),
+    ("TWX@2004-01-02", "2014-06-09", 1 + 1 / 8 * 23.30 / 68.99,
+     "Time Inc spinoff, 1 TIME per 8 TWX (TIME closed 23.30, TWX 68.99): -2.9% -> +1.2%"),
+    ("CHK@2004-01-02", "2014-07-01", 1 + 1 / 14 * 25.06 / 29.24,
+     "Seventy Seven Energy spinoff, 1 SSE per 14 CHK (SSE closed 25.06, CHK 29.24): -5.9% -> -0.2%"),
+    ("FNF@2006-10-25", "2014-07-01", 1 + 0.3333 * 16.54 / 28.59,
+     "FNFV tracking stock distributed, 0.3333 FNFV per FNF share (FNFV closed 16.54, FNF 28.59): "
+     "-12.7% -> +4.1%"),
+    ("TKR@2004-01-02", "2014-07-01", 1 + 1 / 2 * 40.41 / 48.20,
+     "TimkenSteel spinoff, 1 TMST per 2 TKR (TMST closed 40.41, TKR 48.20): -29.0% -> +0.8%"),
+    ("NE@2004-01-02", "2014-08-04", 1 + 1 / 3 * 11.00 / 27.00,
+     "Paragon Offshore spinoff, 1 PGN per 3 NE (PGN closed 11.00, NE 27.00): -13.1% -> -1.3%"),
+    ("LVNTA@2012-08-10", "2014-08-28", 1 + 1 * 36.00 / 38.18,
+     "Liberty TripAdvisor spinoff, 1 LTRPA per LVNTA share (LTRPA closed 36.00, LVNTA 38.18): "
+     "-48.8% -> -0.5%"),
+    ("KMB@2004-01-02", "2014-11-03", 1 + 1 / 8 * 38.45 / 111.36,
+     "Halyard Health spinoff, 1 HYH per 8 KMB (HYH closed 38.45, KMB 111.36): -2.5% -> +1.7%"),
+    ("LMC.B@2004-01-02", "2014-11-05", 1 + 1 / 4 * 50.95 / 35.84,
+     "Liberty Broadband spinoff, 1 LBRDA per 4 LMCA (LBRDA closed 50.95, LMCA 35.84): -26.1% -> "
+     "+0.2%"),
+    ("LMCK@2014-07-24", "2014-11-05", 1 + 1 / 4 * 50.96 / 35.25,
+     "Liberty Broadband spinoff, 1 LBRDK per 4 LMCK (LBRDK closed 50.96, LMCK 35.25): -26.8% -> "
+     "-0.3%"),
+    ("OXY@2004-01-02", "2014-12-01", 1 + 1 / 2.5 * 7.37 / 79.45,
+     "California Resources spinoff (80.1%), 1 CRC per 2.5 OXY (CRC closed 7.37, OXY 79.45): -0.4% "
+     "-> +3.3%"),
+    ("SSP@2004-01-02", "2015-04-01", 1 + 1 / 4 * 8.80 / 24.15,
+     "Journal Media Group spinoff (the special dividend is already in the bar), 1 JMG per 4 SSP "
+     "(JMG closed 8.80, SSP 24.15): -11.5% -> -3.7%"),
+    ("NYLD@2013-07-17", "2015-05-15", 1 + 1 * 24.37 / 24.50,
+     "one class C share per class A share; the line follows the class C ticker, 1 NYLD.A per NYLD "
+     "share (NYLD.A closed 24.37, NYLD 24.50): -48.8% -> +2.1%"),
+    ("BAX@2004-01-02", "2015-07-01", 1 + 1 * 31.50 / 38.86,
+     "Baxalta spinoff, 1 BXLT per BAX share (BXLT closed 31.50, BAX 38.86): -44.4% -> +0.6%"),
+    ("BWC@2010-08-02", "2015-07-01", 1 + 1 / 2 * 19.90 / 24.45,
+     "Babcock & Wilcox Enterprises spinoff, 1 BW per 2 BWXT (BW closed 19.90, BWXT 24.45): -25.5% "
+     "-> +4.9%"),
+    ("DD@2004-01-02", "2015-07-01", 1 + 1 / 5 * 16.51 / 61.43,
+     "Chemours spinoff, 1 CC per 5 DD (CC closed 16.51, DD 61.43): -3.9% -> +1.2%"),
+    ("MAS@2004-01-02", "2015-07-01", 1 + 1 / 9 * 27.00 / 23.77,
+     "TopBuild spinoff, 1 BLD per 9 MAS (BLD closed 27.00, MAS 23.77): -10.9% -> +0.4%"),
+    ("TRS@2007-05-18", "2015-07-01", 1 + 1 / 2.5 * 13.75 / 24.95,
+     "Horizon Global spinoff, 1 HZN per 2.5 TRS (HZN closed 13.75, TRS 24.95): -15.7% -> +2.9%"),
+    ("WPO@2004-01-02", "2015-07-01", 1 + 1 * 399.00 / 693.63,
+     "Cable One spinoff, 1 CABO per GHC share (CABO closed 399.00, GHC 693.63): -35.5% -> +1.6%"),
+    ("BKS@2004-01-02", "2015-08-03", 1 + 0.632 * 13.19 / 17.24,
+     "Barnes & Noble Education spinoff, 0.632 BNED per BKS share (BNED closed 13.19, BKS 17.24): "
+     "-34.4% -> -2.7%"),
+    ("HPQ@2004-01-02", "2015-11-02", 1 + 1 * 14.49 / 13.83,
+     "Hewlett Packard Enterprise spinoff, 1 HPE per HPQ share (HPE closed 14.49, HPQ 13.83): "
+     "-48.7% -> +5.0%"),
+    ("DRI@2004-01-02", "2015-11-10", 1 + 1 / 3 * 20.38 / 54.68,
+     "Four Corners Property Trust spinoff, 1 FCPT per 3 DRI (FCPT closed 20.38, DRI 54.68): -10.9% "
+     "-> +0.2%"),
+    ("GBL@2004-01-02", "2015-12-01", 1 + 1 * 33.20 / 34.90,
+     "Associated Capital spinoff, 1 AC per GBL share (AC closed 33.20, GBL 34.90): -46.7% -> +4.0%"),
+    ("FCAU@2014-10-13", "2016-01-04", 1 + 1 / 10 * 47.39 / 9.00,
+     "Ferrari spinoff, 1 RACE per 10 FCAU (RACE closed 47.39, FCAU 9.00): -35.7% -> -1.8%"),
+    ("GRA@2004-01-02", "2016-02-04", 1 + 1 * 16.90 / 67.95,
+     "GCP Applied Technologies spinoff, 1 GCP per GRA share (GCP closed 16.90, GRA 67.95): -19.5% "
+     "-> +0.5%"),
+    ("CYH@2004-01-02", "2016-05-02", 1 + 1 / 4 * 13.08 / 15.74,
+     "Quorum Health spinoff, 1 QHC per 4 CYH (QHC closed 13.08, CYH 15.74): -17.5% -> -0.4%"),
+    ("RKT@2004-01-02", "2016-05-16", 1 + 1 / 6 * 26.86 / 39.63,
+     "Ingevity spinoff, 1 NGVT per 6 WRK (NGVT closed 26.86, WRK 39.63): -6.9% -> +3.6%"),
+    ("IDT@2004-01-02", "2016-06-02", 1 + 1 / 3 * 4.70 / 12.20,
+     "Zedge spinoff, 1 ZDGE per 3 IDT (ZDGE closed 4.70, IDT 12.20): -16.6% -> -5.8%"),
+    ("APD@2004-01-02", "2016-10-03", 1 + 1 / 2 * 28.00 / 140.57,
+     "Versum Materials spinoff, 1 VSM per 2 APD (VSM closed 28.00, APD 140.57): -6.5% -> +2.8%"),
+    ("JCI@2004-01-02", "2016-10-31", 1 + 1 / 10 * 45.51 / 40.32,
+     "Adient spinoff, 1 ADNT per 10 JCI (ADNT closed 45.51, JCI 40.32): -7.9% -> +2.5%"),
+    ("CAG@2004-01-02", "2016-11-10", 1 + 1 / 3 * 30.33 / 34.30,
+     "Lamb Weston spinoff, 1 LW per 3 CAG (LW closed 30.33, CAG 34.30): -28.3% -> -7.2%"),
+    ("VAR@2004-01-02", "2017-01-30", 1 + 1 / 2.5 * 27.27 / 77.68,
+     "Varex spinoff, 1 VREX per 2.5 VAR (VREX closed 27.27, VAR 77.68): -12.5% -> -0.2%"),
+    ("CTXS@2004-01-02", "2017-02-01", 1 + 0.171844291 * 106.60 / 71.24,
+     "GetGo spun off and merged into LogMeIn, 0.171844291 LOGM per CTXS share (LOGM closed 106.60, "
+     "CTXS 71.24): -21.9% -> -1.8%"),
+    ("HPEw@2015-10-19", "2017-04-03", 1 + 0.086 * 67.95 / 17.57,
+     "Enterprise Services spun off and merged with CSC into DXC, 0.086 DXC per HPE share (DXC "
+     "closed 67.95, HPE 17.57): -25.9% -> -1.2%"),
+    ("GCI@2004-01-02", "2017-06-01", 1 + 1 / 3 * 27.28 / 15.35,
+     "Cars.com spinoff, 1 CARS per 3 TGNA (CARS closed 27.28, TGNA 15.35): -35.3% -> +3.0%"),
+    ("CKH@2004-01-02", "2017-06-02", 1 + 1.007 * 20.59 / 37.43,
+     "SEACOR Marine spinoff, 1.007 SMHI per CKH share (SMHI closed 20.59, CKH 37.43): -39.7% -> "
+     "-6.3%"),
+    ("MET@2004-01-02", "2017-08-07", 1 + 1 / 11 * 61.72 / 48.53,
+     "Brighthouse Financial spinoff, 1 BHF per 11 MET (BHF closed 61.72, MET 48.53): -10.0% -> "
+     "+0.4%"),
+    ("HPEw@2015-10-19", "2017-09-01", 1 + 0.13732611 * 29.15 / 14.31,
+     "software business spun off and merged into Micro Focus (ADS), 0.13732611 MFGP per HPE share "
+     "(MFGP closed 29.15, HPE 14.31): -20.8% -> +1.4%"),
+    ("FNF@2006-10-25", "2017-10-02", 1 + 0.3067225 * 42.00 / 34.40,
+     "Black Knight shares distributed, 0.3067225 BKI per FNF share (BKI closed 42.00, FNF 34.40): "
+     "-27.5% -> -0.4%"),
+    ("NC@2004-01-02", "2017-10-02", 1 + 2 * 30.23 / 32.65,
+     "Hamilton Beach Brands spinoff (class A and class B), 2 HBB per NC share (HBB closed 30.23, "
+     "NC 32.65): -61.9% -> +8.5%"),
+    ("CNX@2004-01-02", "2017-11-29", 1 + 1 / 8 * 23.22 / 13.50,
+     "CONSOL Energy spinoff, 1 CEIX per 8 CNX (CEIX closed 23.22, CNX 13.50): -16.5% -> +1.5%"),
+    ("PNR@2004-01-02", "2018-05-01", 1 + 1 * 22.72 / 44.82,
+     "nVent spinoff, 1 NVT per PNR share (NVT closed 22.72, PNR 44.82): -33.4% -> +0.4%"),
+    ("DOV@2004-01-02", "2018-05-09", 1 + 1 / 2 * 40.91 / 76.89,
+     "Apergy spinoff, 1 APY per 2 DOV (APY closed 40.91, DOV 76.89): -18.0% -> +3.8%"),
+    ("DXC@2017-04-03", "2018-06-01", 1 + 1 / 2 * 24.55 / 83.40,
+     "Perspecta spinoff, 1 PRSP per 2 DXC (PRSP closed 24.55, DXC 83.40): -9.5% -> +3.9%"),
+    ("ALV@2004-01-02", "2018-07-02", 1 + 1 * 42.65 / 101.74,
+     "Veoneer spinoff, 1 VNE per ALV share (VNE closed 42.65, ALV 101.74): -29.0% -> +0.8%"),
+    ("SERV@2014-06-26", "2018-10-01", 1 + 1 / 2 * 42.00 / 40.75,
+     "Frontdoor spinoff, 1 FTDR per 2 SERV (FTDR closed 42.00, SERV 40.75): -34.3% -> -0.5%"),
+    ("HON@2004-01-02", "2018-10-29", 1 + 1 / 6 * 25.82 / 141.06,
+     "Resideo spinoff, 1 REZI per 6 HON (REZI closed 25.82, HON 141.06): -3.4% -> -0.5%"),
+    ("TRN@2004-01-02", "2018-11-01", 1 + 1 / 3 * 27.50 / 22.72,
+     "Arcosa spinoff, 1 ACA per 3 TRN (ACA closed 27.50, TRN 22.72): -20.4% -> +11.7%"),
+    ("NTGR@2004-01-02", "2019-01-02", 1 + 1.980295 * 10.12 / 33.43,
+     "Arlo shares distributed, 1.980295 ARLO per NTGR share (ARLO closed 10.12, NTGR 33.43): "
+     "-35.7% -> +2.8%"),
+    ("FMC@2004-01-02", "2019-03-04", 1 + 0.935301 * 12.58 / 78.96,
+     "Livent shares distributed, 0.935301 LTHM per FMC share (LTHM closed 12.58, FMC 78.96): "
+     "-12.7% -> +0.3%"),
+    ("IRWD@2010-02-03", "2019-04-02", 1 + 1 / 10 * 14.49 / 12.31,
+     "Cyclerion spinoff, 1 CYCN per 10 IRWD (CYCN closed 14.49, IRWD 12.31): -12.2% -> -1.9%"),
+    ("VFC@2004-01-02", "2019-05-23", 1 + 1 / 7 * 38.60 / 84.09,
+     "Kontoor Brands spinoff, 1 KTB per 7 VFC (KTB closed 38.60, VFC 84.09): -6.9% -> -0.8%"),
+    ("ENSG@2007-11-09", "2019-10-01", 1 + 1 / 2 * 15.09 / 40.20,
+     "Pennant Group spinoff, 1 PNTG per 2 ENSG (PNTG closed 15.09, ENSG 40.20): -15.2% -> +0.7%"),
+    ("MSG@2015-10-01", "2020-04-20", 1 + 1 * 65.33 / 182.44,
+     "MSG Entertainment spinoff, 1 MSGE per MSGS share (MSGE closed 65.33, MSGS 182.44): -23.1% -> "
+     "+4.4%"),
+    ("FTV@2016-07-05", "2020-10-09", 1 + 1 / 2.5 * 28.11 / 69.82,
+     "Vontier spinoff, 1 VNT per 2.5 FTV (VNT closed 28.11, FTV 69.82): -14.6% -> -0.9%"),
+    ("PFE@2004-01-02", "2020-11-17", 1 + 0.124079 * 16.34 / 36.04,
+     "Upjohn spun off into Viatris, 0.124079 VTRS per PFE share (VTRS closed 16.34, PFE 36.04): "
+     "-3.5% -> +2.0%"),
+    ("VRNT@2004-01-02", "2021-02-02", 1 + 1 * 28.01 / 51.99,
+     "Cognyte spinoff, 1 CGNT per VRNT share (CGNT closed 28.01, VRNT 51.99): -32.9% -> +3.3%"),
+    ("MRK@2004-01-02", "2021-06-03", 1 + 1 / 10 * 37.00 / 73.91,
+     "Organon spinoff, 1 OGN per 10 MRK (OGN closed 37.00, MRK 73.91): -2.6% -> +2.3%"),
+    ("DTE@2004-01-02", "2021-07-01", 1 + 1 / 2 * 42.02 / 111.88,
+     "DT Midstream spinoff, 1 DTM per 2 DTE (DTM closed 42.02, DTE 111.88): -13.7% -> +2.5%"),
+    ("SWI@2018-10-19", "2021-07-20", 1 + 1 / 2 * 12.50 / 10.20,
+     "N-able spinoff, 1 NABL per 2 SWI (NABL closed 12.50, SWI 10.20): -39.7% -> -2.8%"),
+    ("IP@2004-01-02", "2021-10-01", 1 + 1 / 11 * 33.00 / 53.26,
+     "Sylvamo spinoff, 1 SLVM per 11 IP (SLVM closed 33.00, IP 53.26): -4.8% -> +0.6%"),
+    ("LAUR@2017-02-01", "2021-11-01", 1 + 7.01 / 10.10,
+     "special cash distribution of $7.01 per share, missing from Massive's dividends (LAUR closed "
+     "10.10): -41.7% -> -1.2%"),
+    ("ADS@2004-01-02", "2021-11-08", 1 + 1 / 2.5 * 49.08 / 74.97,
+     "Loyalty Ventures spinoff, 1 LYLT per 2.5 ADS (LYLT closed 49.08, ADS 74.97): -18.4% -> +2.9%"),
+    ("VGR@2004-01-02", "2021-12-30", 1 + 1 / 2 * 12.13 / 11.30,
+     "Douglas Elliman spinoff, 1 DOUG per 2 VGR (DOUG closed 12.13, VGR 11.30): -34.1% -> +1.2%"),
+    ("POSTw@2012-01-27", "2022-03-11", 1 + 1.267788 * 24.52 / 66.71,
+     "BellRing Brands shares distributed, 1.267788 BRBR per POST share (BRBR closed 24.52, POST "
+     "66.71): -33.5% -> -2.5%"),
+    ("T@2004-01-02", "2022-04-11", 1 + 0.241917 * 24.78 / 19.63,
+     "WarnerMedia spun off and merged into Warner Bros. Discovery, 0.241917 WBD per T share (WBD "
+     "closed 24.78, T 19.63): -18.7% -> +6.2%"),
+    ("HLS@2006-10-26", "2022-07-01", 1 + 1 / 2 * 22.74 / 46.54,
+     "Enhabit spinoff, 1 EHAB per 2 EHC (EHAB closed 22.74, EHC 46.54): -17.0% -> +3.3%"),
+    ("FNF@2006-10-25", "2022-12-01", 1 + 0.068 * 19.13 / 38.54,
+     "F&G Annuities & Life shares distributed (about 15% of F&G), 0.068 FG per FNF share (FG "
+     "closed 19.13, FNF 38.54): -4.5% -> -1.3%"),
+    ("FBHSw@2011-09-16", "2022-12-15", 1 + 1 * 7.70 / 57.62,
+     "MasterBrand spinoff, 1 MBC per FBIN share (MBC closed 7.70, FBIN 57.62): -6.9% -> +5.5%"),
+    ("CR@2004-01-02", "2023-04-04", 1 + 1 * 40.82 / 79.00,
+     "Crane separation: the CR line runs on into the new Crane Company; Crane NXT (CXT) is the old "
+     "parent, 1 CXT per CR share (CXT closed 40.82, CR 79.00): -31.0% -> +4.7%"),
+    ("BWA@2004-01-02", "2023-07-05", 1 + 1 / 5 * 36.75 / 43.18,
+     "PHINIA spinoff, 1 PHIN per 5 BWA (PHIN closed 36.75, BWA 43.18): -13.5% -> +1.2%"),
+    ("LSTZA@2009-11-20", "2023-08-04", 1 + 1 / 4 * 35.73 / 23.60,
+     "Liberty Live tracking stock distributed, 1 LLYVA per 4 LSXMA (LLYVA closed 35.73, LSXMA "
+     "23.60): -28.3% -> -1.2%"),
+    ("LSXMK@2016-04-18", "2023-08-04", 1 + 1 / 4 * 37.68 / 22.53,
+     "Liberty Live tracking stock distributed, 1 LLYVK per 4 LSXMK (LLYVK closed 37.68, LSXMK "
+     "22.53): -31.4% -> -2.7%"),
+    ("ARMK@2013-12-12", "2023-10-02", 1 + 1 / 2 * 17.01 / 25.02,
+     "Vestis spinoff, 1 VSTS per 2 ARMK (VSTS closed 17.01, ARMK 25.02): -27.9% -> -3.4%"),
+    ("DHR@2004-01-02", "2023-10-02", 1 + 1 / 3 * 85.12 / 213.74,
+     "Veralto spinoff, 1 VLTO per 3 DHR (VLTO closed 85.12, DHR 213.74): -13.8% -> -2.4%"),
+    ("K@2004-01-02", "2023-10-02", 1 + 1 / 4 * 13.35 / 52.50,
+     "WK Kellogg spinoff, 1 KLG per 4 K (KLG closed 13.35, K 52.50): -11.8% -> -6.2%"),
+    ("WOR@2004-01-02", "2023-12-01", 1 + 1 * 22.20 / 45.56,
+     "Worthington Steel spinoff, 1 WS per WOR share (WS closed 22.20, WOR 45.56): -36.5% -> -5.5%"),
 )  # fmt: skip
 
 
@@ -161,6 +429,31 @@ SPLIT_OVERRIDES: tuple[tuple[str, str, float, str], ...] = (
     ("CGI@2004-01-02", "2006-06-12", 2.0, "2:1 split missing (open 30.48 against 60.81)"),
     ("HANS@2004-01-02", "2006-07-10", 4.0, "4:1 split missing (open 50.26 against 203.80)"),
     ("IVGN@2004-01-02", "2008-05-28", 2.0, "2:1 split missing (open 46.02 against 91.63)"),
+    # Spinoff review (2026-12-19): splits Massive is missing, and Windstream's reverse split
+    # with the CS&L spinoff on the same bar.
+    ("RNT@2004-01-02", "2010-04-16", 1.5,
+     "3:2 split missing (AAN closed 34.35, then 22.84: -33.5% -> -0.3%)"),
+    ("WCN@2004-01-02", "2010-11-15", 1.5,
+     "3:2 split missing (WCN closed 39.27, then 25.98: -33.8% -> -0.8%)"),
+    ("WLL@2004-01-02", "2011-02-23", 2.0,
+     "2:1 split missing (WLL closed 123.91, then 63.51: -48.7% -> +2.5%)"),
+    ("FTI@2004-01-02", "2011-04-01", 2.0,
+     "2:1 split missing (FTI closed 94.48, then 48.90: -48.2% -> +3.5%)"),
+    ("IIVI@2004-01-02", "2011-06-27", 2.0,
+     "2:1 split missing (IIVI closed 48.76, then 24.78: -49.2% -> +1.6%)"),
+    ("TMK@2004-01-02", "2011-07-05", 1.5,
+     "3:2 split missing (TMK closed 64.53, then 42.93: -33.5% -> -0.2%)"),
+    ("SNHY@2004-01-02", "2011-07-18", 1.5,
+     "3:2 split missing (SNHY closed 48.82, then 31.54: -35.4% -> -3.1%)"),
+    ("CNI@2004-01-02", "2013-12-02", 2.0,
+     "2:1 split missing (CNI closed 112.50, then 57.77: -48.6% -> +2.7%)"),
+    ("PZZA@2004-01-02", "2013-12-30", 2.0,
+     "2:1 split missing (PZZA closed 89.95, then 46.00: -48.9% -> +2.3%)"),
+    ("MGEE@2004-01-02", "2014-02-10", 1.5,
+     "3:2 split missing (MGEE closed 55.46, then 36.81: -33.6% -> -0.4%)"),
+    ("VCG@2005-02-09", "2015-04-27", 1 / 6 + 0.2 * 27.51 / 10.61,
+     "Windstream: 1-for-6 reverse split and the CS&L spinoff, 1 CSAL per 5 old shares (CSAL closed "
+     "27.51), neither recorded: +35.5% -> -7.1%"),
 )  # fmt: skip
 
 # Bars whose return cannot be valued from our data: a corporate action that is in no record
@@ -206,6 +499,21 @@ UNVALUED_ACTIONS: tuple[tuple[str, str, str], ...] = (
     # Distributions paid in a currency the dividend step skips (2026-12-17).
     ("TIWI@2004-01-02", "2005-09-06", "Telesystem International: CAD 17.01 return of capital"),
     ("TIWI@2004-01-02", "2005-09-19", "Telesystem International: CAD 1.79 return of capital"),
+    # Spinoff review (2026-12-19): distributions with no US price on our tape, a spinoff whose
+    # first days trade too thinly to value, and a share-class ticker swap.
+    ("PNX@2004-01-02", "2009-01-02",
+     "Virtus spinoff, 1 per 20; VRTS traded thinly (+-35% days) and PNX jumped 44% the day before, "
+     "so the ex-day cannot be valued from the first close"),
+    ("UARM@2005-11-18", "2016-12-07",
+     "ticker swap: class A became UAA, class C took UA; the line runs from class A (30.94) into "
+     "class C (27.03); identity fix pending"),
+    ("FTI@2004-01-02", "2021-02-16",
+     "Technip Energies spinoff, listed on Euronext Paris only (no price on our tape)"),
+    ("CNHI@2013-09-30", "2022-01-03",
+     "Iveco Group spinoff, listed in Milan only (no price on our tape)"),
+    ("LGND@2004-01-02", "2022-11-02",
+     "OmniAb spinoff merged with Avista II: about 4.9 OABI per LGND share, part of them unlisted "
+     "earnout shares, so the value distributed is not on our tape"),
 )  # fmt: skip
 
 

@@ -1,0 +1,218 @@
+security_id,ticker,date,panel_ret_before,event,ratio,spinoff_first_close,factor,ret_after,action,source
+DISH@2004-01-02,DISH,2008-01-02,-0.149,EchoStar spinoff,1 SATS per 5 DISH,32.59,1.203053,0.0238,MANUAL_FACTORS,EDGAR 0001035704-07-000871 (EchoStar Holding Form 10/A 2007-12-28)
+INSP@2004-01-02,INSP,2008-01-09,-0.5187,"special cash dividend of $9.00 per share, missing from Massive's dividends",$9.00 cash,,2.045296,-0.0157,MANUAL_FACTORS,EDGAR 0001193125-07-251312 (InfoSpace 8-K 2007-11-20)
+BLC@2004-01-02,BLC,2008-02-11,-0.1907,A. H. Belo spinoff,1 AHC per 5 BLC,14.4,1.217523,-0.0147,MANUAL_FACTORS,EDGAR 0000950134-07-025224 (2007-12-11)
+MO@2004-01-02,MO,2008-03-31,-0.0009,Philip Morris International spinoff,"",,3.322682,-0.0009,already handled: Massive or derived spinoff factor on the bar,clean bars
+CEY@2004-01-02,FIS,2008-07-03,-0.4593,Lender Processing Services spinoff,1 LPS per 2 FIS,31.3,1.777061,-0.0392,MANUAL_FACTORS,"EDGAR 0000892569-08-000980 (FIS 8-K 2008-07-09) and 0001225208-08-011686 (LPS Form 4, 1 per 2)"
+FTI@2004-01-02,FTI,2008-08-01,-0.0542,John Bean Technologies spinoff,0.216 JBT per FTI share,13.15,1.048612,-0.0082,MANUAL_FACTORS,EDGAR 0001193125-08-168458 (FMC Technologies 8-K 2008-08-06)
+IACI@2004-01-02,IACI,2008-09-19,,IAC: four spinoffs and a 1-for-2 reverse split (the spins on 2008-08-21),"",,0.5,,already ret_unknown (CA_MOVE rule or hand list),clean bars
+IGTE@2004-01-02,IGTE,2008-10-01,0.0081,"Mastech spinoff, 1 per 15 (EDGAR); no drop on the bar","",,,0.0081,"skipped: distribution under ~3% of the parent, or no drop on any nearby bar",EDGAR 8-K
+BCO@2004-01-02,BCO,2008-11-03,0.036,Brink's Home Security spinoff (Massive 1.837; first close 1.712),"",,1.837438,0.036,already handled: Massive or derived spinoff factor on the bar,clean bars
+PCH@2004-01-02,PCH,2008-12-17,-0.0997,Clearwater Paper spinoff,1 CLW per 3.5 PCH,15.5,1.169742,0.0531,MANUAL_FACTORS,EDGAR 0001193125-08-247160 (2008-12-03)
+PDLI@2004-01-02,PDLI,2008-12-19,-0.25,Facet Biotech spinoff,1 FACT per 5 PDLI,13.0,1.385185,0.0389,MANUAL_FACTORS,EDGAR 0001104659-08-072013 (2008-11-20)
+PNX@2004-01-02,PNX,2009-01-02,-0.0306,"Virtus spinoff, 1 per 20; VRTS traded thinly (+-35% days) and PNX jumped 44% the day before, so the ex-day cannot be valued from the first close",1 VRTS per 20 PNX,10.5,,,UNVALUED_ACTIONS,EDGAR 0001116502-09-000013 (2009-01-06)
+TWX@2004-01-02,TWX,2009-03-30,,Time Warner Cable dividend with a 1-for-3 reverse split,"",,0.333333,,already ret_unknown (CA_MOVE rule or hand list),clean bars
+MYGN@2004-01-02,MYGN,2009-07-01,-0.2701,Myriad Pharmaceuticals spinoff (the rest of the -27% is a real move),1 MYRX per 4 MYGN,4.03,1.03872,-0.2419,MANUAL_FACTORS,EDGAR 0001193125-09-098097 (2009-05-04)
+OCN@2004-01-02,OCN,2009-08-10,-0.2446,Altisource spinoff,1 ASPS per 3 OCN,12.2,1.401448,0.0587,MANUAL_FACTORS,EDGAR 0001019056-09-000723 (2009-07-20)
+CAH@2004-01-02,CAH,2009-09-01,0.0105,CareFusion spinoff,"",,1.391549,0.0105,already handled: Massive or derived spinoff factor on the bar,clean bars
+ECA@2004-01-02,ECA,2009-12-09,0.0035,Cenovus spinoff,"",,1.825202,0.0035,already handled: Massive or derived spinoff factor on the bar,clean bars
+TWX@2004-01-02,TWX,2009-12-10,-0.0293,AOL spinoff,1 AOL per 11 TWX,23.52,1.070219,0.0388,MANUAL_FACTORS,EDGAR 0000950157-09-000894 (2009-11-17)
+CVC@2004-01-02,CVC,2010-02-10,-0.1536,Madison Square Garden spinoff,1 MSG per 4 CVC,17.5,1.197964,0.014,MANUAL_FACTORS,EDGAR 0000950123-10-011066 (CSC Holdings 8-K 2010-02-10)
+RNT@2004-01-02,AAN,2010-04-16,-0.3351,3-for-2 split missing,1.5,,1.5,-0.0026,SPLIT_OVERRIDES,raw closes (split day)
+PPDI@2004-01-02,PPDI,2010-07-01,-0.0362,Furiex spinoff,1 FURX per 12 PPDI,9.85,1.033517,-0.0039,MANUAL_FACTORS,EDGAR 0001193125-10-127267 (2010-05-24)
+STR@2004-01-02,STR,2010-07-01,0.0037,QEP Resources spinoff,"",,3.0,0.0037,already handled: Massive or derived spinoff factor on the bar,clean bars
+VSH@2004-01-02,VSH,2010-07-07,0.0602,Vishay Precision spinoff,"",,1.111278,0.0602,already handled: Massive or derived spinoff factor on the bar,clean bars
+MDR@2004-01-02,MDR,2010-08-02,0.0407,Babcock & Wilcox spinoff,"",,1.951037,0.0407,already handled: Massive or derived spinoff factor on the bar,clean bars
+WCN@2004-01-02,WCN,2010-11-15,-0.3384,3-for-2 split missing,1.5,,1.5,-0.0076,SPLIT_OVERRIDES,raw closes (split day)
+MOT@2004-01-02,MSI,2011-01-04,,Motorola Mobility spinoff with a 1-for-7 reverse split,"",,0.142857,,already ret_unknown (CA_MOVE rule or hand list),clean bars
+WLL@2004-01-02,WLL,2011-02-23,-0.4875,2-for-1 split missing,2,,2.0,0.0251,SPLIT_OVERRIDES,raw closes (split day)
+NOC@2004-01-02,NOC,2011-03-31,0.0056,Huntington Ingalls spinoff,"",,1.099904,0.0056,already handled: Massive or derived spinoff factor on the bar,clean bars
+FTI@2004-01-02,FTI,2011-04-01,-0.4824,2-for-1 split missing,2,,2.0,0.0351,SPLIT_OVERRIDES,raw closes (split day)
+IIVI@2004-01-02,IIVI,2011-06-27,-0.4918,2-for-1 split missing,2,,2.0,0.0164,SPLIT_OVERRIDES,raw closes (split day)
+CVC@2004-01-02,CVC,2011-07-01,-0.2831,AMC Networks spinoff,1 AMCX per 4 CVC,39.85,1.383763,-0.0079,MANUAL_FACTORS,EDGAR 0000950123-11-057912 (2011-06-09)
+MRO@2004-01-02,MRO,2011-07-01,0.017,Marathon Petroleum spinoff,"",,1.625926,0.017,already handled: Massive or derived spinoff factor on the bar,clean bars
+TMK@2004-01-02,TMK,2011-07-05,-0.3347,3-for-2 split missing,1.5,,1.5,-0.0021,SPLIT_OVERRIDES,raw closes (split day)
+SNHY@2004-01-02,SNHY,2011-07-18,-0.354,3-for-2 split missing,1.5,,1.5,-0.0309,SPLIT_OVERRIDES,raw closes (split day)
+FST@2004-01-02,FST,2011-10-03,-0.3826,Lone Pine Resources spinoff,0.61248511 LPR per FST share,5.74,1.395463,-0.1385,MANUAL_FACTORS,EDGAR 0001157523-11-005291 (2011-09-06)
+FO@2004-01-02,BEAM,2011-10-04,-0.1744,Fortune Brands Home & Security spinoff,1 FBHS per BEAM share,12.3,1.27486,0.0526,MANUAL_FACTORS,EDGAR 0001193125-11-234225 (FBHS Form 10/A 2011-08-26)
+IDT@2004-01-02,IDT,2011-10-31,-0.4487,Genie Energy spinoff,1 GNE per IDT share,8.3,1.721739,-0.0508,MANUAL_FACTORS,EDGAR 0001213900-11-004831 (2011-08-29)
+ITT@2004-01-02,ITT,2011-11-01,,Exelis and Xylem spinoffs with a 1-for-2 reverse split,"",,0.5,,already ret_unknown (CA_MOVE rule or hand list),clean bars
+,NTLS,2011-11-01,,NTELOS: Lumos Networks spinoff (no NTLS bar on the date),"",,,,"identity: the line ends or a new security starts, no fake return",clean bars
+MAR@2004-01-02,MAR,2011-11-22,-0.0447,Marriott Vacations Worldwide spinoff,1 VAC per 10 MAR,18.09,1.06266,0.0152,MANUAL_FACTORS,EDGAR 0001193125-11-281516 (2011-10-26)
+EXPE@2005-08-09,EXPE,2011-12-21,,TripAdvisor spinoff with a 1-for-2 reverse split,"",,0.5,,already ret_unknown (CA_MOVE rule or hand list),clean bars
+WMB@2004-01-02,WMB,2012-01-03,-0.1878,WPX Energy spinoff,1 WPX per 3 WMB,18.1,1.224957,-0.005,MANUAL_FACTORS,EDGAR 0000950123-11-098936 (2011-11-15)
+SUN@2004-01-02,SUN,2012-01-18,-0.1238,SunCoke Energy spinoff,0.53046 SXC per SUN share,12.86,1.184023,0.0374,MANUAL_FACTORS,EDGAR 0001193125-11-330496 (2011-12-05)
+RAH@2004-01-02,RAH,2012-02-06,-0.1535,Post Holdings spinoff,1 POST per 2 RAH,26.89,1.177773,-0.003,MANUAL_FACTORS,EDGAR 0001193125-12-014076 (2012-01-18)
+COP@2004-01-02,COP,2012-05-01,-0.2111,Phillips 66 spinoff,1 PSX per 2 COP,32.76,1.28986,0.0176,MANUAL_FACTORS,EDGAR 0001193125-12-149905 (2012-04-04)
+MWV@2004-01-02,MWV,2012-05-01,-0.0889,consumer and office products spun off into ACCO,0.32986547 ACCO per MWV share,11.0,1.125165,0.0251,MANUAL_FACTORS,EDGAR 0000898822-12-000161 (2012-04-17)
+TAST@2006-12-15,TAST,2012-05-08,-0.7056,Fiesta Restaurant Group spinoff,"",,,-0.7056,skipped: never a top-2000 member (REIT / MLP / ADR / too small),universe
+SLE@2004-01-02,HSH,2012-06-29,,Sara Lee: DE Master Blenders spinoff with a 1-for-5 reverse split,"",,0.2,,already ret_unknown (CA_MOVE rule or hand list),clean bars
+LLL@2004-01-02,LLL,2012-07-18,0.0178,Engility spinoff,"",,1.040837,0.0178,already handled: Massive or derived spinoff factor on the bar,clean bars
+TYC@2004-01-02,TYC,2012-10-01,0.0132,ADT and Pentair flow spinoffs,"",,2.0,0.0132,already handled: Massive or derived spinoff factor on the bar,clean bars
+KFT@2004-01-02,MDLZ,2012-10-02,0.0057,Kraft Foods Group spinoff,"",,1.52675,0.0057,already handled: Massive or derived spinoff factor on the bar,clean bars
+KMRT@2004-01-02,SHLD,2012-10-16,0.0307,"Sears Canada shares distributed; no drop, no SRSC price","",,,0.0307,"skipped: distribution under ~3% of the parent, or no drop on any nearby bar",clean bars
+CMVT@2004-01-02,CMVT,2012-11-01,-0.4844,Comverse Inc spinoff,1 CNSI per 10 CMVT,29.08,1.856554,-0.0428,MANUAL_FACTORS,EDGAR 0001193125-12-421097 (2012-10-11)
+CKH@2004-01-02,CKH,2013-02-01,-0.0021,Era Group spinoff,"",,1.281268,-0.0021,already handled: Massive or derived spinoff factor on the bar,clean bars
+VLO@2004-01-02,VLO,2013-05-02,0.0432,CST Brands spinoff,"",,1.094,0.0432,already handled: Massive or derived spinoff factor on the bar,clean bars
+DF@2004-01-02,DF,2013-05-24,-0.0103,WhiteWave shares distributed,"",,2.0,-0.0103,already handled: Massive or derived spinoff factor on the bar,clean bars
+COV@2007-07-02,COV,2013-07-01,-0.0864,Mallinckrodt spinoff,1 MNK per 8 COV,44.0,1.095802,0.0011,MANUAL_FACTORS,EDGAR 0001385187-13-000031 (2013-05-24)
+IDT@2004-01-02,IDT,2013-08-01,-0.0677,Straight Path spinoff,1 STRP per 2 IDT,5.67,1.14712,0.0694,MANUAL_FACTORS,EDGAR 0001213900-13-004501 (IDT 8-K 2013-08-15)
+MUR@2004-01-02,MUR,2013-09-03,-0.113,Murphy USA spinoff,1 MUSA per 4 MUR,37.51,1.156814,0.0261,MANUAL_FACTORS,EDGAR 0000950103-13-005335 (2013-09-05)
+SAI@2006-10-13,LDOS,2013-09-30,,SAIC spinoff with a 1-for-4 reverse split,"",,0.25,,already ret_unknown (CA_MOVE rule or hand list),clean bars
+PENN@2004-01-02,PENN,2013-11-04,0.0261,Gaming and Leisure Properties spinoff,"",,4.400746,0.0261,already handled: Massive or derived spinoff factor on the bar,clean bars
+CNI@2004-01-02,CNI,2013-12-02,-0.4865,2-for-1 split missing,2,,2.0,0.027,SPLIT_OVERRIDES,raw closes (split day)
+IR@2004-01-02,IR,2013-12-02,-0.2221,Allegion spinoff,1 ALLE per 3 IR,43.14,1.258819,-0.0207,MANUAL_FACTORS,EDGAR 0001466258-13-000066 (2013-12-02)
+PZZA@2004-01-02,PZZA,2013-12-30,-0.4886,2-for-1 split missing,2,,2.0,0.0228,SPLIT_OVERRIDES,raw closes (split day)
+OKE@2004-01-02,OKE,2014-02-03,-0.0347,ONE Gas spinoff,"",,1.1415,-0.0347,already handled: Massive or derived spinoff factor on the bar,clean bars
+MGEE@2004-01-02,MGEE,2014-02-10,-0.3363,3-for-2 split missing,1.5,,1.5,-0.0044,SPLIT_OVERRIDES,raw closes (split day)
+DOV@2004-01-02,DOV,2014-03-03,-0.1612,Knowles spinoff,1 KN per 2 DOV,31.3,1.197851,0.0048,MANUAL_FACTORS,EDGAR 0001193125-14-038844 (2014-02-06)
+KMRT@2004-01-02,SHLD,2014-04-07,-0.0643,Lands' End spinoff,"",,1.233055,-0.0643,already handled: Massive or derived spinoff factor on the bar,clean bars
+SLM@2004-01-02,SLM,2014-05-01,-0.0199,Navient separation,"",,2.798,-0.0199,already handled: Massive or derived spinoff factor on the bar,clean bars
+SPG@2004-01-02,SPG,2014-05-28,-0.0035,Washington Prime spinoff,"",,,-0.0035,skipped: never a top-2000 member (REIT / MLP / ADR / too small),universe
+NOI@2004-01-02,NOV,2014-06-02,-0.0938,NOW Inc spinoff,1 DNOW per 4 NOV,35.5,1.119625,0.0146,MANUAL_FACTORS,EDGAR 0001193125-14-177372 (2014-05-01)
+OIS@2004-01-02,OIS,2014-06-02,-0.4273,Civeo spinoff,2 CVEO per OIS share,23.25,1.754748,0.0049,MANUAL_FACTORS,EDGAR 0001437749-14-008063 (2014-05-06)
+ENSG@2007-11-09,ENSG,2014-06-03,-0.3787,CareTrust REIT spinoff,1 CTRE per ENSG share,20.66,1.699627,0.056,MANUAL_FACTORS,EDGAR 0001193125-14-196390 (2014-05-13)
+THRX@2004-10-05,THRX,2014-06-03,-0.1937,Theravance Biopharma spinoff,1 TBPH per 3.5 THRX,23.51,1.290785,0.0407,MANUAL_FACTORS,EDGAR 0001102624-14-000707 (2014-05-05)
+TWX@2004-01-02,TWX,2014-06-09,-0.0294,Time Inc spinoff,1 TIME per 8 TWX,23.3,1.042216,0.0116,MANUAL_FACTORS,EDGAR 0001105705-14-000025 (2014-05-09)
+RYN@2004-01-02,RYN,2014-06-30,-0.2675,Rayonier Advanced Materials spinoff,"",,,-0.2675,skipped: never a top-2000 member (REIT / MLP / ADR / too small),universe
+CHK@2004-01-02,CHK,2014-07-01,-0.0592,Seventy Seven Energy spinoff,1 SSE per 14 CHK,25.06,1.061218,-0.0016,MANUAL_FACTORS,EDGAR 0001193125-14-257858 (Seventy Seven Energy 8-K 2014-07-01)
+FNF@2006-10-25,FNF,2014-07-01,-0.1273,FNFV tracking stock distributed,0.3333 FNFV per FNF share,16.54,1.192822,0.041,MANUAL_FACTORS,EDGAR 0001193125-14-255770 (FNF 8-K 2014-06-30)
+NRF@2004-10-26,NRF,2014-07-01,,NorthStar Asset Management spinoff,"",,0.5,,skipped: never a top-2000 member (REIT / MLP / ADR / too small),universe
+TKR@2004-01-02,TKR,2014-07-01,-0.2895,TimkenSteel spinoff,1 TMST per 2 TKR,40.41,1.419191,0.0083,MANUAL_FACTORS,EDGAR 0001193125-14-241800 (2014-06-19)
+NE@2004-01-02,NE,2014-08-04,-0.1313,Paragon Offshore spinoff,1 PGN per 3 NE,11.0,1.135802,-0.0133,MANUAL_FACTORS,EDGAR 0001193125-14-266663 (2014-07-11)
+LVNTA@2012-08-10,LVNTA,2014-08-28,-0.4879,Liberty TripAdvisor spinoff,1 LTRPA per LVNTA share,36.0,1.942902,-0.005,MANUAL_FACTORS,EDGAR 0001355096-14-000059 (2014-08-13)
+XLS@2011-11-01,XLS,2014-09-29,-0.033,Exelis: Vectrus spinoff,"",,1.065921,-0.033,already handled: Massive or derived spinoff factor on the bar,clean bars
+A@2004-01-02,A,2014-11-03,0.0328,Keysight spinoff,"",,1.398,0.0328,already handled: Massive or derived spinoff factor on the bar,clean bars
+KMB@2004-01-02,KMB,2014-11-03,-0.0255,Halyard Health spinoff,1 HYH per 8 KMB,38.45,1.04316,0.0166,MANUAL_FACTORS,EDGAR 0000055785-14-000077 (2014-10-07)
+LMC.B@2004-01-02,LMCA,2014-11-05,-0.2609,Liberty Broadband spinoff,1 LBRDA per 4 LMCA,50.95,1.355399,0.0018,MANUAL_FACTORS,EDGAR 0001560385-14-000061 (2014-10-10)
+LMCK@2014-07-24,LMCK,2014-11-05,-0.2679,Liberty Broadband spinoff,1 LBRDK per 4 LMCK,50.96,1.361418,-0.0033,MANUAL_FACTORS,EDGAR 0001560385-14-000061 (2014-10-10)
+NCT@2004-01-02,NCT,2014-11-07,-0.819,New Senior spinoff,"",,,-0.819,skipped: never a top-2000 member (REIT / MLP / ADR / too small),universe
+OXY@2004-01-02,OXY,2014-12-01,-0.004,California Resources spinoff (80.1%),1 CRC per 2.5 OXY,7.37,1.037105,0.0329,MANUAL_FACTORS,EDGAR 0001104659-14-070524 (2014-10-07)
+BEAV@2004-01-02,BEAV,2014-12-17,0.0396,KLX spinoff,"",,1.377732,0.0396,already handled: Massive or derived spinoff factor on the bar,clean bars
+,ATK,2015-02-10,,"Vista Outdoor spinoff, ATK into Orbital ATK","",,,,"identity: the line ends or a new security starts, no fake return",ticker map
+SSP@2004-01-02,SSP,2015-04-01,-0.1146,Journal Media Group spinoff (the special dividend is already in the bar),1 JMG per 4 SSP,8.8,1.091097,-0.0373,MANUAL_FACTORS,EDGAR 0001104659-15-025937 (Journal Media Group 8-K 2015-04-06)
+VCG@2005-02-09,WIN,2015-04-27,0.355,"CS&L spinoff (1 per 5 old shares) with a 1-for-6 reverse split, neither recorded",1-for-6 reverse; 1 CSAL per 5 old WIN,27.51,0.685234,-0.0715,SPLIT_OVERRIDES,EDGAR 0001193125-15-147334 (Windstream 8-K 2015-04-27)
+NYLD@2013-07-17,NYLD,2015-05-15,-0.4881,one class C share per class A share; the line follows the class C ticker,1 NYLD.A per NYLD share,24.37,1.994694,0.0211,MANUAL_FACTORS,EDGAR 0001104659-15-034077 (2015-05-05)
+PPL@2004-01-02,PPL,2015-06-02,-0.0146,Talen Energy spinoff,"",,1.077138,-0.0146,already handled: Massive or derived spinoff factor on the bar,clean bars
+GCI@2004-01-02,TGNA,2015-06-29,,Gannett: new Gannett publishing spinoff,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+BAX@2004-01-02,BAX,2015-07-01,-0.4443,Baxalta spinoff,1 BXLT per BAX share,31.5,1.810602,0.0061,MANUAL_FACTORS,EDGAR 0001193125-15-218774 (2015-06-10)
+BWC@2010-08-02,BWXT,2015-07-01,-0.2546,Babcock & Wilcox Enterprises spinoff,1 BW per 2 BWXT,19.9,1.406953,0.0488,MANUAL_FACTORS,EDGAR 0001193125-15-216731 (Babcock & Wilcox 8-K 2015-06-09)
+DD@2004-01-02,DD,2015-07-01,-0.0394,Chemours spinoff,1 CC per 5 DD,16.51,1.053752,0.0122,MANUAL_FACTORS,EDGAR 0000030554-15-000065 (2015-07-08)
+ENR@2004-01-02,EPC,2015-07-01,,Energizer: household products spinoff,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+WPO@2004-01-02,GHC,2015-07-01,-0.3548,Cable One spinoff,1 CABO per GHC share,399.0,1.575235,0.0164,MANUAL_FACTORS,EDGAR 0000950157-15-000511 (2015-06-04)
+MAS@2004-01-02,MAS,2015-07-01,-0.1087,TopBuild spinoff,1 BLD per 9 MAS,27.0,1.12621,0.0037,MANUAL_FACTORS,EDGAR 0001104659-15-043965 (2015-06-08)
+TRS@2007-05-18,TRS,2015-07-01,-0.1571,Horizon Global spinoff,1 HZN per 2.5 TRS,13.75,1.220441,0.0287,MANUAL_FACTORS,EDGAR 0001193125-15-245544 (2015-07-06)
+EBAY@2004-01-02,EBAY,2015-07-20,0.024,PayPal spinoff,"",,2.376,0.024,already handled: Massive or derived spinoff factor on the bar,clean bars
+BKS@2004-01-02,BKS,2015-08-03,-0.3442,Barnes & Noble Education spinoff,0.632 BNED per BKS share,13.19,1.483531,-0.0272,MANUAL_FACTORS,EDGAR 0000950157-15-000782 (Barnes & Noble 8-K 2015-07-14)
+JDSU@2004-01-02,VIAV,2015-08-04,,JDSU: Lumentum spinoff,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+VTR@2004-01-02,VTR,2015-08-18,-0.1273,Care Capital Properties spinoff,"",,,-0.1273,skipped: never a top-2000 member (REIT / MLP / ADR / too small),universe
+SPW@2004-01-02,SPXC,2015-09-28,-0.0578,SPX Flow spinoff,"",,3.914489,-0.0578,already handled: Massive or derived spinoff factor on the bar,clean bars
+MSG@2010-02-10,MSGN,2015-10-01,,MSG Networks: MSG spinoff,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+HPQ@2004-01-02,HPQ,2015-11-02,-0.487,Hewlett Packard Enterprise spinoff,1 HPE per HPQ share,14.49,2.047722,0.0504,MANUAL_FACTORS,EDGAR 0001193125-15-334592 (2015-10-01)
+DRI@2004-01-02,DRI,2015-11-10,-0.1089,Four Corners Property Trust spinoff,1 FCPT per 3 DRI,20.38,1.124238,0.0018,MANUAL_FACTORS,EDGAR 0001650132-15-000034 (Four Corners 8-K 2015-11-10)
+GBL@2004-01-02,GBL,2015-12-01,-0.4671,Associated Capital spinoff,1 AC per GBL share,33.2,1.951289,0.0399,MANUAL_FACTORS,EDGAR 0001060349-15-000021 (2015-11-03)
+FCAU@2014-10-13,FCAU,2016-01-04,-0.3567,Ferrari spinoff,1 RACE per 10 FCAU,47.39,1.526556,-0.0179,MANUAL_FACTORS,EDGAR 0001605484-15-000104 (FCA 6-K 2015-12-22)
+GRA@2004-01-02,GRA,2016-02-04,-0.1948,GCP Applied Technologies spinoff,1 GCP per GRA share,16.9,1.248712,0.0055,MANUAL_FACTORS,EDGAR 0001045309-16-000116 (2016-01-13)
+MTW@2004-01-02,MTW,2016-03-04,0.1129,Manitowoc Foodservice spinoff (Massive 4.667; first close 4.416),"",,4.666667,0.1129,already handled: Massive or derived spinoff factor on the bar,clean bars
+AWI@2006-10-18,AWI,2016-04-04,0.0104,Armstrong Flooring spinoff,"",,1.164649,0.0104,already handled: Massive or derived spinoff factor on the bar,clean bars
+CYH@2004-01-02,CYH,2016-05-02,-0.1751,Quorum Health spinoff,1 QHC per 4 CYH,13.08,1.207751,-0.0037,MANUAL_FACTORS,EDGAR 0001193125-16-572664 (Community Health 8-K 2016-05-02)
+RKT@2004-01-02,WRK,2016-05-16,-0.0688,Ingevity spinoff,1 NGVT per 6 WRK,26.86,1.112962,0.0363,MANUAL_FACTORS,EDGAR 0001571049-16-015408 (WestRock 8-K 2016-05-19)
+IDT@2004-01-02,IDT,2016-06-02,-0.1655,Zedge spinoff,1 ZDGE per 3 IDT,4.7,1.128415,-0.0584,MANUAL_FACTORS,EDGAR 0001213900-16-013985 (2016-06-02)
+HTZ@2006-11-16,HTZ,2016-07-01,-0.0093,Herc Holdings separation,"",,0.25,-0.0093,already handled: Massive or derived spinoff factor on the bar,clean bars
+DHR@2004-01-02,DHR,2016-07-05,0.0364,Fortive spinoff,"",,1.319,0.0364,already handled: Massive or derived spinoff factor on the bar,clean bars
+APD@2004-01-02,APD,2016-10-03,-0.065,Versum Materials spinoff,1 VSM per 2 APD,28.0,1.099595,0.0281,MANUAL_FACTORS,EDGAR 0001193125-16-706126 (2016-09-09)
+HON@2004-01-02,HON,2016-10-03,-0.0046,"AdvanSix spinoff, 1 per 4 (about 3.5%); no drop on any nearby bar","",,,-0.0046,"skipped: distribution under ~3% of the parent, or no drop on any nearby bar",clean bars
+RRD@2004-03-01,RRD,2016-10-03,,LSC and Donnelley Financial spinoffs with a 1-for-3 reverse split,"",,0.333333,,already ret_unknown (CA_MOVE rule or hand list),clean bars
+JCI@2004-01-02,JCI,2016-10-31,-0.0786,Adient spinoff,1 ADNT per 10 JCI,45.51,1.112872,0.0254,MANUAL_FACTORS,EDGAR 0001104659-16-143835 (2016-09-09)
+AA@2004-01-02,ARNC,2016-11-01,,Alcoa Corp spinoff,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+HCP@2004-01-02,HCP,2016-11-01,-0.1104,Quality Care Properties spinoff,"",,,-0.1104,skipped: never a top-2000 member (REIT / MLP / ADR / too small),universe
+YUM@2004-01-02,YUM,2016-11-01,-0.0216,Yum China spinoff,"",,1.391,-0.0216,already handled: Massive or derived spinoff factor on the bar,clean bars
+CAG@2004-01-02,CAG,2016-11-10,-0.283,Lamb Weston spinoff,1 LW per 3 CAG,30.33,1.294752,-0.0717,MANUAL_FACTORS,EDGAR 0001193125-16-769038 (2016-11-15)
+OSG@2015-12-18,OSG,2016-12-01,-0.6223,International Seaways spinoff,"",,,-0.6223,skipped: never a top-2000 member (REIT / MLP / ADR / too small),universe
+UARM@2005-11-18,UA,2016-12-07,-0.1264,"ticker swap: class A became UAA, class C took UA; the line runs from class A (30.94) into class C (27.03); identity fix pending","",,,,UNVALUED_ACTIONS,ticker map
+HLT@2013-12-12,HLT,2017-01-04,,Park Hotels and HGV spinoffs with a 1-for-3 reverse split,"",,0.333333,,already ret_unknown (CA_MOVE rule or hand list),clean bars
+VAR@2004-01-02,VAR,2017-01-30,-0.1252,Varex spinoff,1 VREX per 2.5 VAR,27.27,1.140422,-0.0024,MANUAL_FACTORS,EDGAR 0001193125-17-006350 (2017-01-10)
+CTXS@2004-01-02,CTXS,2017-02-01,-0.2188,GetGo spun off and merged into LogMeIn,0.171844291 LOGM per CTXS share,106.6,1.257139,-0.0179,MANUAL_FACTORS,EDGAR 0001193125-17-004612 (2017-01-06)
+BIIB@2004-01-02,BIIB,2017-02-02,0.0178,Bioverativ spinoff,"",,1.085051,0.0178,already handled: Massive or derived spinoff factor on the bar,clean bars
+HPEw@2015-10-19,HPE,2017-04-03,-0.2586,Enterprise Services spun off and merged with CSC into DXC,0.086 DXC per HPE share,67.95,1.332595,-0.0121,MANUAL_FACTORS,EDGAR 0001628280-17-003399 (HPE 8-K 2017-04-06)
+ASH@2004-01-02,ASH,2017-05-15,0.0565,Valvoline shares distributed,"",,2.044,0.0565,already handled: Massive or derived spinoff factor on the bar,clean bars
+GCI@2004-01-02,TGNA,2017-06-01,-0.3534,Cars.com spinoff,1 CARS per 3 TGNA,27.28,1.5924,0.0296,MANUAL_FACTORS,EDGAR 0001193125-17-164289 (TEGNA 8-K 2017-05-09)
+CKH@2004-01-02,CKH,2017-06-02,-0.3973,SEACOR Marine spinoff,1.007 SMHI per CKH share,20.59,1.553944,-0.0634,MANUAL_FACTORS,EDGAR 0000859598-17-000073 (SEACOR 8-K 2017-05-12)
+MET@2004-01-02,MET,2017-08-07,-0.1,Brighthouse Financial spinoff,1 BHF per 11 MET,61.72,1.115617,0.0041,MANUAL_FACTORS,EDGAR 0001193125-17-218443 (2017-06-29)
+HPEw@2015-10-19,HPE,2017-09-01,-0.2076,software business spun off and merged into Micro Focus (ADS),0.13732611 MFGP per HPE share,29.15,1.279738,0.014,MANUAL_FACTORS,EDGAR 0001628280-17-008068 (2017-08-04)
+FNF@2006-10-25,FNF,2017-10-02,-0.2752,Black Knight shares distributed,0.3067225 BKI per FNF share,42.0,1.374487,-0.0037,MANUAL_FACTORS,EDGAR 0001104659-17-056149 (FNF 425 2017-09-07)
+NC@2004-01-02,NC,2017-10-02,-0.6195,Hamilton Beach Brands spinoff (class A and class B),2 HBB per NC share,30.23,2.851761,0.0852,MANUAL_FACTORS,EDGAR 0000789933-17-000050 (NACCO 8-K 2017-08-21)
+CNX@2004-01-02,CNX,2017-11-29,-0.1646,CONSOL Energy spinoff,1 CEIX per 8 CNX,23.22,1.215,0.015,MANUAL_FACTORS,EDGAR 0001070412-17-000086 (2017-10-31)
+DLPH@2011-11-17,APTV,2017-12-05,,Delphi Technologies spinoff,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+PNR@2004-01-02,PNR,2018-05-01,-0.3338,nVent spinoff,1 NVT per PNR share,22.72,1.506917,0.0039,MANUAL_FACTORS,EDGAR 0001193125-18-106293 (2018-04-03)
+DOV@2004-01-02,DOV,2018-05-09,-0.1798,Apergy spinoff,1 APY per 2 DOV,40.91,1.266029,0.0385,MANUAL_FACTORS,EDGAR 0000029905-18-000024 (2018-04-27)
+DXC@2017-04-03,DXC,2018-06-01,-0.0946,Perspecta spinoff,1 PRSP per 2 DXC,24.55,1.147182,0.0387,MANUAL_FACTORS,EDGAR 0001688568-18-000054 (2018-06-06)
+ALV@2004-01-02,ALV,2018-07-02,-0.2896,Veoneer spinoff,1 VNE per ALV share,42.65,1.419206,0.0082,MANUAL_FACTORS,EDGAR 0001193125-18-173487 (2018-05-24)
+DDR@2004-01-02,DDR,2018-07-02,-0.2112,Retail Value spinoff,"",,,-0.2112,skipped: never a top-2000 member (REIT / MLP / ADR / too small),universe
+HON@2004-01-02,HON,2018-10-01,0.0002,"Garrett Motion spinoff, 1 per 10 (about 1.1%)","",,,0.0002,"skipped: distribution under ~3% of the parent, or no drop on any nearby bar",clean bars
+SERV@2014-06-26,SERV,2018-10-01,-0.3431,Frontdoor spinoff,1 FTDR per 2 SERV,42.0,1.515337,-0.0045,MANUAL_FACTORS,EDGAR 0001428875-18-000119 (2018-08-27)
+HON@2004-01-02,HON,2018-10-29,-0.0341,Resideo spinoff,1 REZI per 6 HON,25.82,1.030507,-0.0046,MANUAL_FACTORS,EDGAR 0000930413-18-002815 (2018-09-05)
+TRN@2004-01-02,TRN,2018-11-01,-0.2042,Arcosa spinoff,1 ACA per 3 TRN,27.5,1.403462,0.1169,MANUAL_FACTORS,EDGAR 0000099780-18-000155 (Trinity 8-K 2018-09-25)
+EQT@2004-01-02,EQT,2018-11-13,-0.0157,Equitrans spinoff (Massive 1.837; first close 1.900),"",,1.837,-0.0157,already handled: Massive or derived spinoff factor on the bar,clean bars
+NTGR@2004-01-02,NTGR,2019-01-02,-0.3575,Arlo shares distributed,1.980295 ARLO per NTGR share,10.12,1.599479,0.0277,MANUAL_FACTORS,EDGAR 0001122904-18-000281 (2018-11-29)
+HSIC@2004-01-02,HSIC,2019-02-08,-0.0536,Covetrus spinoff,"",,1.275,-0.0536,already handled: Massive or derived spinoff factor on the bar,clean bars
+FMC@2004-01-02,FMC,2019-03-04,-0.1269,Livent shares distributed,0.935301 LTHM per FMC share,12.58,1.149013,0.0032,MANUAL_FACTORS,EDGAR 0000037785-19-000016 (2019-02-11)
+IRWD@2010-02-03,IRWD,2019-04-02,-0.122,Cyclerion spinoff,1 CYCN per 10 IRWD,14.49,1.117709,-0.0186,MANUAL_FACTORS,EDGAR 0001104659-19-013536 (2019-03-08)
+VFC@2004-01-02,VFC,2019-05-23,-0.0691,Kontoor Brands spinoff,1 KTB per 7 VFC,38.6,1.065576,-0.008,MANUAL_FACTORS,EDGAR 0001193125-19-127035 (2019-04-30)
+ENSG@2007-11-09,ENSG,2019-10-01,-0.1524,Pennant Group spinoff,1 PNTG per 2 ENSG,15.09,1.187687,0.0066,MANUAL_FACTORS,EDGAR 0001125376-19-000116 (2019-08-28)
+NUAN@2004-01-02,NUAN,2019-10-02,0.0567,Cerence spinoff (Massive 1.1725; first close 1.129),"",,1.172488,0.0567,already handled: Massive or derived spinoff factor on the bar,clean bars
+IR@2004-01-02,TT,2020-03-02,,Ingersoll-Rand: industrial segment into Gardner Denver,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+ANK@2004-01-02,ATNI,2020-03-18,-0.3863,"-38.6% then +62.9% on 03-19: real prints (day VWAP 43.95, 92 minutes with trades); no 8-K","",,,-0.3863,"real move, no fix",minute bars
+ANK@2004-01-02,ATNI,2020-03-19,0.6294,rebound after the 03-18 low (day VWAP 57.76),"",,,0.6294,"real move, no fix",minute bars
+AA@2004-01-02,HWM,2020-04-01,,Arconic Corp spinoff,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+,UTX,2020-04-03,,"Carrier and Otis spinoffs, UTX into Raytheon Technologies","",,,,"identity: the line ends or a new security starts, no fake return",ticker map
+MSG@2015-10-01,MSGS,2020-04-20,-0.2309,MSG Entertainment spinoff,1 MSGE per MSGS share,65.33,1.35809,0.0445,MANUAL_FACTORS,EDGAR 0001193125-20-092957 (2020-03-31)
+FTV@2016-07-05,FTV,2020-10-09,-0.1464,Vontier spinoff,1 VNT per 2.5 FTV,28.11,1.161043,-0.0089,MANUAL_FACTORS,EDGAR 0001193125-20-268470 (2020-10-13)
+PFE@2004-01-02,PFE,2020-11-17,-0.0346,Upjohn spun off into Viatris,0.124079 VTRS per PFE share,16.34,1.056256,0.0198,MANUAL_FACTORS,EDGAR 0001193125-20-293176 (2020-11-13)
+RNT@2004-01-02,PRG,2020-12-01,,Aaron's Company spinoff,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+SNX@2004-01-02,SNX,2020-12-01,-0.0516,Concentrix spinoff (Massive 2.0; first close 2.381),"",,2.0,-0.0516,already handled: Massive or derived spinoff factor on the bar,clean bars
+VRNT@2004-01-02,VRNT,2021-02-02,-0.3286,Cognyte spinoff,1 CGNT per VRNT share,28.01,1.538757,0.0331,MANUAL_FACTORS,EDGAR 0001166388-21-000008 (2021-01-15)
+FTI@2004-01-02,FTI,2021-02-16,-0.2153,"Technip Energies spinoff, listed on Euronext Paris only (no price on our tape)",1 THNPY per 5 FTI,,,,UNVALUED_ACTIONS,TechnipFMC announcement (1 Technip Energies per 5 FTI); Technip Energies is not on our tape
+MRK@2004-01-02,MRK,2021-06-03,-0.0258,Organon spinoff,1 OGN per 10 MRK,37.0,1.050061,0.0229,MANUAL_FACTORS,EDGAR 0001193125-21-180657 (2021-06-03)
+DTE@2004-01-02,DTE,2021-07-01,-0.1367,DT Midstream spinoff,1 DTM per 2 DTE,42.02,1.18779,0.0254,MANUAL_FACTORS,EDGAR 0001193125-21-182676 (2021-06-04)
+SWI@2018-10-19,SWI,2021-07-20,-0.3972,N-able spinoff,1 NABL per 2 SWI,12.5,1.612745,-0.0278,MANUAL_FACTORS,EDGAR 0001739942-21-000110 (2021-06-28)
+SZI@2004-05-12,XPO,2021-08-02,0.0399,GXO spinoff,"",,1.718,0.0399,already handled: Massive or derived spinoff factor on the bar,clean bars
+,LB,2021-08-03,,"Victoria's Secret spinoff, L Brands renamed BBWI (new security)","",,,,"identity: the line ends or a new security starts, no fake return",ticker map
+IP@2004-01-02,IP,2021-10-01,-0.0476,Sylvamo spinoff,1 SLVM per 11 IP,33.0,1.056327,0.0061,MANUAL_FACTORS,EDGAR 0001193125-21-265530 (Sylvamo 8-K 2021-09-03)
+LAUR@2017-02-01,LAUR,2021-11-01,-0.4169,"special cash distribution of $7.01 per share, missing from Massive's dividends",$7.01 cash,,1.694059,-0.0121,MANUAL_FACTORS,EDGAR 0001104659-21-117854 (Laureate 8-K 2021-09-21)
+DELL@2018-12-28,DELL,2021-11-02,-0.0338,VMware shares distributed,"",,1.973,-0.0338,already handled: Massive or derived spinoff factor on the bar,clean bars
+IBM@2004-01-02,IBM,2021-11-04,-0.0057,Kyndryl spinoff,"",,1.046,-0.0057,already handled: Massive or derived spinoff factor on the bar,clean bars
+ADS@2004-01-02,ADS,2021-11-08,-0.1844,Loyalty Ventures spinoff,1 LYLT per 2.5 ADS,49.08,1.261865,0.0292,MANUAL_FACTORS,EDGAR 0001101215-21-000164 (2021-10-13)
+VGR@2004-01-02,VGR,2021-12-30,-0.3415,Douglas Elliman spinoff,1 DOUG per 2 VGR,12.13,1.536726,0.0119,MANUAL_FACTORS,EDGAR 0000059440-21-000063 (2021-12-13)
+CNHI@2013-09-30,CNHI,2022-01-03,-0.1384,"Iveco Group spinoff, listed in Milan only (no price on our tape)",1 IVG per 5 CNHI,,,,UNVALUED_ACTIONS,CNH Industrial announcement (1 Iveco per 5 CNHI); Iveco is not on our tape
+EXC@2004-01-02,EXC,2022-02-02,0.0353,Constellation Energy spinoff,"",,1.39686,0.0353,already handled: Massive or derived spinoff factor on the bar,clean bars
+KOD@2018-10-04,KOD,2022-02-23,-0.8042,"DAZZLE trial results, 8-K items 2.02/8.01 before the open (0000950170-22-001684)","",,,-0.8042,"real move, no fix",EDGAR 8-K
+ZMH@2004-01-02,ZBH,2022-03-01,-0.024,"ZimVie spinoff, 1 per 10 (about 2.1%)","",,,-0.024,"skipped: distribution under ~3% of the parent, or no drop on any nearby bar",clean bars
+POSTw@2012-01-27,POST,2022-03-11,-0.3347,BellRing Brands shares distributed,1.267788 BRBR per POST share,24.52,1.46599,-0.0247,MANUAL_FACTORS,EDGAR 0001530950-22-000056 (2022-02-03)
+BDX@2004-01-02,BDX,2022-04-01,-0.0132,"Embecta spinoff, 1 per 5 (about 2.3%)","",,,-0.0132,"skipped: distribution under ~3% of the parent, or no drop on any nearby bar",clean bars
+CFX@2008-05-08,ENOV,2022-04-05,,Colfax: ESAB spinoff with a 1-for-3 reverse split,"",,0.333333,,already ret_unknown (CA_MOVE rule or hand list),clean bars
+T@2004-01-02,T,2022-04-11,-0.1868,WarnerMedia spun off and merged into Warner Bros. Discovery,0.241917 WBD per T share,24.78,1.305385,0.0615,MANUAL_FACTORS,EDGAR 0001193125-22-023926 (2022-02-01)
+HLS@2006-10-26,EHC,2022-07-01,-0.1697,Enhabit spinoff,1 EHAB per 2 EHC,22.74,1.244306,0.0332,MANUAL_FACTORS,EDGAR 0001140361-22-023676 (2022-06-21)
+SZI@2004-05-12,XPO,2022-11-01,0.0572,RXO spinoff (Massive 1.683; first close 1.5865),"",,1.683,0.0572,already handled: Massive or derived spinoff factor on the bar,clean bars
+LGND@2004-01-02,LGND,2022-11-02,-0.1963,"OmniAb spinoff merged with Avista II: about 4.9 OABI per LGND share, part of them unlisted earnout shares, so the value distributed is not on our tape",4.9 OABI per LGND share,2.41,,,UNVALUED_ACTIONS,EDGAR 0001193125-22-256260 (Ligand 8-K 2022-10-03)
+FNF@2006-10-25,FNF,2022-12-01,-0.0451,F&G Annuities & Life shares distributed (about 15% of F&G),0.068 FG per FNF share,19.13,1.033753,-0.0129,MANUAL_FACTORS,EDGAR 0001331875-22-000080 (FNF 8-K 2022-11-10)
+BNN@2004-01-02,BN,2022-12-12,,Brookfield Asset Management spinoff,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+FBHSw@2011-09-16,FBIN,2022-12-15,-0.0691,MasterBrand spinoff,1 MBC per FBIN share,7.7,1.133634,0.0553,MANUAL_FACTORS,EDGAR 0000950170-22-025618 (2022-11-22)
+GE@2004-01-02,GE,2023-01-04,0.0582,GE HealthCare spinoff,"",,1.281,0.0582,already handled: Massive or derived spinoff factor on the bar,clean bars
+CR@2004-01-02,CR,2023-04-04,-0.3096,Crane separation: the CR line runs on into the new Crane Company; Crane NXT (CXT) is the old parent,1 CXT per CR share,40.82,1.516709,0.0472,MANUAL_FACTORS,EDGAR 0001193125-23-027065 (2023-02-07)
+MSGE@2020-04-20,SPHR,2023-04-21,,MSG Entertainment spinoff,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+MDU@2004-01-02,MDU,2023-06-01,-0.0173,Knife River spinoff,"",,1.457,-0.0173,already handled: Massive or derived spinoff factor on the bar,clean bars
+FGEN@2014-11-14,FGEN,2023-06-26,-0.8312,"ZEPHYRUS-1 trial failure, 8-K item 8.01 before the open (0000950170-23-029736)","",,,-0.8312,"real move, no fix",EDGAR 8-K
+LH@2004-01-02,LH,2023-07-03,0.0077,Fortrea spinoff,"",,1.164,0.0077,already handled: Massive or derived spinoff factor on the bar,clean bars
+BWA@2004-01-02,BWA,2023-07-05,-0.135,PHINIA spinoff,1 PHIN per 5 BWA,36.75,1.170218,0.0122,MANUAL_FACTORS,EDGAR 0001628280-23-021988 (2023-06-13)
+FWONA@2017-01-25,FWONA,2023-08-04,0.0081,Liberty Live reattribution; no move,"",,,0.0081,"skipped: distribution under ~3% of the parent, or no drop on any nearby bar",clean bars
+FWONK@2017-01-25,FWONK,2023-08-04,0.0004,Liberty Live reattribution; no move,"",,,0.0004,"skipped: distribution under ~3% of the parent, or no drop on any nearby bar",clean bars
+LSTZA@2009-11-20,LSXMA,2023-08-04,-0.2833,Liberty Live tracking stock distributed,1 LLYVA per 4 LSXMA,35.73,1.378496,-0.0121,MANUAL_FACTORS,EDGAR 0001104659-23-087380 (Liberty Media 8-K 2023-08-03)
+LSXMB@2016-04-21,LSXMB,2023-08-04,-0.2326,Liberty Live tracking stock distributed,"",,,-0.2326,skipped: never a top-2000 member (REIT / MLP / ADR / too small),universe
+LSXMK@2016-04-18,LSXMK,2023-08-04,-0.3137,Liberty Live tracking stock distributed,1 LLYVK per 4 LSXMK,37.68,1.418109,-0.0268,MANUAL_FACTORS,EDGAR 0001104659-23-087380 (Liberty Media 8-K 2023-08-03)
+ARMK@2013-12-12,ARMK,2023-10-02,-0.279,Vestis spinoff,1 VSTS per 2 ARMK,17.01,1.339928,-0.0339,MANUAL_FACTORS,EDGAR 0001628280-23-033364 (2023-10-02)
+DHR@2004-01-02,DHR,2023-10-02,-0.1385,Veralto spinoff,1 VLTO per 3 DHR,85.12,1.132747,-0.0241,MANUAL_FACTORS,EDGAR 0000313616-23-000252 (2023-10-02)
+K@2004-01-02,K,2023-10-02,-0.1178,WK Kellogg spinoff,1 KLG per 4 K,13.35,1.063571,-0.0617,MANUAL_FACTORS,EDGAR 0001193125-23-233552 (2023-09-12)
+LAC@2018-01-25,LAAC,2023-10-04,,Lithium Americas Argentina separation,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+NCR@2004-01-02,VYX,2023-10-17,,NCR Atleos spinoff,"",,,,already ret_unknown: parent-link / linker-link bar (identity.PARENT_LINKS),clean bars
+WOR@2004-01-02,WOR,2023-12-01,-0.3646,Worthington Steel spinoff,1 WS per WOR share,22.2,1.48727,-0.055,MANUAL_FACTORS,EDGAR 0000950170-23-062135 (2023-11-09)

@@ -33,6 +33,7 @@ The fixes are in code (merged into main 2026-12-17, with decision 12; the top-20
 | Spinoff parents linked to their old line (code review) | `identity.PARENT_LINKS` | 18 links (`link_reason` "spinoff_parent"): VIA/VIA.B→CBS/CBS.A, ACV→SBH, FAF→CLGX, ALEX→MATX, NWS/NWSA→FOX/FOXA, GCI→TGNA, ENR→EPC, MSG→MSGN, AA→ARNC→HWM, DLPH→APTV, IR→TT, AAN→PRG, BAM→BN, MSGE→SPHR, LAC→LAAC. The link bar's return is null unless a spinoff factor values it. Two more no-gap spinoff breaks: AA 2016-11-01 (Alcoa Corp) and FOXA/FOX 2019-03-19 (Fox Corp). Acquirers that took the target's ticker joined by hand: GDI→IR, NEWM→GCI, ERI→CZR, CFCO→FG (CIK override for CFCO@2016-07-20). |
 | TMST in January 2016, and AROC in March 2020 | `data_fixes/split_review.csv` | Both are real moves. No change. |
 | Point-in-time company for the panel's `primary` line (2026-12-19) | `research/panel.company_keys`, `sec.ciks` `filer_since`, `cik_overrides` (VARI; WCN and WMGI dated; 5 rejects) | Lines that later came to share a CIK through a merger are two companies until then: 15 pairs, 795 member-months (593 from 2008) gain a primary line. See "Point-in-time company" below and `company_pit_review.csv`. |
+| Spinoff ex-days and splits missing from every record (2026-12-19) | `prices.MANUAL_FACTORS`, `SPLIT_OVERRIDES`, `UNVALUED_ACTIONS` | 108 bars valued by hand (106 spinoffs and share distributions, 2 special cash distributions), 11 split overrides (10 missed splits and Windstream 2015) and 5 bars made `ret_unknown`. BAX 2015-07-01 goes from −44.4% to +0.6%, HPQ 2015-11-02 from −48.7% to +5.0%. See "Spinoff review" below and `spinoff_review.csv`. |
 
 Hand-list rows keyed to an id from before a re-cut follow the bar to its new security (`identity.resolve_ids`): the Liberty Capital split (`UNVALUED_ACTIONS`, L@2004-01-02, 2008-03-04) moves to LCAPA@2006-05-10, and the Envision factor (`MANUAL_FACTORS`, ASCA@2004-01-02, 2016-12-02) moves to EVHC@2013-08-14.
 
@@ -99,6 +100,7 @@ Check the stats:
 - UCO@2004-01-02 on 2015-11-04 has `ret` of about −0.120.
 - TIWI@2004-01-02 has a null `ret` on 2005-09-06 and 2005-09-19.
 - ECR@2014-06-20 has `ret` of about −0.087 on 2019-03-01.
+- The spinoff-review bars: see "Spinoff review" below (BAX 2015-07-01 about +0.006, CNI 2013-12-02 about +0.027).
 - Foreign dividends (may shift a little after the re-cut): `dividends_foreign_records` ≈ 2,781, `_dropped_usd_record` ≈ 46, `_taken_as_usd` ≈ 21, `_dropped_adr` ≈ 7, `_converted` ≈ 2,635 (CAD ≈ 2,517, EUR 64, CHF 28), `_no_rate` ≈ 72 (ILS 67). `dividends_non_usd_skipped` no longer exists.
 - RY, TD, ENB and CNI have 4 dividend bars in every year 2005-2023.
 - `veyra validate`: `n_without_bar` for RY, TD, ENB, CNI and LOGI is about 0 (before the fix 70, 67, 31, 30 and 12).
@@ -220,6 +222,46 @@ Check after rebuilding:
 - In the panel, ACE@2004-01-02 and CB@2004-01-02 are both `primary` on their member sessions from 2008 until ACE's last bar (2016-01-14), JCI@2004-01-02 and TYC@2004-01-02 until TYC's (2016-09-02), KNGT@2004-01-02 and SWFT@2010-12-16 until SWFT's (2017-09-08).
 
 Not changed: `Panel.cik` stays the latest CIK of each security. Alphas that exclude same-company pairs or key fundamentals by it (`pairs.py`, several r2 modules such as `px_stat_arb` and `cross_source`, `fundamentals.market_cap`) still treat the 15 pairs as one company before their merger, and `sec.ciks.for_ids` still pools their CIK histories (ACE reads Chubb Corp's filings and old Chubb reads ACE's before 2016).
+
+## Spinoff review (2026-12-19)
+
+Spinoff ex-days and some splits sat in the clean bars at split factor 1: neither Massive nor the derived ex-distribution factors (`identity.spinoff_adjustments`) had them, so the panel showed fake crashes (BAX −44.4% on 2015-07-01, HPQ −48.7% on 2015-11-02, CNI's 2:1 split as −48.6% on 2013-12-02). The review covers 2008-2023, ever-members of the top 2000. Candidates came from three scans of the clean bars: drops of 8% or more on a member's bar with no factor and no earnings 8-K that day, new securities starting in the week of a parent's drop (spinoff tickers), and moves within 1.5% of a round split ratio. Every event is in `spinoff_review.csv` (217 rows) with the bar's return before and after.
+
+| Outcome | Bars | Where |
+|---|---|---|
+| Valued by hand: (ex close + ratio × spinoff's first regular-way close) / ex close; ratio from the parent's 8-K / press release on EDGAR | 106 | `MANUAL_FACTORS` |
+| Special cash distributions Massive's dividends miss (INSP 2008-01-09 $9.00, LAUR 2021-11-01 $7.01), as a factor (close + cash) / close | 2 | `MANUAL_FACTORS` |
+| Missed splits (AAN, WCN, WLL, FTI, IIVI, TMK, SNHY, CNI, PZZA, MGEE) | 10 | `SPLIT_OVERRIDES` |
+| Windstream 2015-04-27: 1-for-6 reverse split and the CS&L spinoff on one bar, factor 1/6 + 0.2 × 27.51 / 10.61 | 1 | `SPLIT_OVERRIDES` |
+| Cannot be valued: Technip Energies (FTI 2021-02-16, Paris only), Iveco (CNHI 2022-01-03, Milan only), OmniAb (LGND 2022-11-02, unlisted earnout shares), Virtus (PNX 2009-01-02, too thin to price), the UA/UAA class swap (UARM@2005-11-18 2016-12-07) | 5 | `UNVALUED_ACTIONS` |
+| Already handled: a Massive or derived factor (44), the CA_MOVE rule (10), a parent link (13), an identity cut (4) | 71 | no change |
+| Skipped: under about 3% or no drop on any nearby bar (8), never a member (10) | 18 | no change |
+| Real moves checked: ATNI 2020-03-18/19, FGEN 2023-06-26, KOD 2022-02-23 | 4 | no change |
+
+Valued bars land within a normal day's move: 19 of the 119 keep more than 5%, 3 more than 10% (MYGN 2009-07-01 −24.2%, a real move on 7x normal volume; FST 2011-10-03 −13.8%, with Lone Pine itself −13% that day; TRN 2018-11-01 +11.7%, Arcosa +24% intraday on its first day). NACCO 2017-10-02 (+8.5%) values the unlisted Hamilton Beach class B share at the class A close. Five of the valued bars are on non-member sessions.
+
+Massive's own spinoff factor differs from the first-close value on six bars already handled (MTW 2016-03-04, BCO 2008-11-03, SNX 2020-12-01, NUAN 2019-10-02, XPO 2022-11-01, EQT 2018-11-13); they are listed in the table and left as they are.
+
+Rows are keyed to the ids of the ticker map before this rebuild; `identity.resolve_ids` moves a row to the security that holds its bar after a re-cut (the AT&T row, after data fix 11a's SBC->T link).
+
+Check after `veyra build prices` (step 3):
+- `manual_factors_without_bar`, `split_overrides_without_bar` and `unvalued_actions_without_bar` are 0. A non-zero count means an identity change moved a bar from under a row: find it in `spinoff_review.csv`.
+- `MANUAL_FACTORS` has 112 rows, `SPLIT_OVERRIDES` 21 and `UNVALUED_ACTIONS` 39.
+- Named bars (`ret`; small shifts from the closing-auction prints are fine):
+
+| security_id | date | before | expected `ret` |
+|---|---|---|---|
+| BAX@2004-01-02 | 2015-07-01 | −0.444 | +0.006 |
+| HPQ@2004-01-02 | 2015-11-02 | −0.487 | +0.050 |
+| CEY@2004-01-02 (FIS) | 2008-07-03 | −0.459 | −0.039 |
+| PNR@2004-01-02 | 2018-05-01 | −0.334 | +0.004 |
+| T@2004-01-02 (SBC@2004-01-02 once data fix 11a re-cuts AT&T Corp's line; `resolve_ids` moves the row) | 2022-04-11 | −0.187 | +0.062 |
+| LAUR@2017-02-01 | 2021-11-01 | −0.417 | −0.012 |
+| CNI@2004-01-02 | 2013-12-02 | −0.486 | +0.027 (`split_factor` 2, `split_override`) |
+| VCG@2005-02-09 (WIN) | 2015-04-27 | +0.355 | −0.072 (`split_factor` 0.6852) |
+| FTI@2004-01-02 | 2021-02-16 | −0.215 | null (`ret_unknown`) |
+
+- Bars of 2008-2023 whose previous session was a member session, with `split_factor` 1, `ret_unknown` false and `ret` below −0.40: 477 before the fix, about 462 after (15 are review bars). The rest were in the review's scan of drops with no factor and were not found to be corporate actions (trial results such as FGEN and KOD, frauds, 2008-09 crashes).
 
 ## Not applied yet (coordinator handles during the rebuild)
 

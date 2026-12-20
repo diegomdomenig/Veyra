@@ -2,6 +2,7 @@
 (audit of 2026-12-16), on synthetic data."""
 
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -203,6 +204,100 @@ def test_hand_lists_are_well_formed():
     u = prices.unvalued_actions()
     assert u.height == len(prices.UNVALUED_ACTIONS) + len(identity.IDENTITY_BREAKS)
     assert (u["_unvalued"] ^ u["_identity_break"]).all()
+
+
+# ----------------------------------------------------------------- spinoff review (2026-12-19)
+
+SPINOFF_REVIEW = Path(__file__).parents[1] / "docs/alpha_research/data_fixes/spinoff_review.csv"
+
+
+def _manual(rows):
+    return pl.DataFrame(
+        {
+            "security_id": [r[0] for r in rows],
+            "bar_date": [D0 + timedelta(days=r[1]) for r in rows],
+            "k_derived": [float(r[2]) for r in rows],
+            "k_manual": [float(r[2]) for r in rows],
+        }
+    )
+
+
+def test_manual_factor_values_a_spinoff_ex_day():
+    """BAX 2015-07-01: 69.93 -> 38.86 is Baxalta going out (1 BXLT per share, BXLT closed
+    31.50), not a -44% day. The hand factor values the bar, and being hand-checked it is not
+    re-judged by the CA_MOVE rule nor left unknown on a parent-link bar."""
+    bars = _bars([69.5, 69.93, 38.86, 38.3])
+    out = _run(bars, _splits())
+    assert out["ret"][2] == pytest.approx(38.86 / 69.93 - 1)  # the fake crash before the fix
+    k = 1 + 31.50 / 38.86
+    out = _run(bars, _splits(), derived=_manual([("S", 2, k)]))
+    assert out["split_factor"][2] == pytest.approx(k) and not out["ret_unknown"].any()
+    assert out["ret"][2] == pytest.approx((38.86 + 31.50) / 69.93 - 1)
+    assert out["ret"][3] == pytest.approx(38.3 / 38.86 - 1)
+    unv = pl.DataFrame(
+        {
+            "security_id": ["S"],
+            "date": [D0 + timedelta(days=2)],
+            "_unvalued": [False],
+            "_identity_break": [False],
+            "_parent_link": [True],
+        }
+    )
+    out = _run(bars, _splits(), unvalued=unv, derived=_manual([("S", 2, k)]))
+    assert not out["ret_unknown"].any() and out["parent_link"][2]
+
+
+def test_missed_split_override_values_the_bar():
+    """CNI 2013-12-02: Massive has no record of the 2:1 split (112.50 -> 57.77)."""
+    ov = pl.DataFrame({"security_id": ["S"], "date": [D0 + timedelta(days=1)], "k_override": [2.0]})
+    out = _run(_bars([112.5, 57.77, 58.2]), _splits(), overrides=ov)
+    assert out["split_factor"][1] == 2.0 and not out["ret_unknown"].any()
+    assert out["ret"][1] == pytest.approx(57.77 * 2 / 112.5 - 1)
+
+
+def test_spinoff_review_entries():
+    mf = {(r[0], r[1]): r[2] for r in prices.MANUAL_FACTORS}
+    so = {(r[0], r[1]): r[2] for r in prices.SPLIT_OVERRIDES}
+    ua = {(r[0], r[1]) for r in prices.UNVALUED_ACTIONS}
+    assert len(mf) == len(prices.MANUAL_FACTORS)  # one entry per bar
+    # a bar is valued one way only
+    assert not (mf.keys() & so.keys()) and not (mf.keys() & ua) and not (so.keys() & ua)
+    for sid, d, k, note in prices.MANUAL_FACTORS:
+        assert "@" in sid and date.fromisoformat(d) <= date(2023, 12, 31)
+        assert 0.1 < k < 10 and note
+    assert mf[("BAX@2004-01-02", "2015-07-01")] == pytest.approx((38.86 + 31.50) / 38.86)
+    assert mf[("HPQ@2004-01-02", "2015-11-02")] == pytest.approx(1 + 14.49 / 13.83)
+    assert mf[("CEY@2004-01-02", "2008-07-03")] == pytest.approx(1 + 31.30 / 2 / 20.14)
+    assert mf[("PNR@2004-01-02", "2018-05-01")] == pytest.approx(1 + 22.72 / 44.82)
+    assert so[("CNI@2004-01-02", "2013-12-02")] == 2.0
+    assert so[("VCG@2005-02-09", "2015-04-27")] == pytest.approx(1 / 6 + 0.2 * 27.51 / 10.61)
+    assert ("FTI@2004-01-02", "2021-02-16") in ua  # Technip Energies: Paris only
+
+
+def test_spinoff_review_csv_matches_the_hand_lists():
+    """Every hand entry the review made is in the review table with the same factor, and every
+    valued bar lands within a normal day's move (FST 2011-10-03 keeps -13.8%: Lone Pine itself
+    fell 13% that day), except MYGN 2009-07-01, whose -24% after the 1-for-4 Myriad
+    Pharmaceuticals spinoff is a real move on 7x normal volume."""
+    real = {("MYGN@2004-01-02", "2009-07-01")}
+    t = pl.read_csv(SPINOFF_REVIEW, infer_schema_length=None)
+    assert t.columns == [
+        "security_id", "ticker", "date", "panel_ret_before", "event", "ratio",
+        "spinoff_first_close", "factor", "ret_after", "action", "source",
+    ]  # fmt: skip
+    mf = {(r[0], r[1]): r[2] for r in prices.MANUAL_FACTORS}
+    so = {(r[0], r[1]): r[2] for r in prices.SPLIT_OVERRIDES}
+    ua = {(r[0], r[1]) for r in prices.UNVALUED_ACTIONS}
+    for action, table in (("MANUAL_FACTORS", mf), ("SPLIT_OVERRIDES", so)):
+        rows = t.filter(pl.col("action") == action)
+        assert rows.height > 0
+        for r in rows.iter_rows(named=True):
+            assert table[(r["security_id"], r["date"])] == pytest.approx(r["factor"], rel=1e-5)
+            if (r["security_id"], r["date"]) not in real:
+                assert abs(r["ret_after"]) < 0.15
+    rows = t.filter(pl.col("action") == "UNVALUED_ACTIONS")
+    assert {(r["security_id"], r["date"]) for r in rows.iter_rows(named=True)} <= ua
+    assert t.filter(pl.col("action").str.starts_with("skipped")).height > 0
 
 
 # --------------------------------------------------------------------------- panel
