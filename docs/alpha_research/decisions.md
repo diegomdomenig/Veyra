@@ -159,3 +159,18 @@ After 107 theses the owner reviewed the round-2 dashboard and decided:
 - **Recently listed stocks:** the universe keeps its rule of about a year of trading history for now (FL78's question); to revisit later.
 - **Left for the end of the wave, when every thesis has run:** which alphas to keep or drop (including the 15:30 reversal alphas that fell on `cf`), the hindsight risk of AL32's 2026 alias table, adding old or control alphas (`dx_weekday_seasonality`, the SH26 control and SH9, OW80 `__conc_ctrl`, FQ46 `__xbp_init`), and the two EA24 diagnostics that read the future (they stay registered and flagged).
 - **Approved small fixes:** the TCF / Chemical Financial identity break, with a scan for other merger ticker takeovers; the one-session lag of the MA26 / MA31 regime splits; a pre-rule placebo for PS45 on 2008-2010; AL1's FDA sponsor mapping and the point-in-time status of its rejection letters.
+## 17. Strategies, windows and robust settings (2026-12-19)
+
+The owner's decisions on 2026-12-19, after the first wave:
+- **What a strategy is.** A strategy is a model that takes a set of alphas as features and gives one forecast per stock, which is then mapped to positions. The model may be a linear combination, a tree model (XGBoost or LightGBM) or, later, a neural network. Strategy work now gets real emphasis alongside alpha work.
+- **Windows from now on.**
+  - 2012-2023 is all in-sample and is used for alpha research. The old `cf` window (2022-2023) becomes part of it.
+  - 2024-2026 is the holdout **for strategies only**. It is never looked at for a single alpha, only for a group of alphas inside a strategy (for example 10, 20 or 35).
+  - Every look at it is logged and counted.
+  - Each strategy's choices are frozen before it is opened: features, target, model, settings and the mapping to positions.
+  - 2024-26 was seen once at strategy level by the old top-1000 run (see the holdout log).
+- **Settings are chosen for robustness, not the in-sample peak.**
+  - Search the settings in-sample with walk-forward validation (a grid or similar).
+  - Prefer a region where nudging any setting up or down changes performance little, over a sharp best point.
+  - No hard-coded selection rule: either the results go to the owner, who chooses, or the agent judges from all the evidence and says why.
+- **Strategy 1** (`strategy1_features.md`) is a pipeline test on the owner's 35 alphas at a $10M fund size. It is not for trading.
