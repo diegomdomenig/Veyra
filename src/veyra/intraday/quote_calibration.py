@@ -12,11 +12,18 @@ among that session's members) and the price.
 frame to ``data/clean/intraday/quote_calibration_frame.parquet`` and prints the tables of
 ``reports/intraday_spreads.md``.
 
-Run ``uv run python -m veyra.intraday.quote_calibration``.
+**Version 2** (``u2000``): the same frame from the top-2,000 sample of 2012-2023
+(``data/clean/intraday/quote_spreads_u2000.parquet``, 144 sessions), fitted with six liquidity
+groups (``EDGES2``) on members' half hours of all of 2012-2023 (``fit_v2``), and checked
+against version 1 by period and group (``compare``); ``main_u2000`` writes
+``reports/intraday_spreads_u2000.md``. The coefficients are ``costs.QUOTE_FITS["quote2"]``.
+
+Run ``uv run python -m veyra.intraday.quote_calibration [--u2000]``.
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
 import warnings
 from collections.abc import Sequence
@@ -331,5 +338,125 @@ def main() -> None:
         print(md(etf_table(sp, df)))
 
 
+# --------------------------------------------------------------------------- version 2
+
+U2000 = config.DATA_DIR / "clean" / "intraday" / "quote_spreads_u2000.parquet"
+REPORT2 = config.REPORTS_DIR / "intraday_spreads_u2000.md"
+EDGES2 = (100, 300, 600, 1000, 1500)
+NAMES2 = ("0-100", "100-300", "300-600", "600-1000", "1000-1500", "1500+")
+PERIODS2 = (("2012-2019", 2012, 2019), ("2020-2023", 2020, 2023))
+
+
+def members_v2(df: pl.DataFrame) -> pl.DataFrame:
+    """Clean member rows with a rank and a positive half tick, with the group index ``g``."""
+    m = clean(df).filter(
+        ~pl.col("is_etf") & pl.col("rank").is_not_null() & pl.col("floor").is_finite()
+        & (pl.col("floor") > 0)
+    )  # fmt: skip
+    g = np.searchsorted(EDGES2, m["rank"].to_numpy(), side="right")
+    return m.with_columns(pl.Series("g", g), pl.Series("tier", np.array(NAMES2)[g]))
+
+
+def _design2(m: pl.DataFrame) -> np.ndarray:
+    g, hh = m["g"].to_numpy(), m["hh"].to_numpy()
+    return np.column_stack([
+        *(g == k for k in range(len(NAMES2))), *(hh == h for h in range(1, B.NH)),
+        np.log(m["est"].to_numpy()), np.log(m["floor"].to_numpy()),
+    ]).astype(np.float64)  # fmt: skip
+
+
+def fit_v2(m: pl.DataFrame, years: range = range(2012, 2024)) -> C.QuoteFit:
+    """Least squares of log effective half-spread on ``members_v2`` rows of ``years``, then
+    the smearing factor that matches the mean cost."""
+    tr = m.filter(pl.col("year").is_in(list(years)))
+    y = np.log(tr["eff"].to_numpy())
+    x = _design2(tr)
+    b = np.linalg.lstsq(x, y, rcond=None)[0]
+    smear = float(np.exp(y).mean() / np.exp(x @ b).mean())
+    k = len(NAMES2)
+    return C.QuoteFit(np.array(EDGES2), b[:k], np.r_[0.0, b[k : k + B.NH - 1]],
+                      float(b[-2]), float(b[-1]), smear)  # fmt: skip
+
+
+def predict(m: pl.DataFrame, f: C.QuoteFit) -> np.ndarray:
+    """Predicted half-spread (bps) of ``members_v2`` rows under the fit ``f``."""
+    rank, hh = m["rank"].to_numpy(), m["hh"].to_numpy()
+    g = np.searchsorted(f.edges, rank, side="right")
+    lb = (f.group[g] + f.hh[hh] + f.est * np.log(m["est"].to_numpy())
+          + f.tick * np.log(m["floor"].to_numpy()))  # fmt: skip
+    return np.exp(lb) * f.smear
+
+
+def compare(m: pl.DataFrame, fits: dict[str, C.QuoteFit]) -> pl.DataFrame:
+    """Per period, group and model: R² and mean absolute error of the log, median log error
+    (measured over predicted) and the cost ratio (mean predicted / mean measured)."""
+    rows = []
+    preds = {k: predict(m, f) for k, f in fits.items()}
+    eff, year, tier = m["eff"].to_numpy(), m["year"].to_numpy(), m["tier"].to_numpy()
+    for per, lo, hi in PERIODS2:
+        for t in ("all", *NAMES2):
+            sel = (year >= lo) & (year <= hi) & ((tier == t) | (t == "all"))
+            for k, pr in preds.items():
+                y, pp = eff[sel], pr[sel]
+                e = np.log(y) - np.log(pp)
+                rows.append({"period": per, "group": t, "model": k, "n": int(sel.sum()),
+                             "eff_med": float(np.median(y)), "pred_med": float(np.median(pp)),
+                             "r2_log": float(1 - np.var(e) / np.var(np.log(y))),
+                             "mae_log": float(np.abs(e).mean()),
+                             "median_log_err": float(np.median(e)),
+                             "cost_ratio": float(pp.mean() / y.mean())})  # fmt: skip
+    return pl.DataFrame(rows)
+
+
+def main_u2000() -> None:
+    sp = pl.read_parquet(U2000)
+    m = members_v2(frame(sp))
+    f2 = fit_v2(m)
+    fits = {"quote": C.QUOTE_FITS["quote"], "quote2 (stored)": C.QUOTE_FITS["quote2"],
+            "refit 2012-2019": fit_v2(m, range(2012, 2020))}  # fmt: skip
+    by_year = (
+        m.with_columns(
+            pl.Series("v1", predict(m, fits["quote"])),
+            pl.Series("v2", predict(m, fits["quote2 (stored)"])),
+        )  # fmt: skip
+        .group_by("year")
+        .agg(
+            pl.len().alias("n"),
+            pl.col("eff").median().alias("eff_med"),
+            (pl.col("v1").mean() / pl.col("eff").mean()).alias("ratio_v1"),
+            (pl.col("v2").mean() / pl.col("eff").mean()).alias("ratio_v2"),
+        )  # fmt: skip
+        .sort("year")
+    )
+    coef = (f"groups {np.round(f2.group, 3).tolist()}, half hours "
+            f"{np.round(f2.hh, 3).tolist()}, est {f2.est:.3f}, tick {f2.tick:.3f}, "
+            f"smear {f2.smear:.3f}")  # fmt: skip
+    print(coef)
+    text = "\n\n".join(
+        [
+            "# Effective half-spreads for the top 2,000 (cost model version 2)",
+            f"Sample: {sp['session_date'].n_unique()} sessions of 2012-2023 (one a month; the "
+            "first 120 are the version-1 sample), every member of the top 2,000 that session. "
+            "Rows: member, session and half hour with a measured effective half-spread "
+            f"({m.height:,}). Groups: liquidity rank by 21-session ADV through the previous "
+            "session. Generated by `python -m veyra.intraday.quote_calibration --u2000`.",
+            f"Fit on 2012-2023: {coef}.",
+            "## By period and group\n\n`cost_ratio` = mean predicted / mean measured; "
+            "`median_log_err` = median log(measured / predicted). `refit 2012-2019` is the "
+            "same fit on 2012-2019 only, so its 2020-2023 rows are out of sample.\n\n"
+            + md(compare(m, fits), 3),
+            "## By year (all groups)\n\n" + md(by_year, 3),
+        ]
+    )
+    REPORT2.write_text(text + "\n", encoding="utf-8")
+    log.info("wrote %s", REPORT2)
+
+
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--u2000", action="store_true", help="version 2 on the top-2,000 sample")
+    if ap.parse_args().u2000:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+        main_u2000()
+    else:
+        main()

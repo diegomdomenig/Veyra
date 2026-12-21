@@ -194,3 +194,19 @@ def test_quote_calibrated_spread():
     assert C.calibrated(est[:1], floor[:1], np.array([700]), np.array([1]))[0] > got[0]
     with pytest.raises(ValueError):
         C.spread_table(None, None, None, "nope")  # type: ignore[arg-type]
+
+
+def test_quote2_calibrated_spread():
+    est, floor = np.full(3, 2e-4), np.full(3, 0.5e-4)
+    got = C.calibrated(est, floor, np.array([50, 1200, 1800]), np.array([0, 12, 1]), "quote2")
+    f = C.QUOTE_FITS["quote2"]
+    want_bps = [np.exp(f.group[g] + f.hh[h] + f.est * np.log(2) + f.tick * np.log(0.5)) * f.smear
+                for g, h in ((0, 0), (4, 12), (5, 1))]  # fmt: skip
+    np.testing.assert_allclose(got * 1e4, want_bps, rtol=1e-12)
+    # version 1 is unchanged by default; version 2 charges the 1,500+ group more
+    np.testing.assert_allclose(C.calibrated(est, floor, np.array([50, 1200, 1800]),
+                                            np.array([0, 12, 1])),
+                               C.calibrated(est, floor, np.array([50, 1200, 1800]),
+                                            np.array([0, 12, 1]), "quote"))  # fmt: skip
+    assert got[2] > C.calibrated(est[2:], floor[2:], np.array([1800]), np.array([1]))[0]
+    assert f.group.size == f.edges.size + 1 and f.hh.size == 13 and f.hh[0] == 0

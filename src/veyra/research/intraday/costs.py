@@ -16,6 +16,15 @@ hour] + 0.908 log est_bps - 0.216 log half_tick_bps + log 1.077``, with ``est`` 
 filled bar estimate and ``group`` the member's rank by ADV through the previous session. ETFs
 keep the bar estimate, except SPY, QQQ, IWM and DIA at their measured values.
 
+**Version 2** (``spread_model="quote2"``, 2026-12-20; intraday round 3). The same form refitted
+on 144 sampled sessions of 2012-2023 measured for the whole top 2,000
+(``reports/intraday_spreads_u2000.md``), with six liquidity groups (ranks 0-100, 100-300,
+300-600, 600-1,000, 1,000-1,500, 1,500+) in place of four. Version 1 charges ranks 1,000-2,000
+about 35% less than measured (cost ratio 0.80 for ranks 1,000-1,500 and 0.60 for 1,500+ on
+2012-2019); version 2's cost ratio is 1.02-1.08 by group on 2012-2019 and 0.92-1.13 on
+2020-2023 (0.94 overall; spreads were wider in 2020-2023 outside the top 100). ``"quote"`` stays the default, so earlier results
+reproduce; round-3 tests use ``"quote2"``.
+
 **Impact.** ``impact_coef * sigma * sqrt(notional / ADV)``, the square-root law, with sigma the
 daily return volatility (63 sessions) and ADV the average daily dollar volume (21 sessions),
 both through the previous session.
@@ -43,7 +52,8 @@ HALF_TICK = 0.005
 @dataclass(frozen=True)
 class CostModel:
     spread_mult: float = 1.0
-    spread_model: str = "quote"  # "quote" (calibrated on NBBO, default since 2026-12-13) or "bar"
+    spread_model: str = "quote"  # "quote" (NBBO-calibrated, default since 2026-12-13), "quote2"
+    # (refitted on the top 2,000, 2026-12-20) or "bar"
     impact_coef: float = 0.5
     fee_bps: float = 0.2
     auction_bps: float = 1.0
@@ -51,7 +61,11 @@ class CostModel:
     max_participation: float = 0.1  # of the entry bucket's dollar volume
 
     def describe(self) -> str:
-        src = "bar estimate" if self.spread_model == "bar" else "quote-calibrated"
+        src = {
+            "bar": "bar estimate",
+            "quote": "quote-calibrated",
+            "quote2": "quote-calibrated v2",
+        }.get(self.spread_model, self.spread_model)
         return (f"half-spread x{self.spread_mult:g} ({src}), impact {self.impact_coef:g}"
                 f" sigma sqrt(${self.notional:,.0f} / ADV), fees {self.fee_bps:g} bp, auctions "
                 f"{self.auction_bps:g} bp")  # fmt: skip
@@ -132,14 +146,61 @@ Q_EST, Q_TICK, Q_SMEAR = 0.908, -0.216, 1.077
 Q_ETF_FIXED = {"SPY": 0.26e-4, "QQQ": 0.44e-4, "IWM": 0.44e-4, "DIA": 0.35e-4}
 
 
-def calibrated(est: np.ndarray, floor: np.ndarray, rank: np.ndarray, hh: np.ndarray) -> np.ndarray:
+@dataclass(frozen=True)
+class QuoteFit:
+    """Coefficients of ``log hs_bps = group[g] + hh[h] + est log est_bps + tick log
+    half_tick_bps + log smear`` (``hh[0]`` = 0)."""
+
+    edges: np.ndarray
+    group: np.ndarray
+    hh: np.ndarray
+    est: float
+    tick: float
+    smear: float
+
+
+QUOTE_FITS = {
+    "quote": QuoteFit(Q_GROUP_EDGES, Q_GROUP, Q_HH, Q_EST, Q_TICK, Q_SMEAR),
+    # reports/intraday_spreads_u2000.md: fitted on members' half hours of 2012-2023
+    "quote2": QuoteFit(
+        np.array([100, 300, 600, 1000, 1500]),
+        np.array([-0.012, 0.237, 0.402, 0.606, 0.846, 1.148]),
+        np.array(
+            [
+                0,
+                0.066,
+                0.042,
+                -0.010,
+                -0.033,
+                -0.038,
+                -0.066,
+                -0.077,
+                -0.095,
+                -0.116,
+                -0.132,
+                -0.194,
+                -0.398,
+            ]
+        ),  # fmt: skip
+        0.811,
+        -0.253,
+        1.121,
+    ),
+}
+QUOTE_MODELS = tuple(QUOTE_FITS)
+
+
+def calibrated(est: np.ndarray, floor: np.ndarray, rank: np.ndarray, hh: np.ndarray,
+               model: str = "quote") -> np.ndarray:  # fmt: skip
     """Effective half-spread (return units) from the floored bar estimate ``est`` and half tick
-    ``floor`` (return units), the liquidity rank (0 = most liquid) and the half hour."""
-    g = np.searchsorted(Q_GROUP_EDGES, rank, side="right")
+    ``floor`` (return units), the liquidity rank (0 = most liquid) and the half hour, under the
+    calibration ``model`` (``"quote"`` or ``"quote2"``)."""
+    f = QUOTE_FITS[model]
+    g = np.searchsorted(f.edges, rank, side="right")
     with np.errstate(invalid="ignore", divide="ignore"):
-        log_bps = (Q_GROUP[g] + Q_HH[hh] + Q_EST * np.log(est * 1e4)
-                   + Q_TICK * np.log(floor * 1e4))  # fmt: skip
-    return np.exp(log_bps) * Q_SMEAR / 1e4
+        log_bps = (f.group[g] + f.hh[hh] + f.est * np.log(est * 1e4)
+                   + f.tick * np.log(floor * 1e4))  # fmt: skip
+    return np.exp(log_bps) * f.smear / 1e4
 
 
 def liquidity_rank(b: B.Bars, p: P.Panel, adv: np.ndarray | None = None) -> np.ndarray:
@@ -164,12 +225,13 @@ def rank_of(member: np.ndarray, adv: np.ndarray) -> np.ndarray:
 def spread_table(b: B.Bars, prev: B.Bars | None, p: P.Panel | None = None, model: str = "bar",
                  rank: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
     """(D, 13, N) half-spread table for the backtesters. ``bar``: the raw estimate (callers fill
-    and floor it). ``quote``: filled, floored and calibrated (stocks), ETFs as described above.
+    and floor it). ``quote`` / ``quote2``: filled, floored and calibrated (stocks, version 1 or
+    2), ETFs as described above.
     The quote model needs the liquidity rank (D, N) on ``b``'s grid: ``rank`` (e.g. from
     :func:`rank_of`), else :func:`liquidity_rank` from the daily panel ``p``. Neither is needed
     for ``bar``."""
-    if model not in ("bar", "quote"):
-        raise ValueError(f"spread_model must be 'bar' or 'quote', not {model!r}")
+    if model != "bar" and model not in QUOTE_FITS:
+        raise ValueError(f"spread_model must be 'bar' or one of {QUOTE_MODELS}, not {model!r}")
     hs = half_spread(b, prev)
     if model == "bar":
         return hs
@@ -188,7 +250,8 @@ def spread_table(b: B.Bars, prev: B.Bars | None, p: P.Panel | None = None, model
     floor = np.where(np.isfinite(floor) & (floor > 0), floor, np.nanmedian(floor))
     est = np.where(np.isfinite(hs) & (hs > 0), hs, fb[:, :, None])
     est = np.fmax(est, floor[:, None, :])
-    out = calibrated(est, floor[:, None, :], rank[:, None, :], np.arange(B.NH)[None, :, None])
+    out = calibrated(est, floor[:, None, :], rank[:, None, :], np.arange(B.NH)[None, :, None],
+                     model)  # fmt: skip
     for t, j in b.etf.items():
         out[:, :, j] = Q_ETF_FIXED.get(t, np.nan)
         if t not in Q_ETF_FIXED:

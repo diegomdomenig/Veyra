@@ -40,7 +40,7 @@ Whole-session fields are known the next session, with one exception: the closing
 ### NBBO quotes (on demand)
 
 - The full history of best bid and offer quotes is available in Massive's flat files: several terabytes for 2012-2023.
-- Today only a **sample** is built: one session a month, 2012-2021, ranks 1-1,000 and the ETFs, reduced to quoted and effective half-spreads, depth and quote counts per 5-minute bucket. It calibrates trading costs (section 5).
+- Today only a **sample** is built: one session a month, 2012-2021 for ranks 1-1,000 and the ETFs, and 2012-2023 for the whole top 2,000 (144 sessions), reduced to quoted and effective half-spreads, depth and quote counts per 5-minute bucket. It calibrates trading costs (section 5).
 - **Quote-based signals can be built** for a thesis that needs them (spread changes, quote imbalance, depth, quote updates around events), reduced to a stated resolution. Say exactly what you need; it costs a large streaming job, so it is worth it for strong ideas.
 
 ## 3. Daily data (usable as conditioners and slow inputs)
@@ -84,7 +84,10 @@ Measured from NBBO quotes (sample above). **Effective half-spread** is the typic
 | 100-300 | 1.9-2.6 | 1.4-1.9 |
 | 300-600 | 2.5-3.3 | 1.9-2.4 |
 | 600-1,000 | 3.9-5.1 | 2.8-3.5 |
-| 1,001-2,000 | not measured; expect clearly higher | |
+| 1,000-1,500 | 6.3 (all 2012-2023) | 4.3 (all 2012-2023) |
+| 1,500-2,000 | 10.6 (all 2012-2023) | 7.1 (all 2012-2023) |
+
+For ranks 1,000-2,000 the first half hour costs about 13 bp, midday about 5 and the last half hour about 3.7. The cost model's version 2 (`spread_model="quote2"`) is fitted on the top-2,000 sample.
 
 **By time of day** (effective half-spread, all ranks 1-1,000): 4.5 bp in 09:30-10:00, 2.7 in 10:00-10:30, about 2.0 at midday, 1.4 in 15:30-16:00.
 

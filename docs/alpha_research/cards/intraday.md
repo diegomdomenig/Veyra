@@ -83,7 +83,7 @@
 
 ## 4. Quoted spreads (sample only)
 
-`data/clean/intraday/quote_spreads.parquet` (`veyra.intraday.quotes`): quoted and effective half-spreads, depth and quote counts from NBBO quotes, per security, session and 5-minute bucket. **One regular session per month of 2012-2021, old top 1,000 only.** It calibrates the cost model; it is too sparse for a signal.
+`data/clean/intraday/quote_spreads.parquet` (`veyra.intraday.quotes`): quoted and effective half-spreads, depth and quote counts from NBBO quotes, per security, session and 5-minute bucket. **One regular session per month of 2012-2021, old top 1,000 only.** It calibrates the cost model; it is too sparse for a signal. `data/clean/intraday/quote_spreads_u2000.parquet` (same columns): one session a month of 2012-2023 (144; the first 120 are the same days), every member of the top 2,000. It calibrates cost-model version 2 (`CostModel(spread_model="quote2")`, `reports/intraday_spreads_u2000.md`).
 
 ## 5. The 15:30 snapshot (decision 1)
 
