@@ -35,7 +35,7 @@ Every trade of every session was streamed from Massive's trade files and reduced
 
 Whole-session fields are known the next session, with one exception: the closing-auction price and volume are public seconds after 16:00, so a rule may use them on the day from 16:01 (after-hours or next-open entries). The opening auction, the first half hour's flow and the 15:30 fields are known on the day, at the end of their window.
 
-**New intraday trade features can be built.** The raw trade files can be streamed again and reduced to per-minute or per-5-minute features: signed order flow, retail flow, block trades, odd-lot activity, trade-size mix, the share of off-exchange volume, all by time of day. This is a heavy but routine job. If a thesis needs one, define it exactly.
+**Per-5-minute trade features are built** (top 2,000 plus the ETFs, 2011-2023; `cards/intraday.md` section 3b): per security, session and 5-minute bucket, tick-rule signed volume, odd lots, blocks, off-exchange and retail flow, intermarket sweeps, contingent trades, volume in the first seconds of the minute, maximum trade size, halt reopenings, and the bucket's prices. Bucket k is known at its end. Per-minute features would need another pass over the trade files.
 
 ### NBBO quotes (on demand)
 

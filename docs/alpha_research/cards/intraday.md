@@ -81,6 +81,18 @@
 
 **When usable.** `known` is the next session for the table as a whole. The columns in `trades_features.USABLE_SAME_DAY` use only trades public before 15:30 (12:30 on early closes) and may be used on `session_date` itself: the opening-auction fields, `ofi_tick_first30`, `ofi_tick_1530`, `ofi_tick_1500_1530`, the `_1530` retail and TRF fields, and the six snapshot fields.
 
+## 3b. Per-5-minute trade features (`trade_buckets`, built 2026-12-20/21)
+
+**Source and scope:** the same trade-file pass as section 3 (same condition rules), a second product: one row per security, session and 5-minute bucket that had a trade, for the top 2,000 plus the ETFs. Module `veyra.intraday.trade_buckets` (its docstring has every definition).
+
+**Table:** `data/clean/intraday/trade_buckets/parts/<year>/` (to 2021) and `parts_holdout/<year>/` (2022 on; folder name historical). Read through `trade_buckets.scan(years)`, which returns 2011-2023 and never the holdout (2024-26 are built and sealed).
+
+**Buckets:** `bucket` k = 0..77 holds trades public in [09:30+5k, 09:30+5(k+1)) and is **known at its end**; on early closes the last is 41. `bucket = -1` is everything before 09:30 (known at 09:30); `78` everything from the close on (known the next session). Auction prints are excluded (they are in section 3).
+
+**Columns:** `n_trades`, `volume`, `dollar_volume`; `first`, `high`, `low`, `last`, `vwap` (price-eligible); tick-rule signed `buy_vol`, `sell_vol`; `max_size`; odd lots `odd_n`, `odd_vol`, `odd_buy_vol`, `odd_sell_vol`; blocks `block_n`, `block_buy_vol`, `block_sell_vol`, `block_trf_vol`; off-exchange `trf_n`, `trf_vol`; retail (sub-penny rule) `retail_buy_n`, `retail_sell_n`, `retail_buy_vol`, `retail_sell_vol`; intermarket sweeps `iso_buy_vol`, `iso_sell_vol`; contingent trades `qct_vol`; `sec01_vol`, `sec3031_vol` (volume in seconds 0-1 and 30-31 of each minute); `n_reopen` (reopening prints: a halt or pause ended in the bucket). Short-sale-restriction states are quote flags and are not here.
+
+**Checked (2026-12-21):** every session of 2011-2023 is present and every top-2,000 member name-day has buckets. Against section 3, summed over buckets 0-77: trade counts, block counts and retail buy volume match exactly on every shared name-day; order-flow imbalance correlates 0.999-0.9999 by year. The two tables differ only at the edges of scope: about 2% of name-days are non-members kept from an older universe cut in section 3 and absent here, and about as many edge names are here and not there. Shares of volume (2019-03-05): sweeps 26%, retail 8%, seconds 0-1 4.2%, contingent 1.7%. About 1.3-2.1 GB a year.
+
 ## 4. Quoted spreads (sample only)
 
 `data/clean/intraday/quote_spreads.parquet` (`veyra.intraday.quotes`): quoted and effective half-spreads, depth and quote counts from NBBO quotes, per security, session and 5-minute bucket. **One regular session per month of 2012-2021, old top 1,000 only.** It calibrates the cost model; it is too sparse for a signal. `data/clean/intraday/quote_spreads_u2000.parquet` (same columns): one session a month of 2012-2023 (144; the first 120 are the same days), every member of the top 2,000. It calibrates cost-model version 2 (`CostModel(spread_model="quote2")`, `reports/intraday_spreads_u2000.md`).
