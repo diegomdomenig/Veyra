@@ -27,7 +27,7 @@ So far the platform has:
 |---|---|
 | Data platform (prices, universe, SEC, news, intraday) | Built and validated |
 | Daily alpha library | About 1,580 registered alpha variants; 70 kept for strategies |
-| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; five more candidates from the second batch not yet checked on 2022-2023 (see §6.2) |
+| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well (see §6.2) |
 | Daily strategies | Built and compared in-sample; two tested on 2020-21 |
 | Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
@@ -226,7 +226,9 @@ Trades on information that spreads slowly held; trades that fade attention or su
 | Rating change on an industry leader, traded in peers the same broker covers, 3 sessions | 38.8 (4.1) | 26.4 | 10.5 |
 | After-hours move on evening results, followed from the open to 10:00 (the thesis was to fade it, so this is a new idea found in the same data) | 36.2 (5.9) | 28.7 | 10.3 |
 
-These are in-sample, picked from many attempts, and not checked on 2022-2023. Pure price patterns and signed order flow gave real but very small effects, below the cost of trading. Details: `docs/alpha_research/intraday3/summary_second_batch.md`.
+**Checked once on 2022-2023, fixed beforehand: two of the five held.** The dividend trade made 94.9 bp gross (t 4.0), positive in both years. The coverage short made 131.2 bp (t 2.8), but on only 119 trades and mostly in 2022. The auction spike (2.7), the after-hours move (3.3) and the broker's peers (-29.8) showed no edge. Over both checks, 11 of 18 trades held. Details: `docs/alpha_research/intraday3/check2_2022_2023.md`.
+
+Pure price patterns and signed order flow gave real but very small effects, below the cost of trading. Details: `docs/alpha_research/intraday3/summary_second_batch.md`.
 
 ## 7. Strategies: combining alphas
 
@@ -316,7 +318,7 @@ What this says:
 2. **Data for the top 2,000: done.** Minute bars, trade features (per day and per 5 minutes) and measured spreads cover the wider universe, and the research caches are rebuilt for 2012-2023.
 3. **Raise alpha quality**: rerun the library on the wider universe and the longer window, and build better general alphas from the data already held, judged by walk-forward validation.
 4. Done as a first pipeline test (strategy 1, §7). Next: better feature sets (more and more diverse alphas), composites, and models judged against the equal-weight baseline.
-5. **Intraday round 3 (in progress):** the 483 theses are grouped into 185 families with common testing rules; 177 are tested on 2012-2021, nine of 13 chosen trades held on 2022-2023, and the nine are combined into one backtested book. Next: decide on the five new candidates, the real cost of opening-auction orders, and the three families that need AI reading. Options data when available.
+5. **Intraday round 3 (in progress):** the 483 theses are grouped into 185 families with common testing rules; 177 are tested on 2012-2021, 11 of 18 chosen trades held on 2022-2023, and nine of them are combined into one backtested book. Next: add the two new ones to the book, the real cost of opening-auction orders, and the three families that need AI reading. Options data when available.
 
 ## 9. Publishing rules (please follow)
 
@@ -356,7 +358,7 @@ Overstating the numbers would undercut that. Don't describe the strategies as pr
 | Alpha results, one page per alpha | `reports/alphas/`, `reports/alpha_library.md` |
 | Relationship alphas | `reports/relations.md`, `reports/relations/` |
 | Daily ideas round | `reports/daily_ideas/summary.md` |
-| Intraday research | `reports/intraday/summary.md`, `reports/intraday/finalists.md`; round 3: `docs/alpha_research/intraday3/summary_2012_2021.md`, `summary_second_batch.md`, `check_2022_2023.md`, `book_2012_2023.md` |
+| Intraday research | `reports/intraday/summary.md`, `reports/intraday/finalists.md`; round 3: `docs/alpha_research/intraday3/summary_2012_2021.md`, `summary_second_batch.md`, `check_2022_2023.md`, `check2_2022_2023.md`, `book_2012_2023.md` |
 | LLM experiments | `reports/intraday/jev_news.md`, `reports/llm_text_alphas.md` |
 | Strategy comparisons | `reports/strategies_dx_net_1530.md`, `reports/strategies/` |
 | Pseudo-holdout runs and diagnosis | `reports/pseudo_holdout_log.md`, `reports/pseudo_holdout/` |

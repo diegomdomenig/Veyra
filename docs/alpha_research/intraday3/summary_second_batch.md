@@ -1,8 +1,8 @@
 # Intraday round 3: the second batch of 121 families (2012-2021)
 
 *2026-12-22. Every number is in `results_2012_2021.md`; this page picks out what matters. All results
-are backtests on 2012-2021. **2022-2023 has not been looked at for any of them**, and 2024-2026 is
-sealed.*
+are backtests on 2012-2021. Five trades were then checked once on 2022-2023: two held (EV34, EV129),
+three did not (FL95, EV130, EV60), see `check2_2022_2023.md`. 2024-2026 is sealed.*
 
 **Tested:** 121 of the 126 families left after the first batch, as 1,481 variants of 235 ideas. Together
 with the first batch that is 2,085 variants of 323 ideas. None of these families holds a top-priority
