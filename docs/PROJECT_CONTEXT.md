@@ -2,7 +2,7 @@
 
 **Who this is for:** an agent (or person) writing about Veyra for Diego's personal website. It explains what the project is, how it was built, what has been found so far, and what may and may not be said publicly. Read it first, then read the code and reports it points to.
 
-**Last updated:** 2026-12-21. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
+**Last updated:** 2026-12-22. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
 
 ---
 
@@ -21,13 +21,13 @@ So far the platform has:
 
 **Reset (2026-12-16).** That holdout result was judged not good enough, so the research restarts on a wider base: the **top 2,000** stocks (same rules), an in-sample window of **2012-2023** checked by walk-forward validation inside it, and a new pure holdout of **2024-2026**. The 2020-21 pseudo-holdout is retired. Note that 2024-26 was already seen at strategy level in the 2022-26 test above, so the new holdout is not untouched; this is logged. Everything in §6-7 is the earlier top-1,000 work and stays as the record (git tag `u1000-final`).
 
-## 2. Status at a glance (2026-12-21)
+## 2. Status at a glance (2026-12-22)
 
 | Area | Status |
 |---|---|
 | Data platform (prices, universe, SEC, news, intraday) | Built and validated |
 | Daily alpha library | About 1,580 registered alpha variants; 70 kept for strategies |
-| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 483 theses written, not yet tested |
+| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 56 of 185 rule families tested on 2012-2021, not yet checked on later years (see §6.2) |
 | Daily strategies | Built and compared in-sample; two tested on 2020-21 |
 | Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
@@ -177,7 +177,22 @@ The cross-cutting pattern: **gaps with news keep going, moves without news rever
 
 None of these has been tested outside 2012-2019 yet. They are candidates, not results.
 
-**Round 3 (ideation done 2026-12-20).** Four agents, starting from a clean slate (no earlier results shown), wrote 483 intraday theses for a book of about $1M on the top 2,000 plus 33 ETFs (`docs/alpha_research/intraday3/ideas/`): lead-lag between related stocks and assets (118), forced and predictable flows such as auctions, rebalances and dividends (99), news, filings, earnings, insider and analyst events (160), and single-stock and ETF time-series rules (106). Holding periods run from minutes to days, chosen per thesis; many use the opening and closing auctions to keep costs near 1 bp a side. Nothing has been tested yet.
+**Round 3 (ideas 2026-12-20, first tests 2026-12-22).** Four agents, starting from a clean slate (no earlier results shown), wrote 483 intraday theses for a book of about $1M on the top 2,000 plus 33 ETFs (`docs/alpha_research/intraday3/ideas/`): lead-lag between related stocks and assets (118), forced and predictable flows such as auctions, rebalances and dividends (99), news, filings, earnings, insider and analyst events (160), and single-stock and ETF time-series rules (106). Holding periods run from minutes to days, chosen per thesis; many use the opening and closing auctions to keep costs near 1 bp a side.
+
+The theses were grouped into 185 rule families. The 56 that hold a top-priority thesis and need no paid AI reading have been backtested on **2012-2021 only** (604 variants of 88 theses). Averages per trade, hedged, before costs, with the modelled cost of a $25,000 trade beside them:
+
+| Trade | Gross bp (t-stat) | Modelled cost bp |
+|---|---|---|
+| Closest smaller peers of a company that reported the evening before, open to close | 22.8 (8.6) | 4.2 |
+| Insider purchases filed overnight, open to close | 28.1 (7.0) | 4.8 |
+| Insider purchases filed during the day, bought at once, out at the close | 31.7 (7.3) | 12.2 |
+| Analyst rating changes before the open, ranks 1,001-2,000, open to close | 33.0 (6.0) | 4.5 |
+| Limit orders in the opening auction far from fair value, out at 10:30 | 17.0 (5.7) | 9.4 |
+| Short yesterday's most noticed names (news, move, volume) with a high share of retail trades, open to close | 10.4 (5.5) | 4.8 |
+
+What they share: information travels slowly between linked companies; moves with news continue and moves without news reverse; and entering in the opening auction often decides whether a trade survives its costs. Signed order flow added little.
+
+These are in-sample figures, and the versions shown were picked after seeing the results, so expect smaller numbers later. The check on 2022-2023 has not been run. Details: `docs/alpha_research/intraday3/summary_2012_2021.md`.
 
 ## 7. Strategies: combining alphas
 
@@ -265,7 +280,7 @@ What this says:
 2. **Data for the top 2,000: done.** Minute bars, trade features (per day and per 5 minutes) and measured spreads cover the wider universe, and the research caches are rebuilt for 2012-2023.
 3. **Raise alpha quality**: rerun the library on the wider universe and the longer window, and build better general alphas from the data already held, judged by walk-forward validation.
 4. Done as a first pipeline test (strategy 1, §7). Next: better feature sets (more and more diverse alphas), composites, and models judged against the equal-weight baseline.
-5. **Intraday round 3 (in progress):** the 483 theses are grouped into 185 families with common testing rules; testing starts with the families that hold a top-priority thesis. Options data when available.
+5. **Intraday round 3 (in progress):** the 483 theses are grouped into 185 families with common testing rules; the 56 top-priority families that need no paid AI reading are tested on 2012-2021. Next: one check of the chosen versions on 2022-2023, then the other families. Options data when available.
 
 ## 9. Publishing rules (please follow)
 
@@ -305,7 +320,7 @@ Overstating the numbers would undercut that. Don't describe the strategies as pr
 | Alpha results, one page per alpha | `reports/alphas/`, `reports/alpha_library.md` |
 | Relationship alphas | `reports/relations.md`, `reports/relations/` |
 | Daily ideas round | `reports/daily_ideas/summary.md` |
-| Intraday research | `reports/intraday/summary.md`, `reports/intraday/finalists.md` |
+| Intraday research | `reports/intraday/summary.md`, `reports/intraday/finalists.md`; round 3: `docs/alpha_research/intraday3/summary_2012_2021.md` |
 | LLM experiments | `reports/intraday/jev_news.md`, `reports/llm_text_alphas.md` |
 | Strategy comparisons | `reports/strategies_dx_net_1530.md`, `reports/strategies/` |
 | Pseudo-holdout runs and diagnosis | `reports/pseudo_holdout_log.md`, `reports/pseudo_holdout/` |

@@ -672,9 +672,11 @@ def _price_chunk(x: pl.DataFrame, spec: Spec, z: date, drops: Counter) -> pl.Dat
             drops["no hedge price"] += int(bad.sum())
         keep &= ~has | np.isfinite(rh)
         rh = np.where(has, np.nan_to_num(rh), 0.0)
-        yy = np.full(len(ids), y)
+        # after a limit-on-close fill the hedge trades a session later, maybe in the next year
+        yh = h0["date"].dt.year().fill_null(y).to_numpy()
+        dh = np.maximum(_arr(h0, "sx", np.int64) - np.array([_first_s(int(v)) for v in yh]), 0)
         hs_e = _leg_cost(np.where(e["hk"] == LIMIT, VWAP, e["hk"]),
-                         _half_spread(yy, d, _arr(h0, "j", np.int64), e["hstart"]), 0.0, cm)  # fmt: skip
+                         _half_spread(yh, dh, _arr(h0, "j", np.int64), e["hstart"]), 0.0, cm)  # fmt: skip
         dx = sx - np.array([_first_s(int(v)) for v in yx])
         hs_x = _leg_cost(np.where(kx == LIMIT, VWAP, kx),
                          _half_spread(yx, dx, _arr(h1, "j", np.int64), q["start"]), 0.0, cm)  # fmt: skip

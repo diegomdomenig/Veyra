@@ -252,6 +252,18 @@ def test_limit_on_close_is_hedged_from_the_next_open(world):
     assert r.trades["hedge_ret"][0] == pytest.approx(h["close"] / h["open"] - 1)
 
 
+def test_a_limit_on_close_at_the_year_end_is_hedged_on_next_years_grid(world):
+    x, _ = world
+    p = R.ROOT / "hs" / "2015.npy"
+    np.save(p, np.load(p)[:, :, :3])  # the year's spreads end before the ETF's 2016 column
+    r3._hs.cache_clear()
+    r = r3.run(
+        _tr(("AAA", D15[-1], 370, 1), limit=[1e3]), r3.Spec(entry="loc", exit="close", days=1)
+    )
+    h = _day(x, "SPYX", D16[0])
+    assert r.trades["hedge_ret"][0] == pytest.approx(h["close"] / h["open"] - 1)
+
+
 def test_an_unknown_hedge_is_refused(world):
     with pytest.raises(ValueError, match="unknown hedge"):
         r3.run(_tr(("AAA", D15[1], 30, 1), hedge=["XLKK"]))
