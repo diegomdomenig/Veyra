@@ -2,9 +2,13 @@
 
 *Written 2026-12-20, after the four idea files (`ideas/`). Each agent had assumed its own conventions for fills, decision times and costs. These rules replace them so that results from all four files can be compared. A thesis may add a stricter variant; it may not use a looser one as its main result.*
 
-The rules follow the code that already exists where possible:
-- `veyra.research.intraday.events`: 5-minute event backtests;
-- `veyra.research.intraday.minute_events`: 1-minute event backtests;
+**Code.** Round 3 runs on its own engine, which applies these rules (2026-12-21):
+- `veyra.research.intraday.r3`: fills, exits, costs, hedges, Rule 201, statistics and the ledger of every variant tried (`data/research/intraday/r3/runs.parquet`);
+- `veyra.research.intraday.r3_data`: what a rule may read, grouped by when it is known, and `check_lookahead`, which replaces everything after a moment by noise and fails a rule whose earlier trades change;
+- `veyra.research.intraday.rules`: one module per family; `r3_run` runs them.
+
+It builds on:
+- `veyra.research.intraday.events` and `minute_events`: the older event backtests. Their defaults reproduce earlier rounds and differ from these rules: the window runs to 2023, and overnight hedges leave out the ETF's dividends and splits unless `hedge_total_return=True`;
 - `veyra.research.intraday.costs`: the cost model;
 - `veyra.research.intraday.calendar`: auction cut-offs and index dates;
 - `veyra.intraday.trade_buckets`: the new per-5-minute trade features.
@@ -33,14 +37,15 @@ The rules follow the code that already exists where possible:
   - the closing-auction price and volume, which may be used on the day from 16:01, for after-hours or next-open entries only.
 - **Benzinga:** an article is known at `published` + 1 minute. The table's `known` column is a session date for 15:30 daily decisions and is not used for intraday timing.
   - Articles whose `last_updated` is more than 30 minutes after `published` are dropped from triggers, because their content may have changed after the event.
-  - "No news" means no article and no 8-K for the name from the previous 16:00 to T. Every no-news rule also runs with a 15-minute buffer, because Benzinga can lag the wire.
+  - "No news" means no article and no 8-K for the name from the previous 16:00 to T. Every no-news rule also runs with a 15-minute buffer, because Benzinga can lag the wire. (The buffer is not built yet.)
+    - This is strict: a mention in a list of movers counts as news. The looser version, "no news of its own", ignores lists and analyst round-ups; the gap rules report both.
 - **EDGAR:** a filing is known at `accepted` + 1 minute.
   - Variant: + 5 minutes before 2015, when public dissemination may have trailed the paid feed.
   - Filings accepted after 17:30 count at their acceptance time, not their filing date.
 - **Earnings surprise** (`eps_sue`, `revenue_sue`): these come from the later 10-Q/10-K XBRL, so they are **not** known at the release minute.
   - A rule may use them only as a conditioner known the next session.
   - At the release minute it may use the price and volume reaction, the release time and text-based reads.
-- **Daily data:** known through session d−1, plus session d's official open once it has printed.
+- **Daily data:** known through session d−1, plus session d's official open once it has printed. Many NYSE names open minutes late, above all after a big gap: before its auction prints, a name has no opening price.
 - **Language models:** every model we can use has read about 2012-2023. To limit look-ahead:
   - a language-model read gets the text with company names, tickers and dates removed where the question allows it;
   - it never gets the price outcome;
@@ -73,7 +78,8 @@ The rules follow the code that already exists where possible:
 - **Limit-on-open / limit-on-close orders:**
   - fill only if the auction price is strictly better than the limit (a buy fills when the price is below the limit); a price equal to the limit does not fill;
   - the fill is at the auction price;
-  - we assume our order does not move the auction price; the order is capped at 5% of the auction's printed volume, and anything above that is a partial fill.
+  - we assume our order does not move the auction price; the order is capped at 5% of the auction's printed volume, and anything above that is a partial fill;
+  - the hedge follows once the fill is known: the minute after the stock's own auction printed, or for limit-on-close the next open.
 
 ### 3.3 Resting limit orders in continuous trading
 
@@ -103,7 +109,7 @@ The rules follow the code that already exists where possible:
   - Results for theses that short small or crowded names are also shown without the top short-interest decile.
   - They are also shown as long-only against a hedge.
 - **Rule 201:** once a stock trades 10% or more below the previous close, it is restricted for the rest of the session and the next session.
-  - Marketable short entries are not allowed in that period; a short entry must then be a resting limit order (3.3).
+  - Marketable short entries (auctions included) are not allowed in that period; a short entry must then be a resting limit order (3.3).
   - We flag the restriction from the minute bars (low ≤ 0.9 × previous close), since the restriction state is not in our trade data.
 
 ### 3.6 Halts
@@ -119,7 +125,7 @@ The rules follow the code that already exists where possible:
   - impact 0.5 σ √(notional / ADV);
   - fees 0.2 bp;
   - auctions 1 bp;
-  - a participation cap of 10% of the entry window's dollar volume.
+  - a participation cap of 10% of the entry window's dollar volume. The engine cuts the position to it, and averages, t-statistics and costs are per dollar traded.
 - **Size:** about $1M of capital.
   - The default notional is **$25,000 a trade** (one side).
   - Costs are also reported at $100,000 a trade, which shows capacity.
@@ -131,9 +137,9 @@ The rules follow the code that already exists where possible:
   - Version 2's cost ratio is 1.02-1.08 by group in 2012-2019 and 0.92-1.13 in 2020-2023 (0.94 overall).
   - Typical measured half-spreads (medians over member half hours, 2012-2023): about 1.1 bp for the top 100, 2 bp for ranks 300-600, 3 bp for 600-1,000, 4.3 bp for 1,000-1,500 and 7 bp for 1,500+. For ranks 1,000+ the first half hour costs about 2.5 times midday (about 13 bp against 5 bp) and the last half hour less (about 3.7 bp).
   - The fit has no year term. By year its cost ratio runs from 0.90 (2022, 2023) to 1.21 (2013), so a year's costs can be off by that much.
-  - It overcharges the top 100 names in the first half hour (ratio 1.44). It is also off for some ETFs: XLV and XLY are charged about 1.75 times too much, XBI, OIH and IBB about 20% too little.
+  - It overcharges the top 100 names in the first half hour (ratio 1.44). It is also off for some ETFs: XLV and XLY are charged about 1.75 times too much, XBI, OIH and IBB about 20% too little. The round-3 engine therefore charges each ETF its own measured half-spread (the year's median session, with the ETFs' common half-hour profile).
 - **Hedges:**
-  - a single-name time-series rule reports both unhedged and hedged results: SPY beta 1, or its sector ETF where the thesis says so (one ETF order per entry bucket for the batch's net exposure, as in `events.simulate`);
+  - a single-name time-series rule reports both unhedged and hedged results: SPY beta 1, or its sector ETF where the thesis says so (one ETF order per entry time for the batch's net exposure);
   - a cross-sectional book is dollar-neutral, within industry where the thesis ranks within industry.
 
 ## 5. What every thesis reports
@@ -150,8 +156,8 @@ The owner judges on **gross** results; nothing is dropped automatically, and cos
 ## 6. Hygiene
 
 - Names flagged `suspect` in the daily panel on that session are dropped (as `events` does).
-- Trades in names with a split, or a last trading day before delisting, in the holding window are dropped.
-- Overnight holds use returns adjusted for splits and dividends (as `events` does).
+- Trades in names that split, halt or delist in the holding window are **kept** (changed 2026-12-21: dropping them uses the future). Splits and dividends are in the return; a name without a bar on the exit session leaves at the close of its next bar within 10 sessions; one that is gone leaves at its last close times its delisting return. Both are flagged.
+- Overnight holds use total returns (splits and dividends), for the stock and for the hedge ETF.
 - Every thesis records its exact decision time and its data sources; nothing after the decision enters the signal.
 - Results are written under `reports/intraday3/`. The idea files are not edited; changes to a rule are logged in its result.
 
