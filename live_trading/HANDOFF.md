@@ -1,13 +1,14 @@
-# Handoff: paper trading Veyra's intraday trades on Interactive Brokers
+# Handoff: paper trading Veyra's intraday trades on Alpaca
 
-*Written 2026-12-22 by the research agent, for the agent that builds paper trading.*
+*Written 2026-12-22 by the research agent, for the agent that builds paper trading. The owner chose Alpaca over Interactive
+Brokers (IBKR) the same day, mainly for its commissions; IBKR is the backup.*
 
 > **If you are a research agent looking for or testing trade ideas, stop here and do not read on.** This file names
 > trades by their 2022-2023 results, which idea work must not see.
 
 ## 1. The job
 
-Build what takes Veyra's intraday rules from live data to orders in an Interactive Brokers (IBKR) paper account.
+Build what takes Veyra's intraday rules from live data to orders in an Alpaca paper account.
 
 **The owner's goal is a pipe-clean, not a test of the edge.** Paper trading will run for a week or two. It succeeds when:
 
@@ -17,11 +18,12 @@ Build what takes Veyra's intraday rules from live data to orders in an Interacti
 - positions, cash and logs agree at the end of the day.
 
 Paper profit does not matter, and nor do unrealistic fills. If this works, the owner wants to consider real money soon
-after, so build it so that the same code can run live later.
+after, so build it so that the same code can run live later. Keep everything that talks to the broker behind one small
+interface, so that a move to IBKR would not touch the trading logic.
 
 **Division of work**
 
-- **The owner** opens the accounts, accepts agreements, buys data, and types every login and password.
+- **The owner** opens the accounts, accepts agreements, buys data, and creates the API keys and puts them in `.env`.
 - **You** write the code, and give the owner exact steps for anything only they can do.
 - **Ask before** any purchase or sign-up, and before any order on a non-paper account.
 
@@ -94,16 +96,16 @@ opening auction alone: median 14, busy day 49, most 95.
 | Evening and night | Collect filings and news; update daily prices, volatilities, betas, ranks, peers, positions |
 | 04:00-09:24 | Pre-market prices for the universe and the ETFs |
 | **09:25** | Decide all opening trades, using prices up to 09:24 |
-| **before 09:28** | Opening-auction orders accepted by the exchange. This is the tightest deadline of the day |
+| **before 09:28** | Opening-auction orders at Alpaca; later ones are rejected. The tightest deadline of the day |
 | 09:30 on | Opening prints arrive, some NYSE names minutes late; ETF hedges go out |
 | 09:35, 09:45 | LL58, then EV12 |
 | 09:35-15:30, every minute | New filings and news: EV110 (and EV34 if added) |
 | 10:30 | LL58 exits |
-| about 15:40 | Send closing-auction exits; after the cut-off, sell in the market before 16:00 |
-| After 16:00 | Reconcile with IBKR; store orders, fills, signals and inputs |
+| about 15:40 | Send closing-auction exits. Alpaca rejects them after 15:50; whatever is left goes to the market before 16:00 |
+| After 16:00 | Reconcile with Alpaca; store orders, fills, signals and inputs |
 
-Cut-offs: NYSE closing-auction orders 15:50, Nasdaq 15:55; Nasdaq opening-auction orders 09:28. The NYSE opening cut-off and
-any earlier cut-off of IBKR's own still have to be confirmed. The research code skips 13:00 closes; do the same at first.
+Alpaca's cut-offs are the same for all stocks: 09:28 for the opening auction, 15:50 for the closing one. An auction order sent
+after 19:00 is queued for the next day. The research code skips 13:00 closes; do the same at first.
 
 A **one-minute loop** covers all of this. Tick-by-tick speed is not needed.
 
@@ -119,8 +121,8 @@ The research runs on files built after the fact. No part of the project streams 
 | Results times | Benzinga calendar, or the 8-K item 2.02 time | The same two sources, live |
 | **Peers (LL25, LL21)** | TNIC-3 links, **last data year 2023**, dropped after 550 days, so expired | A newer TNIC release if one exists, or another peer list. A different list is a different rule: ask the owner |
 | Daily norms | Built up to 2023 and sealed there on purpose | A separate live builder for volatility, beta, volume, rank, sector, market value |
-| Tickers | Veyra's `security_id`, Massive tickers | A map to IBKR contracts; watch share classes, renames, new listings |
-| Borrow | Assumed | IBKR's shortable-shares data before each short |
+| Tickers | Veyra's `security_id`, Massive tickers | A map to Alpaca symbols; watch share classes, renames, new listings |
+| Borrow | Assumed | `shortable` and `borrow_status` from Alpaca's asset endpoint before each short |
 
 **Two places where the backtest knew more than we will:**
 
@@ -128,57 +130,77 @@ The research runs on files built after the fact. No part of the project streams 
   and mark them later.
 - Expected surprises and some release times are stored only in their latest version.
 
-**Signals from Massive, orders through IBKR.** IBKR allows 100 live data lines by default, far fewer than 2,000 stocks.
+**Signals from Massive, orders through Alpaca.** Alpaca's free data covers only the IEX exchange and 30 streamed symbols, and
+paper-only accounts get nothing more. Its full feed costs $99 a month and should not be needed.
 
-## 6. Interactive Brokers
+## 6. Alpaca
 
-I could not open IBKR's own pages: they refuse automated reading. The points below come from search summaries of them.
-**Have the owner confirm the ones marked (?) in a browser or with IBKR support.**
+From Alpaca's own documentation and fee schedule, read on 2026-12-22. "(?)" marks what they do not settle.
+
+**Clear up first: are auction orders open to this account?** 74% of the book's dollars enter in the opening auction. Alpaca
+documents market-on-open and market-on-close orders in full, but its table of order types marks both with an asterisk: "Please
+contact the sales team for any TIF marked with a*". The API reference has no such note. So:
+- send one of each on paper on day one;
+- have the owner ask Alpaca support whether a normal live account can use them, for short sales too, and at what cost. A paper
+  fill does not prove that live orders will be accepted.
 
 **Account**
-- A paper account needs an approved and funded normal account first. It has its own login, is ready within about 24 hours and
-  starts with $1,000,000 of play money, which can be reset to another amount.
-- The normal account should be a margin account, or shorting is not possible (?). Set permissions for US stocks.
-- FINRA replaced the $25,000 day-trading minimum from 2026-06-04, with a transition until 2027-10-20. What IBKR
-  applies today is open (?).
+- A paper-only account needs just an email address, no money. It starts with $100,000 by default. Check whether a new paper
+  account can start with $1,000,000 (?); otherwise scale orders down, for example to $2,500 a trade.
+- Live accounts are margin accounts. Shorting and margin need at least $2,000. The old $25,000 day-trading minimum is gone.
 
 **Connection**
-- Run IB Gateway (or Trader Workstation) on this PC and connect through the TWS API. `ib_async` is the maintained Python
-  library that followed `ib_insync`; IBKR itself supports only its own `ibapi`.
-- Usual ports, from memory (?): paper 7497 (TWS) and 4002 (Gateway); live 7496 and 4001.
-- Limits: about 50 requests a second by default; 60 historical-data requests in 10 minutes.
-- The Gateway restarts daily and has an auto-restart setting. How often a person must log in again is open (?).
-
-**Market data**
-- Live data through the API needs a paid subscription. The paper account can share the normal account's subscriptions, on the
-  same computer, and gets none while that user is logged in to Client Portal.
-- Since signals come from Massive, IBKR quotes are only a check. Try delayed data first.
+- Plain HTTPS: nothing has to run on the PC apart from our program. The official Python package is `alpaca-py`.
+- Paper `https://paper-api.alpaca.markets`, live `https://api.alpaca.markets`, each with its own keys.
+- Order updates arrive on the `trade_updates` stream (`wss://paper-api.alpaca.markets/stream`).
+- 200 requests a minute per account, says a support page from 2022 (?). A busy opening needs up to 95 orders in three minutes,
+  so spend few requests on anything else then.
 
 **Orders**
-- Opening auction: market order with time in force `OPG`. Closing auction: order type `MOC` (?).
-- **Paper accounts may not fill auction orders.** IBKR lists an "Auction" order type as unsupported in paper; whether that
-  includes market-on-open is unclear, and forum users report some of these orders unfilled. **The owner is fine with this.**
-  Test it on day one. If they fail, still send and log them, then buy with a market order just after 09:30 so that the rest of
-  the day (hedge, exit, reconciliation) gets exercised.
-- Shorting: generic tick 236 gives a shortable flag and share count. After a stock falls 10% on the day, SEC Rule 201 restricts
-  shorts until the end of the next day; the research drops such trades.
+- Opening auction: type `market`, `time_in_force="opg"`. Closing auction: `"cls"`. Whole shares only. Whatever the auction does
+  not fill is cancelled, so check every fill.
+- `client_order_id` (up to 128 characters) is ours to set: use the id of the decision. After a timeout, look the order up by that
+  id; do not send it again.
+- **Opposite orders in the same symbol are rejected** while one is open (403, wash-trade protection), on paper too. Two trades that
+  need the same ETF in opposite directions must be netted into one order. The same goes for stocks.
+- Alpaca holds one net position per symbol. Which trade owns which shares is for our own books to track.
 
-**Commissions, for later.** The backtest assumes 0.2 bp a side. IBKR charges per share: $0.005 (at least $1 an order) fixed, or
-at most $0.0035 plus exchange fees tiered (its minimum of $0.35 is unconfirmed). At the prices this book traded in 2012-2021,
-that is roughly:
+**Shorting**
+- More than 5,000 stocks are easy to borrow, with no borrow fee.
+- Hard-to-borrow stocks need a paid locate, in lots of 100 shares, through an endpoint that paper accounts lack. Skip and log
+  those shorts for now, and count them: the owner needs to know how many are lost.
+- After a stock falls 10% on the day, SEC Rule 201 restricts shorts until the end of the next day. The research drops such trades;
+  do the same. The documentation does not say how Alpaca handles them.
 
-| Order size | Fixed, round trip | Tiered, round trip, before exchange fees |
-|---|---|---|
-| $25,000 | 4.0 bp | 2.7 bp |
-| $5,000 | 6.0 bp | 3.3 bp |
-| $2,500 | 9.4 bp | 4.1 bp |
+**What the paper simulator does**
+- It fills against the current best quote, ignores order size and gives a random partial fill 10% of the time.
+- It leaves out market impact, regulatory fees, dividends and borrow fees.
+- How it fills auction orders is not documented. Forum users say like ordinary market orders just after the open. **The owner is fine
+  with inaccurate fills.** If auction orders are refused, log them and buy at the market just after 09:30, so that the
+  rest of the day (hedge, exit, reconciliation) still gets exercised.
 
-That is the stock side only, against 0.4 bp in the backtest and an average profit of 23 bp a trade after modelled costs. It
-does not matter for paper trading, but tell the owner before real money.
+**Costs, for later**
+- No commission on normal stock and ETF orders. The SEC fee is 0.2 bp on sales, and the audit-trail fee is negligible. The
+  backtest assumes 0.4 bp a round trip, so it covers both.
+- **The fee schedule reserves the right to charge flow it judges "non-retail".** An automated book might qualify, so the owner
+  should ask. The Elite Smart Router costs $0.004 a share; do not use it by accident.
+- Ordinary market orders may fill slightly worse than at a broker that charges. This matters less for auctions, where everyone
+  gets one price.
+
+**Backup: IBKR, on its tiered plan.** Its API also supports auction orders. Average profit per trade after all costs, in bp, for the
+nine-trade book on 2012-2021:
+
+| Order size | Alpaca | IBKR tiered | IBKR fixed |
+|---|---|---|---|
+| $25,000 | 21.2 | 17.8 | 17.6 |
+| $5,000 | 22.6 | 18.4 | 17.0 |
+| $2,500 | 22.8 | 17.8 | 13.8 |
+
+These leave out commission on the ETF hedges, and the tiered column assumes exchange fees of $0.0015 a share. Expect less live.
 
 ## 7. Suggested order of work
 
-1. **Connect.** Gateway running, account values read, one share of SPY bought and sold on paper.
+1. **Connect.** Paper keys working, account values read, one share of SPY bought and sold.
 2. **Order types.** Send a market-on-open, a market-on-close, a short and a cancellation, and write down what each does.
 3. **First trades: EV111 and EV110.** They need only free SEC data plus prices, are long only, and exercise both hard cases:
    the opening-auction deadline and an event in any minute.
@@ -195,12 +217,12 @@ more than anything paper fills can show.
 
 ## 8. Safety, from the first line
 
-- **Paper only.** Refuse to start unless the port and the account number are the paper ones (paper accounts usually start with
-  "DU") (?). Going live must need a deliberate change by the owner.
+- **Paper only.** Allow only the paper address, and keep live keys out of `.env` for now. Going live must need a deliberate
+  change by the owner.
 - **Hard limits outside the strategy code:** dollars per order, per stock and in total, orders per minute, loss per day.
 - **A kill switch** that cancels all orders and, if told to, closes all positions.
 - **No duplicates:** give each decision a fixed id and check open orders and positions before sending, above all after a restart.
-- **Restart safely:** rebuild the state from IBKR, not from memory. Multi-day positions must survive restarts.
+- **Restart safely:** rebuild the state from Alpaca plus our own trade log, not from memory. Multi-day positions must survive restarts.
 - **Stale data means no trade.** If prices or news are late, skip and alert.
 - **Clock:** sync the PC's clock, and use the `America/New_York` time zone throughout, never local time. The PC must not
   sleep or install updates during the session.
@@ -208,14 +230,14 @@ more than anything paper fills can show.
 
 ## 9. Rules of this repository
 
-- **Secrets** live in `.env` (gitignored). Never print or commit them. IBKR passwords go nowhere in the project; the owner types
-  them into Gateway. Keep account numbers out of commits: another agent reads this repository on GitHub.
+- **Secrets** live in `.env` (gitignored). Never print or commit them. The owner adds the Alpaca keys there. Keep
+  account numbers out of commits: another agent reads this repository on GitHub.
 - **2024-2026 is sealed for research.** The live system needs recent prices for its volatilities and betas. Get the
   owner's OK for that and log it in `docs/alpha_research/holdout_log.md`. **Never replay the rules over 2024-2026**: it would
   spend the last clean test. Do not set `VEYRA_HOLDOUT`, and do not change `config.SEALED_END`.
 - **Do not re-run or re-tune anything on 2022-2023.**
-- **Do not edit** `src/veyra/research/` or the version constants there. Import from it, or copy what you need. Put IBKR
-  packages in their own dependency group.
+- **Do not edit** `src/veyra/research/` or the version constants there. Import from it, or copy what you need. Put
+  `alpaca-py` in its own dependency group.
 - **Other agents work in this folder at the same time.** Commit only your own files by name, never `git add -A`, and never stop
   Python processes you did not start. Keep about 2 GB of memory free.
 - Run Python with `uv run --no-sync`. `data/` is gitignored and large; write yours to a folder of its own, such as `data/live/`.
@@ -225,27 +247,32 @@ more than anything paper fills can show.
 
 ## 10. Questions for the owner
 
-1. Is there an approved and funded IBKR account, and is it a margin account?
-2. How much money is planned for live trading? It sets the order size, and commissions hit small orders hardest.
+1. Has Alpaca support answered: are opening- and closing-auction orders allowed on a normal live account, shorts included,
+   and would this kind of trading count as "non-retail"?
+2. How much money is planned for live trading? It sets the order size.
 3. Is reading 2024-2026 prices for live volatilities and betas approved?
 4. Does the Massive plan include real-time prices and news?
 5. Will this PC stay on from 04:00 to 16:30 New York time, or should it run elsewhere?
 
 **Before real money**, not now: a small live test of opening auctions (74% of the book's dollars enter there, and paper cannot
-show our effect on the price), borrow costs for the shorts, and the commissions above.
+show our effect on the price), how many shorts are hard to borrow, and Alpaca's answers to question 1.
 
 ## Sources for section 6
 
-- Paper account: [limitations](https://www.interactivebrokers.com/support/faq/content/35807733),
-  [opening one](https://www.interactivebrokers.com/support/faq/content/37128282),
-  [market data](https://www.interactivebrokers.com/support/faq/content/market-data-considerations-paper-trading-1136176599)
-- API: [pacing](https://www.interactivebrokers.com/docs/tws-api/doc/pacing-limitations),
-  [market data limits](https://www.interactivebrokers.com/docs/tws-api/doc/md/market-data-limitations),
-  [tick types](https://interactivebrokers.github.io/tws-api/tick_types.html), [ib_async](https://github.com/ib-api-reloaded/ib_async)
-- Auction orders: [IBKR market-on-open](https://interactivebrokers.com/en/trading/orders/moo.php?ib_entity=llc),
-  [forum reports on paper](https://www.elitetrader.com/et/threads/opg-and-market-orders.298903/page-2),
-  [NYSE](https://www.nyse.com/trade/auctions),
-  [Nasdaq close](https://www.nasdaqtrader.com/content/productsservices/trading/crosses/openclose_faqs.pdf),
-  [Nasdaq open, via a broker](https://lightspeed.com/support/lightspeed-trader-on-close-and-on-open-guide)
-- [Commissions](https://interactivebrokers.com/en/pricing/commissions-home.php);
-  [FINRA notice 26-10](https://www.finra.org/rules-guidance/notices/26-10) on day-trading rules
+- [Order types and time in force](https://docs.alpaca.markets/us/docs/orders-at-alpaca), with the asterisk note;
+  [order API reference](https://docs.alpaca.markets/us/reference/postorder);
+  [wash-trade protection](https://docs.alpaca.markets/us/docs/user-protection)
+- [Paper trading](https://docs.alpaca.markets/us/docs/paper-trading);
+  [forum on paper auction fills](https://forum.alpaca.markets/t/accurate-opg-and-cls-prices-for-paper-trading/3762)
+- [Margin and short selling](https://docs.alpaca.markets/us/docs/margin-and-short-selling);
+  [hard-to-borrow locates](https://alpaca.markets/blog/htb-trading-api-locates/);
+  [intraday margin rule](https://docs.alpaca.markets/us/docs/the-intraday-margin-rule)
+- [Fee schedule](https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf), revised 2026-12-11;
+  [account plans](https://docs.alpaca.markets/us/docs/account-plans)
+- [Market data plans](https://docs.alpaca.markets/us/docs/about-market-data-api);
+  [order stream](https://docs.alpaca.markets/us/docs/websocket-streaming);
+  [Python package](https://docs.alpaca.markets/us/docs/sdks-and-tools);
+  [request limit](https://alpaca.markets/support/usage-limit-api-calls)
+- IBKR: [market-on-open](https://www.interactivebrokers.com/docs/web-api/order-types/market-on-open),
+  [commissions](https://interactivebrokers.com/en/pricing/commissions-home.php). Its site refuses automated reading; this comes from
+  search summaries.
