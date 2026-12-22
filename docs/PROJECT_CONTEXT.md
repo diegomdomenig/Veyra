@@ -2,7 +2,7 @@
 
 **Who this is for:** an agent (or person) writing about Veyra for Diego's personal website. It explains what the project is, how it was built, what has been found so far, and what may and may not be said publicly. Read it first, then read the code and reports it points to.
 
-**Last updated:** 2026-12-20. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
+**Last updated:** 2026-12-21. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
 
 ---
 
@@ -21,7 +21,7 @@ So far the platform has:
 
 **Reset (2026-12-16).** That holdout result was judged not good enough, so the research restarts on a wider base: the **top 2,000** stocks (same rules), an in-sample window of **2012-2023** checked by walk-forward validation inside it, and a new pure holdout of **2024-2026**. The 2020-21 pseudo-holdout is retired. Note that 2024-26 was already seen at strategy level in the 2022-26 test above, so the new holdout is not untouched; this is logged. Everything in §6-7 is the earlier top-1,000 work and stays as the record (git tag `u1000-final`).
 
-## 2. Status at a glance (2026-12-16)
+## 2. Status at a glance (2026-12-21)
 
 | Area | Status |
 |---|---|
@@ -44,7 +44,7 @@ So far the platform has:
   - Diego set the direction, made every research and data decision (universe, costs, windows, which data to buy, which LLM to use), and reviewed results.
   - The engineering and analysis were done with **Claude Code** (Anthropic's coding agent) as the main agent, which ran parallel research subagents for idea generation and alpha testing.
 - **Stack.**
-  - Python 3.12 with `uv`, `polars` (dataframes), `numpy`, `scipy`, `scikit-learn`, `lightgbm` and `cvxpy`.
+  - Python 3.12 with `uv`, `polars` (dataframes), `numpy`, `scipy`, `lightgbm` and `xgboost`.
   - Everything is stored as Parquet and NumPy arrays on a local machine.
   - 800+ automated tests.
 - **Repository layout.**
@@ -78,11 +78,12 @@ All data is **point-in-time**: a value is used only from the moment it was publi
 
 These are documented in `README.md` ("limitations") and `reports/data_quality.md`, `reports/validation.md`.
 
-**Universe.** The top 1,000 US common stocks by trailing dollar volume, formed monthly and point-in-time. It excludes ADRs, REITs, MLPs and funds, and requires a price of at least $5 (`src/veyra/universe.py`). Because delisted stocks are included, it is free of survivorship bias.
+**Universe.** The top 2,000 US common stocks by trailing dollar volume (the top 1,000 until 2026-12-16), formed monthly and point-in-time. It excludes ADRs, REITs, MLPs and funds, and requires a price of at least $5 (`src/veyra/universe.py`). Because delisted stocks are included, it is free of survivorship bias.
 
 ## 5. Research protocol (how we avoid fooling ourselves)
 
-- **Three windows.**
+- **Windows since the reset (2026-12-16).** In-sample is 2012-2023: ideas are explored on 2012-2021 and the chosen version is checked once on 2022-2023. 2024-2026 is the sealed holdout, for frozen strategies only.
+- **Three windows before the reset** (sections 6.1 to 7 use these unless they say otherwise).
   - **In-sample 2012-2019**: all exploration and tuning.
   - **Pseudo-holdout 2020-2021**: opened only for finalists, once each, every run logged.
   - **Holdout 2022-2026**: sealed in code until strategies were final; opened 2026-12-14 in a separate data area for three frozen strategies, each run once and logged (`reports/holdout/holdout_log.md`).
@@ -261,10 +262,10 @@ What this says:
 ## 8. What's next
 
 1. **Round 2 wrap-up (next):** the data and point-in-time fixes are applied (rebuild 3); re-run the whole round-2 library on the rebuilt data and choose which alphas to keep; then the remaining priority-A theses whose data is not yet ready.
-2. **Finish the data for the top 2,000** (SEC filings, minute bars and trades for the new names), then rebuild the research caches for 2012-2023.
+2. **Data for the top 2,000: done.** Minute bars, trade features (per day and per 5 minutes) and measured spreads cover the wider universe, and the research caches are rebuilt for 2012-2023.
 3. **Raise alpha quality**: rerun the library on the wider universe and the longer window, and build better general alphas from the data already held, judged by walk-forward validation.
 4. Done as a first pipeline test (strategy 1, §7). Next: better feature sets (more and more diverse alphas), composites, and models judged against the equal-weight baseline.
-5. Intraday alphas once the minute data is in; options data when available.
+5. **Intraday round 3 (in progress):** the 483 theses are grouped into 185 families with common testing rules; testing starts with the families that hold a top-priority thesis. Options data when available.
 
 ## 9. Publishing rules (please follow)
 
@@ -315,7 +316,7 @@ Overstating the numbers would undercut that. Don't describe the strategies as pr
 - **Alpha:** a rule that scores every stock each day; a high score should mean the stock outperforms its peers.
 - **Sharpe ratio:** annualised return divided by annualised volatility. Gross is before trading costs, net is after. Above 1 is good for a market-neutral strategy after costs; above 2 in a backtest usually shrinks out of sample.
 - **Market-neutral long/short:** equal dollars long and short, so the market's direction largely cancels out.
-- **In-sample / pseudo-holdout / holdout:** the years used for building (2012-2019), a first untouched check (2020-21) and a final sealed test (2022-2026).
+- **In-sample / pseudo-holdout / holdout:** the years used for building (2012-2019), a first untouched check (2020-21) and a final sealed test (2022-2026). Since the 2026-12-16 reset: in-sample 2012-2023 and a sealed holdout of 2024-2026.
 - **t-statistic:** how many standard errors an average is from zero; below about 2 the result could plausibly be luck.
 - **Point-in-time:** using only information that was public at that moment.
 - **Turnover:** the share of the book traded each day; it drives costs.

@@ -1,6 +1,8 @@
 # Alpha research, round 2 (top 2,000, 2012-2023): ideation prompts
 
-**Status:** draft for review (2026-12-16). No agents have been run.
+**Status (2026-12-21):** ideation is done (20 catalogues in `ideas/`). The first wave, 157 priority-A theses, is implemented and tested; reports are in `reports/`. A full re-run on the rebuilt data is pending. The intraday round has its own folder, [`intraday3/`](intraday3/testing_rules.md).
+
+This page describes how the ideation was set up on 2026-12-16.
 
 ## How a prompt is assembled
 
@@ -33,9 +35,9 @@ There are 13 clusters and 20 ideation agents. Large clusters are split by focus,
 | Cross-source combinations | all cards | [brief](briefs/cross_source.md) | 1 (XS), after the others |
 | Intraday bars, trade features and the 15:30 snapshot (shared reference) | [card](cards/intraday.md) | none | none: added after ideation for the implementing agents ([decisions](decisions.md), 1 and 6) |
 
-## Data to finish before testing (not before ideation)
+## Data to finish before testing (as listed on 2026-12-16)
 
-Per-thesis readiness, as of 2026-12-17: [`data_readiness.md`](data_readiness.md).
+This list is kept as history; most gaps were closed in the rebuilds of 2026-12-17 to 12-19. Per-thesis readiness, as of 2026-12-17: [`data_readiness.md`](data_readiness.md).
 
 Ideation only needs the cards. These gaps, found while writing the cards, must be closed before the ideas are tested on the top 2,000:
 

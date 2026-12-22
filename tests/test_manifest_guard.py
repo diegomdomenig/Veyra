@@ -56,7 +56,7 @@ def _feature_row(d: date, sid: str) -> pl.DataFrame:
 def fake_day(monkeypatch):
     calls: list[date] = []
 
-    def fake(s3, d, allowed, rules, primary=None):
+    def fake(s3, d, allowed, rules, primary=None, product=None):
         calls.append(d)
         return T.DayResult(d, _feature_row(d, allowed["security_id"][0]), n_rows=10, n_scope=5)
 

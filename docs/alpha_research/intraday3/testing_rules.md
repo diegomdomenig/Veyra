@@ -11,7 +11,12 @@ The rules follow the code that already exists where possible:
 
 ## 1. Windows and universe
 
-- **In-sample:** 2012-2023. 2011 may be used for look-backs only. The holdout (2024-2026) is sealed; nothing in this round reads it.
+- **In-sample:** 2012-2023, split as for the daily alphas (owner's decision, 2026-12-21). 2011 may be used for look-backs only.
+  - **Exploration, 2012-2021:** variants are compared and each thesis's main expression is chosen here.
+  - **Confirmation, 2022-2023:** the chosen expression is run here once, after the choice is written down. Nothing is re-tuned on it.
+- **Holdout:** 2024-2026 is sealed; nothing in this round reads it.
+- **Opposite signs:** if a thesis works with its sign flipped, report that. The flipped version is a new trial with its own reasoning, chosen on 2012-2021 and checked once on 2022-2023 like any other.
+- **Paid LLM reading:** theses that need it are skipped until the owner has approved a cost estimate.
 - **Who trades on session d:** the members of session d in the daily panel, plus the 33 ETFs.
   - A thesis may restrict itself to a liquidity tier: rank by 21-day dollar volume through d−1, tiers 1-500, 501-1,000 and 1,001-2,000.
   - Every result is also reported by tier.

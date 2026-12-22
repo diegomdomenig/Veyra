@@ -1,7 +1,12 @@
 # Veyra
 
-Statistical arbitrage research on US equities, using daily data from [Massive.com](https://massive.com)
-(formerly Polygon.io), Stocks Advanced plan.
+Statistical arbitrage research on US equities, using daily, minute, trade and quote data from
+[Massive.com](https://massive.com) (formerly Polygon.io), SEC EDGAR and other public sources.
+
+- **What the project is and what it has found:** [docs/PROJECT_CONTEXT.md](docs/PROJECT_CONTEXT.md).
+- **Daily alphas, round 2:** [docs/alpha_research/](docs/alpha_research/README.md).
+- **Intraday alphas, round 3:** [testing rules](docs/alpha_research/intraday3/testing_rules.md).
+- **This file:** how each part of the code works and the known limits of the data.
 
 ## Setup
 
@@ -203,6 +208,9 @@ Notes for research:
 
 ## Research and backtests (Phase 4)
 
+These are the first two textbook strategies, kept as benchmarks. Later strategies are in
+`veyra.research.strategies`, `composites` and `strategy_ml`.
+
 ```sh
 uv run veyra backtest                    # development period 2005-2023 -> reports/backtest_dev.md
 uv run veyra backtest --only pca pairs   # selected configurations
@@ -403,12 +411,13 @@ rebalanced every few minutes cannot do that.
   Bucket k holds the minute bars starting in [09:30 + 5k, 09:30 + 5k + 5). Its values are
   known at `bucket_end(k)`, so bucket 71 is complete at 15:30. Early closes (13:00) leave
   buckets 42+ empty. The closing auction is not in the bars; use the daily panel's `close`.
-  Years 2011-2021 are built, about 45 s and 640 MB each. The holdout is refused.
+  Years 2011-2023 are built for the top 2,000, about 1.2 GB each. The holdout is refused.
 - **Costs** (`costs`).
   - **Half-spread:** the Abdi-Ranaldo estimator on consecutive minute bars, from the
     previous 21 sessions only, times a time-of-day profile, with a floor of half a tick.
-    `spread_mult` is for calibration against quotes. The raw 2015 levels are 1.3-1.9 bp for
-    stocks (by liquidity) and 0.4 bp for SPY.
+    `spread_model` then calibrates it to spreads measured from NBBO quotes: `"quote"` (the
+    default, fitted on the top 1,000), `"quote2"` (fitted on the top 2,000, used by round 3) or
+    `"bar"` (no calibration).
   - **Impact:** square-root, `impact_coef * sigma * sqrt(notional / ADV)`.
   - **Fees** per side, and `auction_bps` for trades at the opening or closing auction.
 - **Event backtester** (`events`). `run(fn, Spec(...))`: `fn(bars, panel)` returns an int8
@@ -420,14 +429,23 @@ rebalanced every few minutes cannot do that.
   It returns a trade log (gross, cost split, net) and a summary: trades per day, bp per trade,
   a day-clustered t-stat, hit rate, gross and net Sharpe, best-days concentration and a
   by-year table. Only members trade, and only inside the research window.
+- **Minute-level event backtester** (`minute_events`): the same idea with the decision at any
+  minute and the fill at the VWAP of the next few minutes.
+- **Calendar** (`calendar`): closing-auction cut-offs by exchange and date, index rebalances and
+  expiries.
 - **Calibration** (`calibrate.run_all()`, report in `reports/intraday_calibration.md`) re-runs
   three published effects: end-of-day reversal, market intraday momentum, and news drift
   against no-news reversal.
 
-**Quotes.** NBBO quotes are available on our Massive plan: flat files `quotes_v1`, about
-5.6 TB for 2012-2021, and the REST `/v3/quotes`. The plan to calibrate spreads is one day a
-month of quotes plus trades, streamed and reduced to stock x 5-minute half-spreads (about 315 GB
-streamed, 2-4 hours). It has not been run.
+**Quotes** (`veyra.intraday.quotes`). The full NBBO history is about 5.6 TB for 2012-2021 alone, so
+only a sample is kept: one session a month, streamed and reduced to quoted and effective
+half-spreads, depth and quote counts per stock and 5-minute bucket.
+
+- `quote_spreads.parquet`: 2012-2021, old top 1,000 (`reports/intraday_spreads.md`).
+- `quote_spreads_u2000.parquet`: 2012-2023, top 2,000 (`reports/intraday_spreads_u2000.md`).
+
+Both are in `data/clean/intraday/`. They calibrate the cost model
+(`veyra.intraday.quote_calibration`) and are too sparse for a signal.
 
 ## Research dashboard (`veyra.dashboard`)
 
@@ -436,7 +454,7 @@ uv run veyra dashboard            # serves http://127.0.0.1:8765/ and opens it
 uv run veyra dashboard --build-only
 ```
 
-A local, dark-themed overview with two tabs. It is served on 127.0.0.1 only.
+A local, dark-themed overview with five tabs. It is served on 127.0.0.1 only.
 
 - **Data:** a coverage timeline set against the research windows, and one card per dataset.
   Each card shows what the dataset is, its years, the number of securities (in total and per
@@ -455,11 +473,15 @@ A local, dark-themed overview with two tabs. It is served on 127.0.0.1 only.
   - a style-factor check.
 
   A heatmap shows how correlated the visible alphas' P&Ls are.
+- **Alpha map:** the alphas placed by how similar they are.
+- **Round 2 alphas:** the top-2,000 round, exploration (2012-21) beside confirmation (2022-23).
+- **Strategy 1:** performance, costs, turnover and stocks traded, including its one logged
+  2024-2026 holdout run.
 
 The page reads a snapshot, `data/dashboard/snapshot.json`; the **Refresh** button rebuilds it
-from disk in a few seconds. It reads only the in-sample (2012–2023) research results. For
-the data tab it reads only dates and identifiers, so listing holdout coverage does not open
-the holdout. To add a dataset, add an entry to `veyra/dashboard/catalog.py`.
+from disk in a few seconds. Apart from the Strategy 1 tab, which shows results already logged, it
+reads only the in-sample (2012–2023) research results. For the data tab it reads only dates and
+identifiers, so listing holdout coverage does not open the holdout. To add a dataset, add an entry to `veyra/dashboard/catalog.py`.
 
 ## Fundamentals from SEC EDGAR
 
@@ -857,6 +879,13 @@ The 15:30–16:00 VWAP matches the minute bars' to a median of 0.001 bp. Coverag
 (5,770 sessions) with no failed sessions; the universe starts in 2005, so 2004 covers few securities.
 Before 2013-12-09 the tape has no odd lots, which understates retail flow.
 
+**Trades by 5-minute bucket** (`veyra.intraday.trade_buckets`, `uv run python -m
+veyra.intraday.trade_buckets run | status`). A second product of the same pass, in
+`data/clean/intraday/trade_buckets/`: per security, session and 5-minute bucket, signed volume,
+odd lots, blocks, off-exchange and retail flow, intermarket sweeps and halt reopenings. It covers
+2011-2023 for research (`trade_buckets.scan()`); 2024 on is sealed. Field definitions:
+`docs/alpha_research/cards/intraday.md`, section 3b.
+
 ## Firm graph (`veyra.links`)
 
 `uv run veyra links [steps] [--report]`. Edges between universe securities, one file per kind
@@ -1164,5 +1193,10 @@ Caveats:
    backtester with costs. (framework done; the textbook signals do not survive 5 bps costs)
 5. **Research platform and alpha library**: evaluation harness, risk and cost models, optimizer,
    feature store, then the idea catalogue in waves. See
-   [docs/research_ideas.md](docs/research_ideas.md).
-6. Event-driven backtest, then paper trading.
+   [docs/research_ideas.md](docs/research_ideas.md). (done; round 2 on the top 2,000 has a
+   first wave of 157 theses, and a full re-run on the rebuilt data is pending)
+6. **Strategies on the alphas**: walk-forward validation, then one frozen look at the holdout.
+   (strategy 1 done as a pipeline test: net Sharpe 0.28-0.37 on 2024-2026)
+7. **Intraday alphas, round 3**: 483 theses in 185 families, tested under common rules. (in
+   progress)
+8. Paper trading.
