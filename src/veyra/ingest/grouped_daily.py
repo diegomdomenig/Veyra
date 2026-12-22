@@ -3,8 +3,9 @@
 Stored unadjusted (``adjusted=false``); split/dividend adjustment happens in a later layer.
 
 Layout: ``data/raw/grouped_daily/YYYY/YYYY-MM-DD.parquet``. A weekday with no data (a market
-holiday) is stored as a zero-row file, so "file exists" means "date fetched". The trading
-calendar is the set of dates whose file has rows.
+holiday) is stored as a zero-row file, so "file exists" means "date fetched"; an empty answer
+for a NYSE session is not stored, so the next run asks again. The trading calendar is the set of
+dates whose file has rows.
 
 Note: from 2026-12-07 onward Massive defines a daily bar as 21:00 ET the previous evening to
 20:00 ET (overnight session included). Bars before that date cover the regular calendar day.
@@ -23,6 +24,7 @@ from tqdm import tqdm
 from veyra import config
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.massive import MassiveClient
+from veyra.qa import nyse_calendar
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +109,9 @@ def ingest(
 
     def fetch_and_store(client: MassiveClient, d: date) -> int:
         df = fetch_day(client, d)
+        if df.is_empty() and nyse_calendar.is_session(d):
+            log.warning("grouped daily: no bars served for the session %s; not stored", d)
+            return 0
         write_parquet_atomic(df, path_for(d))
         return df.height
 

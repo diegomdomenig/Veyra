@@ -155,3 +155,71 @@ def test_new_paragraphs_and_plan_excerpt():
           "up from 3 percent, as we add capacity.\nOther text without the words.")  # fmt: skip
     assert T.plan_excerpt(md).startswith("We expect capital expenditures")
     assert "Other text" not in T.plan_excerpt(md)
+
+
+def test_a_reply_without_a_cost_stops_the_run_and_keeps_the_budget_booked(fake_api, monkeypatch):
+    calls = []
+
+    def ask(task, text, model=llm.MODEL, retries=6, provider=None):
+        calls.append(text)
+        raise llm.Unpriced("no cost", 0.0)
+
+    monkeypatch.setattr(llm, "ask", ask)
+    st = llm.run(T.PLANS, [(f"u{i}", "t") for i in range(20)], budget=0.5, workers=4)
+    assert len(calls) == 1 and st["stopped"]  # the first call runs alone
+    assert llm.ledger_total() == pytest.approx(0.5)
+
+
+def _reply(**usage):
+    msg = {"content": '{"capex": "flat", "hiring": "flat", "buyback": "flat"}'}
+    return 200, {"choices": [{"message": msg}], "usage": usage}
+
+
+def test_ask_counts_every_billed_attempt(monkeypatch):
+    from veyra.news import jev
+
+    answers = [(200, {"choices": [{"message": None}], "usage": {"cost": 0.02}}),
+               (599, "broken body"), _reply(cost=0.01)]  # fmt: skip
+    monkeypatch.setattr(jev, "_post", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+    a = llm.ask(T.PLANS, "t")
+    assert a["parsed"]["capex"] == "flat" and a["cost"] == pytest.approx(0.03)
+    answers += [(200, {"choices": [{"message": {}}], "usage": {"cost": 0.02}}), _reply()]
+    with pytest.raises(llm.Unpriced) as e:
+        llm.ask(T.PLANS, "t")
+    assert e.value.cost == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize("budget", [float("nan"), float("inf"), -1.0])
+def test_a_meaningless_budget_is_refused(fake_api, budget):
+    with pytest.raises(PermissionError):
+        llm.run(T.PLANS, [("a", "t")], budget=budget)
+    assert not llm.LEDGER.exists()
+
+
+def test_the_cap_holds_between_processes(tmp_path):
+    """Processes that start together book at most ``CAP`` between them."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, time, pathlib\n"
+        "from veyra import llm\n"
+        "from veyra.sec import text_llm as T\n"
+        "llm.LEDGER = pathlib.Path(sys.argv[1]) / 'ledger.jsonl'\n"
+        "llm.CAP = 1.0\n"
+        "total = llm.ledger_total\n"
+        "def slow():\n"  # widen the gap between the check and the booking
+        "    t = total(); time.sleep(0.3); return t\n"
+        "llm.ledger_total = slow\n"
+        "(llm.LEDGER.parent / f'ready{sys.argv[2]}').touch()\n"
+        "while len(list(llm.LEDGER.parent.glob('ready*'))) < 3: time.sleep(0.01)\n"
+        "try:\n"
+        "    llm._reserve(T.PLANS, llm.MODEL, 0.6, '')\n"
+        "except PermissionError:\n"
+        "    sys.exit(3)\n"
+    )
+    ps = [subprocess.Popen([sys.executable, "-c", code, str(tmp_path), str(i)]) for i in range(3)]
+    assert sorted(p.wait(60) for p in ps) == [0, 3, 3]
+    lines = (tmp_path / "ledger.jsonl").read_text().splitlines()
+    assert [json.loads(x)["cost"] for x in lines] == [0.6]

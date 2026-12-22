@@ -57,8 +57,10 @@ from veyra.finra import (
     add_sessions,
     api_pages,
     map_security,
+    pages_complete,
     read_gz,
     write_gz,
+    write_pages,
 )
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.qa import nyse_calendar
@@ -108,19 +110,15 @@ def cdn_path(d: date) -> Path:
     return DIR / f"shrt{d:%Y%m%d}.csv.gz"
 
 
-def api_paths(d: date) -> list[Path]:
-    return sorted((DIR / "api").glob(f"shrt{d:%Y%m%d}_p*.csv.gz"))
-
-
 def _have(d: date) -> bool:
-    return cdn_path(d).exists() or bool(api_paths(d))
+    return cdn_path(d).exists() or pages_complete(DIR / "api", f"shrt{d:%Y%m%d}")
 
 
 def _fetch_api(http: FinraHttp, d: date) -> bool:
     """All rows of settlement date ``d`` from the FINRA API, page by page; False if none."""
     pages = api_pages(http, API_DATASET, {"settlementDate": f"{d}"})
-    for i, body in enumerate(pages):
-        write_gz(DIR / "api" / f"shrt{d:%Y%m%d}_p{i:03d}.csv.gz", body)
+    if pages:
+        write_pages(DIR / "api", f"shrt{d:%Y%m%d}", pages)
     return bool(pages)
 
 

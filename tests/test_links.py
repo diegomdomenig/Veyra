@@ -410,3 +410,27 @@ def test_combined_and_adjacency(monkeypatch):
     assert c["n_kinds"].to_list() == [2, 2]
     a = graph.adjacency(date(2015, 2, 27), "news_bz", ["A@1", "B@1", "C@1"])
     assert a[0].tolist() == pytest.approx([0, 0.6, 0.4]) and a[1].sum() == 0
+
+
+def test_customer_neighbors_use_each_suppliers_own_fiscal_year(monkeypatch):
+    e = pl.DataFrame({
+        "src_id": ["A@1", "A@1", "B@1", "C@1"],
+        "dst_id": ["X@1", "Y@1", "X@1", "X@1"],
+        "weight": [0.2, 0.3, 0.4, 0.5],
+        "period": [date(2013, 12, 31), date(2014, 12, 31), date(2014, 6, 30), date(2012, 6, 30)],
+        "known": [date(2014, 3, 3), date(2015, 3, 2), date(2014, 9, 2), date(2012, 9, 4)],
+        "rank": [1, 1, 1, 1],
+    })  # fmt: skip
+    rev = e.rename({"src_id": "dst_id", "dst_id": "src_id"})
+    monkeypatch.setattr(graph, "_edges", lambda kind: rev if kind == "supplier" else e)
+    mem = frozenset({"A@1", "B@1", "C@1", "X@1", "Y@1"})
+    monkeypatch.setattr(graph, "_member_sets", lambda: {date(2014, 1, 31): mem})
+
+    def edges(asof, kind):
+        n = graph.neighbors(asof, kind, k=None)
+        return sorted(n.select("src_id", "dst_id").rows())
+
+    # C's last disclosure is stale; A still has its 2013 customer, B its June 2014 one
+    assert edges(date(2015, 2, 27), "customer") == [("A@1", "X@1"), ("B@1", "X@1")]
+    assert edges(date(2015, 3, 2), "customer") == [("A@1", "Y@1"), ("B@1", "X@1")]
+    assert edges(date(2015, 3, 2), "supplier") == [("X@1", "B@1"), ("Y@1", "A@1")]

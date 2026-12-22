@@ -134,7 +134,8 @@ API_PAGE = 5000
 
 def api_pages(http: FinraHttp, dataset: str, filters: dict[str, str]) -> list[bytes]:
     """Every CSV page of an api.finra.org query with equality ``filters`` (no key needed for
-    the public otcMarket datasets); [] when nothing matches."""
+    the public otcMarket datasets); [] when nothing matches. Raises when the pages stop
+    before the announced total."""
     pages: list[bytes] = []
     offset = 0
     while True:
@@ -152,10 +153,10 @@ def api_pages(http: FinraHttp, dataset: str, filters: dict[str, str]) -> list[by
             json=body,
             headers={"Accept": "text/plain"},
         )
-        if resp is None:
-            return pages
-        total = int(resp.headers.get("record-total") or 0)
+        total = 0 if resp is None else int(resp.headers.get("record-total") or 0)
         if total == 0:
+            if pages:
+                raise RuntimeError(f"{dataset} {filters}: no page at offset {offset}")
             return pages
         pages.append(resp.content)
         offset += API_PAGE
@@ -169,6 +170,21 @@ def write_gz(path: Path, body: bytes) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_bytes(gzip.compress(body, compresslevel=6))
     tmp.replace(path)
+
+
+def write_pages(folder: Path, stem: str, pages: list[bytes]) -> None:
+    """Store the pages of one query as ``<stem>_pNNN.csv.gz``. The first page is written last,
+    so ``pages_complete`` is False after a crash in between; pages left over from a longer
+    earlier answer are removed."""
+    for i in reversed(range(len(pages))):
+        write_gz(folder / f"{stem}_p{i:03d}.csv.gz", pages[i])
+    for p in folder.glob(f"{stem}_p*.csv.gz"):
+        if int(p.name.removesuffix(".csv.gz").rsplit("_p", 1)[1]) >= len(pages):
+            p.unlink()
+
+
+def pages_complete(folder: Path, stem: str) -> bool:
+    return (folder / f"{stem}_p000.csv.gz").exists()
 
 
 def read_gz(path: Path) -> bytes:

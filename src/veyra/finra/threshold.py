@@ -150,14 +150,18 @@ def raw_path(market: str, d: date) -> Path:
 
 
 def fetch(http: Polite, market: str, d: date) -> bytes | None:
-    """The raw list of ``market`` for ``d``, or None when the site has none."""
+    """The raw list of ``market`` for ``d``, or None when the site has none (Nasdaq only:
+    nyse.com serves a header even on holidays). Any other answer, such as a maintenance or
+    challenge page, raises: it must not mark the date as having no list."""
     site, name = MARKETS[market]
     if site == "nasdaq":
         body = http.get(NASDAQ_URL.format(d=d))
     else:
         body = http.get(NYSE_URL, params={"selectedDate": f"{d:%d-%b-%Y}", "market": name})
-    if body is None or not body.lstrip().startswith(b"Symbol|"):
+    if body is None and site == "nasdaq":
         return None
+    if body is None or not body.lstrip().startswith(b"Symbol|"):
+        raise RuntimeError("the answer is not a threshold list")
     return body
 
 

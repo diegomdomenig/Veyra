@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import http.client
 import json
 import logging
 import os
@@ -50,6 +51,7 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
+from veyra.ingest.storage import rows_to_frame, write_parquet_atomic
 
 log = logging.getLogger(__name__)
 
@@ -297,7 +299,8 @@ def _post(
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(errors="replace")[:300]
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        # no connection, a timeout, a body cut off or not JSON: retried by the callers
         return 599, str(e)[:300]
 
 
@@ -432,7 +435,8 @@ def run(u: pl.DataFrame, named: bool = False, budget: float = 1.0, workers: int 
                     rows.append(x)
         if rows:
             stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
-            pl.DataFrame(rows).write_parquet(d / f"part-{stamp}.parquet")
+            # every row is scanned: an answer type first seen late in the chunk keeps its column
+            write_parquet_atomic(rows_to_frame(rows), d / f"part-{stamp}.parquet")
         log.info("jev %s: %d/%d units, $%.4f spent this run", "named" if named else "anon",
                  min(c0 + chunk, u.height), u.height, spent)  # fmt: skip
     return cached(named, source, questions, label)

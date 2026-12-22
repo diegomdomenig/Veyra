@@ -173,8 +173,10 @@ def _observations(client: FredClient, series_id: str, start: str, end: str) -> l
         )
         obs = page.get("observations") or []
         rows += obs
-        if not obs or len(rows) >= int(page.get("count", 0)):
+        if len(rows) >= int(page.get("count", 0)):
             return rows
+        if not obs:  # keeping this would mark a partial series as cached for good
+            raise FredError(f"{series_id}: {len(rows)} of {page['count']} observations served")
 
 
 def download(client: FredClient, series_id: str, refresh: bool = False) -> bool:
@@ -190,8 +192,10 @@ def download(client: FredClient, series_id: str, refresh: bool = False) -> bool:
         page = client.get("series/vintagedates", series_id=series_id, limit=10000, offset=len(vds))
         got = page.get("vintage_dates") or []
         vds += got
-        if not got or len(vds) >= int(page.get("count", 0)):
+        if len(vds) >= int(page.get("count", 0)):
             break
+        if not got:
+            raise FredError(f"{series_id}: {len(vds)} of {page['count']} vintage dates served")
     chunks = []
     for start, end in windows(vds):
         chunks.append(
@@ -318,13 +322,12 @@ def add_known(
     return out, info
 
 
-def build(ids: list[str] | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
+def build() -> tuple[pl.DataFrame, pl.DataFrame]:
     """Tidy every cached series into vintages.parquet and series.parquet."""
     from veyra.macro.calendar import is_late, known_rule_text, release_time
 
-    ids = ids or [s.id for s in SERIES]
     parts, metas = [], []
-    for sid in ids:
+    for sid in BY_ID:
         if not raw_path(sid, "observations").exists():
             log.warning("FRED %s not downloaded; skipped", sid)
             continue

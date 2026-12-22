@@ -2,8 +2,9 @@
 
 ``neighbors(asof, kind, k)`` gives, for a decision at 15:30 on session ``asof``, every
 member's top-``k`` neighbours of one edge kind: the edges of the latest period whose
-``known`` session is on or before ``asof``, restricted to the members of that session (both
-ends), re-ranked by weight. ``combined`` blends kinds after normalising each one's weights
+``known`` session is on or before ``asof`` (each supplier's own latest fiscal year for
+``customer`` and ``supplier``, whose periods are not shared), restricted to the members of that
+session (both ends), re-ranked by weight. ``combined`` blends kinds after normalising each one's weights
 per source. ``adjacency`` lays a kind on a panel's (N, N) grid for "graph x returns"
 signals.
 
@@ -34,6 +35,10 @@ MAX_AGE_DAYS = {
     "sic": 45, "news_bz": 45, "news_massive": 45, "own13f": 190, "tnic3": 550, "fic": 550,
     "customer": 550, "supplier": 550,
 }  # fmt: skip
+
+
+# kinds with a period of its own per filing firm (the supplier), and that firm's column
+FILER = {"customer": "src_id", "supplier": "dst_id"}
 
 
 @cache
@@ -67,7 +72,8 @@ def members_on(asof: date) -> frozenset[str]:
 
 
 def current_period(kind: str, asof: date) -> date | None:
-    """Latest period of ``kind`` known on or before ``asof`` and not stale."""
+    """Latest period of ``kind`` known on or before ``asof`` and not stale (for the kinds with
+    one period for every source, not those in ``FILER``)."""
     e = _edges(kind)
     ok = e.filter(pl.col("known") <= asof)
     if ok.is_empty():
@@ -79,16 +85,31 @@ def current_period(kind: str, asof: date) -> date | None:
     return p
 
 
+def _current(kind: str, asof: date) -> pl.DataFrame:
+    """The edges of ``kind`` in force on ``asof``."""
+    e = _edges(kind)
+    if kind not in FILER:
+        p = current_period(kind, asof)
+        return e.clear() if p is None else e.filter(
+            (pl.col("period") == p) & (pl.col("known") <= asof))  # fmt: skip
+    firm = FILER[kind]
+    return (
+        e.filter(pl.col("known") <= asof)
+        .filter(pl.col("period") == pl.col("period").max().over(firm))
+        .filter((pl.lit(asof) - pl.col("known").max().over(firm)).dt.total_days()
+                <= MAX_AGE_DAYS[kind])
+    )  # fmt: skip
+
+
 def neighbors(asof: date, kind: str, k: int | None = 10, members_only: bool = True,
               ids: list[str] | None = None) -> pl.DataFrame:  # fmt: skip
     """Top-``k`` neighbours per source of ``kind`` usable at 15:30 on ``asof``.
 
     Columns: src_id, dst_id, weight, rank (1 = strongest, recomputed after the membership
     filter), period, known, and the kind's extras. ``ids`` restricts the sources."""
-    p = current_period(kind, asof)
-    if p is None:
-        return _edges(kind).clear().with_columns(pl.lit(None, pl.Int32).alias("rank"))
-    e = _edges(kind).filter((pl.col("period") == p) & (pl.col("known") <= asof))
+    e = _current(kind, asof)
+    if e.is_empty():
+        return e.with_columns(pl.lit(None, pl.Int32).alias("rank"))
     if members_only:
         mem = list(members_on(asof))
         e = e.filter(pl.col("src_id").is_in(mem) & pl.col("dst_id").is_in(mem))

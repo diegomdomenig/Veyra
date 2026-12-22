@@ -53,7 +53,8 @@ needs the ticker snapshots and the ticker master.
 ## Clean layer (Phase 2)
 
 ```sh
-uv run veyra build all        # identity (~25s) then prices (~90s); deterministic, reads only data/raw
+uv run veyra build all        # identity (~25s), prices (~90s), delistings; deterministic
+uv run veyra build delistings # again after `veyra universe`, whose members it classifies
 uv run veyra validate         # compare against Massive's adjusted series -> reports/validation.md
 uv run veyra qa               # report now includes clean-layer sections
 ```

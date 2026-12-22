@@ -12,11 +12,12 @@ folder (each prompt version is a trial).
 **Spend.** Every check happens before money is spent. A run refuses to start when the
 ``LEDGER`` total plus its ``budget`` would pass ``CAP`` dollars (raise it only with the
 owner's approval); the check and a ``reserve`` entry of the whole budget are written under one
-lock, so concurrent runs (threads, or processes started later) see each other's budgets, and
-a crashed run stays booked at its full budget. At the end a ``settle`` entry books the actual
-spend minus the reservation. Within a run, a call starts only while the spend so far plus
-the calls in flight, each priced at the dearest call seen so far, stays under ``budget``
-(the first call runs alone, to price one).
+lock (a file lock, ``_ledger_lock``), so concurrent runs, threads or processes, see each
+other's budgets, and a crashed run stays booked at its full budget. At the end a ``settle``
+entry books the actual spend minus the reservation. Within a run, a call starts only while the
+spend so far plus the calls in flight, each priced at the dearest call seen so far, stays under
+``budget`` (the first call runs alone, to price one). A reply that does not say what it cost
+stops the run, which then stays booked at its full budget (``Unpriced``).
 
 **Look-ahead.** The model was trained on text written after our sample years, so it may remember
 how a company fared. Two defences, the owner's choice (2026-12-14): every system prompt starts
@@ -32,13 +33,14 @@ The API key comes from ``OPENROUTER_API_KEY`` in ``.env`` and is never logged.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import json
 import logging
 import re
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -151,6 +153,10 @@ class AskError(RuntimeError):
         self.cost = cost
 
 
+class Unpriced(AskError):
+    """A billed reply without a cost: the spend cannot be counted, so the run must stop."""
+
+
 def ask(
     task: Task, text: str, model: str = MODEL, retries: int = 6, provider: str | None = None
 ) -> dict:
@@ -175,8 +181,10 @@ def ask(
         s, j = jev._post(URL, body, timeout=180)
         if s == 200 and isinstance(j, dict) and j.get("choices"):
             u = j.get("usage") or {}
-            cost += float(u.get("cost") or 0.0)
-            content = j["choices"][0]["message"].get("content") or ""
+            if u.get("cost") is None:
+                raise Unpriced("OpenRouter: a reply without a cost", cost)
+            cost += float(u["cost"])
+            content = (j["choices"][0].get("message") or {}).get("content") or ""
             parsed = parse(content, task.schema)
             if parsed is not None or i == retries - 1:
                 return {"content": content, "parsed": parsed, "cost": cost,
@@ -209,7 +217,15 @@ def done(task: Task, model: str = MODEL) -> dict[str, dict]:
     return out
 
 
-_LEDGER_LOCK = threading.Lock()  # the cap check and the reservation happen as one step
+@contextlib.contextmanager
+def _ledger_lock() -> Iterator[None]:
+    """Exclusive lock on the ledger over threads and processes (``ledger.lock`` beside it), so
+    the cap check and the reservation are one step. A crashed process frees it."""
+    from veyra.research import slots
+
+    # an absolute name puts the lock file there instead of in ``slots.LOCK_DIR``
+    with slots.registry_lock(poll=0.05, name=str(LEDGER.with_suffix("").resolve())):
+        yield
 
 
 def ledger_total() -> float:
@@ -233,9 +249,10 @@ def _book(task: Task, model: str, cost: float, n: int, label: str, kind: str) ->
 
 def _reserve(task: Task, model: str, budget: float, label: str) -> None:
     """Refuse a run whose budget would take the ledger past ``CAP``; else book the budget."""
-    with _LEDGER_LOCK:
+    with _ledger_lock():
         total = ledger_total()
-        if total + budget > CAP:
+        # written so that a NaN (in the ledger or the budget) or a negative budget refuses
+        if not (budget >= 0 and total + budget <= CAP):
             raise PermissionError(
                 f"LLM spend cap: ledger ${total:.2f} + budget ${budget:.2f} > ${CAP:.0f}"
             )
@@ -256,6 +273,7 @@ def run(
     call runs alone). Refuses to start when the ledger plus ``budget`` passes ``CAP``; the
     budget is booked before the first call and settled to the actual spend at the end."""
     _reserve(task, model, budget, label)
+    blind = threading.Event()  # set by a reply without its cost: no further call
     st = {"todo": 0, "done": 0, "failed": 0, "unparsed": 0, "cost": 0.0,
           "stopped": False, "prompt_tokens": 0, "completion_tokens": 0}  # fmt: skip
     try:
@@ -279,6 +297,9 @@ def run(
             """Wait for room in the budget; False (and ``stopped``) when there is none."""
             with cond:
                 while True:
+                    if blind.is_set():
+                        st["stopped"] = True
+                        return False
                     if gate["priced"]:
                         need = st["cost"] + (gate["in_flight"] + 1) * gate["dearest"]
                         if need <= budget + 1e-9:
@@ -302,6 +323,8 @@ def run(
                 cost, answered = a["cost"], True
             except RuntimeError as e:
                 cost = getattr(e, "cost", 0.0)
+                if isinstance(e, Unpriced):
+                    blind.set()
                 log.warning("%s %s: %s", task.name, uid, e)
                 with cond:
                     st["failed"] += 1
@@ -327,8 +350,10 @@ def run(
         with ThreadPoolExecutor(workers) as ex:
             list(ex.map(one, todo))
     finally:
-        settle = round(st["cost"], 5) - round(budget, 5)
-        _book(task, model, settle, st["done"], label, "settle")
+        # an uncounted spend leaves the whole budget booked, as after a crash
+        settle = 0.0 if blind.is_set() else round(st["cost"], 5) - round(budget, 5)
+        with _ledger_lock():
+            _book(task, model, settle, st["done"], label, "settle")
     st["cost"] = round(st["cost"], 4)
     return st
 

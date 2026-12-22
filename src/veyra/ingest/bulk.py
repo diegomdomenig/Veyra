@@ -76,7 +76,9 @@ def ingest(name: str) -> int:
                 n += len(page)
                 bar.update(len(page))
         bar.close()
-    df = pl.concat(frames, how="diagonal_relaxed") if frames else pl.DataFrame()
+    if not frames:
+        raise RuntimeError(f"{name}: the API served no rows; the file on disk is kept")
+    df = pl.concat(frames, how="diagonal_relaxed")
     write_parquet_atomic(with_fetch_time(df), path_for(name))
     log.info("%s: %d rows", name, df.height)
     return df.height

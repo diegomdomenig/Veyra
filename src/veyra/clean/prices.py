@@ -58,13 +58,15 @@ from __future__ import annotations
 
 import logging
 import math
+import shutil
 from datetime import date
+from pathlib import Path
 
 import polars as pl
 
 from veyra.clean import fx, identity
 from veyra.ingest import bulk, grouped_daily
-from veyra.ingest.storage import write_parquet_atomic
+from veyra.ingest.storage import _replace, write_parquet_atomic
 
 log = logging.getLogger(__name__)
 
@@ -1070,9 +1072,8 @@ def build() -> dict[str, int]:
     ).partition_by("_p", include_key=False)
     del bars
 
-    BARS_DIR.mkdir(parents=True, exist_ok=True)
-    for old in BARS_DIR.glob("*/*.parquet"):
-        old.unlink()
+    stage = BARS_DIR.with_name("bars_stage")
+    shutil.rmtree(stage, ignore_errors=True)  # left by a crashed build
     stats: dict[str, int] = {**s_stats, **d_stats}
     event_logs = []
     overrides, unvalued = split_overrides(tmap), unvalued_actions(tmap)
@@ -1081,11 +1082,12 @@ def build() -> dict[str, int]:
         part = parts.pop()
         log.info("prices: partition %d/%d (%d bars)", i + 1, N_PARTITIONS, part.height)
         df = _process(part, split_cands, divs, derived, auctions, overrides, unvalued)
-        _write(df, part_no=i)
+        _write(df, part_no=i, out_dir=stage)
         event_logs.append(_event_log(df))
         for k, v in _stats(df).items():
             stats[k] = stats.get(k, 0) + v
         del df, part
+    _swap_in(stage)
     write_parquet_atomic(pl.concat(event_logs).sort("date"), EVENTS_PATH)
     ev = pl.read_parquet(EVENTS_PATH, columns=["security_id", "date"])
     stats["identity_breaks_recut"] = identity.recut(tmap).height
@@ -1584,14 +1586,30 @@ OUT_COLS = [
 ]
 
 
-def _write(df: pl.DataFrame, part_no: int) -> None:
-    """Layout: data/clean/bars/YYYY/part-N.parquet (one part per security partition)."""
+def _write(df: pl.DataFrame, part_no: int, out_dir: Path) -> None:
+    """Layout: <out_dir>/YYYY/part-N.parquet (one part per security partition)."""
     out = df.select(OUT_COLS).with_columns(pl.col("date").dt.year().alias("_y"))
     for (year,), part in out.group_by("_y"):
         write_parquet_atomic(
             part.drop("_y").sort("date", "security_id"),
-            BARS_DIR / f"{year}" / f"part-{part_no}.parquet",
+            out_dir / f"{year}" / f"part-{part_no}.parquet",
         )
+
+
+def _swap_in(stage: Path) -> None:
+    """Replace the bars in ``BARS_DIR`` by the complete set written under ``stage``, so a build
+    that fails half way leaves the previous bars whole rather than some of the partitions
+    (which every reader would take for the full market)."""
+    new = set()
+    for f in sorted(stage.glob("*/*.parquet")):
+        dst = BARS_DIR / f.relative_to(stage)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        _replace(f, dst)
+        new.add(dst)
+    for old in BARS_DIR.glob("*/*.parquet"):
+        if old not in new:
+            old.unlink()
+    shutil.rmtree(stage)
 
 
 def _event_log(df: pl.DataFrame) -> pl.DataFrame:

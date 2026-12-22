@@ -1,8 +1,9 @@
 from datetime import date
 
 import polars as pl
+import pytest
 
-from veyra.ingest import events, grouped_daily, tickers
+from veyra.ingest import bulk, events, grouped_daily, tickers
 
 
 class FakeClient:
@@ -151,3 +152,61 @@ def test_ingest_candidates_adds_top_up_files_and_leaves_month_files(tmp_path, mo
         ("BIG", "Big Corp", None),
         ("SMALL", "Small Co", "3571"),
     ]
+
+
+class FakeMassive:
+    """Stands in for ``MassiveClient``: ``rows(params)`` are the rows it serves."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __call__(self, *a, **k):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get(self, path, params=None):
+        return {"results": self.rows(params)}
+
+    def fetch_all(self, path, params=None):
+        return self.rows(params)
+
+    def paginate(self, path, params=None):
+        yield self.rows(params)
+
+
+def test_an_empty_answer_is_a_holiday_only_when_the_market_was_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr(grouped_daily, "DIR", tmp_path)
+    monkeypatch.setattr(grouped_daily, "MassiveClient", FakeMassive(lambda p: []))
+    st = grouped_daily.ingest(date(2014, 12, 31), date(2015, 1, 1), workers=1)
+    assert st["empty"] == 2
+    assert not grouped_daily.path_for(date(2014, 12, 31)).exists()  # a session: asked again
+    assert grouped_daily.path_for(date(2015, 1, 1)).exists()
+
+
+def test_empty_answers_never_replace_reference_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(bulk, "path_for", lambda name: tmp_path / f"{name}.parquet")
+    monkeypatch.setattr(bulk, "MassiveClient", FakeMassive(lambda p: [{"id": 1}]))
+    assert bulk.ingest("splits") == 1
+    before = (tmp_path / "splits.parquet").read_bytes()
+    monkeypatch.setattr(bulk, "MassiveClient", FakeMassive(lambda p: []))
+    with pytest.raises(RuntimeError):
+        bulk.ingest("splits")
+    assert (tmp_path / "splits.parquet").read_bytes() == before
+    with pytest.raises(RuntimeError):
+        tickers.fetch_snapshot(FakeMassive(lambda p: []), date(2015, 1, 30))
+
+
+def test_ticker_master_is_written_only_when_both_lists_are_in(tmp_path, monkeypatch):
+    monkeypatch.setattr(tickers, "MASTER_DIR", tmp_path)
+    half = FakeMassive(lambda p: [{"ticker": "A"}] if p["active"] == "true" else [])
+    monkeypatch.setattr(tickers, "MassiveClient", half)
+    with pytest.raises(RuntimeError):
+        tickers.ingest_master()
+    assert not list(tmp_path.glob("*"))
+    monkeypatch.setattr(tickers, "MassiveClient", FakeMassive(lambda p: [{"ticker": "A"}]))
+    assert tickers.ingest_master() == {"active": 1, "inactive": 1}

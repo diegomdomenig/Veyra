@@ -261,3 +261,99 @@ def test_delayed_release_is_not_backfill():
     v = v.with_columns(pl.lit("S").alias("series_id"))
     r = A.asof("S", [D(2025, 11, 19), D(2025, 11, 20)], vintages=v, backfill=True)
     assert r["value"].to_list() == [8.0, 9.0]
+
+
+# --------------------------------------------------------------------------- downloads
+
+
+def test_a_short_observation_answer_is_an_error_not_a_complete_series():
+    import pytest
+
+    class Client:
+        def __init__(self, pages):
+            self.pages = pages
+
+        def get(self, endpoint, **params):
+            return self.pages.pop(0)
+
+    rows = [{"date": "2010-01-01"}]
+    ok = Client([{"count": 2, "observations": rows}, {"count": 2, "observations": rows}])
+    assert len(F._observations(ok, "X", "a", "b")) == 2
+    assert F._observations(Client([{"count": 0, "observations": []}]), "X", "a", "b") == []
+    with pytest.raises(F.FredError):
+        short = Client([{"count": 2, "observations": rows}, {"count": 2, "observations": []}])
+        F._observations(short, "X", "a", "b")
+
+
+def test_update_of_one_series_rebuilds_the_tables_from_every_cached_series(monkeypatch, tmp_path):
+    from veyra.macro import pipeline as PL
+
+    monkeypatch.setattr(F, "RAW_DIR", tmp_path / "raw")
+    monkeypatch.setattr(F, "VINTAGES_PATH", tmp_path / "vintages.parquet")
+    monkeypatch.setattr(F, "SERIES_PATH", tmp_path / "series.parquet")
+    two = [s.id for s in F.SERIES][:2]
+    for sid in two:
+        meta = {"title": sid, "units": "u", "frequency_short": "M", "last_updated": "x",
+                "seasonal_adjustment_short": "SA", "observation_start": "2010-01-01",
+                "observation_end": "2010-01-01"}  # fmt: skip
+        obs = {"date": "2010-01-01", "value": "1.5", "realtime_start": "2010-02-05",
+               "realtime_end": "9999-12-31"}  # fmt: skip
+        F._write_gz(F.raw_path(sid, "series"), {"series": meta, "release": {"id": None}})
+        F._write_gz(F.raw_path(sid, "vintagedates"), ["2010-02-05"])
+        F._write_gz(F.raw_path(sid, "observations"), {"chunks": [{"observations": [obs]}]})
+    monkeypatch.setattr(F, "download_all", lambda ids, refresh: {})
+    for m in (PL.calendar, PL.cboe, PL.surveys, PL.margin):
+        monkeypatch.setattr(m, "build", lambda **k: None)
+        monkeypatch.setattr(m, "download", lambda **k: None, raising=False)
+    monkeypatch.setattr(PL.report, "write", lambda: None)
+    PL.update(ids=two[:1])
+    assert set(pl.read_parquet(F.SERIES_PATH)["series_id"]) == set(two)
+    assert set(pl.read_parquet(F.VINTAGES_PATH)["series_id"]) == set(two)
+
+
+def test_cboe_rerun_keeps_the_time_of_the_oldest_file_and_missing_indexes(monkeypatch, tmp_path):
+    from datetime import datetime
+
+    from veyra.macro import cboe as B
+
+    class Clock(datetime):
+        at = None
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.at
+
+    body = {}
+
+    def get(url):
+        name = url.rsplit("/", 1)[1].removesuffix("_History.csv")
+        if name not in body:
+            raise B.httpx.ConnectError("down")
+        return body[name].encode()
+
+    monkeypatch.setattr(B, "datetime", Clock)
+    monkeypatch.setattr(B, "RAW_DIR", tmp_path)
+    monkeypatch.setattr(B, "CBOE_PATH", tmp_path / "cboe.parquet")
+    monkeypatch.setattr(B, "INDEXES", ["VIX", "VVIX"])
+    monkeypatch.setattr(B, "PUTCALL", {})
+    monkeypatch.setattr(B, "_get", get)
+    head = "DATE,OPEN,HIGH,LOW,CLOSE\n"
+    # Monday evening: both files, complete
+    day1 = head + "03/02/2015,1,1,1,13\n"
+    body.update(VIX=day1, VVIX=day1)
+    Clock.at = Clock(2015, 3, 2, 18, tzinfo=B.config.NY)
+    B.download()
+    # Tuesday noon: VVIX fails and VIX has a partial row for today; an evening rerun skips VIX
+    body.pop("VVIX")
+    body["VIX"] = day1 + "03/03/2015,1,1,1,99\n"
+    for hour in (12, 18):
+        Clock.at = Clock(2015, 3, 3, hour, tzinfo=B.config.NY)
+        B.download()
+        df = B.build()
+        assert df["date"].to_list() == [date(2015, 3, 2)] * 2
+        assert df["index"].to_list() == ["VIX", "VVIX"]
+    # a refresh that fetches it again after the close keeps today's row
+    body["VIX"] = day1 + "03/03/2015,1,1,1,14\n"
+    B.download(refresh=True)
+    got = B.build().filter(pl.col("index") == "VIX")
+    assert got["close"].to_list() == [13.0, 14.0]

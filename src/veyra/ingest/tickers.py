@@ -53,6 +53,8 @@ def fetch_snapshot(client: MassiveClient, d: date) -> pl.DataFrame:
         "/v3/reference/tickers",
         {"market": "stocks", "date": d.isoformat(), "limit": 1000},
     )
+    if not rows:
+        raise RuntimeError(f"ticker snapshot {d}: the API served no rows")
     df = rows_to_frame(rows)
     return with_fetch_time(df.with_columns(pl.lit(d).alias("snapshot_date")))
 
@@ -78,17 +80,20 @@ def ingest_snapshots(workers: int = 8, force: bool = False) -> dict[str, int]:
 
 def ingest_master() -> dict[str, int]:
     out_dir = MASTER_DIR / date.today().isoformat()
-    stats = {}
+    frames = {}
     with MassiveClient() as client:
         for label, active in (("active", "true"), ("inactive", "false")):
             rows = client.fetch_all(
                 "/v3/reference/tickers", {"market": "stocks", "active": active, "limit": 1000}
             )
-            df = with_fetch_time(rows_to_frame(rows))
-            write_parquet_atomic(df, out_dir / f"{label}.parquet")
-            stats[label] = df.height
-            log.info("ticker master %s: %d rows", label, df.height)
-    return stats
+            if not rows:
+                raise RuntimeError(f"ticker master {label}: the API served no rows")
+            frames[label] = with_fetch_time(rows_to_frame(rows))
+            log.info("ticker master %s: %d rows", label, len(rows))
+    # written once both are in: ``latest_master_dir`` reads the newest folder, complete or not
+    for label, df in frames.items():
+        write_parquet_atomic(df, out_dir / f"{label}.parquet")
+    return {label: df.height for label, df in frames.items()}
 
 
 def latest_master_dir() -> Path:

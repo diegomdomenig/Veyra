@@ -3,7 +3,8 @@
 
 ``update(refresh=False)`` downloads only what is missing (a first run is ~15 minutes, bound by
 FRED's 120 requests/minute) and rebuilds every table; ``refresh=True`` re-downloads
-everything to pick up new vintages.
+everything to pick up new vintages. ``ids`` limits the FRED download to those series; the
+tables are always built from every cached series.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ log = logging.getLogger(__name__)
 def update(refresh: bool = False, ids: list[str] | None = None) -> None:
     stats = fred.download_all(ids, refresh=refresh)
     log.info("FRED downloads: %s", stats)
-    fred.build(ids)
+    fred.build()
     calendar.build(refresh=refresh)
     cboe.download(refresh=refresh)
     cboe.build()

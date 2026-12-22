@@ -684,8 +684,8 @@ def find_breaks(bars: pl.DataFrame, obs: pl.DataFrame, split_days: pl.DataFrame)
     # (a) Ownership changed: cut once per transition, at its largest gap.
     owner = (
         both.filter(pl.col("verdict") == "different")
-        .sort("gap", descending=True)
-        .unique(["ticker", "obs_date_b", "obs_date_a"], keep="first")
+        .sort("gap", "date", descending=[True, False])  # the earliest of equal gaps
+        .unique(["ticker", "obs_date_b", "obs_date_a"], keep="first", maintain_order=True)
         .select("ticker", "date", pl.lit("owner_change").alias("break_reason"))
     )
     # (b) Long gap that no FIGI or CIK bridges (ownership unknown, or "same" on a name only).

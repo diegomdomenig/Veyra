@@ -263,3 +263,37 @@ def test_add_sessions_skips_weekends_and_holidays():
 def test_ats_weeks_are_mondays():
     w = ats.weeks(date(2021, 12, 8), date(2021, 12, 31))
     assert w == [date(2021, 12, 6), date(2021, 12, 13), date(2021, 12, 20), date(2021, 12, 27)]
+
+
+def test_api_pages_raises_when_the_pages_stop_early():
+    def handler(req):
+        if json.loads(req.content)["offset"]:
+            return httpx.Response(404)
+        return httpx.Response(200, content=b"p", headers={"record-total": "12000"})
+
+    with (
+        finra.FinraHttp(transport=httpx.MockTransport(handler), max_rps=1000) as h,
+        pytest.raises(RuntimeError, match="offset 5000"),
+    ):
+        finra.api_pages(h, "weeklySummary", {"weekStartDate": "2022-01-03"})
+
+
+def test_pages_count_as_complete_only_when_all_are_written(tmp_path, monkeypatch):
+    finra.write_pages(tmp_path, "2022-01-03", [b"a", b"b", b"c"])
+    assert finra.pages_complete(tmp_path, "2022-01-03")
+    finra.write_pages(tmp_path, "2022-01-03", [b"d", b"e"])  # a shorter answer
+    left = sorted(p.name for p in tmp_path.glob("*.gz"))
+    assert left == ["2022-01-03_p000.csv.gz", "2022-01-03_p001.csv.gz"]
+    assert finra.read_gz(tmp_path / left[0]) == b"d"
+
+    write = finra.write_gz
+
+    def crash(path, body):
+        if "_p001" in path.name:
+            raise OSError("disk full")
+        write(path, body)
+
+    monkeypatch.setattr(finra, "write_gz", crash)
+    with pytest.raises(OSError):
+        finra.write_pages(tmp_path, "2022-01-10", [b"a", b"b", b"c"])
+    assert not finra.pages_complete(tmp_path, "2022-01-10")

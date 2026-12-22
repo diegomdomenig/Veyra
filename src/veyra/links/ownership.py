@@ -265,9 +265,8 @@ def build(k: int | None = TOP_K, max_positions: int | None = MAX_POSITIONS,
     nodes = set(common.ever_members())
     all_periods = sorted(rows.select(pl.col("period").unique()).collect()["period"].to_list())
     all_periods = [q for q in all_periods if q.month in (3, 6, 9, 12) and q.day >= 30]
-    last_sess = common.last_session_of_month(date.today())
-    if periods is None:
-        periods = [q for q in all_periods if snapshot_date(q) <= last_sess]
+    if periods is None:  # a quarter whose snapshot is still ahead has only its early filers
+        periods = [q for q in all_periods if snapshot_date(q) <= date.today()]
     out = []
     for q in periods:
         asof = snapshot_date(q)

@@ -29,7 +29,6 @@ from __future__ import annotations
 import io
 import logging
 from datetime import date, timedelta
-from pathlib import Path
 
 import polars as pl
 
@@ -40,9 +39,10 @@ from veyra.finra import (
     api_pages,
     map_security,
     next_session_expr,
+    pages_complete,
     read_gz,
     touch,
-    write_gz,
+    write_pages,
 )
 from veyra.ingest.storage import write_parquet_atomic
 
@@ -67,10 +67,6 @@ def weeks(start: date = START, end: date | None = None) -> list[date]:
     return out
 
 
-def _paths(kind: str, week: date) -> list[Path]:
-    return sorted((DIR / kind).glob(f"{week}_p*.csv.gz"))
-
-
 def download(end: date | None = None, workers: int = 4) -> dict[str, int]:
     """Fetch every week not on disk; weeks within ``REFRESH_DAYS`` are re-fetched."""
     from concurrent.futures import ThreadPoolExecutor
@@ -81,20 +77,17 @@ def download(end: date | None = None, workers: int = 4) -> dict[str, int]:
         for kind in TYPES:
             empty = DIR / kind / f"{w}.empty"
             recent = (today - w).days <= REFRESH_DAYS
-            if recent or not (_paths(kind, w) or empty.exists()):
+            if recent or not (pages_complete(DIR / kind, f"{w}") or empty.exists()):
                 todo.append((kind, w))
     log.info("ats: %d week-types to fetch", len(todo))
 
     def one(item: tuple[str, date]) -> int:
         kind, w = item
         pages = api_pages(http, DATASET, {"weekStartDate": f"{w}", "summaryTypeCode": kind})
-        for p in _paths(kind, w):
-            p.unlink()
+        write_pages(DIR / kind, f"{w}", pages)
         if not pages:
             touch(DIR / kind / f"{w}.empty")
             return 0
-        for i, body in enumerate(pages):
-            write_gz(DIR / kind / f"{w}_p{i:03d}.csv.gz", body)
         (DIR / kind / f"{w}.empty").unlink(missing_ok=True)
         return len(pages)
 

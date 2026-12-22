@@ -5,7 +5,7 @@ redirects to ``cdn-api.cboe.com``): daily open/high/low/close of VIX and its ter
 (VIX1D, VIX9D, VIX3M, VIX6M, VIX1Y), VVIX, SKEW and the other Cboe vol indexes. Single-value
 files (VVIX, SKEW, OVX, GVZ) have the value as ``close``. Early VIX history has
 open = high = low = close. Each fetch is kept raw under ``data/raw/macro/cboe/<fetch-date>/``
-and the build reads the latest one.
+and the build reads the latest one of each index.
 
 The files are updated during the day, so a fetch made while the market is open can carry a
 partial row for today: rows dated on or after the fetch date are dropped unless the fetch was
@@ -25,6 +25,7 @@ from __future__ import annotations
 import io
 import logging
 from datetime import date, datetime
+from pathlib import Path
 
 import httpx
 import polars as pl
@@ -64,20 +65,27 @@ def download(refresh: bool = False) -> str:
     ``refresh``), and the put/call files once."""
     now = datetime.now(config.NY)
     day_dir = RAW_DIR / now.date().isoformat()
+    kept = False
     for name in INDEXES:
         path = day_dir / f"{name}_History.csv"
         if path.exists() and not refresh:
+            kept = True
             continue
         try:
             body = _get(INDEX_URL.format(name))
         except httpx.HTTPError as e:
             log.warning("Cboe %s: %s", name, e)
+            kept |= path.exists()
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f".{path.name}.tmp")
         tmp.write_bytes(body)
         tmp.replace(path)
-    (day_dir / "_fetched_at.txt").write_text(now.isoformat())
+    # the stamp is that of the oldest file: a rerun after 17:00 that kept a morning's files
+    # must not make their partial row for today look final
+    stamp = day_dir / "_fetched_at.txt"
+    if day_dir.exists() and not (kept and stamp.exists()):
+        stamp.write_text(now.isoformat())
     for files in PUTCALL.values():
         for f in files:
             path = RAW_DIR / "putcall" / f"{f}.csv"
@@ -89,7 +97,9 @@ def download(refresh: bool = False) -> str:
                 log.warning("Cboe %s: %s", f, e)
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(body)
+            tmp = path.with_name(f".{path.name}.tmp")
+            tmp.write_bytes(body)
+            tmp.replace(path)
     return day_dir.name
 
 
@@ -126,34 +136,36 @@ def parse_putcall(text: str, product: str) -> pl.DataFrame:
     return out.with_columns(pl.lit(product).alias("product"))
 
 
-def latest_fetch() -> tuple[str, datetime]:
-    dirs = sorted(p for p in RAW_DIR.glob("????-??-??") if p.is_dir())
-    if not dirs:
+def _fetched_at(day_dir: Path) -> datetime:
+    stamp = day_dir / "_fetched_at.txt"
+    if stamp.exists():
+        return datetime.fromisoformat(stamp.read_text())
+    return datetime.fromisoformat(f"{day_dir.name}T00:00:00-05:00")
+
+
+def latest_files() -> dict[str, Path]:
+    """Index name -> its file in the latest fetch that has one (a failed download leaves an
+    index out of that day's folder)."""
+    out = {}
+    for p in sorted(RAW_DIR.glob("????-??-??/*_History.csv")):  # by day, then by name
+        out[p.name.removesuffix("_History.csv")] = p
+    if not out:
         raise RuntimeError("no Cboe download; run cboe.download() first")
-    d = dirs[-1]
-    stamp = d / "_fetched_at.txt"
-    at = (
-        datetime.fromisoformat(stamp.read_text())
-        if stamp.exists()
-        else datetime.fromisoformat(f"{d.name}T00:00:00-05:00")
-    )
-    return d.name, at
+    return out
 
 
 def build() -> pl.DataFrame:
-    name, fetched = latest_fetch()
-    day_dir = RAW_DIR / name
-    cutoff = fetched.date() if fetched.hour < COMPLETE_AFTER else date(9999, 1, 1)
+    files = latest_files()
+    name = max(p.parent.name for p in files.values())
     parts = []
-    for p in sorted(day_dir.glob("*_History.csv")):
-        idx = p.name.removesuffix("_History.csv")
-        parts.append(parse_index(p.read_text(encoding="utf-8", errors="replace"), idx))
-    df = (
-        pl.concat(parts)
-        .filter(pl.col("date") < cutoff)
-        .unique(["index", "date"], keep="last")
-        .sort("index", "date")
-    )
+    for idx, p in files.items():
+        if p.parent.name != name:
+            log.warning("Cboe %s: not in fetch %s, using %s", idx, name, p.parent.name)
+        fetched = _fetched_at(p.parent)
+        cutoff = fetched.date() if fetched.hour < COMPLETE_AFTER else date(9999, 1, 1)
+        t = p.read_text(encoding="utf-8", errors="replace")
+        parts.append(parse_index(t, idx).filter(pl.col("date") < cutoff))
+    df = pl.concat(parts).unique(["index", "date"], keep="last").sort("index", "date")
     df = df.with_columns(K.session_on_or_after(df["date"], strict=True).alias("known"))
     write_parquet_atomic(df, CBOE_PATH)
 

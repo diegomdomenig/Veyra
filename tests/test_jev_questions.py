@@ -56,3 +56,46 @@ def test_run_sends_the_question_set_and_caches_apart(tmp_path, monkeypatch):
     jev.run(u.head(1), source="8k", workers=1)
     assert sent == [jev.QUESTIONS] and jev.cached(False, "8k").height == 1
     assert not (jev.cache_dir(False, "8k").parent / "questions.json").exists()
+
+
+def test_a_paid_answer_type_seen_late_in_a_chunk_is_kept(tmp_path, monkeypatch):
+    """Row 151 of a chunk is the first refusal and the first with a score."""
+    monkeypatch.setattr(jev, "CACHE", tmp_path)
+
+    def fake_decide(text, questions=jev.QUESTIONS, retries=5):
+        a = {"type": "refusal"} if text == "150" else {"type": "choice", "choice": "up"}
+        return {"answers": {"direction": a}, "usage": {"input_tokens": 1, "cost": 0.0001}}
+
+    monkeypatch.setattr(jev, "decide", fake_decide)
+    n = 160
+    u = pl.DataFrame({"id": list(range(n)), "security_id": ["S"] * n,
+                      "text": [str(i) for i in range(n)],
+                      "published": [datetime(2015, 3, 2, tzinfo=UTC)] * n})  # fmt: skip
+    out = jev.run(u, source="8k", workers=1)
+    assert out.filter(pl.col("direction_refused"))["id"].to_list() == [150]
+
+
+def test_a_broken_body_is_retried_not_raised(monkeypatch):
+    import http.client
+
+    class Reply:
+        status = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            if isinstance(self.body, Exception):
+                raise self.body
+            return self.body
+
+    monkeypatch.setattr(jev, "_key", lambda: "k")
+    for body in (b"<html>", http.client.IncompleteRead(b"{"), TimeoutError("late")):
+        monkeypatch.setattr(jev.urllib.request, "urlopen", lambda *a, b=body, **k: Reply(b))
+        assert jev._post("http://x", {})[0] == 599

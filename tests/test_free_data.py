@@ -109,11 +109,21 @@ def test_threshold_runs_count_consecutive_published_lists():
 
 
 def test_threshold_fetch_rejects_error_pages(monkeypatch):
-    class H:
-        def get(self, url, params=None):
-            return b"<html>File Not Found</html>"
+    """An error page is not "no list that day": it raises, so the next run asks again."""
 
+    class H:
+        body = b"<html>Just a moment...</html>"
+
+        def get(self, url, params=None):
+            return self.body
+
+    for market in ("nasdaq", "nyse"):
+        with pytest.raises(RuntimeError):
+            threshold.fetch(H(), market, date(2015, 1, 2))
+    H.body = None  # Nasdaq redirects on a date without a list; nyse.com never does
     assert threshold.fetch(H(), "nasdaq", date(2015, 1, 1)) is None
+    with pytest.raises(RuntimeError):
+        threshold.fetch(H(), "nyse", date(2015, 1, 1))
 
 
 # --------------------------------------------------------------------------- Form ADV

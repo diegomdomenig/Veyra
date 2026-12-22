@@ -496,3 +496,22 @@ def test_spinoff_needs_a_matching_parent_and_price_drop():
     adj = identity.spinoff_adjustments(bars, segs, pairs, no_splits)
     assert adj.select("security_id", "date").rows() == [("DIS", base + timedelta(days=52))]
     assert adj["factor"][0] == pytest.approx(34.0 / 20.0)
+
+
+def test_new_bars_replace_the_old_ones_only_when_complete(tmp_path, monkeypatch):
+    bars, stage = tmp_path / "bars", tmp_path / "bars_stage"
+    monkeypatch.setattr(prices, "BARS_DIR", bars)
+
+    def put(root, name, v):
+        f = root / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame({"v": [v]}).write_parquet(f)
+
+    put(bars, "2010/part-0.parquet", 1)
+    put(bars, "2010/part-9.parquet", 1)  # a partition the new build no longer has
+    put(stage, "2010/part-0.parquet", 2)
+    put(stage, "2011/part-0.parquet", 2)
+    prices._swap_in(stage)
+    got = {f.relative_to(bars).as_posix(): pl.read_parquet(f)["v"][0] for f in bars.glob("*/*")}
+    assert got == {"2010/part-0.parquet": 2, "2011/part-0.parquet": 2}
+    assert not stage.exists()
