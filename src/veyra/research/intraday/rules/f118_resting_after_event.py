@@ -47,10 +47,10 @@ def rest(D, k=2.0, still=False, small=False, top=1000):
     ])  # fmt: skip
 
 
-def evening(D, k=2.0, share=0.002, top=2000):
+def evening(D, k=2.0, share=0.002, top=2000, side=-1):
     """At 09:25: companies with results since the last close whose price moved over ``k`` daily volatilities
     in the 10 minutes after them on little volume (under ``share`` of a normal day's), and still show
-    half of it: against it."""
+    half of it: against it (``side`` 1: with it)."""
     e = E.once(D.events("release")).filter(pl.col("t").is_between(-1050, -811))
     d, j, t = E.cols(e, "d", "j", "t")
     n = (d > 0) & E.member(D, d, j, top)
@@ -73,7 +73,7 @@ def evening(D, k=2.0, share=0.002, top=2000):
             & (usd < share * D.pre["adv"][d, j])
             & (gap * np.sign(m) > np.abs(m) / 2)
         )
-    return D.frame(d[ok], j[ok], -5, -np.sign(m[ok]), move=m[ok])
+    return D.frame(d[ok], j[ok], -5, side * np.sign(m[ok]), move=m[ok])
 
 
 def L(m):
@@ -92,4 +92,6 @@ VARIANTS = [
     Variant("EV60", "main: thin first 10 minutes, faded from the open to 10:00", evening, Spec(entry="moo", exit="minute", at=30), N),
     Variant("EV60", "to the close", evening, Spec(entry="moo"), N),
     Variant("EV60", "any volume", partial(evening, share=9.0), Spec(entry="moo", exit="minute", at=30), N),
+    Variant("EV60", "any volume, followed to 10:00", partial(evening, share=9.0, side=1), Spec(entry="moo", exit="minute", at=30),
+            "the reverse of the thesis, added after its result on 2012-2021"),
 ]  # fmt: skip

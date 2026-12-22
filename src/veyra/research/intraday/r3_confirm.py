@@ -33,6 +33,16 @@ PLAN = (
     ("f98_resting_bands", "LL77", "ranks 1-200"),
 )
 
+# The second batch: fixed on 2012-2021 results and approved by the owner on 2026-12-22, before any
+# 2022-2023 result of these families existed. The same terms; ``PLAN`` is not run again.
+PLAN_2 = (
+    ("f159_hidden_index_trades", "FL95", "8 times normal, faded, 3 sessions"),
+    ("f114_dividends", "EV34", "raises of 10%, first dividends, cuts; 3 sessions"),
+    ("f144_which_calls", "EV129", "at hold or sell, short, 3 sessions"),
+    ("f146_rating_peers", "EV130", "peers the same broker covers, 3 sessions"),
+    ("f118_resting_after_event", "EV60", "any volume, followed to 10:00"),
+)
+
 
 def variant(module: str, thesis: str, name: str):
     """The one variant of a plan line (a main one is stored as "main: <name>")."""
@@ -44,9 +54,9 @@ def variant(module: str, thesis: str, name: str):
 
 
 def confirm(modules: list[str]) -> None:
-    """Run the plan's variants of ``modules`` on 2022-2023 and log them."""
+    """Run the second plan's variants of ``modules`` on 2022-2023 and log them."""
     for m in modules:
-        use = [variant(*x) for x in PLAN if x[0] == m]
+        use = [variant(*x) for x in PLAN_2 if x[0] == m]
         if not use:
             raise LookupError(f"{m} is not in the plan")
         fam = "F" + str(int(m[1:].split("_")[0]))
@@ -67,4 +77,4 @@ if __name__ == "__main__":
     p.add_argument("modules", nargs="*")
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    confirm(a.modules or list(dict.fromkeys(x[0] for x in PLAN)))
+    confirm(a.modules or list(dict.fromkeys(x[0] for x in PLAN_2)))

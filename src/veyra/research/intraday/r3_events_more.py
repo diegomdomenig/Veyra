@@ -1,8 +1,7 @@
 """More typed events for round-3 rules (``r3/events_more.parquet``), read through ``rules._more``.
 
 The same columns and timing as ``r3_events`` (public one minute after publication or acceptance;
-articles revised more than 30 minutes later do not trigger), plus ``x``, ``y`` (numbers) and 2011-2021
-only. Benzinga classes come from channels and generic keywords in titles; no text is kept and no
+articles revised more than 30 minutes later do not trigger), plus ``x``, ``y`` (numbers), 2011-2023. Benzinga classes come from channels and generic keywords in titles; no text is kept and no
 language model is used. Kinds (all start with ``+``):
 
 News on at most two tickers:
@@ -71,7 +70,8 @@ from veyra.research.intraday import r3_ref as R
 log = logging.getLogger(__name__)
 
 OUT = R.ROOT / "events_more.parquet"
-LO, HI = date(2010, 12, 25), date(2021, 12, 31)
+LO, HI = date(2010, 12, 25), date(2023, 12, 31)
+FIRST_HI = date(2021, 12, 31)  # the table was first built, and its rules tested, up to here
 CLEAN = config.DATA_DIR / "clean"
 SEC, BZ = CLEAN / "sec", CLEAN / "benzinga"
 COLS = {**r3_events.COLS, "x": pl.Float64, "y": pl.Float64}
@@ -709,6 +709,8 @@ def expected() -> pl.DataFrame:
 
 
 def build() -> None:
+    """All events. Rows up to ``FIRST_HI`` of a table that exists are kept as they are, so that results
+    on 2012-2021 stay reproducible: a longer window changes a few ``+due`` and ``+stale`` rows."""
     cfo = _item("cfo_ttm")
     rev = _item("revenue_ttm").rename({"value": "rev"}).filter(pl.col("rev") > 1e6)
     shelf = _shelves().select("security_id", "ts", shelf_ts="ts").sort("ts")
@@ -719,6 +721,9 @@ def build() -> None:
     e = RD._on_session(pl.concat([x.filter(day.is_between(LO, HI)) for x in parts])).drop("ts")
     due = expected()
     e = pl.concat([e.select(due.columns), due]).filter(pl.col("session") <= HI)
+    if OUT.exists():
+        kept = pl.read_parquet(OUT).filter(pl.col("session") <= FIRST_HI)
+        e = pl.concat([kept.select(e.columns), e.filter(pl.col("session") > FIRST_HI)])
     e = e.sort("session", "security_id", "t", "kind", "ref")
     write_parquet_atomic(e, OUT)
     for row in e.group_by("kind").len().sort("kind").rows():
