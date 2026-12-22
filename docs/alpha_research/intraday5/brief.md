@@ -21,7 +21,7 @@ Look at raw numbers, not only at summaries: the surprises are in the controls, t
 ## Hard limits
 
 - **2022 and later do not exist for you.** Do not open `check*_2022_2023.md`, `book_2012_2023.md`,
-  `summary_second_batch.md`, `intraday4/merge.md`, `overlap_with_book.md`, `PROJECT_CONTEXT.md`, `r3_confirm.py`, `r3_book.py`, git history or
+  `summary_second_batch.md`, `intraday4/merge.md`, `overlap_with_book.md`, `PROJECT_CONTEXT.md`, `r3_confirm.py`, `r3_book.py`, the folder `live_trading/`, git history or
   `cf` rows of the ledger. If your context mentions what happened there, do not use it and do not tell your partner.
 - No purchases, paid services or downloads. No git changes. No edits to existing files. Never read `.env`. Never quote
   headlines or article text. Web search for papers is allowed (general terms only, nothing about this project).
