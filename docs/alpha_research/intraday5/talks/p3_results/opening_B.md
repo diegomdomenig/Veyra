@@ -1,0 +1,27 @@
+**B's opening: anomalies.** All figures gross, hedged, 2012-2021, from our tables and their year cuts.
+
+### Three numbers that should not look like this
+
+**1. The balance sheet pays on the change of state, both ways, and in fifteen minutes.** Everyone reads NE17 as "bad accounting is punished". Then it should be worst where it is chronic. It is not: new in the top tenth this quarter, short **+68** (10 of 10 years); top tenth in *both* quarters **-9**; top tenth *last* quarter and out of it now, short **-41**, so *bought* it earned +41, positive in each of the eight years 2012-2019 (it turned in 2020-21, when shortage made stock a virtue). That "control" is the mirror trade. And the clock: 42 bp from auction to close, 8 from 09:45 to close. So about 34 arrive in the first fifteen minutes, nothing for the rest of the day, then 18 by the next close and 40 more by day five.
+*Cause, I think:* three readers in sequence. The auction is priced by people who traded the headline in thin evening hours. A second group has parsed the tables by midnight but only trades when there is volume: 09:30. A third gets the row from a data vendor, days later. The chronic case is in everyone's database already.
+
+**2. Where a program can compare the headline, the gap is too large; where it cannot, too small.** NE13: gaps on results flagged as not comparable, faded in the auction, lose 38 (negative in 8 of 10 years): follow them. Comparable gaps, same size, faded from 09:45 earn 8.5 (t 3.2). (Different clocks, so half a proof.) NE9 agrees: figures that agree and a small gap lose 36 in the figures' direction, all three agreeing -63. NE12: a beat of a lowered bar goes on *up*, +50. Given the gap, the headline surprise is worth less than nothing.
+*Cause:* the headline is the one thing everybody has. Whatever it says and the price refuses to do is information about what else the release says.
+
+**3. The call trade has not faded.** The summary says 16.4, then 4.8. But the control, same clock, call already over, moved as much: +1.1, then -11.7. The *difference* is 15.3 in 2012-17 and 16.5 in 2018-21; to the next close 27.9 and 28.2. What changed is that mid-morning moves on results days now revert. A live call cancels that. We dropped a stable effect because we looked at one leg.
+
+Also odd: names on the morning list of reporters, held through results, lose 18 (t -2.2), names with only a predictable date +3. A company that omits a usual statement *and* gaps up earned +118 over three sessions (346 cases, much of it 2020): the opposite of hiding.
+
+### Ideas
+
+1. **Raised by less than the beat.** *Story:* the year's outlook goes up 5 cents after a 10-cent beat: the headline says "raises", the rest of the year was cut by 5. This may be why FT5 "range moved with the surprise" lost 10 bp. *Rule:* change of the year's EPS midpoint, less this quarter's actual minus estimate, over price; outer fifths, auction to close. *Nobody has it* as a field; analysts write it at 07:00 for clients. *Kills it:* the plain change of the range does as well; or the gap already sorts the same way.
+2. **The quarter that is not in the table.** Some year-end releases show only twelve months. The fourth quarter is the year less three earlier releases. Sign the trade by the computed quarter where the release prints none. *Kills it:* too few (I will count), or the headline supplies it anyway.
+3. **Healed and sick.** One book on the change of the balance-sheet percentile: long those that leave the top tenth, short those that enter it. *Kills it:* 2020-21 repeating.
+4. **The third reader.** If the cause in (1) is right, the sick names fall again when the 10-Q is filed and vendors load it. *Rule:* new top tenth at the release, 10-Q at least three sessions later: short in the next auction, three sessions. Control: same names, same lag, no 10-Q yet. It tests the mechanism, not only a trade.
+5. **The overstocked customer.** Bloated stock at a retailer means cancelled orders at its *suppliers* and discounting at its *rivals*. Short the suppliers at the opening auction after the customer's release. The link area is our richest and has only ever carried *prices*; here a balance-sheet row travels while the customer's own price may even rise. *Kills it:* link table too thin with releases that carry inventories.
+6. **Live call against dead call.** Mid-session: follow movers on a call, fade movers whose call is over, one netted book. *Kills it:* cost (10.6 a leg) unless entry moves to the closing auction.
+7. **Why did he downgrade?** Two numbers tell: downgrade with the target *kept or raised* after a run is "valuation", downgrade with a *cut* target is a changed view. Fade the first, follow the second. *Kills it:* targets missing in most headlines of 2014-17.
+8. **Out of hours.** Every broker has a publishing hour. An action outside that broker's own usual hours was not scheduled: somebody walked over to the desk. Score surprise in *time* per broker. EV126 in-session (27, t 2.4) hints at it. *Kills it:* the hour measures the newsroom, not the broker.
+9. **Too good to wait.** Release earlier than the company's habit, tables incomplete, gap up: long three sessions. *Kills it:* only 2020 carries it.
+
+My weakest: 2 and 9. The one I would defend longest: 5.

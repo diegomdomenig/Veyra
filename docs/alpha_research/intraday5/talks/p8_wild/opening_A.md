@@ -1,0 +1,33 @@
+**Opening A. Mechanisms: clerks, clocks, gags and windows.**
+
+## Three facts that should not be
+
+1. **The most public date on the calendar still pays.** Pay-date night +15.7 (t 6.5), pay-date day -16.0 (t 4.6), and it grew (8.5 in 2012-17, 23.7 in 2018-21), while ordinary days of the same stocks show 0. The date is known weeks ahead and costs nothing. My reading: nobody looks where a *clerk* makes the price. Clerical rules (what a window contains, how many weeks a quarter had, who is not allowed to speak) are less arbitraged than information. That is where I went.
+2. **The same fall has two signs.** Down 8% before the open: nothing in five minutes, 32 bp by 10:00, 71 by the close, 85 by the next close. Down 8% during the session: +44.6 bought, news or not. Information cannot explain a sign flip that ignores news. *Who is at the desk* can: a morning fall meets holders who must still wake up, meet, and get permission; a session fall is made by people who had no choice.
+3. **Orders have a memory of the clock.** Last half hour repeats over 20 sessions: 2.5 bp, t 22.5; the same side and size in closing auctions: t 11.8. An execution algorithm slices by an average volume curve of the past ~20 days. The curve is itself a memory, so the tape must echo.
+
+## Ideas
+
+**A1. Dress rehearsals.** An EDGAR accession number is a serial number per submitting login. For companies that file for themselves (591,815 filings 2012-21, about 1,900 companies a year, numbers in time order 99.7%) the serial skips: 42% of steps have no gap, 33% skip one, 1% skip ten or more. Skipped numbers are test submissions and letters that are not public. So each filing shows *how often it was rehearsed*.
+*Rule:* self-filed 8-K accepted 16:00-09:20; skips since the last public filing at least 4 and over twice the company's own 2-year median; sign = the pre-market gap; opening auction to close, sector hedge. *Second use:* a jump in the serial on a dull form (a Form 4) = submissions nobody can see. *Why nobody:* it is not in any field, it is inside the key. *Killer:* skips are random noise by login; the same rule with the skip count shuffled inside the company earns as much.
+
+**A2. The shape of a secret.** People who know something must stop doing things. (a) A company whose insiders sold in the 20 sessions after results in at least 6 of the last 8 quarters, and this quarter no Form 4 sale by session 12: the window never opened. (b) A bank that changed its target within 3 days of every one of the last 6 reports, and this time is silent while three others move: restricted list. (c) A1's invisible submissions. Each is weak; they fail for different reasons.
+*Rule:* two of three signs, no public story explains it: own the stock **only at night** (close to open) for 20 sessions, because secrets come out when the market is closed; days are the control. Cash burners (offering coming) short. *Killer:* the days earn as much as the nights.
+
+**A3. The holders' clock.** 13F managers have an address. A stock held by California reacts at 09:00 Pacific, one held by Edinburgh is orphaned after 11:30. *Rule:* shock (1.5 sigma, with news) at time t; share of holdings whose office is closed at t; follow until that office has been open an hour. Two free natural experiments: weeks when Europe and the US change clocks on different dates (the leave time moves to 12:30), and days when only Europe is shut (Easter Monday, 1 May, Boxing Day). *Killer:* the effect does not move by an hour in the mismatch weeks.
+
+**A4. The ghost leaves the window.** Twenty-one sessions after a 10% day, the 20-day volatility of that stock halves *with nothing happening*. Anyone sizing by signal over volatility, and every risk limit, must allow a bigger position that day. *Rule:* session on which a jump of at least 5 sigma drops out of the 20/21-day (also 60/63, 252) window; trade in the direction of the position trend followers hold (sign of the 60-day return); close before to close, and open to close. *Control:* the same names 5 sessions earlier and later. *Killer:* no bump at 20-21 against 16-18 and 24-27.
+
+**A5. The quarter had fourteen weeks.** Companies on a 52/53-week year get an extra week every five or six years. Sales growth that quarter is 7.7 points too high, and a year later 7 points too low. The headline prints it, robots read it. 500 such quarters of 330 companies on our index in 2012-21, plus the comparison quarter: about 900 releases. *Rule:* fade the opening reaction to the 14-week quarter if up; buy the comparison quarter if down; open to close and 3 sessions. The date is known a year ahead. *Killer:* same companies, normal quarters.
+
+**A6. When the epidemic runs out of people.** The frenzy night (24.9) is one stock's fever. Epidemics are counted by new cases. Cluster today's frenzies by text peers and co-mention; R = names newly infected today over yesterday. R above 1: own the cluster's names overnight, including the *susceptible* peers not yet infected. R below 1 after at least 4 cases: short them open to close. *Killer:* the frenzy's own size says it all.
+
+**A7. The gag comes off.** After a follow-on, research of the underwriters is silent (10 days, 3 after 2015), then all of them publish at once, and they are the ones who were just paid. *Rule:* members' 424B5 with named underwriters who also cover the stock; long the night before and the session of the first permitted day. *Killer:* offerings whose underwriters do not cover the stock do the same.
+
+**A8. The echo.** A one-off volume spike in one 5-minute bucket enters the average curve of every VWAP engine for 20 days. It must cause extra volume at that minute for 20 sessions and stop on the 21st. If so, on a day with a one-way parent order, that bucket carries extra pressure which then reverts. Volume can be checked for free. *Killer:* no step at session 21.
+
+**A9. A new name.** About 100 members a year change ticker. Watchlists, maps, histories and stop orders are keyed by the ticker; for days the stock is a foreigner to every machine. *Rule:* first 5 sessions: sector-implied moves not followed are caught up late: buy the lag at 10:30 to the close; and shocks are faded less. *Killer:* same as the stock's own previous month.
+
+**A10. A 52-week high without a rise.** Last year's peak leaves the window and today a stock "makes a new high" below its 13-month high. Screens, headlines and highs lists fire on nothing. *Rule:* first such day: long at the open if yesterday's close made it; compare to true highs. *Killer:* no extra volume.
+
+**What I expect to be wrong about:** A8 is probably true and worthless. A2 may be 200 cases. A3 may be drowned by index funds. Attack those.
