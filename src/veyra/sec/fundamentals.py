@@ -314,6 +314,41 @@ def gross_profit_fallback(q: pl.DataFrame) -> pl.DataFrame:
     return pl.concat([q, gp.select(q.columns)]).sort("cik", "item", "end")
 
 
+def share_splits() -> pl.DataFrame:
+    """(cik, date, split): new shares per old share of every real split of a company's lines,
+    effective that session. Two share classes that split together count once."""
+    from veyra.benzinga.earnings import CIK_GRACE_DAYS, load_splits
+    from veyra.sec import ciks as cik_hist
+
+    grace = pl.duration(days=CIK_GRACE_DAYS)
+    c = pl.read_parquet(cik_hist.PATH, columns=["security_id", "cik", "first", "last"])
+    return (
+        load_splits()
+        .join(c, on="security_id")
+        .filter(
+            (pl.col("first").is_null() | (pl.col("date") >= pl.col("first") - grace))
+            & (pl.col("last").is_null() | (pl.col("date") <= pl.col("last") + grace))
+        )
+        .sort("cik", "date", "security_id")
+        .unique(["cik", "date"], keep="first", maintain_order=True)
+        .select("cik", "date", "split")
+    )
+
+
+def adjust_eps(q: pl.DataFrame, splits: pl.DataFrame) -> pl.DataFrame:
+    """The ``eps`` rows of ``q`` on one share basis: each value times the splits effective by its
+    filing (a report is on the share basis of its filing date). Only the ratio of two quarters
+    means anything, and it uses the splits between their filings, so nothing later is read."""
+    k = splits.sort("date").with_columns(pl.col("split").cum_prod().over("cik").alias("k"))
+    e = q.filter(pl.col("item") == "eps").sort("filed")
+    return (
+        e.join_asof(k.select("cik", "date", "k"), left_on="filed", right_on="date", by="cik",
+                    strategy="backward", check_sortedness=False)
+        .with_columns(pl.col("value") * pl.col("k").fill_null(1.0))
+        .select(q.columns)
+    )  # fmt: skip
+
+
 SUE_ITEMS = ("eps", "revenue")
 SUE_WINDOW, SUE_MIN = 8, 4
 
@@ -322,7 +357,7 @@ def surprises(q: pl.DataFrame) -> pl.DataFrame:
     """``<item>_sue``: the change of a quarter from the same quarter a year earlier, over the
     standard deviation of that change in the previous ``SUE_WINDOW`` quarters (at least
     ``SUE_MIN``), the seasonal random walk of Bernard and Thomas (1989). Dated by the
-    latest filing among the quarters it uses."""
+    latest filing among the quarters it uses. EPS must be on one share basis (``adjust_eps``)."""
     lo, hi = YEAR_DAYS
     s = (
         q.filter(pl.col("item").is_in(SUE_ITEMS))
@@ -356,7 +391,9 @@ def surprises(q: pl.DataFrame) -> pl.DataFrame:
 
 
 # quarter values an earnings release reports, so known from the announcement
-ANNOUNCED_ITEMS = ("eps_q", "revenue_q", "net_income_q", "eps_sue", "revenue_sue")
+ANNOUNCED_ITEMS = (
+    "eps_q", "eps_adj_q", "revenue_q", "net_income_q", "eps_sue", "revenue_sue",
+)  # fmt: skip
 ANNOUNCEMENT_ITEM = "earnings_ann"
 
 
@@ -404,15 +441,20 @@ def build(
     facts: pl.DataFrame | None = None,
     write: bool = True,
     announcements: pl.DataFrame | None = None,
+    splits: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Fundamentals from ``facts`` (default: the extracted table). Quarter values are dated
-    by ``announcements`` (default, when reading from disk: ``veyra.sec.filings``)."""
+    by ``announcements`` (default, when reading from disk: ``veyra.sec.filings``).
+    ``eps_adj_q`` is ``eps_q`` on one share basis (``adjust_eps``, with ``splits``; default,
+    when reading from disk: ``share_splits``): use it to compare quarters."""
     if facts is None:
         from veyra.sec import filings
 
         facts = pl.read_parquet(FACTS_PATH)
         if announcements is None and filings.FILINGS_PATH.exists():
             announcements = filings.announcements()
+        if splits is None:
+            splits = share_splits()
     kinds = {k: v[0] for k, v in ITEMS.items()}
     fr = first_reported(facts).with_columns(pl.col("item").replace_strict(kinds).alias("kind"))
     out = []
@@ -421,7 +463,11 @@ def build(
     q = gross_profit_fallback(quarters(flows))
     out.append(q.with_columns(pl.col("item") + "_q"))
     out.append(ttm(q, flows).with_columns(pl.col("item") + "_ttm"))
-    out.append(surprises(q))
+    eps = q.filter(pl.col("item") == "eps")
+    if splits is not None:
+        eps = adjust_eps(q, splits)
+    out.append(eps.with_columns(pl.lit("eps_adj_q").alias("item")))
+    out.append(surprises(pl.concat([q.filter(pl.col("item") != "eps"), eps])))
 
     stocks = fr.filter(pl.col("kind").is_in(["stock", "cover"]) & pl.col("start").is_null())
     out.append(stocks.select("cik", "item", "end", pl.col("val").alias("value"), "filed"))

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from veyra.research import ops
+from veyra.research import ahead, ops
 from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 
@@ -185,7 +185,8 @@ def resid_z(p, c) -> np.ndarray:
 def expected_ea_rows(p) -> list[tuple[int, int]]:
     """(row, column) of expected earnings announcements: each Benzinga announcement's session
     (``known_best``) mapped forward 364 calendar days (last year's date as the forecast, known
-    a year ahead), on the first session on or after that date."""
+    a year ahead), on the first session on or after that date (up to 5 sessions after the last
+    one, whose windows have begun)."""
     import polars as pl
 
     last = p.dates[-1].astype("datetime64[D]").item()
@@ -202,9 +203,9 @@ def expected_ea_rows(p) -> list[tuple[int, int]]:
     )
     pos = {s: i for i, s in enumerate(p.ids)}
     d = e["exp"].to_numpy().astype("datetime64[D]")
-    r = np.searchsorted(p.dates.astype("datetime64[D]"), d)
+    r = ahead.rows(p, d)
     cols = np.array([pos.get(s, -1) for s in e["security_id"].to_list()])
-    ok = (cols >= 0) & (r < p.T)
+    ok = (cols >= 0) & (r < p.T + 5)
     return sorted(set(zip(r[ok].tolist(), cols[ok].tolist(), strict=True)))
 
 
@@ -216,7 +217,7 @@ def _s5(p, c, h):
     out = np.where(c.univ, 0.0, np.nan)
     for r, j in c.get("fl_s5_rows", lambda: np.array(expected_ea_rows(p))).tolist():
         lo, hi = max(r - 5, 0), min(r + h + 1, p.T)
-        frozen = m[max(r - 1, 0), j]
+        frozen = m[min(max(r - 1, 0), p.T - 1), j]
         for t in range(lo, hi):
             v = m[t, j] if t < r else frozen
             if np.isfinite(v):

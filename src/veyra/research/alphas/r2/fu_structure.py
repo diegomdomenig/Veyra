@@ -3373,6 +3373,7 @@ def _fs90_win(p, ev: pl.DataFrame, k: int = 10, h: int = 0, cap: int = _FS90_CAP
     within the window. "post": only the ``h`` sessions from the release. "from": ``h``
     sessions from E (the "lq" holds from the filing). Rows stop at ``stop`` and more than
     ``_FS90_CAPDAYS`` days after ``old`` (decision 12)."""
+    from veyra.research import ahead
     from veyra.research.alphas.dx import _ev_common as E
 
     out = np.zeros((p.T, p.N), dtype=np.float32)
@@ -3381,7 +3382,7 @@ def _fs90_win(p, ev: pl.DataFrame, k: int = 10, h: int = 0, cap: int = _FS90_CAP
     ev = E.with_security(ev.rename({"known": "kev"}).with_columns(pl.col("E").alias("known")))
     far = date(2100, 1, 1)
     j = E.cols(p, ev["security_id"].to_list())
-    rE = E.rows(p, ev["E"].to_numpy())
+    rE = ahead.rows(p, ev["E"].to_numpy())  # may lie after the panel's last session
     rK = E.rows(p, ev["kev"].to_numpy())
     rR = E.rows(p, ev["R"].fill_null(far).to_numpy())
     rS = E.rows(p, ev["stop"].fill_null(far).to_numpy())

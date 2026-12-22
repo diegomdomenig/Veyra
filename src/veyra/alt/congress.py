@@ -742,6 +742,18 @@ def map_tickers(df: pl.DataFrame, matcher: nm.NameMatcher | None = None) -> pl.D
     return t.drop("_r", "_tk", "_on")
 
 
+def drop_repeats(t: pl.DataFrame) -> pl.DataFrame:
+    """``t`` without the trades a member had already reported: an amendment lists the whole
+    report again. The first report keeps its rows (identical lines within it are separate
+    trades)."""
+    key = ["chamber", "member", "owner", "ticker", "asset_name", "type", "transaction_date",
+           "amount"]  # fmt: skip
+    report = pl.struct("filing_date", "doc_id").rank("dense")
+    return t.with_columns(report.alias("_r")).filter(
+        pl.col("_r") == pl.col("_r").min().over(key)
+    ).drop("_r")  # fmt: skip
+
+
 def build(matcher: nm.NameMatcher | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
     filings = []
     trades = []
@@ -793,7 +805,7 @@ def build(matcher: nm.NameMatcher | None = None) -> tuple[pl.DataFrame, pl.DataF
     fdf = nm.add_known(pl.DataFrame(filings, infer_schema_length=None), "filing_date")
     tdf = pl.DataFrame(trades, infer_schema_length=None)
     if tdf.height:
-        tdf = nm.add_known(tdf, "filing_date")
+        tdf = nm.add_known(drop_repeats(tdf), "filing_date")
         tdf = map_tickers(tdf, matcher)
         tdf = tdf.with_columns(
             (pl.col("filing_date") - pl.col("transaction_date")).dt.total_days().alias("lag_days")

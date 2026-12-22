@@ -17,7 +17,7 @@ INC" become ``L 3 COMMUNICATIONS`` and ``L3 COMMUNICATIONS``.
 2. ``exact``: the source name's key equals a key some security carried around ``on``.
 3. ``prefix``: a security's key is the leading words of the source name ("Lockheed Martin
    Rotary and Mission Systems" -> LOCKHEED MARTIN), for keys of at least two words or one
-   distinctive word of 5+ letters not in ``AMBIGUOUS``.
+   distinctive word of 5+ letters not in ``AMBIGUOUS`` or ``NOT_ALONE``.
 
 A key is used only within ``SLACK_DAYS`` of the dates a security carried it, and only when it
 points to one company at that date (share classes of one company count as one; the most
@@ -235,11 +235,31 @@ _AMBIGUOUS = """
 AMBIGUOUS = frozenset(_AMBIGUOUS.split())
 
 
+# single words that led to the wrong company in the contract and lobbying files (Express Scripts
+# is not Express Inc., Alliant Techsystems not Alliant Energy; judged by hand, 2026-12-21): alone
+# they count only as the whole name, exactly, never as a prefix or a core. Not in ``AMBIGUOUS``,
+# which ``sponsors`` uses too.
+_NOT_ALONE = """
+    ALLIANT SUPREME EVERGREEN INTELLIGENT FOSTER EXPRESS WISCONSIN STEWART RELIANCE WILLIAMS
+    PROFESSIONAL APOGEE MERCURY TRINITY SUPPORT QUANTUM VERTEX CONCEPT SKYLINE BERRY EPSILON
+    SABRE PRIDE NEXGEN TOWER MILLER TRITON COOPER INSIGNIA WESTAR HAYNES ASHFORD PERFORMANCE
+    ENSIGN COMPASS SMART RESOURCE OBSIDIAN SWIFT EDGEWATER RAVEN OXFORD JOINT CAMBER PEERLESS
+    KEANE MATTHEWS GENESIS GRIFFON MOSAIC COHERENT SQUARE CHESAPEAKE THOMAS GROVE ROGERS
+    SOUTHWESTERN POWELL INTER TYLER CARTERS ALLOY MYERS FRONTLINE URANIUM LEAPFROG
+    SERVICESOURCE
+    """
+NOT_ALONE = frozenset(_NOT_ALONE.split())
+
+
 def _prefix_ok(kw: list[str]) -> bool:
     if len(kw) >= 2:
         return len("".join(kw)) >= 6 and not all(w in AMBIGUOUS or len(w) < 3 for w in kw)
     return (
-        len(kw) == 1 and len(kw[0]) >= 5 and kw[0] not in AMBIGUOUS and kw[0] not in ciks.STOPWORDS
+        len(kw) == 1
+        and len(kw[0]) >= 5
+        and kw[0] not in AMBIGUOUS
+        and kw[0] not in NOT_ALONE
+        and kw[0] not in ciks.STOPWORDS
     )
 
 
@@ -311,6 +331,8 @@ ALIASES: list[tuple[str, str, date, date]] = [
     ("ORBITAL ATK", "NOC", date(2018, 6, 6), date(2099, 1, 1)),
     ("NORTHROP GRUMMAN INNOVATION SYSTEMS", "NOC", date(2018, 6, 6), date(2099, 1, 1)),
     ("ALLIANT TECHSYSTEMS", "ATK", date(2000, 1, 1), date(2015, 2, 9)),
+    ("ALLIANT TECHSYSTEMS", "OA", date(2015, 2, 10), date(2018, 6, 5)),
+    ("ALLIANT TECHSYSTEMS", "NOC", date(2018, 6, 6), date(2099, 1, 1)),
     ("ATK LAUNCH SYSTEMS", "ATK", date(2000, 1, 1), date(2015, 2, 9)),
     ("NORTHROP GRUMMAN", "NOC", date(2000, 1, 1), date(2099, 1, 1)),
     # L3 / Harris
@@ -481,7 +503,8 @@ class NameMatcher:
             return None
         # generic tails dropped on either side: AMERICAN AIRLINES ~ AMERICAN AIRLINES GROUP
         core = " ".join(core_words(kw))
-        sid = self._candidates(core, on) or self._candidates(core, on, core=True)
+        if core not in NOT_ALONE:
+            sid = self._candidates(core, on) or self._candidates(core, on, core=True)
         if sid:
             return Match(sid, "core", core)
         # longest security key that is a word prefix of the name

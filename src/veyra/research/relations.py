@@ -255,14 +255,21 @@ def per_source_snapshots(e: pl.DataFrame, every_days: int = 7, max_age_days: int
 
 
 def from_links(p: Panel, kind: str, k: int | None = 10, start_row: int = 0) -> Graph:
-    """A firm-graph edge kind (``veyra.links.graph.KINDS``) as a panel graph."""
+    """A firm-graph edge kind (``veyra.links.graph.KINDS``) as a panel graph. The customer and
+    supplier edges have a fiscal year of their own per filing firm (the supplier), so there each
+    firm's latest filing counts, not the latest period of all."""
     from veyra.links import graph
 
     if kind not in graph.KINDS:
         raise ValueError(f"unknown kind {kind!r}; known: {graph.KINDS}")
     e = graph._edges(kind)
-    return from_edges(p, e, kind, k=k, max_age_days=graph.MAX_AGE_DAYS.get(kind, 550),
-                      start_row=start_row)  # fmt: skip
+    age = graph.MAX_AGE_DAYS.get(kind, 550)
+    if kind in graph.FILER:
+        swap = {"src_id": "dst_id", "dst_id": "src_id"} if kind == "supplier" else {}
+        # snapshots go by filing firm: supplier edges are turned round for them and back
+        e = per_source_snapshots(e.rename(swap), 7, age, _date(p.dates[0]), _date(p.dates[-1]))
+        e, age = e.rename(swap), 10
+    return from_edges(p, e, kind, k=k, max_age_days=age, start_row=start_row)
 
 
 def from_rows(

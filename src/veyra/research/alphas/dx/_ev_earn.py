@@ -21,6 +21,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.research import ahead
 from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.panel import LOOKBACK_SESSIONS
 
@@ -191,6 +192,7 @@ def seasonality_events(p, w: int, n_hist: int = 16, min_hist: int = 10) -> np.nd
     ni = E.with_security(ni.with_columns(pl.col("avail").alias("known")), "cik")
     out = np.zeros((p.T, p.N))
     ses = p.dates.astype("datetime64[D]")
+    later = ahead.sessions(p)
     for (sid,), g in ni.group_by(["security_id"]):
         j = E.cols(p, [sid])[0]
         if j < 0:
@@ -201,7 +203,7 @@ def seasonality_events(p, w: int, n_hist: int = 16, min_hist: int = 10) -> np.nd
         av = g["avail"].to_numpy().astype("datetime64[D]")
         for i in range(len(qm)):
             x = av[i] + np.timedelta64(364, "D")
-            rx = int(np.searchsorted(ses, x))
+            rx = int(np.searchsorted(later, x))  # may lie after the last session
             lo = rx - w
             if lo < 1 or lo >= p.T:
                 continue
@@ -237,14 +239,15 @@ def seasonality_events(p, w: int, n_hist: int = 16, min_hist: int = 10) -> np.nd
 
 def cfo_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
     """EA15: (T, N) NaN except at the session a quarter's operating cash flow and its assets
-    are both available (the later ``avail``): (CFO_q - CFO_{q-4}) / assets, over the std of
+    and the year-ago one are all available (the latest ``avail``): (CFO_q - CFO_{q-4}) / assets, over the std of
     the previous ``n_std`` such seasonal differences (at least ``min_std``)."""
     cf = fund("cfo_q").with_columns(qmonth(pl.col("end")).alias("qm"))
     cf = cf.sort("avail").unique(["cik", "qm"], keep="first")
     at = fund("assets").with_columns(qmonth(pl.col("end")).alias("qm")).sort("avail") \
         .unique(["cik", "qm"], keep="first") \
         .select("cik", "qm", pl.col("value").alias("at"), pl.col("avail").alias("at_avail"))  # fmt: skip
-    prev = cf.select("cik", (pl.col("qm") + 12).alias("qm"), pl.col("value").alias("v4"))
+    prev = cf.select("cik", (pl.col("qm") + 12).alias("qm"), pl.col("value").alias("v4"),
+                     pl.col("avail").alias("a4"))  # fmt: skip
     d = cf.join(prev, on=["cik", "qm"], how="inner").join(at, on=["cik", "qm"], how="left")
     d = (
         d.filter(pl.col("at") > 0)
@@ -255,7 +258,7 @@ def cfo_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
         pl.col("ds").shift(1).rolling_std(n_std, min_samples=min_std).over("cik").alias("sd")
     )
     d = d.with_columns((pl.col("ds") / pl.col("sd").clip(1e-4)).alias("z")).drop_nulls("z")
-    known = pl.max_horizontal("avail", "at_avail")
+    known = pl.max_horizontal("avail", "at_avail", "a4")
     d = E.with_security(d.with_columns(known.alias("known")), "cik")
     r = E.rows(p, d["known"].to_numpy())
     c = E.cols(p, d["security_id"].to_list())
@@ -402,7 +405,8 @@ def accel_panel(p, mcap: np.ndarray) -> np.ndarray:
 
 
 def gm_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
-    """EA17: (T, N) NaN except where a quarter's gross profit becomes available: the seasonal
+    """EA17: (T, N) NaN except where a quarter's gross profit becomes available (and the
+    year-ago one is): the seasonal
     difference of gross margin (gross profit / revenue) over the std of the previous
     ``n_std`` seasonal differences."""
     gp = fund("gross_profit_q").with_columns(qmonth(pl.col("end")).alias("qm")).sort("avail") \
@@ -418,10 +422,14 @@ def gm_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
             pl.max_horizontal("avail", "ra").alias("known"),
         )
     )
-    prev = d.select("cik", (pl.col("qm") + 12).alias("qm"), pl.col("gm").alias("gm4"))
+    prev = d.select("cik", (pl.col("qm") + 12).alias("qm"), pl.col("gm").alias("gm4"),
+                    pl.col("known").alias("k4"))  # fmt: skip
     d = (
         d.join(prev, on=["cik", "qm"], how="inner")
-        .with_columns((pl.col("gm") - pl.col("gm4")).alias("ds"))
+        .with_columns(
+            (pl.col("gm") - pl.col("gm4")).alias("ds"),
+            pl.max_horizontal("known", "k4").alias("known"),
+        )  # fmt: skip
         .sort("cik", "qm")
     )
     d = d.with_columns(
@@ -445,18 +453,19 @@ def expected_ahead(ea: np.ndarray, p, lo: int, hi: int, slack: int = 10) -> np.n
     e = np.nan_to_num(ea) > 0
     T, N = e.shape
     ses = p.dates.astype("datetime64[D]")
-    marks = np.zeros(e.shape, bool)
+    end = T + max(hi, 0)  # expected dates after the last session count for the last rows
+    marks = np.zeros((end, N), bool)
     r, j = np.nonzero(e)
-    x = np.searchsorted(ses, ses[r] + np.timedelta64(364, "D"))
-    ok = x < T
+    x = ahead.rows(p, ses[r] + np.timedelta64(364, "D"))
+    ok = x < end
     marks[x[ok], j[ok]] = True
     cum = np.vstack([np.zeros((1, N), np.int64), np.cumsum(e, axis=0)])  # releases in rows < i
     t = np.arange(T)
     out = np.zeros(e.shape, bool)
     for d in range(lo, hi + 1):
-        ts = t[(t + d >= 0) & (t + d < T)]
+        ts = t[t + d >= 0]
         xs = ts + d
-        a = np.maximum(xs - slack, 0)
+        a = np.minimum(np.maximum(xs - slack, 0), ts + 1)
         b = np.maximum(np.minimum(xs, ts + 1), a)  # rows a .. b-1
         out[ts] |= marks[xs] & (cum[b] == cum[a])
     return out

@@ -488,8 +488,9 @@ def best_ideas(p, k: int) -> pl.DataFrame:
 
 
 def filing_events(p, k_aum: bool = True) -> np.ndarray:
-    """(T, N) O5 event scores on the session each 13F report became public (the filer's
-    earliest filing for the quarter, ``known`` from the 13F filing index): value of the
+    """(T, N) O5 event scores on the session each 13F report became public (the filer's last
+    filing for the quarter by its snapshot date, whose holdings these are; ``known`` from the
+    13F filing index): value of the
     filer's new positions (held now, absent from its previous quarter's report) over market
     cap, times the filer's AUM percentile among active filers; summed over filers."""
 
@@ -498,8 +499,9 @@ def filing_events(p, k_aum: bool = True) -> np.ndarray:
         from veyra.research.alphas.rx import _own_build as b
 
         pos, fil = b.load()
-        kn = (pl.read_parquet(ADV_CLASS, columns=["filer_cik", "period", "known"])
-              .group_by("filer_cik", "period").agg(pl.col("known").min()))  # fmt: skip
+        kn = pl.read_parquet(ADV_CLASS, columns=["filer_cik", "period", "known"]).with_columns(
+            pl.col("known").cast(pl.Date)
+        )
         mc = ownership.quarter_mcaps()
         periods = sorted(pos["period"].unique().to_list())
         rows = []
@@ -513,8 +515,9 @@ def filing_events(p, k_aum: bool = True) -> np.ndarray:
                              & pl.col("filer_cik").is_in(filed_prev.implode()))  # fmt: skip
             new = cur.join(prev, on=["filer_cik", "security_id"], how="anti")
             new = (new.join(fq.select("filer_cik", "aum_pct"), on="filer_cik")
-                   .join(kn.filter(pl.col("period") == q).select("filer_cik", "known"),
-                         on="filer_cik")
+                   .join(kn.filter((pl.col("period") == q)
+                                   & (pl.col("known") <= ownership.snapshot_date(q)))
+                         .group_by("filer_cik").agg(pl.col("known").max()), on="filer_cik")
                    .join(mc.filter(pl.col("period") == q).select("security_id", "mcap"),
                          on="security_id"))  # fmt: skip
             rows.append(new.select("security_id", "known",

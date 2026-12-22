@@ -318,7 +318,8 @@ def indirect_trades() -> pl.DataFrame:
 def exercise_hold_events(window_days: int = 30, min_life_days: int = 365) -> pl.DataFrame:
     """IN8: option exercises (code M) of options with more than ``min_life_days`` to expiry,
     and the shares the owner still holds ``window_days`` later (exercised shares minus the
-    same owner's S and F dispositions of the issuer's stock in the window). Known at the later
+    same owner's S and F dispositions of the issuer's stock in the window, those public by
+    then). Known at the later
     of the exercise filing's ``known`` and trans_date + ``window_days`` + 3 (a sale on the
     last day is public within two business days). Rows: issuer_cik, known, held_value,
     security_id."""
@@ -344,21 +345,22 @@ def exercise_hold_events(window_days: int = 30, min_life_days: int = 365) -> pl.
     ex = ex.join(der, on=["accn", "owner_cik"], how="inner").filter(pl.col("life") > min_life_days)
     out = (src.filter(~pl.col("derivative") & pl.col("code").is_in(["S", "F"]))
            .select("owner_cik", "issuer_cik", pl.col("trans_date").alias("od"),
-                   pl.col("shares").alias("os"))
+                   pl.col("shares").alias("os"), pl.col("known").alias("ok"))
            .collect())  # fmt: skip
     # dispositions in the window, summed per exercise (an exercise without any keeps 0: an
     # owner's sales outside the window must not drop the exercise)
     key = ["accn", "owner_cik", "issuer_cik"]
-    sold = (ex.select(*key, "trans_date").join(out, on=["owner_cik", "issuer_cik"])
-            .filter((pl.col("od") >= pl.col("trans_date"))
+    due = pl.max_horizontal(pl.col("known"),
+                            pl.col("trans_date") + pl.duration(days=window_days + 3))  # fmt: skip
+    sold = (ex.select(*key, "trans_date", due.alias("k2")).join(out, on=["owner_cik", "issuer_cik"])
+            .filter((pl.col("od") >= pl.col("trans_date")) & (pl.col("ok") <= pl.col("k2"))
                     & (pl.col("od") <= pl.col("trans_date") + pl.duration(days=window_days)))
             .group_by(key).agg(pl.col("os").sum()))  # fmt: skip
     g = ex.join(sold, on=key, how="left").with_columns(pl.col("os").fill_null(0.0))
     g = g.with_columns(
         ((pl.col("shares") - pl.col("os")).clip(0) * pl.col("price").fill_null(0.0))
         .alias("held_value"),
-        pl.max_horizontal(pl.col("known"),
-                          pl.col("trans_date") + pl.duration(days=window_days + 3)).alias("k2"),
+        due.alias("k2"),
     )  # fmt: skip
     g = g.filter(pl.col("held_value") > 0).drop("known").rename({"k2": "known"})
     return E.with_security(g.select("issuer_cik", "known", "held_value"), "issuer_cik")

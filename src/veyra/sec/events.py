@@ -735,19 +735,15 @@ def form_events(rows: pl.DataFrame, part: pl.DataFrame, notes: pl.DataFrame) -> 
 
 def _merger_proxy_side(ev: pl.DataFrame) -> pl.DataFrame:
     """A merger proxy is filed by the company whose holders vote: the target, or an acquirer
-    issuing shares. 'acquirer' when the company filed an S-4/F-4 in the 180 days before or
-    30 after, else 'target' (a heuristic)."""
+    issuing shares. 'acquirer' when the company filed an S-4/F-4 on the day or in the 180
+    before it, else 'target' (a heuristic; a later S-4 is not known yet)."""
     s4 = ev.filter(pl.col("event_type") == "merger_registration").select(
         "cik", pl.col("filed").alias("s4")
     )
     mp = ev.filter(pl.col("event_type") == "merger_proxy").select("accn", "cik", "filed")
     hit = (
         mp.join(s4, on="cik")
-        .filter(
-            pl.col("s4").is_between(
-                pl.col("filed") - timedelta(days=180), pl.col("filed") + timedelta(days=30)
-            )
-        )  # fmt: skip
+        .filter(pl.col("s4").is_between(pl.col("filed") - timedelta(days=180), pl.col("filed")))
         .select("accn", "cik")
         .unique()
         .with_columns(pl.lit(True).alias("_acq"))

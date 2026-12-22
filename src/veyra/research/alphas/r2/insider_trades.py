@@ -56,6 +56,13 @@ _TOP = (
 # --------------------------------------------------------------------------- purchase lines
 
 
+def _first_owner(key: list[str]) -> pl.Expr:
+    """True on the lines (same ``key``) of the owner who reported them first (``known``; the
+    lower CIK of two on one day): a later copy must not replace a line already public."""
+    first = pl.col("owner_cik").sort_by("known", "owner_cik").first()
+    return pl.col("owner_cik") == first.over(key)
+
+
 @lru_cache(maxsize=1)
 def _buy_lines() -> pl.DataFrame:
     """Discretionary purchase lines of officers and directors who are people (catalogue I1,
@@ -116,9 +123,9 @@ def _buy_lines() -> pl.DataFrame:
     t = t.with_columns((person & officer & title.str.contains(_TOP)).alias("top")).filter(
         inside & ~plan
     )
-    # related owners (I3): the same line reported by two owners counts once (lowest CIK)
+    # related owners (I3): the same line reported by two owners counts once (filed first)
     key = ["issuer_cik", "trans_date", "shares", "price"]
-    t = t.filter(pl.col("owner_cik") == pl.col("owner_cik").min().over(key))
+    t = t.filter(_first_owner(key))
     t = t.select("issuer_cik", "owner_cik", "known", "trans_date", "shares", "price", "top")
     from veyra.research.alphas.dx import _ev_common as E
 
@@ -574,7 +581,7 @@ def _pay_buy_lines() -> pl.DataFrame:
     t = t.filter(_person_inside(pl.col("is_officer"), pl.col("is_director")) & ~plan)
     t = t.with_columns(pl.col("is_officer").fill_null(False).alias("off"))
     key = ["issuer_cik", "trans_date", "shares", "price"]
-    t = t.filter(pl.col("owner_cik") == pl.col("owner_cik").min().over(key))
+    t = t.filter(_first_owner(key))
     t = t.select("issuer_cik", "owner_cik", "known", "trans_date", "shares", "price", "off")
     from veyra.research.alphas.dx import _ev_common as E
 
@@ -2270,7 +2277,7 @@ def _sell_nv25() -> pl.DataFrame:
         .collect()
     )
     key = ["issuer_cik", "trans_date", "shares", "price"]
-    s = s.filter(pl.col("owner_cik") == pl.col("owner_cik").min().over(key))
+    s = s.filter(_first_owner(key))
     zero = pl.col("exercise_price").is_null() | (pl.col("exercise_price") == 0)
     vl = (
         base.filter(
@@ -4979,7 +4986,7 @@ def in50_yoy_h42(p, c):
 # - Lines: code G non-derivative lines (Form 4/5, no amendments, catalogue I1's filters via
 #   ``_sale_base25``) of officers and directors who are people (PERSON INSIDE), shares > 0.
 #   Related owners (I3): a disposal line reported with the same issuer, trade date and shares
-#   by two owners counts once (the lower CIK).
+#   by two owners counts once (the copy filed first).
 # - Family transfer: a G disposal (``acq_disp`` D) whose own ``nature`` names a GRAT or an
 #   annuity, or for which the same owner has a G acquisition (``acq_disp`` A, ``ownership`` I)
 #   dated within 3 calendar days whose ``nature`` names a trust, GRAT, annuity, family member,
@@ -5032,7 +5039,7 @@ def _glines61() -> pl.DataFrame:
     filters via ``_sale_base25``; shares > 0): ``security_id``, ``owner_cik``, ``known``,
     ``trans_date``, ``ad`` (``acq_disp``), ``own`` (``ownership``), ``nat`` (lower-case
     ``nature``), ``shares``, ``f5`` (Form 5) and ``top`` (CEO, CFO, COO, president or chair on
-    the filing). Disposals reported identically by two owners count once (lower CIK)."""
+    the filing). Disposals reported identically by two owners count once (filed first)."""
     person = ~pl.col("owner_name").fill_null("").str.to_lowercase().str.contains(_ENTITY)
     officer = pl.col("is_officer").fill_null(False)
     inside = person & (officer | pl.col("is_director").fill_null(False))
@@ -5072,7 +5079,7 @@ def _glines61() -> pl.DataFrame:
     )
     key = ["issuer_cik", "trans_date", "shares", "ad"]
     t = t.filter(
-        (pl.col("ad") == "A") | (pl.col("owner_cik") == pl.col("owner_cik").min().over(key))
+        (pl.col("ad") == "A") | (_first_owner(key))
     )
     from veyra.research.alphas.dx import _ev_common as E
 

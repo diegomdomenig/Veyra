@@ -583,11 +583,15 @@ def parse_shares(region: str) -> float | None:
     return float(m.group(1).replace(",", ""))
 
 
+_UNDER = re.compile(r"(?i)(?:<|less\s+than|under)\s*$")
+
+
 def parse_percent(region: str) -> float | None:
+    """The first percentage of ``region``. "Less than 5%" gives 4.99, not 5: that holder has
+    left the 5% owners."""
     v = _clean_value(region)
     if _NONE.match(v):
         return 0.0
-    v = re.sub(r"(?i)less\s+than\s+", "<", v)
     m = _PCT_NUM.search(v) or _NUM.search(v)
     if m is None:
         return None
@@ -596,6 +600,8 @@ def parse_percent(region: str) -> float | None:
         x = float(s)
     except ValueError:
         return None
+    if x == 5.0 and _UNDER.search(v[: m.start()]):
+        return 4.99
     return x if 0 <= x <= 100 else None
 
 

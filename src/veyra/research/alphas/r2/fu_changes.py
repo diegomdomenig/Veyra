@@ -31,7 +31,7 @@ import warnings
 import numpy as np
 import polars as pl
 
-from veyra.research import ops
+from veyra.research import ahead, ops
 from veyra.research.alphas.base import Ctx, alpha
 
 FAMILY = "FU-C"
@@ -1303,7 +1303,7 @@ def _fc6_cons_frame() -> pl.DataFrame:
 def _fc6_frame(key: str) -> pl.DataFrame:
     if key not in _FC6F:
         if key == "e":
-            _FC6F[key] = _fc6_sue_frame("eps_q", "eps_sue")
+            _FC6F[key] = _fc6_sue_frame("eps_adj_q", "eps_sue")
         elif key == "r":
             _FC6F[key] = _fc6_sue_frame("revenue_q", "revenue_sue")
         elif key == "c":
@@ -2686,7 +2686,7 @@ def fc10_ctrl_sue_fb_h2_n50(p, c):
 # period end is more than 1,461 - (14 x 91.31 + 20) = 163 days old.
 
 _FC12F: dict[str, pl.DataFrame] = {}
-_FC12_ITEMS = ["eps_q", "revenue_q", "net_income_q"]  # the release-dated items
+_FC12_ITEMS = ["eps_adj_q", "revenue_q", "net_income_q"]  # the release-dated items
 _FC12_W = (0.35, 0.20, 0.10, -0.25)  # catalogue weights on sue, sue[1], sue[2], sue[3]
 _FC12_ROOM = 1461 - (14 * 91.31 + 20)  # days q's period end may be old (decision 12)
 _FC12_N = 50  # count rule: at least this many names in the window
@@ -2806,7 +2806,7 @@ def _fc12_frame(item: str) -> pl.DataFrame:
 
 def _fc12_fr(fr: str) -> pl.DataFrame:
     if fr not in _FC12F:
-        _FC12F[fr] = _fc12_frame({"e": "eps_q", "r": "revenue_q"}[fr])
+        _FC12F[fr] = _fc12_frame({"e": "eps_adj_q", "r": "revenue_q"}[fr])
     return _FC12F[fr]
 
 
@@ -2835,7 +2835,7 @@ def _fc12_pos(p, c: Ctx, fr: str = "e", er: str = "er") -> np.ndarray:
         e = _fc12_v(p, c, fr, er)
         endq = _fc12_v(p, c, fr, "endd")
         rel = _fc12_v(p, c, "rel", "endd")
-        idx = np.searchsorted(days, np.where(np.isfinite(e), e, np.inf))  # first session >= E_R
+        idx = ahead.rows_of_days(p, e)  # first session >= E_R, also past the panel's end
         pos = (np.arange(len(days))[:, None] - idx).astype(np.float32)
         del idx
         with np.errstate(invalid="ignore"):
@@ -6864,7 +6864,7 @@ def _fc82_pos(p, c: Ctx) -> np.ndarray:
         days = _fc82_days(p)
         e = _fc82_v(p, c, "rel", "er")
         el = _fc82_v(p, c, "rel", "endd")
-        idx = np.searchsorted(days, np.where(np.isfinite(e), e, np.inf))
+        idx = ahead.rows_of_days(p, e)
         pos = (np.arange(len(days))[:, None] - idx).astype(np.float32)
         del idx
         with np.errstate(invalid="ignore"):

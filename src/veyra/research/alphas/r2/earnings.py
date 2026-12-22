@@ -30,7 +30,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import ops
+from veyra.research import ahead, ops
 from veyra.research.alphas.base import Ctx, alpha
 
 FAMILY = "EA"
@@ -2780,7 +2780,7 @@ def releases_ea24(p) -> pl.DataFrame:
         (pl.col("fy") - 1 + (pl.col("fp") == "Q4").cast(pl.Int16)).cast(pl.Int16).alias("fy0"),
     ).join(ago, on=["col", "fy0", "fp0"], how="left")
     d0 = out["date0"].to_numpy().astype("datetime64[D]")
-    xr = _rows(p, d0 + np.timedelta64(364, "D")).astype(np.float64)
+    xr = ahead.rows(p, d0 + np.timedelta64(364, "D")).astype(np.float64)
     good = (out["row0"].fill_null(p.T).to_numpy() < out["row"].to_numpy()) & ~np.isnat(d0)
     xr = np.where(good & (xr - out["row"].to_numpy() >= XMIN24), xr, np.nan)
     out = out.with_columns(pl.Series("x", xr)).drop("fy0", "fp0", "row0", "date0", "date")

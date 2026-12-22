@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from veyra.research import ops
+from veyra.research import ahead, ops
 from veyra.research.alphas.base import Ctx, alpha
 from veyra.research.alphas.r2 import px_risk as _pr
 
@@ -2362,13 +2362,16 @@ def _ma21_dur_split_mkt(p, c):
 #   first vintage is a backfill are skipped). One day per period: FRED's extra publication
 #   rows in ``releases.parquet`` are not used. A release on a market holiday (payrolls on Good
 #   Friday) counts on the next session.
-# - An event session is the first session on or after its date; events after the panel's last
-#   session are dropped (so the last row is never an eve).
+# - An event session is the first session on or after its date, also on the session right after
+#   the panel's last one (the NYSE calendar), so the last row can be an eve. The dates above are
+#   known only once a figure is out: later ones come from the agencies' published schedule
+#   (``releases.parquet``; for GDP the advance estimates, January, April, July and October).
 
 CAL_KINDS = ("fomc", "fomc_sep", "minutes", "payrolls", "cpi", "ppi", "retail", "gdp")
 _CAL_SERIES = {
     "payrolls": "PAYEMS", "cpi": "CPIAUCSL", "ppi": "PPIACO", "retail": "RSAFS", "gdp": "GDPC1",
 }  # fmt: skip
+_CAL_RELEASES = {"payrolls": 50, "cpi": 10, "ppi": 46, "retail": 9, "gdp": 53}  # FRED release ids
 A_DAYS = ("fomc", "payrolls", "cpi")  # the catalogue's A-days
 
 
@@ -2399,19 +2402,24 @@ def _cal_dates() -> dict[str, np.ndarray]:
         .first()
         .filter(~pl.col("backfill"))
     )
+    r = pl.read_parquet(d / "releases.parquet", columns=["release_id", "date"])
     for k, s in _CAL_SERIES.items():
-        out[k] = v.filter(pl.col("series_id") == s)["known"].to_numpy()
+        x = v.filter(pl.col("series_id") == s)["known"].to_numpy().astype("datetime64[D]")
+        due = r.filter(pl.col("release_id") == _CAL_RELEASES[k])
+        if k == "gdp":
+            due = due.filter(pl.col("date").dt.month().is_in([1, 4, 7, 10]))
+        due = due["date"].to_numpy().astype("datetime64[D]")
+        out[k] = np.concatenate([x, due[due > x.max()]]) if len(x) else due
     return {k: np.unique(x.astype("datetime64[D]")) for k, x in out.items()}
 
 
 def _cal_load(p) -> np.ndarray:
     """(T, len(CAL_KINDS)) eve table: 1.0 on row t if an event of the kind is on row t + 1."""
-    dates = p.dates.astype("datetime64[D]")
     cal = _cal_dates()
     out = np.zeros((p.T, len(CAL_KINDS)), dtype=np.float32)
     for j, k in enumerate(CAL_KINDS):
-        r = np.unique(np.searchsorted(dates, cal[k]))
-        r = r[(r >= 1) & (r < p.T)]
+        r = np.unique(ahead.rows(p, cal[k]))
+        r = r[(r >= 1) & (r <= p.T)]
         out[r - 1, j] = 1.0
     return out
 

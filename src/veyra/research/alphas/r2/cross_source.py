@@ -1226,9 +1226,9 @@ def _sell_lines21():
         .select("issuer_cik", "owner_cik", "known", "trans_date", "shares", "price")
         .collect()
     )  # fmt: skip
-    # related owners (I3): the same line reported by two owners counts once (lowest CIK)
+    # related owners (I3): the same line reported by two owners counts once (filed first)
     key = ["issuer_cik", "trans_date", "shares", "price"]
-    s = s.filter(pl.col("owner_cik") == pl.col("owner_cik").min().over(key))
+    s = s.filter(IT._first_owner(key))
     xl = base.filter(~pl.col("derivative"), pl.col("code").is_in(["M", "X"]),
                      pl.col("acq_disp") == "A")  # fmt: skip
     zero = pl.col("exercise_price").is_null() | (pl.col("exercise_price") == 0)
