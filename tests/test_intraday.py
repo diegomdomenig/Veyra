@@ -380,6 +380,16 @@ def test_month_bars_prefer_rest_and_vwap_method(tmp_path):
     assert by["source"].to_list() == [["rest"], ["flat"]]
     assert bars.height == flat.height
 
+    # filters applied while reading give the same rows as filtering the whole month
+    cols = ["security_id", "session_date", "ts", "vwap", "source"]
+    for day, src in ((d1, "rest"), (d2, "flat")):
+        pairs = pl.DataFrame({"security_id": ["X@2004-01-02", "Z@1"], "session_date": [day] * 2})
+        got = FL.month_bars(2019, 11, tmp_path / "flat", tmp_path, pairs=pairs, columns=cols)
+        assert got.equals(bars.filter(pl.col("session_date") == day).select(cols))
+        assert got["source"].unique().to_list() == [src]
+    none = FL.month_bars(2019, 11, tmp_path / "flat", tmp_path, pairs=pairs.clear())
+    assert none.is_empty() and none.columns == bars.columns
+
     f = F.session_features(bars).sort("session_date")
     a, b = f.row(0, named=True), f.row(1, named=True)
     assert a["vwap_method"] == "bar" and b["vwap_method"] == "hlc3"

@@ -383,34 +383,49 @@ def month_bars(
     root: Path = FLAT_DIR,
     rest_root: Path = M.MINUTE_DIR,
     ids: Iterable[str] | None = None,
+    pairs: pl.DataFrame | None = None,
+    columns: Sequence[str] | None = None,
 ) -> pl.DataFrame:
     """The month's bars from both sources, with a ``source`` column: REST bars (which have
     per-bar VWAP) for every (security, session) REST has, flat-file bars for the rest.
-    ``ids``: only these securities (read in chunks to keep memory down)."""
+    ``ids``: only these securities. ``pairs``: only these (``security_id``,
+    ``session_date``) rows; ``columns``: only these columns (it must hold the two keys and
+    ``ts``). Both are applied while reading: a whole month at once is several GB."""
     lo, hi = date(year, month, 1), (date(year, month, 28) + timedelta(days=4)).replace(day=1)
     fp = month_path(year, month, root)
+    keys = ["security_id", "session_date"]
+    cols = list(FLAT_SCHEMA) if columns is None else list(columns)
+    if pairs is not None:
+        pairs = pairs.select(keys).unique()
+        in_pairs = set(pairs["security_id"].to_list())
+        ids = in_pairs if ids is None else in_pairs & set(ids)
     keep_ids = None if ids is None else set(ids)
+    sel = None if keep_ids is None else pl.Series(sorted(keep_ids), dtype=pl.String).implode()
+
+    def read(lf: pl.LazyFrame) -> pl.DataFrame:
+        if pairs is not None:
+            lf = lf.join(pairs.lazy(), on=keys, how="semi")
+        return lf.select([pl.col(c).cast(FLAT_SCHEMA[c]) for c in cols]).collect()
+
     if not fp.exists():
-        flat = pl.DataFrame(schema=FLAT_SCHEMA)
-    elif keep_ids is None:
+        flat = pl.DataFrame(schema={c: FLAT_SCHEMA[c] for c in cols})
+    elif sel is None and columns is None:
         flat = pl.read_parquet(fp)
     else:
-        sel = pl.Series(sorted(keep_ids), dtype=pl.String).implode()
-        flat = pl.scan_parquet(fp).filter(pl.col("security_id").is_in(sel)).collect()
+        lf = pl.scan_parquet(fp)
+        flat = read(lf if sel is None else lf.filter(pl.col("security_id").is_in(sel)))
     rest_files = sorted((rest_root / str(year)).glob("*.parquet"))
     if keep_ids is not None:
         rest_files = [f for f in rest_files if f.stem in keep_ids]
     if not rest_files:
         return flat
-    rest = (
+    rest = read(
         pl.scan_parquet(rest_files)
         .filter(pl.col("session_date") >= lo, pl.col("session_date") < hi)
         .with_columns(pl.lit("rest").alias("source"))
-        .select([pl.col(c).cast(t) for c, t in FLAT_SCHEMA.items()])
-        .collect()
     )
-    keys = rest.select("security_id", "session_date").unique()
-    keep = flat.join(keys, on=["security_id", "session_date"], how="anti")
+    have = rest.select(keys).unique()
+    keep = flat.join(have, on=keys, how="anti")
     return pl.concat([rest, keep]).sort("security_id", "ts")
 
 

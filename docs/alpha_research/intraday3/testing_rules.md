@@ -130,7 +130,8 @@ The rules follow the code that already exists where possible:
   - Version 1 (`"quote"`, still the `CostModel` default, so earlier results reproduce) was fitted on the old top 1,000. It charges ranks 1,000-2,000 too little: its cost ratio (mean predicted over mean measured) is 0.80 for ranks 1,000-1,500 and 0.60 for 1,500+ in 2012-2019, and 0.72 and 0.54 in 2020-2023.
   - Version 2's cost ratio is 1.02-1.08 by group in 2012-2019 and 0.92-1.13 in 2020-2023 (0.94 overall).
   - Typical measured half-spreads (medians over member half hours, 2012-2023): about 1.1 bp for the top 100, 2 bp for ranks 300-600, 3 bp for 600-1,000, 4.3 bp for 1,000-1,500 and 7 bp for 1,500+. For ranks 1,000+ the first half hour costs about 2.5 times midday (about 13 bp against 5 bp) and the last half hour less (about 3.7 bp).
-  - Spreads drift by year by about ±15% around the fit. The fit has no year term, so a year's costs can be off by that much.
+  - The fit has no year term. By year its cost ratio runs from 0.90 (2022, 2023) to 1.21 (2013), so a year's costs can be off by that much.
+  - It overcharges the top 100 names in the first half hour (ratio 1.44). It is also off for some ETFs: XLV and XLY are charged about 1.75 times too much, XBI, OIH and IBB about 20% too little.
 - **Hedges:**
   - a single-name time-series rule reports both unhedged and hedged results: SPY beta 1, or its sector ETF where the thesis says so (one ETF order per entry bucket for the batch's net exposure, as in `events.simulate`);
   - a cross-sectional book is dollar-neutral, within industry where the thesis ranks within industry.

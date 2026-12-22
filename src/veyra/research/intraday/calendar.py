@@ -104,7 +104,8 @@ def calendar(sessions) -> pl.DataFrame:
     sp = set()
     if SP500.exists():
         sp = set(pl.read_parquet(SP500)["trade_day"].drop_nulls().to_list())
-    weeks_last = df.group_by(pl.col("session").dt.year().alias("iy"), "wk").agg(
+    # ISO weeks need the ISO year: 2012-12-31 is in week 1 of 2013
+    weeks_last = df.group_by(pl.col("session").dt.iso_year().alias("iy"), "wk").agg(
         pl.col("session").max().alias("wl")
     )
     fri = set(weeks_last["wl"].to_list())

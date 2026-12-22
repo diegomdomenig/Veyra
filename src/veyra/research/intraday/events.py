@@ -9,8 +9,9 @@ including bucket k, and daily data up to session d-1, plus session d's official 
 
 - entry during bucket k+1 at its VWAP (``entry="vwap"``), its first trade (``"open"``,
   i.e. as soon as possible after the signal) or its last price (``"close"``); no trade in
-  bucket k+1 -> the signal is dropped (counted). Intraday exits use the bucket's VWAP
-  (``"close"`` entries: its last price);
+  bucket k+1, or no return over the holding period (an unknown overnight return, say) -> the
+  signal is dropped (counted). Intraday exits use the bucket's VWAP (``"close"`` entries: its
+  last price);
 - exit (``Spec.exit``): an int H -> during bucket k+1+H at its VWAP (or its last price if
   it has no trade; a bucket past the session's end -> the official close); ``"close"`` -> the
   official close (closing auction, the daily panel's ``close``); ``"next_open"`` -> the next
@@ -34,9 +35,14 @@ Trades overlap freely. Only universe members of session d trade (``suspect`` bar
 
 **Hedge.** With ``hedge="SPY"`` (or any ETF in ``bars.etf``) each trade is paired with an
 opposite ETF trade of ``beta`` times the notional over the same interval, at the same price
-types (the ETF's last 5-minute close stands in for its official close; ETF dividends are
-ignored). The ETF is traded once per entry bucket for the net exposure of the trades entered
-in it (a balanced long-short batch needs almost no hedge); that cost is shared by the batch.
+types (the ETF's last 5-minute close stands in for its official close). The ETF is traded
+once per entry bucket for the net exposure of the trades entered in it (a balanced long-short
+batch needs almost no hedge); that cost is shared by the batch. **Overnight, the ETF's own
+dividends and splits are ignored by default**: a hedge held into an ex-date is off by the
+dividend (SPY: about 47 bp four times a year, every time on a quarterly-expiry Friday) and
+one held into a split by the whole split (OIH, 20-for-1 reverse split, 2020-04-15).
+``Spec(hedge_total_return=True)`` adds both (:func:`etf_actions`); it is off by default so that
+results from before 2026-12-21 reproduce.
 
 **Output.** ``run`` returns a :class:`Result` with a trade log (one row per trade: session,
 entry bucket, security, side, gross and net returns, cost split, ``dv_rank``: the liquidity
@@ -75,10 +81,11 @@ ANN = 252
 @dataclass(frozen=True)
 class Spec:
     exit: int | str = "close"  # buckets after entry, "close", "next_open" or "next_close"
-    entry: str = "vwap"  # "vwap" or "close" of bucket k+1
+    entry: str = "vwap"  # "vwap", "open" or "close" of bucket k+1
     hedge: str | None = "SPY"
     cost: C.CostModel = field(default_factory=C.CostModel)
     close_exit: str = "auto"  # "auto" (default: after the MOC cut-off, last bucket's VWAP) or "moc"
+    hedge_total_return: bool = False  # overnight: the hedge ETF's dividends and splits
 
     def __post_init__(self) -> None:
         if self.close_exit not in ("moc", "auto"):
@@ -92,7 +99,8 @@ class Spec:
         )
         if self.close_exit == "auto":
             ex += " (after the MOC cut-off: last bucket's VWAP)"
-        return (f"entry: bucket k+1 {self.entry}; exit: {ex}; hedge: {self.hedge or 'none'}; "
+        tr = " (total return)" if self.hedge and self.hedge_total_return else ""
+        return (f"entry: bucket k+1 {self.entry}; exit: {ex}; hedge: {self.hedge or 'none'}{tr}; "
                 f"costs: {self.cost.describe()}")  # fmt: skip
 
 
@@ -118,6 +126,14 @@ class Result:
 def _window_years(window: str) -> tuple[np.datetime64, np.datetime64, list[int]]:
     a, z = ph.window(window)  # ValueError for an unknown window; never reaches ph.HARD_STOP
     return np.datetime64(a, "D"), np.datetime64(z, "D"), list(range(a.year, z.year + 1))
+
+
+def open_window(window: str, allow_ph: bool = False) -> None:
+    """``ph.require``, except that the exploration window ``"ex"`` (2012-2021, inside ``"is"``)
+    needs no permission. ``"is"`` runs to 2023 and so shows the confirmation years; ``"cf"``
+    (2022-2023) and ``"ho"`` need ``allow_ph=True``."""
+    if window != "ex":
+        ph.require(window, allow_ph)
 
 
 def _session_end(b: B.Bars) -> np.ndarray:
@@ -291,11 +307,16 @@ def simulate(b: B.Bars, p: P.Panel, sig: np.ndarray, spec: Spec, hs: np.ndarray,
                 rh = hclose / he - 1
             else:
                 nopen, nclose = _etf_next(b, next_bars, spec.hedge)
-                hn = nopen[d] if spec.exit == "next_open" else nclose[d]
-                rh = hn / he - 1
+                hn = nopen if spec.exit == "next_open" else nclose
+                if spec.hedge_total_return:
+                    split, div = etf_actions(b, spec.hedge, d1)
+                    hn = hn * split + div
+                rh = hn[d] / he - 1
         if bucket.any():
             kxc = np.minimum(kxi, B.NB - 1)
-            hv = np.asarray(hsrc[d, kxc, h], dtype=np.float64)
+            # the stock's exit price type: the VWAP, unless entries are at the last price
+            xsrc = b.close if spec.entry == "close" else b.vwap
+            hv = np.asarray(xsrc[d, kxc, h], dtype=np.float64)
             hv = np.where(np.isfinite(hv), hv, np.asarray(b.close[d, kxc, h]))
             hx = np.where(kx < nb[d], hv, hclose)
             rh = np.where(bucket, hx / he - 1, rh)
@@ -319,7 +340,8 @@ def simulate(b: B.Bars, p: P.Panel, sig: np.ndarray, spec: Spec, hs: np.ndarray,
         df = df.with_columns(pl.Series("exit_bucket", np.where(bucket, kx, -1).astype(np.int16)))
     if late is not None:
         df = df.with_columns(pl.Series("moc_late", late))
-    return df.filter(pl.col("gross").is_finite()), dropped
+    ok_ret = df["gross"].is_finite()
+    return df.filter(ok_ret), dropped + int((~ok_ret).sum())
 
 
 def _price(b: B.Bars, how: str) -> np.ndarray:
@@ -355,6 +377,30 @@ def _etf_next(b: B.Bars, nb: B.Bars | None, ticker: str) -> tuple[np.ndarray, np
         no[-1] = nb.open[0, 0, h2]
         nc[-1] = nb.close[0, (B.NB_EARLY if nb.early[0] else B.NB) - 1, h2]
     return no, nc
+
+
+def etf_actions(b: B.Bars, ticker: str, end: np.datetime64) -> tuple[np.ndarray, np.ndarray]:
+    """(D,) split factor and cash dividend taking effect on the session *after* each of
+    ``b``'s sessions (1 and 0 when there is none or it is after ``end``): a holder of one share
+    at the close of session d has ``split * price + dividend`` at the next session's price."""
+    from veyra.clean import prices
+
+    dates = np.asarray(b.dates).astype("datetime64[D]")
+    last = min(np.datetime64(end, "D"), dates[-1] + np.timedelta64(10, "D")).astype(object)
+    t = (
+        prices.scan_research()
+        .filter((pl.col("security_id") == b.ids[b.etf[ticker]])
+                & pl.col("date").is_between(dates[0].astype(object), last))
+        .select("date", "split_factor", "dividend").collect().sort("date")
+    )  # fmt: skip
+    split, div = np.ones(b.D), np.zeros(b.D)
+    if t.height:
+        td = t["date"].to_numpy().astype("datetime64[D]")
+        i = np.searchsorted(td, dates, side="right")  # the first ETF bar after each session
+        ok = i < td.size
+        split[ok] = t["split_factor"].fill_null(1.0).to_numpy()[i[ok]]
+        div[ok] = t["dividend"].fill_null(0.0).to_numpy()[i[ok]]
+    return split, div
 
 
 TRADE_SCHEMA = {"session": pl.Date, "bucket": pl.Int16, "security_id": pl.String,
@@ -438,42 +484,65 @@ def summarise(name: str, spec, trades: pl.DataFrame, sessions: np.ndarray,
 def _signal_and_exits(out) -> tuple[np.ndarray, np.ndarray | None]:
     if isinstance(out, tuple):
         sig, ex = out
-        return np.asarray(sig, dtype=np.int8), np.asarray(ex, dtype=np.int64)
+        return np.asarray(sig, dtype=np.int8), np.asarray(ex)
     return np.asarray(out, dtype=np.int8), None
 
 
-def run(fn: Callable[[B.Bars, P.Panel], np.ndarray | tuple[np.ndarray, np.ndarray]],
-        spec: Spec | None = None, window: str = "is", name: str = "",
+SignalFn = Callable[[B.Bars, P.Panel], np.ndarray | tuple[np.ndarray, np.ndarray]]
+
+
+def run(fn: SignalFn, spec: Spec | None = None, window: str = "is", name: str = "",
         beta: np.ndarray | None = None, p: P.Panel | None = None,
         allow_ph: bool = False) -> Result:  # fmt: skip
     """Backtest ``fn`` over the window's years (in-sample by default). ``fn`` returns the
     signal, or ``(signal, exit_bucket)`` for per-trade exits. Bars after the window's last year
-    are never loaded. The holdout window (``"ho"``) needs ``allow_ph=True``
-    (``veyra.research.ph.require``)."""
-    ph.require(window, allow_ph)
-    spec = spec or Spec()
+    are never loaded. Round 3 explores on ``window="ex"`` (2012-2021) and confirms on ``"cf"``
+    (2022-2023, ``allow_ph=True``); the default ``"is"`` covers both. See :func:`open_window`.
+    Several rules or specs: :func:`run_many`."""
+    return run_many([(name, fn, spec or Spec())], window, beta, p, allow_ph)[0]
+
+
+def run_many(variants: list[tuple[str, SignalFn, Spec]], window: str = "is",
+             beta: np.ndarray | None = None, p: P.Panel | None = None,
+             allow_ph: bool = False) -> list[Result]:  # fmt: skip
+    """:func:`run` for several ``(name, fn, spec)`` variants, one :class:`Result` each, in
+    order. Each year's bars and spread tables (most of a run's time) are prepared once for all
+    of them, and a function that appears in consecutive variants (the same rule under several
+    specs) is called once a year."""
+    open_window(window, allow_ph)
     p = p or P.cached()
     d0, d1, years = _window_years(window)
     risk = C.daily_risk(p)
-    logs, dropped, sessions = [], 0, []
+    logs: list[list[pl.DataFrame]] = [[] for _ in variants]
+    dropped, sessions = [0] * len(variants), []
+    models = {s.cost.spread_model for _, _, s in variants}
+    overnight = any(s.exit in ("next_open", "next_close") for _, _, s in variants)
     built = set(B.years_built())
     prev = B.load_year(years[0] - 1) if years[0] - 1 in built else None
     for y in years:
         b = B.load_year(y)
-        need_next = spec.exit in ("next_open", "next_close") and y + 1 in years
-        nxt = B.load_year(y + 1) if need_next and y + 1 in built else None
-        hs = C.spread_table(b, prev, p, spec.cost.spread_model)
-        sig, ex = _signal_and_exits(fn(b, p))
-        if sig.shape != (b.D, B.NB, b.N):
-            raise ValueError(f"signal shape {sig.shape} != {(b.D, B.NB, b.N)}")
-        df, dr = simulate(b, p, sig, spec, hs, risk, d0, d1, beta, nxt, ex)
-        logs.append(df)
-        dropped += dr
+        nxt = B.load_year(y + 1) if overnight and y + 1 in years and y + 1 in built else None
+        rank = C.liquidity_rank(b, p, adv=risk[1])
+        tables = {m: C.spread_table(b, prev, p, m, rank=rank) for m in models}
+        last_fn, sig, ex = None, None, None
+        for i, (name, fn, spec) in enumerate(variants):
+            if fn is not last_fn:
+                sig, ex = _signal_and_exits(fn(b, p))
+                last_fn = fn
+                if sig.shape != (b.D, B.NB, b.N):
+                    raise ValueError(f"signal shape {sig.shape} != {(b.D, B.NB, b.N)}")
+            hs = tables[spec.cost.spread_model]
+            df, dr = simulate(b, p, sig, spec, hs, risk, d0, d1, beta, nxt, ex)
+            logs[i].append(df)
+            dropped[i] += dr
+            log.info("%s %d: %d trades", name, y, df.height)
         sessions.append(b.dates[(b.dates >= d0) & (b.dates <= d1)])
         prev = b
-        log.info("%s %d: %d trades", name, y, df.height)
-    trades = pl.concat(logs, how="diagonal_relaxed") if logs else pl.DataFrame()
-    return summarise(name, spec, trades, np.concatenate(sessions), dropped)
+    ses = np.concatenate(sessions)
+    return [
+        summarise(name, spec, pl.concat(logs[i], how="diagonal_relaxed"), ses, dropped[i])
+        for i, (name, _, spec) in enumerate(variants)
+    ]
 
 
 def runs_path(window: str = "is"):
@@ -489,17 +558,21 @@ def log_run(r: Result, family: str, idea: str = "", params: dict | None = None,
             window: str = "is") -> None:  # fmt: skip
     """Append the run's summary to the run log (``runs_path``): every in-sample intraday
     trial is counted (for deflating the best Sharpe later), kept or not. Each row carries its
-    ``window`` (rows logged before the column existed are in-sample). Safe across processes
-    (``slots.registry_lock``)."""
+    ``window`` (rows logged before the column existed are in-sample). A run whose sessions
+    reach 2022-2023 is also logged as a confirmation view (``veyra.research.views``). Safe
+    across processes (``slots.registry_lock``)."""
     import json
     from datetime import UTC, datetime
 
-    from veyra.research import slots
+    from veyra.ingest.storage import write_parquet_atomic
+    from veyra.research import slots, views
 
     path = runs_path(window)
     daily = r.daily if r.daily is not None and "session" in r.daily.columns else None
     if daily is not None and daily.height:
         ph.guard(daily["session"], "run sessions")
+        views.log_view("intraday.log_run", r.name, window, daily["session"].min(),
+                       daily["session"].max(), family=family)  # fmt: skip
         if "n" in daily.columns:
             daily = daily.filter(pl.col("n") > 0)  # sessions with trades
         last = ph.as_date(daily["session"].max()) if daily.height else None
@@ -514,5 +587,4 @@ def log_run(r: Result, family: str, idea: str = "", params: dict | None = None,
     with slots.registry_lock():
         if path.exists():
             df = pl.concat([pl.read_parquet(path), df], how="diagonal_relaxed")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        df.write_parquet(path)
+        write_parquet_atomic(df, path)

@@ -26,6 +26,15 @@ def test_calendar_matches_r2_flows_import(monkeypatch, tmp_path):
         date(2016, 3, 18), date(2016, 6, 17), date(2016, 9, 16), date(2016, 12, 16)]  # fmt: skip
 
 
+def test_last_session_of_the_week_across_new_year(monkeypatch, tmp_path):
+    monkeypatch.setattr(CAL, "RUSSELL", tmp_path / "none.parquet")
+    monkeypatch.setattr(CAL, "SP500", tmp_path / "none.parquet")
+    s = _bdays("2012-01-02", "2013-12-31")
+    fri = CAL.calendar(s).filter(pl.col("fri"))["session"].to_list()
+    # every Friday, and the last session of the list (its week has no Friday in it)
+    assert fri == [d for d in s.tolist() if d.weekday() == 4] + [date(2013, 12, 31)]
+
+
 def test_lowvol_schedule():
     s = _bdays("2014-01-01", "2015-12-31")
     s = s[s != np.datetime64("2015-05-15")]  # pretend a holiday: the effective day moves back

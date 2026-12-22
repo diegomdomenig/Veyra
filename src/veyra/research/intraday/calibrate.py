@@ -238,8 +238,7 @@ def render(out: dict) -> str:
         f"# Intraday pipeline calibration (in-sample {ph.IS_START.year}-{ph.IS_END.year})",
         "",
         "Three published effects, re-run on our 5-minute bars with the event backtester "
-        "(`veyra.research.intraday`). Per-trade numbers are per side traded; costs are the "
-        "bar-based estimate (not yet calibrated to quotes):",
+        "(`veyra.research.intraday`). Per-trade numbers are per side traded. Costs:",
         f"{eod.spec.cost.describe()}.",
         "",
         "## 1. End-of-day reversal",

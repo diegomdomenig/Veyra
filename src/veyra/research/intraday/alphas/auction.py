@@ -299,7 +299,12 @@ def evaluate(v: View, sig: np.ndarray, leg: str, name: str, idea: str = "",
 def _check_window(v: View, window: str, allow_ph: bool = False) -> None:
     """``window`` is allowed (the holdout needs ``allow_ph``) and matches ``v``'s dataset: the
     in-sample window only on a dataset that ends with it (the in-sample build), another window
-    only on a view of that window whose dataset covers it with earlier history."""
+    only on a view of that window whose dataset covers it with earlier history. The exploration
+    and confirmation windows (``"ex"``; ``"cf"``, which needs ``allow_ph``) are parts of the
+    in-sample window and are evaluated on its view."""
+    if window in ("ex", "cf"):
+        E.open_window(window, allow_ph)
+        return _check_window(v, "is")
     a0, a1 = ph.require(window, allow_ph)
     if getattr(v, "window", "is") != window:
         raise ValueError(f"a {getattr(v, 'window', 'is')!r} view evaluated on {window!r}")

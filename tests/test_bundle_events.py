@@ -127,6 +127,105 @@ def test_next_session_after_the_window_is_never_read():
     assert df["session"].to_list() == [date(2015, 3, 3)]  # 03-04's next session is outside
 
 
+def test_unknown_overnight_return_counts_as_dropped():
+    b = _bars()
+    p = _panel(b)
+    p.r_on[2, 0] = np.nan
+    sig = np.zeros((b.D, B.NB, b.N), np.int8)
+    sig[0, 10, 0] = sig[1, 10, 0] = 1  # the second one's next open has no return
+    hs = np.full((b.D, B.NH, b.N), HS, np.float32)
+    spec = E.Spec(exit="next_open", hedge=None, cost=CM)
+    df, dropped = E.simulate(b, p, sig, spec, hs, _risk(b), b.dates[0], b.dates[-1])
+    assert df["session"].to_list() == [date(2015, 3, 2)] and dropped == 1
+
+
+def test_hedge_exits_at_the_stock_price_type():
+    b = _bars()
+    b.data["open"][1, 11, 2] = 200.0  # SPY's first trade in the entry bucket
+    b.data["open"][1, 14, 2] = 210.0
+    b.data["vwap"][1, 14, 2] = 202.0
+    p = _panel(b)
+    sig = np.zeros((b.D, B.NB, b.N), np.int8)
+    sig[1, 10, 0] = 1
+    hs = np.full((b.D, B.NH, b.N), HS, np.float32)
+    spec = E.Spec(exit=3, entry="open", hedge="SPY", cost=CM)
+    df, _ = E.simulate(b, p, sig, spec, hs, _risk(b), b.dates[0], b.dates[-1])
+    assert df["hedge_ret"][0] == pytest.approx(0.01)  # out at the VWAP, like the stock
+
+
+def _actions(monkeypatch):
+    """SPY pays 0.50 on 2015-03-04 and splits 2-for-1 on 03-05."""
+    from veyra.clean import prices
+
+    days = [date(2015, 3, d) for d in (2, 3, 4, 5)]
+    t = pl.DataFrame({"security_id": ["SPY"] * 4, "date": days,
+                      "split_factor": [None, 1.0, 1.0, 2.0],
+                      "dividend": [None, 0.0, 0.5, 0.0]})  # fmt: skip
+    monkeypatch.setattr(prices, "scan_research", lambda: t.lazy())
+
+
+def test_overnight_hedge_total_return(monkeypatch):
+    _actions(monkeypatch)
+    b = _bars()
+    b.data["open"][3, 0, 2] = 50.0  # after the split
+    p = _panel(b)
+    split, div = E.etf_actions(b, "SPY", b.dates[-1])
+    assert split.tolist() == [1, 1, 2, 1] and div.tolist() == [0, 0.5, 0, 0]
+    assert E.etf_actions(b, "SPY", b.dates[2])[0].tolist() == [1, 1, 1, 1]  # not past the end
+    sig = np.zeros((b.D, B.NB, b.N), np.int8)
+    sig[:3, 10, 0] = 1
+    hs = np.full((b.D, B.NH, b.N), HS, np.float32)
+    args = (hs, _risk(b), b.dates[0], b.dates[-1])
+    raw, _ = E.simulate(b, p, sig, E.Spec(exit="next_open", cost=CM), *args)
+    assert raw["hedge_ret"].to_list() == pytest.approx([0.0, 0.0, -0.5])
+    spec = E.Spec(exit="next_open", cost=CM, hedge_total_return=True)
+    tot, _ = E.simulate(b, p, sig, spec, *args)
+    assert tot["hedge_ret"].to_list() == pytest.approx([0.0, 0.005, 0.0])
+    assert "total return" in spec.describe() and "total return" not in E.Spec().describe()
+
+
+def test_run_many_equals_separate_runs(monkeypatch):
+    b = _bars(D=30)
+    b.data["ar_n"][:] = 10
+    b.data["ar_num"][:] = 10 * (0.0004**2)
+    b.data["vwap"][:, 20:, 0] = 101.0
+    p = _panel(b)
+    monkeypatch.setattr(E, "_window_years", lambda w: (b.dates[0], b.dates[-1], [2015]))
+    monkeypatch.setattr(B, "load_year", lambda y: b)
+    monkeypatch.setattr(B, "years_built", lambda: [2015])
+    calls = []
+
+    def rule(k):
+        def fn(b, p):
+            calls.append(k)
+            sig = np.zeros((b.D, B.NB, b.N), np.int8)
+            sig[:, k, 0] = 1
+            return sig
+
+        return fn
+
+    f, g = rule(10), rule(30)
+    cm2 = C.CostModel(spread_model="quote2")
+    variants = [("a", f, E.Spec(exit=12, cost=cm2)), ("b", f, E.Spec(exit="next_open")),
+                ("c", g, E.Spec(exit=3, cost=CM))]  # fmt: skip
+    many = E.run_many(variants, p=p)
+    assert calls == [10, 30]  # one call a year for consecutive specs of the same rule
+    for r, (name, fn, spec) in zip(many, variants, strict=True):
+        one = E.run(fn, spec, name=name, p=p)
+        assert r.trades.equals(one.trades) and repr(r.summary) == repr(one.summary)
+        assert r.summary["n_trades"] > 0
+
+
+def test_exploration_window_needs_no_permission():
+    E.open_window("is")
+    E.open_window("ex")
+    with pytest.raises(PermissionError):
+        E.open_window("cf")
+    E.open_window("cf", True)
+    with pytest.raises(ValueError):
+        E.open_window("nope")
+
+
 def test_summarise_day_weighted_mean_and_sign_flip():
     days = np.array(["2015-03-02", "2015-03-03", "2015-03-04"], dtype="datetime64[D]")
     g = [0.0002] * 9 + [-0.001]  # 9 trades at +2 bp on day 1, one at -10 bp on day 2
@@ -191,7 +290,7 @@ def minute_world(monkeypatch):
     p = _panel(b)
     sessions = [d.item() for d in b.dates]
     mb = _minute_bars(sessions, last_px=101.0)
-    monkeypatch.setattr(ME.FL, "month_bars", lambda y, m: mb)
+    monkeypatch.setattr(ME.FL, "month_bars", lambda y, m, **kw: mb)
     monkeypatch.setattr(C, "spread_table", lambda b, prev, p, m="bar", rank=None: np.full(
         (b.D, B.NH, b.N), HS, np.float32))  # fmt: skip
     monkeypatch.setattr(ME, "official_prints", lambda b, t, nxt=False: (
@@ -227,6 +326,18 @@ def test_minute_events_auction_and_last_exits(minute_world):
     assert ME.MSpec(exit="close").tag() == "d1_w3_close"
     with pytest.raises(ValueError):
         ME.MSpec(exit="open")
+
+
+def test_minute_events_overnight_hedge_total_return(minute_world, monkeypatch):
+    b, p = minute_world
+    _actions(monkeypatch)
+    ev = pl.DataFrame({"security_id": ["A"], "ts": [datetime(2015, 3, 3, 15, 0, tzinfo=UTC)],
+                       "side": [1]})  # fmt: skip
+    raw, tot = ME.run_many(ev, [
+        ME.MSpec(exit="next_open", cost=CM),
+        ME.MSpec(exit="next_open", cost=CM, hedge_total_return=True)], p=p)  # fmt: skip
+    assert raw.trades["hedge_ret"][0] == pytest.approx(204 / 200 - 1)
+    assert tot.trades["hedge_ret"][0] == pytest.approx(204.5 / 200 - 1)
 
 
 def test_close_exit_auto_after_the_moc_cutoff(monkeypatch):

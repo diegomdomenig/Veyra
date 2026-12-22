@@ -165,3 +165,21 @@ def test_cut_safe_signals_ignore_data_after_the_decision():
         assert not np.array_equal(d1[~late], d2[~late], equal_nan=True)  # 15:45 used elsewhere
         a1, a2 = A.abn_volume(v, "safe"), A.abn_volume(v2, "safe")
         assert np.array_equal(a1[late], a2[late], equal_nan=True)
+
+
+def test_exploration_and_confirmation_windows_use_the_in_sample_view():
+    import pytest
+
+    v = _view()
+    v.dates = np.datetime64("2021-12-30") + np.arange(5).astype("timedelta64[D]")  # .. 01-03
+    v.spy_id = np.zeros(5)
+    v._cache = {"dv_rank": np.zeros((5, 4), dtype=int)}
+    sig = np.zeros((5, 4), np.int8)
+    sig[:, 0] = 1
+    n = {}
+    for w, allow in (("is", False), ("ex", False), ("cf", True)):
+        r = A.evaluate(v, sig, "id", w, window=w, log=False, allow_ph=allow, hedge=False)
+        n[w] = r.trades["session"].to_list()
+    assert len(n["is"]) == 5 and n["ex"] == n["is"][:2] and n["cf"] == n["is"][4:]
+    with pytest.raises(PermissionError):
+        A.evaluate(v, sig, "id", "x", window="cf", log=False)

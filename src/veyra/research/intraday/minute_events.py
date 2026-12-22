@@ -16,11 +16,12 @@ For an event at time ``ts`` and a ``MSpec(delay, width, hold, exit)``:
   in the log); this is the default; ``"moc"`` keeps the auction exit;
 - **hedge**: SPY (``hedge``) over the same two windows (beta 1), one SPY order per trade; for
   the auction exits, SPY's official closing / next opening auction print from the trade
-  summary (its last regular trade, or its last 5-minute close, where missing);
-- **costs**: as ``events.simulate``: half-spread (Abdi-Ranaldo, by half hour, from past
-  sessions; never below half a tick; the session median where missing) plus square-root
-  impact plus fees, on entry and exit (an auction exit pays ``auction_bps`` instead), and
-  SPY's half-spread plus fees on the hedge.
+  summary (its last regular trade, or its last 5-minute close, where missing). As in
+  ``events``, its dividends and splits count overnight only with ``hedge_total_return=True``;
+- **costs**: as ``events.simulate``: half-spread (``CostModel.spread_model``, by half hour,
+  from past sessions; the session median where missing) plus square-root impact plus fees,
+  on entry and exit (an auction exit pays ``auction_bps`` instead), and SPY's half-spread plus
+  fees on the hedge.
 
 Only events inside the regular session whose exit window ends before the close (auction
 exits: whose entry window does) are traded; the rest count as ``dropped``. A window with no
@@ -41,13 +42,15 @@ import polars as pl
 from veyra.intraday import flat as FL
 from veyra.intraday import minute as M
 from veyra.research import panel as P
-from veyra.research import ph
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import costs as C
 from veyra.research.intraday import events as E
 
 NMIN = 390
 LAST_MIN = 5  # the late-MOC fallback: VWAP of the session's last 5 minutes
+# what ``_cum`` reads of the minute bars
+BAR_COLS = ("security_id", "ts", "session_date", "regular", "high", "low", "close", "volume",
+            "vwap")  # fmt: skip
 
 
 EXITS = (None, "last", "close", "next_open")
@@ -63,6 +66,7 @@ class MSpec:
     cost: C.CostModel = field(default_factory=C.CostModel)
     exit: str | None = None  # None (``hold``), "last", "close" (MOC) or "next_open" (MOO)
     close_exit: str = "auto"  # after the MOC cut-off, the last 5 minutes' VWAP; "moc": always
+    hedge_total_return: bool = False  # next_open: the hedge ETF's dividends and splits
 
     def __post_init__(self) -> None:
         if self.exit not in EXITS:
@@ -81,8 +85,9 @@ class MSpec:
               + (" or, after the MOC cut-off, the last 5 minutes' VWAP" if self.auto_close
                  else ""),
               "next_open": "exit at the next official open (MOO)"}[self.exit]  # fmt: skip
+        tr = " (total return)" if self.hedge and self.hedge_total_return else ""
         return (f"minute events: decision {self.delay:g} min after the event, {self.width}-min "
-                f"VWAP entry, {ex}, hedge {self.hedge}; {self.cost.describe()}")  # fmt: skip
+                f"VWAP entry, {ex}, hedge {self.hedge}{tr}; {self.cost.describe()}")  # fmt: skip
 
     def tag(self) -> str:
         base = f"d{self.delay:g}_w{self.width}"
@@ -139,7 +144,7 @@ def _cum(bars: pl.DataFrame, pairs: pl.DataFrame) -> tuple[np.ndarray, np.ndarra
     i = x["i"].to_numpy().astype(np.int64) + 1
     np.add.at(pv, (pid, i), np.nan_to_num(x["pv"].to_numpy()))
     np.add.at(vol, (pid, i), np.nan_to_num(x["volume"].to_numpy()))
-    return np.cumsum(pv, axis=1), np.cumsum(vol, axis=1)
+    return np.cumsum(pv, axis=1, out=pv), np.cumsum(vol, axis=1, out=vol)
 
 
 def _vwap(cpv: np.ndarray, cv: np.ndarray, pid: np.ndarray, a: np.ndarray, w: int) -> np.ndarray:
@@ -218,9 +223,10 @@ def _year(ev: pl.DataFrame, specs: list[MSpec], b: B.Bars, prev: B.Bars | None, 
         for hid in hid_of.values():
             sp = e.select(pl.lit(hid).alias("security_id"), "session").unique()
             pairs = pl.concat([pairs, sp]).unique(maintain_order=True)
-        ids = pairs["security_id"].unique().to_list()
-        raw = FL.month_bars(b.year, int(mo)).filter(pl.col("security_id").is_in(ids))
+        raw = FL.month_bars(b.year, int(mo), columns=BAR_COLS,
+                            pairs=pairs.rename({"session": "session_date"}))  # fmt: skip
         cpv, cv = _cum(raw, pairs)
+        del raw
         pmap = {k: i for i, k in enumerate(zip(pairs["security_id"], pairs["session"],
                                                 strict=True))}  # fmt: skip
         pid = np.array([pmap[k] for k in zip(e["security_id"], e["session"], strict=True)])
@@ -255,11 +261,12 @@ def _year(ev: pl.DataFrame, specs: list[MSpec], b: B.Bars, prev: B.Bars | None, 
                     rl = _vwap(cpv, cv, hp, xl, LAST_MIN) / _vwap(cpv, cv, hp, aa, w) - 1
             cols["px_l"][si].append(pl_)
             cols["rh_l"][si].append(rl)
-    tables = {m: C.spread_table(b, prev, p, m) for m in {s.cost.spread_model for s in specs}}
-    floor_all = C.tick_floor(b)
-    rows_all = b.rows_in(p)
     sig_d, adv_d = risk
     rank_all = C.liquidity_rank(b, p, adv=adv_d)
+    tables = {m: C.spread_table(b, prev, p, m, rank=rank_all)
+              for m in {s.cost.spread_model for s in specs}}  # fmt: skip
+    floor_all = C.tick_floor(b)
+    rows_all = b.rows_in(p)
     official = {}
     for spec in specs:
         if spec.hedge and spec.exit in AUCTION_EXITS and spec.hedge not in official:
@@ -292,6 +299,9 @@ def _year(ev: pl.DataFrame, specs: list[MSpec], b: B.Bars, prev: B.Bars | None, 
                 r = (close_d / g["px_e"]) * (1 + rn) - 1
             if spec.hedge:
                 hc, hn = official[spec.hedge]
+                if spec.exit == "next_open" and spec.hedge_total_return:
+                    split, div = E.etf_actions(b, spec.hedge, p.dates[-1] if d1 is None else d1)
+                    hn = hn * split + div
                 hpx = hc[dd] if spec.exit == "close" else hn[dd]
                 g["rh"] = hpx / g["rh"] - 1
         else:
@@ -364,8 +374,8 @@ def run_many(ev: pl.DataFrame, specs: list[MSpec], window: str = "is", names: li
     """Backtest the same events under several specs, reading each month's bars once.
     ``ev``: one row per trade with ``security_id``, ``ts`` (event time, tz-aware) and ``side``
     (+1 / -1); other columns are carried into the trade logs. A spec with no trades gets a
-    summary of 0 trades. The holdout window (``"ho"``) needs ``allow_ph=True``."""
-    ph.require(window, allow_ph)
+    summary of 0 trades. Windows as in ``events.open_window``."""
+    E.open_window(window, allow_ph)
     p = p or P.cached()
     names = names or [s.tag() for s in specs]
     d0, d1, years = E._window_years(window)

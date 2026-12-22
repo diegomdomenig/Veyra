@@ -733,9 +733,8 @@ def minute_close_trades(ev: pl.DataFrame, p: P.Panel, cm: C.CostModel | None = N
             pairs = es.select("security_id", "session").unique(maintain_order=True)
             pairs = pl.concat([pairs, es.select(pl.lit(spy_id).alias("security_id"), "session")
                                .unique()]).unique(maintain_order=True)  # fmt: skip
-            raw = FL.month_bars(y, int(mo)).filter(
-                pl.col("security_id").is_in(pairs["security_id"].unique().to_list())
-            )
+            raw = FL.month_bars(y, int(mo), columns=ME.BAR_COLS,
+                                pairs=pairs.rename({"session": "session_date"}))  # fmt: skip
             cpv, cv = ME._cum(raw, pairs)
             pmap = {k: i for i, k in enumerate(zip(pairs["security_id"], pairs["session"],
                                                     strict=True))}  # fmt: skip

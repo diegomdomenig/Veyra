@@ -184,6 +184,24 @@ def test_log_run_appends(tmp_path, monkeypatch):
     assert runs.height == 2 and runs["params"].to_list() == ['{"z": 3}', '{"z": 4}']
 
 
+def test_log_run_records_a_confirmation_view(tmp_path, monkeypatch):
+    from veyra import config
+    from veyra.research import views
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(views, "PATH", tmp_path / "cf_views.jsonl")
+    for days, window in (
+        (["2021-12-30", "2021-12-31"], "ex"),
+        (["2021-12-31", "2022-01-03"], "is"),
+    ):
+        s = np.array(days, dtype="datetime64[D]")
+        tr = pl.DataFrame({"session": s, "gross": [0.001, 0.002], "net": [0.0, 0.001],
+                           "cost": [0.001, 0.001], "capped": [False, False]})  # fmt: skip
+        E.log_run(E.summarise(window, E.Spec(), tr, s, 0), "test", window=window)
+    v = views.load()
+    assert v["name"].to_list() == ["is"] and v["cf_years"].to_list() == [[2022]]
+
+
 def test_quote_calibrated_spread():
     est, floor = np.array([2e-4, 2e-4]), np.array([0.5e-4, 0.5e-4])
     got = C.calibrated(est, floor, np.array([50, 700]), np.array([0, 12]))

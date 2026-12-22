@@ -19,11 +19,13 @@ keep the bar estimate, except SPY, QQQ, IWM and DIA at their measured values.
 **Version 2** (``spread_model="quote2"``, 2026-12-20; intraday round 3). The same form refitted
 on 144 sampled sessions of 2012-2023 measured for the whole top 2,000
 (``reports/intraday_spreads_u2000.md``), with six liquidity groups (ranks 0-100, 100-300,
-300-600, 600-1,000, 1,000-1,500, 1,500+) in place of four. Version 1 charges ranks 1,000-2,000
-about 35% less than measured (cost ratio 0.80 for ranks 1,000-1,500 and 0.60 for 1,500+ on
-2012-2019); version 2's cost ratio is 1.02-1.08 by group on 2012-2019 and 0.92-1.13 on
-2020-2023 (0.94 overall; spreads were wider in 2020-2023 outside the top 100). ``"quote"`` stays the default, so earlier results
-reproduce; round-3 tests use ``"quote2"``.
+300-600, 600-1,000, 1,000-1,500, 1,500+) in place of four. Version 1 charges ranks 1,000-1,500
+about 20% and ranks 1,500+ about 40% less than measured (cost ratio, mean predicted over mean
+measured, 0.80 and 0.60 on 2012-2019). Version 2's cost ratio is 1.02-1.08 by group on
+2012-2019 and 0.92-1.13 on 2020-2023 (0.94 overall); by year it runs from 0.90 (2022, 2023)
+to 1.21 (2013). It matches the mean, so on 2012-2019 the median half hour is charged about 20%
+more than measured. ``"quote"`` stays the default, so earlier results reproduce; round-3 tests
+use ``"quote2"``.
 
 **Impact.** ``impact_coef * sigma * sqrt(notional / ADV)``, the square-root law, with sigma the
 daily return volatility (63 sessions) and ADV the average daily dollar volume (21 sessions),
@@ -128,8 +130,14 @@ def daily_risk(p: P.Panel) -> tuple[np.ndarray, np.ndarray]:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         sig = ops.delay(ops.ts_std(p.ret, 63, 20), 1)
-        adv = ops.delay(ops.ts_mean(p.dv, 21, 5), 1)
-    return sig, adv
+    return sig, trailing_adv(p)
+
+
+def trailing_adv(p: P.Panel) -> np.ndarray:
+    """(T, N_panel) average daily dollar volume of the previous 21 sessions."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return ops.delay(ops.ts_mean(p.dv, 21, 5), 1)
 
 
 def impact(sigma: np.ndarray, adv: np.ndarray, cm: CostModel) -> np.ndarray:
@@ -208,7 +216,7 @@ def liquidity_rank(b: B.Bars, p: P.Panel, adv: np.ndarray | None = None) -> np.n
     liquid; non-members and names without ADV get a rank in the least liquid group. ``adv``:
     the panel's (T, N) ADV when already computed (``daily_risk(p)[1]``)."""
     if adv is None:
-        _, adv = daily_risk(p)
+        adv = trailing_adv(p)
     mem = b.daily(p, p.member, False)
     return rank_of(mem, np.where(mem, b.daily(p, adv), np.nan))
 
