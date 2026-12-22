@@ -383,3 +383,24 @@ def test_ledger_counts_tries_and_cf_is_checked_once(world):
     with pytest.raises(PermissionError):
         r3.log_result(r, "F0", "T1", "other")
     assert set(r.cuts["cut"]) >= {"all", "year", "tier", "side"}
+
+
+def test_the_confirmation_plan_names_variants_that_were_explored():
+    from veyra.research.intraday import r3_confirm as C
+
+    got = [(t, C.variant(m, t, n).name) for m, t, n in C.PLAN]
+    assert len(got) == len(set(got)) == 13
+
+
+def test_a_second_variant_on_the_check_years_needs_the_plan(tmp_path, monkeypatch):
+    monkeypatch.setattr(r3, "RUNS", tmp_path / "runs.parquet")
+    monkeypatch.setattr(r3, "CUTS", tmp_path / "cuts")
+    cuts = pl.DataFrame({"value": ["hedged"], "cut": ["all"], "key": ["all"], "n": [1]})
+    res = r3.Result("x", r3.Spec(), "cf", pl.DataFrame(), {}, np.array([]), cuts)
+    r3.log_result(res, "F1", "A1", "one")
+    with pytest.raises(PermissionError):
+        r3.log_result(res, "F1", "A1", "two")
+    both = frozenset({("A1", "one"), ("A1", "two")})
+    r3.log_result(res, "F1", "A1", "two", planned=both)
+    with pytest.raises(PermissionError):
+        r3.log_result(res, "F1", "A1", "three", planned=both)

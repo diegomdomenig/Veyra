@@ -854,10 +854,13 @@ def rehedge(r: Result, **kw) -> Spec:
     return replace(r.spec, **kw)
 
 
-def log_result(r: Result, family: str, thesis: str, variant: str, note: str = "") -> None:
+def log_result(r: Result, family: str, thesis: str, variant: str, note: str = "",
+               planned: frozenset = frozenset()) -> None:  # fmt: skip
     """Append the run to the ledger (``RUNS``: every variant tried is counted) and keep its
     cuts. One row per thesis, variant and window: a repeat replaces it and raises ``tries``.
-    A second *different* variant of a thesis on ``cf`` is refused: it is checked once."""
+    A second *different* variant of a thesis on ``cf`` is refused: it is checked once. Only
+    variants fixed together before the look (``planned``: (thesis, variant) pairs, from
+    ``r3_confirm.PLAN``) may both be logged."""
     from veyra.ingest.storage import write_parquet_atomic
     from veyra.research import slots
 
@@ -879,7 +882,8 @@ def log_result(r: Result, family: str, thesis: str, variant: str, note: str = ""
             if r.window == "cf":
                 o = old.filter((pl.col("window") == "cf") & (pl.col("thesis") == thesis)
                                & (pl.col("family") == family) & (pl.col("variant") != variant))  # fmt: skip
-                if o.height:
+                seen = {(thesis, v) for v in o["variant"].to_list()}
+                if o.height and not (seen | {(thesis, variant)} <= planned):
                     raise PermissionError(f"{family}/{thesis} was already checked on 2022-2023")
             row["tries"] = 1 + int(old.filter(same)["tries"].sum())
             old = old.filter(~same)
