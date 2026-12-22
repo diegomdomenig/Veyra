@@ -68,12 +68,19 @@ def build(years=range(2012, LAST + 1), again: bool = False) -> None:
         log.info("flow %d: %d buckets, %.1f%% of the grid", year, x.height, 100 * have.mean())
 
 
+# functions year -> more fields laid out the same way, registered by rule helpers on import
+MORE: list = []
+
+
 def load(year: int) -> dict[str, np.ndarray]:
-    """field -> (D, 78, N), on disk until read; empty when the year isn't built."""
+    """field -> (D, 78, N), on disk until read, with those of ``MORE``; empty when the year isn't built."""
     p = flow_dir(year)
     if not (p / "done").exists():
         return {}
-    return {f: np.load(p / f"{f}.npy", mmap_mode="r") for f in FIELDS}
+    out = {f: np.load(p / f"{f}.npy", mmap_mode="r") for f in FIELDS}
+    for more in MORE:
+        out |= more(year)
+    return out
 
 
 if __name__ == "__main__":

@@ -27,7 +27,8 @@ traded.
   stock's auction printed, or (``loc``) the next open;
 - ``limit``: rests at ``limit`` from minute ``t + 1`` to ``expire`` (default: the last minute) and
   fills in the first minute that trades strictly through it, at the limit, up to 10% of that
-  minute's volume. Not filled: no trade, no cost, counted.
+  minute's volume. Not filled: no trade, no cost, counted. An order the price had already passed
+  before it was live is filled at the market: that minute's VWAP, never worse than the limit;
 
 **Exit** (``Spec.exit``, ``days`` sessions after the entry session)
 
@@ -38,7 +39,8 @@ traded.
   trades; past the end of the session, the close;
 - same-session trades may also have a stop (``stop`` or ``stop_bps``: triggers when a minute's low
   reaches it, filled at the next minute's VWAP) and a target (``target`` or ``target_bps``: a resting
-  limit, filled when a minute trades strictly through it). Both in one minute counts as the stop.
+  limit, filled when a minute trades strictly through it; at the market when the price had passed it
+  before the position was open). Both in one minute counts as the stop.
 
 **A name without a bar on the exit session** (halted, or gone) leaves at the close of its first bar
 in the next 10 sessions (``x_flag`` = "late"), else at its last close times its delisting return
@@ -244,6 +246,17 @@ class _Rows:
     def high(self) -> np.ndarray:
         return np.asarray(self._m.high[self._d, self._j])
 
+    @functools.cached_property
+    def prv(self) -> np.ndarray:
+        """The last minute that traded, up to each one (-1: none yet)."""
+        return np.maximum.accumulate(np.where(self.vol > 0, np.arange(NMIN), -1), axis=1)
+
+    def last(self, a: np.ndarray) -> np.ndarray:
+        """The price of the last minute that traded before minute ``a`` (NaN: none)."""
+        r = self.inv
+        k = np.where(a > 0, self.prv[r, np.clip(a - 1, 0, NMIN - 1)], -1)
+        return np.where(k >= 0, self.px[r, np.maximum(k, 0)], np.nan)
+
     def vwap(self, a: np.ndarray, w: np.ndarray | int, end: np.ndarray, roll: bool,
              ) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
         """(price, dollar volume) of minutes [a, a + w) before ``end``. ``roll``: a window
@@ -263,6 +276,11 @@ class _Rows:
             ok = n < end[i]
             p[i[ok]] = self.px[r[i[ok]], n[ok]]
         return p, dv
+
+
+def _better(p: np.ndarray, lim: np.ndarray, side: np.ndarray) -> np.ndarray:
+    """The better of price ``p`` and the limit for an order of this side."""
+    return np.where(side * (lim - p) > 0, p, lim)
 
 
 def _first(hit: np.ndarray, a: np.ndarray, e: np.ndarray) -> np.ndarray:
@@ -453,8 +471,12 @@ def _entry(x: pl.DataFrame, spec: Spec, rows: _Rows, drops: Counter) -> dict:
         fc = np.minimum(f, NMIN - 1)
         dv = rows.vol[r, fc] * np.nan_to_num(lim)
         out["frac"] = np.minimum(1.0, MINUTE_CAP * dv / spec.cost.notional)
+        # passed before it was live: not a resting order but one filled at the market
+        live = np.maximum(t + 1, 0)
+        gone = (f == live) & (side * (lim - rows.last(live)) > 0)
+        px = np.where(gone, _better(rows.vwap(fc, 1, end, roll=False)[0], lim, side), lim)
         # the hedge follows the fill: the next minute (the fill's own when it is the last)
-        out.update(px=lim, dv=dv, kind=np.full(n, LIMIT), start=np.minimum(fc + 1, end - 1),
+        out.update(px=px, dv=dv, kind=np.where(gone, VWAP, LIMIT), start=np.minimum(fc + 1, end - 1),
                    held=fc + 1, hw=np.ones(n, np.int64), fill_t=fc)  # fmt: skip
     drop(~(np.isfinite(out["px"]) & (out["px"] > 0)), "no entry price")
     with np.errstate(invalid="ignore"):  # never more than the cap of what traded there
@@ -529,7 +551,12 @@ def _same_day_exit(x: pl.DataFrame, spec: Spec, e: dict, rows: _Rows) -> dict:
             out["why"][i] = 1
         i = np.flatnonzero((ft < NMIN) & (ft < fs))
         if i.size:
-            out["px"][i], out["kind"][i], out["why"][i] = target[i], LIMIT, 2
+            was = rows.last(e["held"])[i]  # passed before the position was open: out at the market
+            was = np.where(np.isfinite(was), was, pe[i])
+            gone = (ft[i] == e["held"][i]) & (side[i] * (was - target[i]) > 0)
+            p = _better(rows.vwap(ft, 1, end, roll=False)[0][i], target[i], -side[i])
+            out["px"][i], out["why"][i] = np.where(gone, p, target[i]), 2
+            out["kind"][i] = np.where(gone, VWAP, LIMIT)
             out["start"][i], out["w"][i] = np.minimum(ft[i] + 1, end[i] - 1), 1
     return out
 

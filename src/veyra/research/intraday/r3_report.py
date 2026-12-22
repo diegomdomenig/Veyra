@@ -17,13 +17,14 @@ from veyra.research.intraday import r3
 
 DOCS = config.PROJECT_ROOT / "docs" / "alpha_research" / "intraday3"
 OUT = DOCS / "results_2012_2021.md"
-STRONG = 4.0  # with several hundred variants tried, |t| up to about 3.5 comes from luck alone
+STRONG = 4.0  # with some two thousand variants tried, |t| up to about 3.5 comes from luck alone
 LEAST = 200  # trades
 
 INTRO = """# Intraday round 3: results on 2012-2021
 
 *Written by `r3_report` from the ledger of every variant tried. Exploration window only. Thirteen
-trades were checked once on 2022-2023 (`check_2022_2023.md`); 2024-2026 is sealed.*
+trades were checked once on 2022-2023 (`check_2022_2023.md`); 2024-2026 is sealed. What matters is
+picked out in `summary_2012_2021.md` (first batch) and `summary_second_batch.md`.*
 
 **How to read the tables**
 
@@ -70,7 +71,7 @@ def _row(r: dict, name: str) -> str:
         return "" if v is None or not np.isfinite(v) else f"{v:.{k}f}"
 
     up = "" if r["up"] is None else f"{r['up']}/{r['years']}"
-    return (f"| {r['family']} | {r['thesis']} | {name} | {r['n']:,} | {f(r['bps'])} | {f(r['t'])} | "
+    return (f"| {r['family']} | {r['thesis']} | {name} | {r['n'] or 0:,} | {f(r['bps'])} | {f(r['t'])} | "
             f"{f(r['day_bps'])} | {up} | {f(r['cost'])} | {f(r['net_bps'])} |")  # fmt: skip
 
 

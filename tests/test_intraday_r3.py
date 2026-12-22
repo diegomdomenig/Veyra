@@ -306,6 +306,33 @@ def test_resting_limit_fills_only_when_traded_through(tmp_path, monkeypatch):
     assert r.drops == {"limit not filled": 1}
 
 
+def test_an_order_already_passed_fills_at_the_market(tmp_path, monkeypatch):
+    def edit(df, m):
+        for j in (0, 1):
+            for k in ("px", "low", "high"):
+                m[k][1, j, :30] = 50.0
+                m[k][1, j, 30:] = 47.0  # falls in the minute before the order is live
+            m["volume"][1, j, :] = 5_000
+        for k in ("px", "low", "high"):
+            m[k][1, 2, :] = 50.0
+            m[k][1, 2, 31] = 47.0  # falls while the order rests
+        m["volume"][1, 2, :] = 5_000
+        return df
+
+    _world(tmp_path, monkeypatch, edit)
+    s = r3.Spec(entry="limit", exit="minute", at=300, hedge=None)
+    ids = (("AAA", D15[1], 30, 1), ("BBB", D15[1], 30, -1), ("CCC", D15[1], 30, 1))
+    t = r3.run(_tr(*ids, limit=[49.0, 48.0, 49.0]), s).trades.sort("security_id")
+    assert t["security_id"].to_list() == ["AAA", "CCC"]  # the sell above the market keeps resting
+    assert t["px_e"].to_list() == pytest.approx([47.0, 49.0])
+    assert t["cost"][0] > t["cost"][1]  # pays the spread, the resting one does not
+    # a profit target behind the price at the entry: out at the market, not at the target
+    tr = _tr(("AAA", D15[1], 40, 1), ("BBB", D15[1], 40, -1), target=[45.0, 46.0])
+    t = r3.run(tr, r3.Spec(exit="close", hedge=None)).trades.sort("security_id")
+    assert t["px_x"][0] == pytest.approx(47.0) and t["x_kind"][0] == r3.VWAP
+    assert t["x_why"].to_list() == [2, 0]
+
+
 def test_stop_and_target(tmp_path, monkeypatch):
     def edit(df, m):
         for j in (0, 1, 2):

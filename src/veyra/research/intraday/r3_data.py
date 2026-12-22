@@ -517,6 +517,11 @@ def _dense(x: pl.DataFrame, cols, D: int, N: int, s0: int) -> dict[str, np.ndarr
     return out
 
 
+# functions that add to a year's Data, called at the end of :func:`load` (rule helpers register
+# theirs on import), so that the look-ahead test cuts and scrambles their data like the rest
+MORE: list = []
+
+
 def load(year: int, news: bool = True, norms: bool = True) -> Data:
     """The year's :class:`Data` (big arrays stay on disk until read)."""
     m = MP.load_year(year)
@@ -561,8 +566,11 @@ def load(year: int, news: bool = True, norms: bool = True) -> Data:
         vol = np.nan_to_num(np.asarray(b.volume)) > 0
         first = np.where(vol.any(axis=1), 5 * vol.argmax(axis=1) + 5, NEVER)
         op["open_t"] = np.where(op["open_t"] < 0, first, op["open_t"]).astype(np.int32)
-    return Data(year, m.dates, ids, dict(m.etf), m.early, pre, op,
+    data = Data(year, m.dates, ids, dict(m.etf), m.early, pre, op,
                 _dense(x, AFTER, D, N, s0), sec, b, m, dv, tr, rv, rvr, q, ev, r3_flow.load(year))  # fmt: skip
+    for add in MORE:
+        add(data)
+    return data
 
 
 # --------------------------------------------------------------------------- look-ahead test

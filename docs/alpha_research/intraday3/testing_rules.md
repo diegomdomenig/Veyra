@@ -88,6 +88,7 @@ It builds on:
   - On minute bars: a later minute's low < L.
   - On `trade_buckets`: the bucket `low` < L. Its prices exclude corrected, odd-lot and out-of-sequence trades, so prefer it for extreme-price rules.
   - The posting minute itself never fills.
+  - An order the price has already passed before it is live fills at the market instead: that minute's VWAP, never worse than L, with the half-spread and impact of a market order. (Until 2026-12-22 the engine filled these at L, which made resting orders look worse than they are.)
 - **Fill:** at L, for the whole order up to 10% of the volume of the filling minute; above that, a partial fill.
 - **Costs:**
   - fees 0.2 bp;
