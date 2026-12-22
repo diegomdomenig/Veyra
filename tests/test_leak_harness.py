@@ -224,6 +224,7 @@ def test_check_alpha_calls_a_score_constant_across_names_untestable():
                            N_long=10)  # fmt: skip
     assert [m.split(":")[0] for m in out] == ["same_day", "future_rows", "lookback"]
     assert all("untestable on synthetic data" in m and "varies across names" in m for m in out)
+
     # one name off the constant (here reading the next day's return) makes it testable, and
     # the leak is caught
     def leaky(p, c):
@@ -318,3 +319,38 @@ def test_check_alpha_looks_back_on_low_turnover_data():
     out = leak.check_alpha(lambda p, c: px_price.vshape_overhang(p, c, 1260), same_day=False,
                            future=False, T_long=1300, N_long=8)  # fmt: skip
     assert len(out) == 1 and out[0].startswith("lookback:")
+
+
+# --------------------------------------------------------------------------- who survives
+
+
+def _tomorrow(a: np.ndarray) -> np.ndarray:
+    out = np.zeros(a.shape)
+    out[:-1] = a[1:]
+    return out
+
+
+SURVIVAL_LEAKS = {
+    "has a bar tomorrow": lambda p, c: _tomorrow(np.isfinite(p.ret)),
+    "a member tomorrow": lambda p, c: _tomorrow(p.member),
+    "industry code of tomorrow": lambda p, c: _tomorrow(p.sic2),
+    "alive at the end": lambda p, c: np.isfinite(p.ret[-1]) * np.ones((p.T, 1)),
+}
+
+
+def _momentum(p, c):
+    return ops.ts_mean(np.nan_to_num(c.snap("r_1530")), 5)
+
+
+@pytest.mark.parametrize("name", SURVIVAL_LEAKS)
+def test_scores_that_know_who_survives_are_caught(data, name):
+    p, snap, fd = data
+    leaky = Alpha("x", "T", "-", "x", lambda p, c: _momentum(p, c) + SURVIVAL_LEAKS[name](p, c))
+    leak.assert_no_future_rows(leaky, p, snap, fd)  # the missing values stay missing: missed
+    with pytest.raises(AssertionError, match="names stopped after"):
+        leak.assert_no_future_availability(leaky, p, snap, fd)
+
+
+def test_a_clean_score_passes_the_survival_check(data):
+    p, snap, fd = data
+    assert leak.assert_no_future_availability(_momentum, p, snap, fd) == [int(0.9 * p.T)]

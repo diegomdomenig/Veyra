@@ -175,3 +175,20 @@ def test_holdout_dates_are_refused(world, tmp_path):
     _pnl(world["pnl_dir"] / "ex" / "r2_aa1_thing__v2.parquet", days, np.ones(len(days)) * 1e-3)
     with pytest.raises(AssertionError, match="holdout"):
         r2.build(**world)
+
+
+@pytest.mark.parametrize("nbh", [0, 5])
+def test_pnl_payload_has_every_series_whatever_the_best_half_life(tmp_path, monkeypatch, nbh):
+    """With a best net half-life of 0, "Net h0" and "Net, best-net h" are the same column:
+    both are there."""
+    days = _days(date(2012, 1, 3), 40)
+    x = np.linspace(-1e-3, 2e-3, len(days))
+    _pnl(tmp_path / "ex" / "r2_a.parquet", days, x)
+    monkeypatch.setattr(r2, "_index", lambda: {"alphas": {"r2_a": {"nbh": nbh}}})
+    monkeypatch.setattr(r2, "_descriptions", dict)
+    monkeypatch.setattr(r2, "related", lambda *a: {})
+    w = r2.pnl_payload("r2_a", tmp_path)["windows"]["ex"]
+    assert set(w["series"]) == {"gross_h0", "net_h0", "net_best_ex", "plain_gross"}
+    assert w["series"]["gross_h0"][-1] == pytest.approx(x.sum(), abs=1e-5)
+    assert w["series"]["net_h0"][-1] == pytest.approx((x - 1e-4).sum(), abs=1e-5)
+    assert w["series"]["net_h0"] == w["series"]["net_best_ex"] and w["sharpe"]["net_h0"]

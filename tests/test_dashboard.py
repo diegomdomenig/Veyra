@@ -55,3 +55,25 @@ def test_windows_follow_the_research_protocol():
     assert set(w) == {"in_sample", "holdout"}
     assert w["in_sample"][1] == config.SEALED_END.isoformat()
     assert w["holdout"] == [config.HOLDOUT_START.isoformat(), None]
+
+
+def test_a_failed_measurement_is_not_kept(tmp_path, monkeypatch):
+    f = tmp_path / "a.parquet"
+    pl.DataFrame({"date": [date(2020, 1, 2)], "security_id": ["A"]}).write_parquet(f)
+    monkeypatch.setattr(catalog, "DATASETS", [_ds()])
+    monkeypatch.setattr(build, "_files", lambda ds: [f])
+    monkeypatch.setattr(build, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(build, "COVERAGE_CACHE", tmp_path / "coverage_cache.json")
+    real, calls = build.measure, []
+
+    def flaky(ds, files):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("in use")
+        return real(ds, files)
+
+    monkeypatch.setattr(build, "measure", flaky)
+    assert "error" in build.data_snapshot()[0]["coverage"]
+    assert build.data_snapshot()[0]["coverage"]["rows"] == 1  # measured again, not remembered
+    assert build.data_snapshot()[0]["coverage"]["rows"] == 1 and len(calls) == 2  # now cached
+    assert [x.name for x in tmp_path.glob("coverage*")] == ["coverage_cache.json"]

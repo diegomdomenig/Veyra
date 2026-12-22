@@ -351,21 +351,6 @@ def thesis(name: str, idea: str, daily: dict, research: dict) -> dict:
 # --------------------------------------------------------------------------- results
 
 
-def freeze_old_results() -> None:
-    """Copy the top-1000 in-sample summary to ``OLD_RESULTS`` once, before new results
-    replace it in the registry."""
-    from veyra.research import evaluate
-
-    if not OLD_RESULTS.exists():
-        cols = ["alpha", "sharpe_gross_h0", "sharpe_gross", "sharpe_net", "sharpe_net_model",
-                "turnover", "halflife"]  # fmt: skip
-        summ = evaluate.summary("is", all_panels=True)
-        if summ.is_empty():
-            return
-        OLD_RESULTS.parent.mkdir(parents=True, exist_ok=True)
-        summ.select(cols).write_parquet(OLD_RESULTS)
-
-
 def _round(x) -> float | None:
     return None if x is None or x != x else round(float(x), 2)
 
@@ -401,7 +386,6 @@ def build() -> dict:
     from veyra.research.alphas.base import REGISTRY
     from veyra.research.strategies import DX_NET
 
-    freeze_old_results()
     files = _alpha_files()
     daily, research = daily_catalogue(), research_catalogue()
     res = old_results()

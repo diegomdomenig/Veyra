@@ -62,6 +62,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 import warnings
@@ -779,7 +780,9 @@ def forecast_path(spec: Spec) -> Path:
 def save_forecast(spec: Spec, f: np.ndarray) -> None:
     path = forecast_path(spec)
     path.parent.mkdir(parents=True, exist_ok=True)
-    np.save(path, f)
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.npy")  # renamed when whole
+    np.save(tmp, f)
+    os.replace(tmp, path)
 
 
 def forecast_of(d: Data, spec: Spec) -> np.ndarray:

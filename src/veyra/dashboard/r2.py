@@ -52,7 +52,6 @@ NOT_TRADABLE = frozenset({
     "r2_ea24_surp_carry_next_window__act_rx",
 })  # fmt: skip
 MIN_OVERLAP = 250  # days both alphas have a non-zero P&L, for a correlation
-ROLES = ("main", "runner-up", "control", "not tradable", "other")
 
 # the recommendation line "- **Main (chosen on `ex`): `r2_...`**" first, then any "main ... `r2_...`"
 BOLD_RX = re.compile(r"\*\*Main[^\n]{0,80}?`(r2_[a-z0-9_]+)`")
@@ -597,8 +596,9 @@ def pnl_payload(name: str, pnl_dir: Path | None = None) -> dict | None:
 
         pnl_dir = evaluate.REGISTRY_DIR / "pnl"
     nbh = int(row["nbh"]) if row.get("nbh") is not None else 0
-    keys = {"gross_h0": "gross_h0", "net_h0": "net_h0", f"net_h{nbh}": "net_best_ex",
-            "plain_gross_best": "plain_gross"}  # fmt: skip
+    # series -> P&L column (two series share net_h0 when the best net half-life is 0)
+    keys = {"gross_h0": "gross_h0", "net_h0": "net_h0", "net_best_ex": f"net_h{nbh}",
+            "plain_gross": "plain_gross_best"}  # fmt: skip
     out = {"name": name, "row": row, "nbh": nbh, "windows": {}}
     start: dict[str, float] = {}
     daily_ex = None
@@ -606,9 +606,9 @@ def pnl_payload(name: str, pnl_dir: Path | None = None) -> dict | None:
         p = pnl_path(pnl_dir, w, name)
         if not p.exists():
             continue
-        df = read_pnl(p, list(keys))
-        df = df.rename({k: v for k, v in keys.items() if k in df.columns})
-        cols = [v for v in keys.values() if v in df.columns]
+        df = read_pnl(p, list(dict.fromkeys(keys.values())))
+        df = df.select("date", *[pl.col(c).alias(k) for k, c in keys.items() if c in df.columns])
+        cols = [k for k in keys if k in df.columns]
         if w == "ex":
             daily_ex = df.select("date", "gross_h0") if "gross_h0" in df.columns else None
         wk = _weekly(df, cols, start)

@@ -64,13 +64,13 @@ class Handler(BaseHTTPRequestHandler):
                 log.exception("dashboard s1 request failed")
                 self._json({"error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
             return
-        if path == "/api/snapshot":
-            with _lock:
-                self._json(build.load())
-            return
-        if path == "/api/alpha-map":
-            with _lock:
-                self._json(alpha_map.load())
+        if path in ("/api/snapshot", "/api/alpha-map"):
+            try:
+                with _lock:
+                    self._json((build if path == "/api/snapshot" else alpha_map).load())
+            except Exception as e:  # noqa: BLE001 - report the failure to the page
+                log.exception("dashboard %s request failed", path)
+                self._json({"error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
             return
         name = "index.html" if path in ("/", "") else path.lstrip("/")
         f = (STATIC / name).resolve()

@@ -162,7 +162,7 @@ def run(
         p = combine._setup()
         lo, a, b = combine._window_rows(p, window)
         ctx = Ctx(p, start_row=lo)
-        Z = combine.load_scores(names, ctx.univ, lo, b)
+        Z = combine.load_scores(names, ctx.univ, lo, b, ids=p.ids)
         fills = {"close": p}
         cm = costs.model(p)
     else:

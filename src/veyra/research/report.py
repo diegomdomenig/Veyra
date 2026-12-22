@@ -150,11 +150,11 @@ def run(holdout: bool = False, workers: int | None = None, names: list[str] | No
     series = pl.DataFrame({"date": by[names[0]]["dates"]}).with_columns(
         [pl.Series(n, by[n]["net"]) for n in by]
     )
+    if holdout:  # the look is logged before anything shows its result
+        _log_holdout(by)
     series.write_parquet(RESEARCH_DIR / f"backtest_{tag}.parquet")
     out = config.REPORTS_DIR / f"backtest_{tag}.md"
     out.write_text(_markdown(by, names, holdout), encoding="utf-8")
-    if holdout:
-        _log_holdout(by)
     return out
 
 
@@ -351,7 +351,8 @@ def _markdown(by: dict, names: list[str], holdout: bool) -> str:
         "",
         "- Same-close execution assumes the signal can be computed and traded in the closing "
         "auction; the next-close Sharpe shows how much depends on that.",
-        "- No delisting returns: a stock that stops trading earns nothing after its last bar.",
+        "- A stock that stops trading earns its delisting return on the next session (0 for a "
+        "merger, an assumed loss for a performance delisting), and nothing after that.",
         "- Costs are a flat rate per side; spreads and impact are larger in small, volatile "
         "names and in crises. Borrow is a flat fee; hard-to-borrow names are not modelled.",
         "- Security identity and some bad-print repairs in the clean layer used hindsight "

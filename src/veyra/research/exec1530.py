@@ -278,7 +278,8 @@ def _score(name: str, window: str) -> dict:
         raw = a.fn(s["p1530"], ctx)
     SCORES_DIR.mkdir(parents=True, exist_ok=True)
     tmp = SCORES_DIR / f"{name}.{os.getpid()}.tmp.npy"  # renamed over the score when whole
-    np.save(tmp, evaluate.prepare(raw, ctx, a.neutral, a.transform).astype(np.float32))
+    x = evaluate.prepare(raw, ctx, a.neutral, a.transform, gated=a.gated)
+    np.save(tmp, x.astype(np.float32))
     os.replace(tmp, SCORES_DIR / f"{name}.npy")
     out = {"alpha": name}
     for fill in FILLS:

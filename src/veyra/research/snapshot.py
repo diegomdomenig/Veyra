@@ -62,6 +62,7 @@ import json
 import logging
 import os
 import shutil
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -208,7 +209,8 @@ def cached(p: panel.Panel | None = None) -> dict[str, np.ndarray]:
     if (d / "meta.json").exists():
         return _load_dir(d)
     arrays = build(p)
-    tmp = d.with_name(d.name + ".tmp")
+    # one folder per process: two that build at once must not write into each other's
+    tmp = d.with_name(f"{d.name}.{os.getpid()}.tmp")
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     for k, v in arrays.items():
@@ -216,13 +218,18 @@ def cached(p: panel.Panel | None = None) -> dict[str, np.ndarray]:
     meta = {"version": VERSION, "T": p.T, "N": p.N, "first": str(p.dates[0]),
             "last": str(p.dates[-1]), "sources": _source_stamp()}  # fmt: skip
     (tmp / "meta.json").write_text(json.dumps(meta))
+    if (d / "meta.json").exists():  # another process finished first, and may be mapping it
+        shutil.rmtree(tmp, ignore_errors=True)
+        return _load_dir(d)
     if d.exists():  # a half-deleted old copy
         shutil.rmtree(d)
     os.replace(tmp, d)
     log.info("snapshot: wrote %s", d)
     old = sorted((x for x in ROOT.glob("v*") if x.is_dir() and not x.name.endswith(".tmp")),
                  key=lambda x: x.stat().st_mtime)[:-KEEP]  # fmt: skip
-    for x in old:
+    day = time.time() - 86400
+    left = [x for x in ROOT.glob("v*.tmp") if x.is_dir() and x.stat().st_mtime < day]
+    for x in old + left:  # ``left``: folders of builds that were killed
         shutil.rmtree(x, ignore_errors=True)
     return _load_dir(d)
 

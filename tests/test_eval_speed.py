@@ -14,7 +14,7 @@ import pytest
 from scipy.stats import spearmanr
 from test_alpha_harness import _fund, _panel
 
-from veyra.research import backtest, derived, evaluate, ops
+from veyra.research import backtest, derived, evaluate, ops, risk
 from veyra.research.alphas import Ctx
 
 
@@ -209,26 +209,113 @@ def test_packed_ic_equals_full_width_ic():
     assert a == b
 
 
-def test_backtest_shared_buffers_match_a_plain_run():
+def test_blocked_backtest_matches_a_plain_run():
     rng = np.random.default_rng(4)
     T, N = 120, 40
     ret = np.where(rng.random((T, N)) < 0.9, rng.normal(0, 0.02, (T, N)), np.nan)
     ret = np.asfortranarray(ret)  # the panel's order
     w = ops.cs_scale(rng.normal(size=(T, N)))
+    w[70, 3] = np.nan  # a missing weight holds nothing
     sus = rng.random((T, N)) < 0.05
     dates = np.datetime64("2015-01-01", "D") + np.arange(T)
     spread, impact = rng.random((T, N)) * 1e-3, rng.random((T, N)) * 1e-6
-    shared = {"returns": backtest.prepare_returns(ret), "work": backtest.workspace((T, N))}
-    for kw in ({}, {"lag": 1}, {"suspect": sus}, {"spread": spread, "impact": impact}):
+    shared = {"returns": backtest.prepare_returns(ret)}
+    assert shared["returns"].r.flags.c_contiguous and T % backtest.BLOCK
+    for kw in ({}, {"lag": 1}, {"lag": backtest.BLOCK + 3}, {"suspect": sus},
+               {"spread": spread, "impact": impact}, {"spread": spread}):  # fmt: skip
         for weights in (w, np.asfortranarray(w)):
             a = backtest._run_reference(weights, ret, dates, kw.get("cost_bps", 5.0), 50.0,
                                         kw.get("lag", 0), kw.get("suspect"), kw.get("spread"),
                                         kw.get("impact"), 100e6)  # fmt: skip
             for extra in ({}, shared):
                 b = backtest.run(weights, ret, dates, **kw, **extra)
-                for k in ("net", "gross", "cost", "turnover", "long", "short", "n_long",
-                          "suspect_pnl"):  # fmt: skip
+                for k in ("net", "gross", "cost", "borrow", "turnover", "long", "short",
+                          "n_long", "n_short", "suspect_pnl"):  # fmt: skip
                     np.testing.assert_array_equal(getattr(b, k), getattr(a, k))
+
+
+def _reference_ewm(x, halflife, min_periods=1, max_gap=None):
+    """The original ``ops.ewm``: every column updated on every row."""
+    a = 1.0 - 0.5 ** (1.0 / halflife)
+    b = 1 - a
+    T, N = x.shape
+    out = np.full((T, N), np.nan, dtype=ops.out_dtype(x))
+    num, den, cnt = np.zeros(N), np.zeros(N), np.zeros(N)
+    last = np.full(N, -(10**9))
+    for t in range(T):
+        ok = np.isfinite(x[t])
+        if max_gap is not None:
+            fresh = ok & (t - last - 1 > max_gap)
+            num[fresh] = den[fresh] = cnt[fresh] = 0.0
+            last[ok] = t
+        num = np.where(ok, b * num + a * x[t], num)
+        den = np.where(ok, b * den + a, den)
+        cnt += ok
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[t] = np.where(cnt >= min_periods, num / den, np.nan)
+        if max_gap is not None:
+            out[t, t - last > max_gap] = np.nan
+    return out
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_ewm_matches_the_reference_to_the_bit(dtype):
+    x = _messy(4, T=150, N=30).astype(dtype)
+    x[40:60, :10] = np.nan  # long gaps
+    for hl in (1, 5, 21):
+        for mp in (1, 4):
+            for gap in (None, 0, 3, 30):
+                np.testing.assert_array_equal(
+                    ops.ewm(x, hl, mp, gap), _reference_ewm(x, hl, mp, gap)
+                )
+
+
+def _reference_xs_regress(y, X, mask, groups):
+    """The original ``risk._xs_regress``."""
+    T, k = y.shape[0], len(X)
+    coef, resid = np.full((T, k), np.nan), np.full(y.shape, np.nan, dtype=ops.out_dtype(y))
+    for t in range(T):
+        o = mask[t]
+        if o.sum() < k + 10:
+            continue
+        Y = np.column_stack([y[t, o]] + [x[t, o] for x in X]).astype(np.float64)
+        if groups is None:
+            Y -= Y.mean(axis=0)
+        else:
+            g = groups[t, o].astype(np.int64)
+            g -= g.min()
+            c = np.bincount(g).astype(np.float64)
+            for j in range(k + 1):
+                s = np.bincount(g, weights=Y[:, j])
+                Y[:, j] -= np.divide(s, c, out=np.zeros_like(s), where=c > 0)[g]
+        b, *_ = np.linalg.lstsq(Y[:, 1:], Y[:, 0], rcond=None)
+        coef[t] = b
+        resid[t, o] = Y[:, 0] - Y[:, 1:] @ b
+    return coef, resid
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_style_regression_matches_the_reference_to_the_bit(dtype):
+    rng = np.random.default_rng(8)
+    T, N = 40, 200
+    y, *X = (rng.normal(size=(T, N)).astype(dtype) for _ in range(4))
+    mask = rng.random((T, N)) < 0.6
+    mask[3] = False  # nobody
+    mask[4, 12:] = False  # too few names
+    sic = np.asfortranarray(rng.choice([-1, 10, 11, 50, 73], size=(T, N)).astype(np.int16))
+    for groups in (None, sic):
+        for got, want in zip(risk._xs_regress(y, X, mask, groups),
+                             _reference_xs_regress(y, X, mask, groups), strict=True):  # fmt: skip
+            np.testing.assert_array_equal(got, want)
+
+
+def test_cs_scale_blocks_match_one_pass():
+    x = _messy(5, T=50, N=40).astype(np.float32)
+    x[9, 0] = np.inf
+    for gross in (1.0, 0.5):
+        got = ops.cs_scale(x, gross)
+        np.testing.assert_array_equal(got, ops._cs_scale(x, gross))
+        assert got.dtype == np.float32 and (got[5] == 0).all()
 
 
 def test_ewm_rows_and_weights_rows_match_the_full_arrays():

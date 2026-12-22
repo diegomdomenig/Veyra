@@ -329,15 +329,17 @@ def cs_neutralize(
 
 def cs_scale(x: np.ndarray, gross: float = 1.0) -> np.ndarray:
     """Scale each row so the absolute values sum to ``gross`` (NaN -> 0)."""
+    if x.flags.c_contiguous and x.dtype.kind == "f":  # in blocks of rows, each in the cache
+        out = np.empty(x.shape, dtype=x.dtype)
+        for b0 in range(0, x.shape[0], SCALE_BLOCK):
+            out[b0 : b0 + SCALE_BLOCK] = _cs_scale(x[b0 : b0 + SCALE_BLOCK], gross)
+        return out
+    return _cs_scale(x, gross)  # (the memory order sets the order of the sums: kept)
+
+
+def _cs_scale(x: np.ndarray, gross: float) -> np.ndarray:
     v = np.nan_to_num(x)
-    T = v.shape[0]
-    if v.flags.c_contiguous:  # row sums of |v| without a (T, N) temporary
-        s = np.empty((T, 1))
-        for b0 in range(0, T, SCALE_BLOCK):
-            s[b0 : b0 + SCALE_BLOCK] = np.abs(v[b0 : b0 + SCALE_BLOCK]).sum(
-                axis=1, keepdims=True, dtype=np.float64)  # fmt: skip
-    else:  # (the memory order sets the order of the sums: kept as it was)
-        s = np.abs(v).sum(axis=1, keepdims=True, dtype=np.float64)
+    s = np.abs(v).sum(axis=1, keepdims=True, dtype=np.float64)
     if gross != 1.0:  # (v * 1.0 is v)
         np.multiply(v, gross, out=v)
     pos = s > 0
@@ -346,7 +348,7 @@ def cs_scale(x: np.ndarray, gross: float = 1.0) -> np.ndarray:
     return v
 
 
-SCALE_BLOCK = 64
+SCALE_BLOCK = 16
 
 
 # --------------------------------------------------------------------------- time series
@@ -551,32 +553,32 @@ def ewm(x: np.ndarray, halflife: float, min_periods: int = 1,
     out = np.full((rows.stop - r0, N), np.nan, dtype=dt)
     num = np.zeros(N)
     den = np.zeros(N)
-    cnt = np.zeros(N)
+    cnt = np.zeros(N, dtype=np.int64)
     last = np.full(N, -(10**9))
-    cur = np.full(N, np.nan)  # the mean as of the last row with data
+    cur = np.full(N, np.nan, dtype=dt)  # each column's mean as of its last row with data
     for t in range(rows.stop):
-        ok = np.isfinite(x[t])
-        if ok.any():  # a row without data changes no mean
+        i = np.flatnonzero(np.isfinite(x[t]))  # only the columns with data change
+        if len(i):
+            n, d, c = num[i], den[i], cnt[i]
             if max_gap is not None:
-                fresh = ok & (t - last - 1 > max_gap)
+                fresh = t - last[i] - 1 > max_gap
                 if fresh.any():
-                    num[fresh] = den[fresh] = cnt[fresh] = 0.0
-                last[ok] = t
-            num = np.where(ok, b * num + a * x[t], num)
-            den = np.where(ok, b * den + a, den)
-            cnt += ok
-            if t >= r0:
-                with np.errstate(invalid="ignore", divide="ignore"):
-                    cur = np.where(cnt >= min_periods, num / den, np.nan)
-            else:
-                cur = None  # computed when first needed
+                    n[fresh] = d[fresh] = 0.0
+                    c[fresh] = 0
+                last[i] = t
+            n = b * n + a * x[t][i]
+            d = b * d + a
+            c += 1
+            num[i], den[i], cnt[i] = n, d, c
+            n /= d
+            if min_periods > 1:
+                n[c < min_periods] = np.nan
+            cur[i] = n
         if t >= r0:
-            if cur is None:
-                with np.errstate(invalid="ignore", divide="ignore"):
-                    cur = np.where(cnt >= min_periods, num / den, np.nan)
-            out[t - r0] = cur
+            row = out[t - r0]
+            row[:] = cur
             if max_gap is not None:
-                out[t - r0, t - last > max_gap] = np.nan
+                row[last < t - max_gap] = np.nan
     return out
 
 

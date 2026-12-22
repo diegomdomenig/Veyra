@@ -64,19 +64,15 @@ class Result:
 class Returns:
     """Returns prepared once for many backtests on the same rows (``prepare_returns``)."""
 
-    r: np.ndarray  # (T, N) return, 0 where missing
+    r: np.ndarray  # (T, N) return, 0 where missing, C order
     gr: np.ndarray  # (T, N) 1 + r
 
 
 def prepare_returns(ret: np.ndarray) -> Returns:
-    r = np.nan_to_num(ret)
+    """In C order whatever ``ret``'s (the panel is stored column by column, and ``run`` works
+    row by row: reading its rows across that layout took most of a run's time)."""
+    r = np.ascontiguousarray(np.nan_to_num(ret))
     return Returns(r, 1.0 + r)
-
-
-def workspace(shape: tuple[int, int], dtype=np.float64) -> tuple[np.ndarray, np.ndarray]:
-    """Two (T, N) scratch arrays ``run`` can reuse instead of allocating its temporaries (of
-    the weights' and returns' float type: float32 halves them)."""
-    return np.empty(shape, dtype=dtype), np.empty(shape, dtype=dtype)
 
 
 def _run_reference(
@@ -151,6 +147,20 @@ def _run_reference(
     )
 
 
+BLOCK = 32  # rows per block in ``run`` (cache-sized; the result does not depend on it)
+
+
+def _held_rows(w: np.ndarray, lo: int, hi: int) -> np.ndarray:
+    """Rows lo..hi-1 of the book ``w``, 0 where missing; nothing is held before row 0 (rows
+    below it are 0). Rows without a missing value come back as a view: do not write to it."""
+    v = w[max(lo, 0) : max(hi, 0)]
+    if not np.isfinite(v).all():
+        v = np.nan_to_num(v)
+    if lo >= 0:
+        return v
+    return np.concatenate([np.zeros((min(-lo, hi - lo), w.shape[1]), dtype=w.dtype), v])
+
+
 def run(
     weights: np.ndarray,
     ret: np.ndarray,
@@ -164,81 +174,71 @@ def run(
     impact: np.ndarray | None = None,
     aum: float = 100e6,
     returns: Returns | None = None,
-    work: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> Result:
     """Run the accounting above. ``weights`` and ``ret`` are (T, N) on the same rows.
-    ``returns`` (``prepare_returns(ret)``) and ``work`` (``workspace``) let many runs on the
-    same rows share the prepared returns and scratch memory; the results are the same."""
+    ``returns`` (``prepare_returns(ret)``) lets many runs on the same rows share the prepared
+    returns. Computed in blocks of rows, so its temporaries are small; every per-session sum
+    is over one row, so the blocks change nothing."""
     if weights.shape != ret.shape:
         raise ValueError(f"weights {weights.shape} and returns {ret.shape} differ")
     if not weights.flags.c_contiguous:
         return _run_reference(weights, ret, dates, cost_bps, borrow_bps, lag, suspect, spread,
                               impact, aum)  # fmt: skip
     T, N = weights.shape
-    w = weights if np.isfinite(weights).all() else np.nan_to_num(weights)
-    if lag:
-        held = np.zeros_like(w)
-        held[lag:] = w[:-lag]
-    else:
-        held = w  # never written
     if returns is None:
         returns = prepare_returns(ret)
     r, gr = returns.r, returns.gr
     # scratch in the type the products come out in: float32 for float32 weights and returns
-    dt = np.result_type(held.dtype, r.dtype)
-    ok = work is not None and all(
-        b.shape == (T, N) and b.flags.c_contiguous and b.dtype == dt for b in work
-    )
-    b1, b2 = work if ok else workspace((T, N), dt)
+    dt = np.result_type(weights.dtype, r.dtype)
+    b1, b2 = np.empty((BLOCK, N), dtype=dt), np.empty((BLOCK, N), dtype=dt)
     f8 = np.float64  # every per-session sum in double precision
+    pnl, sus, traded, cost_at_close = np.zeros(T), np.zeros(T), np.empty(T), np.empty(T)
+    short_at_close, long_at_close = np.empty(T), np.empty(T)
+    nl, ns = np.empty(T, dtype=np.intp), np.empty(T, dtype=np.intp)
+    for lo in range(0, T, BLOCK):
+        hi = min(lo + BLOCK, T)
+        sl, x, y = slice(lo, hi), b1[: hi - lo], b2[: hi - lo]
+        held = _held_rows(weights, lo - lag, hi - lag)
+        # P&L over session t (row t) comes from the book held at close t-1 (none before row 0)
+        prev = _held_rows(weights, lo - lag - 1, hi - lag - 1)
+        np.multiply(prev, r[sl], out=x)
+        pnl[sl] = x.sum(axis=1, dtype=f8)
+        if suspect is not None:
+            np.multiply(x, suspect[sl], out=y)
+            sus[sl] = y.sum(axis=1, dtype=f8)
 
-    # P&L over session t (row t) comes from the book held at close t-1 (none before row 0).
-    np.multiply(held[:-1], r[1:], out=b1[1:])
-    b1[:1] = 0.0 * r[:1]
-    pnl = b1.sum(axis=1, dtype=f8)
-    if suspect is not None:
-        np.multiply(b1, suspect, out=b2)
-        sus = b2.sum(axis=1, dtype=f8)
-    else:
-        sus = np.zeros(T)
-
-    # yesterday's book at today's close, before trading, then the trades at close t, per name
-    np.multiply(held[:-1], gr[1:], out=b2[1:])
-    b2[:1] = 0.0 * gr[:1]
-    np.subtract(held, b2, out=b2)
-    q = np.abs(b2, out=b2)
-    traded = q.sum(axis=1, dtype=f8)
-    if spread is not None:
-        if impact is None:
-            np.add(spread, 0.0, out=b1)
-        else:
-            np.multiply(q, aum, out=b1)
-            np.sqrt(b1, out=b1)
-            np.multiply(impact, b1, out=b1)
-            np.add(spread, b1, out=b1)
-        np.nan_to_num(b1, copy=False)
-        cost_at_close = np.multiply(q, b1, out=b1).sum(axis=1, dtype=f8)
-    else:
+        # yesterday's book at today's close, before trading, then the trades at close t
+        np.multiply(prev, gr[sl], out=y)
+        np.subtract(held, y, out=y)
+        q = np.abs(y, out=y)
+        traded[sl] = q.sum(axis=1, dtype=f8)
+        if spread is not None:
+            if impact is None:
+                np.add(spread[sl], 0.0, out=x)
+            else:
+                np.multiply(q, aum, out=x)
+                np.sqrt(x, out=x)
+                np.multiply(impact[sl], x, out=x)
+                np.add(spread[sl], x, out=x)
+            np.nan_to_num(x, copy=False)
+            cost_at_close[sl] = np.multiply(q, x, out=x).sum(axis=1, dtype=f8)
+        np.maximum(np.negative(held, out=x), 0, out=x)
+        short_at_close[sl] = x.sum(axis=1, dtype=f8)
+        long_at_close[sl] = np.maximum(held, 0, out=x).sum(axis=1, dtype=f8)
+        nl[sl] = np.count_nonzero(held > 0, axis=1)
+        ns[sl] = np.count_nonzero(held < 0, axis=1)
+    if spread is None:
         cost_at_close = traded * cost_bps / 1e4
-    short_at_close = np.clip(np.negative(held, out=b1), 0, None, out=b1).sum(axis=1, dtype=f8)
     borrow_at_close = short_at_close * borrow_bps / 1e4 / TRADING_DAYS
-    long_at_close = np.clip(held, 0, None, out=b1).sum(axis=1, dtype=f8)
-    nl, ns = (held > 0).sum(axis=1), (held < 0).sum(axis=1)
 
-    # Charge both in the return of the session that follows the close.
-    cost = np.zeros(T)
-    borrow = np.zeros(T)
-    turnover = np.zeros(T)
-    cost[1:] = cost_at_close[:-1]
-    borrow[1:] = borrow_at_close[:-1]
-    turnover[1:] = traded[:-1]
-    # exposure held over session t: the book of close t-1 (empty before row 0)
-    none = np.zeros(N)
-    long, short = np.empty(T), np.empty(T)
-    long[:1], short[:1] = np.clip(none, 0, None).sum(), np.clip(-none, 0, None).sum()
-    long[1:], short[1:] = long_at_close[:-1], short_at_close[:-1]
-    n_long, n_short = np.zeros(T, dtype=nl.dtype), np.zeros(T, dtype=ns.dtype)
-    n_long[1:], n_short[1:] = nl[:-1], ns[:-1]
+    # Charge both in the return of the session that follows the close, and show the exposure
+    # held over session t: the book of close t-1 (empty before row 0).
+    def after(a: np.ndarray) -> np.ndarray:
+        out = np.zeros_like(a)
+        out[1:] = a[:-1]
+        return out
+
+    cost, borrow = after(cost_at_close), after(borrow_at_close)
     net = pnl - cost - borrow
     return Result(
         dates=dates,
@@ -246,11 +246,11 @@ def run(
         gross=pnl,
         cost=cost,
         borrow=borrow,
-        turnover=turnover,
-        long=long,
-        short=short,
-        n_long=n_long,
-        n_short=n_short,
+        turnover=after(traded),
+        long=after(long_at_close),
+        short=after(short_at_close),
+        n_long=after(nl),
+        n_short=after(ns),
         suspect_pnl=sus,
         meta={
             "cost_bps": "model" if spread is not None else cost_bps,

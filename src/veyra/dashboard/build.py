@@ -14,6 +14,7 @@ import glob
 import json
 import logging
 import math
+import os
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -155,11 +156,14 @@ def data_snapshot() -> list[dict]:
             except Exception as e:  # noqa: BLE001 - one unreadable dataset must not stop the page
                 log.warning("dashboard: %s failed: %r", ds.key, e)
                 cov = {"error": repr(e)[:200]}
-            cache[ds.key] = {"sig": sig, "coverage": cov}
+            else:  # a failure is not kept: measured again at the next build
+                cache[ds.key] = {"sig": sig, "coverage": cov}
         entry["coverage"] = cov
         out.append(entry)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    COVERAGE_CACHE.write_text(json.dumps(cache))
+    tmp = COVERAGE_CACHE.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(cache))
+    os.replace(tmp, COVERAGE_CACHE)
     return out
 
 

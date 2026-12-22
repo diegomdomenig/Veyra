@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from datetime import date
 
 import numpy as np
@@ -119,6 +120,28 @@ def test_cached_snapshot_is_keyed_by_its_panel(tmp_path, monkeypatch):
     os.utime(feats, (1e9, 2e9))
     np.testing.assert_allclose(snapshot.cached(p)["last_1530"][1, 0], 11.3, rtol=1e-6)
     assert len(list((tmp_path / "snap").iterdir())) == 2
+
+
+def test_a_snapshot_another_process_finished_first_is_used(tmp_path, monkeypatch):
+    """Two processes that build at once: the second keeps the first one's folder (it may be
+    memory-mapped by then) and leaves none of its own behind."""
+    p = _panel()
+    feats = tmp_path / "f.parquet"
+    _features([("S", date(2019, 1, 3), 11.2, 360)]).write_parquet(feats)
+    monkeypatch.setattr(snapshot, "features_paths", lambda: [feats])
+    monkeypatch.setattr(snapshot, "ROOT", tmp_path / "snap")
+    real, first = snapshot.build, []
+
+    def build(q):
+        if not first:  # the other process builds and finishes while this one is building
+            first.append(None)
+            first[0] = snapshot.cached(q)
+        return real(q)
+
+    monkeypatch.setattr(snapshot, "build", build)
+    s = snapshot.cached(p)
+    np.testing.assert_array_equal(s["last_1530"], first[0]["last_1530"])
+    assert [d.name for d in (tmp_path / "snap").iterdir()] == [snapshot.cache_dir(p).name]
 
 
 def test_build_command_prints_the_cache_dir(tmp_path, monkeypatch, capsys):
@@ -253,6 +276,21 @@ def test_evaluator_weights_obey_the_1530_rule(data, neutral, halflife, scale):
         _alpha("rev", GOOD["rev_1530"]), p, snap, fd, neutral=neutral, halflife=halflife,
         scale=scale, rows=4, block=21,
     )  # fmt: skip
+
+
+def test_the_weight_check_uses_the_gated_weights(data, monkeypatch):
+    """A gated alpha is checked on the weights it is evaluated with (names outside its subset
+    hold nothing), not on those of the plain alpha."""
+    from veyra.research import evaluate
+
+    p, snap, fd = data
+    seen = []
+    real = evaluate.weights
+    monkeypatch.setattr(evaluate, "weights",
+                        lambda *a, **k: seen.append(k.get("gated")) or real(*a, **k))  # fmt: skip
+    a = _alpha("rev", GOOD["rev_1530"])
+    leak.assert_no_same_day_leak_weights(replace(a, gated=True), p, snap, fd, rows=1, block=0)
+    assert seen and all(seen)
 
 
 def test_close_of_t_exposures_in_the_weights_are_caught(data, monkeypatch):

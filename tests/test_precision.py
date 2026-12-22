@@ -224,8 +224,7 @@ def test_backtest_sums_in_double_on_float32_books():
     r = rng.normal(0, 0.02, (50, 400))
     dates = np.arange(50).astype("datetime64[D]")
     a = backtest.run(w, r, dates)
-    b = backtest.run(w.astype(np.float32), r.astype(np.float32), dates,
-                     work=backtest.workspace(w.shape, np.float32))  # fmt: skip
+    b = backtest.run(w.astype(np.float32), r.astype(np.float32), dates)
     assert b.gross.dtype == np.float64
     np.testing.assert_allclose(b.gross, a.gross, rtol=1e-5, atol=1e-10)
     np.testing.assert_allclose(b.turnover, a.turnover, rtol=1e-5)

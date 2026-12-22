@@ -417,10 +417,11 @@ def assert_no_same_day_leak_weights(
     neutral = neutral or (a.neutral if a else "industry+style")
     scale = scale or (a.scale if a else "rank")
     transform = transform or (a.transform if a else "rank")
+    gated = bool(a and a.gated)
 
     def w(p_: Panel, c: Ctx) -> np.ndarray:
-        x = evaluate.prepare(fn(p_, c), c, neutral, transform)
-        return evaluate.weights(x, c, neutral, halflife, scale)
+        x = evaluate.prepare(fn(p_, c), c, neutral, transform, gated=gated)
+        return evaluate.weights(x, c, neutral, halflife, scale, gated=gated)
 
     return _perturb_rows(w, p, snap, fund, rows, start_row, post_cutoff, seed, rng_seed,
                          "weights", block)  # fmt: skip
@@ -486,6 +487,52 @@ def assert_no_future_rows(
         p2 = replace(p, **cut(fields, t))
         b = _score(fn, p2, cut(snap_b, t), cut(fund_b, t), start_row, cut(seed_b, t))
         _check(base, b, t, f"rows after {t} changed")
+    return t0s
+
+
+def assert_no_future_availability(
+    alpha: Alpha | AlphaFn,
+    p: Panel,
+    snap: Mapping[str, np.ndarray] | None = None,
+    fund: Mapping[str, np.ndarray] | None = None,
+    *,
+    t0: int | list[int] | None = None,
+    start_row: int = 0,
+    seed: Mapping[str, np.ndarray] | None = None,
+    rng_seed: int = 0,
+) -> list[int]:
+    """Assert the score at rows <= t0 does not know which names survive t0 (default: 90%
+    through the panel). ``assert_no_future_rows`` changes values and leaves the missing ones
+    missing, so a score that reads "has a bar tomorrow", tomorrow's membership or industry
+    code, or whether a name lives to the end of the panel passes it. Here a quarter of the
+    names stop after t0 (no bar, snapshot or fundamentals, no membership) and the others get
+    another industry code and suspect flags. Returns the t0 tested.
+
+    Not part of ``check_alpha`` (the gate of ``library.run``): run it by hand."""
+    fn = _fn(alpha)
+    rng = np.random.default_rng(rng_seed)
+    t0s = [int(0.9 * p.T)] if t0 is None else ([t0] if isinstance(t0, int) else list(t0))
+    base = _score(fn, p, snap, fund, start_row, seed)
+    if not any(_varies(base[max(t - 20, 0) : t + 1]) for t in t0s):
+        raise AssertionError("no finite score that varies across names before t0: the test "
+                             "checks nothing")  # fmt: skip
+    for t in t0s:
+        gone = rng.random(p.N) < 0.25
+
+        def stop(a, t=t, gone=gone):
+            y = np.array(a, copy=True)
+            if y.shape == p.ret.shape and y.dtype.kind in "fb":
+                y[t + 1 :, gone] = np.nan if y.dtype.kind == "f" else False
+            return y
+
+        fields = {k: stop(v) for k, v in vars(p).items()
+                  if isinstance(v, np.ndarray) and v.ndim == 2}  # fmt: skip
+        fields["sic2"][t + 1 :] = fields["sic2"][t + 1 :, ::-1] + 1
+        fields["suspect"][t + 1 :] ^= rng.random(p.ret.shape)[t + 1 :] < SUSPECT_FLIP
+        snap2, fund2, seed2 = (None if d is None else {k: stop(np.asarray(v)) for k, v in d.items()}
+                               for d in (snap, fund, seed))  # fmt: skip
+        b = _score(fn, replace(p, **fields), snap2, fund2, start_row, seed2)
+        _check(base, b, t, f"names stopped after {t}")
     return t0s
 
 

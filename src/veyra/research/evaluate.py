@@ -177,9 +177,10 @@ def neutralise(
     if styles:
         return risk.neutralise(x, ctx, base, styles, first_row, rows=rows)
     sl = slice(0, x.shape[0]) if rows is None else rows
-    m = ctx.univ[sl] & np.isfinite(x)
+    m = risk.by_rows(ctx, "univ")[sl] & np.isfinite(x)
     if base == "industry":
-        return ops.cs_demean(x, m, ctx.sic[sl], first_row=max(first_row - sl.start, 0))
+        return ops.cs_demean(x, m, risk.by_rows(ctx, "sic")[sl],
+                             first_row=max(first_row - sl.start, 0))  # fmt: skip
     return ops.cs_demean(x, m)
 
 
@@ -218,7 +219,7 @@ def prepare(
     out = neutralise(t, ctx, neutral)
     if gated:
         done = np.isfinite(out).any(axis=1, keepdims=True)
-        out[done & ctx.univ & ~np.isfinite(out)] = 0.0
+        out[done & risk.by_rows(ctx, "univ") & ~np.isfinite(out)] = 0.0
     return out
 
 
@@ -233,7 +234,7 @@ def neutralise_gated(
     sl = slice(0, x.shape[0]) if rows is None else rows
     out = neutralise(np.where(x != 0, x, np.nan), ctx, neutral, first_row, rows=rows)
     done = np.isfinite(out).any(axis=1, keepdims=True)
-    out[done & (x == 0) & ctx.univ[sl]] = 0.0
+    out[done & (x == 0) & risk.by_rows(ctx, "univ")[sl]] = 0.0
     return out
 
 
@@ -285,7 +286,7 @@ def weights(
             s = s * inverse_vol(ctx)
         return ops.cs_scale(neut(s, ctx, neutral, first_row), 1.0)
     s = ops.ewm(x, halflife, max_gap=gap, rows=rows) if halflife else x[rows]
-    s = np.where(ctx.univ[rows], s, np.nan)
+    s = np.where(risk.by_rows(ctx, "univ")[rows], s, np.nan)
     if scale == "vol":
         s *= inverse_vol(ctx)[rows]
     return ops.cs_scale(neut(s, ctx, neutral, first_row, rows=rows), 1.0)
@@ -483,6 +484,19 @@ def tickers(ids: list[str], on: list) -> list[str | None]:
     return out
 
 
+def _legs(w: np.ndarray, ex: np.ndarray, lo: int, hi: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per row lo..hi-1: the P&L on ``ex`` (returns in excess of the market) of the names
+    held long and of those held short in the book ``w`` of the previous close (none before
+    row 0)."""
+    long, short = np.empty(hi - lo), np.empty(hi - lo)
+    for a in range(lo, hi, backtest.BLOCK):
+        b = min(a + backtest.BLOCK, hi)
+        wp, e = backtest._held_rows(w, a - 1, b - 1), ex[a:b]
+        long[a - lo : b - lo] = (np.maximum(wp, 0) * e).sum(axis=1, dtype=np.float64)
+        short[a - lo : b - lo] = (np.minimum(wp, 0) * e).sum(axis=1, dtype=np.float64)
+    return long, short
+
+
 def attribute_pnl(
     w: np.ndarray, halflife: float, shared: dict, ctx: Ctx, p: Panel, bt: slice, rows: slice
 ) -> dict:
@@ -508,25 +522,48 @@ def attribute_pnl(
     - ``size``: the P&L of the names in each liquidity tercile (63-session dollar volume as of
       the session the weight was decided), its share, return a year and Sharpe.
     - ``clipped``: the gross Sharpe with every daily return winsorised at +-``CLIP_RET``."""
-    b0, b1 = shared["work"]
     r = shared["returns"].r
     lo, hi = rows.start - bt.start, rows.stop - bt.start
     f8 = np.float64  # P&L sums in double precision (the arrays may be float32)
-    b0[:1] = 0.0
-    b0[1:] = w[:-1]  # the book held over each row
-    np.multiply(b0, r, out=b1)
-    wp, c = b0[lo:hi], b1[lo:hi]
     dates = p.dates[rows]
-    g = c.sum(axis=1, dtype=f8)
+    n, N = hi - lo, w.shape[1]
+    liq = ctx.liq_rank(63)
+    g, gc, long_d, short_d = np.empty(n), np.empty(n), np.empty(n), np.empty(n)
+    by_size = {name: (np.empty(n), np.empty(n)) for name in SIZE_BUCKETS}
+    tot, held = np.zeros(N), np.zeros(N, dtype=np.int64)
+    nz, vals = [], []  # position on the window (row * N + column) and value of each non-zero
+    for a in range(lo, hi, backtest.BLOCK):  # blocks of rows: small temporaries, same sums
+        b = min(a + backtest.BLOCK, hi)
+        k = slice(a - lo, b - lo)
+        wp = backtest._held_rows(w, a - 1, b - 1)  # the book held over each row
+        c = wp * r[a:b]
+        g[k] = c.sum(axis=1, dtype=f8)
+        c8 = c.astype(f8)
+        c8[0] += tot  # one running sum down the window, whatever the blocks
+        tot = c8.sum(axis=0)
+        held += np.count_nonzero(wp, axis=0)
+        flat = np.flatnonzero(c)
+        nz.append(flat + (a - lo) * N)
+        vals.append(c.reshape(-1)[flat].astype(f8))
+        long_d[k] = (c * (wp > 0)).sum(axis=1, dtype=f8)
+        short_d[k] = (c * (wp < 0)).sum(axis=1, dtype=f8)
+        # liquidity as of the session the weight was decided (none before the panel starts)
+        first = bt.start + a - 1
+        lq = liq[max(first, 0) : first + b - a]
+        if first < 0:
+            lq = np.concatenate([np.full((1, N), np.nan, dtype=liq.dtype), lq])
+        for name, (a_, b_) in SIZE_BUCKETS.items():
+            m = (lq >= a_) & (lq < b_)
+            by_size[name][0][k] = (c * m).sum(axis=1, dtype=f8)
+            by_size[name][1][k] = np.abs(wp * m).sum(axis=1, dtype=f8)
+        gc[k] = (wp * np.clip(r[a:b], -CLIP_RET, CLIP_RET)).sum(axis=1, dtype=f8)
     total = float(g.sum())
-    n = len(g)
-    T_, N = c.shape
+    nz, vals = np.concatenate(nz), np.concatenate(vals)
 
     # by name
-    tot = c.sum(axis=0, dtype=f8)
     order = [i for i in np.argsort(-np.abs(tot), kind="stable")[:ATTR_TOP] if tot[i] != 0]
-    held = (wp != 0).sum(axis=0)
-    last_held = [int(np.flatnonzero(wp[:, i])[-1]) for i in order]
+    s0 = max(lo - 1, 0)  # first row of ``w`` held on the window, over row s0 + 1
+    last_held = [int(np.flatnonzero(w[s0 : hi - 1, i])[-1]) + s0 + 1 - lo for i in order]
     tick = tickers([p.ids[i] for i in order], [dates[j] for j in last_held])
     names = [
         {"id": p.ids[i], "ticker": tk, "pnl_ann": float(tot[i] / n * ANN),
@@ -535,9 +572,6 @@ def attribute_pnl(
     ]  # fmt: skip
 
     # by name-day
-    flat = c.reshape(-1)
-    nz = np.flatnonzero(flat)
-    vals = flat[nz].astype(f8)
     absv = np.abs(vals)
     k = max(1, math.ceil(ATTR_TOP_Q * len(vals))) if len(vals) else 0
     top = np.argpartition(-absv, k - 1)[:k] if 0 < k < len(vals) else np.arange(len(vals))
@@ -548,19 +582,16 @@ def attribute_pnl(
     sus = p.suspect[rows]
     tick = tickers([p.ids[i] for i in ii], [dates[t] for t in tt])
     name_days = [
-        {"date": str(dates[t]), "id": p.ids[i], "ticker": tk, "weight": float(wp[t, i]),
-         "ret": float(r[lo + t, i]), "pnl": float(c[t, i]), "share": _share(c[t, i], total),
-         "suspect": bool(sus[t, i])}
+        {"date": str(dates[t]), "id": p.ids[i], "ticker": tk,
+         "weight": float(w[lo + t - 1, i]), "ret": float(r[lo + t, i]),
+         "pnl": float(w[lo + t - 1, i] * r[lo + t, i]),
+         "share": _share(w[lo + t - 1, i] * r[lo + t, i], total), "suspect": bool(sus[t, i])}
         for t, i, tk in zip(tt, ii, tick, strict=True)
     ]  # fmt: skip
-    del nz, vals, absv, flat
+    del nz, vals, absv
 
     # by side
-    long_d = (c * (wp > 0)).sum(axis=1, dtype=f8)
-    short_d = (c * (wp < 0)).sum(axis=1, dtype=f8)
-    ex = shared["ex"][lo:hi]
-    long_ex = (np.clip(wp, 0, None) * ex).sum(axis=1, dtype=f8)
-    short_ex = (np.clip(wp, None, 0) * ex).sum(axis=1, dtype=f8)
+    long_ex, short_ex = _legs(w, shared["ex"], lo, hi)
     sides = {
         "long_ann": float(long_ex.mean() * ANN), "short_ann": float(short_ex.mean() * ANN),
         "long_share": _share(long_ex.sum(), long_ex.sum() + short_ex.sum()),
@@ -568,26 +599,12 @@ def attribute_pnl(
         "long_raw_ann": float(long_d.mean() * ANN), "short_raw_ann": float(short_d.mean() * ANN),
     }  # fmt: skip
 
-    # by size (liquidity tercile of the session the weight was decided)
-    liq = ctx.liq_rank(63)
-    lq = np.full((T_, N), np.nan, dtype=liq.dtype)
-    a0 = rows.start - 1
-    lq[max(-a0, 0) :] = liq[max(a0, 0) : rows.stop - 1]
-    size = []
-    for name, (a_, b_) in SIZE_BUCKETS.items():
-        m = (lq >= a_) & (lq < b_)
-        d = (c * m).sum(axis=1, dtype=f8)
-        size.append({
-            "bucket": name, "share": _share(d.sum(), total), "ann": float(d.mean() * ANN),
-            "sharpe": backtest.sharpe(d),
-            "gross_exposure": float(np.abs(wp * m).sum(1, dtype=f8).mean()),
-        })  # fmt: skip
-    del lq
+    size = [
+        {"bucket": name, "share": _share(d.sum(), total), "ann": float(d.mean() * ANN),
+         "sharpe": backtest.sharpe(d), "gross_exposure": float(e.mean())}
+        for name, (d, e) in by_size.items()
+    ]  # fmt: skip
 
-    # clipped returns (overwrites the P&L buffer: last)
-    np.clip(r, -CLIP_RET, CLIP_RET, out=b1)
-    np.multiply(b0, b1, out=b1)
-    gc = b1[lo:hi].sum(axis=1, dtype=f8)
     clipped = {"sharpe_gross": backtest.sharpe(gc), "ann_gross": float(gc.mean() * ANN),
                "ann_gross_unclipped": float(g.mean() * ANN)}  # fmt: skip
     return {
@@ -653,8 +670,8 @@ _BT: dict = {}  # backtest inputs of the last panel and rows evaluated (``_bt_in
 
 def _bt_inputs(p: Panel, mkt: np.ndarray, bt: slice) -> dict:
     """Arrays every backtest of an evaluation on rows ``bt`` shares, built once per process:
-    the prepared returns (``backtest.prepare_returns``), scratch buffers, the returns in
-    excess of the market (for the legs) and the suspect flags."""
+    the prepared returns (``backtest.prepare_returns``), the returns in excess of the market
+    (for the legs) and the suspect flags, all in C order (the panel is column-ordered)."""
     key = (bt.start, bt.stop)
     hit = _BT.get("key") == key and _BT.get("ret") is p.ret and _BT.get("mkt") is mkt
     if not hit:
@@ -663,8 +680,8 @@ def _bt_inputs(p: Panel, mkt: np.ndarray, bt: slice) -> dict:
         dt = ops.out_dtype(ret)  # float32 on a float32 panel (decision 12)
         _BT.update(
             key=key, ret=p.ret, mkt=mkt, returns=backtest.prepare_returns(ret),
-            work=backtest.workspace(ret.shape, dt),
-            ex=np.nan_to_num(ret - mkt[bt, None].astype(dt)),
+            ex=np.ascontiguousarray(np.nan_to_num(ret - mkt[bt, None].astype(dt))),
+            suspect=np.ascontiguousarray(p.suspect[bt]),
         )  # fmt: skip
     return _BT
 
@@ -739,7 +756,7 @@ def _evaluate(
     # --- portfolios
     mkt = ctx.mkt
     shared = _bt_inputs(p, mkt, bt)
-    bt_kw = {"returns": shared["returns"], "work": shared["work"]}
+    bt_kw = {"returns": shared["returns"], "suspect": shared["suspect"]}
     by_h = []
     pnl_cols = {"date": dates}
     results = {}
@@ -747,8 +764,7 @@ def _evaluate(
     w_bg, bg_score, w_h0 = None, None, None  # best-gross and unsmoothed books (attribution)
     for h in halflives:
         w = weights(x, ctx, a.neutral, h, a.scale, first_row=bt.start, rows=bt, gated=a.gated)
-        res = backtest.run(w, p.ret[bt], p.dates[bt], cost_bps=COST_BPS, suspect=p.suspect[bt],
-                           **bt_kw)  # fmt: skip
+        res = backtest.run(w, p.ret[bt], p.dates[bt], cost_bps=COST_BPS, **bt_kw)
         wr = res.window(dates[0], dates[-1])
         results[h] = wr
         st = backtest.stats(wr, mkt[rows])
@@ -783,26 +799,17 @@ def _evaluate(
     h_bg = best_g["halflife"]
 
     # --- sensitivities of the headline configuration
-    lag1 = backtest.run(w_best, p.ret[bt], p.dates[bt], cost_bps=COST_BPS, lag=1,
-                        suspect=p.suspect[bt], **bt_kw)  # fmt: skip
+    lag1 = backtest.run(w_best, p.ret[bt], p.dates[bt], cost_bps=COST_BPS, lag=1, **bt_kw)
     lag1 = lag1.window(dates[0], dates[-1])
     model = None
     if cost_model is not None:
-        model = backtest.run(w_best, p.ret[bt], p.dates[bt], suspect=p.suspect[bt], **bt_kw,
+        model = backtest.run(w_best, p.ret[bt], p.dates[bt], **bt_kw,
                              **{k: v[bt] for k, v in cost_model.items()})  # fmt: skip
         model = model.window(dates[0], dates[-1])
 
     # legs: excess return over the equal-weighted market of each side, earned by the book
     # held at the previous close (none before the first row)
-    buf = shared["work"][0]
-    in_window = slice(lo - bt.start, hi + 1 - bt.start)
-    legs = []
-    for lo_, hi_ in ((0, None), (None, 0)):
-        buf[:1] = 0.0
-        np.clip(w_best[:-1], lo_, hi_, out=buf[1:])
-        np.multiply(buf, shared["ex"], out=buf)
-        legs.append(buf.sum(axis=1, dtype=np.float64)[in_window])
-    long_leg, short_leg = legs
+    long_leg, short_leg = _legs(w_best, shared["ex"], lo - bt.start, hi + 1 - bt.start)
     del w_best
 
     # --- attribution of the gross P&L (best-gross half-life and unsmoothed)

@@ -703,7 +703,7 @@ async function load(refresh = false) {
     if (refresh) M.data = null; // the server rebuilt the alpha map too
     render();
   } catch (e) {
-    $("#built").innerHTML = `<span class="error">Refresh failed: ${String(e.message || e)}</span>`;
+    $("#built").replaceChildren(h("span", { class: "error" }, "Refresh failed: " + String(e.message || e)));
   } finally {
     btn.disabled = false; btn.classList.remove("busy"); btn.lastElementChild.textContent = "Refresh";
   }

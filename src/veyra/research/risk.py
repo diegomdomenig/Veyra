@@ -215,6 +215,13 @@ def exposure(ctx: Ctx, name: str, lag: int = 0) -> np.ndarray:
     return ctx.get(f"style_{name}" if not lag else f"style_{name}_lag{lag}", f)
 
 
+def by_rows(ctx: Ctx, name: str) -> np.ndarray:
+    """``ctx.univ`` or ``ctx.sic`` in C order. The panel is stored column by column; the
+    cross-sectional work goes row by row, and reading a row across that layout costs a cache
+    miss per name."""
+    return ctx.get(f"rows_{name}", lambda: np.ascontiguousarray(getattr(ctx, name)))
+
+
 def _xs_regress(
     y: np.ndarray,
     X: list[np.ndarray],
@@ -230,24 +237,28 @@ def _xs_regress(
     coef = np.full((T, k), np.nan)
     resid = np.full(y.shape, np.nan, dtype=ops.out_dtype(y))
     for t in range(first_row, T):
-        o = mask[t]
-        n = int(o.sum())
+        o = np.flatnonzero(mask[t])
+        n = len(o)
         if n < k + 10:
             continue
-        Y = np.column_stack([y[t, o]] + [x[t, o] for x in X]).astype(np.float64, copy=False)
+        Y = np.empty((n, k + 1))
+        Y[:, 0] = y[t][o]
+        for j, x in enumerate(X, 1):
+            Y[:, j] = x[t][o]
         if groups is not None:
-            g = groups[t, o].astype(np.int64)
+            g = groups[t][o].astype(np.int64)
             g -= g.min()
             c = np.bincount(g).astype(np.float64)
+            c[c == 0] = 1.0  # codes between the groups present: never indexed
             for j in range(k + 1):
-                # codes between the groups present have c = 0: no mean, never indexed
                 s = np.bincount(g, weights=Y[:, j])
-                Y[:, j] -= np.divide(s, c, out=np.zeros_like(s), where=c > 0)[g]
+                s /= c
+                Y[:, j] -= s[g]
         else:
             Y -= Y.mean(axis=0)
         b, *_ = np.linalg.lstsq(Y[:, 1:], Y[:, 0], rcond=None)
         coef[t] = b
-        resid[t, o] = Y[:, 0] - Y[:, 1:] @ b
+        resid[t][o] = Y[:, 0] - Y[:, 1:] @ b
     return coef, resid
 
 
@@ -262,8 +273,8 @@ def neutralise(
     (a slice of the panel's rows), ``x`` holds only those rows, and so does the result."""
     lag = ctx.style_lag if lag is None else lag
     sl = slice(0, x.shape[0]) if rows is None else rows
-    m = ctx.univ[sl] & np.isfinite(x)
-    groups = ctx.sic[sl] if base == "industry" else None
+    m = by_rows(ctx, "univ")[sl] & np.isfinite(x)
+    groups = by_rows(ctx, "sic")[sl] if base == "industry" else None
     X = [exposure(ctx, s, lag)[sl] for s in styles]
     return _xs_regress(x, X, m, groups, max(max(ctx.start_row, first_row) - sl.start, 0))[1]
 
