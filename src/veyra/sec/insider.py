@@ -108,7 +108,7 @@ def download(quarters: list[str] | None = None, force: bool = False) -> list[Pat
 
     Files are written whole (temp file, then rename), so an interrupted run resumes cleanly.
     ``force`` re-downloads, e.g. a quarter the SEC re-posted."""
-    from veyra.sec.client import SecClient
+    from veyra.sec.client import SecClient, check_zip
 
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     with SecClient(max_rps=4) as client:
@@ -119,7 +119,7 @@ def download(quarters: list[str] | None = None, force: bool = False) -> list[Pat
             if path.exists() and not force:
                 continue
             body = client.get_bytes(links[q])
-            zipfile.ZipFile(io.BytesIO(body)).testzip()  # a truncated body raises here
+            check_zip(io.BytesIO(body), links[q])
             tmp = path.with_suffix(".tmp")
             tmp.write_bytes(body)
             tmp.replace(path)

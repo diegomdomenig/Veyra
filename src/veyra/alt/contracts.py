@@ -19,8 +19,7 @@ the report of ``dod_build``).
 **Point in time.** Pages are released at 5 p.m. ET ("FOR RELEASE AT 5 p.m. ET" on every
 pre-2016 page; the post-2016 pages are posted in the late afternoon), after the 15:30
 decision, so an award announced on day d is ``known`` on the next session. Corrections
-("CORRECTION: The contract announced on ...") are kept as their own rows, dated by the page
-that carries them.
+("CORRECTION: The contract announced on ...") restate earlier awards and are skipped.
 
 **Parsing.** A page is a list of paragraphs under agency headings (ARMY, NAVY, AIR FORCE,
 DEFENSE LOGISTICS AGENCY, ...). An award paragraph names one or more awardees
@@ -328,8 +327,7 @@ def parse_page(body: bytes | str) -> tuple[date | None, list[dict]]:
         lead = re.sub(
             r"^On\s+[A-Z][a-z]+\.?\s+\d{1,2}(?:,\s*\d{4})?,\s*(?:the\s+)?", "", t[: m.start()]
         )
-        correction = t.upper().startswith("CORRECTION")
-        if correction:
+        if t.upper().startswith("CORRECTION"):
             continue  # corrections restate earlier awards: not new information
         who = _awardees(lead)
         if not who:

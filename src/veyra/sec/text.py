@@ -457,6 +457,7 @@ def load_raw(path: Path) -> dict:
 
 
 EX13_MANIFEST = RAW / "ex13_manifest.jsonl"
+EX13_PENDING = RAW / "ex13_pending.json"  # filing years with new EX-13s not yet rebuilt
 _EX13_NAME = re.compile(r"(?:ex|exh|exhibit)[-_.]?v?13(?:[-_.]?[0-9])?(?![0-9])", re.I)
 
 
@@ -482,11 +483,12 @@ def ex13_candidates() -> pl.DataFrame:
 def fetch_ex13(workers: int = 6, max_rps: float = MAX_RPS) -> list[int]:
     """Second pass: fetch the EX-13 documents of ``ex13_candidates`` (the filing's
     ``index.json``, then each EX-13 file), add them to the raw files and return the filing
-    years to rebuild (``build(years, rebuild=True)``)."""
+    years to rebuild (``build(years, rebuild=True)``), those an interrupted run left in
+    ``EX13_PENDING`` included. The caller removes that file once they are rebuilt."""
     from veyra.sec.client import NotFound, SecClient
 
     cand = ex13_candidates().with_columns(pl.col("filed").str.to_date())
-    years: set[int] = set()
+    years: set[int] = set(json.loads(EX13_PENDING.read_text())) if EX13_PENDING.exists() else set()
     lock = threading.Lock()
 
     def one(r: dict) -> dict:
@@ -502,14 +504,18 @@ def fetch_ex13(workers: int = 6, max_rps: float = MAX_RPS) -> list[int]:
             return {"accn": r["accn"], "n": 0}
         docs = [{"type": "EX-13", "filename": n, "body": _decode(client.get_bytes(base + n))}
                 for n in names]  # fmt: skip
+        with lock:  # before the raw file and the manifest change
+            if r["filed"].year not in years:
+                years.add(r["filed"].year)
+                ptmp = EX13_PENDING.with_suffix(".tmp")
+                ptmp.write_text(json.dumps(sorted(years)))
+                ptmp.replace(EX13_PENDING)
         path = raw_path(r["accn"], r["filed"])
         raw = load_raw(path)
         raw["docs"] = [d for d in raw["docs"] if d.get("type") != "EX-13"] + docs
         tmp = path.with_suffix(".tmp")
         tmp.write_bytes(gzip.compress(json.dumps(raw).encode("utf-8"), compresslevel=6))
         tmp.replace(path)
-        with lock:
-            years.add(r["filed"].year)
         return {"accn": r["accn"], "n": len(docs)}
 
     log.info("text: EX-13 pass over %d 10-Ks", cand.height)
@@ -669,9 +675,12 @@ def _build_part(ex, year, ft, accns, paths, tgy, rebuild, compact) -> int:
         schema={"accn": pl.String, "customer": pl.String, "pct": pl.Float64,
                 "combined": pl.Boolean, "sentence": pl.String, "section": pl.String},
     )  # fmt: skip
-    for kind, df in (("sections", sec), ("split_status", st), ("customers_stage", cu)):
+    # ``split_status`` last: it says which filings are done, so a run stopped between two of
+    # these files parses them again, and their rows from that run are replaced, not repeated
+    for kind, df in (("sections", sec), ("customers_stage", cu), ("split_status", st)):
         if old[kind] is not None:
-            df = pl.concat([old[kind], df], how="vertical_relaxed")
+            keep = old[kind].filter(~pl.col("accn").is_in(new))
+            df = pl.concat([keep, df], how="vertical_relaxed")
         sort = [c for c in ("cik", "accepted", "accn", "section") if c in df.columns]
         _write(df.sort(sort), _part_path(kind, year, ft))
     return len(new)
@@ -876,6 +885,7 @@ def update(
         years = fetch_ex13()
         if years:
             build(years=years, rebuild=True, workers=workers)
+            EX13_PENDING.unlink(missing_ok=True)
     out["features"] = build_features(workers=workers).height
     out["customers"] = build_customers().height
     return out

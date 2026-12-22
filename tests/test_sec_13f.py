@@ -395,3 +395,13 @@ def test_by_periods_equals_one_pass(n):
     )
     one = H.price_ratios(lf, filings, intervals, closes)
     _same(H.by_periods(H.price_ratios, lf, filings, intervals, closes, n=n), one)
+
+
+def test_known_of_a_missing_date_is_null_not_the_first_session():
+    from veyra.sec.holdings13f_text import first_session_on_or_after
+
+    sess = pl.Series([date(2020, 2, 13), date(2020, 2, 14)])
+    df = pl.DataFrame({"d": [None, date(2020, 2, 13)]}, schema={"d": pl.Date})
+    assert df.select(H.known_after(pl.col("d"), sess))["d"].to_list() == [None, date(2020, 2, 14)]
+    got = df.select(first_session_on_or_after(pl.col("d"), sess))["d"].to_list()
+    assert got == [None, date(2020, 2, 13)]

@@ -75,6 +75,7 @@ from veyra.alt.sponsors import (
     CLEAN_ALT,
     RAW_ALT,
     Matcher,
+    by_date,
     client,
     download_file,
     get_json,
@@ -174,10 +175,7 @@ def _d(s: str | None) -> date | None:
 
 
 def _plus_days_next_session(col: str, days: int) -> pl.Expr:
-    return pl.col(col).map_elements(
-        lambda d: nyse_calendar.next_session(d + timedelta(days=days)) if d else None,
-        return_dtype=pl.Date,
-    )
+    return by_date(pl.col(col), lambda d: nyse_calendar.next_session(d + timedelta(days=days)))
 
 
 # -------------------------------------------------------------------------- Drugs@FDA
@@ -247,9 +245,7 @@ def approvals_known(df: pl.DataFrame) -> pl.DataFrame:
         (pl.col("first_doc_date") - pl.col("action_date")).dt.total_days().alias("doc_lag_days"),
     )
     after_action = known_after("action_date")
-    after_doc = pl.col("first_doc_date").map_elements(
-        lambda d: nyse_calendar.next_session(d) if d else None, return_dtype=pl.Date
-    )
+    after_doc = known_after("first_doc_date")
     lagged = _plus_days_next_session("action_date", UNANNOUNCED_LAG_DAYS)
     # a posted letter within the lag shows the action was public by then; one dated before
     # the action is a data error, and one posted years later (labels re-posted) says

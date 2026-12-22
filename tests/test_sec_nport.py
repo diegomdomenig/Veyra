@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import zipfile
 from datetime import date
 
@@ -257,3 +258,53 @@ def test_effective_filings_and_flow_pressure(staged, monkeypatch):
     assert N.flow_pressure(asof=date(2020, 8, 28), min_funds=1).height == 0  # Q2 not known yet
     eff = N.effective_filings(f, date(2020, 6, 1))
     assert eff["accn"].to_list() == [A1]
+
+
+# ------------------------------------------------------------------------------- downloads
+
+
+def _corrupt_zip() -> bytes:
+    """A complete zip with one flipped byte inside a stored member: only the CRC tells."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("a.tsv", "x" * 100)
+    body = buf.getvalue()
+    i = body.index(b"x" * 100) + 50
+    return body[:i] + b"y" + body[i + 1 :]
+
+
+def test_check_zip_raises_on_a_bad_member_or_a_cut_file():
+    from veyra.sec.client import check_zip
+
+    bad = _corrupt_zip()
+    assert zipfile.ZipFile(io.BytesIO(bad)).testzip() == "a.tsv"  # returned, not raised
+    with pytest.raises(zipfile.BadZipFile, match="CRC error in u: a.tsv"):
+        check_zip(io.BytesIO(bad), "u")
+    with pytest.raises(zipfile.BadZipFile):
+        check_zip(io.BytesIO(bad[:-40]), "u")
+
+
+def test_fetch_zip_never_keeps_a_corrupt_file(tmp_path):
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return None
+
+        def raise_for_status(self):
+            return None
+
+        def iter_bytes(self, n):
+            yield _corrupt_zip()
+
+    class Client:
+        _http = type("H", (), {"stream": staticmethod(lambda *a: Resp())})
+
+        def _gate(self):
+            return None
+
+    path = tmp_path / "2020q1.zip"
+    with pytest.raises(zipfile.BadZipFile):
+        N.fetch_zip(Client(), "u", path)
+    assert not path.exists()  # ``download`` skips a quarter whose zip exists

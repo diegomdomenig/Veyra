@@ -12,6 +12,9 @@ import logging
 import random
 import threading
 import time
+import zipfile
+from pathlib import Path
+from typing import BinaryIO
 
 import httpx
 
@@ -111,6 +114,15 @@ class SecClient:
         delay = min(60.0, 2.0 ** (attempt + 1)) * (0.5 + random.random())
         log.warning("retrying in %.1fs (%s): %s", delay, why, url)
         time.sleep(delay)
+
+
+def check_zip(file: Path | BinaryIO, what: str) -> None:
+    """Raise ``zipfile.BadZipFile`` when a downloaded zip is cut short or a member fails its
+    CRC (``ZipFile.testzip`` only returns the bad member's name)."""
+    with zipfile.ZipFile(file) as z:
+        bad = z.testzip()
+    if bad is not None:
+        raise zipfile.BadZipFile(f"CRC error in {what}: {bad}")
 
 
 def companyfacts_url(cik: str | int) -> str:

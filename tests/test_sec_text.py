@@ -393,3 +393,107 @@ def test_submissions_page_is_fetched_once_and_cached(tmp_path, monkeypatch):
     assert ciks.submissions_page(Client(), "CIK0000000002.json") == {}  # 404 cached as {}
     assert ciks.submissions_page(Client(), "CIK0000000002.json.gz") == {}
     assert len(urls) == 2 and urls[0].endswith("/submissions/CIK0000000001.json")
+
+
+class _InProcess:
+    """Stands in for the process pool of ``build``."""
+
+    def map(self, fn, *its, chunksize=1):
+        return map(fn, *its)
+
+
+def test_build_part_resumes_after_a_stop_between_its_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(text, "CLEAN", tmp_path)
+
+    def parsed(path, compact):
+        return {
+            "accn": path, "accepted_hdr": None, "n_words_doc": 5, "status": {"1": "found"},
+            "sections": [{"section": "1", "source": "10-K", "n_words": 1, "n_headings": 0,
+                          "text": path}],
+            "customers": [{"customer": "Acme", "pct": 12.0, "combined": False, "sentence": "s",
+                           "section": "1"}],
+        }  # fmt: skip
+
+    monkeypatch.setattr(text, "parse_path", parsed)
+    accns = ["a1", "a2"]
+    tgy = pl.DataFrame(
+        {
+            "cik": ["1", "1"], "accn": accns, "form": ["10-K"] * 2, "form_type": ["10-K"] * 2,
+            "filed": [date(2015, 2, 2), date(2015, 2, 3)], "accepted": [None, None],
+            "period": [date(2014, 12, 31)] * 2,
+        },
+        schema_overrides={"accepted": pl.Datetime("us", "UTC")},
+    )  # fmt: skip
+    paths = {a: a for a in accns}
+
+    def part(new):
+        return text._build_part(_InProcess(), 2015, "10-K", new, paths, tgy, False, False)
+
+    def tables():
+        return {
+            k: pl.read_parquet(text._part_path(k, 2015, "10-K"))
+            for k in ("sections", "split_status", "customers_stage")
+        }
+
+    assert part(["a1"]) == 1
+    real = text._write
+    for stop in ("split_status", "customers_stage"):  # stopped before writing this file
+
+        def write(df, path, stop=stop):
+            if stop in str(path):
+                raise KeyboardInterrupt
+            real(df, path)
+
+        monkeypatch.setattr(text, "_write", write)
+        with pytest.raises(KeyboardInterrupt):
+            part(accns)
+    monkeypatch.setattr(text, "_write", real)
+    assert part(accns) == 1
+    for name, t in tables().items():
+        assert t["accn"].to_list() == accns, name  # nothing repeated, nothing lost
+    assert part(accns) == 0
+
+
+def test_ex13_years_stay_pending_until_rebuilt(tmp_path, monkeypatch):
+    for name in ("EX13_MANIFEST", "EX13_PENDING"):
+        monkeypatch.setattr(text, name, tmp_path / name)
+    monkeypatch.setattr(text, "FILINGS_DIR", tmp_path / "filings")
+    path = text.raw_path("0000000001-15-000001", date(2015, 2, 2))
+    path.parent.mkdir(parents=True)
+    path.write_bytes(gzip.compress(json.dumps({"docs": []}).encode()))
+    cand = pl.DataFrame({"accn": ["0000000001-15-000001"], "cik": ["1"], "filed": ["2015-02-02"]})
+    monkeypatch.setattr(text, "ex13_candidates", lambda: cand)
+
+    class Client:
+        def __init__(self, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return None
+
+        def get_bytes(self, url):
+            if url.endswith("index.json"):
+                return b'{"directory": {"item": [{"name": "dex13.htm"}]}}'
+            return b"<html>MD&A</html>"
+
+    monkeypatch.setattr("veyra.sec.client.SecClient", Client)
+    assert text.fetch_ex13(workers=1) == [2015]
+    # stopped before the rebuild: the filing is in the manifest, so it is no longer a candidate
+    monkeypatch.setattr(text, "ex13_candidates", lambda: cand.head(0))
+    assert text.fetch_ex13(workers=1) == [2015]
+    rebuilt = []
+
+    def build(years=None, rebuild=False, workers=8):
+        rebuilt.append((years, rebuild))
+        return {}
+
+    monkeypatch.setattr(text, "build", build)
+    monkeypatch.setattr(text, "download", lambda *a, **k: 0)
+    monkeypatch.setattr(text, "build_features", lambda **k: cand)
+    monkeypatch.setattr(text, "build_customers", lambda: cand)
+    text.update()
+    assert rebuilt == [(None, False), ([2015], True)]
+    assert text.fetch_ex13(workers=1) == []

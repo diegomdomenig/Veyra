@@ -342,3 +342,16 @@ def test_json_gz_roundtrip(tmp_path):
 )
 def test_session_on_or_after(d, expected):
     assert sponsors.session_on_or_after(d) == expected
+
+
+def test_known_after_keeps_nulls():
+    df = pl.DataFrame({"d": [D(2020, 7, 2), None, D(2020, 7, 2)]})
+    # Friday 2020-07-03 was a holiday
+    assert df.select(sponsors.known_after("d"))["d"].to_list() == [
+        D(2020, 7, 6),
+        None,
+        D(2020, 7, 6),
+    ]
+    empty = pl.DataFrame({"d": [None]}, schema={"d": pl.Date})
+    out = empty.select(sponsors.known_after("d"))["d"]
+    assert out.to_list() == [None] and out.dtype == pl.Date

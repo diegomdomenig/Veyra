@@ -533,3 +533,23 @@ def test_missing_month_falls_back_to_daily_files(tmp_path, monkeypatch):
     calls.clear()
     w._scan_month_to_file(2014, 2, str(tset), str(out), "https://example.org")
     assert calls == [None, 5]  # only the missing day is tried again
+
+
+def test_daily_files_of_a_month_with_a_monthly_file_are_not_added_twice(tmp_path, monkeypatch):
+    monkeypatch.setattr(w, "RAW", tmp_path)
+    w.write_json_gz(
+        tmp_path / "pages" / "info.json.gz",
+        {"Foo": {"page_id": 1, "title": "Foo", "redirects": []}},
+    )
+
+    def dump(path, day, views):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame({"title": ["Foo"], "raw_title": ["Foo"], "access": ["desktop"],
+                      "date": [day], "views": [views]}).write_parquet(path)  # fmt: skip
+
+    d = tmp_path / "pagecounts"
+    dump(d / "2020-01.parquet", date(2020, 1, 31), 10)
+    dump(d / "daily" / "2020-01-31.parquet", date(2020, 1, 31), 10)  # fetched before the month
+    dump(d / "daily" / "2020-02-01.parquet", date(2020, 2, 1), 7)
+    v = w.raw_title_views().sort("date")
+    assert v["views"].to_list() == [10, 7]

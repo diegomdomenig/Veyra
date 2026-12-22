@@ -1903,7 +1903,12 @@ def raw_title_views() -> pl.DataFrame:
         orient="row",
     )
     dump_files = sorted((RAW / "pagecounts").glob("????-??.parquet"))
-    dump_files += sorted((RAW / "pagecounts" / "daily").glob("????-??-??.parquet"))
+    months = {f.stem for f in dump_files}  # daily files only for days no monthly file covers
+    dump_files += sorted(
+        f
+        for f in (RAW / "pagecounts" / "daily").glob("????-??-??.parquet")
+        if f.stem[:7] not in months
+    )
     last_dump = None
     if dump_files:
         d = pl.concat([pl.read_parquet(f) for f in dump_files])

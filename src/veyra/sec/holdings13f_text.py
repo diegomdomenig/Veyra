@@ -1035,7 +1035,10 @@ def first_session_on_or_after(d: pl.Expr, sess: pl.Series) -> pl.Expr:
     s = sess.sort()
     return d.map_batches(
         lambda x: pl.Series(
-            [None if i >= len(s) else s[i] for i in s.search_sorted(x, side="left")],
+            [
+                None if v is None or i >= len(s) else s[i]
+                for v, i in zip(x, s.search_sorted(x, side="left"), strict=True)
+            ],
             dtype=pl.Date,
         ),
         return_dtype=pl.Date,

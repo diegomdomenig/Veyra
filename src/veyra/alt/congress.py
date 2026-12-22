@@ -271,7 +271,9 @@ def house_index(years: range | None = None, refresh_last: int = 2) -> pl.DataFra
                 except nm.Gone:
                     continue
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(body)
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_bytes(body)
+                tmp.replace(path)
             with zipfile.ZipFile(path) as z:
                 xml = z.read(f"{y}FD.xml").decode("utf-8-sig")
             for m in re.finditer(r"<Member>(.*?)</Member>", xml, re.S):
@@ -357,7 +359,9 @@ def _file_key(pdf: bytes) -> bytes | None:
 
 
 def _objects(pdf: bytes, key: bytes | None) -> dict[int, tuple[bytes, bytes | None]]:
-    """obj number -> (dictionary text, decoded stream or None)."""
+    """obj number -> (dictionary text, decoded stream or None; None for embedded fonts, which
+    hold no text and are most of the bytes to decrypt)."""
+    fonts = {int(n) for n in re.findall(rb"/FontFile\d?\s+(\d+)\s+0\s+R", pdf)}
     out = {}
     for m in re.finditer(rb"(?:^|[\r\n])(\d+)\s+(\d+)\s+obj\b", pdf):
         num, gen = int(m.group(1)), int(m.group(2))
@@ -368,6 +372,9 @@ def _objects(pdf: bytes, key: bytes | None) -> dict[int, tuple[bytes, bytes | No
             out[num] = (body, None)
             continue
         head = body[:s]
+        if num in fonts:
+            out[num] = (head, None)
+            continue
         start = s + 6
         if body[start : start + 2] == b"\r\n":
             start += 2
@@ -440,9 +447,11 @@ def _lit(s: bytes) -> bytes:
     return bytes(out)
 
 
+_NUM = rb"(?:-|(?<![\d.-]))[\d.]+"  # a match cannot start inside a number: not tried there
 _TOK = re.compile(
     rb"/([A-Za-z0-9_.#+-]+)\s+[\d.]+\s+Tf|<([0-9A-Fa-f\s]*)>|\(((?:\\.|[^\\)])*)\)|"
-    rb"(-?[\d.]+)\s+(-?[\d.]+)\s+T[dD]|(T\*|')|(ET)|(-?[\d.]+\s+){5}(-?[\d.]+)\s+Tm",
+    rb"(" + _NUM + rb")\s+(-?[\d.]+)\s+T[dD]|(T\*|')|(ET)|"
+    rb"(" + _NUM + rb"\s+(?:-?[\d.]+\s+){4})(-?[\d.]+)\s+Tm",
     re.S,
 )
 

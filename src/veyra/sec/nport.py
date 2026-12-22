@@ -101,7 +101,9 @@ def staged(quarter: str) -> bool:
 
 
 def fetch_zip(client, url: str, path: Path) -> Path:
-    """Stream one data set zip to ``path`` (atomic rename); one gated request."""
+    """Stream one data set zip to ``path`` (CRC check, atomic rename); one gated request."""
+    from veyra.sec.client import check_zip
+
     client._gate()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
@@ -110,6 +112,7 @@ def fetch_zip(client, url: str, path: Path) -> Path:
         with tmp.open("wb") as fh:
             for chunk in resp.iter_bytes(1 << 20):
                 fh.write(chunk)
+    check_zip(tmp, url)  # a bad file under ``path`` would never be fetched again
     tmp.replace(path)
     return path
 

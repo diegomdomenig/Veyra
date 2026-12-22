@@ -186,7 +186,7 @@ def _head_last_modified(client, url: str) -> str | None:
 def download(client=None) -> int:
     """Fetch every zip not on disk (and re-check the newest ``REFRESH_LAST``); returns the
     number fetched."""
-    from veyra.sec.client import SecClient
+    from veyra.sec.client import SecClient, check_zip
 
     own = client is None
     client = client or SecClient(max_rps=4)
@@ -204,7 +204,7 @@ def download(client=None) -> int:
                     continue
             body = client.get_bytes(url)
             last_modified = _head_last_modified(client, url)
-            zipfile.ZipFile(io.BytesIO(body)).testzip()
+            check_zip(io.BytesIO(body), url)
             tmp = path.with_suffix(".tmp")
             tmp.write_bytes(body)
             tmp.replace(path)

@@ -35,6 +35,7 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 import httpx
@@ -166,15 +167,18 @@ _EXTRA_LEGAL = {"LLP", "PLLC", "PC", "LLLP", "NA", "N", "A", "USA", "US", "U", "
 def key_words(name: str | None) -> list[str]:
     """Words of a company name used for matching: ``ciks.words`` (no legal forms, share
     classes or parentheticals), "dba"/"fka" tails cut, and trailing USA/US/NA dropped."""
-    if not name:
-        return []
+    return list(_key_words(name)) if name else []
+
+
+@lru_cache(maxsize=1 << 17)  # the bulk files repeat a name on many dates
+def _key_words(name: str) -> tuple[str, ...]:
     s = name.upper()
     s = _SUFFIX.sub(" ", s)
     s = re.sub(r"(?<![A-Z0-9])([A-Z])\.", r"\1", s)  # "L.L.C." -> LLC, "U.S." -> US
     w = ciks.words(s)
     while w and w[-1] in _EXTRA_LEGAL:
         w.pop()
-    return w
+    return tuple(w)
 
 
 def name_key(name: str | None) -> str:
@@ -393,14 +397,23 @@ class NameMatcher:
         self._first_word: dict[str, list[str]] = defaultdict(list)
         for key in self._by_key:
             self._first_word[key.split(" ")[0]].append(key)
-        self._tickers = tickers
-        self._alias = sorted(
-            (
-                (name_key(a.rstrip("=")) or a.rstrip("="), a.endswith("="), t, s, e)
-                for a, t, s, e in ALIASES
-            ),
-            key=lambda x: -len(x[0]),
-        )
+        # ticker -> its segments (security, start, end), the latest end first
+        self._segments: dict[str, list[tuple[str, date, date]]] = defaultdict(list)
+        if tickers is not None:
+            t = tickers.filter(pl.col("ticker").is_in([a[1] for a in ALIASES]))
+            for tk, sid, a, b in (
+                t.select("ticker", "security_id", "start_date", "end_date")
+                .sort("end_date", descending=True, maintain_order=True)
+                .iter_rows()
+            ):
+                self._segments[tk].append((sid, a, b))
+        # first word -> its aliases, the longest first
+        self._alias: dict[str, list[tuple[str, bool, str, date, date]]] = defaultdict(list)
+        for a, t, s, e in ALIASES:
+            k = name_key(a.rstrip("=")) or a.rstrip("=")
+            self._alias[k.split(" ")[0]].append((k, a.endswith("="), t, s, e))
+        for rows in self._alias.values():
+            rows.sort(key=lambda x: -len(x[0]))
         self._by_core: dict[str, list[tuple[str, date, date, str, float]]] = defaultdict(list)
         for key, rows in self._by_key.items():
             core = " ".join(core_words(key.split(" ")))
@@ -425,16 +438,15 @@ class NameMatcher:
     def _resolve_ticker(self, ticker: str, on: date) -> str | None:
         k = (ticker, on)
         if k not in self._ticker_cache:
-            sid = None
-            if self._tickers is not None:
-                t = self._tickers.filter(
-                    (pl.col("ticker") == ticker)
-                    & (pl.col("start_date") <= on + timedelta(days=SLACK_DAYS // 4))
-                    & (pl.col("end_date") >= on - timedelta(days=SLACK_DAYS // 4))
-                ).sort("end_date", descending=True)
-                if t.height:
-                    sid = t["security_id"][0]
-            self._ticker_cache[k] = sid
+            slack = timedelta(days=SLACK_DAYS // 4)
+            self._ticker_cache[k] = next(
+                (
+                    sid
+                    for sid, a, b in self._segments.get(ticker, [])
+                    if a <= on + slack and b >= on - slack
+                ),
+                None,
+            )
         return self._ticker_cache[k]
 
     def _candidates(self, key: str, on: date, core: bool = False) -> str | None:
@@ -457,7 +469,7 @@ class NameMatcher:
         if not kw:
             return None
         key = " ".join(kw)
-        for akey, exact_only, ticker, s, e in self._alias:
+        for akey, exact_only, ticker, s, e in self._alias.get(kw[0], ()):
             if s <= on <= e and (key == akey or (not exact_only and key.startswith(akey + " "))):
                 sid = self._resolve_ticker(ticker, on)
                 if sid:

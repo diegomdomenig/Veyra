@@ -87,7 +87,7 @@ def list_datasets(client) -> list[str]:
 def download(refresh: bool = False) -> pl.DataFrame:
     """Fetch every data set zip not yet on disk (all if ``refresh``) into ``RAW_13F``.
     Zips are written atomically, so an interrupted run resumes where it stopped."""
-    from veyra.sec.client import SecClient
+    from veyra.sec.client import SecClient, check_zip
 
     RAW_13F.mkdir(parents=True, exist_ok=True)
     old = pl.read_parquet(MANIFEST) if MANIFEST.exists() else None
@@ -100,7 +100,7 @@ def download(refresh: bool = False) -> pl.DataFrame:
             if path.exists() and not refresh:
                 continue
             body = client.get_bytes(url)
-            zipfile.ZipFile(io.BytesIO(body)).testzip()  # raises on a truncated download
+            check_zip(io.BytesIO(body), url)
             tmp = path.with_suffix(".tmp")
             tmp.write_bytes(body)
             tmp.replace(path)
@@ -313,7 +313,10 @@ def known_after(filed: pl.Expr, sess: pl.Series) -> pl.Expr:
     s = sess.sort()
     return filed.map_batches(
         lambda d: pl.Series(
-            [None if i >= len(s) else s[i] for i in s.search_sorted(d, side="right")],
+            [
+                None if x is None or i >= len(s) else s[i]
+                for x, i in zip(d, s.search_sorted(d, side="right"), strict=True)
+            ],  # a null sorts first: without the check it would get the first session
             dtype=pl.Date,
         ),
         return_dtype=pl.Date,

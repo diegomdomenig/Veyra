@@ -58,6 +58,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -174,10 +175,17 @@ def read_json_gz(path: Path):
 def known_after(col: str) -> pl.Expr:
     """The first session strictly after the date in ``col`` (an event dated d with no time
     of day is usable from the next session's 15:30 decision)."""
-    return pl.col(col).map_elements(
-        lambda d: nyse_calendar.next_session(d) if d is not None else None,
-        return_dtype=pl.Date,
-    )
+    return by_date(pl.col(col), nyse_calendar.next_session)
+
+
+def by_date(col: pl.Expr, fn: Callable[[date], date]) -> pl.Expr:
+    """``fn`` of a date column, called once per distinct date (null stays null)."""
+
+    def f(s: pl.Series) -> pl.Series:
+        m = {d: fn(d) for d in s.drop_nulls().unique().to_list()}
+        return s.replace_strict(m, default=None, return_dtype=pl.Date)
+
+    return col.map_batches(f, return_dtype=pl.Date)
 
 
 # ------------------------------------------------------------------------- name matching
