@@ -1,6 +1,6 @@
 # Round 4 of the intraday research: the ideas, merged
 
-Written 2026-12-22. Six agents proposed 364 theses (`ideas/*.md`) from the results of round 3 on
+Written 2026-12-22; tested the same day: `summary.md`, `results.md`. Six agents proposed 364 theses (`ideas/*.md`) from the results of round 3 on
 2012-2021 (`digest_2012_2021.md`). This file groups them into 45 families. Nothing here is a result,
 except where a test is named. Expected figures in the idea files are guesses.
 

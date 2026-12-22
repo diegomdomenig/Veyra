@@ -34,7 +34,7 @@ def level(title: str) -> int | None:
 def _all() -> pl.DataFrame:
     """One row per single-ticker analyst article that was not revised over 30 minutes after it
     appeared: name, broker, action, target, level, session and minute it is known, the split factor and
-    the previous close then, and the same broker's previous target on the name (in today's shares),
+    the previous close then (``ref``), and the same broker's previous target on the name (in today's shares),
     its level, and the price then."""
     a = pl.read_parquet(
         config.DATA_DIR / "research" / "intraday" / "r2_earnings" / "analyst_articles.parquet"
@@ -82,7 +82,7 @@ def _all() -> pl.DataFrame:
         side=pl.when(pl.col("action").is_in([1, -1])).then(pl.col("action")).otherwise(0).cast(pl.Int8),
     )  # fmt: skip
     return e.select("security_id", "session", "t", "broker", "action", "side", "pt_dir", "pt_new", "pt0", "ref0", "lev",
-                    "lev0", "late", "id")  # fmt: skip
+                    "lev0", "late", "id", "ref")  # fmt: skip
 
 
 def items(D) -> pl.DataFrame:
