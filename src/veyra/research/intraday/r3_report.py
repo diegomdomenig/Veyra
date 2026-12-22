@@ -22,8 +22,8 @@ LEAST = 200  # trades
 
 INTRO = """# Intraday round 3: results on 2012-2021
 
-*Written by `r3_report` from the ledger of every variant tried. Exploration window only: 2022-2023
-has not been looked at, and 2024-2026 is sealed.*
+*Written by `r3_report` from the ledger of every variant tried. Exploration window only. Thirteen
+trades were checked once on 2022-2023 (`check_2022_2023.md`); 2024-2026 is sealed.*
 
 **How to read the tables**
 
@@ -34,7 +34,7 @@ has not been looked at, and 2024-2026 is sealed.*
 - A negative result with a large t means the opposite trade had the edge.
 - **{n} variants of {k} theses in {f} families** were tried. Among that many, a few reach t = 3 by
   luck alone, so the tables of clearest effects start at t = {strong:g}, and
-  nothing counts as confirmed before its check on 2022-2023.
+  nothing counts as confirmed by this window alone.
 """
 
 

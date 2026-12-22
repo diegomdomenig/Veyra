@@ -2,8 +2,8 @@
 
 Five reviewers went through the repository: the data layer (A), SEC and alternative data (B), the
 research engine (C), the intraday code (D) and the daily alpha libraries (E). Faults that would
-change published or frozen results were **left alone and are listed here**, as decided on
-2026-12-21. Everything else was fixed.
+change published or frozen results were first left alone and listed here. **The owner then approved
+fixing them, and all eleven were fixed on 2026-12-22** (see the end of this page).
 
 Coverage: E read about a quarter of the round-2 library closely;
 most of it, and the dx, rx and ix alpha modules, were not read line by line.
@@ -21,7 +21,7 @@ most of it, and the dx, rx and ix alpha modules, were not read line by line.
 
 Tests after all changes: 1,646 passed, 380 skipped.
 
-## Faults that touch Strategy 1 or published results (nothing applied)
+## Faults that touch Strategy 1 or published results (fixed 2026-12-22)
 
 | # | Fault | Size | Fix |
 |---|---|---|---|
@@ -30,7 +30,7 @@ Tests after all changes: 1,646 passed, 380 skipped.
 | 3 | MA26 (Strategy 1) and MA25 never flag "event tomorrow" on the last row | a live run would never get an MA26 score | take scheduled dates from `releases.parquet` |
 | 4 | IN1 and IN61 (both Strategy 1): when two related owners report the same trade, the lower owner id is kept even if it was filed later. A small look-ahead | 121 of 192,237 purchase lines, 98 of 95,055 gift lines | keep the copy filed first |
 
-## Faults in the data (nothing applied)
+## Faults in the data (fixed 2026-12-22)
 
 | # | Fault | Size |
 |---|---|---|
@@ -61,10 +61,46 @@ Tests after all changes: 1,646 passed, 380 skipped.
 - If a trade-bucket build dies between a month's last day and its assembly, that month is never
   assembled. It did not happen in this build.
 
-## Decisions for the owner
+## What was done on 2026-12-22
 
-1. Fix 1 to 4 now, and score Strategy 1 again? It would no longer match the frozen version.
-2. Fix 5 to 11 before the full library re-run?
-3. Delete the old `u1000` backup folders, and `prof.out` in the repository root (origin unknown)?
-4. Keep three cache files a reviewer wrote into `data/research` (`fs88/switch_v1_2023_*`,
-   `fs88/switchin_v1_2023_*`, `dx_ev2/fb6_measures_v1_2023_*`)? They look like valid builds.
+The owner's decisions: fix all eleven faults, rescore Strategy 1, delete the old backups. AI reading
+waits for more OpenRouter credit.
+
+| # | Fix | Check |
+|---|---|---|
+| 1 | EPS is put on one share basis before quarters are compared (`eps_adj_q`) | Apple's June 2014 quarter, after its 7-for-1 split: -4.07 before, +0.98 now |
+| 2 | Expected dates after the last session get their own row (`research/ahead.py`) | scores on a panel cut in August 2016 equal those of the full panel for FC12, FS90, EA24, EA71 and FC82; 1 to 6 cells differ in `dx_ea_seasonality` |
+| 3 | The last row can be the eve of a macro release; later dates come from the published schedule | 58 of 58 eves flagged, 0 of 58 before |
+| 4 | Of two related owners, the copy filed first is kept, in all five places | unit test; IN1 and IN61 pass the cut-panel test |
+| 5 | 67 common words no longer name a company on their own | wrong matches 39,179 to 0 (USAspending), 487 to 0 (DoD), 3,621 to 0 (lobbying) |
+| 6 | "Less than 5%" is 4.99 | 540 filings changed, nothing else in the table |
+| 7 | A trade a member had already reported counts once | 53,817 to 51,058 trades (the review had counted 2,577 repeats; the rule drops 2,759) |
+| 8 | Only an S-4 filed by the proxy's date decides its side | 23 event rows changed |
+| 9, 10 | O5, EA15, EA17 and IN8 wait until what they read was public | not measured |
+| 11 | Customer and supplier links use each supplier's latest filing | existing tests only; no caller |
+
+**Strategy 1 rescored** on the corrected data. Of its 34 alphas, 29 came out identical. The largest
+change is FC6: gross Sharpe 0.83 to 0.89 on 2012-2023. The same frozen models and settings, walk-forward
+on 2016-2023 (gross / net Sharpe):
+
+| Model | Frozen 2026-12-20 | Rescored |
+|---|---|---|
+| Equal weight | 1.96 / 1.23 | 1.98 / 1.24 |
+| Ridge regression | 1.57 / 0.80 | 1.59 / 0.82 |
+| XGBoost | 1.30 / 0.43 | 1.34 / 0.48 |
+| LightGBM | 1.19 / -0.01 | 1.30 / 0.11 |
+
+A control run on the old scores gives the frozen numbers exactly, so the changes come from the data.
+LightGBM moves the most, but it also moved from -0.01 to 0.17 on nearly equal inputs in the holdout
+run, so its gain is within its own noise. The conclusions stand, and equal weight still wins. The
+frozen files stay as they are, and 2024-2026 was not looked at again.
+
+MA26 needs one more thing before live use: the stored release calendar holds no future payroll or
+CPI dates today, so it has to be refreshed from FRED regularly.
+
+**Deleted:** the `u1000` backups (about 3.8 GB, each with a current version beside it) and `prof.out`
+(a timing profile of one alpha from 2026-12-18). The dashboard still reads
+`alpha_results_u1000_is2012_2019.parquet`, so that file stays. The three cache files stay.
+
+**Seen on the way, not changed:** the SEC events build breaks a few ties in random order, so two
+builds from the same files differ in some hundred of 1.66 million rows.

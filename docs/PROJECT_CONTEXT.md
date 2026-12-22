@@ -27,7 +27,7 @@ So far the platform has:
 |---|---|
 | Data platform (prices, universe, SEC, news, intraday) | Built and validated |
 | Daily alpha library | About 1,580 registered alpha variants; 70 kept for strategies |
-| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 56 of 185 rule families tested on 2012-2021, not yet checked on later years (see §6.2) |
+| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 56 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held (see §6.2) |
 | Daily strategies | Built and compared in-sample; two tested on 2020-21 |
 | Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
@@ -192,7 +192,27 @@ The theses were grouped into 185 rule families. The 56 that hold a top-priority 
 
 What they share: information travels slowly between linked companies; moves with news continue and moves without news reverse; and entering in the opening auction often decides whether a trade survives its costs. Signed order flow added little.
 
-These are in-sample figures, and the versions shown were picked after seeing the results, so expect smaller numbers later. The check on 2022-2023 has not been run. Details: `docs/alpha_research/intraday3/summary_2012_2021.md`.
+These are in-sample figures, and the versions shown were picked after seeing the results.
+
+**The one-time check on 2022-2023 (2026-12-22).** Thirteen trades were fixed in the code beforehand and each run once, with unchanged settings. **Nine held, positive in both years; four did not.** Backtested averages per trade, hedged:
+
+| Trade | 2012-21 gross bp (t) | 2022-23 gross bp (t) | 2022-23 net bp |
+|---|---|---|---|
+| Closest smaller peers of an evening reporter, open to close | 22.8 (8.6) | 31.9 (4.5) | 27.8 |
+| Peers of a large name that moved after hours, open to close | 22.2 (4.6) | 33.2 (3.8) | 28.9 |
+| Insider purchases filed overnight, open to close | 28.1 (7.0) | 34.9 (4.0) | 30.1 |
+| Insider purchases filed during the day, out at the close | 31.7 (7.3) | 55.6 (6.1) | 43.1 |
+| The same, held 3 sessions | 71.7 (4.4) | 117.2 (4.6) | 104.2 |
+| Overnight guidance changes, open to the next close | 35.5 (4.0) | 109.9 (3.1) | 105.1 |
+| Pre-open news the pre-market barely traded, to the close | 19.4 (4.8) | 28.0 (3.0) | 12.5 |
+| Analyst rating changes, ranks 1,001-2,000, open to close | 33.0 (6.0) | 29.0 (2.6) | 24.6 |
+| Fading large gaps without news, to 10:30 (170 trades) | 53.8 (4.2) | 76.8 (1.9) | 63.2 |
+| Resting limit orders, 200 largest names | 5.0 (6.0) | 0.5 (0.4) | -1.5 |
+| Limit orders in the opening auction | 17.0 (5.7) | -6.7 (-1.3) | -15.4 |
+| Short the most noticed names with a high retail share | 10.4 (5.5) | -7.2 (-1.4) | -12.0 |
+| Short attention names that gap up without a new event | 20.1 (3.9) | -21.4 (-1.8) | -26.2 |
+
+Trades on information that spreads slowly held; trades that fade attention or supply liquidity mostly did not. Two of the nine are weak evidence: the gap fade has few trades and loses without its ten best days, and the rating trade has a median near zero. Two years are too few to conclude that the edges grew. Details: `docs/alpha_research/intraday3/check_2022_2023.md` and `summary_2012_2021.md`.
 
 ## 7. Strategies: combining alphas
 
@@ -274,13 +294,15 @@ What this says:
 - **Costs and smoothing.** Unsmoothed, every model's gross Sharpe on the holdout is about 1.2, but trading every signal change costs more than it earns. Smoothing the book (half-life 10 days) cuts trading cost by about three quarters and is what makes the net positive.
 - **How it trades** (equal weight, $10M). It holds about 1,980 stocks, roughly half long and half short, at about $5,000 each. The smoothing nudges almost every position a little each day: about 1,975 names get a trade, but the median trade is about $150. About 430 names make half of a day's traded value, and only about 12 trades a day are $1,000 or more. Daily turnover is about 4% of the book (an average holding of about 50 trading days). Trading costs are about 1% a year and borrow about 0.5%; beta to the market is about zero. A Strategy 1 tab in the local research dashboard shows all of this over time (2026-12-20).
 
+**Data faults fixed, strategy 1 rescored (2026-12-22).** A code review found eleven faults in the data and alphas, four of them touching strategy 1; all are fixed. On the corrected data the same four frozen models give an in-sample (2016-2023) net Sharpe of 1.24 (equal weight, was 1.23), 0.82 (ridge, 0.80), 0.48 (XGBoost, 0.43) and 0.11 (LightGBM, -0.01 when frozen). The conclusions don't change. 2024-2026 was not looked at again, so the table above is the record. Details: `docs/alpha_research/code_review_2026-12-21.md`.
+
 ## 8. What's next
 
 1. **Round 2 wrap-up (next):** the data and point-in-time fixes are applied (rebuild 3); re-run the whole round-2 library on the rebuilt data and choose which alphas to keep; then the remaining priority-A theses whose data is not yet ready.
 2. **Data for the top 2,000: done.** Minute bars, trade features (per day and per 5 minutes) and measured spreads cover the wider universe, and the research caches are rebuilt for 2012-2023.
 3. **Raise alpha quality**: rerun the library on the wider universe and the longer window, and build better general alphas from the data already held, judged by walk-forward validation.
 4. Done as a first pipeline test (strategy 1, §7). Next: better feature sets (more and more diverse alphas), composites, and models judged against the equal-weight baseline.
-5. **Intraday round 3 (in progress):** the 483 theses are grouped into 185 families with common testing rules; the 56 top-priority families that need no paid AI reading are tested on 2012-2021. Next: one check of the chosen versions on 2022-2023, then the other families. Options data when available.
+5. **Intraday round 3 (in progress):** the 483 theses are grouped into 185 families with common testing rules; the 56 top-priority families that need no paid AI reading are tested on 2012-2021, and nine of 13 chosen trades held on 2022-2023. Next: the other 126 families, the three that need AI reading, and combining the nine into an intraday book. Options data when available.
 
 ## 9. Publishing rules (please follow)
 
@@ -320,7 +342,7 @@ Overstating the numbers would undercut that. Don't describe the strategies as pr
 | Alpha results, one page per alpha | `reports/alphas/`, `reports/alpha_library.md` |
 | Relationship alphas | `reports/relations.md`, `reports/relations/` |
 | Daily ideas round | `reports/daily_ideas/summary.md` |
-| Intraday research | `reports/intraday/summary.md`, `reports/intraday/finalists.md`; round 3: `docs/alpha_research/intraday3/summary_2012_2021.md` |
+| Intraday research | `reports/intraday/summary.md`, `reports/intraday/finalists.md`; round 3: `docs/alpha_research/intraday3/summary_2012_2021.md`, `check_2022_2023.md` |
 | LLM experiments | `reports/intraday/jev_news.md`, `reports/llm_text_alphas.md` |
 | Strategy comparisons | `reports/strategies_dx_net_1530.md`, `reports/strategies/` |
 | Pseudo-holdout runs and diagnosis | `reports/pseudo_holdout_log.md`, `reports/pseudo_holdout/` |
