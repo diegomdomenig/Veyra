@@ -13,7 +13,9 @@
   them on a panel whose row t is the 15:30 state.
 
 Names in ``UNTESTABLE`` give no finite score on synthetic data for a check (the check would
-test nothing) and are skipped for it; names in ``KNOWN_FAIL`` fail a check for a known reason
+test nothing) and are skipped for it; a variant of such a family is run, and skipped only when
+it has no score either. ``test_r2_smoke`` calls them all, so a skipped alpha cannot be broken
+unseen. Names in ``KNOWN_FAIL`` fail a check for a known reason
 and are expected to fail (strict: once fixed, the test says so and the entry must go).
 
 Run the slow set with one BLAS thread (``OPENBLAS_NUM_THREADS=1``): the PCA alphas' many small
@@ -35,6 +37,9 @@ T_MID, N_MID = 700, 80  # for alphas with a long warm-up (PCA on 252 sessions, t
 T_LONG, N_LONG = 1300, 80  # look-back cap (longer than 1,008 sessions; low-turnover names)
 CUTS = [100]  # look-back cut row
 CHECKS = ("same_day", "future_rows", "lookback")
+# same-day rows of an alpha whose warm-up ends after the harness's block (rows 251-292 of the
+# short panel): from one row before a 21-session boundary, over two refit periods
+LATE_ROWS = list(range(T - 44, T - 1))
 
 R2 = sorted(n for n in REGISTRY if n.startswith("r2_"))
 # the default run (about a minute): the first alpha of each r2 family (the name up to "__"),
@@ -289,6 +294,20 @@ def _ix_seed(name: str, p) -> dict[str, np.ndarray]:
     return {k: np.abs(rng.normal(1.0, 0.3, p.ret.shape)) for k in IX_KEYS.get(name, ())}
 
 
+def _same_day_rows(a, p, snap, fd, seed) -> int | list[int]:
+    """The harness's default rows, or ``LATE_ROWS`` when the score varies across names on
+    under half of its block and on more of the late rows (LC59, PA3, PA5, PA7, PA15, PR3 and
+    PR46: only the few random rows tested them)."""
+    if p.T != T:
+        return leak.DEFAULT_ROWS
+    x = leak._score(a.fn, p, leak._snap_for(p, snap), fd, 0, seed)
+    n_block, n_late = (
+        sum(bool(leak._varies(x[t])) for t in rows) for rows in (leak.block_rows(T), LATE_ROWS)
+    )
+    late = n_block < leak.DEFAULT_BLOCK / 2 and n_late > n_block
+    return LATE_ROWS if late else leak.DEFAULT_ROWS
+
+
 def _run(name: str, check: str, data) -> None:
     a = REGISTRY[name]
     p, snap, fd, post, known = data
@@ -296,7 +315,8 @@ def _run(name: str, check: str, data) -> None:
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         if check == "same_day":
-            leak.assert_no_same_day_leak(a, p, snap, fd, post_cutoff=post, seed=known)
+            rows = _same_day_rows(a, p, snap, fd, post | known)
+            leak.assert_no_same_day_leak(a, p, snap, fd, rows=rows, post_cutoff=post, seed=known)
         elif check == "future_rows":
             leak.assert_no_future_rows(a, p, snap, fd, seed=post | known)
         else:
@@ -355,7 +375,13 @@ def _builder_module(a) -> str:
 
 @pytest.mark.parametrize(("name", "check"), _params(R2, slow_unless=frozenset(R2_FAST)))
 def test_r2_alpha(name, check, request):
-    _run(name, check, _data(name, check, request))
+    try:
+        _run(name, check, _data(name, check, request))
+    except AssertionError as e:
+        why = UNTESTABLE.get(name.split("__")[0], {}).get(check)
+        if why and "checks nothing" in str(e):
+            pytest.skip(f"untestable on synthetic data, like its family's base: {why}")
+        raise
 
 
 SAMPLED = sorted({n for names in SAMPLE.values() for n in names})

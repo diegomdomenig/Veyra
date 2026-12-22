@@ -3041,7 +3041,7 @@ def _an78_shocks(c: Ctx, thr: float = -3.0):
     nb = _nb(c)
     out = pl.DataFrame({
         "sid": np.arange(len(d), dtype=np.int64), "d": d.astype(np.int64),
-        "col": j.astype(np.int64), "cc": _company(c.p)[j].astype(np.int64),
+        "col": j.astype(np.int64), "cc": _company(c.p, d, j),
         "z": z[d, j].astype(np.float64), "ar": _ar(c)[d, j].astype(np.float64),
         "nb": np.where(d >= 1, nb[np.maximum(d - 1, 0), j], 0).astype(np.float64),
     })  # fmt: skip
@@ -3370,7 +3370,7 @@ def _an79_shocks(c: Ctx, thr: float = 2.5):
     nb = _nb(c)
     S = pl.DataFrame({
         "sid": np.arange(len(d), dtype=np.int64), "d": d.astype(np.int64),
-        "col": j.astype(np.int64), "cc": _company(c.p)[j].astype(np.int64),
+        "col": j.astype(np.int64), "cc": _company(c.p, d, j),
         "z": z[d, j].astype(np.float64),
         "nb": np.where(d >= 1, nb[np.maximum(d - 1, 0), j], 0).astype(np.float64),
     }).with_columns(pl.col("z").sign().cast(pl.Int8).alias("s"))  # fmt: skip
