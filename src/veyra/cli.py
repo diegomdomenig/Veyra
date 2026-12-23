@@ -102,7 +102,11 @@ def build_parser() -> argparse.ArgumentParser:
     sf = ssub.add_parser(
         "facts", help="map securities to CIKs; download XBRL company facts and filing lists"
     )
-    sf.add_argument("--refresh", action="store_true", help="download again files we have")
+    sf.add_argument(
+        "--refresh",
+        action="store_true",
+        help="download again files we have: company facts and submissions pages (filing lists)",
+    )
     ssub.add_parser("build", help="extract facts and build point-in-time fundamentals")
     ssub.add_parser("all", help="facts, then build")
     sfx = ssub.add_parser(
@@ -129,6 +133,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sfs.add_argument("--start", default=None, help="first data-set period to fetch (ISO date)")
     sfs.add_argument("--workers", type=int, default=1, help="parallel downloads")
+    sfs.add_argument(
+        "--refresh",
+        action="store_true",
+        help="fetch the data sets again whose extract was made for an older CIK list",
+    )
     sfs.add_argument("--build-only", action="store_true", help="rebuild from extracts on disk")
     sst = ssub.add_parser("stakes", help="Schedule 13D/13G stakes: rank, fetch, parse")
     sst.add_argument(
@@ -398,6 +407,8 @@ def main(argv: list[str] | None = None) -> None:
         from veyra.sec import ciks, facts, filings, fundamentals
 
         if args.action in ("facts", "all"):
+            if getattr(args, "refresh", False):
+                print(f"submissions pages: {facts.refresh_submissions()}")
             c = ciks.build()
             print(f"security CIKs: {c.height} pairs, {c['security_id'].n_unique()} securities")
             print(facts.download(refresh=getattr(args, "refresh", False)))
@@ -438,7 +449,7 @@ def main(argv: list[str] | None = None) -> None:
             from veyra.sec import fsds
 
             if not args.build_only:
-                fsds.update(start=args.start, workers=args.workers)
+                fsds.update(start=args.start, workers=args.workers, grown=args.refresh)
             print({k: v.height for k, v in fsds.build().items()})
         if args.action == "stakes":
             from veyra.sec import stakes
@@ -449,6 +460,9 @@ def main(argv: list[str] | None = None) -> None:
                 else stakes.update(args.max_priority, args.minutes)
             )
             print(f"13D/13G filings: {out.height}")
+            if args.build_only:
+                left = stakes.warn_missing(args.max_priority).height
+                print(f"current targets not on disk: {left}")
         if args.action == "nport":
             from veyra.sec import nport
 
@@ -547,13 +561,14 @@ def main(argv: list[str] | None = None) -> None:
             matcher = Matcher.load() if mods else None
             for m in mods:
                 m.build(matcher)
-        if args.only == "patent_classes":  # CPC classes and citations (after patents)
+        if args.only in (None, "patent_classes"):  # after patents: classes of the firm patents
             from veyra.alt import patent_classes
 
-            if args.action in ("download", "all"):
+            convert = args.only is not None or not patent_classes.converted()
+            if args.action in ("download", "all") and convert:
                 patent_classes.download()
             if args.action in ("build", "all"):
-                print(patent_classes.build())
+                print(patent_classes.build(convert))
     elif args.command == "wikipedia":
         from veyra.alt import wikipedia
 

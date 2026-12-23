@@ -53,6 +53,7 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -287,11 +288,9 @@ def _manifest() -> dict[str, str]:
 
 
 def _save_manifest(m: dict[str, str]) -> None:
-    p = INDEX_DIR / "manifest.json"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(m, indent=1, sort_keys=True))
-    tmp.replace(p)
+    write_bytes_atomic(
+        INDEX_DIR / "manifest.json", json.dumps(m, indent=1, sort_keys=True).encode()
+    )
 
 
 def download_index(qtrs: Iterable[str] | None = None, client=None, force: bool = False) -> int:
@@ -959,36 +958,12 @@ def load_documents() -> pl.DataFrame:
     return pl.read_parquet(DOCS_PATH)
 
 
-def _get_range(client, url: str, max_bytes: int) -> bytes:
-    """The first ``max_bytes`` of a document (HTTP Range, uncompressed), via the shared
-    client's rate gate. Falls back to the whole document if the range is refused."""
-    import httpx
-
-    from veyra.sec.client import NotFound, SecError
-
-    for attempt in range(4):
-        client._gate()
-        try:
-            r = client._http.get(url, headers={"Range": f"bytes=0-{max_bytes - 1}",
-                                               "Accept-Encoding": "identity"})  # fmt: skip
-        except httpx.HTTPError:
-            continue
-        if r.status_code in (200, 206):
-            return r.content[:max_bytes]
-        if r.status_code == 404:
-            raise NotFound(404, url)
-        if r.status_code not in (429, 500, 502, 503, 504):
-            raise SecError(r.status_code, url)
-        import time
-
-        time.sleep(2.0 * (attempt + 1))
-    raise SecError(503, url)
-
-
 def fetch_lockups(accns: list[tuple[str, str]], client=None, max_bytes: int = 4_000_000,
                   flush_every: int = 25) -> int:  # fmt: skip
     """Parse the lock-up length from each final prospectus (cik, accn) not yet cached: the
     first ``max_bytes`` of the complete submission text. Resumable."""
+    import httpx
+
     from veyra.sec.client import SecClient, SecError
 
     done = set(load_documents()["accn"].to_list())
@@ -1010,8 +985,8 @@ def fetch_lockups(accns: list[tuple[str, str]], client=None, max_bytes: int = 4_
             url = (f"{SEC_WWW}/Archives/edgar/data/{int(cik)}/{accn.replace('-', '')}/"
                    f"{accn}.txt")  # fmt: skip
             try:
-                raw = _get_range(client, url, max_bytes)
-            except SecError as e:
+                raw = client.get_bytes(url, max_bytes)
+            except (SecError, httpx.TransportError) as e:
                 log.warning("lockup %s: %s", accn, e)
                 continue
             days, n = lockup_days(raw.decode("latin-1"))

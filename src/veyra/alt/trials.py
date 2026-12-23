@@ -52,8 +52,8 @@ from veyra.alt.sponsors import (
     get_json,
     known_after,
     read_json_gz,
-    write_json_gz,
 )
+from veyra.ingest.atomic import write_json_gz
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -121,11 +121,11 @@ def download(snapshot: date | None = None, pause: float = 1.3) -> Path:
                 p["pageToken"] = m["token"]
             page = get_json(http, API, p, pause=pause)
             n = m["pages"] + 1
-            write_json_gz(page["studies"], d / f"page_{n:04d}.json.gz")
+            write_json_gz(d / f"page_{n:04d}.json.gz", page["studies"])
             m["pages"], m["token"] = n, page.get("nextPageToken")
             if not m["token"]:
                 m["done"] = True
-            write_json_gz(m, manifest_path)
+            write_json_gz(manifest_path, m)
             if n % 20 == 0:
                 log.info("trials: %d pages", n)
             if m.get("done"):

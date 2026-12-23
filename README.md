@@ -492,7 +492,7 @@ identifiers, so listing holdout coverage does not open the holdout. To add a dat
 
 ```sh
 uv run veyra sec all     # map securities to CIKs, download company facts, build fundamentals
-uv run veyra sec facts   # CIK map + download only (skips files already on disk)
+uv run veyra sec facts   # CIK map + download only (skips files already on disk; --refresh: again)
 uv run veyra sec build   # extract and build from what is on disk, lay items on the panel
 ```
 
@@ -697,7 +697,8 @@ alternatives, buyback, management, engagement). It also marks 13Gâ†’13D and 13Dâ
 drops below 5%. `known` follows the 15:30-ET acceptance rule. `stakes.holders_asof(date)` gives
 the 5%+ holders public on a date. Items-only amendments have no percent, so use `percent_last`.
 Exclude merger and voting-agreement 13Ds (`flag_deal`). Cover pages leave out swaps. The
-`KNOWN_ACTIVISTS` list is hindsight: use it for labels, not signals.
+`KNOWN_ACTIVISTS` list is hindsight: use it for labels, not signals. `--build-only` also counts
+the filings of today's companies that are not on disk (companies added since the last fetch).
 
 **Fund holdings, Form N-PORT** (`veyra.sec.nport`, `uv run veyra sec nport`). From the SEC's
 quarterly N-PORT data sets (late 2019 on): equity positions in shares, mapped by CUSIP or ISIN
@@ -735,7 +736,8 @@ look-ahead.
 
 **Share classes and segments** (`veyra.sec.fsds`, `uv run veyra sec fsds`). From the SEC's
 Financial Statement and Notes data sets: every XBRL fact with its dimensions, 2009 on. Zips are
-streamed, filtered to our CIKs into `data/raw/sec/fsds/extract/`, then deleted.
+streamed, filtered to our CIKs into `data/raw/sec/fsds/extract/`, then deleted. A company added
+to our list later is missing from them: the build warns, and `--refresh` fetches the data sets again.
 `class_shares.parquet` has cover-page and balance-sheet share counts by class.
 `class_map.parquet` maps each class to the line trading it (by TradingSymbol, Massive snapshot
 count or class letter) and checks it against dollar volume. `segments.parquet` has revenue,
@@ -1076,10 +1078,10 @@ session. Symbols map point in time through the ticker map.
 
 ### PatentsView classes and citations (`veyra.alt.patent_classes`)
 
-`uv run veyra health all --only patent_classes`. The CPC tables (current and at issue), CPC
-titles, WIPO fields and the full US citation table (146M rows) are kept in
-`data/raw/alt/patents/patentsview/`, the zips compressed. They are converted in chunks to
-`data/clean/alt/patents/`.
+`uv run veyra health all` (after the patents), or only these with `--only patent_classes`. The
+CPC tables (current and at issue), CPC titles, WIPO fields and the full US citation table (146M
+rows) are kept in `data/raw/alt/patents/patentsview/`, the zips compressed. They are converted
+in chunks to `data/clean/alt/patents/`, by a default run only the first time.
 
 Two tables join them to the firm patents of `veyra.alt.patents`:
 

@@ -90,13 +90,22 @@ def client(timeout: float = 120.0) -> httpx.Client:
     )
 
 
-def download_file(url: str, dest: Path, http: httpx.Client | None = None, retries: int = 5) -> Path:
+def download_file(
+    url: str,
+    dest: Path,
+    http: httpx.Client | None = None,
+    retries: int = 5,
+    refresh: bool = False,
+) -> Path:
     """Stream ``url`` to ``dest`` (resumable through ``dest.part`` and HTTP Range).
-    Skips the download when ``dest`` exists."""
-    if dest.exists():
+    Skips the download when ``dest`` exists, unless ``refresh``: the old file then stays until
+    the new one is whole."""
+    if dest.exists() and not refresh:
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
+    if refresh:  # a part left by an earlier run may be of an older version of the file
+        part.unlink(missing_ok=True)
     own = http is None
     http = http or client(600.0)
     try:
@@ -154,14 +163,6 @@ def get_json(
             time.sleep(pause)
         return r.json()
     raise RuntimeError(f"GET {url} failed after {retries} attempts")
-
-
-def write_json_gz(obj, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with gzip.open(tmp, "wt", encoding="utf-8") as f:
-        json.dump(obj, f)
-    tmp.replace(path)
 
 
 def read_json_gz(path: Path):

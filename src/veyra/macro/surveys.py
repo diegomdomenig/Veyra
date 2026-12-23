@@ -35,6 +35,7 @@ import httpx
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.macro import known as K
 from veyra.macro.xlsx import read_sheets
@@ -77,10 +78,7 @@ def download(refresh: bool = False) -> None:
         r.raise_for_status()
         if name.endswith(".xlsx") and not r.content.startswith(b"PK"):
             raise RuntimeError(f"{name}: not an xlsx (the URL may have moved): {url}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.tmp")
-        tmp.write_bytes(r.content)
-        tmp.replace(path)
+        write_bytes_atomic(path, r.content)
 
 
 def _num(x) -> float | None:

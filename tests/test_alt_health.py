@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
-import io
 import json
 import zipfile
 from datetime import date
@@ -14,6 +12,7 @@ import pytest
 
 from veyra.alt import fda, patents, sponsors, trials
 from veyra.alt.sponsors import Matcher, core, distinctive, norm
+from veyra.ingest.atomic import write_json_gz
 
 D = date
 
@@ -124,7 +123,70 @@ def test_download_file_writes_and_skips(tmp_path):
     assert dest.read_bytes() == b"kept"
 
 
+def test_download_file_refresh_keeps_the_old_file_until_the_new_is_whole(tmp_path, monkeypatch):
+    monkeypatch.setattr(sponsors.time, "sleep", lambda s: None)
+    dest = tmp_path / "f.bin"
+    dest.write_bytes(b"old")
+
+    def down(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    def up(request: httpx.Request) -> httpx.Response:
+        assert "range" not in request.headers  # no resuming of a part of the old version
+        return httpx.Response(200, content=b"new")
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(down)) as http,
+        pytest.raises((httpx.HTTPError, RuntimeError)),
+    ):
+        sponsors.download_file("https://x/f", dest, http, retries=1, refresh=True)
+    assert dest.read_bytes() == b"old"
+    dest.with_name(dest.name + ".part").write_bytes(b"ol")
+    with httpx.Client(transport=httpx.MockTransport(up)) as http:
+        sponsors.download_file("https://x/f", dest, http, refresh=True)
+    assert dest.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("module", ["fda", "bea_io"])
+def test_a_failed_refresh_deletes_nothing(module, tmp_path, monkeypatch):
+    from veyra.alt import bea_io
+
+    mod = {"fda": fda, "bea_io": bea_io}[module]
+    monkeypatch.setattr(mod, "RAW", tmp_path)
+    if module == "fda":
+        files = [fda.bulk_path(ep) for ep in fda.ENDPOINTS]
+    else:
+        files = [tmp_path / n for n in bea_io.ZIPS]
+    for p in files:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"old")
+
+    def fail(url, dest, http=None, retries=5, refresh=False):
+        assert refresh and dest.read_bytes() == b"old"
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(mod, "download_file", fail)
+    monkeypatch.setattr(mod, "client", lambda *a: httpx.Client(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200))))  # fmt: skip
+    with pytest.raises(RuntimeError, match="offline"):
+        mod.download(refresh=True)
+    assert all(p.read_bytes() == b"old" for p in files)
+
+
 # ----------------------------------------------------------------------------------- FDA
+
+
+def test_faers_quarters_are_asked_for_only_when_their_reports_are_in(tmp_path, monkeypatch):
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 7, 20)  # the first quarter is 111 days old
+
+    monkeypatch.setattr(fda, "date", Today)
+    monkeypatch.setattr(fda, "RAW", tmp_path)
+    monkeypatch.setattr(fda, "get_json", lambda *a, **k: None)
+    fda.download_faers(start=date(2025, 7, 1))
+    assert sorted({p.name[:6] for p in (tmp_path / "faers").iterdir()}) == ["2025q3", "2025q4"]
 
 
 def _openfda_zip(path, records):
@@ -328,13 +390,10 @@ def test_weekly_counts_and_pit_citations():
     assert a3["cites_received"] == 1.0
 
 
-def test_json_gz_roundtrip(tmp_path):
+def test_read_json_gz_reads_what_write_json_gz_wrote(tmp_path):
     p = tmp_path / "x" / "a.json.gz"
-    sponsors.write_json_gz({"a": [1, 2]}, p)
+    write_json_gz(p, {"a": [1, 2]})
     assert sponsors.read_json_gz(p) == {"a": [1, 2]}
-    with gzip.open(p, "rt") as f:
-        assert json.load(f) == {"a": [1, 2]}
-    assert io  # keep import used
 
 
 @pytest.mark.parametrize(
@@ -355,3 +414,37 @@ def test_known_after_keeps_nulls():
     empty = pl.DataFrame({"d": [None]}, schema={"d": pl.Date})
     out = empty.select(sponsors.known_after("d"))["d"]
     assert out.to_list() == [None] and out.dtype == pl.Date
+
+
+def test_health_build_refreshes_the_patent_classes_after_the_patents(tmp_path, monkeypatch):
+    """firm_cpc and firm_citation_links follow the name matches in patent_firms, so the
+    default build makes them again; the big tables only once."""
+    from veyra import cli
+    from veyra.alt import patent_classes as pc
+
+    done = []
+    monkeypatch.setattr(sponsors.Matcher, "load", classmethod(lambda cls: None))
+    for m in (fda, trials, patents):
+        monkeypatch.setattr(m, "build", lambda matcher, n=m.__name__: done.append(n))
+    monkeypatch.setattr(pc, "CONVERTED", tmp_path / "converted.json")
+    monkeypatch.setattr(pc, "download", lambda: done.append("download"))
+
+    def convert_all():
+        done.append("convert")
+        pc.CONVERTED.touch()
+        return {}
+
+    monkeypatch.setattr(pc, "convert_all", convert_all)
+    monkeypatch.setattr(pc, "firm_patents", lambda: pl.DataFrame())
+    for name in ("build_firm_cpc", "build_firm_links"):
+        monkeypatch.setattr(pc, name, lambda fp, n=name: done.append(n) or pl.DataFrame())
+    firm = ["build_firm_cpc", "build_firm_links"]
+    cli.main(["health", "build"])
+    assert done[:3] == ["veyra.alt.fda", "veyra.alt.trials", "veyra.alt.patents"]
+    assert done[3:] == ["convert", *firm]
+    done.clear()
+    cli.main(["health", "build"])
+    assert done[3:] == firm  # converted before
+    done.clear()
+    cli.main(["health", "build", "--only", "patents"])
+    assert done == ["veyra.alt.patents"]

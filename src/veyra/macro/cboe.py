@@ -31,6 +31,7 @@ import httpx
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.macro import known as K
 
@@ -77,10 +78,7 @@ def download(refresh: bool = False) -> str:
             log.warning("Cboe %s: %s", name, e)
             kept |= path.exists()
             continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.tmp")
-        tmp.write_bytes(body)
-        tmp.replace(path)
+        write_bytes_atomic(path, body)
     # the stamp is that of the oldest file: a rerun after 17:00 that kept a morning's files
     # must not make their partial row for today look final
     stamp = day_dir / "_fetched_at.txt"
@@ -96,10 +94,7 @@ def download(refresh: bool = False) -> str:
             except httpx.HTTPError as e:
                 log.warning("Cboe %s: %s", f, e)
                 continue
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f".{path.name}.tmp")
-            tmp.write_bytes(body)
-            tmp.replace(path)
+            write_bytes_atomic(path, body)
     return day_dir.name
 
 

@@ -42,6 +42,7 @@ import httpx
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_gz as write_gz  # re-export
 from veyra.qa import nyse_calendar
 from veyra.sec import ciks
 
@@ -111,13 +112,6 @@ def get(
             time.sleep(pause)
         return r
     raise RuntimeError("unreachable")
-
-
-def write_gz(path: Path, body: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(gzip.compress(body, compresslevel=6))
-    tmp.replace(path)
 
 
 def read_gz(path: Path) -> bytes:

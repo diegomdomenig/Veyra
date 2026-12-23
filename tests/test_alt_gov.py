@@ -212,14 +212,15 @@ def test_parse_filing_fields():
     assert lb.parse_filing(b"<not xml", "x") is None
 
 
-def test_parse_zip_and_quarterly_amendment_replaces_original():
+def test_parse_zip_and_quarterly_amendment_replaces_original(caplog):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("1.xml", _ld2())
         z.writestr("2.xml", _ld2(rt="1A", inc="50000.00", signed="6/1/2015 10:00:00 AM"))
         z.writestr("3.xml", _ld2(reg="Boeing", self="Y", sid="9-9", inc="", exp="1000000"))
+        z.writestr("4.xml", b"<not xml")
     df = lb.parse_zip(buf.getvalue())
-    assert df.height == 3
+    assert df.height == 3 and "1 of 4 reports unreadable" in caplog.text
     df = df.with_columns(
         pl.col("signed").dt.date().alias("filing_date"),
         pl.lit(1).alias("quarter"),

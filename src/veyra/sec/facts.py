@@ -14,7 +14,9 @@ from the universe table and each member's CIK history (``veyra.sec.ciks``).
 from __future__ import annotations
 
 import gzip
+import json
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,8 +25,10 @@ import polars as pl
 from tqdm import tqdm
 
 from veyra import config
+from veyra.ingest.atomic import write_gz
 from veyra.ingest.storage import write_parquet_atomic
-from veyra.sec.client import NotFound, SecClient, SecError, companyfacts_url
+from veyra.sec.ciks import SUBMISSIONS_DIR
+from veyra.sec.client import DATA_URL, NotFound, SecClient, SecError, companyfacts_url
 
 log = logging.getLogger(__name__)
 
@@ -60,11 +64,7 @@ def _fetch(client: SecClient, cik: str) -> dict:
     except SecError as e:
         row["status"] = f"error_{e.status}"
         return row
-    path = path_for(cik)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(gzip.compress(body, compresslevel=6))
-    tmp.replace(path)
+    write_gz(path_for(cik), body)
     row["bytes"] = len(body)
     return row
 
@@ -91,4 +91,53 @@ def download(ciks: list[str] | None = None, refresh: bool = False, workers: int 
     write_parquet_atomic(new.sort("cik"), MANIFEST)
     counts = dict(new.filter(pl.col("cik").is_in(ciks)).group_by("status").len().iter_rows())
     log.info("company facts: %s", counts)
+    return counts
+
+
+_MAIN_PAGE = re.compile(r"CIK\d{10}\.json\.gz")
+
+
+def refresh_submissions(folder: Path = SUBMISSIONS_DIR, workers: int = 8) -> dict:
+    """Fetch the submissions pages on disk again. ``ciks.submissions_page`` keeps a page for
+    good, so the filing lists end on the day of each company's first fetch. A main page lists
+    the newest filings; as it fills, older ones move to its extra pages, so an extra page on
+    disk is fetched again when the main page now gives another number of filings for it. A
+    page that cannot be fetched keeps its old content. Returns counts by outcome."""
+    pages = sorted(p for p in folder.glob("CIK*.json.gz") if _MAIN_PAGE.fullmatch(p.name))
+    log.info("submissions: %d main pages to fetch again", len(pages))
+
+    def fetch(client: SecClient, path: Path) -> bytes | None:
+        try:
+            return client.get_bytes(f"{DATA_URL}/submissions/{path.name.removesuffix('.gz')}")
+        except NotFound:
+            return None
+        except SecError as e:
+            log.warning("submissions: %s", e)
+            return None
+
+    def one(client: SecClient, path: Path) -> tuple[bool, int]:
+        body = fetch(client, path)
+        if body is None:
+            return False, 0
+        extra = 0
+        for f in (json.loads(body).get("filings") or {}).get("files") or []:
+            p = folder / f"{f['name']}.gz"
+            if not p.exists():
+                continue  # fetched when it is first needed
+            n = len(json.loads(gzip.decompress(p.read_bytes())).get("form") or [])
+            if n != f.get("filingCount"):
+                new = fetch(client, p)
+                if new is None:  # the old pair still fits together
+                    return False, extra
+                write_gz(p, new)
+                extra += 1
+        write_gz(path, body)
+        return True, extra
+
+    with SecClient() as client, ThreadPoolExecutor(max_workers=workers) as ex:
+        done = list(tqdm(ex.map(lambda p: one(client, p), pages), total=len(pages),
+                         desc="submissions"))  # fmt: skip
+    counts = {"main": sum(ok for ok, _ in done), "extra": sum(n for _, n in done),
+              "kept": sum(not ok for ok, _ in done)}  # fmt: skip
+    log.info("submissions: %s", counts)
     return counts

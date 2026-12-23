@@ -53,6 +53,7 @@ from pathlib import Path
 import polars as pl
 
 from veyra.benzinga import common
+from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -102,11 +103,7 @@ def _manifest(raw_dir: Path) -> dict:
 
 
 def _save_manifest(raw_dir: Path, man: dict) -> None:
-    p = raw_dir / MANIFEST
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(man, indent=1, sort_keys=True))
-    tmp.replace(p)
+    write_bytes_atomic(raw_dir / MANIFEST, json.dumps(man, indent=1, sort_keys=True).encode())
 
 
 def is_final(m: date, fetched_at: str | None) -> bool:

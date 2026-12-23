@@ -140,6 +140,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_bytes_atomic, write_json_gz
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.qa import nyse_calendar
 
@@ -180,6 +181,7 @@ WIKI_CODES = {"en.wikipedia", "en.m.wikipedia"}
 # ``known_lag2`` uses d + 2 for a robustness check. Evidence: PUBLICATION_NOTE.
 KNOWN_LAG_DAYS = 1
 CONSERVATIVE_LAG_DAYS = 2
+PUBLISHED_AFTER_DAYS = 14  # a daily file still missing after this will not come
 PUBLICATION_NOTE = (
     "Measured 2026-12-11. A UTC day d ends at 19:00/20:00 New York time on d; a decision at "
     "15:30 New York on d+1 is 19:30/20:30 UTC on d+1. (1) Daily dump files "
@@ -287,13 +289,6 @@ def api_http() -> Http:
     User-Agent has no contact details to a few requests a minute per IP (429 with
     Retry-After 20-60s, measured 2026-12-11), so these calls go one at a time, slowly."""
     return Http(max_rps=API_RPS, max_retries=30)
-
-
-def write_json_gz(path: Path, obj: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(gzip.compress(json.dumps(obj).encode(), compresslevel=6))
-    tmp.replace(path)
 
 
 def read_json_gz(path: Path) -> object:
@@ -1703,7 +1698,7 @@ def _scan_month_to_file(
         "seconds": round(time.time() - t0),
         "done": datetime.now(UTC).isoformat(),
     }
-    (out.parent / f"{out.stem}.json").write_text(json.dumps(side, indent=1))
+    write_bytes_atomic(out.parent / f"{out.stem}.json", json.dumps(side, indent=1).encode())
     return df.height
 
 
@@ -1711,7 +1706,8 @@ def _month_from_days(
     year: int, month: int, wanted: set[str], host: str, d: Path
 ) -> tuple[pl.DataFrame, list[str]]:
     """A month built from its daily files (for months with no monthly file), and the days
-    with no file anywhere (source outages: 2013-10-23/24; 2014-12-03/04/24/25/31). Each
+    with no file anywhere (source outages: 2013-10-23/24; 2014-12-03/04/24/25/31; a recent
+    day without a file is one not published yet, an error). Each
     day is kept under ``pagecounts/days/`` so an interrupted month resumes."""
     parts = d / "days"
     h = titles_hash(wanted)
@@ -1723,6 +1719,9 @@ def _month_from_days(
             try:
                 df = scan_month(year, month, wanted, day=day.day, host=host)
             except FileNotFoundError:
+                if day >= datetime.now(UTC).date() - timedelta(days=PUBLISHED_AFTER_DAYS):
+                    # not published yet: a month written without it would count as done for good
+                    raise RuntimeError(f"{day}: no file yet; run this month again later") from None
                 log.warning("%s: no daily file on any host; day left out", day)
                 missing.append(f"{day}")
                 day += timedelta(days=1)

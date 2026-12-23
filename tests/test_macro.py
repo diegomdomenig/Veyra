@@ -285,6 +285,27 @@ def test_a_short_observation_answer_is_an_error_not_a_complete_series():
         F._observations(short, "X", "a", "b")
 
 
+def test_a_short_release_calendar_is_an_error_and_is_not_cached(monkeypatch, tmp_path):
+    import pytest
+
+    monkeypatch.setattr(C, "RAW_RELEASES", tmp_path)
+
+    class Client:
+        def __init__(self, *pages):
+            self.pages = list(pages)
+
+        def get(self, endpoint, **params):
+            return {} if endpoint == "release" else self.pages.pop(0)
+
+    one = {"count": 2, "release_dates": [{"date": "2010-01-01"}]}
+    with pytest.raises(F.FredError):
+        C.download_release_dates(Client(one, {"count": 2, "release_dates": []}), [10])
+    assert list(tmp_path.iterdir()) == []
+    C.download_release_dates(Client(one, one), [10])
+    C.download_release_dates(Client({"count": 0, "release_dates": []}), [11])  # none at all
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["10.json.gz", "11.json.gz"]
+
+
 def test_update_of_one_series_rebuilds_the_tables_from_every_cached_series(monkeypatch, tmp_path):
     from veyra.macro import pipeline as PL
 
@@ -298,9 +319,9 @@ def test_update_of_one_series_rebuilds_the_tables_from_every_cached_series(monke
                 "observation_end": "2010-01-01"}  # fmt: skip
         obs = {"date": "2010-01-01", "value": "1.5", "realtime_start": "2010-02-05",
                "realtime_end": "9999-12-31"}  # fmt: skip
-        F._write_gz(F.raw_path(sid, "series"), {"series": meta, "release": {"id": None}})
-        F._write_gz(F.raw_path(sid, "vintagedates"), ["2010-02-05"])
-        F._write_gz(F.raw_path(sid, "observations"), {"chunks": [{"observations": [obs]}]})
+        F.write_json_gz(F.raw_path(sid, "series"), {"series": meta, "release": {"id": None}})
+        F.write_json_gz(F.raw_path(sid, "vintagedates"), ["2010-02-05"])
+        F.write_json_gz(F.raw_path(sid, "observations"), {"chunks": [{"observations": [obs]}]})
     monkeypatch.setattr(F, "download_all", lambda ids, refresh: {})
     for m in (PL.calendar, PL.cboe, PL.surveys, PL.margin):
         monkeypatch.setattr(m, "build", lambda **k: None)

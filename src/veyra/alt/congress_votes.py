@@ -99,8 +99,9 @@ def congress_of(d: date) -> int:
 
 def download(refresh: bool = False, last_congress: int | None = None) -> pl.DataFrame:
     """Fetch Voteview files, legislator and committee JSON, and every committee-membership
-    snapshot not yet on disk. ``refresh`` re-fetches the files that change (the current
-    Congress's votes, members, roll calls and the legislator JSON)."""
+    snapshot not yet on disk. ``refresh`` re-fetches the files that change (the votes of the
+    current Congress and of the one before, whose last votes come after its last download;
+    members, roll calls and the legislator JSON)."""
     last = last_congress or congress_of(date.today())
     with nm.client(timeout=300.0) as c:
         for name in ("members/HSall_members.csv", "rollcalls/HSall_rollcalls.csv"):
@@ -110,7 +111,7 @@ def download(refresh: bool = False, last_congress: int | None = None) -> pl.Data
         for n in range(FIRST_CONGRESS, last + 1):
             for ch in ("H", "S"):
                 dest = VV_DIR / "votes" / f"{ch}{n}_votes.csv.gz"
-                if dest.exists() and not (refresh and n == last):
+                if dest.exists() and not (refresh and n >= last - 1):
                     continue
                 try:
                     body = nm.get(c, f"{VOTEVIEW}/votes/{ch}{n}_votes.csv", pause=PAUSE).content

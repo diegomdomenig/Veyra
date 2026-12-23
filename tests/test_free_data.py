@@ -136,10 +136,11 @@ CSV = (
 )
 
 
-def test_adv_csv_reader_handles_quoted_newlines_and_ragged_rows():
+def test_adv_csv_reader_handles_quoted_newlines_and_ragged_rows(caplog):
     frames = list(adv.read_csv_columns(io.BytesIO(CSV), {"FilingID": "id", "1A": "name", "X": "x"}))
     df = pl.concat(frames)
     assert df["id"].to_list() == ["1", "2"]  # the short row is skipped
+    assert "1 rows with a wrong field count" in caplog.text
     assert df["name"].to_list() == ["ALPHA CAPITAL, LLC", "multi\nline"]
     assert df["x"].is_null().all()
 
@@ -477,3 +478,40 @@ def test_merger_parse_reply_coerces_types():
     assert d["premium_pct"] == 27.0
     assert d["deal_value_usd_m"] is None and d["target"] is None and d["acquirer"] is None
     assert mt.parse_reply("no json")["is_merger_agreement"] is None
+
+
+def test_vote_refresh_also_asks_for_the_congress_that_ended(tmp_path, monkeypatch):
+    votes = tmp_path / "votes"
+    votes.mkdir()
+    for n in range(congress_votes.FIRST_CONGRESS, 121):
+        for ch in ("H", "S"):
+            (votes / f"{ch}{n}_votes.csv.gz").write_bytes(b"old")
+    asked = []
+
+    class Answer:
+        content = b"new"
+
+    def get(c, url, pause=0.0):
+        asked.append(url.rsplit("/", 1)[-1])
+        return Answer
+
+    for name in ("VV_DIR", "LEG_DIR", "HIST_DIR"):
+        monkeypatch.setattr(congress_votes, name, tmp_path)
+    monkeypatch.setattr(congress_votes.nm, "get", get)
+    monkeypatch.setattr(congress_votes, "membership_commits", lambda c: [])
+    monkeypatch.setattr(congress_votes, "write_manifest", lambda: None)
+    congress_votes.download(refresh=True, last_congress=120)
+    got = [x for x in asked if x.endswith("_votes.csv")]
+    assert got == ["H119_votes.csv", "S119_votes.csv", "H120_votes.csv", "S120_votes.csv"]
+
+
+def test_append_logs_tolerate_a_line_cut_by_a_crash(tmp_path, monkeypatch):
+    from veyra.sec import holdings13f, holdings13f_text, merger_terms
+
+    p = tmp_path / "log.jsonl"
+    p.write_text('{"cusip": "1", "answer": {}, "accession": "a", "accn": "b"}\n{"cusip": "2", "an')
+    monkeypatch.setattr(holdings13f, "OPENFIGI_CACHE", p)
+    monkeypatch.setattr(holdings13f_text, "MISSING_LOG", p)
+    assert holdings13f._figi_cache() == {"1": {}}
+    assert holdings13f_text._missing() == {"a"}
+    assert list(merger_terms.responses(p)) == ["b"]

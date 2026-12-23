@@ -56,6 +56,7 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import read_jsonl, write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -102,9 +103,7 @@ def download(refresh: bool = False) -> pl.DataFrame:
                 continue
             body = client.get_bytes(url)
             check_zip(io.BytesIO(body), url)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_bytes(body)
-            tmp.replace(path)
+            write_bytes_atomic(path, body)
             rows.append(
                 {"file": path.name, "url": url, "bytes": len(body), "fetched_at": datetime.now(UTC)}
             )
@@ -822,16 +821,7 @@ OPENFIGI_RPM = 24  # requests per minute without a key (documented limit: 25)
 
 
 def _figi_cache() -> dict[str, dict]:
-    import json
-
-    out: dict[str, dict] = {}
-    if OPENFIGI_CACHE.exists():
-        with OPENFIGI_CACHE.open(encoding="utf-8") as fh:
-            for line in fh:
-                if line.strip():
-                    r = json.loads(line)
-                    out[r["cusip"]] = r["answer"]
-    return out
+    return {r["cusip"]: r["answer"] for r in read_jsonl(OPENFIGI_CACHE)}
 
 
 def openfigi(cusips: list[str], max_minutes: float = 30.0) -> pl.DataFrame:

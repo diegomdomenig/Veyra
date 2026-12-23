@@ -54,6 +54,7 @@ from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
 from veyra import config
 from veyra.alt import names as nm
+from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -270,10 +271,7 @@ def house_index(years: range | None = None, refresh_last: int = 2) -> pl.DataFra
                     body = nm.get(c, f"{HOUSE}/financial-pdfs/{y}FD.zip", pause=1.0).content
                 except nm.Gone:
                     continue
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_name(path.name + ".tmp")
-                tmp.write_bytes(body)
-                tmp.replace(path)
+                write_bytes_atomic(path, body)
             with zipfile.ZipFile(path) as z:
                 xml = z.read(f"{y}FD.xml").decode("utf-8-sig")
             for m in re.finditer(r"<Member>(.*?)</Member>", xml, re.S):
@@ -575,11 +573,7 @@ def house_download(years: range | None = None, workers: int = 1, limit: int | No
             pdf = nm.get(c, f"{HOUSE}/ptr-pdfs/{y}/{d}.pdf", pause=1.0).content
         except nm.Gone:
             pdf = b"#MISSING"
-        path = _house_pdf_path(y, d)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_bytes(pdf)  # PDFs are compressed already
-        tmp.replace(path)
+        write_bytes_atomic(_house_pdf_path(y, d), pdf)  # PDFs are compressed already
         return pdf.startswith(b"%PDF")
 
     n = 0

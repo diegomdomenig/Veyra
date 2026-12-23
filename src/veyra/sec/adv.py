@@ -209,7 +209,7 @@ def read_csv_columns(
     """Stream a CSV (bytes) and yield frames of the wanted ``columns`` (source -> output
     name), all strings. Python's csv module is used because some ADV tables hold quoted line
     breaks and stray quotes that trip fast parsers. Missing columns come back null; rows
-    with the wrong field count are skipped."""
+    with the wrong field count are skipped and counted in the log."""
     text = io.TextIOWrapper(stream, encoding="latin-1", newline="")
     r = csv.reader(text)
     try:
@@ -219,9 +219,10 @@ def read_csv_columns(
     idx = {out: (header.index(src) if src in header else None) for src, out in columns.items()}
     width = len(header)
     buf: dict[str, list] = {k: [] for k in idx}
-    n = 0
+    n = skipped = 0
     for row in r:
         if len(row) != width:
+            skipped += 1
             continue
         for k, i in idx.items():
             v = row[i].strip() if i is not None else ""
@@ -232,6 +233,8 @@ def read_csv_columns(
             buf, n = {k: [] for k in idx}, 0
     if n:
         yield pl.DataFrame(buf, schema={k: pl.String for k in idx})
+    if skipped:
+        log.warning("adv: %d rows with a wrong field count left out", skipped)
 
 
 def _read(prefix: str, columns: dict[str, str]) -> pl.DataFrame:

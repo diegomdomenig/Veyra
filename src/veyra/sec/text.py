@@ -50,6 +50,7 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import read_jsonl, write_bytes_atomic, write_gz, write_json_gz
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -110,10 +111,7 @@ def _page(client, name: str) -> dict:
     except NotFound:
         body = b"{}"
     p = PAGES_DIR / f"{name}.gz"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_bytes(gzip.compress(body))
-    tmp.replace(p)
+    write_gz(p, body)
     return json.loads(body or b"{}")
 
 
@@ -365,11 +363,7 @@ def fetch_one(client, row: dict) -> dict:
         "accn": accn, "cik": cik, "form": form, "filed": rec["filed"], "source": source,
         "url": url, "accepted_hdr": accepted, "docs": docs,
     }  # fmt: skip
-    path = raw_path(accn, row["filed"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(gzip.compress(json.dumps(out).encode("utf-8"), compresslevel=6))
-    tmp.replace(path)
+    write_json_gz(raw_path(accn, row["filed"]), out)
     return rec | {"status": "ok", "source": source, "n_docs": len(docs), "bytes": len(body)}
 
 
@@ -472,10 +466,8 @@ def ex13_candidates() -> pl.DataFrame:
     bad = st.filter(
         (pl.col("section") == "7") & pl.col("status").is_in(["by_reference", "short", "missing"])
     ).select("accn")
-    done = (
-        pl.read_ndjson(EX13_MANIFEST).select("accn")
-        if EX13_MANIFEST.exists()
-        else pl.DataFrame(schema={"accn": pl.String})
+    done = pl.DataFrame(
+        {"accn": [r["accn"] for r in read_jsonl(EX13_MANIFEST)]}, schema={"accn": pl.String}
     )
     return prim.join(bad, on="accn").join(done, on="accn", how="anti")
 
@@ -507,15 +499,11 @@ def fetch_ex13(workers: int = 6, max_rps: float = MAX_RPS) -> list[int]:
         with lock:  # before the raw file and the manifest change
             if r["filed"].year not in years:
                 years.add(r["filed"].year)
-                ptmp = EX13_PENDING.with_suffix(".tmp")
-                ptmp.write_text(json.dumps(sorted(years)))
-                ptmp.replace(EX13_PENDING)
+                write_bytes_atomic(EX13_PENDING, json.dumps(sorted(years)).encode())
         path = raw_path(r["accn"], r["filed"])
         raw = load_raw(path)
         raw["docs"] = [d for d in raw["docs"] if d.get("type") != "EX-13"] + docs
-        tmp = path.with_suffix(".tmp")
-        tmp.write_bytes(gzip.compress(json.dumps(raw).encode("utf-8"), compresslevel=6))
-        tmp.replace(path)
+        write_json_gz(path, raw)
         return {"accn": r["accn"], "n": len(docs)}
 
     log.info("text: EX-13 pass over %d 10-Ks", cand.height)
@@ -589,9 +577,7 @@ def parse_path(path: str, compact: bool = True) -> dict:
     if compact and any("body" in d for d in docs):
         docs = [tp.compact_doc(d) for d in docs]
         raw["docs"] = docs
-        tmp = p.with_suffix(".tmp")
-        tmp.write_bytes(gzip.compress(json.dumps(raw).encode("utf-8"), compresslevel=6))
-        tmp.replace(p)
+        write_json_gz(p, raw)
     try:
         res = tp.parse_filing(raw["form"], docs)
     except Exception as e:  # noqa: BLE001 - one bad document must not stop a build
@@ -734,8 +720,7 @@ def lm_dictionary() -> dict[str, frozenset[str]]:
         r.raise_for_status()
         if not r.content.startswith(b"Word,"):
             raise RuntimeError("LM dictionary: unexpected download (quota page?)")
-        LM_PATH.parent.mkdir(parents=True, exist_ok=True)
-        LM_PATH.write_bytes(gzip.compress(r.content))
+        write_gz(LM_PATH, r.content)
     df = pl.read_csv(gzip.decompress(LM_PATH.read_bytes()), infer_schema_length=0)
     cols = {c.lower(): c for c in df.columns}
     out = {}

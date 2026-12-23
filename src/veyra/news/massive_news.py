@@ -48,8 +48,6 @@ import argparse
 import gzip
 import json
 import logging
-import os
-import uuid
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
@@ -59,6 +57,7 @@ from typing import Any
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.sec.filings import known_from
 
@@ -162,25 +161,14 @@ def is_complete(m: date, raw_dir: Path = RAW_DIR) -> bool:
     return fetched >= end + GRACE
 
 
-def _write_atomic(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        tmp.write_bytes(data)
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
-
-
 def download_month(client, m: date, raw_dir: Path = RAW_DIR) -> int:
     """Fetch month ``m`` and store it raw (articles first, then the sidecar)."""
     fetched_at = datetime.now(UTC)
     rows, pages = fetch_window(client, *window(m))
     lines = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
-    _write_atomic(raw_path(m, raw_dir), gzip.compress(lines.encode("utf-8")))
+    write_bytes_atomic(raw_path(m, raw_dir), gzip.compress(lines.encode("utf-8")))
     meta = {"month": f"{m:%Y-%m}", "fetched_at": fetched_at.isoformat(), "n": len(rows)}
-    _write_atomic(meta_path(m, raw_dir), json.dumps({**meta, "pages": pages}).encode())
+    write_bytes_atomic(meta_path(m, raw_dir), json.dumps({**meta, "pages": pages}).encode())
     log.info("news %s: %d articles, %d pages", f"{m:%Y-%m}", len(rows), pages)
     return len(rows)
 

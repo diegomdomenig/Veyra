@@ -284,27 +284,65 @@ def test_check_zip_raises_on_a_bad_member_or_a_cut_file():
         check_zip(io.BytesIO(bad[:-40]), "u")
 
 
-def test_fetch_zip_never_keeps_a_corrupt_file(tmp_path):
-    class Resp:
-        def __enter__(self):
-            return self
+def _client(handler, **kw):
+    import httpx
 
-        def __exit__(self, *a):
-            return None
+    from veyra.sec.client import SecClient
 
-        def raise_for_status(self):
-            return None
+    return SecClient(user_agent="test", max_rps=1000, transport=httpx.MockTransport(handler), **kw)
 
-        def iter_bytes(self, n):
-            yield _corrupt_zip()
 
-    class Client:
-        _http = type("H", (), {"stream": staticmethod(lambda *a: Resp())})
-
-        def _gate(self):
-            return None
+def test_stream_zip_never_keeps_a_corrupt_file(tmp_path):
+    import httpx
 
     path = tmp_path / "2020q1.zip"
-    with pytest.raises(zipfile.BadZipFile):
-        N.fetch_zip(Client(), "u", path)
-    assert not path.exists()  # ``download`` skips a quarter whose zip exists
+    with (
+        _client(lambda r: httpx.Response(200, content=_corrupt_zip()), max_retries=0) as c,
+        pytest.raises(zipfile.BadZipFile),
+    ):
+        c.stream_zip("https://x/u.zip", path)
+    assert list(tmp_path.iterdir()) == []  # ``download`` skips a quarter whose zip exists
+
+
+def test_stream_zip_asks_again_for_a_corrupt_file(tmp_path, monkeypatch):
+    import httpx
+
+    from veyra.sec.client import SecClient
+
+    monkeypatch.setattr(SecClient, "_sleep", staticmethod(lambda *a: None))
+    good = io.BytesIO()
+    with zipfile.ZipFile(good, "w") as z:
+        z.writestr("a.tsv", "x")
+    answers = [httpx.Response(200, content=_corrupt_zip()), httpx.Response(503),
+               httpx.Response(200, content=good.getvalue())]  # fmt: skip
+    path = tmp_path / "2020q1.zip"
+    with _client(lambda r: answers.pop(0)) as c:
+        assert c.stream_zip("https://x/u.zip", path) == len(good.getvalue())
+    assert [p.name for p in tmp_path.iterdir()] == ["2020q1.zip"]
+
+
+def test_get_bytes_stops_at_max_bytes_and_retries_a_broken_read(monkeypatch):
+    import httpx
+
+    from veyra.sec.client import NotFound, SecClient
+
+    monkeypatch.setattr(SecClient, "_sleep", staticmethod(lambda *a: None))
+    sent = []
+
+    class Body(httpx.SyncByteStream):
+        def __init__(self, broken):
+            self.broken = broken
+
+        def __iter__(self):
+            for i in range(100):
+                if self.broken and i == 1:
+                    raise httpx.ReadError("dropped")
+                sent.append(i)
+                yield b"x" * 10
+
+    bodies = [Body(True), Body(False)]
+    with _client(lambda r: httpx.Response(200, stream=bodies.pop(0))) as c:
+        assert c.get_bytes("https://x/a", max_bytes=25) == b"x" * 25
+    assert sent == [0, 0, 1, 2]  # the rest of the document is never read
+    with _client(lambda r: httpx.Response(404)) as c, pytest.raises(NotFound):
+        c.get_bytes("https://x/a", max_bytes=25)

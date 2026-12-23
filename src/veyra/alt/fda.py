@@ -81,8 +81,8 @@ from veyra.alt.sponsors import (
     get_json,
     known_after,
     read_json_gz,
-    write_json_gz,
 )
+from veyra.ingest.atomic import write_json_gz
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.qa import nyse_calendar
 
@@ -118,10 +118,8 @@ def download(refresh: bool = False) -> None:
     with client(900.0) as http:
         for ep in ENDPOINTS:
             p = bulk_path(ep)
-            if refresh and p.exists():
-                p.unlink()
             a, b = ep.split("/")
-            download_file(BULK.format(ep=ep, a=a, b=b), p, http)
+            download_file(BULK.format(ep=ep, a=a, b=b), p, http, refresh=refresh)
             log.info("openFDA %s: %.0f MB", ep, p.stat().st_size / 1e6)
 
 
@@ -414,10 +412,11 @@ def quarters(start: date, end: date) -> list[tuple[date, date]]:
 
 def download_faers(start: date = date(2004, 1, 1), end: date | None = None) -> Path:
     """FAERS report counts by brand name per receipt quarter (all and serious), one
-    gzipped JSON per quarter and filter in ``raw/alt/fda/faers/``. Skips files on disk.
+    gzipped JSON per quarter and filter in ``raw/alt/fda/faers/``. Skips files on disk, so a
+    quarter is asked for only ``FAERS_LAG_DAYS`` after its end, when its reports are in.
     Without an API key openFDA allows 240 requests a minute and 1,000 a day; this needs
     two per quarter."""
-    end = end or date.today()
+    end = min(end or date.today(), date.today() - timedelta(days=FAERS_LAG_DAYS))
     d = RAW / "faers"
     with client() as http:
         for a, b in quarters(start, end):
@@ -437,12 +436,12 @@ def download_faers(start: date = date(2004, 1, 1), end: date | None = None) -> P
                 )
                 n = (total or {}).get("meta", {}).get("results", {}).get("total")
                 write_json_gz(
+                    p,
                     {
                         "search": search,
                         "total_reports": n,
                         "results": (res or {}).get("results", []),
                     },
-                    p,
                 )
                 log.info("FAERS %s %s: %s reports", p.stem, search, n)
     return d

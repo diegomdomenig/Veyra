@@ -264,6 +264,18 @@ def test_russell_calendar_rules():
     assert r["rank_day"] == date(2026, 4, 30) and r["preliminary"] == date(2026, 5, 22)
 
 
+def test_russell_calendar_runs_to_this_year_and_says_what_it_lacks(monkeypatch, caplog):
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return date(2028, 3, 1)
+
+    monkeypatch.setattr(ic, "date", Today)
+    cal = ic.russell_calendar()
+    assert sorted(cal["recon"])[-3:] == ["2026-12", "2027-06", "2028-06"]
+    assert "December reconstitutions after 2026" in caplog.text
+
+
 def test_form_events_roles_sides_and_filters():
     idx = _index()
     ours = {"0000320193", "0001364742"}

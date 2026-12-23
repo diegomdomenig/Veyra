@@ -68,6 +68,7 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.qa import nyse_calendar
 
@@ -170,10 +171,7 @@ def _write_meta(name: str, url: str, last_modified: str | None, size: int) -> No
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "bytes": size,
     }
-    path = _meta_path(name)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(meta, indent=1))
-    tmp.replace(path)
+    write_bytes_atomic(_meta_path(name), json.dumps(meta, indent=1).encode())
 
 
 def _head_last_modified(client, url: str) -> str | None:
@@ -205,9 +203,7 @@ def download(client=None) -> int:
             body = client.get_bytes(url)
             last_modified = _head_last_modified(client, url)
             check_zip(io.BytesIO(body), url)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_bytes(body)
-            tmp.replace(path)
+            write_bytes_atomic(path, body)
             _write_meta(name, url, last_modified, len(body))
             fetched += 1
             if fetched % 50 == 0:

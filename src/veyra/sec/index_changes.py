@@ -13,7 +13,7 @@ effective before the open of the effective date, so index funds trade at the clo
 session before it. Tickers are mapped to our securities through ``ticker_map`` on the
 session before the effective date. The raw page is kept gzipped in ``data/raw/events/sp500``.
 
-**Russell reconstitution** (``RUSSELL``): rank day, the first preliminary list and the
+**Russell reconstitution** (``russell_calendar``): rank day, the first preliminary list and the
 effective date (after the close) of each annual (semi-annual from 2026) reconstitution,
 from FTSE Russell's published calendars; ``source`` names the document. Rank day
 membership is decided on data public that day; the lists are published after the US close.
@@ -29,6 +29,7 @@ from datetime import date, datetime, timedelta
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_gz
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -68,9 +69,8 @@ def fetch_wikipedia(client=None) -> bytes:
     finally:
         if own:
             client.close()
-    RAW_SP.mkdir(parents=True, exist_ok=True)
     path = RAW_SP / f"historical_components_{date.today():%Y%m%d}.html.gz"
-    path.write_bytes(gzip.compress(body))
+    write_gz(path, body)
     return body
 
 
@@ -311,9 +311,10 @@ def russell_effective(year: int) -> date:
     return last
 
 
-def russell_calendar(first: int = 2004, last: int = 2026) -> pl.DataFrame:
-    """One row per reconstitution: rank_day, preliminary (first add/delete lists, after the
-    close), effective (after the close; changes apply from the next session's open), basis
+def russell_calendar(first: int = 2004, last: int | None = None) -> pl.DataFrame:
+    """One row per reconstitution of ``first`` to ``last`` (default: this year): rank_day,
+    preliminary (first add/delete lists, after the close), effective (after the close;
+    changes apply from the next session's open), basis
     ('confirmed' against FTSE Russell's schedule for that year, else 'rule' from the ground
     rules; 2017-2021 May rank days are as remembered and unverified) and source.
 
@@ -324,6 +325,7 @@ def russell_calendar(first: int = 2004, last: int = 2026) -> pl.DataFrame:
       May 2024 notice; matches 2019-2026); before 2017, with a May 31 rank day, the second
       Friday of June (rule of thumb, unverified).
     """
+    last = date.today().year if last is None else last
     rows = []
     for y in range(first, last + 1):
         eff = russell_effective(y)
@@ -344,6 +346,9 @@ def russell_calendar(first: int = 2004, last: int = 2026) -> pl.DataFrame:
                          source="ground-rule history (November 2025 notice: effective after "
                          "the close of Friday 11 December 2026; rank day the last business "
                          "day of October)"))  # fmt: skip
+    if last > 2026:
+        log.warning("Russell: the dates of the December reconstitutions after 2026 are not in "
+                    "the calendar; add them from FTSE Russell's schedule")  # fmt: skip
     return pl.DataFrame(rows, schema={"recon": pl.String, "rank_day": pl.Date,
                                       "preliminary": pl.Date, "effective": pl.Date,
                                       "basis": pl.String, "source": pl.String})  # fmt: skip

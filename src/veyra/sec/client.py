@@ -13,18 +13,21 @@ import random
 import threading
 import time
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, TypeVar
 
 import httpx
 
 from veyra import config
+from veyra.ingest.storage import _replace
 
 log = logging.getLogger(__name__)
 
 DATA_URL = "https://data.sec.gov"
 MAX_RPS = 8.0
 RETRY_STATUS = {429, 500, 502, 503, 504}
+T = TypeVar("T")
 
 
 class SecError(RuntimeError):
@@ -78,36 +81,69 @@ class SecClient:
         if wait > 0:
             time.sleep(wait)
 
-    def _request(self, method: str, url: str) -> httpx.Response:
-        """A 200 answer to ``method`` on ``url``, through the rate gate, retrying transport
-        errors, 429 and 5xx with backoff; ``NotFound`` on 404, ``SecError`` otherwise."""
+    def _request(self, method: str, url: str, read: Callable[[httpx.Response], T]) -> T:
+        """``read`` of the open 200 answer to ``method`` on ``url``, through the rate gate,
+        retrying transport errors (also while reading), a corrupt zip, 429 and 5xx with
+        backoff; ``NotFound`` on 404, ``SecError`` otherwise."""
         attempt = 0
         while True:
             self._gate()
             try:
-                resp = self._http.request(method, url)
-            except httpx.TransportError as e:  # timeouts included
+                with self._http.stream(method, url) as resp:
+                    status = resp.status_code
+                    if status == 200:
+                        return read(resp)
+            except (httpx.TransportError, zipfile.BadZipFile) as e:  # timeouts included
                 if attempt >= self.max_retries:
                     raise
-                self._sleep(attempt, type(e).__name__, url)
-                attempt += 1
-                continue
-            if resp.status_code == 200:
-                return resp
-            if resp.status_code == 404:
-                raise NotFound(404, url)
-            if resp.status_code in RETRY_STATUS and attempt < self.max_retries:
-                self._sleep(attempt, f"HTTP {resp.status_code}", url)
-                attempt += 1
-                continue
-            raise SecError(resp.status_code, url)
+                why = type(e).__name__
+            else:
+                if status == 404:
+                    raise NotFound(404, url)
+                if status not in RETRY_STATUS or attempt >= self.max_retries:
+                    raise SecError(status, url)
+                why = f"HTTP {status}"
+            self._sleep(attempt, why, url)
+            attempt += 1
 
-    def get_bytes(self, url: str) -> bytes:
-        return self._request("GET", url).content
+    def get_bytes(self, url: str, max_bytes: int | None = None) -> bytes:
+        """The document, or its first ``max_bytes``: the download is then cut there (EDGAR
+        ignores HTTP Range on the archives and would send the whole submission)."""
+
+        def read(resp: httpx.Response) -> bytes:
+            if max_bytes is None:
+                return resp.read()
+            buf = bytearray()
+            for chunk in resp.iter_bytes():
+                buf += chunk
+                if len(buf) >= max_bytes:
+                    break
+            return bytes(buf[:max_bytes])
+
+        return self._request("GET", url, read)
+
+    def stream_zip(self, url: str, path: Path) -> int:
+        """Save a zip as ``path`` without holding it in memory (some have 0.9 GB): written to
+        a temporary file, every member's CRC checked, then renamed. Returns its size."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".part")
+
+        def read(resp: httpx.Response) -> None:
+            with open(tmp, "wb") as fh:
+                for chunk in resp.iter_bytes(1 << 20):
+                    fh.write(chunk)
+            check_zip(tmp, url)  # a bad file under ``path`` would never be fetched again
+
+        try:
+            self._request("GET", url, read)
+            _replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return path.stat().st_size
 
     def head(self, url: str) -> httpx.Headers:
         """The response headers of a HEAD request (same gate and retries as ``get_bytes``)."""
-        return self._request("HEAD", url).headers
+        return self._request("HEAD", url, lambda resp: resp.headers)
 
     @staticmethod
     def _sleep(attempt: int, why: str, url: str) -> None:

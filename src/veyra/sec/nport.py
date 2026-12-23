@@ -100,23 +100,6 @@ def staged(quarter: str) -> bool:
     return (STAGE_DIR / f"{quarter}.done").exists()
 
 
-def fetch_zip(client, url: str, path: Path) -> Path:
-    """Stream one data set zip to ``path`` (CRC check, atomic rename); one gated request."""
-    from veyra.sec.client import check_zip
-
-    client._gate()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".part")
-    with client._http.stream("GET", url) as resp:
-        resp.raise_for_status()
-        with tmp.open("wb") as fh:
-            for chunk in resp.iter_bytes(1 << 20):
-                fh.write(chunk)
-    check_zip(tmp, url)  # a bad file under ``path`` would never be fetched again
-    tmp.replace(path)
-    return path
-
-
 def download(
     client=None, quarters: list[str] | None = None, refresh_last: bool = True
 ) -> list[str]:
@@ -137,7 +120,7 @@ def download(
             if (staged(q) or zip_path(q).exists()) and not fresh:
                 continue
             log.info("nport: fetching %s", q)
-            fetch_zip(client, url, zip_path(q))
+            client.stream_zip(url, zip_path(q))
             if fresh:
                 (STAGE_DIR / f"{q}.done").unlink(missing_ok=True)
             got.append(q)

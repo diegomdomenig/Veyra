@@ -34,6 +34,7 @@ import httpx
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.macro import known as K
 from veyra.macro.xlsx import read_sheets
@@ -70,10 +71,7 @@ def download() -> Path | None:
     dest = RAW_DIR / f"margin-statistics_{stamp:%Y%m%dT%H%M%S}.xlsx"
     if dest.exists():
         return dest
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.tmp")
-    tmp.write_bytes(r.content)
-    tmp.replace(dest)
+    write_bytes_atomic(dest, r.content)
     return dest
 
 

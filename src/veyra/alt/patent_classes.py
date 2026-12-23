@@ -37,6 +37,7 @@ known when the *citing* patent is granted (its ``known``), never before.
 from __future__ import annotations
 
 import io
+import json
 import logging
 import zipfile
 from collections.abc import Callable
@@ -46,6 +47,7 @@ import polars as pl
 
 from veyra.alt.patents import CLEAN, RAW, ZENODO
 from veyra.alt.sponsors import client, download_file
+from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -59,6 +61,7 @@ FILES = [
     "g_us_patent_citation.tsv.zip",
 ]
 CHUNK_LINES = 2_000_000
+CONVERTED = CLEAN / "patent_classes_converted.json"  # written when every table is converted
 
 
 def download() -> None:
@@ -146,7 +149,13 @@ def _cites(df: pl.DataFrame) -> pl.DataFrame:
     ).filter(pl.col("cited_id").is_not_null())
 
 
+def converted() -> bool:
+    """Whether the tables that do not depend on our securities are complete on disk."""
+    return CONVERTED.exists()
+
+
 def convert_all() -> dict[str, int]:
+    CONVERTED.unlink(missing_ok=True)
     out = {}
     out["cpc_current"] = convert("g_cpc_current.tsv.zip", CPC_COLS, CLEAN / "cpc_current", _cpc)
     out["cpc_at_issue"] = convert(
@@ -202,6 +211,7 @@ def convert_all() -> dict[str, int]:
         CLEAN / "us_citations",
         _cites,
     )
+    write_bytes_atomic(CONVERTED, json.dumps(out, indent=1).encode())
     return out
 
 
@@ -265,8 +275,10 @@ def build_firm_links(fp: pl.DataFrame | None = None) -> pl.DataFrame:
     return links
 
 
-def build() -> dict[str, int]:
-    out = convert_all()
+def build(convert: bool = True) -> dict[str, int]:
+    """All tables, or without ``convert`` only the two that join them to ``patent_firms``:
+    these follow our name matches, so they are rebuilt whenever ``patents`` is."""
+    out = convert_all() if convert else {}
     fp = firm_patents()
     out["firm_cpc"] = build_firm_cpc(fp).height
     out["firm_citation_links"] = build_firm_links(fp).height

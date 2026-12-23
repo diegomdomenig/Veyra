@@ -39,6 +39,7 @@ import httpx
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_json_gz
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.macro import known as K
 from veyra.macro.series import BY_ID, SERIES
@@ -128,13 +129,6 @@ class FredClient:
 # --------------------------------------------------------------------------- raw cache
 
 
-def _write_gz(path, obj) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(gzip.compress(json.dumps(obj).encode()))
-    tmp.replace(path)
-
-
 def _read_gz(path):
     with gzip.open(path, "rb") as fh:
         return json.loads(fh.read())
@@ -205,9 +199,9 @@ def download(client: FredClient, series_id: str, refresh: bool = False) -> bool:
                 "observations": _observations(client, series_id, start, end),
             }
         )
-    _write_gz(raw_path(series_id, "series"), {"series": meta, "release": rel})
-    _write_gz(raw_path(series_id, "vintagedates"), vds)
-    _write_gz(obs_path, {"fetched": date.today().isoformat(), "chunks": chunks})
+    write_json_gz(raw_path(series_id, "series"), {"series": meta, "release": rel})
+    write_json_gz(raw_path(series_id, "vintagedates"), vds)
+    write_json_gz(obs_path, {"fetched": date.today().isoformat(), "chunks": chunks})
     return True
 
 

@@ -356,3 +356,35 @@ def test_combined_tender_offer_filing_reads_the_schedule_form():
     )
     h = S.parse_header(header)
     assert h["form"] == "SC 13D/A" and h["subject_cik"] == "0000000042"
+
+
+def test_missing_names_current_targets_that_were_never_fetched(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(S, "DOCS_DIR", tmp_path / "docs")
+    monkeypatch.setattr(S, "MANIFEST", tmp_path / "manifest.jsonl")
+    monkeypatch.setattr(S, "TARGETS_PATH", tmp_path / "targets.parquet")
+    a, b, c = (f"0000921895-20-00000{i}" for i in (1, 2, 3))
+    cands = pl.DataFrame(
+        {
+            "accn": [a, b, c],
+            "cik": ["0000012345", "0000012345", "0000067890"],
+            "filed": [date(2020, 1, 2)] * 3,
+            "accepted": [None] * 3,
+            "form": ["SC 13D"] * 3,
+        },
+        schema_overrides={"accepted": pl.Datetime("us", "UTC")},
+    )
+    windows = pl.DataFrame(
+        {"issuer_cik": ["0000012345", "0000067890"], "start": [date(2015, 1, 1)] * 2,
+         "end": [date(2022, 1, 1)] * 2}
+    )  # fmt: skip
+    monkeypatch.setattr(S, "candidates_from_submissions", lambda: cands)
+    monkeypatch.setattr(S, "membership_windows", lambda: windows)
+    # The last ranking is from before company 67890 joined; ``a`` was fetched, ``b`` was not.
+    pl.DataFrame({"accn": [a, b]}).write_parquet(S.TARGETS_PATH)
+    (tmp_path / "manifest.jsonl").write_text(json.dumps({"accn": a, "status": "ok"}) + "\n")
+    m = S.warn_missing().sort("accn")
+    assert m.select("accn", "ranked").rows() == [(b, True), (c, False)]
+    assert "2 current target filings of 2 companies are not on disk, 1 of them not in" in (
+        caplog.text
+    )
+    assert pl.read_parquet(S.TARGETS_PATH)["accn"].to_list() == [a, b]  # nothing written

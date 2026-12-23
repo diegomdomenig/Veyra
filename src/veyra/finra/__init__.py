@@ -35,6 +35,7 @@ import httpx
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_gz
 from veyra.qa import nyse_calendar
 
 log = logging.getLogger(__name__)
@@ -162,14 +163,6 @@ def api_pages(http: FinraHttp, dataset: str, filters: dict[str, str]) -> list[by
         offset += API_PAGE
         if offset >= total:
             return pages
-
-
-def write_gz(path: Path, body: bytes) -> None:
-    """Keep a download byte for byte, gzipped, written atomically."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(gzip.compress(body, compresslevel=6))
-    tmp.replace(path)
 
 
 def write_pages(folder: Path, stem: str, pages: list[bytes]) -> None:

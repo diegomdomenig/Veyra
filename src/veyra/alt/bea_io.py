@@ -70,12 +70,10 @@ def download(refresh: bool = False) -> None:
     with client(300.0) as http:
         for name in ZIPS:
             dest = RAW / name
-            if refresh:
-                dest.unlink(missing_ok=True)
-            if dest.exists():
+            if dest.exists() and not refresh:
                 continue
             r = http.head(BASE + name)
-            download_file(BASE + name, dest, http)
+            download_file(BASE + name, dest, http, refresh=refresh)
             (RAW / name.replace(".zip", ".headers")).write_text(
                 "\n".join(f"{k}: {v}" for k, v in r.headers.items()), encoding="utf-8"
             )

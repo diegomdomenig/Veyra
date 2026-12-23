@@ -280,3 +280,51 @@ def test_quarter_values_are_dated_by_the_earnings_release():
     ev = out.filter(pl.col("item") == F.ANNOUNCEMENT_ITEM)
     assert ev["avail"].to_list() == ann["known"].to_list()
     assert ev["value"].n_unique() == 3
+
+
+def test_refresh_submissions_fetches_what_changed_and_keeps_what_fails(tmp_path, monkeypatch):
+    import gzip
+    import json
+
+    import httpx
+
+    from veyra.ingest.atomic import write_json_gz
+    from veyra.sec import facts
+    from veyra.sec.client import SecClient
+
+    def main(n_recent, **extra):
+        files = [{"name": k + ".json", "filingCount": v} for k, v in extra.items()]
+        return {"filings": {"recent": {"form": ["8-K"] * n_recent}, "files": files}}
+
+    def read(name):
+        with gzip.open(tmp_path / f"{name}.json.gz") as fh:
+            return json.load(fh)
+
+    one, two, gone = "CIK0000000001", "CIK0000000002", "CIK0000000003"
+    x1, x2, y1 = f"{one}-submissions-001", f"{one}-submissions-002", f"{two}-submissions-001"
+    old = {
+        one: main(1, **{x1: 2, x2: 5}), x1: {"form": ["4"] * 2}, x2: {"form": ["4"] * 5},
+        two: main(1, **{y1: 2}), y1: {"form": ["4"] * 2}, gone: main(1),
+    }  # fmt: skip
+    for name, doc in old.items():
+        write_json_gz(tmp_path / f"{name}.json.gz", doc)
+    new = {
+        one: main(3, **{x1: 4, x2: 5, f"{one}-submissions-003": 9}),  # 003: not on disk yet
+        x1: {"form": ["4"] * 4},
+        two: main(3, **{y1: 4}),  # its extra page cannot be had
+    }
+    asked = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        name = req.url.path.split("/")[-1].removesuffix(".json")
+        asked.append(name)
+        return httpx.Response(200, json=new[name]) if name in new else httpx.Response(404)
+
+    monkeypatch.setattr(facts, "SecClient", lambda: SecClient(
+        user_agent="test", max_rps=1000, transport=httpx.MockTransport(handler)))  # fmt: skip
+    counts = facts.refresh_submissions(folder=tmp_path, workers=1)
+    assert counts == {"main": 1, "extra": 1, "kept": 2}
+    assert sorted(asked) == sorted([one, x1, two, y1, gone])  # x2 is unchanged
+    assert read(one) == new[one] and read(x1) == new[x1] and read(x2) == old[x2]
+    assert read(two) == old[two] and read(y1) == old[y1]  # the old pair fits together
+    assert read(gone) == old[gone]

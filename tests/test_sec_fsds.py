@@ -320,6 +320,64 @@ def test_update_downloads_extracts_and_resumes(tmp_path, monkeypatch):
     F.update(start="2024-01-01", workers=0)  # resumes: only the listing page is fetched
     assert len(calls) == n + 1
 
+    # A company that joins our list later is missing from the extract, whose zip is gone.
+    ours = [CIK, "0000000099"]
+    monkeypatch.setattr(F, "universe_ciks", lambda: ours)
+    assert F.outgrown(F._manifest(), [CIK]) == []
+    assert F.outgrown(F._manifest(), ours) == ["2024q2_notes"]
+    F.update(start="2024-01-01", workers=0)  # downloads only when asked to
+    assert len(calls) == n + 2
+    m = F.update(start="2024-01-01", workers=0, grown=True)
+    assert len(calls) == n + 4 and m["2024q2_notes"]["sub"] == 3
+    assert F.outgrown(m, ours) == []
+    F.update(start="2024-01-01", workers=0, grown=True)
+    assert len(calls) == n + 5
+    del m["2024q2_notes"]["ciks"]  # an extract from before the list was recorded
+    assert F.outgrown(m, ours) == ["2024q2_notes"]
+
+
+def test_build_warns_of_companies_the_extracts_lack(tmp_path, monkeypatch, caplog):
+    from veyra.sec import ciks, filings
+
+    monkeypatch.setattr(F, "RAW_DIR", tmp_path)
+    monkeypatch.setattr(F, "EXTRACT_DIR", tmp_path / "extract")
+    monkeypatch.setattr(F, "MANIFEST", tmp_path / "manifest.json")
+    monkeypatch.setattr(filings, "FILINGS_PATH", tmp_path / "filings.parquet")
+    monkeypatch.setattr(ciks, "PATH", tmp_path / "ciks.parquet")
+    new, etf, late = "0000000099", "0000000007", "0000000008"
+    monkeypatch.setattr(F, "universe_ciks", lambda: [CIK, new, etf, late])
+    monkeypatch.setattr(F, "_fundamental_tags", lambda: {"Revenues"})
+    name = "2024q2_notes"
+    _zip(tmp_path / f"{name}.zip")
+    key = F.save_cik_list([CIK])
+    stats = F._extract_job(str(tmp_path / f"{name}.zip"), str(tmp_path / "extract" / name),
+                           [CIK], False)  # fmt: skip
+    F._save_manifest({name: {"version": F.EXTRACT_VERSION, "url": "u", "ciks": key, **stats}})
+    pl.DataFrame({"cik": [CIK]}).write_parquet(ciks.PATH)
+    pl.DataFrame(
+        {
+            "cik": [CIK, new, etf, late, "0000000001"],
+            "form": ["10-Q", "10-Q", "8-K", "10-K", "10-K"],  # 7: no statements to miss
+            "filed": [date(2024, 5, 3)] * 3 + [date(2024, 8, 1), date(2024, 5, 3)],  # 8: later
+        }
+    ).write_parquet(filings.FILINGS_PATH)
+    monkeypatch.setattr(F, "acceptance", lambda: None)
+    monkeypatch.setattr(F, "sessions", lambda: None)
+
+    class Stop(Exception):
+        pass
+
+    def stop(*a):
+        raise Stop
+
+    monkeypatch.setattr(F, "class_shares", stop)  # the warning comes before the parsing
+    with pytest.raises(Stop):
+        F.build(write=False)
+    assert f"1 of our companies file 10-Ks or 10-Qs but have no row in the extracts: {new}" in (
+        caplog.text
+    )
+    assert "1 data sets were extracted for an older CIK list" in caplog.text
+
 
 def test_class_market_cap_sums_classes_at_their_prices():
     class P:  # a two-line company: A trades at 10, B at 20; an unlisted class C

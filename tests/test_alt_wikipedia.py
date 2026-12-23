@@ -535,6 +535,27 @@ def test_missing_month_falls_back_to_daily_files(tmp_path, monkeypatch):
     assert calls == [None, 5]  # only the missing day is tried again
 
 
+def test_a_month_whose_last_days_are_not_published_yet_is_not_done(tmp_path, monkeypatch):
+    class Now(w.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 2, tzinfo=tz)
+
+    def fake_scan(year, month, wanted, http=None, tmp=None, day=None, host=""):
+        if day is None or day == 30:
+            raise FileNotFoundError("no file")
+        return pl.DataFrame({"title": ["Foo"], "date": [date(year, month, day)], "views": [1]})
+
+    monkeypatch.setattr(w, "datetime", Now)
+    monkeypatch.setattr(w, "scan_month", fake_scan)
+    tset = tmp_path / "titles_abc.json.gz"
+    w.write_json_gz(tset, ["Foo"])
+    out = tmp_path / "2026-11.parquet"
+    with pytest.raises(RuntimeError, match="2026-11-30: no file yet"):
+        w._scan_month_to_file(2026, 11, str(tset), str(out), "https://example.org")
+    assert not w._month_done(tmp_path, "2026-11", {"Foo"})
+
+
 def test_daily_files_of_a_month_with_a_monthly_file_are_not_added_twice(tmp_path, monkeypatch):
     monkeypatch.setattr(w, "RAW", tmp_path)
     w.write_json_gz(

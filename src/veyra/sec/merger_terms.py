@@ -37,6 +37,7 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import read_jsonl
 from veyra.news import jev
 from veyra.sec import eightk
 
@@ -235,14 +236,7 @@ def ask(text: str, model: str = MODEL, retries: int = 5) -> dict:
 
 
 def responses(path: Path = RESPONSES) -> dict[str, dict]:
-    if not path.exists():
-        return {}
-    out = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            r = json.loads(line)
-            out[r["accn"]] = r
-    return out
+    return {r["accn"]: r for r in read_jsonl(path)}
 
 
 def spent(path: Path = RESPONSES) -> float:

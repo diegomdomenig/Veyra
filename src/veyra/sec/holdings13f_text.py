@@ -73,6 +73,7 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import read_jsonl, write_bytes_atomic, write_gz
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.sec.holdings13f import cusip_valid as _cusip_ok
 
@@ -120,12 +121,6 @@ def daily_index_path(y: int, q: int) -> Path:
     return INDEX_DIR / f"{y}QTR{q}.daily-master.gz"
 
 
-def _write(path: Path, body: bytes) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(body)
-    tmp.replace(path)
-
-
 def _has_rows(gz_body: bytes) -> bool:
     return b"|" in gzip.decompress(gz_body).split(b"-" * 20, 1)[-1]
 
@@ -143,7 +138,7 @@ def download_index(client, refresh: bool = False) -> list[Path]:
         if refresh or not path.exists():
             body = client.get_bytes(f"{SEC_WWW}/Archives/edgar/full-index/{y}/QTR{q}/master.gz")
             gzip.decompress(body)  # raises on a truncated download
-            _write(path, body)
+            write_bytes_atomic(path, body)
             log.info("13F text: index %d-Q%d (%.1f MB)", y, q, len(body) / 1e6)
         out.append(path)
         if _has_rows(path.read_bytes()):
@@ -156,7 +151,7 @@ def download_index(client, refresh: bool = False) -> list[Path]:
                 i["name"] for i in items if re.fullmatch(r"master\.\d{8}\.idx", i["name"])
             )
             parts = [client.get_bytes(base + n) for n in names]
-            _write(dpath, gzip.compress(b"\n".join(parts)))
+            write_bytes_atomic(dpath, gzip.compress(b"\n".join(parts)))
             log.info("13F text: daily index %d-Q%d (%d days)", y, q, len(names))
         out.append(dpath)
     return out
@@ -318,10 +313,7 @@ def plan(lst: pl.DataFrame, sizes: pl.DataFrame, top: int = TOP_FILERS) -> pl.Da
 
 
 def _missing() -> set[str]:
-    if not MISSING_LOG.exists():
-        return set()
-    with MISSING_LOG.open(encoding="utf-8") as fh:
-        return {json.loads(x)["accession"] for x in fh if x.strip()}
+    return {r["accession"] for r in read_jsonl(MISSING_LOG)}
 
 
 def fetch(
@@ -373,10 +365,7 @@ def fetch(
                 stats["failed"] += 1
                 streak[0] += 1
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_bytes(gzip.compress(body, compresslevel=6))
-        tmp.replace(path)
+        write_gz(path, body)
         with lock:
             streak[0] = 0
             stats["fetched"] += 1

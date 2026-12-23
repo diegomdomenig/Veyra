@@ -64,6 +64,7 @@ import httpx
 import polars as pl
 
 from veyra.alt import names as nm
+from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -205,7 +206,7 @@ _SCHEMA = {
 
 def parse_zip(data: bytes | Path) -> pl.DataFrame:
     src = io.BytesIO(data) if isinstance(data, bytes) else data
-    rows = []
+    rows, dropped = [], 0
     with zipfile.ZipFile(src) as z:
         for name in z.namelist():
             if not name.lower().endswith(".xml"):
@@ -213,6 +214,10 @@ def parse_zip(data: bytes | Path) -> pl.DataFrame:
             rec = parse_filing(z.read(name), Path(name).stem)
             if rec:
                 rows.append(rec)
+            else:
+                dropped += 1
+    if dropped:
+        log.warning("lobbying: %d of %d reports unreadable, left out", dropped, dropped + len(rows))
     return pl.DataFrame(rows, schema=_SCHEMA)
 
 
@@ -286,8 +291,7 @@ def _issue_codes() -> dict[str, str]:
     path = RAW / "issue_codes.json"
     if not path.exists():
         with nm.client() as c:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(nm.get(c, ISSUES_URL).content)
+            write_bytes_atomic(path, nm.get(c, ISSUES_URL).content)
     return {d["name"].upper(): d["value"] for d in json.loads(path.read_bytes())}
 
 

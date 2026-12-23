@@ -29,6 +29,7 @@ import httpx
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_gz, write_json_gz
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.macro import known as K
 
@@ -157,6 +158,8 @@ def known_rule_text(kind: str, release_et: str | None, late: bool) -> str:
 
 
 def download_release_dates(client, release_ids: list[int], refresh: bool = False) -> None:
+    from veyra.macro.fred import FredError
+
     for rid in release_ids:
         path = RAW_RELEASES / f"{rid}.json.gz"
         if path.exists() and not refresh:
@@ -176,14 +179,11 @@ def download_release_dates(client, release_ids: list[int], refresh: bool = False
             )
             got = page.get("release_dates") or []
             dates += got
-            if not got or len(dates) >= int(page.get("count", 0)):
+            if len(dates) >= int(page.get("count", 0)):
                 break
-        import json
-
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.tmp")
-        tmp.write_bytes(gzip.compress(json.dumps({"release": info, "dates": dates}).encode()))
-        tmp.replace(path)
+            if not got:  # keeping this would mark a partial calendar as cached for good
+                raise FredError(f"release {rid}: {len(dates)} of {page['count']} dates served")
+        write_json_gz(path, {"release": info, "dates": dates})
 
 
 def fred_releases() -> pl.DataFrame:
@@ -360,10 +360,7 @@ def _fetch(url: str, path, refresh: bool) -> str:
             return fh.read().decode("utf-8", "replace")
     r = httpx.get(url, headers={"User-Agent": UA}, timeout=60, follow_redirects=True)
     r.raise_for_status()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(gzip.compress(r.content))
-    tmp.replace(path)
+    write_gz(path, r.content)
     return r.text
 
 

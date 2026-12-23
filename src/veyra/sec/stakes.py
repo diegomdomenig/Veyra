@@ -73,6 +73,7 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_gz
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -199,10 +200,7 @@ def candidates_from_full_index(client, years: Iterable[int] = range(2004, 2008))
             path = INDEX_DIR / f"{y}q{q}_form.idx.gz"
             if not path.exists():
                 body = client.get_bytes(full_index_url(y, q))
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_suffix(".tmp")
-                tmp.write_bytes(gzip.compress(body))
-                tmp.replace(path)
+                write_gz(path, body)
             with gzip.open(path, "rb") as fh:
                 text = fh.read().decode("latin-1")
             parts.append(parse_form_index(text))
@@ -310,6 +308,33 @@ def build_targets(client=None, full_index_years: Iterable[int] = range(2004, 200
     return t
 
 
+def missing(max_priority: int = 2) -> pl.DataFrame:
+    """The filings up to ``max_priority`` (2: 13D and 13G on members in the in-sample years)
+    that the submissions pages on disk list for our CIKs of today but that were never fetched:
+    ``targets`` rows with ``ranked`` (whether ``TARGETS_PATH`` has them). Only ``update`` makes
+    the targets file, so after a CIK review it still holds the old companies. Nothing is
+    written."""
+    now = targets(candidates_from_submissions(), membership_windows())
+    now = now.filter(pl.col("priority") <= max_priority)
+    old = pl.read_parquet(TARGETS_PATH, columns=["accn"])["accn"] if TARGETS_PATH.exists() else []
+    done, old = _manifest_done(), set(old)
+    accns = now["accn"].to_list()
+    return now.with_columns(
+        pl.Series("ranked", [a in old for a in accns], dtype=pl.Boolean),
+        pl.Series("_have", [a in done or doc_path(a).exists() for a in accns], dtype=pl.Boolean),
+    ).filter(~pl.col("_have")).drop("_have")  # fmt: skip
+
+
+def warn_missing(max_priority: int = 2) -> pl.DataFrame:
+    """Log what ``missing`` finds; returns it."""
+    m = missing(max_priority)
+    if m.height:
+        log.warning("stakes: %d current target filings of %d companies are not on disk, %d of "
+                    "them not in %s; `veyra sec stakes` fetches them", m.height,
+                    m["cik"].n_unique(), (~m["ranked"]).sum(), TARGETS_PATH.name)  # fmt: skip
+    return m
+
+
 # --------------------------------------------------------------------------------------------
 # Download: one complete submission text per filing
 # --------------------------------------------------------------------------------------------
@@ -402,11 +427,7 @@ def download(
         try:
             body = client.get_bytes(doc_url(cik, accn))
             text = trim_submission(body.decode("utf-8", errors="replace"))
-            path = doc_path(accn)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_bytes(gzip.compress(text.encode("utf-8"), compresslevel=6))
-            tmp.replace(path)
+            write_gz(doc_path(accn), text.encode("utf-8"))
             n = len(body)
         except NotFound:
             status = "missing"

@@ -44,6 +44,8 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_json_gz
+from veyra.ingest.storage import write_parquet_atomic
 from veyra.news import jev
 from veyra.sec import ciks as K
 from veyra.sec import text as T
@@ -99,8 +101,7 @@ def targets(refresh: bool = False) -> pl.DataFrame:
         .unique(["security_id", "accn"])
         .sort("accepted")
     )
-    TARGETS.parent.mkdir(parents=True, exist_ok=True)
-    out.write_parquet(TARGETS)
+    write_parquet_atomic(out, TARGETS)
     return out
 
 
@@ -150,12 +151,8 @@ def fetch_one(client, row: dict, raw_dir: Path = RAW) -> dict:
         return rec | {"status": "missing"}
     accepted, docs, cut = split_submission(body)
     docs = _keep(docs)
-    path = raw_path(accn, row["filed"].year, raw_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
     out = {"accn": accn, "cik": cik, "accepted_hdr": accepted, "docs": docs}
-    tmp.write_bytes(gzip.compress(json.dumps(out).encode("utf-8"), compresslevel=6))
-    tmp.replace(path)
+    write_json_gz(raw_path(accn, row["filed"].year, raw_dir), out)
     if cut:
         rec["cut"] = True
     return rec | {"status": "ok", "n_docs": len(docs), "bytes": len(body)}

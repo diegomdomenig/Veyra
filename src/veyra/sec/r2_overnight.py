@@ -43,6 +43,8 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_json_gz
+from veyra.ingest.storage import write_parquet_atomic
 from veyra.sec import eightk as EK
 from veyra.sec import text as T
 from veyra.sec.filings import _per_cik
@@ -92,8 +94,7 @@ def targets(refresh: bool = False) -> pl.DataFrame:
         .unique(["security_id", "accn"])
         .sort("accepted")
     )
-    p.parent.mkdir(parents=True, exist_ok=True)
-    out.write_parquet(p)
+    write_parquet_atomic(out, p)
     return out
 
 
@@ -115,8 +116,7 @@ def offering_targets(refresh: bool = False) -> pl.DataFrame:
         .sort("accepted")
         .collect()
     )
-    p.parent.mkdir(parents=True, exist_ok=True)
-    ev.write_parquet(p)
+    write_parquet_atomic(ev, p)
     return ev
 
 
@@ -134,8 +134,7 @@ def late_targets(refresh: bool = False) -> pl.DataFrame:
         .unique(["security_id", "accn"])
         .sort("accepted")
     )
-    p.parent.mkdir(parents=True, exist_ok=True)
-    out.write_parquet(p)
+    write_parquet_atomic(out, p)
     return out
 
 
@@ -157,36 +156,6 @@ def manifest(kind: str) -> set[str]:
     return EK.manifest(manifest_path(kind))
 
 
-def get_head(client, url: str, max_bytes: int, retries: int = 5) -> bytes:
-    """The first ``max_bytes`` of a document, streamed and cut (EDGAR ignores HTTP Range on
-    the archives, so a range request downloads the whole submission). One request through
-    the client's rate gate per attempt; 429 and 5xx are retried with backoff."""
-    import httpx
-
-    from veyra.sec.client import RETRY_STATUS, NotFound, SecError
-
-    for attempt in range(retries + 1):
-        client._gate()
-        try:
-            with client._http.stream("GET", url) as r:
-                if r.status_code == 404:
-                    raise NotFound(404, url)
-                if r.status_code == 200:
-                    buf = bytearray()
-                    for chunk in r.iter_bytes():
-                        buf += chunk
-                        if len(buf) >= max_bytes:
-                            break
-                    return bytes(buf[:max_bytes])
-                if r.status_code not in RETRY_STATUS:
-                    raise SecError(r.status_code, url)
-        except (httpx.TransportError, httpx.TimeoutException):
-            if attempt >= retries:
-                raise
-        time.sleep(min(30.0, 2.0 ** (attempt + 1)))
-    raise SecError(503, url)
-
-
 def fetch_one(client, row: dict, kind: str) -> dict:
     """``eightk.fetch_one`` with this batch's own folder; prospectuses and notices keep only
     the head of the submission."""
@@ -196,7 +165,7 @@ def fetch_one(client, row: dict, kind: str) -> dict:
     rec = {"accn": accn, "cik": cik}
     url = T.doc_url(cik, accn, f"{accn}.txt")
     try:
-        body = get_head(client, url, EIGHTK_BYTES if kind == "8k" else HEAD_BYTES)
+        body = client.get_bytes(url, EIGHTK_BYTES if kind == "8k" else HEAD_BYTES)
     except NotFound:
         return rec | {"status": "missing"}
     cut = kind == "8k" and len(body) >= EIGHTK_BYTES
@@ -205,12 +174,8 @@ def fetch_one(client, row: dict, kind: str) -> dict:
     docs = EK._keep(docs) if kind == "8k" else head_docs(body, docs)
     if cut:
         rec["cut"] = True
-    path = raw_path(kind, accn, row["filed"].year)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
     out = {"accn": accn, "cik": cik, "accepted_hdr": accepted, "docs": docs}
-    tmp.write_bytes(gzip.compress(json.dumps(out).encode("utf-8"), compresslevel=6))
-    tmp.replace(path)
+    write_json_gz(raw_path(kind, accn, row["filed"].year), out)
     return rec | {"status": "ok", "n_docs": len(docs), "bytes": len(body)}
 
 

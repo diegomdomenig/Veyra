@@ -20,9 +20,11 @@ from EDGAR at acceptance; the history is point in time through ``known``.
 **Pipeline.** ``update`` downloads each zip (one request at ``MAX_RPS``), extracts the rows we
 use for the CIKs of our securities (``data/clean/sec/security_ciks.parquet``) into
 ``data/raw/sec/fsds/extract/<dataset>/{sub,num,txt}.parquet`` and deletes the zip (it can be
-fetched again). ``manifest.json`` records what is done, so a run resumes where it stopped;
-bump ``EXTRACT_VERSION`` when the filter changes. ``build`` turns the extracts into tables in
-``data/clean/sec/fsds/``:
+fetched again). ``manifest.json`` records what is done and the CIK list it was filtered by
+(``cik_lists/``), so a run resumes where it stopped; ``update(grown=True)`` fetches the data
+sets again whose list lacks companies we have now. Bump ``EXTRACT_VERSION`` when the rest of
+the filter changes. ``build`` turns the extracts into tables in ``data/clean/sec/fsds/`` and
+warns of companies without any row:
 
 - ``class_shares.parquet``: share counts by class of stock (cover-page
   ``dei:EntityCommonStockSharesOutstanding``, balance-sheet ``CommonStockSharesOutstanding``,
@@ -48,6 +50,7 @@ its own ``accepted`` (Eastern, to the minute; kept as ``accepted_sub``) but it i
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -59,11 +62,11 @@ from concurrent.futures import Future, ProcessPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-import httpx
 import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
 
 log = logging.getLogger(__name__)
@@ -81,6 +84,7 @@ SEGMENTS_PATH = CLEAN_DIR / "segments.parquet"
 VALUES_PATH = CLEAN_DIR / "statement_values.parquet"
 FACTS_CHECK_PATH = CLEAN_DIR / "facts_check.parquet"
 EXTRACT_VERSION = 1
+FULL_XBRL = date(2012, 1, 1)  # every filer's 10-K and 10-Q is in the data sets by then
 
 _LINK = re.compile(r'href="(/files/dera/data/financial-statement-notes-data-sets/([^"/]+)\.zip)"')
 
@@ -148,10 +152,7 @@ def _manifest() -> dict:
 
 
 def _save_manifest(m: dict) -> None:
-    MANIFEST.parent.mkdir(parents=True, exist_ok=True)
-    tmp = MANIFEST.with_suffix(".tmp")
-    tmp.write_text(json.dumps(m, indent=1, sort_keys=True))
-    tmp.replace(MANIFEST)
+    write_bytes_atomic(MANIFEST, json.dumps(m, indent=1, sort_keys=True).encode())
 
 
 def universe_ciks() -> list[str]:
@@ -230,34 +231,62 @@ def _extract_job(zip_path: str, out_dir: str, ciks: list[str], keep_zip: bool) -
     return stats
 
 
-def download_file(client, url: str, path: Path, max_retries: int = 5) -> int:
-    """Stream ``url`` to ``path`` (temp file, CRC-checked, then renamed) through the shared
-    client's rate gate, so a 0.9 GB zip is never held in memory. Returns its size."""
-    from veyra.sec.client import RETRY_STATUS, SecError
+def cik_list_path(key: str) -> Path:
+    return RAW_DIR / "cik_lists" / f"{key}.json"
 
-    tmp = path.with_suffix(".tmp")
-    for attempt in range(max_retries + 1):
-        client._gate()  # the client's rate limit: one request per 1 / max_rps seconds
-        try:
-            with client._http.stream("GET", url) as resp:
-                if resp.status_code != 200:
-                    if resp.status_code in RETRY_STATUS and attempt < max_retries:
-                        raise httpx.TransportError(f"HTTP {resp.status_code}")
-                    raise SecError(resp.status_code, url)
-                with open(tmp, "wb") as fh:
-                    for chunk in resp.iter_bytes(1 << 20):
-                        fh.write(chunk)
-            with zipfile.ZipFile(tmp) as z:
-                if z.testzip() is not None:
-                    raise zipfile.BadZipFile(f"CRC error in {url}")
-            break
-        except (httpx.TransportError, zipfile.BadZipFile) as e:
-            if attempt >= max_retries:
-                raise
-            log.warning("fsds: retrying %s (%s)", url, e)
-            time.sleep(min(60.0, 2.0 ** (attempt + 2)))
-    tmp.replace(path)
-    return path.stat().st_size
+
+def save_cik_list(ciks: list[str]) -> str:
+    """Keep the CIK list extracts are filtered by and return its key (a hash of the list),
+    which the manifest records per data set: the zips are deleted, so a company added to our
+    list later is missing from every extract made before."""
+    key = hashlib.sha1("\n".join(sorted(ciks)).encode()).hexdigest()[:12]
+    if not cik_list_path(key).exists():
+        write_bytes_atomic(cik_list_path(key), json.dumps(sorted(ciks)).encode())
+    return key
+
+
+def outgrown(manifest: dict, ciks: list[str]) -> list[str]:
+    """Finished data sets whose extract may lack rows of ``ciks``: those filtered by a list
+    without all of them, and those that record no list (made before 2026-12-23)."""
+    lists: dict[str | None, set[str]] = {None: set()}
+    out = []
+    for name, entry in manifest.items():
+        key = entry.get("ciks")
+        if key not in lists:
+            p = cik_list_path(key)
+            lists[key] = set(json.loads(p.read_text())) if p.exists() else set()
+        if not set(ciks) <= lists[key]:
+            out.append(name)
+    return out
+
+
+def not_covered(subs: pl.DataFrame, filings: pl.DataFrame, end: date) -> list[str]:
+    """CIKs of ours with a 10-K or 10-Q from ``FULL_XBRL`` to ``end`` in ``filings`` but no
+    submission in the extracts (``subs``)."""
+    f = filings.filter(
+        pl.col("form").is_in(["10-K", "10-Q"]) & pl.col("filed").is_between(FULL_XBRL, end)
+    )
+    have = set(subs["cik"].unique().to_list())
+    return sorted(set(f["cik"].unique().to_list()) & set(universe_ciks()) - have)
+
+
+def warn_not_covered(subs: pl.DataFrame, end: date) -> None:
+    """Say which of our companies the extracts lack, so that a rebuild after a CIK review does
+    not pass for complete."""
+    from veyra.sec.ciks import PATH
+    from veyra.sec.filings import FILINGS_PATH
+
+    if not (PATH.exists() and FILINGS_PATH.exists()):
+        return
+    filings = pl.read_parquet(FILINGS_PATH, columns=["cik", "form", "filed"])
+    gone, old = not_covered(subs, filings, end), outgrown(_manifest(), universe_ciks())
+    if gone:
+        log.warning("fsds: %d of our companies file 10-Ks or 10-Qs but have no row in the "
+                    "extracts: %s%s", len(gone), ", ".join(gone[:10]),
+                    ", ..." if len(gone) > 10 else "")  # fmt: skip
+    if old:
+        log.warning("fsds: %d data sets were extracted for an older CIK list; "
+                    "`veyra sec fsds --refresh` fetches them again", len(old))  # fmt: skip
 
 
 def update(
@@ -267,17 +296,21 @@ def update(
     workers: int = 3,
     keep_zips: bool = False,
     refresh: bool = False,
+    grown: bool = False,
 ) -> dict:
     """Download and extract every data set not yet done (or ``datasets``; or those whose
     period starts within ``start``..``end``, ISO dates). Resumable: finished data sets are in
-    the manifest and skipped unless ``refresh``. One download at a time (one request each, at
+    the manifest and skipped unless ``refresh``, or ``grown`` and our CIK list has companies
+    the extract was not filtered for (``outgrown``). One download at a time (one request each, at
     ``MAX_RPS``); extraction runs in ``workers`` processes while the next zip downloads
     (``workers=0``: in this process, one after the other)."""
     from veyra.sec.client import SecClient
 
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     ciks = universe_ciks()
+    key = save_cik_list(ciks)
     manifest = _manifest()
+    old = set(outgrown(manifest, ciks)) if grown else set()
     with SecClient(max_rps=MAX_RPS) as client:
         links = list_datasets(client)
         lo = date.fromisoformat(start) if start else date.min
@@ -286,7 +319,8 @@ def update(
             n for n, _ in links.items()
             if (datasets is None or n in datasets)
             and lo <= dataset_period(n)[0] <= hi
-            and (refresh or manifest.get(n, {}).get("version") != EXTRACT_VERSION)
+            and (refresh or (grown and n in old)
+                 or manifest.get(n, {}).get("version") != EXTRACT_VERSION)
         ]  # fmt: skip
         log.info("fsds: %d data sets to fetch and extract", len(todo))
         pending: dict[str, Future] = {}
@@ -295,7 +329,7 @@ def update(
                 zp = RAW_DIR / f"{n}.zip"
                 if not zp.exists() or refresh:
                     t0 = time.monotonic()
-                    size = download_file(client, links[n], zp)
+                    size = client.stream_zip(links[n], zp)
                     log.info("fsds: %s %.0f MB in %.0fs", n, size / 1e6, time.monotonic() - t0)
                 args = (str(zp), str(EXTRACT_DIR / n), ciks, keep_zips)
                 if workers <= 0:
@@ -303,18 +337,18 @@ def update(
                     pending[n].set_result(_extract_job(*args))
                 else:
                     pending[n] = ex.submit(_extract_job, *args)
-                _collect(pending, manifest, links, wait=len(pending) > workers)
-            _collect(pending, manifest, links, wait=True, all_=True)
+                _collect(pending, manifest, links, key, wait=len(pending) > workers)
+            _collect(pending, manifest, links, key, wait=True, all_=True)
     return manifest
 
 
-def _collect(pending: dict, manifest: dict, links: dict, wait: bool, all_: bool = False):
+def _collect(pending: dict, manifest: dict, links: dict, key: str, wait: bool, all_: bool = False):
     for n in list(pending):
         f = pending[n]
         if not (f.done() or wait):
             continue
         stats = f.result()
-        manifest[n] = {"version": EXTRACT_VERSION, "url": links[n],
+        manifest[n] = {"version": EXTRACT_VERSION, "url": links[n], "ciks": key,
                        "done": datetime.now(UTC).isoformat(timespec="seconds"), **stats}  # fmt: skip
         _save_manifest(manifest)
         log.info("fsds: extracted %s %s", n, stats)
@@ -1064,8 +1098,11 @@ def build(dirs: list[Path] | None = None, write: bool = True) -> dict[str, pl.Da
     memory) and, when ``facts.parquet`` exists, the company-facts check."""
     from veyra.sec.fundamentals import FACTS_PATH
 
+    everything = dirs is None
     dirs = extracted() if dirs is None else dirs
     subs = submissions(load_extract("sub", dirs))
+    if everything and dirs:
+        warn_not_covered(subs, dataset_period(dirs[-1].name)[1])
     acc, sess = acceptance(), sessions()
     parts: dict[str, list[pl.DataFrame]] = {"cs": [], "seg": [], "vals": []}
     for d in dirs:
