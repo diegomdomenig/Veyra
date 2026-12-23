@@ -229,7 +229,7 @@ class Engine:
                 self._late.discard(o.id)
             elif isinstance(r, Rejected | Refused):
                 self.j.failed(o.id, f"{type(r).__name__}: {r}")
-                self.say(f"order {o.id} not placed: {r}")
+                self.say(f"order {o.id} not placed: {r}", f"not placed {o.symbol} {o.side}")
             else:  # Unsent, Unknown or a surprise: stays "waiting", and ``hear`` settles it
                 (self._late.add if isinstance(r, Busy) else self._late.discard)(o.id)
                 self.say(f"no answer for order {o.id}: {type(r).__name__}: {r}", type(r).__name__ if o.id in self._late else "")
@@ -574,7 +574,10 @@ class Engine:
         total = sum(want.values())
         f = min(1.0, max(MARGIN * self.size.book - sum(held.values()), 0.0) / total) if total else 0.0
         if f:
-            f = min(f, self._power() / (2 * total))
+            has = self.j.hedges()  # the hedges of earlier trades that are still to come need theirs
+            wait = sum((x.left + x.entering) * (x.price or self._about(x.symbol)) for x in self.j.lots()
+                       if x.id not in has and not self.j.released(x.id))  # fmt: skip
+            f = min(f, max(self._power() - wait, 0.0) / (2 * total))
         with self.j.together():  # a decision is never written down without its order
             new = self._size(ds, price, cap, kind, tag, held, want, f)
         self._submit(new)
@@ -638,7 +641,7 @@ class Engine:
     def hedge(self, at: datetime, kind: str = MARKET) -> None:
         """Equal dollars the other way for every lot held; one order per ETF, at most once a minute."""
         lots = {x.id: x for x in self.j.lots()}
-        if self.agreed and time(9, 40) <= at.time() < TIMES.send_close:
+        if self.agreed and time(9, 40) <= at.time() and not self._closing_time(at):
             for k, when in self.j.freed().items():  # its stock was to leave in an auction, and did not
                 if (x := lots.get(k)) and x.left and at - when > timedelta(minutes=5):
                     self.say(f"{k} did not leave: hedging it again")
@@ -660,9 +663,10 @@ class Engine:
                 moving.add(o["symbol"])
         etfs |= {s for s in (*book, *way) if s in ETFS}
         if not etfs:
-            return
+            return self._watch(at, {})
         self.latest(etfs)
-        px = {s: self._last[s] for s in etfs if s in self._last}  # an earlier one of the day beats no hedge
+        seen = {s: p for s, (p, _) in self._pre.items() if p > 0} | self._last  # an older price beats no hedge
+        px = {s: seen.get(s) or self.norm[s].ref for s in etfs if s in seen or s in self.norm}
         for k, usd in gap.items():
             x = lots[k]
             if p := px.get(x.hedge):
@@ -735,9 +739,11 @@ class Engine:
         if kind == MARKET and self.close - self.at > LAST:
             return
         after = {x.id: x for x in self.j.lots()}
+        stuck = {k for o in self.j.open_orders() if o["purpose"] == OUT and o["kind"] == MARKET  # in a halt
+                 and self.at - datetime.fromisoformat(o["made_at"]) > FILL_WITHIN for k in self.j.parts(o["id"])}  # fmt: skip
         for x in lots:
             y = after.get(x.id)
-            if (y is None or y.leaving >= y.left) and not self.j.released(x.id):
+            if (y is None or y.leaving >= y.left) and x.id not in stuck and not self.j.released(x.id):
                 self.j.release(x.id)
 
     def closing(self, at: datetime) -> None:

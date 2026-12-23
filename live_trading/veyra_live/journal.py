@@ -173,7 +173,7 @@ class Journal:
                 elif o["purpose"] == SPLIT:  # the dollars paid stay the same
                     x["bought"] += f if o["grows"] else -f
                 else:
-                    x["sold"] += f
+                    x["sold"] += -f if o["purpose"] == FIX and o["grows"] else f
                     x["leaving"] += way
         out = []
         for r in self._all("select * from lots where closed_at is null order by id"):
@@ -221,9 +221,9 @@ class Journal:
         """A change of our shares that no order of ours made, as an order that is filled: book and lots
         follow. ``extra``: signed. False: it was entered before."""
         lots = [x for x in self.lots() if x.symbol == symbol and x.left]
-        left = [x.left for x in lots]
+        left = [abs(x.left) for x in lots]  # below zero after a fill that was counted twice
         times, rest = divmod(abs(extra), sum(left) or 1)
-        parts = {x.id: times * x.left + r for x, r in zip(lots, share_out(rest, left) if lots else (), strict=True)}
+        parts = {x.id: times * abs(x.left) + r for x, r in zip(lots, share_out(rest, left) if lots else (), strict=True)}
         o = Order(id_, symbol, 1 if extra > 0 else -1, abs(extra))
         with self.together():
             if not self.order(o, session, purpose, {k: v for k, v in parts.items() if v}):
@@ -250,7 +250,7 @@ class Journal:
             if theirs == ours:
                 continue
             if s in ETFS or (abs(theirs) < abs(ours) and theirs * ours >= 0):
-                self._enter(f"fix-{model.now():%Y%m%d%H%M%S}-{s}", session, FIX, s, theirs - ours)
+                self._enter(f"fix-{model.now():%Y%m%d%H%M%S%f}-{s}", session, FIX, s, theirs - ours)
                 done.append(f"{s}: {ours} -> {theirs}")
             else:
                 not_ours.append(f"{s}: ours {ours}, the broker's {theirs}")

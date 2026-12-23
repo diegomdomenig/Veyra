@@ -668,7 +668,7 @@ def test_a_hedge_is_sized_with_an_earlier_price_when_there_are_none_now(w, monke
     w.buys += [buy(ny(DAYS[0], 18, 0))]
     e = w.engine(D)
     w.run(ny(D, 9, 20), ny(D, 9, 29, 30))
-    e._last["XLF"] = 100.0
+    assert "XLF" not in e._last
 
     def down(symbols):
         raise ConnectionError("no prices")
@@ -676,3 +676,47 @@ def test_a_hedge_is_sized_with_an_earlier_price_when_there_are_none_now(w, monke
     monkeypatch.setattr(e.px, "latest", down)
     w.run(ny(D, 9, 30), ny(D, 9, 45))
     assert held(w) == {"AAA": 500, "XLF": -250}
+
+
+def test_the_halt_for_a_missing_hedge_ends_with_the_positions(w):
+    e = w.engine(D)
+    e.halts["hedge"] = "a hedge is missing"
+    e.hedge(ny(D, 11, 0))
+    assert not e.halted
+
+
+def test_a_stock_in_a_halt_keeps_its_hedge_over_night(w, monkeypatch):
+    night(w)
+    w.journal.db.execute("update lots set exit_at=60")
+    old = w.sim._price
+    monkeypatch.setattr(w.sim, "_price", lambda s: None if s == "AAA" else old(s))
+    w.run(ny(D, 10, 29), ny(D, 16, 5), step=20)
+    assert held(w) == {"AAA": 500, "XLF": -250}
+
+
+def test_a_refused_hedge_is_told_once_and_not_every_five_seconds(w, monkeypatch):
+    night(w)
+    old = w.sim.submit
+
+    def submit(o):
+        if o.symbol == "XLF":
+            raise Rejected("no")
+        return old(o)
+
+    monkeypatch.setattr(w.sim, "submit", submit)
+    before = len(w.said)
+    w.run(ny(D, 15, 50), ny(D, 15, 59), step=5)
+    assert len(w.said) - before < 12
+
+
+def test_a_lot_below_zero_can_be_put_right(w):
+    """The same 500 shares left twice in our book: by ``adopt`` and by the fill of an exit."""
+    night(w)
+    lots = [x for x in w.journal.lots() if x.left]
+    w.journal.order(Order("out", "AAA", -1, 500, MARKET, 100.0, True), D, "out", {x.id: x.left for x in lots})
+    w.journal.adopt(D, {"XLF": -250})
+    w.journal.db.execute("update orders set status='filled', filled=qty where id='out'")
+    assert w.journal.book()["AAA"] == -500
+    w.at += timedelta(minutes=1)
+    w.journal.adopt(D, {"XLF": -250})
+    assert w.journal.book() == {"XLF": -250} and not any(x.left for x in w.journal.lots())

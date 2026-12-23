@@ -232,14 +232,14 @@ def awake(on: bool) -> None:
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (0x1 if on else 0))
 
 
-def tell(text: str) -> None:
+def tell(text: str, always: bool = False) -> None:
     """To the owner's phone by ntfy.sh, if ``NTFY_TOPIC`` is in ``.env``; without it only to the log."""
     log.info("TELL %s", text)
     try:
         topic = secret("NTFY_TOPIC")
     except RuntimeError:
         return
-    if len(_told) >= TELL_MOST:
+    if len(_told) >= TELL_MOST and not always:
         return
     _told.append(text)
 
@@ -364,7 +364,7 @@ def run(shadow: bool, news: bool = False) -> None:
         try:
             log.info("report: %s", page(j, e.b, today, shadow))
             left = [x.id for x in j.lots() if x.left and x.exit_session <= today]
-            tell(f"{today}: done. " + (f"STILL HELD, should have left: {left}" if left else "Nothing left over."))
+            tell(f"{today}: done. " + (f"STILL HELD, should have left: {left}" if left else "Nothing left over."), always=True)
         except Exception:  # noqa: BLE001 - a page about the day must not make it look failed
             log.exception("report")
             alert("the session's report could not be written")
@@ -511,9 +511,15 @@ def main() -> None:
     elif a.command == "adopt":
         b, j = Alpaca(), journal(False)
         differences(b, j)
-        if way := [r["id"] for r in j.open_orders()]:  # their fills would be counted twice
+        for _ in range(5):  # until nothing of ours moved while we looked: it would be counted twice
+            book, real = j.book(), {s: p.qty for s, p in b.positions().items() if p.qty}
+            differences(b, j)
+            way = [r["id"] for r in j.open_orders()]
+            if not way and j.book() == book:
+                break
+        else:
             raise SystemExit(f"not now: orders are still open: {way}")
-        done, rest = j.adopt(now().astimezone(NY).date(), {s: p.qty for s, p in b.positions().items() if p.qty})
+        done, rest = j.adopt(now().astimezone(NY).date(), real)
         print("changed:", done or "nothing", "\nto be closed by hand:", rest or "nothing")
     else:
         j = journal(a.shadow)  # a shadow session has no broker's side any more
