@@ -343,3 +343,17 @@ resting orders seemed to earn in earlier rounds was the simulation. Nine ideas u
 | FA-05: only when the stock came to our order, not the order to the stock | -0.3 / -0.3 / 3.4 | -1.0 | dead |
 | RG-05: only while the index stands still | 1.0 / 1.1 / 3.4 | 4.1 | dead, wrong sign |
 | PX-07: the afternoon after a stormy morning | 0.5 / 0.5 / 3.6 | -0.5 | dead |
+
+## Stretched stocks at one o'clock (F410, F413)
+
+| Trade | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| RG-02: fade the most stretched stocks at 13:00 on days when SPY has moved far since 10:00, to the next open | 11.7 / 6.6 | **7.7 / 2.7** | 4,613 | 4.2 | 4.9 | **passes, just** (7.5; 2.5 over other days: +5.7, t 1.9; 3 of 4 years) |
+| - all other days | 5.6 / 9.7 | 2.0 / 2.2 | 30,466 | 1.3 | 5.1 | control |
+| FA-08: only the side that fell or rose with SPY, to the close | 9.6 / 5.2 | 6.6 / 2.2 | 2,302 | 3.0 | 6.4 | **fails** (7; 3 over the other side: -0.2) |
+| Two or three reasons to fade at once, to the next open | 14.7 / 5.0 | 6.3 / 1.4 | 2,968 | 1.4 | 6.5 | **fails** (10; 5 over no reason: +4.1) |
+| - the same, to the close | 10.4 / 6.4 | 7.8 / 3.2 | 2,968 | 5.1 | 7.0 | had no bar; about its cost |
+| - weighted by the number of reasons | 9.4 / 8.1 | 3.7 / 2.2 | 17,663 | 2.0 | 5.9 | **fails** (cost plus 1) |
+
+- RG-02 is the one condition under which the old reversal score (PF23) pays its cost, on about 30 days a year: some 3 bp are left. 2020's calm days made 26, its jumpy ones -10, so don't read the split.
+- The *reason* for RG-02 isn't shown: if full books were the cause, the crowded side would have to pay more, and it doesn't.
