@@ -70,6 +70,27 @@ Smaller: an opening order without an answer is not cancelled after 09:40; `HUNG`
 skipped if both calls carry the same tag; a kill at 09:31 and release at 09:33 buys the opening again; spinoffs are invisible on the day; two securities can share a ticker after a takeover;
 names with an unclear split stay tradable; a full disk stops `watch` at the start.
 
+**Status, 23 December, 13:05:** the order core was written anew and all 14 are closed, each with a test:
+
+| # | Now | Tests in `tests/` |
+|---|---|---|
+| 1 | Exits pass on the last known positions, without the account, prices or norms | `test_engine`, `test_guard_broker` |
+| 2, 14 | Every feed runs in its own thread, is watched for its age and replaced when it hangs; each request has a total time limit, a second one goes out when the first is slow; one limiter for all requests to the SEC | `test_feeds`, `test_edgar` |
+| 3 | A result is gone only after three answers without it; a calendar that shrank is refused | `test_news` |
+| 4 | Each price is compared with the live quote; a doubtful one is not traded on | `test_prices`, `test_market` |
+| 5 | A fill without a price is hedged at the reference price | `test_engine` |
+| 6 | The norms are built the evening before and tried until 09:20 | `test_supervise` |
+| 7 | The build of the norms runs a frozen copy of research's code. The links and event tables still run the working code | `test_freeze` |
+| 8 | A refused closing order is tried again until the auction closes, and goes to the market at 15:55 only | `test_engine`, `test_faults` |
+| 9 | A strange position stops only its own stock | `test_engine` |
+| 10 | Each SEC list is compared with the list of all forms | `test_edgar` |
+| 11 | EV12, EV122 and LL58 are gone | |
+| 12 | Our own calendar stands beside the broker's; the journal is copied, checked and replaced when damaged | `test_sessions`, `test_backup` |
+| 13 | Messages are grouped, critical ones always go out | `test_alerts` |
+
+A second reviewer then attacked the new core and found 21 more faults, mostly rare ones around the close, restarts and a full disk. They
+are closed as well, and `test_faults.py` holds a test for each. In random runs with failures and restarts no order went out twice.
+
 ## 4. Around the program (the owner's part)
 
 - **Windows may restart the PC between 11:00 and 17:00.** It did on 11 December at 15:03. Active hours should cover the session.
