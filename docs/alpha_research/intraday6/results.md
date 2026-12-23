@@ -208,3 +208,16 @@ companies print the table in the release. Ranks 501-1000 lost in 2018-21 (-35.5)
 would replace that entry. Forms of the session, from the closing auction: 11.3 / 1.4, then 29.3 / 2.1 (181 trades), reported only.
 
 NW-02 and CO-10 weren't sent on, FI-06 can't be tested.
+
+## Twins, second batch (F455)
+
+| Trade | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| A name parted from two of its twins or more, against the sector fund, to the close | 19.9 / 4.5 | 10.4 / 1.7 | 1,819 | 0.0 | 8.3 | **fails** (12; 6 over one twin: +1.0; ex-6 above cost) |
+| - parted from one twin | 4.6 / 4.7 | 9.4 / 4.0 | 9,066 | 5.2 | 7.3 | control |
+| LD-13: the loud leg, if it is the one that usually gives way | 16.4 / 9.2 | 6.6 / 1.6 | 4,064 | 0.5 | 8.7 | **fails** (10; 4 over its control: -5.2) |
+
+- LD-13 is a lesson: t 9.2 and no year under 10 bp, but its own precondition (the habit persists) had failed, and it didn't hold. A cut whose cause has been refuted isn't to be believed, whatever its t.
+- Pairs within the day are closed as a family. Dead on 2012-2017: LD-09, BG-01, MX-03.
+- **UD-04 is LL29.** On 2012-2017, the trades it doesn't share with LL29 make -0.4 in the closing auction (921 trades) and 7.1 at 10.0 at once. Its good 2018-21 is
+  LL29 seen again; it is off the list as a trade of its own.
