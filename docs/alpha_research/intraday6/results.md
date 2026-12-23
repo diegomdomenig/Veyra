@@ -254,3 +254,8 @@ Small names (lowest third by dollar volume) for news trades, high retail share f
 So neither is a rule for our trades. EV122 in small names is real, and isn't news: the book holds it in ranks 1001-2000 already. NE18 made nothing in either part in 2018-21.
 
 The retail split was much clearer inside DG's five deepest gaps (65.9 against -3.9) than here. Why, is being tested (ST-02: public, holders, turnover or the cost of borrowing).
+
+## Second wave: dead on 2012-2017, not sent on
+
+- **F461.** ST-03: the number of names freed that morning says nothing about M-01 (locked less never locked 27.5 on quiet mornings, 33.4 on crowded ones). ST-04: no step at -10% (T+2 -7.2 for the short, error 21).
+  BL-01: two companies of one industry with the same gap and different owners differ by 3.5 (t 0.8). ST-01: 136 fills in six years, not priced.
