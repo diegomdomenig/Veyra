@@ -33,6 +33,12 @@ class Sim:
                 self.all[o["id"]] = State(o["id"], o["symbol"], o["side"], o["qty"], o["kind"], o["status"],
                                           o["filled"], o["price"], o["broker_id"], o["made_at"])  # fmt: skip
 
+    def _price(self, symbol: str) -> float | None:
+        try:
+            return self.price(symbol)
+        except (LookupError, OSError):  # a name without a usable quote, or no answer
+            return None
+
     def _settle(self) -> None:
         with self._lock:
             self._trade()
@@ -44,9 +50,10 @@ class Sim:
         for k, s in list(self.all.items()):
             due = {MARKET: 570, OPEN: 571, CLOSE: 961 if not shut else shut.hour * 60 + 1}[s.kind]
             if not s.over and shut and m >= due:
-                p = self.price(s.symbol)
+                if (p := self._price(s.symbol)) is None:
+                    continue  # waits until there is one
                 self.all[k] = replace(s, status="filled", filled=s.qty, price=p, filled_at=at.isoformat())
-                self.held[s.symbol] = self.held.get(s.symbol, 0) + s.side * s.qty
+                self.held[s.symbol] = self.held.get(s.symbol, 0) + s.side * (s.qty - s.filled)
         self.held = {s: q for s, q in self.held.items() if q}
 
     def account(self) -> Account:
@@ -63,7 +70,7 @@ class Sim:
 
     def positions(self) -> dict[str, Position]:
         self._settle()
-        return {s: Position(s, q, self.price(s), 0.0) for s, q in self.held.items()}
+        return {s: Position(s, q, self._price(s) or 0.0, 0.0) for s, q in self.held.items()}
 
     def submit(self, order: Order) -> State:
         with self._lock:

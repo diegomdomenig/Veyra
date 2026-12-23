@@ -16,10 +16,11 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import model
-from .broker import DEAD, Order, State
+from .broker import DEAD, MARKET, Order, State
 from .model import Decision
 
 IN, OUT, HEDGE = "in", "out", "hedge"  # what an order is for
+SPLIT = "split"  # not an order: shares a stock split added or took away
 
 SCHEMA = """
 create table if not exists decisions(
@@ -119,12 +120,13 @@ class Journal:
                 self.db.execute("insert into lots values(?,?,?,?,?,?,?,?,null)", (
                     f"{d.id}/{e.label}", d.id, e.label, d.symbol, d.side, d.hedge, e.share, day.isoformat()))  # fmt: skip
 
-    def tidy(self) -> None:
-        """Put aside the lots that are finished: nothing held, nothing on its way. They are not read
-        again, so a round takes the same time after a year as on the first day."""
+    def tidy(self, before: date) -> None:
+        """Put aside the lots of earlier sessions that are finished: nothing held, nothing on its way.
+        They are not read again, so a round takes the same time after a year as on the first day."""
         live = {x.id for x in self.lots()}
         done = [(model.now().isoformat(), r["id"]) for r in self._all(
-            "select id from lots where closed_at is null and exists (select 1 from parts where lot=lots.id)")
+            "select l.id from lots l join decisions d on d.id=l.decision where closed_at is null and d.session<?",
+            before.isoformat())
             if r["id"] not in live]  # fmt: skip
         if done:
             self.db.executemany("update lots set closed_at=? where id=?", done)
@@ -135,8 +137,8 @@ class Journal:
         got_: dict[str, tuple[sqlite3.Row, list[sqlite3.Row]]] = {}
         # all parts of an order are needed to share its fills out, so of closed lots too
         for r in self._all(
-            "select o.id, o.purpose, o.status, o.filled, o.price, p.lot, p.qty from orders o join parts p"
-            " on p.order_id=o.id where o.id in (select order_id from parts join lots on lots.id=parts.lot"
+            "select o.id, o.purpose, o.status, o.filled, o.price, p.lot, p.qty, o.side=l.side grows from orders o"
+            " join parts p on p.order_id=o.id join lots l on l.id=p.lot where o.id in (select order_id from parts join lots on lots.id=parts.lot"
             " where lots.closed_at is null) order by o.made_at, o.id, p.lot"):  # fmt: skip
             got_.setdefault(r["id"], (r, []))[1].append(r)
         for o, parts in got_.values():
@@ -148,6 +150,8 @@ class Journal:
                     x["bought"] += f
                     x["entering"] += way
                     x["cost"] += f * (o["price"] or 0.0)
+                elif o["purpose"] == SPLIT:  # the dollars paid stay the same
+                    x["bought"] += f if o["grows"] else -f
                 else:
                     x["sold"] += f
                     x["leaving"] += way
@@ -193,6 +197,21 @@ class Journal:
         """The order was refused: it will never trade."""
         self.db.execute("update orders set status='rejected', error=?, updated_at=? where id=?",
                         (why[:500], model.now().isoformat(), order_id))  # fmt: skip
+
+    def split(self, day: date, session: date, symbol: str, ratio: float, extra: int) -> bool:
+        """A stock split of ``day`` changed what we hold by ``extra`` shares (signed). Entered like an
+        order that is filled, so that book and lots follow. False: it was entered before."""
+        lots = [x for x in self.lots() if x.symbol == symbol and x.left]
+        left = [x.left for x in lots]
+        times, rest = divmod(abs(extra), sum(left) or 1)
+        parts = {x.id: times * x.left + r for x, r in zip(lots, share_out(rest, left) if lots else (), strict=True)}
+        o = Order(f"split-{day:%Y%m%d}-{symbol}", symbol, 1 if extra > 0 else -1, abs(extra), MARKET, 0.0)
+        if not self.order(o, session, SPLIT, {k: v for k, v in parts.items() if v}):
+            return False
+        self.db.execute("update orders set status='filled', filled=qty where id=?", (o.id,))
+        self.db.execute("update hedges set qty=qty*?, price=price/? where etf=? and released_at is null",
+                        (ratio, ratio, symbol))  # fmt: skip
+        return True
 
     def open_orders(self) -> list[sqlite3.Row]:
         q = ",".join("?" * (len(DEAD) + 1))

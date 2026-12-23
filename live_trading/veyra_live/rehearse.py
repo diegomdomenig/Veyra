@@ -1,0 +1,272 @@
+"""Whole past sessions through the real loop, guard and journal: an offline check of the machinery.
+
+``python -m veyra_live.rehearse --from 2020-03-02 --sessions 5 [--chaos 0.05] [--seed 1]`` runs sessions of
+2012-2021 with their real filings and minute prices and the simulated broker. ``--chaos``: the share of
+requests that go wrong (answers lost before or after the order arrived, refusals, failed reads, partial
+fills), and the program is restarted at random moments. After each session it checks that
+
+- every decision of the rules is in the journal, once, and nothing else is;
+- the broker's positions equal our fills, and our fills equal the lots;
+- what was due to leave has left, and no position is larger than its limit;
+- the ETFs held stand against the stocks held.
+
+Profits are neither computed nor shown. Exit code 1 if a check fails.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import math
+import random
+import sys
+import tempfile
+import time
+from collections import Counter, defaultdict
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from . import decide, engine, guard, model, replay
+from .broker import CLOSE, MARKET, Asset, BrokerError, Order, Rejected, State, Unknown, Unsent
+from .engine import Engine
+from .guard import Guard
+from .journal import Journal
+from .settings import ETFS, LIMITS, NY
+from .sim import Sim
+
+
+class Recorder:
+    """Stands in for ``decide`` while ``replay`` prepares a year, and keeps what it would be given."""
+
+    def __init__(self) -> None:
+        self.days: dict[date, tuple] = {}
+
+    def insider_open(self, s, events, names, etf, last):
+        self.days[s] = (events, names, etf)
+        return ()
+
+    def insider_day(self, *a):
+        return ()
+
+
+class Flaky(Sim):
+    """The simulated broker on a bad day."""
+
+    chaos, rng = 0.0, random.Random(0)
+
+    def _bad(self) -> bool:
+        return self.rng.random() < self.chaos
+
+    def _read(self) -> None:
+        if self._bad():
+            raise BrokerError("no answer")
+
+    def submit(self, order: Order) -> State:
+        if order.id not in self.all and self._bad():
+            how = self.rng.randrange(4)
+            if how == 0:
+                raise Rejected("refused by chance")
+            if how == 1:
+                raise Unsent("lost on the way there")
+            s = super().submit(order)
+            raise (Unknown if how == 2 else Unsent)(f"lost on the way back ({s.status})")
+        return super().submit(order)
+
+    def _trade(self) -> None:
+        before = {k: s for k, s in self.all.items() if not s.over}
+        super()._trade()
+        for k, old in before.items():
+            s = self.all[k]
+            if s.over and s.filled == s.qty and self._bad():
+                n = self.rng.randrange(old.filled, s.qty + 1)  # the rest later, or never in an auction
+                self.held[s.symbol] = self.held.get(s.symbol, 0) - s.side * (s.qty - n)
+                end = "partially_filled" if s.kind == MARKET else "canceled"
+                self.all[k] = replace(s, filled=n, status=end if n < s.qty else "filled")
+
+    def positions(self):
+        self._read()
+        return super().positions()
+
+    def orders(self, after):
+        self._read()
+        return super().orders(after)
+
+    def account(self):
+        self._read()
+        return super().account()
+
+
+class Day:
+    """One session's filings and prices, as the loop asks for them."""
+
+    def __init__(self, y: replay.Year, s: date, given: tuple, clock) -> None:
+        self.events_, self.names, self.etf = given
+        self.names = dict(self.names)
+        self.y, self.s, self.clock, i = y, s, clock, y.d[s]
+        self.norms = {n.security_id: n for v in self.names.values() for n in v}
+        self.norms |= {n.symbol: replace(n, symbol=t, ticker=t) for t, n in self.etf.items()}
+        self.etf_id = {t: n.security_id for t, n in self.etf.items()}
+        px = np.array(y.m.px[i])
+        for k in range(1, px.shape[1]):
+            px[:, k] = np.where(np.isfinite(px[:, k]), px[:, k], px[:, k - 1])
+        self.px, self.vol = px, np.nan_to_num(np.array(y.m.volume[i]))
+
+    def minute(self) -> int:
+        at = self.clock().astimezone(NY)
+        return at.hour * 60 + at.minute - 570
+
+    def price(self, symbol: str) -> float:
+        """Of the last minute that is over; before the first trade, the previous close."""
+        k = self.minute() - 1
+        p = self.px[self.y._j[self.etf_id.get(symbol, symbol)], min(k, 389)] if k >= 0 else math.nan
+        if math.isfinite(p):
+            return float(p)
+        return next(n.ref for n in self.norms.values() if n.symbol == symbol)
+
+    def poll(self) -> None: ...
+
+    @property
+    def fresh_at(self) -> datetime:
+        return self.clock()
+
+    def events(self, since: datetime):
+        late = timedelta(seconds=40)  # what EDGAR and our reader need
+        return [e for e in self.events_ if since < e.accepted <= self.clock() - late]
+
+    def premarket_last(self, symbols, session):
+        x = self.y.premarket(session, [n for n in self.norms.values() if n.symbol in set(symbols)])
+        return {s: (x.get(s, math.nan), self.clock()) for s in symbols}
+
+    def latest(self, symbols):
+        return {s: (self.price(s), self.clock()) for s in symbols}
+
+    def recent_volume(self, symbol, at):
+        k = min(self.minute(), 390)
+        v = self.vol[self.y._j[symbol], max(k - 30, 0) : k]
+        return float(v.sum()) / max(v.size, 1)
+
+
+def moments(s: date, rng: random.Random):
+    """Close steps where the day is busy."""
+    at, end = datetime(s.year, s.month, s.day, 9, 20, tzinfo=NY), datetime(s.year, s.month, s.day, 16, 6, tzinfo=NY)
+    while at < end:
+        yield at
+        m = at.hour * 60 + at.minute
+        busy = 564 <= m <= 580 or 938 <= m <= 962
+        at += timedelta(seconds=rng.uniform(5, 15) if busy else rng.uniform(30, 60))
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--from", dest="first", type=date.fromisoformat, required=True)
+    p.add_argument("--sessions", type=int, default=5)
+    p.add_argument("--chaos", type=float, default=0.0)
+    p.add_argument("--seed", type=int, default=1)
+    a = p.parse_args()
+    logging.disable(logging.CRITICAL)
+    sys.stdout.reconfigure(line_buffering=True)
+    all_days = replay.sessions()
+    i = all_days.index(a.first)
+    todo = all_days[i : i + a.sessions]
+    if {d.year for d in todo} != {a.first.year} or not replay.FIRST <= a.first.year <= replay.LAST:
+        p.error("sessions of one year of 2012-2021")
+    y, rec = replay.Year(a.first.year), Recorder()
+    replay.decide, real = rec, replay.decide
+    try:
+        list(replay.insider(y))
+    finally:
+        replay.decide = real
+    short = set(y.table.filter("early")["date"].to_list())
+    cal = {d: datetime(d.year, d.month, d.day, 13 if d in short else 16, tzinfo=NY)
+           for d in all_days[max(i - 5, 0) : i + a.sessions + 10]}  # fmt: skip
+    rng = random.Random(a.seed)
+    clock = [datetime(2012, 1, 1, tzinfo=NY)]
+    model.now = guard.now = lambda: clock[0].astimezone(UTC)
+    tmp = Path(tempfile.mkdtemp(prefix="rehearse"))
+    guard.KILL = engine.KILL = tmp / "KILL"
+    path, day = tmp / "journal.sqlite", None
+    limits = replace(LIMITS, orders_per_minute=10**6)  # the guard counts real minutes
+    sim = Flaky(lambda s: day.price(s), cal, lambda: clock[0])
+    sim.chaos, sim.rng = a.chaos, rng
+    bad = 0
+
+    def fail(text: str) -> None:
+        nonlocal bad
+        bad += 1
+        print("   FAILED:", text)
+
+    for s in todo:
+        t0, said, starts, rounds, slow = time.perf_counter(), [], 0, 0, 0.0
+        day = Day(y, s, rec.days[s], lambda: clock[0])
+        for x in sim.held:  # held over from an earlier session: keep its norms known
+            if x not in ETFS and x not in day.norms:
+                r = y.table.row(by_predicate=(pl.col("date") == s) & (pl.col("security_id") == x), named=True)
+                day.norms[x] = replay.norm(r)
+        sim.known = {n.symbol: Asset(n.symbol, True, True) for n in day.norms.values()}
+        e = None
+        for at in moments(s, rng):
+            clock[0] = at
+            if e is None or rng.random() < a.chaos / 5:
+                j = Journal(path)
+                j.db.execute("pragma synchronous=off")
+                e = Engine(Guard(sim, limits, fresh=0.0), j, day, day, day.norms, day.names, s, cal, said.append)
+                starts += 1
+            t1 = time.perf_counter()
+            e.step(at)
+            slow, rounds = max(slow, time.perf_counter() - t1), rounds + 1
+        # ---- checks, with a broker that answers
+        sim.chaos = 0.0
+        e.hear(at)
+        got = {r["id"]: r for r in j._all("select * from decisions where session=?", s.isoformat())}
+        if s not in short:
+            ev = [x for x in day.events_ if x.accepted > e.since]
+            last = {k: v for k, (v, _) in day.premarket_last([n.symbol for n in day.norms.values()], s).items()}
+            want = decide.insider_open(s, ev, day.names, e.etf, last) + decide.insider_day(s, ev, day.names)
+            if {d.id for d in want} != set(got):
+                fail(f"decisions differ: missing {len({d.id for d in want} - set(got))}, extra {len(set(got) - {d.id for d in want})}")
+        held, book = {k: q.qty for k, q in sim.positions().items()}, j.book()
+        if held != book:
+            fail(f"broker and book differ: { {k: (held.get(k, 0), book.get(k, 0)) for k in {*held, *book} if held.get(k, 0) != book.get(k, 0)} }")
+        lots, by = j.lots(), defaultdict(int)
+        for x in lots:
+            by[x.symbol] += x.side * x.left
+            if x.exit_session <= s and a.chaos == 0:
+                fail(f"{x.id} should have left")
+        if dict(by) != {k: v for k, v in book.items() if k not in ETFS}:
+            fail("lots and book differ")
+        gross = {k: abs(v) * day.price(k) for k, v in book.items() if k not in ETFS}
+        if any(v > LIMITS.stock_position * 1.25 for v in gross.values()):
+            fail(f"a position of ${max(gross.values()):,.0f}")
+        stock = sum(x.bought * (x.price or 0) for x in lots if not j.released(x.id))
+        etf = -sum(h["qty"] * h["price"] for h in j.hedges().values())
+        real_etf = {k: v for k, v in book.items() if k in ETFS}
+        goal = Counter()
+        for h in j.hedges().values():
+            goal[h["etf"]] += h["qty"]
+        loose = {k: round(goal[k] - real_etf.get(k, 0), 1) for k in {*goal, *real_etf}
+                 if abs(goal[k] - real_etf.get(k, 0)) * day.price(k) > engine.SMALL + day.price(k)}  # fmt: skip
+        for o in j.orders(s):  # an auction that filled in part leaves the rest until the next morning
+            if o["kind"] == CLOSE and o["filled"] < o["qty"] and o["status"] == "canceled":
+                loose.pop(o["symbol"], None)
+        if abs(stock - etf) > 0.02 * max(stock, 1) + 500 or loose:
+            fail(f"hedge: ${stock:,.0f} of stock against ${etf:,.0f}, ETF shares off {loose}")
+            for k in loose:
+                for o in j.orders(s):
+                    if o["symbol"] == k:
+                        print("     ", *(o[c] for c in ("id", "side", "qty", "filled", "status", "kind")))
+        sim.chaos = a.chaos
+        os = j.orders(s)
+        kinds = Counter(x.split(":")[0].split(" not placed")[0][:40] for x in said) if a.chaos == 0 else {}
+        print(f"{s} {len(got):3} decisions {dict(Counter(r['status'] for r in got.values()))}, {len(os):3} orders, "
+              f"{len(held):3} positions left, {starts} starts, {len(said)} alerts {dict(kinds) or ''}, "
+              f"slowest round {slow * 1000:.0f} ms, {rounds} rounds in {time.perf_counter() - t0:.1f} s")  # fmt: skip
+    print("all checks passed" if not bad else f"{bad} checks FAILED")
+    return bool(bad)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

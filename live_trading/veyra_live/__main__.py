@@ -15,13 +15,13 @@ import ctypes
 import logging
 import math
 import socket
-import statistics
 import sys
 import threading
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
-from . import decide, guard, norms, prices, report, timing
+from . import guard, norms, prices, report, timing
 from .broker import Alpaca, Broker, BrokerError
 from .edgar import Form4Feed
 from .engine import Engine, window
@@ -43,8 +43,8 @@ class Filings:
     """EDGAR in a thread of its own: a slow answer there must not hold up orders. The loop sees the
     last complete picture only."""
 
-    def __init__(self, since: datetime, found) -> None:
-        self._since, self._found = since, found
+    def __init__(self, since: datetime) -> None:
+        self._since = since
         self._events: list[InsiderBuy] = []
         self.fresh_at: datetime | None = None
         self.problem: str | None = "EDGAR has not been read yet"
@@ -62,7 +62,6 @@ class Filings:
                         log.warning("filings: %d not downloaded, %d unreadable", h.pending, h.unreadable)
                     if not self.problem and h.pending <= PENDING:
                         self.fresh_at = h.last_poll
-                    self._found(self._events)
                 except Exception:  # noqa: BLE001 - goes stale by itself if it lasts
                     log.exception("filings")
                 self._stop.wait(POLL)
@@ -79,10 +78,10 @@ class Filings:
 class Market:
     """``prices`` in the broker's symbols."""
 
-    def __init__(self, names: dict[str, Norm], before: list[date]) -> None:
+    def __init__(self, names: dict[str, Norm]) -> None:
         self.ticker = {n.symbol: n.ticker for n in names.values()}
-        self.before = before  # the 20 sessions before this one
-        self._open: dict[str, float] = {}
+        self._seen: dict[str, float] = {}
+        self._at = -1e9
 
     def _call(self, f, symbols, *a) -> dict[str, tuple[float, datetime]]:
         back = {self.ticker.get(s, s): s for s in symbols}
@@ -100,12 +99,12 @@ class Market:
         m = max((at - a).total_seconds() / 60, 1.0)
         return sum(prices.minute_volume(self.ticker.get(symbol, symbol), a, at).values()) / m
 
-    def open_volume(self, symbol: str) -> float:
-        if symbol not in self._open:
-            x = prices.open_volumes(self.ticker.get(symbol, symbol), self.before)
-            v = list(x.values())
-            self._open[symbol] = statistics.median(v) if len(v) >= 10 else math.nan
-        return self._open[symbol]
+    def price(self, symbol: str) -> float:
+        """For the simulated broker, which asks for one name at a time: all it asked for at once."""
+        if symbol not in self._seen or time.monotonic() - self._at > EVERY:
+            self._seen |= {s: p for s, (p, _) in self.latest([*self._seen, symbol]).items()}
+            self._at = time.monotonic()
+        return self._seen[symbol]
 
 
 def awake(on: bool) -> None:
@@ -121,6 +120,18 @@ def alert(text: str) -> None:
 
 def journal(shadow: bool) -> Journal:
     return Journal(LIVE / ("shadow" if shadow else "paper") / "journal.sqlite")
+
+
+def splits(j: Journal, market: Market, today: date) -> list[tuple[date, str, float]]:
+    """Stock splits of what we hold, since the oldest lot was opened."""
+    held = {market.ticker.get(s, s): s for s in j.book()}
+    if not held:
+        return []
+    first = min((x.exit_session for x in j.lots()), default=today) - timedelta(days=10)
+    return [(date.fromisoformat(r["execution_date"]), held[r["ticker"]], r["split_to"] / r["split_from"])
+            for r in prices.pages("/v3/reference/splits", {"execution_date.gte": f"{min(first, today)}",
+                                                           "execution_date.lte": f"{today}", "limit": 1000})
+            if r["ticker"] in held]  # fmt: skip
 
 
 def run(shadow: bool) -> None:
@@ -147,22 +158,13 @@ def run(shadow: bool) -> None:
     x = norms.load(today)
     days = sorted(cal)
     prev = days[days.index(today) - 1]
-    market = Market(x, days[days.index(today) - 20 : days.index(today)])
-    names = norms.names_by_cik(today)
-
-    def found(events: list[InsiderBuy]) -> None:
-        """Normal opening volumes take many requests: fetched as soon as a filing appears."""
-        for e in events:
-            for n in names.get(e.issuer_cik, ()) if e.value >= decide.LEAST else ():
-                market.open_volume(n.symbol)
-
-    feed = Filings(window(prev), found)
-    j = journal(shadow)
+    market, j = Market(x), journal(shadow)
+    feed = Filings(window(prev))
     inner: Broker = real
     if shadow:
-        inner = Sim(lambda s: market.latest([s])[s][0], cal, now, j, real.assets())
+        inner = Sim(market.price, cal, now, j, real.assets())
     b = guard.Guard(inner)
-    e = Engine(b, j, feed, market, x, names, today, cal, alert)
+    e = Engine(b, j, feed, market, x, norms.names_by_cik(today), today, cal, alert, splits=splits(j, market, today))
     awake(True)
     log.info("%s session %s, %d names", "SHADOW" if shadow else "PAPER", today, len(x))
     checked = time.monotonic()
@@ -179,8 +181,17 @@ def run(shadow: bool) -> None:
     finally:
         awake(False)
         feed.close()
-        p = report.write(where / "reports", j, today, {s: q.qty for s, q in b.positions().items()}, b.account())
-        log.info("report: %s", p)
+        log.info("report: %s", page(j, b, today, shadow))
+
+
+def page(j: Journal, b: Broker, session: date, shadow: bool) -> Path:
+    """The session's report; without the broker's side if it does not answer."""
+    held = acc = None
+    try:
+        held, acc = {s: q.qty for s, q in b.positions().items()}, b.account()
+    except BrokerError as e:
+        log.error("the broker did not answer for the report: %s", e)
+    return report.write(LIVE / ("shadow" if shadow else "paper") / "reports", j, session, held, acc)
 
 
 def status() -> None:
@@ -215,14 +226,9 @@ def main() -> None:
         guard.release(Alpaca())
         print("released")
     else:
+        j = journal(a.shadow)  # a shadow session has no broker's side any more
         s = a.session or now().astimezone(NY).date()
-        held, acc = {}, None
-        try:
-            b = Alpaca()
-            held, acc = {k: q.qty for k, q in b.positions().items()}, b.account()
-        except BrokerError as e:
-            print(f"without the broker's side: {e}")
-        print(report.write(LIVE / ("shadow" if a.shadow else "paper") / "reports", journal(a.shadow), s, held, acc))
+        print(page(j, Sim(lambda _: 0.0, {}, now, j) if a.shadow else Alpaca(), s, a.shadow))
 
 
 if __name__ == "__main__":

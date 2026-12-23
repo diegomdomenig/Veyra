@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta
 from typing import Protocol
@@ -34,6 +34,7 @@ NOTHING = Asset("", False, False)
 SMALL = 500.0  # dollars of hedge not worth an order
 MARGIN = 0.98  # of the room under a limit is used, so that a price move does not break it
 GIVE_UP = time(9, 27)  # until then a failed pre-market request is repeated
+WRONG_GAP = -0.25  # 2012-2021 had none below -0.15: a spinoff's first day or a split the norms missed
 REPEAT = timedelta(minutes=5)  # the same alert is not repeated within this
 
 
@@ -50,7 +51,6 @@ class Prices(Protocol):
     def premarket_last(self, symbols: list[str], session: date) -> dict[str, tuple[float, datetime]]: ...
     def latest(self, symbols: list[str]) -> dict[str, tuple[float, datetime]]: ...
     def recent_volume(self, symbol: str, at: datetime) -> float: ...  # shares a minute lately
-    def open_volume(self, symbol: str) -> float: ...  # normal opening auction, shares
 
 
 def window(previous: date) -> datetime:
@@ -71,7 +71,8 @@ class Engine:
     def __init__(self, broker: Broker, journal: Journal, feed: Feed, prices: Prices, norms: dict[str, Norm],
                  names: dict[str, list[Norm]],
                  session: date, sessions: dict[date, datetime], alert: Callable[[str], None],
-                 sizing: Sizing = SIZING):  # fmt: skip
+                 sizing: Sizing = SIZING, splits: Iterable[tuple[date, str, float]] = ()):  # fmt: skip
+        """``splits``: day, symbol and new shares per old one, of the stock splits since the oldest lot."""
         self.b, self.j, self.feed, self.px, self.alert, self.size = broker, journal, feed, prices, alert, sizing
         self.session, self.close = session, sessions[session]
         self.days = sorted(sessions)
@@ -82,11 +83,13 @@ class Engine:
         self.etf = {s: n for n in norms.values() if (s := n.symbol) in ETFS}
         self.names = names  # by issuer CIK; a company can have several
         self.norm = {n.symbol: n for n in norms.values()}
+        self.splits = list(splits)
         self.off = 0  # rounds in a row in which the broker held something else than our book
         self.halted = ""  # why no new trades are opened
         self.tag = f"{session:%Y%m%d}"
         self.at = self.since  # the time of the round
         self._said: dict[str, datetime] = {}
+        self.j.tidy(session)
         self._pool = ThreadPoolExecutor(AT_ONCE, "orders")
         self._assets: dict[str, Asset] = {}
         self._assets_at: datetime | None = None
@@ -192,12 +195,17 @@ class Engine:
             else:
                 self.say(f"the broker does not list our order {r['id']}")
         self._submit(again)
-        self.j.tidy()
 
     def reconcile(self, at: datetime) -> None:
         """Do the broker's positions equal our fills? Twice wrong in a row stops new trades."""
         book, real = self.j.book(), {s: p.qty for s, p in self.b.positions().items()}
         bad = {s: (book.get(s, 0), real.get(s, 0)) for s in {*book, *real} if book.get(s, 0) != real.get(s, 0)}
+        for day, s, ratio in self.splits:
+            if s in bad and bad[s][0] and abs(bad[s][1] - bad[s][0] * ratio) <= 2:  # fractions are paid out
+                ours, theirs = bad[s]
+                if self.j.split(day, self.session, s, ratio, theirs - ours):
+                    self.say(f"{s} split {ratio:g} for 1: {ours} shares are {theirs} now")
+                    del bad[s]
         self.off = self.off + 1 if bad else 0
         if self.off == 2:
             self.halted = "positions differ from our book"
@@ -224,10 +232,11 @@ class Engine:
         """09:25: decide everything for the opening auction, once."""
         if self.j.did(self.session, "opening"):
             return
-        if at.time() > TIMES.last_open_order:
-            self.j.do(self.session, "opening")
-            return self.say("too late for the opening auction: its trades are skipped")
-        if why := self.trouble(at):
+        why, late = self.trouble(at), at.time() > TIMES.last_open_order
+        if late:
+            why = why or "too late for the opening auction"
+            self.say(f"no opening trades: {why}")
+        elif why:
             return self.say(f"opening trades wait: {why}", "opening waits")
         ev = self.feed.events(self.since)
         cik = {e.issuer_cik for e in ev if e.value >= decide.LEAST}
@@ -239,12 +248,20 @@ class Engine:
             self.say(f"left out, their pre-market price is unknown: {sorted(lost)}")
         ds = decide.insider_open(self.session, ev, self.names, self.etf, {s: p for s, (p, _) in last.items()})
         ds = [d for d in ds if not lost & {d.symbol, self.norm[d.symbol].sector or "SPY"}]
+        for d in [d for d in ds if d.inputs["gap"] < WRONG_GAP]:
+            self.j.decide(d, "skipped", "reference price looks wrong")
+            self.say(f"{d.id} skipped: a gap of {d.inputs['gap']:.0%} looks like a wrong reference price")
+        ds = [d for d in ds if not d.inputs["gap"] < WRONG_GAP]
+        if late:  # written down all the same
+            for d in ds:
+                self.j.decide(d, "missed", why)
+            return self.j.do(self.session, "opening")
         now_px = self.px.latest([d.symbol for d in ds]) if ds else {}
         price = {}
         for d in ds:
             seen = (last[d.symbol][0], now_px.get(d.symbol, (math.nan,))[0], self.norm[d.symbol].ref)
             price[d.symbol] = next(p for p in seen if math.isfinite(p))
-        cap = {d.symbol: self.size.auction_share * self.px.open_volume(d.symbol) for d in ds}
+        cap = {d.symbol: self.size.auction_share * self.norm[d.symbol].open_vol20 for d in ds}
         self.enter(ds, price, cap, OPEN)
         self.j.do(self.session, "opening")
 

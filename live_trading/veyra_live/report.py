@@ -24,18 +24,19 @@ def _table(head: list[str], rows: list[list]) -> list[str]:
     return [*out, *("| " + " | ".join("" if c is None else str(c) for c in r) + " |" for r in rows), ""]
 
 
-def text(j: Journal, session: date, held: dict[str, int], account: Account | None) -> str:
+def text(j: Journal, session: date, held: dict[str, int] | None, account: Account | None) -> str:
     day = session.isoformat()
     ds = j._all("select * from decisions where session=? order by made_at, id", day)
     os = j.orders(session)
     since = datetime(session.year, session.month, session.day, tzinfo=NY)
     logs = [r for r in j._all("select * from log where level='alert' order by at")
             if datetime.fromisoformat(r["at"]) >= since]  # fmt: skip
-    book = j.book()
-    diff = {s: (book.get(s, 0), held.get(s, 0)) for s in {*book, *held} if book.get(s, 0) != held.get(s, 0)}
-    due = [x for x in j.lots() if x.exit_session <= session]
+    book, real = j.book(), held or {}
+    diff = {s: (book.get(s, 0), real.get(s, 0)) for s in {*book, *real} if book.get(s, 0) != real.get(s, 0)}
+    agree = "unknown, the broker did not answer" if held is None else f"no: {diff}" if diff else "yes"
+    due = [x for x in j.lots() if x.left and x.exit_session <= session]
     out = [f"# {day}", ""]
-    out += [f"- Positions agree with our book: **{'no: ' + str(diff) if diff else 'yes'}**"]
+    out += [f"- Positions agree with our book: **{agree}**"]
     out += [f"- Positions that should be closed and are not: **{len(due) or 'none'}**"]
     out += [f"- Decisions: {dict(Counter(d['status'] for d in ds))}; orders: "
             f"{dict(Counter(o['status'] for o in os))}; alerts: {len(logs)}"]  # fmt: skip
@@ -65,7 +66,7 @@ def _delay(i: dict) -> str:
     return f"{s / 60:.1f} min"
 
 
-def write(folder: Path, j: Journal, session: date, held: dict[str, int], account: Account | None) -> Path:
+def write(folder: Path, j: Journal, session: date, held: dict[str, int] | None, account: Account | None) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     p = folder / f"{session}.md"
     p.write_text(text(j, session, held, account), encoding="utf8")
