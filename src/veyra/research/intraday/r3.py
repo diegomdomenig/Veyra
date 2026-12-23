@@ -24,7 +24,9 @@ traded.
   the name's closing cut-off;
 - ``loo`` / ``loc``: the same with ``limit``: fills only when the auction price is strictly better,
   up to 5% of the auction's volume. The hedge follows once the fill is known: the minute after the
-  stock's auction printed, or (``loc``) the next open;
+  stock's auction printed, or (``loc``) the ETF's close, at the cost of a trade outside the auction:
+  SPY trades on after 16:00. ``Spec.loc_hedge="open"`` waits for the next open, which leaves the
+  night unhedged (every result before 2026-12-22);
 - ``limit``: rests at ``limit`` from minute ``t + 1`` to ``expire`` (default: the last minute) and
   fills in the first minute that trades strictly through it, at the limit, up to 10% of that
   minute's volume. Not filled: no trade, no cost, counted. An order the price had already passed
@@ -114,8 +116,11 @@ class Spec:
     hedge: str | None = "SPY"  # for rows without a ``hedge`` column
     early: bool = False  # trade 13:00 closes too
     cost: C.CostModel = field(default_factory=lambda: C.CostModel(spread_model="quote2"))
+    loc_hedge: str = "close"  # when a limit-on-close fill is hedged: "close" or the next "open"
 
     def __post_init__(self) -> None:
+        if self.loc_hedge not in ("close", "open"):
+            raise ValueError(f"unknown loc_hedge {self.loc_hedge!r}")
         if self.entry not in ENTRIES or self.exit not in EXITS:
             raise ValueError(f"unknown entry / exit {self.entry!r} / {self.exit!r}")
         if self.exit == "open" and self.days < 1:
@@ -134,6 +139,8 @@ class Spec:
         for k in ("hold", "at", "stop_bps", "target_bps", "early"):
             if getattr(self, k):
                 d[k] = getattr(self, k)
+        if self.entry == "loc" and self.hedge:
+            d["loc_hedge"] = self.loc_hedge
         return ", ".join(f"{k}={v}" for k, v in d.items()) + "; " + self.cost.describe()
 
 
@@ -677,7 +684,8 @@ def _price_chunk(x: pl.DataFrame, spec: Spec, z: date, drops: Counter) -> pl.Dat
     tick = [None if k is None else (k if k in etf else "SPY") for k in tick]  # not listed yet
     has = np.array([k is not None for k in tick])
     s0h = s0
-    if spec.entry == "loc":  # fills are known after SPY's close too: hedged from the next open
+    wait = spec.entry == "loc" and spec.loc_hedge == "open"
+    if wait:
         s0h = s0 + 1
         has &= (sx > s0h) | ((sx == s0h) & (q["kind"] != OPEN))
         e["hk"], e["hstart"] = np.full(len(ids), OPEN), np.zeros(len(ids), np.int64)
@@ -686,7 +694,7 @@ def _price_chunk(x: pl.DataFrame, spec: Spec, z: date, drops: Counter) -> pl.Dat
     yx = xr["date"].dt.year().fill_null(y).to_numpy()
     if has.any():
         hid = np.array([etf[k][0] if k else etf["SPY"][0] for k in tick], dtype=object)
-        h0 = _exit_rows(hid, s0h, np.minimum(s0h, last_s), yrs if spec.entry == "loc" else [y])
+        h0 = _exit_rows(hid, s0h, np.minimum(s0h, last_s), yrs if wait else [y])
         h1 = _exit_rows(hid, s0, sx, yrs) if later else h0
         pe = _etf_px(hid, s0h, e["hk"], e["hstart"], e["hw"], h0)
         kx = np.where(q["kind"] == NONE, CLOSE, q["kind"])
@@ -702,7 +710,9 @@ def _price_chunk(x: pl.DataFrame, spec: Spec, z: date, drops: Counter) -> pl.Dat
         # after a limit-on-close fill the hedge trades a session later, maybe in the next year
         yh = h0["date"].dt.year().fill_null(y).to_numpy()
         dh = np.maximum(_arr(h0, "sx", np.int64) - np.array([_first_s(int(v)) for v in yh]), 0)
-        hs_e = _leg_cost(np.where(e["hk"] == LIMIT, VWAP, e["hk"]),
+        # a limit-on-close fill is known after the ETF's own auction: its close, but at a spread
+        after = spec.entry == "loc" and not wait
+        hs_e = _leg_cost(np.where((e["hk"] == LIMIT) | after, VWAP, e["hk"]),
                          _half_spread(yh, dh, _arr(h0, "j", np.int64), e["hstart"]), 0.0, cm)  # fmt: skip
         dx = sx - np.array([_first_s(int(v)) for v in yx])
         hs_x = _leg_cost(np.where(kx == LIMIT, VWAP, kx),

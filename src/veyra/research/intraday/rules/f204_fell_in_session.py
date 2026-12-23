@@ -74,7 +74,8 @@ def gapped(D, lvl=0.92, floor=0.0, news=True, top=2000):
 def clock(D, who="retail", times=4.0, calm=1.5, lo=15, hi=330, top=2000):
     """A name 8% down now or yesterday, without news of its own: sells of ``who`` in five minutes over
     ``times`` their norm for the time of day (20 sessions; retail: with the other flow balanced), then
-    back under ``calm`` within 15 minutes: bought, once a session."""
+    back under ``calm`` within 15 minutes: bought, once a session. ``who`` other than retail: all sells less
+    retail's, two ways of signing (see the fault noted in ``_r4book.flow3``)."""
     ok = D.top(top) & (D.pre["pc"] > 5) & ~D.early[:, None]
     yest = np.nan_to_num(L.hist(D, "ret", 1)[:-1]) < -0.08
     f = D.flow

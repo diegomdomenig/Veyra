@@ -142,7 +142,10 @@ def fails() -> None:
 
 def holders() -> None:
     """13F holdings over market value at the quarter's end, by the day the quarter's filings are in."""
-    x = pl.scan_parquet(config.DATA_DIR / "research" / "rx_own" / "positions.parquet").filter(
+    from veyra.research.alphas.rx import _own_build
+
+    _own_build.build_positions()
+    x = pl.scan_parquet(_own_build.POS_PATH).filter(
         pl.col("known").is_between(date(2010, 6, 1), HI)).group_by("security_id", "period", "known").agg(
         pl.col("value").sum()).collect()  # fmt: skip
     fs = [r3.R.days_path(y) for y in range(2011, 2022)]

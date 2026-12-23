@@ -223,6 +223,27 @@ class Data:
         full, dates = _trailing(self.year, col, w, how, least or max(w // 2, 2))
         return full[np.searchsorted(dates, self.dates)]
 
+    @property
+    def retail_ok(self) -> np.ndarray:
+        """(D, N) the name's retail marks can be trusted that session (``r3_retail``: many small
+        stocks lost theirs in the tick pilot, October 2016 to September 2018)."""
+        from veyra.research.intraday import r3_retail
+
+        full = np.asarray(MP.load_year(self.year, ()).dates).astype("datetime64[D]")
+        return r3_retail.load(self.year)[np.searchsorted(full, self.dates.astype("datetime64[D]"))]
+
+    def locked(self, t: int) -> np.ndarray:
+        """(D, N) under Rule 201 at minute ``t``: the session after a 10% fall, or from such a fall
+        on. Short sales then trade above the bid only, so the signs of ``flow`` (tick rule and
+        retail alike) lean to the buy side and don't say who was in a hurry."""
+        low = np.asarray(self.b.low[:, : max(t, 0) // 5], np.float64)
+        out = np.asarray(self.pre["ssr_prev"]).astype(bool)
+        if low.shape[1]:
+            with np.errstate(invalid="ignore"):
+                out = out | (np.nanmin(np.where(np.isfinite(low), low, np.inf), axis=1)
+                             <= R.SSR_DROP * self.pre["ref"])  # fmt: skip
+        return out
+
     @cached_property
     def vix(self) -> np.ndarray:
         """(D,) VIX close of the previous session."""

@@ -129,6 +129,59 @@ def test_scale_suspects_flags_inflated_filing():
     assert s == {"a": False, "b": False, "c": True, "d": False, "e": False, "big": True}
 
 
+def _reports(totals: list[float], kinds: list[str | None]) -> pl.DataFrame:
+    n = len(totals)
+    periods = [date(2015 + i // 4, *((3, 31), (6, 30), (9, 30), (12, 31))[i % 4]) for i in range(n)]
+    return pl.DataFrame(
+        {
+            "accession": [str(i) for i in range(n)], "filer_cik": [7] * n, "period": periods,
+            "known": [d + timedelta(days=45) for d in periods], "form": ["13F-HR"] * n,
+            "amendment_type": kinds, "value_total": totals,
+        },
+        schema_overrides={"amendment_type": pl.String},
+    )  # fmt: skip
+
+
+def test_scale_suspects_new_holdings_are_no_yardstick():
+    add = "NEW HOLDINGS"
+    # small additions outnumber the full reports: neither side is suspect
+    f = _reports([9e10, 2e8, 1e8, 2e8, 1e8, 9e10], [None, add, add, add, add, None])
+    assert not H.scale_suspects(f)["scale_suspect"].any()
+    # but an addition far above the filer's usual total is
+    f = _reports([1e9, 5e11], [None, add])
+    assert H.scale_suspects(f)["scale_suspect"].to_list() == [False, True]
+    # also where the filer has only ever filed additions
+    f = _reports([2e9, 3e12], [add, add])
+    assert H.scale_suspects(f)["scale_suspect"].to_list() == [False, True]
+
+
+def test_scale_suspects_accepts_a_consolidated_book():
+    f = _reports([7e10, 7e10, 1.9e12, 7.1e12], [None] * 4)
+    assert H.scale_suspects(f)["scale_suspect"].to_list() == [False, False, True, True]
+    assert H.large_jumps(f) == ["2"]  # 101 times is past what a sound book can clear
+    fits = pl.DataFrame({"accession": ["2", "3"], "book_fits": [True, True]})
+    assert H.scale_suspects(f, fits=fits)["scale_suspect"].to_list() == [False, False, False, True]
+
+
+def test_book_checks():
+    n = 600
+    ids = [f"S{i}" for i in range(n)]
+    q = date(2017, 3, 31)
+    mcap = pl.DataFrame({"security_id": ids, "period": [q] * n, "mcap": [1e9] * n})
+
+    def book(acc, value, px=1.0, k=n):
+        return pl.DataFrame({
+            "accession": [acc] * k, "security_id": ids[:k], "period": [q] * k,
+            "value": [value] * k, "sh_prn": ["SH"] * k, "px_ratio": [px] * k,
+            "put_call": [None] * k,
+        }, schema_overrides={"put_call": pl.String})  # fmt: skip
+
+    h = pl.concat([book("sound", 6e7), book("scaled", 1.6e9), book("mispriced", 6e7, 30.0),
+                   book("narrow", 6e7, k=100)])  # fmt: skip
+    got = dict(H.book_checks(h, mcap).iter_rows())
+    assert got == {"sound": True, "scaled": False, "mispriced": False, "narrow": False}
+
+
 def test_consensus_units_and_one_vote_per_filer():
     filings = pl.DataFrame(
         {

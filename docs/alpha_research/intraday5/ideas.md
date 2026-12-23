@@ -27,9 +27,9 @@ the closest thesis of rounds 3 and 4.
 | needs orders after 09:28 | An opening order that must be sent after our planned broker (Alpaca) stops taking them. Not tradable there |
 | sells through zero | One auction has to close a long and open a short. Ask the broker whether both orders can stand at once |
 | parent already checked | The nearest trade has used its one look at 2022-2023, so a variant of it can't get a fresh one there |
-| tick pilot | Uses retail marks, which many small stocks lost from October 2016 to September 2018 (fault 3) |
-| auction size | Uses normal opening volume, which is wrong in spring 2016 (fault 4) |
-| ownership data | Uses the holdings table with the missing managers (fault 1) |
+| tick pilot | Uses retail marks, which many small stocks lost from October 2016 to September 2018 (fault 3, flagged) |
+| auction size | Uses normal opening volume, which was wrong in spring 2016 (fault 4, repaired since) |
+| ownership data | Used the holdings table with the missing managers (fault 1, repaired since) |
 
 ## All ideas
 
@@ -172,23 +172,27 @@ the closest thesis of rounds 3 and 4.
 - Whether pairs beat single agents can't be said yet. Six single agents gave 364 ideas in round 4, sixteen agents in pairs 77 here, but these come
   with controls and rejected rivals. Only tests on 2018-2021 can compare them.
 
-## Data faults the pairs reported, checked
+## Data faults the pairs reported, and their repair (2026-12-22)
 
-1. **Ownership: confirmed, and larger than reported.** The filter for impossible filing totals throws out correct 13F filings when a manager's
-   total jumps for a good reason. BlackRock merged its filings into one in 2017 (from $50bn to $1.6tn), so all four quarters of 2017 are missing. Citadel is missing too, for
-   13 quarters (end of 2013 to March 2016, September 2019 to March 2020). Touched: F161's index-manager variant, the owners variant of
-   F200, the shared-holder graph, and the daily ownership alphas, two of which (OW23, OW38) are among strategy 1's 34 inputs. The effect on them isn't measured.
-2. **Limit-on-close trades are unhedged until the next open: confirmed.** It is documented in the engine, but the "hedged" figures of FL12, TS88, PF4,
-   PF25 and CF38 carry the market's own night. Pair 5's repaired hedge gives FL12 6.8 (2012-17; the table shows 18.4 for 2012-21) and CF38 3.6-4.4.
-   PF4, PF25 and TS88 have not been recomputed: that is idea S-08.
-3. **Retail marks: partly confirmed.** (a) In ranks 1501-2000, 20% of names lost over 70% of their usual retail share in late 2016 (10% in ranks
-   1001-1500, about 1% above). (b) "All flow less retail" mixes two ways of signing trades and leans against retail by arithmetic. It sits in PF12's main variant, PF16 and one
-   variant of the session-fallers rule. It does **not** touch PF49, TS76 or LL104, as the pair thought; what holds for PF49 and TS76 is that they count shares, so a
-   few large tickets look like a crowd. (c) Flow and retail marks are wrong while a stock is under Rule 201 (pair 2's count, not repeated here).
-4. **Opening-auction flags: confirmed.** Missing for more than half the names on 16 days, 1 to 22 April 2016, which leaves normal opening volume
-   too low until mid-May. The effect on the trades of the current book is under 1 bp.
+No idea, trade, alpha or strategy has been run again since the repair: every figure on this page and in the earlier summaries is from before it.
 
-None of these faults touches the trades planned for paper trading.
+1. **Ownership: repaired.** The filter for impossible filing totals threw out correct 13F filings. It compared a filing with all the manager's earlier
+   ones, small additions included, so a manager who files many additions looked a hundred times too large (Citadel, 13 quarters; before 2013 also
+   T. Rowe Price, Credit Suisse and Lehman). It also refused real mergers of reports (BlackRock, all of 2017). It now compares with full reports only, and
+   accepts a jump of 20 to 100 times when the positions fit inside their companies at the right prices. 1,446 filings came back, 23 more are
+   rejected. Common-owner links, manager classes and holder tables are rebuilt; about 99% of the links are the same. The daily ownership alphas
+   (two of them, OW23 and OW38, are inputs of strategy 1) have not been scored again.
+2. **Limit-on-close trades: engine repaired.** They are now hedged at the fund's close, at the cost of a spread (`Spec.loc_hedge`; "open" gives the old
+   behaviour). The published figures of FL12, TS88, PF4, PF25 and CF38 still carry the market's own night. Pair 5's version of the
+   repaired hedge gave FL12 6.8 (2012-17; the table shows 18.4 for 2012-21) and CF38 3.6-4.4. Running all five again is idea S-08.
+3. **Retail marks: flagged, not repairable.** (a) In ranks 1501-2000, 20% of names lost over 70% of their usual retail share in late 2016 (10% in ranks
+   1001-1500, about 1% above). `Data.retail_ok` says where the marks can be used; no rule uses it yet. (b) Flow and retail signs are wrong
+   while a stock is under Rule 201: `Data.locked(t)`. (c) **Open:** "all flow less retail" mixes two ways of signing trades and leans against retail by
+   arithmetic. It sits in PF12's main variant, PF16 and one variant of the session-fallers rule (not in PF49, TS76 or LL104, as the pair
+   thought) and is noted in the code. A clean measure needs another pass over the trade files, the one that F-09 and P5-10 need too.
+4. **Auction records, 28 March to 22 April 2016: repaired.** Arca sent the official closes of NYSE stocks several times; the code added them up and took
+   Arca for the home exchange of about 1,100 names, so opening and closing auction prices and volumes were wrong. The 20 days were read again
+   from the trade files, and the panel and the intraday reference tables rebuilt. A smaller version of the same misreading remains before 2010, outside the intraday window.
 
 ## A possible order of testing (a proposal, not decided)
 

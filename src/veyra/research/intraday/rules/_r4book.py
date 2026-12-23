@@ -186,7 +186,11 @@ def equal(D, names=CLUSTERS, top=1500):
 
 def flow3(D, days=3, retail=False):
     """(D, N) +1 (-1) where signed flow over volume was in the session's top (bottom) third on each of the last
-    ``days`` sessions, without retail and odd lots (``retail``: retail's own), as known before the open."""
+    ``days`` sessions, without retail and odd lots (``retail``: retail's own), as known before the open.
+
+    Fault (2026-12-22): all flow is signed by the tick rule, retail by the sub-penny digit. The two disagree
+    on part of the same prints, so "all less retail" leans against retail by arithmetic. A clean version
+    needs retail prints signed by the tick rule: another pass over the trade files."""
     f = [
         np.asarray(D.flow[k]).sum(axis=1, dtype=np.float64)
         for k in ("buy", "sell", "rbuy", "rsell", "odd_b", "odd_s")

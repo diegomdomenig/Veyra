@@ -404,3 +404,24 @@ def test_listing_from_official_records_and_venues():
     r2 = TF.session_features(t2, S, primary={"X@1": 10}).row(0, named=True)
     assert r2["listing_exchange"] == 10 and r2["listing_source"] == "primary"
     assert r2["close_auction_price"] == 62.1
+
+
+def test_a_republished_official_close_does_not_move_the_listing():
+    """Arca sent each NYSE name's official close several times from 2016-03-30 to 2016-04-22."""
+    nyse, arca = 10, 11
+    copies = [(ns(16, 5 + i), 149.63, 218_362, arca, "15") for i in range(4)]
+    df = trades([
+        (ns(9, 30, 1), 149.61, 55_729, nyse, "17"),
+        (ns(9, 30, 2), 149.60, 100, arca, "16"),
+        (ns(16, 0, 5), 149.63, 218_362, nyse, "8"),
+        (ns(16, 0, 6), 149.63, 218_362, nyse, "15"),
+        *copies,
+    ])  # fmt: skip
+    got = TF.listing_exchanges(df, S)
+    assert got["listing_exchange"].to_list() == [nyse]
+    # equal records: the venue that printed the auctions, whatever the exchange codes' order
+    df = trades([
+        (ns(16, 0, 5), 149.63, 218_362, 12, "8"),
+        (ns(16, 0, 6), 149.63, 218_362, arca, "15"),
+    ])  # fmt: skip
+    assert TF.listing_exchanges(df, S)["listing_exchange"].to_list() == [12]

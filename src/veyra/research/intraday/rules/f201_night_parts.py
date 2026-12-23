@@ -103,7 +103,8 @@ def unfinished(D, days=3, retail=False, light=True):
 
 def hedged_buyer(D, sold=True, t=270, n=3):
     """At 14:00: sector ETFs sold beyond 1.5 deviations while their members (dollars) are bought, or bought
-    too (control): the three members most bought without retail that moved under one unit."""
+    too (control): the three members most bought without retail that moved under one unit. "Without retail"
+    mixes two ways of signing: see the fault noted in ``_r4book.flow3``."""
     zf = D.ofi_z(0, t)[1]
     b, s, rb, rs = (np.asarray(D.flow[k][:, : t // 5]).sum(axis=1, dtype=np.float64) for k in ("buy", "sell", "rbuy", "rsell"))
     p, ok = D.price(t), D.top(1000) & ~D.early[:, None]

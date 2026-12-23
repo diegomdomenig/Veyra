@@ -68,6 +68,7 @@ CLEAN_SEC = config.DATA_DIR / "clean" / "sec"
 HOLDINGS_PATH = CLEAN_SEC / "holdings_13f.parquet"
 FILINGS_PATH = CLEAN_SEC / "filings_13f.parquet"
 CUSIP_MAP_PATH = CLEAN_SEC / "cusip_map.parquet"
+MCAP_PATH = config.DATA_DIR / "clean" / "links" / "mcap_quarter_end.parquet"  # links.ownership
 
 ZIP_RE = re.compile(r'href="([^"]*form-13f-data-sets/[^"]+_form13f\.zip)"', re.I)
 
@@ -909,6 +910,10 @@ SUSPECT_JUMP = 100.0  # a filing this far from the filer's usual total is suspec
 SUSPECT_JUMP_LARGE = 20.0  # ...or this far, for a filing above SUSPECT_LARGE dollars
 SUSPECT_LARGE = 2e10
 SUSPECT_CAP = 8e12  # no 13F filer holds more than this (Vanguard: about $6tn in 2025)
+# A jump between the two limits is kept when the book holds together (``book_checks``):
+FIT_MIN_POSITIONS = 500  # enough positions with a market cap for an inflated book to show
+FIT_MAX_OVER = 0.01  # largest share of value in positions bigger than their company
+FIT_MIN_PRICED = 0.8  # smallest share of value whose implied price is right
 PX_BAND = (0.5, 2.0)  # a share row whose implied price is outside this x our close is suspect
 
 
@@ -959,40 +964,103 @@ def filing_totals(rows: pl.LazyFrame, filings: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def scale_suspects(filings: pl.DataFrame, window_days: int = 730) -> pl.DataFrame:
+def book_checks(holdings: pl.DataFrame, mcap: pl.DataFrame) -> pl.DataFrame:
+    """(accession, book_fits): whether a filing's share positions hold together: at least
+    ``FIT_MIN_POSITIONS`` of them with a company market cap (``mcap``: security_id, period,
+    mcap at the quarter end), at most ``FIT_MAX_OVER`` of their value in positions larger than
+    the company, and ``FIT_MIN_PRICED`` of the mapped value at the right price. A broad book
+    scaled up by 20 or more fails it: its smaller companies would be owned several times over."""
+    lo, hi = PX_BAND
+    pos = (
+        holdings.filter(pl.col("put_call").is_null() & (pl.col("sh_prn") == "SH"))
+        .with_columns(pl.col("px_ratio").is_between(lo, hi).fill_null(False).alias("_ok"))
+        .group_by("accession", "security_id", "period")
+        .agg(pl.col("value").sum(), pl.col("value").filter(pl.col("_ok")).sum().alias("_priced"))
+        .join(mcap.select("security_id", "period", "mcap"), on=["security_id", "period"], how="left")
+    )
+    known = pl.col("mcap") > 0
+    over = known & (pl.col("value") > pl.col("mcap"))
+    return pos.group_by("accession").agg(
+        (
+            (known.sum() >= FIT_MIN_POSITIONS)
+            & (pl.col("value").filter(over).sum()
+               <= FIT_MAX_OVER * pl.col("value").filter(known).sum())
+            & (pl.col("_priced").sum() >= FIT_MIN_PRICED * pl.col("value").sum())
+        ).fill_null(False).alias("book_fits")
+    )  # fmt: skip
+
+
+def scale_suspects(
+    filings: pl.DataFrame, window_days: int = 730, fits: pl.DataFrame | None = None
+) -> pl.DataFrame:
     """(accession, total_vs_usual, scale_suspect): filings whose total value is more than
-    ``SUSPECT_JUMP`` times above or below the median total of the filer's earlier holdings
-    reports (known before it, periods within ``window_days``), ``SUSPECT_JUMP_LARGE`` times
-    above it when over ``SUSPECT_LARGE`` dollars, or above ``SUSPECT_CAP``.
+    ``SUSPECT_JUMP`` times above or below the filer's usual total, ``SUSPECT_JUMP_LARGE``
+    times above it when over ``SUSPECT_LARGE`` dollars, or above ``SUSPECT_CAP``. Usual is the
+    median total of the filer's earlier full reports (known before it, periods within
+    ``window_days``).
 
     Catches what the price check cannot: filers who scaled shares and values alike (both
     x1000: implied prices are right, positions are absurd). Only earlier filings are used,
     so the flag is point in time; a filer's first report can only fail the cap. Needs
-    ``value_total``."""
+    ``value_total``.
+
+    A NEW HOLDINGS amendment adds a few positions to a report: it is no measure of the usual
+    total and is never too small (until 2026-12-22 it was both, which discarded 13 quarters of
+    Citadel's full reports). A jump of ``SUSPECT_JUMP_LARGE`` to ``SUSPECT_JUMP`` is accepted
+    where ``fits`` (``book_checks``) says the positions hold together: BlackRock Inc. took over
+    its subsidiaries' reports in 2017 and rose 27 times."""
+    amend = pl.col("amendment_type") if "amendment_type" in filings.columns else pl.lit(None)
     o = filings.filter(
         pl.col("form").str.starts_with("13F-HR") & (pl.col("value_total") > 0)
-    ).select("accession", "filer_cik", "period", "known", "value_total")
+    ).select(
+        "accession", "filer_cik", "period", "known", "value_total",
+        (amend.cast(pl.String) == "NEW HOLDINGS").fill_null(False).alias("_adds"),
+    )  # fmt: skip
+    v = pl.col("value_total_n")
     ref = (
         o.join(o, on="filer_cik", suffix="_n")
         .filter(pl.col("known_n") < pl.col("known"))
         .filter((pl.col("period") - pl.col("period_n")).dt.total_days().is_between(0, window_days))
         .group_by("accession")
-        .agg(pl.col("value_total_n").median().alias("usual"))
+        .agg(
+            pl.coalesce(
+                v.filter(~pl.col("_adds_n")).median(),
+                # a filer that only ever files additions: they are its yardstick for the next
+                pl.when(pl.col("_adds").first()).then(v.median()),
+            ).alias("usual")
+        )
     )
+    if fits is None:
+        fits = pl.DataFrame(schema={"accession": pl.String, "book_fits": pl.Boolean})
     r = pl.col("total_vs_usual").fill_null(1.0)
     return (
         o.join(ref, on="accession", how="left")
+        .join(fits, on="accession", how="left")
         .with_columns((pl.col("value_total") / pl.col("usual")).alias("total_vs_usual"))
         .with_columns(
             (
                 (r > SUSPECT_JUMP)
-                | (r < 1 / SUSPECT_JUMP)
-                | ((r > SUSPECT_JUMP_LARGE) & (pl.col("value_total") > SUSPECT_LARGE))
+                | ((r < 1 / SUSPECT_JUMP) & ~pl.col("_adds"))
+                | (
+                    (r > SUSPECT_JUMP_LARGE)
+                    & (pl.col("value_total") > SUSPECT_LARGE)
+                    & ~pl.col("book_fits").fill_null(False)
+                )
                 | (pl.col("value_total") > SUSPECT_CAP)
             ).alias("scale_suspect")
         )
         .select("accession", "total_vs_usual", "scale_suspect")
     )
+
+
+def large_jumps(filings: pl.DataFrame) -> list[str]:
+    """Accessions flagged only by the ``SUSPECT_JUMP_LARGE`` limit: the ones ``book_checks``
+    can clear."""
+    s = scale_suspects(filings).filter(
+        pl.col("scale_suspect") & (pl.col("total_vs_usual") <= SUSPECT_JUMP)
+        & (pl.col("total_vs_usual") > SUSPECT_JUMP_LARGE)
+    )  # fmt: skip
+    return s["accession"].to_list()
 
 
 def price_ratios(rows: pl.LazyFrame, filings: pl.DataFrame, intervals: pl.DataFrame,
@@ -1187,9 +1255,16 @@ def build(
     iv = map_intervals(cmap)
 
     filings = filings.join(by_periods(filing_totals, rows, filings), on="accession", how="left")
-    filings = filings.join(scale_suspects(filings), on="accession", how="left").with_columns(
-        pl.col("scale_suspect").fill_null(False)
-    )
+    fits = None
+    if (jumps := large_jumps(filings)) and MCAP_PATH.exists():
+        rows_j = rows.filter(pl.col("accession").is_in(jumps))
+        plain = filings.with_columns(pl.lit(False).alias("scale_suspect"))
+        fits = book_checks(
+            holdings_part(rows_j, plain, iv, closes).collect(), pl.read_parquet(MCAP_PATH)
+        )
+    filings = filings.join(
+        scale_suspects(filings, fits=fits), on="accession", how="left"
+    ).with_columns(pl.col("scale_suspect").fill_null(False))
     log.info("13F: %d filings with suspect totals", filings["scale_suspect"].sum())
     write_parquet_atomic(filings.drop("scale_rule").rename({"scale": "value_scale"}), FILINGS_PATH)
     # One staged part (a quarter's zip) at a time, then a streaming concat of the part files:

@@ -314,3 +314,21 @@ def test_orders_out_of_reach_are_left_out_but_never_in_the_test():
     assert D.touched(*args).tolist() == [True, False]
     D.testing = True
     assert D.touched(*args).tolist() == [True, True]
+
+
+def test_retail_marks_lost_in_the_tick_pilot_are_flagged():
+    from veyra.research.intraday import r3_retail
+
+    n = 900
+    days = pl.date_range(date(2015, 1, 1), date(2019, 1, 1), eager=True)[:n]
+    lost = np.where(np.arange(n) < 400, 100.0, 45.0)
+    lost[400:] = 25.0  # the share falls from 10% to 2.5% for good
+    x = pl.concat([
+        pl.DataFrame({"security_id": k, "session_date": days, "retail": r, "n_trades": [1000.0] * n})
+        for k, r in (("KEPT", np.full(n, 100.0)), ("LOST", lost), ("FEW", np.full(n, 10.0)))
+    ])  # fmt: skip
+    ok = {k[0]: g["ok"].to_numpy() for k, g in
+          r3_retail.flags(x).group_by("security_id", maintain_order=True)}  # fmt: skip
+    assert ok["KEPT"][60:].all() and not ok["FEW"].any()
+    assert ok["LOST"][60:401].all()  # known only from the session after
+    assert not ok["LOST"][420:].any()  # also once the 250-session average has forgotten

@@ -195,11 +195,15 @@ def listing_exchanges(
     df: pl.DataFrame, s: Session, primary: Mapping[str, int] | None = None
 ) -> pl.DataFrame:
     """(security_id, listing_exchange, listing_source): among the listing venues, the
-    exchange with the most shares in opening/closing-auction prints and official open/close
-    records that session (``auction``; the official records carry the cross size and are the
-    only trace of Nasdaq's crosses before about 2006), else the security master's current
-    primary exchange (``primary``), else the exchange of the largest official open/close
-    record on any venue (``official``)."""
+    exchange with the most shares in its largest opening and its largest closing record that
+    session (``auction``; auction prints or official open/close records: the latter carry the
+    cross size and are the only trace of Nasdaq's crosses before about 2006), else the security
+    master's current primary exchange (``primary``), else the exchange of the largest official
+    open/close record on any venue (``official``).
+
+    The largest record, not the sum: a venue can republish another's official close many times
+    (Arca did for every NYSE name from 2016-03-30 to 2016-04-22). On a tie the venue that
+    printed the auction wins over one that only reported it."""
     t = pl.col("ts")
     valid = pl.col("correction") == 0
     auc = df.filter(
@@ -210,10 +214,17 @@ def listing_exchanges(
             | ((_bit(CLOSE_X) | _bit(OFF_CLOSE)) & (t >= s.close_ns - 5 * MIN))
         )
     )
+    is_open = _bit(OPEN_X) | _bit(OFF_OPEN)
+    at_open, at_close = pl.col("size").filter(is_open), pl.col("size").filter(~is_open)
     by_auction = (
         auc.group_by("security_id", "exchange")
-        .agg(pl.col("size").sum().alias("v"))
-        .sort("security_id", "v", "exchange", descending=[False, True, False])
+        .agg(
+            (at_open.max().fill_null(0) + at_close.max().fill_null(0)).alias("v"),
+            pl.col("size").filter(_bit(OPEN_X) | _bit(CLOSE_X)).sum().alias("printed"),
+        )
+        .sort(
+            "security_id", "v", "printed", "exchange", descending=[False, True, True, False]
+        )
         .group_by("security_id", maintain_order=True)
         .first()
         .select("security_id", pl.col("exchange").alias("listing_exchange"))

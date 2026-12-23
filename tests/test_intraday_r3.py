@@ -244,12 +244,27 @@ def test_a_late_opening_auction(tmp_path, monkeypatch):
 def test_limit_on_close_is_hedged_from_the_next_open(world):
     x, m = world
     tr = _tr(("AAA", D15[1], 370, 1), limit=[1e3])
-    r = r3.run(tr, r3.Spec(entry="loc", exit="open", days=1))
+    r = r3.run(tr, r3.Spec(entry="loc", exit="open", days=1, loc_hedge="open"))
     q = r.trades.row(0, named=True)
     assert q["hedge_ret"] == 0 and q["cost_hedge"] == 0 and q["gross"] == q["gross_u"]
-    r = r3.run(tr, r3.Spec(entry="loc", exit="close", days=1))
+    r = r3.run(tr, r3.Spec(entry="loc", exit="close", days=1, loc_hedge="open"))
     h = _day(x, "SPYX", D15[2])
     assert r.trades["hedge_ret"][0] == pytest.approx(h["close"] / h["open"] - 1)
+
+
+def test_limit_on_close_is_hedged_at_the_close(world):
+    x, m = world
+    tr = _tr(("AAA", D15[1], 370, 1), limit=[1e3])
+    a, b = _day(x, "SPYX", D15[1]), _day(x, "SPYX", D15[2])
+    for leave in ("open", "close"):
+        loc = r3.run(tr, r3.Spec(entry="loc", exit=leave, days=1)).trades.row(0, named=True)
+        assert loc["hedge_ret"] == pytest.approx(b[leave] / a["close"] - 1)
+        moc = r3.run(tr.drop("limit"), r3.Spec(entry="moc", exit=leave, days=1))
+        moc = moc.trades.row(0, named=True)
+        assert loc["hedge_ret"] == pytest.approx(moc["hedge_ret"])
+        assert loc["cost_hedge"] > moc["cost_hedge"]  # it pays a spread, the auction does not
+    with pytest.raises(ValueError, match="loc_hedge"):
+        r3.Spec(entry="loc", exit="open", days=1, loc_hedge="never")
 
 
 def test_a_limit_on_close_at_the_year_end_is_hedged_on_next_years_grid(world):
@@ -258,7 +273,8 @@ def test_a_limit_on_close_at_the_year_end_is_hedged_on_next_years_grid(world):
     np.save(p, np.load(p)[:, :, :3])  # the year's spreads end before the ETF's 2016 column
     r3._hs.cache_clear()
     r = r3.run(
-        _tr(("AAA", D15[-1], 370, 1), limit=[1e3]), r3.Spec(entry="loc", exit="close", days=1)
+        _tr(("AAA", D15[-1], 370, 1), limit=[1e3]),
+        r3.Spec(entry="loc", exit="close", days=1, loc_hedge="open"),
     )
     h = _day(x, "SPYX", D16[0])
     assert r.trades["hedge_ret"][0] == pytest.approx(h["close"] / h["open"] - 1)
