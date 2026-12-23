@@ -1,0 +1,23 @@
+**B, opening.** Counts on 2012-2017, ranks 1-2000, no returns.
+
+**What the columns are, before anybody trades on them**
+1. *The control counts two cents.* `op1_n` takes prints one cent above **and** below. Even noise is half of it. Waiting orders are therefore w = `op_n` - `op1_n`/2: 0.9 / 1.5 / 4.4 / 5.1 / 3.7 / 2.9 a name-day in 2012..2017. The jump in 2014 is odd lots reaching the tape, so levels don't compare over years; only w over the name's own 20-day mean does.
+2. *A trait of the name.* Rank correlation of the 20-day mean with the 60 days before it: 0.85. It is not the retail share: per retail print, waiting orders are unrelated to it (rank corr 0.09).
+3. *It never makes the auction in liquid names.* `op_vol` is 3-4% of the opening auction at every gap size; over a fifth in 1% of days (ranks 1-200) to 6% (1501-2000). And the wholesaler fills these at the official price without sending them there. The queue **stands in** the print; only his hedge could push it. An idea "the public pushed the open" is dead in ranks 1-1000.
+4. *It needs an evening.* Gap down over 2 sigma: queue 2.1 times normal if own news came before 22:00, 1.55 if 07:00-08:30, 1.37 after 08:30, 1.24 with none. Mondays +25% (auction +4%). After a 4-sigma riser 2.2 times, after a 4-sigma faller 1.5: a queue of buyers of what rose, mostly.
+5. *Round cents.* Opens at .00 make 3% of opens with an ordinary queue and 12% of those with a fivefold one; nickels 27% and 46%. So part of the queue is resting **limits**, and their side is known: sellers if the stock gapped up to the level, buyers if it gapped down.
+6. *`cl_n` is not the public.* Mean ticket $15,000-44,000 against $2,400-7,600 at the open. `cl_big_vol` is 14-31% of all closing-auction volume, in 83% of days in ranks 1-200. It is the desks' guaranteed close. PF3 tried to fade it and got 1.1: the side can't be guessed from the afternoon.
+7. *But the client comes back.* A block over 5% of a day at the close, with an ordinary auction: 1.1% of days; 5% after one such in the last five sessions, 10% after two, 13% after three, 20% after four.
+
+**Ideas**
+
+- **a. The dip buyer had all evening.** Why do deep gaps go on only in public names? If the cause is people who read at night and buy at the bell, the fall must depend on the *hour of the news*: evening news > 08:00 news, inside public names, and more where the waiting habit (w over retail prints, last 20 days) is high. If it's day traders, hour and habit are irrelevant. Trade: ST-02's twenty gaps, weight by habit and hour, 09:25, auction to auction. Kills: habit adds under 10 within the retail thirds.
+- **b. The bids are used up.** A gap down fills every resting private buy limit above the print at once, at the open; none is left underneath. Queue over 2.5 times habit at 09:35 in a gap down: short 09:36 to the close. Control: same gap, queue under habit. Kills: cost 10-17.
+- **c. The riser's queue.** Yesterday's +8% name sold at the open (93.8): predict tonight's queue from habit, Monday, yesterday's rise. If the sale pays because buyers wait, it pays in high-habit names only.
+- **d. The same client buys the close again.** Two lonely close blocks in five sessions: side from non-retail flow *summed over the block days only*; join from the opening auction to the closing auction. Dead if flow on block days doesn't agree with itself (test without returns!).
+- **e. Heavy auction, with or without a dealer.** Closing auctions over 4 times normal: where after-bell blocks are 0.6+ of it, the dealer bought his client's shares in the auction and passed them on: one-sided demand, fade the next open to 10:30. With no blocks two sides met. Doses the FH-06/FL95 effect.
+- **f. The guaranteed open.** Blocks at the opening price over 20% of the auction, print over one normal night away: some 1,300 a year, 750 in ranks 1-500. The client is done at 09:35; the push to the print was his. Fade 09:36 to 10:30.
+- **g. A queue without a reason.** Fourfold queue, no item, no gap, no move yesterday: some 2,500 a year. Somebody told the public something that our news doesn't hold. Sold 09:36 to the close, or used as a missing-news flag for "silent" falls.
+- **h. The wall at the round price.** Gap up, print exactly at .00/.50 with a wall of queue: sellers were served and are gone. Follow it. FL80 says plain levels pay nothing; the queue tells full walls from empty ones.
+
+Weakest: g and h by cost, d by sample (2017 has 65% of it).
