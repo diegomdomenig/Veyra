@@ -1,5 +1,8 @@
 # Round 4: every variant, 2012-2021
 
+> **Outdated rows (2026-12-22):** all limit-on-close variants (FL12, TS88, FL43, PF4, PF25, CF38) were hedged a night late. The corrected
+> figures are in `../intraday5/rerun_after_repair.md`.
+
 Generated from the ledger. Gross in bp per dollar traded, hedged; cost modelled; `t` clustered by day; halves are
 trade-weighted averages of the years; years: positive of those with trades. Sizes are ranks by dollar volume.
 A `main` variant was written from its thesis before any result; others include controls and later additions.

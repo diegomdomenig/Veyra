@@ -185,6 +185,7 @@ No idea, trade, alpha or strategy has been run again since the repair: every fig
 2. **Limit-on-close trades: engine repaired.** They are now hedged at the fund's close, at the cost of a spread (`Spec.loc_hedge`; "open" gives the old
    behaviour). The published figures of FL12, TS88, PF4, PF25 and CF38 still carry the market's own night. Pair 5's version of the
    repaired hedge gave FL12 6.8 (2012-17; the table shows 18.4 for 2012-21) and CF38 3.6-4.4. Running all five again is idea S-08.
+   **Done on 2026-12-22:** see `rerun_after_repair.md`. The effect sits in closes with forced volume (CF38, FL12's event days).
 3. **Retail marks: flagged, not repairable.** (a) In ranks 1501-2000, 20% of names lost over 70% of their usual retail share in late 2016 (10% in ranks
    1001-1500, about 1% above). `Data.retail_ok` says where the marks can be used; no rule uses it yet. (b) Flow and retail signs are wrong
    while a stock is under Rule 201: `Data.locked(t)`. (c) **Open:** "all flow less retail" mixes two ways of signing trades and leans against retail by
