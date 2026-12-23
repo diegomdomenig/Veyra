@@ -346,3 +346,17 @@ def test_budget_leaves_the_rest_for_later(server, feed):
 def test_since_needs_a_time_zone(tmp_path):
     with pytest.raises(ValueError, match="time zone"):
         Form4Feed(datetime(2026, 12, 22, 16), folder=tmp_path)
+
+
+def test_a_filing_that_never_comes_is_given_up_and_reported(server, feed):
+    a = server.add(1, SINCE - timedelta(minutes=30))
+    server.hidden = server.broken = {a}
+    server.now = datetime(2026, 12, 22, 22, 20, tzinfo=NY).astimezone(UTC)
+    server.index["20261222"] = [a]  # its acceptance time stays unknown
+    f = feed()
+    for _ in range(edgar.GIVE_UP + 2):
+        f.poll()
+    assert f.health().pending == 1 and a in f.loose_ends()[0]
+    server.now += timedelta(days=1, hours=1)
+    f.poll()
+    assert f.health().pending == 0 and "lost" in f.loose_ends()[0]

@@ -1,12 +1,15 @@
-"""Does ``decide.py`` take the trades of the research engine? An offline check on 2012-2021.
+"""Do ``decide.py`` and ``decide_news.py`` take the trades of the research engine? An offline check on
+2012-2021.
 
 ``python -m veyra_live.replay --years 2012-2021`` feeds past sessions to the live decision functions and
 compares stock, session, side, minute, hedge and exit session with the engine's stored trades
 (``data/research/intraday/r3/book/<trade>__ex.parquet``). Returns are not looked at.
 
-The inputs are built here from the raw tables (Form 4 lines, daily reference rows, the minute panel),
-not taken from the research rules' own steps: events are grouped, timed and matched to names by this
-file and by ``model.py``. Only the table of which issuer CIK a security had when is shared.
+The inputs are built here from the raw tables (Form 4 lines, news and events, daily reference rows, the
+minute and 5-minute panels), not taken from the research rules' own steps: events are grouped, timed
+and matched to names by this file and by ``model.py``. Only the table of which issuer CIK a security had
+when is shared. Articles and 8-Ks are timed from their publication; of results the table keeps
+only the minute, so their time is worked back from it.
 
 The engine cannot price every decision and drops the rest. For each decision without a trade the
 reason is looked up in the engine's inputs (``Year.unpriced``); what has none is printed as
@@ -24,29 +27,32 @@ from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
-from functools import lru_cache
+from functools import cached_property, lru_cache
 
 import numpy as np
 import polars as pl
 
+from veyra.research.intraday import bars as B
 from veyra.research.intraday import minute_panel as MP
 from veyra.sec import insider as INS
 
 from . import decide
-from .model import Decision, InsiderBuy, Norm, session_of
-from .settings import ETFS, LIVE, ROOT
+from . import decide_news as DN
+from .model import Decision, InsiderBuy, NewsEvent, Norm, session_of
+from .settings import ETFS, LIVE, NY, ROOT
 
 FIRST, LAST = 2012, 2021  # later years are sealed or already used up
 R3 = ROOT / "data" / "research" / "intraday" / "r3"
 OUT = LIVE / "replay"
 # the auction records of these sessions, and norms that look back on them, were repaired on
-# 2026-12-22, after the stored trades were computed
+# 2026-12-22; the stored trades were computed again that evening
 REPAIRED = date(2016, 3, 28), date(2016, 7, 22)
 PRE = 65  # 5-minute buckets from 04:00 to 09:25
 WIDTH = 3  # minutes of the engine's entry window
 CXO = r"(?i)\b(CEO|CFO|chief\s+executive|chief\s+financial|principal\s+executive|principal\s+financial)"
 COLS = ["date", "security_id", "j", "etf", "member", "rank", "ref", "div", "split", "sector", "beta", "beta_sec",
-        "sigma", "sig_on", "adv", "ssr_prev", "open_vol20", "open", "open_vol", "close", "early"]  # fmt: skip
+        "sigma", "sig_on", "adv", "ssr_prev", "open_vol20", "open", "open_ok", "open_t", "open_vol",
+        "close", "early"]  # fmt: skip
 
 
 @lru_cache(maxsize=1)
@@ -60,7 +66,8 @@ class Year:
     """One year of the engine's inputs, by session and security."""
 
     def __init__(self, year: int) -> None:
-        self.m = MP.load_year(year, ("ext_close", "px", "volume"))
+        self.m = MP.load_year(year, (*MP.EXTENDED, "px", "volume", "low"))
+        self.b = B.load_year(year, fields=("close", "volume"))
         x = pl.read_parquet(R3 / "days" / f"{year}.parquet", columns=COLS).filter(pl.col("j") >= 0)
         self.table = x
         self.sessions = x["date"].unique().sort().to_list()
@@ -85,9 +92,44 @@ class Year:
                 out[n.symbol] = float(p[-1])
         return out
 
-    @property
+    def answer(self, session: date, n: DN.Need) -> float | DN.Opened:
+        """What a live price source would say about one input of ``decide_news.py``."""
+        d, j = self.d[session], self._j[n.symbol]
+        if n.what == "last":
+            p = self.m.ext_close[d, j, :PRE]
+            return float(p[np.isfinite(p)][-1]) if np.isfinite(p).any() else math.nan
+        if n.what == "dollars":
+            k = slice((n.t - DN.PRE) // 5, PRE)
+            return float(np.nansum(self.m.ext_px[d, j, k] * self.m.ext_volume[d, j, k]))
+        if n.what == "price":  # bucket 2 ends at 09:45; the panel carries the last trade forward
+            return float(self.b.close[d, DN.QUIET_AT // 5 - 1, j])
+        return self.opened[session, n.symbol]
+
+    @cached_property
+    def opened(self) -> dict[tuple[date, str], DN.Opened]:
+        """How every name opened. Without the time of an auction the price is known from the end of the
+        first 5 minutes that trade."""
+        out = {}
+        for r in self.table.select(
+            "date", "security_id", "j", "open", "open_t", "open_vol", "open_ok"
+        ).iter_rows():
+            s, k, j, p, t, v, ok = r
+            if t is None:
+                traded = np.flatnonzero(self.b.volume[self.d[s], :, j] > 0)
+                t = 5 * int(traded[0]) + 5 if traded.size else 10_000
+            out[s, k] = DN.Opened(
+                math.nan if p is None else p, t, math.nan if v is None else v, bool(ok)
+            )
+        return out
+
+    @cached_property
     def _j(self) -> dict[str, int]:
-        return self.__dict__.setdefault("_pos", {s: j for j, s in enumerate(self.m.ids)})
+        return {s: j for j, s in enumerate(self.m.ids)}
+
+    def low(self, x: Decision) -> float:
+        """The lowest price of the session before a decision (NaN: none)."""
+        p = self.m.low[self.d[x.session], self._j[x.security_id], : max(x.t, 0)]
+        return float(np.nanmin(p)) if np.isfinite(p).any() else math.nan
 
     def unpriced(self, x: Decision, days: int) -> str:
         """Why the engine has no price for a decision ("": it has one)."""
@@ -97,6 +139,8 @@ class Year:
         )
         if r["early"]:
             return "early close"
+        if DN.barred(x, norm(r), self.low(x)):
+            return "Rule 201"
         if x.entry == "open":
             if not (r["open_vol"] or 0) * (r["open"] or 0) > 0:
                 return "no opening-auction volume"
@@ -177,9 +221,78 @@ def insider(y: Year) -> Iterator[Decision]:
         yield from decide.insider_day(s, events[s], names[s])
 
 
+# --------------------------------------------------------------------------- news
+
+# the last sessions of 2011, from the calendar: news of the first ones of 2012 begins after them
+BEFORE = [date(2011, 12, d) for d in (22, 23, 27, 28, 29, 30)]
+
+
+def news_events(first: date, last: date) -> list[NewsEvent]:
+    """Events and articles that the research puts on the sessions from ``first`` to ``last``, by time."""
+    win = pl.col("session").is_between(first, last)
+    key = ["security_id", "ref"]
+    raw = pl.scan_parquet(R3 / "news.parquet").filter(win).select(*key, "ts", "kind").collect()
+    ev = pl.scan_parquet(R3 / "events.parquet").filter(
+        win & pl.col("kind").is_in(["story", "rating", "8-K", "release"])).collect()  # fmt: skip
+    ev = ev.join(raw.select(*key, "ts"), on=key, how="left")
+    minute = pl.col("session").cast(pl.Datetime("us")) + pl.duration(minutes=569 + pl.col("t"))
+    ts = pl.coalesce(
+        "ts", minute.dt.replace_time_zone("America/New_York").dt.convert_time_zone("UTC")
+    )
+    ev = ev.with_columns(ts=ts)
+    # any article and any 8-K, amended ones too, as ``news.py`` gives them
+    new = raw.with_columns(kind=pl.lit("article"))
+    x = pl.concat([ev, new], how="diagonal").sort("ts").with_columns(
+        pl.col("side").fill_null(0), pl.col("flag").fill_null(False), pl.col("tag").fill_null(""))  # fmt: skip
+    cols = x.select("kind", "security_id", "ts", "side", pl.col("value").fill_null(math.nan), "flag",
+                    "tag", "ref")  # fmt: skip
+    return [NewsEvent(*r) for r in cols.iter_rows()]
+
+
+ASKS = {DN.ratings: ("last",), DN.guidance: ("last",), DN.quiet_news: ("dollars", "opened", "price"),
+        DN.fade: ("opened",)}  # fmt: skip
+
+
+def settle(f: Callable[..., DN.Decided], y: Year, s: date, *args) -> list[Decision]:
+    """The decisions of ``f``, called as live: with nothing at first, then with what it said is missing."""
+    got = {k: {} for k in ASKS[f]}
+    while True:
+        x = f(*args, *got.values())
+        if not x.missing:
+            return x.trades
+        for n in x.missing:
+            got[n.what][(n.symbol, n.t) if n.what == "dollars" else n.symbol] = y.answer(s, n)
+
+
+def news(y: Year) -> Iterator[Decision]:
+    """EV122, EV39, EV12 and LL58, session by session."""
+    days = BEFORE + sessions()
+    a = days.index(y.sessions[0])
+    ev = news_events(max(days[a - DN.REPORTED], date(FIRST, 1, 1)), y.sessions[-1])
+    at = [e.at for e in ev]
+    results = [e for e in ev if e.kind == "release"]
+    results_at = [e.at for e in results]
+    table = y.table.filter(pl.col("member") | pl.col("etf").is_in(ETFS)).partition_by(
+        "date", as_dict=True
+    )
+    for i, s in enumerate(y.sessions, a):
+        back = days[i - 1 - DN.REPORTED : i + 1]
+        old, prev, end = (
+            datetime(d.year, d.month, d.day, 12, tzinfo=NY) for d in (back[0], back[-2], s)
+        )
+        end += timedelta(hours=8)
+        near = ev[bisect_left(at, prev) : bisect_left(at, end)]
+        far = results[bisect_left(results_at, old) : bisect_left(results_at, prev)]
+        names = {r["security_id"]: norm(r) for r in table[(s,)].iter_rows(named=True)}
+        for f in ASKS:
+            told = DN.News(far + near, old, end) if f is DN.guidance else DN.News(near, prev, end)
+            yield from settle(f, y, s, back, told, names, y.etf[s])
+
+
 # rule -> (its decisions, the trades it makes: names of the exits)
 RULES: dict[str, tuple[Callable[[Year], Iterator[Decision]], tuple[str, ...]]] = {
     "insider": (insider, ("EV111", "EV110", "EV110 3d")),
+    "news": (news, ("EV122", "EV39", "EV12", "LL58")),
 }
 
 # --------------------------------------------------------------------------- comparison
@@ -194,11 +307,13 @@ def ours(rule: str, years: list[int]) -> pl.DataFrame:
             for e in x.exits:
                 i = bisect_left(days, x.session) + e.days
                 out.append((e.label, x.security_id, x.session, x.side, x.t, x.hedge,
-                            days[i] if i < len(days) else None, y.unpriced(x, e.days)))  # fmt: skip
+                            days[i] if i < len(days) else None, getattr(e, "at", None),
+                            y.unpriced(x, e.days)))  # fmt: skip
     return pl.DataFrame(
         out, orient="row",
         schema={"trade": pl.String, "security_id": pl.String, "session": pl.Date, "side": pl.Int8,
-                "t": pl.Int32, "hedge": pl.String, "x_session": pl.Date, "unpriced": pl.String},
+                "t": pl.Int32, "hedge": pl.String, "x_session": pl.Date, "x_t": pl.Int32,
+                "unpriced": pl.String},
     )  # fmt: skip
 
 
@@ -208,7 +323,7 @@ def research(rule: str, years: list[int]) -> pl.DataFrame:
     for k in RULES[rule][1]:
         x = pl.read_parquet(
             R3 / "book" / f"{k.replace(' ', '_')}__ex.parquet",
-            columns=["security_id", "session", "side", "t", "hedge", "x_session"],
+            columns=["security_id", "session", "side", "t", "hedge", "x_session", "x_t"],
         )
         parts.append(
             x.filter(pl.col("session").dt.year().is_in(years)).with_columns(trade=pl.lit(k))
@@ -225,6 +340,8 @@ def compare(a: pl.DataFrame, b: pl.DataFrame) -> pl.DataFrame:
         pl.when(pl.col(c).ne_missing(pl.col(f"{c}_r"))).then(pl.lit(f"other {c}"))
         for c in ("side", "t", "hedge", "x_session")
     ]
+    # of exits at a minute; for the others the engine's column only says when the auction was
+    differs.append(pl.when(pl.col("x_t") != pl.col("x_t_r")).then(pl.lit("other x_t")))
     why = pl.when(pl.col("unpriced") == "").then(pl.lit("UNEXPLAINED")).otherwise("unpriced")
     return x.with_columns(
         result=pl.when(pl.col("side").is_null()).then(pl.lit("only research: UNEXPLAINED"))

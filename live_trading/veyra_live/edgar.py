@@ -53,6 +53,7 @@ LIST = (
 )
 STEP = 90  # lines between the starts of two pages of 100
 OVERLAP = timedelta(minutes=20)  # listed again at every poll, for filings that appear late
+GIVE_UP = 10  # attempts to download a filing
 INDEX_EVERY = timedelta(minutes=20)  # between attempts at a daily index that is not there yet
 MAX_RPS = 5.0
 
@@ -299,6 +300,7 @@ class Form4Feed:
         except (httpx.HTTPError, ValueError) as e:
             log.warning("EDGAR list not read: %s", _why(e))
         self._compare()
+        self._give_up()
         return out + self._download(end)
 
     def events(self) -> list[InsiderBuy]:
@@ -308,6 +310,18 @@ class Form4Feed:
             (self.since.isoformat(),),
         )
         return [_load(b) for (b,) in rows]
+
+    def loose_ends(self) -> list[str]:
+        """Filings since ``since`` that we could not judge: accession number and why."""
+        return [f"{a} ({s}: {r or 'not downloaded yet'})" for a, s, r in self._db.execute(
+            "SELECT accn, status, reason FROM filings WHERE (status = 'pending' AND tries > 1 OR status IN (?, 'lost'))"
+            " AND COALESCE(accepted, listed) >= ? ORDER BY listed", (UNREADABLE, self.since.isoformat()))]  # fmt: skip
+
+    def _give_up(self) -> None:
+        """A filing that a day of attempts did not bring will not come: it must not block trading for ever."""
+        self._db.execute("UPDATE filings SET status = 'lost' WHERE status = 'pending' AND tries >= ? AND listed < ?",
+                         (GIVE_UP, (now() - timedelta(days=1)).isoformat()))  # fmt: skip
+        self._db.commit()
 
     def health(self) -> Health:
         since = self.since.isoformat()

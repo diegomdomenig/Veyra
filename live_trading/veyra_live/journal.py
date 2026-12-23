@@ -11,16 +11,18 @@ import json
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from . import model
-from .broker import DEAD, MARKET, Order, State
+from .broker import DEAD, Order, State
 from .model import Decision
+from .settings import ETFS
 
 IN, OUT, HEDGE = "in", "out", "hedge"  # what an order is for
-SPLIT = "split"  # not an order: shares a stock split added or took away
+SPLIT, FIX = "split", "fix"  # not orders: shares a split changed, or that left without an order of ours
 
 SCHEMA = """
 create table if not exists decisions(
@@ -32,7 +34,7 @@ create table if not exists lots(
 create table if not exists orders(
   id text primary key, session text, purpose text, symbol text, side int, qty int, kind text,
   ref_price real, made_at text, status text, filled int default 0, price real, broker_id text,
-  filled_at text, updated_at text, error text);
+  filled_at text, updated_at text, error text, reduce int default 0);
 create table if not exists parts(
   order_id text references orders(id), lot text references lots(id), qty int, primary key(order_id, lot));
 create index if not exists parts_lot on parts(lot);
@@ -91,6 +93,20 @@ class Journal:
     def _all(self, q: str, *a) -> list[sqlite3.Row]:
         return self.db.execute(q, a).fetchall()
 
+    @contextmanager
+    def together(self):
+        """All that is written inside, or nothing."""
+        if self.db.in_transaction:
+            yield
+            return
+        self.db.execute("begin immediate")
+        try:
+            yield
+        except BaseException:
+            self.db.execute("rollback")
+            raise
+        self.db.execute("commit")
+
     def log(self, level: str, what: str, **detail) -> None:
         self.db.execute("insert into log values(?,?,?,?)",
                         (model.now().isoformat(), level, what, json.dumps(detail, default=str)))  # fmt: skip
@@ -100,9 +116,13 @@ class Journal:
     def did(self, session: date, what: str) -> bool:
         return bool(self._all("select 1 from done where session=? and what=?", session.isoformat(), what))
 
-    def do(self, session: date, what: str) -> None:
+    def do(self, session: date, what: str, at: datetime | None = None) -> None:
         self.db.execute("insert or ignore into done values(?,?,?)",
-                        (session.isoformat(), what, model.now().isoformat()))  # fmt: skip
+                        (session.isoformat(), what, (at or model.now()).isoformat()))  # fmt: skip
+
+    def when(self, session: date, what: str) -> datetime | None:
+        r = self._all("select at from done where session=? and what=?", session.isoformat(), what)
+        return datetime.fromisoformat(r[0]["at"]) if r else None
 
     # ------------------------------------------------------------------- decisions and lots
 
@@ -111,8 +131,7 @@ class Journal:
 
     def decide(self, d: Decision, status: str, why: str = "", exits: Iterable[date] = ()) -> None:
         """Write a decision down, with its lots when it is to be traded (``exits``: a session per exit)."""
-        with self.db:
-            self.db.execute("begin immediate")
+        with self.together():
             self.db.execute("insert into decisions values(?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                 d.id, d.trade, d.symbol, d.security_id, d.session.isoformat(), d.side, d.t, d.entry,
                 d.hedge, json.dumps(d.inputs, default=str), model.now().isoformat(), status, why))  # fmt: skip
@@ -172,13 +191,12 @@ class Journal:
         """Write an order down before it is sent. False: it was written down before."""
         if parts and sum(parts.values()) != o.qty:
             raise ValueError(f"{o.id}: the parts are not {o.qty} shares")
-        with self.db:
-            self.db.execute("begin immediate")
+        with self.together():
             c = self.db.execute(
-                "insert or ignore into orders(id, session, purpose, symbol, side, qty, kind, ref_price, made_at, status)"
-                " values(?,?,?,?,?,?,?,?,?,?)",
+                "insert or ignore into orders(id, session, purpose, symbol, side, qty, kind, ref_price, made_at, status,"
+                " reduce) values(?,?,?,?,?,?,?,?,?,?,?)",
                 (o.id, session.isoformat(), purpose, o.symbol, o.side, o.qty, o.kind, o.price,
-                 model.now().isoformat(), WAITING))  # fmt: skip
+                 model.now().isoformat(), WAITING, o.reduce))  # fmt: skip
             if not c.rowcount:
                 return False
             for lot, q in (parts or {}).items():
@@ -198,24 +216,54 @@ class Journal:
         self.db.execute("update orders set status='rejected', error=?, updated_at=? where id=?",
                         (why[:500], model.now().isoformat(), order_id))  # fmt: skip
 
-    def split(self, day: date, session: date, symbol: str, ratio: float, extra: int) -> bool:
-        """A stock split of ``day`` changed what we hold by ``extra`` shares (signed). Entered like an
-        order that is filled, so that book and lots follow. False: it was entered before."""
+    def _enter(self, id_: str, session: date, purpose: str, symbol: str, extra: int) -> bool:
+        """A change of our shares that no order of ours made, as an order that is filled: book and lots
+        follow. ``extra``: signed. False: it was entered before."""
         lots = [x for x in self.lots() if x.symbol == symbol and x.left]
         left = [x.left for x in lots]
         times, rest = divmod(abs(extra), sum(left) or 1)
         parts = {x.id: times * x.left + r for x, r in zip(lots, share_out(rest, left) if lots else (), strict=True)}
-        o = Order(f"split-{day:%Y%m%d}-{symbol}", symbol, 1 if extra > 0 else -1, abs(extra), MARKET, 0.0)
-        if not self.order(o, session, SPLIT, {k: v for k, v in parts.items() if v}):
-            return False
-        self.db.execute("update orders set status='filled', filled=qty where id=?", (o.id,))
-        self.db.execute("update hedges set qty=qty*?, price=price/? where etf=? and released_at is null",
-                        (ratio, ratio, symbol))  # fmt: skip
+        o = Order(id_, symbol, 1 if extra > 0 else -1, abs(extra))
+        with self.together():
+            if not self.order(o, session, purpose, {k: v for k, v in parts.items() if v}):
+                return False
+            self.db.execute("update orders set status='filled', filled=qty where id=?", (id_,))
         return True
+
+    def split(self, day: date, session: date, symbol: str, ratio: float, extra: int) -> bool:
+        """A stock split of ``day`` changed what we hold by ``extra`` shares."""
+        with self.together():
+            if not self._enter(f"split-{day:%Y%m%d}-{symbol}", session, SPLIT, symbol, extra):
+                return False
+            self.db.execute("update hedges set qty=qty*?, price=price/? where etf=? and released_at is null",
+                            (ratio, ratio, symbol))  # fmt: skip
+        return True
+
+    def adopt(self, session: date, real: dict[str, int]) -> tuple[list[str], list[str]]:
+        """Follow the broker where it holds less than we believe (closed by hand, by a merger, by
+        ``kill --flatten``) and in the ETFs. Returns what was done, and what needs a hand: stock that
+        no trade of ours explains is not taken over."""
+        done, not_ours = [], []
+        for s, ours in sorted({**dict.fromkeys(real, 0), **self.book()}.items()):
+            theirs = real.get(s, 0)
+            if theirs == ours:
+                continue
+            if s in ETFS or (abs(theirs) < abs(ours) and theirs * ours >= 0):
+                self._enter(f"fix-{model.now():%Y%m%d%H%M%S}-{s}", session, FIX, s, theirs - ours)
+                done.append(f"{s}: {ours} -> {theirs}")
+            else:
+                not_ours.append(f"{s}: ours {ours}, the broker's {theirs}")
+        return done, not_ours
 
     def open_orders(self) -> list[sqlite3.Row]:
         q = ",".join("?" * (len(DEAD) + 1))
         return self._all(f"select * from orders where status not in ({q})", "filled", *sorted(DEAD))
+
+    def recent(self, since: datetime) -> list[sqlite3.Row]:
+        """Every order made since then, and older ones that are still open."""
+        q = ",".join("?" * (len(DEAD) + 1))
+        return self._all(f"select * from orders where purpose not in (?,?) and (made_at>=? or status not in ({q}))",
+                         SPLIT, FIX, since.astimezone(UTC).isoformat(), "filled", *sorted(DEAD))  # fmt: skip
 
     def orders(self, session: date) -> list[sqlite3.Row]:
         return self._all("select * from orders where session=? order by made_at", session.isoformat())
@@ -249,4 +297,8 @@ class Journal:
         return bool(self._all("select 1 from hedges where lot=? and released_at is not null", lot))
 
     def release(self, lot: str) -> None:
-        self.db.execute("update hedges set released_at=? where lot=?", (model.now().isoformat(), lot))
+        """Its hedge is no longer wanted, whether there is one already or not."""
+        self.db.execute(
+            "insert into hedges select id, hedge, 0, 0, ?1, ?1 from lots where id=?2"
+            " on conflict(lot) do update set released_at=excluded.released_at where released_at is null",
+            (model.now().isoformat(), lot))  # fmt: skip

@@ -15,25 +15,26 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta
 from typing import Protocol
 
-from . import decide
-from .broker import CLOSE, MARKET, OPEN, Asset, Broker, Order, Rejected, State
+from . import decide, model
+from .broker import CLOSE, DEAD, MARKET, OPEN, Asset, Broker, BrokerError, Order, Rejected, State
 from .guard import Refused
 from .journal import HEDGE, IN, OUT, WAITING, Journal, Lot
 from .model import Decision, InsiderBuy, Norm
-from .settings import ETFS, KILL, NY, SIZING, TIMES, Sizing
+from .settings import ETFS, KILL, LIMITS, NY, SIZING, TIMES, Sizing
 
 log = logging.getLogger(__name__)
 
 FEED_AGE = timedelta(minutes=3)  # filings older than this: no new trades
 PRICE_AGE = timedelta(minutes=5)  # SPY's last price, as a sign that prices arrive
+QUOTE_AGE = timedelta(minutes=15)  # of a stock that is about to be bought in the session
 PATIENCE = 10  # minutes after which an event of the session is too old to trade
 RESEND = timedelta(minutes=3)  # an entry that never reached the broker is given up after this
 AT_ONCE = 8  # orders sent at the same time
 ASSETS_AGE = timedelta(hours=1)  # what can be shorted is asked again after this
 NOTHING = Asset("", False, False)
+SOON = time(9, 40)  # until then a refused opening order is bought at the market
 SMALL = 500.0  # dollars of hedge not worth an order
 MARGIN = 0.98  # of the room under a limit is used, so that a price move does not break it
-GIVE_UP = time(9, 27)  # until then a failed pre-market request is repeated
 WRONG_GAP = -0.25  # 2012-2021 had none below -0.15: a spinoff's first day or a split the norms missed
 REPEAT = timedelta(minutes=5)  # the same alert is not repeated within this
 
@@ -71,8 +72,9 @@ class Engine:
     def __init__(self, broker: Broker, journal: Journal, feed: Feed, prices: Prices, norms: dict[str, Norm],
                  names: dict[str, list[Norm]],
                  session: date, sessions: dict[date, datetime], alert: Callable[[str], None],
-                 sizing: Sizing = SIZING, splits: Iterable[tuple[date, str, float]] = ()):  # fmt: skip
-        """``splits``: day, symbol and new shares per old one, of the stock splits since the oldest lot."""
+                 sizing: Sizing = SIZING, splits: Callable[[], Iterable[tuple[date, str, float]]] = tuple):  # fmt: skip
+        """``splits``: asks for day, symbol and new shares per old one of the stock splits of what we hold,
+        when the positions differ."""
         self.b, self.j, self.feed, self.px, self.alert, self.size = broker, journal, feed, prices, alert, sizing
         self.session, self.close = session, sessions[session]
         self.days = sorted(sessions)
@@ -83,9 +85,13 @@ class Engine:
         self.etf = {s: n for n in norms.values() if (s := n.symbol) in ETFS}
         self.names = names  # by issuer CIK; a company can have several
         self.norm = {n.symbol: n for n in norms.values()}
-        self.splits = list(splits)
+        self.splits, self._splits_at = splits, self.since
+        self.agreed = False  # the broker's positions were our book's when we last looked
+        self.heard = False  # a first long look back at our orders is done
         self.off = 0  # rounds in a row in which the broker held something else than our book
-        self.halted = ""  # why no new trades are opened
+        self.halts: dict[str, str] = {}  # why no new trades are opened, by who says so
+        self._last: dict[str, float] = {}  # the last price seen of each symbol
+        self._pre: dict[str, tuple[float, datetime]] = {}  # this morning's pre-market prices
         self.tag = f"{session:%Y%m%d}"
         self.at = self.since  # the time of the round
         self._said: dict[str, datetime] = {}
@@ -109,9 +115,9 @@ class Engine:
             ("filings", at < self.close, lambda _: self.feed.poll()),
             ("tradable stocks", go, self.look_up),
             ("reconcile", True, self.reconcile),
-            ("opening", go and TIMES.decide_open <= clock and t < 0 and not self.early, self.opening),
+            ("opening", go and TIMES.decide_open <= clock and at < self.close and not self.early, self.opening),
             ("opening fallback", go and t >= 1 and at < self.close, self.after_open),
-            ("session events", go and 5 <= t <= decide.LAST_DAY + PATIENCE and not self.early, self.day),
+            ("session events", go and t >= 5 and at < self.close and not self.early, self.day),
             ("late exits", go and t >= 5 and at < self.close, self.late_exits),
             ("closing", go and self._closing_time(at) and at < self.close, self.closing),
             ("hedges", go and t >= 1 and at < self.close, self.hedge),
@@ -135,21 +141,51 @@ class Engine:
         if key in self._said and self.at - self._said[key] < REPEAT:
             return
         self._said[key] = self.at
-        self.j.log("alert", text)
-        self.alert(text)
+        for tell in (lambda: self.j.log("alert", text), lambda: self.alert(text)):
+            try:
+                tell()
+            except Exception:  # noqa: BLE001 - a locked journal must not stop the round
+                log.exception("alert not passed on: %s", text)
+
+    @property
+    def halted(self) -> str:
+        return "; ".join(self.halts.values())
+
+    # ------------------------------------------------------------------- prices
+
+    def latest(self, symbols: Iterable[str]) -> dict[str, tuple[float, datetime]]:
+        """Current prices; without an answer an empty one, for getting out must not depend on it."""
+        try:
+            got = self.px.latest(sorted(set(symbols)))
+        except Exception as e:  # noqa: BLE001
+            self.say(f"no prices: {type(e).__name__}: {e}", "prices")
+            return {}
+        self._last |= {s: p for s, (p, _) in got.items()}
+        return got
+
+    def _about(self, symbol: str) -> float:
+        """Some price of a stock we hold, for the size checks of an order that gets us out."""
+        if p := self._last.get(symbol):
+            return p
+        r = self.j._all("select price from orders where symbol=? and price>0 order by made_at desc limit 1", symbol)
+        return r[0]["price"] if r else self.norm[symbol].ref if symbol in self.norm else 1.0
 
     # ------------------------------------------------------------------- orders
 
     def look_up(self, at: datetime) -> None:
-        """The list of what can be traded and shorted, asked for before it is needed."""
-        if self._assets_at is None or at - self._assets_at > ASSETS_AGE:
+        """The list of what can be traded and shorted, asked for before it is needed and not when it is busy."""
+        busy = time(9, 20) < at.time() < time(9, 35) or at.time() > time(15, 35)
+        if not self._assets or (at - self._assets_at > ASSETS_AGE and not busy):
             self._assets, self._assets_at = self.b.assets(), at
 
     def send(self, orders: list[tuple[Order, str, dict[str, int]]]) -> None:
         """Write all orders down, then send them side by side. (order, what it is for, shares by lot)"""
-        new = [o for o, purpose, parts in orders
-               if self.j.order(o, self.session, purpose, {k: v for k, v in parts.items() if v})]  # fmt: skip
-        self._submit(new)
+        self._submit(self._write(orders))
+
+    def _write(self, orders: list[tuple[Order, str, dict[str, int]]]) -> list[Order]:
+        with self.j.together():
+            return [o for o, purpose, parts in orders
+                    if self.j.order(o, self.session, purpose, {k: v for k, v in parts.items() if v})]  # fmt: skip
 
     def _submit(self, orders: list[Order]) -> None:
         def one(o: Order) -> State | Exception:
@@ -169,8 +205,10 @@ class Engine:
                 self.say(f"no answer for order {o.id}: {type(r).__name__}: {r}")
 
     def hear(self, at: datetime) -> None:
-        """The broker's latest word on every order of ours that is not over."""
-        mine = self.j.open_orders()
+        """The broker's latest word on our orders: today's (one that is over can still change), those
+        that are open, and at the start those of the last week."""
+        since = at.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=0 if self.heard else 7)
+        mine = self.j.recent(since)
         if not mine:
             return
         first = min(datetime.fromisoformat(r["made_at"]) for r in mine) - timedelta(minutes=5)
@@ -180,104 +218,149 @@ class Engine:
             if s:
                 if self.j.heard(s) and s.over:
                     self.j.log("info", "over", id=s.id, status=s.status, filled=s.filled, price=s.price)
-                    if s.filled < s.qty:
-                        self.say(f"{s.id}: {s.status} with {s.filled} of {s.qty} shares filled")
+                    if s.filled < r["qty"]:
+                        self.say(f"{s.id}: {s.status} with {s.filled} of {r['qty']} shares filled")
+                age = at - datetime.fromisoformat(r["made_at"])
+                if s.status == "suspended":
+                    self.say(f"{s.id} is suspended at the broker: cancelling it")
+                    self._cancel(s)
+                elif not s.over and r["purpose"] == IN and s.kind == MARKET and age > timedelta(minutes=PATIENCE):
+                    self.say(f"{s.id} did not fill in {PATIENCE} minutes (a halt?): cancelling it")
+                    self._cancel(s)
             elif r["status"] == WAITING:  # it never got there
-                o = Order(r["id"], r["symbol"], r["side"], r["qty"], r["kind"], r["ref_price"])
+                o = Order(r["id"], r["symbol"], r["side"], r["qty"], r["kind"], r["ref_price"], bool(r["reduce"]))
                 age = at - datetime.fromisoformat(r["made_at"])
                 late = {OPEN: at.time() > TIMES.last_open_order, CLOSE: at.time() > TIMES.last_close_order,
                         MARKET: r["purpose"] == IN and age > RESEND}[o.kind]  # fmt: skip
-                if late:
+                if late or r["session"] != self.session.isoformat():
                     self.j.failed(o.id, "never reached the broker")
                     self.say(f"{o.id} never reached the broker")
                 else:
                     again.append(o)
-            else:
+            elif r["status"] != "filled" and r["status"] not in DEAD:
                 self.say(f"the broker does not list our order {r['id']}")
+        self.heard = True
         self._submit(again)
 
+    def _cancel(self, s: State) -> None:
+        try:
+            self.b.cancel(s)
+        except Exception as e:  # noqa: BLE001 - one order must not hold up the others
+            self.say(f"{s.id} not cancelled: {e}")
+
     def reconcile(self, at: datetime) -> None:
-        """Do the broker's positions equal our fills? Twice wrong in a row stops new trades."""
-        book, real = self.j.book(), {s: p.qty for s, p in self.b.positions().items()}
+        """Do the broker's positions equal our fills? If not, no new trades; twice in a row is reported."""
+        self.agreed = False
+        book, real = self.j.book(), {s: p.qty for s, p in self.b.positions().items() if p.qty}
         bad = {s: (book.get(s, 0), real.get(s, 0)) for s in {*book, *real} if book.get(s, 0) != real.get(s, 0)}
-        for day, s, ratio in self.splits:
-            if s in bad and bad[s][0] and abs(bad[s][1] - bad[s][0] * ratio) <= 2:  # fractions are paid out
-                ours, theirs = bad[s]
-                if self.j.split(day, self.session, s, ratio, theirs - ours):
-                    self.say(f"{s} split {ratio:g} for 1: {ours} shares are {theirs} now")
-                    del bad[s]
-        self.off = self.off + 1 if bad else 0
-        if self.off == 2:
-            self.halted = "positions differ from our book"
-            self.say(f"positions differ (ours, broker's): {bad}; no new trades")
-        elif not bad and self.halted == "positions differ from our book":
-            self.halted = ""
+        self.off, self.agreed = self.off + 1 if bad else 0, not bad
+        if self.off >= 2:
+            if "positions" not in self.halts:
+                self.say(f"positions differ (ours, broker's): {bad}; no new trades")
+            self.halts["positions"] = "positions differ from our book"
+        elif not bad and self.halts.pop("positions", None):
             self.say("positions agree again")
+        if bad and at - self._splits_at > timedelta(minutes=1):
+            self._splits_at = at
+            for day, s, ratio in self.splits():
+                ours, theirs = bad.get(s, (0, 0))
+                near = ours and abs(theirs - ours * ratio) <= 2  # fractions are paid out
+                if near and self.j.split(day, self.session, s, ratio, theirs - ours):
+                    self.say(f"{s} split {ratio:g} for 1: {ours} shares are {theirs} now")
 
     # ------------------------------------------------------------------- new trades
 
     def trouble(self, at: datetime) -> str:
         """Why no new trade may be opened now ("" if none)."""
-        if self.halted:
-            return self.halted
+        if self.halted or not self.agreed:
+            return self.halted or "positions and our book could not be compared, or differ"
         f = self.feed.fresh_at
         if f is None or at - f > FEED_AGE:
             return f"filings are stale (last complete at {f})"
-        spy = self.px.latest(["SPY"]).get("SPY")
+        if not self._assets:
+            return "the list of tradable stocks is missing"
+        spy = self.latest(["SPY"]).get("SPY")
         if spy is None or at - spy[1] > PRICE_AGE:
             return f"prices are stale (SPY at {spy and spy[1]})"
         return ""
 
     def opening(self, at: datetime) -> None:
-        """09:25: decide everything for the opening auction, once."""
+        """09:25: decide everything for the opening auction, once. Too late, it is written down all the same."""
         if self.j.did(self.session, "opening"):
             return
         why, late = self.trouble(at), at.time() > TIMES.last_open_order
-        if late:
-            why = why or "too late for the opening auction"
-            self.say(f"no opening trades: {why}")
-        elif why:
+        fresh = self.feed.fresh_at
+        if fresh is None or (why and not late):
             return self.say(f"opening trades wait: {why}", "opening waits")
+        if fresh < at.replace(hour=9, minute=25, second=0, microsecond=0) and at.time() < TIMES.ask_until:
+            return  # one more look at the filings: what was accepted by 09:24 counts
         ev = self.feed.events(self.since)
         cik = {e.issuer_cik for e in ev if e.value >= decide.LEAST}
-        want = [n.symbol for c in cik for n in self.names.get(c, ()) if n.member]
-        last = self.px.premarket_last([*want, *ETFS], self.session) if want else {}
-        if lost := {*want, *(ETFS if want else ())} - set(last):  # not the same as "no trade": ask again
-            if at.time() < GIVE_UP:
+        want = {n.symbol for c in cik for n in self.names.get(c, ()) if n.member}
+        need = want | set(ETFS) if want else set()
+        if ask := sorted(need - set(self._pre)):
+            self._pre |= self.px.premarket_last(ask, self.session)
+        if lost := need - set(self._pre):  # not the same as "no trade": ask again
+            if self._clock() < TIMES.ask_until:
                 return self.say(f"no answer on pre-market prices of {sorted(lost)}: asking again", "pre-market")
             self.say(f"left out, their pre-market price is unknown: {sorted(lost)}")
-        ds = decide.insider_open(self.session, ev, self.names, self.etf, {s: p for s, (p, _) in last.items()})
-        ds = [d for d in ds if not lost & {d.symbol, self.norm[d.symbol].sector or "SPY"}]
-        for d in [d for d in ds if d.inputs["gap"] < WRONG_GAP]:
+        last = {s: p for s, (p, _) in self._pre.items()}
+        ds = decide.insider_open(self.session, ev, self.names, self.etf, last)
+        for d in [d for d in ds if lost & {d.symbol, self.norm[d.symbol].sector or "SPY"}]:
+            self.j.decide(d, "missed", "pre-market price unknown")
+        for d in [d for d in ds if d.inputs["gap"] < WRONG_GAP and not self.j.known(d.id)]:
             self.j.decide(d, "skipped", "reference price looks wrong")
             self.say(f"{d.id} skipped: a gap of {d.inputs['gap']:.0%} looks like a wrong reference price")
-        ds = [d for d in ds if not d.inputs["gap"] < WRONG_GAP]
-        if late:  # written down all the same
+        ds = [d for d in ds if not self.j.known(d.id)]
+        now_px = self.latest(d.symbol for d in ds) if ds else {}
+        if late or self._clock() > TIMES.last_open_order:  # looked at again: the requests take their time
+            why = why or "too late for the opening auction"
             for d in ds:
                 self.j.decide(d, "missed", why)
-            return self.j.do(self.session, "opening")
-        now_px = self.px.latest([d.symbol for d in ds]) if ds else {}
+            if ds:
+                self.say(f"{len(ds)} opening trades missed: {why}")
+            return self.j.do(self.session, "opening", at)
         price = {}
         for d in ds:
-            seen = (last[d.symbol][0], now_px.get(d.symbol, (math.nan,))[0], self.norm[d.symbol].ref)
+            seen = (last[d.symbol], now_px.get(d.symbol, (math.nan,))[0], self.norm[d.symbol].ref)
             price[d.symbol] = next(p for p in seen if math.isfinite(p))
         cap = {d.symbol: self.size.auction_share * self.norm[d.symbol].open_vol20 for d in ds}
         self.enter(ds, price, cap, OPEN)
-        self.j.do(self.session, "opening")
+        self.j.do(self.session, "opening", at)
+
+    @staticmethod
+    def _clock() -> time:
+        return model.now().astimezone(NY).time()
+
+    def unseen(self) -> None:
+        """Filings for the opening that we saw only after it."""
+        done = self.j.when(self.session, "opening")
+        ev = [e for e in self.feed.events(self.since) if done and e.seen and e.seen > done]
+        for d in decide.insider_open(self.session, ev, self.names, self.etf, {}) if ev else ():
+            if not self.j.known(d.id):
+                self.j.decide(d, "missed", "its filing was seen after the opening trades")
+                self.say(f"{d.id} missed: its filing was seen after the opening trades")
 
     def after_open(self, at: datetime) -> None:
-        """An opening order the broker refused is bought at the market instead, once."""
+        """An opening order the broker refused is bought at the market instead, once and soon."""
         if self.j.did(self.session, "fallback"):
             return
-        self.send([
+        todo = [
             (Order(o["id"] + "-mkt", o["symbol"], o["side"], o["qty"], MARKET, o["ref_price"]), IN, self.j.parts(o["id"]))
             for o in self.j.orders(self.session)
-            if o["kind"] == OPEN and o["purpose"] == IN and (o["error"] or "").startswith("Rejected")
-        ])  # fmt: skip
+            if o["kind"] == OPEN and o["status"] == "rejected" and (o["error"] or "").startswith("Rejected")
+        ]  # fmt: skip
+        if todo and at.time() > SOON:
+            self.say(f"refused at the open and too late to buy now: {[o.symbol for o, _, _ in todo]}")
+        elif todo and (why := self.trouble(at)):
+            return self.say(f"refused at the open, not bought yet: {why}", "fallback waits")
+        else:
+            self.send(todo)
         self.j.do(self.session, "fallback")
 
     def day(self, at: datetime) -> None:
         """Events of the session, each at its minute."""
+        self.unseen()
         t = (at - datetime(at.year, at.month, at.day, 9, 30, tzinfo=NY)).total_seconds() / 60
         ds = decide.insider_day(self.session, self.feed.events(self.since), self.names)
         ds = [d for d in ds if d.t <= t and not self.j.known(d.id)]
@@ -289,10 +372,20 @@ class Engine:
             return
         if why := self.trouble(at):
             return self.say(f"{len(ds)} trades wait: {why}", "day waits")
-        got = self.px.latest([d.symbol for d in ds])
-        price = {d.symbol: got.get(d.symbol, (math.nan,))[0] for d in ds}
-        cap = {d.symbol: self.size.minute_share * 3 * self.px.recent_volume(d.symbol, at) for d in ds}
-        self.enter(ds, price, cap, MARKET)
+        got = self.latest(d.symbol for d in ds)
+        price = {s: p for s, (p, seen) in got.items() if at - seen <= QUOTE_AGE}
+        vol = dict(zip(price, self._pool.map(lambda s: self._volume(s, at), price), strict=True))
+        if wait := sorted({d.symbol for d in ds if vol.get(d.symbol) is None}):
+            self.say(f"no current price or volume of {wait}: asking again", "day data")
+        ds = [d for d in ds if d.symbol not in wait]
+        self.enter(ds, price, {s: self.size.minute_share * 3 * v for s, v in vol.items() if v is not None}, MARKET)
+
+    def _volume(self, symbol: str, at: datetime) -> float | None:
+        try:
+            return self.px.recent_volume(symbol, at)
+        except Exception:  # noqa: BLE001 - one name must not hold up the others
+            log.exception("volume of %s", symbol)
+            return None
 
     def enter(self, ds: list[Decision], price: dict[str, float], cap: dict[str, float], kind: str) -> None:
         """Size the decisions of one moment and send one order per name. ``cap``: shares."""
@@ -307,6 +400,11 @@ class Engine:
             want[d.id] = min(self.size.unit, max(room, 0.0))
         total = sum(want.values())
         f = min(1.0, max(MARGIN * self.size.book - sum(held.values()), 0.0) / total) if total else 0.0
+        with self.j.together():  # a decision is never written down without its order
+            new = self._size(ds, price, cap, kind, held, want, f)
+        self._submit(new)
+
+    def _size(self, ds, price, cap, kind, held, want, f) -> list[Order]:
         batch: dict[tuple[str, int], dict[str, int]] = defaultdict(dict)
         for d in ds:
             p, c = price[d.symbol], cap[d.symbol]
@@ -328,7 +426,7 @@ class Engine:
             for e, q in zip(d.exits, split(n, [e.share for e in d.exits]), strict=True):
                 batch[d.symbol, d.side][f"{d.id}/{e.label}"] = q
         t = "open" if kind == OPEN else f"t{max((d.t for d in ds), default=0)}"
-        self.send([
+        return self._write([
             (Order(f"{self.tag}-{t}-{s}", s, side, sum(parts.values()), kind, price[s]), IN, parts)
             for (s, side), parts in batch.items()
         ])  # fmt: skip
@@ -337,7 +435,8 @@ class Engine:
 
     def hedge(self, at: datetime, kind: str = MARKET) -> None:
         """Equal dollars the other way for every lot held; one order per ETF, at most once a minute."""
-        have, lots = self.j.hedges(), {x.id: x for x in self.j.lots()}
+        lots = {x.id: x for x in self.j.lots()}
+        have = {k: h for k, h in self.j.hedges().items() if k in lots}  # what is gone needs no hedge
         gap = {}
         for x in lots.values():
             h = have.get(x.id)
@@ -347,31 +446,37 @@ class Engine:
                 gap[x.id] = usd
         target: dict[str, float] = defaultdict(float)
         etfs = {lots[k].hedge for k in gap} | {h["etf"] for h in have.values()}
-        book, way = self.j.book(), defaultdict(int)
+        book, way, moving = self.j.book(), defaultdict(int), set()
         for o in self.j.open_orders():
             way[o["symbol"]] += o["side"] * (o["qty"] - o["filled"])
+            if o["kind"] == MARKET:
+                moving.add(o["symbol"])
         etfs |= {s for s in book if s in ETFS}
         if not etfs:
             return
-        px = {s: p for s, (p, _) in self.px.latest(sorted(etfs)).items()}
+        px = {s: p for s, (p, _) in self.latest(etfs).items()}
         for k, usd in gap.items():
             x = lots[k]
             if p := px.get(x.hedge):
                 self.j.hedge(k, x.hedge, -x.side * usd / p, p)
-        for h in self.j.hedges().values():
+        for h in (h for k, h in self.j.hedges().items() if k in lots):
             target[h["etf"]] += h["qty"]
         out = []
         for s in sorted(etfs):
             goal, now_ = round(target[s]), book.get(s, 0)
-            if way[s] and kind == MARKET:
+            if s in moving:
                 continue  # wait for what is on its way
-            n = goal - now_ - way[s]
-            if now_ * goal < 0:
-                n = -now_  # through zero in two orders
-            if not n or s not in px or (goal and abs(n) * px[s] < SMALL):
+            n = (0 if now_ * goal < 0 else goal) - now_ - way[s]  # through zero in two orders
+            if n * way[s] < 0:
+                continue  # against an order for the closing auction: the broker would refuse it
+            p = px.get(s) or (self._about(s) if n * now_ < 0 else 0.0)  # getting out needs no price
+            if not n or not p or (goal and abs(n) * p < SMALL):
                 continue
             t = "close" if kind == CLOSE else f"{at:%H%M}"
-            out.append((Order(f"{self.tag}-hedge{t}-{s}", s, 1 if n > 0 else -1, abs(n), kind, px[s]), HEDGE, {}))
+            most = max(int(MARGIN * LIMITS.etf_order / p), 1)
+            for i, q in enumerate(range(0, abs(n), most)):
+                out.append((Order(f"{self.tag}-hedge{t}-{s}" + (f"-{i}" if i else ""), s, 1 if n > 0 else -1,
+                                  min(most, abs(n) - q), kind, p, now_ * n < 0), HEDGE, {}))  # fmt: skip
         self.send(out)
 
     # ------------------------------------------------------------------- exits
@@ -386,41 +491,47 @@ class Engine:
                 by[x.symbol, -x.side][x.id] = x.left - x.leaving
         if not by:
             return
-        px, out = self.px.latest(sorted({s for s, _ in by})), []
+        out = []
+        self.latest(s for s, _ in by)
         for (s, side), parts in by.items():
-            p = px.get(s, (self.norm[s].ref if s in self.norm else 1.0,))[0]
             k = f"{self.tag}-{tag}-{s}-"
             n, last = self.j.tries(k)  # a refused exit is tried again under a new number, a minute later
             if last and self.at - last < timedelta(minutes=1):
                 continue
-            out.append((Order(f"{k}{n}", s, side, sum(parts.values()), kind, p), OUT, parts))
+            out.append((Order(f"{k}{n}", s, side, sum(parts.values()), kind, self._about(s), True), OUT, parts))
         self.send(out)
+
+    def leave(self, lots: list[Lot], kind: str, tag: str) -> None:
+        """Out, and the hedges with them: a hedge goes only once the order for its stock is accepted."""
+        self.exit(lots, kind, tag)
+        after = {x.id: x for x in self.j.lots()}
+        for x in lots:
+            y = after.get(x.id)
+            if (y is None or y.leaving >= y.left) and not self.j.released(x.id):
+                self.j.release(x.id)
 
     def closing(self, at: datetime) -> None:
         """What leaves today goes into the closing auction with its hedges; once that is shut, or refuses,
         to the market."""
         due = self._due()
         for o in self.j.open_orders():  # nothing may still come in against what goes out
-            if o["purpose"] == IN and o["kind"] == MARKET:
-                self.b.cancel(self.b.find(o["id"]))
-        auction = not self.early and at.time() <= TIMES.last_close_order
+            if o["purpose"] == IN:
+                try:
+                    if s := self.b.find(o["id"]):
+                        self._cancel(s)
+                except BrokerError as e:
+                    self.say(f"{o['id']} not looked up: {e}")
+        auction = not self.early and self._clock() <= TIMES.last_close_order
         if auction and not self.j.did(self.session, "closing"):
-            self.exit(due, CLOSE, "close")
-            for x in due:
-                self.j.release(x.id)
+            self.leave(due, CLOSE, "close")
             self.hedge(at, CLOSE)
             self.j.do(self.session, "closing")
-            return
-        if not auction:
-            for x in due:
-                self.j.release(x.id)
-        self.exit(due, MARKET, "closemkt")
+        else:
+            self.leave(due, MARKET, "closemkt")
 
     def late_exits(self, at: datetime) -> None:
         """Positions that should have left on an earlier session."""
         old = [x for x in self.j.lots() if x.exit_session < self.session and x.left > x.leaving]
         if old:
             self.say(f"{len(old)} positions should have been closed before today: closing them now", "late exits")
-            for x in old:
-                self.j.release(x.id)
-            self.exit(old, MARKET, "late")
+            self.leave(old, MARKET, "late")

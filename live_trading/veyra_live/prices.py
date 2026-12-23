@@ -7,6 +7,7 @@ request failed is *missing* from the result, one without a trade has a NaN price
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import time
@@ -27,9 +28,10 @@ log = logging.getLogger(__name__)
 
 OPENS = LIVE / "market" / "opens"  # one file per session, by ticker
 TRADES = ROOT / "data" / "clean" / "intraday" / "trades"  # research's table, read only
-WORKERS = 12  # Massive is shared with other jobs
+WORKERS = 24
 TIMEOUT = httpx.Timeout(5.0, connect=3.0)
 TRIES = 3
+LONGEST = 10.0  # seconds for one answer; TIMEOUT only limits the pause between two pieces of it
 MAX_SINGLE = 60  # names missing in the snapshot that are asked for one by one
 MAX_SPREAD = 0.02  # a wider quote has no usable mid
 OPENING_PRINT, OFFICIAL_OPEN = {17, 25}, {16}  # trade condition codes
@@ -70,19 +72,25 @@ def _client() -> httpx.Client:
                         headers={"Authorization": f"Bearer {key}"})  # fmt: skip
 
 
-def get(path: str, params: dict | None = None) -> dict:
-    """One GET, tried ``TRIES`` times on network errors, 429 and 5xx. The key travels in a header,
+def get(path: str, params: dict | None = None, tries: int = TRIES) -> dict:
+    """One GET, tried ``tries`` times on network errors, 429 and 5xx. The key travels in a header,
     so it is in no address and no error text."""
-    for i in range(TRIES):
+    for i in range(tries):
         try:
-            r = _client().get(path, params=params)
-            if r.status_code != 429 and r.status_code < 500:
-                r.raise_for_status()
-                return r.json()
-            why = f"HTTP {r.status_code}"
+            end = time.monotonic() + LONGEST
+            with _client().stream("GET", path, params=params) as r:
+                if r.status_code != 429 and r.status_code < 500:
+                    r.raise_for_status()
+                    body = bytearray()
+                    for piece in r.iter_bytes():
+                        body += piece
+                        if time.monotonic() > end:
+                            raise httpx.ReadTimeout("too slow")
+                    return json.loads(body)
+                why = f"HTTP {r.status_code}"
         except httpx.TransportError as e:
             why = type(e).__name__
-        if i + 1 < TRIES:
+        if i + 1 < tries:
             time.sleep(0.5 * 2**i)
     raise ConnectionError(f"Massive {path.split('?')[0]}: {why}")
 
@@ -121,12 +129,13 @@ def _ms(day: date, t: clock) -> int:
 
 def premarket_last(symbols: Iterable[str], session: date) -> dict[str, Price]:
     """The last pre-market price as research has it: the close of the last minute bar that starts
-    from 04:00 and before 09:25, as traded (not adjusted). Ask after 09:25:00. One request each."""
+    from 04:00 and before 09:25, as traded (not adjusted). Ask after 09:25:00. One request each, tried once:
+    time is short, and the caller asks again for the names that are missing."""
 
     def one(s: str) -> Price:
         a, b = _ms(session, clock(4)), _ms(session, clock(9, 25)) - 1
         d = get(f"/v2/aggs/ticker/{s}/range/1/minute/{a}/{b}",
-                {"adjusted": "false", "sort": "desc", "limit": 1})  # fmt: skip
+                {"adjusted": "false", "sort": "desc", "limit": 1}, tries=1)  # fmt: skip
         r = [x for x in d.get("results") or [] if a <= x["t"] <= b]
         if not r:
             return Price(math.nan, None)

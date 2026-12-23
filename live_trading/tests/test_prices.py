@@ -23,7 +23,7 @@ def api(monkeypatch):
     """Answers by path; an exception is raised. Records what was asked."""
     answers, asked = {}, []
 
-    def get(path, params=None):
+    def get(path, params=None, tries=3):
         asked.append((path, params))
         a = next(v for k, v in answers.items() if k in path)
         a = a(params) if callable(a) else a
@@ -141,7 +141,23 @@ def test_get_retries_and_never_shows_the_key(monkeypatch):
     monkeypatch.setattr(P.time, "sleep", lambda s: None)
     assert P.get("/a") == {"ok": 1} and len(calls) == 3
     calls.clear()
-    monkeypatch.setattr(P, "TRIES", 2)
     with pytest.raises(ConnectionError) as e:
-        P.get("/a")
+        P.get("/a", tries=2)
     assert "KEY" not in str(e.value) and "503" in str(e.value)
+
+
+def test_an_answer_that_trickles_in_is_given_up(monkeypatch):
+    at = [0.0]
+
+    def pieces():
+        for _ in range(100):
+            at[0] += 4.0  # each within the limit for one read
+            yield b" "
+
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=pieces())),
+                          base_url="https://x.test")  # fmt: skip
+    monkeypatch.setattr(P, "_client", lambda: client)
+    monkeypatch.setattr(P.time, "monotonic", lambda: at[0])
+    with pytest.raises(ConnectionError):
+        P.get("/a", tries=1)
+    assert at[0] < P.LONGEST + 5

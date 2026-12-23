@@ -3,11 +3,14 @@
 ``python -m veyra_live.rehearse --from 2020-03-02 --sessions 5 [--chaos 0.05] [--seed 1]`` runs sessions of
 2012-2021 with their real filings and minute prices and the simulated broker. ``--chaos``: the share of
 requests that go wrong (answers lost before or after the order arrived, refusals, failed reads, partial
-fills), and the program is restarted at random moments. After each session it checks that
+fills), the program is restarted at random moments, prices stop for up to half an hour, and once in a few
+sessions the program is off for hours. Market orders always fill some seconds late. After each session it
+checks that
 
-- every decision of the rules is in the journal, once, and nothing else is;
+- every decision of the rules is in the journal, once, and nothing else is (unless it was off at the end);
 - the broker's positions equal our fills, and our fills equal the lots;
-- what was due to leave has left, and no position is larger than its limit;
+- what was due to leave has left (in chaos: by the end of the next session that the program sees through),
+  and no position is larger than its limit;
 - the ETFs held stand against the stocks held.
 
 Profits are neither computed nor shown. Exit code 1 if a check fails.
@@ -77,8 +80,14 @@ class Flaky(Sim):
         return super().submit(order)
 
     def _trade(self) -> None:
+        at = self._clock()
+        wait = {k: s for k, s in self.all.items() if not s.over and s.kind == MARKET
+                and (at - datetime.fromisoformat(s.submitted)).total_seconds() < 1 + int(k.encode().hex(), 16) % 9}  # fmt: skip
+        for k in wait:
+            del self.all[k]
         before = {k: s for k, s in self.all.items() if not s.over}
         super()._trade()
+        self.all.update(wait)
         for k, old in before.items():
             s = self.all[k]
             if s.over and s.filled == s.qty and self._bad():
@@ -113,6 +122,7 @@ class Day:
         px = np.array(y.m.px[i])
         for k in range(1, px.shape[1]):
             px[:, k] = np.where(np.isfinite(px[:, k]), px[:, k], px[:, k - 1])
+        self.out: tuple[datetime, datetime] | None = None  # no prices between these
         self.px, self.vol = px, np.nan_to_num(np.array(y.m.volume[i]))
 
     def minute(self) -> int:
@@ -137,14 +147,21 @@ class Day:
         late = timedelta(seconds=40)  # what EDGAR and our reader need
         return [e for e in self.events_ if since < e.accepted <= self.clock() - late]
 
+    def _up(self) -> None:
+        if self.out and self.out[0] <= self.clock() <= self.out[1]:
+            raise ConnectionError("no prices")
+
     def premarket_last(self, symbols, session):
+        self._up()
         x = self.y.premarket(session, [n for n in self.norms.values() if n.symbol in set(symbols)])
         return {s: (x.get(s, math.nan), self.clock()) for s in symbols}
 
     def latest(self, symbols):
+        self._up()
         return {s: (self.price(s), self.clock()) for s in symbols}
 
     def recent_volume(self, symbol, at):
+        self._up()
         k = min(self.minute(), 390)
         v = self.vol[self.y._j[symbol], max(k - 30, 0) : k]
         return float(v.sum()) / max(v.size, 1)
@@ -192,7 +209,7 @@ def main() -> int:
     limits = replace(LIMITS, orders_per_minute=10**6)  # the guard counts real minutes
     sim = Flaky(lambda s: day.price(s), cal, lambda: clock[0])
     sim.chaos, sim.rng = a.chaos, rng
-    bad = 0
+    bad, last_seen = 0, date.min
 
     def fail(text: str) -> None:
         nonlocal bad
@@ -207,9 +224,19 @@ def main() -> int:
                 r = y.table.row(by_predicate=(pl.col("date") == s) & (pl.col("security_id") == x), named=True)
                 day.norms[x] = replay.norm(r)
         sim.known = {n.symbol: Asset(n.symbol, True, True) for n in day.norms.values()}
-        e = None
+        e, open_ = None, datetime(s.year, s.month, s.day, 9, 20, tzinfo=NY)
+        off = None
+        if a.chaos and rng.random() < 0.7:
+            b = open_ + timedelta(minutes=rng.uniform(0, 390))
+            day.out = (b, b + timedelta(minutes=rng.uniform(2, 30)))
+        if a.chaos and rng.random() < 0.3:
+            b = open_ + timedelta(minutes=rng.uniform(0, 390))
+            off = (b, b + timedelta(minutes=rng.uniform(10, 240)))
         for at in moments(s, rng):
             clock[0] = at
+            if off and off[0] <= at <= off[1]:
+                e = None
+                continue
             if e is None or rng.random() < a.chaos / 5:
                 j = Journal(path)
                 j.db.execute("pragma synchronous=off")
@@ -219,13 +246,18 @@ def main() -> int:
             e.step(at)
             slow, rounds = max(slow, time.perf_counter() - t1), rounds + 1
         # ---- checks, with a broker that answers
-        sim.chaos = 0.0
+        outage, sim.chaos, day.out = day.out, 0.0, None
+        dark = e is None  # the program was off at the close
+        if dark:
+            e = Engine(Guard(sim, limits, fresh=0.0), j, day, day, day.norms, day.names, s, cal, said.append)
         e.hear(at)
         got = {r["id"]: r for r in j._all("select * from decisions where session=?", s.isoformat())}
         if s not in short:
             ev = [x for x in day.events_ if x.accepted > e.since]
             last = {k: v for k, (v, _) in day.premarket_last([n.symbol for n in day.norms.values()], s).items()}
             want = decide.insider_open(s, ev, day.names, e.etf, last) + decide.insider_day(s, ev, day.names)
+            if dark:
+                want = [d for d in want if d.id in got]
             if {d.id for d in want} != set(got):
                 fail(f"decisions differ: missing {len({d.id for d in want} - set(got))}, extra {len(set(got) - {d.id for d in want})}")
         held, book = {k: q.qty for k, q in sim.positions().items()}, j.book()
@@ -234,7 +266,7 @@ def main() -> int:
         lots, by = j.lots(), defaultdict(int)
         for x in lots:
             by[x.symbol] += x.side * x.left
-            if x.exit_session <= s and a.chaos == 0:
+            if x.exit_session <= (last_seen if a.chaos else s):
                 fail(f"{x.id} should have left")
         if dict(by) != {k: v for k, v in book.items() if k not in ETFS}:
             fail("lots and book differ")
@@ -259,11 +291,14 @@ def main() -> int:
                     if o["symbol"] == k:
                         print("     ", *(o[c] for c in ("id", "side", "qty", "filled", "status", "kind")))
         sim.chaos = a.chaos
+        if not dark:
+            last_seen = s
+        note = (", off at the close" if dark else ", off for a while" if off else "") + (", no prices for a while" if outage else "")
         os = j.orders(s)
         kinds = Counter(x.split(":")[0].split(" not placed")[0][:40] for x in said) if a.chaos == 0 else {}
         print(f"{s} {len(got):3} decisions {dict(Counter(r['status'] for r in got.values()))}, {len(os):3} orders, "
               f"{len(held):3} positions left, {starts} starts, {len(said)} alerts {dict(kinds) or ''}, "
-              f"slowest round {slow * 1000:.0f} ms, {rounds} rounds in {time.perf_counter() - t0:.1f} s")  # fmt: skip
+              f"slowest round {slow * 1000:.0f} ms, {rounds} rounds in {time.perf_counter() - t0:.1f} s{note}")  # fmt: skip
     print("all checks passed" if not bad else f"{bad} checks FAILED")
     return bool(bad)
 

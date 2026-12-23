@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 from collections import deque
+from dataclasses import replace
 from datetime import timedelta
 
 from .broker import Broker, BrokerError, Order, State, Unknown, Unsent
@@ -44,15 +45,22 @@ class Guard:
         """What the broker holds and has open, at most ``fresh`` seconds old."""
         if time.monotonic() - self._at < self.fresh:
             return
-        # orders first: one that fills in between is counted twice, never missed
-        way = {o.id: o for o in self.broker.orders(now() - timedelta(days=5)) if not o.over}
-        pos, a = self.broker.positions(), self.broker.account()
+        way = self._open()
+        for _ in range(3):  # until nothing filled while we looked
+            before, pos = way, self.broker.positions()
+            way = self._open()
+            if {k: o.filled for k, o in way.items()} == {k: o.filled for k, o in before.items()}:
+                break
+        a = self.broker.account()
         if a.blocked:
             raise Refused("the account is blocked or suspended")
         self._way, self._held = way, {s: p.qty for s, p in pos.items()}
         self._px |= {s: p.price for s, p in pos.items()}
         self._loss = a.last_equity - a.equity
         self._at = time.monotonic()
+
+    def _open(self) -> dict[str, State]:
+        return {o.id: o for o in self.broker.orders(now() - timedelta(days=5)) if not o.over}
 
     def _coming(self, symbol: str) -> list[int]:
         return [o.side * (o.qty - o.filled) for o in self._way.values() if o.symbol == symbol]
@@ -62,18 +70,19 @@ class Guard:
         h, c = self._held.get(symbol, 0), self._coming(symbol)
         return max(abs(h + sum(q for q in c if q > 0)), abs(h + sum(q for q in c if q < 0)))
 
-    def check(self, o: Order) -> None:
-        """Raise :class:`Refused` if the order breaks a limit. What looks wrong on a picture a few seconds
+    def check(self, o: Order) -> Order:
+        """The order as it may be sent; :class:`Refused` if it breaks a limit. What looks wrong on a picture a few seconds
         old is looked at again: an exit must not fail because its position was not in it yet."""
         try:
-            self._check(o)
+            if (x := self._check(o)) == o or time.monotonic() - self._at < 0.5:
+                return x
         except Refused:
             if KILL.exists() or time.monotonic() - self._at < 0.5:
                 raise
-            self._at = -1e9
-            self._check(o)
+        self._at = -1e9
+        return self._check(o)
 
-    def _check(self, o: Order) -> None:
+    def _check(self, o: Order) -> Order:
         lim = self.limits
         if KILL.exists():
             raise Refused("the kill switch is on")
@@ -86,30 +95,50 @@ class Guard:
         self._px[o.symbol] = o.price
         held, etf = self._held.get(o.symbol, 0), o.symbol in ETFS
         same = sum(q for q in self._coming(o.symbol) if q * o.side > 0)
+        less = held * o.side < 0  # it reduces a position: always allowed, if need be a little later
+        if o.reduce:
+            room = abs(held) - abs(same) if less else 0
+            if room <= 0:
+                raise Refused(f"{o.symbol}: nothing left to close (the broker holds {held}, {same} on their way)")
+            if room < o.qty:
+                log.error("%s: only %d of %d shares are there to close", o.id, room, o.qty)
+                o = replace(o, qty=room)
         after = held + same + o.side * o.qty
         if held * after < 0:  # also catches an exit sent twice
             raise Refused(f"{o.symbol}: would turn a position of {held} into {after}")
-        if o.dollars > (lim.etf_order if etf else lim.stock_order):
-            raise Refused(f"{o.symbol}: ${o.dollars:,.0f} in one order")
-        less = held * o.side < 0  # it only reduces a position: always allowed, if need be a little later
         if len(self._sent) >= lim.orders_per_minute * (1.5 if less else 1):
             raise Busy(f"{len(self._sent)} orders in the last minute")
         if less:
-            return
+            return o
+        if o.dollars > (lim.etf_order if etf else lim.stock_order):
+            raise Refused(f"{o.symbol}: ${o.dollars:,.0f} in one order")
+        if abs(after) * o.price > (lim.etf_position if etf else lim.stock_position):
+            raise Refused(f"{o.symbol}: position would be ${abs(after) * o.price:,.0f}")
+        if etf:
+            return o  # a hedge, wanted all the more on a bad day
         if self._loss >= lim.day_loss:
             raise Refused(f"${self._loss:,.0f} lost today: no new positions")
-        if etf:
-            return
-        if abs(after) * o.price > lim.stock_position:
-            raise Refused(f"{o.symbol}: position would be ${abs(after) * o.price:,.0f}")
         names = {s for s in (*self._held, *(q.symbol for q in self._way.values())) if s not in ETFS}
         total = sum(self._worst(s) * self._px.get(s, 0.0) for s in names)
         if total + o.dollars > lim.stock_total:
             raise Refused(f"stock positions would be ${total + o.dollars:,.0f}")
+        return o
+
+    def _there(self, o: Order) -> State | None:
+        """An earlier attempt of ours may have arrived after all, and then counts against itself."""
+        try:
+            return self.broker.find(o.id)
+        except BrokerError as e:
+            raise Unsent(f"refused, but perhaps there already: {e}") from e
 
     def submit(self, o: Order) -> State:
         with self._lock:
-            self.check(o)
+            try:
+                o = self.check(o)
+            except Refused:
+                if not KILL.exists() and (s := self._there(o)):
+                    return s
+                raise
             self._sent.append(time.monotonic())
             # counted as on its way before we know: a lost answer must not hide it
             self._way[o.id] = State(o.id, o.symbol, o.side, o.qty, o.kind, "unknown")
@@ -126,16 +155,33 @@ class Guard:
         return s
 
 
-def kill(broker: Broker, flatten: bool = False) -> str:
+def kill(broker: Broker, flatten: bool = False, tries: int = 10, pause: float = 2.0) -> str:
     """Stop: no new orders from any of our programs, everything open cancelled. ``flatten`` also
-    closes all positions at the market; without it Alpaca is told to refuse new orders too."""
+    closes all positions at the market; without it Alpaca is told to refuse new orders too. Goes on
+    past every failure and tries again, since the last orders may still be arriving."""
     KILL.parent.mkdir(parents=True, exist_ok=True)
     KILL.write_text(f"{now():%Y-%m-%d %H:%M:%S} UTC flatten={flatten}\n")
-    n = broker.cancel_all()
-    if flatten:
-        return f"{n} orders cancelled, {broker.close_all()} positions being closed"
-    broker.suspend(True)
-    return f"{n} orders cancelled, trading suspended at the broker, positions kept"
+    n, left, trouble = 0, "not looked at", ""
+    for i in range(tries):
+        if i:
+            time.sleep(pause)
+        trouble = ""
+        for do in (broker.cancel_all, broker.close_all if flatten else lambda: broker.suspend(True) or 0):
+            try:
+                n += do()
+            except BrokerError as e:
+                trouble += f"; {e}"
+        try:
+            way = [o.id for o in broker.orders(now() - timedelta(days=5)) if not o.over]
+            held = {s: p.qty for s, p in broker.positions().items() if p.qty} if flatten else {}
+        except BrokerError as e:
+            trouble += f"; {e}"
+            continue
+        left = f"still open: {way or 'no orders'}" + (f", {held or 'no positions'}" if flatten else "")
+        if not way and not held and not trouble:
+            break
+    done = "positions closed" if flatten else "trading suspended at the broker, positions kept"
+    return f"{n} cancelled or closed; {left}" + (f"; PROBLEMS{trouble}" if trouble else f"; {done}")
 
 
 def release(broker: Broker) -> None:

@@ -39,6 +39,7 @@ class Limits:
     stock_order: float = 50_000.0
     stock_position: float = 50_000.0
     etf_order: float = 500_000.0
+    etf_position: float = 1_200_000.0
     stock_total: float = 1_000_000.0
     orders_per_minute: int = 100  # more than that wait; exits may use a further half
     day_loss: float = 20_000.0  # stops new positions; exits go on
@@ -51,9 +52,9 @@ class Times:
 
     decide_open: time = time(9, 25, 10)  # the 09:24 bar needs a moment to arrive
     last_open_order: time = time(9, 27, 30)  # Alpaca rejects opening-auction orders after 09:28
+    ask_until: time = time(9, 26, 30)  # what has not answered by then is left out of the opening
     send_close: time = time(15, 40)
     last_close_order: time = time(15, 49, 30)  # rejected after 15:50
-    sweep: time = time(15, 55)  # what is left goes to the market
 
 
 SIZING, LIMITS, TIMES = Sizing(), Limits(), Times()

@@ -1,5 +1,6 @@
 """The loop against the simulated broker, with a clock that the tests move."""
 
+import sqlite3
 import sys
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -304,7 +305,7 @@ def test_a_split_during_a_hold_changes_the_shares_and_nothing_else(w, ratio):
     w.sim.held["AAA"], w.px["AAA"] = int(n * ratio), 50.0 / ratio
     w.at = ny(DAYS[2], 9, 0)
     w.e = Engine(Guard(w.sim, fresh=0.0), w.journal, w, w, NORMS, NAMES, DAYS[2], SESSIONS, w.said.append,
-                 splits=[(DAYS[2], "AAA", ratio)])  # fmt: skip
+                 splits=lambda: [(DAYS[2], "AAA", ratio)])  # fmt: skip
     etf = held(w)["XLF"]
     w.run(ny(DAYS[2], 9, 0), ny(DAYS[2], 16, 5))
     (after,) = w.journal.lots()
@@ -321,7 +322,7 @@ def test_a_split_of_the_hedge(w):
     w.run(ny(DAYS[1], 11, 2), ny(DAYS[1], 16, 5))
     n = held(w)["XLF"]
     w.sim.held["XLF"], w.px["XLF"] = 2 * n, 50.0
-    w.engine(DAYS[2]).splits = [(DAYS[2], "XLF", 2.0)]
+    w.engine(DAYS[2]).splits = lambda: [(DAYS[2], "XLF", 2.0)]
     w.run(ny(DAYS[2], 9, 0), ny(DAYS[2], 16, 5))
     assert held(w)["XLF"] == 2 * n and not w.e.halted
 
@@ -341,3 +342,171 @@ def test_a_name_without_a_quote_holds_up_nobody_else(w):
     w.engine()
     w.run(ny(DAYS[1], 9, 20), ny(DAYS[1], 9, 40))
     assert held(w)["AAA"] and "BBB" not in held(w) and not any("failed" in x for x in w.said)
+
+
+# ---- outages and late data
+
+
+def down(*a):
+    raise ConnectionError("Massive does not answer")
+
+
+def decisions(w):
+    return {r["id"].split("-", 1)[1]: (r["status"], r["why"]) for r in w.journal._all("select * from decisions")}
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("since", [(15, 30), (15, 45)])
+def test_without_prices_everything_still_gets_out(w, restart, since):
+    d = DAYS[1]
+    w.buys.append(buy(ny(d, 8, 0)))
+    w.engine()
+    w.run(ny(d, 9, 20), ny(d, 9, 40))
+    assert set(held(w)) == {"AAA", "XLF"}
+    w.latest = down
+    w.run(ny(d, *since), ny(d, 16, 5), restart=restart)
+    assert held(w) == {} and w.journal.lots() == []
+
+
+def test_without_an_auction_and_prices_it_leaves_at_the_market(w, monkeypatch):
+    d = DAYS[1]
+    w.buys.append(buy(ny(d, 8, 0)))
+    w.engine()
+    w.run(ny(d, 9, 20), ny(d, 9, 40))
+    w.latest = down
+    w.run(ny(d, 15, 52), ny(d, 15, 59))
+    assert held(w) == {}
+
+
+def test_a_position_that_doubled_can_leave(w):
+    d = DAYS[1]
+    w.buys += [buy(ny(d, 8, 0)), buy(ny(d, 11, 0), accn="b")]
+    w.engine()
+    w.run(ny(d, 9, 20), ny(d, 11, 5))
+    w.px["AAA"] *= 3
+    w.run(ny(d, 15, 39), ny(d, 16, 5))
+    assert [x.exit_session for x in w.journal.lots()] == [DAYS[4]]
+
+
+def test_a_start_after_the_open_writes_down_what_it_missed(w):
+    w.buys.append(buy(ny(DAYS[1], 8, 0)))
+    w.engine()
+    w.run(ny(DAYS[1], 9, 31), ny(DAYS[1], 9, 40))
+    assert decisions(w)["EV111-AAA"][0] == "missed" and held(w) == {} and any("missed" in x for x in w.said)
+
+
+def test_the_opening_waits_for_a_look_at_the_filings_after_0925(w, monkeypatch):
+    d, seen = DAYS[1], {}
+    monkeypatch.setattr(World, "fresh_at", property(lambda s: seen["at"]))
+    w.engine()
+    seen["at"] = ny(d, 9, 24, 50)
+    w.run(ny(d, 9, 25, 10), ny(d, 9, 25, 30), step=5)
+    assert not w.journal.did(d, "opening")
+    w.buys.append(buy(ny(d, 9, 23, 40)))
+    seen["at"] = ny(d, 9, 25, 31)
+    w.run(ny(d, 9, 25, 35), ny(d, 9, 25, 40), step=5)
+    assert decisions(w)["EV111-AAA"][0] == "traded"
+
+
+def test_a_filing_seen_after_the_opening_trades_is_written_down(w):
+    d = DAYS[1]
+    w.engine()
+    w.run(ny(d, 9, 20), ny(d, 9, 27))
+    w.buys.append(replace(buy(ny(d, 9, 22, 30)), seen=ny(d, 9, 28).astimezone(UTC)))
+    w.run(ny(d, 9, 28), ny(d, 9, 40))
+    assert decisions(w) == {"EV111-AAA": ("missed", "its filing was seen after the opening trades")} and held(w) == {}
+
+
+def test_one_name_without_an_answer_does_not_hold_up_the_others(w):
+    d, asked, real = DAYS[1], [], w.premarket_last
+
+    def some(symbols, session):
+        asked.append(set(symbols))
+        return real([s for s in symbols if s != "BBB"], session)
+
+    w.premarket_last = some
+    w.buys += [buy(ny(d, 8, 0)), buy(ny(d, 8, 0), cik="0000000002", accn="b")]
+    w.engine()
+    w.run(ny(d, 9, 25, 10), ny(d, 9, 27), step=5)
+    assert asked[1] == {"BBB"}  # the good answers are kept
+    assert decisions(w)["EV111-AAA"][0] == "traded" and decisions(w)["EV111-BBB"][0] == "missed"
+    (o,) = [o for o in w.journal.orders(d) if o["symbol"] == "AAA"]
+    assert o["made_at"] < ny(d, 9, 26, 40).astimezone(UTC).isoformat()
+
+
+def test_requests_that_take_too_long_do_not_send_late_opening_orders(w):
+    d, real = DAYS[1], w.latest
+
+    def slow(symbols):
+        if symbols != ["SPY"]:
+            w.at = ny(d, 9, 27, 40)
+        return real(symbols)
+
+    w.latest = slow
+    w.buys.append(buy(ny(d, 8, 0)))
+    w.engine()
+    w.run(ny(d, 9, 26, 20), ny(d, 9, 26, 20))
+    assert decisions(w)["EV111-AAA"][0] == "missed" and w.journal.orders(d) == []
+
+
+def test_nothing_is_skipped_for_want_of_the_asset_list(w):
+    d = DAYS[1]
+    known, w.sim.known = w.sim.known, {}
+    w.buys.append(buy(ny(d, 8, 0)))
+    w.engine()
+    w.run(ny(d, 9, 25, 10), ny(d, 9, 25, 40), step=10)
+    assert decisions(w) == {}
+    w.sim.known = known
+    w.run(ny(d, 9, 25, 50), ny(d, 9, 26, 10), step=10)
+    assert decisions(w)["EV111-AAA"][0] == "traded"
+
+
+def test_a_locked_journal_does_not_end_the_loop(w):
+    d = DAYS[1]
+    w.buys.append(buy(ny(d, 8, 0)))
+    w.engine()
+    w.journal.db.execute("pragma busy_timeout=20")
+    other = sqlite3.connect(w.path, isolation_level=None)
+    other.execute("begin immediate")
+    w.run(ny(d, 9, 25, 10), ny(d, 9, 25, 30), step=10)
+    other.execute("rollback")
+    w.run(ny(d, 9, 25, 40), ny(d, 9, 40), step=10)
+    assert held(w)["AAA"]
+
+
+def test_one_failing_volume_costs_only_its_own_trade(w):
+    d = DAYS[1]
+    w.recent_volume = lambda s, at: down() if s == "BBB" else 1e4
+    w.buys += [buy(ny(d, 11, 0)), buy(ny(d, 11, 0), cik="0000000002", accn="b")]
+    w.engine()
+    w.run(ny(d, 11, 0), ny(d, 11, 14))
+    assert decisions(w)["EV110-AAA"][0] == "traded" and decisions(w)["EV110-BBB"][0] == "missed"
+
+
+def test_no_session_trade_on_an_old_quote(w):
+    d, real = DAYS[1], w.latest
+    w.latest = lambda symbols: {s: (p, at - timedelta(hours=4) if s == "AAA" else at)
+                                for s, (p, at) in real(symbols).items()}  # fmt: skip
+    w.buys.append(buy(ny(d, 11, 0)))
+    w.engine()
+    w.run(ny(d, 11, 0), ny(d, 11, 14))
+    assert decisions(w)["EV110-AAA"][0] == "missed" and held(w) == {}
+
+
+def test_a_halt_outlasts_another_ones_end(w):
+    w.engine().halts["clock"] = "the clock is off"
+    w.sim.held["BBB"] = 5
+    w.run(ny(DAYS[1], 10, 0), ny(DAYS[1], 10, 1))
+    assert "positions" in w.e.halted
+    w.sim.held.clear()
+    w.run(ny(DAYS[1], 10, 2), ny(DAYS[1], 10, 3))
+    assert w.e.halted == "the clock is off"
+
+
+def test_a_hedge_above_the_order_limit_goes_in_pieces(w, monkeypatch):
+    monkeypatch.setattr(engine, "LIMITS", replace(LIMITS, etf_order=10_000.0))
+    d = DAYS[1]
+    w.buys.append(buy(ny(d, 8, 0)))
+    w.engine()
+    w.run(ny(d, 9, 20), ny(d, 9, 40))
+    assert held(w)["XLF"] == -250 and len([o for o in w.journal.orders(d) if o["symbol"] == "XLF"]) == 3

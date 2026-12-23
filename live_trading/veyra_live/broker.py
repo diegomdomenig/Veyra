@@ -20,7 +20,7 @@ from .settings import PAPER_URL, secret
 log = logging.getLogger(__name__)
 
 MARKET, OPEN, CLOSE = "market", "open", "close"  # now, opening auction, closing auction
-DEAD = {"canceled", "expired", "rejected", "done_for_day", "replaced", "suspended"}
+DEAD = {"canceled", "expired", "rejected", "done_for_day", "replaced"}  # "suspended" can come back
 
 
 class BrokerError(RuntimeError):
@@ -47,6 +47,7 @@ class Order:
     qty: int
     kind: str = MARKET
     price: float = 0.0  # what we think a share costs, for the limits
+    reduce: bool = False  # only makes a position smaller: never more than is held is sent
 
     @property
     def dollars(self) -> float:
@@ -230,9 +231,11 @@ class Alpaca:
             if r.status_code == 429:
                 raise Unsent(why)
             if r.status_code < 500:
-                if "client_order_id" in r.text and (old := self.find(order.id)):
+                if "client_order_id" not in r.text:
+                    raise Rejected(why)
+                if old := self.find(order.id):
                     return old  # it had arrived before
-                raise Rejected(why)
+                raise Unknown(f"the id is taken, but the order is not listed: {why}")
         log.warning("no clear answer for %s (%s): looking it up", order.id, why)
         try:
             for wait in (0.5, 1.5):
@@ -244,7 +247,10 @@ class Alpaca:
         raise Unsent(why)
 
     def cancel(self, state: State) -> None:
-        r = self._call("DELETE", f"/v2/orders/{state.broker_id}")
+        try:
+            r = self._call("DELETE", f"/v2/orders/{state.broker_id}")
+        except httpx.HTTPError as e:
+            raise BrokerError(f"cancel {state.id}: {type(e).__name__}") from e
         if not r.is_success and r.status_code != 422:  # 422: it is over already
             raise BrokerError(f"cancel {state.id}: HTTP {r.status_code} {r.text[:200]}")
 
@@ -256,7 +262,10 @@ class Alpaca:
         return self._delete_all("/v2/positions", cancel_orders="true")
 
     def _delete_all(self, path: str, **params) -> int:
-        r = self._call("DELETE", path, params=params or None)
+        try:
+            r = self._call("DELETE", path, params=params or None)
+        except httpx.HTTPError as e:
+            raise BrokerError(f"DELETE {path}: {type(e).__name__}") from e
         if not r.is_success:
             raise BrokerError(f"DELETE {path}: HTTP {r.status_code} {r.text[:200]}")
         x = r.json() if r.content else []
@@ -277,16 +286,16 @@ def _time(s: str) -> datetime:
     return datetime.fromisoformat(s)
 
 
-def _int(s: str) -> int:
-    q = float(s)
-    if q != int(q):
-        raise BrokerError(f"fractional quantity {s}")
+def _int(s: str | None) -> int:
+    """Whole shares. We never trade fractions; one left by a split must not hide everything else."""
+    if (q := float(s or 0)) != int(q):
+        log.warning("a quantity of %s shares is counted as %d", s, int(q))
     return int(q)
 
 
 def _state(o: dict) -> State:
     kind = {"opg": OPEN, "cls": CLOSE}.get(o["time_in_force"], MARKET)
     p = o.get("filled_avg_price")
-    return State(o["client_order_id"], o["symbol"], 1 if o["side"] == "buy" else -1, _int(o["qty"] or 0),
-                 kind, o["status"], _int(o["filled_qty"] or 0), float(p) if p else None, o["id"],
+    return State(o["client_order_id"], o["symbol"], 1 if o["side"] == "buy" else -1, _int(o["qty"]),
+                 kind, o["status"], _int(o["filled_qty"]), float(p) if p else None, o["id"],
                  o.get("submitted_at") or "", o.get("filled_at"), o)  # fmt: skip

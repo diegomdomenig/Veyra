@@ -1,10 +1,14 @@
 """Run it: ``python -m veyra_live <command>`` from ``live_trading/``.
 
+``watch``     the whole day, to be started before the open: builds the norms, runs ``run`` as a
+              program of its own and starts it again if it ends early or hangs
 ``run``       today's session, from any time before the close, until after it; ends by itself.
               Without ``--orders`` it is the shadow mode: everything but the orders is real
 ``status``    account, positions and open orders, ours and the broker's
 ``kill``      cancel every order and refuse new ones; ``--flatten`` also closes every position
-``release``   undo ``kill``
+``adopt``     make our book follow the broker where it holds less than we think (closed by hand, by a
+              merger, by ``kill --flatten``); lists what it cannot explain
+``release``   undo ``kill``; refuses while the positions and our book differ
 ``report``    write a session's page again
 """
 
@@ -15,6 +19,7 @@ import ctypes
 import logging
 import math
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -37,6 +42,28 @@ POLL = 15  # seconds between two looks at EDGAR
 PENDING = 3  # filings listed but not downloaded: with more than this the picture is not complete
 AFTER = timedelta(minutes=20)  # the session ends for us this long after the close
 PORT = 47_821  # held while the program runs, so that it cannot run twice
+TWICE = 3  # exit code: it is running already
+HUNG = 300  # seconds without a finished round; the slowest seen in tests was 90
+PAUSE = 30  # seconds without prices after Massive failed, so that rounds stay short
+
+
+class Clock:
+    """Checks the PC's clock in a thread, since time servers can be slow to answer."""
+
+    def __init__(self) -> None:
+        self.problem, self.asked = "the clock could not be checked", threading.Event()
+        threading.Thread(target=self._run, name="clock", daemon=True).start()
+
+    def _run(self) -> None:
+        while True:
+            try:
+                off = timing.offset()
+                self.problem = f"the clock is off by {off:.1f} s" if abs(off) > LIMITS.clock_offset else ""
+                log.info("clock offset %.3f s", off)
+            except Exception as e:  # noqa: BLE001 - no network: the last finding stands
+                log.warning("clock not checked: %s", e)
+            self.asked.set()
+            time.sleep(60 if self.problem else 3600)
 
 
 class Filings:
@@ -47,24 +74,28 @@ class Filings:
         self._since = since
         self._events: list[InsiderBuy] = []
         self.fresh_at: datetime | None = None
-        self.problem: str | None = "EDGAR has not been read yet"
+        self.warning = ""
         self._stop = threading.Event()
         threading.Thread(target=self._run, name="filings", daemon=True).start()
 
     def _run(self) -> None:
-        with Form4Feed(self._since) as f:
-            while not self._stop.is_set():
-                try:
-                    f.poll()
-                    h = f.health()
-                    self._events, self.problem = f.events(), h.problem()
-                    if h.pending or h.unreadable:
-                        log.warning("filings: %d not downloaded, %d unreadable", h.pending, h.unreadable)
-                    if not self.problem and h.pending <= PENDING:
-                        self.fresh_at = h.last_poll
-                except Exception:  # noqa: BLE001 - goes stale by itself if it lasts
-                    log.exception("filings")
+        while not self._stop.is_set():
+            try:
+                with Form4Feed(self._since) as f:
+                    while not self._stop.is_set():
+                        self._look(f)
+                        self._stop.wait(POLL)
+            except Exception:  # noqa: BLE001 - goes stale by itself if it lasts
+                log.exception("filings")
                 self._stop.wait(POLL)
+
+    def _look(self, f: Form4Feed) -> None:
+        f.poll()
+        h, ends = f.health(), f.loose_ends()
+        self._events, problem = f.events(), h.problem()
+        self.warning = f"filings not judged: {', '.join(ends)}" if ends else problem or ""
+        if not problem and h.pending <= PENDING:
+            self.fresh_at = h.last_poll
 
     def poll(self) -> None: ...
 
@@ -81,7 +112,7 @@ class Market:
     def __init__(self, names: dict[str, Norm]) -> None:
         self.ticker = {n.symbol: n.ticker for n in names.values()}
         self._seen: dict[str, float] = {}
-        self._at = -1e9
+        self._at, self._down = -1e9, -1e9
 
     def _call(self, f, symbols, *a) -> dict[str, tuple[float, datetime]]:
         back = {self.ticker.get(s, s): s for s in symbols}
@@ -91,7 +122,13 @@ class Market:
         return self._call(prices.premarket_last, symbols, session)
 
     def latest(self, symbols):
-        return {s: q for s, q in self._call(prices.latest, symbols).items() if math.isfinite(q[0])}
+        if (wait := self._down + PAUSE - time.monotonic()) > 0:
+            raise ConnectionError(f"Massive failed a moment ago, asked again in {wait:.0f} s")
+        try:
+            return {s: q for s, q in self._call(prices.latest, symbols).items() if math.isfinite(q[0])}
+        except Exception:
+            self._down = time.monotonic()
+            raise
 
     def recent_volume(self, symbol: str, at: datetime) -> float:
         """Shares a minute over the last half hour of the session."""
@@ -115,7 +152,6 @@ def awake(on: bool) -> None:
 
 def alert(text: str) -> None:
     log.warning("ALERT %s", text)
-    print("\a", end="", flush=True)
 
 
 def journal(shadow: bool) -> Journal:
@@ -125,8 +161,6 @@ def journal(shadow: bool) -> Journal:
 def splits(j: Journal, market: Market, today: date) -> list[tuple[date, str, float]]:
     """Stock splits of what we hold, since the oldest lot was opened."""
     held = {market.ticker.get(s, s): s for s in j.book()}
-    if not held:
-        return []
     first = min((x.exit_session for x in j.lots()), default=today) - timedelta(days=10)
     return [(date.fromisoformat(r["execution_date"]), held[r["ticker"]], r["split_to"] / r["split_from"])
             for r in prices.pages("/v3/reference/splits", {"execution_date.gte": f"{min(first, today)}",
@@ -134,54 +168,110 @@ def splits(j: Journal, market: Market, today: date) -> list[tuple[date, str, flo
             if r["ticker"] in held]  # fmt: skip
 
 
+def insist(f, what: str):
+    """The answer of the broker, without which nothing can start."""
+    while True:
+        try:
+            return f()
+        except BrokerError as e:
+            log.error("%s: %s; asking again", what, e)
+            time.sleep(10)
+
+
 def run(shadow: bool) -> None:
+    """Whatever is missing at the start only stops new trades: what is held must get out all the same."""
     lock = socket.socket()
     try:
         lock.bind(("127.0.0.1", PORT))
     except OSError:
-        raise SystemExit("it is running already") from None
+        log.error("it is running already")
+        raise SystemExit(TWICE) from None
     today = now().astimezone(NY).date()
     where = LIVE / ("shadow" if shadow else "paper")
     (where / "logs").mkdir(parents=True, exist_ok=True)
     logging.getLogger().addHandler(h := logging.FileHandler(where / "logs" / f"{today}.log", encoding="utf8"))
     h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
-    off = timing.offset()
-    log.info("clock offset %.3f s", off)
-    if abs(off) > LIMITS.clock_offset:
-        raise SystemExit(f"the PC's clock is off by {off:.1f} s: synchronise it first")
     real = Alpaca()
-    cal = real.sessions(today - timedelta(days=45), today + timedelta(days=20))
-    if today not in cal:
-        raise SystemExit(f"{today} is not a session")
-    if now() >= cal[today]:
-        raise SystemExit("today's session is over")
-    x = norms.load(today)
+    cal = insist(lambda: real.sessions(today - timedelta(days=45), today + timedelta(days=20)), "sessions")
+    if today not in cal or now() >= cal[today]:
+        return log.info("%s: %s", today, "today's session is over" if today in cal else "not a session")
     days = sorted(cal)
-    prev = days[days.index(today) - 1]
-    market, j = Market(x), journal(shadow)
-    feed = Filings(window(prev))
-    inner: Broker = real
-    if shadow:
-        inner = Sim(market.price, cal, now, j, real.assets())
-    b = guard.Guard(inner)
-    e = Engine(b, j, feed, market, x, norms.names_by_cik(today), today, cal, alert, splits=splits(j, market, today))
+    j, clock, feed = journal(shadow), Clock(), Filings(window(days[days.index(today) - 1]))
+    known = insist(real.assets, "tradable stocks") if shadow else {}
+
+    def make() -> Engine:
+        why, x, names = "", {}, {}
+        try:
+            x, names = norms.load(today), norms.names_by_cik(today)
+        except Exception as e:  # noqa: BLE001
+            log.exception("norms")
+            why = f"no norms for today ({type(e).__name__})"
+        m = Market(x)
+        b = guard.Guard(Sim(m.price, cal, now, j, known) if shadow else real)
+        e = Engine(b, j, feed, m, x, names, today, cal, alert, splits=lambda: splits(j, m, today))
+        if why:
+            e.halts["norms"] = why
+            e.say(f"{why}: no new trades")
+        log.info("%s session %s, %d names", "SHADOW" if shadow else "PAPER", today, len(x))
+        return e
+
+    e = make()
+    clock.asked.wait(10)
     awake(True)
-    log.info("%s session %s, %d names", "SHADOW" if shadow else "PAPER", today, len(x))
-    checked = time.monotonic()
     try:
         while now() < cal[today] + AFTER:
             t0 = time.monotonic()
-            e.step(now())
-            if t0 - checked > 3600:
-                checked = t0
-                if abs(off := timing.offset()) > LIMITS.clock_offset:
-                    e.halted = f"clock off by {off:.1f} s"
-                    alert(e.halted)
+            try:
+                if "norms" in e.halts and norms.norms_path(today).exists():
+                    e = make()
+                if clock.problem:
+                    e.halts["clock"] = clock.problem
+                    e.say(clock.problem, "clock")
+                else:
+                    e.halts.pop("clock", None)
+                if feed.warning:
+                    e.say(feed.warning, "filings warning")
+                e.step(now())
+                (where / "heartbeat").touch()
+            except Exception:  # noqa: BLE001 - whatever it was, the next round tries again
+                log.exception("round failed")
             time.sleep(max(1.0, EVERY - (time.monotonic() - t0)))
     finally:
         awake(False)
         feed.close()
-        log.info("report: %s", page(j, b, today, shadow))
+        log.info("report: %s", page(j, e.b, today, shadow))
+
+
+def watch(shadow: bool) -> None:
+    """Keeps ``run`` alive. All state is in the journal, so it may be stopped at any moment."""
+    me, today = [sys.executable, "-m", "veyra_live"], now().astimezone(NY).date()
+    where = LIVE / ("shadow" if shadow else "paper")
+    where.mkdir(parents=True, exist_ok=True)
+    cwd = Path(__file__).resolve().parents[1]
+    awake(True)
+    with (where / "watch.log").open("a", encoding="utf8") as out:
+        opened = datetime(today.year, today.month, today.day, 9, 0, tzinfo=NY)
+        for _ in range(3) if now() < opened else ():  # last night's stay in place if this fails
+            try:
+                if not subprocess.run([*me[:2], "veyra_live.norms", "--session", f"{today}"], cwd=cwd, stdout=out,
+                                      stderr=out, timeout=900).returncode:  # fmt: skip
+                    break
+            except subprocess.TimeoutExpired:
+                log.error("the norms took too long")
+            time.sleep(60)
+        while True:
+            began = time.time()
+            p = subprocess.Popen([*me, "run", *([] if shadow else ["--orders"])], cwd=cwd, stdout=out, stderr=out)
+            while p.poll() is None:
+                time.sleep(5)
+                beat = where / "heartbeat"
+                if time.time() - max(began, beat.stat().st_mtime if beat.exists() else 0) > HUNG:
+                    alert("the program hangs: stopping it")
+                    p.kill()
+            if p.returncode in (0, TWICE):
+                return log.info("ended with code %d", p.returncode)
+            alert(f"the program ended with code {p.returncode}: starting it again")
+            time.sleep(5 if time.time() - began > 60 else 30)
 
 
 def page(j: Journal, b: Broker, session: date, shadow: bool) -> Path:
@@ -192,6 +282,17 @@ def page(j: Journal, b: Broker, session: date, shadow: bool) -> Path:
     except BrokerError as e:
         log.error("the broker did not answer for the report: %s", e)
     return report.write(LIVE / ("shadow" if shadow else "paper") / "reports", j, session, held, acc)
+
+
+def differences(b: Broker, j: Journal) -> dict[str, tuple[int, int]]:
+    """Our book and the broker's positions where they differ, after the latest word on our orders."""
+    if way := [s.id for s in b.orders(now() - timedelta(days=7)) if j.heard(s) and not s.over]:
+        log.warning("still open: %s", way)
+    for r in j.open_orders():
+        if r["status"] == "waiting" and not b.find(r["id"]):
+            j.failed(r["id"], "never reached the broker")
+    ours, real = j.book(), {s: p.qty for s, p in b.positions().items() if p.qty}
+    return {s: (ours.get(s, 0), real.get(s, 0)) for s in {*ours, *real} if ours.get(s, 0) != real.get(s, 0)}
 
 
 def status() -> None:
@@ -208,7 +309,7 @@ def status() -> None:
 def main() -> None:
     p = argparse.ArgumentParser(prog="veyra_live", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
-    p.add_argument("command", choices=["run", "status", "kill", "release", "report"])
+    p.add_argument("command", choices=["watch", "run", "status", "kill", "adopt", "release", "report"])
     p.add_argument("--orders", action="store_true", help="send orders to the paper account")
     p.add_argument("--flatten", action="store_true")
     p.add_argument("--session", type=date.fromisoformat)
@@ -218,13 +319,23 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     if a.command == "run":
         run(shadow=not a.orders)
+    elif a.command == "watch":
+        watch(shadow=not a.orders)
     elif a.command == "status":
         status()
     elif a.command == "kill":
         print(guard.kill(Alpaca(), a.flatten))
     elif a.command == "release":
-        guard.release(Alpaca())
+        b, j = Alpaca(), journal(False)
+        if diff := differences(b, j):
+            raise SystemExit(f"not released: positions differ (ours, the broker's): {diff}. See ``adopt``")
+        guard.release(b)
         print("released")
+    elif a.command == "adopt":
+        b, j = Alpaca(), journal(False)
+        differences(b, j)
+        done, rest = j.adopt(now().astimezone(NY).date(), {s: p.qty for s, p in b.positions().items() if p.qty})
+        print("changed:", done or "nothing", "\nto be closed by hand:", rest or "nothing")
     else:
         j = journal(a.shadow)  # a shadow session has no broker's side any more
         s = a.session or now().astimezone(NY).date()
