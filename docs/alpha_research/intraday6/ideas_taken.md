@@ -1,0 +1,936 @@
+# Ideas already taken (rounds 3 to 5)
+
+One line each: id, title; for the tested ones the clearest variant on 2012-2017 (gross bp / t / cost bp / trades). Search it before you call something new.
+
+## Round 3
+
+- **EV1** news_confirmed_drift  — fresh story, confirmed by price and volume, drifts to the close | ranks 1001-2000: 37.8 / 2.7 / 14.4 / 398
+- **EV2** news_untouched_first_touch  — a story the price has not noticed yet
+- **EV3** news_explains_move_fade  — the story arrives after the move | 30-minute move before: -31.7 / -1.7 / 10.1 / 412
+- **EV4** news_burst_continuation  — several stories in half an hour
+- **EV5** news_stale_repeat_fade  — textually stale story, price reacts anyway | least repetitive fifth (control): -8.9 / -1.2 / 6.7 / 338
+- **EV6** nonews_shock_reversal  — a large move with no information behind it | main: z4 heavy volume, 5-minute wait, 60 minutes: 3.7 / 3.3 / 11.7 / 15376
+- **EV7** nonews_shock_informed_continuation  — a no-news move with an institutional footprint
+- **EV8** news_conditioned_reversal_book  — a 15:30 book: fade no-news movers, ride news movers | 15:30 news, next open: 2.5 / 3.8 / 2.8 / 54419
+- **EV9** lunch_news_slow_drift  — news at lunch is priced slowly
+- **EV10** late_day_news_overnight  — news in the last hour, priced overnight
+- **EV11** after_hours_news_next_open  — after-hours stories and the next morning
+- **EV12** premarket_news_open_drift  — pre-open news that the pre-market did not trade | to the close: 16.1 / 3.5 / 13.5 / 4672
+- **EV13** gap_news_vs_nonews  — overnight gaps with and without a reason | no news: fade to 10:30: 10.0 / 3.3 / 13.8 / 12005
+- **EV14** weekend_news_monday  — weekend and Friday-evening news
+- **EV15** neglected_name_news  — the first story in a long time
+- **EV16** news_volume_without_price  — heavy trading on news, little price change
+- **EV17** news_price_without_volume_fade  — a move on news nobody traded
+- **EV18** news_retail_vs_institutions  — after news, side with the non-retail flow | 15 minutes after: -5.4 / -3.0 / 6.0 / 1643
+- **EV19** news_day_two_morning  — the second-day reaction | close to open: -2.5 / -2.7 / 3.9 / 19118
+- **EV20** analyst_echo_overnight  — front-run the next morning's analyst notes
+- **EV21** attention_open_fade  — yesterday's attention makes today's open too high | to 10:30: 16.5 / 5.0 / 10.4 / 4339
+- **EV22** llm_direction_materiality  — a language model reads the story
+- **EV23** llm_market_disagreement  — when the reader and the tape disagree
+- **EV24** llm_complexity_underreaction  — news that is hard to read
+- **EV25** llm_original_vs_recap  — is this the first telling?
+- **EV26** untagged_mention_propagation  — firms named in the text but not tagged
+- **EV27** rule201_news_day  — short-sale restriction triggered by bad news
+- **EV28** halt_reopen_after_news  — reopening after a news halt
+- **EV29** fda_decision_intraday  — regulatory decisions for drug and device makers | overnight, 5%, from 09:45: 27.3 / 0.8 / 29.2 / 347
+- **EV30** fda_approval_sell_the_news  — approvals in small biotechs fade
+- **EV31** offering_priced_overnight_rebound  — follow-on offerings priced overnight | from 10:00 to the close: -28.5 / -2.1 / 16.5 / 643
+- **EV32** offering_intraday_announcement  — an offering or shelf announced during the session
+- **EV33** buyback_announcement  — repurchase announcements | with results (control): 25.5 / 2.6 / 12.9 / 1794
+- **EV34** dividend_change_news  — dividend raises, cuts, initiations and specials | raises of 10%: 42.3 / 4.7 / 12.4 / 1471
+- **EV35** stock_split_announcement  — split announcements draw buyers
+- **EV36** mna_rumor_spike_fade  — takeover chatter | talk that did not move the price, long: -9.6 / -0.9 / 7.2 / 949
+- **EV37** mna_target_rivals  — a bid for one firm reprices its rivals | smaller than the target, next close: 38.5 / 2.1 / 19.2 / 658
+- **EV38** mna_acquirer_drift  — acquirers keep falling on stock deals
+- **EV39** guidance_news_midquarter  — guidance changes outside the earnings release | overnight, open to next close: 32.7 / 3.4 / 4.6 / 2759
+- **EV40** contract_award_small_cap  — contracts that are large for the winner | under 5% (control): 14.9 / 1.9 / 15.9 / 1280
+- **EV41** short_seller_report  — activist short reports
+- **EV42** management_departure_news  — sudden executive departures | whatever the reaction: 37.2 / 1.5 / 14.7 / 432
+- **EV43** tv_mention_fade  — television picks
+- **EV44** premarket_movers_list_fade  — names on the pre-market gainers list | losers only, 11:00: -19.0 / -3.2 / 10.6 / 4968
+- **EV45** intraday_movers_list_attention  — mid-session movers lists | with the move, 5 to 20 minutes after: -5.0 / -1.7 / 21.9 / 930
+- **EV46** after_hours_movers_next_open  — names on the after-hours movers list | with news, followed, close: 7.3 / 1.4 / 3.1 / 10571
+- **EV47** editorial_ideas_pop_fade  — published trade ideas
+- **EV48** unusual_options_articles  — reported option activity as a stand-in for option flow | same close: 7.4 / 3.2 / 7.5 / 5406
+- **EV49** social_media_attention  — retail crowd stories
+- **EV50** exclusives_scoop  — the newsroom's own scoops
+- **EV51** filing_recap_second_kick  — the story about a filing that is already public | next close: 45.7 / 2.5 / 12.3 / 446
+- **EV52** policy_news_sector  — policy and political news mapped to sectors
+- **EV53** legal_news_llm  — litigation and investigations | new investigations, 3 sessions: 50.8 / 3.0 / 9.5 / 426
+- **EV54** earn_preopen_first30_continuation  — the first half hour sets the earnings day | gap and first 30 minutes: 6.3 / 1.7 / 7.6 / 4357
+- **EV55** earn_gap_vs_surprise_disagreement  — the gap and the numbers disagree | gap agrees with the surprise (control), next close: 30.9 / 3.4 / 8.5 / 1448
+- **EV56** earn_gap_underreaction_rank  — big surprise, small gap
+- **EV57** earn_opening_range_breakout  — earnings-day range break
+- **EV58** earn_premarket_path  — where the stock opens relative to its pre-market trading
+- **EV59** earn_afterhours_path_next_day  — the after-hours path and the next session | the call's move alone: 27.8 / 2.4 / 4.2 / 1750
+- **EV60** earn_afterhours_thin_extreme_fade  — extreme after-hours prints on little volume | any volume: -47.8 / -6.7 / 10.0 / 2209
+- **EV61** earn_day1_close_to_day2  — the first days of post-earnings drift, entered at the close | next open: 5.1 / 4.4 / 4.0 / 6356
+- **EV62** earn_intraday_release  — the rare release during the session | 60 minutes: 26.0 / 3.1 / 20.6 / 741
+- **EV63** earn_preannouncement_8k  — results disclosed early
+- **EV64** earn_peer_transfer_open  — early reporters move peers that have not reported | main: 10:00, z3, peers under a third, close: 8.0 / 5.5 / 8.3 / 9875
+- **EV65** earn_peer_reversal_at_own_release  — peers over-react to others' earnings and correct at their own | to the next open: 2.1 / 0.4 / 4.0 / 3812
+- **EV66** earn_supply_chain_transfer  — a customer's or supplier's earnings day
+- **EV67** earn_bellwether_sector_etf  — a bellwether's report and its sector ETF | the other members: 4.5 / 1.1 / 7.8 / 11384
+- **EV68** earn_busy_day_inattention  — releases on crowded days
+- **EV69** earn_friday_inattention  — Friday and pre-holiday releases
+- **EV70** earn_unusual_release_time  — a firm changes when it reports | overdue results, short 5 sessions: 22.8 / 2.0 / 5.8 / 7915
+- **EV71** earn_beat_but_down_cross_check  — consensus beat, revenue miss, and other mixed signals
+- **EV72** earn_retail_flow_first30  — who is buying the earnings gap | gap retail chases, faded, same close: 5.7 / 1.6 / 6.9 / 6519
+- **EV73** earn_guidance_llm_release  — a model reads the press release for guidance
+- **EV74** periodic_filing_intraday_text_change  — the 10-Q or 10-K lands during the session | least changed tenth (control): -18.3 / -1.8 / 15.7 / 6076
+- **EV75** earn_results_without_release  — results that arrive only in the 10-Q or 10-K | main: no release, both surprises in the outer third, 3 sessi: 30.3 / 0.6 / 18.9 / 302
+- **EV76** earn_announcement_premium_window  — holding scheduled reporters through the release | morning list only: -18.2 / -1.8 / 4.9 / 4676
+- **EV77** earn_late_reporter_positioning  — positioning in late reporters from peers' reactions | to the next open: 10.2 / 1.6 / 3.9 / 3034
+- **EV78** earn_day_close_momentum  — the earnings day's last half hour and the night after
+- **EV79** earn_sympathy_fade  — weak-link peers that moved too much
+- **EV80** earn_pt_echo_contrarian  — the analyst notes after the release
+- **EV81** silent_8k_drift  — an 8-K nobody wrote about | with a story (control), next close: -18.3 / -0.8 / 10.6 / 353
+- **EV82** llm_8k_read  — a model reads the 8-K at acceptance
+- **EV83** 8k_502_departure  — officer and director changes | same close: 18.9 / 1.5 / 12.9 / 796
+- **EV84** 8k_401_402_audit_trouble  — auditor changes and non-reliance on past financials
+- **EV85** 8k_101_material_agreement  — material agreements at small firms | financing by a company that burns cash, short: -60.8 / -1.9 / 23.1 / 484
+- **EV86** 8k_205_206_restructuring_impairment  — exit costs and impairments
+- **EV87** 8k_301_delisting_notice  — listing-standard notices
+- **EV88** 8k_102_termination  — a material agreement ends
+- **EV89** 8k_302_unregistered_sale  — private placements
+- **EV90** 8k_701_regfd_midquarter  — Regulation FD disclosures in session
+- **EV91** 8k_delayed_disclosure  — events reported late | main: 2 days later than usual, not up, 3 sessions: -19.2 / -1.2 / 12.1 / 815
+- **EV92** friday_evening_filings  — filings slipped in after Friday's close | whatever the gap: 6.8 / 2.4 / 4.8 / 11801
+- **EV93** late_evening_acceptance  — the 17:30-22:00 slot on any day | main: filed 17:30-22:00, 09:45 with the move, close: 20.5 / 1.8 / 15.4 / 825
+- **EV94** pre_filing_drift_sign  — the minutes before the filing tell its sign
+- **EV95** filing_burst  — several filings from one company within hours
+- **EV96** shelf_effect_overhang  — a shelf goes effective | S-3ASR of large companies (control): 14.8 / 0.7 / 16.2 / 2048
+- **EV97** prospectus_in_session  — a prospectus supplement accepted during trading | 10 sessions: -21.8 / -1.4 / 9.3 / 578
+- **EV98** resale_424b7_secondary  — selling holders' offerings
+- **EV99** stake_13d_new  — a new activist stake | same close: 37.5 / 2.7 / 16.5 / 579
+- **EV100** stake_13d_switch_and_demands  — a holder turns active, or escalates
+- **EV101** stake_exit_below5  — a large holder leaves
+- **EV102** nt_late_filing  — notices of late periodic reports | 3 sessions: -40.9 / -1.3 / 20.9 / 396
+- **EV103** periodic_amendment  — amended 10-Ks and 10-Qs | 10-Q/A only: -29.3 / -0.9 / 18.1 / 439
+- **EV104** self_tender  — issuer tender offers
+- **EV105** merger_announce_spread_settle  — the target's first hours after a deal
+- **EV106** proxy_fight_filing  — a contest becomes public
+- **EV107** sp500_add_after_hours_path  — index additions, from the 17:15 announcement to the next close
+- **EV108** 8k_item_panel  — every other 8-K item, one rule
+- **EV109** form_144_notice  — notices of proposed insider sales (2023 only)
+- **EV110** form4_buy_in_session  — an insider purchase filed during trading | 60 minutes: 21.3 / 8.2 / 17.5 / 2004
+- **EV111** form4_buy_next_open  — purchases filed after the close | open to close: 34.7 / 9.2 / 4.8 / 5416
+- **EV112** form4_cluster_buy  — the second and third insider | first insider (control), 5 sessions: 57.5 / 5.0 / 17.0 / 7484
+- **EV113** form4_buy_after_drop  — insiders buying into a fall | main: after a 10% fall, 5 sessions: 90.7 / 3.5 / 19.5 / 1439
+- **EV114** form4_nonroutine_csuite  — opportunistic buyers and top officers
+- **EV115** form4_same_day_report  — the insider is buying right now
+- **EV116** form4_ten_pct_accumulation  — a large holder keeps buying
+- **EV117** form4_large_sale  — large discretionary sales | 3 sessions: 12.0 / 3.3 / 9.7 / 3280
+- **EV118** form4_buy_below_cost  — the market offers a better price than the insider paid
+- **EV119** form4_late_filed  — purchases reported late
+- **EV120** form4_industry_cluster  — insiders buying across an industry | the industry's ETF, 10 sessions: -14.4 / -2.1 / 6.8 / 314
+- **EV121** analyst_change_in_session  — rating changes published during trading
+- **EV122** analyst_change_preopen_continuation  — pre-open changes, from the open onward | ranks 1001-2000: 44.9 / 6.2 / 4.5 / 2973
+- **EV123** analyst_small_gap_underreaction  — a rating change the open ignored
+- **EV124** analyst_action_vs_recent_move  — piling on, and standing against | against by 5%: -17.5 / -1.5 / 5.2 / 2377
+- **EV125** analyst_multi_broker_cluster  — several brokers act the same morning | 2 brokers, next close: 20.1 / 2.2 / 4.8 / 1390
+- **EV126** analyst_broker_influence  — brokers whose calls have moved prices before | same day: 9.4 / 2.6 / 4.3 / 4524
+- **EV127** analyst_target_change_rank  — the day's price-target changes, ranked | just after results too, open to close: 14.5 / 3.4 / 4.1 / 4589
+- **EV128** analyst_target_crosses_price  — a "buy" with a target below the price | same day: 31.2 / 1.4 / 4.6 / 459
+- **EV129** analyst_initiation  — coverage begins | at hold or sell, short, 3 sessions: 51.3 / 3.2 / 5.4 / 782
+- **EV130** analyst_bellwether_peer_spill  — a call on one name moves its closest peers | peers the same broker covers, 3 sessions: 43.1 / 3.8 / 10.2 / 1269
+- **EV131** analyst_multi_day_drift  — rating changes, held for days from the first close
+- **EV132** analyst_upgrade_open_overshoot  — upgrades of popular names open too high
+- **EV133** analyst_sell_rating  — rare negative ratings | same day: 20.3 / 3.9 / 4.8 / 2860
+- **EV134** analyst_stale_stamp_fade  — the report of a call the market already traded
+- **EV135** fomc_pre_announcement_drift  — the hours before the FOMC statement
+- **EV136** fomc_statement_presser_reversal  — the statement move and the press conference
+- **EV137** fomc_close_and_next_day  — the last half hour and the day after | 4 best against 4 worst sectors, next close: 8.7 / 1.2 / 3.2 / 320
+- **EV138** fomc_rate_sensitive_lag  — rate-sensitive stocks catch up with the bond move
+- **EV139** macro_0830_open_digest  — stocks at the open after an 08:30 release
+- **EV140** macro_0830_premarket_overshoot  — the index's pre-market reaction and the first half hour | over 1 unit: 1.1 / 0.5 / 2.0 / 562
+- **EV141** macro_day_beta_premium  — high-beta stocks on announcement days | SPY alone, days without one (control): 5.3 / 2.5 / 2.4 / 1230
+- **EV142** macro_day_intraday_momentum  — first half hour predicts the last, more so on release days
+- **EV143** macro_1000_release_sector  — 10:00 releases and the sectors they speak to | main: industry names behind their ETF, to 11:00: -6.0 / -2.5 / 16.3 / 1023
+- **EV144** oil_inventory_energy_lag  — the weekly petroleum report
+- **EV145** gold_miners_macro_lag  — miners behind gold on data and Fed days
+- **EV146** credit_lag_macro  — credit ETFs after an equity shock on data days | ordinary days, 60 minutes (control): 0.3 / 0.6 / 2.0 / 528
+- **EV147** fomc_minutes_reaction  — minutes days
+- **EV148** macro_distraction_firm_news  — company events on big macro days
+- **EV149** macro_sector_rank_after_release  — which sectors the data favoured
+- **EV150** event_link_propagation  — any strong event, pushed through every link graph | text peers, next close: 8.6 / 3.7 / 12.8 / 26916
+- **EV151** comention_lag  — two tickers in one story, one has moved
+- **EV152** bad_event_rival_gain  — one firm's trouble, its rival's gain
+- **EV153** largecap_event_sector_etf  — a large member's event and the ETF's other members
+- **EV154** counterparty_named_in_8k  — the other party to a material agreement
+- **EV155** biotech_readthrough  — a trial result or decision and the firms working on the same thing | same close: 8.2 / 0.9 / 27.2 / 1343
+- **EV156** event_day_overnight_book  — one 15:30 book over all of the day's events | ranks 1001-2000: 5.5 / 3.0 / 3.8 / 32404
+- **EV157** multi_event_agreement  — independent events that agree, or contradict | one event alone (control): 16.2 / 5.5 / 13.5 / 58477
+- **EV158** scheduled_event_no_surprise  — the event passes and nothing happened | ranks 1001-2000 too, next close: 7.9 / 1.2 / 10.9 / 4437
+- **EV159** event_spread_normalisation  — enter when the spread says the uncertainty is over
+- **EV160** event_overshoot_limit_orders  — providing liquidity in the first minutes of a shock | 1.5 sigma: -12.6 / -6.8 / 4.5 / 7676
+- **FL1** letf_rebalance_index  — leveraged-ETF rebalancing pushes the index in the last half hour | main: SPY QQQ IWM, over 1 sigma: 3.7 / 3.8 / 1.9 / 1157
+- **FL2** letf_rebalance_sector_stocks  — leveraged sector products push illiquid sector constituents | whole basket: 5.1 / 3.8 / 6.7 / 46582
+- **FL3** letf_pressure_overnight_reversal  — fade the rebalance push from the close to the next open
+- **FL4** market_intraday_momentum  — the first half hour predicts the last half hour | 33 ETFs, day to 15:30: 2.1 / 5.4 / 2.9 / 46621
+- **FL5** gamma_regime_intraday_autocorrelation  — hedging regime decides whether intraday moves trend or revert | long gamma, faded: 0.4 / 1.6 / 1.5 / 7646
+- **FL6** stock_last_half_hour_momentum  — single stocks continue their day's sector-relative move into the close
+- **FL7** same_half_hour_periodicity  — a stock's return in a half hour repeats at the same half hour on later days | last half hour, 20 sessions: 2.3 / 23.1 / 5.9 / 267531
+- **FL8** same_time_signed_flow_periodicity  — yesterday's signed flow in a slot predicts today's flow and return in that slot
+- **FL9** imbalance_publication_jump  — the price jump when closing imbalances are published continues to the close | main: 3 units and volume, to 15:57: 0.4 / 6.3 / 8.4 / 173687
+- **FL10** post_cutoff_drift_reversal  — the last ten minutes' imbalance drift comes back overnight
+- **FL11** moc_fade_late_day_move  — fade the 15:00-to-cut-off move with a closing-auction order | main: from 15:00, no news, next open: 1.6 / 3.5 / 2.6 / 129710
+- **FL12** loc_liquidity_provision  — resting limit-on-close orders away from the market | event days, no news: 9.7 / 5.6 / 3.7 / 12037
+- **FL13** close_dislocation_next_day  — fade the closing print's gap to late-day VWAP from the next open
+- **FL14** day_flow_into_close  — the day's signed flow predicts the direction of closing demand
+- **FL15** parent_order_footprint  — a smooth, volume-heavy drift marks a working order
+- **FL16** multi_day_metaorder_and_exhaustion  — persistent multi-day flow continues, and its first break marks the reversal
+- **FL17** end_of_day_arbitrageur_retreat  — mispriced stocks get more mispriced into the close | main: volatility, 15:30 to the close: 1.1 / 5.3 / 7.2 / 289858
+- **FL18** retail_day_trader_flatten  — retail favourites that ran intraday sag into the close | 15:00: -4.8 / -1.4 / 11.3 / 1504
+- **FL19** intraday_short_cover_bounce  — beaten-down, heavily shorted names bounce late as day shorts cover | never 10% down: 4.7 / 1.5 / 10.2 / 943
+- **FL20** close_pressure_overnight_drift  — dealers are paid overnight for inventory taken at a weak close | every night (baseline): 3.9 / 3.1 / 2.4 / 4485
+- **FL21** quarter_end_marking_the_close  — funds' big holdings are pushed in the last minutes of a quarter | year ends: -10.1 / None / 10.5 / 1060
+- **FL22** vol_control_deleveraging_close  — volatility-targeting funds sell at the close the day after a shock
+- **FL23** overnight_return_persistence  — stocks that earn their returns overnight keep doing so | 63 sessions: 2.9 / 9.0 / 2.6 / 267366
+- **FL24** intraday_return_persistence  — the mirror: past intraday winners keep winning from open to close
+- **FL25** beta_by_night_and_day  — high beta is paid overnight and charged during the day | main: day reversed, beta neutral: 3.1 / 4.4 / 3.4 / 541070
+- **FL26** attention_open_overpricing  — attention stocks open too high and fade through the day | many retail prints: 9.4 / 5.2 / 4.8 / 57098
+- **FL27** retail_flow_open_pressure  — yesterday's retail buying predicts a rich open
+- **FL28** opening_auction_liquidity_provision  — resting limit-on-open orders away from the pre-market price | all 2000: 6.1 / 5.5 / 8.9 / 82352
+- **FL29** gap_liquidity_vs_information  — thin-volume gaps fade, heavy-volume gaps go
+- **FL30** delayed_open_imbalance_fade  — a late opening print signals an imbalance that overshoots | auction over 3x: 19.9 / 3.0 / 14.1 / 3435
+- **FL31** first_half_hour_flow_continuation  — one-sided opening flow keeps coming
+- **FL32** intraday_loser_overnight_bounce  — the day's sector-relative losers are bought back overnight
+- **FL33** expiry_open_dislocation  — the special opening on monthly and quarterly expiries distorts single-stock opens | members, other Fridays (control): -1.0 / -1.1 / 9.2 / 8525
+- **FL34** margin_call_morning_capitulation  — forced selling peaks the morning after a multi-day slide
+- **FL35** weekend_short_covering  — short sellers cover late on Friday and re-short on Monday | Friday from 15:00: 1.3 / 7.3 / 5.1 / 110008
+- **FL36** open_auction_volume_surprise  — abnormal opening-auction volume without a gap marks an institutional programme
+- **FL37** split_day_retail_open  — the first day at a lower price draws retail buying at the open
+- **FL38** european_close_inflection  — the morning trend loses its sponsor when Europe closes | main: move since 10:00 faded, to 13:00: -0.8 / -0.6 / 1.5 / 1250
+- **FL39** sp500_add_announcement_to_effective  — buy additions at the first open, sell to index funds at the effective close | from the first close, to the last close: 10.8 / 0.6 / 3.8 / 430
+- **FL40** sp500_effective_day_path  — the intraday path on the index trade day, and the reversal after
+- **FL41** sp500_announcement_after_hours  — trade the announcement in the after-hours session
+- **FL42** russell_reconstitution_migrations  — predicted movers between the Russell 1000 and 2000 | down to the 2000 only: -10.8 / -1.2 / 5.0 / 2757
+- **FL43** russell_day_close_reversal  — reconstitution-day closing dislocations revert on Monday | 15:59 against the move since 15:50, Monday's open: 1.7 / None / 10.2 / 675
+- **FL44** index_event_day_auction_reversal  — the same on MSCI days, quarterly expiries and S&P quarterly rebalances
+- **FL45** quarterly_share_rebalance  — index funds trade buybacks and issuance at the quarterly rebalance | June: 64.0 / None / 2.9 / 362
+- **FL46** equal_weight_etf_rebalance  — equal-weight funds sell the quarter's winners and buy its losers at one close | S&P 500, the day, 14:00 to close: 11.1 / 5.1 / 5.0 / 2295
+- **FL47** rule_based_index_front_run  — predict low-volatility and momentum index changes from their own rules | momentum, the day, 14:00 to close: 5.5 / 2.7 / 4.2 / 1362
+- **FL48** nasdaq100_reconstitution_proxy  — predict the annual Nasdaq-100 changes
+- **FL49** share_issuance_index_catch_up  — index funds must buy new shares after stock-financed deals and big offerings | main: large offering, Monday to the second Friday: -8.0 / -0.2 / 6.4 / 676
+- **FL50** etf_flow_to_small_constituents  — heavy one-way ETF trading lands on the least liquid constituents at the close | main: equal-weighted ETFs, 15:30 to close: -1.2 / -1.5 / 6.0 / 10036
+- **FL51** etf_basket_gap_convergence  — an ETF away from its own basket is pulled back by the close | members only: 2.4 / 1.7 / 4.9 / 4849
+- **FL52** month_end_pension_rebalance  — rebalancers sell the month's winner between stocks and bonds
+- **FL53** turn_of_month_decomposition  — where in the day the turn-of-month return is earned | main: four nights: 6.3 / 2.2 / 2.4 / 864
+- **FL54** sector_month_end_rebalance  — the month's best sectors are sold into month end | main: 3 best and 3 worst, 15:00 to close: 2.9 / 1.2 / 3.6 / 416
+- **FL55** month_end_duration_extension  — bond index funds buy duration at the month-end close | TLT, all other sessions (control): -0.6 / -0.9 / 1.7 / 1425
+- **FL56** target_date_contrarian_flow  — balanced funds trade against large market moves over the following days | SPY alone: -2.2 / -1.2 / 1.7 / 373
+- **FL57** window_dressing_quarter_turn  — quarter-end losers are dumped before the holdings date and bounce after | bounce, end of October: -30.2 / None / 2.7 / 459
+- **FL58** tax_loss_selling_turn  — year-to-date losers stop being sold in the last sessions of December | October, held by funds: 56.4 / None / 6.5 / 460
+- **FL59** dividend_pay_date_reinvestment  — dividend reinvestment buys the stock on the pay date | open to 11:00: -9.6 / -5.2 / 9.0 / 4292
+- **FL60** aggregate_dividend_payment_days  — market-wide dividend cash lifts the index
+- **FL61** ex_dividend_intraday_shape  — dividend seekers buy before the ex-date and leave at the ex-day open | short from the last close to the ex-day open: -9.2 / -10.8 / 5.0 / 9784
+- **FL62** buyback_bid_support  — companies buying back stock lean against intraday weakness | in the blackout (control): 4.4 / 1.6 / 9.5 / 3495
+- **FL63** buyback_safe_harbour_gap  — the issuer's bid is absent at the open and in the last ten minutes | no repurchases (control): -10.0 / -5.2 / 9.6 / 48051
+- **FL64** overnight_offering_flip_pressure  — follow-on shares sold by flippers in the first hour
+- **FL65** lockup_expiry_supply  — insiders' shares arrive at the open of the unlock day
+- **FL66** rule201_magnet_and_bounce  — the run to the short-sale trigger, and the relief after it
+- **FL67** rule201_second_day_and_lift  — the restricted day, and what happens when shorts may return
+- **FL68** halt_reopen_overshoot  — volatility pauses reopen at stretched prices
+- **FL69** luld_band_proximity  — prices near the band are pinned or pulled
+- **FL70** threshold_list_forced_buy_ins  — close-outs of delivery failures are bought at the open | any day on the list: -6.7 / -0.5 / 27.8 / 1122
+- **FL71** short_squeeze_cascade  — forced covering continues into the close and peaks the next morning | the same, not crowded (control): 65.0 / 2.5 / 18.9 / 414
+- **FL72** block_print_pressure  — sell blocks leave a temporary dent, buy blocks a permanent mark | sales off exchange: -1.4 / -5.2 / 11.8 / 64316
+- **FL73** odd_lot_slicing_flow  — informed algorithms hide in odd lots | 30 minutes: 0.2 / 3.7 / 9.0 / 433476
+- **FL74** retail_contrarian_absorption  — retail buying of falling stocks marks the end of a liquidity-driven fall
+- **FL75** dark_share_accumulation  — a rising off-exchange share with a flat price hides an institution | 15:30 to close: 0.5 / 3.0 / 5.2 / 28213
+- **FL76** expiry_pinning  — optionable stocks are pulled to strikes on expiry Fridays | other Fridays: -0.7 / -2.4 / 3.5 / 19264
+- **FL77** pin_release  — pinned stocks resume their earlier trend after expiry | names that were not pinned (control): -6.2 / -1.2 / 3.3 / 3385
+- **FL78** expiry_week_shape  — large caps drift up in expiry week; find the leg | large caps alone: 63.6 / 3.4 / 2.4 / 7153
+- **FL79** index_expiry_mean_reversion  — the index is sticky on expiry afternoons when dealers are long gamma | main: Fridays, long gamma, faded: 0.3 / 0.5 / 1.5 / 884
+- **FL80** round_number_barrier  — whole-dollar and ten-dollar levels hold on first touch | first touch, 15 minutes: -6.1 / -10.2 / 8.3 / 9433
+- **FL81** prior_extreme_first_touch  — yesterday's high and low and the 52-week high as stop and limit clusters | yesterday's high, quiet touch faded: -3.2 / -16.9 / 6.5 / 112176
+- **FL82** vwap_gap_afternoon  — distance from the day's VWAP shapes afternoon flow | over its volatility: 2.2 / 8.2 / 5.2 / 124032
+- **FL83** round_time_order_start  — a new algorithmic order starts on the hour or half hour
+- **FL84** clockwork_child_orders  — second-level periodicity reveals a time-sliced order and when it will stop | clock share 2x, imbalance 0.2: -0.3 / -6.3 / 8.1 / 487640
+- **FL85** lunch_liquidity_vacuum  — midday moves on thin volume come back | at the market: 1.2 / 4.1 / 10.4 / 59606
+- **FL86** early_close_and_pre_holiday  — thin half days and the session before a holiday | other sessions, open to close (control): 2.0 / 1.1 / 2.4 / 2910
+- **FL87** pre_fomc_drift  — stocks rise in the 24 hours before the FOMC statement | high against low beta, from the close before: 4.7 / 0.7 / 6.0 / 18989
+- **FL88** gold_fix_window  — gold is pressed into the London afternoon fix and recovers after | gold short into the fix, always: 1.1 / 2.5 / 1.9 / 1495
+- **FL89** oil_settlement_window  — flows into the 14:30 crude settlement reverse after it | energy ETFs against USO's move: -8.9 / -2.8 / 3.8 / 495
+- **FL90** large_tick_liquidity_provision  — earn the spread where one cent is wide
+- **FL91** after_hours_no_news_dislocation  — thin after-hours prints away from the close revert by the open | to 10:00: -2.5 / -0.9 / 9.6 / 7100
+- **FL92** index_member_excess_comovement  — index members overshoot on big index-flow days | by the ETF's signed volume, next open: 0.8 / 1.4 / 2.7 / 45227
+- **FL93** first_and_last_hour_divergence  — the "smart money" gap between the last hour and the first half hour | last hour alone: -1.5 / -0.8 / 3.4 / 269739
+- **FL94** friday_afternoon_derisking  — risk is cut before weekends in stressed markets
+- **FL95** unexplained_auction_volume  — a closing-auction spike we can't explain marks an index trade we can't see | 5 times normal: 11.5 / 3.4 / 4.4 / 10215
+- **FL96** after_hours_announcement_detector  — find index announcements from the evening tape | main: no other news, 3 sessions: -23.1 / -0.8 / 4.8 / 717
+- **FL97** etf_open_dislocation  — sector ETFs are mispriced in the first minutes, before their stocks have opened | wild opens: 6.2 / 1.3 / 5.3 / 616
+- **FL98** five_dollar_threshold  — crossing below five dollars forces some holders out | first close below $5, short from the next open to the close: 54.4 / 2.1 / 4.8 / 417
+- **FL99** late_market_move_stale_auction  — closing auctions can't fully absorb a market move that comes after the cut-off | 0.3%: 8.4 / 1.1 / 6.4 / 1587
+- **LL1** sector_leader_shock_followers  — small names follow a sector leader's sharp move | text peers: 2.1 / 4.9 / 11.8 / 37002
+- **LL2** leader_shock_news_content_split  — follow industry news, fade firm-specific sympathy
+- **LL3** size_tier_diffusion  — large-cap industry return predicts the small-cap tier
+- **LL4** price_delay_followers  — trade only the names that are measurably slow | fastest third (control): 0.8 / 3.4 / 14.2 / 265569
+- **LL5** turnover_lead  — high-turnover names lead low-turnover names of the same size
+- **LL6** attention_lag_followers  — the lag is longest where attention is lowest today
+- **LL7** stale_trade_catchup  — names that have not traded through an index shock
+- **LL8** open_gap_beta_catchup  — opening gaps that under-reflect the sector's overnight move | gap of SPY: 5.7 / 2.9 / 14.2 / 28714
+- **LL9** lasso_sparse_leadlag  — a rolling sparse regression finds today's leaders | 20 highest against 20 lowest, at the market, 5 minutes: 0.1 / 3.1 / 5.4 / 370173
+- **LL10** asymmetric_leadlag_graph  — a slow-moving graph of who leads whom at 5 minutes
+- **LL11** leadingness_sorted_portfolios  — global leaders versus global followers
+- **LL12** intraday_industry_momentum_laggards  — the morning's winning industries, bought through their laggards | laggards to the next open: 3.1 / 3.2 / 7.3 / 157302
+- **LL13** etf_jump_member_catchup  — a sector ETF jumps, slow members follow | z3: 1.7 / 3.9 / 16.9 / 108592
+- **LL14** heavyweight_drag_fade  — unrelated members dragged by a heavyweight's own news | at the close, next open: 6.0 / 1.8 / 4.8 / 2351
+- **LL15** heavyweight_true_peer_follow  — the same event, for real peers
+- **LL16** index_etf_leadlag  — SPY, QQQ, IWM, DIA and MDY against each other | 5-minute window: 1.6 / 4.5 / 2.8 / 1528
+- **LL17** etf_fresher_than_basket  — small-cap members lag their own ETF
+- **LL18** macro_release_stock_lag  — 10:00 releases reach single stocks after the index | days without a release (control): 3.1 / 2.0 / 12.7 / 14047
+- **LL19** fomc_rate_sensitive_lag  — after 14:00, the cross-section sorts itself slowly
+- **LL20** late_day_leader_shock_overnight  — leader shocks near the close finish overnight | to the next close: 15.0 / 1.8 / 4.9 / 4048
+- **LL21** afterhours_leader_move_peer_open  — large after-hours moves of big names and their peers' next day | opening auction, blind: 20.3 / 4.3 / 4.6 / 5542
+- **LL22** premarket_leader_move_open_drift  — pre-market discovery in liquid names, opening drift in the rest
+- **LL23** preopen_earnings_peer_drift  — peers of a pre-open reporter drift through the day | main: 09:45, peers behind, close: 7.8 / 7.8 / 12.4 / 51260
+- **LL24** insession_earnings_peer_minutes  — releases during the session, traded through peers within minutes
+- **LL25** afterclose_earnings_peer_open  — after-close reporters, peers traded from the next open | evening reports, open to 10:30: 12.5 / 9.3 / 8.9 / 22780
+- **LL26** sympathy_gap_fade  — peers that gap too much on someone else's firm-specific news
+- **LL27** pending_reporter_peer_signal  — firms yet to report, priced off those that have | main: with the peers, 5 sessions up to the last close before: 14.6 / 2.1 / 4.9 / 4321
+- **LL28** early_announcer_sector_etf  — the morning's reporters move their sector ETF all day | outer quintiles: -1.6 / -1.2 / 3.9 / 2064
+- **LL29** customer_shock_supplier_intraday  — a customer's shock reaches its suppliers late | z2, at the close, 3 sessions: 55.1 / 3.4 / 5.3 / 1928
+- **LL30** supplier_shock_customer  — supply news flows downstream too
+- **LL31** second_order_supply_links  — co-suppliers and co-customers
+- **LL32** competitor_cojump_sign_memory  — learn each pair's sign from its own history | main: text rivals, learned sign, close: 11.2 / 5.7 / 11.2 / 9641
+- **LL33** analyst_action_peer_spillover  — a rating change moves the industry next | downgrades, close: 8.2 / 3.7 / 10.7 / 6896
+- **LL34** guidance_and_preannouncement_peer  — off-season guidance changes hit peers unprepared
+- **LL35** takeover_rival_targets  — a bid re-rates the remaining targets | same close: 10.0 / 1.6 / 17.3 / 1446
+- **LL36** biotech_readout_competitors  — trial and FDA news for one drug, traded in its competitors
+- **LL37** news_comention_spillover  — news about one firm, drift in the firms the press pairs it with
+- **LL38** shared_broker_coverage_graph  — peers defined by who covers them
+- **LL39** common_owner_crash_contagion  — a holder's wounded position spills into its other positions | 1 session: -13.7 / -1.3 / 5.0 / 1540
+- **LL40** activist_filing_sibling_drift  — a new 13D lifts the activist's other holdings
+- **LL41** pseudo_conglomerate_intraday_lag  — multi-industry firms update last
+- **LL42** technology_link_lag  — firms sharing technology, not products
+- **LL43** peer_group_horse_race  — which group definition makes the best residual | most correlated: no news, 60 minutes: 2.4 / 4.2 / 8.7 / 23794
+- **LL44** fast_cluster_leader  — today's cluster and today's leader
+- **LL45** retail_theme_leader_spillover  — the attention leader of a retail theme pulls its cluster | more retail buying than selling in the follower: -12.7 / -2.7 / 8.2 / 1833
+- **LL46** parent_subsidiary_stub_pairs  — listed parents and their listed stakes | correlated over 0.9, back within 0.5 or the close: 3.8 / 7.8 / 7.0 / 24623
+- **LL47** stock_merger_spread_intraday  — target versus acquirer × exchange ratio inside the day | any deviation, 60 minutes: 0.9 / 3.1 / 7.5 / 9756
+- **LL48** ticker_confusion_fade  — the wrong ticker moves | no confusable company, next close (control): -51.6 / -2.6 / 17.8 / 1293
+- **LL49** offering_window_peer_pressure  — one firm's offering warns of the neighbours' | 10 sessions: 54.6 / 2.2 / 6.8 / 6614
+- **LL50** short_squeeze_contagion  — a squeeze in one heavily shorted name spreads to the others | any sector: 4.1 / 2.5 / 10.1 / 80347
+- **LL51** residual_reversal_no_news  — fade a no-news move away from the group | 30 minutes: 3.4 / 10.1 / 11.2 / 57066
+- **LL52** residual_continuation_on_news  — follow a residual move that has a reason | next close: -3.9 / -1.0 / 8.2 / 11096
+- **LL53** volume_conditioned_residual  — volume tells whether a residual move is information
+- **LL54** intraday_sscore_vs_sector_etf  — Avellaneda-Lee at 5 minutes | s-score 1.5: 1.4 / 6.5 / 6.3 / 139848
+- **LL55** pca_residual_intraday  — statistical factors from 5-minute returns | main: 15 components, since the open: 1.4 / 11.5 / 7.3 / 713140
+- **LL56** dual_class_share_pairs  — two share classes of one company | the less liquid class alone, 60 minutes: 2.0 / 1.4 / 10.4 / 3878
+- **LL57** cointegrated_pairs_intraday_entry  — daily pairs, intraday divergence | text peers that correlate, same close: 13.7 / 6.2 / 5.8 / 16372
+- **LL58** opening_dislocation_fade  — no-news opening prints out of line with the sector | news of its own (control), 10:30: -15.0 / -5.4 / 14.0 / 7750
+- **LL59** day_residual_moc_reversal  — the day's residual, traded at the close | news, next open: 3.7 / 6.1 / 2.9 / 71057
+- **LL60** stock_first_last_halfhour  — the first half hour predicts the last, relative to the industry | main: stock deciles within industry: -0.5 / -5.1 / 5.7 / 250978
+- **LL61** same_halfhour_periodicity  — yesterday's winners at 13:00 win again at 13:00
+- **LL62** overnight_intraday_tug_of_war  — names that rise at night and fall by day
+- **LL63** peer_relative_vwap_gap  — distance from VWAP, judged against peers | distance from the open instead: 1.9 / 11.1 / 5.3 / 194318
+- **LL64** market_shock_beta_gap  — who over- and under-shot their beta in a fast market move | main: both legs, 60 minutes: 3.9 / 3.3 / 15.6 / 67426
+- **LL65** etf_vs_member_basket  — a sector ETF against a synthetic basket of its members | ETF moved, members follow, 30 minutes: 1.2 / 3.4 / 8.5 / 34748
+- **LL66** etf_sibling_pairs  — near-duplicate ETFs against each other | 30 minutes: 0.6 / 2.7 / 7.0 / 6313
+- **LL67** sector_residual_trend_intraday  — sector rotation persists through the day | 15:00: 0.7 / 2.2 / 3.3 / 8915
+- **LL68** sector_first_last_halfhour  — Gao et al. sector by sector
+- **LL69** relative_strength_on_market_down_days  — who holds up when everything falls | with news too: -28.8 / -2.3 / 5.2 / 1070
+- **LL70** intraday_factor_momentum  — style factors trend within the day | unconditional, last half hour: 0.4 / 4.1 / 5.4 / 607923
+- **LL71** crowded_factor_unwind_day  — detect a deleveraging by 11:00 | against it after the first good day, 5 sessions, -3: 78.6 / None / 2.9 / 1778
+- **LL72** beta_night_and_day  — high beta earns at night, low beta by day | ETFs, night: 2.7 / 4.7 / 2.5 / 7469
+- **LL73** correlation_breakdown_pairs  — a tight pair that stops co-moving today | the quieter leg, next close: -7.9 / -0.8 / 5.1 / 1676
+- **LL74** peer_confirmed_breakout  — a breakout is real when the peers break too
+- **LL75** best_sector_laggards_into_close  — the day's strongest sector and its stragglers at 15:30
+- **LL76** fundamental_twin_divergence  — statistical twins outside the industry
+- **LL77** resting_limit_residual_bands  — be the liquidity provider, with the sector as the fair-value anchor | ranks 1-200: 7.1 / 6.4 / 2.2 / 89897
+- **LL78** dispersion_regime_switch  — stock-picker days follow, macro days fade | every day: follow (baseline): -2.4 / -5.7 / 6.5 / 265610
+- **LL79** correlation_spike_rebound  — sold with the market, not because of anything | after rises: 18.9 / 1.9 / 6.0 / 1756
+- **LL80** breadth_divergence_index_timing  — the index says up, most stocks say down
+- **LL81** megacap_leads_the_rest  — from a few heavy members to the index, then to everyone else
+- **LL82** sector_breadth_vs_etf  — cap-weighted sector up, most members down | with news on them (should not follow): -6.7 / -2.2 / 14.0 / 46615
+- **LL83** cojump_versus_lone_jump  — a jump shared by the sector is information, a lone jump is a liquidity hole | main: lone jump 6 units, faded 15 minutes: 1.2 / 13.4 / 8.4 / 843863
+- **LL84** failed_leader_follower_unwind  — when the leader's move fails, followers give back more
+- **LL85** tlt_shock_rate_sensitive_equities  — a bond move reaches rate-sensitive stocks late | ETFs, 15 minutes: 0.7 / 1.7 / 4.5 / 1523
+- **LL86** tlt_shock_banks  — yields and bank stocks
+- **LL87** hyg_leads_small_caps  — credit moves first on the way down | the reverse: IWM leads HYG, 60 minutes: -1.0 / -1.8 / 1.9 / 427
+- **LL88** late_credit_weakness_next_gap  — a soft credit close warns of the next morning
+- **LL89** credit_move_leverage_sort  — a credit move sorts stocks by leverage | widening only: -10.9 / -1.4 / 2.5 / 5866
+- **LL90** uso_shock_energy_lag  — crude moves, energy equities follow in order of size | 60 minutes: 4.3 / 2.6 / 15.6 / 11430
+- **LL91** eia_inventory_minute  — Wednesday 10:30, a scheduled oil shock
+- **LL92** oil_shock_negative_beta_names  — the losers from higher oil react last
+- **LL93** gld_shock_gold_miners  — bullion to miners | 60-minute spread faded, close: 3.3 / 0.5 / 7.5 / 342
+- **LL94** real_rate_shock_style_rotation  — bonds and gold together signal a real-rate move; growth and value follow | main: TLT and GLD, long against short duration stocks, close: 1.1 / 0.7 / 5.5 / 24342
+- **LL95** equities_lead_the_commodity  — do energy stocks know before oil?
+- **LL96** cross_asset_risk_score_beta_sort  — a midday risk-on/off reading, traded through the beta spread | 10:30, ETFs: -2.4 / -1.3 / 2.6 / 954
+- **LL97** banks_lead_on_stress_days  — when banks break, the market follows
+- **LL98** semis_lead_tech  — semiconductors as the fast end of technology | software names (placebo): 3.4 / 0.6 / 7.3 / 1615
+- **LL99** homebuilders_and_rates  — ITB and XHB against TLT, with scheduled inputs
+- **LL100** premarket_cross_asset_open_drift  — the overnight macro move, finished after the open | to the close: 11.6 / 1.6 / 11.8 / 3734
+- **LL101** stock_bond_regime_duration_stocks  — which way do stocks and bonds co-move this week? | 60 sessions: -1.8 / -1.1 / 2.9 / 1045
+- **LL102** etf_network_var  — all 33 ETFs predicting one another | 5 minutes, over 2 bp: 0.6 / 2.4 / 10.6 / 7868
+- **LL103** sector_etfs_lead_the_index  — which sectors lead SPY inside the day
+- **LL104** industry_first30_flow  — the industry's opening order flow, excluding your own | the name's own flow (control): -0.9 / -4.1 / 9.9 / 1077400
+- **LL105** cross_impact_5min  — peers' order flow in the last minutes moves you next
+- **LL106** etf_flow_leads_members  — signed flow in 33 ETFs as a market-wide sensor | members that lag, whatever the price did: 2.2 / 5.2 / 5.2 / 305159
+- **LL107** etf_driven_day_residual_reversal  — when the basket is doing the trading | share under 0.75x: follow: -5.0 / -3.5 / 6.5 / 46060
+- **LL108** peer_retail_flow_spillover  — retail buying spreads across related tickers | own retail buying, 2 sessions (control): 2.1 / 4.9 / 2.6 / 568738
+- **LL109** peer_volume_surge_precursor  — the industry is busy, this stock is not yet
+- **LL110** quote_staleness_follower  — the follower's quote, not its last trade
+- **LL111** block_print_sector_rotation  — large prints in the leaders foreshadow the sector | gross blocks x the leaders' return: 6.0 / 2.2 / 10.9 / 237200
+- **LL112** sector_volatility_spillover_gate  — a leader's volatility burst as a "stand aside" and "get ready" signal
+- **LL113** late_sector_move_overnight  — sector moves in the last half hour, small members next morning
+- **LL114** where_daily_leadlag_accrues  — the big-to-small daily lag, split into night and day | ranked on the small firms' own return: 1.5 / 3.3 / 3.2 / 409138
+- **LL115** pause_reopen_fair_value_from_peers  — peers price a paused stock
+- **LL116** untagged_beneficiaries  — the article names one company; a model names the others
+- **LL117** leader_trend_alignment  — trade followers only with the leader's intraday trend
+- **LL118** earnings_cluster_second_mover  — within a day's reporters in one industry, the later ones are forecastable
+- **TS1** etf_first_half_hour_to_last  — the first half hour predicts the last | index ETFs, day to 15:30: 2.2 / 4.1 / 2.0 / 6249
+- **TS2** etf_rest_of_day_to_last30  — the day so far predicts the last half hour | main: ten ETFs, over 1 sigma: 4.8 / 5.8 / 3.1 / 4009
+- **TS3** etf_close_pressure_overnight_reversal  — fade the late push overnight
+- **TS4** etf_overnight_after_intraday_selloff  — the night after a weak day | after strong days, short: -4.1 / -2.0 / 2.6 / 3930
+- **TS5** etf_gap_fade_or_follow  — which opening gaps fill | no release at 08:30: 1.1 / 1.2 / 2.3 / 6657
+- **TS6** etf_vol_scaled_intraday_trend  — follow abnormal moves from the open | band x1.5: 2.6 / 1.5 / 1.9 / 2514
+- **TS7** etf_opening_range_breakout  — the first minutes set the day's direction
+- **TS8** etf_lunch_drift_fade  — midday moves on thin volume revert | to the close: -2.5 / -1.7 / 2.6 / 2256
+- **TS9** etf_morning_vol_shock_afternoon  — a violent, falling morning keeps falling | variance over 2x: -5.6 / -1.1 / 1.4 / 362
+- **TS10** etf_recovery_day_trend  — a reclaimed morning sell-off trends up
+- **TS11** etf_stress_reversal  — liquidity provision pays when VIX is high | falls only: 3.3 / 1.4 / 1.4 / 303
+- **TS12** etf_minute_dislocation_fade  — fade one-minute air pockets
+- **TS13** etf_time_of_day_periodicity  — yesterday's same half hour
+- **TS14** etf_premarket_move_and_open  — how the pre-market move resolves | to 10:30: -6.0 / -2.9 / 1.9 / 1269
+- **TS15** commodity_bond_settlement_windows  — pressure into futures settlements | main: continuation, last 5 minutes: -0.8 / -1.6 / 3.2 / 1024
+- **TS16** european_close_inflection  — the morning trend ends at 11:30 | at 12:00 (control): 0.9 / 0.7 / 1.5 / 1345
+- **TS17** credit_etf_slow_momentum  — HYG and LQD digest news slowly | to the next close: 7.5 / 4.5 / 2.1 / 766
+- **TS18** after_shock_day_morning  — the morning after a rout | main: sold on in the first half hour, 10:00 to close: 7.5 / 0.9 / 2.6 / 439
+- **TS19** pre_fomc_drift_window  — the 24 hours before the FOMC
+- **TS20** smart_money_index  — first half hour against last hour | longs only: 45.1 / 3.3 / 2.4 / 1359
+- **TS21** breadth_divergence_spy  — the index against its own members | average name against SPY, last hour, 90 minutes: 2.8 / 2.1 / 1.1 / 644
+- **TS22** aggregate_flow_exhaustion_spy  — market-wide retail and signed flow extremes
+- **TS23** autocorr_regime_switch  — let yesterday say whether to follow or fade | main: 5 sessions: -0.4 / -1.1 / 1.4 / 5186
+- **TS24** trend_day_classifier  — predict the kind of day, then pick the rule | 1 sign or none, fade: -1.4 / -0.9 / 1.5 / 1203
+- **TS25** deep_resting_bids  — stand ready far below the market
+- **TS26** no_news_gap_fade  — gaps without news fill | gaps up only: 7.2 / 2.1 / 12.1 / 4978
+- **TS27** limit_on_open_gap_provision  — provide liquidity in the opening auction | all 2000: 17.5 / 5.7 / 9.2 / 73285
+- **TS28** heavy_open_auction_drift  — a crowded opening auction marks real information | auction over 4x: follow to 10:30: -4.7 / -3.4 / 14.5 / 20046
+- **TS29** attention_open_overpricing  — yesterday's attention inflates today's open
+- **TS30** stock_orb_in_play  — opening range breakout in stocks that are in play | no stop: 17.7 / 5.4 / 15.3 / 14522
+- **TS31** nr7_compression_orb  — breakouts after quiet days
+- **TS32** failed_gap_continuation  — a gap that cannot hold keeps failing
+- **TS33** ten_oclock_exhaustion  — the opening drive ends around 10:00
+- **TS34** delayed_nyse_open_signal  — a late opening print signals a strained auction | main: all 2000, 1.5 units: 18.0 / 3.0 / 19.3 / 8581
+- **TS35** premarket_levels_breakout  — the pre-market high and low as triggers | to the close: 7.4 / 3.2 / 16.3 / 10683
+- **TS36** overnight_component_split  — after-hours moves hold, pre-market moves fade
+- **TS37** first30_ofi_followthrough  — the first half hour's signed flow keeps going | price has moved little: 3.1 / 2.5 / 7.0 / 7386
+- **TS38** first30_retail_flow  — retail orders at the open
+- **TS39** small_cap_gap_and_fade  — large promotional gaps in small names deflate | stop 10% above: 52.4 / 1.3 / 6.4 / 345
+- **TS40** day_two_runner_fade  — the day after a vertical day | main: below the VWAP on day two, to the close: 24.3 / 1.4 / 31.0 / 506
+- **TS41** stock_first30_to_last30  — single-stock intraday momentum | news days: -1.2 / -6.0 / 5.1 / 56393
+- **TS42** morning_trend_afternoon_continuation  — does the morning predict the afternoon?
+- **TS43** smooth_vs_jumpy_morning  — gradual moves continue, jumps revert | smooth, efficiency 0.4: -2.1 / -3.5 / 6.4 / 121690
+- **TS44** thin_move_reversal  — moves made by few trades revert | 10 minutes: 1.2 / 17.8 / 9.0 / 584426
+- **TS45** volume_burst_no_news_drift  — a sudden crowd of trades is information | main: volume over 8x, follow to close: -2.2 / -1.5 / 13.0 / 32779
+- **TS46** residual_move_reversal  — stock-specific moves without news revert | 30 minutes: 1.0 / 10.2 / 9.8 / 885270
+- **TS47** vwap_distance_reversion  — stretched from the day's VWAP | 3 deviations: -0.2 / -0.9 / 6.0 / 33904
+- **TS48** vwap_side_trend_day  — a stock that never revisits its VWAP | ETFs: 2.6 / 1.3 / 3.3 / 2364
+- **TS49** prior_day_high_low_break  — breaking yesterday's range | placebo levels: -2.6 / -3.9 / 7.9 / 104736
+- **TS50** failed_breakout_fade  — a break that does not hold is a trap | main: failed break of yesterday's range, 2 hours: -0.6 / -6.7 / 10.8 / 388919
+- **TS51** multi_day_high_first_touch  — the first touch of a 52-week high | same close: 6.3 / 3.0 / 9.5 / 4567
+- **TS52** round_number_cross  — whole-dollar barriers | placebo: levels ending in $3: -2.2 / -2.8 / 8.0 / 7545
+- **TS53** stop_run_spring  — a brief break of the day's low that is bought back | yesterday's low: -5.8 / -2.8 / 9.2 / 1714
+- **TS54** midday_compression_breakout  — a tight midday range resolves in the afternoon
+- **TS55** daily_range_exhaustion  — a stock that has used up its range | 1.5 ranges: 2.6 / 1.8 / 9.0 / 18399
+- **TS56** climax_volume_reversal  — the day's biggest volume at a new extreme | close anywhere in the bar: 2.4 / 4.2 / 10.9 / 16308
+- **TS57** churn_bar_breakout  — heavy volume with no progress
+- **TS58** stock_lunch_drift_fade  — thin midday moves in single stocks | to the close: 2.0 / 3.8 / 5.7 / 61057
+- **TS59** dip_resilience  — stocks that shrug off a market dip | strong names only: 1.2 / 1.3 / 7.4 / 73715
+- **TS60** ssr_trigger_bounce  — the short-sale price test switches on | no news, 60 minutes: 41.5 / 5.1 / 28.3 / 4157
+- **TS61** luld_pause_resumption  — after a trading pause
+- **TS62** squeeze_day_continuation  — a short squeeze feeds on itself during the day | names not crowded (control): 4.1 / 1.7 / 10.9 / 18376
+- **TS63** opex_strike_pinning  — pinned to the strike on expiry Friday | Wednesdays (control): -0.8 / -2.0 / 3.9 / 18239
+- **TS64** liquidity_drought_reversal  — buy when the market for a stock has dried up
+- **TS65** impact_asymmetry_resilience  — which way does the stock move more easily?
+- **TS66** variance_ratio_mode_select  — some stocks trend, some revert | main: reverting names faded: 3.0 / 9.1 / 11.7 / 51514
+- **TS67** metaorder_persistence_join  — detect a working institutional order and join it | no news: -1.2 / -4.7 / 9.1 / 50934
+- **TS68** flow_price_divergence  — aggressive buying that cannot lift the price | whole day at 15:30, close: -0.3 / -1.7 / 5.3 / 23161
+- **TS69** metaorder_end_reversal  — when the big order stops, part of its impact decays
+- **TS70** iso_sweep_flow  — intermarket sweeps mark urgent, informed traders | 15 minutes: -0.7 / -8.1 / 9.0 / 132483
+- **TS71** block_print_asymmetry  — block sales are pressure, block buys are information | main: purchases over 0.5%, bought, to the close: 2.6 / 4.5 / 8.6 / 312127
+- **TS72** trf_share_move_quality  — who made the move: retail venues or lit markets? | on exchange, followed: -2.3 / -8.4 / 8.1 / 51313
+- **TS73** odd_lot_slicing_signal  — odd lots as the footprint of algorithms | over $200: -1.0 / -1.3 / 9.6 / 1976
+- **TS74** mean_trade_size_arrival  — an institution arrives | clips 1.5x: 0.9 / 1.3 / 7.0 / 21268
+- **TS75** retail_contrarian_follow  — retail buying of dips is mildly right
+- **TS76** retail_herding_spike_fade  — a retail buying frenzy marks a local top | next open: -10.8 / -4.2 / 5.0 / 7806
+- **TS77** retail_oib_1530_into_close  — retail flow and the last half hour | faded, close to open: -2.5 / -4.9 / 3.0 / 100321
+- **TS78** late_flow_into_close  — the 15:00-15:30 signed flow carries into the close | top and bottom 5%: -0.5 / -5.8 / 5.0 / 142230
+- **TS79** day_flow_price_gap_at_1530  — the day's flow that the price has not followed
+- **TS80** qct_print_surge  — option-linked stock prints as a tell | 15 minutes after, to the close: 1.3 / 0.6 / 6.8 / 2895
+- **TS81** ofi_minute_momentum  — next-minute prediction from signed flow
+- **TS82** queue_imbalance_tilt  — the quote's size imbalance predicts the next tick
+- **TS83** spread_widening_alert  — market makers step back before a move
+- **TS84** high_volume_morning_premium  — a volume shock without a price move | with a rise: 19.3 / 1.7 / 14.3 / 19135
+- **TS85** stock_rest_of_day_to_close  — single-stock hedging pressure into the close
+- **TS86** retail_day_trader_unwind  — day traders must be flat by the close | to the next open: 6.6 / 1.2 / 9.9 / 1646
+- **TS87** short_cover_into_close  — short sellers reduce before the night | crowded, any day, sold close to open: 2.6 / 5.6 / 5.0 / 147656
+- **TS88** limit_on_close_provision  — provide liquidity in the closing auction | main: 2.5 units, no news, next open: 3.6 / 4.2 / 3.8 / 115691
+- **TS89** closing_auction_dislocation_reversal  — the auction price against the last trades | from the 15:50 price: 7.7 / 1.8 / 7.1 / 13683
+- **TS90** intraday_loser_overnight_bounce  — the night repairs the day | next 10:00: -6.1 / -3.3 / 7.3 / 61046
+- **TS91** strong_close_overnight_continuation  — a close at the high on volume | close at the low on volume, next open: 9.4 / 2.7 / 5.0 / 3035
+- **TS92** overnight_persistence  — stocks with a habit of rising overnight | main: 60 sessions, 2 s.e.: 3.4 / 7.6 / 4.2 / 166691
+- **TS93** intraday_persistence  — stocks that rise during the day keep rising during the day
+- **TS94** beta_night_day  — high-beta stocks earn their premium at night | night, VIX below its median: 1.5 / 3.1 / 2.5 / 358783
+- **TS95** reversal_leg_timing  — when does daily reversal pay: at night or by day? | losers that fell by day, close to open: 2.3 / 2.9 / 5.0 / 101809
+- **TS96** capitulation_morning_after  — the forced-selling open and the bounce after it | no pause needed: 22.8 / 3.6 / 18.2 / 1505
+- **TS97** confirmed_reversal_entry  — buy the oversold stock only once it turns | bought at the open whatever happens: -11.8 / -1.1 / 5.4 / 57764
+- **TS98** time_of_day_periodicity_stock  — the same half hour, day after day
+- **TS99** signed_jump_reversal  — yesterday's jumps are overdone | today's only, next open: 1.1 / 4.5 / 2.5 / 527449
+- **TS100** tick_constrained_market_making  — earn the spread where the tick is large
+- **TS101** limit_ladder_fade  — resting bids below a calm stock
+- **TS102** opening_spread_capture  — sell immediacy when it is dearest | main: quarter range, to 09:45, out at the middle or 09:50: -4.9 / -30.2 / 4.3 / 383033
+- **TS103** weekend_gap_fade  — Monday's gap is noisier
+- **TS104** gap_magnet_fill  — old unfilled gaps pull the price | gaps without earnings: -5.6 / -3.8 / 11.9 / 2762
+- **TS105** anchored_vwap_support  — the average cost since the event | from below, sold, third close: 14.8 / 2.5 / 3.5 / 4684
+- **TS106** early_close_session_drift  — half days with no one home | early closes, stocks' residual first hour: -12.2 / -3.7 / 4.4 / 1310
+
+## Round 4
+
+- **CF1** High yielders lose by day, every day | ordinary days, yield 0.5-1%: -1.8 / -3.2 / 4.8 / 366414
+- **CF2** The lowered open: one rule for every mechanical price cut | main: every mechanical cut over 3%, short open to close: 49.2 / 4.2 / 4.8 / 533
+- **CF3** ETFs on their own ex-dates | equity funds, day: 7.6 / 2.1 / 4.2 / 506
+- **CF4** Short sellers step aside for the dividend | ex-date, least shorted third: -7.9 / -3.2 / 4.8 / 2897
+- **CF5** Vest day | 10 sessions later, over 1% (control): -19.6 / -2.3 / 5.0 / 3597
+- **CF6** Shares handed to a fund's investors
+- **CF7** A large holder is working an exit | first large sale only: 1.2 / 0.0 / 5.6 / 552
+- **CF8** The overhang is gone | over half the stake left (control): -38.8 / -2.8 / 5.6 / 2071
+- **CF9** The sponsor's next block
+- **CF10** Under the offer price | over it by 1% at 10:00, short to the close (control): 9.4 / 0.8 / 12.6 / 303
+- **CF11** The convertible's hedge day | other names down over 3% with a filing or story, no results : 46.1 / 4.2 / 4.8 / 3147
+- **CF12** The bank inside an accelerated buyback | main: down 1 sigma at 11:00 during a programme, to the close: 14.3 / 3.1 / 8.0 / 513
+- **CF13** Flow-back: holders who cannot keep the acquirer's shares
+- **CF14** Takeover cash looks for a new home | text peers, stock deals (control): -28.3 / -1.1 / 5.2 / 641
+- **CF15** Dividend cash spent on the holders' other stocks | funds and index houses only, open to close: 4.6 / 2.3 / 2.4 / 201412
+- **CF16** Who sells the morning after | main: after SPY -1.5%, fund-held names short, open to 11:00: -3.9 / -1.5 / 8.3 / 25627
+- **CF17** The one-year mark | up over 60%: 23.5 / 1.3 / 5.2 / 2424
+- **CF18** Winners sold on the first morning of January
+- **CF19** Before and after the 13:00 bond auction
+- **CF20** Settlement drains
+- **CF21** Giant closing auctions in sector ETFs | main: auction over 5 times normal, off by 1 deviation, open : 2.6 / 1.4 / 4.3 / 1275
+- **CF22** Two giant auctions in a row
+- **CF23** Late weakness goes on until 10:30, unless the auction took it | auction over 4 times normal, faded to 10:30: 6.7 / 5.6 / 8.6 / 38936
+- **CF24** Changes in the S&P 400 and 600 and the Nasdaq-100, read from the announcements
+- **CF25** The margin clock | other sells 4x then calm (control): 6.8 / 1.1 / 16.0 / 7020
+- **CF26** Shares called back for the vote | not crowded (control), before: 9.0 / 1.3 / 6.1 / 7414
+- **CF27** Resale registrations become effective
+- **CF28** The close-out clock | burst without fails (control): -2.2 / -2.3 / 5.1 / 18905
+- **CF29** Sector funds cut their largest holdings
+- **CF30** The day after a self-tender ends
+- **CF31** Moving to the other exchange
+- **CF32** A fund that closes
+- **CF33** The ex-day as one position that turns at the open | night before, weighted by yield: 11.1 / 8.8 / 4.7 / 19537
+- **CF34** The night book | groups count the same: 5.3 / 14.6 / 3.0 / 197870
+- **CF35** The day book
+- **CF36** One score for the last half hour
+- **CF37** Use small edges to time trades we make anyway
+- **CF38** Limit-on-close orders only where forced volume is due | Russell and quarterly expiry: 9.2 / 8.6 / 3.4 / 13981
+- **CF39** Heavy and late opening auctions, held to the close | auction over 4x, ranks 1-500, market at 10:00: 11.7 / 3.0 / 7.6 / 2732
+- **CF40** Yearly share updates on Russell's date | last week of May, same names (control): 39.3 / None / 2.9 / 1163
+- **CF41** Month-end reversal across asset classes
+- **CF42** Month-end bond buying, by how much the index lengthens
+- **CF43** Expiry week as an ETF pair, open to close | main: expiry week, SPY over IWM, open to close: 1.0 / 0.7 / 2.4 / 576
+- **CF44** December's losers: sold in the morning, back by the close
+- **CF45** Buying the dent at 16:05
+- **CF46** Join the published imbalance, then fade the print
+- **CF47** The opening imbalance before the bell
+- **CF48** Spin-offs dumped by the parent's holders
+- **CF49** New listings: lock-up, support level, first index purchase
+- **CF50** Leveraged funds' exact closing demand
+- **CF51** Baskets bought by yesterday's creations
+- **CF52** Active ETFs that publish their trades every evening
+- **CF53** Hedges that disappear at expiry
+- **FT1** What should the open have been? | auction: no gap to speak of, open to close: 12.2 / 6.0 / 3.7 / 35020
+- **FT2** A reader trained on reactions
+- **FT3** Reported against the company's own outlook
+- **FT4** The call clock | call contradicts the move since the last close: -1.8 / -0.4 / 10.5 / 2300
+- **FT5** Next year, not last quarter | against the quarter, next close: -16.4 / -1.0 / 4.6 / 1352
+- **FT6** What the release leaves out | statement newly added (control), short 3 sessions: -39.5 / -1.7 / 5.4 / 817
+- **FT7** New sentences in the release | outlook sentences, open to close: 16.4 / 1.6 / 4.4 / 2087
+- **FT8** The first time a company says it | bad phrases only, overnight, open to close: 25.8 / 1.6 / 4.8 / 476
+- **FT9** Outlook statements buried in other filings | kept only, any hour, next close: 12.5 / 1.1 / 12.0 / 619
+- **FT10** Named in somebody else's filing
+- **FT11** In the text, not in the tags
+- **FT12** Bursting words | ranks 1001-2000, close: 19.3 / 1.5 / 16.1 / 488
+- **FT13** Breaking or prepared
+- **FT14** The crowded minute | crowded fifth, ranks 1001-2000: 42.4 / 1.1 / 4.7 / 442
+- **FT15** Slow digesters | ranks 1334-2000 whatever the speed (control), close: 14.5 / 4.4 / 18.1 / 17339
+- **FT16** A stock picker crosses 5% | rare filer, evening, open to close: 28.2 / 2.2 / 4.8 / 1205
+- **FT17** The evening the 13Fs arrive
+- **FT18** Exercise and keep
+- **FT19** Insiders took part in the offering
+- **FT20** Fresh plans
+- **FT21** Shorting that retail buying does not explain | main: shorting beyond retail buying, open to the next close: 5.2 / 7.3 / 3.2 / 280394
+- **FT22** Rented by the day | tight 5%, without fails: -1.7 / -1.7 / 4.9 / 56345
+- **FT23** The 17:00 contract list
+- **FT24** The preferred speaks first | preferred up, common flat, long: -14.7 / -3.1 / 5.0 / 527
+- **FT25** Wider than usual, and nobody says why | ranks 1001-2000: -2.7 / -3.5 / 5.4 / 50215
+- **FT26** How many of today's moves have a reason? | few big movers have news: 4.3 / 5.5 / 5.3 / 12335
+- **FT27** The broker's evening inventory
+- **FT28** Readers before buyers | main: views over 3x, gap up, sold open to close: 8.9 / 0.9 / 4.8 / 531
+- **FT29** Patent Tuesday
+- **FT30** The weekly recall report
+- **FT31** Bears and bulls in leveraged funds
+- **FT32** Big fallers without a reason | sector ETF down under 3%: 37.9 / 3.4 / 13.7 / 2344
+- **FT33** Enter when the spread is back to normal
+- **FT34** Edge weather | best fifth of the last five sessions' books: 3.7 / 5.3 / 5.3 / 11049
+- **FT35** Events the stock's traders have not noticed | little volume, close: 4.9 / 2.8 / 8.9 / 7670
+- **FT36** Peers that did not trade before the bell | main: under half its normal pre-market volume, without resul: 6.0 / 5.6 / 4.5 / 63772
+- **FT37** Industry laggards, night leg only | main: laggards of the extreme industries at 15:40: 2.0 / 4.0 / 3.6 / 166875
+- **FT38** One classifier for shocks
+- **FT39** Two decisions a day, all effects in one score | 2a, events only: 6.3 / 6.0 / 3.3 / 74805
+- **FT40** A ledger of evidence per stock | main: votes of sources reach 2, opening auction, 5 sessions: 76.4 / 6.2 / 5.5 / 2531
+- **LK1** The analysts' own coverage lists as the link, for overnight reports | coverage and text peers: 28.0 / 10.4 / 4.5 / 6401
+- **LK2** Only the links that no industry list shows | same industry, same graphs (control): 11.2 / 8.6 / 4.4 / 31342
+- **LK3** Count the independent graphs that agree on a link | ranks 501-2000, three or more: 42.7 / 10.6 / 4.9 / 3887
+- **LK4** Trouble at one company, the same director on another board
+- **LK5** A corporate action travels through shared directors
+- **LK6** An executive leaves for another listed company
+- **LK7** The press release names another listed company | main: smaller company named in an exhibit, overnight, open t: 3.1 / 0.4 / 4.9 / 574
+- **LK8** Named in the story, missing from the tags
+- **LK9** Same foreign market, different industry | same industries, no sales there, all countries (control): -5.3 / -2.1 / 5.0 / 27891
+- **LK10** A pure player reports, the conglomerate's segment is repriced late
+- **LK11** The segment table in the 10-Q arrives after the headline
+- **LK12** The customer industry reports, its suppliers have not | reversed: supplier industry reports, 3 sessions (control): 37.4 / 1.5 / 5.5 / 838
+- **LK13** Rivals, partners and suppliers named in the 10-K | text peers too: 12.9 / 5.8 / 4.7 / 22501
+- **LK14** This quarter's story: releases that read alike | like its previous release: 7.1 / 7.1 / 4.0 / 39897
+- **LK15** Technology neighbours of overnight reporters | patent neighbours of the same industry: 9.3 / 5.2 / 4.6 / 16573
+- **LK16** New links are the least known | links over three years old (control): 13.4 / 11.0 / 4.4 / 36884
+- **LK17** The second ring moves a day later | second ring, 3 sessions: 21.4 / 1.3 / 5.3 / 719
+- **LK18** Foreign companies report before New York wakes up
+- **LK19** Speakers at the same conference
+- **LK20** Off-season warnings and raises reach the peers | to 10:30: 14.6 / 7.5 / 9.6 / 12361
+- **LK21** The broker changed twelve targets, not this one | 3 sessions: 23.7 / 1.6 / 5.7 / 1762
+- **LK22** Next in the analyst's queue | after upgrades, 5 sessions: -21.8 / -1.2 / 6.7 / 5164
+- **LK23** Inside a batch of new coverage: the best against the worst | open to close: 13.1 / 3.8 / 2.9 / 2142
+- **LK24** Unanimity breaks | opinion already split, open to close (control): 10.3 / 3.9 / 5.0 / 11729
+- **LK25** Analyst comments without a rating or a target | before the open, open to close: 53.9 / 2.6 / 5.0 / 359
+- **LK26** The broker defends the stock after a fall | covered, nobody spoke, 3 sessions (control): -35.4 / -3.8 / 5.6 / 12220
+- **LK27** The analysts say nothing | next close: -4.7 / -1.3 / 4.8 / 14451
+- **LK28** A plant stops, prices rise: the rivals gain
+- **LK29** A recall helps the device next door
+- **LK30** Contract awards at 17:00
+- **LK31** Write-downs come in groups
+- **LK32** A rival's default: contagion or gift
+- **LK33** The bid falls through, the peers give back
+- **LK34** The activist wins one, the others are repriced
+- **LK35** Forty-five days after the quarter: the position nobody knew
+- **LK36** The report on one, the fear for all
+- **LK37** One probe is a company, two are an industry
+- **LK38** The first cut in the industry
+- **LK39** Several reporters on one evening: add them up | one reporter: 6.5 / 10.4 / 3.7 / 259702
+- **LK40** Some names are always late | slowest third, all events: 10.0 / 10.6 / 4.0 / 106524
+- **LK41** Some reporters matter, most do not | main: bellwethers, top third: 14.3 / 6.3 / 4.5 / 16176
+- **LK42** Read whether the surprise is about demand or about the company | main: industry words, open to close: 11.3 / 6.4 / 4.5 / 21569
+- **LK43** The first report of the season | third to eighth: 13.2 / 8.4 / 4.1 / 26519
+- **LK44** Crowded evenings and macro mornings | main: evening more crowded than the week before: 11.7 / 9.6 / 3.8 / 46704
+- **LK45** The analyst is busy tonight | its brokers are free (control): 11.7 / 7.7 / 4.3 / 30365
+- **LK46** Mentioned tonight, or left out | main: every quiet peer, not mentioned: 8.7 / 10.8 / 4.0 / 130716
+- **LK47** No trade at all before the open | to 10:30: 5.1 / 5.0 / 9.6 / 29907
+- **LK48** One number: the move still to come | main: equal ranks, 20 a day, open to close: 24.9 / 13.2 / 4.9 / 29567
+- **LK49** The peers' verdict on the reporter | peers against, faded, 3 sessions: -24.8 / -2.2 / 12.3 / 1597
+- **LK50** The conference call starts after the open | main: from 1 normal unit: 9.7 / 3.2 / 10.0 / 6231
+- **LK51** The peer waits for the call
+- **LK52** Links over the weekend | other mornings (control): 8.9 / 10.5 / 3.9 / 115610
+- **LK53** A large jump on heavy volume that nobody explains
+- **LK54** Peers' nights and peers' days | own nights agree: 1.1 / 1.6 / 3.1 / 190218
+- **LK55** Bond funds are slow: more funds, longer holds
+- **LK56** The dollar and the share of sales abroad
+- **LK57** China moves at night, exposed names open late
+- **LK58** The users of a commodity react last | 1.5 deviations, close to close: -17.4 / -3.2 / 5.0 / 3183
+- **LK59** After the Fed, credit does not catch up, it falls further behind
+- **LK60** Suppliers after a customer's shock: more links, one daily trade | next close: 4.5 / 3.9 / 4.2 / 26682
+- **LK61** Peers of a rating change, through the auctions | downgrades, text peers, same close: 17.7 / 6.5 / 5.2 / 12063
+- **LK62** Strong events through text peers, small names, auctions only | overnight, ranks 501-1000: 19.8 / 5.7 / 5.1 / 4853
+- **LK63** Morning reporters' peers: enter at the close, hold two days | main: closing auction, 2 sessions: 9.4 / 3.6 / 4.5 / 24414
+- **LK64** Pairs that split during the day: trade the quiet leg, leave at the auction | only the leg with abnormal volume, close: 13.4 / 6.3 / 7.8 / 4119
+- **LK65** One reversal book instead of six | all four agree: 5.0 / 9.9 / 6.8 / 41337
+- **LK66** Small lead-lag edges, one trade a day at the close
+- **LK67** Use link scores to time trades we make anyway
+- **LK68** Large day moves without news go on after the close | high off-exchange share, next close: 6.4 / 2.5 / 3.8 / 11832
+- **LK69** Takeover rivals: fewer, closer, through the auction | rivals in one graph only (control): 89.0 / 2.0 / 6.6 / 1223
+- **LK70** IWM behind SPY, in the last hour
+- **LK71** Financing for a company that burns cash | in the session, over 12 quarters (control): 4.4 / 0.6 / 5.4 / 1283
+- **LK72** Insiders with a record at other companies
+- **LK73** Is the peer's option market expecting something?
+- **LK74** Options of the quiet neighbour trade first
+- **LK75** Skew moves in the supplier before the stock does
+- **LK76** The size of the move that options price for the next reporter
+- **NE1** The call starts at ten | to the next close: 24.3 / 4.3 / 10.4 / 3718
+- **NE2** The call takes back the gap | given back in the 45 min before the call (control): -14.0 / -1.0 / 10.8 / 483
+- **NE3** The evening call by its own clock | calls from 17:00: 54.4 / 3.0 / 4.4 / 800
+- **NE4** Evening results, breakfast call | main: breakfast call after evening results, to 10:30: 30.7 / 1.6 / 10.6 / 473
+- **NE5** What the competitor says at eleven | main: slow peers of a call's move: 7.4 / 3.7 / 8.9 / 4306
+- **NE6** Waiting for the call | main: against the move before the call: 21.4 / 4.4 / 16.7 / 2064
+- **NE7** Results without a call | main: never a call, small reaction, side of the figures, 3 s: 63.1 / 2.2 / 5.0 / 777
+- **NE8** A call nobody planned | unplanned call before the open, auction to next close: 40.0 / 0.9 / 4.9 / 368
+- **NE9** Three numbers that agree, and a small gap | to the close: -22.8 / -1.6 / 4.6 / 903
+- **NE10** The outlook came a minute later | main: outlook against the quarter, its side, open to close: -23.5 / -2.3 / 4.6 / 2209
+- **NE11** Numbers nobody traded before the open | no trade at all: 37.6 / 2.3 / 4.5 / 1330
+- **NE12** A beat of a lowered bar | reversed, to the next close: 66.6 / 2.9 / 5.0 / 301
+- **NE13** "May not compare" | comparable, same gap (control): 13.0 / 4.3 / 21.0 / 7539
+- **NE14** The outlook on page three | main: middle moved over 2%, no guidance story, 3 sessions: -32.2 / -1.7 / 4.9 / 1327
+- **NE15** The headline was wrong
+- **NE16** The number they stopped giving | main: usual rows gone, gap not bad, short 3 sessions: -4.7 / -0.6 / 5.4 / 8005
+- **NE17** The balance sheet was in the release | parts: score's top tenth, new this quarter, 5 sessions: 159.4 / 5.2 / 5.8 / 715
+- **NE18** Results with something attached | good extras only, next close: 28.9 / 3.3 / 5.0 / 2690
+- **NE19** The filing this firm never makes | 80th to 98th percentile, next close: 11.8 / 1.3 / 9.4 / 1074
+- **NE20** Filed when no market is open | 20:00-22:00, next close: 60.0 / 2.1 / 4.9 / 397
+- **NE21** Paper filed in the crush | silent, quiet fifth (control), open to close: -8.8 / -1.0 / 4.8 / 741
+- **NE22** Quiet filing, loud for the neighbour | 8-K with a story, overnight (control): 21.6 / 3.9 / 5.3 / 5271
+- **NE23** Housekeeping before a share sale | positive cash flow (control), 10 sessions: -9.5 / -0.7 / 6.8 / 1045
+- **NE24** The registry has it, the press release never came | no headline, every rank, 5 sessions: 14.3 / 1.4 / 5.8 / 1654
+- **NE25** Cleared, and nobody said so
+- **NE26** The new ten-percent owner's first form
+- **NE27** One new sentence in a 13D amendment
+- **NE28** The fund hands out its shares | any transfer without a price: 62.1 / 2.5 / 5.6 / 558
+- **NE29** Payday for employees | main: sell-to-cover days, over 1%, open to next close: -18.2 / -2.3 / 5.0 / 2587
+- **NE30** The morning the private buyers may sell | notice without a placement (control): 14.7 / 1.0 / 5.6 / 1264
+- **NE31** A selling plan signed last month
+- **NE32** The insider's hidden limit order
+- **NE33** Generous at the top
+- **NE34** The last block of the old owner | main: from over 10% to under 2%, long 10 sessions: 75.5 / 1.3 / 6.6 / 335
+- **NE35** The company takes part of the block
+- **NE36** The offering that was withdrawn
+- **NE37** One score for everything that happened | opening auction, own events, same close: 10.7 / 6.4 / 3.7 / 31456
+- **NE38** Buying after the bad news | no bad event in 40 sessions (control): 44.9 / 4.0 / 5.6 / 4744
+- **NE39** The second red flag | first flag: 40.5 / 1.9 / 6.6 / 1762
+- **NE40** They buy with one hand and sell with the other | main: officers sell within 10 sessions of a buyback, short 1: 33.6 / 1.7 / 6.6 / 342
+- **NE41** Good news with an open shelf | shelf, cash for 8 quarters (control): -13.3 / -0.7 / 5.8 / 1646
+- **NE42** It held all night | to the close: 29.4 / 2.3 / 4.6 / 1179
+- **NE43** Evening says up, morning says down | main: morning undoes part of the evening on few dollars, ope: -25.0 / -2.0 / 4.6 / 1161
+- **NE44** The auction prints away from the morning | limit-on-open that far away, to 09:50: -14.7 / -4.0 / 14.1 / 7085
+- **NE45** News under the closing bell | side of the move to the close: -5.6 / -0.4 / 4.8 / 313
+- **NE46** Someone else's evening, without results | main: three closest peers, no results, to 10:30: 9.6 / 7.4 / 9.8 / 18525
+- **NE47** Own the wait, not the verdict
+- **NE48** Who the story is about | main: bystander dragged along, faded, 60 minutes: -2.4 / -1.1 / 10.5 / 899
+- **NE49** Dollars in the story, over the firm's size | overnight, over 5%, no results lately, open to close: 33.6 / 5.9 / 4.8 / 1463
+- **NE50** Does this story explain that move?
+- **NE51** Why are they selling shares?
+- **NE52** Why did she really leave?
+- **NE53** What the release avoids
+- **NE54** How angry is the letter?
+- **NE55** Who else is in the filing?
+- **NE56** The odd footnote
+- **NE57** Share sales priced overnight: sell the opening, not buy it | 5 sessions: 22.6 / 0.7 / 5.6 / 542
+- **NE58** Be the order that sweeps, not the one that is swept | out after 30 minutes: 14.1 / 1.5 / 10.9 / 480
+- **NE59** The news residual, sold to the morning | ranks 1001-2000: 7.4 / 7.2 / 3.7 / 17663
+- **NE60** One peer score a morning | own move not taken off: 11.2 / 13.4 / 4.1 / 84524
+- **NE61** Quiet 8-Ks, bought in the closing auction | unread, whole day's move, close to close: 15.8 / 1.6 / 4.9 / 475
+- **NE62** Results found only in the 10-Q
+- **NE63** 13D: the day, not the week
+- **NE64** Every rumour spike, not only the unsourced
+- **NE65** The day's broker signals in one book | to the close: 23.1 / 12.1 / 3.8 / 22033
+- **NE66** Results in the middle of the day
+- **NE67** The no-news mover is not finished at the close | next 10:00: 7.8 / 2.7 / 7.6 / 14727
+- **NE68** Fell today, or opened there | 8% down, sold at the open to the next close: 89.6 / 5.5 / 5.5 / 2979
+- **NE69** Do not trade against a fresh event
+- **NE70** The report date moved
+- **NE71** On stage at 10:40
+- **NE72** The halt code
+- **NE73** The move the options paid for
+- **NE74** Options moved before the filing
+- **NE75** Questions they did not answer
+- **NE76** The wire, not the newsroom
+- **NE77** Trade it in the evening
+- **NE78** The side that comes back first
+- **OP1** The opening gap measured in units of the implied move
+- **OP2** Results are out but the volatility did not collapse
+- **OP3** A graph of links drawn by the options market
+- **OP4** The peer's volatility has moved, its price has not
+- **OP5** The event date moves in the option curve before we know it
+- **OP6** The first half hour of option trading after overnight news
+- **OP7** Split stock order flow into option hedging and the rest
+- **OP8** Options on the leader speak for the peers that have none
+- **OP9** Expiry Friday: a break through a strike crowded with same-day contracts
+- **OP10** Brokers close customers' expiring options in the last hour
+- **OP11** Assignment Monday
+- **OP12** The pinned stock released, found with real open interest
+- **OP13** Hedges decay into expiry week
+- **OP14** Yesterday's crowd in short-dated calls
+- **OP15** The stock's late price against the options' price
+- **OP16** A jump in the borrow fee that options imply
+- **OP17** Puts get dearer while the stock stands still
+- **OP18** The option market arms itself for a breakout
+- **OP19** Repeated urgent buying of one contract with no news
+- **OP20** Too many options for the stock's volume
+- **OP21** New positions only
+- **OP22** Volatility falls after the announcement and stocks are bought all afternoon
+- **OP23** A theme bought through options
+- **OP24** Something was settled quietly
+- **OP25** Options know the dividend first
+- **OP26** The last hour before results
+- **OP27** Fade the shock that volatility did not believe
+- **OP28** Buy the big faller when its fear has peaked
+- **OP29** Nobody traded the options
+- **OP30** The synthetic price stayed behind
+- **OP31** No-news gaps judged at the first option trades
+- **OP32** Late NYSE opens
+- **OP33** Peers follow the unexpected part of the report
+- **OP34** Read-across only into names whose options sleep
+- **OP35** Leaked or fresh
+- **OP36** Unscheduled news in units of what was priced
+- **OP37** Breakouts only where dealers must chase
+- **OP38** Index ETFs into the close, by measured gamma
+- **OP39** Why does the last half hour repeat?
+- **OP40** Single-stock moves into the close when dealers are short gamma
+- **OP41** Ex-dividend morning, by the calls left unexercised
+- **OP42** Crowded shorts, measured by the fee
+- **OP43** Shocks counted in implied sigma
+- **OP44** ETF-driven days, seen in implied correlation
+- **OP45** ETF option flow reaches the slow members
+- **OP46** Oil, gold and Treasury options before the equities
+- **OP47** One option score, traded once a day
+- **OP48** Option state as a size dial for trades already chosen
+- **PF1** Whose book is being sold?
+- **PF2** The client's average price is printed when the order is done
+- **PF3** Guaranteed closes leave a hedge to unwind | normal prints after the close (control): -2.3 / -1.5 / 4.0 / 11464
+- **PF4** Nasdaq still takes orders after NYSE has shown its hand | main: against the industry's NYSE jump, limit half a unit aw: 7.3 / 2.4 / 4.2 / 8261
+- **PF5** Everybody bought at once: baskets, not news | under a quarter bought or sold (control): 1.1 / 7.6 / 6.3 / 542451
+- **PF6** When the faders are losing, wait; when they stop, double | the market moved instead (control): 7.6 / 7.4 / 5.3 / 7212
+- **PF7** Ten unrelated stocks jump in the same five minutes | main: 8 or more jumps at once, to the close: 2.0 / 2.7 / 8.2 / 49624
+- **PF8** Retail orders before the open | out at 10:30: 9.4 / 2.8 / 12.6 / 2368
+- **PF9** Evening traders get the wrong price | bottom fifth of retail share, faded too (control): -27.6 / -4.0 / 11.0 / 3033
+- **PF10** All auctions closed too high together
+- **PF11** The auction's price concession, taken back in the first after-hours half hour
+- **PF12** The order that needs more than one day | three days of retail flow (control): -3.9 / -5.6 / 2.8 / 72915
+- **PF13** The same buyer comes to every closing auction | every day, no index filter: 2.0 / 20.6 / 5.1 / 130837
+- **PF14** Retail attention has peaked | all trades instead of retail (control): -9.3 / -3.6 / 13.0 / 10712
+- **PF15** A block at a discount: the dealer is long
+- **PF16** Buy the stocks, sell the ETF | main: ETF sold, member bought, 14:00 to the next close: -5.1 / -0.8 / 7.9 / 665
+- **PF17** Busy earnings mornings leave the others unattended | under 10 reports (control): 3.6 / 8.5 / 5.4 / 33215
+- **PF18** Convertible arbitrageurs lean against every move
+- **PF19** The company itself sells into strength
+- **PF20** Cash from a closed takeover is put back to work | deals over $5bn: 38.1 / 2.7 / 5.2 / 987
+- **PF21** After a wild auction, nobody trusts the price until 10:00 | over 50% near the print, with it: -2.6 / -1.6 / 11.9 / 2379
+- **PF22** The tape goes quiet before it breaks
+- **PF23** The net reversal score, traded once at 13:00 | next open: 6.8 / 12.9 / 5.6 / 56332
+- **PF24** Fade by day, follow by night, with one order | faded at 13:00 and still out at 15:40, next close: 6.9 / 2.1 / 3.9 / 14758
+- **PF25** Limit-on-close at the score's fair value | main: 1.5 units, against the stretch, next open: 5.6 / 5.0 / 3.9 / 11995
+- **PF26** Only five sigmas | main: 5 deviations in an hour, price over $20, peers flat, t: 11.0 / 3.0 / 7.9 / 2633
+- **PF27** Best partner, both sides stretched | main: three lists, cheap names, 3 units, opposite sides, clo: 6.8 / 4.3 / 4.5 / 6875
+- **PF28** Who made the move decides which way to trade it | moves made on exchanges, sweeps and retail, faded: 3.6 / 8.0 / 6.8 / 75510
+- **PF29** The long side only | buys only: 5.0 / 9.3 / 6.8 / 28219
+- **PF30** Small edges, one inventory
+- **PF31** Hours when nobody wants to hold | one of the two: 4.6 / 7.8 / 5.4 / 19334
+- **PF32** Stretched for ten days and again today | ten sessions and today on one side: 4.5 / 5.6 / 6.5 / 15193
+- **PF33** Heavy breakouts are the end, not the start | main: heavy breakout of ten sessions, cheap list, to the clo: 8.4 / 8.3 / 7.3 / 21107
+- **PF34** Names without informed neighbours | mostly index funds, few hedge funds: 4.2 / 9.1 / 5.2 / 14145
+- **PF35** Do not fade a style that is running | the move without its style part, faded: 3.0 / 8.3 / 5.6 / 59471
+- **PF36** One order at the close for every overnight edge | main: seven parts, 5% tails, close to open: 5.3 / 14.2 / 3.1 / 198881
+- **PF37** One order at the open for every daytime edge | out at 12:00: 4.0 / 3.5 / 8.0 / 200892
+- **PF38** Day and night share one position
+- **PF39** Retail frenzies are carried overnight, then sold | over 3x: 10.4 / 4.9 / 5.4 / 14003
+- **PF40** Crowded losers through the night, with crowding known before 2018 | main: crowded by three measures and down, sold: 3.5 / 3.5 / 5.6 / 47085
+- **PF41** Dividend days: short the payer from open to close | pay night, over 1%, retail share above the median: 19.5 / 12.1 / 4.7 / 1670
+- **PF42** And own it for the night before | main: last close with the dividend to the ex-day open, yield: 10.6 / 5.3 / 4.6 / 2188
+- **PF43** Fade the index's pre-market move from the bell | every day: 5.9 / 2.8 / 1.9 / 1268
+- **PF44** Opening range breakouts: the threshold must be absolute | main: first 5 minutes over 10 times normal, news, first brea: 17.7 / 2.5 / 9.8 / 1520
+- **PF45** Fell eight percent since the open, not at the open | down 6%: 20.0 / 3.3 / 12.6 / 7855
+- **PF46** Every benchmark has large names that overshoot it | main: overshot the sector's jump on 2x volume, to the close: 2.1 / 0.6 / 6.8 / 999
+- **PF47** Half days: the first hour is all there is
+- **PF48** First-half-hour flow that the price has not followed | flow of the first hour, at 10:30: 9.6 / 2.3 / 7.0 / 537
+- **PF49** Retail buying: sell the last half hour, own the night | main: 2% most and least bought by retail: 4.1 / 7.3 / 2.9 / 111381
+- **PF50** Go with the sweep in the first minute of news
+- **PF51** Halts one by one
+- **PF52** The reversal score as a clock for event trades
+- **PF53** When should the daily book send its orders?
+- **PF54** Buy at the open or at the close?
+- **PF55** Leave into strength
+- **PF56** A pullback after news is a warning, not a gift
+- **PF57** Do not enter a follow when the tape is a basket | lag not explained (control): 4.8 / 8.1 / 8.1 / 47283
+- **PF58** Pay the spread only when it is narrow
+- **PF59** Earnings reaction plus stretch: which gap to join | same close: 15.4 / 3.2 / 4.0 / 7985
+- **PF60** Dealer gamma, stock by stock
+- **PF61** The gap against what options had priced
+- **PF62** Volatility is bid, the stock is asleep
+- **PF63** After the pin is pulled
+- **PF64** Take the other side of the published imbalance
+- **PF65** And the opening one
+- **PF66** The size on the bid before the cut-off
+- **PF67** One specialist, one risk limit
+- **PF68** What the lender charges
+- **PF69** Creations leave a footprint a day later
+
+## Round 5: argued by pairs, being tested now
+
+- **E-01** The regular dividend's tent: up into the pay date, down after it
+- **E-02** The dividend hunters stop buying
+- **E-03** Large mechanical cuts where a crowd had bought
+- **E-04** The convertible as one ticket
+- **E-05** Event note: the insider's first legal day
+- **E-06** Event note: the acquirer may buy its own shares again
+- **E-07** Event note: the bank took all its extra shares
+- **E-08** The lonely ex-date (a test of E-02 more than a trade)
+- **F-01** The finished run: after eight days on one side the public stops, and the stock goes its way
+- **F-02** Fade the three-deviation move where the crowd chases
+- **F-03** The dealers' run that ends
+- **F-04** Retail nights, signed by the number of orders
+- **F-05** Silence at the high
+- **F-06** The large ticket without a public
+- **F-07** The faller that retail sells: a tilt on PF45
+- **F-08** The live run in two legs
+- **F-09** The wholesaler's price improvement (to build)
+- **L-01** The jury: siblings that already trade say whether tonight's news travels
+- **L-02** The trait: clusters that pass news on. FIRST TEST
+- **L-03** Unread names in live clusters: the name's prints lag its cluster's
+- **L-04** Limit-on-open at a third of the implied move
+- **L-05** Late openers: the same trade in auctions that have not happened yet
+- **L-06** Expiry Fridays: the mornings that carry size
+- **L-07** Confirmed all night: the linked name itself never traded on the wrong side
+- **L-08** Large names grade the news, smaller names pay, at 09:33
+- **L-09** Two clocks: large names out at 09:40, small names to the close
+- **L-10** The late book against its open siblings
+- **M-01** The gate: shorts who were locked out sell when the lock ends
+- **M-02** Falls on news go on in household names only
+- **M-03** The other column: short-exempt volume on locked days
+- **M-04** Sold to you: upgrades in household stocks are an exit
+- **M-05** Own bad news of every kind, split by crowd
+- **M-06** Two borders: how the fall came, and in whose stock
+- **M-07** The lender doesn't ask: pledged shares *(needs a data build)
+- **M-08** Bid under the funds *(weakest; lost its visible leg in the final check)
+- **P5-01** The night list by limit-on-close
+- **P5-02** The turn at the open
+- **P5-03** Repeaters: one order, two trades
+- **P5-04** The auction map
+- **P5-05** Who visits this stock's opening?
+- **P5-06** The night that costs three
+- **P5-07** The frenzy's round trip
+- **P5-08** NYSE names still shut at 09:33
+- **P5-09** Auction size against expected size
+- **P5-10** The wholesaler's receipt from the trade files
+- **R-01** One score, four doors: a bad row at its first print, where nobody points at it
+- **R-02** Healed and sick: one book on the change of stock and receivables
+- **R-03** Live call against dead call
+- **R-04** The note is a certificate
+- **R-05** The other warehouse: people hired for sales that did not come
+- **R-06** Twenty minutes late
+- **R-07** The unfair comparison
+- **R-08** The cover page in May
+- **R-09** The bell in the middle of the call
+- **R-10** Defending the call: his number fell and his pride did not
+- **S-01** Short the noticed stock, but only if its price was moved
+- **S-02** Who bought the rise (T1)
+- **S-03** The bill for the night, where the receipt is high (A1)
+- **S-04** The control is the hedge (X1)
+- **S-05** One crowd, two auctions: decide at 09:25 whether to sell once or twice (W1)
+- **S-06** The dealer who had to buy (R2)
+- **S-07** The crowd's common mornings (Z1)
+- **S-08** The hedge at the bell (A3)
+- **S-09** The last unrestricted order (P1)
+- **S-10** Broken levels on moved days, falls only (J1)
+- **S-11** A dealer's receipt as a small vote on trades that already pay
+- **S-12** Two execution rules for every open-to-close trade
+- **W-01** Nameless movers: the neighbour moved and nobody knows why
+- **W-02** Signed prices: the second day after a bid or an offering
+- **W-03** What a quiet stock should be worth, given everything that moved
+- **W-04** The rehearsed filing
+- **W-05** The hedge that has to be bought back: convertibles and their warrants
+- **W-06** The insider's round number
+- **W-07** True and untrue followers: an exit by kind of source
+- **W-08** The machine that prints the opening
+- **W-09** Months nobody has seen, only where two graphs agree
+- **W-10** A waiting order for the session's fallers
