@@ -311,3 +311,17 @@ Correlation of daily profit / share of name-days on the same side. Everything no
 | Alone | LW-01, FI-13, FI-07 (cousin of EV117), LD-12, UD-02, UD-03, BG-02 (0.20 with TS27), AF-03 by dose, E-01, P5-01 | |
 
 So two dozen passes are about fourteen different trades. A check on 2022-2023 should take one version per family. (Script: `r6/tools/overlap.py`; FA-03 and the event-day cuts aren't in it.)
+
+## The first night of a ticket opened in the session (BL-02)
+
+Trades opened during the day on a results call or an insider's form, kept over night instead of sold at the close. Only the added night is priced.
+
+| | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| Tickets that still stand at 15:40 | 11.2 / 5.7 | **20.1 / 5.4** | 1,291 | 15.8 | 4.8 | **meets** 6 gross and 5 over calls that ended by the open (+19.8, t 3.5); every year positive |
+| - its shorts, counted as a gain | 19.3 / 3.7 | 3.2 / 0.5 | 392 | | 5.0 | **misses** 8 |
+| Tickets that fail the test | 6.5 / 2.3 | 12.9 / 3.2 | 670 | 9.1 | 4.8 | the test itself isn't shown (+7.2, t 1.3) |
+| Calls over by the open | -0.2 / -0.1 | 0.3 / 0.1 | 1,430 | -5.6 | 4.6 | control |
+
+One part of three is missed, and it is the part LW-01 is weak in as well: shorts made nothing in 2020 and 2021. It isn't a new trade (every call ticket has LW-01's signal, the insiders' night is FI-02's), but it says
+again, on trades chosen in another way, that the night after a call goes on and the night after an early-morning one doesn't. In practice: don't sell at the close what LW-01 or FI-02 buys that evening.
