@@ -55,6 +55,10 @@ costs (gross), the t-statistic, and the modelled cost. "Ex-6" is the gross resul
 | EA-04 repaired: the company held its results call during the session; the day's move followed from the closing auction to the next open | 13.2 / 10.7 | **12.9 / 5.2** | 3,395 | 10.9 | 4.2 | **passes** (7; 6 over control: +11.6, t 4.0; ranks 1-1000 over cost: 9.7 and 11.9) |
 | EA-07 with TR-04: resting order against the drift before a call, kept to the close if the call agrees | 24.7 / 5.1 | 6.7 / 1.0 | 1,828 | -0.4 | 10.1 | **fails** (13; ranks 1-1000 over 12: -0.5 and -5.6) |
 | EA-01: the results call confirms the day, followed from minute 30 | 32.7 / 5.2 | 5.3 / 0.7 | 1,055 | -3.0 | 10.5 | **fails** (14; ranks 1-1000 over 8) |
+| BG-02: limit order in the opening auction far from the fair price, quiet stocks of ranks 1-200, out at 10:15 | 14.6 / 3.6 | **14.0 / 2.3** | 1,151 | 5.4 | 6.3 | **trade passes** (8; t over 2); its story fails (busy stocks 15.5) |
+| - the same, nearer the fair price (1.5 deviations) | 9.2 / 5.6 | **8.0 / 3.6** | 4,795 | 5.4 | 5.9 | passes (6.5; t over 2.5), but leaves 2 after costs |
+| UD-03: takeover targets bought in the opening auction, 12 bp under fair, sold at the close | 13.2 / 9.7 | **11.5 / 4.8** | 1,035 | 8.7 | 2.4 | **passes** (7; t over 3); calm stocks without a deal 4.7, now under half |
+| EV60 turned round: evening results move followed to 10:00 | 47.3 / 6.7 | 17.8 / 1.6 | 1,453 | 5.5 | 10.9 | **fails** (25; t over 2.5) |
 | FH-06r: heavy closing auction not yet repaid, faded from the open to 10:30 | 13.4 / 4.2 | 6.2 / 1.3 | 1,551 | -1.4 | 6.9 | **fails** (8; t over 2) |
 
 - NW-01 is the cleanest result of the round so far: every year positive, both size groups, far above the same bursts without a form.
@@ -63,6 +67,8 @@ costs (gross), the t-statistic, and the modelled cost. "Ex-6" is the gross resul
   hold the stock from the minute after the form to the next close.
 - UD-02 is new, small and steady: every year positive in both periods, but only 20 to 30 mornings a year. The model's cost is that of
   the stock before the deal; ten such mornings with quotes suggest about 4.
+- UD-03 is steady but tiny: about $8,400 a fill, 220 a year.
+- BG-02 held to the closing auction made 17.9 at 3.7 (t 2.1): cheaper than leaving at 10:15. It is a cousin of TS27, which is in the book.
 - **NW-01 and FI-02 are not new trades.** They trade the forms of EV110, which is in the book and had its 2022-2023 check
   (bought a minute after the form: to the close, and three sessions). New are the cleaner list of forms (no plans, late forms,
   off-market prices or duplicates), the size limit that lets the trade pay its cost, and the entry in the closing auction, which
