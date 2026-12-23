@@ -1,6 +1,10 @@
-import numpy as np
+from dataclasses import replace
+from types import SimpleNamespace
 
-from veyra.research import combine
+import numpy as np
+import pytest
+
+from veyra.research import backtest, combine, exec1530
 
 
 def test_prox_matches_brute_force():
@@ -95,3 +99,55 @@ def test_target_stops_at_the_last_row():
                        np.zeros((R, N), np.int16), 5, 39)  # fmt: skip
     assert np.isfinite(y[34]).any()
     assert np.isnan(y[35:]).all()
+
+
+def _book_world():
+    """A small panel with a cost model, and a random book on it."""
+    rng = np.random.default_rng(5)
+    T, N = 80, 30
+    p = SimpleNamespace(
+        ret=rng.normal(0, 0.01, (T, N)), suspect=np.zeros((T, N), bool),
+        dates=np.datetime64("2015-01-01") + np.arange(T),
+    )  # fmt: skip
+    cm = {"spread": np.full((T, N), 2e-4), "impact": np.full((T, N), 1e-6)}
+    W = rng.normal(size=(T, N))
+    W /= np.abs(W).sum(axis=1, keepdims=True)
+    expo = (np.zeros((T, N)), np.zeros((T, N), np.int16), np.zeros((T, N)))
+    return p, cm, W, expo
+
+
+def test_assess_charges_impact_at_the_books_own_fund_size(monkeypatch):
+    p, cm, W, expo = _book_world()
+    rows = slice(0, len(W))
+    for aum in (10e6, combine.Config().aum):
+        got = combine.assess(W, p, 0, rows, cm, expo, aum=aum)
+        want = backtest.run(W, p.ret, p.dates, suspect=p.suspect, aum=aum, **cm)
+        assert got["cost_model_ann"] == pytest.approx(want.cost.mean() * backtest.TRADING_DAYS)
+        late = backtest.run(W, p.ret, p.dates, suspect=p.suspect, aum=aum, lag=1, **cm)
+        assert got["sharpe_net_model_lag1"] == pytest.approx(backtest.sharpe(late.net))
+
+
+@pytest.mark.parametrize("module", [combine, exec1530])
+def test_run_config_assesses_at_the_configs_aum(module, tmp_path, monkeypatch):
+    p, cm, W, expo = _book_world()
+    ctx = SimpleNamespace(sic=expo[1])
+    seen = []
+    monkeypatch.setattr(module, "OUT_DIR", tmp_path)
+    if module is combine:
+        monkeypatch.setattr(combine.panel, "cached", lambda: p)
+        monkeypatch.setattr(combine, "Ctx", lambda p, start_row: ctx)
+        monkeypatch.setattr(combine, "_inputs", lambda *a: None)
+        monkeypatch.setattr(combine.costs, "model", lambda p: cm)
+    else:
+        s = {"p1530": p, "ctx": ctx, "pnl": {"close": p}, "cm": cm}
+        monkeypatch.setattr(exec1530, "_setup", lambda: s)
+        monkeypatch.setattr(exec1530, "inputs", lambda *a: None)
+    monkeypatch.setattr(combine, "_window_rows", lambda p, w: (0, 0, len(W) - 1))
+    monkeypatch.setattr(combine, "calibrate", lambda *a: (1.0, W))
+    monkeypatch.setattr(module.risk, "exposure", lambda *a: expo[0])
+    monkeypatch.setattr(combine, "assess", lambda *a, aum: seen.append(aum) or {})
+    np.save(tmp_path / "f.npy", W)
+    cfg = replace(combine.Config(), aum=10e6)
+    args = (cfg, "is") if module is combine else (cfg, "close", "is")
+    module._run_config(*args, str(tmp_path / "f.npy"))
+    assert seen == [10e6]

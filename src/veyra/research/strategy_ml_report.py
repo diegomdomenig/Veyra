@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,12 @@ def _best(lib: pl.DataFrame, col: str, prefix: str, extra: tuple[str, ...] = ())
                     pl.col(col).alias(f"{col}_best"), *extra))  # fmt: skip
 
 
+def _search(s: sm.Spec) -> str:
+    """What a grid of settings is searched on: points are compared within one search only."""
+    return (f"target {s.target_neutral}, features {s.features_tag()}, sample {s.sample:g}, "
+            f"tested from {s.first_test_year}")  # fmt: skip
+
+
 def summary(df: pl.DataFrame) -> pl.DataFrame:
     """One row per setting over the in-sample test years, with its settings as columns."""
     is_ = df.filter(pl.col("period") == "is")
@@ -54,11 +61,13 @@ def summary(df: pl.DataFrame) -> pl.DataFrame:
            .join(_best(lib, "sr_gross", "gross"), on="label", how="left")
            .join(_best(lib, "sr_net", "net", ("turnover", "cost_ann", "names")), on="label",
                  how="left"))  # fmt: skip
-    params = [sm.Spec.from_json(s).settings for s in out["spec"]]
+    specs = [sm.Spec.from_json(s) for s in out["spec"]]
+    params = [s.settings for s in specs]
     keys = sorted({k for p in params for k in p})
     return out.with_columns(
         [pl.Series(k, [p.get(k) for p in params], dtype=pl.Float64) for k in keys]
-        + [pl.col("label").str.replace(r"_s\d+$", "").alias("setting")]
+        + [pl.col("label").str.replace(r"_s\d+$", "").alias("setting"),
+           pl.Series("search", [_search(s) for s in specs], dtype=pl.String)]
     )  # fmt: skip
 
 
@@ -68,6 +77,8 @@ def neighbourhood(grid: pl.DataFrame, axes: list[str], col: str) -> np.ndarray:
     levels = {a: sorted(set(grid[a].to_list())) for a in axes}
     idx = {tuple(levels[a].index(v) for a, v in zip(axes, r, strict=True)): i
            for i, r in enumerate(grid.select(axes).iter_rows())}  # fmt: skip
+    if len(idx) != grid.height:
+        raise ValueError(f"{grid.height - len(idx)} grid points occur twice: several searches")
     vals = grid[col].to_numpy()
     out = np.full(len(vals), np.nan)
     for pos, i in idx.items():
@@ -84,7 +95,7 @@ def neighbourhood(grid: pl.DataFrame, axes: list[str], col: str) -> np.ndarray:
 
 def _grid(summ: pl.DataFrame, horizon: int) -> pl.DataFrame:
     """Seed-0 XGBoost points of the coarse grid at ``horizon`` (other settings at the
-    centre), with the neighbourhood average of every metric."""
+    centre), with the neighbourhood average of every metric. ``summ``: one search only."""
     axes = list(sm.XGB_COARSE)
     others = {k: v for k, v in sm.XGB_CENTRE.items() if k not in axes}
     g = summ.filter((pl.col("model") == "xgb") & (pl.col("horizon") == horizon)
@@ -199,7 +210,7 @@ def _trials() -> list[str]:
 def write(results: Path | None = None, out: Path | None = None) -> Path:
     df = sm.load_results(results)
     if df.is_empty():
-        raise FileNotFoundError("no strategy-1 results on the current panel")
+        raise FileNotFoundError("no strategy-1 results on the current panel and scores")
     summ = summary(df)
     out = out or REPORT
     first = sorted({json.loads(s)["first_test_year"] for s in summ["spec"]})
@@ -224,15 +235,18 @@ def write(results: Path | None = None, out: Path | None = None) -> Path:
     ).sort("horizon", "model", "seed")  # fmt: skip
     L += _summary_table(base)
     tops: list[str] = []
-    for H in sorted(set(summ["horizon"].to_list())):
-        g = _grid(summ, H)
+    searches = sorted(set(summ["search"].to_list()))
+    for H, search in product(sorted(set(summ["horizon"].to_list())), searches):
+        one = summ.filter(pl.col("search") == search)
+        g = _grid(one, H)
         if g.is_empty():
             continue
-        L += ["", f"## XGBoost coarse grid, horizon {H} (seed 0)", ""]
+        which = f": {search}" if len(searches) > 1 else ""
+        L += ["", f"## XGBoost coarse grid, horizon {H} (seed 0){which}", ""]
         for m, name in METRICS.items():
             L += [f"**{name}**: value (neighbourhood average)", "", *_grid_table(g, m), ""]
-        oat = summ.filter((pl.col("model") == "xgb") & (pl.col("horizon") == H)
-                          & (pl.col("seed") == 0) & ~pl.col("label").is_in(g["label"].to_list()))  # fmt: skip
+        oat = one.filter((pl.col("model") == "xgb") & (pl.col("horizon") == H)
+                         & (pl.col("seed") == 0) & ~pl.col("label").is_in(g["label"].to_list()))  # fmt: skip
         L += ["### One-at-a-time moves from the centre", "", *_summary_table(oat)]
         top = g.sort("sr_net_best_nb", descending=True, nulls_last=True).head(TOP)["label"]
         tops += top.to_list()

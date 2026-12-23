@@ -376,6 +376,44 @@ def _by(pnl: pl.DataFrame, every: str) -> pl.DataFrame:
     )
 
 
+# --------------------------------------------------------------------------- the holdout
+
+
+def require_holdout(allow_ho: bool) -> None:
+    """``PermissionError`` unless the holdout is open (``VEYRA_HOLDOUT=open``) and allowed."""
+    if not config.HOLDOUT_OPEN:
+        raise PermissionError("the holdout is sealed: run with VEYRA_HOLDOUT=open")
+    ph.require("ho", allow_ho)
+
+
+def log_holdout(
+    name: str, *, is_net: float, frozen_is: float, gross: float, net: float,
+    lag1: float | None, turnover: float, by_year: dict[int, float],
+) -> None:  # fmt: skip
+    """Append one strategy's run on the holdout to ``HOLDOUT_LOG`` (with its header when new):
+    Sharpe ratios (``is_net`` in-sample, beside the value it was frozen with; ``lag1`` None
+    where not computed), daily turnover and the net Sharpe of each holdout year."""
+    years = " ".join(f"{y}:{sr:.2f}" for y, sr in by_year.items())
+    line = (
+        f"| {datetime.now(UTC):%Y-%m-%d %H:%M} | {name} | {ph.commit()} | "
+        f"{is_net:.2f} (frozen {frozen_is:.2f}) | {gross:.2f} | **{net:.2f}** | "
+        f"{'-' if lag1 is None else f'{lag1:.2f}'} | {100 * turnover:.1f}% | {years} |"
+    )
+    if not HOLDOUT_LOG.exists():
+        HOLDOUT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        HOLDOUT_LOG.write_text(
+            f"# Holdout log ({P.HOLDOUT_START} onwards, top {config.UNIVERSE_SIZE})\n\n"
+            "Every strategy run on the holdout, one line each. Net under the cost model; "
+            "by year: net Sharpe.\n\n"
+            "| when (UTC) | name | commit | IS net | HO gross | **HO net** | HO lag1 | "
+            "turnover | by year (net) |\n|---|---|---|---|---|---|---|---|---|\n",
+            encoding="utf-8",
+        )  # fmt: skip
+    with HOLDOUT_LOG.open("a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+    log.info("holdout logged: %s", line)
+
+
 # --------------------------------------------------------------------------- composite runs
 
 
@@ -439,9 +477,7 @@ def run_composite(name: str, allow_ho: bool = False) -> Path:
     # its in-sample statistics cover 2022-2023: a confirmation view (decision 9)
     views.log_view("strategies.composite", name, "is", allow_ho=bool(allow_ho))
     if allow_ho:
-        if not config.HOLDOUT_OPEN:
-            raise PermissionError("the holdout is sealed: run with VEYRA_HOLDOUT=open")
-        ph.require("ho", allow_ho)
+        require_holdout(allow_ho)
         return _run_holdout(name, cs)
     res = _composite_run(cs, ("is",))
     got = res["is"]["sharpe_net_model"]
@@ -482,29 +518,12 @@ def _run_holdout(name: str, cs: CompositeStrategy) -> Path:
     write_parquet_atomic(pnl, OUT_DIR / f"pnl_ho_{name}.parquet")
     years = pnl["date"].dt.year()
     yrs = sorted(y for y in set(years.to_list()) if y >= P.HOLDOUT_START.year)
-    by_year = " ".join(
-        f"{y}:{_sr(pnl['net_model'].filter(years == y).to_numpy()):.2f}" for y in yrs
-    )
     ho = res["ho"]
-    line = (
-        f"| {datetime.now(UTC):%Y-%m-%d %H:%M} | {name} | {ph.commit()} | "
-        f"{got:.2f} (frozen {cs.is_net_model:.2f}) | "
-        f"{ho['sharpe_gross']:.2f} | **{ho['sharpe_net_model']:.2f}** | {ho['sharpe_lag1']:.2f} | "
-        f"{100 * ho['turnover']:.1f}% | {by_year} |"
+    log_holdout(
+        name, is_net=got, frozen_is=cs.is_net_model, gross=ho["sharpe_gross"],
+        net=ho["sharpe_net_model"], lag1=ho["sharpe_lag1"], turnover=ho["turnover"],
+        by_year={y: _sr(pnl["net_model"].filter(years == y).to_numpy()) for y in yrs},
     )  # fmt: skip
-    if not HOLDOUT_LOG.exists():
-        HOLDOUT_LOG.parent.mkdir(parents=True, exist_ok=True)
-        HOLDOUT_LOG.write_text(
-            f"# Holdout log ({P.HOLDOUT_START} onwards, top {config.UNIVERSE_SIZE})\n\n"
-            "Every strategy run on the holdout, one line each. Net under the cost model; "
-            "by year: net Sharpe.\n\n"
-            "| when (UTC) | name | commit | IS net | HO gross | **HO net** | HO lag1 | "
-            "turnover | by year (net) |\n|---|---|---|---|---|---|---|---|---|\n",
-            encoding="utf-8",
-        )  # fmt: skip
-    with HOLDOUT_LOG.open("a", encoding="utf-8") as fh:
-        fh.write(line + "\n")
-    log.info("holdout logged: %s", line)
     return write_composite_report(name, cs, res)
 
 

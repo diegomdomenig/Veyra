@@ -4,7 +4,10 @@ library's timing, nothing after 2023 is read, and the borrow rules hold."""
 
 from __future__ import annotations
 
+import os
 import re
+import threading
+import time
 from dataclasses import replace
 from datetime import date
 from types import SimpleNamespace
@@ -14,7 +17,7 @@ import polars as pl
 import pytest
 
 from veyra import config
-from veyra.research import borrow, combine, evaluate, library
+from veyra.research import borrow, combine, evaluate, library, strategies
 from veyra.research import strategy_ml as sm
 from veyra.research.alphas import Ctx
 from veyra.research.panel import Panel
@@ -396,6 +399,7 @@ def sm_report():
 def test_search_records_trials_results_and_report(world, tmp_path, monkeypatch):
     p, ctx, sd = world
     d = _data(p, ctx, sd)
+    monkeypatch.setattr(library, "SCORES_DIR", sd)  # where the results look for the scores
     monkeypatch.setattr(sm, "XGB_CENTRE", SMALL_XGB)
     monkeypatch.setattr(sm, "XGB_COARSE", {"max_depth": (1, 2), "n_estimators": (10, 30),
                                            "min_child_weight": (50,)})  # fmt: skip
@@ -429,3 +433,113 @@ def test_search_records_trials_results_and_report(world, tmp_path, monkeypatch):
     assert pl.read_parquet(evaluate.RUNS_PATH).height == 9
     monkeypatch.setattr(evaluate, "current_panel", lambda: "rebuilt")
     assert not sm.done() and not sm.result_specs()  # a rebuilt panel starts a new search
+
+
+# --------------------------------------------------------------------------- results and forecasts
+
+
+def test_results_appended_at_the_same_time_are_all_kept(monkeypatch):
+    """Two runs appending at once: neither loses the other's rows, and a reader waits."""
+    real = evaluate.write_parquet_atomic
+
+    def slow(df, path):  # widens the gap between the read and the write
+        time.sleep(0.02)
+        real(df, path)
+
+    monkeypatch.setattr(evaluate, "write_parquet_atomic", slow)
+    errors = []
+
+    def work(k):
+        try:
+            for i in range(6):
+                sm.append_results(pl.DataFrame({"run": [k], "i": [i], "panel": ["synthetic"]}))
+                sm.load_results()
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert pl.read_parquet(sm.RESULTS).select("run", "i").n_unique() == 12
+
+
+def test_rescored_features_make_forecasts_and_results_old(tmp_path, monkeypatch):
+    p, ctx, sd = _world(tmp_path)
+    monkeypatch.setattr(library, "SCORES_DIR", sd)
+    spec = _spec("ew")
+    d = _data(p, ctx, sd)
+    f = sm.forecast_of(d, spec)
+    sm.append_results(sm.evaluate_setting(d, spec, f))
+    assert (spec.label(), "ic") in sm.done()
+    assert np.array_equal(sm.forecast_of(_data(p, ctx, sd), spec), f, equal_nan=True)
+
+    rng = np.random.default_rng(9)
+    library.save_score("sig", rng.normal(size=p.ret.shape).astype(np.float32), ctx, scores_dir=sd)
+    st = (sd / "sig.npz").stat()
+    os.utime(sd / "sig.npz", ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))  # a coarse clock
+    assert not sm.done() and not sm.result_specs()
+    d = _data(p, ctx, sd)
+    new = sm.forecast_of(d, spec)
+    assert np.array_equal(new, sm.fit_predict(d, spec), equal_nan=True)
+    assert not np.array_equal(new, f, equal_nan=True)
+
+    sm.append_results(sm.evaluate_setting(d, spec, new))
+    assert (spec.label(), "ic") in sm.done()
+    rows = pl.read_parquet(sm.RESULTS)
+    rows.with_columns(scores=pl.lit(None, pl.String)).write_parquet(sm.RESULTS)
+    assert not sm.done()  # no stamp: old
+    rows.drop("scores").write_parquet(sm.RESULTS)
+    assert not sm.done() and not sm.result_specs()  # a file from before the stamp
+
+
+def test_grids_of_different_searches_are_kept_apart(world, tmp_path, monkeypatch):
+    """Two targets searched on one grid: each has its own tables, averaged over its own
+    neighbours; one mixed grid is refused."""
+    p, ctx, sd = world
+    monkeypatch.setattr(library, "SCORES_DIR", sd)
+    monkeypatch.setattr(sm, "XGB_CENTRE", SMALL_XGB)
+    monkeypatch.setattr(sm, "XGB_COARSE", {"max_depth": (1, 2), "n_estimators": (10, 30),
+                                           "min_child_weight": (50,)})  # fmt: skip
+    kw = {"first_test_year": 2014, "sample": 0.5, "features": tuple(NAMES)}
+    plan = [s for tn in ("industry", "industry+style")
+            for s in sm.xgb_plan((1,), sm.XGB_CENTRE, sm.XGB_COARSE, (), target_neutral=tn, **kw)]
+    stamp = sm.scores_stamp(NAMES)
+    for i, s in enumerate(plan):
+        for book, h in (("ic", None), ("lib_h0", 0.0)):
+            row = {"period": "is", "halflife": h, "ic_mean": 0.01, "ic_t": 1.0, "sr_gross": i + 1.0,
+                   "sr_net": float(i), "turnover": 0.1, "cost_ann": 0.01,
+                   "borrow_ann": 0.0, "names": 100.0}  # fmt: skip
+            for period in ("is", "2014"):
+                sm.append_results(sm._rows_frame(s, book, [row | {"period": period}])
+                                  .with_columns(scores=pl.lit(stamp)))  # fmt: skip
+    rep = sm_report()
+    summ = rep.summary(sm.load_results())
+    assert summ.height == 8 and summ["search"].n_unique() == 2
+    with pytest.raises(ValueError, match="twice"):
+        rep._grid(summ, 1)
+    for _, one in summ.group_by("search"):
+        g = rep._grid(one, 1)
+        nb = g["sr_net_best_nb"].to_numpy()
+        assert len(nb) == 4 and np.isfinite(nb).all()
+        lo = g["sr_net_best"].min()
+        assert (nb >= lo).all() and (nb <= lo + 3).all()  # only its own points
+    text = rep.write(out=tmp_path / "report.md").read_text(encoding="utf-8")
+    for tn in ("industry", "industry+style"):
+        assert f"horizon 1 (seed 0): target {tn}, " in text
+
+
+def test_holdout_log_line_is_the_shared_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(strategies, "HOLDOUT_LOG", tmp_path / "log.md")
+    monkeypatch.setattr(strategies.ph, "commit", lambda: "abc1234")
+    st = [{"period": k, "sr_gross": g, "sr_net": n, "turnover": 0.1234}
+          for k, g, n in (("is", 2.0, 1.111), ("2023", 9.0, 9.0), ("ho", 1.5, 0.755),
+                          ("2024", 1.0, 0.5), ("2025", 1.0, -0.25))]  # fmt: skip
+    sm._log_holdout("made_up", st, 1.2)
+    sm._log_holdout("made_up", st, None)
+    a, b = (tmp_path / "log.md").read_text(encoding="utf-8").splitlines()[-2:]
+    tail = "| 1.50 | **0.76** | - | 12.3% | 2024:0.50 2025:-0.25 |"
+    assert a.endswith(f"| made_up | abc1234 | 1.11 (frozen 1.20) {tail}")
+    assert b.endswith(f"| made_up | abc1234 | 1.11 (frozen nan) {tail}")

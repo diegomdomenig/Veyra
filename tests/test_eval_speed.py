@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import numpy as np
 import pytest
 from scipy.stats import spearmanr
@@ -417,3 +419,33 @@ def test_each_alpha_is_recorded_as_it_finishes_and_failures_are_skipped(monkeypa
     assert recorded == ["ev_a1", "ev_b1", "ev_b3"]  # recorded one by one, b2 skipped
     assert [n for n, ev, err in out if err] == ["b2"]
     assert len(evicted) >= 2  # after each idea
+
+
+def _add(x, y):
+    return x + y
+
+
+def test_fingerprint_sees_every_part_of_a_function():
+    """The walk keeps the temporary objects it meets alive: a freed one's id, used again by
+    the next, made the second partial or object array look already seen."""
+
+    def build(a, b):
+        f, g = partial(_add, a), partial(_add, b)
+        x, y = np.array([a, "s"], dtype=object), np.array([b, "s"], dtype=object)
+        return lambda v: (f(v), g(v), x, y)
+
+    base = evaluate.fn_fingerprint(build(1, 2))
+    assert evaluate.fn_fingerprint(build(1, 2)) == base
+    assert evaluate.fn_fingerprint(build(1, 3)) != base
+    assert evaluate.fn_fingerprint(build(3, 2)) != base
+
+    def partials(b):
+        f, g = partial(_add, 1), partial(_add, b)
+        return lambda v: (f(v), g(v))
+
+    def arrays(b):
+        x, y = np.array([1, "s"], dtype=object), np.array([b, "s"], dtype=object)
+        return lambda: (x, y)
+
+    for make in (partials, arrays):
+        assert evaluate.fn_fingerprint(make(2)) != evaluate.fn_fingerprint(make(3)), make

@@ -640,7 +640,14 @@ def evaluate(
 
     The headline neutralisation is ``neutral_pair(a)[0]`` (``a.neutral`` for a registered
     alpha). With ``two_way`` (None: ``two_way_default(a)``) the alpha is evaluated under the
-    other one too, returned as ``.other``."""
+    other one too, returned as ``.other``.
+
+    ``p`` gives the returns the books earn (P&L, Sharpe ratios, turnover, costs, attribution
+    by name, side and size). The ICs and their decay, the market, and the momentum, reversal
+    and style factor returns come from the context's own panel (``ctx.p``). They are one
+    panel in the library, but not in ``exec1530`` and the 15:30 strategies, where ``p`` holds
+    the fill returns and ``ctx.p`` runs 15:30 to 15:30: there the ICs do not depend on the
+    fill."""
     headline, _ = neutral_pair(a)
     if headline != a.neutral:  # a style thesis built with a styled neutral by hand
         a, x = replace(a, neutral=headline), None
@@ -744,11 +751,7 @@ def _evaluate(
     if packed is not None:
         liq = packed.gather(liq)
     by_size = {}
-    for name, (a_, b_) in {
-        "low": (-0.51, -1 / 6),
-        "mid": (-1 / 6, 1 / 6),
-        "high": (1 / 6, 0.51),
-    }.items():
+    for name, (a_, b_) in SIZE_BUCKETS.items():
         ic = rank_ic(xw, None, (liq >= a_) & (liq < b_), x_index=x_index, fwd_index=fwd(1))
         by_size[name] = float(np.nanmean(ic))
     del xw, x_index, liq
@@ -1000,11 +1003,13 @@ def _ours(module: str | None) -> bool:
     return bool(module) and (module == "__main__" or module.split(".")[0] in ("veyra", "tests"))
 
 
-def _fingerprint(v, h, seen: set[int], depth: int = 0) -> None:
+def _fingerprint(v, h, seen: dict[int, object], depth: int = 0) -> None:
     """Feed a stable description of ``v`` into the hash ``h``: functions by their code,
     defaults, closure values, the source of their module and the functions and modules of
     ours they reference; arrays by content; containers and dataclasses recursively; other
-    objects by type and repr (memory addresses removed)."""
+    objects by type and repr (memory addresses removed). ``seen``: the objects met so far by
+    id, kept alive for the whole walk: a temporary one freed early could hand its id to the
+    next, which would then be skipped as seen."""
     if depth > 12:
         h.update(b"<deep>")
         return
@@ -1014,7 +1019,7 @@ def _fingerprint(v, h, seen: set[int], depth: int = 0) -> None:
     if id(v) in seen:
         h.update(b"<seen>")
         return
-    seen.add(id(v))
+    seen[id(v)] = v
     d = depth + 1
     if inspect.ismodule(v):
         h.update(f"module:{v.__name__}:".encode())
@@ -1107,7 +1112,7 @@ def fn_fingerprint(fn) -> str:
     variants with other parameters differ), the source of its module, and, recursively, the
     functions and modules of ours it reads as globals (so a changed helper changes it)."""
     h = hashlib.sha1()
-    _fingerprint(fn, h, set())
+    _fingerprint(fn, h, {})
     return h.hexdigest()
 
 

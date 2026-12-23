@@ -345,17 +345,19 @@ def calibrate(
 
 def assess(
     W: np.ndarray, p: panel.Panel, lo: int, rows: slice, cm: dict[str, np.ndarray],
-    exposures: tuple[np.ndarray, np.ndarray, np.ndarray],
+    exposures: tuple[np.ndarray, np.ndarray, np.ndarray], *, aum: float,
 ) -> dict:  # fmt: skip
-    """Backtests of the book at 5 bps and under the cost model, plus diagnostics. ``W`` is on
-    rows lo..; ``rows`` selects the evaluation window within it."""
+    """Backtests of the book at 5 bps and under the cost model ``cm`` at ``aum`` (the fund size
+    the book was optimised for, ``Config.aum``), plus diagnostics. ``W`` is on rows lo..;
+    ``rows`` selects the evaluation window within it."""
     T, N = p.ret.shape
     full = np.zeros((T, N))
     full[lo : lo + W.shape[0]] = W
     d0, d1 = p.dates[lo + rows.start], p.dates[lo + rows.stop - 1]
     flat = backtest.run(full, p.ret, p.dates, suspect=p.suspect).window(d0, d1)
-    model = backtest.run(full, p.ret, p.dates, suspect=p.suspect, **cm).window(d0, d1)
-    lag1 = backtest.run(full, p.ret, p.dates, suspect=p.suspect, lag=1, **cm).window(d0, d1)
+    kw = {"suspect": p.suspect, "aum": aum, **cm}
+    model = backtest.run(full, p.ret, p.dates, **kw).window(d0, d1)
+    lag1 = backtest.run(full, p.ret, p.dates, lag=1, **kw).window(d0, d1)
     Wr = W[rows]
     gross = np.abs(Wr).sum(axis=1)
     beta, sic, size = exposures
@@ -466,7 +468,7 @@ def _run_config(cfg: Config, window: str, fpath: str) -> dict:
     lam, W = calibrate(inp, cfg, rows)
     expo = (risk.exposure(ctx, "beta")[a : b + 1], ctx.sic[a : b + 1],
             risk.exposure(ctx, "size")[a : b + 1])  # fmt: skip
-    s = assess(W, p, lo, rows, costs.model(p), expo)
+    s = assess(W, p, lo, rows, costs.model(p), expo, aum=cfg.aum)
     s.update(lam=lam, seconds=round(time.time() - t0, 1), cfg=asdict(cfg), label=cfg.label())
     np.save(OUT_DIR / f"weights_{cfg.label()}.npy", W.astype(np.float32))
     return s

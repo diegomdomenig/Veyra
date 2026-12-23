@@ -112,3 +112,21 @@ def test_holdout_run_refused_when_sealed():
     name = next(iter(strategies.COMPOSITE_STRATEGIES))
     with pytest.raises(PermissionError, match="sealed"):
         strategies.run_composite(name, allow_ho=True)
+
+
+def test_holdout_log_has_one_header_and_a_line_per_run(tmp_path, monkeypatch):
+    path = tmp_path / "logs" / "holdout.md"
+    monkeypatch.setattr(strategies, "HOLDOUT_LOG", path)
+    monkeypatch.setattr(strategies.ph, "commit", lambda: "abc1234")
+    kw = {"is_net": 1.0, "frozen_is": 1.004, "gross": 2.0, "net": 0.5, "turnover": 0.1,
+          "by_year": {2024: 0.25, 2025: -1.0}}  # fmt: skip
+    strategies.log_holdout("one", lag1=0.75, **kw)
+    strategies.log_holdout("two", lag1=None, **kw)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    head = "| when (UTC) | name | commit | IS net | HO gross | **HO net** | HO lag1 |"
+    assert lines[0].startswith("# Holdout log (") and len(lines) == 8
+    assert lines[4] == f"{head} turnover | by year (net) |"
+    assert lines[5].count("---") == lines[4].count("|") - 1
+    end = "| 10.0% | 2024:0.25 2025:-1.00 |"
+    assert lines[6].endswith(f"| one | abc1234 | 1.00 (frozen 1.00) | 2.00 | **0.50** | 0.75 {end}")
+    assert lines[7].endswith(f"| two | abc1234 | 1.00 (frozen 1.00) | 2.00 | **0.50** | - {end}")

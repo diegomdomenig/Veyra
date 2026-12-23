@@ -354,7 +354,7 @@ def _run_config(cfg: combine.Config, fill: str, window: str, fpath: str) -> dict
     lam, W = combine.calibrate(inp, cfg, rows)
     expo = (risk.exposure(ctx, "beta")[a : b + 1], ctx.sic[a : b + 1],
             risk.exposure(ctx, "size")[a : b + 1])  # fmt: skip
-    out = combine.assess(W, pe, lo, rows, cm, expo)
+    out = combine.assess(W, pe, lo, rows, cm, expo, aum=cfg.aum)
     out.update(lam=lam, seconds=round(time.time() - t0, 1), cfg=asdict(cfg),
                label=_label(cfg, fill), fill=fill)  # fmt: skip
     np.save(OUT_DIR / f"weights_{_label(cfg, fill)}.npy", W.astype(np.float32))

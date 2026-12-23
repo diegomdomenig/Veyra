@@ -44,8 +44,9 @@ of cost-aversion ``kappa``. Both at ``AUM`` = $10M (the library default stays $1
 (``veyra.research.borrow``).
 
 Every evaluated setting is one trial in the registry (``strategy1_<...>``); the results go to
-``OUT_DIR`` as parquet (stamped with the panel; a rebuilt panel starts afresh) and the report
-to ``reports/strategies/`` (``strategy_ml_report``).
+``OUT_DIR`` as parquet and the report to ``reports/strategies/`` (``strategy_ml_report``).
+Results and saved forecasts carry the panel and a stamp of the features' score files
+(``scores_stamp``): after a rebuilt panel or a re-scored alpha the search starts afresh.
 
 Commands (``uv run python -m veyra.research.strategy_ml <command>``), in order: ``coverage``
 (names per session by feature and year), ``plan`` (lists the XGBoost settings), ``search``
@@ -77,7 +78,18 @@ import polars as pl
 
 from veyra import config
 from veyra.ingest.storage import write_parquet_atomic
-from veyra.research import backtest, borrow, combine, evaluate, ops, ph, risk, stats, strategies
+from veyra.research import (
+    backtest,
+    borrow,
+    combine,
+    evaluate,
+    ops,
+    ph,
+    risk,
+    slots,
+    stats,
+    strategies,
+)
 from veyra.research import panel as P
 from veyra.research.alphas import Ctx
 
@@ -85,6 +97,7 @@ log = logging.getLogger(__name__)
 
 OUT_DIR = P.research_dir() / "strategy1"
 RESULTS = OUT_DIR / "results.parquet"
+RESULTS_LOCK = "strategy1"  # ``slots.registry_lock`` held while the results file is read or written
 AUM = 10e6  # strategy 1's fund size (owner, 2026-12-19)
 HALFLIVES = (0, 2, 5, 10, 20)
 BOOK_NEUTRAL = "industry+style"  # the library headline: industry, market and core styles
@@ -212,6 +225,7 @@ class Data:
                  scores_dir: Path | None = None):  # fmt: skip
         self.p, self.ctx, self.names, self.lo, self.hi = p, ctx, list(names), lo, hi
         self.lay = ops.Packed(ctx.univ[lo : hi + 1])
+        self.scores = scores_stamp(self.names, scores_dir)  # before the scores are read
         self.Z = load_features(self.names, ctx, self.lay, lo, hi, scores_dir)
         self.targets: dict[tuple[int, str], tuple[np.ndarray, np.ndarray]] = {}
         self.grams: dict[tuple[int, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
@@ -254,12 +268,6 @@ def _rows(p: P.Panel, holdout: bool) -> tuple[int, int]:
     return lo, hi
 
 
-def require_holdout(allow_ho: bool) -> None:
-    if not config.HOLDOUT_OPEN:
-        raise PermissionError("the holdout is sealed: run with VEYRA_HOLDOUT=open")
-    ph.require("ho", allow_ho)
-
-
 def setup(
     names: list[str], holdout: bool = False, allow_ho: bool = False,
     p: P.Panel | None = None, ctx: Ctx | None = None, scores_dir: Path | None = None,
@@ -267,16 +275,33 @@ def setup(
     """``Data`` on the research panel (or ``p`` and ``ctx``, for tests): in-sample rows only,
     or through the holdout with ``holdout`` (opened and allowed only)."""
     if holdout:
-        require_holdout(allow_ho)
+        strategies.require_holdout(allow_ho)
     if p is None:
-        from veyra.research import slots
-
         slots.acquire_slot()
         p = combine._setup()
     lo, hi = _rows(p, holdout)
     if ctx is None:
         ctx = Ctx(p, start_row=lo)
     return Data(p, ctx, names, lo, hi, scores_dir)
+
+
+def scores_stamp(names, scores_dir: Path | None = None) -> str:
+    """Short hash of the stored score files of ``names`` (name, size, modification time): an
+    alpha scored again has another stamp, although the panel is the same."""
+    from veyra.research import library
+
+    d = library.SCORES_DIR if scores_dir is None else scores_dir
+    h = hashlib.blake2b(digest_size=5)
+    for n in names:
+        path = d / f"{n}.npz"
+        if not path.exists():
+            path = d / f"{n}.npy"  # as ``library.load_score``
+        try:
+            st = path.stat()
+            h.update(f"{path.name}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+        except OSError:
+            h.update(f"{n}|missing\n".encode())
+    return h.hexdigest()
 
 
 def load_features(
@@ -703,20 +728,29 @@ def _rows_frame(spec: Spec, book: str, rows: list[dict], **extra) -> pl.DataFram
 def append_results(df: pl.DataFrame, path: Path | None = None) -> None:
     path = path or RESULTS
     path.parent.mkdir(parents=True, exist_ok=True)
-    evaluate.append_rows(path, df)
+    # read, extended and written back: two runs at once would lose each other's rows
+    with slots.registry_lock(poll=0.05, name=RESULTS_LOCK):
+        evaluate.append_rows(path, df)
 
 
 def load_results(path: Path | None = None) -> pl.DataFrame:
-    """The results computed on the current panel (``evaluate.current_panel``): a rebuilt
-    panel starts a new search."""
+    """The results computed on the current panel (``evaluate.current_panel``) from the score
+    files as they are now (``scores_stamp``): a rebuilt panel or a re-scored alpha starts a new
+    search. Rows without a stamp (before 2026-12-23) count as old."""
     path = path or RESULTS
     if not path.exists():
         return pl.DataFrame()
-    return pl.read_parquet(path).filter(pl.col("panel") == evaluate.current_panel())
+    with slots.registry_lock(poll=0.05, name=RESULTS_LOCK):  # not while a run replaces the file
+        df = pl.read_parquet(path)
+    df = df.filter(pl.col("panel") == evaluate.current_panel())
+    if "scores" not in df.columns:
+        return df.clear()
+    now = {s: scores_stamp(Spec.from_json(s).features) for s in df["spec"].unique()}
+    return df.filter(pl.col("scores") == pl.Series([now[s] for s in df["spec"]], dtype=pl.String))
 
 
 def done(path: Path | None = None) -> set[tuple[str, str]]:
-    """(label, book) pairs already in the results of the current panel."""
+    """(label, book) pairs already in the results of the current panel and scores."""
     df = load_results(path)
     if df.is_empty():
         return set()
@@ -752,7 +786,7 @@ def evaluate_setting(d: Data, spec: Spec, f: np.ndarray | None = None, record: b
     if f is None:
         f = fit_predict(d, spec)
     if keep:
-        save_forecast(spec, f)
+        save_forecast(d, spec, f)
     yz = target(d, spec.horizon, spec.target_neutral)[0]
     first_date = d.dates[first]
     frames = [_rows_frame(spec, "ic", ic_stats(d, f, yz, first, spec.horizon))]
@@ -768,17 +802,20 @@ def evaluate_setting(d: Data, spec: Spec, f: np.ndarray | None = None, record: b
     if record and best is not None:
         _record(spec, f"lib_h{best[0]:g}", best[1], books[best[0]]["date"], best[0])
     out = pl.concat(frames, how="diagonal_relaxed").with_columns(
+        scores=pl.lit(d.scores),
         seconds=pl.lit(round(time.time() - t0, 1)),
         created=pl.lit(datetime.now(UTC).isoformat(timespec="seconds")))  # fmt: skip
     return out
 
 
-def forecast_path(spec: Spec) -> Path:
-    return OUT_DIR / "forecasts" / evaluate.current_panel() / f"{spec.label()}.npy"
+def forecast_path(d: Data, spec: Spec) -> Path:
+    """The saved forecast of ``spec``, in a folder of its own per panel and score files."""
+    folder = f"{evaluate.current_panel()}_{d.scores}"
+    return OUT_DIR / "forecasts" / folder / f"{spec.label()}.npy"
 
 
-def save_forecast(spec: Spec, f: np.ndarray) -> None:
-    path = forecast_path(spec)
+def save_forecast(d: Data, spec: Spec, f: np.ndarray) -> None:
+    path = forecast_path(d, spec)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.npy")  # renamed when whole
     np.save(tmp, f)
@@ -787,13 +824,13 @@ def save_forecast(spec: Spec, f: np.ndarray) -> None:
 
 def forecast_of(d: Data, spec: Spec) -> np.ndarray:
     """The saved forecast of ``spec`` on this cube, or a new fit (then saved)."""
-    path = forecast_path(spec)
+    path = forecast_path(d, spec)
     if path.exists():
         f = np.load(path)
         if f.shape == d.lay.valid.shape:
             return f
     f = fit_predict(d, spec)
-    save_forecast(spec, f)
+    save_forecast(d, spec, f)
     return f
 
 
@@ -816,6 +853,7 @@ def evaluate_optimiser(d: Data, spec: Spec, kappas: tuple[float, ...], record: b
         log.info("%s opt k=%g: %.0fs", spec.label(), k, time.time() - t0)
     _save_pnl(spec.label() + "_opt", books)
     return pl.concat(frames, how="diagonal_relaxed").with_columns(
+        scores=pl.lit(d.scores),
         created=pl.lit(datetime.now(UTC).isoformat(timespec="seconds")))  # fmt: skip
 
 
@@ -857,7 +895,7 @@ def run_specs(d: Data, specs: list[Spec], keep: bool = False) -> None:
 
 
 def result_specs() -> dict[str, Spec]:
-    """Every setting in the results of the current panel, by label."""
+    """Every setting in the results of the current panel and scores, by label."""
     df = load_results().unique("label")
     return {r["label"]: Spec.from_json(r["spec"]) for r in df.iter_rows(named=True)}
 
@@ -882,7 +920,7 @@ def run_holdout(frozen: Path, allow_ho: bool = False) -> Path:
     ``"once"`` (the default) they stay fixed after it. Needs the opened holdout and
     ``allow_ho``; every run is logged in ``strategies.HOLDOUT_LOG``. Its scores must have
     been built on the opened panel first (``veyra alpha run`` there)."""
-    require_holdout(allow_ho)
+    strategies.require_holdout(allow_ho)
     cfg = json.loads(Path(frozen).read_text(encoding="utf-8"))
     entries = cfg["strategies"]
     specs = [Spec.from_json(e["spec"]) for e in entries]
@@ -935,7 +973,7 @@ def run_profile(frozen: Path, names: list[str], allow_ho: bool = False) -> Path:
     dashboard. Not a new trial: it reproduces a logged holdout run, and its P&L must equal
     that run's saved daily P&L (``strategy1_holdout_daily.parquet``), or nothing is written.
     Needs the opened holdout and ``allow_ho``."""
-    require_holdout(allow_ho)
+    strategies.require_holdout(allow_ho)
     saved = pl.read_parquet(config.REPORTS_DIR / "strategy1_holdout_daily.parquet")
     cfg = json.loads(Path(frozen).read_text(encoding="utf-8"))
     entries = [e for e in cfg["strategies"] if e["name"] in set(names)]
@@ -976,25 +1014,14 @@ def run_profile(frozen: Path, names: list[str], allow_ho: bool = False) -> Path:
 
 def _log_holdout(name: str, st: list[dict], frozen_is: float | None) -> None:
     by = {s["period"]: s for s in st}
-    ho, is_ = by["ho"], by["is"]
-    years = " ".join(f"{k}:{v['sr_net']:.2f}" for k, v in by.items()
-                     if k.isdigit() and int(k) >= P.HOLDOUT_START.year)  # fmt: skip
-    line = (f"| {datetime.now(UTC):%Y-%m-%d %H:%M} | {name} | {ph.commit()} | "
-            f"{is_['sr_net']:.2f} (frozen {frozen_is if frozen_is is not None else float('nan'):.2f}) | "
-            f"{ho['sr_gross']:.2f} | **{ho['sr_net']:.2f}** | - | {100 * ho['turnover']:.1f}% | "
-            f"{years} |")  # fmt: skip
-    path = strategies.HOLDOUT_LOG
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            f"# Holdout log ({P.HOLDOUT_START} onwards, top {config.UNIVERSE_SIZE})\n\n"
-            "Every strategy run on the holdout, one line each. Net under the cost model; "
-            "by year: net Sharpe.\n\n| when (UTC) | name | commit | IS net | HO gross | "
-            "**HO net** | HO lag1 | turnover | by year (net) |\n"
-            "|---|---|---|---|---|---|---|---|---|\n", encoding="utf-8")  # fmt: skip
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(line + "\n")
-    log.info("holdout logged: %s", line)
+    ho = by["ho"]
+    strategies.log_holdout(
+        name, is_net=by["is"]["sr_net"],
+        frozen_is=float("nan") if frozen_is is None else frozen_is,
+        gross=ho["sr_gross"], net=ho["sr_net"], lag1=None, turnover=ho["turnover"],
+        by_year={int(k): v["sr_net"] for k, v in by.items()
+                 if k.isdigit() and int(k) >= P.HOLDOUT_START.year},
+    )  # fmt: skip
 
 
 # --------------------------------------------------------------------------- CLI
