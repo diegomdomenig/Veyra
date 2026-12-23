@@ -279,7 +279,7 @@ The pattern of round 3 repeats: trading on facts that few have read yet held, se
 | 2022-2023, used to choose the trades | 39.7% | 6.2 | 2.5% |
 | **2024-2026, holdout** | **18.8%** | **2.8** (t 4.6) | 7.7% |
 
-By year 19.7%, 27.2% and 9.0%; the second half of 2026 lost money. 5 bp more cost per trade would leave 9.5% a year, 10 bp more nothing, so the result hangs on fills that only real orders can test. The single trades were not looked at on these years. Details: `docs/alpha_research/intraday6/book_2024_2026.md`.
+By year 19.7%, 27.2% and 9.0%; the second half of 2026 lost money. 5 bp more cost per trade would leave 9.5% a year, 10 bp more nothing, so the result hangs on fills that only real orders can test. Looked at one by one afterwards, 17 of the 22 trades earned more than their cost, four earned less than it and one lost money. The trade that makes 72% of the book's holdout profit (peers of companies with overnight news, by limit order in the opening auction) earned nothing in the second half of 2026; the cause is not known. The insider trades lack data after 1 October 2026. Details: `docs/alpha_research/intraday6/book_2024_2026.md`.
 
 What failed is as telling. A rule with a t-statistic of 9 on 2012-2017 earned nothing afterwards, because the reason behind it had already been refuted. Pairs trading within the day, trades during earnings calls and the last half hour of index funds all faded. And waiting limit orders turned out to have been flattered by our own simulator: some fills rested on stray prints at which nobody could have traded. A stricter fill rule took most of their profit away, and every later rule with a waiting order is now checked that way.
 
