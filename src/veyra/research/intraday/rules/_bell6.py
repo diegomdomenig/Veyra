@@ -148,11 +148,6 @@ def queue(D, t) -> np.ndarray:
     return np.where((m["at"] <= t) & ~many, m["q"], np.nan)
 
 
-def slope_of(q) -> np.ndarray:
-    """log(1 + q), q not over 8: what every slope is taken on."""
-    return np.log1p(np.minimum(q, CUT))
-
-
 def retail_count(D, k: int) -> np.ndarray:
     """(W + D, N) retail tickets of the first ``k`` five minutes, both sides."""
     return sum(

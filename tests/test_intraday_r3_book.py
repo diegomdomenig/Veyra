@@ -61,3 +61,57 @@ def test_stats():
     s = B.stats(v)
     assert s["ret"] == pytest.approx(0.252)
     assert s["dd"] == pytest.approx(0.003)
+
+
+def test_a_night_trade_earns_nothing_before_the_night(monkeypatch):
+    """From the closing auction to the next open: the fund's move after that open is not in the trade, so neither
+    session may show it."""
+    days = pl.DataFrame({
+        "security_id": ["A", "A", "A", "F", "F", "F"], "date": [D1, D2, D3] * 2,
+        "close": [100.0, 104.0, 103.0, 50.0, 60.0, 57.0], "tr": [1.0, 1.04, 1.03, 1.0, 1.2, 1.14],
+    })  # fmt: skip
+    cal = pl.DataFrame({"date": [D1, D2, D3], "early": [False] * 3})
+    monkeypatch.setattr(B.r3, "days", lambda y: days)
+    monkeypatch.setattr(B.r3, "calendar", lambda: cal)
+    monkeypatch.setattr(B.r3, "_etf_ids", lambda y: {"SPY": ("F", 0)})
+    # the fund opened 2% up on D2 and rose to 20% by its close
+    night = {
+        "i": 0,
+        "x_session": D2,
+        "x_kind": B.r3.OPEN,
+        "e_t": 390,
+        "hedge_ret": 0.02,
+        "gross": 0.01,
+    }
+    two = {
+        "i": 1,
+        "x_session": D3,
+        "x_kind": B.r3.CLOSE,
+        "e_t": 390,
+        "hedge_ret": 0.14,
+        "gross": -0.11,
+    }
+    day = {
+        "i": 2,
+        "x_session": D2,
+        "x_kind": B.r3.CLOSE,
+        "e_t": 0,
+        "hedge_ret": 0.25,
+        "gross": -0.21,
+    }
+    x = pl.DataFrame([r | {"security_id": "A", "session": D1, "side": 1, "beta": 1.0, "px_e": 100.0, "hedge": "SPY"}
+                      for r in (night, two, day)])  # fmt: skip
+    m = {
+        i: q["g"].to_list()
+        for (i,), q in B.marks(x).sort("i", "date").group_by("i", maintain_order=True)
+    }
+    assert m[0] == pytest.approx([0.0, 0.01], abs=1e-12)
+    assert m[1] == pytest.approx([0.0, 0.04 - 0.20, -0.11 + 0.16])
+    assert m[2] == pytest.approx(
+        [-(1.25 / 1.2 - 1), -0.21 + (1.25 / 1.2 - 1)]
+    )  # in before the close: marked back
+
+    early = cal.with_columns(early=pl.col("date") == D1)
+    monkeypatch.setattr(B.r3, "calendar", lambda: early)
+    e = B.marks(x.filter(pl.col("i") == 0).with_columns(e_t=pl.lit(210))).sort("date")
+    assert e["g"].to_list() == pytest.approx([0.0, 0.01], abs=1e-12)  # a 13:00 close is a close

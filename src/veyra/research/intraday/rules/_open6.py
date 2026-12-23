@@ -6,6 +6,8 @@ import warnings
 import numpy as np
 import polars as pl
 
+from veyra.intraday import trade_buckets as TB
+from veyra.intraday import trades as TR
 from veyra.research.intraday import minute_panel as MP
 from veyra.research.intraday import r3
 
@@ -213,6 +215,14 @@ PINNED = r3.R.ROOT.parent / "r6" / "tables" / "openings_pinned.parquet"
 PAPER = ("merger_proxy", "tender_offer_response", "tender_offer_third_party")
 
 
+def _buckets(year: int) -> list:
+    """The year's files of ``trade_buckets``. They lie in another folder from 2022 on."""
+    d = TR.parts_dir(year, TB.OUT_DIR)
+    if not (fs := sorted(d.glob("*.parquet"))):
+        raise FileNotFoundError(f"no trade buckets of {year} in {d}")
+    return fs
+
+
 def build_pinned(first: int = 2012, last: int = 2023) -> None:
     """``PINNED``: (security_id, session, ``kind``, ``s10``), known before the open of ``session``.
 
@@ -266,11 +276,7 @@ def build_pinned(first: int = 2012, last: int = 2023) -> None:
     jump = b.filter(ok & pl.col("gap").is_between(0.10, 1.5) & ~pl.col("split")).select(me, "date")
     still = []
     for y in range(first, last + 1):
-        for f in sorted(
-            (config.DATA_DIR / "clean" / "intraday" / "trade_buckets" / "parts" / str(y)).glob(
-                "*.parquet"
-            )
-        ):
+        for f in _buckets(y):
             still.append(
                 pl.scan_parquet(f).filter(pl.col("bucket").is_between(6, 11))
                 .select(me, pl.col("session_date").alias("date"), "high", "low")

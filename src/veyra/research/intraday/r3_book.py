@@ -71,7 +71,10 @@ def load(failed: bool = False) -> pl.DataFrame:
 
 def marks(x: pl.DataFrame) -> pl.DataFrame:
     """``i``, ``date``, ``g``: each trade's gross return booked on each session it was held. The
-    parts add up to ``gross``."""
+    parts add up to ``gross``.
+
+    The hedge is valued back from the last close, where both legs leave. A trade that enters at the close and leaves
+    before one (at the open) has its hedge valued forward from the entry's close instead."""
     one = x.filter(pl.col("x_session") == pl.col("session"))
     out = [one.select("i", pl.col("session").alias("date"), pl.col("gross").alias("g"))]
     n = x.filter(pl.col("x_session") != pl.col("session"))
@@ -81,8 +84,8 @@ def marks(x: pl.DataFrame) -> pl.DataFrame:
         tick = {}
         for y in ys:
             tick |= {(y, k): v[0] for k, v in r3._etf_ids(y).items()}
-        cal = r3.calendar().select("date")
-        h = n.select("i", "security_id", "session", "x_session", "side", "beta", "gross", "hedge_ret", "px_e",
+        cal = r3.calendar().select("date", "early")
+        h = n.select("i", "security_id", "session", "x_session", "side", "beta", "gross", "hedge_ret", "px_e", "e_t", "x_kind",
                      pl.struct(pl.col("session").dt.year().alias("y"), "hedge").map_elements(
                          lambda r: tick.get((r["y"], r["hedge"])), return_dtype=pl.String).alias("hid"))  # fmt: skip
         g = h.join(cal, how="cross").filter(
@@ -95,7 +98,10 @@ def marks(x: pl.DataFrame) -> pl.DataFrame:
         g = g.sort("i", "date").with_columns(pl.col("tr", "htr").forward_fill().over("i"))
         first = lambda c: pl.col(c).first().over("i")  # noqa: E731
         stock = first("close") / pl.col("px_e") * pl.col("tr") / first("tr") - 1
-        hedge = (1 + pl.col("hedge_ret")) * pl.col("htr") / pl.col("htr").last().over("i") - 1
+        end = pl.when(first("early")).then(r3.NMIN_EARLY).otherwise(r3.NMIN)
+        fwd = (pl.col("e_t") >= end) & (pl.col("x_kind") != r3.CLOSE)
+        back = (1 + pl.col("hedge_ret")) * pl.col("htr") / pl.col("htr").last().over("i") - 1
+        hedge = pl.when(fwd).then(pl.col("htr") / first("htr") - 1).otherwise(back)
         cum = pl.col("side") * (stock - pl.col("beta") * hedge.fill_null(0.0))
         last = pl.col("date") == pl.col("x_session")
         g = g.with_columns(pl.when(last).then(pl.col("gross")).otherwise(cum).alias("c"))
@@ -172,7 +178,7 @@ def pnl(x: pl.DataFrame, m: pl.DataFrame) -> pl.DataFrame:
 
 
 def wide(p: pl.DataFrame, value: str) -> pl.DataFrame:
-    """Every session of 2012-2023 by trade, zero where nothing was held."""
+    """Every session from 2012 to ``config.RESEARCH_END`` by trade, zero where nothing was held."""
     cal = r3.calendar().filter(pl.col("date").dt.year().is_between(2012, config.RESEARCH_END.year)).select("date")
     w = p.pivot(on="trade", index="date", values=value)
     return cal.join(w, on="date", how="left").fill_null(0.0).sort("date")

@@ -18,6 +18,7 @@ from veyra import config
 from veyra.intraday import trade_buckets as TB
 from veyra.intraday import trades as TR
 from veyra.research.intraday import bars as B
+from veyra.research.intraday import minute_panel as MP
 from veyra.research.intraday import r3_data as RD
 
 log = logging.getLogger(__name__)
@@ -46,17 +47,20 @@ def build(years=range(FIRST, LAST + 1)) -> None:
         out = ROOT / str(year)
         if not FIRST <= year <= LAST:
             raise PermissionError("2011-2023 only")
-        if (out / "done2").exists():
+        if (out / "done2").exists() and MP.built(out / "rn.npy", year):
             continue
         out.mkdir(parents=True, exist_ok=True)
+        (out / "done2").unlink(missing_ok=True)
         m = B.load_year(year, fields=())
         D, N = len(m.dates), len(m.ids)
-        if not (out / "rn.npy").exists():
+        if not MP.built(out / "rn.npy", year):
             x = _rows(year, m, pl.col("bucket").is_between(0, B.NB - 1),
                       (pl.col("retail_buy_n") + pl.col("retail_sell_n")).alias("rn"))  # fmt: skip
             d, k, j = (x[c].to_numpy().astype(np.int64) for c in ("d", "bucket", "j"))
             have = np.zeros((D, N), bool)
             have[d, j] = True
+            if not have[-1].any():
+                raise RuntimeError(f"r4 ext {year}: no trades on the last session, {m.dates[-1]}")
             a = np.where(have[:, None, :], np.float32(0), np.float32(np.nan))
             a = np.repeat(a, B.NB, axis=1)
             a[d, k, j] = x["rn"].fill_null(0).to_numpy()

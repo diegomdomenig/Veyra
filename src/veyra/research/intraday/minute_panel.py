@@ -15,7 +15,7 @@ panel (``bars``: the same sessions and columns), as float32 memory maps:
 One name-day is contiguous on disk, so picking events is cheap: ``m.px[d, j]`` with index arrays
 reads only those name-days. Prices are raw, as traded that session.
 
-The holdout is refused: only years before ``config.HOLDOUT_START`` are built or read.
+Years after ``config.RESEARCH_END`` are refused: the holdout, unless it is open on its own data root.
 
 Run ``uv run python -m veyra.research.intraday.minute_panel build --years 2012-2021``.
 """
@@ -107,6 +107,21 @@ def load_year(year: int, fields=FIELDS, root: Path | None = None) -> Minutes:
     )
 
 
+def built(f: Path, year: int) -> bool:
+    """Whether the array ``f`` ((D, ..., N)) exists with the present sessions and names of the year. The
+    grid of an unfinished year grows: an array with fewer sessions has to be built again."""
+    if not f.exists():
+        return False
+    b, shape = B.load_year(year, fields=()), np.load(f, mmap_mode="r").shape
+    return (shape[0], shape[-1]) == (b.D, b.N)
+
+
+def same_grid(year: int) -> bool:
+    """Whether the year's minutes have the sessions and names of the 5-minute panel."""
+    m, b = load_year(year, ()), B.load_year(year, fields=())
+    return np.array_equal(m.dates, b.dates.astype("datetime64[D]")) and list(m.ids) == list(b.ids)
+
+
 def years_built(root: Path | None = None) -> list[int]:
     r = root or ROOT
     return sorted(int(p.parent.name) for p in r.glob("????/meta.json"))
@@ -196,7 +211,7 @@ def main() -> None:
     args = ap.parse_args()
     lo, _, hi = args.years.partition("-")
     for y in range(int(lo), int(hi or lo) + 1):
-        if y in years_built() and not args.redo:
+        if y in years_built() and same_grid(y) and not args.redo:
             log.info("bars1 %d: built", y)
             continue
         build_year(y)

@@ -798,11 +798,11 @@ LEAD = 25
 
 def build(years: list[int] | None = None, again: bool = False) -> None:
     """The norms of every year whose bars and reference table exist (``again``: also those
-    already written)."""
+    already written). A year that has grown since is built again."""
     tail = None
     for y in years or [y for y in B.years_built() if R.days_path(y).exists()]:
         d = norms_dir(y)
-        todo = [k for k, _ in NORMS if again or not (d / f"{k}.npy").exists()]
+        todo = [k for k, _ in NORMS if again or not MP.built(d / f"{k}.npy", y)]
         if not todo:
             tail = None
             continue

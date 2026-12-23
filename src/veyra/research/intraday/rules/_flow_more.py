@@ -40,9 +40,10 @@ def build(years=range(FIRST, LAST + 1)) -> None:
         out = ROOT / str(year)
         if not FIRST <= year <= LAST:
             raise PermissionError("2011-2023 only")
-        if (out / "done").exists():
+        if (out / "done").exists() and MP.built(out / "trf.npy", year):
             continue
         out.mkdir(parents=True, exist_ok=True)
+        (out / "done").unlink(missing_ok=True)
         m = B.load_year(year, fields=())
         D, N = len(m.dates), len(m.ids)
         x = (
@@ -56,6 +57,8 @@ def build(years=range(FIRST, LAST + 1)) -> None:
         d, k, j = (x[c].to_numpy().astype(np.int64) for c in ("d", "bucket", "j"))
         have = np.zeros((D, N), bool)
         have[d, j] = True
+        if not have[-1].any():
+            raise RuntimeError(f"flow_more {year}: no trades on the last session, {m.dates[-1]}")
         for name, col in FIELDS.items():
             a = np.where(have[:, None, :], np.float32(0), np.float32(np.nan))
             a = np.repeat(a, B.NB, axis=1)

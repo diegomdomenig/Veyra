@@ -28,9 +28,10 @@ def build(years=range(FIRST, LAST + 1)) -> None:
         if not FIRST <= year <= LAST:
             raise PermissionError("2012-2023 only")
         out = ROOT / str(year)
-        if (out / "done").exists():
+        if (out / "done").exists() and MP.built(out / "r6_rbn.npy", year):
             continue
         out.mkdir(parents=True, exist_ok=True)
+        (out / "done").unlink(missing_ok=True)
         m = MP.load_year(year, ())
         D, N = len(m.dates), len(m.ids)
         a = {
@@ -56,6 +57,10 @@ def build(years=range(FIRST, LAST + 1)) -> None:
                 a[f][d, k, j] = x[c].fill_null(0).to_numpy()
         for x in a.values():
             x.flush()
+        if not np.isfinite(a["r6_rbn"][-1]).any():
+            raise RuntimeError(
+                f"retail counts {year}: no trades on the last session, {m.dates[-1]}"
+            )
         (out / "done").write_text("o1", encoding="utf-8")
         log.info("retail counts %d", year)
 

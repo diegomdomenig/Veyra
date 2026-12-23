@@ -44,9 +44,10 @@ def build(years=range(2012, LAST + 1), again: bool = False) -> None:
             raise PermissionError("2024 on is sealed")
         out = flow_dir(year)
         src = TB.OUT_DIR / ("parts" if year < 2022 else "parts_holdout") / str(year)
-        if (out / "done").exists() and not again:
+        if (out / "done").exists() and MP.built(out / "buy.npy", year) and not again:
             continue
         out.mkdir(parents=True, exist_ok=True)
+        (out / "done").unlink(missing_ok=True)
         m = MP.load_year(year, ())
         D, N = len(m.dates), len(m.ids)
         x = (
@@ -60,6 +61,8 @@ def build(years=range(2012, LAST + 1), again: bool = False) -> None:
         d, k, j = (x[c].to_numpy().astype(np.int64) for c in ("d", "bucket", "j"))
         have = np.zeros((D, N), bool)
         have[d, j] = True
+        if not have[-1].any():
+            raise RuntimeError(f"flow {year}: no trades on the last session, {m.dates[-1]}")
         for name, col in FIELDS.items():
             a = np.where(have[:, None, :], np.float32(0), np.float32(np.nan))
             a = np.repeat(a, B.NB, axis=1)
