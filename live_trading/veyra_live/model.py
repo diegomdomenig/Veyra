@@ -1,0 +1,105 @@
+"""What the parts of the system hand to each other. No input or output happens here."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+
+from .settings import NY
+
+LAST_OPEN = -5  # 09:25: the last decision for the opening auction
+
+
+@dataclass(frozen=True)
+class InsiderBuy:
+    """Open-market purchases of one Form 4: one per (accession number, issuer), with the first
+    owner listed. Only original forms without a 10b5-1 plan. Left out: 10% holders who
+    are neither officer nor director; a filer without any role counts as a director, as in research."""
+
+    accn: str
+    issuer_cik: str  # 10 digits
+    owner_cik: str
+    accepted: datetime  # EDGAR acceptance, UTC
+    value: float  # dollars, all purchase lines
+    role: str  # cxo / officer / director
+    trans_date: date | None = None
+    seen: datetime | None = None  # when our reader had it, UTC (None in a replay)
+
+
+@dataclass(frozen=True)
+class Norm:
+    """One name on one session: what is known before 09:30, by the definitions of ``r3_ref``."""
+
+    security_id: str
+    symbol: str  # Alpaca's
+    ticker: str  # Massive's
+    cik: str  # 10 digits, "" if unknown
+    member: bool
+    rank: int
+    ref: float  # previous close in this session's shares
+    dps: float  # dividend it goes ex this session, in the same shares
+    sector: str | None  # sector ETF
+    beta: float  # to SPY, NaN if unknown
+    beta_sec: float
+    sigma: float
+    sig_on: float
+    adv: float
+    ssr_prev: bool
+    open_vol20: float = math.nan  # median opening-auction shares of 20 sessions
+
+    @property
+    def pc(self) -> float:
+        """The price a quiet night would give."""
+        return self.ref - self.dps
+
+
+@dataclass(frozen=True)
+class Exit:
+    """``share`` of the position leaves in the closing auction ``days`` sessions after entry."""
+
+    label: str  # the trade's name in the book: EV110, "EV110 3d", ...
+    share: float
+    days: int
+
+
+@dataclass(frozen=True)
+class Decision:
+    trade: str
+    security_id: str
+    symbol: str
+    session: date
+    side: int  # +1 / -1
+    t: int  # minutes after 09:30 at which it is taken
+    entry: str  # "open": opening auction; "market"
+    hedge: str
+    exits: tuple[Exit, ...]
+    inputs: dict = field(default_factory=dict, compare=False)  # what it was based on
+
+    @property
+    def id(self) -> str:
+        """The same for the same decision, whenever it is computed: one name trades once per trade
+        and session."""
+        return f"{self.session:%Y%m%d}-{self.trade}-{self.symbol}"
+
+
+def minute_known(when: datetime, session: date) -> int:
+    """Minutes after 09:30 of ``session`` from which something public at ``when`` may be used:
+    one minute later, rounded up (``r3_data._on_session``). Wall-clock minutes."""
+    wall = (when + timedelta(minutes=1)).astimezone(NY).replace(tzinfo=None)
+    zero = datetime(session.year, session.month, session.day, 9, 30)
+    return math.ceil((wall - zero).total_seconds() / 60)
+
+
+def session_of(when: datetime, sessions: list[date]) -> date | None:
+    """The session whose window (previous 16:00, 16:00] holds the moment ``when`` is known
+    (early closes too). ``sessions`` must be sorted."""
+    known = (when + timedelta(minutes=1)).astimezone(NY)
+    for s in sessions:
+        if known <= datetime(s.year, s.month, s.day, 16, tzinfo=NY):
+            return s
+    return None
+
+
+def now() -> datetime:
+    return datetime.now(UTC)

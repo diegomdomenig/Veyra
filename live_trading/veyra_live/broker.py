@@ -1,0 +1,292 @@
+"""The broker interface and its Alpaca version. Nothing else in the system talks to the broker, so a
+move to another one replaces this file only.
+
+An order carries our own id (``client_order_id``). Alpaca accepts an id once, so sending the same
+order again after a timeout cannot trade twice.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Protocol
+
+import httpx
+
+from .settings import PAPER_URL, secret
+
+log = logging.getLogger(__name__)
+
+MARKET, OPEN, CLOSE = "market", "open", "close"  # now, opening auction, closing auction
+DEAD = {"canceled", "expired", "rejected", "done_for_day", "replaced", "suspended"}
+
+
+class BrokerError(RuntimeError):
+    """The broker did not do what was asked."""
+
+
+class Rejected(BrokerError):
+    """The broker refused the order: nothing was traded."""
+
+
+class Unsent(BrokerError):
+    """The order did not reach the broker's book. Sending it again under the same id is safe."""
+
+
+class Unknown(BrokerError):
+    """No answer, and the order could not be looked up either. Look it up before anything else."""
+
+
+@dataclass(frozen=True)
+class Order:
+    id: str
+    symbol: str
+    side: int  # +1 buy, -1 sell
+    qty: int
+    kind: str = MARKET
+    price: float = 0.0  # what we think a share costs, for the limits
+
+    @property
+    def dollars(self) -> float:
+        return self.qty * self.price
+
+
+@dataclass(frozen=True)
+class State:
+    id: str
+    symbol: str
+    side: int
+    qty: int
+    kind: str
+    status: str  # the broker's word
+    filled: int = 0
+    price: float | None = None  # average fill
+    broker_id: str = ""
+    submitted: str = ""
+    filled_at: str | None = None
+    raw: dict = field(default_factory=dict, compare=False, repr=False)
+
+    @property
+    def over(self) -> bool:
+        """Nothing more will happen to it."""
+        return self.status == "filled" or self.status in DEAD
+
+
+@dataclass(frozen=True)
+class Position:
+    symbol: str
+    qty: int  # negative: short
+    price: float  # current
+    entry: float
+
+
+@dataclass(frozen=True)
+class Account:
+    equity: float
+    last_equity: float  # at the previous close
+    cash: float
+    buying_power: float
+    blocked: bool  # by the broker, or suspended by us
+    shorting: bool
+
+
+@dataclass(frozen=True)
+class Asset:
+    symbol: str
+    tradable: bool
+    shortable: bool  # now and without a locate
+
+
+class Broker(Protocol):
+    def account(self) -> Account: ...
+    def clock(self) -> datetime: ...
+    def sessions(self, start: date, end: date) -> dict[date, datetime]: ...
+    def assets(self) -> dict[str, Asset]: ...
+    def positions(self) -> dict[str, Position]: ...
+    def submit(self, order: Order) -> State: ...
+    def find(self, order_id: str) -> State | None: ...
+    def orders(self, after: datetime) -> list[State]: ...
+    def cancel(self, state: State) -> None: ...
+    def cancel_all(self) -> int: ...
+    def close_all(self) -> int: ...
+    def suspend(self, on: bool) -> None: ...
+
+
+class Alpaca:
+    """The paper account. ``transport`` is for tests."""
+
+    def __init__(self, transport: httpx.BaseTransport | None = None, keys: tuple[str, str] | None = None):
+        key, sec = keys or (secret("ALPACA_PAPER_KEY_ID"), secret("ALPACA_PAPER_SECRET_KEY"))
+        if not key.startswith("PK"):  # live keys start with AK
+            raise BrokerError("these are not paper keys")
+        self._http = httpx.Client(
+            base_url=PAPER_URL,
+            headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": sec},
+            timeout=httpx.Timeout(10.0, connect=5.0),
+            transport=transport,
+        )
+        self.left = 200  # requests left this minute, by the last answer
+
+    def close(self) -> None:
+        self._http.close()
+
+    def _call(self, method: str, path: str, **kw) -> httpx.Response:
+        r = self._http.request(method, path, **kw)
+        self.left = int(r.headers.get("x-ratelimit-remaining", self.left))
+        return r
+
+    def _get(self, path: str, tries: int = 3, missing_ok: bool = False, **params):
+        """A read may be repeated freely."""
+        for i in range(tries):
+            try:
+                r = self._call("GET", path, params=params or None)
+            except httpx.HTTPError as e:
+                why = type(e).__name__
+            else:
+                if r.status_code == 200:
+                    return r.json()
+                if r.status_code == 404 and missing_ok:
+                    return None
+                why = f"HTTP {r.status_code} {r.text[:200]}"
+                if r.status_code != 429 and r.status_code < 500:
+                    break
+            if i + 1 < tries:
+                time.sleep(0.5 * 2**i)
+        raise BrokerError(f"GET {path}: {why}")
+
+    # ------------------------------------------------------------------- reading
+
+    def account(self) -> Account:
+        a = self._get("/v2/account")
+        return Account(
+            float(a["equity"]), float(a["last_equity"]), float(a["cash"]), float(a["buying_power"]),
+            a["status"] != "ACTIVE" or a["trading_blocked"] or a["account_blocked"]
+            or a["trade_suspended_by_user"], a["shorting_enabled"])  # fmt: skip
+
+    def clock(self) -> datetime:
+        return _time(self._get("/v2/clock")["timestamp"])
+
+    def sessions(self, start: date, end: date) -> dict[date, datetime]:
+        """Every session with its closing time (New York)."""
+        from .settings import NY
+
+        x = self._get("/v2/calendar", start=start.isoformat(), end=end.isoformat())
+        return {
+            date.fromisoformat(d["date"]): datetime.fromisoformat(f"{d['date']}T{d['close']}").replace(tzinfo=NY)
+            for d in x
+        }
+
+    def assets(self) -> dict[str, Asset]:
+        """Every stock and ETF, in one request: what may be bought, and shorted without a locate."""
+        out = {}
+        for a in self._get("/v2/assets", status="active", asset_class="us_equity"):
+            easy = a.get("borrow_status") == "easy_to_borrow" or (
+                "borrow_status" not in a and a.get("easy_to_borrow"))  # fmt: skip
+            out[a["symbol"]] = Asset(a["symbol"], a["tradable"], bool(a["tradable"] and a["shortable"] and easy))
+        return out
+
+    def positions(self) -> dict[str, Position]:
+        return {
+            p["symbol"]: Position(p["symbol"], _int(p["qty"]), float(p["current_price"] or 0),
+                                  float(p["avg_entry_price"]))
+            for p in self._get("/v2/positions")
+        }  # fmt: skip
+
+    def find(self, order_id: str) -> State | None:
+        o = self._get("/v2/orders:by_client_order_id", missing_ok=True, client_order_id=order_id)
+        return o and _state(o)
+
+    def orders(self, after: datetime) -> list[State]:
+        """Every order submitted after a moment, oldest first."""
+        out, seen = [], set()
+        while True:
+            x = self._get("/v2/orders", status="all", limit=500, direction="asc", after=after.isoformat())
+            new = [o for o in x if o["id"] not in seen]
+            seen |= {o["id"] for o in new}
+            out += [_state(o) for o in new]
+            if len(x) < 500 or not new:
+                return out
+            after = _time(x[-1]["submitted_at"])
+
+    # ------------------------------------------------------------------- acting
+
+    def submit(self, order: Order) -> State:
+        """Send an order. Raises :class:`Rejected`, :class:`Unsent` or :class:`Unknown`."""
+        body = {
+            "symbol": order.symbol, "qty": str(order.qty), "side": "buy" if order.side > 0 else "sell",
+            "type": "market", "time_in_force": {MARKET: "day", OPEN: "opg", CLOSE: "cls"}[order.kind],
+            "client_order_id": order.id,
+        }  # fmt: skip
+        try:
+            r = self._call("POST", "/v2/orders", json=body)
+        except httpx.HTTPError as e:
+            why = type(e).__name__
+        else:
+            if r.is_success:
+                return _state(r.json())
+            why = f"HTTP {r.status_code} {r.text[:300]}"
+            if r.status_code == 429:
+                raise Unsent(why)
+            if r.status_code < 500:
+                if "client_order_id" in r.text and (old := self.find(order.id)):
+                    return old  # it had arrived before
+                raise Rejected(why)
+        log.warning("no clear answer for %s (%s): looking it up", order.id, why)
+        try:
+            for wait in (0.5, 1.5):
+                time.sleep(wait)
+                if old := self.find(order.id):
+                    return old
+        except BrokerError as e:
+            raise Unknown(f"{why}; {e}") from e
+        raise Unsent(why)
+
+    def cancel(self, state: State) -> None:
+        r = self._call("DELETE", f"/v2/orders/{state.broker_id}")
+        if not r.is_success and r.status_code != 422:  # 422: it is over already
+            raise BrokerError(f"cancel {state.id}: HTTP {r.status_code} {r.text[:200]}")
+
+    def cancel_all(self) -> int:
+        return self._delete_all("/v2/orders")
+
+    def close_all(self) -> int:
+        """Cancel every order and sell or buy back every position at the market."""
+        return self._delete_all("/v2/positions", cancel_orders="true")
+
+    def _delete_all(self, path: str, **params) -> int:
+        r = self._call("DELETE", path, params=params or None)
+        if not r.is_success:
+            raise BrokerError(f"DELETE {path}: HTTP {r.status_code} {r.text[:200]}")
+        x = r.json() if r.content else []
+        bad = [q for q in x if q.get("status", 200) >= 300]
+        if bad:
+            raise BrokerError(f"DELETE {path}: {len(bad)} of {len(x)} failed")
+        return len(x)
+
+    def suspend(self, on: bool) -> None:
+        """Alpaca itself refuses new orders while suspended, whatever program sends them."""
+        r = self._call("PATCH", "/v2/account/configurations", json={"suspend_trade": on})
+        if not r.is_success or r.json().get("suspend_trade") is not on:
+            raise BrokerError(f"suspend_trade={on}: HTTP {r.status_code} {r.text[:200]}")
+
+
+def _time(s: str) -> datetime:
+    """ISO time; Alpaca sends nanoseconds, Python reads microseconds."""
+    return datetime.fromisoformat(s)
+
+
+def _int(s: str) -> int:
+    q = float(s)
+    if q != int(q):
+        raise BrokerError(f"fractional quantity {s}")
+    return int(q)
+
+
+def _state(o: dict) -> State:
+    kind = {"opg": OPEN, "cls": CLOSE}.get(o["time_in_force"], MARKET)
+    p = o.get("filled_avg_price")
+    return State(o["client_order_id"], o["symbol"], 1 if o["side"] == "buy" else -1, _int(o["qty"] or 0),
+                 kind, o["status"], _int(o["filled_qty"] or 0), float(p) if p else None, o["id"],
+                 o.get("submitted_at") or "", o.get("filled_at"), o)  # fmt: skip
