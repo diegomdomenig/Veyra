@@ -37,10 +37,8 @@ def note(step: str, **kw) -> None:
 
 def free() -> bool:
     """May the account be used for tests? Not once the strategy trades on it: ``closing`` would sell what it holds."""
-    if not (LIVE / "paper" / "journal.sqlite").exists():
-        return True
-    j = journal(False)
-    return not j.book() and not j.open_orders() and time.time() - (LIVE / "paper" / "heartbeat").stat().st_mtime > 600
+    j, sign = journal(False), LIVE / "paper" / "heartbeat"
+    return not j.book() and not j.open_orders() and not (sign.exists() and time.time() - sign.stat().st_mtime < 600)
 
 
 class Probe:
