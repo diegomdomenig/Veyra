@@ -262,3 +262,22 @@ The retail split was much clearer inside DG's five deepest gaps (65.9 against -3
 - **F459.** NI-11: brokers' notes aren't the cause of the night drift after results (LW-01): names without any note for two years go on just as far (9.5 / 2.3 against 8.9 / 6.9). NI-03: how many of the industry
   report that day changes nothing. CR-02: LW-01 pays least where the last sixteen minutes ran furthest with the move (8.3 against 13.8, t -3.1), still above its cost, so the rule stays as it is.
 - **F458.** CR-04 (gap up on heavy volume without a reason): the crowd isn't what matters. BL-03 (companies selling shares at the market): 2.5 at 4.9.
+
+## Why deep gaps go on falling: the public's names (ST-02)
+
+Of the twenty stocks that open furthest down (2% or more, ranks 1-1500), those in the top 15% of their size group by retail share, sold in the opening auction, bought back in the closing one.
+On 2012-2017 the retail share beat every rival mark (few or small 13F holders, turnover, fails to deliver, off-exchange short share), each compared at equal levels of the other.
+
+| | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| All twenty places | 49.9 / 6.8 | **36.5 / 3.4** | 4,406 | 26.3 | 5.3 | **passes** (25) |
+| Places 6 to 20 (not in DG) | 30.9 / 4.2 | **24.4 / 2.2** | 3,076 | 14.8 | 5.3 | **passes** (18 at t 2; 15 over the other names: +24.8, t 2.1) |
+| Control: places 6 to 20, other names | -3.3 / -0.8 | -0.4 / -0.1 | 5,757 | -5.6 | 4.8 | |
+
+- **Borrow.** Names without crowded short interest (two thirds of the trades, the ones a retail broker lends freely) made 33.0 on all twenty places and 17.5 on places 6 to 20; the crowded third 43.9 and 41.0.
+  A day's fee at the model's flat 4% a year is about 1 bp. We have no true rates, so this is an estimate, but the trade doesn't live on names that can't be borrowed.
+- Every year is positive (2018 and 2019 weak: 12.7 and 9.6), the median trade only 8.6: it is made by large falls. The largest 200 names make 18.3, ranks 1001-1500 67.7.
+- It replaces DG as the wider form of the same trade, and overlaps CF11b and NE68 (gaps down with news). Take one of them, not all.
+- The cause is still unknown: only that the retail share isn't a stand-in for something else we can measure.
+
+**NI-01**, the same names sold at 09:41 if the public bought the first ten minutes: 22.1 / 3.3, then 4.6 / 0.5 at 17.3. **Fails.** The opening auction is the way in.
