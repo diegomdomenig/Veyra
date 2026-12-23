@@ -126,3 +126,26 @@ ranks 1-1000 over cost (9.8, t 5.3); results of the evening before not above zer
 - Winners whose results came the evening *before* fall back over the next night, about 10 in both periods. That side was read only after
   both periods had been seen, so it needs its own check.
 - It contains EA-04 repaired and would replace it. It shares 69% of its trades with NE59, an older and wider trade that is not in the book.
+
+## Funds in the last half hour, and blocks in bond funds
+
+| Trade | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| AF-03: six volatile funds with large 3x products, a move over 1.5% followed from 15:30 to the close | 8.5 / 5.2 | 5.0 / 1.6 | 866 | 1.3 | 3.0 | **misses** (6 at t 2; ex-6 above cost). High less low ratio 7.3 (t 3.0; 3 asked) and the funds without GDX, 8.7 (t 2.6), meet theirs |
+| - the dose: move over 1 deviation, 3x products large for the fund's own past | 8.2 / 5.3 | **8.0 / 3.4** | 634 | 4.9 | 2.7 | control form, had no bar of its own |
+| - the same, 3x products small for the fund's own past | 3.6 / 3.9 | 0.7 / 0.3 | 1,023 | -2.8 | 2.8 | the control |
+| CO-03: SPY, QQQ, IWM after a day over 1 deviation, last half hour, out at the market | 3.3 / 3.7 | 1.5 / 0.5 | 824 | -2.7 | 1.2 | **fails** (2 at t 2) |
+| ET-01 repaired: HYG after a dealer's block with a step over 3 bp, one hour | 3.6 / 4.9 | 2.4 / 1.5 | 52 | -0.7 | 1.5 | **misses** t 2 with 52 trades; 3.4 over no block (1.5 asked) |
+
+- AF-03's cause holds up better than the rule built on it: in both periods the last half hour goes on where 3x products are large for that
+  fund, and hardly where they are small. GDX broke the main rule (-8.9 on 187 trades); its products cut their leverage in 2020. The dose form
+  was a control, so making it the trade is a choice made after both periods were seen. It needs its own check, and it overlaps TS2.
+- Leaving cheap funds at the market instead of in the closing auction is a **loss**: 0.2-0.4 of gross in 2012-17, 0.3-1.0 in 2018-21, for
+  0.3-0.6 of cost. All old rules for the last half hour of cheap funds (TS1, FL1, FL4) made 0-2 bp in 2018-21, about their cost.
+
+## The night list in stocks with wide spreads (MS-06)
+
+The night list (P5-01) by limit order, in the third of stocks whose spread is widest for their volatility: 10.1 / 11.5 in 2012-17,
+**7.5 / 4.9 at 3.5 in 2018-21** (19,200 trades). The trade earns, but the idea **fails**: the cheapest third made 5.4 and the gap of 2.1 is under
+the 3 asked for; at the market the two thirds are equal (5.8 each). As a general law for eight of our trades it had already failed on
+2012-17. So: no reason to choose stocks by their spread.
