@@ -28,6 +28,7 @@ Nothing is remembered between two rounds except in the journal. A restart at any
 | `decide_news.py` | Results and calls: EV39 |
 | `decide_peers.py` | Linked companies: LL25, LL21, L-04 |
 | `decide_events.py` | EV34, EV129, UD-03, LW-01, FI-13 |
+| `decide_market.py` | By prices alone: SH-02, LD-12, ST-02 |
 | `strategy.py` | Joins feeds, norms, links and prices to the rules; one that lacks something does not hold up the others |
 
 **Data**
@@ -38,10 +39,12 @@ Nothing is remembered between two rounds except in the journal. A restart at any
 | `feeds.py` | Runs both in threads; the loop sees the last complete picture and never waits |
 | `prices.py`, `market.py` | Massive's prices; one call for the opening, the whole market in one request |
 | `evening.py` | After-hours moves of the 300 largest names, for LL21 |
-| `early.py` | How a name opened at its listing exchange, for LD-12 and SH-02 (not used yet) |
+| `scan.py`, `early.py` | Once a minute, which names came near a level of SH-02 or LD-12, and their minute bars; how they opened at their listing exchange |
 | `facts*.py` | Dividends and coverage from articles; pinned bid targets; releases, calls and reports from EDGAR |
 | `norms.py` | Once a day: universe, volatility, normal volumes, closes → `Norm` |
 | `build_links.py`, `links.py` | Once a day: which companies are linked; reading and checking that table |
+| `build_facts.py`, `facts_tables.py` | The same for the event trades: brokers, dividends, pinned stocks, releases and reports |
+| `build_flow.py`, `flow.py` | The same for ST-02 and LD-12: private investors' share of each stock's volume, and Nasdaq's threshold list |
 | `weights.py` | Once a quarter: the weights of the trades |
 
 **Orders**
@@ -67,7 +70,7 @@ Nothing is remembered between two rounds except in the journal. A restart at any
 | `freeze.py` | A fixed copy of research's code and tables for the norms |
 | `settings.py`, `model.py` | Paths, sizes, limits, clock times; the types the parts exchange |
 
-**Checks:** `replay.py`, `replay_peers.py`, `replay_events.py`, `replay_facts.py` and `replay_size.py` compare decisions
+**Checks:** `replay.py`, `replay_peers.py`, `replay_events.py`, `replay_facts.py`, `replay_market.py` and `replay_size.py` compare decisions
 and sizes with research on 2012-2021. `rehearse.py` runs whole past sessions through the real strategy, engine, guard and
 sender. `probe.py` tests the connection with one-share orders.
 
@@ -102,6 +105,21 @@ sender. `probe.py` tests the connection with one-share orders.
   auction: it fills such orders at the quote for about 30 seconds and then gives them back. On 23 December three of three
   one-share tests came back unfilled. Paper results of the opening trades say nothing about the price of a real auction.
 - **Every decision is recorded,** also those that were skipped or missed, with the reason.
+
+## What is built when
+
+| New York time | What | How long |
+|---|---|---|
+| from 20:30 the evening before | Norms, then links (`prepare`) | 5 min |
+| from 22:20 | Tables of the event trades; EDGAR's index of the day comes at about 22:10 | minutes; the first time 20 |
+| from 05:30 | Table of private investors. Massive publishes the day's trades, 2.7 GB, between midnight and 05:30 | under 10 min |
+| from 09:46, in the session | The scanner's picture of the market | 6 s after each minute |
+
+`watch` builds in the morning what the evening did not. A table that is missing costs only its own trades, and the "ready" message names
+them. Nothing is built between 09:20 and 09:40.
+
+A new installation, or one that stood still, first fetches a file of 2.7 GB for each session that research's tables lack. Start
+`build_flow` by hand then, the evening before.
 
 ## Running it
 
