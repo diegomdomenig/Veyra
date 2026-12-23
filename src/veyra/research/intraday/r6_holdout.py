@@ -1,4 +1,4 @@
-"""The frozen intraday book on 2024-2026 (``python -m veyra.research.intraday.r6_holdout price <module> ... | book``).
+"""The frozen intraday book on 2024-2026 (``python -m veyra.research.intraday.r6_holdout price <module> ... | book | singles``).
 
 The owner's order of 2026-12-23: run the **combined book** of ``r6_book`` on the holdout, not its 22 trades one by one; whether those
 are looked at is decided after the book. So this module keeps to three rules:
@@ -18,6 +18,16 @@ Fixed before the run:
   (``r6_extend peers``). Without it LL25, LL21 and LD-12 would end there;
 - **ETF spreads**: no quotes were sampled after 2023; an ETF keeps its last measured spread;
 - the data ends on 2026-12-08.
+
+**Second order, 2026-12-23, after the book's result: the 22 trades one by one** (``singles``), to take out those that do badly. Fixed
+before the look, on 2024-2026 as a whole, per dollar traded and hedged:
+
+- **lost**: below zero before costs. Leaves the book;
+- **under cost**: above zero, but below its modelled cost. The owner judges;
+- **pays**: above its cost. Stays, also with a bad 2026; nothing else about a trade is changed.
+
+The book without the lost ones, and without the under-cost ones too, is printed for 2024-2026. Both are chosen with hindsight on those
+same years: they say what the removal does, not what to expect.
 """
 
 from __future__ import annotations
@@ -135,6 +145,53 @@ def book() -> None:
           f"new positions ${usd[ho].mean() / 1e3:.0f}k a session, orders cut by the cap {(v['scaled'] < 1).mean():.0%}")  # fmt: skip
 
 
+def singles() -> None:
+    """Every trade of the book on 2024-2026 beside its earlier years, and the book without those that failed."""
+    _open()
+    spec = {k: v.spec for x in plan().values() for k, v in x.items()}
+    cal = r3.calendar()["date"].to_numpy().astype("datetime64[D]")
+    spans = {"2012-21": range(2012, 2022), "2022-23": (2022, 2023), "2024-26": YEARS} | {str(y): (y,) for y in YEARS}
+    year = cal.astype("datetime64[Y]").astype(int) + 1970
+    parts, rows = [], []
+    for k in MAIN:
+        t = pl.concat([_past(k), pl.read_parquet(_file(k))], how="vertical_relaxed").with_columns(tier=pl.lit("all"))
+        row = {"trade": k}
+        for s, ys in spans.items():
+            row[s] = r5_run.describe(t, cal[np.isin(year, list(ys))], 2 * spec[k].days, ys)
+        late = t.filter(pl.col("session") >= pl.date(YEARS[-1], 7, 1))
+        row["second half of 2026"] = {"n": late.height, "gross": r5_run.mean(late) if late.height else None}
+        h = row["2024-26"]
+        row["verdict"] = "lost" if h["gross"] < 0 else "under cost" if h["gross"] < h["cost"] else "pays"
+        rows.append(row)
+        parts.append(t.drop("tier").with_columns(trade=pl.lit(k)))
+
+    def run(names) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray]:
+        x = pl.concat([p for k, p in zip(MAIN, parts, strict=True) if k in names])
+        x = x.sort("session", "t", "trade", "security_id", "side").with_row_index("i")
+        p = B.pnl(B.sizes(x, B.Rules()), B.marks(x))
+        g, n = B.wide(p, "gross"), B.wide(p, "net")
+        return g, n, n["date"].dt.year().to_numpy()
+
+    g, n, yr = run(MAIN)
+    known = pl.read_parquet(OUT / "book_daily.parquet")
+    if not np.allclose(K.total(n), known["net"].to_numpy()):
+        raise ValueError("the parts don't add up to the book of the first look")
+    for row in rows:
+        v = n[row["trade"]].to_numpy()
+        row["net $k a year in the book"] = {s: round(v[np.isin(yr, list(ys))].mean() * 252 / 1e3, 1) for s, ys in spans.items()}
+        print(json.dumps(row, default=str), flush=True)
+    (OUT / "singles.json").write_text(json.dumps(rows, default=str), encoding="utf-8")
+    bad = {v: [r["trade"] for r in rows if r["verdict"] == v] for v in ("lost", "under cost")}
+    for what, out in (("the book", []), ("without the lost", bad["lost"]),
+                      ("without lost and under cost", bad["lost"] + bad["under cost"])):  # fmt: skip
+        g, n, yr = run([k for k in MAIN if k not in out])
+        for s, on in (("2012-21", yr < 2022), ("2022-23", (yr >= 2022) & (yr < YEARS[0])), ("2024-26", yr >= YEARS[0]),
+                      *((str(y), yr == y) for y in YEARS)):  # fmt: skip
+            a, b = B.stats(K.total(g)[on]), B.stats(K.total(n)[on])
+            print(f"{what:28} {s:8} gross {a['ret']:6.1%} net {b['ret']:6.1%} Sharpe {a['sharpe']:.2f} / {b['sharpe']:.2f} "
+                  f"t {b['t']:.1f} largest loss from a peak {b['dd']:.1%}", flush=True)  # fmt: skip
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
     if sys.argv[1] == "price":
@@ -142,3 +199,5 @@ if __name__ == "__main__":
             price(m)
     elif sys.argv[1] == "book":
         book()
+    elif sys.argv[1] == "singles":
+        singles()
