@@ -170,6 +170,16 @@ def spec_sessions(spec: str) -> str:
     return spec.split(":", 1)[0]
 
 
+# Massive posts a session's file the next morning. A file still absent this many days after the
+# session will not come; before that the session is asked for again.
+MISSING_FINAL_DAYS = 7
+
+
+def missing_is_final(session: date, fetched_at: datetime) -> bool:
+    """Whether a file that was absent at ``fetched_at`` is taken as never made."""
+    return (fetched_at.date() - session).days >= MISSING_FINAL_DAYS
+
+
 def is_done(
     rec: dict[str, Any] | None, spec: str, on_disk: bool, refetch_changed_scope: bool = False
 ) -> bool:
@@ -178,8 +188,12 @@ def is_done(
     the same number of sessions with other windows. The hash covers every window's security
     id and dates, so an identity re-cut or a rebuilt universe changes it for nearly every past
     month; re-fetching them would download the whole history again for bars that are per
-    ticker and minute (re-key their ids with ``identity.remap_ids`` instead)."""
+    ticker and minute (re-key their ids with ``identity.remap_ids`` instead). A month with a
+    session whose file may still come (``missing_is_final``) is not finished."""
     if rec is None or not (rec["n_bars"] == 0 or on_disk):
+        return False
+    missing = [date.fromisoformat(d) for d in (rec["missing_days"] or "").split(",") if d]
+    if not all(missing_is_final(d, rec["fetched_at"]) for d in missing):
         return False
     if rec["spec"] == spec:
         return True
@@ -200,7 +214,7 @@ def read_manifest(root: Path = FLAT_DIR) -> pl.DataFrame:
 
 
 def download(
-    years: Sequence[int] = M.PRIORITY_YEARS,
+    years: Sequence[int] | None = None,
     workers: int = 6,
     max_minutes: float | None = None,
     root: Path = FLAT_DIR,
@@ -208,11 +222,14 @@ def download(
     plan: tuple[pl.DataFrame, list[date], date] | None = None,
     refetch_changed_scope: bool = False,
 ) -> dict[str, Any]:
-    """Fetch every pending month of ``years`` (in that order), ``workers`` GETs at a time.
+    """Fetch every pending month of ``years`` (in that order; default: every year, by
+    priority), ``workers`` GETs at a time.
     A finished month whose windows changed is kept and counted in ``scope_changed_kept``
     (see ``is_done``); ``refetch_changed_scope`` fetches it again."""
     workers = max(1, min(workers, MAX_GETS))
     windows, sessions, _ = plan or all_windows()
+    if years is None:
+        years = M.years_through(M.PRIORITY_YEARS, sessions[-1])
     man = read_manifest(root)
     done = {(r["year"], r["month"]): r for r in man.iter_rows(named=True)}
     todo = []
@@ -476,7 +493,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         with pl.Config(tbl_rows=40, tbl_cols=12):
             print(status())
         return
-    years = M._years(args.years) if args.years else list(M.PRIORITY_YEARS)
+    years = M._years(args.years) if args.years else None
     print(
         download(
             years,

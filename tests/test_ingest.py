@@ -210,3 +210,23 @@ def test_ticker_master_is_written_only_when_both_lists_are_in(tmp_path, monkeypa
     assert not list(tmp_path.glob("*"))
     monkeypatch.setattr(tickers, "MassiveClient", FakeMassive(lambda p: [{"ticker": "A"}]))
     assert tickers.ingest_master() == {"active": 1, "inactive": 1}
+
+
+def test_a_download_that_broke_off_never_replaces_a_reference_file(tmp_path, monkeypatch):
+    def serve(n):
+        rows = [{"id": i} for i in range(n)]
+        monkeypatch.setattr(bulk, "MassiveClient", FakeMassive(lambda p: rows))
+
+    path = tmp_path / "splits.parquet"
+    monkeypatch.setattr(bulk, "path_for", lambda name: path)
+    serve(100)
+    bulk.ingest("splits")
+    before = path.read_bytes()
+    serve(94)
+    with pytest.raises(RuntimeError, match="94 rows, the file on disk has 100"):
+        bulk.ingest("splits")
+    assert path.read_bytes() == before
+    serve(95)  # a few withdrawn rows are normal
+    assert bulk.ingest("splits") == 95
+    serve(10)
+    assert bulk.ingest("splits", force=True) == 10 and pl.read_parquet(path).height == 10

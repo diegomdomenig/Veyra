@@ -213,3 +213,76 @@ def test_flat_cli_flag(monkeypatch):
     assert got["refetch_changed_scope"] is False
     FL.main(["download", "--years", "2019", "--refetch-changed-scope"])
     assert got["refetch_changed_scope"] is True
+
+
+# --------------------------------------------------------------------------- files not there yet
+
+
+def test_a_file_that_may_still_come_is_asked_for_again(tmp_path, fake_day, monkeypatch):
+    """Massive posts a session's file the next morning: a run before that must not close the day."""
+    plan, spec = _plan(), _plan().spec(DAYS[1])
+    soon = datetime(2019, 3, 11, tzinfo=UTC)  # six days after the session
+    late = {**_rec(DAYS[1], spec, "missing"), "fetched_at": datetime(2019, 3, 12, tzinfo=UTC)}
+    early = {**late, "fetched_at": soon}
+    assert T.is_done(late, spec) and not T.is_done(early, spec)
+    # the day that is there makes the month's part all the same; the other is added when it comes
+    fake = T.process_day
+    monkeypatch.setattr(T, "process_day", lambda s3, d, *a, **k:
+                        fake(s3, d, *a, **k) if d == DAYS[0] else T.DayResult(d, None))  # fmt: skip
+    T.run([2019], workers=1, root=tmp_path, plan=plan, s3=object())
+    part = T.month_path(2019, 3, tmp_path)
+    assert pl.read_parquet(part)["session_date"].to_list() == DAYS[:1]
+    man = T.read_manifest(tmp_path)
+    assert man["status"].to_list() == ["ok", "missing"]
+    T._write_manifest({DAYS[0]: man.row(0, named=True), DAYS[1]: early}, tmp_path)
+    monkeypatch.setattr(T, "process_day", fake)
+    s = T.run([2019], workers=1, root=tmp_path, plan=plan, s3=object())
+    assert s["days"] == 1 and fake_day == DAYS
+    assert pl.read_parquet(part)["session_date"].to_list() == DAYS
+
+
+def test_flat_month_with_a_file_that_may_still_come_is_not_finished():
+    rec = {**_flat_rec("2:aaaa"), "missing_days": "2019-03-04,2019-03-05"}
+    early = {**rec, "fetched_at": datetime(2019, 3, 11, tzinfo=UTC)}  # a week after the first only
+    assert FL.is_done(rec, "2:aaaa", on_disk=True)
+    assert not FL.is_done(early, "2:aaaa", on_disk=True)
+
+
+def test_a_month_a_dead_run_did_not_put_together_is_finished(tmp_path, fake_day, monkeypatch):
+    plan = _plan()
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(T, "_finish_month", full)
+        with pytest.raises(OSError, match="No space"):
+            T.run([2019], workers=1, root=tmp_path, plan=plan, s3=object())
+    assert T.read_manifest(tmp_path)["status"].to_list() == ["ok", "ok"]
+    s = T.run([2019], workers=1, root=tmp_path, plan=plan, s3=object())
+    assert fake_day == DAYS and s["months"] == 1 and s["remaining"] == 0  # nothing fetched again
+    assert pl.read_parquet(T.month_path(2019, 3, tmp_path))["session_date"].to_list() == DAYS
+    assert not list((tmp_path / "_days").iterdir())
+
+
+# --------------------------------------------------------------------------- default years
+
+
+def test_default_runs_reach_the_year_of_the_last_session(tmp_path, fake_day):
+    pytest.importorskip("botocore")
+    days = [date(2026, 12, 31), date(2027, 1, 4)]
+    w = _windows("A@1")
+    T.run(workers=1, root=tmp_path / "t", plan=T.Plan(w, days, {}, {}), s3=object())
+    assert fake_day == days
+    s3 = _NoS3()
+    FL.download(workers=1, root=tmp_path / "f", s3=s3, plan=(w, days, days[-1]))
+    assert [k[-17:-7] for k in s3.keys] == ["2026-12-31", "2027-01-04"]
+
+
+def test_cli_without_years_takes_the_default(monkeypatch):
+    got: list[Any] = []
+    monkeypatch.setattr(T, "run", lambda years, **kw: got.append(years))
+    monkeypatch.setattr(FL, "download", lambda years, **kw: got.append(years))
+    T.main(["run"])
+    FL.main(["download"])
+    assert got == [None, None]

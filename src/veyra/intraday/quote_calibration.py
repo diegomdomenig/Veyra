@@ -32,6 +32,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.ingest.storage import write_parquet_atomic
 from veyra.intraday import quotes as Q
 from veyra.research import panel as P
 from veyra.research.intraday import bars as B
@@ -325,7 +326,7 @@ def main() -> None:
     sp = pl.read_parquet(Q.OUT)
     df = frame(sp)
     out = config.DATA_DIR / "clean" / "intraday" / "quote_calibration_frame.parquet"
-    df.write_parquet(out)
+    write_parquet_atomic(df, out)
     c = clean(df).filter(~pl.col("is_etf"))
     with pl.Config(tbl_rows=60, tbl_cols=20, tbl_width_chars=250):
         for by in (["year"], ["group"], ["hh"]):

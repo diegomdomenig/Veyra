@@ -167,3 +167,13 @@ def test_product_wiring(tmp_path):
     p = T._finish_month(2019, 3, [D], plan, tmp_path, B.PRODUCT)
     assert p is not None and pl.read_parquet(p).columns == list(B.SCHEMA)
     assert B.scan(root=tmp_path).collect().height == 1
+
+
+def test_a_default_run_reaches_the_year_of_the_last_session(monkeypatch):
+    from veyra.intraday import minute as M
+
+    got = []
+    monkeypatch.setattr(T, "run", lambda years, **kw: got.extend(years))
+    monkeypatch.setattr(M, "trading_sessions", lambda: [date(2026, 12, 31), date(2027, 1, 4)])
+    B.main(["run"])
+    assert got == [*B.PRIORITY_YEARS, 2027]

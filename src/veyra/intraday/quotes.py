@@ -734,8 +734,10 @@ def run(
         if (
             rec
             and rec["spec"] == spec
-            and rec["status"] in ("ok", "missing")
-            and (rec["status"] == "missing" or day_path(d, root).exists())
+            and (
+                (rec["status"] == "ok" and day_path(d, root).exists())
+                or (rec["status"] == "missing" and FL.missing_is_final(d, rec["fetched_at"]))
+            )
         ):
             continue
         todo.append((d, spec))

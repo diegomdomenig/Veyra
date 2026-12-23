@@ -67,7 +67,8 @@ ETF_TICKERS: tuple[str, ...] = (
     "TLT", "HYG", "LQD", "GLD", "USO",
 )  # fmt: skip
 
-# Research window first, then the (sealed) holdout, then early history.
+# Research window first, then the (sealed) holdout, then early history. Later years follow
+# with ``years_through``.
 PRIORITY_YEARS: tuple[int, ...] = (
     *range(2012, 2024),
     *range(2024, 2027),
@@ -362,7 +363,8 @@ def fetch_task(client: MassiveClient, task: Task) -> tuple[pl.DataFrame, int]:
 
 
 def run_task(client: MassiveClient, task: Task, root: Path, run_id: str) -> dict[str, Any]:
-    """Fetch one security-year and write its partition (none if Massive has no bars)."""
+    """Fetch one security-year and write its partition (none if Massive has no bars; an empty
+    answer never replaces bars on disk)."""
     t0 = time.perf_counter()
     df, n_req = fetch_task(client, task)
     path = partition_path(task.security_id, task.year, root)
@@ -370,8 +372,8 @@ def run_task(client: MassiveClient, task: Task, root: Path, run_id: str) -> dict
     if df.height:
         write_parquet_atomic(df, path)
         size = path.stat().st_size
-    elif path.exists():
-        path.unlink()
+    elif path.exists():  # bars it once had do not vanish: a fault of the answer, asked again
+        raise RuntimeError(f"no bars served; {path} is kept (delete it if that is right)")
     return {
         "security_id": task.security_id,
         "year": task.year,
@@ -563,9 +565,15 @@ def status(tasks: list[Task], root: Path = MINUTE_DIR) -> pl.DataFrame:
 # --------------------------------------------------------------------------- CLI
 
 
+def years_through(base: Sequence[int], last: date) -> list[int]:
+    """The years of ``base`` in its order, then those after it up to the year of ``last``, so
+    that a default run does not leave out a new year."""
+    return [*base, *range(max(base) + 1, last.year + 1)]
+
+
 def _years(spec: str | None) -> list[int]:
     if not spec:
-        return list(PRIORITY_YEARS)
+        return years_through(PRIORITY_YEARS, trading_sessions()[-1])
     out: list[int] = []
     for part in spec.split(","):
         a, _, b = part.partition("-")

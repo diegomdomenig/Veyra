@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
@@ -55,7 +54,7 @@ from pathlib import Path
 import polars as pl
 
 from veyra import config
-from veyra.ingest.storage import write_parquet_atomic
+from veyra.ingest.storage import _replace, write_parquet_atomic
 from veyra.intraday import flat as FL
 from veyra.intraday import minute as M
 
@@ -319,7 +318,7 @@ def build(
         files = sorted(f for y in keep for f in (parts_dir / str(y)).glob("*.parquet"))
         tmp = path.with_name(f".{path.name}.tmp")
         pl.scan_parquet(files).sink_parquet(tmp, compression="zstd")
-        os.replace(tmp, path)
+        _replace(tmp, path)
         written.append(path)
         log.info("%s: %d months", path, len(files))
     return written

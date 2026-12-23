@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import os
 from datetime import date, datetime, timedelta
 from urllib.parse import unquote, urlparse
 
@@ -417,3 +418,48 @@ def test_build_with_years_keeps_every_year_in_the_combined_files(tmp_path):
     assert paths == [out / F.FEATURES.name]
     years = pl.read_parquet(paths[0])["session_date"].dt.year().sort().to_list()
     assert years == [2012, 2023]  # 2024 is the holdout: never in the research file
+
+
+def test_an_empty_answer_never_replaces_bars_on_disk(tmp_path):
+    client = MassiveClient(api_key="k", transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"results": []})))  # fmt: skip
+    task = M.Task("X@1", 2019, "stock", (("X", date(2019, 3, 8), date(2019, 3, 8)),))
+    path = M.partition_path("X@1", 2019, tmp_path)
+    write_parquet_atomic(pl.DataFrame({"x": [1]}), path)
+    s = M.download([task], workers=1, client=client, root=tmp_path)
+    assert s["errors"] == 1 and s["remaining"] == 1  # asked again next time
+    assert pl.read_parquet(path)["x"].to_list() == [1]
+    path.unlink()  # nothing on disk: no bars is an answer
+    s = M.download([task], workers=1, client=client, root=tmp_path)
+    assert s["errors"] == 0 and s["remaining"] == 0
+
+
+def test_default_years_reach_the_last_session(monkeypatch):
+    monkeypatch.setattr(M, "trading_sessions", lambda: [date(2026, 12, 31), date(2028, 1, 3)])
+    assert M._years(None) == [*M.PRIORITY_YEARS, 2027, 2028]
+    monkeypatch.setattr(M, "trading_sessions", lambda: [date(2026, 12, 8)])
+    assert M._years(None) == list(M.PRIORITY_YEARS)
+    assert M._years("2012-2013,2027") == [2012, 2013, 2027]
+
+
+def test_combined_features_wait_for_a_reader_to_let_go(tmp_path, monkeypatch):
+    """Windows refuses to replace a file somebody reads: the rename is tried again."""
+    out = tmp_path / "out"
+    write_parquet_atomic(pl.DataFrame({"x": [1]}), FL.month_path(2023, 1, tmp_path / "flat"))
+    man = pl.DataFrame({"year": [2023], "month": [1], "n_bars": [1]},
+                       schema={"year": pl.Int32, "month": pl.Int32, "n_bars": pl.Int64})  # fmt: skip
+    write_parquet_atomic(man, tmp_path / "flat" / "_manifest.parquet")
+    part = pl.DataFrame({"session_date": [date(2023, 1, 3)], "security_id": ["A@1"]})
+    write_parquet_atomic(part, out / "parts" / "2023" / "2023-01.parquet",
+                         metadata={"veyra_features_version": str(F.VERSION)})  # fmt: skip
+    real, tries = os.replace, []
+
+    def held(a, b):
+        tries.append(b)
+        if len(tries) == 1:
+            raise PermissionError(5, "held")
+        real(a, b)
+
+    monkeypatch.setattr(os, "replace", held)
+    F.build([2023], flat_root=tmp_path / "flat", rest_root=tmp_path / "rest", out_dir=out)
+    assert len(tries) == 2 and pl.read_parquet(out / F.FEATURES.name).height == 1

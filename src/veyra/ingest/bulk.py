@@ -1,5 +1,6 @@
 """Bulk reference datasets that come as one paginated stream: corporate actions, financial
-statements and the SEC filing index. Each run is a full refresh to ``data/raw/<name>.parquet``.
+statements and the SEC filing index. Each run is a full refresh to ``data/raw/<name>.parquet``;
+an answer with clearly fewer rows than the file on disk is refused.
 
 Caveats (verified 2026-12-09):
 - Financial statements start around 2009. ``filing_date`` is the latest filing that covers the
@@ -60,11 +61,17 @@ GROUPS = {
 }
 
 
+# These tables only grow, but for a few withdrawn rows: an answer with a smaller share than this
+# of the rows on disk is a download that broke off.
+MIN_SHARE = 0.95
+
+
 def path_for(name: str):
     return config.RAW_DIR / f"{name}.parquet"
 
 
-def ingest(name: str) -> int:
+def ingest(name: str, force: bool = False) -> int:
+    """Refresh one dataset; ``force`` accepts a table much smaller than the one on disk."""
     ds = DATASETS[name]
     frames: list[pl.DataFrame] = []
     n = 0
@@ -79,7 +86,15 @@ def ingest(name: str) -> int:
     if not frames:
         raise RuntimeError(f"{name}: the API served no rows; the file on disk is kept")
     df = pl.concat(frames, how="diagonal_relaxed")
-    write_parquet_atomic(with_fetch_time(df), path_for(name))
+    path = path_for(name)
+    if path.exists() and not force:
+        before = pl.scan_parquet(path).select(pl.len()).collect().item()
+        if df.height < MIN_SHARE * before:
+            raise RuntimeError(
+                f"{name}: the API served {df.height} rows, the file on disk has {before} and is "
+                f'kept (if that is right: bulk.ingest("{name}", force=True))'
+            )
+    write_parquet_atomic(with_fetch_time(df), path)
     log.info("%s: %d rows", name, df.height)
     return df.height
 

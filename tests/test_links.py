@@ -434,3 +434,84 @@ def test_customer_neighbors_use_each_suppliers_own_fiscal_year(monkeypatch):
     assert edges(date(2015, 2, 27), "customer") == [("A@1", "X@1"), ("B@1", "X@1")]
     assert edges(date(2015, 3, 2), "customer") == [("A@1", "Y@1"), ("B@1", "X@1")]
     assert edges(date(2015, 3, 2), "supplier") == [("X@1", "B@1"), ("Y@1", "A@1")]
+
+
+# market caps of the edges: a table on disk, past the seal too
+
+Q23, Q24, Q26 = date(2023, 12, 31), date(2024, 3, 31), date(2026, 9, 30)
+
+
+@pytest.fixture
+def own13f(tmp_path, monkeypatch):
+    """A 13F table of three quarters (one filer, 30 names) and an empty links folder."""
+    ids = [f"N{i:02d}@1" for i in range(30)]
+    rows = [(1, q, date(q.year + q.month // 12, q.month % 12 + 1, 20), f"a{q}", None, s, 1.0, 50.0,
+             None, False) for q in (Q23, Q24, Q26) for s in ids]  # fmt: skip
+    _hrows(rows).collect().write_parquet(tmp_path / "h.parquet")
+    monkeypatch.setattr(ownership, "MCAP_PATH", tmp_path / "mcap.parquet")
+    monkeypatch.setattr(common, "CLEAN", tmp_path)
+    monkeypatch.setattr(common, "ever_members", lambda: ids)
+    monkeypatch.setattr(common, "security_ciks", lambda: SC)
+
+    def caps(*quarters, n=30):
+        return pl.DataFrame(
+            {"security_id": ids[:n] * len(quarters), "period": [q for q in quarters for _ in range(n)],
+             "mcap": [1000.0] * n * len(quarters)}, schema=ownership.MCAP_SCHEMA)  # fmt: skip
+
+    def build(*quarters):
+        return ownership.build(periods=list(quarters), sources=[tmp_path / "h.parquet"])
+
+    return caps, build
+
+
+def test_edges_past_the_seal_use_the_market_caps_on_disk(own13f):
+    caps, build = own13f
+    caps(Q23, Q24).write_parquet(ownership.MCAP_PATH)
+    e = build(Q23, Q24)
+    assert e["period"].unique().sort().to_list() == [Q23, Q24]
+    assert not e["mcap_proxy"].any()
+    assert e["weight"].to_list() == pytest.approx([100 / 2000] * e.height)
+    assert ownership.quarter_mcaps()["period"].unique().to_list() == [Q23]  # research: sealed
+
+
+def test_a_quarter_without_market_caps_is_added_only_with_the_holdout_open(own13f, monkeypatch):
+    from veyra.research import panel
+
+    caps, build = own13f
+    caps(Q23, Q24).with_columns(mcap=pl.lit(1000.0)).write_parquet(ownership.MCAP_PATH)
+    asked = []
+    monkeypatch.setattr(ownership, "_panel_mcaps", lambda qs=None: asked.append(qs) or caps(*qs))
+    with pytest.raises(PermissionError, match="2026-09-30.*VEYRA_HOLDOUT=open"):
+        build(Q23, Q24, Q26)
+    assert not asked and not common.edges_path("own13f").exists()
+    monkeypatch.setattr(panel, "DEV_END", date(2026, 12, 31))
+    assert not build(Q23, Q24, Q26)["mcap_proxy"].any()
+    assert asked == [[Q26]]  # the quarters on disk are not computed again
+    assert pl.read_parquet(ownership.MCAP_PATH)["period"].unique().sort().to_list() == [Q23, Q24, Q26]
+
+
+def test_a_quarter_with_hardly_any_market_caps_stops_the_build(own13f):
+    caps, build = own13f
+    pl.concat([caps(Q23), caps(Q24, n=3)]).write_parquet(ownership.MCAP_PATH)
+    build(Q23)
+    before = common.edges_path("own13f").read_bytes()
+    with pytest.raises(RuntimeError, match="2024-03-31: .* estimated market cap"):
+        build(Q23, Q24)
+    assert common.edges_path("own13f").read_bytes() == before
+
+
+def test_panel_mcaps_only_computes_the_quarters_asked_for(monkeypatch):
+    from types import SimpleNamespace
+
+    from veyra.research import panel
+    from veyra.sec import fundamentals
+
+    days = [date(2023, 9, 29), date(2023, 12, 29), date(2024, 1, 2)]
+    p = SimpleNamespace(dates=np.array(days, dtype="datetime64[D]"), ids=["A@1", "B@1"])
+    monkeypatch.setattr(panel, "load", lambda end=None: p)
+    monkeypatch.setattr(fundamentals, "panel_arrays", lambda p, names: {
+        "mcap": np.array([[1.0, 2.0], [3.0, np.nan], [5.0, 6.0]])})  # fmt: skip
+    got = ownership._panel_mcaps().rows()
+    assert got == [("A@1", date(2023, 9, 30), 1.0), ("B@1", date(2023, 9, 30), 2.0),
+                   ("A@1", Q23, 3.0)]  # fmt: skip
+    assert ownership._panel_mcaps([Q23]).rows() == [("A@1", Q23, 3.0)]

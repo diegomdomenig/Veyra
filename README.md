@@ -69,10 +69,10 @@ uv run veyra qa               # report now includes clean-layer sections
 | `data/clean/price_events.parquet` | Every non-routine adjustment (bad closes, inferred/rejected splits, suspect returns) for review. |
 
 **How a security is identified.** A ticker's history is cut where a different company takes over
-the symbol: different FIGI/CIK with a dissimilar name across a trading gap, a 60+ day gap with
-unknown ownership, or a 3x price jump across a gap. Segments are joined across ticker changes
-from FIGI events, the same FIGI or CIK, the same name, or unambiguous price continuity on the
-next day (RIMM→BBRY, YHOO→AABA). Spinoff parents continue where their ex-distribution line
+the symbol: different FIGI/CIK with a dissimilar name across a trading gap, a gap of 60+ trading
+days that no FIGI or CIK bridges (the same name is not enough), or a 3x price jump across a gap.
+Segments are joined across ticker changes from FIGI events, the same FIGI or CIK, the same name, or
+unambiguous price continuity on the next day (RIMM→BBRY, YHOO→AABA). Spinoff parents continue where their ex-distribution line
 continues (KFT→MDLZ via MDLZV), with the factor parent_close / ex_distribution_close.
 
 **Spinoffs from ex-distribution lines.** A line (named "...EX-DISTRIBUTION", or an unnamed

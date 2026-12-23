@@ -1515,7 +1515,6 @@ SOFT_NOT_COMMON = (
     "ADRC", "ADRP", "ADRR", "ADRW", "GDR", "NYRS", "FUND", "ETF", "ETN", "ETV", "ETS", "INDEX",
     "BASKET",
 )  # fmt: skip
-NOT_COMMON_TYPES = HARD_NOT_COMMON + SOFT_NOT_COMMON
 # ``_infer_type`` sources that are a guess, not evidence: no type and no telling name.
 WEAK_TYPE_SOURCES = ("default_named", "none")
 RELIABLE_TYPE_SOURCE = "snapshot_2016+"

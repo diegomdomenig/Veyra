@@ -456,8 +456,10 @@ def spec_version(spec: str) -> str:
     return spec.split(":", 1)[0]
 
 
-def is_done(rec: dict[str, Any] | None, spec: str, refetch_changed_scope: bool = False) -> bool:
-    """Whether a manifest record finishes its session under the current ``spec``: ok or
+def is_recorded(
+    rec: dict[str, Any] | None, spec: str, refetch_changed_scope: bool = False
+) -> bool:
+    """Whether a manifest record answers for its session under the current ``spec``: ok or
     missing under the same spec, or (unless ``refetch_changed_scope``) under the same feature
     version with another scope hash. The scope hash covers every (ticker, security_id) pair
     in scope, so an identity re-cut or a rebuilt universe changes it for nearly every past
@@ -468,6 +470,14 @@ def is_done(rec: dict[str, Any] | None, spec: str, refetch_changed_scope: bool =
     if rec["spec"] == spec:
         return True
     return not refetch_changed_scope and spec_version(rec["spec"]) == spec_version(spec)
+
+
+def is_done(rec: dict[str, Any] | None, spec: str, refetch_changed_scope: bool = False) -> bool:
+    """``is_recorded``, and not a session whose missing file may still come: that one is asked
+    for again (``flat.missing_is_final``)."""
+    if not is_recorded(rec, spec, refetch_changed_scope):
+        return False
+    return rec["status"] == "ok" or FL.missing_is_final(rec["session_date"], rec["fetched_at"])
 
 
 def read_manifest(root: Path = OUT_DIR) -> pl.DataFrame:
@@ -505,7 +515,7 @@ def _finish_month(
 
 
 def run(
-    years: Sequence[int] = PRIORITY_YEARS,
+    years: Sequence[int] | None = None,
     workers: int = MAX_GETS,
     max_minutes: float | None = None,
     root: Path | None = None,
@@ -515,9 +525,9 @@ def run(
     refetch_changed_scope: bool = False,
     product: Product | None = None,
 ) -> dict[str, Any]:
-    """Process every pending session of ``years`` (in that order), ``workers`` days at a time
-    (one S3 GET each). Stops starting new days after ``max_minutes``; finished days are kept,
-    so the next run resumes where this one stopped.
+    """Process every pending session of ``years`` (in that order; default: every year, by
+    priority), ``workers`` days at a time (one S3 GET each). Stops starting new days after
+    ``max_minutes``; finished days are kept, so the next run resumes where this one stopped.
 
     A finished session whose scope hash changed is kept as it is and counted in
     ``scope_changed_kept`` (see ``is_done``); ``refetch_changed_scope`` fetches it again."""
@@ -525,6 +535,8 @@ def run(
     prod = product or SESSION
     root = root or prod.root
     plan = plan or load_plan()
+    if years is None:
+        years = M.years_through(PRIORITY_YEARS, plan.sessions[-1])
     man = read_manifest(root)
     done: dict[date, dict[str, Any]] = {r["session_date"]: r for r in man.iter_rows(named=True)}
     rank = {y: i for i, y in enumerate(years)}
@@ -561,6 +573,15 @@ def run(
         "days": 0, "gz_bytes": 0, "rows": 0, "errors": 0, "months": 0,
         "scope_changed_kept": kept,
     }  # fmt: skip
+    # months whose sessions are all done but whose day files are still there: a run that died
+    # between the last session and the month's part left them, and nothing else picks them up
+    left = {date.fromisoformat(f.stem) for f in (root / "_days").glob("*.parquet")}
+    for ym in sorted({(d.year, d.month) for d in left}):
+        days_of = month_days.get(ym, [])
+        if _month_complete(days_of, done, specs, plan, refetch_changed_scope, prod.version):
+            _finish_month(*ym, days_of, plan, root, prod)
+            stats["months"] += 1
+            log.info("month %d-%02d written from the day files of an earlier run", *ym)
     if not todo:
         stats["remaining"] = 0
         return stats
@@ -668,9 +689,10 @@ def _month_complete(
     version: str = FEATURE_VERSION,
 ) -> bool:
     """Every session of the month is in the manifest (ok or missing) under its current spec
-    (or, unless ``refetch_changed_scope``, its feature version: ``is_done``)."""
+    (or, unless ``refetch_changed_scope``, its feature version: ``is_recorded``). A session
+    whose file may still come does not hold the others back: it is added to the part later."""
     return bool(days) and all(
-        is_done(done.get(x), specs.get(x) or plan.spec(x, version), refetch_changed_scope)
+        is_recorded(done.get(x), specs.get(x) or plan.spec(x, version), refetch_changed_scope)
         for x in days
     )
 
@@ -911,7 +933,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         years = M._years(args.years) if args.years else None
         report(scan(years).collect())
     else:
-        years = M._years(args.years) if args.years else list(PRIORITY_YEARS)
+        years = M._years(args.years) if args.years else None
         print(
             run(
                 years,

@@ -97,7 +97,6 @@ INDEX_DIR = config.RAW_DIR / "sec" / "full-index"  # sec.events.INDEX_DIR
 
 PERF_NYSE = -0.30
 PERF_NASDAQ = -0.55
-NYSE_GROUP = frozenset({"XNYS", "XASE", "ARCX"})
 COLLAPSE = 0.30  # last close this far below the close five bars before
 DISTRESS_PRICE = 5.0  # a delisting or bankruptcy filing counts only with distress: a close
 DISTRESS_60 = 0.50  # under $5, a COLLAPSE, or this fall over the last 60 bars

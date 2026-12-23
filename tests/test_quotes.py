@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import gzip
 import io
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, time
 
 import polars as pl
 import pytest
@@ -339,3 +339,25 @@ def test_holdout_is_refused():
     allowed = pl.DataFrame({"ticker": ["AAA"], "security_id": ["A@1"]})
     with pytest.raises(PermissionError):
         Q.reduce_day(gz([QHEAD]), gz([THEAD]), date(2024, 3, 1), allowed, RULES)
+
+
+def test_only_a_file_that_may_still_come_is_asked_for_again(tmp_path, monkeypatch):
+    d = date(2019, 3, 8)
+    w = pl.DataFrame({"security_id": ["A@1"], "ticker": ["AAA"], "start": [d], "end": [d]})
+    plan = Q.Plan(w, [d], set(), {d: {"A@1"}}, RULES)
+    calls = []
+
+    def absent(s3, day, allowed, rules):
+        calls.append(day)
+        return Q.DayResult(day, None)
+
+    monkeypatch.setattr(Q, "load_plan", lambda days: plan)
+    monkeypatch.setattr(Q, "process_day", absent)
+    Q.run([d], workers=1, root=tmp_path, s3=object())
+    Q.run([d], workers=1, root=tmp_path, s3=object())
+    assert len(calls) == 1  # asked years after the session: it will not come
+    rec = Q.read_manifest(tmp_path).row(0, named=True)
+    rec["fetched_at"] = datetime(2019, 3, 9, tzinfo=UTC)
+    Q._write_manifest({d: rec}, tmp_path)
+    Q.run([d], workers=1, root=tmp_path, s3=object())
+    assert len(calls) == 2

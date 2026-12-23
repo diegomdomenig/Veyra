@@ -59,6 +59,8 @@ MAX_POSITIONS = 500
 FILING_DAYS = 45
 TOP_K = 100
 INST_SHARE = 0.7  # 13F value / market cap assumed when no quarter ratio exists
+CAPS_FROM = 2012  # from here most companies have an XBRL share count
+MAX_PROXY = 0.5  # share of a quarter's edges with an estimated market cap (0.19-0.26 since 2012)
 
 
 # --------------------------------------------------------------------------------------------
@@ -153,6 +155,36 @@ def positions(rows: pl.LazyFrame, period: date, asof: date) -> pl.DataFrame:
 # --------------------------------------------------------------------------------------------
 
 
+MCAP_SCHEMA = {"security_id": pl.String, "period": pl.Date, "mcap": pl.Float64}
+
+
+def _panel_mcaps(quarters: list[date] | None = None) -> pl.DataFrame:
+    """``quarter_mcaps`` computed from a panel through ``panel.DEV_END``; only ``quarters`` if
+    given."""
+    from veyra.research import panel as panel_mod
+    from veyra.sec import fundamentals
+
+    log.info("ownership: building quarter-end market caps from a panel through %s",
+             panel_mod.DEV_END)  # fmt: skip
+    p = panel_mod.load(end=panel_mod.DEV_END)
+    mc = fundamentals.panel_arrays(p, ["mcap"])["mcap"]
+    dates = p.dates.astype("datetime64[D]").astype(object)
+    qe = sorted({common.month_end(d) for d in dates if d.month in (3, 6, 9, 12)})
+    rows = [pl.DataFrame(schema=MCAP_SCHEMA)]
+    for q in qe:
+        t = int(np.searchsorted(p.dates, np.datetime64(q, "D"), side="right")) - 1
+        if t < 0 or (q - dates[t]).days > 7 or (quarters is not None and q not in quarters):
+            continue
+        v = mc[t]
+        ok = np.isfinite(v) & (v > 0)
+        rows.append(pl.DataFrame({
+            "security_id": [p.ids[j] for j in np.flatnonzero(ok)],
+            "period": [q] * int(ok.sum()),
+            "mcap": v[ok],
+        }, schema=MCAP_SCHEMA))  # fmt: skip
+    return pl.concat(rows)
+
+
 def quarter_mcaps(refresh: bool = False) -> pl.DataFrame:
     """(security_id, period, mcap) on every quarter end from 2004 through the panel's end
     (``panel.DEV_END``: never a holdout session unless the holdout is open) for every
@@ -164,29 +196,33 @@ def quarter_mcaps(refresh: bool = False) -> pl.DataFrame:
 
     if MCAP_PATH.exists() and not refresh:
         return pl.scan_parquet(MCAP_PATH).filter(pl.col("period") <= panel_mod.DEV_END).collect()
-    from veyra.sec import fundamentals
-
-    log.info("ownership: building quarter-end market caps from a panel through %s",
-             panel_mod.DEV_END)  # fmt: skip
-    p = panel_mod.load(end=panel_mod.DEV_END)
-    mc = fundamentals.panel_arrays(p, ["mcap"])["mcap"]
-    dates = p.dates.astype("datetime64[D]").astype(object)
-    qe = sorted({common.month_end(d) for d in dates if d.month in (3, 6, 9, 12)})
-    rows = []
-    for q in qe:
-        t = int(np.searchsorted(p.dates, np.datetime64(q, "D"), side="right")) - 1
-        if t < 0 or (q - dates[t]).days > 7:
-            continue
-        v = mc[t]
-        ok = np.isfinite(v) & (v > 0)
-        rows.append(pl.DataFrame({
-            "security_id": [p.ids[j] for j in np.flatnonzero(ok)],
-            "period": [q] * int(ok.sum()),
-            "mcap": v[ok],
-        }, schema={"security_id": pl.String, "period": pl.Date, "mcap": pl.Float64}))  # fmt: skip
-    out = pl.concat(rows)
+    out = _panel_mcaps()
     write_parquet_atomic(out, MCAP_PATH)
     return out
+
+
+def edge_mcaps(periods: list[date]) -> pl.DataFrame:
+    """The market caps for the edges of ``periods``, those past the seal included: the edges
+    made from them lie past it too. A quarter from ``CAPS_FROM`` on that the table on disk lacks
+    is added to it, and the quarters it has stay as they are. For one past
+    ``panel.DEV_END`` that needs an open holdout: without it the build stops."""
+    from veyra.research import panel as panel_mod
+
+    have = set(pl.read_parquet(MCAP_PATH)["period"].to_list()) if MCAP_PATH.exists() else set()
+    lack = [q for q in periods if q.year >= CAPS_FROM and q not in have]
+    sealed = [q for q in lack if q > panel_mod.DEV_END]
+    if sealed:
+        raise PermissionError(
+            f"own13f: {MCAP_PATH} has no market caps for {', '.join(map(str, sealed))}, and a "
+            f"panel through {panel_mod.DEV_END} cannot give them: build with VEYRA_HOLDOUT=open "
+            "on its own data root"
+        )
+    if not have:
+        quarter_mcaps()
+    elif lack:
+        old = pl.read_parquet(MCAP_PATH)
+        write_parquet_atomic(pl.concat([old, _panel_mcaps(lack)]).sort("period"), MCAP_PATH)
+    return pl.read_parquet(MCAP_PATH)
 
 
 # --------------------------------------------------------------------------------------------
@@ -259,14 +295,15 @@ def quarter_edges(pos: pl.DataFrame, mcap: pl.DataFrame, nodes: set[str] | None 
 def build(k: int | None = TOP_K, max_positions: int | None = MAX_POSITIONS,
           periods: list[date] | None = None, sources: list[Path] | None = None
           ) -> pl.DataFrame:  # fmt: skip
-    """Write ``edges_own13f.parquet``: one graph per report quarter."""
+    """Write ``edges_own13f.parquet``: one graph per report quarter. Stops, and leaves the file
+    as it is, if a quarter from ``CAPS_FROM`` on has hardly any real market caps."""
     rows = holdings_sources(sources)
-    mcaps = quarter_mcaps()
     nodes = set(common.ever_members())
     all_periods = sorted(rows.select(pl.col("period").unique()).collect()["period"].to_list())
     all_periods = [q for q in all_periods if q.month in (3, 6, 9, 12) and q.day >= 30]
     if periods is None:  # a quarter whose snapshot is still ahead has only its early filers
         periods = [q for q in all_periods if snapshot_date(q) <= date.today()]
+    mcaps = edge_mcaps(periods)
     out = []
     for q in periods:
         asof = snapshot_date(q)
@@ -274,6 +311,10 @@ def build(k: int | None = TOP_K, max_positions: int | None = MAX_POSITIONS,
         e = quarter_edges(pos, mcaps.filter(pl.col("period") == q), nodes, max_positions)
         if e.is_empty():
             continue
+        proxy = float(e["mcap_proxy"].mean())
+        if q.year >= CAPS_FROM and proxy > MAX_PROXY:
+            raise RuntimeError(f"own13f {q}: {proxy:.0%} of the edges have an estimated market cap; "
+                               f"are the caps of this quarter in {MCAP_PATH}?")  # fmt: skip
         log.info("own13f %s: %d positions, %d edges", q, pos.height, e.height)
         e = e.with_columns(pl.lit(q).alias("period"), pl.lit(asof).alias("known"))
         out.append(common.finish(e, k=k))  # cut each quarter to top k: ~2.5M -> ~150k rows

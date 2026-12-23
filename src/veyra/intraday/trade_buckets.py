@@ -236,7 +236,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         with pl.Config(tbl_rows=40, tbl_cols=12):
             print(T.status(OUT_DIR))
         return
-    years = M._years(args.years) if args.years else list(PRIORITY_YEARS)
+    if args.years:
+        years = M._years(args.years)
+    else:
+        years = M.years_through(PRIORITY_YEARS, M.trading_sessions()[-1])
     print(T.run(years, workers=args.workers, max_minutes=args.max_minutes, product=PRODUCT))
 
 
