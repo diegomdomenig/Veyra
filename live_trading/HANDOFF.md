@@ -215,7 +215,8 @@ Pipe-cleaning does not need all of them; steps 1-5 already test most of the mach
 **The calendar around the start:** 24 December closes at 13:00 (skipped by the rules), 25 December and 1 January are holidays.
 
 **Prove the signals match.** The engine's trades are stored in `data/research/intraday/r3/book/<trade>__ex.parquet` (2012-2021; leave the
-`__cf` files alone). They were computed before the data repair of 2026-12-22, so leave out 28 March to 22 July 2016. Keep decision code separate from data loading. Feed it some past days from 2012-2021 and
+`__cf` files alone). They were computed again on the repaired data on 2026-12-22, evening, so every date can be compared, 28 March to 22 July 2016
+included (LL25, LL21, EV111 and EV110 have exactly the same trades as before; EV12 differs in ten, LL58 in one). Keep decision code separate from data loading. Feed it some past days from 2012-2021 and
 compare stock, side and minute with the research engine's trades. Every difference needs an explanation. This matters
 more than anything paper fills can show.
 
