@@ -161,3 +161,15 @@ the 3 asked for; at the market the two thirds are equal (5.8 each). As a general
 
 - RG-01's story isn't supported: in 2018-2021 the days on which the index had moved most did as well (4.4), and only the band in between lost.
 - AF-09 (c) is a cut of FL12's event days, which are already on the list for a check, on four to eight days a year. Take it as a possible sharpening, not a trade.
+
+## Bonds within the day (TR-13, ET-02)
+
+| Trade | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| TR-13: TLT follows its own move from 11:00 to the close | 5.2 / 2.6 | -1.6 / -0.5 | 319 | -5.2 | 1.5 | **fails** (3) |
+
+ET-02 (bond deals of the morning) had failed on 2012-2017 already and did again (-0.7).
+
+TR-10, following the 14:00-14:30 move of seven funds through the Chair's press conference: 9.7 / 0.8 on 93 trades (28 days at most) in 2018-21, -15 without the six
+best days. **Fails** (10; above cost without its best days). ET-10 (large stocks outside the index as a jury on SPY) had failed on 2012-2017; 3.6 / 1.8 in
+2018-21, with index members doing the same (3.2).
