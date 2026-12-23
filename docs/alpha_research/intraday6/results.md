@@ -82,3 +82,21 @@ costs (gross), the t-statistic, and the modelled cost. "Ex-6" is the gross resul
 - Everything that trades *during* the hours around a call failed in 2018-2021 (EA-01, EA-07, TR-04, and their older parents LK50 and NE6).
 - EA-01 is a warning: t 5.2 on 1,789 trades and a control at -3.8 did not save it. The entry at minute 30 had been chosen from
   several after the first look.
+
+## The deepest gaps, and who trades the stock
+
+DG: the five stocks that open furthest down (2% or more, ranks 1-1500, shares to borrow), sold short in the opening auction, bought back in
+the closing one. 2012-17: 36.0 / 5.5 at 5.1. **2018-21: 43.8 / 4.6 at 4.9** (4,660 trades, ex-6 36.8, every year positive), twins without a gap
+2.0. It meets its bar (18; 12 over the twins; ex-6 above cost). Two warnings: it is mostly CF11b, NE68 and FT1 again (64% of the trades, and nearly all
+of the gain), and CF11b was found on 2012-2021, so these years are no clean judge of the trade.
+
+The split by the share of retail trades in the 20 sessions before was found on 2012-2017 only and fixed before this look:
+
+| Retail share of the stock | 2012-17 | 2018-21 |
+|---|---|---|
+| lowest third | -2.2 / -0.2 | -3.9 / -0.2 |
+| middle | 11.1 / 1.1 | 33.8 / 2.2 |
+| highest third | **67.7 / 6.5** | **65.9 / 4.6** |
+
+It met its line (30 between top and bottom, bottom under 15). Twins without a gap show nothing of the kind. Open: the reason (the tester's story failed), the
+borrow fee, which may be highest in exactly these stocks, and jumps against a short position (worst trade -40%).
