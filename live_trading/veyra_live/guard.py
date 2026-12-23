@@ -38,6 +38,10 @@ class Guard:
         self._px: dict[str, float] = {}
         self._loss = 0.0
 
+    def know(self, prices: dict[str, float]) -> None:
+        """Rough prices, to count open orders of names we do not hold yet, as after a restart."""
+        self._px = prices | self._px
+
     def __getattr__(self, name: str):
         return getattr(self.broker, name)
 
@@ -155,36 +159,50 @@ class Guard:
         return s
 
 
-def kill(broker: Broker, flatten: bool = False, tries: int = 10, pause: float = 2.0) -> str:
-    """Stop: no new orders from any of our programs, everything open cancelled. ``flatten`` also
-    closes all positions at the market; without it Alpaca is told to refuse new orders too. Goes on
-    past every failure and tries again, since the last orders may still be arriving."""
-    n, left, trouble, no_file = 0, "not looked at", "", ""
+def block(flatten: bool = False) -> str:
+    """Write the file that stops our programs. Returns what is wrong, "" if nothing."""
     try:
         KILL.parent.mkdir(parents=True, exist_ok=True)
         KILL.write_text(f"{now():%Y-%m-%d %H:%M:%S} UTC flatten={flatten}\n")
     except OSError as e:  # the broker's side matters more
-        no_file = f"; THE FILE {KILL} COULD NOT BE WRITTEN, a running program goes on: {e}"
+        return f"; THE FILE {KILL} COULD NOT BE WRITTEN, a running program goes on: {e}"
+    return ""
+
+
+QUIET = 8  # looks in a row without an open order (and position) until we believe it: about 15 seconds
+
+
+def kill(broker: Broker, flatten: bool = False, tries: int = 30, pause: float = 2.0) -> str:
+    """Stop: no new orders from any of our programs, everything open cancelled. ``flatten`` also
+    closes all positions at the market; without it Alpaca is told to refuse new orders too. Goes on
+    past every failure, and for a while after all is quiet: the last orders may still be arriving."""
+    no_file = block(flatten)
+    n, left, trouble, quiet = 0, "not looked at", "", 0
+    # an earlier ``kill`` suspended the account, and closing takes orders
+    steps = ((lambda: broker.suspend(False) or 0, broker.cancel_all, broker.close_all) if flatten
+             else (broker.cancel_all, lambda: broker.suspend(True) or 0))  # fmt: skip
     for i in range(tries):
         if i:
             time.sleep(pause)
         trouble = ""
-        for do in (broker.cancel_all, broker.close_all if flatten else lambda: broker.suspend(True) or 0):
+        for do in steps if not quiet else ():
             try:
                 n += do()
-            except BrokerError as e:
-                trouble += f"; {e}"
+            except Exception as e:  # noqa: BLE001 - nothing may end this early
+                trouble += f"; {e or type(e).__name__}"
         try:
             way = [o.id for o in broker.orders(now() - timedelta(days=5)) if not o.over]
             held = {s: p.qty for s, p in broker.positions().items() if p.qty} if flatten else {}
-        except BrokerError as e:
-            trouble += f"; {e}"
+        except Exception as e:  # noqa: BLE001
+            trouble, quiet = f"{trouble}; {e or type(e).__name__}", 0
             continue
         left = f"still open: {way or 'no orders'}" + (f", {held or 'no positions'}" if flatten else "")
-        if not way and not held and not trouble:
+        quiet = 0 if way or held or trouble else quiet + 1
+        if quiet >= QUIET:
             break
     done = "positions closed" if flatten else "trading suspended at the broker, positions kept"
-    return f"{n} cancelled or closed; {left}" + (f"; PROBLEMS{trouble}" if trouble else f"; {done}") + no_file
+    ok = not trouble and quiet
+    return f"{n} cancelled or closed; {left}" + (f"; {done}" if ok else f"; PROBLEMS{trouble or ': not finished'}") + no_file
 
 
 def release(broker: Broker) -> None:

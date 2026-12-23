@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from . import decide, model
 from .broker import CLOSE, DEAD, MARKET, OPEN, Asset, Broker, BrokerError, Order, Rejected, State
-from .guard import Refused
+from .guard import Busy, Refused
 from .journal import HEDGE, IN, OUT, WAITING, Journal, Lot
 from .model import Decision, InsiderBuy, Norm
 from .settings import ETFS, KILL, LIMITS, NY, SIZING, TIMES, Sizing
@@ -40,6 +40,8 @@ ASSETS_AGE = timedelta(hours=1)  # what can be shorted is asked again after this
 NOTHING = Asset("", False, False)
 SOON = time(9, 40)  # until then a refused opening order is bought at the market
 SMALL = 500.0  # dollars of hedge not worth an order
+LAST = timedelta(minutes=10)  # before the close: no time to lose
+BARE, BARE_FOR = 2_000.0, timedelta(minutes=4)  # more hedge than that missing for longer: no new trades
 MARGIN = 0.98  # of the room under a limit is used, so that a price move does not break it
 WRONG_GAP = -0.25  # 2012-2021 had none below -0.15: a spinoff's first day or a split the norms missed
 WRONG = {"LL58": (-0.25, 0.5)}  # price against the previous close beyond which that is what it looks like:
@@ -108,7 +110,8 @@ class Engine:
         self.tag = f"{session:%Y%m%d}"
         self.at = self.since  # the time of the round
         self._said: dict[str, datetime] = {}
-        self.j.tidy(session)
+        self._late: set[str] = set()  # orders our own limit held back: never sent, so not looked for
+        self._bare: dict[str, datetime] = {}  # ETFs of which we hold too much or too little, and since when
         self._pool = ThreadPoolExecutor(AT_ONCE, "orders")
         self._assets: dict[str, Asset] = {}
         self._assets_at: datetime | None = None
@@ -223,11 +226,13 @@ class Engine:
             if isinstance(r, State):
                 self.j.heard(r)
                 self.j.log("info", "sent", id=o.id, symbol=o.symbol, side=o.side, qty=o.qty, kind=o.kind)
+                self._late.discard(o.id)
             elif isinstance(r, Rejected | Refused):
                 self.j.failed(o.id, f"{type(r).__name__}: {r}")
                 self.say(f"order {o.id} not placed: {r}")
             else:  # Unsent, Unknown or a surprise: stays "waiting", and ``hear`` settles it
-                self.say(f"no answer for order {o.id}: {type(r).__name__}: {r}")
+                (self._late.add if isinstance(r, Busy) else self._late.discard)(o.id)
+                self.say(f"no answer for order {o.id}: {type(r).__name__}: {r}", type(r).__name__ if o.id in self._late else "")
 
     def hear(self, at: datetime) -> None:
         """The broker's latest word on our orders: today's (one that is over can still change), those
@@ -235,11 +240,17 @@ class Engine:
         since = at.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=0 if self.heard else 7)
         mine = self.j.recent(since)
         if not mine:
-            return
+            return self._first_word()
         first = min(datetime.fromisoformat(r["made_at"]) for r in mine) - timedelta(minutes=5)
         got, again = {s.id: s for s in self.b.orders(first)}, []
         for r in mine:
-            s = got.get(r["id"]) or (self.b.find(r["id"]) if r["status"] == WAITING else None)
+            s = got.get(r["id"])
+            if not s and r["status"] == WAITING and r["id"] not in self._late:
+                try:
+                    s = self.b.find(r["id"])
+                except BrokerError as e:  # may be there or not: the next round asks again
+                    self.say(f"{r['id']} not looked up: {e}", "look-up")
+                    continue
             if s:
                 if self.j.heard(s) and s.over:
                     self.j.log("info", "over", id=s.id, status=s.status, filled=s.filled, price=s.price)
@@ -264,8 +275,13 @@ class Engine:
                     again.append(o)
             elif r["status"] != "filled" and r["status"] not in DEAD:
                 self.say(f"the broker does not list our order {r['id']}")
-        self.heard = True
+        self._first_word()
         self._submit(again)
+
+    def _first_word(self) -> None:
+        if not self.heard:  # not before: a fill that came while we were off belongs to its lot
+            self.j.tidy(self.session)
+        self.heard = True
 
     def _cancel(self, s: State) -> None:
         try:
@@ -285,6 +301,14 @@ class Engine:
             self.halts["positions"] = "positions differ from our book"
         elif not bad and self.halts.pop("positions", None):
             self.say("positions agree again")
+        lots: dict[str, int] = defaultdict(int)
+        for x in self.j.lots():
+            lots[x.symbol] += x.side * x.left
+        if lost := {s: (lots[s], book.get(s, 0)) for s in {*lots, *book} if s not in ETFS and lots[s] != book.get(s, 0)}:
+            self.say(f"shares that belong to no trade (trades, book): {lost}; no new trades", "lots")
+            self.halts["lots"] = "shares that belong to no trade"
+        else:
+            self.halts.pop("lots", None)
         if bad and at - self._splits_at > timedelta(minutes=1):
             self._splits_at = at
             for day, s, ratio in self.splits():
@@ -549,9 +573,22 @@ class Engine:
             want[d.id] = min(self.size.unit, max(room, 0.0))
         total = sum(want.values())
         f = min(1.0, max(MARGIN * self.size.book - sum(held.values()), 0.0) / total) if total else 0.0
+        if f:
+            f = min(f, self._power() / (2 * total))
         with self.j.together():  # a decision is never written down without its order
             new = self._size(ds, price, cap, kind, tag, held, want, f)
         self._submit(new)
+
+    def _power(self) -> float:
+        """Dollars the broker lets us trade: each trade takes them twice, for the stock and for its hedge."""
+        try:
+            p = 0.95 * self.b.account().buying_power
+        except BrokerError as e:
+            self.say(f"buying power unknown: {e}")
+            return math.inf
+        if p < 100_000:
+            self.say(f"only ${p:,.0f} of buying power left: trades are cut to it", "power")
+        return max(p, 0.0)
 
     def _size(self, ds, price, cap, kind, tag, held, want, f) -> list[Order]:
         batch: dict[tuple[str, int], dict[str, int]] = defaultdict(dict)
@@ -601,6 +638,11 @@ class Engine:
     def hedge(self, at: datetime, kind: str = MARKET) -> None:
         """Equal dollars the other way for every lot held; one order per ETF, at most once a minute."""
         lots = {x.id: x for x in self.j.lots()}
+        if self.agreed and time(9, 40) <= at.time() < TIMES.send_close:
+            for k, when in self.j.freed().items():  # its stock was to leave in an auction, and did not
+                if (x := lots.get(k)) and x.left and at - when > timedelta(minutes=5):
+                    self.say(f"{k} did not leave: hedging it again")
+                    self.j.unrelease(k)
         have = {k: h for k, h in self.j.hedges().items() if k in lots}  # what is gone needs no hedge
         gap = {}
         for x in lots.values():
@@ -616,38 +658,53 @@ class Engine:
             way[o["symbol"]] += o["side"] * (o["qty"] - o["filled"])
             if o["kind"] == MARKET:
                 moving.add(o["symbol"])
-        etfs |= {s for s in book if s in ETFS}
+        etfs |= {s for s in (*book, *way) if s in ETFS}
         if not etfs:
             return
-        px = {s: p for s, (p, _) in self.latest(etfs).items()}
+        self.latest(etfs)
+        px = {s: self._last[s] for s in etfs if s in self._last}  # an earlier one of the day beats no hedge
         for k, usd in gap.items():
             x = lots[k]
             if p := px.get(x.hedge):
                 self.j.hedge(k, x.hedge, -x.side * usd / p, p)
-        for h in (h for k, h in self.j.hedges().items() if k in lots):
-            target[h["etf"]] += h["qty"]
+        for k, h in self.j.hedges().items():
+            if (x := lots.get(k)) and x.bought:  # as much of it as is left of the stock
+                target[h["etf"]] += h["qty"] * x.left / x.bought
         out = []
+        self._watch(at, {s: abs(round(target[s]) - book.get(s, 0)) * (px.get(s) or self._about(s)) for s in etfs}
+                    if not self._closing_time(at) else {})  # then they wait for the auction
         for s in sorted(etfs):
             goal, now_ = round(target[s]), book.get(s, 0)
             if s in moving:
                 continue  # wait for what is on its way
             through = now_ * goal < 0  # in two orders, and not in the auction, which takes only one
             how, n = MARKET if through else kind, (0 if through else goal) - now_ - way[s]
-            if n * way[s] < 0:  # against an order for the closing auction: the broker would refuse it
+            p = px.get(s) or (self._about(s) if n * now_ < 0 else 0.0)  # getting out needs no price
+            # against an order for the closing auction, which the broker would refuse, or behind one
+            if n * way[s] < 0 or (through and way[s] and abs(goal) * (p or self._about(s)) > SMALL):
                 if self._clock() <= TIMES.last_close_order:  # still to be had back; the rest follows next minute
                     for o in self.j.open_orders():
                         if o["symbol"] == s and (b := self.b.find(o["id"])):
                             self._cancel(b)
                 continue
-            p = px.get(s) or (self._about(s) if n * now_ < 0 else 0.0)  # getting out needs no price
             if not n or not p or (goal and abs(goal - now_ - way[s]) * p < SMALL):  # the whole way, not this step
                 continue
-            t = "close" if how == CLOSE else f"{at:%H%M}"
+            # once a minute, and in every round of the last ones
+            t = "close" if how == CLOSE else f"{at:%H%M}" if self.close - at > LAST else f"{at:%H%M%S}"
             most = max(int(MARGIN * LIMITS.etf_order / p), 1)
             for i, q in enumerate(range(0, abs(n), most)):
                 out.append((Order(f"{self.tag}-hedge{t}-{s}" + (f"-{i}" if i else ""), s, 1 if n > 0 else -1,
                                   min(most, abs(n) - q), how, p, now_ * n < 0), HEDGE, {}))  # fmt: skip
         self.send(out)
+
+    def _watch(self, at: datetime, off: dict[str, float]) -> None:
+        """No new trades while the hedge of what we hold is missing for minutes, for want of buying power perhaps."""
+        self._bare = {s: self._bare.get(s, at) for s, usd in off.items() if usd > BARE}
+        if lack := sorted(s for s, since in self._bare.items() if at - since > BARE_FOR):
+            self.say(f"the hedge in {lack} is not what it should be for minutes: no new trades", "bare")
+            self.halts["hedge"] = "a hedge is missing"
+        else:
+            self.halts.pop("hedge", None)
 
     # ------------------------------------------------------------------- exits
 
@@ -672,8 +729,11 @@ class Engine:
         self.send(out)
 
     def leave(self, lots: list[Lot], kind: str, tag: str) -> None:
-        """Out, and the hedges with them: a hedge goes only once the order for its stock is accepted."""
+        """Out, and the hedges with them. In the closing auction, and in the last minutes, a hedge goes once the order
+        for its stock is accepted; at the market it follows what was sold, for in a halt nothing is."""
         self.exit(lots, kind, tag)
+        if kind == MARKET and self.close - self.at > LAST:
+            return
         after = {x.id: x for x in self.j.lots()}
         for x in lots:
             y = after.get(x.id)

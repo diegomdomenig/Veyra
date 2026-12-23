@@ -291,11 +291,22 @@ class Journal:
             " price=excluded.price", (lot, etf, qty, price, model.now().isoformat()))  # fmt: skip
 
     def hedges(self) -> dict[str, sqlite3.Row]:
-        """The hedges still needed, by lot."""
-        return {r["lot"]: r for r in self._all("select * from hedges where released_at is null")}
+        """The hedges not let go, by lot. That of a lot which has left counts no more."""
+        return {r["lot"]: r for r in self._all(
+            "select hedges.* from hedges join lots on lots.id=lot where released_at is null and closed_at is null")}  # fmt: skip
 
     def released(self, lot: str) -> bool:
         return bool(self._all("select 1 from hedges where lot=? and released_at is not null", lot))
+
+    def unrelease(self, lot: str) -> None:
+        """It is wanted again: the stock did not leave."""
+        self.db.execute("update hedges set released_at=null where lot=?", (lot,))
+
+    def freed(self) -> dict[str, datetime]:
+        """The hedges let go, by lot: when. Of open lots only."""
+        return {r["lot"]: datetime.fromisoformat(r["released_at"]) for r in self._all(
+            "select lot, released_at from hedges join lots on lots.id=lot where released_at is not null"
+            " and closed_at is null")}  # fmt: skip
 
     def release(self, lot: str) -> None:
         """Its hedge is no longer wanted, whether there is one already or not."""

@@ -276,7 +276,10 @@ class Alpaca:
 
     def suspend(self, on: bool) -> None:
         """Alpaca itself refuses new orders while suspended, whatever program sends them."""
-        r = self._call("PATCH", "/v2/account/configurations", json={"suspend_trade": on})
+        try:
+            r = self._call("PATCH", "/v2/account/configurations", json={"suspend_trade": on})
+        except httpx.HTTPError as e:
+            raise BrokerError(f"suspend_trade={on}: {type(e).__name__}") from e
         if not r.is_success or r.json().get("suspend_trade") is not on:
             raise BrokerError(f"suspend_trade={on}: HTTP {r.status_code} {r.text[:200]}")
 

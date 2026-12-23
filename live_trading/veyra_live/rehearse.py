@@ -28,6 +28,7 @@ import time
 from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from datetime import time as time_
 from pathlib import Path
 
 import numpy as np
@@ -127,7 +128,7 @@ class Flaky(Sim):
         return self.rng.random() < self.chaos
 
     def _read(self) -> None:
-        if self._bad():
+        if self._bad() and self._bad():  # the real client tries three times
             raise BrokerError("no answer")
 
     def submit(self, order: Order) -> State:
@@ -187,6 +188,7 @@ class Day:
         for k in range(1, px.shape[1]):
             px[:, k] = np.where(np.isfinite(px[:, k]), px[:, k], px[:, k - 1])
         self.out: tuple[datetime, datetime] | None = None  # no prices between these
+        self.told: dict[str, float] = {}  # volumes a minute, as last answered
         self.px, self.vol = px, np.nan_to_num(np.array(y.m.volume[i]))
 
     def minute(self) -> int:
@@ -228,7 +230,73 @@ class Day:
         self._up()
         k = min(self.minute(), 390)
         v = self.vol[self.y._j[symbol], max(k - 30, 0) : k]
-        return float(v.sum()) / max(v.size, 1)
+        self.told[symbol] = float(v.sum()) / max(v.size, 1)
+        return self.told[symbol]
+
+
+def bare(j: Journal, day: Day) -> set[str]:
+    """ETFs whose shares are far from the stock they stand against, counted from the shares alone."""
+    usd, gross = defaultdict(float), defaultdict(float)
+    for x in j.lots():
+        usd[x.hedge] += x.side * x.left * (x.price or 0.0)
+        gross[x.hedge] += x.left * (x.price or 0.0)
+    book = {k: v for k, v in j.book().items() if k in ETFS}
+    return {k for k in {*usd, *book} if abs(usd[k] + book.get(k, 0) * day.price(k)) > 0.1 * gross[k] + 3_000}
+
+
+def trades(j: Journal, s: date, day: Day, want: dict[str, int], close: datetime, calm: bool) -> list[str]:
+    """What is wrong with the session's orders against the decisions (``want``: their sides) and the rules."""
+    out, empty, n = [], [], 0
+    parts = defaultdict(list)
+    for r in j._all("select p.order_id, p.lot, p.qty, l.decision, l.exit_session, l.exit_at from parts p join lots l on l.id=p.lot"):
+        parts[r["order_id"]].append(r)
+    got: dict[str, list] = defaultdict(list)
+    left: dict[str, datetime] = {}
+    for o in j.orders(s):
+        at = datetime.fromisoformat(o["made_at"]).astimezone(NY)
+        for r in parts[o["id"]]:
+            if o["purpose"] == "in":
+                got[r["decision"]].append((o, r["qty"]))
+            elif o["purpose"] == "out":
+                left.setdefault(r["lot"], at)
+                if r["exit_session"] > s.isoformat():
+                    out.append(f"{r['lot']} left before its day")
+                elif r["exit_session"] == s.isoformat():
+                    due = close - timedelta(minutes=20)
+                    if r["exit_at"] is not None:
+                        due = at.replace(hour=9, minute=30, second=0, microsecond=0) + timedelta(minutes=r["exit_at"])
+                    if at < due - timedelta(seconds=1):
+                        out.append(f"{r['lot']} left at {at:%H:%M}, due at {due:%H:%M}")
+    ds = [r for r in j._all("select * from decisions where session=?", s.isoformat())]
+    traded = [r for r in ds if r["status"] == "traded"]
+    symbols = Counter(r["symbol"] for r in traded)
+    for d in ds:
+        if d["id"] in want and d["side"] != want[d["id"]]:
+            out.append(f"{d['id']} has the wrong side")
+    for d in traded:
+        n += 1
+        x = got[d["id"]]
+        if any(o["side"] != want.get(d["id"], d["side"]) for o, _ in x):
+            out.append(f"{d['id']}: an order on the wrong side")
+        if not any(o["filled"] for o, _ in x):
+            empty.append(d["id"])
+            continue
+        first = x[0][0]["id"]
+        q, p_ = sum(k for o, k in x if o["id"] == first), x[0][0]["ref_price"]
+        cap = 0.05 * day.norms[d["symbol"]].open_vol20 if d["entry"] == "open" else 0.3 * day.told.get(d["symbol"], 0.0)
+        if symbols[d["symbol"]] == 1 and len(traded) < 30 and q < 0.85 * min(math.floor(25_000 / p_), cap) - 1:
+            out.append(f"{d['id']}: only {q} shares at ${p_:.2f}, up to {cap:,.0f} were possible")
+        if q * p_ > 25_500:
+            out.append(f"{d['id']}: ${q * p_:,.0f}")
+    if len(empty) > (0 if calm else 2 + 0.5 * n):
+        out.append(f"{len(empty)} of {n} trades have no shares: {empty[:5]}")
+    if calm:
+        for r in j._all("select l.id, l.exit_at from lots l join decisions d on d.id=l.decision where d.session=?"
+                        " and l.exit_at is not null", s.isoformat()):  # fmt: skip
+            due = datetime(s.year, s.month, s.day, 9, 30, tzinfo=NY) + timedelta(minutes=r["exit_at"])
+            if r["id"] not in left or left[r["id"]] > due + timedelta(minutes=2):
+                out.append(f"{r['id']} left at {left.get(r['id'])}, due at {due:%H:%M}")
+    return out
 
 
 def moments(s: date, rng: random.Random):
@@ -307,7 +375,7 @@ def main() -> int:
         sim.known = {n.symbol: Asset(n.symbol, True, True) for n in day.norms.values()}
 
         e, open_ = None, datetime(s.year, s.month, s.day, 9, 20, tzinfo=NY)
-        off = None
+        off, off_since, at_close = None, {}, cal[s]
         if a.chaos and rng.random() < 0.7:
             b = open_ + timedelta(minutes=rng.uniform(0, 390))
             day.out = (b, b + timedelta(minutes=rng.uniform(2, 30)))
@@ -317,7 +385,7 @@ def main() -> int:
         for at in moments(s, rng):
             clock[0] = at
             if off and off[0] <= at <= off[1]:
-                e = None
+                e, off_since = None, {}
                 continue
             if e is None or rng.random() < a.chaos / 5:
                 j = Journal(path)
@@ -327,6 +395,13 @@ def main() -> int:
             t1 = time.perf_counter()
             e.step(at)
             slow, rounds = max(slow, time.perf_counter() - t1), rounds + 1
+            if time_(9, 36) <= at.time() < (at_close - timedelta(minutes=21)).time() and not (
+                    day.out and day.out[0] <= at <= day.out[1] + timedelta(minutes=5)):  # fmt: skip
+                off_since = {k: off_since.get(k, (at, rounds)) for k in bare(j, day)}  # live there is a round every 5 s
+                if late := [k for k, (b, r) in off_since.items()
+                            if at - b > timedelta(minutes=20 if a.chaos else 3) and rounds - r > (25 if a.chaos else 0)]:
+                    fail(f"{at:%H:%M}: no proper hedge in {late} since {off_since[late[0]][0]:%H:%M}")
+                    off_since = {}
         # ---- checks, with a broker that answers
         outage, sim.chaos, day.out = day.out, 0.0, None
         dark = e is None  # the program was off at the close
@@ -345,6 +420,8 @@ def main() -> int:
             if {d.id for d in want} != set(got):
                 print("     ", sorted({d.id for d in want} ^ set(got))[:12])
                 fail(f"decisions differ: missing {len({d.id for d in want} - set(got))}, extra {len(set(got) - {d.id for d in want})}")
+            for text in trades(j, s, day, {d.id: d.side for d in want}, cal[s], not a.chaos):
+                fail(text)
         held, book = {k: q.qty for k, q in sim.positions().items()}, j.book()
         if held != book:
             fail(f"broker and book differ: { {k: (held.get(k, 0), book.get(k, 0)) for k in {*held, *book} if held.get(k, 0) != book.get(k, 0)} }")
@@ -358,12 +435,14 @@ def main() -> int:
         gross = {k: abs(v) * day.price(k) for k, v in book.items() if k not in ETFS}
         if any(v > LIMITS.stock_position * 1.25 for v in gross.values()):
             fail(f"a position of ${max(gross.values()):,.0f}")
-        stock = sum(x.side * x.bought * (x.price or 0) for x in lots if not j.released(x.id))
-        etf = -sum(h["qty"] * h["price"] for h in j.hedges().values())
+        stock = sum(x.side * x.left * (x.price or 0) for x in lots if not j.released(x.id))
+        still = {x.id: x.left / x.bought for x in lots if x.bought}
+        hedges = [(h["etf"], h["qty"] * still[k], h["price"]) for k, h in j.hedges().items() if k in still]
+        etf = -sum(q * p_ for _, q, p_ in hedges)
         real_etf = {k: v for k, v in book.items() if k in ETFS}
         goal = Counter()
-        for h in j.hedges().values():
-            goal[h["etf"]] += h["qty"]
+        for k, q, _ in hedges:
+            goal[k] += q
         loose = {k: round(goal[k] - real_etf.get(k, 0), 1) for k in {*goal, *real_etf}
                  if abs(goal[k] - real_etf.get(k, 0)) * day.price(k) > engine.SMALL + day.price(k)}  # fmt: skip
         for o in j.orders(s):  # an auction that filled in part leaves the rest until the next morning

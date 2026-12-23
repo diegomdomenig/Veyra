@@ -8,7 +8,18 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime
 
-from .broker import CLOSE, MARKET, OPEN, Account, Asset, Order, Position, Rejected, State
+from .broker import (
+    CLOSE,
+    MARKET,
+    OPEN,
+    Account,
+    Asset,
+    BrokerError,
+    Order,
+    Position,
+    Rejected,
+    State,
+)
 from .journal import Journal
 from .settings import NY
 
@@ -49,7 +60,8 @@ class Sim:
         shut = self._sessions.get(at.date())
         for k, s in list(self.all.items()):
             due = {MARKET: 570, OPEN: 571, CLOSE: 961 if not shut else shut.hour * 60 + 1}[s.kind]
-            if not s.over and shut and m >= due:
+            closed = shut and s.kind == MARKET and m >= shut.hour * 60  # the day is over for it
+            if not s.over and shut and m >= due and not closed:
                 if (p := self._price(s.symbol)) is None:
                     continue  # waits until there is one
                 self.all[k] = replace(s, status="filled", filled=s.qty, price=p, filled_at=at.isoformat())
@@ -83,6 +95,11 @@ class Sim:
         m = at.hour * 60 + at.minute
         if (order.kind == OPEN and 568 <= m < 1140) or (order.kind == CLOSE and 950 <= m < 1140):
             raise Rejected("too late for the auction")
+        if self.halted:
+            raise Rejected("new orders are rejected by user request")
+        a = self.known.get(order.symbol)
+        if a and not a.shortable and order.side < 0 and self.held.get(order.symbol, 0) < order.qty:
+            raise Rejected("cannot be sold short")
         if any(not s.over and s.symbol == order.symbol and s.side != order.side for s in self.all.values()):
             raise Rejected("potential wash trade detected")
         self.all[order.id] = State(order.id, order.symbol, order.side, order.qty, order.kind, "accepted",
@@ -109,6 +126,8 @@ class Sim:
         return len(n)
 
     def close_all(self) -> int:
+        if self.halted and self.held:
+            raise BrokerError("new orders are rejected by user request")
         n, self.held = len(self.held), {}
         return n
 

@@ -412,7 +412,7 @@ def test_a_cancel_without_an_answer_is_a_broker_error():
         Alpaca(httpx.MockTransport(f), ("PKTEST", "s")).cancel(State("x", "A", 1, 1, MARKET, "new"))
 
 
-def both_ways(w, long_leaves, short_leaves):
+def both_ways(w, long_leaves, short_leaves, q=2000):
     """AAA held long and BBB short, both hedged with XLF."""
     j = w.engine(D).j
 
@@ -428,9 +428,10 @@ def both_ways(w, long_leaves, short_leaves):
 
     w.at = ny(D, 9, 39)
     lot("L", "AAA", 1, 500, long_leaves)
-    lot("S", "BBB", -1, 2000, short_leaves)
+    lot("S", "BBB", -1, q, short_leaves)
     w.run(ny(D, 9, 40), ny(D, 9, 50))
-    assert held(w)["XLF"] == 150
+    assert held(w).get("XLF", 0) == q // 5 - 250
+    return j
 
 
 def test_a_long_and_a_short_lot_share_one_hedge(w):
@@ -513,3 +514,165 @@ def test_kill_reaches_the_broker_without_its_file(w, monkeypatch, tmp_path):
     monkeypatch.setattr(guard, "KILL", tmp_path / "file" / "KILL")
     text = guard.kill(w.sim, flatten=True)
     assert held(w) == {} and "COULD NOT BE WRITTEN" in text
+
+
+def test_an_etf_at_zero_with_an_order_in_the_auction_is_looked_at(w):
+    """Long and short cancel out in XLF; the short leaves at the market, after the hedge went into the auction."""
+    j = both_ways(w, D, D, q=1250)
+    assert "XLF" not in held(w)
+    real = w.sim.submit
+
+    def submit(o):
+        if o.symbol == "BBB" and o.kind == CLOSE:
+            raise Rejected("no")
+        return real(o)
+
+    w.sim.submit = submit
+    w.run(ny(D, 15, 39), ny(D, 16, 5))
+    assert held(w) == {} and j.book() == {}
+
+
+def test_the_hedge_of_a_halted_stock_stays_until_it_leaves(w):
+    night(w)
+    lot = w.journal.lots()[0]
+    w.journal.db.execute("update lots set exit_at=60 where id=?", (lot.id,))
+    price, w.sim.price = w.sim.price, lambda s: (_ for _ in ()).throw(LookupError()) if s == "AAA" else price(s)
+    w.run(ny(D, 10, 30), ny(D, 11, 0))
+    assert held(w) == {"AAA": 500, "XLF": -250}
+    w.sim.price = price
+    w.run(ny(D, 11, 0, 20), ny(D, 11, 3))
+    assert held(w) == {}
+
+
+def test_a_stock_left_over_by_the_auction_is_hedged_again(w):
+    night(w)
+    w.run(ny(D, 15, 39), ny(D, 15, 55))
+    (k,) = [k for k in w.sim.all if "-close-AAA" in k]
+    w.sim.all[k] = replace(w.sim.all[k], status="canceled")
+    w.run(ny(D, 16, 1), ny(D, 16, 5))
+    assert held(w) == {"AAA": 500}
+    w.engine(X)
+    real, w.sim.submit = w.sim.submit, lambda o: (_ for _ in ()).throw(Rejected("halted")) if o.symbol == "AAA" else real(o)
+    w.run(ny(X, 9, 20), ny(X, 9, 45))
+    assert held(w) == {"AAA": 500, "XLF": -250} and any("hedging it again" in x for x in w.said)
+    w.sim.submit = real
+    w.run(ny(X, 9, 46), ny(X, 9, 50))
+    assert held(w) == {}
+
+
+def test_without_a_hedge_nothing_new_is_opened(w):
+    real, w.sim.submit = w.sim.submit, lambda o: (_ for _ in ()).throw(Rejected("no buying power")) if o.symbol == "XLF" else real(o)
+    night_(w)
+    w.buys.append(buy(ny(D, 11, 0), cik="0000000002", accn="b"))
+    w.run(ny(D, 10, 0), ny(D, 11, 5))
+    assert set(held(w)) == {"AAA"} and "hedge" in w.e.halted
+    w.sim.submit = real
+    w.run(ny(D, 11, 6), ny(D, 11, 9))
+    assert not w.e.halted and {"AAA", "XLF"} <= set(held(w))
+
+
+def night_(w):
+    w.buys.append(buy(ny(DAYS[0], 18, 0)))
+    w.engine(D)
+    w.run(ny(D, 9, 20), ny(D, 9, 59))
+
+
+def test_trades_are_cut_to_the_buying_power(w):
+    a = w.sim.account()
+    w.sim.account = lambda: replace(a, buying_power=20_000.0)
+    night_(w)
+    assert held(w)["AAA"] == 190  # 95% of $20,000, half of it for the hedge
+
+
+def test_kill_goes_on_without_the_network(w, monkeypatch):
+    night(w)
+    w.sim.submit(Order("open", "BBB", 1, 5, CLOSE, 20.0))
+    n = []
+
+    def suspend(on):
+        n.append(on)
+        if len(n) < 3:
+            raise httpx.ConnectTimeout("no network")
+
+    monkeypatch.setattr(w.sim, "suspend", suspend)
+    real, w.sim.cancel_all = w.sim.cancel_all, lambda: real() if len(n) > 1 else (_ for _ in ()).throw(ValueError("odd"))
+    text = guard.kill(w.sim)
+    assert "PROBLEMS" not in text and w.sim.all["open"].status == "canceled"
+
+
+def test_flatten_after_kill_and_an_order_that_arrives_late(w, monkeypatch):
+    night(w)
+    guard.kill(w.sim)
+    assert w.sim.halted and held(w)
+    looks, orders = [], w.sim.orders
+
+    def late(after):
+        looks.append(1)
+        if len(looks) == 5:  # it passed the guard just before the switch
+            w.sim._submit(Order("late", "BBB", 1, 100, MARKET, 20.0))
+        return orders(after)
+
+    monkeypatch.setattr(w.sim, "orders", late)
+    guard.kill(w.sim, flatten=True)
+    assert held(w) == {}
+
+
+def test_a_fill_that_came_while_the_program_was_off_stays_with_its_lot(w):
+    w.buys.append(buy(ny(DAYS[0], 18, 0)))
+    day(w, D, (9, 20), (9, 27))
+    (k,) = w.sim.all
+    w.journal.db.execute("update orders set status='canceled' where id=?", (k,))  # what we heard last
+    w.at = ny(D, 9, 32)
+    w.sim.orders(w.at)
+    assert w.sim.held == {"AAA": 500}
+    w.buys = []
+    w.engine(X)
+    w.run(ny(X, 9, 20), ny(X, 9, 50))
+    assert held(w) == {} and w.journal.book() == {}
+
+
+def test_shares_without_a_trade_stop_new_trades(w):
+    night(w)
+    w.journal.db.execute("update lots set closed_at='x'")
+    w.run(ny(D, 10, 1), ny(D, 10, 3))
+    assert "no trade" in w.e.halted
+
+
+def test_orders_our_own_limit_holds_back_are_not_looked_up(w):
+    w.engine(D, Guard(w.sim, replace(guard.LIMITS, orders_per_minute=1), fresh=0.0))
+    w.at, asked, find = ny(D, 10, 0), [], w.sim.find
+    w.sim.find = lambda i: asked.append(i) or find(i)
+    o = [(Order(f"o{i}", s, 1, 5, MARKET, w.px[s]), "in", {}) for i, s in enumerate(("AAA", "BBB", "XLF"))]
+    w.e.send(o)
+    w.e.hear(w.at)
+    assert not asked and len(w.sim.all) == 1 and len(w.e._late) == 2
+
+
+def test_a_hedge_that_changes_sides_does_not_wait_behind_the_auction(w):
+    """AAA stays (hedge -250 is wanted), BBB leaves in two steps: part of its hedge is in the auction already."""
+    both_ways(w, DAYS[3], D)  # XLF +150
+    w.sim.submit(Order("x", "XLF", -1, 60, CLOSE, 100.0))
+    w.journal.order(Order("x", "XLF", -1, 60, CLOSE, 100.0), D, "hedge")
+    w.run(ny(D, 15, 39), ny(D, 16, 5))
+    assert held(w) == {"AAA": 500, "XLF": -250}
+
+
+def test_a_start_minutes_before_the_close_gets_everything_out(w):
+    both_ways(w, D, D)
+    w.engine(D)
+    w.run(ny(D, 15, 58, 30), ny(D, 16, 5), step=5)
+    assert held(w) == {}
+
+
+def test_a_hedge_is_sized_with_an_earlier_price_when_there_are_none_now(w, monkeypatch):
+    w.buys += [buy(ny(DAYS[0], 18, 0))]
+    e = w.engine(D)
+    w.run(ny(D, 9, 20), ny(D, 9, 29, 30))
+    e._last["XLF"] = 100.0
+
+    def down(symbols):
+        raise ConnectionError("no prices")
+
+    monkeypatch.setattr(e.px, "latest", down)
+    w.run(ny(D, 9, 30), ny(D, 9, 45))
+    assert held(w) == {"AAA": 500, "XLF": -250}

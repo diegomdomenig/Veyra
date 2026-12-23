@@ -28,6 +28,9 @@ def text(j: Journal, session: date, held: dict[str, int] | None, account: Accoun
     day = session.isoformat()
     ds = j._all("select * from decisions where session=? order by made_at, id", day)
     os = j.orders(session)
+    got = {r["decision"] for r in j._all(
+        "select distinct l.decision from orders o join parts p on p.order_id=o.id join lots l on l.id=p.lot"
+        " where o.session=? and o.purpose='in' and o.filled>0", session.isoformat())}  # fmt: skip
     since = datetime(session.year, session.month, session.day, tzinfo=NY)
     logs = [r for r in j._all("select * from log where level='alert' order by at")
             if datetime.fromisoformat(r["at"]) >= since]  # fmt: skip
@@ -46,7 +49,8 @@ def text(j: Journal, session: date, held: dict[str, int] | None, account: Accoun
         out += [f"- Account: ${account.equity:,.2f}, ${account.equity - account.last_equity:+,.2f} today"]
     out += ["", "## Decisions", ""]
     out += _table(["time", "trade", "stock", "side", "minute", "status", "why", "source", "seen after"], [
-        [_ny(d["made_at"]), d["trade"], d["symbol"], d["side"], d["t"], d["status"], d["why"],
+        [_ny(d["made_at"]), d["trade"], d["symbol"], d["side"], d["t"], d["status"],
+         d["why"] or ("" if d["id"] in got else "nothing filled"),
          (i := json.loads(d["inputs"])).get("accn") or i.get("ref"), _delay(i)] for d in ds])  # fmt: skip
     out += ["## Orders", ""]
     out += _table(["made", "for", "stock", "side", "shares", "kind", "status", "filled", "price",

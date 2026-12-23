@@ -316,6 +316,7 @@ def run(shadow: bool, news: bool = False) -> None:
             why = f"no norms for today ({type(e).__name__})"
         m = Market(x)
         b = guard.Guard(Sim(m.price, cal, now, j, known) if shadow else real)
+        b.know({n.symbol: n.ref for n in x.values()})
         desk = None
         if news and x:
             etf, back = norms.etfs(today), days[i - 1 - decide_news.REPORTED : i + 1]
@@ -499,6 +500,7 @@ def main() -> None:
     elif a.command == "status":
         status()
     elif a.command == "kill":
+        guard.block(a.flatten)  # before the keys are read: without them this alone stops a running program
         print(guard.kill(Alpaca(), a.flatten))
     elif a.command == "release":
         b, j = Alpaca(), journal(False)
@@ -509,6 +511,8 @@ def main() -> None:
     elif a.command == "adopt":
         b, j = Alpaca(), journal(False)
         differences(b, j)
+        if way := [r["id"] for r in j.open_orders()]:  # their fills would be counted twice
+            raise SystemExit(f"not now: orders are still open: {way}")
         done, rest = j.adopt(now().astimezone(NY).date(), {s: p.qty for s, p in b.positions().items() if p.qty})
         print("changed:", done or "nothing", "\nto be closed by hand:", rest or "nothing")
     else:

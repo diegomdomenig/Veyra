@@ -49,7 +49,9 @@ apply to all of it.
   dollar limit; they never sell more than the broker says we hold. Whatever is broken stops *new* trades only.
 - **"No answer" is not "nothing there".** A request that failed is asked again; if it stays out, the trade is written
   down as missed, never decided on a guess.
-- **A hedge follows its stock:** it goes on after the fill and comes off once the stock's exit is accepted.
+- **A hedge follows its stock:** it goes on after the fill. In the closing auction, and in the last ten minutes, it comes
+  off once the stock's exit is accepted; earlier in the day it follows what was really sold, for in a halt nothing is.
+  Stock that did not leave in an auction is hedged again. A hedge that is missing for four minutes stops new trades.
 - **Every decision is recorded,** also those that were skipped or missed, with the reason.
 
 ## Running it
@@ -60,8 +62,8 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 |---|---|
 | `watch` | By 09:00 New York time on a session. Copies the program to `data/live/code/` and runs that copy, so that edits here do not reach a running session; builds the day's norms, runs the session (by 09:05 with or without new norms), starts it again if it stops or hangs, writes the report after the close. Without `--orders` nothing goes to Alpaca (shadow day); `--news` adds EV122, EV39, EV12 and LL58 |
 | `status` | Any time: positions and open orders, ours and the broker's |
-| `kill`, `kill --flatten` | Cancel everything and refuse new orders; the second also closes all positions |
-| `adopt` | After closing something by hand at the broker, or a merger: our book follows the broker |
+| `kill`, `kill --flatten` | Cancel everything and refuse new orders; the second also closes all positions. Watches for about 15 s that nothing arrives late |
+| `adopt` | After closing something by hand at the broker, or a merger: our book follows the broker. Refused while orders are open |
 | `release` | Undo `kill`; refuses while positions and book differ (then `adopt` first) |
 | `report --session D` | Write a session's page again |
 
