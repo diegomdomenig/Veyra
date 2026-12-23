@@ -34,6 +34,7 @@ ROOT = config.PROJECT_ROOT / "data" / "ho_book" / "research" / "intraday" / "boo
 OUT = ("EV122", "CR-06", "E-01 down", "RT-02", "LL58")
 NAMES = tuple(k for k in H.MAIN if k not in OUT)
 SIZINGS = {"vol": B.Rules(risk=True), "equal": B.Rules()}
+SMALL = 100.0  # when the capital is used up an order shrinks to nothing; below this many dollars it isn't counted as a trade
 SPANS = {"is": range(2012, 2022), "cf": (2022, 2023), "ho": H.YEARS, "all": range(2012, H.YEARS[-1] + 1)}
 C = pl.col
 
@@ -74,13 +75,15 @@ def daily(z: pl.DataFrame, m: pl.DataFrame) -> pl.DataFrame:
     """One row per session of 2012-2026. Money is a share of the $1M."""
     long = C("side") > 0
     size = C("u") * B.CAPITAL
+    counts = z.filter(size >= SMALL).group_by(date=C("session")).agg(
+        trades=pl.len(), names=C("security_id").n_unique(), n_long=long.sum(), n_short=(~long).sum(), alphas=C("trade").n_unique(),
+        p10=size.quantile(0.1), p50=size.median(), p90=size.quantile(0.9), n_overnight=(C("x_session") > C("session")).sum(),
+    )  # fmt: skip
     stock = z.group_by("session", "security_id").agg(C("u").sum()).sort("u", descending=True)
     a = z.group_by(date=C("session")).agg(
-        trades=pl.len(), names=C("security_id").n_unique(), n_long=long.sum(), n_short=(~long).sum(),
-        alphas=C("trade").n_unique(), bought=C("u").sum(), long=C("u").filter(long).sum(), short=C("u").filter(~long).sum(),
-        cost=(C("cost") * C("u")).sum(), p10=size.quantile(0.1), p50=size.median(), p90=size.quantile(0.9),
+        bought=C("u").sum(), long=C("u").filter(long).sum(), short=C("u").filter(~long).sum(),
+        cost=(C("cost") * C("u")).sum(),
         auction=C("u").filter(C("t") < 0).sum(), overnight=C("u").filter(C("x_session") > C("session")).sum(),
-        n_overnight=(C("x_session") > C("session")).sum(),
     )  # fmt: skip
     top = stock.group_by(date=C("session")).agg(max_pos=C("u").max(), top10=C("u").head(10).sum())
     sold = z.group_by(date=C("x_session")).agg(sold=C("u").sum())
@@ -88,7 +91,7 @@ def daily(z: pl.DataFrame, m: pl.DataFrame) -> pl.DataFrame:
     p = p.group_by("date").agg(gross=C("g").sum(), pnl_long=C("g").filter(long).sum(), pnl_short=C("g").filter(~long).sum())
     cal = r3.calendar().filter(C("date").dt.year().is_between(2012, H.YEARS[-1])).select("date")
     d = cal
-    for t in (a, top, sold, p, opened(z), hedges(z)):
+    for t in (counts, a, top, sold, p, opened(z), hedges(z)):
         d = d.join(t, on="date", how="left")
     spy = pl.concat([r3.days(y).join(pl.DataFrame({"security_id": [r3._etf_ids(y)["SPY"][0]]}), on="security_id").select("date", "tr")
                      for y in SPANS["all"]]).sort("date")  # fmt: skip
@@ -106,7 +109,7 @@ def table(x: pl.DataFrame, z: pl.DataFrame, net: pl.DataFrame) -> list[dict]:
     mins = (C("x_session") - C("session")).dt.total_days() * 1440 + C("x_t").clip(None, 390) - C("t").clip(0, None)
     rows = []
     for k in NAMES:
-        t, b, v = x.filter(C("trade") == k).with_columns(tier=pl.lit("all")), z.filter(C("trade") == k), net[k].to_numpy()
+        t, b, v = x.filter(C("trade") == k).with_columns(tier=pl.lit("all")), z.filter((C("trade") == k) & (C("usd") >= SMALL)), net[k].to_numpy()
         row = {"trade": k, "hold_min": float(t.select(mins.median()).item()), "days": spec[k].days, "last": str(t["session"].max())}
         for s, ys in (SPANS | {str(y): (y,) for y in SPANS["all"]}).items():
             q, w = r5_run.describe(t, cal[np.isin(year, list(ys))], 2 * spec[k].days, ys), b.filter(C("session").dt.year().is_in(list(ys)))
