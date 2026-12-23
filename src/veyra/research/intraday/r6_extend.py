@@ -4,6 +4,9 @@ The rules were found on 2012-2021 and their tables ended there. The owner opened
 Each table is built by its own builder over the longer span, in a scratch folder. Then the rows of 2012-2021 that
 the rules were judged on are kept **as they are** and only the later rows are added. How well the new build repeats
 the old rows is printed: that is the test that nothing in the builder or its inputs has moved.
+
+With the holdout open (``VEYRA_HOLDOUT=open`` on its own data root) the same goes one step further: rows to the end of
+2023 are kept and those of 2024-2026 added. The owner asked for that on 2026-12-23, for the frozen book (``r6_holdout``).
 """
 
 from __future__ import annotations
@@ -16,14 +19,16 @@ from pathlib import Path
 
 import polars as pl
 
+from veyra import config
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.research.intraday import r3_ref as R
 
 log = logging.getLogger(__name__)
 ROOT = R.ROOT.parent
 R4, R5, R6 = ROOT / "r4", ROOT / "r5" / "tables", ROOT / "r6" / "tables"
-NEW = ROOT / "r6" / "to2023"
-SPLIT = date(2022, 1, 1)
+A, Z = (2024, config.RESEARCH_END.year) if config.HOLDOUT_OPEN else (2022, 2023)  # the years to add
+NEW = ROOT / "r6" / f"to{Z}"
+SPLIT = date(A, 1, 1)
 
 
 def _first_session() -> int:
@@ -43,12 +48,12 @@ def join(old: Path, new: pl.DataFrame, late: pl.Expr, key: list[str], bump: str 
             return
         # a tail that ran over the end of 2021 with the sources cut there: the new build knows the rest
         a = a.filter(~late.fill_null(False))
-        log.info("%s: %d rows past 2021 replaced", old.name, n)
+        log.info("%s: %d rows from %d on replaced", old.name, n, A)
     same = a.join(early, on=key, how="semi", nulls_equal=True).height
     if bump:
         add = add.with_columns(pl.col(bump) + a[bump].max() + 1)
-    log.info("%s: %d old rows, %d of them in the new build (%d rows to 2021); %d added",
-             old.name, a.height, same, early.height, add.height)  # fmt: skip
+    log.info("%s: %d old rows, %d of them in the new build (%d rows before %d); %d added",
+             old.name, a.height, same, early.height, A, add.height)  # fmt: skip
     write_parquet_atomic(pl.concat([a, add.select(a.columns).cast(dict(a.schema))]), old)
 
 
@@ -64,13 +69,13 @@ def calls() -> None:
 def coverage() -> None:
     from veyra.research.intraday import r4_links as M
 
-    join(M.COVER, M.coverage(range(2021, 2024)), pl.col("known") >= SPLIT, ["src_id", "dst_id", "known", "common"])
+    join(M.COVER, M.coverage(range(A - 1, Z + 1)), pl.col("known") >= SPLIT, ["src_id", "dst_id", "known", "common"])
 
 
 def tech() -> None:
     from veyra.research.intraday import r4_links2 as M
 
-    join(M.TECH, M.tech(range(2021, 2024)), pl.col("known") >= SPLIT, ["src_id", "dst_id", "known", "cites"])
+    join(M.TECH, M.tech(range(A - 1, Z + 1)), pl.col("known") >= SPLIT, ["src_id", "dst_id", "known", "cites"])
 
 
 def release() -> None:
@@ -78,7 +83,7 @@ def release() -> None:
 
     f = NEW / "ft_release.parquet"
     if not f.exists():
-        M.releases(range(2020, 2024), f)
+        M.releases(range(A - 2, Z + 1), f)
     late = pl.col("accepted").dt.date() >= SPLIT
     x = pl.read_parquet(f).with_columns(
         [pl.lit(None, t).alias(c) for c, t in pl.read_parquet_schema(R4 / "ft_release.parquet").items()
@@ -100,14 +105,14 @@ def flows() -> None:
     from veyra.research.intraday.rules import _flow_more, _open6_retail, _r4flow
 
     for m in (_open6_retail, _flow_more, _r4flow):
-        m.build((2022, 2023))
+        m.build(range(A, Z + 1))
 
 
 def pay() -> None:
     from veyra.research.intraday.rules import _lean6 as M
 
     M.PAY = NEW / "lean_pay.parquet"
-    M.build_pay(2023)
+    M.build_pay(Z)
     join(R6 / "lean_pay.parquet", pl.read_parquet(M.PAY), pl.col("s") >= _first_session(), ["security_id", "s", "y", "surge"])
 
 
@@ -115,7 +120,7 @@ def dividends() -> None:
     from veyra.research.intraday.rules import _events5 as M
 
     M.OUT = NEW
-    M.build(doses=(2020, 2021, 2022))
+    M.build(doses=range(A - 2, Z))
     x = pl.read_parquet(NEW / "dividends.parquet")
     join(R5 / "dividends.parquet", x, pl.col("p") >= _first_session(), ["security_id", "p", "x", "y", "known"])
     c = pl.read_parquet(NEW / "dose_cuts.parquet")
@@ -157,8 +162,8 @@ def holders() -> None:
     from veyra.research.intraday.rules import _gaps6b as M
 
     M.HOLDERS = NEW / "gaps6b_holders.parquet"
-    M.build_holders(2023)
-    # the old table's last quarter was public in March 2022
+    M.build_holders(Z)
+    # the old table's last quarter was public in March of the year after
     last = pl.read_parquet(R6 / "gaps6b_holders.parquet")["day"].max()
     join(R6 / "gaps6b_holders.parquet", pl.read_parquet(M.HOLDERS), pl.col("day") > last, ["security_id", "day", "value"])
 
@@ -167,13 +172,29 @@ def pinned() -> None:
     from veyra.research.intraday.rules import _open6 as M
 
     M.PINNED = NEW / "openings_pinned.parquet"
-    M.build_pinned(2012, 2023)
+    M.build_pinned(2012, Z)
     join(R6 / "openings_pinned.parquet", pl.read_parquet(M.PINNED), pl.col("session") >= SPLIT, ["security_id", "session", "kind"])
+
+
+def peers() -> None:
+    """Holdout only: our own 10-K list in TNIC-3's place from the day its last release goes stale (550 days)."""
+    from datetime import timedelta
+
+    from veyra.links import common, graph
+
+    if not config.HOLDOUT_OPEN:
+        raise PermissionError("TNIC-3 is still valid in the open years")
+    a, b = common.load_edges("tnic3"), common.load_edges("tenk")
+    a = a.filter(pl.col("known") <= date(2024, 12, 31))
+    stale = a["known"].max() + timedelta(days=graph.MAX_AGE_DAYS["tnic3"])
+    b = b.filter((pl.col("known") >= stale) & (pl.col("period") > a["period"].max()))
+    common.write_edges("tnic3", pl.concat([a, b.select([c for c in b.columns if c in a.columns])], how="diagonal_relaxed"))
+    log.info("peers: ours from %s, %d lists, last known %s", stale, b["period"].n_unique(), b["known"].max())
 
 
 TABLES: dict[str, Callable[[], None]] = {
     f.__name__: f
-    for f in (calls, coverage, tech, release, falls, flows, pay, dividends, filings, sales, holders, pinned)
+    for f in (calls, coverage, tech, release, falls, flows, pay, dividends, filings, sales, holders, pinned, peers)
 }  # fmt: skip
 
 if __name__ == "__main__":

@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 ROOT = config.DATA_DIR / "research" / "intraday" / "r4"
 OUT = ROOT / "call_clock.parquet"
 SEC = config.DATA_DIR / "clean" / "sec"
-YEARS = range(2011, 2024)
+YEARS = range(2011, config.RESEARCH_END.year + 1)
 
 _ZONE = (r"eastern|new\s?york|e\.?[sd]?\.?t\b|central|c\.?[sd]?\.?t\b|mountain|m\.?[sd]?\.?t\b|"
          r"pacific|p\.?[sd]?\.?t\b")  # fmt: skip

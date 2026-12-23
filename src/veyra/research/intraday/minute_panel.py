@@ -86,7 +86,7 @@ def year_dir(year: int, root: Path | None = None) -> Path:
 
 
 def _check(year: int) -> None:
-    if year >= config.HOLDOUT_START.year:
+    if year > config.RESEARCH_END.year:
         raise PermissionError(f"{year} is in the sealed holdout")
 
 

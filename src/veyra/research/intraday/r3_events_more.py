@@ -70,8 +70,9 @@ from veyra.research.intraday import r3_ref as R
 log = logging.getLogger(__name__)
 
 OUT = R.ROOT / "events_more.parquet"
-LO, HI = date(2010, 12, 25), date(2023, 12, 31)
-FIRST_HI = date(2021, 12, 31)  # the table was first built, and its rules tested, up to here
+LO, HI = date(2010, 12, 25), config.RESEARCH_END
+# the table was first built, and its rules tested, up to here; with the holdout open all rows before it stay
+FIRST_HI = config.SEALED_END if config.HOLDOUT_OPEN else date(2021, 12, 31)
 CLEAN = config.DATA_DIR / "clean"
 SEC, BZ = CLEAN / "sec", CLEAN / "benzinga"
 COLS = {**r3_events.COLS, "x": pl.Float64, "y": pl.Float64}

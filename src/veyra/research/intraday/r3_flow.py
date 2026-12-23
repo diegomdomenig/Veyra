@@ -17,6 +17,7 @@ import logging
 import numpy as np
 import polars as pl
 
+from veyra import config
 from veyra.intraday import trade_buckets as TB
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import minute_panel as MP
@@ -30,7 +31,7 @@ FIELDS = {
     "rbuy": "retail_buy_vol",
     "rsell": "retail_sell_vol",
 }
-LAST = 2023
+LAST = config.RESEARCH_END.year
 
 
 def flow_dir(year: int):

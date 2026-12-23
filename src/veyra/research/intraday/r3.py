@@ -199,7 +199,7 @@ def calendar() -> pl.DataFrame:
     """Every session of the reference tables: ``s``, ``date``, ``early``, ``first`` (its
     year's first ``s``)."""
     fs = sorted((R.ROOT / "days").glob("????.parquet"))
-    fs = [f for f in fs if int(f.stem) < config.HOLDOUT_START.year]
+    fs = [f for f in fs if int(f.stem) <= config.RESEARCH_END.year]
     c = pl.scan_parquet(fs).select("s", "date", "early").unique().sort("s").collect()
     return c.with_columns(pl.col("s").min().over(pl.col("date").dt.year()).alias("first"))
 
@@ -860,11 +860,11 @@ def run(trades: pl.DataFrame, spec: Spec | None = None, window: str = "ex", name
     """Price ``trades`` over ``window`` (``ex`` = 2012-2021; ``cf`` = 2022-2023 needs
     ``allow_cf=True``, once per thesis, after its version is chosen)."""
     spec = spec or Spec()
-    if window not in ("ex", "cf"):
+    if window not in ("ex", "cf") and not (window == "ho" and config.HOLDOUT_OPEN):
         raise ValueError(f"round 3 runs on 'ex' or 'cf', not {window!r}")
     E.open_window(window, allow_cf)
     a, z = ph.window(window)
-    if z >= config.HOLDOUT_START:
+    if z > config.RESEARCH_END:
         raise PermissionError("the holdout is sealed")
     cal = calendar().filter(pl.col("date").is_between(a, z))
     sessions = cal["date"].to_numpy()

@@ -20,6 +20,7 @@ import sys
 import numpy as np
 import polars as pl
 
+from veyra import config
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.intraday import retail_prints as RP
 from veyra.intraday import trades as TR
@@ -38,7 +39,7 @@ from .f177_pay_date import _paid
 TABLES = R.ROOT.parent / "r6" / "tables"
 ODD, PAY = TABLES / "lean_odd", TABLES / "lean_pay.parquet"
 FIELDS = {"l6_ob": "odd_buy_n", "l6_os": "odd_sell_n"}
-FIRST, LAST = 2012, 2023
+FIRST, LAST = 2012, config.RESEARCH_END.year
 ON_TAPE = np.datetime64("2013-12-09")
 METERS = {"o": tuple(FIELDS), "n": tuple(O.FIELDS), "s": ("rbuy", "rsell")}
 W, BATCH, SHRINK, LEAST = 60, 54, 50, 30

@@ -4,6 +4,7 @@ sign its story gives it, and how they are added up. Nothing is fitted."""
 import numpy as np
 import polars as pl
 
+from veyra import config
 from veyra.research.intraday import r3_data as RD
 
 from . import MAD, demean, extremes, ratio
@@ -212,7 +213,7 @@ def fails(D):
     if "fails" not in _TAB:
         q = pl.scan_parquet(RD.config.DATA_DIR / "clean" / "sec" / "ftd.parquet").filter(
             pl.col("security_id").is_not_null(),
-            pl.col("known").is_between(pl.date(2011, 6, 1), pl.date(2023, 12, 31)),
+            pl.col("known").is_between(pl.date(2011, 6, 1), config.RESEARCH_END),
         )
         _TAB["fails"] = (q.group_by("security_id", "known", "settlement_date").agg(pl.col("quantity").sum())
                          .group_by("security_id", "known").agg(value=pl.col("quantity").mean())

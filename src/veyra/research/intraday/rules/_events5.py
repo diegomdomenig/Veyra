@@ -35,7 +35,7 @@ from .f77_retail_theme import retail_share
 
 log = logging.getLogger(__name__)
 OUT = R.ROOT.parent / "r5" / "tables"
-YEARS = range(2011, 2024)
+YEARS = range(2011, config.RESEARCH_END.year + 1)
 ODD = ["special", "irregular", "supplemental"]
 
 

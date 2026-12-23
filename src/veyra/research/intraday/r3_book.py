@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import numpy as np
 import polars as pl
 
+from veyra import config
 from veyra.research.intraday import r3, r3_confirm, r3_run
 from veyra.research.intraday import r3_ref as R
 
@@ -172,7 +173,7 @@ def pnl(x: pl.DataFrame, m: pl.DataFrame) -> pl.DataFrame:
 
 def wide(p: pl.DataFrame, value: str) -> pl.DataFrame:
     """Every session of 2012-2023 by trade, zero where nothing was held."""
-    cal = r3.calendar().filter(pl.col("date").dt.year().is_between(2012, 2023)).select("date")
+    cal = r3.calendar().filter(pl.col("date").dt.year().is_between(2012, config.RESEARCH_END.year)).select("date")
     w = p.pivot(on="trade", index="date", values=value)
     return cal.join(w, on="date", how="left").fill_null(0.0).sort("date")
 

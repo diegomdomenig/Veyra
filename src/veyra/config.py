@@ -37,6 +37,7 @@ HOLDOUT_START = date(2024, 1, 2)  # first session of the holdout
 # ones; its reports go to reports/holdout/.
 HOLDOUT_OPEN = os.environ.get("VEYRA_HOLDOUT", "") == "open"
 HOLDOUT_END = date(2026, 12, 31)
+RESEARCH_END = HOLDOUT_END if HOLDOUT_OPEN else SEALED_END  # the last date builders and rules may read
 if HOLDOUT_OPEN:
     if DATA_DIR.resolve() == (PROJECT_ROOT / "data").resolve():
         raise RuntimeError("VEYRA_HOLDOUT=open needs VEYRA_DATA_DIR set to a separate data root")

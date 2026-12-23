@@ -22,7 +22,7 @@ from veyra.research.intraday import r3_data as RD
 
 log = logging.getLogger(__name__)
 ROOT = config.DATA_DIR / "research" / "intraday" / "r4" / "ext"
-FIRST, LAST = 2011, 2023
+FIRST, LAST = 2011, config.RESEARCH_END.year
 SIDES = {"pm": -1, "ev": 78}
 # trade counts: outside the session the sub-penny volume is mostly a few very large reported prints, and
 # trades are not signed there

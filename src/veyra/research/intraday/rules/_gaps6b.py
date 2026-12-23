@@ -30,10 +30,10 @@ HOLDERS = r3.R.ROOT.parent / "r6" / "tables" / "gaps6b_holders.parquet"
 SIZES = ((0, 200), (200, 500), (500, 1000), (1000, 1500))
 
 
-def build_holders(last: int = 2023) -> None:
+def build_holders(last: int = config.RESEARCH_END.year) -> None:
     """``HOLDERS``: (security_id, ``day``, ``value``): 13F managers that report shares of a name for a quarter, counted
     once each, from filings public within 60 days; ``day`` is the 61st."""
-    if last > 2023:
+    if last > config.RESEARCH_END.year:
         raise PermissionError("2012-2023 only")
     text, xml = SEC / "13f_text" / "holdings_13f_text.parquet", SEC / "holdings_13f.parquet"
     out = []

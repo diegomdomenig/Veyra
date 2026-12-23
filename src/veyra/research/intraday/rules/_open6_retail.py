@@ -9,6 +9,7 @@ import logging
 import numpy as np
 import polars as pl
 
+from veyra import config
 from veyra.intraday import trade_buckets as TB
 from veyra.intraday import trades as TR
 from veyra.research.intraday import bars as B
@@ -19,7 +20,7 @@ from veyra.research.intraday import r3_ref as R
 log = logging.getLogger(__name__)
 ROOT = R.ROOT.parent / "r6" / "tables" / "openings_retail_n"
 FIELDS = {"r6_rbn": "retail_buy_n", "r6_rsn": "retail_sell_n"}
-FIRST, LAST = 2012, 2023
+FIRST, LAST = 2012, config.RESEARCH_END.year
 
 
 def build(years=range(FIRST, LAST + 1)) -> None:

@@ -29,7 +29,7 @@ from .f35_residual_reversion import own
 
 OUT = R.ROOT.parent / "r6" / "tables"
 CLASSES = ("hard", "price", "body")
-LAST = pl.date(2023, 12, 31)
+LAST = pl.lit(config.RESEARCH_END)
 REASON = (
     r"(?i)upgrad|downgrad|earnings|\bEPS\b|\brevenue|\bQ[1-4]\b|guid|\bsees\b|outlook|results|prelim|warn"
     r"|acqui|merger|takeover|\bdeal\b|offering|\bpric(es|ed|ing) \$?\d.* (shares|notes)|convertible|\bfda\b|trial"
@@ -55,7 +55,7 @@ def build() -> None:
     n = pl.scan_parquet(RD.NEWS).filter(day & (pl.col("kind") == "story") & (pl.col("t") < 390))
     n = n.select("security_id", "session", "t", "ref", "n_tickers").collect()
     a = pl.scan_parquet(config.DATA_DIR / "clean" / "benzinga" / "news.parquet")
-    a = a.filter(pl.col("published").dt.year().is_between(2011, 2023))
+    a = a.filter(pl.col("published").dt.year().is_between(2011, config.RESEARCH_END.year))
     a = a.select(ref=pl.col("id").cast(pl.String), title="title", body="body_len")
     c, few = pl.col("title"), pl.col("n_tickers").fill_null(1) <= 3
     # an earnings calendar or a list with "earnings" in its title names nobody's reason

@@ -17,7 +17,7 @@ from veyra.research.intraday import r3_data as RD
 from . import demean, ratio
 
 SEC = config.DATA_DIR / "clean" / "sec"
-END = date(2024, 1, 1)  # nothing from here on is read
+END = date(config.RESEARCH_END.year + 1, 1, 1)  # nothing from here on is read
 NB = 78
 
 

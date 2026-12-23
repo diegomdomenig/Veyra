@@ -54,7 +54,7 @@ def _all() -> pl.DataFrame:
     )
     px = pl.concat([
         RD._days(y).select("security_id", pl.col("date").alias("session"), "ref", "split")
-        for y in range(R.FIRST_YEAR, 2024) if R.days_path(y).exists()
+        for y in range(R.FIRST_YEAR, config.RESEARCH_END.year + 1) if R.days_path(y).exists()
     ]).sort("security_id", "session")  # fmt: skip
     px = px.with_columns(F=pl.col("split").fill_null(1.0).cum_prod().over("security_id")).drop(
         "split"

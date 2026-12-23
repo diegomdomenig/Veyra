@@ -112,7 +112,7 @@ def sic_by_month(ids: list[str]) -> pl.DataFrame:
     """``security_id``, ``date`` (first session of effect), ``sic`` (the last known code)."""
     return (
         pl.scan_parquet(config.universe_path())
-        .filter(pl.col("security_id").is_in(ids) & (pl.col("effective_start") <= config.SEALED_END))
+        .filter(pl.col("security_id").is_in(ids) & (pl.col("effective_start") <= config.RESEARCH_END))
         .select("security_id", pl.col("effective_start").alias("date"),
                 pl.col("sic_code").replace("", None).alias("sic"))
         .collect().sort("security_id", "date")
@@ -220,7 +220,7 @@ def etf_spreads(years: list[int]) -> tuple[dict[tuple[str, int], float], np.ndar
 def build(years: list[int] | None = None) -> None:
     from veyra.research.alphas import Ctx
 
-    built = [y for y in B.years_built() if FIRST_YEAR <= y <= config.SEALED_END.year]
+    built = [y for y in B.years_built() if FIRST_YEAR <= y <= config.RESEARCH_END.year]
     grids = {y: B.load_year(y, fields=()) for y in built}
     ids = sorted(set().union(*(g.ids for g in grids.values())))
     all_dates = np.concatenate([np.asarray(g.dates) for g in grids.values()])
@@ -255,7 +255,8 @@ def build(years: list[int] | None = None) -> None:
         hs = C.spread_table(b, prev, p, "quote2", rank=rank)
         name_of = {v: k for k, v in b.etf.items()}
         for j in name_of:
-            v = etf_lvl.get((b.ids[j], y))
+            # a year without samples (the holdout) takes the ETF's last measured one
+            v = next((etf_lvl[b.ids[j], q] for q in range(y, FIRST_YEAR - 1, -1) if (b.ids[j], q) in etf_lvl), None) if y > config.SEALED_END.year else etf_lvl.get((b.ids[j], y))
             if v is not None:
                 hs[:, :, j] = (v * etf_prof)[None, :]
         hs_path(y).parent.mkdir(parents=True, exist_ok=True)

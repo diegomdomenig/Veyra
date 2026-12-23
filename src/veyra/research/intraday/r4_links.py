@@ -23,9 +23,9 @@ ITEMS = config.DATA_DIR / "research" / "intraday" / "r2_earnings" / "analyst_art
 KEEP, MONTHS, LEAST = 40, 24, 2
 
 
-def coverage(years=range(2012, 2024)) -> pl.DataFrame:
+def coverage(years=range(2012, config.RESEARCH_END.year + 1)) -> pl.DataFrame:
     a = pl.read_parquet(ITEMS, columns=["security_id", "ny", "broker"]).filter(
-        (pl.col("broker") != "") & (pl.col("ny").dt.year() < 2024)
+        (pl.col("broker") != "") & (pl.col("ny").dt.year() <= config.RESEARCH_END.year)
     )
     a = a.with_columns(day=pl.col("ny").dt.date())
     pairs = common.company_pairs()

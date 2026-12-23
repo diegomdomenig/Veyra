@@ -15,6 +15,7 @@ import logging
 import numpy as np
 import polars as pl
 
+from veyra import config
 from veyra.intraday import trade_buckets as TB
 from veyra.intraday import trades as TR
 from veyra.research.intraday import bars as B
@@ -30,7 +31,7 @@ FIELDS = {
     "iso_s": "iso_sell_vol", "qct": "qct_vol", "sec01": "sec01_vol", "sec30": "sec3031_vol",
     "reopen": "n_reopen",
 }  # fmt: skip
-FIRST, LAST = 2011, 2023
+FIRST, LAST = 2011, config.RESEARCH_END.year
 ROOT = R.ROOT / "flow_more"
 
 

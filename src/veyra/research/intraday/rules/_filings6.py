@@ -47,8 +47,8 @@ log = logging.getLogger(__name__)
 C = pl.col
 OUT = R.ROOT.parent / "r6" / "tables"
 SEC = config.DATA_DIR / "clean" / "sec"
-YEARS = range(2011, 2024)
-LAST = date(2023, 12, 31)
+YEARS = range(2011, config.RESEARCH_END.year + 1)
+LAST = config.RESEARCH_END
 ONE = timedelta(days=1)
 
 
@@ -168,7 +168,7 @@ def _levels(b: pl.DataFrame, bars: pl.DataFrame, keep: int = 5) -> pl.DataFrame:
 def _federal() -> np.ndarray:
     """Federal holidays 2010 to 2024, as observed: EDGAR takes no filings, and they are no business days."""
     out = []
-    for y in range(2010, 2025):
+    for y in range(2010, config.RESEARCH_END.year + 2):
         for m, n in ((1, 3), (2, 3), (9, 1), (10, 2)):  # the n-th Monday
             out.append(np.busday_offset(f"{y}-{m:02d}", n - 1, roll="forward", weekmask="Mon"))
         out.append(np.busday_offset(f"{y}-06", -1, roll="forward", weekmask="Mon"))

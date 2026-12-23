@@ -227,7 +227,7 @@ def build_pinned(first: int = 2012, last: int = 2023) -> None:
     from veyra import config
     from veyra.ingest.storage import write_parquet_atomic
 
-    if last > 2023:
+    if last > config.RESEARCH_END.year:
         raise PermissionError("2012-2023 only")
     clean, me = config.DATA_DIR / "clean", "security_id"
     ev = (

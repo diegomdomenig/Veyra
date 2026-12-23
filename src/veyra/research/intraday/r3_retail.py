@@ -25,6 +25,7 @@ from functools import lru_cache
 import numpy as np
 import polars as pl
 
+from veyra import config
 from veyra.intraday import trades as TR
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import minute_panel as MP
@@ -32,7 +33,7 @@ from veyra.research.intraday import r3_ref as R
 
 log = logging.getLogger(__name__)
 LEAST, LOW, HIGH, PEAK = 40.0, 0.5, 2.0, 0.4
-FIRST, LAST = 2012, 2023  # the years with a minute grid
+FIRST, LAST = 2012, config.RESEARCH_END.year  # the years with a minute grid
 
 
 def path(year: int):

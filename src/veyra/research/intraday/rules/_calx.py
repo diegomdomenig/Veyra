@@ -149,7 +149,7 @@ def _holdings() -> pl.DataFrame:
     big = pl.col("filer_name").str.contains("(?i)^(vanguard|blackrock|state street)")
     x = (
         pl.scan_parquet(SEC / "holdings_13f.parquet")
-        .filter(pl.col("period").is_between(pl.date(2011, 9, 30), pl.date(2023, 9, 30)),
+        .filter(pl.col("period").is_between(pl.date(2011, 9, 30), pl.date(config.RESEARCH_END.year, 9, 30)),
                 pl.col("known") <= pl.col("period").dt.offset_by("60d"),
                 pl.col("put_call").is_null(), pl.col("sh_prn") == "SH", ~pl.col("suspect"),
                 pl.col("security_id").is_not_null(), pl.col("amendment_type").is_null())

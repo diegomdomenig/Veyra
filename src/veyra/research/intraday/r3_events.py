@@ -168,7 +168,7 @@ def _filings() -> list[pl.DataFrame]:
 
 
 def build() -> None:
-    lo, hi = date(R.FIRST_YEAR - 1, 12, 25), config.SEALED_END
+    lo, hi = date(R.FIRST_YEAR - 1, 12, 25), config.RESEARCH_END
     day = pl.col("ts").dt.date()
     parts = [*_articles(lo, hi), _ratings(lo, hi), _releases(lo, hi), _eightk(lo, hi),
              _insiders(), *_filings()]  # fmt: skip

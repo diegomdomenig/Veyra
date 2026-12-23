@@ -228,7 +228,7 @@ def short_volume(D, w: int = 20) -> tuple[np.ndarray, np.ndarray]:
 def _short_interest() -> pl.DataFrame:
     return (
         pl.scan_parquet(FINRA / "short_interest.parquet")
-        .filter(pl.col("security_id").is_not_null() & (pl.col("known") <= config.SEALED_END))
+        .filter(pl.col("security_id").is_not_null() & (pl.col("known") <= config.RESEARCH_END))
         .group_by("security_id", "known").agg(pl.col("short_interest").sum()).collect()
     )  # fmt: skip
 

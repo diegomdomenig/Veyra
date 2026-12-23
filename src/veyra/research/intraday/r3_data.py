@@ -441,7 +441,7 @@ def _trailing(year: int, col: str, w: int, how: str, least: int):
 def _vix() -> pl.DataFrame:
     return (
         pl.read_parquet(config.DATA_DIR / "clean" / "macro" / "cboe.parquet")
-        .filter((pl.col("index") == "VIX") & (pl.col("date") <= config.SEALED_END)).sort("date")
+        .filter((pl.col("index") == "VIX") & (pl.col("date") <= config.RESEARCH_END)).sort("date")
     )  # fmt: skip
 
 
@@ -854,7 +854,7 @@ def _on_session(e: pl.DataFrame) -> pl.DataFrame:
 
 
 def build_news() -> None:
-    last = config.SEALED_END
+    last = config.RESEARCH_END
     lim = pl.lit(date(R.FIRST_YEAR - 1, 12, 25)), pl.lit(last)
     d = config.DATA_DIR / "clean"
     n = (
