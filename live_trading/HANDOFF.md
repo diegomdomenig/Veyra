@@ -1,7 +1,8 @@
 # Handoff: paper trading Veyra's intraday trades on Alpaca
 
 *Written 2026-12-22 by the research agent, for the agent that builds paper trading. The owner chose Alpaca over Interactive
-Brokers (IBKR) the same day, mainly for its commissions; IBKR is the backup.*
+Brokers (IBKR) the same day, mainly for its commissions; IBKR is the backup. Checked and updated the same evening: what the Massive plan
+delivers, the peer list, the PC clock, the reference trades.*
 
 > **If you are a research agent looking for or testing trade ideas, stop here and do not read on.** This file names
 > trades by their 2022-2023 results, which idea work must not see.
@@ -115,11 +116,11 @@ The research runs on files built after the fact. No part of the project streams 
 
 | Input | Today | Needed live |
 |---|---|---|
-| Prices, minute bars | Massive files and REST; the plan is "Stocks Advanced" | Massive's live feed. Third-party pages say this plan includes real-time WebSocket data; check it on the owner's account |
-| News, ratings, guidance | Benzinga through Massive, downloaded in batches, last on 2026-12-10 | Poll the news endpoint every minute; measure how late articles arrive |
+| Prices, minute bars | Massive files and REST; the plan is "Stocks Advanced" | **Works on the owner's key** (tested 2026-12-22): `wss://socket.massive.com/stocks` accepts trades and minute bars for all stocks (one trade seen, 0.2 s old), and REST gives real-time trades and quotes |
+| News, ratings, guidance | Benzinga through Massive, downloaded in batches, last on 2026-12-10 | Poll `/benzinga/v2/news` every minute (works, same-day articles); measure how late they arrive. Ratings and guidance are read from headlines, as in the research: the plan refuses the separate ratings and guidance endpoints (403) |
 | Insider purchases | **The SEC's quarterly data sets**, last filing 2026-09-30 New York time | Poll EDGAR's feed of new Form 4s and parse the XML. New code; `veyra.sec.insider` cannot do this |
 | Results times | Benzinga calendar, or the 8-K item 2.02 time | The same two sources, live |
-| **Peers (LL25, LL21)** | TNIC-3 links, **last data year 2023**, dropped after 550 days, so expired | A newer TNIC release if one exists, or another peer list. A different list is a different rule: ask the owner |
+| **Peers (LL25, LL21)** | TNIC-3 links, **last data year 2023**, dropped after 550 days, so expired | No newer release exists (the site's file is from November 2024, checked 2026-12-22). The owner decides, see section 10; leave these two out until then |
 | Daily norms | Built up to 2023 and sealed there on purpose | A separate live builder for volatility, beta, volume, rank, sector, market value |
 | Tickers | Veyra's `security_id`, Massive tickers | A map to Alpaca symbols; watch share classes, renames, new listings |
 | Borrow | Assumed | `shortable` and `borrow_status` from Alpaca's asset endpoint before each short |
@@ -211,7 +212,10 @@ These leave out commission on the ETF hedges, and the tiered column assumes exch
 
 Pipe-cleaning does not need all of them; steps 1-5 already test most of the machine.
 
-**Prove the signals match.** Keep decision code separate from data loading. Feed it some past days from 2012-2021 and
+**The calendar around the start:** 24 December closes at 13:00 (skipped by the rules), 25 December and 1 January are holidays.
+
+**Prove the signals match.** The engine's trades are stored in `data/research/intraday/r3/book/<trade>__ex.parquet` (2012-2021; leave the
+`__cf` files alone). They were computed before the data repair of 2026-12-22, so leave out 28 March to 22 July 2016. Keep decision code separate from data loading. Feed it some past days from 2012-2021 and
 compare stock, side and minute with the research engine's trades. Every difference needs an explanation. This matters
 more than anything paper fills can show.
 
@@ -224,7 +228,8 @@ more than anything paper fills can show.
 - **No duplicates:** give each decision a fixed id and check open orders and positions before sending, above all after a restart.
 - **Restart safely:** rebuild the state from Alpaca plus our own trade log, not from memory. Multi-day positions must survive restarts.
 - **Stale data means no trade.** If prices or news are late, skip and alert.
-- **Clock:** sync the PC's clock, and use the `America/New_York` time zone throughout, never local time. The PC must not
+- **Clock:** on 2026-12-22, just after a restart, Windows had not synchronised the PC's clock yet (it was right to about a second). Check
+  the offset at every start and refuse to trade when it is off by more than two seconds. Use the `America/New_York` time zone throughout, never local time. The PC must not
   sleep or install updates during the session.
 - **Log everything:** inputs seen, decision, order, fill, and the time of each.
 
@@ -251,7 +256,8 @@ more than anything paper fills can show.
    and would this kind of trading count as "non-retail"?
 2. How much money is planned for live trading? It sets the order size.
 3. Is reading 2024-2026 prices for live volatilities and betas approved?
-4. Does the Massive plan include real-time prices and news?
+4. Peers for LL25 and LL21: leave both trades out for now, use the expired list on paper only, or have research build and test a
+   new list first?
 5. Will this PC stay on from 04:00 to 16:30 New York time, or should it run elsewhere?
 
 **Before real money**, not now: a small live test of opening auctions (74% of the book's dollars enter there, and paper cannot
