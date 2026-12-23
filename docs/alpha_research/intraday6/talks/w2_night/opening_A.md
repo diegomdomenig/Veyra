@@ -1,0 +1,24 @@
+**Three facts first (counts and two store looks, all 2012-2017).**
+- *When analysts write.* Notes per release (brokers' notes on Benzinga, one per broker and day, windows ending 15:40 and split at the open): after a **morning** release 0.01 before that open, 0.04 in the session, **0.18 in the night that follows**, 0.03 in the second night. After an **evening** release **0.19 in that same night**, 0.07 in the session, only 0.07 in the second night. The clock of finding 1 (today's word +12, last evening's word -4) is the clock of the notes, hour for hour.
+- *Look 1:* EV61 (results day joined at the close, next open) by retail share: 10.9 / 7.7 / 2.2 / -5.0 / -18.5 from least to most retail. Ranks 501-1000: 14.8 (little retail) to -8.7. *Look 2:* NE59 with two events: 7.0 / 8.2 / 1.3 / 2.8 / (20.4, 328 trades).
+- So the continuing night of finding 1 is **professional**, and the crowd's night (PF39, pay night PF41, 19.5 against 0.9 by retail share) is another animal. One "night continuation" is at least two.
+
+**Puzzle 1: who pays the 12 bp?** Rival causes:
+- (a) *Notes*: brokers publish between 17:00 and 08:00, clients act before or at the open. Predicts: dose in the notes still expected tonight; evening reporters whose analysts have *not* written by 15:40 still go on.
+- (b) *Committees*: slow owners decide in the evening and order for 09:30. Predicts: no dose in notes; the gain sits in the opening auction and the first half hour (LW-01 makes 17.6 by 10:00 against 12.0 at the open, which speaks for b), not in the evening tape.
+- (c) *Flat by four*: those who followed the news by day sell out into the close, so the closing price has given back too much. Predicts: more where 15:00-15:40 went against the day.
+
+**Puzzle 5/4: why do deep gaps fall on only in retail names?** (a) *Margin and stops*: private owners are long and leveraged; a gap down forces sales, a gap up forces nobody. That gives the missing mirror for free. (b) *No lendable shares*: few institutions, few loans, bad news priced slowly. (c) *Nobody competent at 09:30*. (a) wants recent buyers under water, (b) wants thin 13F ownership and fails, (c) wants a spread effect.
+
+**Puzzle 9** (dear names): fence, or just thin openings that print away? The next hour tells.
+
+**Ideas**
+1. **The notes still outstanding.** Names with a company word since the last close, day move over 1 deviation. Expected notes tonight = brokers that wrote within two nights of the last 8 releases, less those who have written on this one by 15:40. Closing auction to open. Two arms: morning and session words (dose), and evening reporters whose brokers are silent (sign must flip from -4 to plus). Dead if the dose is flat or the silent evening arm isn't above zero. EV20 had the thought in round 3 and was never tested; the count and the evening arm are new. 14 at 4.
+2. **The committee orders for half past nine.** Same names, at 09:25: the night has paid under a third of its usual gain (pre-market price). Under (b) it is still to come: opening auction to 10:30 or close. Under (a) an unpaid night means the notes were dull: nothing. 10 at 6.
+3. **The second night.** -4.3 is a second night. Then the *morning* reporters' second night must turn back too, most where the first paid most. At 15:40 of day two against the first night's move, closing auction to open. Kill: no sign change between night one and night two. 6 at 4.
+4. **The meeting he missed.** 9,000 rating changes came *during* the session; the sales desk calls clients at the next 07:30 meeting. A change before 08:00 had its meeting, one after 11:00 has not. Join after-11:00 changes at the close, out at the open or 10:30; control: pre-open changes, same move. Finding 1's "somebody else's word" (2.9) mixes the two. 9 at 5.
+5. **The industry whose day it was.** Sector fund against SPY, close to open, when over half of its residual day move (weights x moves) comes from members with a company word today; control: same move without words. 5 at 2, and it asks whether *summaries* travel overnight.
+6. **Bought last week, sold this morning.** Deepest gaps sorted by retail net buying of the last 10 sessions above the 09:25 price (margin/stops) against 13F ownership and fails (no loans). Trade the arm that wins, open to close. 80 at 5.
+7. **The same account** (wild). If it is margin, the forced seller also sells what is *not* broken. Graph: correlation of daily retail net flow. On mornings with a retail favourite down 8%, short its account neighbours that have not gapped, open to noon or close; control: price-correlated neighbours with little retail. 12 at 5. Only (a) predicts this.
+
+Weakest points I see: 1 may only be a coverage/size sort; 3 is thin after cost; 7's graph may be a sector graph.

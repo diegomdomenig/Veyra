@@ -1,0 +1,24 @@
+**What I looked at first.** Trade store, six cuts (they count against our 25): EV61 (results day, gap confirmed, close to next open) by retail, gap, weekday, side x retail, side x weekday; NE59 (day's residual with an event of its own, close to open) by retail, gap, side x retail; FL23 by weekday. Plus two counts without returns.
+
+**Puzzle 1. The night after news is two effects stacked, and the table only shows their sum.** NE59 earns 3.6. Falls earn 8.2 / 10.4 / 6.1 / 6.9 by rising retail share (t 4.1 / 7.7 / 3.8 / 1.6), rises 2.0 / 0.4 / -1.6 / -2.3. EV61: falls 13.0 / 11.6 / 11.1 / 13.6, rises 9.0 / 4.9 / -3.2 / -12.4. Half the *sum* of the two sides is continuation: in EV61 11, 8, 4, 1 as retail share rises. Half the *difference* is a name that sinks whatever the news said: 2, 3, 7, 13. So continuation belongs to names institutions own; the sinking belongs to names the public trades. "Results go on overnight" (finding 1) is not the right sentence.
+The same split fits finding 5 by day: gaps sold on both sides make 37 in the top retail third and nothing elsewhere.
+
+**Puzzle 2. Why does the evening reporter turn back (-4.3) and the morning reporter go on (12.0)?** Both have had one full session when we enter. Rivals:
+ (a) *the brokers' night.* Notes on results are published in the night after the analyst has worked. I counted parsed notes per 100 releases, 2012-2017: morning reporters 1.1 before their first open, 7.4 in the session, **28.5 in the night after it** (6.7 downgrades, 4.3 upgrades). Evening reporters **28.7 before the first open**, 16.4 in the session, only 8.4 in the night after (2.1 downgrades). The night that goes on is the night in which the notes come. More downgrades than upgrades, and none for names nobody covers: that would also give the asymmetry and the retail gradient of puzzle 1.
+ (b) *the reader's clock:* committees need one night, whoever writes.
+ (c) *the calendar stamp:* daily-data strategies know only a date. A release dated Wednesday, morning or evening, is bought at Thursday's opening auction. For the morning reporter that is tonight's exit price; for the evening reporter it was last night's gap.
+None of the three explains why the evening group is *below zero*. My guess: that is the sinking part plus a day that overshot.
+
+**Puzzle 3. Deep gaps fall all day only where the public trades.** Rivals: borrow is dear in such names; the public's old limit bids are all executed at the bell and then the shelf is empty; the public averages down at 09:30 and is under water by noon.
+
+**Ideas**
+
+1. **The brokers' night.** Results, call or outlook today, sector-relative move over one deviation at 15:40. Weight = brokers active on the name in 12 months who have not spoken since the release x how often this name's notes came the night after. Closing auction to opening auction. Control: same move, no coverage; same move, notes already out by 15:40. Dead if the top third isn't 6 above the uncovered names. (EV20 is on the list, never tested, and has no way to separate cause (a) from (b).)
+2. **The 17:30 stamp.** EDGAR gives a filing accepted after 17:30 the next day's date; a Form 4 keeps today's until 22:00. In 2012-2017 15,750 8-Ks (94% stamped a day late, 3,886 with results) against 110,874 accepted 16:00-17:30. Under (c) the late ones must behave at tomorrow's close as if the word came that day; under (a) and (b) they behave like any evening. Join tomorrow's sector-relative move in the closing auction, out at the open. Placebo: Form 4s of the same slot. (EV93 used the slot for inattention, day leg only.)
+3. **Only the fallers.** Own news today, down: sell for the night; leave the risers. 9 at 3.3 on some 2,700 a year. A cut already seen, so it only counts with a cause that predicts it: the share of downgrades.
+4. **The riser the public loves, sold for the night.** Results of the *evening before*, up, retail share in the name's top fifth: short, closing to opening auction. The sinking part alone.
+5. **The note that didn't come.** Yesterday's faller after results, many silent brokers, 09:25 and nobody has written: whoever sold ahead of a downgrade buys back. Bought in the opening auction, out 10:30. Dead if names *with* the note pay as much.
+6. **The empty shelf.** Of the five deepest gaps: opening price inside the last 60 sessions' range against below its low. If old bids absorb the bell, the later fall is larger *inside* the range (bids there to be used up) and nil below it; if borrow is the cause, fails and short share sort and the range doesn't.
+7. **Under water at the close.** DG names that closed below their open: the public's morning purchase is a loss it sees tonight. Second night and second morning, short, where not locked. (Bought on day two they lost -6.6 and -25.0: SH-09, OF-02.)
+
+Weakest: 5 (few events) and 6 (may only cut DG).

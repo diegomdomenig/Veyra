@@ -1,0 +1,21 @@
+**Opening B: numbers that the obvious stories don't allow** (2012-2017, gross / t / cost)
+
+**P1. The 13:00 fade is paid in the first five minutes, in the last fifty, and at night, and hardly in between.** PF23 in the store: +1.4 after 5 minutes (t 21), 2.2 at 15:05, 4.5 at 15:55, and the next open adds 2.9 (6.8 against 3.9). Two hours in the middle pay 0.8. "Makers get their price back when the push ends" wants a curve that flattens. Rivals: (a) people who chased the move must be flat at the bell; then the night owes nothing, *and it pays 2.9*; (b) the counter-flow is the client who trades towards the close and finishes at the next open; (c) reversal runs on volume time, but the last 50 minutes aren't three times the volume of the two hours before. It rules out the obvious cheap door: entering at 15:00 saves 0.5 of spread and gives away 1.6-2.2.
+
+**P2. Heavy breakouts come back, but slowly.** PF33: 0.8 after 5 minutes, 3.3 after 60, 8.4 at the close; by hour of entry (one look) 17.0 at 10:00, 11.4 at 10:30, 8 around noon, 4-5 after 13:00. The same bar inside the range: -0.8. "Stops fire once, then nobody pushes" predicts speed and retail; it is slow, and the side of retail makes no difference (OF-07 9.6 / 10.4). Rivals: (a) breakout traders who leave by the bell, so a late breakout has fewer hours but the *same* total, all today; (b) a patient seller at the level who isn't finished: then the late breakout still owes 6-10 the next morning; (c) follow-through at night, as in PF24 (still out at 15:40, followed, 6.9 / 2.1). Nobody ever held a breakout past the close.
+
+**P3. Rest in the crowd and you get nothing; rest in an auction and you are paid.** Standard order, engine's fill 9.5, clean fills 2.4 at 3.5 (PX-15). BG-04: 1.3 at 2.9 rested, 1.8 at 3.0 crossed. But LOC 3.3-8.5 at 3.7, LOO in calm giants 9-15 at 5. In an auction a limit isn't picked off: we get the common price. So "rest instead of cross" is no door for small fades. The exception, PX-05 (17.6 at 4.0), had a second ruler.
+
+**P4. A third of the cost isn't the stock.** PF33 pays 7.3; PF23's leg of the same names without hedge 4.5. The per-trade sector fund, in and out, is worth 2-2.8 bp. Impact is another 1.3 in ranks 200-500; yet the quote sample says $25,000 fits inside the best quote at midday in 74% / 43% / 21% of buckets (ranks 1-100 / -200 / -500), and $10,000 nearly always in the first 200.
+
+**P5. Prices of doors are not additive.** A position already due to leave in the closing auction (1.2) that leaves at 13:00 pays half a spread *instead*: extra 0.1-0.8 in ranks 1-500. Against that bill an effect of 3.9 (t 11) is rich.
+
+**Ideas**
+
+1. **The late breakout waits for the morning.** PF33's bars from 13:00 on, not healed at 15:40: against the break market-on-close, out at the next open / 10:30. Tells P2's (a), (b), (c) apart. Expect 5 at 3.2 if (b). Dead if early breakouts of the same day, equally far out, pay the same night: then it's distance, not the unfinished seller.
+2. **One ticket for the 13:00-15:00 breakout**, market in, next open out: 4.5 + night at the same cost.
+3. **The free exit.** Longs of the peer and event lists (open to close) that stand in PF23's selling tail at 13:00 are sold there. Gross is a difference, 3 at 0.7. Dead if the score is worth under 1.5 in listed names: then a peer's push is news.
+4. **Twins from the auction.** LL57 earns 10-14 by the close, 21-24 in three sessions, same cost. The second half can be bought alone: couples still parted at 15:40, both legs market-on-close, third close: 9 at 3.5. Tells whether the gap closes by volume or by nights.
+5. **One hedge for the house.** PF33, loud leg, 13:00 fades: net beta in SPY once, out on the tape at 15:58. Saves 2. A lever, honest only if t survives (PF23 lost 0.2 bp and 1.4 of t).
+6. **Who must be flat?** At 15:00 buy the stretched-down names whose volume came late and at bad prices (sellers since noon in profit want to cover) against those with old volume. If the last hour is (a), only the first earns, and nothing at night.
+7. **Wild: our order is retail.** The sub-penny digits show what a wholesaler gives an order like ours, by name and hour. Fades only where the receipt is half the half-spread. A door, not F-09's signal.

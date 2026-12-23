@@ -1,0 +1,23 @@
+**Opening A.** [m] = measured, 2012-2017 (tables or the trade store, 14 looks used, 11 left for you); [g] = guess.
+
+**The list, sorted by what eats it.** 90-odd rows have t over 4 and gross at 0.7-1.7 of cost. Four groups: (1) fades entered at 13:00-14:30 (PF23, LK65, LL63, FL82, PF33, PF6); (2) followers entered 09:35-10:00 (LL23, LL25, EV64, FT1, LL32); (3) auction trades that leave at 10:00-10:30 and die of the exit (EV21, NE46, NE60, LK20, PF41, CF23); (4) auction to auction at 3-4 (FL23, PF36, CF38, TS88, TS92). Group 3 is answered by its own tables: the closing auction pays as much or more at half the cost. Group 2 mostly has an opening-auction twin (LL25 9.2 at 12.7 at 09:35, 14.8 at 4.1 in the auction). So the open work is in 1 and 4.
+
+**Puzzle 1: the clock of the 13:00 fade** [m, PF23 without hedge, 56,333 trades, bp since entry]: 15 min 1.5 (t 13), 30 min 1.1, 60 min 1.2, 120 min 2.1, last bucket 4.3, next open 6.8. A jump, an hour of nothing, then two thirds of the gain between 15:00 and the next open.
+- *The jump.* Cause a: a pusher ends and the price recoils. Cause b: bid-ask bounce. A name chosen because it is pressed prints at the bid; our entry VWAP is that print, and a market order wouldn't have got it. By size the jump is 1.1 / 1.6 / 2.2 for ranks 1-200 / 200-500 / 500-1000: about 0.7 of half a spread each time. That smells of b, and b would mean that every fade in our tables is flattered by a bp or two and every follower is understated.
+- *The late gain.* Cause c: those who pushed must be flat by the bell and cover (TS87: crowded losers 15:30 to close +2.6, then -4.9 over the night). Cause d: capital returns for the night only, dealers unload at the open. c says the gain ends at the bell, d says it goes on.
+
+**Puzzle 2: PF33 is another animal** [m]: 2.2 after 30 min, 5.4 after 120, 8.4 at the close, no jump. A steady drain, as if holders of the breakout give up one by one. Nobody priced its night.
+
+**Puzzle 3: opening gaps.** Limit-on-open orders against no-news gaps earn 12.2 at 3.2 (TS27 to the close), the deepest gaps sold earn 36, all of it where retail is thick (-2 / 11 / 68). Same auction, opposite signs.
+
+**Ideas**
+
+1. **Let the bounce go by.** PF23's 13:00 names, bought and sold at 15:00, out at the next open, no hedge. Expected 6.8 - 2.1 = 4.7 [m, by difference] at half a spread of 15:00 plus one auction, about 3 instead of 4.5. Control: names stretched as far at 15:00 which weren't at 13:00. Kill: they earn as much (then the age of the stretch means nothing).
+2. **Is the first quarter of an hour ours?** Same fades, entry VWAP at +1, +5, +15, +45 minutes, regressed in groups on half a spread and on tick over price. Bounce: the loss is proportional to the spread, zero where the spread is zero. Recoil: proportional to the stretch. It decides which of the 90 rows are real. A ruler, not a trade; but if b is true, a *resting* order at the bid is the only door that owns the 1.5.
+3. **Dear names wait for the bell.** PF23's score in ranks 601-2000, where half a spread is 3-8 bp and the auction the same 1.2: 13:00's list, limit-on-close, out at the open. Ranks 601-1000 make 6.0 to the close against 3.9 [m]; if the night scales alike, 4 [g] at 2.5-3. Kill: under 3, or no better than the residual measured at 15:40 (LL59: 0.4 in ranks 1001-2000).
+4. **Who does the last hour's buying chooses the auction.** Fades open at 15:40: if the fallen name is crowded short, sell into the cover at the close *and go short there* for the night, one order of double size; if not crowded, keep to the open. c against d.
+5. **The night of the broken level.** PF33 held to the next open at no cost. Finished institutional orders: the night goes on our way. Scanners and households: a breakout is an advertisement, the open goes against us. Split by retail share of the breaking bar. Trade the answer: hold, or flip at the bell.
+6. **Limit-on-open, only where households are absent.** TS27's fills bought in the lowest third of 20-day retail share, *sold* in the highest. Predicts that TS27's 12.2 is the sum of a large gain and a loss. Both ends auctions. Kill: no gap between thirds, separately for buys and sells.
+7. **The second ticket for a slow couple.** Pairs parted from two twins: 14.5 to the close, 24.1 at the third close. Those still parted at 15:40 bought in the closing auction: about 9 [m, by difference] at 2.5-3.5 instead of 5.4.
+
+**What would kill my line:** if entry later than 13:15 loses exactly what it saves.
