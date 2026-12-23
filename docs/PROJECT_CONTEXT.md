@@ -21,13 +21,13 @@ So far the platform has:
 
 **Reset (2026-12-16).** That holdout result was judged not good enough, so the research restarts on a wider base: the **top 2,000** stocks (same rules), an in-sample window of **2012-2023** checked by walk-forward validation inside it, and a new pure holdout of **2024-2026**. The 2020-21 pseudo-holdout is retired. Note that 2024-26 was already seen at strategy level in the 2022-26 test above, so the new holdout is not untouched; this is logged. Everything in §6-7 is the earlier top-1,000 work and stays as the record (git tag `u1000-final`).
 
-## 2. Status at a glance (2026-12-22)
+## 2. Status at a glance (2026-12-23)
 
 | Area | Status |
 |---|---|
 | Data platform (prices, universe, SEC, news, intraday) | Built and validated |
 | Daily alpha library | About 1,580 registered alpha variants; 70 kept for strategies |
-| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well (see §6.2) |
+| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well; rounds 5 and 6 tested about 75 more ideas on held-back years 2018-2021 (see §6.2) |
 | Daily strategies | Built and compared in-sample; two tested on 2020-21 |
 | Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
@@ -230,6 +230,26 @@ Trades on information that spreads slowly held; trades that fade attention or su
 
 Pure price patterns and signed order flow gave real but very small effects, below the cost of trading. Details: `docs/alpha_research/intraday3/summary_second_batch.md`.
 
+**Rounds 5 and 6 (2026-12-22 and 23): ideas from conversations, and a stricter test.** Pairs of AI agents discussed one area each and attacked each other's ideas; fresh critics then cut the list. The protocol was tightened as well:
+- ideas are formed and first tested on **2012-2017 only**;
+- the rule, its control and a pass mark are then committed to the repository;
+- only after that is it priced once on **2018-2021**, and every result is written down, passed or not.
+
+Round 6 looked for trades *inside* the trading day and for ways to save true effects that costs eat. About 55 of its ideas reached 2018-2021 and about 23 met their pass mark, which come down to roughly 15 different trades, because several are the same bet in another form. Backtested averages per trade, hedged, before costs:
+
+| Trade | 2012-17 gross bp (t) | 2018-21 gross bp (t) | Modelled cost bp |
+|---|---|---|---|
+| Results or an earnings call today: follow the day's move from the close to the next open | 12.0 (15.4) | 14.7 (11.3) | 3.8 |
+| Limit orders in the opening auction for peers of a company with overnight news (round 5) | 18.5 (15.7) | 20.7 (11.8) | 3.9 |
+| Short the deepest opening gaps, only in stocks that individual investors trade a lot | 49.9 (6.8) | 36.5 (3.4) | 5.3 |
+| One broker's rating changes: followed in stocks individuals trade, faded in stocks that funds hold | 16.9 (3.4) | 24.3 (3.5) | 2.8 |
+| Buy the fourth or later stock of a sector to fall 8% within a day | 57.5 (2.9) | 92.2 (4.1) | 12.5 |
+| Cash flow statement missing from the earnings release, traded when the filing brings it | 61.4 (5.0) | 55.1 (2.3) | 5.4 |
+
+These are not independent proof: some parent trades had been seen on the later years before, and with this many tries a few passes are luck. None of them has been checked on 2022-2023 yet.
+
+What failed is as telling. A rule with a t-statistic of 9 on 2012-2017 earned nothing afterwards, because the reason behind it had already been refuted. Pairs trading within the day, trades during earnings calls and the last half hour of index funds all faded. And waiting limit orders turned out to have been flattered by our own simulator: some fills rested on stray prints at which nobody could have traded. A stricter fill rule took most of their profit away, and every later rule with a waiting order is now checked that way.
+
 ## 7. Strategies: combining alphas
 
 The 70 alphas with positive net Sharpe in-sample (`DX_NET` in `src/veyra/research/strategies.py`) are combined into one market-neutral book traded at 15:30.
@@ -320,7 +340,9 @@ What this says:
 4. Done as a first pipeline test (strategy 1, §7). Next: better feature sets (more and more diverse alphas), composites, and models judged against the equal-weight baseline.
 5. **Intraday round 3 (in progress):** the 483 theses are grouped into 185 families with common testing rules; 177 are tested on 2012-2021, 11 of 18 chosen trades held on 2022-2023, and nine of them are combined into one backtested book. Next: add the two new ones to the book, the real cost of opening-auction orders, and the three families that need AI reading. Options data when available.
 6. **Intraday round 4 (2026-12-22):** six agents proposed 364 new ideas from the round-3 results; 204 were tested the same day on 2012-2021 in 1,175 variants (`docs/alpha_research/intraday4/summary.md`). The clearest leads, all in-sample and unconfirmed: peers of companies with overnight news, big falls on news that keep falling through the day, the mechanical price path around dividend pay dates, and heavy retail buying held overnight. Many are small in capacity, because they rely on opening auctions of smaller stocks. Next: one fixed check on 2022-2023.
-7. **Intraday round 5 (2026-12-22, ideas only):** eight pairs of AI agents each discussed one area for about 20 turns, proposing and attacking each other's ideas. The result is 77 ideas and about 200 rejected ones (`docs/alpha_research/intraday5/ideas.md`; the conversations are in `talks/`). The pairs could run a few quick checks on 2012-2017 only; the project hasn't tested the ideas yet, so no number from them is a result. The pairs also uncovered faults in our own data, such as correct ownership filings that a safety filter had thrown away. The ownership filter and a month of misread auction records (spring 2016) were repaired the same day; retail-trade marks that many small stocks lost in 2016-2018 can't be recovered and are now flagged. No strategy or trade has been re-measured since.
+7. **Intraday round 5 (2026-12-22):** eight pairs of AI agents each discussed one area for about 20 turns, proposing and attacking each other's ideas. The result is 77 ideas and about 200 rejected ones (`docs/alpha_research/intraday5/ideas.md`; the conversations are in `talks/`). The 18 strongest were tested the same night (see §6.2). The pairs also uncovered faults in our own data, such as correct ownership filings that a safety filter had thrown away. The ownership filter and a month of misread auction records (spring 2016) were repaired the same day; retail-trade marks that many small stocks lost in 2016-2018 can't be recovered and are now flagged.
+
+8. **Intraday round 6 (2026-12-22 and 23):** trades inside the day, from three waves of agent conversations; results in §6.2. All off-exchange retail trades of 2012-2021 were read once more (95 billion trades) to measure how individual investors trade, and a last small wave of ideas builds on that. Next: one fixed check of the best survivors on 2022-2023, then simulated trading with a broker's paper account.
 
 ## 9. Publishing rules (please follow)
 

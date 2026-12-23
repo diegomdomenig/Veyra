@@ -335,7 +335,7 @@ resting orders seemed to earn in earlier rounds was the simulation. Nine ideas u
 
 | Idea | Trade | Control | |
 |---|---|---|---|
-| PX-05: rest in the busy one of two look-alikes, at the quiet one's price | 11.0 / 3.7 / 4.0 | 5.8 and 6.7 | sent on to 2018-2021 |
+| PX-05: rest in the busy one of two look-alikes, at the quiet one's price | 11.0 / 3.7 / 4.0 | 5.8 and 6.7 | sent on; **fails** in 2018-2021 |
 | PX-15: rest where one cent is small | 3.7 / 3.7 / 3.4 | 0.7 | dead (its repair, 5.2 at 2.3, lost in 2015-17) |
 | PX-10: no order when the closest stocks move the same way | 1.6 / 2.7 / 3.5 | vetoed -1.1 | the veto works (t 3.7), the trade is below its cost |
 | WC-04: stocks with a hole and a spike today, both refilled | 2.4 / 1.2 / 3.7 | 3.2 | dead |
@@ -343,6 +343,9 @@ resting orders seemed to earn in earlier rounds was the simulation. Nine ideas u
 | FA-05: only when the stock came to our order, not the order to the stock | -0.3 / -0.3 / 3.4 | -1.0 | dead |
 | RG-05: only while the index stands still | 1.0 / 1.1 / 3.4 | 4.1 | dead, wrong sign |
 | PX-07: the afternoon after a stormy morning | 0.5 / 0.5 / 3.6 | -0.5 | dead |
+
+**PX-05 in 2018-2021:** 6.8 / 1.5 at 3.4 (1,267 trades, ex-6 1.8), under its bar (8 at t 2) and under the same distance measured from the sector fund (8.2 / 1.8), which was its kill line. So no resting
+order inside the session has earned its cost under honest fills, apart from the bids after large falls (PX-06).
 
 ## Stretched stocks at one o'clock (F410, F413)
 
