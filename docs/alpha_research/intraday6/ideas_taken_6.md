@@ -1,0 +1,270 @@
+# Round 6: the 266 ideas of the first wave, one line each
+
+Rules in `talks/<area>/theses.md`. Which were tested, and with what result on 2012-2017: `results6_2012_2017.tsv`.
+
+- **TR-01** (trend) The evening's extreme: join it in the opening auction, leave at ten (EV60 turned round)
+- **TR-02** (trend) The faders' surprise: news arrives with the sign of a move that had none
+- **TR-03** (trend) The number that lands at noon: in-session results, guidance and dividends, one hour, ranks 1-1000
+- **TR-04** (trend) The call sandwich: one entry for the pre-call fade and the call's own move
+- **TR-05** (trend) A stock that opened 8% down on news returns to its VWAP once: sell it there by limit
+- **TR-06** (trend) The noon entry: a stock changing owners, with remaining turnover as the clock
+- **TR-07** (trend) Companies whose calls are listened to: a company trait that selects call trades
+- **TR-08** (trend) The peers nod: follow a call only if rivals moved the same way in the same 45 minutes
+- **TR-09** (trend) The price that is fixed tonight: short an offering that is launched but not priced
+- **TR-10** (trend) The Chair on stage: follow the largest first move while the Fed press conference runs
+- **TR-11** (trend) The index's afternoon, bought through its high-beta laggards, unhedged
+- **TR-12** (trend) The index's last half hour in SPY, QQQ and IWM with a market exit and released hedges
+- **TR-13** (trend) Bond day: follow TLT from 11:00
+- **TR-14** (trend) Investor day, only with a number during the session
+- **NW-01** (livenews) The form that is read in seconds and priced for an hour (insider purchases and 13Ds, ranks 1-1000, out after 60 minutes)
+- **NW-02** (livenews) The quiet fact bought at the bell, sold to those who wake up the next day
+- **NW-03** (livenews) The large fall whose news is empty (PF45 with a clean news label)
+- **NW-04** (livenews) The pause with a printed clock: fade the reopening jump, out after 30 minutes
+- **NW-05** (livenews) The cause arrives late: go with the move
+- **NW-06** (livenews) The bad fact is out and nobody sells any more
+- **NW-07** (livenews) The fall gets an answer: money against talk
+- **NW-08** (livenews) Somebody read the filing (a silent 8-K wakes a sleeping tape)
+- **NW-09** (livenews) The excuse that still holds (unsourced talk, price still up after 30 minutes, sold)
+- **NW-10** (livenews) Nobody minds the store (reversal in minutes with a crowded news feed and a quiet index)
+- **NW-11** (livenews) The option report in the cheapest names (rescue of EV48)
+- **NW-12** (livenews) A patient order where nobody reads (dividend raises, outlooks, contracts)
+- **FI-01** (livefilings) A faller with a witness: session fall of 6% without a story, insider purchase filed in the last 30 days, long to 15:45
+- **FI-02** (livefilings) Own the second audience of an insider purchase: buy the filing day's closing auction, sell 10:30 next morning (or third close), clusters weighted by inequality
+- **FI-03** (livefilings) Sell the rally to a buyer who will meet the known seller: resting sell limit at +1 unit, four or more known sale days, out 15:45
+- **FI-04** (livefilings) Legal silence: no Form 4 within two business days shows the seller has stopped; three-state table
+- **FI-05** (livefilings) The 10-Q contradicts a move that is still running: first cash flow statement hours after the release
+- **FI-06** (livefilings) A broken deal sells the other deals: buy pinned merger targets 45 minutes after a break (baskets per year)
+- **FI-07** (livefilings) Large sales that nobody reads: patient short entry (limit, then closing auction), three sessions
+- **FI-08** (livefilings) The night of the everyday seller: buy at the closing auction, sell at the next open
+- **FI-09** (livefilings) Dips with a buyer who is known to be there: active reported purchasers, companies whose cover-page share count fell
+- **FI-10** (livefilings) The ten-day cut (mid-year 13G/A down 3+ points), sold on a rally
+- **FI-11** (livefilings) Gone dark: the form that takes a seller under 10% is the last one he owes, short five sessions
+- **FI-12** (livefilings) The working day of the everyday seller: six known sale days in eight, resting entry from 10:00, out 15:45
+- **FI-13** (livefilings) The missing table, late and quiet: accruals first seen in a late 10-Q, from the closing auction, three sessions
+- **FI-14** (livefilings) The note desk's close: single-stock structured notes on their pricing date, 15:00 to the closing auction (data to build)
+- **FI-15** (livefilings) The averaging window of a floating-ratio merger: short the acquirer by day, long after the window (known in the literature)
+- **LD-01** (leadlag) Resting orders in stocks that their neighbours explain
+- **LD-02** (leadlag) The unexplained gap of a well-explained stock
+- **LD-03** (leadlag) The noon account: who still owes something for this morning's report (learned pair slope, flat peers only)
+- **LD-04** (leadlag) The order that waits on the side of the debt
+- **LD-05** (leadlag) The lone faller, with the headline as the stop
+- **LD-06** (leadlag) The loud leg, cut by level and by explained share
+- **LD-07** (leadlag) A heavy breakout is a push in one stock and news in another
+- **LD-08** (leadlag) True but too small: old fades where the spread is half
+- **LD-09** (leadlag) The closing auction, priced by five neighbours
+- **LD-10** (leadlag) Pair slopes at the first print (control for LD-03)
+- **LD-11** (leadlag) Guidance in the middle of the day, traded in the neighbours
+- **LD-12** (leadlag) The lone riser, sold
+- **LD-13** (leadlag) The leg that usually pays the correction
+- **FA-01** (fades) Pushed or marked: fade only the 13:00 moves that net order flow made, not those the quotes made alone
+- **FA-02** (fades) The price list: each stock is faded at the depth in percent that pays for its own spread (2.5/3.5/8% by size)
+- **FA-03** (fades) Reopenings after a halt or pause: fade the jump of 3% or more, with news or without, out after 30 minutes
+- **FA-04** (fades) The session faller (PF45) repaired: earlier entry, lists are not news, no results due, no selling 10% owner, half ticket
+- **FA-05** (fades) Who came to whom: split resting orders in ranks 1-200 into served and lifted
+- **FA-06** (fades) Only the leg that was hit when twins part without news, ranks 1-500
+- **FA-07** (fades) Heavy opening auctions that nobody expected, faded 09:35 to 10:30
+- **FA-08** (fades) Fade only the side on which the dealers are already full, on days when SPY moved
+- **FA-09** (fades) Who moved, the stock or its yardstick: movers against still names
+- **FA-10** (fades) Healed on light volume by 15:40: closing auction to next open with the healing
+- **FA-11** (fades) The speed thermometer: how fast twin gaps close decides the size of all other fades
+- **FA-12** (fades) Bought by an insider in the last 20 days, falling 6% today without a reason
+- **FA-13** (fades) The innocent echo: buy the unsold twin of a pushed faller
+- **FA-14** (fades) The answer on the wire: buy when a story contradicts the fear during the fall, out after 60 minutes
+- **FA-15** (fades) The curve without a company: the same fade in industry funds, as a control of FA-02
+- **CO-01** (continuation) The night book through four doors
+- **CO-02** (continuation) The Fed's clock: TLT into and out of announced Treasury purchase windows
+- **CO-03** (continuation) The trend day, bought and left by the tape in cheap ETFs
+- **CO-04** (continuation) The dip that meets a named owner or a buyback bank
+- **CO-05** (continuation) One ticket from the last half hour to the next open
+- **CO-06** (continuation) Strangers and regulars: fade sweep bursts only where nobody swept before
+- **CO-07** (continuation) The trend day in the high-beta stocks that lag, unhedged
+- **CO-08** (continuation) Rest where a giant stands: limits in loud but deaf names
+- **CO-09** (continuation) The clients come on the third day after a downgrade
+- **CO-10** (continuation) A seller with more than half left, short five sessions
+- **CO-11** (continuation) Two crowds with opposite memories
+- **CO-12** (continuation) Behind the regular: resting orders only on the side of a sweep run
+- **CO-13** (continuation) Lifted at the close, let down after the open
+- **CO-14** (continuation) Whose habit is it? Closing habit pooled by owners (structure test first)
+- **PX-01** (passive) The second unit on quiet paper
+- **PX-02** (passive) The only legal short: resting offers in locked names that opened far down on news
+- **PX-03** (passive) The insider's price as the limit
+- **PX-04** (passive) The gate that travels: resting orders after the closing-auction cut-off
+- **PX-05** (passive) Rest in the busy leg at the quiet twin's price
+- **PX-06** (passive) The locked bid, on the day of the trigger
+- **PX-07** (passive) After the storm: resting bands on afternoons after a large market move
+- **PX-08** (passive) The first fill is a probe
+- **PX-09** (passive) The free ledger: phantom fills choose the names
+- **PX-10** (passive) The peers' veto
+- **PX-11** (passive) Carry what has not come back to the next open
+- **PX-12** (passive) Beside the bank in an accelerated buyback
+- **PX-13** (passive) Rest where convertible funds hedge
+- **PX-14** (passive) The days after the report
+- **PX-15** (passive) The standard order itself (base line, to be run first)
+- **FH-01** (firsthour) The lonely print: fade a heavy no-news opening print whose twin or siblings did not move
+- **FH-03** (firsthour) Sell the way the rule demands: spread-free short offers in names that opened 10% down on news (Rule 201)
+- **FH-05** (firsthour) The volume that did not go home: follow the news gap at 10:30 when volume holds and price stands still
+- **FH-06** (firsthour) The closing auction's debt: fade yesterday's heavy closing print only where the night has not repaid it
+- **FH-02** (firsthour) Opening beta: names that habitually open without the index's full gap, against SPY
+- **FH-07** (firsthour) The index moved alone: PF43 weighted by the part of the pre-market move that TLT does not share
+- **FH-08** (firsthour) The night went too far back: limit-on-open against a gap that undoes yesterday's move
+- **FH-09** (firsthour) Let the spread halve first: opening-range breakouts entered at 10:15
+- **FH-10** (firsthour) Sold only by households: buy yesterday's loser at 09:40 when nobody else sells
+- **FH-04** (firsthour) The lock shuts: buy the fall through -10% in the first hour
+- **FH-11** (firsthour) Nobody wants to own ten o'clock: own SPY from 09:40 to 09:59 before a 10:00 figure
+- **FH-12** (firsthour) SPY did the moving: fade stock residuals at 10:30 after a finished index push
+- **FH-13** (firsthour) No limit-on-open order just inside a whole dollar (order rule for other ideas)
+- **FH-14** (firsthour) Two shifts: peers until 10:30, own news from 10:30 to the close (capital rule)
+- **AF-01** (afternoon) The minute he leaves: fade a pushed stock when its heavy volume has just gone quiet
+- **AF-02** (afternoon) Toronto shows its closing imbalance at 15:40: answer the jump in New York's closing auction
+- **AF-03** (afternoon) The leveraged fund that is larger than its pond: last half hour in GDX, XBI, XLF, SMH, IWM
+- **AF-04** (afternoon) With the seller, never with the buyer: forced index sales and announced additions, short on the last afternoon
+- **AF-05** (afternoon) Three settlements before four o'clock: equity funds that lag oil, gold and Treasuries
+- **AF-06** (afternoon) The reversal list (PF23) entered at each name's own minute
+- **AF-07** (afternoon) Wet and dry in the equity funds against SPY
+- **AF-08** (afternoon) The first print of an IPO prices its industry (data to build)
+- **AF-09** (afternoon) Limit-on-close on both sides where a large auction is certain and its side is not
+- **AF-10** (afternoon) Home is closed: Canadian names on Toronto's holidays, bond funds when the bond market is shut
+- **AF-11** (afternoon) Toronto shows New York's hand: XLE from 15:41 to 15:55
+- **AF-12** (afternoon) The client who didn't come: fade two evenings' push after a no-show
+- **AF-13** (afternoon) Filter for other books: no follow-the-regular trades on the eve of results
+- **OF-01** (flow) The seller has left: buy a 6% session fall only if sweeps have turned 15 minutes after the touch
+- **OF-02** (flow) The second day under the lock: buy at 10:30 when first-hour sweeps exceed the norm of locked days
+- **OF-03** (flow) Under the lock only owners sell: TS60's trade sorted by sweeps after the -10% touch
+- **OF-04** (flow) He paid and he's gone: fade 12:30 stretches that were pushed by sweeps which have since turned
+- **OF-05** (flow) The leg that was pushed: parted pairs, trade only the swept leg once its sweeper has stopped
+- **OF-06** (flow) Who filled me? Resting orders (LL77) closed 15 minutes after the fill if the payer goes on
+- **OF-07** (flow) Stopped out at the level: fade ten-session breaks made by unusual retail orders with the break
+- **OF-08** (flow) One auction or the next: fades leave at the next open unless retail or a remaining stretch vetoes it
+- **OF-09** (flow) Nobody at home: short day losers without an active buyback from the opening auction to 10:15
+- **OF-10** (flow) The bank with a switch: accelerated-buyback dips only when sweeps show the bank is buying
+- **OF-11** (flow) Up while they sold: fade stretches that ran against their own sweeps all morning
+- **OF-12** (flow) He is back this morning: three days of one-sided sweeps plus an agreeing first hour (benchmark, expected to fail)
+- **SH-01** (shocks) The reason belongs to somebody else: fade the partner that moved in the dark once the news turns out to be about the other stock alone
+- **SH-02** (shocks) The industry breaks: from the fourth broken name buy the fallers, hedged with their own industry fund (XBI, XOP)
+- **SH-03** (shocks) Sell the jump without news by a resting offer, then at the market
+- **SH-04** (shocks) The scar: SPY has come back, names sold on the tape during its fall have not; weight by net selling
+- **SH-05** (shocks) The two broken ones: long the 8% faller, short the 8% jumper of the same industry on the same day
+- **SH-06** (shocks) The echo with a balanced tape: fade a partner that was marked along with the shock but not traded
+- **SH-07** (shocks) Own the industry fund after the fourth broken name
+- **SH-08** (shocks) Broken names against their nearest unbroken neighbour (a hedge test for SH-02)
+- **SH-09** (shocks) Day two at ten: buy yesterday's news gap at 10:00 while the short-sale lock is on, out at 15:50
+- **SH-10** (shocks) The second morning of a jump: short the next day's gap up without a new item at 10:00
+- **SH-11** (shocks) Holes with addresses: resting bids only in names whose book collapses repeatedly
+- **SH-12** (shocks) The shock that left the bonds asleep: fade a SPY jump that TLT ignores
+- **SH-13** (shocks) The first free hour: exit rule for M-01, cover at 10:45 on day three (gross 0: no new gross of its own; cost is the extra exit cost)
+- **MX-01** (macro) Twins at a minute that belongs to nobody (index jump or Fed minute, habit filter)
+- **MX-02** (macro) Refiners aren't producers for five minutes, and the second line of the oil report says when
+- **MX-03** (macro) The round trip: the cause is gone, the stock is still there
+- **MX-04** (macro) Noon at the Department of Agriculture: chicken companies sleep through the crop report
+- **MX-05** (macro) The bank scare is handed back overnight
+- **MX-06** (macro) The jury on yields: four funds have voted, the bond hasn't moved
+- **MX-07** (macro) Bond day, unless the jury is against it
+- **MX-08** (macro) When everything jumps, the difference is noise
+- **MX-09** (macro) The index jumps and credit doesn't answer
+- **MX-10** (macro) The creep: a yield that walks has no audience
+- **MX-11** (macro) Twins at the oil minute (second sample for MX-01)
+- **MX-12** (macro) New homes: a jump on a number that isn't one, sign decided by 2005-2011
+- **EA-01** (earnings) The call says the same as the gap (follow the first 30 minutes of the call when it confirms the gap)
+- **EA-04** (earnings) The call that ends too late (12:00-15:00 calls joined in the closing auction, out 10:30 next day)
+- **EA-03** (earnings) The silent sag (join a gap the figures support at 10:56 after it gave back a quarter to 60% with no call running)
+- **EA-05** (earnings) The call-backs (non-retail afternoon flow after a morning call, closing auction to 10:00; evening callers as control)
+- **EA-02** (earnings) His money back (gap up into the zone where last quarter's losing holders bought, sold with a resting offer)
+- **EA-06** (earnings) Sold to the opening crowd (resting order against a confirmed gap that stopped by 09:45, out 10:55)
+- **EA-07** (earnings) An order for the time before the appointment (limit in the silent wait before the call, cancelled 5 minutes before it)
+- **EA-10** (earnings) Printed at nine (figures released 08:50-09:23, on their side in the opening auction)
+- **EA-08** (earnings) Rest when the private round is over (resting orders on reporters whose call was the evening before)
+- **EA-13** (earnings) What the customer says he will order (supplier follows the customer's call, three sessions)
+- **EA-09** (earnings) Cover before he speaks (short of results openings 8% down, covered by a resting bid before the call)
+- **EA-12** (earnings) The pessimist on the telephone (a company's average call move as a trait, only if at least 2% of variance is personal)
+- **RG-01** (regimes) Rest only when the index stands still (limit-on-close orders)
+- **RG-02** (regimes) Moved, but not jumping: fades chosen by rank, held to the next open
+- **RG-03** (regimes) The door at one o'clock: night-book names bought at 13:00 when stretched against (figures are the difference to the closing auction)
+- **RG-04** (regimes) Couples nobody writes about: text pairs the press never names together
+- **RG-05** (regimes) Resting bands in the largest names while the index is still, with a second, deeper order
+- **RG-06** (regimes) Twins in a moved market
+- **RG-07** (regimes) The permit list: near-cost books that choose by rank, on moved and quiet days only
+- **RG-08** (regimes) Three questions at 15:40, and a second unit for the night
+- **RG-09** (regimes) Left on the beach: names that did not return after an index round trip
+- **RG-10** (regimes) The peer trade that has already arrived leaves at 13:00 (figures are the difference to the closing auction)
+- **RG-11** (regimes) Basket day with a still index (rival explanation of RG-02)
+- **RG-12** (regimes) Our own ruler is too long for a month after a jump (order rule for LL77)
+- **WC-01** (wild) The patient without a diagnosis: yesterday's unexplained session faller sold at the open; the explained one bought at 10:00 (one experiment, two arms)
+- **WC-02** (wild) The undiagnosed through the night, where the public already sells (close to next close, short)
+- **WC-03** (wild) The eleven o'clock opinions: Federal Circuit patent rulings, with the cells laymen misread
+- **WC-04** (wild) The empty book has no opinion: rest on both sides after a refilled hole and a refilled spike
+- **WC-05** (wild) The paternity test: correlated pairs ranked by past joint shocks
+- **WC-06** (wild) The wall gives way: laggard held by a passive seller, entered when his volume is gone
+- **WC-07** (wild) The family is acquitted: peers of a faller whose cause turns out to be its own (event note, cut of FA-13)
+- **WC-08** (wild) Thin days: fade the first hours' residual when few people came to work
+- **WC-09** (wild) The eleven o'clock cone: hurricane advisories and insurers (event note)
+- **WC-10** (wild) The Federal Register's special filings at 11:15
+- **WC-11** (wild) The state counts the chips: monthly casino revenue by property, corrected for weekends
+- **WC-12** (wild) Avalanche or glacier: session fallers split by how the fall moved (cut of PF45)
+- **MS-01** (micro) The lock that bites: buy no-news falls to -10% only where the spread is one tick (Rule 201)
+- **MS-02** (micro) Did the sellers vanish here? Volume drop five minutes after the lock as the sort
+- **MS-03** (micro) The gate, sold the evening before: limit-on-close short on the last locked day, out at the next close
+- **MS-04** (micro) The hiccup: fade one burst in a sleeping liquid stock once volume is silent again
+- **MS-05** (micro) The far cent: limit-on-close one cent away in one-tick names, only on the side far from value
+- **MS-06** (micro) Dear names belong to the auctions: sort of tested auction trades by spread over deviation (gross is the hoped increment over the parent; parent's cost applies)
+- **MS-07** (micro) One list for every fade: expected gain against the name's own measured spread
+- **MS-08** (micro) The lottery of October 2016: tick pilot as a test that judges other ideas (no trade of its own)
+- **MS-09** (micro) The burst that stays awake, followed (test beside MS-04)
+- **MS-10** (micro) Down again under yesterday's lock (control of MS-01, expected to lose)
+- **MS-11** (micro) Jumps that leave home: fade only jumps that widen the gap to the sector
+- **MS-12** (micro) Hit when value is already there: order timing inside the tick (gross is the hoped saving on other trades)
+- **ET-01** (etfs) Printed through the quote: swept off-exchange blocks in HYG and LQD, followed for 60-120 minutes
+- **ET-02** (etfs) Bond deals of the day: short LQD against TLT, 10:06 to 12:55, on mornings with four or more bond supplements
+- **ET-03** (etfs) The bell stops him: buy SPY and IWM in the closing auction after a fall with one-sided member sweeps, out at the open
+- **ET-04** (etfs) He stops before the bell: fade SPY when three half hours of one-sided member sweeps end
+- **ET-05** (etfs) The gap has a judge: at 12:00 follow the members' sweep flow on gap days
+- **ET-06** (etfs) Sold, not hedged: follow SPY moves made by stock flow while fund flow is quiet
+- **ET-07** (etfs) What the auction left behind: TLT after heavy volume at 13:00, out 14:58
+- **ET-08** (etfs) Quiet distance: follow quiet moves and fade loud ones at 12:00 in SPY, TLT, GLD, HYG
+- **ET-09** (etfs) Buy the ward, not the patient: sector fund against SPY when several members collapse and healthy ones fell too
+- **ET-10** (etfs) A jury of outsiders: fade SPY when large stocks outside the index did not follow
+- **ET-11** (etfs) Adopted and orphaned sector moves, traded as a difference (mainly a test)
+- **ET-12** (etfs) The last half hour with the owners: resident-flow filter for CO-03 and TR-12
+- **ET-13** (etfs) Dear funds replaced by cheaper instruments (lever, saves 0.5-2 bp a trade)
+- **ET-14** (etfs) One index position, many clocks (capital rule, saves about 1 bp where rules meet)
+- **BG-01** (large) The odd one of three: a giant out of line with its two closest giants is traded back towards them
+- **BG-02** (large) The odd print: limit-on-open orders around a fair price in calm giants with a silent morning
+- **BG-03** (large) The neighbour's evening at the giant's price: peers of overnight reporters, auction to 10:30, no fund hedge
+- **BG-04** (large) Fifteen free minutes: the closing habit of calm giants, entered by resting orders 15:30-15:44
+- **BG-05** (large) Giants against each other on index days, 13:00 to the next open
+- **BG-06** (large) The bid below the jury: BG-01 as a resting order at 3 conditional deviations
+- **BG-07** (large) Volatility is free here: residual fades only in the wildest fifth of the giants
+- **BG-08** (large) Wrong on the same side every morning: the habitual error of a calm giant's opening print
+- **BG-09** (large) Leave before the client, or with him: exit time of open positions chosen by the closing habit
+- **BG-10** (large) The second rung: an order one bar beyond a violent ten-session breakout
+- **BG-11** (large) Friday's dying calls: retail favourites among wild giants sold from Friday noon
+- **BG-12** (large) Overwritten giants: dents in calm dividend payers, late expiry week against the week after
+- **BG-13** (large) Did we need the speed? Order type by mechanism, from the path after entry (saving per trade, no trades of its own)
+- **BG-14** (large) Whose expiry afternoon is it? Quarter's losers against winners, 14:00 to 15:55, with the missing placebo
+- **AT-01** (attention) The audience has bought
+- **AT-02** (attention) They all sold, and nobody else went on
+- **AT-03** (attention) The empty desk
+- **AT-04** (attention) The screen counts from yesterday
+- **AT-05** (attention) The worst of the day
+- **AT-06** (attention) The encore
+- **AT-07** (attention) The specialists are on the telephone
+- **AT-08** (attention) Limit-on-close on empty days
+- **AT-09** (attention) Rest where nobody rests
+- **AT-10** (attention) The empty industry
+- **AT-11** (attention) Seen too late
+- **AT-12** (attention) The desks come back, industry by industry
+- **AT-13** (attention) Never sell to one customer (veto on fades; improvement on the affected fades, not a trade of its own)
+- **AT-14** (attention) Sell to the crowd, buy back from nobody (resting cover for EV21)
+- **UD-01** (unused) The lone dip in a pinned cash-takeover target: resting bid 12 bp under session VWAP, out in the closing auction
+- **UD-02** (unused) Deal morning: gap of 10% then 30 silent minutes, buy at 10:30 what holders sell to the merger funds, out at the third close
+- **UD-03** (unused) The signed price in the opening auction: limit-on-open 12 bp under the fair start of a pinned target, out at 11:00
+- **UD-04** (unused) The customer moves 2.5 deviations during the session, the supplier has not: enter then, third close
+- **UD-05** (unused) The option makers' delta from 13F books: fade at 14:00 Monday to Thursday of expiry week in clean large-book names, out 15:50
+- **UD-06** (unused) The sector fund's own receipts: off-exchange short share of 19 funds, three against three, 09:35 to 15:50, with the members' sum as second arm
+- **UD-07** (unused) The last two weeks of a tender offer: resting bid 5 bp under VWAP (a cut of UD-01)
+- **UD-08** (unused) No dip where a finished buyer stood yesterday: the 13:00 reversal score cut by unexplained off-exchange shorting
+- **UD-09** (unused) The wrong side crosses: buyers pay the spread on triple volume in a pinned target, third close
+- **UD-10** (unused) Small-cap fear in the first minute: RVX opening surprise beyond VIX and gaps, IWM against SPY 09:45 to 12:00
+- **UD-11** (unused) The seller's last hour in pinned targets: bid 15:00-15:50, out at the next opening auction
+- **UD-12** (unused) The day a stock is shut (FDA committee): neighbours after the story on the vote (event note, not testable)
+- **UD-13** (unused) Two standing rules: no purchases in the buy-in's opening auction, pinned targets out of all other books (rules, no trade)
+- **UD-14** (unused) Rare 10-K words whose users move together by 11:00: laggards to 15:50 (last place, B voted to strike)

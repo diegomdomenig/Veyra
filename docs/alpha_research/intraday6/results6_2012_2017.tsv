@@ -1,0 +1,493 @@
+module	variant	trades	gross	t	cost	no_6_best_days	worst_year	years_up
+f401_lock_bites	MS-01 base: all touches of -10%, no news, to the close	3685	60.3	4.7	19.1	41.1	31.1	6
+f401_lock_bites	MS-01 control: placebo -9%, one tick, 60 minutes	3042	19.0	4.0	23.5	15.5	-18.7	5
+f401_lock_bites	MS-01 control: placebo -9%, wide, 60 minutes	4559	20.7	4.8	28.4	17.8	1.8	6
+f401_lock_bites	MS-01 control: wide, 60 minutes	3839	33.5	5.0	30.5	26.3	17.0	6
+f401_lock_bites	MS-01 control: wide, no news, to the close	1666	61.1	3.7	20.4	39.9	-13.1	5
+f401_lock_bites	MS-01 law: one tick, 60 minutes	2377	30.1	4.2	24.3	23.6	-11.4	5
+f401_lock_bites	MS-01 main: one tick, no news, to the close	1110	58.4	3.1	17.4	32.9	-35.5	5
+f401_lock_bites	OF-03 control: 8% under the open, not locked	8018	29.8	4.8	17.7	22.7	-1.7	4
+f401_lock_bites	OF-03 main: 8% under the open, locked by the gap	1238	72.9	4.0	20.8	56.0	36.4	6
+f402_empty_news	FA-04 bought one minute after the touch	3044	39.1	3.5	13.5	21.5	17.6	6
+f402_empty_news	FA-04 control: no item, none or one mark	809	18.2	1.0	16.3	-7.3	-47.3	4
+f402_empty_news	FA-04 final: no item of any kind, one minute after the touch	2616	42.9	3.5	13.7	23.4	21.5	6
+f402_empty_news	FA-04 half a ticket	2991	34.2	3.1	12.3	16.2	8.3	6
+f402_empty_news	FA-04 marks: no item, two or three marks	1737	48.8	3.5	12.2	28.6	19.0	6
+f402_empty_news	LD-05 control: all out at 15:53	2991	33.4	3.0	19.1	15.2	6.4	6
+f402_empty_news	LD-05 out when a reason appears, else 15:53	2991	35.3	3.3	19.2	17.8	16.6	6
+f402_empty_news	NW-03 added: -10%, only empty items	179	16.0	0.5	13.4	-24.8	-112.1	3
+f402_empty_news	NW-03 added: -6%, only empty items	1089	0.7	0.1	11.4	-8.7	-24.1	2
+f402_empty_news	NW-03 added: -8%, only empty items	449	9.3	0.6	12.4	-7.3	-46.0	3
+f402_empty_news	NW-03 base: -8%, no item of any kind (PF45)	2546	39.1	3.2	13.5	19.0	16.3	6
+f402_empty_news	NW-03 control: -10%, a reason	653	39.0	2.1	12.2	21.1	15.9	6
+f402_empty_news	NW-03 control: -6%, a reason	2540	10.2	1.7	11.1	5.0	-0.9	4
+f402_empty_news	NW-03 control: -8%, a reason	1344	21.6	2.0	11.6	11.6	-3.6	4
+f402_empty_news	NW-03 main: -8%, no reason in the news	2991	34.9	3.2	13.4	16.8	8.9	6
+f403_who_sells	FI-01 base: -6%, ranks 1-1000	7856	20.0	3.3	12.6	11.9	4.5	6
+f403_who_sells	FI-01 control: -6%, no insider bought	15983	18.9	3.1	15.4	10.4	3.6	6
+f403_who_sells	FI-01 main: -6%, an insider bought in 30 days	999	15.5	1.5	15.4	3.4	-28.1	4
+f403_who_sells	LD-05 control: -6%, the peers fell too	5441	18.7	2.9	12.4	9.8	0.5	6
+f403_who_sells	LD-05 main: -6%, the peers did not fall	2415	22.8	2.9	13.3	12.7	4.7	6
+f403_who_sells	OF-01 control: 15 minutes later, still selling	2153	21.5	3.1	12.6	14.3	1.5	6
+f403_who_sells	OF-01 main: 15 minutes later, not selling any more	5081	13.9	2.3	12.0	6.3	-1.1	5
+f403_who_sells	SH-02 control: -8%, first three of the industry	1977	31.5	3.2	13.4	17.6	6.1	6
+f403_who_sells	SH-02 control: first three, sector fund as hedge	1977	34.1	3.0	13.3	17.8	8.1	6
+f403_who_sells	SH-02 fourth or later, sector fund as hedge	569	57.5	2.9	14.4	19.2	35.3	6
+f403_who_sells	SH-02 main: -8%, fourth or later of its industry	569	14.8	1.3	15.1	0.3	-13.6	5
+f404_locked_bid	PX-06 2.5 units, to the close	370	89.3	2.5	5.8	54.0	-34.9	5
+f404_locked_bid	PX-06 control: every touch of -8.5% at the market, to the close	6947	37.9	3.5	18.3	22.0	5.7	6
+f404_locked_bid	PX-06 control: low of -8.5 to -10%, 60 minutes	2101	34.4	5.5	14.8	29.0	9.3	6
+f404_locked_bid	PX-06 locked, 60 minutes	1181	17.0	1.7	16.3	6.6	-30.0	5
+f404_locked_bid	PX-06 low of -10 to -11.5%, 60 minutes	882	19.0	1.8	15.4	8.8	-48.1	5
+f404_locked_bid	PX-06 main: locked, no news, 1.5 units, to the close	1181	36.1	2.1	6.1	13.6	-6.4	5
+f404_locked_bid	PX-06 no reason in the news, to the close	1407	8.8	0.5	6.2	-13.0	-99.4	3
+f404_locked_bid	PX-06 repair: from the touch of -8.5%, lock or not, to the close	2689	47.2	3.7	5.9	29.7	-5.7	5
+f405_reopenings	FA-03 control: 3% in five minutes of trading, faded	10336	11.4	2.5	38.1	5.7	2.1	6
+f405_reopenings	FA-03 jump of 6%	84	175.7	2.4	24.3	45.6	-117.0	5
+f405_reopenings	FA-03 main: jump of 3% after a stop, faded, out after 30 minutes	160	104.1	2.1	24.2	27.8	-64.4	4
+f405_reopenings	NW-04 no item of the day before the stop	97	96.4	1.5	24.3	-13.2	-147.9	5
+f405_reopenings	NW-04 to the close	160	140.3	1.9	15.2	12.2	-4.9	5
+f406_legal_short	FH-03 main: a cent above the market, 10:00-10:45	1130	20.8	1.1	5.8	3.3	-40.8	5
+f406_legal_short	MS-03 control: 8-10% down, never locked, short share over norm	4317	-4.3	-0.5	5.3	-12.5	-37.1	3
+f406_legal_short	MS-03 control: short share under norm	5624	4.7	0.6	5.3	-3.7	-30.4	4
+f406_legal_short	MS-03 main: last locked evening, short share over norm, to the next close	3271	12.4	1.4	5.2	5.2	-21.4	4
+f406_legal_short	MS-03 the night alone, to the next open	3271	-10.8	-2.7	5.2	-15.4	-25.0	0
+f406_legal_short	PX-02 control: bids in the same locked names	3200	-46.9	-5.1	4.6	-57.1	-78.0	0
+f406_legal_short	PX-02 control: locked, no news	374	-33.4	-1.6	4.3	-55.9	-185.8	1
+f406_legal_short	PX-02 control: the same offers while the name is not locked	282	-29.2	-1.5	4.4	-44.0	-61.6	0
+f406_legal_short	PX-02 main: offers in locked names that opened 8% down on news	3345	9.9	1.2	4.6	3.4	-22.3	3
+f406_legal_short	PX-02 yardstick, not legal: sold at the market at 10:15	3632	26.3	2.4	14.6	16.0	-40.3	5
+f406_legal_short	TR-05 control: offer as far away, not at the average	365	22.6	0.7	4.7	-5.3	-49.5	5
+f406_legal_short	TR-05 main: offer at the day's average price	480	19.9	0.8	4.5	-4.8	-61.5	4
+f407_jumps_sold	SH-03 control: volume over 3 times normal	258	-5.7	-0.3	14.7	-22.7	-46.8	3
+f407_jumps_sold	SH-03 main's names, an offer at the last price for 15 minutes, then the market	1369	11.4	1.5	10.4	1.8	-22.4	5
+f407_jumps_sold	SH-03 main: calm volume, sold 15 minutes after the touch	1371	13.3	2.0	15.1	5.6	-11.0	2
+f407_jumps_sold	SH-03 yardstick: sold 5 minutes after the touch, any volume	1975	17.2	3.0	15.0	11.8	-3.0	4
+f407_jumps_sold	SH-10 control of the repaired: the five largest gaps without a jump	7190	-3.5	-0.6	5.1	-6.8	-11.4	2
+f407_jumps_sold	SH-10 control: the same gap without a jump	19353	3.1	0.8	5.5	-1.0	-6.9	3
+f407_jumps_sold	SH-10 control: with an item of its own	162	126.6	2.5	6.1	60.1	-4.4	5
+f407_jumps_sold	SH-10 main, out at noon	459	73.3	2.3	16.3	22.3	-26.9	5
+f407_jumps_sold	SH-10 main: up 8% yesterday, 2% higher this morning, no item	459	129.4	3.1	6.3	52.6	-67.0	5
+f407_jumps_sold	SH-10 repaired: any news, the five largest gaps of a session, own industry fund	513	93.8	3.6	5.6	69.8	-48.1	5
+f408_screen	AT-04 control: the same fall, hidden on the screen	218	-16.6	-1.9	7.9	-24.7	-64.1	1
+f408_screen	AT-04 control: the same screen, a smaller fall	1290	2.0	0.5	7.6	-1.6	-9.6	4
+f408_screen	AT-04 main: fell 2.5 deviations since the open and on the screen, bought	2033	16.2	3.5	7.7	9.7	-6.7	4
+f408_screen	AT-04 mirror: rises, sold	1631	11.9	3.3	7.8	8.8	-1.2	5
+f408_screen	AT-04 square: 2 deviations since the open and on the screen	4469	8.6	3.0	7.9	5.3	-5.9	4
+f408_screen	AT-04 visible and visited by retail	1187	14.6	2.2	7.8	4.9	-15.4	5
+f408_screen	AT-04 visible, not visited (control)	1207	15.3	2.9	7.5	8.2	-1.2	5
+f409_pushed_or_marked	FA-01 control: flow against the move, next open	20076	5.8	6.7	4.9	5.2	3.8	6
+f409_pushed_or_marked	FA-01 control: flow against, to the close	20076	3.2	6.9	5.7	2.9	2.2	6
+f409_pushed_or_marked	FA-01 flow agrees, to the close	36004	3.6	8.9	5.6	3.3	2.0	6
+f409_pushed_or_marked	FA-01 main: flow agrees with the move, next open	36004	6.5	9.8	4.9	6.1	5.0	6
+f409_pushed_or_marked	FA-01 top third by pushed share, next open	19719	5.7	6.3	4.7	5.1	2.4	6
+f409_pushed_or_marked	PF23 base: to the close	56294	3.5	10.4	5.3	3.3	2.5	6
+f409_pushed_or_marked	PF23 base: to the next open	56294	6.4	11.5	4.7	6.1	4.6	6
+f411_when_he_leaves	AF-01 control: one bucket made the move	2513	-1.5	-1.0	7.6	-2.3	-10.3	2
+f411_when_he_leaves	AF-01 control: still heavy	23038	3.2	4.4	7.3	2.6	-0.6	5
+f411_when_he_leaves	AF-01 main, held to the next open	5403	2.2	1.2	7.7	0.4	-2.9	5
+f411_when_he_leaves	AF-01 main: heavy, then quiet, pushed, to the close	5403	2.0	2.1	7.5	1.3	-0.2	4
+f411_when_he_leaves	OF-04 control: pushed, still there	3543	4.9	3.2	6.9	3.7	-0.5	5
+f411_when_he_leaves	OF-04 control: stretched, no push	8967	3.0	2.6	6.3	1.6	0.3	6
+f411_when_he_leaves	OF-04 main: pushed by sweeps, gone, to the close	2487	2.4	1.3	6.9	0.8	-8.9	5
+f411_when_he_leaves	OF-04 pushed and turned	1238	0.7	0.3	7.0	-1.6	-5.1	3
+f412_own_yardstick	BG-07 13:00 score, wildest fifth, to the close	2616	6.6	3.6	7.3	5.1	-0.9	5
+f412_own_yardstick	BG-07 control: 13:00 score, calmest fifth, to the close	3920	2.9	5.2	4.6	2.6	0.4	6
+f412_own_yardstick	BG-07 control: resting bands, calmest fifth	19655	4.2	5.2	2.2	3.0	1.9	6
+f412_own_yardstick	BG-07 main: resting bands, wildest fifth of the giants	14936	12.3	4.0	2.4	7.5	-2.0	5
+f412_own_yardstick	FA-02 control: one depth of 4.5% for all	12310	8.7	2.2	12.2	4.2	-4.1	4
+f412_own_yardstick	FA-02 main: falls beyond the list's depth, to the close	6710	8.2	2.2	10.3	3.8	-3.2	4
+f412_own_yardstick	FA-02 rises beyond the list's depth, sold	6170	8.2	2.7	10.4	5.6	-0.0	5
+f412_own_yardstick	FA-02 shallow list, 2.5 / 3.5 / 8%	15299	4.1	1.9	9.4	2.1	-3.9	3
+f412_own_yardstick	FA-02 the list at 11:00, 12:30 and 14:00	4018	6.1	1.3	10.2	0.1	0.1	6
+f412_own_yardstick	MS-07 control: as many by score alone, next open	50363	7.6	9.2	6.2	6.9	5.3	6
+f412_own_yardstick	MS-07 gain over 1.5 own costs, to the close	50388	4.2	7.1	7.5	3.7	2.2	6
+f412_own_yardstick	MS-07 main: gain over 1.5 own costs, next open	50388	6.3	6.6	6.9	5.5	3.4	6
+f414_standard_order	PX-15 control: coarse tick	39163	0.7	0.7	3.6	0.1	-6.6	3
+f414_standard_order	PX-15 main: 3 units, fine tick	29679	3.7	3.7	3.4	3.1	-2.8	5
+f414_standard_order	PX-15 ranks 1-200, 2.5 units, every tick	27863	2.4	3.4	3.5	2.0	-2.9	3
+f414_standard_order	PX-15 ranks 1-200, no cap on positions	30386	2.0	2.6	3.5	1.5	-2.7	3
+f414_standard_order	PX-15 ranks 1-200, stray prints fill too	29917	8.4	7.5	3.5	6.5	1.2	6
+f414_standard_order	PX-15 ranks 1-200, the engine's fill	32987	9.5	9.3	3.4	7.8	2.6	6
+f415_busy_leg	PX-05 2.5 deviations	1003	17.6	3.5	4.0	13.0	4.9	6
+f415_busy_leg	PX-05 control: mirrored order in the quiet leg	2239	5.8	3.1	4.1	3.9	-5.1	5
+f415_busy_leg	PX-05 control: the distance from the sector instead of the twin	1966	6.7	2.1	4.0	3.8	-6.3	5
+f415_busy_leg	PX-05 main: busy leg at the twin's price, 2 deviations	1919	11.0	3.7	4.0	8.6	1.4	6
+f415_busy_leg	PX-05 minute average through the limit	1655	5.6	1.9	4.0	3.2	0.3	6
+f415_busy_leg	PX-05 to the closing auction, no target	1919	12.9	3.9	4.2	9.9	7.1	6
+f418_permissions	FA-05 control: lifted	1922	-1.0	-0.8	3.7	-2.3	-2.4	2
+f418_permissions	FA-05 main: served	20725	-0.3	-0.3	3.4	-0.7	-3.3	3
+f418_permissions	PX-07 control: no large move	64284	-0.5	-1.2	3.6	-0.7	-2.5	2
+f418_permissions	PX-07 main: after a large move of the index	9166	0.5	0.5	3.6	-0.5	-3.2	4
+f418_permissions	PX-10 control: peers moved the same way	53359	-1.1	-1.5	3.6	-1.4	-6.1	3
+f418_permissions	PX-10 main: peers stand still	78084	1.6	2.7	3.5	1.3	-2.8	4
+f418_permissions	RG-05 control: the index moves	12503	4.1	4.5	3.5	3.4	-2.4	4
+f418_permissions	RG-05 main: the index is still	15079	1.0	1.1	3.4	0.4	-3.0	3
+f418_permissions	RG-05 rival: the index is where it opened	8322	1.1	0.9	3.4	0.1	-3.3	4
+f419_which_leg	FA-06 control of the repair: couples parted from nobody else	13484	8.0	6.6	5.3	6.7	0.5	6
+f419_which_leg	FA-06 control: loud leg, flow against its move, ranks 1-500	2159	10.5	5.2	6.9	8.7	4.8	6
+f419_which_leg	FA-06 loud leg, flow with its move, ranks 1-1000	5546	11.4	6.9	7.7	10.1	2.6	6
+f419_which_leg	FA-06 main, three sessions	3192	21.3	3.3	7.5	15.1	5.7	6
+f419_which_leg	FA-06 main: loud leg, flow with its move, ranks 1-500	3192	11.8	6.4	6.9	9.9	4.6	6
+f419_which_leg	FA-06 repair, three sessions	9252	24.1	2.8	5.7	9.8	8.2	6
+f419_which_leg	FA-06 repair: parted from two twins, against both	9252	14.5	3.3	5.4	8.1	5.3	6
+f419_which_leg	LD-06 control: loud leg, poorly explained	3117	12.5	4.6	8.4	9.0	-1.0	5
+f419_which_leg	LD-06 main: loud leg, well explained	6089	11.4	7.4	7.4	9.9	5.9	6
+f419_which_leg	LK64 control: the quiet leg	10917	6.1	4.9	7.6	4.6	0.4	6
+f419_which_leg	LK64 yardstick: both legs, TNIC lists	19779	13.0	5.1	5.5	9.5	3.8	6
+f419_which_leg	LK64 yardstick: both legs, our 10-K lists	22559	11.8	5.3	5.4	8.6	3.4	6
+f419_which_leg	LK64 yardstick: the loud leg	9262	11.8	8.6	7.7	10.5	3.8	6
+f419_which_leg	OF-05 control: 15 minutes later, still swept	2535	9.0	4.5	7.8	7.2	-1.2	5
+f419_which_leg	OF-05 control: its innocent partner	5870	7.6	5.7	7.6	6.2	4.5	6
+f419_which_leg	OF-05 control: no sweeps, the leg that moved further	2475	8.8	2.8	7.8	4.3	0.8	6
+f419_which_leg	OF-05 main: the swept leg	5051	10.0	5.7	7.8	8.2	3.2	6
+f419_which_leg	OF-05 swept leg, 15 minutes later, sweeps over	2737	5.7	2.3	7.9	3.2	0.0	5
+f420_couples	LL57 yardstick: text couples, TNIC lists	15842	13.5	5.6	5.7	10.3	7.1	6
+f420_couples	LL57 yardstick: text couples, our 10-K lists	19693	11.3	5.9	5.5	8.8	6.1	6
+f420_couples	RG-04 control: named couples	7153	11.3	4.3	5.2	7.8	2.4	6
+f420_couples	RG-04 control: named couples, three sessions	7153	22.3	3.6	5.5	13.3	0.8	6
+f420_couples	RG-04 main: unnamed couples	12777	11.3	6.2	5.7	8.9	5.1	6
+f420_couples	RG-04 unnamed couples, three sessions	12777	20.6	3.4	6.0	13.5	-5.5	5
+f420_couples	WC-05 control: bottom third of joint shocks	6789	11.8	4.6	5.6	8.3	7.2	6
+f420_couples	WC-05 main: top third of joint shocks	6324	7.6	4.1	5.1	5.5	-3.6	5
+f421_noon_account	LD-03 TNIC links	6959	3.1	2.3	7.5	1.9	1.4	6
+f421_noon_account	LD-03 at 10:30	9226	2.7	1.9	7.9	1.2	-3.1	4
+f421_noon_account	LD-03 control: no slope with a t of 2	7055	1.2	0.9	7.2	0.0	-1.8	3
+f421_noon_account	LD-03 control: no slope with a t of 2, three sessions	7055	-0.7	-0.1	7.8	-5.2	-12.3	2
+f421_noon_account	LD-03 control: one slope for all, same peers, as many	8529	0.8	0.7	6.9	-0.4	-2.1	3
+f421_noon_account	LD-03 control: peers that went the wrong way	5492	3.4	2.4	7.6	2.1	1.7	6
+f421_noon_account	LD-03 main: noon, flat peers, learned slope	8540	2.4	2.1	7.3	1.4	-0.4	4
+f421_noon_account	LD-03 only pairs whose slope has a t of 2	3232	6.6	3.7	7.8	4.7	1.4	6
+f421_noon_account	LD-03 slope with a t of 2, three sessions	3232	2.5	0.3	8.4	-4.6	-49.0	3
+f422_customer	UD-04 2 deviations, 3 sessions	2259	26.0	1.8	10.4	-0.0	-40.2	4
+f422_customer	UD-04 3 deviations, 3 sessions	737	78.7	2.4	10.6	19.1	-37.9	4
+f422_customer	UD-04 control: closing auction, equal weights	1338	17.3	2.0	5.3	7.6	-23.0	5
+f422_customer	UD-04 control: same events, that day's closing auction, 3 sessions	1338	28.5	1.8	5.3	6.3	-48.1	4
+f422_customer	UD-04 customer without news, 3 sessions	791	10.7	0.4	10.2	-18.7	-70.4	4
+f422_customer	UD-04 main: 2.5 deviations, at once, 3 sessions	1271	43.7	2.3	10.5	10.6	-6.0	5
+f422_customer	UD-04 repair: main with equal weights	1271	23.2	2.1	9.9	8.0	-7.9	5
+f422_customer	UD-04 same events, out the same day	1271	9.7	1.5	9.9	-1.2	-13.3	3
+f423_unexplained_gap	LD-02 control: light auction, 10:30	597	3.2	0.8	12.4	-0.8	-5.8	3
+f423_unexplained_gap	LD-02 control: news of its own, 10:30	3330	-0.5	-0.2	11.7	-2.1	-9.3	3
+f423_unexplained_gap	LD-02 control: the other four fifths of explained share, 10:30	4488	11.9	4.4	17.0	8.6	4.6	6
+f423_unexplained_gap	LD-02 main, to the close	1177	12.2	2.7	9.6	7.6	-4.3	3
+f423_unexplained_gap	LD-02 main: well explained, heavy auction, 10:30	1177	9.7	3.3	12.5	6.7	1.8	6
+f424_evening_extreme	EV60 results, moves of 1 to 2 volatilities	920	-3.7	-0.3	9.8	-15.3	-70.4	3
+f424_evening_extreme	EV60 turned round, bought at 09:31 (sign not clean)	2205	45.3	7.5	20.4	40.3	26.5	6
+f424_evening_extreme	EV60 turned round: results, open to 10:00 (sign not clean)	2211	47.3	6.7	10.0	40.9	21.6	6
+f424_evening_extreme	TR-01 control: moves of 1 to 2 volatilities	375	-4.0	-0.4	10.2	-16.5	-51.6	2
+f424_evening_extreme	TR-01 control: the same bought at 09:31	417	9.3	0.6	23.7	-8.8	-7.0	5
+f424_evening_extreme	TR-01 main: evening news without results, 2 volatilities, open to 10:00	417	-5.0	-0.3	11.6	-23.0	-38.0	2
+f424_evening_extreme	TR-01 open to close	417	10.2	0.4	4.4	-20.5	-67.0	4
+f424_evening_extreme	TR-01r control: moves of 1 to 2 volatilities, same morning	975	-5.4	-0.6	8.0	-14.6	-29.9	3
+f424_evening_extreme	TR-01r control: the same morning's results bought at 09:31	1520	10.1	1.5	16.7	3.8	-5.2	3
+f424_evening_extreme	TR-01r repair: results of the same morning, open to 10:00	1523	12.0	1.7	8.5	5.5	-8.9	4
+f425_heavy_prints	FA-07 control: surprise under 1.2	485	30.0	2.4	10.3	5.4	13.8	6
+f425_heavy_prints	FA-07 main, to the close	1107	34.8	3.0	10.6	19.6	6.5	6
+f425_heavy_prints	FA-07 main: surprise 2 or more, gap over 2 volatilities, 09:35 to 10:30	1107	36.9	3.8	14.1	21.6	19.2	6
+f425_heavy_prints	FA-07 surprise 1.2 to 2	399	11.9	0.9	10.6	-7.6	-8.9	3
+f425_heavy_prints	FH-01 control: shared print	668	-1.5	-0.2	7.7	-12.1	-33.4	3
+f425_heavy_prints	FH-01 lonely print, to 10:30	2097	3.1	1.9	9.2	1.9	0.1	6
+f425_heavy_prints	FH-01 main: lonely print, 09:45 to the close	2097	7.4	3.1	7.4	5.4	-3.2	5
+f426_fair_open	BG-02 1.5 deviations	4500	9.2	5.6	5.2	7.8	7.1	6
+f426_fair_open	BG-02 control: 1.5 deviations, morning not silent	2710	8.3	2.3	5.1	2.8	-2.2	5
+f426_fair_open	BG-02 control: busy morning without news	291	15.1	1.2	5.6	-4.1	-22.2	3
+f426_fair_open	BG-02 main, to the close	988	16.7	3.1	4.3	11.2	-3.6	5
+f426_fair_open	BG-02 main: silent giants, 2.5 deviations from fair, to 10:15	988	14.6	3.6	5.5	9.7	6.4	6
+f426_fair_open	UD-03 control: calm stocks without a deal	10407	8.5	3.7	2.4	6.3	-12.8	5
+f426_fair_open	UD-03 main, out at 11:00	2244	13.0	13.3	6.6	12.1	7.8	6
+f426_fair_open	UD-03 main: pinned targets 12 bp under the fair start, to the close	2244	13.2	9.7	2.4	12.0	7.6	6
+f427_auction_debt	FH-06 control: over half repaid	965	5.5	1.3	7.0	-0.7	0.4	6
+f427_auction_debt	FH-06 control: same push, normal auction	23634	2.4	3.5	6.3	1.8	-1.7	5
+f427_auction_debt	FH-06 main, to the close	495	5.4	0.6	4.6	-5.6	-27.5	2
+f427_auction_debt	FH-06 main: under half repaid, open to 10:30	495	10.6	1.8	7.2	2.2	-14.4	4
+f427_auction_debt	FH-06 went further the wrong way	1232	14.6	3.7	6.8	9.2	6.0	6
+f427_auction_debt	FH-06 yardstick: every heavy auction with a push	5935	7.8	4.9	6.5	5.7	4.0	6
+f427_auction_debt	FH-06r control: not repaid, normal auction	5981	6.3	4.2	6.7	4.6	0.4	6
+f427_auction_debt	FH-06r repair: not repaid, wrong way included, open to 10:30	1727	13.4	4.2	6.7	9.1	8.9	6
+f428_stopped_out	OF-07 control: retail against the bar, inside the range	10602	-1.6	-1.7	6.9	-2.2	-6.9	2
+f428_stopped_out	OF-07 control: retail against the break	3127	10.4	5.1	7.1	8.7	-1.0	5
+f428_stopped_out	OF-07 control: retail with the bar, inside the range	11324	-1.2	-1.4	7.1	-1.8	-3.9	2
+f428_stopped_out	OF-07 main: retail with the break, faded to the close	3448	9.6	4.6	7.3	7.4	0.6	6
+f428_stopped_out	OF-07 yardstick: every break with 15 retail trades	10110	10.8	7.9	7.2	9.5	1.2	6
+f429_form_in_session	NW-01 13Ds, ranks 1-1000	66	38.7	1.4	9.1	-14.1	-19.0	4
+f429_form_in_session	NW-01 60 minutes	1008	17.7	6.2	11.7	13.9	4.5	6
+f429_form_in_session	NW-01 bought five minutes later	1004	17.1	4.9	8.5	12.8	8.5	6
+f429_form_in_session	NW-01 control: the same burst without a form	13132	3.3	3.2	9.9	2.5	-0.6	5
+f429_form_in_session	NW-01 main: ranks 1-1000, to the close	1008	21.0	5.5	8.6	16.3	10.3	6
+f429_form_in_session	NW-01 ranks 1001-2000	887	32.2	4.9	17.5	24.9	4.8	6
+f429_form_in_session	NW-01 read: burst of 3 or more	762	26.0	5.5	8.8	19.6	12.2	6
+f430_second_audience	FI-02 control: twins without a purchase	5925	-3.8	-1.0	5.0	-7.5	-14.7	2
+f430_second_audience	FI-02 control: twins, third close	5925	3.2	0.5	5.4	-2.0	-21.2	3
+f430_second_audience	FI-02 main: closing auction to the next	1979	22.6	4.8	5.0	18.1	-12.7	5
+f430_second_audience	FI-02 to 10:30 next day	1979	21.4	5.9	12.5	17.4	-1.4	5
+f430_second_audience	FI-02 to the next open	1979	10.8	5.9	5.0	8.8	0.6	6
+f430_second_audience	FI-02 to the third close	1979	39.6	4.1	5.4	31.9	1.9	6
+f431_pinned_targets	UD-01 20 bp	875	-1.2	-0.6	1.6	-2.3	-2.9	3
+f431_pinned_targets	UD-01 8 bp	3199	-0.6	-0.9	1.5	-1.0	-3.4	2
+f431_pinned_targets	UD-01 control: calm stocks without a deal	518	2.1	0.7	1.5	-1.9	-4.8	3
+f431_pinned_targets	UD-01 control: while the whole book is down	914	-1.4	-1.2	1.6	-2.5	-5.2	1
+f431_pinned_targets	UD-01 main: 12 bp under the VWAP, volatility under 0.3%	2001	-1.4	-1.4	1.5	-2.0	-5.2	0
+f431_pinned_targets	UD-01 volatility 0.3-0.5%, half a deviation	1120	0.2	0.1	1.5	-1.2	-10.6	2
+f431_pinned_targets	UD-02 control: 20 sessions later, same close	157	-0.4	-0.3	6.6	-2.4	-2.9	2
+f431_pinned_targets	UD-02 control: gap with a range over 3%	1222	38.1	1.2	16.7	10.2	-38.0	4
+f431_pinned_targets	UD-02 control: the same names 20 sessions later	157	5.6	2.1	6.6	1.9	-3.1	4
+f431_pinned_targets	UD-02 main: quiet deal morning, third close	189	27.2	2.4	13.4	10.1	-14.2	5
+f431_pinned_targets	UD-02 range under 1% and a story	261	37.7	2.8	13.1	12.1	-23.9	5
+f431_pinned_targets	UD-02 same close	189	17.2	4.6	13.4	12.1	7.6	6
+f432_named_sellers	CO-04 control: he has been away for 40 sessions	5322	0.4	0.1	11.6	-1.7	-9.5	2
+f432_named_sellers	CO-04 control: his last trade is 5-10 sessions old	472	10.8	1.0	11.1	-3.2	-20.4	3
+f432_named_sellers	CO-04 main: against an owner at work, 11:00	295	-12.9	-1.5	10.6	-22.9	-50.0	2
+f432_named_sellers	CO-04 one normal move	131	-11.7	-0.9	11.1	-32.6	-40.9	2
+f432_named_sellers	FI-04 control: the seller is at work	1344	8.3	1.0	5.4	2.1	-18.7	4
+f432_named_sellers	FI-04 control: twins without insider trades	3074	6.0	0.9	5.4	0.5	-13.1	3
+f432_named_sellers	FI-04 main: the seller is silent, three sessions	1027	7.7	0.8	5.4	-1.9	-2.3	4
+f432_named_sellers	FI-04 silent without a duty to report	75	26.3	0.8	5.4	-24.9	-41.0	4
+f432_named_sellers	FI-04 silent, open to close	1025	0.6	0.1	4.8	-10.3	-49.0	4
+f432_named_sellers	FI-04 the buyer is silent, short	107	24.1	0.6	5.4	-50.1	-69.3	3
+f433_insiders_price	PX-03 at his price, three sessions	2738	23.6	2.3	4.6	14.4	-3.4	5
+f433_insiders_price	PX-03 control: above, three sessions	2174	10.4	0.7	4.7	-6.8	-32.8	3
+f433_insiders_price	PX-03 control: below, three sessions	1758	4.0	0.3	4.5	-7.9	-45.5	4
+f433_insiders_price	PX-03 control: one deviation above	2174	5.8	1.4	4.1	1.7	-8.5	4
+f433_insiders_price	PX-03 control: one deviation below	1758	-0.1	-0.0	3.9	-4.0	-9.0	3
+f433_insiders_price	PX-03 main: at his price, to the close	2738	-0.5	-0.2	4.0	-3.2	-13.9	2
+f434_call_confirms	EA-01 after 30 minutes of the call	1789	32.7	5.2	10.5	26.5	6.1	6
+f434_call_confirms	EA-01 control: call already over, after 30 minutes	3041	-3.8	-0.9	10.6	-7.8	-13.8	2
+f434_call_confirms	EA-01 control: call already over, same test	3068	-8.0	-1.9	10.5	-11.6	-22.9	1
+f434_call_confirms	EA-01 main: the call confirms the day	1833	21.4	3.8	10.4	16.2	0.2	6
+f434_call_confirms	EA-01 nothing had moved until the call	1613	17.9	3.2	9.8	11.0	10.1	6
+f434_call_confirms	EA-01 the call does not contradict the day, after 30 minutes	3382	24.9	5.4	10.2	20.4	7.4	6
+f434_call_confirms	LK50 base: every call over one unit, with all columns	6150	9.8	3.2	10.0	6.9	-4.3	4
+f434_call_confirms	TR-08 control: confirmed and names drawn from the industry nod	624	30.3	3.1	10.5	20.2	-36.0	5
+f434_call_confirms	TR-08 main: confirmed and the peers nod	607	26.8	2.7	10.5	15.4	-9.1	5
+f435_before_the_call	EA-07 control: call already over, same clock	5410	2.4	0.9	12.0	-0.1	-3.8	5
+f435_before_the_call	EA-07 control: the same with a call already over	5410	2.9	0.9	10.7	-0.2	-3.0	5
+f435_before_the_call	EA-07 main: resting order in the last hour before the call, out an hour into it	3169	18.3	3.9	11.3	13.9	-5.2	5
+f435_before_the_call	EA-07 out in the closing auction	3169	16.1	2.6	5.9	10.6	-7.4	5
+f435_before_the_call	EA-07 resting order, held to the auction only if the call agrees	3169	24.7	5.1	9.9	20.2	1.6	6
+f435_before_the_call	NE6 base: at market five minutes before the call, out an hour into it	2032	20.5	4.0	16.7	14.7	-1.6	5
+f435_before_the_call	TR-04 control: call already over, same clock	3363	5.7	1.8	16.4	2.7	-3.9	5
+f435_before_the_call	TR-04 main: at market, held to the auction only if the call agrees	2032	24.6	4.8	15.4	18.3	11.0	6
+f436_call_night	EA-04 control: call already over, same rule	4725	-3.9	-2.9	4.1	-5.1	-7.2	0
+f436_call_night	EA-04 main: the call's move joined in the closing auction, out at the next open	3596	2.0	1.1	4.3	0.5	-7.5	4
+f436_call_night	EA-04 out at the next close	3596	9.5	2.1	4.3	6.0	-6.9	5
+f436_call_night	EA-04 repair, control: call already over	1708	-2.8	-1.4	4.5	-5.0	-13.1	2
+f436_call_night	EA-04 repair, control: the day's move, call already over	9307	-0.9	-0.8	4.0	-1.9	-5.6	2
+f436_call_night	EA-04 repair: the call confirms the day	1119	14.5	4.8	4.7	11.4	6.1	6
+f436_call_night	EA-04 repair: the day's move after a call in the session	5994	13.2	10.7	4.1	12.0	7.2	6
+f436_call_night	EA-05 control: afternoon flow after a call the evening before	1501	-2.2	-1.0	4.5	-4.3	-18.0	3
+f436_call_night	EA-05 main: afternoon flow after a morning call, to the next open	3760	-0.9	-0.6	4.2	-2.4	-5.8	4
+f437_noon_number	TR-03 control: disagree, with the price, held an hour	161	18.5	1.4	15.2	-6.4	-41.5	5
+f437_noon_number	TR-03 control: figure and price disagree, with the price	161	39.8	1.7	10.2	-4.6	4.9	6
+f437_noon_number	TR-03 held an hour	273	25.1	1.9	13.8	-0.0	-27.2	4
+f437_noon_number	TR-03 main: figure and first minutes agree, to the closing auction	273	30.1	1.7	9.5	-1.5	-30.2	4
+f437_noon_number	TR-03 ranks 1-1000, to the closing auction	146	14.4	0.8	7.3	-15.5	-48.2	3
+f438_late_cause	NW-05 a big hour, the cause within two hours	1118	11.2	1.4	10.3	1.7	0.4	6
+f438_late_cause	TR-02 control: a soft item, same move	279	-8.4	-0.5	8.1	-19.4	-48.1	3
+f438_late_cause	TR-02 control: same move and minute, no item	75487	-0.4	-0.6	7.8	-1.1	-2.7	3
+f438_late_cause	TR-02 main: a hard item on the side of a move without news	201	20.8	1.1	7.9	-10.2	-35.0	4
+f438_late_cause	TR-02 ranks 1001-2000	137	27.0	1.0	16.4	-16.2	-11.3	4
+f439_last_half_hour	AF-03 GDX alone	582	8.4	3.6	3.9	6.2	-5.1	5
+f439_last_half_hour	AF-03 control: low ratio for the fund, over 1 sigma	1489	3.6	3.9	3.2	2.6	-1.5	5
+f439_last_half_hour	AF-03 high ratio for the fund, over 1 sigma	905	8.2	5.3	3.5	7.0	1.6	6
+f439_last_half_hour	AF-03 main: pressure over the line, auction	974	8.5	5.2	3.9	7.2	-1.7	5
+f439_last_half_hour	AF-03 without GDX	397	8.6	4.5	3.9	6.8	1.9	6
+f439_last_half_hour	CO-03 control: at 13:30 for half an hour	1029	0.4	0.5	1.5	-0.4	-3.0	3
+f439_last_half_hour	CO-03 control: moves of 0.5-1 sigma, tape	1257	0.5	0.8	1.4	-0.0	-1.9	3
+f439_last_half_hour	CO-03 eleven cheap funds, closing auction	4309	2.9	5.3	2.0	2.3	0.1	6
+f439_last_half_hour	CO-03 eleven cheap funds, tape	4309	2.5	4.8	1.7	2.0	-0.1	5
+f439_last_half_hour	CO-03 main: SPY QQQ IWM over 1 sigma, tape	1157	3.3	3.7	1.4	2.4	-0.5	5
+f439_last_half_hour	CO-03 sized by the move up to 2 sigma, tape	1157	3.3	3.4	1.4	2.3	0.1	6
+f439_last_half_hour	CO-03 the same, closing auction (FL1)	1157	3.6	3.8	1.9	2.6	0.5	6
+f439_last_half_hour	FL1 three index funds, over 0.5 sigma, auction	2414	2.1	3.2	1.9	1.6	0.1	6
+f439_last_half_hour	FL1 three index funds, over 0.5 sigma, tape	2414	1.8	3.1	1.4	1.4	-0.5	5
+f439_last_half_hour	FL4 cheap funds, day to 15:30, auction	16438	1.8	5.0	2.1	1.4	-0.3	5
+f439_last_half_hour	FL4 cheap funds, day to 15:30, tape	16438	1.5	4.5	1.7	1.2	-0.4	5
+f439_last_half_hour	FL4 cheap funds, first half hour, auction	16435	1.4	3.6	2.1	1.0	-0.3	5
+f439_last_half_hour	FL4 cheap funds, first half hour, tape	16435	1.2	3.4	1.7	0.9	-0.4	5
+f439_last_half_hour	TS1 index funds, day to 15:30, auction	6249	2.2	3.9	2.0	1.7	0.0	5
+f439_last_half_hour	TS1 index funds, day to 15:30, tape	6249	1.8	3.4	1.5	1.4	-0.5	5
+f439_last_half_hour	TS1 index funds, first half hour, auction	6174	1.6	2.8	2.0	1.2	-0.2	4
+f439_last_half_hour	TS1 index funds, first half hour, tape	6174	1.4	2.6	1.5	1.0	-0.3	4
+f439_last_half_hour	TS2 its own ten funds, over 1 sigma, auction	3997	4.8	5.7	3.0	3.9	1.0	6
+f439_last_half_hour	TS2 its own ten funds, over 1 sigma, tape	3997	4.4	5.5	3.7	3.6	1.2	6
+f440_bonds	ET-02 control: HYG against SPY, two or more	528	0.9	1.7	1.9	0.5	-2.5	5
+f440_bonds	ET-02 control: none	384	-1.6	-3.5	2.0	-2.0	-2.6	0
+f440_bonds	ET-02 four or more	198	-0.6	-1.2	1.9	-1.2	-3.6	3
+f440_bonds	ET-02 main: two or more, sized by the count	528	-0.4	-1.1	1.9	-0.7	-2.9	3
+f440_bonds	ET-02 one	282	-1.0	-2.2	2.0	-1.6	-1.7	0
+f440_bonds	ET-02 two or three	330	0.1	0.2	2.0	-0.4	-1.6	3
+f440_bonds	TR-13 closing auction (TS17)	445	5.9	3.0	2.0	4.3	-2.0	5
+f440_bonds	TR-13 control: GLD on its own move	386	-1.5	-0.6	1.8	-4.0	-6.4	2
+f440_bonds	TR-13 control: HYG and LQD with TLT's move	887	1.8	2.4	1.6	1.1	-0.3	5
+f440_bonds	TR-13 from 15:00	445	2.9	3.6	1.7	2.2	1.4	6
+f440_bonds	TR-13 main: TLT over 1 unit at 11:00, tape	445	5.2	2.6	1.7	3.6	-3.2	5
+f440_bonds	TR-13 out at 15:00	445	2.3	1.2	1.7	0.7	-4.6	3
+f440_bonds	TR-13 over 1.5 units, tape	180	5.0	1.5	1.7	1.1	-1.3	4
+f441_block_prints	ET-01 120 minutes	774	1.4	4.0	2.0	1.0	-0.2	5
+f441_block_prints	ET-01 control: a step over 3 bp on volume, no block	1291	-0.1	-0.5	2.0	-0.5	-0.9	2
+f441_block_prints	ET-01 control: blocks without the flag	534	0.1	0.4	1.9	-0.4	-1.5	4
+f441_block_prints	ET-01 control: swept blocks in equity funds	822	1.0	1.6	4.2	0.4	-0.6	4
+f441_block_prints	ET-01 main: HYG LQD, swept blocks, 60 minutes	774	1.2	5.0	1.9	1.0	0.2	6
+f441_block_prints	ET-01 step over 3 bp	408	1.9	4.8	1.9	1.5	1.0	6
+f442_index_jury	ET-10 control: members of the same size behind	614	1.0	1.1	1.0	0.1	-1.0	5
+f442_index_jury	ET-10 control: members, TS21's form	607	0.1	0.1	1.1	-1.6	-6.3	2
+f442_index_jury	ET-10 control: outsiders ahead	493	-0.5	-0.5	1.0	-1.6	-4.6	3
+f442_index_jury	ET-10 main: outsiders behind SPY's hour, 60 minutes	629	0.7	0.8	1.0	-0.2	-3.1	4
+f442_index_jury	ET-10 outsiders beyond 2 deviations, 90 minutes (TS21's form)	591	1.1	0.7	1.1	-1.2	-4.7	4
+f443_refiners	MX-02 control: producers at the report	3996	-8.7	-1.6	10.2	-16.0	-34.8	2
+f443_refiners	MX-02 hedged at 1.3 times the slope	751	-11.6	-1.1	7.5	-26.8	-36.9	2
+f443_refiners	MX-02 large sample: other bars of XLE over 3.5	1762	3.4	0.6	6.6	-1.9	-7.7	4
+f443_refiners	MX-02 main: report bar, refiners against it, to the close	751	-6.6	-0.6	6.9	-21.8	-28.6	2
+f443_refiners	MX-02 out at 12:30	751	2.0	0.3	9.0	-9.9	-7.8	3
+f444_dear_names	MS-06 control: CF38, cheap third	64666	2.0	2.0	3.7	1.2	-0.3	5
+f444_dear_names	MS-06 control: EV111, cheap third	1825	38.5	5.9	4.8	30.8	13.1	6
+f444_dear_names	MS-06 control: LK48, cheap third	8787	22.3	8.2	5.0	20.2	18.3	6
+f444_dear_names	MS-06 control: NE37, cheap third	12151	9.5	4.0	4.1	7.9	4.4	6
+f444_dear_names	MS-06 control: P5-01, cheap third	39399	5.4	6.9	3.4	4.8	2.9	6
+f444_dear_names	MS-06 control: PF24, cheap third	6013	7.1	1.9	4.1	2.0	1.6	6
+f444_dear_names	MS-06 control: TS88, cheap third	45794	2.7	2.7	3.8	1.8	-0.5	5
+f444_dear_names	MS-06 control: at market, cheap third	79281	3.3	5.9	3.2	2.9	1.9	6
+f444_dear_names	MS-06 control: shuffled, cheap third	37089	1.5	2.2	3.4	0.8	-0.3	4
+f444_dear_names	MS-06 main: CF38, dear third	66292	4.6	4.5	3.7	3.8	0.1	6
+f444_dear_names	MS-06 main: EV111, dear third	1733	30.9	5.6	4.8	26.4	12.9	6
+f444_dear_names	MS-06 main: LK48, dear third	10352	26.2	9.3	5.1	24.1	14.2	6
+f444_dear_names	MS-06 main: NE37, dear third	9004	15.0	4.6	4.3	12.1	10.5	6
+f444_dear_names	MS-06 main: P5-01, dear third	28697	10.1	11.5	3.3	9.1	7.2	6
+f444_dear_names	MS-06 main: PF24, dear third	3743	6.8	1.5	4.3	0.2	-6.8	4
+f444_dear_names	MS-06 main: TS88, dear third	32009	3.8	3.5	3.8	3.1	-0.4	5
+f444_dear_names	MS-06 main: at market, dear third	57923	6.7	10.7	3.1	6.1	3.4	6
+f444_dear_names	MS-06 main: shuffled, dear third	29926	2.2	2.9	3.3	1.4	0.6	6
+f445_night_doors	CO-01 control: another name's habit, door nearly free, 15:41	3718	2.0	2.0	3.9	1.2	-2.3	4
+f445_night_doors	CO-01 control: another name's habit, door nearly free, closing auction	3718	2.3	2.4	4.3	1.5	-1.3	4
+f445_night_doors	CO-01 control: door by another name's habit, 15:41	16920	4.9	5.3	5.2	4.1	1.0	6
+f445_night_doors	CO-01 control: door nearly free, closing auction	3080	2.6	2.5	4.4	1.6	-0.6	4
+f445_night_doors	CO-01 control: the same names from the closing auction	19296	4.4	4.2	3.7	3.4	-0.0	5
+f445_night_doors	CO-01 control: those names from the closing auction	16922	4.6	5.1	3.4	3.8	1.0	6
+f445_night_doors	CO-01 main: the lift is with us, 15:41 to the open	19296	6.4	5.9	5.8	5.4	1.7	6
+f445_night_doors	CO-01 repair: the lift is with us, door nearly free, 15:41	3080	3.3	3.2	4.1	2.3	-0.8	5
+f445_night_doors	CO-01 the habit is against us, 15:41	17106	7.2	5.8	6.0	6.0	2.9	6
+f445_night_doors	CO-01 the habit is against us, closing auction	17111	7.2	5.8	3.9	6.1	3.5	6
+f445_night_doors	CO-05 control: another name's lift, 15:41 to the open	22077	3.5	3.2	6.2	2.6	1.7	6
+f445_night_doors	CO-05 control: the same names from the closing auction	22120	0.5	0.5	3.9	-0.4	-4.0	4
+f445_night_doors	CO-05 main: lift and night habit, 15 a day, 15:41 to the open	22115	3.4	3.0	6.8	2.5	-2.4	5
+f445_night_doors	RG-03 at 14:30	9031	2.6	4.4	5.3	2.2	-0.3	5
+f445_night_doors	RG-03 control: same night side, not stretched	54116	-0.1	-0.2	5.0	-0.3	-1.0	4
+f445_night_doors	RG-03 control: same stretch, no night side	51864	3.1	8.9	4.6	2.9	2.2	6
+f445_night_doors	RG-03 control: whole ticket, no night side	51864	5.6	9.3	4.8	5.2	4.2	6
+f445_night_doors	RG-03 control: whole ticket, not stretched	54116	1.4	2.4	5.2	1.0	0.5	6
+f445_night_doors	RG-03 main: night side and stretched against it, 13:00 to the close	9172	3.5	3.9	5.5	2.7	-0.4	5
+f445_night_doors	RG-03 retail's side only	7120	2.7	3.1	5.3	2.1	-0.3	5
+f445_night_doors	RG-03 the habit's side only	3183	3.9	1.9	6.9	1.7	-8.5	3
+f445_night_doors	RG-03 the whole ticket, 13:00 to the next open	9172	9.7	7.7	5.7	8.7	5.5	6
+f446_forced_sales	AF-04 S&P 500 leavers and additions, both sold	127	20.1	3.0	7.7	10.4	-4.6	5
+f446_forced_sales	AF-04 both sides together	3456	2.5	1.5	5.8	-0.1	-6.0	4
+f446_forced_sales	AF-04 control: bought side of the same lists	1618	7.7	3.4	7.1	3.3	-3.4	5
+f446_forced_sales	AF-04 control: share counts grown, bought	1004	11.5	2.9	9.4	3.1	-19.4	5
+f446_forced_sales	AF-04 control: the sold names on the next ordinary expiry	1209	-0.5	-0.3	7.1	-4.3	-5.8	2
+f446_forced_sales	AF-04 main: sold side of the two lists, 14:00 to the close	1838	-2.1	-0.8	7.2	-6.3	-12.5	2
+f446_forced_sales	AF-04 share counts cut, sold	2896	-8.0	-2.9	7.1	-12.6	-16.3	0
+f447_both_sides	AF-09 Russell and quarterly expiry, swollen twice before	696	14.7	3.5	3.4	6.2	-0.0	5
+f447_both_sides	AF-09 control: Russell and quarterly expiry, the others	6176	8.5	5.5	3.6	5.1	3.4	6
+f447_both_sides	RG-01 80 orders on the side of the night score, still	1819	8.8	1.8	3.8	2.7	-13.4	5
+f447_both_sides	RG-01 control: index 0.3 to 1 away	86682	3.7	4.6	3.7	2.8	1.3	6
+f447_both_sides	RG-01 control: index over 1 away	46602	0.0	0.0	3.9	-1.4	-11.6	5
+f447_both_sides	RG-01 control: the last half hour fast	59818	1.2	0.8	3.9	0.1	-2.3	4
+f447_both_sides	RG-01 control: the night list at market, not still	123619	4.9	10.7	3.0	4.6	2.8	6
+f447_both_sides	RG-01 control: the night list at market, still	76789	5.5	8.8	3.1	4.8	2.9	6
+f447_both_sides	RG-01 main: index still, both sides	64165	6.0	5.6	3.7	4.6	3.7	6
+f447_both_sides	RG-01 the last half hour slow	85109	4.1	3.6	3.7	2.7	-0.2	5
+f448_calm_giants	BG-04 all crossed at 15:30, past auctions not asked	29749	1.7	15.7	3.0	1.7	1.2	6
+f448_calm_giants	BG-04 clock: 15:30 to 15:45	28492	0.3	3.8	3.4	0.2	0.1	6
+f448_calm_giants	BG-04 clock: 15:30 to 15:50	28492	0.6	8.0	3.4	0.6	0.3	6
+f448_calm_giants	BG-04 control: all crossed at 15:30	28530	1.8	17.6	3.0	1.7	1.5	6
+f448_calm_giants	BG-04 control: all crossed at 15:42	28539	1.6	19.5	3.0	1.6	1.4	6
+f448_calm_giants	BG-04 main: not filled, crossed at 15:42	5506	1.6	7.8	4.0	1.5	0.7	6
+f448_calm_giants	BG-04 main: rested 15:31-15:40, filled, to the close	23039	1.3	10.7	2.9	1.2	0.8	6
+f449_after_the_fall	FA-12 control: bought 60-120 days ago, 3 sessions	1959	-15.8	-0.8	12.7	-41.7	-78.0	3
+f449_after_the_fall	FA-12 control: drift without a fall, 3 sessions	31040	-1.9	-0.5	8.8	-4.4	-15.8	2
+f449_after_the_fall	FA-12 control: none in 120 days, 3 sessions	23179	-5.6	-0.5	12.3	-13.0	-27.3	2
+f449_after_the_fall	FA-12 main: insider bought in 20 days, 3 sessions	1102	-33.4	-1.1	12.8	-55.5	-119.4	2
+f449_after_the_fall	FA-14 control: a broker's word	379	12.7	0.7	9.9	-11.9	-55.0	4
+f449_after_the_fall	FA-14 control: an answer in a flat stock	2496	15.8	5.6	10.2	12.5	8.6	6
+f449_after_the_fall	FA-14 control: the nearest falls without one	1086	8.7	1.5	10.1	1.3	-16.7	5
+f449_after_the_fall	FA-14 main: an answer during the fall	252	20.4	0.8	10.0	-16.9	-154.4	4
+f449_after_the_fall	FA-14 money only	123	11.7	0.7	11.7	-14.1	-48.7	4
+f449_after_the_fall	FA-14 the company's word only	132	27.4	0.6	8.7	-39.1	-278.5	5
+f449_after_the_fall	OF-02 control: locked, first-hour sweeps under 0	1189	-4.3	-0.4	13.7	-20.3	-51.2	2
+f449_after_the_fall	OF-02 main: locked, first-hour sweeps over 3%	1056	-25.0	-1.3	13.8	-44.8	-87.9	2
+f449_after_the_fall	PF45 control: SPY not down 1%	1791	28.8	2.5	14.0	10.7	-0.6	5
+f449_after_the_fall	PF45 control: VIX under 20	1754	25.3	2.5	13.6	10.5	-39.5	5
+f449_after_the_fall	PF45 control: under five	1590	25.3	2.4	14.2	13.1	-0.8	4
+f449_after_the_fall	PF45 day: SPY down 1% or more	755	64.0	2.1	12.3	20.6	7.4	6
+f449_after_the_fall	PF45 day: VIX 20 or more	792	70.2	2.2	13.3	16.6	13.8	5
+f449_after_the_fall	PF45 day: five or more fallers before	956	62.9	2.8	12.3	25.8	-40.0	5
+f449_after_the_fall	SH-09 control: above yesterday's close	495	24.9	1.7	12.2	5.0	-2.8	5
+f449_after_the_fall	SH-09 control: opened -5 to -8%, never locked	365	-2.4	-0.3	9.6	-9.8	-38.0	4
+f449_after_the_fall	SH-09 main: day two, under yesterday's close at 10:00	520	-6.6	-0.5	12.2	-18.2	-61.4	2
+f449_after_the_fall	SH-09 opened -5 to -8%, locked	642	-6.5	-0.7	11.8	-14.9	-24.8	3
+f449_after_the_fall	WC-01 control: a reason, sold at the open	705	-8.3	-0.8	4.9	-19.7	-34.4	2
+f449_after_the_fall	WC-01 control: no reason, bought at 10:00	181	17.3	1.0	11.3	-4.6	-15.5	5
+f449_after_the_fall	WC-01 main: a reason yesterday, bought at 10:00	348	10.9	0.9	10.3	-2.2	-16.4	4
+f449_after_the_fall	WC-01 main: no reason yesterday, sold at the open	355	19.6	1.4	4.8	1.4	-57.9	5
+f450_morning_after_jump	LD-12 risers since the open, lone and in a herd	1417	34.2	5.2	13.1	27.2	19.1	6
+f450_morning_after_jump	S-01 1. its names, gap beside them	6920	23.9	6.1	5.2	21.0	13.7	6
+f450_morning_after_jump	SH-04 control: as far behind, not sold	660	14.1	3.1	7.5	6.8	-25.4	5
+f450_morning_after_jump	SH-04 names sold on the way down	1276	20.5	2.8	8.1	8.7	1.3	6
+f450_morning_after_jump	SH-06 balanced tape, faded	1071	-5.3	-1.0	9.9	-9.7	-29.7	1
+f450_morning_after_jump	SH-06 one-sided tape, faded	3613	-1.0	-0.3	10.1	-3.0	-17.6	3
+f450_morning_after_jump	SH-10 1. without S-01's names	446	81.8	3.1	5.6	56.8	-47.3	5
+f450_morning_after_jump	SH-10 2. grid: up 4% or more, every gap	18970	19.1	4.8	5.4	16.4	-1.6	5
+f450_morning_after_jump	SH-10 3. mirror: 2% lower, after a fall and without one	7555	-33.3	-5.2	5.1	-37.2	-51.3	1
+f450_morning_after_jump	SH-10 4. out at 10:00	513	19.4	1.1	18.9	5.2	-50.2	5
+f450_morning_after_jump	SH-10 4. out at noon	513	58.8	2.5	17.1	35.8	-41.1	5
+f450_morning_after_jump	SH-10 4. the night before, bought	3452	-9.3	-2.1	5.6	-14.5	-27.8	1
+f450_morning_after_jump	SH-10 5. honest: shares to be had, over $10, ranks 1-1000	140	82.7	2.6	5.5	42.9	-23.3	5
+f452_first_hour	BG-03 control: giants of the sector without a link, to 10:30	14674	-0.5	-0.4	5.3	-1.9	-3.5	2
+f452_first_hour	BG-03 control: without a link, to the closing auction	14674	-1.3	-0.7	4.1	-3.1	-8.0	3
+f452_first_hour	BG-03 main: silent giants beside an overnight event, to 10:30	4090	6.4	3.5	5.2	5.1	0.9	6
+f452_first_hour	BG-03 second main: to the closing auction	4090	7.7	3.0	3.8	5.4	1.3	6
+f452_first_hour	FH-05 control: volume gone, event and gap agree	2302	-0.5	-0.2	8.3	-4.0	-15.9	2
+f452_first_hour	FH-05 control: volume held, no news	1930	-6.7	-2.0	8.3	-10.5	-19.1	1
+f452_first_hour	FH-05 main: volume held, event and gap agree	924	-1.2	-0.3	8.0	-6.2	-14.9	4
+f452_first_hour	FH-05 volume gone, event against the gap	313	-12.5	-1.3	8.4	-22.4	-46.3	2
+f452_first_hour	FH-05 volume held, event against the gap	153	-23.1	-1.7	8.0	-43.3	-53.6	2
+f452_first_hour	FH-05 volume held, event without a direction	628	-3.7	-0.5	8.4	-10.7	-18.1	2
+f452_first_hour	FH-08 control: gap with the day, to 10:15	2916	20.3	2.2	8.9	8.1	-9.2	5
+f452_first_hour	FH-08 control: gap with the day, to the closing auction	2916	34.3	3.3	4.6	19.7	-11.4	5
+f452_first_hour	FH-08 gap against the day, to 10:15	2680	16.9	4.4	8.7	11.3	1.7	6
+f452_first_hour	FH-08 main: gap against the day, to the closing auction	2680	11.8	2.1	4.7	4.8	-2.3	5
+f452_first_hour	FH-09 control: all of them at the break	1532	18.0	2.5	9.9	12.5	-4.3	5
+f452_first_hour	FH-09 control: back inside the range at 10:15	721	20.0	2.4	7.9	11.6	4.2	6
+f452_first_hour	FH-09 main: still beyond the edge at 10:15	775	5.6	0.7	7.7	-1.2	-9.2	3
+f452_first_hour	OF-09 any issuer, 2.5 days down on heavy volume	1094	7.0	1.6	7.3	0.8	-10.0	4
+f452_first_hour	OF-09 control: losers with an active issuer	1778	2.9	1.1	7.0	0.3	-11.0	5
+f452_first_hour	OF-09 main: losers without a buyer, short, open to 10:15	5803	6.3	2.7	7.6	3.7	2.3	6
+f452_first_hour	OF-09 mirror: winners without a buyer, bought	6379	1.1	0.6	7.8	-1.2	-7.1	4
+f453_deepest_gaps	DG control: twins without a gap, sold	7142	8.3	3.1	5.0	5.8	3.5	6
+f453_deepest_gaps	DG main: the five deepest gaps, sold, own fund	7105	36.0	5.5	5.1	31.7	0.0	5
+f453_deepest_gaps	DG mirror: the five largest gaps up, bought	7417	-2.0	-0.3	5.1	-5.7	-24.1	3
+f453_deepest_gaps	DG out at 10:00	7105	19.2	4.9	12.4	16.6	6.8	6
+f453_deepest_gaps	DG out at noon	7105	24.9	4.6	11.1	21.2	-8.1	5
+f453_deepest_gaps	DG out at the next open	7105	43.5	6.3	5.3	39.3	2.3	6
+f453_deepest_gaps	DG sold at 09:31 at the market, if not locked	5206	22.9	4.1	15.3	18.8	2.6	6
+f453_deepest_gaps	DG the same five against SPY	7105	40.9	6.0	5.6	36.3	5.3	6
+f453_deepest_gaps	DG the twenty deepest (dose)	18656	19.0	5.0	5.1	16.3	2.7	6
+f453_deepest_gaps	DG with names on the threshold list	7104	35.9	5.5	5.1	31.6	2.1	6
+f454_last_word	EA-02 control: gap up without a zone	7730	-16.0	-3.8	11.5	-19.9	-24.3	0
+f454_last_word	EA-02 control: zone of holders in profit	206	-4.9	-0.4	8.7	-22.2	-50.4	3
+f454_last_word	EA-02 every such gap up bought at 09:45 instead	13048	1.6	0.5	16.3	-1.0	-2.5	2
+f454_last_word	EA-02 main, out at the third close	762	-14.7	-1.0	10.0	-30.2	-54.7	1
+f454_last_word	EA-02 main: offer into the zone of holders at a loss, to the close	762	-10.6	-1.0	9.6	-21.6	-42.6	3
+f454_last_word	LW-01 another word of the company today	11673	4.7	4.4	4.3	3.7	0.9	6
+f454_last_word	LW-01 another word of the company, the evening before only	10831	-1.9	-1.6	4.4	-2.9	-7.1	3
+f454_last_word	LW-01 control: no word at all	346975	0.5	1.1	3.7	-0.1	-0.7	5
+f454_last_word	LW-01 control: somebody else's word only	58461	2.9	3.4	3.7	2.3	-0.7	5
+f454_last_word	LW-01 main: results or a call today, close to open	18200	12.0	15.4	3.7	11.3	9.2	6
+f454_last_word	LW-01 results of the evening before, no call today	9620	-4.3	-3.9	4.1	-5.2	-10.3	1
+f454_last_word	LW-01 results or a call today, out at 10:00	18200	17.6	11.6	11.3	16.2	10.9	6
+f454_last_word	LW-01 results or a call today, out at the next close	18200	12.6	5.4	3.7	10.9	-1.7	5
+f454_last_word	WC-02 control: no cause, the public does not sell, to the next open	2802	-0.6	-0.1	5.0	-6.4	-12.2	1
+f454_last_word	WC-02 control: own cause, the public sells, to the next open	782	12.9	3.7	5.0	8.5	-2.2	5
+f454_last_word	WC-02 main: no cause, the public sells, short to the next close	870	10.5	1.1	5.0	-1.4	-30.0	3
+f454_last_word	WC-02 the same, to the next open	870	7.2	1.2	5.0	-0.8	-3.2	2
