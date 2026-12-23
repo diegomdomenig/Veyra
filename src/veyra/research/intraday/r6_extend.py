@@ -176,6 +176,37 @@ def pinned() -> None:
     join(R6 / "openings_pinned.parquet", pl.read_parquet(M.PINNED), pl.col("session") >= SPLIT, ["security_id", "session", "kind"])
 
 
+def news() -> None:
+    """Holdout only, like ``events`` and ``grids``: 2022-2023 were in these from the start."""
+    from veyra.research.intraday import r3_data as M
+
+    old, M.NEWS = M.NEWS, NEW / "news.parquet"
+    M.build_news()
+    join(old, pl.read_parquet(M.NEWS), pl.col("session") >= SPLIT, ["security_id", "session", "t", "kind", "ref"])
+
+
+def events() -> None:
+    """``r3_events_more`` keeps its own old rows."""
+    from veyra.research.intraday import r3_data as RD
+    from veyra.research.intraday import r3_events as M
+    from veyra.research.intraday import r3_events_more as MORE
+
+    old, M.EVENTS = RD.EVENTS, NEW / "events.parquet"
+    M.build()
+    join(old, pl.read_parquet(M.EVENTS), pl.col("session") >= SPLIT, ["security_id", "session", "t", "kind", "ref", "side"])
+    MORE.build()
+
+
+def grids() -> None:
+    """Norms, signed flow and the retail flags of the added years."""
+    from veyra.research.intraday import r3_data, r3_flow, r3_retail
+
+    years = list(range(A, Z + 1))
+    r3_data.build(years)
+    r3_flow.build(years)
+    r3_retail.build(years)
+
+
 def peers() -> None:
     """Holdout only: our own 10-K list in TNIC-3's place from the day its last release goes stale (550 days)."""
     from datetime import timedelta
@@ -194,7 +225,7 @@ def peers() -> None:
 
 TABLES: dict[str, Callable[[], None]] = {
     f.__name__: f
-    for f in (calls, coverage, tech, release, falls, flows, pay, dividends, filings, sales, holders, pinned, peers)
+    for f in (calls, coverage, tech, release, falls, flows, pay, dividends, filings, sales, holders, pinned, peers, news, events, grids)
 }  # fmt: skip
 
 if __name__ == "__main__":
