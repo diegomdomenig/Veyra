@@ -478,7 +478,7 @@ def near_open(at: datetime) -> bool:
 
 class Pulse:
     """The list of filings of every form, read once a minute. The page of a list is made when it is asked for, so it looks
-    new also when nothing gets into the list any more. Two signs of that: no filing of any form for ten minutes, or a
+    new also when nothing gets into the list any more. Two signs of that: no filing of any form for ``STILL``, or a
     filing here that the list of its own form does not show."""
 
     def __init__(self, sec: Sec):
@@ -554,7 +554,7 @@ class Health:
 
 
 class Form4Feed:
-    """Call ``poll`` about once a minute, from one thread at a time. The first poll catches up."""
+    """Call ``poll`` every few seconds, from one thread at a time. The first poll catches up."""
 
     def __init__(
         self,

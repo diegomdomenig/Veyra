@@ -112,11 +112,62 @@ def test_a_whole_session(w):
     w.trades = [trade()]
     w.at = ny(D, 9, 5)
     assert R.run(shadow=False) == 0
-    assert w.held == {} and (w.path.parent / "reports" / f"{D}.md").exists() and w.said == ["no links"]
+    assert w.held == {} and (w.path.parent / "reports" / f"{D}.md").exists() and w.said == []
     assert (w.path.parent / "heartbeat").exists() and w.rules[0].closed == 1
     assert len(backup.copies(w.path)) == 2  # before and after
     ready, done = w.told
     assert "ready" in ready and "norms built this morning" in ready and "Nothing left over" in done and "no links" in ready
+
+
+@pytest.mark.parametrize("cmd", ["start", "watch", "prepare", "run"])
+def test_a_command_that_crashes_says_so(monkeypatch, cmd):
+    said = []
+    monkeypatch.setattr(alerts, "start", lambda t: None)
+    monkeypatch.setattr(alerts, "alert", lambda text, critical=None: said.append((text, critical)))
+    monkeypatch.setattr(R if cmd == "run" else supervise, cmd, lambda *a: 1 / 0)
+    monkeypatch.setattr(sys, "argv", ["x", cmd])
+    with pytest.raises(ZeroDivisionError):
+        M.main()
+    assert said == [(f"the program stops ({cmd}): ZeroDivisionError: division by zero", True)]
+
+
+def test_a_report_that_fails_does_not_hide_what_is_still_held(w, monkeypatch):
+    w.trades = [trade(exits=LATER)]
+    w.engine(D)
+    w.run(ny(D, 9, 20), ny(D, 9, 40))
+    assert w.held
+    monkeypatch.setattr(R.Engine, "trade", lambda self, at: None)  # nothing leaves
+    monkeypatch.setattr(report, "write", fail)
+    w.at = ny(D, 15, 0)
+    R.run(shadow=False)
+    assert any("STILL HELD" in x for x in w.said) and any("report could not" in x for x in w.said)
+
+
+def test_the_last_message_names_what_the_broker_holds_and_we_do_not(w):
+    w.sim.held["BBB"] = -500
+    w.at = ny(D, 9, 5)
+    R.run(shadow=False)
+    (x,) = [x for x in w.said if "done" in x]
+    assert "positions differ in BBB" in x and not any("Nothing left over" in x for x in w.told)
+
+
+def test_the_message_at_ten_past_nine_comes_whatever_is_wrong_with_its_remarks(w, monkeypatch):
+    monkeypatch.setattr(R.report, "changes", fail)
+    w.at = ny(D, 9, 5)
+    R.run(shadow=False)
+    assert "ready" in w.told[0] and "no links" in w.told[0] and "cannot be said" in w.told[0]
+
+
+@pytest.mark.parametrize("part", ["check", "newer"])
+def test_a_part_of_the_round_that_always_fails_keeps_nothing_in(w, monkeypatch, part):
+    w.trades = [trade(exits=LATER)]
+    w.engine(D)
+    w.run(ny(D, 9, 20), ny(D, 9, 40))
+    assert w.held
+    monkeypatch.setattr(Rules if part == "check" else R.Session, part, fail)
+    w.at = ny(D, 13, 50)
+    R.run(shadow=False)
+    assert not w.held and any("failed: RuntimeError" in x for x in w.said)
 
 
 def test_the_shadow_mode_never_touches_the_account(w, monkeypatch):

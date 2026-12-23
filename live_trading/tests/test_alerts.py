@@ -13,16 +13,18 @@ def p(tmp_path, monkeypatch):
     """A phone with a clock of its own; ``p.got`` has what arrived, ``p.down`` makes the server fail."""
     t = [1000.0]
 
-    def post(url, content, timeout):
+    def post(url, content, timeout, headers):
         assert url == "https://ntfy.sh/topic"
         if p.down:
             raise httpx.ConnectError("https://ntfy.sh/topic is down")
         p.got.append(content.decode())
+        p.loud.append(headers.get("Priority") == "high")
         return httpx.Response(200, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(A, "now", lambda: datetime(2026, 12, 28, 14, 0, tzinfo=UTC) + timedelta(seconds=t[0]))
     p = A.Phone(lambda: "topic", tmp_path, post, lambda: t[0], thread=False)
-    p.got, p.down, p.folder = [], False, tmp_path
+    p.got, p.loud, p.down, p.folder = [], [], False, tmp_path
+    p.again = lambda: A.Phone(lambda: "topic", tmp_path, post, lambda: t[0], thread=False)  # another program
 
     def go(seconds, step=5):
         for _ in range(int(seconds / step)):
@@ -77,7 +79,7 @@ def test_what_fails_is_sent_again(p, caplog):
     assert not p.got and "ntfy.sh" not in caplog.text  # the topic is a secret
     p.down = False
     p.go(660)
-    assert p.got == ["the program did not start"]
+    assert p.got == ["the program did not start\n(from 09:16)"]  # it may be over long since
 
 
 def test_without_a_topic_nothing_happens(tmp_path):
@@ -103,14 +105,52 @@ def test_what_leaves_this_computer():
 
 def test_which_alerts_need_a_hand(monkeypatch):
     got = []
-    monkeypatch.setattr(A, "_phone", type("", (), {"tell": lambda s, text, critical: got.append(critical)})())
+    monkeypatch.setattr(A, "_phone", type("", (), {"tell": lambda s, text, critical, loud=False: got.append(critical)})())
     for text in ("positions differ in 6 names: no new trades at all", "the clock is off by 3.0 s", "no norms for today (X)",
-                 "the program ended with code 1: starting it again", "not get out"):  # fmt: skip
+                 "the program ended with code 1: starting it again", "not get out", "orders failed: KeyError: 'x'",
+                 "hedges failed: ValueError: y", "broker failed: BrokerError: GET /account: HTTP 401 no", "no order in AAA: KeyError: 'x'",
+                 "shares that no trade of ours explains, nothing will sell them: {'AAA': 5}", "no price of XLK: X-1 is not hedged",
+                 "the hedge in ['XLK'] is not what it should be for minutes: no new trades"):  # fmt: skip
         A.alert(text)
     A.alert("trades of the session wait")
+    A.alert("broker failed: BrokerError: GET /account: ConnectTimeout")  # the next round asks again
     A.alert("ordinary words", critical=True)
     A.tell("done")
-    assert got == [True] * 5 + [False, True, False]
+    assert got == [True] * 12 + [False, False, True, False]
+
+
+def test_a_program_that_dies_again_and_again_does_not_flood_the_phone(p):
+    """ntfy.sh takes 250 messages a day; the one that matters may be the next."""
+    for _ in range(4 * 60 * 6):  # four hours, a new one every ten seconds
+        q = p.again()
+        q.tell("the program stops (run): KeyError: 'x'", True)
+        q.finish()
+        p.go(10)
+    assert 25 <= len(p.got) <= 40
+    p.go(2 * 3600)
+    q = p.again()
+    q.tell("the program stops (run): KeyError: 'x'", True)
+    q.finish()
+    assert len(p.got) <= 41 and "KeyError" in p.got[-1]
+
+
+def test_a_moment_without_the_topic_loses_nothing(p):
+    topic, p._topic = p._topic, lambda: (_ for _ in ()).throw(RuntimeError("NTFY_TOPIC is not set in .env"))
+    p.tell("the program hangs: stopping it", True)
+    p.go(20)
+    assert not p.got
+    p._topic = topic
+    p.go(60)
+    assert p.got == ["the program hangs: stopping it"]
+
+
+def test_only_alerts_are_loud_and_all_are_written_down(p):
+    p.tell("the clock is off", True, loud=True)
+    p.tell("2026-12-28: done. Nothing left over.", True)
+    p.pump()
+    assert p.loud == [True, False]
+    a, b = (p.folder / "alerts.log").read_text(encoding="utf8").splitlines()
+    assert a.endswith("! the clock is off") and "Nothing left over" in b
 
 
 def test_no_test_and_no_import_sends():

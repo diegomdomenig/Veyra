@@ -7,7 +7,7 @@
 
 8-Ks come from ``news.py``, which lists them anyway; 10-Qs and 10-Ks from EDGAR's list of their form; what was filed before we
 started from each company's own page (``data.sec.gov/submissions``), which has times and items. A release costs one request, the
-whole submission; a report one, the company's table of figures, which is behind the filing by about a minute: until the report is
+whole submission; a report one, the company's table of figures, which is behind the filing by about a minute, for one in fifty by days: until the report is
 in it, it stays unread; one that has none after a day never gets any. All requests go through ``edgar.shared()``. Kept in ``data/live/facts/filings.sqlite``: times, flags and
 numbers, no text.
 """
@@ -72,13 +72,13 @@ def read_company(cik: str, page: dict) -> list[tuple[str, str, str, datetime]]:
 
 
 def new_reports(sec: edgar.Sec, since: datetime) -> list[tuple[str, str, str, datetime]]:
-    """The 10-Qs and 10-Ks accepted since then, from EDGAR's lists."""
+    """The 10-Qs and 10-Ks accepted since then, from EDGAR's lists. A joint filing is listed once for each of its companies."""
     out = {}
     for form in FP.FORMS:
         url, start = edgar.ALL.replace("type=", f"type={form}"), 0
         while True:
             _, lines = edgar.page(sec, url, start)
-            out |= {x.accn: (x.accn, x.cik.zfill(10), x.form, x.accepted) for x in lines
+            out |= {(x.accn, x.cik): (x.accn, x.cik.zfill(10), x.form, x.accepted) for x in lines
                     if x.form in FP.FORMS and x.accepted >= since}  # fmt: skip
             if not lines or lines[-1].accepted < since:
                 break

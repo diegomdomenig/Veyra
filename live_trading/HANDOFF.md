@@ -98,7 +98,7 @@ picked with those same years in view, L-04 earned nothing in the second half of 
 | LL25 | Company reported last evening and moved at least 2 daily volatilities: its closest smaller peers | with the reporter | opening auction | close | sector ETF | `f67` |
 | LL21 | One of the 300 largest names moved at least 4% after hours: its closest peers | with the mover | opening auction | close | sector ETF | `f67` |
 
-These five rows are six trades (EV110 counts twice, once per exit). The other nine of the strategy, not built yet:
+These five rows are six trades (EV110 counts twice, once per exit). The other nine of the strategy, built since:
 
 | Trade | Trigger | Side | Enter | Exit | Hedge | Code |
 |---|---|---|---|---|---|---|

@@ -46,7 +46,12 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     if a.command in ("start", "watch", "run", "prepare"):
         alerts.start(lambda: secret("NTFY_TOPIC"))
-    raise SystemExit(_do(a))
+    try:
+        code = _do(a)
+    except Exception as e:  # nobody sees the window of these programs, if they have one at all
+        alerts.alert(f"the program stops ({a.command}): {type(e).__name__}: {e}", critical=a.command != "report")
+        raise
+    raise SystemExit(code)
 
 
 def _do(a: argparse.Namespace) -> int | None:
@@ -65,13 +70,9 @@ def _do(a: argparse.Namespace) -> int | None:
 
         return freeze.run(a.accept)
     if a.command in ("run", "report"):
-        try:
-            from . import run
+        from . import run
 
-            return run.run(not a.orders) if a.command == "run" else print(run.again(a.session, a.shadow))
-        except Exception as e:  # ``watch`` starts it again, but knows the exit code only
-            alerts.alert(f"the program stops: {type(e).__name__}: {e}", critical=a.command == "run")
-            raise
+        return run.run(not a.orders) if a.command == "run" else print(run.again(a.session, a.shadow))
     from . import hands
 
     return hands.kill(a.flatten) if a.command == "kill" else getattr(hands, a.command)()

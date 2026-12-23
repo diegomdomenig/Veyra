@@ -126,7 +126,7 @@ sender. `probe.py` tests the connection with one-share orders.
 `watch` builds in the morning what the evening did not finish (`data/live/built/` says what is whole), and tries again what fails until 09:20.
 A table that is missing costs only its own trades, and the "ready" message names them. No build is started between 09:20 and 09:40.
 
-A new installation, or one that stood still, first fetches a file of 2.7 GB for each session that research's tables lack. Start
+A new installation needs its own environment: `UV_PROJECT_ENVIRONMENT=.venv-live uv sync --frozen` in the root of the repository. It, or one that stood still, first fetches a file of 2.7 GB for each session that research's tables lack. Start
 `build_flow` by hand then, the evening before.
 
 ## Running it
@@ -138,7 +138,7 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 | `start` | For Windows' task scheduler, every few minutes: starts `watch` without a window if there is a session and it is not running. Registered as "Veyra start" (from 28 December 2026, 07:00 to 20:00, with `--orders`) and "Veyra prepare" (daily 20:35); how, stands in `supervise.py` |
 | `watch` | By 09:00 New York time. Copies the program to `data/live/code/` and runs that copy, so that edits here do not reach a running session; builds the norms, runs the session, starts it again if it stops or hangs. Without `--orders` nothing goes to Alpaca (shadow day) |
 | `prepare` | In the evening after 20:30: the norms of the next session, in case the morning's cannot be built, then links and tables. Runs until about 22:30 |
-| `weights` | After research has solved the new quarter's weights, before its first session. Until then the old ones stay in force |
+| `weights` | After research has solved them with all data to the last session of a quarter, before the next one begins: the file's `next` counts from then on. Until then the old ones stay in force |
 | `freeze-research` | After a change in research's code that the norms should follow; says what differs first |
 | `status` | Any time: positions and open orders, ours and the broker's |
 | `kill`, `kill --flatten` | Cancel everything and refuse new orders; the second also closes all positions. Watches for about 15 s that nothing arrives late. From 09:28 and from 15:50 orders for the auction cannot be cancelled: then it runs until the auction is over, minutes; leave it running |
@@ -147,8 +147,9 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 | `report --session D` | Write a session's page again |
 
 - The PC must stay awake with the lid open and the network on. `watch` keeps Windows from sleeping, not a closed lid
-  or an update from restarting it. After a restart run `watch` again: the state is in the journal.
-- Alerts go to the log and the report; with `NTFY_TOPIC` in `.env` also to a phone (ntfy.sh). Two messages must come every
+  or an update from restarting it. After a restart somebody has to log on, then the task "Veyra start" goes on: the state is in the journal.
+- Alerts go to `data/live/alerts/alerts.log`, those of the session also to its log and report; with `NTFY_TOPIC` in `.env` also to a phone
+  (ntfy.sh; what needs a hand arrives as urgent). Two messages must come every
   session: "ready" at 09:10 and "done" after the close. If one is missing, look: a PC without power or network cannot say so.
 - If positions and book differ, nothing new is opened until they agree; the report and `status` show the difference.
 - A name with an unclear split or a spinoff is not traded that day. Splits during a hold are handled. Mergers, spinoffs and ticker changes need `adopt`.

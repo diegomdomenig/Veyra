@@ -36,6 +36,7 @@ READY = clock(9, 10)  # New York time: the message that all is there, or what is
 SWAP_UNTIL = clock(9, 24)  # norms that come later are for a session that has none
 EXTRAS_IN = (clock(4), clock(9, 20)), (clock(9, 45), clock(15))  # when links and tables that came late are taken up,
 EXTRAS_ALL = clock(9, 15)  # until then only when all are there: the feeds begin anew each time
+WAITED = 3  # unanswered questions to the broker after which the owner hears of it
 ASK = 6  # times the broker is asked for its calendar before ours has to do
 
 
@@ -107,6 +108,7 @@ def splits(j: Journal, market: Market, today: date) -> list[tuple[date, str, flo
 class Session:
     def __init__(self, shadow: bool, today: date) -> None:
         self.shadow, self.today, self.where, self.began = shadow, today, folder(shadow), now()
+        self.remarks: tuple[str, ...] | list[str] = ()
         self._log()
         self.beat()
         self._journal()
@@ -144,12 +146,15 @@ class Session:
 
     def _ask(self, f, what: str, tries: float = float("inf")):
         """The broker's answer, asked for again until it comes; None after ``tries``."""
+        failed = 0
         while tries > 0:
             self.beat()
             try:
                 return f()
             except BrokerError as e:
-                tries -= 1
+                tries, failed = tries - 1, failed + 1
+                if failed == WAITED:
+                    alert(f"the program waits for the broker's answer ({what}): {e}", critical=True)
                 log.error("%s: %s; asking again", what, e)
                 if tries > 0:
                     time.sleep(10)
@@ -170,7 +175,7 @@ class Session:
 
     def make(self, known: dict) -> Engine:
         """The engine with the norms there are now."""
-        why, x, names = "", {}, {}
+        why, x, names, before = "", {}, {}, self.remarks
         try:
             x, names = norms.load(self.today), norms.names_by_cik(self.today)
         except Exception as e:  # noqa: BLE001
@@ -199,8 +204,8 @@ class Session:
                 e.halts[k] = text
                 alert(f"{text}: no new trades", critical=True)
         self.remarks += rules.remarks
-        for text in self.remarks:
-            alert(text)
+        for text in self.remarks:  # before the message at 09:10 only written down, for it names them all
+            (alert if self.j.did(self.today, "ready") and text not in before else log.warning)(text)
         log.info("%s session %s, %d names", "SHADOW" if self.shadow else "PAPER", self.today, len(x))
         return e
 
@@ -232,17 +237,10 @@ class Session:
         try:
             while True:  # after the close once all the same: the last fills are not in the journal yet
                 t0, last = time.monotonic(), now() >= self.cal[self.today] + AFTER
-                try:
-                    if self.newer(e):
-                        old, e = e, self.make(known)
-                        old.rules.close()
-                        old.out.close()
-                    self._check(e, checked, hours)
-                    e.step(now())
-                    self.beat()
-                    self._ready(e)
-                except Exception:  # noqa: BLE001 - whatever it was, the next round tries again
-                    log.exception("round failed")
+                e = self._part(e, "taking up new norms or tables", self._renew, e, known) or e
+                self._part(e, "the check of clock, feeds and hours", self._check, e, checked, hours)
+                self._part(e, "the round", self._step, e)
+                self._part(e, "the message at 09:10", self._ready, e)
                 if last:
                     break
                 time.sleep(max(1.0, EVERY - (time.monotonic() - t0)))
@@ -250,7 +248,27 @@ class Session:
             awake(False)
             hours.stop()
             e.rules.close()
-            self._end(e.b)
+            self._end(e)
+
+    def _part(self, e: Engine, what: str, f, *args):
+        """One part of a round. Whatever is wrong with it, the others still run, above all the one that sells; the next round tries again."""
+        try:
+            return f(*args)
+        except Exception as x:  # noqa: BLE001
+            log.exception(what)
+            e.say(f"{what} failed: {type(x).__name__}: {x}", what)
+
+    def _step(self, e: Engine) -> None:
+        e.step(now())
+        self.beat()
+
+    def _renew(self, e: Engine, known: dict) -> Engine | None:
+        if not self.newer(e):
+            return None
+        new = self.make(known)
+        e.rules.close()
+        e.out.close()
+        return new
 
     def _check(self, e: Engine, checked: Clock, hours: sessions.Hours) -> None:
         if checked.problem:
@@ -258,14 +276,14 @@ class Session:
             e.say(checked.problem, "clock")
         else:
             e.halts.pop("clock", None)
-        if why := e.rules.check(now()):
-            e.say(why)
         if hours.problem:
             e.say(hours.problem, "hours")
         if hours.close < e.close:
             self.cal[self.today] = e.close = hours.close
             e.early = hours.close.time() < clock(16)
             alert(f"the exchange closes at {hours.close:%H:%M} today: everything due leaves before that", critical=True)
+        if why := e.rules.check(now()):
+            e.say(why)
 
     def _ready(self, e: Engine) -> None:
         """Once a day, from 09:10 on. If it does not come something is wrong with the PC."""
@@ -286,6 +304,15 @@ class Session:
             missing.append("the account is blocked")
         if KILL.exists():
             missing.append("the kill switch is on")
+        try:
+            remarks = self._remarks(e)
+        except Exception as x:  # noqa: BLE001 - the message has to come
+            log.exception("remarks")
+            remarks = [*self.remarks, f"what changed since the last session cannot be said ({type(x).__name__})"]
+        text = report.ready(self.today, self.shadow, missing, remarks)
+        (alert if missing else tell)(text, critical=True)
+
+    def _remarks(self, e: Engine) -> list[str]:
         remarks = list(self.remarks)
         if e.early:
             remarks.insert(0, f"The market closes at {e.close.astimezone(NY):%H:%M} today: "
@@ -295,18 +322,17 @@ class Session:
             n = sum(x.member for x in e.norm.values())
             remarks.insert(0, report.norms_line(notes, n, self.fresh, self.today))
             remarks += report.changes(notes, norms.notes(days[days.index(self.today) - 1]))
-        text = report.ready(self.today, self.shadow, missing, remarks)
-        if missing:
-            alert(text, critical=True)
-        else:
-            tell(text, critical=True)
+        return remarks
 
-    def _end(self, b: Broker) -> None:
+    def _end(self, e: Engine) -> None:
+        left, wrong = [x.id for x in self.j.lots() if x.left and x.exit_session <= self.today], []
+        if left:
+            wrong.append(f"STILL HELD, should have left: {left}")
+        if e.odd:
+            wrong.append(f"positions differ in {', '.join(sorted(e.odd))}")
+        (alert if wrong else tell)(f"{self.today}: done. {'; '.join(wrong) or 'Nothing left over.'}", critical=True)
         try:
-            log.info("report: %s", page(self.j, b, self.today, self.shadow))
-            left = [x.id for x in self.j.lots() if x.left and x.exit_session <= self.today]
-            text = f"{self.today}: done. " + (f"STILL HELD, should have left: {left}" if left else "Nothing left over.")
-            tell(text, critical=True)
+            log.info("report: %s", page(self.j, e.b, self.today, self.shadow))
         except Exception:  # noqa: BLE001 - a page about the day must not make it look failed
             log.exception("report")
             alert("the session's report could not be written")

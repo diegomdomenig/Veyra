@@ -53,7 +53,7 @@ from veyra.research.intraday import r3_data as RD
 
 from . import norms as N
 from . import prices as px
-from . import supervise
+from . import sessions, supervise
 from .links import KINDS, LEAST, LINKS, path
 from .settings import NY, ROOT
 
@@ -378,6 +378,7 @@ class Month:
         self.end = common.last_session_of_month(self.first - timedelta(days=1))  # the formation
         self.members = formations()
         self.notes: dict = {}
+        self.whole = self.end in self.members  # none is lacking
         self._articles: pl.DataFrame | None = None
 
     def due(self) -> dict[str, date]:
@@ -386,7 +387,11 @@ class Month:
         return {"tenk": after, "news_bz": after, "cover": self.first, "tech": quarter}
 
     def make(self) -> dict:
-        """Make what is missing."""
+        """Make what is missing. A list that is there is never made again, so none is made with last month's members: until the norms
+        have written the new ones, the evening after the month's last session, the old lists stay in use."""
+        if self.end not in self.members:
+            self.notes["failed"] = [f"no universe formed on {self.end} yet: the lists of the month wait for it"]
+            return self.notes
         for kind, known in self.due().items():
             if not (edges(kind)["known"] == known).any():
                 self._try(kind, known)
@@ -404,11 +409,10 @@ class Month:
             self.notes[kind] = f"{x.height} links of {x['src_id'].n_unique()} names, {(datetime.now() - t0).seconds} s"
         except Exception as e:  # noqa: BLE001 - the others are still wanted, and the old one is used
             log.exception("the list %s of %s was not made", kind, known)
+            self.whole = False
             self.notes.setdefault("failed", []).append(f"the list '{kind}' of {known} was not made: {type(e).__name__}: {e}")
 
     def _tenk(self, known: date) -> pl.DataFrame:
-        if self.end not in self.members:
-            raise ValueError(f"no universe formed on {self.end}: build the norms first")
         now = sorted(self.members[self.end])
         ciks = pl.read_parquet(common.SECURITY_CIKS_PATH).filter(pl.col("security_id").is_in(now))["cik"]
         self.notes["annual reports"] = got = new_reports(set(ciks), self.end, self.most)
@@ -574,12 +578,15 @@ def main() -> None:
         raise SystemExit("past sessions are not built: the rules must not run on them")
     supervise.alone(supervise.LINKS)
     names = pl.read_parquet(N.norms_path(session), columns=["security_id", "ticker", "rank"]).filter(pl.col("rank") >= 0)
-    notes = Month(session, names, args.most).make()
+    month = Month(session, names, args.most)
+    notes = month.make()
     rows = make(session, notes)
     with_two = rows.filter(pl.col("kinds").list.len() >= LEAST)
     notes |= {"session": str(session), "pairs by text": rows["text"].sum(), "pairs in two lists": with_two.height,
               "sources": with_two["src"].n_unique()}  # fmt: skip
     print(json.dumps(notes, indent=1))
+    if not month.whole:  # the session's links are there, but ``supervise`` has to call again
+        raise SystemExit(sessions.NOT_READY)
 
 
 if __name__ == "__main__":

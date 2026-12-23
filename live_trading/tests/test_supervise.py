@@ -106,7 +106,6 @@ def d(monkeypatch, tmp_path):
         monkeypatch.setattr(m, "now", lambda: (ny(d.session, 0, 0) + timedelta(seconds=d.at)).astimezone(UTC))
     monkeypatch.setattr(S, "awake", lambda on: None)
     monkeypatch.setattr(S, "alert", alert)
-    monkeypatch.setattr(S, "tell", lambda text, critical=False: None)
     monkeypatch.setattr(S, "WATCH", 0)
     monkeypatch.setattr(S, "frozen", lambda out: tmp_path)
     monkeypatch.setattr(S.freeze, "usable", lambda cwd: (tmp_path / "research", ""))
@@ -304,6 +303,28 @@ def test_a_table_that_fails_is_told_tried_again_and_holds_nothing_up(d, tmp_path
     S.watch(shadow=False)
     assert len([x for x in d.said if "not built" in x and "links" in x]) == 1 and d.runs[0][0] <= hour(9, 5)
     assert len(d.extras) >= 6 and d.extras[-1][0] < hour(9, 20) and not S.whole(D)
+
+
+def test_a_list_that_waits_for_the_new_month_is_no_news_in_the_evening_and_is_tried_again(d):
+    d.at, d.session, d.extra_code = hour(20, 35), SAT - timedelta(days=2), S.NOT_READY
+    S.prepare()
+    assert len(d.extras) == 2 and not d.said and not S.whole(D)
+    d.at, d.session = hour(7, 5), D
+    S.watch(shadow=False)
+    assert len(d.extras) > 4 and any("something in it is lacking" in x for x in d.said)
+
+
+def test_what_ends_the_builds_is_told(d, monkeypatch):
+    monkeypatch.setattr(S, "extras", lambda *a, **k: 1 / 0)
+    d.at = hour(7, 5)
+    assert S.watch(shadow=False) == 0 and any("ZeroDivisionError" in x for x in d.loud)
+
+
+def test_after_the_opening_nobody_is_promised_another_try(d):
+    d.at, d.extra_code = hour(9, 41), 1
+    S.watch(shadow=False)
+    (x,) = [x for x in d.said if "not built" in x]
+    assert "again" not in x
 
 
 def test_the_morning_builds_only_what_the_evening_did_not_finish(d):

@@ -6,6 +6,7 @@ Statistical arbitrage research on US equities, using daily, minute, trade and qu
 - **What the project is and what it has found:** [docs/PROJECT_CONTEXT.md](docs/PROJECT_CONTEXT.md).
 - **Daily alphas, round 2:** [docs/alpha_research/](docs/alpha_research/README.md).
 - **Intraday alphas, round 3:** [testing rules](docs/alpha_research/intraday3/testing_rules.md).
+- **The program that trades the strategy:** [live_trading/DESIGN.md](live_trading/DESIGN.md).
 - **This file:** how each part of the code works and the known limits of the data.
 
 ## Setup

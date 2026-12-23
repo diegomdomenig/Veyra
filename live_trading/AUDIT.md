@@ -31,7 +31,7 @@ that failed in the morning and were not tried again.
 
 | By | What |
 |---|---|
-| 31 December to 3 January | Solve the weights of the first quarter in research, then `weights`. An old file stays in force otherwise |
+| 31 December to 3 January | Bring research's data to 31 December, solve, then `weights`: it says "from 2027-01-01" if they will count. An old file stays in force otherwise |
 | 14 January | December's list of peers (10-K texts); the present one ends 15 January. Patents 14 January, texts of news 25 January |
 | Late January | `facts_store.new_reports` reads all lists again every minute: too slow in the weeks of the annual reports |
 | 2 March | Owners of funds |

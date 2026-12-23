@@ -23,7 +23,7 @@ from typing import Protocol
 from .model import NewsEvent
 from .settings import NY
 
-REVISED = timedelta(minutes=30)  # as in ``news.py``: changed later than this, an article is no trigger
+REVISED = timedelta(minutes=30)  # an article changed later than this is no trigger
 RATED = {"analyst ratings", "price target", "upgrades", "downgrades", "initiation", "reiteration"}
 BACK = 252  # sessions before today in which a broker counts as one who covers the name
 
@@ -60,7 +60,8 @@ _VERB = (
     r"Upgrades|Downgrades|Maintains|Maitnains|Reiterates|Initiates|Resumes|Assumes|"
     r"Reinstates|Raises|Lowers|Lifts|Cuts|Boosts|Upgraded|Downgraded|Reduces|Trims|Ups"
 )
-_BROKER = re.compile(rf"^(?:UPDATE:\s*)?(?P<b>[A-Z][^,:;]{{1,40}}?)\s+(?P<v>{_VERB})\b")
+# "<Broker> Upgrades <Company> to <Rating>"
+BROKER = re.compile(rf"^(?:UPDATE:\s*)?(?P<b>[A-Z][^,:;]{{1,40}}?)\s+(?P<v>{_VERB})\b")
 _BUY = "strong buy|buy|overweight|outperform|sector outperform|market outperform|accumulate|positive|add|top pick|conviction buy"
 _SELL = "strong sell|sell|underweight|underperform|sector underperform|market underperform|reduce|negative"
 _HOLD = ("hold|neutral|equal[- ]weight|market perform|sector perform|perform|in[- ]line|peer perform|sector weight|"
@@ -95,7 +96,7 @@ def headline(raw: Mapping) -> dict:
         if m := _DOLLARS.search(title):
             out["amount"] = float(m[1])
     if channels & RATED and len([t for t in raw.get("tickers") or () if t]) == 1:
-        if m := _BROKER.search(title.replace("&amp;", "&")):
+        if m := BROKER.search(title.replace("&amp;", "&")):
             out["action"] = ACTIONS.get(m["v"].lower())
         out["level"] = level(title)
     return out

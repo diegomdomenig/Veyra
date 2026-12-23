@@ -232,7 +232,7 @@ class Strategy:
         gap = {}
         for n in self.names.values():
             bid, ask, when = self.market.seen(n.symbol) or (math.nan, math.nan, None)
-            if n.member and when and self.bell - when < NIGHT_QUOTE and 0 < bid <= ask <= (1 + SPREAD) * bid and n.pc > 0:
+            if n.member and when and timedelta(0) <= self.bell - when < NIGHT_QUOTE and 0 < bid <= ask <= (1 + SPREAD) * bid and n.pc > 0:
                 gap[n.symbol] = (bid + ask) / 2 / n.pc - 1
         deep = sorted(gap.values())[: 2 * decide_market.DEEPEST]
         line = min([*deep[-1:], -decide_market.GAP]) + MOVED

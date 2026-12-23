@@ -42,7 +42,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import Future, wait
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock
 from pathlib import Path
@@ -51,17 +51,16 @@ import httpx
 
 from . import edgar, facts, prices
 from .edgar import SEC, Absent, Sec, aside, first, near_open, why
+from .facts import BROKER, RATED, REVISED, Who
 from .model import NewsEvent, Norm, now, session_of
 from .settings import LIVE, NY
 
 log = logging.getLogger(__name__)
 
-RATED = {"analyst ratings", "price target", "upgrades", "downgrades", "initiation", "reiteration"}
 ANALYST = RATED | {"analyst color"}
 PREVIEWS = {"movers", "pre-market outlook"}
 LISTS = PREVIEWS | {"after-hours center", "intraday update", "markets", "movers & shakers"}
 TAGS = ("guidance", "offerings", "earnings", "m&a", "fda")  # the first that fits
-REVISED = timedelta(minutes=30)  # an article changed later than this is no trigger
 QUIET = timedelta(hours=24)  # without a story before the next one is a "first"
 RESULTS = "2.02"  # the 8-K item
 FORMS = ("8-K", "8-K/A")  # EDGAR's list has rarer kinds too
@@ -137,19 +136,13 @@ class Release:
     seen: datetime | None = None
 
 
-# "<Broker> Upgrades <Company> to <Rating>": copied from ``parse_rating`` in ``r2_earnings.py``
-_VERB = (
-    r"Upgrades|Downgrades|Maintains|Maitnains|Reiterates|Initiates|Resumes|Assumes|"
-    r"Reinstates|Raises|Lowers|Lifts|Cuts|Boosts|Upgraded|Downgraded|Reduces|Trims|Ups"
-)
-_BROKER = re.compile(rf"^(?:UPDATE:\s*)?(?P<b>[A-Z][^,:;]{{1,40}}?)\s+(?P<v>{_VERB})\b")
 _DROP = {"and", "co", "company", "securities", "capital", "markets", "group", "research",
          "partners", "llc", "inc", "ltd", "the", "update", "llp", "lp"}  # fmt: skip
 
 
 def rating(title: str) -> tuple[int, str]:
     """(+1 upgrade / -1 downgrade / 0 anything else, broker) of an analyst headline."""
-    m = _BROKER.search(title.replace("&amp;", "&"))
+    m = BROKER.search(title.replace("&amp;", "&"))
     if not m:
         return 0, ""
     words = re.sub(r"&amp;|&", " and ", m["b"].lower()).replace(".", "").split()
@@ -221,9 +214,6 @@ def read_release(raw: Mapping, seen: datetime | None = None) -> Release:
 
 
 # --------------------------------------------------------------------------- items to events
-
-Who = Callable[[str, date], str | None]  # ticker, New York date -> security_id
-
 
 def article_events(articles: Iterable[Article], who: Who) -> list[NewsEvent]:
     """Kinds ``article``, ``story``, ``list`` and ``rating``. To know which stories are the first in 24 hours,
@@ -717,7 +707,8 @@ def _dump(x) -> str:
 
 
 def _load(kind: type, text: str):
-    x = json.loads(text)
+    known = {f.name for f in fields(kind)}
+    x = {k: v for k, v in json.loads(text).items() if k in known}  # another version of this program may have written it
     for k, v in x.items():
         if isinstance(v, list):
             x[k] = tuple(v)

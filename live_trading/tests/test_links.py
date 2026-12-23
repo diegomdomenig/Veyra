@@ -274,8 +274,17 @@ def test_month_reports_what_fails_and_makes_the_rest(home, monkeypatch):
         monkeypatch.setattr(m, k, lambda known: table(("A", "B", 1.0), known=known))
     monkeypatch.setattr(m, "_tech", lambda known: pytest.fail("it is there already"))
     notes = m.make()
-    assert len(notes["failed"]) == 1 and "'tenk' of 2027-01-04" in notes["failed"][0]
+    assert len(notes["failed"]) == 1 and "'tenk' of 2027-01-04" in notes["failed"][0] and not m.whole
     assert sorted(f.parent.name for f in home.rglob("*.parquet")) == ["cover", "news_bz"]
+
+
+def test_no_list_is_made_with_the_members_of_the_month_before(home, monkeypatch):
+    monkeypatch.setattr(B, "formations", lambda: {date(2026, 11, 30): frozenset("AB")})  # it is the evening of the 31st
+    monkeypatch.setattr(B, "edges", lambda k: table(("A", "B", 1.0), known=date(2026, 12, 1)))
+    m = B.Month(date(2027, 1, 4), pl.DataFrame())
+    for k in ("tenk", "news_bz", "cover", "tech", "customer"):
+        monkeypatch.setattr(m, f"_{k}", lambda known: pytest.fail("made too early"))
+    assert "2026-12-31" in m.make()["failed"][0] and not m.whole and not [*home.rglob("*.parquet")]
 
 
 def test_research_keeps_the_lists_it_has_and_ours_follow(home, monkeypatch):

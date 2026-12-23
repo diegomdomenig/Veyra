@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import IO
 
 from . import backup, freeze, sessions
-from .alerts import alert, tell
+from .alerts import alert
 from .model import now
 from .sessions import NOT_READY, SHUT, TWICE
 from .settings import LIVE, NY
@@ -82,6 +82,7 @@ RETRY_EVENING, EVENING_FOR = 600, timedelta(hours=3)
 EXTRAS = (("links", "veyra_live.build_links", "links/{}.parquet", clock(20, 30)),
           ("tables of the event trades", "veyra_live.build_facts", "facts/papers/{}.json", clock(22, 20)),
           ("table of private investors", "veyra_live.build_flow", "flow/share/{}.parquet", clock(5, 30)))  # fmt: skip
+SAYS = {TWICE: "another program is building it", NOT_READY: "something in it is lacking"}  # what an exit code means
 TOOK_EXTRA = 3600  # seconds after which such a program is stopped; one that waits for the night's files has until the opening
 BESIDE = "3"  # requests a second to the SEC that it may send beside a session, which sends up to five
 
@@ -133,11 +134,12 @@ def held(port: int) -> bool:
 
 
 @contextmanager
-def _log(where: Path) -> Iterator[IO[str]]:
-    """The log of the programs we start; none on a disk that is full."""
+def _log(where: Path, name: str = "watch.log") -> Iterator[IO[str]]:
+    """The log of the programs we start; none on a disk that is full. One file for each program that opens it: Windows lets two write
+    over each other."""
     try:
         where.mkdir(parents=True, exist_ok=True)
-        f = (where / "watch.log").open("a", encoding="utf8")
+        f = (where / name).open("a", encoding="utf8")
     except OSError as e:
         alert(f"the disk takes no log: {type(e).__name__}")
         f = open(os.devnull, "w")  # noqa: SIM115
@@ -283,19 +285,29 @@ def extras(session: date, cwd: Path, out: IO[str], running: list, evening: bool 
             _mark(session, name).parent.mkdir(parents=True, exist_ok=True)
             _mark(session, name).touch()
         log.info("%s of %s: %s", name, session, code or "built")
-        failed += [f"{name}: {code}"] if code else []
+        if code and not (evening and code == NOT_READY):  # at a month's end the new members are not known in the evening
+            failed.append(f"{name}: {SAYS.get(code, code)}")
     return failed
 
 
 def morning(session: date, cwd: Path, out: IO[str], running: list) -> None:
-    """The norms, then the rest."""
+    """The norms, then the rest. It is a thread: nobody else would hear of what ends it."""
+    try:
+        _morning(session, cwd, out, running)
+    except Exception as e:  # noqa: BLE001
+        log.exception("builds")
+        alert(f"the builds of {session} stop: {type(e).__name__}: {e}", critical=True)
+
+
+def _morning(session: date, cwd: Path, out: IO[str], running: list) -> None:
     if norms_from(session) != "morning":
         build(session, cwd, out, running)
     if not norms_from(session):
         return
     failed = extras(session, cwd, out, running)
     if failed:
-        alert(f"not built for {session}: {', '.join(failed)}. Trying again until {BUILD_UNTIL:%H:%M}")
+        rest = f" Trying again until {BUILD_UNTIL:%H:%M}" if ny() < _at(session, BUILD_UNTIL) else ""
+        alert(f"not built for {session}: {', '.join(failed)}.{rest}")
     while failed and ny() + timedelta(seconds=2 * RETRY) < _at(session, BUILD_UNTIL):
         time.sleep(RETRY)
         failed = extras(session, cwd, out, running)
@@ -395,7 +407,7 @@ def watch(shadow: bool) -> int:
                     if b.poll() is None:
                         b.kill()
                 _over(where, today)
-                tell(f"{today} is over for this program.")
+                log.info("%s is over", today)  # the session itself has told the owner
                 return 0
             if code == TWICE:  # one without a watch may be running: be there when it ends
                 if ended and began - ended < 30:  # or the one before has not let go of the port yet
@@ -445,7 +457,7 @@ def start(shadow: bool) -> int:
         _alive(where, at)
         return _said("it is running already")
     cmd = [sys.executable, "-m", "veyra_live", "watch", *([] if shadow else ["--orders"])]
-    with _log(where) as out:
+    with _log(where, "start.log") as out:
         p = _detached(cmd, Path(__file__).resolve().parents[1], out)
         for _ in range(UP * 2):
             time.sleep(0.5)

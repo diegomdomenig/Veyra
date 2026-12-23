@@ -6,7 +6,7 @@ quarter is what the year to date has gained since the report before. ``_accruals
 followed exactly. Its place is the share of the 250 reports accepted before it that have a smaller one.
 
 **Source.** The SEC's own table of everything a company has ever tagged, one request a company:
-``data.sec.gov/api/xbrl/companyfacts/CIK##########.json``, about a minute behind the filing. It names each figure's filing, so
+``data.sec.gov/api/xbrl/companyfacts/CIK##########.json``, about a minute behind the filing, now and then by days. It names each figure's filing, so
 a report's figures are found by its accession number, and what later filings changed is left out here as well.
 """
 
