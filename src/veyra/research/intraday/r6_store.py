@@ -125,44 +125,57 @@ KEEP = ["security_id", "session", "x_session", "t", "e_t", "x_t", "side", "hedge
         "weekday", "p5", "p15", "p30", "p60", "p120", "pc"]  # fmt: skip
 
 
-def build(name: str) -> None:
-    mod = importlib.import_module(f"veyra.research.intraday.rules.{name}")
+def build(names: list[str]) -> None:
+    """Several modules in one go: a year is loaded once for all of them. One that fails is left out."""
     p = pl.read_parquet(PICKS)
     want = set(zip(p["thesis"], p["variant"], strict=True))
-    use = [v for v in mod.VARIANTS if (v.thesis, v.name) in want
-           and not (TRADES / f"{key(v.thesis, v.name)}.parquet").exists()]  # fmt: skip
-    if not use:
-        return
-    TRADES.mkdir(parents=True, exist_ok=True)
-    parts = {key(v.thesis, v.name): [] for v in use}
-    rng = np.random.default_rng(6)
-    for y in YEARS:
-        D = RD.load(y)
-        sig: dict = {}
-        for v in use:
-            k = r3_run._key(v.fn)
-            if k not in sig:
-                sig[k] = v.fn(D)
-                if v.spec.entry in ("loo", "loc"):
-                    sig[k] = r3_run._resting(sig[k], v.spec.entry, y)
-            x = sig[k]
-            if x.height > MOST / len(YEARS):
-                s = x["session"].unique().sort().to_numpy()
-                s = rng.choice(s, max(int(s.size * MOST / len(YEARS) / x.height), 5), replace=False)
-                x = x.filter(pl.col("session").is_in(s.tolist()))
-            r = r3.run(x, v.spec, "ex", key(v.thesis, v.name)).trades
-            if r.height:
-                r = _context(D, r)
-                r = r.select(*KEEP, (pl.col("gross") * 1e4).cast(pl.Float32),
-                             (pl.col("cost") * 1e4).cast(pl.Float32),
-                             (pl.col("cost_impact") * 1e4).cast(pl.Float32).alias("impact"))  # fmt: skip
-                parts[key(v.thesis, v.name)].append(r)
-        del D, sig
-        gc.collect()
-    for k, v in parts.items():
+    use = {}
+    for m in names:
+        mod = importlib.import_module(f"veyra.research.intraday.rules.{m}")
+        v = [v for v in mod.VARIANTS if (v.thesis, v.name) in want
+             and not (TRADES / f"{key(v.thesis, v.name)}.parquet").exists()]  # fmt: skip
         if v:
-            pl.concat(v, how="vertical_relaxed").write_parquet(TRADES / f"{k}.parquet")
-    log.info("%s: %d variants", name, len(use))
+            use[m] = v
+    TRADES.mkdir(parents=True, exist_ok=True)
+    parts = {m: {key(v.thesis, v.name): [] for v in vs} for m, vs in use.items()}
+    for y in YEARS if use else ():
+        D = RD.load(y)
+        for m in list(use):
+            try:
+                _year(D, use[m], parts[m])
+            except Exception:
+                log.exception("%s left out", m)
+                del use[m], parts[m]
+        del D
+        gc.collect()
+    for m, vs in parts.items():
+        for k, v in vs.items():
+            if v:
+                pl.concat(v, how="vertical_relaxed").write_parquet(TRADES / f"{k}.parquet")
+        print(f"{m}: {len(vs)} variants", flush=True)
+
+
+def _year(D, use: list, parts: dict) -> None:
+    rng = np.random.default_rng(6)
+    sig: dict = {}
+    for v in use:
+        k = r3_run._key(v.fn)
+        if k not in sig:
+            sig[k] = v.fn(D)
+            if v.spec.entry in ("loo", "loc"):
+                sig[k] = r3_run._resting(sig[k], v.spec.entry, D.year)
+        x = sig[k]
+        if x.height > MOST / len(YEARS):
+            s = x["session"].unique().sort().to_numpy()
+            s = rng.choice(s, max(int(s.size * MOST / len(YEARS) / x.height), 5), replace=False)
+            x = x.filter(pl.col("session").is_in(s.tolist()))
+        r = r3.run(x, v.spec, "ex", key(v.thesis, v.name)).trades
+        if r.height:
+            r = _context(D, r)
+            r = r.select(*KEEP, (pl.col("gross") * 1e4).cast(pl.Float32),
+                         (pl.col("cost") * 1e4).cast(pl.Float32),
+                         (pl.col("cost_impact") * 1e4).cast(pl.Float32).alias("impact"))  # fmt: skip
+            parts[key(v.thesis, v.name)].append(r)
 
 
 def load(name: str) -> pl.DataFrame:
@@ -245,8 +258,7 @@ def main() -> None:
     pl.Config.set_tbl_rows(400).set_tbl_cols(20).set_fmt_str_lengths(90).set_tbl_width_chars(220)
     pl.Config.set_tbl_formatting("ASCII_MARKDOWN").set_tbl_hide_dataframe_shape(True)
     if a.what == "build":
-        for m in a.modules:
-            build(m)
+        build(a.modules)
     elif a.what == "list":
         have = {f.stem for f in TRADES.glob("*.parquet")}
         t = pl.read_parquet(PICKS).with_columns(

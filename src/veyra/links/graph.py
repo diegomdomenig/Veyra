@@ -13,6 +13,7 @@ Kinds (files ``data/clean/links/edges_<kind>.parquet``):
 - ``news_bz``, ``news_massive``: news co-mentions, 12-month windows, monthly.
 - ``own13f``: common 13F ownership (Antón-Polk fcap), quarterly.
 - ``tnic3``: Hoberg-Phillips TNIC-3 text similarity, yearly.
+- ``tenk``: our own 10-K text similarity (``links.tenk``), monthly; the one to use live.
 - ``fic``: Hoberg-Phillips FIC-300 industries, yearly to 2015.
 - ``customer``: supplier -> major customer from 10-K disclosures (``supplier`` reads the
   same file the other way round).
@@ -28,11 +29,11 @@ import polars as pl
 
 from veyra.links import common
 
-KINDS = ("sic", "news_bz", "news_massive", "own13f", "tnic3", "fic", "customer", "supplier")
+KINDS = ("sic", "news_bz", "news_massive", "own13f", "tnic3", "tenk", "fic", "customer", "supplier")
 
 # a period older than this (days from its ``known`` to ``asof``) is stale: no neighbours
 MAX_AGE_DAYS = {
-    "sic": 45, "news_bz": 45, "news_massive": 45, "own13f": 190, "tnic3": 550, "fic": 550,
+    "sic": 45, "news_bz": 45, "news_massive": 45, "tenk": 45, "own13f": 190, "tnic3": 550, "fic": 550,
     "customer": 550, "supplier": 550,
 }  # fmt: skip
 
