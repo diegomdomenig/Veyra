@@ -96,6 +96,7 @@ function s1Legend(series) {
 function s1Chart(host, dates, series, o = {}) {
   const { height = 230, yfmt = pctAxis, tfmt = null, area = false, zero = true } = o;
   const tf = tfmt || yfmt;
+  const from = o.holdout || S1.data.holdout, mark = o.mark || "Holdout"; // the shaded years and their name
   const W = Math.max(320, host.clientWidth), H = height;
   const m = { l: 54, r: 14, t: 20, b: 26 };
   const n = dates.length;
@@ -109,12 +110,12 @@ function s1Chart(host, dates, series, o = {}) {
   const Y = (v) => m.t + (1 - (v - lo) / (hi - lo)) * (H - m.t - m.b);
   const svg = s("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
     "aria-label": series.map((x) => x.name).join(", ") + " by session" });
-  const hoIdx = dates.findIndex((d) => d >= S1.data.holdout);
+  const hoIdx = dates.findIndex((d) => d >= from);
   if (hoIdx > 0) { // shaded only when the view also shows in-sample sessions
     const x0 = X(hoIdx);
     svg.append(s("rect", { x: x0, y: m.t, width: W - m.r - x0, height: H - m.t - m.b, fill: "rgba(255,255,255,0.045)" }));
     svg.append(s("line", { x1: x0, x2: x0, y1: m.t - 14, y2: H - m.b, stroke: C.axis, "stroke-dasharray": "3 3" }));
-    if (W - m.r - x0 > 60) svg.append(svgText(x0 + 6, m.t - 6, "Holdout", { "font-size": "10.5px" }));
+    if (W - m.r - x0 > 60) svg.append(svgText(x0 + 6, m.t - 6, mark, { "font-size": "10.5px" }));
   }
   const g = s("g", { class: "grid" });
   for (const v of niceTicks(lo, hi, 5)) {
@@ -159,7 +160,7 @@ function s1Chart(host, dates, series, o = {}) {
       dots[k].setAttribute("opacity", v == null ? 0 : 1);
       if (v != null) { dots[k].setAttribute("cx", X(i)); dots[k].setAttribute("cy", Y(v)); }
     });
-    tip.show(e, `<div class="t">${fmt.date(dates[i])}${dates[i] >= S1.data.holdout ? " · holdout" : ""}</div>` +
+    tip.show(e, `<div class="t">${fmt.date(dates[i])}${dates[i] >= from && !o.mark ? " · holdout" : ""}</div>` +
       series.map((ser) => tipRow(ser.name, ser.values[i] == null ? "–" : tf(ser.values[i]), ser.color)).join("") +
       (o.extra ? o.extra(i) : ""));
   });
@@ -171,7 +172,7 @@ function s1Chart(host, dates, series, o = {}) {
 }
 
 // grouped bars by category (years): one y axis, hover per group
-function s1Bars(host, cats, series, { height = 210, yfmt = numAxis, tfmt = (v) => fmt.n(v), shade = () => false } = {}) {
+function s1Bars(host, cats, series, { height = 210, yfmt = numAxis, tfmt = (v) => fmt.n(v), shade = () => false, mark = " · holdout" } = {}) {
   const W = Math.max(300, host.clientWidth), H = height;
   const m = { l: 40, r: 10, t: 12, b: 24 };
   const vals = series.flatMap((x) => x.values).filter((v) => v != null);
@@ -198,7 +199,7 @@ function s1Bars(host, cats, series, { height = 210, yfmt = numAxis, tfmt = (v) =
     });
     svg.append(svgText(x0 + gw / 2, H - 7, "’" + String(c).slice(2), { "text-anchor": "middle" }));
     const hit = s("rect", { x: x0, y: m.t, width: gw, height: H - m.t - m.b, fill: "transparent" });
-    hit.addEventListener("mousemove", (e) => tip.show(e, `<div class="t">${c}${shade(c) ? " · holdout" : ""}</div>` +
+    hit.addEventListener("mousemove", (e) => tip.show(e, `<div class="t">${c}${shade(c) ? mark : ""}</div>` +
       series.map((ser) => tipRow(ser.name, tfmt(ser.values[i]), ser.color)).join("")));
     hit.addEventListener("mouseleave", () => tip.hide());
     svg.append(hit);
@@ -429,7 +430,7 @@ function s1YearTable(st) {
       })))));
 }
 
-function s1Monthly(x) {
+function s1Monthly(x, ho = S1.data.holdout, mark = " · HO") {
   const byM = {};
   x.date.forEach((d, i) => { const k = d.slice(0, 7); byM[k] = (byM[k] || 0) + (x.net[i] ?? 0); });
   const years = [...new Set(Object.keys(byM).map((k) => k.slice(0, 4)))].sort();
@@ -448,7 +449,7 @@ function s1Monthly(x) {
       h("thead", {}, h("tr", {}, h("th", {}, ""), MONTHS.map((m) => h("th", {}, m)), h("th", {}, "Year"))),
       h("tbody", {}, years.map((y) => {
         const tot = MONTHS.reduce((a, _, i) => a + (byM[`${y}-${String(i + 1).padStart(2, "0")}`] ?? 0), 0);
-        return h("tr", {}, h("th", { class: "left" }, y + (`${y}-01-01` >= S1.data.holdout ? " · HO" : "")),
+        return h("tr", {}, h("th", { class: "left" }, y + (`${y}-01-01` >= ho ? mark : "")),
           MONTHS.map((m, i) => cell(byM[`${y}-${String(i + 1).padStart(2, "0")}`], `${m} ${y}`)),
           h("td", { style: "cursor:default;font-weight:600" + (tot < 0 ? ";color:var(--neg)" : "") }, (100 * tot).toFixed(1)));
       })))));

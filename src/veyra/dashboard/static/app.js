@@ -670,11 +670,12 @@ function render() {
   if (S.tab === "map") renderMap(main); // has its own data; does not wait for the snapshot
   if (S.tab === "r2") renderR2(main); // likewise (r2.js)
   if (S.tab === "s1") renderS1(main); // likewise (s1.js)
+  if (S.tab === "ib") renderIB(main); // likewise (ib.js)
   if (!S.snap) return;
   const R = S.snap.research;
   $("#count-data").textContent = S.snap.datasets.length;
   $("#count-alphas").textContent = R.alphas.filter((a) => a.liked).length;
-  if (S.tab === "r2" || S.tab === "s1") return; // these views show their own build time
+  if (["r2", "s1", "ib"].includes(S.tab)) return; // these views show their own build time
   const t = new Date(S.snap.built);
   $("#built").textContent = "Snapshot " + t.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   if (S.tab === "alphas") renderAlphas(main);
@@ -683,9 +684,10 @@ function render() {
 
 function route() {
   const [tab, name, ...rest] = location.hash.replace(/^#/, "").split("/");
-  S.tab = ["alphas", "map", "r2", "s1"].includes(tab) ? tab : "data";
+  S.tab = ["alphas", "map", "r2", "s1", "ib"].includes(tab) ? tab : "data";
   if (S.tab === "r2") r2Route([name, ...rest]);
   else if (S.tab === "s1") s1Route([name, ...rest]);
+  else if (S.tab === "ib") ibRoute([name, ...rest]);
   else if (name) S.selected = decodeURIComponent(name);
   render();
 }
@@ -693,6 +695,7 @@ function route() {
 async function load(refresh = false) {
   if (refresh && S.tab === "r2") return r2Load(true); // rebuilds the round-2 view only
   if (refresh && S.tab === "s1") return s1Load(); // re-reads the strategy files
+  if (refresh && S.tab === "ib") return ibLoad(); // likewise
   const btn = $("#refresh");
   if (refresh) { btn.disabled = true; btn.classList.add("busy"); btn.lastElementChild.textContent = "Refreshing…"; }
   try {

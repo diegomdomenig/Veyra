@@ -11,6 +11,8 @@ correlated alphas), ``GET /api/r2/report?id=<thesis>`` (the thesis report, as te
 
 Strategy 1 (``veyra.dashboard.s1``): ``GET /api/s1/snapshot`` (the frozen strategies' daily
 performance and trade profile, rebuilt when its files change).
+
+Intraday strategy (``veyra.dashboard.ib``): ``GET /api/ib/snapshot`` (17 trades in one book, likewise).
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from veyra.dashboard import alpha_map, build, r2, s1
+from veyra.dashboard import alpha_map, build, ib, r2, s1
 
 log = logging.getLogger(__name__)
 
@@ -56,12 +58,12 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/r2/"):
             self._r2(path, query)
             return
-        if path == "/api/s1/snapshot":
+        if path in ("/api/s1/snapshot", "/api/ib/snapshot"):
             try:
                 with _lock:
-                    self._json(s1.load())
+                    self._json((s1 if "/s1/" in path else ib).load())
             except Exception as e:  # noqa: BLE001 - report the failure to the page
-                log.exception("dashboard s1 request failed")
+                log.exception("dashboard %s request failed", path)
                 self._json({"error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
             return
         if path in ("/api/snapshot", "/api/alpha-map"):

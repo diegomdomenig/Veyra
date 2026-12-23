@@ -455,7 +455,7 @@ uv run veyra dashboard            # serves http://127.0.0.1:8765/ and opens it
 uv run veyra dashboard --build-only
 ```
 
-A local, dark-themed overview with five tabs. It is served on 127.0.0.1 only.
+A local, dark-themed overview with six tabs. It is served on 127.0.0.1 only.
 
 - **Data:** a coverage timeline set against the research windows, and one card per dataset.
   Each card shows what the dataset is, its years, the number of securities (in total and per
@@ -478,9 +478,12 @@ A local, dark-themed overview with five tabs. It is served on 127.0.0.1 only.
 - **Round 2 alphas:** the top-2,000 round, exploration (2012-21) beside confirmation (2022-23).
 - **Strategy 1:** performance, costs, turnover and stocks traded, including its one logged
   2024-2026 holdout run.
+- **Intraday strategy:** the 17 intraday trades in one $1M book, 2012-2026: P&L, Sharpe, drawdown, turnover, stocks and
+  trades a day, order sizes, costs, and every trade's own edge and profit. It reads what `python -m
+  veyra.research.intraday.book17 vol` (and `equal`) wrote in open mode.
 
 The page reads a snapshot, `data/dashboard/snapshot.json`; the **Refresh** button rebuilds it
-from disk in a few seconds. Apart from the Strategy 1 tab, which shows results already logged, it
+from disk in a few seconds. Apart from the Strategy 1 and Intraday strategy tabs, which show results already logged, it
 reads only the in-sample (2012–2023) research results. For the data tab it reads only dates and
 identifiers, so listing holdout coverage does not open the holdout. To add a dataset, add an entry to `veyra/dashboard/catalog.py`.
 
