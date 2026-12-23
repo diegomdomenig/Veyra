@@ -18,11 +18,18 @@ costs (gross), the t-statistic, and the modelled cost. "Ex-6" is the gross resul
 | PX-06 repair: resting bids below fair value after a fall of 8.5%, to the close | 47.2 / 3.7 | **35.9 / 1.7** | 5,103 | 12.3 | 4.8 | **passes, just** (25; 12 ex-6; net per dollar traded 31.1 against 9.3 for buying at the market) |
 | WC-01: unexplained fall yesterday, sold short at the open | 19.6 / 1.4 | 4.5 / 0.3 | 303 | - | 4.4 | **fails** (10; over its control: -13.9) |
 | SH-10 repaired: up 8% yesterday, gaps up 2% or more, sold short from the open to the close | 93.8 / 3.6 | **62.1 / 1.9** | 934 | 20.2 | 5.5 | **passes** (40; 30 over control: +51.5; ex-6 above 0) |
+| LD-12: up 5% and three daily deviations since the open without news, sold short until the close | 34.2 / 5.2 | **29.2 / 2.9** | 901 | 17.8 | 13.1 | **passes** (20; ex-6 above cost) |
+| SH-04: still down after the market has recovered, though sold with it | 20.5 / 2.8 | 1.4 / 0.3 | 1,052 | -5.6 | 8.8 | **fails** (12) |
 
 - FA-04 is PF45 with a cleaner entry, not a new trade: +7.7 over PF45 (t 3.8). PF45's own 2018-2021 had been seen in earlier rounds.
 - For stocks that have just fallen 6-8%, real spreads are 1.7-2 times the model's: add 1-5 bp to the cost of every fall trade.
 - SH-10 as first written (no news, no limit on names per day) fell from 129.4 to 7.0 (t 0.2, ex-6 -34.3). The repair was made on
   2012-2017 only, but the pass is thin (t 1.9), and shares to borrow after such jumps can be scarce or dear: not in the cost.
+- SH-10's follow-ups all met their lines in 2018-2021: without the names of S-01 73.6 (t 2.2); only names that can be borrowed, over $10,
+  ranks 1-1000 62.6 (t 1.7, 269 trades, ex-6 10.1); and the dose by the size of the gap, 5.7 / 18.7 / 55.0 for 0-2, 2-5 and over 5%.
+  So it is a fade of the opening gap after a strong day. It is not S-01, which earned 28.0 (t 4.5) again.
+- LD-12: the lone risers, whose text peers did not rise, made 42.5 (t 4.4), those rising in a herd -0.7. That was the thesis, but on
+  2012-2017 it was the other way round (29.9 against 43.9), so the split is not to be used. Spreads of risers were not measured.
 - The count of fallers is a cut of the same trades as FA-04, not a second trade. Its 2,502 trades fall on 163 days, so it is
   a few large days a month: position limits for the day matter more than the average per trade. The condition was suggested by
   three days of 2015-2016.
