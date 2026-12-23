@@ -283,7 +283,8 @@ more than anything paper fills can show.
 
 1. Has Alpaca support answered: are opening- and closing-auction orders allowed on a normal live account, shorts included,
    and would this kind of trading count as "non-retail"?
-2. How much money is planned for live trading? It sets the order size.
+2. ~~How much money is planned for live trading?~~ **Answered 2026-12-23: about $100,000 at first, more if it does well.** That is a tenth of the backtest's book: scale every dollar figure of section 3 by 0.1
+   ($500 to $2,500 a trade, average about $850). Check what whole shares do to such orders, above all in auctions, for shorts and for expensive stocks.
 3. Will this PC stay on from 04:00 to 16:30 New York time, or should it run elsewhere?
 
 **Decided on 2026-12-22:** 2024-2026 prices may be read for the daily norms only, never to replay the rules. LL25 and LL21
