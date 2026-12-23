@@ -120,7 +120,7 @@ The research runs on files built after the fact. No part of the project streams 
 | News, ratings, guidance | Benzinga through Massive, downloaded in batches, last on 2026-12-10 | Poll `/benzinga/v2/news` every minute (works, same-day articles); measure how late they arrive. Ratings and guidance are read from headlines, as in the research: the plan refuses the separate ratings and guidance endpoints (403) |
 | Insider purchases | **The SEC's quarterly data sets**, last filing 2026-09-30 New York time | Poll EDGAR's feed of new Form 4s and parse the XML. New code; `veyra.sec.insider` cannot do this |
 | Results times | Benzinga calendar, or the 8-K item 2.02 time | The same two sources, live |
-| **Peers (LL25, LL21)** | TNIC-3 links, **last data year 2023**, dropped after 550 days, so expired | No newer release exists (the site's file is from November 2024, checked 2026-12-22). The owner decides, see section 10; leave these two out until then |
+| **Peers (LL25, LL21)** | TNIC-3 links, **last data year 2023**, dropped after 550 days, so expired | No newer release exists (the site's file is from November 2024, checked 2026-12-22). **The owner's decision (2026-12-22): leave these two trades out for now** |
 | Daily norms | Built up to 2023 and sealed there on purpose | A separate live builder for volatility, beta, volume, rank, sector, market value |
 | Tickers | Veyra's `security_id`, Massive tickers | A map to Alpaca symbols; watch share classes, renames, new listings |
 | Borrow | Assumed | `shortable` and `borrow_status` from Alpaca's asset endpoint before each short |
@@ -208,7 +208,7 @@ These leave out commission on the ETF hedges, and the tiered column assumes exch
 4. **Shadow mode.** Run a full session with orders switched off and check every decision by hand.
 5. **Paper orders on**, for these two.
 6. **Add the news trades:** EV122, EV39, EV12, LL58. They share one feed and bring in shorts.
-7. **LL25 and LL21** once the peer list is settled.
+7. **Not LL25 and LL21** for now (owner's decision). Without them the book makes about 13 trades a session.
 
 Pipe-cleaning does not need all of them; steps 1-5 already test most of the machine.
 
@@ -237,8 +237,9 @@ more than anything paper fills can show.
 
 - **Secrets** live in `.env` (gitignored). Never print or commit them. The owner adds the Alpaca keys there. Keep
   account numbers out of commits: another agent reads this repository on GitHub.
-- **2024-2026 is sealed for research.** The live system needs recent prices for its volatilities and betas. Get the
-  owner's OK for that and log it in `docs/alpha_research/holdout_log.md`. **Never replay the rules over 2024-2026**: it would
+- **2024-2026 is sealed for research.** The live system needs recent prices for its volatilities, betas, volumes and
+  ranks. **The owner approved reading them for these calculations only** (2026-12-22, logged in
+  `docs/alpha_research/holdout_log.md`). **Never replay the rules over 2024-2026**: it would
   spend the last clean test. Do not set `VEYRA_HOLDOUT`, and do not change `config.SEALED_END`.
 - **Do not re-run or re-tune anything on 2022-2023.**
 - **Do not edit** `src/veyra/research/` or the version constants there. Import from it, or copy what you need. Put
@@ -255,10 +256,10 @@ more than anything paper fills can show.
 1. Has Alpaca support answered: are opening- and closing-auction orders allowed on a normal live account, shorts included,
    and would this kind of trading count as "non-retail"?
 2. How much money is planned for live trading? It sets the order size.
-3. Is reading 2024-2026 prices for live volatilities and betas approved?
-4. Peers for LL25 and LL21: leave both trades out for now, use the expired list on paper only, or have research build and test a
-   new list first?
-5. Will this PC stay on from 04:00 to 16:30 New York time, or should it run elsewhere?
+3. Will this PC stay on from 04:00 to 16:30 New York time, or should it run elsewhere?
+
+**Decided on 2026-12-22:** 2024-2026 prices may be read for the daily norms only, never to replay the rules; LL25 and LL21
+stay out for now.
 
 **Before real money**, not now: a small live test of opening auctions (74% of the book's dollars enter there, and paper cannot
 show our effect on the price), how many shorts are hard to borrow, and Alpaca's answers to question 1.
