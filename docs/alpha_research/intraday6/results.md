@@ -235,3 +235,22 @@ NW-02 and CO-10 weren't sent on, FI-06 can't be tested.
   gained 5.6 for 2.5 of extra cost in 2018-21, but only 2.0 for 2.2 in 2012-17. The level of the night trade itself comes from 2020 (37.3) and was negative in 2019.
 - RG-03 is the round's plainest reminder: t 7.7 and every year above 5.5 in 2012-17, nothing afterwards.
 - CO-05 had failed on 2012-2017 and stays out.
+
+## Only where they live (F456): older trades restricted to some names
+
+Small names (lowest third by dollar volume) for news trades, high retail share for the two gap trades. Difference to the same trade in the rest of the names:
+
+| Trade | 2012-17 | 2018-21 | restricted 2018-21 | the rest 2018-21 |
+|---|---|---|---|---|
+| EV122 rating changes, small | +71 (t 6.1) | **+46 (t 3.3)** | 45.4 / 3.3 | -1.1 / -0.4 |
+| EV111 insiders' purchases, small | +52 (t 2.8) | +39 (t 1.6) | 29.4 / 0.7 | -9.7 / -0.3 |
+| EV39 guidance, small | +95 (t 2.7) | +13 (t 0.1) | 57.2 / 0.6 | 44.6 / 2.0 |
+| NE49 over 5% of sales, small | +39 (t 1.4) | -11 (t -0.4) | 18.1 / 0.6 | 29.5 / 3.1 |
+| NE18 results with extras, small | +49 (t 2.0) | -20 (t -0.6) | -19.8 / -0.7 | 0.5 / 0.0 |
+| CF11b 3% down with news, high retail | +77 (t 3.4) | +20 (t 0.6) | 74.2 / 3.1 | 54.0 / 2.6 |
+| NE68 8% down with news, high retail | +77 (t 2.6) | +42 (t 1.2) | 82.9 / 3.3 | 41.2 / 1.7 |
+
+**Both restrictions miss their bars.** Small names pooled +27.0 (t 2.4; 20 at t 2 asked), but only three of five are above 0 (four asked), and it hangs on EV122. Retail pooled +30.3 (t 1.1; 30 at t 2 asked).
+So neither is a rule for our trades. EV122 in small names is real, and isn't news: the book holds it in ranks 1001-2000 already. NE18 made nothing in either part in 2018-21.
+
+The retail split was much clearer inside DG's five deepest gaps (65.9 against -3.9) than here. Why, is being tested (ST-02: public, holders, turnover or the cost of borrowing).
