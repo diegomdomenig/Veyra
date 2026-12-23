@@ -31,3 +31,26 @@ costs (gross), the t-statistic, and the modelled cost. "Ex-6" is the gross resul
 - **All of these fall trades are one bet**: stocks that dropped hard in the session and are bought until the close. Many of their
   trades are the same trades. The most promising form is the one that asks for company: several stocks, best of one
   sector, falling together.
+
+## Reopenings, filings, results, pairs and the open
+
+| Trade | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| NW-01: insider purchase filed during the session, bought a minute later, ranks 1-1000, sold at the close | 21.0 / 5.5 | **35.2 / 2.9** | 606 | 20.5 | 9.1 | **passes** (10; 6 over control: +38.1, t 3.1; ex-6 above 0) |
+| - the same in ranks 1001-2000 (no bar) | 32.2 / 4.9 | 53.9 / 4.3 | 647 | 31.8 | 18.0 | reported beside it |
+| FI-02: the same forms, all ranks, bought in that day's closing auction, sold in the next one | 22.6 / 4.8 | **42.7 / 2.6** | 1,332 | 16.9 | 5.0 | **passes** (10; 8 over twins: +49.6, t 4.0) |
+| - the same, sold at the next open (no bar) | 10.8 / 5.9 | 20.4 / 6.6 | 1,332 | 15.7 | 5.0 | half the gain, much steadier |
+| UD-04: customer jumps on news, supplier has not moved, three sessions, equal weights | 23.2 / 2.1 | **126.0 / 2.2** | 707 | 45.5 | 11.4 | **misses one part** (15 and 5 over the auction entry are met; 3 deviations should beat 2: 74.6 against 83.0) |
+| - the same bought in that day's closing auction | 17.3 / 2.0 | 94.3 / 2.6 | 760 | 42.5 | 5.6 | the cheaper way in; the early entry's lead (31.7) has t 1.2 |
+| FA-03: jump of 3% after a trading halt, faded for 30 minutes | 104.1 / 2.1 | **92.5 / 3.1** | 403 | 16.7 | 29.1 | **passes** (45; 25 over control: +77.5, t 2.7; ex-6 above 0) |
+| EA-01: the results call confirms the day, followed from minute 30 | 32.7 / 5.2 | 5.3 / 0.7 | 1,055 | -3.0 | 10.5 | **fails** (14; ranks 1-1000 over 8) |
+| FH-06r: heavy closing auction not yet repaid, faded from the open to 10:30 | 13.4 / 4.2 | 6.2 / 1.3 | 1,551 | -1.4 | 6.9 | **fails** (8; t over 2) |
+
+- NW-01 is the cleanest result of the round so far: every year positive, both size groups, far above the same bursts without a form.
+  13Ds don't do it (22 trades, -74.3).
+- NW-01 and FI-02 trade the same forms one after the other: 606 shared name-days, daily results correlated 0.32. Together they
+  hold the stock from the minute after the form to the next close.
+- UD-04 is a second look at LL29 (customer and supplier); shared trades are being counted. 2020 and 2021 carry much of it.
+- FA-03: the model's cost is too low here. The tester put the true one near 40, which leaves about 50. It is 100 trades a year.
+- EA-01 is a warning: t 5.2 on 1,789 trades and a control at -3.8 did not save it. The entry at minute 30 had been chosen from
+  several after the first look.
