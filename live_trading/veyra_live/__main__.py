@@ -3,7 +3,8 @@
 ``watch``     the whole day, to be started before the open: builds the norms, runs ``run`` as a
               program of its own and starts it again if it ends early or hangs
 ``run``       today's session, from any time before the close, until after it; ends by itself.
-              Without ``--orders`` it is the shadow mode: everything but the orders is real
+              Without ``--orders`` it is the shadow mode: everything but the orders is real. Without
+              ``--news`` only the insider trades
 ``status``    account, positions and open orders, ours and the broker's
 ``kill``      cancel every order and refuse new ones; ``--flatten`` also closes every position
 ``adopt``     make our book follow the broker where it holds less than we think (closed by hand, by a
@@ -26,12 +27,14 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import guard, norms, prices, report, timing
+from . import decide_news, early, guard, norms, prices, report, timing
 from .broker import Alpaca, Broker, BrokerError
+from .desk import Desk
 from .edgar import Form4Feed
 from .engine import Engine, window
 from .journal import Journal
-from .model import InsiderBuy, Norm, now
+from .model import InsiderBuy, NewsEvent, Norm, now
+from .news import NewsFeed
 from .settings import KILL, LIMITS, LIVE, NY
 from .sim import Sim
 
@@ -39,6 +42,7 @@ log = logging.getLogger("veyra_live")
 
 EVERY = 5  # seconds between rounds
 POLL = 15  # seconds between two looks at EDGAR
+POLL_NEWS = 5  # and at the news
 PENDING = 3  # filings listed but not downloaded: with more than this the picture is not complete
 AFTER = timedelta(minutes=20)  # the session ends for us this long after the close
 PORT = 47_821  # held while the program runs, so that it cannot run twice
@@ -106,6 +110,76 @@ class Filings:
         self._stop.set()
 
 
+class Stories:
+    """The news in a thread of its own, like the filings."""
+
+    def __init__(self, since: datetime, back: datetime, names: dict[str, Norm], by_cik: dict, days: list[date]) -> None:
+        """``back``: results are kept from here on, everything else from ``since``."""
+        self._args, self._back = (since, names, by_cik, days), back
+        self._events: list[NewsEvent] = []
+        self._revised: set[str] = set()
+        self.fresh_at: datetime | None = None
+        self.warning = ""
+        self._stop = threading.Event()
+        threading.Thread(target=self._run, name="news", daemon=True).start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                with NewsFeed(*self._args) as f:
+                    while not self._stop.is_set():
+                        f.poll()
+                        h = f.health()
+                        self._events, self._revised = f.events(self._back), f.revised()
+                        self.warning, self.fresh_at = h.problem() or "", h.last_poll  # last: the rest is there
+                        self._stop.wait(POLL_NEWS)
+            except Exception:  # noqa: BLE001 - goes stale by itself if it lasts
+                log.exception("news")
+                self._stop.wait(POLL)
+
+    def events(self, since: datetime | None = None) -> list[NewsEvent]:
+        return [e for e in self._events if since is None or e.at > since]
+
+    def revised(self) -> set[str]:
+        return self._revised
+
+    def close(self) -> None:
+        self._stop.set()
+
+
+class Early:
+    """``early`` in the broker's symbols, for the desk."""
+
+    def __init__(self, names: dict[str, Norm], etf: dict[str, Norm], session: date) -> None:
+        self.names = {n.security_id: n for n in names.values() if n.member}
+        self.etf, self.day = etf, session
+        self.ticker = {n.symbol: n.ticker for n in names.values()}
+        self.symbol = {t: s for s, t in self.ticker.items()}
+        threading.Thread(target=lambda: early.listing(session), name="listing", daemon=True).start()
+
+    def _call(self, f, symbols, *a) -> dict:
+        return {self.symbol[t]: v for t, v in f([self.ticker[s] for s in symbols], *a).items()}
+
+    def last(self, symbols):
+        return {s: q.price for s, q in self._call(prices.premarket_last, symbols, self.day).items()}
+
+    def dollars(self, keys):
+        x = early.dollars([(self.ticker[s], t) for s, t in keys], self.day)
+        return {(self.symbol[s], t): v for (s, t), v in x.items()}
+
+    def opened(self, symbols):
+        return self._call(early.opened, symbols, self.day)
+
+    def openings(self):
+        return {self.symbol[t]: v for t, v in early.openings_for_fade(self.names, self.etf, self.day).items()}
+
+    def before(self, symbols, minute):
+        return self._call(early.last_before, symbols, self.day, minute)
+
+    def low(self, symbols, minute):
+        return self._call(early.low_before, symbols, self.day, minute)
+
+
 class Market:
     """``prices`` in the broker's symbols."""
 
@@ -132,7 +206,7 @@ class Market:
 
     def recent_volume(self, symbol: str, at: datetime) -> float:
         """Shares a minute over the last half hour of the session."""
-        a = max(at - timedelta(minutes=30), at.replace(hour=9, minute=30, second=0, microsecond=0))
+        a = max(at - timedelta(minutes=30), at.replace(hour=9, minute=31, second=0, microsecond=0))  # not the auction
         m = max((at - a).total_seconds() / 60, 1.0)
         return sum(prices.minute_volume(self.ticker.get(symbol, symbol), a, at).values()) / m
 
@@ -178,7 +252,7 @@ def insist(f, what: str):
             time.sleep(10)
 
 
-def run(shadow: bool) -> None:
+def run(shadow: bool, news: bool = False) -> None:
     """Whatever is missing at the start only stops new trades: what is held must get out all the same."""
     lock = socket.socket()
     try:
@@ -196,7 +270,8 @@ def run(shadow: bool) -> None:
     if today not in cal or now() >= cal[today]:
         return log.info("%s: %s", today, "today's session is over" if today in cal else "not a session")
     days = sorted(cal)
-    j, clock, feed = journal(shadow), Clock(), Filings(window(days[days.index(today) - 1]))
+    i = days.index(today)
+    j, clock, feed = journal(shadow), Clock(), Filings(window(days[i - 1]))
     known = insist(real.assets, "tradable stocks") if shadow else {}
 
     def make() -> Engine:
@@ -208,7 +283,12 @@ def run(shadow: bool) -> None:
             why = f"no norms for today ({type(e).__name__})"
         m = Market(x)
         b = guard.Guard(Sim(m.price, cal, now, j, known) if shadow else real)
-        e = Engine(b, j, feed, m, x, names, today, cal, alert, splits=lambda: splits(j, m, today))
+        desk = None
+        if news and x:
+            etf, back = norms.etfs(today), days[i - 1 - decide_news.REPORTED : i + 1]
+            stories = Stories(window(back[-2]), window(back[0]), x, names, days)
+            desk = Desk(stories, Early(x, etf, today), x, etf, back)
+        e = Engine(b, j, feed, m, x, names, today, cal, alert, desk=desk, splits=lambda: splits(j, m, today))
         if why:
             e.halts["norms"] = why
             e.say(f"{why}: no new trades")
@@ -231,6 +311,8 @@ def run(shadow: bool) -> None:
                     e.halts.pop("clock", None)
                 if feed.warning:
                     e.say(feed.warning, "filings warning")
+                if e.desk and e.desk.feed.warning:
+                    e.say(e.desk.feed.warning, "news warning")
                 e.step(now())
                 (where / "heartbeat").touch()
             except Exception:  # noqa: BLE001 - whatever it was, the next round tries again
@@ -239,10 +321,12 @@ def run(shadow: bool) -> None:
     finally:
         awake(False)
         feed.close()
+        if e.desk:
+            e.desk.feed.close()
         log.info("report: %s", page(j, e.b, today, shadow))
 
 
-def watch(shadow: bool) -> None:
+def watch(shadow: bool, news: bool = False) -> None:
     """Keeps ``run`` alive. All state is in the journal, so it may be stopped at any moment."""
     me, today = [sys.executable, "-m", "veyra_live"], now().astimezone(NY).date()
     where = LIVE / ("shadow" if shadow else "paper")
@@ -261,7 +345,7 @@ def watch(shadow: bool) -> None:
             time.sleep(60)
         while True:
             began = time.time()
-            p = subprocess.Popen([*me, "run", *([] if shadow else ["--orders"])], cwd=cwd, stdout=out, stderr=out)
+            p = subprocess.Popen([*me, "run", *([] if shadow else ["--orders"]), *(["--news"] if news else [])], cwd=cwd, stdout=out, stderr=out)
             while p.poll() is None:
                 time.sleep(5)
                 beat = where / "heartbeat"
@@ -311,6 +395,7 @@ def main() -> None:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     p.add_argument("command", choices=["watch", "run", "status", "kill", "adopt", "release", "report"])
     p.add_argument("--orders", action="store_true", help="send orders to the paper account")
+    p.add_argument("--news", action="store_true", help="also the news trades (EV122, EV39, EV12, LL58)")
     p.add_argument("--flatten", action="store_true")
     p.add_argument("--session", type=date.fromisoformat)
     p.add_argument("--shadow", action="store_true", help="report: of the shadow journal")
@@ -318,9 +403,9 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     if a.command == "run":
-        run(shadow=not a.orders)
+        run(not a.orders, a.news)
     elif a.command == "watch":
-        watch(shadow=not a.orders)
+        watch(not a.orders, a.news)
     elif a.command == "status":
         status()
     elif a.command == "kill":

@@ -107,7 +107,7 @@ def test_the_four_trades():
     seen = [(x.trade, x.side, x.t, x.entry, x.hedge, x.exits[0].days) for x in (a, b, c, d)]
     assert seen == [("EV122", 1, -5, "open", "XLK", 0), ("EV39", 1, -5, "open", "XLK", 1),
                     ("EV12", 1, 15, "market", "SPY", 0), ("LL58", -1, 5, "market", "XLK", 0)]  # fmt: skip
-    assert d.exits[0].at == 60 and not hasattr(c.exits[0], "at")
+    assert d.exits[0].at == 60 and c.exits[0].at is None
     assert rating([ev("rating", side=1)], sector=None).trades[0].hedge == "SPY"
 
 

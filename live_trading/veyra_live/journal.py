@@ -30,7 +30,7 @@ create table if not exists decisions(
   entry text, hedge text, inputs text, made_at text, status text, why text);
 create table if not exists lots(
   id text primary key, decision text references decisions(id), label text, symbol text, side int,
-  hedge text, share real, exit_session text, closed_at text);
+  hedge text, share real, exit_session text, exit_at int, closed_at text);
 create table if not exists orders(
   id text primary key, session text, purpose text, symbol text, side int, qty int, kind text,
   ref_price real, made_at text, status text, filled int default 0, price real, broker_id text,
@@ -58,6 +58,7 @@ class Lot:
     hedge: str
     share: float
     exit_session: date
+    exit_at: int | None  # minutes after 09:30; None: the closing auction
     bought: int  # shares filled on the way in (whatever the side)
     left: int  # shares still held
     entering: int  # shares ordered in, not filled yet
@@ -136,8 +137,8 @@ class Journal:
                 d.id, d.trade, d.symbol, d.security_id, d.session.isoformat(), d.side, d.t, d.entry,
                 d.hedge, json.dumps(d.inputs, default=str), model.now().isoformat(), status, why))  # fmt: skip
             for e, day in zip(d.exits, exits, strict=status == "traded"):
-                self.db.execute("insert into lots values(?,?,?,?,?,?,?,?,null)", (
-                    f"{d.id}/{e.label}", d.id, e.label, d.symbol, d.side, d.hedge, e.share, day.isoformat()))  # fmt: skip
+                self.db.execute("insert into lots values(?,?,?,?,?,?,?,?,?,null)", (
+                    f"{d.id}/{e.label}", d.id, e.label, d.symbol, d.side, d.hedge, e.share, day.isoformat(), e.at))  # fmt: skip
 
     def tidy(self, before: date) -> None:
         """Put aside the lots of earlier sessions that are finished: nothing held, nothing on its way.
@@ -180,7 +181,7 @@ class Journal:
             left = x["bought"] - x["sold"]
             if left or x["entering"]:
                 out.append(Lot(r["id"], r["decision"], r["label"], r["symbol"], r["side"], r["hedge"],
-                               r["share"], date.fromisoformat(r["exit_session"]), x["bought"], left,
+                               r["share"], date.fromisoformat(r["exit_session"]), r["exit_at"], x["bought"], left,
                                x["entering"], x["leaving"],
                                x["cost"] / x["bought"] if x["bought"] else None))  # fmt: skip
         return out

@@ -72,11 +72,13 @@ class Norm:
 
 @dataclass(frozen=True)
 class Exit:
-    """``share`` of the position leaves in the closing auction ``days`` sessions after entry."""
+    """``share`` of the position leaves ``days`` sessions after entry: in the closing auction, or at the market
+    from minute ``at`` after 09:30."""
 
     label: str  # the trade's name in the book: EV110, "EV110 3d", ...
     share: float
     days: int
+    at: int | None = None
 
 
 @dataclass(frozen=True)

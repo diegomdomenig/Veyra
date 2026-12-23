@@ -412,7 +412,8 @@ def test_a_cancel_without_an_answer_is_a_broker_error():
         Alpaca(httpx.MockTransport(f), ("PKTEST", "s")).cancel(State("x", "A", 1, 1, MARKET, "new"))
 
 
-def test_a_long_and_a_short_lot_share_one_hedge(w):
+def both_ways(w, long_leaves, short_leaves):
+    """AAA held long and BBB short, both hedged with XLF."""
     j = w.engine(D).j
 
     def lot(i, sym, side, q, leaves):
@@ -426,13 +427,16 @@ def test_a_long_and_a_short_lot_share_one_hedge(w):
         w.sim.all[o.id] = s
 
     w.at = ny(D, 9, 39)
-    lot("L", "AAA", 1, 500, DAYS[3])
-    lot("S", "BBB", -1, 2000, D)
+    lot("L", "AAA", 1, 500, long_leaves)
+    lot("S", "BBB", -1, 2000, short_leaves)
     w.run(ny(D, 9, 40), ny(D, 9, 50))
     assert held(w)["XLF"] == 150
+
+
+def test_a_long_and_a_short_lot_share_one_hedge(w):
+    both_ways(w, DAYS[3], D)
     w.run(ny(D, 15, 39), ny(D, 16, 5))
-    day(w, X, (9, 20), (9, 40))
-    assert held(w) == {"AAA": 500, "XLF": -250}  # through zero takes until the next morning
+    assert held(w) == {"AAA": 500, "XLF": -250}
 
 
 def test_a_loop_that_lags_the_clock_does_not_miss_the_auction(w):
@@ -460,3 +464,34 @@ def test_a_stock_that_leaves_after_the_closing_orders_takes_its_hedge_along(w):
     assert held(w) == {"AAA": 500, "XLF": -250}  # the rest waits for the auction
     w.run(ny(D, 15, 49), ny(D, 16, 5))
     assert held(w) == {}
+
+
+def test_a_stray_share_on_the_wrong_side_does_not_block_the_hedge(w):
+    night(w)
+    w.journal._enter("stray", D, "fix", "XLF", 251)
+    w.sim.held["XLF"] = 1
+    w.run(ny(D, 10, 1), ny(D, 10, 5))
+    assert held(w) == {"AAA": 500, "XLF": -250}
+
+
+def test_a_hedge_in_the_auction_is_taken_back_when_it_became_wrong(w):
+    both_ways(w, D, D)
+    real = w.sim.submit
+
+    def submit(o):
+        if o.symbol == "BBB" and o.kind == CLOSE:
+            raise Rejected("no")
+        return real(o)
+
+    w.sim.submit = submit  # AAA is in the auction and 250 XLF with it, then BBB goes at the market
+    w.run(ny(D, 15, 39), ny(D, 16, 5))
+    assert held(w) == {}
+
+
+def test_a_trade_that_waits_for_a_price_until_the_close_is_written_down(w):
+    w.engine(D)
+    w.buys.append(buy(ny(D, 15, 0)))
+    w.latest = lambda symbols: {}
+    w.run(ny(D, 15, 1), ny(D, 16, 2))
+    (d,) = w.journal._all("select * from decisions")
+    assert d["status"] == "missed" and held(w) == {}

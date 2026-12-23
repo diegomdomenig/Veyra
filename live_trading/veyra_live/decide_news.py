@@ -44,17 +44,10 @@ HEAVY = 1.5  # LL58: least opening auction over its median
 SSR = 0.9 * (1 + 1e-6)  # Rule 201: this share of the previous close or less
 
 
-@dataclass(frozen=True)
-class ExitAt(Exit):
-    """Leaves at the market from minute ``at`` after 09:30, not in the closing auction."""
-
-    at: int
-
-
 EV122 = (Exit("EV122", 1.0, 0),)
 EV39 = (Exit("EV39", 1.0, 1),)
 EV12 = (Exit("EV12", 1.0, 0),)
-LL58 = (ExitAt("LL58", 1.0, 0, 60),)
+LL58 = (Exit("LL58", 1.0, 0, 60),)
 
 
 class Stale(RuntimeError):
