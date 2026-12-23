@@ -71,20 +71,21 @@ def gapped(D, lvl=0.92, floor=0.0, news=True, top=2000):
     return sides(D, np.where(ok & (N.news(D, -5) == news), -1.0, 0), -5)
 
 
-def clock(D, who="retail", times=4.0, calm=1.5, lo=15, hi=330, top=2000):
+def clock(D, who="retail", times=4.0, calm=1.5, lo=15, hi=330, top=2000, marks=("rbuy", "rsell")):  # fmt: skip
     """A name 8% down now or yesterday, without news of its own: sells of ``who`` in five minutes over
     ``times`` their norm for the time of day (20 sessions; retail: with the other flow balanced), then
     back under ``calm`` within 15 minutes: bought, once a session. ``who`` other than retail: all sells less
-    retail's, two ways of signing (see the fault noted in ``_r4book.flow3``)."""
+    retail's, two ways of signing (see the fault noted in ``_r4book.flow3``) unless ``marks`` names the
+    retail fields signed like the rest (``_flow_clean``)."""
     ok = D.top(top) & (D.pre["pc"] > 5) & ~D.early[:, None]
     yest = np.nan_to_num(L.hist(D, "ret", 1)[:-1]) < -0.08
     f = D.flow
     tot = np.zeros((4, D.D, D.N))
     hot, done, out = np.full((D.D, D.N), -999), np.zeros((D.D, D.N), bool), []
     for k in range(hi // 5):
-        b, s, rb, rs = (np.asarray(f[n][:, k], np.float64) for n in ("buy", "sell", "rbuy", "rsell"))
+        b, s, rb, rs = (np.asarray(f[n][:, k], np.float64) for n in ("buy", "sell", *marks))
         tot += np.nan_to_num(np.stack([b, s, rb, rs]))
-        old = RD._flow_tail(D.year, "rsell", k, k + 1, 20)
+        old = RD._flow_tail(D.year, marks[1], k, k + 1, 20)
         x = rs
         if who != "retail":
             old, x = RD._flow_tail(D.year, "sell", k, k + 1, 20) - old, s - rs
