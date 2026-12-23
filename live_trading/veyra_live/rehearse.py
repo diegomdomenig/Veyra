@@ -12,9 +12,14 @@ in a few sessions the program is off for hours. After each session it checks tha
 - nothing the rules decide was missed (without chaos), and every order for the opening left in time;
 - the broker's positions equal our fills, and our fills equal the lots;
 - what was due to leave has left (in chaos: by the end of the next session that the program sees through);
-- the ETFs held stand against the stocks held.
+- the ETFs held stand against the stocks held;
+- no rule and no step of the engine broke, and (without chaos) no trade waited for anything.
 
 Profits are neither computed nor shown. Exit code 1 if a check fails.
+
+What it cannot show, because the simulated broker and market are kinder: the account's value never moves, so the loss limit of a day
+does not act; every stock can be shorted; auctions fill whole at one price, whatever the size; prices and feeds are never late;
+``run.py`` and the real Alpaca client are not part of it.
 """
 
 from __future__ import annotations
@@ -395,6 +400,10 @@ class Flaky(Sim):
 # --------------------------------------------------------------------------- a session
 
 
+BROKEN = re.compile(r"\b(?!Broker|Connection|Operational)[A-Z][A-Za-z]*Error\b")  # of our code, not of the broker's bad day
+WAITED = re.compile(r"trades (of the session )?wait|no order in|no prices|failed:")
+
+
 def rounds(s: date, busy: bool) -> Iterator[datetime]:
     """Every five seconds, as live, when orders go out; in between three such rounds and a pause."""
     at, end = ny(s, 9, 20), ny(s, 16, 8)
@@ -460,6 +469,8 @@ def session(day: Day, sim: Flaky, path: Path, cal: dict, how: argparse.Namespace
         by[x.symbol] += x.side * x.left
     if {k: v for k, v in by.items() if v} != {k: v for k, v in book.items() if k not in ETFS}:
         wrong.append("lots and book differ")
+    if odd := Counter(x[:200] for x in said if BROKEN.search(x) or (not how.chaos and WAITED.search(x))):
+        wrong.append(f"told: {dict(odd.most_common(5))}")
     due = last_seen if how.chaos else s
     if late := [x.id for x in lots if x.left and x.exit_session <= due]:
         wrong.append(f"should have left: {late[:5]} ({len(late)})")
@@ -474,12 +485,12 @@ def session(day: Day, sim: Flaky, path: Path, cal: dict, how: argparse.Namespace
     trades = Counter(r["trade"] for r in j._all(
         "select trade from decisions where session=? and status='traded'", s.isoformat()))  # fmt: skip
     skips = Counter(f"{r['trade']}: {re.sub(r'[(].*', '', r['why']).strip()}" for r in j._all(
-        "select trade, why from decisions where session=? and status='skipped'", s.isoformat()))  # fmt: skip
+        "select trade, why from decisions where session=? and status in ('skipped', 'missed')", s.isoformat()))  # fmt: skip
     sent = [datetime.fromisoformat(x.submitted) for x in sim.all.values() if x.kind == OPEN and x.submitted[:10] == str(s)]
-    kinds = Counter(x.split(":")[0][:50] for x in said) if not how.chaos else {}
-    line = (f"{s} {dict(status)} {dict(sorted(trades.items()))}, skipped {dict(skips.most_common(8))}, {len(opening)} opening orders"
+    kinds = Counter(re.sub(r"[0-9]+", "#", x.split(":")[0])[:50] for x in said).most_common(6)
+    line = (f"{s} {dict(status)} {dict(sorted(trades.items()))}, not traded {dict(skips.most_common(8))}, {len(opening)} opening orders"
             + (f" from {min(sent):%H:%M:%S} to {max(sent):%H:%M:%S}" if sent else "") + f", {len(j.orders(s))} in all, {len(lost)} too late, "
-            f"{len(held)} positions left, {starts} starts, {len(said)} alerts {dict(kinds) or ''}, slowest round {slow[1] * 1000:.0f} ms "
+            f"{len(held)} positions left, {starts} starts, {len(said)} alerts {dict(kinds)}, slowest round {slow[1] * 1000:.0f} ms "
             f"before the open, {slow[0] * 1000:.0f} ms after")  # fmt: skip
     sim.chaos = how.chaos
     return wrong, line + (", off at the close" if dark else ", off for a while" if off else "")
@@ -511,7 +522,7 @@ def main() -> int:
             i = every.index(day.s)
             short = set(day.y.table.filter("early")["date"].to_list())
             cal = {d: ny(d, 13 if d in short else 16) for d in every[max(i - 45, 0) : i + a.sessions + 15]}
-            sim = Flaky(lambda x: prices["now"].price(x), cal, lambda: NOW[0])
+            sim = Flaky(lambda x: prices["now"].price(x), cal, lambda: NOW[0], capital=a.capital)
             sim.chaos, sim.rng = a.chaos, rng
             print(f"loaded in {time.perf_counter() - t0:.0f} s")
         prices["now"], t1 = day.market, time.perf_counter()

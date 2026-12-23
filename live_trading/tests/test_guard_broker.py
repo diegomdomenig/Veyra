@@ -151,6 +151,94 @@ def test_kill_waits_for_an_auction_that_cannot_be_cancelled_any_more(sim, monkey
     assert all(o.over for o in sim.all.values()) and not sim.held
 
 
+def answers(monkeypatch, answer):
+    """The client in front of a broker that gives ``answer``, or what it makes of each request; and the requests."""
+    seen = []
+
+    def f(r):
+        seen.append(r)
+        return answer(r) if callable(answer) else answer
+
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    return Alpaca(httpx.MockTransport(f), ("PKx", "x")), seen
+
+
+def record(**k):
+    return {"client_order_id": "x", "symbol": "A", "side": "buy", "qty": "5", "time_in_force": "day", "status": "new", "filled_qty": "0",
+            "filled_avg_price": None, "id": "b1", "submitted_at": "2021-03-02T14:39:00.123456789Z", "filled_at": None,
+            "limit_price": None} | k  # fmt: skip
+
+
+@pytest.mark.parametrize("side, kind, want", [(1, "market", ("buy", "day")), (-1, "open", ("sell", "opg")), (-1, "close", ("sell", "cls"))])
+def test_side_and_kind_there_and_back(monkeypatch, side, kind, want):
+    a, seen = answers(monkeypatch, httpx.Response(200, json=record(side=want[0], time_in_force=want[1])))
+    s = a.submit(Order("x", "A", side, 5, kind, 10.0))
+    sent = json.loads(seen[0].content)
+    assert (sent["side"], sent["time_in_force"]) == want and (s.side, s.kind) == (side, kind)
+
+
+def test_a_server_that_fails_has_not_refused(monkeypatch):
+    a, _ = answers(monkeypatch, lambda r: httpx.Response(503) if r.method == "POST" else httpx.Response(200, json=record()))
+    assert a.submit(Order("x", "A", 1, 5, price=10.0)).broker_id == "b1"  # it had arrived
+
+
+def test_a_blocked_account(monkeypatch):
+    good = {"equity": "1", "last_equity": "1", "buying_power": "1", "status": "ACTIVE", "trading_blocked": False, "account_blocked": False,
+            "trade_suspended_by_user": False}  # fmt: skip
+    for bad in ({}, {"status": "X"}, {"trading_blocked": True}, {"account_blocked": True}, {"trade_suspended_by_user": True}):
+        a, _ = answers(monkeypatch, httpx.Response(200, json=good | bad))
+        assert bool(a.account().blocked) == bool(bad)
+
+
+def test_what_can_be_shorted(monkeypatch):
+    x = {"tradable": True, "shortable": True, "easy_to_borrow": True}
+    a, _ = answers(monkeypatch, httpx.Response(200, json=[
+        x | {"symbol": "EASY"}, x | {"symbol": "HARD", "easy_to_borrow": False}, x | {"symbol": "NOW", "borrow_status": "hard_to_borrow"}]))  # fmt: skip
+    assert [k for k, v in a.assets().items() if v.shortable] == ["EASY"]
+
+
+def test_the_calendar_knows_early_closes(monkeypatch):
+    a, _ = answers(monkeypatch, httpx.Response(200, json=[{"date": "2021-03-02", "open": "09:30", "close": "13:00"}]))
+    assert a.sessions(D, D) == {D: datetime(2021, 3, 2, 13, tzinfo=NY)}
+
+
+def test_more_orders_than_one_page(monkeypatch):
+    every = [record(id=f"b{i}", client_order_id=f"o{i}", submitted_at=f"2021-03-02T14:{i // 60:02d}:{i % 60:02d}.5Z") for i in range(700)]
+
+    def page(r):
+        after = datetime.fromisoformat(r.url.params["after"])
+        return httpx.Response(200, json=[o for o in every if datetime.fromisoformat(o["submitted_at"]) > after][:500])
+
+    a, _ = answers(monkeypatch, page)
+    assert len(a.orders(datetime(2021, 3, 2, tzinfo=NY))) == 700
+
+
+def test_a_kill_that_half_worked_is_no_success(monkeypatch):
+    a, _ = answers(monkeypatch, httpx.Response(207, json=[{"status": 200}, {"status": 500}]))
+    with pytest.raises(BrokerError):
+        a.close_all()
+    a, _ = answers(monkeypatch, httpx.Response(200, json={"suspend_trade": False}))
+    with pytest.raises(BrokerError):
+        a.suspend(True)
+
+
+def test_limits_that_only_a_bad_day_reaches(sim, monkeypatch):
+    g = Guard(sim)
+    g.look()
+    g._held["XLF"] = 1150
+    with pytest.raises(Refused, match="position would be"):
+        g.check(Order("a", "XLF", 1, 100, price=100.0))
+    g._held.clear()
+    g._count["AAA"] = guard.MOST_A_NAME
+    with pytest.raises(Refused, match="too many"):
+        g.check(Order("b", "AAA", 1, 1, price=100.0))
+    g._count.clear()
+    monkeypatch.setattr(guard, "MONEY_OLD", 1e9)
+    g._money_at -= guard.MONEY_DEAD + 5
+    with pytest.raises(guard.Blind, match="account"):
+        g.check(Order("c", "AAA", 1, 1, price=100.0))
+
+
 def test_half_an_answer_is_asked_for_again(monkeypatch):
     n = []
 

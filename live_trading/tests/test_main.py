@@ -119,6 +119,29 @@ def test_a_whole_session(w):
     assert "ready" in ready and "norms built this morning" in ready and "Nothing left over" in done and "no links" in ready
 
 
+def test_the_shadow_mode_never_touches_the_account(w, monkeypatch):
+    class Real:
+        """Answers questions, and counts what would change the account."""
+
+        changed = []
+
+        def __getattr__(self, k):
+            if k in ("submit", "cancel", "cancel_all", "close_all", "suspend"):
+                return lambda *a: self.changed.append(k)
+            return getattr(w.sim, k)
+
+    monkeypatch.setattr(R, "Alpaca", lambda *a: Real())
+    monkeypatch.setattr(w, "price", w.px.__getitem__, raising=False)
+    w.trades = [trade(exits=(Exit("X", 1.0, 1),))]
+    for d, held in ((D, 50), (DAYS[2], None)):  # the second day begins with what stands in the shadow journal
+        w.at = ny(d, 9, 5)
+        assert R.run(shadow=True) == 0
+        j = hands.journal(True)
+        assert j.book().get("AAA") == held
+        j.db.close()
+    assert not Real.changed and not w.journal.orders(D) and not w.sim.all
+
+
 def test_the_practice_of_a_day_that_closes_early(w, monkeypatch):
     """In the shadow mode the openings are decided and simulated; with orders nothing is opened."""
     monkeypatch.setitem(SESSIONS, D, ny(D, 13, 0))

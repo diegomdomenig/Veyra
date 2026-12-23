@@ -47,6 +47,9 @@ that failed in the morning and were not tried again.
 - News after a long weekend: a list of 8-Ks with a gap at its start stops the news trades of that day.
 - Purchases under a 10b5-1 plan are treated like any other, as in the tested rule. The 5% cap on the auction's volume is per stock here and per trade in the backtest.
 - The table of the shared universe has to be made again within about 11 months.
+- Guards that no test covers: the age of the broker's picture, more than five differing names, buying power less what is still to be bought (`engine.py`); doubtful
+  current prices, the age of a call (`strategy.py`); links and tables taken up during the session (`run.py`); at least two time servers (`timing.py`); `evening.py`.
+- What a rehearsal cannot show stands at the top of `rehearse.py`. Before the evening of 23 December "all checks passed" did not notice a rule that crashed.
 
 ## 1. Verdict
 

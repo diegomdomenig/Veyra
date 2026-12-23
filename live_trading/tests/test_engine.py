@@ -469,7 +469,7 @@ def test_a_missed_exit_leaves_on_the_next_session(w):
 
 def test_an_early_close_opens_nothing_and_leaves_at_the_market(w, monkeypatch):
     x = DAYS[4]
-    w.trades = [trade(exits=IN3), trade("BBB", session=x)]
+    w.trades = [trade(exits=IN3), trade("BBB", session=x), trade("CCC", entry="market", t=30, session=x)]
     w.day()
     monkeypatch.setitem(SESSIONS, x, ny(x, 13, 0))
     w.engine(x)
@@ -550,6 +550,30 @@ def test_an_impossible_gap_is_a_wrong_reference_price(w):
     w.engine()
     w.run(ny(D, 9, 20), ny(D, 9, 40))
     assert w.decisions()["T-AAA"][0] == "skipped" and w.held == {}
+
+
+def test_a_price_far_above_the_norms_is_one_too(w):
+    w.px["AAA"] = 110.0
+    w.trades = [trade()]
+    w.day()
+    assert "wrong" in w.decisions()["T-AAA"][1] and w.held == {}
+
+
+def test_what_cannot_be_judged_is_skipped_alone(w):
+    w.trades = [trade(exits=IN3), trade("BBB", exits=IN3), trade("CCC", exits=IN3), trade("DDD", exits=IN3)]
+    w.sim.known = w.sim.known | {"AAA": Asset("AAA", False, False)}
+    w.sim.held["CCC"] = 7  # nobody knows where it is from
+    found = w._found
+
+    def unknown(entry):
+        x = found(entry)
+        return replace(x, volume=x.volume | {"BBB": float("nan")})
+
+    w._found = unknown
+    w.day()
+    why = {k: v[1] for k, v in w.decisions().items()}
+    assert why == {"T-AAA": "not tradable", "T-BBB": "normal volume unknown", "T-CCC": "our book and the broker differ in this stock", "T-DDD": ""}
+    assert w.held["DDD"] == 20 and w.held["CCC"] == 7 and set(w.e.odd) == {"CCC"}
 
 
 def test_a_journal_of_an_earlier_version_is_not_written_to(tmp_path):

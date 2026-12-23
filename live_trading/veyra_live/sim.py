@@ -29,8 +29,9 @@ class Sim:
 
     def __init__(self, price: Callable[[str], float], sessions: dict[date, datetime],
                  clock: Callable[[], datetime], journal: Journal | None = None,
-                 known: dict[str, Asset] | None = None):  # fmt: skip
+                 known: dict[str, Asset] | None = None, capital: float = CAPITAL):  # fmt: skip
         """``known``: what :meth:`assets` answers, the real broker's list on a shadow day."""
+        self.capital = capital
         self.known = known or {}
         self.price, self._sessions, self._clock = price, sessions, clock
         self.held: dict[str, int] = dict(journal.book()) if journal else {}
@@ -80,7 +81,7 @@ class Sim:
         return bool(shut and sent < shut <= at)
 
     def account(self) -> Account:
-        return Account(CAPITAL, CAPITAL, 4 * CAPITAL, self.halted)
+        return Account(self.capital, self.capital, 4 * self.capital, self.halted)
 
     def clock(self) -> datetime:
         return self._clock()
