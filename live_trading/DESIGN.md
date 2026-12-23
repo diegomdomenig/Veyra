@@ -135,7 +135,7 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 
 | Command | When |
 |---|---|
-| `start` | For Windows' task scheduler, every few minutes: starts `watch` without a window if there is a session and it is not running. The commands to register it are in `supervise.py`; not registered yet |
+| `start` | For Windows' task scheduler, every few minutes: starts `watch` without a window if there is a session and it is not running. Registered as "Veyra start" (from 28 December 2026, 07:00 to 20:00, with `--orders`) and "Veyra prepare" (daily 20:35); how, stands in `supervise.py` |
 | `watch` | By 09:00 New York time. Copies the program to `data/live/code/` and runs that copy, so that edits here do not reach a running session; builds the norms, runs the session, starts it again if it stops or hangs. Without `--orders` nothing goes to Alpaca (shadow day) |
 | `prepare` | In the evening after 20:30: the norms of the next session, in case the morning's cannot be built, then links and tables. Runs until about 22:30 |
 | `weights` | After research has solved the new quarter's weights, before its first session. Until then the old ones stay in force |

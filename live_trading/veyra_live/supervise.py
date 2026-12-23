@@ -3,7 +3,8 @@
 Nothing here needs the engine, the feeds or the norms to load: a mistake there must still reach the owner's phone. All
 state is in the journal, so ``watch`` and what it watches may be stopped and started at any moment.
 
-Two scheduled tasks for the owner to register once, in a PowerShell window of the user who trades (no administrator).
+Two scheduled tasks, registered on 23 December 2026 on the owner's word, "Veyra start" with its first run on 28 December. This is
+how to make them again, in a PowerShell window of the user who trades (no administrator).
 The times are this PC's: they take it to be on New York time. ``start`` and ``prepare`` look at New York's clock
 themselves and do nothing at a wrong hour, so on another time zone only the hours below have to move::
 
