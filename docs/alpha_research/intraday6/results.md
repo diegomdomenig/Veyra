@@ -173,3 +173,16 @@ ET-02 (bond deals of the morning) had failed on 2012-2017 already and did again 
 TR-10, following the 14:00-14:30 move of seven funds through the Chair's press conference: 9.7 / 0.8 on 93 trades (28 days at most) in 2018-21, -15 without the six
 best days. **Fails** (10; above cost without its best days). ET-10 (large stocks outside the index as a jury on SPY) had failed on 2012-2017; 3.6 / 1.8 in
 2018-21, with index members doing the same (3.2).
+
+## The neighbour's evening at the giant's price (BG-03)
+
+Silent stocks of ranks 1-200 beside a company with results or another strong overnight event, bought or sold its way in the opening auction, against SPY.
+
+| | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| Out in the closing auction (decides) | 7.7 / 3.0 | **7.5 / 2.0** | 2,814 | 4.2 | 3.7 | **passes** (4.5 at t 1.5; 3 over its control: +11.5, t 2.6) |
+| Out at 10:30 | 6.4 / 3.5 | **8.8 / 3.3** | 2,814 | 6.5 | 5.3 | **passes** (above 0 and above its control: +8.9, t 2.8) |
+| Control: giants of the sector without a link, to the close | -1.3 / -0.7 | -3.9 / -1.2 | 11,297 | -6.9 | 4.0 | |
+
+It adds little to NE60: on the 1,701 trades NE60 doesn't hold on the same side it made 4.3 (t 0.9) at 3.6 to the close and 6.6 (t 2.0) at 5.3 to 10:30 in 2018-21, just
+above cost; on the 1,113 shared ones 12.5 and 12.3. Its use: both signals agreeing is better than either alone. The other four ideas of that batch (FH-05, OF-09, FH-08, FH-09) died on 2012-2017.
