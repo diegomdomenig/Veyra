@@ -407,8 +407,9 @@ def test_a_filing_that_never_comes_is_given_up_and_reported(server, feed):
 # --------------------------------------------------------------------------- gaps
 
 
-def test_edgar_closed_on_a_session_is_no_gap(server, feed):
+def test_edgar_closed_on_a_session_is_no_gap(server, feed, monkeypatch):
     """As on 24 December 2024 and 2025: the exchange was open, and there is no index."""
+    monkeypatch.setattr(edgar, "CLOSED", set())  # nobody told us
     since = datetime(2026, 12, 23, 15, 59, tzinfo=NY)
     server.index["20261223"] = []
     server.now = datetime(2026, 12, 25, 8, tzinfo=NY).astimezone(UTC)
@@ -582,6 +583,7 @@ def test_the_list_of_all_forms_is_read_once_a_minute(server):
 @pytest.mark.parametrize(("day", "want"), [
     (date(2026, 11, 11), True), (date(2026, 10, 12), True), (date(2028, 11, 10), True), (date(2029, 11, 12), True),
     (date(2026, 10, 5), False), (date(2026, 11, 12), False), (date(2026, 12, 26), True), (date(2026, 12, 23), False),
+    (date(2026, 12, 24), True),
 ])  # fmt: skip
 def test_days_on_which_edgar_is_closed(day, want):
     assert edgar.shut(day) == want

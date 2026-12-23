@@ -442,16 +442,21 @@ def due(day: date) -> datetime:
     return datetime.combine(day, clock(22, 15), tzinfo=NY)
 
 
+# Closed by order of the President, on days when the exchange is open: announced a week or two before on
+# sec.gov/submit-filings/edgar-news-announcements. To be looked at every December.
+CLOSED = {date(2024, 12, 24), date(2025, 12, 24), date(2025, 12, 26), date(2026, 12, 24)}
+
+
 def shut(day: date, sessions: Collection[date] = ()) -> bool:
-    """Whether EDGAR is known to be closed: at weekends and on federal holidays, two of which are sessions."""
+    """Whether EDGAR is known to be closed: at weekends, on federal holidays, two of which are sessions, and ``CLOSED``."""
     columbus = day.month == 10 and day.weekday() == 0 and 8 <= day.day <= 14
     veterans = day.month == 11 and (day.day == 11 or (day.day, day.weekday()) in ((10, 4), (12, 0)))
-    return day.weekday() > 4 or columbus or veterans or bool(sessions) and day not in sessions
+    return day.weekday() > 4 or day in CLOSED or columbus or veterans or bool(sessions) and day not in sessions
 
 
 def no_index(day: date, sessions: Collection[date]) -> bool:
-    """What it means that a finished day has no index: True if EDGAR was closed, False if it is late. By order of the President
-    EDGAR also closed on 24 December 2024 and on 24 and 26 December 2025, which no calendar knows in advance."""
+    """What it means that a finished day has no index: True if EDGAR was closed, False if it is late. After ``NO_INDEX`` it was
+    closed on a day that ``CLOSED`` does not know."""
     if shut(day, sessions):
         return True
     if now() - due(day) < NO_INDEX:
