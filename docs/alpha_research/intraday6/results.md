@@ -325,3 +325,21 @@ Trades opened during the day on a results call or an insider's form, kept over n
 
 One part of three is missed, and it is the part LW-01 is weak in as well: shorts made nothing in 2020 and 2021. It isn't a new trade (every call ticket has LW-01's signal, the insiders' night is FI-02's), but it says
 again, on trades chosen in another way, that the night after a call goes on and the night after an early-morning one doesn't. In practice: don't sell at the close what LW-01 or FI-02 buys that evening.
+
+**Triggers of the fall trades.** A stray print could also fake the touch that sets a trade off. For FA-04, SH-02, PF45 in a crowd and PX-06's repair, the clean tape reached the level in all but 0.1% of 19,700 trades. They stand.
+
+## Resting orders, minute by minute (F414-F418)
+
+New fill rule: the minute *and* the clean tape must trade through the limit by a cent and 2 bp, on entry and on exit. On 2012-2017 it takes LL77 from 7.1 to 2.6 in ranks 1-200 and from 3.8 to 0.2 in ranks 201-1000. So most of what
+resting orders seemed to earn in earlier rounds was the simulation. Nine ideas under this rule (gross / t / cost, 2012-2017):
+
+| Idea | Trade | Control | |
+|---|---|---|---|
+| PX-05: rest in the busy one of two look-alikes, at the quiet one's price | 11.0 / 3.7 / 4.0 | 5.8 and 6.7 | sent on to 2018-2021 |
+| PX-15: rest where one cent is small | 3.7 / 3.7 / 3.4 | 0.7 | dead (its repair, 5.2 at 2.3, lost in 2015-17) |
+| PX-10: no order when the closest stocks move the same way | 1.6 / 2.7 / 3.5 | vetoed -1.1 | the veto works (t 3.7), the trade is below its cost |
+| WC-04: stocks with a hole and a spike today, both refilled | 2.4 / 1.2 / 3.7 | 3.2 | dead |
+| LD-01: only stocks well explained by their neighbours | -3.1 / -1.9 / 3.8 | 5.3 | dead, wrong sign |
+| FA-05: only when the stock came to our order, not the order to the stock | -0.3 / -0.3 / 3.4 | -1.0 | dead |
+| RG-05: only while the index stands still | 1.0 / 1.1 / 3.4 | 4.1 | dead, wrong sign |
+| PX-07: the afternoon after a stormy morning | 0.5 / 0.5 / 3.6 | -0.5 | dead |
