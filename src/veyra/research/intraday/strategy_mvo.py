@@ -1,7 +1,7 @@
 """The intraday strategy with its alphas weighted by a rolling mean-variance optimisation (owner's request, 2026-12-23).
 
 ``python -m veyra.research.intraday.strategy_mvo past`` runs all of ``PLANS`` on 2012-2023 with the holdout closed;
-``... all <plan> ...`` runs the named ones to the end of the data (open mode, committed code).
+``... all <plan> ...`` runs the named ones to the end of the data (open mode, committed code). ``small`` in front of either: the same at $100,000.
 
 **How.** Every trade is first sized by its stock's volatility, as in ``strategy``. On the first session of a quarter each alpha gets a multiplier m on
 that size, from the net profit by session of the ``years`` before (up to the session before, of every alpha alone and at full size, so that
@@ -23,6 +23,10 @@ result hangs on a setting, or a control:
 **Seen on 2012-2023, before 2024-2026 was opened** (all plans, 17 with the present one): no plan is clearly better. Net Sharpe 2014-2021 / 2022-2023: as it is 6.05 / 6.92,
 ``mvo`` 6.07 / 6.94, half way 6.20 / 7.12, risk only 5.72 / 6.95; look-backs of one to five years and solves every one to twelve months lie between 5.84 and 6.14, and 6.38 and 7.26.
 On 2024-2026 all plans are run; ``mvo`` is the one that counts, whatever the others show.
+
+**Seen on 2024-2026:** ``mvo`` 4.61 against 4.50 as it is (t of the difference 0.5). At $1M a large multiplier often can't be used: UD-03 at 3 trades only a tenth more, because of what its auctions
+take and of the $25,000. So ``small`` was added afterwards: the owner starts with $100,000, where a trade is a tenth as large. In the units of the $1M book the market then takes ten times as much, a trade may grow to
+three units, and a name holds three. Costs per dollar stay those of $25,000, which is too much rather than too little.
 
 These years helped to choose the alphas, and 2024-2026 took seven out: every plan here is compared with the strategy as it is, on equal terms.
 """
@@ -49,6 +53,7 @@ from veyra.research.intraday import strategy as ST
 C = pl.col
 NAMES = list(ST.NAMES)
 RISK = B.Rules(risk=True)
+SMALL = B.Rules(risk=True, name=75_000.0)
 FREE = B.Rules(risk=True, cap=1e6, name=1e12)
 
 
@@ -134,19 +139,19 @@ def path(net: pl.DataFrame, usd: pl.DataFrame, p: Plan) -> pl.DataFrame:
     return pl.DataFrame({"date": net["date"]} | {k: out[:, i] for i, k in enumerate(NAMES)})
 
 
-def weighted(x: pl.DataFrame, w: pl.DataFrame) -> pl.DataFrame:
-    """The trades with the multiplier of their session in ``weight``; none grows over $25,000."""
+def weighted(x: pl.DataFrame, w: pl.DataFrame, most: float = 1.0) -> pl.DataFrame:
+    """The trades with the multiplier of their session in ``weight``; none grows over ``most`` x $25,000."""
     m = w.unpivot(index="date", variable_name="trade", value_name="m").rename({"date": "session"})
     part = (0.02 / C("sigma").fill_null(x["sigma"].mean())).clip(0.2, 1.0) * pl.when(C("trade").is_in(B.HALF)).then(0.5).otherwise(1.0)
     x = x.join(m, on=["session", "trade"], how="left", maintain_order="left")
-    return x.with_columns(weight=C("weight") * pl.min_horizontal(C("m"), 1 / part)).drop("m")
+    return x.with_columns(weight=C("weight") * pl.min_horizontal(C("m"), most / part)).drop("m")
 
 
-def run(name: str, folder) -> dict:
+def run(name: str, folder, small: bool = False) -> dict:
     x, marks = (pl.read_parquet(folder / f"{f}.parquet") for f in ("trades", "marks"))
     net, usd = (pl.read_parquet(folder / f"alone_{f}.parquet") for f in ("net", "usd"))
     w = path(net, usd, PLANS[name])
-    z = B.sizes(weighted(x, w), RISK)
+    z = B.sizes(weighted(x, w, 3.0), SMALL) if small else B.sizes(weighted(x, w), RISK)
     p = B.pnl(z, marks)
     d = z.group_by(date=C("session")).agg(C("usd").sum())
     d = net.select("date").join(d, on="date", how="left").fill_null(0.0).sort("date")
@@ -159,7 +164,7 @@ def run(name: str, folder) -> dict:
     return {"plan": name, "file": f}
 
 
-def prepare(past: bool):
+def prepare(past: bool, small: bool = False):
     """Trades, their marks, and every alpha alone at full size."""
     if past:
         x = pl.concat([H._past(k).with_columns(trade=pl.lit(k)) for k in NAMES])
@@ -168,6 +173,8 @@ def prepare(past: bool):
     else:
         H._open()
         x, folder = ST.load(), ST.ROOT / "mvo"
+    if small:
+        x, folder = x.with_columns(C("frac") * 10), folder.with_name("mvo_small")
     folder.mkdir(parents=True, exist_ok=True)
     m = B.marks(x)
     z = B.sizes(x, FREE)
@@ -184,12 +191,12 @@ def spans(past: bool) -> dict[str, tuple[int, int]]:
     return s if past else s | {"2024-26": (H.YEARS[0], H.YEARS[-1])}
 
 
-def main(past: bool, names: list[str]) -> None:
+def main(past: bool, names: list[str], small: bool = False) -> None:
     t0 = time.time()
-    folder = prepare(past)
+    folder = prepare(past, small)
     print(f"prepared in {time.time() - t0:.0f} s", flush=True)
     with ProcessPoolExecutor(6) as ex:
-        got = list(ex.map(run, names, [folder] * len(names)))
+        got = list(ex.map(run, names, [folder] * len(names), [small] * len(names)))
     base = pl.read_parquet(folder / "daily_as_it_is.parquet")["net"].to_numpy() / B.CAPITAL
     rows = []
     for q in got:
@@ -215,4 +222,7 @@ def main(past: bool, names: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] == "past", sys.argv[2:] or list(PLANS))
+    a = sys.argv[1:]
+    small = a[0] == "small"
+    a = a[small:]
+    main(a[0] == "past", a[1:] or list(PLANS), small)
