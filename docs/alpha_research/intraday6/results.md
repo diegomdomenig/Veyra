@@ -40,6 +40,8 @@ costs (gross), the t-statistic, and the modelled cost. "Ex-6" is the gross resul
 | - the same in ranks 1001-2000 (no bar) | 32.2 / 4.9 | 53.9 / 4.3 | 647 | 31.8 | 18.0 | reported beside it |
 | FI-02: the same forms, all ranks, bought in that day's closing auction, sold in the next one | 22.6 / 4.8 | **42.7 / 2.6** | 1,332 | 16.9 | 5.0 | **passes** (10; 8 over twins: +49.6, t 4.0) |
 | - the same, sold at the next open (no bar) | 10.8 / 5.9 | 20.4 / 6.6 | 1,332 | 15.7 | 5.0 | half the gain, much steadier |
+| UD-02: takeover morning (opens 10% up, then moves under 0.6% from 10:00 to 10:30), bought at 10:30, sold at the close | 17.2 / 4.6 | **31.1 / 3.9** | 83 | 17.1 | 14.9 | **passes** (8; 6 over the same names 20 sessions later: +32.6, t 3.8) |
+| - the same, held to the third close | 27.2 / 2.4 | 50.9 / 4.4 | 83 | 32.7 | 14.9 | meets its line (median 34.2 against 7.0) |
 | UD-04: customer jumps on news, supplier has not moved, three sessions, equal weights | 23.2 / 2.1 | **126.0 / 2.2** | 707 | 45.5 | 11.4 | **misses one part** (15 and 5 over the auction entry are met; 3 deviations should beat 2: 74.6 against 83.0) |
 | - the same bought in that day's closing auction | 17.3 / 2.0 | 94.3 / 2.6 | 760 | 42.5 | 5.6 | the cheaper way in; the early entry's lead (31.7) has t 1.2 |
 | FA-03: jump of 3% after a trading halt, faded for 30 minutes | 104.1 / 2.1 | **92.5 / 3.1** | 403 | 16.7 | 29.1 | **passes** (45; 25 over control: +77.5, t 2.7; ex-6 above 0) |
@@ -50,6 +52,8 @@ costs (gross), the t-statistic, and the modelled cost. "Ex-6" is the gross resul
   13Ds don't do it (22 trades, -74.3).
 - NW-01 and FI-02 trade the same forms one after the other: 606 shared name-days, daily results correlated 0.32. Together they
   hold the stock from the minute after the form to the next close.
+- UD-02 is new, small and steady: every year positive in both periods, but only 20 to 30 mornings a year. The model's cost is that of
+  the stock before the deal; ten such mornings with quotes suggest about 4.
 - **NW-01 and FI-02 are not new trades.** They trade the forms of EV110, which is in the book and had its 2022-2023 check
   (bought a minute after the form: to the close, and three sessions). New are the cleaner list of forms (no plans, late forms,
   off-market prices or duplicates), the size limit that lets the trade pay its cost, and the entry in the closing auction, which
