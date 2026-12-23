@@ -50,6 +50,12 @@ costs (gross), the t-statistic, and the modelled cost. "Ex-6" is the gross resul
   13Ds don't do it (22 trades, -74.3).
 - NW-01 and FI-02 trade the same forms one after the other: 606 shared name-days, daily results correlated 0.32. Together they
   hold the stock from the minute after the form to the next close.
+- **NW-01 and FI-02 are not new trades.** They trade the forms of EV110, which is in the book and had its 2022-2023 check
+  (bought a minute after the form: to the close, and three sessions). New are the cleaner list of forms (no plans, late forms,
+  off-market prices or duplicates), the size limit that lets the trade pay its cost, and the entry in the closing auction, which
+  saves the spread. They would replace EV110's rules, not stand beside them.
+- **EV60 turned round (f424) is settled already:** it had its one look at 2022-2023 in the second batch and did not hold
+  (3.3, t 0.2). Whatever f424 shows for 2018-2021, it is not a candidate.
 - UD-04 is a second look at LL29 (customer and supplier); shared trades are being counted. 2020 and 2021 carry much of it.
 - FA-03: the model's cost is too low here. The tester put the true one near 40, which leaves about 50. It is 100 trades a year.
 - EA-01 is a warning: t 5.2 on 1,789 trades and a control at -3.8 did not save it. The entry at minute 30 had been chosen from
