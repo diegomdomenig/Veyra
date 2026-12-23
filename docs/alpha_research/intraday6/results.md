@@ -186,3 +186,25 @@ Silent stocks of ranks 1-200 beside a company with results or another strong ove
 
 It adds little to NE60: on the 1,701 trades NE60 doesn't hold on the same side it made 4.3 (t 0.9) at 3.6 to the close and 6.6 (t 2.0) at 5.3 to 10:30 in 2018-21, just
 above cost; on the 1,113 shared ones 12.5 and 12.3. Its use: both signals agreeing is better than either alone. The other four ideas of that batch (FH-05, OF-09, FH-08, FH-09) died on 2012-2017.
+
+## Filings nobody has read yet (FI-13, FI-07)
+
+**FI-13, the missing cash flow table.** The earnings release had no cash flow statement; the 10-Q or 10-K brings it 10 to 75 days later, during the session. C is the quarter's
+operating cash flow less net income, less the same a year before, over assets. Worst fifth of the last 250 reports: short in that day's closing auction; best fifth: long;
+three sessions, sector hedge.
+
+| | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| Both fifths, no table in the release | 61.4 / 5.0 | **55.1 / 2.3** | 130 | 22.7 | 5.4 | **passes** (20; each side above 0; 10 over its control: +57.7, t 2.2) |
+| - worst fifth, short | 46.2 / 3.4 | 49.2 / 1.5 | 74 | -5.5 | 5.8 | above 0 |
+| - best fifth, long | 77.8 / 3.3 | 62.9 / 1.8 | 56 | 10.9 | 5.4 | above 0 |
+| Control: the release had the table | 14.5 / 1.2 | -2.6 / -0.1 | 247 | -25.2 | 5.4 | |
+
+All ten years are positive (2012-21: 59.6, t 5.3, 544 trades). It is the clearest case so far of "known, but nobody has looked". It is small: about 30 trades a year now, as more
+companies print the table in the release. Ranks 501-1000 lost in 2018-21 (-35.5), the rest didn't. The form with both fifths was added after the first look at 2012-2017.
+
+**FI-07, an officer's sale of $5m or more outside a plan**, short from the next opening auction, three sessions, ranks 1-1000: 15.4 / 2.8, then **18.1 / 1.8 at 5.3** (906 trades, ex-6 7.5;
+2018 -7.0). It **passes** its bar (10; 8 above sales under a plan: +41.2, t 2.5). Sales under a plan are the wrong side to short (0.8, then -23.1). It is EV117 with a cheaper entry, so it
+would replace that entry. Forms of the session, from the closing auction: 11.3 / 1.4, then 29.3 / 2.1 (181 trades), reported only.
+
+NW-02 and CO-10 weren't sent on, FI-06 can't be tested.
