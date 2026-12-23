@@ -105,3 +105,24 @@ The split by the share of retail trades in the 20 sessions before was found on 2
 
 It met its line (30 between top and bottom, bottom under 15). Twins without a gap show nothing of the kind. Open: the reason (the tester's story failed), the
 borrow fee, which may be highest in exactly these stocks, and jumps against a short position (worst trade -40%).
+
+## The company's last word came today (LW-01)
+
+Results came out or the results call was held between the late evening before and 15:40, and the stock moved more than one normal day (sector taken
+off): the move is followed from the closing auction to the next opening auction. **2012-17: 12.0 / 15.4 at 3.7. 2018-21: 14.7 / 11.3 at 3.8**
+(11,000 trades, ex-6 13.6, every year of ten positive). It meets every part of its bar: 7 gross; 5 over names of which only others spoke (+7.4, t 3.1);
+ranks 1-1000 over cost (9.8, t 5.3); results of the evening before not above zero (-5.1). It is the best result of the round.
+
+| | 2012-17 long | short | 2018-21 long | short |
+|---|---|---|---|---|
+| Results or a call today | 10.3 / 8.5 | 14.4 / 11.8 | 22.3 / 10.3 | 3.0 / 1.0 |
+| Results the evening before, no call today | -10.0 / -6.6 | 5.7 / 4.0 | -10.2 / -3.6 | 4.9 / 1.6 |
+| Somebody else's word only | 2.1 / 1.8 | 4.1 / 3.2 | 9.7 / 3.5 | 3.7 / 1.7 |
+| No word at all | -0.3 / -0.4 | 1.3 / 2.2 | not priced | |
+
+- It is not the general rise of stocks over night: risers without news earned nothing on 2012-2017.
+- The short side stopped working in 2020 and 2021 (-15.2, -4.3). Whether to trade it is a decision, not a finding.
+- The bigger the day's move, the more: 6.0 / 15.3 / 19.2 / 21.3 for 1-1.5, 1.5-3, 3-5 and over 5 deviations.
+- Winners whose results came the evening *before* fall back over the next night, about 10 in both periods. That side was read only after
+  both periods had been seen, so it needs its own check.
+- It contains EA-04 repaired and would replace it. It shares 69% of its trades with NE59, an older and wider trade that is not in the book.
