@@ -4,7 +4,7 @@
 
 const IB = {
   data: null, loading: false, error: null,
-  key: "vol",        // vol | equal
+  key: "tilt",       // tilt | vol | equal
   range: "all",      // all | is | cf | ho
   avg: 21,           // activity charts: trailing mean over this many sessions
   alpha: "L-04", sort: "ret", desc: true,
@@ -28,7 +28,7 @@ async function ibLoad() {
   }
 }
 function ibRoute(parts) {
-  if (["vol", "equal"].includes(parts[0])) IB.key = parts[0];
+  if (["tilt", "vol", "equal"].includes(parts[0])) IB.key = parts[0];
   if (IB_SPAN[parts[1]]) IB.range = parts[1];
   if (parts[2]) IB.alpha = decodeURIComponent(parts[2]);
 }
@@ -67,6 +67,7 @@ function renderIB(main) {
     h("p", {}, `${st.alphas.length} intraday alphas in one book of ${ibMoney(K)}. Backtest, ${fmt.date(D.first)} to ${fmt.date(D.last)}.`),
     h("p", { class: "r2-note", html:
       "<b>How it trades.</b> Each alpha waits for its own trigger, buys or shorts the stock, hedges with a sector fund and leaves by a fixed rule, mostly the same day. " +
+      "A position is $25k, less in volatile stocks, times its alpha's weight: every quarter alphas that did better over the last two years get more, up to double. " +
       "Open stock positions never exceed the capital; when more is asked for, all orders of that minute shrink alike. <b>Net</b> is after modelled spread, price impact, borrow and hedge costs." }),
     h("p", { class: "r2-note", html:
       "<b>How far to trust it.</b> The alphas were found on 2012-21 and chosen on 2022-23. Seven of the first 22 were removed after looking at 2024-26, so no period here is an untouched test. " +
@@ -175,12 +176,13 @@ function ibAlphas(D, st, main, i0, i1) {
     ["t, 2024-26", "t_ho", (r) => r.ho.t, (v) => fmt.n(v, 1), "How sure the 2024-26 edge is; above 2 is unlikely to be luck"],
     ["Cost", "cost", (r) => r[R].cost, (v) => fmt.n(v, 1), "Modelled cost, basis points per dollar traded"],
     ["Win rate", "hit", (r) => r[R].hit, (v) => fmt.pct(v, 0), "Share of trades with a gross profit"],
+    ...(st.alphas[0].weights ? [["Weight now", "weight", (r) => r.weights[r.weights.length - 1], (v) => fmt.n(v), "Multiplier on the position size this quarter; 1 is neutral, 0.5 to 2 is possible"]] : []),
     ["Order", "size", (r) => r[R].size, ibMoney, "Average dollars a trade in this book"],
     ["Net a year", "ret", (r) => (r[R].ret == null ? null : r[R].ret * K), ibMoney, "Net profit a year in this book"],
     ["Share", "share", (r) => (tot > 0 ? r[R].ret / tot : null), (v) => fmt.pct(v, 0), "Part of the strategy's net profit"],
     ["Net Sharpe", "sharpe", (r) => r[R].sharpe, (v) => fmt.n(v), "Of its daily net profit in this book"],
   ];
-  const by = cols.find((c) => c[1] === IB.sort) || cols[8];
+  const by = cols.find((c) => c[1] === IB.sort) || cols.find((c) => c[1] === "ret");
   const rows = [...st.alphas].sort((a, b) => ((by[2](b) ?? -1e9) - (by[2](a) ?? -1e9)) * (IB.desc ? 1 : -1));
   const one = st.alphas.find((r) => r.trade === IB.alpha);
   const pick = (r) => { IB.alpha = r.trade; ibHash(); renderIB(main); };
@@ -229,7 +231,7 @@ function ibCosts(D, st) {
     ...[5, 10].map((b) => [`${st.label}, ${b} bp more on every trade`, (p) => cells(st.stats[p]?.["plus" + b]), false]),
   ];
   return h("div", { class: "card" }, h("h2", {}, "Position size and higher costs"),
-    h("p", { class: "sub" }, "By volatility: $25k, but less in stocks that move more than 2% a day, down to $5k. Equal dollars: $25k each. Most of the money enters in auctions, whose real cost only live orders can show."),
+    h("p", { class: "sub" }, "Volatility: $25k, but less in stocks that move more than 2% a day, down to $5k. Alpha weights: that size times 0.5 to 2, never over $25k, set each quarter half way between 1 and the best mean-variance mix of the last two years. Equal dollars: $25k each. Most of the money enters in auctions, whose real cost only live orders can show."),
     h("div", { style: "overflow-x:auto" }, h("table", { class: "list r2" },
       h("thead", {}, h("tr", {}, h("th", { class: "grp" }, ""), span.map(([, t]) => h("th", { class: "grp", colspan: 3 }, t))),
         h("tr", {}, h("th", { style: "cursor:default" }, "Version"), span.flatMap(() => ["Net return", "Net Sharpe", "Max DD"].map((t) => h("th", { style: "cursor:default" }, t))))),
@@ -244,6 +246,7 @@ function ibNotes() {
       h("li", { html: "<b>Trades.</b> One alpha entering one stock. Two alphas in the same stock are two trades and one stock." }),
       h("li", { html: "<b>Long and short profit</b> is after each trade's own hedge, so the market's move is mostly out of both." }),
       h("li", { html: "<b>Edge of an alpha</b> counts every trade at full size. The book gives less when the capital is used up, so an alpha with an edge above its cost can still add little." }),
+      h("li", { html: "<b>Alpha weights</b> were chosen after their 2024-26 result was known. Until 2014 there are not two years of history, so every weight is 1. The gain over plain volatility sizing is small and may be luck." }),
       h("li", { html: "<b>EV110</b> is one signal with two exits, at half size each. LL21 is skipped where LL25 already trades the same stock on the same side." }),
       h("li", { html: "<b>Removed on 23 December 2026:</b> EV122, CR-06, E-01 down, RT-02 and LL58 lost or did not earn their costs on 2024-26; EV12's edge went almost entirely to costs; E-01 up tied up capital for six nights that the others use better. Without the last two, return and Sharpe were higher in all three periods." }),
       h("li", { html: "<b>Source.</b> <code>veyra.research.intraday.strategy</code>; reports <code>docs/alpha_research/intraday6/book_2024_2026.md</code> and <code>check_2022_2023.md</code>." })));

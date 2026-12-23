@@ -22,7 +22,7 @@ from veyra.dashboard.s1 import DAYS, _f, _mdd, _sr
 
 ROOT = config.PROJECT_ROOT / "data" / "ho_book" / "research" / "intraday" / "strategy"
 CAPITAL = 1e6
-SIZINGS = {"vol": "By volatility", "equal": "Equal dollars"}
+SIZINGS = {"tilt": "Volatility + alpha weights", "vol": "Volatility", "equal": "Equal dollars"}
 PERIODS = {"is": (2012, 2021), "cf": (2022, 2023), "ho": (2024, 2026), "all": (2012, 2026)}
 MEANS = ("trades", "names", "n_long", "n_short", "alphas", "n_overnight", "etfs", "p10", "p50", "p90", "bought", "long", "short",
          "overnight", "peak", "max_pos", "top10", "turnover", "hedge_turnover")  # fmt: skip
@@ -111,7 +111,7 @@ def strategy(root: Path, how: str) -> dict:
 def build(root: Path = ROOT) -> dict:
     got = [k for k in SIZINGS if all((root / f).exists() for f in (f"daily_{k}.parquet", f"alphas_{k}.parquet", f"table_{k}.json"))]
     if not got:
-        return {"error": "the strategy has not been built: run `python -m veyra.research.intraday.strategy vol` (and `equal`) in open mode"}
+        return {"error": "the strategy has not been built: run `python -m veyra.research.intraday.strategy tilt` (and `vol`, `equal`) in open mode"}
     out = [strategy(root, k) for k in got]
     dates = out[0]["daily"]["date"]
     return {

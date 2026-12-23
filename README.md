@@ -480,7 +480,7 @@ A local, dark-themed overview with six tabs. It is served on 127.0.0.1 only.
   2024-2026 holdout run.
 - **Intraday strategy:** the 15 intraday trades in one $1M book, 2012-2026: P&L, Sharpe, drawdown, turnover, stocks and
   trades a day, order sizes, costs, and every trade's own edge and profit. It reads what `python -m
-  veyra.research.intraday.strategy vol` (and `equal`) wrote in open mode.
+  veyra.research.intraday.strategy tilt` (and `equal`) wrote in open mode.
 
 The page reads a snapshot, `data/dashboard/snapshot.json`; the **Refresh** button rebuilds it
 from disk in a few seconds. Apart from the Strategy 1 and Intraday strategy tabs, which show results already logged, it

@@ -1,4 +1,4 @@
-"""The intraday strategy: 15 trades in one book of $1M (``python -m veyra.research.intraday.strategy vol|equal``).
+"""The intraday strategy: 15 trades in one book of $1M (``python -m veyra.research.intraday.strategy tilt|vol|equal``).
 
 The 22 trades of ``r6_book`` less seven (``OUT``), all taken out by the owner on 2026-12-23:
 
@@ -12,7 +12,10 @@ were: they are the record of the looks. Until 2026-12-23 this module was ``book1
 
 **Sizing**, chosen on 2012-2023 alone, on the 17 trades, before they were sized any other way than in equal dollars on 2024-2026:
 
-- ``vol`` (the strategy): $25,000 x 2% / the stock's daily volatility known the day before, between $5,000 and $25,000. Its net Sharpe
+- ``tilt`` (the strategy since the owner's decision of 2026-12-23): ``vol`` with a multiplier per alpha on top, set anew on the first session of each quarter: half way
+  between 1 and the mean-variance weight (0 to 3) of the two years before (``strategy_mvo``, plan "mvo, half way"). No trade grows over $25,000. It was chosen
+  after its result on 2024-2026 was known; the difference to ``vol`` is small in every period;
+- ``vol``: $25,000 x 2% / the stock's daily volatility known the day before, between $5,000 and $25,000. Its net Sharpe
   was at or above that of equal dollars in each of the 12 years, with a smaller largest loss from a peak
   (with the 15 trades in 11 of the 12; in 2020 it is slightly below);
 - ``equal``: $25,000 a trade. More return a year, from more risk;
@@ -40,7 +43,7 @@ from veyra.research.intraday import r6_holdout as H
 ROOT = config.PROJECT_ROOT / "data" / "ho_book" / "research" / "intraday" / "strategy"
 OUT = ("EV122", "CR-06", "E-01 down", "RT-02", "LL58", "EV12", "E-01 up")
 NAMES = tuple(k for k in H.MAIN if k not in OUT)
-SIZINGS = {"vol": B.Rules(risk=True), "equal": B.Rules()}
+SIZINGS = {"tilt": B.Rules(risk=True), "vol": B.Rules(risk=True), "equal": B.Rules()}
 SMALL = 100.0  # when the capital is used up an order shrinks to nothing; below this many dollars it isn't counted as a trade
 SPANS = {"is": range(2012, 2022), "cf": (2022, 2023), "ho": H.YEARS, "all": range(2012, H.YEARS[-1] + 1)}
 C = pl.col
@@ -133,8 +136,14 @@ def table(x: pl.DataFrame, z: pl.DataFrame, net: pl.DataFrame) -> list[dict]:
 def build(how: str) -> None:
     H._open()
     x = load()
-    z = sized(x, SIZINGS[how])
-    m = B.marks(x)
+    m, weights = B.marks(x), None
+    if how == "tilt":
+        from veyra.research.intraday import strategy_mvo as V  # it builds on this module
+
+        ordered, weights = V.tilted(x, m)
+        z = sized(ordered, SIZINGS[how])
+    else:
+        z = sized(x, SIZINGS[how])
     g, n = (B.wide(B.pnl(z, m), c) for c in ("gross", "net"))
     d = daily(z, m).with_columns(sizing=pl.lit(how))
     if not (np.allclose(d["net"], K.total(n) / B.CAPITAL) and d["peak"].max() < SIZINGS[how].cap + 1e-6):
@@ -146,7 +155,12 @@ def build(how: str) -> None:
     pl.concat([w.unpivot(index="date", variable_name="trade", value_name=c).with_columns(C(c) / B.CAPITAL).select(
         *(("date", "trade", c) if c == "gross" else (c,))) for c, w in (("gross", g.select("date", *NAMES)), ("net", n.select("date", *NAMES)))],
         how="horizontal").write_parquet(ROOT / f"alphas_{how}.parquet")  # fmt: skip
-    (ROOT / f"table_{how}.json").write_text(json.dumps(table(x, z, n)), encoding="utf-8")
+    rows = table(x, z, n)
+    if weights:
+        for r in rows:
+            r["weights"] = weights["weights"][r["trade"]]
+        (ROOT / "weights.json").write_text(json.dumps(weights, indent=1), encoding="utf-8")
+    (ROOT / f"table_{how}.json").write_text(json.dumps(rows), encoding="utf-8")
     y = d["date"].dt.year()
     for s, ys in SPANS.items():
         q = d.filter(y.is_in(list(ys)))

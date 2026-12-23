@@ -147,6 +147,29 @@ def weighted(x: pl.DataFrame, w: pl.DataFrame, most: float = 1.0) -> pl.DataFram
     return x.with_columns(weight=C("weight") * pl.min_horizontal(C("m"), most / part)).drop("m")
 
 
+def alone(x: pl.DataFrame, marks: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Net profit and dollars traded by session of every alpha alone at full size."""
+    z = B.sizes(x, FREE)
+    u = z.group_by(date=C("session"), trade=C("trade")).agg(C("usd").sum())
+    return B.wide(B.pnl(z, marks), "net"), B.wide(u, "usd")
+
+
+def tilted(x: pl.DataFrame, marks: pl.DataFrame, plan: str = "mvo, half way") -> tuple[pl.DataFrame, dict]:
+    """The strategy's trades with their multipliers in ``weight``, and the multipliers by quarter. The last ones, ``next``, are solved from
+    all data there is: a first guess of the coming quarter's, to be solved again on its first session."""
+    net, usd = alone(x, marks)
+    p = PLANS[plan]
+    w = path(net, usd, p)
+    q = w.group_by(quarter=C("date").dt.truncate("3mo")).agg(C(NAMES).first()).sort("quarter")
+    end = net["date"].max()
+    last = net["date"] > pl.Series([end]).dt.offset_by(f"-{round(p.years * 12)}mo").item()
+    r, u = (f.filter(last).select(NAMES).to_numpy() for f in (net, usd))
+    return weighted(x, w), {
+        "plan": plan, "quarters": [str(d) for d in q["quarter"]], "weights": {k: [round(v, 3) for v in q[k]] for k in NAMES},
+        "next": {"data_to": str(end), "weights": dict(zip(NAMES, solve(r / B.CAPITAL, u.mean(axis=0), p).round(3).tolist(), strict=True))},
+    }  # fmt: skip
+
+
 def run(name: str, folder, small: bool = False) -> dict:
     x, marks = (pl.read_parquet(folder / f"{f}.parquet") for f in ("trades", "marks"))
     net, usd = (pl.read_parquet(folder / f"alone_{f}.parquet") for f in ("net", "usd"))
@@ -177,12 +200,11 @@ def prepare(past: bool, small: bool = False):
         x, folder = x.with_columns(C("frac") * 10), folder.with_name("mvo_small")
     folder.mkdir(parents=True, exist_ok=True)
     m = B.marks(x)
-    z = B.sizes(x, FREE)
+    net, usd = alone(x, m)
     x.write_parquet(folder / "trades.parquet")
     m.write_parquet(folder / "marks.parquet")
-    B.wide(B.pnl(z, m), "net").write_parquet(folder / "alone_net.parquet")
-    u = z.group_by(date=C("session"), trade=C("trade")).agg(C("usd").sum())
-    B.wide(u, "usd").write_parquet(folder / "alone_usd.parquet")
+    net.write_parquet(folder / "alone_net.parquet")
+    usd.write_parquet(folder / "alone_usd.parquet")
     return folder
 
 
