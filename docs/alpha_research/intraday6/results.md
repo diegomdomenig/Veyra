@@ -370,3 +370,37 @@ The old "all flow less retail" signed the two parts by different rules, so it le
 | CF25: others sell four times the normal, then calm | 7.1 / 1.1 | 8.7 / 1.4 | 22.9 / 1.1 | 23.2 / 1.2 | 16.3 |
 
 **The fault is repaired and none of the three trades is worth keeping.** What was left of PF12 in 2018-21 came from the fault. Three days of *retail* buying still go before weak days (-3.7 / -5.4, then -3.8 / -2.1), so the information was in the retail part.
+
+## The same rating in front of two crowds (CR-01, CR-06), and one o'clock before results (DO-04)
+
+**CR-01.** Rating changes by 09:20, ranks 1-1500, no results, offering or 8-K. On mornings when one broker changes several ratings the same way: with the rating in names of the top third by retail share, against it in
+names of the bottom third ("fund names"), equal dollars, opening to closing auction.
+
+| | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| The trade, per leg | 16.9 / 3.4 | **24.3 / 3.5** | 1,106 | 15.9 | 2.8 | **passes** (8; every one of ten years positive) |
+| Labels shuffled inside the group | -8.2 / -1.5 | -3.7 / -0.5 | 1,102 | | 2.8 | **passes** (8 under the trade: 28.0, t 2.7) |
+| Pair: same broker, direction, week, third of the gap | 35.6 / 3.4 | **48.4 / 2.9** | 486 | | | **passes** (12) |
+| - downgrades | 50.7 / 3.8 | 75.9 / 3.1 | 241 | | | |
+| - upgrades | 12.8 / 0.7 | 21.3 / 0.9 | 245 | | | nothing shown |
+| - same morning and third of the gap | 3.7 / 0.3 | 74.1 / 3.2 | 185 | | | the weak spot of 2012-17 is gone |
+
+It is a finding about **downgrades**: after the open they go on falling in names the public trades (legs 34.1, then 22.6) and come back in fund names (14.9, then 56.0). Ranks 1-500 made only 7.0 in 2018-21.
+
+**CR-06, fund names after a downgrade, bought in the opening auction, sold in the closing one:** 20.8 / 4.0, then **36.9 / 4.2 at 4.8** (865 trades, ex-6 25.3, every year positive; equal gaps without a rating 3.7). By numbers it would
+pass (8; 5 over its control: +33.2, t 3.6). **It was ruled dead before this look**, because a line written before any pricing had been crossed: target changes, the second family with the same cause, had the other sign (on 83 trades).
+So it isn't counted as a pass. The owner may see it otherwise: it is long only, needs no borrow, and the same thing shows inside CR-01 and EV122. The cause as told (all clients' orders in one auction) isn't shown.
+
+**What it means for EV122** (rating changes followed from the opening to the closing auction in ranks 1001-2000; in the book):
+
+| EV122 | 2012-17 | 2018-21 | Trades 2018-21 |
+|---|---|---|---|
+| All | 44.2 / 6.2 | 19.9 / 2.4 | 2,463 |
+| Downgrades in fund names | **-34.1 / -2.2** | **-87.1 / -4.5** | 252 |
+| Everything else | 53.2 / 6.8 | 33.2 / 3.8 | 2,211 |
+| Household names, down / up | 92.7 / 65.9 | 81.2 / 77.0 | 225 / 246 |
+
+So EV122 should not short downgraded fund names. The condition comes from CR-01 (2012-2017), but reading EV122 this way was done after 2018-2021 had been seen. It is a new version of a trade that has had its look at 2022-2023.
+
+**DO-04**, against the stretch at 13:00 in names that report tonight: 12.5 / 3.6, then 6.9 / 2.1 at 6.9 (687 trades). **Fails** every part: 8 gross; 5 over the same names ten sessions earlier (+3.1, t 0.5); and the gain no longer
+rises with the usual size of the results move (11.3 / 4.4 / 6.2). DO-05 is only a netting rule, DO-10 changes nothing.
