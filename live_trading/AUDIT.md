@@ -17,6 +17,11 @@ found is fixed, with a test each, unless it stands in the list below. The worst 
 through zero; a hedge left at zero overnight; `kill` ending before the opening auction did; opening orders for EV110 refused in stocks above about $900; builds
 that failed in the morning and were not tried again.
 
+**Third round, the same evening.** Ten auditors read the whole repository, research included. In this program they found, and it is fixed with a test each:
+taking over stray ETF shares could undo a stock split entered in the same look, which would have left most of the position without hedge or exit; a stray share
+after 15:35 cost a new trade its hedge for the night; one failing part of a round could take the others with it. New: `tests/test_random.py`, random trades with
+crashes, refusals and lost answers.
+
 **Open, before real money**
 
 | What | Why it can wait |
@@ -49,6 +54,12 @@ that failed in the morning and were not tried again.
 - The table of the shared universe has to be made again within about 11 months.
 - Guards that no test covers: the age of the broker's picture, more than five differing names, buying power less what is still to be bought (`engine.py`); doubtful
   current prices, the age of a call (`strategy.py`); links and tables taken up during the session (`run.py`); at least two time servers (`timing.py`); `evening.py`.
+- `_Quiet` (`decide_market.py`) asks for the last minute that has a price, not for the last one that is whole. The `decide_*` modules share helpers in copies.
+- `facts_pinned`: one header page that does not come stops UD-03 for the day.
+- The thread that reads releases and reports may be taken for hanging while it is only busy: before late January.
+- `replay.py` compares fewer fields than `replay_events.py`; both should run after every change of research's data.
+- Research's peers for "same funds" after 2023 rest on estimated company sizes, and `build_links.py` reads them. Rebuild with the next data round.
+- Good Friday 2027: EDGAR is closed too; look at what its pages say on 24 December 2026.
 - What a rehearsal cannot show stands at the top of `rehearse.py`. Before the evening of 23 December "all checks passed" did not notice a rule that crashed.
 
 ## 1. Verdict
