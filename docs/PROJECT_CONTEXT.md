@@ -249,7 +249,7 @@ Round 6 looked for trades *inside* the trading day and for ways to save true eff
 
 These are not independent proof: some parent trades had been seen on the later years before, and with this many tries a few passes are luck.
 
-**The check of rounds 5 and 6 on 2022-2023 (2026-12-23).** The rules were committed before the look. Of thirteen approved trades priced so far, eight held, three were positive but weak and two failed; a fourteenth waits for data. Backtested averages per trade, hedged, before costs:
+**The check of rounds 5 and 6 on 2022-2023 (2026-12-23).** The rules were committed before the look. Of the fourteen approved trades, eight held, three were positive but weak and three failed; a fourteenth waits for data. Backtested averages per trade, hedged, before costs:
 
 | Trade | 2012-17 / 2018-21 gross bp | 2022-23 gross bp (t) | Modelled cost bp |
 |---|---|---|---|
@@ -266,10 +266,11 @@ These are not independent proof: some parent trades had been seen on the later y
 | Weak: short the deepest gaps in stocks individuals trade | 49.9 / 36.5 | 21.1 (1.3) | 6.0 |
 | Failed: one broker's rating changes, by who holds the stock | 16.9 / 24.3 | -11.0 (-1.1) | 2.9 |
 | Failed: a nightly list of price and flow signals, by limit order at the close | 7.8 / 6.0 | 1.4 (1.0) | 3.5 |
+| Failed: rises on heavy retail buying without news, held overnight | 18.5 / 26.5 | -4.2 (-0.6) | 5.5 |
 
 The pattern of round 3 repeats: trading on facts that few have read yet held, selling what individual investors are excited about mostly didn't.
 
-**The new book (2026-12-23).** 22 trades of rounds 3 to 6 that held or stayed positive, backtested on 2012-2023 with $1M of capital, $25,000 a trade and at most $1M of open stock positions: 44.0% a year before costs, 33.7% after modelled costs, net Sharpe 5.5, largest loss from a peak 7.3%. **These figures are in-sample and flattering**, because the trades were kept for working in 2022-2023. An equal-risk mix of all 47 trades fixed before their look, losers included, made a net Sharpe of 5.3 on 2012-2021 and 3.8 on 2022-2023. Another 10 bp of cost per trade would halve the net return to 16.9%. The main risk is the opening auction: one trade brings almost a third of the profit and earns about half of that in the first five minutes after the auction, so it depends on really getting the auction price. Details: `docs/alpha_research/intraday6/check_2022_2023.md`.
+**The new book (2026-12-23).** 22 trades of rounds 3 to 6 that held or stayed positive, backtested on 2012-2023 with $1M of capital, $25,000 a trade and at most $1M of open stock positions: 44.0% a year before costs, 33.7% after modelled costs, net Sharpe 5.5, largest loss from a peak 7.3%. **These figures are in-sample and flattering**, because the trades were kept for working in 2022-2023. An equal-risk mix of all 48 trades fixed before their look, losers included, made a net Sharpe of 5.4 on 2012-2021 and 3.7 on 2022-2023. Another 10 bp of cost per trade would halve the net return to 16.9%. The main risk is the opening auction: one trade brings almost a third of the profit and earns about half of that in the first five minutes after the auction, so it depends on really getting the auction price. Details: `docs/alpha_research/intraday6/check_2022_2023.md`.
 
 **The frozen book on the 2024-2026 holdout (2026-12-23): about half the return, still clearly positive.** Trades and settings were committed first and the combined book was run once (backtest, 2 January 2024 to 8 December 2026, after modelled costs):
 

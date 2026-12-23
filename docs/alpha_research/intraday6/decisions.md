@@ -9,7 +9,7 @@ Money columns: backtested, $25,000 a trade, at most $250,000 of new positions a 
 
 ## Answers of the owner, 2026-12-23
 
-- **Questions 1-3:** the check on 2022-2023 was approved for all eleven trades, for CR-06 as the twelfth and for the changed EV122. Done, except RT-05, whose data is still loading: `check_2022_2023.md`.
+- **Questions 1-3:** the check on 2022-2023 was approved for all eleven trades, for CR-06 as the twelfth and for the changed EV122. Done, RT-05 last: `check_2022_2023.md`.
 - **Repeat looks at 2022-2023 are fine from now on.** 2024-2026 is for strategies and, in some cases, single alphas: one that loses a lot there leaves the strategy.
 - **LL25 and LL21** come back into paper trading with our own peer list. **EV34 and EV129** are in the book. **The backup** is deleted.
 - **Not answered:** Massive on machine learning, options data, OpenRouter credits, re-scoring strategy 1 and the library.
