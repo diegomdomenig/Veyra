@@ -21,9 +21,7 @@ from .broker import (
     State,
 )
 from .journal import Journal
-from .settings import NY
-
-CASH = 1_000_000.0
+from .settings import CAPITAL, NY
 
 
 class Sim:
@@ -37,12 +35,12 @@ class Sim:
         self.price, self._sessions, self._clock = price, sessions, clock
         self.held: dict[str, int] = dict(journal.book()) if journal else {}
         self.all: dict[str, State] = {}
-        self.halted = False
+        self.halted, self.used = False, 0
         self._lock = threading.RLock()
         for o in journal.open_orders() if journal else ():
             if o["broker_id"]:
                 self.all[o["id"]] = State(o["id"], o["symbol"], o["side"], o["qty"], o["kind"], o["status"],
-                                          o["filled"], o["price"], o["broker_id"], o["made_at"])  # fmt: skip
+                                          o["filled"], o["price"], o["broker_id"], o["made_at"], None, o["lim"])  # fmt: skip
 
     def _price(self, symbol: str) -> float | None:
         try:
@@ -64,12 +62,15 @@ class Sim:
             if not s.over and shut and m >= due and not closed:
                 if (p := self._price(s.symbol)) is None:
                     continue  # waits until there is one
+                if s.limit is not None and s.side * (p - s.limit) > 0:
+                    self.all[k] = replace(s, status="expired")  # the auction was at a worse price
+                    continue
                 self.all[k] = replace(s, status="filled", filled=s.qty, price=p, filled_at=at.isoformat())
                 self.held[s.symbol] = self.held.get(s.symbol, 0) + s.side * (s.qty - s.filled)
         self.held = {s: q for s, q in self.held.items() if q}
 
     def account(self) -> Account:
-        return Account(CASH, CASH, CASH, 2 * CASH, self.halted, True)
+        return Account(CAPITAL, CAPITAL, CAPITAL, 4 * CAPITAL, self.halted, True)
 
     def clock(self) -> datetime:
         return self._clock()
@@ -102,8 +103,12 @@ class Sim:
             raise Rejected("cannot be sold short")
         if any(not s.over and s.symbol == order.symbol and s.side != order.side for s in self.all.values()):
             raise Rejected("potential wash trade detected")
+        held = self.held.get(order.symbol, 0)
+        same = sum(s.qty - s.filled for s in self.all.values() if not s.over and s.symbol == order.symbol and s.side == order.side)
+        if held * order.side < 0 and order.qty + same > abs(held):
+            raise Rejected(f"insufficient qty available for order (requested: {order.qty}, available: {abs(held) - same})")
         self.all[order.id] = State(order.id, order.symbol, order.side, order.qty, order.kind, "accepted",
-                                   broker_id="sim-" + order.id, submitted=at.isoformat())  # fmt: skip
+                                   broker_id="sim-" + order.id, submitted=at.isoformat(), limit=order.limit)  # fmt: skip
         self._settle()
         return self.all[order.id]
 

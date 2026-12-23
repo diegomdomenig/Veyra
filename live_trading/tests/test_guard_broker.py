@@ -15,7 +15,7 @@ from veyra_live import broker as B  # noqa: E402
 from veyra_live import guard  # noqa: E402
 from veyra_live.broker import Account, Alpaca, BrokerError, Order, Rejected, Unknown, Unsent  # noqa: E402
 from veyra_live.guard import Guard, Refused  # noqa: E402
-from veyra_live.settings import LIMITS, NY  # noqa: E402
+from veyra_live.settings import NY, Limits  # noqa: E402
 from veyra_live.sim import Sim  # noqa: E402
 
 D = date(2021, 3, 2)
@@ -24,99 +24,146 @@ D = date(2021, 3, 2)
 @pytest.fixture
 def sim(monkeypatch, tmp_path):
     monkeypatch.setattr(guard, "KILL", tmp_path / "KILL")
+    monkeypatch.setattr(guard, "AGAIN", 0.0)
+    monkeypatch.setattr(guard, "MONEY_OLD", 0.0)
     at = datetime(2021, 3, 2, 11, 0, tzinfo=NY)
     monkeypatch.setattr(guard, "now", lambda: at.astimezone(UTC))
     return Sim(lambda s: 100.0, {D: at.replace(hour=16)}, lambda: at)
 
 
 def test_limits(sim):
-    g = Guard(sim, fresh=0.0)
-    g.submit(Order("a", "AAA", 1, 400, price=100.0))
+    g = Guard(sim)
+    g.submit(Order("a", "AAA", 1, 50, price=100.0))
     for o, why in (
-        (Order("b", "AAA", 1, 101, price=100.0), "position would be"),
-        (Order("c", "BBB", 1, 501, price=100.0), "in one order"),
-        (Order("d", "AAA", -1, 401, price=100.0), "would turn"),
+        (Order("b", "AAA", 1, 11, price=100.0), "position would be"),
+        (Order("c", "BBB", 1, 56, price=100.0), "in one order"),
+        (Order("d", "AAA", -1, 51, price=100.0), "would turn"),
         (Order("e", "AAA", 1, 0, price=100.0), "sensible"),
         (Order("f", "AAA", 1, 1), "sensible"),
-        (Order("g", "SPY", -1, 5001, price=100.0), "in one order"),
+        (Order("f", "AAA", 1, 1, price=100.0, limit=-1.0), "sensible"),
+        (Order("g", "SPY", -1, 501, price=100.0), "in one order"),
     ):
         with pytest.raises(Refused, match=why):
             g.submit(o)
-    g.submit(Order("h", "SPY", -1, 4000, price=100.0))
-    g.submit(Order("i", "AAA", -1, 400, price=100.0))
-    assert sim.held == {"SPY": -4000}
+    g.submit(Order("h", "SPY", -1, 400, price=100.0))
+    g.submit(Order("i", "AAA", -1, 50, price=100.0))
+    assert sim.held == {"SPY": -400}
 
 
 def test_an_exit_sent_twice_is_refused_while_the_first_is_on_its_way(sim):
-    g = Guard(sim, fresh=0.0)
-    g.submit(Order("a", "AAA", 1, 400, price=100.0))
-    g.submit(Order("b", "AAA", -1, 400, "close", 100.0))
+    g = Guard(sim)
+    g.submit(Order("a", "AAA", 1, 40, price=100.0))
+    g.submit(Order("b", "AAA", -1, 40, "close", 100.0))
     with pytest.raises(Refused, match="would turn"):
-        g.submit(Order("c", "AAA", -1, 400, "close", 100.0))
+        g.submit(Order("c", "AAA", -1, 40, "close", 100.0))
+    with pytest.raises(Refused, match="nothing left"):  # at the market it would be the same shares again
+        g.submit(Order("d", "AAA", -1, 40, "market", 100.0, reduce=True))
 
 
 def test_an_exit_is_not_refused_because_the_picture_is_old(sim, monkeypatch):
+    monkeypatch.setattr(guard, "AGAIN", 2.0)
     clock = [0.0]
     monkeypatch.setattr(guard.time, "monotonic", lambda: clock[0])
     g = Guard(sim)
-    g.check(Order("a", "AAA", 1, 1, price=100.0))  # looks: nothing held
-    sim.held = {"AAA": 600}
+    g.look()  # nothing held
+    sim.held = {"AAA": 60}
     clock[0] = 5.0
-    g.submit(Order("b", "AAA", -1, 600, price=80.0))
+    g.submit(Order("b", "AAA", -1, 60, price=80.0, reduce=True))
+    assert sim.held == {}
+
+
+def test_an_old_picture_is_good_enough_to_get_out_and_not_to_get_in(sim, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(guard.time, "monotonic", lambda: clock[0])
+    sim.held = {"AAA": 60}
+    g = Guard(sim)
+    g.look()
+
+    def down(*a):
+        raise BrokerError("HTTP 500")
+
+    monkeypatch.setattr(sim, "positions", down)
+    clock[0] = guard.OLD + 1
+    with pytest.raises(guard.Blind):
+        g.submit(Order("a", "BBB", 1, 1, price=100.0))
+    with pytest.raises(guard.Blind):  # nor a hedge: its size would be a guess
+        g.submit(Order("a", "SPY", 1, 1, price=100.0))
+    assert g.submit(Order("b", "AAA", -1, 90, price=100.0, reduce=True)).qty == 60
     assert sim.held == {}
 
 
 def test_the_total_counts_open_orders_and_shorts(sim):
-    g = Guard(sim, replace(LIMITS, stock_total=100_000), fresh=1e9)
-    g.submit(Order("a", "AAA", 1, 500, price=100.0))
-    g.submit(Order("b", "BBB", -1, 400, "close", 100.0))
+    g = Guard(sim)
+    for i in range(int(g.limits.stock_total // 5_000 + 0.01)):  # $5,000 each, long and short, filled and on their way
+        g.submit(Order(f"a{i}", f"S{i}", (-1) ** i, 50, "close" if i % 3 else "market", 100.0))
     with pytest.raises(Refused, match="stock positions"):
-        g.submit(Order("c", "CCC", 1, 101, price=100.0))
-    g.submit(Order("d", "CCC", 1, 100, price=100.0))
+        g.submit(Order("b", "CCC", 1, 1, price=100.0))
+    g.submit(Order("c", "S0", -1, 50, price=100.0))
+    g.submit(Order("d", "CCC", 1, 50, price=100.0))
 
 
-def test_orders_a_minute(sim):
-    g = Guard(sim, replace(LIMITS, orders_per_minute=2))
-    for k in "ab":
+def test_orders_a_day(sim, monkeypatch):
+    """Not a real day's number: it ends a loop that has gone wild."""
+    monkeypatch.setattr(guard, "MOST_A_DAY", 3)
+    g = Guard(sim)
+    for k in "abc":
         g.submit(Order(k, "SPY", 1, 1, price=100.0))
-    with pytest.raises(Unsent, match="last minute"):  # it waits, it is not refused
-        g.submit(Order("c", "SPY", 1, 1, price=100.0))
-    g.submit(Order("d", "SPY", -1, 1, price=100.0))  # an exit still may
-    with pytest.raises(Unsent, match="last minute"):
-        g.submit(Order("e", "SPY", -1, 1, price=100.0))
+    with pytest.raises(Refused, match="too many"):
+        g.submit(Order("d", "XLF", 1, 1, price=100.0))
+    assert g.submit(Order("e", "SPY", -1, 3, price=100.0, reduce=True)).over  # out it goes all the same
 
 
 def test_after_a_bad_day_positions_can_only_get_smaller(sim, monkeypatch):
-    sim.held = {"AAA": 100}
-    monkeypatch.setattr(sim, "account", lambda: Account(979_000, 1e6, 0, 0, False, True))
-    g = Guard(sim, fresh=0.0)
+    sim.held = {"AAA": 40}
+    monkeypatch.setattr(sim, "account", lambda: Account(97_900, 1e5, 0, 0, False, True))
+    g = Guard(sim)
     with pytest.raises(Refused, match="lost today"):
         g.submit(Order("a", "AAA", 1, 1, price=100.0))
-    g.submit(Order("b", "AAA", -1, 60, price=100.0))
-    assert sim.held == {"AAA": 40}
+    g.submit(Order("b", "AAA", -1, 30, price=100.0))
+    g.submit(Order("c", "SPY", 1, 10, price=100.0))  # a hedge is wanted all the more
+    assert sim.held == {"AAA": 10, "SPY": 10}
 
 
 def test_an_order_without_an_answer_still_counts(sim, monkeypatch):
-    g = Guard(sim, fresh=1e9)
+    g = Guard(sim)
+    g.look()
+    monkeypatch.setattr(guard, "AGAIN", 1e9)
 
     def lost(o):
         raise Unknown("timeout")
 
     monkeypatch.setattr(sim, "submit", lost)
     with pytest.raises(Unknown):
-        g.submit(Order("a", "AAA", 1, 500, price=100.0))
+        g.submit(Order("a", "AAA", 1, 55, price=100.0))
     with pytest.raises(Refused, match="position would be"):
-        g.submit(Order("b", "AAA", 1, 1, price=100.0))
+        g.submit(Order("b", "AAA", 1, 10, price=100.0))
 
 
 def test_the_kill_switch(sim):
-    g = Guard(sim, fresh=0.0)
-    guard.kill(sim)
+    g = Guard(sim)
+    guard.kill(sim, pause=0)
     assert sim.halted
     with pytest.raises(Refused, match="kill switch"):
         g.submit(Order("a", "AAA", 1, 1, price=100.0))
     guard.release(sim)
     g.submit(Order("a", "AAA", 1, 1, price=100.0))
+
+
+def test_a_blocked_account_or_none_at_all_opens_nothing(sim, monkeypatch):
+    ok = sim.account()
+    monkeypatch.setattr(sim, "account", lambda: replace(ok, blocked=True))
+    with pytest.raises(Refused, match="blocked"):
+        Guard(sim).submit(Order("a", "AAA", 1, 1, price=100.0))
+
+    def down():
+        raise BrokerError("HTTP 500")
+
+    monkeypatch.setattr(sim, "account", down)
+    with pytest.raises(guard.Blind):
+        Guard(sim).submit(Order("a", "AAA", 1, 1, price=100.0))
+    sim.held = {"AAA": 5}
+    Guard(sim).submit(Order("b", "AAA", -1, 5, price=100.0, reduce=True))
+    assert sim.held == {}
 
 
 # --------------------------------------------------------------------------- Alpaca's answers
@@ -149,6 +196,33 @@ def test_an_accepted_order(monkeypatch):
     body = json.loads(seen[0].content)
     assert (s.status, s.kind, s.over) == ("accepted", B.OPEN, False)
     assert (body["time_in_force"], body["type"], body["client_order_id"]) == ("opg", "market", "x")
+
+
+@pytest.mark.parametrize(("limit", "side", "sent"), [(10.019, 1, "10.01"), (10.011, -1, "10.02"), (10.02, 1, "10.02"),
+                                                     (0.12345, 1, "0.1234"), (0.12341, -1, "0.1235")])  # fmt: skip
+def test_a_limit_order_is_never_sent_at_a_worse_price(monkeypatch, limit, side, sent):
+    a, seen = alpaca(monkeypatch, httpx.Response(200, json=ANSWER | {"limit_price": sent}))
+    s = a.submit(replace(ORDER, limit=limit, side=side))
+    body = json.loads(seen[0].content)
+    assert (body["time_in_force"], body["type"], body["limit_price"]) == ("opg", "limit", sent)
+    assert s.limit == float(sent)
+
+
+def test_all_requests_count_and_a_429_stops_them_for_a_while(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(B.time, "monotonic", lambda: clock[0])
+    a, _ = alpaca(monkeypatch, httpx.Response(200, json=ANSWER), lambda r: httpx.Response(200, json=[]))
+    a.submit(ORDER)
+    a.positions()
+    assert a.used == 2
+    clock[0] += 61
+    assert a.used == 0
+    b, _ = alpaca(monkeypatch, httpx.Response(429))
+    with pytest.raises(Unsent):
+        b.submit(ORDER)
+    assert b.used > 1000
+    clock[0] += 11
+    assert b.used == 1
 
 
 def test_a_lost_answer_is_looked_up(monkeypatch):

@@ -3,6 +3,7 @@
 ``python -m veyra_live.probe night``  any time the market is shut (after 19:00): ids, opposite orders,
 cancelling, suspending, and an opening-auction order that stays queued;
 ``... opening`` before 09:28 and ``... day`` in the session; ``... closing`` at 15:40-15:50;
+``... speed`` at 09:25-09:27: how fast are 30 orders for the opening auction taken? They are cancelled again;
 ``... show`` what became of all probe orders. Each step is added to ``data/live/probe/log.jsonl``.
 """
 
@@ -10,16 +11,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import time
 from datetime import timedelta
 
 from . import timing
-from .broker import CLOSE, MARKET, OPEN, Alpaca, BrokerError, Order
+from .broker import CLOSE, MARKET, OPEN, Alpaca, BrokerError, Order, State
 from .guard import Guard
 from .model import now
+from .outbox import Outbox
 from .settings import LIMITS, LIVE, NY
 
 OUT = LIVE / "probe" / "log.jsonl"
+LIQUID = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "JPM", "V", "WMT", "XOM", "UNH", "MA", "JNJ", "PG", "HD", "COST", "ABBV", "BAC", "MRK", "CVX", "PEP", "AMD", "ADBE", "CRM", "NFLX", "TMO", "WFC", "DIS"]  # fmt: skip
 
 
 def note(step: str, **kw) -> None:
@@ -35,7 +39,8 @@ class Probe:
         off = timing.offset()
         if abs(off) > LIMITS.clock_offset:
             raise SystemExit(f"the clock is off by {off:.1f} s")
-        self.b = Guard(Alpaca(), fresh=0.0)
+        self.b = Guard(Alpaca())
+        self.b.look()
         self.tag = f"{now().astimezone(NY):%m%d%H%M%S}"
         note("clock", offset=round(off, 3), broker=self.b.clock())
 
@@ -106,6 +111,30 @@ class Probe:
             note("flip", error=type(e).__name__, why=str(e))
         note("positions", **{s: p.qty for s, p in self.b.positions().items()})
 
+    def speed(self) -> None:
+        """Through the sender that the engine uses."""
+        out, t0 = Outbox(self.b), time.monotonic()
+        for i, s in enumerate(LIQUID):
+            out.put(Order(f"probe-{self.tag}-speed-{i}", s, 1, 1, OPEN, 700.0), until=now() + timedelta(seconds=60))
+        got = []
+        while len(got) < len(LIQUID) and time.monotonic() - t0 < 75:
+            time.sleep(0.05)
+            got += [(r, time.monotonic() - t0) for r in out.results()]
+        out.close()
+        fine = sorted(r.seconds for r, _ in got if isinstance(r.said, State))
+        note("speed", sent=len(LIQUID), taken=len(fine), all_after=round(max((t for _, t in got), default=0), 2),
+             median=round(statistics.median(fine), 2) if fine else None, slowest=round(fine[-1], 2) if fine else None,
+             refused=[f"{r.order.symbol}: {r.said}" for r, _ in got if not isinstance(r.said, State)][:5])  # fmt: skip
+        t0, n = time.monotonic(), 0
+        for r, _ in got:
+            if isinstance(r.said, State):
+                try:
+                    self.b.cancel(r.said)
+                    n += 1
+                except BrokerError as e:
+                    note("cancel", id=r.order.id, error=str(e))
+        note("cancelled", orders=n, seconds=round(time.monotonic() - t0, 2))
+
     def closing(self) -> None:
         """Every probe position leaves in the closing auction."""
         for s, p in self.b.positions().items():
@@ -122,5 +151,5 @@ class Probe:
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("step", choices=["night", "opening", "day", "closing", "show"])
+    p.add_argument("step", choices=["night", "opening", "speed", "day", "closing", "show"])
     getattr(Probe(), p.parse_args().step)()

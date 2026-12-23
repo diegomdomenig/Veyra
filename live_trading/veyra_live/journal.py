@@ -1,8 +1,9 @@
 """The record of everything decided and sent, in one SQLite file. After a restart the state comes from here
 and from the broker, never from memory.
 
-Only facts are stored: decisions, lots (one exit of one decision), orders with the broker's latest word on
-them, and which lots an order was for. What a lot holds is computed from the fills each time.
+Only facts are stored: decisions, lots (one exit of one decision) with the shares they want and until when, orders with
+the broker's latest word on them, and which lots an order was for. What a lot holds is computed from the fills each time.
+An order may serve lots that enter and lots that leave: a share of it in the lot's own direction enters, one against it leaves.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from . import model
@@ -21,31 +22,45 @@ from .broker import DEAD, Order, State
 from .model import Decision
 from .settings import ETFS
 
-IN, OUT, HEDGE = "in", "out", "hedge"  # what an order is for
-SPLIT, FIX = "split", "fix"  # not orders: shares a split changed, or that left without an order of ours
+STOCK, HEDGE = "stock", "hedge"  # what an order is for
+SPLIT, FIX, CROSS = "split", "fix", "cross"  # not orders: shares a split changed, that left without an order of ours, or
+# that one trade took over from another inside our book
 
 SCHEMA = """
 create table if not exists decisions(
   id text primary key, trade text, symbol text, security_id text, session text, side int, t int,
-  entry text, hedge text, inputs text, made_at text, status text, why text);
+  entry text, hedge text, inputs text, made_at text, status text, why text, size text);
 create table if not exists lots(
   id text primary key, decision text references decisions(id), label text, symbol text, side int,
-  hedge text, share real, exit_session text, exit_at int, closed_at text);
+  hedge text, ratio real, exit_session text, exit_at int, want int, entry text, until text, lim real, worth real,
+  closed_at text);
 create table if not exists orders(
   id text primary key, session text, purpose text, symbol text, side int, qty int, kind text,
   ref_price real, made_at text, status text, filled int default 0, price real, broker_id text,
-  filled_at text, updated_at text, error text, reduce int default 0);
+  filled_at text, updated_at text, error text, reduce int default 0, lim real, seconds real);
 create table if not exists parts(
   order_id text references orders(id), lot text references lots(id), qty int, primary key(order_id, lot));
 create index if not exists parts_lot on parts(lot);
 create index if not exists orders_status on orders(status);
 create index if not exists lots_open on lots(closed_at);
 create table if not exists hedges(
-  lot text primary key references lots(id), etf text, qty real, price real, made_at text, released_at text);
+  lot text primary key references lots(id), etf text, price real, made_at text);
 create table if not exists done(session text, what text, at text, primary key(session, what));
 create table if not exists log(at text, level text, what text, detail text);
 """
+VERSION = 2  # of these tables: to be raised when one changes
 WAITING = "waiting"  # written down, no answer from the broker yet
+SETTLED = timedelta(seconds=15)  # after an order has ended, a last fill of it may still be reported
+
+
+@dataclass(frozen=True)
+class Way:
+    """What is left of an order of a lot."""
+
+    kind: str  # market / open / close
+    qty: int
+    made_at: datetime
+    order: str = ""
 
 
 @dataclass(frozen=True)
@@ -55,15 +70,28 @@ class Lot:
     label: str
     symbol: str
     side: int
-    hedge: str
-    share: float
+    hedge: str  # "": none
+    ratio: float  # dollars of hedge for a dollar of stock
     exit_session: date
-    exit_at: int | None  # minutes after 09:30; None: the closing auction
+    exit_at: int | None  # minutes after 09:30 (-5: the opening auction); None: the closing auction
+    want: int  # shares it was meant to have
+    entry: str  # open / market / close
+    until: datetime  # after that it buys no more
+    limit: float | None
+    worth: float  # dollars of profit expected of it, by which orders are sent first
     bought: int  # shares filled on the way in (whatever the side)
     left: int  # shares still held
-    entering: int  # shares ordered in, not filled yet
-    leaving: int  # shares ordered out, not filled yet
+    coming: tuple[Way, ...]
+    going: tuple[Way, ...]
     price: float | None  # average entry
+
+    @property
+    def entering(self) -> int:
+        return sum(w.qty for w in self.coming)
+
+    @property
+    def leaving(self) -> int:
+        return sum(w.qty for w in self.going)
 
 
 def share_out(total: int, wants: list[int]) -> list[int]:
@@ -89,7 +117,11 @@ class Journal:
         self.db.row_factory = sqlite3.Row
         self.db.execute("pragma journal_mode=wal")
         self.db.execute("pragma synchronous=full")
-        self.db.executescript(SCHEMA)
+        there = self._all("select 1 from sqlite_master where type='table' and name='orders'")
+        if there and (v := self._all("pragma user_version")[0][0]) != VERSION:
+            self.db.close()
+            raise RuntimeError(f"{path} is a journal of version {v}, this program writes {VERSION}: close its positions, move it away")
+        self.db.executescript(SCHEMA + f"pragma user_version={VERSION};")
 
     def _all(self, q: str, *a) -> list[sqlite3.Row]:
         return self.db.execute(q, a).fetchall()
@@ -130,15 +162,29 @@ class Journal:
     def known(self, decision_id: str) -> bool:
         return bool(self._all("select 1 from decisions where id=?", decision_id))
 
-    def decide(self, d: Decision, status: str, why: str = "", exits: Iterable[date] = ()) -> None:
-        """Write a decision down, with its lots when it is to be traded (``exits``: a session per exit)."""
+    def decide(self, d: Decision, status: str, why: str = "", exits: Iterable[date] = (), wants: Iterable[int] = (),
+               until: datetime | None = None, worth: Iterable[float] = (), size: dict | None = None) -> None:  # fmt: skip
+        """Write a decision down, with its lots when it is to be traded (``exits``, ``wants``, ``worth``: a session, the
+        shares and the expected profit per exit). ``size``: how the shares came about."""
+        trade = status == "traded"
         with self.together():
-            self.db.execute("insert into decisions values(?,?,?,?,?,?,?,?,?,?,?,?,?)", (
-                d.id, d.trade, d.symbol, d.security_id, d.session.isoformat(), d.side, d.t, d.entry,
-                d.hedge, json.dumps(d.inputs, default=str), model.now().isoformat(), status, why))  # fmt: skip
-            for e, day in zip(d.exits, exits, strict=status == "traded"):
-                self.db.execute("insert into lots values(?,?,?,?,?,?,?,?,?,null)", (
-                    f"{d.id}/{e.label}", d.id, e.label, d.symbol, d.side, d.hedge, e.share, day.isoformat(), e.at))  # fmt: skip
+            self.db.execute("insert into decisions values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                d.id, d.trade, d.symbol, d.security_id, d.session.isoformat(), d.side, d.t, d.entry, d.hedge,
+                json.dumps(d.inputs, default=str), model.now().isoformat(), status, why, json.dumps(size or {}, default=str)))  # fmt: skip
+            for e, day, n, w in zip(d.exits, exits, wants, worth, strict=True) if trade else ():
+                if n > 0:
+                    self.db.execute("insert into lots values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,null)", (
+                        f"{d.id}/{e.label}", d.id, e.label, d.symbol, d.side, d.hedge, d.ratio, day.isoformat(), e.at, n,
+                        d.entry, until.astimezone(UTC).isoformat(), d.limit, w))  # fmt: skip
+
+    def give_up(self, lots: Iterable[str]) -> None:
+        """These lots buy no more."""
+        at = model.now().isoformat()
+        self.db.executemany("update lots set until=min(until,?) where id=?", [(at, k) for k in lots])
+
+    def leave_now(self, lot: str, session: date, minute: int) -> None:
+        """Its exit is an event, and that has come."""
+        self.db.execute("update lots set exit_session=?, exit_at=? where id=?", (session.isoformat(), minute, lot))
 
     def tidy(self, before: date) -> None:
         """Put aside the lots of earlier sessions that are finished: nothing held, nothing on its way.
@@ -152,37 +198,43 @@ class Journal:
             self.db.executemany("update lots set closed_at=? where id=?", done)
 
     def lots(self) -> list[Lot]:
-        """Every lot with shares held or on their way in."""
-        n = defaultdict(lambda: dict(bought=0, sold=0, entering=0, leaving=0, cost=0.0))
+        """Every lot with shares held or on their way, or that may still buy."""
+        at = model.now()
+        n = defaultdict(lambda: dict(bought=0, sold=0, coming=[], going=[], cost=0.0))
         got_: dict[str, tuple[sqlite3.Row, list[sqlite3.Row]]] = {}
         # all parts of an order are needed to share its fills out, so of closed lots too
         for r in self._all(
-            "select o.id, o.purpose, o.status, o.filled, o.price, p.lot, p.qty, o.side=l.side grows from orders o"
-            " join parts p on p.order_id=o.id join lots l on l.id=p.lot where o.id in (select order_id from parts join lots on lots.id=parts.lot"
+            "select o.id, o.purpose, o.status, o.filled, o.price, o.kind, o.made_at, o.updated_at, o.ref_price, p.lot, p.qty,"
+            " o.side=l.side grows from orders o join parts p on p.order_id=o.id join lots l on l.id=p.lot"
+            " where o.id in (select order_id from parts join lots on lots.id=parts.lot"
             " where lots.closed_at is null) order by o.made_at, o.id, p.lot"):  # fmt: skip
             got_.setdefault(r["id"], (r, []))[1].append(r)
         for o, parts in got_.values():
             got = share_out(o["filled"], [p["qty"] for p in parts])
-            over = o["status"] == "filled" or o["status"] in DEAD
+            over = o["status"] == "filled" or (o["status"] in DEAD and not (
+                o["status"] != "rejected" and at - datetime.fromisoformat(o["updated_at"]) < SETTLED))  # fmt: skip
             for p, f in zip(parts, got, strict=True):
                 x, way = n[p["lot"]], 0 if over else p["qty"] - f
-                if o["purpose"] == IN:
+                rest = [Way(o["kind"], way, datetime.fromisoformat(o["made_at"]), o["id"])] if way else []
+                if o["purpose"] == SPLIT:  # the dollars paid stay the same
+                    x["bought"] += f if p["grows"] else -f
+                elif o["purpose"] == FIX:
+                    x["sold"] += -f if p["grows"] else f
+                elif p["grows"]:
                     x["bought"] += f
-                    x["entering"] += way
-                    x["cost"] += f * (o["price"] or 0.0)
-                elif o["purpose"] == SPLIT:  # the dollars paid stay the same
-                    x["bought"] += f if o["grows"] else -f
+                    x["coming"] += rest
+                    x["cost"] += f * (o["price"] or o["ref_price"])  # a fill can be reported before its price
                 else:
-                    x["sold"] += -f if o["purpose"] == FIX and o["grows"] else f
-                    x["leaving"] += way
+                    x["sold"] += f
+                    x["going"] += rest
         out = []
         for r in self._all("select * from lots where closed_at is null order by id"):
-            x = n[r["id"]]
+            x, until = n[r["id"]], datetime.fromisoformat(r["until"])
             left = x["bought"] - x["sold"]
-            if left or x["entering"]:
-                out.append(Lot(r["id"], r["decision"], r["label"], r["symbol"], r["side"], r["hedge"],
-                               r["share"], date.fromisoformat(r["exit_session"]), r["exit_at"], x["bought"], left,
-                               x["entering"], x["leaving"],
+            if left or x["coming"] or x["going"] or (at < until and x["bought"] < r["want"]):
+                out.append(Lot(r["id"], r["decision"], r["label"], r["symbol"], r["side"], r["hedge"], r["ratio"],
+                               date.fromisoformat(r["exit_session"]), r["exit_at"], r["want"], r["entry"], until, r["lim"],
+                               r["worth"], x["bought"], left, tuple(x["coming"]), tuple(x["going"]),
                                x["cost"] / x["bought"] if x["bought"] else None))  # fmt: skip
         return out
 
@@ -195,9 +247,9 @@ class Journal:
         with self.together():
             c = self.db.execute(
                 "insert or ignore into orders(id, session, purpose, symbol, side, qty, kind, ref_price, made_at, status,"
-                " reduce) values(?,?,?,?,?,?,?,?,?,?,?)",
+                " reduce, lim) values(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (o.id, session.isoformat(), purpose, o.symbol, o.side, o.qty, o.kind, o.price,
-                 model.now().isoformat(), WAITING, o.reduce))  # fmt: skip
+                 model.now().isoformat(), WAITING, o.reduce, o.limit))  # fmt: skip
             if not c.rowcount:
                 return False
             for lot, q in (parts or {}).items():
@@ -208,9 +260,22 @@ class Journal:
         """The broker's latest word on an order of ours. True if it says something new."""
         c = self.db.execute(
             "update orders set status=?, filled=?, price=?, broker_id=?, filled_at=?, updated_at=?"
-            " where id=? and (status<>? or filled<>?)",
-            (s.status, s.filled, s.price, s.broker_id, s.filled_at, model.now().isoformat(), s.id, s.status, s.filled))  # fmt: skip
+            " where id=? and (status<>? or filled<>? or price is not ?) and filled<=?",  # an older word is not news
+            (s.status, s.filled, s.price, s.broker_id, s.filled_at, model.now().isoformat(), s.id, s.status, s.filled,
+             s.price, s.filled))  # fmt: skip
         return c.rowcount > 0
+
+    def took(self, order_id: str, seconds: float) -> None:
+        """How long the broker needed to take the order."""
+        self.db.execute("update orders set seconds=? where id=?", (round(seconds, 3), order_id))
+
+    def cross(self, id_: str, session: date, symbol: str, buys: dict[str, int], sells: dict[str, int], price: float) -> None:
+        """Shares that one trade takes over from another at ``price``: a buy and a sale that the broker never sees."""
+        with self.together():
+            for side, parts in ((1, buys), (-1, sells)):
+                o = Order(f"{id_}{'b' if side > 0 else 's'}", symbol, side, sum(parts.values()), "cross", price)
+                if self.order(o, session, CROSS, parts):
+                    self.db.execute("update orders set status='filled', filled=qty, price=ref_price where id=?", (o.id,))
 
     def failed(self, order_id: str, why: str) -> None:
         """The order was refused: it will never trade."""
@@ -236,8 +301,7 @@ class Journal:
         with self.together():
             if not self._enter(f"split-{day:%Y%m%d}-{symbol}", session, SPLIT, symbol, extra):
                 return False
-            self.db.execute("update hedges set qty=qty*?, price=price/? where etf=? and released_at is null",
-                            (ratio, ratio, symbol))  # fmt: skip
+            self.db.execute("update hedges set price=price/? where etf=?", (ratio, symbol))
         return True
 
     def adopt(self, session: date, real: dict[str, int]) -> tuple[list[str], list[str]]:
@@ -263,16 +327,17 @@ class Journal:
     def recent(self, since: datetime) -> list[sqlite3.Row]:
         """Every order made since then, and older ones that are still open."""
         q = ",".join("?" * (len(DEAD) + 1))
-        return self._all(f"select * from orders where purpose not in (?,?) and (made_at>=? or status not in ({q}))",
-                         SPLIT, FIX, since.astimezone(UTC).isoformat(), "filled", *sorted(DEAD))  # fmt: skip
+        return self._all(f"select * from orders where purpose not in (?,?,?) and (made_at>=? or status not in ({q}))",
+                         SPLIT, FIX, CROSS, since.astimezone(UTC).isoformat(), "filled", *sorted(DEAD))  # fmt: skip
 
     def orders(self, session: date) -> list[sqlite3.Row]:
         return self._all("select * from orders where session=? order by made_at", session.isoformat())
 
-    def tries(self, prefix: str) -> tuple[int, datetime | None]:
-        """How many orders have an id that starts with ``prefix``, and when the last was made."""
-        r = self._all("select count(*) n, max(made_at) at from orders where substr(id,1,?)=?", len(prefix), prefix)[0]
-        return r["n"], r["at"] and datetime.fromisoformat(r["at"])
+    def failures(self, session: date) -> dict[tuple[str, str], tuple[int, datetime]]:
+        """By lot and kind of order: how many of today's orders were refused, and when the last was."""
+        return {(r["lot"], r["kind"]): (r["n"], datetime.fromisoformat(r["at"])) for r in self._all(
+            "select lot, kind, count(*) n, max(updated_at) at from orders join parts on order_id=id"
+            " where session=? and status='rejected' group by lot, kind", session.isoformat())}  # fmt: skip
 
     def parts(self, order_id: str) -> dict[str, int]:
         return {p["lot"]: p["qty"] for p in self._all("select * from parts where order_id=?", order_id)}
@@ -284,33 +349,11 @@ class Journal:
 
     # ------------------------------------------------------------------- hedges
 
-    def hedge(self, lot: str, etf: str, qty: float, price: float) -> None:
-        """The ETF shares (signed, with fractions) that stand against a lot."""
-        self.db.execute(
-            "insert into hedges values(?,?,?,?,?,null) on conflict(lot) do update set qty=excluded.qty,"
-            " price=excluded.price", (lot, etf, qty, price, model.now().isoformat()))  # fmt: skip
+    def hedge(self, lot: str, etf: str, price: float) -> None:
+        """At which price of the ETF a lot was hedged: from then on so many of its shares stand against each share held."""
+        self.db.execute("insert or ignore into hedges values(?,?,?,?)", (lot, etf, price, model.now().isoformat()))
 
-    def hedges(self) -> dict[str, sqlite3.Row]:
-        """The hedges not let go, by lot. That of a lot which has left counts no more."""
-        return {r["lot"]: r for r in self._all(
-            "select hedges.* from hedges join lots on lots.id=lot where released_at is null and closed_at is null")}  # fmt: skip
-
-    def released(self, lot: str) -> bool:
-        return bool(self._all("select 1 from hedges where lot=? and released_at is not null", lot))
-
-    def unrelease(self, lot: str) -> None:
-        """It is wanted again: the stock did not leave."""
-        self.db.execute("update hedges set released_at=null where lot=?", (lot,))
-
-    def freed(self) -> dict[str, datetime]:
-        """The hedges let go, by lot: when. Of open lots only."""
-        return {r["lot"]: datetime.fromisoformat(r["released_at"]) for r in self._all(
-            "select lot, released_at from hedges join lots on lots.id=lot where released_at is not null"
-            " and closed_at is null")}  # fmt: skip
-
-    def release(self, lot: str) -> None:
-        """Its hedge is no longer wanted, whether there is one already or not."""
-        self.db.execute(
-            "insert into hedges select id, hedge, 0, 0, ?1, ?1 from lots where id=?2"
-            " on conflict(lot) do update set released_at=excluded.released_at where released_at is null",
-            (model.now().isoformat(), lot))  # fmt: skip
+    def hedges(self) -> dict[str, float]:
+        """That price, by lot, of the lots that are open."""
+        return {r["lot"]: r["price"] for r in self._all(
+            "select lot, price from hedges join lots on lots.id=lot where closed_at is null")}  # fmt: skip

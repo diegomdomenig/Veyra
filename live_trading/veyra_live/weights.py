@@ -1,0 +1,74 @@
+"""How much of its normal size each trade gets, solved anew by research for every quarter:
+``python -m veyra_live weights`` copies the file. An old file is an alert, not a reason to stop trading."""
+
+from __future__ import annotations
+
+import json
+import math
+from datetime import date
+from pathlib import Path
+
+from .settings import LIVE, ROOT
+
+SOURCE = ROOT / "data" / "ho_book" / "research" / "intraday" / "strategy" / "weights.json"
+PATH = LIVE / "weights.json"
+MOST = 5.0  # a larger weight is a mistake in the file
+KEEP = "plan", "quarters", "weights", "next"
+
+
+def _quarter(day: date) -> date:
+    return date(day.year, (day.month - 1) // 3 * 3 + 1, 1)
+
+
+def _read(path: Path) -> dict:
+    """The file, or ValueError with what is wrong with it."""
+    d = json.loads(path.read_text(encoding="utf8"))
+    quarters = [date.fromisoformat(q) for q in d["quarters"]]
+    if not quarters or quarters != sorted(set(quarters)):
+        raise ValueError("its quarters are not in order")
+    for trade, w in d["weights"].items():
+        if len(w) != len(quarters):
+            raise ValueError(f"{trade} has {len(w)} weights for {len(quarters)} quarters")
+        if not all(isinstance(x, int | float) and math.isfinite(x) and 0 <= x <= MOST for x in w):
+            raise ValueError(f"{trade} has a weight that is none")
+    if not d["weights"]:
+        raise ValueError("it holds no weights")
+    return d
+
+
+def load(session: date, trades: list[str] | None = None, path: Path | None = None) -> tuple[dict[str, float], list[str]]:
+    """The weight of every trade in the file, and of all ``trades``, on ``session``; and what to alert about."""
+    names = trades or []
+    try:
+        d = _read(path or PATH)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        return dict.fromkeys(names, 1.0), [f"no weights ({type(e).__name__}: {e}): every trade counts 1.0"]
+    quarters = [date.fromisoformat(q) for q in d["quarters"]]
+    past = [i for i, q in enumerate(quarters) if q <= session]
+    if not past:
+        return dict.fromkeys(names, 1.0), [f"the weights begin with {quarters[0]}: every trade counts 1.0"]
+    i, why = past[-1], []
+    if quarters[i] != _quarter(session):
+        why.append(f"the weights are those of the quarter from {quarters[i]}: `python -m veyra_live weights`")
+    out = {t: float(w[i]) for t, w in d["weights"].items()}
+    if lost := sorted(set(names) - set(out)):
+        why.append(f"no weight for {', '.join(lost)}: 1.0")
+    return dict.fromkeys(lost, 1.0) | out, why
+
+
+def copy(source: Path | None = None, path: Path | None = None) -> str:
+    """Take over research's file, once it is found right. Returns what changed."""
+    source, path = source or SOURCE, path or PATH
+    d = _read(source)
+    try:
+        old = {t: w[-1] for t, w in _read(path)["weights"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        old = {}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({k: d[k] for k in KEEP if k in d}, indent=1), encoding="utf8")
+    tmp.replace(path)
+    new = {t: w[-1] for t, w in d["weights"].items()}
+    lines = [f"  {t:9s} {old.get(t, '-')!s:>6} -> {w}" for t, w in new.items() if old.get(t) != w]
+    lines += [f"  {t:9s} is gone" for t in old if t not in new]
+    return "\n".join([f"weights from {d['quarters'][-1]}, {len(new)} trades; {len(lines)} changed", *lines])

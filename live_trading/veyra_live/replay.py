@@ -92,35 +92,10 @@ class Year:
                 out[n.symbol] = float(p[-1])
         return out
 
-    def answer(self, session: date, n: DN.Need) -> float | DN.Opened:
-        """What a live price source would say about one input of ``decide_news.py``."""
-        d, j = self.d[session], self._j[n.symbol]
-        if n.what == "last":
-            p = self.m.ext_close[d, j, :PRE]
-            return float(p[np.isfinite(p)][-1]) if np.isfinite(p).any() else math.nan
-        if n.what == "dollars":
-            k = slice((n.t - DN.PRE) // 5, PRE)
-            return float(np.nansum(self.m.ext_px[d, j, k] * self.m.ext_volume[d, j, k]))
-        if n.what == "price":  # bucket 2 ends at 09:45; the panel carries the last trade forward
-            return float(self.b.close[d, DN.QUIET_AT // 5 - 1, j])
-        return self.opened[session, n.symbol]
-
-    @cached_property
-    def opened(self) -> dict[tuple[date, str], DN.Opened]:
-        """How every name opened. Without the time of an auction the price is known from the end of the
-        first 5 minutes that trade."""
-        out = {}
-        for r in self.table.select(
-            "date", "security_id", "j", "open", "open_t", "open_vol", "open_ok"
-        ).iter_rows():
-            s, k, j, p, t, v, ok = r
-            if t is None:
-                traded = np.flatnonzero(self.b.volume[self.d[s], :, j] > 0)
-                t = 5 * int(traded[0]) + 5 if traded.size else 10_000
-            out[s, k] = DN.Opened(
-                math.nan if p is None else p, t, math.nan if v is None else v, bool(ok)
-            )
-        return out
+    def last(self, session: date, symbol: str) -> float:
+        """What a live price source would say before the open: the last price from 04:00 to 09:25, NaN without one."""
+        p = self.m.ext_close[self.d[session], self._j[symbol], :PRE]
+        return float(p[np.isfinite(p)][-1]) if np.isfinite(p).any() else math.nan
 
     @cached_property
     def _j(self) -> dict[str, int]:
@@ -193,8 +168,8 @@ def form4_buys(first: date, last: date) -> pl.DataFrame:
     )  # fmt: skip
 
 
-def insider(y: Year) -> Iterator[Decision]:
-    """EV111 and EV110, session by session."""
+def insider_inputs(y: Year) -> tuple[dict[date, list[InsiderBuy]], dict[date, dict[str, list[Norm]]]]:
+    """The purchases of each session, and the norms of their issuers by CIK."""
     days = sessions()
     # evenings before the first session of the year belong to it; 2011 is outside the replay
     a = max(date(y.sessions[0].year - 1, 12, 20), date(FIRST, 1, 1))
@@ -214,6 +189,12 @@ def insider(y: Year) -> Iterator[Decision]:
     names: dict[date, dict[str, list[Norm]]] = defaultdict(lambda: defaultdict(list))
     for r in y.rows(keys):
         names[r["date"]][r["issuer_cik"]].append(norm(r, r["issuer_cik"]))
+    return events, names
+
+
+def insider(y: Year) -> Iterator[Decision]:
+    """EV111 and EV110, session by session."""
+    events, names = insider_inputs(y)
     for s in y.sessions:
         etf = y.etf[s]
         last = y.premarket(s, [n for v in names[s].values() for n in v] + list(etf.values()))
@@ -249,23 +230,18 @@ def news_events(first: date, last: date) -> list[NewsEvent]:
     return [NewsEvent(*r) for r in cols.iter_rows()]
 
 
-ASKS = {DN.ratings: ("last",), DN.guidance: ("last",), DN.quiet_news: ("dollars", "opened", "price"),
-        DN.fade: ("opened",)}  # fmt: skip
-
-
 def settle(f: Callable[..., DN.Decided], y: Year, s: date, *args) -> list[Decision]:
-    """The decisions of ``f``, called as live: with nothing at first, then with what it said is missing."""
-    got = {k: {} for k in ASKS[f]}
+    """The decisions of ``f``, called as live: with no price at first, then with those it said are missing."""
+    last: dict[str, float] = {}
     while True:
-        x = f(*args, *got.values())
+        x = f(*args, last)
         if not x.missing:
             return x.trades
-        for n in x.missing:
-            got[n.what][(n.symbol, n.t) if n.what == "dollars" else n.symbol] = y.answer(s, n)
+        last |= {n.symbol: y.last(s, n.symbol) for n in x.missing}
 
 
 def news(y: Year) -> Iterator[Decision]:
-    """EV122, EV39, EV12 and LL58, session by session."""
+    """EV39, session by session."""
     days = BEFORE + sessions()
     a = days.index(y.sessions[0])
     ev = news_events(max(days[a - DN.REPORTED], date(FIRST, 1, 1)), y.sessions[-1])
@@ -284,15 +260,13 @@ def news(y: Year) -> Iterator[Decision]:
         near = ev[bisect_left(at, prev) : bisect_left(at, end)]
         far = results[bisect_left(results_at, old) : bisect_left(results_at, prev)]
         names = {r["security_id"]: norm(r) for r in table[(s,)].iter_rows(named=True)}
-        for f in ASKS:
-            told = DN.News(far + near, old, end) if f is DN.guidance else DN.News(near, prev, end)
-            yield from settle(f, y, s, back, told, names, y.etf[s])
+        yield from settle(DN.guidance, y, s, back, DN.News(far + near, old, end), names, y.etf[s])
 
 
 # rule -> (its decisions, the trades it makes: names of the exits)
 RULES: dict[str, tuple[Callable[[Year], Iterator[Decision]], tuple[str, ...]]] = {
     "insider": (insider, ("EV111", "EV110", "EV110 3d")),
-    "news": (news, ("EV122", "EV39", "EV12", "LL58")),
+    "news": (news, ("EV39",)),
 }
 
 # --------------------------------------------------------------------------- comparison

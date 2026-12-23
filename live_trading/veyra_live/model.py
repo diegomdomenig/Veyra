@@ -63,6 +63,12 @@ class Norm:
     adv: float
     ssr_prev: bool
     open_vol20: float = math.nan  # median opening-auction shares of 20 sessions
+    close_vol20: float = math.nan  # the same of the closing auction
+    mcap: float = math.nan  # market value of the company, dollars
+    cap_rank: int = 10**6  # by it among the members, 0 the largest; 10**6 if unknown
+    sic: str = ""  # industry code, 4 digits
+    fund: str = ""  # ETF of its own industry: XBI, XOP, else the sector's (``f407.own_fund``)
+    beta_fund: float = math.nan  # to it
 
     @property
     def pc(self) -> float:
@@ -72,8 +78,8 @@ class Norm:
 
 @dataclass(frozen=True)
 class Exit:
-    """``share`` of the position leaves ``days`` sessions after entry: in the closing auction, or at the market
-    from minute ``at`` after 09:30."""
+    """``share`` of the position leaves ``days`` sessions after entry: in the closing auction, at the market
+    from minute ``at`` after 09:30, or, with ``at`` = ``LAST_OPEN``, in the opening auction."""
 
     label: str  # the trade's name in the book: EV110, "EV110 3d", ...
     share: float
@@ -89,10 +95,12 @@ class Decision:
     session: date
     side: int  # +1 / -1
     t: int  # minutes after 09:30 at which it is taken
-    entry: str  # "open": opening auction; "market"
-    hedge: str
+    entry: str  # "open": opening auction; "market"; "close": closing auction
+    hedge: str  # the ETF; "": none
     exits: tuple[Exit, ...]
     inputs: dict = field(default_factory=dict, compare=False)  # what it was based on
+    limit: float | None = None  # of an auction order; what does not fill at it is not wanted at any other price
+    ratio: float = 1.0  # dollars of the hedge for a dollar of the stock; below zero: on the same side
 
     @property
     def id(self) -> str:

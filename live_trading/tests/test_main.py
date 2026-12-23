@@ -1,45 +1,54 @@
-"""The program around the loop: outages must not end it or keep it from starting."""
+"""The session's program: outages must not end it or keep it from starting."""
 
 import sqlite3
 import sys
 import threading
 import time
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+import types
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import veyra_live.__main__ as M  # noqa: E402
-from test_engine import DAYS, NAMES, NORMS, SESSIONS, World, buy, held, ny  # noqa: E402
-from veyra_live import edgar  # noqa: E402
-from veyra_live.guard import Guard  # noqa: E402
+import veyra_live
+from veyra_live import __main__ as M
+from veyra_live import alerts, backup, hands, report, sessions, supervise, weights
+from veyra_live import run as R
+from veyra_live.broker import Account, BrokerError
+from veyra_live.model import Exit
+from veyra_live.outbox import Outbox
+from world import DAYS, NORMS, SESSIONS, World, ny, trade
 
 D = DAYS[1]
+LATER = (Exit("X", 1.0, 0, 270),)  # leaves at 14:00
+
+
+class Rules:
+    """What the strategy gives the session's program, with the world's trades."""
+
+    warning, closed, remarks = "", 0, ("no links",)
+
+    def __init__(self, w):
+        self.w = w
+
+    def __getattr__(self, k):
+        return getattr(self.w, k)
+
+    def check(self, at):
+        return self.warning
+
+    def close(self):
+        self.closed += 1
 
 
 @pytest.fixture
 def w(monkeypatch, tmp_path):
-    """``run`` with the engine tests' world: each pause of the loop moves the clock ``w.pace`` seconds."""
+    """``run`` with the engine tests' world: each pause of the loop moves the clock, faster at noon."""
     w = World(monkeypatch, tmp_path)
-    w.pace, w.offset, w.norms, w.starts = 20, lambda: 0.01, lambda s: NORMS, 0
-    folder = tmp_path / "live"
-    (folder / "paper").mkdir(parents=True)
-    w.path = folder / "paper" / "journal.sqlite"
-    w.journal = M.Journal(w.path)
-
-    class Feed:
-        warning = ""
-        def poll(self): ...
-        def close(self): ...
-        events = staticmethod(w.events)
-        fresh_at = property(lambda s: w.at)
-
-    class Market(World):
-        def __init__(self, names): ...
-        def __getattribute__(self, k): return getattr(w, k)
+    live = tmp_path / "live"
+    w.path = live / "paper" / "journal.sqlite"
+    w.path.parent.mkdir(parents=True)
+    w.journal.db.close()
+    w.journal = hands.Journal(w.path)
+    w.offset, w.norms, w.fresh, w.rules, w.told = lambda: 0.01, lambda s: NORMS, True, [], []
 
     class Time:
         monotonic, time = staticmethod(time.monotonic), staticmethod(time.time)
@@ -47,24 +56,50 @@ def w(monkeypatch, tmp_path):
         @staticmethod
         def sleep(s):
             if threading.current_thread() is threading.main_thread():
-                w.at += timedelta(seconds=w.pace)
+                w.at += timedelta(seconds=120 if ny(D, 9, 50) < w.at < ny(D, 15, 30) else 20)
             else:
                 time.sleep(0.05)
 
-    monkeypatch.setattr(M, "LIVE", folder)
-    monkeypatch.setattr(M, "PORT", 0)
-    monkeypatch.setattr(M, "Alpaca", lambda: w.sim)
-    monkeypatch.setattr(M, "now", lambda: w.at.astimezone(UTC))
-    monkeypatch.setattr(M, "Filings", lambda since, sessions: Feed())
-    monkeypatch.setattr(M, "Market", Market)
-    monkeypatch.setattr(M, "awake", lambda on: None)
-    monkeypatch.setattr(M, "alert", w.said.append)
-    monkeypatch.setattr(M, "time", Time)
-    monkeypatch.setattr(M.timing, "offset", lambda: w.offset())
-    monkeypatch.setattr(M.norms, "load", lambda s: w.norms(s))
-    monkeypatch.setattr(M.norms, "names_by_cik", lambda s: NAMES)
-    monkeypatch.setattr(M.norms, "norms_path", lambda s: tmp_path / "norms")
-    monkeypatch.setattr(M.guard, "Guard", lambda b: Guard(b, M.guard.LIMITS, fresh=0.0))
+    class Engine(R.Engine):
+        def __init__(self, b, *a, **k):
+            super().__init__(b, *a, outbox=Outbox(b, threads=0), **k)
+            w.e = self
+
+        def step(self, at):
+            super().step(at)
+            self.out.pump()
+
+    def start(names, by_cik, session, days, market, weight):
+        w.rules.append(Rules(w))
+        return w.rules[-1]
+
+    fake = types.ModuleType("veyra_live.strategy")
+    fake.start = start
+    monkeypatch.setitem(sys.modules, "veyra_live.strategy", fake)
+    monkeypatch.setattr(veyra_live, "strategy", fake, raising=False)
+    for m in (supervise, hands, backup):
+        monkeypatch.setattr(m, "LIVE", live)
+    monkeypatch.setattr(weights, "PATH", live / "weights.json")
+    monkeypatch.setattr(R, "PORT", 0)
+    monkeypatch.setattr(R, "KILL", tmp_path / "KILL")
+    monkeypatch.setattr(R, "Alpaca", lambda *a: w.sim)
+    monkeypatch.setattr(hands, "Alpaca", lambda: w.sim)
+    monkeypatch.setattr(R, "Engine", Engine)
+    monkeypatch.setattr(R, "Market", lambda names: w)
+    for m in (R, backup):
+        monkeypatch.setattr(m, "now", lambda: w.at.astimezone(UTC))
+    monkeypatch.setattr(R, "awake", lambda on: None)
+    monkeypatch.setattr(R, "alert", lambda text, critical=None: w.said.append(text))
+    monkeypatch.setattr(R, "tell", lambda text, critical=False: w.told.append(text))
+    monkeypatch.setattr(R, "time", Time)
+    monkeypatch.setattr(R.timing, "offset", lambda: w.offset())
+    monkeypatch.setattr(R.norms, "load", lambda s: w.norms(s))
+    monkeypatch.setattr(R.norms, "names_by_cik", lambda s: {})
+    monkeypatch.setattr(R.norms, "fresh", lambda s: w.fresh)
+    monkeypatch.setattr(R.norms, "built", lambda s: None)
+    monkeypatch.setattr(R.norms, "notes", lambda s: {})
+    weights.PATH.write_text(
+        '{"plan": "x", "quarters": ["2021-01-01"], "weights": {"X": [1.0]}, "next": ""}', encoding="utf8")
     return w
 
 
@@ -73,40 +108,57 @@ def fail(*a):
 
 
 def test_a_whole_session(w):
-    w.buys.append(buy(ny(D, 8, 0)))
-    w.at = ny(D, 9, 20)
-    M.run(shadow=False)
-    assert held(w) == {} and (w.path.parent / "reports" / f"{D}.md").exists()
-    assert (w.path.parent / "heartbeat").exists()
+    w.trades = [trade()]
+    w.at = ny(D, 9, 5)
+    assert R.run(shadow=False) == 0
+    assert w.held == {} and (w.path.parent / "reports" / f"{D}.md").exists() and w.said == ["no links"]
+    assert (w.path.parent / "heartbeat").exists() and w.rules[0].closed == 1
+    assert len(backup.copies(w.path)) == 2  # before and after
+    ready, done = w.told
+    assert "ready" in ready and "norms built this morning" in ready and "Nothing left over" in done and "no links" in ready
 
 
-@pytest.mark.parametrize("missing", ["norms", "clock"])
-def test_a_start_without_norms_or_clock_still_closes_positions(w, missing):
-    w.buys.append(buy(ny(D, 8, 0)))
+def test_the_ready_message_says_what_is_missing(w, monkeypatch):
+    w.at = ny(D, 9, 5)
+    w.fresh = False
+    monkeypatch.setattr(Rules, "warning", "the news are old")
+    monkeypatch.setattr(w.sim, "account", lambda: Account(1.0, 1.0, 1.0, 1.0, True, True))
+    monkeypatch.setattr(R.norms, "notes", lambda s: {"unusable": {"AAA": "no bar"}} if s == D else {"unusable": {"BBB": "no bar"}})
+    R.run(shadow=False)
+    (x,) = [t for t in w.said if "NOT READY" in t]
+    assert all(s in x for s in ("the news are old", "blocked", "ON AN EARLIER DAY", "AAA (no bar)", "tradable again"))
+    assert w.at > SESSIONS[D] and "the news are old" in w.said
+
+
+@pytest.mark.parametrize("missing", ["norms", "clock", "strategy"])
+def test_a_start_without_something_still_closes_positions(w, missing, monkeypatch):
+    w.trades = [trade(exits=LATER)]
     w.engine(D)
     w.run(ny(D, 9, 20), ny(D, 9, 40))
-    assert set(held(w)) == {"AAA", "XLF"}
+    assert set(w.held) == {"AAA", "XLF"}
     if missing == "norms":
         w.norms = fail
-    else:
+    elif missing == "clock":
         w.offset = fail
-    w.buys.append(buy(ny(D, 14, 0), cik="0000000002", accn="b"))
-    w.at = ny(D, 14, 5)
-    M.run(shadow=False)
-    assert held(w) == {}
-    assert not [r for r in w.journal._all("select * from decisions where symbol='BBB' and status='traded'")]
+    else:
+        monkeypatch.setattr(veyra_live.strategy, "start", fail)
+    w.trades.append(trade("BBB", entry="market", t=275))
+    w.at = ny(D, 13, 50)
+    R.run(shadow=False)
+    assert w.held == {} and any("no new trades" in x or "clock" in x for x in w.said)
+    assert not w.journal._all("select * from decisions where symbol='BBB' and status='traded'")
 
 
 def test_time_servers_that_stop_answering_do_not_end_the_program(w):
     n = []
     w.offset = lambda: 0.0 if not n and not n.append(1) else fail()
     w.at = ny(D, 9, 20)
-    M.run(shadow=False)
+    R.run(shadow=False)
     assert w.at > SESSIONS[D]
 
 
 def test_a_round_that_breaks_does_not_end_the_program(w, monkeypatch):
-    real, n = M.Engine.step, []
+    real, n = R.Engine.step, []
 
     def step(self, at):
         n.append(at)
@@ -114,217 +166,212 @@ def test_a_round_that_breaks_does_not_end_the_program(w, monkeypatch):
             raise sqlite3.OperationalError("database is locked")
         real(self, at)
 
-    monkeypatch.setattr(M.Engine, "step", step)
-    w.buys.append(buy(ny(D, 8, 0)))
+    monkeypatch.setattr(R.Engine, "step", step)
+    w.trades = [trade()]
     w.at = ny(D, 9, 20)
-    M.run(shadow=False)
-    assert held(w) == {}
+    R.run(shadow=False)
+    assert w.held == {}
 
 
 def test_a_closed_day_ends_at_once(w):
     w.at = datetime(2021, 3, 6, 9, 0, tzinfo=UTC)  # a Saturday
-    M.run(shadow=False)
-    assert w.said == []
+    assert R.run(shadow=False) == 0 and w.said == [] and not w.rules
 
 
-def test_the_filings_thread_starts_again(monkeypatch):
-    made = []
-
-    class Form4Feed:
-        def __init__(self, since, sessions):
-            made.append(1)
-            if len(made) < 3:
-                raise sqlite3.OperationalError("database is locked")
-
-        def __enter__(self): return self
-        def __exit__(self, *a): ...
-        def poll(self): ...
-        def events(self): return []
-        def loose_ends(self): return ["x (pending: HTTP 404)"]
-        def health(self): return edgar.Health(edgar.now(), None, 1, 0, 0, ())
-
-    monkeypatch.setattr(M, "Form4Feed", Form4Feed)
-    monkeypatch.setattr(M, "POLL", 0.01)
-    f = M.Filings(datetime(2021, 3, 1, tzinfo=UTC), [])
-    for _ in range(200):
-        if f.fresh_at:
-            break
-        time.sleep(0.01)
-    f.close()
-    assert f.fresh_at and "x (pending" in f.warning
-
-
-@pytest.fixture
-def d(monkeypatch, tmp_path):
-    """``watch`` with a clock of its own. ``d.codes``: how each run ends (None: it hangs); ``d.took``: the
-    seconds that building the norms takes, None: for ever."""
-
-    class Day:
-        at, codes, took, there, said, runs, built, killed = 0.0, [0], [60], False, [], [], [], []
-
-    class Popen:
-        def __init__(self, cmd, **k):
-            self.norms = "veyra_live.norms" in cmd
-            if not self.norms:
-                d.runs.append((d.at, cmd))
-                self.returncode = d.codes.pop(0)
-
-        def wait(self, timeout):
-            d.built.append(d.at)
-            took = d.took.pop(0)
-            d.at += min(took, timeout)
-            if took > timeout:
-                raise M.subprocess.TimeoutExpired("norms", timeout)
-            d.there, self.returncode = True, 0
-            return 0
-
-        def poll(self): return self.returncode
-
-        def kill(self):
-            d.killed += [] if self.norms else [1]
-            self.returncode = -9
-
-    class Time:
-        monotonic, time = staticmethod(lambda: d.at), staticmethod(lambda: d.at)
-        @staticmethod
-        def sleep(s): d.at += s
-
-    class Thread:
-        """Runs in the waiting time of who joins it; what takes longer goes on beside."""
-        def __init__(self, target, args, **k): self.f = lambda: target(*args)
-        def start(self): ...
-
-        def join(self, most):
-            a = d.at
-            self.f()
-            d.at = min(d.at, a + most)
-
-    d = Day()
-    d.said, d.runs, d.built, d.killed = [], [], [], []
-    monkeypatch.setattr(M, "LIVE", tmp_path)
-    monkeypatch.setattr(M, "awake", lambda on: None)
-    monkeypatch.setattr(M, "alert", d.said.append)
-    monkeypatch.setattr(M, "now", lambda: (ny(D, 0, 0) + timedelta(seconds=d.at)).astimezone(UTC))
-    monkeypatch.setattr(M, "frozen", lambda out: tmp_path)
-    monkeypatch.setattr(M.norms, "norms_path", lambda s: tmp_path / "there" if not d.there else tmp_path)
-    monkeypatch.setattr(M.subprocess, "Popen", Popen)
-    monkeypatch.setattr(M.threading, "Thread", Thread)
-    monkeypatch.setattr(M, "time", Time)
-    return d
-
-
-def hour(h, m=0):
-    return h * 3600 + m * 60
-
-
-def test_the_watch_starts_it_again_until_it_ends_well(d):
-    d.at, d.codes = hour(8), [1, -9, 0]
-    M.watch(shadow=True)
-    assert len(d.runs) == 3 and "--orders" not in d.runs[0][1] and len(d.built) == 1
-
-
-def test_the_watch_stops_a_program_that_hangs(d):
-    d.at, d.codes = hour(8), [None, 0]
-    M.watch(shadow=False)
-    assert d.killed == [1] and "--orders" in d.runs[1][1]
-
-
-def test_norms_that_take_for_ever_do_not_hold_the_session_back(d):
-    d.at, d.took = hour(8, 45), [9999] * 3
-    M.watch(shadow=False)
-    assert d.runs[0][0] <= hour(9, 6) and any("no new norms" in x for x in d.said)
-
-
-def test_a_late_start_without_norms_builds_them_beside_the_session(d):
-    d.at = hour(9, 20)
-    M.watch(shadow=False)
-    assert d.built and d.runs[0][0] == hour(9, 20)
-
-
-def test_a_late_start_with_norms_builds_nothing(d):
-    d.at, d.there = hour(9, 20), True
-    M.watch(shadow=False)
-    assert not d.built
-
-
-def test_the_watch_stays_when_the_program_runs_already(d):
-    d.at, d.codes = hour(8), [M.TWICE, M.TWICE, 0]
-    M.watch(shadow=False)
-    assert len(d.runs) == 3 and len([x for x in d.said if "already" in x]) == 1
-
-
-def test_a_copy_that_does_not_load_is_not_run(monkeypatch, tmp_path):
-    good, said = [], []
-    monkeypatch.setattr(M, "LIVE", tmp_path)
-    monkeypatch.setattr(M, "alert", said.append)
-    monkeypatch.setattr(M.subprocess, "run", lambda c, cwd, **k: type("", (), {"returncode": cwd.name not in good}))
-    monkeypatch.setattr(M, "now", lambda: ny(D, 8, 0))
-    good.append(f"{D:%Y%m%d}-080000")
-    first = M.frozen(None)
-    assert (first / "veyra_live" / "engine.py").exists() and not said
-    monkeypatch.setattr(M, "now", lambda: ny(D, 9, 0))
-    assert M.frozen(None) == first and said
+def test_a_second_one_does_not_start(w, monkeypatch):
+    lock = supervise.hold(0)
+    monkeypatch.setattr(R, "PORT", lock.getsockname()[1])
+    assert R.run(shadow=False) == sessions.TWICE
+    lock.close()
 
 
 def test_a_start_after_the_close_still_settles_the_day(w):
     """It stopped at 15:59: the fills of the closing auction are not in the journal yet."""
-    w.buys.append(buy(ny(D, 8, 0)))
+    w.trades = [trade()]
     w.engine(D)
     w.run(ny(D, 9, 20), ny(D, 9, 40))
     w.run(ny(D, 15, 39), ny(D, 15, 59))
     assert w.journal.book()
     w.at = ny(D, 18, 0)
-    M.run(shadow=False)
-    assert M.Journal(w.path).book() == {} and (w.path.parent / "reports" / f"{D}.md").exists()
+    R.run(shadow=False)
+    assert hands.Journal(w.path).book() == {} and (w.path.parent / "reports" / f"{D}.md").exists()
 
 
 def test_a_report_that_fails_is_not_a_failed_day(w, monkeypatch):
-    monkeypatch.setattr(M, "page", fail)
+    monkeypatch.setattr(R, "page", fail)
     w.at = ny(D, 15, 0)
-    M.run(shadow=False)
-    assert any("report" in x for x in w.said)
+    assert R.run(shadow=False) == 0
+    assert any("report" in x for x in w.said) and len(backup.copies(w.path)) == 2
 
 
-def test_news_that_must_not_be_trusted_go_stale(monkeypatch):
-    trouble = ["no article since 06:35"]
-
-    class Feed:
-        def __init__(self, *a): ...
-        def __enter__(self): return self
-        def __exit__(self, *a): ...
-        def poll(self): ...
-        def events(self, back): return []
-        def revised(self): return set()
-        def health(self):
-            return type("", (), {"problem": lambda s: trouble[0], "delay": 1.0, "last_poll": edgar.now()})()
-
-    monkeypatch.setattr(M, "NewsFeed", Feed)
-    monkeypatch.setattr(M, "POLL_NEWS", 0.01)
-    s = M.Stories(edgar.now(), edgar.now(), {}, {}, [])
-    time.sleep(0.2)
-    assert s.fresh_at is None and "no article" in s.warning
-    trouble[0] = None
-    time.sleep(0.2)
-    s.close()
-    assert s.fresh_at
+def test_fresh_norms_replace_last_evenings_before_the_opening_only(w, monkeypatch):
+    w.trades, w.fresh = [trade()], False
+    monkeypatch.setattr(R.norms, "fresh", lambda s: w.at >= ny(D, 9, 15))
+    w.at = ny(D, 9, 5)
+    R.run(shadow=False)
+    assert len(w.rules) == 2 and [r.closed for r in w.rules] == [1, 1] and w.held == {}
 
 
-def test_the_status_does_not_need_time_servers(w, capsys, monkeypatch):
+def test_norms_that_come_late_are_not_swapped_in(w, monkeypatch):
+    monkeypatch.setattr(R.norms, "fresh", lambda s: w.at >= ny(D, 9, 26))
+    w.at = ny(D, 9, 5)
+    R.run(shadow=False)
+    assert len(w.rules) == 1
+
+
+def test_a_session_without_norms_takes_them_whenever_they_come(w, monkeypatch):
+    monkeypatch.setattr(R.norms, "built", lambda s: w.at if w.at >= ny(D, 10, 0) else None)
+    w.norms = lambda s: NORMS if w.at >= ny(D, 10, 0) else fail()
+    w.trades = [trade(entry="market", t=90)]
+    w.at = ny(D, 9, 20)
+    R.run(shadow=False)
+    assert len(w.rules) == 1 and w.journal._all("select * from decisions where status='traded'")
+
+
+# ---- the calendar
+
+XMAS = date(2026, 12, 28)
+
+
+def _ask(w, theirs):
+    w.at = ny(XMAS, 9, 5)
+    w.sim.sessions = theirs
+    return R.Session(False, XMAS)
+
+
+def test_an_empty_or_failing_calendar_does_not_end_the_day(w):
+    def down(a, b):
+        raise BrokerError("HTTP 500")
+
+    for theirs in (lambda a, b: {}, down):
+        s = _ask(w, theirs)
+        assert s.cal[XMAS] == ny(XMAS, 16, 0) and not s.doubt and any("ours is used" in x for x in w.said)
+
+
+def test_a_day_only_the_broker_calls_closed_opens_nothing(w):
+    s = _ask(w, lambda a, b: {d: c for d, c in sessions.ours(a, b).items() if d != XMAS})
+    assert XMAS in s.cal and s.doubt and any(f"{XMAS}" in x for x in w.said)
+
+
+def test_a_close_moved_forward_during_the_day(w, monkeypatch):
+    made = []
+
+    class Hours:
+        problem = ""
+
+        def __init__(self, ask, close):
+            made.append(self)
+
+        close = property(lambda s: ny(D, 13, 0) if w.at >= ny(D, 11, 0) else ny(D, 16, 0))
+
+        def stop(self): ...
+
+    monkeypatch.setattr(R.sessions, "Hours", Hours)
+    monkeypatch.setitem(SESSIONS, D, SESSIONS[D])
+    w.trades = [trade()]
+    w.at = ny(D, 9, 20)
+    R.run(shadow=False)
+    assert w.held == {} and w.at < ny(D, 13, 25) and any("closes at 13:00" in x for x in w.said)
+    out = [o for o in w.journal.orders(D) if o["symbol"] == "AAA" and o["side"] < 0]
+    assert [o["kind"] for o in out] == ["market"] and out[0]["status"] == "filled"
+
+
+# ---- the journal and the disk
+
+
+def test_a_damaged_journal_is_replaced_before_the_day_begins(w):
+    w.trades = [trade(exits=(Exit("X", 1.0, 1),))]
+    w.engine(D)
+    w.run(ny(D, 9, 20), ny(D, 9, 40))
+    book = w.journal.book()
+    backup.save(w.path)
+    w.journal.db.close()
+    w.path.write_bytes(b"\0" * 5000)
+    w.at = ny(D, 10, 0)
+    R.run(shadow=False)
+    assert book and hands.Journal(w.path).book() == book and any("damaged" in x for x in w.said)
+
+
+def test_a_full_disk_stops_neither_the_copy_nor_the_sign_of_life(w, monkeypatch):
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(R.backup, "save", full)
+    monkeypatch.setattr(R.logging, "FileHandler", full)
+    monkeypatch.setattr(R.Path, "touch", full)
+    w.trades = [trade()]
+    w.at = ny(D, 9, 20)
+    assert R.run(shadow=False) == 0
+    assert w.held == {} and any("no log" in x for x in w.said) and any("could not be copied" in x for x in w.said)
+
+
+def test_every_request_of_the_loop_is_a_sign_of_life(monkeypatch):
+    n = []
+    monkeypatch.setattr(R.httpx.HTTPTransport, "handle_request", lambda s, r: "answer")
+    t = R.Living(lambda: n.append(1))
+    assert t.handle_request(None) == "answer" and len(n) == 1
+    x = threading.Thread(target=t.handle_request, args=(None,))  # an order that is sent beside a loop that hangs
+    x.start()
+    x.join()
+    assert len(n) == 1
+
+
+# ---- by hand
+
+
+def test_the_status_does_not_need_time_servers(w, capsys):
     w.offset = fail
-    M.status()
+    hands.status()
     assert "broker:" in capsys.readouterr().out
 
 
-def test_exits_do_not_wait_long_for_a_price_source_that_is_down(monkeypatch):
-    n = []
+def test_the_page_knows_what_was_filled(w):
+    w.trades = [trade(), trade("BBB", name="U"), trade("CCC", name="V")]
+    w.sim.known.pop("BBB")
+    w.day()
+    x = report.text(w.journal, D, {}, None)
+    lines = [y for y in x.splitlines() if y.startswith("| 09:") and "traded |" in y or "skipped |" in y]
+    assert len(lines) == 3 and not any("nothing filled" in y for y in lines)
+    w.journal.db.execute("update orders set filled=0 where symbol='AAA'")
+    assert "nothing filled" in report.text(w.journal, D, {}, None)
 
-    def latest(symbols):
-        n.append(1)
-        raise ConnectionError("down")
 
-    monkeypatch.setattr(M.prices, "latest", latest)
-    m = M.Market(NORMS)
-    for _ in range(5):
-        with pytest.raises(ConnectionError):
-            m.latest(["AAA"])
-    assert len(n) == 1
+def test_the_commands(monkeypatch):
+    done, phone = [], []
+    monkeypatch.setattr(alerts, "start", phone.append)
+    monkeypatch.setattr(supervise, "start", lambda shadow: done.append(("start", shadow)) or 0)
+    monkeypatch.setattr(R, "run", lambda shadow: done.append(("run", shadow)) or 3)
+    monkeypatch.setattr(hands, "status", lambda: done.append("status"))
+    for args, code in ((["start", "--orders"], 0), (["run"], 3), (["status"], None)):
+        monkeypatch.setattr(sys, "argv", ["x", *args])
+        with pytest.raises(SystemExit) as e:
+            M.main()
+        assert e.value.code == code
+    assert done == [("start", False), ("run", True), "status"] and len(phone) == 2
+    monkeypatch.setattr(sys, "argv", ["x", "watch", "--news"])
+    with pytest.raises(SystemExit):
+        M.main()
+
+
+def test_the_supervisor_loads_without_the_engine():
+    import subprocess
+
+    code = ("import sys\nfor m in ('engine', 'market', 'news', 'edgar', 'polars'): sys.modules['veyra_live.' + m] = None\n"
+            "sys.modules['polars'] = None\nimport veyra_live.__main__")  # fmt: skip
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=supervise.Path(supervise.__file__).parents[1])
+
+
+def test_changes_of_the_norms():
+    a = {"unusable": {"AAA": "no bar", "BBB": "unclear split today"}, "unclear_splits_today": ["BBB"],
+         "spinoff_list": "not available (X): a spinoff today is not seen", "etfs_missing": ["XOP"]}  # fmt: skip
+    x = "\n".join(report.changes(a, {"unusable": {"AAA": "no bar", "CCC": "no bar"}}))
+    assert "BBB (unclear" in x and "AAA" not in x and "CCC" in x and "XOP" in x and "list of spinoffs" in x
+    assert report.changes({"unusable": {"AAA": "no bar"}}, {"unusable": {"AAA": "no bar"}}) == []
+
+
+def test_old_frozen_research_is_named():
+    n = {"built_at": "2026-12-28T12:00:00+00:00", "research": "C:/x/data/live/research/20260701-120000"}
+    assert "frozen 180 days ago" in report.norms_line(n, 5, True, XMAS)
+    assert "not frozen" in report.norms_line({"research": "C:/x"}, 5, True, XMAS)
+
+

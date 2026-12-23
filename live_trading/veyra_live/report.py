@@ -1,5 +1,5 @@
-"""What happened in a session, from the journal: a page to read after the close. It holds no headlines, keys
-or account numbers."""
+"""What the owner reads: before the open whether all is there (``ready``), after the close a page about the session, from
+the journal. Neither holds headlines, keys or account numbers."""
 
 from __future__ import annotations
 
@@ -9,8 +9,61 @@ from datetime import date, datetime
 from pathlib import Path
 
 from .broker import Account
-from .journal import Journal
+from .journal import STOCK, Journal
 from .settings import NY
+
+TODAY = {  # what the norms' notes say about today's names
+    "splits_today": "split today", "unclear_splits_today": "unclear split today, not traded",
+    "spinoffs_today": "spinoff today, not traded", "large_dividends_today": "large dividend today",
+}  # fmt: skip
+LISTS = {"spinoff_list": "the list of spinoffs", "sec_list": "the SEC's list of companies"}
+MOST = 12  # names in one line
+STALE = 120  # days after which the frozen research is called old: its share counts end with it
+
+
+def _some(names: list[str]) -> str:
+    return ", ".join(names[:MOST]) + (f" and {len(names) - MOST} more" if len(names) > MOST else "")
+
+
+def changes(notes: dict, before: dict) -> list[str]:
+    """What the build of the norms noted and a person should know: today's events, what is missing, and which names
+    cannot be traded any more, or again, since the session ``before``."""
+    out = [f"{what}: {_some(sorted(notes[k]))}" for k, what in TODAY.items() if notes.get(k)]
+    out += [f"{what}: {notes[k]}" for k, what in LISTS.items() if k in notes]
+    if x := notes.get("etfs_missing"):
+        out.append(f"ETFs missing, no trade needs them: {_some(x)}")
+    if x := notes.get("closed_unplanned"):
+        out.append(f"the exchange was closed on {_some([d for d in x if d not in before.get('closed_unplanned', [])] or x)}")
+    now_, then = notes.get("unusable", {}), before.get("unusable", {})
+    if before:
+        new = [f"{s} ({why})" for s, why in sorted(now_.items()) if s not in then]
+        if new:
+            out.append(f"not tradable since today: {_some(new)}")
+        if back := sorted(s for s in then if s not in now_):
+            out.append(f"tradable again, or no member any more: {_some(back)}")
+        if x := sorted(set(notes.get("renamed", {})) - set(before.get("renamed", {}))):
+            out.append(f"new ticker: {_some([f'{s} is {notes["renamed"][s]}' for s in x])}")
+    elif now_:
+        out.append(f"{len(now_)} names are not tradable (nothing to compare with)")
+    return out
+
+
+def norms_line(notes: dict, names: int, fresh: bool, session: date) -> str:
+    at = datetime.fromisoformat(notes["built_at"]).astimezone(NY) if notes.get("built_at") else None
+    when = "this morning" if fresh else "ON AN EARLIER DAY: overnight splits are not in them"
+    out = f"{names} names, norms built {when}" + (f" at {at:%H:%M}" if at and fresh else f" ({at:%Y-%m-%d %H:%M})" if at else "")
+    try:
+        frozen = datetime.strptime(Path(notes["research"]).name, "%Y%m%d-%H%M%S").date()
+    except (KeyError, ValueError):
+        return f"{out}, with research as it is now, not frozen"
+    old = (session - frozen).days
+    return out + (f"; research was frozen {old} days ago: freeze-research" if old > STALE else "")
+
+
+def ready(session: date, shadow: bool, missing: list[str], remarks: list[str]) -> str:
+    head = f"{session} {'shadow' if shadow else 'paper'}: "
+    head += "NOT READY\n" + "\n".join(f"MISSING {x}" for x in missing) if missing else "ready"
+    return "\n".join([head, *(f"- {x}" for x in remarks)])
 
 
 def _ny(s: str | None) -> str:
@@ -30,7 +83,7 @@ def text(j: Journal, session: date, held: dict[str, int] | None, account: Accoun
     os = j.orders(session)
     got = {r["decision"] for r in j._all(
         "select distinct l.decision from orders o join parts p on p.order_id=o.id join lots l on l.id=p.lot"
-        " where o.session=? and o.purpose='in' and o.filled>0", session.isoformat())}  # fmt: skip
+        " where o.session=? and o.purpose=? and o.side=l.side and o.filled>0", day, STOCK)}  # fmt: skip
     since = datetime(session.year, session.month, session.day, tzinfo=NY)
     logs = [r for r in j._all("select * from log where level='alert' order by at")
             if datetime.fromisoformat(r["at"]) >= since]  # fmt: skip
@@ -50,7 +103,7 @@ def text(j: Journal, session: date, held: dict[str, int] | None, account: Accoun
     out += ["", "## Decisions", ""]
     out += _table(["time", "trade", "stock", "side", "minute", "status", "why", "source", "seen after"], [
         [_ny(d["made_at"]), d["trade"], d["symbol"], d["side"], d["t"], d["status"],
-         d["why"] or ("" if d["id"] in got else "nothing filled"),
+         d["why"] or ("" if d["id"] in got or d["status"] != "traded" else "nothing filled"),
          (i := json.loads(d["inputs"])).get("accn") or i.get("ref"), _delay(i)] for d in ds])  # fmt: skip
     out += ["## Orders", ""]
     out += _table(["made", "for", "stock", "side", "shares", "kind", "status", "filled", "price",

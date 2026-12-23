@@ -2,6 +2,7 @@
 
 import math
 import sys
+import threading
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -10,7 +11,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from veyra_live import news  # noqa: E402
+from test_edgar import DENIED, way  # noqa: E402
+from veyra_live import edgar, news  # noqa: E402
 from veyra_live.model import Norm  # noqa: E402
 
 DAY = datetime(2026, 11, 10, 13, 0, tzinfo=UTC)  # a Tuesday, 08:00 in New York
@@ -121,9 +123,8 @@ def atom(entries, made):
 def test_filing_events():
     text = atom([entry("0-26-1", 11, DAY), entry("0-26-2", 11, DAY, "8-K/A"),
                  entry("0-26-3", 11, DAY, "8-K12B"), entry("0-26-4", 99, DAY)], DAY)  # fmt: skip
-    made, f = news.read_filings(text)
+    f = news.read_filings(text)
     e = news.filing_events(f, {"0000000011": ["id-a", "id-b"]}, ["0000000011"])
-    assert made == DAY
     assert [(x.kind, x.security_id, x.ref) for x in e] == [
         ("article", "id-a", "0-26-1"), ("8-K", "id-a", "0-26-1"),
         ("article", "id-b", "0-26-1"), ("8-K", "id-b", "0-26-1"),
@@ -179,7 +180,9 @@ class World:
     def __init__(self):
         self.now = DAY
         self.articles, self.results = [raw(1, -600), raw(2, -5)], [result(day="2026-11-09")]
-        self.filings = [entry("0-26-1", 11, DAY - timedelta(hours=30))]  # newest first
+        self.filings = [entry("0-26-1", 11, DAY - timedelta(hours=40))]  # newest first
+        self.index, self.covers = {}, {}  # by day: lines of the daily index; by accession number: the filing's own page
+        self.made = None
         self.down: set[str] = set()
         self.asked = []
 
@@ -194,23 +197,29 @@ class World:
     def sec(self, request):
         if "sec" in self.down:
             return httpx.Response(503)
+        url = str(request.url)
+        if "daily-index" in url:
+            lines = self.index.get(url[-12:-4])
+            return httpx.Response(403, text=DENIED) if lines is None else httpx.Response(200, text="Form Type\n" + "".join(lines))
+        if url.endswith("-index.htm"):
+            return httpx.Response(200, text=self.covers[url.split("/")[-1].removesuffix("-index.htm")])
         a = int(request.url.params["start"])
-        return httpx.Response(200, text=atom(self.filings[a : a + 100], self.now))
+        return httpx.Response(200, text=atom(self.filings[a : a + 100], self.made or self.now))
 
 
 @pytest.fixture
 def world(monkeypatch):
     w = World()
     monkeypatch.setattr(news, "now", lambda: w.now)
-    monkeypatch.setattr(news, "SEC_WAIT", 0.0)
+    monkeypatch.setattr(edgar, "now", lambda: w.now)
+    monkeypatch.setattr(edgar.time, "sleep", lambda s: None)
     return w
 
 
 def feed(w, folder):
     a = Norm("id-a", "AAA", "AAA", "0000000011", True, 1, 1.0, 0.0, None, 1.0, 1.0, 1.0, 1.0, 1.0, False)
     since = datetime(2026, 11, 9, 15, 59, tzinfo=news.NY)
-    return news.NewsFeed(since, {"id-a": a}, {"0000000011": [a]}, SESSIONS, folder, w.fetch,
-                         httpx.Client(transport=httpx.MockTransport(w.sec)))  # fmt: skip
+    return news.NewsFeed(since, {"id-a": a}, {"0000000011": [a]}, SESSIONS, folder, w.fetch, way(w.sec))
 
 
 def refs(events, kind="article"):
@@ -241,6 +250,7 @@ def test_late_article_and_late_filing_are_found(world, tmp_path):
         world.filings.insert(220, entry("0-26-900", 11, DAY - timedelta(hours=10)))
         assert refs(f.poll()) == ["3"]
         assert f.health().late == 1
+        world.now += timedelta(seconds=5)
         assert refs(f.poll()) == ["0-26-900"]
         # older than two hours: found when the whole window is read again
         world.articles.append(raw(4, -300))
@@ -335,3 +345,247 @@ def test_silence_on_a_weekday_morning_is_a_problem(world, tmp_path):
         assert "no article since 07:55" in f.health().problem()
         saturday = datetime(2026, 11, 14, 14, tzinfo=UTC)
         assert f.health().problem(saturday, max_age=math.inf) is None
+
+
+# ---- answers that are not to be believed
+
+
+def later(w, f, **by):
+    """The next poll, with an article now and then so that the feed is not silent."""
+    w.now += timedelta(**by)
+    if (w.now - DAY) // timedelta(minutes=5) > (w.now - timedelta(**by) - DAY) // timedelta(minutes=5):
+        w.articles.append(raw(10_000 + len(w.articles), (w.now - DAY).total_seconds() / 60, tickers=("ZZZ",)))
+    return f.poll()
+
+
+def calendar(n):
+    return [result(f"r{i}", day="2026-11-09") | {"ticker": f"T{i}"} for i in range(n - 1)] + [result("mine", day="2026-11-09")]
+
+
+def reported(f):
+    return "mine" in refs(f.events(DAY - timedelta(days=9)), "release")
+
+
+def test_a_result_is_gone_only_after_three_answers_without_it(world, tmp_path):
+    world.results = calendar(3)
+    with feed(world, tmp_path) as f:
+        f.poll()
+        whole, world.results = world.results, world.results[:-1]
+        for _ in range(2):
+            later(world, f, seconds=5)
+            assert reported(f)
+        world.results = whole
+        later(world, f, seconds=5)  # there it is again: the count begins anew
+        world.results = whole[:-1]
+        for want in (True, True, False):
+            later(world, f, seconds=5)
+            assert reported(f) == want
+    with feed(world, tmp_path) as f:  # and it does not come back from the disk
+        assert not reported(f)
+
+
+def test_a_calendar_that_shrank_is_refused_for_a_quarter_of_an_hour(world, tmp_path):
+    world.results = calendar(40)
+    with feed(world, tmp_path) as f:
+        f.poll()
+        world.results = world.results[:18] + world.results[-19:-1]  # 36 of 40
+        for _ in range(14):
+            later(world, f, minutes=1)
+            assert reported(f)
+        h = f.health()
+        assert h.good["earnings"] == DAY and h.good["articles"] == world.now
+        assert "36 records, it had 40" in h.problem(world.now) or "last complete" in h.problem(world.now)
+        assert h.trouble("earnings")[1] == DAY + timedelta(minutes=1) and h.trouble("articles") is None
+        for _ in range(4):
+            later(world, f, minutes=1)
+        assert not reported(f) and f.health().problem(world.now) is None
+
+
+def test_a_calendar_that_lost_two_of_forty_is_accepted(world, tmp_path):
+    world.results = calendar(40)
+    with feed(world, tmp_path) as f:
+        f.poll()
+        world.results = world.results[2:]
+        later(world, f, seconds=5)
+        assert f.health().problem(world.now) is None
+
+
+@pytest.mark.parametrize("name", ["tickers", "channels"])
+def test_articles_that_lose_a_field(world, tmp_path, name):
+    world.articles = [raw(i, -200 + i) for i in range(200)]
+    with feed(world, tmp_path) as f:
+        f.poll()
+        for i in range(12):  # some without are normal
+            world.articles.append(raw(500 + i, i / 60) | {name: []})
+        later(world, f, minutes=1)
+        assert f.health().problem(world.now) is None
+        good = f.fresh_at
+        for i in range(12):
+            world.articles.append({k: v for k, v in raw(600 + i, 1 + i / 60).items() if k != name})
+        later(world, f, minutes=1)
+        why, since = f.health().trouble("articles")
+        assert name in why and since < good and f.health().trouble("earnings") is None
+        assert f.health().good["articles"] == good
+        for i in range(30):
+            world.articles.append(raw(700 + i, 2 + i / 60))
+        later(world, f, minutes=1)
+        assert f.health().problem(world.now) is None
+
+
+def test_a_field_that_is_gone_from_all_articles_does_not_cost_what_we_have(world, tmp_path):
+    world.articles = [raw(i, -200 + i) for i in range(200)]
+    with feed(world, tmp_path) as f:
+        f.poll()
+        n = len(refs(f.events()))
+    for x in world.articles:
+        del x["tickers"]
+    with feed(world, tmp_path) as f:
+        f.poll()
+        assert len(refs(f.events())) == n and "tickers" in f.health().trouble("articles")[0]
+
+
+def test_an_old_page_is_not_fresh(world, tmp_path):
+    with feed(world, tmp_path) as f:
+        f.poll()
+        world.made = world.now
+        later(world, f, seconds=50)
+        assert f.health().good["filings"] == DAY and f.health().good["articles"] == world.now
+        later(world, f, seconds=11)
+        assert "old" in f.health().failing["filings"]
+
+
+def test_a_list_of_8ks_that_stands_still(world, tmp_path):
+    with feed(world, tmp_path) as f:
+        f.poll()
+        later(world, f, minutes=15)
+        seen = world.now - timedelta(minutes=5)
+        f._sec.pulse._got = world.now, [edgar.Listed("0-26-7", "11", "8-K", seen)]
+        why, since = f.health().trouble("filings")
+        assert "0-26-7" in why and since == seen and f.health().trouble("articles") is None
+        world.filings.insert(0, entry("0-26-7", 11, seen))
+        later(world, f, seconds=5)
+        assert f.health().problem(world.now) is None
+
+
+# ---- gaps
+
+
+def cover(at, items=("2.02",)):
+    lines = "".join(f"Item {i}: Some words<br />" for i in items)
+    return f'<div class="infoHead">Accepted</div>\n <div class="info">{at}</div><div class="info">{lines}</div>'
+
+
+def line(accn, cik, form="8-K"):
+    return f"{form}    ACME   {cik}   20261109    edgar/data/{cik}/{accn}.txt\n"
+
+
+def test_an_empty_page_of_8ks_does_not_cost_the_day(world, tmp_path):
+    world.filings = [entry(f"0-26-{1000 - i}", 11, DAY - timedelta(minutes=i)) for i in range(150)] + world.filings
+    for times, closed_at_once in ((2, True), (3, False)):
+        left, ok = [times], world.sec
+
+        def sec(r, left=left, ok=ok):
+            if r.url.params.get("start") == "90" and left[0]:
+                left[0] -= 1
+                return httpx.Response(200, text=atom([], world.now))
+            return ok(r)
+
+        world.sec, world.now = sec, DAY
+        # what is in today's first hours is on the list; the gap begins with yesterday
+        with feed(world, tmp_path / str(times)) as f:
+            f.poll()
+            assert (f.health().problem(world.now) is None) == closed_at_once
+            later(world, f, seconds=70)
+            assert f.health().problem(world.now) is None
+        world.sec = ok
+
+
+def test_the_daily_index_closes_a_gap_at_the_old_end(world, tmp_path):
+    """After a long weekend: the list begins this morning, what came after ``since`` is in the index only."""
+    world.filings = [entry("0-26-50", 11, DAY - timedelta(hours=1, minutes=50))]  # 06:10
+    with feed(world, tmp_path) as f:
+        f.poll()
+        assert "8-Ks before 2026-11-10 06:10 may be missing" in f.health().problem(world.now)
+        assert f.health().trouble("articles") is None and f.health().trouble("earnings") is None
+        world.index["20261109"] = [line("0-26-40", 11), line("0-26-41", 99), line("0-26-50", 11), line("0-26-42", 11, "8-K12B")]
+        world.covers["0-26-40"] = cover("2026-11-09 16:05:12", ("2.02", "9.01"))
+        world.now += edgar.INDEX_EVERY
+        world.articles.append(raw(3, 19))
+        f.poll()
+        for _ in range(40):  # the index has a thread of its own, for which no poll waits
+            if f._checked:
+                break
+            threading.Event().wait(0.02)
+            f.poll()
+        (e,) = (e for e in f.events() if e.ref == "0-26-40" and e.kind == "8-K")
+        assert e.flag and e.at == datetime(2026, 11, 9, 21, 5, 12, tzinfo=UTC)
+        h = f.health()
+        assert h.missed == 1 and h.problem(world.now) is None and not [e for e in f.events() if e.ref == "0-26-41"]
+
+
+def test_an_index_that_does_not_answer_closes_nothing(world, tmp_path):
+    world.filings = [entry("0-26-50", 11, DAY - timedelta(hours=1, minutes=50))]
+    world.index["20261109"] = [line("0-26-40", 11)]  # and its page is broken
+    world.covers["0-26-40"] = "new design"
+    with feed(world, tmp_path) as f:
+        f.poll()
+        f.poll()
+        job = f._jobs.get("index")
+        assert job is None or job.result(1)[0] == set()
+        f.poll()
+        assert f.gap and not f._checked
+
+
+# ---- a source that is slow
+
+
+def test_one_slow_source_does_not_age_the_others(world, tmp_path):
+    with feed(world, tmp_path) as f:
+        f.poll()
+        let_go, ok = threading.Event(), world.sec
+        world.sec = lambda r: (let_go.wait(2), ok(r))[1]
+        f._sec = way(world.sec)
+        for _ in range(3):
+            world.now += timedelta(seconds=10)
+            f.poll(budget=0.1)
+        good = f.health().good
+        assert good["articles"] == good["earnings"] == world.now and good["filings"] == DAY == f.fresh_at
+        let_go.set()
+
+
+def test_a_request_to_massive_that_hangs_is_replaced(world, tmp_path, monkeypatch):
+    monkeypatch.setattr(edgar, "HEDGE", 0.05)
+    with feed(world, tmp_path) as f:
+        f.poll()
+        let_go, asked, ok = threading.Event(), [], world.fetch
+
+        def fetch(path, params):
+            asked.append(path)
+            if asked.count(path) == 1:
+                let_go.wait(2)
+            return ok(path, params)
+
+        f._fetch = fetch
+        later(world, f, seconds=5)
+        assert f.health().good["articles"] == world.now
+        let_go.set()
+
+
+def test_the_whole_window_waits_until_the_open_is_decided(world, tmp_path):
+    with feed(world, tmp_path) as f:
+        world.now = datetime(2026, 11, 10, 9, 14, tzinfo=news.NY).astimezone(UTC)
+        f.poll()
+        for minute, want in ((21, False), (27, False), (28, True)):
+            world.now = world.now.replace(minute=minute)
+            world.asked.clear()
+            f.poll()
+            frm = next(p["published.gte"] for path, p in world.asked if "news" in path)
+            assert (frm < "2026-11-10") == want
+
+
+def test_a_feed_that_was_replaced_writes_nothing(world, tmp_path):
+    with feed(world, tmp_path) as f:
+        f.drop()
+        with pytest.raises(RuntimeError, match="replaced"):
+            f.poll()
+        assert f._db.execute("SELECT COUNT(*) FROM items").fetchone() == (0,)

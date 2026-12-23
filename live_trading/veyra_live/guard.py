@@ -6,11 +6,11 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections import deque
-from dataclasses import replace
-from datetime import timedelta
+from collections import Counter
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 
-from .broker import Broker, BrokerError, Order, State, Unknown, Unsent
+from .broker import Account, Broker, BrokerError, Order, State, Unknown, Unsent
 from .model import now
 from .settings import ETFS, KILL, LIMITS, Limits
 
@@ -21,22 +21,45 @@ class Refused(BrokerError):
     """A limit stopped the order before it was sent."""
 
 
-class Busy(Unsent):
-    """Too many orders in the last minute: this one waits and is sent again."""
+class Blind(Unsent):
+    """What the broker holds is not known well enough for this order now: it waits."""
+
+
+@dataclass(frozen=True)
+class Picture:
+    """What the broker holds and has open, read so that nothing was filled in between."""
+
+    orders: dict[str, State]  # every one since the moment asked for, by our id
+    held: dict[str, int]  # shares, signed
+    price: dict[str, float]
+    at: float  # ``time.monotonic`` before the first request
+
+
+AGAIN = 2.0  # seconds: a refusal has the picture taken again, at most this often
+OLD = 60.0  # seconds after which a picture is too old to open or enlarge a position
+MONEY_OLD, MONEY_DEAD = 30.0, 600.0  # the same for the account: asked again, and not good enough any more
+MOST_A_DAY, MOST_A_NAME = 4_000, 60  # orders that open or enlarge: far beyond any real day, against a loop gone wild
 
 
 class Guard:
-    """A broker that sends only what the limits allow. Reading and cancelling pass through."""
+    """A broker that sends only what the limits allow. Reading and cancelling pass through.
 
-    def __init__(self, broker: Broker, limits: Limits = LIMITS, fresh: float = 10.0):
-        self.broker, self.limits, self.fresh = broker, limits, fresh
+    The picture is taken by ``look``, once a round, and serves the engine as well. An order that only makes a position
+    smaller never waits for it: it goes by the last one there is."""
+
+    def __init__(self, broker: Broker, limits: Limits = LIMITS):
+        self.broker, self.limits = broker, limits
         self._lock = threading.RLock()  # orders are sent from several threads
-        self._sent: deque[float] = deque()
-        self._at = -1e9
-        self._held: dict[str, int] = {}  # shares, signed
-        self._way: dict[str, State] = {}  # orders on their way
+        self._looking = threading.Lock()
+        self.picture: Picture | None = None
+        self.money: Account | None = None
+        self._money_at = -1e9
+        self._since = now() - timedelta(days=5)
+        self._held: dict[str, int] = {}  # as in the picture, with what our own orders filled since
+        self._way: dict[str, State] = {}  # orders on their way, ours of this moment included
+        self._mine: dict[str, float] = {}  # when an order of ours was sent
         self._px: dict[str, float] = {}
-        self._loss = 0.0
+        self._count: Counter[str] = Counter()
 
     def know(self, prices: dict[str, float]) -> None:
         """Rough prices, to count open orders of names we do not hold yet, as after a restart."""
@@ -45,26 +68,41 @@ class Guard:
     def __getattr__(self, name: str):
         return getattr(self.broker, name)
 
-    def _look(self) -> None:
-        """What the broker holds and has open, at most ``fresh`` seconds old."""
-        if time.monotonic() - self._at < self.fresh:
-            return
-        way = self._open()
-        for _ in range(3):  # until nothing filled while we looked
-            before, pos = way, self.broker.positions()
-            way = self._open()
-            if {k: o.filled for k, o in way.items()} == {k: o.filled for k, o in before.items()}:
-                break
-        a = self.broker.account()
-        if a.blocked:
-            raise Refused("the account is blocked or suspended")
-        self._way, self._held = way, {s: p.qty for s, p in pos.items()}
-        self._px |= {s: p.price for s, p in pos.items()}
-        self._loss = a.last_equity - a.equity
-        self._at = time.monotonic()
+    # ------------------------------------------------------------------- the picture
 
-    def _open(self) -> dict[str, State]:
-        return {o.id: o for o in self.broker.orders(now() - timedelta(days=5)) if not o.over}
+    def look(self, since: datetime | None = None) -> Picture:
+        """Orders (submitted after ``since``, by default as the last time) and positions as they are now."""
+        with self._looking:
+            self._since = since or self._since
+            t = time.monotonic()
+            before = self._orders()
+            for _ in range(3):  # until nothing was filled while we looked
+                pos = self.broker.positions()
+                after = self._orders()
+                if {k: o.filled for k, o in after.items()} == {k: o.filled for k, o in before.items()}:
+                    break
+                before = after
+            p = Picture(after, {s: x.qty for s, x in pos.items() if x.qty}, {s: x.price for s, x in pos.items()}, t)
+            with self._lock:
+                new = {k: o for k, o in self._way.items() if k not in after and self._mine.get(k, -1e9) >= t - 1}
+                self._way = {k: o for k, o in after.items() if not o.over} | new
+                self._held, self.picture = dict(p.held), p
+                self._px |= {s: x for s, x in p.price.items() if x > 0}
+            self._look_at_money()
+            return p
+
+    def _orders(self) -> dict[str, State]:
+        return {o.id: o for o in self.broker.orders(self._since)}
+
+    def _look_at_money(self) -> None:
+        if time.monotonic() - self._money_at < MONEY_OLD:
+            return
+        try:
+            self.money, self._money_at = self.broker.account(), time.monotonic()
+        except BrokerError as e:  # nothing new is opened once the last answer is too old; the rest goes on
+            log.warning("account not read: %s", e)
+
+    # ------------------------------------------------------------------- the limits
 
     def _coming(self, symbol: str) -> list[int]:
         return [o.side * (o.qty - o.filled) for o in self._way.values() if o.symbol == symbol]
@@ -74,33 +112,20 @@ class Guard:
         h, c = self._held.get(symbol, 0), self._coming(symbol)
         return max(abs(h + sum(q for q in c if q > 0)), abs(h + sum(q for q in c if q < 0)))
 
-    def check(self, o: Order) -> Order:
-        """The order as it may be sent; :class:`Refused` if it breaks a limit. What looks wrong on a picture a few seconds
-        old is looked at again: an exit must not fail because its position was not in it yet."""
-        try:
-            if (x := self._check(o)) == o or time.monotonic() - self._at < 0.5:
-                return x
-        except Refused:
-            if KILL.exists() or time.monotonic() - self._at < 0.5:
-                raise
-        self._at = -1e9
-        return self._check(o)
-
     def _check(self, o: Order) -> Order:
+        """The order as it may be sent; :class:`Refused` if it breaks a limit."""
         lim = self.limits
         if KILL.exists():
             raise Refused("the kill switch is on")
-        if o.side not in (1, -1) or o.qty <= 0 or not 0 < o.price < 1e6:
+        if o.side not in (1, -1) or o.qty <= 0 or not 0 < o.price < 1e6 or (o.limit is not None and not 0 < o.limit < 1e6):
             raise Refused(f"not a sensible order: {o}")
-        self._look()
-        clock = time.monotonic()
-        while self._sent and clock - self._sent[0] > 60:
-            self._sent.popleft()
         self._px[o.symbol] = o.price
         held, etf = self._held.get(o.symbol, 0), o.symbol in ETFS
         same = sum(q for q in self._coming(o.symbol) if q * o.side > 0)
-        less = held * o.side < 0  # it reduces a position: always allowed, if need be a little later
+        less = held * o.side < 0  # it reduces a position: always allowed
         if o.reduce:
+            if self.picture is None:
+                return o  # nothing is known of the broker, and it refuses by itself to sell more than is there
             room = abs(held) - abs(same) if less else 0
             if room <= 0:
                 raise Refused(f"{o.symbol}: nothing left to close (the broker holds {held}, {same} on their way)")
@@ -110,42 +135,64 @@ class Guard:
         after = held + same + o.side * o.qty
         if held * after < 0:  # also catches an exit sent twice
             raise Refused(f"{o.symbol}: would turn a position of {held} into {after}")
-        if len(self._sent) >= lim.orders_per_minute * (1.5 if less else 1):
-            raise Busy(f"{len(self._sent)} orders in the last minute")
         if less:
             return o
+        if self.picture is None or time.monotonic() - self.picture.at > OLD:
+            raise Blind(f"{o.symbol}: the broker's positions are not known at the moment")
         if o.dollars > (lim.etf_order if etf else lim.stock_order):
             raise Refused(f"{o.symbol}: ${o.dollars:,.0f} in one order")
         if abs(after) * o.price > (lim.etf_position if etf else lim.stock_position):
             raise Refused(f"{o.symbol}: position would be ${abs(after) * o.price:,.0f}")
+        if self._count[""] >= MOST_A_DAY or self._count[o.symbol] >= MOST_A_NAME * (1 + 9 * etf):
+            raise Refused(f"{o.symbol}: too many orders today ({self._count['']}, {self._count[o.symbol]} in this name)")
         if etf:
             return o  # a hedge, wanted all the more on a bad day
-        if self._loss >= lim.day_loss:
-            raise Refused(f"${self._loss:,.0f} lost today: no new positions")
+        if self.money is None or time.monotonic() - self._money_at > MONEY_DEAD:
+            raise Blind(f"{o.symbol}: the account is not known at the moment")
+        if self.money.blocked:
+            raise Refused("the account is blocked or suspended")
+        if (loss := self.money.last_equity - self.money.equity) >= lim.day_loss:
+            raise Refused(f"${loss:,.0f} lost today: no new positions")
         names = {s for s in (*self._held, *(q.symbol for q in self._way.values())) if s not in ETFS}
         total = sum(self._worst(s) * self._px.get(s, 0.0) for s in names)
         if total + o.dollars > lim.stock_total:
             raise Refused(f"stock positions would be ${total + o.dollars:,.0f}")
         return o
 
-    def _there(self, o: Order) -> State | None:
-        """An earlier attempt of ours may have arrived after all, and then counts against itself."""
-        try:
-            return self.broker.find(o.id)
-        except BrokerError as e:
-            raise Unsent(f"refused, but perhaps there already: {e}") from e
+    def check(self, o: Order) -> Order:
+        """What looks wrong on a picture a few seconds old is looked at again: an exit must not fail because its
+        position was not in it yet."""
+        for again in (True, False):
+            with self._lock:
+                try:
+                    x, why = self._check(o), None
+                except (Refused, Blind) as e:
+                    x, why = o, e
+                if why is None and x.qty == o.qty:
+                    return x
+            if not again or KILL.exists() or (self.picture and time.monotonic() - self.picture.at < AGAIN):
+                break
+            try:
+                self.look()
+            except BrokerError as e:
+                log.warning("not looked again: %s", e)
+                break
+        if why:
+            raise why
+        return x
 
     def submit(self, o: Order) -> State:
+        with self._lock:  # what one thread is about to send counts for the others
+            if (p := self.picture) and o.id in p.orders:  # an earlier attempt arrived after all
+                return p.orders[o.id]
+        o = self.check(o)
         with self._lock:
-            try:
-                o = self.check(o)
-            except Refused:
-                if not KILL.exists() and (s := self._there(o)):
-                    return s
-                raise
-            self._sent.append(time.monotonic())
+            o = self._check(o)
+            self._mine[o.id] = time.monotonic()
             # counted as on its way before we know: a lost answer must not hide it
             self._way[o.id] = State(o.id, o.symbol, o.side, o.qty, o.kind, "unknown")
+            if not o.reduce:
+                self._count.update(["", o.symbol])
         try:
             s = self.broker.submit(o)
         except BrokerError as e:
@@ -154,8 +201,12 @@ class Guard:
                     self._way.pop(o.id, None)
             raise
         with self._lock:
-            self._way[o.id] = s
-            self._held[o.symbol] = self._held.get(o.symbol, 0) + o.side * s.filled
+            if s.over:
+                self._way.pop(o.id, None)
+            elif o.id in self._way:
+                self._way[o.id] = s
+            if self.picture is None or o.id not in self.picture.orders:  # else a look since has counted it
+                self._held[o.symbol] = self._held.get(o.symbol, 0) + o.side * s.filled
         return s
 
 

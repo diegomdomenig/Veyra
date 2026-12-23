@@ -1,0 +1,184 @@
+"""The facts of results releases (LW-01, FI-13) and quarterly reports (FI-13), each filing read once.
+
+    f = FilingFacts(ciks)                       # the members' companies, 10 digits
+    f.catch_up()                                # once, the evening before: one request a company
+    f.note(filings); f.poll()                   # as often as there is time: ``filings`` are ``news.py``'s 8-Ks
+    f.releases(), f.reports(), f.pending(since) # what is known, and what is listed but not read yet
+
+8-Ks come from ``news.py``, which lists them anyway; 10-Qs and 10-Ks from EDGAR's list of their form; what was filed before we
+started from each company's own page (``data.sec.gov/submissions``), which has times and items. A release costs one request, the
+whole submission; a report one, the company's table of figures, which is behind the filing by about a minute: until the report is
+in it, it stays pending. All requests go through ``edgar.shared()``. Kept in ``data/live/facts/filings.sqlite``: times, flags and
+numbers, no text.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import time
+from collections.abc import Collection, Iterable
+from dataclasses import asdict
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Protocol
+
+import httpx
+
+from . import edgar
+from . import facts_releases as FR
+from . import facts_reports as FP
+from .edgar import SEC, STEP
+from .model import now
+from .settings import LIVE
+
+log = logging.getLogger(__name__)
+
+RESULTS = "2.02"  # the 8-K item
+RELEASES = timedelta(days=80)  # FI-13 looks back 75 days for the release, LW-01 60 days for a call
+REPORTS = timedelta(days=130)  # there are ``FP.BEFORE`` reports of the members in any such time
+ENOUGH = FP.BEFORE + 50  # older reports with figures: no more of them are read
+TRIES = 20  # then a filing counts as lost
+COMPANY = "https://data.sec.gov/submissions/CIK{cik}.json"
+TABLE = """CREATE TABLE IF NOT EXISTS filings (accn TEXT PRIMARY KEY, cik TEXT, form TEXT, at TEXT, tries INTEGER DEFAULT 0,
+           facts TEXT)"""
+
+
+class Filed(Protocol):
+    """A line of one of EDGAR's lists, or a ``news.Filing``."""
+
+    accn: str
+    cik: str
+    form: str
+    at: datetime
+    items: tuple[str, ...]
+
+
+def read_company(cik: str, page: dict) -> list[tuple[str, str, str, datetime]]:
+    """(number, CIK, form, accepted) of the releases and reports on a company's page."""
+    r = page["filings"]["recent"]
+    rows = zip(r["accessionNumber"], r["form"], r["acceptanceDateTime"], r["items"], strict=True)
+    return [(a, cik, f, datetime.fromisoformat(t).astimezone(UTC)) for a, f, t, items in rows
+            if f in FP.FORMS or f == "8-K" and RESULTS in items.split(",")]  # fmt: skip
+
+
+def new_reports(sec: edgar.Sec, since: datetime) -> list[tuple[str, str, str, datetime]]:
+    """The 10-Qs and 10-Ks accepted since then, from EDGAR's lists."""
+    out = {}
+    for form in FP.FORMS:
+        url, start = edgar.ALL.replace("type=", f"type={form}"), 0
+        while True:
+            _, lines = edgar.page(sec, url, start)
+            out |= {x.accn: (x.accn, x.cik.zfill(10), x.form, x.accepted) for x in lines
+                    if x.form in FP.FORMS and x.accepted >= since}  # fmt: skip
+            if not lines or lines[-1].accepted < since:
+                break
+            start += STEP
+    return list(out.values())
+
+
+class FilingFacts:
+    def __init__(self, ciks: Collection[str], sec: edgar.Sec | None = None, folder: Path = LIVE / "facts") -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        self._ciks, self._sec = set(ciks), sec or edgar.shared()
+        self._db = sqlite3.connect(folder / "filings.sqlite", check_same_thread=False)
+        self._db.execute(TABLE)
+        self._db.execute("CREATE TABLE IF NOT EXISTS companies (cik TEXT PRIMARY KEY, read TEXT)")
+
+    def close(self) -> None:
+        self._db.close()
+
+    # ---- what is there
+
+    def catch_up(self, again: timedelta = timedelta(days=3650)) -> list[str]:
+        """Read the page of every company that was not read within ``again``, and note its filings. The companies that did
+        not answer are returned: until they do, what they filed before is not known."""
+        done = {c for c, at in self._db.execute("SELECT cik, read FROM companies") if now() - datetime.fromisoformat(at) < again}
+        failed = []
+        for cik in sorted(self._ciks - done):
+            try:
+                page = self._sec.get(COMPANY.format(cik=cik), lambda a: json.loads(a.text), edgar.INDEX_LONGEST)
+                self._add(read_company(cik, page))
+            except edgar.Absent:  # no filer
+                pass
+            except (httpx.HTTPError, ValueError, KeyError) as e:
+                log.warning("page of company %s: %s", cik, edgar.why(e))
+                failed.append(cik)
+                continue
+            self._db.execute("INSERT OR REPLACE INTO companies VALUES (?, ?)", (cik, now().isoformat()))
+            self._db.commit()
+        return failed
+
+    def note(self, filings: Iterable[Filed]) -> None:
+        """8-Ks of ``news.py``; only those with results matter."""
+        self._add([(f.accn, f.cik, f.form, f.at) for f in filings if f.form == "8-K" and RESULTS in f.items])
+
+    def note_reports(self, since: datetime) -> None:
+        self._add(new_reports(self._sec, since))
+
+    def _add(self, rows: list[tuple[str, str, str, datetime]]) -> None:
+        old = {"8-K": now() - RELEASES}
+        x = [(a, c, f, at.isoformat()) for a, c, f, at in rows if c in self._ciks and at >= old.get(f, now() - REPORTS)]
+        self._db.executemany("INSERT OR IGNORE INTO filings (accn, cik, form, at) VALUES (?, ?, ?, ?)", x)
+        self._db.commit()
+
+    # ---- the filings themselves
+
+    def _todo(self) -> list[tuple[str, str, str, str]]:
+        """The newest first. Old reports only until there are enough with figures to compare with."""
+        x = self._db.execute("SELECT accn, cik, form, at FROM filings WHERE facts IS NULL AND tries < ? ORDER BY tries, at DESC",
+                             (TRIES,)).fetchall()  # fmt: skip
+        known = sorted((r.at for r in self.reports() if r.c is not None), reverse=True)
+        yesterday = now() - timedelta(days=1)
+        before = [t for t in known if t < yesterday]
+        far = before[ENOUGH - 1] if len(before) >= ENOUGH else datetime.min.replace(tzinfo=UTC)
+        return [q for q in x if q[2] == "8-K" or datetime.fromisoformat(q[3]) >= far]
+
+    def poll(self, budget: float = 30.0) -> None:
+        """Read what is pending, for so many seconds."""
+        end = time.monotonic() + budget
+        for accn, cik, form, at in self._todo():
+            if time.monotonic() > end:
+                return
+            try:
+                facts = asdict(self._read(accn, cik, form, datetime.fromisoformat(at)))
+            except (httpx.HTTPError, ValueError, FP.NotYet) as e:
+                self._db.execute("UPDATE filings SET tries = tries + 1 WHERE accn = ?", (accn,))
+                log.warning("%s %s of %s: %s", form, accn, cik, e if isinstance(e, FP.NotYet) else edgar.why(e))
+            else:
+                self._db.execute("UPDATE filings SET facts = ? WHERE accn = ?",
+                                 (json.dumps(facts, default=lambda d: d.isoformat()), accn))  # fmt: skip
+            self._db.commit()
+
+    def _read(self, accn: str, cik: str, form: str, at: datetime) -> FR.Release | FP.Report:
+        if form in FP.FORMS:
+            table = self._sec.get(FP.FIGURES.format(cik=cik), lambda a: json.loads(a.text), edgar.INDEX_LONGEST)
+            return FP.read(accn, cik, form, at, table)
+
+        def whole(a: edgar.Answer) -> bytes:
+            if b"</SEC-DOCUMENT>" not in a.body[-200:]:
+                raise ValueError("cut short")
+            return a.body
+
+        url = f"{SEC}/Archives/edgar/data/{int(cik)}/{accn}.txt"
+        return FR.read(accn, cik, at, self._sec.get(url, whole, edgar.INDEX_LONGEST))
+
+    # ---- what is known
+
+    def _facts(self, reports: bool) -> list[dict]:
+        x = self._db.execute(f"SELECT facts FROM filings WHERE facts IS NOT NULL AND form {'!=' if reports else '='} '8-K'")
+        return [json.loads(t) for (t,) in x]
+
+    def releases(self) -> list[FR.Release]:
+        return [FR.Release(**x | {"at": datetime.fromisoformat(x["at"]), "start": x["start"] and datetime.fromisoformat(x["start"])})
+                for x in self._facts(False)]  # fmt: skip
+
+    def reports(self) -> list[FP.Report]:
+        return [FP.Report(**x | {"at": datetime.fromisoformat(x["at"]), "end": x["end"] and date.fromisoformat(x["end"])})
+                for x in self._facts(True)]  # fmt: skip
+
+    def pending(self, since: datetime) -> dict[str, str]:
+        """Form by number of the filings since then that are listed and not read: on these companies nothing can be said yet."""
+        x = self._db.execute("SELECT accn, form FROM filings WHERE facts IS NULL AND at >= ?", (since.astimezone(UTC).isoformat(),))
+        return dict(x.fetchall())

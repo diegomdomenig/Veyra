@@ -22,29 +22,53 @@ MASSIVE_URL = "https://api.massive.com"
 ETFS = ("SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
 
 
+CAPITAL = 100_000.0  # dollars the strategy works with; every size and limit below follows from it
+
+
 @dataclass(frozen=True)
 class Sizing:
-    """The backtest's sizes (``r3_book.py``)."""
+    """The backtest's sizes (``r3_book.py``), which were made for $1M, as shares of the capital."""
 
-    unit: float = 25_000.0  # dollars a trade
-    name: float = 50_000.0  # one stock and side
-    book: float = 1_000_000.0  # all open stock positions
-    auction_share: float = 0.05  # of the normal opening auction
+    capital: float = CAPITAL
+    auction_share: float = 0.05  # of the normal auction
     minute_share: float = 0.10  # of the volume of the minutes traded in
+    vol: float = 0.02  # a stock with this daily volatility gets the full unit, a wilder one less
+    fills: float = 0.80  # of the dollars of a limit order, as it counts when the room is shared out
+    late: float = 0.05  # of the capital, on top, for what is decided after the first pass of the opening
+
+    @property
+    def unit(self) -> float:
+        """The most dollars of one trade."""
+        return 0.025 * self.capital
+
+    @property
+    def least(self) -> float:
+        """What the wildest stock still gets, before the weight of the trade."""
+        return 0.005 * self.capital
+
+    @property
+    def name(self) -> float:
+        """One stock and side."""
+        return 0.05 * self.capital
 
 
 @dataclass(frozen=True)
 class Limits:
-    """Hard limits, checked on every order outside the strategy code (``guard.py``)."""
+    """Hard limits, checked on every order outside the strategy code (``guard.py``), a little wider than the sizes:
+    they are there for our mistakes, not for a price that moves."""
 
-    stock_order: float = 50_000.0
-    stock_position: float = 50_000.0
-    etf_order: float = 500_000.0
-    etf_position: float = 1_200_000.0
-    stock_total: float = 1_000_000.0
-    orders_per_minute: int = 100  # more than that wait; exits may use a further half
-    day_loss: float = 20_000.0  # stops new positions; exits go on
+    capital: float = CAPITAL
     clock_offset: float = 2.0  # seconds
+    requests: int = 190  # a minute, of all kinds: Alpaca allows 200
+    keep: int = 40  # of them only for orders that get out, for hedges and for late events
+
+    stock_order = property(lambda s: 0.055 * s.capital)
+    stock_position = property(lambda s: 0.06 * s.capital)
+    # orders with a limit count with 80% when the room is shared out, and what comes late may take 5% more
+    stock_total = property(lambda s: 1.35 * s.capital)
+    etf_order = property(lambda s: 0.5 * s.capital)
+    etf_position = property(lambda s: 1.2 * s.capital)
+    day_loss = property(lambda s: 0.02 * s.capital, doc="Stops new positions; the backtest had no such day in 15 years.")
 
 
 @dataclass(frozen=True)
@@ -52,10 +76,13 @@ class Times:
     """New York time."""
 
     decide_open: time = time(9, 25, 10)  # the 09:24 bar needs a moment to arrive
-    last_open_order: time = time(9, 27, 30)  # Alpaca rejects opening-auction orders after 09:28
-    ask_until: time = time(9, 26, 30)  # what has not answered by then is left out of the opening
-    send_close: time = time(15, 40)
-    last_close_order: time = time(15, 49, 30)  # rejected after 15:50
+    ask_until: time = time(9, 25, 45)  # until then the first pass waits for a feed or a price that is missing
+    last_open: time = time(9, 27, 40)  # nothing new is decided for the opening auction after this
+    send_open: time = time(9, 27, 52)  # and nothing is sent: Alpaca refuses such orders from 09:28
+    decide_close: time = time(15, 40)
+    exits_close: time = time(15, 43)  # what leaves in the closing auction waits this long to be netted with what enters
+    send_close: time = time(15, 49, 45)  # Alpaca refuses closing orders from 15:50
+    out_close: time = time(15, 55)  # whatever the auction did not take goes to the market
 
 
 SIZING, LIMITS, TIMES = Sizing(), Limits(), Times()

@@ -1,14 +1,16 @@
 """The broker interface and its Alpaca version. Nothing else in the system talks to the broker, so a
 move to another one replaces this file only.
 
-An order carries our own id (``client_order_id``). Alpaca accepts an id once, so sending the same
-order again after a timeout cannot trade twice.
+An order carries our own id (``client_order_id``). Alpaca promises to accept an id once only while its order is
+open, so an order is sent again only after it was looked for and not found.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Protocol
@@ -48,6 +50,7 @@ class Order:
     kind: str = MARKET
     price: float = 0.0  # what we think a share costs, for the limits
     reduce: bool = False  # only makes a position smaller: never more than is held is sent
+    limit: float | None = None  # not at a worse price than this; None: at the market
 
     @property
     def dollars(self) -> float:
@@ -67,6 +70,7 @@ class State:
     broker_id: str = ""
     submitted: str = ""
     filled_at: str | None = None
+    limit: float | None = None
     raw: dict = field(default_factory=dict, compare=False, repr=False)
 
     @property
@@ -101,6 +105,8 @@ class Asset:
 
 
 class Broker(Protocol):
+    @property
+    def used(self) -> int: ...
     def account(self) -> Account: ...
     def clock(self) -> datetime: ...
     def sessions(self, start: date, end: date) -> dict[date, datetime]: ...
@@ -128,15 +134,26 @@ class Alpaca:
             timeout=httpx.Timeout(10.0, connect=5.0),
             transport=transport,
         )
-        self.left = 200  # requests left this minute, by the last answer
+        self._sent: deque[float] = deque(maxlen=1000)  # when each request of the last minutes went out
+        self._full = -1e9  # when Alpaca last said that it was too many
 
     def close(self) -> None:
         self._http.close()
 
     def _call(self, method: str, path: str, **kw) -> httpx.Response:
+        self._sent.append(time.monotonic())
         r = self._http.request(method, path, **kw)
-        self.left = int(r.headers.get("x-ratelimit-remaining", self.left))
+        if r.status_code == 429:
+            self._full = time.monotonic()
         return r
+
+    @property
+    def used(self) -> int:
+        """Requests of the last minute, of all kinds. Alpaca allows 200, and refuses orders beyond."""
+        t = time.monotonic()
+        if t - self._full < 10:
+            return 10**6
+        return sum(t - x < 60 for x in list(self._sent))
 
     def _get(self, path: str, tries: int = 3, missing_ok: bool = False, **params):
         """A read may be repeated freely."""
@@ -220,6 +237,8 @@ class Alpaca:
             "type": "market", "time_in_force": {MARKET: "day", OPEN: "opg", CLOSE: "cls"}[order.kind],
             "client_order_id": order.id,
         }  # fmt: skip
+        if order.limit:
+            body |= {"type": "limit", "limit_price": tick(order.limit, order.side)}
         try:
             r = self._call("POST", "/v2/orders", json=body)
         except httpx.HTTPError as e:
@@ -284,6 +303,13 @@ class Alpaca:
             raise BrokerError(f"suspend_trade={on}: HTTP {r.status_code} {r.text[:200]}")
 
 
+def tick(limit: float, side: int) -> str:
+    """A limit price as exchanges take it: whole cents from a dollar on, never worse for us than ``limit``."""
+    n = 2 if limit >= 1 else 4
+    x = round(limit * 10**n, 6)
+    return f"{(math.floor(x) if side > 0 else math.ceil(x)) / 10**n:.{n}f}"
+
+
 def _time(s: str) -> datetime:
     """ISO time; Alpaca sends nanoseconds, Python reads microseconds."""
     return datetime.fromisoformat(s)
@@ -301,4 +327,4 @@ def _state(o: dict) -> State:
     p = o.get("filled_avg_price")
     return State(o["client_order_id"], o["symbol"], 1 if o["side"] == "buy" else -1, _int(o["qty"]),
                  kind, o["status"], _int(o["filled_qty"]), float(p) if p else None, o["id"],
-                 o.get("submitted_at") or "", o.get("filled_at"), o)  # fmt: skip
+                 o.get("submitted_at") or "", o.get("filled_at"), float(o["limit_price"]) if o.get("limit_price") else None, o)  # fmt: skip

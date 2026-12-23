@@ -12,16 +12,18 @@ import logging
 import math
 import time
 from collections.abc import Callable, Iterable, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock
 from functools import cache, lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 import httpx
 import polars as pl
 
+from .model import LAST_OPEN
 from .settings import LIVE, MASSIVE_URL, NY, ROOT, secret
 
 log = logging.getLogger(__name__)
@@ -32,9 +34,15 @@ WORKERS = 24
 TIMEOUT = httpx.Timeout(5.0, connect=3.0)
 TRIES = 3
 LONGEST = 10.0  # seconds for one answer; TIMEOUT only limits the pause between two pieces of it
-MAX_SINGLE = 60  # names missing in the snapshot that are asked for one by one
+ONE = 2.0  # seconds for one small answer while we trade; the caller asks again
+SNAPSHOT = "/v2/snapshot/locale/us/markets/stocks/tickers"
 MAX_SPREAD = 0.02  # a wider quote has no usable mid
+FAR = 0.02  # a pre-market bar further than this from the quote of now is doubtful
+LAG = timedelta(minutes=10)  # and so is one that is older than a trade by more
 OPENING_PRINT, OFFICIAL_OPEN = {17, 25}, {16}  # trade condition codes
+# those that count for a minute's close (Massive's update rules; one that is not listed does not), and before the open
+FOR_CLOSE = frozenset({1, 3, 4, 6, 8, 9, 11, 14, 17, 18, 19, 23, 24, 25, 27, 28, 30, 31, 34, 35, 36, 41, 55})
+OUTSIDE = 12  # the code of every trade outside the session
 VENUES = {"XNYS": 10, "XNAS": 12, "ARCX": 11, "XASE": 1, "BATS": 19, "IEXG": 15}  # Massive's ids
 TEXAS = 23  # Texas Stock Exchange: Massive leaves the exchange of its names empty (December 2026)
 OPENS_SCHEMA = {"ticker": pl.String, "price": pl.Float64, "shares": pl.Float64,
@@ -47,13 +55,56 @@ class Price:
     at: datetime | None  # end of the minute bar, or time of the quote (UTC)
 
 
-@dataclass(frozen=True)
-class Quote:
-    price: float  # mid; the last minute bar's close where the quote is missing or too wide
-    at: datetime | None  # of ``price``
+class Bar(NamedTuple):
+    start: datetime  # UTC
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+
+@dataclass(frozen=True, slots=True)
+class Snap:
+    """One name in the market's snapshot. Each part has a time of its own and can be days old, so a part from
+    before the moment :func:`snapshot` was told is NaN or None."""
+
     bid: float
     ask: float
-    source: str  # "quote" or "minute"
+    quoted: datetime | None
+    last: float  # the last trade, if it counts for a bar: odd lots and average prices do not
+    traded: datetime | None
+    bar: Bar | None  # the last minute with a trade, before the open too
+    open: float  # of the regular session: its first trade, which is not always the auction
+    high: float
+    low: float
+    volume: float  # 0: no trade in the session
+    before: float  # the previous close as it was traded; our norms' ``ref`` is the one to compare with
+
+    @property
+    def mid(self) -> float:
+        """NaN where the quote is missing or too wide."""
+        m = (self.bid + self.ask) / 2
+        return m if 0 <= self.ask - self.bid <= MAX_SPREAD * m else math.nan
+
+    @property
+    def price(self) -> Price | None:
+        """The mid, else the last minute bar's close. Not the last trade: that can be a late report, such as the
+        official close repeated at 20:00."""
+        if math.isfinite(self.mid):
+            return Price(self.mid, self.quoted)
+        return Price(self.bar.close, self.bar.start + MINUTE) if self.bar else None
+
+
+@dataclass(frozen=True)
+class OpeningPrice:
+    """What a name costs before the open. ``price`` is research's: the close of its last minute bar before the
+    cut-off, NaN if it has not traded."""
+
+    price: float
+    at: datetime | None  # the bar's end
+    quote: float  # the mid of now, NaN without a usable one
+    doubtful: str = ""  # why ``price`` may not be the current one
 
 
 @dataclass(frozen=True)
@@ -65,17 +116,21 @@ class Opening:
     at: datetime | None
 
 
+MINUTE = timedelta(minutes=1)
+
+
 @lru_cache(maxsize=1)
 def _client() -> httpx.Client:
     key = secret("MASSIVE_API_KEY")
     return httpx.Client(base_url=MASSIVE_URL, timeout=TIMEOUT,
-                        limits=httpx.Limits(max_connections=WORKERS),
+                        # twice: names that hang must not hold up the next batch. Kept open between two rounds
+                        limits=httpx.Limits(max_connections=2 * WORKERS, keepalive_expiry=30),
                         headers={"Authorization": f"Bearer {key}"})  # fmt: skip
 
 
 def get(path: str, params: dict | None = None, tries: int = TRIES, longest: float = LONGEST) -> dict:
-    """One GET, tried ``tries`` times on network errors, 429 and 5xx. The key travels in a header,
-    so it is in no address and no error text."""
+    """One GET, tried ``tries`` times on network errors, 429, 5xx and answers that are no answer: Massive can
+    say "ERROR" under a 200. The key travels in a header, so it is in no address and no error text."""
     for i in range(tries):
         try:
             end = time.monotonic() + longest
@@ -87,9 +142,13 @@ def get(path: str, params: dict | None = None, tries: int = TRIES, longest: floa
                         body += piece
                         if time.monotonic() > end:
                             raise httpx.ReadTimeout("too slow")
-                    return json.loads(body)
-                why = f"HTTP {r.status_code}"
-        except httpx.TransportError as e:
+                    d = json.loads(body)
+                    if d.get("status") in ("OK", "DELAYED"):
+                        return d
+                    why = f"status {d.get('status')}"
+                else:
+                    why = f"HTTP {r.status_code}"
+        except (httpx.TransportError, ValueError) as e:  # ValueError: half an answer
             why = type(e).__name__
         if i + 1 < tries:
             time.sleep(0.5 * 2**i)
@@ -106,18 +165,25 @@ def pages(path: str, params: dict) -> list[dict]:
     return out
 
 
-def _each(f: Callable, items: Iterable) -> dict:
-    """``f`` of each item at once; failed ones are logged and left out."""
+_failed: set = set()  # what did not answer the last time
 
-    def one(x):
-        try:
-            return x, f(x)
-        except Exception as e:  # noqa: BLE001 - one bad name must not lose the others
-            log.error("prices: %s failed: %s", x, type(e).__name__)
-            return x, None
 
-    with ThreadPoolExecutor(WORKERS) as pool:
-        return {x: v for x, v in pool.map(one, dict.fromkeys(items)) if v is not None}
+def _each(f: Callable, items: Iterable, within: float | None = None) -> dict:
+    """``f`` of each item at once, for at most ``within`` seconds; what failed or is not done by then is logged and
+    left out."""
+    items = sorted(dict.fromkeys(items), key=_failed.__contains__)  # those that hang must not go first again
+    pool = ThreadPoolExecutor(WORKERS)
+    jobs = {pool.submit(f, x): x for x in items}
+    done, late = wait(jobs, timeout=within)
+    pool.shutdown(wait=False, cancel_futures=True)
+    bad = [j for j in done if j.exception()]
+    _failed.difference_update(jobs[j] for j in done)
+    _failed.update(jobs[j] for j in [*bad, *late])
+    if bad or late:
+        why = sorted({type(j.exception()).__name__ for j in bad})
+        names = [str(jobs[j]) for j in [*bad, *late]][:5]
+        log.error("prices: of %d names %d failed %s, %d too slow: %s ...", len(jobs), len(bad), why, len(late), names)
+    return {x: v for j, x in jobs.items() if j in done and not j.exception() and (v := j.result()) is not None}
 
 
 def swap(new: Path, old: Path) -> None:
@@ -140,55 +206,69 @@ def _ms(day: date, t: clock) -> int:
     return int(datetime.combine(day, t, tzinfo=NY).timestamp() * 1000)
 
 
-def premarket_last(symbols: Iterable[str], session: date) -> dict[str, Price]:
-    """The last pre-market price as research has it: the close of the last minute bar that starts
-    from 04:00 and before 09:25, as traded (not adjusted). Ask after 09:25:00. One request each, tried once:
-    time is short, and the caller asks again for the names that are missing."""
+def _cut(session: date, minute: int) -> datetime:
+    """09:30 + ``minute``."""
+    return datetime.combine(session, clock(9, 30), tzinfo=NY).astimezone(UTC) + minute * MINUTE
+
+
+def premarket_last(symbols: Iterable[str], session: date, until: int = LAST_OPEN,
+                   within: float | None = None) -> dict[str, Price]:  # fmt: skip
+    """The last pre-market price as research has it: the close of the last minute bar that starts from 04:00 and
+    before 09:30 + ``until``, as traded (not adjusted). One request each, tried once: time is short, and the caller asks
+    again for the names that are missing."""
+    a, b = _ms(session, clock(4)), int(_cut(session, until).timestamp() * 1000) - 1
 
     def one(s: str) -> Price:
-        a, b = _ms(session, clock(4)), _ms(session, clock(9, 25)) - 1
         d = get(f"/v2/aggs/ticker/{s}/range/1/minute/{a}/{b}",
-                {"adjusted": "false", "sort": "desc", "limit": 1}, tries=1)  # fmt: skip
+                {"adjusted": "false", "sort": "desc", "limit": 1}, 1, ONE)  # fmt: skip
         r = [x for x in d.get("results") or [] if a <= x["t"] <= b]
         if not r:
             return Price(math.nan, None)
         return Price(float(r[0]["c"]), _utc((r[0]["t"] + 60_000) * 1e6))
 
-    return _each(one, symbols)
+    return _each(one, symbols, within)
 
 
-def _quote(x: dict) -> Quote | None:
-    q, m = x.get("lastQuote") or {}, x.get("min") or {}
-    bid, ask = float(q.get("p") or math.nan), float(q.get("P") or math.nan)
-    mid = (bid + ask) / 2
-    if 0 <= ask - bid <= MAX_SPREAD * mid:
-        return Quote(mid, _utc(q["t"]), bid, ask, "quote")
-    if m.get("c") and m.get("t"):
-        return Quote(float(m["c"]), _utc((m["t"] + 60_000) * 1e6), bid, ask, "minute")
-    return None
+def _snap(x: dict, since: int, bell: int) -> Snap:
+    """``since`` and ``bell`` (the open) in ns: what is older is left out."""
+    nan = math.nan
+    q, t, m, d = (x.get(k) or {} for k in ("lastQuote", "lastTrade", "min", "day"))
+    quoted, traded, start = q.get("t") or 0, t.get("t") or 0, (m.get("t") or 0) * 10**6
+    q = q if quoted >= max(since, 1) else {}
+    t = t if traded >= max(since, 1) and set(t.get("c") or ()) <= FOR_CLOSE | {OUTSIDE} else {}
+    # the day has no time of its own; it is today's if there was a trade since the open
+    d = d if max(traded, start) >= bell and d.get("v") else {}
+    return Snap(
+        q.get("p") or nan, q.get("P") or nan, _utc(quoted) if q else None,
+        t.get("p") or nan, _utc(traded) if t else None,
+        Bar(_utc(start), m["o"], m["h"], m["l"], m["c"], m["v"]) if start >= max(since, 1) and m.get("c") else None,
+        d.get("o") or nan, d.get("h") or nan, d.get("l") or nan, float(d.get("v") or 0),
+        (x.get("prevDay") or {}).get("c") or nan,
+    )  # fmt: skip
 
 
-def latest(symbols: Iterable[str]) -> dict[str, Quote]:
-    """Current prices in one request (the whole market's snapshot for more than 200 names). The
-    snapshot's last trade is not used: it can be a late report, such as the official close repeated
-    at 20:00. Check ``at``: a quiet name's quote may be old. Missing: unknown or without a price."""
-    want = set(symbols)
-    if not want:
-        return {}
-    d = get("/v2/snapshot/locale/us/markets/stocks/tickers",
-            {"tickers": ",".join(sorted(want))} if len(want) <= 200 else None)  # fmt: skip
-    out = {x["ticker"]: q for x in d.get("tickers") or [] if x["ticker"] in want and (q := _quote(x))}
-    if 0 < len(lost := want - set(out)) <= MAX_SINGLE:
-        out |= _each(_last_quote, lost)
-    return out
+def snapshot(session: date, symbols: Iterable[str] | None = None, longest: float = ONE) -> dict[str, Snap]:
+    """The market as it is now in one request: every stock (2 MB, half a second), or up to 200 ``symbols``. Of
+    ``session`` from 04:00 on only. A name the answer lacks is missing."""
+    want = None if symbols is None else ",".join(sorted(set(symbols)))
+    d = get(SNAPSHOT, {"tickers": want} if want else None, 1, longest)
+    since, bell = _ms(session, clock(4)) * 10**6, _ms(session, clock(9, 30)) * 10**6
+    return {x["ticker"]: _snap(x, since, bell) for x in d.get("tickers") or []}
 
 
-def _last_quote(symbol: str) -> Quote | None:
-    """The same from the quotes themselves, for a name the snapshot lacks (it is empty at night)."""
-    r = get(f"/v3/quotes/{symbol}", {"limit": 1, "order": "desc"}).get("results")
-    if not r:
-        return None
-    return _quote({"lastQuote": {"p": r[0].get("bid_price"), "P": r[0].get("ask_price"), "t": r[0]["sip_timestamp"]}})
+def opening_price(bar: Price, s: Snap | None, end: datetime) -> OpeningPrice:
+    """A name's last bar before ``end`` against the market of now. Research decides on the bar whatever its age, so
+    it is kept while nothing speaks against it."""
+    if s is None:
+        return OpeningPrice(bar.price, bar.at, math.nan, "nothing to compare it with")
+    why = ""
+    lo, hi = (s.mid, s.mid) if math.isfinite(s.mid) else (s.bid, s.ask)  # inside a wide quote is no contradiction
+    if bar.price < lo * (1 - FAR) or bar.price > hi * (1 + FAR):
+        why = f"{bar.price:g} is far from the quote, {s.bid:g} to {s.ask:g}"
+    # a trade after ``end`` is no sign that a bar is missing
+    elif s.traded and s.traded < end and (bar.at is None or s.traded - bar.at > LAG):
+        why = f"older than the last trade: {bar.at} against {s.traded}"
+    return OpeningPrice(bar.price, bar.at, s.mid, why)
 
 
 def minute_volume(symbol: str, start: datetime, end: datetime) -> dict[datetime, float]:
@@ -196,7 +276,7 @@ def minute_volume(symbol: str, start: datetime, end: datetime) -> dict[datetime,
     minute without a trade is missing, and so is one Massive has not published yet."""
     a, b = int(start.timestamp() * 1000), int(end.timestamp() * 1000) - 1
     d = get(f"/v2/aggs/ticker/{symbol}/range/1/minute/{a}/{b}",
-            {"adjusted": "false", "sort": "asc", "limit": 50_000})  # fmt: skip
+            {"adjusted": "false", "sort": "asc", "limit": 50_000}, 2, ONE)  # fmt: skip
     return {_utc(x["t"] * 1e6): float(x["v"]) for x in d.get("results") or [] if a <= x["t"] <= b}
 
 

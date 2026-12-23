@@ -58,16 +58,18 @@ def _inputs(e: InsiderBuy, **kw) -> dict:
 
 
 def insider_open(session: date, events: Iterable[InsiderBuy], names: Mapping[str, list[Norm]],
-                 etf: Mapping[str, Norm], last: Mapping[str, float]) -> list[Decision]:  # fmt: skip
+                 etf: Mapping[str, Norm], last: Mapping[str, float], until: int = LAST_OPEN) -> list[Decision]:  # fmt: skip
     """EV111 at 09:25. ``events``: accepted since the previous 15:59 (:func:`engine.window`), no older
-    ones, since their age is not checked here; ``names``: norms by issuer CIK."""
+    ones, since their age is not checked here; ``names``: norms by issuer CIK. ``until``: the minute by which a filing has to be
+    known. Those after 09:25, which research does not have, are marked ``late``."""
     out = []
-    for n, e, _ in _first(events, names, session, -100_000, LAST_OPEN):
+    for n, e, t in _first(events, names, session, -100_000, until):
         g = expected_gap(n, last, etf)
         if (g if math.isfinite(g) else 0.0) > CHASED:  # no pre-market price: no gap expected
             continue
-        out.append(Decision("EV111", n.security_id, n.symbol, session, 1, LAST_OPEN, "open",
-                            n.sector or "SPY", EV111, _inputs(e, gap=g)))  # fmt: skip
+        late = {"late": True} if t > LAST_OPEN else {}
+        out.append(Decision("EV111", n.security_id, n.symbol, session, 1, max(t, LAST_OPEN), "open",
+                            n.sector or "SPY", EV111, _inputs(e, gap=g, **late)))  # fmt: skip
     return out
 
 
