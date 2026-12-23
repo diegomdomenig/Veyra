@@ -283,3 +283,13 @@ On 2012-2017 the retail share beat every rival mark (few or small 13F holders, t
 **NI-01**, the same names sold at 09:41 if the public bought the first ten minutes: 22.1 / 3.3, then 4.6 / 0.5 at 17.3. **Fails.** The opening auction is the way in.
 
 **NI-02**, late falls bought by limit-on-close on days when the public came: 12.5 / 2.2, then -5.8 / -0.9 at 4.6 (2,035 trades). **Fails** every part of its bar (8; 6 over ordinary nights: -3.9; 4 over all classes: -5.7).
+
+## Were the simulated prices really there? (a check of our own engine)
+
+A tester found resting orders filled at minute lows and highs that the cleaned tape (`trade_buckets`: no late, average-price or out-of-sequence prints) never showed. In LL77's volatile fifth these were 6% of
+the fills, earned 119 bp each, and were all of its gain. So every judged trade of rounds 5 and 6 with a fill inside the session was checked against that tape (7.2 million fills, 2012-2021):
+
+- **Orders at the market:** at most 0.1% of the entries of the trades named on this page lie outside the clean range, and no result moves by more than 0.1 bp.
+- **Resting orders:** PX-06's repair 0.2-0.3% of the fills; without them 46.4 and 32.8 instead of 46.5 and 33.1. It stands. EA-07 falls by 1.5 on 2012-2017; it had failed already.
+- **LL77** (rounds 3 and 4) is flattered: 12.3 falls to 4.2 in its volatile fifth on 2012-2017. It isn't in the book (it failed in 2022-2023). Other resting trades of rounds 3 and 4 haven't been checked.
+- From now on every rule with a resting entry or target inside the session gets this check (`r6/tools/tape_check.py`) before it is believed. Auction prices aren't on that tape and can't be checked this way.
