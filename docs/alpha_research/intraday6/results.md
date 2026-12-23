@@ -221,3 +221,17 @@ NW-02 and CO-10 weren't sent on, FI-06 can't be tested.
 - Pairs within the day are closed as a family. Dead on 2012-2017: LD-09, BG-01, MX-03.
 - **UD-04 is LL29.** On 2012-2017, the trades it doesn't share with LL29 make -0.4 in the closing auction (921 trades) and 7.1 at 10.0 at once. Its good 2018-21 is
   LL29 seen again; it is off the list as a trade of its own.
+
+## Earlier doors into the night (F445)
+
+| Trade | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| RG-03: stretched at 13:00 against the night's side, held to the next open | 9.7 / 7.7 | 2.5 / 1.2 | 5,789 | 0.8 | 6.0 | **fails** (7.5; 3 over both controls: +3.7 and -0.9) |
+| CO-01: names lifted into every close our way, bought 15:41 instead of in the auction, to the open | 6.4 / 5.9 | 12.2 / 3.5 | 13,448 | 7.9 | 6.6 | the *door* is judged: |
+| - the door's gain over the auction, same names | +2.0 (t 7.2) | **+5.6 (t 7.2)** | | | +2.5 | **passes** (1.2; another name's habit under half of it: +1.8) |
+| - only where the door is nearly free | +0.7 (t 2.5) | +2.7 (t 3.9) | 1,425 | | -0.3 | gain passes (0.7), but another name's habit gains 0.7 as well (under 0.3 asked): **misses** |
+
+- CO-01 is a way in, not a trade: when a stock has been lifted between 15:40 and the close on most of the last 20 days, and we want to buy it for the night, buy at 15:41. It
+  gained 5.6 for 2.5 of extra cost in 2018-21, but only 2.0 for 2.2 in 2012-17. The level of the night trade itself comes from 2020 (37.3) and was negative in 2019.
+- RG-03 is the round's plainest reminder: t 7.7 and every year above 5.5 in 2012-17, nothing afterwards.
+- CO-05 had failed on 2012-2017 and stays out.
