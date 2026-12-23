@@ -9,7 +9,7 @@ than 60 names without news have a surge (w at least 10 and 4 times the habit) th
 **Clock.** ``bell6_queue_<year>`` is a table of our own, so the look-ahead test can't see when its rows are known. ``n``, ``n1``, ``vol``, ``big`` close five
 minutes after the stock's own auction: ``queue`` gives them only from ``open_t`` + 6 on. ``ob``, ``os`` are odd-lot tickets of 09:30-15:40 without
 14:00-14:05 (a daily batch, 2014 to early 2016): ``lean`` is for decisions at 15:40 or later. Flows only, no return in the table.
-``python -m veyra.research.intraday.rules._bell6 2017`` builds it up to that year (2021 at the most)."""
+``python -m veyra.research.intraday.rules._bell6 2017`` builds it up to that year (2023 at the most)."""
 
 import sys
 import warnings
@@ -19,6 +19,7 @@ import polars as pl
 
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.intraday import retail_prints as RP
+from veyra.intraday import trades as TR
 from veyra.research.intraday import r3_data as RD
 from veyra.research.intraday import r3_ref as R
 
@@ -28,7 +29,7 @@ from . import ratio
 from .f453_deepest_gaps import NONE, kinds
 
 TABLES = R.ROOT.parent / "r6" / "tables"
-FIRST, LAST = 2013, 2021
+FIRST, LAST = 2013, 2023
 ON_TAPE = np.datetime64("2013-12-09")
 W, LEAST, MANY, CUT = 60, 20, 60, 8.0
 LATE, BATCH = 74, 54  # buckets: 15:40, 14:00
@@ -36,7 +37,7 @@ LATE, BATCH = 74, 54  # buckets: 15:40, 14:00
 
 def build(last: int) -> None:
     if last > LAST:
-        raise PermissionError("2013-2021 only")
+        raise PermissionError("2013-2023 only")
     for year in range(FIRST, last + 1):
         out = TABLES / f"bell6_queue_{year}.parquet"
         if out.exists():
@@ -46,7 +47,7 @@ def build(last: int) -> None:
             pl.scan_parquet(p).group_by("security_id", "session_date").agg(
                 n=pl.col("op_n").sum(), n1=pl.col("op1_n").sum(), vol=pl.col("op_vol").sum(), big=pl.col("op_big_vol").sum(),
                 ob=pl.col("odd_buy_n").filter(day).sum(), os=pl.col("odd_sell_n").filter(day).sum()).collect()
-            for p in sorted((RP.OUT_DIR / "parts" / str(year)).glob("*.parquet"))
+            for p in sorted(TR.parts_dir(year, RP.OUT_DIR).glob("*.parquet"))
         ]  # fmt: skip
         write_parquet_atomic(pl.concat(parts).sort("session_date", "security_id"), out)
 

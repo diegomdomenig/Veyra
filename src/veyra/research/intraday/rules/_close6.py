@@ -53,7 +53,7 @@ def _samples() -> pl.DataFrame:
     f = config.DATA_DIR / "clean" / "intraday" / "quote_spreads_u2000.parquet"
     return (
         pl.scan_parquet(f)
-        .filter(pl.col("session_date") <= pl.date(2021, 12, 31), ~pl.col("is_etf"),
+        .filter(pl.col("session_date") <= pl.date(2023, 12, 31), ~pl.col("is_etf"),
                 pl.col("bucket").is_between(30, 59), pl.col("quoted_hs_bps").is_finite())
         .group_by("session_date", "security_id").agg(hs=pl.col("quoted_hs_bps").median().cast(pl.Float64))
         .sort("session_date").collect()

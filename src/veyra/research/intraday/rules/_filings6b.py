@@ -1,6 +1,6 @@
 """Large insider sales and late quarterly reports as events, for F451.
 
-``build()`` writes ``r6/tables/filings6b_{sales,late}.parquet`` for 2011 to 2021; importing this module adds them to
+``build()`` writes ``r6/tables/filings6b_{sales,late}.parquet`` for 2011 to 2023; importing this module adds them to
 every ``Data`` loaded afterwards, so the look-ahead test sees them. ``t``: one minute after acceptance, as every event.
 
 - ``sale6``: a Form 4 of an officer with open-market sales (code S, Table I) of $5m or more. Left out: amendments, swaps,

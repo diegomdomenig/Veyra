@@ -1,7 +1,7 @@
 """What F307 reads besides ``Data``: the dividend calendar, how much each dividend's reinvestment
 order weighs, how the stock's own pay-date auctions behaved, and what private investors bought.
 
-``build()`` writes under ``r5/tables``, for 2011 to 2021:
+``build()`` writes under ``r5/tables``, for 2011 to 2023:
 
 - ``dividends.parquet``: regular dividends with a pay date. ``x`` / ``p``: session numbers of the
   ex-date and the pay date (the first session on or after it), ``y``: over the ex-day's close,
@@ -35,7 +35,7 @@ from .f77_retail_theme import retail_share
 
 log = logging.getLogger(__name__)
 OUT = R.ROOT.parent / "r5" / "tables"
-YEARS = range(2011, 2022)
+YEARS = range(2011, 2024)
 ODD = ["special", "irregular", "supplemental"]
 
 
@@ -99,7 +99,8 @@ def _median_2011(e: pl.DataFrame, year: int = 2011) -> float:
     return float(g.median())
 
 
-def build() -> None:
+def build(doses=YEARS[1:-1]) -> None:
+    """``doses``: the payer years whose median dose is the next year's cut."""
     cols = ["ticker", "ex_dividend_date", "pay_date", "declaration_date", "distribution_type",
             "frequency"]  # fmt: skip
     raw = pl.read_parquet(config.RAW_DIR / "dividends.parquet", columns=cols).with_columns(
@@ -138,7 +139,7 @@ def build() -> None:
     write_parquet_atomic(e, OUT / "dividends.parquet")
     log.info("dividends %d", e.height)
     rows = [{"year": 2012, "median": _median_2011(e), "n": 0}]
-    for y in YEARS[1:-1]:
+    for y in doses:
         D = RD.load(y, news=False)
         m = R4.mark(D, e["security_id"], e["p"].to_numpy(), e["y"].to_numpy())
         with np.errstate(invalid="ignore"):

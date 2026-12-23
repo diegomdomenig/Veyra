@@ -30,14 +30,14 @@ TECH, PEERS, REPORTERS = (
 )
 
 
-def tech(years=range(2012, 2022), keep=40, least=10) -> pl.DataFrame:
+def tech(years=range(2012, 2024), keep=40, least=10) -> pl.DataFrame:
     a = (
         pl.scan_parquet(PAT / "firm_cpc.parquet")
-        .filter(pl.col("known").is_between(date(2006, 12, 1), date(2021, 12, 31)) & (pl.col("source") == "current"))
+        .filter(pl.col("known").is_between(date(2006, 12, 1), date(2023, 12, 31)) & (pl.col("source") == "current"))
         .select("patent_id", "security_id", "known", "cpc_subclass").unique().collect()
     )  # fmt: skip
     c = pl.read_parquet(PAT / "firm_citation_links.parquet").filter(
-        ~pl.col("self_cite") & (pl.col("known") < date(2022, 1, 1)))  # fmt: skip
+        ~pl.col("self_cite") & (pl.col("known") < date(2024, 1, 1)))  # fmt: skip
     pairs = common.company_pairs()
     out = []
     for y in years:

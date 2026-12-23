@@ -213,7 +213,7 @@ PINNED = r3.R.ROOT.parent / "r6" / "tables" / "openings_pinned.parquet"
 PAPER = ("merger_proxy", "tender_offer_response", "tender_offer_third_party")
 
 
-def build_pinned(first: int = 2012, last: int = 2021) -> None:
+def build_pinned(first: int = 2012, last: int = 2023) -> None:
     """``PINNED``: (security_id, session, ``kind``, ``s10``), known before the open of ``session``.
 
     ``deal``: targets whose price hangs on a bid. *By paper:* merger proxy (as target), 14D-9 or third-party
@@ -227,8 +227,8 @@ def build_pinned(first: int = 2012, last: int = 2021) -> None:
     from veyra import config
     from veyra.ingest.storage import write_parquet_atomic
 
-    if last > 2021:
-        raise PermissionError("2012-2021 only")
+    if last > 2023:
+        raise PermissionError("2012-2023 only")
     clean, me = config.DATA_DIR / "clean", "security_id"
     ev = (
         pl.scan_parquet(clean / "sec" / "events.parquet")

@@ -316,11 +316,11 @@ def _company(job: list) -> list[dict]:
     return out
 
 
-def releases() -> None:
+def releases(years=range(2010, 2022), out_path=ROOT / "ft_release.parquet") -> None:
     x = pl.concat([
         pl.scan_parquet(SECTIONS / f"year={y}" / "8-K.parquet")
         .filter((pl.col("section") == "EX-99") & pl.col("accepted").is_not_null())
-        .select("cik", "accn", "accepted", "n_words") for y in range(2010, 2022)]).collect()  # fmt: skip
+        .select("cik", "accn", "accepted", "n_words") for y in years]).collect()  # fmt: skip
     # the longest press release of a filing; companies in batches of a few hundred, whole histories
     x = x.sort("n_words", descending=True).unique("accn", keep="first", maintain_order=True)
     ciks = x["cik"].unique().sort().to_list()
@@ -332,7 +332,7 @@ def releases() -> None:
                 pl.scan_parquet(SECTIONS / f"year={y}" / "8-K.parquet")
                 .filter((pl.col("section") == "EX-99") & pl.col("cik").is_in(some) & pl.col("accepted").is_not_null())
                 .select("cik", "accn", "accepted", pl.col("text").str.slice(0, 120_000), "n_words")
-                .collect() for y in range(2010, 2022)])  # fmt: skip
+                .collect() for y in years])  # fmt: skip
             q = q.sort("n_words", descending=True).unique("accn", keep="first", maintain_order=True)
             q = q.sort("cik", "accepted")
             jobs = [g.select("cik", "accn", "accepted", "text").rows() for _, g in q.group_by("cik", maintain_order=True)]
@@ -341,7 +341,7 @@ def releases() -> None:
                 out += r
             log.info("releases: %d of %d companies, %d texts", min(i + 500, len(ciks)), len(ciks), len(out))
     d = pl.DataFrame(out, infer_schema_length=None).sort("cik", "accepted")
-    write_parquet_atomic(d, ROOT / "ft_release.parquet")
+    write_parquet_atomic(d, out_path)
 
 
 # --------------------------------------------------------------------------- bursting words

@@ -212,7 +212,7 @@ def fails(D):
     if "fails" not in _TAB:
         q = pl.scan_parquet(RD.config.DATA_DIR / "clean" / "sec" / "ftd.parquet").filter(
             pl.col("security_id").is_not_null(),
-            pl.col("known").is_between(pl.date(2011, 6, 1), pl.date(2021, 12, 31)),
+            pl.col("known").is_between(pl.date(2011, 6, 1), pl.date(2023, 12, 31)),
         )
         _TAB["fails"] = (q.group_by("security_id", "known", "settlement_date").agg(pl.col("quantity").sum())
                          .group_by("security_id", "known").agg(value=pl.col("quantity").mean())

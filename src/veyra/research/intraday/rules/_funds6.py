@@ -56,7 +56,7 @@ def build_ponds() -> None:
         pl.scan_parquet(str(CLEAN / "bars" / str(y) / "*.parquet"))
         .filter(pl.col("security_id").is_in(m["security_id"].to_list()))
         .select("security_id", "date", dv=pl.col("close") * pl.col("volume")).collect()
-        for y in range(2011, 2022)
+        for y in range(2011, 2024)
     ])  # fmt: skip
     w = b.join(m, on="security_id").group_by("date", "ticker").agg(pl.col("dv").max())
     w = w.pivot(on="ticker", index="date", values="dv").sort("date")
@@ -107,7 +107,7 @@ def build_deals() -> None:
     f = (
         pl.scan_parquet(CLEAN / "sec" / "filings.parquet")
         .filter(pl.col("form").is_in([*SUPPLEMENTS, "FWP"]) & pl.col("accepted").is_not_null()
-                & pl.col("filed").is_between(date(2009, 1, 1), date(2021, 12, 31)))
+                & pl.col("filed").is_between(date(2009, 1, 1), date(2023, 12, 31)))
         .select("cik", "accn", "form", et=pl.col("accepted").dt.convert_time_zone("America/New_York"))
         .unique(["cik", "accn"]).collect()
     )  # fmt: skip

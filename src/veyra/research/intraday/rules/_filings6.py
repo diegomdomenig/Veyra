@@ -1,7 +1,7 @@
 """What the filings family of round 6 (F429 to F433) reads besides ``Data``: insider purchases with the price paid,
 owners at work or silent, and pinned deal targets.
 
-``build()`` writes ``r6/tables/filings6_*.parquet`` for 2011 to 2021. Importing this module adds them to every
+``build()`` writes ``r6/tables/filings6_*.parquet`` for 2011 to 2023. Importing this module adds them to every
 ``Data`` loaded afterwards (``RD.MORE``), so that the look-ahead test cuts and scrambles them like the rest:
 
 - events of kind ``buy6``: a Form 4 with open-market purchases (code P, Table I) of $50,000 or more by an officer or
@@ -47,8 +47,8 @@ log = logging.getLogger(__name__)
 C = pl.col
 OUT = R.ROOT.parent / "r6" / "tables"
 SEC = config.DATA_DIR / "clean" / "sec"
-YEARS = range(2011, 2022)
-LAST = date(2021, 12, 31)
+YEARS = range(2011, 2024)
+LAST = date(2023, 12, 31)
 ONE = timedelta(days=1)
 
 
@@ -166,14 +166,15 @@ def _levels(b: pl.DataFrame, bars: pl.DataFrame, keep: int = 5) -> pl.DataFrame:
 
 @lru_cache(maxsize=1)
 def _federal() -> np.ndarray:
-    """Federal holidays 2010 to 2022, as observed: EDGAR takes no filings, and they are no business days."""
+    """Federal holidays 2010 to 2024, as observed: EDGAR takes no filings, and they are no business days."""
     out = []
-    for y in range(2010, 2023):
+    for y in range(2010, 2025):
         for m, n in ((1, 3), (2, 3), (9, 1), (10, 2)):  # the n-th Monday
             out.append(np.busday_offset(f"{y}-{m:02d}", n - 1, roll="forward", weekmask="Mon"))
         out.append(np.busday_offset(f"{y}-06", -1, roll="forward", weekmask="Mon"))
         out.append(np.busday_offset(f"{y}-11", 3, roll="forward", weekmask="Thu"))
-        for md in ("01-01", "07-04", "11-11", "12-25"):
+        fixed = ("01-01", "07-04", "11-11", "12-25", *(("06-19",) if y >= 2022 else ()))
+        for md in fixed:
             d = date.fromisoformat(f"{y}-{md}")
             out.append(np.datetime64(d + timedelta(days={5: -1, 6: 1}.get(d.weekday(), 0)), "D"))
     return np.array(sorted(out), dtype="datetime64[D]")
@@ -362,7 +363,7 @@ def _write(x: pl.DataFrame, name: str) -> None:
 
 def build() -> None:
     """All tables. The first two are quick; the states loop over names."""
-    bars = _bars(range(2010, 2022))
+    bars = _bars(range(2010, YEARS[-1] + 1))
     x = _lines()
     b = _purchases(x, bars)
     _write(b, "buys")

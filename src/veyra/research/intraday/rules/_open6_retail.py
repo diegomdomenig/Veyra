@@ -1,6 +1,6 @@
 """Round 6 (F428): retail trades bought and sold in every five minutes of the session, by count.
 
-``D.flow["r6_rbn"]`` / ``["r6_rsn"]`` (D, 78, N), from ``trade_buckets``, 2012-2021; known at the bucket's end, like the
+``D.flow["r6_rbn"]`` / ``["r6_rsn"]`` (D, 78, N), from ``trade_buckets``, 2012-2023; known at the bucket's end, like the
 bars. Importing this module adds them when a year is loaded (``r3_flow.MORE``), so the look-ahead test scrambles
 them. NaN on sessions without trade data. ``python -m veyra.research.intraday.rules._open6_retail`` builds them."""
 
@@ -10,6 +10,7 @@ import numpy as np
 import polars as pl
 
 from veyra.intraday import trade_buckets as TB
+from veyra.intraday import trades as TR
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import minute_panel as MP
 from veyra.research.intraday import r3_flow
@@ -18,13 +19,13 @@ from veyra.research.intraday import r3_ref as R
 log = logging.getLogger(__name__)
 ROOT = R.ROOT.parent / "r6" / "tables" / "openings_retail_n"
 FIELDS = {"r6_rbn": "retail_buy_n", "r6_rsn": "retail_sell_n"}
-FIRST, LAST = 2012, 2021
+FIRST, LAST = 2012, 2023
 
 
 def build(years=range(FIRST, LAST + 1)) -> None:
     for year in years:
         if not FIRST <= year <= LAST:
-            raise PermissionError("2012-2021 only")
+            raise PermissionError("2012-2023 only")
         out = ROOT / str(year)
         if (out / "done").exists():
             continue
@@ -39,7 +40,7 @@ def build(years=range(FIRST, LAST + 1)) -> None:
             x[:] = np.nan
         ids = pl.LazyFrame({"security_id": list(m.ids), "j": np.arange(N)})
         days = pl.LazyFrame({"session_date": m.dates, "d": np.arange(D)})
-        for part in sorted((TB.OUT_DIR / "parts" / str(year)).glob("*.parquet")):
+        for part in sorted(TR.parts_dir(year, TB.OUT_DIR).glob("*.parquet")):
             x = (
                 pl.scan_parquet(part).filter(pl.col("bucket").is_between(0, B.NB - 1))
                 .select("security_id", "session_date", "bucket", *FIELDS.values())

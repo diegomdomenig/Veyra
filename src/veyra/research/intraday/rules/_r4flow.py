@@ -1,5 +1,5 @@
 """Round 4: retail and total flow outside the session and retail trade counts inside it, from
-``trade_buckets`` (``r4/ext/<year>/<field>.npy``, 2011-2021).
+``trade_buckets`` (``r4/ext/<year>/<field>.npy``, 2011-2023).
 
 - before the open (bucket -1), known at 09:30: ``D.flow["pm_*"]`` (D, 1, N), used from minute 5 on;
 - after the close (bucket 78), public by 20:00: ``D.after["ev_*"]`` (D, N), for the next session only;
@@ -16,12 +16,13 @@ import polars as pl
 
 from veyra import config
 from veyra.intraday import trade_buckets as TB
+from veyra.intraday import trades as TR
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import r3_data as RD
 
 log = logging.getLogger(__name__)
 ROOT = config.DATA_DIR / "research" / "intraday" / "r4" / "ext"
-FIRST, LAST = 2011, 2021
+FIRST, LAST = 2011, 2023
 SIDES = {"pm": -1, "ev": 78}
 # trade counts: outside the session the sub-penny volume is mostly a few very large reported prints, and
 # trades are not signed there
@@ -31,7 +32,7 @@ FIELDS = {"rbn": "retail_buy_n", "rsn": "retail_sell_n", "n": "n_trades"}
 def _rows(year: int, m, pick: pl.Expr, *cols) -> pl.DataFrame:
     D, N = len(m.dates), len(m.ids)
     return (
-        pl.scan_parquet(sorted((TB.OUT_DIR / "parts" / str(year)).glob("*.parquet")))
+        pl.scan_parquet(sorted(TR.parts_dir(year, TB.OUT_DIR).glob("*.parquet")))
         .filter(pick)
         .select("security_id", "session_date", "bucket", *cols)
         .join(pl.LazyFrame({"security_id": list(m.ids), "j": np.arange(N)}), on="security_id")
@@ -44,7 +45,7 @@ def build(years=range(FIRST, LAST + 1)) -> None:
     for year in years:
         out = ROOT / str(year)
         if not FIRST <= year <= LAST:
-            raise PermissionError("2011-2021 only")
+            raise PermissionError("2011-2023 only")
         if (out / "done2").exists():
             continue
         out.mkdir(parents=True, exist_ok=True)

@@ -1,4 +1,4 @@
-"""Round 4: the broker-coverage graph (``r4/coverage_edges.parquet``), monthly, 2012-2021.
+"""Round 4: the broker-coverage graph (``r4/coverage_edges.parquet``), monthly, 2012-2023.
 
 Two members are linked when at least two brokers have written on both in the 24 months before the month
 starts. ``weight``: common brokers over the square root of the product of the two broker counts;
@@ -23,9 +23,9 @@ ITEMS = config.DATA_DIR / "research" / "intraday" / "r2_earnings" / "analyst_art
 KEEP, MONTHS, LEAST = 40, 24, 2
 
 
-def coverage(years=range(2012, 2022)) -> pl.DataFrame:
+def coverage(years=range(2012, 2024)) -> pl.DataFrame:
     a = pl.read_parquet(ITEMS, columns=["security_id", "ny", "broker"]).filter(
-        (pl.col("broker") != "") & (pl.col("ny").dt.year() < 2022)
+        (pl.col("broker") != "") & (pl.col("ny").dt.year() < 2024)
     )
     a = a.with_columns(day=pl.col("ny").dt.date())
     pairs = common.company_pairs()

@@ -1,5 +1,5 @@
 """More order-flow fields per 5-minute bucket for the F8x-F9x rules, in ``Data.flow`` next to those of
-``r3_flow`` and laid out like them (``r3/flow_more/<year>/<field>.npy``, 2011-2021).
+``r3_flow`` and laid out like them (``r3/flow_more/<year>/<field>.npy``, 2011-2023).
 
 Shares unless said: ``trf`` off exchange (``trf_n`` trades), ``odd_n`` odd-lot trades and ``odd_b`` / ``odd_s``
 their signed volume, ``blk_b`` / ``blk_s`` signed blocks and ``blk_t`` blocks reported off exchange, ``iso_b``
@@ -16,6 +16,7 @@ import numpy as np
 import polars as pl
 
 from veyra.intraday import trade_buckets as TB
+from veyra.intraday import trades as TR
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import minute_panel as MP
 from veyra.research.intraday import r3_data as RD
@@ -29,7 +30,7 @@ FIELDS = {
     "iso_s": "iso_sell_vol", "qct": "qct_vol", "sec01": "sec01_vol", "sec30": "sec3031_vol",
     "reopen": "n_reopen",
 }  # fmt: skip
-FIRST, LAST = 2011, 2021
+FIRST, LAST = 2011, 2023
 ROOT = R.ROOT / "flow_more"
 
 
@@ -37,14 +38,14 @@ def build(years=range(FIRST, LAST + 1)) -> None:
     for year in years:
         out = ROOT / str(year)
         if not FIRST <= year <= LAST:
-            raise PermissionError("2011-2021 only")
+            raise PermissionError("2011-2023 only")
         if (out / "done").exists():
             continue
         out.mkdir(parents=True, exist_ok=True)
         m = B.load_year(year, fields=())
         D, N = len(m.dates), len(m.ids)
         x = (
-            pl.scan_parquet(sorted((TB.OUT_DIR / "parts" / str(year)).glob("*.parquet")))
+            pl.scan_parquet(sorted(TR.parts_dir(year, TB.OUT_DIR).glob("*.parquet")))
             .filter(pl.col("bucket").is_between(0, B.NB - 1))
             .select("security_id", "session_date", "bucket", *FIELDS.values())
             .join(pl.LazyFrame({"security_id": list(m.ids), "j": np.arange(N)}), on="security_id")

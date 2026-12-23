@@ -13,7 +13,7 @@ Two tables of our own, flows only, no return in either. ``check`` can't see when
 - ``lean_pay.parquet`` (``build_pay``): per regular dividend the volume of the opening auction on its pay session over its median of the 20 sessions before, divided by the
   same day's median of members that aren't paid. Known once that auction has printed; ``memory`` reads rows of sessions *before the eve* only.
 
-``python -m veyra.research.intraday.rules._lean6 2017`` builds both up to that year (2021 at the most)."""
+``python -m veyra.research.intraday.rules._lean6 2017`` builds both up to that year (2023 at the most)."""
 
 import sys
 
@@ -22,6 +22,7 @@ import polars as pl
 
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.intraday import retail_prints as RP
+from veyra.intraday import trades as TR
 from veyra.research.intraday import bars as B
 from veyra.research.intraday import minute_panel as MP
 from veyra.research.intraday import r3_data as RD
@@ -37,7 +38,7 @@ from .f177_pay_date import _paid
 TABLES = R.ROOT.parent / "r6" / "tables"
 ODD, PAY = TABLES / "lean_odd", TABLES / "lean_pay.parquet"
 FIELDS = {"l6_ob": "odd_buy_n", "l6_os": "odd_sell_n"}
-FIRST, LAST = 2012, 2021
+FIRST, LAST = 2012, 2023
 ON_TAPE = np.datetime64("2013-12-09")
 METERS = {"o": tuple(FIELDS), "n": tuple(O.FIELDS), "s": ("rbuy", "rsell")}
 W, BATCH, SHRINK, LEAST = 60, 54, 50, 30
@@ -45,7 +46,7 @@ W, BATCH, SHRINK, LEAST = 60, 54, 50, 30
 
 def _years(last):
     if last > LAST:
-        raise PermissionError("2012-2021 only")
+        raise PermissionError("2012-2023 only")
     return range(FIRST, last + 1)
 
 
@@ -61,7 +62,7 @@ def build_odd(last: int) -> None:
         a = {f: np.zeros((days.size, B.NB, N), np.float32) for f in FIELDS}
         ids = pl.LazyFrame({"security_id": list(m.ids), "j": np.arange(N)})
         ses = pl.LazyFrame({"session_date": m.dates, "d": np.arange(days.size)})
-        for part in sorted((RP.OUT_DIR / "parts" / str(year)).glob("*.parquet")):
+        for part in sorted(TR.parts_dir(year, RP.OUT_DIR).glob("*.parquet")):
             x = (
                 pl.scan_parquet(part)
                 .filter(pl.col("bucket").is_between(0, B.NB - 1) & (pl.col("odd_buy_n") + pl.col("odd_sell_n") > 0))

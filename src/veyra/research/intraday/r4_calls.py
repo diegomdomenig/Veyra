@@ -1,6 +1,6 @@
 """When each results call starts, from the text of the release (``r4/call_clock.parquet``).
 
-One row per 8-K with item 2.02 and a release text, 2011-2021, and security. No text is kept.
+One row per 8-K with item 2.02 and a release text, 2011-2023, and security. No text is kept.
 
 - ``start``: New York wall-clock time of the call, from the first time of day that follows words for a
   call or webcast and is not a replay's. ``zone``: ``E`` / ``C`` / ``M`` / ``P`` as printed, empty if none
@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 ROOT = config.DATA_DIR / "research" / "intraday" / "r4"
 OUT = ROOT / "call_clock.parquet"
 SEC = config.DATA_DIR / "clean" / "sec"
-YEARS = range(2011, 2022)
+YEARS = range(2011, 2024)
 
 _ZONE = (r"eastern|new\s?york|e\.?[sd]?\.?t\b|central|c\.?[sd]?\.?t\b|mountain|m\.?[sd]?\.?t\b|"
          r"pacific|p\.?[sd]?\.?t\b")  # fmt: skip
@@ -132,7 +132,7 @@ def build() -> None:
     x = x.unique(["security_id", "accn"]).drop("first", "last").sort("security_id", "accepted")
     # the news of the results, up to three days before the filing
     e = pl.scan_parquet(R.ROOT / "events.parquet").filter(
-        (pl.col("kind") == "release") & (pl.col("session") <= date(2021, 12, 31))).select(
+        (pl.col("kind") == "release") & (pl.col("session") <= date(YEARS[-1], 12, 31))).select(
         "security_id", news=pl.col("session").cast(pl.Datetime("us"))
         + pl.duration(minutes=pl.lit(570, pl.Int64) + pl.col("t").cast(pl.Int64))).collect().sort("news")  # fmt: skip
     x = x.with_columns(
