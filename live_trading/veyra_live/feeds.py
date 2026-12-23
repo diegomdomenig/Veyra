@@ -13,13 +13,12 @@ import threading
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 
 import httpx
 
 from .edgar import Form4Feed, near_open
-from .facts_reports import FORMS
-from .facts_store import TRIES, FilingFacts
+from .facts_store import FilingFacts, Replaced
 from .model import InsiderBuy, NewsEvent, Norm, now
 from .news import SOURCES, Filing, NewsFeed
 from .settings import NY
@@ -274,17 +273,11 @@ class _Papers(FilingFacts):
 
     def _read(self, accn: str, cik: str, form: str, at: datetime):
         if self.dropped:
-            raise RuntimeError("this feed was replaced")
+            raise Replaced
         try:
             return super()._read(accn, cik, form, at)
         finally:
             self.moved = time.monotonic()
-
-    def unread(self, since: datetime) -> frozenset[tuple[str, bool]]:
-        """(CIK, is it a report) of what was filed since then and is still to be read."""
-        x = self._db.execute("SELECT cik, form FROM filings WHERE facts IS NULL AND at >= ? AND tries < ?",
-                             (since.astimezone(UTC).isoformat(), TRIES))  # fmt: skip
-        return frozenset((c, f in FORMS) for c, f in x)
 
 
 def _back(fresh: dict[str, datetime], source: str, to: datetime) -> None:

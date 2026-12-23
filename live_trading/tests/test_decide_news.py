@@ -77,6 +77,16 @@ def test_the_last_event_for_0925(clock, counts):
     assert yes(guided([replace(GUIDE, at=ny(clock))])) is counts  # known one minute after publication
 
 
+def test_the_news_must_reach_to_the_last_minute_that_counts():
+    n = norm()
+    for to, enough in (("09:23:05", False), ("09:23:59", False), ("09:24:00", True)):
+        try:
+            got = dn.guidance(DAYS, told([GUIDE], to=ny(to)), {n.security_id: n}, ETF, {**FLAT, n.symbol: 200.0}, -5, None).trades
+        except Stale:
+            got = None
+        assert bool(got) is enough, to
+
+
 def test_which_items_are_news():
     assert not yes(guided([ev("story", tag="earnings")])) and not yes(guided([ev("article", tag="guidance")]))
 

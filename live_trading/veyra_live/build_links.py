@@ -53,6 +53,7 @@ from veyra.research.intraday import r3_data as RD
 
 from . import norms as N
 from . import prices as px
+from . import supervise
 from .links import KINDS, LEAST, LINKS, path
 from .settings import NY, ROOT
 
@@ -571,6 +572,7 @@ def main() -> None:
     session = args.session or N.next_session()
     if session < datetime.now(NY).date():
         raise SystemExit("past sessions are not built: the rules must not run on them")
+    supervise.alone(supervise.LINKS)
     names = pl.read_parquet(N.norms_path(session), columns=["security_id", "ticker", "rank"]).filter(pl.col("rank") >= 0)
     notes = Month(session, names, args.most).make()
     rows = make(session, notes)

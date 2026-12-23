@@ -129,6 +129,16 @@ def test_a_bar_much_older_than_a_trade_is_doubtful():
     assert not compared(minutes=11, at=ms(9, 25)).doubtful  # a trade after the cut-off says nothing about bars before it
 
 
+def test_an_odd_record_costs_itself_only(monkeypatch):
+    names = [raw() | {"ticker": f"T{i}"} for i in range(40)]
+    odd = [raw() | {"ticker": "NOV", "min": {"t": 1623763440000, "c": 5.0}}, raw() | {"ticker": "TIME", "lastQuote": {"p": 1, "P": 1, "t": 10**30}}]
+    monkeypatch.setattr(P, "get", lambda *a: {"tickers": [*odd, *names]})
+    assert set(P.snapshot(date(2021, 6, 15))) == {f"T{i}" for i in range(40)}
+    monkeypatch.setattr(P, "get", lambda *a: {"tickers": odd})
+    with pytest.raises(ValueError):
+        P.snapshot(date(2021, 6, 15))
+
+
 def test_no_trade_is_no_doubt_and_no_snapshot_is():
     quiet = P.opening_price(P.Price(math.nan, None), P._snap(raw(at=ms(9, 0) - 86_400_000), ms(4, 0) * 10**6, 0), END)
     assert math.isnan(quiet.price) and not quiet.doubtful

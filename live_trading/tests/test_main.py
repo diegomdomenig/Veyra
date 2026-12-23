@@ -80,6 +80,7 @@ def w(monkeypatch, tmp_path):
     for m in (supervise, hands, backup):
         monkeypatch.setattr(m, "LIVE", live)
     monkeypatch.setattr(weights, "PATH", live / "weights.json")
+    monkeypatch.setattr(weights.load, "__defaults__", ((), None))  # the world's trades have names of their own
     monkeypatch.setattr(R, "PORT", 0)
     monkeypatch.setattr(R, "KILL", tmp_path / "KILL")
     monkeypatch.setattr(R, "Alpaca", lambda *a: w.sim)

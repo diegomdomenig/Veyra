@@ -115,13 +115,13 @@ def coverage(days: Sequence[date], news: News, names: Mapping[str, Norm], broker
 
 
 def pinned(days: Sequence[date], news: News, names: Mapping[str, Norm], pins: Mapping[str, Pin],
-           last: Mapping[str, float]) -> Decided:  # fmt: skip
+           last: Mapping[str, float], until: int = LAST_OPEN) -> Decided:  # fmt: skip
     """UD-03 at 09:25: a limit order for the opening auction 12 bp below the fair start of each stock pinned to a bid. The
     fair start lies halfway between the last close and the average of yesterday's last half hour, so that a high last
     print is no dip; without that half hour (yesterday closed at 13:00) there is no order. Nor is there one after any
-    article or 8-K since the previous close, or when the last pre-market price (``last``; NaN: none, no objection) is below the
+    article or 8-K since the previous close (``until``: read up to this minute, later than research), or when the last pre-market price (``last``; NaN: none, no objection) is below the
     limit. No hedge, out in the closing auction. ``pins``: today's table (``facts_pinned.load``), by security."""
-    told = {e.security_id for _, e in _known(days, news, LAST_OPEN) if e.kind in ("article", "8-K")}
+    told = {e.security_id for _, e in _known(days, news, until) if e.kind in ("article", "8-K")}
     out = Decided([], set())
     for i, pin in pins.items():
         n = names.get(i)

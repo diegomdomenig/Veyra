@@ -17,9 +17,9 @@ IN3 = (Exit("X", 1.0, 3),)
 NEXT_OPEN = (Exit("X", 1.0, 1, LAST_OPEN),)
 
 
-@pytest.fixture
-def w(monkeypatch, tmp_path):
-    return World(monkeypatch, tmp_path)
+@pytest.fixture(params=["paper", "auctions"])
+def w(monkeypatch, tmp_path, request):
+    return World(monkeypatch, tmp_path, request.param == "auctions")
 
 
 # ---- the normal day
@@ -35,7 +35,7 @@ def test_in_at_the_open_and_out_at_the_close(w, restart):
     w.run(ny(D, 9, 30), ny(D, 10, 0), restart=restart)
     assert w.held == {"AAA": 50, "XLF": -25}
     w.run(ny(D, 15, 30), ny(D, 15, 59), restart=restart)
-    assert [o["kind"] for o in w.journal.orders(D)][2:] == [CLOSE, CLOSE]
+    assert [o["kind"] for o in w.journal.orders(D)][2:] == [CLOSE, w.hedge_kind]
     w.run(ny(D, 16, 0), ny(D, 16, 5), restart=restart)
     assert w.held == {} and w.journal.lots() == [] and w.said == []
 
@@ -59,7 +59,7 @@ def test_in_at_the_close_with_its_hedge_and_out_at_the_next_open(w):
     w.trades = [trade(entry="close", t=370, exits=NEXT_OPEN, side=-1)]
     w.day()
     assert w.held == {"AAA": -50, "XLF": 25}
-    assert {o["kind"] for o in w.journal.orders(D)} == {CLOSE}
+    assert {o["kind"] for o in w.journal.orders(D)} == {CLOSE, w.hedge_kind}
     w.day(DAYS[2])
     assert w.held == {}
     assert [o["kind"] for o in w.journal.orders(DAYS[2])] == [OPEN, MARKET] and w.said == []
@@ -348,7 +348,8 @@ def test_getting_out_works_on_the_last_known_positions(w, monkeypatch):
 
     monkeypatch.setattr(w.sim, "positions", down)
     w.run(ny(D, 15, 40), ny(D, 15, 59))
-    assert {s.symbol for s in w.sim.all.values() if s.kind == CLOSE} == {"AAA", "XLF"}
+    out = {(s.symbol, s.kind) for s in w.sim.all.values() if s.submitted >= ny(D, 15, 40).isoformat()}
+    assert out == {("AAA", CLOSE), ("XLF", w.hedge_kind)}
 
 
 def test_nothing_new_while_the_broker_is_not_seen(w, monkeypatch):
@@ -478,6 +479,46 @@ def test_an_early_close_opens_nothing_and_leaves_at_the_market(w, monkeypatch):
     assert w.held == {}
 
 
+def test_the_practice_of_an_early_close_trades_until_half_an_hour_before(w, monkeypatch):
+    x = DAYS[4]
+    monkeypatch.setitem(SESSIONS, x, ny(x, 13, 0))
+    w.trades = [trade(session=x), trade("BBB", entry="market", t=60, session=x), trade("CCC", entry="market", t=195, session=x),
+                trade("DDD", entry="close", t=370, session=x)]  # fmt: skip
+    w.at = ny(x, 9, 20)
+    w.engine(x).practice = True
+    w.run(ny(x, 9, 20), ny(x, 12, 49))
+    assert {s for s in w.held if s in ("AAA", "BBB", "CCC", "DDD")} == {"AAA", "BBB"}
+    w.run(ny(x, 12, 50), ny(x, 16, 20))
+    assert w.held == {} and w.journal.lots() == []
+
+
+def test_a_stray_etf_is_taken_over_and_gives_way_to_a_hedge(w):
+    w.trades = [trade()]
+    w.sim.held["XLF"] = 1
+    w.day()
+    assert w.held == {} and any("follows the broker" in x for x in w.said) and not w.e.halted
+
+
+def test_limit_orders_that_the_auction_does_not_fill_are_told(w):
+    w.trades = [trade(limit=52.0), trade("BBB", limit=19.0)]
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 28))
+    w.sim.all = {k: replace(o, status="expired") for k, o in w.sim.all.items()}  # as the paper account does
+    w.run(ny(D, 9, 29), ny(D, 9, 40))
+    (x,) = [x for x in w.said if "limit orders" in x]
+    assert x.startswith("2 of 2") and "1 of them" in x and "AAA" in x and w.held == {}
+
+
+@pytest.mark.parametrize("price", [950.0, 1600.0, 3000.0])
+def test_two_exits_in_a_dear_stock_stay_within_what_a_name_may_have(w, monkeypatch, price):
+    monkeypatch.setitem(NORMS, "AAA", replace(NORMS["AAA"], ref=price))
+    w.px["AAA"], w.weight = price, {"A": 2.0, "B": 2.0}
+    w.trades = [trade(exits=(Exit("A", 0.5, 0), Exit("B", 0.5, 3)))]
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 32))
+    assert 0.5 * w.sizing.name < w.held["AAA"] * price <= w.sizing.name
+
+
 @pytest.mark.parametrize("ratio", [2, 3, 0.1])
 def test_a_split_during_a_hold_changes_the_shares_and_nothing_else(w, ratio):
     w.trades = [trade(exits=IN3)]
@@ -562,7 +603,8 @@ class Rough:
 
 
 @pytest.mark.parametrize("seed", range(24))
-def test_random_trades_failures_and_restarts(w, seed, monkeypatch):
+def test_random_trades_failures_and_restarts(tmp_path, seed, monkeypatch):
+    w = World(monkeypatch, tmp_path, auctions=seed % 2 == 1)
     rng = random.Random(seed)
     bad = rng.choice([0.0, 0.0, 0.05, 0.2])
     exits = [(Exit("a", 1.0, 0),), (Exit("b", 1.0, 1),), (Exit("c", 0.5, 0), Exit("d", 0.5, 2)),

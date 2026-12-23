@@ -163,12 +163,15 @@ class Alpaca:
             except httpx.HTTPError as e:
                 why = type(e).__name__
             else:
-                if r.status_code == 200:
-                    return r.json()
                 if r.status_code == 404 and missing_ok:
                     return None
                 why = f"HTTP {r.status_code} {r.text[:200]}"
-                if r.status_code != 429 and r.status_code < 500:
+                if r.status_code == 200:
+                    try:
+                        return r.json()
+                    except ValueError:
+                        why = "HTTP 200 with half an answer"
+                elif r.status_code != 429 and r.status_code < 500:
                     break
             if i + 1 < tries:
                 time.sleep(0.5 * 2**i)

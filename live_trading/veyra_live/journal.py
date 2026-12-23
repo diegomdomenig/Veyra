@@ -121,7 +121,8 @@ class Journal:
         if there and (v := self._all("pragma user_version")[0][0]) != VERSION:
             self.db.close()
             raise RuntimeError(f"{path} is a journal of version {v}, this program writes {VERSION}: close its positions, move it away")
-        self.db.executescript(SCHEMA + f"pragma user_version={VERSION};")
+        if not there:  # else nothing is written: a full disk must not keep us from what is held
+            self.db.executescript(SCHEMA + f"pragma user_version={VERSION};")
 
     def _all(self, q: str, *a) -> list[sqlite3.Row]:
         return self.db.execute(q, a).fetchall()

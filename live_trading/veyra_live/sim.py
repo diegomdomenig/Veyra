@@ -21,7 +21,7 @@ from .broker import (
     State,
 )
 from .journal import Journal
-from .settings import CAPITAL, NY
+from .settings import CAPITAL, ETFS, NY, TIMES
 
 
 class Sim:
@@ -36,6 +36,7 @@ class Sim:
         self.held: dict[str, int] = dict(journal.book()) if journal else {}
         self.all: dict[str, State] = {}
         self.halted, self.used = False, 0
+        self.auctions = TIMES.hedges_close is None  # does an ETF fill in an auction? Not in Alpaca's paper account
         self._lock = threading.RLock()
         for o in journal.open_orders() if journal else ():
             if o["broker_id"]:
@@ -61,7 +62,8 @@ class Sim:
             if not s.over and s.kind == MARKET and s.submitted and self._gone(datetime.fromisoformat(s.submitted), at):
                 self.all[k] = replace(s, status="expired")
             elif not s.over and shut and m >= due and not (s.kind == MARKET and at >= shut):
-                if (p := self._price(s.symbol)) is None:
+                gone = s.kind != MARKET and s.symbol in ETFS and not self.auctions
+                if gone or (p := self._price(s.symbol)) is None:
                     if s.kind != MARKET:  # an auction gives back what it does not fill; at the market it waits
                         self.all[k] = replace(s, status="expired")
                     continue
@@ -90,8 +92,10 @@ class Sim:
         return self.known
 
     def positions(self) -> dict[str, Position]:
-        self._settle()
-        return {s: Position(s, q, self._price(s) or 0.0, 0.0) for s, q in self.held.items()}
+        with self._lock:
+            self._trade()
+            held = dict(self.held)
+        return {s: Position(s, q, self._price(s) or 0.0, 0.0) for s, q in held.items()}
 
     def submit(self, order: Order) -> State:
         with self._lock:

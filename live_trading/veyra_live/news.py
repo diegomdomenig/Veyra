@@ -80,6 +80,7 @@ BUSY = timedelta(minutes=15)  # and until 10:00, when the trades are decided, al
 FEWER, FROM = 0.05, 20  # an earnings calendar of at least 20 records that loses more than this share is refused,
 FEWER_FOR = timedelta(minutes=15)  # unless it stays so
 GONE = 3  # answers in a row without a record before it is believed to be gone
+LATELY = 20  # of so many articles that we know, an answer must have half
 NEWEST, LEARN = 30, 100  # articles whose tickers and channels are compared with those of at least so many before
 
 
@@ -207,10 +208,12 @@ def read_cover(page: str) -> tuple[datetime, tuple[str, ...]]:
 
 
 def read_release(raw: Mapping, seen: datetime | None = None) -> Release:
-    """A record of the earnings calendar. Its times are New York's; midnight means unknown."""
+    """A record of the earnings calendar. Its times are New York's; midnight means unknown, and so does a time that was only
+    expected, as long as there are no figures: such a date passes without any results."""
     day, t = date.fromisoformat(raw["date"]), raw.get("time") or "00:00:00"
     at = None
-    if t != "00:00:00":
+    told = raw.get("actual_eps") is not None or raw.get("actual_revenue") is not None
+    if t != "00:00:00" and (told or raw.get("date_status") != "projected"):
         at = datetime.combine(day, clock.fromisoformat(t), tzinfo=NY).astimezone(UTC)
     x = raw.get("eps_surprise_percent")
     return Release(str(raw["benzinga_id"]), norm_ticker(raw["ticker"]), day, at,
@@ -494,7 +497,7 @@ class NewsFeed:
 
     def health(self) -> Health:
         d, doubts = self._delays, dict(self._doubts)
-        newest = {k: max(t) for k, x in self._items.items() if (t := [i.at for i in x.values() if i.at])}
+        newest = {k: max(t) for k, x in self._items.items() if (t := [i.at for i in x.values() if i.at and i.at <= now()])}
         known = {f.accn for f in self._items["filings"].values()}
         if self.gap:
             doubts["filings"] = f"8-Ks before {self.gap.astimezone(NY):%Y-%m-%d %H:%M} may be missing", now()
@@ -518,7 +521,12 @@ class NewsFeed:
                                                          "sort": "published.asc", "limit": 10_000}, whole)  # fmt: skip
         if whole and not raw:
             raise ValueError("no article at all")
-        return asked, self._read(read_article, raw)
+        got = self._read(read_article, raw)
+        ids, known = {a.id for a in got}, sorted(self._items["articles"].values(), key=lambda a: a.at)
+        due = [a for a in known if frm <= a.at][-LATELY:]
+        if len(due) >= 4 and sum(a.id not in ids for a in due) > len(due) / 2:  # a few can be withdrawn
+            raise ValueError("the answer lacks articles that we have")
+        return asked, got
 
     def _earnings(self, new: bool) -> tuple[datetime, list[Release]]:
         lo, hi = (self.since - BACK).date(), now().astimezone(NY).date()

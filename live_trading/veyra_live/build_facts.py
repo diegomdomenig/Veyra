@@ -35,7 +35,7 @@ from veyra.qa import nyse_calendar as cal
 
 from . import build_links as L
 from . import facts as F
-from . import facts_pinned, facts_reports
+from . import facts_pinned, facts_reports, supervise
 from . import facts_tables as T
 from . import norms as N
 from .facts_store import FilingFacts
@@ -48,6 +48,7 @@ MINUTES = 45.0  # for the papers; the first run needs more
 AT_ONCE = 4  # requests to the SEC under way; ``edgar.py`` limits how many go out in a second
 PAGE_AGE = timedelta(hours=8)  # a company's page is not read again within this, so that a second run goes on where the first ended
 ROUND = 60.0  # seconds between two looks at how many old reports are still wanted
+PAUSE = 30.0  # seconds before the companies' pages that did not come are asked for again
 LOST = 0.02  # of the companies or filings may be unread: each costs only trades in its own name
 
 
@@ -120,6 +121,10 @@ class Night:
         f = FilingFacts(ciks, at_once=AT_ONCE)
         try:
             failed = f.catch_up(PAGE_AGE)
+            for _ in range(2):  # it asks only for those that failed: after a refusal the SEC does not answer for a while
+                if failed:
+                    time.sleep(PAUSE)
+                    failed = f.catch_up(PAGE_AGE)
             left = f.wanted()
             while left and time.monotonic() < end:
                 f.poll(min(ROUND, end - time.monotonic()))
@@ -172,6 +177,7 @@ def main() -> None:
     session = args.session or N.next_session()
     if session < datetime.now(NY).date():
         raise SystemExit("past sessions are not built: the rules must not run on them")
+    supervise.alone(supervise.TABLES)
     said, good = build(Night(session, args.minutes))
     print(json.dumps({"session": str(session), **said}, indent=1))
     raise SystemExit(0 if good else 1)

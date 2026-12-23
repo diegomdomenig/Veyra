@@ -119,6 +119,11 @@ def minute_known(when: datetime, session: date) -> int:
     return math.ceil((wall - zero).total_seconds() / 60)
 
 
+def whole_until(when: datetime, session: date) -> int:
+    """The last minute of which everything is known to somebody who has read all that was public at ``when``."""
+    return minute_known(when - timedelta(minutes=1) + timedelta(microseconds=1), session)
+
+
 def session_of(when: datetime, sessions: list[date]) -> date | None:
     """The session whose window (previous 16:00, 16:00] holds the moment ``when`` is known
     (early closes too). ``sessions`` must be sorted."""

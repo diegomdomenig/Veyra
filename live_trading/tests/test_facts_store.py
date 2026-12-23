@@ -72,17 +72,17 @@ def test_several_at_once_are_read_like_one_by_one(store):
     f.at_once = 3
     f.note([filed(f"r{i}") for i in range(5)] + [filed("bad")])
     f.poll()
-    assert {r.accn for r in f.releases()} == {f"r{i}" for i in range(5)} and f.wanted() == 1 and set(f.pending(ago(days=1))) == {"bad"}
+    assert {r.accn for r in f.releases()} == {f"r{i}" for i in range(5)} and f.wanted() == 1 and f.unread(ago(days=1)) == {(A, False)}
 
 
 def test_a_release_is_read_once_and_kept(store):
     f = store(**{"/1/r1.txt": RELEASE})
     f.note([filed("r1"), filed("x", items=("8.01",)), filed("y", form="8-K/A"), filed("z", cik="0000000009")])
-    assert f.pending(ago(days=1)) == {"r1": "8-K"}
+    assert f.unread(ago(days=1)) == {(A, False)}
     f.poll()
     f.note([filed("r1")])
     f.poll()
-    assert len(f._sec.asked) == 1 and f.pending(ago(days=1)) == {}
+    assert len(f._sec.asked) == 1 and not f.unread(ago(days=1))
     again = store()  # after a restart
     (r,) = again.releases()
     assert (r.accn, r.cik, r.at, r.start, r.sure) == ("r1", A, ago(hours=8), datetime(2019, 6, 14, 10), True)
@@ -93,7 +93,7 @@ def test_what_does_not_answer_stays_pending(store):
     f.note([filed("r1")])
     f.poll()
     f.poll()
-    assert f.releases() == [] and f.pending(ago(days=1)) == {"r1": "8-K"}  # half a filing is no answer either
+    assert f.releases() == [] and f.unread(ago(days=1)) == {(A, False)}  # half a filing is no answer either
     f.poll()
     assert len(f.releases()) == 1
 
@@ -102,7 +102,7 @@ def test_a_report_waits_for_its_figures(store):
     f = store(**{f"companyfacts/CIK{A}": [figures("older"), figures("q1")]})
     f._add([("q1", A, "10-Q", ago(hours=2))])
     f.poll()
-    assert f.reports() == [] and f.pending(ago(days=1)) == {"q1": "10-Q"}
+    assert f.reports() == [] and f.unread(ago(days=1)) == {(A, True)}
     f.poll()
     (r,) = f.reports()
     assert (r.accn, r.form, r.at, r.end, r.c) == ("q1", "10-Q", ago(hours=2), date(2019, 3, 31), pytest.approx(0.01))
@@ -119,7 +119,7 @@ def test_what_was_filed_before_we_started(store):
                    ("old", "8-K", "2019-03-01T20:05:11.000Z", "2.02"))  # fmt: skip
     f = store(**{f"submissions/CIK{A}": page, f"submissions/CIK{B}": [httpx.ConnectError("away"), company()]})
     assert f.catch_up() == [B]
-    assert f.pending(ago(days=100)) == {"r1": "8-K", "q1": "10-Q"}
+    assert f.unread(ago(days=100)) == {(A, False), (A, True)}
     assert f.catch_up() == []  # only the one that is missing
     assert [u[-15:-5] for u in f._sec.asked] == [A, B, B]
 
@@ -133,7 +133,7 @@ def test_only_enough_of_the_old_reports_are_read(store, monkeypatch):
     assert len(f.reports()) == 5  # in the first round nothing is known yet
     f._add([("new", A, "10-Q", ago(hours=1)), ("older", A, "10-Q", ago(days=9))])
     f.poll()
-    assert {r.accn for r in f.reports()} >= {"new"} and "older" in f.pending(ago(days=30))
+    assert {r.accn for r in f.reports()} >= {"new"} and f.unread(ago(days=30)) == {(A, True)}
 
 
 def test_the_list_of_new_reports(monkeypatch):
@@ -144,3 +144,35 @@ def test_the_list_of_new_reports(monkeypatch):
     monkeypatch.setattr(FS.edgar, "page", lambda sec, url, start: (NOW, pages.get(("10-Q" if "type=10-Q" in url else "10-K", start), [])))
     got = FS.new_reports(None, ago(minutes=120))
     assert len(got) == 121 and got[0] == ("10-Q0", A, "10-Q", NOW)
+
+
+def test_a_night_without_the_sec_loses_nothing(store):
+    f = store(**{"/1/r1.txt": [httpx.ConnectError("away")] * 30 + [RELEASE]})
+    f.note([filed("r1")])
+    for _ in range(FS.TRIES + 10):
+        f.poll()
+    assert f.unread(ago(days=1)) == {(A, False)}
+    f.poll()
+    assert len(f.releases()) == 1
+
+
+def test_a_report_that_never_gets_figures_is_settled_after_a_day(store):
+    f = store(**{f"companyfacts/CIK{A}": figures("other"), f"companyfacts/CIK{B}": figures("other")})
+    f._add([("old", A, "10-Q", ago(days=2)), ("new", B, "10-Q", ago(hours=2))])
+    f.poll()
+    assert [(r.accn, r.c) for r in f.reports()] == [("old", None)] and f.unread(ago(days=5)) == {(B, True)}
+
+
+def test_one_odd_filing_does_not_keep_the_others_from_being_read(store, monkeypatch):
+    read = FS.FR.read
+
+    def odd(accn, *a):
+        if accn == "r1":
+            raise ZeroDivisionError
+        return read(accn, *a)
+
+    monkeypatch.setattr(FS.FR, "read", odd)
+    f = store(**{"/1/r": RELEASE})
+    f.note([filed("r1"), filed("r2")])
+    f.poll()
+    assert [r.accn for r in f.releases()] == ["r2"]

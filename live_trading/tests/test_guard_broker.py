@@ -3,7 +3,7 @@
 import json
 import sys
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -137,6 +137,30 @@ def test_an_order_without_an_answer_still_counts(sim, monkeypatch):
         g.submit(Order("a", "AAA", 1, 55, price=100.0))
     with pytest.raises(Refused, match="position would be"):
         g.submit(Order("b", "AAA", 1, 10, price=100.0))
+
+
+@pytest.mark.parametrize("flatten", [False, True])
+def test_kill_waits_for_an_auction_that_cannot_be_cancelled_any_more(sim, monkeypatch, flatten):
+    at = [datetime(2021, 3, 2, 9, 27, tzinfo=NY)]
+    monkeypatch.setattr(sim, "_clock", lambda: at[0])
+    sim.submit(Order("a", "AAA", 1, 10, "open", price=100.0))
+    at[0] += timedelta(seconds=65)
+    monkeypatch.setattr(guard.time, "sleep", lambda s: at.__setitem__(0, at[0] + timedelta(seconds=s)))
+    text = guard.kill(sim, flatten)
+    assert "PROBLEMS" not in text and at[0] < datetime(2021, 3, 2, 9, 33, tzinfo=NY)
+    assert all(o.over for o in sim.all.values()) and not sim.held
+
+
+def test_half_an_answer_is_asked_for_again(monkeypatch):
+    n = []
+
+    def answer(r):
+        n.append(r)
+        return httpx.Response(200, content=b'{"equity": "1' if len(n) == 1 else b"[]")
+
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    a = Alpaca(httpx.MockTransport(answer), ("PKx", "x"))
+    assert a.positions() == {} and len(n) == 2
 
 
 def test_the_kill_switch(sim):

@@ -353,6 +353,7 @@ def test_a_busy_day_with_a_slow_broker(monkeypatch, tmp_path, secs):
         assert abs(book.get(etf, 0) - goal) <= 1
     w.go(ny(D, 15, 42, 50), ny(D, 15, 50))
     assert {s.kind for s in w.sim.all.values() if not s.over} == {CLOSE}
+    w.go(ny(D, 15, 56, 50), ny(D, 15, 59))  # the hedges at the market
     w.go(ny(D, 16, 1), ny(D, 16, 1, 30))
     assert w.held == {} and w.journal.lots() == []
     w.e.out.close()

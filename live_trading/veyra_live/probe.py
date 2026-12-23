@@ -20,7 +20,7 @@ from .broker import CLOSE, MARKET, OPEN, Alpaca, BrokerError, Order, State
 from .guard import Guard
 from .model import now
 from .outbox import Outbox
-from .settings import LIMITS, LIVE, NY
+from .settings import ETFS, LIMITS, LIVE, NY
 
 OUT = LIVE / "probe" / "log.jsonl"
 LIQUID = ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "JPM", "V", "WMT", "XOM", "UNH", "MA", "JNJ", "PG", "HD", "COST", "ABBV", "BAC", "MRK", "CVX", "PEP", "AMD", "ADBE", "CRM", "NFLX", "TMO", "WFC", "DIS"]  # fmt: skip
@@ -44,9 +44,9 @@ class Probe:
         self.tag = f"{now().astimezone(NY):%m%d%H%M%S}"
         note("clock", offset=round(off, 3), broker=self.b.clock())
 
-    def send(self, step: str, symbol: str, side: int, kind: str = MARKET, price: float = 700.0,
+    def send(self, step: str, symbol: str, side: int, kind: str = MARKET, price: float = 700.0, qty: int = 1,
              id: str | None = None):  # fmt: skip
-        o = Order(id or f"probe-{self.tag}-{step}", symbol, side, 1, kind, price)
+        o = Order(id or f"probe-{self.tag}-{step}", symbol, side, qty, kind, price)
         t0 = time.monotonic()
         try:
             s = self.b.submit(o)
@@ -136,10 +136,9 @@ class Probe:
         note("cancelled", orders=n, seconds=round(time.monotonic() - t0, 2))
 
     def closing(self) -> None:
-        """Every probe position leaves in the closing auction."""
+        """Every probe position leaves: stocks in the closing auction, ETFs, which the paper account does not fill there, now."""
         for s, p in self.b.positions().items():
-            for _ in range(abs(p.qty)):
-                self.send(f"close-{s}-{_}", s, -1 if p.qty > 0 else 1, CLOSE, p.price)
+            self.send(f"close-{s}", s, -1 if p.qty > 0 else 1, MARKET if s in ETFS else CLOSE, p.price, abs(p.qty))
 
     def show(self) -> None:
         for s in self.b.orders(now() - timedelta(days=7)):

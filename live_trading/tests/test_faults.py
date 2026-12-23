@@ -9,7 +9,7 @@ from datetime import datetime, time, timedelta
 
 import httpx
 import pytest
-from veyra_live import broker, guard
+from veyra_live import broker, engine, guard, hands
 from veyra_live.broker import (
     CLOSE,
     MARKET,
@@ -37,10 +37,10 @@ SLEEP = guard.time.sleep  # the real one
 HALVES = (Exit("A", 0.5, 0), Exit("B", 0.5, 3))
 
 
-@pytest.fixture
-def w(monkeypatch, tmp_path):
+@pytest.fixture(params=["paper", "auctions"])
+def w(monkeypatch, tmp_path, request):
     monkeypatch.setattr(guard.time, "sleep", lambda s: None)
-    return World(monkeypatch, tmp_path)
+    return World(monkeypatch, tmp_path, request.param == "auctions")
 
 
 def night(w, *more):
@@ -99,9 +99,9 @@ def test_what_is_gone_is_not_sold_again(w, how):
     w.run(ny(D, 10, 5), ny(D, 16, 5))
     for d in DAYS[2:4]:
         day(w, d, step=60)
-    assert w.held == {} and set(w.e.odd) == {"AAA", "XLF"}
+    assert w.held == {} and set(w.e.odd) == {"AAA"}  # the ETF is taken over at once
     done, rest = w.journal.adopt(d, {})
-    assert len(done) == 2 and not rest and w.journal.lots() == [] and w.journal.book() == {}
+    assert len(done) == 1 and not rest and w.journal.lots() == [] and w.journal.book() == {}
     day(w, DAYS[4], step=60)
     assert w.held == {} and not w.e.odd and not w.e.halted
 
@@ -549,7 +549,7 @@ def test_a_stock_left_over_by_the_auction_is_hedged_again(w):
     (k,) = [k for k in w.sim.all if "-close-AAA" in k]
     w.sim.all[k] = replace(w.sim.all[k], status="canceled")
     w.run(ny(D, 16, 1), ny(D, 16, 5))
-    assert w.held == {"AAA": 50}
+    assert w.held == {"AAA": 50} | ({} if w.hedge_kind == CLOSE else {"XLF": -25})  # at the market it is seen in time
     w.engine(X)
     end = refuse(w, lambda o: o.symbol == "AAA")
     w.run(ny(X, 9, 20), ny(X, 9, 45))
@@ -786,7 +786,7 @@ def test_a_closing_entry_that_expires_leaves_a_hedge_for_one_night_only(strict, 
     price = w.sim.price
     w.engine()
     w.run(ny(D, 15, 38), ny(D, 15, 59))
-    assert {s.kind for s in w.sim.all.values()} == {CLOSE}
+    assert {s.kind for s in w.sim.all.values()} == {CLOSE, w.hedge_kind}
     w.sim.price = lambda s: (_ for _ in ()).throw(LookupError()) if s == "AAA" else price(s)
     w.run(ny(D, 16, 0), ny(D, 16, 5))
     assert w.held == {"XLF": 25} and any("shares filled" in x for x in w.said)
@@ -1097,3 +1097,95 @@ def test_refused_orders_do_not_queue_up_for_a_look_each(lazy, broken):
 def _quiet(f, *a):
     with suppress(BrokerError):
         f(*a)
+
+
+# ---- what the audit of 23 December found
+
+
+@pytest.mark.parametrize("lag", [2.0, 9.0])
+def test_a_closing_entry_through_zero_is_not_taken_back_on_its_way(strict, lag):
+    w = strict
+    w.sim.lag = lag
+    w.trades = [trade(name="L", exits=(Exit("L", 1.0, 3),)), *(trade(name=k, side=-1, entry="close", t=370, exits=NEXT_OPEN) for k in "SU")]
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 45), step=5)
+    w.run(ny(D, 15, 38), ny(D, 16, 5), step=5)
+    assert w.held == {"AAA": -50, "XLF": 25} and all(x.left == x.want for x in w.journal.lots())
+
+
+def test_a_hedge_that_changes_sides_at_the_close(strict):
+    """A long leaves and a short in another stock enters in the same auction, seen a little later."""
+    w = strict
+    w.trades = [trade(), trade("BBB", name="S", side=-1, entry="close", t=370, exits=NEXT_OPEN)]
+    w.known_from = {w.trades[1].id: ny(D, 15, 43, 10)}
+    w.waits = {"FI-13": "filings"}
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 45), step=5)
+    w.run(ny(D, 15, 38), ny(D, 16, 5), step=5)
+    assert w.held == {"BBB": -125, "XLF": 25}
+
+
+def test_a_closing_entry_that_an_exit_in_the_auction_shuts_out_is_told(strict):
+    w = strict
+    w.trades = [trade(side=-1), trade(name="S", side=-1, entry="close", t=370, exits=NEXT_OPEN)]
+    w.known_from, w.waits = {w.trades[1].id: ny(D, 15, 45)}, {"FI-13": "filings"}
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 45), step=5)
+    w.run(ny(D, 15, 38), ny(D, 16, 5), step=5)
+    assert len([x for x in w.said if "is not opened" in x]) == 1 and w.held == {}
+
+
+def test_what_left_half_bought_does_not_begin_again(strict):
+    w = strict
+    w.trades = [trade(entry="market", t=30)]
+    old, cut = w.sim._trade, []
+
+    def settle():
+        old()
+        for k, s in list(w.sim.all.items()):
+            if s.symbol == "AAA" and s.side > 0 and s.status == "filled" and not cut:
+                w.sim.all[k] = replace(s, status="partially_filled", filled=20)
+                w.sim.held["AAA"] -= 30
+                cut.append(k)
+
+    w.sim._trade = settle
+    w.engine()
+    w.run(ny(D, 9, 58), ny(D, 10, 0, 20), step=5)
+    w.gone = {x.id for x in w.journal.lots()}
+    w.run(ny(D, 10, 0, 25), ny(D, 10, 6), step=5)
+    assert w.held == {} and len([o for o in w.journal.orders(D) if o["symbol"] == "AAA"]) == 2
+
+
+def test_adopt_leaves_alone_what_the_running_program_has_still_to_send(w, monkeypatch):
+    monkeypatch.setattr(hands, "now", lambda: w.at)
+    w.trades = [trade()]
+    w.sim.used = 200  # requests: nothing goes out for now
+    w.engine()
+    w.run(ny(D, 9, 25), ny(D, 9, 26), step=5)
+    hands.differences(w.sim, w.journal)
+    w.run(ny(D, 9, 26, 5), ny(D, 9, 26, 30), step=5)
+    w.sim.used = 0
+    w.run(ny(D, 9, 26, 35), ny(D, 9, 40), step=5)
+    assert w.held["AAA"] == 50
+    w.trades.append(trade("BBB", entry="market", t=60))
+    w.sim.used = 200
+    w.run(ny(D, 10, 29), ny(D, 10, 30, 10), step=5)
+    w.at = ny(D, 10, 45)
+    hands.differences(w.sim, w.journal)
+    assert not w.journal.open_orders()  # after so long it is lost
+
+
+def test_a_decision_that_comes_twice_costs_nothing(w):
+    w.trades = [trade(), trade(), trade("BBB")]
+    day(w, D, b=(9, 40))
+    assert w.held["AAA"] == 50 and w.held["BBB"] == 125
+
+
+def test_one_stock_that_breaks_keeps_no_other_from_leaving(w, monkeypatch):
+    w.trades = [trade(), trade("BBB")]
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 45))
+    real = engine.plan
+    monkeypatch.setattr(engine, "plan", lambda ws, *a: 1 / 0 if "AAA" in ws[0].lot else real(ws, *a))
+    w.run(ny(D, 15, 38), ny(D, 16, 5))
+    assert "BBB" not in w.held and w.held["AAA"] == 50 and any("no order in AAA" in x for x in w.said)

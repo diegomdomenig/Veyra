@@ -83,6 +83,9 @@ class Times:
     exits_close: time = time(15, 43)  # what leaves in the closing auction waits this long to be netted with what enters
     send_close: time = time(15, 49, 45)  # Alpaca refuses closing orders from 15:50
     out_close: time = time(15, 55)  # whatever the auction did not take goes to the market
+    # The paper account fills no ETF in the closing auction (2 of 2 expired on 2026-12-23, while 2 of 2 stocks filled), so the
+    # hedges are set at the market a little before it. None, for an account with real auctions: they go through the auction.
+    hedges_close: time | None = time(15, 57)
 
 
 SIZING, LIMITS, TIMES = Sizing(), Limits(), Times()

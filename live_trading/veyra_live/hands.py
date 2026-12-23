@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from . import guard, timing
 from .broker import Alpaca, Broker
-from .journal import Journal
+from .journal import WAITING, Journal
 from .model import now
 from .settings import KILL, LIVE, NY
 
 log = logging.getLogger("veyra_live")
+
+LOST = timedelta(minutes=10)  # an order that was written down and is not at the broker after so long never will be
 
 
 def journal(shadow: bool) -> Journal:
@@ -22,8 +24,9 @@ def differences(b: Broker, j: Journal) -> dict[str, tuple[int, int]]:
     """Our book and the broker's positions where they differ, after the latest word on our orders."""
     if way := [s.id for s in b.orders(now() - timedelta(days=7)) if j.heard(s) and not s.over]:
         log.warning("still open: %s", way)
+    old = now() - LOST  # a younger one may still be sent by the program that runs
     for r in j.open_orders():
-        if r["status"] == "waiting" and not b.find(r["id"]):
+        if r["status"] == WAITING and datetime.fromisoformat(r["made_at"]) < old and not b.find(r["id"]):
             j.failed(r["id"], "never reached the broker")
     ours, real = j.book(), {s: p.qty for s, p in b.positions().items() if p.qty}
     return {s: (ours.get(s, 0), real.get(s, 0)) for s in {*ours, *real} if ours.get(s, 0) != real.get(s, 0)}

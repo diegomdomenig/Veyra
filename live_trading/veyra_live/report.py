@@ -9,7 +9,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from .broker import Account
-from .journal import STOCK, Journal
+from .journal import CROSS, STOCK, Journal
 from .settings import NY
 
 TODAY = {  # what the norms' notes say about today's names
@@ -83,7 +83,8 @@ def text(j: Journal, session: date, held: dict[str, int] | None, account: Accoun
     os = j.orders(session)
     got = {r["decision"] for r in j._all(
         "select distinct l.decision from orders o join parts p on p.order_id=o.id join lots l on l.id=p.lot"
-        " where o.session=? and o.purpose=? and o.side=l.side and o.filled>0", day, STOCK)}  # fmt: skip
+        " where o.session=? and o.purpose in (?, ?) and o.side=l.side and o.filled>0",
+        day, STOCK, CROSS)}  # fmt: skip
     since = datetime(session.year, session.month, session.day, tzinfo=NY)
     logs = [r for r in j._all("select * from log where level='alert' order by at")
             if datetime.fromisoformat(r["at"]) >= since]  # fmt: skip

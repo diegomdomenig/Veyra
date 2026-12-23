@@ -36,6 +36,7 @@ TRIES = 3
 LONGEST = 10.0  # seconds for one answer; TIMEOUT only limits the pause between two pieces of it
 ONE = 2.0  # seconds for one small answer while we trade; the caller asks again
 SNAPSHOT = "/v2/snapshot/locale/us/markets/stocks/tickers"
+UNREAD = 0.05  # of the snapshot's records; with more of them that we do not understand, its form has changed
 MAX_SPREAD = 0.02  # a wider quote has no usable mid
 FAR = 0.02  # a pre-market bar further than this from the quote of now is doubtful
 LAG = timedelta(minutes=10)  # and so is one that is older than a trade by more
@@ -253,7 +254,17 @@ def snapshot(session: date, symbols: Iterable[str] | None = None, longest: float
     want = None if symbols is None else ",".join(sorted(set(symbols)))
     d = get(SNAPSHOT, {"tickers": want} if want else None, 1, longest)
     since, bell = _ms(session, clock(4)) * 10**6, _ms(session, clock(9, 30)) * 10**6
-    return {x["ticker"]: _snap(x, since, bell) for x in d.get("tickers") or []}
+    out, bad = {}, []
+    for x in d.get("tickers") or []:
+        try:
+            out[x["ticker"]] = _snap(x, since, bell)
+        except (KeyError, TypeError, ValueError, OverflowError, OSError, AttributeError) as e:  # one odd record is one name less
+            bad.append(f"{x.get('ticker') if isinstance(x, dict) else x}: {type(e).__name__}")
+    if bad:
+        log.error("snapshot: %d records not understood: %s", len(bad), bad[:5])
+        if len(bad) > UNREAD * len(out):
+            raise ValueError(f"{len(bad)} records of the snapshot are not understood")
+    return out
 
 
 def opening_price(bar: Price, s: Snap | None, end: datetime) -> OpeningPrice:

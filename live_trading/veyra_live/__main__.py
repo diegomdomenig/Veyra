@@ -64,9 +64,13 @@ def _do(a: argparse.Namespace) -> int | None:
 
         return freeze.run(a.accept)
     if a.command in ("run", "report"):
-        from . import run
+        try:
+            from . import run
 
-        return run.run(not a.orders) if a.command == "run" else print(run.again(a.session, a.shadow))
+            return run.run(not a.orders) if a.command == "run" else print(run.again(a.session, a.shadow))
+        except Exception as e:  # ``watch`` starts it again, but knows the exit code only
+            alerts.alert(f"the program stops: {type(e).__name__}: {e}", critical=a.command == "run")
+            raise
     from . import hands
 
     return hands.kill(a.flatten) if a.command == "kill" else getattr(hands, a.command)()

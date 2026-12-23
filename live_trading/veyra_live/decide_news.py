@@ -27,7 +27,7 @@ from datetime import date, datetime
 from typing import NamedTuple
 
 from .decide import expected_gap
-from .model import LAST_OPEN, Decision, Exit, NewsEvent, Norm, minute_known
+from .model import LAST_OPEN, Decision, Exit, NewsEvent, Norm, minute_known, whole_until
 
 UNIVERSE = 2000
 REPORTED = 5  # sessions after results in which guidance is no news
@@ -75,7 +75,8 @@ def _known(days: Sequence[date], news: News, t: int, back: int = 0) -> list[tupl
     """(minute, event) of what became known after that 16:00 and by minute ``t``, in order. Of two in one
     minute the smaller ``ref`` (as text) is first, like in the research."""
     s, lo = days[-1], _closed(days, back)
-    if minute_known(news.since, s) > lo or minute_known(news.to, s) < t:
+    to = whole_until(news.to, s) if t <= LAST_OPEN else minute_known(news.to, s)  # later minutes are taken as far as they are read
+    if minute_known(news.since, s) > lo or to < t:
         raise Stale(f"news from {news.since} to {news.to} is not enough for minute {t} of {s}")
     x = [(minute_known(e.at, s), e) for e in news.events]
     return sorted((q for q in x if lo < q[0] <= t), key=lambda q: (q[0], q[1].ref))

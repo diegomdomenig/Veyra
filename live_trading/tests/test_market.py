@@ -130,6 +130,23 @@ def test_the_newer_of_two_bars_counts(x, m):
     assert (a.price, a.at, a.doubtful) == (110.0, at(9, 25), "")
 
 
+def test_a_market_that_stands_still_decides_nothing(x, m):
+    """Bar and quote come from the same frozen picture, so that they agree proves nothing."""
+    real = x._one
+    x._one = lambda t: real(t) | {"lastQuote": {"p": 99.95, "P": 100.05, "t": ns(at(9, 21))}}
+    assert m.opening(["A"], DAY)["A"].doubtful
+
+
+def test_after_the_session_an_old_price_is_what_it_was(x, m):
+    """On 2026-12-23 two of three missed trades were left out of the list, for their stocks had risen 4% by the close."""
+    x.mins["A"], x.quote["A"] = [(at(9, 20), 100.0)], (103.9, 104.1)
+    assert m.opening(["A"], DAY)["A"].doubtful
+    x.now = at(16, 0, 5)
+    x.mins["SPY"] = [(at(9, 24), 100.0)]
+    a = m.opening(["A"], DAY)["A"]
+    assert a.price == 100.0 and not a.doubtful
+
+
 def test_a_name_that_trades_after_the_cut_off_is_asked_for_its_bar(x, m):
     x.now = at(9, 27, 5)
     x.mins["A"] = [(at(9, 24), 101.0), (at(9, 26), 103.0)]
@@ -288,6 +305,11 @@ def test_no_volume_and_unknown_volume_are_two_things(x, m):
     x.down = {"/A/"}
     with pytest.raises(ConnectionError):
         m.recent_volume("A", now)
+
+
+def test_there_is_no_volume_before_the_first_minute(x, m):
+    """Massive answers HTTP 400 when the end is before the start. The trades of the bell once waited for it until 09:31."""
+    assert m.recent_volume("A", at(9, 30, 4)) == 0.0 and not x.asked
 
 
 def test_volume_is_unknown_when_nothing_can_confirm_that_there_was_none(x, m):

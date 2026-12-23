@@ -75,7 +75,8 @@ REFUSED = 10.0, 120.0  # seconds of silence after a 403 or 429: at first, and at
 OLD = timedelta(seconds=60)  # a list page made longer ago is refused
 
 PULSE_EVERY = timedelta(minutes=1)
-STILL = timedelta(minutes=10)  # without a filing of any kind while EDGAR is busy; 3.7 minutes is the most seen on two days
+STILL = timedelta(minutes=20)  # without a filing of any kind while EDGAR is busy; 3.7 minutes is the most seen on two days, but
+# between the holidays it may be quieter, and a wrong alarm costs all trades that need the news
 LAG = timedelta(minutes=3)  # a filing that the list of all forms has, and the list of its own form after so long has not
 BLIND = timedelta(minutes=5)  # without the list of all forms
 

@@ -111,7 +111,7 @@ class Strategy:
             "EV39": lambda: self.desk.decide(self._last, until, now_),
             "/".join(PEERS): lambda: self._peers(until, now_),
             "EV129": lambda: self._coverage(until),
-            "UD-03": self._pinned,
+            "UD-03": lambda: self._pinned(until),
             "ST-02": self._deepest,
         }
         found: dict[str, list[Decision]] = {}
@@ -135,7 +135,8 @@ class Strategy:
         return x
 
     def _ask(self, x: Found, need: set[str], new: set[str], now_: dict[str, float], until: int) -> bool:
-        """Prices for the rules. False: there is nothing more to be had now."""
+        """Prices for the rules. False: there is nothing more to be had now. For news after 09:24 it is the quote of now, for the
+        last bar can be from before them; the last bar only where there is no quote."""
         try:
             got = self.market.opening(need, self.today) if need else {}
             cur = self.market.opening(new, self.today, until) if new else {}
@@ -146,10 +147,11 @@ class Strategy:
             log.exception("prices")
             x.waits["prices"] = f"{type(e).__name__}: {e}"
             return False
-        self._doubt = {s: p.doubtful for s, p in (got | cur).items() if p.doubtful}
+        self._doubt = {s: p.doubtful for s, p in (cur | got).items() if p.doubtful}
         fine = {s: p.price for s, p in got.items() if not p.doubtful}
         self._last |= fine
-        now_ |= (more := {s: p.price for s, p in cur.items() if not p.doubtful})
+        now_ |= (more := {s: p.quote if math.isfinite(p.quote) else p.price for s, p in cur.items()
+                         if math.isfinite(p.quote) or not p.doubtful})
         return bool(fine or more)
 
     def _why(self, missing: set[Need]) -> str:
@@ -206,11 +208,11 @@ class Strategy:
             return Decided([], set())
         return Decided(decide_events.coverage(self.days, self._news("articles"), self.names, self.tables.brokers, until), set())
 
-    def _pinned(self) -> Decided:
+    def _pinned(self, until: int) -> Decided:
         """UD-03."""
         if self.tables.pins is None:
             return Decided([], set())
-        return decide_events.pinned(self.days, self._news(), self.names, self.tables.pins, self._last)
+        return decide_events.pinned(self.days, self._news(), self.names, self.tables.pins, self._last, until)
 
     def _deepest(self) -> Decided:
         """ST-02. News do not matter, so what was decided with all prices stays."""
@@ -359,7 +361,10 @@ class Strategy:
         """What the rules say with all that is known now, and did not say in time."""
         why = "its news or its price came too late"
         x = self._opening(LAST_OPEN, at)
-        ds = [*x.trades, *(d for _, d in self.session_trades(x, at)), *self.closing(at).trades]
+        end = self.closing(at)
+        ds = [*x.trades, *(d for _, d in self.session_trades(x, at)), *end.trades]
+        if waits := x.waits | end.waits:
+            log.warning("what else was missed is not known: %s", waits)
         return [(d, why) for d in ds if not self.known(d.id)]
 
     # ------------------------------------------------------------------- shared steps
@@ -402,14 +407,14 @@ class Strategy:
 def start(names: Mapping[str, Norm], by_cik: Mapping[str, list[Norm]], session: date, days: Iterable[date], market: Market,
           weight: Mapping[str, float], early: bool = False) -> Strategy:  # fmt: skip
     """The feeds begin to read at once, each in its thread. A file that is not there switches off the trades that need it.
-    ``early``: the session closes at 13:00 and opens nothing."""
+    ``early``: the session closes at 13:00 and opens nothing, so the market is not scanned."""
     days = [d for d in sorted(days) if d <= session]
     off = []
     try:
         linked = links.load(session)
     except Exception as e:  # noqa: BLE001 - the other trades go on
         log.exception("links")
-        linked, off = None, [f"no LL25, LL21, L-04: {e}"]
+        linked, off = None, [f"no LL25, LL21, L-04, LD-12: {e}"]
     tables, traded = facts_tables.load(session), flow.load(session)
     paid = {} if tables.paid is None else {"paid": facts.paid_by(tables.paid)}
     stories = Stories(window(days[-3]), window(days[-2 - decide_news.REPORTED]), dict(names), dict(by_cik), days, **paid)

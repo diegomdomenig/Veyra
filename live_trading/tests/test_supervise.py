@@ -138,7 +138,27 @@ def test_the_watch_stops_a_program_that_hangs(d, at, most):
 
 def test_less_patience_around_the_auctions(d):
     c = S.clock
-    assert [S.patience(x) for x in (c(9, 23), c(9, 24), c(9, 31, 59), c(9, 32), c(15, 39), c(15, 52))] == [120, 45, 45, 120, 45, 120]
+    assert [S.patience(x) for x in (c(9, 23), c(9, 24), c(9, 31, 59), c(9, 32), c(15, 39), c(15, 59), c(16))] == [120, 45, 45, 120, 45, 45, 120]
+
+
+def test_a_program_that_never_ends_well_is_given_up_at_the_end_of_the_day(d):
+    d.at, d.codes = hour(19, 58), [1] * 500
+    assert S.watch(shadow=False) == 1 and d.at < hour(20, 3) and "failed to the last" in d.loud[-1]
+
+
+def test_a_program_that_windows_does_not_start_is_tried_again(d, monkeypatch):
+    real, n = S.subprocess.Popen, []
+
+    def popen(cmd, **k):
+        if "run" in cmd and not n:
+            n.append(1)
+            raise OSError(1455, "The paging file is too small")
+        return real(cmd, **k)
+
+    monkeypatch.setattr(S.subprocess, "Popen", popen)
+    d.at = hour(10)
+    d.norms(morning=True)
+    assert S.watch(shadow=False) == 0 and "OSError" in d.loud[0] and len(d.runs) == 1
 
 
 def test_a_program_that_gives_signs_is_left_alone(d, tmp_path, monkeypatch):
@@ -277,10 +297,30 @@ def test_links_and_tables_follow_the_norms_once(d):
     assert len(d.extras) == len(S.EXTRAS) and len(d.built) == 1
 
 
-def test_a_table_that_fails_is_told_and_holds_nothing_up(d):
+def test_a_table_that_fails_is_told_tried_again_and_holds_nothing_up(d, tmp_path):
     d.at, d.extra_code = hour(7, 5), 1
+    (f := tmp_path / S.EXTRAS[0][2].format(D)).parent.mkdir()
+    f.write_text("half of it")  # what there is does not count as whole
     S.watch(shadow=False)
-    assert any("not built" in x and "links" in x for x in d.said) and d.runs[0][0] <= hour(9, 5)
+    assert len([x for x in d.said if "not built" in x and "links" in x]) == 1 and d.runs[0][0] <= hour(9, 5)
+    assert len(d.extras) >= 6 and d.extras[-1][0] < hour(9, 20) and not S.whole(D)
+
+
+def test_the_morning_builds_only_what_the_evening_did_not_finish(d):
+    d.at = hour(7, 5)
+    (m := S._mark(D, "links")).parent.mkdir()
+    m.write_text("")
+    S.watch(shadow=False)
+    assert [n for _, n in d.extras] == [x[0] for x in S.EXTRAS[1:]] and S.whole(D) == {x[0] for x in S.EXTRAS}
+
+
+def test_only_one_build_of_a_kind(monkeypatch):
+    monkeypatch.setattr(S, "_held", [])
+    lock = S.hold(0)
+    with pytest.raises(SystemExit) as e:
+        S.alone(lock.getsockname()[1])
+    assert e.value.code == S.TWICE
+    lock.close()
 
 
 def test_nothing_is_built_around_the_opening(d):
@@ -324,10 +364,11 @@ def test_start_starts_once(s):
     assert len(s.started) == 1 and s.started[0][-2:] == ["watch", "--orders"] and not s.d.said
 
 
-def test_start_leaves_other_hours_and_days_alone(s):
-    for day, at in ((D, hour(6, 59)), (D, hour(20, 1)), (SAT, hour(10))):
+def test_start_leaves_other_hours_and_days_alone(s, capsys):
+    for day, at in ((D, hour(3, 59)), (D, hour(20, 1)), (SAT, hour(10))):
         s.d.session, s.d.at = day, at
         assert S.start(shadow=False) == 0
+        assert capsys.readouterr().out.strip()  # whoever called it by hand is told why nothing happens
     assert not s.started
 
 
@@ -385,11 +426,11 @@ def test_a_detached_program_lives_on_and_a_stopped_one_is_gone(tmp_path):
 
 @pytest.fixture
 def copy(monkeypatch, tmp_path):
-    c = SimpleNamespace(at=ny(D, 8, 0), good=set(), said=[], code=tmp_path / "code")
+    c = SimpleNamespace(at=ny(D, 8, 0), good=set(), bare=set(), said=[], code=tmp_path / "code")
     for m in (S, backup):
         monkeypatch.setattr(m, "LIVE", tmp_path)
     monkeypatch.setattr(S, "alert", lambda text, critical=None: c.said.append(text))
-    monkeypatch.setattr(S, "_loads", lambda cwd, out: cwd.name in c.good)
+    monkeypatch.setattr(S, "_loads", lambda cwd, out, what: cwd.name in c.good or "strategy" not in what and cwd.name in c.bare)
     monkeypatch.setattr(S, "now", lambda: c.at)
     return c
 
@@ -400,6 +441,17 @@ def test_a_copy_that_does_not_load_is_not_run(copy):
     assert (first / "veyra_live" / "engine.py").exists() and not copy.said
     copy.at = ny(D, 9, 0)
     assert S.frozen(None) == first and "does not load" in copy.said[0]
+
+
+def test_a_strategy_that_does_not_load_gives_way_to_an_earlier_copy(copy):
+    copy.good.add(f"{D:%Y%m%d}-080000")
+    first = S.frozen(None)
+    copy.at = ny(D, 9, 0)
+    copy.bare.add(f"{D:%Y%m%d}-090000")
+    assert S.frozen(None) == first
+    copy.good.clear()  # none has a strategy that loads: one that can sell at least
+    copy.at = ny(D, 9, 1)
+    assert S.frozen(None).name == f"{D:%Y%m%d}-090000"
 
 
 def test_a_full_disk_leaves_the_last_copy(copy, monkeypatch):

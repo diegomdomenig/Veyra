@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from .settings import LIVE, ROOT
 SOURCE = ROOT / "data" / "ho_book" / "research" / "intraday" / "strategy" / "weights.json"
 PATH = LIVE / "weights.json"
 MOST = 5.0  # a larger weight is a mistake in the file
+TRADES = ("LL25", "LL21", "L-04", "EV111", "EV110", "EV110 3d", "EV39", "EV34", "EV129", "UD-03", "LW-01", "FI-13", "LD-12",
+          "ST-02", "SH-02")  # fmt: skip
 KEEP = "plan", "quarters", "weights", "next"
 
 
@@ -36,9 +39,8 @@ def _read(path: Path) -> dict:
     return d
 
 
-def load(session: date, trades: list[str] | None = None, path: Path | None = None) -> tuple[dict[str, float], list[str]]:
-    """The weight of every trade in the file, and of all ``trades``, on ``session``; and what to alert about."""
-    names = trades or []
+def load(session: date, names: Sequence[str] = TRADES, path: Path | None = None) -> tuple[dict[str, float], list[str]]:
+    """The weight of every trade in the file, and of all ``names``, on ``session``; and what to alert about."""
     try:
         d = _read(path or PATH)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
@@ -49,7 +51,7 @@ def load(session: date, trades: list[str] | None = None, path: Path | None = Non
         return dict.fromkeys(names, 1.0), [f"the weights begin with {quarters[0]}: every trade counts 1.0"]
     i, why = past[-1], []
     if quarters[i] != _quarter(session):
-        why.append(f"the weights are those of the quarter from {quarters[i]}: `python -m veyra_live weights`")
+        why.append(f"the weights are those of the quarter from {quarters[i]}: research has to solve the new one, then `python -m veyra_live weights`")
     out = {t: float(w[i]) for t, w in d["weights"].items()}
     if lost := sorted(set(names) - set(out)):
         why.append(f"no weight for {', '.join(lost)}: 1.0")

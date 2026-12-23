@@ -54,10 +54,11 @@ log = logging.getLogger("veyra_live")
 
 PORT = 47_821  # held by the session's program while it runs, so that it cannot run twice
 WATCH = 47_822  # held by ``watch``
-FROM, UNTIL = clock(7), clock(20)  # New York time in which ``start`` starts something
+LINKS, TABLES, FLOW = 47_823, 47_824, 47_825  # held by the programs of ``EXTRAS``
+FROM, UNTIL = clock(4), clock(20)  # New York time in which ``start`` starts something; news of the night are read from then on
 UP = 20  # seconds that ``watch`` may take to be there
 
-BUSY = (clock(9, 24), clock(9, 32)), (clock(15, 39), clock(15, 52))  # around the auctions
+BUSY = (clock(9, 24), clock(9, 32)), (clock(15, 39), clock(16))  # around the auctions, and the last orders at the market
 HUNG_BUSY, HUNG = 45, 120  # seconds without a sign of life, then and otherwise
 FIRST_SIGN = 75  # seconds a new program may take on top until its first one
 STEP = 5  # seconds between two looks
@@ -73,8 +74,9 @@ TOOK = 900  # seconds after which a build is stopped
 EVENING, NIGHT = clock(20, 30), clock(4)  # the time of ``prepare``
 RETRY_EVENING, EVENING_FOR = 600, timedelta(hours=3)
 
-# What is built after the norms of a session, each by a program of its own, and the file it leaves when it is done. Without
-# one only some trades are off, and the message at 09:10 says which. EDGAR's index of a day is there at about 22:10.
+# What is built after the norms of a session, each by a program of its own, and a file it leaves: that one is there as soon as
+# something can be used, ``whole`` says that nothing failed. Without one only some trades are off, and the message at 09:10 says
+# which. EDGAR's index of a day is there at about 22:10.
 # Massive's file with the trades of a day comes in the night after it, so its table is made in the morning only.
 EXTRAS = (("links", "veyra_live.build_links", "links/{}.parquet", clock(20, 30)),
           ("tables of the event trades", "veyra_live.build_facts", "facts/papers/{}.json", clock(22, 20)),
@@ -112,6 +114,16 @@ def hold(port: int) -> socket.socket | None:
     return s
 
 
+def alone(port: int) -> None:
+    """For a program of ``EXTRAS``: a second one of the same kind ends at once. Both would fetch and write the same files."""
+    if (s := hold(port)) is None:
+        raise SystemExit(TWICE)
+    _held.append(s)
+
+
+_held: list[socket.socket] = []  # for as long as the program runs
+
+
 def held(port: int) -> bool:
     if (s := hold(port)) is None:
         return True
@@ -135,14 +147,15 @@ def _log(where: Path) -> Iterator[IO[str]]:
 # ---- the code of the day
 
 
-def _loads(cwd: Path, out: IO[str]) -> bool:
-    return not subprocess.run([sys.executable, "-c", "import veyra_live.run, veyra_live.norms"], cwd=cwd,
+def _loads(cwd: Path, out: IO[str], what: str) -> bool:
+    return not subprocess.run([sys.executable, "-c", f"import {what}"], cwd=cwd,
                               env=freeze.env(None), stdout=out, stderr=out).returncode  # fmt: skip
 
 
 def frozen(out: IO[str]) -> Path:
     """A copy of this program to run the day from: others work in the folder it lives in, and a restart must not load a
-    half-edited file. A copy that does not even load is not used, but the last one that does."""
+    half-edited file. A copy that does not load is not used, but the last one that does; if none does with its strategy, one
+    that can at least sell what is held."""
     code, here = LIVE / "code", Path(__file__).resolve().parent
     new = code / f"{ny():%Y%m%d-%H%M%S}"
     try:
@@ -150,17 +163,27 @@ def frozen(out: IO[str]) -> Path:
     except OSError as e:  # a full disk
         shutil.rmtree(new, ignore_errors=True)
         alert(f"the program could not be copied ({type(e).__name__}): running an earlier copy", critical=True)
-    for x in sorted((p for p in code.glob("*") if backup.NAME.fullmatch(p.name)), reverse=True):
-        if _loads(x, out):
-            if x != new and new.exists():
-                alert(f"the program does not load as it is now: running the copy of {x.name}", critical=True)
-            return x
-    if _loads(here.parent, out):
-        return here.parent
+    copies = sorted((p for p in code.glob("*") if backup.NAME.fullmatch(p.name)), reverse=True)
+    for what in ("veyra_live.run, veyra_live.norms, veyra_live.strategy", "veyra_live.run"):
+        for x in (*copies, here.parent):
+            if _loads(x, out, what):
+                if x != new and new.exists():
+                    alert(f"the program does not load as it is now: running the copy of {x.name}", critical=True)
+                return x
+    alert("the program does not load, and no copy of it does", critical=True)
     raise SystemExit("the program does not load")
 
 
 # ---- the norms
+
+
+def whole(session: date) -> set[str]:
+    """The names in ``EXTRAS`` whose program has ended well for the session."""
+    return {name for name, *_ in EXTRAS if _mark(session, name).exists()}
+
+
+def _mark(session: date, name: str) -> Path:
+    return LIVE / "built" / f"{session} {name}"
 
 
 def norms_from(session: date) -> str:
@@ -232,11 +255,13 @@ def build(session: date, cwd: Path, out: IO[str], running: list) -> None:
             time.sleep((_at(session, NO_BUILD_UNTIL) - ny()).total_seconds())
 
 
-def extras(session: date, cwd: Path, out: IO[str], running: list) -> list[str]:
-    """Build what is not there yet of ``EXTRAS``, with research as it is now. Returns what failed."""
+def extras(session: date, cwd: Path, out: IO[str], running: list, evening: bool = False) -> list[str]:
+    """Build what is not whole yet of ``EXTRAS``, with research as it is now; what a program has fetched before, it keeps.
+    Returns what failed."""
     failed, env = [], freeze.env(None) | ({"VEYRA_SEC_RPS": BESIDE} if ny().date() == session else {})
-    for name, module, file, at in EXTRAS:
-        if (LIVE / file.format(session)).exists() or (at < EVENING and ny().date() != session):
+    done = whole(session)
+    for name, module, _, at in EXTRAS:
+        if name in done or (evening and at < EVENING):
             continue
         if BUILD_UNTIL <= ny().time() < NO_BUILD_UNTIL and ny().date() == session:  # the opening needs the PC and the feeds
             time.sleep((_at(session, NO_BUILD_UNTIL) - ny()).total_seconds())
@@ -249,10 +274,13 @@ def extras(session: date, cwd: Path, out: IO[str], running: list) -> list[str]:
         running[:] = [p]
         try:
             left = (_at(session, BUILD_UNTIL) - ny()).total_seconds()
-            code = p.wait(max(TOOK_EXTRA, left) if at < EVENING else TOOK_EXTRA)
+            code = p.wait(left if left > 0 and not evening else TOOK_EXTRA)
         except subprocess.TimeoutExpired:
             p.kill()
             code = "it took too long"
+        if not code:
+            _mark(session, name).parent.mkdir(parents=True, exist_ok=True)
+            _mark(session, name).touch()
         log.info("%s of %s: %s", name, session, code or "built")
         failed += [f"{name}: {code}"] if code else []
     return failed
@@ -262,8 +290,14 @@ def morning(session: date, cwd: Path, out: IO[str], running: list) -> None:
     """The norms, then the rest."""
     if norms_from(session) != "morning":
         build(session, cwd, out, running)
-    if norms_from(session) and (failed := extras(session, cwd, out, running)):
-        alert(f"not built for {session}: {', '.join(failed)}")
+    if not norms_from(session):
+        return
+    failed = extras(session, cwd, out, running)
+    if failed:
+        alert(f"not built for {session}: {', '.join(failed)}. Trying again until {BUILD_UNTIL:%H:%M}")
+    while failed and ny() + timedelta(seconds=2 * RETRY) < _at(session, BUILD_UNTIL):
+        time.sleep(RETRY)
+        failed = extras(session, cwd, out, running)
 
 
 def prepare() -> int:
@@ -289,7 +323,7 @@ def prepare() -> int:
             late = max(at for *_, at in EXTRAS)
             if EVENING <= ny().time() < late:
                 time.sleep((_at(ny().date(), late) - ny()).total_seconds())
-            if failed := extras(session, b.cwd, out, []):
+            if failed := extras(session, b.cwd, out, [], evening=True):
                 alert(f"not built for {session} this evening: {', '.join(failed)}. The morning tries again")
     finally:
         awake(False)
@@ -350,7 +384,10 @@ def watch(shadow: bool) -> int:
         ended, fails, told = 0.0, 0, False
         while True:
             began = time.time()
-            code = _follow(subprocess.Popen(me, cwd=cwd, env=freeze.env(None), stdout=out, stderr=out), beat)
+            try:
+                code = _follow(subprocess.Popen(me, cwd=cwd, env=freeze.env(None), stdout=out, stderr=out), beat)
+            except OSError as e:  # Windows has no memory for it, for example
+                code = type(e).__name__
             t = time.time()
             if code == 0:
                 for b in building:
@@ -368,6 +405,9 @@ def watch(shadow: bool) -> int:
                 told = True
                 time.sleep(60)
                 continue
+            if ny().date() != today or ny().time() >= UNTIL:  # another day needs a watch of its own
+                alert(f"{today} ends without an end: the program failed to the last (code {code})", critical=True)
+                return 1
             fails = 1 if t - began > 300 else fails + 1
             alert(f"the program ended with code {code}: starting it again", critical=True)
             time.sleep(min(5 * 2 ** (fails - 1), 60))
@@ -395,24 +435,32 @@ def start(shadow: bool) -> int:
     at, where = ny(), folder(shadow)
     today = at.date()
     if sessions.known(today) and not sessions.close(today):
-        return 0
-    if not FROM <= at.time() < UNTIL or is_over(where, today):
-        return 0
+        return _said("the exchange is closed today")
+    if not FROM <= at.time() < UNTIL:
+        return _said(f"nothing starts between {UNTIL:%H:%M} and {FROM:%H:%M} New York time")
+    if is_over(where, today):
+        return _said("today's session is over")
     if held(WATCH):
         _alive(where, at)
-        return 0
+        return _said("it is running already")
     cmd = [sys.executable, "-m", "veyra_live", "watch", *([] if shadow else ["--orders"])]
     with _log(where) as out:
         p = _detached(cmd, Path(__file__).resolve().parents[1], out)
         for _ in range(UP * 2):
             time.sleep(0.5)
             if held(WATCH):
-                log.info("started")
-                return 0
+                return _said("started")
             if p.poll() is not None:
                 break
     alert("the program did not start", critical=True)
     return 1
+
+
+def _said(what: str) -> int:
+    """For somebody who calls ``start`` by hand. The scheduler's windowless Python has nowhere to print."""
+    if sys.stdout:
+        print(what, flush=True)
+    return 0
 
 
 def _alive(where: Path, at: datetime) -> None:

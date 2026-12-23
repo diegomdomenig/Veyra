@@ -287,6 +287,26 @@ def test_failure_is_visible_and_made_up_for(world, tmp_path):
         assert f.health().late == 0  # we were away, it was not late
 
 
+def test_an_answer_without_what_we_know_is_refused(world, tmp_path):
+    world.articles = [raw(i, -i) for i in range(1, 9)]
+    with feed(world, tmp_path) as f:
+        f.poll()
+        world.now += timedelta(seconds=30)
+        kept, world.articles = world.articles, []
+        f.poll()
+        assert "lacks" in f.health().failing["articles"] and f.health().good["articles"] == DAY
+        world.articles = kept[1:]  # one was withdrawn
+        f.poll()
+        assert not f.health().failing and f.health().good["articles"] == world.now
+
+
+def test_an_article_of_tomorrow_does_not_hide_the_silence(world, tmp_path):
+    world.articles.append(raw(3, 60 * 24))
+    with feed(world, tmp_path) as f:
+        f.poll()
+        assert f.health().newest["articles"] <= world.now
+
+
 def test_a_broken_record_does_not_cost_the_others(world, tmp_path):
     world.articles.append(raw(3) | {"published": "yesterday"})
     with feed(world, tmp_path) as f:

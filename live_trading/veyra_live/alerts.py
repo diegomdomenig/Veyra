@@ -10,6 +10,7 @@ from __future__ import annotations
 import atexit
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -92,8 +93,8 @@ class Phone:
             k.last = t
         self._wake.set()
 
-    def pump(self, all_: bool = False) -> None:
-        """Send what is due (``all_``: everything)."""
+    def pump(self, all_: bool = False, end: float = math.inf) -> None:
+        """Send what is due (``all_``: everything), until ``end`` by the clock."""
         with self._busy:
             t = self._clock()
             try:
@@ -110,7 +111,11 @@ class Phone:
                 self._kinds = OrderedDict((n, k) for n, k in self._kinds.items() if k.texts or t - k.last <= QUIET)
                 todo = [m for m in self._out if all_ or m[3] <= t]
                 self._out = [m for m in self._out if m not in todo]
-            for text, critical, tries, _ in todo:
+            for i, (text, critical, tries, _) in enumerate(todo):
+                if i and self._clock() >= end:
+                    with self._lock:
+                        self._out += todo[i:]
+                    return
                 if not tries and not critical:
                     n = self._count()
                     if n > MOST:
@@ -158,7 +163,7 @@ class Phone:
         """Before a program ends: everything out, tried again while there is time."""
         end = self._clock() + most
         while True:
-            self.pump(all_=True)
+            self.pump(all_=True, end=end)
             if not self._out or self._clock() >= end:
                 return
             time.sleep(2)
@@ -180,6 +185,10 @@ def start(topic: Callable[[], str]) -> None:
     """From now on messages go to the phone too. Called by the commands only, so that no test and no import sends."""
     global _phone
     if _phone is None:
+        try:
+            topic()
+        except RuntimeError:
+            log.warning("no phone is set (NTFY_TOPIC in .env): messages are only in the log")
         _phone = Phone(topic)
         atexit.register(_phone.finish)
 

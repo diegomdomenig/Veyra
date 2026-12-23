@@ -51,6 +51,7 @@ LARGE, AFTER_HOURS, ACTIVE = 300, 0.04, 8  # LL21: ranks, least move, 5-minute s
 CLASSES = {0: "results last evening", 1: "results this morning", 2: "guidance", 3: "rating", 4: "FDA", 5: "deal",
            6: "other news"}  # fmt: skip
 OWN = {"release", "story", "8-K", "rating", "offering", "13D", "article"}  # L-04: any of it and a peer is not quiet
+# No live feed has offerings and 13Ds: 4 names a session among all stocks have one of them and nothing else
 
 # Gross profit of a trade in bp on 2012-2021 by rank (below 500, below 1000, the rest), as research published it. For L-04
 # by implied move, from 0.75 daily volatilities on and below (that is what the published totals leave), with the share

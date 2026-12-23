@@ -16,7 +16,7 @@ import threading
 import time
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 
 from . import decide_news, prices
@@ -185,12 +185,17 @@ class Market:
 
         The snapshot holds each name's last minute bar, the same that the bars' own address gives (55 of 55 names on
         2026-12-23, 15 of them with pre-market bars). Only names it cannot answer are asked for one by one: those with
-        a newer bar already, and the doubtful ones, for a second opinion."""
+        a newer bar already, and the doubtful ones, for a second opinion.
+
+        Once the session has begun, the market of now says nothing about a price of before it, and none is doubtful."""
         symbols = set(symbols)
         began, back = time.monotonic(), self._by_ticker({*symbols, "SPY"})
-        end = prices._cut(session, until)
+        end, over = prices._cut(session, until), now() >= prices._cut(session, 0)
         try:
-            snaps = self.snapshot(SAME, OPENING * 2 / 3).names  # the rest of the time is enough for 500 names
+            board = self.snapshot(SAME, OPENING * 2 / 3)  # the rest of the time is enough for 500 names
+            if board.age > RECENT and not over:  # it stands still: a bar that fits its quote proves nothing
+                raise Stale(f"the market's snapshot is {board.age:.0f} s old")
+            snaps = board.names
         except Exception as e:  # noqa: BLE001 - then every name is asked for, and all are doubtful
             log.error("opening: no snapshot: %s: %s", type(e).__name__, e)
             snaps = {}
@@ -208,14 +213,17 @@ class Market:
         if not (spy and spy.at and spy.at > prices._cut(session, LAST_OPEN) - FROM):
             raise Stale(f"SPY's last pre-market bar ended at {spy.at.astimezone(NY):%H:%M}" if spy and spy.at
                         else "no pre-market bar of SPY")  # fmt: skip
-        return {s: o for s, o in out.items() if s in symbols}
+        return {s: replace(o, doubtful="") if over else o for s, o in out.items() if s in symbols}
 
     # ------------------------------------------------------------------- volume
 
     def recent_volume(self, symbol: str, at: datetime) -> float:
         """Shares a minute over the last half hour of the session; 0: it did not trade. Raises if that is not known: a
         minute without a bar can also be a bar that did not come."""
+        at = at.astimezone(NY)
         a = max(at - timedelta(minutes=30), at.replace(hour=9, minute=31, second=0, microsecond=0))  # not the auction
+        if at <= a:
+            return 0.0  # there was no such minute yet, and Massive refuses to be asked for one
         got = prices.minute_volume(self.ticker.get(symbol, symbol), a, at)
         last = max(got, default=a - prices.MINUTE)
         if at - last > QUIET:

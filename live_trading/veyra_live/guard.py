@@ -100,8 +100,8 @@ class Guard:
             return
         try:
             self.money, self._money_at = self.broker.account(), time.monotonic()
-        except BrokerError as e:  # nothing new is opened once the last answer is too old; the rest goes on
-            log.warning("account not read: %s", e)
+        except Exception as e:  # noqa: BLE001 - nothing new is opened once the last answer is too old; the fills are read all the same
+            log.warning("account not read: %s: %s", type(e).__name__, e)
 
     # ------------------------------------------------------------------- the limits
 
@@ -227,21 +227,27 @@ def block(flatten: bool = False) -> str:
     return ""
 
 
+FOR_AUCTION = 90  # more tries, five times as far apart, while orders are open: those of an auction cannot be cancelled before it
 QUIET = 8  # looks in a row without an open order (and position) until we believe it: about 15 seconds
 
 
 def kill(broker: Broker, flatten: bool = False, tries: int = 30, pause: float = 2.0) -> str:
     """Stop: no new orders from any of our programs, everything open cancelled. ``flatten`` also
     closes all positions at the market; without it Alpaca is told to refuse new orders too. Goes on
-    past every failure, and for a while after all is quiet: the last orders may still be arriving."""
+    past every failure, and for a while after all is quiet: the last orders may still be arriving. An order that waits
+    for an auction cannot be cancelled in its last minutes: then it goes on until the auction is over."""
     no_file = block(flatten)
-    n, left, trouble, quiet = 0, "not looked at", "", 0
+    n, left, trouble, quiet, way, held = 0, "not looked at", "", 0, [], {}
     # an earlier ``kill`` suspended the account, and closing takes orders
     steps = ((lambda: broker.suspend(False) or 0, broker.cancel_all, broker.close_all) if flatten
              else (broker.cancel_all, lambda: broker.suspend(True) or 0))  # fmt: skip
-    for i in range(tries):
+    for i in range(tries + FOR_AUCTION):
+        if i >= tries and not way and (quiet or not held):
+            break
+        if i == tries:
+            log.warning("%d orders cannot be cancelled now: waiting for their auction. Leave this running", len(way))
         if i:
-            time.sleep(pause)
+            time.sleep(pause * (5 if i >= tries and way else 1))
         trouble = ""
         for do in steps if not quiet else ():
             try:

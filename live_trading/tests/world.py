@@ -7,8 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from veyra_live import engine, guard, model, outbox  # noqa: E402
-from veyra_live.broker import Asset  # noqa: E402
+from veyra_live import engine, guard, model, outbox, settings, sim  # noqa: E402
+from veyra_live.broker import CLOSE, MARKET, Asset  # noqa: E402
 from veyra_live.engine import Engine, Found  # noqa: E402
 from veyra_live.guard import Guard  # noqa: E402
 from veyra_live.journal import Journal  # noqa: E402
@@ -41,7 +41,12 @@ def trade(symbol="AAA", side=1, t=LAST_OPEN, entry="open", exits=CLOSE_TODAY, na
 
 
 class World:
-    def __init__(self, monkeypatch, tmp_path):
+    def __init__(self, monkeypatch, tmp_path, auctions=False):
+        """``auctions``: ETFs fill in the closing auction, as for real money; in the paper account they do not."""
+        times = replace(settings.TIMES, hedges_close=None if auctions else settings.Times.hedges_close)
+        for m in (engine, sim):
+            monkeypatch.setattr(m, "TIMES", times)
+        self.hedge_kind = CLOSE if auctions else MARKET
         self.at, self.trades, self.said, self.waits = ny(D, 9, 0), [], [], {}
         self.known_from: dict[str, datetime] = {}  # when the rules see a decision, if not at once
         self.gone: set[str] = set()  # lots whose exit event came

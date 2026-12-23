@@ -65,12 +65,13 @@ class Market:
         self.px = {n.symbol: 100.0 for n in NAMES.values()}
         self.doubt, self.asked, self.warning, self.down, self.bar = {}, [], "", "", False
         self.at, self.vol, self.quote = ny(9, 25, 12), 1000.0, {}
+        self.mid = {}  # quotes that say something else than the last bar
 
     def opening(self, symbols, session, until=-5):
         self.asked.append((sorted(symbols), until))
         if self.down:
             raise Stale(self.down)
-        return {s: OpeningPrice(self.px[s], self.at, self.px[s], self.doubt.get(s, "")) for s in symbols if s in self.px}
+        return {s: OpeningPrice(self.px[s], self.at, self.mid.get(s, self.px[s]), self.doubt.get(s, "")) for s in symbols if s in self.px}
 
     def latest(self, symbols):
         return {s: (self.px[s], self.at) for s in symbols}
@@ -196,6 +197,18 @@ def test_news_of_the_last_minutes_are_judged_by_prices_of_now(w):
     assert w.market.asked[-1][1] == -2
 
 
+def test_late_news_are_judged_by_the_quote_and_not_by_a_bar_from_before_them(w):
+    """Found on 2026-12-23: the bar was minutes old, so a stock that had jumped on the news waited until it was too late."""
+    w.told("REP", ny(9, 26, 50))
+    w.market.mid["REP"], w.market.doubt["REP"] = 107.0, "100 is far from the quote"
+    x, d = w.open(9, 27, 5)
+    assert "EV39-REP" in d and not x.waits
+    w = World()
+    w.told("REP", ny(9, 26, 50))
+    w.market.px["REP"], w.market.mid["REP"] = 107.0, 100.0  # it was up before the news, and is not any more
+    assert w.open(9, 27, 5)[1] == {}
+
+
 def test_no_peers_of_large_movers_without_their_evening_but_the_others(w):
     w.told("REP", ny(17, 0, d=DAYS[-2]), "release", "")
     w.market.px["REP"] = 90.0
@@ -242,6 +255,13 @@ def test_what_came_too_late_is_found_after_the_close(w):
     w.bought(ny(11, 0), "REP")
     w.stories.fresh_at = ny(16, 10)
     assert {d.id.split("-", 1)[1] for d, _ in w.s.missed(ny(16, 10))} == {"EV39-GUI", "EV110-REP"}
+
+
+def test_a_list_of_missed_trades_that_is_not_whole_says_so(w, caplog):
+    w.bought()
+    w.market.px.pop("BUY")
+    w.s.missed(ny(16, 10))
+    assert "not known" in caplog.text and "BUY" in caplog.text
 
 
 def test_troubles_and_the_end(w):

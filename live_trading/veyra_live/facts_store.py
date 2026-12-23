@@ -3,12 +3,12 @@
     f = FilingFacts(ciks)                       # the members' companies, 10 digits
     f.catch_up()                                # once, the evening before: one request a company
     f.note(filings); f.poll()                   # as often as there is time: ``filings`` are ``news.py``'s 8-Ks
-    f.releases(), f.reports(), f.pending(since) # what is known, and what is listed but not read yet
+    f.releases(), f.reports(), f.unread(since)  # what is known, and who has a filing that is listed but not read yet
 
 8-Ks come from ``news.py``, which lists them anyway; 10-Qs and 10-Ks from EDGAR's list of their form; what was filed before we
 started from each company's own page (``data.sec.gov/submissions``), which has times and items. A release costs one request, the
 whole submission; a report one, the company's table of figures, which is behind the filing by about a minute: until the report is
-in it, it stays pending. All requests go through ``edgar.shared()``. Kept in ``data/live/facts/filings.sqlite``: times, flags and
+in it, it stays unread; one that has none after a day never gets any. All requests go through ``edgar.shared()``. Kept in ``data/live/facts/filings.sqlite``: times, flags and
 numbers, no text.
 """
 
@@ -41,10 +41,16 @@ RESULTS = "2.02"  # the 8-K item
 RELEASES = timedelta(days=80)  # FI-13 looks back 75 days for the release, LW-01 60 days for a call
 REPORTS = timedelta(days=130)  # there are ``FP.BEFORE`` reports of the members in any such time
 ENOUGH = FP.BEFORE + 50  # older reports with figures: no more of them are read
-TRIES = 20  # then a filing counts as lost
+DAY = timedelta(days=1)
+TRIES = 20  # then a filing older than ``DAY`` counts as lost. Not sooner: seven minutes without the SEC are 20 tries
+LOST = "tries >= ? AND at < ?"
 COMPANY = "https://data.sec.gov/submissions/CIK{cik}.json"
 TABLE = """CREATE TABLE IF NOT EXISTS filings (accn TEXT PRIMARY KEY, cik TEXT, form TEXT, at TEXT, tries INTEGER DEFAULT 0,
            facts TEXT)"""
+
+
+class Replaced(RuntimeError):
+    """This feed was replaced by another, and must not go on."""
 
 
 class Filed(Protocol):
@@ -146,10 +152,10 @@ class FilingFacts:
 
     def _todo(self) -> list[tuple[str, str, str, str]]:
         """The newest first. Old reports only until there are enough with figures to compare with."""
-        x = self._db.execute("SELECT accn, cik, form, at FROM filings WHERE facts IS NULL AND tries < ? ORDER BY tries, at DESC",
-                             (TRIES,)).fetchall()  # fmt: skip
+        x = self._db.execute(f"SELECT accn, cik, form, at FROM filings WHERE facts IS NULL AND NOT ({LOST}) ORDER BY tries, at DESC",
+                             (TRIES, _iso(now() - DAY))).fetchall()  # fmt: skip
         known = sorted((r.at for r in self.reports() if r.c is not None), reverse=True)
-        yesterday = now() - timedelta(days=1)
+        yesterday = now() - DAY
         before = [t for t in known if t < yesterday]
         far = before[ENOUGH - 1] if len(before) >= ENOUGH else datetime.min.replace(tzinfo=UTC)
         return [q for q in x if q[2] == "8-K" or datetime.fromisoformat(q[3]) >= far]
@@ -160,13 +166,19 @@ class FilingFacts:
         def ask(x: tuple[str, str, str, str]) -> FR.Release | FP.Report | Exception:
             try:
                 return self._read(*x[:3], datetime.fromisoformat(x[3]))
-            except (httpx.HTTPError, ValueError, FP.NotYet) as e:
+            except Replaced:
+                raise
+            except (FP.NotYet, edgar.Absent) as e:
+                at = datetime.fromisoformat(x[3])
+                return FP.Report(x[0], x[1], x[2], at, None, None) if x[2] in FP.FORMS and at < now() - DAY else e
+            except Exception as e:  # noqa: BLE001 - one odd filing must not keep the others from being read
                 return e
 
         for (accn, cik, form, _), x in self._several(ask, self._todo(), time.monotonic() + budget):
             if isinstance(x, Exception):
                 self._db.execute("UPDATE filings SET tries = tries + 1 WHERE accn = ?", (accn,))
-                log.warning("%s %s of %s: %s", form, accn, cik, x if isinstance(x, FP.NotYet) else edgar.why(x))
+                soon = isinstance(x, FP.NotYet)
+                log.log(logging.INFO if soon else logging.WARNING, "%s %s of %s: %s", form, accn, cik, x if soon else edgar.why(x))
             else:
                 self._db.execute("UPDATE filings SET facts = ? WHERE accn = ?",
                                  (json.dumps(asdict(x), default=lambda d: d.isoformat()), accn))  # fmt: skip
@@ -203,7 +215,12 @@ class FilingFacts:
         return [FP.Report(**x | {"at": datetime.fromisoformat(x["at"]), "end": x["end"] and date.fromisoformat(x["end"])})
                 for x in self._facts(True)]  # fmt: skip
 
-    def pending(self, since: datetime) -> dict[str, str]:
-        """Form by number of the filings since then that are listed and not read: on these companies nothing can be said yet."""
-        x = self._db.execute("SELECT accn, form FROM filings WHERE facts IS NULL AND at >= ?", (since.astimezone(UTC).isoformat(),))
-        return dict(x.fetchall())
+    def unread(self, since: datetime) -> frozenset[tuple[str, bool]]:
+        """(CIK, is it a report) of what was filed since then and is still to be read: nothing can be said on these yet."""
+        x = self._db.execute(f"SELECT cik, form FROM filings WHERE facts IS NULL AND at >= ? AND NOT ({LOST})",
+                             (_iso(since), TRIES, _iso(now() - DAY)))  # fmt: skip
+        return frozenset((c, f in FP.FORMS) for c, f in x)
+
+
+def _iso(at: datetime) -> str:
+    return at.astimezone(UTC).isoformat()

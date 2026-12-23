@@ -25,7 +25,7 @@ from .market import Market
 from .model import now
 from .settings import KILL, LIMITS, LIVE, NY
 from .sim import Sim
-from .supervise import EXTRAS, PORT, awake, folder, hold
+from .supervise import EXTRAS, PORT, awake, folder, hold, whole
 
 log = logging.getLogger("veyra_live")
 
@@ -187,12 +187,13 @@ class Session:
             try:  # imported here: a mistake in it must not keep what is held from leaving
                 from . import strategy
 
-                rules = strategy.start(x, names, self.today, days, m, weight, self.cal[self.today].time() < clock(16))
+                rules = strategy.start(x, names, self.today, days, m, weight,
+                                       self.cal[self.today].time() < clock(16) and not self.shadow)
             except Exception as e:  # noqa: BLE001
                 log.exception("strategy")
                 broken = f"the strategy does not start ({type(e).__name__}: {e})"
         e = Engine(b, self.j, rules, m, by, self.today, self.cal, alert, splits=lambda: splits(self.j, m, self.today))
-        e.beat = self.beat
+        e.beat, e.practice = self.beat, self.shadow
         for k, text in (("norms", why), ("strategy", broken), ("calendar", self.doubt)):
             if text:
                 e.halts[k] = text
@@ -212,13 +213,13 @@ class Session:
         t = now().astimezone(NY).time()
         if not self.fresh and t < SWAP_UNTIL and norms.fresh(self.today):
             return True
-        there = self._extras()
-        return (there > self.extras and any(a <= t < b for a, b in EXTRAS_IN)
-                and (len(there) == len(EXTRAS) or t >= EXTRAS_ALL))  # fmt: skip
+        return (self._extras() > self.extras and any(a <= t < b for a, b in EXTRAS_IN)
+                and (len(whole(self.today)) == len(EXTRAS) or t >= EXTRAS_ALL))  # fmt: skip
 
-    def _extras(self) -> set[str]:
-        """The links and tables of today that are built."""
-        return {name for name, _, file, _ in EXTRAS if (LIVE / file.format(self.today)).exists()}
+    def _extras(self) -> set[tuple[str, bool]]:
+        """The links and tables of today that are there, and those that are whole."""
+        there = {name for name, _, file, _ in EXTRAS if (LIVE / file.format(self.today)).exists()}
+        return {(name, False) for name in there} | {(name, True) for name in whole(self.today)}
 
     # ------------------------------------------------------------------- the day
 
@@ -286,6 +287,9 @@ class Session:
         if KILL.exists():
             missing.append("the kill switch is on")
         remarks = list(self.remarks)
+        if e.early:
+            remarks.insert(0, f"The market closes at {e.close.astimezone(NY):%H:%M} today: "
+                           + ("a practice, no order leaves this PC" if self.shadow else "nothing new is bought, what is due leaves before"))
         if "norms" not in e.halts:
             notes, days = norms.notes(self.today), sorted(self.cal)
             n = sum(x.member for x in e.norm.values())

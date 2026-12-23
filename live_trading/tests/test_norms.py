@@ -211,7 +211,13 @@ def test_an_etf_that_nobody_needs_may_be_missing():
             N._check(table().filter(pl.col("ticker") != needed), {}, [DAY])
 
 
-def test_a_day_with_an_unclear_split_is_not_traded():
+def test_half_a_list_of_tradable_stocks_makes_no_table():
+    with pytest.raises(N.NotReady, match="can be traded"):
+        N._check(table(split=[1.061, 1.061]), {}, [DAY])
+
+
+def test_a_day_with_an_unclear_split_is_not_traded(monkeypatch):
+    monkeypatch.setattr(N, "LEAST_BARS", 0.1)
     ratios = [2.0, 1 / 20, 1.5, 1.0, 1.061, 1.05, 0.3713]
     x = pl.DataFrame({"split": ratios}).select(N._nice(pl.col("split")))["split"].to_list()
     assert x == [True, True, True, True, False, False, False]

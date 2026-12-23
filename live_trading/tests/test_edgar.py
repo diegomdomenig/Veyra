@@ -523,12 +523,12 @@ def watched(server, feed, sessions=()):
 
 
 def test_a_list_that_stands_still_is_noticed(server, feed):
-    server.all = [("0-26-9", NOON - timedelta(minutes=11), "424B2", "5")]
+    server.all = [("0-26-9", NOON - timedelta(minutes=21), "424B2", "5")]
     f = watched(server, feed)
     why, since = f.health().doubt
-    assert "stands still" in why and since == NOON - timedelta(minutes=11)
+    assert "stands still" in why and since == NOON - timedelta(minutes=21)
     assert "stands still" in f.health().problem(server.now)
-    server.all = [("0-26-10", NOON - timedelta(minutes=9), "424B2", "5")]
+    server.all = [("0-26-10", NOON - timedelta(minutes=19), "424B2", "5")]
     f._sec.pulse.ask()
     assert f.health().problem(server.now) is None
 

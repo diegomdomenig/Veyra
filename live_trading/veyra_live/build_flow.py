@@ -38,7 +38,7 @@ from veyra.intraday.minute import ETF_TICKERS
 from veyra.qa import nyse_calendar as cal
 from veyra.research.intraday import r3_retail
 
-from . import flow
+from . import flow, supervise
 from . import norms as N
 from .build_links import tickers
 from .settings import NY
@@ -234,6 +234,7 @@ def main() -> None:
     session = args.session or N.next_session()
     if session < datetime.now(NY).date():
         raise SystemExit("past sessions are not built: the rules must not run on them")
+    supervise.alone(supervise.FLOW)
     said, good = build(session, datetime.combine(session, args.until, tzinfo=NY))
     print(json.dumps({"session": str(session), **said}, indent=1))
     raise SystemExit(0 if good else 1)

@@ -95,7 +95,7 @@ def load(session: date, folder: Path | None = None) -> Links:
     for k in KINDS:
         if k not in lists or lists[k] < session:
             alerts.append(f"the list '{NAMES[k]}' ({k}) is not there or has expired and does not count"
-                          + (": no LL25, no LL21" if k == "text" else ""))  # fmt: skip
+                          + (": no LL25, no LL21, no LD-12" if k == "text" else ""))  # fmt: skip
         elif (lists[k] - session).days <= WARN:
             alerts.append(f"the list '{NAMES[k]}' ({k}) expires after {lists[k]}")
     good = tuple(k for k in KINDS if k in lists and lists[k] >= session)

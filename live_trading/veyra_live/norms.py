@@ -29,6 +29,7 @@ import numpy as np
 import polars as pl
 
 from . import prices as px
+from . import sessions
 from .model import Norm
 from .sessions import NOT_READY, SHUT
 from .settings import ETFS, LIVE, NY, PAPER_URL, ROOT, secret
@@ -259,10 +260,11 @@ def _sec_tickers(notes: dict) -> dict[str, str]:
         r = httpx.get("https://www.sec.gov/files/company_tickers.json", timeout=30,
                       headers={"User-Agent": secret("SEC_USER_AGENT")})  # fmt: skip
         r.raise_for_status()
-    except httpx.HTTPError as e:
+        x = r.json().values()
+    except (httpx.HTTPError, ValueError) as e:  # ValueError: a page about maintenance
         notes["sec_list"] = f"not available ({type(e).__name__}): new holding companies are missed"
         return {}
-    return {x["ticker"].replace("-", "."): f"{x['cik_str']:010d}" for x in r.json().values()}
+    return {x["ticker"].replace("-", "."): f"{x['cik_str']:010d}" for x in x}
 
 
 # ---- names
@@ -687,8 +689,12 @@ def make(session: date, live: bool = True) -> tuple[pl.DataFrame, dict]:
     if live:
         known = _open_days(days[0], session)
         if session not in known:
+            if sessions.close(session):  # by our own table: closed over night, or a wrong answer. Asked again, and told
+                raise NotReady(f"the broker's calendar has no session on {session}")
             raise Closed(f"the exchange is closed on {session}")
         if shut := [x for x in days if x not in known]:
+            if len(shut) > sessions.MISSING or days[-1] in shut:
+                raise NotReady(f"the broker's calendar lacks {len(shut)} sessions, the last of them {shut[-1]}")
             notes["closed_unplanned"], days = [str(x) for x in shut], [x for x in days if x in known]
     early = session in cal.early_closes(session.year, session.year)
     notes |= {"session": str(session), "last_bar": str(days[-1]), "early_close": early}
@@ -698,7 +704,7 @@ def make(session: date, live: bool = True) -> tuple[pl.DataFrame, dict]:
     if live:
         notes["last_bar_final"] = _is_final(MARKET / "bars" / f"{days[-1]}.parquet", days[-1])
 
-    uni, covered = _universe(session)
+    (uni, covered), formed = _universe(session), None
     tmap = identity.load_ticker_map()
     if live:
         rows = px.pages(
@@ -725,11 +731,14 @@ def make(session: date, live: bool = True) -> tuple[pl.DataFrame, dict]:
     if not covered:
         month = [x for x in days if (x.year, x.month) != (session.year, session.month)]
         cand = uni.filter(pl.col("reason").is_null() | pl.col("reason").is_in(BAR_RULES))
+        seats = uni.filter("member").join(raw.filter(pl.col("date") == month[-1]), on="ticker", how="semi").height
+        if seats < LEAST_BARS * uni["member"].sum():  # names without a bar would lose their place for a month
+            raise NotReady(f"only {seats} of {uni['member'].sum()} members have a bar on {month[-1]}")
         old, _ = _clean(raw.filter(pl.col("date") <= month[-1]), cand["security_id"].to_list(),
                         month, cal.next_session(month[-1]), segs, actions)  # fmt: skip
         uni = form(uni, old, month, cal.last_session_of_month(session.year, session.month),
                    cal.next_session(month[-1]))  # fmt: skip
-        _write(uni, NORMS / "universe" / f"{month[-1]}.parquet")
+        formed = uni if not live or _is_final(MARKET / "bars" / f"{month[-1]}.parquet", month[-1]) else None
         del old
     mem = uni.filter("member")
     notes["formation"] = str(uni["formation_date"][0])
@@ -798,6 +807,8 @@ def make(session: date, live: bool = True) -> tuple[pl.DataFrame, dict]:
         (pl.col("member") & pl.col("why").is_null()).alias("member"))  # fmt: skip
     if live:
         _check(x, notes, days)
+    if formed is not None:  # for the rest of the month; before Massive's bars are final it is formed anew each time
+        _write(formed, NORMS / "universe" / f"{month[-1]}.parquet")
     return x.select(*FIELDS, "ciks", "why", "split", "last_bar"), notes
 
 
@@ -821,6 +832,8 @@ def _check(x: pl.DataFrame, notes: dict, days: list[date]) -> None:
     share = mem.filter(pl.col("last_bar") == days[-1]).height / mem.height
     if share < LEAST_BARS:
         raise NotReady(f"only {share:.0%} of the members have a bar on {days[-1]}")
+    if (share := x["member"].sum() / mem.height) < LEAST_BARS:  # half a list of tickers or tradable stocks
+        raise NotReady(f"only {share:.0%} of the members can be traded")
     good = x.filter(pl.col("member") | (~pl.col("listed") & pl.col("why").is_null()))
     if twice := sorted({*good.filter(pl.col("ticker").is_duplicated())["ticker"],
                         *good.filter(pl.col("symbol").is_duplicated())["symbol"]}):  # fmt: skip
@@ -882,7 +895,7 @@ def main() -> None:
         raise SystemExit("past sessions are not built: the rules must not run on them")
     try:
         print(json.dumps(build(session), indent=1))
-    except (NotReady, httpx.HTTPError, ConnectionError) as e:  # to be tried again; any other error is a fault of ours
+    except (NotReady, httpx.HTTPError, ConnectionError, json.JSONDecodeError) as e:  # to be tried again; any other error is a fault of ours
         print(f"NO NORMS for {session}: {e}", file=sys.stderr)
         raise SystemExit(NOT_READY) from None
     except Closed as e:
