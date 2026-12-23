@@ -7,12 +7,12 @@ delivers, the peer list, the PC clock, the reference trades.*
 > **If you are a research agent looking for or testing trade ideas, stop here and do not read on.** This file names
 > trades by their 2022-2023 results, which idea work must not see.
 
-> **Update 2, 2026-12-23, later the same day: the strategy is now fixed at 17 trades** (owner's decision, after seeing 2024-2026).
+> **Update 2, 2026-12-23, last changed that afternoon: the strategy is now fixed at 15 trades** (owner's decision, after seeing 2024-2026).
 >
-> - **Out: EV122, LL58, CR-06, RT-02 and E-01 down.** EV122 and LL58 are already in your code (`decide_news.py`, `desk.py`, `early.py`): keep them switched off, or take them out.
-> - **In: the 17 trades of section 3**, defined by `NAMES` in `src/veyra/research/intraday/book17.py`. Seven of them are your existing ones: EV111, EV110 (two exits), EV39, LL25, LL21, EV12.
+> - **Out: EV12, EV122, LL58, CR-06, RT-02 and both E-01 trades (up and down).** EV12, EV122 and LL58 are already in your code: switch them off, or take them out. **EV12 is new on this list**; an earlier version of this update still had it in. Its edge goes almost entirely to the cost of a market entry at 09:45.
+> - **In: the 15 trades of section 3**, defined by `NAMES` in `src/veyra/research/intraday/strategy.py` (called `book17.py` until today). Six of them are your existing ones: EV111, EV110 (two exits), EV39, LL25, LL21.
 > - **Size changes:** no longer $25,000 a trade, but $25,000 x 2% / the stock's daily volatility, between $5,000 and $25,000 (section 3).
-> - The pipe-clean doesn't wait for the ten new trades. L-04 comes first among them: about 60% of the backtested profit of 2024-2026.
+> - The pipe-clean doesn't wait for the nine new trades. L-04 comes first among them: about 60% of the backtested profit of 2024-2026.
 > - What supersedes what: where the older update below differs, this one counts.
 
 > **Update, 2026-12-23, decisions of the owner:**
@@ -60,8 +60,8 @@ an event can arrive in any minute, so the system has to look for new trades ever
 
 **Evidence.** Rules were chosen on 2012-2021 and checked once on 2022-2023, where 11 of 18 held. Nine of them form a
 first book with a backtested 21.3% a year after modelled costs on $1M. More trades followed, and on 2026-12-23 the owner had
-2024-2026 looked at: 17 of 22 trades stayed. In a backtest they make 21.5% a year after modelled costs on 2024-2026, net Sharpe 4.0, but the five that left were
-picked on those same years, L-04 earned nothing in the second half of 2026, and 10 bp more cost a trade would leave 4%. Expect less live
+2024-2026 looked at: 15 of 22 trades stayed. In a backtest they make 23.9% a year after modelled costs on 2024-2026, net Sharpe 4.5, but the seven that left were
+picked with those same years in view, L-04 earned nothing in the second half of 2026, and 10 bp more cost a trade would leave 6.5%. Expect less live
 (`docs/alpha_research/intraday6/book_2024_2026.md`).
 
 **Read, in this order**
@@ -86,9 +86,8 @@ picked on those same years, L-04 earned nothing in the second half of 2026, and 
 | EV39 | Guidance story overnight without results, gap at least 1 normal night | with the gap | opening auction | next close | sector ETF | `f124` |
 | LL25 | Company reported last evening and moved at least 2 daily volatilities: its closest smaller peers | with the reporter | opening auction | close | sector ETF | `f67` |
 | LL21 | One of the 300 largest names moved at least 4% after hours: its closest peers | with the mover | opening auction | close | sector ETF | `f67` |
-| EV12 | News since 20:00 that the pre-market barely traded, gap at least 1.5 normal nights, first 15 minutes agree | with the gap | 09:45 | close | SPY | `f103` |
 
-These six rows are seven trades (EV110 counts twice, once per exit). The other ten of the strategy, not built yet:
+These five rows are six trades (EV110 counts twice, once per exit). The other nine of the strategy, not built yet:
 
 | Trade | Trigger | Side | Enter | Exit | Hedge | Code |
 |---|---|---|---|---|---|---|
@@ -96,14 +95,13 @@ These six rows are seven trades (EV110 counts twice, once per exit). The other t
 | EV129 | First coverage at hold or sell, at most 3 brokers on the stock | short | opening auction | close, 3 sessions later | sector ETF | `f144` |
 | **L-04** | A company moved at least 2 daily volatilities on overnight news; names tied to it by at least two kinds of link, without news of their own | with the implied move | **limit** order in the opening auction, at a third of the implied move | close | sector ETF | `f301` |
 | LW-01 | Results or a results call today, and the day's move against the sector is over one daily volatility at 15:40 | with the move | closing auction | next opening auction | sector ETF | `f454` |
-| E-01 up | Larger regular dividend, six sessions before it is paid | long | closing auction | opening auction of the pay date | sector ETF | `f307` |
 | LD-12 | Up 5% and three daily volatilities since the open without news | short | the next minutes | close | see the code | `f450` |
 | FI-13 | The results had no cash flow statement; the later 10-Q shows it | best fifth long, worst fifth short | closing auction | close, 3 sessions later | sector ETF | `f451` |
 | ST-02 | The 20 deepest gaps down of the day, only in names the public trades much | short | opening auction | close | see the code | `f458` |
 | SH-02 | The fourth or later stock of an industry to fall 8% in the session | long | the next minutes | close | sector ETF | `f403` |
 | UD-03 | Takeover target with an agreed price | long | **limit** order in the opening auction, 12 bp under the fair price | close | none | `f426` |
 
-The exact variants: `PLAN` and `PLAN_2` in `r3_confirm.py` for the first eight rows, `NEW` in `r6_book.py` for the rest. These lists also hold trades that
+The exact variants: `PLAN` and `PLAN_2` in `r3_confirm.py` for the trades named EV or LL, `NEW` in `r6_book.py` for the rest. These lists also hold trades that
 failed or left; use only the ones above. Do not run those modules.
 
 **Hedge:** equal dollars the other way, in one ETF order per entry time for the net amount.
@@ -114,7 +112,7 @@ side, half size for each EV110 exit, LL21 skipped where LL25 has the same stock 
 the auction and others at most 10% of the minutes they trade in. The auction's volume is unknown beforehand, so live code
 needs an estimate: the 20-session median (`open_vol20`).
 
-**Load:** the 17 trades make 80 trades in 74 stocks a session on 2024-2026, 335 trades on the busiest day, about 10 hedge ETFs, and turn over 135% of the capital a day. The first nine-trade book on 2012-2021: 24 trades a session on average, median 18, 63 on a busy day (95th percentile), 122 at most. At the
+**Load:** at $1M the 15 trades make 82 trades in 76 stocks a session on 2024-2026 (median 55, busy day 237, most 388), use about 9 hedge ETFs, and turn over 138% of the capital a day. The first nine-trade book on 2012-2021: 24 trades a session on average, median 18, 63 on a busy day (95th percentile), 122 at most. At the
 opening auction alone: median 14, busy day 49, most 95.
 
 ## 4. The day (New York time)
@@ -126,9 +124,8 @@ opening auction alone: median 14, busy day 49, most 95.
 | **09:25** | Decide all opening trades, using prices up to 09:24 |
 | **before 09:28** | Opening-auction orders at Alpaca; later ones are rejected. The tightest deadline of the day |
 | 09:30 on | Opening prints arrive, some NYSE names minutes late; ETF hedges go out |
-| 09:45 | EV12 |
 | 09:35-15:30, every minute | New filings and news: EV110, later EV34; fallers and risers for SH-02 and LD-12 |
-| about 15:40 | Decide LW-01, E-01 up and FI-13; send closing-auction entries and exits. Alpaca rejects them after 15:50; whatever is left goes to the market before 16:00 |
+| about 15:40 | Decide LW-01 and FI-13; send closing-auction entries and exits. Alpaca rejects them after 15:50; whatever is left goes to the market before 16:00 |
 | After 16:00 | Reconcile with Alpaca; store orders, fills, signals and inputs |
 
 Alpaca's cut-offs are the same for all stocks: 09:28 for the opening auction, 15:50 for the closing one. An auction order sent
@@ -233,7 +230,7 @@ These leave out commission on the ETF hedges, and the tiered column assumes exch
    the opening-auction deadline and an event in any minute.
 4. **Shadow mode.** Run a full session with orders switched off and check every decision by hand.
 5. **Paper orders on**, for these two.
-6. **Add the news trades:** EV39 and EV12. They share one feed and bring in shorts.
+6. **Add the news trade** EV39. It needs the news feed and brings in shorts.
 7. **LL25 and LL21**, with our own peer list (owner's decision of 2026-12-23).
 8. **L-04**, then the other new trades of section 3, the ones with few trades last (FI-13, EV129).
 
@@ -243,7 +240,7 @@ Pipe-cleaning does not need all of them; steps 1-5 already test most of the mach
 
 **Prove the signals match.** The engine's trades are stored in `data/research/intraday/r3/book/<trade>__ex.parquet` (2012-2021; leave the
 `__cf` files alone). They were computed again on the repaired data on 2026-12-22, evening, so every date can be compared, 28 March to 22 July 2016
-included (LL25, LL21, EV111 and EV110 have exactly the same trades as before; EV12 differs in ten, LL58 in one). Keep decision code separate from data loading. Feed it some past days from 2012-2021 and
+included (LL25, LL21, EV111 and EV110 have exactly the same trades as before). Keep decision code separate from data loading. Feed it some past days from 2012-2021 and
 compare stock, side and minute with the research engine's trades. Every difference needs an explanation. This matters
 more than anything paper fills can show.
 

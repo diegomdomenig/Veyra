@@ -13,7 +13,8 @@ were: they are the record of the looks. Until 2026-12-23 this module was ``book1
 **Sizing**, chosen on 2012-2023 alone, on the 17 trades, before they were sized any other way than in equal dollars on 2024-2026:
 
 - ``vol`` (the strategy): $25,000 x 2% / the stock's daily volatility known the day before, between $5,000 and $25,000. Its net Sharpe
-  was at or above that of equal dollars in each of the 12 years, with a smaller largest loss from a peak;
+  was at or above that of equal dollars in each of the 12 years, with a smaller largest loss from a peak
+  (with the 15 trades in 11 of the 12; in 2020 it is slightly below);
 - ``equal``: $25,000 a trade. More return a year, from more risk;
 - one unit of equal risk per *trade type* came between the two and was left out.
 
