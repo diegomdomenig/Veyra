@@ -357,3 +357,16 @@ resting orders seemed to earn in earlier rounds was the simulation. Nine ideas u
 
 - RG-02 is the one condition under which the old reversal score (PF23) pays its cost, on about 30 days a year: some 3 bp are left. 2020's calm days made 26, its jumpy ones -10, so don't read the split.
 - The *reason* for RG-02 isn't shown: if full books were the cause, the crowded side would have to pay more, and it doesn't.
+
+## Flow without retail, measured properly (F311, fault 3c of round 5)
+
+The old "all flow less retail" signed the two parts by different rules, so it leaned against retail by arithmetic. The third pass over the trade files (2,517 days, 95 billion trades, no errors) signs both alike. Nothing else was changed.
+
+| Trade | 2012-17 old | clean | 2018-21 old | clean | Cost |
+|---|---|---|---|---|---|
+| PF12: three days of one-sided flow, open to close | 3.2 / 5.4 | 2.8 / 4.7 | 0.8 / 0.7 | -0.6 / -0.5 | 2.7 |
+| PF12: five days | 4.4 / 3.7 | 2.8 / 2.5 | -2.6 / -1.3 | **-6.3 / -2.9** | 3.0 |
+| PF16: sector fund sold, member bought | -5.2 / -0.8 | 0.2 / 0.0 | 27.8 / 1.6 | 10.6 / 0.9 | 8.2 |
+| CF25: others sell four times the normal, then calm | 7.1 / 1.1 | 8.7 / 1.4 | 22.9 / 1.1 | 23.2 / 1.2 | 16.3 |
+
+**The fault is repaired and none of the three trades is worth keeping.** What was left of PF12 in 2018-21 came from the fault. Three days of *retail* buying still go before weak days (-3.7 / -5.4, then -3.8 / -2.1), so the information was in the retail part.
