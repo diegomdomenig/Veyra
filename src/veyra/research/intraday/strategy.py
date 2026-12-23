@@ -1,17 +1,23 @@
-"""The intraday strategy: 17 trades in one book of $1M (``python -m veyra.research.intraday.book17 vol|equal``).
+"""The intraday strategy: 15 trades in one book of $1M (``python -m veyra.research.intraday.strategy vol|equal``).
 
-The 22 trades of ``r6_book`` less the five that lost or did not earn their cost on 2024-2026 (owner, 2026-12-23): ``OUT``. The
-rules of every trade, the capital, the caps and the costs are unchanged (``r3_book``). ``r6_book`` and ``r6_holdout`` stay as they
-were: they are the record of the looks.
+The 22 trades of ``r6_book`` less seven (``OUT``), all taken out by the owner on 2026-12-23:
 
-**Sizing**, chosen on 2012-2023 alone, before the new book was sized any other way than in equal dollars on 2024-2026:
+- EV122, CR-06, E-01 down, RT-02, LL58 lost or did not earn their cost on 2024-2026;
+- EV12 earns 18 to 28 bp a trade and pays 14 to 17 for it (a market entry at 09:45); E-01 up earns more than its cost but holds its
+  money for six nights that the other trades use better. Without the two the strategy has a higher return and Sharpe in each of
+  the three periods.
 
-- ``vol`` (the strategy): $25,000 x 2% / the stock's daily volatility known the day before, between $5,000 and $25,000. Net Sharpe
-  5.5 on 2012-2021 and 6.5 on 2022-2023, at or above equal dollars in each of the 12 years; largest loss from a peak 7.1%;
-- ``equal``: $25,000 a trade. 4.8 and 5.6, 9.7%; about 4 points more return a year, from more risk;
-- one unit of equal risk per *trade type* was tried as well (4.9 and 5.9, 8.9%) and left out.
+The rules of every trade, the capital, the caps and the costs are unchanged (``r3_book``). ``r6_book`` and ``r6_holdout`` stay as they
+were: they are the record of the looks. Until 2026-12-23 this module was ``book17`` and held EV12 and E-01 up as well.
 
-The five were taken out because of 2024-2026, so those years flatter this book. It runs in open mode on ``data/ho_book`` and writes
+**Sizing**, chosen on 2012-2023 alone, on the 17 trades, before they were sized any other way than in equal dollars on 2024-2026:
+
+- ``vol`` (the strategy): $25,000 x 2% / the stock's daily volatility known the day before, between $5,000 and $25,000. Its net Sharpe
+  was at or above that of equal dollars in each of the 12 years, with a smaller largest loss from a peak;
+- ``equal``: $25,000 a trade. More return a year, from more risk;
+- one unit of equal risk per *trade type* came between the two and was left out.
+
+2024-2026 was used to take trades out, so those years flatter this book. It runs in open mode on ``data/ho_book`` and writes
 ``ROOT``: one row per session (``daily``), profit by session and trade (``alphas``), and a table of the trades (``table``). The
 dashboard's page reads these files and computes no trade itself.
 """
@@ -30,8 +36,8 @@ from veyra.research.intraday import r3_book as B
 from veyra.research.intraday import r6_book as K
 from veyra.research.intraday import r6_holdout as H
 
-ROOT = config.PROJECT_ROOT / "data" / "ho_book" / "research" / "intraday" / "book17"
-OUT = ("EV122", "CR-06", "E-01 down", "RT-02", "LL58")
+ROOT = config.PROJECT_ROOT / "data" / "ho_book" / "research" / "intraday" / "strategy"
+OUT = ("EV122", "CR-06", "E-01 down", "RT-02", "LL58", "EV12", "E-01 up")
 NAMES = tuple(k for k in H.MAIN if k not in OUT)
 SIZINGS = {"vol": B.Rules(risk=True), "equal": B.Rules()}
 SMALL = 100.0  # when the capital is used up an order shrinks to nothing; below this many dollars it isn't counted as a trade
@@ -102,7 +108,7 @@ def daily(z: pl.DataFrame, m: pl.DataFrame) -> pl.DataFrame:
 
 
 def table(x: pl.DataFrame, z: pl.DataFrame, net: pl.DataFrame) -> list[dict]:
-    """The 17 trades: the edge per dollar with every trade counted at a full unit, as in the reports, and the part in this book."""
+    """The trades: the edge per dollar with every trade counted at a full unit, as in the reports, and the part in this book."""
     spec = {k: v.spec for m in H.plan().values() for k, v in m.items()}
     cal = r3.calendar()["date"].to_numpy().astype("datetime64[D]")
     year, ny = cal.astype("datetime64[Y]").astype(int) + 1970, net["date"].dt.year().to_numpy()

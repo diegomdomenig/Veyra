@@ -1,5 +1,5 @@
 "use strict";
-// Intraday strategy: 17 trades in one $1M book, 2012-2026. Uses the helpers of app.js and s1.js.
+// Intraday strategy: 15 trades in one $1M book, 2012-2026. Uses the helpers of app.js and s1.js.
 // Data: GET /api/ib/snapshot (veyra.dashboard.ib).
 
 const IB = {
@@ -69,7 +69,7 @@ function renderIB(main) {
       "<b>How it trades.</b> Each alpha waits for its own trigger, buys or shorts the stock, hedges with a sector fund and leaves by a fixed rule, mostly the same day. " +
       "Open stock positions never exceed the capital; when more is asked for, all orders of that minute shrink alike. <b>Net</b> is after modelled spread, price impact, borrow and hedge costs." }),
     h("p", { class: "r2-note", html:
-      "<b>How far to trust it.</b> The alphas were found on 2012-21 and chosen on 2022-23. Five of the first 22 were removed because of their 2024-26 results, so no period here is an untouched test. " +
+      "<b>How far to trust it.</b> The alphas were found on 2012-21 and chosen on 2022-23. Seven of the first 22 were removed after looking at 2024-26, so no period here is an untouched test. " +
       "The insider alphas (EV110, EV111) have no data after 1 October 2026." }));
   const seg = (items, cur, set) => h("div", { class: "segmented", role: "group" },
     ...items.map(([k, label]) => h("button", { class: cur === k ? "on" : "", onclick: () => { set(k); ibHash(); renderIB(main); } }, label)));
@@ -245,6 +245,6 @@ function ibNotes() {
       h("li", { html: "<b>Long and short profit</b> is after each trade's own hedge, so the market's move is mostly out of both." }),
       h("li", { html: "<b>Edge of an alpha</b> counts every trade at full size. The book gives less when the capital is used up, so an alpha with an edge above its cost can still add little." }),
       h("li", { html: "<b>EV110</b> is one signal with two exits, at half size each. LL21 is skipped where LL25 already trades the same stock on the same side." }),
-      h("li", { html: "<b>Removed on 23 December 2026:</b> EV122, CR-06, E-01 down, RT-02, LL58." }),
-      h("li", { html: "<b>Source.</b> <code>veyra.research.intraday.book17</code>; reports <code>docs/alpha_research/intraday6/book_2024_2026.md</code> and <code>check_2022_2023.md</code>." })));
+      h("li", { html: "<b>Removed on 23 December 2026:</b> EV122, CR-06, E-01 down, RT-02 and LL58 lost or did not earn their costs on 2024-26; EV12's edge went almost entirely to costs; E-01 up tied up capital for six nights that the others use better. Without the last two, return and Sharpe were higher in all three periods." }),
+      h("li", { html: "<b>Source.</b> <code>veyra.research.intraday.strategy</code>; reports <code>docs/alpha_research/intraday6/book_2024_2026.md</code> and <code>check_2022_2023.md</code>." })));
 }

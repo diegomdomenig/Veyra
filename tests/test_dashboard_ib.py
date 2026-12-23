@@ -55,4 +55,4 @@ def test_trades_must_add_up_to_the_strategy(root):
 
 
 def test_missing_files_give_a_message(tmp_path):
-    assert "book17" in ib.build(tmp_path)["error"]
+    assert "intraday.strategy" in ib.build(tmp_path)["error"]

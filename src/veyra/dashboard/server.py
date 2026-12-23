@@ -12,7 +12,7 @@ correlated alphas), ``GET /api/r2/report?id=<thesis>`` (the thesis report, as te
 Strategy 1 (``veyra.dashboard.s1``): ``GET /api/s1/snapshot`` (the frozen strategies' daily
 performance and trade profile, rebuilt when its files change).
 
-Intraday strategy (``veyra.dashboard.ib``): ``GET /api/ib/snapshot`` (17 trades in one book, likewise).
+Intraday strategy (``veyra.dashboard.ib``): ``GET /api/ib/snapshot`` (its trades in one book, likewise).
 """
 
 from __future__ import annotations

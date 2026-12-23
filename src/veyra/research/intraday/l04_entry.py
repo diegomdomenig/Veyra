@@ -14,6 +14,8 @@ Two sets of names:
 - ``all``: every name ordered at 09:25, whatever its print (implied move of at least 0.25 daily volatilities), and ``big``: of at least 0.75.
 
 ``auction`` repeats L-04 itself. Runs in open mode on ``data/ho_book``; 2024-2026 is a look and is logged.
+
+The reported strategy figures (2026-12-23) are of the 17 trades of that morning, with EV12 and E-01 up.
 """
 
 from __future__ import annotations
@@ -26,10 +28,11 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research.intraday import book17, r3, r5_run
+from veyra.research.intraday import r3, r5_run
 from veyra.research.intraday import r3_book as B
 from veyra.research.intraday import r6_book as K
 from veyra.research.intraday import r6_holdout as H
+from veyra.research.intraday import strategy as ST
 
 OUT = config.PROJECT_ROOT / "data" / "ho_book" / "research" / "intraday" / "l04_entry"
 C = pl.col
@@ -104,13 +107,13 @@ def price(year: int) -> None:
 
 
 def report() -> None:
-    x = pl.concat([pl.read_parquet(OUT / f"{y}.parquet") for y in book17.SPANS["all"]], how="vertical_relaxed").with_columns(tier=pl.lit("all"))
+    x = pl.concat([pl.read_parquet(OUT / f"{y}.parquet") for y in ST.SPANS["all"]], how="vertical_relaxed").with_columns(tier=pl.lit("all"))
     cal = r3.calendar()["date"].to_numpy().astype("datetime64[D]")
     year = cal.astype("datetime64[Y]").astype(int) + 1970
     old = pl.concat([H._past("L-04"), pl.read_parquet(H._file("L-04"))], how="vertical_relaxed")
     a = x.filter(C("run") == "auction")
     print("the auction run repeats L-04:", a.height == old.height and bool(np.allclose(a["gross"].sum(), old["gross"].sum())), a.height, old.height)
-    spans = {k: v for k, v in book17.SPANS.items() if k != "all"}
+    spans = {k: v for k, v in ST.SPANS.items() if k != "all"}
     late = (C("session") >= pl.date(2026, 7, 1))
     for (k,), t in x.group_by("run", maintain_order=True):
         q = [r5_run.describe(t, cal[np.isin(year, list(ys))], 0, ys) for ys in spans.values()]
@@ -128,16 +131,16 @@ def report() -> None:
 
 def swap(run: str) -> None:
     """L-04 alone, and the strategy, with the entry ``run`` in L-04's place: sized by volatility, $1M."""
-    x = pl.concat([pl.read_parquet(OUT / f"{y}.parquet").filter(C("run") == run) for y in book17.SPANS["all"]], how="vertical_relaxed")
+    x = pl.concat([pl.read_parquet(OUT / f"{y}.parquet").filter(C("run") == run) for y in ST.SPANS["all"]], how="vertical_relaxed")
     l04 = x.drop("run").with_columns(trade=pl.lit("L-04"))
-    full = pl.concat([book17.load().drop("i").filter(C("trade") != "L-04"), l04.select([*B.KEEP, "trade"])], how="vertical_relaxed")
+    full = pl.concat([ST.load().drop("i").filter(C("trade") != "L-04"), l04.select([*B.KEEP, "trade"])], how="vertical_relaxed")
     for what, t in (("L-04 alone", l04), ("strategy", full)):
         t = t.sort("session", "t", "trade", "security_id", "side").with_row_index("i")
-        p = B.pnl(B.sizes(t, book17.SIZINGS["vol"]), B.marks(t))
+        p = B.pnl(B.sizes(t, ST.SIZINGS["vol"]), B.marks(t))
         g, n = B.wide(p, "gross"), B.wide(p, "net")
         yr = n["date"].dt.year().to_numpy()
         G, N = K.total(g), K.total(n)
-        for s, ys in book17.SPANS.items():
+        for s, ys in ST.SPANS.items():
             on = np.isin(yr, list(ys))
             e, f = B.stats(G[on]), B.stats(N[on])
             print(f"{run:9} {what:10} {s:3} gross {e['ret']:6.1%} net {f['ret']:6.1%} Sharpe {e['sharpe']:5.2f} / {f['sharpe']:5.2f} largest loss from a peak {f['dd']:.1%}", flush=True)

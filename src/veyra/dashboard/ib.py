@@ -1,9 +1,9 @@
-"""The intraday strategy (``#ib`` tab): 17 trades in one $1M book, 2012-2026, as JSON.
+"""The intraday strategy (``#ib`` tab): 15 trades in one $1M book, 2012-2026, as JSON.
 
-Display only: it reads what ``veyra.research.intraday.book17`` wrote (``ROOT``) and prices no trade. Those files hold 2024-2026: they
+Display only: it reads what ``veyra.research.intraday.strategy`` wrote (``ROOT``) and prices no trade. Those files hold 2024-2026: they
 are results of looks the owner ordered and that are logged in ``docs/alpha_research/holdout_log.md``.
 
-Three periods: 2012-2021, where the trades were found; 2022-2023, used to choose them; 2024-2026, used to take five out of 22.
+Three periods: 2012-2021, where the trades were found; 2022-2023, used to choose them; 2024-2026, used to take seven out of 22.
 None of them is untouched any more, and the page says so.
 """
 
@@ -20,7 +20,7 @@ import polars as pl
 from veyra import config
 from veyra.dashboard.s1 import DAYS, _f, _mdd, _sr
 
-ROOT = config.PROJECT_ROOT / "data" / "ho_book" / "research" / "intraday" / "book17"
+ROOT = config.PROJECT_ROOT / "data" / "ho_book" / "research" / "intraday" / "strategy"
 CAPITAL = 1e6
 SIZINGS = {"vol": "By volatility", "equal": "Equal dollars"}
 PERIODS = {"is": (2012, 2021), "cf": (2022, 2023), "ho": (2024, 2026), "all": (2012, 2026)}
@@ -37,11 +37,9 @@ ABOUT = {
     "EV110": ("Insider purchase filed during the day", "Bought the minute after the form appears, out at the same close"),
     "EV110 3d": ("Insider purchase during the day, held 3 sessions", "Second half of the insider trade, out at the close three sessions later"),
     "EV39": ("Overnight change of guidance", "Company changes its outlook without results: with the gap, open to the next close"),
-    "EV12": ("Overnight news the pre-market barely traded", "With the gap when the first 15 minutes agree, 09:45 to the close"),
     "EV34": ("Dividend raised, started or cut", "With the news from the open, held 3 sessions"),
     "EV129": ("First rating at hold or sell", "Short stocks few brokers cover, open to the close 3 sessions later"),
     "LW-01": ("Results or a conference call today", "Holds the day's move from the close to the next open"),
-    "E-01 up": ("Into the dividend payment date", "Bought at the close six sessions before a larger dividend is paid, sold in the payment day's opening auction"),
     "LD-12": ("Risers without news", "Short stocks up 5% since the open with nothing published"),
     "FI-13": ("Results that left out the cash flow table", "The later 10-Q shows it: buys the best fifth and shorts the worst, held 3 sessions; few trades"),
     "ST-02": ("Deepest opening gaps in household names", "Short the day's 20 deepest gaps down where the public trades a lot, open to close"),
@@ -113,7 +111,7 @@ def strategy(root: Path, how: str) -> dict:
 def build(root: Path = ROOT) -> dict:
     got = [k for k in SIZINGS if all((root / f).exists() for f in (f"daily_{k}.parquet", f"alphas_{k}.parquet", f"table_{k}.json"))]
     if not got:
-        return {"error": "the strategy has not been built: run `python -m veyra.research.intraday.book17 vol` (and `equal`) in open mode"}
+        return {"error": "the strategy has not been built: run `python -m veyra.research.intraday.strategy vol` (and `equal`) in open mode"}
     out = [strategy(root, k) for k in got]
     dates = out[0]["daily"]["date"]
     return {
