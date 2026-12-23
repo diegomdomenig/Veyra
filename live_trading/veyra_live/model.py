@@ -28,6 +28,22 @@ class InsiderBuy:
 
 
 @dataclass(frozen=True)
+class NewsEvent:
+    """One news item or filing on one name, with the meaning of ``r3_events`` (columns of the same
+    names). No text is kept."""
+
+    kind: str  # story / list / release / 8-K / rating; "article": any article at all (``r3_data.NEWS``)
+    security_id: str
+    at: datetime  # public from then on, UTC
+    side: int = 0
+    value: float = math.nan
+    flag: bool = False
+    tag: str = ""
+    ref: str = ""  # article id or accession number
+    seen: datetime | None = None  # when our reader had it, UTC (None in a replay)
+
+
+@dataclass(frozen=True)
 class Norm:
     """One name on one session: what is known before 09:30, by the definitions of ``r3_ref``."""
 

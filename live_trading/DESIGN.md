@@ -11,8 +11,10 @@ apply to all of it.
 |---|---|
 | `settings.py` | Paths, sizes, hard limits, clock times. Knows only the paper address |
 | `model.py` | The types the parts exchange; event time to session minute |
-| `decide.py` | The rules as pure functions |
+| `decide.py` | The insider rules (EV111, EV110) as pure functions |
 | `edgar.py` | New Form 4 filings from EDGAR → `InsiderBuy` |
+| `news.py` | Benzinga articles, 8-Ks and results times → `NewsEvent` |
+| `decide_news.py` | The news rules (EV122, EV39, EV12, LL58) as pure functions |
 | `norms.py` | Daily norms of the universe and ETFs → `Norm`, one file per session |
 | `prices.py` | Live prices from Massive |
 | `broker.py` | The broker interface and its Alpaca version. Nothing else talks to the broker |
