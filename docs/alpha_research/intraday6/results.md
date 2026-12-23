@@ -407,3 +407,18 @@ So EV122 should not short downgraded fund names. The condition comes from CR-01 
 
 **DO-04**, against the stretch at 13:00 in names that report tonight: 12.5 / 3.6, then 6.9 / 2.1 at 6.9 (687 trades). **Fails** every part: 8 gross; 5 over the same names ten sessions earlier (+3.1, t 0.5); and the gain no longer
 rises with the usual size of the results move (11.3 / 4.4 / 6.2). DO-05 is only a netting rule, DO-10 changes nothing.
+
+## Third wave: orders that waited for the bell (F462)
+
+Ideas from the new retail details (`brief3.md`, `queue3.md`).
+
+| Trade | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| RB-06: ST-02's names the public has bought since the open, sold once more at 10:00, to the close | 18.5 / 3.1 | 1.2 / 0.1 | 1,662 | -6.5 | 14.2 | **fails** (17; 8 over names the public sold: -2.7) |
+| RT-05: a rise with three times the usual retail buying, no item of its own, held over night; weighted by the surprise in the *number* of retail tickets | 18.5 / 5.4 | **26.5 / 2.5** | 4,359 | 11.0 | 5.3 | **passes** (10; above the unweighted nights: +5.5, t 1.9) |
+| - weighted by odd lots only | 20.5 / 5.0 | **27.0 / 2.3** | 4,155 | 10.7 | 5.3 | **passes** (10; 2 above the unweighted: +6.0, t 1.6) |
+| - unweighted (PF39 without news, round 4) | 16.6 / 5.1 | 21.0 / 2.3 | 4,749 | 7.4 | 5.3 | yardstick |
+
+- RT-05 is PF39 with a weight, not a new trade, and PF39's own 2018-2021 had been seen in round 4. The median night makes 2; 2018 lost 7.6, 2020 made 60.9. Use one form: all tickets (all years, no dependence on odd lots on the tape).
+- **The queue itself is closed** (RB-01, 2012-2017): after silent gaps up, a long line of waiting orders says nothing about the rest of the day (slope -0.5, t -0.1) or the night (5.6, t 0.7); gaps down show as much.
+- **Not tradable, but telling:** the open-to-close shorts in noticed names (EV21) earn 8 / 9 / 70 by this morning's queue (slope t 4.5), and from 09:41 the same queue says nothing. So the crowd overpays *in the auction itself*. We see the queue only after it. A sign of it before 09:28 would be worth a lot; yesterday's queue isn't one.
