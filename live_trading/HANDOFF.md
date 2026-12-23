@@ -7,6 +7,14 @@ delivers, the peer list, the PC clock, the reference trades.*
 > **If you are a research agent looking for or testing trade ideas, stop here and do not read on.** This file names
 > trades by their 2022-2023 results, which idea work must not see.
 
+> **Update 3, 2026-12-23: the live system was audited; read `AUDIT.md` beside this file next.** It lists what to fix before the next paper week, what the
+> 15 trades still need, and the order of work. The three points that change this handoff:
+>
+> - **Alpaca's commission-free plan has no auction orders.** They need Elite Smart Router: $30,000 deposit and $0.004 a share on every order of the account. That costs the strategy
+>   about 5 points a year. The owner decides; until then nothing changes on paper.
+> - **Each trade now has a weight that changes every quarter** (owner's decision), on top of the volatility sizing: section 3.
+> - The hedges and exits of some trades were described wrongly here; section 3 is corrected.
+
 > **Update 2, 2026-12-23, last changed that afternoon: the strategy is now fixed at 15 trades** (owner's decision, after seeing 2024-2026).
 >
 > - **Out: EV12, EV122, LL58, CR-06, RT-02 and both E-01 trades (up and down).** EV12, EV122 and LL58 are already in your code: switch them off, or take them out. **EV12 is new on this list**; an earlier version of this update still had it in. Its edge goes almost entirely to the cost of a market entry at 09:45.
@@ -60,8 +68,8 @@ an event can arrive in any minute, so the system has to look for new trades ever
 
 **Evidence.** Rules were chosen on 2012-2021 and checked once on 2022-2023, where 11 of 18 held. Nine of them form a
 first book with a backtested 21.3% a year after modelled costs on $1M. More trades followed, and on 2026-12-23 the owner had
-2024-2026 looked at: 15 of 22 trades stayed. In a backtest they make 23.9% a year after modelled costs on 2024-2026, net Sharpe 4.5, but the seven that left were
-picked with those same years in view, L-04 earned nothing in the second half of 2026, and 10 bp more cost a trade would leave 6.5%. Expect less live
+2024-2026 looked at: 15 of 22 trades stayed. In a backtest with the quarterly weights they make 24.2% a year after modelled costs on 2024-2026, net Sharpe 4.6 (19.5% and 3.7 with Alpaca's commission for auction orders), but the seven that left were
+picked with those same years in view, L-04 earned nothing in the second half of 2026, and 10 bp more cost a trade would leave little (6.5% before the weights). Expect less live
 (`docs/alpha_research/intraday6/book_2024_2026.md`).
 
 **Read, in this order**
@@ -91,20 +99,52 @@ These five rows are six trades (EV110 counts twice, once per exit). The other ni
 
 | Trade | Trigger | Side | Enter | Exit | Hedge | Code |
 |---|---|---|---|---|---|---|
-| EV34 | Dividend raised by 10% or more, first dividend, or cut | with the news | 09:30, or 5 minutes after the news | close, 3 sessions later | sector ETF | `f114` |
+| EV34 | Dividend raised by 10% or more, first dividend, or cut | with the news | overnight news: the first 3 minutes from 09:30 at the market, not the auction; otherwise 5 minutes after the news | close, 3 sessions later | sector ETF | `f114` |
 | EV129 | First coverage at hold or sell, at most 3 brokers on the stock | short | opening auction | close, 3 sessions later | sector ETF | `f144` |
 | **L-04** | A company moved at least 2 daily volatilities on overnight news; names tied to it by at least two kinds of link, without news of their own | with the implied move | **limit** order in the opening auction, at a third of the implied move | close | sector ETF | `f301` |
 | LW-01 | Results or a results call today, and the day's move against the sector is over one daily volatility at 15:40 | with the move | closing auction | next opening auction | sector ETF | `f454` |
-| LD-12 | Up 5% and three daily volatilities since the open without news | short | the next minutes | close | see the code | `f450` |
+| LD-12 | Up 5% and three daily volatilities since the open without news | short | the next minutes | the stock's next article or 8-K, at the latest the close | its fund, see below | `f450` |
 | FI-13 | The results had no cash flow statement; the later 10-Q shows it | best fifth long, worst fifth short | closing auction | close, 3 sessions later | sector ETF | `f451` |
-| ST-02 | The 20 deepest gaps down of the day, only in names the public trades much | short | opening auction | close | see the code | `f458` |
+| ST-02 | The 20 deepest gaps down of the day, only in names the public trades much | short | opening auction | close | its fund, see below | `f458` |
 | SH-02 | The fourth or later stock of an industry to fall 8% in the session | long | the next minutes | close | sector ETF | `f403` |
 | UD-03 | Takeover target with an agreed price | long | **limit** order in the opening auction, 12 bp under the fair price | close | none | `f426` |
 
 The exact variants: `PLAN` and `PLAN_2` in `r3_confirm.py` for the trades named EV or LL, `NEW` in `r6_book.py` for the rest. These lists also hold trades that
 failed or left; use only the ones above. Do not run those modules.
 
-**Hedge:** equal dollars the other way, in one ETF order per entry time for the net amount.
+**Hedge:** in one ETF order per entry time for the net amount. **How much differs by trade** (corrected on 2026-12-23):
+
+- equal dollars the other way: EV111, EV110, EV39, LL25, LL21, EV34, EV129, LW-01, FI-13;
+- dollars x the stock's beta to its sector ETF (`beta_sec`): L-04, with the beta cut to 0-3, and SH-02;
+- the stock's own fund (`f407.own_fund`): ST-02 and LD-12. XBI for SIC 2833-2836 and 8731, XOP for 1311, 1381, 1382 and 1389, otherwise the sector ETF at beta;
+- none: UD-03.
+
+**Weights by trade (owner's decision, 2026-12-23).** The dollars from the volatility sizing are multiplied by a weight per trade, half way between 1 and the best mean-variance
+mix of the trade's last two years (`strategy_mvo.py`, plan "mvo, half way"). After the weight no trade is over $25,000 (at $1M). They are solved again before the first session of
+each quarter, next for 2027-01-04. The file is `data/ho_book/research/intraday/strategy/weights.json`, which research writes: `weights` holds one value per quarter, the last one in force;
+`next` is provisional until the December trades are in. Copy it into `data/live/` and check its quarter at every start: an old file must alert, not stop trading. In force now
+(from 2026-10-01):
+
+| Trade | Weight |
+|---|---|
+| EV110 | 2.00 |
+| EV110 3d | 2.00 |
+| EV129 | 2.00 |
+| FI-13 | 2.00 |
+| UD-03 | 2.00 |
+| LD-12 | 1.65 |
+| L-04 | 1.17 |
+| EV39 | 0.99 |
+| EV111 | 0.98 |
+| LL25 | 0.79 |
+| LW-01 | 0.75 |
+| LL21 | 0.71 |
+| SH-02 | 0.66 |
+| EV34 | 0.57 |
+| ST-02 | 0.50 |
+
+**Limit orders that don't fill** (L-04 fills about 80 to 85%) hold capital until the auction is over. Count each at 80% of its dollars when the room is shared out; together the filled ones then
+stay near the backtest.
 
 **Sizing in the backtest** (`Rules(risk=True)` in `r3_book.py`): $25,000 x 2% / `sigma`, the stock's daily volatility known the day before, never under $5,000 or over
 $25,000. Open stock positions at most $1M: when the orders of one minute ask for more than is left, all shrink by the same factor. At most $50,000 per stock and
@@ -114,6 +154,7 @@ needs an estimate: the 20-session median (`open_vol20`).
 
 **Load:** at $1M the 15 trades make 82 trades in 76 stocks a session on 2024-2026 (median 55, busy day 237, most 388), use about 9 hedge ETFs, and turn over 138% of the capital a day. The first nine-trade book on 2012-2021: 24 trades a session on average, median 18, 63 on a busy day (95th percentile), 122 at most. At the
 opening auction alone: median 14, busy day 49, most 95.
+**With all 15 trades and the limit orders that don't fill, on 2024-2026:** 52 opening orders on a median day, 181 on a busy one, 347 at most; closing auction: exits 49, 181 and 263, entries 3, 52 and 102.
 
 ## 4. The day (New York time)
 
@@ -161,6 +202,8 @@ paper-only accounts get nothing more. Its full feed costs $99 a month and should
 
 From Alpaca's own documentation and fee schedule, read on 2026-12-22. "(?)" marks what they do not settle.
 
+**Settled on 2026-12-23: auction orders are not part of the commission-free plan** (`AUDIT.md`, section 2). What follows is the state of the day before.
+
 **Clear up first: are auction orders open to this account?** 74% of the book's dollars enter in the opening auction. Alpaca
 documents market-on-open and market-on-close orders in full, but its table of order types marks both with an asterisk: "Please
 contact the sales team for any TIF marked with a*". The API reference has no such note. So:
@@ -207,7 +250,7 @@ contact the sales team for any TIF marked with a*". The API reference has no suc
 - No commission on normal stock and ETF orders. The SEC fee is 0.2 bp on sales, and the audit-trail fee is negligible. The
   backtest assumes 0.4 bp a round trip, so it covers both.
 - **The fee schedule reserves the right to charge flow it judges "non-retail".** An automated book might qualify, so the owner
-  should ask. The Elite Smart Router costs $0.004 a share; do not use it by accident.
+  should ask. The Elite Smart Router costs $0.004 a share, for every order of the account, and is the only plan with auction orders.
 - Ordinary market orders may fill slightly worse than at a broker that charges. This matters less for auctions, where everyone
   gets one price.
 
@@ -220,7 +263,7 @@ nine-trade book on 2012-2021:
 | $5,000 | 22.6 | 18.4 | 17.0 |
 | $2,500 | 22.8 | 17.8 | 13.8 |
 
-These leave out commission on the ETF hedges, and the tiered column assumes exchange fees of $0.0015 a share. Expect less live.
+**The Alpaca column assumes free auction orders, which is wrong.** Current figures are in `AUDIT.md`, section 2. The table also leaves out commission on the ETF hedges, and the tiered column assumes exchange fees of $0.0015 a share. Expect less live.
 
 ## 7. Suggested order of work
 
@@ -278,8 +321,7 @@ more than anything paper fills can show.
 
 ## 10. Questions for the owner
 
-1. Has Alpaca support answered: are opening- and closing-auction orders allowed on a normal live account, shorts included,
-   and would this kind of trading count as "non-retail"?
+1. **Which way into the auctions:** Elite Smart Router, or a test with tiny live orders whether ordinary orders before 09:28 get the opening price? The questions for Alpaca are in `AUDIT.md`, section 2.
 2. ~~How much money is planned for live trading?~~ **Answered 2026-12-23: about $100,000 at first, more if it does well.** That is a tenth of the backtest's book: scale every dollar figure of section 3 by 0.1
    ($500 to $2,500 a trade, average about $850). Check what whole shares do to such orders, above all in auctions, for shorts and for expensive stocks.
 3. Will this PC stay on from 04:00 to 16:30 New York time, or should it run elsewhere?
