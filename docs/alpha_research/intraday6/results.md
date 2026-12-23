@@ -296,3 +296,18 @@ the fills, earned 119 bp each, and were all of its gain. So every judged trade o
 - **Resting orders:** PX-06's repair 0.2-0.3% of the fills; without them 46.4 and 32.8 instead of 46.5 and 33.1. It stands. EA-07 falls by 1.5 on 2012-2017; it had failed already.
 - **LL77** (rounds 3 and 4) is flattered: 12.3 falls to 4.2 in its volatile fifth on 2012-2017. It isn't in the book (it failed in 2022-2023). Other resting trades of rounds 3 and 4 haven't been checked.
 - From now on every rule with a resting entry or target inside the session gets this check (`r6/tools/tape_check.py`) before it is believed. Auction prices aren't on that tape and can't be checked this way.
+
+## How many different trades are these? (rounds 5 and 6, 2012-2021)
+
+Correlation of daily profit / share of name-days on the same side. Everything not listed is below 0.15 and 10% with every other survivor and with the book.
+
+| Family | Members | Overlap |
+|---|---|---|
+| Falls bought within the day | FA-04, SH-02, PF45 in a crowd, PX-06 | 0.51-0.82; SH-02 lies wholly inside FA-04. One trade |
+| Deep gaps sold | ST-02, DG (FL26 in the older set: 0.32 and 0.23) | 0.56. One trade |
+| Noticed yesterday, sold today | S-01, S-03, SH-10 | 0.26-0.39 with each other, 0.33-0.54 with FL26, which failed its check in 2022-2023 |
+| Insiders' forms | NW-01, FI-02 | wholly inside EV110, which is in the book |
+| Neighbours of the news | L-04, BG-03 | 0.22; L-04 0.32 with LL25, 0.18 with LL21 |
+| Alone | LW-01, FI-13, FI-07 (cousin of EV117), LD-12, UD-02, UD-03, BG-02 (0.20 with TS27), AF-03 by dose, E-01, P5-01 | |
+
+So two dozen passes are about fourteen different trades. A check on 2022-2023 should take one version per family. (Script: `r6/tools/overlap.py`; FA-03 and the event-day cuts aren't in it.)
