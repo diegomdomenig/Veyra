@@ -281,3 +281,5 @@ On 2012-2017 the retail share beat every rival mark (few or small 13F holders, t
 - The cause is still unknown: only that the retail share isn't a stand-in for something else we can measure.
 
 **NI-01**, the same names sold at 09:41 if the public bought the first ten minutes: 22.1 / 3.3, then 4.6 / 0.5 at 17.3. **Fails.** The opening auction is the way in.
+
+**NI-02**, late falls bought by limit-on-close on days when the public came: 12.5 / 2.2, then -5.8 / -0.9 at 4.6 (2,035 trades). **Fails** every part of its bar (8; 6 over ordinary nights: -3.9; 4 over all classes: -5.7).
