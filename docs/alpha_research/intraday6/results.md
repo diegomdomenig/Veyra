@@ -262,6 +262,9 @@ The retail split was much clearer inside DG's five deepest gaps (65.9 against -3
 - **F459.** NI-11: brokers' notes aren't the cause of the night drift after results (LW-01): names without any note for two years go on just as far (9.5 / 2.3 against 8.9 / 6.9). NI-03: how many of the industry
   report that day changes nothing. CR-02: LW-01 pays least where the last sixteen minutes ran furthest with the move (8.3 against 13.8, t -3.1), still above its cost, so the rule stays as it is.
 - **F458.** CR-04 (gap up on heavy volume without a reason): the crowd isn't what matters. BL-03 (companies selling shares at the market): 2.5 at 4.9.
+- **F457.** CH-01: a resting bid that moves with the biotech or oil fund instead of the sector's earns no more at the same number of fills (38.9 against 39.4). Its by-product counts: hedged with
+  its own fund, PX-06's repair is 37.5 / 3.5 on 2012-2017, not 47.2. CH-02: silent risers held short over night lose 1.0. ST-08: falls after many earlier falls earn more mainly because the market
+  bounces on such days (a better hedge takes 10.5 from them and 1.9 from lonely falls; borderline), so there is no case for bigger positions in crowds.
 
 ## Why deep gaps go on falling: the public's names (ST-02)
 
