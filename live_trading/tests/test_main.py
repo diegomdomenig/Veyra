@@ -69,7 +69,7 @@ def w(monkeypatch, tmp_path):
             super().step(at)
             self.out.pump()
 
-    def start(names, by_cik, session, days, market, weight):
+    def start(names, by_cik, session, days, market, weight, early):
         w.rules.append(Rules(w))
         return w.rules[-1]
 

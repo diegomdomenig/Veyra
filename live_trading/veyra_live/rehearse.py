@@ -40,11 +40,25 @@ from types import SimpleNamespace
 import numpy as np
 import polars as pl
 
-from . import engine, facts, facts_store, guard, model, outbox, replay, replay_facts, replay_peers
+from . import (
+    build_flow,
+    engine,
+    facts,
+    facts_store,
+    guard,
+    model,
+    outbox,
+    replay,
+    replay_facts,
+    replay_market,
+    replay_peers,
+    scan,
+)
 from .broker import CLOSE, MARKET, OPEN, Asset, BrokerError, Order, Rejected, State, Unknown, Unsent
 from .decide_news import SSR
 from .engine import Engine
 from .facts_tables import Tables
+from .flow import Flow
 from .guard import Guard
 from .journal import Journal
 from .links import Links, grouped
@@ -109,6 +123,27 @@ class Papers:
     def close(self) -> None: ...
 
 
+class Eye(replay_market.Past):
+    """The scanner of the session's market: it looks once a minute, when it is asked what it has seen."""
+
+    def __init__(self, market: Past, names: dict[str, Norm]) -> None:
+        super().__init__(market.y, market.s, names)
+        self._live, self._done = market, -1
+
+    @property
+    def seen(self):
+        m = min(math.floor((NOW[0] - self._bell - scan.LATE) / scan.MINUTE), scan.LAST)
+        if m >= scan.FIRST and (m > self._done or self._asked) and not self._live.off:
+            self.look_at, self._reader.picture = m, self._look(None, self._reader.picture)
+            self._done = m if not self._reader.picture.failing else -1
+        return self._reader.picture.seen
+
+    def check(self, at: datetime) -> str:
+        return ""
+
+    def close(self) -> None: ...
+
+
 class Past(Market):
     """The prices of a session at the virtual time."""
 
@@ -123,8 +158,12 @@ class Past(Market):
             px[:, k] = np.where(np.isfinite(px[:, k]), px[:, k], px[:, k - 1])
         self._px, self._vol, self._low = px, np.nan_to_num(np.array(y.m.volume[i])), y.m.low[i]
 
+    @property
+    def off(self) -> bool:
+        return bool(self.out and self.out[0] <= NOW[0] <= self.out[1])
+
     def _up(self) -> None:
-        if self.out and self.out[0] <= NOW[0] <= self.out[1]:
+        if self.off:
             raise ConnectionError("no prices")
 
     def _minute(self) -> int:
@@ -167,10 +206,10 @@ class Day:
     """All that the program is given for one session."""
 
     def __init__(self, y: replay.Year, s: date, m, last: dict, evening: dict, insiders: tuple, stories: list,
-                 tables: Tables, papers: Papers, weight: dict[str, float]) -> None:  # fmt: skip
+                 tables: Tables, papers: Papers, traded: Flow, weight: dict[str, float]) -> None:  # fmt: skip
         etf = {n.security_id: replace(n, symbol=t, ticker=t) for t, n in y.etf[s].items()}
         self.y, self.s, self.weight, self.links, self.tables, self.papers = y, s, weight, m.links, tables, papers
-        self.names = {k: n for k, n in m.names.items() if k not in etf} | etf
+        self.names, self.flow = {k: n for k, n in m.names.items() if k not in etf} | etf, traded
         by_cik, bought = insiders
         self.by_cik = {c: [n for n in x if n.security_id in self.names] for c, x in by_cik.items()}
         for c, x in self.by_cik.items():
@@ -186,7 +225,8 @@ class Day:
         j.db.execute("pragma synchronous=off")  # no power cuts here
         days = [d for d in cal if d <= self.s]
         rules = Strategy(self.names, self.by_cik, self.s, days, self.market, self.weight, self.filings, self.stories,
-                         SimpleNamespace(of=lambda close: self.evening, close=lambda: None), self.links, self.tables, self.papers)  # fmt: skip
+                         SimpleNamespace(of=lambda close: self.evening, close=lambda: None), self.links, self.tables, self.papers, self.flow,
+                         None if self.y.by_day[self.s]["early"].any() else Eye(self.market, self.names))  # fmt: skip
         limits = Limits(how.capital)
         g = Guard(sim, limits)
         return Engine(g, j, rules, self.market, {n.symbol: n for n in self.names.values()}, self.s, cal, said.append,
@@ -204,9 +244,22 @@ def filings(first: date, last: date) -> tuple[list, list]:
         pickle.loads(kept.read_bytes()), (facts_store.RELEASES, facts_store.REPORTS), strict=True))  # fmt: skip
 
 
+class Traders:
+    """Who trades each stock, and the threshold lists, as ``build_flow.py`` makes them."""
+
+    def __init__(self, first: date, last: date, ids: pl.Series) -> None:
+        self._listed = replay_market.threshold_lists()
+        self._count = build_flow.counts(build_flow.SINCE, last, ids)
+        self._volume = build_flow.volumes(max(first - timedelta(days=40), date(replay.FIRST, 1, 1)), last)
+
+    def of(self, s: date, cal: list[date]) -> Flow:
+        x = build_flow.shares(s, cal[-build_flow.WINDOW :], self._count, self._volume)
+        return Flow(dict(x.iter_rows()), self._listed.get(s, frozenset()))
+
+
 def days(first: date, n: int, text: str = "tnic3") -> Iterator[Day]:
     """The sessions from ``first`` on, all in one year."""
-    y, cal = replay.Year(first.year), replay_peers.calendar()
+    y, cal = replay_market.Year(first.year), replay_peers.calendar()
     todo = [s for s in y.sessions if s >= first][:n]
     a = cal.index(todo[0])
     from_ = max(cal[max(a - 7, 0)], date(replay.FIRST, 1, 1))
@@ -224,15 +277,18 @@ def days(first: date, n: int, text: str = "tnic3") -> Iterator[Day]:
     usual = pl.col("close_vol").shift(1).rolling_median(20, min_samples=10).over("security_id", order_by="date")
     more = more.select("date", "security_id", "mcap", close_vol20=usual).filter(pl.col("date") >= first).collect()
     table = y.table.join(more, on=["date", "security_id"]).partition_by("date", as_dict=True)
+    traders = Traders(todo[0], todo[-1], y.table.filter("member", pl.col("date").is_in(todo))["security_id"].unique())
     for i, s in enumerate(todo, a):
+        fund = y.names(s)
         names = {r["security_id"]: replace(replay.norm(r), **{k: math.nan if r[k] is None else r[k] for k in ("mcap", "close_vol20")})
                  for r in table[(s,)].iter_rows(named=True)}  # fmt: skip
+        names |= {k: replace(names[k], sic=f.sic, fund=f.fund, beta_fund=f.beta_fund) for k, f in fund.items() if k in names}
         m = SimpleNamespace(names=names, links=Links(s, *grouped(known.rows(s))))
         near = ev[bisect_left(at, ny(cal[max(i - 7, 0)], 12)) : bisect_left(at, ny(s, 20))]
         back = cal[max(i - facts.BACK - 1, 0) : i + 1]
         had = facts.brokers(told[bisect_left(told_at, ny(back[0], 12)) : bisect_left(told_at, ny(s, 0))], who, back) if len(back) > facts.BACK + 1 else None
         tables = Tables(replay_facts.pins(y, s), had, papers=True)
-        yield Day(y, s, m, *px.of(s), (ciks[s], buys[s]), near, tables, Papers(*papers), {})
+        yield Day(y, s, m, *px.of(s), (ciks[s], buys[s]), near, tables, Papers(*papers), traders.of(s, cal[max(i - 30, 0) : i]), {})
 
 
 # --------------------------------------------------------------------------- the broker
@@ -340,12 +396,12 @@ class Flaky(Sim):
 
 
 def rounds(s: date, busy: bool) -> Iterator[datetime]:
-    """Every five seconds, as live, when orders go out; less often in between."""
+    """Every five seconds, as live, when orders go out; in between three such rounds and a pause."""
     at, end = ny(s, 9, 20), ny(s, 16, 8)
     while at < end:
-        yield at
         t = at.time()
         quick = clock_time(9, 25) <= t < clock_time(9, 36) or clock_time(15, 40) <= t < clock_time(15, 50)
+        yield from (at + timedelta(seconds=EVERY) * k for k in range(1 if quick else 3))
         at += timedelta(seconds=EVERY if quick else 20 if busy or t >= clock_time(15, 50) else 60)
 
 
@@ -443,7 +499,7 @@ def main() -> int:
     logging.disable(logging.CRITICAL)
     sys.stdout.reconfigure(line_buffering=True)
     t0 = time.perf_counter()
-    model.now = guard.now = lambda: NOW[0].astimezone(UTC)
+    model.now = guard.now = scan.now = lambda: NOW[0].astimezone(UTC)
     guard.AGAIN = guard.MONEY_OLD = outbox.AGAIN = 0.0  # they count real seconds
     tmp = Path(tempfile.mkdtemp(prefix="rehearse"))
     guard.KILL = engine.KILL = tmp / "KILL"

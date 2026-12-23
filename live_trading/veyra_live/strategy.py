@@ -7,6 +7,11 @@ others; if it fails, only its own trades are off. Nothing here knows of orders, 
 asked again, a rule gives the same decisions and only adds what later news bring. A name with news after 09:24 is judged by its
 price of now. These decisions carry ``late`` in their inputs, since research has none like them.
 
+ST-02 looks at the twenty deepest gaps of 1,500 names. Only those are asked for their price before 09:25 that can be among them
+by their quote of now: see ``_shallow``.
+
+**The session.** EV110, EV34, and SH-02 and LD-12, for which ``scan.py`` watches the whole market.
+
 **The closing auction** is decided at 15:40 by the last prices before it, which are kept too.
 """
 
@@ -20,11 +25,13 @@ from datetime import date, datetime, timedelta
 from . import (
     decide,
     decide_events,
+    decide_market,
     decide_news,
     decide_peers,
     facts,
     facts_reports,
     facts_tables,
+    flow,
     links,
 )
 from .decide_news import Decided, Need, News, Stale
@@ -34,10 +41,12 @@ from .engine import Found, window
 from .evening import Evenings
 from .facts_tables import Tables
 from .feeds import Filings, Papers, Stories
+from .flow import Flow
 from .journal import Lot
 from .market import Market
 from .market import Stale as OldPrices
 from .model import LAST_OPEN, Decision, Norm, minute_known
+from .scan import Scanner
 from .settings import ETFS, NY
 
 log = logging.getLogger(__name__)
@@ -50,6 +59,10 @@ CALLS = timedelta(days=60)  # LW-01: a call was announced in this time
 MINUTES = 3  # over which an order at the market may take its share of the volume
 PEERS = ("LL25", "LL21", "L-04")
 NOTHING = Tables()  # no table of the event trades
+NO_FLOW = Flow()
+MOVED = 0.015  # ST-02: by so much, of its price, a quote of now may differ from the last price before 09:25
+SPREAD = 0.03  # a wider quote says nothing,
+NIGHT_QUOTE = timedelta(hours=1)  # nor does one from long before the bell
 EDGE = {"EV111": 23.0, "EV39": 31.0, "EV110": 40.0}  # gross bp of a trade, roughly: by it the most valuable orders go first
 
 
@@ -57,11 +70,11 @@ class Strategy:
     def __init__(self, names: Mapping[str, Norm], by_cik: Mapping[str, list[Norm]], session: date, days: Sequence[date],
                  market: Market, weight: Mapping[str, float], filings: Filings, stories: Stories,
                  evenings: Evenings | None = None, linked: links.Links | None = None, tables: Tables = NOTHING,
-                 papers: Papers | None = None) -> None:  # fmt: skip
+                 papers: Papers | None = None, traded: Flow = NO_FLOW, scanner: Scanner | None = None) -> None:  # fmt: skip
         """``days``: sessions in a row that end with ``session``."""
         self.names, self.by_cik, self.today, self.days, self.market = names, by_cik, session, list(days), market
         self.weight, self.filings, self.stories, self.evenings, self.links = weight, filings, stories, evenings, linked
-        self.tables, self.papers = tables, papers
+        self.tables, self.papers, self.flow, self.scanner = tables, papers, traded, scanner
         self.norm = {n.symbol: n for n in names.values()}
         self.etf = {n.ticker: n for n in names.values() if n.ticker in ETFS and not n.member}
         self.desk = Desk(stories, names, self.etf, self.days)
@@ -71,15 +84,16 @@ class Strategy:
         self.owns = {c: [n.security_id for n in x] for c, x in by_cik.items()}  # securities by company
         self._last: dict[str, float] = {}  # prices before 09:25, for the whole morning
         self._end: dict[str, float] = {}  # and those before 15:40
+        self._gaps: Decided | None = None  # ST-02, once it is decided
         self._doubt: dict[str, str] = {}
         self._given: dict[str, Decision] = {}
 
     def check(self, at: datetime) -> str:
         """What is wrong with the feeds and the prices now, "" if nothing."""
-        return "; ".join(filter(None, (*(x.check(at) for x in (self.filings, self.stories, self.papers) if x), self.market.warning)))
+        return "; ".join(filter(None, (*(x.check(at) for x in (self.filings, self.stories, self.papers, self.scanner) if x), self.market.warning)))
 
     def close(self) -> None:
-        for x in (self.filings, self.stories, self.papers, self.evenings):
+        for x in (self.filings, self.stories, self.papers, self.scanner, self.evenings):
             if x:
                 x.close()
 
@@ -98,6 +112,7 @@ class Strategy:
             "/".join(PEERS): lambda: self._peers(until, now_),
             "EV129": lambda: self._coverage(until),
             "UD-03": self._pinned,
+            "ST-02": self._deepest,
         }
         found: dict[str, list[Decision]] = {}
         for _ in range(ROUNDS):
@@ -197,6 +212,30 @@ class Strategy:
             return Decided([], set())
         return decide_events.pinned(self.days, self._news(), self.names, self.tables.pins, self._last)
 
+    def _deepest(self) -> Decided:
+        """ST-02. News do not matter, so what was decided with all prices stays."""
+        f = self.flow
+        if f.share is None or f.listed is None:
+            return Decided([], set())
+        if self._gaps:
+            return self._gaps
+        x = decide_market.deepest(self.days, self.names, self._shallow() | self._last, f.share, f.listed)
+        if not x.missing:
+            self._gaps = x
+        return x
+
+    def _shallow(self) -> dict[str, float]:
+        """Quotes of now of the names whose gap is so far from the deepest that another half percent would not matter. The line
+        is drawn by twice as many names as the rule takes, for some of them have a quote and no trade."""
+        gap = {}
+        for n in self.names.values():
+            bid, ask, when = self.market.seen(n.symbol) or (math.nan, math.nan, None)
+            if n.member and when and self.bell - when < NIGHT_QUOTE and 0 < bid <= ask <= (1 + SPREAD) * bid and n.pc > 0:
+                gap[n.symbol] = (bid + ask) / 2 / n.pc - 1
+        deep = sorted(gap.values())[: 2 * decide_market.DEEPEST]
+        line = min([*deep[-1:], -decide_market.GAP]) + MOVED
+        return {s: (1 + g) * self.norm[s].pc for s, g in gap.items() if g > line}
+
     # ------------------------------------------------------------------- the session
 
     def session_trades(self, x: Found, at: datetime) -> list[tuple[str, Decision]]:
@@ -206,7 +245,28 @@ class Strategy:
             "EV110": lambda: decide.insider_day(self.today, self.filings.events(window(self.days[-2])), self.by_cik),
             "EV34": lambda: self._dividends(t),
         }
-        return [(k, d) for k, rule in rules.items() for d in self._try(x, k, rule) or ()]
+        out = [(k, d) for k, rule in rules.items() for d in self._try(x, k, rule) or ()]
+        if self.scanner is None:
+            return out
+        for k, rule in (("SH-02", self._falls), ("LD-12", self._risers)):
+            if (got := self._try(x, k, lambda: rule(t))) is None:  # noqa: B023 - called at once
+                continue
+            out += [(k, d) for d in got.trades]
+            if got.missing:
+                x.waits[k] = self._why(got.missing)
+                self.scanner.ask(got.missing)
+        return out
+
+    def _falls(self, t: int) -> Decided:
+        """SH-02."""
+        return decide_market.falls(self.days, self._news(), self.names, self.scanner.seen, t)
+
+    def _risers(self, t: int) -> Decided:
+        """LD-12."""
+        if self.links is None or self.flow.listed is None:
+            return Decided([], set())
+        return decide_market.risers(self.days, self._news(), self.names, self.etf["SPY"], self.links.text, self.flow.listed,
+                                    self.scanner.seen, t)  # fmt: skip
 
     def _dividends(self, t: int) -> list[Decision]:
         """EV34."""
@@ -289,8 +349,9 @@ class Strategy:
                         else "releases and reports have not been read yet")  # fmt: skip
 
     def leaving(self, lots: list[Lot], at: datetime) -> set[str]:
-        """No trade of today's list leaves on an event."""
-        return set()
+        """LD-12 leaves when there is news on its stock."""
+        since, t = window(self.days[-2]), math.floor((at - self.bell).total_seconds() / 60)
+        return decide_market.leaving(self.days, self.stories.events(since), self.names, lots, t)
 
     # ------------------------------------------------------------------- after the close
 
@@ -339,8 +400,9 @@ class Strategy:
 
 
 def start(names: Mapping[str, Norm], by_cik: Mapping[str, list[Norm]], session: date, days: Iterable[date], market: Market,
-          weight: Mapping[str, float]) -> Strategy:  # fmt: skip
-    """The feeds begin to read at once, each in its thread. A file that is not there switches off the trades that need it."""
+          weight: Mapping[str, float], early: bool = False) -> Strategy:  # fmt: skip
+    """The feeds begin to read at once, each in its thread. A file that is not there switches off the trades that need it.
+    ``early``: the session closes at 13:00 and opens nothing."""
     days = [d for d in sorted(days) if d <= session]
     off = []
     try:
@@ -348,13 +410,15 @@ def start(names: Mapping[str, Norm], by_cik: Mapping[str, list[Norm]], session: 
     except Exception as e:  # noqa: BLE001 - the other trades go on
         log.exception("links")
         linked, off = None, [f"no LL25, LL21, L-04: {e}"]
-    tables = facts_tables.load(session)
+    tables, traded = facts_tables.load(session), flow.load(session)
     paid = {} if tables.paid is None else {"paid": facts.paid_by(tables.paid)}
     stories = Stories(window(days[-3]), window(days[-2 - decide_news.REPORTED]), dict(names), dict(by_cik), days, **paid)
     s = Strategy(names, by_cik, session, days, market, weight, Filings(window(days[-2]), days), stories,
                  Evenings(names.values(), days[-2]) if linked else None, linked, tables,
-                 Papers(window(days[-2]), by_cik, stories) if tables.papers else None)  # fmt: skip
-    s.remarks += [*off, *tables.remarks]
+                 Papers(window(days[-2]), by_cik, stories) if tables.papers else None, traded)  # fmt: skip
+    if not early:
+        s.scanner = Scanner(market, names, s.etf["SPY"], session)
+    s.remarks += [*off, *tables.remarks, *traded.remarks]
     return s
 
 

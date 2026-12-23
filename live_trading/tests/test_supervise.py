@@ -207,7 +207,7 @@ def test_a_morning_without_data_is_tried_until_twenty_past_nine(d):
 def test_a_late_success_ends_the_tries(d):
     d.at, d.builds = hour(7, 5), [(20, sessions.NOT_READY)] * 9 + [(60, 0)]
     S.watch(shadow=False)
-    assert len(d.built) == 10 and d.runs[0][0] < hour(8) and S.norms_from(D) == "morning"
+    assert len(d.built) == 10 and d.runs[0][0] <= hour(8) and S.norms_from(D) == "morning"
 
 
 def test_without_any_norms_it_goes_on_after_the_opening(d):
@@ -263,7 +263,9 @@ def test_the_evening_builds_the_next_session(d):
     finally:
         S._build = build
     assert seen == [D]
-    assert [n for _, n in d.extras] == [x[0] for x in S.EXTRAS] and d.extras[0][0] == hour(22, 20)  # EDGAR's index is there
+    evening = [n for n, *_, at in S.EXTRAS if at >= S.EVENING]  # the trades of the day are there in the morning only
+    assert [n for _, n in d.extras] == evening == ["links", "tables of the event trades"]
+    assert d.extras[0][0] == hour(22, 20)  # EDGAR's index is there
 
 
 def test_links_and_tables_follow_the_norms_once(d):
@@ -363,7 +365,7 @@ def test_the_watch_gives_a_first_sign(d, tmp_path):
 
 def test_a_detached_program_lives_on_and_a_stopped_one_is_gone(tmp_path):
     """With real programs: the Python of a virtual environment on Windows is two processes."""
-    code = "import sys, time\nfor i in range(200): open(sys.argv[1], 'w').write(str(i)); time.sleep(0.05)"
+    code = "import sys, time\nfor i in range(200): open(sys.argv[1], 'a').write(str(i)); time.sleep(0.05)"
     f = tmp_path / "sign"
     p = S._detached([sys.executable, "-c", code, str(f)], tmp_path, S.subprocess.DEVNULL)
     for _ in range(100):

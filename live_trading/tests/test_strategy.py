@@ -12,9 +12,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from veyra_live import strategy as S  # noqa: E402
+from veyra_live.decide_market import Path as Path_  # noqa: E402
+from veyra_live.decide_market import Seen  # noqa: E402
 from veyra_live.decide_peers import Evening  # noqa: E402
+from veyra_live.early import Opened  # noqa: E402
 from veyra_live.facts_pinned import Pin  # noqa: E402
 from veyra_live.facts_tables import Tables  # noqa: E402
+from veyra_live.flow import Flow  # noqa: E402
 from veyra_live.links import Link, Links  # noqa: E402
 from veyra_live.market import Stale  # noqa: E402
 from veyra_live.model import InsiderBuy, NewsEvent, Norm  # noqa: E402
@@ -352,3 +356,108 @@ def test_a_late_table_and_a_report_that_is_not_read_yet(v, monkeypatch):
     v.papers.fresh_at = ny(15, 20)
     x = v.s.closing(ny(15, 40, 8))
     assert not x.trades and set(x.waits) == {"LW-01", "FI-13"}
+
+# ---- the trades that go by prices alone
+
+
+FLOW = Flow({f"id-{s}": 0.1 * k for k, s in enumerate(("BUY", "REP", "PEER", "GUI"))}, frozenset())
+
+
+class Eye:
+    """The scanner, with a picture that a test puts there."""
+
+    def __init__(self):
+        self.seen, self.asked = Seen(), []
+
+    def ask(self, missing):
+        self.asked += [(n.what, n.symbol) for n in missing]
+
+    def check(self, at):
+        return "the picture is old"
+
+    def close(self):
+        self.asked.append("closed")
+
+
+def test_the_deepest_gap_of_a_household_name(w):
+    w.s.flow = FLOW
+    w.market.px |= {"GUI": 90.0, "BUY": 80.0}
+    x, d = w.open()
+    assert set(d) == {"ST-02-GUI"} and d["ST-02-GUI"].side == -1 and "ST-02" not in x.waits
+    asked = len(w.market.asked)
+    w.market.px["GUI"] = 120.0
+    assert w.open(9, 26)[1] == d and len(w.market.asked) == asked
+
+
+def test_names_whose_quote_is_far_from_the_deepest_are_not_asked_for(w):
+    w.s.flow = FLOW
+    w.market.px["GUI"] = 90.0
+    now = ny(9, 25, 10)
+    w.market.quote = {"BUY": (100.9, 101.1, now), "REP": (99.9, 100.1, now), "GUI": (89.9, 90.1, now),
+                      "PEER": (80.0, 120.0, now)}  # fmt: skip
+    x, d = w.open()
+    assert set(d) == {"ST-02-GUI"} and not x.waits
+    assert {s for a, _ in w.market.asked for s in a} == {"GUI", "PEER"}  # a quote as wide as that of PEER says nothing
+
+
+def test_a_gap_that_is_not_known_waits(w):
+    w.s.flow = FLOW
+    w.market.px["GUI"] = 90.0
+    p = w.market.px.pop("BUY")
+    x, d = w.open()
+    assert "BUY" in x.waits["ST-02"] and set(d) == {"ST-02-GUI"}  # it may be deeper, but nineteen places are left
+    w.market.px["BUY"] = p
+    assert "ST-02" not in w.open()[0].waits
+
+
+def test_without_the_table_of_private_investors_or_the_list(w):
+    for f in (Flow(FLOW.share), Flow(listed=frozenset())):
+        w.s.flow = f
+        w.market.px["GUI"] = 90.0
+        x, d = w.open()
+        assert not d and "ST-02" not in x.waits
+
+
+@pytest.fixture
+def v2(w):
+    """A riser and its four peers, and the scanner's picture of them at 10:05."""
+    peers = [norm(f"P{k}") for k in range(4)]
+    w.s.names = NAMES | {n.security_id: n for n in peers}
+    w.s.norm |= {n.symbol: n for n in peers}
+    w.market.px |= {n.symbol: 100.0 for n in peers}
+    w.s.links = Links(D, {"id-GUI": tuple(Link(n.security_id, 1.0, ("text",)) for n in peers)}, {})
+    w.s.flow, w.s.scanner = FLOW, Eye()
+    flat = [(m, 100.0, 100.0) for m in range(35)]
+    up = [(m, 100.0, 100.0 if m < 28 else 109.0) for m in range(35)]
+    ids = ["id-SPY", "id-GUI", *(n.security_id for n in peers)]
+    w.s.scanner.seen = Seen(35, {i: Path_.of(up if i == "id-GUI" else flat, 35) for i in ids},
+                            {i: Opened(100.0, 1, auction=True) for i in ids})  # fmt: skip
+    w.stories.fresh_at = w.market.at = ny(10, 5, 20)
+    return w
+
+
+def test_a_riser_is_sold_and_leaves_on_news(v2):
+    x = v2.s.session(ny(10, 5, 20))
+    d = next(d for d in x.trades if d.trade == "LD-12")
+    assert (d.symbol, d.side, d.t) == ("GUI", -1, 30) and d.inputs["lone"] and not x.waits
+    lots = [SimpleNamespace(id="a", label="LD-12", symbol="GUI"), SimpleNamespace(id="b", label="L-04", symbol="GUI")]
+    assert v2.s.leaving(lots, ny(10, 6)) == set()
+    v2.told("GUI", ny(11, 0), "article", "")
+    assert v2.s.leaving(lots, ny(10, 59)) == set() and v2.s.leaving(lots, ny(11, 2)) == {"a"}
+
+
+def test_what_the_picture_lacks_is_asked_for_and_holds_up_its_own_trade_only(v2):
+    v2.bought(ny(9, 50))
+    seen = v2.s.scanner.seen
+    v2.s.scanner.seen = replace(seen, opens={i: o for i, o in seen.opens.items() if i != "id-P2"})
+    x = v2.s.session(ny(10, 5, 20))
+    assert {d.trade for d in x.trades} == {"EV110"} and "P2" in x.waits["LD-12"] and ("open", "P2") in v2.s.scanner.asked
+    v2.s.scanner.seen = replace(seen, until=20)  # it has stood still
+    x = v2.s.session(ny(10, 5, 20))
+    assert "last seen whole at minute 20" in x.waits["LD-12"] and "SH-02" in x.waits
+
+
+def test_the_picture_is_watched_and_closed_with_the_feeds(v2):
+    assert "the picture is old" in v2.s.check(ny(10, 0))
+    v2.s.close()
+    assert v2.s.scanner.asked == ["closed"]

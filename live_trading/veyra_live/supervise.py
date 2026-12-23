@@ -75,9 +75,11 @@ RETRY_EVENING, EVENING_FOR = 600, timedelta(hours=3)
 
 # What is built after the norms of a session, each by a program of its own, and the file it leaves when it is done. Without
 # one only some trades are off, and the message at 09:10 says which. EDGAR's index of a day is there at about 22:10.
+# Massive's file with the trades of a day comes in the night after it, so its table is made in the morning only.
 EXTRAS = (("links", "veyra_live.build_links", "links/{}.parquet", clock(20, 30)),
-          ("tables of the event trades", "veyra_live.build_facts", "facts/papers/{}.json", clock(22, 20)))  # fmt: skip
-TOOK_EXTRA = 3600  # seconds after which such a program is stopped
+          ("tables of the event trades", "veyra_live.build_facts", "facts/papers/{}.json", clock(22, 20)),
+          ("table of private investors", "veyra_live.build_flow", "flow/share/{}.parquet", clock(5, 30)))  # fmt: skip
+TOOK_EXTRA = 3600  # seconds after which such a program is stopped; one that waits for the night's files has until the opening
 BESIDE = "3"  # requests a second to the SEC that it may send beside a session, which sends up to five
 
 
@@ -233,8 +235,8 @@ def build(session: date, cwd: Path, out: IO[str], running: list) -> None:
 def extras(session: date, cwd: Path, out: IO[str], running: list) -> list[str]:
     """Build what is not there yet of ``EXTRAS``, with research as it is now. Returns what failed."""
     failed, env = [], freeze.env(None) | ({"VEYRA_SEC_RPS": BESIDE} if ny().date() == session else {})
-    for name, module, file, _ in EXTRAS:
-        if (LIVE / file.format(session)).exists():
+    for name, module, file, at in EXTRAS:
+        if (LIVE / file.format(session)).exists() or (at < EVENING and ny().date() != session):
             continue
         if BUILD_UNTIL <= ny().time() < NO_BUILD_UNTIL and ny().date() == session:  # the opening needs the PC and the feeds
             time.sleep((_at(session, NO_BUILD_UNTIL) - ny()).total_seconds())
@@ -246,7 +248,8 @@ def extras(session: date, cwd: Path, out: IO[str], running: list) -> list[str]:
             continue
         running[:] = [p]
         try:
-            code = p.wait(TOOK_EXTRA)
+            left = (_at(session, BUILD_UNTIL) - ny()).total_seconds()
+            code = p.wait(max(TOOK_EXTRA, left) if at < EVENING else TOOK_EXTRA)
         except subprocess.TimeoutExpired:
             p.kill()
             code = "it took too long"

@@ -1,6 +1,6 @@
 """How a name opened, from the trades of its listing exchange.
 
-Not used yet. LD-12 (up 5% since the open) and SH-02 (opened no lower than 4% down) count from the opening *auction*, and
+For ``scan.py``: LD-12 (up 5% since the open) and SH-02 (opened no lower than 4% down) count from the opening *auction*, and
 the ``open`` of the market's snapshot is the first trade of any exchange: on 2026-12-23 it was another price for 9 of
 40 names, by up to 0.4%. So the snapshot finds the few names that come near, and this reads their auction.
 

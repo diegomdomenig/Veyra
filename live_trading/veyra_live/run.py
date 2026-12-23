@@ -187,7 +187,7 @@ class Session:
             try:  # imported here: a mistake in it must not keep what is held from leaving
                 from . import strategy
 
-                rules = strategy.start(x, names, self.today, days, m, weight)
+                rules = strategy.start(x, names, self.today, days, m, weight, self.cal[self.today].time() < clock(16))
             except Exception as e:  # noqa: BLE001
                 log.exception("strategy")
                 broken = f"the strategy does not start ({type(e).__name__}: {e})"
