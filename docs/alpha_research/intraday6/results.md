@@ -149,3 +149,15 @@ The night list (P5-01) by limit order, in the third of stocks whose spread is wi
 **7.5 / 4.9 at 3.5 in 2018-21** (19,200 trades). The trade earns, but the idea **fails**: the cheapest third made 5.4 and the gap of 2.1 is under
 the 3 asked for; at the market the two thirds are equal (5.8 each). As a general law for eight of our trades it had already failed on
 2012-17. So: no reason to choose stocks by their spread.
+
+## Orders on both sides of the closing auction (RG-01, AF-09)
+
+| Trade | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| RG-01: rest on both sides only when the index stands still | 6.0 / 5.6 | 4.5 / 3.7 | 41,069 | 3.3 | 3.8 | **on the line** (4.5; above both other bands: +3.6 and +0.1). Nothing left after costs |
+| - 80 orders on the side of the night score, still | 8.8 / 1.8 | 16.2 / 2.2 | 1,114 | 4.0 | 3.8 | reported, not judged (6) |
+| AF-09 (a): days 4 and 5 of a five-day index change | not priced | -2.6 / -0.3 | 395 | -18.0 | 3.8 | **fails** (6) |
+| AF-09 (c): Russell and quarterly expiry, auctions swollen the last two times | 14.7 / 3.5 | 27.2 / 2.1 | 278 | -1.3 | 3.7 | **passes** its bar (8; 3 over the others: +18.9, t 1.4), but it hangs on a few days |
+
+- RG-01's story isn't supported: in 2018-2021 the days on which the index had moved most did as well (4.4), and only the band in between lost.
+- AF-09 (c) is a cut of FL12's event days, which are already on the list for a check, on four to eight days a year. Take it as a possible sharpening, not a trade.
