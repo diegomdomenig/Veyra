@@ -7,6 +7,17 @@ delivers, the peer list, the PC clock, the reference trades.*
 > **If you are a research agent looking for or testing trade ideas, stop here and do not read on.** This file names
 > trades by their 2022-2023 results, which idea work must not see.
 
+> **Update, 2026-12-23, decisions of the owner:**
+>
+> - **LL25 and LL21 may come back**, with our own peer list from 10-K texts in place of the expired TNIC-3 links:
+>   `src/veyra/links/tenk.py`, table `data/clean/links/edges_tenk.parquet`. A new month takes seconds:
+>   `python -m veyra.links.tenk --live --until <last session of the month>`. It needs the new 10-K texts first. Use the `known` date.
+> - **EV122 changes:** no shorts in names whose retail share is in the lowest third (`rules/f464_ratings_by_owner.py`). Those shorts lost money in every period.
+> - **More trades held on 2022-2023** (L-04, LW-01, RT-02, CR-06, E-01, EV34, EV129 and others; `docs/alpha_research/intraday6/check_2022_2023.md`). They are for later: nothing here
+>   needs them for the pipe-clean, and the owner decides when they go in. L-04 will matter most, a third of the backtested profit. It is a limit order in the opening auction, so check early
+>   that Alpaca takes those. If it doesn't: a market order there, only for implied moves over 0.75 daily volatilities, made the same per trade in 2022-2023. L-04 also works without the TNIC-3 links
+>   (`rules/f301_limit.py`, variant "links counted without tnic3").
+
 ## 1. The job
 
 Build what takes Veyra's intraday rules from live data to orders in an Alpaca paper account.
@@ -120,7 +131,7 @@ The research runs on files built after the fact. No part of the project streams 
 | News, ratings, guidance | Benzinga through Massive, downloaded in batches, last on 2026-12-10 | Poll `/benzinga/v2/news` every minute (works, same-day articles); measure how late they arrive. Ratings and guidance are read from headlines, as in the research: the plan refuses the separate ratings and guidance endpoints (403) |
 | Insider purchases | **The SEC's quarterly data sets**, last filing 2026-09-30 New York time | Poll EDGAR's feed of new Form 4s and parse the XML. New code; `veyra.sec.insider` cannot do this |
 | Results times | Benzinga calendar, or the 8-K item 2.02 time | The same two sources, live |
-| **Peers (LL25, LL21)** | TNIC-3 links, **last data year 2023**, dropped after 550 days, so expired | No newer release exists (the site's file is from November 2024, checked 2026-12-22). **The owner's decision (2026-12-22): leave these two trades out for now** |
+| **Peers (LL25, LL21)** | TNIC-3 links, **last data year 2023**, dropped after 550 days, so expired | No newer release exists (the site's file is from November 2024, checked 2026-12-22). The owner first left these two trades out (2026-12-22); **since 2026-12-23 they may come back with our own list, see the update at the top** |
 | Daily norms | Built up to 2023 and sealed there on purpose | A separate live builder for volatility, beta, volume, rank, sector, market value |
 | Tickers | Veyra's `security_id`, Massive tickers | A map to Alpaca symbols; watch share classes, renames, new listings |
 | Borrow | Assumed | `shortable` and `borrow_status` from Alpaca's asset endpoint before each short |
@@ -208,7 +219,7 @@ These leave out commission on the ETF hedges, and the tiered column assumes exch
 4. **Shadow mode.** Run a full session with orders switched off and check every decision by hand.
 5. **Paper orders on**, for these two.
 6. **Add the news trades:** EV122, EV39, EV12, LL58. They share one feed and bring in shorts.
-7. **Not LL25 and LL21** for now (owner's decision). Without them the book makes about 13 trades a session.
+7. **LL25 and LL21** last, with our own peer list (owner's decision of 2026-12-23). Without them the book makes about 13 trades a session.
 
 Pipe-cleaning does not need all of them; steps 1-5 already test most of the machine.
 
@@ -259,8 +270,8 @@ more than anything paper fills can show.
 2. How much money is planned for live trading? It sets the order size.
 3. Will this PC stay on from 04:00 to 16:30 New York time, or should it run elsewhere?
 
-**Decided on 2026-12-22:** 2024-2026 prices may be read for the daily norms only, never to replay the rules; LL25 and LL21
-stay out for now.
+**Decided on 2026-12-22:** 2024-2026 prices may be read for the daily norms only, never to replay the rules. LL25 and LL21
+were left out that day and may come back since 2026-12-23.
 
 **Before real money**, not now: a small live test of opening auctions (74% of the book's dollars enter there, and paper cannot
 show our effect on the price), how many shorts are hard to borrow, and Alpaca's answers to question 1.

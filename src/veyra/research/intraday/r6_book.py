@@ -1,7 +1,7 @@
-"""The intraday book of rounds 3 to 6 on 2012-2023 (``python -m veyra.research.intraday.r6_book [price]``).
+"""The intraday book of rounds 3 to 6 on 2012-2023 (``python -m veyra.research.intraday.r6_book [price|fair]``).
 
 ``price`` prices the two second-batch trades (EV34, EV129) as ``r3_book`` priced the first nine; the others are the kept
-trades of ``r5_run judge`` (2012-2021) and ``r6_confirm`` (2022-2023). Sizing, marking and costs are those of ``r3_book``.
+trades of ``r5_run judge`` (2012-2021) and ``r6_confirm`` (2022-2023). ``fair`` prints the figure without hindsight. Sizing, marking and costs are those of ``r3_book``.
 
 Fixed before any combined result was seen:
 
@@ -10,6 +10,7 @@ Fixed before any combined result was seen:
   hangs on a few days (it doesn't survive losing the best six); the main book holds them, one line shows it without.
 - **Out although positive:** FA-03 (fills after a halt can't be trusted), BG-03 and UD-02 (hardly over their cost). NW-01 and FI-02 trade
   the same forms as EV110: they are a variant that takes its place, not an addition.
+- PX-06, FA-04 and PF45 were still running when this was fixed. PX-06 held as well; it is shown as a variant, and the main book stays.
 - $25,000 a trade; open positions up to the capital of $1M, and as variants twice and four times that.
 - **The fair figure** is ``everything``: all trades fixed before their look at 2022-2023, winners and losers alike, each at the same
   2012-2021 volatility. The books themselves are chosen after the fact and flatter 2022-2023.
@@ -123,7 +124,10 @@ def total(w: pl.DataFrame) -> np.ndarray:
 def everything(names) -> tuple[dict, pl.DataFrame]:
     """Sharpe (gross, net) before and after 2022 of all ``names`` at equal volatility, with no cap: scaled on 2012-2021."""
     x = load(names)
-    p = B.pnl(x.with_columns(usd=B.UNIT * pl.col("frac") * pl.col("weight")), B.marks(x))
+    x = x.with_columns(usd=B.UNIT * pl.col("frac") * pl.col("weight"))
+    # in parts: a position held over night is crossed with the calendar
+    p = pl.concat([B.pnl(y, B.marks(y)) for y in x.iter_slices(15_000)])
+    p = p.group_by("date", "trade").agg(pl.col("gross", "cost", "net").sum()).sort("date", "trade")
     g, n = B.wide(p, "gross"), B.wide(p, "net")
     ex = (g["date"].dt.year() < 2022).to_numpy()
     c = [k for k in g.columns if k != "date"]
@@ -135,18 +139,23 @@ def everything(names) -> tuple[dict, pl.DataFrame]:
     return out, n
 
 
-def report() -> None:
+def report(only: str = "") -> None:
     main = (*OLD, *SECOND, *NEW)
     books = {
-        "the nine of round 3": (tuple(k for k in OLD), B.Rules()),
+        "round 3 without EV122": (tuple(k for k in OLD), B.Rules()),
         "main": (main, B.Rules()),
         "main, positions up to 2x": (main, B.Rules(cap=2.0)),
         "main, positions up to 4x": (main, B.Rules(cap=4.0)),
         "main without the thin ones": (tuple(k for k in main if k not in THIN), B.Rules()),
         "NW-01 and FI-02 for EV110": (tuple(k for k in main if not k.startswith("EV110")) + tuple(FORMS), B.Rules()),
         "main, smaller in volatile stocks": (main, B.Rules(risk=True)),
+        "main with PX-06": ((*main, "PX-06"), B.Rules()),
+        "main without L-04": (tuple(k for k in main if k != "L-04"), B.Rules()),
+        "main without ST-02, LD-12 (shares to borrow)": (tuple(k for k in main if k not in ("ST-02", "LD-12")), B.Rules()),
     }
     for name, (names, rules) in books.items():
+        if only and only not in name:
+            continue
         z, g, n = daily(names, rules)
         yr = g["date"].dt.year().to_numpy()
         gs, ns = total(g), total(n)
@@ -168,6 +177,10 @@ def report() -> None:
             late = yr >= 2022
             print(f"  {k:10} net ${v.sum() / 12e3:6.1f}k a year, 2022-23 ${v[late].sum() / 2e3:6.1f}k, Sharpe {B.stats(v)['sharpe']:.2f}, "
                   f"2022-23 {B.stats(v[late])['sharpe']:.2f}, book without it {B.stats(ns - v)['sharpe']:.2f}")  # fmt: skip
+
+
+def fair() -> None:
+    main = (*OLD, *SECOND, *NEW)
     for name, names in (
         ("everything that was fixed before its look", (*OLD, *B.FAILED, *SECOND, *NEW, *FORMS, *OUTSIDE)),
         ("the book's trades", main),
@@ -179,4 +192,4 @@ def report() -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    price() if "price" in sys.argv else report()
+    {"price": price, "fair": fair}.get(sys.argv[-1], report)()

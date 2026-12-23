@@ -27,7 +27,7 @@ So far the platform has:
 |---|---|
 | Data platform (prices, universe, SEC, news, intraday) | Built and validated |
 | Daily alpha library | About 1,580 registered alpha variants; 70 kept for strategies |
-| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well; rounds 5 and 6 tested about 75 more ideas on held-back years 2018-2021 (see §6.2) |
+| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well; rounds 5 and 6 tested about 75 more ideas on held-back years 2018-2021, and their best were checked on 2022-2023: eight of thirteen held; a new backtested book of 22 trades (see §6.2) |
 | Daily strategies | Built and compared in-sample; two tested on 2020-21 |
 | Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
@@ -247,7 +247,29 @@ Round 6 looked for trades *inside* the trading day and for ways to save true eff
 | Dividend payers whose opening auction swelled on past pay dates, held over the night before the next one | 10.4 (7.5) | 14.1 (3.1) | 4.8 |
 | Cash flow statement missing from the earnings release, traded when the filing brings it | 61.4 (5.0) | 55.1 (2.3) | 5.4 |
 
-These are not independent proof: some parent trades had been seen on the later years before, and with this many tries a few passes are luck. None of them has been checked on 2022-2023 yet.
+These are not independent proof: some parent trades had been seen on the later years before, and with this many tries a few passes are luck.
+
+**The check of rounds 5 and 6 on 2022-2023 (2026-12-23).** The rules were committed before the look. Of thirteen approved trades priced so far, eight held, three were positive but weak and two failed; a fourteenth waits for data. Backtested averages per trade, hedged, before costs:
+
+| Trade | 2012-17 / 2018-21 gross bp | 2022-23 gross bp (t) | Modelled cost bp |
+|---|---|---|---|
+| Opening-auction limit orders for peers of a company with overnight news | 18.5 / 20.7 | 26.7 (9.0) | 3.9 |
+| Results or an earnings call today: hold the day's move overnight | 12.0 / 14.7 | 13.8 (6.7) | 3.8 |
+| Dividend payers with swollen opening auctions on past pay dates | 10.4 / 14.1 | 12.4 (4.4) | 4.8 |
+| Rating changes, ranks 1,001-2,000, without shorts in stocks held by funds | 55.9 / 34.3 | 44.7 (3.6) | 4.5 |
+| Downgraded stocks held by funds, bought | 20.8 / 36.9 | 25.6 (2.5) | 4.8 |
+| Into the dividend pay date (long) | 29.7 / 18.7 | 20.1 (1.8) | 6.0 |
+| Out of the dividend pay date (short) | 18.2 / 19.1 | 19.5 (2.3) | 5.5 |
+| Short stocks up 5% since the open without news | 34.2 / 29.2 | 27.5 (2.1) | 12.7 |
+| Weak: missing cash flow statement (only 55 trades) | 61.4 / 55.1 | 72.2 (2.4) | 5.9 |
+| Weak: fourth or later faller of a sector | 57.5 / 92.2 | 23.2 (1.2) | 11.5 |
+| Weak: short the deepest gaps in stocks individuals trade | 49.9 / 36.5 | 21.1 (1.3) | 6.0 |
+| Failed: one broker's rating changes, by who holds the stock | 16.9 / 24.3 | -11.0 (-1.1) | 2.9 |
+| Failed: a nightly list of price and flow signals, by limit order at the close | 7.8 / 6.0 | 1.4 (1.0) | 3.5 |
+
+The pattern of round 3 repeats: trading on facts that few have read yet held, selling what individual investors are excited about mostly didn't.
+
+**The new book (2026-12-23).** 22 trades of rounds 3 to 6 that held or stayed positive, backtested on 2012-2023 with $1M of capital, $25,000 a trade and at most $1M of open stock positions: 44.0% a year before costs, 33.7% after modelled costs, net Sharpe 5.5, largest loss from a peak 7.3%. **These figures are in-sample and flattering**, because the trades were kept for working in 2022-2023. An equal-risk mix of all 47 trades fixed before their look, losers included, made a net Sharpe of 5.3 on 2012-2021 and 3.8 on 2022-2023. Another 10 bp of cost per trade would halve the net return to 16.9%. The main risk is the opening auction: one trade brings almost a third of the profit and earns about half of that in the first five minutes after the auction, so it depends on really getting the auction price. Not yet run on 2024-2026. Details: `docs/alpha_research/intraday6/check_2022_2023.md`.
 
 What failed is as telling. A rule with a t-statistic of 9 on 2012-2017 earned nothing afterwards, because the reason behind it had already been refuted. Pairs trading within the day, trades during earnings calls and the last half hour of index funds all faded. And waiting limit orders turned out to have been flattered by our own simulator: some fills rested on stray prints at which nobody could have traded. A stricter fill rule took most of their profit away, and every later rule with a waiting order is now checked that way.
 
@@ -343,7 +365,7 @@ What this says:
 6. **Intraday round 4 (2026-12-22):** six agents proposed 364 new ideas from the round-3 results; 204 were tested the same day on 2012-2021 in 1,175 variants (`docs/alpha_research/intraday4/summary.md`). The clearest leads, all in-sample and unconfirmed: peers of companies with overnight news, big falls on news that keep falling through the day, the mechanical price path around dividend pay dates, and heavy retail buying held overnight. Many are small in capacity, because they rely on opening auctions of smaller stocks. Next: one fixed check on 2022-2023.
 7. **Intraday round 5 (2026-12-22):** eight pairs of AI agents each discussed one area for about 20 turns, proposing and attacking each other's ideas. The result is 77 ideas and about 200 rejected ones (`docs/alpha_research/intraday5/ideas.md`; the conversations are in `talks/`). The 18 strongest were tested the same night (see §6.2). The pairs also uncovered faults in our own data, such as correct ownership filings that a safety filter had thrown away. The ownership filter and a month of misread auction records (spring 2016) were repaired the same day; retail-trade marks that many small stocks lost in 2016-2018 can't be recovered and are now flagged.
 
-8. **Intraday round 6 (2026-12-22 and 23):** trades inside the day, from three waves of agent conversations; results in §6.2. All off-exchange retail trades of 2012-2021 were read once more (95 billion trades) to measure how individual investors trade, and a last small wave of ideas, already tested, builds on that. Next: one fixed check of the best survivors on 2022-2023, then simulated trading with a broker's paper account.
+8. **Intraday round 6 (2026-12-22 and 23):** trades inside the day, from three waves of agent conversations; results in §6.2. All off-exchange retail trades of 2012-2021 were read once more (95 billion trades) to measure how individual investors trade, and a last small wave of ideas, already tested, builds on that. The best survivors were checked on 2022-2023 and combined into a book of 22 trades. Next: the frozen book on 2024-2026, and simulated trading with a broker's paper account.
 
 ## 9. Publishing rules (please follow)
 

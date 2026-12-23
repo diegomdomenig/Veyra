@@ -2,6 +2,8 @@
 
 **Idea and test agents must not open this page.** It shows 2018-2021.
 
+**Update, 2026-12-23:** the check on 2022-2023 has been run since; see `check_2022_2023.md`. This page stays as it was before that look.
+
 Each idea was tested on 2012-2017 first. Its rules and a bar for later years were then fixed and committed, and only then was
 2018-2021 priced, once. 2022-2023 has not been looked at for any of these trades. Numbers are basis points per trade before
 costs (gross), the t-statistic, and the modelled cost. "Ex-6" is the gross result without the six best days.
