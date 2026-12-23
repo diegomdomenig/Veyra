@@ -52,7 +52,7 @@ def _share(total: int, wants: list[Want]) -> dict[str, int]:
 
 
 def plan(wants: Iterable[Want], held: int, way: Iterable[int] = ()) -> Plan:
-    """``held``: what the broker holds of the stock, signed; ``way``: what is open of our orders in it, signed."""
+    """``held``: what we hold of the stock by our own book, signed; ``way``: what is open of our orders in it, signed."""
     p, way = Plan(), [q for q in way if q]
     wants = [w for w in wants if w.qty]
     firm, limits = [w for w in wants if w.limit is None], [w for w in wants if w.limit is not None]

@@ -16,7 +16,7 @@ trades and the rules of its sections 8 and 9 still hold, the rest is history.
 5. The hedge funds follow the stocks that are really held.
 6. Write the orders down, then hand them to the sender's threads (`outbox.py`), the most valuable first.
 
-Nothing is remembered between two rounds except in the journal. A restart at any minute goes on from there.
+What a restart could not find again is in the journal. A restart at any minute goes on from there.
 
 ## Parts (`live_trading/veyra_live/`)
 
@@ -79,7 +79,7 @@ sender. `probe.py` tests the connection with one-share orders.
 
 - **The runtime imports nothing from `veyra`.** Other agents edit it while we trade. Offline tools (`norms.py`'s
   build, `replay.py`) may import it, never change it.
-- **Own environment:** `.venv-live`, made from the same lock file.
+- **Own environment:** `.venv-live`, made from the same lock file (the command is under "A new installation").
 - **Own data:** everything is written under `data/live/`. The shared tables are read only.
 - **2024-2026:** prices and volumes are read for the daily norms only. No rule runs on past sessions of
   those years; live sessions from now on are the exception.

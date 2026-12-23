@@ -17,6 +17,11 @@ from veyra_live import links as L
 DAY = date(2026, 12, 24)
 
 
+@pytest.fixture(autouse=True)
+def no_two_lines_of_one_company(monkeypatch):
+    monkeypatch.setattr(B.common, "company_pairs", lambda ids=None: pl.DataFrame(schema={"a": pl.String, "b": pl.String}))
+
+
 def write(folder: Path, day: date = DAY, rows=None, failed=(), **last) -> None:
     lists = {k: {"last": str(last.get(k, DAY + timedelta(days=60)))} for k in L.KINDS if last.get(k, 1)}
     rows = rows or [("A", "B", 0.5, True, ["text", "corr"]), ("A", "C", 0.4, False, ["news", "corr"]), ("A", "D", 0.3, True, ["text"])]

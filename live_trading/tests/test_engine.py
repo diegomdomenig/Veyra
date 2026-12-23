@@ -544,6 +544,76 @@ def test_a_split_of_the_hedge(w):
     assert w.held["XLF"] == -50 and not w.e.halted
 
 
+def test_stray_shares_of_an_etf_do_not_undo_a_split_of_the_same_look(w):
+    w.trades = [trade(exits=IN3)]
+    w.day()
+    w.sim.held["AAA"], w.px["AAA"], w.sim.held["XLF"] = 200, 12.5, -24
+    w.engine(DAYS[2], splits=lambda: [(DAYS[2], "AAA", 4.0)])
+    w.run(ny(DAYS[2], 9, 0), ny(DAYS[2], 9, 45))
+    assert w.held == w.journal.book() == {"AAA": 200, "XLF": -25}
+    w.day(DAYS[4])
+    assert w.held == {} and w.journal.lots() == []
+
+
+def test_a_split_of_the_hedge_that_the_list_lacks_is_not_taken_for_stray_shares(w):
+    w.trades = [trade(exits=IN3)]
+    w.day()
+    w.sim.held["XLF"], w.px["XLF"], known = -50, 50.0, []
+    w.engine(DAYS[2], splits=lambda: known)
+    w.run(ny(DAYS[2], 9, 0), ny(DAYS[2], 10, 0))
+    assert w.held["XLF"] == -50 and w.journal.book()["XLF"] == -25
+    known.append((DAYS[2], "XLF", 2.0))
+    w.run(ny(DAYS[2], 10, 0), ny(DAYS[2], 10, 5))
+    assert w.held["XLF"] == w.journal.book()["XLF"] == -50
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_stray_shares_late_in_the_day_do_not_cost_a_new_trade_its_hedge(monkeypatch, tmp_path, answer):
+    w = World(monkeypatch, tmp_path)
+    w.trades = [trade(entry="close", t=370, exits=IN3)]
+    w.engine(splits=tuple if answer else lambda: 1 / 0)
+    w.run(ny(D, 15, 30), ny(D, 15, 36))
+    w.sim.held["XLF"] = 2
+    w.run(ny(D, 15, 36), ny(D, 16, 3), step=5)
+    assert w.held == {"AAA": 50, "XLF": -25}
+
+
+def test_positions_that_come_after_the_fills_are_not_taken_over(monkeypatch, tmp_path):
+    w = World(monkeypatch, tmp_path)
+    w.trades = [trade(exits=IN3), trade("BBB", entry="market", t=60, exits=IN3)]
+    w.engine()
+    seen, now_ = [], w.sim.positions
+
+    def late():
+        seen.append((w.at, now_()))
+        return next((p for t, p in reversed(seen) if t <= w.at - timedelta(seconds=25)), seen[0][1])
+
+    w.sim.positions = late
+    w.run(ny(D, 9, 24), ny(D, 9, 40), step=5)
+    w.run(ny(D, 10, 29), ny(D, 10, 36), step=5)
+    assert {s: p.qty for s, p in now_().items()} == w.journal.book() == {"AAA": 50, "BBB": 125, "XLF": -50}
+    assert not any("follows the broker" in x for x in w.said)
+
+
+def test_an_order_to_zero_that_is_refused_is_not_sent_every_round(w, monkeypatch):
+    w.trades = [trade(), trade(name="S", side=-1, entry="close", t=370, exits=NEXT_OPEN)]
+    w.engine()
+    w.run(ny(D, 9, 24), ny(D, 9, 40))
+    submit = w.sim.submit
+
+    def refuse(o):
+        if o.symbol == "AAA" and o.kind == MARKET:
+            raise Rejected("no")
+        return submit(o)
+
+    monkeypatch.setattr(w.sim, "submit", refuse)
+    w.run(ny(D, 15, 39), ny(D, 15, 54), step=5)
+    assert sum(o["symbol"] == "AAA" and o["kind"] == MARKET for o in w.journal.orders(D)) <= 90  # not 180
+    monkeypatch.setattr(w.sim, "submit", submit)
+    w.run(ny(D, 15, 54), ny(D, 16, 3), step=5)
+    assert w.held == {}
+
+
 def test_an_impossible_gap_is_a_wrong_reference_price(w):
     w.px["AAA"] = 20.0  # the norms still say 50
     w.trades = [trade()]

@@ -4,8 +4,8 @@ A round is always the same. The broker's orders and positions are read once. The
 gets its shares and becomes lots that *want* something until a certain moment. Then, for every stock, what the lots want
 is set against what they have (``plan``), and the difference is ordered. The hedge ETFs follow the stocks held.
 
-Nothing is remembered between two rounds except in the journal, so a restart at any minute goes on where the last round
-stopped. Every step may run twice without harm: what is on its way is in the journal before it is sent, and counts.
+What a restart could not find again is in the journal, so it goes on at any minute where the last round stopped; the
+engine itself only remembers prices, what it has said, and since when something is odd. Every step may run twice without harm: what is on its way is in the journal before it is sent, and counts.
 """
 
 from __future__ import annotations
@@ -48,10 +48,24 @@ ODD_MOST = 5
 WRONG = (-0.45, 0.8)  # price against the previous close beyond which it looks like a split that the norms missed
 TRIES, WAIT = 3, timedelta(seconds=10)  # an entry that is refused is tried so often, with so long in between
 ETF_PAUSE = timedelta(seconds=15)  # between two orders in one hedge ETF
+STRAY = timedelta(seconds=60)  # so long a difference in an ETF must stand before our book follows: positions come after fills
+SPLITS = (1.5, 2, 3, 4, 5, 10)  # so many times our shares, or as few: perhaps a split, which is not taken for stray shares
+FEW = 5  # a difference of so few shares may look like a split by chance, and matters little either way
 STUCK = timedelta(seconds=45)  # a market order without a fill for so long: a halt
 TOLD_AFTER = timedelta(seconds=60)  # what a trade of the session waits for is told then: after a start the feeds need a moment
 HEDGES_OUT = time(15, 49, 15)  # from here on the hedge of an exit that is to go at 15:55 may have to go before it: ``hedge``
 REPEAT = timedelta(minutes=5)  # the same alert is not repeated within this
+
+
+@dataclass(frozen=True)
+class Ready:
+    """An order to be written down and handed over."""
+
+    order: Order
+    purpose: str
+    parts: dict[str, int]  # shares by lot
+    rank: int  # ``outbox``: what goes first
+    worth: float
 
 
 @dataclass
@@ -108,6 +122,7 @@ class Engine:
         self.halts: dict[str, str] = {}  # why no new trades are opened, by who says so
         self.odd: dict[str, tuple[int, int]] = {}  # our shares and the broker's, where they differ twice in a row
         self._differ: dict[str, tuple[int, int]] = {}
+        self._differ_since: dict[str, datetime] = {}  # since when by exactly so many shares
         self._compared = False  # the positions agreed once, or were compared twice
         self.picture: Picture | None = None
         self.seen_at: datetime | None = None  # when the broker was last looked at
@@ -286,6 +301,7 @@ class Engine:
         bad = {s: (book.get(s, 0), real.get(s, 0)) for s in {*book, *real} if book.get(s, 0) != real.get(s, 0)}
         self.odd = {s: x for s, x in bad.items() if self._differ.get(s) == x or s in self.odd}
         self._compared |= not bad or bool(self._differ)
+        self._differ_since = {s: self._differ_since.get(s, at) if self._differ.get(s) == x else at for s, x in bad.items()}
         self._differ = bad
         dollars = sum(abs(a - b) * self._about(s) for s, (a, b) in self.odd.items())
         if self.odd:
@@ -302,20 +318,31 @@ class Engine:
             self.say(f"shares that no trade of ours explains, nothing will sell them: {lost}", f"no trade {sorted(lost)}")
         if self.odd and at - self._splits_at > timedelta(minutes=1) and not self._busy(at):  # it may take half a minute
             self._splits_at = at
-            for day, s, ratio in self.splits():
-                ours, theirs = self.odd.get(s, (0, 0))
-                near = ours and abs(theirs - ours * ratio) <= 2  # fractions are paid out
-                if near and self.j.split(day, self.session, s, ratio, theirs - ours):
-                    self.say(f"{s} split {ratio:g} for 1: {ours} shares are {theirs} now")
-                    del self.odd[s]
-            self._adopt(book, real)  # what no split explains
+            try:
+                self._split()
+            except Exception as e:  # noqa: BLE001 - stray shares are dealt with all the same
+                self.say(f"no list of splits: {type(e).__name__}: {e}", "splits")
+        self._adopt(at)  # what no split explains
 
-    def _adopt(self, book: dict[str, int], real: dict[str, int]) -> None:
+    def _split(self) -> None:
+        for day, s, ratio in self.splits():
+            ours, theirs = self.odd.get(s, (0, 0))
+            near = ours and abs(theirs - ours * ratio) <= 2  # fractions are paid out
+            if near and self.j.split(day, self.session, s, ratio, theirs - ours):
+                self.say(f"{s} split {ratio:g} for 1: {ours} shares are {theirs} now")
+                del self.odd[s]
+
+    def _adopt(self, at: datetime) -> None:
         """ETFs are held as hedges only, so the broker's word is taken over: while the two differ, the broker refuses every order
         that would go through zero, and one stray share leaves a whole sector without its hedge."""
-        moving = {o["symbol"] for o in self.j.open_orders()}
-        if stray := [s for s in self.odd if s in ETFS and s not in moving]:
-            done, _ = self.j.adopt(self.session, book | {s: real.get(s, 0) for s in stray})
+        moving, stray = {o["symbol"] for o in self.j.open_orders()}, {}
+        for s, (ours, theirs) in self.odd.items():
+            big, small = max(abs(ours), abs(theirs)), min(abs(ours), abs(theirs))
+            split = ours * theirs > 0 and big - small > FEW and any(abs(big - small * r) <= r / 2 for r in SPLITS)
+            if s in ETFS and s not in moving and not split and at - self._differ_since.get(s, at) >= STRAY:
+                stray[s] = theirs
+        if stray:  # the book is read again: a split, or a fill, may have been entered since it was compared
+            done, _ = self.j.adopt(self.session, self.j.book() | stray)
             self.say(f"our book follows the broker in ETFs: {done}")
             for s in stray:
                 del self.odd[s]
@@ -550,7 +577,13 @@ class Engine:
     def _wants(self, at: datetime) -> dict[tuple[str, str], list[Want]]:
         """By stock and kind of order: what every lot wants now and has not ordered yet."""
         out: dict[tuple[str, str], list[Want]] = defaultdict(list)
-        failed = self.j.failures(self.session)
+        refusals = self.j.failures(self.session)
+
+        def failed(lot: str, kind: str) -> tuple[int, datetime | None]:
+            """How often it was refused, and when last. What is for the auction may have gone at the market: ``_stock``."""
+            got = [x for k in ((CLOSE, MARKET) if kind == CLOSE else (kind,)) if (x := refusals.get((lot, k)))]
+            return sum(n for n, _ in got), max((last for _, last in got), default=None)
+
         t, clock = (at - self.bell).total_seconds() / 60, at.time()
         in_open, in_day = clock <= TIMES.send_open, at >= self.bell + FIRST
         ready = self.j.did(self.session, "opening") or clock >= TIMES.ask_until
@@ -574,7 +607,7 @@ class Engine:
                 both = self.j.did(self.session, "closing") and clock >= TIMES.decide_close
                 how = CLOSE if (both or clock >= TIMES.exits_close) and clock <= TIMES.send_close else None
             if how:
-                n, last = failed.get((x.id, how), (0, None))
+                _, last = failed(x.id, how)
                 if (rest := x.left - x.leaving) > 0 and not (last and at - last < WAIT):
                     out[x.symbol, how].append(Want(x.id, -x.side * rest, True))
                 continue  # what leaves buys no more
@@ -584,7 +617,7 @@ class Engine:
             kind = x.entry
             if kind == OPEN and not in_open:
                 kind = MARKET if in_day and x.limit is None else ""
-            n, last = failed.get((x.id, kind), (0, None))
+            n, last = failed(x.id, kind)
             if kind and n < TRIES and not (last and at - last < WAIT) and not (kind == CLOSE and clock > TIMES.send_close):
                 out[x.symbol, kind].append(Want(x.id, x.side * rest, False, x.limit, x.worth))
         return out
@@ -598,7 +631,7 @@ class Engine:
         for o in self.j.open_orders():
             way[o["symbol"]].append(o["side"] * (o["qty"] - o["filled"]))
         held = self.j.book()
-        new: list[tuple[Order, str, dict[str, int], int, float]] = []
+        new: list[Ready] = []
         for (s, kind), ws in sorted(wants.items()):
             try:
                 new += self._stock(s, kind, ws, held.get(s, 0), way[s])
@@ -607,7 +640,7 @@ class Engine:
                 self.say(f"no order in {s}: {type(e).__name__}: {e}", f"no order {s}")
         self._send(new, at)
 
-    def _stock(self, s: str, kind: str, ws: list[Want], held: int, way: list[int]) -> list[tuple[Order, str, dict[str, int], int, float]]:
+    def _stock(self, s: str, kind: str, ws: list[Want], held: int, way: list[int]) -> list[Ready]:
         """The orders of one kind in one stock, as :meth:`_send` takes them. They are added to ``way``."""
         p, new = plan(ws, held, way), []
         try:
@@ -620,10 +653,11 @@ class Engine:
             self.say(f"the journal cannot be written ({e})", "journal")
         for g in p.legs:
             side = 1 if g.qty > 0 else -1
-            if kind == CLOSE and held + g.qty == 0 and any(w.qty * side > 0 for w in p.waits):
-                kind = MARKET  # through zero takes two orders: this one now, for the rest to be in the auction
-            o = Order(self._id(s, kind), s, side, abs(g.qty), kind, g.limit or self._about(s), held * side < 0, g.limit)
-            new.append((o, STOCK, g.parts, EXIT if g.out else ENTRY, g.worth))
+            # Through zero takes two orders: this one now, for the rest to be in the auction.
+            first = kind == CLOSE and held + g.qty == 0 and any(w.qty * side > 0 for w in p.waits)
+            how = MARKET if first else kind
+            o = Order(self._id(s, how), s, side, abs(g.qty), how, g.limit or self._about(s), held * side < 0, g.limit)
+            new.append(Ready(o, STOCK, g.parts, EXIT if g.out else ENTRY, g.worth))
             way.append(g.qty)
         if any(w.out for w in p.waits):  # an order the other way is open: it makes room, and what leaves both ways is netted
             entries, d = self._entries(), 1 if p.waits[0].qty > 0 else -1
@@ -640,21 +674,21 @@ class Engine:
         self._made += 1
         return f"{self.tag}-{model.now().astimezone(NY):%H%M%S}-{kind}-{symbol}-{self._made}"
 
-    def _send(self, orders: list[tuple[Order, str, dict[str, int], int, float]], at: datetime) -> None:
+    def _send(self, orders: list[Ready], at: datetime) -> None:
         """Write all orders down, then hand them over to be sent."""
         first = self.j.when(self.session, "opening")
         late = first is not None and at > first
         try:
             with self.j.together():
-                for o, purpose, parts, _, _ in orders:
-                    if not self.j.order(o, self.session, purpose, parts):
-                        raise RuntimeError(f"the order id {o.id} is taken")
+                for x in orders:
+                    if not self.j.order(x.order, self.session, x.purpose, x.parts):
+                        raise RuntimeError(f"the order id {x.order.id} is taken")
             self._unwritten = False
         except sqlite3.Error as e:  # a full disk must not keep us in: the guard sends no more than is held
-            orders, self._unwritten = [x for x in orders if x[0].reduce], True
+            orders, self._unwritten = [x for x in orders if x.order.reduce], True
             self.say(f"the journal cannot be written ({e}): only orders that get out are sent", "journal")
-        for o, _, _, what, worth in orders:
-            self.out.put(o, what, worth, self._until(o), urgent=late and o.kind != MARKET)
+        for x in orders:
+            self.out.put(x.order, x.rank, x.worth, self._until(x.order), urgent=late and x.order.kind != MARKET)
 
     # ------------------------------------------------------------------- hedges
 
@@ -734,7 +768,8 @@ class Engine:
             p, side = self._about(s), 1 if n > 0 else -1
             most = max(int(0.98 * self.limits.etf_order / p), 1)
             for q in range(0, abs(n), most):
-                out.append((Order(self._id(s, kind), s, side, min(most, abs(n) - q), kind, p, now_ * n < 0), HEDGE, {}, FOR_HEDGE, abs(n) * p))
+                o = Order(self._id(s, kind), s, side, min(most, abs(n) - q), kind, p, now_ * n < 0)
+                out.append(Ready(o, HEDGE, {}, FOR_HEDGE, abs(n) * p))
         self._send(out, at)
 
     def _watch(self, at: datetime, off: dict[str, float]) -> None:

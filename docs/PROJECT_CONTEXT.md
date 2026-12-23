@@ -8,7 +8,7 @@
 
 ## 1. In one paragraph
 
-Veyra is a private research platform for **statistical arbitrage in US equities**. It searches for "alphas" (small, repeatable signals that predict which stocks will do better or worse than their peers over the next days to months) and combines them into market-neutral long/short portfolios. It covers the 1,000 most liquid US common stocks from 2004 to 2026.
+Veyra is a private research platform for **statistical arbitrage in US equities**. It searches for "alphas" (small, repeatable signals that predict which stocks will do better or worse than their peers over the next days to months) and combines them into market-neutral long/short portfolios. It covers the 2,000 most liquid US common stocks (the first 1,000 until 2026-12-16) from 2004 to 2026.
 
 The emphasis is on **research discipline**: every dataset is point-in-time (no survivorship or look-ahead bias), every test is counted, results are judged after realistic trading costs, and the later years are held back as a holdout that is opened only for finished strategies.
 
@@ -104,7 +104,7 @@ These are documented in `README.md` ("limitations") and `reports/data_quality.md
 
 After the reset, about 2,100 new alpha theses were written in 20 catalogues, one per data cluster (prices, fundamentals, filings, insiders, 13F holdings, short selling, news, analyst actions, macro and ETFs, alternative data, cross-source ideas). The first wave implemented and tested the **157 priority-A theses whose data was ready**, each by its own research subagent working to a shared brief.
 
-- **Protocol.** Exploration on 2012-2021 only. Each thesis states its prediction and the result that would make it doubtful *before* any test, then fixes one main expression by judgement (breadth, consistency, a plateau over nearby settings, not just the top Sharpe) before a single logged look at 2022-2023. 2024-2026 stays unread. Every expression and every 2022-23 look is counted.
+- **Protocol.** Exploration on 2012-2021 only. Each thesis states its prediction and the result that would make it doubtful *before* any test, then fixes one main expression by judgement (breadth, consistency, a plateau over nearby settings, not just the top Sharpe) before a single logged look at 2022-2023. 2024-2026 stayed unread in this round. Every expression and every 2022-23 look is counted.
 - **Point-in-time checks.** Besides the automated leak tests, each thesis rebuilds its inputs on data cut at several dates and requires zero differences from the full build. These checks found and fixed several subtle look-aheads before evaluation, and showed that several strong-looking old-library alphas had traded on the same closing price they read.
 - **Results in one line.** Many catalogue theses failed their own doubt test; the useful findings were often a narrower or different expression found along the way. Fast price-reaction and 15:30 reversal ideas, and most analyst-rating ideas, looked good on 2012-2021 and weakened or reversed on 2022-23. Slower fundamentals ideas (cash profitability, inventory versus sales, peers' earnings surprises as a nowcast for late reporters) held up best.
 - **Status.** No alpha has been kept or dropped yet; that selection, a batch of data fixes and a full re-run come next, before any strategy is built. Per-thesis reports: `docs/alpha_research/reports/`; decisions: `docs/alpha_research/decisions.md`.

@@ -19,6 +19,15 @@ uv sync
 # MASSIVE_S3_ACCESS_KEY_ID=... and MASSIVE_S3_SECRET_ACCESS_KEY=... (dashboard, Flat Files)
 ```
 
+Other variables: `VEYRA_DATA_DIR` (another data folder), `VEYRA_HOLDOUT=open` (lets a run read
+2024 onwards; every use is logged), `OPENROUTER_API_KEY` (only for the paid language-model runs).
+
+```sh
+uv run pytest                                                       # research, without the slow tests
+UV_PROJECT_ENVIRONMENT=.venv-live uv sync --frozen                  # the trading program's own environment
+.venv-live/Scripts/python -m pytest live_trading/tests -q           # the trading program
+```
+
 ## Data pipeline (Phase 1: raw layer)
 
 All raw data is stored as received (unadjusted) in Parquet under `data/raw/`, which git ignores.
@@ -54,7 +63,8 @@ needs the ticker snapshots and the ticker master.
 ## Clean layer (Phase 2)
 
 ```sh
-uv run veyra build all        # identity (~25s), prices (~90s), delistings; deterministic
+uv run veyra build all        # identity (~25s), prices (~90s), delistings; deterministic. On a new
+                              # machine: build identity, build prices, universe, sec facts, then delistings
 uv run veyra build delistings # again after `veyra universe`, whose members it classifies
 uv run veyra validate         # compare against Massive's adjusted series -> reports/validation.md
 uv run veyra qa               # report now includes clean-layer sections
@@ -222,7 +232,7 @@ uv run veyra backtest --holdout          # 2024+ holdout, headline strategies on
 **Development and holdout.** Development runs never load data after 2023-12-31
 (`config.SEALED_END`). 2024 onwards (`config.HOLDOUT_START`) is a holdout: `--holdout` runs only the headline strategies (`HEADLINE` in
 `veyra/research/report.py`), writes `reports/backtest_holdout.md` and appends to
-`reports/holdout_log.md`. Run it once, after the strategies are fixed; tuning after looking at
+`reports/backtest_holdout_log.md`. Run it once, after the strategies are fixed; tuning after looking at
 it makes it in-sample.
 
 **Panel** (`veyra.research.panel`): dense session × security arrays of total returns, log
@@ -261,12 +271,12 @@ over about 190 names a side. The holdout has not been run.
 
 ```sh
 uv run veyra alpha list                       # registered alphas, by family
-uv run veyra alpha eval                       # every alpha on 2012-2023 -> reports/alphas/*.md
+uv run veyra alpha eval                       # every alpha on 2012-2021 -> reports/alphas/ex/*.md
 uv run veyra alpha eval rev_5d mom_12_1       # selected alphas
-uv run veyra alpha report                     # reports/alpha_library.md from the registry
-uv run veyra alpha eval --variant vol         # volatility-scaled positions -> reports/alpha_library_vol.md
-uv run veyra alpha eval --variant plain       # industry-neutral only -> reports/alpha_library_plain.md
-uv run veyra alpha eval --variant barra       # neutral to every style factor -> reports/alpha_library_barra.md
+uv run veyra alpha report                     # reports/alpha_library_ex.md from the registry
+uv run veyra alpha eval --variant vol         # volatility-scaled positions -> reports/alpha_library_vol_ex.md
+uv run veyra alpha eval --variant plain       # industry-neutral only -> reports/alpha_library_plain_ex.md
+uv run veyra alpha eval --variant barra       # neutral to every style factor -> reports/alpha_library_barra_ex.md
 ```
 
 **Splits.** In-sample is 2012-2023 (earlier sessions are warm-up history only); models are
@@ -381,7 +391,7 @@ skipped with a warning instead of breaking the library. Quick reads are logged t
 
 **Evaluation slots** (`veyra.research.slots`). The evaluation engine peaks at about 4 GB, and
 an alpha that builds a large signal (the news alphas, for example) takes it to about 7 GB.
-So `alpha eval` and `relations.session()` take one of `VEYRA_EVAL_SLOTS` (default 3)
+So `alpha eval` and `relations.session()` take one of `VEYRA_EVAL_SLOTS` (default 2)
 machine-wide slots, held through OS file locks in `data/research/locks/`, and wait for a free
 one. Registry writes are serialised by a lock, so parallel evaluations are safe.
 
@@ -1204,6 +1214,6 @@ Caveats:
    first wave of 157 theses, and a full re-run on the rebuilt data is pending)
 6. **Strategies on the alphas**: walk-forward validation, then one frozen look at the holdout.
    (strategy 1 done as a pipeline test: net Sharpe 0.28-0.37 on 2024-2026)
-7. **Intraday alphas, round 3**: 483 theses in 185 families, tested under common rules. (in
-   progress)
-8. Paper trading.
+7. **Intraday alphas, round 3**: 483 theses in 185 families, tested under common rules. (done;
+   rounds 4 to 6 followed, results in docs/alpha_research/)
+8. **Paper trading** of the intraday book: see [live_trading/DESIGN.md](live_trading/DESIGN.md).

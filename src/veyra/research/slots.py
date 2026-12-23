@@ -67,12 +67,10 @@ def slots() -> int:
 
 
 def _open(path: Path):
+    """The lock file, open. It stays empty: Windows locks a byte past the end too, and writing
+    one failed when another process had just made the file and locked it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fh = open(path, "a+b")  # noqa: SIM115 - held open for the life of the lock
-    if fh.seek(0, 2) == 0:
-        fh.write(b"\0")
-        fh.flush()
-    return fh
+    return open(path, "a+b")  # noqa: SIM115 - held open for the life of the lock
 
 
 def acquire_slot(poll: float = 5.0) -> int:

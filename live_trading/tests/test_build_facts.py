@@ -21,6 +21,7 @@ def folder(monkeypatch, tmp_path):
     monkeypatch.setattr(B.N, "MARKET", tmp_path / "market")
     monkeypatch.setattr(B.N, "NORMS", tmp_path / "norms")
     monkeypatch.setattr(B, "ROOT", tmp_path)
+    monkeypatch.setattr(B, "PAUSE", 0.0)
 
 
 def put(part, x):
