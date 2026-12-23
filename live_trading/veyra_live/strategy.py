@@ -6,6 +6,8 @@ others; if it fails, only its own trades are off. Nothing here knows of orders, 
 **The opening.** All trades of the auction are decided together at 09:25 by the last prices before it, which are then kept:
 asked again, a rule gives the same decisions and only adds what later news bring. A name with news after 09:24 is judged by its
 price of now. These decisions carry ``late`` in their inputs, since research has none like them.
+
+**The closing auction** is decided at 15:40 by the last prices before it, which are kept too.
 """
 
 from __future__ import annotations
@@ -15,13 +17,23 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta
 
-from . import decide, decide_news, decide_peers, links
+from . import (
+    decide,
+    decide_events,
+    decide_news,
+    decide_peers,
+    facts,
+    facts_reports,
+    facts_tables,
+    links,
+)
 from .decide_news import Decided, Need, News, Stale
 from .decide_peers import Morning
 from .desk import Desk
 from .engine import Found, window
 from .evening import Evenings
-from .feeds import Filings, Stories
+from .facts_tables import Tables
+from .feeds import Filings, Papers, Stories
 from .journal import Lot
 from .market import Market
 from .market import Stale as OldPrices
@@ -33,34 +45,41 @@ log = logging.getLogger(__name__)
 LATEST = -2  # 09:28: news published by 09:27:00 still count for the opening
 ROUNDS = 4  # of asking for prices that the answer to the last ones made necessary
 QUOTE_AGE = timedelta(minutes=3)  # of a stock that is about to be traded in the session: older in a halt
+AT_BELL = 5  # minutes after the bell in which the volume so far says little: a normal minute of the day counts
+CALLS = timedelta(days=60)  # LW-01: a call was announced in this time
 MINUTES = 3  # over which an order at the market may take its share of the volume
 PEERS = ("LL25", "LL21", "L-04")
+NOTHING = Tables()  # no table of the event trades
 EDGE = {"EV111": 23.0, "EV39": 31.0, "EV110": 40.0}  # gross bp of a trade, roughly: by it the most valuable orders go first
 
 
 class Strategy:
     def __init__(self, names: Mapping[str, Norm], by_cik: Mapping[str, list[Norm]], session: date, days: Sequence[date],
                  market: Market, weight: Mapping[str, float], filings: Filings, stories: Stories,
-                 evenings: Evenings | None = None, linked: links.Links | None = None) -> None:  # fmt: skip
+                 evenings: Evenings | None = None, linked: links.Links | None = None, tables: Tables = NOTHING,
+                 papers: Papers | None = None) -> None:  # fmt: skip
         """``days``: sessions in a row that end with ``session``."""
         self.names, self.by_cik, self.today, self.days, self.market = names, by_cik, session, list(days), market
         self.weight, self.filings, self.stories, self.evenings, self.links = weight, filings, stories, evenings, linked
+        self.tables, self.papers = tables, papers
         self.norm = {n.symbol: n for n in names.values()}
         self.etf = {n.ticker: n for n in names.values() if n.ticker in ETFS and not n.member}
         self.desk = Desk(stories, names, self.etf, self.days)
         self.bell = datetime(session.year, session.month, session.day, 9, 30, tzinfo=NY)
         self.known: Callable[[str], bool] = lambda decision_id: False  # the engine puts the journal's here
         self.remarks: list[str] = list(linked.alerts) if linked else []  # to be told once
+        self.owns = {c: [n.security_id for n in x] for c, x in by_cik.items()}  # securities by company
         self._last: dict[str, float] = {}  # prices before 09:25, for the whole morning
+        self._end: dict[str, float] = {}  # and those before 15:40
         self._doubt: dict[str, str] = {}
         self._given: dict[str, Decision] = {}
 
     def check(self, at: datetime) -> str:
         """What is wrong with the feeds and the prices now, "" if nothing."""
-        return "; ".join(filter(None, (self.filings.check(at), self.stories.check(at), self.market.warning)))
+        return "; ".join(filter(None, (*(x.check(at) for x in (self.filings, self.stories, self.papers) if x), self.market.warning)))
 
     def close(self) -> None:
-        for x in (self.filings, self.stories, self.evenings):
+        for x in (self.filings, self.stories, self.papers, self.evenings):
             if x:
                 x.close()
 
@@ -77,6 +96,8 @@ class Strategy:
             "EV111": lambda: self._insiders(until, now_),
             "EV39": lambda: self.desk.decide(self._last, until, now_),
             "/".join(PEERS): lambda: self._peers(until, now_),
+            "EV129": lambda: self._coverage(until),
+            "UD-03": self._pinned,
         }
         found: dict[str, list[Decision]] = {}
         for _ in range(ROUNDS):
@@ -94,6 +115,8 @@ class Strategy:
         for trade, ds in found.items():
             for d in ds:
                 self._offer(x, trade, d, self._last.get(d.symbol, math.nan))
+        # as in the backtest, a dividend change of the night has its share of the money, though it is bought after the bell
+        x.later = [d for d in self._try(x, "EV34", lambda: self._dividends(LAST_OPEN)) or () if d.symbol in self.norm]
         return x
 
     def _ask(self, x: Found, need: set[str], new: set[str], now_: dict[str, float], until: int) -> bool:
@@ -154,14 +177,49 @@ class Strategy:
                     self._last, evening, until, now_)  # fmt: skip
         return decide_peers.decide(m, made)
 
+    def _news(self, source: str = "") -> News:
+        """The news since the previous close, complete until ``source`` was read, or all sources."""
+        fresh = self.stories.fresh(source) if source else self.stories.fresh_at
+        if fresh is None:
+            raise Stale("the news have not been read yet")
+        since = window(self.days[-2])
+        return News(self.stories.events(since), since, fresh)
+
+    def _coverage(self, until: int) -> Decided:
+        """EV129."""
+        if self.tables.brokers is None:
+            return Decided([], set())
+        return Decided(decide_events.coverage(self.days, self._news("articles"), self.names, self.tables.brokers, until), set())
+
+    def _pinned(self) -> Decided:
+        """UD-03."""
+        if self.tables.pins is None:
+            return Decided([], set())
+        return decide_events.pinned(self.days, self._news(), self.names, self.tables.pins, self._last)
+
     # ------------------------------------------------------------------- the session
 
-    def session_trades(self, at: datetime) -> dict[str, list[Decision]]:
-        return {"EV110": decide.insider_day(self.today, self.filings.events(window(self.days[-2])), self.by_cik)}
+    def session_trades(self, x: Found, at: datetime) -> list[tuple[str, Decision]]:
+        """All of the session until now, by trade."""
+        t = math.floor((at - self.bell).total_seconds() / 60)
+        rules = {
+            "EV110": lambda: decide.insider_day(self.today, self.filings.events(window(self.days[-2])), self.by_cik),
+            "EV34": lambda: self._dividends(t),
+        }
+        return [(k, d) for k, rule in rules.items() for d in self._try(x, k, rule) or ()]
+
+    def _dividends(self, t: int) -> list[Decision]:
+        """EV34."""
+        return decide_events.dividends(self.days, self._news("articles"), self.names, t)
+
+    def _volume(self, n: Norm, at: datetime) -> float:
+        """Shares of the minutes over which an order at the market is spread."""
+        usual = n.adv / n.pc / 390 if at - self.bell < timedelta(minutes=AT_BELL) else 0.0
+        return MINUTES * max(usual, self.market.recent_volume(n.symbol, at))
 
     def session(self, at: datetime) -> Found:
         x, t = Found(), (at - self.bell).total_seconds() / 60
-        ds = [(k, d) for k, v in self.session_trades(at).items() for d in v if d.t <= t and not self.known(d.id)]
+        ds = [(k, d) for k, d in self.session_trades(x, at) if d.t <= t and not self.known(d.id)]
         if not ds:
             return x
         price = self.market.latest({d.symbol for _, d in ds})
@@ -171,7 +229,7 @@ class Strategy:
                 x.waits[d.id] = "no price of now" + (f", {self.market.warning}" if self.market.warning else ": a halt?")
                 continue
             try:
-                x.volume[d.symbol] = MINUTES * self.market.recent_volume(d.symbol, at)
+                x.volume[d.symbol] = self._volume(self.norm[d.symbol], at)
             except Exception as e:  # noqa: BLE001 - asked again in the next round
                 x.waits[d.id] = f"volume: {type(e).__name__}: {e}"
                 continue
@@ -181,7 +239,54 @@ class Strategy:
     # ------------------------------------------------------------------- the closing auction
 
     def closing(self, at: datetime) -> Found:
-        return Found()
+        """LW-01 and FI-13. A filing that is listed but not read yet is waited for; when the engine cannot wait any longer, it
+        takes what there is."""
+        x = Found()
+        if self.papers is None:
+            return x
+        unread, decided = self.papers.unread, []
+        for trade, rule, report in (("LW-01", self._last_word, False), ("FI-13", self._late_table, True)):
+            if (got := self._try(x, trade, rule)) is None:
+                continue
+            decided += [(trade, d) for d in got.trades]
+            if got.missing:
+                x.waits[trade] = self._why(got.missing)
+            elif n := len({c for c, r in unread if (report or not r) and c in self.owns}):
+                x.waits[trade] = f"filings of {n} companies are not read yet"
+        for trade, d in decided:
+            self._offer(x, trade, d, self._end.get(d.symbol) or math.nan)
+        return x
+
+    def _last_word(self) -> Decided:
+        """LW-01: asks for its prices itself."""
+        news, calls = self._news(), {}
+        self._read_by(decide_events.AT_CLOSE)
+        for r in self.papers.releases:
+            if self.bell - r.at <= CALLS:
+                for i in self.owns.get(r.cik, ()):
+                    calls.setdefault(i, []).append(r)
+        for _ in range(2):
+            got = decide_events.last_word(self.days, news, self.names, self.etf, calls, self._end)
+            need = {n.symbol for n in got.missing if n.what == "current"} - self._end.keys()
+            if not need:
+                break
+            for s, (p, when) in self.market.latest(need).items():
+                if not self.market.warning:
+                    self._end[s] = p if when >= self.bell else math.nan  # not traded today
+        return got
+
+    def _late_table(self) -> Decided:
+        """FI-13."""
+        self._read_by(decide_events.READ)
+        since = window(self.days[-2])
+        events = facts_reports.late_events(self.papers.reports, self.papers.releases, self.owns)
+        news = News([e for e in events if e.at > since], since, self.papers.fresh_at)
+        return Decided(decide_events.late_table(self.days, news, self.names), set())
+
+    def _read_by(self, t: int) -> None:
+        if (fresh := self.papers.fresh_at) is None or minute_known(fresh, self.today) < t:
+            raise Stale(f"releases and reports read until {fresh and fresh.astimezone(NY):%H:%M:%S}" if fresh
+                        else "releases and reports have not been read yet")  # fmt: skip
 
     def leaving(self, lots: list[Lot], at: datetime) -> set[str]:
         """No trade of today's list leaves on an event."""
@@ -193,7 +298,7 @@ class Strategy:
         """What the rules say with all that is known now, and did not say in time."""
         why = "its news or its price came too late"
         x = self._opening(LAST_OPEN, at)
-        ds = [*x.trades, *(d for v in self.session_trades(at).values() for d in v)]
+        ds = [*x.trades, *(d for _, d in self.session_trades(x, at)), *self.closing(at).trades]
         return [(d, why) for d in ds if not self.known(d.id)]
 
     # ------------------------------------------------------------------- shared steps
@@ -243,10 +348,13 @@ def start(names: Mapping[str, Norm], by_cik: Mapping[str, list[Norm]], session: 
     except Exception as e:  # noqa: BLE001 - the other trades go on
         log.exception("links")
         linked, off = None, [f"no LL25, LL21, L-04: {e}"]
-    s = Strategy(names, by_cik, session, days, market, weight, Filings(window(days[-2]), days),
-                 Stories(window(days[-3]), window(days[-2 - decide_news.REPORTED]), dict(names), dict(by_cik), days),
-                 Evenings(names.values(), days[-2]) if linked else None, linked)  # fmt: skip
-    s.remarks += off
+    tables = facts_tables.load(session)
+    paid = {} if tables.paid is None else {"paid": facts.paid_by(tables.paid)}
+    stories = Stories(window(days[-3]), window(days[-2 - decide_news.REPORTED]), dict(names), dict(by_cik), days, **paid)
+    s = Strategy(names, by_cik, session, days, market, weight, Filings(window(days[-2]), days), stories,
+                 Evenings(names.values(), days[-2]) if linked else None, linked, tables,
+                 Papers(window(days[-2]), by_cik, stories) if tables.papers else None)  # fmt: skip
+    s.remarks += [*off, *tables.remarks]
     return s
 
 

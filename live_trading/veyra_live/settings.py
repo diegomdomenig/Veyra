@@ -19,7 +19,7 @@ NY = ZoneInfo("America/New_York")
 PAPER_URL = "https://paper-api.alpaca.markets"
 MASSIVE_URL = "https://api.massive.com"
 
-ETFS = ("SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
+ETFS = ("SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY", "XBI", "XOP")
 
 
 CAPITAL = 100_000.0  # dollars the strategy works with; every size and limit below follows from it

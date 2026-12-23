@@ -49,7 +49,7 @@ from pathlib import Path
 
 import httpx
 
-from . import edgar, prices
+from . import edgar, facts, prices
 from .edgar import SEC, Absent, Sec, aside, first, near_open, why
 from .model import NewsEvent, Norm, now, session_of
 from .settings import LIVE, NY
@@ -104,6 +104,12 @@ class Article:
     seen: datetime | None = None  # when we first had it with this meaning
     first: datetime | None = None  # when we first had it at all
     channels: int | None = None  # how many; None: kept before this was counted
+    # what the headline says about a dividend or a rating (``facts.headline``)
+    dividend: str = ""
+    ratio: float | None = None
+    amount: float | None = None
+    action: int | None = None
+    level: int | None = None
 
 
 @dataclass(frozen=True)
@@ -180,6 +186,7 @@ def read_article(raw: Mapping, seen: datetime | None = None) -> Article:
         seen=seen,
         first=seen,
         channels=len(channels),
+        **facts.headline(raw),
     )
 
 
@@ -352,9 +359,9 @@ class NewsFeed:
     def __init__(self, since: datetime, norms: Mapping[str, Norm], by_cik: Mapping[str, list[Norm]],
                  sessions: Sequence[date], folder: Path = LIVE / "news",
                  fetch: Callable[[str, dict], list[dict]] = prices.pages,
-                 sec: Sec | None = None):  # fmt: skip
+                 sec: Sec | None = None, paid: facts.Paid = lambda name, at: None):  # fmt: skip
         """``since``: items published from then on count, usually the previous session's 15:59 (results
-        go back ``BACK`` further). ``norms`` and ``by_cik``: ``norms.load`` and ``norms.names_by_cik``;
+        go back ``BACK`` further). ``paid``: each name's last dividend, for the change in a new one. ``norms`` and ``by_cik``: ``norms.load`` and ``norms.names_by_cik``;
         only those names have events. ``sessions``: sorted, from before ``since`` to today."""
         if since.tzinfo is None:
             raise ValueError("since needs a time zone")
@@ -362,7 +369,7 @@ class NewsFeed:
         self._names = {n.ticker: n.security_id for n in norms.values() if n.ticker}
         self._ciks = {c: [n.security_id for n in x] for c, x in by_cik.items()}
         self._own = {n.cik for n in norms.values() if n.cik}
-        self._fetch, self._sec = fetch, sec or edgar.shared()
+        self._fetch, self._sec, self._paid = fetch, sec or edgar.shared(), paid
         self._jobs: dict[str, Future] = {}
         self._good: dict[str, datetime] = {}  # by source, when the last complete reading was asked for
         self._failing: dict[str, str] = {}
@@ -463,12 +470,17 @@ class NewsFeed:
         a, f, r = (self._items[k].values() for k in ("articles", "filings", "earnings"))
         x = article_events(a, who) + filing_events(f, self._ciks, self._own)
         x += release_events(r, f, who, self._ciks)
+        x += facts.dividend_events(a, who, self._paid) + facts.coverage_events(a, who)
         return [e for e in once((e for e in x if e.at <= at), self.sessions) if e.at >= lo]
 
     def revised(self) -> set[str]:
         """Refs of the articles changed more than 30 minutes after publication: research would not have
         traded on them. Ask at the end of the day, to mark the trades that were."""
         return {str(a.id) for a in self._items["articles"].values() if a.updated - a.at > REVISED}
+
+    def results(self) -> list[Filing]:
+        """The 8-Ks with results, one line for each filer."""
+        return [f for f in self._items["filings"].values() if f.form == "8-K" and RESULTS in f.items]
 
     @property
     def fresh_at(self) -> datetime | None:

@@ -22,7 +22,9 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import pickle
 import random
+import re
 import sys
 import tempfile
 import time
@@ -38,10 +40,11 @@ from types import SimpleNamespace
 import numpy as np
 import polars as pl
 
-from . import engine, guard, model, outbox, replay, replay_peers
+from . import engine, facts, facts_store, guard, model, outbox, replay, replay_facts, replay_peers
 from .broker import CLOSE, MARKET, OPEN, Asset, BrokerError, Order, Rejected, State, Unknown, Unsent
 from .decide_news import SSR
 from .engine import Engine
+from .facts_tables import Tables
 from .guard import Guard
 from .journal import Journal
 from .links import Links, grouped
@@ -49,12 +52,13 @@ from .market import Market
 from .model import Norm
 from .outbox import AT_ONCE, Outbox
 from .prices import OpeningPrice
-from .settings import ETFS, NY, Limits, Sizing
+from .settings import ETFS, LIVE, NY, Limits, Sizing
 from .sim import Sim
 from .strategy import Strategy
 
 EVERY = 5.0  # seconds between rounds, as live
 FILED, WRITTEN = timedelta(seconds=40), timedelta(seconds=5)  # until a filing, an article is with us
+READ = timedelta(seconds=90)  # and until a release or a report is read
 NOW = [datetime(2012, 1, 1, tzinfo=NY)]  # the virtual time
 
 
@@ -75,8 +79,29 @@ class Feed:
     def fresh_at(self) -> datetime:
         return NOW[0] - self._lag
 
+    def fresh(self, source: str) -> datetime:
+        return self.fresh_at
+
     def events(self, since: datetime | None = None) -> list:
         return [e for e in self._events if (not since or getattr(e, self._at) > since) and getattr(e, self._at) <= self.fresh_at]
+
+    def check(self, at: datetime) -> str:
+        return ""
+
+    def close(self) -> None: ...
+
+
+class Papers:
+    """The releases and reports that are read by now."""
+
+    unread = frozenset()
+
+    def __init__(self, releases: list, reports: list) -> None:
+        self._releases, self._reports = releases, reports
+
+    fresh_at = property(lambda s: NOW[0] - READ)
+    releases = property(lambda s: [r for r in s._releases if r.at <= s.fresh_at])
+    reports = property(lambda s: [r for r in s._reports if r.at <= s.fresh_at])
 
     def check(self, at: datetime) -> str:
         return ""
@@ -142,9 +167,9 @@ class Day:
     """All that the program is given for one session."""
 
     def __init__(self, y: replay.Year, s: date, m, last: dict, evening: dict, insiders: tuple, stories: list,
-                 weight: dict[str, float]) -> None:  # fmt: skip
+                 tables: Tables, papers: Papers, weight: dict[str, float]) -> None:  # fmt: skip
         etf = {n.security_id: replace(n, symbol=t, ticker=t) for t, n in y.etf[s].items()}
-        self.y, self.s, self.weight, self.links = y, s, weight, m.links
+        self.y, self.s, self.weight, self.links, self.tables, self.papers = y, s, weight, m.links, tables, papers
         self.names = {k: n for k, n in m.names.items() if k not in etf} | etf
         by_cik, bought = insiders
         self.by_cik = {c: [n for n in x if n.security_id in self.names] for c, x in by_cik.items()}
@@ -161,11 +186,22 @@ class Day:
         j.db.execute("pragma synchronous=off")  # no power cuts here
         days = [d for d in cal if d <= self.s]
         rules = Strategy(self.names, self.by_cik, self.s, days, self.market, self.weight, self.filings, self.stories,
-                         SimpleNamespace(of=lambda close: self.evening, close=lambda: None), self.links)  # fmt: skip
+                         SimpleNamespace(of=lambda close: self.evening, close=lambda: None), self.links, self.tables, self.papers)  # fmt: skip
         limits = Limits(how.capital)
         g = Guard(sim, limits)
         return Engine(g, j, rules, self.market, {n.symbol: n for n in self.names.values()}, self.s, cal, said.append,
                       Sizing(how.capital), limits, outbox=Lanes(g, how.latency, limits))  # fmt: skip
+
+
+def filings(first: date, last: date) -> tuple[list, list]:
+    """Research's releases and reports as the live store keeps them. Reading them all takes minutes, so they are kept."""
+    kept = LIVE / "replay_events" / "papers.pickle"  # our own file
+    if not kept.exists():
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_bytes(pickle.dumps((replay_facts.releases(), replay_facts.reports())))
+    a, z = ny(first, 0), ny(last, 23)
+    return tuple([r for r in x if a - back <= r.at <= z] for x, back in zip(
+        pickle.loads(kept.read_bytes()), (facts_store.RELEASES, facts_store.REPORTS), strict=True))  # fmt: skip
 
 
 def days(first: date, n: int, text: str = "tnic3") -> Iterator[Day]:
@@ -173,18 +209,30 @@ def days(first: date, n: int, text: str = "tnic3") -> Iterator[Day]:
     y, cal = replay.Year(first.year), replay_peers.calendar()
     todo = [s for s in y.sessions if s >= first][:n]
     a = cal.index(todo[0])
-    ev = replay_peers.events(max(cal[max(a - 7, 0)], date(replay.FIRST, 1, 1)), todo[-1])
+    from_ = max(cal[max(a - 7, 0)], date(replay.FIRST, 1, 1))
+    told = [e for y_ in (first.year - 1, first.year) for e in replay_facts.articles(y_)]
+    told_at, who = [e.at for e in told], replay_facts.who
+    near = [e for e in told if ny(from_, 0) <= e.at <= ny(todo[-1], 23)]
+    ev = replay_peers.events(from_, todo[-1]) + [e for e in replay.news_events(from_, todo[-1]) if e.kind not in replay_peers.OWN]
+    ev += facts.dividend_events(near, who, replay_facts.paid()) + facts.coverage_events(near, who)
+    ev.sort(key=lambda e: e.at)
     at = [e.at for e in ev]
+    papers = filings(todo[0], todo[-1])
     buys, ciks = replay.insider_inputs(y)
     known, px = replay_peers.lists(first.year, text), replay_peers.Prices(y)
-    mcap = pl.scan_parquet(replay.R3 / "days" / f"{first.year}.parquet").select("date", "security_id", "mcap").collect()
-    table = y.table.join(mcap, on=["date", "security_id"]).partition_by("date", as_dict=True)
+    more = pl.scan_parquet([p for k in (first.year - 1, first.year) if (p := replay.R3 / "days" / f"{k}.parquet").exists()])
+    usual = pl.col("close_vol").shift(1).rolling_median(20, min_samples=10).over("security_id", order_by="date")
+    more = more.select("date", "security_id", "mcap", close_vol20=usual).filter(pl.col("date") >= first).collect()
+    table = y.table.join(more, on=["date", "security_id"]).partition_by("date", as_dict=True)
     for i, s in enumerate(todo, a):
-        names = {r["security_id"]: replace(replay.norm(r), mcap=math.nan if r["mcap"] is None else r["mcap"])
+        names = {r["security_id"]: replace(replay.norm(r), **{k: math.nan if r[k] is None else r[k] for k in ("mcap", "close_vol20")})
                  for r in table[(s,)].iter_rows(named=True)}  # fmt: skip
         m = SimpleNamespace(names=names, links=Links(s, *grouped(known.rows(s))))
         near = ev[bisect_left(at, ny(cal[max(i - 7, 0)], 12)) : bisect_left(at, ny(s, 20))]
-        yield Day(y, s, m, *px.of(s), (ciks[s], buys[s]), near, {})
+        back = cal[max(i - facts.BACK - 1, 0) : i + 1]
+        had = facts.brokers(told[bisect_left(told_at, ny(back[0], 12)) : bisect_left(told_at, ny(s, 0))], who, back) if len(back) > facts.BACK + 1 else None
+        tables = Tables(replay_facts.pins(y, s), had, papers=True)
+        yield Day(y, s, m, *px.of(s), (ciks[s], buys[s]), near, tables, Papers(*papers), {})
 
 
 # --------------------------------------------------------------------------- the broker
@@ -367,9 +415,13 @@ def session(day: Day, sim: Flaky, path: Path, cal: dict, how: argparse.Namespace
             wrong.append(f"missed: {[r['id'] for r in j._all('select id from decisions where session=? and status=?', s.isoformat(), 'missed')][:5]}")
         if n := sum(o["status"] == "rejected" for o in opening):
             wrong.append(f"{n} of {len(opening)} opening orders were not sent in time or refused")
+    trades = Counter(r["trade"] for r in j._all(
+        "select trade from decisions where session=? and status='traded'", s.isoformat()))  # fmt: skip
+    skips = Counter(f"{r['trade']}: {re.sub(r'[(].*', '', r['why']).strip()}" for r in j._all(
+        "select trade, why from decisions where session=? and status='skipped'", s.isoformat()))  # fmt: skip
     sent = [datetime.fromisoformat(x.submitted) for x in sim.all.values() if x.kind == OPEN and x.submitted[:10] == str(s)]
     kinds = Counter(x.split(":")[0][:50] for x in said) if not how.chaos else {}
-    line = (f"{s} {dict(status)}, {len(opening)} opening orders"
+    line = (f"{s} {dict(status)} {dict(sorted(trades.items()))}, skipped {dict(skips.most_common(8))}, {len(opening)} opening orders"
             + (f" from {min(sent):%H:%M:%S} to {max(sent):%H:%M:%S}" if sent else "") + f", {len(j.orders(s))} in all, {len(lost)} too late, "
             f"{len(held)} positions left, {starts} starts, {len(said)} alerts {dict(kinds) or ''}, slowest round {slow[1] * 1000:.0f} ms "
             f"before the open, {slow[0] * 1000:.0f} ms after")  # fmt: skip

@@ -86,21 +86,31 @@ def dividends(days: Sequence[date], news: News, names: Mapping[str, Norm], at: i
     ]  # fmt: skip
 
 
-def coverage(days: Sequence[date], news: News, names: Mapping[str, Norm],
-             brokers: Mapping[str, Collection[str]]) -> list[Decision]:  # fmt: skip
+def coverage(days: Sequence[date], news: News, names: Mapping[str, Norm], brokers: Mapping[str, Collection[str]],
+             until: int = LAST_OPEN) -> list[Decision]:  # fmt: skip
     """EV129 at 09:25: short where a broker began coverage at hold or sell since the previous close, if at most
     three brokers had said anything on it in the 252 sessions before (``brokers``, by security) and this one began
     on at most three of ``names`` since that close. Only ``names`` count there, members or not: a stock
-    outside the universe does not make a batch, as in research."""
-    new = [q for q in _known(days, news, LAST_OPEN) if q[1].kind == "coverage" and q[1].security_id in names]
+    outside the universe does not make a batch, as in research.
+
+    ``until``: the minute by which an item has to be known. Coverage known after 09:25 counts too, for names that had none
+    by then. It can make a batch of a broker's earlier ones, but what was decided at 09:25 stays: it is in the auction."""
+    new = [q for q in _known(days, news, until) if q[1].kind == "coverage" and q[1].security_id in names]
     new.sort(key=lambda q: (q[0], int(q[1].ref)))
-    n_by = Counter(e.tag for _, e in new)
+
+    def few(told: list[tuple[int, NewsEvent]]) -> list[tuple[Norm, int, NewsEvent]]:
+        n_by = Counter(e.tag for _, e in told)
+        return _first((q for q in told if n_by[q[1].tag] <= FEW), names, SMALL)
+
+    first = few([q for q in new if q[0] <= LAST_OPEN])
+    done = {n.security_id for n, _, _ in first}
     out = []
-    for n, _, e in _first((q for q in new if n_by[q[1].tag] <= FEW), names, SMALL):
+    for n, t, e in first + [q for q in few(new) if q[1] > LAST_OPEN and q[0].security_id not in done]:
         had = len(brokers.get(n.security_id, ()))
         if had <= FEW and e.flag and e.side <= 0:
-            out.append(Decision("EV129", n.security_id, n.symbol, days[-1], -1, LAST_OPEN, "open", n.sector or "SPY",
-                                EV129, _of(e, level=e.side, brokers=had, edge=EDGE["EV129"])))  # fmt: skip
+            late = {"late": True} if t > LAST_OPEN else {}
+            out.append(Decision("EV129", n.security_id, n.symbol, days[-1], -1, max(t, LAST_OPEN), "open", n.sector or "SPY",
+                                EV129, _of(e, level=e.side, brokers=had, edge=EDGE["EV129"], **late)))  # fmt: skip
     return out
 
 

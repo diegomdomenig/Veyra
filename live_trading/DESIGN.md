@@ -5,31 +5,71 @@
 `HANDOFF.md` says what to build and why. This file says how the parts fit. The rules of its sections 8 and 9
 apply to all of it.
 
+## How a round goes
+
+`run.py` starts the parts and calls `Engine.step` every five seconds. A round is always the same:
+
+1. Read the broker's orders and positions, once.
+2. Ask the strategy what it has decided. It gives the same answer until news arrive, so asking twice does no harm.
+3. A new decision gets its dollars (`size.py`) and becomes *lots*, each wanting so many shares until a certain moment.
+4. For every stock, set what the lots want against what they have. The difference is one order (`plan.py`).
+5. The hedge funds follow the stocks that are really held.
+6. Write the orders down, then hand them to the sender's threads (`outbox.py`), the most valuable first.
+
+Nothing is remembered between two rounds except in the journal. A restart at any minute goes on from there.
+
 ## Parts (`live_trading/veyra_live/`)
+
+**Rules: pure functions, compared with research trade by trade**
 
 | File | Job |
 |---|---|
-| `settings.py` | Paths, sizes, hard limits, clock times. Knows only the paper address |
-| `model.py` | The types the parts exchange; event time to session minute |
-| `decide.py` | The insider rules (EV111, EV110) as pure functions |
-| `edgar.py` | New Form 4 filings from EDGAR → `InsiderBuy` |
-| `news.py` | Benzinga articles, 8-Ks and results times → `NewsEvent` |
-| `decide_news.py` | The news rules (EV122, EV39, EV12, LL58) as pure functions |
-| `norms.py` | Daily norms of the universe and ETFs → `Norm`, one file per session |
-| `prices.py` | Live prices from Massive |
-| `early.py` | The first 15 minutes of a session from trades and minute bars, for LL58 and EV12 |
-| `desk.py` | Runs the news rules during the session and fetches what they ask for |
-| `broker.py` | The broker interface and its Alpaca version. Nothing else talks to the broker |
-| `guard.py` | Hard limits and the kill switch, around the broker |
-| `journal.py` | SQLite record of decisions, lots, orders and fills; state after a restart comes from it |
-| `sim.py` | A simulated broker, for shadow days, tests and rehearsals |
-| `engine.py` | One round of the loop: what is due now, in which order |
-| `__main__.py` | The commands (`python -m veyra_live --help`); a round every 5 seconds |
-| `report.py` | The page about a session, in `data/live/{shadow,paper}/reports/` |
-| `timing.py` | How far our clock is off |
-| `replay.py` | Runs the rules on 2012-2021 and compares with the research engine's trades |
-| `rehearse.py` | Whole past sessions of 2012-2021 through the real loop, with failures on purpose |
-| `probe.py` | Connection and order-type tests (handoff steps 1 and 2) |
+| `decide.py` | Insider purchases: EV111, EV110 |
+| `decide_news.py` | Results and calls: EV39 |
+| `decide_peers.py` | Linked companies: LL25, LL21, L-04 |
+| `decide_events.py` | EV34, EV129, UD-03, LW-01, FI-13 |
+| `strategy.py` | Joins feeds, norms, links and prices to the rules; one that lacks something does not hold up the others |
+
+**Data**
+
+| File | Job |
+|---|---|
+| `edgar.py`, `news.py` | New Form 4 filings; articles, 8-Ks and results times |
+| `feeds.py` | Runs both in threads; the loop sees the last complete picture and never waits |
+| `prices.py`, `market.py` | Massive's prices; one call for the opening, the whole market in one request |
+| `evening.py` | After-hours moves of the 300 largest names, for LL21 |
+| `early.py` | How a name opened at its listing exchange, for LD-12 and SH-02 (not used yet) |
+| `facts*.py` | Dividends and coverage from articles; pinned bid targets; releases, calls and reports from EDGAR |
+| `norms.py` | Once a day: universe, volatility, normal volumes, closes → `Norm` |
+| `build_links.py`, `links.py` | Once a day: which companies are linked; reading and checking that table |
+| `weights.py` | Once a quarter: the weights of the trades |
+
+**Orders**
+
+| File | Job |
+|---|---|
+| `engine.py`, `plan.py`, `size.py` | The round, the difference to be ordered, the dollars |
+| `outbox.py` | Sends in several threads within Alpaca's requests of a minute |
+| `guard.py` | Hard limits and the kill switch. Every order passes here |
+| `broker.py`, `sim.py` | Alpaca, and a simulated broker for shadow days, tests and rehearsals |
+| `journal.py` | SQLite record of decisions, lots, orders and fills. `VERSION` rises when a table changes |
+
+**The day**
+
+| File | Job |
+|---|---|
+| `__main__.py` | The commands |
+| `supervise.py` | `start`, `watch`, `prepare`: keep the session alive, build the norms |
+| `run.py` | The session itself |
+| `sessions.py`, `timing.py` | Our own calendar beside the broker's; whether the PC's clock is right |
+| `hands.py` | `status`, `kill`, `adopt`, `release` |
+| `alerts.py`, `report.py`, `backup.py` | Messages, the page about a session, copies of the journal |
+| `freeze.py` | A fixed copy of research's code and tables for the norms |
+| `settings.py`, `model.py` | Paths, sizes, limits, clock times; the types the parts exchange |
+
+**Checks:** `replay.py`, `replay_peers.py`, `replay_events.py`, `replay_facts.py` and `replay_size.py` compare decisions
+and sizes with research on 2012-2021. `rehearse.py` runs whole past sessions through the real strategy, engine, guard and
+sender. `probe.py` tests the connection with one-share orders.
 
 ## Principles
 
@@ -43,7 +83,13 @@ apply to all of it.
 - **Orders are written down before they are sent,** under an id that follows from the decision. After a
   timeout or a restart the order is looked up by that id.
 - **Lots and orders:** a *lot* is one exit of one decision (EV110 has two). An *order* is one symbol at one
-  moment and may serve several lots; its fills are shared out. Hedges are one net order per ETF and moment.
+  moment and may serve several lots; its fills are shared out. If one lot buys what another sells, the shares change
+  hands in our book and no order is sent. Hedges are one net order per ETF.
+- **Alpaca holds one position per stock.** It refuses an order while an opposite one is open, and one that would go
+  through zero. At the close a reversal is therefore two orders: the first at the market at 15:43, the rest in the auction.
+- **The clock before the opening:** decisions from 09:25:10 with the last prices before 09:25, which are then kept.
+  News published by 09:27:00 still counts, at the price of that moment, and is marked `late`, since research has no such
+  trades. The last decision is made at 09:27:40 and the last order leaves at 09:27:52; Alpaca refuses them from 09:28.
 - **Times** are aware datetimes in UTC, shown in New York time.
 - **Getting out never waits.** Exits need no price, no norms, no clock check and no working news feed, and pass every
   dollar limit; they never sell more than the broker says we hold. Whatever is broken stops *new* trades only.
@@ -63,7 +109,11 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 
 | Command | When |
 |---|---|
-| `watch` | By 09:00 New York time on a session. Copies the program to `data/live/code/` and runs that copy, so that edits here do not reach a running session; builds the day's norms, runs the session (by 09:05 with or without new norms), starts it again if it stops or hangs, writes the report after the close. Without `--orders` nothing goes to Alpaca (shadow day); `--news` adds EV122, EV39, EV12 and LL58 |
+| `start` | For Windows' task scheduler, every few minutes: starts `watch` without a window if there is a session and it is not running. The commands to register it are in `supervise.py`; not registered yet |
+| `watch` | By 09:00 New York time. Copies the program to `data/live/code/` and runs that copy, so that edits here do not reach a running session; builds the norms, runs the session, starts it again if it stops or hangs. Without `--orders` nothing goes to Alpaca (shadow day) |
+| `prepare` | In the evening after 20:30: the norms of the next session, in case the morning's cannot be built |
+| `weights` | After each quarter's new weights in research |
+| `freeze-research` | After a change in research's code that the norms should follow; says what differs first |
 | `status` | Any time: positions and open orders, ours and the broker's |
 | `kill`, `kill --flatten` | Cancel everything and refuse new orders; the second also closes all positions. Watches for about 15 s that nothing arrives late |
 | `adopt` | After closing something by hand at the broker, or a merger: our book follows the broker. Refused while orders are open |
@@ -72,16 +122,17 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 
 - The PC must stay awake with the lid open and the network on. `watch` keeps Windows from sleeping, not a closed lid
   or an update from restarting it. After a restart run `watch` again: the state is in the journal.
-- Alerts go to the log and the report; with `NTFY_TOPIC` in `.env` also to a phone (ntfy.sh). A message at the
-  end of each day says that it is done; if it does not come, look.
+- Alerts go to the log and the report; with `NTFY_TOPIC` in `.env` also to a phone (ntfy.sh). Two messages must come every
+  session: "ready" at 09:10 and "done" after the close. If one is missing, look: a PC without power or network cannot say so.
 - If positions and book differ, nothing new is opened until they agree; the report and `status` show the difference.
-- Splits during a hold are handled. Mergers, spinoffs and ticker changes need `adopt`.
+- A name with an unclear split or a spinoff is not traded that day. Splits during a hold are handled. Mergers, spinoffs and ticker changes need `adopt`.
 - One reader at a time per feed: do not run `python -m veyra_live.news` or `.edgar` next to `watch`.
 
 ## Before changing anything
 
 ```
-.venv-live/Scripts/python -m pytest live_trading/tests -q -p no:cacheprovider      # from the repository's root
-../.venv-live/Scripts/python -m veyra_live.replay [--rule news]                    # the rules against research
-../.venv-live/Scripts/python -m veyra_live.rehearse --news --from 2018-02-05 --chaos 0.1 --seed 3
+.venv-live/Scripts/python -m pytest live_trading/tests -q -p no:cacheprovider       # from the repository's root
+uv run --no-sync python -X utf8 -m veyra_live.replay                                # from here on in live_trading/
+uv run --no-sync python -X utf8 -m veyra_live.replay_size
+uv run --no-sync python -X utf8 -m veyra_live.rehearse --from 2018-02-05 --sessions 2 --chaos --seed 3
 ```

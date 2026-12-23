@@ -59,6 +59,7 @@ class Found:
     price: dict[str, float] = field(default_factory=dict)  # by symbol, for the size of an order
     volume: dict[str, float] = field(default_factory=dict)  # by symbol: normal shares of the auction or of the minutes
     skipped: list[tuple[Decision, str]] = field(default_factory=list)  # decided, and then not to be traded
+    later: list[Decision] = field(default_factory=list)  # decided too, but bought after the bell: their share of the money is kept
 
 
 class Rules(Protocol):
@@ -406,8 +407,10 @@ class Engine:
                                   size.wanted(self.size, n.sigma, e.share, self.rules.weight.get(e.label, 1.0)),
                                   self.size.fills if d.limit else 1.0) for e in d.exits]  # fmt: skip
         room = self.size.capital * (1 + (self.size.late if late else 0.0)) - sum(held.values())
+        asks += [size.Ask(f"{d.id}/{e.label}", d.symbol, d.side, size.wanted(self.size, self.norm[d.symbol].sigma, e.share,
+                          self.rules.weight.get(e.label, 1.0))) for d in x.later if not self.j.known(d.id) for e in d.exits]  # fmt: skip
         want = {a.lot: a.dollars for a in asks}
-        power = self._power(lots, asks, {d.id: d.ratio for d in ds})
+        power = self._power(lots, asks, {d.id: d.ratio for d in [*ds, *x.later]})
         if power < min(room, sum(want.values())):
             self.say(f"the broker's buying power is enough for ${power:,.0f} of new stock only, not ${room:,.0f}", "power")
         got = size.shared(asks, held, min(room, power), self.size.name)

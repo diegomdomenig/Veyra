@@ -65,7 +65,9 @@ class World:
         return Found(ds, dict(self.waits), {d.symbol: self.px[d.symbol] for d in ds}, {d.symbol: self.vol for d in ds})
 
     def opening(self, at):
-        return self._found("open")
+        x = self._found("open")
+        x.later = [d for d in self._found("market").trades if d.t < 0]
+        return x
 
     def session(self, at):
         x = self._found("market")

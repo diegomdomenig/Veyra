@@ -23,9 +23,9 @@ from .hands import journal
 from .journal import Journal
 from .market import Market
 from .model import now
-from .settings import KILL, LIMITS, NY
+from .settings import KILL, LIMITS, LIVE, NY
 from .sim import Sim
-from .supervise import PORT, awake, folder, hold
+from .supervise import EXTRAS, PORT, awake, folder, hold
 
 log = logging.getLogger("veyra_live")
 
@@ -34,6 +34,8 @@ SETTLE = timedelta(seconds=60)  # after the start the feeds need a moment
 AFTER = timedelta(minutes=20)  # the session ends for us this long after the close
 READY = clock(9, 10)  # New York time: the message that all is there, or what is not
 SWAP_UNTIL = clock(9, 24)  # norms that come later are for a session that has none
+EXTRAS_IN = (clock(4), clock(9, 20)), (clock(9, 45), clock(15))  # when links and tables that came late are taken up,
+EXTRAS_ALL = clock(9, 15)  # until then only when all are there: the feeds begin anew each time
 ASK = 6  # times the broker is asked for its calendar before ours has to do
 
 
@@ -174,7 +176,7 @@ class Session:
         except Exception as e:  # noqa: BLE001
             log.exception("norms")
             why = f"no norms for today ({type(e).__name__})"
-        self.fresh = bool(x) and norms.fresh(self.today)
+        self.fresh, self.extras = bool(x) and norms.fresh(self.today), self._extras()
         m = Market(x)
         b = guard.Guard(Sim(m.price, self.cal, now, self.j, known) if self.shadow else self.real)
         by = {n.symbol: n for n in x.values() if n.symbol}
@@ -202,12 +204,21 @@ class Session:
         return e
 
     def newer(self, e: Engine) -> bool:
-        """There are better norms than those in use, and it is a good moment to take them."""
+        """There are better norms, links or tables than those in use, and it is a good moment to take them."""
         if len(e.out):  # orders on their way belong to this engine
             return False
         if "norms" in e.halts:
             return norms.built(self.today) is not None
-        return not self.fresh and now().astimezone(NY).time() < SWAP_UNTIL and norms.fresh(self.today)
+        t = now().astimezone(NY).time()
+        if not self.fresh and t < SWAP_UNTIL and norms.fresh(self.today):
+            return True
+        there = self._extras()
+        return (there > self.extras and any(a <= t < b for a, b in EXTRAS_IN)
+                and (len(there) == len(EXTRAS) or t >= EXTRAS_ALL))  # fmt: skip
+
+    def _extras(self) -> set[str]:
+        """The links and tables of today that are built."""
+        return {name for name, _, file, _ in EXTRAS if (LIVE / file.format(self.today)).exists()}
 
     # ------------------------------------------------------------------- the day
 

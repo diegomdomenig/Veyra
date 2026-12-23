@@ -1,4 +1,4 @@
-"""The two live feeds, each in a thread of its own: a slow answer there must not hold up orders. The loop sees the last
+"""The live feeds, each in a thread of its own: a slow answer there must not hold up orders. The loop sees the last
 complete picture only.
 
 The loop calls ``check`` in every round. It never waits. It says what is wrong, and it replaces a thread that is
@@ -11,19 +11,25 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
-from datetime import date, datetime
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime
+
+import httpx
 
 from .edgar import Form4Feed, near_open
+from .facts_reports import FORMS
+from .facts_store import TRIES, FilingFacts
 from .model import InsiderBuy, NewsEvent, Norm, now
-from .news import SOURCES, NewsFeed
+from .news import SOURCES, Filing, NewsFeed
 from .settings import NY
 
 log = logging.getLogger(__name__)
 
 POLL = 15, 3  # seconds from one look at EDGAR to the next; the second number is for 09:20 to 09:28
 POLL_NEWS = 5, 1  # and at the news
+POLL_PAPERS = 20, 20  # and for releases and reports, which are not read near the open
+REPORTS_EVERY = 60  # seconds between two looks at EDGAR's lists of 10-Qs and 10-Ks
 PENDING = 3  # filings listed but not downloaded: with more than this the picture is not complete
 AGED = 60  # seconds without a complete picture that are logged,
 OLD = 180, 45  # and those that are told
@@ -41,6 +47,7 @@ class Picture:
     notes: Mapping[str, str] = field(default_factory=dict)  # to be told once each
     failing: str = ""  # why it could not be read the last time
     revised: frozenset[str] = frozenset()
+    filings: tuple[Filing, ...] = ()  # 8-Ks with results
     delay: float = math.nan
 
 
@@ -172,10 +179,11 @@ class Stories(Feed):
 
     name, every, sources = "news", POLL_NEWS, SOURCES
 
-    def __init__(self, since: datetime, back: datetime, names: dict[str, Norm], by_cik: dict, days: list[date]) -> None:
-        """``back``: results are kept from here on, everything else from ``since``."""
+    def __init__(self, since: datetime, back: datetime, names: dict[str, Norm], by_cik: dict, days: list[date],
+                 **more) -> None:  # fmt: skip
+        """``back``: results are kept from here on, everything else from ``since``. ``more``: for ``NewsFeed``."""
         self._back = back
-        self._make = lambda: NewsFeed(since, names, by_cik, days)
+        self._make = lambda: NewsFeed(since, names, by_cik, days, **more)
         super().__init__()
 
     def _look(self, f: NewsFeed, old: Picture) -> Picture:
@@ -195,10 +203,14 @@ class Stories(Feed):
         if h.late:
             notes[_about("late", h.late)] = f"{h.late} articles reached us more than 5 minutes after their time"
         return Picture(f.events(self._back), fresh, "; ".join(filter(None, [*told, h.refused])), notes,
-                       ", ".join(f"{k}: {v}" for k, v in h.failing.items()), frozenset(f.revised()), h.delay)  # fmt: skip
+                       ", ".join(f"{k}: {v}" for k, v in h.failing.items()), frozenset(f.revised()), tuple(f.results()), h.delay)  # fmt: skip
 
     def events(self, since: datetime | None = None) -> list[NewsEvent]:
         return [e for e in self._reader.picture.events if since is None or e.at > since]
+
+    def filings(self) -> tuple[Filing, ...]:
+        """The 8-Ks with results."""
+        return self._reader.picture.filings
 
     def revised(self) -> set[str]:
         return set(self._reader.picture.revised)
@@ -206,6 +218,73 @@ class Stories(Feed):
     @property
     def delay(self) -> float:
         return self._reader.picture.delay
+
+
+class Papers(Feed):
+    """What stands in results releases and quarterly reports: ``releases``, ``reports``, and ``unread``, the companies with
+    a filing of today that is listed but not read yet. The releases are those on the news feed's list of 8-Ks."""
+
+    name, every, sources = "releases and reports", POLL_PAPERS, ("papers",)
+
+    def __init__(self, since: datetime, ciks: Collection[str], stories: Stories) -> None:
+        self._since, self._stories, self._listed = since, stories, -math.inf
+        self._make = lambda: _Papers(ciks)
+        super().__init__()
+
+    def _look(self, f: _Papers, old: Picture) -> Picture:
+        until, fresh = self._stories.fresh("filings"), dict(old.fresh)
+        if near_open(now()) or until is None:  # EDGAR's requests are for the insiders then
+            return replace(old, fresh=fresh | ({"papers": now()} if fresh else {}))
+        at, failing = now(), ""
+        f.note(self._stories.filings())
+        if time.monotonic() - self._listed >= REPORTS_EVERY:
+            try:
+                f.note_reports(self._since)
+                self._listed = time.monotonic()
+            except (httpx.HTTPError, ValueError) as e:
+                at, failing = fresh.get("papers", self._born), f"{type(e).__name__}: {e}"
+                log.warning("list of reports: %s", failing)
+        f.poll(15.0)
+        fresh["papers"] = min(at, until)
+        return Picture([f.releases(), f.reports(), f.unread(self._since)], fresh, "", {}, failing)
+
+    def _part(self, i: int, none):
+        x = self._reader.picture.events
+        return x[i] if x else none
+
+    releases = property(lambda s: s._part(0, []))
+    reports = property(lambda s: s._part(1, []))
+    unread = property(lambda s: s._part(2, frozenset()))
+
+
+class _Papers(FilingFacts):
+    """``FilingFacts`` as ``Reader`` wants a feed."""
+
+    moved = 0.0
+    dropped = False
+
+    def __enter__(self) -> _Papers:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def drop(self) -> None:
+        self.dropped = True
+
+    def _read(self, accn: str, cik: str, form: str, at: datetime):
+        if self.dropped:
+            raise RuntimeError("this feed was replaced")
+        try:
+            return super()._read(accn, cik, form, at)
+        finally:
+            self.moved = time.monotonic()
+
+    def unread(self, since: datetime) -> frozenset[tuple[str, bool]]:
+        """(CIK, is it a report) of what was filed since then and is still to be read."""
+        x = self._db.execute("SELECT cik, form FROM filings WHERE facts IS NULL AND at >= ? AND tries < ?",
+                             (since.astimezone(UTC).isoformat(), TRIES))  # fmt: skip
+        return frozenset((c, f in FORMS) for c, f in x)
 
 
 def _back(fresh: dict[str, datetime], source: str, to: datetime) -> None:

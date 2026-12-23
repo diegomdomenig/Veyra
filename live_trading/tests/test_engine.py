@@ -6,13 +6,12 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from world import D, DAYS, NORMS, SESSIONS, World, ny, trade
-
 from veyra_live import guard
 from veyra_live.broker import CLOSE, MARKET, OPEN, Asset, Rejected, Unknown, Unsent
 from veyra_live.journal import CROSS, Journal, share_out
 from veyra_live.model import LAST_OPEN, Exit
 from veyra_live.settings import Limits, Sizing
+from world import DAYS, NORMS, PX, SESSIONS, D, World, ny, trade
 
 IN3 = (Exit("X", 1.0, 3),)
 NEXT_OPEN = (Exit("X", 1.0, 1, LAST_OPEN),)
@@ -133,6 +132,18 @@ def test_when_the_money_is_used_up_all_orders_of_a_moment_shrink_alike(w):
     w.run(ny(D, 9, 25), ny(D, 9, 26))
     by = {o["symbol"]: o["qty"] * NORMS[o["symbol"]].ref for o in w.journal.orders(D)}
     assert max(by.values()) <= 1_000 * 1.2  # 5% of the capital a name
+
+
+def test_what_is_bought_after_the_bell_keeps_its_share_of_the_money(w):
+    class Large(Sizing):  # four of these want more than there is
+        unit = property(lambda s: 0.4 * s.capital)
+        name = property(lambda s: 0.5 * s.capital)
+
+    w.sizing, w.limits = Large(capital=20_000.0), Limits(1e6)
+    w.trades = [*(trade(s) for s in ("AAA", "BBB", "CCC")), trade("DDD", entry="market")]
+    w.engine()
+    w.run(ny(D, 9, 25), ny(D, 9, 32))
+    assert {s: round(n * PX[s], -3) for s, n in w.held.items() if s != "XLF"} == dict.fromkeys(("AAA", "BBB", "CCC", "DDD"), 5_000)
 
 
 def test_limits_scale_with_the_capital(w):

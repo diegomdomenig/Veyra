@@ -32,6 +32,7 @@ import gzip
 import json
 import logging
 import math
+import os
 import re
 import sqlite3
 import threading
@@ -360,10 +361,10 @@ _sharing = threading.Lock()
 
 
 def shared() -> Sec:
-    """The ``Sec`` of this program."""
+    """The ``Sec`` of this program. ``VEYRA_SEC_RPS``: a lower limit for a program that runs beside another one."""
     with _sharing:
         if not _shared:
-            _shared.append(Sec())
+            _shared.append(Sec(rps=float(os.environ.get("VEYRA_SEC_RPS") or MAX_RPS)))
         return _shared[0]
 
 

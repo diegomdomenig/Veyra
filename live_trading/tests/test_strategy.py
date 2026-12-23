@@ -2,6 +2,7 @@
 
 import math
 import sys
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from veyra_live import strategy as S  # noqa: E402
 from veyra_live.decide_peers import Evening  # noqa: E402
+from veyra_live.facts_pinned import Pin  # noqa: E402
+from veyra_live.facts_tables import Tables  # noqa: E402
 from veyra_live.links import Link, Links  # noqa: E402
 from veyra_live.market import Stale  # noqa: E402
 from veyra_live.model import InsiderBuy, NewsEvent, Norm  # noqa: E402
@@ -42,6 +45,9 @@ class Feed:
     def events(self, since=None):
         at = "accepted" if self.all and isinstance(self.all[0], InsiderBuy) else "at"
         return [e for e in self.all if since is None or getattr(e, at) > since]
+
+    def fresh(self, source):
+        return self.fresh_at
 
     def check(self, at):
         return self.said
@@ -97,7 +103,7 @@ class World:
 
     def told(self, symbol="GUI", when=None, kind="story", tag="guidance", **kw):
         when = when or ny(7, 0)
-        self.stories.all.append(NewsEvent(kind, f"id-{symbol}", when.astimezone(UTC), tag=tag, ref=f"{kind}-{symbol}", **kw))
+        self.stories.all.append(NewsEvent(kind, f"id-{symbol}", when.astimezone(UTC), tag=tag, ref=str(len(self.stories.all)), **kw))
 
     def open(self, h=9, m=25, s=12):
         self.stories.fresh_at = ny(h, m, s) - timedelta(seconds=5) if self.stories.fresh_at else None
@@ -156,7 +162,7 @@ def test_without_news_the_insider_trades_go_on(w):
     w.told()
     w.stories.fresh_at = None
     x, d = w.open()
-    assert set(d) == {"EV111-BUY"} and set(x.waits) == {"EV39", "LL25/LL21/L-04"}
+    assert set(d) == {"EV111-BUY"} and set(x.waits) == {"EV39", "LL25/LL21/L-04", "EV34"}
 
 
 def test_a_rule_that_breaks_stops_itself(w, monkeypatch):
@@ -249,3 +255,100 @@ def test_a_missing_file_switches_off_its_trades_only(monkeypatch):
     assert s.links is None and "LL25" in s.remarks[0] and s.days[-1] == D and s.opening(ny(9, 25, 12)).waits == {}
 
 
+
+
+# ------------------------------------------------------------------- the five event trades
+
+
+class Papers:
+    def __init__(self):
+        self.fresh_at, self.releases, self.reports, self.unread, self.said = ny(15, 39, 50), [], [], frozenset(), ""
+
+    def check(self, at):
+        return self.said
+
+    def close(self): ...
+
+
+@pytest.fixture
+def v(w):
+    """With all tables; REP ranks too high for EV129."""
+    w.s.tables = Tables({"id-BUY": Pin("tape", 0.001, 0.002)}, {}, [], True)
+    w.papers = w.s.papers = Papers()
+    w.s.names = {k: replace(n, rank=400, close_vol20=5e4) if n.member else n for k, n in NAMES.items()}
+    w.s.norm = {n.symbol: n for n in w.s.names.values()}
+    return w
+
+
+def test_coverage_and_pinned_bids_join_the_opening(v):
+    v.told("GUI", kind="coverage", tag="Broker", side=0, flag=True)
+    x, d = v.open()
+    assert set(d) == {"EV129-GUI", "UD-03-BUY"} and not x.waits
+    assert d["EV129-GUI"].side == -1 and d["UD-03-BUY"].limit == pytest.approx(100 * 1.001 * (1 - 0.0012))
+    assert not d["UD-03-BUY"].hedge and x.volume["BUY"] == 1e5
+    v.told("BUY", kind="article", tag="")
+    v.told("REP", ny(9, 26, 20), kind="coverage", tag="Other", side=-1, flag=True)
+    x, d = v.open(9, 27, 0)
+    assert set(d) == {"EV129-GUI", "EV129-REP"} and d["EV129-REP"].inputs["late"] and "late" not in d["EV129-GUI"].inputs
+
+
+def test_without_their_tables_these_trades_are_off(w):
+    w.told("GUI", kind="coverage", tag="Broker", side=0, flag=True)
+    x, d = w.open()
+    assert not d and not x.waits
+    assert not w.s.closing(ny(15, 40, 1)).trades
+
+
+def test_a_dividend_change_of_the_night_enters_after_the_bell(v):
+    v.told("GUI", kind="dividend", tag="cut", side=-1, value=-0.5)
+    v.told("REP", ny(11, 2, 20), kind="dividend", tag="raise", side=1, value=0.2)
+    assert set(v.open()[1]) == {"UD-03-BUY"}
+    v.market.at = v.stories.fresh_at = ny(9, 30, 1)
+    v.market.vol = 0.0  # nothing is known of the minutes of today
+    x = v.s.session(ny(9, 30, 2))
+    assert [(d.trade, d.symbol, d.side, d.entry, d.t) for d in x.trades] == [("EV34", "GUI", -1, "market", -5)]
+    assert x.volume["GUI"] == pytest.approx(3 * 1e8 / 100 / 390)
+    v.taken.add(x.trades[0].id)
+    v.market.at = v.stories.fresh_at = ny(11, 9, 59)
+    assert not v.s.session(ny(11, 9, 59)).trades  # known at 11:04, five minutes, the next multiple of five
+    v.market.at = v.stories.fresh_at = ny(11, 10, 1)
+    assert [d.symbol for d in v.s.session(ny(11, 10, 2)).trades] == ["REP"]
+
+
+def test_the_last_word_is_decided_at_1540_and_its_prices_are_kept(v):
+    v.told("REP", ny(8, 0), kind="release", tag="bz", side=1, value=5.0)
+    v.told("GUI", ny(8, 0), kind="release", tag="bz", side=1, value=5.0)
+    v.stories.fresh_at = v.market.at = ny(15, 37, 58)
+    x = v.s.closing(ny(15, 39, 59))
+    assert not x.trades and "LW-01" in x.waits  # news until 15:39 count
+    v.stories.fresh_at, v.papers.fresh_at = ny(15, 40, 1), ny(15, 40, 1)
+    v.market.px |= {"REP": 90.0}
+    x = v.s.closing(ny(15, 40, 2))
+    assert [(d.trade, d.symbol, d.side, d.entry) for d in x.trades] == [("LW-01", "REP", -1, "close")] and not x.waits
+    assert x.price["REP"] == 90.0 and x.volume["REP"] == 5e4
+    v.market.px |= {"REP": 101.0, "GUI": 120.0}
+    assert [d.symbol for d in v.s.closing(ny(15, 41)).trades] == ["REP"]
+
+
+def test_old_prices_give_no_last_word(v):
+    v.told("REP", ny(8, 0), kind="release", tag="bz", side=1, value=5.0)
+    v.stories.fresh_at = v.papers.fresh_at = v.market.at = ny(15, 40, 1)
+    v.market.px["REP"], v.market.warning = 90.0, "no prices"
+    x = v.s.closing(ny(15, 40, 2))
+    assert not x.trades and "REP" in x.waits["LW-01"]
+    v.market.warning, v.market.at = "", ny(9, 29)  # it did not trade today
+    x = v.s.closing(ny(15, 40, 8))
+    assert not x.trades and not x.waits
+
+
+def test_a_late_table_and_a_report_that_is_not_read_yet(v, monkeypatch):
+    v.stories.fresh_at = v.papers.fresh_at = v.market.at = ny(15, 40, 1)
+    told = NewsEvent("report", "id-GUI", ny(12, 0).astimezone(UTC), value=0.05, flag=False, tag="10-Q", ref="r")
+    monkeypatch.setattr(S.facts_reports, "late_events", lambda *a: [told])
+    v.papers.unread = frozenset({("cik-BUY", True), ("cik-else", True)})
+    x = v.s.closing(ny(15, 40, 2))
+    assert [(d.trade, d.symbol, d.side) for d in x.trades] == [("FI-13", "GUI", -1)]
+    assert set(x.waits) == {"FI-13"} and "1 companies" in x.waits["FI-13"]
+    v.papers.fresh_at = ny(15, 20)
+    x = v.s.closing(ny(15, 40, 8))
+    assert not x.trades and set(x.waits) == {"LW-01", "FI-13"}

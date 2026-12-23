@@ -35,18 +35,29 @@ def d(monkeypatch, tmp_path):
             os.utime(p, (t.timestamp(), t.timestamp()))
 
     d = Day()
+    d.extras, d.extra_code, d.next = [], 0, None
     d.codes, d.builds, d.said, d.loud, d.runs, d.built, d.killed, d.versions = [0], [(60, 0)], [], [], [], [], [], []
 
     class Popen:
         def __init__(self, cmd, env, **k):
             self.norms, self.returncode = "veyra_live.norms" in cmd, None
-            if self.norms:
+            self.extra = next((x for x in S.EXTRAS if x[1] in cmd), None)
+            if self.extra:
+                d.extras.append((d.at, self.extra[0]))
+            elif self.norms:
                 d.versions.append(env.get("PYTHONPATH"))
             else:
                 d.runs.append((d.at, cmd))
                 self.returncode = d.codes.pop(0)
 
         def wait(self, timeout):
+            if self.extra:
+                d.at += 300
+                self.returncode = d.extra_code
+                if not d.extra_code:
+                    (p := tmp_path / self.extra[2].format(d.next or d.session)).parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("x")
+                return self.returncode
             if not self.norms:
                 return self.returncode
             d.built.append(d.at)
@@ -222,7 +233,7 @@ def test_a_build_ends_before_the_opening_when_there_are_others(d):
     d.at, d.builds = hour(9, 15), [(9999, 0)]
     d.norms(morning=False)
     S.watch(shadow=False)
-    assert d.ended <= hour(9, 25)
+    assert d.killed[0] == "norms" and all(at >= hour(9, 40) for at, _ in d.extras)
 
 
 def test_a_late_start(d):
@@ -252,6 +263,29 @@ def test_the_evening_builds_the_next_session(d):
     finally:
         S._build = build
     assert seen == [D]
+    assert [n for _, n in d.extras] == [x[0] for x in S.EXTRAS] and d.extras[0][0] == hour(22, 20)  # EDGAR's index is there
+
+
+def test_links_and_tables_follow_the_norms_once(d):
+    d.at = hour(7, 5)
+    S.watch(shadow=False)
+    assert [n for _, n in d.extras] == [x[0] for x in S.EXTRAS] and d.runs[0][0] > d.extras[-1][0]
+    d.codes, d.at = [0], hour(8, 30)
+    S.watch(shadow=False)
+    assert len(d.extras) == len(S.EXTRAS) and len(d.built) == 1
+
+
+def test_a_table_that_fails_is_told_and_holds_nothing_up(d):
+    d.at, d.extra_code = hour(7, 5), 1
+    S.watch(shadow=False)
+    assert any("not built" in x and "links" in x for x in d.said) and d.runs[0][0] <= hour(9, 5)
+
+
+def test_nothing_is_built_around_the_opening(d):
+    d.at = hour(9, 17)
+    d.builds = [(240, 0)]
+    S.watch(shadow=False)
+    assert d.runs[0][0] <= hour(9, 21) and all(t >= hour(9, 40) for t, _ in d.extras)
 
 
 def test_the_evening_does_nothing_by_day(d):

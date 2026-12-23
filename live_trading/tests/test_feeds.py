@@ -5,6 +5,7 @@ import threading
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -102,6 +103,9 @@ class News(Fake):
 
     def events(self, back):
         return [NewsEvent("article", "id", back + timedelta(hours=1))]
+
+    def results(self):
+        return ["an 8-K"]
 
     def revised(self):
         return {"7"}
@@ -345,3 +349,79 @@ def test_the_real_feed_behind_a_dead_server(clock, monkeypatch, tmp_path):
     until(lambda: len(f.events(SINCE)) == 2 and f.fresh_at == clock.at)
     assert f.check(clock.at) == ""
     f.close()
+
+
+# ------------------------------------------------------------------- releases and reports
+
+
+class Store:
+    """In place of ``FilingFacts``, with research's nothing in it."""
+
+    made: list = []
+
+    def __init__(self, ciks):
+        self.noted, self.polls, self.asked, self.down = [], 0, 0, False
+        type(self).made.append(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a): ...
+
+    def drop(self): ...
+
+    def note(self, filings):
+        self.noted = list(filings)
+
+    def note_reports(self, since):
+        self.asked += 1
+        if self.down:
+            raise ValueError("unknown layout")
+
+    def poll(self, budget):
+        self.polls += 1
+
+    releases = reports = lambda self: [self.polls]
+
+    def unread(self, since):
+        return frozenset({("1", True)})
+
+
+@pytest.fixture
+def papers(clock, monkeypatch):
+    Store.made = []
+    monkeypatch.setattr(feeds, "_Papers", Store)
+    monkeypatch.setattr(feeds.Papers, "every", (0.01, 0.01))
+    told = SimpleNamespace(at=clock.at, fresh=lambda s: told.at, filings=lambda: ("an 8-K",))
+    p = feeds.Papers(ny(16, 0) - timedelta(days=1), {"1"}, told)
+    p.told = told
+    yield p
+    p.close()
+
+
+def test_papers_are_as_fresh_as_the_list_of_8ks(papers, clock):
+    until(lambda: papers.releases)
+    assert papers.fresh_at == clock.at and papers.unread == {("1", True)} and Store.made[0].noted == ["an 8-K"]
+    assert papers.check(clock.at) == ""
+    papers.told.at = ny(10, 50)
+    until(lambda: papers.fresh_at == ny(10, 50))
+    assert "releases and reports not complete since 10:50" in papers.check(clock.at)
+
+
+def test_papers_leave_edgar_alone_near_the_open(papers, clock):
+    until(lambda: papers.releases)
+    clock.at = papers.told.at = ny(9, 25)
+    until(lambda: papers.fresh_at == clock.at)
+    n = Store.made[0].polls
+    time.sleep(0.05)
+    assert Store.made[0].polls == n and papers.check(clock.at) == ""
+
+
+def test_a_list_of_reports_that_fails_makes_papers_old(papers, clock, monkeypatch):
+    until(lambda: papers.releases)
+    Store.made[0].down = True
+    monkeypatch.setattr(feeds, "REPORTS_EVERY", 0)
+    clock.at = papers.told.at = ny(11, 5)
+    until(lambda: papers._reader.picture.failing)
+    time.sleep(0.03)
+    assert papers.fresh_at < ny(11, 5) and "unknown layout" in papers.check(clock.at)

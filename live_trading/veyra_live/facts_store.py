@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import time
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -79,9 +81,11 @@ def new_reports(sec: edgar.Sec, since: datetime) -> list[tuple[str, str, str, da
 
 
 class FilingFacts:
-    def __init__(self, ciks: Collection[str], sec: edgar.Sec | None = None, folder: Path = LIVE / "facts") -> None:
+    def __init__(self, ciks: Collection[str], sec: edgar.Sec | None = None, folder: Path = LIVE / "facts",
+                 at_once: int = 1) -> None:  # fmt: skip
         folder.mkdir(parents=True, exist_ok=True)
         self._ciks, self._sec = set(ciks), sec or edgar.shared()
+        self.at_once = at_once  # requests under way
         self._db = sqlite3.connect(folder / "filings.sqlite", check_same_thread=False)
         self._db.execute(TABLE)
         self._db.execute("CREATE TABLE IF NOT EXISTS companies (cik TEXT PRIMARY KEY, read TEXT)")
@@ -96,19 +100,34 @@ class FilingFacts:
         not answer are returned: until they do, what they filed before is not known."""
         done = {c for c, at in self._db.execute("SELECT cik, read FROM companies") if now() - datetime.fromisoformat(at) < again}
         failed = []
-        for cik in sorted(self._ciks - done):
+
+        def ask(cik: str) -> list | Exception:
             try:
                 page = self._sec.get(COMPANY.format(cik=cik), lambda a: json.loads(a.text), edgar.INDEX_LONGEST)
-                self._add(read_company(cik, page))
+                return read_company(cik, page)
             except edgar.Absent:  # no filer
-                pass
+                return []
             except (httpx.HTTPError, ValueError, KeyError) as e:
-                log.warning("page of company %s: %s", cik, edgar.why(e))
+                return e
+
+        for cik, x in self._several(ask, sorted(self._ciks - done), math.inf):
+            if isinstance(x, Exception):
+                log.warning("page of company %s: %s", cik, edgar.why(x))
                 failed.append(cik)
                 continue
+            self._add(x)
             self._db.execute("INSERT OR REPLACE INTO companies VALUES (?, ?)", (cik, now().isoformat()))
             self._db.commit()
         return failed
+
+    def _several(self, ask: Callable, items: Sequence, end: float) -> Iterator[tuple]:
+        """(item, answer) of each, ``self.at_once`` at a time, until ``end``. The database stays with this thread."""
+        with ThreadPoolExecutor(self.at_once) as pool:
+            for i in range(0, len(items), self.at_once):
+                if time.monotonic() > end:
+                    return
+                some = items[i : i + self.at_once]
+                yield from zip(some, pool.map(ask, some), strict=True)
 
     def note(self, filings: Iterable[Filed]) -> None:
         """8-Ks of ``news.py``; only those with results matter."""
@@ -137,19 +156,25 @@ class FilingFacts:
 
     def poll(self, budget: float = 30.0) -> None:
         """Read what is pending, for so many seconds."""
-        end = time.monotonic() + budget
-        for accn, cik, form, at in self._todo():
-            if time.monotonic() > end:
-                return
+
+        def ask(x: tuple[str, str, str, str]) -> FR.Release | FP.Report | Exception:
             try:
-                facts = asdict(self._read(accn, cik, form, datetime.fromisoformat(at)))
+                return self._read(*x[:3], datetime.fromisoformat(x[3]))
             except (httpx.HTTPError, ValueError, FP.NotYet) as e:
+                return e
+
+        for (accn, cik, form, _), x in self._several(ask, self._todo(), time.monotonic() + budget):
+            if isinstance(x, Exception):
                 self._db.execute("UPDATE filings SET tries = tries + 1 WHERE accn = ?", (accn,))
-                log.warning("%s %s of %s: %s", form, accn, cik, e if isinstance(e, FP.NotYet) else edgar.why(e))
+                log.warning("%s %s of %s: %s", form, accn, cik, x if isinstance(x, FP.NotYet) else edgar.why(x))
             else:
                 self._db.execute("UPDATE filings SET facts = ? WHERE accn = ?",
-                                 (json.dumps(facts, default=lambda d: d.isoformat()), accn))  # fmt: skip
+                                 (json.dumps(asdict(x), default=lambda d: d.isoformat()), accn))  # fmt: skip
             self._db.commit()
+
+    def wanted(self) -> int:
+        """How many filings :meth:`poll` still wants to read."""
+        return len(self._todo())
 
     def _read(self, accn: str, cik: str, form: str, at: datetime) -> FR.Release | FP.Report:
         if form in FP.FORMS:

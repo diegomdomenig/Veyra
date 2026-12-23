@@ -73,6 +73,13 @@ TOOK = 900  # seconds after which a build is stopped
 EVENING, NIGHT = clock(20, 30), clock(4)  # the time of ``prepare``
 RETRY_EVENING, EVENING_FOR = 600, timedelta(hours=3)
 
+# What is built after the norms of a session, each by a program of its own, and the file it leaves when it is done. Without
+# one only some trades are off, and the message at 09:10 says which. EDGAR's index of a day is there at about 22:10.
+EXTRAS = (("links", "veyra_live.build_links", "links/{}.parquet", clock(20, 30)),
+          ("tables of the event trades", "veyra_live.build_facts", "facts/papers/{}.json", clock(22, 20)))  # fmt: skip
+TOOK_EXTRA = 3600  # seconds after which such a program is stopped
+BESIDE = "3"  # requests a second to the SEC that it may send beside a session, which sends up to five
+
 
 def awake(on: bool) -> None:
     """Keep Windows from sleeping while the program runs."""
@@ -223,8 +230,41 @@ def build(session: date, cwd: Path, out: IO[str], running: list) -> None:
             time.sleep((_at(session, NO_BUILD_UNTIL) - ny()).total_seconds())
 
 
+def extras(session: date, cwd: Path, out: IO[str], running: list) -> list[str]:
+    """Build what is not there yet of ``EXTRAS``, with research as it is now. Returns what failed."""
+    failed, env = [], freeze.env(None) | ({"VEYRA_SEC_RPS": BESIDE} if ny().date() == session else {})
+    for name, module, file, _ in EXTRAS:
+        if (LIVE / file.format(session)).exists():
+            continue
+        if BUILD_UNTIL <= ny().time() < NO_BUILD_UNTIL and ny().date() == session:  # the opening needs the PC and the feeds
+            time.sleep((_at(session, NO_BUILD_UNTIL) - ny()).total_seconds())
+        try:
+            p = subprocess.Popen([sys.executable, "-m", module, "--session", f"{session}"], cwd=cwd,
+                                 env=env, stdout=out, stderr=out)  # fmt: skip
+        except OSError as e:
+            failed.append(f"{name}: {type(e).__name__}")
+            continue
+        running[:] = [p]
+        try:
+            code = p.wait(TOOK_EXTRA)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            code = "it took too long"
+        log.info("%s of %s: %s", name, session, code or "built")
+        failed += [f"{name}: {code}"] if code else []
+    return failed
+
+
+def morning(session: date, cwd: Path, out: IO[str], running: list) -> None:
+    """The norms, then the rest."""
+    if norms_from(session) != "morning":
+        build(session, cwd, out, running)
+    if norms_from(session) and (failed := extras(session, cwd, out, running)):
+        alert(f"not built for {session}: {', '.join(failed)}")
+
+
 def prepare() -> int:
-    """The norms of the next session, on the evening before. Returns the exit code."""
+    """The norms of the next session and what is built from them, on the evening before. Returns the exit code."""
     began = ny()
     if not (began.time() >= EVENING or began.time() < NIGHT):
         log.info("the norms of the next session are built from %s New York time on", f"{EVENING:%H:%M}")
@@ -243,6 +283,11 @@ def prepare() -> int:
                     alert(f"no norms for {session} this evening ({why}). The morning's build has to work", critical=True)
                     return 1
                 time.sleep(RETRY_EVENING)
+            late = max(at for *_, at in EXTRAS)
+            if EVENING <= ny().time() < late:
+                time.sleep((_at(ny().date(), late) - ny()).total_seconds())
+            if failed := extras(session, b.cwd, out, []):
+                alert(f"not built for {session} this evening: {', '.join(failed)}. The morning tries again")
     finally:
         awake(False)
     return 0
@@ -294,8 +339,8 @@ def watch(shadow: bool) -> int:
             beat.touch()  # so that ``start`` waits for the session's own
         cwd = frozen(out)
         building: list[subprocess.Popen] = []
-        if norms_from(today) != "morning" and at.time() < (BUILD_UNTIL if norms_from(today) else GIVE_UP):
-            t = threading.Thread(target=build, args=(today, cwd, out, building), name="norms", daemon=True)
+        if at.time() < (BUILD_UNTIL if norms_from(today) == "evening" else GIVE_UP) and sessions.close(today):
+            t = threading.Thread(target=morning, args=(today, cwd, out, building), name="norms", daemon=True)
             t.start()
             t.join(max((_at(today, NORMS_BY) - at).total_seconds(), 0))
         me = [sys.executable, "-m", "veyra_live", "run", *([] if shadow else ["--orders"])]
