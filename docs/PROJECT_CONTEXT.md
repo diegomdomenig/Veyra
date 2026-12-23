@@ -249,7 +249,7 @@ Round 6 looked for trades *inside* the trading day and for ways to save true eff
 
 These are not independent proof: some parent trades had been seen on the later years before, and with this many tries a few passes are luck.
 
-**The check of rounds 5 and 6 on 2022-2023 (2026-12-23).** The rules were committed before the look. Of the fourteen approved trades, eight held, three were positive but weak and three failed; a fourteenth waits for data. Backtested averages per trade, hedged, before costs:
+**The check of rounds 5 and 6 on 2022-2023 (2026-12-23).** The rules were committed before the look. Of the fourteen approved trades, eight held, three were positive but weak and three failed. Backtested averages per trade, hedged, before costs:
 
 | Trade | 2012-17 / 2018-21 gross bp | 2022-23 gross bp (t) | Modelled cost bp |
 |---|---|---|---|
