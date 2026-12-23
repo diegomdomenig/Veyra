@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Protocol
 from . import decide, model
 from .broker import CLOSE, DEAD, MARKET, OPEN, Asset, Broker, BrokerError, Order, Rejected, State
 from .guard import Busy, Refused
-from .journal import HEDGE, IN, OUT, WAITING, Journal, Lot
+from .journal import HEDGE, IN, OUT, WAITING, Journal, Lot, share_out
 from .model import Decision, InsiderBuy, Norm
 from .settings import ETFS, KILL, LIMITS, NY, SIZING, TIMES, Sizing
 
@@ -39,6 +39,7 @@ AT_ONCE = 8  # orders sent at the same time
 ASSETS_AGE = timedelta(hours=1)  # what can be shorted is asked again after this
 NOTHING = Asset("", False, False)
 SOON = time(9, 40)  # until then a refused opening order is bought at the market
+SETTLED = timedelta(seconds=15)
 SMALL = 500.0  # dollars of hedge not worth an order
 LAST = timedelta(minutes=10)  # before the close: no time to lose
 BARE, BARE_FOR = 2_000.0, timedelta(minutes=4)  # more hedge than that missing for longer: no new trades
@@ -489,24 +490,40 @@ class Engine:
                 self.say(f"{d.id} missed: its filing was seen after the opening trades")
 
     def after_open(self, at: datetime) -> None:
-        """An opening order the broker refused is bought at the market instead, once and soon."""
+        """What the opening auction did not buy is bought at the market instead, once and soon: orders the broker refused,
+        and those it gave back unfilled. On paper that is common: there is no auction there, only 30 seconds of quotes."""
+        bell = at.replace(hour=9, minute=30, second=0, microsecond=0)
         for tag, feed in (("open", None), ("opennews", self.desk and self.desk.feed)):
             if self.j.did(self.session, f"fallback {tag}"):
                 continue
-            todo = [
-                (Order(o["id"] + "-mkt", o["symbol"], o["side"], o["qty"], MARKET, o["ref_price"]), IN, self.j.parts(o["id"]))
-                for o in self.j.orders(self.session)
-                if o["kind"] == OPEN and o["status"] == "rejected" and (o["error"] or "").startswith("Rejected")
-                and o["id"].startswith(f"{self.tag}-{tag}-")
-            ]  # fmt: skip
+            mine = {o["id"]: o for o in self.j.orders(self.session)}
+            todo, wait = [], False
+            for o in mine.values():
+                if o["kind"] != OPEN or not o["id"].startswith(f"{self.tag}-{tag}-") or o["id"] + "-mkt" in mine:
+                    continue
+                refused = o["status"] == "rejected" and (o["error"] or "").startswith("Rejected")
+                since = datetime.fromisoformat(o["updated_at"]) if o["updated_at"] else at
+                # before the bell somebody took it back on purpose
+                back = o["status"] in ("expired", "canceled") and since >= bell and o["filled"] < o["qty"]
+                if o["status"] != "filled" and (o["status"] not in DEAD or (back and at - since < SETTLED)):
+                    wait = True  # a last fill may still be reported
+                    continue
+                if refused or back:
+                    parts = self.j.parts(o["id"])
+                    got = share_out(o["filled"], list(parts.values()))
+                    rest = {k: q - f for (k, q), f in zip(parts.items(), got, strict=True)}
+                    todo.append((Order(o["id"] + "-mkt", o["symbol"], o["side"], o["qty"] - o["filled"], MARKET,
+                                       o["ref_price"]), IN, rest))  # fmt: skip
             if todo and at.time() > SOON:
-                self.say(f"refused at the open and too late to buy now: {[o.symbol for o, _, _ in todo]}")
+                self.say(f"not bought at the open and too late to buy now: {[o.symbol for o, _, _ in todo]}")
             elif todo and (why := self.trouble(at, feed)):
-                self.say(f"refused at the open, not bought yet: {why}", "fallback waits")
+                self.say(f"not bought at the open, and not since: {why}", "fallback waits")
                 continue
-            else:
+            elif todo:
+                self.say(f"the opening auction left {len(todo)} orders unfilled: buying at the market", f"left {tag}")
                 self.send(todo)
-            self.j.do(self.session, f"fallback {tag}")
+            if not wait or at.time() > SOON:
+                self.j.do(self.session, f"fallback {tag}")
 
     def day(self, at: datetime) -> None:
         """Events of the session, each at its minute."""

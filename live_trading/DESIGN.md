@@ -52,6 +52,9 @@ apply to all of it.
 - **A hedge follows its stock:** it goes on after the fill. In the closing auction, and in the last ten minutes, it comes
   off once the stock's exit is accepted; earlier in the day it follows what was really sold, for in a halt nothing is.
   Stock that did not leave in an auction is hedged again. A hedge that is missing for four minutes stops new trades.
+- **What the opening auction leaves unfilled is bought at the market,** until 09:40. Alpaca's paper account has no real
+  auction: it fills such orders at the quote for about 30 seconds and then gives them back. On 23 December three of three
+  one-share tests came back unfilled. Paper results of the opening trades say nothing about the price of a real auction.
 - **Every decision is recorded,** also those that were skipped or missed, with the reason.
 
 ## Running it

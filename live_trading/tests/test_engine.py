@@ -290,8 +290,10 @@ def test_partial_fills_are_shared_out(w):
     w.sim._settle = settle
     w.buys = [buy(ny(DAYS[0], 18, 0))]
     w.engine(d)
-    w.run(ny(d, 9, 20), ny(d, 9, 40))
+    w.run(ny(d, 9, 20), ny(d, 9, 31), step=5)
     assert held(w) == {"AAA": 301, "XLF": -150}
+    w.run(ny(d, 9, 31, 5), ny(d, 9, 40))  # the rest at the market
+    assert held(w) == {"AAA": 500, "XLF": -250}
     w.run(ny(d, 15, 39), ny(d, 16, 5))
     assert held(w) == {}
 

@@ -206,9 +206,9 @@ def test_a_fill_reported_after_the_cancel_is_noticed(w):
     w.sim.all[k] = replace(w.sim.all[k], status="canceled")
     w.run(ny(D, 9, 30), ny(D, 9, 31))
     w.sim.all[k] = replace(w.sim.all[k], status="canceled", filled=300, price=50.0)
-    w.sim.held["AAA"] = 300
+    w.sim.held["AAA"] = w.sim.held.get("AAA", 0) + 300
     w.run(ny(D, 9, 32), ny(D, 9, 40))
-    assert held(w) == {"AAA": 300, "XLF": -150} and not w.e.halted
+    assert held(w) == {"AAA": 800, "XLF": -400} and not w.e.halted  # the rest was bought at the market already
     w.run(ny(D, 15, 39), ny(D, 16, 5))
     assert held(w) == {}
 
@@ -720,3 +720,37 @@ def test_a_lot_below_zero_can_be_put_right(w):
     w.at += timedelta(minutes=1)
     w.journal.adopt(D, {"XLF": -250})
     assert w.journal.book() == {"XLF": -250} and not any(x.left for x in w.journal.lots())
+
+
+@pytest.mark.parametrize("n, back", [(0, "expired"), (120, "canceled")])
+def test_what_the_opening_auction_leaves_is_bought_at_the_market(w, n, back):
+    """Alpaca's paper account has no auction: it fills at the quote for 30 seconds and gives back the rest."""
+    old = w.sim._trade
+
+    def trade():
+        for k, s in w.sim.all.items():
+            if s.kind == OPEN and not s.over and w.at >= ny(D, 9, 31):
+                w.sim.all[k] = replace(s, status=back, filled=n, price=50.0 if n else None)
+                if n:
+                    w.sim.held[s.symbol] = n
+        old()
+
+    w.sim._trade = trade
+    w.buys += [buy(ny(DAYS[0], 18, 0))]
+    w.engine(D)
+    w.run(ny(D, 9, 20), ny(D, 10, 0), step=5)
+    assert held(w) == {"AAA": 500, "XLF": -250}
+    assert [r["qty"] for r in w.journal.orders(D) if r["purpose"] == "in"] == [500, 500 - n]
+    w.engine(D)
+    w.run(ny(D, 10, 0), ny(D, 16, 5))
+    assert held(w) == {}
+
+
+def test_an_opening_order_taken_back_before_the_bell_stays_away(w):
+    w.buys += [buy(ny(DAYS[0], 18, 0))]
+    w.engine(D)
+    w.run(ny(D, 9, 20), ny(D, 9, 28))
+    for s in [s for s in w.sim.all.values() if s.kind == OPEN]:
+        w.sim.cancel(s)
+    w.run(ny(D, 9, 28, 30), ny(D, 10, 0))
+    assert held(w) == {}
