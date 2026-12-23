@@ -73,13 +73,13 @@ def _client() -> httpx.Client:
                         headers={"Authorization": f"Bearer {key}"})  # fmt: skip
 
 
-def get(path: str, params: dict | None = None, tries: int = TRIES) -> dict:
+def get(path: str, params: dict | None = None, tries: int = TRIES, longest: float = LONGEST) -> dict:
     """One GET, tried ``tries`` times on network errors, 429 and 5xx. The key travels in a header,
     so it is in no address and no error text."""
     for i in range(tries):
         try:
-            end = time.monotonic() + LONGEST
-            with _client().stream("GET", path, params=params) as r:
+            end = time.monotonic() + longest
+            with _client().stream("GET", path, params=params, timeout=longest) as r:
                 if r.status_code != 429 and r.status_code < 500:
                     r.raise_for_status()
                     body = bytearray()
@@ -118,6 +118,18 @@ def _each(f: Callable, items: Iterable) -> dict:
 
     with ThreadPoolExecutor(WORKERS) as pool:
         return {x: v for x, v in pool.map(one, dict.fromkeys(items)) if v is not None}
+
+
+def swap(new: Path, old: Path) -> None:
+    """Replace a file, patiently: a virus scanner or another reader may hold it for a moment."""
+    for i in range(20):
+        try:
+            new.replace(old)
+            return
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.5)
 
 
 def _utc(ns: float) -> datetime:
@@ -250,7 +262,7 @@ def opens(symbols: Iterable[str], session: date,
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         have.write_parquet(tmp)
-        tmp.replace(path)
+        swap(tmp, path)
     return {s: Opening(p, v, at) for s, p, v, at in
             have.filter(pl.col("ticker").is_in(want)).iter_rows()}  # fmt: skip
 

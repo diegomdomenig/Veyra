@@ -44,6 +44,13 @@ class NotReady(RuntimeError):
     """The data for the session is not complete; no norms are written."""
 
 
+class Closed(ValueError):
+    """No session on that day."""
+
+
+SHUT = 5  # exit code for it
+
+
 # ---- reading (runtime)
 
 
@@ -94,7 +101,7 @@ def _write(df: pl.DataFrame, path: Path, metadata: dict[str, str] | None = None)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     df.write_parquet(tmp, metadata=metadata)
-    tmp.replace(path)
+    px.swap(tmp, path)
 
 
 def _is_final(path: Path, day: date) -> bool:
@@ -166,6 +173,18 @@ def _alpaca() -> dict[str, dict]:
                   timeout=30)  # fmt: skip
     r.raise_for_status()
     return {x["symbol"]: x for x in r.json()}
+
+
+def _open_days(first: date, last: date) -> set[date]:
+    """The sessions by the broker's calendar, which knows closures nobody could plan for."""
+    import httpx
+
+    r = httpx.get(f"{PAPER_URL}/v2/calendar", params={"start": str(first), "end": str(last)},
+                  headers={"APCA-API-KEY-ID": secret("ALPACA_PAPER_KEY_ID"),
+                           "APCA-API-SECRET-KEY": secret("ALPACA_PAPER_SECRET_KEY")},
+                  timeout=30)  # fmt: skip
+    r.raise_for_status()
+    return {date.fromisoformat(x["date"]) for x in r.json()}
 
 
 def _sec_tickers(notes: dict) -> dict[str, str]:
@@ -488,14 +507,21 @@ def make(session: date, live: bool = True) -> tuple[pl.DataFrame, dict]:
     from veyra.qa import nyse_calendar as cal
 
     if not cal.is_session(session):
-        raise ValueError(f"{session} is not a session")
+        raise Closed(f"{session} is not a session")
+    notes: dict = {}
     d, days = session - timedelta(days=SPAN), []
     while d < session:
         if cal.is_session(d):
             days.append(d)
         d += timedelta(days=1)
+    if live:
+        known = _open_days(days[0], session)
+        if session not in known:
+            raise Closed(f"the exchange is closed on {session}")
+        if shut := [x for x in days if x not in known]:
+            notes["closed_unplanned"], days = [str(x) for x in shut], [x for x in days if x in known]
     early = session in cal.early_closes(session.year, session.year)
-    notes: dict = {"session": str(session), "last_bar": str(days[-1]), "early_close": early}
+    notes |= {"session": str(session), "last_bar": str(days[-1]), "early_close": early}
     if live and datetime.now(NY) < datetime.combine(days[-1], clock(20, 5), tzinfo=NY):
         raise NotReady(f"{days[-1]} is still trading: build after 20:05")
     raw = pl.concat([_day_bars(x, notes) for x in days])
@@ -652,6 +678,9 @@ def main() -> None:
         print(json.dumps(build(session), indent=1))
     except NotReady as e:
         raise SystemExit(f"NO NORMS for {session}: {e}") from None
+    except Closed as e:
+        print(e)
+        raise SystemExit(SHUT) from None
 
 
 if __name__ == "__main__":

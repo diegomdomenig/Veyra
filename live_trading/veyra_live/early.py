@@ -33,6 +33,7 @@ from .settings import NY
 log = logging.getLogger(__name__)
 
 WITHIN = 4.0, 0.01  # seconds for one call, and more per name; what has not answered by then is missing
+ONE = 2.0  # seconds for one request; the caller asks again
 SNAPSHOT_WITHIN, LISTING_WITHIN = 4.0, 6.0
 SETTLE = 3.0  # seconds after a moment until the tape is complete: 2 of them for our clock
 BARS_SETTLE = 30.0  # the same for minute bars, where nobody is in a hurry
@@ -61,14 +62,20 @@ class SmallGap(DN.Opened):
 # --------------------------------------------------------------------------- requests
 
 
+_failed: set = set()  # what did not answer the last time
+
+
 def _each(f: Callable, items: Iterable, within: float | None = None) -> dict:
     """``f`` of each item at once, for at most ``within`` seconds (default: ``WITHIN``); what failed or is
     not done is left out."""
     pool = ThreadPoolExecutor(px.WORKERS)
-    jobs = {pool.submit(f, x): x for x in dict.fromkeys(items)}
+    items = sorted(dict.fromkeys(items), key=_failed.__contains__)  # those that hang must not go first again
+    jobs = {pool.submit(f, x): x for x in items}
     done, late = wait(jobs, timeout=within or WITHIN[0] + WITHIN[1] * len(jobs))
     pool.shutdown(wait=False, cancel_futures=True)
     bad = [j for j in done if j.exception()]
+    _failed.difference_update(jobs[j] for j in done)
+    _failed.update(jobs[j] for j in [*bad, *late])
     if bad or late:
         why = sorted({type(j.exception()).__name__ for j in bad})
         log.error("early: of %d names %d failed %s, %d too slow", len(jobs), len(bad), why, len(late))
@@ -91,7 +98,7 @@ def _tape(ticker: str, a: int, b: int, enough: Callable[[list], object], order: 
     out, limit, asc = [], PAGE, order == "asc"
     while True:
         d = px.get(f"/v3/trades/{ticker}", {"timestamp.gte": a, "timestamp.lt": b, "order": order,
-                                            "limit": limit}, tries=2)  # fmt: skip
+                                            "limit": limit}, 1, ONE if limit == PAGE else WITHIN[0])  # fmt: skip
         r = d.get("results") or []
         out += [x for x in r if not x.get("correction")]
         out.sort(key=lambda x: (x["sip_timestamp"], x["sequence_number"]), reverse=not asc)
@@ -114,7 +121,7 @@ def _bars(ticker: str, a: int, b: int) -> list[dict]:
     """Minute bars that start in [a, b) ns, by time."""
     a, b = a // 10**6, b // 10**6
     d = px.get(f"/v2/aggs/ticker/{ticker}/range/1/minute/{a}/{b - 1}",
-               {"adjusted": "false", "sort": "asc", "limit": 50_000}, tries=2)  # fmt: skip
+               {"adjusted": "false", "sort": "asc", "limit": 50_000}, 1, ONE)  # fmt: skip
     return [x for x in d.get("results") or [] if a <= x["t"] < b]
 
 
@@ -222,7 +229,7 @@ def openings_for_fade(norms: Mapping[str, Norm], etf: Mapping[str, Norm], sessio
     An opening print is inside the day's range, so the range bounds the gap. Only names that can have a
     gap of ``NEAR`` daily volatilities or more are read from the tape, the others are a :class:`SmallGap`,
     which the rule turns down. The rule needs 2.5; the rest is for an auction after the snapshot's last
-    minute. On 2012-2021 (13,981 cases with gap and auction) this loses 2 with a snapshot that is up to date, 12
+    minute. On 2012-2021 (13,977 cases with gap and auction) this loses 2 with a snapshot that is up to date, 12
     with one that is a minute old and 20 at two minutes. Without a snapshot, and for names where it is
     empty or older than ``FRESH``, everything is read from the tape: slower, not worse."""
     if not _passed(session, DN.FADE_AT, SETTLE):

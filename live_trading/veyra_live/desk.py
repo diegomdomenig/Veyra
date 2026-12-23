@@ -136,6 +136,7 @@ class Desk:
                 out.append(f"{name}: with late news also {sorted(x - ours)}")
             if ours - x:
                 out.append(f"{name}: without late news not {sorted(ours - x)}")
-        if late := sorted(i for i, r in refs.items() if r in self.feed.revised()):
+        # not EV122: research keeps ratings that were changed
+        if late := sorted(i for i, r in refs.items() if r in self.feed.revised() and "-EV122-" not in i):
             out.append(f"their article was changed later, research would not have traded: {late}")
         return out

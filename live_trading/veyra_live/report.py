@@ -40,12 +40,14 @@ def text(j: Journal, session: date, held: dict[str, int] | None, account: Accoun
     out += [f"- Positions that should be closed and are not: **{len(due) or 'none'}**"]
     out += [f"- Decisions: {dict(Counter(d['status'] for d in ds))}; orders: "
             f"{dict(Counter(o['status'] for o in os))}; alerts: {len(logs)}"]  # fmt: skip
+    if why := Counter(d["why"] for d in ds if d["status"] != "traded"):
+        out += ["- Not traded: " + "; ".join(f"{n} × {x}" for x, n in why.most_common())]
     if account:
         out += [f"- Account: ${account.equity:,.2f}, ${account.equity - account.last_equity:+,.2f} today"]
     out += ["", "## Decisions", ""]
-    out += _table(["time", "trade", "stock", "side", "minute", "status", "why", "filing", "seen after"], [
+    out += _table(["time", "trade", "stock", "side", "minute", "status", "why", "source", "seen after"], [
         [_ny(d["made_at"]), d["trade"], d["symbol"], d["side"], d["t"], d["status"], d["why"],
-         (i := json.loads(d["inputs"])).get("accn"), _delay(i)] for d in ds])  # fmt: skip
+         (i := json.loads(d["inputs"])).get("accn") or i.get("ref"), _delay(i)] for d in ds])  # fmt: skip
     out += ["## Orders", ""]
     out += _table(["made", "for", "stock", "side", "shares", "kind", "status", "filled", "price",
                    "against expected, bp", "filled at", "problem"], [
@@ -62,7 +64,9 @@ def text(j: Journal, session: date, held: dict[str, int] | None, account: Accoun
 def _delay(i: dict) -> str:
     if not i.get("seen"):
         return ""
-    s = (datetime.fromisoformat(i["seen"]) - datetime.fromisoformat(i["accepted"])).total_seconds()
+    if not (known := i.get("accepted") or i.get("published")):
+        return ""
+    s = (datetime.fromisoformat(i["seen"]) - datetime.fromisoformat(known)).total_seconds()
     return f"{s / 60:.1f} min"
 
 

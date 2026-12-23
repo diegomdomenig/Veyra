@@ -495,3 +495,21 @@ def test_a_trade_that_waits_for_a_price_until_the_close_is_written_down(w):
     w.run(ny(D, 15, 1), ny(D, 16, 2))
     (d,) = w.journal._all("select * from decisions")
     assert d["status"] == "missed" and held(w) == {}
+
+
+def test_a_journal_that_cannot_be_written_does_not_keep_us_in(w):
+    night(w)
+    w.e.j.db.execute("pragma query_only=on")  # as with a full disk: reading works
+    w.run(ny(D, 15, 39), ny(D, 15, 45))
+    assert [k for k in w.sim.all if "-close-AAA" in k] and any("journal" in x for x in w.said)
+    w.e.j.db.execute("pragma query_only=off")
+    w.run(ny(D, 15, 46), ny(D, 16, 5))
+    assert held(w) == {} and w.journal.book() == {} and len([k for k in w.sim.all if "AAA" in k]) == 2
+
+
+def test_kill_reaches_the_broker_without_its_file(w, monkeypatch, tmp_path):
+    night(w)
+    (tmp_path / "file").write_text("")
+    monkeypatch.setattr(guard, "KILL", tmp_path / "file" / "KILL")
+    text = guard.kill(w.sim, flatten=True)
+    assert held(w) == {} and "COULD NOT BE WRITTEN" in text

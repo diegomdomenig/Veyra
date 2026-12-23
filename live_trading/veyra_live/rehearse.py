@@ -369,7 +369,7 @@ def main() -> int:
         for o in j.orders(s):  # an auction that filled in part leaves the rest until the next morning
             if o["kind"] == CLOSE and o["filled"] < o["qty"] and o["status"] == "canceled":
                 loose.pop(o["symbol"], None)
-        if (abs(stock - etf) > 0.02 * sum(gross.values()) + 500 and not dark) or loose:  # off: hedged next morning
+        if (abs(stock - etf) > 0.02 * sum(gross.values()) + 500 or loose) and not dark:  # off: hedged next morning
             fail(f"hedge: ${stock:,.0f} of stock against ${etf:,.0f}, ETF shares off {loose}")
             for k in loose:
                 for o in j.orders(s):

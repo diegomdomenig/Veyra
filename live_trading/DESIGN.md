@@ -58,7 +58,7 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 
 | Command | When |
 |---|---|
-| `watch` | By 09:00 New York time on a session. Builds the day's norms, runs the session, starts it again if it stops or hangs, writes the report after the close. Without `--orders` nothing goes to Alpaca (shadow day); `--news` adds EV122, EV39, EV12 and LL58 |
+| `watch` | By 09:00 New York time on a session. Copies the program to `data/live/code/` and runs that copy, so that edits here do not reach a running session; builds the day's norms, runs the session (by 09:05 with or without new norms), starts it again if it stops or hangs, writes the report after the close. Without `--orders` nothing goes to Alpaca (shadow day); `--news` adds EV122, EV39, EV12 and LL58 |
 | `status` | Any time: positions and open orders, ours and the broker's |
 | `kill`, `kill --flatten` | Cancel everything and refuse new orders; the second also closes all positions |
 | `adopt` | After closing something by hand at the broker, or a merger: our book follows the broker |
@@ -67,6 +67,8 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 
 - The PC must stay awake with the lid open and the network on. `watch` keeps Windows from sleeping, not a closed lid
   or an update from restarting it. After a restart run `watch` again: the state is in the journal.
+- Alerts go to the log and the report; with `NTFY_TOPIC` in `.env` also to a phone (ntfy.sh). A message at the
+  end of each day says that it is done; if it does not come, look.
 - If positions and book differ, nothing new is opened until they agree; the report and `status` show the difference.
 - Splits during a hold are handled. Mergers, spinoffs and ticker changes need `adopt`.
 - One reader at a time per feed: do not run `python -m veyra_live.news` or `.edgar` next to `watch`.

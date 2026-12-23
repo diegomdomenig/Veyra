@@ -224,9 +224,9 @@ def server(monkeypatch):
 def feed(server, tmp_path):
     made = []
 
-    def make(since=SINCE):
+    def make(since=SINCE, sessions=()):
         client = httpx.Client(transport=httpx.MockTransport(server), headers={"User-Agent": "me@x"})
-        made.append(Form4Feed(since, folder=tmp_path, client=client, rps=1e9))
+        made.append(Form4Feed(since, folder=tmp_path, client=client, rps=1e9, sessions=sessions))
         return made[-1]
 
     yield make
@@ -318,6 +318,30 @@ def test_pages_that_do_not_join_are_asked_for_again(server, feed):
     f = feed()
     f._workers = 1
     assert len(f.poll()) == 200 and not stale[0]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_holiday_in_between_is_no_gap(server, feed, known):
+    thursday = datetime(2026, 12, 24, 15, 59, tzinfo=NY)
+    server.now = datetime(2026, 12, 28, 8, tzinfo=NY).astimezone(UTC)
+    a = server.add(1, thursday + timedelta(minutes=30))
+    server.add(2, server.now - timedelta(minutes=30))
+    server.reach, server.index["20261224"] = 2, [a]
+    f = feed(thursday, [date(2026, 12, 24), date(2026, 12, 28)] if known else ())
+    f.poll()
+    assert (date(2026, 12, 25) in f.health().gaps) != known and date(2026, 12, 24) not in f.health().gaps
+
+
+def test_a_list_that_fails_at_the_start_does_not_make_everything_new(server, feed):
+    """Yesterday's index alone would have all of yesterday downloaded, also what came before ``since``."""
+    server.now = datetime(2026, 12, 23, 9, tzinfo=NY).astimezone(UTC)
+    old = [server.add(i, SINCE - timedelta(hours=1, seconds=i)) for i in range(50)]
+    server.index["20261222"], server.made = old, server.now - timedelta(hours=1)
+    f = feed()
+    f.poll()
+    server.made = None
+    f.poll()
+    assert server.downloads() == [] and f.health().problem(server.now) is None
 
 
 def test_trouble_is_reported_not_raised(server, feed, caplog):

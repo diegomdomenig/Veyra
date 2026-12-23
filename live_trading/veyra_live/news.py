@@ -70,9 +70,10 @@ STEP = 90  # lines between the starts of two pages of 100
 SEC_WAIT = 0.5  # seconds between requests to the SEC, which others here use too
 AGAIN = timedelta(hours=2)  # of articles read again at every poll
 WHOLE = timedelta(minutes=5)  # between two readings of the whole window
-EARNINGS = timedelta(minutes=1)  # between two readings of the earnings calendar
+EARNINGS = timedelta(seconds=4)  # between two readings of the earnings calendar: every poll
 BACK = timedelta(days=12)  # of results: more than the five sessions EV39 looks back
-SILENCE = timedelta(minutes=45)  # without any article on a weekday from 07:00 to 16:00: a fault
+SILENCE = timedelta(minutes=45)  # without any article on a weekday from 07:00 to 16:00: a fault,
+BUSY = timedelta(minutes=15)  # and until 10:00, when the trades are decided, already after this
 
 
 # --------------------------------------------------------------------------- what is kept of an item
@@ -319,7 +320,7 @@ class Health:
         wall = at.astimezone(NY)
         n = self.newest.get("articles")
         busy = wall.weekday() < 5 and clock(7) <= wall.time() < clock(16)
-        if busy and (not n or at - n > SILENCE):
+        if busy and (not n or at - n > (BUSY if wall.time() < clock(10) else SILENCE)):
             return f"no article since {n and n.astimezone(NY):%H:%M}"
         return None
 
@@ -440,14 +441,13 @@ class NewsFeed:
         at, lo = now(), self.since - QUIET  # for the stories before
         if whole := first or not self._whole or at - self._whole >= WHOLE:
             frm = lo
+            self._whole = at  # if it fails, the next polls read the last two hours all the same
         else:
             frm = max(lo, self._good["articles"] - AGAIN)
         raw = self._fetch("/benzinga/v2/news", {"published.gte": f"{frm:%Y-%m-%dT%H:%M:%SZ}",
                                                 "sort": "published.asc", "limit": 10_000})  # fmt: skip
-        if whole:
-            if not raw:
-                raise ValueError("no article at all")
-            self._whole = at
+        if whole and not raw:
+            raise ValueError("no article at all")
         return self._read(read_article, raw)
 
     def _earnings(self, first: bool) -> list[Release]:

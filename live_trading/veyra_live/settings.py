@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import time
 from pathlib import Path
@@ -9,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from dotenv import dotenv_values
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(os.environ.get("VEYRA_ROOT") or Path(__file__).resolve().parents[2])  # ``watch`` runs a copy
 LIVE = ROOT / "data" / "live"  # everything this system writes (gitignored)
 KILL = LIVE / "KILL"  # while this file exists no order is sent
 NY = ZoneInfo("America/New_York")

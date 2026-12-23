@@ -33,6 +33,7 @@ import sqlite3
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -241,12 +242,13 @@ class Form4Feed:
         client: httpx.Client | None = None,
         rps: float = MAX_RPS,
         workers: int = 4,
+        sessions: Collection[date] = (),
     ):
         """``since``: the acceptance time from which filings count, usually the previous
-        session's 16:00."""
+        session's 16:00. ``sessions``: of the exchange, to tell a holiday from a missing index."""
         if since.tzinfo is None:
             raise ValueError("since needs a time zone")
-        self.since, self.folder = since.astimezone(UTC), folder
+        self.since, self.folder, self._sessions = since.astimezone(UTC), folder, sessions
         # listed from the start of that day, so that the whole day can be compared with its index
         day = since.astimezone(NY)
         self._start = day.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
@@ -299,7 +301,8 @@ class Form4Feed:
             self._list()
         except (httpx.HTTPError, ValueError) as e:
             log.warning("EDGAR list not read: %s", _why(e))
-        self._compare()
+        if self._last:  # before the first list everything would look missed
+            self._compare()
         self._give_up()
         return out + self._download(end)
 
@@ -413,6 +416,8 @@ class Form4Feed:
                 index = read_index(self._fetch(url).text)
             except (httpx.HTTPError, ValueError) as e:  # a holiday, or late
                 log.info("no daily index for %s: %s", day, _why(e))
+                if isinstance(e, httpx.HTTPStatusError) and self._sessions and day not in self._sessions:
+                    self._uncovered.discard(day)  # nobody files on a holiday
                 continue
             new = index.keys() - self._known
             source = "index only" if day in self._uncovered else "index"
@@ -486,8 +491,11 @@ class Form4Feed:
             log.warning("Form 4 %s: %s", accn, reason)
         day = f"{accepted.astimezone(NY):%Y-%m-%d}" if accepted else "unknown"
         raw = self.folder / "raw" / day / f"{accn}.txt.gz"
-        raw.parent.mkdir(parents=True, exist_ok=True)
-        raw.write_bytes(gzip.compress(doc))
+        try:  # for looking things up later, not for trading
+            raw.parent.mkdir(parents=True, exist_ok=True)
+            raw.write_bytes(gzip.compress(doc))
+        except OSError as e:
+            log.error("filing %s not kept: %s", accn, e)
         self._db.execute(
             "UPDATE filings SET accepted = COALESCE(?, accepted), published = ?, got = ?, status = ?,"
             " reason = ?, buy = ? WHERE accn = ?",

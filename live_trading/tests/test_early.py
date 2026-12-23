@@ -40,7 +40,7 @@ class Massive:
         self.tape, self.bars, self.day, self.down = {}, {}, {}, set()
         self.now, self.asked = OPEN + timedelta(minutes=5, seconds=10), []
 
-    def get(self, path, params=None, tries=3):
+    def get(self, path, params=None, tries=3, longest=10.0):
         self.asked.append((path, params))
         if "reference" in path:
             return {}
@@ -240,3 +240,19 @@ def test_low_before_a_minute_reads_what_has_no_bar_yet_from_the_tape(m):
     assert not any("/trades/B" in p for p, _ in m.asked)
     m.now = OPEN + timedelta(minutes=5, seconds=1)
     assert E.low_before("A", DAY, 5) == {}
+
+
+def test_what_did_not_answer_is_asked_last_the_next_time(monkeypatch):
+    monkeypatch.setattr(E, "_failed", set())
+    monkeypatch.setattr(E.px, "WORKERS", 1)
+    asked, down = [], {"A"}
+
+    def f(x):
+        asked.append(x)
+        if x in down:
+            raise ConnectionError("down")
+        return x
+
+    assert set(E._each(f, "ABC")) == {"B", "C"}
+    down.clear()
+    assert set(E._each(f, "ABC")) == {"A", "B", "C"} and asked == [*"ABC", *"BCA"]

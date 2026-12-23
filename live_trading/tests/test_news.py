@@ -327,7 +327,10 @@ def test_results_wait_for_their_time_and_follow_the_calendar(world, tmp_path):
 
 def test_silence_on_a_weekday_morning_is_a_problem(world, tmp_path):
     with feed(world, tmp_path) as f:
-        world.now += timedelta(minutes=50)
+        world.now += timedelta(minutes=9)
+        f.poll()
+        assert f.health().problem() is None
+        world.now += timedelta(minutes=2)  # the trades of the morning must not rest on a silent feed
         f.poll()
         assert "no article since 07:55" in f.health().problem()
         saturday = datetime(2026, 11, 14, 14, tzinfo=UTC)

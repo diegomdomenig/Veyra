@@ -19,6 +19,8 @@ import argparse
 import ctypes
 import logging
 import math
+import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -26,6 +28,9 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import IO
+
+import httpx
 
 from . import decide_news, early, guard, norms, prices, report, timing
 from .broker import Alpaca, Broker, BrokerError
@@ -35,7 +40,7 @@ from .engine import Engine, window
 from .journal import Journal
 from .model import InsiderBuy, NewsEvent, Norm, now
 from .news import NewsFeed
-from .settings import KILL, LIMITS, LIVE, NY
+from .settings import KILL, LIMITS, LIVE, NY, ROOT, secret
 from .sim import Sim
 
 log = logging.getLogger("veyra_live")
@@ -47,7 +52,8 @@ PENDING = 3  # filings listed but not downloaded: with more than this the pictur
 AFTER = timedelta(minutes=20)  # the session ends for us this long after the close
 PORT = 47_821  # held while the program runs, so that it cannot run twice
 TWICE = 3  # exit code: it is running already
-HUNG = 300  # seconds without a finished round; the slowest seen in tests was 90
+HUNG = 300  # seconds without a finished step of a round
+NORMS_BY = 9, 5  # New York time: the session starts by then, with or without today's norms
 PAUSE = 30  # seconds without prices after Massive failed, so that rounds stay short
 
 
@@ -74,8 +80,8 @@ class Filings:
     """EDGAR in a thread of its own: a slow answer there must not hold up orders. The loop sees the
     last complete picture only."""
 
-    def __init__(self, since: datetime) -> None:
-        self._since = since
+    def __init__(self, since: datetime, sessions: list[date]) -> None:
+        self._since, self._sessions = since, sessions
         self._events: list[InsiderBuy] = []
         self.fresh_at: datetime | None = None
         self.warning = ""
@@ -85,7 +91,7 @@ class Filings:
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
-                with Form4Feed(self._since) as f:
+                with Form4Feed(self._since, sessions=self._sessions) as f:
                     while not self._stop.is_set():
                         self._look(f)
                         self._stop.wait(POLL)
@@ -119,7 +125,7 @@ class Stories:
         self._events: list[NewsEvent] = []
         self._revised: set[str] = set()
         self.fresh_at: datetime | None = None
-        self.warning = ""
+        self.warning, self.delay = "", math.nan
         self._stop = threading.Event()
         threading.Thread(target=self._run, name="news", daemon=True).start()
 
@@ -131,7 +137,9 @@ class Stories:
                         f.poll()
                         h = f.health()
                         self._events, self._revised = f.events(self._back), f.revised()
-                        self.warning, self.fresh_at = h.problem() or "", h.last_poll  # last: the rest is there
+                        self.warning, self.delay = h.problem() or "", h.delay
+                        if not self.warning:  # else it goes stale, which stops the news trades
+                            self.fresh_at = h.last_poll  # last: the rest is there
                         self._stop.wait(POLL_NEWS)
             except Exception:  # noqa: BLE001 - goes stale by itself if it lasts
                 log.exception("news")
@@ -224,8 +232,33 @@ def awake(on: bool) -> None:
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (0x1 if on else 0))
 
 
+def tell(text: str) -> None:
+    """To the owner's phone by ntfy.sh, if ``NTFY_TOPIC`` is in ``.env``; without it only to the log."""
+    log.info("TELL %s", text)
+    try:
+        topic = secret("NTFY_TOPIC")
+    except RuntimeError:
+        return
+    if len(_told) >= TELL_MOST:
+        return
+    _told.append(text)
+
+    def send() -> None:
+        try:
+            httpx.post(f"https://ntfy.sh/{topic}", content=text[:1000].encode(), timeout=10).raise_for_status()
+        except httpx.HTTPError as e:
+            log.warning("not told: %s", type(e).__name__)
+
+    threading.Thread(target=send, name="tell").start()
+
+
+_told: list[str] = []
+TELL_MOST = 60  # messages of one run: a bad day must not become hundreds
+
+
 def alert(text: str) -> None:
     log.warning("ALERT %s", text)
+    tell(text)
 
 
 def journal(shadow: bool) -> Journal:
@@ -267,11 +300,11 @@ def run(shadow: bool, news: bool = False) -> None:
     h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
     real = Alpaca()
     cal = insist(lambda: real.sessions(today - timedelta(days=45), today + timedelta(days=20)), "sessions")
-    if today not in cal or now() >= cal[today]:
-        return log.info("%s: %s", today, "today's session is over" if today in cal else "not a session")
+    if today not in cal:
+        return log.info("%s: not a session", today)
     days = sorted(cal)
     i = days.index(today)
-    j, clock, feed = journal(shadow), Clock(), Filings(window(days[i - 1]))
+    j, clock, feed = journal(shadow), Clock(), Filings(window(days[i - 1]), days)
     known = insist(real.assets, "tradable stocks") if shadow else {}
 
     def make() -> Engine:
@@ -289,6 +322,7 @@ def run(shadow: bool, news: bool = False) -> None:
             stories = Stories(window(back[-2]), window(back[0]), x, names, days)
             desk = Desk(stories, Early(x, etf, today), x, etf, back)
         e = Engine(b, j, feed, m, x, names, today, cal, alert, desk=desk, splits=lambda: splits(j, m, today))
+        e.beat = (where / "heartbeat").touch
         if why:
             e.halts["norms"] = why
             e.say(f"{why}: no new trades")
@@ -299,8 +333,8 @@ def run(shadow: bool, news: bool = False) -> None:
     clock.asked.wait(10)
     awake(True)
     try:
-        while now() < cal[today] + AFTER:
-            t0 = time.monotonic()
+        while True:  # after the close once all the same: the last fills are not in the journal yet
+            t0, last = time.monotonic(), now() >= cal[today] + AFTER
             try:
                 if "norms" in e.halts and norms.norms_path(today).exists():
                     e = make()
@@ -314,46 +348,98 @@ def run(shadow: bool, news: bool = False) -> None:
                 if e.desk and e.desk.feed.warning:
                     e.say(e.desk.feed.warning, "news warning")
                 e.step(now())
-                (where / "heartbeat").touch()
+                e.beat()
             except Exception:  # noqa: BLE001 - whatever it was, the next round tries again
                 log.exception("round failed")
+            if last:
+                break
             time.sleep(max(1.0, EVERY - (time.monotonic() - t0)))
     finally:
         awake(False)
         feed.close()
         if e.desk:
             e.desk.feed.close()
-        log.info("report: %s", page(j, e.b, today, shadow))
+            log.info("news reached us after %.1f s (median)", e.desk.feed.delay)
+        try:
+            log.info("report: %s", page(j, e.b, today, shadow))
+            left = [x.id for x in j.lots() if x.left and x.exit_session <= today]
+            tell(f"{today}: done. " + (f"STILL HELD, should have left: {left}" if left else "Nothing left over."))
+        except Exception:  # noqa: BLE001 - a page about the day must not make it look failed
+            log.exception("report")
+            alert("the session's report could not be written")
+
+
+def frozen(out: IO[str]) -> Path:
+    """A copy of this program to run the day from: others work in the folder it lives in, and a restart must
+    not load a half-edited file. A copy that does not even load is not used, but the last one that does."""
+    code = LIVE / "code"
+    new = code / f"{now().astimezone(NY):%Y%m%d-%H%M%S}"
+    shutil.copytree(Path(__file__).parent, new / "veyra_live", ignore=shutil.ignore_patterns("__pycache__"))
+    for x in sorted(code.iterdir(), reverse=True):
+        if not subprocess.run([sys.executable, "-c", "import veyra_live.__main__, veyra_live.norms"], cwd=x,
+                              env=ENV, stdout=out, stderr=out).returncode:  # fmt: skip
+            if x != new:
+                alert(f"the program does not load as it is now: running the copy of {x.name}")
+            return x
+    raise SystemExit("the program does not load")
+
+
+ENV = os.environ | {"VEYRA_ROOT": str(ROOT)}
+
+
+def build(today: date, cwd: Path, out: IO[str], running: list) -> None:
+    """Today's norms, beside the session if they take long: ``run`` takes them up if it has none."""
+    for _ in range(3):  # last night's stay in place if this fails
+        p = subprocess.Popen([sys.executable, "-m", "veyra_live.norms", "--session", f"{today}"], cwd=cwd,
+                             env=ENV, stdout=out, stderr=out)  # fmt: skip
+        running[:] = [p]
+        try:
+            if p.wait(900) in (0, norms.SHUT):
+                return
+            log.error("the norms were not built")
+        except subprocess.TimeoutExpired:
+            log.error("the norms took too long")
+            p.kill()
+        time.sleep(60)
+    alert(f"no new norms for {today}" + ("; last night's are used" if norms.norms_path(today).exists() else ""))
 
 
 def watch(shadow: bool, news: bool = False) -> None:
     """Keeps ``run`` alive. All state is in the journal, so it may be stopped at any moment."""
-    me, today = [sys.executable, "-m", "veyra_live"], now().astimezone(NY).date()
-    where = LIVE / ("shadow" if shadow else "paper")
+    at = now().astimezone(NY)
+    today, where = at.date(), LIVE / ("shadow" if shadow else "paper")
     where.mkdir(parents=True, exist_ok=True)
-    cwd = Path(__file__).resolve().parents[1]
     awake(True)
     with (where / "watch.log").open("a", encoding="utf8") as out:
-        opened = datetime(today.year, today.month, today.day, 9, 0, tzinfo=NY)
-        for _ in range(3) if now() < opened else ():  # last night's stay in place if this fails
-            try:
-                if not subprocess.run([*me[:2], "veyra_live.norms", "--session", f"{today}"], cwd=cwd, stdout=out,
-                                      stderr=out, timeout=900).returncode:  # fmt: skip
-                    break
-            except subprocess.TimeoutExpired:
-                log.error("the norms took too long")
-            time.sleep(60)
+        cwd = frozen(out)
+        opened = at.replace(hour=NORMS_BY[0], minute=NORMS_BY[1], second=0, microsecond=0)
+        building: list[subprocess.Popen] = []
+        if at < opened or at.hour < 16 and not norms.norms_path(today).exists():
+            t = threading.Thread(target=build, args=(today, cwd, out, building), name="norms", daemon=True)
+            t.start()
+            t.join(max((opened - at).total_seconds(), 0))
+        me = [sys.executable, "-m", "veyra_live", "run", *([] if shadow else ["--orders"]), *(["--news"] if news else [])]
+        twice = False
         while True:
             began = time.time()
-            p = subprocess.Popen([*me, "run", *([] if shadow else ["--orders"]), *(["--news"] if news else [])], cwd=cwd, stdout=out, stderr=out)
+            p = subprocess.Popen(me, cwd=cwd, env=ENV, stdout=out, stderr=out)
             while p.poll() is None:
                 time.sleep(5)
                 beat = where / "heartbeat"
                 if time.time() - max(began, beat.stat().st_mtime if beat.exists() else 0) > HUNG:
                     alert("the program hangs: stopping it")
                     p.kill()
-            if p.returncode in (0, TWICE):
-                return log.info("ended with code %d", p.returncode)
+            if p.returncode == 0:
+                for b in building:
+                    if b.poll() is None:
+                        b.kill()
+                return tell(f"{today} is over for this program. The next session needs a new start.")
+            if p.returncode == TWICE:  # one without a watch may be running: be there when it ends
+                if not twice:
+                    alert("the program runs already, or something else holds its port: trying again every minute")
+                twice = True
+                time.sleep(60)
+                continue
             alert(f"the program ended with code {p.returncode}: starting it again")
             time.sleep(5 if time.time() - began > 60 else 30)
 
@@ -382,8 +468,12 @@ def differences(b: Broker, j: Journal) -> dict[str, tuple[int, int]]:
 def status() -> None:
     b, j = Alpaca(), journal(False)
     a = b.account()
+    try:
+        off = f"{timing.offset():.2f} s"
+    except Exception as e:  # noqa: BLE001 - the positions matter more
+        off = f"unknown ({type(e).__name__})"
     print(f"equity ${a.equity:,.2f} ({a.equity - a.last_equity:+,.2f} today), blocked: {a.blocked}, "
-          f"kill switch: {KILL.exists()}, clock offset {timing.offset():.2f} s")  # fmt: skip
+          f"kill switch: {KILL.exists()}, clock offset {off}")  # fmt: skip
     print("broker:", {s: p.qty for s, p in b.positions().items()}, "| our book:", j.book())
     for o in b.orders(now() - timedelta(days=5)):
         if not o.over:

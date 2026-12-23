@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_engine as T  # noqa: E402
 from test_engine import NAMES, PX, World, buy, held, norm, ny  # noqa: E402
-from veyra_live.broker import Asset  # noqa: E402
+from veyra_live import report  # noqa: E402
+from veyra_live.broker import OPEN, Asset, Rejected  # noqa: E402
 from veyra_live.decide_news import Need, Opened  # noqa: E402
 from veyra_live.desk import Desk  # noqa: E402
 from veyra_live.model import NewsEvent  # noqa: E402
@@ -263,13 +264,14 @@ def test_prices_that_stop_at_0935_are_waited_for_and_then_given_up(w):
 def test_the_day_is_looked_at_again_with_late_news(w):
     rating(w)
     gap(w)
+    quiet(w)
     w.engine()
-    w.run(ny(D, 9, 20), ny(D, 9, 40))
+    w.run(ny(D, 9, 20), ny(D, 9, 50))
     w.m.news.append(event("article", BIG, ny(D, 9, 20)))  # it came hours late
-    w.m.changed = {"rating-RRR"}
+    w.m.changed = {"rating-RRR", "8-K-SSS"}
     w.run(ny(D, 16, 9), ny(D, 16, 12))
     assert any("without late news not" in x and "LL58-GGG" in x for x in w.said)
-    assert any("changed later" in x and "EV122-RRR" in x for x in w.said)
+    assert any("changed later" in x and "EV12-SSS" in x and "RRR" not in x for x in w.said)
 
 
 def test_nothing_on_a_short_day(w, monkeypatch):
@@ -319,3 +321,104 @@ def test_no_openings_at_all_is_not_an_answer(w):
     w.m.openings = real
     w.run(ny(D, 9, 37, 20), ny(D, 9, 38))
     assert status(w)["LL58-GGG"][0] == "traded"
+
+
+def test_the_report_shows_news_trades(w):
+    w.m.news.append(event("rating", RATED, ny(D, 7, 0), side=1, seen=ny(D, 7, 2).astimezone(UTC)))
+    w.m.pre[RATED] = 102.0
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 40))
+    text = report.text(w.journal, D, held(w), None)
+    assert "rating-RRR" in text and "2.0 min" in text
+    (x,) = [r for r in w.journal._all("select * from log where what='inputs'")]
+    assert "102.0" in x["detail"]
+
+
+def test_quiet_news_do_not_need_the_feed_after_0925(w):
+    quiet(w)
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 41))
+    at = w.at
+    type(w.m).fresh_at, real = property(lambda s: at), type(w.m).fresh_at
+    try:
+        w.run(ny(D, 9, 45), ny(D, 9, 50))
+    finally:
+        type(w.m).fresh_at = real
+    assert status(w)["EV12-SSS"][0] == "traded"
+
+
+def test_a_trade_left_out_for_want_of_an_answer_is_written_down(w):
+    gap(w, price=112.0)
+    w.m.low = lambda symbols, minute: {}
+    w.engine()
+    w.run(ny(D, 9, 30), ny(D, 9, 42))
+    assert status(w)["LL58-GGG"][0] == "missed"
+
+
+def test_trades_never_decided_are_written_down_after_the_close(w):
+    gap(w)
+    quiet(w)
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 30))
+    desk = w.e.desk.decide
+
+    def down(name):
+        raise ConnectionError("down")
+
+    w.e.desk.decide = down
+    w.run(ny(D, 9, 32), ny(D, 9, 50))
+    w.run(ny(D, 15, 58), ny(D, 16, 1))
+    assert status(w) == {}
+    w.e.desk.decide = desk
+    w.run(ny(D, 16, 2), ny(D, 16, 12))
+    assert {k: v[0] for k, v in status(w).items()} == {"LL58-GGG": "missed", "EV12-SSS": "missed"}
+    assert w.journal.did(D, "audit") and held(w) == {}
+
+
+def test_nothing_is_sent_into_a_halt(w):
+    gap(w)
+    real = w.latest
+    w.latest = lambda symbols: {s: (p, at - timedelta(minutes=5 if s == BIG else 0)) for s, (p, at) in real(symbols).items()}
+    w.engine()
+    w.run(ny(D, 9, 30), ny(D, 9, 45))
+    assert held(w) == {} and status(w)["LL58-GGG"][0] == "missed"
+
+
+def test_a_refused_opening_order_of_the_news_does_not_wait_for_the_filings(w):
+    rating(w)
+    real = w.sim.submit
+
+    def submit(o):
+        if o.kind == OPEN:
+            raise Rejected("no")
+        return real(o)
+
+    w.sim.submit = submit
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 28))
+    w.stale = True
+    w.run(ny(D, 9, 31), ny(D, 9, 35))
+    assert held(w)[RATED] == 245
+
+
+def test_two_trades_share_the_five_percent_of_one_auction(w, monkeypatch):
+    rating(w)
+    w.buys.append(buy(ny(D, 8, 0), cik="0000000011"))
+    w.norms[RATED] = T.NORMS[RATED] = replace(w.norms[RATED], open_vol20=2000.0)  # 5%: 100 shares
+    w.engine()
+    w.e.names = {**w.e.names, "0000000011": [w.norms[RATED]]}
+    w.run(ny(D, 9, 20), ny(D, 9, 40))
+    assert held(w)[RATED] == 100
+
+
+def test_a_late_event_in_a_stock_already_ordered_does_not_undo_the_others(w):
+    rating(w)
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 26))
+    w.journal.db.execute("delete from done where what='opening news'")  # it broke down before this was written
+    w.journal.db.execute("delete from decisions")
+    w.m.news.append(event("rating", SMALL, ny(D, 7, 0), side=1))
+    w.m.pre[SMALL] = 102.0
+    w.engine()
+    w.run(ny(D, 9, 26, 20), ny(D, 9, 27))
+    assert "there already" in status(w)["EV122-RRR"][1] and status(w)["EV122-SSS"][0] == "traded"

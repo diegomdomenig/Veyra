@@ -159,9 +159,12 @@ def kill(broker: Broker, flatten: bool = False, tries: int = 10, pause: float = 
     """Stop: no new orders from any of our programs, everything open cancelled. ``flatten`` also
     closes all positions at the market; without it Alpaca is told to refuse new orders too. Goes on
     past every failure and tries again, since the last orders may still be arriving."""
-    KILL.parent.mkdir(parents=True, exist_ok=True)
-    KILL.write_text(f"{now():%Y-%m-%d %H:%M:%S} UTC flatten={flatten}\n")
-    n, left, trouble = 0, "not looked at", ""
+    n, left, trouble, no_file = 0, "not looked at", "", ""
+    try:
+        KILL.parent.mkdir(parents=True, exist_ok=True)
+        KILL.write_text(f"{now():%Y-%m-%d %H:%M:%S} UTC flatten={flatten}\n")
+    except OSError as e:  # the broker's side matters more
+        no_file = f"; THE FILE {KILL} COULD NOT BE WRITTEN, a running program goes on: {e}"
     for i in range(tries):
         if i:
             time.sleep(pause)
@@ -181,7 +184,7 @@ def kill(broker: Broker, flatten: bool = False, tries: int = 10, pause: float = 
         if not way and not held and not trouble:
             break
     done = "positions closed" if flatten else "trading suspended at the broker, positions kept"
-    return f"{n} cancelled or closed; {left}" + (f"; PROBLEMS{trouble}" if trouble else f"; {done}")
+    return f"{n} cancelled or closed; {left}" + (f"; PROBLEMS{trouble}" if trouble else f"; {done}") + no_file
 
 
 def release(broker: Broker) -> None:
