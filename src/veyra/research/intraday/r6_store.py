@@ -54,6 +54,18 @@ def modules(family: str) -> list[str]:
     return [m.name for m in pkgutil.iter_modules(rules.__path__) if m.name.startswith(pre)]
 
 
+def _sums(D) -> dict:
+    """Running sums over the session, made once a year: dollars, normal dollars, shares, retail shares."""
+    if "_r6" not in D.__dict__:
+        f = lambda x: np.cumsum(np.nan_to_num(np.asarray(x, np.float32)), axis=1)  # noqa: E731
+        v = np.asarray(D.b.volume, np.float32)
+        out = {"dv": f(v * np.asarray(D.px, np.float32)), "nv": f(D.dv20), "vol": f(v)}
+        if D.flow:
+            out["ret"] = f(np.asarray(D.flow["rbuy"]) + np.asarray(D.flow["rsell"]))
+        D.__dict__["_r6"] = out
+    return D.__dict__["_r6"]
+
+
 def _context(D, x: pl.DataFrame) -> pl.DataFrame:
     """``x`` (trades of the year of ``D``) with what was known at ``t`` and the path afterwards."""
     day = {d: i for i, d in enumerate(D.dates.astype("datetime64[D]").tolist())}
@@ -67,24 +79,22 @@ def _context(D, x: pl.DataFrame) -> pl.DataFrame:
     d, j, t = (x[c].to_numpy() for c in ("_d", "_j", "t"))
     k = np.clip(t, 0, 390) // 5
     spy = col[D.etfs("SPY")[0]] if isinstance(D.etfs("SPY")[0], str) else int(D.etfs("SPY")[0])
-    px = np.asarray(D.px, np.float64)
+    px, z = np.asarray(D.px), _sums(D)
     o = np.asarray(D.at_open["open"], np.float64)
     sig = np.asarray(D.pre["sigma"], np.float64)
-    vol = np.nancumsum(np.asarray(D.b.volume, np.float64), axis=1)
     last = np.where(k > 0, px[d, np.maximum(k - 1, 0), j], np.nan)
     mk = np.where(k > 0, px[d, np.maximum(k - 1, 0), spy], np.nan)
     out = {}
     with np.errstate(all="ignore"):
-        out["gap"] = np.where(t > 0, o[d, j] / D.pre["pc"][d, j] - 1, np.nan) / sig[d, j]
-        out["move"] = (last / o[d, j] - 1) / sig[d, j]
+        seen = (t > 0) & (np.asarray(D.at_open["open_t"])[d, j] <= t)
+        out["gap"] = np.where(seen, o[d, j] / D.pre["pc"][d, j] - 1, np.nan) / sig[d, j]
+        out["move"] = np.where(seen, last / o[d, j] - 1, np.nan) / sig[d, j]
         out["mkt"] = (mk / o[d, spy] - 1) / sig[d, spy]
-        nv = np.nancumsum(np.nan_to_num(np.asarray(D.dv20, np.float64)), axis=1)
-        dv = np.nancumsum(np.nan_to_num(np.asarray(D.b.volume, np.float64) * px), axis=1)
         i = np.maximum(k - 1, 0)
-        out["rvol"] = np.where(k > 0, dv[d, i, j] / nv[d, i, j], np.nan)
-        if D.flow:
-            r = np.nancumsum(np.asarray(D.flow["rbuy"]) + np.asarray(D.flow["rsell"]), axis=1)
-            out["retail"] = np.where((k > 0) & D.retail_ok[d, j], r[d, i, j] / vol[d, i, j], np.nan)
+        out["rvol"] = np.where(k > 0, z["dv"][d, i, j] / z["nv"][d, i, j], np.nan)
+        if "ret" in z:
+            ok = (k > 0) & D.retail_ok[d, j]
+            out["retail"] = np.where(ok, z["ret"][d, i, j] / z["vol"][d, i, j], np.nan)
     out["price"] = D.pre["pc"][d, j]
     out["news"] = D.news_count(d, j, np.full(d.size, -930), t)
     out["vix"] = np.asarray(D.vix)[d]
