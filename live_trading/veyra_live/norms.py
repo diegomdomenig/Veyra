@@ -318,6 +318,13 @@ def _fetched_opens(bars: pl.DataFrame, after: date, venues: dict[str, int]) -> p
         pl.col("price", "shares").fill_nan(None))  # fmt: skip
 
 
+def _texas(opens: pl.DataFrame, bars: pl.DataFrame, venues: dict[str, int]) -> pl.DataFrame:
+    """Research's table does not know the Texas Stock Exchange and has small prints of other exchanges
+    for names that moved there: the auctions held in Texas replace them."""
+    x = _fetched_opens(bars, date.min, venues).filter(pl.col("shares") > 0)
+    return pl.concat([opens.join(x, on=["security_id", "date"], how="anti"), x])
+
+
 # ---- the norms
 
 
@@ -545,10 +552,12 @@ def make(session: date, live: bool = True) -> tuple[pl.DataFrame, dict]:
         after = pl.scan_parquet(T.OUT_DIR / "parts_holdout" / "*" / "*.parquet").select(
             pl.col("session_date").max()).collect().item()  # fmt: skip
         venues = {
-            t: px.VENUES.get(m or "", 0)
+            t: px.venue(m)
             for t, m in active.select("ticker", "primary_exchange").iter_rows()
         }
         opens = pl.concat([opens, _fetched_opens(bars, after, venues)])
+        moved = [t for t in ticker.values() if venues.get(t) == px.TEXAS]
+        opens = _texas(opens, bars.filter(pl.col("ticker").is_in(moved) & pl.col("date").is_in(days[-63:])), venues)
     x = compute(bars, ahead, opens, info, sectors, etf_ids, days)
 
     # the SEC's own list adds the CIK of a new holding company, and names research's map leaves out;

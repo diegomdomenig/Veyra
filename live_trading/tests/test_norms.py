@@ -155,3 +155,16 @@ def test_form_keeps_seats_and_moves_on(monkeypatch):
     # "in" keeps its only seat within the buffer although "out" trades more; "cheap" is eligible now
     assert got == {"in": (True, 2, None), "out": (False, 1, None), "adr": (False, None, "adr"),
                    "cheap": (False, 3, None)}  # fmt: skip
+
+
+def test_auctions_in_texas_replace_the_small_prints_of_other_exchanges(monkeypatch):
+    days = [DAY - timedelta(days=i) for i in (2, 1)]
+    opens = pl.DataFrame({"security_id": ["D", "D", "A"], "date": [*days, DAY], "price": [9.0, 9.1, 5.0],
+                          "shares": [700.0, 6.0, 80.0]})  # fmt: skip
+    bars = pl.DataFrame({"security_id": ["D", "D"], "ticker": ["DDS", "DDS"], "date": days})
+    o = N.px.Opening
+    held = {days[0]: o(math.nan, math.nan, None), days[1]: o(9.2, 616.0, None)}  # it moved in between
+    monkeypatch.setattr(N.px, "opens", lambda names, day, venues: {"DDS": held[day]})
+    x = N._texas(opens, bars, {"DDS": N.px.venue(None)}).sort("security_id", "date")
+    assert x["shares"].to_list() == [80.0, 700.0, 616.0] and x["price"].to_list() == [5.0, 9.0, 9.2]
+    assert N.px.venue("XNYS") == 10 and N.px.venue("OTCX") == 0

@@ -36,6 +36,7 @@ MAX_SINGLE = 60  # names missing in the snapshot that are asked for one by one
 MAX_SPREAD = 0.02  # a wider quote has no usable mid
 OPENING_PRINT, OFFICIAL_OPEN = {17, 25}, {16}  # trade condition codes
 VENUES = {"XNYS": 10, "XNAS": 12, "ARCX": 11, "XASE": 1, "BATS": 19, "IEXG": 15}  # Massive's ids
+TEXAS = 23  # Texas Stock Exchange: Massive leaves the exchange of its names empty (December 2026)
 OPENS_SCHEMA = {"ticker": pl.String, "price": pl.Float64, "shares": pl.Float64,
                 "at": pl.Datetime("us", "UTC")}  # fmt: skip
 
@@ -190,11 +191,16 @@ def minute_volume(symbol: str, start: datetime, end: datetime) -> dict[datetime,
 # ---- opening auctions
 
 
+def venue(primary: str | None) -> int:
+    """The id of the ``primary_exchange`` in Massive's list of tickers (0 if unknown)."""
+    return VENUES.get(primary, 0) if primary else TEXAS
+
+
 @cache
 def _venue(symbol: str) -> int:
     """The exchange that lists the name now (0 if unknown): the one whose auction counts."""
-    d = get(f"/v3/reference/tickers/{symbol}").get("results") or {}
-    return VENUES.get(d.get("primary_exchange") or "", 0)
+    d = get(f"/v3/reference/tickers/{symbol}").get("results")
+    return venue(d.get("primary_exchange")) if d else 0
 
 
 def _opening(symbol: str, session: date, venue: int) -> Opening:
