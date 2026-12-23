@@ -119,11 +119,27 @@ def test_a_whole_session(w):
     assert "ready" in ready and "norms built this morning" in ready and "Nothing left over" in done and "no links" in ready
 
 
+def test_the_practice_of_a_day_that_closes_early(w, monkeypatch):
+    """In the shadow mode the openings are decided and simulated; with orders nothing is opened."""
+    monkeypatch.setitem(SESSIONS, D, ny(D, 13, 0))
+    monkeypatch.setattr(w, "price", w.px.__getitem__, raising=False)
+    w.trades = [trade()]
+    for shadow in (True, False):
+        w.at = ny(D, 9, 5)
+        w.told.clear()
+        assert R.run(shadow) == 0
+        assert "closes at 13:00" in w.told[0] and ("practice" in w.told[0]) is shadow and "Nothing left over" in w.told[1]
+        j = hands.journal(shadow)
+        assert [r["status"] for r in j._all("select status from decisions")] == (["traded"] if shadow else [])
+        assert not j.book() and not j.lots()
+        j.db.close()
+
+
 def test_the_ready_message_says_what_is_missing(w, monkeypatch):
     w.at = ny(D, 9, 5)
     w.fresh = False
     monkeypatch.setattr(Rules, "warning", "the news are old")
-    monkeypatch.setattr(w.sim, "account", lambda: Account(1.0, 1.0, 1.0, 1.0, True, True))
+    monkeypatch.setattr(w.sim, "account", lambda: Account(1.0, 1.0, 1.0, True))
     monkeypatch.setattr(R.norms, "notes", lambda s: {"unusable": {"AAA": "no bar"}} if s == D else {"unusable": {"BBB": "no bar"}})
     R.run(shadow=False)
     (x,) = [t for t in w.said if "NOT READY" in t]

@@ -1,5 +1,5 @@
-"""The broker interface and its Alpaca version. Nothing else in the system talks to the broker, so a
-move to another one replaces this file only.
+"""The broker interface and its Alpaca version. Nothing else in the system sends requests to the broker.
+A move to another one replaces this file, and what the engine and the simulator know of Alpaca's hours and refusals.
 
 An order carries our own id (``client_order_id``). Alpaca promises to accept an id once only while its order is
 open, so an order is sent again only after it was looked for and not found.
@@ -11,7 +11,7 @@ import logging
 import math
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
 
@@ -71,7 +71,6 @@ class State:
     submitted: str = ""
     filled_at: str | None = None
     limit: float | None = None
-    raw: dict = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def over(self) -> bool:
@@ -84,17 +83,14 @@ class Position:
     symbol: str
     qty: int  # negative: short
     price: float  # current
-    entry: float
 
 
 @dataclass(frozen=True)
 class Account:
     equity: float
     last_equity: float  # at the previous close
-    cash: float
     buying_power: float
     blocked: bool  # by the broker, or suspended by us
-    shorting: bool
 
 
 @dataclass(frozen=True)
@@ -182,9 +178,9 @@ class Alpaca:
     def account(self) -> Account:
         a = self._get("/v2/account")
         return Account(
-            float(a["equity"]), float(a["last_equity"]), float(a["cash"]), float(a["buying_power"]),
+            float(a["equity"]), float(a["last_equity"]), float(a["buying_power"]),
             a["status"] != "ACTIVE" or a["trading_blocked"] or a["account_blocked"]
-            or a["trade_suspended_by_user"], a["shorting_enabled"])  # fmt: skip
+            or a["trade_suspended_by_user"])  # fmt: skip
 
     def clock(self) -> datetime:
         return _time(self._get("/v2/clock")["timestamp"])
@@ -210,8 +206,7 @@ class Alpaca:
 
     def positions(self) -> dict[str, Position]:
         return {
-            p["symbol"]: Position(p["symbol"], _int(p["qty"]), float(p["current_price"] or 0),
-                                  float(p["avg_entry_price"]))
+            p["symbol"]: Position(p["symbol"], _int(p["qty"]), float(p["current_price"] or 0))
             for p in self._get("/v2/positions")
         }  # fmt: skip
 
@@ -330,4 +325,4 @@ def _state(o: dict) -> State:
     p = o.get("filled_avg_price")
     return State(o["client_order_id"], o["symbol"], 1 if o["side"] == "buy" else -1, _int(o["qty"]),
                  kind, o["status"], _int(o["filled_qty"]), float(p) if p else None, o["id"],
-                 o.get("submitted_at") or "", o.get("filled_at"), float(o["limit_price"]) if o.get("limit_price") else None, o)  # fmt: skip
+                 o.get("submitted_at") or "", o.get("filled_at"), float(o["limit_price"]) if o.get("limit_price") else None)  # fmt: skip

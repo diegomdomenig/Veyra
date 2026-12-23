@@ -107,9 +107,6 @@ class News(Fake):
     def results(self):
         return ["an 8-K"]
 
-    def revised(self):
-        return {"7"}
-
 
 @pytest.fixture
 def filings(clock, monkeypatch):
@@ -315,7 +312,6 @@ def test_each_source_of_the_news_has_its_own_age(stories, clock):
     assert stories.fresh("filings") == stories.fresh("earnings") == first == stories.fresh_at
     said = stories.check(clock.at)
     assert "news not complete since 11:00:00 (filings: HTTP 503)" in said and "it had 100" in said
-    assert stories.revised() == {"7"} and stories.delay == 4.0
 
 
 # ---- with the real feed

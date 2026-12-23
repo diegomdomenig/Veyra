@@ -356,29 +356,3 @@ def opens(symbols: Iterable[str], session: date,
         swap(tmp, path)
     return {s: Opening(p, v, at) for s, p, v, at in
             have.filter(pl.col("ticker").is_in(want)).iter_rows()}  # fmt: skip
-
-
-def _research_opens(symbol: str, sessions: list[date]) -> dict[date, float]:
-    out: dict[date, float] = {}
-    for y, m in sorted({(d.year, d.month) for d in sessions}):
-        f = TRADES / ("parts_holdout" if y >= 2022 else "parts") / str(y) / f"{y}-{m:02d}.parquet"
-        if f.exists():
-            x = pl.scan_parquet(f).filter((pl.col("ticker") == symbol)
-                                          & pl.col("session_date").is_in(sessions)
-                                          & (pl.col("open_auction_volume") > 0))  # fmt: skip
-            out |= dict(x.select("session_date", "open_auction_volume").collect().iter_rows())
-    return out
-
-
-def open_volumes(symbol: str, sessions: Iterable[date]) -> dict[date, float]:
-    """Opening-auction shares of ``symbol`` by session, for the median of 20 sessions: from
-    research's table where it reaches, else from our cache or the tape (one small request each).
-    Sessions without an auction are missing."""
-    days = sorted(set(sessions))
-    out = _research_opens(symbol, days)
-    for d in days:
-        if d not in out:
-            o = opens([symbol], d).get(symbol)
-            if o and math.isfinite(o.shares):
-                out[d] = o.shares
-    return out

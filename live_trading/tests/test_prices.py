@@ -181,19 +181,6 @@ def test_a_late_opening_is_found_on_a_later_page(api):
     assert asked[1][1]["timestamp.gte"] == ms(9, 31) * 10**6
 
 
-def test_open_volumes_are_kept_and_gaps_left_out(api, tmp_path, monkeypatch):
-    answers, asked = api
-    monkeypatch.setattr(P, "OPENS", tmp_path)
-    answers["/v3/reference/tickers/A"] = {"results": {"primary_exchange": "XNYS"}}
-    answers["/v3/trades/A"] = lambda p: {
-        "results": [trade(10, [17], 700)] if p["timestamp.gte"] < ms(12, 0) * 10**6 else []
-    }
-    days = [DAY, date(2021, 6, 16)]
-    assert P.open_volumes("A", days) == {DAY: 700.0}
-    n = len(asked)
-    assert P.open_volumes("A", days) == {DAY: 700.0} and len(asked) == n  # both from the cache
-
-
 def test_get_retries_and_never_shows_the_key(monkeypatch):
     calls = []
 

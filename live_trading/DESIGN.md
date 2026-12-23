@@ -2,8 +2,8 @@
 
 *Research agents looking for trade ideas: stop here, like in HANDOFF.md.*
 
-`HANDOFF.md` says what to build and why. This file says how the parts fit. The rules of its sections 8 and 9
-apply to all of it.
+This file describes the system as it is now. `AUDIT.md` lists what is still open. `HANDOFF.md` is the original order: the definitions of the
+trades and the rules of its sections 8 and 9 still hold, the rest is history.
 
 ## How a round goes
 
@@ -29,6 +29,7 @@ Nothing is remembered between two rounds except in the journal. A restart at any
 | `decide_peers.py` | Linked companies: LL25, LL21, L-04 |
 | `decide_events.py` | EV34, EV129, UD-03, LW-01, FI-13 |
 | `decide_market.py` | By prices alone: SH-02, LD-12, ST-02 |
+| `desk.py` | The news and norms that EV39 needs, put together |
 | `strategy.py` | Joins feeds, norms, links and prices to the rules; one that lacks something does not hold up the others |
 
 **Data**
@@ -98,12 +99,19 @@ sender. `probe.py` tests the connection with one-share orders.
   dollar limit; they never sell more than the broker says we hold. Whatever is broken stops *new* trades only.
 - **"No answer" is not "nothing there".** A request that failed is asked again; if it stays out, the trade is written
   down as missed, never decided on a guess.
-- **A hedge follows its stock:** it goes on after the fill. In the closing auction, and in the last ten minutes, it comes
-  off once the stock's exit is accepted; earlier in the day it follows what was really sold, for in a halt nothing is.
-  Stock that did not leave in an auction is hedged again. A hedge that is missing for four minutes stops new trades.
-- **What the opening auction leaves unfilled is bought at the market,** until 09:40. Alpaca's paper account has no real
-  auction: it fills such orders at the quote for about 30 seconds and then gives them back. On 23 December three of three
-  one-share tests came back unfilled. Paper results of the opening trades say nothing about the price of a real auction.
+- **A hedge follows its stock:** it goes on after the fill. On paper all changes of the evening go to the market at 15:57
+  (`TIMES.hedges_close`), because the paper account fills no ETF in the closing auction: two of two came back on 23 December,
+  while two of two stocks filled. With `hedges_close = None`, for a real account, they go through the auction like the stocks.
+  Earlier in the day a hedge follows what was really sold, for in a halt nothing is. Stock that did not leave in an auction
+  is hedged again. A hedge that is missing for three minutes stops new trades.
+- **ETFs are hedges and nothing else,** so where the broker holds other shares of them than our book says, the book follows. A stock
+  in which the two differ is left alone and told.
+- **What the opening auction leaves unfilled is bought at the market,** until 09:35, except orders with a limit (L-04, UD-03): for those
+  "unfilled" is a right result. On 23 December the paper account gave back three of three one-share orders for the opening auction; all
+  three were ETFs. How it treats stocks and limits there only the first sessions can show; at 09:32 a message says how many limit orders
+  came back although the price was within the limit. Paper results of the opening say nothing about the price of a real auction.
+- **A day that closes at 13:00** opens no trade; what is due leaves from 12:50 at the market. The shadow mode trades on such a day
+  until 12:30, for practice.
 - **Every decision is recorded,** also those that were skipped or missed, with the reason.
 
 ## What is built when
@@ -115,8 +123,8 @@ sender. `probe.py` tests the connection with one-share orders.
 | from 05:30 | Table of private investors. Massive publishes the day's trades, 2.7 GB, between midnight and 05:30 | under 10 min |
 | from 09:46, in the session | The scanner's picture of the market | 6 s after each minute |
 
-`watch` builds in the morning what the evening did not. A table that is missing costs only its own trades, and the "ready" message names
-them. Nothing is built between 09:20 and 09:40.
+`watch` builds in the morning what the evening did not finish (`data/live/built/` says what is whole), and tries again what fails until 09:20.
+A table that is missing costs only its own trades, and the "ready" message names them. No build is started between 09:20 and 09:40.
 
 A new installation, or one that stood still, first fetches a file of 2.7 GB for each session that research's tables lack. Start
 `build_flow` by hand then, the evening before.
@@ -129,11 +137,11 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 |---|---|
 | `start` | For Windows' task scheduler, every few minutes: starts `watch` without a window if there is a session and it is not running. The commands to register it are in `supervise.py`; not registered yet |
 | `watch` | By 09:00 New York time. Copies the program to `data/live/code/` and runs that copy, so that edits here do not reach a running session; builds the norms, runs the session, starts it again if it stops or hangs. Without `--orders` nothing goes to Alpaca (shadow day) |
-| `prepare` | In the evening after 20:30: the norms of the next session, in case the morning's cannot be built |
-| `weights` | After each quarter's new weights in research |
+| `prepare` | In the evening after 20:30: the norms of the next session, in case the morning's cannot be built, then links and tables. Runs until about 22:30 |
+| `weights` | After research has solved the new quarter's weights, before its first session. Until then the old ones stay in force |
 | `freeze-research` | After a change in research's code that the norms should follow; says what differs first |
 | `status` | Any time: positions and open orders, ours and the broker's |
-| `kill`, `kill --flatten` | Cancel everything and refuse new orders; the second also closes all positions. Watches for about 15 s that nothing arrives late |
+| `kill`, `kill --flatten` | Cancel everything and refuse new orders; the second also closes all positions. Watches for about 15 s that nothing arrives late. From 09:28 and from 15:50 orders for the auction cannot be cancelled: then it runs until the auction is over, minutes; leave it running |
 | `adopt` | After closing something by hand at the broker, or a merger: our book follows the broker. Refused while orders are open |
 | `release` | Undo `kill`; refuses while positions and book differ (then `adopt` first) |
 | `report --session D` | Write a session's page again |
@@ -152,5 +160,5 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 .venv-live/Scripts/python -m pytest live_trading/tests -q -p no:cacheprovider       # from the repository's root
 uv run --no-sync python -X utf8 -m veyra_live.replay                                # from here on in live_trading/
 uv run --no-sync python -X utf8 -m veyra_live.replay_size
-uv run --no-sync python -X utf8 -m veyra_live.rehearse --from 2018-02-05 --sessions 2 --chaos --seed 3
+uv run --no-sync python -X utf8 -m veyra_live.rehearse --from 2018-02-05 --sessions 2 --chaos 0.05 --seed 3
 ```

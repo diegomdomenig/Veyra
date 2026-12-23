@@ -39,7 +39,6 @@ log = logging.getLogger(__name__)
 NORMS = LIVE / "norms"
 MARKET = LIVE / "market"
 SHARED = ROOT / "data"
-FUNDS = tuple(dict.fromkeys((*ETFS, "XBI", "XOP")))  # the last two hedge drug makers and oil producers
 SPAN = 760  # calendar days of bars: two years of returns, and a share count's splits
 LEAST_BARS = 0.97  # of the members must have a bar on the previous session
 FINAL = clock(11, 30)  # of the next day: Massive has marked the daily bars final
@@ -99,11 +98,6 @@ def names_by_cik(session: date) -> dict[str, list[Norm]]:
         for c in ciks if n.member else ():
             out.setdefault(c, []).append(n)
     return out
-
-
-def etfs(session: date) -> dict[str, Norm]:
-    """The ETFs by ticker, for ``decide.py``."""
-    return {n.ticker: n for n, _ in _read(session) if n.ticker in FUNDS and not n.member}
 
 
 def built(session: date) -> datetime | None:
@@ -745,7 +739,7 @@ def make(session: date, live: bool = True) -> tuple[pl.DataFrame, dict]:
     notes["new_members"] = sorted(mem.filter("new_member")["ticker"]) if not covered else []
 
     etf_ids = {t: i for t, i in segs.filter(pl.lit(days[-1]).is_between("start_date", "end_date")
-                                            & pl.col("ticker").is_in(FUNDS))
+                                            & pl.col("ticker").is_in(ETFS))
                .select("ticker", "security_id").iter_rows()}  # fmt: skip
     ids = [*mem["security_id"], *etf_ids.values()]
     info = pl.DataFrame({"security_id": ids,
@@ -838,7 +832,7 @@ def _check(x: pl.DataFrame, notes: dict, days: list[date]) -> None:
     if twice := sorted({*good.filter(pl.col("ticker").is_duplicated())["ticker"],
                         *good.filter(pl.col("symbol").is_duplicated())["symbol"]}):  # fmt: skip
         raise NotReady(f"two securities under one ticker: {twice}")
-    lost = set(FUNDS) - set(good.filter(~pl.col("listed"))["ticker"])
+    lost = set(ETFS) - set(good.filter(~pl.col("listed"))["ticker"])
     needed = {"SPY", *x.filter("member")["sector"].drop_nulls(), *x.filter("member")["fund"]}
     if lost & needed:
         raise NotReady(f"an ETF is missing or unusable: {sorted(lost & needed)}")

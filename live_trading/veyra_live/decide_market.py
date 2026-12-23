@@ -110,10 +110,6 @@ class Seen:
 # --------------------------------------------------------------------------- shared steps
 
 
-def _over(n: Norm, price: float) -> float:
-    return price / n.ref if n.ref > 0 else math.nan
-
-
 def _member(n: Norm | None, ranks: int) -> bool:
     return n is not None and n.member and 0 <= n.rank < ranks
 

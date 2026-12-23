@@ -20,9 +20,6 @@ class Stories(Protocol):
     def events(self, since: datetime | None = None) -> list[NewsEvent]: ...
     @property
     def fresh_at(self) -> datetime | None: ...
-    def revised(self) -> set[str]: ...
-
-
 class Desk:
     """``days``: the sessions up to today's, at least seven."""
 
@@ -42,21 +39,3 @@ class Desk:
         since = window(self.days[-2 - rules.REPORTED])
         news = News(self.feed.events(since), since, fresh)
         return rules.guidance(self.days, news, self.names, self.etf, last, until, current)
-
-    def audit(self, last: Mapping[str, float], taken: Mapping[str, Mapping]) -> list[str]:
-        """After the close: which decisions would differ with the news as they are known now? Late articles and
-        late corrections show here. ``taken``: the inputs of today's decisions, by id. Those on news after 09:24 are
-        left out: the research has no such trades."""
-        ours = {i: x for i, x in taken.items() if "-EV39-" in i}
-        on_time = {i for i, x in ours.items() if not x.get("late")}
-        x = self.decide(last)
-        now, out = {d.id for d in x.trades}, []
-        if x.missing:
-            out.append(f"not judged for want of a pre-market price: {sorted(n.symbol for n in x.missing)}")
-        if now - on_time:
-            out.append(f"with late news also {sorted(now - on_time)}")
-        if on_time - now:
-            out.append(f"without late news not {sorted(on_time - now)}")
-        if late := sorted(i for i, y in ours.items() if y.get("ref") in self.feed.revised()):
-            out.append(f"their article was changed later, research would not have traded: {late}")
-        return out

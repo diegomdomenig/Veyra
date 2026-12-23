@@ -120,6 +120,6 @@ def test_only_our_old_copies_go(monkeypatch, tmp_path):
     for name in (*old, *new, "notes", "20261001"):
         (tmp_path / "code" / name).mkdir(parents=True)
         (tmp_path / "code" / name / "x.py").write_text("")
-    gone = B.tidy(using=tmp_path / "code" / old[0])
+    gone = B.tidy()
     left = {x.name for x in (tmp_path / "code").iterdir()}
-    assert sorted(gone) == old[1:5] and left == {*new, "notes", "20261001", old[0], *old[5:]}
+    assert sorted(gone) == old[:5] and left == {*new, "notes", "20261001", *old[5:]}

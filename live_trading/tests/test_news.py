@@ -335,10 +335,9 @@ def test_a_changed_article(world, tmp_path):
         assert f.poll() == []  # the same event, with a new meaning
         (e,) = (x for x in f.events() if x.kind == "story" and x.ref == "2")
         assert e.tag == "fda" and e.seen == world.now
-        assert f.revised() == set()
         world.articles[1] = raw(2, -5, channels=["fda"], revised=45)
         f.poll()
-        assert f.revised() == {"2"} and refs(f.events(), "story") == ["1"]
+        assert refs(f.events(), "story") == ["1"]
 
 
 def test_results_wait_for_their_time_and_follow_the_calendar(world, tmp_path):

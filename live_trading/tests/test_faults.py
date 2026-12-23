@@ -301,8 +301,8 @@ def test_orders_that_reduce_pass_every_dollar_limit():
     class B:
         def __init__(self, **k): self.q = k
         def orders(self, after): return []
-        def positions(self): return {s: broker.Position(s, q, 100.0, 1.0) for s, q in self.q.items()}
-        def account(self): return Account(90_000, 1e5, 0, 0, False, True)
+        def positions(self): return {s: broker.Position(s, q, 100.0) for s, q in self.q.items()}
+        def account(self): return Account(90_000, 1e5, 0, False)
         def submit(self, o): return State(o.id, o.symbol, o.side, o.qty, o.kind, "filled", o.qty)
         def find(self, i): return None
 
@@ -318,7 +318,7 @@ def test_orders_that_reduce_pass_every_dollar_limit():
 def test_the_loss_stop_lets_hedges_through(w, monkeypatch):
     w.trades.append(trade())
     day(w, D, (9, 20), (9, 29))
-    monkeypatch.setattr(w.sim, "account", lambda: Account(97_900, 1e5, 0, 4e5, False, True))
+    monkeypatch.setattr(w.sim, "account", lambda: Account(97_900, 1e5, 4e5, False))
     w.trades.append(trade("BBB", entry="market", t=90))
     w.run(ny(D, 9, 30), ny(D, 11, 10), step=30)
     assert w.held == {"AAA": 50, "XLF": -25} and any("lost today" in x for x in w.said)

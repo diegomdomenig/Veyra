@@ -75,7 +75,6 @@ class Market:
         self._board: Board | None = None
         self._asking = threading.Lock()  # one request for the whole market at a time
         self._fails, self._again = 0, -math.inf
-        self._every, self._thread = 0.0, None
         self._simulated: set[str] = set()
         self._simulated_at = -math.inf
 
@@ -140,23 +139,6 @@ class Market:
             return self._board
         finally:
             self._asking.release()
-
-    def refresh(self, every: float) -> None:
-        """Ask for the snapshot every ``every`` seconds in a thread; 0: no more. May be called in every round: a thread
-        that is gone is started again."""
-        self._every = every
-        if every and not (self._thread and self._thread.is_alive()):
-            self._thread = threading.Thread(target=self._refresh, name="market", daemon=True)
-            self._thread.start()
-
-    def _refresh(self) -> None:
-        while self._every:
-            began = time.monotonic()
-            try:
-                self.snapshot()
-            except Exception as e:  # noqa: BLE001 - the next one may work; the board's age shows it
-                self._failed(e)
-            time.sleep(max(self._every - (time.monotonic() - began), self._again - time.monotonic(), 0.1))
 
     def barred(self, symbol: str) -> bool | None:
         """Does Rule 201 forbid to short it now: did it fall 10% from the previous close yesterday or today? None:

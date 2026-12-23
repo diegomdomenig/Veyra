@@ -86,9 +86,7 @@ def x(monkeypatch):
 
 @pytest.fixture
 def m(x):
-    m = M.Market(NORMS)
-    yield m
-    m.refresh(0)
+    return M.Market(NORMS)
 
 
 # ---- the opening
@@ -258,25 +256,6 @@ def test_many_askers_share_a_request(x, m):
     for t in ts:
         t.join()
     assert len(x.asked) == 1
-
-
-def test_the_refresh_survives_failures(x, m, monkeypatch):
-    monkeypatch.setattr(M, "BACK_OFF", (0.05,))
-    monkeypatch.setattr(M, "now", lambda: x.now + timedelta(seconds=time.monotonic()))
-    x.down = {"snapshot"}
-    m.refresh(0.05)
-    time.sleep(0.4)
-    assert len(x.asked) > 1 and m.warning and m._board is None
-    x.down = set()
-    time.sleep(0.4)
-    assert m._board and not m.warning
-    m.refresh(0)
-    m._thread.join(2)
-    assert not m._thread.is_alive()
-    n = len(x.asked)
-    m.refresh(0.05)  # a thread that is gone comes back
-    time.sleep(0.3)
-    assert len(x.asked) > n
 
 
 def test_rule_201_by_our_own_close(x, m):

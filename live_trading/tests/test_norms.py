@@ -41,7 +41,6 @@ def test_reading(stored):
         "GOOGL",
     ]  # both classes, not the dead name
     assert [n.symbol for n in c["0000000002"]] == ["GOOGL"]
-    assert list(N.etfs(DAY)) == ["SPY"]
 
 
 def test_another_sessions_file_is_refused(stored):
@@ -183,7 +182,7 @@ def test_a_ticker_goes_to_one_security_the_one_with_the_best_proof():
 
 def table(**over):
     """What ``_check`` gets: three members and the ETFs, all well."""
-    funds = [*N.FUNDS]
+    funds = [*N.ETFS]
     x = {"ticker": ["A", "B", "C", *funds], "listed": [True] * 3 + [False] * len(funds)}
     n = len(x["ticker"])
     x |= {"symbol": list(x["ticker"]), "was": list(x["ticker"]), "member": list(x["listed"]), "last_bar": [DAY] * n,

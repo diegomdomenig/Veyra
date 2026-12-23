@@ -1,7 +1,7 @@
-"""The news trades of a session: which news and names reach the rule, and the look back after the close."""
+"""The news trades of a session: which news and names reach the rule."""
 
 import sys
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -43,9 +43,6 @@ class Feed:
 
     def events(self, since=None):
         return [e for e in self.news if e.at <= self.at and (since is None or e.at > since)]
-
-    def revised(self):
-        return self.changed
 
     def add(self, when, symbol="GGG", kind="story", tag="guidance"):
         self.news.append(NewsEvent(kind, f"id-{symbol}", when.astimezone(UTC), tag=tag, ref=f"{kind}-{symbol}"))
@@ -105,26 +102,3 @@ def test_the_later_looks_until_the_auction(feed, desk):
         assert not x.missing
         seen.append([(d.symbol, d.side, d.inputs.get("late", False)) for d in x.trades])
     assert seen == [[("GGG", 1, False)]] + 3 * [[("GGG", 1, False), ("HHH", -1, True)]]
-
-
-def test_the_look_back_after_the_close(feed, desk):
-    feed.add(ny(D, 7, 0))
-    feed.at = ny(D, 16, 10)
-    ours = {ID: {"ref": "story-GGG"}, "20210301-EV111-AAA": {"accn": "1"}}
-    assert desk.audit(LAST, ours) == []
-    feed.add(ny(D, 7, 0) - timedelta(hours=1), kind="release")  # it came hours late
-    feed.changed = {"story-GGG"}
-    a, b = desk.audit(LAST, ours)
-    assert "without late news not" in a and ID in a and "changed later" in b and ID in b
-    feed.news.pop()
-    feed.changed = set()
-    (a,) = desk.audit(LAST, {})
-    assert "with late news also" in a and ID in a
-    (a,) = desk.audit({}, {})
-    assert "not judged" in a and "GGG" in a
-
-
-def test_the_look_back_leaves_late_trades_alone(feed, desk):
-    feed.add(ny(D, 9, 26))
-    feed.at = ny(D, 16, 10)
-    assert desk.audit(LAST, {ID: {"ref": "story-GGG", "late": True}}) == []

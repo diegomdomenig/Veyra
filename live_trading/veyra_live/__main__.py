@@ -6,7 +6,8 @@
               or hangs
 ``run``       today's session, from any time before the close, until after it; ends by itself.
               Without ``--orders`` it is the shadow mode: everything but the orders is real
-``prepare``   in the evening: the norms of the next session, used if the morning's cannot be built
+``prepare``   in the evening: the norms of the next session, used if the morning's cannot be built, and the links and
+              tables that are made from them; ends at about 22:30
 ``status``    account, positions and open orders, ours and the broker's
 ``kill``      cancel every order and refuse new ones; ``--flatten`` also closes every position
 ``adopt``     make our book follow the broker where it holds less than we think (closed by hand, by a

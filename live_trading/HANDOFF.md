@@ -1,5 +1,8 @@
 # Handoff: paper trading Veyra's intraday trades on Alpaca
 
+> **History.** The system is built; `DESIGN.md` describes it, `AUDIT.md` lists what is open. Still in force here: the definitions of the
+> trades (section 3) and the rules of sections 8 and 9.
+
 *Written 2026-12-22 by the research agent, for the agent that builds paper trading. The owner chose Alpaca over Interactive
 Brokers (IBKR) the same day, mainly for its commissions; IBKR is the backup. Checked and updated the same evening: what the Massive plan
 delivers, the peer list, the PC clock, the reference trades.*

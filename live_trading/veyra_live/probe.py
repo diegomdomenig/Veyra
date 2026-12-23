@@ -18,6 +18,7 @@ from datetime import timedelta
 from . import timing
 from .broker import CLOSE, MARKET, OPEN, Alpaca, BrokerError, Order, State
 from .guard import Guard
+from .hands import journal
 from .model import now
 from .outbox import Outbox
 from .settings import ETFS, LIMITS, LIVE, NY
@@ -32,6 +33,14 @@ def note(step: str, **kw) -> None:
     with OUT.open("a", encoding="utf8") as f:
         f.write(json.dumps(row, default=str) + "\n")
     print(row["at"], step, {k: v for k, v in kw.items()})
+
+
+def free() -> bool:
+    """May the account be used for tests? Not once the strategy trades on it: ``closing`` would sell what it holds."""
+    if not (LIVE / "paper" / "journal.sqlite").exists():
+        return True
+    j = journal(False)
+    return not j.book() and not j.open_orders() and time.time() - (LIVE / "paper" / "heartbeat").stat().st_mtime > 600
 
 
 class Probe:
@@ -151,4 +160,7 @@ class Probe:
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("step", choices=["night", "opening", "speed", "day", "closing", "show"])
-    getattr(Probe(), p.parse_args().step)()
+    step = p.parse_args().step
+    if step != "show" and not free():
+        raise SystemExit("the strategy trades on this account: no tests")
+    getattr(Probe(), step)()

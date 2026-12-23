@@ -115,13 +115,13 @@ def room() -> str:
     return f"the disk has only {free / 1e9:.1f} GB left" if free < LOW else ""
 
 
-def tidy(using: Path | None = None) -> list[str]:
+def tidy() -> list[str]:
     """Delete our own old copies of the program: folders of ``data/live/code`` named by the time they were made."""
     code, gone = LIVE / "code", []
     ours = [x for x in code.iterdir() if x.is_dir() and not x.is_junction() and NAME.fullmatch(x.name)] if code.exists() else []
     before = now().astimezone(NY).replace(tzinfo=None) - OLD
     for x in sorted(ours, reverse=True)[LAST:]:
-        if x != using and datetime.strptime(x.name, "%Y%m%d-%H%M%S") < before:
+        if datetime.strptime(x.name, "%Y%m%d-%H%M%S") < before:
             shutil.rmtree(x, ignore_errors=True)
             gone.append(x.name)
     return gone

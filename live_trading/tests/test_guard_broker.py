@@ -115,7 +115,7 @@ def test_orders_a_day(sim, monkeypatch):
 
 def test_after_a_bad_day_positions_can_only_get_smaller(sim, monkeypatch):
     sim.held = {"AAA": 40}
-    monkeypatch.setattr(sim, "account", lambda: Account(97_900, 1e5, 0, 0, False, True))
+    monkeypatch.setattr(sim, "account", lambda: Account(97_900, 1e5, 0, False))
     g = Guard(sim)
     with pytest.raises(Refused, match="lost today"):
         g.submit(Order("a", "AAA", 1, 1, price=100.0))

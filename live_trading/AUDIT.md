@@ -8,6 +8,46 @@ For whoever builds the next version. Nothing in `veyra_live/` was changed and no
 Line numbers are those of commit 57df85c8. **[code]**: confirmed by reading the code. **[run]**: an auditor made it happen on a copy with a
 simulated broker or feed. **[reasoned]**: neither. The scripts are in `data/audit_live_2026-12-23/` (not in git).
 
+## 0. Second round, 23 December, evening
+
+*Sections 1 to 7 are the first audit, of a version that no longer exists. They stay for their reasons and measurements.*
+
+Ten auditors read commit `3ae53a54`, each one area, without changing anything. None found a way to a double order or to a position that stays for good. What they
+found is fixed, with a test each, unless it stands in the list below. The worst ones, all rare: trades that need the closing auction lost when they had to go
+through zero; a hedge left at zero overnight; `kill` ending before the opening auction did; opening orders for EV110 refused in stocks above about $900; builds
+that failed in the morning and were not tried again.
+
+**Open, before real money**
+
+| What | Why it can wait |
+|---|---|
+| Buying power: orders already at the broker are counted twice for trades after the bell (`Engine._power`) | The paper account has 20 times what is needed |
+| An exit that enlarges the broker's position, because another trade is short the same stock, is refused by the loss limit of a day (`Guard._check`) | Needs both on a day with a 2% loss |
+| Auction orders need Alpaca's paid plan, or the free way of section 2 | The owner decides |
+| Nothing closes positions if this PC dies: a small second machine | The owner decides |
+| Threads that send orders wait while another one looks at the broker (`Guard.check`) | Measured: 220 orders arrive in time |
+
+**Open, by date**
+
+| By | What |
+|---|---|
+| 31 December to 3 January | Solve the weights of the first quarter in research, then `weights`. An old file stays in force otherwise |
+| 14 January | December's list of peers (10-K texts); the present one ends 15 January. Patents 14 January, texts of news 25 January |
+| Late January | `facts_store.new_reports` reads all lists again every minute: too slow in the weeks of the annual reports |
+| 2 March | Owners of funds |
+
+**Open, no date**
+
+- Splitting: the desired orders (`Engine._wants`) and the hedge's goal as pure functions, then sizing out of `enter`, then "our book against the broker". `norms.py` into reader and
+  build; `edgar.py` into the client and Form 4. After the first weeks on paper, since the order of the steps matters.
+- A restart in the session forgets which peer trades were given already; the journal knows (`Strategy._given`).
+- `new ticker today`: a name whose new ticker has no bar yet should not be traded that day.
+- A split while two trades hold one stock both ways is shared out wrongly between them (`Journal.split`); the sum is right.
+- A closing decision after 15:43 is not opened if an exit of the same stock is in the auction already. It is told. Whether exits should wait is a question of money.
+- News after a long weekend: a list of 8-Ks with a gap at its start stops the news trades of that day.
+- Purchases under a 10b5-1 plan are treated like any other, as in the tested rule. The 5% cap on the auction's volume is per stock here and per trade in the backtest.
+- The table of the shared universe has to be made again within about 11 months.
+
 ## 1. Verdict
 
 - What exists is careful work: decisions are journalled before orders go out, restarts, lost answers, late fills, splits, halts and early closes are

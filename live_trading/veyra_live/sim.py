@@ -80,7 +80,7 @@ class Sim:
         return bool(shut and sent < shut <= at)
 
     def account(self) -> Account:
-        return Account(CAPITAL, CAPITAL, CAPITAL, 4 * CAPITAL, self.halted, True)
+        return Account(CAPITAL, CAPITAL, 4 * CAPITAL, self.halted)
 
     def clock(self) -> datetime:
         return self._clock()
@@ -95,7 +95,7 @@ class Sim:
         with self._lock:
             self._trade()
             held = dict(self.held)
-        return {s: Position(s, q, self._price(s) or 0.0, 0.0) for s, q in held.items()}
+        return {s: Position(s, q, self._price(s) or 0.0) for s, q in held.items()}
 
     def submit(self, order: Order) -> State:
         with self._lock:

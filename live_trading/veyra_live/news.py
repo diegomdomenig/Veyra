@@ -7,7 +7,7 @@ article (``value``: tickers) and every 8-K, amended ones too (``tag`` "8-K"), fo
 
 **What research knew and we cannot.** It has every article in its last version, and leaves out as a
 trigger what was revised more than 30 minutes after publication. We use the latest version there is
-*now*: a revision that has already happened counts as in research, a later one shows in ``revised``.
+*now*: a revision that has already happened counts as in research, a later one cannot.
 In the same way results have the time and the numbers that Benzinga gives now; before the numbers are in,
 ``side`` is 0 and ``value`` NaN.
 
@@ -475,11 +475,6 @@ class NewsFeed:
         x += release_events(r, f, who, self._ciks)
         x += facts.dividend_events(a, who, self._paid) + facts.coverage_events(a, who)
         return [e for e in once((e for e in x if e.at <= at), self.sessions) if e.at >= lo]
-
-    def revised(self) -> set[str]:
-        """Refs of the articles changed more than 30 minutes after publication: research would not have
-        traded on them. Ask at the end of the day, to mark the trades that were."""
-        return {str(a.id) for a in self._items["articles"].values() if a.updated - a.at > REVISED}
 
     def results(self) -> list[Filing]:
         """The 8-Ks with results, one line for each filer."""

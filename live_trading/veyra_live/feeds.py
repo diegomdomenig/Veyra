@@ -45,9 +45,7 @@ class Picture:
     warning: str = ""  # as long as it is true
     notes: Mapping[str, str] = field(default_factory=dict)  # to be told once each
     failing: str = ""  # why it could not be read the last time
-    revised: frozenset[str] = frozenset()
     filings: tuple[Filing, ...] = ()  # 8-Ks with results
-    delay: float = math.nan
 
 
 class Reader(threading.Thread):
@@ -167,8 +165,6 @@ class Filings(Feed):
             notes[_about("missed", h.missed)] = f"{h.missed} Forms 4 were never on EDGAR's list and came from the daily index"
         return Picture(f.events(), fresh, "; ".join(filter(None, [h.trouble(), h.refused])), notes, h.failing)
 
-    def poll(self) -> None: ...
-
     def events(self, since: datetime) -> list[InsiderBuy]:
         return [e for e in self._reader.picture.events if e.accepted > since]
 
@@ -202,7 +198,7 @@ class Stories(Feed):
         if h.late:
             notes[_about("late", h.late)] = f"{h.late} articles reached us more than 5 minutes after their time"
         return Picture(f.events(self._back), fresh, "; ".join(filter(None, [*told, h.refused])), notes,
-                       ", ".join(f"{k}: {v}" for k, v in h.failing.items()), frozenset(f.revised()), tuple(f.results()), h.delay)  # fmt: skip
+                       ", ".join(f"{k}: {v}" for k, v in h.failing.items()), tuple(f.results()))  # fmt: skip
 
     def events(self, since: datetime | None = None) -> list[NewsEvent]:
         return [e for e in self._reader.picture.events if since is None or e.at > since]
@@ -210,14 +206,6 @@ class Stories(Feed):
     def filings(self) -> tuple[Filing, ...]:
         """The 8-Ks with results."""
         return self._reader.picture.filings
-
-    def revised(self) -> set[str]:
-        return set(self._reader.picture.revised)
-
-    @property
-    def delay(self) -> float:
-        return self._reader.picture.delay
-
 
 class Papers(Feed):
     """What stands in results releases and quarterly reports: ``releases``, ``reports``, and ``unread``, the companies with

@@ -30,7 +30,6 @@ from .settings import LIVE
 log = logging.getLogger(__name__)
 
 FOLDER = LIVE / "facts"
-BROKERS = {"security_id": pl.String, "broker": pl.String}
 PAID = {"security_id": pl.String, "ex": pl.Date, "usd": pl.Float64}
 
 
