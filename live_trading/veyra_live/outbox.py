@@ -20,7 +20,7 @@ from .broker import Broker, BrokerError, Order, State, Unknown, Unsent
 log = logging.getLogger(__name__)
 
 EXIT, HEDGE, ENTRY = 0, 1, 2  # in this order
-AT_ONCE = 8  # orders sent at the same time
+AT_ONCE = 16  # orders sent at the same time
 AGAIN = 1.0  # seconds until an order that did not arrive is sent again
 
 

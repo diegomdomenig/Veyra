@@ -8,7 +8,8 @@ expose, and the value of a spinoff on its first day.
 
 ``build`` is an offline tool and imports ``veyra``; ``load``, ``names_by_cik`` and ``etfs`` do not.
 Files: ``data/live/norms/<session>.parquet`` with a ``.json`` of what needs a look beside it;
-``data/live/market/`` holds the bars, splits, dividends and opening auctions fetched here.
+``data/live/market/`` holds the bars, splits, dividends and opening auctions fetched here, and in
+``clean.parquet`` the clean bars of the last session built, for ``build_facts.py``.
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ NO_RANK = 10**6
 CLOSING_PRINT, OFFICIAL_CLOSE = {8, 19}, {15}  # trade condition codes
 CLOSES_SCHEMA = {"ticker": pl.String, "close_shares": pl.Float64}
 DRUGS, OIL = ("2833", "2834", "2835", "2836", "8731"), ("1311", "1381", "1382", "1389")  # ``f407.own_fund``
+CLEAN = ("security_id", "ticker", "date", "open", "high", "low", "close", "ret", "split_factor", "dividend", "dollar_volume")
 MORNING = clock(4)  # what was built before that on the session's day is last evening's
 
 
@@ -748,6 +750,7 @@ def make(session: date, live: bool = True) -> tuple[pl.DataFrame, dict]:
     values = market_values(bars, lines, days)
     bars = bars.filter(pl.col("security_id").is_in(ids))
     if live:
+        _write(bars.select(CLEAN), MARKET / "clean.parquet", {"session": str(session)})
         after = pl.scan_parquet(_shared(T.OUT_DIR) / "parts_holdout" / "*" / "*.parquet").select(
             pl.col("session_date").max()).collect().item()  # fmt: skip
         venues = {

@@ -403,9 +403,9 @@ def test_the_kill_switch(w):
 def test_killed_at_the_open_nothing_is_bought_again_after_the_release(w):
     w.trades = [trade()]
     w.engine()
-    w.run(ny(D, 9, 20), ny(D, 9, 28))
+    w.run(ny(D, 9, 20), ny(D, 9, 27))
     guard.kill(w.sim, pause=0)
-    w.run(ny(D, 9, 28, 30), ny(D, 9, 31))
+    w.run(ny(D, 9, 27, 20), ny(D, 9, 31))
     guard.release(w.sim)
     w.run(ny(D, 9, 31), ny(D, 9, 40))
     assert w.held == {}

@@ -2,8 +2,8 @@
 
 ``python -m veyra_live.replay_events --years 2012-2021 [--trade EV34]`` reads research's raw headlines, filing
 texts and bars with the live readers, feeds the facts to the live rules and compares stock, session, side, minute,
-entry, limit, hedge, ratio and exit with the engine's stored trades. ``--facts`` compares the facts themselves with
-research's tables on 20 drawn sessions (``--days 0``: on all). Returns are not looked at.
+entry, limit, hedge, ratio and exit with the engine's stored trades. ``--facts 20`` compares the facts of the
+headlines themselves with research's tables, on so many drawn sessions. Returns are not looked at.
 
 As in ``replay.py``, whose view of a year this uses, every decision that the engine could not price is looked up
 in the engine's inputs, and what has no reason there is printed as unexplained.
@@ -12,6 +12,7 @@ in the engine's inputs, and what has no reason there is printed as unexplained.
 from __future__ import annotations
 
 import argparse
+import random
 from bisect import bisect_left
 from collections.abc import Callable, Iterator
 from datetime import date, timedelta
@@ -25,7 +26,19 @@ from . import facts as F
 from . import replay as R
 from .decide_news import News, barred
 from .model import LAST_OPEN, Decision, NewsEvent
-from .replay_facts import articles, calendar, calls, names, noon, paid, pins, report_events, who
+from .replay_facts import (
+    articles,
+    calendar,
+    calls,
+    compare_headlines,
+    names,
+    noon,
+    paid,
+    pins,
+    report_events,
+    reports_begin,
+    who,
+)
 from .settings import LIVE
 
 R3 = R.R3
@@ -116,6 +129,8 @@ def unpriced(y: R.Year, x: Decision, days: int) -> str:
         return "Rule 201"
     if not closing(x.session.year).get((x.session, x.security_id)):
         return "no closing-auction volume"
+    if x.trade == "FI-13" and x.session < reports_begin(x.security_id):
+        return "research has no reports of the company yet"
     return "" if bisect_left(calendar(), x.session) + days < len(calendar()) else "exit after 2021"
 
 
@@ -178,12 +193,17 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--years", default=f"{R.FIRST}-{R.LAST}", help="2015 or 2012-2021")
     p.add_argument("--trade", choices=list(RULES), action="append", help="default: all")
+    p.add_argument("--facts", type=int, default=0, help="compare the facts of the headlines of so many sessions instead")
     p.add_argument("--out", type=Path, default=OUT)
     args = p.parse_args()
     lo, _, hi = args.years.partition("-")
     years = list(range(int(lo), int(hi or lo) + 1))
     if not years or years[0] < R.FIRST or years[-1] > R.LAST:
         p.error(f"only {R.FIRST}-{R.LAST} may be replayed")
+    if args.facts:
+        days = [d for d in calendar() if years[0] <= d.year <= years[-1]]
+        print(compare_headlines(random.Random(args.facts).sample(days, args.facts)))
+        return
     args.out.mkdir(parents=True, exist_ok=True)
     for trade in args.trade or RULES:
         x = compare(ours(trade, years), research(trade, years))

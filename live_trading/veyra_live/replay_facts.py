@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 from bisect import bisect_left
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -100,6 +102,32 @@ def who(ticker: str, _: date) -> str:
 def paid() -> F.Paid:
     x = pl.scan_parquet([R3 / "days" / f"{y}.parquet" for y in range(2011, R.LAST + 1)])
     return F.paid_by(x.filter(pl.col("div") > 0).select("security_id", "date", "div").collect().iter_rows())
+
+
+def compare_headlines(days: Sequence[date]) -> dict[str, int]:
+    """How many facts of the headlines of those days are the same in research's tables, and how many are not. Research keeps
+    no table of levels, so its own function reads them from the same titles."""
+    from veyra.research.intraday.rules._ratings import level
+
+    x = pl.scan_parquet(R3 / "events_more.parquet").filter(pl.col("kind") == "+div", pl.col("session").is_in(days))
+    x = x.select("ref", "security_id", "tag", "side", "value").collect()
+    theirs = {("dividend", int(r), i): (t, s, v) for r, i, t, s, v in x.iter_rows()}
+    x = pl.scan_parquet(R3.parent / "r2_earnings" / "analyst_articles.parquet").filter(pl.col("ny").dt.date().is_in(days))
+    x = x.select("id", "security_id", "broker", "action").collect()
+    titles = pl.scan_parquet(CLEAN / "benzinga" / "news.parquet").filter(pl.col("id").is_in(x["id"].implode()))
+    levels = {i: level(t) for i, t in titles.select("id", "title").collect().iter_rows()}
+    theirs |= {("rating", k, i): (b, a, levels[k]) for k, i, b, a in x.iter_rows()}
+
+    ours = {}
+    for year in sorted({y for d in days for y in (d.year - 1, d.year)}):
+        for e in F.dividend_events(articles(year), who, paid()):
+            ours["dividend", int(e.ref), e.security_id] = e.tag, e.side, None if math.isnan(e.value) else round(e.value, 9)
+        ours |= {("rating", a.id, i): (a.broker, a.action, a.level) for a in articles(year) for i in a.tickers}
+    out = Counter()
+    for key, (*said, last) in theirs.items():
+        said.append(round(last, 9) if isinstance(last, float) else last)
+        out[f"{key[0]}: {'same' if ours.get(key) == tuple(said) else 'other'}"] += 1
+    return dict(out)
 
 
 # --------------------------------------------------------------------------- pinned stocks: UD-03
@@ -207,7 +235,8 @@ def _releases(year: int) -> list[FR.Release]:
 
 @lru_cache(maxsize=1)
 def releases() -> list[FR.Release]:
-    """The releases of 2010-2021 from research's texts, which are the live reader's but for the download (see ``--facts``)."""
+    """The releases of 2010-2021 from research's texts, which it cut out of the same submissions (381 of 382 by
+    our own reader have the same words; the other is a PDF)."""
     with ProcessPoolExecutor(WORKERS) as pool:
         return [r for x in pool.map(_releases, range(R.FIRST - 2, R.LAST + 1)) for r in x]
 
@@ -262,6 +291,18 @@ def reports() -> list[FP.Report]:
     with ProcessPoolExecutor(WORKERS) as pool:
         out = [r for x in pool.map(_reports_of, files, chunksize=20) for r in x]
     return [r for r in out if r.at.year <= R.LAST]
+
+
+@lru_cache(maxsize=1)
+def _listed() -> dict[str, date]:
+    x = pl.read_parquet(SEC / "security_ciks.parquet").group_by("security_id").agg(pl.col("first").min())
+    return dict(x.iter_rows())
+
+
+def reports_begin(security_id: str) -> date:
+    """From when on research gives a stock the reports of its company (``r3_events_more._by_security``): 400 days before the
+    first month its list has them together, which for some names is years late. The live map has no such gap."""
+    return _listed()[security_id] - timedelta(days=400)
 
 
 @lru_cache(maxsize=1)

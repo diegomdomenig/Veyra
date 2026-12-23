@@ -4,7 +4,6 @@ import itertools
 import random
 
 import pytest
-
 from veyra_live.plan import Want, plan
 
 

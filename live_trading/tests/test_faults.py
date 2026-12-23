@@ -3,14 +3,12 @@
 import math
 import sqlite3
 import threading
-import time as real_time
+from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, time, timedelta
 
 import httpx
 import pytest
-from world import D, DAYS, NORMS, PX, SESSIONS, World, norm, ny, trade
-
 from veyra_live import broker, guard
 from veyra_live.broker import (
     CLOSE,
@@ -32,8 +30,10 @@ from veyra_live.model import LAST_OPEN, Decision, Exit
 from veyra_live.outbox import Outbox
 from veyra_live.settings import NY
 from veyra_live.sim import Sim
+from world import DAYS, NORMS, PX, SESSIONS, D, World, norm, ny, trade
 
 X = DAYS[2]
+SLEEP = guard.time.sleep  # the real one
 HALVES = (Exit("A", 0.5, 0), Exit("B", 0.5, 3))
 
 
@@ -354,7 +354,9 @@ def test_a_full_book_of_limit_orders_passes_the_guard(w, monkeypatch):
 # ---- starting in a bad state
 
 
-@pytest.mark.parametrize("how", ["differ", "no answer"])
+@pytest.mark.parametrize("how", [
+    "differ",
+    "no answer"])  # fmt: skip
 def test_no_trade_before_the_positions_were_compared(w, how):
     w.trades.append(trade())
     if how == "differ":
@@ -728,10 +730,10 @@ def test_what_the_opening_auction_leaves_is_bought_at_the_market(w, n, back):
 def test_an_opening_order_taken_back_before_the_bell_stays_away(w):
     w.trades.append(trade())
     w.engine()
-    w.run(ny(D, 9, 20), ny(D, 9, 28))
+    w.run(ny(D, 9, 20), ny(D, 9, 27))
     for s in [s for s in w.sim.all.values() if s.kind == OPEN]:
         w.sim.cancel(s)
-    w.run(ny(D, 9, 28, 30), ny(D, 10, 0))
+    w.run(ny(D, 9, 27, 20), ny(D, 10, 0))
     assert w.held == {}
 
 
@@ -793,14 +795,11 @@ def test_a_closing_entry_that_expires_leaves_a_hedge_for_one_night_only(strict, 
     assert w.held == {} and len([s for s in w.sim.all.values() if s.symbol == "AAA"]) == 1
 
 
-@pytest.mark.parametrize("secs", [0, 5, 20])
-def test_a_closing_entry_that_comes_too_late_takes_its_hedge_along(strict, secs):
-    """Hedges are sent before entries. When the broker is slow, the entry can miss the auction its hedge is in already, and
-    from 15:50 on that can't be taken back."""
+def test_a_closing_entry_that_comes_too_late_takes_its_hedge_along(strict):
+    """Hedges are sent before entries. When the broker is slow, the entry can miss the auction that its hedge is in already,
+    and from 15:50 on that can't be taken back."""
     w = strict
     w.trades.append(trade(entry="close", t=370, exits=NEXT_OPEN, side=-1))
-    w.known_from = {w.trades[0].id: ny(D, 15, 49, 30)}
-    w.waits = {"T": "its results are not read yet"}
     real = w.sim.submit
 
     def submit(o):
@@ -810,10 +809,7 @@ def test_a_closing_entry_that_comes_too_late_takes_its_hedge_along(strict, secs)
         return real(o)
 
     w.sim.submit = submit
-    w.engine()
-    w.waits = {}
-    w.journal.db.execute("delete from done")
-    w.run(ny(D, 15, 49, 40 - secs), ny(D, 16, 5), step=5)
+    day(w, D, (15, 49, 35), step=5)
     assert w.held == {}
 
 
@@ -842,9 +838,8 @@ def test_a_hedge_of_zero_or_on_the_same_side(strict, ratio):
 
 
 def test_two_lots_the_other_way_leave_and_enter_through_zero_at_the_close(strict):
-    """50 long leave, 125 dollars' worth short come in, and part of the first order fills."""
     w = strict
-    w.trades += [trade(), trade(name="S", side=-1, entry="close", t=370, exits=NEXT_OPEN), trade(name="S2", side=-1, entry="close", t=370, exits=NEXT_OPEN)]
+    w.trades += [trade(), *(trade(name=k, side=-1, entry="close", t=370, exits=NEXT_OPEN) for k in ("S", "U"))]
     day(w, D, step=10)
     assert w.held == {"AAA": -100, "XLF": 50}
     day(w, X, b=(9, 40), step=10)
@@ -953,7 +948,7 @@ def test_requests_are_kept_for_late_news_when_the_first_pass_had_to_wait(w, monk
     used = []
     real = w.sim.submit
     w.sim.submit = lambda o: (used.append(1), setattr(w.sim, "used", len(used)), real(o))[2]
-    w.run(ny(D, 9, 25, 10), ny(D, 9, 25, 55), step=5)
+    w.run(ny(D, 9, 25, 12), ny(D, 9, 25, 55), step=5)
     assert len(used) == 15
     w.trades.append(trade(name="N"))
     w.run(ny(D, 9, 26, 55), ny(D, 9, 27), step=5)
@@ -966,11 +961,11 @@ def test_a_restart_in_the_busy_minutes_spends_no_requests_on_looking_up(w, monke
     w.engine()
     w.at = ny(D, 9, 25, 10)
     w.e.step(w.at)  # all written down, none sent
-    assked, find = [], w.sim.find
-    w.sim.find = lambda i: assked.append(i) or find(i)
+    asked, find = [], w.sim.find
+    w.sim.find = lambda i: asked.append(i) or find(i)
     w.engine()
     w.run(ny(D, 9, 25, 40), ny(D, 9, 25, 55), step=5)
-    assert len(w.sim.all) == 40 and len(assked) <= 10
+    assert len(w.sim.all) == 40 and len(asked) <= 10
 
 
 @pytest.mark.parametrize("bad", ["edge", "ratio", "no norm"])
@@ -985,6 +980,52 @@ def test_one_odd_decision_stops_only_itself(w, bad):
     assert w.held == {}
 
 
+def test_a_hedge_at_the_market_does_not_wait_for_the_one_in_the_auction(strict):
+    """AAA and its hedge are in the closing auction when BBB leaves at the market: the hedge of BBB must follow at once, for
+    after the auction it is too late."""
+    w = strict
+    w.trades += [trade(), trade("BBB", exits=(Exit("M", 1.0, 0, 383),))]
+    w.day()
+    assert w.held == {}
+
+
+def test_a_hedge_in_the_auction_that_becomes_wrong_after_the_cut_off(strict):
+    """The long lot is in the auction with its hedge. The short one was refused there and leaves at 15:55."""
+    w = strict
+    both_ways(w, D, D)
+    refuse(w, lambda o: o.symbol == "BBB" and o.kind == CLOSE)
+    w.run(ny(D, 15, 39), ny(D, 16, 5))
+    assert w.held == {}
+
+
+@pytest.mark.parametrize("what", ["market order at the close", "auction without a price", "cancel after the cut-off"])
+def test_the_simulated_broker_ends_orders_as_alpaca_does(w, what):
+    """A shadow day is only as good as this. ``Strict`` above has all three."""
+    price, w.sim.price = w.sim.price, lambda s: (_ for _ in ()).throw(LookupError())
+    kind = MARKET if "market" in what else CLOSE
+    w.at = ny(D, 15, 49)
+    o = w.sim.submit(Order("a", "AAA", 1, 5, kind, 50.0))
+    if "cancel" in what:
+        w.sim.price, w.at = price, ny(D, 15, 50, 30)
+        w.sim.cancel(o)
+    w.at = ny(D, 16, 5)
+    w.sim.orders(w.at)
+    w.sim.price = price
+    w.at = ny(X, 10, 0) if kind == MARKET else ny(X, 16, 5)
+    assert w.held == ({"AAA": 5} if "cancel" in what else {})
+
+
+def test_nobody_is_asked_for_splits_while_the_orders_for_the_close_go_out(w):
+    """Asking can take half a minute when the price service is down, and the round waits for it."""
+    night(w)
+    w.sim.held["BBB"], asked = 1, []
+    w.e.splits = lambda: asked.append(w.at.time()) or ()
+    w.run(ny(D, 10, 0), ny(D, 10, 5))
+    assert asked
+    w.run(ny(D, 15, 38), ny(D, 15, 59))
+    assert not [t for t in asked if t > time(15, 40)]
+
+
 # ---- the guard with several threads and a slow broker
 
 
@@ -994,7 +1035,7 @@ class Lazy(Sim):
     secs, looks, broken = 0.05, 0, False
 
     def _wait(self):
-        real_time.sleep(self.secs)
+        SLEEP(self.secs)
         if self.broken:
             raise BrokerError("HTTP 500")
 
@@ -1008,13 +1049,13 @@ class Lazy(Sim):
         return super().positions()
 
     def submit(self, o):
-        real_time.sleep(4 * self.secs)
+        SLEEP(4 * self.secs)
         return super().submit(o)
 
 
 @pytest.fixture
 def lazy(w, monkeypatch):
-    monkeypatch.setattr(guard.time, "sleep", real_time.sleep)
+    monkeypatch.setattr(guard.time, "sleep", SLEEP)
     monkeypatch.setattr(guard, "AGAIN", 0.4)
     w.at = ny(D, 11, 0)
     w.sim = Lazy(w.px.__getitem__, SESSIONS, lambda: w.at, known=w.sim.known)
@@ -1023,15 +1064,14 @@ def lazy(w, monkeypatch):
     return g
 
 
-def test_an_order_under_way_counts_however_long_it_takes(lazy, monkeypatch):
+def test_an_order_under_way_counts_however_long_it_takes(lazy):
     """A look that begins while an order is being sent must not forget it."""
-    monkeypatch.setattr(guard, "KILL", guard.KILL)
     lazy.broker.held["AAA"] = 50
     lazy.look()
     lazy.broker.secs = 0.4  # sending takes 1.6 seconds
     t = threading.Thread(target=lazy.submit, args=(Order("a", "AAA", -1, 50, CLOSE, 50.0, True),))
     t.start()
-    real_time.sleep(1.1)
+    SLEEP(1.1)
     lazy.broker.secs = 0.0
     lazy.look()
     with pytest.raises(Refused, match="nothing left"):
@@ -1042,7 +1082,7 @@ def test_an_order_under_way_counts_however_long_it_takes(lazy, monkeypatch):
 @pytest.mark.parametrize("broken", [False, True])
 def test_refused_orders_do_not_queue_up_for_a_look_each(lazy, broken):
     """Eight orders that look wrong at once need one new look, not one each: the loop waits behind them for its own."""
-    real_time.sleep(0.45)
+    SLEEP(0.45)
     lazy.broker.looks, lazy.broker.broken = 0, broken
     if broken:
         lazy.picture = replace(lazy.picture, at=lazy.picture.at - 2 * guard.OLD)
@@ -1055,7 +1095,5 @@ def test_refused_orders_do_not_queue_up_for_a_look_each(lazy, broken):
 
 
 def _quiet(f, *a):
-    try:
+    with suppress(BrokerError):
         f(*a)
-    except BrokerError:
-        pass

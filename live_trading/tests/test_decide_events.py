@@ -86,9 +86,9 @@ def test_one_dividend_a_name_the_first():
 # --------------------------------------------------------------------------- EV129
 
 
-def covered(*events, brokers=(), **kw):
+def covered(*events, brokers=(), until=DE.LAST_OPEN, **kw):
     names = {k: norm(k, **kw) for k in ("AAA", "BBB", "CCC", "DDD")}
-    return DE.coverage(DAYS, news(*events), names, {"AAA": set(brokers)})
+    return DE.coverage(DAYS, news(*events), names, {"AAA": set(brokers)}, until)
 
 
 def new(name="AAA", broker="oak", **kw) -> NewsEvent:
@@ -116,6 +116,26 @@ def test_a_batch_of_one_broker():
 def test_the_first_coverage_of_a_name_decides():
     assert covered(new(side=1, clock="07:00:00"), new(broker="elm")) == []
     assert covered(new(side=1, ref="9"), new(broker="elm", ref="10")) == []  # in one minute the lower number, not the text
+
+
+def test_coverage_after_the_first_pass():
+    late = new(clock="09:25:30")
+    (d,) = covered(late, until=-3)
+    assert (d.t, d.inputs["late"]) == (-3, True) and covered(late) == covered(late, until=-4) == []
+    assert covered(late, until=-3, brokers=("a", "b", "c", "d")) == []
+    (d,) = covered(new(), until=-3)
+    assert d.t == -5 and "late" not in d.inputs
+    # who had coverage by 09:25 was judged then, whatever comes after
+    assert covered(new(side=1), new(broker="elm", clock="09:25:30"), until=-3) == []
+
+
+def test_a_late_batch_leaves_what_is_traded():
+    early = [new(k, ref=str(i)) for i, k in enumerate(("AAA", "BBB", "CCC"))]
+    late = new("DDD", ref="7", clock="09:25:30")
+    assert [d.security_id for d in covered(*early, late, until=-3)] == ["AAA", "BBB", "CCC"]  # the fourth is one of a batch
+    # AAA stays although its broker has a batch now, and is not sold again for the next broker's word
+    batch = [new(k, ref=str(i), clock="09:25:20") for i, k in enumerate(("BBB", "CCC", "DDD"), 4)]
+    assert [d.t for d in covered(new(ref="1"), *batch, new("AAA", "elm", clock="09:25:40"), until=-3)] == [-5]
 
 
 # --------------------------------------------------------------------------- UD-03

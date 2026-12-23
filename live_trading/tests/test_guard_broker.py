@@ -15,7 +15,7 @@ from veyra_live import broker as B  # noqa: E402
 from veyra_live import guard  # noqa: E402
 from veyra_live.broker import Account, Alpaca, BrokerError, Order, Rejected, Unknown, Unsent  # noqa: E402
 from veyra_live.guard import Guard, Refused  # noqa: E402
-from veyra_live.settings import NY, Limits  # noqa: E402
+from veyra_live.settings import NY  # noqa: E402
 from veyra_live.sim import Sim  # noqa: E402
 
 D = date(2021, 3, 2)

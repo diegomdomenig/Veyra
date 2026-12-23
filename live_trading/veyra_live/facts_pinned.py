@@ -180,7 +180,7 @@ def _filings(days: Sequence[date], ciks: Collection[str]) -> tuple[pl.DataFrame,
     # a tender offer is listed under both sides
     want = index.filter(pl.col("form").is_in(PROXY + TENDER), pl.col("cik").is_in(list(ciks)))
     want = want.join(old, on="accn", how="anti").unique("accn").sort("accn")
-    page = SEC + "/Archives/edgar/data/{}/{}/{}-index-headers.html"
+    page = SEC + "/Archives/edgar/data/{}/{}/{}-index-headers.html"  # most filings before 2014 have none
     new = [edgar.shared().get(page.format(int(c), a.replace("-", ""), a), lambda x, a=a: read_header(a, x.text))
            for c, a in want.select("cik", "accn").iter_rows()]  # fmt: skip
     if new:

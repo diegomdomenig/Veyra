@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 
 from .settings import NY
 
@@ -109,6 +110,7 @@ class Decision:
         return f"{self.session:%Y%m%d}-{self.trade}-{self.symbol}"
 
 
+@lru_cache(maxsize=65_536)  # asked for every event in every round
 def minute_known(when: datetime, session: date) -> int:
     """Minutes after 09:30 of ``session`` from which something public at ``when`` may be used:
     one minute later, rounded up (``r3_data._on_session``). Wall-clock minutes."""

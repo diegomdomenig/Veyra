@@ -47,6 +47,8 @@ WRONG = (-0.45, 0.8)  # price against the previous close beyond which it looks l
 TRIES, WAIT = 3, timedelta(seconds=10)  # an entry that is refused is tried so often, with so long in between
 ETF_PAUSE = timedelta(seconds=15)  # between two orders in one hedge ETF
 STUCK = timedelta(seconds=45)  # a market order without a fill for so long: a halt
+TOLD_AFTER = timedelta(seconds=60)  # what a trade of the session waits for is told then: after a start the feeds need a moment
+HEDGES_OUT = time(15, 49, 15)  # from here on the hedge of an exit that is to go at 15:55 may have to go before it: ``hedge``
 REPEAT = timedelta(minutes=5)  # the same alert is not repeated within this
 
 
@@ -103,6 +105,7 @@ class Engine:
         self.halts: dict[str, str] = {}  # why no new trades are opened, by who says so
         self.odd: dict[str, tuple[int, int]] = {}  # our shares and the broker's, where they differ twice in a row
         self._differ: dict[str, tuple[int, int]] = {}
+        self._compared = False  # the positions agreed once, or were compared twice
         self.picture: Picture | None = None
         self.seen_at: datetime | None = None  # when the broker was last looked at
         self.heard = False  # a first long look back at our orders is done
@@ -115,6 +118,9 @@ class Engine:
         self._assets: dict[str, Asset] = {}
         self._assets_at: datetime | None = None
         self._made = 0
+        self._waits: datetime | None = None  # since when trades of the session wait for something
+        self._ours: set[str] = set()  # orders that we took back ourselves
+        self._unwritten = False  # the journal took no orders the last time
 
     # ------------------------------------------------------------------- the round
 
@@ -171,6 +177,8 @@ class Engine:
             return self.halted
         if self.seen_at is None or self.at - self.seen_at > BLIND:
             return "the broker's positions are not known"
+        if not self._compared:
+            return "the positions are being compared"
         return "" if self._assets else "the list of tradable stocks is missing"
 
     @staticmethod
@@ -201,27 +209,37 @@ class Engine:
         mine = self.j.recent(back)
         first = min([datetime.fromisoformat(r["made_at"]) for r in mine] + [back]) - timedelta(minutes=5)
         self.picture = p = self.b.look(first)
-        self.seen_at, lost = at, 0
+        self.seen_at, lost = at, []
         self._last |= {s: x for s, x in p.price.items() if x > 0}
         for r in mine:
             s = p.orders.get(r["id"])
-            if s is None and r["status"] == WAITING and r["id"] not in self.out:
-                if lost >= 10:  # the rest in the next rounds: they count as on their way until then
-                    continue
-                s, lost = self.b.find(r["id"]), lost + 1
-                if s is None:
-                    self._again(r, at)
-                    continue
             if s is None:
-                if r["status"] not in (WAITING, "filled", *DEAD):
+                if r["status"] == WAITING and r["id"] not in self.out:
+                    if r["kind"] == MARKET:
+                        lost.append(r)
+                    else:  # Alpaca takes an id once while its order is open, and until the auction it is
+                        self._again(r, at)
+                elif r["status"] not in (WAITING, "filled", *DEAD):
                     self.say(f"the broker does not list our order {r['id']}")
             elif self.j.heard(s) and s.over:
                 self.j.log("info", "over", id=s.id, status=s.status, filled=s.filled, price=s.price)
+                if s.status == "canceled" and s.kind == OPEN and at < self.bell and s.id not in self._ours:
+                    self.j.give_up(self.j.parts(s.id))  # somebody took it back on purpose
                 if s.filled < r["qty"] and s.limit is None:
                     self.say(f"{s.id}: {s.status} with {s.filled} of {r['qty']} shares filled", f"unfilled {s.kind}")
             elif s.status == "suspended":
                 self.say(f"{s.id} is suspended at the broker: cancelling it")
                 self._cancel(s)
+        for r in lost[:10]:  # the rest in the next rounds: they count as on their way until then
+            try:
+                s = self.b.find(r["id"])
+            except BrokerError as e:  # one that cannot be looked up hides nothing of the others
+                self.say(f"{r['id']} could not be looked up: {e}", "not looked up")
+                break
+            if s is None:
+                self._again(r, at)
+            else:
+                self.j.heard(s)
         if not self.heard:  # not before: a fill that came while we were off belongs to its lot
             self.j.tidy(self.session)
         self.heard = True
@@ -242,6 +260,7 @@ class Engine:
         return self._when(TIMES.send_open if o.kind == OPEN else TIMES.send_close)
 
     def _cancel(self, s: State) -> None:
+        self._ours.add(s.id)
         try:
             self.b.cancel(s)
         except Exception as e:  # noqa: BLE001 - one order must not hold up the others
@@ -261,6 +280,7 @@ class Engine:
         book, real = self.j.book(), self.picture.held
         bad = {s: (book.get(s, 0), real.get(s, 0)) for s in {*book, *real} if book.get(s, 0) != real.get(s, 0)}
         self.odd = {s: x for s, x in bad.items() if self._differ.get(s) == x or s in self.odd}
+        self._compared |= not bad or bool(self._differ)
         self._differ = bad
         dollars = sum(abs(a - b) * self._about(s) for s, (a, b) in self.odd.items())
         if self.odd:
@@ -270,18 +290,27 @@ class Engine:
             self.say(f"positions differ in {len(self.odd)} names: no new trades at all", "positions")
         elif self.halts.pop("positions", None):
             self.say("positions agree again, or nearly")
-        if self.odd and at - self._splits_at > timedelta(minutes=1):
+        mine = defaultdict(int)
+        for x in self.j.lots():
+            mine[x.symbol] += x.side * x.left
+        if lost := {s: n for s, n in book.items() if s not in ETFS and n != mine[s]}:
+            self.say(f"shares that no trade of ours explains, nothing will sell them: {lost}", f"no trade {sorted(lost)}")
+        if self.odd and at - self._splits_at > timedelta(minutes=1) and not self._busy(at):  # it may take half a minute
             self._splits_at = at
             for day, s, ratio in self.splits():
                 ours, theirs = self.odd.get(s, (0, 0))
                 near = ours and abs(theirs - ours * ratio) <= 2  # fractions are paid out
                 if near and self.j.split(day, self.session, s, ratio, theirs - ours):
                     self.say(f"{s} split {ratio:g} for 1: {ours} shares are {theirs} now")
+                    del self.odd[s]
+
+    @staticmethod
+    def _busy(at: datetime) -> bool:
+        return time(9, 20) < at.time() < time(9, 35) or at.time() > time(15, 35)
 
     def look_up(self, at: datetime) -> None:
         """The list of what can be traded and shorted, asked for before it is needed and not when it is busy."""
-        busy = time(9, 20) < at.time() < time(9, 35) or at.time() > time(15, 35)
-        if not self._assets or (at - self._assets_at > ASSETS_AGE and not busy):
+        if not self._assets or (at - self._assets_at > ASSETS_AGE and not self._busy(at)):
             self._assets, self._assets_at = self.b.assets(), at
 
     def stand_down(self, at: datetime) -> None:
@@ -337,7 +366,8 @@ class Engine:
             self.j.decide(d, "missed", f"seen {t - d.t:.0f} minutes late")
             self.say(f"{d.id} missed: seen {t - d.t:.0f} minutes late", "seen late")
         x.trades = [d for d in x.trades if d.t <= t and d not in old]
-        if x.waits:
+        self._waits = (self._waits or at) if x.waits else None
+        if x.waits and at - self._waits >= TOLD_AFTER:
             self.say(f"trades of the session wait: {x.waits}", "session waits")
         if not any(not self.j.known(d.id) for d in x.trades):
             return self._skip(x)
@@ -389,8 +419,10 @@ class Engine:
             held[q.symbol, q.side] += (max(q.left, 0) + may * (self.size.fills if q.limit else 1.0)) * p
         no, asks, prices = {}, [], {}
         for d in ds:
-            n, a, p = self.norm[d.symbol], self._assets.get(d.symbol, NOTHING), x.price.get(d.symbol, math.nan)
-            if not a.tradable or (d.side < 0 and not a.shortable):
+            n, a, p = self.norm.get(d.symbol), self._assets.get(d.symbol, NOTHING), x.price.get(d.symbol, math.nan)
+            if n is None or not math.isfinite(d.ratio):
+                no[d.id] = "no norms" if n is None else "the size of its hedge is unknown"
+            elif not a.tradable or (d.side < 0 and not a.shortable):
                 no[d.id] = "not easy to borrow" if a.tradable else "not tradable"
             elif d.symbol in self.odd:
                 no[d.id] = "our book and the broker differ in this stock"
@@ -408,7 +440,7 @@ class Engine:
                                   self.size.fills if d.limit else 1.0) for e in d.exits]  # fmt: skip
         room = self.size.capital * (1 + (self.size.late if late else 0.0)) - sum(held.values())
         asks += [size.Ask(f"{d.id}/{e.label}", d.symbol, d.side, size.wanted(self.size, self.norm[d.symbol].sigma, e.share,
-                          self.rules.weight.get(e.label, 1.0))) for d in x.later if not self.j.known(d.id) for e in d.exits]  # fmt: skip
+                          self.rules.weight.get(e.label, 1.0))) for d in x.later if d.symbol in self.norm and not self.j.known(d.id) for e in d.exits]  # fmt: skip
         want = {a.lot: a.dollars for a in asks}
         power = self._power(lots, asks, {d.id: d.ratio for d in [*ds, *x.later]})
         if power < min(room, sum(want.values())):
@@ -436,7 +468,8 @@ class Engine:
                 if not sum(n):
                     self.j.decide(d, "skipped", f"no room, no volume or less than a share (${sum(usd):,.0f}, {cap:,} shares)", size=how)
                     continue
-                edge = float(d.inputs.get("edge", 0.0)) / 1e4
+                edge = float(d.inputs.get("edge") or 0.0) / 1e4
+                edge = edge if math.isfinite(edge) else 0.0
                 self.j.decide(d, "traded", "", [self.days[i + e.days] for e in d.exits], n, until,
                               [edge * k * p for k in n], how)  # fmt: skip
                 used[d.symbol] += sum(n)
@@ -492,7 +525,8 @@ class Engine:
             elif x.exit_at == LAST_OPEN:
                 how = OPEN if in_open and ready and not self.early else MARKET if in_day else None
             elif x.exit_at is not None:
-                how = MARKET if t >= x.exit_at and in_day else None
+                due = t >= x.exit_at or (self.early and at >= self.close - LAST)
+                how = MARKET if due and in_day else None
             elif self.early:
                 how = MARKET if at >= self.close - LAST else None
             elif clock >= TIMES.out_close:
@@ -528,11 +562,14 @@ class Engine:
         new: list[tuple[Order, dict[str, int], int, float]] = []
         for (s, kind), ws in sorted(wants.items()):
             p = plan(ws, held.get(s, 0), way[s])
-            if p.buys:
-                self.j.cross(self._id(s, "x"), self.session, s, p.buys, p.sells, self._about(s))
-            for w, why in p.dropped:
-                self.j.give_up([w.lot])
-                self.j.log("info", "dropped", lot=w.lot, why=why)
+            try:
+                if p.buys:
+                    self.j.cross(self._id(s, "x"), self.session, s, p.buys, p.sells, self._about(s))
+                for w, why in p.dropped:
+                    self.j.give_up([w.lot])
+                    self.j.log("info", "dropped", lot=w.lot, why=why)
+            except sqlite3.Error as e:  # a full disk: the order for the net amount goes out all the same
+                self.say(f"the journal cannot be written ({e})", "journal")
             for g in p.legs:
                 h, side = held.get(s, 0), 1 if g.qty > 0 else -1
                 if kind == CLOSE and h + g.qty == 0 and any(w.qty * side > 0 for w in p.waits):
@@ -541,10 +578,10 @@ class Engine:
                 o = Order(self._id(s, kind), s, side, abs(g.qty), kind, price, h * side < 0, g.limit)
                 new.append((o, g.parts, EXIT if g.out else ENTRY, g.worth))
                 way[s].append(g.qty)
-            if any(w.out for w in p.waits):  # an entry the other way is open: it makes room
-                entries = self._entries()
+            if any(w.out for w in p.waits):  # an order the other way is open: it makes room, and what leaves both ways is netted
+                entries, d = self._entries(), 1 if p.waits[0].qty > 0 else -1
                 for r in self.j.open_orders():
-                    if r["symbol"] == s and r["id"] in entries:
+                    if r["symbol"] == s and (r["id"] in entries or r["side"] == -d):
                         self._cancel_order(r)
         self._send([(o, STOCK, parts, what, worth) for o, parts, what, worth in new], at)
 
@@ -554,14 +591,16 @@ class Engine:
 
     def _send(self, orders: list[tuple[Order, str, dict[str, int], int, float]], at: datetime) -> None:
         """Write all orders down, then hand them over to be sent."""
-        late = self.j.did(self.session, "opening") and at.time() > TIMES.ask_until
+        first = self.j.when(self.session, "opening")
+        late = first is not None and at > first
         try:
             with self.j.together():
                 for o, purpose, parts, _, _ in orders:
                     if not self.j.order(o, self.session, purpose, parts):
                         raise RuntimeError(f"the order id {o.id} is taken")
+            self._unwritten = False
         except sqlite3.Error as e:  # a full disk must not keep us in: the guard sends no more than is held
-            orders = [x for x in orders if x[0].reduce]
+            orders, self._unwritten = [x for x in orders if x[0].reduce], True
             self.say(f"the journal cannot be written ({e}): only orders that get out are sent", "journal")
         for o, _, _, what, worth in orders:
             self.out.put(o, what, worth, self._until(o), urgent=late)
@@ -574,22 +613,37 @@ class Engine:
         end = not self.early and TIMES.exits_close <= at.time() <= TIMES.send_close
         final = at >= (self.close - LAST if self.early else self._when(TIMES.exits_close))
         lots = [x for x in self.j.lots() if x.hedge]
-        book, way, last = self.j.book(), defaultdict(int), {}
+        book, way, last, moving = self.j.book(), defaultdict(int), {}, set()
+        there = set()  # what the broker has accepted: before that a stock's order may still be refused, or be too late
         for o in self.j.open_orders():
             way[o["symbol"]] += o["side"] * (o["qty"] - o["filled"])
+            if o["status"] != WAITING:
+                there.add(o["id"])
+            if o["kind"] == MARKET:
+                moving.add(o["symbol"])
         for o in self.j.orders(self.session):
             if o["purpose"] == HEDGE:
                 last[o["symbol"]] = max(last.get(o["symbol"], at - ETF_PAUSE), datetime.fromisoformat(o["made_at"]))
         etfs = {x.hedge for x in lots} | {s for s in (*book, *way) if s in ETFS}
         if not etfs:
-            return
+            return self._watch(at, {})
         self.latest(etfs)
         have, goal = self.j.hedges(), dict.fromkeys(etfs, 0.0)
+        auction = {(x.hedge, x.side * a) for x in lots for a, ws in ((1, x.going), (-1, x.coming))
+                   for w in ws if w.kind == CLOSE and w.order in there}  # fmt: skip
         for x in lots:
             n = x.left
             if final:  # what is about to leave needs none any more, unless it is stuck in a halt
-                n -= sum(w.qty for w in x.going if w.kind == CLOSE or at - w.made_at < STUCK)
-                n += sum(w.qty for w in x.coming if w.kind == CLOSE)
+                n -= sum(w.qty for w in x.going if w.order in there and (w.kind == CLOSE or at - w.made_at < STUCK))
+                n += sum(w.qty for w in x.coming if w.order in there and w.kind == CLOSE)
+            if x.symbol in self.odd:  # the broker holds less than our book says: no hedge for shares that are gone
+                ours, theirs = self.odd[x.symbol]
+                n = math.floor(n * min(max(theirs / ours, 0.0), 1.0)) if ours else n
+            # An exit that is not in the auction goes at 15:55, and its hedge after it. Not if the same ETF is in the auction the
+            # other way: Alpaca refuses the second side, so the hedge goes with the auction.
+            out = not self.early and at >= self._when(HEDGES_OUT) and (x.hedge, -x.side) in auction
+            if x.exit_session <= self.session and (out or final and self._unwritten):
+                n = 0  # as above; or its exit was sent, and could not be written down
             if n <= 0:
                 continue
             if x.id not in have:
@@ -612,8 +666,8 @@ class Engine:
                         if r["symbol"] == s:
                             self._cancel_order(r)
                     continue
-                if not end or n * way[s] < 0:
-                    continue  # wait for what is on its way
+                if (s in moving and not end) or n * way[s] < 0:
+                    continue  # wait for what is on its way; not for the auction, which is minutes off
             kind = CLOSE if end else MARKET
             if (now_ + way[s]) * (now_ + way[s] + n) < 0:  # to zero first, and at once: the rest is for the auction
                 n, kind = -(now_ + way[s]), MARKET

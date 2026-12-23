@@ -7,11 +7,14 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
-
-from veyra_live import model, outbox
-from veyra_live.broker import Order, Rejected, State, Unknown, Unsent
+from veyra_live import guard, model, outbox
+from veyra_live.broker import CLOSE, OPEN, Asset, Order, Rejected, State, Unknown, Unsent
 from veyra_live.outbox import AT_ONCE, ENTRY, EXIT, HEDGE, Outbox, TooLate
+from veyra_live.settings import LIMITS
+from veyra_live.sim import Sim
+from world import NORMS, PX, SESSIONS, D, World, norm, ny, trade
 
+pytestmark = pytest.mark.usefixtures("clock")
 NOW = datetime(2021, 3, 2, 14, 25, 10, tzinfo=UTC)
 
 
@@ -37,7 +40,7 @@ class Broker:
         return State(o.id, o.symbol, o.side, o.qty, o.kind, "accepted")
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def clock(monkeypatch):
     at = [NOW]
     monkeypatch.setattr(model, "now", lambda: at[0])
@@ -262,3 +265,99 @@ def test_no_id_is_lost_and_none_sent_twice(running, seed, clock):
     heard.update(r.order.id for r in x.results())
     assert set(heard) | back == set(ids) and not set(heard) & back and set(heard.values()) == {1}
     assert all(n == 1 for n in arrived.values()) and not set(arrived) & back and set(arrived) == set(heard)
+
+
+# ---- the whole engine with real threads, a clock that runs and a broker that needs seconds
+
+
+SPEED = 60.0  # so many seconds of the market in one of ours
+
+
+class Fast(World):
+    """The market's clock runs by itself, from the moment it is set."""
+
+    @property
+    def at(self):
+        return self._from + timedelta(seconds=(time.monotonic() - self._since) * SPEED)
+
+    @at.setter
+    def at(self, x):
+        self._from, self._since = x, time.monotonic()
+
+    def engine(self, *a, **kw):
+        e = super().engine(*a, **kw)
+        e.out = Outbox(e.b, LIMITS.requests, LIMITS.keep)
+        return e
+
+    def go(self, a, b):
+        self.at = a
+        while (t := self.at) < b:
+            self.e.step(t)
+            time.sleep(max(5 - (self.at - t).total_seconds(), 1) / SPEED)
+
+
+class Slow(Sim):
+    """Needs ``secs`` for each answer, and refuses beyond 200 requests a minute."""
+
+    def __init__(self, *a, secs, **kw):
+        self.sent, self.mutex, self.secs = [], threading.Lock(), secs
+        super().__init__(*a, **kw)
+
+    @property
+    def used(self):
+        return sum((self._clock() - x).total_seconds() < 60 for x in list(self.sent))
+
+    @used.setter
+    def used(self, n): ...
+
+    def _ask(self, f, *a, secs=0.3):
+        self.sent.append(self._clock())
+        assert self.used <= 200
+        time.sleep(secs / SPEED)
+        with self.mutex:
+            return f(*a)
+
+    def orders(self, after):
+        return self._ask(super().orders, after)
+
+    def positions(self):
+        return self._ask(super().positions)
+
+    def submit(self, o):
+        return self._ask(super().submit, o, secs=self.secs)
+
+
+@pytest.mark.parametrize("secs", [0.5, 6.0])
+def test_a_busy_day_with_a_slow_broker(monkeypatch, tmp_path, secs):
+    w = Fast(monkeypatch, tmp_path)
+    for m, k, v in ((guard, "AGAIN", 2.0), (guard, "MONEY_OLD", 30.0), (outbox, "AGAIN", 1.0)):
+        monkeypatch.setattr(m, k, v / SPEED)
+    w.sim = Slow(w.px.__getitem__, SESSIONS, lambda: w.at, known=w.sim.known, secs=secs)
+    for i in range(50):
+        s = f"N{i:02}"
+        monkeypatch.setitem(PX, s, 20.0)
+        w.px[s], w.sim.known[s] = 20.0, Asset(s, True, True)
+        monkeypatch.setitem(NORMS, s, norm(s))
+        w.trades.append(trade(s, (-1) ** i, limit=20.0 if i % 3 else None, hedge=("XLF", "XLE")[i % 5 > 1]))
+    late = trade(name="NEWS", inputs={"edge": 90.0})
+    w.trades.append(late)
+    w.known_from[late.id] = ny(D, 9, 27, 5)
+    w.engine()
+    w.go(ny(D, 9, 25, 5), ny(D, 9, 28, 5))
+    assert len(w.sim.all) == 51 and {s.kind for s in w.sim.all.values()} == {OPEN}  # the news of 09:27 too
+    w.go(ny(D, 9, 30, 50), ny(D, 9, 32))
+    book = w.journal.book()
+    assert book == w.held and all(x.left == x.want for x in w.journal.lots())
+    for etf in ("XLF", "XLE"):
+        goal = -sum(x.side * x.left * x.price / 100 for x in w.journal.lots() if x.hedge == etf)
+        assert abs(book.get(etf, 0) - goal) <= 1
+    w.go(ny(D, 15, 42, 50), ny(D, 15, 50))
+    assert {s.kind for s in w.sim.all.values() if not s.over} == {CLOSE}
+    w.go(ny(D, 16, 1), ny(D, 16, 1, 30))
+    assert w.held == {} and w.journal.lots() == []
+    w.e.out.close()
+
+
+def test_enough_threads_to_use_the_requests_with_a_slow_broker():
+    """Alpaca's paper account needed 2 to 7 seconds for an order. The looks of the loop take about 40 requests a minute."""
+    assert LIMITS.requests - LIMITS.keep - 40 <= AT_ONCE * 60 / 6

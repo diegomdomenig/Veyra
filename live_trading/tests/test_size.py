@@ -4,7 +4,6 @@ import math
 import random
 
 import pytest
-
 from veyra_live.settings import Sizing
 from veyra_live.size import Ask, shared, wanted
 

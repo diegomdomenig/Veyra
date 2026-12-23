@@ -285,3 +285,12 @@ def test_research_keeps_the_lists_it_has_and_ours_follow(home, monkeypatch):
     B._put("news_bz", date(2025, 12, 1), table(("A", "X", 1.0)))
     B._put("news_bz", date(2026, 1, 2), table(("A", "C", 1.0), known=date(2026, 1, 2)))
     assert B.edges("news_bz")["dst_id"].to_list() == ["B", "C"]
+
+
+def test_no_customer_named_in_the_new_reports_is_an_empty_list(home):
+    f = home / "customers" / "2026.parquet"
+    f.parent.mkdir(parents=True)
+    pl.DataFrame(schema={"accn": pl.String}).write_parquet(f)
+    m = B.Month.__new__(B.Month)
+    x = m._customer(date(2027, 1, 4))
+    assert x.height == 0 and x.columns == B.EDGE

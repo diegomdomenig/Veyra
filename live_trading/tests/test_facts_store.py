@@ -67,6 +67,14 @@ RELEASE = (b"<DOCUMENT>\n<TYPE>EX-99.1\n<TEXT>\n<p>Conference call at 10:00 a.m.
            + b"</p></TEXT>\n</DOCUMENT>\n</SEC-DOCUMENT>\n")  # fmt: skip
 
 
+def test_several_at_once_are_read_like_one_by_one(store):
+    f = store(**{f"/1/r{i}.txt": RELEASE for i in range(5)} | {"/1/bad.txt": b"half a filing"})
+    f.at_once = 3
+    f.note([filed(f"r{i}") for i in range(5)] + [filed("bad")])
+    f.poll()
+    assert {r.accn for r in f.releases()} == {f"r{i}" for i in range(5)} and f.wanted() == 1 and set(f.pending(ago(days=1))) == {"bad"}
+
+
 def test_a_release_is_read_once_and_kept(store):
     f = store(**{"/1/r1.txt": RELEASE})
     f.note([filed("r1"), filed("x", items=("8.01",)), filed("y", form="8-K/A"), filed("z", cik="0000000009")])

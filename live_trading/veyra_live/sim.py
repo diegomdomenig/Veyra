@@ -58,16 +58,24 @@ class Sim:
         shut = self._sessions.get(at.date())
         for k, s in list(self.all.items()):
             due = {MARKET: 570, OPEN: 571, CLOSE: 961 if not shut else shut.hour * 60 + 1}[s.kind]
-            closed = shut and s.kind == MARKET and m >= shut.hour * 60  # the day is over for it
-            if not s.over and shut and m >= due and not closed:
+            if not s.over and s.kind == MARKET and s.submitted and self._gone(datetime.fromisoformat(s.submitted), at):
+                self.all[k] = replace(s, status="expired")
+            elif not s.over and shut and m >= due and not (s.kind == MARKET and at >= shut):
                 if (p := self._price(s.symbol)) is None:
-                    continue  # waits until there is one
+                    if s.kind != MARKET:  # an auction gives back what it does not fill; at the market it waits
+                        self.all[k] = replace(s, status="expired")
+                    continue
                 if s.limit is not None and s.side * (p - s.limit) > 0:
                     self.all[k] = replace(s, status="expired")  # the auction was at a worse price
                     continue
                 self.all[k] = replace(s, status="filled", filled=s.qty, price=p, filled_at=at.isoformat())
                 self.held[s.symbol] = self.held.get(s.symbol, 0) + s.side * (s.qty - s.filled)
         self.held = {s: q for s, q in self.held.items() if q}
+
+    def _gone(self, sent: datetime, at: datetime) -> bool:
+        """A day order ends with its session; one sent after the close is for the next."""
+        shut = self._sessions.get(sent.astimezone(NY).date())
+        return bool(shut and sent < shut <= at)
 
     def account(self) -> Account:
         return Account(CAPITAL, CAPITAL, CAPITAL, 4 * CAPITAL, self.halted, True)
@@ -121,6 +129,10 @@ class Sim:
         return list(self.all.values())
 
     def cancel(self, state: State) -> None:
+        t = self._clock().astimezone(NY)
+        m = t.hour * 60 + t.minute
+        if (state.kind == OPEN and 568 <= m < 571) or (state.kind == CLOSE and 950 <= m <= 961):
+            return  # Alpaca answers 422, as for an order that is over
         if not self.all[state.id].over:
             self.all[state.id] = replace(self.all[state.id], status="canceled")
 

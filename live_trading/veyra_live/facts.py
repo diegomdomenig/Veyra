@@ -1,5 +1,6 @@
 """Facts that the event trades (``decide_events.py``) need, out of Benzinga headlines: dividend changes for EV34,
-analyst coverage for EV129. Facts out of SEC filings are in ``facts_filings.py``, those out of prices in ``pinned.py``.
+analyst coverage for EV129. Facts out of SEC filings are in ``facts_releases.py`` and
+``facts_reports.py`` (kept by ``facts_store.py``), the pinned stocks in ``facts_pinned.py``.
 
 The patterns are research's, moved and not rewritten: ``_dividends`` in ``r3_events_more.py``, ``parse_rating`` in
 ``r2_earnings.py`` and ``level`` in ``rules/_ratings.py``. ``replay_events.py`` compares the results on 2012-2021.

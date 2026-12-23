@@ -4,6 +4,7 @@ asks the broker itself what is held and what is on its way."""
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections import Counter
@@ -50,7 +51,7 @@ class Guard:
     def __init__(self, broker: Broker, limits: Limits = LIMITS):
         self.broker, self.limits = broker, limits
         self._lock = threading.RLock()  # orders are sent from several threads
-        self._looking = threading.Lock()
+        self._looking, self._tried = threading.RLock(), -1e9  # when the last look began, whatever came of it
         self.picture: Picture | None = None
         self.money: Account | None = None
         self._money_at = -1e9
@@ -74,7 +75,7 @@ class Guard:
         """Orders (submitted after ``since``, by default as the last time) and positions as they are now."""
         with self._looking:
             self._since = since or self._since
-            t = time.monotonic()
+            t = self._tried = time.monotonic()
             before = self._orders()
             for _ in range(3):  # until nothing was filled while we looked
                 pos = self.broker.positions()
@@ -172,8 +173,11 @@ class Guard:
                     return x
             if not again or KILL.exists() or (self.picture and time.monotonic() - self.picture.at < AGAIN):
                 break
+            asked = time.monotonic()
             try:
-                self.look()
+                with self._looking:
+                    if self._tried < asked:  # else another thread has looked while this one waited for its turn
+                        self.look()
             except BrokerError as e:
                 log.warning("not looked again: %s", e)
                 break
@@ -185,22 +189,25 @@ class Guard:
         with self._lock:  # what one thread is about to send counts for the others
             if (p := self.picture) and o.id in p.orders:  # an earlier attempt arrived after all
                 return p.orders[o.id]
+            self._way.pop(o.id, None)  # a second attempt does not count beside the first
         o = self.check(o)
         with self._lock:
             o = self._check(o)
-            self._mine[o.id] = time.monotonic()
+            self._mine[o.id] = math.inf  # until there is an answer, however long that takes
             # counted as on its way before we know: a lost answer must not hide it
             self._way[o.id] = State(o.id, o.symbol, o.side, o.qty, o.kind, "unknown")
             if not o.reduce:
                 self._count.update(["", o.symbol])
         try:
             s = self.broker.submit(o)
-        except BrokerError as e:
-            if not isinstance(e, Unknown):
-                with self._lock:
+        except Exception as e:
+            with self._lock:
+                self._mine[o.id] = time.monotonic()
+                if isinstance(e, BrokerError) and not isinstance(e, Unknown):
                     self._way.pop(o.id, None)
             raise
         with self._lock:
+            self._mine[o.id] = time.monotonic()
             if s.over:
                 self._way.pop(o.id, None)
             elif o.id in self._way:
