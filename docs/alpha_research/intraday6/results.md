@@ -45,6 +45,8 @@ costs (gross), the t-statistic, and the modelled cost. "Ex-6" is the gross resul
 | UD-04: customer jumps on news, supplier has not moved, three sessions, equal weights | 23.2 / 2.1 | **126.0 / 2.2** | 707 | 45.5 | 11.4 | **misses one part** (15 and 5 over the auction entry are met; 3 deviations should beat 2: 74.6 against 83.0) |
 | - the same bought in that day's closing auction | 17.3 / 2.0 | 94.3 / 2.6 | 760 | 42.5 | 5.6 | the cheaper way in; the early entry's lead (31.7) has t 1.2 |
 | FA-03: jump of 3% after a trading halt, faded for 30 minutes | 104.1 / 2.1 | **92.5 / 3.1** | 403 | 16.7 | 29.1 | **passes** (45; 25 over control: +77.5, t 2.7; ex-6 above 0) |
+| EA-04 repaired: the company held its results call during the session; the day's move followed from the closing auction to the next open | 13.2 / 10.7 | **12.9 / 5.2** | 3,395 | 10.9 | 4.2 | **passes** (7; 6 over control: +11.6, t 4.0; ranks 1-1000 over cost: 9.7 and 11.9) |
+| EA-07 with TR-04: resting order against the drift before a call, kept to the close if the call agrees | 24.7 / 5.1 | 6.7 / 1.0 | 1,828 | -0.4 | 10.1 | **fails** (13; ranks 1-1000 over 12: -0.5 and -5.6) |
 | EA-01: the results call confirms the day, followed from minute 30 | 32.7 / 5.2 | 5.3 / 0.7 | 1,055 | -3.0 | 10.5 | **fails** (14; ranks 1-1000 over 8) |
 | FH-06r: heavy closing auction not yet repaid, faded from the open to 10:30 | 13.4 / 4.2 | 6.2 / 1.3 | 1,551 | -1.4 | 6.9 | **fails** (8; t over 2) |
 
@@ -62,5 +64,8 @@ costs (gross), the t-statistic, and the modelled cost. "Ex-6" is the gross resul
   (3.3, t 0.2). Whatever f424 shows for 2018-2021, it is not a candidate.
 - UD-04 is a second look at LL29 (customer and supplier); shared trades are being counted. 2020 and 2021 carry much of it.
 - FA-03: the model's cost is too low here. The tester put the true one near 40, which leaves about 50. It is 100 trades a year.
+- EA-04 is steady, frequent (850 a year) and trades only in the two auctions. But in 2018-2021 all of it came from stocks that had
+  risen (long 21.4, short 0.6), so it may have to be long only, hedged. It is a cut of EV61, which is not in the book.
+- Everything that trades *during* the hours around a call failed in 2018-2021 (EA-01, EA-07, TR-04, and their older parents LK50 and NE6).
 - EA-01 is a warning: t 5.2 on 1,789 trades and a control at -3.8 did not save it. The entry at minute 30 had been chosen from
   several after the first look.
