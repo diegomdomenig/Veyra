@@ -235,7 +235,7 @@ Pure price patterns and signed order flow gave real but very small effects, belo
 - the rule, its control and a pass mark are then committed to the repository;
 - only after that is it priced once on **2018-2021**, and every result is written down, passed or not.
 
-Round 6 looked for trades *inside* the trading day and for ways to save true effects that costs eat. About 55 of its ideas reached 2018-2021 and about 23 met their pass mark, which come down to roughly 15 different trades, because several are the same bet in another form. Backtested averages per trade, hedged, before costs:
+Round 6 looked for trades *inside* the trading day and for ways to save true effects that costs eat. About 58 of its ideas reached 2018-2021 and about 25 met their pass mark, which come down to roughly 16 different trades, because several are the same bet in another form. Backtested averages per trade, hedged, before costs:
 
 | Trade | 2012-17 gross bp (t) | 2018-21 gross bp (t) | Modelled cost bp |
 |---|---|---|---|
@@ -244,6 +244,7 @@ Round 6 looked for trades *inside* the trading day and for ways to save true eff
 | Short the deepest opening gaps, only in stocks that individual investors trade a lot | 49.9 (6.8) | 36.5 (3.4) | 5.3 |
 | One broker's rating changes: followed in stocks individuals trade, faded in stocks that funds hold | 16.9 (3.4) | 24.3 (3.5) | 2.8 |
 | Buy the fourth or later stock of a sector to fall 8% within a day | 57.5 (2.9) | 92.2 (4.1) | 12.5 |
+| Dividend payers whose opening auction swelled on past pay dates, held over the night before the next one | 10.4 (7.5) | 14.1 (3.1) | 4.8 |
 | Cash flow statement missing from the earnings release, traded when the filing brings it | 61.4 (5.0) | 55.1 (2.3) | 5.4 |
 
 These are not independent proof: some parent trades had been seen on the later years before, and with this many tries a few passes are luck. None of them has been checked on 2022-2023 yet.
@@ -342,7 +343,7 @@ What this says:
 6. **Intraday round 4 (2026-12-22):** six agents proposed 364 new ideas from the round-3 results; 204 were tested the same day on 2012-2021 in 1,175 variants (`docs/alpha_research/intraday4/summary.md`). The clearest leads, all in-sample and unconfirmed: peers of companies with overnight news, big falls on news that keep falling through the day, the mechanical price path around dividend pay dates, and heavy retail buying held overnight. Many are small in capacity, because they rely on opening auctions of smaller stocks. Next: one fixed check on 2022-2023.
 7. **Intraday round 5 (2026-12-22):** eight pairs of AI agents each discussed one area for about 20 turns, proposing and attacking each other's ideas. The result is 77 ideas and about 200 rejected ones (`docs/alpha_research/intraday5/ideas.md`; the conversations are in `talks/`). The 18 strongest were tested the same night (see §6.2). The pairs also uncovered faults in our own data, such as correct ownership filings that a safety filter had thrown away. The ownership filter and a month of misread auction records (spring 2016) were repaired the same day; retail-trade marks that many small stocks lost in 2016-2018 can't be recovered and are now flagged.
 
-8. **Intraday round 6 (2026-12-22 and 23):** trades inside the day, from three waves of agent conversations; results in §6.2. All off-exchange retail trades of 2012-2021 were read once more (95 billion trades) to measure how individual investors trade, and a last small wave of ideas builds on that. Next: one fixed check of the best survivors on 2022-2023, then simulated trading with a broker's paper account.
+8. **Intraday round 6 (2026-12-22 and 23):** trades inside the day, from three waves of agent conversations; results in §6.2. All off-exchange retail trades of 2012-2021 were read once more (95 billion trades) to measure how individual investors trade, and a last small wave of ideas, already tested, builds on that. Next: one fixed check of the best survivors on 2022-2023, then simulated trading with a broker's paper account.
 
 ## 9. Publishing rules (please follow)
 

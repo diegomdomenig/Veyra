@@ -422,3 +422,21 @@ Ideas from the new retail details (`brief3.md`, `queue3.md`).
 - RT-05 is PF39 with a weight, not a new trade, and PF39's own 2018-2021 had been seen in round 4. The median night makes 2; 2018 lost 7.6, 2020 made 60.9. Use one form: all tickets (all years, no dependence on odd lots on the tape).
 - **The queue itself is closed** (RB-01, 2012-2017): after silent gaps up, a long line of waiting orders says nothing about the rest of the day (slope -0.5, t -0.1) or the night (5.6, t 0.7); gaps down show as much.
 - **Not tradable, but telling:** the open-to-close shorts in noticed names (EV21) earn 8 / 9 / 70 by this morning's queue (slope t 4.5), and from 09:41 the same queue says nothing. So the crowd overpays *in the auction itself*. We see the queue only after it. A sign of it before 09:28 would be worth a lot; yesterday's queue isn't one.
+
+## Third wave: the small public (F463)
+
+**RT-02, the bell remembers.** Plans that reinvest dividends buy in the opening auction of the pay date. Where that auction swelled on the name's last three or four pay dates, it will again. Bought in the closing auction of the evening before, sold in the pay
+date's opening auction; yields over 0.5%, ranks 1-1500, no expiries or index changes.
+
+| | 2012-17 | 2018-21 | Trades | Ex-6 | Cost | Against its bar |
+|---|---|---|---|---|---|---|
+| Top third by memory | 10.4 / 7.5 | **14.1 / 3.1** | 1,834 | 8.6 | 4.8 | **passes** (6 at t 2); every full year positive |
+| Bottom third by memory | 1.0 / 0.7 | -4.6 / -1.9 | 1,079 | -7.8 | 4.9 | **passes** (4 under the main: 18.7, t 4.9) |
+| Top third, the same names five sessions earlier | 0.1 / 0.1 | -0.3 / -0.2 | 1,824 | -2.4 | 4.8 | **passes** (4 under the main: 14.4, t 3.0) |
+| By yield, top third: 0.5-0.75 / 0.75-1 / over 1% | 3.5 / 10.2 / 21.9 | 4.1 / 10.8 / 28.3 | 660 / 573 / 601 | | | under 0.75% it doesn't pay its cost |
+
+- The cleanest result of the wave: a buyer who has to act on a known day, a mark known beforehand, and controls that make nothing. Ranks 501-1000 are weak in both periods (2.7, 1.8).
+- Half its nights are also in the pay night of round 5's E-01 (1,731 of 3,498); the others made 17.0 (t 2.4) in 2018-21. E-01 holds the same stocks for the six sessions before. Take the memory as the mark for which stocks to hold, not as a second position.
+
+**Dead on 2012-2017.** RT-01: the night after results does *not* pay more where the public leans against the move; it pays less (-6.1, t -3.5; it goes on further where the public runs along, 14.3 against 10.5). Found, not forecast, so no rule. RT-04: at 13:00 the lean means the same with
+and without an item (-4.8, t -1.5). RT-03 and RT-07: the lean sorts neither deep gaps nor downgrades.
