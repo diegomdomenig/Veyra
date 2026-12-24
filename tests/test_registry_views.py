@@ -385,7 +385,9 @@ def test_leak_gate_keys_on_the_alphas_code_and_records_passes(monkeypatch, tmp_p
     assert [n for n, _ in held] == ["new_leaky", "old_leaky"]
     assert calls == list(verdict)
     rec = pl.read_parquet(library.leak_checks_path())
-    assert sorted(rec["alpha"]) == ["new_ok", "new_untestable"]  # passes only, no error
+    results = dict(rec.select("alpha", "result").iter_rows())  # no leaky one; an error as such
+    assert sorted(results) == ["new_error", "new_ok", "new_untestable"]
+    assert results["new_error"] == "future: error: boom"
     # a second run checks only what has not passed: the leaky ones and the one that raised
     calls.clear()
     assert library.leak_gate(list(verdict)) == (keep, held)

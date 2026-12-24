@@ -1421,7 +1421,13 @@ def trials(window: str = "ex") -> pl.DataFrame:
     counted too (column ``panel``, null before 2026-12-17): they were looks all the same."""
     if not RUNS_PATH.exists():
         return pl.DataFrame()
-    return pl.read_parquet(RUNS_PATH).filter(pl.col("window") == window).sort("created")
+    for tries in range(20):  # a run in another process may replace the file while it is read
+        try:
+            return pl.read_parquet(RUNS_PATH).filter(pl.col("window") == window).sort("created")
+        except (pl.exceptions.ComputeError, OSError):
+            if tries == 19:
+                raise
+            time.sleep(0.05 * (tries + 1))
 
 
 def trial_counts(window: str = "ex") -> dict[str, int]:

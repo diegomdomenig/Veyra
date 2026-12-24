@@ -24,6 +24,8 @@ def setup():
     rng = np.random.default_rng(5)
     for f in ("ret", "dv"):
         setattr(p, f, getattr(p, f).astype(np.float32))
+    # the size style must differ between names, else every session goes to ``lstsq``
+    p.dv = np.exp(rng.normal(18, 1, (1, p.N)) + rng.normal(0, 0.2, p.dv.shape)).astype(np.float32)
     p.ret[rng.random(p.ret.shape) < 0.01] = np.nan
     p.ret[rng.random(p.ret.shape) < 0.001] = 0.6  # beyond the clip of the attribution
     gone = np.cumsum(rng.random(p.ret.shape) < 0.01, axis=0) % 2 == 1  # members come and go

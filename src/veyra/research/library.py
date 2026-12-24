@@ -50,7 +50,7 @@ import os
 import threading
 import time
 import zipfile
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -325,11 +325,14 @@ class _Turns:
         try:
             ev = _work(n, window, v, two_way)
             evaluate.record(ev)
-            write_tearsheet(ev)
-            return n, ev, None
         except Exception as e:  # noqa: BLE001 - one alpha must not stop the run
             log.exception("%s failed; skipped", n)
             return n, None, f"{type(e).__name__}: {e}"
+        try:
+            write_tearsheet(ev)
+        except Exception:  # noqa: BLE001 - the evaluation is recorded all the same
+            log.exception("%s: evaluated and recorded, but its tear sheet failed", n)
+        return n, ev, None
 
 
 def _evaluate_batch(
@@ -353,6 +356,7 @@ def _work_one(
     may be a closure (the ix alphas) that cannot be pickled; the parent re-attaches it."""
     global _TURNS
     if _TURNS is None:
+        _same_source()
         _TURNS = _Turns()
     _, ev, err = _TURNS.one(n, window, v, two_way)
     return (_strip(ev) if ev is not None and give else None), err, private_gb()
@@ -393,7 +397,9 @@ def leak_key(a: Alpha) -> str:
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
-def leak_gate(names: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
+def leak_gate(
+    names: list[str], since: str | None = None
+) -> tuple[list[str], list[tuple[str, str]]]:
     """Run ``leak.check_alpha`` on the names whose code has not passed it before and hold
     back those that fail a check: (names to evaluate, [(name, reason)]).
 
@@ -401,9 +407,10 @@ def leak_gate(names: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
     since, or evaluated before the gate existed, is checked. A pass (and an "untestable"
     result) is recorded in ``leak_checks_path()`` so it is not repeated on every run. An
     alpha the synthetic data cannot score ("untestable") or that raises there is evaluated
-    with a warning (a raise is not recorded: checked again next run). Held-back alphas stay
-    in the registry; fix them or set ``VEYRA_SKIP_LEAK_CHECK=1`` to evaluate anyway (e.g. a
-    known, documented exception)."""
+    with a warning (a raise is checked again next run, but not by a run that goes on, whose
+    ``since`` lies before that check). Held-back alphas stay in the registry; fix them or set
+    ``VEYRA_SKIP_LEAK_CHECK=1`` to evaluate anyway (e.g. a known, documented exception).
+    Many alphas are checked in parallel, each result kept as it comes (``_Pool``)."""
     if os.environ.get("VEYRA_SKIP_LEAK_CHECK") == "1":
         return names, []
     from veyra.research import leak, slots
@@ -411,45 +418,47 @@ def leak_gate(names: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
     path = leak_checks_path()
     seen: set[str] = set()
     if path.exists():
-        seen = set(pl.read_parquet(path, columns=["key"])["key"].to_list())
+        old = pl.read_parquet(path, columns=["key", "result", "checked"])
+        at = _time(since) if since else None
+        seen = {
+            k for k, res, c in old.iter_rows()
+            if "error:" not in (res or "") or (at and c and _time(c) >= at)
+        }  # fmt: skip
     keys = {n: leak_key(get(n)) for n in names}
     new = [n for n in names if keys[n] not in seen]
     held: dict[str, str] = {}
 
-    def take(found: list[tuple[str, list[str]]]) -> None:
-        passed = []
-        for n, probs in found:
-            real = [m for m in probs if "untestable" not in m and "error:" not in m]
-            if probs:
-                log.warning("leak check %s: %s", n, "; ".join(probs))
-            if real:
-                held[n] = "leak check: " + "; ".join(real)
-            elif not any("error:" in m for m in probs):
-                passed.append({"key": keys[n], "alpha": n, "result": "; ".join(probs) or "pass"})
-        if passed:
-            now = datetime.now(UTC).isoformat(timespec="seconds")
-            rows = pl.DataFrame(passed).with_columns(pl.lit(now).alias("checked"))
-            with slots.registry_lock():
-                evaluate.append_rows(path, rows)
+    def take(n: str, probs: list[str] | None, err: str | None) -> None:
+        probs = [f"error: {err}"] if err else probs or []
+        real = [m for m in probs if "untestable" not in m and "error:" not in m]
+        if probs:
+            log.warning("leak check %s: %s", n, "; ".join(probs))
+        if real:
+            held[n] = "leak check: " + "; ".join(real)
+            return
+        now = datetime.now(UTC).isoformat(timespec="seconds")
+        row = {"key": keys[n], "alpha": n, "result": "; ".join(probs) or "pass", "checked": now}
+        with slots.registry_lock():
+            evaluate.append_rows(path, pl.DataFrame([row]))
 
-    if len(new) > LEAK_POOL_MIN and slots.slots() > 1:  # many: in parallel, kept as they come
+    if len(new) > LEAK_POOL_MIN and slots.slots() > 1:
         log.info("leak check: %d alphas to check", len(new))
-        chunks = [new[i : i + LEAK_POOL_MIN] for i in range(0, len(new), LEAK_POOL_MIN)]
-        with ProcessPoolExecutor(max_workers=min(slots.slots(), len(chunks))) as ex:
-            for f in as_completed([ex.submit(_leak_checks, c) for c in chunks]):
-                take(f.result())
+        _Pool(new, _leak_one, (), slots.slots(), take, LEAK_WORKER_GB, "leak checks").run()
     else:
-        take([(n, leak.check_alpha(get(n))) for n in new])
+        for n in new:
+            take(n, leak.check_alpha(get(n)), None)
     return [n for n in names if n not in held], [(n, held[n]) for n in names if n in held]
 
 
-LEAK_POOL_MIN = 16
+LEAK_POOL_MIN, LEAK_WORKER_GB = 16, 4.0
 
 
-def _leak_checks(names: list[str]) -> list[tuple[str, list[str]]]:
+def _leak_one(n: str) -> tuple[list[str], str | None, float]:
+    """``leak.check_alpha`` of one alpha in a worker process, with its private memory in GB."""
     from veyra.research import leak
 
-    return [(n, leak.check_alpha(get(n))) for n in names]
+    _same_source()
+    return leak.check_alpha(get(n)), None, private_gb()
 
 
 def run(
@@ -465,8 +474,8 @@ def run(
     alpha unless asked. ``workers`` (default: ``slots.slots()``) processes evaluate in
     parallel; an alpha that fails is logged and skipped.
 
-    ``since`` (an ISO time, UTC) leaves out the alphas already evaluated on the window at or
-    after it, so a long run that was stopped goes on where it was. ``results=False`` returns
+    ``since`` (an ISO time, UTC) leaves out the alphas already evaluated on the window and
+    the present panel at or after it, so a long run that was stopped goes on where it was. ``results=False`` returns
     an empty list instead of every evaluation (thousands of them fill the memory)."""
     if window not in ("is", "ex", "cf"):
         raise PermissionError("alphas are evaluated in-sample only (is, ex or cf)")
@@ -478,7 +487,7 @@ def run(
         if not names:
             log.info("every alpha asked for was evaluated on %s since %s", window, since)
             return []
-    names, leaking = leak_gate(names)
+    names, leaking = leak_gate(names, since) if since else leak_gate(names)
     if not names:  # every alpha asked for was held back: nothing to prepare or evaluate
         for n, err in leaking:
             log.warning("not evaluated: %s (%s)", n, err)
@@ -499,14 +508,19 @@ def run(
             os.environ.pop(_ix_data.STAMP_ENV, None)
 
 
+def _time(t: str) -> datetime:
+    """An ISO time, UTC when it names no zone."""
+    d = datetime.fromisoformat(t)
+    return d if d.tzinfo else d.replace(tzinfo=UTC)
+
+
 def _not_since(names: list[str], window: str, v: str | None, since: str) -> list[str]:
     path = evaluate.REGISTRY_DIR / f"summary_{window}.parquet"
     if not path.exists():
         return names
-    at = datetime.fromisoformat(since)
-    at = at if at.tzinfo else at.replace(tzinfo=UTC)
-    rows = pl.read_parquet(path, columns=["alpha", "created"])
-    done = {a for a, c in rows.iter_rows() if c and datetime.fromisoformat(c) >= at}
+    at, now = _time(since), evaluate.current_panel()
+    rows = pl.read_parquet(path, columns=["alpha", "created", "panel"])
+    done = {a for a, c, p in rows.iter_rows() if c and _time(c) >= at and p == now}
     return [n for n in names if n + suffix(v) not in done]
 
 
@@ -534,97 +548,191 @@ def free_gb() -> float:
     return memory.free_gb()
 
 
+SOURCE_ENV = "VEYRA_SOURCE_STAMP"
+
+
+class SourceChanged(RuntimeError):
+    """The code on disk changed while a run was going on."""
+
+
+def source_stamp() -> str:
+    """Hash of the names, sizes and times of the package's files (without the lab and the
+    dashboard, which no evaluation reads)."""
+    root = Path(evaluate.__file__).parents[1]
+    h = hashlib.sha1()
+    for f in sorted(root.rglob("*.py")):
+        if f.relative_to(root).parts[0] not in ("lab", "dashboard"):
+            st = f.stat()
+            h.update(f"{f.relative_to(root)}|{st.st_size}|{st.st_mtime_ns};".encode())
+    return h.hexdigest()[:16]
+
+
+def _same_source() -> None:
+    """Workers start all through a run: one that would import other code than the first ones
+    ends the run, whose rows would carry the hash of code that did not produce them."""
+    want = os.environ.get(SOURCE_ENV)
+    if want and want != source_stamp():
+        raise SourceChanged("the code changed during the run; go on with `--since`, or run from "
+                            "a working copy that nobody edits")  # fmt: skip
+
+
 class _Pool:
     """``workers`` threads, each with one worker process of its own and the ideas of a common
     queue. A thread gives its process one alpha at a time, all alphas of an idea in a row
-    (they share intermediates). A process that dies takes only its alpha with it: the alpha is
-    tried once more in a new process, then reported as failed."""
+    (they share intermediates): ``call(name, *args)`` returns (value, error, private GB), and
+    ``take(name, value, error)`` gets the first two, one alpha at a time.
 
-    def __init__(self, names, window, workers, v, two_way, give):
+    A process that dies takes only its alpha with it: the alpha is tried once more in a new
+    process, then reported as failed; ``DEATHS`` in a row end the run. Processes start one
+    after another, the next when the last has finished its first alpha, so that each sees the
+    memory the others really take. Ctrl-C ends the run after the alphas being computed."""
+
+    DEATHS = 6
+
+    def __init__(self, names, call, args, workers, take, max_gb, what="alphas"):
         groups: dict[str, list[str]] = {}
         for n in names:
             groups.setdefault(idea_of(n), []).append(n)
         self.todo = sorted(groups.values(), key=len, reverse=True)  # the long ones first
-        self.args = (window, v, two_way, give)
+        self.call, self.args, self.take, self.max_gb, self.what = call, args, take, max_gb, what
         self.workers = min(workers, len(groups))
-        self.lock = threading.Lock()
-        self.active, self.done, self.total = 0, 0, len(names)
-        self.out: list = []
-        self.failed: list[tuple[str, str]] = []
+        self.lock, self.starting, self.stop = threading.Lock(), threading.Lock(), threading.Event()
+        self.active, self.alive = 0, 0  # threads at work, worker processes
+        self.done, self.failed, self.total = 0, 0, len(names)
+        self.deaths, self.last_less = 0, float("-inf")
+        self.error: BaseException | None = None
 
-    def run(self):
+    def run(self) -> None:
         self.t0 = time.monotonic()
-        with ThreadPoolExecutor(self.workers) as ex:
-            for f in [ex.submit(self._thread, i) for i in range(self.workers)]:
-                f.result()
-        return self.out, self.failed
+        os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+        os.environ.setdefault("POLARS_MAX_THREADS", "4")
+        os.environ.setdefault(THREADS_ENV, str(max((os.cpu_count() or 4) // self.workers, 1)))
+        before = os.environ.get(SOURCE_ENV)
+        os.environ[SOURCE_ENV] = before or source_stamp()
+        threads = [threading.Thread(target=self._thread, daemon=True) for _ in range(self.workers)]
+        try:
+            for t in threads:
+                t.start()
+            while any(t.is_alive() for t in threads):
+                threads[0].join(0.5) if threads[0].is_alive() else time.sleep(0.5)
+        except KeyboardInterrupt:
+            self.stop.set()
+            log.warning("stopping: %d of %d %s done", self.done, self.total, self.what)
+            for t in threads:
+                t.join()
+            raise
+        finally:
+            if before is None:
+                os.environ.pop(SOURCE_ENV, None)
+        if self.error is not None:
+            raise self.error
 
-    def _next(self) -> list[str] | None:
-        with self.lock:
-            return self.todo.pop(0) if self.todo else None
+    def _thread(self) -> None:
+        try:
+            while self._wait():
+                worker = _Worker(self)
+                try:
+                    less = False
+                    while not less and (group := self._next()) is not None:
+                        less = self._group(worker, group)
+                finally:
+                    worker.end()
+                    if not less:
+                        with self.lock:
+                            self.active -= 1
+        except BaseException as e:  # noqa: BLE001 - raised again by ``run``
+            self.error = self.error or e
+            self.stop.set()
 
     def _wait(self) -> bool:
         """Until there is room for one more worker; False when nothing is left to do."""
-        while True:
+        while not self.stop.is_set():
             with self.lock:
                 if not self.todo:
                     return False
                 if not self.active or free_gb() > START_GB:
                     self.active += 1
                     return True
-            time.sleep(5)
+            time.sleep(2)
+        return False
 
-    def _thread(self, i: int) -> None:
-        time.sleep(3 * i)  # one after another, so that each sees the memory the last one took
-        while self._wait():
-            ex = ProcessPoolExecutor(max_workers=1)
-            try:
-                while (group := self._next()) is not None:
-                    ex, stop = self._group(ex, group)
-                    if stop:
-                        break
-            finally:
-                ex.shutdown()
-                with self.lock:
-                    self.active -= 1
+    def _next(self) -> list[str] | None:
+        with self.lock:
+            return self.todo.pop(0) if self.todo and not self.stop.is_set() else None
 
-    def _group(self, ex, group: list[str]):
-        """An idea's alphas on the process of ``ex``. (its successor, whether to stop: the
-        rest of the idea is then back in the queue)."""
+    def _group(self, worker, group: list[str]) -> bool:
+        """An idea's alphas on ``worker``. True when it has to stop for lack of memory: the
+        rest of the idea is then back in the queue and the worker no longer counted."""
         for k, n in enumerate(group):
+            if self.stop.is_set():
+                return False
             with self.lock:
-                stop = self.active > 1 and free_gb() < LOW_GB
-                if stop:
+                free, t = free_gb(), time.monotonic()
+                # one at a time: the memory of the last one stopped needs a moment to come back
+                if self.active > 1 and (free < LOW_GB / 2 or (free < LOW_GB and t - self.last_less > 10)):  # fmt: skip
                     self.todo.insert(0, group[k:])
-            if stop:
-                log.warning("little memory left (%.1f GB free): one worker less", free_gb())
-                return ex, True
-            window, v, two_way, give = self.args
-            for last in (False, True):
-                try:
-                    ev, err, gb = ex.submit(_work_one, n, window, v, two_way, give).result()
-                    break
-                except Exception as e:  # noqa: BLE001 - the process died, not the alpha's code
-                    log.exception("the worker of %s failed", n)
-                    ev, err, gb = None, f"worker: {type(e).__name__}: {e}", 0.0
-                    ex.shutdown()
-                    ex = ProcessPoolExecutor(max_workers=1)
-                    if last:
-                        break
+                    self.active, self.last_less = self.active - 1, t
+                    log.warning("little memory left (%.1f GB free): one worker less", free)
+                    return True
+            value, err, gb = self._one(worker, n)
+            if self.stop.is_set() and err and err.startswith("worker: "):
+                return False  # killed with the run: neither done nor failed
             with self.lock:
+                self.take(n, value, err)
                 self.done += 1
-                if err:
-                    self.failed.append((n, err))
-                elif ev is not None:
-                    self.out.append(_attach(ev, variant(get(n), v)))
+                self.failed += err is not None
                 if self.done % 50 == 0 or self.done == self.total:
                     rate = self.done / (time.monotonic() - self.t0) * 60
-                    log.info("%d of %d alphas done, %d failed, %.1f a minute, %.1f GB free",
-                             self.done, self.total, len(self.failed), rate, free_gb())  # fmt: skip
-            if gb > MAX_WORKER_GB:
-                ex.shutdown()
-                ex = ProcessPoolExecutor(max_workers=1)
-        return ex, False
+                    log.info("%d of %d %s done, %d failed, %.1f a minute, %.1f GB free", self.done,
+                             self.total, self.what, self.failed, rate, free_gb())  # fmt: skip
+            if gb > self.max_gb:
+                worker.end()
+        return False
+
+    def _one(self, worker, n: str):
+        err = None
+        for _ in range(2):
+            try:
+                out = worker.call(self.call, n, *self.args)
+                self.deaths = 0
+                return out
+            except SourceChanged:
+                raise
+            except Exception as e:  # noqa: BLE001 - the process died, not the alpha's code
+                worker.end()
+                err = f"worker: {type(e).__name__}: {e}"
+                if self.stop.wait(1):  # Ctrl-C reaches the workers first
+                    break
+                log.exception("the worker of %s failed", n)
+                self.deaths += 1
+                if self.deaths >= self.DEATHS:
+                    raise RuntimeError(f"{self.deaths} workers died in a row, last on {n}") from e
+        return None, err, 0.0
+
+
+class _Worker:
+    """One worker process of a pool's thread, started when it is first needed."""
+
+    def __init__(self, pool: _Pool):
+        self.pool, self.ex = pool, None
+
+    def call(self, fn, *args):
+        if self.ex is not None:
+            return self.ex.submit(fn, *args).result()
+        with self.pool.starting:
+            while self.pool.alive and free_gb() < START_GB and not self.pool.stop.is_set():
+                time.sleep(1)
+            self.ex = ProcessPoolExecutor(max_workers=1)
+            with self.pool.lock:
+                self.pool.alive += 1
+            return self.ex.submit(fn, *args).result()
+
+    def end(self) -> None:
+        if self.ex is not None:
+            self.ex.shutdown()
+            self.ex = None
+            with self.pool.lock:
+                self.pool.alive -= 1
 
 
 def _run(names, leaking, window, workers, v, two_way, give=True):
@@ -643,12 +751,17 @@ def _run(names, leaking, window, workers, v, two_way, give=True):
             (out.append(ev) if ev is not None else failed.append((n, err)))
     else:
         os.environ["OPENBLAS_NUM_THREADS"] = "2"
-        os.environ.setdefault("POLARS_MAX_THREADS", "4")
-        os.environ.setdefault(THREADS_ENV, str(max((os.cpu_count() or 4) // workers, 1)))
         # the shared arrays are built by one process, alone, which then exits
         with ProcessPoolExecutor(max_workers=1) as ex:
             ex.submit(_prepare, names, window, v, two_way).result()
-        out, failed = _Pool(names, window, workers, v, two_way, give).run()
+
+        def take(n, ev, err):
+            if err:
+                failed.append((n, err))
+            elif ev is not None:
+                out.append(_attach(ev, variant(get(n), v)))
+
+        _Pool(names, _work_one, (window, v, two_way, give), workers, take, MAX_WORKER_GB).run()
     failed += leaking
     for n, err in failed:
         log.warning("not evaluated: %s (%s)", n, err)
