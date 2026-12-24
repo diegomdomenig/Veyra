@@ -427,6 +427,14 @@ def test_the_page_knows_what_was_filled(w):
     assert "nothing filled" in report.text(w.journal, D, {}, None)
 
 
+def test_the_result_of_a_day_that_ends_flat():
+    def fill(symbol, side, filled, price): return {"symbol": symbol, "side": side, "filled": filled, "price": price}
+    flat = [fill("A", -1, 10, 20.0), fill("A", 1, 10, 19.0), fill("B", 1, 0, None)]
+    assert report._result(flat) == 10.0
+    assert report._result([*flat, fill("B", 1, 5, 3.0)]) is None  # something is kept overnight
+    assert report._result([fill("B", 1, 0, None)]) is None
+
+
 def test_the_commands(monkeypatch):
     done, phone = [], []
     monkeypatch.setattr(alerts, "start", phone.append)

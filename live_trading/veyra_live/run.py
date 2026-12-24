@@ -358,7 +358,8 @@ def page(j: Journal, b: Broker, session: date, shadow: bool) -> Path:
     """The session's report; without the broker's side if it does not answer."""
     held = acc = None
     try:
-        held, acc = {s: q.qty for s, q in b.positions().items()}, b.account()
+        held = {s: q.qty for s, q in b.positions().items()}
+        acc = None if shadow else b.account()  # the practice has no account whose worth would move
     except BrokerError as e:
         log.error("the broker did not answer for the report: %s", e)
     return report.write(folder(shadow) / "reports", j, session, held, acc)

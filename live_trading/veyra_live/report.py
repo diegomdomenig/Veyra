@@ -101,6 +101,8 @@ def text(j: Journal, session: date, held: dict[str, int] | None, account: Accoun
         out += ["- Not traded: " + "; ".join(f"{n} × {x}" for x, n in why.most_common())]
     if account:
         out += [f"- Account: ${account.equity:,.2f}, ${account.equity - account.last_equity:+,.2f} today"]
+    if (x := _result(os)) is not None:
+        out += [f"- Result of today's fills, without costs: ${x:+,.2f}"]
     out += ["", "## Decisions", ""]
     out += _table(["time", "trade", "stock", "side", "minute", "status", "why", "source", "seen after"], [
         [_ny(d["made_at"]), d["trade"], d["symbol"], d["side"], d["t"], d["status"],
@@ -117,6 +119,16 @@ def text(j: Journal, session: date, held: dict[str, int] | None, account: Accoun
                   [[x.id, x.side * x.left, x.price and round(x.price, 4), x.exit_session] for x in j.lots()])  # fmt: skip
     out += ["## Alerts", ""] + [f"- {_ny(r['at'])} {r['what']}" for r in logs] + ([] if logs else ["None."])
     return "\n".join(out) + "\n"
+
+
+def _result(orders: list[dict]) -> float | None:
+    """What the session's fills made, if everything that was bought was sold again and the other way round."""
+    left, cash = Counter(), 0.0
+    for o in orders:
+        if o["filled"] and o["price"]:
+            left[o["symbol"]] += o["side"] * o["filled"]
+            cash -= o["side"] * o["filled"] * o["price"]
+    return cash if left and not any(left.values()) else None
 
 
 def _delay(i: dict) -> str:
