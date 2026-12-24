@@ -176,13 +176,10 @@ def svr(p: Panel) -> np.ndarray:
 
 
 def trades(p: Panel, col: str) -> np.ndarray:
-    """A tick-trade-summary column cached by the ix group (read only, never rebuilt here)."""
+    """A tick-trade-summary column, from the ix group's cache (built there if missing)."""
     from veyra.research.alphas.ix import _ix_data as X
 
-    path = X._path(p, f"tr_{col}")
-    if not path.exists():
-        raise FileNotFoundError(f"ix trade panel {col} not cached at {path}")
-    return np.asarray(np.load(path, mmap_mode="r"), dtype=np.float64)
+    return np.asarray(X.trades(p, col), dtype=np.float64)
 
 
 # --------------------------------------------------------------------------- news

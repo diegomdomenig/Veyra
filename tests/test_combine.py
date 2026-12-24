@@ -151,3 +151,10 @@ def test_run_config_assesses_at_the_configs_aum(module, tmp_path, monkeypatch):
     args = (cfg, "is") if module is combine else (cfg, "close", "is")
     module._run_config(*args, str(tmp_path / "f.npy"))
     assert seen == [10e6]
+
+
+def test_alphas_that_cannot_be_traded_are_not_combined_by_default():
+    from veyra.research.not_tradable import READS_FUTURE, USES_CLOSE
+
+    names = READS_FUTURE | USES_CLOSE
+    assert names <= set(combine.REGISTRY) and not names & set(combine.default_names())

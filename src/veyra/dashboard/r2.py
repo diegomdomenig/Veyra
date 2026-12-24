@@ -34,6 +34,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.research.not_tradable import READS_FUTURE
 
 log = logging.getLogger(__name__)
 
@@ -46,11 +47,7 @@ REPORTS = config.PROJECT_ROOT / "docs" / "alpha_research" / "reports"
 WINDOWS = ("ex", "cf")
 WINDOW_LABELS = {"ex": "exploration 2012-21", "cf": "confirmation 2022-23"}
 HOLDOUT_START = date(2024, 1, 1)
-# registered alphas that read the future: shown, never correlated or selected
-NOT_TRADABLE = frozenset({
-    "r2_ea24_surp_carry_next_window__act",
-    "r2_ea24_surp_carry_next_window__act_rx",
-})  # fmt: skip
+NOT_TRADABLE = READS_FUTURE  # shown, never correlated or selected
 MIN_OVERLAP = 250  # days both alphas have a non-zero P&L, for a correlation
 
 # the recommendation line "- **Main (chosen on `ex`): `r2_...`**" first, then any "main ... `r2_...`"

@@ -5,6 +5,7 @@ one is left unread. Synthetic files under tmp_path only."""
 from dataclasses import replace
 
 import numpy as np
+import polars as pl
 import pytest
 
 from veyra import config
@@ -218,8 +219,11 @@ def test_ix_cache_follows_trades_features_bars_code_and_panel(tmp_path, monkeypa
         keys.append(X._key(p))
     assert len(set(keys)) == len(keys)
     assert D._key(p) != fl
-    with pytest.raises(FileNotFoundError):  # not built under the new key yet
-        D.trades(p, "x")
+    frame = pl.DataFrame({"security_id": [p.ids[0]], "session_date": [p.dates[-1].item()], "x": [7.0]})
+    with monkeypatch.context() as m:  # not built under the new key yet: built when it is asked for
+        m.setattr("veyra.intraday.trades.scan", lambda: frame.lazy())
+        assert np.nansum(D.trades(p, "x")) == 7.0
+    X._path(p, "tr_x").unlink()
     X._cached(p, "tr_x", build)
     assert len(calls) == 2
     # the sealed holdout years are not read, so they are not hashed

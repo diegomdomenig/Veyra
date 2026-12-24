@@ -2,7 +2,7 @@
 
 **Who this is for:** an agent (or person) writing about Veyra for Diego's personal website. It explains what the project is, how it was built, what has been found so far, and what may and may not be said publicly. Read it first, then read the code and reports it points to.
 
-**Last updated:** 2026-12-22. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
+**Last updated:** 2026-12-23. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
 
 ---
 
@@ -410,6 +410,7 @@ Overstating the numbers would undercut that. Don't describe the strategies as pr
 | To understand | Read |
 |---|---|
 | Data pipeline and its known limitations | `README.md` |
+| What the audit of 23 December 2026 left to do | `docs/audit_2026-12-23.md` |
 | The research plan and idea catalogue | `docs/research_ideas.md`, `docs/daily_ideas/README.md` |
 | Alpha definitions | `src/veyra/research/alphas/` (`momentum.py`, `reversal.py`, `fundamental.py`, `rx/`, `dx/`, `ix/`) |
 | How an alpha is evaluated | `src/veyra/research/evaluate.py`, `backtest.py`, `costs.py`, `risk.py` |

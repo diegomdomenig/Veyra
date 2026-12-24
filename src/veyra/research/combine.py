@@ -53,6 +53,7 @@ from veyra import config
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.research import backtest, costs, evaluate, ops, panel, ph, risk, stats, views
 from veyra.research.alphas import REDUNDANT_OF, REGISTRY, Alpha, Ctx
+from veyra.research.not_tradable import READS_FUTURE, USES_CLOSE
 
 log = logging.getLogger(__name__)
 
@@ -87,10 +88,11 @@ class Config:
 
 
 def default_names() -> list[str]:
-    """Every registered alpha except the momentum near-copies and the daily-idea builds
-    (``dx_*``, about 1,400 grid cells): those join a strategy only when named explicitly,
-    one version per idea."""
-    return sorted(n for n in REGISTRY if n not in REDUNDANT_OF and not n.startswith("dx_"))
+    """Every registered alpha except the momentum near-copies, those that cannot be traded as
+    scored (``not_tradable``) and the daily-idea builds (``dx_*``, about 1,400 grid cells):
+    these join a strategy only when named explicitly, one version per idea."""
+    out = {*REDUNDANT_OF, *READS_FUTURE, *USES_CLOSE}
+    return sorted(n for n in REGISTRY if n not in out and not n.startswith("dx_"))
 
 
 def select(
