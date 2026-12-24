@@ -365,8 +365,8 @@ class _Snap(Mapping):
                 self.done[name] = self.w.rows(src[name], f"snap_{name}")
             else:
                 raw = {"last_1530": self["last_1530"]}
-                for k, v in snapshot.derive(self.w.p, raw).items():
-                    self.done[k] = self.w.store(f"snap_{k}", v)
+                v = snapshot.derive(self.w.p, raw)[name]
+                self.done[name] = self.w.store(f"snap_{name}", v)
         return self.done[name]
 
 
@@ -414,6 +414,8 @@ class World:
             return a
         f = self.dir / "panel" / f"{name}.npy"
         f.parent.mkdir(exist_ok=True)
+        if f.exists():  # it may still be mapped, and Windows would refuse the write
+            f = f.with_name(f"{name}_{len(os.listdir(f.parent))}.npy")
         np.save(f, a)
         return np.asarray(_NP_LOAD(f, mmap_mode="r"))
 

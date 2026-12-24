@@ -553,6 +553,17 @@ def test_session_columns(data):
     w.close()
 
 
+def test_a_stored_array_may_be_written_again_while_it_is_mapped(data):
+    w = _world(data)
+    big = np.zeros((600, 600))
+    a, b = w.store("x", big), w.store("x", big + 1)
+    assert isinstance(a.base, np.memmap) and a.max() == 0 and b.min() == 1
+    exact = w.ctx.r_1530[w.c]
+    assert np.array_equal(exact, data[2]().r_1530[w.c], equal_nan=True)  # known at 15:30
+    assert not np.array_equal(w.ctx.q_1530[w.c], data[2]().q_1530[w.c], equal_nan=True)
+    w.close()
+
+
 def test_share_classes_of_one_company_move_with_their_own_close(data, monkeypatch):
     _, p, ctx = data
     co = np.tile(np.arange(N, dtype=np.int32), (T, 1))
