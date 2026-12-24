@@ -1,7 +1,13 @@
 """``veyra.research.real_leak`` on small temporary tables: seeded look-ahead faults must be
 found, clean alphas must pass, and nothing may be written into the data root."""
 
+import contextlib
 import dataclasses
+import functools
+import gzip
+import pickle
+import sqlite3
+import subprocess
 import sys
 import types
 from datetime import UTC, date, datetime
@@ -9,6 +15,8 @@ from datetime import UTC, date, datetime
 import numpy as np
 import polars as pl
 import pytest
+from numpy import load
+from polars import read_csv, read_parquet, scan_parquet
 
 from veyra import config
 from veyra.research import leak, ops
@@ -281,6 +289,203 @@ def test_explain_names_the_input(data):
     _, p, ctx = data
     out = L.explain(lambda p, c: _place(p, _notes().collect(), "filed"), p, ctx(), CUTS[0])
     assert any("notes.parquet left whole: 0 differ" in s for s in out)
+
+
+# ---- ways around the readers
+
+
+def _filed_by(reader):
+    """The seeded fault (rows placed by ``filed``) with the table read by ``reader``."""
+    return lambda p, c: _place(p, reader(config.DATA_DIR / "clean/sec/notes.parquet"), "filed")
+
+
+def _in_dict(path, _readers={"r": pl.read_parquet}):  # noqa: B006 - bound when defined
+    return _readers["r"](path)
+
+
+def _bound_scan(path, scan=pl.scan_parquet):
+    return scan(path).collect()
+
+
+def _through_module(path):
+    from polars.io.parquet.functions import scan_parquet
+
+    return scan_parquet([str(path)]).collect()
+
+
+@pytest.mark.parametrize(
+    "reader",
+    [read_parquet, lambda f: scan_parquet(f).collect(), _in_dict, _bound_scan, _through_module,
+     functools.partial(read_parquet, columns=["security_id", "filed", "value"]),
+     lambda f: pl.scan_parquet(f.parent / "not*.parquet").collect()],
+    ids=["read", "scan", "dict", "default", "module", "partial", "pattern"],
+)  # fmt: skip
+def test_a_reader_bound_by_name_is_cut(data, reader):
+    out = _check(data, _filed_by(reader))
+    assert out and all(m.kind == L.LOOK_AHEAD for m in out), out
+
+
+FORMATS = ["csv", "scan_csv", "lines", "ndjson", "json", "ipc", "arrow_stream", "npy", "mmap",
+           "npz", "gzip", "pickle", "sqlite", "parquet", "sql", "frame", "pyarrow"]  # fmt: skip
+
+
+def _write_and_reader(fmt, folder):
+    """Write a small table in one format; returns the function that reads it again."""
+    d = pl.DataFrame({"x": np.arange(50.0)})
+    a, f = d["x"].to_numpy(), folder / f"mine.{fmt}"
+    if fmt in ("csv", "scan_csv", "lines"):
+        d.write_csv(f)
+        return {"csv": lambda: read_csv(f), "scan_csv": lambda: pl.scan_csv(f).collect(),
+                "lines": lambda: pl.read_lines(f)}[fmt]  # fmt: skip
+    if fmt in ("ndjson", "json"):
+        (d.write_ndjson if fmt == "ndjson" else d.write_json)(f)
+        return lambda: (pl.read_ndjson if fmt == "ndjson" else pl.read_json)(f)
+    if fmt == "ipc":
+        d.write_ipc(f)
+        return lambda: pl.scan_ipc(f).collect()
+    if fmt == "arrow_stream":
+        d.write_ipc_stream(f)
+        return lambda: pl.read_ipc_stream(f)
+    if fmt == "npy":
+        np.save(f, a)
+        return lambda: load(f)
+    if fmt == "mmap":
+        a.tofile(f)
+        return lambda: np.memmap(f, dtype=np.float64, mode="r")
+    if fmt == "npz":
+        np.savez(f, a=a)
+        return lambda: np.load(f)["a"]
+    if fmt == "gzip":
+        f.write_bytes(gzip.compress(b"1"))
+        return lambda: gzip.open(f).read()
+    if fmt == "pickle":
+        f.write_bytes(pickle.dumps(a))
+        return lambda: pickle.loads(f.read_bytes())
+    if fmt == "sqlite":
+        with contextlib.closing(sqlite3.connect(f)) as con:
+            con.execute("create table t (x)")
+        return lambda: sqlite3.connect(f).execute("select * from t").close()
+    if fmt == "frame":
+        d.serialize(f)
+        return lambda: pl.DataFrame.deserialize(f)
+    d.write_parquet(f)
+    return {"parquet": lambda: pl.read_parquet(f),
+            "pyarrow": lambda: pl.read_parquet(f, use_pyarrow=True),
+            "sql": lambda: pl.sql(f"select * from read_parquet('{f.as_posix()}')").collect(),
+            }[fmt]  # fmt: skip
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_other_files_are_not_covered(data, fmt, tmp_path):
+    """A file outside the data root, or in a format that is not cut, is no pass."""
+    root, _, _ = data
+    for folder in (tmp_path, root / "clean"):
+        if fmt == "pyarrow":
+            pytest.importorskip("pyarrow")
+        if folder != tmp_path and fmt == "parquet":
+            continue
+        read = _write_and_reader(fmt, folder)
+        info = {}
+
+        def f(p, c, read=read):
+            read()
+            return ops.delay(ops.ts_mean(p.ret, 5, 3), 1)
+
+        out = _check(data, f, info=info, cuts=CUTS[:1])
+        assert out and {m.kind for m in out} == {L.NOT_COVERED}, out
+        assert all(m.startswith("untestable:") for m in out)
+        assert fmt == "sql" or any("mine." in k for k in info["not_covered"])
+        (folder / f"mine.{fmt}").unlink(missing_ok=True) if fmt not in ("mmap", "sqlite") else None
+
+
+def test_processes_and_other_libraries_are_not_covered(data, tmp_path, monkeypatch):
+    def runs(p, c):
+        subprocess.run([sys.executable, "-c", "0"], check=True)
+        return ops.delay(p.ret, 1)
+
+    out = _check(data, runs)
+    assert "another process" in out[0] and out[0].kind == L.NOT_COVERED
+    m = _idea(tmp_path, monkeypatch, "import duckdb\ndef fn(p, c):\n    return p.r_on\n")
+    out = _check(data, m.fn)
+    assert "duckdb" in out[0] and out[0].kind == L.NOT_COVERED
+
+
+def test_a_pattern_over_tables_with_different_rules_is_not_covered(data):
+    def f(p, c):
+        both = [config.DATA_DIR / f"clean/{k}.parquet" for k in ("sec/notes", "alt/fda/recalls")]
+        pl.scan_parquet(both, extra_columns="ignore").collect()
+        return ops.delay(p.ret, 1)
+
+    assert {m.kind for m in _check(data, f)} == {L.NOT_COVERED}
+
+
+# ---- an idea of the lab
+
+
+def _idea(tmp_path, monkeypatch, src):
+    f = tmp_path / "idea.py"
+    f.write_text(src)
+    m = types.ModuleType("veyra.lab._idea_7")
+    m.__file__ = str(f)
+    monkeypatch.setitem(sys.modules, m.__name__, m)
+    exec(compile(src, str(f), "exec"), m.__dict__)
+    return m
+
+
+IDEA = """
+import functools
+import numpy as np, polars as pl
+from polars import read_parquet
+from veyra import config
+KEPT, LATER = {}, None
+
+def table():
+    return read_parquet(config.DATA_DIR / "clean/sec/notes.parquet")
+
+@functools.cache
+def cached():
+    return table()
+
+def in_dict():
+    if "x" not in KEPT:
+        KEPT["x"] = table()
+    return KEPT["x"]
+
+def in_global():
+    global LATER
+    if LATER is None:
+        LATER = table()
+    return LATER
+"""
+
+
+@pytest.mark.parametrize("how", ["cached", "in_dict", "in_global"])
+def test_the_own_caches_of_an_idea_are_emptied(data, tmp_path, monkeypatch, how):
+    m = _idea(tmp_path, monkeypatch, IDEA)
+    get = getattr(m, how)
+    get()  # filled before the check, as by the lab's own score
+    out = _check(data, lambda p, c: _place(p, get(), "filed"), name="lab_x")
+    assert out and all(x.kind == L.LOOK_AHEAD for x in out), out
+    assert _check(data, lambda p, c: _place(p, get(), "known"), name="lab_x") == []
+
+
+def test_a_table_read_at_import_is_not_covered(data, tmp_path, monkeypatch):
+    src = IDEA + "\nTAB = {'a': table()}\ndef fn(p, c):\n    TAB\n    return p.r_on\n"
+    out = _check(data, _idea(tmp_path, monkeypatch, src).fn)
+    assert "TAB" in out[0] and out[0].kind == L.NOT_COVERED
+    big = np.zeros((T, N))
+    assert "big" in _check(data, lambda p, c: ops.delay(p.ret, 1) + big[: p.T])[0]
+
+
+def test_kinds_tell_not_covered_from_nothing_to_compare(data):
+    def undated(p, c):
+        return _place(p, _notes("clean/sec/undated.parquet").collect(), "filed")
+
+    assert [m.kind for m in _check(data, undated)] == [L.NOT_COVERED]
+    assert [m.kind for m in _check(data, lambda p, c: np.zeros(p.ret.shape))] == [L.NO_SCORE]
+    assert [m.kind for m in _check(data, lambda p, c: 1 / 0)] == [L.ERROR]
+    x = pickle.loads(pickle.dumps(_check(data, undated)[0]))
+    assert x.kind == L.NOT_COVERED and x.startswith("untestable: reads")
 
 
 # ---- the rules

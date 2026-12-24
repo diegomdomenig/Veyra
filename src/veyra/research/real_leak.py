@@ -53,11 +53,13 @@ import atexit
 import fnmatch
 import functools
 import gc
+import importlib
 import os
 import re
 import shutil
 import sys
 import tempfile
+import types
 import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
@@ -242,6 +244,18 @@ def _rel(path) -> str | None:
     return os.path.abspath(os.fspath(path))[len(root) + 1 :].replace(os.sep, "/")
 
 
+def _expand(rel: str) -> list[str]:
+    """The files (relative paths) a folder or a pattern stands for; else the path itself."""
+    root = Path(config.DATA_DIR)
+    if any(ch in rel for ch in "*?["):
+        found = root.glob(rel)
+    elif (root / rel).is_dir():
+        found = (root / rel).rglob("*.parquet")
+    else:
+        return [rel]
+    return [g.relative_to(root).as_posix() for g in found if g.is_file()] or [rel]
+
+
 def rule_of(rel: str, columns: Iterable[str]) -> Rule | None:
     """The rule of a table (relative path) with these columns; None when it has none."""
     for pat, r in RULES:
@@ -355,7 +369,8 @@ class World:
         self.uncut = set(uncut)
         self.dir = Path(tempfile.mkdtemp(prefix="leak_", dir=_scratch()))
         self.read: dict[str, str] = {}  # tables read -> kind of cut
-        self.unmapped: set[str] = set()
+        self.unmapped: set[str] = set()  # tables without a date of knowledge
+        self.uncovered: set[str] = set()  # what was read or run past the cut
         self._f: np.ndarray | None = None
         self._early: pl.Series | None = None
         self._via: dict[tuple[str, str], pl.Series] = {}
@@ -375,7 +390,11 @@ class World:
         return self._f
 
     def store(self, name: str, a: np.ndarray) -> np.ndarray:
-        """``a`` as a read-only memory map of a scratch file (not private memory)."""
+        """``a`` read-only: a memory map of a scratch file (not private memory) unless small."""
+        if a.nbytes < 1 << 20:
+            a = np.array(a)
+            a.flags.writeable = False
+            return a
         f = self.dir / "panel" / f"{name}.npy"
         f.parent.mkdir(exist_ok=True)
         np.save(f, a)
@@ -514,6 +533,31 @@ class World:
             )
         return self._via[k]
 
+    def note(self, path) -> None:
+        """A file that is read as it is today."""
+        rel = _rel(path)
+        if rel is None:
+            self.uncovered.add(f"{Path(os.path.abspath(path)).as_posix()} (outside the data root)")
+        elif not any(fnmatch.fnmatch(rel, g) for g in PLAIN_FILES):
+            self.unmapped.add(rel)
+
+    def cut_files(self, lf: pl.LazyFrame, paths: list) -> pl.LazyFrame:
+        """``cut_table`` for a scan of several files, folders or patterns: they must all have the
+        same rule."""
+        rels = [_rel(f) for f in paths]
+        for f, rel in zip(paths, rels, strict=True):
+            if rel is None:
+                self.note(f)
+        if None in rels:
+            self.unmapped.update(r for r in rels if r is not None)
+            return lf
+        names = lf.collect_schema().names()
+        files = [g for rel in rels for g in _expand(rel)]
+        if len({rule_of(g, names) for g in files}) > 1:
+            self.unmapped.update(rels)
+            return lf
+        return self.cut_table(lf, rels[0])
+
     def cut_table(self, lf: pl.LazyFrame, rel: str) -> pl.LazyFrame:
         """The rows (and values) of table ``rel`` as they stood at the decision of session c."""
         schema = lf.collect_schema()
@@ -646,7 +690,7 @@ class World:
     # ---- running
     def score(self, fn: AlphaFn) -> np.ndarray:
         """The alpha's raw score in this world."""
-        self.read, self.unmapped = {}, set()
+        self.read, self.unmapped, self.uncovered = {}, set(), set()
         if self.base_ctx._snapshot is None:
             with suppress(Exception):
                 self.base_snapshot()
@@ -677,7 +721,7 @@ class World:
 
 # --------------------------------------------------------------------------- entering a world
 
-_SCAN, _READ, _NP_LOAD = pl.scan_parquet, pl.read_parquet, np.load
+_SCAN, _NP_LOAD = pl.scan_parquet, np.load
 _WRITE, _SINK = pl.DataFrame.write_parquet, pl.LazyFrame.sink_parquet
 _ACTIVE: dict[str, object] = {"world": None, "own": 0, "guard": 0}
 _SCRATCH: dict[str, object] = {}
@@ -717,33 +761,100 @@ def _outside():
         _ACTIVE["own"] -= 1
 
 
-def _paths(source) -> list | None:
-    if isinstance(source, str | Path):
-        return [source]
-    if isinstance(source, list | tuple) and source and isinstance(source[0], str | Path):
-        return list(source)
-    return None
+def _paths(v) -> list:
+    """The paths among the sources given to a reader (bytes and open files hold none; python
+    opened those itself, which ``_hook`` sees)."""
+    if isinstance(v, str | os.PathLike):
+        return [v]
+    return [q for x in v for q in _paths(x)] if isinstance(v, list | tuple) else []
 
 
-def _scan(source, *a, **kw):
+class _Native:
+    """Stands for the compiled class (``PyLazyFrame``, ``PyDataFrame``) through which a module
+    of polars opens files. Every polars reader ends there, whatever name it was called by, so
+    a reader bound by name (``from polars import scan_parquet``), kept in a dict or given as
+    a default argument is met as well as ``pl.scan_parquet``."""
+
+    def __init__(self, real):
+        self._real = real
+
+    def __getattr__(self, name):
+        f = getattr(self._real, name)
+        opens = name.startswith(("new_from_", "read_", "scan_", "deserialize"))
+        return functools.partial(_native, name, f) if opens else f
+
+    def __call__(self, *a, **kw):
+        return self._real(*a, **kw)
+
+    def __instancecheck__(self, x):
+        return isinstance(x, self._real)
+
+
+def _native(name: str, f, /, *a, **kw):
+    """A compiled reader of polars: a parquet table is cut, any other file noted."""
     w: World | None = _ACTIVE["world"]
-    ps = _paths(source)
-    rel = None if ps is None else _rel(ps[0])
+    if w is None or _ACTIVE["own"]:
+        return f(*a, **kw)
+    given = [kw[k] for k in ("source", "sources", "path", "paths") if k in kw] or list(a[:2])
+    paths = _paths(given)
+    if name == "new_from_expand_paths":  # names of files, not their content
+        return f(*a, **kw)
     with _outside():
-        lf = _SCAN(source, *a, **kw)
-        return lf if w is None or rel is None or _ACTIVE["own"] > 1 else w.cut_table(lf, rel)
+        out = f(*a, **kw)
+        if name == "new_from_parquet" and paths:
+            return w.cut_files(pl.LazyFrame._from_pyldf(out), paths)._ldf
+    for q in paths:
+        w.note(q)
+    if name in ("new_from_dataset_object", "new_from_external_reader_builder"):
+        w.uncovered.add("a data set opened by another library")
+    return out
 
 
-def _read(source, *a, columns=None, **kw):
-    ps = _paths(source)
-    if _ACTIVE["world"] is None or ps is None or _rel(ps[0]) is None or _ACTIVE["own"]:
-        return _READ(source, *a, columns=columns, **kw)
-    kw = {k: v for k, v in kw.items() if k not in ("use_pyarrow", "memory_map", "pyarrow_options")}
-    lf = _scan(source, *a, **kw)
-    if columns is not None:
-        names = lf.collect_schema().names()
-        lf = lf.select([names[c] if isinstance(c, int) else c for c in columns])
-    return lf.collect()
+_POLARS_IO = ("avro", "csv.functions", "database._scan", "delta.functions", "external_reader.api",
+              "iceberg.functions", "ipc.functions", "json.read", "lines", "ndjson",
+              "parquet.functions")  # fmt: skip
+_SQL_FILE = re.compile(r"\b(read|scan)_\w+\s*\(|\bfrom\s+'", re.I)
+
+
+def _patches() -> list[tuple[object, str, object]]:
+    """(object, name, replacement) for polars' and numpy's readers and writers."""
+    import polars._plr as plr
+    import polars.io.parquet.functions as pq
+
+    out = []
+    for m in (plr, *(importlib.import_module(f"polars.io.{x}") for x in _POLARS_IO)):
+        for k in ("PyLazyFrame", "PyDataFrame"):
+            if k in vars(m):
+                out.append((m, k, _Native(vars(m)[k])))
+
+    def with_pyarrow(source, *a, **kw):
+        for q in _paths(source):
+            _ACTIVE["world"].note(q)
+        return arrow(source, *a, **kw)
+
+    arrow = pq._read_parquet_with_pyarrow
+    out.append((pq, "_read_parquet_with_pyarrow", with_pyarrow))
+
+    def deserializer(f):
+        def deserialize(cls, source, *a, **kw):
+            for q in _paths(source):
+                _ACTIVE["world"].note(q)
+            return f(cls, source, *a, **kw)
+
+        return classmethod(deserialize)
+
+    for cls in (pl.LazyFrame, pl.DataFrame):
+        out.append((cls, "deserialize", deserializer(vars(cls)["deserialize"].__func__)))
+
+    def execute(self, query, *a, **kw):
+        if _SQL_FILE.search(query):
+            _ACTIVE["world"].uncovered.add("a file through SQL")
+        return sql(self, query, *a, **kw)
+
+    sql = pl.SQLContext.execute
+    out.append((pl.SQLContext, "execute", execute))
+    return [*out, (np, "load", _load), (pl.DataFrame, "write_parquet", _write_parquet),
+            (pl.LazyFrame, "sink_parquet", _sink_parquet)]  # fmt: skip
 
 
 def _load(file, *a, **kw):
@@ -756,7 +867,7 @@ def _load(file, *a, **kw):
             if a:
                 kw["mmap_mode"] = a[0]
             return w.bars5(Path(file), **kw)
-        w.unmapped.add(rel)
+        w.note(file)
         return _NP_LOAD(file, *a, **kw)
 
 
@@ -778,9 +889,17 @@ def _sink_parquet(self, path, *a, **kw):
 
 
 def _hook(event: str, args: tuple) -> None:
-    """Python-level file access while a world is active: writes into the data root are refused,
-    reads that did not come through the readers above are noted as unmapped."""
+    """What python itself opens while a world is active (``np.load``, ``np.memmap``, zip, json,
+    pickle, sqlite, ...): writes into the data root are refused, reads are noted, and so are
+    processes and connections, whose reads nobody here sees."""
     w = _ACTIVE["world"]
+    if event in _BEYOND:
+        if w is not None and not _ACTIVE["own"]:
+            w.uncovered.add(_BEYOND[event])
+        if event == "sqlite3.connect" and w is not None:
+            for q in _paths(args[0]):
+                w.note(q)
+        return
     if (w is None and not _ACTIVE["guard"]) or event not in (
         "open",
         "os.mkdir",
@@ -805,9 +924,34 @@ def _hook(event: str, args: tuple) -> None:
         return
     if w is None or _ACTIVE["own"]:
         return
-    rel = _rel(path)
-    if rel is not None and not any(fnmatch.fnmatch(rel, g) for g in PLAIN_FILES):
-        w.unmapped.add(rel)
+    if not _ordinary(path):
+        w.note(path)
+
+
+_BEYOND = {
+    "subprocess.Popen": "another process", "_winapi.CreateProcess": "another process",
+    "os.system": "another process", "os.startfile": "another process",
+    "os.posix_spawn": "another process", "os.fork": "another process",
+    "socket.connect": "a network connection", "sqlite3.connect": "a database",
+}  # fmt: skip
+
+
+@functools.cache
+def _own_folders() -> tuple[str, ...]:
+    """Folders of the program itself: python, its packages, veyra's code, compiled loops, this
+    module's scratch folder."""
+    dirs = [sys.prefix, sys.base_prefix, Path(config.__file__).parent, _scratch()]
+    dirs.append(os.environ.get("NUMBA_CACHE_DIR"))
+    return tuple(os.path.normcase(os.path.abspath(d)) + os.sep for d in dirs if d)
+
+
+def _ordinary(path: str) -> bool:
+    """A file of the program (code, packages, scratch), not data."""
+    if path.lower().endswith((".py", ".pyc", ".pyd", ".dll", ".nbi", ".nbc")):
+        return True
+    if path.lower() in ("nul", "\\\\.\\nul", "/dev/null"):
+        return True
+    return os.path.normcase(os.path.abspath(path)).startswith(_own_folders())
 
 
 def _add_hook() -> None:
@@ -838,21 +982,37 @@ def _cache_paths(m) -> dict[str, Path]:
 
 
 @functools.cache
-def _state_names(file: str) -> tuple[str, ...]:
-    """Module-level ``_NAME = {}`` (or ``[]``, ``set()``) of a source file: its caches."""
+def _module_names(file: str) -> dict[str, str]:
+    """Module-level ``NAME = value`` of a source file whose value starts out empty: name ->
+    ``"{}"`` (a dict, list or set) or ``"None"`` (filled by a function that says ``global``)."""
     try:
         tree = ast.parse(Path(file).read_bytes())
     except (OSError, SyntaxError):
-        return ()
-    out = []
+        return {}
+    pairs = []
     for n in tree.body:
-        t = n.targets[0] if isinstance(n, ast.Assign) and len(n.targets) == 1 else (
-            n.target if isinstance(n, ast.AnnAssign) else None)  # fmt: skip
-        empty = n.value is not None and ast.unparse(n.value) in ("{}", "[]", "set()", "dict()") if (
-            isinstance(t, ast.Name)) else False  # fmt: skip
-        if empty and t.id.startswith("_"):
-            out.append(t.id)
-    return tuple(out)
+        for t in n.targets if isinstance(n, ast.Assign) else [getattr(n, "target", None)]:
+            v = getattr(n, "value", None)
+            both = isinstance(t, ast.Tuple) and isinstance(v, ast.Tuple)
+            pairs += zip(t.elts, v.elts, strict=False) if both else [(t, v)]
+    out = {}
+    empty = [t for t, v in pairs if isinstance(v, ast.Constant) and v.value is None]
+    nodes = ast.walk(tree) if empty else ()
+    filled = {k for n in nodes if isinstance(n, ast.Global) for k in n.names}
+    for t, v in pairs:
+        if isinstance(t, ast.Name) and isinstance(v, ast.expr):
+            text = ast.unparse(v)
+            if text in ("{}", "[]", "set()", "dict()", "list()", "OrderedDict()"):
+                out[t.id] = "{}"
+            elif text == "None" and t.id in filled:
+                out[t.id] = "None"
+    return out
+
+
+def _state_names(file: str, every: bool = False) -> tuple[str, ...]:
+    """The caches among them that are containers: names with an underscore (``every``: all)."""
+    names = _module_names(file).items()
+    return tuple(k for k, v in names if v == "{}" and (every or k.startswith("_")))
 
 
 # caches that hold for both worlds: keyed on the panel object itself, or on files and code
@@ -861,12 +1021,27 @@ _KEEP_FUNCS = ("veyra.research.sources", "veyra.research.alphas.dx._cache", "vey
                "veyra.qa.nyse_calendar", "veyra.research.fast_kernels")  # fmt: skip
 
 
+# modules that evaluate or drive a run: their memos are no inputs of an alpha
+_DRIVERS = ("veyra.lab", "veyra.research.shared_inputs", "veyra.research.library",
+            "veyra.research.evaluate", "veyra.research.fast_eval")  # fmt: skip
+
+
+# The module of an idea of the lab, whatever number or suffix it carries
+_IDEA = "veyra.lab._idea"
+
+
 def forget() -> None:
     """Empty the caches the research modules keep in memory (they are filled again on use)."""
     for name, m in _modules():
-        if name.startswith("veyra.lab"):
+        idea = name.startswith(_IDEA)
+        if name.startswith(_DRIVERS) and not idea:
             continue
-        for k in _state_names(getattr(m, "__file__", None) or ""):
+        file = getattr(m, "__file__", None) or ""
+        if idea or name.startswith("veyra.research.alphas."):
+            for k, v in _module_names(file).items():
+                if v == "None":
+                    setattr(m, k, None)
+        for k in _state_names(file, idea):
             v = getattr(m, k, None)
             if k not in _KEEP_STATE and isinstance(v, dict | list | set):
                 v.clear()
@@ -893,17 +1068,19 @@ def _inside(w: World):
     old: list[tuple[object, str, object]] = []
 
     def put(obj, name, value):
-        old.append((obj, name, getattr(obj, name)))
+        old.append((obj, name, vars(obj)[name]))
         setattr(obj, name, value)
 
     def cut_reader(orig, prefix):
         def f(p, *a, **kw):
             name = prefix + next(x for x in a if isinstance(x, str))
-            hit = None
-            if p is w.p:
-                with _outside():
-                    hit = _stored(orig, w.base, name)
-            return orig(p, *a, **kw) if hit is None else w.session_array(hit, name)
+            if p is not w.p:
+                return orig(p, *a, **kw)
+            with _outside():
+                hit = _stored(orig, w.base, name)
+            if hit is None:
+                raise NotBuilt(f"the stored array {name} is not built for this panel")
+            return w.session_array(hit, name)
 
         return f
 
@@ -916,7 +1093,7 @@ def _inside(w: World):
     from veyra.research import fund
 
     load_fund = fund.load
-    swap = {id(_RESEARCH_DIR): research_dir, id(load_fund): load}
+    swap = {id(_RESEARCH_DIR): research_dir, id(load_fund): load, id(_NP_LOAD): _load}
     for mod, fn, prefix in SESSION_ARRAYS:
         if mod in sys.modules:
             orig = getattr(sys.modules[mod], fn)
@@ -936,9 +1113,7 @@ def _inside(w: World):
             for k, v in list(vars(m).items()):
                 if id(v) in swap:
                     put(m, k, swap[id(v)])
-        for obj, k, v in ((pl, "scan_parquet", _scan), (pl, "read_parquet", _read),
-                          (np, "load", _load), (pl.DataFrame, "write_parquet", _write_parquet),
-                          (pl.LazyFrame, "sink_parquet", _sink_parquet)):  # fmt: skip
+        for obj, k, v in _patches():
             put(obj, k, v)
         _ACTIVE["world"] = w
         yield w
@@ -1122,14 +1297,119 @@ def decides_at_1530(alpha: Alpha | AlphaFn) -> bool:
     return not isinstance(alpha, Alpha) or alpha.name.startswith(("r2_", "lab_"))
 
 
+LOOK_AHEAD, STALE, ERROR = "look-ahead", "stale", "error"
+NOT_COVERED = "not covered"  # a part of the inputs was not cut: a look-ahead is not ruled out
+NO_SCORE = "no score"  # nothing to compare near the cuts
+NOT_BUILT = "not built"  # a stored array the alpha needs is missing
+
+
+class Problem(str):
+    """A problem in words. ``kind`` is one of ``LOOK_AHEAD``, ``STALE``, ``ERROR``,
+    ``NOT_COVERED``, ``NO_SCORE``, ``NOT_BUILT``; the last three begin with ``untestable:``."""
+
+    kind: str = ""
+
+    def __new__(cls, text: str, kind: str = "") -> Problem:
+        x = super().__new__(cls, text)
+        x.kind = kind
+        return x
+
+
+class NotBuilt(Exception):
+    """An array of ``SESSION_ARRAYS`` is missing: computing it for each cut takes too long."""
+
+
 def _error(e: BaseException) -> str:
     return f"{type(e).__name__}: {e}".replace("\n", " ")[:300]
 
 
-def _unmapped(names: Iterable[str]) -> str:
+def _some(names: Iterable[str]) -> str:
     s = sorted(names)
-    more = f" and {len(s) - 3} more" if len(s) > 3 else ""
-    return f"untestable: reads {', '.join(s[:3])}{more} without a date of knowledge"
+    return ", ".join(s[:3]) + (f" and {len(s) - 3} more" if len(s) > 3 else "")
+
+
+# ---- what an alpha brings along or opens in a way nobody here sees
+
+# Libraries whose compiled code opens files by itself
+_NATIVE_LIBS = ("duckdb", "pyarrow", "h5py", "tables", "ctypes", "cffi", "connectorx", "deltalake",
+                "adbc_driver_manager")  # fmt: skip
+BIG = 5000  # elements from which an array kept by a function counts as data
+
+
+@functools.cache
+def _native_libs(file: str) -> tuple[str, ...]:
+    """The ``_NATIVE_LIBS`` a source file imports or names."""
+    try:
+        tree = ast.parse(Path(file).read_bytes())
+    except (OSError, SyntaxError):
+        return ()
+    names = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            names |= {a.name for a in n.names}
+        elif isinstance(n, ast.ImportFrom):
+            names.add(n.module or "")
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 60:
+            names.add(n.value)
+    return tuple(sorted({k.split(".")[0] for k in names} & set(_NATIVE_LIBS)))
+
+
+def _code_names(code) -> set[str]:
+    out = set(code.co_names)
+    for c in code.co_consts:
+        if hasattr(c, "co_names"):
+            out |= _code_names(c)
+    return out
+
+
+def carried(fn: AlphaFn) -> list[str]:
+    """Tables and arrays the alpha's function already holds before it runs (module variables
+    filled at import, closures, default arguments): they are not cut."""
+    out, seen = set(), set()
+
+    def look(v, name: str, depth: int) -> None:
+        if id(v) in seen or depth > 6:
+            return
+        seen.add(id(v))
+        if isinstance(v, pl.DataFrame | pl.LazyFrame | pl.Series | Panel | Ctx) or (
+            isinstance(v, np.ndarray) and v.size >= BIG
+        ):  # fmt: skip
+            out.add(name)
+        elif isinstance(v, dict):
+            for k, x in list(v.items())[:1000]:
+                look(x, name if depth else str(k), depth + 1)
+        elif isinstance(v, list | tuple | set):
+            for x in list(v)[:1000]:
+                look(x, name, depth + 1)
+        elif isinstance(v, functools.partial):
+            look([v.func, v.args, v.keywords], name, depth + 1)
+        elif isinstance(v, functools._lru_cache_wrapper):
+            look(v.__wrapped__, name, depth)
+        elif isinstance(v, types.FunctionType) and v.__module__ == home:
+            look([v.__defaults__, v.__kwdefaults__], name, depth + 1)
+            for k, c in zip(v.__code__.co_freevars, v.__closure__ or (), strict=False):
+                with suppress(ValueError):  # an empty cell
+                    look(c.cell_contents, k, depth + 1)
+            for k in _code_names(v.__code__):
+                if k in v.__globals__:
+                    look(v.__globals__[k], k, depth + 1)
+
+    f = fn
+    while isinstance(f, functools.partial):
+        f = f.func
+    home = getattr(f, "__module__", None)
+    look(fn, getattr(f, "__name__", "the function"), 0)
+    return sorted(out)
+
+
+def _beforehand(fn: AlphaFn) -> set[str]:
+    """What the cut cannot reach in this alpha, from its function and source file."""
+    out = {f"{k}, filled before the alpha ran" for k in carried(fn)}
+    m = sys.modules.get(getattr(fn, "__module__", None) or "")
+    file = getattr(m, "__file__", None)
+    if file and m.__name__.startswith("veyra."):
+        out |= {f"files through {k}" for k in _native_libs(file)}
+    return out
 
 
 def check(
@@ -1148,31 +1428,36 @@ def check(
     """Look-ahead problems of one alpha on the real data: empty when its scores up to each cut
     are the same without anything known later; ``"untestable: ..."`` when nothing could be
     compared; ``"error: ..."`` when the alpha failed. Never raises for the alpha's sake.
+    Each is a :class:`Problem`, a string with a ``kind``: ``NOT_COVERED`` (some input was not cut,
+    so a look-ahead is not ruled out) is another thing than ``NO_SCORE`` (nothing near the cuts).
 
     ``cuts``: rows or dates (default: ``choose_cuts``). ``raw``: the alpha's score on ``p`` when
     the caller has it already (saves one run). ``same_day``: the alpha decides at 15:30
     (default ``decides_at_1530``). ``future_members``: also empty the columns of securities
     that join the universe only after the cut. ``info``: filled with the cuts, the tables read
-    and the number of scores compared.
+    the inputs not covered and the number of scores compared.
 
     Cost: one run of the alpha per cut on the sessions before it, with empty caches, and one
     more run on everything when a difference is found."""
     fn = alpha.fn if isinstance(alpha, Alpha) else alpha
     same_day = decides_at_1530(alpha) if same_day is None else same_day
     info = {} if info is None else info
-    info.update(cuts=[], read={}, compared=0)
+    info.update(cuts=[], read={}, compared=0, not_covered=[])
     if raw is None:
         try:
             raw = _full_score(fn, p, ctx)
+        except NotBuilt as e:
+            return [Problem(f"untestable: {e}", NOT_BUILT)]
         except Exception as e:  # noqa: BLE001 - reported
-            return [f"error: on the full data: {_error(e)}"]
+            return [Problem(f"error: on the full data: {_error(e)}", ERROR)]
     raw = np.asarray(raw)
     if raw.shape != p.ret.shape:
-        return [f"error: score shape {raw.shape}, panel {p.ret.shape}"]
+        return [Problem(f"error: score shape {raw.shape}, panel {p.ret.shape}", ERROR)]
     rows = choose_cuts(p, raw, seed) if cuts is None else _rows(p, cuts)
     info["cuts"] = [str(p.dates[c]) for c in rows]
     out: list[str] = []
-    tested, unmapped = 0, set()
+    forget()  # what is still held after this was not filled on use
+    tested, unmapped, uncovered = 0, set(), _beforehand(fn)
     control: World | None = None
     fresh: np.ndarray | None = None
     for c in sorted(rows):
@@ -1182,11 +1467,16 @@ def check(
         w = world(p, ctx, c, same_day, future_members)
         try:
             x = w.score(fn)
+        except NotBuilt as e:
+            return [Problem(f"untestable: {e}", NOT_BUILT)]
         except Exception as e:  # noqa: BLE001
-            out.append(f"error: in the world that ends on {day}: {_error(e)}")
+            unmapped |= w.unmapped
+            uncovered |= w.uncovered
+            out.append(Problem(f"error: in the world that ends on {day}: {_error(e)}", ERROR))
             continue
         info["read"].update(w.read)
         unmapped |= w.unmapped
+        uncovered |= w.uncovered
         x = x[: c + 1]
         d = compare(raw, x, p.primary, rtol=rtol)
         tested += 1
@@ -1198,23 +1488,31 @@ def check(
             try:
                 fresh = control.score(fn)
             except Exception as e:  # noqa: BLE001
-                out.append(f"error: on the full data with empty caches: {_error(e)}")
+                text = f"error: on the full data with empty caches: {_error(e)}"
+                out.append(Problem(text, ERROR))
                 fresh = raw
         d2 = compare(fresh, x, p.primary, rtol=rtol)
         if d2 is None:
-            out.append(f"stale: the scores change when the stored arrays are computed again "
-                       f"({d.text(p)}); without them no look-ahead at {day}")  # fmt: skip
+            out.append(Problem(
+                "stale: the scores change when the stored arrays are computed again "
+                f"({d.text(p)}); without them no look-ahead at {day}", STALE))  # fmt: skip
         else:
             what = "after 15:30 of that day" if same_day else "after that day"
-            out.append(f"look-ahead: with nothing known {what}, scores up to {day} change: "
-                       f"{d2.text(p)}")  # fmt: skip
+            out.append(Problem(
+                f"look-ahead: with nothing known {what}, scores up to {day} change: "
+                f"{d2.text(p)}", LOOK_AHEAD))  # fmt: skip
     if control is not None:
         control.close()
+    info["not_covered"] = sorted(unmapped | uncovered)
     if unmapped:
-        out.append(_unmapped(unmapped))
-    if not tested and not out:
-        return ["untestable: no score that varies across names in the year before the cuts "
-                f"({', '.join(info['cuts'])})"]  # fmt: skip
+        text = f"untestable: reads {_some(unmapped)} without a date of knowledge"
+        out.append(Problem(text, NOT_COVERED))
+    if uncovered:
+        text = f"untestable: not covered: reads {_some(uncovered)}; a look-ahead is not ruled out"
+        out.append(Problem(text, NOT_COVERED))
+    if not tested and not any(m.kind == ERROR for m in out):
+        text = "untestable: no score that varies across names in the year before the cuts"
+        out.append(Problem(f"{text} ({', '.join(info['cuts'])})", NO_SCORE))
     return out
 
 
