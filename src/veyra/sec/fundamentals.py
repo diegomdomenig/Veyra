@@ -202,22 +202,43 @@ def extract(workers: int = 6) -> pl.DataFrame:
 # --------------------------------------------------------------------------- 2. build
 
 
+# Items filers date ahead of the filing on purpose, or by habit, with the right value: such a row
+# is the filing's own figure. Of the filings with one, the value was closer to the next filing's
+# than the previous filing's was in 77 of 112 (share counts; 12 equal) and 7 of 22 (debt due;
+# 15 equal). Lease commitments and the buyback authorisation left did not pass (6 of 11, 4 of 9).
+DATED_AHEAD = (
+    "shares_out",  # the cover date, often typed as the month's end
+    *(f"debt_due_{y}" for y in ("1y", "2y", "3y", "4y", "5y", "after5y")),  # the year it falls due
+)
+OWN_PERIOD_DAYS = 200  # a filing's own period ended at most this long before it
+
+
+def drop_dated_ahead(facts: pl.DataFrame) -> pl.DataFrame:
+    """``facts`` without the periods that end after their own filing was usable. Such a date is
+    a typing error: the row would hide the true quarters until then, and stand in for the true
+    value of the period it names. The items of ``DATED_AHEAD`` are kept, dated at the filing,
+    unless the filing also gives the item for its own period; of several, the nearest."""
+    ahead = pl.col("end") > pl.col("filed") + timedelta(days=1)
+    good = facts.filter(~ahead)
+    own = good.filter(pl.col("end") >= pl.col("filed") - timedelta(days=OWN_PERIOD_DAYS))
+    filing = ["cik", "item", "accn", "filed"]
+    kept = (
+        facts.filter(ahead & pl.col("item").is_in(DATED_AHEAD))
+        .join(own, on=filing, how="anti")
+        .filter(pl.col("end") == pl.col("end").min().over(filing))
+        .with_columns(pl.col("filed").alias("end"))
+    )
+    return pl.concat([good, kept])
+
+
 def first_reported(facts: pl.DataFrame) -> pl.DataFrame:
     """One value per (cik, item, start, end): the first one filed, whichever of the item's
     tags carried it (the tag order breaks ties within a filing). Choosing the preferred tag
     first would date a period by a later filing whenever a company switched tags, since the
-    new tag reaches old periods only as comparatives.
-
-    A period that ends after its own filing was usable is a typing error in the date. Its row
-    is dropped: it would hide the true quarters until then, and stand in for the true value of
-    the period it names. A cover-page share count is right all the same (it is the count at the
-    filing), so it is kept, dated at the filing."""
-    cover = pl.col("item").is_in([k for k, (kind, _) in ITEMS.items() if kind == "cover"])
+    new tag reaches old periods only as comparatives. Mistyped periods are left out first
+    (``drop_dated_ahead``)."""
     return (
-        facts.with_columns(
-            pl.when(cover).then(pl.min_horizontal("end", "filed")).otherwise("end").alias("end")
-        )
-        .filter(pl.col("end") <= pl.col("filed") + timedelta(days=1))
+        drop_dated_ahead(facts)
         .sort("filed", pl.col("form").str.contains("/A"), "prio")
         .unique(["cik", "item", "start", "end"], keep="first", maintain_order=True)
         .select("cik", "item", "start", "end", "val", "filed")

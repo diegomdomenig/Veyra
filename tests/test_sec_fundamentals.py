@@ -164,6 +164,35 @@ def test_a_cover_count_dated_after_its_filing_is_kept_at_the_filing():
     assert _get(fund, "shares_out", "2016-05-31")["value"] == 70
 
 
+def _rows(item, *rows):
+    """Facts of one item: (end, val, filed, accn)."""
+    return F.to_frame([
+        {"cik": CIK, "item": item, "prio": 0, "tag": "t", "start": None, "end": end, "val": val,
+         "form": "10-K", "accn": accn, "filed": filed}
+        for end, val, filed, accn in rows
+    ])  # fmt: skip
+
+
+def test_debt_dated_at_the_year_it_falls_due_is_kept_at_the_filing():
+    schedule = [(f"{y}-06-30", float(y), "2012-08-08", "a") for y in (2014, 2013, 2015)]
+    due = [
+        ("2011-06-30", 1.0, "2011-08-10", "z"),
+        ("2011-06-30", 1.0, "2012-08-08", "a"),  # last year's figure beside the schedule
+        *schedule,
+    ]
+    r = F.drop_dated_ahead(_rows("debt_due_1y", *due)).filter(pl.col("end") > date(2012, 1, 1))
+    assert r.select("end", "val").rows() == [(date(2012, 8, 8), 2013.0)]  # the nearest year only
+    # a filing that gives the item for its own period needs no other
+    own = ("2012-06-30", 5.0, "2012-08-08", "a")
+    r = F.drop_dated_ahead(_rows("debt_due_1y", *due, own)).filter(pl.col("end") > date(2012, 1, 1))
+    assert r.select("end", "val").rows() == [(date(2012, 6, 30), 5.0)]
+
+
+@pytest.mark.parametrize("item", ["cash", "shares_bs", "lease_commitments", "buyback_auth_left"])
+def test_other_items_dated_ahead_are_dropped(item):
+    assert F.drop_dated_ahead(_rows(item, ("2013-06-30", 5.0, "2012-08-08", "a"))).is_empty()
+
+
 def test_market_cap_carries_shares_through_a_split(fund):
     p = _panel(["2016-02-22", "2016-03-01", "2016-03-02"], split_at=2)
     mc = F.line_market_cap(p, fund)
