@@ -16,8 +16,12 @@ an alpha that upcasts to float64 still works, with more memory.
 
 from __future__ import annotations
 
+import functools
+import gc
 import hashlib
 import re
+import sys
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -133,6 +137,57 @@ def get(name: str) -> Alpha:
     return REGISTRY[name]
 
 
+def private_bytes(v, depth: int = 0) -> int:
+    """Memory that ``v`` (an array, a frame, or a container or object of ours holding them) has
+    by itself: memory maps, shared by all processes, count as nothing, nor does the panel."""
+    if isinstance(v, np.ndarray):
+        while isinstance(v.base, np.ndarray):
+            v = v.base
+        return v.nbytes if v.base is None else 0
+    if hasattr(v, "estimated_size"):  # a polars frame
+        return v.estimated_size()
+    if depth < 4 and isinstance(v, dict | list | tuple):
+        return sum(private_bytes(x, depth + 1) for x in (v.values() if isinstance(v, dict) else v))
+    if type(v).__module__.startswith(("veyra.", "scipy.")) and not isinstance(
+        v, Panel | Ctx | type
+    ):
+        held = [getattr(v, k, None) for k in getattr(type(v), "__slots__", ())]  # (a dataclass)
+        return private_bytes([*held, *getattr(v, "__dict__", {}).values()], depth)
+    return 0
+
+
+# Modules whose memos (module-level dicts and lists, ``functools`` caches) hold loaded tables
+_MEMO_MODULES = ("veyra.research.alphas.", "veyra.research.relations", "veyra.research.intraday.",
+                 "veyra.sec.", "veyra.links.", "veyra.benzinga.", "veyra.alt.")  # fmt: skip
+MEMO_LEAST = 1 << 20
+MEMO_BYTES = 256 << 20  # what they may hold together between two ideas (``trim_memos``)
+
+
+def trim_memos(limit: int = MEMO_BYTES) -> int:
+    """Empty the memos of the alphas' modules, the largest first, until they hold ``limit`` bytes
+    or less (they are filled again on use). Returns what they held. Call it between two
+    alphas, not inside one."""
+    held = []
+    for name, m in list(sys.modules.items()):
+        if m is None or not name.startswith(_MEMO_MODULES):
+            continue
+        for v in list(vars(m).values()):
+            if isinstance(v, functools._lru_cache_wrapper):
+                # its table of results; a bounded cache refers to each result by itself
+                size = sum(map(private_bytes, gc.get_referents(v)))
+                held.append((size, id(v), v.cache_clear))
+            elif type(v) in (dict, OrderedDict, list):
+                held.append((private_bytes(v), id(v), v.clear))
+    held = list({i: (size, drop) for size, i, drop in held}.values())  # one imported twice
+    total = left = sum(size for size, _ in held)
+    for size, drop in sorted(held, key=lambda h: -h[0]):
+        if left <= limit or size < MEMO_LEAST:  # (small: a table of names, not a memo)
+            break
+        drop()
+        left -= size
+    return total
+
+
 class Ctx:
     """Lazily computed, cached derived panels. ``start_row`` lets expensive alphas skip rows
     that no evaluation window needs.
@@ -152,6 +207,13 @@ class Ctx:
 
     style_lag: int = 1
 
+    # ``shared_inputs.enable``: what slow ``get`` calls compute is read from and kept in one
+    # store on disk for all processes; cached arrays are then read-only
+    _store = None
+    # Bound on the private memory of the arrays ``get`` keeps, in bytes (None: no bound). Over
+    # it the least recently used ones go and are computed (or mapped) again when asked for.
+    max_bytes: int | None = None
+
     def __init__(
         self, p: Panel, start_row: int = 0, fund: dict[str, np.ndarray] | None = None,
         persist: bool = False, snapshot: dict[str, np.ndarray] | None = None,
@@ -159,6 +221,7 @@ class Ctx:
         self.p = p
         self.start_row = start_row
         self._cache: dict[str, np.ndarray] = {}
+        self._sizes: dict[str, int] = {}  # private bytes per key, least recently used first
         self._fund = fund  # fundamentals given directly (tests); None reads veyra.research.fund
         # 15:30 snapshot arrays given directly (tests): raw fields, derived ones optional;
         # None reads veyra.research.snapshot
@@ -186,16 +249,42 @@ class Ctx:
         """The cached array ``key``, computed by ``fn`` the first time. On a float32 panel a
         (T, N) float64 result is kept in float32 (half the memory) unless ``double`` (for a
         long cumulative sum whose differences are taken later)."""
-        if key not in self._cache:
-            build = fn if double else (lambda: self._single(fn()))
-            if self._persist:
-                from veyra.research import derived
+        if key in self._cache:
+            value = self._cache[key]
+            if key in self._sizes:  # now the most recently used
+                self._sizes[key] = self._sizes.pop(key)
+            return value
+        build = fn if double else (lambda: self._single(fn()))
+        if self._persist:
+            from veyra.research import derived
 
-                if derived.persistent(key):
-                    self._cache[key] = derived.load_or_build(self, key, build)
-                    return self._cache[key]
-            self._cache[key] = build()
-        return self._cache[key]
+        if self._persist and derived.persistent(key):
+            value = derived.load_or_build(self, key, build)
+        elif self._store is not None:
+            value = self._store.get(key, fn, build, double)
+        else:
+            value = build()
+        dict.__setitem__(self._cache, key, value)  # (not one of ``shared_inputs.Tracked``'s)
+        if self.max_bytes is not None:
+            self._bound(key, value)
+        return value
+
+    def _bound(self, key: str, value) -> None:
+        """Make room for the new ``key`` (``max_bytes``). Arrays an alpha puts into the cache by
+        hand are not counted: some read them back without asking whether they are there."""
+        self._sizes[key] = private_bytes(value)
+        for k in list(self._sizes):
+            if sum(self._sizes.values()) <= self.max_bytes or k == key:
+                break
+            del self._sizes[k]
+            self._cache.pop(k, None)
+
+    def use_store(self, store) -> None:
+        """Serve slow ``get`` calls from ``store`` (``shared_inputs.enable``)."""
+        from veyra.research.shared_inputs import Tracked
+
+        self._store = store
+        self._cache = Tracked(store, self._cache)
 
     # keys of the shared panels below and of the evaluator's shared arrays: kept by ``evict``
     _SHARED = re.compile(
@@ -211,10 +300,13 @@ class Ctx:
         """Drop every cached array except those in ``keep`` and the shared panels (the ones
         this class and the evaluator build for every alpha): an alpha's own intermediates go
         once its batch is done, so a process evaluating many alphas does not grow without
-        bound."""
+        bound. With ``max_bytes`` the memos of the alphas' modules are trimmed too."""
         for k in self.cached_keys() - keep:
             if not self._SHARED.match(k):
                 del self._cache[k]
+                self._sizes.pop(k, None)
+        if self.max_bytes is not None:
+            trim_memos()
 
     # ---- fundamentals
     def fund(self, item: str) -> np.ndarray:
@@ -297,8 +389,10 @@ class Ctx:
         (NaN for groups with fewer than 3 members that session)."""
 
         def f():
-            out = np.full(x.shape, np.nan, dtype=ops.out_dtype(x))
             sic, mem = self.sic, self.p.member
+            if (c := ops._fast(x)) and x.shape == sic.shape and sic.max() < 100:
+                return c.group_mean(x, mem, sic, ops.out_dtype(x))
+            out = np.full(x.shape, np.nan, dtype=ops.out_dtype(x))
             for t in range(x.shape[0]):
                 ok = mem[t] & np.isfinite(x[t]) & (sic[t] >= 0)
                 if not ok.any():

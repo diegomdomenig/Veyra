@@ -644,6 +644,7 @@ def _run(names, leaking, window, workers, v, two_way, give=True):
     else:
         os.environ["OPENBLAS_NUM_THREADS"] = "2"
         os.environ.setdefault("POLARS_MAX_THREADS", "4")
+        os.environ.setdefault("MIMALLOC_PURGE_DELAY", "0")  # polars gives freed memory back
         os.environ.setdefault(THREADS_ENV, str(max((os.cpu_count() or 4) // workers, 1)))
         # the shared arrays are built by one process, alone, which then exits
         with ProcessPoolExecutor(max_workers=1) as ex:

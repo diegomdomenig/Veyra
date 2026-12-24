@@ -466,10 +466,7 @@ def _base(p, c: Ctx, which: str, cand=_CAND_ALL, L: int = 60, src: str = "x",
         return res
 
     if cache:
-        if key + "_s" not in c.cached_keys():
-            for k, v in build().items():
-                c._cache[f"{key}_{k}"] = v
-        return c._cache[f"{key}_{which}"]
+        return c.get(key, build, double=True)[which]
     return build()[which]
 
 
@@ -917,10 +914,8 @@ def _pa3_engine(p, c: Ctx) -> dict[str, np.ndarray]:
                         out[f"srs_{kr}"][t, cols] = _pa3_ou(Er, okn)
         return out
 
-    if f"r2pa3_eng_{keys[0]}" not in c.cached_keys():
-        for k, v in build().items():
-            c._cache[f"r2pa3_eng_{k}"] = v
-    return {k: c._cache[f"r2pa3_eng_{k}"] for k in keys}
+    d = c.get(f"r2pa3_eng_{keys[0]}", build, double=True)
+    return {k: d[k] for k in keys}
 
 
 def _pa3(p, c: Ctx, key: str) -> np.ndarray:
@@ -1365,9 +1360,7 @@ def _pa5_rebuilds(p, c: Ctx, size: int = 12) -> dict:
         return out
 
     key = f"r2pa5_{_pa5_tag(size)}rebuilds"
-    if key not in c._cache:
-        c._cache[key] = build()
-    return c._cache[key]
+    return c.get(key, build, double=True)
 
 
 def _pa5_loo(v: np.ndarray, lab: np.ndarray, w: np.ndarray, sic: np.ndarray | None = None):
@@ -1438,10 +1431,8 @@ def _pa5_engine(p, c: Ctx, snap: bool = False, size: int = 12) -> dict[str, np.n
         return out
 
     tag = f"r2pa5_{_pa5_tag(size)}"
-    if f"{tag}{keys[0]}" not in c.cached_keys():
-        for k, v in build().items():
-            c._cache[f"{tag}{k}"] = v
-    return {k: c._cache[f"{tag}{k}"] for k in keys}
+    d = c.get(f"{tag}{keys[0]}", build, double=True)
+    return {k: d[k] for k in keys}
 
 
 def _pa5_gamma(p, c: Ctx, loc: str = "loc", w: int = 126, size: int = 12) -> np.ndarray:
@@ -2494,10 +2485,8 @@ def _pa15_fit(p, c: Ctx, L: int = 60) -> dict[str, np.ndarray]:
     tag = f"r2pa15_fit{L}_"
     if L != 60:
         return build()
-    if f"{tag}b" not in c.cached_keys():
-        for k, v in build().items():
-            c._cache[f"{tag}{k}"] = v
-    return {k: c._cache[f"{tag}{k}"] for k in _PA15_KEYS}
+    d = c.get(f"{tag}b", build, double=True)
+    return {k: d[k] for k in _PA15_KEYS}
 
 
 def _pa15_labels(p, c: Ctx, size: int = 12) -> np.ndarray:
@@ -3035,10 +3024,8 @@ def _pa20_rebuilds(p, c: Ctx, every: int = 21) -> list[dict]:
         return out
 
     key = f"r2pa20_rebuilds{every}"
-    if key not in c._cache:
-        with np.errstate(invalid="ignore", divide="ignore"):
-            c._cache[key] = build()
-    return c._cache[key]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return c.get(key, build, double=True)
 
 
 def _pa20(p, c: Ctx, band: str | tuple[int, int] = "mid", n: int = 2, snap: bool = False, norm: bool = True,
@@ -3316,10 +3303,8 @@ def _pa20_trans_rebuilds(p, c: Ctx, L: int = 63, every: int = 5, kmax: int = 5) 
         return out
 
     key = f"r2pa20_trans{L}_{every}_{kmax}"
-    if key not in c._cache:
-        with np.errstate(invalid="ignore", divide="ignore"):
-            c._cache[key] = build()
-    return c._cache[key]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return c.get(key, build, double=True)
 
 
 def _pa20_tr(p, c: Ctx, L: int = 63, every: int = 5, kmax: int = 5, **kw) -> np.ndarray:
@@ -3575,9 +3560,7 @@ def _pa25_rebuilds(p, c: Ctx) -> dict:
         return out
 
     key = "r2pa25_rebuilds"
-    if key not in c._cache:
-        c._cache[key] = build()
-    return c._cache[key]
+    return c.get(key, build, double=True)
 
 
 def _pa25_groups(p, c: Ctx, grp: str) -> dict:
@@ -5240,9 +5223,11 @@ def _pa27_get(p, c: Ctx, fit: str = "w", floor: float = 0.5, k: int = 5, lr: boo
               rank: str = "r2") -> np.ndarray:  # fmt: skip
     """Cached ``_pa27_build`` reading."""
     key = f"r2pa27_{fit}_{floor}_{k}_{int(lr)}_{lag}_{int(wt)}_{cap}_{rank}_{form}"
-    if key not in c.cached_keys():
-        c._cache[key] = _pa27_build(p, c, fit, floor, k, lr, (form,), lag, wt, cap, rank)[form]
-    return c._cache[key]
+
+    def build():
+        return _pa27_build(p, c, fit, floor, k, lr, (form,), lag, wt, cap, rank)[form]
+
+    return c.get(key, build, double=True)
 
 
 def _pa27(p, c: Ctx, form: str = "z", **kw) -> np.ndarray:
@@ -5575,14 +5560,16 @@ def _pa32_one(p, c: Ctx, r: int, cik: np.ndarray, k: int = _PA32_K) -> dict | No
 def _pa32_rebuilds(p, c: Ctx, k: int = _PA32_K) -> dict:
     """{r: ``_pa32_one``} for every rebuild row the score rows need (PA26's rows)."""
     key = f"r2pa32_rb_{k}"
-    if key not in c._cache:
+
+    def build():
         out = {}
         for r in _pa26_rows(p, c):
             one = _pa32_one(p, c, r, company_row(p, r), k)
             if one is not None:
                 out[r] = one
-        c._cache[key] = out
-    return c._cache[key]
+        return out
+
+    return c.get(key, build, double=True)
 
 
 def _pa32_state(p, c: Ctx, r: int, d: dict, t1: int) -> tuple[np.ndarray, ...]:
@@ -5682,9 +5669,8 @@ def _pa32(p, c: Ctx, form: str = "d5", exj: bool = False, k: int = _PA32_K,
          snap: bool = False) -> np.ndarray:  # fmt: skip
     """The score after the guards: minus the stock's mean pair reading."""
     key = f"r2pa32_{form}_{int(exj)}_{k}_{int(snap)}"
-    if key not in c.cached_keys():
-        c._cache[key] = _pa32_build(p, c, form, exj, k, snap)
-    return _pa5_fin(p, c, -c._cache[key])
+    x = c.get(key, lambda: _pa32_build(p, c, form, exj, k, snap), double=True)
+    return _pa5_fin(p, c, -x)
 
 
 # ---- batch 1 (planned before any result): the catalogue's form (decay 5), its grid (decay 3
@@ -5981,14 +5967,16 @@ def _pa36_cik(p, r: int) -> np.ndarray:
 def _pa36_rebuilds(p, c: Ctx) -> dict:
     """{r: ``_pa36_one``} for every rebuild row the score rows need (PA26's rows)."""
     key = "r2pa36_rb"
-    if key not in c._cache:
+
+    def build():
         out = {}
         for r in _pa26_rows(p, c):
             one = _pa36_one(p, c, r, _pa36_cik(p, r))
             if one is not None:
                 out[r] = one
-        c._cache[key] = out
-    return c._cache[key]
+        return out
+
+    return c.get(key, build, double=True)
 
 
 def _pa36_build(p, c: Ctx, sel: str = "f50", n: int = 5, slow: bool = False,
@@ -6057,9 +6045,8 @@ def _pa36(p, c: Ctx, sel: str = "f50", n: int = 5, slow: bool = False, exj: bool
           snap: bool = False) -> np.ndarray:  # fmt: skip
     """The score after the guards: minus the stock's mean pair z."""
     key = f"r2pa36_{sel}_{n}_{int(slow)}_{int(exj)}_{int(snap)}"
-    if key not in c.cached_keys():
-        c._cache[key] = _pa36_build(p, c, sel, n, slow, exj, snap)
-    return _pa5_fin(p, c, -c._cache[key])
+    x = c.get(key, lambda: _pa36_build(p, c, sel, n, slow, exj, snap), double=True)
+    return _pa5_fin(p, c, -x)
 
 
 # ---- batch 1 (planned before any result): the catalogue's form (floor 0.5, 5-session sums and
@@ -6319,15 +6306,17 @@ def _pa37_one(p, c: Ctx, r: int, cik: np.ndarray, rep: str) -> dict | None:
 def _pa37_rebuilds(p, c: Ctx, rep: str = "L") -> dict:
     """{r: ``_pa37_one``} for PA26's rows and the one before them (for ``lag``)."""
     key = f"r2pa37_rb_{rep}"
-    if key not in c._cache:
+
+    def build():
         rows = _pa26_rows(p, c)
         out = {}
         for r in [rows[0] - _PA5_EVERY, *rows] if rows else []:
             one = _pa37_one(p, c, r, _pa36_cik(p, r), rep)
             if one is not None:
                 out[r] = one
-        c._cache[key] = out
-    return c._cache[key]
+        return out
+
+    return c.get(key, build, double=True)
 
 
 def _pa37_resid(Xr: np.ndarray, st: np.ndarray, idx: np.ndarray, bt: np.ndarray) -> np.ndarray:
@@ -6415,16 +6404,15 @@ def _pa37_build(p, c: Ctx, rep: str = "L", fit: str = "en", n: int = 5, lag: int
 def _pa37_raw(p, c: Ctx, rep: str = "L", fit: str = "en", n: int = 5, lag: int = 0,
               snap: bool = False, ou: bool = False) -> np.ndarray:  # fmt: skip
     key = f"r2pa37_{rep}_{fit}_{n}_{lag}_{int(snap)}_{int(ou)}"
-    if key not in c.cached_keys():
-        c._cache[key] = _pa37_build(p, c, rep, fit, n, lag, snap, ou)
-    return c._cache[key]
+    return c.get(key, lambda: _pa37_build(p, c, rep, fit, n, lag, snap, ou), double=True)
 
 
 def _pa37_hi(p, c: Ctx, rep: str = "L") -> np.ndarray:
     """(T, N) bool at the score row t: the stock's in-window R^2 against its ``rep`` replica at
     the formation serving t is at or above the median over that formation's scored names."""
     key = f"r2pa37_hi_{rep}"
-    if key not in c._cache:
+
+    def build():
         out = np.zeros((p.T, p.N), dtype=bool)
         for r, d in _pa37_rebuilds(p, c, rep).items():
             t0, t1 = r + 1, min(r + 1 + _PA5_EVERY, p.T)
@@ -6432,8 +6420,9 @@ def _pa37_hi(p, c: Ctx, rep: str = "L") -> np.ndarray:
             if t0 < t1 and np.isfinite(v).any():
                 with np.errstate(invalid="ignore"):
                     out[t0:t1, d["qc"]] = v >= np.nanmedian(v)
-        c._cache[key] = out
-    return c._cache[key]
+        return out
+
+    return c.get(key, build, double=True)
 
 
 def _pa37(p, c: Ctx, rep: str = "L", fit: str = "en", n: int = 5, lag: int = 0,
@@ -6729,9 +6718,7 @@ def _pa50_pairs(p, c: Ctx) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         used = live & (key >= np.take_along_axis(best, lo, axis=1))
         return {"cand": cand, "used": used, "a1": a1}
 
-    if "r2pa50_pairs" not in c._cache:  # a dict, kept like PA37's formations
-        c._cache["r2pa50_pairs"] = f()
-    d = c._cache["r2pa50_pairs"]
+    d = c.get("r2pa50_pairs", f, double=True)  # a dict, kept like PA37's formations
     return d["cand"], d["used"], d["a1"]
 
 
@@ -8027,9 +8014,7 @@ def pa60_ctrl_sum3_mkt(p, c):
 def _pa60_l1fit(p, c: Ctx, agg: str) -> np.ndarray:
     """(T, N) b_1 A15_t with b_1 from the fit on (1, A_tau, A_tau-1) alone, shrunk."""
     key = f"r2pa60_f_{agg}_l1fit"
-    if key not in c._cache:
-        c._cache[key] = _pa60_fit(p, c, agg, (1,), snap1=True)[1]
-    return c._cache[key]
+    return c.get(key, lambda: _pa60_fit(p, c, agg, (1,), snap1=True)[1], double=True)
 
 
 def _pa60b(p, c: Ctx, aggs: tuple[str, ...] = ("ind", "cl"), form: str = "l1") -> np.ndarray:

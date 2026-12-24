@@ -15,10 +15,16 @@ inside (rolling sums by cumulative-sum differences, means, regressions) are take
 and rounded once at the end, so float32 inputs lose nothing but their own precision. The
 time-series window statistics work in column blocks (``COL_BLOCK``): the same numbers as a
 whole-array computation, with small temporaries.
+
+Speed: the slow operators hand float32 and float64 arrays to compiled loops (``fast_ops``), which
+give the same numbers; the array code here defines them, and runs for other inputs, without
+numba, or with ``COMPILED`` False.
 """
 
 from __future__ import annotations
 
+import functools
+import importlib
 import warnings
 
 import numpy as np
@@ -35,6 +41,23 @@ def out_dtype(*xs: np.ndarray) -> np.dtype:
     integers, booleans)."""
     single = all(np.asarray(x).dtype in _SINGLE for x in xs)
     return np.dtype(np.float32) if single and xs else np.dtype(np.float64)
+
+
+COMPILED = True
+
+
+@functools.cache
+def _loops():
+    try:
+        return importlib.import_module("veyra.research.fast_ops")
+    except ImportError:  # no numba
+        return None
+
+
+def _fast(*xs: np.ndarray):
+    """The compiled loops (``fast_ops``) when they can take ``xs``, else None."""
+    f = _loops() if COMPILED else None
+    return f if f is not None and f.ready(*xs) else None
 
 
 COL_BLOCK = 256  # columns per block in the time-series window statistics
@@ -61,6 +84,8 @@ def _valid(x: np.ndarray, mask: np.ndarray | None) -> np.ndarray:
 
 def cs_rank(x: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
     """Rank within each row, scaled to [-0.5, 0.5]; ties share the average rank."""
+    if f := _fast(x):
+        return f.cs_rank(x, _valid(x, mask), out_dtype(x))
     return RankIndex(np.where(_valid(x, mask), x, np.nan)).rank()
 
 
@@ -243,6 +268,11 @@ def cs_demean(
         mu = np.divide(np.where(ok, x, 0).sum(axis=1, keepdims=True, dtype=np.float64), n,
                        where=n > 0, out=np.zeros((x.shape[0], 1)))  # fmt: skip
         return (out - mu).astype(out.dtype, copy=False)
+    if groups.dtype.kind in "iu" and groups.shape == x.shape and (f := _fast(x)):
+        g0 = int(groups.min())
+        size = int(groups.max()) - g0 + 1
+        if size <= 4 * x.shape[1]:  # (sparse group codes stay with the array code)
+            return f.demean_groups(x, ok, groups, g0, size, first_row, out.dtype)
     out[:first_row] = np.nan
     # One bincount over every (row, group) of a block of rows. Each bin adds its names in
     # column order from 0, as a per-row bincount does, so the means are the same to the bit.
@@ -274,6 +304,8 @@ def cs_zscore(
 ) -> np.ndarray:
     ok = _valid(x, mask)
     dt = out_dtype(x)
+    if clip and (f := _fast(x)):
+        return f.cs_zscore(x, ok, clip, dt)
     v = np.where(ok, x, np.nan).astype(dt, copy=False)
     with np.errstate(invalid="ignore", divide="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # rows without a value
@@ -291,6 +323,8 @@ def cs_winsorize(
     (events on a few names, 0 elsewhere) would otherwise have both quantiles at 0 and every
     event clipped away."""
     ok = _valid(x, mask)
+    if f := _fast(x):
+        return f.cs_winsorize(x, ok, q, nonzero)
     v = np.where(ok, x, np.nan).astype(out_dtype(x), copy=False)
     if not nonzero:
         with np.errstate(invalid="ignore"):
@@ -380,6 +414,8 @@ def _rolling_sum(v: np.ndarray, w: int) -> np.ndarray:
 def ts_sum(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
     """Sum of the finite values among the last w rows (missing values count as 0)."""
     mp = _mp(w, min_periods)
+    if w > 0 and (c := _fast(x)):
+        return c.moments(x, w, mp, c.SUM, out_dtype(x))
 
     def f(x):
         ok = np.isfinite(x)
@@ -393,6 +429,8 @@ def ts_sum(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
 
 def ts_mean(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
     mp = _mp(w, min_periods)
+    if w > 0 and (c := _fast(x)):
+        return c.moments(x, w, mp, c.MEAN, out_dtype(x))
 
     def f(x):
         ok = np.isfinite(x)
@@ -408,6 +446,8 @@ def ts_mean(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray
 
 def ts_std(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
     mp = _mp(w, min_periods)
+    if w > 0 and (c := _fast(x)):
+        return c.moments(x, w, mp, c.STD, out_dtype(x))
 
     def f(x):
         ok = np.isfinite(x)
@@ -425,6 +465,8 @@ def ts_std(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
 
 def ts_corr(x: np.ndarray, y: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
     mp = _mp(w, min_periods)
+    if w > 0 and x.shape == y.shape and (c := _fast(x, y)):
+        return c.pairs(y, x, w, mp, c.CORR, out_dtype(x, y))
 
     def f(x, y):
         ok = np.isfinite(x) & np.isfinite(y)
@@ -448,9 +490,12 @@ def ts_beta(y: np.ndarray, x: np.ndarray, w: int, min_periods: int | None = None
     """Rolling OLS slope of each column of y on x; x is (T,) or (T, N). Float32 when y (and a
     (T, N) x) is float32."""
     dt = out_dtype(y) if x.ndim == 1 else out_dtype(y, x)
+    mp = _mp(w, min_periods)
+    x2 = x[:, None] if x.ndim == 1 else x
+    if w > 0 and x2.shape in (y.shape, (len(y), 1)) and (c := _fast(y, x2)):
+        return c.pairs(y, x2, w, mp, c.BETA, dt)
     if x.ndim == 1:
         x = np.broadcast_to(x[:, None], y.shape)
-    mp = _mp(w, min_periods)
 
     def f(y, x):
         ok = np.isfinite(x) & np.isfinite(y)
@@ -485,12 +530,16 @@ def _windowed(x: np.ndarray, w: int, fn, min_periods: int | None, block: int = 1
 
 
 def ts_max(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
+    if w > 0 and (c := _fast(x)):
+        return c.extreme(x, w, _mp(w, min_periods), 1.0, out_dtype(x))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         return _windowed(x, w, lambda v: np.nanmax(v, axis=2), min_periods)
 
 
 def ts_min(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
+    if w > 0 and (c := _fast(x)):
+        return c.extreme(x, w, _mp(w, min_periods), -1.0, out_dtype(x))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         return _windowed(x, w, lambda v: np.nanmin(v, axis=2), min_periods)
@@ -498,6 +547,8 @@ def ts_min(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
 
 def ts_rank(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray:
     """Percentile of the current value among the last w values of its column, in [0, 1]."""
+    if w > 0 and (c := _fast(x)):
+        return c.ts_rank(x, w, _mp(w, min_periods), out_dtype(x))
 
     def f(v):
         cur = v[:, :, -1:]
@@ -514,6 +565,8 @@ def ts_rank(x: np.ndarray, w: int, min_periods: int | None = None) -> np.ndarray
 
 def ts_topk_mean(x: np.ndarray, w: int, k: int, largest: bool = True) -> np.ndarray:
     """Mean of the k largest (or smallest) finite values among the last w rows."""
+    if 0 < k <= w and (c := _fast(x)):
+        return c.topk_mean(x, w, k, max(k, w // 2), 1.0 if largest else -1.0, out_dtype(x))
 
     def f(v):
         s = np.where(np.isfinite(v), v, -np.inf if largest else np.inf)
@@ -546,6 +599,8 @@ def ewm(x: np.ndarray, halflife: float, min_periods: int = 1,
     dt = out_dtype(x)  # the means run in float64; the result is float32 for float32 x
     if halflife <= 0:
         return x[rows].astype(dt)  # no smoothing, nothing carried (a copy)
+    if 0 <= rows.start < rows.stop <= x.shape[0] and (c := _fast(x)):
+        return c.ewm(x, halflife, min_periods, max_gap, rows, dt)
     a = 1.0 - 0.5 ** (1.0 / halflife)
     b = 1 - a
     N = x.shape[1]
@@ -584,6 +639,8 @@ def ewm(x: np.ndarray, halflife: float, min_periods: int = 1,
 
 def decay_linear(x: np.ndarray, w: int) -> np.ndarray:
     """Linearly weighted mean of the last w rows (weight w on today, 1 on the oldest)."""
+    if w > 0 and (c := _fast(x)):
+        return c.decay_linear(x, w, _mp(w, None), out_dtype(x))
     wts = np.arange(1, w + 1, dtype=np.float64)
 
     def f(v):
@@ -597,6 +654,8 @@ def decay_linear(x: np.ndarray, w: int) -> np.ndarray:
 
 def ffill(x: np.ndarray, limit: int | None = None) -> np.ndarray:
     """Carry the last finite value of each column forward (at most ``limit`` rows)."""
+    if c := _fast(x):
+        return c.ffill(x, limit)
     T, N = x.shape
     it = np.int32 if T < 2**31 else np.int64
     idx = np.where(np.isfinite(x), np.arange(T, dtype=it)[:, None], it(-1))
