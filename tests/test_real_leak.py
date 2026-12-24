@@ -723,7 +723,10 @@ def test_eps_in_the_share_basis_of_a_later_split(data):
     assert got["split_source"].null_count() == got["sec_eps"].null_count() == 4
     # an edit of 2030 has not happened: the row was not touched since its release
     assert got["updated_after_days"].to_list() == [200, 3, 10, None]
-    assert got["last_updated"][0].date() == day and got["last_updated"][1].year == 2011
+    assert (
+        got["last_updated"][0].date() == day + timedelta(days=1)
+        and got["last_updated"][1].year == 2011
+    )
 
 
 def test_split_adjusted_dividends_and_later_dividends(data):
@@ -794,3 +797,42 @@ def test_a_tiny_leak_on_a_flat_score_counts_and_rounding_does_not(dtype):
     a, b = dtype(x / 0.02), dtype(x / 0.02)
     a[5], b[5] = eps * rng.normal(0, 1, 500), eps * rng.normal(0, 1, 500)
     assert L.compare(a, b, cells) is None
+
+
+def test_an_article_edited_later_is_not_ruled_out(data):
+    """Whether an article will be edited is not known at the cut; waiting for its last edit is
+    honest, and so is a score that does not look at the edits."""
+    root, p, _ = data
+    d = p.dates.astype("datetime64[D]").astype(object)
+    rng = np.random.default_rng(5)
+    k = rng.integers(1, T - 1, 3000)
+    lag = np.where(rng.random(3000) < 0.3, 40, 0)
+    f = root / "clean/benzinga/news.parquet"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    at = [datetime(d[t].year, d[t].month, d[t].day, 14, tzinfo=UTC) for t in k]
+    pl.DataFrame({
+        "id": range(3000), "security_id": [p.ids[i] for i in rng.integers(0, N, 3000)],
+        "known": [d[t] for t in k], "published": at, "value": 1.0,
+        "last_updated": [a + timedelta(days=int(x)) for a, x in zip(at, lag, strict=True)],
+    }).write_parquet(f)  # fmt: skip
+
+    def news():
+        return pl.read_parquet(config.DATA_DIR / "clean/benzinga/news.parquet")
+
+    def corrected(p, c):
+        t = news()
+        late = t["last_updated"] - t["published"] > timedelta(days=1)
+        x = _place(p, t.with_columns(value=late.cast(pl.Float64)), "known")
+        return ops.delay(x, 3)  # (without the wait it is a plain look-ahead)
+
+    def patient(p, c):
+        t = news().with_columns(day=pl.col("last_updated").dt.date())
+        return _place(p, t.filter(pl.col("day") <= p.dates[-1].item()), "day")
+
+    try:
+        (got,) = _check(data, corrected)
+        assert got.kind == L.NOT_COVERED and "news edited after" in got
+        assert _check(data, patient) == []
+        assert _check(data, lambda p, c: _place(p, news(), "known")) == []
+    finally:
+        f.unlink()

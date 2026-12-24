@@ -44,7 +44,9 @@ look-ahead, but its scores change when the file is written again.
 
 - A leak that shows on no row near the two cuts: rare events, or a fault confined to some
   years, tables or code paths. More ``cuts`` find more.
-- Wrong dates and later corrections inside a table: it trusts ``known``. Tables marked
+- Wrong dates and later corrections inside a table: it trusts ``known``. A news article is read
+  in its last version (0.1-0.5% are edited more than a day later); an alpha that uses the time
+  of that edit is told "not ruled out" when it matters (:func:`_late_edits`). Tables marked
   ``static`` (which CIK, CUSIP or name belongs to a security, release calendars) are read as
   they are today, and so are word lists and stored model answers (``PLAIN_FILES``); what a
   language model remembers of the future is in its answers.
@@ -245,6 +247,10 @@ RULES: list[tuple[str, Rule]] = [
     ("research/fs88/*.parquet", Rule("via", "accn", parent="clean/sec/filings.parquet")),
 ]  # fmt: skip
 
+# Articles as last edited: no value of the edit time is right for one edited after the cut. It
+# is set to the day after; an alpha that reads the column runs once more without those rows
+EDITED = {"clean/benzinga/news.parquet": "last_updated"}
+
 # Folders of data/research that are inputs, not caches of this panel: read through the rules
 # above instead of being computed again.
 INPUT_DIRS = ("r2_edgar", "news_jev", "llm", "intraday", "dx_ev2", "fs88", "numba_cache")
@@ -401,11 +407,13 @@ class _Snap(Mapping):
 
 class World:
     """The inputs as they stood on session row ``c`` of panel ``p`` (see the module docstring).
-    ``cut=False`` is the full data with empty caches (the control run); ``uncut`` names tables
+    ``cut=False`` is the full data with empty caches (the control run); ``drop_edited`` leaves
+    out the articles edited after c (:func:`_late_edits`); ``uncut`` names tables
     (relative paths) or ``"panel"`` to leave whole (:func:`explain`)."""
 
     def __init__(self, p: Panel, ctx: Ctx, c: int, same_day: bool, *, cut: bool = True,
-                 future_members: bool = False, uncut: Iterable[str] = (), seed: int = 0):  # fmt: skip
+                 future_members: bool = False, uncut: Iterable[str] = (), seed: int = 0,
+                 drop_edited: bool = False):  # fmt: skip
         self.base, self.base_ctx = p, ctx
         self.c = int(c)
         self.n = self.c + 1  # rows with data
@@ -413,6 +421,7 @@ class World:
         self.day: date = p.dates[self.c].astype("datetime64[D]").item()
         self.same_day, self.cut, self.seed = same_day, cut, seed + 1000 * self.c
         self.uncut = set(uncut)
+        self.drop_edited = drop_edited  # leave out the articles edited after c
         self.dir = Path(tempfile.mkdtemp(prefix="leak_", dir=_scratch()))
         self.read: dict[str, str] = {}  # tables read -> kind of cut
         self.unmapped: set[str] = set()  # tables without a date of knowledge
@@ -676,6 +685,9 @@ class World:
             lf = lf.with_columns(self._moved_columns(schema, r))
         elif k != "static":
             raise ValueError(f"unknown rule {k!r} for {rel}")
+        if self.drop_edited and rel in EDITED and r.edited[0] in schema.names():
+            t = r.edited[0]
+            lf = lf.filter(_before(t, schema[t], cutoff_utc(self.day)).fill_null(True))
         if r.basis:
             lf = getattr(self, f"_{r.basis}_as_of_c")(lf)
         begun = pl.max_horizontal([pl.col(b) for b in r.start if b in schema.names()] or [d]) <= d
@@ -691,16 +703,16 @@ class World:
         return lf.with_columns(out) if out else lf
 
     def _unedited(self, schema, r: Rule) -> list[pl.Expr]:
-        """The time of the last edit: one after c lies in the future, just after the decision."""
+        """The time of the last edit: one after c lies in the future: the day after."""
         if not r.edited or r.edited[0] not in schema.names():
             return []
         col, *days = r.edited
-        after = cutoff_utc(self.day) + timedelta(minutes=1)
+        cutoff = cutoff_utc(self.day)
         zone = getattr(schema[col], "time_zone", None)
-        lit = pl.lit(after.replace(tzinfo=None)).cast(pl.Datetime("us"))
+        lit = pl.lit((cutoff + timedelta(days=1)).replace(tzinfo=None)).cast(pl.Datetime("us"))
         if zone:
             lit = lit.dt.replace_time_zone("UTC").dt.convert_time_zone(zone)
-        late = ~_before(col, schema[col], after).fill_null(True)
+        late = ~_before(col, schema[col], cutoff).fill_null(True)
         out = [pl.when(late).then(lit.cast(schema[col])).otherwise(pl.col(col)).alias(col)]
         if days and days[0] in schema.names():
             n, since = days
@@ -1704,6 +1716,8 @@ def check(
             out.append(Problem(
                 f"look-ahead: with nothing known {what}, scores up to {day} change: "
                 f"{d2.text(p)}", LOOK_AHEAD))  # fmt: skip
+    if not out and set(EDITED) & set(info["read"]) and _reaches(fn, set(EDITED.values())):
+        uncovered |= _late_edits(fn, p, ctx, rows, same_day, future_members, raw, rtol)
     if control is not None:
         control.close()
     info["not_covered"] = sorted(unmapped | uncovered)
@@ -1717,6 +1731,62 @@ def check(
         text = "untestable: no score that varies across names in the year before the cuts"
         out.append(Problem(f"{text} ({', '.join(info['cuts'])})", NO_SCORE))
     return out
+
+
+def _reaches(fn: AlphaFn, words: set[str]) -> bool:
+    """Whether the alpha's function, or one it calls by name in its own module or the alpha
+    library, holds one of ``words`` as a text constant (a column name)."""
+    todo, seen = [fn], set()
+
+    def texts(code) -> set[str]:
+        out = set()
+        for v in code.co_consts:
+            if hasattr(v, "co_consts"):
+                out |= texts(v)
+            elif isinstance(v, str):
+                out.add(v)
+            elif isinstance(v, tuple | frozenset):
+                out |= {x for x in v if isinstance(x, str)}
+        return out
+
+    home = None
+    while todo:
+        f = todo.pop()
+        while isinstance(f, functools.partial) or hasattr(f, "__wrapped__"):
+            f = f.func if isinstance(f, functools.partial) else f.__wrapped__
+        if id(f) in seen or not isinstance(f, types.FunctionType):
+            continue
+        seen.add(id(f))
+        home = home or f.__module__
+        if f.__module__ != home and not str(f.__module__).startswith("veyra.research.alphas"):
+            continue
+        if words & texts(f.__code__):
+            return True
+        names = _code_names(f.__code__)
+        found = [f.__globals__[k] for k in names if k in f.__globals__]
+        mods = [m for m in found if isinstance(m, types.ModuleType)]
+        found += [getattr(m, k) for m in mods for k in names if hasattr(m, k)]
+        for c in f.__closure__ or ():
+            with suppress(ValueError):  # an empty cell
+                found.append(c.cell_contents)
+        todo += found
+    return False
+
+
+def _late_edits(fn, p: Panel, ctx: Ctx, rows, same_day, future_members, raw, rtol) -> set[str]:
+    """What to report when a score depends on articles edited after the cut: at the cut nobody
+    knew that they would be. An alpha that waits for the last edit does not depend on them."""
+    for c in sorted(rows):
+        w = World(p, ctx, c, same_day, future_members=future_members, drop_edited=True)
+        try:
+            d = compare(raw, w.score(fn)[: c + 1], p.primary, rtol=rtol)
+        except Exception as e:  # noqa: BLE001 - reported
+            return {f"news edited later ({_error(e)})"}
+        finally:
+            w.close()
+        if d is not None:
+            return {f"news edited after {p.dates[c]} ({d.text(p)})"}
+    return set()
 
 
 def _full_score(fn: AlphaFn, p: Panel, ctx: Ctx) -> np.ndarray:
