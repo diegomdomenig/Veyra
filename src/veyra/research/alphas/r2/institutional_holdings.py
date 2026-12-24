@@ -75,13 +75,11 @@ def _ow1_quarter_ends(last: date) -> list[date]:
             y, m = y + 1, m - 12
 
 
-def _members_by(ids, snap: date) -> np.ndarray:
+def _members_by(p, snap: date) -> np.ndarray:
     """Which columns had been universe members by the snapshot: a quarter's ratio of 13F value to
     market cap is the median over these, not over who joins the universe later."""
-    from veyra.links import ownership
-
-    seen = ownership.members_by(snap)
-    return np.array([s in seen for s in ids], dtype=bool)
+    r = np.searchsorted(p.dates.astype("datetime64[D]"), np.datetime64(snap), side="right")
+    return np.asarray(p.member[:r]).any(axis=0)
 
 
 def _ow1_snapshot(q: date) -> date:
@@ -249,7 +247,7 @@ def _ow1_base(p, c: Ctx, last: date | None = None) -> _Ow1Base:
             inst = np.zeros(N)
             np.add.at(inst, rs["col"].to_numpy(), rs["value"].to_numpy())
             mc0 = np.asarray(mcap[rq], dtype=np.float64)
-            both = np.isfinite(mc0) & (mc0 > 0) & (inst > 0) & _members_by(p.ids, snaps[j])
+            both = np.isfinite(mc0) & (mc0 > 0) & (inst > 0) & _members_by(p, snaps[j])
             ratio = float(np.median(inst[both] / mc0[both])) if both.sum() >= 20 else 0.7
             with np.errstate(invalid="ignore", divide="ignore"):
                 prox = (np.where(inst > 0, inst / ratio, np.nan), cl_q, ls_q)
@@ -884,7 +882,7 @@ def _ow23_base(p, c: Ctx) -> _Ow23Base:
             np.add.at(inst, rs["col"].to_numpy(), rs["shares"].to_numpy() * np.nan_to_num(
                 cl_q[rs["col"].to_numpy()]))  # fmt: skip
             mc0 = np.asarray(mcap[rq], dtype=np.float64)
-            both = np.isfinite(mc0) & (mc0 > 0) & (inst > 0) & _members_by(p.ids, snaps[j])
+            both = np.isfinite(mc0) & (mc0 > 0) & (inst > 0) & _members_by(p, snaps[j])
             ratio = float(np.median(inst[both] / mc0[both])) if both.sum() >= 20 else 0.7
             with np.errstate(invalid="ignore", divide="ignore"):
                 prox = (np.where(inst > 0, inst / ratio, np.nan), cl_q, ls_q)
@@ -2130,7 +2128,7 @@ def _ow46_base(p, c: Ctx) -> _Ow46Base:
         inst = np.zeros(N)
         np.add.at(inst, cc, rs["shares"].to_numpy() * np.nan_to_num(cl_q[cc]))
         mc0 = np.asarray(mcap[rq], dtype=np.float64)
-        both = np.isfinite(mc0) & (mc0 > 0) & (inst > 0) & _members_by(p.ids, snaps[j])
+        both = np.isfinite(mc0) & (mc0 > 0) & (inst > 0) & _members_by(p, snaps[j])
         ratio = float(np.median(inst[both] / mc0[both])) if both.sum() >= 20 else 0.7
         with np.errstate(invalid="ignore", divide="ignore"):
             prox = (np.where(inst > 0, inst / ratio, np.nan), cl_q, ls_q)

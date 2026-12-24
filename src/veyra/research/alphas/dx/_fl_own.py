@@ -281,15 +281,24 @@ def with_mcap_q(agg: pl.DataFrame, mcap: pl.DataFrame) -> pl.DataFrame:
     return m.filter(pl.col("mcap").is_not_null() & (pl.col("mcap") > 0)).drop("ratio", "nb", "seen")
 
 
-def seen_by_then(d: pl.DataFrame) -> pl.DataFrame:
+def seen_by_then(d: pl.DataFrame, p=None) -> pl.DataFrame:
     """Add ``seen``: the security had been a universe member by the snapshot of the row's
     ``period``. The 13F tables hold every security that is a member at some time, also years
-    later: whatever compares the securities of a quarter takes these only."""
+    later: whatever compares the securities of a quarter takes these only. For a table of the
+    securities of a panel ``p`` it is a member on its sessions that counts: one that left
+    before the panel starts is in it only for coming back later."""
     from veyra.links import ownership
 
+    if p is None:
+        since = ownership.member_since()
+    else:
+        first = p.dates.astype("datetime64[D]")[np.argmax(p.member, axis=0)]
+        since = pl.DataFrame({"security_id": list(p.ids), "since": first}).with_columns(
+            pl.col("since").cast(pl.Date) - pl.duration(days=1))  # fmt: skip
+        since = since.filter(pl.Series(np.asarray(p.member).any(axis=0)))
     return (
         d.join(_snapshots(d), on="period", how="left")
-        .join(ownership.member_since(), on="security_id", how="left")
+        .join(since, on="security_id", how="left")
         .with_columns((pl.col("since") < pl.col("snap_")).fill_null(False).alias("seen"))
         .drop("since", "snap_")
     )
@@ -777,7 +786,7 @@ def flow_split(p) -> pl.DataFrame:
         )
         .filter(pl.col("R").is_finite() & pl.col("flow").is_finite())
     )
-    d = seen_by_then(d)
+    d = seen_by_then(d, p)
     at = lambda k, q: pl.col(k).filter(pl.col("seen")).quantile(q).over("period")  # noqa: E731
     d = d.with_columns(pl.col(k).clip(at(k, 0.01), at(k, 0.99)) for k in ("flow", "R"))
     out = []

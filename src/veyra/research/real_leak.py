@@ -395,7 +395,10 @@ class World:
         self._via: dict[tuple[str, str], pl.Series] = {}
         self.gone: np.ndarray | None = None
         if cut and future_members:
-            self.gone = ~np.asarray(p.member[: self.T]).any(axis=0)
+            here = np.asarray(p.member[: self.T]).any(axis=0)
+            # the other share classes of a member stay: its market cap counts them
+            own = {k for k, m in zip(p.cik or (), here, strict=False) if m and k}
+            self.gone = ~here & ~np.array([k in own for k in p.cik or [""] * p.N])
         self.p = CutPanel.__new__(CutPanel)
         self.p.__dict__.update(ids=p.ids, cik=p.cik, _world=self)
         self.ctx = self._context()

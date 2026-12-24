@@ -100,10 +100,12 @@ def _prev_std(sp: np.ndarray, r: np.ndarray, c: np.ndarray, n: int, lb: int,
     return np.where(cnt >= min_n, sd, np.nan), cnt
 
 
-def _trailing_median(r: np.ndarray, v: np.ndarray, w: int = 252) -> np.ndarray:
-    """Per release row r: the median of the finite ``v`` of all releases with rows in
-    [r - w + 1, r]."""
-    ok = np.isfinite(v)
+def _trailing_median(r: np.ndarray, v: np.ndarray, member: np.ndarray, w: int = 252
+                     ) -> np.ndarray:  # fmt: skip
+    """Per release row r: the median of the finite ``v`` of the releases of universe members
+    (``member``, per release, on its row) with rows in [r - w + 1, r]. The panel also holds the
+    releases of securities that join only later: they do not count."""
+    ok = np.isfinite(v) & member
     rr, vv = r[ok], v[ok]
     o = np.argsort(rr, kind="stable")
     rr, vv = rr[o], vv[o]
@@ -176,6 +178,7 @@ def releases(p) -> pl.DataFrame:
     bz = bz.filter(pl.Series(ok)).with_columns(pl.Series("row", r[ok]), pl.Series("col", c[ok]))
     bz = bz.sort("row").unique(["col", "fy", "fp"], keep="first").sort("col", "row", "fy", "fp")
     rr, cc = bz["row"].to_numpy(), bz["col"].to_numpy()
+    mem = np.asarray(p.member)[rr, cc]
     prev = p.close[rr - 1, cc].astype(np.float64) if len(rr) else np.zeros(0)
     act = bz["actual_eps_raw"].to_numpy().astype(np.float64)
     est = bz["estimated_eps_raw"].to_numpy().astype(np.float64)
@@ -193,8 +196,8 @@ def releases(p) -> pl.DataFrame:
         sd2[has], n2[has] = _prev_std(sp[has], rr[has], cc[has], 8, LB8, min_n=2)
     # fallback scale; where no release of the trailing year has 4 previous surprises (2012
     # and early 2013: the table starts in 2011), the median of those with at least 2
-    fb = _trailing_median(rr, sd8)
-    fb = np.where(np.isfinite(fb), fb, _trailing_median(rr, sd2))
+    fb = _trailing_median(rr, sd8, mem)
+    fb = np.where(np.isfinite(fb), fb, _trailing_median(rr, sd2, mem))
 
     def z(sd):
         s = np.where(np.isfinite(sd), sd, fb)
@@ -645,6 +648,7 @@ def releases_ea2(p) -> pl.DataFrame:
     ev = releases(p).sort("col", "row", "fy", "fp")
     sp = ev["sp"].to_numpy().astype(np.float64)
     rr, cc = ev["row"].to_numpy(), ev["col"].to_numpy()
+    mem = np.asarray(p.member)[rr, cc]
     has = np.isfinite(sp)
     m = len(sp)
     cols = {k: np.full(m, np.nan) for k in ("e8", "e4", "e12", "em8", "ew12", "pct", "n8", "brate")}
@@ -668,10 +672,10 @@ def releases_ea2(p) -> pl.DataFrame:
         bt = ev["beat"].to_numpy().astype(np.float64)[has]
         cols["brate"][has] = _nanstat(_prev_vals(bt, r, c, 8, LB8), "mean", 4)
     # fallbacks (catalogue EA2; scale as EA1)
-    fb_e = _trailing_median(rr, sp)
+    fb_e = _trailing_median(rr, sp, mem)
     sd8 = ev["sd8"].to_numpy().astype(np.float64)
-    fb_s = _trailing_median(rr, sd8)
-    fb_s = np.where(np.isfinite(fb_s), fb_s, _trailing_median(rr, sd2))
+    fb_s = _trailing_median(rr, sd8, mem)
+    fb_s = np.where(np.isfinite(fb_s), fb_s, _trailing_median(rr, sd2, mem))
     s8 = np.maximum(np.where(np.isfinite(sd8), sd8, fb_s), 0.0005)
 
     def e(x):
@@ -1169,6 +1173,7 @@ def releases_ea4(p) -> pl.DataFrame:
     bz = bz.filter(pl.Series(ok)).with_columns(pl.Series("row", r[ok]), pl.Series("col", c[ok]))
     bz = bz.sort("row").unique(["col", "fy", "fp"], keep="first").sort("col", "row", "fy", "fp")
     rr, cc = bz["row"].to_numpy(), bz["col"].to_numpy()
+    mem = np.asarray(p.member)[rr, cc]
     act = bz["actual_revenue"].to_numpy().astype(np.float64)
     est = bz["estimated_revenue"].to_numpy().astype(np.float64)
     prv = bz["previous_revenue"].to_numpy().astype(np.float64)
@@ -1180,8 +1185,8 @@ def releases_ea4(p) -> pl.DataFrame:
     if has.any():
         sd8[has] = _prev_std(rs[has], rr[has], cc[has], 8, LB8)[0]
         sd2[has] = _prev_std(rs[has], rr[has], cc[has], 8, LB8, min_n=2)[0]
-    fb = _trailing_median(rr, sd8)
-    fb = np.where(np.isfinite(fb), fb, _trailing_median(rr, sd2))
+    fb = _trailing_median(rr, sd8, mem)
+    fb = np.where(np.isfinite(fb), fb, _trailing_median(rr, sd2, mem))
     with np.errstate(invalid="ignore", divide="ignore"):
         rz = np.clip(rs / np.maximum(np.where(np.isfinite(sd8), sd8, fb), 0.002), -6, 6)
     rm4 = np.full(len(rs), np.nan)
@@ -1600,14 +1605,16 @@ ZW = 252  # trailing window of the cross-release z (sessions)
 ZMIN = 30  # fewest releases in that window for a z
 
 
-def _trailing_z(r: np.ndarray, v: np.ndarray, w: int = ZW) -> np.ndarray:
-    """Per release at row r: (v - mean) / std over the finite ``v`` of all releases with rows
-    in [r - w + 1, r] (at least ``ZMIN``), winsorised at +-3 (catalogue S4)."""
+def _trailing_z(r: np.ndarray, v: np.ndarray, member: np.ndarray, w: int = ZW) -> np.ndarray:
+    """Per release at row r: (v - mean) / std over the finite ``v`` of the releases of universe
+    members (``member``, as in ``_trailing_median``) with rows in [r - w + 1, r] (at least
+    ``ZMIN``), winsorised at +-3 (catalogue S4)."""
     ok = np.isfinite(v)
     out = np.full(len(v), np.nan)
-    if ok.sum() < ZMIN:
+    ref = ok & member
+    if ref.sum() < ZMIN:
         return out
-    rr, vv = r[ok], v[ok]
+    rr, vv = r[ref], v[ref]
     o = np.argsort(rr, kind="stable")
     rr, vv = rr[o], vv[o].astype(np.float64)
     c1 = np.concatenate([[0.0], np.cumsum(vv)])
@@ -1696,6 +1703,7 @@ def releases_ea5(p) -> pl.DataFrame:
     bz = bz.filter(pl.Series(ok)).with_columns(pl.Series("row", r[ok]), pl.Series("col", c[ok]))
     bz = bz.sort("row").unique(["col", "fy", "fp"], keep="first").sort("col", "row", "fy", "fp")
     rr, cc = bz["row"].to_numpy(), bz["col"].to_numpy()
+    mem = np.asarray(p.member)[rr, cc]
     P = p.close[rr - 1, cc].astype(np.float64) if len(rr) else np.zeros(0)
 
     def col(n):
@@ -1714,8 +1722,8 @@ def releases_ea5(p) -> pl.DataFrame:
         yok = good & (pe > 0) & (pr > 0)
         yrev = np.where(yok, np.clip(ae * (1 - pr / ar) / P, -0.1, 0.1), np.nan)
         ymar = np.where(yok, np.clip((ae * pr / ar - pe) / P, -0.1, 0.1), np.nan)
-    zrev, zmar = _trailing_z(rr, rev), _trailing_z(rr, mar)
-    zyrev, zymar = _trailing_z(rr, yrev), _trailing_z(rr, ymar)
+    zrev, zmar = _trailing_z(rr, rev, mem), _trailing_z(rr, mar, mem)
+    zyrev, zymar = _trailing_z(rr, yrev, mem), _trailing_z(rr, ymar, mem)
     # second round: the split in percent of the consensus, each part over the firm's own
     # history (EA4's lever). ms = the actual margin (EPS / revenue) over the consensus margin
     # - 1, clipped at +-1; msz = ms over the std of the firm's previous 8 ms (at least 4,
@@ -1735,7 +1743,7 @@ def releases_ea5(p) -> pl.DataFrame:
         rs5 = np.where(ok5, np.clip(ar / er - 1, -0.5, 0.5), np.nan)
         yg = np.where(yok, np.clip(ar / pr - 1, -0.9, 3), np.nan)
         ym = np.where(yok, np.clip(ae * pr / (ar * pe) - 1, -1, 1), np.nan)
-    q25 = _trailing_z(rr, rs5) + 0.25 * _trailing_z(rr, ms)
+    q25 = _trailing_z(rr, rs5, mem) + 0.25 * _trailing_z(rr, ms, mem)
 
     def own_z(v, floor):
         sd, h = np.full(len(v), np.nan), np.isfinite(v)

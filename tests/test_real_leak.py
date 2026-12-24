@@ -564,6 +564,17 @@ def test_rules_by_kind(data):
     w.close()
 
 
+def test_later_members_are_emptied_but_not_a_members_other_share_class(data, monkeypatch):
+    _, p, ctx = data
+    p2 = dataclasses.replace(p, member=p.member.copy(), cik=["1", "1", "2", *[None] * (N - 3)])
+    p2.member[:, 1:3] = False
+    p2.member[-1, 1:3] = True  # both join after the cut
+    w = L.World(p2, ctx(), CUTS[0], False, future_members=True)
+    assert w.gone.nonzero()[0].tolist() == [2]
+    assert np.isnan(w.p.close[:, 2]).all() and np.isfinite(w.p.close[: CUTS[0], 1]).any()
+    w.close()
+
+
 def test_session_columns(data):
     w = _world(data)
     f = pl.LazyFrame({"security_id": ["S1", "S1"], "session_date": [w.day, date(2011, 1, 3)],

@@ -110,9 +110,9 @@ def test_the_quarters_fit_is_that_of_its_members(universe, monkeypatch):
 
     old = [f"O{i}@1" for i in range(150)]
     new = [f"N{i}@1" for i in range(150)]
-    m = pl.DataFrame({"security_id": old + new,
-                      "formation_date": [date(2015, 1, 30)] * 150 + [date(2020, 1, 31)] * 150})  # fmt: skip
-    monkeypatch.setattr(common, "members", lambda: m)
+    p = SimpleNamespace(ids=old + new, member=np.zeros((3, 300), bool),
+                        dates=np.array(["2015-02-02", "2016-06-01", "2020-02-03"], "datetime64[D]"))  # fmt: skip
+    p.member[:, :150] = p.member[2] = True
     qs = [date(2016, 3, 31), date(2016, 6, 30)]
     rng = np.random.default_rng(0)
     base = {s: rng.normal(size=3) for s in old + new}
@@ -130,7 +130,7 @@ def test_the_quarters_fit_is_that_of_its_members(universe, monkeypatch):
         monkeypatch.setattr(ownership, "quarter_mcaps", lambda: mc)
         monkeypatch.setattr(O, "quarter_prices", lambda p: pl.DataFrame(
             px, orient="row", schema=["security_id", "period", "lpx"]))  # fmt: skip
-        return O.flow_split(None).filter(pl.col("security_id").is_in(old))
+        return O.flow_split(p).filter(pl.col("security_id").is_in(old))
 
     a, c = split(1.0), split(7.0)
     assert a.height == 150 and a["F"].std() > 0
@@ -158,6 +158,17 @@ def test_a_release_with_an_unsure_date_waits_for_its_filing(monkeypatch, tmp_pat
     monkeypatch.setattr(EA, "_eight_k", lambda sids: none)
     monkeypatch.setattr(EA, "_EV", {})
     assert EA.releases(p)["row"].to_list() == [12, 41]
+
+
+def test_the_pooled_scale_of_surprises_is_that_of_members():
+    from veyra.research.alphas.r2 import earnings as EA
+
+    r = np.arange(1, 81)
+    v, mem = np.where(r % 2, 1.0, 9.0) + r / 1000, r % 2 == 1
+    assert EA._trailing_median(r, v, mem)[-1] == pytest.approx(1.04)
+    v2 = np.where(mem, v, 500.0)
+    for f in (EA._trailing_median, EA._trailing_z):
+        np.testing.assert_array_equal(f(r, v, mem)[mem], f(r, v2, mem)[mem])
 
 
 def test_no_daily_alpha_dates_a_release_by_benzingas_date_alone():

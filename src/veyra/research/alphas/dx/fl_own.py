@@ -490,7 +490,7 @@ def _o11(p, c, n):
         u = pl.sum_horizontal([pl.col("U").shift(i).over("security_id") for i in range(n)])
         fl = pl.sum_horizontal([pl.col("F").shift(i).over("security_id") for i in range(2, 7)])
         d = d.with_columns(u.alias("u"), fl.alias("fl")).drop_nulls(["u", "fl"])
-        d = O.seen_by_then(d)  # z against the members by then, not those of later years
+        d = O.seen_by_then(d, p)  # z against the members by then, not those of later years
         seen = lambda e: e.filter(pl.col("seen"))  # noqa: E731
         z = lambda e: (e - seen(e).mean().over("period")) / seen(e).std().over("period")  # noqa: E731
         d = d.with_columns((z(pl.col("u")) - z(pl.col("fl"))).alias("score"))

@@ -274,12 +274,12 @@ def quarters(p) -> Iterator[tuple[int, int, Quarter]]:
     """(row0, row1, Quarter) per quarter, the Quarter over every column that is a member in
     the window. Quarters are cached per process."""
     pos, fil = load()
-    mcap, since = ownership.quarter_mcaps(), ownership.member_since()
+    mcap = ownership.quarter_mcaps()
     periods = sorted(pos["period"].unique().to_list())
     for q, r0, r1 in windows(p, periods):
         if q not in _Q:
             cols = np.flatnonzero(p.member[r0:r1].any(axis=0))
-            seen = ownership.members_by(ownership.snapshot_date(q), since)
+            seen = {p.ids[j] for j in np.flatnonzero(p.member[: r0 + 1].any(axis=0))}
             _Q[q] = Quarter(p, q, pos, fil, mcap, cols, seen)
         yield r0, r1, _Q[q]
 
