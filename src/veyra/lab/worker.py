@@ -12,11 +12,15 @@ One idea must not change what the next one reads:
   cached, so writing into an input fails inside the idea that tried;
 - the keys an idea gives to ``ctx.get`` are its own (prefix ``idea:``): they never reach the
   disk cache, cannot shadow a shared array and are dropped after the job;
-- what it registers and imports goes with its private module (``guard.private``).
+- what it registers and imports goes with its private module (``guard.private``);
+- the tables the library's helpers keep in memory are read-only, and forgotten after a job that
+  used such helpers; when a function or constant of the library is not what it was, the worker
+  ends after the job.
 
 The worker tells the supervisor its stage through the database; time limits, crashes and the
-PC's memory are the supervisor's business (``service``). It ends by itself when the supervisor
-is gone, when told to stop, or when it holds more than ``RECYCLE`` GB after a job.
+PC's memory are the supervisor's business (``service``). It ends when told to stop, when it
+holds more than ``RECYCLE`` GB after a job, and when something failed that is not the idea's
+fault (``innocent``): the job then goes back to the queue. Windows ends it with the supervisor.
 """
 
 from __future__ import annotations
@@ -25,22 +29,22 @@ import contextlib
 import importlib
 import json
 import logging
-import multiprocessing
+import math
 import os
 import signal
+import sqlite3
 import sys
-import threading
 import time
-import warnings
 
 import numpy as np
 import polars as pl
 
 from veyra import config
 from veyra.lab import answer, guard, memory
+from veyra.lab.guard import freeze
 from veyra.lab.store import Store
-from veyra.research import costs, evaluate, fast_eval, leak, ops, panel
-from veyra.research.alphas.base import Alpha, Ctx, get
+from veyra.research import costs, evaluate, fast_eval, leak, ops, panel, real_leak
+from veyra.research.alphas.base import REGISTRY, Alpha, Ctx, get
 
 log = logging.getLogger("veyra.lab.worker")
 
@@ -51,23 +55,22 @@ TRIM = 1.8  # GB above which the shared arrays in memory are dropped too
 RECYCLE = 3.0  # GB above which the worker ends after a job and a new one takes its place
 REFRESH = 900.0  # seconds between two looks at the library's stored P&L
 POLL = 0.1
+NO_MEMORY = (8, 14, 1450, 1455)  # Windows errors: no memory, no resources, page file too small
 
 
-def freeze(x, depth: int = 0) -> None:
-    """Make an array, or the arrays inside a container or one of our objects, read-only."""
-    if isinstance(x, np.ndarray):
-        x.setflags(write=False)
-    elif depth < 4:
-        if isinstance(x, dict):
-            parts = x.values()
-        elif isinstance(x, (list, tuple)):
-            parts = x
-        elif type(x).__module__.startswith("veyra."):
-            parts = vars(x).values() if hasattr(x, "__dict__") else ()
-        else:
-            return
-        for v in parts:
-            freeze(v, depth + 1)
+def innocent(e: BaseException, held: float) -> bool:
+    """Whether the idea is not to blame for ``e``: the database did not answer, or an
+    allocation failed although the worker, which holds ``held`` GB, may have it: the PC is
+    short of memory."""
+    if isinstance(e, sqlite3.OperationalError):
+        return True
+    if isinstance(e, OSError):
+        return getattr(e, "winerror", None) in NO_MEMORY
+    if not isinstance(e, MemoryError):
+        return False
+    shape, dtype = getattr(e, "shape", ()), getattr(e, "dtype", None)  # numpy says what it wanted
+    asked = math.prod(shape) * dtype.itemsize / memory.GB if dtype is not None else 0.0
+    return held + asked < CAP
 
 
 class LabCtx(Ctx):
@@ -121,6 +124,7 @@ class Worker:
         self.store, self.engine = store, engine
         self.p, self.ctx = engine.p, engine.ctx
         self.pid = os.getpid()
+        self.ending = ""  # why the worker ends after this job
         freeze(vars(self.p))
         warm = Alpha("lab_warm", "", "", "", lambda p, c: -ops.delay(c.lr, 1))
         engine.evaluate(warm, two_way=True)  # compiled loops, styles, factors, tickers
@@ -129,6 +133,8 @@ class Worker:
         self.known = answer.Known(evaluate.REGISTRY_DIR / "pnl" / WINDOW, store, engine.dates)
         self.looked = 0.0
         self.refresh()
+        guard.read_only_memos()
+        self.library = guard.Library()
 
     def refresh(self) -> None:
         """Take in what the library recorded since the last look."""
@@ -143,6 +149,9 @@ class Worker:
             n = runs.select(pl.col("config").n_unique()).collect().item()
         self.store.set_counter("library", n)
         self.store.set_counter("sessions", len(self.engine.dates))
+        got = {k: answer._sharpe(x) for k, x in zip(self.known.names, self.known.pnl, strict=True)}
+        self.store.set_library([(a.name, a.family, a.description, got.get(a.name))
+                                for a in REGISTRY.values()])  # fmt: skip
         self.looked = time.monotonic()
 
     def run(self) -> None:
@@ -155,8 +164,12 @@ class Worker:
             self.job(job)
             self.ctx.evict(self.keep)
             self.trim()
-            if memory.private_gb(self.pid) > RECYCLE:
-                log.info("%d holds %.1f GB: ends", self.pid, memory.private_gb(self.pid))
+            if changed := self.library.changed():
+                self.ending = f"{', '.join(changed[:5])} changed by job {job['id']}"
+            elif (held := memory.private_gb(self.pid)) > RECYCLE:
+                self.ending = f"holds {held:.1f} GB"
+            if self.ending:
+                log.info("worker %d ends: %s", self.pid, self.ending)
                 return
             self.refresh()
 
@@ -169,47 +182,71 @@ class Worker:
     # ------------------------------------------------------------------- one job
 
     def job(self, job: dict) -> None:
-        tests: list[int] = []
         code = ""
+        guard.reads.clear()
         try:
             if job["alpha"]:
-                self._alphas(job, [get(job["alpha"])], "", tests)
+                self._alphas(job, [get(job["alpha"])], "")
             else:
                 code = self.store.row("SELECT code FROM ideas WHERE id = ?", job["idea"])["code"]
                 with guard.private(code) as alphas:
-                    self._alphas(job, alphas, code, tests)
+                    self._alphas(job, alphas, code)
         except (Exception, SystemExit) as e:  # noqa: BLE001 - the file's fault, not the worker's
             why = guard.where(e, code)
-            tests.append(self.store.failed(job, None, why))
-            self.store.finish(job["id"], tests, why)
+            if self.innocent(e):
+                self.ending = why
+                self.store.requeue(job["id"], f"the PC is short of memory: {why}", blame=True,
+                                   wait=True)  # fmt: skip
+                return
+            self.store.failed(job, None, why)
+            self.store.finish(job["id"], why)
             return
-        self.store.finish(job["id"], tests)
+        self.store.finish(job["id"])
 
-    def _alphas(self, job: dict, alphas: list[Alpha], code: str, tests: list[int]) -> None:
+    def innocent(self, e: BaseException) -> bool:
+        return innocent(e, memory.private_gb(self.pid))  # (what the idea holds hangs on ``e``)
+
+    def _alphas(self, job: dict, alphas: list[Alpha], code: str) -> None:
+        left = self.store.loaded(job["id"], [a.name for a in alphas])
         check = []
         for a in alphas:
+            if a.name not in left:
+                continue
+            if i := left[a.name]:  # tested before the last worker on this job ended
+                check.append((i, a, self.store.test(i)["result"]))
+                continue
             try:
                 i, result = self.test(job, a, code)
-                if result is not None and (job["leak"] or abs(result["t"] or 0) >= answer.WEAK_T):
-                    check.append((i, a, result))
             except (Exception, SystemExit) as e:  # noqa: BLE001 - its variants still run
+                if self.innocent(e):
+                    raise
                 log.info("%s failed", a.name, exc_info=True)
-                i = self.store.failed(job, a.name, guard.where(e, code))
-            tests.append(i)
+                self.store.failed(job, a.name, guard.where(e, code))
+                continue
+            if result is not None:
+                check.append((i, a, result))
         for i, a, result in check:
-            self.look_ahead(i, a, result, code)
+            self.look_ahead(job, i, a, result, code)
 
     def test(self, job: dict, a: Alpha, code: str) -> tuple[int, dict | None]:
-        """Evaluate one alpha and store it: (test, result). The same configuration is not
-        computed twice: it gives the earlier test, with its result only when its look-ahead
-        checks are still to do, else None."""
+        """Evaluate one alpha and store it: (test, result when its look-ahead checks are to be
+        done, else None). The same configuration is not computed twice: it gives the earlier
+        test."""
         stamp = evaluate.current_panel()
         conf = guard.fingerprint(a, code)
         old = self.store.known(conf, stamp)
+        if old and any(
+            guard.stamp(x) != was
+            for x, was in (self.store.test(old)["result"].get("read") or {}).items()
+        ):
+            log.info("%s: tested before (#%d), but its files changed since", a.name, old)
+            old = None
         if old and not job["again"]:
             r = self.store.test(old)["result"]
             look = r["lookahead"]
             to_do = look["synthetic"] == answer.UNCHECKED and (job["leak"] or "stopped" not in look)
+            to_do = to_do and (job["leak"] or abs(r["t"] or 0) >= answer.WEAK_T)
+            self.store.tested(job["id"], a.name, old, check=to_do)
             return old, r if to_do else None
         t0 = time.monotonic()
         self.store.stage(self.pid, "score", a.name)
@@ -219,11 +256,15 @@ class Worker:
         eng = self.engine
         view = eng.lay_w.gather(raw[eng.rows])
         names = float((np.isfinite(view) & (view != 0)).sum(axis=1).mean())
-        if names < 1:
-            raise guard.Refused("the score is empty: no name with a value other than 0 or NaN "
-                                f"on an average day of {eng.dates[0]} to {eng.dates[-1]}")  # fmt: skip
-        with quiet():
+        if names == 0:
+            raise guard.Refused("the score is empty: no value other than 0 or NaN from "
+                                f"{eng.dates[0]} to {eng.dates[-1]}")  # fmt: skip
+        with guard.quiet():
             ev = eng.evaluate(a, raw, two_way=True)
+        if not ev.pnl["gross_h0"].std():  # 0, or None without a row
+            raise guard.Refused("the P&L never moves: on no day do the scores of two names differ. "
+                                "An event score needs the others at 0, not NaN, or sizes that "
+                                "differ and gated=True (docs/lab/README.md)")  # fmt: skip
         t2 = time.monotonic()
         self.store.stage(self.pid, "compare", a.name)
         library = bool(job["alpha"])
@@ -234,6 +275,7 @@ class Worker:
         }
         count["ideas"] += not library and not self._counted(conf)
         r = answer.result(ev, near, count, eng.factors, names)
+        r["read"] = dict(guard.reads)
         r["seconds"] = {"score": round(t1 - t0, 2), "evaluate": round(t2 - t1, 2),
                         "compare": round(time.monotonic() - t2, 2)}  # fmt: skip
         thesis, data = (a.description, "") if library else guard.describe(code)
@@ -245,9 +287,9 @@ class Worker:
             "sharpe": r["sharpe"], "t": r["t"], "sharpe_best": r["sharpe_best"],
             "result": json.dumps(r),
         }  # fmt: skip
-        return self.store.add_test(
-            row, eng.dates, g, ev.pnl[f"gross_h{r['halflife']:g}"].to_numpy()
-        ), r
+        check = bool(job["leak"]) or abs(r["t"] or 0) >= answer.WEAK_T
+        best = ev.pnl[f"gross_h{r['halflife']:g}"].to_numpy()
+        return self.store.add_test(row, eng.dates, g, best, check), r if check else None
 
     def _counted(self, conf: str) -> bool:
         return (
@@ -256,7 +298,7 @@ class Worker:
         )
 
     def score(self, a: Alpha) -> np.ndarray:
-        with guard.fence(), quiet():
+        with guard.fence():
             raw = np.asarray(a.fn(self.p, self.ctx))
         if raw.shape != self.p.ret.shape:
             raise guard.Refused(f"the score has shape {raw.shape}, the panel {self.p.ret.shape}")
@@ -264,52 +306,45 @@ class Worker:
             raise guard.Refused(f"the score has type {raw.dtype}, not numbers")
         return raw if raw.dtype.kind == "f" else raw.astype(np.float32)
 
-    def look_ahead(self, i: int, a: Alpha, r: dict, code: str) -> None:
+    def look_ahead(self, job: dict, i: int, a: Alpha, r: dict, code: str) -> None:
         """Both look-ahead checks. A look-back beyond four years is reported, but is no
         look-ahead (decision 16)."""
         look = r["lookahead"]
         self.store.stage(self.pid, "look-ahead, synthetic data", a.name)
         library = not code
-        with guard.fence(), quiet():
+        run = a if library else guard.again(a, code)
+        with guard.fence():
             # an idea of the lab always decides at 15:30; the older library alphas do not
-            found = leak.check_alpha(a, same_day=None if library else True)
+            found = self._ran(leak.check_alpha(run, same_day=None if library else True))
         long = [m for m in found if m.startswith("lookback:") and "untestable" not in m
                 and "error:" not in m]  # fmt: skip
         look["synthetic"] = answer.judge_check([m for m in found if m not in long])
         look["note"] = "; ".join(long)[:300]
+        self.store.stage(self.pid, "look-ahead, real data", a.name)
         try:
-            from veyra.research import real_leak
-        except ImportError:
-            look["real"] = "not checked on real data"
-        else:
-            self.store.stage(self.pid, "look-ahead, real data", a.name)
-            try:
-                with guard.fence(), quiet():
-                    look["real"] = answer.judge_check(real_leak.check(a, self.p, self.ctx))
-            except Exception as e:  # noqa: BLE001 - the check failed, which is not a pass
-                look["real"] = "error: " + guard.where(e, code)
+            with guard.fence():
+                found = self._ran(real_leak.check(run, self.p, self.ctx))
+            look["real"] = answer.judge_check(found)
+        except Exception as e:  # noqa: BLE001 - the check failed, which is not a pass
+            if self.innocent(e):
+                raise
+            look["real"] = "error: " + guard.where(e, code)
+        look.pop("stopped", None)
         r["verdict"] = answer.verdict(r)
         self.store.update_result(i, r)
+        self.store.tested(job["id"], a.name, i)
 
-
-@contextlib.contextmanager
-def quiet():
-    """No warnings about empty slices and divisions by zero: NaN is a normal value here."""
-    with warnings.catch_warnings(), np.errstate(all="ignore"):
-        warnings.simplefilter("ignore")
-        yield
-
-
-def _follow_parent() -> None:
-    """End with the supervisor, however it ended: nobody would watch this process."""
-    multiprocessing.parent_process().join()
-    os._exit(3)
+    def _ran(self, found: list[str]) -> list[str]:
+        """What a check found; but a check that got no memory did not take place."""
+        short = MemoryError(next((m for m in found if "error: MemoryError" in m), ""))
+        if short.args[0] and self.innocent(short):
+            raise short
+        return found
 
 
 def main(path: str, setup: str, threads: int) -> None:
     """The process: ``setup`` ("module:function") builds the engine."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C in the console: the supervisor stops us
-    threading.Thread(target=_follow_parent, daemon=True).start()
     memory.cap(CAP)
     store = Store(path)
     logging.basicConfig(filename=store.path.parent / "worker.log", level=logging.INFO,
@@ -319,6 +354,6 @@ def main(path: str, setup: str, threads: int) -> None:
     mod, fn = setup.split(":")
     try:
         Worker(store, getattr(importlib.import_module(mod), fn)(threads)).run()
-    except Exception:
+    except Exception as e:
         log.exception("worker %d ended", os.getpid())
-        raise
+        sys.exit(memory.SHORT if innocent(e, memory.private_gb(os.getpid())) else 1)

@@ -2,7 +2,8 @@
 
 Everything is about gross P&L on 2012-2021, judged without smoothing (``h0``), as in the
 library (decisions 14 and 16 of docs/alpha_research/decisions.md); costs are shown beside it.
-The verdict informs, it removes nothing.
+The verdict informs, it removes nothing: first how strong the result is, then what to know
+about it (a copy, one year, one name).
 
 ``Known`` holds the daily gross P&L of everything tested before, the library's and the lab's,
 and finds the nearest ones by correlation. ``luck_bar`` is what the best of N worthless ideas
@@ -11,6 +12,7 @@ would show. ``text`` runs in the client: nothing heavy is imported at the top.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -25,7 +27,9 @@ if TYPE_CHECKING:
 
 ANN = 252
 COPY = 0.85  # correlation of daily P&L from which two alphas are the same bet
+SAME = 0.8  # a twin with less than this part of the Sharpe is weaker, and what is new no copy
 WEAK_T = 2.0  # t of the gross P&L below which there is nothing to see
+ONE_YEAR, ONE_NAME = 0.5, 0.25  # shares of the P&L from which the verdict names them
 NEAR = 5
 UNCHECKED = "not checked"
 
@@ -84,6 +88,40 @@ def library_matrix(source: Path, folder: Path, days: np.ndarray) -> tuple[list[s
         return names, np.asarray(np.load(path, mmap_mode="r"))
 
 
+def lab_matrix(store: Store, days: np.ndarray) -> np.ndarray:
+    """The lab's own stored P&L, one record (``id`` of the test, ``pnl``) each: a file beside
+    the database that the workers map together, since 100,000 of them take 1 GB. Whoever looks
+    first after a test appends it."""
+    import numpy as np
+
+    from veyra.research import slots
+
+    record = np.dtype([("id", "<i8"), ("pnl", "<f4", (len(days),))])
+    axis = hashlib.sha1(np.asarray(days).tobytes()).hexdigest()[:8]
+    path = store.path.parent / f"lab_{store.counter('born')}_{axis}.f32"
+    with slots.registry_lock(poll=0.01, name="lab_pnl"):
+        if not path.exists():
+            for old in path.parent.glob("lab_*.f32"):  # of other sessions or another database
+                with contextlib.suppress(OSError):  # another worker still maps it
+                    old.unlink()
+            path.touch()
+        with open(path, "r+b") as f:
+            n = path.stat().st_size // record.itemsize  # (a kill may have cut the last short)
+            last = 0
+            if n:
+                f.seek((n - 1) * record.itemsize)
+                last = int.from_bytes(f.read(8), "little")
+            f.seek(n * record.itemsize)
+            while (part := store.pnl(days, last))[0]:
+                new = np.empty(len(part[0]), dtype=record)
+                new["id"], new["pnl"] = part
+                f.write(new.tobytes())
+                n, last = n + len(new), part[0][-1]
+    if n == 0:
+        return np.empty(0, dtype=record)
+    return np.asarray(np.memmap(path, dtype=record, mode="r", shape=(n,)))
+
+
 class Known:
     """Daily gross P&L of every alpha tested before, one row each."""
 
@@ -91,8 +129,7 @@ class Known:
         import numpy as np
 
         self.source, self.store, self.days = source, store, days
-        self.lab: list[dict] = []
-        self.lab_pnl = np.empty((0, len(days)), dtype=np.float32)
+        self.lab = lab_matrix(store, days)
         self.lab_sd = np.empty(0)
         self.refresh_library()
 
@@ -103,16 +140,16 @@ class Known:
     def refresh_lab(self) -> None:
         import numpy as np
 
-        new, x = self.store.pnl(self.days, self.lab[-1]["id"] if self.lab else 0)
-        if new:
-            self.lab += new
-            self.lab_pnl = np.concatenate([self.lab_pnl, x])
+        self.lab = lab_matrix(self.store, self.days)
+        while len(self.lab_sd) < len(self.lab):  # in parts: the first look may see 1 GB
+            x = self.lab["pnl"][len(self.lab_sd) :][:1000]
             self.lab_sd = np.concatenate([self.lab_sd, _spread(x)])
 
     def nearest(self, y: np.ndarray, name: str = "", config: str = "", job: int = 0) -> dict:
         """The ``NEAR`` alphas whose daily P&L correlates most with ``y``, either sign, and what
         is left of ``y`` after a regression on them. ``name`` (a library alpha) and ``config``
-        are the tested alpha itself, left out; those of the same ``job`` are marked."""
+        are the tested alpha itself, left out. Variants from the same ``job`` that are as near
+        come on top, marked: the regression is on the others, or nothing would remain."""
         import numpy as np
 
         from veyra.research import stats
@@ -127,13 +164,22 @@ class Known:
         for i, c in _strongest(self.pnl, self.sd, yc, norm):
             if self.names[i] != name:
                 found.append((c, {"name": self.names[i], "id": None}, self.pnl[i]))
-        skip = [k for k, t in enumerate(self.lab) if t["config"] == config]
-        for i, c in _strongest(self.lab_pnl, self.lab_sd, yc, norm, skip):
-            t = self.lab[i]
-            found.append((c, {"name": t["name"], "id": t["id"], "sibling": t["job"] == job},
-                          self.lab_pnl[i]))  # fmt: skip
+        rows = self.store.rows("SELECT id, name, job, config FROM tests WHERE config = ? OR job = ?",
+                               config, job)  # fmt: skip
+        mine = np.isin(self.lab["id"], [r["id"] for r in rows if r["config"] == config])
+        file = np.isin(self.lab["id"], [r["id"] for r in rows]) & ~mine
+        siblings = []
+        for skip, sibling, into in ((mine | file, False, found), (~file, True, siblings)):
+            for i, c in _strongest(self.lab["pnl"], self.lab_sd, yc, norm, skip):
+                t = self.store.row(
+                    "SELECT id, name FROM tests WHERE id = ?", int(self.lab["id"][i])
+                )
+                into.append((c, t | {"sibling": sibling}, self.lab["pnl"][i]))
         found = sorted(found, key=lambda f: -abs(f[0]))[:NEAR]
-        out["nearest"] = [f[1] | {"corr": f[0], "sharpe": _sharpe(f[2])} for f in found]
+        least = abs(found[-1][0]) if len(found) == NEAR else 0.0
+        shown = found + [f for f in siblings if abs(f[0]) >= least][:3]
+        shown.sort(key=lambda f: -abs(f[0]))
+        out["nearest"] = [f[1] | {"corr": f[0], "sharpe": _sharpe(f[2])} for f in shown]
         if found:
             X = np.stack([f[2] for f in found]).T.astype(np.float64)
             A = np.column_stack([np.ones(len(X)), X])
@@ -152,14 +198,14 @@ def _spread(x: np.ndarray) -> np.ndarray:
     return np.nan_to_num(x.std(axis=1, dtype=np.float64) * math.sqrt(x.shape[1]))
 
 
-def _strongest(x, sd, yc, norm, skip=()) -> list[tuple[int, float]]:
+def _strongest(x, sd, yc, norm, skip=slice(0)) -> list[tuple[int, float]]:
     import numpy as np
 
     if not len(x):
         return []
     with np.errstate(divide="ignore", invalid="ignore"):
         c = np.nan_to_num(np.where(sd > 0, (x @ yc) / (sd * norm), 0.0))
-    c[list(skip)] = 0.0
+    c[skip] = 0.0
     best = np.argsort(-np.abs(c))[: NEAR + 1]
     return [(int(i), float(c[i])) for i in best if c[i] != 0]
 
@@ -180,6 +226,9 @@ def result(ev, near: dict, count: dict, factors, names_a_day: float) -> dict:
     h0 = next(r for r in ev.by_halflife if r["halflife"] == 0)
     at = ev.attribution["h0"]
     g = ev.pnl["gross_h0"].to_numpy()
+    by_year = {str(y): float(g[ev.pnl["date"].dt.year() == y].sum())
+               for y in ev.pnl["date"].dt.year().unique()}  # fmt: skip
+    best = max(by_year, key=by_year.get)
     style = risk.attribute(g, g, factors)
     corr = {k[5:]: v for k, v in style.items() if k.startswith("corr_") and v == v}
     other = ev.other.summary if ev.other else {}
@@ -202,6 +251,8 @@ def result(ev, near: dict, count: dict, factors, names_a_day: float) -> dict:
         "clipped": at["clipped"]["sharpe_gross"], "top10_names": at["top10_names_share"],
         "top1pct_days": at["top1pct_share"],
         "top_names": [x["ticker"] or x["id"] for x in at["names"][:3]],
+        "top1_name": at["names"][0]["share"] if at["names"] else None,
+        "top_year": best, "top_year_share": by_year[best] / g.sum() if g.sum() > 0 else None,
         "after_mom_rev": s["mr_resid_sharpe_h0"], "mom_rev_r2": s["mr_r2_h0"],
         "after_styles": style["sharpe_resid_net"], "style_r2": style["style_r2"],
         "styles": dict(sorted(corr.items(), key=lambda kv: -abs(kv[1]))[:3]),
@@ -211,8 +262,9 @@ def result(ev, near: dict, count: dict, factors, names_a_day: float) -> dict:
         "bar_lab": luck_bar(count["ideas"], count["sessions"]),
         "lookahead": {"synthetic": UNCHECKED, "real": UNCHECKED, "note": ""},
     }  # fmt: skip
+    n = _plain(n)
     n["verdict"] = verdict(n)
-    return _plain(n)
+    return n
 
 
 def _plain(x):
@@ -227,35 +279,67 @@ def _plain(x):
     return x if math.isfinite(x) else None
 
 
+STALE = "not ruled out: stored arrays out of date"
+NOTHING_TO_COMPARE = "untestable: no score that varies"  # near the days compared: few events
+
+
 def judge_check(problems: list[str]) -> str:
-    """The outcome of a look-ahead check from the problems it returned: "pass", "untestable: ..",
-    "error: .." (neither is a pass) or "found: ..."."""
+    """The outcome of a look-ahead check from the problems it returned: "pass", "found: ...",
+    or one that is neither: "error: ..", "not ruled out: ..", "untestable: ..."."""
     if not problems:
         return "pass"
+    # what was not looked at comes before "nothing to compare", which excuses nothing then
+    problems = sorted(problems, key=lambda m: m.startswith(NOTHING_TO_COMPARE))
     text = " | ".join(problems)[:500]
-    known = [k for m in problems for k in ("untestable", "error:") if k in m]
-    if len(known) < len(problems):
+    kinds = ["error" if "error:" in m else "stale" if m.startswith("stale:")
+             else "untestable" if "untestable" in m else "found" for m in problems]  # fmt: skip
+    if "found" in kinds:
         return f"found: {text}"
-    return ("error: " if "error:" in known else "untestable: ") + text
+    if "error" in kinds:
+        return f"error: {text}"
+    if "stale" in kinds:
+        return f"{STALE}: {text}"
+    return text if text.startswith("untestable") else f"untestable: {text}"
 
 
 def verdict(r: dict) -> str:
-    """One line in words; the numbers it rests on stand beside it in the answer."""
+    """How strong the result is, then what to know about it, in words; the numbers it rests on
+    stand beside it in the answer (``_plain`` ones: None for what is no number)."""
     look = r["lookahead"]
     if any(look[k].startswith("found") for k in ("synthetic", "real")):
         return "look-ahead suspected"
-    t, s = r["t"] or 0.0, r["sharpe"] or 0.0
-    if not t >= WEAK_T:  # NaN too
-        return "nothing" if t > -WEAK_T else f"nothing as sent; the opposite sign has t {-t:.1f}"
-    twin = next((n for n in r["nearest"] if abs(n["corr"]) >= COPY and not n.get("sibling")), None)
-    if twin:
-        sign = "" if twin["corr"] > 0 else "the opposite of "
-        return f"copy of {sign}{twin['name']}" + (f" (#{twin['id']})" if twin["id"] else "")
-    if s <= r["bar"]:
+    return "; ".join([_strength(r), *_remarks(r)])
+
+
+def _strength(r: dict) -> str:
+    t, look = r["t"], r["lookahead"]
+    if t is None:
+        return "nothing: hardly a day with a P&L"
+    if t < WEAK_T:
+        return "nothing" if t > -WEAK_T else f"nothing as sent, the opposite sign has t {-t:.1f}"
+    if (r["sharpe"] or 0.0) <= r["bar"]:
         return "weak"
-    if look["real"] == "pass" or (look["synthetic"] == "pass" and look["real"].startswith("unt")):
+    unseen = look["real"].startswith(NOTHING_TO_COMPARE)  # else the check saw what it can judge
+    if look["real"] == "pass" or (look["synthetic"] == "pass" and unseen):
         return "clear"
-    return "clear on the numbers; look-ahead not ruled out"
+    return "clear on the numbers, look-ahead not ruled out"
+
+
+def _remarks(r: dict) -> list[str]:
+    s, out = r["sharpe"] or 0.0, []
+    # (a twin with the other sign is no copy: one of the two is wrong)
+    twin = next((n for n in r["nearest"] if n["corr"] >= COPY and not n.get("sibling")), None)
+    if twin:
+        weaker = s > 0 and twin["sharpe"] < SAME * s
+        out.append(f"{'like' if weaker else 'copy of'} {twin['name']}"
+                   + (f" (#{twin['id']})" if twin["id"] else "")
+                   + (f", which has Sharpe {twin['sharpe']:.2f}" if weaker else ""))  # fmt: skip
+    if (r["t"] or 0.0) >= WEAK_T:
+        if (r.get("top_year_share") or 0.0) >= ONE_YEAR and len(r["years"]) > 2:
+            out.append(f"mostly {r['top_year']}")
+        if (r.get("top1_name") or 0.0) >= ONE_NAME:
+            out.append(f"{r['top1_name']:.0%} of it {r['top_names'][0]}")
+    return out
 
 
 # --------------------------------------------------------------------------- text
@@ -313,8 +397,9 @@ def text(t: dict) -> str:
     for n in r["nearest"]:
         out.append(f"  {n['corr']:+.2f}  {n['name']}" + (f" (#{n['id']})" if n["id"] else " (library)")
                    + f"  Sharpe {_f(n['sharpe'])}" + ("  (same file)" if n.get("sibling") else ""))  # fmt: skip
-    if r["nearest"]:
-        out.append(f"  after a regression on these {len(r['nearest'])}: Sharpe {_f(r['rest_sharpe'])}"
+    if r["rest_r2"] is not None:
+        others = sum(not n.get("sibling") for n in r["nearest"])
+        out.append(f"  after a regression on the {others} not of this file: Sharpe {_f(r['rest_sharpe'])}"
                    f" (t {_f(r['rest_t'], '.1f')}, R2 {_f(r['rest_r2'], '.0%')})")  # fmt: skip
     out.append(f"Look-ahead   synthetic data: {look['synthetic'][:300]}")
     out.append(f"             real data: {look['real'][:300]}")

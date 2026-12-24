@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -24,7 +25,7 @@ def add_parser(sub) -> None:
         if "json" in flags:
             c.add_argument("--json", action="store_true", help="the answer as JSON")
         if "limit" in flags:
-            c.add_argument("--limit", type=int, default=20)
+            c.add_argument("--limit", type=number, default=20)
         return c
 
     c = cmd("serve", "run the service (one per PC) until 'veyra lab stop'")
@@ -40,7 +41,7 @@ def add_parser(sub) -> None:
         c.add_argument("--wait", action="store_true", help="wait for the answer and print it")
         c.add_argument("--leak", action="store_true", help="run the look-ahead checks in any case")
         c.add_argument("--again", action="store_true", help="test again even if tested before")
-    c = cmd("search", "find earlier ideas by words of thesis, name, data, notes, verdict", "json",
+    c = cmd("search", "find earlier ideas, of the lab and the library, by words", "json",
             "limit")  # fmt: skip
     c.add_argument("words", nargs="+")
     c = cmd("show", "the answer of a test (12) or of everything in a job (j12)", "json")
@@ -50,9 +51,16 @@ def add_parser(sub) -> None:
     c.add_argument("--family", default="")
     c.add_argument("--data", default="", help="only ideas whose data contain this text")
     c = cmd("note", "add a note to a test", "author")
-    c.add_argument("id", type=int)
+    c.add_argument("id", type=number)
     c.add_argument("text", nargs="+")
     cmd("count", "how many tests so far, and the luck bar", "json")
+
+
+def number(text: str) -> int:
+    """A number of a test or job as typed; the database holds none of more digits."""
+    if not re.fullmatch(r"[0-9]{1,18}", text):
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}")
+    return int(text)
 
 
 def run(args: argparse.Namespace) -> None:
@@ -68,7 +76,8 @@ def run(args: argparse.Namespace) -> None:
     elif args.action in ("test", "test-name"):
         _send(st, args)
     elif args.action == "search":
-        _list(st.search(" ".join(args.words), args.limit), args.json)
+        text = " ".join(args.words)
+        _list(st.search(text, args.limit) + st.search_library(text, args.limit), args.json)
     elif args.action == "top":
         _list(st.top(args.family, args.data, args.limit), args.json)
     elif args.action == "show":
@@ -145,30 +154,40 @@ def _send(st, args) -> None:
         job = st.submit_name(args.alpha, **kw)
     s = st.service()
     if not s or not s["alive"]:
-        sys.exit(f"job j{job} is queued, but the service is not running (veyra lab serve)")
+        _unanswered(f"job j{job} is queued, but the service is not running (veyra lab serve)")
     if not args.wait:
         print(json.dumps({"job": job}) if args.json else f"queued: veyra lab show j{job}")
         return
     while (j := st.job(job))["state"] in ("queued", "running"):
         if not st.service()["alive"]:
-            sys.exit(f"the service stopped; the answer will be at: veyra lab show j{job}")
+            _unanswered(f"the service stopped; the answer will be at: veyra lab show j{job}")
         time.sleep(POLL)
     _print_job(st, j, args.json)
     if j["state"] == "failed":
         sys.exit(1)
 
 
+def _unanswered(text: str) -> None:
+    """The job waits, no service runs: 2, where 1 says that the idea itself gave no result."""
+    print(text, file=sys.stderr)
+    sys.exit(2)
+
+
 def _show(st, args) -> None:
-    if args.id.lower().startswith("j") and args.id[1:].isdigit():
-        j = st.job(int(args.id[1:]))
+    kind, digits = re.fullmatch(r"([jJ#]?)([0-9]{0,18}).*", args.id, re.S).groups()
+    if kind + digits != args.id or not digits:
+        sys.exit(f"no test or job {args.id!r}: give a number (12) or a job (j12)")
+    if kind in ("j", "J"):
+        j = st.job(int(digits))
         if j is None:
             sys.exit(f"no job {args.id}")
         if j["state"] in ("queued", "running"):
-            print(f"job {args.id} is {j['state']}")
+            waits = {"job": j["id"], "state": j["state"]}
+            print(json.dumps(waits) if args.json else f"job {args.id} is {j['state']}")
             return
         _print_job(st, j, args.json)
         return
-    t = st.test(int(args.id.lstrip("#"))) if args.id.lstrip("#").isdigit() else None
+    t = st.test(int(digits))
     if t is None:
         sys.exit(f"no test {args.id}")
     _print([t], args.json)
@@ -179,6 +198,8 @@ def _show(st, args) -> None:
 def _print_job(st, j: dict, as_json: bool) -> None:
     tests = [st.test(i) for i in j["tests"]]
     if not as_json:
+        if not tests:
+            print(f"FAILED: {j['error']}")
         for t in tests:
             if t["job"] != j["id"]:
                 print(f"tested before: job j{t['job']}; not counted again")
@@ -201,8 +222,13 @@ def _list(rows: list[dict], as_json: bool) -> None:
     if not rows:
         print("nothing found")
     for r in rows:
-        num = "" if r["sharpe"] is None else f"  Sharpe {r['sharpe']:.2f} (t {r['t'] or 0:.1f})"
-        print(f"#{r['id']} {r['name']}{num}  {r['verdict']}  [{r['author']}, {r['created'][:10]}]")
+        num = "" if r["sharpe"] is None else f"  Sharpe {r['sharpe']:.2f}"
+        num += "" if r["t"] is None else f" (t {r['t']:.1f})"
+        if r["id"]:
+            who = f"  {r['verdict']}  [{r['author']}, {r['created'][:10]}]"
+            print(f"#{r['id']} {r['name']}{num}{who}")
+        else:
+            print(f"library: {r['name']}{num}")
         about = r["error"] or r["thesis"]
         print(f"    {' '.join(about.split())[:150]}")
 

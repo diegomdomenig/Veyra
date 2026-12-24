@@ -11,7 +11,13 @@ matrix in about a second.
 Tables: ``ideas`` (a file sent, once per code), ``jobs`` (the queue: an
 idea file or a library alpha by name), ``tests`` (one row per alpha tested, failures with
 their reason included), ``pnl``, ``notes``, ``words`` (full-text search, one row per test),
+``library`` (names and descriptions of the library's alphas, for the search),
 ``counters``, ``workers`` and ``service`` (what runs now).
+
+A job keeps its own progress: ``left`` names the alphas of the file that are not finished, with
+the number of the test when only its look-ahead checks are missing. It changes in the
+transaction that stores a test, so a worker may end at any moment: whoever takes the job next
+goes on where it stopped, and nothing is tested twice or forgotten.
 
 Imports nothing heavy: ``veyra lab search`` must answer in well under a second.
 """
@@ -21,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -30,14 +37,22 @@ from pathlib import Path
 
 from veyra import config
 from veyra.lab import guard
+from veyra.research import slots
+
+log = logging.getLogger("veyra.lab.store")
 
 BUSY = 60.0  # seconds a write waits for its turn
-VERSION = 1
-MAX_ATTEMPTS = 3  # tries of a job that may have brought down the service or the memory
-ALIVE = 15.0  # seconds since its last sign of life after which the service counts as gone
+VERSION = 2
+MAX_ATTEMPTS = 3  # tries of a job that may have brought down its worker or the memory
+MAX_RETURNS = 20  # times a job may come back that did nothing wrong
+WAIT = 60.0  # seconds before a job that ran short of memory is tried again; then four times that
+ALIVE = 15.0  # seconds without a sign of life after which we ask whether the service exists
+LOCK = "lab_service.lock"  # held by the service as long as it lives
+WAL_LIMIT = 64 << 20  # bytes the write-ahead log keeps on disk once it is empty again
 
 # what a list of tests shows of each
-LINE = "t.id, t.name, t.author, t.created, t.verdict, t.sharpe, t.t, t.error, t.thesis"
+LINE = "t.id, t.source, t.name, t.author, t.created, t.verdict, t.sharpe, t.t, t.error, t.thesis"
+_LIBRARY = "CREATE VIRTUAL TABLE library USING fts5 (name, family, thesis, sharpe UNINDEXED)"
 
 SCHEMA = """
 CREATE TABLE ideas (
@@ -45,7 +60,8 @@ CREATE TABLE ideas (
 CREATE TABLE jobs (
   id INTEGER PRIMARY KEY, created TEXT, author TEXT, idea INTEGER, alpha TEXT,
   leak INTEGER, again INTEGER, state TEXT DEFAULT 'queued', worker INTEGER,
-  started REAL, finished REAL, attempts INTEGER DEFAULT 0, tests TEXT DEFAULT '[]', error TEXT);
+  started REAL, finished REAL, attempts INTEGER DEFAULT 0, tests TEXT DEFAULT '[]', error TEXT,
+  left TEXT, after REAL DEFAULT 0, returns INTEGER DEFAULT 0);
 CREATE INDEX jobs_state ON jobs (state, id);
 CREATE TABLE tests (
   id INTEGER PRIMARY KEY, job INTEGER, idea INTEGER, source TEXT, created TEXT, author TEXT,
@@ -64,7 +80,12 @@ CREATE TABLE service (
   id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER, started REAL, seen REAL, target INTEGER,
   state TEXT, stop INTEGER DEFAULT 0);
 CREATE VIRTUAL TABLE words USING fts5 (name, thesis, data, notes, verdict);
-"""
+""" + _LIBRARY  # fmt: skip
+UPGRADE = {  # layout -> what makes the next one of it
+    1: "ALTER TABLE jobs ADD COLUMN left TEXT;\n"
+    "ALTER TABLE jobs ADD COLUMN after REAL DEFAULT 0;\n"
+    f"ALTER TABLE jobs ADD COLUMN returns INTEGER DEFAULT 0;\n{_LIBRARY}",
+}
 
 
 def lab_dir() -> Path:
@@ -79,6 +100,11 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def clean(x):
+    """Text that the database can hold: half of an emoji (a lone surrogate) becomes "?"."""
+    return x.encode("utf-8", "replace").decode() if isinstance(x, str) else x
+
+
 class Store:
     """One connection to the database (made on first use). Not to be shared by threads."""
 
@@ -88,6 +114,7 @@ class Store:
         self.db = sqlite3.connect(self.path, timeout=BUSY, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA synchronous = NORMAL")  # a killed process loses nothing
+        self.db.execute(f"PRAGMA journal_size_limit = {WAL_LIMIT}")
         if self._version() != VERSION:
             self._create()
 
@@ -107,11 +134,14 @@ class Store:
         with self.write():
             if (v := self._version()) == VERSION:
                 return  # another process made it meanwhile
-            if v:
+            if v > VERSION:
                 raise RuntimeError(f"{self.path} has layout {v}, this code expects {VERSION}")
-            for statement in SCHEMA.split(";\n"):
-                if statement.strip():
-                    self.db.execute(statement)
+            for script in [UPGRADE[k] for k in range(v, VERSION)] if v else [SCHEMA]:
+                for statement in script.split(";\n"):
+                    if statement.strip():
+                        self.db.execute(statement)
+            # which database this is: files derived from it carry the number in their name
+            self.db.execute("INSERT OR IGNORE INTO counters VALUES ('born', ?)", (time.time_ns(),))
             self.db.execute(f"PRAGMA user_version = {VERSION}")
 
     def close(self) -> None:
@@ -144,7 +174,7 @@ class Store:
         with self.write():
             self.db.execute(
                 "INSERT OR IGNORE INTO ideas (hash, created, author, file, code) VALUES (?,?,?,?,?)",
-                (h, now(), author, file, code),
+                (h, now(), clean(author), clean(file), code),
             )
             idea = self.db.execute("SELECT id FROM ideas WHERE hash = ?", (h,)).fetchone()[0]
             return self._queue(author, leak, again, idea=idea)
@@ -157,18 +187,19 @@ class Store:
     def _queue(self, author, leak, again, idea=None, alpha=None) -> int:
         return self.db.execute(
             "INSERT INTO jobs (created, author, idea, alpha, leak, again) VALUES (?,?,?,?,?,?)",
-            (now(), author, idea, alpha, int(leak), int(again)),
+            (now(), clean(author), idea, clean(alpha), int(leak), int(again)),
         ).lastrowid
 
     def claim(self, pid: int) -> dict | None:
         """The oldest waiting job, now this worker's; None when nothing waits."""
-        if not self.db.execute("SELECT 1 FROM jobs WHERE state = 'queued' LIMIT 1").fetchone():
+        waiting = "SELECT * FROM jobs WHERE state = 'queued' AND after <= ? ORDER BY id LIMIT 1"
+        if self.row(waiting, time.time()) is None:
             return None
         with self.write():
-            job = self.row("SELECT * FROM jobs WHERE state = 'queued' ORDER BY id LIMIT 1")
+            t = time.time()
+            job = self.row(waiting, t)
             if job is None:  # another worker was faster
                 return None
-            t = time.time()
             self.db.execute(
                 "UPDATE jobs SET state = 'running', worker = ?, started = ?, error = NULL, "
                 "attempts = attempts + 1 WHERE id = ?", (pid, t, job["id"]),
@@ -179,65 +210,128 @@ class Store:
             )
         return job
 
-    def finish(self, job: int, tests: list[int], error: str | None = None) -> None:
-        """The job's answer is ready: the tests it made (or found), or why there is none."""
+    def loaded(self, job: int, names: list[str]) -> dict[str, int | None]:
+        """The alphas of the job's file still to do, as said at the top; all of ``names`` when
+        the job is new."""
         with self.write():
-            self._finish(job, tests, error)
+            left = self.row("SELECT left FROM jobs WHERE id = ?", job)["left"]
+            if left is None:
+                left = json.dumps(dict.fromkeys(names))
+                self.db.execute("UPDATE jobs SET left = ? WHERE id = ?", (left, job))
+        return json.loads(left)
 
-    def _finish(self, job: int, tests: list[int], error: str | None) -> None:
+    def tested(self, job: int, name: str, test: int, check: bool = False) -> None:
+        """The job's alpha ``name`` has its answer; with ``check`` the look-ahead checks follow."""
+        with self.write():
+            self._tested(job, name, test, check)
+
+    def _tested(self, job: int, name: str, test: int, check: bool) -> None:
+        j = self.job(job)
+        left = json.loads(j["left"] or "{}")
+        left.pop(name, None)
+        if check:
+            left[name] = test
+        tests = j["tests"] + [test] * (test not in j["tests"])
+        self.db.execute("UPDATE jobs SET left = ?, tests = ? WHERE id = ?",
+                        (json.dumps(left), json.dumps(tests), job))  # fmt: skip
+
+    def finish(self, job: int, error: str | None = None) -> None:
+        """Nothing is left to do (``error``: or can be done): the job is done when one of its
+        alphas has a result, else it failed."""
+        with self.write():
+            self._finish(job, error)
+
+    def _finish(self, job: int, error: str | None = None) -> None:
         self.db.execute(
-            "UPDATE jobs SET state = ?, finished = ?, tests = ?, error = ? WHERE id = ?",
-            ("failed" if error else "done", time.time(), json.dumps(tests), error, job),
+            "UPDATE jobs SET finished = ?, error = ?, state = CASE WHEN EXISTS ("
+            "SELECT 1 FROM tests WHERE status = 'ok' AND id IN (SELECT value FROM json_each(jobs.tests))"
+            ") THEN 'done' ELSE 'failed' END WHERE id = ?",
+            (time.time(), clean(error), job),
         )
         self.db.execute(
             "UPDATE workers SET job = NULL, alpha = NULL, stage = 'idle', since = ?, "
             "done = done + 1 WHERE job = ?", (time.time(), job),
         )  # fmt: skip
 
-    def requeue(self, job: int, why: str, blame: bool = False) -> None:
+    def requeue(self, job: int, why: str, blame: bool = False, wait: bool = False) -> None:
         """Back to the queue: its worker ended and the job is not known to be the cause. With
-        ``blame`` it may be, and after ``MAX_ATTEMPTS`` of these it fails after all."""
+        ``blame`` it may be, and after ``MAX_ATTEMPTS`` of these it fails after all; without,
+        only after ``MAX_RETURNS``. ``wait``: not at once, the PC is short of memory."""
         with self.write():
             j = self.row("SELECT * FROM jobs WHERE id = ? AND state = 'running'", job)
             if j is None:
                 return
             if blame and j["attempts"] >= MAX_ATTEMPTS:
-                self._lost(j, None, f"{why} ({j['attempts']} attempts)")
+                self._give_up(j, f"{why} ({j['attempts']} attempts)")
+            elif not blame and j["returns"] >= MAX_RETURNS:
+                self._give_up(j, f"{why} (for the {MAX_RETURNS + 1}th time)")
             else:
-                self.db.execute(
-                    "UPDATE jobs SET state = 'queued', worker = NULL, attempts = ? WHERE id = ?",
-                    (j["attempts"] - (not blame), job),
-                )
+                delay = wait * WAIT * 4 ** (j["attempts"] - 1)
+                self._back(j, delay, attempts=j["attempts"] - (not blame),
+                           returns=j["returns"] + (not blame))  # fmt: skip
+
+    def _back(self, j: dict, delay: float = 0.0, **changes: int) -> None:
+        new = {"state": "queued", "worker": None, "after": time.time() + delay} | changes
+        self.db.execute(f"UPDATE jobs SET {', '.join(f'{k} = ?' for k in new)} WHERE id = ?",
+                        (*new.values(), j["id"]))  # fmt: skip
+        self.db.execute("UPDATE workers SET job = NULL, alpha = NULL, stage = 'idle' WHERE job = ?",
+                        (j["id"],))  # fmt: skip
 
     def lost(self, job: int, alpha: str | None, why: str, stage: str) -> None:
         """The worker was stopped or died at ``stage`` of ``job``: record the alpha it was on as
-        failed. During its look-ahead checks its test is already stored, and stands."""
+        failed (during its look-ahead checks its test is already stored, and stands). The rest
+        of the file goes back to the queue, unless this happened ``MAX_ATTEMPTS`` times."""
         with self.write():
             j = self.row("SELECT * FROM jobs WHERE id = ? AND state = 'running'", job)
-            if j is not None:
-                self._lost(j, alpha, why, stage)
+            if j is None:
+                return
+            left = json.loads(j["left"]) if j["left"] else None
+            if left is None or alpha is None:  # while loading the file
+                self._give_up(j, why)
+                return
+            if alpha in left and (left[alpha] is None or stage.startswith("look-ahead")):
+                self._close(j, alpha, left.pop(alpha), why)
+            if not left:
+                self._finish(job, why)
+            elif j["attempts"] < MAX_ATTEMPTS:
+                self._back(j)
+            else:
+                j["left"] = json.dumps(left)
+                self._give_up(j, f"not tested: workers on this file were stopped or died "
+                                 f"{j['attempts']} times, the last time: {why}")  # fmt: skip
 
-    def _lost(self, j: dict, alpha: str | None, why: str, stage: str = "") -> None:
-        ids = [r["id"] for r in self.rows("SELECT id FROM tests WHERE job = ?", j["id"])]
-        t = stage.startswith("look-ahead") and self.row(
-            "SELECT id, result FROM tests WHERE name = ? AND status = 'ok' AND (job = ? OR idea = ?) "
-            "ORDER BY id DESC LIMIT 1", alpha, j["id"], j["idea"],
-        )  # fmt: skip
-        if t:
-            r = json.loads(t["result"])
-            r["lookahead"]["stopped"] = why
-            self.db.execute("UPDATE tests SET result = ? WHERE id = ?", (json.dumps(r), t["id"]))
-            ids += [t["id"]] if t["id"] not in ids else []
-        else:
-            ids.append(self._failed(j, alpha, why))
-        self._finish(j["id"], ids, why)
+    def _give_up(self, j: dict, why: str) -> None:
+        """Everything the job has left fails because of ``why``."""
+        for name, test in (json.loads(j["left"] or "{}") or {None: None}).items():
+            self._close(j, name, test, why)
+        self._finish(j["id"], why)
+
+    def _close(self, j: dict, name: str | None, test: int | None, why: str) -> None:
+        if test is None:
+            self._failed(j, name, why)
+            return
+        r = json.loads(self.row("SELECT result FROM tests WHERE id = ?", test)["result"])
+        r["lookahead"]["stopped"] = clean(why)
+        self.db.execute("UPDATE tests SET result = ? WHERE id = ?", (json.dumps(r), test))
+        self._tested(j["id"], name, test, check=False)
+
+    def abandon(self, job: int, why: str) -> None:
+        """End a job whose failure cannot even be recorded, so that nobody waits for it."""
+        with self.write():
+            self.db.execute("UPDATE jobs SET state = 'failed', finished = ?, error = ? WHERE id = ?",
+                            (time.time(), clean(why), job))  # fmt: skip
 
     def orphans(self) -> int:
         """Jobs left running by a service that is gone go back to the queue (call it holding
         the service's lock)."""
         jobs = [r["id"] for r in self.rows("SELECT id FROM jobs WHERE state = 'running'")]
         for j in jobs:
-            self.requeue(j, "the service died while it ran", blame=True)
+            why = "the service died while it ran"
+            try:
+                self.requeue(j, why, blame=True)
+            except Exception:  # one bad job must not keep the service from starting
+                log.exception("job %d is given up", j)
+                self.abandon(j, why)
         with self.write():
             self.db.execute("DELETE FROM workers")
         return len(jobs)
@@ -257,16 +351,21 @@ class Store:
 
     def _failed(self, job: dict, alpha: str | None, error: str) -> int:
         idea = self.row("SELECT * FROM ideas WHERE id = ?", job["idea"]) or {"code": "", "file": ""}
-        thesis, data = guard.describe(idea["code"])
-        return self._insert(
+        try:
+            thesis, data = guard.describe(idea["code"])
+        except Exception:  # whatever is wrong with the file: its failure must be recorded
+            thesis = data = ""
+        i = self._insert(
             {"job": job["id"], "idea": job["idea"], "author": job["author"],
              "name": alpha or job["alpha"] or idea["file"] or f"job {job['id']}",
              "source": "library" if job["alpha"] else "lab", "thesis": thesis, "data": data,
              "status": "failed", "error": error, "verdict": "failed"}
         )  # fmt: skip
+        self._tested(job["id"], alpha, i, check=False)
+        return i
 
     def _insert(self, test: dict) -> int:
-        test = {"created": now()} | test
+        test = {"created": now()} | {k: clean(v) for k, v in test.items()}
         i = self.db.execute(
             f"INSERT INTO tests ({', '.join(test)}) VALUES ({', '.join('?' * len(test))})",
             tuple(test.values()),
@@ -278,8 +377,9 @@ class Store:
         )
         return i
 
-    def add_test(self, test: dict, days, gross_h0, gross_best) -> int:
-        """Store a finished test with its daily gross P&L (arrays over ``days``)."""
+    def add_test(self, test: dict, days, gross_h0, gross_best, check: bool = False) -> int:
+        """Store a finished test with its daily gross P&L (arrays over ``days``). ``check``: its
+        look-ahead checks follow."""
         d = days.astype("datetime64[D]").astype("int64").tobytes()
         axis = hashlib.sha1(d).hexdigest()[:12]
         with self.write():
@@ -289,6 +389,8 @@ class Store:
                 "INSERT INTO pnl VALUES (?, ?, ?, ?)",
                 (i, axis, *(x.astype("float32").tobytes() for x in (gross_h0, gross_best))),
             )
+            if self.job(test["job"]):
+                self._tested(test["job"], test["name"], i, check)
         return i
 
     def update_result(self, test: int, result: dict) -> None:
@@ -299,19 +401,20 @@ class Store:
                             (json.dumps(result), v, test))  # fmt: skip
             self.db.execute("UPDATE words SET verdict = ? WHERE rowid = ?", (v, test))
 
-    def pnl(self, days, after: int = 0) -> tuple[list[dict], object]:
+    def pnl(self, days, after: int = 0, limit: int = 1000) -> tuple[list[int], object]:
         """(tests, matrix): the daily gross P&L (float32, one row per test, no smoothing) of
-        the lab's own ideas numbered above ``after``, on the sessions ``days``."""
+        the lab's own ideas numbered above ``after``, on the sessions ``days``; the first
+        ``limit`` of them."""
         import numpy as np
 
         d = days.astype("datetime64[D]").astype("int64").tobytes()
         axis = hashlib.sha1(d).hexdigest()[:12]
         got = self.rows(
-            "SELECT t.id, t.name, t.job, t.config, p.gross_h0 FROM pnl p JOIN tests t ON t.id = p.test "
-            "WHERE p.test > ? AND p.axis = ? AND t.source = 'lab' ORDER BY p.test", after, axis,
+            "SELECT t.id, p.gross_h0 FROM pnl p JOIN tests t ON t.id = p.test WHERE p.test > ? "
+            "AND p.axis = ? AND t.source = 'lab' ORDER BY p.test LIMIT ?", after, axis, limit,
         )  # fmt: skip
-        blob = b"".join(r.pop("gross_h0") for r in got)
-        return got, np.frombuffer(blob, dtype=np.float32).reshape(len(got), len(days))
+        x = np.frombuffer(b"".join(r["gross_h0"] for r in got), dtype=np.float32)
+        return [r["id"] for r in got], x.reshape(len(got), len(days))
 
     def test(self, i: int) -> dict | None:
         """A test with its code and notes; ``result`` decoded."""
@@ -335,26 +438,45 @@ class Store:
             if self.row("SELECT id FROM tests WHERE id = ?", test) is None:
                 raise KeyError(f"no test {test}")
             self.db.execute("INSERT INTO notes (test, created, author, text) VALUES (?,?,?,?)",
-                            (test, now(), author, text))  # fmt: skip
+                            (test, now(), clean(author), clean(text)))  # fmt: skip
             self.db.execute(
-                "UPDATE words SET notes = notes || ' ' || ? WHERE rowid = ?", (text, test)
+                "UPDATE words SET notes = notes || ' ' || ? WHERE rowid = ?", (clean(text), test)
             )
 
     def search(self, text: str, limit: int = 20) -> list[dict]:
         """Tests whose name, thesis, data, notes or verdict hold all the words (word beginnings
         count), best match first; when none holds them all, those that hold some."""
-        words = re.findall(r"\w+", text)
-        if not words:
-            return []
-        for how in (" ", " OR "):
-            q = how.join(f'"{x}"*' for x in words)
-            hit = self.rows(
-                f"SELECT {LINE} FROM words w JOIN tests t ON t.id = w.rowid WHERE words MATCH ? "
-                "ORDER BY bm25(words, 4, 2, 2, 2, 1), t.id DESC LIMIT ?", q, limit,
-            )  # fmt: skip
-            if hit:
+        return self._match(
+            f"SELECT {LINE} FROM words w JOIN tests t ON t.id = w.rowid WHERE words MATCH ? "
+            "ORDER BY bm25(words, 4, 2, 2, 2, 1), t.id DESC LIMIT ?", text, limit,
+        )  # fmt: skip
+
+    def search_library(self, text: str, limit: int = 20) -> list[dict]:
+        """The same among the alphas of the library: their Sharpe is that of 2012-2021."""
+        return self._match(
+            "SELECT NULL id, 'library' source, name, 'library' author, '' created, '' verdict, "
+            "sharpe, NULL t, NULL error, thesis FROM library WHERE library MATCH ? "
+            "ORDER BY bm25(library, 4, 1, 2), name LIMIT ?", text, limit,
+        )  # fmt: skip
+
+    def _match(self, sql: str, text: str, limit: int) -> list[dict]:
+        words = re.findall(r"\w+", clean(text))
+        for how in (" ", " OR ") if words else ():
+            if hit := self.rows(sql, how.join(f'"{x}"*' for x in words), limit):
                 return hit
         return []
+
+    def set_library(self, alphas: list[tuple[str, str, str, float | None]]) -> None:
+        """(name, family, description, Sharpe) of every alpha of the library."""
+        state = int(hashlib.sha1(json.dumps(alphas).encode()).hexdigest()[:12], 16)
+        if self.counter("library_text") != state:
+            with self.write():
+                self.db.execute("DELETE FROM library")
+                self.db.executemany(
+                    "INSERT INTO library (name, family, thesis, sharpe) VALUES (?,?,?,?)",
+                    [tuple(map(clean, x)) for x in alphas],
+                )
+            self.set_counter("library_text", state)
 
     def top(self, family: str = "", data: str = "", limit: int = 20) -> list[dict]:
         """The best tests by gross Sharpe without smoothing, the latest of each
@@ -395,18 +517,32 @@ class Store:
     def register(self, pid: int) -> None:
         with self.write():
             self.db.execute(
-                "INSERT OR REPLACE INTO workers (pid, started, stage, since) VALUES (?,?,'start',?)",
+                "INSERT OR IGNORE INTO workers (pid, started, stage, since) VALUES (?,?,'start',?)",
                 (pid, time.time(), time.time()),
             )
 
     def stage(self, pid: int, stage: str, alpha: str | None = None) -> None:
+        t = time.time()
         with self.write():
-            self.db.execute("UPDATE workers SET stage = ?, alpha = ?, since = ? WHERE pid = ?",
-                            (stage, alpha, time.time(), pid))  # fmt: skip
+            self.db.execute(
+                "INSERT INTO workers (pid, started, stage, alpha, since) VALUES (?,?,?,?,?) "
+                "ON CONFLICT (pid) DO UPDATE SET stage = excluded.stage, alpha = excluded.alpha, "
+                "since = excluded.since", (pid, t, stage, alpha, t),
+            )  # fmt: skip
 
     def service(self) -> dict | None:
-        """The service's own row, with ``alive``; None when it never ran."""
+        """The service's own row, with ``alive``; None when it never ran. A service that waits
+        behind a long write, or that slept with the PC, gives no sign of life but has its lock."""
         s = self.row("SELECT * FROM service")
         if s is not None:
-            s["alive"] = s["state"] != "stopped" and time.time() - s["seen"] < ALIVE
+            s["alive"] = s["state"] != "stopped" and (time.time() - s["seen"] < ALIVE or _locked())
         return s
+
+
+def _locked() -> bool:
+    """Whether a service holds its lock."""
+    with slots._open(slots.LOCK_DIR / LOCK) as fh:
+        if not slots._try_lock(fh):
+            return True
+        slots._unlock(fh)
+        return False
