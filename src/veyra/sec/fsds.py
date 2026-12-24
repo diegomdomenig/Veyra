@@ -22,7 +22,8 @@ use for the CIKs of our securities (``data/clean/sec/security_ciks.parquet``) in
 ``data/raw/sec/fsds/extract/<dataset>/{sub,num,txt}.parquet`` and deletes the zip (it can be
 fetched again). ``manifest.json`` records what is done and the CIK list it was filtered by
 (``cik_lists/``), so a run resumes where it stopped; ``update(grown=True)`` fetches the data
-sets again whose list lacks companies we have now. Bump ``EXTRACT_VERSION`` when the rest of
+sets again whose list lacks companies we have now. A company once kept stays in every later
+download (``wanted_ciks``). Bump ``EXTRACT_VERSION`` when the rest of
 the filter changes. ``build`` turns the extracts into tables in ``data/clean/sec/fsds/`` and
 warns of companies without any row:
 
@@ -245,6 +246,21 @@ def save_cik_list(ciks: list[str]) -> str:
     return key
 
 
+def wanted_ciks() -> list[str]:
+    """The companies a download keeps: ours today and every one an earlier download kept.
+
+    A company that has left the CIK table stays wanted: ``veyra.universe`` reads the SEC's
+    industry code of REITs and funds from the extracts. That code is what took them off our
+    list; a refresh without them would let them back into the universe."""
+    lists = [json.loads(p.read_text()) for p in cik_list_path("x").parent.glob("*.json")]
+    subs = [d / "sub.parquet" for d in extracted()]
+    have = (
+        pl.scan_parquet(subs, extra_columns="ignore").select(pl.col("cik").unique()).collect()
+        if subs else pl.DataFrame({"cik": []}, schema={"cik": pl.String})
+    )["cik"]  # fmt: skip
+    return sorted(set(universe_ciks()).union(*lists, (str(c).zfill(10) for c in have)))
+
+
 def outgrown(manifest: dict, ciks: list[str]) -> list[str]:
     """Finished data sets whose extract may lack rows of ``ciks``: those filtered by a list
     without all of them, and those that record no list (made before 2026-12-23)."""
@@ -307,10 +323,10 @@ def update(
     from veyra.sec.client import SecClient
 
     RAW_DIR.mkdir(parents=True, exist_ok=True)
-    ciks = universe_ciks()
+    ciks = wanted_ciks()
     key = save_cik_list(ciks)
     manifest = _manifest()
-    old = set(outgrown(manifest, ciks)) if grown else set()
+    old = set(outgrown(manifest, universe_ciks())) if grown else set()
     with SecClient(max_rps=MAX_RPS) as client:
         links = list_datasets(client)
         lo = date.fromisoformat(start) if start else date.min
