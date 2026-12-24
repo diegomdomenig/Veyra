@@ -126,6 +126,8 @@ def build_text_edges(kind: str, K: int = 60) -> pl.DataFrame:
         d = (docs.filter((pl.col("known") <= m) & (pl.col("known") > m - timedelta(days=456)))
              .sort("known").unique("cik", keep="last").sort("cik"))  # fmt: skip
         n = d.height
+        if n < 2:  # a month without reports yet: the data end before the calendar
+            continue
         ids = d["doc"].to_numpy()
         rows = np.concatenate([np.full(bounds[i + 1] - bounds[i], r, np.int32)
                                for r, i in enumerate(ids)])  # fmt: skip
