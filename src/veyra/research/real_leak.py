@@ -346,6 +346,18 @@ def _before(col: str, dtype, moment: datetime) -> pl.Expr:
 # --------------------------------------------------------------------------- the cut world
 
 
+def _ciks_of(p: Panel) -> list[set[str]]:
+    """Every CIK each security of the panel has carried (a tracking stock leaves its parent)."""
+    out = [{k} if k else set() for k in p.cik or [None] * p.N]
+    f = config.DATA_DIR / "clean" / "sec" / "security_ciks.parquet"
+    if f.exists():
+        pos = {s: j for j, s in enumerate(p.ids)}
+        for s, k in _SCAN(f).select("security_id", "cik").collect().iter_rows():
+            if s in pos and k:
+                out[pos[s]].add(k)
+    return out
+
+
 def _array_fields() -> tuple[str, ...]:
     return tuple(f.name for f in fields(Panel) if f.name not in ("ids", "cik"))
 
@@ -433,8 +445,9 @@ class World:
         if cut and future_members:
             here = np.asarray(p.member[: self.T]).any(axis=0)
             # the other share classes of a member stay: its market cap counts them
-            own = {k for k, m in zip(p.cik or (), here, strict=False) if m and k}
-            self.gone = ~here & ~np.array([k in own for k in p.cik or [""] * p.N])
+            ciks = _ciks_of(p)
+            own = {k for ks, m in zip(ciks, here, strict=True) if m for k in ks}
+            self.gone = ~here & ~np.array([bool(ks & own) for ks in ciks])
         self.p = CutPanel.__new__(CutPanel)
         self.p.__dict__.update(ids=p.ids, cik=p.cik, _world=self)
         self.ctx = self._context()
