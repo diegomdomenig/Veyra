@@ -50,11 +50,8 @@ def fund_share(p) -> np.ndarray:
         from veyra.research.alphas.rx import _own_build as b
 
         pos, _ = b.load()
-        d = pl.read_parquet(O.ADV_CLASS, columns=["filer_cik", "period", "known",
-                                                  "adviser_type"])  # fmt: skip
-        cls = (d.filter(pl.col("adviser_type").is_not_null()).sort("known")
-               .group_by("filer_cik", "period")
-               .agg((pl.col("adviser_type").last() == "mutual_fund").alias("mf")))  # fmt: skip
+        cls = O.adviser_classes().group_by("filer_cik", "period").agg(
+            (pl.col("adviser_type").last() == "mutual_fund").alias("mf"))  # fmt: skip
         x = pos.join(cls, on=["filer_cik", "period"], how="left").with_columns(
             pl.col("mf").fill_null(False)
         )

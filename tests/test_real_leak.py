@@ -263,6 +263,29 @@ def test_caches_do_not_hide_a_leak_and_nothing_is_written(data, tmp_path, monkey
     assert m._FRAME == {}
 
 
+def test_a_module_first_imported_in_a_world_does_not_keep_it(data, tmp_path, monkeypatch):
+    """Its cache folder was that of the first cut for good: the tables of that cut answered at
+    the next one, and in what the process computed on the full data afterwards."""
+    import veyra.research as pkg
+
+    root, p, ctx = data
+    _module(tmp_path, monkeypatch, root)
+    (tmp_path / "fake_cache.py").rename(tmp_path / "fake_lazy.py")
+    monkeypatch.setattr(pkg, "__path__", [*pkg.__path__, str(tmp_path)])
+
+    def fn(p, c):
+        from veyra.research import fake_lazy
+
+        return _place(p, fake_lazy.as_table(p), "known")
+
+    raw = _place(p, pl.read_parquet(root / "clean/sec/notes.parquet"), "known")
+    assert L.check(Alpha("r2_x", "D", "-", "", fn), p, ctx(), raw=raw, cuts=CUTS) == []
+    m = sys.modules["veyra.research.fake_lazy"]
+    assert root in m.ROOT.parents and pkg.fake_lazy is m
+    monkeypatch.delitem(sys.modules, m.__name__)
+    monkeypatch.delattr(pkg, "fake_lazy")
+
+
 def test_stale_store_is_not_called_a_leak(data, tmp_path, monkeypatch):
     _, p, ctx = data
     clean = lambda p, c: ops.delay(ops.ts_mean(p.ret, 21, 10), 1)  # noqa: E731

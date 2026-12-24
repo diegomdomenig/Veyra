@@ -720,14 +720,16 @@ class World:
         if self.base_ctx._fund is None and self.same_day and self.cut:
             self.base_mcap()
         for _ in range(2):
-            known = {m for m in sys.modules if m.startswith("veyra.")}
-            with _inside(self), np.errstate(all="ignore"), warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                out = np.asarray(fn(self.p, self.ctx))
-            self.ctx._cache.clear()  # the shared arrays are files in the scratch folder
-            new = [m for m in sys.modules if m.startswith("veyra.") and m not in known]
-            if not any(_cache_paths(sys.modules[m]) for m in new):
-                break  # else a module imported on the way named its cache in the data root
+            known = set(sys.modules)
+            try:
+                with _inside(self), np.errstate(all="ignore"), warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    out = np.asarray(fn(self.p, self.ctx))
+            finally:
+                self.ctx._cache.clear()  # the shared arrays are files in the scratch folder
+                new = _import_again(known)
+            if not any(_cache_paths(m) for m in new):
+                break  # else once more: such a module kept no cache of this world's own
         if out.shape != (self.T, self.base.N):
             raise ValueError(f"score shape {out.shape}, panel {(self.T, self.base.N)}")
         return out
@@ -987,6 +989,23 @@ def _modules():
     for name, m in list(sys.modules.items()):
         if name.startswith("veyra.") and name not in (__name__, "veyra.config") and m is not None:
             yield name, m
+
+
+def _import_again(known: set[str]) -> list[types.ModuleType]:
+    """The modules of ours imported since ``known``, inside a world, imported anew outside it.
+    They took their cache folders and readers from that world: kept, they would hand its tables
+    to the next one and to whatever this process computes afterwards."""
+    new = [m for m in sys.modules if m.startswith("veyra.") and m not in known]
+    for name in new:
+        m = sys.modules.pop(name)
+        parent, _, leaf = name.rpartition(".")
+        if getattr(sys.modules.get(parent), leaf, None) is m:
+            delattr(sys.modules[parent], leaf)
+    out = []
+    for name in new:
+        with suppress(Exception):  # then it is imported when it is needed, and dropped again
+            out.append(importlib.import_module(name))
+    return out
 
 
 def _cache_paths(m) -> dict[str, Path]:

@@ -87,6 +87,22 @@ def test_the_ratio_of_a_quarter_is_that_of_its_members(universe):
     assert x["mcap"][0] == pytest.approx(70 / 0.5) and x["mcap_proxy"][0]
 
 
+def test_a_filers_class_is_the_one_public_at_the_snapshot(universe, monkeypatch, tmp_path):
+    """F7, O1: an amendment two years later, under an adviser since reclassified."""
+    from veyra.research.alphas.dx import _fl_own as O
+
+    q = date(2016, 3, 31)
+    pl.DataFrame({
+        "filer_cik": [1, 1, 2], "period": [q] * 3,
+        "known": [date(2016, 5, 10), date(2018, 5, 10), date(2016, 9, 1)],
+        "adviser_type": ["hedge_fund", "mutual_fund", "hedge_fund"],
+        "adv_known": [date(2016, 3, 1)] * 3,
+    }).write_parquet(tmp_path / "adv.parquet")  # fmt: skip
+    monkeypatch.setattr(O, "ADV_CLASS", tmp_path / "adv.parquet")
+    assert O.hf_filers().rows() == [(1, q, True)]
+    assert O.adviser_classes()["adviser_type"].to_list() == ["hedge_fund"]
+
+
 def test_the_quarters_fit_is_that_of_its_members(universe, monkeypatch):
     """O11: returns and flows of later members change neither the fit nor the cut-offs."""
     from veyra.research.alphas.dx import _fl_own as O

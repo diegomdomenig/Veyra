@@ -200,23 +200,35 @@ def lay_quarters(p, df: pl.DataFrame, col: str, max_age: int | None = None) -> n
     return out
 
 
+def adviser_classes(*more: str) -> pl.DataFrame:
+    """(filer_cik, period, known, adviser_type, *more) of the 13F filings matched to a Form ADV
+    and known by their quarter's snapshot, by ``known``. An amendment filed later, sometimes
+    years later under another adviser class, is not public yet when the quarter is used."""
+    d = pl.read_parquet(ADV_CLASS, columns=["filer_cik", "period", "known", "adviser_type", *more])
+    d = d.filter(pl.col("adviser_type").is_not_null()).join(_snapshots(d), on="period")
+    return d.filter(pl.col("known") <= pl.col("snap_")).drop("snap_").sort("known", "adviser_type")
+
+
+def _snapshots(d: pl.DataFrame) -> pl.DataFrame:
+    """(period, snap_): the snapshot session of every quarter in ``d``."""
+    from veyra.links import ownership
+
+    q = d["period"].drop_nulls().unique().to_list()
+    return pl.DataFrame({"period": q, "snap_": [ownership.snapshot_date(x) for x in q]},
+                        schema={"period": d.schema["period"], "snap_": pl.Date})  # fmt: skip
+
+
 def hf_filers() -> pl.DataFrame:
     """(filer_cik, period, hf) for 13F filings matched to a Form ADV: ``hf`` when the
     adviser's latest ADV known at the 13F filing classes it ``hedge_fund``, or
     ``private_fund`` for ADVs from before the form asked about hedge funds (2011-11-05).
-    Per (filer, period) the latest filing's class."""
-    d = pl.read_parquet(ADV_CLASS, columns=["filer_cik", "period", "known", "adviser_type",
-                                            "adv_known"])  # fmt: skip
+    Per (filer, period) the class at the latest filing ``adviser_classes`` gives."""
+    d = adviser_classes("adv_known")
     hf = (pl.col("adviser_type") == "hedge_fund") | (
         (pl.col("adviser_type") == "private_fund")
         & (pl.col("adv_known") < pl.lit(ADV_HF_QUESTION.item()))
     )
-    return (
-        d.filter(pl.col("adviser_type").is_not_null())
-        .sort("known")
-        .group_by("filer_cik", "period")
-        .agg(hf.last().alias("hf"))
-    )
+    return d.group_by("filer_cik", "period").agg(hf.last().alias("hf"))
 
 
 def hf_share(p) -> np.ndarray:
@@ -275,11 +287,8 @@ def seen_by_then(d: pl.DataFrame) -> pl.DataFrame:
     later: whatever compares the securities of a quarter takes these only."""
     from veyra.links import ownership
 
-    q = d["period"].unique().to_list()
-    snap = pl.DataFrame({"period": q, "snap_": [ownership.snapshot_date(x) for x in q]},
-                        schema={"period": d.schema["period"], "snap_": pl.Date})  # fmt: skip
     return (
-        d.join(snap, on="period", how="left")
+        d.join(_snapshots(d), on="period", how="left")
         .join(ownership.member_since(), on="security_id", how="left")
         .with_columns((pl.col("since") < pl.col("snap_")).fill_null(False).alias("seen"))
         .drop("since", "snap_")
