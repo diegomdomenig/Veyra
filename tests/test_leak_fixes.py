@@ -223,3 +223,62 @@ def test_a_session_has_enough_live_names_by_the_members_alone():
             X._carry23(ev, ev, 2, 0, univ=univ)[0],
         ]
         assert [int(np.isfinite(g[1]).sum()) for g in got] == [live] * 4
+
+
+def test_a_filers_book_holds_only_stocks_that_are_members_by_then(monkeypatch):
+    """OW1's skill, OW23's flows and OW46's book returns: nothing changes when the prices of
+    two stocks that join only later are taken away."""
+    import dataclasses
+
+    from veyra.research import leak
+    from veyra.research.alphas.base import Ctx
+    from veyra.research.alphas.r2 import institutional_holdings as H
+
+    p, snap, fund = leak.synthetic(T=500, N=40, seed=1)
+    member = p.member.copy()
+    member[:480, :2] = False
+    p = dataclasses.replace(p, member=member, primary=member.copy())
+
+    def rows(q, last):
+        rng = np.random.default_rng(q.toordinal())
+        t = pl.DataFrame({"filer": np.repeat(np.arange(30), 40), "sid": p.ids * 30,
+                          "shares": rng.uniform(1e3, 1e5, 1200), "value": np.ones(1200)})  # fmt: skip
+        t = t.filter(pl.Series(rng.random(1200) < 0.6) | pl.col("sid").is_in(p.ids[:2]))
+        return t.with_columns(known=pl.lit(H._ow1_snapshot(q)), accession=pl.lit("a"))
+
+    adv = pl.DataFrame({"accession": ["a"], "hf": [True], "mf": [False], "raum": [1e9],
+                        "hf_share": [1.0], "era": [False]})  # fmt: skip
+    monkeypatch.setattr(H, "_ow1_rows", rows)
+    monkeypatch.setattr(H, "_ow23_rows", rows)
+    monkeypatch.setattr(H, "_ow46_rows", lambda q, last: (rows(q, last), rows(q, last).group_by(
+        "filer", "known", "accession").agg(npos=pl.len(), aum13=pl.lit(1e8))))  # fmt: skip
+    monkeypatch.setattr(H, "_ow23_adv", lambda last: adv.select("accession", "hf", "mf"))
+    monkeypatch.setattr(H, "_ow46_adv", lambda last: adv)
+    out = []
+    for gone in (False, True):
+        x = {}
+        for k in ("close", "ret", "logp", "dv"):
+            x[k] = np.array(getattr(p, k))
+            if gone:
+                x[k][:, :2] = np.nan
+        q = dataclasses.replace(p, **x)
+        cap = fund["mcap"].copy()
+        cap[:, :2] = np.nan if gone else cap[:, :2]
+        c = Ctx(q, fund={**fund, "mcap": cap}, snapshot=snap)
+        for memo in (H._OW1_MEMO, H._OW23_MEMO, H._OW46_MEMO):
+            memo.clear()
+        fil = [f for f in H._ow23_base(q, c).fil if f is not None]
+        out.append((
+            H._ow1_base(q, c).rt.sort("filer", "j"),
+            pl.concat(fil).sort("filer", "j"),
+            H._ow46_hp(q, c, g="one")[:, 2:],
+        ))  # fmt: skip
+    (rt, fil, hp), (rt2, fil2, hp2) = out
+    for a, b, cols in ((rt, rt2, ("rt", "rb")), (fil, fil2, ("fl", "aum0", "sellfrac"))):
+        assert a.height == b.height > 0 and a[cols[0]].is_finite().any()
+        for k in cols:
+            np.testing.assert_allclose(a[k].to_numpy(), b[k].to_numpy(), rtol=1e-9)
+    assert np.isfinite(hp).sum() > 1000
+    np.testing.assert_allclose(hp, hp2, rtol=1e-9)
+    for memo in (H._OW1_MEMO, H._OW23_MEMO, H._OW46_MEMO):
+        memo.clear()

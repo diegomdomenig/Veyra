@@ -628,3 +628,169 @@ def test_default_cuts_are_in_the_research_years(data):
             "datetime64[M]"
         )
     assert all(0 < c < T - 1 for c in L.default_cuts(p))
+
+
+# ---- faults the second audit of the lab found
+
+
+def test_the_world_keeps_the_class_of_the_context(data):
+    """The lab's context stores an idea's arrays under names of its own."""
+
+    class Mine(Ctx):
+        pass
+
+    _, p, ctx = data
+    b = ctx()
+    w = L.World(p, Mine(p, fund=b._fund, snapshot=b._snapshot), 220, True)
+    assert type(w.ctx) is Mine and w.ctx.p is w.p
+    w.close()
+
+
+def test_a_cut_lies_inside_the_week_month_and_quarter(data):
+    _, p, ctx = data
+    dates = leak.sessions("2010-01-04", 3500)
+    q = types.SimpleNamespace(dates=dates, T=len(dates), index=lambda d: int(
+        np.searchsorted(dates, np.datetime64(d), side="right")) - 1)  # fmt: skip
+
+    def week(d):
+        return (d.astype("datetime64[D]").astype(int) + 3) // 7
+
+    for seed in range(20):
+        c = L.default_cuts(q, seed)[1]
+        assert week(dates[c + 2]) == week(dates[c]) == week(dates[c - 1])
+        assert len({dates[k].astype("datetime64[M]") for k in (c - 3, c, c + 3)}) == 1
+    # the sum of a calendar period on every day of the period
+    d = p.dates.astype("datetime64[D]")
+    for k in (week(d), d.astype("datetime64[M]").astype(int)):
+
+        def f(p, c, k=k):
+            g = k[: p.T] - k[0]
+            s = np.zeros((g.max() + 1, p.N))
+            np.add.at(s, g, np.nan_to_num(p.ret))
+            return s[g]
+
+        got = L.check(Alpha("dx_x", "D", "-", "", f), p, ctx())
+        assert [x.kind for x in got if x.kind == L.LOOK_AHEAD]
+
+
+def _cut(data, rel, frame, **kw):
+    w = _world(data, **kw)
+    try:
+        return w.cut_table(frame.lazy(), rel).collect()
+    finally:
+        w.close()
+
+
+def test_accession_numbers_of_later_filings_are_gone(data):
+    root, p, _ = data
+    day = p.dates[220].astype("datetime64[D]").item()
+    f = root / "clean/sec/filings.parquet"
+    pl.DataFrame({
+        "accn": ["0-11-1", "0-11-2"], "filed": [day - timedelta(days=5), day + timedelta(days=5)],
+        "accepted": [datetime(2011, 1, 3, tzinfo=UTC), None],
+    }, schema_overrides={"accepted": pl.Datetime("us", "UTC")}).write_parquet(f)  # fmt: skip
+    try:
+        ciks = pl.DataFrame({"accn": ["0-11-1", "0-11-2"], "cik": ["1", "1"]})
+        got = _cut(data, "clean/sec/filing_ciks.parquet", ciks)
+    finally:
+        f.unlink()
+    assert got["accn"].to_list() == ["0-11-1"]
+
+
+def test_eps_in_the_share_basis_of_a_later_split(data):
+    """The split after c is not in the values, and what does not depend on it stays: the
+    surprise in percent, growth between two releases, the EPS of the day of the release."""
+    _, p, _ = data
+    day = p.dates[220].astype("datetime64[D]").item()
+    before = [day - timedelta(days=k) for k in (200, 100, 10)]
+    f = pl.DataFrame({
+        "benzinga_id": ["a", "b", "c", "d", "e"], "security_id": ["S1"] * 4 + ["S2"],
+        "date": [*before, day + timedelta(days=30), before[0]],
+        "known_best": [*before, day + timedelta(days=30), before[0]],
+        # a 2:1 split between the first two releases, a 4:1 split after c
+        "split_after": [8.0, 4.0, 4.0, 1.0, 1.0], "actual_eps": [0.1, 0.2, 0.3, 0.4, 1.0],
+        "estimated_eps": [0.1, 0.1, 0.1, 0.1, 0.9], "split_source": ["sec"] * 5,
+        "sec_eps": [1.0] * 5,
+        "last_updated": [datetime(2030, 1, 1, tzinfo=UTC), datetime(2011, 1, 5, tzinfo=UTC)] * 2
+        + [None], "updated_after_days": [6000, 3] * 2 + [None],
+    })  # fmt: skip
+    got = _cut(data, "clean/benzinga/earnings.parquet", f)
+    assert got["benzinga_id"].to_list() == ["a", "b", "c", "e"]
+    assert got["split_after"].to_list() == [2.0, 1.0, 1.0, 1.0]
+    assert got["actual_eps"].to_list() == pytest.approx([0.4, 0.8, 1.2, 1.0])
+    raw = got["actual_eps"] * got["split_after"]
+    assert raw.to_list() == pytest.approx([0.8, 0.8, 1.2, 1.0])
+    assert got["split_source"].null_count() == got["sec_eps"].null_count() == 4
+    # an edit of 2030 has not happened: the row was not touched since its release
+    assert got["updated_after_days"].to_list() == [200, 3, 10, None]
+    assert got["last_updated"][0].date() == day and got["last_updated"][1].year == 2011
+
+
+def test_split_adjusted_dividends_and_later_dividends(data):
+    f = pl.DataFrame({
+        "id": ["1", "2", "3"], "ticker": ["S"] * 3, "cash_amount": [4.0, 4.0, 1.0],
+        "ex_dividend_date": ["2011-02-01", "2011-05-02", "2020-02-03"],
+        "declaration_date": ["2011-01-05", "2011-04-05", "2020-01-05"],
+        "split_adjusted_cash_amount": [0.5, 1.0, 1.0],
+        "historical_adjustment_factor": [0.5, 0.6, 0.7],
+    })  # fmt: skip
+    got = _cut(data, "raw/dividends.parquet", f)
+    assert got["split_adjusted_cash_amount"].to_list() == [2.0, 4.0]
+    assert got["historical_adjustment_factor"].null_count() == 2
+
+
+def test_identity_tables_do_not_tell_how_long_a_stock_lives(data):
+    root, p, _ = data
+    day = p.dates[220].astype("datetime64[D]").item()
+    ago, soon = day - timedelta(days=100), day + timedelta(days=100)
+    end = day + timedelta(days=900)
+    tm = root / "clean/ticker_map.parquet"
+    pl.DataFrame({"security_id": ["S1", "S1", "S2"], "ticker": ["A", "B", "C"],
+                  "start_date": [ago, soon, soon]}).write_parquet(tm)  # fmt: skip
+    try:
+        m = _cut(data, "clean/security_master.parquet", pl.DataFrame({
+            "security_id": ["S1", "S2"], "tickers": [["A", "B"], ["C"]], "n_bars": [9, 9],
+            "first_date": [ago, soon], "last_date": [end, end]}))  # fmt: skip
+    finally:
+        tm.unlink()
+    assert m["tickers"].to_list() == [["A"], ["C"]] and m["n_bars"].null_count() == 2
+    assert m["last_date"].to_list() == [day, end]  # a span that starts later stays whole
+    c = _cut(data, "clean/sec/security_ciks.parquet", pl.DataFrame({
+        "security_id": ["S1", "S2", "S3"], "cik": ["1", "2", "3"], "months": [9, 9, 9],
+        "first": [ago, soon, ago], "last": [end] * 3, "filer_since": [None, None, soon]}))  # fmt: skip
+    assert c["last"].to_list() == [day, end, end] and c["months"].null_count() == 3
+
+
+def test_opening_values_are_known_by_1530(data):
+    w = _world(data)
+    f = pl.LazyFrame({"security_id": ["S1"], "session_date": [w.day], "pre_volume": [5.0],
+                      "daily_open": [10.0], "daily_high": [11.0], "post_volume": [3.0]})  # fmt: skip
+    got = w.cut_table(f, "clean/intraday/daily_features.parquet").collect()
+    assert got["pre_volume"][0] == 5.0 and got["daily_open"][0] == 10.0
+    assert got["daily_high"][0] != 11.0 and got["post_volume"][0] != 3.0
+    w.close()
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_a_tiny_leak_on_a_flat_score_counts_and_rounding_does_not(dtype):
+    rng = np.random.default_rng(0)
+    x = rng.normal(0, 0.02, (40, 500))
+    cells = np.ones(x.shape, dtype=bool)
+    y = x.copy()
+    y[-1] = 0  # tomorrow's return is not there
+    size = 1e-6 if dtype is np.float64 else 1e-5  # (float32 near 1 has steps of 1e-7)
+    for level, scale in ((1.0, size), (1000.0, 1000 * size), (0.0, 1e-15)):
+        a, b = (dtype(level + scale * v) for v in (x, y))
+        d = L.compare(a, b, cells)
+        assert d is not None and d.rows.tolist() == [39] and d.cells > 200
+        assert L.compare(a, a.copy(), cells) is None
+    # the same numbers summed in another order
+    eps = np.finfo(dtype).eps
+    for level in (0.0, 1.0, 5.0):
+        a = dtype(level + x / 0.02)
+        b = dtype(a * (1 + eps * rng.integers(-1, 2, x.shape)))
+        assert L.compare(a, b, cells) is None
+    # a session on which everything cancels to zero, but for the last digits
+    a, b = dtype(x / 0.02), dtype(x / 0.02)
+    a[5], b[5] = eps * rng.normal(0, 1, 500), eps * rng.normal(0, 1, 500)
+    assert L.compare(a, b, cells) is None

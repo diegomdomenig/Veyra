@@ -77,7 +77,9 @@ def _ow1_quarter_ends(last: date) -> list[date]:
 
 def _members_by(p, snap: date) -> np.ndarray:
     """Which columns had been universe members by the snapshot: a quarter's ratio of 13F value to
-    market cap is the median over these, not over who joins the universe later."""
+    market cap is the median over these, not over who joins the universe later. So are the sums
+    over a filer's book (its skill, flow and return): the stocks that join later have often
+    risen, and holding them is no skill anybody could see yet."""
     r = np.searchsorted(p.dates.astype("datetime64[D]"), np.datetime64(snap), side="right")
     return np.asarray(p.member[:r]).any(axis=0)
 
@@ -292,7 +294,7 @@ def _ow1_base(p, c: Ctx, last: date | None = None) -> _Ow1Base:
         # trade-portfolio and book returns over S(q)+1 .. S(q+1) (S8)
         if j + 1 < len(qs) and snap_row[j + 1] < T and snap_row[j] < T and tr_f.size:
             arq = car_at[int(snap_row[j + 1])] - car_at[int(snap_row[j])]
-            okc = np.isfinite(arq)
+            okc = np.isfinite(arq) & _members_by(p, snaps[j])
             arq = np.where(okc, arq, 0.0)
             pos = mat.copy()
             pos.data = np.where(okc[pos.indices], np.maximum(pos.data, 0.0), 0.0)
@@ -918,6 +920,10 @@ def _ow23_base(p, c: Ctx) -> _Ow23Base:
             held = (sp > 0) & okq & np.isfinite(clp) & (clp > 0)
             use = held | ((sp == 0) & okq)
             tval = np.where(use, (sh - spa) * np.where(okq, clq, 0.0), 0.0)
+            traded = use & (tval != 0)
+            # the filer's book: stocks that are members by S(q) (``_members_by``)
+            seen = _members_by(p, snaps[j])[cc]
+            held, use = held & seen, use & seen
             nf = ff.size
 
             def cnt(x, w=None, fi=fi, nf=nf):
@@ -932,7 +938,7 @@ def _ow23_base(p, c: Ctx) -> _Ow23Base:
             nexit = cnt((held & (sh == 0)).astype(np.float64))
             nq = cnt((use & (sh > 0)).astype(np.float64))
             nbuy = cnt((use & (sh > spa * (1 + _OW23_TOL))).astype(np.float64))
-            tsum = cnt(tval)
+            tsum = cnt(use, tval)
             with np.errstate(invalid="ignore", divide="ignore"):
                 fl = np.clip(np.where(aum0 > 0, tsum / aum0, np.nan), -_OW23_FLW, _OW23_FLW)
                 fil = (
@@ -956,8 +962,7 @@ def _ow23_base(p, c: Ctx) -> _Ow23Base:
                     .with_columns(pl.col("hf").fill_null(False), pl.col("mf").fill_null(False))
                     .drop("accession")
                 )
-            keep = use & (tval != 0)
-            mat = sparse.csr_matrix((tval[keep], (fi[keep], cc[keep])), shape=(nf, N))
+            mat = sparse.csr_matrix((tval[traded], (fi[traded], cc[traded])), shape=(nf, N))
             mat.sum_duplicates()
         fils.append(fil)
         trs.append(mat)
@@ -2062,13 +2067,15 @@ class _Ow46Base:
       quarter's HF filers known by S(q-1); NaN without a LEV);
     - ``V[j]``: (filers, N) CSR of position values at the quarter-end close (panel names);
     - ``mc[j]``: (N,) market cap at the quarter end (OW1's 13F fallback);
-    - ``snap_row[j]``: row of S(q_j) (T when after the panel)."""
+    - ``snap_row[j]``: row of S(q_j) (T when after the panel);
+    - ``seen[j]``: (N,) members by S(q_j), the stocks of a book's return (``_members_by``)."""
 
     qs: list[date]
     fil: list
     V: list
     mc: list
     snap_row: np.ndarray
+    seen: list
 
 
 def _ow46_base(p, c: Ctx) -> _Ow46Base:
@@ -2202,7 +2209,7 @@ def _ow46_base(p, c: Ctx) -> _Ow46Base:
         f = f.join(nxt, on=["filer", "j"], how="left").sort("filer")
         e = np.minimum(f["a_next"].to_numpy(), age_end[j])
         fils[j] = f.with_columns(pl.Series("e", np.minimum(e, T))).drop("a_next")
-    base = _Ow46Base(qs, fils, Vs, mcs, snap_row)
+    base = _Ow46Base(qs, fils, Vs, mcs, snap_row, [_members_by(p, x) for x in snaps])
     _OW46_MEMO[key] = base
     return base
 
@@ -2277,8 +2284,9 @@ def _ow46_hp(p, c: Ctx, *, grp: str = "hf", g: str = "lev", w: int = 10,
             continue
         V = b.V[j][np.flatnonzero(keep)]
         gw, a, e = gw[keep], a[keep], e[keep]
-        tot = np.asarray(V.sum(axis=1)).ravel()
-        W = (sparse.diags(np.where(tot > 0, 1.0 / np.where(tot > 0, tot, 1.0), 0.0)) @ V).tocsr()
+        book = (V @ sparse.diags(b.seen[j].astype(np.float64))).tocsr()
+        tot = np.asarray(book.sum(axis=1)).ravel()
+        W = (sparse.diags(np.where(tot > 0, 1.0 / np.where(tot > 0, tot, 1.0), 0.0)) @ book).tocsr()
         mc = b.mc[j]
         inv = np.where(np.isfinite(mc) & (mc > 0), 1.0 / np.where(mc > 0, mc, 1.0), 0.0)
         Own = (V @ sparse.diags(inv)).tocsr()

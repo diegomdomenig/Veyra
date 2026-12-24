@@ -99,7 +99,7 @@ AlphaFn = Callable[[Panel, Ctx], np.ndarray]
 
 MOVE = 0.15  # row c's close moves by up to exp(+-MOVE)
 PAD = 25  # empty sessions kept after c: "the next session", "the last session of the month"
-RTOL = 1e-5  # differences below RTOL x the row's typical score are rounding
+RTOL = 1e-5  # differences below RTOL x the row's spread are rounding
 FEW_CHANGES = 20  # a cut on whose session fewer scores change is replaced by a busier one
 KEEP_WORLDS = 4  # worlds kept between calls (their caches are files in the scratch folder)
 
@@ -123,19 +123,27 @@ class Rule:
     - ``static``: not cut (``why`` says what it is).
 
     ``blank``: columns that hold today's value, not the value of the day: emptied. ``clip``:
-    end dates that move with time: at most c. ``later``: (column, date column, days): emptied
-    unless that date plus ``days`` is on or before c."""
+    end dates that move with time: at most c; a span (``start``: the columns of its beginning)
+    that begins after c stays as it is. ``later``: (column, date column, days): emptied unless
+    that date plus ``days`` is on or before c. ``basis``: values in the share basis of today
+    (``World._<basis>_as_of_c``). ``edited``: (time of the last edit, days until it, date): a later
+    edit has not happened yet."""
 
     kind: str
     col: str = ""
     parent: str = ""
     blank: tuple[str, ...] = ()
     clip: tuple[str, ...] = ()
+    start: tuple[str, ...] = ()
     later: tuple[tuple[str, str, int], ...] = ()
+    basis: str = ""
+    edited: tuple[str, ...] = ()
     why: str = ""
 
 
 _ID = "identity map, fitted on the whole history"
+_CUSIPS = Rule("static", clip=("to_period",), start=("from_period",),
+               blank=("n_quarters", "n_ok", "n_both", "value"), why=_ID)  # fmt: skip
 # First match wins; patterns are relative to the data root. A table that is not here is cut on
 # its ``known`` or ``avail`` column.
 RULES: list[tuple[str, Rule]] = [
@@ -146,23 +154,35 @@ RULES: list[tuple[str, Rule]] = [
     ("clean/intraday/daily_features.parquet", Rule("session", "session_date")),
     ("clean/intraday/parts/*/*.parquet", Rule("session", "session_date")),
     ("clean/intraday/trades/parts*/*/*.parquet", Rule("session", "session_date")),
-    ("raw/dividends.parquet", Rule("dividends")),
+    ("raw/dividends.parquet", Rule("dividends", blank=("historical_adjustment_factor",),
+                                    basis="dividends")),
     # identities and calendars
-    ("clean/security_master.parquet", Rule("static", clip=("last_date",), why=_ID)),
-    ("clean/ticker_map.parquet", Rule("static", clip=("end_date",), why=_ID)),
-    ("clean/sec/security_ciks.parquet", Rule("static", why=_ID)),
-    ("clean/sec/filing_ciks.parquet", Rule("static", why="accession to CIK")),
-    ("clean/sec/cusip_map.parquet", Rule("static", why=_ID)),
-    ("clean/sec/13f_text/cusip_map_text.parquet", Rule("static", why=_ID)),
-    ("clean/sec/adv/adv_13f_map.parquet", Rule("static", why=_ID)),
-    ("clean/sec/adv/adv_ciks.parquet", Rule("static", why=_ID)),
+    ("clean/security_master.parquet",
+     Rule("static", clip=("last_date",), start=("first_date",), blank=("n_bars",),
+          basis="tickers", why=_ID)),
+    ("clean/ticker_map.parquet",
+     Rule("static", clip=("end_date",), start=("start_date",), blank=("n_bars", "n_obs"),
+          why=_ID)),
+    # (a CIK that files only later belongs to the time after its first filing)
+    ("clean/sec/security_ciks.parquet",
+     Rule("static", clip=("last",), start=("first", "filer_since"), blank=("months",), why=_ID)),
+    ("clean/sec/filing_ciks.parquet", Rule("via", "accn", parent="clean/sec/filings.parquet")),
+    ("clean/sec/cusip_map.parquet", _CUSIPS),
+    ("clean/sec/13f_text/cusip_map_text.parquet", _CUSIPS),
+    ("clean/sec/adv/adv_13f_map.parquet", Rule("static", blank=("n_13f_filings",), why=_ID)),
+    ("clean/sec/adv/adv_ciks.parquet",
+     Rule("static", clip=("last",), start=("first",), blank=("n",), why=_ID)),
     ("clean/links/gvkey_bridge.parquet", Rule("static", why=_ID)),
     ("clean/links/customer_matches.parquet", Rule("static", why="customer name to security")),
-    ("clean/alt/gov/name_index.parquet", Rule("static", why=_ID)),
-    ("clean/alt/wikipedia/article_map.parquet", Rule("static", why=_ID)),
+    ("clean/alt/gov/name_index.parquet",
+     Rule("static", clip=("last",), start=("first",), why=_ID)),
+    ("clean/alt/wikipedia/article_map.parquet",
+     Rule("static", clip=("valid_to",), start=("valid_from",), why=_ID)),
     ("clean/alt/patents/cpc_titles.parquet", Rule("static", why="names of patent classes")),
     ("clean/alt/patents/wipo_field_titles.parquet", Rule("static", why="names of fields")),
-    ("clean/macro/series.parquet", Rule("static", why="list of series")),
+    ("clean/macro/series.parquet",
+     Rule("static", blank=("observation_end", "last_updated", "n_vintages"),
+          why="list of series")),
     ("clean/macro/releases.parquet", Rule("static", why="release calendar, published ahead")),
     ("clean/macro/fomc.parquet", Rule("fomc")),
     ("clean/sec/events_russell.parquet", Rule("static", why="calendar, published ahead")),
@@ -203,8 +223,15 @@ RULES: list[tuple[str, Rule]] = [
           later=(("xi_nominal", "xi_known", 0), ("xi_real", "xi_known", 0)))),
     ("clean/alt/patents/weekly.parquet",
      Rule("known", "known", later=(("xi_nominal", "xi_known", 0), ("xi_real", "xi_known", 0)))),
-    # Benzinga: ``known_best`` corrects ``known`` with the SEC's acceptance time
-    ("clean/benzinga/earnings.parquet", Rule("known", "known_best")),
+    # Benzinga: ``known_best`` corrects ``known`` with the SEC's acceptance time. EPS is in the
+    # share basis of a later day (``split_after``); ``sec_eps`` comes with the 10-Q, undated
+    ("clean/benzinga/earnings.parquet",
+     Rule("known", "known_best", blank=("sec_eps", "split_source"), basis="eps",
+          edited=("last_updated", "updated_after_days", "date"),
+          later=tuple((k, "sec_known", 0) for k in (
+              "sec_accepted", "sec_gap_days", "sec_same_day", "sec_session_agree",
+              "sec_known_agree", "sec_minus_bz_minutes", "sec_known")))),
+    ("clean/benzinga/news.parquet", Rule("known", "known", edited=("last_updated",))),
     ("clean/benzinga/news_body/*.parquet",
      Rule("via", "id", parent="clean/benzinga/news.parquet")),
     ("clean/links/mcap_quarter_end.parquet", Rule("known", "period")),
@@ -242,7 +269,7 @@ SESSION_ARRAYS = (
 # that include trading after the close (not known at the close either)
 _BY_1530 = re.compile(
     r"1530|first30|^open|^r_on|official_open|^split|^dividend$|_e$|^r_cut$|^r_pre_cut$|^vs_"
-    r"|^vhhi$|^range_cut$|^clv_cut$|_pre$"
+    r"|^vhhi$|^range_cut$|^clv_cut$|_pre$|^pre_volume$|^daily_open$|^listing_exchange$"
 )
 _CLOSE = re.compile(r"close(?!.*(volume|share|time|source))")
 _AFTER = re.compile(r"post|_all$")
@@ -522,7 +549,8 @@ class World:
                 for k, v in b._fund.items()
             }  # fmt: skip
         snap = _Snap(self, b._snapshot)
-        return Ctx(self.p, b.start_row, fund=fund, persist=b._persist, snapshot=snap)
+        # of the same class: the lab's keeps what an idea stores under a name apart from others'
+        return type(b)(self.p, b.start_row, fund=fund, persist=b._persist, snapshot=snap)
 
     # ---- tables
     def early(self) -> pl.Series:
@@ -648,13 +676,83 @@ class World:
             lf = lf.with_columns(self._moved_columns(schema, r))
         elif k != "static":
             raise ValueError(f"unknown rule {k!r} for {rel}")
+        if r.basis:
+            lf = getattr(self, f"_{r.basis}_as_of_c")(lf)
+        begun = pl.max_horizontal([pl.col(b) for b in r.start if b in schema.names()] or [d]) <= d
+        begun = begun.fill_null(True)
         out = [pl.lit(None, dtype=schema[b]).alias(b) for b in r.blank if b in schema.names()]
-        out += [pl.when(pl.col(b) > d).then(d).otherwise(pl.col(b)).alias(b) for b in r.clip]
+        out += [pl.when(begun & (pl.col(b) > d)).then(d).otherwise(pl.col(b)).alias(b)
+                for b in r.clip if b in schema.names()]  # fmt: skip
+        out += self._unedited(schema, r)
         out += [pl.when(pl.col(w) + pl.duration(days=n) <= d).then(pl.col(b)).alias(b)
                 for b, w, n in r.later if b in schema.names()]  # fmt: skip
         if "active" in schema.names() and "last_date" in r.clip:
             out.append((pl.col("active") | (pl.col("last_date") > d)).alias("active"))
         return lf.with_columns(out) if out else lf
+
+    def _unedited(self, schema, r: Rule) -> list[pl.Expr]:
+        """The time of the last edit: one after c lies in the future, just after the decision."""
+        if not r.edited or r.edited[0] not in schema.names():
+            return []
+        col, *days = r.edited
+        after = cutoff_utc(self.day) + timedelta(minutes=1)
+        zone = getattr(schema[col], "time_zone", None)
+        lit = pl.lit(after.replace(tzinfo=None)).cast(pl.Datetime("us"))
+        if zone:
+            lit = lit.dt.replace_time_zone("UTC").dt.convert_time_zone(zone)
+        late = ~_before(col, schema[col], after).fill_null(True)
+        out = [pl.when(late).then(lit.cast(schema[col])).otherwise(pl.col(col)).alias(col)]
+        if days and days[0] in schema.names():
+            n, since = days
+            so_far = (pl.lit(self.day) - pl.col(since)).dt.total_days().cast(schema[n])
+            out.append(pl.when(late).then(so_far).otherwise(pl.col(n)).alias(n))
+        return out
+
+    # ---- values in the share basis of today
+    def _eps_as_of_c(self, lf: pl.LazyFrame) -> pl.LazyFrame:
+        """Benzinga's EPS in the share basis of c: a stock's rows are divided by the splits its
+        last release known at c still had before it. One factor per stock, so a surprise or a
+        growth rate stays what it is, and ``split_after`` x EPS stays the EPS of the day."""
+        names = lf.collect_schema().names()
+        if "split_after" not in names:
+            return lf
+        k = (pl.col("split_after").sort_by("known_best", "benzinga_id").last()
+             .over("security_id").fill_null(1.0))  # fmt: skip
+        eps = [c for c in ("actual_eps", "estimated_eps", "previous_eps", "eps_surprise")
+               if c in names]  # fmt: skip
+        return lf.with_columns(pl.col("split_after") / k, *[pl.col(c) * k for c in eps])
+
+    def _dividends_as_of_c(self, lf: pl.LazyFrame) -> pl.LazyFrame:
+        """Split-adjusted dividends in the share basis of a ticker's last one known at c."""
+        adj, cash = pl.col("split_adjusted_cash_amount"), pl.col("cash_amount")
+        if not {"split_adjusted_cash_amount", "cash_amount"} <= set(lf.collect_schema().names()):
+            return lf
+        k = (cash / adj).sort_by("ex_dividend_date", "id").last().over("ticker")
+        return lf.with_columns(adj * pl.when(k.is_finite()).then(k).otherwise(1.0))
+
+    def _tickers_as_of_c(self, lf: pl.LazyFrame) -> pl.LazyFrame:
+        """``tickers`` of the security master: those a security had by c (all of them for one
+        that starts later)."""
+        f = config.DATA_DIR / "clean" / "ticker_map.parquet"
+        if "tickers" not in lf.collect_schema().names() or not f.exists():
+            return lf
+        m = _SCAN(f).select("security_id", "ticker", "start_date").collect()
+        later = (
+            m.filter(pl.col("start_date").min().over("security_id") <= self.day)
+            .group_by("security_id", "ticker").agg(pl.col("start_date").min())
+            .filter(pl.col("start_date") > self.day)
+            .group_by("security_id").agg(pl.col("ticker").alias("_later"))
+        )  # fmt: skip
+        order = lf.collect_schema().names()
+        return (
+            lf.join(later.lazy(), on="security_id", how="left", maintain_order="left")
+            .with_columns(
+                pl.when(pl.col("_later").is_not_null())
+                .then(pl.col("tickers").list.set_difference(pl.col("_later")))
+                .otherwise(pl.col("tickers")).alias("tickers")
+            )
+            .select(order)
+        )  # fmt: skip
 
     def _moved_columns(self, schema, r: Rule) -> list[pl.Expr]:
         """Row c of a daily or intraday table: what is not known yet, moved as in the panel."""
@@ -1188,9 +1286,11 @@ def _stored(orig, p: Panel, name: str) -> np.ndarray | None:
 def default_cuts(p: Panel, seed: int = 0) -> list[int]:
     """Two sessions of 2012-2021 on which much becomes known: the last session of a January,
     April, July or October (a month end, a universe formation and the earnings season) of the
-    first half, and a random session of the second or third week of the month after (10-Q
-    and 13F filings, no month end) of the second half. The later one costs more: the alpha
-    runs on every session before it."""
+    first half, and a random session inside a calendar week, month, quarter and year
+    (:func:`_mid_week`; the second or third week of a February, May, August or November: 10-Q and
+    13F filings) of the second half: a table summed over a calendar period and laid on every
+    day of the period shows only when the period goes on after the cut. The later one costs
+    more: the alpha runs on every session before it."""
     rng = np.random.default_rng(seed)
     lo, hi = P.IS_START, P.EX_END
     d = p.dates.astype("datetime64[D]")
@@ -1201,14 +1301,36 @@ def default_cuts(p: Panel, seed: int = 0) -> list[int]:
     dom = (d - m.astype("datetime64[D]")).astype(int) + 1
     last = np.r_[m[1:] != m[:-1], True]
     a = np.flatnonzero(ok & last & np.isin(month, (1, 4, 7, 10)) & (d < mid))
-    b = np.flatnonzero(ok & (dom >= 8) & (dom <= 16) & np.isin(month, (2, 5, 8, 11)) & (d >= mid))
+    b = np.flatnonzero(ok & (dom >= 8) & (dom <= 16) & np.isin(month, (2, 5, 8, 11)) & (d >= mid)
+                       & _mid_week(p))  # fmt: skip
     out = [int(rng.choice(x)) for x in (a, b) if x.size]
     if out:
         return out
     # a short panel (tests): a month end and a session inside a month of the last half
     x = np.flatnonzero(last[:-1])
     x = x[x >= p.T // 2]
-    return sorted({int(x[0]) if x.size else p.T // 2, int(p.T * 0.8)})
+    y = np.flatnonzero(_mid_week(p))
+    near = int(y[np.argmin(np.abs(y - int(p.T * 0.8)))]) if y.size else int(p.T * 0.8)
+    return sorted({int(x[0]) if x.size else p.T // 2, near})
+
+
+def _mid_week(p: Panel) -> np.ndarray:
+    """(T,) sessions inside a calendar week (a Tuesday or Wednesday with a session the day
+    before and two after in the same week) and at least three sessions from a month's ends."""
+    d = p.dates.astype("datetime64[D]")
+    day = d.astype(int) + 3  # 1970-01-01 was a Thursday; weeks from Monday
+    week, m = day // 7, d.astype("datetime64[M]").astype(int)
+
+    def same(a, k):  # the group of the session k rows on (or back) is this one's
+        out = np.zeros(len(a), dtype=bool)
+        if k > 0:
+            out[:-k] = a[k:] == a[:-k]
+        else:
+            out[-k:] = a[:k] == a[-k:]
+        return out
+
+    ok = np.isin(day % 7, (1, 2)) & same(week, -1) & same(week, 1) & same(week, 2)
+    return ok & same(m, -3) & same(m, 3)
 
 
 def _rows(p: Panel, cuts) -> list[int]:
@@ -1236,7 +1358,7 @@ def _changes(x: np.ndarray, univ: np.ndarray, lo: int = 1, hi: int | None = None
 def choose_cuts(p: Panel, x: np.ndarray, seed: int = 0) -> list[int]:
     """``default_cuts``, except that a session on which fewer than ``FEW_CHANGES`` scores move
     gives way to the busiest session of 2012-2021 (an alpha on rare events shows a look-ahead of
-    a day or two only near an event)."""
+    a day or two only near an event); one inside a week and a month to another such one."""
     cuts = default_cuts(p, seed)
     quiet = [c for c in cuts if _changes(x, p.primary, c, c + 1)[c] < FEW_CHANGES]
     if not quiet:
@@ -1246,9 +1368,9 @@ def choose_cuts(p: Panel, x: np.ndarray, seed: int = 0) -> list[int]:
         lo, hi = p.T // 2, p.T - 2
     n = _changes(x, p.primary, lo, hi + 1)
     n[hi + 1 :] = 0
-    out = [c for c in cuts if c not in quiet]
-    for c in quiet:
-        best = int(np.argmax(n))
+    out, inside = [c for c in cuts if c not in quiet], _mid_week(p)
+    for c in sorted(quiet, key=lambda c: not inside[c]):
+        best = int(np.argmax(n * inside)) if inside[c] else int(np.argmax(n))
         out.append(best if n[best] > n[c] else c)
         n[max(best - 21, 0) : best + 22] = 0  # a second one elsewhere
     return sorted(set(out))
@@ -1274,12 +1396,39 @@ class Difference:
                 f"data, {b:.6g} without the later data")  # fmt: skip
 
 
+def _spread(v: np.ndarray) -> tuple[float, float, float]:
+    """(median, typical distance from it, median size) of a row's finite values. The distance is
+    the median one; where most names share a value, the standard deviation."""
+    if not v.size:
+        return 0.0, 0.0, 0.0
+    mid = float(np.median(v))
+    s = 1.4826 * float(np.median(np.abs(v - mid)))
+    return mid, s or float(np.std(v - mid)), float(np.median(np.abs(v)))
+
+
+def _typical(x: np.ndarray, cells: np.ndarray, start: int, stop: int) -> float:
+    """Median size of the non-zero scores on some rows: what a zero row is small against."""
+    out = []
+    for t in range(start, stop, max((stop - start) // 60, 1)):
+        v = np.abs(np.asarray(x[t][cells[t]], np.float64))
+        v = v[np.isfinite(v) & (v > 0)]
+        if v.size:
+            out.append(float(np.median(v)))
+    return float(np.median(out)) if out else 0.0
+
+
 def compare(full: np.ndarray, cut: np.ndarray, cells: np.ndarray, start: int = 0,
             rtol: float = RTOL) -> Difference | None:  # fmt: skip
     """Where ``cut`` (T' rows) differs from the same rows of ``full`` on the name-sessions
-    ``cells`` (the universe: the evaluator reads no other score): a value more than ``rtol`` x
-    (its own size or the row's median size) away, or missing in one of them."""
+    ``cells`` (the universe: the evaluator reads no other score): a value missing in one of
+    them, or away by more than rounding. Scores count by their order and distance within a
+    session, so rounding is measured against the row's spread, not its level (1 + a millionth
+    of tomorrow's return ranks like tomorrow's return): ``rtol`` x (the value's distance from
+    the median, or the row's typical distance)."""
     differ = compared = 0
+    single = np.float32 in (full.dtype, cut.dtype)
+    eps = float(np.finfo(np.float32 if single else np.float64).eps)
+    whole = _typical(full, cells, start, cut.shape[0])
     rows, worst, top = [], None, -1.0
     for t in range(start, cut.shape[0]):
         ok = cells[t]
@@ -1289,15 +1438,24 @@ def compare(full: np.ndarray, cut: np.ndarray, cells: np.ndarray, start: int = 0
         if not n:
             continue
         compared += n
-        size = np.abs(a[fa])
-        med = float(np.median(size)) if size.size else 0.0
+        if single:
+            a, b = (x.astype(np.float32).astype(np.float64) for x in (a, b))
+        mid, spread, size = _spread(a[fa])
+        # The last digits of a value are noise, unless they are all that tells the names apart
+        # (then they are the score); a row that is zero but for cancellation is noise too
+        noise = 2.0 * eps * np.abs(a) if not 0 < spread < 50 * eps * size else 0.0
+        if size < 1e-3 * whole:
+            noise = 32.0 * eps * whole
+        med = max(spread, 1e-6 * size)
         with np.errstate(invalid="ignore"):
             gap = np.abs(a - b)
-            bad = (fa != fb) | (fa & fb & (gap > rtol * np.maximum(np.abs(a), med) + 1e-12))
+            bad = (fa != fb) | (
+                fa & fb & (gap > np.maximum(rtol * np.maximum(np.abs(a - mid), spread), noise))
+            )
         if bad.any():
             differ += int(bad.sum())
             rows.append(t)
-            score = np.where(bad, np.where(fa & fb, gap / max(med, 1e-12), 1.0), -1.0)
+            score = np.where(bad, np.where(fa & fb, gap / (med or 1.0), 1.0), -1.0)
             i = int(np.argmax(score))
             if score[i] >= top:
                 top = float(score[i])
