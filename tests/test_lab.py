@@ -298,7 +298,7 @@ def test_a_shortage_of_memory_is_not_the_idea_s_fault(lab):
         while not (j := lab.store.job(job))["after"]:
             assert j["state"] != "failed" and time.monotonic() < end, j
             time.sleep(0.05)
-        assert j["state"] == "queued" and j["attempts"] == 1 and j["after"] > time.time() + 30
+        assert j["state"] == "queued" and j["returns"] == 1 and j["after"] > time.time() + 30
         lab.free = 99.0
         with lab.store.write():
             lab.store.db.execute("UPDATE jobs SET after = 0 WHERE id = ?", (job,))
@@ -791,6 +791,7 @@ def test_a_job_does_not_come_back_for_ever(tmp_path):
 def test_a_database_of_the_first_layout_is_taken_over(tmp_path):
     st, job = queued(tmp_path, REVERSAL)
     with st.write():
+        st.db.execute("ALTER TABLE service DROP COLUMN hold")
         for k in ("left", "after", "returns"):
             st.db.execute(f"ALTER TABLE jobs DROP COLUMN {k}")
         st.db.execute("UPDATE jobs SET state = 'queued'")

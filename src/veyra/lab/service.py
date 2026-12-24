@@ -11,7 +11,7 @@ others then find them) and looks at them several times a second:
 A thread of its own, which never waits for the database, keeps ``KEEP_FREE`` GB of the PC's
 memory free (``_guard``): it tells Windows every ``TICK`` seconds how much the workers may hold
 together, so an allocation that would go over the line fails in the worker; the job goes back
-to the queue and comes again later. When others take the memory, the largest worker is stopped.
+to the queue and comes again later, and nobody begins another one. When others take the memory, the largest worker is stopped.
 
 What goes wrong with one job, one start of a worker or a blocked database is logged, and the
 service goes on. A worker caps its own memory and ends itself when it has grown (``worker``).
@@ -46,7 +46,7 @@ MARGIN = 0.5  # GB more that the workers may not take: others' memory may grow w
 SLACK = 0.5  # GB of a worker's memory that is reserved but never used (0.2 to 0.4 measured)
 TICK = 0.05  # seconds between two looks at the memory
 ROOM = 3.0  # GB a new worker needs beyond KEEP_FREE
-BIG = 4.0  # GB: a job whose worker held more when memory ran out may be the cause
+HOLD = 0.5  # GB below which, beyond KEEP_FREE + MARGIN, the workers begin no job
 PAUSE = 20.0  # seconds without a new worker after one was stopped for want of memory
 NO_START = 60.0  # the same after a start that Windows refused, or three workers that died in it
 POLL = 0.2
@@ -86,6 +86,7 @@ class Service:
         self.procs: list[multiprocessing.process.BaseProcess] = []
         self.paused_until, self.paused_for = 0.0, ""
         self.failures = 0  # workers in a row that died before they were ready
+        self.held: dict[int, float] = {}  # GB each worker held at the last look
         self.short: dict[int, float] = {}  # stopped by ``_guard``: process, GB it held
         self.open: list[dict] = []  # workers that are gone and whose job is not settled yet
 
@@ -151,10 +152,10 @@ class Service:
             time.sleep(POLL)
 
     def _report(self, state: str) -> None:
+        hold = self.free() < KEEP_FREE + MARGIN + HOLD
         with self.store.write():
-            self.store.db.execute(
-                "UPDATE service SET seen = ?, state = ?", (time.time(), state)
-            )  # fmt: skip
+            self.store.db.execute("UPDATE service SET seen = ?, state = ?, hold = ?",
+                                  (time.time(), state, hold))  # fmt: skip
             for p in self.procs:
                 self.store.db.execute("UPDATE workers SET private_gb = ? WHERE pid = ?",
                                       (memory.private_gb(p.pid), p.pid))  # fmt: skip
@@ -169,7 +170,8 @@ class Service:
                 # first what they hold, then what is free: growth in between makes it less
                 use = {p: memory.usage_gb(p.pid) for p in list(self.procs)}
                 free = self.free()
-                held = sum(private for private, _ in use.values())
+                self.held = {p.pid: private for p, (private, _) in use.items()}
+                held = sum(self.held.values())
                 # promised to a worker and not used yet: still counted as free
                 due = sum(max(private - used - SLACK, 0) for private, used in use.values())
                 self.pen.limit(held + max(free - due - KEEP_FREE - MARGIN, 0))
@@ -208,7 +210,7 @@ class Service:
             code, held = p.exitcode, self.short.get(p.pid)
             if held is not None:
                 self._bury(p, f"the PC ran short of memory; its worker held {held:.1f} GB",
-                           only_if=-1, blame=held > BIG, wait=True)  # fmt: skip
+                           only_if=-1, blame=held > memory.BIG, wait=True)  # fmt: skip
                 continue
             self.failures += r is None or r["stage"] == "start"
             why = f"the worker died while testing it (exit code {code:#x})"
@@ -216,7 +218,8 @@ class Service:
                 why += (
                     ", mostly for want of memory" if code != CRASH else ", a crash in native code"
                 )
-                self._bury(p, why, only_if=-1, blame=True, wait=code != CRASH)
+                big = self.held.get(p.pid, 0.0) > memory.BIG
+                self._bury(p, why, only_if=-1, blame=big or code == CRASH, wait=code != CRASH)
             else:
                 self._bury(p, why)
 
@@ -271,7 +274,7 @@ class Service:
             else:
                 why = self.paused_for if paused else "short of memory"
                 return f"{'running' if self.procs else 'paused'}, {why}"
-        return "running"
+        return "running" if self.free() >= KEEP_FREE + MARGIN + HOLD else "running, short of memory"
 
     def _start(self) -> None:
         names = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "POLARS_MAX_THREADS")

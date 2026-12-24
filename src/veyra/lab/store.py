@@ -44,7 +44,7 @@ log = logging.getLogger("veyra.lab.store")
 BUSY = 60.0  # seconds a write waits for its turn
 VERSION = 2
 MAX_ATTEMPTS = 3  # tries of a job that may have brought down its worker or the memory
-MAX_RETURNS = 20  # times a job may come back that did nothing wrong
+MAX_RETURNS = 10  # times a job may come back that did nothing wrong
 WAIT = 60.0  # seconds before a job that ran short of memory is tried again; then four times that
 ALIVE = 15.0  # seconds without a sign of life after which we ask whether the service exists
 LOCK = "lab_service.lock"  # held by the service as long as it lives
@@ -78,13 +78,14 @@ CREATE TABLE workers (
   done INTEGER DEFAULT 0, private_gb REAL);
 CREATE TABLE service (
   id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER, started REAL, seen REAL, target INTEGER,
-  state TEXT, stop INTEGER DEFAULT 0);
+  state TEXT, stop INTEGER DEFAULT 0, hold INTEGER DEFAULT 0);
 CREATE VIRTUAL TABLE words USING fts5 (name, thesis, data, notes, verdict);
 """ + _LIBRARY  # fmt: skip
 UPGRADE = {  # layout -> what makes the next one of it
     1: "ALTER TABLE jobs ADD COLUMN left TEXT;\n"
     "ALTER TABLE jobs ADD COLUMN after REAL DEFAULT 0;\n"
-    f"ALTER TABLE jobs ADD COLUMN returns INTEGER DEFAULT 0;\n{_LIBRARY}",
+    "ALTER TABLE jobs ADD COLUMN returns INTEGER DEFAULT 0;\n"
+    f"ALTER TABLE service ADD COLUMN hold INTEGER DEFAULT 0;\n{_LIBRARY}",
 }
 
 

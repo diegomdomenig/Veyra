@@ -7,6 +7,7 @@ import ctypes
 from ctypes import wintypes as w
 
 GB = 1 << 30
+BIG = 4.0  # GB: a job whose worker held more when memory ran out may be the cause
 SHORT = 75  # exit code of a worker that got no memory (or no database): its job is not to blame
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _k32.OpenProcess.restype = _k32.GetCurrentProcess.restype = _k32.CreateJobObjectW.restype = w.HANDLE

@@ -59,18 +59,20 @@ NO_MEMORY = (8, 14, 1450, 1455)  # Windows errors: no memory, no resources, page
 
 
 def innocent(e: BaseException, held: float) -> bool:
-    """Whether the idea is not to blame for ``e``: the database did not answer, or an
+    """Whether the idea did nothing wrong when ``e`` came: the database did not answer, or an
     allocation failed although the worker, which holds ``held`` GB, may have it: the PC is
     short of memory."""
     if isinstance(e, sqlite3.OperationalError):
         return True
     if isinstance(e, OSError):
         return getattr(e, "winerror", None) in NO_MEMORY
-    if not isinstance(e, MemoryError):
-        return False
-    shape, dtype = getattr(e, "shape", ()), getattr(e, "dtype", None)  # numpy says what it wanted
-    asked = math.prod(shape) * dtype.itemsize / memory.GB if dtype is not None else 0.0
-    return held + asked < CAP
+    return isinstance(e, MemoryError) and held + _asked(e) < CAP
+
+
+def _asked(e: BaseException) -> float:
+    """GB of the allocation that failed; 0 when the error doesn't say (numpy's does)."""
+    dtype = getattr(e, "dtype", None)
+    return math.prod(e.shape) * dtype.itemsize / memory.GB if dtype is not None else 0.0
 
 
 class LabCtx(Ctx):
@@ -156,8 +158,11 @@ class Worker:
 
     def run(self) -> None:
         self.store.stage(self.pid, "idle")
-        while not (self.store.row("SELECT stop FROM service") or {"stop": 0})["stop"]:
-            job = self.store.claim(self.pid)
+        while True:
+            service = self.store.row("SELECT stop, hold FROM service") or {"stop": 0, "hold": 0}
+            if service["stop"]:
+                return
+            job = None if service["hold"] else self.store.claim(self.pid)
             if job is None:
                 time.sleep(POLL)
                 continue
@@ -193,10 +198,11 @@ class Worker:
                     self._alphas(job, alphas, code)
         except (Exception, SystemExit) as e:  # noqa: BLE001 - the file's fault, not the worker's
             why = guard.where(e, code)
-            if self.innocent(e):
+            held = memory.private_gb(self.pid)  # (what the idea holds hangs on ``e``)
+            if innocent(e, held):
                 self.ending = why
-                self.store.requeue(job["id"], f"the PC is short of memory: {why}", blame=True,
-                                   wait=True)  # fmt: skip
+                self.store.requeue(job["id"], f"the PC is short of memory: {why}",
+                                   blame=held + _asked(e) > memory.BIG, wait=True)  # fmt: skip
                 return
             self.store.failed(job, None, why)
             self.store.finish(job["id"], why)
@@ -204,7 +210,7 @@ class Worker:
         self.store.finish(job["id"])
 
     def innocent(self, e: BaseException) -> bool:
-        return innocent(e, memory.private_gb(self.pid))  # (what the idea holds hangs on ``e``)
+        return innocent(e, memory.private_gb(self.pid))
 
     def _alphas(self, job: dict, alphas: list[Alpha], code: str) -> None:
         left = self.store.loaded(job["id"], [a.name for a in alphas])
