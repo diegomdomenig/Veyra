@@ -9,19 +9,25 @@ row up to ``c``. :func:`check` returns the differences as problems (empty = pass
 **The world that ends at c** (:class:`World`)
 
 - *Panel.* It stops ``PAD`` sessions after ``c``, and those rows hold only their dates (the
-  trading calendar is known ahead): no bar, no member. For an alpha that decides at 15:30 (``same_day``: ``r2_`` and ``lab_`` names and bare functions) the
-  post-15:30 fields of row ``c`` are moved too, consistently, as in ``leak``: the close by a
-  random factor per name, the returns and log price with it, high, low, VWAP and volumes at
-  random; the 15:30 snapshot stays.
+  trading calendar is known ahead): no bar, no member. For an alpha that decides at 15:30
+  (``same_day``: ``r2_`` and ``lab_`` names and bare functions) the post-15:30 fields of row
+  ``c`` are moved too, consistently, as in ``leak``: the close by a random factor per name,
+  the returns and log price with it, high, low, VWAP and volumes at random; the 15:30
+  snapshot stays.
 - *Tables.* Every parquet file under the data root is cut to the rows known at ``c``, by the
   rule :data:`RULES` gives for it, or, without a rule, by its ``known`` or ``avail`` column.
   Columns that hold today's value of something that changed later (:class:`Rule`, ``blank``)
-  are emptied. A file without a rule and without such a column makes the result
-  ``"untestable: reads X without a date of knowledge"``.
+  are emptied. polars is met where it opens a file (:class:`_Native`), so it does not matter
+  by which name a reader was called.
+- *Not covered.* What is read but not cut is a problem of the kind ``NOT_COVERED``, never a
+  pass: a table without a rule and without such a column, any other format (csv, json, ipc,
+  npy, zip, pickle, sqlite, a file through SQL), any file outside the data root, another
+  process, a connection, a library that opens files by itself (``_NATIVE_LIBS``), and tables
+  a module or a closure already held before the alpha ran (:func:`carried`).
 - *Caches.* The derived arrays (``derived``, ``fund``, ``snapshot``, dx, rx, ix, r2) go to a
   scratch folder outside the data root that starts empty, so they are computed again from the
-  cut inputs; caches inside modules (``_FRAME = {}``, ``functools.cache``) are emptied before
-  and after. Nothing is written into the data root: an attempt raises.
+  cut inputs; caches inside modules (``_FRAME = {}``, ``functools.cache``, ``global X``) are
+  emptied before and after, also those of an idea of the lab (``veyra.lab._idea*``). Nothing is written into the data root: an attempt raises.
 - *Per-session arrays from intraday data* (:data:`SESSION_ARRAYS`) take many minutes to
   compute again. They hold row t's value of session t, so the stored array is cut at ``c``
   (and row ``c`` moved where it is not known by 15:30) instead of rebuilt.
@@ -34,11 +40,22 @@ A handful of differences scattered over years far before the cut can also be an 
 among equal values by the order of the rows in a file (a sort without a second key): not a
 look-ahead, but its scores change when the file is written again.
 
-**What it cannot see**: a leak that shows on no row near the chosen cuts (few events that
-day); wrong dates or later corrections inside a table (it trusts ``known``); identities (which
-CIK, CUSIP or name belongs to a security is known from today's tables); constants chosen with
-hindsight in the code; the builders of the arrays in ``SESSION_ARRAYS``; and which securities
-become members later (the panel's columns), unless ``future_members=True``.
+**What it cannot see**
+
+- A leak that shows on no row near the two cuts: rare events, or a fault confined to some
+  years, tables or code paths. More ``cuts`` find more.
+- Wrong dates and later corrections inside a table: it trusts ``known``. Tables marked
+  ``static`` (which CIK, CUSIP or name belongs to a security, release calendars) are read as
+  they are today, and so are word lists and stored model answers (``PLAIN_FILES``); what a
+  language model remembers of the future is in its answers.
+- Hindsight in the code: constants, name lists, periods and signs chosen after seeing results.
+- The builders: of the panel (prices, universe), of the clean tables and of the arrays in
+  ``SESSION_ARRAYS``.
+- Which securities ever become members (the panel's columns), unless ``future_members=True``.
+- The names, number and sizes of files in a folder; market cap at 15:30 of a company with two
+  share classes, which holds the other class at its close (:meth:`World.one_company`).
+- Use of the day's close by an alpha that is neither ``r2_`` nor ``lab_``: those decide at the
+  close, so it is allowed to them.
 
     from veyra.research import real_leak
     p, ctx, _ = library._setup()
@@ -343,13 +360,13 @@ class _Snap(Mapping):
         if name not in self:
             raise KeyError(name)
         if name not in self.done:
-            if name in snapshot.DERIVED:
+            src = self.w.base_snapshot() if self.given is None else self.given
+            if name in src and name != "q_1530":  # known at 15:30: what the close of c leaves
+                self.done[name] = self.w.rows(src[name], f"snap_{name}")
+            else:
                 raw = {"last_1530": self["last_1530"]}
                 for k, v in snapshot.derive(self.w.p, raw).items():
                     self.done[k] = self.w.store(f"snap_{k}", v)
-            else:
-                src = self.w.base_snapshot() if self.given is None else self.given
-                self.done[name] = self.w.rows(src[name], f"snap_{name}")
         return self.done[name]
 
 
@@ -536,6 +553,8 @@ class World:
     def note(self, path) -> None:
         """A file that is read as it is today."""
         rel = _rel(path)
+        if _ordinary(os.fspath(path)):  # also a table this world wrote itself
+            return
         if rel is None:
             self.uncovered.add(f"{Path(os.path.abspath(path)).as_posix()} (outside the data root)")
         elif not any(fnmatch.fnmatch(rel, g) for g in PLAIN_FILES):

@@ -215,6 +215,13 @@ def on_disk(p):
         np.save(f, np.nancumsum(p.ret[::-1], axis=0)[::-1])
     return np.load(f)[: p.T]
 
+def as_table(p):
+    f = ROOT / "own.parquet"
+    if not f.exists():
+        f.parent.mkdir(parents=True, exist_ok=True)
+        in_memory().write_parquet(f)
+    return pl.read_parquet(f)
+
 def in_memory():
     if "x" not in _FRAME:
         _FRAME["x"] = pl.read_parquet(config.DATA_DIR / "clean/sec/notes.parquet")
@@ -248,6 +255,11 @@ def test_caches_do_not_hide_a_leak_and_nothing_is_written(data, tmp_path, monkey
     # the frame kept in memory: clean when used by its date, found when not
     assert _check(data, lambda p, c: _place(p, m.in_memory(), "known")) == []
     assert _check(data, lambda p, c: _place(p, m.in_memory(), "filed"))
+    # a table kept on disk is built again in each world
+    assert _check(data, lambda p, c: _place(p, m.as_table(p), "known")) == []
+    assert {x.kind for x in _check(data, lambda p, c: _place(p, m.as_table(p), "filed"))} == {
+        L.LOOK_AHEAD
+    }
     assert m._FRAME == {}
 
 
