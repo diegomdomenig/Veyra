@@ -185,7 +185,7 @@ def test_equal_moves_at_the_clip_have_one_answer(monkeypatch):
 
     Z = np.array([[0.5, 6.0, -6.0]] * 3)
     links = pl.DataFrame({"id": [1, 1, 1], "row": [1, 1, 1], "col": [0, 1, 2], "n": [3, 3, 3]})
-    monkeypatch.setattr(L, "_z_full", lambda c: Z)
+    monkeypatch.setattr(L, "_z_full_raw", lambda c: Z)
     monkeypatch.setattr(L, "_nc1", lambda c: np.zeros((3, 3)))
     monkeypatch.setattr(panel, "company_at", lambda p, r, k: k)
     member = np.ones((3, 3), dtype=bool)
@@ -197,7 +197,7 @@ def test_equal_moves_at_the_clip_have_one_answer(monkeypatch):
         )
         ev = L._passengers(c, "D").filter(pl.col("col") == 0)
         out.append(ev["zj"].to_list())
-    assert out == [[6.0], [6.0]]
+    assert out == [[5.0], [5.0]]  # clipped at 5; the lower column
     # a mover that joins the universe later does not count yet
     member[:, 1:] = False
     c = SimpleNamespace(p=SimpleNamespace(T=3, N=3, member=member), sic=np.zeros((3, 3)), _cache={})
