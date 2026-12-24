@@ -232,7 +232,11 @@ def _xs_regress(
     """Per row: demean y and every X within groups (or overall), regress y on the X.
     Returns (coefficients (T, k), residuals (T, N), NaN off the mask). The demeaning and the
     regression are in float64 whatever the inputs; the residuals are float32 when y is
-    (decision 12)."""
+    (decision 12).
+
+    A row with fewer than k + 10 names, or no more names than groups and X take up between
+    them, gives NaN (no view): there the fit is exact, and what is left is rounding noise,
+    which ranks and signs would read as a score (the second rule since 2026-12-24)."""
     T, k = y.shape[0], len(X)
     coef = np.full((T, k), np.nan)
     resid = np.full(y.shape, np.nan, dtype=ops.out_dtype(y))
@@ -249,6 +253,8 @@ def _xs_regress(
             g = groups[t][o].astype(np.int64)
             g -= g.min()
             c = np.bincount(g).astype(np.float64)
+            if k and n - np.count_nonzero(c) <= k:
+                continue
             c[c == 0] = 1.0  # codes between the groups present: never indexed
             for j in range(k + 1):
                 s = np.bincount(g, weights=Y[:, j])

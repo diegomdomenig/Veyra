@@ -6,6 +6,7 @@ from __future__ import annotations
 import functools
 import gc
 import importlib.util
+import json
 import math
 import os
 import pickle
@@ -21,6 +22,7 @@ import pytest
 from test_alpha_harness import _panel
 
 from veyra import config
+from veyra.research import relations as R
 from veyra.research import shared_inputs as si
 from veyra.research import slots, sources
 from veyra.research.alphas import Ctx, base
@@ -259,6 +261,25 @@ def test_containers_come_back_as_they_were(w):
         assert type(x[np.int64(5)]) is np.float32 and x[np.int64(5)] == 2
         assert x[("k", 1)].tolist() == ["x", "yy"] and x["e"].shape == (0, 4)
         assert x["d"].dtype == "datetime64[D]"
+
+
+def test_graphs_are_stored(w):
+    """A graph of ``relations`` comes back equal, edge order and all, without its builder."""
+    rng = np.random.default_rng(0)
+    segs = [
+        R.Segment(i, i + 5, rng.integers(0, 9, n), rng.integers(0, 9, n), rng.random(n))
+        for i, n in ((0, 30), (5, 0), (10, 12))
+    ]
+    g = R.Graph("g", 9, segs)
+    plan = si._plan(g, arrays := [])
+    back = si._build(json.loads(json.dumps(plan)), arrays)
+    assert type(back) is R.Graph and (back.name, back.N) == ("g", 9)
+    for a, b in zip(g.segments, back.segments, strict=True):
+        assert type(b) is R.Segment and list(vars(a)) == list(vars(b))
+        for x, y in zip(vars(a).values(), vars(b).values(), strict=True):
+            np.testing.assert_array_equal(x, y)
+    g.extra = 1  # something beside its fields: not a plain one
+    assert si._plan(g, []) is None
 
 
 # --------------------------------------------------------------------------- what makes a new entry
@@ -546,8 +567,17 @@ def test_the_context_keeps_the_most_recent_arrays():
     assert c.cached_keys() == {"a", "c", "d", "by hand"} and calls == list("abcd")
     get("b")
     assert calls == list("abcdb") and "c" not in c.cached_keys()
+    c.evict(c.cached_keys())  # the next alpha
     c.get("huge", lambda: np.zeros((10, *p.ret.shape)))  # larger than the bound: kept alone
     assert c.cached_keys() == {"huge", "by hand"}
+    c.evict(set())
+    calls.clear()
+    for k in "abcde" * 10:  # more than fit, in turn: each is computed twice at most
+        get(k)
+    assert all(calls.count(k) <= 2 for k in "abcde")
+    c.evict(set("abcde"))
+    get("f")  # another alpha: the bound holds again
+    assert sum(c._sizes.values()) <= c.max_bytes
     c.get("map", lambda: np.broadcast_to(1.0, (3, 3)))
     c.evict(set())
     assert not c.cached_keys() and not c._sizes

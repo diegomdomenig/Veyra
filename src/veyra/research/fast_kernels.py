@@ -156,6 +156,8 @@ def neutralise(y, n_names, grp, X, first, use_groups, skip_zero, out, bad):
             for i in range(n):
                 g[i] = grp[t, idx[i]]
                 c[g[i]] += 1.0
+            if k and n - np.count_nonzero(c) <= k:  # an exact fit: only rounding noise is left
+                continue
             for q in range(k + 1):
                 s = np.zeros(G)
                 for i in range(n):

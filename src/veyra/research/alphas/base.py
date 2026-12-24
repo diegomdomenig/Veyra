@@ -222,6 +222,8 @@ class Ctx:
         self.start_row = start_row
         self._cache: dict[str, np.ndarray] = {}
         self._sizes: dict[str, int] = {}  # private bytes per key, least recently used first
+        self._dropped: set[str] = set()  # by ``_bound``, since the last ``evict``
+        self._again: set[str] = set()  # of these, asked for again: kept until ``evict``
         self._fund = fund  # fundamentals given directly (tests); None reads veyra.research.fund
         # 15:30 snapshot arrays given directly (tests): raw fields, derived ones optional;
         # None reads veyra.research.snapshot
@@ -271,13 +273,19 @@ class Ctx:
 
     def _bound(self, key: str, value) -> None:
         """Make room for the new ``key`` (``max_bytes``). Arrays an alpha puts into the cache by
-        hand are not counted: some read them back without asking whether they are there."""
+        hand are not counted: some read them back without asking whether they are there. An
+        array asked for again after it went stays until ``evict``: an alpha that goes round
+        more arrays than fit would else compute each of them on every round."""
         self._sizes[key] = private_bytes(value)
+        if key in self._dropped:
+            self._again.add(key)
         for k in list(self._sizes):
-            if sum(self._sizes.values()) <= self.max_bytes or k == key:
+            if sum(self._sizes.values()) <= self.max_bytes:
                 break
-            del self._sizes[k]
-            self._cache.pop(k, None)
+            if k != key and k not in self._again:
+                del self._sizes[k]
+                self._cache.pop(k, None)
+                self._dropped.add(k)
 
     def use_store(self, store) -> None:
         """Serve slow ``get`` calls from ``store`` (``shared_inputs.enable``)."""
@@ -305,6 +313,8 @@ class Ctx:
             if not self._SHARED.match(k):
                 del self._cache[k]
                 self._sizes.pop(k, None)
+        self._dropped.clear()
+        self._again.clear()
         if self.max_bytes is not None:
             trim_memos()
 

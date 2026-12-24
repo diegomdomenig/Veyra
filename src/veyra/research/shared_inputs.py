@@ -47,6 +47,7 @@ import dataclasses
 import datetime as dt
 import functools
 import hashlib
+import importlib
 import inspect
 import json
 import logging
@@ -583,7 +584,25 @@ def _plan(v, arrays: list[np.ndarray], depth: int = 0):
             return None
         parts = [_plan(x, arrays, depth + 1) for x in v.values()]
         return None if None in parts else ["d", ks, parts]
+    if _plain_object(v):
+        parts = [_plan(x, arrays, depth + 1) for x in vars(v).values()]
+        return None if None in parts else [
+            "o", type(v).__module__, type(v).__name__, list(vars(v)), parts]  # fmt: skip
     return None
+
+
+def _plain_object(v) -> bool:
+    """An instance of a dataclass at the top of one of our modules (a graph of
+    ``relations``) that holds its fields and nothing else."""
+    t = type(v)
+    return (
+        dataclasses.is_dataclass(t)
+        and t.__module__.startswith(f"{PACKAGE}.")
+        and getattr(sys.modules.get(t.__module__), t.__name__, None) is t
+        and not isinstance(v, Panel)
+        and list(getattr(v, "__dict__", ())) != []
+        and set(vars(v)) == {f.name for f in dataclasses.fields(t)}
+    )
 
 
 def _key_plan(k):
@@ -607,6 +626,10 @@ def _build(plan, arrays: list[np.ndarray]):
         return plan[1]
     if kind == "d":
         return {_build(k, arrays): _build(x, arrays) for k, x in zip(*plan[1:], strict=True)}
+    if kind == "o":  # its fields as they were: ``__init__`` might change them
+        v = object.__new__(getattr(importlib.import_module(plan[1]), plan[2]))
+        vars(v).update(zip(plan[3], (_build(x, arrays) for x in plan[4]), strict=True))
+        return v
     parts = [_build(x, arrays) for x in plan[1]]
     return tuple(parts) if kind == "t" else parts
 

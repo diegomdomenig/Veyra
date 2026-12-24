@@ -73,6 +73,29 @@ def _same(a, b, path: str = "") -> None:
         assert a == b, path
 
 
+def test_a_session_fitted_exactly_gives_no_view(setup):
+    """No more names than industries and styles take up: the residuals are rounding noise."""
+    p, ctx, _, eng = setup
+    k = len(risk.NEUTRAL_STYLES)
+    x = np.zeros(p.ret.shape, dtype=np.float32)
+    want = {}
+    for t, extra in ((200, k), (201, k + 1)):  # names beyond one per industry
+        uni = np.flatnonzero(ctx.univ[t])
+        g = risk.by_rows(ctx, "sic")[t, uni]
+        firsts = np.unique(g, return_index=True)[1]
+        rest = np.setdiff1d(np.arange(len(uni)), firsts)[:extra]
+        pick = uni[np.concatenate([firsts, rest])]
+        assert len(pick) >= k + 10
+        x[t, pick] = np.random.default_rng(t).normal(size=len(pick))
+        want[t] = extra > k
+    y = eng.lay.gather(x[eng.all])
+    new = eng.lay.scatter(eng.neutral(y, "industry+style", eng.all, gated=True))
+    old = evaluate.neutralise_gated(x, ctx, "industry+style")
+    for t, view in want.items():
+        assert np.isfinite(new[t]).any() == view and np.isfinite(old[t]).any() == view
+    np.testing.assert_allclose(new[201], old[201], atol=1e-6)
+
+
 KINDS = [
     ("plain", "industry", {}), ("plain", "market", {}), ("ties", "industry+style", {}),
     ("gaps", "industry+style", {}), ("gaps", "industry", {"transform": "z"}),
