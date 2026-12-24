@@ -222,6 +222,9 @@ def by_rows(ctx: Ctx, name: str) -> np.ndarray:
     return ctx.get(f"rows_{name}", lambda: np.ascontiguousarray(getattr(ctx, name)))
 
 
+NOISE = 1e-6  # about the precision of a float32 score
+
+
 def _xs_regress(
     y: np.ndarray,
     X: list[np.ndarray],
@@ -236,7 +239,9 @@ def _xs_regress(
 
     A row with fewer than k + 10 names, or no more names than groups and X take up between
     them, gives NaN (no view): there the fit is exact, and what is left is rounding noise,
-    which ranks and signs would read as a score (the second rule since 2026-12-24)."""
+    which ranks and signs would read as a score (the second rule since 2026-12-24). For the
+    same reason a residual below ``NOISE`` of the row's largest score is exactly 0: names of an
+    industry that all have the same score."""
     T, k = y.shape[0], len(X)
     coef = np.full((T, k), np.nan)
     resid = np.full(y.shape, np.nan, dtype=ops.out_dtype(y))
@@ -247,6 +252,7 @@ def _xs_regress(
             continue
         Y = np.empty((n, k + 1))
         Y[:, 0] = y[t][o]
+        tiny = NOISE * np.abs(Y[:, 0]).max()
         for j, x in enumerate(X, 1):
             Y[:, j] = x[t][o]
         if groups is not None:
@@ -264,7 +270,9 @@ def _xs_regress(
             Y -= Y.mean(axis=0)
         b, *_ = np.linalg.lstsq(Y[:, 1:], Y[:, 0], rcond=None)
         coef[t] = b
-        resid[t][o] = Y[:, 0] - Y[:, 1:] @ b
+        e = Y[:, 0] - Y[:, 1:] @ b
+        e[np.abs(e) <= tiny] = 0.0
+        resid[t][o] = e
     return coef, resid
 
 

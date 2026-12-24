@@ -96,6 +96,20 @@ def test_a_session_fitted_exactly_gives_no_view(setup):
     np.testing.assert_allclose(new[201], old[201], atol=1e-6)
 
 
+def test_equal_scores_in_an_industry_leave_exactly_zero(setup):
+    p, ctx, _, eng = setup
+    g = risk.by_rows(ctx, "sic").astype(np.int64)
+    x = (np.sin(g * 1.7) / 3).astype(np.float32)  # one odd number per industry
+    x[:, ::7] += np.random.default_rng(1).normal(size=x[:, ::7].shape).astype(np.float32)
+    x[250] = (np.sin(g[250] * 1.7) / 3).astype(np.float32)
+    y = eng.lay.gather(x[eng.all])
+    for neutral in ("industry", "industry+style"):
+        new = eng.lay.scatter(eng.neutral(y, neutral, eng.all))
+        old = evaluate.neutralise(x, ctx, neutral)[eng.all]
+        np.testing.assert_array_equal(new == 0, old == 0)
+        assert (new[250][np.isfinite(new[250])] == 0).all()
+
+
 KINDS = [
     ("plain", "industry", {}), ("plain", "market", {}), ("ties", "industry+style", {}),
     ("gaps", "industry+style", {}), ("gaps", "industry", {"transform": "z"}),

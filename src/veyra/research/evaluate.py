@@ -179,9 +179,14 @@ def neutralise(
     sl = slice(0, x.shape[0]) if rows is None else rows
     m = risk.by_rows(ctx, "univ")[sl] & np.isfinite(x)
     if base == "industry":
-        return ops.cs_demean(x, m, risk.by_rows(ctx, "sic")[sl],
-                             first_row=max(first_row - sl.start, 0))  # fmt: skip
-    return ops.cs_demean(x, m)
+        out = ops.cs_demean(x, m, risk.by_rows(ctx, "sic")[sl],
+                            first_row=max(first_row - sl.start, 0))  # fmt: skip
+    else:
+        out = ops.cs_demean(x, m)
+    # what is left of equal scores is rounding noise: no view (``risk.NOISE``)
+    tiny = risk.NOISE * np.max(np.abs(x), axis=1, keepdims=True, where=m, initial=0.0)
+    out[np.abs(out) <= tiny] = 0.0
+    return out
 
 
 def transformed(raw: np.ndarray, ctx: Ctx, transform: str = "rank") -> np.ndarray:

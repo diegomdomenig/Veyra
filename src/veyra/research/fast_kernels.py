@@ -21,6 +21,7 @@ from numba import njit, prange  # noqa: E402
 
 FAST = {"reassoc", "contract", "nsz", "arcp"}  # sums may be reordered (SIMD); NaN stays NaN
 PIVOT = 1e-8  # a pivot this small against its diagonal: the exposures are nearly dependent
+NOISE = 1e-6  # residuals below this share of the row's largest score are 0 (``risk.NOISE``)
 MIN_EXTRA = 10  # names beyond the number of styles a regression needs (``risk._xs_regress``)
 
 
@@ -145,8 +146,11 @@ def neutralise(y, n_names, grp, X, first, use_groups, skip_zero, out, bad):
         if n == 0 or (k and n < k + MIN_EXTRA):
             continue
         Y = np.empty((k + 1, n))
+        tiny = 0.0
         for i in range(n):
             Y[0, i] = y[t, idx[i]]
+            tiny = max(tiny, abs(Y[0, i]))
+        tiny *= NOISE
         for q in range(k):
             for i in range(n):
                 Y[q + 1, i] = X[t, q, idx[i]]
@@ -216,7 +220,7 @@ def neutralise(y, n_names, grp, X, first, use_groups, skip_zero, out, bad):
                 for i in range(n):
                     Y[0, i] -= bq * Y[q + 1, i]
         for i in range(n):
-            out[t, idx[i]] = Y[0, i]
+            out[t, idx[i]] = Y[0, i] if abs(Y[0, i]) > tiny else 0.0
         if skip_zero:
             for j in range(n_names[t]):
                 if y[t, j] == 0:
