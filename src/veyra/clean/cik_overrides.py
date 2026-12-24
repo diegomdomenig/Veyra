@@ -505,6 +505,8 @@ CIK_OVERRIDES: tuple[tuple[str, str | None, str], ...] = (
     ("BBX@2017-07-13", "0000315858", "BBX Capital Corp; was none"),
     ("FSBK@2004-01-02", "0001027183", "FIRST SOUTH BANCORP INC /VA/; was none"),
     ("AUTC@2009-10-06", "0001417370", "AutoChina International Ltd; was none"),
+    # From the audit of the scan (2026-12-24).
+    ("NBN@2004-01-02", "0000811831", "NORTHEAST BANCORP /ME/; was 0000060519 LOUISIANA-PACIFIC CORP"),
 )  # fmt: skip
 
 # Non-master (security, CIK) pairs that pass the name check in ``sec.ciks`` but belong to
@@ -571,6 +573,7 @@ CIK_REJECTS: tuple[tuple[str, str, str], ...] = (
     ("LG@2004-01-02", "0000057183", "Laclede Gas / Spire Missouri, the utility subsidiary; the line is Laclede Group / Spire (0001126956)"),
     ("CMS@2004-01-02", "0000201533", "Consumers Energy, the utility subsidiary; the line is CMS Energy (0000811156)"),
     ("LMC.B@2004-01-02", "0000869614", "an older Liberty Media Corporation filer without reports; the line is Liberty Capital B, then Liberty Media (0001560385)"),
+    ("PAX@2007-12-03", "0001415362", "Overture Acquisition Corp., another SPAC; the line is Prospect Acquisition, then Kennedy-Wilson (0001408100)"),
 )  # fmt: skip
 
 # Securities with two issuer CIKs in their life, each valid only in its window (filing
