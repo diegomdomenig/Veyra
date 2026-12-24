@@ -266,6 +266,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="evaluation processes (default: the evaluation slots, VEYRA_EVAL_SLOTS)",
     )  # fmt: skip
     ae.add_argument("--no-report", action="store_true", help="skip the library report")
+    ae.add_argument(
+        "--since", metavar="TIME",
+        help="leave out the alphas already evaluated on the window since this UTC time "
+        "(2026-12-24T20:00): goes on with a run that was stopped",
+    )  # fmt: skip
     window_help = (
         "evaluation window: 'ex' (2012-2021, the default), 'cf' (2022-2023) or 'is' "
         "(2012-2023); 'cf' and 'is' show 2022-2023 and are logged as confirmation views "
@@ -628,7 +633,7 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"{a.name:22s} {a.family} {a.idea:10s} {a.description}")
         elif args.action == "eval":
             library.run(args.names, args.window, args.workers, v=args.variant,
-                        two_way=args.two_way)  # fmt: skip
+                        two_way=args.two_way, since=args.since, results=False)  # fmt: skip
             if args.no_report:
                 pass
             elif args.window == "cf":  # no library report on the confirmation window alone

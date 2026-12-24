@@ -50,7 +50,10 @@ def order_rows(x: np.ndarray, m: np.ndarray) -> np.ndarray:
 
 class Engine:
     def __init__(self, p: Panel, ctx: Ctx, cost_model: dict | None = None, window: str = "ex",
-                 threads: int | None = None):  # fmt: skip
+                 threads: int | None = None, whole: bool = False):  # fmt: skip
+        """``whole``: prepare the scores on every row of the panel, not only up to the window's
+        end, so that ``self.x`` can be stored (``packed_score``). No statistic reads the rows
+        after the window."""
         if ctx.p is not p:
             raise ValueError(
                 "the engine needs one panel for scores and returns (exec1530: evaluate)"
@@ -64,7 +67,7 @@ class Engine:
         self.b0 = max(self.lo - evaluate.BACKTEST_MARGIN, 0)
         self.bt = slice(self.b0, self.hi + 1)
         self.dates = p.dates[self.rows]
-        self.all = slice(0, self.hi + 1)
+        self.all = slice(0, p.dates.shape[0] if whole else self.hi + 1)
         self.lay = evaluate.univ_packed(ctx).rows(self.all)
         self.n = self.lay.n.astype(np.int64)
         self.cols = self.lay.cols.astype(np.uint16)
@@ -116,7 +119,7 @@ class Engine:
     def styles(self, names: tuple[str, ...]) -> np.ndarray:
         """(T, k, W) exposures the weights are neutralised to, packed."""
         if names not in self._styles:
-            T = self.hi + 1
+            T = self.all.stop
             out = np.zeros((T, len(names), self.W), dtype=np.float32)
             for q, s in enumerate(names):
                 out[:, q] = self.lay.gather(
@@ -126,7 +129,7 @@ class Engine:
         return self._styles[names]
 
     def transformed(self, raw: np.ndarray, transform: str = "rank") -> np.ndarray:
-        """``evaluate.transformed``, packed, rows 0..hi."""
+        """``evaluate.transformed``, packed, on the prepared rows (``self.all``)."""
         x = self.lay.gather(raw[self.all])
         x = x.astype(np.float32 if x.dtype == np.float16 else np.float64) if x.dtype not in (
             np.float32, np.float64) else x  # fmt: skip
@@ -165,7 +168,7 @@ class Engine:
         return r
 
     def prepare(self, t: np.ndarray, neutral: str, gated: bool = False) -> np.ndarray:
-        """``evaluate.prepare`` of a transformed score, packed, rows 0..hi."""
+        """``evaluate.prepare`` of a transformed score, packed, on the prepared rows."""
         out = self.neutral(t, neutral, self.all)
         if gated:
             done = np.isfinite(out).any(axis=1, keepdims=True)
@@ -179,7 +182,7 @@ class Engine:
         if halflife:
             s = np.empty((T, self.W), dtype=np.float32)
             K.ewm(
-                x,
+                x[: self.hi + 1],
                 self.cols,
                 self.n,
                 self.p.N,
@@ -416,7 +419,7 @@ class Engine:
     def evaluate(self, a: Alpha, raw: np.ndarray | None = None, *, two_way: bool | None = None,
                  halflives: tuple[float, ...] = evaluate.HALFLIVES) -> Evaluation:  # fmt: skip
         """``evaluate.evaluate`` on this engine's panel and window. The headline's prepared score
-        stays in ``self.x`` (packed, rows 0..hi) until the next call."""
+        stays in ``self.x`` (packed, the rows ``self.all``) until the next call."""
         headline, _ = evaluate.neutral_pair(a)
         if headline != a.neutral:
             a = replace(a, neutral=headline)
