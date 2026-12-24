@@ -289,6 +289,11 @@ def test_segment_mix_uses_the_prior_years_best_margin_segment_from_the_same_fili
     out = mix_from_rows(s)
     assert out.height == 1 and np.isclose(out["x"][0], 0.40 - 0.50)
     assert out["avail"][0] == date(2017, 2, 20)
+    # two segments with the same margin: the first by name, whatever the order of the rows
+    s = s.with_columns(value=pl.when((pl.col("item") == "op_income") & (pl.col("member") == "A"))
+                       .then(15.0).otherwise("value"))  # fmt: skip
+    got = {mix_from_rows(s.sample(fraction=1.0, shuffle=True, seed=i))["x"][0] for i in range(8)}
+    assert got == {0.60 - 0.50}
 
 
 # --------------------------------------------------------------------------- look-back cap

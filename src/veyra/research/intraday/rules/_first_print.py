@@ -107,7 +107,8 @@ def reports() -> pl.DataFrame:
     f = (
         pl.scan_parquet(RM.SEC / "facts.parquet")
         .filter(pl.col("item").is_in(["cfo", "net_income", "assets"]), pl.col("form").is_in(["10-Q", "10-K"]),
-                pl.col("filed").is_between(FIRST, LAST))
+                pl.col("filed").is_between(FIRST, LAST),
+                pl.col("end") <= pl.col("filed") + pl.duration(days=1))  # not a mistyped period still to come
         .select("cik", "accn", "form", "item", "tag", "start", "end", "val").collect()
     )  # fmt: skip
     days = (pl.col("end") - pl.col("start")).dt.total_days() + 1

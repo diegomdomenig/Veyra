@@ -334,6 +334,11 @@ def test_revision_events(monkeypatch, tmp_path):
          "q2", date(2015, 8, 1)),
         ("9", "assets", 0, "Assets", None, date(2015, 3, 31), 10_000.0, "10-Q", "q1",
          date(2015, 5, 1)),
+        # a period typed a year ahead, "revised" by the 10-Q that really has it: no revision
+        ("9", "net_income", 0, "NetIncomeLoss", date(2015, 4, 1), date(2016, 6, 30), 100.0,
+         "10-Q", "q2", date(2015, 8, 1)),
+        ("9", "net_income", 0, "NetIncomeLoss", date(2015, 4, 1), date(2016, 6, 30), 10.0,
+         "10-Q", "q3", date(2016, 8, 1)),
     ]  # fmt: skip
     fa = pl.DataFrame(
         rows,
@@ -367,6 +372,21 @@ def test_revision_events(monkeypatch, tmp_path):
     assert ev["known"][0] == date(2016, 5, 2)  # the day after the later filing
     d = -20 / 10_000
     assert ev["s"][0] == pytest.approx(d - 0.25 * abs(d))
+    # two balance sheets first filed together, and two revisions of one size: any row order
+    more = [("9", "assets", 0, "Assets", None, date(2015, 3, 31), 10_000.0, "10-Q", "q0", date(2016, 4, 1)),
+            ("9", "assets", 0, "Assets", None, date(2015, 12, 31), 5_000.0, "10-Q", "q0", date(2016, 4, 1)),
+            ("9", "net_income", 0, "NetIncomeLoss", date(2015, 7, 1), date(2015, 9, 30), 50.0,
+             "10-Q", "q0", date(2016, 4, 1)),
+            ("9", "net_income", 0, "NetIncomeLoss", date(2015, 7, 1), date(2015, 9, 30), 70.0,
+             "10-Q", "q1b", date(2016, 5, 1))]  # fmt: skip
+    fa = pl.concat([fa, pl.DataFrame(more, orient="row", schema=fa.schema)])
+    got = []
+    for seed in range(12):
+        fa.sample(fraction=1.0, shuffle=True, seed=seed).write_parquet(fp)
+        got.append(F.revision_events().sort("accn").select("accn", "s").rows())
+    assert all(g == got[0] for g in got)
+    # over the assets of the latest period known, and of the two the latest period's
+    assert dict(got[0])["q1b"] == pytest.approx(-0.25 * 20 / 5_000)
 
 
 # --------------------------------------------------------------------------- earnings
@@ -432,6 +452,27 @@ def test_nongaap_dated_at_later_of_release_and_gaap(monkeypatch):
     close = p.close.astype(np.float64)
     assert ev["gap"][0] == pytest.approx(0.10 / close[9, 0])
     assert ev["gap"][1] == pytest.approx(0.0)
+
+
+def test_nongaap_mean_does_not_depend_on_the_order_of_the_releases(monkeypatch):
+    """Two releases of one day, both known with the 10-Q: the same one is placed every time."""
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=80, N=1, start="2015-01-05")
+    ds = p.dates.astype("datetime64[D]").astype(object)
+    bz = pl.DataFrame({
+        "benzinga_id": list("abcd"), "security_id": [p.ids[0]] * 4, "cik": ["9"] * 4,
+        "date": [ds[10]] * 4, "known_best": [ds[10]] * 4, "actual_eps_raw": [1.1, 1.2, 1.3, 1.4],
+    })  # fmt: skip
+    fund = pl.DataFrame({"cik": ["9"], "end": [date(2014, 12, 31)], "value": [1.0],
+                         "filed": [ds[30]], "avail": [ds[31]]})  # fmt: skip
+    monkeypatch.setattr(R, "fund", lambda item: fund)
+    got = []
+    for seed in range(8):
+        rows = bz.sample(fraction=1.0, shuffle=True, seed=seed)
+        monkeypatch.setattr(R, "bz", lambda rows=rows: rows)
+        got.append(R.nongaap_panel(p, 1)[31, 0])
+    assert got == [pytest.approx(0.4 / p.close[9, 0])] * 8
 
 
 def _ni_history(years, skip=(), seed=0):

@@ -112,8 +112,8 @@ def gaap_match(e: pl.DataFrame) -> pl.DataFrame:
             & (pl.col("filed") >= pl.col("date") - pl.duration(days=3))
             & (pl.col("filed") <= pl.col("date") + pl.duration(days=75))
         )
-        .sort("end")
-        .unique("benzinga_id", keep="last")
+        .sort("benzinga_id", "end")
+        .unique("benzinga_id", keep="last", maintain_order=True)
     )
 
 
@@ -144,6 +144,7 @@ def nongaap_events(p) -> pl.DataFrame:
             "gap": gap,
             "date": e["date"].to_numpy(),
             "first": np.minimum(r_rel - 1, r_av),
+            "benzinga_id": e["benzinga_id"],
         }
     ).filter(  # fmt: skip
         pl.Series(~bad & np.isfinite(gap)) & (pl.col("row") < p.T)
@@ -162,7 +163,7 @@ def nongaap_panel(p, q: int, hold: int = 126) -> np.ndarray:
     oldest input (``first``) is at most ``LOOKBACK_SESSIONS - (hold - 1)`` sessions before r
     enter it; a gap in a name's releases never reaches further back. Two releases known on
     the same row: the later release's mean (which includes both) is the one placed."""
-    ev = nongaap_events(p).sort("col", "row", "date")
+    ev = nongaap_events(p).sort("col", "row", "date", "benzinga_id")
     lo = pl.col("row") - (LOOKBACK_SESSIONS - (hold - 1))
     gaps, oks = [], []
     for k in range(q):  # the k-th release before (0: this one), within the cap

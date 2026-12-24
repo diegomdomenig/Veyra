@@ -263,7 +263,7 @@ def segment_mix() -> pl.DataFrame:
         )  # fmt: skip
         .select("cik", "accn", "item", "end", "member", "value", "period", "known")
         .collect()
-        .unique(["accn", "item", "end", "member"], keep="first")
+        .unique(["accn", "item", "end", "member"], keep="first", maintain_order=True)
     )
     first = (
         s.group_by("cik", "period", "accn").agg(pl.col("known").min())
@@ -291,7 +291,8 @@ def mix_from_rows(s: pl.DataFrame) -> pl.DataFrame:
         (pl.col("oi0") / pl.col("rev0")).alias("m0"),
         pl.col("oi0").is_not_null().sum().over("accn").alias("n_oi"),
     ).filter((pl.col("n_oi") >= 2) & pl.col("m0").is_not_null())
-    top = j.sort("m0", descending=True).unique("accn", keep="first")
+    top = j.sort("accn", "m0", "member", descending=[False, True, False])
+    top = top.unique("accn", keep="first", maintain_order=True)
     return top.select("cik", pl.col("period").alias("end"), (pl.col("sh1") - pl.col("sh0")).alias("x"),
                       pl.col("known").alias("avail"))  # fmt: skip
 

@@ -111,19 +111,24 @@ def revision_events(items: tuple[str, ...] = FB4_ITEMS, within_days: int = 460,
     ``within_days`` of the filing, divided by total assets (latest first-reported value at or
     before the filing). Revisions under ``min_rel`` of assets are ignored; each d is clipped
     at +-0.1."""
+    from veyra.sec.fundamentals import drop_dated_ahead
+
     lf = pl.scan_parquet(FACTS_PATH).filter(
         pl.col("item").is_in([*items, "assets"]) & pl.col("form").is_in(["10-K", "10-Q"])
     )
     fa = (
-        lf.unique(["cik", "item", "tag", "start", "end", "accn"], keep="first")
+        drop_dated_ahead(lf.collect())
         .select("cik", "item", "tag", "start", "end", "val", "accn", "filed")
-        .collect()
+        .unique(["cik", "item", "tag", "start", "end", "accn"], keep="first", maintain_order=True)
     )
-    assets = (fa.filter(pl.col("item") == "assets").sort("filed", "tag")
-              .unique(["cik", "end"], keep="first").select("cik", "end", "val", "filed")
+    assets = (fa.filter(pl.col("item") == "assets").sort("filed", "tag", "accn")
+              .unique(["cik", "end"], keep="first", maintain_order=True)
+              .select("cik", "end", "val", "filed")
               .rename({"val": "at", "end": "at_end", "filed": "at_filed"}))  # fmt: skip
     v = fa.filter(pl.col("item").is_in(list(items))).sort("filed", "accn")
-    first = v.unique(["cik", "item", "tag", "start", "end"], keep="first").select(
+    first = v.unique(
+        ["cik", "item", "tag", "start", "end"], keep="first", maintain_order=True
+    ).select(
         "cik", "item", "tag", "start", "end", pl.col("val").alias("v0"), pl.col("filed").alias("f0")
     )
     later = v.join(first, on=["cik", "item", "tag", "start", "end"], how="inner", nulls_equal=True)
@@ -134,20 +139,26 @@ def revision_events(items: tuple[str, ...] = FB4_ITEMS, within_days: int = 460,
     later = later.filter(pl.col("dv") != 0)
     # total assets known at the later filing
     later = later.sort("filed").join_asof(
-        assets.sort("at_filed"), left_on="filed", right_on="at_filed", by="cik",
+        assets.sort("at_filed", "at_end"), left_on="filed", right_on="at_filed", by="cik",
         strategy="backward")  # fmt: skip
     later = later.filter(pl.col("at") > 0).with_columns(
         (pl.col("dv") / pl.col("at")).clip(-0.1, 0.1).alias("d")
     )
     later = later.filter(pl.col("d").abs() >= min_rel)
-    per = (later.with_columns(pl.col("d").abs().alias("ad")).sort("ad", descending=True)
-           .unique(["cik", "accn", "item"], keep="first"))  # fmt: skip
+    per = (later.with_columns(pl.col("d").abs().alias("ad"))
+           .sort("ad", "end", "start", "tag", descending=True)
+           .unique(["cik", "accn", "item"], keep="first", maintain_order=True))  # fmt: skip
     per = per.with_columns(
         (pl.min_horizontal(pl.col("d"), pl.lit(0.0)) * down_w - pl.col("ad") * abs_w)
         .alias("s"))  # fmt: skip
     ev = per.group_by("cik", "accn").agg(pl.col("s").sum(), pl.col("filed").first())
     acc = pl.scan_parquet(FILINGS_PATH).select("accn", "accepted").collect()
-    ev = ev.join(acc, on="accn", how="left").with_columns(known_expr().alias("known"))
+    acc = acc.unique("accn", keep="first", maintain_order=True)
+    ev = (
+        ev.sort("cik", "accn")
+        .join(acc, on="accn", how="left")
+        .with_columns(known_expr().alias("known"))
+    )
     return ev.select("cik", "accn", "known", "s")
 
 

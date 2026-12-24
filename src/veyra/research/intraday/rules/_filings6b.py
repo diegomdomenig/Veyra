@@ -94,7 +94,8 @@ def _accruals() -> pl.DataFrame:
     f = (
         pl.scan_parquet(F.SEC / "facts.parquet")
         .filter(C("item").is_in(["cfo", "net_income", "assets"]), C("form").is_in(["10-Q", "10-K"]),
-                C("filed").is_between(pl.date(2009, 6, 1), F.LAST))
+                C("filed").is_between(pl.date(2009, 6, 1), F.LAST),
+                C("end") <= C("filed") + pl.duration(days=1))  # not a mistyped period still to come
         .select("cik", "accn", "item", "prio", "start", "end", "val", "form")
         .collect()
     )  # fmt: skip

@@ -220,6 +220,7 @@ def test_ownership_quarter_mcaps_stop_at_the_development_end(tmp_path, monkeypat
         "mcap": [1.0, 2.0],
     }).write_parquet(path)  # fmt: skip
     monkeypatch.setattr(ownership, "MCAP_PATH", path)
+    monkeypatch.setattr(ownership, "_inputs_changed", lambda: False)
     out = ownership.quarter_mcaps()
     assert out["period"].max() <= panel.DEV_END
     asked = {}
