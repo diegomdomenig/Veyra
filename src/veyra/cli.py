@@ -9,6 +9,7 @@ import sys
 from datetime import date
 
 from veyra import config
+from veyra.lab import client as lab
 
 
 def _date(s: str) -> date:
@@ -309,6 +310,8 @@ def build_parser() -> argparse.ArgumentParser:
         "is > 0",
     )  # fmt: skip
     ac.add_argument("--tag", default="", help="names the run: combiner_<tag>_*, combiner_<tag>.md")
+
+    lab.add_parser(sub)
 
     db = sub.add_parser(
         "dashboard", help="local research dashboard: data coverage, alphas and round 2"
@@ -644,6 +647,8 @@ def main(argv: list[str] | None = None) -> None:
                 workers=args.workers, tag=args.tag,
             )  # fmt: skip
             print(f"wrote {out}")
+    elif args.command == "lab":
+        lab.run(args)
     elif args.command == "dashboard":
         from veyra.dashboard import build as dash_build
         from veyra.dashboard import r2 as dash_r2
