@@ -22,7 +22,12 @@ security at the grant date with ``veyra.alt.sponsors.Matcher`` (``map_method`` a
 compact, core, prefix). Then for every KPSS permno with at least ``BRIDGE_MIN`` name-matched
 patents, if ``BRIDGE_PURITY`` of them point at one company, the permno's unmatched patents
 granted while that security traded (within the matched patents' date span plus
-``BRIDGE_PAD_DAYS``) are mapped too (``map_method = 'kpss_permno'``). The permno<->security
+``BRIDGE_PAD_DAYS``) are mapped too (``map_method = 'kpss_permno'``), except assignees we
+know to be another company (``Matcher.outside``: Robert Bosch, 17,500 patents KPSS gives to
+Parker Hannifin's permno) and universities, foundations and hospitals (``NOT_A_UNIT``), whose
+patents carry the permno of some company in KPSS (Stanford: Parker Hannifin's). KPSS gives no
+reason for a permno, so the smaller names the bridge maps still hold errors; restrict to the
+other methods for names alone. The permno<->security
 agreement rate is reported by ``validate``. Co-assigned patents count fractionally
 (``share`` = 1 / number of assignees).
 
@@ -91,6 +96,11 @@ START = date(2000, 1, 1)  # grants kept (citations reach back further)
 BRIDGE_MIN = 20
 BRIDGE_PURITY = 0.8
 BRIDGE_PAD_DAYS = 730
+# assignees that are never a unit of a listed company
+NOT_A_UNIT = (
+    r"(?i)\b(universit|universid|college|trustees|regents|hospital|foundation|"
+    r"institut(e|es|o|et)? (of|for|fur|national|de)\b)"
+)
 
 
 def download(drop_citation_zip: bool = False) -> None:
@@ -232,8 +242,19 @@ def patent_firms(matcher: Matcher | None = None) -> pl.DataFrame:
     unm = pf.filter(pl.col("security_id").is_null() & pl.col("permno").is_not_null()).drop(
         "security_id", "map_method", "n_lines", "company"
     )
+    out = matcher.outside(unm["organization"].drop_nulls().unique().to_list())
+    not_ours = (
+        unm.select("organization", "patent_date")
+        .unique()
+        .join(out, left_on="organization", right_on="raw_name")
+        .filter(pl.col("patent_date").is_between("valid_from", "valid_to"))
+        .select("organization", "patent_date")
+        .unique()
+    )
     via = (
-        unm.join(br.drop("n_matched", "purity"), on="permno", how="inner")
+        unm.join(not_ours, on=["organization", "patent_date"], how="anti")
+        .filter(~pl.col("organization").fill_null("").str.contains(NOT_A_UNIT))
+        .join(br.drop("n_matched", "purity"), on="permno", how="inner")
         .filter(pl.col("patent_date").is_between(pl.col("lo"), pl.col("hi")))
         .drop("lo", "hi")
     )
