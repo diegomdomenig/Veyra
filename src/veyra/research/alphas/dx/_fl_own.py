@@ -246,14 +246,16 @@ def hf_share(p) -> np.ndarray:
 def with_mcap_q(agg: pl.DataFrame, mcap: pl.DataFrame) -> pl.DataFrame:
     """Add ``mcap`` per (security_id, period) to a table with ``inst`` (total 13F value of
     the security that quarter): our market cap where known, else ``inst`` over the quarter's
-    median ratio of 13F value to market cap (``ownership.with_mcap``'s rule, per period)."""
+    median ratio of 13F value to market cap (``ownership.with_mcap``'s rule, per period, over
+    the securities that had been members by the period's snapshot, ``seen_by_then``)."""
     from veyra.links import ownership
 
+    agg = seen_by_then(agg)
     m = agg.join(mcap.select("security_id", "period", "mcap"), on=["security_id", "period"],
                  how="left")  # fmt: skip
     ok = pl.col("mcap").is_not_null() & (pl.col("mcap") > 0)
     rat = (
-        m.filter(ok)
+        m.filter(ok & pl.col("seen"))
         .group_by("period")
         .agg((pl.col("inst") / pl.col("mcap")).median().alias("ratio"), pl.len().alias("nb"))
     )
@@ -264,7 +266,24 @@ def with_mcap_q(agg: pl.DataFrame, mcap: pl.DataFrame) -> pl.DataFrame:
     m = m.with_columns(
         pl.when(ok).then(pl.col("mcap")).otherwise(pl.col("inst") / pl.col("ratio")).alias("mcap")
     )
-    return m.filter(pl.col("mcap").is_not_null() & (pl.col("mcap") > 0)).drop("ratio", "nb")
+    return m.filter(pl.col("mcap").is_not_null() & (pl.col("mcap") > 0)).drop("ratio", "nb", "seen")
+
+
+def seen_by_then(d: pl.DataFrame) -> pl.DataFrame:
+    """Add ``seen``: the security had been a universe member by the snapshot of the row's
+    ``period``. The 13F tables hold every security that is a member at some time, also years
+    later: whatever compares the securities of a quarter takes these only."""
+    from veyra.links import ownership
+
+    q = d["period"].unique().to_list()
+    snap = pl.DataFrame({"period": q, "snap_": [ownership.snapshot_date(x) for x in q]},
+                        schema={"period": d.schema["period"], "snap_": pl.Date})  # fmt: skip
+    return (
+        d.join(snap, on="period", how="left")
+        .join(ownership.member_since(), on="security_id", how="left")
+        .with_columns((pl.col("since") < pl.col("snap_")).fill_null(False).alias("seen"))
+        .drop("since", "snap_")
+    )
 
 
 # --------------------------------------------------------------------------- 13F options (O4)
@@ -724,6 +743,7 @@ def flow_split(p) -> pl.DataFrame:
     quarter log return (total-return index, quarter end to quarter end) on aggregate 13F net
     buying over market cap (this quarter's 13F value minus last quarter's value carried at
     the stock's return, over market cap; winsorised at 1/99%); F = fitted part, U = residual.
+    Cut-offs and fit are those of the securities ``seen_by_then``.
     Everything is public at the quarter's 13F snapshot."""
     from veyra.links import ownership
     from veyra.research.alphas.rx import _own_build as b
@@ -748,20 +768,18 @@ def flow_split(p) -> pl.DataFrame:
         )
         .filter(pl.col("R").is_finite() & pl.col("flow").is_finite())
     )
-    d = d.with_columns(
-        pl.col("flow").clip(pl.col("flow").quantile(0.01).over("period"),
-                            pl.col("flow").quantile(0.99).over("period")),
-        pl.col("R").clip(pl.col("R").quantile(0.01).over("period"),
-                         pl.col("R").quantile(0.99).over("period")),
-    )  # fmt: skip
+    d = seen_by_then(d)
+    at = lambda k, q: pl.col(k).filter(pl.col("seen")).quantile(q).over("period")  # noqa: E731
+    d = d.with_columns(pl.col(k).clip(at(k, 0.01), at(k, 0.99)) for k in ("flow", "R"))
     out = []
     for (_q,), g in d.group_by(["period"]):
-        if g.height < 100:
+        s = g["seen"].to_numpy()
+        if s.sum() < 100:
             continue
         x, y = g["flow"].to_numpy(), g["R"].to_numpy()
         X = np.column_stack([np.ones_like(x), x])
-        beta, *_ = np.linalg.lstsq(X, y, rcond=None)
-        F = beta[1] * (x - x.mean())
+        beta, *_ = np.linalg.lstsq(X[s], y[s], rcond=None)
+        F = beta[1] * (x - x[s].mean())
         out.append(
             g.select("security_id", "period").with_columns(
                 pl.Series("F", F), pl.Series("U", y - X @ beta)

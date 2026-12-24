@@ -333,7 +333,7 @@ def _passengers(c: Ctx, mode: str, thr: float = 2.0, max_n: int = 5, peer: str =
         P = P.filter((pl.col("s") == pl.col("s_j")) & (pl.col("s") >= 0))
     P = P.with_columns(pl.col("z_j").abs().alias("az"))
     best = (
-        P.sort("az", descending=True)
+        P.sort("az", "col_j", descending=[True, False])  # equal at the clip: the lower column
         .group_by("row", "col")
         .agg(pl.col("z").first().alias("zi"), pl.col("z_j").first().alias("zj"))
         .filter((pl.col("zj").abs() > thr) & (pl.col("zj").abs() > pl.col("zi").abs()))

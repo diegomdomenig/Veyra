@@ -1,0 +1,170 @@
+"""Leaks the real-data check found (2026-12-24), each on small tables: what a day's score reads
+may not depend on what becomes known, or who joins the universe, after it."""
+
+import re
+from datetime import date, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import polars as pl
+import pytest
+from test_dx_ev import _lines, _ni_history, _panel
+
+from veyra.links import common, ownership
+
+
+def test_a_routine_known_too_late_is_no_routine_yet(monkeypatch, tmp_path):
+    """IN3: the form on the sale of March 2013 is filed two years late. In April 2015 the owner
+    is not a routine seller to anyone who can only read what is filed."""
+    from veyra.research.alphas.dx import _ev_insider as I
+
+    def events(filed_2013):
+        rows = [("1", "A", "S", date(y, 3, 10), date(y, 3, 12)) for y in (2012, 2014)]
+        rows.append(("1", "A", "S", date(2013, 3, 10), filed_2013))
+        t = _lines(rows)
+        act = t.select("issuer_cik", "owner_cik", "known").with_columns(
+            pl.lit("4").alias("form"), pl.lit(False).alias("amendment"))  # fmt: skip
+        act.write_parquet(tmp_path / "act.parquet")
+        monkeypatch.setattr(I, "lines", lambda codes, since_year=2005: t)
+        monkeypatch.setattr(I, "_path", lambda: tmp_path / "act.parquet")
+        return I.silence_events(_panel(T=1200, start="2011-01-03"), active_days=400)
+
+    assert events(date(2013, 3, 12))["known"].dt.year().to_list() == [2015]
+    assert events(date(2015, 6, 1)).is_empty()
+
+
+def test_a_quarter_reported_twice_counts_as_first_published(monkeypatch):
+    """EA4: a second value of the same fiscal quarter (another end date), published years later
+    and stored first, changes nothing before it is published."""
+    from veyra.research.alphas.dx import _ev_common as E
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=2600, N=1, start="2007-01-02")
+    monkeypatch.setattr(E, "with_security",
+                        lambda df, cik_col="cik": df.with_columns(pl.lit(p.ids[0]).alias("security_id")))  # fmt: skip
+    ni = _ni_history(range(2006, 2017))
+    late = ni.filter(pl.col("end").dt.year() == 2010).with_columns(
+        pl.col("end") - timedelta(days=3), pl.col("value") * -50,
+        pl.col("avail").dt.offset_by("5y"), pl.col("filed").dt.offset_by("5y"))  # fmt: skip
+    out = []
+    for t in (ni, pl.concat([late, ni])):
+        monkeypatch.setattr(R, "fund", lambda item, t=t: t)
+        out.append(R.seasonality_events(p, w=10)[:, 0])
+    before = p.dates.astype("datetime64[D]") < np.datetime64("2015-01-01")
+    assert (out[0][before] != 0).any()
+    np.testing.assert_array_equal(out[0][before], out[1][before])
+
+
+@pytest.fixture
+def universe(monkeypatch):
+    """30 members from 2015 on, 30 more securities that join in 2020."""
+    old, new = [f"O{i}@1" for i in range(30)], [f"N{i}@1" for i in range(30)]
+    m = pl.DataFrame({"security_id": old + old + new,
+                      "formation_date": [date(2015, 1, 30)] * 30 + [date(2020, 1, 31)] * 60})  # fmt: skip
+    monkeypatch.setattr(common, "members", lambda: m)
+    monkeypatch.setattr(ownership, "snapshot_date", lambda q: q + timedelta(days=47))
+    return old, new
+
+
+def test_the_ratio_of_a_quarter_is_that_of_its_members(universe):
+    """The 13F share of the securities that join in 2020 (90%) is not in a 2016 estimate."""
+    from veyra.research.alphas.dx import _fl_own as O
+
+    old, new = universe
+    q = date(2016, 3, 31)
+    ids = [*old, *new, "X@1"]
+    inst = [50.0] * 30 + [90.0] * 30 + [70.0]
+    mc = pl.DataFrame({"security_id": ids[:-1], "period": [q] * 60, "mcap": [100.0] * 60})
+    agg = pl.DataFrame({"security_id": ids, "period": [q] * 61, "inst": inst})
+    got = O.with_mcap_q(agg, mc).filter(pl.col("security_id") == "X@1")
+    assert got["mcap"][0] == pytest.approx(70 / 0.5)
+    assert set(O.with_mcap_q(agg, mc).columns) == {"security_id", "period", "inst", "mcap"}
+    pos = agg.select("security_id", pl.col("inst").alias("value"))
+    seen = ownership.members_by(ownership.snapshot_date(q))
+    assert seen == set(old)
+    x = ownership.with_mcap(pos, mc, seen).filter(pl.col("security_id") == "X@1")
+    assert x["mcap"][0] == pytest.approx(70 / 0.5) and x["mcap_proxy"][0]
+
+
+def test_the_quarters_fit_is_that_of_its_members(universe, monkeypatch):
+    """O11: returns and flows of later members change neither the fit nor the cut-offs."""
+    from veyra.research.alphas.dx import _fl_own as O
+    from veyra.research.alphas.rx import _own_build as b
+
+    old = [f"O{i}@1" for i in range(150)]
+    new = [f"N{i}@1" for i in range(150)]
+    m = pl.DataFrame({"security_id": old + new,
+                      "formation_date": [date(2015, 1, 30)] * 150 + [date(2020, 1, 31)] * 150})  # fmt: skip
+    monkeypatch.setattr(common, "members", lambda: m)
+    qs = [date(2016, 3, 31), date(2016, 6, 30)]
+    rng = np.random.default_rng(0)
+    base = {s: rng.normal(size=3) for s in old + new}
+
+    def split(k):
+        rows, px = [], []
+        for s in old + new:
+            a, b1, r = base[s] * (k if s in new else 1.0)
+            for j, q in enumerate(qs):
+                rows.append((s, q, 100.0 + j * (5 * a + b1)))
+                px.append((s, q, 0.1 * j * (a + r)))
+        pos = pl.DataFrame(rows, orient="row", schema=["security_id", "period", "value"])
+        monkeypatch.setattr(b, "load", lambda: (pos, None))
+        mc = pos.select("security_id", "period", pl.lit(1000.0).alias("mcap"))
+        monkeypatch.setattr(ownership, "quarter_mcaps", lambda: mc)
+        monkeypatch.setattr(O, "quarter_prices", lambda p: pl.DataFrame(
+            px, orient="row", schema=["security_id", "period", "lpx"]))  # fmt: skip
+        return O.flow_split(None).filter(pl.col("security_id").is_in(old))
+
+    a, c = split(1.0), split(7.0)
+    assert a.height == 150 and a["F"].std() > 0
+    assert a.equals(c)
+
+
+def test_a_release_with_an_unsure_date_waits_for_its_filing(monkeypatch, tmp_path):
+    """EA1: without a time of the release (``known`` is the session after Benzinga's date) and
+    without an 8-K within a day, the row is ``known_best``, which waits for the later 8-K."""
+    from veyra.research.alphas.r2 import earnings as EA
+
+    p = _panel(T=80, N=1, start="2013-01-02")
+    ds = p.dates.astype("datetime64[D]").astype(object)
+    pl.DataFrame({
+        "benzinga_id": ["a", "b"], "security_id": [p.ids[0]] * 2, "date": [ds[10], ds[40]],
+        "time_known": [False, False], "known": [ds[11], ds[41]], "known_best": [ds[12], ds[41]],
+        "fiscal_year": [2012, 2013], "fiscal_period": ["Q4", "Q1"],
+        "actual_eps_raw": [1.0, 1.1], "estimated_eps_raw": [0.9, 1.0],
+        "actual_revenue": [None, None], "estimated_revenue": [None, None],
+        "updated_after_days": [0, 0],
+    }, schema_overrides={"actual_revenue": pl.Float64, "estimated_revenue": pl.Float64}
+    ).write_parquet(tmp_path / "bz.parquet")  # fmt: skip
+    monkeypatch.setattr(EA, "_BZ", tmp_path / "bz.parquet")
+    none = pl.DataFrame(schema={"security_id": pl.String, "acc_date": pl.Date, "known8": pl.Date})
+    monkeypatch.setattr(EA, "_eight_k", lambda sids: none)
+    monkeypatch.setattr(EA, "_EV", {})
+    assert EA.releases(p)["row"].to_list() == [12, 41]
+
+
+def test_no_daily_alpha_dates_a_release_by_benzingas_date_alone():
+    root = Path(ownership.__file__).parents[1] / "research" / "alphas"
+    bad = [f.name for f in root.rglob("*.py")
+           if re.search(r'coalesce\("known8", "known"\)', f.read_text(encoding="utf-8"))]  # fmt: skip
+    assert bad == []
+
+
+def test_equal_moves_at_the_clip_have_one_answer(monkeypatch):
+    """LC11: two co-named movers at +6 and -6; whichever row comes first in the table."""
+    from veyra.research import panel
+    from veyra.research.alphas.r2 import links_comovement as L
+
+    Z = np.array([[0.5, 6.0, -6.0]] * 3)
+    links = pl.DataFrame({"id": [1, 1, 1], "row": [1, 1, 1], "col": [0, 1, 2], "n": [3, 3, 3]})
+    monkeypatch.setattr(L, "_z_full", lambda c: Z)
+    monkeypatch.setattr(L, "_nc1", lambda c: np.zeros((3, 3)))
+    monkeypatch.setattr(panel, "company_at", lambda p, r, k: k)
+    out = []
+    for t in (links, links[::-1]):
+        monkeypatch.setattr(L, "_links11", lambda c, t=t: t)
+        c = SimpleNamespace(p=SimpleNamespace(T=3, N=3), sic=np.zeros((3, 3)), _cache={})
+        ev = L._passengers(c, "D").filter(pl.col("col") == 0)
+        out.append(ev["zj"].to_list())
+    assert out == [[6.0], [6.0]]

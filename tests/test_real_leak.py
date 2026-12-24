@@ -10,7 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import types
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
 import polars as pl
@@ -532,6 +532,10 @@ def test_rules_by_kind(data):
     s = pl.LazyFrame({"known": [d], "effective": [date(2030, 1, 1)], "trade_day": [d]})
     got = w.cut_table(s, "clean/sec/events_sp500.parquet").collect()
     assert got["trade_day"][0] is None and got["effective"][0] == date(2030, 1, 1)
+    t = pl.LazyFrame({"first_post_date": [date(2011, 1, 3)] * 2, "why_stopped": ["safety"] * 2,
+                      "last_update_post_date": [d - timedelta(days=1), d]})  # fmt: skip
+    got = w.cut_table(t, "clean/alt/trials/studies.parquet").collect()
+    assert got["why_stopped"].to_list() == ["safety", None]  # as of the record's last version
     assert w.cut_table(f.select("accn"), "clean/other.parquet") is not None
     assert w.unmapped == {"clean/other.parquet"}
     w.close()

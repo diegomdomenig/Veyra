@@ -179,20 +179,22 @@ def filer_sets(fil: pl.DataFrame) -> dict[str, set[int]]:
     return out
 
 
-def with_mcap(pos: pl.DataFrame, mcap: pl.DataFrame) -> pl.DataFrame:
+def with_mcap(pos: pl.DataFrame, mcap: pl.DataFrame, seen: set[str] | None = None
+              ) -> pl.DataFrame:  # fmt: skip
     """``ownership.with_mcap`` without the ``mcap_proxy`` flag."""
-    return ownership.with_mcap(pos, mcap).drop("mcap_proxy")
+    return ownership.with_mcap(pos, mcap, seen).drop("mcap_proxy")
 
 
 class Quarter:
-    """Filer x stock values of one report quarter over the panel columns ``cols``."""
+    """Filer x stock values of one report quarter over the panel columns ``cols``; ``seen``:
+    the securities that had been members by its snapshot."""
 
     def __init__(self, p, q: date, pos: pl.DataFrame, fil: pl.DataFrame, mcap: pl.DataFrame,
-                 cols: np.ndarray):  # fmt: skip
+                 cols: np.ndarray, seen: set[str] | None = None):  # fmt: skip
         idx = {s: i for i, s in enumerate(p.ids)}
         ids = [p.ids[c] for c in cols]
         pq = pos.filter((pl.col("period") == q) & pl.col("security_id").is_in(ids))
-        pq = with_mcap(pq, mcap.filter(pl.col("period") == q))
+        pq = with_mcap(pq, mcap.filter(pl.col("period") == q), seen)
         pq = pq.filter(pl.col("value") <= pl.col("mcap"))  # parse/scale errors the flags missed
         fq = fil.filter(pl.col("period") == q)
         self.sets = filer_sets(fq)
@@ -272,12 +274,13 @@ def quarters(p) -> Iterator[tuple[int, int, Quarter]]:
     """(row0, row1, Quarter) per quarter, the Quarter over every column that is a member in
     the window. Quarters are cached per process."""
     pos, fil = load()
-    mcap = ownership.quarter_mcaps()
+    mcap, since = ownership.quarter_mcaps(), ownership.member_since()
     periods = sorted(pos["period"].unique().to_list())
     for q, r0, r1 in windows(p, periods):
         if q not in _Q:
             cols = np.flatnonzero(p.member[r0:r1].any(axis=0))
-            _Q[q] = Quarter(p, q, pos, fil, mcap, cols)
+            seen = ownership.members_by(ownership.snapshot_date(q), since)
+            _Q[q] = Quarter(p, q, pos, fil, mcap, cols, seen)
         yield r0, r1, _Q[q]
 
 

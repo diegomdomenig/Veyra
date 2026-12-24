@@ -188,13 +188,15 @@ RULES: list[tuple[str, Rule]] = [
     ("clean/alt/fda/recalls.parquet", Rule("known", "known", blank=("status", "termination_date"))),
     ("clean/alt/trials/events.parquet",
      Rule("known", "known", blank=("status", "enrollment", "primary_completion_date"))),
+    # a study's record is the version posted on its last update: public from the day after
     ("clean/alt/trials/studies.parquet",
      Rule("known", "first_post_date",
-          blank=("status", "why_stopped", "start_date", "primary_completion_date",
+          later=(*((k, "last_update_post_date", 1) for k in (
+                 "status", "why_stopped", "start_date", "primary_completion_date",
                  "primary_completion_type", "completion_date", "enrollment", "enrollment_type",
                  "collaborators", "collaborator_classes", "has_results", "last_update_post_date",
-                 "last_update_submit_date", "status_verified_month"),
-          later=(("results_first_post_date", "results_first_post_date", 0),
+                 "last_update_submit_date", "status_verified_month")),
+                 ("results_first_post_date", "results_first_post_date", 0),
                  ("results_first_submit_date", "results_first_post_date", 0)))),
     ("clean/alt/patents/patent_firms.parquet",
      Rule("known", "known", blank=("cites_total",),

@@ -111,7 +111,7 @@ def silence_events(
 ) -> pl.DataFrame:
     """IN3 events. A *routine seller* (buyer) of an issuer for calendar month M of year Y is
     an owner whose open-market sales (purchases) had a transaction date in month M in each of
-    the ``years`` previous years. The check date D is the ``check_session``-th session of month
+    the ``years`` previous years, each on a form known by D. The check date D is the ``check_session``-th session of month
     M+1; the owner is *silent* when no such trade with a transaction date in month M of Y is
     known by D, and still active (some Form 4 line for the issuer known in the
     ``active_days`` days before D). Event weight at D: (silent routine sellers - silent routine
@@ -123,14 +123,14 @@ def silence_events(
     # owner-issuer-code-month-year presence, with the first date it was known
     om = t.group_by("issuer_cik", "owner_cik", "code", "y", "m").agg(pl.col("known").min())
     # routine for (y, m): present in y-1..y-years
-    keys = om.select("issuer_cik", "owner_cik", "code", "y", "m")
-    cand = keys.with_columns((pl.col("y") + 1).alias("Y"))
+    who = ["issuer_cik", "owner_cik", "code", "m"]
+    cand = om.select(*who, (pl.col("y") + 1).alias("Y"), pl.col("known").alias("k_routine"))
     for k in range(2, years + 1):
-        prev = keys.with_columns((pl.col("y") + k).alias("Y")).select(
-            "issuer_cik", "owner_cik", "code", "m", "Y"
+        prev = om.select(*who, (pl.col("y") + k).alias("Y"), pl.col("known").alias("k_prev"))
+        cand = cand.join(prev, on=[*who, "Y"], how="inner").select(
+            *who, "Y", pl.max_horizontal("k_routine", "k_prev").alias("k_routine")
         )
-        cand = cand.join(prev, on=["issuer_cik", "owner_cik", "code", "m", "Y"], how="semi")
-    cand = cand.select("issuer_cik", "owner_cik", "code", pl.col("Y").alias("y"), "m").unique()
+    cand = cand.rename({"Y": "y"})
     # check date: the check_session-th session of the month after M
     ses = _sessions(p)
     sdf = pl.DataFrame({"d": ses}).with_columns(
@@ -142,6 +142,7 @@ def silence_events(
         pl.when(pl.col("m") == 12).then(pl.col("y") + 1).otherwise(pl.col("y")).alias("yy"),
         pl.when(pl.col("m") == 12).then(1).otherwise(pl.col("m") + 1).alias("mm"),
     ).join(first, on=["yy", "mm"], how="inner")
+    cand = cand.filter(pl.col("k_routine") <= pl.col("d"))  # a form filed years late: not yet
     # did the trade happen (known by D)?
     cur = om.rename({"known": "k_cur"})
     cand = cand.join(cur, on=["issuer_cik", "owner_cik", "code", "y", "m"], how="left")

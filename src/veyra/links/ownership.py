@@ -230,15 +230,32 @@ def edge_mcaps(periods: list[date]) -> pl.DataFrame:
 # --------------------------------------------------------------------------------------------
 
 
-def with_mcap(pos: pl.DataFrame, mcap: pl.DataFrame) -> pl.DataFrame:
+def member_since() -> pl.DataFrame:
+    """(security_id, since): the formation date each security was first a universe member at."""
+    m = common.members()
+    return m.group_by("security_id").agg(pl.col("formation_date").min().alias("since"))
+
+
+def members_by(asof: date, since: pl.DataFrame | None = None) -> set[str]:
+    """The securities that had been universe members by session ``asof`` (formed before it)."""
+    s = member_since() if since is None else since
+    return set(s.filter(pl.col("since") < asof)["security_id"].to_list())
+
+
+def with_mcap(pos: pl.DataFrame, mcap: pl.DataFrame, seen: set[str] | None = None
+              ) -> pl.DataFrame:  # fmt: skip
     """Add each position's company market cap. Where ours is missing (no XBRL share count:
     before 2009-2011, foreign filers, some multi-class companies) it is estimated as the
     security's total 13F value (all filers) over the quarter's median ratio of 13F value to
     market cap among securities that have both (``mcap_proxy``). Where fewer than 20 have
-    both (before XBRL share counts, ~2009-2011) the ratio is ``INST_SHARE``."""
+    both (before XBRL share counts, ~2009-2011) the ratio is ``INST_SHARE``. ``seen``: the
+    securities the median is taken over (``members_by`` the quarter's snapshot); without it a
+    security that joins the universe years later would count."""
     inst = pos.group_by("security_id").agg(pl.col("value").sum().alias("inst"))
     m = inst.join(mcap.select("security_id", "mcap"), on="security_id", how="left")
     both = m.filter(pl.col("mcap").is_not_null() & (pl.col("mcap") > 0))
+    if seen is not None:
+        both = both.filter(pl.col("security_id").is_in(list(seen)))
     ratio = float((both["inst"] / both["mcap"]).median()) if both.height >= 20 else INST_SHARE
     est = pl.col("inst") / ratio
     m = m.with_columns(
@@ -248,13 +265,14 @@ def with_mcap(pos: pl.DataFrame, mcap: pl.DataFrame) -> pl.DataFrame:
 
 
 def quarter_edges(pos: pl.DataFrame, mcap: pl.DataFrame, nodes: set[str] | None = None,
-                  max_positions: int | None = MAX_POSITIONS) -> pl.DataFrame:  # fmt: skip
+                  max_positions: int | None = MAX_POSITIONS,
+                  seen: set[str] | None = None) -> pl.DataFrame:  # fmt: skip
     """Directed edges (both ways) of one quarter: weight (fcap), cos, n_common and
-    ``mcap_proxy`` (either end's market cap estimated, see ``with_mcap``)."""
+    ``mcap_proxy`` (either end's market cap estimated, see ``with_mcap``, also ``seen``)."""
     p = pos
     if nodes is not None:
         p = p.filter(pl.col("security_id").is_in(nodes))
-    p = with_mcap(p, mcap)
+    p = with_mcap(p, mcap, seen)
     if max_positions is not None:
         cnt = p.group_by("filer_cik").agg(pl.len().alias("npos"))
         p = p.join(cnt.filter(pl.col("npos") <= max_positions), on="filer_cik", how="semi")
@@ -303,12 +321,13 @@ def build(k: int | None = TOP_K, max_positions: int | None = MAX_POSITIONS,
     all_periods = [q for q in all_periods if q.month in (3, 6, 9, 12) and q.day >= 30]
     if periods is None:  # a quarter whose snapshot is still ahead has only its early filers
         periods = [q for q in all_periods if snapshot_date(q) <= date.today()]
-    mcaps = edge_mcaps(periods)
+    mcaps, since = edge_mcaps(periods), member_since()
     out = []
     for q in periods:
         asof = snapshot_date(q)
         pos = positions(rows, q, asof)
-        e = quarter_edges(pos, mcaps.filter(pl.col("period") == q), nodes, max_positions)
+        e = quarter_edges(pos, mcaps.filter(pl.col("period") == q), nodes, max_positions,
+                          members_by(asof, since))  # fmt: skip
         if e.is_empty():
             continue
         proxy = float(e["mcap_proxy"].mean())

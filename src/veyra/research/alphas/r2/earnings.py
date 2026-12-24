@@ -166,7 +166,7 @@ def releases(p) -> pl.DataFrame:
     use_bz = (pl.col("date").dt.year() >= 2015) & pl.col("time_known").fill_null(False)
     bz = bz.with_columns(
         pl.when(use_bz).then(pl.col("known_best"))
-        .otherwise(pl.coalesce("known8", "known"))
+        .otherwise(pl.coalesce("known8", "known_best"))
         .alias("a")
     ).drop_nulls("a")  # fmt: skip
     r = _rows(p, bz["a"].to_numpy())
@@ -1159,7 +1159,7 @@ def releases_ea4(p) -> pl.DataFrame:
     use_bz = (pl.col("date").dt.year() >= 2015) & pl.col("time_known").fill_null(False)
     bz = bz.with_columns(
         pl.when(use_bz).then(pl.col("known_best"))
-        .otherwise(pl.coalesce("known8", "known"))
+        .otherwise(pl.coalesce("known8", "known_best"))
         .alias("a")
     ).drop_nulls("a")  # fmt: skip
     r = _rows(p, bz["a"].to_numpy())
@@ -1686,7 +1686,7 @@ def releases_ea5(p) -> pl.DataFrame:
     use_bz = (pl.col("date").dt.year() >= 2015) & pl.col("time_known").fill_null(False)
     bz = bz.with_columns(
         pl.when(use_bz).then(pl.col("known_best"))
-        .otherwise(pl.coalesce("known8", "known"))
+        .otherwise(pl.coalesce("known8", "known_best"))
         .alias("a")
     ).drop_nulls("a")  # fmt: skip
     r = _rows(p, bz["a"].to_numpy())
@@ -2736,7 +2736,7 @@ def releases_ea24(p) -> pl.DataFrame:
     use_bz = (pl.col("date").dt.year() >= 2015) & pl.col("time_known").fill_null(False)
     bz = bz.with_columns(
         pl.when(use_bz).then(pl.col("known_best"))
-        .otherwise(pl.coalesce("known8", "known"))
+        .otherwise(pl.coalesce("known8", "known_best"))
         .alias("a")
     ).drop_nulls("a")  # fmt: skip
     r = _rows(p, bz["a"].to_numpy())

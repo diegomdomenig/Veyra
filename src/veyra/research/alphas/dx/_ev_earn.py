@@ -187,7 +187,8 @@ def seasonality_events(p, w: int, n_hist: int = 16, min_hist: int = 10) -> np.nd
     of the ``n_hist`` before the expected one (at least ``min_hist`` of them and two
     same-quarter values). 16 quarters: the 4-year cap of decision 12 (it was the last 20
     known, which a gap in the filings could stretch further back)."""
-    ni = fund("net_income_q").with_columns(qmonth(pl.col("end")).alias("qm")).sort("cik", "qm")
+    # of two values for one quarter the one published first
+    ni = fund("net_income_q").with_columns(qmonth(pl.col("end")).alias("qm")).sort("avail", "end")
     ni = ni.unique(["cik", "qm"], keep="first").sort("cik", "qm")
     ni = E.with_security(ni.with_columns(pl.col("avail").alias("known")), "cik")
     out = np.zeros((p.T, p.N))
@@ -197,7 +198,7 @@ def seasonality_events(p, w: int, n_hist: int = 16, min_hist: int = 10) -> np.nd
         j = E.cols(p, [sid])[0]
         if j < 0:
             continue
-        g = g.sort("qm").unique("qm", keep="first").sort("qm")
+        g = g.sort("avail", "cik").unique("qm", keep="first").sort("qm")
         qm = g["qm"].to_numpy()
         val = g["value"].to_numpy().astype(np.float64)
         av = g["avail"].to_numpy().astype("datetime64[D]")

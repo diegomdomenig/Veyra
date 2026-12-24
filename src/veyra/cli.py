@@ -291,6 +291,14 @@ def build_parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     tw.add_argument("--one-way", dest="two_way", action="store_false",
                     help="headline neutralisation only, even for r2_ alphas")  # fmt: skip
+    ak = asub.add_parser(
+        "leaks", help="look-ahead check on the real data (research/real_leak.py), one or two "
+        "alphas of every idea; only what has no result for its present code",
+    )  # fmt: skip
+    ak.add_argument("names", nargs="*", help="alpha names (default: picked for every idea)")
+    ak.add_argument("--workers", type=int, default=2, help="processes, memory allowing (2)")
+    ak.add_argument("--again", nargs="+", default=[], metavar="KIND",
+                    help="check again what had this result, e.g. 'error' or 'not built'")  # fmt: skip
     ar = asub.add_parser("report", help="rewrite the library report from the registry "
                          "(reports/alpha_library_ex.md; alpha_library.md for 'is')")  # fmt: skip
     ar.add_argument("--variant", default=None, help=variant_help)
@@ -640,6 +648,11 @@ def main(argv: list[str] | None = None) -> None:
                 print("no library report for 'cf': see summary_cf in the registry")
             else:
                 print(f"wrote {library.report(args.window, v=args.variant)}")
+        elif args.action == "leaks":
+            from veyra.research import real_leak_run
+
+            n = real_leak_run.run(args.names or None, args.workers, tuple(args.again))
+            print(f"{n} checked; all results: {real_leak_run.summary()}")
         elif args.action == "report":
             out = library.report(args.window, v=args.variant, all_panels=args.all_panels)
             print(f"wrote {out}")

@@ -589,7 +589,10 @@ class _Pool:
 
     DEATHS = 6
 
-    def __init__(self, names, call, args, workers, take, max_gb, what="alphas"):
+    def __init__(self, names, call, args, workers, take, max_gb, what="alphas", *,
+                 start_gb=None, low_gb=None):  # fmt: skip
+        self.start_gb = START_GB if start_gb is None else start_gb
+        self.low_gb = LOW_GB if low_gb is None else low_gb
         groups: dict[str, list[str]] = {}
         for n in names:
             groups.setdefault(idea_of(n), []).append(n)
@@ -650,7 +653,7 @@ class _Pool:
             with self.lock:
                 if not self.todo:
                     return False
-                if not self.active or free_gb() > START_GB:
+                if not self.active or free_gb() > self.start_gb:
                     self.active += 1
                     return True
             time.sleep(2)
@@ -669,7 +672,7 @@ class _Pool:
             with self.lock:
                 free, t = free_gb(), time.monotonic()
                 # one at a time: the memory of the last one stopped needs a moment to come back
-                if self.active > 1 and (free < LOW_GB / 2 or (free < LOW_GB and t - self.last_less > 10)):  # fmt: skip
+                if self.active > 1 and (free < self.low_gb / 2 or (free < self.low_gb and t - self.last_less > 10)):  # fmt: skip
                     self.todo.insert(0, group[k:])
                     self.active, self.last_less = self.active - 1, t
                     log.warning("little memory left (%.1f GB free): one worker less", free)
@@ -720,7 +723,9 @@ class _Worker:
         if self.ex is not None:
             return self.ex.submit(fn, *args).result()
         with self.pool.starting:
-            while self.pool.alive and free_gb() < START_GB and not self.pool.stop.is_set():
+            while (
+                self.pool.alive and free_gb() < self.pool.start_gb and not self.pool.stop.is_set()
+            ):
                 time.sleep(1)
             self.ex = ProcessPoolExecutor(max_workers=1)
             with self.pool.lock:
@@ -1320,6 +1325,9 @@ def report(window: str = "ex", v: str | None = None, all_panels: bool = False) -
         "breadth buys after costs. Selection by in-sample IC t makes the second rows optimistic.",
         "",
     ]
+    from veyra.research import real_leak_run
+
+    L += real_leak_run.report_lines(sorted(REGISTRY))
     out = report_path(window, v)
     out.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(out, "\n".join(L))
