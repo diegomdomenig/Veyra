@@ -96,6 +96,7 @@ class Service:
         self.failures = 0  # workers in a row that died before they were ready
         self.held_back = 0.0  # since when the workers begin no job for want of memory, or 0
         self.short: dict[int, float] = {}  # stopped by ``_guard``: process, GB it held
+        self.tight: dict[int, bool] = {}  # process: it could not have had BIG GB
         self.open: list[dict] = []  # workers that are gone and whose job is not settled yet
 
     def run(self) -> None:
@@ -182,7 +183,11 @@ class Service:
                 held = sum(private for private, _ in use.values())
                 # promised to a worker and not used yet: still counted as free
                 due = sum(max(private - used - SLACK, 0) for private, used in use.values())
-                self.pen.limit(held + max(free - due - KEEP_FREE - MARGIN, 0))
+                more = max(free - due - KEEP_FREE - MARGIN, 0)
+                self.pen.limit(held + more)
+                for p, (private, _) in use.items():
+                    if private:  # a dead one holds nothing: what it was before counts
+                        self.tight[p.pid] = private + more < memory.BIG
                 if free >= KEEP_FREE or held == 0 or time.monotonic() < next_stop:
                     continue
                 p = max(use, key=lambda p: use[p][0])
@@ -222,10 +227,11 @@ class Service:
                 continue
             self.failures += r is None or r["stage"] == "start"
             why = f"the worker died while testing it (exit code {code:#x})"
-            if code in (*SHORT, CRASH):  # tried again a few times: nobody knows whose fault
+            if code in (*SHORT, CRASH):  # tried again a few times, more often when memory was short
                 crash = code == CRASH
                 why += ", a crash in native code" if crash else ", mostly for want of memory"
-                self._bury(p, why, only_if=-1, blame=True, wait=not crash)
+                self._bury(p, why, only_if=-1, blame=crash or not self.tight.get(p.pid),
+                           wait=not crash)  # fmt: skip
             else:
                 self._bury(p, why)
 
@@ -237,6 +243,7 @@ class Service:
         p.join()
         self.procs.remove(p)
         self.short.pop(p.pid, None)
+        self.tight.pop(p.pid, None)
         log.info("worker %d ended (exit code %#x)", p.pid, p.exitcode)
         self.open.append({"pid": p.pid, "why": why, "only_if": only_if, "blame": blame,
                           "wait": wait})  # fmt: skip

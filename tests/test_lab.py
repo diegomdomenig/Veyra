@@ -402,20 +402,23 @@ def test_a_changed_table_makes_a_new_test(lab):
 def test_tables_built_again_make_a_new_test(lab):
     """``ctx.fund`` and ``ctx.snap`` come ready made: no read of the idea shows their tables. When
     these change, the workers take in the new ones and the old answer is not given again."""
-    file = lab.root / FUND
-    pl.DataFrame({"x": [1.0]}).write_parquet(file)
     code = idea("lab_size", "return -ops.delay(ctx.fund('mcap'), 1)")
-    time.sleep(1)
-    first, again = (lab.ask(code)["tests"][0]["id"] for _ in range(2))
-    assert first == again
-    old = {w["pid"] for w in lab.store.rows("SELECT pid FROM workers")}
-    pl.DataFrame({"x": [1.0, 2.0]}).write_parquet(file)
-    end = time.monotonic() + 30
-    while old & {w["pid"] for w in lab.store.rows("SELECT pid FROM workers")}:
-        assert time.monotonic() < end
-        time.sleep(0.05)
-    new = lab.ask(code)["tests"][0]
-    assert new["id"] != first and lab.ask(code)["tests"][0]["id"] == new["id"]
+
+    def settled(*old) -> int:
+        """The answer that stays. A worker may answer from the old tables until it has looked
+        twice; such an answer is not given again either."""
+        end, before = time.monotonic() + 90, None
+        while (i := lab.ask(code)["tests"][0]["id"]) in old or i != before:
+            assert time.monotonic() < end
+            before = i
+            time.sleep(0.2)
+        return i
+
+    pl.DataFrame({"x": [1.0]}).write_parquet(lab.root / FUND)
+    first = settled()
+    pl.DataFrame({"x": [1.0, 2.0]}).write_parquet(lab.root / FUND)
+    second = settled(first)
+    assert second > first and lab.ask(code)["tests"][0]["id"] == second
 
 
 def test_no_idea_changes_the_list_of_names(lab):
@@ -939,6 +942,28 @@ def test_a_job_that_crashes_its_worker_is_not_repeated_for_ever(tmp_path, monkey
         st.register(1)
         assert st.claim(1)["id"] == job
     assert n == store.MAX_ATTEMPTS and "exit code" in st.job(job)["error"]
+
+
+@pytest.mark.parametrize(
+    "free, held, blamed", [(2.9, 1.0, False), (9.0, 1.0, True), (2.9, 5.0, True)]
+)
+def test_a_worker_that_died_at_its_limit_is_not_to_blame(tmp_path, monkeypatch, free, held, blamed):
+    """When others left it less than a job may take, it died because of them. This is noted while
+    it lives: a dead process holds nothing."""
+    st, job = queued(tmp_path, REVERSAL, "lab_rev2")
+    s = service.Service(1, st.path, free=lambda: free)
+    s.store, s.pen = st, types.SimpleNamespace(limit=lambda gb: None)
+    s.procs = [Gone(1)]
+    use = [(held, held)] * 3 + [(0.0, 0.0)] * 3
+    monkeypatch.setattr(service.memory, "usage_gb", lambda pid: use.pop(0))
+    monkeypatch.setattr(service, "TICK", 0.0)
+    s.over = types.SimpleNamespace(wait=lambda t: not use)
+    s._guard()
+    s.procs[0].exitcode = 0xC0000409
+    s._watch({r["pid"]: r for r in st.rows("SELECT * FROM workers")}, time.time())
+    s._settle()
+    j = st.row("SELECT * FROM jobs WHERE id = ?", job)
+    assert (j["attempts"], j["returns"]) == ((1, 0) if blamed else (0, 1)) and not s.tight
 
 
 def test_an_idle_worker_makes_room_for_the_others(tmp_path, monkeypatch):
