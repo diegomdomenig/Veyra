@@ -6,6 +6,17 @@ as a private module and hands back its alphas without leaving them in the librar
 ``fence`` watches the process while the idea's code runs and refuses writes, network and
 changes of the environment that the scan could not see.
 
+An idea reads tables one way: ``pl.scan_parquet`` or ``pl.read_parquet`` on files under
+``data/``. Those the look-ahead check on real data can cut at a chosen day; ``fence`` refuses
+the closed places among them and ends every table with the last session of the window
+(``LAST``), whatever file pattern was asked for. ``again`` runs the file anew for each part of
+a look-ahead check: a table the file keeps, in a cache or at module level, would otherwise
+come from the full data.
+
+And one idea must not change what the next one gets: ``read_only_memos`` and ``Library`` guard
+the tables and constants the library keeps in its modules, ``fence`` starts every run from the
+same random state and puts numpy's error state and the warning filters back.
+
 This protects against mistakes, not against attackers: code that wants out of a Python process
 finds a way. Ideas come from our own agents.
 
@@ -16,18 +27,24 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import glob
 import hashlib
 import os
 import re
 import sys
 import tempfile
 import types
+import warnings
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
 
 from veyra import config
 
 MODULE = "veyra.lab._idea"  # an idea's module name while its job runs (one job at a time)
 FILE = "<idea>"
 MAX_ALPHAS = 20  # a file is an idea with its variants, not a grid search
+LAST = date(2021, 12, 31)  # later sessions are closed: 2022-23 for later checks, then the holdout
 
 IMPORTS = {
     "__future__", "bisect", "calendar", "collections", "dataclasses", "datetime", "enum",
@@ -43,19 +60,51 @@ CLOSED = (  # evaluation, results, downloads: not an alpha's business
     )),
 )  # fmt: skip
 CALLS = {"open", "eval", "exec", "compile", "__import__", "input", "breakpoint", "exit", "quit",
-         "globals", "setattr", "delattr"}  # fmt: skip
+         "globals", "vars", "setattr", "delattr"}  # fmt: skip
 METHODS = {
     "save", "savez", "savez_compressed", "savetxt", "tofile", "memmap", "to_csv", "to_parquet",
     "to_pickle", "dump", "write_text", "write_bytes", "unlink", "rmtree", "mkdir", "makedirs",
-    "touch", "putenv", "environ", "setflags", "seterr", "set_num_threads", "seed",
+    "touch", "putenv", "environ", "setflags", "seterr", "seterrcall", "set_num_threads", "seed", "set_state",
+    "Config", "set_random_seed", "enable_string_cache", "disable_string_cache",
 }  # fmt: skip
+COMPILERS = {"njit", "jit", "vectorize", "guvectorize", "cfunc", "stencil"}  # of numba
 CLOSED_PATH = re.compile(
     r"holdout|live_trading|data[/\\]live|cf_views|summary_(cf|is)|2022_2023|^registry$|\.env$"
+    r"|ho_root|ho_book|strategy1|research[/\\]strategies"
     r"|(^|[/\\])(registry|reports|scores)[/\\]", re.I,
 )  # fmt: skip
 
 
+# results and later years under ``data/``, by path from there
+CLOSED_DATA = re.compile(
+    r"(live|ho_root|ho_book|dashboard|audit_live[^/]*"
+    r"|research/(u\d+/)?(registry|scores|strategies|strategy1|lab)"
+    r"|research/intraday/(.*/)?(ph|runs|book|judged|checked|early)([_.][^/]*)?)(/.*)?", re.I,
+)  # fmt: skip
+LATER = re.compile(r"(?<!\d)20(2[2-9]|[3-9]\d)(?!\d)")  # a year in the name of a file or folder
+
+
 # --------------------------------------------------------------------------- the file as text
+
+
+def _packages(tree: ast.AST) -> dict[str, str]:
+    """The names the file's imports bind, with the package each comes from."""
+    out = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            out |= {a.asname or a.name.split(".")[0]: a.name.split(".")[0] for a in n.names}
+        elif isinstance(n, ast.ImportFrom):
+            out |= {a.asname or a.name: (n.module or "").split(".")[0] for a in n.names}
+    return out
+
+
+def _reads(package: str, name: str) -> bool:
+    """Whether this function of polars or numpy reads a file in a way no check can see."""
+    if package == "polars":
+        return name == "deserialize" or (
+            name.startswith(("read_", "scan_")) and not name.endswith("_parquet")
+        )
+    return package == "numpy" and name in ("load", "loadtxt", "genfromtxt", "fromfile")
 
 
 def _root(node: ast.AST) -> str:
@@ -70,6 +119,8 @@ def scan(code: str) -> list[str]:
         tree = ast.parse(code)
     except (SyntaxError, ValueError) as e:
         return [f"line {getattr(e, 'lineno', 0) or 0}: not valid Python: {e}"]
+    except (RecursionError, MemoryError):  # Python's own limits on nesting
+        return ["line 0: an expression is too long or nested too deeply: use a loop or a list"]
     out = []
     if len(ast.get_docstring(tree) or "") < 40:
         out.append("line 1: no thesis: start the file with a docstring (story, data, expected "
@@ -80,14 +131,19 @@ def scan(code: str) -> list[str]:
     for n in ast.walk(tree):
         if isinstance(n, ast.FunctionDef):  # descriptions in decorators are text, not paths
             docs |= {id(c) for d in n.decorator_list for c in ast.walk(d)}
+    packages = _packages(tree)
     for n in ast.walk(tree):
-        bad = _refused(n, docs)
+        bad = _refused(n, docs, packages)
         if bad:
             out.append(f"line {n.lineno}: {bad}")
     return sorted(set(out), key=lambda s: int(re.search(r"\d+", s).group()))
 
 
-def _refused(n: ast.AST, docs: set[int]) -> str | None:
+ONE_WAY = ("read tables with pl.scan_parquet or pl.read_parquet, from files under data/: the "
+           "look-ahead check sees no others")  # fmt: skip
+
+
+def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None:
     if isinstance(n, (ast.Import, ast.ImportFrom)):
         if isinstance(n, ast.ImportFrom) and n.level:
             return "relative import"
@@ -99,19 +155,67 @@ def _refused(n: ast.AST, docs: set[int]) -> str | None:
                 return f"import of {name} (allowed: {', '.join(sorted(IMPORTS))})"
             if any(name == c or name.startswith(c + ".") for c in CLOSED):
                 return f"import of {name}: evaluation, results and downloads are closed to ideas"
-    elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in CALLS:
-        return f"call of {n.func.id}()"
+            last = name.rsplit(".", 1)[-1]
+            if isinstance(n, ast.ImportFrom) and _no_use(last):
+                return f"import of {name}: an idea writes nothing and changes no setting"
+            if isinstance(n, ast.ImportFrom) and _reads(name.split(".")[0], last):
+                return f"import of {name}: {ONE_WAY}"
+            if (isinstance(n, ast.ImportFrom) and n.module == "numpy.random"
+                    and last != "default_rng"):  # fmt: skip
+                return (f"import of {name}: it shares one random state with everybody; use "
+                        "numpy.random.default_rng(a fixed number)")  # fmt: skip
+    elif isinstance(n, ast.Call):
+        f = n.func
+        called = f.id if isinstance(f, ast.Name) else getattr(f, "attr", "")
+        if isinstance(f, ast.Name) and called in CALLS:
+            return f"call of {called}()"
+        if called in COMPILERS and any(k.arg == "cache" for k in n.keywords):
+            return (
+                f"{called}(cache=...): an idea's compiled loops are not kept on disk; leave it out"
+            )
+        if called == "getattr" and any(
+            isinstance(a, ast.Constant) and isinstance(a.value, str)
+            and (a.value.startswith("_") or _no_use(a.value)
+                 or _reads(packages.get(_root(n.args[0]), ""), a.value)) for a in n.args[1:2]
+        ):  # fmt: skip
+            return f"getattr of {n.args[1].value!r}"
     elif isinstance(n, ast.Attribute):
         if isinstance(n.ctx, (ast.Store, ast.Del)) and _root(n) != "self":
             return f"changes the attribute .{n.attr} of an object it does not own"
-        if n.attr in METHODS or n.attr.startswith(("write_", "sink_")):
+        if _no_use(n.attr):
             return f"use of .{n.attr}: an idea writes nothing and changes no setting"
-        if n.attr.startswith("_") and _root(n) != "self":
+        if _reads(packages.get(_root(n), ""), n.attr):
+            return f"use of .{n.attr}: {ONE_WAY}"
+        helper = isinstance(n.value, ast.Name) and packages.get(n.value.id) == "veyra"
+        if n.attr.startswith("__" if helper else "_") and _root(n) != "self":
             return f"use of the private name .{n.attr}"
     elif (isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs
           and CLOSED_PATH.search(n.value)):  # fmt: skip
         return f"names a closed place: {n.value[:60]!r}"
     return None
+
+
+def _no_use(name: str) -> bool:
+    return name in METHODS or name.startswith(("write_", "sink_"))
+
+
+def uses_library(code: str) -> bool:
+    """Whether the file imports more of ours than ``ops`` and ``alpha``: helpers that keep
+    tables in memory from one call to the next."""
+    plain = {
+        "veyra.research.ops",
+        "veyra.research.alphas.alpha",
+        "veyra.research.alphas.base.alpha",
+    }
+    for n in ast.walk(ast.parse(code)):
+        names = ()
+        if isinstance(n, ast.Import):
+            names = [a.name for a in n.names]
+        elif isinstance(n, ast.ImportFrom):
+            names = [f"{n.module}.{a.name}" for a in n.names]
+        if any(x.split(".")[0] == "veyra" and x not in plain for x in names):
+            return True
+    return False
 
 
 def describe(code: str) -> tuple[str, str]:
@@ -146,6 +250,7 @@ class Refused(Exception):
 def private(code: str):
     """The alphas of an idea file, as long as the block runs: the file is executed as the module
     ``MODULE``, and what it registers is taken out of the library's registry again."""
+    from veyra.research import real_leak
     from veyra.research.alphas.base import REGISTRY
 
     problems = scan(code)
@@ -153,7 +258,9 @@ def private(code: str):
         raise Refused("; ".join(problems[:8]))
     mod = types.ModuleType(MODULE)
     mod.__file__ = FILE
-    before = dict(REGISTRY)
+    before, outer = dict(REGISTRY), sys.modules.get(MODULE)
+    if outer is None:
+        reads.clear()
     sys.modules[MODULE] = mod
     try:
         try:
@@ -173,20 +280,56 @@ def private(code: str):
         yield alphas
     finally:
         sys.modules.pop(MODULE, None)
+        if outer is not None:  # this was ``again``
+            sys.modules[MODULE] = outer
+        if uses_library(code):
+            real_leak.forget()  # tables a helper keeps, which this file may have changed
+
+
+def again(a, code: str):
+    """The alpha ``a`` of an idea file, whose every run executes the file anew: what its module
+    computes or keeps then belongs to the world the run takes place in."""
+
+    def fn(p, ctx):
+        with fence(), private(code) as alphas:
+            return next(x for x in alphas if x.name == a.name).fn(p, ctx)
+
+    return replace(a, fn=fn)
 
 
 def fingerprint(a, code: str) -> str:
-    """Identity of a tested configuration: code, constants, neutralisation, transform. Names,
-    comments and the thesis do not count, so the same idea sent again is recognised."""
+    """Identity of a tested configuration: code, constants, neutralisation, transform. The
+    alpha's name, comments and the thesis do not count, so the same idea sent again is
+    recognised. Everything else at the top level of the file does, imports and helpers too:
+    what a compiled or cached helper does cannot be seen from the function that calls it. The
+    file's other alphas count only where the code names them, so a new variant leaves the
+    earlier ones what they were."""
     from veyra.research import evaluate
 
     if a.fn.__module__ == MODULE:
-        # module-level constants are part of the idea; its functions are followed one by one
-        body = [n for n in ast.parse(code).body
-                if not isinstance(n, (ast.FunctionDef, ast.Import, ast.ImportFrom, ast.Expr))]  # fmt: skip
-        text = "\n".join(ast.dump(n) for n in body)
+        body = ast.parse(code).body[1:]  # without the thesis, which ``scan`` made sure of
+        rest = [n for n in body if not _is_alpha(n)]
+        named = {x.id for n in body for x in ast.walk(n) if isinstance(x, ast.Name)}
+        rest += [n for n in body if _is_alpha(n) and n.name in named]
+        text = "\n".join(ast.dump(_without_docs(n)) for n in rest)
         evaluate._MODULE_SRC[MODULE] = hashlib.sha1(text.encode()).hexdigest()
     return evaluate.config_hash(a, evaluate.HALFLIVES)
+
+
+def _without_docs(tree: ast.AST) -> ast.AST:
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(n):
+            n.body = n.body[1:]
+    return tree
+
+
+def _is_alpha(n: ast.AST) -> bool:
+    """A function under ``@alpha(...)`` and nothing else: ``config_hash`` follows its code.
+    Another decorator may hide it, so it counts as text."""
+    if not isinstance(n, ast.FunctionDef) or not n.decorator_list:
+        return False
+    fs = [d.func if isinstance(d, ast.Call) else d for d in n.decorator_list]
+    return all(getattr(f, "id", getattr(f, "attr", "")) == "alpha" for f in fs)
 
 
 def where(e: BaseException, code: str) -> str:
@@ -203,6 +346,88 @@ def where(e: BaseException, code: str) -> str:
     return f"{text} (line {line}: {src[line - 1].strip()[:120]})" if 0 < line <= len(src) else text
 
 
+# --------------------------------------------------------------------------- the library's memory
+
+
+def freeze(x, depth: int = 0) -> None:
+    """Make an array, or the arrays inside a container or one of our objects, read-only."""
+    import numpy as np
+
+    if isinstance(x, np.ndarray):
+        x.setflags(write=False)
+    elif depth < 4:
+        if isinstance(x, dict):
+            parts = x.values()
+        elif isinstance(x, (list, tuple)):
+            parts = x
+        elif type(x).__module__.startswith("veyra."):
+            parts = vars(x).values() if hasattr(x, "__dict__") else ()
+        else:
+            return
+        for v in parts:
+            freeze(v, depth + 1)
+
+
+class _Memo(dict):
+    """A module's memo whose arrays are read-only from the moment they are kept: the loader
+    hands out the same arrays it keeps."""
+
+    def __setitem__(self, key, value):
+        freeze(value)
+        super().__setitem__(key, value)
+
+    def setdefault(self, key, default=None):
+        freeze(default)
+        return super().setdefault(key, default)
+
+
+def _library():
+    """(module, names of its memos) of every loaded module of ours but the lab."""
+    from veyra.research import real_leak
+
+    for name, m in list(sys.modules.items()):
+        # (what is closed to ideas they cannot change, and it keeps its own accounts)
+        if m is not None and name.startswith("veyra.") and not name.startswith(CLOSED):
+            yield m, real_leak._state_names(getattr(m, "__file__", None) or "")
+
+
+def read_only_memos() -> None:
+    """An idea that changed a table a helper keeps would change it for every later idea, and
+    on the disk when a shared input is computed from it: let it fail instead."""
+    made: dict[int, _Memo] = {}  # a memo two modules share stays shared
+    for m, memos in _library():
+        for k in memos if m.__name__.startswith("veyra.research.alphas.") else ():
+            v = getattr(m, k, None)
+            if type(v) is dict:
+                freeze(v)
+                setattr(m, k, made.setdefault(id(v), _Memo(v)))
+
+
+class Library:
+    """The functions and constant containers of the library's modules as they were."""
+
+    def __init__(self):
+        self.was = self._look()
+
+    def _look(self) -> dict:
+        out = {}
+        for m, memos in _library():
+            for k, v in vars(m).items():
+                if k in memos or k.startswith("__"):
+                    continue
+                if isinstance(v, types.FunctionType):
+                    out[m.__name__, k] = id(v)
+                elif type(v) in (dict, list, set):
+                    parts = [*v, *v.values()] if type(v) is dict else v
+                    out[m.__name__, k] = tuple(map(id, parts))
+        return out
+
+    def changed(self) -> list[str]:
+        """What is no longer as it was (a module loaded since then is not judged)."""
+        now = self._look()
+        return [".".join(k) for k, v in self.was.items() if now.get(k) != v]
+
+
 # --------------------------------------------------------------------------- the fence
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
@@ -214,6 +439,8 @@ _NEVER = ("socket.", "subprocess.", "os.system", "os.exec", "os.spawn", "os.posi
 _on = 0
 _closed: tuple[str, ...] = ()
 _caches: tuple[str, ...] = ()
+_code: tuple[str, ...] = ()  # Python, its packages and ours: read by every import
+reads: dict[str, str] = {}  # what the running job read with polars: pattern -> ``stamp``
 
 
 def _norm(path) -> str:
@@ -234,6 +461,129 @@ def _by_the_idea() -> bool:
     return True
 
 
+def _data(full: str) -> str | None:
+    """A path (absolute) as seen from the data root, None when it is elsewhere."""
+    root = _norm(config.DATA_DIR) + os.sep
+    return full[len(root) :].replace(os.sep, "/") if full.startswith(root) else None
+
+
+def _check(path, by_idea: bool) -> None:
+    """The one rule about places, for Python's own opens and for polars: no results, no later
+    years, no live data; and for the idea's own code nothing outside ``data/``."""
+    full = _norm(path)
+    rel = _data(full)
+    if CLOSED_DATA.fullmatch(rel or "") or any(
+        full == c or full.startswith(c + os.sep) for c in _closed
+    ):
+        raise PermissionError(f"an idea must not open {path}: results and live data are closed")
+    if by_idea and rel is None:
+        raise PermissionError(f"an idea must not open {path}: {ONE_WAY}")
+    if by_idea and LATER.search(rel):
+        raise PermissionError(f"an idea must not open {path}: sessions after {LAST} are closed")
+
+
+@contextlib.contextmanager
+def _aside():
+    """The guard's own look at the disk, which the fence does not judge."""
+    global _on
+    on, _on = _on, 0
+    try:
+        yield
+    finally:
+        _on = on
+
+
+def _files(source: str | os.PathLike) -> list[str]:
+    """The files a path, a folder or a pattern stands for."""
+    x = os.fspath(source)
+    with _aside():
+        if os.path.isdir(x):
+            x = os.path.join(x, "**", "*.parquet")
+        return sorted(glob.glob(x, recursive=True)) if glob.has_magic(x) else [x]
+
+
+def stamp(source: str) -> str:
+    """The state of these files: names, sizes and times."""
+    h = hashlib.sha1()
+    for f in _files(source):
+        with contextlib.suppress(OSError):
+            s = os.stat(f)
+            h.update(f"{f}|{s.st_size}|{s.st_mtime_ns}\n".encode())
+    return h.hexdigest()[:12]
+
+
+def _note(sources: list) -> None:
+    """Remember what the job read, so that an answer is not given again once it changed."""
+    names = [os.fspath(x) for x in sources if isinstance(x, (str, os.PathLike))]
+    if len(names) > 20:
+        names = {os.path.join(os.path.dirname(x), "*.parquet") for x in names}
+    for x in names:
+        if x not in reads and _data(_norm(x)) is not None:
+            reads[x] = stamp(x)
+
+
+def _allowed(sources: list) -> list:
+    """What of ``sources`` the idea may read: closed places are refused, files of later years
+    left out where a pattern takes them in."""
+    if not all(isinstance(x, (str, os.PathLike)) for x in sources):
+        raise PermissionError(f"an idea must give the path of a file: {ONE_WAY}")
+    out = []
+    for x in sources:
+        _check(x, by_idea=True)
+        files = _files(x)
+        for f in files:
+            _check(f, by_idea=False)
+        early = [f for f in files if not LATER.search(_data(_norm(f)) or "")]
+        out += [x] if len(early) == len(files) else early
+    return out
+
+
+def _until(lf, rel: str):
+    """A table up to ``LAST``, by the date on which its rows are known, or else happened."""
+    import polars as pl
+
+    from veyra.research import real_leak
+
+    schema = lf.collect_schema()
+    rule = real_leak.rule_of(rel, schema.names())
+    names = [rule.col] if rule and rule.col else []
+    names += ["known", "avail", "filed", "date", "session_date", "session", "published", "ts"]
+    for c in names:
+        if schema.get(c) in (pl.Date, pl.Datetime):
+            return lf.filter(pl.col(c).cast(pl.Date) <= LAST)
+        if schema.get(c) == pl.String:  # an ISO date, or one with a time behind it
+            return lf.filter(pl.col(c) <= f"{LAST}~")
+    return lf
+
+
+def _readers(scan, read):
+    """``pl.scan_parquet`` and ``pl.read_parquet`` for the time an idea runs, on top of those
+    in place (``real_leak`` puts its own there)."""
+
+    def scan_parquet(source, *a, **kw):
+        sources = list(source) if isinstance(source, (list, tuple)) else [source]
+        _note(sources)
+        if not _by_the_idea():  # one of the library's loaders
+            return scan(source, *a, **kw)
+        mine = _allowed(sources)
+        first = _data(_norm(_files(mine[0])[0])) if mine and _files(mine[0]) else ""
+        return _until(scan(source if mine == sources else mine, *a, **kw), first)
+
+    def read_parquet(source, *a, columns=None, **kw):
+        if not _by_the_idea():
+            _note(list(source) if isinstance(source, (list, tuple)) else [source])
+            return read(source, *a, columns=columns, **kw)
+        kw = {k: v for k, v in kw.items()
+              if k not in ("use_pyarrow", "memory_map", "pyarrow_options")}  # fmt: skip
+        lf = scan_parquet(source, *a, **kw)
+        if columns is not None:
+            names = lf.collect_schema().names()
+            lf = lf.select([names[c] if isinstance(c, int) else c for c in columns])
+        return lf.collect()
+
+    return scan_parquet, read_parquet
+
+
 def _hook(event: str, args: tuple) -> None:
     if not _on:
         return
@@ -246,6 +596,8 @@ def _hook(event: str, args: tuple) -> None:
         paths = [path]
     elif event in _CHANGES:
         write, paths = True, args[: _CHANGES[event]]
+    elif event in ("os.listdir", "os.scandir"):
+        write, paths = False, [args[0] or "."]
     elif event.startswith(_NEVER):
         raise PermissionError(f"an idea must not use {event}: no network, processes or settings")
     else:
@@ -254,35 +606,61 @@ def _hook(event: str, args: tuple) -> None:
         if isinstance(x, int):
             continue
         full = _norm(x)
-        if any(full == c or full.startswith(c + os.sep) for c in _closed):
-            raise PermissionError(f"an idea must not open {x}: results and live data are closed")
+        if not write:
+            own = event == "open" and not full.startswith(_code) and _by_the_idea()
+            if own and _data(full) is not None:
+                raise PermissionError(f"an idea must not open {x}: {ONE_WAY}")
+            _check(x, own)
+            continue
+        _check(x, False)
         cache = full.startswith(_caches) or os.sep + "__pycache__" in full
         if write and (not cache or _by_the_idea()):
             raise PermissionError(f"an idea must not write files: {x}")
 
 
 @contextlib.contextmanager
+def quiet():
+    """No warnings about empty slices and divisions by zero: NaN is a normal value here. What
+    the code inside does to these settings ends with it."""
+    import numpy as np
+
+    with warnings.catch_warnings(), np.errstate(all="ignore"):
+        warnings.simplefilter("ignore")
+        yield
+
+
+@contextlib.contextmanager
 def fence():
     """While it is up, this process writes nothing but the library's own caches, opens no
     closed file and no connection, and starts nothing. An audit hook, as in ``leak``: writes
-    made by native code (polars) are not seen, the scan refuses those by name."""
-    global _on, _closed, _caches
-    from veyra.lab.store import lab_dir
+    made by native code (polars) are not seen, the scan refuses those by name.
+
+    The random state shared by a process starts from the same place each time, so a score does
+    not depend on what ran before."""
+    global _on, _closed, _caches, _code
+    import numpy as np
+    import polars as pl
 
     if not getattr(sys, "_veyra_lab_fence", False):
         sys.addaudithook(_hook)
         sys._veyra_lab_fence = True
     root = config.PROJECT_ROOT
-    base = lab_dir().parent
-    _closed = tuple(map(_norm, (root / "live_trading", root / "reports", config.DATA_DIR / "live",
-                                base / "registry", base / "scores", base / "lab")))  # fmt: skip
+    _closed = tuple(map(_norm, (root / "live_trading", root / "reports")))
+    here = Path(__file__).parents[1]
+    _code = tuple(_norm(d) + os.sep for d in (sys.prefix, sys.base_prefix, here))
     # the library's caches, compiled loops, the scratch folder of the check on real data
     dirs = (config.DATA_DIR / "research", os.environ.get("NUMBA_CACHE_DIR"), tempfile.gettempdir())
     _caches = tuple(_norm(d) + os.sep for d in dirs if d)
     bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    np.random.seed(0)
+    pl.set_random_seed(0)
+    old = pl.scan_parquet, pl.read_parquet
+    pl.scan_parquet, pl.read_parquet = _readers(*old)
     _on += 1
     try:
-        yield
+        with quiet():
+            yield
     finally:
         _on -= 1
+        pl.scan_parquet, pl.read_parquet = old
         sys.dont_write_bytecode = bytecode
