@@ -252,6 +252,9 @@ def build() -> pl.DataFrame:
     log.info("security CIKs: %d rejected on name (%d master)", rej.height,
              rej["master"].sum())  # fmt: skip
     out = reviewed_rows(out.filter(pl.col("name_ok")).drop("name_ok"), tm)
+    none = sorted(set(_members()) - set(out["security_id"].to_list()))
+    if none:  # banks that file with their regulator, or a master nobody has found yet
+        log.warning("security CIKs: %d members without any CIK: %s", len(none), ", ".join(none))
     out = out.join(filer_since(out["cik"].unique().sort().to_list()), on="cik", how="left")
     write_parquet_atomic(out, PATH)
     return out
@@ -261,21 +264,40 @@ def reviewed_rows(out: pl.DataFrame, tm: pl.DataFrame) -> pl.DataFrame:
     """Apply the hand lists of ``clean.cik_overrides`` to the checked (security, CIK) rows:
     drop ``CIK_REJECTS`` pairs, and replace every row of a ``DATED_CIKS`` security with its
     dated rows (``dated`` true; ``first``/``last`` the exact filing-date window; ``master``
-    where the CIK is the security's master). Both lists follow the identity re-cut
-    (``cik_overrides.with_recut``)."""
-    rj = cik_overrides.with_recut(cik_overrides.rejects(), tm)
+    where the CIK is the security's master; ``names`` those of the replaced rows). Both lists
+    follow the identity re-cut (``cik_overrides.with_recut``), except where a moved row
+    contradicts the new security's own master CIK: the hand list names the old line's company,
+    and the line a break hands over to is often the very company the pair was rejected for
+    (Antero Midstream Corp lost its only CIK that way)."""
+    masters = out.filter(pl.col("master")).select("security_id", "cik", pl.lit(True).alias("m"))
+    named = cik_overrides.rejects()
+    moved = cik_overrides.with_recut(named, tm).join(named, on=["security_id", "cik"], how="anti")
+    rj = pl.concat([named, moved.join(masters, on=["security_id", "cik"], how="anti")])
     n0 = out.height
     out = out.join(rj, on=["security_id", "cik"], how="anti")
-    dt = cik_overrides.with_recut(cik_overrides.dated(), tm).filter(
+    named = cik_overrides.dated()
+    dt = cik_overrides.with_recut(named, tm).filter(
         pl.col("security_id").is_in(out["security_id"].unique().implode())
     )
-    masters = out.filter(pl.col("master")).select("security_id", "cik", pl.lit(True).alias("m"))
+    agree = dt.join(masters, on=["security_id", "cik"], how="semi")["security_id"].unique()
+    dt = dt.filter(
+        pl.col("security_id").is_in(named["security_id"].unique().implode())
+        | pl.col("security_id").is_in(agree.implode())
+    )
+    called = (
+        out.select("security_id", pl.col("names").cast(pl.List(pl.String)))
+        .explode("names")
+        .drop_nulls()
+        .group_by("security_id")
+        .agg(pl.col("names").unique().sort())
+    )
     dt = (
         dt.join(masters, on=["security_id", "cik"], how="left")
+        .join(called, on="security_id", how="left")
         .with_columns(
             pl.col("m").fill_null(False).alias("master"),
             pl.lit(0, out.schema.get("months", pl.UInt32)).alias("months"),
-            pl.lit([], pl.List(pl.String)).alias("names"),
+            pl.col("names").fill_null(pl.lit([], pl.List(pl.String))),
             pl.lit(True).alias("dated"),
         )
         .drop("m")

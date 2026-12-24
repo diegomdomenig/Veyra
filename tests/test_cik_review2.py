@@ -8,6 +8,8 @@ import polars as pl
 from veyra.clean import cik_overrides as CO
 from veyra.sec import ciks as K
 
+EGF, SVCC = "EGF@2005-10-27", "SVCC@2025-03-24"
+
 
 def _tmap(recut: bool) -> pl.DataFrame:
     # EGF@2005-10-27 is broken at 2025-03-24 (SVCC) in identity.IDENTITY_BREAKS
@@ -71,6 +73,79 @@ def test_dated_rows_replace_the_security(monkeypatch):
     assert ("0000000001", None, None) in b[1]
 
 
+def test_moved_reject_keeps_the_new_securitys_own_company(monkeypatch):
+    # the old line may not take the CIK of the company it is handed over to; that company's
+    # own line keeps it (AM@2014-11-05 rejects 0001623925, AMGP@2017-05-04 is 0001623925)
+    monkeypatch.setattr(CO, "CIK_REJECTS", ((EGF, "0000000003", "the line after the break"),))
+    monkeypatch.setattr(CO, "DATED_CIKS", ())
+    leak = _out().filter(pl.col("cik") == "0000000003").with_columns(
+        pl.lit(EGF).alias("security_id"), pl.lit(False).alias("master")
+    )  # fmt: skip
+    out = K.reviewed_rows(pl.concat([_out(), leak]), _tmap(True))
+    pairs = set(out.select("security_id", "cik").iter_rows())
+    assert (EGF, "0000000003") not in pairs
+    assert (SVCC, "0000000003") in pairs
+
+
+def test_moved_dated_rows_need_the_new_securitys_master(monkeypatch):
+    monkeypatch.setattr(CO, "CIK_REJECTS", ())
+    old = (EGF, "0000000004", "2000-01-01", "2009-12-31", "before")
+    monkeypatch.setattr(
+        CO, "DATED_CIKS", (old, (EGF, "0000000001", "2010-01-01", "2099-12-31", "x"))
+    )
+    out = K.reviewed_rows(_out(), _tmap(True))
+    assert out.filter(pl.col("security_id") == EGF)["dated"].to_list() == [True, True]
+    assert not out.filter(pl.col("security_id") == SVCC)["dated"].any()  # another company
+    monkeypatch.setattr(
+        CO, "DATED_CIKS", (old, (EGF, "0000000003", "2010-01-01", "2099-12-31", "x"))
+    )
+    out = K.reviewed_rows(_out(), _tmap(True))
+    assert out.filter(pl.col("security_id") == SVCC)["dated"].to_list() == [True, True]
+
+
+def test_dated_rows_keep_the_names(monkeypatch):
+    monkeypatch.setattr(CO, "CIK_REJECTS", ((EGF, "0000000002", "another company"),))
+    monkeypatch.setattr(CO, "DATED_CIKS", ((EGF, "0000000001", "2000-01-01", "2099-12-31", "x"),))
+    out = K.reviewed_rows(_out(), _tmap(False)).filter(pl.col("security_id") == EGF)
+    assert out["names"].to_list() == [["A"]]  # not the rejected company's
+
+
+def _real(rows) -> pl.DataFrame:
+    """``reviewed_rows`` with the real hand lists on (security, CIK, first, last) rows, the
+    master from ``CIK_OVERRIDES``."""
+    master = dict(CO.table().iter_rows())
+    out = pl.DataFrame(
+        [(s, c, 12, a, b, ["N"], master.get(s, c) == c) for s, c, a, b in rows],
+        schema=_out().schema,
+        orient="row",
+    )
+    return K.reviewed_rows(out, _tmap(True))
+
+
+def test_wrong_company_scan():
+    """The scan of 2026-12-24, on the rows the monthly records gave."""
+    a, b = date(2004, 1, 30), date(2026, 11, 30)
+    out = _real([
+        ("WRD@2009-08-20", "0000828916", a, b), ("WRD@2009-08-20", "0001681714", None, None),
+        ("LACO@2004-01-02", "0000911002", a, b), ("CHK@2004-01-02", "0000019731", a, b),
+        ("CHK@2004-01-02", "0000895126", a, b), ("DIS@2004-01-02", "0001744489", a, b),
+        ("VRX@2004-01-02", "0000885590", a, b), ("PX@2004-01-02", "0001707925", a, b),
+    ])  # fmt: skip
+    got = {s: set(g["cik"]) for (s,), g in out.group_by("security_id")}
+    assert got["WRD@2009-08-20"] == {"0001681714"}  # WildHorse, not Weingarten
+    assert "LACO@2004-01-02" not in got  # LodgeNet
+    assert got["CHK@2004-01-02"] == {"0000895126"}  # Chesapeake Energy, not Chesapeake Corp
+
+    def at(sid: str, day: date) -> list[str]:
+        return [c for c, lo, hi in K._bounds(out, [sid])[0]
+                if (lo is None or lo <= day) and (hi is None or day <= hi)]  # fmt: skip
+
+    assert at("DIS@2004-01-02", date(2015, 2, 3)) == ["0001001039"]
+    assert at("DIS@2004-01-02", date(2020, 2, 4)) == ["0001744489"]
+    assert at("VRX@2004-01-02", date(2009, 11, 5)) == ["0000930184"]  # not Biovail's reports
+    assert at("PX@2004-01-02", date(2018, 5, 1)) == ["0000884905"]  # not Linde plc's shell
+
+
 def test_bounds_without_dated_column():
     out = _out().filter(pl.col("security_id") == "EGF@2005-10-27")
     b = K._bounds(out, ["EGF@2005-10-27"])[0]
@@ -93,6 +168,12 @@ def test_hand_lists_well_formed():
         assert sid[0] in over
         m = dict((s, c) for s, c, _ in CO.CIK_OVERRIDES)[sid[0]]
         assert m in g["cik"].to_list()
+    # one override per security, and no rejected pair is a master or a dated CIK
+    assert len(over) == len(CO.CIK_OVERRIDES)
+    bad = {(s, c) for s, c, _ in CO.CIK_REJECTS}
+    assert len(bad) == len(CO.CIK_REJECTS)
+    assert not bad & {(s, c) for s, c, _ in CO.CIK_OVERRIDES}
+    assert not bad & {(s, c) for s, c, *_ in CO.DATED_CIKS}
     # the false name-check rejects keep their own CIK
     t = dict(CO.table().iter_rows())
     assert t["REAL@2019-06-28"] == "0001573221" and t["WHI@2004-01-02"] == "0001084887"
