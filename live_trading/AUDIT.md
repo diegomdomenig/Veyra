@@ -22,6 +22,9 @@ taking over stray ETF shares could undo a stock split entered in the same look, 
 after 15:35 cost a new trade its hedge for the night; one failing part of a round could take the others with it. New: `tests/test_random.py`, random trades with
 crashes, refusals and lost answers.
 
+**Corrected the same evening, with the owner's OK:** the weights (LW-01's hedge had been booked on the wrong day, UD-03 lacked targets) and the list of
+companies with the same owners (`edges_own13f.parquet`, company sizes after 2023 were estimates). Both are in force from the session of 24 December.
+
 **Open, before real money**
 
 | What | Why it can wait |
@@ -79,7 +82,8 @@ crashes, refusals and lost answers.
   No minimum per order found, but not confirmed either.
 - Paper accepts auction orders all the same, so paper proves nothing here. It fills them at the quote after the open.
 
-What it does to the strategy (backtest, net a year / net Sharpe, half-way weights, stock and hedge legs charged):
+What it does to the strategy (backtest, net a year / net Sharpe, half-way weights, stock and hedge legs charged; before the corrections of
+that evening, which take 0.9, 1.4 and 1.2 points a year off the first row; the other rows were not computed again):
 
 | | 2012-2021 | 2022-2023 | 2024-2026 |
 |---|---|---|---|

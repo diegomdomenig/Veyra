@@ -71,7 +71,7 @@ an event can arrive in any minute, so the system has to look for new trades ever
 
 **Evidence.** Rules were chosen on 2012-2021 and checked once on 2022-2023, where 11 of 18 held. Nine of them form a
 first book with a backtested 21.3% a year after modelled costs on $1M. More trades followed, and on 2026-12-23 the owner had
-2024-2026 looked at: 15 of 22 trades stayed. In a backtest with the quarterly weights they make 24.2% a year after modelled costs on 2024-2026, net Sharpe 4.6 (19.5% and 3.7 with Alpaca's commission for auction orders), but the seven that left were
+2024-2026 looked at: 15 of 22 trades stayed. In a backtest with the quarterly weights they make 23.0% a year after modelled costs on 2024-2026, net Sharpe 4.5 (before the corrections of that evening 24.2% and 4.6, and 19.5% and 3.7 with Alpaca's commission for auction orders), but the seven that left were
 picked with those same years in view, L-04 earned nothing in the second half of 2026, and 10 bp more cost a trade would leave little (6.5% before the weights). Expect less live
 (`docs/alpha_research/intraday6/book_2024_2026.md`).
 
