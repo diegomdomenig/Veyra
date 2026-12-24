@@ -165,3 +165,21 @@ def test_industry_share():
     ind = rng.normal(size=10)[g]  # constant within each industry
     assert R.industry_share(ind, g, m, range(3)) > 0.99
     assert R.industry_share(rng.normal(size=g.shape), g, m, range(3)) < 0.2
+
+
+def test_the_largest_mover_of_an_article_is_not_drawn_by_lot():
+    """LC11: moves are clipped at 5, so big movers tie; the unclipped move decides, then the
+    lowest column, whatever the order of the article's rows."""
+    from veyra.research.alphas.base import Ctx
+    from veyra.research.alphas.r2 import links_comovement as L
+
+    p = _panel()
+    z = np.full(p.ret.shape, 1.0, dtype=np.float32)
+    z[30, 1:5] = [6.0, -9.0, 9.0, -7.0]
+    links = pl.DataFrame({"id": 1, "row": 30, "col": np.arange(5), "n": 5})
+    for seed in range(5):
+        c = Ctx(p)
+        c._cache.update({"lc11_zD_raw": z, "lc11_nc1": np.zeros_like(z), "sic": z.astype(np.int64),
+                         "lc11_links": links.sample(fraction=1.0, shuffle=True, seed=seed)})  # fmt: skip
+        ev = L._passengers(c, "D")
+        assert ev.select("row", "col", "zi", "zj").rows() == [(30, 0, 1.0, -5.0)]

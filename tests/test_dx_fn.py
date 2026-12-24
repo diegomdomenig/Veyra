@@ -102,7 +102,7 @@ def test_lay_is_point_in_time_and_nan_hides_older_period():
     p = _panel()
     df = pl.DataFrame({
         "cik": ["0000000001"] * 3,
-        "end": [date(2014, 9, 30), date(2014, 12, 31), date(2015, 3, 31)],
+        "end": [date(2014, 6, 30), date(2014, 9, 30), date(2014, 12, 31)],
         "x": [1.0, float("nan"), 3.0],
         "avail": [date(2015, 1, 5), date(2015, 1, 20), date(2015, 2, 1)],
     })  # fmt: skip
@@ -244,6 +244,24 @@ def test_guidance_stop_needs_a_full_streak():
                    "Revenue rose 5% to $1.1 billion; no outlook given."])  # fmt: skip
     hit = t.str.contains(GUIDE_WORD) & t.str.contains(GUIDE_RANGE)
     assert hit.to_list() == [True, False]
+
+
+def test_releases_known_the_same_day_come_in_accession_order(monkeypatch):
+    from veyra.research.alphas.dx import fn_text as X
+
+    n = X.GUIDE_STREAK
+    t = pl.DataFrame({
+        "cik": "1", "accn": [f"a{i}" for i in range(n + 2)],
+        "known": [date(2015, 1, 1 + i) for i in range(n)] + [date(2015, 3, 2)] * 2,
+        "period": date(2014, 12, 31), "g": True, "r": [True] * (n + 1) + [False],
+    })  # fmt: skip
+    # guided, then not guided, on one day: a stop only in this order
+    for seed in range(5):
+        shuffled = t.sample(fraction=1.0, shuffle=True, seed=seed)
+        monkeypatch.setattr(X, "_scan_text", lambda *a, d=shuffled: d)
+        g = X.guidance_flags(2015)
+        assert g["accn"].to_list() == t["accn"].to_list()
+        assert X.stops_from_flags(g)["known"].to_list() == [date(2015, 3, 2)]
 
 
 def test_employee_regex():

@@ -126,6 +126,44 @@ def test_late_report_of_an_old_period_does_not_replace_a_newer_one():
     assert v[:, 0].tolist() == [2.0, 2.0]
 
 
+def test_a_period_ending_after_it_was_known_hides_nothing():
+    """The 10-Q of the first quarter also carries its figure with an end typed a year late."""
+    obs = pl.DataFrame(
+        {"cik": [CIK] * 3, "item": ["x"] * 3,
+         "end": [date(2016, 3, 31), date(2017, 3, 31), date(2016, 6, 30)],
+         "value": [1.0, 99.0, 2.0],
+         "avail": [date(2016, 5, 2), date(2016, 5, 2), date(2016, 8, 2)]}
+    )  # fmt: skip
+    dates = np.array(["2016-05-02", "2016-09-01"], dtype="datetime64[D]")
+    assert F.asof(obs, "x", dates, ["42"])[0][:, 0].tolist() == [1.0, 2.0]
+    # an event dated by the session it is known from is not a mistyped period
+    event = obs.with_columns(pl.col("avail").alias("end"))
+    assert F.asof(event, "x", dates, ["42"])[1][:, 0].tolist() == [0, 1]
+
+
+def test_a_mistyped_period_end_does_not_stand_in_for_the_true_quarter():
+    doc = _doc()
+    gaap = doc["facts"]["us-gaap"]
+    # the second quarter's 10-Q dates its figures one quarter late
+    gaap["Revenues"]["units"]["USD"].append(_fact("2015-07-01", "2015-09-30", 110, "2015-08-01"))
+    gaap["Assets"]["units"]["USD"].append(_fact(None, "2015-12-31", 900, "2015-08-01"))
+    fund = F.build(F.to_frame(F.parse_document(doc, CIK)), write=False)
+    q = _get(fund, "revenue_q", "2015-09-30")
+    assert q["value"] == 120 and q["filed"] == date(2015, 11, 2)
+    assert _get(fund, "assets", "2015-12-31")["value"] == 1000
+    assert _get(fund, "revenue_q", "2015-12-31")["value"] == 130  # the year less three quarters
+
+
+def test_a_cover_count_dated_after_its_filing_is_kept_at_the_filing():
+    doc = _doc()
+    shares = doc["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"]
+    shares.append(_fact(None, "2016-05-31", 60, "2016-05-02"))
+    shares.append(_fact(None, "2016-05-31", 70, "2016-08-01"))  # the true count of that date
+    fund = F.build(F.to_frame(F.parse_document(doc, CIK)), write=False)
+    assert _get(fund, "shares_out", "2016-05-02")["value"] == 60
+    assert _get(fund, "shares_out", "2016-05-31")["value"] == 70
+
+
 def test_market_cap_carries_shares_through_a_split(fund):
     p = _panel(["2016-02-22", "2016-03-01", "2016-03-02"], split_at=2)
     mc = F.line_market_cap(p, fund)

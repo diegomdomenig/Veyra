@@ -206,9 +206,19 @@ def first_reported(facts: pl.DataFrame) -> pl.DataFrame:
     """One value per (cik, item, start, end): the first one filed, whichever of the item's
     tags carried it (the tag order breaks ties within a filing). Choosing the preferred tag
     first would date a period by a later filing whenever a company switched tags, since the
-    new tag reaches old periods only as comparatives."""
+    new tag reaches old periods only as comparatives.
+
+    A period that ends after its own filing was usable is a typing error in the date. Its row
+    is dropped: it would hide the true quarters until then, and stand in for the true value of
+    the period it names. A cover-page share count is right all the same (it is the count at the
+    filing), so it is kept, dated at the filing."""
+    cover = pl.col("item").is_in([k for k, (kind, _) in ITEMS.items() if kind == "cover"])
     return (
-        facts.sort("filed", pl.col("form").str.contains("/A"), "prio")
+        facts.with_columns(
+            pl.when(cover).then(pl.min_horizontal("end", "filed")).otherwise("end").alias("end")
+        )
+        .filter(pl.col("end") <= pl.col("filed") + timedelta(days=1))
+        .sort("filed", pl.col("form").str.contains("/A"), "prio")
         .unique(["cik", "item", "start", "end"], keep="first", maintain_order=True)
         .select("cik", "item", "start", "end", "val", "filed")
     )
@@ -542,13 +552,17 @@ def asof(
     """Dense (T, N) values of ``item`` and the session index from which each value was
     available (-1 where none). ``ciks`` gives each security's CIK, or a list of every CIK it
     has filed under, each a CIK or (cik, lo, hi) bounds on when its filings count
-    (``veyra.sec.ciks.for_ids``): their filings are merged, latest period winning."""
+    (``veyra.sec.ciks.for_ids``): their filings are merged, latest period winning. Rows whose
+    period ends after they became available (a mistyped date) are ignored: they would hide
+    every later period until then."""
     T = len(dates)
     lists = _cik_lists(ciks)
     vals = np.full((T, len(lists)), np.nan)
     since = np.full((T, len(lists)), -1, dtype=np.int64)
     want = sorted({b[0] for cs in lists for b in cs})
-    obs = fund.filter((pl.col("item") == item) & pl.col("cik").is_in(want))
+    obs = fund.filter(
+        (pl.col("item") == item) & pl.col("cik").is_in(want) & (pl.col("end") <= pl.col("avail"))
+    )
     if obs.is_empty():
         return vals, since
     groups = {

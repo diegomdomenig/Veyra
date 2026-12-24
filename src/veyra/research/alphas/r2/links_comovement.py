@@ -55,8 +55,8 @@ def _u(c: Ctx) -> np.ndarray:
     return c.get("lc_u_d", f)
 
 
-def _u1530(c: Ctx) -> np.ndarray:
-    """Standardised residual return from the close of t-1 to 15:30 of t (row t)."""
+def _u1530_raw(c: Ctx) -> np.ndarray:
+    """``_u1530`` before the clip."""
 
     def f():
         x = np.log1p(c.r_1530)
@@ -64,9 +64,14 @@ def _u1530(c: Ctx) -> np.ndarray:
         with np.errstate(invalid="ignore", divide="ignore"):
             mk = np.nanmean(m, axis=1)
             e = x - ops.delay(_beta(c), 1) * mk[:, None]
-            return np.clip(e / _sig(c), -5, 5).astype(np.float32)
+            return (e / _sig(c)).astype(np.float32)
 
-    return c.get("lc_u1530", f)
+    return c.get("lc_u1530_raw", f)
+
+
+def _u1530(c: Ctx) -> np.ndarray:
+    """Standardised residual return from the close of t-1 to 15:30 of t (row t)."""
+    return np.clip(_u1530_raw(c), -5, 5)
 
 
 def _S(c: Ctx, w: int) -> np.ndarray:
@@ -269,16 +274,21 @@ def _nc1(c: Ctx) -> np.ndarray:
     return c.get("lc11_nc1", f)
 
 
-def _z_full(c: Ctx) -> np.ndarray:
-    """Standardised market-residual move of session d at row d (full day; event rows only:
-    any score built on it is delayed one session). sigma: 63 sessions of e to d."""
+def _z_full_raw(c: Ctx) -> np.ndarray:
+    """``_z_full`` before the clip."""
 
     def f():
         e = _e(c)
         with np.errstate(invalid="ignore", divide="ignore"):
-            return np.clip(e / ops.ts_std(e, 63, 40), -5, 5).astype(np.float32)
+            return (e / ops.ts_std(e, 63, 40)).astype(np.float32)
 
-    return c.get("lc11_zD", f)
+    return c.get("lc11_zD_raw", f)
+
+
+def _z_full(c: Ctx) -> np.ndarray:
+    """Standardised market-residual move of session d at row d (full day; event rows only:
+    any score built on it is delayed one session). sigma: 63 sessions of e to d."""
+    return np.clip(_z_full_raw(c), -5, 5)
 
 
 def _av_full(c: Ctx) -> np.ndarray:
@@ -300,7 +310,9 @@ def _passengers(c: Ctx, mode: str, thr: float = 2.0, max_n: int = 5, peer: str =
     A stock is a passenger at row r if an article known at r with 2..``max_n`` tickers names
     it and another company j (different CIK; ``peer`` "x": j in another SIC2, "same": in the
     same SIC2) with |z_j| > ``thr`` and |z_j| > |z_i|. ``mode`` "D": z is the full-day move of
-    r (``_z_full``); "1530": the close(r-1) -> 15:30 move of r (``_u1530``).
+    r (``_z_full``); "1530": the close(r-1) -> 15:30 move of r (``_u1530``). z is clipped at
+    5, so movers often tie: the largest is the one with the largest unclipped move, then the
+    lowest column.
 
     ``art`` (mode "D" only) picks the articles matched with the moves of session r: "d" those
     known at r (the catalogue); "next" those known at r+1, i.e. on t, the decision session
@@ -311,29 +323,30 @@ def _passengers(c: Ctx, mode: str, thr: float = 2.0, max_n: int = 5, peer: str =
     key = f"lc11_ev_{mode}_{thr}_{max_n}_{peer}_{art}"
     if key in c._cache:
         return c._cache[key]
-    Z = _z_full(c) if mode == "D" else _u1530(c)
+    Z = _z_full_raw(c) if mode == "D" else _u1530_raw(c)
     L0 = _links11(c).filter((pl.col("n") >= 2) & (pl.col("n") <= max_n))
     nxt = L0.with_columns(pl.col("row") - 1).filter(pl.col("row") >= 0)
     L = {"d": L0, "next": nxt, "both": pl.concat([L0, nxt])}[art]
     r, k = L["row"].to_numpy(), L["col"].to_numpy()
     from veyra.research.panel import company_at
 
+    raw = Z[r, k].astype(np.float64)
     L = L.with_columns(
-        pl.Series("z", Z[r, k].astype(np.float64)),
+        pl.Series("z", np.clip(raw, -5, 5)),
+        pl.Series("az", np.abs(raw)),
         pl.Series("s", c.sic[r, k].astype(np.int64)),
         pl.Series("k", company_at(c.p, r, k)),  # the company on the event row
     ).filter(pl.col("z").is_not_nan())
     # join on the row too: with "both" an article appears at two event rows
-    P = L.join(L.select("id", "row", "col", "z", "s", "k"), on=["id", "row"], suffix="_j").filter(
-        (pl.col("col") != pl.col("col_j")) & (pl.col("k") != pl.col("k_j"))
-    )
+    P = L.join(
+        L.select("id", "row", "col", "z", "az", "s", "k"), on=["id", "row"], suffix="_j"
+    ).filter((pl.col("col") != pl.col("col_j")) & (pl.col("k") != pl.col("k_j")))
     if peer == "x":
         P = P.filter((pl.col("s") != pl.col("s_j")) | (pl.col("s") < 0))
     elif peer == "same":
         P = P.filter((pl.col("s") == pl.col("s_j")) & (pl.col("s") >= 0))
-    P = P.with_columns(pl.col("z_j").abs().alias("az"))
     best = (
-        P.sort("az", descending=True)
+        P.sort("az_j", "col_j", descending=[True, False])
         .group_by("row", "col")
         .agg(pl.col("z").first().alias("zi"), pl.col("z_j").first().alias("zj"))
         .filter((pl.col("zj").abs() > thr) & (pl.col("zj").abs() > pl.col("zi").abs()))
