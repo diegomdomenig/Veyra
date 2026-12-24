@@ -342,7 +342,8 @@ def _shift(x: np.ndarray, k: int) -> np.ndarray:
     return ops.delay(x, k)
 
 
-def _paint(start: np.ndarray, H: int, shape: str = "decay", min_live: int = 30) -> np.ndarray:
+def _paint(start: np.ndarray, H: int, shape: str = "decay", min_live: int = 30, *,
+           univ: np.ndarray) -> np.ndarray:  # fmt: skip
     """Event values placed at their start rows (``start``, NaN where none) painted over the
     next ``H`` rows: "decay" x (1 - age/H), "hold" x; a newer event of a name replaces its
     older one. NaN where no event is live; rows with fewer than ``min_live`` live names are
@@ -357,7 +358,7 @@ def _paint(start: np.ndarray, H: int, shape: str = "decay", min_live: int = 30) 
         val[new] = start[t, new]
         age[new] = 0
         live = age < H
-        if live.sum() < min_live:
+        if (live & univ[t]).sum() < min_live:
             continue
         w = (1.0 - age[live] / H) if shape == "decay" else 1.0
         out[t, live] = val[live] * np.float32(1.0) * w
@@ -415,7 +416,7 @@ def _xs11_i(c: Ctx, *, cover: str = "none", news: str = "x", react: str = "z0", 
         x = np.where(ok, np.where(unc, r, -r), np.nan)
     else:
         x = np.where(ok, r, np.nan)
-    return _paint(x.astype(np.float32), H, shape)
+    return _paint(x.astype(np.float32), H, shape, univ=c.univ)
 
 
 def _reg_i(suffix: str, desc: str, *, transform: str = "z", **kw):
@@ -466,7 +467,7 @@ def xs11_early(p, c):
     unc = (_win(_n11(c, "x_r"), 1, 2) == 0) & (_n11(c, "x_k") == 0)
     r = np.clip(ops.delay(_z11(c), 1) + _z1530_11(c), -3, 3).astype(np.float32)
     x = np.where(ev & unc & np.isfinite(r), r, np.nan).astype(np.float32)
-    return _paint(x, 15, "decay")
+    return _paint(x, 15, "decay", univ=c.univ)
 
 
 # ---- (ii) hard article with a large move and no 8-K by the deadline
@@ -496,7 +497,9 @@ def _xs11_ii(c: Ctx, *, filed: str = "none", zmin: float = 1.5, H: int = 10, lag
         ok &= ~k8
     elif filed == "filed":
         ok &= k8
-    return _paint(np.where(ok, -z, np.nan).astype(np.float32), H, "hold", min_live=live)
+    return _paint(
+        np.where(ok, -z, np.nan).astype(np.float32), H, "hold", min_live=live, univ=c.univ
+    )
 
 
 def _reg_ii(suffix: str, desc: str, *, transform: str = "z", **kw):
@@ -743,10 +746,10 @@ def _hist18(c: Ctx, news: str, win: int) -> np.ndarray:
 
 
 def _paint18(x: np.ndarray, ends: np.ndarray, H: int, shape: str = "decay",
-             min_live: int = 30) -> np.ndarray:  # fmt: skip
+             min_live: int = 30, *, univ: np.ndarray) -> np.ndarray:  # fmt: skip
     """``_paint`` where every row of ``ends`` (any event of the name, kept or not) ends the
     name's older event. NaN where no event is live and on rows with fewer than ``min_live``
-    live names."""
+    live universe names."""
     T, N = x.shape
     out = np.full((T, N), np.nan, dtype=np.float32)
     val = np.full(N, np.nan, dtype=np.float32)
@@ -760,7 +763,7 @@ def _paint18(x: np.ndarray, ends: np.ndarray, H: int, shape: str = "decay",
         val[new] = x[t, new]
         age[new] = 0
         live = (age < H) & np.isfinite(val)
-        if live.sum() < min_live:
+        if (live & univ[t]).sum() < min_live:
             continue
         w = (1.0 - age[live] / H) if shape == "decay" else 1.0
         out[t, live] = (val[live] * w).astype(np.float32)
@@ -835,7 +838,7 @@ def _xs18(c: Ctx, *, mult: str = "cat", subset: str | None = None, H: int = 40,
         sm = _small11(c)
         ok &= sm if half == "small" else ~sm
     x = np.where(ok, s * m, np.nan).astype(np.float32)
-    return _paint18(x, ends, H, shape, live)
+    return _paint18(x, ends, H, shape, live, univ=c.univ)
 
 
 def _reg18(suffix: str, desc: str, *, transform: str = "z", **kw):
@@ -1062,7 +1065,7 @@ def _xs19(c: Ctx, *, form: str = "cat", lo: int = 0, hi: int = 2, lag: int = 3,
         sm = _small11(c)
         ok &= sm if half == "small" else ~sm
     x = np.where(ok, x, np.nan).astype(np.float32)
-    return _paint18(x, ends, H, shape, live)
+    return _paint18(x, ends, H, shape, live, univ=c.univ)
 
 
 def _reg19(suffix: str, desc: str, *, transform: str = "z", gated: bool = True, **kw):
@@ -1457,7 +1460,7 @@ def _ctrl_ear21(c: Ctx, H: int = 40, rel: str = "sec") -> np.ndarray:
         v = (cs[2:] - cs[: T - 2]) / np.where(s > 0, s, np.nan)  # rows a = 1 .. T-2
     e[1 : T - 1] = np.where(ev[1 : T - 1], -v, np.nan)
     x = _shift(e, 2)
-    return _paint18(x, _shift(ev, 2), H, "decay", 30)
+    return _paint18(x, _shift(ev, 2), H, "decay", 30, univ=c.univ)
 
 
 def _reg21(suffix: str, desc: str, *, transform: str = "rank", **kw):
@@ -1692,7 +1695,8 @@ def _cz23(c: Ctx, kind: str) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _carry23(ev: np.ndarray, rel: np.ndarray, H: int, lag: int, shape: str = "decay",
-             min_live: int = 30, kmax: int = _K23) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+             min_live: int = 30, kmax: int = _K23, *,
+             univ: np.ndarray) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
     """Catalogue X12 on a release at row a: live in rows a+lag .. a+lag+H-1, truncated at
     a+``kmax`` (default ``_K23``), ended by any later release of the name (``rel`` or a new ``ev``). Returns
     (value, weight): the event's value carried, and 1 - (t - a - lag) / H for "decay" (1 for
@@ -1708,7 +1712,7 @@ def _carry23(ev: np.ndarray, rel: np.ndarray, H: int, lag: int, shape: str = "de
     live = (np.isfinite(last_val) & (last_val == last_rel) & (age >= lag)
             & (age <= min(lag + H - 1, kmax)))  # fmt: skip
     w = (1 - (age - lag) / np.float32(H)) if shape == "decay" else np.ones_like(val)
-    few = live.sum(axis=1) < min_live
+    few = (live & univ).sum(axis=1) < min_live
     live[few] = False
     v = np.where(live, val, nan).astype(np.float32)
     w = np.where(live, w, nan).astype(np.float32)
@@ -1746,16 +1750,16 @@ def _xs23(c: Ctx, *, form: str = "cat", kind: str = "raw", surp: str = "surp", l
         else:
             x = np.where(np.isfinite(s), zc, np.nan)
         x = np.where(ok, x, np.nan).astype(np.float32)
-        v, w = _carry23(x, rel, H, lag, shape)
+        v, w = _carry23(x, rel, H, lag, shape, univ=c.univ)
         return (v * w).astype(np.float32)
     # forms combined among the live names each session: carry S, zc and the product
-    sv, w = _carry23(np.where(ok, s, np.nan).astype(np.float32), rel, H, lag, shape)
+    sv, w = _carry23(np.where(ok, s, np.nan).astype(np.float32), rel, H, lag, shape, univ=c.univ)
     live = np.isfinite(sv)
 
     def carried(x):
         # the event's value of x at a, on the same live set as S (x NaN where missing)
         z = np.where(ok, np.where(np.isfinite(x), x, np.float32(1e30)), np.nan)
-        v = _carry23(z.astype(np.float32), rel, H, lag, shape)[0]
+        v = _carry23(z.astype(np.float32), rel, H, lag, shape, univ=c.univ)[0]
         return np.where(live & (v < 1e29), v, np.nan).astype(np.float32)
 
     cv = carried(zc)
@@ -1868,7 +1872,7 @@ def _xs23_8k(c: Ctx, *, form: str = "cat", kind: str = "raw", H: int = 60) -> np
     x = z0 * (0.5 + m * (1 + 2 * np.abs(np.nan_to_num(rk)))) if form == "cat" else z0
     x = np.where(ev, x, np.nan).astype(np.float32)
     rel = np.where(ev, np.float32(1.0), np.float32(np.nan))
-    v, w = _carry23(x, rel, H, 0, kmax=_K23 - 1)
+    v, w = _carry23(x, rel, H, 0, kmax=_K23 - 1, univ=c.univ)
     return (v * w).astype(np.float32)
 
 
@@ -1892,7 +1896,7 @@ def _xs23_win(c: Ctx, inside: bool, kind: str = "xlt") -> np.ndarray:
     release in the last 51 sessions (a .. a+50; ``inside``), or on the other universe names
     (the complement), flat; NaN elsewhere."""
     rel = _rel23(c)
-    v = _carry23(rel, rel, 51, 0, "hold", min_live=0)[0]
+    v = _carry23(rel, rel, 51, 0, "hold", min_live=0, univ=c.univ)[0]
     live = np.isfinite(v)
     zc = _cz23(c, kind)[0]
     m = (live if inside else ~live) & c.univ

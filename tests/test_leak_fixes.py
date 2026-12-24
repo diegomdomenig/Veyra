@@ -188,10 +188,38 @@ def test_equal_moves_at_the_clip_have_one_answer(monkeypatch):
     monkeypatch.setattr(L, "_z_full", lambda c: Z)
     monkeypatch.setattr(L, "_nc1", lambda c: np.zeros((3, 3)))
     monkeypatch.setattr(panel, "company_at", lambda p, r, k: k)
+    member = np.ones((3, 3), dtype=bool)
     out = []
     for t in (links, links[::-1]):
         monkeypatch.setattr(L, "_links11", lambda c, t=t: t)
-        c = SimpleNamespace(p=SimpleNamespace(T=3, N=3), sic=np.zeros((3, 3)), _cache={})
+        c = SimpleNamespace(
+            p=SimpleNamespace(T=3, N=3, member=member), sic=np.zeros((3, 3)), _cache={}
+        )
         ev = L._passengers(c, "D").filter(pl.col("col") == 0)
         out.append(ev["zj"].to_list())
     assert out == [[6.0], [6.0]]
+    # a mover that joins the universe later does not count yet
+    member[:, 1:] = False
+    c = SimpleNamespace(p=SimpleNamespace(T=3, N=3, member=member), sic=np.zeros((3, 3)), _cache={})
+    assert L._passengers(c, "D").is_empty()
+
+
+def test_a_session_has_enough_live_names_by_the_members_alone():
+    """EA1, EA24, XS11, XS18, XS23: 20 live members and 20 live stocks that join later are
+    too few for a score (30), and the later joiners must not make them enough."""
+    from veyra.research.alphas.r2 import cross_source as X
+    from veyra.research.alphas.r2 import earnings as EA
+
+    ev = np.full((4, 40), np.nan, dtype=np.float32)
+    ev[1] = 1.0
+    none = np.full_like(ev, np.nan)
+    few, all_ = np.zeros((4, 40), dtype=bool), np.ones((4, 40), dtype=bool)
+    few[:, :20] = True
+    for univ, live in ((few, 0), (all_, 40)):
+        got = [
+            EA._carry(ev, ev, 2, False, univ),
+            X._paint(ev, 2, univ=univ),
+            X._paint18(ev, np.isfinite(none), 2, univ=univ),
+            X._carry23(ev, ev, 2, 0, univ=univ)[0],
+        ]
+        assert [int(np.isfinite(g[1]).sum()) for g in got] == [live] * 4

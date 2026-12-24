@@ -298,9 +298,10 @@ def _passengers(c: Ctx, mode: str, thr: float = 2.0, max_n: int = 5, peer: str =
     stock known on the event session or the one before).
 
     A stock is a passenger at row r if an article known at r with 2..``max_n`` tickers names
-    it and another company j (different CIK; ``peer`` "x": j in another SIC2, "same": in the
-    same SIC2) with |z_j| > ``thr`` and |z_j| > |z_i|. ``mode`` "D": z is the full-day move of
-    r (``_z_full``); "1530": the close(r-1) -> 15:30 move of r (``_u1530``).
+    it and another company j, a member of the universe then (different CIK; ``peer`` "x": j in
+    another SIC2, "same": in the same SIC2) with |z_j| > ``thr`` and |z_j| > |z_i|. ``mode``
+    "D": z is the full-day move of r (``_z_full``); "1530": the close(r-1) -> 15:30 move of r
+    (``_u1530``).
 
     ``art`` (mode "D" only) picks the articles matched with the moves of session r: "d" those
     known at r (the catalogue); "next" those known at r+1, i.e. on t, the decision session
@@ -324,7 +325,9 @@ def _passengers(c: Ctx, mode: str, thr: float = 2.0, max_n: int = 5, peer: str =
         pl.Series("k", company_at(c.p, r, k)),  # the company on the event row
     ).filter(pl.col("z").is_not_nan())
     # join on the row too: with "both" an article appears at two event rows
-    P = L.join(L.select("id", "row", "col", "z", "s", "k"), on=["id", "row"], suffix="_j").filter(
+    # the mover must be a member then: which stocks join the universe later is not known yet
+    J = L.filter(pl.Series(c.p.member[L["row"].to_numpy(), L["col"].to_numpy()]))
+    P = L.join(J.select("id", "row", "col", "z", "s", "k"), on=["id", "row"], suffix="_j").filter(
         (pl.col("col") != pl.col("col_j")) & (pl.col("k") != pl.col("k_j"))
     )
     if peer == "x":

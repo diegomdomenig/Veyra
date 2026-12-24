@@ -249,11 +249,12 @@ def _ev_where(p, c: Ctx, field: str, name: str, where: pl.Expr) -> np.ndarray:
     return c.get(f"r2ea1_ev_{field}__{name}", lambda: _lay(p, field, where))
 
 
-def _carry(ev: np.ndarray, rel: np.ndarray, h: int, decay: bool) -> np.ndarray:
+def _carry(ev: np.ndarray, rel: np.ndarray, h: int, decay: bool, univ: np.ndarray) -> np.ndarray:
     """Catalogue S5: the value of the latest release, live for ``h`` sessions from its row
     (HOLD, or DECAY: x * (1 - age / h)), replaced by the next release (a release without a
     value ends it). NaN where no release is live; NaN on every name on sessions with fewer
-    than ``MIN_LIVE`` live names."""
+    than ``MIN_LIVE`` live names of the universe (``univ``; a name that joins it later would
+    tell of the future)."""
     T = ev.shape[0]
     rows = np.arange(T, dtype=np.float32)[:, None]
     last_rel = ops.ffill(np.where(np.isfinite(rel) | np.isfinite(ev), rows, np.float32(np.nan)))
@@ -263,7 +264,7 @@ def _carry(ev: np.ndarray, rel: np.ndarray, h: int, decay: bool) -> np.ndarray:
     live = np.isfinite(last_val) & (last_val == last_rel) & (age <= h - 1)
     x = val * (1 - age / np.float32(h)) if decay else val
     out = np.where(live, x, np.float32(np.nan)).astype(np.float32)
-    few = live.sum(axis=1) < MIN_LIVE
+    few = (live & univ).sum(axis=1) < MIN_LIVE
     out[few] = np.nan
     return out
 
@@ -279,7 +280,7 @@ _DESC = (
 
 
 def _sz(p, c: Ctx, field: str = "sz", h: int = 42, decay: bool = True) -> np.ndarray:
-    return _carry(_ev(p, c, field), _ev(p, c, "rel"), h, decay)
+    return _carry(_ev(p, c, field), _ev(p, c, "rel"), h, decay, c.univ)
 
 
 def _reaction(p, c: Ctx) -> np.ndarray:
@@ -364,7 +365,7 @@ def ea1_ctrl_sue(p, c):
     prev = ops.delay(x, 1)
     new = np.isfinite(x) & ~(np.isfinite(prev) & (prev == x))
     ev = np.where(new, x, np.nan).astype(np.float32)
-    return _carry(ev, ev, 42, True)
+    return _carry(ev, ev, 42, True, c.univ)
 
 
 @alpha(f"{_N}__ctrl_ear", FAMILY, "EA1",
@@ -372,14 +373,14 @@ def ea1_ctrl_sue(p, c):
        "15:30 of a less the industry, over the 63-session volatility; linear decay over 42 "
        "sessions", horizon="1-3m", gated=True)  # fmt: skip
 def ea1_ctrl_ear(p, c):
-    return _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True)
+    return _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True, c.univ)
 
 
 def _sz_subset(p, c: Ctx, name: str, where: pl.Expr) -> np.ndarray:
     """EA1's main score (decay 42) on the releases matching ``where`` only; any release
     still ends the previous one."""
     ev = _ev_where(p, c, "sz", name, where)
-    return _carry(ev, _ev(p, c, "rel"), 42, True)
+    return _carry(ev, _ev(p, c, "rel"), 42, True, c.univ)
 
 
 def _liq_at_release(p, c: Ctx) -> np.ndarray:
@@ -388,7 +389,7 @@ def _liq_at_release(p, c: Ctx) -> np.ndarray:
     lq = ops.delay(c.liq_rank(63), 1)
     rel = _ev(p, c, "rel")
     ev = np.where(np.isfinite(rel), lq, np.nan).astype(np.float32)
-    return _carry(ev, rel, 42, False)
+    return _carry(ev, rel, 42, False, c.univ)
 
 
 @alpha(f"{_N}__small", FAMILY, "EA1",
@@ -448,7 +449,7 @@ def ea1_vs(p, c):
        gated=True)  # fmt: skip
 def ea1_blend_ear(p, c):
     s = _sz(p, c)
-    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True)
+    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True, c.univ)
     ok = np.isfinite(s) & np.isfinite(e)
     a = ops.cs_rank(np.where(ok, s, np.nan), c.univ)
     b = ops.cs_rank(np.where(ok, e, np.nan), c.univ)
@@ -462,7 +463,7 @@ def ea1_conf(p, c):
     sz = _ev(p, c, "sz")
     ea = _reaction(p, c)
     ev = np.where(np.sign(sz) * np.sign(ea) > 0, sz, np.nan).astype(np.float32)
-    return _carry(ev, _ev(p, c, "rel"), 42, True)
+    return _carry(ev, _ev(p, c, "rel"), 42, True, c.univ)
 
 
 # ---- second round, after the first 19 (report section 3)
@@ -515,7 +516,7 @@ def _sue_carried(c: Ctx, h: int = 42) -> np.ndarray:
     prev = ops.delay(x, 1)
     new = np.isfinite(x) & ~(np.isfinite(prev) & (prev == x))
     ev = np.where(new, x, np.nan).astype(np.float32)
-    return _carry(ev, ev, h, True)
+    return _carry(ev, ev, h, True, c.univ)
 
 
 @alpha(f"{_N}__blend_sue", FAMILY, "EA1",
@@ -551,7 +552,7 @@ def _resid_on(s: np.ndarray, e: np.ndarray, univ: np.ndarray) -> np.ndarray:
        "price", horizon="1-3m", gated=True)  # fmt: skip
 def ea1_xear(p, c):
     s = _sz(p, c)
-    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True)
+    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True, c.univ)
     return _resid_on(s, e, c.univ)
 
 
@@ -571,7 +572,7 @@ def ea1_sue_same(p, c):
        horizon="1-3m", scale="vol", gated=True)  # fmt: skip
 def ea1_own63_vs(p, c):
     ev = _ev_where(p, c, "sz", "own", pl.col("sd8").is_finite())
-    return _carry(ev, _ev(p, c, "rel"), 63, False)
+    return _carry(ev, _ev(p, c, "rel"), 63, False, c.univ)
 
 
 # =========================================================================== EA2
@@ -743,7 +744,7 @@ def _uz(p, c: Ctx, field: str = "uz", h: int = 42, decay: bool = True, name: str
         where: pl.Expr | None = None) -> np.ndarray:  # fmt: skip
     """EA2 score: ``field`` from each release's row, DECAY or HOLD over ``h`` sessions; any
     release (EA1's ``rel``) ends the previous one."""
-    return _carry(_ev2(p, c, field, name, where), _ev(p, c, "rel"), h, decay)
+    return _carry(_ev2(p, c, field, name, where), _ev(p, c, "rel"), h, decay, c.univ)
 
 
 _N2 = "r2_ea2_surp_in_surprise"
@@ -893,7 +894,7 @@ def ea2_large(p, c):
        "decayed over 42 sessions): the part of the surprise-in-surprise the first reaction "
        "did not price", horizon="1-3m", gated=True)  # fmt: skip
 def ea2_xear(p, c):
-    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True)
+    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True, c.univ)
     return _resid_on(_uz(p, c), e, c.univ)
 
 
@@ -902,7 +903,7 @@ def ea2_xear(p, c):
        "fit on the surprise-in-surprise (both decayed over 42 sessions): the move the news "
        "does not explain reverts", horizon="1-3m", gated=True)  # fmt: skip
 def ea2_rxn_x(p, c):
-    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True)
+    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 42, True, c.univ)
     return -_resid_on(e, _uz(p, c), c.univ)
 
 
@@ -1035,7 +1036,7 @@ def _xwin(p, c: Ctx) -> np.ndarray:
     current release is live (HOLD 63); False where the expected row is unknown."""
 
     def f():
-        x = _carry(_ev2(p, c, "xrow"), _ev(p, c, "rel"), 63, False)
+        x = _carry(_ev2(p, c, "xrow"), _ev(p, c, "rel"), 63, False, c.univ)
         rows = np.arange(p.T, dtype=np.float32)[:, None]
         return (np.isfinite(x) & (rows >= x - 5)).astype(np.float32)
 
@@ -1089,7 +1090,7 @@ def _ez12_prompt(p) -> np.ndarray:
        gated=True)  # fmt: skip
 def ea2_ez12_o63vs_pe(p, c):
     ev = c.get("r2ea2_ev_ez12__prompt", lambda: _ez12_prompt(p))
-    return _carry(ev, _ev(p, c, "rel"), 63, False)
+    return _carry(ev, _ev(p, c, "rel"), 63, False, c.univ)
 
 
 # =========================================================================== EA4
@@ -1237,7 +1238,7 @@ def _rz(p, c: Ctx, field: str = "rz", h: int = 42, decay: bool = True, name: str
         where: pl.Expr | None = None) -> np.ndarray:  # fmt: skip
     """EA4 score: ``field`` from each release's row, DECAY or HOLD over ``h`` sessions; any
     release (EA1's ``rel``) ends the previous one."""
-    return _carry(_ev4(p, c, field, name, where), _ev(p, c, "rel"), h, decay)
+    return _carry(_ev4(p, c, field, name, where), _ev(p, c, "rel"), h, decay, c.univ)
 
 
 _N4 = "r2_ea4_rev_surp_z"
@@ -1352,7 +1353,7 @@ def _rsue_carried(c: Ctx, h: int = 42, decay: bool = True) -> np.ndarray:
     prev = ops.delay(x, 1)
     new = np.isfinite(x) & ~(np.isfinite(prev) & (prev == x))
     ev = np.where(new, x, np.nan).astype(np.float32)
-    return _carry(ev, ev, h, decay)
+    return _carry(ev, ev, h, decay, c.univ)
 
 
 @alpha(f"{_N4}__ctrl_rsue", FAMILY, "EA4",
@@ -1397,7 +1398,7 @@ def _age4(p, c: Ctx, h: int) -> np.ndarray:
     def f():
         rows = np.arange(p.T, dtype=np.float32)[:, None]
         ev = np.where(np.isfinite(_ev4(p, c, "rz", "own", _OWN)), rows, np.float32(np.nan))
-        return rows - _carry(ev.astype(np.float32), _ev(p, c, "rel"), h, False)
+        return rows - _carry(ev.astype(np.float32), _ev(p, c, "rel"), h, False, c.univ)
 
     return c.get(f"r2ea4_age_{h}", f)
 
@@ -1483,7 +1484,9 @@ def ea4_m4_o63vs(p, c):
        "EA4 __own63_vs on the more liquid half (63-session dollar volume rank through a-1, "
        "fixed at the release)", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
 def ea4_large_o63vs(p, c):
-    lq = _carry(_ev(p, c, "rel") * ops.delay(c.liq_rank(63), 1), _ev(p, c, "rel"), 63, False)
+    lq = _carry(
+        _ev(p, c, "rel") * ops.delay(c.liq_rank(63), 1), _ev(p, c, "rel"), 63, False, c.univ
+    )
     return ops.gate(_own_hold(p, c), lq >= 0)
 
 
@@ -1491,7 +1494,9 @@ def ea4_large_o63vs(p, c):
        "EA4 __own63_vs on the less liquid half (63-session dollar volume rank through a-1, "
        "fixed at the release)", horizon="1-3m", scale="vol", gated=True)  # fmt: skip
 def ea4_small_o63vs(p, c):
-    lq = _carry(_ev(p, c, "rel") * ops.delay(c.liq_rank(63), 1), _ev(p, c, "rel"), 63, False)
+    lq = _carry(
+        _ev(p, c, "rel") * ops.delay(c.liq_rank(63), 1), _ev(p, c, "rel"), 63, False, c.univ
+    )
     return ops.gate(_own_hold(p, c), lq < 0)
 
 
@@ -1542,7 +1547,7 @@ def ea4_o63vs_edlate(p, c):
        "part of the revenue surprise the first reaction did not price", horizon="1-3m",
        scale="vol", gated=True)  # fmt: skip
 def ea4_xear_o63vs(p, c):
-    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 63, False)
+    e = _carry(_reaction(p, c), _ev(p, c, "rel"), 63, False, c.univ)
     return _resid_on(_own_hold(p, c), e, c.univ)
 
 
@@ -1821,7 +1826,7 @@ def _s5(p, c: Ctx, field: str = "s25", h: int = 42, decay: bool = True, name: st
         where: pl.Expr | None = None) -> np.ndarray:  # fmt: skip
     """EA5 score: ``field`` from each release's row, DECAY or HOLD over ``h`` sessions; any
     release (EA1's ``rel``) ends the previous one, so loss-makers hold no position."""
-    return _carry(_ev5(p, c, field, name, where), _ev(p, c, "rel"), h, decay)
+    return _carry(_ev5(p, c, field, name, where), _ev(p, c, "rel"), h, decay, c.univ)
 
 
 _N5 = "r2_ea5_surp_rev_margin_split"
@@ -1950,7 +1955,7 @@ def ea5_yoy_h63vs(p, c):
 def ea5_mar_lag63(p, c):
     ev = ops.delay(_ev5(p, c, "zmar"), 63)
     rel = ops.delay(_ev(p, c, "rel"), 63)
-    return _carry(ev, rel, 63, False)
+    return _carry(ev, rel, 63, False, c.univ)
 
 
 # ---- EA5 second round, after batch 1 and the event study (report section 3): the price-scaled
@@ -2009,7 +2014,7 @@ def _age5(p, c: Ctx, field: str, h: int) -> np.ndarray:
     def f():
         rows = np.arange(p.T, dtype=np.float32)[:, None]
         ev = np.where(np.isfinite(_ev5(p, c, field)), rows, np.float32(np.nan))
-        return rows - _carry(ev.astype(np.float32), _ev(p, c, "rel"), h, False)
+        return rows - _carry(ev.astype(np.float32), _ev(p, c, "rel"), h, False, c.univ)
 
     return c.get(f"r2ea5_age_{field}_{h}", f)
 
@@ -2131,7 +2136,7 @@ def ea5_msz_prev_h63vs(p, c):
 def ea5_mar_lag63_vs(p, c):
     ev = ops.delay(_ev5(p, c, "zmar"), 63)
     rel = ops.delay(_ev(p, c, "rel"), 63)
-    return _carry(ev, rel, 63, False)
+    return _carry(ev, rel, 63, False, c.univ)
 
 
 # ---- EA5 fifth round: the previous release's own-scaled margin surprise (__msz_prev_h63vs)
@@ -2155,7 +2160,7 @@ def ea5_msz_prev_h42vs(p, c):
 def ea5_msz_lag63_vs(p, c):
     ev = ops.delay(_ev5(p, c, "msz"), 63)
     rel = ops.delay(_ev(p, c, "rel"), 63)
-    return _carry(ev, rel, 63, False)
+    return _carry(ev, rel, 63, False, c.univ)
 
 
 @alpha(f"{_N5}__pm_o63vs", FAMILY, "EA5",
@@ -2306,7 +2311,7 @@ def _brk(p, c: Ctx, field: str = "brk4", h: int = 42, name: str = "",
     """``field`` held ``h`` sessions from each release's row; any release (EA1's ``rel``) ends
     the previous one. NaN where no release is live, and on every name on sessions with fewer
     than 30 live names."""
-    return _carry(_ev19(p, c, field, name, where), _ev(p, c, "rel"), h, False)
+    return _carry(_ev19(p, c, field, name, where), _ev(p, c, "rel"), h, False, c.univ)
 
 
 def _vs_mkt(x: np.ndarray, c: Ctx) -> np.ndarray:
@@ -2434,7 +2439,7 @@ def ea19_inmiss(p, c):
 
 def _szc(p, c: Ctx, h: int = 42) -> np.ndarray:
     """EA1's SZ clipped at +-3, held ``h`` sessions."""
-    return np.clip(_carry(_ev(p, c, "sz"), _ev(p, c, "rel"), h, False), -3, 3)
+    return np.clip(_carry(_ev(p, c, "sz"), _ev(p, c, "rel"), h, False, c.univ), -3, 3)
 
 
 @alpha(f"{_N19}__inmiss_xsz", FAMILY, "EA19",
@@ -2523,7 +2528,7 @@ def ea19_fade21_k8(p, c):
 def ea19_fade21_rxn(p, c):
     brk = _ev19(p, c, "brk4")
     ev = np.where(np.isfinite(brk), -_reaction(p, c), np.nan).astype(np.float32)
-    return _vs_mkt(_carry(ev, _ev(p, c, "rel"), 21, False), c)
+    return _vs_mkt(_carry(ev, _ev(p, c, "rel"), 21, False, c.univ), c)
 
 
 @alpha(f"{_N19}__rec21", FAMILY, "EA19",
@@ -2837,9 +2842,9 @@ def _win24(p, c: Ctx, field: str = "sz", k: int = 3, name: str = "",
     """EA24 score: the latest release's ``field`` on the rows of the window W(k) of the next
     release (X - k <= t <= X + 10, X fixed at the latest release, which must be at most
     ``AGE24`` - 1 sessions old); any release (EA1's ``rel``) ends the window. NaN elsewhere,
-    and on every name on sessions with fewer than ``MIN_LIVE`` names in a window. ``actual``
-    (DIAGNOSTIC, reads the future): the window is the k sessions before the actual next
-    release."""
+    and on every name on sessions with fewer than ``MIN_LIVE`` universe names in a window.
+    ``actual`` (DIAGNOSTIC, reads the future): the window is the k sessions before the actual
+    next release."""
     ev = _ev24(p, c, field, name, where)
     rel = _ev(p, c, "rel")
     xr = _ev24(p, c, "nxt" if actual else "x")
@@ -2857,7 +2862,7 @@ def _win24(p, c: Ctx, field: str = "sz", k: int = 3, name: str = "",
         hi = x - 1 if actual else x + 10
         on = live & (rows >= x - k) & (rows <= hi)
     out = np.where(on, val, np.float32(np.nan)).astype(np.float32)
-    out[on.sum(axis=1) < MIN_LIVE] = np.nan
+    out[(on & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
     return out
 
 
@@ -2949,7 +2954,7 @@ def _win24x(p, c: Ctx, field: str, lo: int, hi: int, name: str = "",
         live = np.isfinite(last_val) & (last_val == last_rel) & (age <= AGE24 - 1)
         on = live & (rows >= x + lo) & (rows <= x + hi)
     out = np.where(on, val, np.float32(np.nan)).astype(np.float32)
-    out[on.sum(axis=1) < MIN_LIVE] = np.nan
+    out[(on & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
     return out
 
 
@@ -3053,10 +3058,10 @@ def ea24_act_rx(p, c):
 def _sue_win(p, c: Ctx, lo: int, hi: int) -> np.ndarray:
     """The SEC seasonal surprise ``eps_sue`` known at t, on the rows of the window X + lo <= t
     <= X + hi of every release with an expected date (any scale); NaN elsewhere and on
-    sessions with fewer than ``MIN_LIVE`` scored names."""
+    sessions with fewer than ``MIN_LIVE`` scored universe names."""
     on = np.isfinite(_win24x(p, c, "x", lo, hi))
     out = np.where(on, c.fund("eps_sue"), np.nan).astype(np.float32)
-    out[np.isfinite(out).sum(axis=1) < MIN_LIVE] = np.nan
+    out[(np.isfinite(out) & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
     return out
 
 
@@ -3355,7 +3360,7 @@ def _ea71(p, c: Ctx, k: int = 3, w: int = 2, reg: bool = True, jr: bool = True,
         j = np.where(np.isfinite(s), _jr71(p, c), np.float32(np.nan))
         s = s * (np.float32(1.0) + ops.cs_rank(j))  # 0.5 + pct, pct = rank + 0.5
     s = s.astype(np.float32)
-    s[np.isfinite(s).sum(axis=1) < MIN_LIVE] = np.nan
+    s[(np.isfinite(s) & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
     return s
 
 
@@ -3701,5 +3706,5 @@ def ea71_lb1_1530_plain_vs(p, c):
 def ea71_lb1_1530_irreg(p, c):
     s = _ea71(p, c, k=1, at1530=True, reg=False, jr=False)
     s = np.where(_reg71(p, c) > REGMAX71, s, np.float32(np.nan)).astype(np.float32)
-    s[np.isfinite(s).sum(axis=1) < MIN_LIVE] = np.nan
+    s[(np.isfinite(s) & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
     return s
