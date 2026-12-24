@@ -91,6 +91,64 @@ def test_gross_profit_from_revenue_minus_cost_where_not_tagged():
     assert gp["filed"][0] == date(2015, 5, 3)  # known once both parts are
 
 
+def test_gross_profit_tagged_later_does_not_replace_the_computed_one():
+    """The comparative a year later tags the quarter: until then only the parts were known."""
+    q = pl.DataFrame(
+        {"cik": [CIK] * 3, "item": ["revenue", "cogs", "gross_profit"], "end": [date(2016, 3, 31)] * 3,
+         "value": [110.0, 70.0, 45.0],
+         "filed": [date(2016, 5, 5), date(2016, 5, 5), date(2017, 2, 22)]}
+    )  # fmt: skip
+    gp = F.gross_profit_fallback(q).filter(pl.col("item") == "gross_profit")
+    assert gp.select("value", "filed").rows() == [(40.0, date(2016, 5, 5))]
+
+
+def _company(late: bool) -> pl.DataFrame:
+    """Facts of six years of quarters; ``late`` adds what filings of 2016 say of older ones."""
+    ends = [
+        date(y, m, d) for y in range(2010, 2016) for m, d in ((3, 31), (6, 30), (9, 30), (12, 31))
+    ]
+    rows = []
+
+    def add(tag, start, end, val, filed, form="10-Q"):
+        rows.append(_fact(str(start), str(end), val, str(filed), form) | {"tag": tag})
+
+    for i, e in enumerate(ends):
+        start, filed = date(e.year, e.month - 2, 1), e + timedelta(days=40)
+        for tag, v in (("Revenues", 100 + 7 * (i % 5)), ("CostOfRevenue", 60 + i % 3),
+                       ("EarningsPerShareDiluted", 1 + 0.1 * (i % 7)),
+                       ("WeightedAverageNumberOfSharesOutstandingBasic", 50 + i)):  # fmt: skip
+            if e.month < 12 or tag.startswith("W"):  # the fourth quarter only inside the year
+                year = e.month == 12
+                add(tag, date(e.year, 1, 1) if year else start, e, v, filed)
+            else:
+                add(tag, date(e.year, 1, 1), e, 4 * v, filed, "10-K")
+        if late:
+            f16 = date(2016, 2, 20)
+            add("GrossProfit", start, e, 1.0, f16)
+            add("WeightedAverageNumberOfSharesOutstandingBasic", start, e, 1.0, f16)
+            if e.month == 9:  # the same quarter, its end typed a day off
+                add("Revenues", start, e - timedelta(days=1), 1.0, f16)
+                add("EarningsPerShareDiluted", start, e - timedelta(days=1), 1.0, f16)
+    tags: dict = {}
+    for r in rows:
+        tags.setdefault(r.pop("tag"), []).append(r)
+    unit = lambda t: "shares" if t.startswith("W") else "USD/shares" if t.startswith("E") else "USD"  # noqa: E731
+    doc = {"facts": {"us-gaap": {t: {"units": {unit(t): v}} for t, v in tags.items()}}}
+    return F.to_frame(F.parse_document(doc, CIK))
+
+
+def test_a_later_filing_changes_nothing_known_before_it():
+    cut = date(2016, 1, 31)
+    ann = pl.DataFrame({"cik": [CIK], "known": [date(2015, 4, 25)]})
+    before, full = (
+        F.build(_company(late), write=False, announcements=ann) for late in (False, True)
+    )
+    before, full = (d.filter(pl.col("filed") <= cut) for d in (before, full))
+    assert set(before["item"]) >= {"gross_profit_q", "gross_profit_ttm", "revenue_ttm", "eps_sue",
+                                   "revenue_sue", "shares_wavg"}  # fmt: skip
+    assert before.equals(full)
+
+
 def _panel(dates: list[str], split_at: int | None = None, dv: float = 5.0) -> Panel:
     d = np.array(dates, dtype="datetime64[D]")
     T, N = len(d), 1
@@ -124,6 +182,73 @@ def test_late_report_of_an_old_period_does_not_replace_a_newer_one():
     ).with_columns((pl.col("filed") + pl.duration(days=1)).alias("avail"))  # fmt: skip
     v, _ = F.asof(obs, "x", np.array(["2016-05-10", "2016-06-10"], dtype="datetime64[D]"), ["42"])
     assert v[:, 0].tolist() == [2.0, 2.0]
+
+
+def test_a_period_ending_after_it_was_known_hides_nothing():
+    """The 10-Q of the first quarter also carries its figure with an end typed a year late."""
+    obs = pl.DataFrame(
+        {"cik": [CIK] * 3, "item": ["x"] * 3,
+         "end": [date(2016, 3, 31), date(2017, 3, 31), date(2016, 6, 30)],
+         "value": [1.0, 99.0, 2.0],
+         "avail": [date(2016, 5, 2), date(2016, 5, 2), date(2016, 8, 2)]}
+    )  # fmt: skip
+    dates = np.array(["2016-05-02", "2016-09-01"], dtype="datetime64[D]")
+    assert F.asof(obs, "x", dates, ["42"])[0][:, 0].tolist() == [1.0, 2.0]
+    # an event dated by the session it is known from is not a mistyped period
+    event = obs.with_columns(pl.col("avail").alias("end"))
+    assert F.asof(event, "x", dates, ["42"])[1][:, 0].tolist() == [0, 1]
+
+
+def test_a_mistyped_period_end_does_not_stand_in_for_the_true_quarter():
+    doc = _doc()
+    gaap = doc["facts"]["us-gaap"]
+    # the second quarter's 10-Q dates its figures one quarter late
+    gaap["Revenues"]["units"]["USD"].append(_fact("2015-07-01", "2015-09-30", 110, "2015-08-01"))
+    gaap["Assets"]["units"]["USD"].append(_fact(None, "2015-12-31", 900, "2015-08-01"))
+    fund = F.build(F.to_frame(F.parse_document(doc, CIK)), write=False)
+    q = _get(fund, "revenue_q", "2015-09-30")
+    assert q["value"] == 120 and q["filed"] == date(2015, 11, 2)
+    assert _get(fund, "assets", "2015-12-31")["value"] == 1000
+    assert _get(fund, "revenue_q", "2015-12-31")["value"] == 130  # the year less three quarters
+
+
+def test_a_cover_count_dated_after_its_filing_is_kept_at_the_filing():
+    doc = _doc()
+    shares = doc["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"]
+    shares.append(_fact(None, "2016-05-31", 60, "2016-05-02"))
+    shares.append(_fact(None, "2016-05-31", 70, "2016-08-01"))  # the true count of that date
+    fund = F.build(F.to_frame(F.parse_document(doc, CIK)), write=False)
+    assert _get(fund, "shares_out", "2016-05-02")["value"] == 60
+    assert _get(fund, "shares_out", "2016-05-31")["value"] == 70
+
+
+def _rows(item, *rows):
+    """Facts of one item: (end, val, filed, accn)."""
+    return F.to_frame([
+        {"cik": CIK, "item": item, "prio": 0, "tag": "t", "start": None, "end": end, "val": val,
+         "form": "10-K", "accn": accn, "filed": filed}
+        for end, val, filed, accn in rows
+    ])  # fmt: skip
+
+
+def test_debt_dated_at_the_year_it_falls_due_is_kept_at_the_filing():
+    schedule = [(f"{y}-06-30", float(y), "2012-08-08", "a") for y in (2014, 2013, 2015)]
+    due = [
+        ("2011-06-30", 1.0, "2011-08-10", "z"),
+        ("2011-06-30", 1.0, "2012-08-08", "a"),  # last year's figure beside the schedule
+        *schedule,
+    ]
+    r = F.drop_dated_ahead(_rows("debt_due_1y", *due)).filter(pl.col("end") > date(2012, 1, 1))
+    assert r.select("end", "val").rows() == [(date(2012, 8, 8), 2013.0)]  # the nearest year only
+    # a filing that gives the item for its own period needs no other
+    own = ("2012-06-30", 5.0, "2012-08-08", "a")
+    r = F.drop_dated_ahead(_rows("debt_due_1y", *due, own)).filter(pl.col("end") > date(2012, 1, 1))
+    assert r.select("end", "val").rows() == [(date(2012, 6, 30), 5.0)]
+
+
+@pytest.mark.parametrize("item", ["cash", "shares_bs", "lease_commitments", "buyback_auth_left"])
+def test_other_items_dated_ahead_are_dropped(item):
+    assert F.drop_dated_ahead(_rows(item, ("2013-06-30", 5.0, "2012-08-08", "a"))).is_empty()
 
 
 def test_market_cap_carries_shares_through_a_split(fund):
@@ -280,6 +405,31 @@ def test_quarter_values_are_dated_by_the_earnings_release():
     ev = out.filter(pl.col("item") == F.ANNOUNCEMENT_ITEM)
     assert ev["avail"].to_list() == ann["known"].to_list()
     assert ev["value"].n_unique() == 3
+
+
+@pytest.mark.parametrize(
+    ("end", "filed", "known", "used"),
+    [
+        # results of the year, released a day after the next quarter ended
+        (date(2015, 3, 31), date(2015, 5, 15), date(2015, 4, 1), False),
+        (date(2015, 3, 31), date(2015, 5, 15), date(2015, 4, 13), False),  # still with that 10-K
+        (date(2015, 3, 31), date(2015, 5, 15), date(2015, 4, 25), True),
+        (date(2015, 6, 30), date(2015, 8, 5), date(2015, 7, 8), False),  # a production update
+        (date(2015, 6, 30), date(2015, 7, 14), date(2015, 7, 8), True),  # quick with its 10-Q too
+        (date(2015, 6, 30), date(2015, 8, 20), date(2015, 7, 13), False),
+        (date(2015, 6, 30), date(2015, 8, 5), date(2015, 7, 13), True),
+        (date(2015, 6, 30), date(2015, 9, 30), date(2015, 7, 25), False),
+    ],
+)
+def test_a_release_without_the_quarters_figures_does_not_date_them(end, filed, known, used):
+    previous = (date(2014, 12, 31), date(2015, 4, 1)) if end.month == 3 else (
+        date(2015, 3, 31), date(2015, 5, 15))  # fmt: skip
+    df = pl.DataFrame(
+        {"cik": [CIK] * 2, "item": ["eps_q"] * 2, "end": [previous[0], end], "value": [1.0, 1.1],
+         "filed": [previous[1], filed]}
+    ).with_columns((pl.col("filed") + pl.duration(days=1)).alias("avail"))  # fmt: skip
+    out = F.date_by_announcements(df, pl.DataFrame({"cik": [CIK], "known": [known]}))
+    assert _get(out, "eps_q", str(end))["avail"] == (known if used else filed + timedelta(days=1))
 
 
 def test_refresh_submissions_fetches_what_changed_and_keeps_what_fails(tmp_path, monkeypatch):

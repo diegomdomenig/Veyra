@@ -487,7 +487,36 @@ def test_a_quarter_without_market_caps_is_added_only_with_the_holdout_open(own13
     monkeypatch.setattr(panel, "DEV_END", date(2026, 12, 31))
     assert not build(Q23, Q24, Q26)["mcap_proxy"].any()
     assert asked == [[Q26]]  # the quarters on disk are not computed again
-    assert pl.read_parquet(ownership.MCAP_PATH)["period"].unique().sort().to_list() == [Q23, Q24, Q26]
+    assert pl.read_parquet(ownership.MCAP_PATH)["period"].unique().sort().to_list() == [
+        Q23,
+        Q24,
+        Q26,
+    ]
+
+
+def test_market_caps_are_made_again_when_a_table_they_come_from_is_newer(
+    own13f, monkeypatch, tmp_path
+):
+    import os
+
+    from veyra.sec import fundamentals
+
+    caps, _ = own13f
+    fund = tmp_path / "fundamentals.parquet"
+    fund.touch()
+    monkeypatch.setattr(fundamentals, "FUND_PATH", fund)
+    caps(Q23, Q24).write_parquet(ownership.MCAP_PATH)
+    os.utime(ownership.MCAP_PATH, (4e9, 4e9))
+    new = caps(Q23).with_columns(mcap=pl.lit(5.0))
+    monkeypatch.setattr(ownership, "_panel_mcaps", lambda qs=None: new)
+    assert set(ownership.quarter_mcaps()["mcap"]) == {1000.0}
+    os.utime(fund, (4.1e9, 4.1e9))
+    assert set(ownership.quarter_mcaps()["mcap"]) == {5.0}
+    on_disk = pl.read_parquet(ownership.MCAP_PATH)  # the sealed quarter stays as it was
+    assert dict(on_disk.group_by("period").agg(pl.col("mcap").first()).rows()) == {
+        Q23: 5.0,
+        Q24: 1000.0,
+    }
 
 
 def test_a_quarter_with_hardly_any_market_caps_stops_the_build(own13f):

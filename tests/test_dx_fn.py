@@ -102,7 +102,7 @@ def test_lay_is_point_in_time_and_nan_hides_older_period():
     p = _panel()
     df = pl.DataFrame({
         "cik": ["0000000001"] * 3,
-        "end": [date(2014, 9, 30), date(2014, 12, 31), date(2015, 3, 31)],
+        "end": [date(2014, 6, 30), date(2014, 9, 30), date(2014, 12, 31)],
         "x": [1.0, float("nan"), 3.0],
         "avail": [date(2015, 1, 5), date(2015, 1, 20), date(2015, 2, 1)],
     })  # fmt: skip
@@ -246,6 +246,24 @@ def test_guidance_stop_needs_a_full_streak():
     assert hit.to_list() == [True, False]
 
 
+def test_releases_known_the_same_day_come_in_accession_order(monkeypatch):
+    from veyra.research.alphas.dx import fn_text as X
+
+    n = X.GUIDE_STREAK
+    t = pl.DataFrame({
+        "cik": "1", "accn": [f"a{i}" for i in range(n + 2)],
+        "known": [date(2015, 1, 1 + i) for i in range(n)] + [date(2015, 3, 2)] * 2,
+        "period": date(2014, 12, 31), "g": True, "r": [True] * (n + 1) + [False],
+    })  # fmt: skip
+    # guided, then not guided, on one day: a stop only in this order
+    for seed in range(5):
+        shuffled = t.sample(fraction=1.0, shuffle=True, seed=seed)
+        monkeypatch.setattr(X, "_scan_text", lambda *a, d=shuffled: d)
+        g = X.guidance_flags(2015)
+        assert g["accn"].to_list() == t["accn"].to_list()
+        assert X.stops_from_flags(g)["known"].to_list() == [date(2015, 3, 2)]
+
+
 def test_employee_regex():
     from veyra.research.alphas.dx.fn_text import EMPLOYEES
 
@@ -271,6 +289,11 @@ def test_segment_mix_uses_the_prior_years_best_margin_segment_from_the_same_fili
     out = mix_from_rows(s)
     assert out.height == 1 and np.isclose(out["x"][0], 0.40 - 0.50)
     assert out["avail"][0] == date(2017, 2, 20)
+    # two segments with the same margin: the first by name, whatever the order of the rows
+    s = s.with_columns(value=pl.when((pl.col("item") == "op_income") & (pl.col("member") == "A"))
+                       .then(15.0).otherwise("value"))  # fmt: skip
+    got = {mix_from_rows(s.sample(fraction=1.0, shuffle=True, seed=i))["x"][0] for i in range(8)}
+    assert got == {0.60 - 0.50}
 
 
 # --------------------------------------------------------------------------- look-back cap

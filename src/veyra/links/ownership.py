@@ -185,19 +185,37 @@ def _panel_mcaps(quarters: list[date] | None = None) -> pl.DataFrame:
     return pl.concat(rows)
 
 
+def _inputs_changed() -> bool:
+    """Whether something the market caps are made from is newer than ``MCAP_PATH``: the share
+    counts, the security's company numbers, the universe or the prices."""
+    from veyra.clean import delistings, prices
+    from veyra.research import panel as panel_mod
+    from veyra.sec import ciks, fsds, fundamentals
+
+    files = [fundamentals.FUND_PATH, fsds.CLASS_SHARES_PATH, fsds.CLASS_MAP_PATH, ciks.PATH,
+             config.universe_path(), delistings.PATH]  # fmt: skip
+    for d in prices.BARS_DIR.glob("*"):
+        if d.name.isdigit() and int(d.name) <= panel_mod.DEV_END.year:
+            files += d.glob("*.parquet")
+    made = MCAP_PATH.stat().st_mtime
+    return any(f.stat().st_mtime > made for f in files if f.exists())
+
+
 def quarter_mcaps(refresh: bool = False) -> pl.DataFrame:
     """(security_id, period, mcap) on every quarter end from 2004 through the panel's end
     (``panel.DEV_END``: never a holdout session unless the holdout is open) for every
     ever-member: company market cap on the last session on or before the quarter end. Built
-    once from a panel (a few minutes, several GB of memory) and cached in ``MCAP_PATH``; a
-    cache built before 2026-12-17 from the full panel (holdout included) is read only up to
-    ``DEV_END``."""
+    from a panel (a few minutes, several GB of memory) and cached in ``MCAP_PATH``, until one
+    of its inputs changes; quarters past ``DEV_END`` in the cache are neither returned nor
+    computed again: they stay as they are."""
     from veyra.research import panel as panel_mod
 
-    if MCAP_PATH.exists() and not refresh:
-        return pl.scan_parquet(MCAP_PATH).filter(pl.col("period") <= panel_mod.DEV_END).collect()
+    old = pl.read_parquet(MCAP_PATH) if MCAP_PATH.exists() else pl.DataFrame(schema=MCAP_SCHEMA)
+    sealed = pl.col("period") > panel_mod.DEV_END
+    if MCAP_PATH.exists() and not refresh and not _inputs_changed():
+        return old.filter(~sealed)
     out = _panel_mcaps()
-    write_parquet_atomic(out, MCAP_PATH)
+    write_parquet_atomic(pl.concat([out, old.filter(sealed)]), MCAP_PATH)
     return out
 
 
@@ -208,6 +226,8 @@ def edge_mcaps(periods: list[date]) -> pl.DataFrame:
     ``panel.DEV_END`` that needs an open holdout: without it the build stops."""
     from veyra.research import panel as panel_mod
 
+    if MCAP_PATH.exists():
+        quarter_mcaps()  # up to date
     have = set(pl.read_parquet(MCAP_PATH)["period"].to_list()) if MCAP_PATH.exists() else set()
     lack = [q for q in periods if q.year >= CAPS_FROM and q not in have]
     sealed = [q for q in lack if q > panel_mod.DEV_END]

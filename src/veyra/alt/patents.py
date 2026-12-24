@@ -22,9 +22,18 @@ security at the grant date with ``veyra.alt.sponsors.Matcher`` (``map_method`` a
 compact, core, prefix). Then for every KPSS permno with at least ``BRIDGE_MIN`` name-matched
 patents, if ``BRIDGE_PURITY`` of them point at one company, the permno's unmatched patents
 granted while that security traded (within the matched patents' date span plus
-``BRIDGE_PAD_DAYS``) are mapped too (``map_method = 'kpss_permno'``). The permno<->security
-agreement rate is reported by ``validate``. Co-assigned patents count fractionally
-(``share`` = 1 / number of assignees).
+``BRIDGE_PAD_DAYS``) are mapped too (``map_method = 'kpss_permno'``), except assignees we
+know to be another company (``Matcher.outside``: Robert Bosch, 17,500 patents KPSS gives to
+Parker Hannifin's permno) and universities, foundations and hospitals (``NOT_A_UNIT``), whose
+patents carry the permno of some company in KPSS (Stanford: Parker Hannifin's). KPSS gives no
+reason for a permno, and a patent of two owners carries the permno of one of them, so a name
+must also look like a unit (``units``): it resembles a name of the company ("GE Aviation
+Systems", "Googel LLC"), or it has ``BRIDGE_UNIT`` such patents, most of its own patents of
+that time carry the permno, and most are not held together with the company itself. That
+drops small units with a name of their own along with the strangers, which were three in four.
+Restrict to the other methods for names alone. The permno<->security agreement rate is
+reported by ``validate``. Co-assigned patents count fractionally (``share`` = 1 / number of
+assignees).
 
 **Point in time.** Patents are granted, and their full text published, on Tuesdays (USPTO
 Official Gazette, 00:01 Eastern), so a grant is ``known`` on its ``patent_date`` session
@@ -51,21 +60,26 @@ from __future__ import annotations
 import logging
 import tempfile
 import zipfile
+from collections import Counter
 from datetime import date, timedelta
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import polars as pl
 
 from veyra.alt.sponsors import (
     CLEAN_ALT,
+    GENERIC,
     RAW_ALT,
     Matcher,
     client,
     download_file,
+    norm,
     session_on_or_after,
 )
 from veyra.ingest.storage import write_parquet_atomic
 from veyra.qa import nyse_calendar
+from veyra.sec.ciks import STOPWORDS
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +105,15 @@ START = date(2000, 1, 1)  # grants kept (citations reach back further)
 BRIDGE_MIN = 20
 BRIDGE_PURITY = 0.8
 BRIDGE_PAD_DAYS = 730
+# what a name that does not resemble the company's needs to pass as its unit: patents with the
+# permno, and the share of its patents of that time that have it
+BRIDGE_UNIT = 50
+BRIDGE_UNIT_SHARE = 0.5
+# assignees that are never a unit of a listed company
+NOT_A_UNIT = (
+    r"(?i)\b(universit|universid|college|trustees|regents|hospital|foundation|"
+    r"institut(e|es|o|et)? (of|for|fur|national|de)\b)"
+)
 
 
 def download(drop_citation_zip: bool = False) -> None:
@@ -177,10 +200,16 @@ def _sessions(dates: pl.Series, after: int = 0) -> dict[date, date]:
 
 def bridge(pf: pl.DataFrame) -> pl.DataFrame:
     """permno -> security links from name-matched patents: permno, security_id, lo, hi,
-    n_matched, purity (share of the permno's matched patent weight on that company)."""
+    n_matched, purity (share of the permno's matched patent weight on that company). The
+    dates reach ``BRIDGE_PAD_DAYS`` beyond the matched patents, but not before the first day
+    the matched names count (``named_from``, if ``pf`` has it): the permno of IonQ says
+    nothing of the merger vehicle it was before."""
     m = pf.filter(pl.col("security_id").is_not_null() & pl.col("permno").is_not_null())
     m = m.with_columns(pl.col("company").fill_null(pl.col("security_id")))
+    if "named_from" not in m.columns:
+        m = m.with_columns(pl.lit(None, pl.Date).alias("named_from"))
     by = m.group_by("permno", "company").agg(
+        pl.col("named_from").min(),
         pl.col("patent_id").n_unique().alias("n"),
         pl.col("patent_date").min().alias("lo"),
         pl.col("patent_date").max().alias("hi"),
@@ -195,13 +224,101 @@ def bridge(pf: pl.DataFrame) -> pl.DataFrame:
     good = best.filter(
         (pl.col("n_matched") >= BRIDGE_MIN) & (pl.col("purity") >= BRIDGE_PURITY)
     ).with_columns(
-        (pl.col("lo") - timedelta(days=BRIDGE_PAD_DAYS)).alias("lo"),
+        pl.max_horizontal(
+            pl.col("lo") - timedelta(days=BRIDGE_PAD_DAYS), pl.col("named_from")
+        ).alias("lo"),
         (pl.col("hi") + timedelta(days=BRIDGE_PAD_DAYS)).alias("hi"),
     )
     lines = m.select("company", "security_id").unique()
     return good.join(lines, on="company").select(
         "permno", "security_id", "company", "lo", "hi", "n_matched", "purity"
     )
+
+
+def _plain(key: str) -> str:
+    """A normalised name without its generic words, unless nothing is left."""
+    ws = [w for w in key.split() if w not in GENERIC and w not in STOPWORDS]
+    return "".join(ws) or key.replace(" ", "")
+
+
+def _near(a: str, b: str) -> bool:
+    """Almost the same letters: one in seven off, or two of them swapped ("GOOGEL")."""
+    r = SequenceMatcher(None, a, b, autojunk=False).ratio()
+    return r >= 0.85 or (r >= 0.8 and sorted(a) == sorted(b))
+
+
+def resembles(key: str, names: set[str], common: Counter) -> bool:
+    """Whether the normalised name ``key`` could be a unit or a misspelling of the company
+    with these ``names``: they share a word that few companies have (``common`` counts the
+    companies per word), begin with the same one ("GE", "3M"), or are nearly the same letters
+    ("Googel", "Medronic Vascular")."""
+    ws = key.split()
+    if not ws:
+        return False
+    own = {w for n in names for w in n.split()}
+    if any(
+        len(w) >= 3 and w in own and common[w] <= 3 and w not in GENERIC and w not in STOPWORDS
+        for w in ws
+    ):
+        return True
+    if len(ws[0]) >= 2 and common[ws[0]] <= 6 and any(n.split()[0] == ws[0] for n in names):
+        return True
+    s, whole = _plain(key), key.replace(" ", "")
+    for n in names:
+        t = _plain(n)
+        if min(len(s), len(t)) < 5:
+            continue
+        if whole.startswith(t) or _near(s, t):
+            return True
+        if len(t) >= 6 and _near(s[: len(t)], t):  # with a unit's words behind it
+            return True
+    return False
+
+
+def units(via: pl.DataFrame, pf: pl.DataFrame, names: dict[str, set[str]]) -> pl.DataFrame:
+    """The rows of ``via`` (patents the bridge would give to a company) whose assignee looks
+    like a unit of it, see the module docstring. ``pf`` holds every assignee row with the
+    matches by name, ``names`` the names of each company (``Matcher.company_names``)."""
+    orgs = pf["organization"].drop_nulls().unique().to_list()
+    keys = pl.DataFrame({"organization": orgs, "_key": [norm(o) for o in orgs]})
+    via = via.filter(pl.col("organization").is_not_null()).join(keys, on="organization")
+    link = ["_key", "company"]
+    # patents another owner of which is the company itself, by name
+    held = pf.filter(pl.col("company").is_not_null()).select("patent_id", "company").unique()
+    row = via.unique(["patent_id", "assignee_sequence", "company"]).join(
+        held.with_columns(pl.lit(1).alias("_with")), on=["patent_id", "company"], how="left"
+    )
+    g = row.group_by(link).agg(
+        pl.col("patent_id").n_unique().alias("n"),
+        pl.col("_with").sum().alias("n_with"),
+        pl.col("patent_date").min().alias("_lo"),
+        pl.col("patent_date").max().alias("_hi"),
+    )
+    every = (
+        pf.join(keys, on="organization")
+        .filter(pl.col("_key").is_in(g["_key"].unique().implode()))
+        .select("_key", "patent_id", "patent_date")
+        .unique()
+    )
+    total = (
+        g.select(*link, "_lo", "_hi")
+        .join(every, on="_key")
+        .filter(pl.col("patent_date").is_between("_lo", "_hi"))
+        .group_by(link)
+        .agg(pl.len().alias("n_all"))
+    )
+    g = g.join(total, on=link)
+    common = Counter(w for ns in names.values() for w in {w for n in ns for w in n.split()})
+    alike = [resembles(k, names.get(c, set()), common) for k, c in g.select(link).iter_rows()]
+    good = g.filter(
+        pl.Series(alike, dtype=pl.Boolean)
+        | (
+            (pl.col("n") >= BRIDGE_UNIT)
+            & (pl.col("n") >= BRIDGE_UNIT_SHARE * pl.col("n_all"))
+            & (pl.col("n_with") < 0.5 * pl.col("n"))
+        )
+    )
+    return via.join(good.select(link), on=link, how="semi").drop("_key")
 
 
 def patent_firms(matcher: Matcher | None = None) -> pl.DataFrame:
@@ -228,12 +345,29 @@ def patent_firms(matcher: Matcher | None = None) -> pl.DataFrame:
     pf = pf.join(kpss(), on="patent_id", how="left")
 
     # KPSS permno bridge for assignees without a name match
-    br = bridge(pf)
+    since = (
+        matcher.match_names(pairs["organization"].unique().to_list())
+        .filter(pl.col("security_id").is_not_null())
+        .group_by(pl.col("raw_name").alias("organization"), "security_id")
+        .agg(pl.col("valid_from").min().alias("named_from"))
+    )
+    br = bridge(pf.join(since, on=["organization", "security_id"], how="left"))
     unm = pf.filter(pl.col("security_id").is_null() & pl.col("permno").is_not_null()).drop(
         "security_id", "map_method", "n_lines", "company"
     )
+    out = matcher.outside(unm["organization"].drop_nulls().unique().to_list())
+    not_ours = (
+        unm.select("organization", "patent_date")
+        .unique()
+        .join(out, left_on="organization", right_on="raw_name")
+        .filter(pl.col("patent_date").is_between("valid_from", "valid_to"))
+        .select("organization", "patent_date")
+        .unique()
+    )
     via = (
-        unm.join(br.drop("n_matched", "purity"), on="permno", how="inner")
+        unm.join(not_ours, on=["organization", "patent_date"], how="anti")
+        .filter(~pl.col("organization").fill_null("").str.contains(NOT_A_UNIT))
+        .join(br.drop("n_matched", "purity"), on="permno", how="inner")
         .filter(pl.col("patent_date").is_between(pl.col("lo"), pl.col("hi")))
         .drop("lo", "hi")
     )
@@ -249,6 +383,7 @@ def patent_firms(matcher: Matcher | None = None) -> pl.DataFrame:
         via.join(life, on="security_id")
         .filter(pl.col("patent_date").is_between(pl.col("start_date"), pl.col("end_date")))
         .drop("start_date", "end_date")
+        .pipe(units, pf, matcher.company_names())
         .with_columns(
             pl.lit("kpss_permno").alias("map_method"),
             pl.len().over("patent_id", "assignee_sequence").cast(pl.Int32).alias("n_lines"),

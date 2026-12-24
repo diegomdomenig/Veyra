@@ -130,6 +130,19 @@ REIT_IDS: dict[str, date] = {
     "INVH@2017-02-01": date(2017, 2, 1),  # Invitation Homes
     "EFC@2010-10-08": date(2019, 1, 1),  # Ellington Financial: a partnership for tax until 2018
     "NRF@2004-10-26": date(2004, 10, 26),  # NorthStar Realty Finance (no SIC before 2012)
+    # REITs for as long as we have prices, but without an SIC code or a telling name in their
+    # first years (2026-12-24, after the SEC data sets were fetched again)
+    "BRE@2004-01-02": date(2004, 1, 2),  # BRE Properties
+    "CLP@2004-01-02": date(2004, 1, 2),  # Colonial Properties Trust
+    "EQY@2004-01-02": date(2004, 1, 2),  # Equity One
+    "GRT@2004-01-02": date(2004, 1, 2),  # Glimcher Realty Trust
+    "HME@2004-01-02": date(2004, 1, 2),  # Home Properties
+    "LRY@2004-01-02": date(2004, 1, 2),  # Liberty Property Trust
+    "NNN@2004-01-02": date(2004, 1, 2),  # Commercial Net Lease Realty
+    "PSA@2004-01-02": date(2004, 1, 2),  # Public Storage
+    "RPT@2004-01-02": date(2004, 1, 2),  # Ramco-Gershenson Properties Trust
+    "TCO@2004-01-02": date(2004, 1, 2),  # Taubman Centers
+    "YSI@2004-10-22": date(2004, 10, 22),  # U-Store-It Trust
 }
 # Not REITs from the given date, whatever the SIC code or name says: Howard Hughes (never a
 # REIT; Massive and EDGAR code it 6798), Walter Investment Management (a REIT until 2011, which

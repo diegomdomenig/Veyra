@@ -2,23 +2,36 @@
 
 Shared by ``veyra.alt.fda``, ``veyra.alt.trials`` and ``veyra.alt.patents``.
 
-**Names we know a security by.** For every security that was ever a universe member:
+**Names we know a security by** (``_security_names``). For every security that was ever a
+universe member, with the dates the company had each name (``held_from``, ``held_to``):
 
-- its point-in-time names in the universe table (``name`` and ``pit_name``, by month),
-- its ticker-map segment names,
-- the EDGAR names of its validated CIKs, current and former (``security_ciks.parquet``).
+- the EDGAR names, present and former, of its CIKs (``security_ciks.parquet`` for the CIKs,
+  the cached submissions files for the names and their dates),
+- its point-in-time names in the universe table (``pit_name``, by month),
+- its ticker-map segment names, if neither of the others has them.
 
-Each name is valid from the first to the last session of the security (a name never
-points at a security outside its trading life), and from when the name was first seen
-minus ``NAME_SLACK_DAYS`` for universe names (so "Allergan" means the old Allergan Inc.
-until 2015 and Actavis-renamed-Allergan plc after).
+A name counts from ``valid_from`` to ``valid_to``: the dates it was held, and around them the
+margins of ``_margins``, since units go on filing under an old name for years. Four rules:
+
+- a name never points at a security outside its trading life;
+- when another company takes the name, it is that one's from its first day ("Ingersoll-Rand"
+  is Trane Technologies' until 2020, "Alcoa" the new Alcoa's from 2016-11);
+- the name of a private company that merged into a listed shell (or into an old listed company,
+  ``MERGER_NAMES``) does not count before the merger;
+- a rule that guesses from one word (*core*, *prefix*, *core_prefix*) works only while the
+  company has a name with that word (``_guess_window``).
+
+*Point in time.* A row is matched by the company names of its own date. One look back stays, as
+it always was: a later name of the same company leads its earlier rows back to it, because the
+trials and Drugs@FDA files write the sponsor's present name on old rows. That finds the owner
+of a row known at the time, not a fact from later; it cannot tell who will merge or rename.
 
 **Matching** (``Matcher``). A raw name is normalised (``norm``: ``veyra.sec.ciks.words``
 with dots and commas as separators, so legal forms, share classes and state suffixes go),
 then every rule below is tried; ``map_events`` keeps, at each event date, the best rule
 whose window covers it:
 
-1. *alias*: the curated ``ALIASES`` table (about 400 rows: subsidiaries, former names,
+1. *alias*: the curated ``ALIASES`` table (about 500 rows: subsidiaries, former names,
    acquired companies with the deal-closing dates, and big foreign firms marked as outside
    the universe). Janssen -> JNJ; Wyeth -> WYE until the Pfizer deal closed on
    2009-10-15, PFE after; Genentech -> DNA until 2009-03-25, then Roche (not in our
@@ -33,7 +46,8 @@ whose window covers it:
 4. *prefix* / *core_prefix*: a security's (core) name followed only by generic words
    (``GENERIC``: LABS, PHARMACEUTICALS, RESEARCH, USA, TECHNOLOGY LICENSING...):
    "Pfizer Labs" -> PFE, "Microsoft Technology Licensing" -> MSFT, but not
-   "Merck KGaA" (``BLOCK``) or "Merck Sharp & Dohme" (an alias). A one-word head too common
+   "Merck KGaA" (``BLOCK``) or "Merck Sharp & Dohme" (an alias), and not a name that is
+   another security's own ("Spire Global" is not Spire Inc.'s). A one-word head too common
    to name a company (``PREFIX_AMBIGUOUS``: Summit, Universal, Orion, Rubicon...) matches
    only through ``core_prefix`` with trailing words that agree with the security's own
    ("Eagle Pharms" -> Eagle Pharmaceuticals; "Summit Medical" is not Summit Therapeutics).
@@ -41,9 +55,19 @@ whose window covers it:
    PHARMS INC"); the rules above run again on the name with ``ABBREVIATIONS`` spelled out
    (a prefix rule only with a head that keeps a spelled-out word). Added 2026-12-18: 77
    more material approvals mapped in 2008-2023.
+6. *short names* (method *exact*): a name of two or three letters ("NCR", "3Com", "RTX";
+   ``short_name``) counts only where the whole raw name is equal to it, and not with a foreign
+   legal form ("KAR Co., Ltd").
+7. *owner phrases*: the registers add the owner of today to an old name ("Cubist
+   Pharmaceuticals LLC, a subsidiary of Merck & Co."; ``split_owner``). The name before the
+   phrase is matched by the rules above, and the owner (method *owner*, the last choice) only
+   from the day after that company's own listing ended.
 
-A security name is used only if ``distinctive`` (4+ letters and two words, or one word
-outside the stop-lists), so "General" or "First" match nothing. If the best rule points
+On the days a company has a longer full name of its own, that name beats an alias of its first
+words ("Coca-Cola Consolidated" is not Coca-Cola's).
+
+A security name is used in the rules above 6 only if ``distinctive`` (4+ letters and two words,
+or one word outside the stop-lists), so "General" or "First" match nothing. If the best rule points
 at two companies at that date the row stays unmapped. Matches are company-level: every
 security of one master CIK (GOOG and GOOGL) gets the row, counted by ``n_lines``.
 
@@ -66,7 +90,7 @@ import httpx
 import polars as pl
 
 from veyra import config
-from veyra.alt.names import AMBIGUOUS
+from veyra.alt.names import AMBIGUOUS, _edgar_names
 from veyra.alt.names import session_on_or_after as session_on_or_after  # re-export
 from veyra.qa import nyse_calendar
 from veyra.sec import ciks
@@ -77,7 +101,14 @@ USER_AGENT = "Veyra-research/0.1"
 RAW_ALT = config.RAW_DIR / "alt"
 CLEAN_ALT = config.DATA_DIR / "clean" / "alt"
 
-NAME_SLACK_DAYS = 400  # a universe name is valid from this long before first seen
+# how long a name counts around the dates a company had it (``_margins``)
+NAME_SLACK_DAYS = 400  # before a name only the monthly lists have
+SHELL_DAYS = 4 * 365  # a CIK younger than this at a change of name may have been a shell
+FORMER_NAME_DAYS = 5 * 365  # after a name given up before the security traded
+SHORT_NAME_DAYS = 2 * 365  # a name had for less counts only as long again
+SAME_STRETCH_DAYS = 400  # two sources' dates of one name closer than this are one stretch
+HANDOVER_DAYS = 120  # a new owner's first days of a name can overlap the old one's last
+OPEN_FROM, OPEN_TO = date(1990, 1, 1), date(2100, 1, 1)
 
 # --------------------------------------------------------------------------- HTTP helpers
 
@@ -214,6 +245,47 @@ GENERIC = frozenset(_GENERIC.split())
 # Rows: (normalised name prefix, ticker, from, to)
 D = date
 ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
+    # units KPSS puts on a former or a wrong owner (2026-12-24)
+    ("ADVANCED TECHNOLOGY MATERIALS", "ATMI", None, D(2014, 4, 29)),
+    ("ADVANCED TECHNOLOGY MATERIALS", "ENTG", D(2014, 4, 30), None),
+    ("ADVANCED BIONICS", None, None, D(2004, 5, 31)),
+    ("ADVANCED BIONICS", "BSX", D(2004, 6, 1), D(2008, 1, 3)),
+    ("ADVANCED BIONICS", None, D(2008, 1, 4), None),  # its founders', then Sonova's
+    ("AMBRX", None, None, D(2021, 6, 17)),
+    ("AMBRX", "AMAM", D(2021, 6, 18), None),
+    ("BORGWARNER", "BWA", None, None),
+    ("CREDO TECHNOLOGY", None, None, D(2022, 1, 26)),  # Bosch's drill bits
+    ("CREDO TECHNOLOGY", "CRDO", D(2022, 1, 27), None),
+    ("DANISCO", None, None, D(2011, 5, 18)),
+    ("DANISCO", "DD", D(2011, 5, 19), D(2017, 8, 31)),
+    ("DANISCO", None, D(2017, 9, 1), None),
+    ("FIDELITY INFORMATION SERVICES", None, None, D(2006, 2, 1)),
+    ("FIDELITY INFORMATION SERVICES", "FIS", D(2006, 2, 2), None),
+    ("FISHER CONTROLS", "EMR", None, None),
+    ("GLOBALFOUNDRIES", None, None, D(2021, 10, 27)),
+    ("GLOBALFOUNDRIES", "GFS", D(2021, 10, 28), None),
+    ("HUGHES NETWORK SYSTEMS", "HUGH", D(2006, 2, 21), D(2011, 6, 8)),
+    ("HUGHES NETWORK SYSTEMS", "SATS", D(2011, 6, 9), None),
+    ("LUMILEDS", "A", None, D(2005, 11, 27)),
+    ("LUMILEDS", "PHG", D(2005, 11, 28), D(2017, 6, 29)),
+    ("LUMILEDS", None, D(2017, 6, 30), None),
+    ("PHILIPS LUMILEDS", "PHG", None, None),
+    ("PRECOR", None, None, D(2021, 3, 31)),
+    ("PRECOR", "PTON", D(2021, 4, 1), None),
+    ("SANYO ELECTRIC", None, None, None),
+    ("SANYO SEMICONDUCTOR", None, None, D(2010, 12, 31)),
+    ("SANYO SEMICONDUCTOR", "ONNN", D(2011, 1, 1), D(2015, 4, 5)),
+    ("SANYO SEMICONDUCTOR", "ON", D(2015, 4, 6), None),
+    ("SCHLAGE LOCK", "IR", None, D(2013, 11, 30)),
+    ("SCHLAGE LOCK", "ALLE", D(2013, 12, 1), None),
+    ("SKYPE", None, None, D(2005, 10, 13)),
+    ("SKYPE", "EBAY", D(2005, 10, 14), D(2009, 11, 18)),
+    ("SKYPE", None, D(2009, 11, 19), D(2011, 10, 12)),
+    ("SKYPE", "MSFT", D(2011, 10, 13), None),
+    ("TRW AUTOMOTIVE", "TRW", None, D(2015, 5, 14)),
+    ("TRW AUTOMOTIVE", None, D(2015, 5, 15), None),  # ZF
+    ("TRW VEHICLE SAFETY SYSTEMS", "TRW", None, D(2015, 5, 14)),
+    ("TRW VEHICLE SAFETY SYSTEMS", None, D(2015, 5, 15), None),
     # Johnson & Johnson
     ("JANSSEN", "JNJ", None, None),
     ("JANSSEN CILAG", "JNJ", None, None),
@@ -260,8 +332,10 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("GLOBAL BLOOD THERAPEUTICS", "PFE", D(2022, 10, 5), None),
     ("SEAGEN", "PFE", D(2023, 12, 14), None),
     ("SEATTLE GENETICS", "PFE", D(2023, 12, 14), None),
-    ("BIOHAVEN", "PFE", D(2022, 10, 3), None),
+    # the listed company sold; Biohaven Ltd., spun off that day, kept the name and the pipeline
+    ("BIOHAVEN PHARMACEUTICAL HOLDING", "PFE", D(2022, 10, 4), None),
     ("UPJOHN", "PFE", None, D(2020, 11, 16)),
+    ("UPJOHN", "VTRS", D(2020, 11, 17), None),
     ("PFIZERS UPJOHN", "PFE", None, D(2020, 11, 15)),
     ("PFIZERS UPJOHN", "VTRS", D(2020, 11, 16), None),
     ("VIATRIS", "VTRS", D(2020, 11, 16), None),
@@ -359,6 +433,8 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     # Gilead
     ("GILEAD", "GILD", None, None),
     ("KITE PHARMA", "GILD", D(2017, 10, 3), None),
+    ("KITE A GILEAD", "KITE", None, D(2017, 10, 2)),  # "Kite, A Gilead Company"
+    ("KITE A GILEAD", "GILD", D(2017, 10, 3), None),
     ("IMMUNOMEDICS", "GILD", D(2020, 10, 23), None),
     ("PHARMASSET", "GILD", D(2012, 1, 17), None),
     ("ASSET HOLDINGS", "GILD", D(2012, 1, 17), None),
@@ -392,7 +468,10 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("CAREFUSION", "BDX", D(2015, 3, 17), None),
     ("BAXTER", "BAX", None, None),
     ("BAXALTA", "BXLT", D(2015, 7, 1), D(2016, 6, 2)),
-    ("HILL ROM", "HRC", None, D(2021, 12, 12)),
+    ("HILL ROM", "HB", None, D(2008, 3, 31)),  # Hillenbrand Industries, renamed Hill-Rom
+    ("HILL ROM", "HRC", D(2008, 4, 1), D(2021, 12, 12)),
+    ("BATESVILLE", "HB", None, D(2008, 3, 31)),
+    ("BATESVILLE", "HI", D(2008, 4, 1), D(2023, 2, 1)),
     ("HILL ROM", "BAX", D(2021, 12, 13), None),
     ("EDWARDS LIFESCIENCES", "EW", None, None),
     ("INTUITIVE SURGICAL", "ISRG", None, None),
@@ -401,21 +480,44 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("GE MEDICAL SYSTEMS", "GE", None, D(2023, 1, 3)),
     ("GE MEDICAL SYSTEMS", "GEHC", D(2023, 1, 4), None),
     ("SIEMENS", None, None, None),
-    ("PHILIPS", None, None, None),
+    # Philips (New York registry shares) is a member; it was an outsider here until 2026-12-24
+    ("PHILIPS", "PHG", None, None),
+    ("KONINKLIJKE PHILIPS", "PHG", None, None),
+    ("PHILIPS LIGHTING", "PHG", None, D(2016, 5, 26)),
+    ("PHILIPS LIGHTING", None, D(2016, 5, 27), None),  # Signify
+    ("SIGNIFY", None, None, None),
+    ("PHILIPS RESPIRONICS", "RESP", None, D(2008, 3, 10)),
+    ("PHILIPS RESPIRONICS", "PHG", D(2008, 3, 11), None),
+    ("RESPIRONICS", "PHG", D(2008, 3, 11), None),
+    ("VOLCANO CORPORATION", "PHG", D(2015, 2, 18), None),
+    ("SPECTRANETICS", "PHG", D(2017, 8, 10), None),
     ("DENTSPLY", "XRAY", None, None),
     ("SIRONA", "XRAY", D(2016, 2, 29), None),
     ("HOLOGIC", "HOLX", None, None),
     ("CYTYC", "HOLX", D(2007, 10, 22), None),
-    ("VARIAN", "VAR", None, D(2021, 4, 14)),
+    # Varian Associates split in 1999: medical systems (VAR), instruments (Varian, Inc., VARI,
+    # Agilent's from 2010-05-14) and semiconductor equipment (its own name). The bare name is
+    # the instruments company's; "Varian, a Siemens Healthineers Company" is the medical one
+    ("VARIAN MEDICAL", "VAR", None, D(2021, 4, 14)),
+    ("VARIAN A SIEMENS HEALTHINEERS", "VAR", None, D(2021, 4, 14)),
+    ("VARIAN", "VARI", None, D(2010, 5, 14)),
+    ("VARIAN", "A", D(2010, 5, 15), None),
+    ("VARIAN AUSTRALIA", "VARI", None, D(2010, 5, 14)),
+    ("VARIAN AUSTRALIA", "A", D(2010, 5, 15), None),
     ("ST JUDE", "STJ", None, D(2017, 1, 3)),
     ("ST JUDE", "ABT", D(2017, 1, 4), None),
-    ("ALCON", None, None, D(2019, 4, 8)),
+    ("ALCON", "ACL", None, D(2011, 4, 8)),  # listed under Nestle, then all Novartis's
+    ("ALCON", None, D(2011, 4, 9), D(2019, 4, 8)),
     ("ALCON", "ALC", D(2019, 4, 9), None),
-    ("VALEANT", "VRX", None, None),
-    ("BAUSCH HEALTH", "VRX", None, None),  # Valeant renamed, same company
+    ("VALEANT", "VRX", None, D(2018, 7, 13)),
+    ("VALEANT", "BHC", D(2018, 7, 14), None),
+    ("BAUSCH HEALTH", "VRX", None, D(2018, 7, 13)),
+    ("BAUSCH HEALTH", "BHC", D(2018, 7, 14), None),
     ("BAUSCH LOMB", "BOL", None, D(2007, 10, 26)),
     ("BAUSCH LOMB", None, D(2007, 10, 27), D(2013, 8, 4)),
-    ("BAUSCH LOMB", "VRX", D(2013, 8, 5), None),
+    ("BAUSCH LOMB", "VRX", D(2013, 8, 5), D(2018, 7, 13)),
+    ("BAUSCH LOMB", "BHC", D(2018, 7, 14), D(2022, 5, 5)),
+    ("BAUSCH LOMB", "BLCO", D(2022, 5, 6), None),
     ("SMITH NEPHEW", None, None, None),
     ("OLYMPUS", None, None, None),
     ("TERUMO", None, None, None),
@@ -433,11 +535,15 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("GLAXO", None, None, None),
     ("GLAXOSMITHKLINE", None, None, None),
     ("SMITHKLINE", None, None, None),
-    ("ASTRAZENECA", None, None, None),
+    # an ADR outside the universe until its ordinary shares were listed in 2026
+    ("ASTRAZENECA", None, None, D(2026, 1, 31)),
+    ("ASTRAZENECA", "AZN", D(2026, 2, 1), None),
     ("MEDIMMUNE", "MEDI", None, D(2007, 6, 18)),
-    ("MEDIMMUNE", None, D(2007, 6, 19), None),
+    ("MEDIMMUNE", None, D(2007, 6, 19), D(2026, 1, 31)),
+    ("MEDIMMUNE", "AZN", D(2026, 2, 1), None),
     ("ALEXION", "ALXN", None, D(2021, 7, 20)),
-    ("ALEXION", None, D(2021, 7, 21), None),
+    ("ALEXION", None, D(2021, 7, 21), D(2026, 1, 31)),
+    ("ALEXION", "AZN", D(2026, 2, 1), None),
     ("NOVO NORDISK", None, None, None),
     ("BAYER", None, None, None),
     ("BOEHRINGER", None, None, None),
@@ -465,7 +571,9 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("VERTEX", "VRTX", None, None),
     ("BIOGEN", "BIIB", None, None),
     ("BIOGEN IDEC", "BIIB", None, None),
-    ("ALLERGAN", "AGN", None, D(2020, 5, 7)),
+    ("ALLERGAN", "AGN", None, D(2015, 3, 16)),
+    ("ALLERGAN", "ACT", D(2015, 3, 17), D(2015, 6, 14)),  # Actavis until it took the name
+    ("ALLERGAN", "AGN", D(2015, 6, 15), D(2020, 5, 7)),
     ("ZOETIS", "ZTS", D(2013, 2, 1), None),
     ("PFIZER ANIMAL HEALTH", "PFE", None, D(2013, 1, 31)),
     ("MALLINCKRODT", "MNK", D(2013, 7, 1), None),
@@ -482,8 +590,8 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("NEUROCRINE", "NBIX", None, None),
     ("EXELIXIS", "EXEL", None, None),
     ("SAREPTA", "SRPT", None, None),
-    ("MODERNA", "MRNA", None, None),
-    ("MODERNATX", "MRNA", None, None),
+    ("MODERNA", "MRNA", D(2018, 12, 7), None),
+    ("MODERNATX", "MRNA", D(2018, 12, 7), None),
     ("MCKESSON", "MCK", None, None),
     ("CARDINAL HEALTH", "CAH", None, None),
     ("PROCTER GAMBLE", "PG", None, None),
@@ -525,7 +633,7 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("CR BARD", "BCR", None, D(2017, 12, 28)),
     ("CR BARD", "BDX", D(2017, 12, 29), None),
     ("NESTLE", None, None, None),
-    ("UNILEVER", None, None, None),
+    ("UNILEVER", "UN", None, None),  # the N.V. New York shares, a member until 2020
     ("RECKITT", None, None, None),
     ("MEAD JOHNSON", "MJN", D(2009, 2, 10), D(2017, 6, 15)),
     ("CONAGRA", "CAG", None, None),
@@ -536,6 +644,15 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("HORMEL", "HRL", None, None),
     ("PEPSICO", "PEP", None, None),
     ("COCA COLA", "KO", None, None),
+    # the bottlers are companies of their own
+    ("COCA COLA ENTERPRISES", "CCE", None, None),
+    ("COCA COLA EUROPEAN PARTNERS", "CCE", None, D(2018, 11, 6)),
+    ("COCA COLA EUROPEAN PARTNERS", "CCEP", D(2018, 11, 7), None),
+    ("COCA COLA EUROPACIFIC PARTNERS", "CCE", None, D(2018, 11, 6)),
+    ("COCA COLA EUROPACIFIC PARTNERS", "CCEP", D(2018, 11, 7), None),
+    ("COCA COLA BOTTLING CONSOLIDATED", "COKE", None, None),
+    ("COCA COLA BOTTLING CONS", "COKE", None, None),
+    ("COCA COLA CONSOLIDATED", "COKE", None, None),
     ("WALMART", "WMT", None, None),
     ("WAL MART", "WMT", None, None),
     ("KROGER", "KR", None, None),
@@ -556,11 +673,17 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("X DEVELOPMENT", "GOOGL", D(2016, 1, 1), None),
     ("DEEPMIND", "GOOGL", D(2014, 1, 27), None),
     ("AT T", "T", None, None),
-    ("SBC KNOWLEDGE VENTURES", "T", None, None),
+    # SBC bought AT&T Corp. (the ticker T until then) in November 2005 and took its name
+    ("SBC KNOWLEDGE VENTURES", "SBC", None, D(2005, 11, 30)),
+    ("SBC KNOWLEDGE VENTURES", "T", D(2005, 12, 1), None),
+    ("SBC PROPERTIES", "SBC", None, D(2005, 11, 30)),
+    ("SBC PROPERTIES", "T", D(2005, 12, 1), None),
     ("BELLSOUTH INTELLECTUAL PROPERTY", "BLS", None, D(2006, 12, 28)),
     ("BELLSOUTH INTELLECTUAL PROPERTY", "T", D(2006, 12, 29), None),
     ("FORD GLOBAL TECHNOLOGIES", "F", None, None),
+    ("GM GLOBAL TECHNOLOGY OPERATIONS", "GM", None, D(2009, 7, 10)),  # Motors Liquidation
     ("GM GLOBAL TECHNOLOGY OPERATIONS", "GM", D(2010, 11, 18), None),
+    ("GENERAL MOTORS", "GM", None, D(2009, 7, 10)),
     ("GENERAL MOTORS", "GM", D(2010, 11, 18), None),
     ("DOW GLOBAL TECHNOLOGIES", "DOW", None, D(2017, 8, 31)),
     ("DOW GLOBAL TECHNOLOGIES", "DWDP", D(2017, 9, 1), D(2019, 3, 31)),
@@ -603,6 +726,7 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("BROADCOM", "AVGO", D(2016, 2, 1), None),
     ("AVAGO TECHNOLOGIES", "AVGO", None, None),
     ("EMC IP HOLDING", "EMC", None, D(2016, 9, 6)),
+    ("EMC IP HOLDING", None, D(2016, 9, 7), D(2018, 12, 27)),  # private Dell, see DELL
     ("EMC IP HOLDING", "DELL", D(2018, 12, 28), None),
     ("EMC", "EMC", None, D(2016, 9, 6)),
     ("VMWARE", "VMW", None, D(2023, 11, 21)),
@@ -636,6 +760,7 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("CORNING", "GLW", None, None),
     ("MOTOROLA MOBILITY", "MMI", D(2011, 1, 4), D(2012, 5, 22)),
     ("MOTOROLA MOBILITY", "GOOG", D(2012, 5, 23), D(2014, 10, 29)),
+    ("MOTOROLA MOBILITY", None, D(2014, 10, 30), None),  # Lenovo
     ("MOTOROLA SOLUTIONS", "MSI", D(2011, 1, 4), None),
     ("MOTOROLA", "MOT", None, D(2011, 1, 3)),
     ("MOTOROLA", "MSI", D(2011, 1, 4), None),
@@ -659,7 +784,6 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("LG", None, None, None),
     ("SAP", None, None, None),
     ("TAIWAN SEMICONDUCTOR", None, None, None),
-    ("KONINKLIJKE PHILIPS", None, None, None),
     ("TELEFONAKTIEBOLAGET LM ERICSSON", None, None, None),
     ("BASF", None, None, None),
     ("SIEMENS HEALTHCARE", None, None, None),
@@ -669,8 +793,10 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("CELLCO PARTNERSHIP", "VZ", None, None),
     ("EXXONMOBIL", "XOM", None, None),
     ("EXXON MOBIL", "XOM", None, None),
-    ("SPRINT", "S", None, D(2020, 3, 31)),
-    ("SEMICONDUCTOR COMPONENTS INDUSTRIES", "ON", None, None),
+    ("SPRINT", "FON", None, D(2005, 8, 14)),
+    ("SPRINT", "S", D(2005, 8, 15), D(2020, 3, 31)),
+    ("SEMICONDUCTOR COMPONENTS INDUSTRIES", "ONNN", None, D(2015, 4, 5)),
+    ("SEMICONDUCTOR COMPONENTS INDUSTRIES", "ON", D(2015, 4, 6), None),
     ("DISNEY ENTERPRISES", "DIS", None, None),
     ("WELLS FARGO", "WFC", None, None),
     ("CAPITAL ONE", "COF", None, None),
@@ -680,8 +806,18 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("PPG INDUSTRIES", "PPG", None, None),
     ("CA INC", "CA", None, D(2018, 11, 4)),
     ("COMCAST", "CMCSA", None, None),
-    ("DELL PRODUCTS", "DELL", None, None),
-    ("DELL", "DELL", None, None),
+    # Dell was private from 2013-10-30 to 2018-12-27. Its Class V shares (DVMT, 2016-09 to
+    # 2018-12) tracked Dell's stake in VMware, not the computer business whose names these
+    # are, so nothing goes to DVMT
+    ("DELL PRODUCTS", "DELL", None, D(2013, 10, 29)),
+    ("DELL PRODUCTS", None, D(2013, 10, 30), D(2018, 12, 27)),
+    ("DELL PRODUCTS", "DELL", D(2018, 12, 28), None),
+    ("DELL", "DELL", None, D(2013, 10, 29)),
+    ("DELL", None, D(2013, 10, 30), D(2018, 12, 27)),
+    ("DELL", "DELL", D(2018, 12, 28), None),
+    ("DELL LABS", None, None, None),  # a drug maker
+    ("DELL TECHNOLOGIES", None, D(2013, 10, 30), D(2018, 12, 27)),  # DVMT tracked VMware only
+    ("DELL TECHNOLOGIES", "DELL", D(2018, 12, 28), None),
     ("PIONEER HI BRED", "DD", None, D(2019, 5, 31)),
     ("PIONEER HI BRED", "CTVA", D(2019, 6, 3), None),
     ("MONSANTO", "MON", None, D(2018, 6, 6)),
@@ -699,8 +835,9 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("SOUTHERN COMPANY SERVICES", "SO", None, None),
     ("BRADY WORLDWIDE", "BRC", None, None),
     ("CAMERON SYSTEMS", "CAM", None, D(2016, 4, 1)),
-    ("CONOPCO", None, None, None),
-    ("NXP", None, None, None),
+    ("CONOPCO", "UN", None, None),  # Unilever's American arm
+    ("NXP", None, None, D(2010, 8, 5)),  # private until its listing
+    ("NXP", "NXPI", D(2010, 8, 6), None),
     # true matches the ``PREFIX_AMBIGUOUS`` rule dropped (reviewed 2026-12-17). Not Harris
     # Research Inc. (Chem-Dry's parent, a Home Depot unit).
     ("EAGLE BIOLOGICS", "EGRX", D(2016, 9, 1), None),
@@ -728,6 +865,8 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("LEXMARK", "LXK", D(2004, 1, 2), D(2016, 11, 28)),
     ("ACCENTURE", "ACN", D(2004, 1, 2), None),
     ("QORVO", "QRVO", D(2015, 1, 2), None),
+    ("RF MICRO DEVICES", "QRVO", D(2015, 1, 2), None),
+    ("TRIQUINT SEMICONDUCTOR", "QRVO", D(2015, 1, 2), None),
     ("CENTURYLINK", "CTL", D(2004, 1, 2), D(2020, 9, 17)),
     ("CENTURYLINK", "LUMN", D(2020, 9, 18), None),
     ("AUTOLIV", "ALV", D(2004, 1, 2), None),
@@ -781,17 +920,166 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("WATERS TECHNOLOGIES", "WAT", D(2004, 1, 2), None),
     ("ICON CLINICAL RESEARCH", "ICLR", D(2004, 1, 2), None),
     ("HORIZON GLOBAL", "HZN", D(2015, 7, 1), D(2023, 2, 7)),
+    # names that changed owner (2026-12-24): the dates decide, and a unit's name says less
+    # than the parent's, so the rules cannot tell
+    ("DELPHI TECHNOLOGIES", "DPH", None, D(2005, 10, 11)),  # old Delphi's patent holder
+    ("DELPHI TECHNOLOGIES", "DLPH", D(2011, 11, 17), D(2020, 10, 1)),  # new Delphi's; from
+    # 2017-12-05 the ticker is that of the spun-off Delphi Technologies PLC (old one: Aptiv)
+    ("DELPHI TECHNOLOGIES", "BWA", D(2020, 10, 2), None),
+    ("TYCO ELECTRONICS", "TYC", None, D(2007, 7, 1)),
+    ("TYCO ELECTRONICS", "TEL", D(2007, 7, 2), None),
+    ("TRANE", "ASD", None, D(2007, 11, 27)),  # American Standard, renamed Trane Inc.
+    ("TRANE", "TT", D(2007, 11, 28), D(2008, 6, 5)),
+    ("TRANE", "IR", D(2008, 6, 6), D(2020, 2, 28)),
+    ("TRANE", "TT", D(2020, 3, 2), None),
+    # not Viacom Inc. alone: ViacomCBS (now Paramount) took it over in 2019
+    ("VIACOM", "VIAC", D(2019, 12, 5), D(2022, 2, 16)),
+    ("VIACOM", "PARA", D(2022, 2, 17), D(2025, 8, 6)),
+    ("TESSERA", "TSRA", None, D(2017, 2, 22)),
+    ("TESSERA", "XPER", D(2017, 2, 23), D(2022, 9, 30)),
+    ("TESSERA", "ADEA", D(2022, 10, 3), None),
+    ("TESSERA TECHNOLOGIES", "TSRA", None, D(2017, 2, 22)),
+    ("TESSERA TECHNOLOGIES", "XPER", D(2017, 2, 23), D(2022, 9, 30)),
+    ("TESSERA TECHNOLOGIES", "ADEA", D(2022, 10, 3), None),
+    ("TESSERA THERAPEUTICS", None, None, None),  # gene writing, private
+    ("RAYTHEON", "RTN", None, D(2020, 4, 2)),
+    ("RAYTHEON", "RTX", D(2020, 4, 3), None),
+    ("PHILIP MORRIS USA", "MO", None, None),  # Altria's; not Philip Morris International's
+    ("MASTERCRAFT BOAT", "MCFT", D(2015, 7, 17), None),
+    ("ELASTICSEARCH", "ESTC", D(2018, 10, 5), None),
+    # the software went to Sonic Solutions; the company that sold it became Napster
+    ("ROXIO", "ROXI", None, D(2004, 12, 16)),
+    ("ROXIO", "SNIC", D(2004, 12, 17), D(2011, 2, 17)),
+    ("ROXIO", None, D(2011, 2, 18), None),
+    # the boiler business and the name went to Babcock & Wilcox Enterprises
+    ("BABCOCK WILCOX", "BWC", D(2010, 8, 2), D(2015, 6, 30)),
+    ("BABCOCK WILCOX", "BW", D(2015, 7, 1), None),
+    # Kraft Foods R & D is Mondelez's (the old Kraft Foods), not Kraft Foods Group's
+    ("KRAFT FOODS R D", "KFT", None, D(2012, 10, 1)),
+    ("KRAFT FOODS R D", "MDLZ", D(2012, 10, 2), None),
+    # Theravance's trials of before the spin-off carry the name of the company that has them now
+    ("THERAVANCE BIOPHARMA", "THRX", None, D(2014, 6, 2)),
+    ("THERAVANCE BIOPHARMA", "TBPH", D(2014, 6, 3), None),
+    # units under a name the parent gave up or shares with others
+    ("BERRY GLOBAL", "BERY", D(2012, 10, 4), None),
+    ("CORN PRODUCTS", "CPO", None, D(2012, 6, 4)),
+    ("CORN PRODUCTS", "INGR", D(2012, 6, 5), None),
+    ("AMERITRADE", "AMTD", None, None),
+    ("COACH IP HOLDINGS", "COH", None, D(2017, 10, 30)),
+    ("COACH IP HOLDINGS", "TPR", D(2017, 10, 31), None),
+    ("MERITOR", "ARM", None, D(2011, 3, 29)),
+    ("MERITOR", "MTOR", D(2011, 3, 30), D(2022, 8, 2)),
+    ("YORK INTERNATIONAL", "JCI", D(2005, 12, 10), None),
+    ("ALTRIA CLIENT", "MO", None, None),
+    ("ABL IP HOLDING", "AYI", None, None),  # Acuity Brands Lighting
+    ("ELPIDA MEMORY", None, None, D(2013, 7, 30)),
+    ("ELPIDA MEMORY", "MU", D(2013, 7, 31), None),
+    # Fresh Del Monte's, unlike Del Monte Corp.
+    ("DEL MONTE INTERNATIONAL", "FDP", None, D(2026, 6, 28)),
+    ("DEL MONTE INTERNATIONAL", "DMC", D(2026, 6, 29), None),
+    ("COHERENT", "IIVI", D(2022, 7, 1), D(2022, 9, 7)),  # bought 2022-07-01, renamed in September
+    # Linde plc took Praxair's place on 2018-10-31; it had registered with the SEC in 2017
+    ("LINDE", None, None, D(2018, 10, 30)),
+    ("LINDE", "LIN", D(2018, 10, 31), None),
+    # AMD sold the last of its chip plants' shares in 2012
+    ("GLOBALFOUNDRIES", None, D(2012, 3, 5), D(2021, 10, 27)),
+    # the patent business and its name were sold in 2016; the seller became Great Elm Capital
+    ("UNWIRED PLANET", None, D(2016, 7, 1), None),
+    ("NICIRA", "VMW", D(2012, 8, 24), D(2023, 11, 21)),
+    ("NICIRA", "AVGO", D(2023, 11, 22), None),
+    # FireEye's from the end of 2013; it took the name itself only in 2021
+    ("MANDIANT", "FEYE", D(2013, 12, 30), D(2021, 10, 4)),
+    ("MANDIANT", "MNDT", D(2021, 10, 5), D(2022, 9, 11)),
+    # audit of 2026-12-24: units the KPSS bridge or a rule left on the wrong company
+    ("AOL", "TWX", None, D(2009, 12, 9)),
+    ("AOL", "AOL", D(2009, 12, 10), D(2015, 6, 22)),
+    ("AOL", "VZ", D(2015, 6, 23), D(2021, 8, 31)),
+    ("AOL", None, D(2021, 9, 1), None),
+    ("AMERICA ONLINE", "TWX", None, D(2009, 12, 9)),
+    ("AMERICA ONLINE", "AOL", D(2009, 12, 10), D(2015, 6, 22)),
+    ("AMERICA ONLINE", "VZ", D(2015, 6, 23), D(2021, 8, 31)),
+    ("WARNER BROS", "TWX", None, D(2018, 6, 14)),
+    ("WARNER BROS", "T", D(2018, 6, 15), D(2022, 4, 8)),
+    ("WARNER BROS", "WBD", D(2022, 4, 11), None),
+    ("HOME BOX OFFICE", "TWX", None, D(2018, 6, 14)),
+    ("HOME BOX OFFICE", "T", D(2018, 6, 15), D(2022, 4, 8)),
+    ("HOME BOX OFFICE", "WBD", D(2022, 4, 11), None),
+    ("ASTEC AMERICA", None, None, None),
+    ("ASTEC INTERNATIONAL", None, None, None),  # power supplies, not Astec Industries
+    ("ADVANCED CARDIOVASCULAR SYSTEMS", "GDT", None, D(2006, 4, 20)),  # Guidant's stents
+    ("ADVANCED CARDIOVASCULAR SYSTEMS", "ABT", D(2006, 4, 21), None),
+    ("MERIAL", "MRK", None, D(2009, 9, 16)),
+    ("MERIAL", None, D(2009, 9, 17), None),  # half Merck's until then, Sanofi's after
+    ("HRL LABORATORIES", None, None, None),  # owned by several (Boeing, GM, once Raytheon)
+    # the government's laboratory, run by Lockheed and then Honeywell, as Los Alamos
+    ("SANDIA", None, None, None),
+    ("NATIONAL TECHNOLOGY ENGINEERING SOLUTIONS OF SANDIA", None, None, None),
+    ("AMERICAN AIRLINES", "AMR", None, D(2013, 12, 8)),
+    ("WEST SERVICES", "TOC", None, D(2008, 4, 16)),  # West Publishing's, Eagan, Minnesota
+    ("WEST SERVICES", "TRI", D(2008, 4, 17), None),
+    ("WEST PUBLISHING", "TOC", None, D(2008, 4, 16)),
+    ("WEST PUBLISHING", "TRI", D(2008, 4, 17), None),
+    ("DEL MONTE", "DLM", None, D(2011, 3, 8)),
+    ("DEL MONTE FRESH", "FDP", None, D(2026, 6, 28)),
+    ("DEL MONTE FRESH", "DMC", D(2026, 6, 29), None),
+    ("NORTHROP GRUMMAN INNOVATION SYSTEMS", "OA", None, D(2018, 6, 5)),  # Orbital ATK
+    ("NORTHROP GRUMMAN INNOVATION SYSTEMS", "NOC", D(2018, 6, 6), None),
+    ("AMERICAN EXPRESS FINANCIAL", "AXP", None, D(2005, 9, 30)),
+    ("AMERICAN EXPRESS FINANCIAL", "AMP", D(2005, 10, 1), None),
 ]
+
+# Independent firms, not in our universe, whose patents KPSS gives to the permno of a listed
+# company (Bosch, BMW and Audi to Parker Hannifin, Nitto Denko to Intel, Elkem to Alcoa,
+# Interface Biologics to AngioDynamics). As aliases to nobody they also keep the KPSS bridge
+# of ``veyra.alt.patents`` away. From the 650 largest names the bridge mapped (2026-12-24).
+_OUTSIDE = """ROBERT BOSCH|BOSCH|BAYERISCHE MOTOREN WERKE|VOLKSWAGEN|AUDI|PORSCHE|ZF LENKSYSTEME|
+    CONTI TEMIC|HELLA KGAA|NITTO DENKO|DAI NIPPON PRINTING|SUMITOMO CHEMICAL|SUMITOMO BAKELITE|
+    UNICHARM|DIC|ISHIHARA SANGYO|TAKASAGO INTERNATIONAL|NIKON|SEIKO INSTRUMENTS|ASIA OPTICAL|
+    FUJIKURA|EBARA|TOKYO SEIMITSU|DENSO|NTT DOCOMO|FANUC|TOSHIBA|KABUSHIKI KAISHA TOSHIBA|
+    MACRONIX|VANGUARD INTERNATIONAL SEMICONDUCTOR|SAUDI ARABIAN OIL|SAUDI BASIC INDUSTRIES|
+    SABIC|S C JOHNSON|W L GORE|JOHNSON MATTHEY|STINE SEED|SNECMA|SEB|GALDERMA|NOVOZYMES|
+    BASELL POLYOLEFINE|COVESTRO|SCHOTT|VERMEER MANUFACTURING|SPIN MASTER|BTG INTERNATIONAL|
+    HUNTERS MANUFACTURING|HYDRO QUEBEC|LAWRENCE LIVERMORE|LOS ALAMOS|TRIAD NATIONAL SECURITY|
+    UNITED STATES OF AMERICA|UNITED STATES DEPARTMENT|BLACK HILLS MEDIA|XERO|ELKEM|
+    INTERFACE BIOLOGICS|OMRON|CHARTERED SEMICONDUCTOR|DENKA|S O I TEC|AREVA NP|COHERENT LOGIX|
+    AUTONOMOUS SOLUTIONS|FUJI ELECTRIC|KITAGAWA INDUSTRIES|SHIBUYA KOGYO|MULTIMATIC|MARQUARDT|
+    BEHR KG|ORION ELECTRIC|PEARSON EDUCATION|SARNOFF|SANTEN|COMMISSARIAT A LENERGIE ATOMIQUE|
+    CENTRE NATIONAL|CITY OF HOPE|YEDA RESEARCH|VIRGINIA TECH|GEORGIA TECH|ETH ZURICH|IMEC|
+    CHILDRENS MEDICAL CENTER|ELECTRIC POWER RESEARCH INSTITUTE|GAS TECHNOLOGY INSTITUTE|
+    COLD SPRING HARBOR|CARNEGIE INSTITUTION|SANFORD BURNHAM"""
+ALIASES += [(" ".join(n.split()), None, None, None) for n in _OUTSIDE.split("|")]
+
+# Names a listed company took from the private one it merged with (a reverse merger, or a
+# purchase whose name won). Before that date the name was the private company's, which a rule
+# cannot see: the listed company's CIK is as old as any that only changed its name (Seattle
+# Genetics to Seagen). Such a name does not count before the company had it. Found by reading
+# all 403 names matched before their date (2026-12-24). Not here: a name the listed company
+# coined itself at the merger (Astex Pharmaceuticals, from SuperGen; ReShape Lifesciences, from
+# EnteroMedics), because the sources rewrote its own old rows to it. DEL MONTE: Fresh Del
+# Monte's name from 2026, for a century that of Del Monte Foods.
+_MERGER_NAMES = """ANI PHARMACEUTICALS|ACTAVIS|T MOBILE US|T MOBILE|SILICON GRAPHICS INTERNATIONAL|
+    SILICON GRAPHICS|MELINTA THERAPEUTICS|AMERICAN AIRLINES GROUP|AMERICAN AIRLINES|LINDE|VAXART|
+    SYNAGEVA BIOPHARMA|MADRIGAL PHARMACEUTICALS|CATALYST BIOSCIENCES|PALVELLA THERAPEUTICS|
+    TVARDI THERAPEUTICS|Q32 BIO|ONCTERNAL THERAPEUTICS|MILLENDO THERAPEUTICS|LARIMAR THERAPEUTICS|
+    MOLECULAR TEMPLATES|ALTIMMUNE|ARS PHARMACEUTICALS|ENLIVEN THERAPEUTICS|
+    BROOKLYN IMMUNOTHERAPEUTICS|SELLAS LIFE SCIENCES|ROCKET PHARMACEUTICALS|NUVATION BIO|
+    INFINITY PHARMACEUTICALS|DEL MONTE|CARDIOVASCULAR SYSTEMS|MICROMET|PANACOS|
+    PANACOS PHARMACEUTICALS|CELLDEX THERAPEUTICS|PRIMO WATER|EXPRO|COHERENT|
+    INNOVEX|INNOVEX INTERNATIONAL|OPTION CARE HEALTH|OPTION CARE|MANDIANT|
+    CLARUS|TREELINE BIOSCIENCES|JADE BIOSCIENCES|CRESCENT BIOPHARMA|BIOTA PHARMACEUTICALS|ACERAGEN"""
 
 # names that must never match by rule (only through an alias)
 # one-word aliases that take any words after them ("Medtronic Cardiac Rhythm", "Teva
 # Branded Pharmaceutical Products"); other one-word aliases take only generic words
-_LOOSE = """JANSSEN MEDTRONIC PFIZER WYETH GENENTECH CELGENE ABBVIE AMGEN GILEAD BIOGEN REGENERON
+_LOOSE = """BORGWARNER LUMILEDS
+    JANSSEN MEDTRONIC PFIZER WYETH GENENTECH CELGENE ABBVIE AMGEN GILEAD BIOGEN REGENERON
     LILLY ALLERGAN MEDIMMUNE GENZYME NOVARTIS ASTRAZENECA GLAXOSMITHKLINE SANOFI BAYER ROCHE
     TAKEDA ASTELLAS OTSUKA EISAI BOEHRINGER ALCON SHIRE IPSEN LUNDBECK DAIICHI NESTLE TEVA
     STRYKER ZIMMER BAXTER ABBOTT HOSPIRA COVIDIEN ETHICON DEPUY CENTOCOR IMCLONE MYLAN
     SAMSUNG SIEMENS PHILIPS NOVO SERONO ORGANON VALEANT ACTAVIS VERIZON EXXONMOBIL COMCAST SPRINT VISTAKON CORDIS BARD
-    HOWMEDICA BIOMET SYNTHES MEDOS DEPUY ROCHE"""
+    HOWMEDICA BIOMET SYNTHES MEDOS DEPUY ROCHE
+    BOSCH VOLKSWAGEN AUDI PORSCHE UNICHARM UNILEVER NIKON FUJIKURA EBARA DENSO FANUC TOSHIBA MACRONIX
+    SNECMA GALDERMA NOVOZYMES COVESTRO ELKEM SABIC OMRON DENKA"""
 LOOSE = frozenset(_LOOSE.split())
 
 BLOCK = frozenset(
@@ -799,8 +1087,63 @@ BLOCK = frozenset(
      # unrelated firms whose name starts with a security's (reviewed 2026-12-17)
      "WATERS MEDICAL",
      # Merck KGaA's patent and life-science units; Technicolor's licensing arm (2026-12-17)
-     "MERCK PATENT", "MERCK BIOSCIENCES", "THOMSON LICENSING"}
+     "MERCK PATENT", "MERCK BIOSCIENCES", "THOMSON LICENSING",
+     # a Chinese drug maker, not China Resources Development, a rubber trader (2026-12-24)
+     "CHINA RESOURCES",
+     # Merck KGaA's holding (2026-12-24)
+     "MERCK PATENTGESELLSCHAFT",
+     # to whose patents KPSS gives the permno of another company, 50 patents or more each, or a
+     # name one letter from it (2026-12-24): TDK, Parker Hannifin, Intel, Cummins, Philips,
+     # General Electric, Clorox, Lockheed, Lindsay, Hill-Rom, Chevron, Omnicare, Donaldson,
+     # Monsanto, Apple, Headwaters, Textron, Micron, Switch, Lincoln Electric
+     "SEMICONDUCTOR ENERGY LABORATORY", "KONICA", "MINOLTA", "ADVICS", "NHK SPRING",
+     "NSK WARNER", "TULA ETECHNOLOGY", "BEMIS ASSOCIATES", "GENTEX OPTICS", "KONINKLIJKE DOUWE EGBERTS", "HITACHI GE",
+     "PRINCE CASTLE", "SANDIA NATIONAL", "SARGENT MANUFACTURING", "MEDECO SECURITY",
+     "FORO ENERGY", "MICELL TECHNOLOGIES", "MULTISORB", "MENDEL BIOTECHNOLOGY",
+     "CRUCIBLE INTELLECTUAL PROPERTY", "HEADWATER PARTNERS", "LEXTRON", "JMICRON", "SWITCHLAB",
+     "LINDSEY MANUFACTURING", "LINCOLN INDUSTRIES", "LINCOLN INDUSTRIAL"}
 )  # fmt: skip
+
+# Whole raw names that reduce to a security's name but are another firm: the legal form or the
+# country is the only difference, and most such names ("Garmin Ltd.", "Dana Limited") are right
+NOT_OURS = frozenset(
+    {"DISCOVERY LIMITED",  # the South African insurer, on Discovery Inc.
+     "TITAN COMPANY LIMITED",  # Indian watches, on Titan Pharmaceuticals and Titan International
+     "GAIA AG",  # Hamburg, digital therapies, on Gaiam
+     "KEYCORP LIMITED",  # Australian payment terminals, on the bank
+     "PLEXUS HOLDINGS PLC",  # British wellheads, on the electronics maker
+     "MOVE COMPANY LIMITED", "CREO CO., LTD.", "HUMANA CO.LTD.", "TIME CO., LTD.",  # Asian firms
+     "THOMSON INTERNATIONAL, INC.",  # onions, on Thomson Reuters
+     "PEOPLE'S LTD",  # on Peoples Holding, a bank
+     "MERCK LTD.",  # Merck KGaA's in Thailand
+     "ADURO A/S",  # Danish stoves, on Chinook, once Aduro Biotech
+     "NEWS PATENT LLC",  # on News Corp
+     "COHERENT TECHNOLOGIES, INC.",  # laser radar, later Lockheed's, on Coherent
+     "SANTA FE SCIENCE AND TECHNOLOGY, INC.",  # on GlobalSantaFe
+     "APPLIED PHARMACEUTICAL SCIENCE, INC.",  # Chinese drugs, on Applied Digital
+     "APPLIED SCIENCE, INC.",  # blood collection, on Applied Digital
+     # short names (2026-12-24)
+     "ITC LIMITED",  # Indian tobacco, on ITC Holdings
+     "GTX CORP",  # shoes with GPS, on the drug maker GTx
+     "CNS COMPANY",  # on CNS Inc., Breathe Right
+     "FHC, INC.",  # laboratory tools, on Francesca's last name
+     "SI/TKO HOLDINGS, INC.",  # on Sonic Innovations
+     # given to another by KPSS (``patents.units``)
+     "BEHR GMBH & CO.", "BEHR GMBH & CO. KG",  # car coolers, on Cummins
+     "MERCK & CIE", "SCHERING OY",  # of Merck KGaA and Schering AG
+     }
+)  # fmt: skip
+
+# A whole raw name (capitals) whose company no key can tell: (security's ticker or None, from, to).
+# "Crane & Co." of Dalton, Massachusetts (banknote paper) is "CRANE" once "& Co." is gone; Crane
+# Co. bought its currency business in January 2018, which stayed with Crane NXT in 2023.
+RAW_NAMES: dict[str, list[tuple[str | None, date | None, date | None]]] = {
+    "CRANE & CO., INC.": [
+        (None, None, D(2018, 1, 9)),
+        ("CR", D(2018, 1, 10), D(2023, 4, 3)),
+        ("CXT", D(2023, 4, 4), None),
+    ],
+}
 
 # One word too common to name a company when only generic words follow it: in the prefix
 # rules such a head matches only if the words after it agree with the security's own
@@ -816,10 +1159,21 @@ BLOCK = frozenset(
 # to Cameron International, Titan Medical to Titan International, Reliance Worldwide to
 # Reliance Steel, Interface Technology (Chengdu) to Interface Inc, ESCO Group to ESCO
 # Technologies, ICON Health/IP to ICON plc and Horizon International to Horizon Pharma (ICON
-# Clinical Research and Horizon Global go through ``ALIASES``).
+# Clinical Research and Horizon Global go through ``ALIASES``). The last lines came from the
+# review of 2026-12-24: Discovery Technology International, Spire Metering, Aqua Medical, Polymer
+# Technology Systems, Skyline Medical, Hancock Medical, Scripps Health, Square Pharmaceuticals
+# (Bangladesh) and others on Discovery, Spire, Aqua America, Polymer Group and so on.
 _PREFIX_AMBIGUOUS = """RUBICON NATCO MAGENTA CELADON TOWER BUCKEYE MUELLER
-    ASTEC PROGRESSIVE SAGE NOBLE VECTOR CAMERON TITAN RELIANCE INTERFACE ESCO ICON HORIZON"""
+    ASTEC PROGRESSIVE SAGE NOBLE VECTOR CAMERON TITAN RELIANCE INTERFACE ESCO ICON HORIZON
+    ACCESS ACUITY ALLIANCE APPAREL AQUA APOLLO AVATAR BERRY BIOTA BLACKSTONE BRILLIAN CARA CELL CHASE
+    CLARUS COOL CRESCENT DENALI DISCOVERY EARTH ENCOMPASS EVEREST FLEX FORGE GEMINI GENESIS GIANT GRACE
+    HANCOCK HARBINGER HARROW HENDERSON HORTON HUDSON INNOVEX INTERACTIVE JADE KNIGHT LIFE LUMEN
+    MERCURY MERITAGE MONTE NOVA OPTION PACER PEOPLE PEOPLES PLATFORM POLARIS POLYMER PUMA RADIANCE EDISON KITE ATI
+    ROCKET SCRIPPS SINCLAIR SIGNET SKYLINE SMART SONUS SPIRE SQUARE STRATEGY SUPPORT TANGO WEST"""
 PREFIX_AMBIGUOUS = AMBIGUOUS | frozenset(_PREFIX_AMBIGUOUS.split())
+# such a word standing alone does not match a longer company name either ("ORION CORPORATION",
+# the Finnish drug maker, is not Orion Group Holdings), but Drugs@FDA's "HORIZON" is Horizon Pharma
+BARE_OK = frozenset({"HORIZON"})
 # trailing words that say nothing about what a company does: never evidence of agreement
 _NEUTRAL = """
     US USA NORTH AMERICA AMERICAS OF AND THE A AN IN FOR I II III INTERNATIONAL INTL GLOBAL
@@ -853,9 +1207,46 @@ def norm(name: str | None) -> str:
     for a, b in (("Ü", "U"), ("É", "E"), ("È", "E"), ("Ö", "O"), ("Ä", "A"), ("Ó", "O")):
         s = s.replace(a, b)
     s = re.sub(r"[.,\-+;:]", " ", s)
+    del_ = re.match(r"\s*DEL\s+\w", s) is not None  # "Del Monte": a name, not Delaware
     s = re.sub(r"\bL L C\b", "LLC", s)
-    s = re.sub(r"\b(AKTIENGESELLSCHAFT|GMBH|B V|S A|S P A|K K|S A S|A S|A G)\b", " ", s)
-    return " ".join(ciks.words(s))
+    s = re.sub(
+        r"\b(AKTIENGESELLSCHAFT|GMBH|B V|N V|P L C|L P|S A|S P A|K K|S A S|A S|A G)\b", " ", s
+    )
+    out = " ".join(ciks.words(s))
+    return f"DEL {out}" if del_ and out else out
+
+
+# "Cubist Pharmaceuticals LLC, a subsidiary of Merck & Co., Inc. (Rahway, New Jersey USA)": the
+# registers add the owner of today to an old name. What stands before the phrase is the company.
+_KIN = r"(?:subsidiary|affiliate|division|unit|member|part|sub|div)"
+_OWNER = [
+    re.compile(p, re.I)
+    for p in (
+        # ", a (now wholly owned) subsidiary of X", "is now a wholly owned ... of X", "part of X"
+        r"^(?P<head>.+?)[\s,;(:-]*(?:[\s,;(]|\b)(?:is\s+)?(?:now\s+)?(?:an?\s+)?"
+        rf"(?:(?:in)?direct\s+)?(?:wholly[\s-]*owned\s+)?{_KIN}\s+of\s+(?P<owner>.+)$",
+        # ", a Sanofi Company", ", an Allergan affiliate", ", A Bristol-Myers Squibb R&D Company"
+        r"^(?P<head>.+?)\s*[,(]\s*(?:now\s+)?an?\s+(?P<owner>[^,()]{2,60}?)\s+"
+        r"(?:R&D\s+|acquired\s+|healthcare\s+|group\s+)?(?:company|affiliate|subsidiary)[\s.)]*$",
+        r"^(?P<head>.+?)\s+an?\s+(?P<owner>\S+)\s+acquired\s+company[\s.)]*$",
+        # trade names and former names: the owner is not named
+        r"^(?P<head>.+?)[\s,(]+(?:d\s*[/.]?\s*b\s*[/.]?\s*a\b|formerly\b).+$",
+    )
+]
+
+
+def split_owner(raw: str | None) -> tuple[str, str] | None:
+    """(company, owner) of a name that ends with its owner ("Kite, A Gilead Company" ->
+    "Kite", "Gilead"), with an empty owner after "dba" and "formerly"; None for other names."""
+    if not raw:
+        return None
+    for pattern in _OWNER:
+        m = pattern.match(raw)
+        if m and norm(m["head"]):
+            head = m["head"].strip(" ,;(:-")
+            owner = m.groupdict().get("owner") or ""
+            return (head, owner.strip(" ,;)")) if head and head != raw else None
+    return None
 
 
 # Drugs@FDA's abbreviated sponsor words ("SAREPTA THERAPS INC", "ACADIA PHARMS INC", "KERYX
@@ -896,14 +1287,49 @@ def distinctive(key: str) -> bool:
     )
 
 
+# A generic word that is still one company's whole name
+WHOLE_OK = frozenset({"MEDICINES"})  # The Medicines Company
+
+
+def short_name(key: str) -> bool:
+    """A name too short or too plain for ``distinctive`` that can still be a company's whole
+    name: "NCR", "3COM", "RTX", "F N B". Two letters or digits at least and a word that is
+    neither legal nor generic. It counts only for a raw name that is equal to it
+    (``Matcher.by_short``), never as the head or the core of a longer one."""
+    ws = key.split()
+    return not distinctive(key) and (
+        key in WHOLE_OK
+        or (
+            sum(ch.isalnum() for ch in key) >= 2
+            and sum(ch.isalpha() for ch in key) < 4
+            and any(w not in ciks.STOPWORDS and w not in GENERIC for w in ws)
+        )
+    )
+
+
+# Foreign legal forms. "KAR Co., Ltd", "ACE GmbH": with only two or three letters to go by, the
+# form says that it is another firm.
+_FOREIGN = re.compile(
+    r"\bCO\.?,?\s*LTD|\bLIMITED\b|\bGMBH\b|\bS\.?\s?P\.?\s?A\b|\bS\.?\s?A\.?(\s?S\.?)?\s*$"
+    r"|\bK\.?\s?K\b|\bPTY\b|\bA/S\b|\bOY\b|\bB\.V\b",
+    re.I,
+)
+
+
 def core(key: str) -> str:
     """The name without trailing generic words ("CISCO SYSTEMS" -> "CISCO"), or "" if
     what is left is not distinctive."""
     ws = key.split()
-    while len(ws) > 1 and ws[-1] in GENERIC:
+    while len(ws) > 1 and ws[-1] in GENERIC and not _initial(ws):
         ws.pop()
     c = " ".join(ws)
     return c if c != key and distinctive(c) and len(ws) >= 1 and _single_ok(ws) else ""
+
+
+def _initial(ws: list[str]) -> bool:
+    """Whether the last word is a person's initial ("HORTON D R", EDGAR's order for D.R.
+    Horton), not half of "R D" or "U S"."""
+    return ws[-1] in ("R", "D", "U", "S") and ws[-2:] not in (["R", "D"], ["U", "S"])
 
 
 def _single_ok(ws: list[str]) -> bool:
@@ -915,100 +1341,341 @@ def universe_ids() -> list[str]:
     return sorted(u.filter(pl.col("member"))["security_id"].unique().to_list())
 
 
-def _security_names(ids: list[str]) -> pl.DataFrame:
-    """(key, security_id, valid_from, valid_to, source) for every name of ``ids``."""
-    u = pl.read_parquet(
-        config.universe_path(),
-        columns=["security_id", "effective_start", "effective_end", "name", "pit_name"],
-    ).filter(pl.col("security_id").is_in(ids))
-    tm = pl.read_parquet(config.DATA_DIR / "clean" / "ticker_map.parquet").filter(
-        pl.col("security_id").is_in(ids)
+def _edgar_held(cik: str, since: date | None) -> list[tuple[str, date, date]]:
+    """(name, from, to) of a CIK's current and former EDGAR names, without holes: the oldest
+    name EDGAR lists counts from the first filing (GE's list starts in 2024, with a change of
+    capitals), and a name lasts until the next begins."""
+    names = sorted(_edgar_names(cik), key=lambda x: x[1] or OPEN_FROM)
+    out = []
+    for i, (n, a, b) in enumerate(names):
+        a = a or since or OPEN_FROM
+        if i == 0 and since:
+            a = min(a, since)
+        b = b or OPEN_TO
+        if i + 1 < len(names) and names[i + 1][1]:
+            b = max(b, names[i + 1][1] - timedelta(days=1))
+        if n and a <= b:
+            out.append((n, a, b))
+    return out
+
+
+def _names_held(ids: list[str]) -> pl.DataFrame:
+    """(security_id, n, key, a, b, since, source): every name of ``ids`` with the dates the
+    company had it. EDGAR's current and former names (``_edgar_held``) of each CIK, inside
+    the CIK's window on the security (``sec.ciks.for_ids``), with the CIK's first filing
+    (``since``); the universe's monthly ``pit_name`` (its ``name`` is today's name on every
+    row, so not used); and a ticker-map segment's one name, only when neither of the others
+    has it: a segment keeps its last name for its whole length (Discovery Communications,
+    renamed Discovery in 2018, is "Discovery, Inc." from 2008 there)."""
+    sc = pl.read_parquet(ciks.PATH)
+    since = (
+        dict(sc.select("cik", "filer_since").unique("cik").iter_rows())
+        if "filer_since" in sc.columns
+        else {}
     )
-    life = tm.group_by("security_id").agg(
-        pl.col("start_date").min().alias("lo"), pl.col("end_date").max().alias("hi")
-    )
+    rows = []
+    known = set(sc["security_id"])
+    have = [i for i in ids if i in known]
+    nameless = set()
+    for sid, windows in zip(have, ciks.for_ids(have), strict=True):
+        for cik, lo, hi in windows:
+            names = _edgar_held(cik, since.get(cik))
+            if not names:
+                nameless.add(cik)
+            for n, a, b in names:
+                a, b = max(a, lo or a), min(b, hi or b)
+                if a <= b:
+                    rows.append((sid, n, a, b, since.get(cik), "edgar"))
+    if nameless:  # no cached submissions file: the company has only its listed names
+        log.warning("no EDGAR names for %d CIKs: %s", len(nameless), sorted(nameless)[:20])
+    schema = {"security_id": pl.String, "n": pl.String, "a": pl.Date, "b": pl.Date,
+              "since": pl.Date, "source": pl.String}  # fmt: skip
+    edgar = pl.DataFrame(rows, schema=schema, orient="row")
     uni = (
-        pl.concat(
-            [
-                u.select("security_id", "effective_start", "effective_end", pl.col(c).alias("n"))
-                for c in ("name", "pit_name")
-            ]
+        pl.read_parquet(
+            config.universe_path(),
+            columns=["security_id", "effective_start", "effective_end", "pit_name"],
         )
-        .drop_nulls("n")
-        .group_by("security_id", "n")
+        .filter(pl.col("security_id").is_in(ids))
+        .drop_nulls("pit_name")
+        .group_by("security_id", pl.col("pit_name").alias("n"))
         .agg(pl.col("effective_start").min().alias("a"), pl.col("effective_end").max().alias("b"))
-        .with_columns(
-            (pl.col("a") - timedelta(days=NAME_SLACK_DAYS)).alias("a"),
-            (pl.col("b") + timedelta(days=NAME_SLACK_DAYS)).alias("b"),
-            pl.lit("universe").alias("source"),
-        )
+        .with_columns(pl.lit("universe").alias("source"))
     )
-    seg = tm.drop_nulls("name").select(
-        "security_id",
-        pl.col("name").alias("n"),
-        pl.col("start_date").alias("a"),
-        pl.col("end_date").alias("b"),
-        pl.lit("ticker_map").alias("source"),
-    )
-    sc = pl.read_parquet(config.DATA_DIR / "clean" / "sec" / "security_ciks.parquet").filter(
-        pl.col("security_id").is_in(ids)
-    )
-    edgar = (
-        sc.explode("names")
-        .drop_nulls("names")
+    seg = (
+        pl.read_parquet(config.DATA_DIR / "clean" / "ticker_map.parquet")
+        .filter(pl.col("security_id").is_in(ids))
+        .drop_nulls("name")
         .select(
             "security_id",
-            pl.col("names").alias("n"),
-            # a predecessor CIK's names hold only around its months; the master's always
-            pl.when(pl.col("master"))
-            .then(pl.lit(None, pl.Date))
-            .otherwise(pl.col("first") - timedelta(days=ciks.BEFORE_DAYS))
-            .alias("a"),
-            pl.when(pl.col("master"))
-            .then(pl.lit(None, pl.Date))
-            .otherwise(pl.col("last") + timedelta(days=ciks.AFTER_DAYS))
-            .alias("b"),
-            pl.lit("edgar").alias("source"),
+            pl.col("name").alias("n"),
+            pl.col("start_date").alias("a"),
+            pl.col("end_date").alias("b"),
+            pl.lit("ticker_map").alias("source"),
         )
     )
-    allx = pl.concat([uni, seg, edgar], how="vertical_relaxed").join(life, on="security_id")
-    allx = allx.with_columns(
-        pl.max_horizontal(pl.col("a").fill_null(pl.col("lo")), pl.col("lo")).alias("valid_from"),
-        pl.min_horizontal(pl.col("b").fill_null(pl.col("hi")), pl.col("hi")).alias("valid_to"),
+    # the first filing of the CIK the security had at the time, for the other sources too
+    cik_since = edgar.group_by("security_id", "since").agg(
+        pl.col("a").min().alias("_lo"), pl.col("b").max().alias("_hi")
     )
-    keys = {n: norm(n) for n in allx["n"].unique().to_list()}
-    allx = allx.with_columns(pl.col("n").replace_strict(keys, return_dtype=pl.String).alias("key"))
-    return (
-        allx.filter(pl.col("key").map_elements(distinctive, return_dtype=pl.Boolean))
-        .group_by("key", "security_id")
+    uni, seg = (
+        x.join(
+            x.join(cik_since, on="security_id")
+            .filter(pl.col("a").is_between(pl.col("_lo"), pl.col("_hi")))
+            .group_by("security_id", "n", "a")
+            .agg(pl.col("since").min()),
+            on=["security_id", "n", "a"],
+            how="left",
+        ).select(list(schema))
+        for x in (uni, seg)
+    )
+    dated = _with_key(pl.concat([edgar, uni], how="vertical_relaxed"))
+    seg = _with_key(seg).join(dated, on=["security_id", "head"], how="anti")
+    return pl.concat([dated, seg], how="vertical_relaxed")
+
+
+def _with_key(df: pl.DataFrame) -> pl.DataFrame:
+    """``df`` with the normalised name ``key`` of ``n`` (usable ones only), its words in
+    alphabetical order (``same``: EDGAR's "MILLER HERMAN" is Herman Miller) and those of its
+    ``core`` (``head``: "METTLER TOLEDO INTERNATIONAL" and "Mettler Toledo")."""
+    keys = {n: norm(n) for n in df["n"].unique().to_list()}
+    df = df.with_columns(pl.col("n").replace_strict(keys, return_dtype=pl.String).alias("key"))
+    usable = [k for k in df["key"].unique().to_list() if distinctive(k) or short_name(k)]
+    df = df.filter(pl.col("key").is_in(usable))
+    uniq = df["key"].unique().to_list()
+    same = {k: " ".join(sorted(k.split())) for k in uniq}
+    head = {k: " ".join(sorted(_head(k).split())) for k in uniq}
+    return df.with_columns(
+        pl.col("key").replace_strict(same, return_dtype=pl.String).alias("same"),
+        pl.col("key").replace_strict(head, return_dtype=pl.String).alias("head"),
+    )
+
+
+def _head(key: str) -> str:
+    """The name without generic words, "Companies" and "Industries" at its end, abbreviated or
+    not ("ESTEE LAUDER" = "ESTEE LAUDER COMPANIES", "TARO PHARMACEUTICAL INDS")."""
+    ws = expand(key).split()
+    while len(ws) > 2 and ws[-1] in ("COMPANIES", "COS", "INDUSTRIES"):
+        ws.pop()
+    k = " ".join(ws)
+    return core(k) or k
+
+
+MERGER_NAMES = frozenset(_head(" ".join(n.split())) for n in _MERGER_NAMES.split("|"))
+
+
+def _stretches(held: pl.DataFrame) -> pl.DataFrame:
+    """The dates of each (security, key), one row per stretch. Names with the same words share
+    their dates, and a spelling only the monthly lists have takes those of the EDGAR name with
+    the same core. Windows that overlap or are less than ``SAME_STRETCH_DAYS`` apart are one
+    stretch; a name dropped and taken again years later keeps two."""
+    k = ["security_id", "same"]
+    edgar = held.filter(pl.col("source") == "edgar")
+    listed = held.join(edgar.select(k).unique(), on=k, how="anti").select(*k, "head").unique()
+    lent = listed.join(edgar.drop("same", "key", "n"), on=["security_id", "head"])
+    cols = [*k, "a", "b", "since", "source"]
+    st = (
+        pl.concat([held.select(cols), lent.select(cols)])
+        .sort(*k, "a", "b")
+        .with_columns(pl.col("b").cum_max().shift(1).over(k).alias("_before"))
+        .with_columns(
+            (pl.col("a") > pl.col("_before") + timedelta(days=SAME_STRETCH_DAYS))
+            .fill_null(True)
+            .cum_sum()
+            .over(k)
+            .alias("_s")
+        )
+        .group_by(*k, "_s")
         .agg(
-            pl.col("valid_from").min(),
-            pl.col("valid_to").max(),
+            pl.col("a").min().alias("held_from"),
+            pl.col("b").max().alias("held_to"),
+            pl.col("since").min(),
             pl.col("source").unique().sort().str.join("+"),
         )
-        .filter(pl.col("valid_from") <= pl.col("valid_to"))
+        .drop("_s")
+    )
+    word = ["security_id", pl.col("key").str.split(" ").list.first().alias("_w")]
+    return (
+        held.select(*k, "key", "head")
+        .unique()
+        .join(st, on=k)
+        .drop("same")
+        .with_columns(
+            pl.col("held_from").min().over(word).alias("word_from"),
+            pl.col("held_to").max().over(word).alias("word_to"),
+        )
+        .sort("key", "held_from", "security_id")
     )
 
 
-def _company_lines(ids: list[str]) -> dict[str, list[str]]:
+def _margins(key: str, x: dict, life: tuple[date, date]) -> tuple[int, int]:
+    """Days a name counts before and after its dates (at most: ``_windows`` cuts them where
+    another company has the name).
+
+    *Before*. The trials and Drugs@FDA files carry the sponsor's present name on old rows
+    (Seagen on Seattle Genetics' trials of 2008), and PatentsView one spelling for all years,
+    so a later name leads back to the company, as it always did here. Not when its CIK first
+    filed less than ``SHELL_DAYS`` before it took the name: most of these were a blank-cheque
+    company, and the name was that of a private company it had yet to merge with (Vertiv, QuantumScape).
+    Not for a word too common to be sure of (``PREFIX_AMBIGUOUS``), nor for the name of a
+    private company it merged with (``MERGER_NAMES``). A name only the monthly lists have
+    counts ``NAME_SLACK_DAYS`` before. A name counts at least from the day the company first
+    had one with the same first word (Interactive Intelligence Group, a new holding company's
+    name in 2011, from the day of Interactive Intelligence).
+
+    *After*. Subsidiaries go on filing under the old name for decades (Chicago Mercantile
+    Exchange Inc. under CME Group, Tyco Electronics under TE Connectivity), so there is no
+    limit for a name the company had while it traded, for ``SHORT_NAME_DAYS`` or more. A name
+    given up before that counts ``FORMER_NAME_DAYS`` more (The Dial Corp. was Viad's until
+    1996, another company after), and one it had for a shorter time only that long again: the
+    name of a merger vehicle ("Arrow", four months of Ameritrade's life). A name of two or three
+    letters (``short_name``) counts ``SHORT_NAME_DAYS`` more, and not at all once given up before
+    the company traded."""
+    held = (x["held_to"] - x["held_from"]).days
+    age = (x["held_from"] - x["since"]).days if x["since"] else -1  # of the CIK
+    if key in PREFIX_AMBIGUOUS or _head(key) in MERGER_NAMES:
+        before = 0
+    elif age < 0:
+        before = NAME_SLACK_DAYS
+    else:
+        before = 36500 if age >= SHELL_DAYS else 0
+    if key not in PREFIX_AMBIGUOUS:
+        before = max(before, (x["held_from"] - x["word_from"]).days)
+    if held < SHORT_NAME_DAYS and x["held_to"] < life[0]:
+        after = 0
+    elif held < SHORT_NAME_DAYS and x["held_from"] > life[0]:
+        after = held
+    elif short_name(key):  # three letters are soon another's
+        after = 0 if x["held_to"] < life[0] else SHORT_NAME_DAYS
+    elif x["held_to"] < life[0]:
+        after = FORMER_NAME_DAYS
+    else:
+        after = 36500
+    return before, after
+
+
+def _windows(
+    held: pl.DataFrame, company: dict[str, str], life: dict[str, tuple[date, date]]
+) -> pl.DataFrame:
+    """The dates a name counts for each security (``valid_from``, ``valid_to``): while it had
+    the name (``held_from``, ``held_to``) and around it (``_margins``), but never on a day
+    after another company took the name, nor before that one gave it up, nor outside the
+    security's trading life; a name taken after its last session (an acquirer's: Integrated
+    Device Technology became Renesas Electronics America) never counts. When a company takes
+    over a name (Alcoa Corp. from the old Alcoa, now Howmet), the sources can overlap by some
+    weeks: the name is the new owner's from its first day. Two companies with one name for
+    longer than ``HANDOVER_DAYS`` both keep it (and ``map_events`` leaves the name unmapped)."""
+    rows = []
+    day = timedelta(days=1)
+    # "Babcock & Wilcox Enterprises" takes over from "Babcock & Wilcox", but one word is not
+    # enough to say so
+    name = pl.when(pl.col("head").str.contains(" ")).then("head").otherwise("key")
+    for _, g in held.group_by(name.alias("name"), maintain_order=True):
+        hs = [
+            dict(r, co=company.get(r["security_id"], r["security_id"]))
+            for r in g.iter_rows(named=True)
+            if r["security_id"] in life and r["held_from"] <= life[r["security_id"]][1]
+        ]
+        for x in hs:  # a delisted company keeps its EDGAR name for ever: not against the next one
+            x["held_to"] = min(x["held_to"], life[x["security_id"]][1])
+        others = {id(x): [y for y in hs if y["co"] != x["co"]] for x in hs}
+        for x in hs:
+            x["before"], x["after"] = _margins(x["key"], x, life[x["security_id"]])
+            lag = x["held_to"] - timedelta(days=HANDOVER_DAYS)
+            starts = [y["held_from"] for y in others[id(x)]
+                      if y["held_from"] > x["held_from"] and y["held_from"] >= lag]  # fmt: skip
+            x["next"] = min(starts, default=None)
+        for x in hs:
+            if x["next"] and x["next"] <= x["held_to"]:
+                x["held_to"] = x["next"] - day
+        for x in hs:
+            after = min((OPEN_TO - x["held_to"]).days, x["after"])
+            x["hi"] = x["held_to"] + timedelta(days=max(after, 0))
+            # the name is another's on the day after: no margin
+            if any(y["held_from"] <= x["held_to"] < y["held_to"] for y in others[id(x)]):
+                x["hi"] = x["held_to"]
+            if x["next"]:
+                x["hi"] = min(x["hi"], x["next"] - day)
+            x["hi"] = min(x["hi"], life[x["security_id"]][1])
+        for x in hs:
+            before = min((x["held_from"] - OPEN_FROM).days, x["before"])
+            lo = x["held_from"] - timedelta(days=max(before, 0))
+            taken = [y["hi"] + day for y in others[id(x)] if y["held_from"] < x["held_from"]]
+            lo = min(max([lo, *taken]), x["held_from"])
+            lo = max(lo, life[x["security_id"]][0])
+            if lo <= x["hi"]:
+                near = min(x["word_from"], x["held_from"]), max(x["word_to"], x["held_to"])
+                rows.append((x["key"], x["security_id"], lo, x["hi"], x["held_from"],
+                             x["held_to"], *near, x["source"]))  # fmt: skip
+    return pl.DataFrame(rows, schema=SPAN_SCHEMA, orient="row").sort(
+        "key", "security_id", "held_from"
+    )
+
+
+SPAN_SCHEMA = {
+    "key": pl.String,
+    "security_id": pl.String,
+    "valid_from": pl.Date,
+    "valid_to": pl.Date,
+    "held_from": pl.Date,
+    "held_to": pl.Date,
+    "word_from": pl.Date,  # first and last day of any name with the same first word
+    "word_to": pl.Date,
+    "source": pl.String,
+}
+
+
+def _security_names(ids: list[str]) -> tuple[pl.DataFrame, dict[str, list[str]]]:
+    """The names of ``ids`` with their dates (``SPAN_SCHEMA``), and the lines of each
+    company (``_company_lines``)."""
+    held = _stretches(_names_held(ids))
+    life = (
+        _ticker_spans(ids)
+        .group_by("security_id")
+        .agg(pl.col("start_date").min().alias("lo"), pl.col("end_date").max().alias("hi"))
+    )
+    lines = _company_lines(ids, held, life)
+    spans = _windows(
+        held, {s: x[0] for s, x in lines.items()}, {s: (a, b) for s, a, b in life.iter_rows()}
+    )
+    return spans, lines
+
+
+def _company_lines(ids: list[str], held: pl.DataFrame, life: pl.DataFrame) -> dict[str, list[str]]:
     """security_id -> all universe securities of the same company: a shared master CIK
-    *and* the same company name (GOOG and GOOGL, BRK.A and BRK.B). The name check keeps
-    apart securities that share a CIK only through a reverse merger: Merck & Co. files
+    *and* one company name, today's or one both had while they traded side by side (GOOG and GOOGL, BRK.A
+    and BRK.B, the A shares of CBS and the B shares that are Paramount today). The name check
+    keeps apart securities that share a CIK only through a reverse merger: Merck & Co. files
     under old Schering-Plough's CIK, but SGP was another company until 2009."""
-    sc = pl.read_parquet(config.DATA_DIR / "clean" / "sec" / "security_ciks.parquet")
+    sc = pl.read_parquet(ciks.PATH)
     m = sc.filter(pl.col("master") & pl.col("security_id").is_in(ids))
     sm = pl.read_parquet(
         config.DATA_DIR / "clean" / "security_master.parquet", columns=["security_id", "name"]
     )
     names = dict(sm.filter(pl.col("security_id").is_in(ids)).iter_rows())
-    groups = m.group_by("cik").agg(pl.col("security_id"))
+    both = (
+        held.join(life, on="security_id")
+        .with_columns(
+            pl.max_horizontal("held_from", "lo").alias("a"),
+            pl.min_horizontal("held_to", "hi").alias("b"),
+        )
+        .select("security_id", "key", "a", "b")
+    )
+    days = pl.min_horizontal("b", "b_o") - pl.max_horizontal("a", "a_o")
+    both = both.join(both, on="key", suffix="_o").filter(
+        (pl.col("security_id") != pl.col("security_id_o")) & (days > timedelta(days=HANDOVER_DAYS))
+    )
+    shared = set(both.select("security_id", "security_id_o").iter_rows())
+    groups = m.group_by("cik").agg(pl.col("security_id").unique())
     out = {i: [i] for i in ids}
     for _, members in groups.iter_rows():
         for s in members:
             same = [
                 t
                 for t in members
-                if t == s or ciks.names_match([names.get(s) or ""], [names.get(t) or ""])
+                if t == s
+                or (s, t) in shared
+                or ciks.names_match([names.get(s) or ""], [names.get(t) or ""])
             ]
             out[s] = sorted(same)
     return out
@@ -1021,7 +1688,22 @@ def _ticker_spans(ids: list[str]) -> pl.DataFrame:
     )
 
 
-METHOD_RANK = {"alias": 0, "exact": 1, "compact": 1, "core": 2, "prefix": 3, "core_prefix": 4}
+def _guess_window(x: dict) -> tuple[date, date] | None:
+    """The dates a one-word name counts for the rules that guess (*core*, *prefix*,
+    *core_prefix*): only while the company has a name that starts with it, and
+    ``NAME_SLACK_DAYS`` after. "Tessera Therapeutics" of 2025 is not the Tessera Technologies
+    that gave the name up in 2017; "Newmont USA" of 2010 is Newmont Mining's."""
+    if not x.get("word_from"):
+        return x["valid_from"], x["valid_to"]
+    lo = max(x["valid_from"], x["word_from"])
+    end = min(x["word_to"], OPEN_TO - timedelta(days=NAME_SLACK_DAYS))
+    hi = min(x["valid_to"], end + timedelta(days=NAME_SLACK_DAYS))
+    return (lo, hi) if lo <= hi else None
+
+
+METHOD_RANK = {
+    "alias": 0, "exact": 1, "compact": 1, "core": 2, "prefix": 3, "core_prefix": 4, "owner": 5,
+}  # fmt: skip
 MATCH_SCHEMA = {
     "raw_name": pl.String,
     "security_id": pl.String,
@@ -1047,15 +1729,33 @@ class Matcher:
         self.by_compact: dict[str, list[tuple[str, date, date]]] = {}
         # core -> (security, from, to, the generic words its key had after the core)
         self.core_tails: dict[str, list[tuple[str, date, date, tuple[str, ...]]]] = {}
-        for key, sid, a, b in spans.select(
-            "key", "security_id", "valid_from", "valid_to"
-        ).iter_rows():
+        # one-word key -> its windows for the prefix rule (``_guess_window``)
+        self.by_word: dict[str, list[tuple[str, date, date]]] = {}
+        # names of two or three letters, for a raw name equal to one (``short_name``)
+        self.by_short: dict[str, list[tuple[str, date, date]]] = {}
+        # full name -> the dates its company had it: there it beats an alias of its first words
+        self.held: dict[str, list[tuple[str, date, date]]] = {}
+        self.owners: dict[str, list[tuple[str, date]]] = {}
+        for x in spans.iter_rows(named=True):
+            key, sid, a, b = x["key"], x["security_id"], x["valid_from"], x["valid_to"]
+            if short_name(key):
+                self.by_short.setdefault(key, []).append((sid, a, b))
+                continue
             self.by_key.setdefault(key, []).append((sid, a, b))
+            lo, hi = max(a, x.get("held_from") or a), min(b, x.get("held_to") or b)
+            if lo <= hi:
+                self.held.setdefault(key, []).append((sid, lo, hi))
+            until = min(b, x.get("held_to") or b)
+            self.owners.setdefault(key.replace(" ", ""), []).append((sid, until))
             c = core(key)
-            if c:
-                self.by_core.setdefault(c, []).append((sid, a, b))
+            near = _guess_window(x)
+            if " " not in key and near:
+                self.by_word.setdefault(key, []).append((sid, *near))
+            lo_hi = near if c and " " not in c else (a, b)
+            if c and lo_hi:
+                self.by_core.setdefault(c, []).append((sid, *lo_hi))
                 tail = tuple(key.split()[len(c.split()) :])
-                self.core_tails.setdefault(c, []).append((sid, a, b, tail))
+                self.core_tails.setdefault(c, []).append((sid, *lo_hi, tail))
             if len(key.replace(" ", "")) >= 8:  # NU VASIVE = NUVASIVE
                 self.by_compact.setdefault(key.replace(" ", ""), []).append((sid, a, b))
         self.tickers = tickers
@@ -1065,8 +1765,12 @@ class Matcher:
             .agg(pl.col("start_date").min(), pl.col("end_date").max())
             .iter_rows()
         }
+        self.last_day = max((b for _, b in self.life.values()), default=OPEN_TO)
         self.lines = lines
         self.alias_rows = self._resolve_aliases()
+        self.raw_rows = {
+            raw: self._resolve([(raw, *r) for r in rows]) for raw, rows in RAW_NAMES.items()
+        }
         self.alias_keys = sorted({k for k, *_ in self.alias_rows}, key=len, reverse=True)
         self.alias_by_word: dict[str, list[str]] = {}
         for ak in self.alias_keys:
@@ -1076,15 +1780,20 @@ class Matcher:
     @classmethod
     def load(cls, ids: list[str] | None = None) -> Matcher:
         ids = ids or universe_ids()
-        return cls(_security_names(ids), _ticker_spans(ids), _company_lines(ids))
+        spans, lines = _security_names(ids)
+        return cls(spans, _ticker_spans(ids), lines)
 
     def _resolve_aliases(self) -> list[tuple[str, str | None, date, date]]:
         """ALIASES with tickers resolved to universe securities over the alias window."""
+        return self._resolve([(norm(key), *row) for key, *row in ALIASES])
+
+    def _resolve(
+        self, rows: list[tuple[str, str | None, date | None, date | None]]
+    ) -> list[tuple[str, str | None, date, date]]:
         out: list[tuple[str, str | None, date, date]] = []
         lo_all, hi_all = date(1990, 1, 1), date(2100, 1, 1)
-        for key, ticker, a, b in ALIASES:
+        for k, ticker, a, b in rows:
             a, b = a or lo_all, b or hi_all
-            k = norm(key)
             if ticker is None:
                 out.append((k, None, a, b))
                 continue
@@ -1099,6 +1808,39 @@ class Matcher:
                 out.append((k, sid, max(a, s), min(b, e)))
         return out
 
+    def _company(self, sid: str) -> str:
+        return self.lines.get(sid, [sid])[0]
+
+    @staticmethod
+    def _blocked(raw: str) -> bool:
+        padded = norm(raw) + " "
+        return raw.strip().upper() in NOT_OURS or any(padded.startswith(b + " ") for b in BLOCK)
+
+    def company_names(self) -> dict[str, set[str]]:
+        """company (first line) -> every name we know it or its units by, of any date."""
+        out: dict[str, set[str]] = {}
+        for key, sid in self.spans.select("key", "security_id").iter_rows():
+            out.setdefault(self._company(sid), set()).add(key)
+        for key, sid, *_ in self.alias_rows:
+            if sid:
+                out.setdefault(self._company(sid), set()).add(key)
+        return out
+
+    def outside(self, names: list[str]) -> pl.DataFrame:
+        """The names known to be of a company outside the universe, with the dates: aliases to
+        nobody, ``BLOCK`` and ``NOT_OURS`` (raw_name, valid_from, valid_to). A name with an
+        alias counts as outside on every date: when its alias is over or not yet valid, the
+        unit is not its company's (Acclarent before J&J bought it)."""
+        rows = []
+        for raw in sorted({n for n in names if n}):
+            if self._blocked(raw) or any(how == "alias" for *_, how in self.candidates(raw)):
+                rows.append((raw, OPEN_FROM, OPEN_TO))
+        return pl.DataFrame(
+            rows,
+            schema={"raw_name": pl.String, "valid_from": pl.Date, "valid_to": pl.Date},
+            orient="row",
+        )
+
     def candidates(self, raw: str, min_head: int = 1) -> list[tuple[str | None, date, date, str]]:
         """(security_id or None, valid_from, valid_to, method) for one raw name, every rule
         that fires (``map_events`` keeps the best one valid at the event date). A None
@@ -1106,9 +1848,27 @@ class Matcher:
         ``min_head``: the prefix rules use heads of at least this many words."""
         if min_head == 1 and raw in self._cache:
             return self._cache[raw]
+        if raw.strip().upper() in self.raw_rows:
+            return [(sid, a, b, "alias") for _, sid, a, b in self.raw_rows[raw.strip().upper()]]
         out: list[tuple[str | None, date, date, str]] = []
         k = norm(raw)
         padded = k + " "
+        own = self.owners.get(k.replace(" ", ""), [])  # whose full name it is, and until when
+
+        def guesses(xs: list) -> list:
+            """The guesses, but not on days before another company, whose full name this is,
+            gave it up or stopped trading ("SPIRE GLOBAL" is not a unit of Spire Inc.; "WebMD"
+            is WebMD Health's once WebMD Corp. was renamed HLTH)."""
+            res = []
+            for sid, a, b, *how in xs:
+                co = self._company(sid)
+                if all(self._company(s) != co for s, _ in own):
+                    a = max([a, *(end + timedelta(days=1) for _, end in own)])
+                if a <= b:
+                    res.append((sid, a, b, *how))
+            return res
+
+        alias = ""
         for ak in self.alias_by_word.get(k.split()[0] if k else "", []):  # longest first
             if not padded.startswith(ak + " "):
                 continue
@@ -1117,18 +1877,25 @@ class Matcher:
             tail = k[len(ak) :].split()
             if " " not in ak and ak not in LOOSE and not all(w in GENERIC for w in tail):
                 continue
-            out += [(sid, a, b, "alias") for kk, sid, a, b in self.alias_rows if kk == ak]
+            rows = [(sid, a, b) for kk, sid, a, b in self.alias_rows if kk == ak]
+            if ak != k:  # "COCA COLA CONSOLIDATED" is itself while it has the name, not KO's
+                rows = self._minus_held(rows, k)
+            out += [(sid, a, b, "alias") for sid, a, b in rows]
+            alias = ak
             break
-        blocked = any(padded.startswith(bk + " ") for bk in BLOCK)
+        blocked = self._blocked(raw)
         parent = padded.split(" SUB ")[-1].strip() if " SUB " in padded else ""
         if parent and parent != k and not out:  # FDA style "IVAX SUB TEVA PHARMS"
             out += [(sid, a, b, "alias") for sid, a, b, _ in self.candidates(parent)]
+        if k and not blocked and not _FOREIGN.search(raw):
+            out += [(sid, a, b, "exact") for sid, a, b in self.by_short.get(k, [])]
         if k and not blocked:
             out += [
                 (sid, a, b, "compact") for sid, a, b in self.by_compact.get(k.replace(" ", ""), [])
             ]
             out += [(sid, a, b, "exact") for sid, a, b in self.by_key.get(k, [])]
-            out += [(sid, a, b, "core") for sid, a, b in self.by_core.get(k, [])]
+            if k not in PREFIX_AMBIGUOUS or k in BARE_OK:
+                out += guesses([(sid, a, b, "core") for sid, a, b in self.by_core.get(k, [])])
             ws = k.split()
             for n in range(len(ws) - 1, min_head - 1, -1):
                 head, tail = " ".join(ws[:n]), ws[n:]
@@ -1136,14 +1903,16 @@ class Matcher:
                     break
                 # a too-common single word needs agreeing tails (``PREFIX_AMBIGUOUS``)
                 weak = " " not in head and head in PREFIX_AMBIGUOUS
-                if head in self.by_key and not weak:
-                    out += [(sid, a, b, "prefix") for sid, a, b in self.by_key[head]]
-                if head in self.by_core:
-                    out += [
+                if not weak:
+                    named = self.by_key if " " in head else self.by_word
+                    out += guesses([(sid, a, b, "prefix") for sid, a, b in named.get(head, [])])
+                out += guesses(
+                    [
                         (sid, a, b, "core_prefix")
-                        for sid, a, b, st in self.core_tails[head]
+                        for sid, a, b, st in self.core_tails.get(head, [])
                         if not weak or _tail_agrees(tail, st)
                     ]
+                )
         kx = expand(k)
         if self.expand_abbrev and kx != k:
             # FDA abbreviations spelled out ("SAREPTA THERAPS" -> "SAREPTA THERAPEUTICS"): the
@@ -1153,7 +1922,43 @@ class Matcher:
             first = next(i for i, w in enumerate(k.split()) if w in ABBREVIATIONS)
             out += self.candidates(kx, min_head=first + 1)
         if min_head == 1:
+            named = split_owner(raw)
+            # an alias that reaches into the phrase knows better ("Varian, a Siemens
+            # Healthineers Company" is not the Varian Inc. that Agilent bought)
+            if named and not (alias and len(alias.split()) > len(norm(named[0]).split())):
+                out += self._head_and_owner(*named)
             self._cache[raw] = out
+        return out
+
+    def _minus_held(
+        self, rows: list[tuple[str | None, date, date]], key: str
+    ) -> list[tuple[str | None, date, date]]:
+        """``rows`` without the days on which another company has ``key`` as its full name."""
+        day = timedelta(days=1)
+        for own, lo, hi in self.held.get(key, []):
+            left = []
+            for sid, a, b in rows:
+                if b < lo or a > hi or (sid and self._company(sid) == self._company(own)):
+                    left.append((sid, a, b))
+                    continue
+                left += [(sid, x, y) for x, y in ((a, lo - day), (hi + day, b)) if x <= y]
+            rows = left
+        return rows
+
+    def _head_and_owner(self, head: str, owner: str) -> list[tuple[str | None, date, date, str]]:
+        """The matches of a name without its owner phrase (``split_owner``). The phrase is of
+        today, so the owner counts only after the company's own listing ended (Array BioPharma's
+        studies are Pfizer's from the day after its last session); a company that was never
+        listed says nothing of when it was bought and stays nobody's."""
+        out = list(self.candidates(head))
+        ends = [self.life[sid][1] for sid, *_ in out if sid in self.life]
+        if owner and ends and max(ends) < self.last_day - timedelta(days=HANDOVER_DAYS):
+            start = max(ends) + timedelta(days=1)
+            out += [
+                (sid, max(a, start), b, "owner")
+                for sid, a, b, _ in self.candidates(owner)
+                if b >= start
+            ]
         return out
 
     def match_names(self, names: list[str]) -> pl.DataFrame:

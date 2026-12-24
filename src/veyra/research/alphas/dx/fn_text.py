@@ -36,9 +36,10 @@ def section_feature(
                 pl.col("period").alias("end"),
                 pl.col(col).alias("x"),
                 pl.col("known").alias("avail"),
+                "accn",
             )  # fmt: skip
             .drop_nulls(["cik", "end", "avail"])
-            .sort("avail")
+            .sort("avail", "accn")
             .unique(["cik", "end"], keep="first", maintain_order=True)
             .collect()
         )
@@ -89,7 +90,7 @@ SUBSTANTIVE_8K = ("8k_1.01", "8k_2.01", "8k_2.03", "8k_2.05", "8k_5.02")
 
 def _features(sections: tuple[tuple[str, tuple[str, ...]], ...], cols: list[str]) -> pl.DataFrame:
     """Rows of the given (section, forms), with each column's value in the same section of
-    the previous filing (``<col>_prev``, via ``prev_accn``), sorted by (cik, known)."""
+    the previous filing (``<col>_prev``, via ``prev_accn``), sorted by (cik, known, accn)."""
     f = pl.scan_parquet(FEATURES)
     cond = None
     for s, forms in sections:
@@ -101,7 +102,7 @@ def _features(sections: tuple[tuple[str, tuple[str, ...]], ...], cols: list[str]
         pl.col("accn").alias("prev_accn"), "section", *[pl.col(c).alias(f"{c}_prev") for c in cols]
     )
     f = f.join(prev.unique(["prev_accn", "section"]), on=["prev_accn", "section"], how="left")
-    return f.drop_nulls(["cik", "known", "period"]).sort("cik", "known")
+    return f.drop_nulls(["cik", "known", "period"]).sort("cik", "known", "accn")
 
 
 def _lay_frame(p, c, name: str, frame_fn) -> tuple[np.ndarray, np.ndarray]:
@@ -109,7 +110,9 @@ def _lay_frame(p, c, name: str, frame_fn) -> tuple[np.ndarray, np.ndarray]:
         fr = frame_fn().select(
             "cik", pl.col("period").alias("end"), "x", pl.col("known").alias("avail")
         )
-        fr = fr.sort("avail").unique(["cik", "end"], keep="first", maintain_order=True)
+        fr = fr.sort("avail", maintain_order=True).unique(
+            ["cik", "end"], keep="first", maintain_order=True
+        )
         v, s = D.lay(p, fr)
         return np.stack([v, D.age(s)])
 
@@ -313,12 +316,13 @@ def _last_year(p) -> int:
 
 def guidance_flags(last_year: int) -> pl.DataFrame:
     """Per earnings release (8-K EX-99, any exhibit of the filing): ``guided`` when the text
-    names an outlook/guidance and states a numeric range after an expectation verb."""
+    names an outlook/guidance and states a numeric range after an expectation verb. Sorted by
+    (cik, known, accn), so releases known the same day always come in the same order."""
     t = _scan_text("8-K", "EX-99", {"g": pl.col("text").str.contains(GUIDE_WORD),
                                      "r": pl.col("text").str.contains(GUIDE_RANGE)}, last_year)  # fmt: skip
     return (
         t.group_by("cik", "accn").agg(pl.col("known").min(), (pl.col("g") & pl.col("r")).any().alias("guided"))
-        .sort("cik", "known")
+        .sort("cik", "known", "accn")
     )  # fmt: skip
 
 
@@ -360,7 +364,7 @@ def _employees(last_year: int) -> pl.DataFrame:
         pl.col("n").str.replace_all(",", "").cast(pl.Float64, strict=False).alias("emp")
     )
     t = (
-        t.filter(pl.col("emp") >= 10).sort("cik", "known")
+        t.filter(pl.col("emp") >= 10).sort("cik", "known", "accn")
         .unique(["cik", "period"], keep="first", maintain_order=True)
     )  # fmt: skip
     t = t.with_columns(

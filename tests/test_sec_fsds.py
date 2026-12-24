@@ -332,6 +332,13 @@ def test_update_downloads_extracts_and_resumes(tmp_path, monkeypatch):
     assert F.outgrown(m, ours) == []
     F.update(start="2024-01-01", workers=0, grown=True)
     assert len(calls) == n + 5
+    monkeypatch.setattr(F, "universe_ciks", lambda: ["0000000099"])
+    assert F.wanted_ciks() == [CIK, "0000000099"]  # a company that left our list is kept
+    m2 = F.update(start="2024-01-01", workers=0, refresh=True)
+    assert m2["2024q2_notes"]["sub"] == 3
+    for p in (tmp_path / "cik_lists").glob("*.json"):  # extracts from before lists were kept
+        p.unlink()
+    assert F.wanted_ciks() == [CIK, "0000000099"]
     del m["2024q2_notes"]["ciks"]  # an extract from before the list was recorded
     assert F.outgrown(m, ours) == ["2024q2_notes"]
 

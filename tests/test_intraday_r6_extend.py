@@ -195,3 +195,32 @@ def test_targets_pinned_by_tape_after_2021(tmp_path, monkeypatch):
     x = pl.read_parquet(tmp_path / "pinned.parquet").filter(pl.col("kind") == "deal")
     assert x["security_id"].unique().to_list() == ["A"]
     assert sorted(x["session"]) == days[jump + 1 :]
+
+
+def test_reports_do_not_read_a_period_still_to_come(tmp_path, monkeypatch):
+    """A 10-Q that also carries its cash flow and assets with an end typed a year late."""
+    from datetime import UTC, datetime
+
+    from veyra.research.intraday.rules import _filings6b, _first_print
+
+    rows = []
+    for y in (2014, 2015):
+        filed, own = date(y, 5, 5), (date(y, 1, 1), date(y, 3, 31))
+        periods = [(*own, 0.0)] + (
+            [(date(2015, 4, 1), date(2016, 3, 31), 500.0)] if y == 2015 else []
+        )
+        for start, end, more in periods:
+            for item, tag, s, v in (("cfo", "Cfo", start, 10.0 * (y - 2010)), ("assets", "Assets", None, 100.0),
+                                    ("net_income", "NetIncomeLoss", start, 5.0)):  # fmt: skip
+                rows.append(("9", f"a{y}", "10-Q", item, 0, tag, s, end, v + more, filed))
+    cols = ["cik", "accn", "form", "item", "prio", "tag", "start", "end", "val", "filed"]
+    pl.DataFrame(rows, schema=cols, orient="row").write_parquet(tmp_path / "facts.parquet")
+    pl.DataFrame({"cik": ["9"] * 2, "accn": ["a2014", "a2015"], "form": ["10-Q"] * 2,
+                  "accepted": [datetime(y, 5, 5, 20, tzinfo=UTC) for y in (2014, 2015)]}
+                 ).write_parquet(tmp_path / "filings.parquet")  # fmt: skip
+    monkeypatch.setattr(_first_print.RM, "SEC", tmp_path)
+    monkeypatch.setattr(_filings6b.F, "SEC", tmp_path)
+    got = _first_print.reports().select("end", "cfo", "assets").rows()
+    assert got == [(date(2014, 3, 31), 40.0, 100.0), (date(2015, 3, 31), 50.0, 100.0)]
+    c = _filings6b._accruals()
+    assert c.select("end", "c").rows() == [(date(2015, 3, 31), pytest.approx((45 - 35) / 100))]
