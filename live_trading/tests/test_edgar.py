@@ -478,6 +478,8 @@ def test_a_gap_closes_with_the_next_good_list(server, feed):
 def test_an_empty_page_has_a_time_of_its_own_kind():
     assert edgar.made("<feed><updated>2026-12-23T11:36:5-05:00</updated></feed>") == datetime(2026, 12, 23, 16, 36, 5, tzinfo=UTC)
     assert edgar.made("<feed><updated>2026-12-23T11:06:15-05:00</updated></feed>") == datetime(2026, 12, 23, 16, 6, 15, tzinfo=UTC)
+    assert edgar.made("<feed><updated>2026-12-24T0:44:34-05:00</updated></feed>") == datetime(2026, 12, 24, 5, 44, 34, tzinfo=UTC)
+    assert edgar.made("<feed><updated>2026-12-24T9:7:5-05:00</updated></feed>") == datetime(2026, 12, 24, 14, 7, 5, tzinfo=UTC)
 
 
 # --------------------------------------------------------------------------- old and frozen lists

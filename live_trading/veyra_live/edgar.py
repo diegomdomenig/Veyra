@@ -383,9 +383,9 @@ class Listed:
 
 
 def made(atom: str) -> datetime | None:
-    """When a list page was made. An empty one has seconds of a single digit in the first ten of each minute."""
+    """When a list page was made. An empty one writes hours, minutes and seconds below ten with a single digit."""
     m = re.search(r"<updated>(.*?)</updated>", atom.partition("<entry>")[0])
-    return datetime.fromisoformat(re.sub(r":(\d)(?!\d)", r":0\1", m[1])).astimezone(UTC) if m else None
+    return datetime.fromisoformat(re.sub(r"([T:])(\d)(?!\d)", r"\g<1>0\2", m[1])).astimezone(UTC) if m else None
 
 
 def read_list(atom: str) -> list[Listed]:
