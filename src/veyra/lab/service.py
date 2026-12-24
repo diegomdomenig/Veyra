@@ -11,7 +11,9 @@ others then find them) and looks at them several times a second:
 A thread of its own, which never waits for the database, keeps ``KEEP_FREE`` GB of the PC's
 memory free (``_guard``): it tells Windows every ``TICK`` seconds how much the workers may hold
 together, so an allocation that would go over the line fails in the worker; the job goes back
-to the queue and comes again later, and nobody begins another one. When others take the memory, the largest worker is stopped.
+to the queue and comes again later, and nobody begins another one. When others take the
+memory, the largest worker is stopped; while there is too little for a job, idle workers are
+ended one after the other, all but the last, so that this one gets the room it needs.
 
 What goes wrong with one job, one start of a worker or a blocked database is logged, and the
 service goes on. A worker caps its own memory and ends itself when it has grown (``worker``).
@@ -47,6 +49,7 @@ SLACK = 0.5  # GB of a worker's memory that is reserved but never used (0.2 to 0
 TICK = 0.05  # seconds between two looks at the memory
 ROOM = 3.0  # GB a new worker needs beyond KEEP_FREE
 HOLD = 0.5  # GB below which, beyond KEEP_FREE + MARGIN, the workers begin no job
+IDLE = 60.0  # seconds without room for a job after which a worker that has none is ended
 PAUSE = 20.0  # seconds without a new worker after one was stopped for want of memory
 NO_START = 60.0  # the same after a start that Windows refused, or three workers that died in it
 POLL = 0.2
@@ -64,8 +67,13 @@ class Busy(RuntimeError):
 
 
 def _worker(path: str, setup: str, threads: int) -> None:
-    from veyra.lab import worker  # heavy: only in the new process
-
+    logging.basicConfig(filename=Path(path).parent / "worker.log", level=logging.INFO,
+                        format="%(asctime)s %(process)d %(name)s %(message)s")  # fmt: skip
+    try:
+        from veyra.lab import worker  # heavy: only in the new process
+    except Exception:  # nobody reads what a worker prints
+        log.exception("worker %d cannot load its code", os.getpid())
+        sys.exit(1)
     worker.main(path, setup, threads)
 
 
@@ -86,7 +94,7 @@ class Service:
         self.procs: list[multiprocessing.process.BaseProcess] = []
         self.paused_until, self.paused_for = 0.0, ""
         self.failures = 0  # workers in a row that died before they were ready
-        self.held: dict[int, float] = {}  # GB each worker held at the last look
+        self.held_back = 0.0  # since when the workers begin no job for want of memory, or 0
         self.short: dict[int, float] = {}  # stopped by ``_guard``: process, GB it held
         self.open: list[dict] = []  # workers that are gone and whose job is not settled yet
 
@@ -153,6 +161,7 @@ class Service:
 
     def _report(self, state: str) -> None:
         hold = self.free() < KEEP_FREE + MARGIN + HOLD
+        self.held_back = (self.held_back or time.monotonic()) if hold else 0.0
         with self.store.write():
             self.store.db.execute("UPDATE service SET seen = ?, state = ?, hold = ?",
                                   (time.time(), state, hold))  # fmt: skip
@@ -170,8 +179,7 @@ class Service:
                 # first what they hold, then what is free: growth in between makes it less
                 use = {p: memory.usage_gb(p.pid) for p in list(self.procs)}
                 free = self.free()
-                self.held = {p.pid: private for p, (private, _) in use.items()}
-                held = sum(self.held.values())
+                held = sum(private for private, _ in use.values())
                 # promised to a worker and not used yet: still counted as free
                 due = sum(max(private - used - SLACK, 0) for private, used in use.values())
                 self.pen.limit(held + max(free - due - KEEP_FREE - MARGIN, 0))
@@ -214,12 +222,10 @@ class Service:
                 continue
             self.failures += r is None or r["stage"] == "start"
             why = f"the worker died while testing it (exit code {code:#x})"
-            if code in (*SHORT, CRASH):  # tried again a few times
-                why += (
-                    ", mostly for want of memory" if code != CRASH else ", a crash in native code"
-                )
-                big = self.held.get(p.pid, 0.0) > memory.BIG
-                self._bury(p, why, only_if=-1, blame=big or code == CRASH, wait=code != CRASH)
+            if code in (*SHORT, CRASH):  # tried again a few times: nobody knows whose fault
+                crash = code == CRASH
+                why += ", a crash in native code" if crash else ", mostly for want of memory"
+                self._bury(p, why, only_if=-1, blame=True, wait=not crash)
             else:
                 self._bury(p, why)
 
@@ -265,6 +271,12 @@ class Service:
             log.error("three workers in a row died while starting: see worker.log")
             self.failures = 0
             self._pause(NO_START, "workers die while starting: see worker.log")
+        idle = [p for p in self.procs if rows.get(p.pid, {"stage": ""})["stage"] == "idle"]
+        if (self.held_back and time.monotonic() - self.held_back > IDLE
+                and len(self.procs) > 1 and idle):  # fmt: skip
+            log.info("too little memory for a job for %.0f s: an idle worker is ended", IDLE)
+            self._bury(idle[0], "the PC is short of memory", only_if=-1)
+            self.held_back = time.monotonic()  # its memory may be enough for the others
         missing = len(self.procs) < self.target
         starting = any(rows.get(p.pid, {"stage": "start"})["stage"] == "start" for p in self.procs)
         if missing and not starting:

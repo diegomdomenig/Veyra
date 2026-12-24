@@ -311,6 +311,12 @@ def verdict(r: dict) -> str:
     return "; ".join([_strength(r), *_remarks(r)])
 
 
+def pending(r: dict) -> str:
+    """The verdict while the look-ahead checks are still to come."""
+    strength = "above the luck bar" if (s := _strength(r)).startswith("clear") else s
+    return "; ".join(["look-ahead check pending", strength, *_remarks(r)])
+
+
 def _strength(r: dict) -> str:
     t, look = r["t"], r["lookahead"]
     if t is None:
@@ -363,7 +369,7 @@ def text(t: dict) -> str:
                      for k, v in r["size"].items())  # fmt: skip
     out = [
         head,
-        f"VERDICT: {r['verdict']}",
+        f"VERDICT: {t['verdict']}",
         f"window {r['window']}, neutral to {r['neutral']}{extra}; Sharpe ratios are gross unless said",
         f"Sharpe       {_f(r['sharpe'])} unsmoothed (t {_f(r['t'])}, {_f(r['ann'], '.1%')} a year);"
         f" best {_f(r['sharpe_best'])} at half-life {_f(r['halflife'], 'g')};"

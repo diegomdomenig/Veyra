@@ -8,14 +8,15 @@ changes of the environment that the scan could not see.
 
 An idea reads tables one way: ``pl.scan_parquet`` or ``pl.read_parquet`` on files under
 ``data/``. Those the look-ahead check on real data can cut at a chosen day; ``fence`` refuses
-the closed places among them and ends every table with the last session of the window
-(``LAST``), whatever file pattern was asked for. ``again`` runs the file anew for each part of
+the closed places among them, SQL and every other reader of polars, whatever name it is called
+by, and ends every table with the last session of the window (``LAST``). ``again`` runs the file anew for each part of
 a look-ahead check: a table the file keeps, in a cache or at module level, would otherwise
 come from the full data.
 
-And one idea must not change what the next one gets: ``read_only_memos`` and ``Library`` guard
-the tables and constants the library keeps in its modules, ``fence`` starts every run from the
-same random state and puts numpy's error state and the warning filters back.
+And one idea must not change what the next one gets: ``freeze`` makes arrays read-only and
+``Fixed`` lists; ``read_only_memos`` and ``Library`` guard the tables and constants the library
+keeps in its modules; ``fence`` starts every run from the same random state and puts numpy's
+error state and the warning filters back.
 
 This protects against mistakes, not against attackers: code that wants out of a Python process
 finds a way. Ideas come from our own agents.
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import functools
 import glob
 import hashlib
 import os
@@ -65,8 +67,10 @@ METHODS = {
     "save", "savez", "savez_compressed", "savetxt", "tofile", "memmap", "to_csv", "to_parquet",
     "to_pickle", "dump", "write_text", "write_bytes", "unlink", "rmtree", "mkdir", "makedirs",
     "touch", "putenv", "environ", "setflags", "seterr", "seterrcall", "set_num_threads", "seed", "set_state",
-    "Config", "set_random_seed", "enable_string_cache", "disable_string_cache",
+    "Config", "set_random_seed", "enable_string_cache", "disable_string_cache", "setfirstweekday",
+    "use_store", "evict",
 }  # fmt: skip
+RANDOM = {"default_rng", "Generator", "SeedSequence", "PCG64"}  # of numpy.random: no shared state
 COMPILERS = {"njit", "jit", "vectorize", "guvectorize", "cfunc", "stencil"}  # of numba
 CLOSED_PATH = re.compile(
     r"holdout|live_trading|data[/\\]live|cf_views|summary_(cf|is)|2022_2023|^registry$|\.env$"
@@ -81,7 +85,12 @@ CLOSED_DATA = re.compile(
     r"|research/(u\d+/)?(registry|scores|strategies|strategy1|lab)"
     r"|research/intraday/(.*/)?(ph|runs|book|judged|checked|early)([_.][^/]*)?)(/.*)?", re.I,
 )  # fmt: skip
-LATER = re.compile(r"(?<!\d)20(2[2-9]|[3-9]\d)(?!\d)")  # a year in the name of a file or folder
+# where the idea's own code may read: tables, not what evaluations and other jobs wrote
+OPEN_DATA = re.compile(
+    r"(clean|raw|universe|research/(dx_ev2|fs88|intraday|llm|news_jev|r2_edgar))(/.*)?", re.I
+)
+# a closed year in the name of a file or folder, or the file of the holdout
+LATER = re.compile(r"(?<!\d)20(2[2-9]|[3-9]\d)(?!\d)|holdout", re.I)
 
 
 # --------------------------------------------------------------------------- the file as text
@@ -99,12 +108,17 @@ def _packages(tree: ast.AST) -> dict[str, str]:
 
 
 def _reads(package: str, name: str) -> bool:
-    """Whether this function of polars or numpy reads a file in a way no check can see."""
+    """Whether this name of polars, numpy or scipy reads a file in a way no check can see (or is
+    the module behind such readers); SQL does by whatever object it is called."""
+    if name in ("sql", "SQLContext"):
+        return True
     if package == "polars":
-        return name == "deserialize" or (
-            name.startswith(("read_", "scan_")) and not name.endswith("_parquet")
+        return name in ("deserialize", "io", "plugins", "catalog") or (
+            name.startswith(("read_", "scan_")) and name not in ("read_parquet", "scan_parquet")
         )
-    return package == "numpy" and name in ("load", "loadtxt", "genfromtxt", "fromfile")
+    if package == "numpy":
+        return name in ("load", "loadtxt", "genfromtxt", "fromfile", "DataSource")
+    return package == "scipy" and name == "io"
 
 
 def _root(node: ast.AST) -> str:
@@ -158,12 +172,13 @@ def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None
             last = name.rsplit(".", 1)[-1]
             if isinstance(n, ast.ImportFrom) and _no_use(last):
                 return f"import of {name}: an idea writes nothing and changes no setting"
-            if isinstance(n, ast.ImportFrom) and _reads(name.split(".")[0], last):
+            package, *parts = name.split(".")
+            if any(_reads(package, x) for x in parts):
                 return f"import of {name}: {ONE_WAY}"
             if (isinstance(n, ast.ImportFrom) and n.module == "numpy.random"
-                    and last != "default_rng"):  # fmt: skip
-                return (f"import of {name}: it shares one random state with everybody; use "
-                        "numpy.random.default_rng(a fixed number)")  # fmt: skip
+                    and last not in RANDOM):  # fmt: skip
+                return (f"import of {name}: take random numbers from "
+                        "numpy.random.default_rng(a fixed number), which nobody else draws from")  # fmt: skip
     elif isinstance(n, ast.Call):
         f = n.func
         called = f.id if isinstance(f, ast.Name) else getattr(f, "attr", "")
@@ -250,6 +265,7 @@ class Refused(Exception):
 def private(code: str):
     """The alphas of an idea file, as long as the block runs: the file is executed as the module
     ``MODULE``, and what it registers is taken out of the library's registry again."""
+    from veyra.qa import nyse_calendar
     from veyra.research import real_leak
     from veyra.research.alphas.base import REGISTRY
 
@@ -284,6 +300,7 @@ def private(code: str):
             sys.modules[MODULE] = outer
         if uses_library(code):
             real_leak.forget()  # tables a helper keeps, which this file may have changed
+            nyse_calendar._early_array.cache_clear()  # (kept by ``forget``: no cut changes it)
 
 
 def again(a, code: str):
@@ -299,27 +316,51 @@ def again(a, code: str):
 
 def fingerprint(a, code: str) -> str:
     """Identity of a tested configuration: code, constants, neutralisation, transform. The
-    alpha's name, comments and the thesis do not count, so the same idea sent again is
-    recognised. Everything else at the top level of the file does, imports and helpers too:
-    what a compiled or cached helper does cannot be seen from the function that calls it. The
-    file's other alphas count only where the code names them, so a new variant leaves the
-    earlier ones what they were."""
+    alpha's name, that of its function, comments, docstrings and the thesis do not count, so
+    the same idea sent again is recognised. Everything else at the top level of the file does,
+    imports and helpers too: what a compiled or cached helper does cannot be seen from the
+    function that calls it. The file's other alphas count only where the code names them, so a
+    new variant leaves the earlier ones what they were."""
     from veyra.research import evaluate
 
-    if a.fn.__module__ == MODULE:
-        body = ast.parse(code).body[1:]  # without the thesis, which ``scan`` made sure of
-        rest = [n for n in body if not _is_alpha(n)]
-        named = {x.id for n in body for x in ast.walk(n) if isinstance(x, ast.Name)}
-        rest += [n for n in body if _is_alpha(n) and n.name in named]
-        text = "\n".join(ast.dump(_without_docs(n)) for n in rest)
+    if a.fn.__module__ == MODULE and isinstance(a.fn, types.FunctionType):
+        tree = _without_docs(ast.parse(code))
+        rest = [n for n in tree.body if not _is_alpha(n)]
+        named = {x.id for n in tree.body for x in ast.walk(n) if isinstance(x, ast.Name)}
+        rest += [n for n in tree.body if _is_alpha(n) and n.name in named]
+        text = "\n".join(map(ast.dump, rest))
         evaluate._MODULE_SRC[MODULE] = hashlib.sha1(text.encode()).hexdigest()
+        a = replace(a, fn=_plain(a.fn, compile(tree, FILE, "exec")))
     return evaluate.config_hash(a, evaluate.HALFLIVES)
+
+
+def _plain(fn, tree: types.CodeType):
+    """``fn`` of an idea file as ``evaluate.config_hash`` is to see it: its code as compiled
+    without docstrings (``tree``) under a name that is always the same. The file's own helpers
+    are not followed, their text counts already; what the file has of the library is."""
+    at = (fn.__code__.co_name, fn.__code__.co_firstlineno)
+    found, todo = fn.__code__, [tree]
+    while todo:
+        c = todo.pop()
+        if (c.co_name, c.co_firstlineno) == at:
+            found = c
+        todo += [x for x in c.co_consts if isinstance(x, types.CodeType)]
+    library = {
+        k: v for k, v in sorted(fn.__globals__.items())
+        if getattr(v, "__module__" if callable(v) else "__name__", None) != MODULE
+        and isinstance(v, (types.FunctionType, types.ModuleType))
+    }  # fmt: skip
+    plain = types.FunctionType(found, library, "alpha", (fn.__defaults__, library), fn.__closure__)
+    plain.__kwdefaults__, plain.__module__ = fn.__kwdefaults__, MODULE
+    plain.__qualname__ = "alpha"
+    return plain
 
 
 def _without_docs(tree: ast.AST) -> ast.AST:
     for n in ast.walk(tree):
-        if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(n):
-            n.body = n.body[1:]
+        if (isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef))
+                and ast.get_docstring(n, clean=False) is not None):  # fmt: skip
+            n.body = n.body[1:] or [ast.copy_location(ast.Pass(), n.body[0])]
     return tree
 
 
@@ -332,6 +373,14 @@ def _is_alpha(n: ast.AST) -> bool:
     return all(getattr(f, "id", getattr(f, "attr", "")) == "alpha" for f in fs)
 
 
+def said(e: BaseException) -> str:
+    """The text of an error, whatever its class does when asked for it."""
+    try:
+        return str(e)
+    except Exception:  # noqa: BLE001 - an idea's own class of errors
+        return "(an error without a readable text)"
+
+
 def where(e: BaseException, code: str) -> str:
     """The error as one line, with the line of the idea file it came from."""
     if isinstance(e, Refused):
@@ -341,12 +390,26 @@ def where(e: BaseException, code: str) -> str:
         if tb.tb_frame.f_code.co_filename == FILE:
             line = tb.tb_lineno
         tb = tb.tb_next
-    text = f"{type(e).__name__}: {' '.join(str(e).split())}"[:600]
+    text = f"{type(e).__name__}: {' '.join(said(e).split())}"[:600]
     src = code.splitlines()
     return f"{text} (line {line}: {src[line - 1].strip()[:120]})" if 0 < line <= len(src) else text
 
 
 # --------------------------------------------------------------------------- the library's memory
+
+
+def _refuse(self, *a, **kw):
+    raise TypeError("this list is read-only: change a copy of it, list(x)")
+
+
+class Fixed(list):
+    """A list every idea reads and none may change. For polars and numpy it is a list."""
+
+    append = extend = insert = remove = pop = clear = sort = reverse = _refuse
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = _refuse
+
+    def __reduce_ex__(self, protocol):  # copies are lists that may be changed
+        return list, (list(self),)
 
 
 def freeze(x, depth: int = 0) -> None:
@@ -393,7 +456,8 @@ def _library():
 
 def read_only_memos() -> None:
     """An idea that changed a table a helper keeps would change it for every later idea, and
-    on the disk when a shared input is computed from it: let it fail instead."""
+    on the disk when a shared input is computed from it: let it fail instead. The same for the
+    arrays among a module's constants."""
     made: dict[int, _Memo] = {}  # a memo two modules share stays shared
     for m, memos in _library():
         for k in memos if m.__name__.startswith("veyra.research.alphas.") else ():
@@ -401,13 +465,38 @@ def read_only_memos() -> None:
             if type(v) is dict:
                 freeze(v)
                 setattr(m, k, made.setdefault(id(v), _Memo(v)))
+        for k, v in vars(m).items():
+            if k not in memos and not k.startswith("__"):
+                freeze(v)
+
+
+def _kept(v, depth: int = 0):
+    """A copy of a container and of those in it, holding the same objects; anything else as it
+    is."""
+    if depth > 6 or type(v) not in (dict, list, set, tuple):
+        return v
+    if type(v) is dict:
+        return {k: _kept(x, depth + 1) for k, x in v.items()}
+    return type(v)(v if type(v) is set else [_kept(x, depth + 1) for x in v])
+
+
+def _same(was, now) -> bool:
+    if type(was) is not type(now) or type(was) not in (dict, list, set, tuple):
+        return was is now
+    if type(was) is set:
+        return was == now
+    if type(was) is dict:
+        if list(was) != list(now):
+            return False
+        was, now = was.values(), now.values()
+    return was is now or (len(was) == len(now) and all(map(_same, was, now)))
 
 
 class Library:
     """The functions and constant containers of the library's modules as they were."""
 
     def __init__(self):
-        self.was = self._look()
+        self.was = {k: _kept(v) for k, v in self._look().items()}
 
     def _look(self) -> dict:
         out = {}
@@ -415,17 +504,14 @@ class Library:
             for k, v in vars(m).items():
                 if k in memos or k.startswith("__"):
                     continue
-                if isinstance(v, types.FunctionType):
-                    out[m.__name__, k] = id(v)
-                elif type(v) in (dict, list, set):
-                    parts = [*v, *v.values()] if type(v) is dict else v
-                    out[m.__name__, k] = tuple(map(id, parts))
+                if isinstance(v, types.FunctionType) or type(v) in (dict, list, set, tuple):
+                    out[m.__name__, k] = v
         return out
 
     def changed(self) -> list[str]:
         """What is no longer as it was (a module loaded since then is not judged)."""
         now = self._look()
-        return [".".join(k) for k, v in self.was.items() if now.get(k) != v]
+        return [".".join(k) for k, v in self.was.items() if not _same(v, now.get(k))]
 
 
 # --------------------------------------------------------------------------- the fence
@@ -440,7 +526,8 @@ _on = 0
 _closed: tuple[str, ...] = ()
 _caches: tuple[str, ...] = ()
 _code: tuple[str, ...] = ()  # Python, its packages and ours: read by every import
-reads: dict[str, str] = {}  # what the running job read with polars: pattern -> ``stamp``
+_through = False  # ``_readers`` is at work: polars may open what it asks for
+reads: dict[str, str] = {}  # the tables behind the running job: pattern -> ``stamp``
 
 
 def _norm(path) -> str:
@@ -468,8 +555,8 @@ def _data(full: str) -> str | None:
 
 
 def _check(path, by_idea: bool) -> None:
-    """The one rule about places, for Python's own opens and for polars: no results, no later
-    years, no live data; and for the idea's own code nothing outside ``data/``."""
+    """The one rule about places, for Python's own opens and for polars: no results and no live
+    data; and for the idea's own code nothing but ``OPEN_DATA``."""
     full = _norm(path)
     rel = _data(full)
     if CLOSED_DATA.fullmatch(rel or "") or any(
@@ -478,8 +565,14 @@ def _check(path, by_idea: bool) -> None:
         raise PermissionError(f"an idea must not open {path}: results and live data are closed")
     if by_idea and rel is None:
         raise PermissionError(f"an idea must not open {path}: {ONE_WAY}")
-    if by_idea and LATER.search(rel):
-        raise PermissionError(f"an idea must not open {path}: sessions after {LAST} are closed")
+    if by_idea and not OPEN_DATA.fullmatch(rel):
+        raise PermissionError(f"an idea must not open {path}: tables are in data/clean, data/raw "
+                              "and data/universe (docs/lab/README.md)")  # fmt: skip
+
+
+def _later(file: str) -> bool:
+    """Whether a file under ``data/`` is one of the closed years."""
+    return bool(LATER.search(_data(_norm(file)) or ""))
 
 
 @contextlib.contextmanager
@@ -503,9 +596,12 @@ def _files(source: str | os.PathLike) -> list[str]:
 
 
 def stamp(source: str) -> str:
-    """The state of these files: names, sizes and times."""
+    """The state of these files: names, sizes and times. Those of closed years don't count: no
+    idea gets their rows, and the latest of them changes every day."""
     h = hashlib.sha1()
     for f in _files(source):
+        if _later(f):
+            continue
         with contextlib.suppress(OSError):
             s = os.stat(f)
             h.update(f"{f}|{s.st_size}|{s.st_mtime_ns}\n".encode())
@@ -524,7 +620,7 @@ def _note(sources: list) -> None:
 
 def _allowed(sources: list) -> list:
     """What of ``sources`` the idea may read: closed places are refused, files of later years
-    left out where a pattern takes them in."""
+    left out where a pattern or a list takes them in."""
     if not all(isinstance(x, (str, os.PathLike)) for x in sources):
         raise PermissionError(f"an idea must give the path of a file: {ONE_WAY}")
     out = []
@@ -533,8 +629,12 @@ def _allowed(sources: list) -> list:
         files = _files(x)
         for f in files:
             _check(f, by_idea=False)
-        early = [f for f in files if not LATER.search(_data(_norm(f)) or "")]
+        early = [f for f in files if not _later(f)]
         out += [x] if len(early) == len(files) else early
+    if sources and not out:
+        raise PermissionError(
+            f"an idea must not open {sources[0]}: sessions after {LAST} are closed"
+        )
     return out
 
 
@@ -561,13 +661,18 @@ def _readers(scan, read):
     in place (``real_leak`` puts its own there)."""
 
     def scan_parquet(source, *a, **kw):
+        global _through
         sources = list(source) if isinstance(source, (list, tuple)) else [source]
         _note(sources)
         if not _by_the_idea():  # one of the library's loaders
             return scan(source, *a, **kw)
         mine = _allowed(sources)
         first = _data(_norm(_files(mine[0])[0])) if mine and _files(mine[0]) else ""
-        return _until(scan(source if mine == sources else mine, *a, **kw), first)
+        through, _through = _through, True
+        try:
+            return _until(scan(source if mine == sources else mine, *a, **kw), first)
+        finally:
+            _through = through
 
     def read_parquet(source, *a, columns=None, **kw):
         if not _by_the_idea():
@@ -582,6 +687,51 @@ def _readers(scan, read):
         return lf.collect()
 
     return scan_parquet, read_parquet
+
+
+class _Door:
+    """Stands for a compiled class of polars through which its modules open files, so that a
+    reader the scan did not recognise (``getattr``, another name for ``pl``) is met too."""
+
+    def __init__(self, real):
+        self._real = real
+
+    def __getattr__(self, name):
+        f = getattr(self._real, name)
+        opens = name.startswith(("new_from_", "read_", "deserialize"))
+        return functools.partial(_open_file, f) if opens else f
+
+    def __call__(self, *a, **kw):
+        return self._real(*a, **kw)
+
+    def __instancecheck__(self, x):
+        return isinstance(x, self._real)
+
+
+def _open_file(f, /, *a, **kw):
+    given = [*a[:2], *(kw[k] for k in ("source", "sources", "path", "paths") if k in kw)]
+    given = [y for x in given for y in (x if isinstance(x, (list, tuple)) else [x])]
+    if (any(isinstance(x, (str, os.PathLike)) for x in given)
+            and not _through and _by_the_idea()):  # fmt: skip
+        raise PermissionError(f"an idea must not open {given[0]}: {ONE_WAY}")
+    return f(*a, **kw)
+
+
+def _doors() -> list[tuple[object, str, object]]:
+    """(object, name, replacement) for polars' ways to a file that go past ``_readers``."""
+    import polars as pl
+
+    out = [(m, k, _Door(vars(m)[k])) for name, m in list(sys.modules.items())
+           if name == "polars._plr" or name.startswith("polars.io.")
+           for k in ("PyLazyFrame", "PyDataFrame") if k in vars(m)]  # fmt: skip
+    execute = pl.SQLContext.execute
+
+    def no_sql(self, *a, **kw):
+        if _by_the_idea():
+            raise PermissionError(f"an idea must not use SQL: {ONE_WAY}")
+        return execute(self, *a, **kw)
+
+    return [*out, (pl.SQLContext, "execute", no_sql)]
 
 
 def _hook(event: str, args: tuple) -> None:
@@ -654,13 +804,17 @@ def fence():
     bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
     np.random.seed(0)
     pl.set_random_seed(0)
-    old = pl.scan_parquet, pl.read_parquet
-    pl.scan_parquet, pl.read_parquet = _readers(*old)
+    readers = _readers(pl.scan_parquet, pl.read_parquet)
+    new = [(pl, "scan_parquet", readers[0]), (pl, "read_parquet", readers[1]), *_doors()]
+    old = [(x, k, vars(x)[k]) for x, k, _ in new]
+    for x, k, v in new:
+        setattr(x, k, v)
     _on += 1
     try:
         with quiet():
             yield
     finally:
         _on -= 1
-        pl.scan_parquet, pl.read_parquet = old
+        for x, k, v in old:
+            setattr(x, k, v)
         sys.dont_write_bytecode = bytecode

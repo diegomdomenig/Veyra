@@ -313,7 +313,7 @@ class Store:
             return
         r = json.loads(self.row("SELECT result FROM tests WHERE id = ?", test)["result"])
         r["lookahead"]["stopped"] = clean(why)
-        self.db.execute("UPDATE tests SET result = ? WHERE id = ?", (json.dumps(r), test))
+        self._judged(test, r)
         self._tested(j["id"], name, test, check=False)
 
     def abandon(self, job: int, why: str) -> None:
@@ -396,11 +396,15 @@ class Store:
 
     def update_result(self, test: int, result: dict) -> None:
         """Replace the result of a test once its look-ahead checks are done."""
-        v = result["verdict"]
         with self.write():
-            self.db.execute("UPDATE tests SET result = ?, verdict = ? WHERE id = ?",
-                            (json.dumps(result), v, test))  # fmt: skip
-            self.db.execute("UPDATE words SET verdict = ? WHERE rowid = ?", (v, test))
+            self._judged(test, result)
+
+    def _judged(self, test: int, result: dict) -> None:
+        """No check is pending any more: the verdict is that of the result."""
+        v = result["verdict"]
+        self.db.execute("UPDATE tests SET result = ?, verdict = ? WHERE id = ?",
+                        (json.dumps(result), v, test))  # fmt: skip
+        self.db.execute("UPDATE words SET verdict = ? WHERE rowid = ?", (v, test))
 
     def pnl(self, days, after: int = 0, limit: int = 1000) -> tuple[list[int], object]:
         """(tests, matrix): the daily gross P&L (float32, one row per test, no smoothing) of
@@ -484,7 +488,7 @@ class Store:
         configuration, without those whose look-ahead check found something."""
         return self.rows(
             f"SELECT {LINE} FROM tests t WHERE t.id IN (SELECT MAX(id) FROM tests "
-            "WHERE status = 'ok' GROUP BY config) AND t.verdict NOT LIKE 'look-ahead%' "
+            "WHERE status = 'ok' GROUP BY config) AND t.verdict NOT LIKE 'look-ahead suspected%' "
             "AND (? = '' OR t.family = ? COLLATE NOCASE) AND instr(lower(t.data), lower(?)) > 0 "
             "ORDER BY t.sharpe DESC LIMIT ?", family, family, data, limit,
         )  # fmt: skip

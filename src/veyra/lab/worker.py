@@ -8,8 +8,9 @@ so an idea whose check runs out of time keeps its numbers.
 
 One idea must not change what the next one reads:
 
-- the panel is a read-only memory map, and ``LabCtx`` makes every array read-only as it is
-  cached, so writing into an input fails inside the idea that tried;
+- the panel is a read-only memory map with lists that refuse changes (``guard.Fixed``), and
+  ``LabCtx`` makes every array read-only as it is cached, so writing into an input fails
+  inside the idea that tried;
 - the keys an idea gives to ``ctx.get`` are its own (prefix ``idea:``): they never reach the
   disk cache, cannot shadow a shared array and are dropped after the job;
 - what it registers and imports goes with its private module (``guard.private``);
@@ -19,18 +20,20 @@ One idea must not change what the next one reads:
 
 The worker tells the supervisor its stage through the database; time limits, crashes and the
 PC's memory are the supervisor's business (``service``). It ends when told to stop, when it
-holds more than ``RECYCLE`` GB after a job, and when something failed that is not the idea's
-fault (``innocent``): the job then goes back to the queue. Windows ends it with the supervisor.
+holds more than ``RECYCLE`` GB after a job, when the tables behind the arrays it holds were
+built again (``Worker.stale``), and when something failed that is not the idea's fault
+(``innocent``): the job then goes back to the queue. Windows ends it with the supervisor.
 """
 
 from __future__ import annotations
 
 import contextlib
+import difflib
 import importlib
 import json
 import logging
-import math
 import os
+import re
 import signal
 import sqlite3
 import sys
@@ -43,8 +46,19 @@ from veyra import config
 from veyra.lab import answer, guard, memory
 from veyra.lab.guard import freeze
 from veyra.lab.store import Store
-from veyra.research import costs, evaluate, fast_eval, leak, ops, panel, real_leak
-from veyra.research.alphas.base import REGISTRY, Alpha, Ctx, get
+from veyra.research import (
+    costs,
+    evaluate,
+    fast_eval,
+    fund,
+    leak,
+    ops,
+    panel,
+    real_leak,
+    snapshot,
+    sources,
+)
+from veyra.research.alphas.base import REGISTRY, Alpha, Ctx
 
 log = logging.getLogger("veyra.lab.worker")
 
@@ -55,7 +69,14 @@ TRIM = 1.8  # GB above which the shared arrays in memory are dropped too
 RECYCLE = 3.0  # GB above which the worker ends after a job and a new one takes its place
 REFRESH = 900.0  # seconds between two looks at the library's stored P&L
 POLL = 0.1
-NO_MEMORY = (8, 14, 1450, 1455)  # Windows errors: no memory, no resources, page file too small
+LOOK = 10.0  # seconds between two looks at the tables behind the arrays the worker holds
+# How an allocation that failed shows in a message: Python and numpy, Windows (no memory, no
+# resources, page file too small; polars calls it "os error"), native code
+NO_MEMORY = re.compile(
+    r"MemoryError|Unable to allocate|memory allocation of|out of memory"
+    r"|(WinError|os error) (8|14|1450|1455)\b", re.I,
+)  # fmt: skip
+UNITS = {"bytes": 0, "KiB": 1, "MiB": 2, "GiB": 3, "TiB": 4, "PiB": 5, "EiB": 6}
 
 
 def innocent(e: BaseException, held: float) -> bool:
@@ -64,19 +85,50 @@ def innocent(e: BaseException, held: float) -> bool:
     short of memory."""
     if isinstance(e, sqlite3.OperationalError):
         return True
-    if isinstance(e, OSError):
-        return getattr(e, "winerror", None) in NO_MEMORY
-    return isinstance(e, MemoryError) and held + _asked(e) < CAP
+    return no_memory(e) and held + _asked(e) < CAP
+
+
+def no_memory(e: BaseException | None) -> bool:
+    """Whether an allocation failed, here or in what this error came from."""
+    seen = set()
+    while e is not None and id(e) not in seen:
+        if isinstance(e, MemoryError) or NO_MEMORY.search(guard.said(e)):
+            return True
+        seen.add(id(e))
+        e = e.__cause__ or e.__context__
+    return False
 
 
 def _asked(e: BaseException) -> float:
     """GB of the allocation that failed; 0 when the error doesn't say (numpy's does)."""
-    dtype = getattr(e, "dtype", None)
-    return math.prod(e.shape) * dtype.itemsize / memory.GB if dtype is not None else 0.0
+    m = re.search(rf"allocate ([\d.]+) ({'|'.join(UNITS)})", guard.said(e))
+    return float(m[1]) * 1024 ** (UNITS[m[2]] - 3) if m else 0.0
+
+
+def named(alpha: str) -> Alpha:
+    """An alpha of the library, for a job that asks for it by name."""
+    if alpha not in REGISTRY:
+        near = difflib.get_close_matches(alpha, REGISTRY, 3)
+        hint = f"; close to it: {', '.join(near)}" if near else ""
+        raise guard.Refused(f"the library has no alpha {alpha!r}{hint} (veyra lab search finds "
+                            "names)")  # fmt: skip
+    return REGISTRY[alpha]
+
+
+def tables() -> tuple[list[str], list[str]]:
+    """The files behind the arrays that come ready made, so that no read of an idea shows them:
+    those of every answer (fundamentals and the 15:30 snapshot; positions are neutral to size),
+    and those of what the library's helpers keep on the disk."""
+    built = panel.research_dir()  # (the panel's own file: ``evaluate.current_panel``)
+    own = [f for f in fund._sources() if not f.is_relative_to(built)] + snapshot.features_paths()
+    return [str(f) for f in own], [str(config.DATA_DIR / q) for q in sources.research_inputs()]
 
 
 class LabCtx(Ctx):
     """The shared context, protected from the ideas that read it."""
+
+    # state of ``tables`` when the worker started, by file or pattern; none on made-up data
+    stamps: tuple[dict[str, str], dict[str, str]] = ({}, {})
 
     def get(self, key, fn, double=False):
         if sys._getframe(1).f_globals.get("__name__") == guard.MODULE:  # an idea's own: memory only
@@ -104,8 +156,10 @@ def real_engine(threads: int) -> fast_eval.Engine:
     unwatched. The lab watches the PC's free memory itself and gives way first: below 2 GB
     free the supervisor stops workers, so a library run beside it is never starved, and a
     service that runs for days would otherwise keep half of the two slots."""
+    stamps = tuple({f: guard.stamp(f) for f in files} for files in tables())
     p = panel.cached()
     ctx = LabCtx(p, start_row=max(p.index(panel.IS_START) - WARMUP, 0), persist=True)
+    ctx.stamps = stamps
     with contextlib.suppress(ImportError):
         from veyra.research import shared_inputs
 
@@ -128,6 +182,9 @@ class Worker:
         self.pid = os.getpid()
         self.ending = ""  # why the worker ends after this job
         freeze(vars(self.p))
+        for k, v in list(vars(self.p).items()):
+            if type(v) is list:  # ``ids`` and ``cik``
+                setattr(self.p, k, guard.Fixed(v))
         warm = Alpha("lab_warm", "", "", "", lambda p, c: -ops.delay(c.lr, 1))
         engine.evaluate(warm, two_way=True)  # compiled loops, styles, factors, tickers
         self.keep = self.ctx.cached_keys()
@@ -135,6 +192,7 @@ class Worker:
         self.known = answer.Known(evaluate.REGISTRY_DIR / "pnl" / WINDOW, store, engine.dates)
         self.looked = 0.0
         self.refresh()
+        self.data, self.looked_at_data = None, 0.0
         guard.read_only_memos()
         self.library = guard.Library()
 
@@ -162,6 +220,9 @@ class Worker:
             service = self.store.row("SELECT stop, hold FROM service") or {"stop": 0, "hold": 0}
             if service["stop"]:
                 return
+            if self.stale():
+                log.info("worker %d ends: the data were built again", self.pid)
+                return
             job = None if service["hold"] else self.store.claim(self.pid)
             if job is None:
                 time.sleep(POLL)
@@ -178,6 +239,17 @@ class Worker:
                 return
             self.refresh()
 
+    def stale(self) -> bool:
+        """Whether the panel, or a table behind the arrays held in memory, was built again since
+        the worker started, and is finished: nothing changed between the last two looks."""
+        stamps = self.ctx.stamps[0] | self.ctx.stamps[1]
+        if not stamps or time.monotonic() - self.looked_at_data < LOOK:
+            return False
+        self.looked_at_data = time.monotonic()
+        before = self.data
+        self.data = panel.cache_path().stem, {f: guard.stamp(f) for f in stamps}
+        return self.data == before != (evaluate.current_panel(), stamps)
+
     def trim(self) -> None:
         """Forget the shared arrays when they have grown (or were built here, not mapped):
         they come back from the disk when an idea asks."""
@@ -191,7 +263,7 @@ class Worker:
         guard.reads.clear()
         try:
             if job["alpha"]:
-                self._alphas(job, [get(job["alpha"])], "")
+                self._alphas(job, [named(job["alpha"])], "")
             else:
                 code = self.store.row("SELECT code FROM ideas WHERE id = ?", job["idea"])["code"]
                 with guard.private(code) as alphas:
@@ -241,14 +313,12 @@ class Worker:
         stamp = evaluate.current_panel()
         conf = guard.fingerprint(a, code)
         old = self.store.known(conf, stamp)
-        if old and any(
-            guard.stamp(x) != was
-            for x, was in (self.store.test(old)["result"].get("read") or {}).items()
-        ):
+        r = self.store.test(old)["result"] if old else None
+        checked = bool(r) and r["lookahead"]["synthetic"] != answer.UNCHECKED
+        if old and any(guard.stamp(x) != was for x, was in (r.get("read") or {}).items()):
             log.info("%s: tested before (#%d), but its files changed since", a.name, old)
             old = None
         if old and not job["again"]:
-            r = self.store.test(old)["result"]
             look = r["lookahead"]
             to_do = look["synthetic"] == answer.UNCHECKED and (job["leak"] or "stopped" not in look)
             to_do = to_do and (job["leak"] or abs(r["t"] or 0) >= answer.WEAK_T)
@@ -281,19 +351,22 @@ class Worker:
         }
         count["ideas"] += not library and not self._counted(conf)
         r = answer.result(ev, near, count, eng.factors, names)
-        r["read"] = dict(guard.reads)
+        ready, helpers = self.ctx.stamps
+        r["read"] = guard.reads | ready | (helpers if library or guard.uses_library(code) else {})
         r["seconds"] = {"score": round(t1 - t0, 2), "evaluate": round(t2 - t1, 2),
                         "compare": round(time.monotonic() - t2, 2)}  # fmt: skip
+        # (tested again, an idea that was checked keeps having its answer)
+        check = bool(job["leak"]) or checked or abs(r["t"] or 0) >= answer.WEAK_T
         thesis, data = (a.description, "") if library else guard.describe(code)
         row = {
             "job": job["id"], "idea": job["idea"], "author": job["author"], "name": a.name,
             "source": "library" if library else "lab", "family": a.family, "data": data,
             "thesis": thesis if library else f"{a.description}\n{thesis}",
-            "status": "ok", "config": conf, "panel": stamp, "verdict": r["verdict"],
+            "status": "ok", "config": conf, "panel": stamp,
+            "verdict": answer.pending(r) if check else r["verdict"],
             "sharpe": r["sharpe"], "t": r["t"], "sharpe_best": r["sharpe_best"],
             "result": json.dumps(r),
         }  # fmt: skip
-        check = bool(job["leak"]) or abs(r["t"] or 0) >= answer.WEAK_T
         best = ev.pnl[f"gross_h{r['halflife']:g}"].to_numpy()
         return self.store.add_test(row, eng.dates, g, best, check), r if check else None
 
@@ -342,19 +415,18 @@ class Worker:
 
     def _ran(self, found: list[str]) -> list[str]:
         """What a check found; but a check that got no memory did not take place."""
-        short = MemoryError(next((m for m in found if "error: MemoryError" in m), ""))
-        if short.args[0] and self.innocent(short):
-            raise short
+        for m in found:
+            if "error:" in m and NO_MEMORY.search(m) and self.innocent(short := MemoryError(m)):
+                raise short
         return found
 
 
 def main(path: str, setup: str, threads: int) -> None:
-    """The process: ``setup`` ("module:function") builds the engine."""
+    """The process: ``setup`` ("module:function") builds the engine. Its log is set up by
+    ``service._worker``, before the import of this module can fail."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C in the console: the supervisor stops us
     memory.cap(CAP)
     store = Store(path)
-    logging.basicConfig(filename=store.path.parent / "worker.log", level=logging.INFO,
-                        format="%(asctime)s %(process)d %(name)s %(message)s")  # fmt: skip
     if config.HOLDOUT_OPEN:
         raise PermissionError("the lab never runs with the holdout open")
     mod, fn = setup.split(":")
