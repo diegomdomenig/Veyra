@@ -25,10 +25,11 @@ day, so every event is known from the session after its date:
   (``date_basis = 'last_update_bound'``). Use ``primary_completion_date`` (ACTUAL) for the
   economic timing and ``known`` for tradability.
 - Everything else in the record (phase, conditions, enrollment, sponsor names) is the
-  *current* version: sponsors renamed after an acquisition (a Celgene trial now under
-  "Bristol-Myers Squibb") map to the current name's company at each event date, which can
-  attribute a pre-merger trial to the acquirer. The alias windows in ``sponsors`` fix the
-  common cases where the old name was kept.
+  *current* version. Trials of a company bought later show the buyer (Medivation's, Pfizer).
+  Where the study's own id proves whose it was, ``trial_owners`` maps the lead sponsor by the
+  name of the event's date; where the old name was kept, alone or before "a subsidiary of",
+  ``sponsors`` does. The rest, and every collaborator, count for the present name's company
+  before the deal too (``trial_owners.unknown_owners`` counts what looks like it).
 
 **Clean tables** in ``data/clean/alt/trials/``: ``studies.parquet`` (one row per study,
 latest snapshot), ``study_sponsors.parquet`` (study x industry sponsor role x security, mapped
@@ -53,6 +54,7 @@ from veyra.alt.sponsors import (
     known_after,
     read_json_gz,
 )
+from veyra.alt.trial_owners import names_then
 from veyra.ingest.atomic import write_json_gz
 from veyra.ingest.storage import write_parquet_atomic
 
@@ -284,6 +286,21 @@ def sponsors_long(studies: pl.DataFrame) -> pl.DataFrame:
     return pl.concat([lead, col]).drop_nulls("sponsor").unique()
 
 
+def _map_then(matcher, sp: pl.DataFrame, studies: pl.DataFrame, day: str) -> pl.DataFrame:
+    """``matcher.map_events`` of ``sponsors_long`` rows on the date ``day``, the lead sponsor by
+    the name it had then where the study's own id shows that it was bought with its company
+    (``trial_owners``; the study id is the lead's, so collaborators keep their name). ``sponsor``
+    itself stays as the register shows it."""
+    x = sp.join(studies.select("nct_id", "org_study_id"), on="nct_id", how="left")
+    x = names_then(x, "sponsor", "org_study_id", day).with_columns(
+        pl.when(pl.col("role") == "lead")
+        .then("sponsor_then")
+        .otherwise("sponsor")
+        .alias("sponsor_then")
+    )
+    return matcher.map_events(x, "sponsor_then", day).drop("sponsor_then", "org_study_id")
+
+
 def events(studies: pl.DataFrame) -> pl.DataFrame:
     """Dated trial events (see module docstring): nct_id, event, event_date, date_basis."""
     s = studies
@@ -358,16 +375,14 @@ def build(matcher: Matcher | None = None) -> dict[str, pl.DataFrame]:
     studies = read_snapshot(snaps[-1])
     matcher = matcher or Matcher.load()
     sp = sponsors_long(studies).join(studies.select("nct_id", "first_post_date"), on="nct_id")
-    sp = matcher.map_events(sp, "sponsor", "first_post_date")
+    sp = _map_then(matcher, sp, studies, "first_post_date")
     ev = events(studies)
     for a, b in zip(snaps[:-1], snaps[1:], strict=False):
         ev = pl.concat([ev, snapshot_changes(read_snapshot(a), read_snapshot(b))])
     ev = ev.with_columns(known_after("event_date").alias("known"))
     # map each event through every industry sponsor of the study at the event date
     evs = ev.join(sponsors_long(studies), on="nct_id")
-    evs = matcher.map_events(evs, "sponsor", "event_date").filter(
-        pl.col("security_id").is_not_null()
-    )
+    evs = _map_then(matcher, evs, studies, "event_date").filter(pl.col("security_id").is_not_null())
     evs = evs.join(
         studies.select(
             "nct_id",

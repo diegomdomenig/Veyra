@@ -197,6 +197,15 @@ Rebuild these, or re-key them with `identity.remap_ids`, before using them:
 - intraday event tables and features
 - the dashboard catalog
 
+Health tables, names to securities (2026-12-24). They read the universe (members and their names), `security_master.parquet`, `ticker_map.parquet`, `sec/security_ciks.parquet` and the cached EDGAR company names, so build them after steps 4 and 5 and again whenever one of these changes, even by one member month:
+
+1. `veyra health build` does all of it in the right order: FDA, trials, patents, then the patent classes. By hand: `alt.fda.build()`, `alt.trials.build()`, `alt.patents.build()`, `alt.patent_classes.build(convert=False)` (`convert=True` only after a new PatentsView download). The first two are small and in any order; patents and the classes need about 13 GB free (peaks of 9 and 11 GB), one at a time.
+2. The patent classes always follow the patents: `firm_cpc` and `firm_citation_links` are joined to `patent_firms`.
+3. More mapped patents mean another scan of the citation file (`raw/alt/patents/derived`: `citations_to_mapped.parquet` and `cited_universe.parquet`, about 10 GB of temporary disk). Copy the two with the clean tables.
+4. Copy together: `clean/alt/fda`, `clean/alt/trials`, and of the patents `patent_firms`, `weekly`, `firm_cpc`, `firm_citation_links` and the two derived files. Tables of two builds do not fit each other.
+5. Run `tests/test_matcher_names_in_time.py` with the new data in place: it asks every member for its own name of the date. A new member whose name cannot lead back to it needs an alias in `alt/sponsors.py`, or an entry with its reason in the test's `NOT_ITSELF`.
+6. A new trials download: look at `alt.trial_owners.unknown_owners` for companies bought since, whose studies now show the buyer, and add rows to `OWNERS`. New deals also need dated rows in `sponsors.ALIASES`.
+
 Any research cache keyed by security_id or built on the old universe is stale. dx, rx and ix caches handle this themselves (their keys follow the tables, the identity files and the code). Research-round tables under `data/research` do not: `intraday/r2_earnings/{paths,analyst_articles}.parquet` and `llm/units/*.parquet` must be rebuilt (or re-keyed) by hand, and must reach 2023-12-31 for `cf`.
 
 Finish with the stale-id check over all of `data/clean` and `data/research`: no file may hold an id missing from the security master.
