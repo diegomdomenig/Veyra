@@ -204,6 +204,24 @@ def test_the_program_waits_for_the_file(monkeypatch):
     assert B.build(DAY, soon - timedelta(hours=1))[0]["share"] == "FAILED: not yet" and len(tries) == 1
 
 
+def test_a_part_that_waits_keeps_no_other_waiting(monkeypatch):
+    B.N._write(NAMES, B.N.norms_path(DAY))
+    done = []
+
+    def listed(*_):
+        done.append("listed")
+        if done.count("listed") < 3:
+            raise B.NotThere("not yet")
+        return "late"
+
+    monkeypatch.setattr(B, "listed", listed)
+    monkeypatch.setattr(B, "share", lambda *_: done.append("share") or "well")
+    monkeypatch.setattr(B.time, "sleep", lambda _: done.append("sleep"))
+    said, good = B.build(DAY, datetime.now(NY) + timedelta(minutes=5))
+    assert said == {"listed": "late", "share": "well"} and good
+    assert done == ["listed", "share", "sleep", "listed", "sleep", "listed"]
+
+
 def test_a_closure_nobody_planned_is_no_session():
     assert date(2026, 3, 10) in B.sessions(DAY) and DAY not in B.sessions(DAY)
     f = B.N.norms_path(DAY).with_suffix(".json")

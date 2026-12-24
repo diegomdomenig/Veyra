@@ -203,24 +203,26 @@ def sessions(session: date) -> list[date]:
 
 
 def build(session: date, until: datetime) -> tuple[dict[str, str], bool]:
-    """What was made, and whether all is there. A file that is not published yet is waited for."""
+    """What was made, and whether all is there. A file that is not published yet is waited for, and keeps no other part waiting:
+    the days of ``share`` take long, and Nasdaq's list may come late."""
     x = pl.read_parquet(N.norms_path(session), columns=["security_id", "ticker", "rank"])
     names, days, said, good = x.filter(pl.col("rank") >= 0), sessions(session), {}, True
     parts: dict[str, Callable] = {"listed": listed, "share": share}
-    for name, make in parts.items():
-        while True:
+    while parts:
+        for name, make in list(parts.items()):
             try:
                 said[name] = make(session, names, days)
             except NotThere as e:
                 if datetime.now(NY) < until:
                     log.warning("%s; again in %d minutes", e, AGAIN // 60)
-                    time.sleep(AGAIN)
                     continue
                 said[name], good = f"FAILED: {e}", False
             except Exception as e:  # noqa: BLE001 - the other part is made all the same
                 log.exception(name)
                 said[name], good = f"FAILED: {type(e).__name__}: {e}", False
-            break
+            del parts[name]
+        if parts:
+            time.sleep(AGAIN)
     return said, good
 
 
