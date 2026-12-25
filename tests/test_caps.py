@@ -124,6 +124,35 @@ def test_one_class_typed_wrong_leaves_the_last_sum():
     _, c, old = _run(classes=(v, s, [counts]), shares=29 * M)
     assert c[5:60] == pytest.approx(29 * M) and c[120:] == pytest.approx(28.5 * M)
     assert np.isnan(c[60:120]).all() and old[60:120] == pytest.approx(29 * M)
+    # William Lyon, August 2019: beside such a page the total on the cover stays, though a class
+    # once had as many shares
+    r, _, _ = _run([(62, 20 * M)], classes=(v, s, [counts]), shares=20 * M)
+    assert (r[62:120] == 20 * M).all()
+
+
+@pytest.mark.parametrize(
+    ("now", "wrong"),
+    [
+        ([9.04, 432.2], True),  # Triple-S: one class
+        ([33.0, 4817.4], True),  # William Lyon: the small class becomes the large one
+        ([33000.0, 4830.0], True),  # Casella: both
+        ([33.2, 4.9], False),
+        ([80.0, 4.8], False),  # an offering
+        ([33.0, 120.0], False),  # Ares, Landcadia: a merger paid in the other class
+        ([90.0, 60.0], False),  # a merger
+        ([33.0, 4.8, 900.0], False),  # a new class
+    ],
+)
+def test_misprinted_class_pages(now, wrong):
+    before = [9.04, 19.5] if now[0] == 9.04 else [33.0, 4.8]
+    assert C._misprint([x * M for x in now], [x * M for x in before]) is wrong
+
+
+def test_the_page_after_a_misprint_is_good_and_a_misprint_repeated_is_right():
+    a, b = [9 * M, 20 * M], [9 * M, 432 * M]
+    assert C._good_pages({5: a, 60: b, 120: a}) == [5, 120]
+    assert C._good_pages({5: a, 60: b, 120: b, 180: b}) == [5, 120, 180]
+    assert C._good_pages({5: a}) == [5] and C._good_pages({}) == []
 
 
 # ------------------------------------------------------------------ splits

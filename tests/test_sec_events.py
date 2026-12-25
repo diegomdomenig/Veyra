@@ -227,6 +227,15 @@ def test_ipo_rows_are_not_known_before_the_prospectus(accepted, known):
     assert got == {"ipo": known, "lockup_expiry": known}
 
 
+def test_of_two_prospectuses_of_a_day_the_first_accepted_is_taken():
+    t = [datetime(2019, 5, 10, h, tzinfo=UTC) for h in (15, 13, 14)]
+    rows = pl.DataFrame({"cik": ["9"] * 3, "accn": ["a", "b", "c"], "form": ["424B4"] * 3,
+                         "filed": [date(2019, 5, 10)] * 3, "accepted": t})  # fmt: skip
+    smap = pl.DataFrame({"security_id": ["UBER@2019-05-10"], "issuer_cik": ["9"]})
+    first = pl.DataFrame({"security_id": ["UBER@2019-05-10"], "first_date": [date(2019, 5, 10)]})
+    assert ev.ipos(rows, smap, first)["pricing_accn"].to_list() == ["b"]
+
+
 def test_note_programs():
     idx = pl.DataFrame(
         {

@@ -846,22 +846,23 @@ def ipos(rows: pl.DataFrame, smap: pl.DataFrame, first: pl.DataFrame,
     r = rows.select("cik", "accn", "form", "filed", "accepted")
     j = sec.join(r, on="cik", how="inner")
     lag = (pl.col("filed") - pl.col("first_date")).dt.total_days()
+    order = ["filed", "accepted", "accn"]  # of two prospectuses of one day the first accepted
     pricing = (
         j.filter(pl.col("form").is_in(PRICING_FORMS) & lag.is_between(-7, 3))
-        .sort("filed").unique("security_id", keep="first")
+        .sort(order).unique("security_id", keep="first")
         .select("security_id", pl.col("accn").alias("pricing_accn"),
                 pl.col("cik").alias("pricing_cik"), pl.col("filed").alias("pricing_filed"),
                 pl.col("accepted").alias("pricing_accepted"))
     )  # fmt: skip
     reg = (
         j.filter(pl.col("form").is_in(REG_FORMS) & lag.is_between(-3 * 365, 0))
-        .sort("filed").unique("security_id", keep="first")
+        .sort(order).unique("security_id", keep="first")
         .select("security_id", pl.col("accn").alias("reg_accn"), pl.col("cik").alias("reg_cik"),
                 pl.col("filed").alias("reg_filed"), pl.col("accepted").alias("reg_accepted"))
     )  # fmt: skip
     spin = (
         j.filter(pl.col("form").str.starts_with("10-12") & lag.is_between(-2 * 365, 0))
-        .sort("filed").unique("security_id", keep="first")
+        .sort(order).unique("security_id", keep="first")
         .select("security_id", pl.col("accn").alias("form10_accn"),
                 pl.col("filed").alias("form10_filed"))
     )  # fmt: skip

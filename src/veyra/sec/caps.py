@@ -34,7 +34,7 @@ split is carried through it, when the other counts of its report are in the new 
 
 Where every count of the latest reports is refused, the last credible one is used, for up to
 ``CARRY_DAYS`` after it became known, and only if the refused ones look mistyped against it
-(``_mistyped``, ``_one_jumped``); else the reports are judged without it.
+(``_mistyped``, ``_misprint``); else the reports are judged without it.
 
 The verdict holds until the next count: nothing that is known later enters it.
 """
@@ -114,13 +114,35 @@ def _mistyped(gap: float) -> bool:
     return gap >= math.log(90) or (n >= 1 and abs(gap - n * math.log(10)) <= 0.15)
 
 
-def _one_jumped(now: list[float], before: list[float]) -> bool:
-    """Whether one class's count is over ``FAR`` times off the cover page before while the others
-    are as they were (Triple-S, March 2012: 432 million class B shares for 19 million)."""
-    if len(now) != len(before):
+def _misprint(now: list[float], before: list[float]) -> bool:
+    """Whether a cover page has a mistyped class, against the page before: the sum is over ``FAR``
+    times off, by one class while the others are as they were (Triple-S, March 2012: 432 million class B shares
+    for 19 million), or by every class that changed being 90 times off and more (Casella, August 2019: all
+    in thousands of the unit)."""
+    if len(now) != len(before) or abs(math.log(sum(now) / sum(before))) <= math.log(FAR):
         return False
-    d = sorted(abs(math.log(a / b)) for a, b in zip(sorted(now), sorted(before), strict=True))
-    return d[-1] > math.log(FAR) and d[-2] <= 0.05
+    old, left = sorted(math.log(x) for x in before), []
+    for x in sorted(math.log(x) for x in now):
+        y = min(old, key=lambda y: abs(x - y), default=math.inf)
+        if abs(x - y) <= 0.05:
+            old.remove(y)
+        else:
+            left.append(x)
+    gaps = [abs(x - y) for x, y in zip(left, old, strict=True)]
+    return bool(gaps) and (len(gaps) == 1 < len(now) or min(gaps) >= math.log(90))
+
+
+def _good_pages(filed: dict[int, list[float]]) -> list[int]:
+    """The rows of the cover pages without a mistyped class, each against the last good one
+    before it; a second page in a row with the same counts shows that they are right."""
+    good: list[int] = []
+    prev = None
+    for r in sorted(filed):
+        bad = bool(good) and _misprint(filed[r], filed[good[-1]])
+        if not bad or (prev != good[-1] and not _misprint(filed[r], filed[prev])):
+            good.append(r)
+        prev = r
+    return good
 
 
 def judge(counts: dict[int, float], turnover_base: float, single: list[float] | None = None,
@@ -133,7 +155,7 @@ def judge(counts: dict[int, float], turnover_base: float, single: list[float] | 
     turnover. ``single``: the log counts of the classes on the cover pages of the last
     ``CLASS_DAYS``, ``total`` the sum on the last of them. ``last_is_total``: the carried count is a sum over
     classes. ``price_move``: log change of the price since the carried count, splits taken out.
-    ``slip``: one class of the last cover page jumped alone (``_one_jumped``)."""
+    ``slip``: the last cover page has a mistyped class (``_misprint``)."""
     agree, far = math.log(AGREE), math.log(FAR)
     known = counts
     if single:
@@ -217,7 +239,7 @@ def _line(j, day, close, base, priced, held, counts, x, dv, filed, out: Settled)
         has = np.isfinite(v)
         new[1:] |= (s[1:] != s[:-1]) | (has[1:] != has[:-1])
     rows = np.flatnonzero(new)
-    covers = sorted(filed)
+    covers, good = sorted(filed), _good_pages(filed)
     last: tuple[float, int, int] | None = None  # last credible: log count, row, kind
     seen: dict[int, int] = {}  # the row each kind's count is from
     before: dict[int, float] = {}  # the credible count when it was reported
@@ -264,14 +286,15 @@ def _line(j, day, close, base, priced, held, counts, x, dv, filed, out: Settled)
                     abs(y - fixed) <= SPLIT_TOL for y in (known[CARRIED], *(rest or [np.inf]))
                 ):
                     known[COVER] = fixed
-        f = covers[i - 1] if (i := bisect.bisect_right(covers, t)) else None
-        single, total, slip = [], 0.0, False
+        i = bisect.bisect_right(good, t)
+        f = good[i - 1] if i else None  # a page with a mistyped class says nothing of the others
+        slip = f is not None and covers[bisect.bisect_right(covers, t) - 1] != f
+        single, total = [], 0.0
         if f is not None and day[t] - day[f] <= CARRY_DAYS:
             total = math.log(sum(filed[f])) + float(ls[t] - ls[f])
             # an old class count can stay in the balance sheet (Triple-S, March 2014)
             single = [math.log(c) + float(ls[t] - ls[g])
-                      for g in covers[:i] if day[t] - day[g] <= CLASS_DAYS for c in filed[g]]  # fmt: skip
-            slip = i > 1 and _one_jumped(filed[f], filed[covers[i - 2]])
+                      for g in good[:i] if day[t] - day[g] <= CLASS_DAYS for c in filed[g]]  # fmt: skip
             if CLASSES in known and x[CLASSES][1][t] == f:
                 total = known[CLASSES]  # each class at its own price
         move = 0.0
