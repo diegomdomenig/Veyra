@@ -1332,9 +1332,16 @@ def build(figi: bool = True, ids: list[str] | None = None) -> dict:
     iv = text_intervals(cmap, pl.read_parquet(h13.CUSIP_MAP_PATH))
 
     filings = filings.join(h13.filing_totals(rows, filings), on="accession", how="left")
-    filings = filings.join(h13.scale_suspects(filings), on="accession", how="left").with_columns(
-        pl.col("scale_suspect").fill_null(False)
-    )
+    fits = None  # as in ``holdings13f.build``: a sound broad book may jump 20-100 times
+    if (jumps := h13.large_jumps(filings)) and h13.MCAP_PATH.exists():
+        rows_j = rows.filter(pl.col("accession").is_in(jumps))
+        plain = filings.with_columns(pl.lit(False).alias("scale_suspect"))
+        fits = h13.book_checks(
+            h13.holdings_part(rows_j, plain, iv, proxy).collect(), pl.read_parquet(h13.MCAP_PATH)
+        )
+    filings = filings.join(
+        h13.scale_suspects(filings, fits=fits), on="accession", how="left"
+    ).with_columns(pl.col("scale_suspect").fill_null(False))
     log.info("13F text: %d filings with suspect totals", filings["scale_suspect"].sum())
     out = filings.drop("scale_rule").rename({"scale": "value_scale"})
     write_parquet_atomic(out.select(FILING_COLS), FILINGS_PATH)
