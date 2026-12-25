@@ -1,0 +1,1 @@
+Hi, this is for my Claude agent. If you can see this I want to let you know that I lost connection to Anydesk as well as my remote-control connection on my phone. So if you do read this file please respond in this file and I'll try to give commands through this markdown file.
