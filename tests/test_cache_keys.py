@@ -11,6 +11,7 @@ import pytest
 from veyra import config
 from veyra.research import sources
 from veyra.research.alphas import rx
+from veyra.research.alphas.base import Ctx
 from veyra.research.alphas.dx import _cache as K
 from veyra.research.alphas.dx import _ev_common as E
 from veyra.research.alphas.dx import _fn_data as FN
@@ -300,3 +301,38 @@ def test_ix_code_hash_covers_the_builders():
               "veyra.intraday.features", "veyra.research.intraday.bars",
               "veyra.research.intraday.features"):  # fmt: skip
         assert m in mods, m
+
+
+# --------------------------------------------------------------------------- market caps
+
+
+def test_a_changed_rule_of_the_market_caps_renews_every_table_with_caps(monkeypatch):
+    """``sec.caps``: fund's folder, the derived arrays, the dx, ix and rx folders, the store."""
+    from veyra.research import derived, fund
+    from veyra.research import shared_inputs as si
+
+    p = _panel()
+    ctx = Ctx(p, fund={})
+    store = si._code(frozenset({"veyra.research.alphas.fundamental"}))
+    assert set(sources.CAPS) <= set(store.modules)
+    own = "veyra.research.alphas.rx._own_build"
+    names = lambda: {  # noqa: E731
+        "fund": fund._dir(p).name, "derived": derived.signature(ctx),
+        "own": sources.code((own,)),
+        **{g: sources.code(K.modules(g)) for g in ("fn", "ev", "ev2", "fl", "px")},
+    }  # fmt: skip
+    before = names()
+    real = sources._parsed
+
+    def parsed(name):
+        tree, deps = real(name)
+        return (tree + " changed" if name == "veyra.sec.caps" else tree), deps
+
+    monkeypatch.setattr(sources, "_parsed", parsed)
+    sources.own_code.cache_clear()
+    sources.code.cache_clear()
+    after = names()
+    monkeypatch.undo()
+    sources.own_code.cache_clear()
+    sources.code.cache_clear()
+    assert [k for k in before if before[k] == after[k]] == []

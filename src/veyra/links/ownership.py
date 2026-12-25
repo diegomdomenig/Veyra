@@ -185,9 +185,22 @@ def _panel_mcaps(quarters: list[date] | None = None) -> pl.DataFrame:
     return pl.concat(rows)
 
 
+def _rules() -> str:
+    """Hash of the code that works out the market caps."""
+    from veyra.research import sources
+
+    return sources.own_code(sources.CAPS)
+
+
+def _rules_path() -> Path:
+    """The ``_rules`` that ``MCAP_PATH`` was made with, beside it."""
+    return MCAP_PATH.with_suffix(".rules")
+
+
 def _inputs_changed() -> bool:
-    """Whether something the market caps are made from is newer than ``MCAP_PATH``: the share
-    counts, the security's company numbers, the universe or the prices."""
+    """Whether something the market caps are made from is newer than ``MCAP_PATH`` (the share
+    counts, the security's company numbers, the universe or the prices), or they were made with
+    other rules."""
     from veyra.clean import delistings, prices
     from veyra.research import panel as panel_mod
     from veyra.sec import ciks, fsds, fundamentals
@@ -197,6 +210,8 @@ def _inputs_changed() -> bool:
     for d in prices.BARS_DIR.glob("*"):
         if d.name.isdigit() and int(d.name) <= panel_mod.DEV_END.year:
             files += d.glob("*.parquet")
+    if not _rules_path().exists() or _rules_path().read_text(encoding="utf-8") != _rules():
+        return True
     made = MCAP_PATH.stat().st_mtime
     return any(f.stat().st_mtime > made for f in files if f.exists())
 
@@ -216,6 +231,7 @@ def quarter_mcaps(refresh: bool = False) -> pl.DataFrame:
         return old.filter(~sealed)
     out = _panel_mcaps()
     write_parquet_atomic(pl.concat([out, old.filter(sealed)]), MCAP_PATH)
+    _rules_path().write_text(_rules(), encoding="utf-8")
     return out
 
 

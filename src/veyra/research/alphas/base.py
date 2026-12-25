@@ -150,6 +150,8 @@ def private_bytes(v, depth: int = 0) -> int:
         while isinstance(v.base, np.ndarray):
             v = v.base
         return 0 if isinstance(v.base, mmap.mmap | memoryview) else v.nbytes
+    if isinstance(v, type):  # (a class: the frames' has ``estimated_size``, too)
+        return 0
     if hasattr(v, "estimated_size"):  # a polars frame
         return v.estimated_size()
     if depth < 4 and isinstance(v, dict | list | tuple):

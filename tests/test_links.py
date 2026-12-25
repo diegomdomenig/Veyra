@@ -449,6 +449,7 @@ def own13f(tmp_path, monkeypatch):
              None, False) for q in (Q23, Q24, Q26) for s in ids]  # fmt: skip
     _hrows(rows).collect().write_parquet(tmp_path / "h.parquet")
     monkeypatch.setattr(ownership, "MCAP_PATH", tmp_path / "mcap.parquet")
+    ownership._rules_path().write_text(ownership._rules(), encoding="utf-8")
     monkeypatch.setattr(common, "CLEAN", tmp_path)
     monkeypatch.setattr(common, "ever_members", lambda: ids)
     monkeypatch.setattr(common, "security_ciks", lambda: SC)
@@ -517,6 +518,22 @@ def test_market_caps_are_made_again_when_a_table_they_come_from_is_newer(
         Q23: 5.0,
         Q24: 1000.0,
     }
+
+
+def test_market_caps_are_made_again_when_their_rules_changed(own13f, monkeypatch):
+    caps, _ = own13f
+    made = []
+    monkeypatch.setattr(ownership, "_panel_mcaps", lambda qs=None: made.append(1) or caps(Q23))
+    caps(Q23).write_parquet(ownership.MCAP_PATH)  # by rules that nobody wrote down
+    ownership._rules_path().unlink()
+    ownership.quarter_mcaps()
+    assert made == [1]
+    ownership.quarter_mcaps()
+    assert made == [1]
+    monkeypatch.setattr(ownership, "_rules", lambda: "others")
+    ownership.quarter_mcaps()
+    ownership.quarter_mcaps()
+    assert made == [1, 1]
 
 
 def test_a_quarter_with_hardly_any_market_caps_stops_the_build(own13f):

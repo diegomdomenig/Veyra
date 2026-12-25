@@ -831,6 +831,13 @@ def test_a_function_that_gives_nothing_is_an_error():
     assert "gone" not in c.cached_keys()
 
 
+def test_a_memo_that_holds_a_class_counts_as_nothing():
+    """``polars.DataFrame`` itself has an ``estimated_size``, too, one that cannot be called."""
+    assert base.private_bytes({"kind": pl.DataFrame, "own": Ctx, "s": pl.Series}) == 0
+    f = pl.DataFrame({"a": [1.0, 2.0]})
+    assert base.private_bytes([f, pl.DataFrame]) == f.estimated_size()
+
+
 def test_memos_are_trimmed_between_ideas(monkeypatch):
     """The largest memos go first, until the rest fit; small tables stay."""
     monkeypatch.setattr(base, "_MEMO_MODULES", ("toy_memos",))

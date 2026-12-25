@@ -45,8 +45,15 @@ PKG_DIR = Path(veyra.__file__).resolve().parent
 FOLLOW = "veyra.research.alphas."  # imports followed recursively
 # Not hashed: settings, and the panel module (the panel's content is in ``panel_tag``)
 SKIP = frozenset({"veyra", "veyra.config", "veyra.research.panel"})
-# Part of a module wherever that one is hashed: the compiled loops that ``ops`` runs
-WITH = {"veyra.research.ops": ("veyra.research.fast_ops",)}
+# How a company's market cap is worked out
+CAPS = ("veyra.sec.caps", "veyra.sec.fundamentals", "veyra.sec.fsds")
+# Part of a module wherever that one is hashed: the compiled loops that ``ops`` runs, and the
+# rules of the market caps that ``fund`` and ``ownership`` hand out
+WITH = {
+    "veyra.research.ops": ("veyra.research.fast_ops",),
+    "veyra.research.fund": CAPS,
+    "veyra.links.ownership": CAPS,
+}
 # Folders other jobs write to while they run, and the top-1000 backups: never inputs
 _SKIP_PARTS = ("stage", "tmp", "u1000")
 
@@ -202,6 +209,14 @@ def code(modules: tuple[str, ...]) -> str:
     return h.hexdigest()
 
 
+@cache
+def own_code(modules: tuple[str, ...]) -> str:
+    """Hash of the code of ``modules`` alone, without what they import."""
+    return hashlib.blake2b(
+        "".join(_parsed(m)[0] for m in modules).encode(), digest_size=4
+    ).hexdigest()
+
+
 def write_table(df, path: Path) -> None:
     """``df`` as the parquet file ``path``, whole or not at all: a builder stopped while it
     writes must not leave a file that the next one takes for finished."""
@@ -246,4 +261,5 @@ def clear() -> None:
     _files.cache_clear()
     _parsed.cache_clear()
     code.cache_clear()
+    own_code.cache_clear()
     _PANEL_TAGS.clear()

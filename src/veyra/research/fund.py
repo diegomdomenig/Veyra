@@ -4,7 +4,8 @@ Each item of ``veyra.sec.fundamentals`` laid on the panel's (T, N) grid: at each
 value of the latest period whose filing was available by then (see that module), on every
 CIK the security has filed under. ``mcap`` is the company's market capitalisation.
 
-Arrays are cached as ``fund_v<V>_<first date>_<last date>_<N>_<ids hash>_<price hash>/<item>.npy``
+Arrays are cached as
+``fund_v<V>_<first date>_<last date>_<N>_<ids hash>_<price hash>_<code hash>/<item>.npy``
 (float32) under the universe's ``panel.research_dir()`` and rebuilt when the SEC tables they
 come from, or the cached panel file whose close, split and dollar volume ``mcap`` is computed
 from (``panel.cache_path()``), are newer, so worker processes load them instead of
@@ -15,6 +16,9 @@ The price hash (``price_tag``: the panel's close, split, dollar volume, returns 
 15:30 panel of ``exec1530`` (prices taken at 15:30) never reads or writes the close panel's
 files. ``exec1530.Ctx1530`` reads the close panel's fundamentals and moves ``mcap`` to 15:30
 itself.
+
+The code hash (``sources.CAPS``: the rules of the market caps and the laying of the items) gives
+a repaired rule a new folder; the old one is no longer read.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
+from veyra.research import sources
 from veyra.research.panel import research_dir
 
 log = logging.getLogger(__name__)
@@ -86,7 +91,7 @@ def _dir(p) -> Path:
     ids = hashlib.blake2b("|".join(p.ids).encode(), digest_size=4).hexdigest()
     first, last = (np.datetime_as_string(p.dates[i], unit="D") for i in (0, -1))
     tag = f"{first}_{last}_{len(p.ids)}_{ids}_{price_tag(p)}"
-    return research_dir() / f"fund_v{CACHE_VERSION}_{tag}"
+    return research_dir() / f"fund_v{CACHE_VERSION}_{tag}_{sources.own_code(sources.CAPS)}"
 
 
 def _panel_file() -> Path | None:

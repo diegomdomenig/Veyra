@@ -86,6 +86,7 @@ def signature(ctx) -> str:
     from veyra.research import fund
 
     d = fund._dir(p)
+    h.update(d.name.encode())  # (it may not be there yet: its name tells the rules of the caps)
     if d.exists():
         for f in sorted(d.glob("*.npy")):
             if f.name.endswith(".tmp.npy"):  # a build writing now: not part of the cache
