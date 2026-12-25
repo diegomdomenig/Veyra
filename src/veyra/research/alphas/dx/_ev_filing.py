@@ -121,11 +121,10 @@ def revision_events(items: tuple[str, ...] = FB4_ITEMS, within_days: int = 460,
         .select("cik", "item", "tag", "start", "end", "val", "accn", "filed")
         .unique(["cik", "item", "tag", "start", "end", "accn"], keep="first", maintain_order=True)
     )
-    assets = (fa.filter(pl.col("item") == "assets").sort("filed", "tag", "accn")
-              .unique(["cik", "end"], keep="first", maintain_order=True)
-              .select("cik", "end", "val", "filed")
+    assets = (fa.filter(pl.col("item") == "assets").sort("filed", "tag", "accn", "val")
+              .unique(["cik", "end"], keep="first", maintain_order=True).select("cik", "end", "val", "filed")
               .rename({"val": "at", "end": "at_end", "filed": "at_filed"}))  # fmt: skip
-    v = fa.filter(pl.col("item").is_in(list(items))).sort("filed", "accn")
+    v = fa.filter(pl.col("item").is_in(list(items))).sort("filed", "accn", "val")
     first = v.unique(
         ["cik", "item", "tag", "start", "end"], keep="first", maintain_order=True
     ).select(
@@ -145,8 +144,9 @@ def revision_events(items: tuple[str, ...] = FB4_ITEMS, within_days: int = 460,
         (pl.col("dv") / pl.col("at")).clip(-0.1, 0.1).alias("d")
     )
     later = later.filter(pl.col("d").abs() >= min_rel)
+    # equal sizes (many sit at the cap): the latest period first, then the downward one
     per = (later.with_columns(pl.col("d").abs().alias("ad"))
-           .sort("ad", "end", "start", "tag", descending=True)
+           .sort("ad", "end", "start", "d", "tag", descending=[True, True, True, False, False])
            .unique(["cik", "accn", "item"], keep="first", maintain_order=True))  # fmt: skip
     per = per.with_columns(
         (pl.min_horizontal(pl.col("d"), pl.lit(0.0)) * down_w - pl.col("ad") * abs_w)

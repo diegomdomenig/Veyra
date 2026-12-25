@@ -3773,7 +3773,7 @@ def pa25_mom(p, c):
 def pa25_theme(p, c):
     z = -_pa25_z(p, c, "c12")
     cabs = _pa25_get(p, c, "c12", ("cabs",))["cabs"]
-    rk = ops.cs_rank(np.where(np.isfinite(z), cabs, np.nan)) + 0.5
+    rk = ops.cs_rank(np.where(np.isfinite(z), cabs, np.nan), c.univ) + 0.5
     return _pa25_fin(p, c, z * rk)
 
 

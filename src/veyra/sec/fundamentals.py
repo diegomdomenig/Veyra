@@ -682,64 +682,60 @@ def panel_arrays(
 
 
 SHARE_ITEMS = ("shares_out", "shares_bs", "shares_wavg")  # in order of preference
-# 63-session mean dollar volume over market cap. Outside this band a share count is wrong:
-# tagged in thousands (Apple's balance-sheet count, ConocoPhillips' weighted average) or in
-# another class's units (Berkshire's A-equivalent shares priced at BRK.B).
-TURNOVER_OK = (2e-5, 0.5)
-TURNOVER_WINDOW = 63
-
-
-def _mean_dv(dv: np.ndarray, w: int) -> np.ndarray:
-    x = np.where(np.isfinite(dv), dv, 0.0)
-    n = np.isfinite(dv).astype(np.float64)
-    cs = np.cumsum(np.vstack([np.zeros((1, x.shape[1])), x]), axis=0)
-    cn = np.cumsum(np.vstack([np.zeros((1, x.shape[1])), n]), axis=0)
-    lag = np.maximum(np.arange(1, x.shape[0] + 1) - w, 0)
-    s, c = cs[1:] - cs[lag], cn[1:] - cn[lag]
-    with np.errstate(invalid="ignore", divide="ignore"):
-        return np.where(c > 0, s / c, np.nan)
 
 
 def market_cap(p, fund: pl.DataFrame, ciks=None) -> np.ndarray:
     """Company market cap, on every line of the company that session (``Panel.company``):
-    the figure of its most liquid line that has a credible one (``line_market_cap``). Classes
-    trade at different prices, so a count in one class's units gives a credible figure only on
-    that line. ``ciks`` defaults to ``sec.ciks.for_ids``."""
+    the figure of its most liquid line that has a credible one. Classes trade at different
+    prices, so a count in one class's units gives a credible figure only on that line. Which
+    counts are credible: ``veyra.sec.caps``. ``ciks`` defaults to ``sec.ciks.for_ids``."""
     from veyra.research.panel import company_best
+    from veyra.sec import caps, fsds
     from veyra.sec import ciks as cik_hist
 
     ciks = cik_hist.for_ids(p.ids) if ciks is None else ciks
-    mc = line_market_cap(p, fund, ciks)
-    dv = _mean_dv(p.dv.astype(np.float64), TURNOVER_WINDOW)
-    liq = np.where(np.isfinite(mc), np.nan_to_num(dv), -1.0)
-    company_best(p, mc, liq, np.isfinite(p.close))
-    # Gaps only: multi-class companies whose company-facts count is one class (V, STZ, BRK...)
-    # get the sum over classes from the notes data sets' cover-page counts.
-    from veyra.sec import fsds
-
+    classes = None
     if fsds.CLASS_SHARES_PATH.exists() and fsds.CLASS_MAP_PATH.exists():
-        mc = np.where(np.isfinite(mc), mc, fsds.class_market_cap(p, ciks=ciks))
-    return mc
-
-
-def line_market_cap(p, fund: pl.DataFrame, ciks=None) -> np.ndarray:
-    """Shares times the line's own close, NaN where no count gives a credible figure. The
-    count is the first of the cover-page count, the balance-sheet count and weighted-average
-    basic shares (each carried through later splits) whose market cap is plausible against
-    the line's dollar volume (``TURNOVER_OK``)."""
-    split = p.split.astype(np.float64)
-    logsplit = np.cumsum(np.log(np.where(split > 0, split, 1.0)), axis=0)
-    close = p.close.astype(np.float64)
-    dv = _mean_dv(p.dv.astype(np.float64), TURNOVER_WINDOW)
-    lo, hi = TURNOVER_OK
+        classes = fsds.class_market_cap(p, ciks=ciks, with_since=True)
+    dv = caps.mean_dv(p.dv.astype(np.float64))
     mc = np.full(p.ret.shape, np.nan)
-    for item in reversed(SHARE_ITEMS):  # preferred counts overwrite
-        v, since = asof(fund, item, p.dates, p.cik if ciks is None else ciks,
-                        stale=SHARES_STALE_DAYS)  # fmt: skip
-        rows = np.clip(since, 0, None)
-        adj = np.exp(logsplit - np.take_along_axis(logsplit, rows, axis=0))
-        with np.errstate(invalid="ignore", divide="ignore"):
-            m = np.where(np.isfinite(v) & (v > 0), v * adj, np.nan) * close
-            turn = dv / m
-        mc = np.where(np.isfinite(turn) & (turn >= lo) & (turn <= hi), m, mc)
+    # In this order, each for the gaps of the one before: the company's reported count; the sum
+    # over the classes of the notes data sets' cover pages (V, STZ, BRK... report one class to
+    # company facts, or none); the last credible count where the latest reports give none.
+    for x in _settled(p, fund, ciks, classes):
+        liq = np.where(np.isfinite(x), np.nan_to_num(dv), -1.0)
+        company_best(p, x, liq, np.isfinite(p.close))
+        mc = np.where(np.isfinite(mc), mc, x)
     return mc
+
+
+def line_market_cap(p, fund: pl.DataFrame, ciks=None, classes=None) -> np.ndarray:
+    """Shares times the line's own close, NaN where no count gives a credible figure. The
+    count is the first credible one (``veyra.sec.caps``) of the cover-page count, the
+    balance-sheet count and weighted-average basic shares, each carried through later splits."""
+    return _settled(p, fund, ciks, classes).reported
+
+
+BLOCK = 500  # lines settled at a time, to bound memory
+
+
+def _settled(p, fund: pl.DataFrame, ciks, classes):
+    """``caps.settle`` of the counts in ``fund``."""
+    from veyra.sec import caps
+
+    fund = fund.filter(pl.col("item").is_in(SHARE_ITEMS))
+    ciks = p.cik if ciks is None else ciks
+    out = caps.Settled(*(np.full(p.ret.shape, np.nan) for _ in caps.Settled._fields))
+    for a in range(0, p.ret.shape[1], BLOCK):
+        cols = slice(a, a + BLOCK)
+        counts = [asof(fund, item, p.dates, ciks[cols], stale=SHARES_STALE_DAYS)
+                  for item in SHARE_ITEMS]  # fmt: skip
+        part = caps.settle(
+            p.dates, p.close[:, cols].astype(np.float64),
+            caps.mean_dv(p.dv[:, cols].astype(np.float64)), p.split[:, cols], counts,
+            None if classes is None else (classes[0][:, cols], classes[1][:, cols],
+                                          classes[2][cols]),
+        )  # fmt: skip
+        for whole, x in zip(out, part, strict=True):
+            whole[:, cols] = x
+    return out

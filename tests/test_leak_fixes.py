@@ -516,3 +516,96 @@ def test_a_release_is_matched_with_the_quarter_public_first(monkeypatch):
     for t in (q, q.reverse(), q.head(1)):
         monkeypatch.setattr(R, "fund", lambda item, t=t: t)
         assert R.gaap_match(e)["gaap"].to_list() == [-0.04]
+
+
+def test_a_filing_of_the_evening_belongs_to_the_next_session(monkeypatch, tmp_path):
+    """F9: Spirit's convertible of 6 May 2020, filed at 21:52, is unknown at that day's close."""
+    from datetime import datetime
+
+    from veyra.research.alphas.dx import fl_events as V
+
+    p = _panel(T=30, N=3, start="2020-05-01")
+    ts = [datetime(2020, 5, 7, 1, 52), datetime(2020, 5, 7, 11, 30), datetime(2020, 5, 11, 21, 0)]
+    e = pl.DataFrame({"security_id": p.ids, "security": ["convertible"] * 3, "ts": ts})
+    e.with_columns(pl.col("ts").dt.replace_time_zone("UTC")).write_parquet(tmp_path / "e.parquet")
+    monkeypatch.setattr(V, "f9_cache", lambda: tmp_path / "e.parquet")
+    monkeypatch.setattr(V.E, "require_through", lambda *a, **k: None)
+    monkeypatch.setattr(V.D, "cached", lambda p, name, fn: fn())
+    r, c = np.nonzero(V.convertible_events(p))
+    days = dict(zip(c.tolist(), p.dates[r].astype(str), strict=True))
+    assert days == {0: "2020-05-07", 1: "2020-05-07", 2: "2020-05-12"}
+
+
+def test_no_alpha_multiplies_an_hour_of_8_bits():
+    """``dt.hour() * 60`` wraps around at 127."""
+    src = Path(__file__).parents[1] / "src" / "veyra"
+    bad = re.compile(r"dt\.(hour|minute|second|month|day)\(\)\s*\*")
+    assert [f.name for f in src.rglob("*.py") if bad.search(f.read_text(encoding="utf-8"))] == []
+
+
+def test_a_broker_is_not_judged_on_stocks_that_join_later():
+    """AN57: the panel holds a stock's column because it joins the universe one day."""
+    from veyra.research.alphas.r2 import analyst_actions as A
+
+    p = _panel(T=120, N=2)
+    p.member[:60, 1] = False
+    k = np.arange(5, 95)
+    it = pl.DataFrame({"broker": ["b"] * 90, "k": k, "col": k % 2, "cc": k % 2, "a": [1] * 90},
+                      schema_overrides={"k": pl.Int64, "a": pl.Int8})  # fmt: skip
+    c = SimpleNamespace(p=p, _cache={"r2an_it": it, "r2an_ar": None})
+    c.get = lambda name, f: np.full((120, 2), 0.01, np.float32)
+    y = A._g8_rc_events(c, h=5)["y"].to_numpy()
+    counted = p.member[k, k % 2]
+    assert np.isfinite(y).tolist() == counted.tolist() and not counted.all()
+    n = np.array([(counted & (k < t)).sum() for t in range(120)])
+    np.testing.assert_array_equal(A._g8_elig(c, W=200)[:, 0], n >= 30)
+
+
+def test_a_declared_dividend_belongs_to_the_holder_of_the_day_it_was_declared(
+    monkeypatch, tmp_path
+):
+    """FL91: that the company is gone by the ex-date is not known when it declares."""
+    from veyra.clean import identity
+    from veyra.research.alphas.r2 import filings_events as V
+
+    p = _panel(T=250, N=3)
+    day = p.dates.astype("datetime64[D]").astype(object)
+    pl.DataFrame({
+        "ticker": ["A", "B", "C"], "ex_dividend_date": [str(day[120])] * 3,
+        "declaration_date": [str(day[50]), str(day[50]), str(day[119])],
+        "cash_amount": [1.0] * 3, "currency": ["USD"] * 3,
+    }).write_parquet(tmp_path / "d.parquet")  # fmt: skip
+    monkeypatch.setattr(V, "_FL91_DIVS", tmp_path / "d.parquet")
+    spans = pl.DataFrame({
+        "security_id": p.ids, "ticker": ["A", "B", "C"], "start_date": [day[0], day[0], day[120]],
+        "end_date": [day[249], day[60], day[249]],
+    })  # fmt: skip
+    monkeypatch.setattr(identity, "load_ticker_map", lambda *a, **k: spans)
+    r = V._fl91_records(p)
+    assert dict(r.select("col", "known").iter_rows()) == {0: 51, 1: 51, 2: 120}
+
+
+def test_silence_is_ranked_among_members(monkeypatch):
+    """FL31: a stock that joins the universe later takes no place in today's ranks."""
+    from veyra.research.alphas.r2 import filings_events as V
+
+    p = _panel(T=1200, N=3)
+    p.member[:, 2] = False
+    x = np.zeros((1200, 3), np.float32)
+    x[::40] = 1.0
+    c = SimpleNamespace(p=p)
+    monkeypatch.setattr(V, "_fl31_x", lambda p, c, kind="vol": x)
+    monkeypatch.setattr(V, "_fl31_hist", lambda p, c: np.ones((1200, 3), bool))
+    monkeypatch.setattr(V, "_fl31_silence", lambda p, c, **k: -np.ones((1200, 3), np.float32))
+    s = V._fl31_sil_g(p, c)
+    assert np.isfinite(s[-1]).tolist() == [True, True, False]
+
+
+def test_no_rank_over_every_column_of_the_panel():
+    """Ranks are taken among members: the panel's other columns joined the universe later.
+    (``_pa27_blend`` ranks scores of members only.)"""
+    src = Path(__file__).parents[1] / "src" / "veyra" / "research" / "alphas"
+    bare = re.compile(r"ops\.cs_rank\(\w+\)")
+    found = [f"{f.name}: {m.group()}" for f in sorted(src.rglob("*.py"))
+             for m in bare.finditer(f.read_text(encoding="utf-8"))]  # fmt: skip
+    assert found == ["px_stat_arb.py: ops.cs_rank(a)", "px_stat_arb.py: ops.cs_rank(b)"]

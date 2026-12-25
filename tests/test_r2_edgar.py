@@ -202,3 +202,78 @@ def test_convertible_amount_and_typed_prefilter():
     cfo = "Item 5.02 The Chief Financial Officer resigned effective immediately."
     assert X.typed_prefilter(cfo, "5.02") and not X.typed_prefilter(cfo, "8.01")
     assert X.typed_prefilter("anything", "4.02") and not X.typed_prefilter("Vote results", "5.07")
+
+
+# --------------------------------------------------------------------------- the offering list
+
+
+@pytest.fixture
+def offerings(tmp_path, monkeypatch):
+    """A small data folder; returns a function that writes its events table."""
+    monkeypatch.setattr(R.config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(R, "OUT", tmp_path / "research" / "r2_edgar")
+    monkeypatch.setattr(R, "RAW", tmp_path / "raw")
+    (tmp_path / "clean" / "sec").mkdir(parents=True)
+    R.OUT.mkdir(parents=True)
+
+    def write(accns: list[str], other: str = "8k_8.01") -> None:
+        n = len(accns)
+        t = datetime(2015, 3, 2, 22, tzinfo=UTC)
+        pl.DataFrame(
+            {"security_id": ["A@2004-01-02"] * (n + 1), "cik": ["1"] * (n + 1),
+             "accn": [*accns, "z"], "form": ["424B5"] * n + ["8-K"],
+             "event_type": ["offering"] * n + [other], "note_program": [False] * (n + 1),
+             "filed": [t.date()] * (n + 1), "accepted": [t] * (n + 1)},
+        ).write_parquet(tmp_path / "clean" / "sec" / "events.parquet")  # fmt: skip
+
+    return write
+
+
+def test_the_offering_list_follows_the_events_table(offerings):
+    offerings(["a"])
+    assert R.offering_targets()["accn"].to_list() == ["a"]
+    offerings(["a", "b"])
+    assert sorted(R.offering_targets()["accn"]) == ["a", "b"]
+    # a list without the note of its source (made before the note existed) is made again
+    R.offering_targets().head(1).write_parquet(R.OUT / "targets_offer.parquet")
+    (R.OUT / "targets_offer.source").unlink()
+    assert sorted(R.offering_targets()["accn"]) == ["a", "b"]
+
+
+def test_the_offering_list_says_when_it_cannot_be_checked(offerings):
+    offerings(["a"])
+    R.offering_targets()
+    R._events_path().unlink()
+    with pytest.raises(FileNotFoundError, match="cannot be checked"):
+        R.offering_targets()
+
+
+def test_the_offering_stamp_follows_the_prospectuses_and_their_texts(offerings):
+    offerings(["a"])
+    first = R.offering_stamp()
+    offerings(["a"], other="8k_7.01")  # a new table, the same prospectuses
+    assert R.offering_stamp() == first
+    offerings(["a", "b"])
+    second = R.offering_stamp()
+    assert second != first
+    R.RAW.mkdir(parents=True, exist_ok=True)
+    R.manifest_path("offer").write_text(json.dumps({"accn": "b", "status": "ok"}) + "\n")
+    assert R.offering_stamp() not in (first, second)
+
+
+def test_f9_and_ev2_caches_take_a_new_name_with_new_data(offerings, monkeypatch, tmp_path):
+    from veyra.research import sources
+    from veyra.research.alphas.dx import _cache as K
+    from veyra.research.alphas.dx import fl_events
+
+    offerings(["a"])
+    monkeypatch.setattr(K, "stamp", lambda *_: "code")
+    f9 = fl_events.f9_cache()
+    offerings(["a", "b"])
+    assert fl_events.f9_cache() != f9
+
+    typed = "research/r2_edgar/typed_events.parquet"
+    assert typed in sources.research_inputs()  # hashed into every dx group's key, EV2's too
+    before = sources._files.__wrapped__((typed,), tmp_path)
+    (tmp_path / typed).write_bytes(b"new")
+    assert sources._files.__wrapped__((typed,), tmp_path) != before
