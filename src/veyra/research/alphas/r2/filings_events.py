@@ -1585,10 +1585,11 @@ def fl31_silence_gated(p, c):
 
 def _fl31_sil_g(p, c, nmin: int = 6, kind: str = "vol", **kw) -> np.ndarray:
     """Silence ranked among the firms it covers (``nmin``+ filings of ``kind`` on rows
-    t-504 .. t-1, and a history); others NaN (register gated)."""
+    t-504 .. t-1, and a history); others NaN (register gated). Universe members only: a security
+    that joins later takes no place in the ranks."""
     n = _lagsum(_fl31_x(p, c, kind), 1, _FL31_BASE)
     s = _fl31_finish(p, c, _fl31_silence(p, c, nmin=nmin, kind=kind, **kw))
-    return ops.gate(s, (n >= nmin) & _fl31_hist(p, c))
+    return ops.gate(s, (n >= nmin) & _fl31_hist(p, c) & p.member)
 
 
 _DSIL = (
@@ -3400,8 +3401,15 @@ def _fl91_records(p, end: _dt.date | None = None) -> pl.DataFrame:
     # into a ticker period with no records of its own") reads every record, also later ones,
     # so a later record could drop an earlier one (the truncation check found it). A
     # point-in-time guard replaces it below.
-    ev = raw.select("_eid", "ticker", "event_date")
-    own = prices._resolve_security(ev, tmap, current_ticker=False).select("_eid", "security_id")
+    # The ticker's holder on the declaration day: whether it still trades on the ex-date (weeks
+    # later) is not known yet. The ex-date only where no one held the ticker (a new ticker).
+    ex_day = raw.select("_eid", "ticker", "event_date")
+    dec_day = raw.filter(pl.col("dec").is_not_null()).select(
+        "_eid", "ticker", pl.col("dec").alias("event_date"))  # fmt: skip
+    own = prices._resolve_security(dec_day, tmap, current_ticker=False)
+    own = pl.concat([own, prices._resolve_security(
+        ex_day.join(own, on="_eid", how="anti"), tmap, current_ticker=False)])  # fmt: skip
+    own = own.select("_eid", "security_id")
     rest = raw.filter(pl.col("currency") == "USD").join(own, on="_eid", how="anti")
     fb = prices._resolve_security(rest.select("_eid", "ticker", "event_date"), tmap)
     sec = pl.concat([

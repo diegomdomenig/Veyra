@@ -559,3 +559,43 @@ def test_a_broker_is_not_judged_on_stocks_that_join_later():
     assert np.isfinite(y).tolist() == counted.tolist() and not counted.all()
     n = np.array([(counted & (k < t)).sum() for t in range(120)])
     np.testing.assert_array_equal(A._g8_elig(c, W=200)[:, 0], n >= 30)
+
+
+def test_a_declared_dividend_belongs_to_the_holder_of_the_day_it_was_declared(
+    monkeypatch, tmp_path
+):
+    """FL91: that the company is gone by the ex-date is not known when it declares."""
+    from veyra.clean import identity
+    from veyra.research.alphas.r2 import filings_events as V
+
+    p = _panel(T=250, N=3)
+    day = p.dates.astype("datetime64[D]").astype(object)
+    pl.DataFrame({
+        "ticker": ["A", "B", "C"], "ex_dividend_date": [str(day[120])] * 3,
+        "declaration_date": [str(day[50]), str(day[50]), str(day[119])],
+        "cash_amount": [1.0] * 3, "currency": ["USD"] * 3,
+    }).write_parquet(tmp_path / "d.parquet")  # fmt: skip
+    monkeypatch.setattr(V, "_FL91_DIVS", tmp_path / "d.parquet")
+    spans = pl.DataFrame({
+        "security_id": p.ids, "ticker": ["A", "B", "C"], "start_date": [day[0], day[0], day[120]],
+        "end_date": [day[249], day[60], day[249]],
+    })  # fmt: skip
+    monkeypatch.setattr(identity, "load_ticker_map", lambda *a, **k: spans)
+    r = V._fl91_records(p)
+    assert dict(r.select("col", "known").iter_rows()) == {0: 51, 1: 51, 2: 120}
+
+
+def test_silence_is_ranked_among_members(monkeypatch):
+    """FL31: a stock that joins the universe later takes no place in today's ranks."""
+    from veyra.research.alphas.r2 import filings_events as V
+
+    p = _panel(T=1200, N=3)
+    p.member[:, 2] = False
+    x = np.zeros((1200, 3), np.float32)
+    x[::40] = 1.0
+    c = SimpleNamespace(p=p)
+    monkeypatch.setattr(V, "_fl31_x", lambda p, c, kind="vol": x)
+    monkeypatch.setattr(V, "_fl31_hist", lambda p, c: np.ones((1200, 3), bool))
+    monkeypatch.setattr(V, "_fl31_silence", lambda p, c, **k: -np.ones((1200, 3), np.float32))
+    s = V._fl31_sil_g(p, c)
+    assert np.isfinite(s[-1]).tolist() == [True, True, False]
