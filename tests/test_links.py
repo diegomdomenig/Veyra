@@ -449,7 +449,7 @@ def own13f(tmp_path, monkeypatch):
              None, False) for q in (Q23, Q24, Q26) for s in ids]  # fmt: skip
     _hrows(rows).collect().write_parquet(tmp_path / "h.parquet")
     monkeypatch.setattr(ownership, "MCAP_PATH", tmp_path / "mcap.parquet")
-    ownership._rules_path().write_text(ownership._rules(), encoding="utf-8")
+    ownership._rules_path().write_text(ownership._made_from(), encoding="utf-8")
     monkeypatch.setattr(common, "CLEAN", tmp_path)
     monkeypatch.setattr(common, "ever_members", lambda: ids)
     monkeypatch.setattr(common, "security_ciks", lambda: SC)
@@ -495,7 +495,7 @@ def test_a_quarter_without_market_caps_is_added_only_with_the_holdout_open(own13
     ]
 
 
-def test_market_caps_are_made_again_when_a_table_they_come_from_is_newer(
+def test_market_caps_are_made_again_when_a_table_they_come_from_was_exchanged(
     own13f, monkeypatch, tmp_path
 ):
     import os
@@ -507,17 +507,38 @@ def test_market_caps_are_made_again_when_a_table_they_come_from_is_newer(
     fund.touch()
     monkeypatch.setattr(fundamentals, "FUND_PATH", fund)
     caps(Q23, Q24).write_parquet(ownership.MCAP_PATH)
-    os.utime(ownership.MCAP_PATH, (4e9, 4e9))
+    ownership._rules_path().write_text(ownership._made_from(), encoding="utf-8")
     new = caps(Q23).with_columns(mcap=pl.lit(5.0))
     monkeypatch.setattr(ownership, "_panel_mcaps", lambda qs=None: new)
     assert set(ownership.quarter_mcaps()["mcap"]) == {1000.0}
-    os.utime(fund, (4.1e9, 4.1e9))
+    os.utime(fund, (1e9, 1e9))  # renamed into place: older than the market caps
     assert set(ownership.quarter_mcaps()["mcap"]) == {5.0}
     on_disk = pl.read_parquet(ownership.MCAP_PATH)  # the sealed quarter stays as it was
     assert dict(on_disk.group_by("period").agg(pl.col("mcap").first()).rows()) == {
         Q23: 5.0,
         Q24: 1000.0,
     }
+
+
+def test_an_open_holdout_does_not_make_the_market_caps_again(own13f, monkeypatch, tmp_path):
+    from veyra.clean import prices
+    from veyra.research import panel
+
+    caps, _ = own13f
+    bars = [tmp_path / "bars" / str(y) / f"{y}-01.parquet" for y in (2022, 2023, 2024)]
+    for f in bars:
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b"x")
+    monkeypatch.setattr(prices, "BARS_DIR", tmp_path / "bars")
+    caps(Q23, Q24).write_parquet(ownership.MCAP_PATH)
+    ownership._rules_path().write_text(ownership._made_from(), encoding="utf-8")
+    monkeypatch.setattr(panel, "DEV_END", date(2026, 12, 31))
+    assert "2024/2024-01.parquet" in ownership._made_from() and not ownership._inputs_changed()
+    ownership._rules_path().write_text(ownership._made_from(), encoding="utf-8")
+    monkeypatch.setattr(panel, "DEV_END", date(2023, 12, 31))
+    assert not ownership._inputs_changed()
+    bars[0].write_bytes(b"other")
+    assert ownership._inputs_changed()
 
 
 def test_market_caps_are_made_again_when_their_rules_changed(own13f, monkeypatch):

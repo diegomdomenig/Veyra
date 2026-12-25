@@ -114,23 +114,48 @@ def _sources() -> list[Path]:
     return out if pf is None else [*out, pf]
 
 
-def _fresh(path: Path, sources: list[Path] | None = None) -> bool:
-    """The cached array exists and is newer than every source (``sources``, default
-    ``_sources()``: pass it when checking many items, since naming the panel file stats every
-    clean-bar part)."""
-    if not path.exists():
+def _stamp(files: list[Path] | None = None) -> str:
+    """Name, size and time of every source (``_sources()``)."""
+    out = []
+    for f in _sources() if files is None else files:
+        try:
+            st = f.stat()
+            out.append(f"{f.name}|{st.st_size}|{st.st_mtime_ns}")
+        except OSError:
+            out.append(f"{f.name}|missing")
+    return "\n".join(out)
+
+
+def _made_from(path: Path) -> Path:
+    """Beside a cached array: the ``_stamp`` it was made from."""
+    return path.with_suffix(".from")
+
+
+def _fresh(path: Path, stamp: str | None = None) -> bool:
+    """The cached array exists and was made from the sources as they are now (``stamp``, default
+    ``_stamp()``: pass it when checking many items, since naming the panel file stats every
+    clean-bar part). Compared for equality: a table exchanged by renaming can be older than
+    the array."""
+    try:
+        made = _made_from(path).read_text(encoding="utf-8")
+    except OSError:
         return False
-    t = path.stat().st_mtime
-    srcs = _sources() if sources is None else sources
-    return all(not s.exists() or s.stat().st_mtime <= t for s in srcs)
+    return path.exists() and made == (_stamp() if stamp is None else stamp)
+
+
+def write_text(path: Path, text: str) -> None:
+    """``text`` as the file ``path``, whole or not at all."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def ensure(p, items: list[str] | tuple[str, ...]) -> None:
-    """Write the cached arrays of ``items`` that are missing or older than their sources,
-    without loading the others."""
+    """Write the cached arrays of ``items`` that are missing or made from other sources, without
+    loading the others."""
     d = _dir(p)
-    srcs = _sources()  # once: ``panel.cache_path()`` stats every clean-bar part
-    todo = [it for it in items if not _fresh(d / f"{it}.npy", srcs)]
+    now = _stamp()  # once: ``panel.cache_path()`` stats every clean-bar part
+    todo = [it for it in items if not _fresh(d / f"{it}.npy", now)]
     if todo:
         from veyra.sec import fundamentals
 
@@ -140,7 +165,15 @@ def ensure(p, items: list[str] | tuple[str, ...]) -> None:
         for it, a in arrs.items():
             tmp = d / f"{it}.{os.getpid()}.tmp.npy"  # two processes building never share one
             np.save(tmp, a.astype(np.float32))
-            tmp.replace(d / f"{it}.npy")
+            path = d / f"{it}.npy"
+            _made_from(path).unlink(missing_ok=True)  # (stopped here: made again)
+            try:
+                os.replace(tmp, path)
+            except PermissionError:  # another process has it open
+                tmp.unlink(missing_ok=True)
+                if not _fresh(path, now):
+                    raise
+            write_text(_made_from(path), now)
 
 
 def load(p, items: list[str] | tuple[str, ...]) -> dict[str, np.ndarray]:

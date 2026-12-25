@@ -86,11 +86,7 @@ BUDGET = 60 << 30
 DISK_FREE = 40 << 30  # nothing is stored below this much free disk
 PACKAGE = "veyra"  # functions from other packages have no key
 ALPHAS = "veyra.research.alphas"
-# Modules that drive a run and compute no input: not part of a computation's code
-CUT = frozenset({
-    "veyra.research.shared_inputs", "veyra.research.derived", "veyra.research.library",
-    "veyra.research.views", "veyra.research.slots",
-})  # fmt: skip
+CUT = sources.CUT
 # Folders of thousands of files, all written by one download that then writes the given table: the
 # state of the table and the time of the folder (every file written into it changes that) stand
 # for the files, which are not looked at one by one

@@ -64,6 +64,33 @@ def test_a_step_that_asks_for_a_new_process_goes_on(steps):
     assert steps(["a"]) == ([], "aaa")
 
 
+def test_open_steps(steps):
+    assert O.open_steps() == ["a", "b", "c", "d"]
+    steps(["b"])
+    assert O.open_steps() == ["a", "c", "d"]
+    steps()
+    assert O.open_steps() == []
+
+
+def test_the_state_of_the_tables_does_not_follow_the_market_caps(tmp_path, monkeypatch):
+    """A step writes them, into a folder whose tables are inputs: the steps before it would be open
+    again."""
+    from veyra import config
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(panel, "cache_path", lambda: tmp_path / "panel_one.npz")
+    links = tmp_path / "clean" / "links"
+    links.mkdir(parents=True)
+    a = O.tables()
+    (links / "mcap_quarter_end.parquet").write_bytes(b"x")
+    assert O.tables() == a
+    (links / "edges_sic.parquet").write_bytes(b"x")
+    b = O.tables()
+    assert b != a
+    monkeypatch.setattr(panel, "cache_path", lambda: tmp_path / "panel_two.npz")
+    assert O.tables() not in (a, b)
+
+
 def test_a_damaged_state_means_not_done(steps):
     steps()
     (steps.dir / "own_tables" / "steps.json").write_text('{"for": "one", "do')
@@ -133,6 +160,10 @@ def test_the_cover_names_alphas_of_the_library():
     assert len(order) == len(set(order))
     for s in O.STEPS:  # what a step needs comes before it
         assert all(order.index(n) < order.index(s.name) for n in s.needs)
+
+
+def test_the_cover_reaches_the_insiders_purchases_of_both_groups():
+    assert {"dx_insider_buy_drift_sw"} <= set(O.cover()["ev2"])
 
 
 def test_calls_go_on_after_the_alphas_that_are_done(tmp_path, monkeypatch):
@@ -227,6 +258,38 @@ def test_a_stopped_scan_of_the_filings_counts_nothing_twice(tmp_path, monkeypatc
 
     assert words("whole") == words("stopped", ["year=2005", "year=2006"])
     assert words("whole")[0][("word", "lo")] == 36
+
+
+def test_supply_aliases_do_not_depend_on_the_order_of_the_names():
+    """Two spellings of a name give one key, as one word or as two."""
+    from datetime import date
+
+    from veyra.research.alphas.rx import _supply_build as B
+
+    names = [("BE Aerospace", "1"), ("BEAerospace", "1"), ("B.E. Aerospace Systems", "1"),
+             ("Bank Financial", "2"), ("BankFinancial Corp", "2"), ("Harborline Freight", "3")]  # fmt: skip
+    c = pl.DataFrame({"name": [n for n, _ in names], "company": [k for _, k in names],
+                      "security_id": [f"S{k}@1" for _, k in names]}).with_columns(
+        first_date=pl.lit(date(2004, 1, 2)), last_date=pl.lit(date(2020, 1, 2)))  # fmt: skip
+    a = B.aliases(c)
+    assert a.filter(pl.col("key") == "BANKFINANCIAL")["single"].to_list() == [True]
+    for seed in range(5):
+        assert B.aliases(c.sample(fraction=1.0, shuffle=True, seed=seed)).equals(a)
+
+
+def test_siblings_add_up_the_same_in_every_order():
+    from datetime import date
+
+    from veyra.research.alphas.rx import _supply_build as B
+
+    rng = np.random.default_rng(0)
+    e = pl.DataFrame({"src_id": rng.integers(0, 12, 400), "dst_id": rng.integers(0, 60, 400)})
+    e = e.unique().sort("src_id", "dst_id").with_columns(
+        period=pl.lit(date(2010, 1, 31)), known=pl.lit(date(2010, 1, 31)))  # fmt: skip
+    k = ["src_id", "dst_id"]
+    a = B.siblings(e).sort(k)
+    for seed in range(5):
+        assert B.siblings(e.sample(fraction=1.0, shuffle=True, seed=seed)).sort(k).equals(a)
 
 
 def test_words_counted_in_parts_are_the_same_words(tmp_path, monkeypatch):

@@ -43,14 +43,18 @@ shows 2022-2023 results is logged as a confirmation view (``veyra.research.views
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import faulthandler
 import hashlib
 import logging
 import os
+import sys
 import threading
 import time
 import zipfile
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -69,6 +73,8 @@ ALPHA_REPORTS = config.REPORTS_DIR / "alphas"
 LIBRARY_REPORT = config.REPORTS_DIR / "alpha_library.md"
 WARMUP = 300  # sessions of look-back computed before the first evaluated session
 THREADS_ENV = "VEYRA_EVAL_THREADS"  # threads of the compiled loops in one worker
+SKIP_LEAKS_ENV = "VEYRA_SKIP_LEAK_CHECK"  # 1: no synthetic leak check before the evaluation
+MINUTES_ENV = "VEYRA_ALPHA_MINUTES"  # (``alpha_minutes``)
 PLAIN = "plain"
 VOL = "vol"  # variant: default neutralisation, volatility-scaled positions
 
@@ -265,12 +271,21 @@ def _work(
         eng = _engine(window)
         ev = eng.evaluate(a, raw, two_way=two_way)
         save_packed_score(a.name, eng.x, eng.lay, ctx)
+        ev.meta.update(_marks())
         return ev
     t = evaluate.transformed(raw, ctx, a.transform)  # shared by both neutralisations
     x = evaluate.prepare(raw, ctx, a.neutral, a.transform, t, a.gated)
     save_score(a.name, x, ctx)
     ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw, x=x, two_way=two_way, t=t)
+    ev.meta.update(_marks())
     return ev
+
+
+def _marks() -> dict[str, str | None]:
+    """What a summary row says of its run: the state of the input tables, and whether the
+    synthetic leak check was left out."""
+    skipped = os.environ.get(SKIP_LEAKS_ENV) == "1"
+    return {"tables": os.environ.get(TABLES_ENV), "leak_check": "skipped" if skipped else "run"}
 
 
 def _strip(ev: evaluate.Evaluation) -> evaluate.Evaluation:
@@ -358,9 +373,34 @@ def _work_one(
     global _TURNS
     if _TURNS is None:
         _same_source()
-        _TURNS = _Turns()
-    _, ev, err = _TURNS.one(n, window, v, two_way)
+        _TURNS = _Turns()  # (may wait for an evaluation slot: outside the time limit)
+    with _limited(alpha_minutes()):
+        _, ev, err = _TURNS.one(n, window, v, two_way)
     return (_strip(ev) if ev is not None and give else None), err, private_gb()
+
+
+def alpha_minutes() -> float:
+    """Minutes an alpha may take in a worker (``VEYRA_ALPHA_MINUTES``, 20; 0: no limit)."""
+    return float(os.environ.get(MINUTES_ENV) or 20)
+
+
+@contextlib.contextmanager
+def _limited(minutes: float):
+    """End this process when the block takes longer, with every thread's stack in the log. A
+    thread of the interpreter would not do: a compiled loop that hangs keeps the others waiting."""
+    if minutes <= 0:
+        yield
+        return
+    try:
+        faulthandler.dump_traceback_later(minutes * 60, exit=True, file=sys.__stderr__)
+    except (AttributeError, ValueError, OSError):  # no console and no file
+        log.warning("no time limit: this process has no error output")
+        yield
+        return
+    try:
+        yield
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 
 
 def _prepare(names: list[str], window: str, v: str | None, two_way: bool | None) -> None:
@@ -412,7 +452,7 @@ def leak_gate(
     ``since`` lies before that check). Held-back alphas stay in the registry; fix them or set
     ``VEYRA_SKIP_LEAK_CHECK=1`` to evaluate anyway (e.g. a known, documented exception).
     Many alphas are checked in parallel, each result kept as it comes (``_Pool``)."""
-    if os.environ.get("VEYRA_SKIP_LEAK_CHECK") == "1":
+    if os.environ.get(SKIP_LEAKS_ENV) == "1":
         return names, []
     from veyra.research import leak, slots
 
@@ -465,7 +505,7 @@ def _leak_one(n: str) -> tuple[list[str], str | None, float]:
 def run(
     names: list[str] | None, window: str = "ex", workers: int | None = None,
     v: str | None = None, two_way: bool | None = None, *, since: str | None = None,
-    results: bool = True,
+    results: bool = True, failed: dict[str, str] | None = None, open_steps: bool = False,
 ):  # fmt: skip
     """Evaluate ``names`` (all alphas when empty) on ``window`` (in-sample only: ``ex``, the
     default, ``cf`` or ``is``; the last two are logged as confirmation views) and record
@@ -475,9 +515,18 @@ def run(
     alpha unless asked. ``workers`` (default: ``slots.slots()``) processes evaluate in
     parallel; an alpha that fails is logged and skipped.
 
-    ``since`` (an ISO time, UTC) leaves out the alphas already evaluated on the window and
-    the present panel at or after it, so a long run that was stopped goes on where it was. ``results=False`` returns
-    an empty list instead of every evaluation (thousands of them fill the memory)."""
+    ``since`` (an ISO time, UTC) leaves out the alphas already evaluated on the window, the
+    present panel and the present input tables at or after it, so a long run that was stopped
+    goes on where it was. ``results=False`` returns an empty list instead of every evaluation
+    (thousands of them fill the memory).
+
+    ``failed`` gets the alphas that were not evaluated, with the reason; they are also in
+    ``failed_path(window)``. In a run with worker processes one that ran out of memory is tried
+    once more at the end, alone and in a new process, and one that takes longer than
+    ``alpha_minutes()`` is given up. A run of more
+    than ``MANY`` alphas does not start while steps of ``own_tables`` are open, unless
+    ``open_steps``: its alphas would build those tables at the same time in several workers, or
+    fail for want of them."""
     if window not in ("is", "ex", "cf"):
         raise PermissionError("alphas are evaluated in-sample only (is, ex or cf)")
     names = names if names else sorted(REGISTRY)
@@ -488,10 +537,19 @@ def run(
         if not names:
             log.info("every alpha asked for was evaluated on %s since %s", window, since)
             return []
+    if len(names) > MANY and not open_steps:
+        from veyra.research import own_tables
+
+        if left := own_tables.open_steps():
+            raise TablesMissing(
+                f"{len(left)} tables of the alphas are not built for the present data and code "
+                f"({', '.join(left)}): run `python -m veyra.research.own_tables` first, or start "
+                "with --open-steps"
+            )
+    failed = {} if failed is None else failed
     names, leaking = leak_gate(names, since) if since else leak_gate(names)
     if not names:  # every alpha asked for was held back: nothing to prepare or evaluate
-        for n, err in leaking:
-            log.warning("not evaluated: %s (%s)", n, err)
+        _write_failed(window, leaking, failed)
         log.warning("no alpha left to evaluate on %s: all %d held back", window, len(leaking))
         return []
     from veyra.research.alphas.ix import _ix_data
@@ -501,12 +559,42 @@ def run(
     # cannot give two workers two keys.
     frozen = os.environ.get(_ix_data.STAMP_ENV)
     os.environ[_ix_data.STAMP_ENV] = frozen or _ix_data.input_stamp()
+    tables = os.environ.get(TABLES_ENV)
+    os.environ[TABLES_ENV] = tables or table_stamp()
     try:
-        out = _run(names, leaking, window, workers, v, two_way, *(() if results else (False,)))
+        out = _run(names, leaking, window, workers, v, two_way, results, failed)
         return out if results else []
     finally:
         if frozen is None:
             os.environ.pop(_ix_data.STAMP_ENV, None)
+        if tables is None:
+            os.environ.pop(TABLES_ENV, None)
+
+
+# A run of more alphas than this is one of the library, not of somebody's new idea
+MANY = 500
+
+
+class TablesMissing(RuntimeError):
+    """The alphas' own tables were not built before a run of the library."""
+
+
+def failed_path(window: str) -> Path:
+    """The alphas the last run on ``window`` did not evaluate, one a line with the reason."""
+    return evaluate.REGISTRY_DIR / f"failed_{window}.txt"
+
+
+def _write_failed(window: str, rows: list[tuple[str, str]], failed: dict[str, str]) -> None:
+    for n, err in rows:
+        failed[n] = err
+        log.warning("not evaluated: %s (%s)", n, err)
+    path = failed_path(window)
+    if rows:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(path, "".join(f"{n}\t{' '.join(e.split())}\n" for n, e in rows))
+        log.warning("%d alphas not evaluated: names and reasons in %s", len(rows), path)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def _time(t: str) -> datetime:
@@ -519,9 +607,11 @@ def _not_since(names: list[str], window: str, v: str | None, since: str) -> list
     path = evaluate.REGISTRY_DIR / f"summary_{window}.parquet"
     if not path.exists():
         return names
-    at, now = _time(since), evaluate.current_panel()
-    rows = pl.read_parquet(path, columns=["alpha", "created", "panel"])
-    done = {a for a, c, p in rows.iter_rows() if c and _time(c) >= at and p == now}
+    if "tables" not in pl.read_parquet_schema(path):  # all from before the rows had it
+        return names
+    at, now = _time(since), (evaluate.current_panel(), table_stamp())
+    rows = pl.read_parquet(path, columns=["alpha", "created", "panel", "tables"])
+    done = {a for a, c, *on in rows.iter_rows() if c and _time(c) >= at and tuple(on) == now}
     return [n for n in names if n + suffix(v) not in done]
 
 
@@ -550,10 +640,18 @@ def free_gb() -> float:
 
 
 SOURCE_ENV = "VEYRA_SOURCE_STAMP"
+TABLES_ENV = "VEYRA_TABLES_STAMP"  # state of the input tables at the start of a run
 
 
 class SourceChanged(RuntimeError):
-    """The code on disk changed while a run was going on."""
+    """The code or an input table on disk changed while a run was going on."""
+
+
+def table_stamp() -> str:
+    """State of the alphas' input tables and the panel's file (``own_tables.tables``)."""
+    from veyra.research import own_tables
+
+    return own_tables.tables()
 
 
 def source_stamp() -> str:
@@ -569,12 +667,17 @@ def source_stamp() -> str:
 
 
 def _same_source() -> None:
-    """Workers start all through a run: one that would import other code than the first ones
-    ends the run, whose rows would carry the hash of code that did not produce them."""
+    """Workers start all through a run: one that would import other code, or read other tables,
+    than the first ones ends the run, whose rows would carry the hash of code or the stamp of
+    tables that did not produce them."""
     want = os.environ.get(SOURCE_ENV)
     if want and want != source_stamp():
         raise SourceChanged("the code changed during the run; go on with `--since`, or run from "
                             "a working copy that nobody edits")  # fmt: skip
+    want = os.environ.get(TABLES_ENV)
+    if want and want != table_stamp():
+        raise SourceChanged("an input table of the alphas changed during the run; go on with "
+                            "`--since`: it does again what was done on the old ones")  # fmt: skip
 
 
 class _Pool:
@@ -702,6 +805,10 @@ class _Pool:
                 return out
             except SourceChanged:
                 raise
+            except TooSlow as e:
+                worker.end()
+                log.error("%s given up: %s (the stacks are in the output of its process)", n, e)
+                return None, f"TooSlow: {e}", 0.0
             except Exception as e:  # noqa: BLE001 - the process died, not the alpha's code
                 worker.end()
                 err = f"worker: {type(e).__name__}: {e}"
@@ -714,13 +821,34 @@ class _Pool:
         return None, err, 0.0
 
 
+class TooSlow(RuntimeError):
+    """An alpha took longer than ``alpha_minutes()``."""
+
+
 class _Worker:
     """One worker process of a pool's thread, started when it is first needed."""
 
     def __init__(self, pool: _Pool):
-        self.pool, self.ex = pool, None
+        self.pool, self.ex, self.process = pool, None, None
 
     def call(self, fn, *args):
+        t = time.monotonic()
+        try:
+            return self._call(fn, *args)
+        except BrokenProcessPool as e:
+            minutes = alpha_minutes()
+            if fn is _work_one and 0 < minutes * 60 <= time.monotonic() - t and self._gave_up():
+                raise TooSlow(f"more than {minutes:g} minutes") from e
+            raise
+
+    def _gave_up(self) -> bool:
+        """Whether the process ended itself (``_limited``: exit code 1)."""
+        if self.process is None:
+            return False
+        self.process.join(5)
+        return self.process.exitcode == 1
+
+    def _call(self, fn, *args):
         if self.ex is not None:
             return self.ex.submit(fn, *args).result()
         with self.pool.starting:
@@ -731,7 +859,9 @@ class _Worker:
             self.ex = ProcessPoolExecutor(max_workers=1)
             with self.pool.lock:
                 self.pool.alive += 1
-            return self.ex.submit(fn, *args).result()
+            job = self.ex.submit(fn, *args)
+            self.process = next(iter((self.ex._processes or {}).values()), None)
+            return job.result()
 
     def end(self) -> None:
         if self.ex is not None:
@@ -741,7 +871,13 @@ class _Worker:
                 self.pool.alive -= 1
 
 
-def _run(names, leaking, window, workers, v, two_way, give=True):
+def _no_memory(err: str) -> bool:
+    """Whether an alpha failed for want of memory (numpy's and polars' errors included)."""
+    kind, _, text = err.partition(":")
+    return "MemoryError" in kind or "memory allocation" in text or "out of memory" in text.lower()
+
+
+def _run(names, leaking, window, workers, v, two_way, give=True, reasons=None):
     """``run`` once the leak gate has passed ``names`` (none of them empty)."""
     from veyra.research import slots
 
@@ -750,6 +886,13 @@ def _run(names, leaking, window, workers, v, two_way, give=True):
     workers = min(slots.slots() if workers is None else workers, slots.slots())
     in_process = workers <= 1 or len(names) == 1
     out, failed = [], []
+
+    def take(n, ev, err):
+        if err:
+            failed.append((n, err))
+        elif ev is not None:
+            out.append(_attach(ev, variant(get(n), v)))
+
     if in_process:
         slots.acquire_slot()  # this process evaluates: hold a slot before loading the panel
         _prepare(names, window, v, two_way)
@@ -761,16 +904,14 @@ def _run(names, leaking, window, workers, v, two_way, give=True):
         with ProcessPoolExecutor(max_workers=1) as ex:
             ex.submit(_prepare, names, window, v, two_way).result()
 
-        def take(n, ev, err):
-            if err:
-                failed.append((n, err))
-            elif ev is not None:
-                out.append(_attach(ev, variant(get(n), v)))
-
-        _Pool(names, _work_one, (window, v, two_way, give), workers, take, MAX_WORKER_GB).run()
-    failed += leaking
-    for n, err in failed:
-        log.warning("not evaluated: %s (%s)", n, err)
+        args = (window, v, two_way, give)
+        _Pool(names, _work_one, args, workers, take, MAX_WORKER_GB).run()
+        if again := {n for n, err in failed if _no_memory(err)}:
+            log.warning("%d alphas ran out of memory: once more, each alone in a new process",
+                        len(again))  # fmt: skip
+            failed[:] = [x for x in failed if x[0] not in again]
+            _Pool(sorted(again), _work_one, args, 1, take, 0.0, "alphas tried again").run()
+    _write_failed(window, failed + leaking, {} if reasons is None else reasons)
     log.info("%s", evaluate.trial_line(window))
     return out
 

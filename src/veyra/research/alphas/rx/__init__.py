@@ -16,9 +16,9 @@ IDENTITY = (
     "clean/security_master.parquet",
     "clean/sec/security_ciks.parquet",
 )
-# Inputs of the text builders (comp, sim, supply): 10-K sections and the link tables
-TEXT = ("clean/sec/text/*.parquet", "clean/sec/text/sections/*/*.parquet",
-        "clean/links/*.parquet")  # fmt: skip
+# Inputs of the text builders (comp, sim, supply): the sections of the reports. They read no table
+# of ``clean/links`` (recorded 2026-12-25), and must not follow the market caps that lie there
+TEXT = ("clean/sec/text/*.parquet", "clean/sec/text/sections/*/*.parquet")
 
 
 def stamp(module: str, inputs: tuple[str, ...] = ()) -> str:

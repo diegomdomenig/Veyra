@@ -187,18 +187,61 @@ def test_reruns_are_appended_and_counted(registry):
 # --------------------------------------------------------------------------- caches
 
 
-def test_fund_cache_is_stale_when_the_panel_file_is_newer(tmp_path, monkeypatch):
+def test_fund_cache_is_stale_when_the_panel_file_is_another(tmp_path, monkeypatch):
     item = tmp_path / "mcap.npy"
     np.save(item, np.zeros(1))
     pf = tmp_path / "panel.npz"
     pf.write_bytes(b"x")
     monkeypatch.setattr(fund, "_panel_file", lambda: pf)
-    os.utime(pf, (1e9, 1e9))
-    os.utime(item, (2e9, 2e9))
+    os.utime(pf, (2e9, 2e9))
     assert pf in fund._sources()
+    assert not fund._fresh(item)  # nobody wrote down what it was made from
+    fund.write_text(fund._made_from(item), fund._stamp())
     assert fund._fresh(item)
-    os.utime(pf, (3e9, 3e9))  # the panel was rebuilt after the arrays
+    for t in (3e9, 1e9):  # the panel was rebuilt, or an older one renamed into its place
+        os.utime(pf, (t, t))
+        assert not fund._fresh(item)
+    os.utime(pf, (2e9, 2e9))
+    assert fund._fresh(item)
+    item.unlink()
     assert not fund._fresh(item)
+
+
+def test_fund_arrays_are_made_again_after_an_exchange_of_their_table(tmp_path, monkeypatch):
+    from veyra.sec import fundamentals
+
+    table, made = tmp_path / "table.parquet", []
+    table.write_bytes(b"x")
+    monkeypatch.setattr(fund, "_dir", lambda p: tmp_path / "fund")
+    monkeypatch.setattr(fund, "_sources", lambda: [table])
+    monkeypatch.setattr(fundamentals, "panel_arrays", lambda p, items: made.append(list(items)) or {
+        it: np.full(2, len(made)) for it in items})  # fmt: skip
+    fund.ensure(None, ["a", "b"])
+    fund.ensure(None, ["a", "b"])
+    assert made == [["a", "b"]]
+    os.utime(table, (1e9, 1e9))
+    fund.ensure(None, ["a"])
+    assert made == [["a", "b"], ["a"]]
+    assert np.load(tmp_path / "fund" / "a.npy").tolist() == [2, 2]
+    fund.ensure(None, ["a", "b"])
+    assert made[2:] == [["b"]]
+
+
+def test_the_data_folder_is_spelled_as_on_the_disk(tmp_path):
+    d = tmp_path / "Data"
+    d.mkdir()
+    real = config.spelled(d)
+    assert str(real).endswith("Data")
+    if os.name == "nt":  # the panel's stamp holds these paths
+        for other in (str(d).lower(), str(d).upper(), d.as_posix().lower()):
+            assert str(config.spelled(other)) == str(real)
+        assert str(config.spelled("c:/nowhere/x")).startswith("C:")
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(d, target_is_directory=True)
+    except OSError:
+        return
+    assert config.spelled(link).name == "link"
 
 
 def test_tests_cannot_write_into_the_real_data_root():

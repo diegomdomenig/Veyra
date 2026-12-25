@@ -222,7 +222,8 @@
   "dx_reporting_opacity__k2_rank",
   "dx_reporting_opacity__k8_rank",
   "dx_rev_pending_mask__w10_rank",
-  "dx_rev_pending_mask__w3_rank"
+  "dx_rev_pending_mask__w3_rank",
+  "dx_insider_buy_drift_sw"
  ],
  "fl": [
   "dx_activism_threat",

@@ -85,16 +85,82 @@ def test_code_ignores_comments_docstrings_and_layout():
     assert sources.normalised(a) != sources.normalised(c)
 
 
-def test_code_closure_follows_the_alpha_packages_only():
+def test_code_closure_follows_every_import():
     mods = sources.closure(("veyra.research.alphas.dx._fl_own",))
     for m in ("veyra.research.alphas.dx._fl_own", "veyra.research.alphas.dx._fl_data",
               "veyra.research.alphas.rx._own_build", "veyra.research.alphas.rx",
               "veyra.links.ownership", "veyra.research.ops"):  # fmt: skip
         assert m in mods, m
     assert "veyra.config" not in mods and "veyra.research.panel" not in mods
-    # links.ownership is hashed but not followed: what it imports is not in the closure
-    assert "veyra.links.common" in mods  # imported by _own_build itself
-    assert "veyra.clean.identity" not in mods
+    for m in ("veyra.links.common", "veyra.clean.identity", "veyra.sec.filings"):
+        assert m in mods, m  # imported by what the builders import
+    comp = sources.closure(("veyra.research.alphas.rx._comp_build",))
+    assert "veyra.sec.ciks" in comp and "veyra.links.common" in comp
+    assert not set(mods + comp) & sources.CUT
+
+
+def test_no_alpha_computes_with_a_module_left_out_of_the_keys():
+    """``sources.CUT``: ``evaluate`` and the modules that drive a run. ``relations`` imports some of
+    them for its screens, which no alpha runs, and the context (``base``) keeps its arrays with two."""
+    d = sources.PKG_DIR / "research" / "alphas"
+    for f in d.rglob("*.py"):
+        name = "veyra.research.alphas." + f.relative_to(d).with_suffix("").as_posix().replace(
+            "/", "."
+        )
+        if not name.endswith(("__init__", ".base")):
+            assert not sources._parsed(name)[1] & (sources.CUT - {"veyra.research.views"}), name
+
+
+def test_the_text_tables_do_not_follow_the_market_caps(tmp_path, monkeypatch):
+    """The text builders read nothing in ``clean/links``, where the market caps lie."""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    _touch(tmp_path / "clean/sec/text/sections/year=2010/10-K.parquet")
+    dirs = lambda: [rx.cache_dir(n, f"veyra.research.alphas.rx._{n}_build", rx.TEXT)  # noqa: E731
+                    for n in ("sim", "comp", "supply")]  # fmt: skip
+    before = dirs()
+    _touch(tmp_path / "clean/links/mcap_quarter_end.parquet")
+    sources.clear()
+    assert dirs() == before
+    for n in ("sim", "comp", "supply"):
+        assert not set(sources.CAPS) & set(
+            sources.closure((f"veyra.research.alphas.rx._{n}_build",))
+        )
+    _touch(tmp_path / "clean/sec/text/sections/year=2010/10-K.parquet", b"another")
+    sources.clear()
+    assert not set(dirs()) & set(before)
+
+
+def test_a_table_another_worker_has_open_stays(tmp_path, monkeypatch):
+    """Windows refuses to replace an open file (``PermissionError``)."""
+    import os
+
+    real, refuse = os.replace, []
+    monkeypatch.setattr(os, "replace", lambda a, b: real(a, b) if not refuse else _denied())
+
+    def _denied():
+        raise PermissionError(13, "open")
+
+    path = tmp_path / "x" / "t.parquet"
+    sources.write_table(pl.DataFrame({"a": [1]}), path)
+    refuse.append(1)
+    sources.write_table(pl.DataFrame({"a": [2]}), path)
+    assert pl.read_parquet(path)["a"].to_list() == [1] and len(list(path.parent.iterdir())) == 1
+    with pytest.raises(PermissionError):  # nobody has it: that is another trouble
+        sources.write_table(pl.DataFrame({"a": [2]}), tmp_path / "y" / "t.parquet")
+    refuse.clear()
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(FN, "ROOT", tmp_path / "dx_fn")
+    p = _panel()
+
+    def build():  # another worker writes the same table meanwhile and has it open
+        out = FN.ROOT / FN._key(p) / "x.npy"
+        out.parent.mkdir(parents=True)
+        np.save(out, np.ones((p.T, p.N), np.float32))
+        refuse.append(1)
+        return np.ones((p.T, p.N))
+
+    assert (FN.cached(p, "x", build) == 1).all()
+    assert [f.name for f in (FN.ROOT / FN._key(p)).iterdir()] == ["x.npy"]
 
 
 def test_the_compiled_operators_are_part_of_every_key(tmp_path, monkeypatch):
