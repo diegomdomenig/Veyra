@@ -70,6 +70,19 @@ def usage_gb(pid: int) -> tuple[float, float]:
         _k32.CloseHandle(h)
 
 
+def peak_gb(pid: int) -> float:
+    """The most private memory a running process has held so far, in GB."""
+    h = _k32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return 0.0
+    try:
+        c = _Counters(cb=ctypes.sizeof(_Counters))
+        ok = _k32.K32GetProcessMemoryInfo(h, ctypes.byref(c), c.cb)
+        return c.peak_pagefile / GB if ok else 0.0
+    finally:
+        _k32.CloseHandle(h)
+
+
 def _job() -> int:
     job = _k32.CreateJobObjectW(None, None)
     if not job:

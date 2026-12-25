@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -109,6 +110,18 @@ def test_the_children_run_this_copy_of_the_code(tmp_path, monkeypatch):
     code = f"import veyra; open({str(out)!r}, 'w').write(veyra.__file__)"
     assert O._guarded([sys.executable, "-c", code], 1) == 0
     assert Path(out.read_text()).parent == sources.PKG_DIR
+
+
+@pytest.mark.skipif(os.name != "nt", reason="memory is read on Windows only")
+def test_a_child_says_how_much_memory_it_took(monkeypatch, caplog):
+    def run():
+        np.ones(40_000_000)  # 0.3 GB, given back at once
+
+    monkeypatch.setattr(O, "STEPS", (O._step("one", 0, 0, "a step", run),))
+    with caplog.at_level("INFO"):
+        assert O.main(["--child", "one"]) == 0
+    said = caplog.messages[-1]
+    assert said.startswith("one: ") and float(said.split()[-2]) >= 0.3
 
 
 def test_the_cover_names_alphas_of_the_library():

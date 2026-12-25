@@ -245,6 +245,14 @@ def _free() -> float:
     return library.free_gb()
 
 
+def _peak() -> float:
+    if os.name != "nt":
+        return 0.0
+    from veyra.lab import memory
+
+    return memory.peak_gb(os.getpid())
+
+
 def _kill(p: subprocess.Popen) -> None:
     """The process and those it started."""
     if os.name == "nt":
@@ -331,7 +339,12 @@ def main(argv: list[str] | None = None) -> int:
     if config.HOLDOUT_OPEN:
         raise PermissionError("the tables of the library are built with the holdout closed")
     if a.child:
-        next(s for s in STEPS if s.name == a.child).run()
+        t = time.monotonic()
+        try:
+            next(s for s in STEPS if s.name == a.child).run()
+        finally:
+            log.info("%s: %.0f s in this process, at most %.1f GB", a.child,
+                     time.monotonic() - t, _peak())  # fmt: skip
         return 0
     if a.list:
         state = State()
