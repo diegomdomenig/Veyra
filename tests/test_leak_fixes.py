@@ -485,3 +485,20 @@ def test_two_years_filed_on_one_day_stay_in_order(monkeypatch):
         e = X._employees(2007).filter(pl.col("x").is_not_null()).sort("known", "period")
         assert e["period"].dt.year().to_list() == [2005, 2006]
         np.testing.assert_allclose(e["x"].to_numpy(), -np.log([10 / 11, 12 / 10]))
+
+
+def test_two_filings_of_a_day_are_laid_in_a_fixed_order(monkeypatch, tmp_path):
+    """TX11: LILAK's two annual reports of 15 February 2018, in whatever order the units lie."""
+    from veyra.research.alphas.dx import tx_llm as X
+
+    n = 12
+    u = pl.DataFrame({"uid": [f"a{i:02d}:1:0" for i in range(n)], "security_id": ["A@1"] * n,
+                      "known": [date(2018, 2, 15)] * n, "text": [""] * n})  # fmt: skip
+    item = {"specific": True, "happened": True}
+    monkeypatch.setattr(X.T, "units_path", lambda name: tmp_path / "u.parquet")
+    monkeypatch.setattr(X.llm, "done", lambda task: {
+        f"a{i:02d}:1:0": {"parsed": {"items": [item] * i}} for i in range(n)})  # fmt: skip
+    for x in (u, u.reverse(), u.sample(fraction=1.0, shuffle=True, seed=1)):
+        x.write_parquet(tmp_path / "u.parquet")
+        got = X.events(SimpleNamespace(name="risk_new"), X._specific_happened)["x"].to_list()
+        assert got == [-float(np.log1p(i)) for i in range(n)]
