@@ -115,10 +115,10 @@ def _mistyped(gap: float) -> bool:
 
 
 def _misprint(now: list[float], before: list[float]) -> bool:
-    """Whether a cover page has a mistyped class, against the page before: the sum is over ``FAR``
-    times off, by one class while the others are as they were (Triple-S, March 2012: 432 million class B shares
-    for 19 million), or by every class that changed being 90 times off and more (Casella, August 2019: all
-    in thousands of the unit)."""
+    """Whether a cover page has a mistyped class, against an earlier page: the sum is over ``FAR``
+    times off, by one class while the others are as they were (Triple-S, March 2012: 432 million
+    class B shares for 19 million), or by every class that changed being 90 times off and more
+    (Casella, August 2019: all classes 1,000 times too high)."""
     if len(now) != len(before) or abs(math.log(sum(now) / sum(before))) <= math.log(FAR):
         return False
     old, left = sorted(math.log(x) for x in before), []
