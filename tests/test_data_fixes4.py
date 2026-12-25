@@ -201,6 +201,35 @@ def test_whole_raw_names_and_firms_of_the_same_name():
     assert m.match("Yahoo! Inc.", D(2018, 7, 20)).security_id == "VZ"
 
 
+def test_an_owner_that_took_its_new_name_days_before_the_merger_is_still_another_company(
+    monkeypatch,
+):
+    edgar = {"H": [("JANUS HENDERSON GROUP PLC", D(2017, 5, 25), None),
+                   ("HENDERSON GROUP PLC", D(2005, 5, 11), D(2017, 5, 25))],
+             "R": [("ACME HOLDINGS INC", D(2017, 5, 25), None),
+                   ("ACME WIDGETS INC", D(2005, 5, 11), D(2017, 5, 25))]}  # fmt: skip
+    monkeypatch.setattr(names, "_edgar_names", edgar.__getitem__)
+    seen = {"JNS": [("H", D(2017, 5, 31))], "ACM": [("R", D(2017, 5, 31))]}
+    listed = {"JNS": [("Janus Capital Group Inc", D(2004, 1, 2))],
+              "ACM": [("Acme Widgets Inc", D(2004, 1, 2))]}  # fmt: skip
+    assert names._took_over("JNS", "H", seen, listed, D(2004, 1, 2)) == D(2017, 5, 31)
+    assert names._took_over("ACM", "R", seen, listed, D(2004, 1, 2)) is None
+
+
+def test_an_alias_without_a_ticker_is_a_firm_that_is_none_of_ours():
+    lo, hi = _LIFE
+    m = _gov(
+        [("MAN", "ManpowerGroup Inc", lo, hi, "edgar", D(1995, 1, 1), lo),
+         ("CLMT", "Calumet Inc", D(2024, 7, 10), hi, "edgar", D(2005, 1, 1), lo)],
+        [("VZ", "VZ", lo, hi), ("CLMT", "CLMT", D(2006, 1, 26), hi)],
+    )  # fmt: skip
+    assert m.match("MANPOWER DEMONSTRATION RESEARC", D(2018, 1, 3)) is None
+    assert m.match("ManpowerGroup Public Sector Inc", D(2018, 1, 3)).security_id == "MAN"
+    assert m.match("Yahoo Japan Corp", D(2018, 7, 20)) is None
+    assert m.match("Calumet Montana Refining LLC", D(2016, 1, 4)).security_id == "CLMT"
+    assert m.match("Calumet Heritage Partnership", D(2025, 1, 6)) is None
+
+
 def test_no_match_more_than_a_year_from_the_trading_life():
     ix = pl.DataFrame({
         "security_id": ["X"], "key": ["NOVEX WIDGETS"], "first": [D(2006, 1, 2)],

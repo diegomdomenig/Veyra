@@ -58,6 +58,7 @@ NAME_INDEX = CLEAN_DIR / "name_index.parquet"
 
 MERGED = frozenset({"HORNBECK OFFSHORE SERVICES"})  # Helix's name since they merged in 2026
 SLACK_DAYS = 365  # a name is matched up to this long outside the dates it was seen
+NEW_NAME_DAYS = 60  # a name taken so shortly before a merger belongs to the merged company
 FIRST_SESSION = date(2004, 1, 2)  # of the price data: a line that starts here is older
 OPEN_FIRST, OPEN_LAST = date(2000, 1, 1), date(2099, 12, 31)  # open ends of security_ciks
 
@@ -246,7 +247,7 @@ _NOT_ALONE = """
     ENSIGN COMPASS SMART RESOURCE OBSIDIAN SWIFT EDGEWATER RAVEN OXFORD JOINT CAMBER PEERLESS
     KEANE MATTHEWS GENESIS GRIFFON MOSAIC COHERENT SQUARE CHESAPEAKE THOMAS GROVE ROGERS
     SOUTHWESTERN POWELL INTER TYLER CARTERS ALLOY MYERS FRONTLINE URANIUM LEAPFROG
-    SERVICESOURCE INTEGRAL INNOVATE ARQ JONES
+    SERVICESOURCE INTEGRAL INNOVATE ARQ JONES CALUMET
     """
 NOT_ALONE = frozenset(_NOT_ALONE.split())
 
@@ -277,9 +278,10 @@ def _prefix_ok(kw: list[str]) -> bool:
 # --------------------------------------------------------------------------------------
 # Curated aliases: subsidiaries and brands that do not carry the parent's name.
 # (alias key prefix, parent ticker as of `start`, start, end). The parent is resolved to a
-# security through the ticker map on `start` (or the alias's own first valid day).
+# security through the ticker map on `start` (or the alias's own first valid day). Without a
+# ticker the name is a firm that is none of ours.
 
-ALIASES: list[tuple[str, str, date, date]] = [
+ALIASES: list[tuple[str, str | None, date, date]] = [
     # General Dynamics
     ("ELECTRIC BOAT", "GD", date(2000, 1, 1), date(2099, 1, 1)),
     ("BATH IRON WORKS", "GD", date(2000, 1, 1), date(2099, 1, 1)),
@@ -408,12 +410,15 @@ ALIASES: list[tuple[str, str, date, date]] = [
     ("GENERAL DYNAMICS", "GD", date(2000, 1, 1), date(2099, 1, 1)),
     # Yahoo's business went to Verizon, the listed company became Altaba
     ("YAHOO", "VZ", date(2017, 6, 13), date(2021, 8, 31)),
+    ("YAHOO JAPAN", None, date(2000, 1, 1), date(2099, 1, 1)),
+    ("MANPOWER DEMONSTRATION", None, date(2000, 1, 1), date(2099, 1, 1)),  # MDRC, a non-profit
     # the injectables half of the old Abraxis; the ABII line is the other half
     ("APP PHARMACEUTICALS", "APPX", date(2007, 11, 14), date(2008, 9, 9)),
     # Fresh Del Monte is "Del Monte" only from 2026; Del Monte Foods is another company
     ("DEL MONTE FRESH", "FDP", date(2000, 1, 1), date(2026, 6, 28)),
     # units of companies whose first word alone is too common to guess from
     ("BLACKSTONE ADMINISTRATIVE SERVICES", "BX", date(2007, 6, 22), date(2099, 1, 1)),
+    ("CALUMET MONTANA", "CLMT", date(2012, 10, 1), date(2099, 1, 1)),  # bought as Montana Refining
     ("CALUMET SHREVEPORT", "CLMT", date(2006, 1, 26), date(2099, 1, 1)),
     ("CALUMET SAN ANTONIO", "CLMT", date(2006, 1, 26), date(2099, 1, 1)),
     ("EDISON MISSION", "EIX", date(2000, 1, 1), date(2014, 4, 1)),  # until its sale to NRG
@@ -425,6 +430,7 @@ ALIASES: list[tuple[str, str, date, date]] = [
     ("POLARIS DEFENSE", "PII", date(2000, 1, 1), date(2099, 1, 1)),
     ("POLARIS SALES", "PII", date(2000, 1, 1), date(2099, 1, 1)),
     ("SINCLAIR BROADCAST", "SBGI", date(2000, 1, 1), date(2099, 1, 1)),
+    ("TRIMBLE MILITARY", "TRMB", date(2000, 1, 1), date(2099, 1, 1)),
     ("TRAVELERS COS", "TRV", date(2007, 2, 27), date(2099, 1, 1)),
 ]
 
@@ -484,7 +490,7 @@ class NameMatcher:
         self._segments: dict[str, list[tuple[str, date, date]]] = defaultdict(list)
         if tickers is not None:
             raw = [r[0] for rows in RAW_NAMES.values() for r in rows if r[0]]
-            t = tickers.filter(pl.col("ticker").is_in([a[1] for a in ALIASES] + raw))
+            t = tickers.filter(pl.col("ticker").is_in([a[1] for a in ALIASES if a[1]] + raw))
             for tk, sid, a, b in (
                 t.select("ticker", "security_id", "start_date", "end_date")
                 .sort("end_date", descending=True, maintain_order=True)
@@ -492,7 +498,7 @@ class NameMatcher:
             ):
                 self._segments[tk].append((sid, a, b))
         # first word -> its aliases, the longest first
-        self._alias: dict[str, list[tuple[str, bool, str, date, date]]] = defaultdict(list)
+        self._alias: dict[str, list[tuple[str, bool, str | None, date, date]]] = defaultdict(list)
         for a, t, s, e in ALIASES:
             k = name_key(a.rstrip("=")) or a.rstrip("=")
             self._alias[k.split(" ")[0]].append((k, a.endswith("="), t, s, e))
@@ -563,6 +569,8 @@ class NameMatcher:
         key = " ".join(kw)
         for akey, exact_only, ticker, s, e in self._alias.get(kw[0], ()):
             if s <= on <= e and (key == akey or (not exact_only and key.startswith(akey + " "))):
+                if ticker is None:
+                    return None
                 sid = self._resolve_ticker(ticker, on)
                 if sid:
                     return Match(sid, "alias", akey)
@@ -694,12 +702,15 @@ def _took_over(sid: str, cik: str, seen: dict, listed: dict, start: date) -> dat
     """The first month ``cik`` was seen on the line, if that is more than ``SLACK_DAYS`` after
     its first session and the names of ``cik`` until then are not the line's: another company,
     which took the line over (Henderson Group, Janus Capital's from 2017). Else None: the
-    names of all years count."""
+    names of all years count. The names it took for the merger itself, in its last weeks
+    ("Janus Henderson Group", six days before), say nothing about who it was."""
     own = [a for c, a in seen.get(sid, ()) if c == cik]
     if not own or min(own) <= start + timedelta(days=SLACK_DAYS):
         return None
     before = [n for n, a in listed.get(sid, ()) if a < min(own)]
-    mine = [n for n, a, _ in _edgar_names(cik) if n and (a is None or a < min(own))]
+    mine = [(n, a) for n, a, _ in _edgar_names(cik) if n and (a is None or a < min(own))]
+    old = min(own) - timedelta(days=NEW_NAME_DAYS)
+    mine = [n for n, a in mine if a is None or a < old] or [n for n, _ in mine]
     return min(own) if before and not ciks.names_match(before, mine) else None
 
 
