@@ -54,6 +54,7 @@ CLEAN_DIR = config.DATA_DIR / "clean" / "alt" / "gov"
 NAME_INDEX = CLEAN_DIR / "name_index.parquet"
 
 SLACK_DAYS = 400  # a name is matched up to this long outside the dates it was seen
+OPEN_FIRST, OPEN_LAST = date(2000, 1, 1), date(2099, 12, 31)  # open ends of security_ciks
 
 
 # --------------------------------------------------------------------------------------
@@ -573,6 +574,16 @@ def _d(s: str | None) -> date | None:
         return None
 
 
+def _cik_window(first: date | None, last: date | None, start: date, end: date) -> tuple[date, date]:
+    """The dates a CIK's names may count for a security that was in the universe from
+    ``start`` to ``end``. A row set by hand (``security_ciks.dated``) has open ends
+    (2000-01-01, 2099-12-31): taken as they are, a dead company's name would go on for ever
+    and catch a later company of that name (Frontier Airlines, gone 2009, back 2021)."""
+    lo = start if first is None or first <= OPEN_FIRST else first
+    hi = end if last is None or last >= OPEN_LAST else last
+    return lo, hi
+
+
 def build_index() -> pl.DataFrame:
     """Every (security, name key, first, last) of ever-eligible universe securities."""
     u = pl.read_parquet(
@@ -621,8 +632,7 @@ def build_index() -> pl.DataFrame:
         s, e = span_m.get(sid, (first, last))
         # a CIK's names apply only around the months it was seen on the security (a new
         # holding company's only name, "Sinclair, Inc.", must not reach back to 2004)
-        lo = first or s
-        hi = last or e
+        lo, hi = _cik_window(first, last, s, e)
         for n, a, b in _edgar_names(cik):
             a2 = max(x for x in (a, lo) if x is not None) if (a or lo) else lo
             b2 = min(x for x in (b, hi) if x is not None) if (b or hi) else hi
@@ -635,11 +645,12 @@ def build_index() -> pl.DataFrame:
     df = df.with_columns(
         pl.col("name").map_elements(name_key, return_dtype=pl.String).alias("key")
     ).filter(pl.col("key").str.len_chars() >= 2)
+    df = df.sort("security_id", "key", "first", "last", "name")  # one pick of ``name`` per build
     master = pl.read_parquet(
         config.DATA_DIR / "clean" / "security_master.parquet", columns=["security_id", "cik"]
     ).with_columns(pl.col("cik").cast(pl.String).str.zfill(10))  # fmt: skip
     out = (
-        df.group_by("security_id", "key")
+        df.group_by("security_id", "key", maintain_order=True)
         .agg(
             pl.col("first").min(),
             pl.col("last").max(),

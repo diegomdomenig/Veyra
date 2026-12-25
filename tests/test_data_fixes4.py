@@ -95,6 +95,15 @@ def _matcher(rows):
     return names.NameMatcher(idx, tm)
 
 
+def test_an_open_cik_row_does_not_keep_a_dead_companys_name_alive():
+    s, e = date(2006, 4, 28), date(2009, 9, 30)
+    assert names._cik_window(date(2000, 1, 1), date(2099, 12, 31), s, e) == (s, e)
+    assert names._cik_window(None, None, s, e) == (s, e)
+    a, b = date(2007, 6, 26), date(2008, 5, 1)  # a hand-over inside the life stays as it is
+    assert names._cik_window(a, date(2099, 12, 31), s, e) == (a, e)
+    assert names._cik_window(date(2000, 1, 1), b, s, e) == (s, b)
+
+
 def test_a_common_word_alone_does_not_name_a_company():
     m = _matcher([("EXPR", "EXPRESS"), ("LNT", "ALLIANT ENERGY"), ("ZEB", "ZEBRA TECHNOLOGIES")])
     d = date(2016, 1, 4)
