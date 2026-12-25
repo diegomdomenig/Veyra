@@ -109,13 +109,108 @@ def test_a_match_does_not_depend_on_the_order_of_the_rows():
     m = _matcher([("OLD", "NOVEX"), ("NEW", "NOVEX")])
     rows = m._by_key["NOVEX"]
     m._by_key["NOVEX"] = [(s, *((date(2010, 1, 1), date(2015, 3, 10)) if s == "OLD" else
-                                (date(2015, 3, 11), date(2020, 1, 1))), c, q)
-                          for s, _, _, c, q in rows]  # fmt: skip
+                                (date(2015, 3, 11), date(2020, 1, 1))), c, q,
+                           date(2010, 1, 1), date(2020, 1, 1), date(2010, 1, 1))
+                          for s, _, _, c, q, *_ in rows]  # fmt: skip
     days = [date(2015, 3, 1) + timedelta(days=i) for i in range(31)]
     fwd = m.match_many(["Novex Inc"] * 31, days)
     back = m.match_many(["Novex Inc"] * 31, days[::-1])[::-1]
     assert fwd == back
     assert [x.security_id for x in fwd] == ["OLD"] * 10 + ["NEW"] * 21
+
+
+D = date
+_LIFE = (D(2004, 1, 2), D(2026, 12, 8))
+
+
+def _gov(rows, tickers=()):
+    """A matcher as ``names.build_index`` makes it, from (security, name, first, last, source,
+    CIK's first filing, CIK's first day on the line)."""
+    df = pl.DataFrame(rows, orient="row", schema={
+        "security_id": pl.String, "name": pl.String, "first": pl.Date, "last": pl.Date,
+        "source": pl.String, "since": pl.Date, "cik_from": pl.Date})  # fmt: skip
+    df = df.with_columns(key=pl.col("name").map_elements(names.name_key, return_dtype=pl.String))
+    ix = names._held_dates(df).with_columns(
+        company=pl.col("security_id"), liquidity=pl.lit(1.0),
+        life_from=pl.lit(_LIFE[0]), life_to=pl.lit(_LIFE[1]),
+    )  # fmt: skip
+    tm = pl.DataFrame(list(tickers), orient="row", schema={
+        "security_id": pl.String, "ticker": pl.String, "start_date": pl.Date,
+        "end_date": pl.Date})  # fmt: skip
+    return names.NameMatcher(names._match_windows(ix), tm)
+
+
+def test_a_later_name_counts_earlier_only_as_the_whole_name():
+    old, lo, hi = D(1995, 1, 1), *_LIFE
+    m = _gov([
+        ("LLY", "LILLY ELI & CO", lo, hi, "edgar", old, lo),
+        ("LLY", "Eli Lilly and Company", lo, hi, "ticker_map", None, None),
+        ("TPC", "Perini Corp", lo, D(2009, 9, 7), "edgar", old, lo),
+        ("TPC", "Tutor Perini Corp", D(2009, 9, 8), hi, "edgar", old, lo),
+        ("TPC", "Tutor Perini Corp", lo, hi, "ticker_map", None, None),
+        ("AYI", "Acuity Brands Inc", lo, D(2025, 4, 16), "edgar", old, lo),
+        ("AYI", "Acuity Inc.", D(2025, 4, 17), hi, "edgar", old, lo),
+        ("AYI", "Acuity Inc.", lo, hi, "ticker_map", None, None),
+        ("BRCM", "Broadcom Corp", lo, D(2016, 1, 31), "edgar", old, lo),
+        ("AVGO", "Avago Technologies", lo, D(2016, 1, 31), "edgar", old, lo),
+        ("AVGO", "Broadcom Ltd", D(2016, 2, 1), hi, "edgar", old, lo),
+    ])  # fmt: skip
+    d = D(2006, 5, 2)
+    assert m.match("Eli Lilly & Co.", d).security_id == "LLY"  # another order of the words
+    assert m.match("Tutor Perini Corporation", d).security_id == "TPC"
+    assert m.match("Tutor Perini Building", d) is None  # a guess: only near the name's own days
+    assert m.match("Tutor Perini Building", D(2012, 1, 3)).security_id == "TPC"
+    for n in ("Acuity, Inc.", "Acuity Consulting, Inc."):  # a word of many firms
+        assert m.match(n, d) is None
+    assert m.match("Acuity, Inc.", D(2025, 9, 2)).security_id == "AYI"
+    assert m.match("Broadcom", D(2012, 1, 3)).security_id == "BRCM"  # never against its holder
+    assert m.match("Broadcom", D(2018, 1, 3)).security_id == "AVGO"
+
+
+def test_a_name_does_not_count_before_the_merger_that_brought_it():
+    lo, hi = _LIFE
+    m = _gov([
+        ("SPAC", "Gores Holdings III", D(2018, 10, 31), D(2020, 2, 10), "ticker_map", None, None),
+        ("SPAC", "PAE Inc", D(2020, 2, 11), hi, "edgar", D(2017, 10, 1), lo),
+        ("PX", "Praxair Inc", lo, D(2018, 10, 31), "edgar", D(1992, 1, 1), lo),
+        ("PX", "Linde plc", D(2018, 11, 1), hi, "edgar", D(2017, 6, 1), D(2018, 11, 1)),
+    ])  # fmt: skip
+    assert m.match("PAE Holding Corporation", D(2019, 6, 3)) is None
+    assert m.match("PAE Holding Corporation", D(2020, 6, 3)).security_id == "SPAC"
+    assert m.match("Linde AG", D(2018, 6, 1)) is None
+
+
+def test_whole_raw_names_and_firms_of_the_same_name():
+    lo, hi = _LIFE
+    m = _gov(
+        [("CVC", "Cablevision Systems Corp", lo, D(2016, 6, 20), "edgar", D(1998, 1, 1), lo),
+         ("CSC", "Computer Sciences Corp", lo, D(2017, 3, 31), "edgar", D(1994, 1, 1), lo),
+         ("NVMI", "Nova Ltd", D(2021, 8, 2), hi, "edgar", D(2001, 1, 1), lo),
+         ("ISYS", "Integral Systems Inc", lo, D(2011, 7, 27), "edgar", D(1995, 1, 1), lo),
+         ("YHOO", "Yahoo Inc", lo, D(2017, 6, 16), "edgar", D(1996, 1, 1), lo)],
+        [("CVC", "CVC", lo, D(2016, 6, 20)), ("ATUS", "ATUS", D(2017, 6, 22), hi),
+         ("VZ", "VZ", lo, hi)],
+    )  # fmt: skip
+    assert m.match("CSC Holdings, LLC", D(2012, 1, 3)).security_id == "CVC"
+    assert m.match("CSC Holdings, LLC", D(2019, 1, 3)).security_id == "ATUS"
+    assert m.match("Cablevision S.A.", D(2010, 1, 4)) is None
+    assert m.match("Cablevision", D(2010, 1, 4)).security_id == "CVC"
+    assert m.match("NOVA Corporation", D(2022, 1, 3)) is None
+    assert m.match("Integral Consulting Services", D(2010, 1, 4)) is None
+    assert m.match("Yahoo! Inc.", D(2015, 1, 5)).security_id == "YHOO"
+    assert m.match("Yahoo! Inc.", D(2018, 7, 20)).security_id == "VZ"
+
+
+def test_no_match_more_than_a_year_from_the_trading_life():
+    ix = pl.DataFrame({
+        "security_id": ["X"], "key": ["NOVEX WIDGETS"], "first": [D(2006, 1, 2)],
+        "last": [D(2012, 6, 29)], "company": ["X"], "liquidity": [1.0], "sources": ["edgar"],
+        "since": [D(1999, 1, 1)], "cik_from": [D(2006, 1, 2)], "life_from": [D(2006, 1, 2)],
+        "life_to": [D(2011, 6, 30)]})  # fmt: skip
+    m = names.NameMatcher(names._match_windows(ix))
+    hit = [d for d in (D(2004, 12, 1), D(2005, 2, 1), D(2012, 6, 1), D(2012, 8, 1))
+           if m.match("Novex Widgets", d)]  # fmt: skip
+    assert hit == [D(2005, 2, 1), D(2012, 6, 1)]
 
 
 def test_a_common_word_alone_does_not_name_a_company():

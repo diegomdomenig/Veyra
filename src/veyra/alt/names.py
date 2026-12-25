@@ -19,9 +19,12 @@ INC" become ``L 3 COMMUNICATIONS`` and ``L3 COMMUNICATIONS``.
    Rotary and Mission Systems" -> LOCKHEED MARTIN), for keys of at least two words or one
    distinctive word of 5+ letters not in ``AMBIGUOUS`` or ``NOT_ALONE``.
 
-A key is used only within ``SLACK_DAYS`` of the dates a security carried it, and only when it
-points to one company at that date (share classes of one company count as one; the most
-liquid line, the universe member, is returned). Ambiguous names are left unmatched.
+A key is used only within ``SLACK_DAYS`` of the dates a security carried it (``near_from``,
+``near_to``) and of its trading life, and only when it points to one company at that date (share
+classes of one company count as one; the most liquid line, the universe member, is returned).
+Ambiguous names are left unmatched. A name the company took later counts for its earlier years
+only for the whole name (``exact_from``, see ``_later_name_from``): "Eli Lilly and Company" of
+2010 is LILLY ELI & CO's, "Acuity Consulting" of 2010 is not Acuity Brands'.
 Every match records ``match_how`` so research can restrict itself to exact and alias matches.
 """
 
@@ -53,7 +56,9 @@ RAW_DIR = config.RAW_DIR / "alt" / "gov"
 CLEAN_DIR = config.DATA_DIR / "clean" / "alt" / "gov"
 NAME_INDEX = CLEAN_DIR / "name_index.parquet"
 
-SLACK_DAYS = 400  # a name is matched up to this long outside the dates it was seen
+MERGED = frozenset({"HORNBECK OFFSHORE SERVICES"})  # Helix's name since they merged in 2026
+SLACK_DAYS = 365  # a name is matched up to this long outside the dates it was seen
+FIRST_SESSION = date(2004, 1, 2)  # of the price data: a line that starts here is older
 OPEN_FIRST, OPEN_LAST = date(2000, 1, 1), date(2099, 12, 31)  # open ends of security_ciks
 
 
@@ -154,7 +159,7 @@ def add_known(df: pl.DataFrame, col: str, out: str = "known") -> pl.DataFrame:
 # Name keys
 
 _SUFFIX = re.compile(
-    r"\b(D/?B/?A|DBA|F/?K/?A|FKA|A/?K/?A|AKA)\b.*$"  # "X dba Y": keep X
+    r"\b(D/?B/?A|DBA|F/?K/?A|FKA|A/?K/?A|AKA|FORMERLY)\b.*$"  # "X dba Y": keep X
 )
 _EXTRA_LEGAL = {"LLP", "PLLC", "PC", "LLLP", "NA", "N", "A", "USA", "US", "U", "S", "INCORPORATED"}
 
@@ -241,19 +246,30 @@ _NOT_ALONE = """
     ENSIGN COMPASS SMART RESOURCE OBSIDIAN SWIFT EDGEWATER RAVEN OXFORD JOINT CAMBER PEERLESS
     KEANE MATTHEWS GENESIS GRIFFON MOSAIC COHERENT SQUARE CHESAPEAKE THOMAS GROVE ROGERS
     SOUTHWESTERN POWELL INTER TYLER CARTERS ALLOY MYERS FRONTLINE URANIUM LEAPFROG
-    SERVICESOURCE
+    SERVICESOURCE INTEGRAL INNOVATE ARQ JONES
     """
 NOT_ALONE = frozenset(_NOT_ALONE.split())
 
 
+@lru_cache(maxsize=1)
+def _common_words() -> frozenset[str]:
+    """Words that name many firms (Acuity, Avatar, Nova), from the health names' own list."""
+    from veyra.alt.sponsors import PREFIX_AMBIGUOUS  # imports this module
+
+    return PREFIX_AMBIGUOUS
+
+
 def _prefix_ok(kw: list[str]) -> bool:
-    if len(kw) >= 2:
-        return len("".join(kw)) >= 6 and not all(w in AMBIGUOUS or len(w) < 3 for w in kw)
+    if len(kw) >= 2:  # "21st Century" is as common as one word
+        return len("".join(kw)) >= 6 and not all(
+            w in AMBIGUOUS or len(w) < 3 or w[0].isdigit() for w in kw
+        )
     return (
         len(kw) == 1
         and len(kw[0]) >= 5
         and kw[0] not in AMBIGUOUS
         and kw[0] not in NOT_ALONE
+        and kw[0] not in _common_words()
         and kw[0] not in ciks.STOPWORDS
     )
 
@@ -390,7 +406,47 @@ ALIASES: list[tuple[str, str, date, date]] = [
     ("CSRA", "CSRA", date(2015, 11, 30), date(2018, 4, 3)),
     ("CSRA", "GD", date(2018, 4, 4), date(2099, 1, 1)),
     ("GENERAL DYNAMICS", "GD", date(2000, 1, 1), date(2099, 1, 1)),
+    # Yahoo's business went to Verizon, the listed company became Altaba
+    ("YAHOO", "VZ", date(2017, 6, 13), date(2021, 8, 31)),
+    # the injectables half of the old Abraxis; the ABII line is the other half
+    ("APP PHARMACEUTICALS", "APPX", date(2007, 11, 14), date(2008, 9, 9)),
+    # Fresh Del Monte is "Del Monte" only from 2026; Del Monte Foods is another company
+    ("DEL MONTE FRESH", "FDP", date(2000, 1, 1), date(2026, 6, 28)),
+    # units of companies whose first word alone is too common to guess from
+    ("BLACKSTONE ADMINISTRATIVE SERVICES", "BX", date(2007, 6, 22), date(2099, 1, 1)),
+    ("CALUMET SHREVEPORT", "CLMT", date(2006, 1, 26), date(2099, 1, 1)),
+    ("CALUMET SAN ANTONIO", "CLMT", date(2006, 1, 26), date(2099, 1, 1)),
+    ("EDISON MISSION", "EIX", date(2000, 1, 1), date(2014, 4, 1)),  # until its sale to NRG
+    ("DOMINION=", "D", date(2000, 1, 1), date(2099, 1, 1)),
+    ("JACOBS GOVERNMENT SERVICES", "JEC", date(2000, 1, 1), date(2019, 12, 9)),
+    ("JACOBS PROJECT MANAGEMENT", "JEC", date(2000, 1, 1), date(2019, 12, 9)),
+    ("JACOBS TECHNOLOGY", "JEC", date(2000, 1, 1), date(2019, 12, 9)),
+    ("NORTHWESTERN ENERGY", "NWE", date(2008, 5, 1), date(2099, 1, 1)),
+    ("POLARIS DEFENSE", "PII", date(2000, 1, 1), date(2099, 1, 1)),
+    ("POLARIS SALES", "PII", date(2000, 1, 1), date(2099, 1, 1)),
+    ("SINCLAIR BROADCAST", "SBGI", date(2000, 1, 1), date(2099, 1, 1)),
+    ("TRAVELERS COS", "TRV", date(2007, 2, 27), date(2099, 1, 1)),
 ]
+
+# Whole raw names (``_raw_key``) whose company no key can tell, because the words that tell it are
+# legal words: (ticker or None for a firm that is none of ours, from, to).
+_ALWAYS = (date(2000, 1, 1), date(2099, 1, 1))
+_CSC_HOLDINGS = [  # Cablevision's operating company, not Computer Sciences
+    ("CVC", date(2000, 1, 1), date(2016, 6, 20)),
+    ("ATUS", date(2017, 6, 22), date(2099, 1, 1)),
+]
+RAW_NAMES: dict[str, list[tuple[str | None, date, date]]] = {
+    "CSC HOLDINGS": _CSC_HOLDINGS,
+    "CSC HOLDINGS LLC": _CSC_HOLDINGS,
+    "CSC HOLDINGS INC": _CSC_HOLDINGS,
+    "CABLEVISION SA": [(None, *_ALWAYS)],  # Argentina
+    "NOVA CORP": [(None, *_ALWAYS)],  # a Navajo Nation contractor, not Nova Ltd.
+    "NOVA CORPORATION": [(None, *_ALWAYS)],
+}
+
+
+def _raw_key(name: str) -> str:
+    return " ".join(re.sub(r"[^A-Z0-9 ]", " ", name.upper().replace(".", "")).split())
 
 
 @dataclass(frozen=True)
@@ -404,20 +460,31 @@ class NameMatcher:
     """Point-in-time map from company names to securities. Build once with ``load()``."""
 
     def __init__(self, index: pl.DataFrame, tickers: pl.DataFrame | None = None):
-        # index: security_id, key, first, last, company (CIK or security_id), liquidity
-        self._by_key: dict[str, list[tuple[str, date, date, str, float]]] = defaultdict(list)
-        for sid, key, first, last, company, liq in index.select(
-            "security_id", "key", "first", "last", "company", "liquidity"
-        ).iter_rows():
+        # index: security_id, key, first, last, company (CIK or security_id), liquidity, and the
+        # wider windows near_from, near_to, exact_from (else ``SLACK_DAYS`` around first, last)
+        slack = timedelta(days=SLACK_DAYS)
+        if "near_from" not in index.columns:
+            index = index.with_columns(
+                (pl.col("first") - slack).alias("near_from"),
+                (pl.col("last") + slack).alias("near_to"),
+                (pl.col("first") - slack).alias("exact_from"),
+            )
+        self._by_key: dict[str, list[tuple]] = defaultdict(list)
+        for key, *row in index.select(
+            "key", "security_id", "first", "last", "company", pl.col("liquidity").fill_null(0.0),
+            "near_from", "near_to", "exact_from",
+        ).iter_rows():  # fmt: skip
             if key:
-                self._by_key[key].append((sid, first, last, company, liq or 0.0))
+                self._by_key[key].append(tuple(row))
+        self._company = {r[0]: r[3] for rows in self._by_key.values() for r in rows}
         self._first_word: dict[str, list[str]] = defaultdict(list)
         for key in self._by_key:
             self._first_word[key.split(" ")[0]].append(key)
         # ticker -> its segments (security, start, end), the latest end first
         self._segments: dict[str, list[tuple[str, date, date]]] = defaultdict(list)
         if tickers is not None:
-            t = tickers.filter(pl.col("ticker").is_in([a[1] for a in ALIASES]))
+            raw = [r[0] for rows in RAW_NAMES.values() for r in rows if r[0]]
+            t = tickers.filter(pl.col("ticker").is_in([a[1] for a in ALIASES] + raw))
             for tk, sid, a, b in (
                 t.select("ticker", "security_id", "start_date", "end_date")
                 .sort("end_date", descending=True, maintain_order=True)
@@ -431,7 +498,7 @@ class NameMatcher:
             self._alias[k.split(" ")[0]].append((k, a.endswith("="), t, s, e))
         for rows in self._alias.values():
             rows.sort(key=lambda x: -len(x[0]))
-        self._by_core: dict[str, list[tuple[str, date, date, str, float]]] = defaultdict(list)
+        self._by_core: dict[str, list[tuple]] = defaultdict(list)
         for key, rows in self._by_key.items():
             core = " ".join(core_words(key.split(" ")))
             if core != key:
@@ -466,12 +533,15 @@ class NameMatcher:
             )
         return self._ticker_cache[k]
 
-    def _candidates(self, key: str, on: date, core: bool = False) -> str | None:
+    def _candidates(
+        self, key: str, on: date, core: bool = False, exact: bool = False
+    ) -> str | None:
+        """The security of ``key`` on a day. ``exact``: ``key`` is the whole name, so a name the
+        company took later counts too (from ``exact_from``)."""
         rows = (self._by_core if core else self._by_key).get(key)
         if not rows:
             return None
-        slack = timedelta(days=SLACK_DAYS)
-        live = [r for r in rows if r[1] - slack <= on <= r[2] + slack]
+        live = [r for r in rows if (r[7] if exact else r[5]) <= on <= r[6]]
         if not live:
             return None
         inside = [r for r in live if r[1] <= on <= r[2]]
@@ -485,21 +555,52 @@ class NameMatcher:
         kw = key_words(name)
         if not kw:
             return None
+        raw = _raw_key(name or "")
+        if raw in RAW_NAMES:
+            t = next((t for t, a, b in RAW_NAMES[raw] if a <= on <= b), None)
+            sid = self._resolve_ticker(t, on) if t else None
+            return Match(sid, "alias", raw) if sid else None
         key = " ".join(kw)
         for akey, exact_only, ticker, s, e in self._alias.get(kw[0], ()):
             if s <= on <= e and (key == akey or (not exact_only and key.startswith(akey + " "))):
                 sid = self._resolve_ticker(ticker, on)
                 if sid:
                     return Match(sid, "alias", akey)
-        sid = self._candidates(key, on)
+        sid = self._candidates(key, on, exact=True)
         if sid:
             return Match(sid, "exact", key)
         if ORG_WORDS.intersection(kw[1:]):
             return None
+        # the whole name is a company's own, today or before: no prefix may give it to another
+        # one (Motorola Mobility to Motorola Solutions), nor a core on a day two lines have it
+        # ("Coca-Cola Enterprises" to Coca-Cola)
+        own = [r for r in self._by_key.get(key, ()) if r[1] <= on]
+        m = self._guess(kw, on, {r[3] for r in own})
+        if m:
+            other = own and self._company[m.security_id] not in {r[3] for r in own}
+            if other and (m.how == "prefix" or any(on <= r[6] for r in own)):
+                return None
+            return m
+        # "UPS (UNITED PARCEL SERVICE)": try the parenthetical as a name
+        inner = re.findall(r"\(([^()]{3,})\)", name or "")
+        for x in inner:
+            if len(key_words(x)) >= 2:
+                m = self.match(x, on)
+                if m:
+                    return Match(m.security_id, "paren_" + m.how, m.key)
+        return None
+
+    def _guess(self, kw: list[str], on: date, own: set[str]) -> Match | None:
+        """*core* and *prefix*: the name without generic words, or its leading words. A word many
+        firms use counts only for a company in ``own``, which had the whole name before
+        ("Polaris Industries" is Polaris Inc.)."""
+        sid = None
         # generic tails dropped on either side: AMERICAN AIRLINES ~ AMERICAN AIRLINES GROUP
         core = " ".join(core_words(kw))
         if core not in NOT_ALONE:
             sid = self._candidates(core, on) or self._candidates(core, on, core=True)
+        if sid and core in _common_words() and self._company[sid] not in own:
+            sid = None
         if sid:
             return Match(sid, "core", core)
         # longest security key that is a word prefix of the name
@@ -511,13 +612,6 @@ class NameMatcher:
             sid = self._candidates(k, on) or self._candidates(k, on, core=True)
             if sid:
                 return Match(sid, "prefix", k)
-        # "UPS (UNITED PARCEL SERVICE)": try the parenthetical as a name
-        inner = re.findall(r"\(([^()]{3,})\)", name or "")
-        for x in inner:
-            if len(key_words(x)) >= 2:
-                m = self.match(x, on)
-                if m:
-                    return Match(m.security_id, "paren_" + m.how, m.key)
         return None
 
     def match_many(self, names: list[str | None], dates: list[date]) -> list[Match | None]:
@@ -583,9 +677,35 @@ def _d(s: str | None) -> date | None:
         return None
 
 
+def _dated_names(cik: str, since: date | None) -> list[tuple[str, date, date]]:
+    """(name, from, to) of a CIK's EDGAR names. The oldest one listed counts from the first
+    filing: EDGAR's list often starts with a change of capitals (GE's in 2024)."""
+    names = sorted(_edgar_names(cik), key=lambda x: x[1] or OPEN_FIRST)
+    out = []
+    for i, (n, a, z) in enumerate(names):
+        a = a or since or OPEN_FIRST
+        if i == 0 and since:
+            a = min(a, since)
+        out.append((n, a, z or OPEN_LAST))
+    return out
+
+
+def _took_over(sid: str, cik: str, seen: dict, listed: dict, start: date) -> date | None:
+    """The first month ``cik`` was seen on the line, if that is more than ``SLACK_DAYS`` after
+    its first session and the names of ``cik`` until then are not the line's: another company,
+    which took the line over (Henderson Group, Janus Capital's from 2017). Else None: the
+    names of all years count."""
+    own = [a for c, a in seen.get(sid, ()) if c == cik]
+    if not own or min(own) <= start + timedelta(days=SLACK_DAYS):
+        return None
+    before = [n for n, a in listed.get(sid, ()) if a < min(own)]
+    mine = [n for n, a, _ in _edgar_names(cik) if n and (a is None or a < min(own))]
+    return min(own) if before and not ciks.names_match(before, mine) else None
+
+
 def _cik_window(first: date | None, last: date | None, start: date, end: date) -> tuple[date, date]:
-    """The dates a CIK's names may count for a security that was in the universe from
-    ``start`` to ``end``. A row set by hand (``security_ciks.dated``) has open ends
+    """The dates a CIK's names may count for a security that traded from ``start`` to
+    ``end``. A row set by hand (``security_ciks.dated``) has open ends
     (2000-01-01, 2099-12-31): taken as they are, a dead company's name would go on for ever
     and catch a later company of that name (Frontier Airlines, gone 2009, back 2021)."""
     lo = start if first is None or first <= OPEN_FIRST else first
@@ -593,8 +713,134 @@ def _cik_window(first: date | None, last: date | None, start: date, end: date) -
     return lo, hi
 
 
+def _segment_dates(df: pl.DataFrame) -> pl.DataFrame:
+    """``df`` with the ticker map's rows that date a name marked as such (``source``
+    "ticker_map" stays, ``sure`` true). A segment has its last name for its whole length: the
+    name was the company's on the last day, and on the first one if no other source shows
+    another name inside the segment ("Strategy" is MicroStrategy's name of 2025 only)."""
+    k = pl.col("key").str.split(" ").list.sort().list.join("")
+    df = df.with_columns(k.alias("_k"), pl.col("source").eq("ticker_map").not_().alias("sure"))
+    seg = df.filter(pl.col("source") == "ticker_map").with_row_index("_i")
+    other = df.filter("sure").select("security_id", o="_k", of="first", ol="last")
+    mixed = (
+        seg.join(other, on="security_id")
+        .filter((pl.col("o") != pl.col("_k")) & (pl.col("of") < pl.col("last"))
+                & (pl.col("ol") > pl.col("first")))
+        ["_i"].unique()
+    )  # fmt: skip
+    seg = seg.with_columns(
+        pl.when(pl.col("_i").is_in(mixed.implode())).then("last").otherwise("first").alias("first"),
+        pl.lit(True).alias("sure"),
+    ).drop("_i")
+    return pl.concat([df.filter("sure"), seg]).drop("_k")
+
+
+def _held_dates(df: pl.DataFrame) -> pl.DataFrame:
+    """One row per (security, key) with the dates the company had the name: those of EDGAR and
+    of the monthly lists, and what the ticker map adds (``_segment_dates``). Names with the same
+    words in another order (EDGAR's "LILLY ELI") or other spaces ("EXXONMOBIL") share their
+    dates. ``since`` and ``cik_from`` are those of the CIK that brought the name."""
+    words = pl.col("key").str.split(" ")
+    df = _segment_dates(df)
+    held = df.with_columns(pl.col("sure").alias("dated"))
+    for form in (words.list.sort().list.join(""), words.list.join("")):
+        by = ["security_id", form.alias("form")]
+        d = held.filter("dated").group_by(by).agg(
+            pl.col("first").min().alias("f"), pl.col("last").max().alias("l"),
+            pl.col("since").min().alias("s"), pl.col("cik_from").min().alias("c"),
+        )  # fmt: skip
+        held = (
+            held.with_columns(form.alias("form"))
+            .join(d, on=["security_id", "form"], how="left")
+            .with_columns(
+                pl.coalesce("f", "first").alias("first"),
+                pl.coalesce("l", "last").alias("last"),
+                pl.coalesce("s", "since").alias("since"),
+                pl.coalesce("c", "cik_from").alias("cik_from"),
+                (pl.col("dated") | pl.col("f").is_not_null()).alias("dated"),
+            )
+            .drop("form", "f", "l", "s", "c")
+        )
+    return (
+        held.sort("security_id", "key", "name", "source")
+        .group_by("security_id", "key", maintain_order=True)
+        .agg(
+            pl.col("first").min(),
+            pl.col("last").max(),
+            pl.col("name").first(),
+            pl.col("source").unique().sort().str.join(",").alias("sources"),
+            pl.col("since").min(),
+            pl.col("cik_from").min(),
+        )
+    )
+
+
+def _later_name_from(x: dict) -> date:
+    """The first day the whole name of index row ``x`` counts. The sources sometimes write a
+    company's later name on its earlier rows, so an exact match leads back to it, to its first
+    session. Not for a name
+
+    - of one word that many firms use (Acuity, Nova, Strategy);
+    - of a private company the listed one merged with (``sponsors.MERGER_NAMES``,
+      ``MERGED``), or one taken within ``SHELL_DAYS`` of the CIK's first filing (where that is
+      not known, of the first session): mostly a blank-cheque company (PAE, once Gores
+      Holdings III);
+    - of a new owner's CIK, before that CIK's days on the line (Linde plc on Praxair's)."""
+    from veyra.alt import sponsors  # imports this module
+
+    lo = x["life_from"]
+    if not lo:
+        return x["near_from"]
+    slack = timedelta(days=SLACK_DAYS)
+    since = x["since"] or (lo if lo > FIRST_SESSION else OPEN_FIRST)
+    young = (x["first"] - since).days < sponsors.SHELL_DAYS
+    if (
+        (young and x["first"] > lo + slack)
+        or x["key"] in MERGED
+        or sponsors._head(x["key"]) in sponsors.MERGER_NAMES
+    ):
+        return x["first"]
+    if x["key"] in _common_words() or x["key"] in NOT_ALONE:
+        return x["near_from"]
+    if x["cik_from"] and x["cik_from"] > lo + slack:
+        lo = x["cik_from"]
+    return min(lo, x["near_from"])
+
+
+def _match_windows(ix: pl.DataFrame) -> pl.DataFrame:
+    """The dates a name counts: ``near_from`` to ``near_to`` (``SLACK_DAYS`` around ``first`` and
+    ``last``, and never further from the trading life), and ``exact_from``
+    (``_later_name_from``), never before ``first`` if another company had the name before."""
+    # a name only EDGAR has, for less than half a year (a merger vehicle's), counts only as long
+    # again around its days
+    held = pl.col("last") - pl.col("first")
+    brief = (pl.col("sources") == "edgar") & (held < timedelta(days=180))
+    slack = pl.when(brief).then(held).otherwise(pl.lit(timedelta(days=SLACK_DAYS)))
+    ix = ix.with_columns(
+        pl.max_horizontal(
+            pl.col("first") - slack, pl.col("life_from") - timedelta(days=SLACK_DAYS)
+        ).alias("near_from"),
+        pl.min_horizontal(pl.col("last") + slack, pl.col("life_to") + slack).alias("near_to"),
+    )
+    holders: dict[str, list[tuple]] = defaultdict(list)
+    for r in ix.select("key", "company", "first", "last").iter_rows():
+        holders[r[0]].append(r[1:])
+    near, exact = [], []
+    for x in ix.iter_rows(named=True):
+        others = [(a, b) for c, a, b in holders[x["key"]] if c != x["company"] and a < x["first"]]
+        e = x["first"] if others else _later_name_from(x)
+        exact.append(e)
+        # a margin only over days nobody else had the name
+        gap = max([b + timedelta(days=1) for _, b in others], default=x["near_from"])
+        near.append(min(x["first"], max(x["near_from"], gap)) if others else max(x["near_from"], e))
+    return ix.with_columns(
+        pl.Series("near_from", near, pl.Date), pl.Series("exact_from", exact, pl.Date)
+    )
+
+
 def build_index() -> pl.DataFrame:
-    """Every (security, name key, first, last) of ever-eligible universe securities."""
+    """Every (security, name key, first, last) of ever-eligible universe securities, with the
+    dates each counts for a match (``_match_windows``)."""
     u = pl.read_parquet(
         config.universe_path(),
         columns=["security_id", "effective_start", "effective_end", "name", "pit_name",
@@ -606,51 +852,52 @@ def build_index() -> pl.DataFrame:
     liq = u.group_by("security_id").agg(
         (pl.col("member").sum() + pl.col("adv").median().fill_null(0) / 1e15).alias("liquidity")
     )
-    rows: list[dict] = []
-    # the universe's ``name`` is the security's latest name on every month: not point in time
-    for col in ("pit_name",):
-        g = (
-            u.drop_nulls(col)
-            .group_by("security_id", col)
-            .agg(
-                pl.col("effective_start").min().alias("first"),
-                pl.col("effective_end").max().alias("last"),
-            )  # fmt: skip
-        )
-        for sid, n, a, b in g.iter_rows():
-            rows.append({"security_id": sid, "name": n, "first": a, "last": b, "source": col})
-    tm = (
-        pl.read_parquet(
-            config.DATA_DIR / "clean" / "ticker_map.parquet",
-            columns=["security_id", "name", "start_date", "end_date"],
-        )
-        .filter(pl.col("security_id").is_in(ids))
-        .drop_nulls("name")
+    # the names the company had by date: the universe's monthly ``pit_name`` (its ``name`` is the
+    # latest name on every month) and the EDGAR names of its CIKs, each inside the CIK's window
+    rows: list[tuple] = []
+    g = (
+        u.drop_nulls("pit_name")
+        .group_by("security_id", "pit_name")
+        .agg(
+            pl.col("effective_start").min().alias("first"),
+            pl.col("effective_end").max().alias("last"),
+        )  # fmt: skip
     )
-    for sid, n, a, b in tm.iter_rows():
-        rows.append({"security_id": sid, "name": n, "first": a, "last": b, "source": "ticker_map"})
-    # EDGAR names of the validated CIKs, bounded by the CIK's months on the security
-    sc = pl.read_parquet(ciks.PATH).filter(pl.col("security_id").is_in(ids))
-    span = u.group_by("security_id").agg(
-        pl.col("effective_start").min().alias("s"), pl.col("effective_end").max().alias("e")
+    rows += [(sid, n, a, b, "pit_name", None, None) for sid, n, a, b in g.iter_rows()]
+    tm = pl.read_parquet(
+        config.DATA_DIR / "clean" / "ticker_map.parquet",
+        columns=["security_id", "name", "start_date", "end_date"],
+    ).filter(pl.col("security_id").is_in(ids))
+    life = tm.group_by("security_id").agg(
+        pl.col("start_date").min().alias("life_from"), pl.col("end_date").max().alias("life_to")
     )
-    span_m = {r[0]: (r[1], r[2]) for r in span.iter_rows()}
-    for sid, cik, first, last, _master in sc.select(
-        "security_id", "cik", "first", "last", "master"
-    ).iter_rows():
-        s, e = span_m.get(sid, (first, last))
-        # a CIK's names apply only around the months it was seen on the security (a new
-        # holding company's only name, "Sinclair, Inc.", must not reach back to 2004)
-        lo, hi = _cik_window(first, last, s, e)
-        for n, a, b in _edgar_names(cik):
-            a2 = max(x for x in (a, lo) if x is not None) if (a or lo) else lo
-            b2 = min(x for x in (b, hi) if x is not None) if (b or hi) else hi
-            if a2 and b2 and a2 > b2:
-                continue
-            rows.append({"security_id": sid, "name": n, "first": a2 or s, "last": b2 or e,
-                         "source": "edgar"})  # fmt: skip
-    df = pl.DataFrame(rows, schema={"security_id": pl.String, "name": pl.String,
-                                    "first": pl.Date, "last": pl.Date, "source": pl.String})  # fmt: skip
+    lives = {s: (a, z) for s, a, z in life.iter_rows()}
+    sc = pl.read_parquet(ciks.PATH)
+    filed = dict(sc.select("cik", "filer_since").unique("cik").iter_rows())
+    known = set(sc["security_id"])
+    have = [s for s in ids if s in known and s in lives]
+    seen: dict[str, list[tuple]] = defaultdict(list)
+    for sid, cik, a in sc.drop_nulls("first").select("security_id", "cik", "first").iter_rows():
+        seen[sid].append((cik, a))
+    listed: dict[str, list[tuple]] = defaultdict(list)
+    for sid, n, a, *_ in rows:
+        listed[sid].append((n, a))
+    for sid, windows in zip(have, ciks.for_ids(have), strict=True):
+        for cik, first, last in windows:
+            first = first or _took_over(sid, cik, seen, listed, lives[sid][0])
+            # a CIK's names apply only in the CIK's own days on the security (a new holding
+            # company's only name, "Sinclair, Inc.", must not reach back to 2004)
+            lo, hi = _cik_window(first, last, *lives[sid])
+            for n, a, z in _dated_names(cik, filed.get(cik)):
+                if max(a, lo) <= min(z, hi):
+                    rows.append((sid, n, max(a, lo), min(z, hi), "edgar", filed.get(cik), lo))
+    # a ticker-map segment has one name, its last, for its whole length: it gives a name, and
+    # dates only if the company has that name from no other source
+    rows += [(sid, n, a, b, "ticker_map", None, None)
+             for sid, n, a, b in tm.drop_nulls("name").iter_rows()]  # fmt: skip
+    df = pl.DataFrame(rows, orient="row", schema={
+        "security_id": pl.String, "name": pl.String, "first": pl.Date, "last": pl.Date,
+        "source": pl.String, "since": pl.Date, "cik_from": pl.Date})  # fmt: skip
     df = df.with_columns(
         pl.col("name").map_elements(name_key, return_dtype=pl.String).alias("key")
     ).filter(pl.col("key").str.len_chars() >= 2)
@@ -659,19 +906,15 @@ def build_index() -> pl.DataFrame:
         config.DATA_DIR / "clean" / "security_master.parquet", columns=["security_id", "cik"]
     ).with_columns(pl.col("cik").cast(pl.String).str.zfill(10))  # fmt: skip
     out = (
-        df.group_by("security_id", "key", maintain_order=True)
-        .agg(
-            pl.col("first").min(),
-            pl.col("last").max(),
-            pl.col("name").first(),
-            pl.col("source").unique().sort().str.join(",").alias("sources"),
-        )  # fmt: skip
+        _held_dates(df)
         .join(master, on="security_id", how="left")
         .join(liq, on="security_id", how="left")
         .with_columns(pl.coalesce("cik", "security_id").alias("company"))
         .drop("cik")
-        .sort("security_id", "first")
+        .join(life, on="security_id", how="left")
+        .sort("security_id", "first", "key")
     )
+    out = _match_windows(out).drop("since", "cik_from", "life_from", "life_to")
     CLEAN_DIR.mkdir(parents=True, exist_ok=True)
     from veyra.ingest.storage import write_parquet_atomic
 
