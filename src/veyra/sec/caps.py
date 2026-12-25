@@ -19,21 +19,22 @@ the day they are reported; a real change of more than that passes at once when t
 for it, or when the price moved the other way as much (Wolfspeed's new shares of 2025), else once
 a second count shows it.
 
-A count that is one class's on a cover page whose classes add up to ``ONE_CLASS`` times as much is
-no count of the company: it is left out before the comparison, whatever agrees with it. So is a
-weighted average more than ``AGREE`` times below a credible sum over the classes, or below the last
-such sum where the latest filing gives none: an average over the listed class, or over a time
-before the flotation.
+A count equal to one class's on a cover page of the last two years is no count of the company if
+the classes of the last page add up to over ``ONE_CLASS`` times as much: it is left out before the
+comparison, whatever agrees with it. So is a weighted average more than ``AGREE`` times below a
+credible sum over the classes, or below the last such sum where the latest filing gives none: an
+average over the listed class, or over a time before the flotation.
 
 Counts are carried through splits by the ex-date, but not through spin-offs: the bars give a
 spin-off's price factor in the same field as a split (``share_splits``). A count that had already
-risen by the whole split when it was reported, weeks before the ex-date, with the other counts of
-its report, is in the new shares and is not carried through that split. A cover count still in the old shares after it is, when the
-other counts of its report are in the new ones.
+risen by the whole split when it was reported, weeks before the ex-date, is in the new shares and
+is not carried through that split, unless all other counts of its report stayed (Holly's merger of
+2011 doubled the count just before a 2:1 split). A cover count still in the old shares after the
+split is carried through it, when the other counts of its report are in the new ones.
 
 Where every count of the latest reports is refused, the last credible one is used, for up to
 ``CARRY_DAYS`` after it became known, and only if the refused ones look mistyped against it
-(``_mistyped``); else there is none.
+(``_mistyped``, ``_one_jumped``); else the reports are judged without it.
 
 The verdict holds until the next count: nothing that is known later enters it.
 """
@@ -59,6 +60,7 @@ ONE_CLASS = 1.5
 SAME_CLASS = {0: 0.02, 1: 0.02, 2: 0.1, 4: 0.1}  # by kind: how near one class's count (log)
 SPLIT_DAYS, SPLIT_TOL = 100, 0.05  # report and split at most this far apart, a match this close
 CARRY_DAYS = 300
+CLASS_DAYS = 730  # a count equal to one class's on any cover page of this many days is one class's
 CARRY_TURNOVER = 15.0  # a carried count's turnover is within this many times the usual one
 
 COVER, SHEET, WEIGHTED, CLASSES, CARRIED = range(5)  # in order of preference
@@ -112,16 +114,26 @@ def _mistyped(gap: float) -> bool:
     return gap >= math.log(90) or (n >= 1 and abs(gap - n * math.log(10)) <= 0.15)
 
 
+def _one_jumped(now: list[float], before: list[float]) -> bool:
+    """Whether one class's count is over ``FAR`` times off the cover page before while the others
+    are as they were (Triple-S, March 2012: 432 million class B shares for 19 million)."""
+    if len(now) != len(before):
+        return False
+    d = sorted(abs(math.log(a / b)) for a, b in zip(sorted(now), sorted(before), strict=True))
+    return d[-1] > math.log(FAR) and d[-2] <= 0.05
+
+
 def judge(counts: dict[int, float], turnover_base: float, single: list[float] | None = None,
           total: float = 0.0, last_is_total: bool = False,
-          price_move: float = 0.0) -> set[int]:  # fmt: skip
+          price_move: float = 0.0, slip: bool = False) -> set[int]:  # fmt: skip
     """The kinds (``COVER`` ... ``CARRIED``) among ``counts`` (log share counts known on one
     session) that are credible.
 
     ``turnover_base``: log of mean dollar volume over close, so minus a log count it is the log
-    turnover. ``single``: the log counts of the classes on the last cover page that gave
-    several, ``total`` that page's sum. ``last_is_total``: the carried count is a sum over
-    classes. ``price_move``: log change of the price since the carried count, splits taken out."""
+    turnover. ``single``: the log counts of the classes on the cover pages of the last
+    ``CLASS_DAYS``, ``total`` the sum on the last of them. ``last_is_total``: the carried count is a sum over
+    classes. ``price_move``: log change of the price since the carried count, splits taken out.
+    ``slip``: one class of the last cover page jumped alone (``_one_jumped``)."""
     agree, far = math.log(AGREE), math.log(FAR)
     known = counts
     if single:
@@ -155,9 +167,13 @@ def judge(counts: dict[int, float], turnover_base: float, single: list[float] | 
         if CARRIED in ok and (
             not others or abs(off[CARRIED]) > math.log(CARRY_TURNOVER)
             or not all(g <= agree or _mistyped(g) or (last_is_total and k == WEIGHTED)
+                       or (slip and k == CLASSES)
                        for k, g in zip([k for k in others if k in counts], gaps, strict=True))
         ):  # fmt: skip
             ok.discard(CARRIED)
+        if not ok and others:  # refused only for the old count, which is not to be used
+            rest = {k: x for k, x in known.items() if k != CARRIED}
+            return judge(rest, turnover_base, single, total)
     return ok
 
 
@@ -249,17 +265,20 @@ def _line(j, day, close, base, priced, held, counts, x, dv, filed, out: Settled)
                 ):
                     known[COVER] = fixed
         f = covers[i - 1] if (i := bisect.bisect_right(covers, t)) else None
-        single, total = [], 0.0
+        single, total, slip = [], 0.0, False
         if f is not None and day[t] - day[f] <= CARRY_DAYS:
-            single = [math.log(c) + float(ls[t] - ls[f]) for c in filed[f]]
-            total = math.log(sum(map(math.exp, single)))
+            total = math.log(sum(filed[f])) + float(ls[t] - ls[f])
+            # an old class count can stay in the balance sheet (Triple-S, March 2014)
+            single = [math.log(c) + float(ls[t] - ls[g])
+                      for g in covers[:i] if day[t] - day[g] <= CLASS_DAYS for c in filed[g]]  # fmt: skip
+            slip = i > 1 and _one_jumped(filed[f], filed[covers[i - 2]])
             if CLASSES in known and x[CLASSES][1][t] == f:
                 total = known[CLASSES]  # each class at its own price
         move = 0.0
         if CARRIED in known:
             move = math.log(close[t] / close[last[1]]) + float(ls[t] - ls[last[1]])
         whole = last is not None and last[2] == CLASSES
-        ok = judge(known, float(base[t]), single, total, whole, move)
+        ok = judge(known, float(base[t]), single, total, whole, move, slip)
         for k in sorted(ok, reverse=True):  # preferred counts overwrite
             if k == CLASSES:  # moves with the prices of all its lines
                 cap = np.exp(x[k][0][r:e]) * close[r:e]
@@ -271,7 +290,9 @@ def _line(j, day, close, base, priced, held, counts, x, dv, filed, out: Settled)
                     if abs(more) > 1e-9:  # a split the count had in it, or had not
                         own *= math.exp(more)
                 cap = own * close[r:e]  # no split within the stretch
-            use = in_band(cap, dv[r:e]) & priced[r:e]
+            use = np.isfinite(cap) & priced[r:e]
+            if k != CLASSES:  # that sum is tested where it is made, against its own class's volume
+                use &= in_band(cap, dv[r:e])
             to = out.carried if k == CARRIED else out.classes if k == CLASSES else out.reported
             to[r:e, j] = np.where(use, cap, to[r:e, j])
         fresh = ok - {CARRIED}

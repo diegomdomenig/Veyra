@@ -56,6 +56,14 @@ def test_every_count_wrong_gives_the_last_credible_one():
     assert c[60:] == pytest.approx(100 * M)
 
 
+def test_reports_that_agree_are_not_dropped_for_an_old_count():
+    """Cortexyme 2026, EnteroMedics 2017: far fewer shares after a crash and a reverse split not
+    on record; the old count speaks better for turnover, but it is not to be used."""
+    r, _, c = _run([(5, 160 * M), (60, 16 * 0.7 * M)], [(60, 13 * M)], [(60, 9 * M)],
+                   shares=np.where(np.arange(T) < 60, 160 * M, 600 * M))  # fmt: skip
+    assert (r[60:] == 16 * 0.7 * M).all() and np.isnan(c[60:]).all()
+
+
 def test_a_wrong_count_alone_is_not_used_outside_the_band():
     r, _, c = _run([(5, 100e9)])
     assert np.isnan(r).all() and np.isnan(c).all()
@@ -105,6 +113,17 @@ def test_the_count_of_one_class_is_no_count_of_the_company():
 def test_one_class_beside_a_total_is_kept_where_the_classes_add_up_to_it():
     r, _, _ = _run([(5, 100 * M)], (), (), _classes(5, [98 * M, 2 * M]))
     assert (r[5:] == 100 * M).all()
+
+
+def test_one_class_typed_wrong_leaves_the_last_sum():
+    """Triple-S, March 2012: 432,179,582 class B shares on the cover for about 19 million."""
+    v, s = np.full((T, 1), np.nan), np.full((T, 1), -1)
+    counts = [(5, [9 * M, 20 * M]), (60, [9 * M, 432 * M]), (120, [9 * M, 19.5 * M])]
+    for r, c in counts:
+        v[r:], s[r:] = sum(c) * PX, r
+    _, c, old = _run(classes=(v, s, [counts]), shares=29 * M)
+    assert c[5:60] == pytest.approx(29 * M) and c[120:] == pytest.approx(28.5 * M)
+    assert np.isnan(c[60:120]).all() and old[60:120] == pytest.approx(29 * M)
 
 
 # ------------------------------------------------------------------ splits
