@@ -6,7 +6,7 @@ import polars as pl
 import pytest
 
 from veyra import config
-from veyra.alt import patents, trial_owners, trials
+from veyra.alt import fda_owners, patents, trial_owners, trials
 from veyra.alt import sponsors as S
 
 OPEN = S.OPEN_TO
@@ -347,6 +347,45 @@ def test_crane_and_co_made_banknote_paper():
     assert _at(m, "Crane Co.", D(2010, 1, 5)) == ["CR"]
 
 
+def test_strangers_with_a_companys_name():
+    tk = [
+        ("MI", "MI", *LIFE),
+        ("SLB", "SLB", *LIFE),
+        ("ATMI", "ATMI", LIFE[0], D(2014, 4, 29)),
+        ("ENTG", "ENTG", *LIFE),
+        ("AZPN", "AZPN", *LIFE),
+        ("QCOM", "QCOM", *LIFE),
+        ("LIFC", "LIFC", LIFE[0], D(2008, 5, 27)),
+        ("ABBV", "ABBV", D(2013, 1, 2), LIFE[1]),
+    ]
+    m = _matcher(
+        [("MI", "MI", D(1990, 1, 1), OPEN), ("AZPN", "Aspen Technology, Inc.", D(1990, 1, 1), OPEN),
+         ("LIFC", "LifeCell Corp", D(1990, 1, 1), D(2008, 5, 27))],
+        {s: (a, b) for _, s, a, b in tk},
+        tickers=tk,
+    )  # fmt: skip
+    assert _at(m, "M-I L.L.C.", D(2007, 11, 27), D(2012, 1, 3)) == [None, "SLB"]
+    assert _at(m, "ADVANCED TECHNOLOGY & MATERIALS CO., LTD.", D(2010, 1, 5), D(2015, 1, 6),
+               D(2019, 8, 20)) == ["ATMI", "ENTG", None]  # fmt: skip
+    assert _at(m, "Aspen Technology, Inc.", D(2010, 1, 5)) == ["AZPN"]
+    for raw in ("ASPEN", "ASPEN GLOBAL INC", "Aspen Surgical Products, Inc."):
+        assert _at(m, raw, D(2010, 1, 5)) == [None], raw
+    assert _at(m, "Pixtronix, Inc.", D(2010, 1, 5), D(2013, 1, 8)) == [None, "QCOM"]
+    assert _at(m, "LifeCell", D(2007, 1, 9), D(2012, 1, 3), D(2024, 8, 20)) == [
+        "LIFC", None, "ABBV"]  # fmt: skip
+
+
+def test_a_unit_that_trades_under_its_own_name():
+    tk = [("KTWO", "KTWO", D(2014, 5, 8), D(2018, 11, 8)), ("SYK", "SYK", *LIFE)]
+    m = _matcher([("KTWO", "K2M Group Holdings, Inc", D(2014, 5, 8), OPEN)],
+                 {s: (a, b) for _, s, a, b in tk}, tickers=tk)  # fmt: skip
+    assert _at(m, "K2m, LLC", D(2013, 1, 8), D(2015, 1, 6), D(2020, 1, 7)) == [None, "KTWO", "SYK"]
+    then = trial_owners.owner_then
+    assert then("Medtronic Endovascular", "CVL-06-03", D(2007, 7, 31)) == (True, "VNUS Medical")
+    assert then("Medtronic Endovascular", "RFS-09-01", D(2010, 3, 3)) == (True, "Covidien")
+    assert then("Medtronic Endovascular", "CP-10763-01", D(2012, 4, 4)) == (True, None)
+
+
 def test_a_full_name_beats_an_alias_of_its_first_words():
     tk = [("KO", "KO", *LIFE), ("COKE", "COKE", *LIFE)]
     m = _matcher(
@@ -375,12 +414,57 @@ def test_a_full_name_beats_an_alias_of_its_first_words():
         ("Amgen", "HPN-100-005", D(2017, 1, 3), "Horizon Therapeutics"),
         ("Amgen", "HPN-100-005", D(2024, 1, 9), "Amgen"),
         ("Pfizer", None, D(2006, 1, 10), "Pfizer"),
+        ("Pfizer", "3066K1-139", D(2005, 6, 7), "Wyeth"),
+        # Organon's studies got numbers of their own when Schering-Plough bought it
+        ("Merck Sharp & Dohme LLC", "P05935", D(2006, 1, 10), None),
+        ("Merck Sharp & Dohme LLC", "P05935", D(2008, 1, 8), "Schering-Plough"),
+        ("Merck Sharp & Dohme LLC", "P08641", D(2009, 1, 6), "Inspire Pharmaceuticals"),
+        # Abbott's bought makers of devices: St. Jude's unless the id is another's
+        ("Abbott Medical Devices", "CRD_123", D(2012, 1, 10), "St. Jude Medical"),
+        ("Abbott Medical Devices", "CRD_123", D(2018, 1, 9), "Abbott Medical Devices"),
+        ("Forest Laboratories", "ITOFD04-02", D(2005, 5, 3), "Axcan Pharma"),
+        ("Forest Laboratories", "PR-011", D(2010, 4, 6), None),
     ],
 )
 def test_the_study_id_tells_who_ran_a_trial(sponsor, study, day, then):
     df = pl.DataFrame({"sponsor": [sponsor], "id": [study], "d": [day]},
                       schema_overrides={"id": pl.String})  # fmt: skip
     assert trial_owners.names_then(df, "sponsor", "id", "d")["sponsor_then"].to_list() == [then]
+
+
+def test_a_drug_tells_whose_a_collaboration_was():
+    df = pl.DataFrame(
+        {"sponsor": ["Celgene"] * 3, "id": ["06/34"] * 3, "d": [D(2007, 3, 6)] * 3,
+         "role": ["collaborator", "collaborator", "lead"],
+         "text": ["Abraxane in breast cancer", "Lenalidomide", "Abraxane in breast cancer"]}
+    )  # fmt: skip
+    got = trial_owners.names_then(df, "sponsor", "id", "d", "text", "role")
+    assert got["sponsor_then"].to_list() == ["Abraxis BioScience", "Celgene", "Celgene"]
+
+
+def test_devices_and_drugs_were_their_former_holders():
+    pma = pl.DataFrame(
+        {"pma_number": ["P960040", "P960040", "P060040", "P060040", "P060040", "P080032", "P1"],
+         "applicant": ["Boston Scientific"] * 2 + ["ABBOTT MEDICAL"] * 3 + ["Boston Scientific"] * 2,
+         "decision_date": [D(2005, 6, 7), D(2006, 4, 21), D(2010, 6, 1), D(2016, 6, 7),
+                           D(2018, 6, 5), D(2010, 4, 27), D(2004, 6, 1)]}
+    )  # fmt: skip
+    assert fda_owners.pma_then(pma)["holder_then"].to_list() == [
+        "Guidant", "Boston Scientific", "Thoratec", "St. Jude Medical", "ABBOTT MEDICAL", None,
+        "Boston Scientific"]  # fmt: skip
+    apps = pl.DataFrame(
+        {"application_number": ["NDA021880", "NDA021880", "NDA050794", "BLA125554"],
+         "sponsor_name": ["BRISTOL MYERS SQUIBB"] * 4,
+         "action_date": [D(2005, 12, 27), D(2020, 1, 7), D(2004, 5, 19), D(2014, 12, 22)]}
+    )  # fmt: skip
+    assert fda_owners.approvals_then(apps)["holder_then"].to_list() == [
+        "Celgene", "BRISTOL MYERS SQUIBB", "Pharmion", "BRISTOL MYERS SQUIBB"]  # fmt: skip
+
+
+def test_every_chain_of_holders_is_in_order():
+    for numbers, chain in fda_owners.PMA_OWNERS + fda_owners.APPROVAL_OWNERS:
+        days = [d for _, d in chain]
+        assert days == sorted(set(days)), numbers
 
 
 def test_trials_map_the_lead_by_its_name_of_the_date():
@@ -391,7 +475,9 @@ def test_trials_map_the_lead_by_its_name_of_the_date():
         {s: (a, b) for _, s, a, b in tk},
         tickers=tk,
     )  # fmt: skip
-    studies = pl.DataFrame({"nct_id": ["N1"], "org_study_id": ["MDV3100-14"]})
+    studies = pl.DataFrame({"nct_id": ["N1"], "org_study_id": ["MDV3100-14"],
+                            "title": ["A Study in Prostate Cancer"], "interventions": [["X"]]}
+    )  # fmt: skip
     sp = pl.DataFrame(
         {"nct_id": ["N1"] * 3, "role": ["lead", "lead", "collaborator"], "sponsor": ["Pfizer"] * 3,
          "d": [D(2013, 1, 8), D(2017, 1, 10), D(2013, 1, 8)]}
@@ -444,8 +530,13 @@ def test_a_unit_resembles_its_company_or_is_large():
     pf = pl.concat([pf, partner.with_columns(security_id=pl.lit(None, pl.String),
                                              company=pl.lit(None, pl.String))],
                    how="vertical_relaxed")  # fmt: skip
-    got = patents.units(pl.concat([via, partner]), pf, {"A": {"GOOGLE", "ALPHABET"}})
+    got = patents.units(pl.concat([via, partner]), pf, {"A": {"GOOGLE": day, "ALPHABET": day}})
     assert set(got["organization"]) == {"Googel LLC", "Rosemount Inc."}
+    # before the company took the name, what resembles it is not its unit (T-Mobile USA on
+    # MetroPCS); a name that resembles nothing goes by its number of patents as before
+    names = {"A": {"GOOGLE": D(2010, 6, 2), "ALPHABET": day}}
+    got = patents.units(pl.concat([via, partner]), pf, names)
+    assert set(got["organization"]) == {"Rosemount Inc."}
 
 
 @pytest.mark.parametrize(

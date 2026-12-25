@@ -201,10 +201,31 @@ Health tables, names to securities (2026-12-24). They read the universe (members
 
 1. `veyra health build` does all of it in the right order: FDA, trials, patents, then the patent classes. By hand: `alt.fda.build()`, `alt.trials.build()`, `alt.patents.build()`, `alt.patent_classes.build(convert=False)` (`convert=True` only after a new PatentsView download). The first two are small and in any order; patents and the classes need about 13 GB free (peaks of 9 and 11 GB), one at a time.
 2. The patent classes always follow the patents: `firm_cpc` and `firm_citation_links` are joined to `patent_firms`.
-3. More mapped patents mean another scan of the citation file (`raw/alt/patents/derived`: `citations_to_mapped.parquet` and `cited_universe.parquet`, about 10 GB of temporary disk). Copy the two with the clean tables.
+3. More mapped patents mean another scan of the citation file (`raw/alt/patents/derived`: `citations_to_mapped.parquet` and `cited_universe.parquet`, about 10 GB of temporary disk). Copy the two with the clean tables. For a few hundred new patents the scan is not needed: `clean/alt/patents/us_citations` holds the same pairs (3,000 patents compared, no difference).
 4. Copy together: `clean/alt/fda`, `clean/alt/trials`, and of the patents `patent_firms`, `weekly`, `firm_cpc`, `firm_citation_links` and the two derived files. Tables of two builds do not fit each other.
 5. Run `tests/test_matcher_names_in_time.py` with the new data in place: it asks every member for its own name of the date. A new member whose name cannot lead back to it needs an alias in `alt/sponsors.py`, or an entry with its reason in the test's `NOT_ITSELF`.
 6. A new trials download: look at `alt.trial_owners.unknown_owners` for companies bought since, whose studies now show the buyer, and add rows to `OWNERS`. New deals also need dated rows in `sponsors.ALIASES`.
+7. A new openFDA download: PMAs and drug applications show the present holder on every row, so each new deal needs a chain in `alt/fda_owners.py`. `fda_owners.not_checked(new, number, old)` lists the mapped numbers no one has looked at. The tables have a column `holder_then` (the name that was mapped).
+
+What stays wrong in the health tables (measured 2026-12-24, second repair of that day):
+
+- **Having none is not a signal.** Trials, approvals, PMAs and patents are found through names, and the lists of former owners were written knowing who was bought; a gap is likelier for a company bought early. Share of company-years (2006-2023, start of year, 3 years back) bought within 730 days, without against with:
+
+| | before the lists of former owners | now | bought without: seen / expected at equal size and year |
+|---|---|---|---|
+| lead trials, drug makers | 14.0% / 10.6% | 13.2% / 10.9% | 78 / 67.6 (z 1.6) |
+| lead trials, device makers | 15.1% / 7.3% | 12.7% / 9.0% | 51 / 51.4 |
+| approvals, drug makers | 12.4% / 9.2% | 11.5% / 11.1% | 205 / 197.6 (z 1.1) |
+| PMAs, device makers | 12.2% / 7.2% | 11.1% / 9.3% | 72 / 73.1 |
+| 510(k)s, device makers | 12.6% / 9.6% | 11.1% / 10.2% | 30 / 30.2 |
+| patents, health | 14.6% / 10.4% | 13.7% / 10.6% | 80 / 69.5 (z 1.5) |
+| patents, technology | 10.3% / 9.4% | 10.4% / 9.4% | 236 / 237.2 |
+
+  What is left can be size (small companies are bought more often and have less) or gaps; drug makers' trials and patents still lean the wrong way. Use the events themselves; do not use "has none", a count of few, or "has at least one" as a signal or a filter without checking it against these numbers. One company counts in up to two years, so the z values are on the high side.
+- Generics (ANDAs): 9,920 mapped rows of 2,731 applications show the present holder and were not checked. None is `material`.
+- About 2,170 lead trials look like those of a company bought since, without a mark that says whose they were (`trial_owners.unknown_owners`). They count for the present name.
+- Closing days marked "about" in the lists are not proven to the day.
+- `weekly.parquet` of the patents ends with the security's last trading day; citations of dead companies are gone from it.
 
 Any research cache keyed by security_id or built on the old universe is stale. dx, rx and ix caches handle this themselves (their keys follow the tables, the identity files and the code). Research-round tables under `data/research` do not: `intraday/r2_earnings/{paths,analyst_articles}.parquet` and `llm/units/*.parquet` must be rebuilt (or re-keyed) by hand, and must reach 2023-12-31 for `cf`.
 
