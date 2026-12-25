@@ -123,6 +123,29 @@ def _cik_map() -> pl.DataFrame:
     )  # fmt: skip
 
 
+def _token_arrays(path) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """A word table (``_words``) as arrays: the words of filing d are rows ``bounds[d]`` to
+    ``bounds[d + 1]`` of the word numbers (in the order of the hashes) and the counts; and the
+    number of words. One column at a time: the tables have near 100 million rows."""
+
+    def column(name: str) -> pl.Series:
+        return pl.read_parquet(path, columns=[name])[name]
+
+    doc = column("doc").to_numpy()
+    if (doc[1:] < doc[:-1]).any():
+        raise ValueError(f"{path} is not in the order of its filings")
+    bounds = np.searchsorted(doc, np.arange(doc[-1] + 2))
+    del doc
+    h = column("h")
+    words = h.unique().sort().to_numpy()
+    h = h.to_numpy()
+    number = np.empty(h.size, np.int32)
+    for i in range(0, h.size, 1 << 22):
+        number[i : i + (1 << 22)] = np.searchsorted(words, h[i : i + (1 << 22)])
+    del h
+    return bounds, number, column("cnt").to_numpy(), words.size
+
+
 def build_text_edges(kind: str, K: int = 60) -> pl.DataFrame:
     """Monthly text-similarity edges of ``kind`` (``KINDS``); see the module docstring."""
     import scipy.sparse as sp
@@ -132,17 +155,10 @@ def build_text_edges(kind: str, K: int = 60) -> pl.DataFrame:
     min_nnz = 100 if kind == "rd" else 200
     if not (CACHE / f"tok_{src}.parquet").exists():
         _tokens()
+    bounds, ttid, tcnt, V = _token_arrays(CACHE / f"tok_{src}.parquet")
+    nnz = pl.DataFrame({"doc": np.arange(bounds.size - 1, dtype=np.int32), "nnz": np.diff(bounds)})
     docs = pl.read_parquet(CACHE / "docs.parquet")
-    tok = pl.read_parquet(CACHE / f"tok_{src}.parquet")
-    nnz = tok.group_by("doc").len().rename({"len": "nnz"})
     docs = docs.join(nnz, on="doc").filter(pl.col("nnz") >= min_nnz)
-    uh, inv = np.unique(tok["h"].to_numpy(), return_inverse=True)
-    V = uh.size
-    tdoc = tok["doc"].to_numpy()
-    o = np.argsort(tdoc, kind="stable")
-    tdoc, ttid, tcnt = tdoc[o], inv.astype(np.int32)[o], tok["cnt"].to_numpy()[o]
-    bounds = np.searchsorted(tdoc, np.arange(tdoc.max() + 2))
-    del tok
     scm_all = _cik_map()
     months = pl.date_range(FIRST_MONTH, LAST_MONTH, "1mo", eager=True).dt.month_end().to_list()
     out = []

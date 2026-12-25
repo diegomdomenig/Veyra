@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -296,3 +297,22 @@ def test_a_stopped_competitor_graph_goes_on_with_the_next_year(tmp_path, monkeyp
     stop[0] = None
     assert build("stopped").equals(whole) and B.mentions().equals(whole)
     assert len(seen) == 3  # 2004 only once
+
+
+def test_word_numbers_follow_the_hashes(tmp_path):
+    from veyra.research.alphas.rx import _sim_build as B
+
+    rng = np.random.default_rng(3)
+    doc = np.sort(rng.integers(0, 40, 5000)).astype(np.int32)
+    h = rng.integers(0, 1 << 63, 300, dtype=np.uint64)[rng.integers(0, 300, 5000)] * 2 + 1
+    cnt = rng.integers(1, 9, 5000).astype(np.uint32)
+    f = tmp_path / "tok.parquet"
+    pl.DataFrame({"doc": doc, "h": h, "cnt": cnt}).write_parquet(f)
+    bounds, number, count, n = B._token_arrays(f)
+    words, was = np.unique(h, return_inverse=True)
+    assert n == words.size and np.array_equal(number, was) and np.array_equal(count, cnt)
+    assert all((doc[bounds[d] : bounds[d + 1]] == d).all() for d in range(bounds.size - 1))
+    assert bounds[-1] == 5000
+    pl.DataFrame({"doc": doc[::-1], "h": h, "cnt": cnt}).write_parquet(f)
+    with pytest.raises(ValueError, match="not in the order"):
+        B._token_arrays(f)
