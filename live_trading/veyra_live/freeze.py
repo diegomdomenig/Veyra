@@ -8,10 +8,19 @@ The code comes from the last commit (``git archive``), not from the working tree
 later, while the tree may hold a file somebody is halfway through. A commit that lags behind the tables on the disk shows
 in the comparison, for the version in use reads those too.
 
-The daily bars and the auctions, 2 GB, stay shared: they only grow, and the norms check them each morning."""
+The daily bars and the auctions, 2 GB, stay shared: they only grow, and the norms check them each morning.
+
+**The other builds** (``supervise.EXTRAS``: links, events, private investors) read far more tables, and ran with research as it
+was that day. Before research exchanges tables, ``python -m veyra_live.freeze keep LIST`` (a CSV file with a column ``path``,
+below ``data/``) makes ``data/live/research/extras/``: the code of the last commit, or of ``--commit``, and a data folder that looks
+like ``data/`` but keeps today's version of the listed files and of all beside them. Those are second names of the same
+files (hard links), so they cost no space and outlive an exchange by renaming; the folders without a listed
+file are junctions to the real ones. **Never delete it with a tool that follows junctions.** Once a file ``READY`` is in
+it, those builds use it."""
 
 from __future__ import annotations
 
+import csv
 import io
 import json
 import os
@@ -28,6 +37,7 @@ from .settings import LIVE, NY, ROOT
 
 HERE = Path(__file__).resolve().parents[1]
 CHECKED = date(2023, 2, 1), date(2023, 6, 15), date(2023, 11, 10)
+APART = "live", "fix47", "ho_root"  # of ``data/``: not research's tables; ``live`` holds the view itself, so it would be endless
 NEAR = 1e-6  # relative difference of two numbers that counts as none
 FX = "DEXCAUS", "DEXJPUS", "DEXNOUS", "DEXSDUS", "DEXSZUS", "DEXUSAL", "DEXUSEU", "DEXUSUK"
 TABLES = (  # 74 MB, 28 of them the universe
@@ -61,6 +71,54 @@ def env(version: Path | None) -> dict[str, str]:
     if version:
         e |= {"PYTHONPATH": str(version / "src"), "VEYRA_DATA_DIR": str(version / "data")}
     return e
+
+
+def extras_env() -> dict[str, str]:
+    """The environment of the builds after the norms: what ``keep`` has kept, or research as it is now."""
+    v = _home() / "extras"
+    if not (v / "READY").exists():
+        return env(None)
+    return env(v)
+
+
+def _view(real: Path, to: Path, listed: set[str], base: Path) -> None:
+    """``to`` looks like ``real``; see the module's text."""
+    from _winapi import CreateJunction
+
+    to.mkdir(parents=True)
+    for x in sorted(real.iterdir()):
+        rel = x.relative_to(base).as_posix()
+        if rel.split("/")[0] in APART or rel.startswith("backup"):
+            continue
+        if x.is_file():
+            if x.suffix == ".parquet":  # research writes these anew and renames them, never into the old one
+                os.link(x, to / x.name)
+            else:
+                shutil.copy2(x, to / x.name)
+        elif os.path.isjunction(x) or not any(p.startswith(f"{rel}/") for p in listed):
+            CreateJunction(str(x.resolve()), str(to / x.name))
+        else:
+            _view(x, to / x.name, listed, base)
+
+
+def keep(listed: set[str], commit: str = "HEAD") -> Path:
+    """Make ``extras``, without ``READY``. ``listed``: files below ``data/`` that research is about to exchange."""
+    v, data = _home() / "extras", ROOT / "data"
+    if v.exists():
+        raise SystemExit(f"{v} is there already: look at it, and rename it first")
+    if lost := [p for p in listed if not (data / p).exists()]:
+        print(f"{len(lost)} of the list are new files, which are not kept: {sorted(lost)[:5]}")
+    tmp = _home() / "extras.tmp"
+    git = lambda *a: subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, check=True).stdout  # noqa: E731
+    commit = git("rev-parse", commit).decode().strip()
+    tmp.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(git("archive", commit, "src/veyra"))) as t:
+        t.extractall(tmp, filter="data")
+    _view(data, tmp / "data", listed, data)
+    about = {"commit": commit, "kept_at": now().isoformat(timespec="seconds"), "files": len(listed)}
+    (tmp / "about.json").write_text(json.dumps(about, indent=1), encoding="utf8")
+    tmp.rename(v)
+    return v
 
 
 def _python(version: Path | None, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
@@ -191,5 +249,10 @@ def _table(day: str, path: str) -> None:
     x.write_parquet(path)
 
 
+def _keep(file: str, commit: str = "HEAD") -> None:
+    with open(file, encoding="utf8", newline="") as f:
+        print(keep({x["path"] for x in csv.DictReader(f)}, commit))
+
+
 if __name__ == "__main__":
-    {"loads": _loads, "table": _table}[sys.argv[1]](*sys.argv[2:])
+    {"loads": _loads, "table": _table, "keep": _keep}[sys.argv[1]](*sys.argv[2:])

@@ -46,6 +46,7 @@ from unittest import mock
 import numpy as np
 import polars as pl
 
+from veyra import config
 from veyra.links import common, customers, graph, tenk
 from veyra.links import news as link_news
 from veyra.qa import nyse_calendar as cal
@@ -55,7 +56,7 @@ from . import norms as N
 from . import prices as px
 from . import sessions, supervise
 from .links import KINDS, LEAST, LINKS, path
-from .settings import NY, ROOT
+from .settings import NY
 
 log = logging.getLogger(__name__)
 
@@ -187,7 +188,7 @@ def _joined(parts: Mapping[str, pl.DataFrame]) -> pl.DataFrame:
 
 # --------------------------------------------------------------------------- our folders and research's tables
 
-BASE = ROOT / "data"
+BASE = config.DATA_DIR  # not ``ROOT``: ``freeze.extras_env`` may point it to tables that were kept
 BOOK = BASE / "ho_book"  # research's tables beyond 2023
 R4 = BOOK / "research" / "intraday" / "r4"
 RATINGS = BOOK / "research" / "intraday" / "r2_earnings" / "analyst_articles.parquet"
