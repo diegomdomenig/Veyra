@@ -1739,7 +1739,7 @@ def _fl34_load(p) -> np.ndarray:
         .collect()
     )
     acc = ev["accepted"].dt.convert_time_zone("America/New_York")
-    hm = (acc.dt.hour() * 60 + acc.dt.minute()).fill_null(24 * 60)
+    hm = (acc.dt.hour().cast(pl.Int32) * 60 + acc.dt.minute().cast(pl.Int32)).fill_null(24 * 60)
     ah = (hm >= 15 * 60 + 30) | (acc.dt.date() != ev["known"])
     code = np.where(ev["form"].to_numpy() == "NT 10-K", _FL34_K, _FL34_Q)
     code = code | np.where(ah.fill_null(True).to_numpy(), _FL34_AH, 0)

@@ -516,3 +516,28 @@ def test_a_release_is_matched_with_the_quarter_public_first(monkeypatch):
     for t in (q, q.reverse(), q.head(1)):
         monkeypatch.setattr(R, "fund", lambda item, t=t: t)
         assert R.gaap_match(e)["gaap"].to_list() == [-0.04]
+
+
+def test_a_filing_of_the_evening_belongs_to_the_next_session(monkeypatch, tmp_path):
+    """F9: Spirit's convertible of 6 May 2020, filed at 21:52, is unknown at that day's close."""
+    from datetime import datetime
+
+    from veyra.research.alphas.dx import fl_events as V
+
+    p = _panel(T=30, N=3, start="2020-05-01")
+    ts = [datetime(2020, 5, 7, 1, 52), datetime(2020, 5, 7, 11, 30), datetime(2020, 5, 11, 21, 0)]
+    e = pl.DataFrame({"security_id": p.ids, "security": ["convertible"] * 3, "ts": ts})
+    e.with_columns(pl.col("ts").dt.replace_time_zone("UTC")).write_parquet(tmp_path / "e.parquet")
+    monkeypatch.setattr(V, "f9_cache", lambda: tmp_path / "e.parquet")
+    monkeypatch.setattr(V.E, "require_through", lambda *a, **k: None)
+    monkeypatch.setattr(V.D, "cached", lambda p, name, fn: fn())
+    r, c = np.nonzero(V.convertible_events(p))
+    days = dict(zip(c.tolist(), p.dates[r].astype(str), strict=True))
+    assert days == {0: "2020-05-07", 1: "2020-05-07", 2: "2020-05-12"}
+
+
+def test_no_alpha_multiplies_an_hour_of_8_bits():
+    """``dt.hour() * 60`` wraps around at 127."""
+    src = Path(__file__).parents[1] / "src" / "veyra"
+    bad = re.compile(r"dt\.(hour|minute|second|month|day)\(\)\s*\*")
+    assert [f.name for f in src.rglob("*.py") if bad.search(f.read_text(encoding="utf-8"))] == []

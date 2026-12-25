@@ -272,8 +272,10 @@ def convertible_events(p) -> np.ndarray:
         # about four offerings a day: a month without any means the fetch stopped
         E.require_through(e, "ts", p, "r2_edgar offering events", slack_days=31)
         ny = pl.col("ts").dt.convert_time_zone("America/New_York")
+        # hours are 8-bit numbers: without the cast 21:52 counts as before the open of its day
+        minute = ny.dt.hour().cast(pl.Int32) * 60 + ny.dt.minute().cast(pl.Int32)
         e = (e.filter(pl.col("security") == "convertible")
-             .with_columns(ny.dt.date().alias("d"), (ny.dt.hour() * 60 + ny.dt.minute()).alias("m"))
+             .with_columns(ny.dt.date().alias("d"), minute.alias("m"))
              .sort("security_id", "ts"))  # fmt: skip
         dates = p.dates.astype("datetime64[D]")
         d = e["d"].to_numpy().astype("datetime64[D]")
