@@ -183,3 +183,17 @@ def test_the_largest_mover_of_an_article_is_not_drawn_by_lot():
                          "lc11_links": links.sample(fraction=1.0, shuffle=True, seed=seed)})  # fmt: skip
         ev = L._passengers(c, "D")
         assert ev.select("row", "col", "zi", "zj").rows() == [(30, 0, 1.0, -5.0)]
+
+
+def test_word_sample_of_the_competitor_graph_is_the_same_every_time(tmp_path, monkeypatch):
+    from veyra.research.alphas.rx import _comp_build as B
+
+    n = 4000
+    (tmp_path / "year=2006").mkdir()
+    pl.DataFrame({
+        "accn": [f"a{i}" for i in range(n)] * 2, "section": ["1"] * n + ["1A"] * n,
+        "text": ["the " + chr(97 + i % 26) * 5 + " and" for i in range(2 * n)],
+    }).write_parquet(tmp_path / "year=2006" / "10-K.parquet")  # fmt: skip
+    monkeypatch.setattr(B, "SECTIONS", tmp_path)
+    got = [B.word_stats(years=(2006,), sample=50).sort("word") for _ in range(4)]
+    assert all(g.equals(got[0]) for g in got)

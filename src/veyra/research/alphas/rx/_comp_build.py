@@ -53,7 +53,8 @@ from veyra.sec import ciks as cikmod
 log = logging.getLogger(__name__)
 
 SECTIONS = config.DATA_DIR / "clean" / "sec" / "text" / "sections"
-OUT = cache_dir("rx_comp", __name__, TEXT)
+# not __name__: run with ``python -m`` it is "__main__", another folder than the alphas read
+OUT = cache_dir("rx_comp", __spec__.name, TEXT)
 MENTIONS = OUT / "mentions.parquet"
 ALIASES = OUT / "aliases.parquet"
 YEARS = range(2004, P.DEV_END.year + 1)  # through the panel end
@@ -218,7 +219,7 @@ def word_stats(years=(2006, 2010, 2014, 2018), sample: int = 800) -> pl.DataFram
                 SECTIONS / f"year={y}" / "10-K.parquet", columns=["accn", "section", "text"]
             )
             .filter(pl.col("section").is_in(["1", "1A"]))
-            .group_by("accn")
+            .group_by("accn", maintain_order=True)  # else the seed draws other filings each run
             .agg(pl.col("text").str.join("\n"))
             .sample(n=sample, seed=y, shuffle=True)  # fmt: skip
         )
