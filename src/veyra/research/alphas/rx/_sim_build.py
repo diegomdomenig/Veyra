@@ -48,6 +48,51 @@ FIRST_MONTH, LAST_MONTH = date(2009, 12, 31), P.DEV_END
 # --------------------------------------------------------------------------- text
 
 
+DOCS = 250  # filings whose words are counted together: a year's words at once take many GB
+
+
+def _words(d: pl.DataFrame) -> pl.DataFrame:
+    """(doc, h, cnt): how often each word of ``text`` stands in it, by the hash of the word, in
+    the order of doc and h (so that the sums made over them come out the same every time)."""
+    parts = [
+        s.select("doc", pl.col("text").str.to_lowercase().str.extract_all(r"[a-z]{3,25}")
+                 .alias("tok"))
+        .explode("tok").drop_nulls()
+        .with_columns(pl.col("tok").hash(seed=7).alias("h"))
+        .group_by("doc", "h").agg(pl.len().cast(pl.UInt32).alias("cnt"))
+        for s in d.iter_slices(DOCS)
+    ]  # fmt: skip
+    return pl.concat(parts).sort("doc", "h")
+
+
+def _year_tokens(f, nxt: int) -> tuple[pl.DataFrame, dict[str, pl.DataFrame]]:
+    """Filings (numbered from ``nxt``) and their words of one file of 10-K sections."""
+    df = (
+        pl.scan_parquet(f).filter(pl.col("section").is_in(["1", "1A"]))
+        .select("cik", "accn", "known", "section", "text").collect()
+    )  # fmt: skip
+    df = (df.with_columns(pl.col("text").str.len_chars().alias("_n"))
+          .sort("_n", descending=True).unique(["accn", "section"], keep="first").drop("_n"))  # fmt: skip
+    bus = df.filter(pl.col("section") == "1").drop("section")
+    risk = df.filter(pl.col("section") == "1A").drop("section")
+    del df
+    acc = (pl.concat([bus.select("cik", "accn", "known"), risk.select("cik", "accn", "known")])
+           .unique("accn").sort("accn"))  # fmt: skip
+    acc = acc.with_columns((pl.int_range(pl.len()) + nxt).cast(pl.Int32).alias("doc"))
+    ids = acc.select("accn", "doc")
+    out = {"risk": _words(risk.join(ids, on="accn"))}
+    del risk
+    out["bus"] = _words(bus.join(ids, on="accn"))
+    rd = bus.with_columns(
+        pl.col("text").str.split("\n")
+        .list.eval(pl.element().filter(pl.element().str.contains(RD_RE)))
+        .list.join("\n").alias("text")
+    )  # fmt: skip
+    del bus
+    out["rd"] = _words(rd.join(ids, on="accn"))
+    return acc, out
+
+
 def _tokens(year0: int = 2004, year1: int = LAST_MONTH.year) -> None:
     """(doc, token-hash, count) tables of 10-K Items 1, 1A and the R&D paragraphs."""
     docs, parts = [], {"bus": [], "risk": [], "rd": []}
@@ -56,37 +101,15 @@ def _tokens(year0: int = 2004, year1: int = LAST_MONTH.year) -> None:
         f = SECTIONS / f"year={year}" / "10-K.parquet"
         if not f.exists():
             continue
-        df = (
-            pl.scan_parquet(f).filter(pl.col("section").is_in(["1", "1A"]))
-            .select("cik", "accn", "known", "section", "text").collect()
-        )  # fmt: skip
-        df = (df.with_columns(pl.col("text").str.len_chars().alias("_n"))
-              .sort("_n", descending=True).unique(["accn", "section"], keep="first").drop("_n"))  # fmt: skip
-        bus = df.filter(pl.col("section") == "1").drop("section")
-        risk = df.filter(pl.col("section") == "1A").drop("section")
-        rd = bus.with_columns(
-            pl.col("text").str.split("\n")
-            .list.eval(pl.element().filter(pl.element().str.contains(RD_RE)))
-            .list.join("\n").alias("text")
-        )  # fmt: skip
-        acc = (pl.concat([bus.select("cik", "accn", "known"), risk.select("cik", "accn", "known")])
-               .unique("accn").sort("accn"))  # fmt: skip
-        acc = acc.with_columns((pl.int_range(pl.len()) + nxt).cast(pl.Int32).alias("doc"))
+        acc, words = _year_tokens(f, nxt)
         nxt += acc.height
         docs.append(acc)
-        for name, d in (("bus", bus), ("risk", risk), ("rd", rd)):
-            d = d.join(acc.select("accn", "doc"), on="accn")
-            parts[name].append(
-                d.select("doc", pl.col("text").str.to_lowercase().str.extract_all(r"[a-z]{3,25}")
-                         .alias("tok"))
-                .explode("tok").drop_nulls()
-                .with_columns(pl.col("tok").hash(seed=7).alias("h"))
-                .group_by("doc", "h").agg(pl.len().cast(pl.UInt32).alias("cnt"))
-            )  # fmt: skip
+        for name, w in words.items():
+            parts[name].append(w)
     CACHE.mkdir(parents=True, exist_ok=True)
     sources.write_table(pl.concat(docs), CACHE / "docs.parquet")
-    for k, v in parts.items():
-        sources.write_table(pl.concat(v), CACHE / f"tok_{k}.parquet")
+    for k in list(parts):
+        sources.write_table(pl.concat(parts.pop(k)), CACHE / f"tok_{k}.parquet")
 
 
 def _cik_map() -> pl.DataFrame:

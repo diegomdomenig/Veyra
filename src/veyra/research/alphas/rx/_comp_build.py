@@ -215,10 +215,10 @@ def word_stats(years=(2006, 2010, 2014, 2018), sample: int = 800) -> pl.DataFram
     n = 0
     for y in years:
         df = (
-            pl.read_parquet(
-                SECTIONS / f"year={y}" / "10-K.parquet", columns=["accn", "section", "text"]
-            )
+            pl.scan_parquet(SECTIONS / f"year={y}" / "10-K.parquet")
             .filter(pl.col("section").is_in(["1", "1A"]))
+            .select("accn", "section", "text")
+            .collect()
             .group_by("accn", maintain_order=True)  # else the seed draws other filings each run
             .agg(pl.col("text").str.join("\n"))
             .sample(n=sample, seed=y, shuffle=True)  # fmt: skip
@@ -394,10 +394,11 @@ def build_mentions(years=YEARS, refresh_aliases: bool = False) -> pl.DataFrame:
     rows = []
     for y in years:
         df = (
-            pl.read_parquet(SECTIONS / f"year={y}" / "10-K.parquet",
-                            columns=["cik", "accn", "form", "known", "period", "section", "text"])
+            pl.scan_parquet(SECTIONS / f"year={y}" / "10-K.parquet")
             .filter(pl.col("section").is_in(["1", "1A"]) & pl.col("cik").is_in(list(ciks)))
-        )  # fmt: skip
+            .select("cik", "accn", "form", "known", "period", "section", "text")
+            .collect()
+        )
         # Item 1 before Item 1A within a filing
         g = df.sort("accn", "section").group_by("accn", maintain_order=True).agg(
             pl.col("cik").first(), pl.col("form").first(), pl.col("known").first(),

@@ -213,3 +213,29 @@ def test_a_stopped_scan_of_the_filings_counts_nothing_twice(tmp_path, monkeypatc
 
     assert words("whole") == words("stopped", ["year=2005", "year=2006"])
     assert words("whole")[0][("word", "lo")] == 36
+
+
+def test_words_counted_in_parts_are_the_same_words(tmp_path, monkeypatch):
+    """``rx_sim``: the parts only bound the memory, and the rows come in one order."""
+    from veyra.research.alphas.rx import _sim_build as B
+
+    texts = ["The patent law\nand Patent technology", "we sell cars", None, "", "Risk risk RISK"]
+    pl.DataFrame({
+        "cik": [str(i) for i in range(10)], "accn": [f"a{i}" for i in range(10)],
+        "known": ["d"] * 10, "section": ["1"] * 5 + ["1A"] * 5, "text": texts * 2,
+    }).write_parquet(tmp_path / "f.parquet")  # fmt: skip
+
+    def tables(docs):
+        monkeypatch.setattr(B, "DOCS", docs)
+        return B._year_tokens(tmp_path / "f.parquet", 7)
+
+    acc, whole = tables(250)
+    assert acc["doc"].to_list() == list(range(7, 17))
+    risk = whole["risk"].filter(pl.col("doc") == 16)
+    assert risk["cnt"].to_list() == [3]
+    assert whole["bus"].filter(pl.col("doc") == 7)["cnt"].sort().to_list() == [1, 1, 1, 1, 2]
+    assert whole["rd"]["doc"].unique().to_list() == [7]
+    for docs in (1, 3):
+        again = tables(docs)
+        assert again[0].equals(acc)
+        assert all(again[1][k].equals(whole[k]) for k in whole)
