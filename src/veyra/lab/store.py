@@ -254,14 +254,24 @@ class Store:
             "done = done + 1 WHERE job = ?", (time.time(), job),
         )  # fmt: skip
 
-    def requeue(self, job: int, why: str, blame: bool = False, wait: bool = False) -> None:
+    def requeue(self, job: int, why: str, blame: bool = False, wait: bool = False,
+                forget: int | None = None) -> None:  # fmt: skip
         """Back to the queue: its worker ended and the job is not known to be the cause. With
         ``blame`` it may be, and after ``MAX_ATTEMPTS`` of these it fails after all; without,
-        only after ``MAX_RETURNS``. ``wait``: not at once, the PC is short of memory."""
+        only after ``MAX_RETURNS``. ``wait``: not at once, the PC is short of memory. ``forget``:
+        a test of the job that is to be done anew; until then its check counts as stopped."""
         with self.write():
             j = self.row("SELECT * FROM jobs WHERE id = ? AND state = 'running'", job)
             if j is None:
                 return
+            left = json.loads(j["left"] or "{}")
+            for name in [n for n, t in left.items() if t == forget and forget is not None]:
+                self._close(j, name, forget, why)
+                left[name] = None
+                tests = [t for t in json.loads(j["tests"]) if t != forget]
+                j |= {"left": json.dumps(left), "tests": json.dumps(tests)}
+                self.db.execute("UPDATE jobs SET left = ?, tests = ? WHERE id = ?",
+                                (j["left"], j["tests"], job))  # fmt: skip
             if blame and j["attempts"] >= MAX_ATTEMPTS:
                 self._give_up(j, f"{why} ({j['attempts']} attempts)")
             elif not blame and j["returns"] >= MAX_RETURNS:

@@ -9,9 +9,10 @@ changes of the environment that the scan could not see.
 An idea reads tables one way: ``pl.scan_parquet`` or ``pl.read_parquet`` on files under
 ``data/``. Those the look-ahead check on real data can cut at a chosen day; ``fence`` refuses
 the closed places among them, SQL and every other reader of polars, whatever name it is called
-by, and ends every table with the last session of the window (``LAST``). ``again`` runs the file anew for each part of
-a look-ahead check: a table the file keeps, in a cache or at module level, would otherwise
-come from the full data.
+by, and ends every table with the last session of the window (``LAST``). ``again`` runs the
+file anew for each part of a look-ahead check: a table the file keeps, in a cache or at module
+level, would otherwise come from the full data. What the library's helpers keep on the disk
+while an idea runs goes to a folder of the lab (``_kept_at``), never into the research data.
 
 And one idea must not change what the next one gets: ``freeze`` makes arrays read-only and
 ``Fixed`` lists; ``read_only_memos`` and ``Library`` guard the tables and constants the library
@@ -35,6 +36,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import types
 import warnings
 from dataclasses import replace
@@ -71,6 +73,10 @@ METHODS = {
     "use_store", "evict",
 }  # fmt: skip
 RANDOM = {"default_rng", "Generator", "SeedSequence", "PCG64"}  # of numpy.random: no shared state
+# helpers of the library that keep what a function returns under a bare name, on the disk or in
+# memory: two ideas with the same name would share it. (``ctx.get`` keeps them apart.)
+KEEPERS = {"cached", "_cached", "disk_cached", "memo", "load_or_build", "cached_graph", "cache_dir",
+           "_place", "_laid", "_lay_frame", "_peer"}  # fmt: skip
 COMPILERS = {"njit", "jit", "vectorize", "guvectorize", "cfunc", "stencil"}  # of numba
 CLOSED_PATH = re.compile(
     r"holdout|live_trading|data[/\\]live|cf_views|summary_(cf|is)|2022_2023|^registry$|\.env$"
@@ -87,8 +93,11 @@ CLOSED_DATA = re.compile(
 )  # fmt: skip
 # where the idea's own code may read: tables, not what evaluations and other jobs wrote
 OPEN_DATA = re.compile(
-    r"(clean|raw|universe|research/(dx_ev2|fs88|intraday|llm|news_jev|r2_edgar))(/.*)?", re.I
+    r"(clean|raw|universe|research/(dx_ev2|fs88|intraday/r2_earnings|llm|news_jev|r2_edgar))(/.*)?",
+    re.I,
 )
+# what lies there and is no table for an idea: older versions, parts of a build, lists of downloads
+NO_TABLE = re.compile(r"_before_|stage/|manifest|_days/", re.I)
 # a closed year in the name of a file or folder, or the file of the holdout
 LATER = re.compile(r"(?<!\d)20(2[2-9]|[3-9]\d)(?!\d)|holdout", re.I)
 
@@ -156,6 +165,9 @@ def scan(code: str) -> list[str]:
 ONE_WAY = ("read tables with pl.scan_parquet or pl.read_parquet, from files under data/: the "
            "look-ahead check sees no others")  # fmt: skip
 
+NO_KEEPER = ("it keeps results under a name all ideas share: use ctx.get(name, lambda: ...), whose "
+             "names are your own")  # fmt: skip
+
 
 def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None:
     if isinstance(n, (ast.Import, ast.ImportFrom)):
@@ -172,6 +184,8 @@ def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None
             last = name.rsplit(".", 1)[-1]
             if isinstance(n, ast.ImportFrom) and _no_use(last):
                 return f"import of {name}: an idea writes nothing and changes no setting"
+            if isinstance(n, ast.ImportFrom) and name.startswith("veyra.") and last in KEEPERS:
+                return f"import of {name}: {NO_KEEPER}"
             package, *parts = name.split(".")
             if any(_reads(package, x) for x in parts):
                 return f"import of {name}: {ONE_WAY}"
@@ -191,6 +205,7 @@ def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None
         if called == "getattr" and any(
             isinstance(a, ast.Constant) and isinstance(a.value, str)
             and (a.value.startswith("_") or _no_use(a.value)
+                 or a.value in KEEPERS
                  or _reads(packages.get(_root(n.args[0]), ""), a.value)) for a in n.args[1:2]
         ):  # fmt: skip
             return f"getattr of {n.args[1].value!r}"
@@ -201,6 +216,8 @@ def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None
             return f"use of .{n.attr}: an idea writes nothing and changes no setting"
         if _reads(packages.get(_root(n), ""), n.attr):
             return f"use of .{n.attr}: {ONE_WAY}"
+        if n.attr in KEEPERS and _root(n) != "self":
+            return f"use of .{n.attr}: {NO_KEEPER}"
         helper = isinstance(n.value, ast.Name) and packages.get(n.value.id) == "veyra"
         if n.attr.startswith("__" if helper else "_") and _root(n) != "self":
             return f"use of the private name .{n.attr}"
@@ -218,6 +235,7 @@ def uses_library(code: str) -> bool:
     """Whether the file imports more of ours than ``ops`` and ``alpha``: helpers that keep
     tables in memory from one call to the next."""
     plain = {
+        "veyra.config",
         "veyra.research.ops",
         "veyra.research.alphas.alpha",
         "veyra.research.alphas.base.alpha",
@@ -228,7 +246,8 @@ def uses_library(code: str) -> bool:
             names = [a.name for a in n.names]
         elif isinstance(n, ast.ImportFrom):
             names = [f"{n.module}.{a.name}" for a in n.names]
-        if any(x.split(".")[0] == "veyra" and x not in plain for x in names):
+        if any(x.split(".")[0] == "veyra" and x not in plain and not x.startswith("veyra.config.")
+               for x in names):  # fmt: skip
             return True
     return False
 
@@ -305,55 +324,81 @@ def private(code: str):
 
 def again(a, code: str):
     """The alpha ``a`` of an idea file, whose every run executes the file anew: what its module
-    computes or keeps then belongs to the world the run takes place in."""
+    computes or keeps then belongs to the world the run takes place in.
+
+    ``__wrapped__`` shows the check the idea's code, as one function that holds the whole file:
+    it looks there for the names of columns that need more than a cut (``real_leak._reaches``)."""
 
     def fn(p, ctx):
         with fence(), private(code) as alphas:
             return next(x for x in alphas if x.name == a.name).fn(p, ctx)
 
+    fn.__wrapped__ = types.FunctionType(
+        compile(_without_docs(ast.parse(code)), FILE, "exec"),
+        {"__name__": MODULE} | {k: v for k, v in _names(a).items() if _ours(v)},
+    )
     return replace(a, fn=fn)
 
 
+def _names(a) -> dict:
+    """The names of the file of an alpha as ``private`` loaded it."""
+    mod = sys.modules.get(MODULE)
+    return vars(mod) if mod is not None else getattr(a.fn, "__globals__", {})
+
+
+def _ours(v) -> bool:
+    """Whether a value in an idea's file is a function or a module of somebody else."""
+    of = getattr(v, "__module__" if callable(v) else "__name__", None)
+    return of != MODULE and isinstance(v, (types.FunctionType, types.ModuleType))
+
+
 def fingerprint(a, code: str) -> str:
-    """Identity of a tested configuration: code, constants, neutralisation, transform. The
-    alpha's name, that of its function, comments, docstrings and the thesis do not count, so
-    the same idea sent again is recognised. Everything else at the top level of the file does,
-    imports and helpers too: what a compiled or cached helper does cannot be seen from the
+    """Identity of a tested configuration: code, constants, neutralisation, transform.
+
+    For a plain alpha, a function under ``@alpha(...)`` at the top level of the file and without
+    defaults, its name, that of its function, comments, docstrings and the thesis do not count,
+    so the same idea sent again is recognised. Everything else at the top level of the file
+    does, imports and helpers too: what a compiled or cached helper does cannot be seen from the
     function that calls it. The file's other alphas count only where the code names them, so a
-    new variant leaves the earlier ones what they were."""
+    new variant leaves the earlier ones what they were.
+
+    Any other alpha (a lambda, a closure, a method, a ``partial``, a function made in a loop) may
+    hold values that no hash of the function shows: it is the whole file, comments and
+    docstrings apart, and its name there."""
     from veyra.research import evaluate
 
-    if a.fn.__module__ == MODULE and isinstance(a.fn, types.FunctionType):
-        tree = _without_docs(ast.parse(code))
+    if not code:  # an alpha of the library
+        return evaluate.config_hash(a, evaluate.HALFLIVES)
+    tree = _without_docs(ast.parse(code))
+    library = {k: v for k, v in sorted(_names(a).items()) if _ours(v)}
+    if found := _plain(a.fn, tree):
         rest = [n for n in tree.body if not _is_alpha(n)]
         named = {x.id for n in tree.body for x in ast.walk(n) if isinstance(x, ast.Name)}
         rest += [n for n in tree.body if _is_alpha(n) and n.name in named]
         text = "\n".join(map(ast.dump, rest))
-        evaluate._MODULE_SRC[MODULE] = hashlib.sha1(text.encode()).hexdigest()
-        a = replace(a, fn=_plain(a.fn, compile(tree, FILE, "exec")))
-    return evaluate.config_hash(a, evaluate.HALFLIVES)
+    else:
+        found, text = compile("None", FILE, "eval"), f"{a.name}\n{ast.dump(tree)}"
+    # what ``config_hash`` is to see: this code under a name that is always the same, the text
+    # above as the source of its module, and what the file has of the library
+    fn = types.FunctionType(found, library, "alpha", (library,))
+    fn.__module__, fn.__qualname__ = MODULE, "alpha"
+    evaluate._MODULE_SRC[MODULE] = hashlib.sha1(text.encode()).hexdigest()
+    return evaluate.config_hash(replace(a, fn=fn), evaluate.HALFLIVES)
 
 
-def _plain(fn, tree: types.CodeType):
-    """``fn`` of an idea file as ``evaluate.config_hash`` is to see it: its code as compiled
-    without docstrings (``tree``) under a name that is always the same. The file's own helpers
-    are not followed, their text counts already; what the file has of the library is."""
+def _plain(fn, tree: ast.Module) -> types.CodeType | None:
+    """The code of a plain alpha of the file (see ``fingerprint``), compiled without docstrings;
+    None for any other."""
+    if not (isinstance(fn, types.FunctionType) and fn.__module__ == MODULE) or (
+        fn.__defaults__ or fn.__kwdefaults__ or fn.__closure__ or vars(fn)
+    ):  # fmt: skip
+        return None
     at = (fn.__code__.co_name, fn.__code__.co_firstlineno)
-    found, todo = fn.__code__, [tree]
-    while todo:
-        c = todo.pop()
-        if (c.co_name, c.co_firstlineno) == at:
-            found = c
-        todo += [x for x in c.co_consts if isinstance(x, types.CodeType)]
-    library = {
-        k: v for k, v in sorted(fn.__globals__.items())
-        if getattr(v, "__module__" if callable(v) else "__name__", None) != MODULE
-        and isinstance(v, (types.FunctionType, types.ModuleType))
-    }  # fmt: skip
-    plain = types.FunctionType(found, library, "alpha", (fn.__defaults__, library), fn.__closure__)
-    plain.__kwdefaults__, plain.__module__ = fn.__kwdefaults__, MODULE
-    plain.__qualname__ = "alpha"
-    return plain
+    if at not in {(n.name, n.decorator_list[0].lineno) for n in tree.body if _is_alpha(n)}:
+        return None
+    parts = compile(tree, FILE, "exec").co_consts
+    return next((c for c in parts if isinstance(c, types.CodeType)
+                 and (c.co_name, c.co_firstlineno) == at), None)  # fmt: skip
 
 
 def _without_docs(tree: ast.AST) -> ast.AST:
@@ -525,6 +570,7 @@ _NEVER = ("socket.", "subprocess.", "os.system", "os.exec", "os.spawn", "os.posi
 _on = 0
 _closed: tuple[str, ...] = ()
 _caches: tuple[str, ...] = ()
+_scratch: tuple[str, ...] = ()
 _code: tuple[str, ...] = ()  # Python, its packages and ours: read by every import
 _through = False  # ``_readers`` is at work: polars may open what it asks for
 reads: dict[str, str] = {}  # the tables behind the running job: pattern -> ``stamp``
@@ -565,7 +611,7 @@ def _check(path, by_idea: bool) -> None:
         raise PermissionError(f"an idea must not open {path}: results and live data are closed")
     if by_idea and rel is None:
         raise PermissionError(f"an idea must not open {path}: {ONE_WAY}")
-    if by_idea and not OPEN_DATA.fullmatch(rel):
+    if by_idea and (not OPEN_DATA.fullmatch(rel) or NO_TABLE.search(rel)):
         raise PermissionError(f"an idea must not open {path}: tables are in data/clean, data/raw "
                               "and data/universe (docs/lab/README.md)")  # fmt: skip
 
@@ -638,21 +684,61 @@ def _allowed(sources: list) -> list:
     return out
 
 
+# Columns that date a row, the best first: when it was known, else when it happened or began.
+# Behind the first eight come those of tables that have none of these.
+DATED = (
+    "known", "avail", "filed", "date", "session_date", "session", "published", "ts",
+    "declaration_date", "filing_date", "accepted", "release_date", "first_post_date",
+    "execution_date", "rank_day", "meeting_start", "last_filed", "action_date", "signed",
+    "first_date", "start_date", "valid_from", "from_period", "first", "start", "on", "day",
+    "event_date", "ex_dividend_date",
+)  # fmt: skip
+# the last patents granted by ``LAST``, by the letters before the number
+PATENTS = {"": 11_212_951, "D": 939_805, "PP": 33_801, "RE": 48_868}
+
+
 def _until(lf, rel: str):
-    """A table up to ``LAST``, by the date on which its rows are known, or else happened."""
+    """A table up to ``LAST``, by the date on which its rows are known, or else happened. Where
+    no column says it, the number of a filing (its year) or of a patent does; a dividend without
+    a day of declaration counts from its ex-date. Ends that lie later are not told either."""
     import polars as pl
 
     from veyra.research import real_leak
 
     schema = lf.collect_schema()
     rule = real_leak.rule_of(rel, schema.names())
-    names = [rule.col] if rule and rule.col else []
-    names += ["known", "avail", "filed", "date", "session_date", "session", "published", "ts"]
-    for c in names:
-        if schema.get(c) in (pl.Date, pl.Datetime):
-            return lf.filter(pl.col(c).cast(pl.Date) <= LAST)
-        if schema.get(c) == pl.String:  # an ISO date, or one with a time behind it
-            return lf.filter(pl.col(c) <= f"{LAST}~")
+    own = [rule.col] if rule and rule.col and rule.kind != "via" else []
+    dated = [c for c in (*own, *DATED) if schema.get(c) in (pl.Date, pl.Datetime)
+             or (schema.get(c) == pl.String and c not in ("first", "start", "on", "day"))]  # fmt: skip
+    if dated and dated[0] in (*own, *DATED[:8]):
+        dated = dated[:1]
+
+    def early(c):
+        """Null where the row does not say."""
+        x = pl.col(c)
+        if schema[c] == pl.String:  # 2021-12-31, whatever comes behind it, or 20211231
+            x = x.str.replace_all("-", "")
+            return pl.when(x != "").then(x <= f"{LAST:%Y%m%d}~")
+        return x.cast(pl.Date) <= LAST
+
+    for c in rule.clip if rule else ():
+        if schema.get(c) == pl.Date:
+            lf = lf.with_columns(pl.when(early(c).not_()).then(LAST).otherwise(pl.col(c)).alias(c))
+    if dated:
+        static = rule is not None and rule.kind == "static"  # (no beginning: from the start)
+        lf = lf.filter(pl.coalesce(early(c) for c in dated).fill_null(static))
+    elif number := next((c for c in ("patent_id", "citing_id") if c in schema), None):
+        x = pl.col(number).cast(pl.String)
+        n = x.str.extract("([0-9]+)$").cast(pl.Int64)
+        lf = lf.filter(n <= x.str.extract("^([A-Z]*)").replace_strict(PATENTS, default=2**40))
+    elif "accn" in schema:  # 0001234567-21-000123
+        lf = lf.filter(
+            pl.col("accn").str.slice(11, 2).is_between(pl.lit("22"), pl.lit("89")).not_()
+        )
+    elif "year" in schema and schema["year"].is_integer():
+        lf = lf.filter(pl.col("year") <= LAST.year)
+    elif "congress" in schema:  # two years each, the first from 1789
+        lf = lf.filter(pl.col("congress") * 2 + 1787 <= LAST.year)
     return lf
 
 
@@ -665,7 +751,7 @@ def _readers(scan, read):
         sources = list(source) if isinstance(source, (list, tuple)) else [source]
         _note(sources)
         if not _by_the_idea():  # one of the library's loaders
-            return scan(source, *a, **kw)
+            return scan(_kept_at(source), *a, **kw)
         mine = _allowed(sources)
         first = _data(_norm(_files(mine[0])[0])) if mine and _files(mine[0]) else ""
         through, _through = _through, True
@@ -677,7 +763,7 @@ def _readers(scan, read):
     def read_parquet(source, *a, columns=None, **kw):
         if not _by_the_idea():
             _note(list(source) if isinstance(source, (list, tuple)) else [source])
-            return read(source, *a, columns=columns, **kw)
+            return read(_kept_at(source), *a, columns=columns, **kw)
         kw = {k: v for k, v in kw.items()
               if k not in ("use_pyarrow", "memory_map", "pyarrow_options")}  # fmt: skip
         lf = scan_parquet(source, *a, **kw)
@@ -687,6 +773,105 @@ def _readers(scan, read):
         return lf.collect()
 
     return scan_parquet, read_parquet
+
+
+# The library's helpers keep what they compute under ``data/research``, for every run. What they
+# would write there while a job runs goes to a folder of the lab's own instead, and is found there
+# again: an idea leaves no trace outside the lab.
+keep: Path | None = None  # this folder (``Worker`` sets it); without one nothing may be written
+_ELSEWHERE = re.compile(r"research/((u\d+/)?(shared|lab|locks)|numba_cache)(/|$)", re.I)
+_stat, _makedirs = os.stat, os.makedirs
+
+
+def _kept_at(path, write: bool = False):
+    """Where a file under ``data/research`` is to be written, or was by an earlier job; every
+    other path as it is.
+
+    Not while a look-ahead check runs: what is computed there comes from data that were cut or
+    made up, and must not meet the results of real runs under the same name."""
+    if keep is None or not isinstance(path, (str, os.PathLike)):
+        return path
+    from veyra.research import leak, real_leak
+
+    on = real_leak._ACTIVE
+    if (on["world"] is not None and not on["own"]) or (write and (
+        on["world"] is not None or on["guard"] or leak._GUARD["on"])):  # fmt: skip
+        return path
+    rel = _data(_norm(path)) or ""
+    if not rel.startswith("research/") or _ELSEWHERE.match(rel):
+        return path
+    mine = keep / rel.removeprefix("research/")
+    if write:
+        _makedirs(mine.parent, exist_ok=True)
+        return mine
+    with contextlib.suppress(OSError):
+        _stat(path)
+        return path
+    with contextlib.suppress(OSError):
+        _stat(mine)
+        return mine
+    return path
+
+
+def sweep(days: float = 7) -> None:
+    """Delete what nobody wrote again for a week: panels, tables and code move on, and names in
+    the library's caches with them."""
+    for f in keep.rglob("*") if keep else ():
+        with contextlib.suppress(OSError):  # in use, or gone
+            if f.is_file() and time.time() - f.stat().st_mtime > days * 86400:
+                f.unlink()
+
+
+def _kept_files() -> list[tuple[object, str, object]]:
+    """(object, name, replacement): Python's and polars' ways to a file, led by ``_kept_at``."""
+    import builtins
+    import io
+
+    import polars as pl
+
+    opened, write_parquet = io.open, pl.DataFrame.write_parquet
+
+    def led(f, n: int = 1):
+        """``f`` writes to its first ``n`` arguments."""
+
+        @functools.wraps(f)
+        def g(*a, **kw):
+            return f(*(_kept_at(x, write=True) for x in a[:n]), *a[n:], **kw)
+
+        return g
+
+    def open_(file, mode="r", *a, **kw):
+        return opened(_kept_at(file, any(c in mode for c in "wax+")), mode, *a, **kw)
+
+    def stat(path, *a, **kw):
+        return _stat(_kept_at(path), *a, **kw)
+
+    def mkdir(path, *a, **kw):
+        at = _kept_at(path, write=True)
+        return os_mkdir(path, *a, **kw) if at is path else _makedirs(at, exist_ok=True)
+
+    def write(self, file, *a, **kw):
+        if isinstance(file, (str, os.PathLike)):
+            file = _kept_at(file, write=True)
+            if (
+                not _may_write(_norm(file)) or _by_the_idea()
+            ):  # polars writes past Python's audit hook
+                raise PermissionError(f"an idea must not write files: {file}")
+        return write_parquet(self, file, *a, **kw)
+
+    os_mkdir = os.mkdir
+    return [(builtins, "open", open_), (io, "open", open_), (os, "stat", stat),
+            (os, "mkdir", mkdir), (os, "replace", led(os.replace, 2)),
+            (os, "rename", led(os.rename, 2)), (os, "unlink", led(os.unlink)),
+            (os, "remove", led(os.remove)), (pl.DataFrame, "write_parquet", write)]  # fmt: skip
+
+
+def _may_write(full: str) -> bool:
+    """Whether the library's code may write here while a job runs."""
+    inside = _data(full) is not None  # (the data root of a test lies in the temporary folder)
+    full += os.sep  # (a folder itself counts too)
+    return (full.startswith(_caches if inside else _caches + _scratch)
+            or f"{os.sep}__pycache__{os.sep}" in full)  # fmt: skip
 
 
 class _Door:
@@ -758,13 +943,14 @@ def _hook(event: str, args: tuple) -> None:
         full = _norm(x)
         if not write:
             own = event == "open" and not full.startswith(_code) and _by_the_idea()
+            if not own and keep is not None and full.startswith(_norm(keep)):
+                continue
             if own and _data(full) is not None:
                 raise PermissionError(f"an idea must not open {x}: {ONE_WAY}")
             _check(x, own)
             continue
-        _check(x, False)
-        cache = full.startswith(_caches) or os.sep + "__pycache__" in full
-        if write and (not cache or _by_the_idea()):
+        if not _may_write(full) or _by_the_idea():
+            _check(x, False)
             raise PermissionError(f"an idea must not write files: {x}")
 
 
@@ -781,15 +967,18 @@ def quiet():
 
 @contextlib.contextmanager
 def fence():
-    """While it is up, this process writes nothing but the library's own caches, opens no
-    closed file and no connection, and starts nothing. An audit hook, as in ``leak``: writes
-    made by native code (polars) are not seen, the scan refuses those by name.
+    """While it is up, this process writes nothing but what the library's helpers keep (into the
+    lab's own folder and the shared store: ``_kept_at``), opens no closed file and no connection,
+    and starts nothing. An audit hook, as in ``leak``: writes made by native code are not seen,
+    so polars' own is led and judged by name.
 
     The random state shared by a process starts from the same place each time, so a score does
     not depend on what ran before."""
-    global _on, _closed, _caches, _code
+    global _on, _closed, _caches, _scratch, _code
     import numpy as np
     import polars as pl
+
+    from veyra.research import leak, panel, real_leak, slots  # noqa: F401 - (for ``_kept_at``)
 
     if not getattr(sys, "_veyra_lab_fence", False):
         sys.addaudithook(_hook)
@@ -798,14 +987,19 @@ def fence():
     _closed = tuple(map(_norm, (root / "live_trading", root / "reports")))
     here = Path(__file__).parents[1]
     _code = tuple(_norm(d) + os.sep for d in (sys.prefix, sys.base_prefix, here))
-    # the library's caches, compiled loops, the scratch folder of the check on real data
-    dirs = (config.DATA_DIR / "research", os.environ.get("NUMBA_CACHE_DIR"), tempfile.gettempdir())
+    # the lab's folder, the shared store and its lock, compiled loops; and, outside the data, the scratch folder
+    # of the check on real data
+    dirs = (keep, panel.research_dir() / "shared", slots.LOCK_DIR,
+            config.DATA_DIR / "research" / "numba_cache")  # fmt: skip
     _caches = tuple(_norm(d) + os.sep for d in dirs if d)
+    dirs = (os.environ.get("NUMBA_CACHE_DIR"), tempfile.gettempdir())
+    _scratch = tuple(_norm(d) + os.sep for d in dirs if d)
     bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
     np.random.seed(0)
     pl.set_random_seed(0)
     readers = _readers(pl.scan_parquet, pl.read_parquet)
     new = [(pl, "scan_parquet", readers[0]), (pl, "read_parquet", readers[1]), *_doors()]
+    new += [] if _on else _kept_files()
     old = [(x, k, vars(x)[k]) for x, k, _ in new]
     for x, k, v in new:
         setattr(x, k, v)

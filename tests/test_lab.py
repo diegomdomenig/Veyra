@@ -399,6 +399,37 @@ def test_a_changed_table_makes_a_new_test(lab):
     )
 
 
+def test_a_table_replaced_during_the_check_gives_no_verdict(lab):
+    """The check compares scores computed at different times: the idea is tested anew."""
+    file = lab.root / "clean" / "moving.parquet"
+    table = pl.DataFrame({"known": [date(2012, 1, 3)], "x": [1.0]})
+    table.write_parquet(file)
+    code = idea("lab_moving", "t = pl.read_parquet(config.DATA_DIR / 'clean/moving.parquet')\n"
+                "return -ops.delay(ctx.lr, 1) * t['x'][0]").replace(
+                    "LAG = 1", "import polars as pl\nfrom veyra import config")  # fmt: skip
+    j = lab.send(code, leak=True)
+    end = time.monotonic() + 60
+    while not (r := lab.store.row("SELECT * FROM workers WHERE stage LIKE 'look-ahead%'")):
+        assert time.monotonic() < end
+        time.sleep(0.01)
+    assert r["job"] == j
+    table.with_columns(x=pl.lit(2.0)).write_parquet(file)
+    while not lab.store.job(j)["returns"]:
+        assert time.monotonic() < end + 60
+        time.sleep(0.01)
+    with lab.store.write():  # (it would wait a minute)
+        lab.store.db.execute("UPDATE jobs SET after = 0 WHERE id = ?", (j,))
+    done = lab.wait(j)
+    (t,) = done["tests"]
+    assert done["returns"] == 1 and t["result"]["lookahead"]["synthetic"] == "pass"
+    old = lab.store.known(t["config"], t["panel"])
+    assert old == t["id"]
+    first = lab.store.rows("SELECT id FROM tests WHERE name = 'lab_moving' ORDER BY id")[0]["id"]
+    first = lab.store.test(first)
+    assert first["id"] < t["id"] and "pending" not in first["verdict"]
+    assert "built again" in first["result"]["lookahead"]["stopped"]
+
+
 def test_tables_built_again_make_a_new_test(lab):
     """``ctx.fund`` and ``ctx.snap`` come ready made: no read of the idea shows their tables. When
     these change, the workers take in the new ones and the old answer is not given again."""
@@ -428,7 +459,7 @@ def test_no_idea_changes_the_list_of_names(lab):
     first = lab.ask(by_name)["tests"][0]["result"]
     for k, change in enumerate((
         "p.ids.sort(key=lambda s: s[::-1])", "p.ids.reverse()", "p.ids[0] = 'x'",
-        "names = p.ids\nnames += ['x']", "p.cik.clear()" if made_up()[0].cik else "p.ids.pop()",
+        "list.sort(p.ids)", "names = p.ids\nnames += ['x']", "p.cik.clear()" if made_up()[0].cik else "p.ids.pop()",
     )):  # fmt: skip
         t = lab.ask(idea(f"lab_change{k}", f"{change}\nreturn ctx.lr"))["tests"][0]
         assert t["status"] == "failed" and "read-only" in t["error"], t["error"]
@@ -500,9 +531,10 @@ def test_two_clients_at_once(lab, tmp_path):
 
 def test_search_notes_and_top(lab):
     t = lab.ask(REVERSAL)["tests"][0]
+    lab.ask(idea("lab_lost", "return p.never_heard_of"))
     st = lab.store
     assert t["id"] in [r["id"] for r in st.search("impatient sell", limit=99)]
-    assert any(r["name"] == "lab_bad" for r in st.search("nothing_like_this"))  # failures too
+    assert any(r["name"] == "lab_lost" for r in st.search("never_heard_of"))  # failures too
     assert st.search("zebra") == []
     st.note(t["id"], "a zebra in the winter quarter", "critic")
     assert [r["id"] for r in st.search("zebra wint")] == [t["id"]]
@@ -1050,11 +1082,17 @@ def test_scan():
                  "pl.SQLContext()", "from polars import sql", "import polars.io.parquet",
                  "pl.io.parquet.functions", "getattr(pl, 'sql')", "import duckdb", "import pyarrow",
                  "from scipy import io", "pl.read_parquet_schema('x')", "ctx.use_store(None)",
-                 "import calendar\ncalendar.setfirstweekday(6)",
+                 "import calendar\ncalendar.setfirstweekday(6)", "ops.cached(p, 'a', lambda: 1)",
+                 "from veyra.research.alphas.dx._fl_data import memo", "ops._cached(p, 'a', 1)",
+                 "getattr(ops, 'disk_cached')",
                  "vars(ops)", "getattr(np, 'save')", "from numpy.random import rand",
                  "from numpy import seterr", "from numba import njit\n@njit(cache=True)\ndef f(): 1",
                  "x = 'data/research/u2000/registry/pnl'", "x = 'reports/holdout/a.md'"):  # fmt: skip
         assert len(guard.scan(idea("lab_x", f"{pl_too}{body}\nreturn 1"))) == 1, body
+    keeper = guard.scan(idea("lab_x", "from veyra.research.derived import load_or_build\nreturn 1"))
+    assert "ctx.get" in keeper[0]
+    assert not guard.uses_library(ok.replace("LAG = 1", "from veyra import config"))
+    assert guard.uses_library(ok.replace("LAG = 1", "from veyra.research import fund"))
     fine = "from numpy.random import Generator, default_rng\nimport polars.selectors as cs"
     assert guard.scan(idea("lab_x", f"{fine}\nreturn 1")) == []
     assert "default_rng" in guard.scan(idea("lab_x", "from numpy.random import rand\nreturn 1"))[0]
@@ -1103,6 +1141,11 @@ def test_what_an_idea_may_read(tmp_path, monkeypatch):
     later = "(config.DATA_DIR / 'clean/bars/2022/a.parquet').as_posix()"
     sql = f"SELECT * FROM read_parquet('{(data / 'clean/bars/2022/a.parquet').as_posix()}')"
     for body, why in (
+        (
+            "pl.read_parquet(config.DATA_DIR / 'clean/master_before_recut.parquet')",
+            "tables are in",
+        ),
+        ("pl.read_parquet(config.DATA_DIR / 'research/intraday/r3/cuts/a.parquet')", "tables are"),
         ("pl.scan_parquet(config.DATA_DIR / 'clean/bars/2022/a.parquet')", "after 2021-12-31"),
         (registry, "tables are in data/clean"),
         (
@@ -1221,6 +1264,148 @@ def test_a_helper_makes_another_idea():
     for body, equal in (("return ctx.lr", True), ("return [other][0](p, ctx)", False)):
         a, b = (first(idea("lab_m", body) + other.format(x)) for x in (1, 2))
         assert (a == b) == equal
+
+
+SIG = """class Sig:
+    def __init__(self, w): self.w = w
+    def score(self, p, ctx): return -ops.delay(ops.ts_mean(ctx.lr, self.w, 2), 1)
+    __call__ = score
+def make(s):
+    def fn(p, ctx): return s.score(p, ctx)
+    return fn
+def base(p, ctx, k): return ctx.lr * LAG * k
+"""
+
+
+def test_alphas_that_are_no_plain_function_are_told_apart():
+    """What a lambda, a closure, a method or a ``partial`` holds shows in no hash of the function."""
+
+    def prints(code):
+        with guard.private(code) as alphas:
+            return [guard.fingerprint(a, code) for a in alphas]
+
+    head = idea("lab_y", "return 1").split("@alpha")[0] + "import functools\n" + SIG
+    many = "for w in (5, 60):\n    alpha(f'lab_z{w}', 'T', '-', 'x')(%s)\n"
+    for one in ("make(Sig(w))", "Sig(w)", "Sig(w).score", "functools.partial(base, k=w)",
+                "[lambda p, ctx: ctx.lr, lambda p, ctx: -ctx.lr][w > 5]"):  # fmt: skip
+        a, b = prints(head + many % one)
+        assert a != b and [a, b] == prints(head + many % one), one
+        assert not {a, b} & {*prints(head.replace("LAG = 1", "LAG = 2") + many % one)}, one
+    default = "S5, S60 = Sig(5), Sig(60)\n" + "".join(
+        f"@alpha('lab_i{w}', 'T', '-', 'x')\ndef f{w}(p, ctx, s=S{w}): return s\n" for w in (5, 60)
+    )
+    assert len(set(prints(head + default))) == 2
+
+
+def test_the_check_sees_the_code_of_an_idea():
+    """A rule of the check looks for the names of columns in the function it is given."""
+    from veyra.research import real_leak
+
+    body = "return pl.read_parquet('x').filter(pl.col('{}') > 1)"
+    for column in ("last_updated", "known"):
+        for how in ("{}", "class A:\n    def __call__(self):\n        {}\nreturn A()()"):
+            code = idea("lab_m", how.format(body.format(column)))
+            with guard.private(code) as (a,):
+                got = real_leak._reaches(guard.again(a, code).fn, {"last_updated"})
+            assert got == (column == "last_updated")
+
+
+def test_what_helpers_keep_stays_in_the_lab(tmp_path, monkeypatch):
+    """A helper's cache on the disk is read where the library has it and written into the lab's
+    folder, where the next job finds it."""
+    from veyra.research.alphas.dx import _fl_data as fl
+
+    data = tmp_path / "data"
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    root = data / "research" / "u2000" / "dx_fl"
+    monkeypatch.setattr(fl, "ROOT", root)
+    monkeypatch.setattr(slots, "LOCK_DIR", data / "research" / "locks")
+    monkeypatch.setattr(fl, "_key", lambda p: "key")
+    fl.cached(None, "old", lambda: np.ones(3))
+    before = sorted(root.rglob("*"))
+    with pytest.raises(PermissionError, match="write"), guard.fence():
+        fl.cached(None, "new", lambda: np.ones(3))
+    monkeypatch.setattr(guard, "keep", tmp_path / "lab" / "cache")
+    table = pl.DataFrame({"x": [1]})
+    with guard.fence():
+        for _ in range(2):
+            assert fl.cached(None, "old", lambda: 1 / 0).sum() == 3
+        assert fl.cached(None, "new", lambda: np.full(3, 2)).sum() == 6
+        assert fl.cached(None, "new", lambda: 1 / 0).sum() == 6
+        exec("def f(t, x): x.parent.mkdir(exist_ok=True); t.write_parquet(x)", vars(fl))
+        fl.f(table, root / "t.parquet")
+        assert not (root / "none").exists() and (root / "t.parquet").exists()
+        assert pl.read_parquet  # (the idea's own reads: ``test_what_an_idea_may_read``)
+        with pytest.raises(PermissionError, match="write"):
+            fl.f(table, data / "clean" / "t.parquet")
+        with slots.registry_lock(name="shared_inputs"):  # the shared store writes under this one
+            pass
+    del fl.f
+    assert sorted(root.rglob("*")) == before and not (root / "t.parquet").exists()
+    kept = {f.name for f in guard.keep.rglob("*") if f.is_file()}
+    assert kept == {"new.npy", "t.parquet"}
+    guard.sweep()
+    assert len(list(guard.keep.rglob("*.npy"))) == 1
+    guard.sweep(days=-1)
+    assert not [f for f in guard.keep.rglob("*") if f.is_file()]
+
+
+def test_a_check_keeps_nothing_for_real_runs(tmp_path, monkeypatch):
+    """Helpers that keep a table under a fixed place (``fs88``): in a look-ahead check they get
+    nothing that was computed from the full data, and leave nothing computed from cut data."""
+    from veyra.research import leak, real_leak
+    from veyra.research.alphas.dx import _fl_data as fl
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(guard, "keep", tmp_path / "lab" / "cache")
+    f = config.DATA_DIR / "research" / "fs88" / "t.parquet"
+    f.parent.mkdir(parents=True)
+    exec("def put(t, x): t.write_parquet(x)\ndef there(x): return x.exists()", vars(fl))
+    monkeypatch.setitem(vars(fl), "put", fl.put)  # (removed at the end)
+    table = pl.DataFrame({"x": [1]})
+    for on in (leak._no_data_writes, real_leak._no_writes):
+        with guard.fence(), on(), pytest.raises(PermissionError):
+            fl.put(table, f)
+    with guard.fence():
+        assert not fl.there(f)
+        fl.put(table, f)
+        assert fl.there(f)
+        monkeypatch.setitem(real_leak._ACTIVE, "world", object())
+        assert not fl.there(f)
+        with pytest.raises(PermissionError):
+            fl.put(table, f)
+        with real_leak._outside():
+            assert fl.there(f)
+        monkeypatch.setitem(real_leak._ACTIVE, "world", None)
+    assert not f.exists()
+
+
+def test_every_table_ends_with_the_open_years(tmp_path):
+    """Whatever says when a row was known, happened or began."""
+    days = [date(2020, 5, 4), date(2022, 5, 4)]
+    text = [str(d) for d in days]
+    for rel, frame, left in (
+        ("raw/dividends.parquet",
+         {"declaration_date": ["2020-01-02", "2022-01-03", None, None, ""],
+          "ex_dividend_date": ["2022-02-01", "2022-02-01", *text, "2020-01-01"]}, [0, 2, 4]),
+        ("raw/splits.parquet", {"execution_date": text}, [0]),
+        ("raw/balance_sheets.parquet", {"filing_date": text, "period_end": text[:1] * 2}, [0]),
+        ("clean/alt/gov/dod_pages.parquet", {"release_date": days}, [0]),
+        ("clean/alt/gov/legislators.parquet", {"first": ["Zoe", "Al"]}, [0, 1]),
+        ("clean/alt/gov/vv_members.parquet", {"congress": [117, 118]}, [0]),
+        ("clean/alt/patents/wipo_fields.parquet",
+         {"patent_id": ["11212951", "11212952", "D939805", "D939806"]}, [0, 2]),
+        ("clean/sec/stakes_persons.parquet",
+         {"accn": ["0000950123-21-000001", "0000950123-22-000001", "0000950123-98-000001"]}, [0, 2]),
+        ("clean/alt/bea/io_use.parquet", {"year": [2021, 2022]}, [0]),
+        ("clean/ticker_map.parquet", {"start_date": days, "end_date": days[1:] * 2}, [0]),
+        ("clean/sec/filings.parquet", {"accepted": days, "filed": days}, [0]),
+    ):  # fmt: skip
+        t = pl.DataFrame(frame).with_row_index("i")
+        got = guard._until(t.lazy(), rel).collect()
+        assert got["i"].to_list() == left, rel
+        if "end_date" in frame:  # how long a name lived after that is not told
+            assert got["end_date"].to_list() == [guard.LAST]
 
 
 def test_the_library_is_guarded(tmp_path, monkeypatch):

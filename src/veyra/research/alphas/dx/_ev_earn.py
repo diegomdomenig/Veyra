@@ -99,9 +99,10 @@ def surprise_panel(p) -> np.ndarray:
 
 def gaap_match(e: pl.DataFrame) -> pl.DataFrame:
     """Benzinga releases joined to the SEC quarterly GAAP EPS of the quarter they report
-    (latest quarter ending in the 120 days before the release date, filed between 3 days
-    before and 75 days after it; the rule of ``benzinga.earnings.sec_quarter_eps``) with that
-    value's ``avail`` date."""
+    (a quarter ending in the 120 days before the release date, filed between 3 days before and
+    75 days after it) with that value's ``avail`` date. Of two such quarters the one public
+    first: a late filer's release of April is about the year whose report comes with it, not
+    about the March quarter, which nobody can know of before its report in May."""
     q = fund("eps_q").rename({"value": "gaap", "avail": "gaap_avail"})
     return (
         e.drop_nulls("cik")
@@ -112,8 +113,8 @@ def gaap_match(e: pl.DataFrame) -> pl.DataFrame:
             & (pl.col("filed") >= pl.col("date") - pl.duration(days=3))
             & (pl.col("filed") <= pl.col("date") + pl.duration(days=75))
         )
-        .sort("benzinga_id", "end")
-        .unique("benzinga_id", keep="last", maintain_order=True)
+        .sort("gaap_avail", "end", descending=[False, True])
+        .unique("benzinga_id", keep="first", maintain_order=True)
     )
 
 
@@ -144,7 +145,7 @@ def nongaap_events(p) -> pl.DataFrame:
             "gap": gap,
             "date": e["date"].to_numpy(),
             "first": np.minimum(r_rel - 1, r_av),
-            "benzinga_id": e["benzinga_id"],
+            "id": e["benzinga_id"],
         }
     ).filter(  # fmt: skip
         pl.Series(~bad & np.isfinite(gap)) & (pl.col("row") < p.T)
@@ -162,8 +163,9 @@ def nongaap_panel(p, q: int, hold: int = 126) -> np.ndarray:
     sessions (``ev_earn``: until the next release, at most 126), so only releases whose
     oldest input (``first``) is at most ``LOOKBACK_SESSIONS - (hold - 1)`` sessions before r
     enter it; a gap in a name's releases never reaches further back. Two releases known on
-    the same row: the later release's mean (which includes both) is the one placed."""
-    ev = nongaap_events(p).sort("col", "row", "date", "benzinga_id")
+    the same row: the later release's mean (which includes both) is the one placed; of two of one date
+    (a quarter and a year) the one with the higher id."""
+    ev = nongaap_events(p).sort("col", "row", "date", "id")
     lo = pl.col("row") - (LOOKBACK_SESSIONS - (hold - 1))
     gaps, oks = [], []
     for k in range(q):  # the k-th release before (0: this one), within the cap
@@ -436,8 +438,7 @@ def gm_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
     prev = d.select("cik", (pl.col("qm") + 12).alias("qm"), pl.col("gm").alias("gm4"),
                     pl.col("known").alias("k4"))  # fmt: skip
     d = (
-        d.join(prev, on=["cik", "qm"], how="inner")
-        .with_columns(
+        d.join(prev, on=["cik", "qm"], how="inner").with_columns(
             (pl.col("gm") - pl.col("gm4")).alias("ds"),
             pl.max_horizontal("known", "k4").alias("known"),
         )  # fmt: skip
