@@ -38,6 +38,7 @@ import signal
 import sqlite3
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -113,6 +114,18 @@ def named(alpha: str) -> Alpha:
         raise guard.Refused(f"the library has no alpha {alpha!r}{hint} (veyra lab search finds "
                             "names)")  # fmt: skip
     return REGISTRY[alpha]
+
+
+def library_tests(path: Path) -> int:
+    """How many ideas of the library count for the luck bar: the distinct (alpha, neutralisation)
+    among the headline rows of the registry in the lab's window. The same alpha evaluated
+    again, on repaired tables or after an edit of a helper, is no new idea."""
+    if not path.exists():
+        return 0
+    runs = pl.scan_parquet(path).filter(
+        (pl.col("window") == WINDOW) & pl.col("headline").fill_null(True)
+    )
+    return runs.select(pl.struct("alpha", "neutral").n_unique()).collect().item()
 
 
 def tables() -> tuple[list[str], list[str]]:
@@ -201,13 +214,7 @@ class Worker:
         if time.monotonic() - self.looked < REFRESH and self.looked:
             return
         self.known.refresh_library()
-        n = 0
-        if evaluate.RUNS_PATH.exists():
-            runs = pl.scan_parquet(evaluate.RUNS_PATH).filter(
-                (pl.col("window") == WINDOW) & pl.col("headline").fill_null(True)
-            )
-            n = runs.select(pl.col("config").n_unique()).collect().item()
-        self.store.set_counter("library", n)
+        self.store.set_counter("library", library_tests(evaluate.RUNS_PATH))
         self.store.set_counter("sessions", len(self.engine.dates))
         got = {k: answer._sharpe(x) for k, x in zip(self.known.names, self.known.pnl, strict=True)}
         self.store.set_library([(a.name, a.family, a.description, got.get(a.name))

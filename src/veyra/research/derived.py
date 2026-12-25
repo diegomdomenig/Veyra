@@ -30,8 +30,6 @@ everything else, tests included, computes in memory as before.
 from __future__ import annotations
 
 import hashlib
-import importlib
-import inspect
 import logging
 import os
 import shutil
@@ -40,6 +38,7 @@ from pathlib import Path
 
 import numpy as np
 
+from veyra.research import sources
 from veyra.research.panel import research_dir
 
 log = logging.getLogger(__name__)
@@ -53,6 +52,7 @@ PERSIST_PREFIXES = ("style_", "factor_returns", "beta", "log_mcap", "cost_", "fw
                     "liq_rank", "mrfactor_")  # fmt: skip
 CODE_MODULES = (
     "veyra.research.ops",
+    "veyra.research.fast_ops",  # the compiled loops ``ops`` runs
     "veyra.research.risk",
     "veyra.research.alphas.base",
     "veyra.research.panel",
@@ -96,7 +96,7 @@ def signature(ctx) -> str:
                 continue
             h.update(f"{f.name}{st.st_size}{st.st_mtime_ns}".encode())
     for m in CODE_MODULES:
-        h.update(inspect.getsource(importlib.import_module(m)).encode())
+        h.update(sources.module_file(m).read_text(encoding="utf-8").encode())
     return h.hexdigest()
 
 

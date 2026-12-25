@@ -189,7 +189,7 @@ The first line to read is the verdict. It is information, not a decision: nothin
 
 - **Sharpe**: gross, positions from today's score without smoothing. This is the number to judge by. "Best at half-life" smooths the score over days. The number after `industry:` is the version not neutral to beta, volatility and size; if it is much higher, the edge is a style.
 - **t**: how many standard errors the average daily P&L is above zero.
-- **Luck bar**: the Sharpe the best of that many worthless ideas would show by luck. All distinct tests count, the library's too.
+- **Luck bar**: the Sharpe the best of that many worthless ideas would show by luck. All distinct tests of the lab count, and every alpha of the library once per neutralisation it was judged on. Running the library again, on repaired data or with changed helpers, does not raise the bar.
 - **Rank IC**: average daily correlation between score and next return, and how fast it fades.
 - **By year**: an edge that lives in one or two years is weak, whatever the total.
 - **Sides, by liquidity**: where the P&L comes from. P&L only from the least traded third is hard to keep.

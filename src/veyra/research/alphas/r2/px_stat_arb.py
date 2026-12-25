@@ -3700,13 +3700,21 @@ def _pa25_build(p, c: Ctx, grp: str, keys: tuple[str, ...]) -> dict[str, np.ndar
     return out
 
 
+def _taken(c: Ctx, tag: str, keys: tuple[str, ...], build) -> dict[str, np.ndarray]:
+    """The arrays cached as ``<tag><key>``; ``build(missing keys)`` computes those not there.
+    The others are taken first: the context may drop them while it computes."""
+    out = {k: c._cache[tag + k] for k in keys if tag + k in c._cache}
+    if miss := tuple(k for k in keys if k not in out):
+        new = build(miss)
+        for k, v in new.items():
+            c._cache[tag + k] = v
+        out |= new
+    return {k: out[k] for k in keys}
+
+
 def _pa25_get(p, c: Ctx, grp: str, keys: tuple[str, ...]) -> dict[str, np.ndarray]:
     """Cached ``_pa25_build`` outputs (one pass builds every missing key)."""
-    miss = tuple(k for k in keys if f"r2pa25_{grp}_{k}" not in c.cached_keys())
-    if miss:
-        for k, v in _pa25_build(p, c, grp, miss).items():
-            c._cache[f"r2pa25_{grp}_{k}"] = v
-    return {k: c._cache[f"r2pa25_{grp}_{k}"] for k in keys}
+    return _taken(c, f"r2pa25_{grp}_", keys, lambda miss: _pa25_build(p, c, grp, miss))
 
 
 def _pa25_z(p, c: Ctx, grp: str, snap: bool = False) -> np.ndarray:
@@ -4447,11 +4455,7 @@ def _pa26_get(p, c: Ctx, cand: str, fit: str, keys: tuple[str, ...],
               lag: int = 0) -> dict[str, np.ndarray]:  # fmt: skip
     """Cached ``_pa26_build`` outputs (one pass builds every missing key)."""
     tag = f"r2pa26_{cand}_{fit}_" + (f"L{lag}_" if lag else "")
-    miss = tuple(k for k in keys if f"{tag}{k}" not in c.cached_keys())
-    if miss:
-        for k, v in _pa26_build(p, c, cand, fit, miss, lag).items():
-            c._cache[f"{tag}{k}"] = v
-    return {k: c._cache[f"{tag}{k}"] for k in keys}
+    return _taken(c, tag, keys, lambda miss: _pa26_build(p, c, cand, fit, miss, lag))
 
 
 def _pa26_gate(F: dict, gate: str) -> np.ndarray:

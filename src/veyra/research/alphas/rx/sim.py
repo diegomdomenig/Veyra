@@ -74,10 +74,9 @@ def _xown(c, x: np.ndarray) -> np.ndarray:
 
 
 def _pc(p, c) -> dict[str, np.ndarray]:
-    if "rx_sim_pc" not in c._cache:
-        start = max(0, c.start_row - 300)
-        c._cache["rx_sim_pc"] = B.pseudo_conglomerate(p, _res(c), start)
-    return c._cache["rx_sim_pc"]
+    # (minutes: through ``get``, so that processes share it)
+    start = max(0, c.start_row - 300)
+    return c.get("rx_sim_pc", lambda: B.pseudo_conglomerate(p, _res(c), start))
 
 
 # ---------------------------------------------------------------------------- short horizon

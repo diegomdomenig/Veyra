@@ -252,13 +252,16 @@ class _Sub:
 def stat(p: Panel, c, name: str) -> np.ndarray:
     """(T, N) float64 statistic (``STATS`` or ``"etf_map"``), built once for all on first use."""
 
+    def one():  # (a file that went away meanwhile)
+        return build(p, np.log1p(p.ret))[name]
+
     def get():
         if all((U.ROOT / U.panel_key(p, VERSION) / f"bars_{s}.npy").exists()
                for s in (*STATS, "etf_map")):  # fmt: skip
-            return U.disk_cached(p, f"bars_{name}", VERSION, lambda: None)
+            return U.disk_cached(p, f"bars_{name}", VERSION, one)
         built = build(p, np.log1p(p.ret))
         for s, a in built.items():
             U.disk_cached(p, f"bars_{s}", VERSION, lambda a=a: a)
-        return U.disk_cached(p, f"bars_{name}", VERSION, lambda: None)
+        return U.disk_cached(p, f"bars_{name}", VERSION, one)
 
     return c.get(f"px_bars_{name}", lambda: np.asarray(get(), dtype=np.float64))

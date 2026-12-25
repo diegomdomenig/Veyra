@@ -30,6 +30,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import hashlib
+import os
 import weakref
 from collections.abc import Iterable
 from functools import cache
@@ -44,6 +45,8 @@ PKG_DIR = Path(veyra.__file__).resolve().parent
 FOLLOW = "veyra.research.alphas."  # imports followed recursively
 # Not hashed: settings, and the panel module (the panel's content is in ``panel_tag``)
 SKIP = frozenset({"veyra", "veyra.config", "veyra.research.panel"})
+# Part of a module wherever that one is hashed: the compiled loops that ``ops`` runs
+WITH = {"veyra.research.ops": ("veyra.research.fast_ops",)}
 # Folders other jobs write to while they run, and the top-1000 backups: never inputs
 _SKIP_PARTS = ("stage", "tmp", "u1000")
 
@@ -184,6 +187,7 @@ def closure(modules: Iterable[str]) -> list[str]:
         if m in seen:
             continue
         seen.add(m)
+        todo.extend(d for d in WITH.get(m, ()) if d not in seen)
         if m in modules or m.startswith(FOLLOW):
             todo.extend(d for d in _parsed(m)[1] if d not in seen)
     return sorted(seen)
@@ -196,6 +200,16 @@ def code(modules: tuple[str, ...]) -> str:
     for m in closure(modules):
         h.update(f"{m}\n{_parsed(m)[0]}\n".encode())
     return h.hexdigest()
+
+
+def write_table(df, path: Path) -> None:
+    """``df`` as the parquet file ``path``, whole or not at all: a builder stopped while it
+    writes must not leave a file that the next one takes for finished."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.parquet")
+    df.write_parquet(tmp)
+    if tmp.exists():  # (not where a test forbids writes)
+        os.replace(tmp, path)
 
 
 _PANEL_FIELDS = ("ret", "close", "vwap", "dv", "member", "primary", "sic2")

@@ -24,7 +24,6 @@ numba, or with ``COMPILED`` False.
 from __future__ import annotations
 
 import functools
-import importlib
 import warnings
 
 import numpy as np
@@ -44,14 +43,16 @@ def out_dtype(*xs: np.ndarray) -> np.dtype:
 
 
 COMPILED = True
+FLAT = 1e-12  # a deviation up to this share of the mean is rounding: the values are equal
 
 
 @functools.cache
 def _loops():
     try:
-        return importlib.import_module("veyra.research.fast_ops")
+        import veyra.research.fast_ops as fast_ops  # (a plain import: the cache keys follow it)
     except ImportError:  # no numba
         return None
+    return fast_ops
 
 
 def _fast(*xs: np.ndarray):
@@ -311,7 +312,8 @@ def cs_zscore(
         warnings.simplefilter("ignore", RuntimeWarning)  # rows without a value
         mu = np.nanmean(v, axis=1, keepdims=True, dtype=np.float64)
         sd = np.nanstd(v, axis=1, keepdims=True, dtype=np.float64)
-        z = ((v - mu) / np.where(sd > 0, sd, np.nan)).astype(dt, copy=False)
+        # equal values can leave a deviation of rounding size: that is 0
+        z = ((v - mu) / np.where(sd > FLAT * np.abs(mu), sd, np.nan)).astype(dt, copy=False)
     return np.clip(z, -clip, clip) if clip else z
 
 

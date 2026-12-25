@@ -21,16 +21,20 @@ entries go first.
 - the name given to ``Ctx.get`` and the function: its bytecode, defaults and closure values
   (arrays by their full content);
 - the source of the module it is written in and of every module of ours that this one imports,
-  directly or not. ``CUT`` lists the modules that only drive a run.
+  directly or not. ``CUT`` lists the modules that only drive a run. Of the alphas looked up by
+  name (``alphas.get``) only those count that the module's text names.
 
 Two functions under one name therefore never share an entry, and an edit, a rebuilt table or
-another panel starts a new one.
+another panel starts a new one. The old one goes when the new one is written.
 
 **Files.** Files read under the data folder are recorded as they are opened (an audit hook sees
 python's, wrappers around polars' readers see its own), with their size and time. An entry lists
 those its computation opened, those opened earlier in the process by a module it uses (they may
 sit in a memo) and those behind the cached arrays it read. It is only served while they are all
-unchanged.
+unchanged. The files of a large download count as one (``FOLDERS``).
+
+**Damage.** An entry whose ``meta.json`` cannot be read or whose data file is short or fails a
+checksum of some blocks (``_sample``) is computed again.
 
 **Never stored** (and so never served): a computation whose key cannot be made (a closure value of
 unknown type, a function from outside ``veyra``, a module edited after this process started),
@@ -53,10 +57,13 @@ import json
 import logging
 import os
 import platform
+import re
 import shutil
 import sys
+import threading
 import time
 import types
+import zlib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from importlib import metadata
@@ -73,10 +80,10 @@ log = logging.getLogger(__name__)
 VERSION = 1  # bump when the way entries are keyed or written changes
 ENV = "VEYRA_SHARED_INPUTS"
 ROOT = research_dir() / "shared"
-MIN_SECONDS = 0.5
+MIN_SECONDS = 2.0  # (less gains little, and every entry costs disk)
 CTX_BYTES = 1 << 30  # private memory of the arrays a context keeps (``Ctx.max_bytes``)
 BUDGET = 60 << 30
-DISK_FREE = 20 << 30  # nothing is stored below this much free disk
+DISK_FREE = 40 << 30  # nothing is stored below this much free disk
 PACKAGE = "veyra"  # functions from other packages have no key
 ALPHAS = "veyra.research.alphas"
 # Modules that drive a run and compute no input: not part of a computation's code
@@ -84,6 +91,10 @@ CUT = frozenset({
     "veyra.research.shared_inputs", "veyra.research.derived", "veyra.research.library",
     "veyra.research.views", "veyra.research.slots",
 })  # fmt: skip
+# Folders of thousands of files, all written by one download that then writes the given table: the
+# state of the table and the time of the folder (every file written into it changes that) stand
+# for the files, which are not looked at one by one
+FOLDERS = {"raw/sec/companyfacts": "raw/sec/companyfacts_manifest.parquet"}
 
 
 class NoKey(Exception):
@@ -108,6 +119,7 @@ class _Frame:
     """One running computation."""
 
     files: set[str] = dataclasses.field(default_factory=set)
+    alphas: set[str] = dataclasses.field(default_factory=set)  # looked up by name
     stored: float = 0.0  # seconds spent in parts that are stored themselves
     bad: str = ""  # why its inputs are not known
 
@@ -122,20 +134,29 @@ _SKIP = tuple(
     for d in (ROOT, *(b / n for b in (research_dir(), config.DATA_DIR / "research") for n in (
         "numba_cache", "locks", "lab", "registry", "scores", "derived")))
 )  # fmt: skip
+_FOLDERS = {
+    os.path.normcase(os.path.abspath(config.DATA_DIR / d)) + os.sep:
+        os.path.normcase(os.path.abspath(config.DATA_DIR / f)) for d, f in FOLDERS.items()
+}  # fmt: skip
 _hooked = False
-_busy = False  # looking at files for the store itself: those are no reads
+
+
+class _Mine(threading.local):
+    busy = False  # this thread looks at files for the store itself: those are no reads
+
+
+_mine = _Mine()
 _GLOB = "*?["
 
 
 def _state(name: str) -> object:
     """What a read depends on now: a file's size and time, or for a pattern or a folder
     (``name`` ending in ``*``) those of all it matches."""
-    global _busy
-    busy, _busy = _busy, True
+    busy, _mine.busy = _mine.busy, True
     try:
         return _look(name)
     finally:
-        _busy = busy
+        _mine.busy = busy
 
 
 def _look(name: str) -> object:
@@ -173,17 +194,30 @@ def _reader() -> str:
 
 
 def _note(path) -> None:
-    if _busy:
+    if _mine.busy:
         return
     name = os.path.normcase(os.path.abspath(os.fspath(path)))
     if not name.startswith(_DATA) or name.startswith(_SKIP):
         return
-    r = READS.get(name)
-    if r is None:
-        r = READS[name] = _Read(_state(name), set())
-    r.readers.add(_reader())
+    who = _reader()
+    for d, table in _FOLDERS.items():
+        if name.startswith(d):
+            names = (table, d[:-1])
+            break
+    else:
+        names = (name,)
+    for n in names:
+        r = READS.get(n)
+        if r is None:  # (threads: whoever is first, all add to one record)
+            r = READS.setdefault(n, _Read(_state(n), set()))
+        r.readers.add(who)
+        for f in FRAMES:
+            f.files.add(n)
+
+
+def _asked(alpha: str) -> None:
     for f in FRAMES:
-        f.files.add(name)
+        f.alphas.add(alpha)
 
 
 def _bad(why: str) -> None:
@@ -192,7 +226,7 @@ def _bad(why: str) -> None:
 
 
 def _hook(event: str, args: tuple) -> None:
-    if _busy:
+    if _mine.busy:
         return
     if event == "open":
         path, mode, flags = args
@@ -257,6 +291,7 @@ def _watch() -> None:
 
         stamped._watched = True
         sources.files = stamped
+    importlib.import_module(f"{ALPHAS}.base").on_get = _asked
     if not _hooked:
         _hooked = True
         sys.addaudithook(_hook)
@@ -282,22 +317,38 @@ def _process_start() -> float:
 _START = _process_start()
 
 
+_NAME = re.compile(r"[a-z][a-z0-9_]*")
+_RULES = 2  # of ``_imports``: bump when it changes (its answers are kept on disk)
+
+
 def _imports(tree: ast.AST) -> set[str]:
-    """Modules of ours that a module imports, at the top or inside functions; the whole alpha
-    package when it looks alphas up by name."""
+    """What a module uses of ours, at the top or inside functions: modules; ``?<name>`` for each
+    name in its text that may be an alpha it looks up with ``alphas.get`` (``_code`` knows which
+    are; a computation that looked up another one is not stored); the whole alpha package
+    (``ALPHAS.*``) when it uses the registry in another way."""
     out: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            out |= {a.name for a in node.names}
+            out |= {f"{ALPHAS}.*" if a.name == ALPHAS else a.name for a in node.names}
         elif isinstance(node, ast.ImportFrom) and node.module:
             if node.level:
                 raise NoKey("a relative import")
             for a in node.names:
-                if node.module in (ALPHAS, f"{ALPHAS}.base") and a.name in ("get", "REGISTRY"):
-                    out.add(f"{ALPHAS}.*")
                 sub = f"{node.module}.{a.name}"
-                out.add(sub if sources.module_file(sub) is not None else node.module)
-    return {m for m in out if m == f"{ALPHAS}.*" or sources.module_file(m) is not None}
+                if sub == ALPHAS or (node.module in _REGISTRY and a.name in ("REGISTRY", "*")):
+                    out.add(f"{ALPHAS}.*")
+                elif node.module in _REGISTRY and a.name == "get":
+                    out |= {f"?{s.value}" for s in ast.walk(tree) if isinstance(s, ast.Constant)
+                            and isinstance(s.value, str) and _NAME.fullmatch(s.value)}  # fmt: skip
+                if sources.module_file(sub) is not None:
+                    out.add(sub)
+                else:  # (the package itself only imports the others)
+                    out.add(f"{ALPHAS}.base" if node.module == ALPHAS else node.module)
+    return {m for m in out - {ALPHAS} if m[0] == "?" or m == f"{ALPHAS}.*"
+            or sources.module_file(m) is not None}  # fmt: skip
+
+
+_REGISTRY = (ALPHAS, f"{ALPHAS}.base")
 
 
 @functools.cache
@@ -308,11 +359,12 @@ def _module(name: str) -> tuple[str, frozenset[str], Path]:
     if f.stat().st_mtime >= _START:
         raise NoKey(f"{name} was edited after this process started")
     raw = f.read_bytes()
-    memo = ROOT / "code" / f"{name}.{hashlib.blake2b(raw, digest_size=12).hexdigest()}.json"
+    memo = hashlib.blake2b(raw, digest_size=12).hexdigest()
+    memo = ROOT / "code" / f"{name}.{memo}.{_RULES}.json"
     try:
         got = json.loads(memo.read_text())
         return got["hash"], frozenset(got["imports"]), f
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         pass
     tree = ast.parse(raw)
     deps = frozenset(_imports(tree))
@@ -340,15 +392,62 @@ def _alpha_modules() -> list[str]:
     return [f"{ALPHAS}.{n.replace('/', '.')}" for n in names if not n.endswith("__init__")]
 
 
+def _alpha_code(name: str) -> set[str]:
+    """The modules an alpha's function is made of: its own, and those of the functions it holds
+    (a builder handed to ``register``)."""
+    out: set[str] = set()
+    seen: dict[int, object] = {}
+    todo = [importlib.import_module(f"{ALPHAS}.base").REGISTRY[name].fn]
+    while todo:
+        v = todo.pop()
+        if id(v) in seen:
+            continue
+        seen[id(v)] = v
+        if isinstance(v, functools.partial):
+            todo += [v.func, *v.args, *v.keywords.values()]
+        elif isinstance(v, types.FunctionType):
+            out.add(v.__module__)
+            todo += [*(v.__defaults__ or ()), *(v.__kwdefaults__ or {}).values()]
+            for cell in v.__closure__ or ():
+                with contextlib.suppress(ValueError):  # an empty cell
+                    todo.append(cell.cell_contents)
+        elif type(v) in (list, tuple):
+            todo += v
+        elif type(v) is dict:
+            todo += v.values()
+        elif hasattr(v, "__wrapped__") or hasattr(v, "py_func"):
+            todo.append(getattr(v, "__wrapped__", None) or v.py_func)
+    if not all(m and sources.module_file(m) is not None for m in out):
+        raise NoKey(f"the alpha {name} is made elsewhere")
+    return out
+
+
+@dataclasses.dataclass(frozen=True)
+class _Code:
+    hash: str
+    modules: frozenset[str]
+    newest: float  # time of the newest file
+    alphas: frozenset[str]  # that it may look up by name
+
+
 @functools.cache
-def _code(modules: frozenset[str]) -> tuple[str, frozenset[str], float]:
-    """(hash, names, newest file time) of ``modules`` and everything of ours they import."""
+def _code(modules: frozenset[str]) -> _Code:
+    """``modules``, the context's own module (they use its arrays, whether they import it or
+    not) and everything of ours they import."""
+    known = importlib.import_module(f"{ALPHAS}.base").REGISTRY
     seen: dict[str, str] = {}
+    alphas: set[str] = set()
     newest = 0.0
-    todo = list(modules)
+    todo = [*modules, *(m for m in _REGISTRY[1:] if sources.module_file(m) is not None)]
     while todo:
         m = todo.pop()
+        if m[0] == "?":
+            if m[1:] in known and m[1:] not in alphas:
+                alphas.add(m[1:])
+                todo += _alpha_code(m[1:])
+            continue
         if m == f"{ALPHAS}.*":
+            alphas |= set(known)
             todo += _alpha_modules()
             continue
         if m in seen or m in CUT:
@@ -357,7 +456,8 @@ def _code(modules: frozenset[str]) -> tuple[str, frozenset[str], float]:
         newest = max(newest, f.stat().st_mtime)
         todo += deps
     blob = "\n".join(f"{m} {h}" for m, h in sorted(seen.items()))
-    return hashlib.blake2b(blob.encode(), digest_size=12).hexdigest(), frozenset(seen), newest
+    return _Code(hashlib.blake2b(blob.encode(), digest_size=12).hexdigest(), frozenset(seen),
+                 newest, frozenset(alphas))  # fmt: skip
 
 
 # --------------------------------------------------------------------------- the key
@@ -436,6 +536,9 @@ class _Describer:
                 if type(v) is dict:
                     self(v[k])
         elif isinstance(v, type | types.BuiltinFunctionType):
+            of = None if isinstance(v, type) else getattr(v, "__self__", None)
+            if of is not None and not isinstance(of, types.ModuleType | type):
+                raise NoKey(f"{v.__qualname__} of a value")  # (which is not seen)
             m = getattr(v, "__module__", None) or ""
             self._put(f"{m}.{v.__qualname__}")
             if m.partition(".")[0] == PACKAGE:
@@ -533,9 +636,8 @@ def _patterns() -> tuple[str, ...]:
 
 def _tables() -> tuple[str, float]:
     """(state of those tables now, the newest file's time)."""
-    global _busy
     h, newest = hashlib.blake2b(digest_size=12), 0.0
-    busy, _busy = _busy, True
+    busy, _mine.busy = _mine.busy, True
     try:
         for q in _patterns():
             h.update(f"{q}\n".encode())
@@ -550,7 +652,7 @@ def _tables() -> tuple[str, float]:
                 h.update(f"{rel}|{st.st_size}|{st.st_mtime_ns}\n".encode())
                 newest = max(newest, st.st_mtime)
     finally:
-        _busy = busy
+        _mine.busy = busy
     return h.hexdigest(), newest
 
 
@@ -650,6 +752,18 @@ def _write(path: Path, arrays: list[np.ndarray]) -> tuple[list, int]:
         return head, fh.tell()
 
 
+def _sample(path: Path) -> int:
+    """A checksum of 64 blocks of 4 KB spread over the file, its last one included. It finds a
+    file cut short, or left empty in part, by a crash for under a millisecond a load. All
+    bytes would cost 25-70 ms per array of the panel's size, on every load."""
+    size, block, out = path.stat().st_size, 4096, 0
+    with open(path, "rb") as fh:
+        for at in sorted({int(x) for x in np.linspace(0, max(size - block, 0), 64)}):
+            fh.seek(at)
+            out = zlib.crc32(fh.read(block), out)
+    return out
+
+
 def _map(path: Path, head: list) -> list[np.ndarray]:
     size = path.stat().st_size
     buf = np.asarray(np.memmap(path, dtype=np.uint8, mode="r")) if size else np.zeros(0, np.uint8)
@@ -709,7 +823,7 @@ class Store:
         h.update(f"{key}|{double}|".encode())
         d = _Describer(h, self.ctx)
         d(fn)
-        h.update(_code(frozenset(d.modules))[0].encode())
+        h.update(_code(frozenset(d.modules)).hash.encode())
         return h.hexdigest(), d
 
     def get(self, key: str, fn, build, double: bool = False):
@@ -745,6 +859,7 @@ class Store:
         if FRAMES:  # what it read was read for the one that asked, too
             FRAMES[-1].files |= frame.files
             FRAMES[-1].bad = FRAMES[-1].bad or frame.bad
+            FRAMES[-1].alphas |= frame.alphas
         self.count["computed"] += 1
         stored = False
         if own >= MIN_SECONDS:
@@ -781,10 +896,14 @@ class Store:
                     self.count["outdated"] += 1
                     return None
             data = d / meta["data"]
-            if data.stat().st_size != meta["bytes"]:
+            if data.stat().st_size != meta["bytes"] or _sample(data) != meta["sample"]:
+                self.count["damaged"] += 1
                 return None
             value = _build(meta["plan"], _map(data, meta["arrays"]))
-        except (OSError, ValueError, KeyError):  # an entry on its way out
+        except OSError:  # an entry on its way out
+            return None
+        except Exception:  # noqa: BLE001 - damaged in whatever way: compute it again
+            self.count["damaged"] += 1
             return None
         self.files[key] = frozenset(meta["files"])
         for name, state in meta["files"].items():  # as if read now: a memo may follow from it
@@ -807,30 +926,38 @@ class Store:
         plan = _plan(value, arrays)
         if plan is None or not arrays:
             raise NoKey(f"the result is no plain array ({type(value).__name__})")
+        from veyra.research.alphas.base import private_bytes
+
+        if not private_bytes(arrays):
+            raise NoKey("it is a memory map already")
         size = sum(a.nbytes for a in arrays)
         if size > BUDGET // 10:
             raise NoKey("the result is too large")
-        _, modules, newest = _code(frozenset(d.modules))
-        names = frame.files | {n for n, r in READS.items() if r.readers & modules}
+        code = _code(frozenset(d.modules))
+        if other := frame.alphas - code.alphas:
+            raise NoKey(f"it looks up {min(other)}, a name its code does not show")
+        names = frame.files | {n for n, r in list(READS.items()) if r.readers & code.modules}
         files = {n: READS[n].state for n in sorted(names)}
         if any(_state(n) != s for n, s in files.items()):
             raise NoKey("a file it read has changed since")
         if self.key(key, fn, double)[0] != k:
             raise NoKey("it changes a value it holds")
-        if any(sources.module_file(m).stat().st_mtime > newest for m in modules):
+        if any(sources.module_file(m).stat().st_mtime > code.newest for m in code.modules):
             raise NoKey("its code was edited meanwhile")
         if _tables()[0] != self.tables:
             self.closed = "a table was rebuilt since the process started"
             raise NoKey(self.closed)
         self._make_room(size)
+        name = f"{getattr(fn, '__module__', '')}.{getattr(fn, '__qualname__', type(fn).__name__)}"
         folder = self._dir(k)
         folder.mkdir(parents=True, exist_ok=True)
         data = folder / f"{os.getpid()}_{time.time_ns()}.bin"
         try:
             head, total = _write(data, arrays)
             meta = {
-                "key": key, "fn": f"{fn.__module__}.{fn.__qualname__}", "seconds": round(own, 2),
+                "key": key, "fn": name, "seconds": round(own, 2),
                 "data": data.name, "bytes": total, "arrays": head, "plan": plan, "files": files,
+                "sample": _sample(data),
             }  # fmt: skip
             tmp = folder / f"{data.stem}.tmp"
             tmp.write_text(json.dumps(meta))
@@ -845,7 +972,28 @@ class Store:
             if f != data and time.time() - f.stat().st_mtime > 3600:
                 _unlink(f)
         self.room -= total
+        with contextlib.suppress(OSError):
+            self._replace_old(
+                f"{key}|{double}|{name}|{self.ctx.start_row}", k, f"{code.hash}|{self.base}"
+            )
         return mapped
+
+    def _replace_old(self, what: str, k: str, state: str) -> None:
+        """Remove the entries of the same function under the same name that other code, tables or
+        another panel gave: nothing asks for them any more. ``names/<what>/<entry>`` says what
+        each was made with (a function holding other values has its own entry: that stays)."""
+        d = ROOT / "names" / hashlib.blake2b(what.encode(), digest_size=16).hexdigest()
+        d.mkdir(parents=True, exist_ok=True)
+        now = hashlib.blake2b(state.encode(), digest_size=16).hexdigest()
+        (d / k).write_text(now)
+        for f in d.iterdir():
+            if f.name != k and f.read_text() != now:
+                old = self._dir(f.name)
+                if _unlink(old / "meta.json"):  # (a file still mapped goes with a later ``prune``)
+                    if all([_unlink(g) for g in old.glob("*")]):
+                        shutil.rmtree(old, ignore_errors=True)
+                    _unlink(f)
+                    self.count["replaced"] += 1
 
     # ---- room
 
@@ -884,6 +1032,15 @@ class Tracked(dict):
     def __setitem__(self, key, value):
         self.store.placed(key)
         super().__setitem__(key, value)
+
+    def setdefault(self, key, default=None):
+        if key not in self:
+            self[key] = default
+        return self[key]
+
+    def update(self, *a, **k):
+        for key, value in dict(*a, **k).items():
+            self[key] = value
 
 
 _SEEN: dict[str, tuple[float, object]] = {}

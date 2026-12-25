@@ -238,14 +238,23 @@ def _lay(p, frame: str, q: str) -> tuple[np.ndarray, np.ndarray]:
     return v.astype(np.float32), D.age(s).astype(np.float32)
 
 
+def _joint(kv: str, ka: str) -> str:
+    return f"{kv}|{ka}"
+
+
+def _pair(c: Ctx, kv: str, ka: str, lay) -> tuple[np.ndarray, np.ndarray]:
+    """The two arrays that ``lay()`` returns, cached together: the context may drop either
+    between two ``get`` calls. Arrays put under ``kv`` and ``ka`` by hand (tests) go first."""
+    have = c.cached_keys()
+    if kv in have and ka in have:
+        return c._cache[kv], c._cache[ka]
+    return c.get(_joint(kv, ka), lay)
+
+
 def _laid(p, c: Ctx, frame: str, q: str) -> tuple[np.ndarray, np.ndarray]:
     """``_lay`` cached in the context (``r2fc1_v_<frame>_<q>`` and ``r2fc1_age_...``)."""
     kv, ka = f"r2fc1_v_{frame}_{q}", f"r2fc1_age_{frame}_{q}"
-    if kv not in c.cached_keys() or ka not in c.cached_keys():
-        v, a = _lay(p, frame, q)
-        c.get(kv, lambda: v)
-        c.get(ka, lambda: a)
-    return c.get(kv, lambda: None), c.get(ka, lambda: None)
+    return _pair(c, kv, ka, lambda: _lay(p, frame, q))
 
 
 def _held(p, c: Ctx, frame: str, q: str, hold: int | None = _FC1_HOLD) -> np.ndarray:
@@ -777,19 +786,17 @@ def _fc3_lay(p, q: str) -> tuple[np.ndarray, np.ndarray]:
 def _fc3_laid(p, c: Ctx, q: str) -> tuple[np.ndarray, np.ndarray]:
     """``_fc3_lay`` cached in the context (keys ``r2fc3_v_<q>`` and ``r2fc3_age_<q>``)."""
     kv, ka = f"r2fc3_v_{q}", f"r2fc3_age_{q}"
-    if kv not in c.cached_keys() or ka not in c.cached_keys():
-        v, a = _fc3_lay(p, q)
-        c.get(kv, lambda: v)
-        c.get(ka, lambda: a)
-    return c.get(kv, lambda: None), c.get(ka, lambda: None)
+    return _pair(c, kv, ka, lambda: _fc3_lay(p, q))
 
 
 def _fc3_v(p, c: Ctx, q: str) -> np.ndarray:
     """Values of ``q`` on the panel; a component of a composite: not kept in the context
     unless already there (seeded in tests)."""
-    kv = f"r2fc3_v_{q}"
+    kv, ka = f"r2fc3_v_{q}", f"r2fc3_age_{q}"
     if kv in c.cached_keys():
-        return c.get(kv, lambda: None)
+        return c.get(kv, lambda: _fc3_lay(p, q)[0])
+    if _joint(kv, ka) in c.cached_keys():
+        return _pair(c, kv, ka, lambda: _fc3_lay(p, q))[0]
     return _fc3_lay(p, q)[0]
 
 
@@ -1317,16 +1324,17 @@ def _fc6_laid(p, c: Ctx, frame: str, q: str) -> tuple[np.ndarray, np.ndarray]:
     """(values, age) of ``q`` of an FC6 frame laid on the panel, cached in the context
     (``r2fc6_v_<frame>_<q>``, ``r2fc6_age_<frame>_<q>``)."""
     kv, ka = f"r2fc6_v_{frame}_{q}", f"r2fc6_age_{frame}_{q}"
-    if kv not in c.cached_keys() or ka not in c.cached_keys():
+
+    def lay():
         from veyra.research.alphas.dx import _fn_data as D
 
         fr = _fc6_frame(frame).select(
             "cik", "end", pl.col(q).alias("x"), pl.col("av").alias("avail")
         )
         v, s = D.lay(p, fr)
-        c.get(kv, lambda: v.astype(np.float32))
-        c.get(ka, lambda: D.age(s).astype(np.float32))
-    return c.get(kv, lambda: None), c.get(ka, lambda: None)
+        return v.astype(np.float32), D.age(s).astype(np.float32)
+
+    return _pair(c, kv, ka, lay)
 
 
 def _fc6_held(p, c: Ctx, frame: str, q: str, hold: int = _FC6_HOLD) -> np.ndarray:
@@ -1807,11 +1815,7 @@ def _fc8_lay(p, line: str, q: str) -> tuple[np.ndarray, np.ndarray]:
 def _fc8_laid(p, c: Ctx, line: str, q: str) -> tuple[np.ndarray, np.ndarray]:
     """``_fc8_lay`` cached in the context (``r2fc8_v_<line>_<q>``, ``r2fc8_age_<line>_<q>``)."""
     kv, ka = f"r2fc8_v_{line}_{q}", f"r2fc8_age_{line}_{q}"
-    if kv not in c.cached_keys() or ka not in c.cached_keys():
-        v, a = _fc8_lay(p, line, q)
-        c.get(kv, lambda: v)
-        c.get(ka, lambda: a)
-    return c.get(kv, lambda: None), c.get(ka, lambda: None)
+    return _pair(c, kv, ka, lambda: _fc8_lay(p, line, q))
 
 
 def _fc8_v(p, c: Ctx, line: str, q: str = "s8d") -> np.ndarray:
@@ -2242,11 +2246,7 @@ def _fc10_lay(p, q: str) -> tuple[np.ndarray, np.ndarray]:
 def _fc10_laid(p, c: Ctx, q: str) -> tuple[np.ndarray, np.ndarray]:
     """``_fc10_lay`` cached in the context (``r2fc10_v_<q>``, ``r2fc10_age_<q>``)."""
     kv, ka = f"r2fc10_v_{q}", f"r2fc10_age_{q}"
-    if kv not in c.cached_keys() or ka not in c.cached_keys():
-        v, a = _fc10_lay(p, q)
-        c.get(kv, lambda: v)
-        c.get(ka, lambda: a)
-    return c.get(kv, lambda: None), c.get(ka, lambda: None)
+    return _pair(c, kv, ka, lambda: _fc10_lay(p, q))
 
 
 def _fc10_held(p, c: Ctx, q: str, hold: int | None = _FC10_HOLD, sign: float = 1.0) -> np.ndarray:
@@ -3343,11 +3343,7 @@ def _fc22_lay(p, ev: str, q: str = "x") -> tuple[np.ndarray, np.ndarray]:
 def _fc22_laid(p, c: Ctx, ev: str, q: str = "x") -> tuple[np.ndarray, np.ndarray]:
     """``_fc22_lay`` cached in the context (``r2fc22_v_<ev>_<q>``, ``r2fc22_age_<ev>``)."""
     kv, ka = f"r2fc22_v_{ev}_{q}", f"r2fc22_age_{ev}"
-    if kv not in c.cached_keys() or ka not in c.cached_keys():
-        v, a = _fc22_lay(p, ev, q)
-        c.get(kv, lambda: v)
-        c.get(ka, lambda: a)
-    return c.get(kv, lambda: None), c.get(ka, lambda: None)
+    return _pair(c, kv, ka, lambda: _fc22_lay(p, ev, q))
 
 
 def _fc22_held(p, c: Ctx, ev: str = "q4", hold: int = _FC22_HOLD, q: str = "x",
@@ -3477,16 +3473,16 @@ def fc22_lvl(p, c):
 def _fc22_roa(p, c: Ctx) -> tuple[np.ndarray, np.ndarray]:
     """(value, age) of the latest quarter's net_income_q / assets[1] on the panel, from its
     release (``r2fc22_v_roa``, ``r2fc22_age_roa``)."""
-    if "r2fc22_v_roa" not in c.cached_keys() or "r2fc22_age_roa" not in c.cached_keys():
+
+    def lay():
         from veyra.research.alphas.dx import _fn_data as D
 
         fr = _fc22_qframe()
         v, s = D.lay(p, fr.select("cik", "end", pl.col("roa").alias("x"),
                                   pl.col("av").alias("avail")))  # fmt: skip
-        a = D.age(s).astype(np.float32)
-        c.get("r2fc22_v_roa", lambda: v.astype(np.float32))
-        c.get("r2fc22_age_roa", lambda: a)
-    return c.get("r2fc22_v_roa", lambda: None), c.get("r2fc22_age_roa", lambda: None)
+        return v.astype(np.float32), D.age(s).astype(np.float32)
+
+    return _pair(c, "r2fc22_v_roa", "r2fc22_age_roa", lay)
 
 
 @_fc22("__run2", "Up-event at the release of a quarter with net_income_q > 0 after at least two "
@@ -4851,19 +4847,12 @@ def _fc33_v(p, c: Ctx, q: str) -> np.ndarray:
     """``_fc33_lay`` values cached in the context (``r2fc33_v_<q>``; the age, the same for
     every column of the frame, as ``r2fc33_age``)."""
     k = f"r2fc33_v_{q}"
-    if k not in c.cached_keys():
-        v, a = _fc33_lay(p, q)
-        c.get(k, lambda: v)
-        if "r2fc33_age" not in c.cached_keys():
-            c.get("r2fc33_age", lambda: a)
-    return c.get(k, lambda: None)
+    return c.get(k, lambda: _fc33_lay(p, q)[0])
 
 
 def _fc33_age(p, c: Ctx) -> np.ndarray:
     """Sessions since the shown quarter's 10-Q became usable."""
-    if "r2fc33_age" not in c.cached_keys():
-        _fc33_v(p, c, "acc_s")
-    return c.get("r2fc33_age", lambda: None)
+    return c.get("r2fc33_age", lambda: _fc33_lay(p, "acc_s")[1])
 
 
 _FC33_X = {  # input: (frame column, sign); high = expected to outperform
@@ -5360,19 +5349,14 @@ def _fc34_v(p, c: Ctx, q: str) -> np.ndarray:
     """``_fc34_lay`` values cached in the context (``r2fc34_v_<q>``; the age, the same for
     every column of the frame, as ``r2fc34_age``)."""
     k = f"r2fc34_v_{q}"
-    if k not in c.cached_keys():
-        v, a = _fc34_lay(p, q)
-        c.get(k, lambda: v)
-        if "r2fc34_age" not in c.cached_keys():
-            c.get("r2fc34_age", lambda: a)
-    return c.get(k, lambda: None)
+    if q in ("H", "W"):  # not columns of the frame
+        return c.get(k, lambda: _fc34_mix(p, c, q))
+    return c.get(k, lambda: _fc34_lay(p, q)[0])
 
 
 def _fc34_age(p, c: Ctx) -> np.ndarray:
     """Sessions since the shown quarter's 10-Q became usable."""
-    if "r2fc34_age" not in c.cached_keys():
-        _fc34_v(p, c, "N")
-    return c.get("r2fc34_age", lambda: None)
+    return c.get("r2fc34_age", lambda: _fc34_lay(p, "N")[1])
 
 
 def _fc34_resid(p, c: Ctx, y: str = "N", xs: tuple[str, ...] = ("esue", "rsue")) -> np.ndarray:
@@ -5554,28 +5538,21 @@ def fc34_sbc(p, c):
 # at DECAY 3 and 5 (is the composite better than its cash-flow part at the same hold?).
 
 
-def _fc34_mix(p, c: Ctx, y: str) -> None:
-    """Caches ``r2fc34_v_<y>`` for the mixed composites, from the laid components (all of one
+def _fc34_mix(p, c: Ctx, y: str) -> np.ndarray:
+    """The mixed composites (``_fc34_v`` keeps them), from the laid components (all of one
     shown quarter, so this equals the frame-level formula): "H" = the mean of cash flow and
     the mean of the available other components, where N exists; "W" = the mean of the
     available cash-flow, inventory and receivables components (at least 2)."""
-    k = f"r2fc34_v_{y}"
-    if k in c.cached_keys():
-        return
-
-    def f():
-        cf = _fc34_v(p, c, "cfo")
-        with np.errstate(invalid="ignore"), warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            if y == "H":
-                o = np.nanmean(np.stack([_fc34_v(p, c, q) for q in _FC34_BS]), axis=0)
-                x = np.nanmean(np.stack([cf, o]), axis=0)
-                return np.where(np.isfinite(_fc34_v(p, c, "N")), x, np.nan).astype(np.float32)
-            xs = np.stack([cf, _fc34_v(p, c, "inv"), _fc34_v(p, c, "rec")])
-            x = np.nanmean(xs, axis=0)
-            return np.where(np.isfinite(xs).sum(axis=0) >= 2, x, np.nan).astype(np.float32)
-
-    c.get(k, f)
+    cf = _fc34_v(p, c, "cfo")
+    with np.errstate(invalid="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        if y == "H":
+            o = np.nanmean(np.stack([_fc34_v(p, c, q) for q in _FC34_BS]), axis=0)
+            x = np.nanmean(np.stack([cf, o]), axis=0)
+            return np.where(np.isfinite(_fc34_v(p, c, "N")), x, np.nan).astype(np.float32)
+        xs = np.stack([cf, _fc34_v(p, c, "inv"), _fc34_v(p, c, "rec")])
+        x = np.nanmean(xs, axis=0)
+        return np.where(np.isfinite(xs).sum(axis=0) >= 2, x, np.nan).astype(np.float32)
 
 
 @_fc34("__h2", f"The main at DECAY 2 (plateau of the short holds); {_B34}")
@@ -5601,20 +5578,17 @@ def fc34_z_h10(p, c):
 @_fc34("__half", "H = half the cash-flow component plus half the mean of the other available "
        f"components (names where N exists), {_R34}; DECAY 20; {_B34}")  # fmt: skip
 def fc34_half(p, c):
-    _fc34_mix(p, c, "H")
     return _fc34_ev(p, c, "H")
 
 
 @_fc34("__half_h5", f"__half at DECAY 5; {_B34}")
 def fc34_half_h5(p, c):
-    _fc34_mix(p, c, "H")
     return _fc34_ev(p, c, "H", h=5)
 
 
 @_fc34("__wc", "W = the mean of the cash-flow, inventory and receivables components (at least "
        f"2), {_R34}; DECAY 20; {_B34}")  # fmt: skip
 def fc34_wc(p, c):
-    _fc34_mix(p, c, "W")
     return _fc34_ev(p, c, "W")
 
 
@@ -5658,19 +5632,16 @@ def fc34_z_h2(p, c):
 
 @_fc34("__half_h3", f"__half at DECAY 3; {_B34}")
 def fc34_half_h3(p, c):
-    _fc34_mix(p, c, "H")
     return _fc34_ev(p, c, "H", h=3)
 
 
 @_fc34("__half_h10", f"__half at DECAY 10; {_B34}")
 def fc34_half_h10(p, c):
-    _fc34_mix(p, c, "H")
     return _fc34_ev(p, c, "H", h=10)
 
 
 @_fc34("__half_z_h5", "__half_h5 with a winsorised z-score instead of rank", transform="z")
 def fc34_half_z_h5(p, c):
-    _fc34_mix(p, c, "H")
     return _fc34_ev(p, c, "H", h=5)
 
 
@@ -5822,19 +5793,12 @@ def _fc35_v(p, c: Ctx, q: str) -> np.ndarray:
     """``_fc35_lay`` values cached in the context (``r2fc35_v_<q>``; the age, the same for
     every column of the frame, as ``r2fc35_age``)."""
     k = f"r2fc35_v_{q}"
-    if k not in c.cached_keys():
-        v, a = _fc35_lay(p, q)
-        c.get(k, lambda: v)
-        if "r2fc35_age" not in c.cached_keys():
-            c.get("r2fc35_age", lambda: a)
-    return c.get(k, lambda: None)
+    return c.get(k, lambda: _fc35_lay(p, q)[0])
 
 
 def _fc35_age(p, c: Ctx) -> np.ndarray:
     """Sessions since the shown quarter's 10-Q became usable."""
-    if "r2fc35_age" not in c.cached_keys():
-        _fc35_v(p, c, "sur")
-    return c.get("r2fc35_age", lambda: None)
+    return c.get("r2fc35_age", lambda: _fc35_lay(p, "sur")[1])
 
 
 _FC35_SECT = {  # 2-digit SIC sets on the panel
@@ -6329,12 +6293,7 @@ def _fc63_v(p, c: Ctx, q: str) -> np.ndarray:
     """``_fc63_lay`` values cached in the context (``r2fc63_v_<q>``; the age, the same for
     every column of the frame, as ``r2fc63_age``)."""
     k = f"r2fc63_v_{q}"
-    if k not in c.cached_keys():
-        v, a = _fc63_lay(p, q)
-        c.get(k, lambda: v)
-        if "r2fc63_age" not in c.cached_keys():
-            c.get("r2fc63_age", lambda: a)
-    return c.get(k, lambda: None)
+    return c.get(k, lambda: _fc63_lay(p, q)[0])
 
 
 _FC63_GATE = {  # growers (and other subsets), on the shown quarter
@@ -6970,8 +6929,11 @@ def _fc82_N(p, c: Ctx, fr: str = "revenue", how: str = "mean") -> tuple[np.ndarr
     minus their previous quarter's (``"news"``, both required), and the number n of such
     peers; N is NaN where n < 3."""
     kN, kn = f"r2fc82_N_{fr}_{how}", f"r2fc82_n_{fr}_{how}"
-    if kN in c.cached_keys():
-        return c.get(kN, lambda: None), c.get(kn, lambda: None)
+    return _pair(c, kN, kn, lambda: _fc82_N_of(p, c, fr, how))
+
+
+def _fc82_N_of(p, c: Ctx, fr: str, how: str) -> tuple[np.ndarray, np.ndarray]:
+    """``_fc82_N``, computed."""
     P, krow = _fc82_knn(p, c)
     el = _fc82_v(p, c, "rel", "endd")
     pe = _fc82_v(p, c, fr, "endd")
@@ -7002,8 +6964,6 @@ def _fc82_N(p, c: Ctx, fr: str = "revenue", how: str = "mean") -> tuple[np.ndarr
                 m = np.where(ok, S, 0).sum(axis=2, dtype=np.float64) / np.maximum(cnt, 1)
             outN[rr] = np.where(cnt >= _FC82_MINP, m, np.nan)
             outn[rr] = cnt
-    c.get(kN, lambda: outN)
-    c.get(kn, lambda: outn)
     return outN, outn
 
 
@@ -7259,9 +7219,9 @@ def _fc82_x(p, c: Ctx, y: np.ndarray, xs: list[np.ndarray], key: str) -> np.ndar
 
 def _fc82_rx(p, c: Ctx, name: str) -> np.ndarray:
     """An old alpha's score delayed one session (15:30 timing)."""
-    from veyra.research.alphas.base import REGISTRY
+    from veyra.research.alphas import get
 
-    return ops.delay(REGISTRY[name].fn(p, c), 1).astype(np.float32)
+    return ops.delay(get(name).fn(p, c), 1).astype(np.float32)
 
 
 _M82 = "neutralised to market + style"

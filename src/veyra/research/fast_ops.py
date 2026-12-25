@@ -446,8 +446,9 @@ def _zscore(x, ok, clip, out):
             if ok[t, j]:
                 sd += (x[t, j] - mu) ** 2
         sd = np.sqrt(sd / n)
+        flat = not sd > 1e-12 * abs(mu)  # (``ops.FLAT``) equal values, up to rounding
         for j in range(x.shape[1]):
-            z = f((x[t, j] - mu) / sd) if ok[t, j] and sd > 0 else f(np.nan)
+            z = f((x[t, j] - mu) / sd) if ok[t, j] and not flat else f(np.nan)
             out[t, j] = min(max(z, f(-clip)), f(clip)) if z == z else z
 
 

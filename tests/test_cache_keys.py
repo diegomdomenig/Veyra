@@ -96,6 +96,44 @@ def test_code_closure_follows_the_alpha_packages_only():
     assert "veyra.clean.identity" not in mods
 
 
+def test_the_compiled_operators_are_part_of_every_key(tmp_path, monkeypatch):
+    """An edit of ``fast_ops`` changes what ``ops`` gives: every key must see it."""
+    from types import SimpleNamespace
+
+    from veyra.research import derived, evaluate, library, shared_inputs
+    from veyra.research.alphas import get
+
+    ops_, fast = "veyra.research.ops", "veyra.research.fast_ops"
+    assert sources.WITH[ops_] == (fast,)
+    assert fast in sources._parsed(ops_)[1]  # (found by whatever follows plain imports)
+    for g in K.GROUPS:
+        assert ops_ not in sources.closure(K.modules(g)) or fast in sources.closure(K.modules(g))
+    assert fast in sources.closure(("veyra.research.alphas.rx.sim",))
+    p = _panel()
+    ctx = SimpleNamespace(p=p, start_row=0)
+    a = get("rx_sim_txt_rev1_vs")
+    module = frozenset({"veyra.research.alphas.rx.sim"})
+
+    def keys():
+        sources.clear()
+        evaluate._MODULE_SRC.clear()
+        shared_inputs._module.cache_clear()
+        shared_inputs._code.cache_clear()
+        return (sources.code(("veyra.research.alphas.rx.sim",)), derived.signature(ctx),
+                library.leak_key(a), shared_inputs._code(module).hash)  # fmt: skip
+
+    monkeypatch.setattr(shared_inputs, "ROOT", tmp_path / "shared")
+    monkeypatch.setattr(shared_inputs, "_START", float("inf"))
+    before = keys()
+    real, edited = sources.module_file, tmp_path / "fast_ops.py"
+    edited.write_text(real(fast).read_text(encoding="utf-8") + "\nX = 1\n", encoding="utf-8")
+    monkeypatch.setattr(sources, "module_file", lambda m: edited if m == fast else real(m))
+    after = keys()
+    monkeypatch.undo()
+    keys()
+    assert all(x != y for x, y in zip(before, after, strict=True)), (before, after)
+
+
 def test_every_group_hashes_its_own_modules():
     for g in K.GROUPS:
         mods = K.modules(g)
@@ -219,7 +257,9 @@ def test_ix_cache_follows_trades_features_bars_code_and_panel(tmp_path, monkeypa
         keys.append(X._key(p))
     assert len(set(keys)) == len(keys)
     assert D._key(p) != fl
-    frame = pl.DataFrame({"security_id": [p.ids[0]], "session_date": [p.dates[-1].item()], "x": [7.0]})
+    frame = pl.DataFrame(
+        {"security_id": [p.ids[0]], "session_date": [p.dates[-1].item()], "x": [7.0]}
+    )
     with monkeypatch.context() as m:  # not built under the new key yet: built when it is asked for
         m.setattr("veyra.intraday.trades.scan", lambda: frame.lazy())
         assert np.nansum(D.trades(p, "x")) == 7.0

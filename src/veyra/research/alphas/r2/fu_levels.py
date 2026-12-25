@@ -3616,9 +3616,8 @@ def _fq66_composite(p, c: Ctx, how: str = "i", drop: str = "") -> np.ndarray:
     ks = [k for k in _FQ66_COMPS if k != drop]
 
     def rank(k):
-        key = f"r2fq66_r{how}_{k}"
-        if key in c.cached_keys():
-            return c.get(key, lambda: None)
+        if f"r2fq66_r{how}_{k}" in c.cached_keys():
+            return _fq66_rank(p, c, k, how)
         return _fq66_rank_of(_fq66_comp(p, c, k), c, how)
 
     return c.get(f"r2fq66_comp_{how}_{drop}", lambda: _fq66_mean(rank(k) for k in ks))

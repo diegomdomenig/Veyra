@@ -1027,6 +1027,21 @@ def test_many_writers(tmp_path):
     assert st.count()["queued"] == 199  # nothing of a failed transaction stays
 
 
+def test_the_library_run_again_does_not_raise_the_bar(tmp_path):
+    """The count for the luck bar: alphas and neutralisations, not rows or versions of the code."""
+    path = tmp_path / "runs.parquet"
+    assert worker.library_tests(path) == 0
+    rows = [("a", "industry", "1", worker.WINDOW, True), ("a", "industry", "2", worker.WINDOW, None),
+            ("a", "market", "3", worker.WINDOW, True), ("b", "industry", "4", worker.WINDOW, True),
+            ("b", "market", "5", worker.WINDOW, False), ("c", "industry", "6", "other", True)]  # fmt: skip
+    names = ["alpha", "neutral", "config", "window", "headline"]
+    runs = pl.DataFrame(rows, schema=names, orient="row")
+    runs.write_parquet(path)
+    assert worker.library_tests(path) == 3
+    pl.concat([runs, runs.with_columns(config=pl.col("config") + "x")]).write_parquet(path)
+    assert worker.library_tests(path) == 3
+
+
 def test_the_registry_stays_as_it_was():
     before = dict(REGISTRY)
     with guard.private(idea("lab_x", "return ctx.lr")) as alphas:

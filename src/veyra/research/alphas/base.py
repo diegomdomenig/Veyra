@@ -19,6 +19,7 @@ from __future__ import annotations
 import functools
 import gc
 import hashlib
+import mmap
 import re
 import sys
 from collections import OrderedDict
@@ -134,7 +135,12 @@ REDUNDANT_OF: dict[str, str] = {
 def get(name: str) -> Alpha:
     if name not in REGISTRY:
         raise KeyError(f"unknown alpha {name!r}; known: {', '.join(sorted(REGISTRY))}")
+    if on_get is not None:
+        on_get(name)
     return REGISTRY[name]
+
+
+on_get: Callable[[str], None] | None = None  # told of every ``get`` (``shared_inputs``)
 
 
 def private_bytes(v, depth: int = 0) -> int:
@@ -143,7 +149,7 @@ def private_bytes(v, depth: int = 0) -> int:
     if isinstance(v, np.ndarray):
         while isinstance(v.base, np.ndarray):
             v = v.base
-        return v.nbytes if v.base is None else 0
+        return 0 if isinstance(v.base, mmap.mmap | memoryview) else v.nbytes
     if hasattr(v, "estimated_size"):  # a polars frame
         return v.estimated_size()
     if depth < 4 and isinstance(v, dict | list | tuple):
@@ -210,9 +216,11 @@ class Ctx:
     # ``shared_inputs.enable``: what slow ``get`` calls compute is read from and kept in one
     # store on disk for all processes; cached arrays are then read-only
     _store = None
-    # Bound on the private memory of the arrays ``get`` keeps, in bytes (None: no bound). Over
-    # it the least recently used ones go and are computed (or mapped) again when asked for.
+    # Bound on the private memory of the cached arrays, in bytes (None: no bound). Over it the
+    # least recently used ones go and are computed (or mapped) again when asked for (``_bound``).
     max_bytes: int | None = None
+    # Times ``max_bytes`` that nothing passes but the one array just asked for
+    HARD = 2.0
 
     def __init__(
         self, p: Panel, start_row: int = 0, fund: dict[str, np.ndarray] | None = None,
@@ -222,6 +230,7 @@ class Ctx:
         self.start_row = start_row
         self._cache: dict[str, np.ndarray] = {}
         self._sizes: dict[str, int] = {}  # private bytes per key, least recently used first
+        self._made: set[str] = set()  # the keys that ``get`` made
         self._dropped: set[str] = set()  # by ``_bound``, since the last ``evict``
         self._again: set[str] = set()  # of these, asked for again: kept until ``evict``
         self._fund = fund  # fundamentals given directly (tests); None reads veyra.research.fund
@@ -250,7 +259,8 @@ class Ctx:
     def get(self, key: str, fn: Callable[[], np.ndarray], double: bool = False) -> np.ndarray:
         """The cached array ``key``, computed by ``fn`` the first time. On a float32 panel a
         (T, N) float64 result is kept in float32 (half the memory) unless ``double`` (for a
-        long cumulative sum whose differences are taken later)."""
+        long cumulative sum whose differences are taken later). ``fn`` must give a value:
+        the context may have dropped the array since the caller last saw it."""
         if key in self._cache:
             value = self._cache[key]
             if key in self._sizes:  # now the most recently used
@@ -266,26 +276,45 @@ class Ctx:
             value = self._store.get(key, fn, build, double)
         else:
             value = build()
+        if value is None:
+            raise ValueError(f"the function for {key!r} gave None: it must compute the array")
         dict.__setitem__(self._cache, key, value)  # (not one of ``shared_inputs.Tracked``'s)
         if self.max_bytes is not None:
             self._bound(key, value)
         return value
 
     def _bound(self, key: str, value) -> None:
-        """Make room for the new ``key`` (``max_bytes``). Arrays an alpha puts into the cache by
-        hand are not counted: some read them back without asking whether they are there. An
-        array asked for again after it went stays until ``evict``: an alpha that goes round
-        more arrays than fit would else compute each of them on every round."""
+        """Make room for the new ``key``. Over ``max_bytes`` the least recently used arrays that
+        ``get`` made go. An array asked for again after it went stays, and so does what an
+        alpha put into the cache by hand (slow to make again, and in no store): one that goes
+        round more arrays than fit would else compute each of them on every round. Over
+        ``HARD`` times ``max_bytes`` these go, too, the least recently used first."""
+        if len(self._sizes) and not self._sizes.keys() <= self._cache.keys():  # (it was cleared)
+            self._sizes = {k: s for k, s in self._sizes.items() if k in self._cache}
+        self._made.add(key)
         self._sizes[key] = private_bytes(value)
         if key in self._dropped:
             self._again.add(key)
-        for k in list(self._sizes):
-            if sum(self._sizes.values()) <= self.max_bytes:
-                break
-            if k != key and k not in self._again:
-                del self._sizes[k]
-                self._cache.pop(k, None)
-                self._dropped.add(k)
+        for k, v in list(dict.items(self._cache)):
+            if k not in self._sizes:  # put in by hand
+                self._sizes[k] = private_bytes(v)
+        total = sum(self._sizes.values())
+        for limit, stay in (
+            (self.max_bytes, lambda k: k in self._again or k not in self._made),
+            (self.max_bytes * self.HARD, lambda k: False),
+        ):
+            for k, size in list(self._sizes.items()):
+                if total <= limit:
+                    return
+                if size and k != key and not stay(k):
+                    total -= size
+                    self._forget(k)
+                    self._dropped.add(k)
+
+    def _forget(self, key: str) -> None:
+        self._cache.pop(key, None)
+        self._sizes.pop(key, None)
+        self._made.discard(key)
 
     def use_store(self, store) -> None:
         """Serve slow ``get`` calls from ``store`` (``shared_inputs.enable``)."""
@@ -311,8 +340,7 @@ class Ctx:
         bound. With ``max_bytes`` the memos of the alphas' modules are trimmed too."""
         for k in self.cached_keys() - keep:
             if not self._SHARED.match(k):
-                del self._cache[k]
-                self._sizes.pop(k, None)
+                self._forget(k)
         self._dropped.clear()
         self._again.clear()
         if self.max_bytes is not None:

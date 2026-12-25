@@ -126,6 +126,43 @@ def fails(p, c):
     def f():
         raise ValueError("no")
     return c.get("fails", f)
+
+def looks_up(p, c, name="toy_alpha_a"):
+    def f():
+        from veyra.research.alphas import get
+        CALLS.append("looks_up")
+        return get(name).fn(p, c) + 1
+    return c.get("looked", f)
+
+def add(a, b):
+    CALLS.append("add")
+    return a + b
+
+def partly(p, c, k):
+    return c.get("partly", functools.partial(add, p.ret, k))
+
+def bound(p, c, how, v):
+    if how == "dict":
+        return c.get("bound", lambda g={"x": v}.get: np.zeros(3) + g("x"))
+    return c.get("bound", np.full(3, v).copy)
+
+def threads(p, c, paths):
+    def f():
+        from concurrent.futures import ThreadPoolExecutor
+        CALLS.append("threads")
+        with ThreadPoolExecutor(8) as ex:
+            return np.array(list(ex.map(lambda q: float(np.load(q).sum()), paths)))
+    return c.get("threads", f)
+
+def mapped(p, c, path):
+    return c.get("mapped", lambda: {"a": np.load(path, mmap_mode="r")})
+
+def siblings(p, c, path):
+    def f():
+        c._cache.setdefault("sib", np.load(path) + 0.0)
+        return np.ones(3)
+    c.get("first", f)
+    return c.get("on_sib", lambda: c._cache["sib"] * 3)
 """
 
 
@@ -183,7 +220,9 @@ def _point(mp, root: Path) -> None:
     mp.setattr(si, "_START", math.inf)  # the toy modules are written while the test runs
     mp.setattr(si, "MIN_SECONDS", 0.0)
     mp.setattr(si, "DISK_FREE", 0)
-    mp.setattr(si, "_busy", False)
+    folder, table = "raw/facts", "raw/facts_list.parquet"
+    mp.setattr(si, "_FOLDERS", {norm(data / folder): norm(data / table)[:-1]})
+    mp.setattr(si._mine, "busy", False)
     mp.setattr(si, "FRAMES", [])
     mp.setattr(sources, "PKG_DIR", root / "src")
     mp.setattr(sources, "files", getattr(sources.files, "__wrapped__", sources.files))
@@ -206,13 +245,13 @@ def w(tmp_path, monkeypatch):
     si._SEEN.clear()
     si._module.cache_clear()
     si._code.cache_clear()
-    si._busy = True  # the hook stays for the life of the process: idle
+    si._mine.busy = True  # the hook stays for the life of the process: idle
 
 
 @pytest.fixture(autouse=True, scope="module")
 def _leave_awake():
     yield
-    si._busy = False
+    si._mine.busy = False
 
 
 # --------------------------------------------------------------------------- what is served
@@ -404,7 +443,133 @@ def test_a_table_rebuilt_during_the_run_ends_storing(w):
     assert c._store.count["stored"] == 2 and c._store.closed
 
 
+def test_reads_in_threads_are_all_seen(w):
+    """One thread's look at a file for the store must not hide another thread's read."""
+    d = w.data / "many"
+    d.mkdir(parents=True)
+    paths = [str(d / f"{i}.npy") for i in range(64)]
+    for q in paths:
+        np.save(q, np.ones(3))
+    c = w.process()
+    w.toy.threads(w.p, c, paths)
+    assert not c._store.why
+    [meta] = si.ROOT.glob("??/*/meta.json")
+    assert len(json.loads(meta.read_text())["files"]) == 64
+
+
+def test_a_sibling_put_by_hand_brings_its_files(w):
+    path = _put(w, "numpy", 1.0)
+    c = w.process()
+    assert w.toy.siblings(w.p, c, path)[0] == 3
+    _put(w, "numpy", 10.0)
+    c = w.process()
+    assert w.toy.siblings(w.p, c, path)[0] == 30
+
+
+def test_a_folder_of_downloads_is_seen_through_its_list(w):
+    """No look at each file; a new download or a new list is a change all the same."""
+    d = w.data / "raw" / "facts"
+    d.mkdir(parents=True)
+    for i in range(5):
+        np.save(d / f"{i}.npy", np.ones(3) * i)
+    table = w.data / "raw" / "facts_list.parquet"
+    pl.DataFrame({"n": [5]}).write_parquet(table)
+    path = str(d / "4.npy")
+    c = w.process()
+    assert w.toy.reads(w.p, c, "numpy", path)[0] == 12
+    [meta] = si.ROOT.glob("??/*/meta.json")
+    files = json.loads(meta.read_text())["files"]
+    assert {Path(f).name for f in files} == {"facts", "facts_list.parquet"}
+    c = w.process()
+    w.computed()
+    w.toy.reads(w.p, c, "numpy", path)
+    assert w.computed() == []
+    from veyra.ingest.atomic import write_bytes_atomic
+
+    np.save(w.data / "new.npy", np.ones(3) * 7)
+    write_bytes_atomic(Path(path), (w.data / "new.npy").read_bytes())  # as the downloads write
+    c = w.process()
+    assert w.toy.reads(w.p, c, "numpy", path)[0] == 21
+    w.computed()
+    pl.DataFrame({"n": [5], "again": [1]}).write_parquet(table)
+    c = w.process()
+    w.toy.reads(w.p, c, "numpy", path)
+    assert w.computed() == ["numpy"]
+
+
+# --------------------------------------------------------------------------- alphas by name
+
+
+def _toy_alpha(w, monkeypatch, name: str, k: int):
+    module = f"veyra.{name}"
+    src = f"def fn(p, c):\n    return p.ret * 0 + {k}\n"
+    w.write(**{name: src})
+    mod = types.ModuleType(module)
+    exec(src, mod.__dict__)
+    monkeypatch.setitem(sys.modules, module, mod)
+    monkeypatch.setitem(base.REGISTRY, name, base.Alpha(name, "", "", "", mod.fn))
+
+
+def test_an_alpha_looked_up_by_name_is_part_of_the_code(w, monkeypatch):
+    """Only the alphas a module can look up count, not the whole library."""
+    monkeypatch.setattr(si, "_alpha_modules", lambda: pytest.fail("the whole library"))
+    _toy_alpha(w, monkeypatch, "toy_alpha_a", 1)
+    _toy_alpha(w, monkeypatch, "toy_alpha_b", 5)
+    c = w.process()
+    assert w.toy.looks_up(w.p, c)[-1, 0] == 2 and not c._store.why
+    _toy_alpha(w, monkeypatch, "toy_alpha_b", 6)  # another alpha: nothing to do with it
+    c = w.process()
+    w.computed()
+    assert w.toy.looks_up(w.p, c)[-1, 0] == 2 and w.computed() == []
+    _toy_alpha(w, monkeypatch, "toy_alpha_a", 3)
+    c = w.process()
+    assert w.toy.looks_up(w.p, c)[-1, 0] == 4
+    # a name the text does not show: not stored
+    c = w.process()
+    w.toy.looks_up(w.p, c, "toy_alpha" + "_b")
+    assert c._store.count["stored"] == 0 and "toy_alpha_b" in next(iter(c._store.why))
+
+
+def test_which_modules_need_the_whole_library():
+    """None: an edit of one alpha must not empty the store."""
+    si._module.cache_clear()
+    si._code.cache_clear()
+    try:
+        for m in si._alpha_modules():
+            assert f"{si.ALPHAS}.*" not in si._module(m)[1], m
+        one = si._code(frozenset({f"{si.ALPHAS}.dx.ev2_news"}))
+        assert {"rx_sim_txt_rev1_vs", "rx_fund_rev1_style", "rx_news_rev1_nonews"} <= one.alphas
+        assert {f"{si.ALPHAS}.rx.sim", f"{si.ALPHAS}.rx.fund", f"{si.ALPHAS}.rx.news"} <= (
+            one.modules)  # fmt: skip
+        assert f"{si.ALPHAS}.r2.px_risk" not in one.modules
+        two = si._code(frozenset({f"{si.ALPHAS}.r2.fu_changes"}))
+        assert {"rx_fund_rev1_style", "rx_fund_revmom_fm", "rx_fund_pmom126_k25"} <= two.alphas
+        assert "veyra.research.fast_ops" in two.modules
+    finally:
+        si._module.cache_clear()
+        si._code.cache_clear()
+
+
 # --------------------------------------------------------------------------- what is not stored
+
+
+def test_partials_and_bound_methods(w):
+    """A partial is known by what it holds; a method of a dict or array does not show it."""
+    for k in (1.0, 2.0):
+        c = w.process()
+        np.testing.assert_array_equal(w.toy.partly(w.p, c, k), w.p.ret + k)
+        assert c._store.count["stored"] == 1
+    for how in ("dict", "array"):
+        for v in (1.0, 2.0):
+            c = w.process()
+            assert w.toy.bound(w.p, c, how, v)[0] == v and c._store.count["stored"] == 0
+
+
+def test_a_memory_map_is_not_copied_into_the_store(w):
+    path = _put(w, "numpy", 1.0)
+    c = w.process()
+    w.toy.mapped(w.p, c, path)
+    assert c._store.count["stored"] == 0 and "memory map" in next(iter(c._store.why))
 
 
 def test_unsafe_computations_are_not_stored(w):
@@ -488,7 +653,33 @@ def test_room_is_made_by_age_of_use(w):
     assert metas[0] in kept and len(kept) == 2 and metas[3] in kept
 
 
-@pytest.mark.parametrize("how", ["short", "gone", "meta"])
+def test_a_new_copy_takes_the_place_of_the_old(w):
+    """Other code or tables: the entry nobody asks for any more goes. Another value held by the
+    function: both stay."""
+    c = w.process()
+    w.toy.of(w.p, c, 1)
+    c = w.process()
+    w.toy.of(w.p, c, 2)
+    del c
+    gc.collect()
+    assert len(list(si.ROOT.glob("??/*/meta.json"))) == 2
+    w.write(toy_help="def scale():\n    return 2.0\n")
+    c = w.process()
+    w.toy.of(w.p, c, 1)
+    assert c._store.count["replaced"] == 2
+    assert len(list(si.ROOT.glob("??/*/meta.json"))) == 1 == len(list(si.ROOT.glob("??/*")))
+    (w.data / "clean").mkdir(exist_ok=True)
+    pl.DataFrame({"a": [1]}).write_parquet(w.data / "clean" / "t.parquet")
+    del c
+    gc.collect()
+    c = w.process()
+    w.toy.of(w.p, c, 1)
+    assert len(list(si.ROOT.glob("??/*/meta.json"))) == 1
+
+
+@pytest.mark.parametrize(
+    "how", ["short", "gone", "meta", "zeros", "list", "plan", "arrays", "files", "class"]
+)
 def test_a_damaged_entry_is_computed_again(w, how):
     c = w.process()
     w.toy.of(w.p, c, 1)
@@ -499,8 +690,18 @@ def test_a_damaged_entry_is_computed_again(w, how):
         data.write_bytes(data.read_bytes()[:10])
     elif how == "gone":
         data.unlink()
+    elif how == "zeros":  # as long as before, its last block never written
+        data.write_bytes(data.read_bytes()[:-8] + bytes(8))
     else:
-        (data.parent / "meta.json").write_text("{")
+        meta = json.loads((data.parent / "meta.json").read_text())
+        if how == "files":
+            meta["files"] = 3
+        elif how == "arrays":
+            meta["arrays"] = [["no type", None, "C", "x"]]
+        elif how in ("plan", "class"):
+            meta["plan"] = {"plan": [], "class": ["o", "veyra.no_module", "X", [], []]}[how]
+        text = {"meta": "{", "list": "[1, 2]"}.get(how) or json.dumps(meta)
+        (data.parent / "meta.json").write_text(text)
     w.computed()
     for again in (["of"], []):
         c = w.process()
@@ -563,13 +764,13 @@ def test_the_context_keeps_the_most_recent_arrays():
         get(k)
     c._cache["by hand"] = p.ret + 2
     get("a")
-    get("d")  # b, the least recently used, goes
-    assert c.cached_keys() == {"a", "c", "d", "by hand"} and calls == list("abcd")
+    get("d")  # b and c, the least recently used, go; what was put in by hand counts, but stays
+    assert c.cached_keys() == {"a", "d", "by hand"} and calls == list("abcd")
     get("b")
-    assert calls == list("abcdb") and "c" not in c.cached_keys()
+    assert calls == list("abcdb") and "a" not in c.cached_keys()
     c.evict(c.cached_keys())  # the next alpha
     c.get("huge", lambda: np.zeros((10, *p.ret.shape)))  # larger than the bound: kept alone
-    assert c.cached_keys() == {"huge", "by hand"}
+    assert c.cached_keys() == {"huge"}  # (far over the bound: by hand or not)
     c.evict(set())
     calls.clear()
     for k in "abcde" * 10:  # more than fit, in turn: each is computed twice at most
@@ -581,6 +782,38 @@ def test_the_context_keeps_the_most_recent_arrays():
     c.get("map", lambda: np.broadcast_to(1.0, (3, 3)))
     c.evict(set())
     assert not c.cached_keys() and not c._sizes
+
+
+def test_the_bound_holds_whatever_is_asked_for():
+    """Arrays asked for again stay, but never more than ``HARD`` times the bound; what comes back
+    is always right."""
+    p = _panel(T=60, N=12)
+    c = Ctx(p, fund={})
+    one = p.ret.nbytes
+    c.max_bytes = 3 * one
+    rng = np.random.default_rng(0)
+    for i in range(600):
+        k = int(rng.integers(20))
+        if k >= 17:  # as many alphas do: by hand
+            if f"h{k}" not in c._cache:
+                c._cache[f"h{k}"] = p.ret + k
+            got = c._cache[f"h{k}"]
+        else:
+            got = c.get(f"g{k}", lambda k=k: p.ret + k)
+        np.testing.assert_array_equal(got, p.ret + k)
+        held = sum(base.private_bytes(v) for v in c._cache.values())
+        assert held <= (c.HARD * 3 + 3) * one, i  # (the three by hand count at the next ``get``)
+    assert c._again  # (some did stay)
+    c._cache.clear()  # (the lab's worker does)
+    c.get("new", lambda: p.ret + 1)
+    assert set(c._sizes) == {"new"}
+
+
+def test_a_function_that_gives_nothing_is_an_error():
+    c = Ctx(_panel(T=60, N=12), fund={})
+    with pytest.raises(ValueError, match="'gone'"):
+        c.get("gone", lambda: None)
+    assert "gone" not in c.cached_keys()
 
 
 def test_memos_are_trimmed_between_ideas(monkeypatch):

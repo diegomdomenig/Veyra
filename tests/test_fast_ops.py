@@ -115,6 +115,22 @@ def test_across_names(monkeypatch, dtype):
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
+def test_equal_values_have_no_zscore(monkeypatch, dtype):
+    """The deviation of equal values is rounding (1e-17), not a scale; a small true one is."""
+    rng = np.random.default_rng(1)
+    x = np.full((200, 300), np.nan, dtype=dtype)
+    for t in range(200):
+        x[t, rng.choice(300, 3 + t, replace=False)] = rng.random() * 10.0 ** rng.integers(-6, 7)
+    for z in both(monkeypatch, lambda: ops.cs_zscore(x)):
+        assert np.isnan(z).all()
+    y = (rng.standard_normal((50, 300)) * 1e-6 + 1.0).astype(np.float64)
+    for z in both(monkeypatch, lambda: ops.cs_zscore(y)):
+        np.testing.assert_allclose(np.std(z, axis=1), 1.0, atol=0.02)
+    for z in both(monkeypatch, lambda: ops.cs_zscore(np.zeros((2, 5), dtype=dtype))):
+        assert np.isnan(z).all()
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
 def test_group_mean(monkeypatch, dtype):
     from test_alpha_harness import _panel
 

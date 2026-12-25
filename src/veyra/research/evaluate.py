@@ -72,7 +72,7 @@ import polars as pl
 
 from veyra import config
 from veyra.ingest.storage import write_parquet_atomic
-from veyra.research import backtest, mrfactors, ops, ph, risk, stats, views
+from veyra.research import backtest, mrfactors, ops, ph, risk, sources, stats, views
 from veyra.research.alphas import Alpha, Ctx
 from veyra.research.panel import WINDOWS, Panel, research_dir  # noqa: F401 (tests patch WINDOWS)
 
@@ -1000,6 +1000,8 @@ def _module_source(name: str) -> str:
             src = inspect.getsource(mod) if mod is not None else ""
         except (OSError, TypeError):
             src = ""
+        for m in sources.WITH.get(name, ()):  # the compiled loops behind ``ops``
+            src += sources.module_file(m).read_text(encoding="utf-8")
         _MODULE_SRC[name] = hashlib.sha1(src.encode()).hexdigest()
     return _MODULE_SRC[name]
 
