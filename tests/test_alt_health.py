@@ -237,6 +237,7 @@ def test_brand_sponsors_drops_shared_and_generic_names():
     apps = pl.DataFrame(
         {
             "application_type": ["NDA", "NDA", "BLA", "NDA"],
+            "application_number": ["NDA000001", "NDA000002", "BLA000003", "NDA000004"],
             "sponsor_name": ["PFIZER", "MERCK", "AMGEN", "MYLAN"],
             "brand_names": [["LIPITOR"], ["SHARED"], ["ENBREL"], ["SHARED", "ATORVASTATIN"]],
             "active_ingredients": [["ATORVASTATIN"], ["X"], ["ETANERCEPT"], ["ATORVASTATIN"]],
@@ -244,6 +245,7 @@ def test_brand_sponsors_drops_shared_and_generic_names():
     )
     b = fda.brand_sponsors(apps).sort("brand")
     assert b["brand"].to_list() == ["ENBREL", "LIPITOR"]
+    assert b["application_number"].to_list() == ["BLA000003", "NDA000001"]
 
 
 # -------------------------------------------------------------------------------- trials
@@ -388,6 +390,10 @@ def test_weekly_counts_and_pit_citations():
         0, named=True
     )
     assert a3["cites_received"] == 1.0
+    # nothing after the last trading day, however long the patents are cited
+    life = pl.DataFrame({"security_id": ["A", "B"], "end_date": [D(2015, 1, 13), D(2020, 1, 1)]})
+    cut = patents.weekly(pf, cites, grant_dates, life)
+    assert cut.equals(wk.filter(pl.col("grant_date") != D(2016, 3, 1)))
 
 
 def test_read_json_gz_reads_what_write_json_gz_wrote(tmp_path):
