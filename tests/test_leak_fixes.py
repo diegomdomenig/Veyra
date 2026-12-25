@@ -599,3 +599,13 @@ def test_silence_is_ranked_among_members(monkeypatch):
     monkeypatch.setattr(V, "_fl31_silence", lambda p, c, **k: -np.ones((1200, 3), np.float32))
     s = V._fl31_sil_g(p, c)
     assert np.isfinite(s[-1]).tolist() == [True, True, False]
+
+
+def test_no_rank_over_every_column_of_the_panel():
+    """Ranks are taken among members: the panel's other columns joined the universe later.
+    (``_pa27_blend`` ranks scores of members only.)"""
+    src = Path(__file__).parents[1] / "src" / "veyra" / "research" / "alphas"
+    bare = re.compile(r"ops\.cs_rank\(\w+\)")
+    found = [f"{f.name}: {m.group()}" for f in sorted(src.rglob("*.py"))
+             for m in bare.finditer(f.read_text(encoding="utf-8"))]  # fmt: skip
+    assert found == ["px_stat_arb.py: ops.cs_rank(a)", "px_stat_arb.py: ops.cs_rank(b)"]
