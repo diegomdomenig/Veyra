@@ -920,6 +920,9 @@ def offering_events(start=None, end=None) -> pl.DataFrame:
         ny = pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date()
         tg = tg.filter(ny.is_between(start or date(1990, 1, 1), end or ph.IS_END))
     done = R.manifest("offer")
+    if missing := tg.filter(~pl.col("accn").is_in(list(done)))["accn"].n_unique():
+        log.warning("offerings: %d of %d prospectuses have no text on disk and are left out "
+                    "(r2_overnight download offer)", missing, tg["accn"].n_unique())  # fmt: skip
     rows = []
     for r in tg.filter(pl.col("accn").is_in(list(done))).iter_rows(named=True):
         txt = R.cover_text(R.load_raw("offer", r["accn"], r["filed"].year), 8000)

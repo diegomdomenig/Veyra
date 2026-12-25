@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 
 import httpx
 import polars as pl
+import pytest
 
 from veyra.sec import events as ev
 from veyra.sec import index_changes as ic
@@ -191,7 +192,8 @@ def test_ipos_and_lockup_events():
     lk = e.filter(pl.col("event_type") == "lockup_expiry").row(0, named=True)
     # priced 2019-05-09, +180 days = 2019-11-05, tradable 2019-11-06 (Uber's actual date)
     assert lk["event_date"] == date(2019, 11, 6)
-    assert lk["known"] == date(2019, 5, 10) and lk["estimated"]
+    # the prospectus came after the first trade (filed 05-13, no acceptance time): known 05-14
+    assert lk["known"] == date(2019, 5, 14) and lk["estimated"]
     e2 = ev.ipo_events(
         ipo,
         lockups=pl.DataFrame(
@@ -200,9 +202,29 @@ def test_ipos_and_lockup_events():
     )
     lk2 = e2.filter(pl.col("event_type") == "lockup_expiry").row(0, named=True)
     assert not lk2["estimated"] and lk2["event_date"] == date(2019, 10, 7)
-    # the parsed length comes from the 424B4 (filed 05-13, no acceptance time): known 05-14
     assert lk2["known"] == date(2019, 5, 14)
-    assert e2.filter(pl.col("event_type") == "ipo")["known"].item() == date(2019, 5, 10)
+    assert e2.filter(pl.col("event_type") == "ipo")["known"].item() == date(2019, 5, 14)
+
+
+@pytest.mark.parametrize(
+    ("accepted", "known"),
+    [
+        (datetime(2019, 5, 9, 12, tzinfo=UTC), date(2019, 5, 10)),  # before the first trade
+        (datetime(2019, 5, 10, 13, tzinfo=UTC), date(2019, 5, 10)),  # 09:00 New York that day
+        (datetime(2019, 5, 10, 21, tzinfo=UTC), date(2019, 5, 13)),  # after the close: Monday
+    ],
+)
+def test_ipo_rows_are_not_known_before_the_prospectus(accepted, known):
+    rows = pl.DataFrame(
+        {"cik": ["9"], "accn": ["p"], "form": ["424B4"], "filed": [accepted.date()],
+         "accepted": [accepted]},
+        schema_overrides={"accepted": pl.Datetime("us", "UTC")},
+    )  # fmt: skip
+    smap = pl.DataFrame({"security_id": ["UBER@2019-05-10"], "issuer_cik": ["9"]})
+    first = pl.DataFrame({"security_id": ["UBER@2019-05-10"], "first_date": [date(2019, 5, 10)]})
+    e = ev.ipo_events(ev.ipos(rows, smap, first), lockups=pl.DataFrame(schema=ev.DOC_SCHEMA))
+    got = dict(e.select("event_type", "known").iter_rows())
+    assert got == {"ipo": known, "lockup_expiry": known}
 
 
 def test_note_programs():

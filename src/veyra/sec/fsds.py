@@ -69,6 +69,7 @@ import polars as pl
 from veyra import config
 from veyra.ingest.atomic import write_bytes_atomic
 from veyra.ingest.storage import write_parquet_atomic
+from veyra.sec.caps import TURNOVER_OK, TURNOVER_WINDOW
 
 log = logging.getLogger(__name__)
 
@@ -604,8 +605,6 @@ def trading_symbols(txt: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-TURNOVER_OK = (2e-5, 0.5)  # as veyra.sec.fundamentals: 63-session mean dollar volume / cap
-TURNOVER_WINDOW = 63
 SNAP_TOL = 0.03  # a snapshot class count within 3% of a member's count identifies the line
 SNAP_DAYS = 45  # nearest monthly snapshot within this many days
 
@@ -1165,7 +1164,10 @@ def class_filings(cs: pl.DataFrame, cmap: pl.DataFrame) -> pl.DataFrame:
     class where the map found one and its turnover check passed. Filings that also carry an
     untagged count are left to company facts, which already have that count (and whose
     meaning, total or one class, is ambiguous: ``mixed_cover_filings``). Classes in
-    ``NON_ECONOMIC_CLASSES`` are left out."""
+    ``NON_ECONOMIC_CLASSES`` are left out, and so is a member that is the total under another
+    name: BlackRock's ``FullyDilutedShares``, or a count that is the sum of the filing's others
+    (Zeta's ``CommonClassAAndCommonClassB``, Tronox's total given for each of its classes: one
+    of them is kept)."""
     cover = cs.filter(pl.col("tag") == SHARE_TAGS[0])
     with_total = cover.filter(pl.col("member").is_null())["accn"].unique().implode()
     non_economic = pl.DataFrame(
@@ -1182,7 +1184,11 @@ def class_filings(cs: pl.DataFrame, cmap: pl.DataFrame) -> pl.DataFrame:
         .select("cik", "accn", "member", "shares", "asof", "known")
         .unique(["accn", "member"], keep="first")
         .join(m, on=["accn", "member"], how="left")
-        .filter(pl.col("shares") > 0)
+        .filter(pl.col("shares") > 0, ~pl.col("member").str.contains("(?i)fullydiluted"))
+        .with_columns(((2 * pl.col("shares") - pl.col("shares").sum().over("accn")).abs()
+                       <= 2e-5 * pl.col("shares")).alias("_sum"))
+        .filter(~(pl.col("_sum") & pl.col("_sum").cum_sum().over("accn").eq(1)))
+        .drop("_sum")
         .sort("cik", "known", "asof", "accn")
     )  # fmt: skip
 
@@ -1209,7 +1215,7 @@ def mixed_cover_filings(cs: pl.DataFrame, tol: float = 0.01) -> pl.DataFrame:
 
 
 def class_market_cap(p, cf: pl.DataFrame | None = None, ciks=None,
-                     stale: int = SHARES_STALE_DAYS) -> np.ndarray:  # fmt: skip
+                     stale: int = SHARES_STALE_DAYS, with_since: bool = False):  # fmt: skip
     """Company market cap from cover-page counts by class, (T, N) on panel ``p``.
 
     For each security, the latest filing with class counts known by the session (its CIKs
@@ -1220,9 +1226,13 @@ def class_market_cap(p, cf: pl.DataFrame | None = None, ciks=None,
     through later splits of the line they are priced on. The figure is kept where the
     security's turnover against it (its own class where mapped) is within ``TURNOVER_OK``;
     lines of one company then take the figure of the most liquid line, as
-    ``fundamentals.market_cap`` does."""
+    ``fundamentals.market_cap`` does. Whether the counts are credible beside the company's
+    others is not judged here but there (``veyra.sec.caps``). ``with_since``: also the row
+    from which each figure's filing was known (-1: none), and for each line its filings of two
+    classes or more as (row, counts)."""
+    from veyra.sec import caps
     from veyra.sec import ciks as cik_hist
-    from veyra.sec.fundamentals import _cik_lists, _mean_dv
+    from veyra.sec.fundamentals import _cik_lists
 
     if cf is None:
         cf = class_filings(load("class_shares"), load("class_map"))
@@ -1231,11 +1241,11 @@ def class_market_cap(p, cf: pl.DataFrame | None = None, ciks=None,
     col = {sid: j for j, sid in enumerate(p.ids)}
     d64 = p.dates.astype("datetime64[D]")
     close = p.close.astype(np.float64)
-    split = p.split.astype(np.float64)
-    logsplit = np.cumsum(np.log(np.where(split > 0, split, 1.0)), axis=0)
-    dv = _mean_dv(p.dv.astype(np.float64), TURNOVER_WINDOW)
-    lo_t, hi_t = TURNOVER_OK
+    logsplit = np.cumsum(np.log(caps.share_splits(p.split)), axis=0)
+    dv = caps.mean_dv(p.dv.astype(np.float64))
     mc = np.full(p.ret.shape, np.nan)
+    since = np.full(p.ret.shape, -1.0)
+    single: list[list[tuple[int, list[float]]]] = [[] for _ in lists]
     by_cik = {k: g for (k,), g in cf.partition_by("cik", as_dict=True).items()}
     for j, bounds in enumerate(lists):
         parts = []
@@ -1262,18 +1272,25 @@ def class_market_cap(p, cf: pl.DataFrame | None = None, ciks=None,
             fresh = (d64[t0:t1] - np.datetime64(asof, "D")).astype(np.int64) <= stale
             total = np.zeros(t1 - t0)
             own = np.full(t1 - t0, np.nan)
-            for sh, line in g.filter(pl.col("accn") == accn).select("shares", "line").iter_rows():
+            rows = g.filter(pl.col("accn") == accn).select("shares", "line").rows()
+            if len(rows) > 1:
+                single[j].append((int(t0), [float(sh) for sh, _ in rows]))
+            for sh, line in rows:
                 k = col.get(line, j) if line is not None else j
                 adj = np.exp(logsplit[t0:t1, k] - logsplit[t0, k])
                 total += sh * adj * close[t0:t1, k]
                 if k == j and line is not None:
                     own = np.nan_to_num(own) + sh * adj * close[t0:t1, k]
-            with np.errstate(invalid="ignore", divide="ignore"):
-                turn = dv[t0:t1, j] / np.where(np.isfinite(own), own, total)
-            ok = fresh & np.isfinite(total) & (turn >= lo_t) & (turn <= hi_t)
+            of = np.where(np.isfinite(own), own, total)
+            ok = fresh & np.isfinite(total) & caps.in_band(of, dv[t0:t1, j])
             mc[t0:t1, j] = np.where(ok, total, np.nan)
+            since[t0:t1, j] = np.where(ok, t0, -1)
     from veyra.research.panel import company_best
 
     # lines of one company that session (``Panel.company``) take the most liquid line's figure
     liq = np.where(np.isfinite(mc), np.nan_to_num(dv), -1.0)
-    return company_best(p, mc, liq, np.isfinite(close))
+    if with_since:
+        company_best(p, since, liq, np.isfinite(close))
+        since = np.where(np.isfinite(since), since, -1).astype(np.int64)
+    mc = company_best(p, mc, liq, np.isfinite(close))
+    return (mc, since, single) if with_since else mc
