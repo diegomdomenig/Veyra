@@ -304,6 +304,18 @@ def seen_by_then(d: pl.DataFrame, p=None) -> pl.DataFrame:
     )
 
 
+def members_by(p, q) -> pl.Series:
+    """Securities of ``p`` that had been universe members by the snapshot of report quarter
+    ``q``: the positions table holds the later members too, so a filer's book (its weights and
+    its return) is summed over these only."""
+    from veyra.links import ownership
+
+    snap = np.datetime64(ownership.snapshot_date(q), "D")
+    r = int(np.searchsorted(p.dates.astype("datetime64[D]"), snap, side="right"))
+    m = np.asarray(p.member[:r]).any(axis=0)
+    return pl.Series("security_id", [s for s, x in zip(p.ids, m, strict=True) if x], pl.String)
+
+
 # --------------------------------------------------------------------------- 13F options (O4)
 
 
@@ -485,7 +497,8 @@ def fast_flow(p) -> pl.DataFrame:
 def best_ideas(p, k: int) -> pl.DataFrame:
     """(security_id, period, score, inst): per active filer, the k positions with the largest
     volatility-scaled tilt (portfolio weight minus the stock's market-cap weight within the
-    filer's holdings, over its 63-session volatility before the snapshot); per stock, the
+    filer's holdings of ``members_by`` then, over its 63-session volatility before the
+    snapshot); per stock, the
     number of filers with it among their top k over the number of active filers holding it."""
     from veyra.links import ownership
     from veyra.research.alphas.rx import _own_build as b
@@ -507,7 +520,8 @@ def best_ideas(p, k: int) -> pl.DataFrame:
             pl.col("vol").is_finite() & (pl.col("vol") > 0)
         )
         act = fil.filter((pl.col("period") == q) & (pl.col("npos") <= 500))["filer_cik"]
-        x = (pos.filter((pl.col("period") == q) & pl.col("filer_cik").is_in(act.implode()))
+        x = (pos.filter((pl.col("period") == q) & pl.col("filer_cik").is_in(act.implode())
+                        & pl.col("security_id").is_in(members_by(p, q).implode()))
              .join(mc.filter(pl.col("period") == q).select("security_id", "mcap"),
                    on="security_id")
              .join(vt, on="security_id"))  # fmt: skip
@@ -547,7 +561,7 @@ def filing_events(p, k_aum: bool = True) -> np.ndarray:
                 (pl.col("aum").rank() / pl.len()).alias("aum_pct")
             )
             prev = pos.filter(pl.col("period") == q0).select("filer_cik", "security_id")
-            filed_prev = prev["filer_cik"].unique()
+            filed_prev = fil.filter(pl.col("period") == q0)["filer_cik"].unique()
             cur = pos.filter((pl.col("period") == q)
                              & pl.col("filer_cik").is_in(filed_prev.implode()))  # fmt: skip
             new = cur.join(prev, on=["filer_cik", "security_id"], how="anti")
@@ -653,17 +667,19 @@ def owner_share(p, kind: str) -> np.ndarray:
 
 def breadth_change(p) -> pl.DataFrame:
     """(security_id, period, db): change in the number of 13F filers holding the stock
-    between consecutive quarters, over filers that filed in both, as a share of them."""
+    between consecutive quarters, over filers that filed in both, as a share of them (by the
+    filers table: the positions table lacks the filers that hold no member of any time)."""
     from veyra.research.alphas.rx import _own_build as b
 
-    pos, _ = b.load()
+    pos, fil = b.load()
     periods = sorted(pos["period"].unique().to_list())
     out = []
     for q0, q in zip(periods[:-1], periods[1:], strict=True):
         f0 = pos.filter(pl.col("period") == q0)
         f1 = pos.filter(pl.col("period") == q)
-        both = set(f0["filer_cik"].unique().to_list()) & set(f1["filer_cik"].unique().to_list())
-        bl = pl.Series(list(both))
+        a0, a1 = (fil.filter(pl.col("period") == x)["filer_cik"].to_list() for x in (q0, q))
+        both = set(a0) & set(a1)
+        bl = pl.Series(list(both), dtype=pos.schema["filer_cik"])
         n0 = f0.filter(pl.col("filer_cik").is_in(bl.implode())).group_by("security_id").len()
         n1 = f1.filter(pl.col("filer_cik").is_in(bl.implode())).group_by("security_id").len()
         j = n1.join(n0, on="security_id", how="full", coalesce=True, suffix="_0").fill_null(0)
@@ -674,7 +690,8 @@ def breadth_change(p) -> pl.DataFrame:
 
 def filer_quarter_returns(p, rel_lr: np.ndarray) -> pl.DataFrame:
     """(filer_cik, period, ret, r_end): each active filer's (npos 10..500) value-weighted
-    SIC2-relative log return (``ctx.rel_lr``) of its reported positions of ``period`` from the period's
+    SIC2-relative log return (``ctx.rel_lr``) of its reported positions of ``period`` (in
+    ``members_by`` its snapshot) from the period's
     snapshot session close to the next period's snapshot session close (``r_end``, the row at
     whose close the return is known)."""
 
@@ -692,7 +709,8 @@ def filer_quarter_returns(p, rel_lr: np.ndarray) -> pl.DataFrame:
             # close r0 -> close r_next: cum rows are shifted by one
             R = cum[r_next + 1] - cum[r0 + 1]
             act = fil.filter((pl.col("period") == q) & pl.col("npos").is_between(10, 500))
-            x = (pos.filter(pl.col("period") == q)
+            x = (pos.filter((pl.col("period") == q)
+                            & pl.col("security_id").is_in(members_by(p, q).implode()))
                  .join(act.select("filer_cik"), on="filer_cik")
                  .join(pl.DataFrame({"security_id": p.ids, "R": R}), on="security_id"))  # fmt: skip
             g = x.group_by("filer_cik").agg(

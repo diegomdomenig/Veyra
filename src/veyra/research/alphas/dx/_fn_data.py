@@ -113,6 +113,25 @@ def wide(items: list[str]) -> pl.DataFrame:
     return out.sort("cik", "end")
 
 
+def public_by(item: str, av: str) -> pl.Expr:
+    """``item`` where it was public by the row's ``av``, else null. For an item read as zero (or
+    replaced) where it is missing: a value first published later (a comparative in the next
+    year's report) must not empty the row's quarter until then, since the wait itself says
+    that the value will come."""
+    return pl.when(pl.col(f"{item}__av") <= pl.col(av)).then(pl.col(item))
+
+
+def in_order(df: pl.DataFrame, av: str) -> pl.DataFrame:
+    """Rows of ``df`` (cik, end, ``av``) that were public no later than every later period of
+    the firm. A period first published after a newer one would enter the newer one's
+    history before it was public. Whether a row stays is known once it is public."""
+    df = df.sort("cik", "end")
+    newer = pl.col(av).reverse().cum_min().reverse().shift(-1).fill_null(strategy="backward")
+    return df.with_columns(newer.over("cik").alias("_nx")).filter(
+        pl.col(av).is_not_null() & (pl.col("_nx").is_null() | (pl.col(av) <= pl.col("_nx")))
+    ).drop("_nx")  # fmt: skip
+
+
 def _first_published(r: pl.DataFrame, av: str, tol_days: int) -> pl.DataFrame:
     """Rows of ``r`` (cik, end, payload, ``av``) with ``_m``: each row's own period end, and
     the payload (``end`` included) of its period's first-published row. Per cik, period ends

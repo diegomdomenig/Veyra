@@ -241,10 +241,14 @@ def seasonality_events(p, w: int, n_hist: int = 16, min_hist: int = 10) -> np.nd
 def cfo_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
     """EA15: (T, N) NaN except at the session a quarter's operating cash flow and its assets
     and the year-ago one are all available (the latest ``avail``): (CFO_q - CFO_{q-4}) / assets, over the std of
-    the previous ``n_std`` such seasonal differences (at least ``min_std``)."""
+    the previous ``n_std`` such seasonal differences (at least ``min_std``). A difference public
+    only after a later quarter's is left out (``_fn_data.in_order``): the later quarter's spread
+    was taken without it."""
+    from veyra.research.alphas.dx._fn_data import in_order
+
     cf = fund("cfo_q").with_columns(qmonth(pl.col("end")).alias("qm"))
-    cf = cf.sort("avail").unique(["cik", "qm"], keep="first")
-    at = fund("assets").with_columns(qmonth(pl.col("end")).alias("qm")).sort("avail") \
+    cf = cf.sort("avail", "end").unique(["cik", "qm"], keep="first")
+    at = fund("assets").with_columns(qmonth(pl.col("end")).alias("qm")).sort("avail", "end") \
         .unique(["cik", "qm"], keep="first") \
         .select("cik", "qm", pl.col("value").alias("at"), pl.col("avail").alias("at_avail"))  # fmt: skip
     prev = cf.select("cik", (pl.col("qm") + 12).alias("qm"), pl.col("value").alias("v4"),
@@ -252,15 +256,15 @@ def cfo_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
     d = cf.join(prev, on=["cik", "qm"], how="inner").join(at, on=["cik", "qm"], how="left")
     d = (
         d.filter(pl.col("at") > 0)
-        .with_columns(((pl.col("value") - pl.col("v4")) / pl.col("at")).alias("ds"))
-        .sort("cik", "qm")
-    )
+        .with_columns(((pl.col("value") - pl.col("v4")) / pl.col("at")).alias("ds"),
+                      pl.max_horizontal("avail", "at_avail", "a4").alias("known"))
+    )  # fmt: skip
+    d = in_order(d, "known").sort("cik", "qm")
     d = d.with_columns(
         pl.col("ds").shift(1).rolling_std(n_std, min_samples=min_std).over("cik").alias("sd")
     )
     d = d.with_columns((pl.col("ds") / pl.col("sd").clip(1e-4)).alias("z")).drop_nulls("z")
-    known = pl.max_horizontal("avail", "at_avail", "a4")
-    d = E.with_security(d.with_columns(known.alias("known")), "cik")
+    d = E.with_security(d, "cik")
     r = E.rows(p, d["known"].to_numpy())
     c = E.cols(p, d["security_id"].to_list())
     return E.scatter_nan(p, r, c, np.clip(d["z"].to_numpy(), -10, 10))
@@ -325,8 +329,8 @@ def resid_reaction_panel(p, c, train: int = 504, min_train: int = 500) -> np.nda
     """EA3: (T, N) at row a+1 of each release (known session a): the 2-session
     industry-relative log return over sessions a and a+1 minus its prediction from the EPS and
     revenue surprise percentile ranks. The OLS is refitted each month on releases whose
-    reaction was complete before the month began (the previous ``train`` sessions); ranks are
-    against that training sample. 0 elsewhere."""
+    reaction was complete before the month began (the previous ``train`` sessions), those of
+    universe members of the session; ranks are against that training sample. 0 elsewhere."""
     ev = np.nan_to_num(release_rows(p)) > 0
     es = surprise_panel(p)
     rs = rev_surprise_panel(p)
@@ -340,10 +344,11 @@ def resid_reaction_panel(p, c, train: int = 504, min_train: int = 500) -> np.nda
     out = np.zeros((p.T, p.N))
     months = p.dates.astype("datetime64[M]")
     m_ev = months[r + 1]
+    member = np.asarray(p.member)[r, j]
     for m in np.unique(m_ev):
         cur = m_ev == m
         start = int(np.searchsorted(months, m))
-        tr = (r + 1 < start) & (r + 1 >= start - train) & np.isfinite(y)
+        tr = (r + 1 < start) & (r + 1 >= start - train) & np.isfinite(y) & member
         if tr.sum() < min_train:
             continue
 
@@ -383,7 +388,7 @@ def accel_panel(p, mcap: np.ndarray) -> np.ndarray:
     """EA5: (T, N) NaN except where a quarter's net income becomes available: [(NI_q -
     NI_q-4) - (NI_q-1 - NI_q-5)] / market cap at that session."""
     ni = fund("net_income_q").with_columns(qmonth(pl.col("end")).alias("qm"))
-    ni = ni.sort("avail").unique(["cik", "qm"], keep="first")
+    ni = ni.sort("avail", "end").unique(["cik", "qm"], keep="first")
     base = ni.select("cik", "qm", "value", "avail")
     for k in (1, 4, 5):
         base = base.join(ni.select("cik", (pl.col("qm") + 3 * k).alias("qm"),
@@ -409,10 +414,13 @@ def gm_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
     """EA17: (T, N) NaN except where a quarter's gross profit becomes available (and the
     year-ago one is): the seasonal
     difference of gross margin (gross profit / revenue) over the std of the previous
-    ``n_std`` seasonal differences."""
-    gp = fund("gross_profit_q").with_columns(qmonth(pl.col("end")).alias("qm")).sort("avail") \
+    ``n_std`` seasonal differences (as ``cfo_surprise_panel``, without a difference public only
+    after a later quarter's)."""
+    from veyra.research.alphas.dx._fn_data import in_order
+
+    gp = fund("gross_profit_q").with_columns(qmonth(pl.col("end")).alias("qm")).sort("avail", "end") \
         .unique(["cik", "qm"], keep="first")  # fmt: skip
-    rv = fund("revenue_q").with_columns(qmonth(pl.col("end")).alias("qm")).sort("avail") \
+    rv = fund("revenue_q").with_columns(qmonth(pl.col("end")).alias("qm")).sort("avail", "end") \
         .unique(["cik", "qm"], keep="first").select("cik", "qm", pl.col("value").alias("rev"),
                                                     pl.col("avail").alias("ra"))  # fmt: skip
     d = (
@@ -431,8 +439,8 @@ def gm_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
             (pl.col("gm") - pl.col("gm4")).alias("ds"),
             pl.max_horizontal("known", "k4").alias("known"),
         )  # fmt: skip
-        .sort("cik", "qm")
     )
+    d = in_order(d, "known").sort("cik", "qm")
     d = d.with_columns(
         pl.col("ds").shift(1).rolling_std(n_std, min_samples=min_std).over("cik").alias("sd")
     )

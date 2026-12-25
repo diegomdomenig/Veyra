@@ -62,7 +62,7 @@ def buyback_events() -> pl.DataFrame:
     n = (
         pl.scan_parquet(NEWS)
         .filter(pl.col("channels").list.contains("buybacks"))
-        .select("id", "title", "known")
+        .select("id", "title", "known", "published")
         .collect()
     )
     n = n.filter(
@@ -76,7 +76,9 @@ def buyback_events() -> pl.DataFrame:
         .select("id", "security_id")
         .collect()
     )
-    e = n.join(t, on="id").drop_nulls(["security_id", "known"]).sort("security_id", "known")
+    # two headlines of a day: the earlier one, whatever else the table holds
+    e = n.join(t, on="id").drop_nulls(["security_id", "known"])
+    e = e.sort("security_id", "known", "published", "id")
     # first per security within 30 days
     keep, last = [], {}
     for sid, k in zip(e["security_id"].to_list(), e["known"].to_list(), strict=True):

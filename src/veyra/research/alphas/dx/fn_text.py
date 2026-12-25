@@ -89,7 +89,8 @@ SUBSTANTIVE_8K = ("8k_1.01", "8k_2.01", "8k_2.03", "8k_2.05", "8k_5.02")
 
 def _features(sections: tuple[tuple[str, tuple[str, ...]], ...], cols: list[str]) -> pl.DataFrame:
     """Rows of the given (section, forms), with each column's value in the same section of
-    the previous filing (``<col>_prev``, via ``prev_accn``), sorted by (cik, known)."""
+    the previous filing (``<col>_prev``, via ``prev_accn``), sorted by (cik, known) and
+    the period of filings made on one day."""
     f = pl.scan_parquet(FEATURES)
     cond = None
     for s, forms in sections:
@@ -101,7 +102,7 @@ def _features(sections: tuple[tuple[str, tuple[str, ...]], ...], cols: list[str]
         pl.col("accn").alias("prev_accn"), "section", *[pl.col(c).alias(f"{c}_prev") for c in cols]
     )
     f = f.join(prev.unique(["prev_accn", "section"]), on=["prev_accn", "section"], how="left")
-    return f.drop_nulls(["cik", "known", "period"]).sort("cik", "known")
+    return f.drop_nulls(["cik", "known", "period"]).sort("cik", "known", "period", "accn")
 
 
 def _lay_frame(p, c, name: str, frame_fn) -> tuple[np.ndarray, np.ndarray]:
@@ -318,7 +319,7 @@ def guidance_flags(last_year: int) -> pl.DataFrame:
                                      "r": pl.col("text").str.contains(GUIDE_RANGE)}, last_year)  # fmt: skip
     return (
         t.group_by("cik", "accn").agg(pl.col("known").min(), (pl.col("g") & pl.col("r")).any().alias("guided"))
-        .sort("cik", "known")
+        .sort("cik", "known", "accn")
     )  # fmt: skip
 
 
@@ -360,7 +361,8 @@ def _employees(last_year: int) -> pl.DataFrame:
         pl.col("n").str.replace_all(",", "").cast(pl.Float64, strict=False).alias("emp")
     )
     t = (
-        t.filter(pl.col("emp") >= 10).sort("cik", "known")
+        # two years filed on one day (URI, March 2006) in the order of the years
+        t.filter(pl.col("emp") >= 10).sort("cik", "known", "period", "accn")
         .unique(["cik", "period"], keep="first", maintain_order=True)
     )  # fmt: skip
     t = t.with_columns(
