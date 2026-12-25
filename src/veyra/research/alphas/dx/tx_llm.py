@@ -35,14 +35,15 @@ VERSION = "v1"
 def events(task: llm.Task, value) -> pl.DataFrame:
     """security_id, known, x: ``value(reply, unit row)`` for every cached reply of ``task``
     (None skips the unit). Risk-factor batches of one filing are merged first."""
-    u = pl.read_parquet(T.units_path(task.name)).drop("text")
+    # in a fixed order: two filings of a security on one day (LILAK, 15 February 2018)
+    u = pl.read_parquet(T.units_path(task.name)).drop("text").sort("known", "uid")
     rep = {k: r["parsed"] for k, r in llm.done(task).items() if r["parsed"] is not None}
     rows = []
     if task.name == "risk_new":
         u = u.with_columns(
             pl.col("uid").str.split(":").list.slice(0, 2).list.join(":").alias("fid")
         )
-        for (_fid,), g in u.group_by("fid"):
+        for (_fid,), g in u.group_by("fid", maintain_order=True):
             items = [it for uid in g["uid"] for it in (rep.get(uid) or {}).get("items", [])]
             if not any(uid in rep for uid in g["uid"]):
                 continue
@@ -85,7 +86,7 @@ def _panel(p, task: llm.Task, value, tag: str) -> np.ndarray:
     require_units(p, task, done)
 
     def f():
-        ev = events(task, value).sort("known")
+        ev = events(task, value).sort("known", maintain_order=True)
         return E.scatter_nan(p, E.rows(p, ev["known"].to_numpy()),
                              E.cols(p, ev["security_id"].to_list()), ev["x"].to_numpy())  # fmt: skip
 
