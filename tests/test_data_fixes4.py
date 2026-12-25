@@ -230,6 +230,23 @@ def test_an_alias_without_a_ticker_is_a_firm_that_is_none_of_ours():
     assert m.match("Calumet Heritage Partnership", D(2025, 1, 6)) is None
 
 
+def test_the_oldest_name_of_an_old_line_leads_back_to_the_first_session():
+    lo, hi = _LIFE
+    m = _gov(
+        [("ORCL", "Oracle Corp", D(2005, 1, 3), hi, "edgar", D(2005, 10, 19), lo),
+         ("PX", "Praxair Inc", lo, D(2018, 10, 30), "edgar", D(1992, 1, 1), lo),
+         ("PX", "Linde PLC", D(2018, 10, 31), hi, "edgar", D(2017, 6, 1), D(2018, 10, 31))],
+        [("ORCL", "ORCL", lo, hi), ("PX", "PX", lo, hi), ("SR", "SR", D(2016, 4, 29), hi),
+         ("AAPL", "AAPL", lo, hi)],
+    )  # fmt: skip
+    assert m.match("Oracle Corporation", D(2004, 5, 3)).security_id == "ORCL"
+    assert m.match("Linde AG", D(2017, 10, 2)) is None
+    assert m.match("Spire Missouri Inc.", D(2018, 2, 23)).security_id == "SR"
+    assert m.match("Spire Global Inc", D(2018, 2, 12)) is None
+    assert m.match("Apple, Inc", D(2004, 3, 17)).security_id == "AAPL"
+    assert m.match("Apple Valley Unified School District", D(2004, 3, 17)) is None
+
+
 def test_no_match_more_than_a_year_from_the_trading_life():
     ix = pl.DataFrame({
         "security_id": ["X"], "key": ["NOVEX WIDGETS"], "first": [D(2006, 1, 2)],

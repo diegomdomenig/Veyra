@@ -416,6 +416,10 @@ ALIASES: list[tuple[str, str | None, date, date]] = [
     ("APP PHARMACEUTICALS", "APPX", date(2007, 11, 14), date(2008, 9, 9)),
     # Fresh Del Monte is "Del Monte" only from 2026; Del Monte Foods is another company
     ("DEL MONTE FRESH", "FDP", date(2000, 1, 1), date(2026, 6, 28)),
+    # two companies' lines had this name until 2024, so the index gives it to neither
+    ("LIBERTY MEDIA=", "FWONK", date(2017, 1, 25), date(2099, 1, 1)),
+    ("APPLE=", "AAPL", date(2000, 1, 1), date(2099, 1, 1)),  # "Apple Computer" until 2007
+    ("RACKSPACE", "RXT", date(2020, 8, 5), date(2099, 1, 1)),
     # units of companies whose first word alone is too common to guess from
     ("BLACKSTONE ADMINISTRATIVE SERVICES", "BX", date(2007, 6, 22), date(2099, 1, 1)),
     ("CALUMET MONTANA", "CLMT", date(2012, 10, 1), date(2099, 1, 1)),  # bought as Montana Refining
@@ -430,6 +434,10 @@ ALIASES: list[tuple[str, str | None, date, date]] = [
     ("POLARIS DEFENSE", "PII", date(2000, 1, 1), date(2099, 1, 1)),
     ("POLARIS SALES", "PII", date(2000, 1, 1), date(2099, 1, 1)),
     ("SINCLAIR BROADCAST", "SBGI", date(2000, 1, 1), date(2099, 1, 1)),
+    ("SPIRE ALABAMA", "SR", date(2016, 4, 29), date(2099, 1, 1)),
+    ("SPIRE ENERGY", "SR", date(2016, 4, 29), date(2099, 1, 1)),
+    ("SPIRE MISSOURI", "SR", date(2016, 4, 29), date(2099, 1, 1)),
+    ("TRANE", "IR", date(2008, 6, 6), date(2020, 2, 28)),
     ("TRIMBLE MILITARY", "TRMB", date(2000, 1, 1), date(2099, 1, 1)),
     ("TRAVELERS COS", "TRV", date(2007, 2, 27), date(2099, 1, 1)),
 ]
@@ -796,12 +804,17 @@ def _later_name_from(x: dict) -> date:
       ``MERGED``), or one taken within ``SHELL_DAYS`` of the CIK's first filing (where that is
       not known, of the first session): mostly a blank-cheque company (PAE, once Gores
       Holdings III);
-    - of a new owner's CIK, before that CIK's days on the line (Linde plc on Praxair's)."""
+    - of a new owner's CIK, before that CIK's days on the line (Linde plc on Praxair's).
+
+    The oldest name of a line older than the price data is no later name: it leads back to the
+    first session (Oracle's CIK is of 2005, and the monthly names begin in 2005 too)."""
     from veyra.alt import sponsors  # imports this module
 
     lo = x["life_from"]
     if not lo:
         return x["near_from"]
+    if x["oldest"] and lo <= FIRST_SESSION:
+        return min(lo, x["near_from"])
     slack = timedelta(days=SLACK_DAYS)
     since = x["since"] or (lo if lo > FIRST_SESSION else OPEN_FIRST)
     young = (x["first"] - since).days < sponsors.SHELL_DAYS
@@ -828,6 +841,7 @@ def _match_windows(ix: pl.DataFrame) -> pl.DataFrame:
     brief = (pl.col("sources") == "edgar") & (held < timedelta(days=180))
     slack = pl.when(brief).then(held).otherwise(pl.lit(timedelta(days=SLACK_DAYS)))
     ix = ix.with_columns(
+        (pl.col("first") == pl.col("first").min().over("security_id")).alias("oldest"),
         pl.max_horizontal(
             pl.col("first") - slack, pl.col("life_from") - timedelta(days=SLACK_DAYS)
         ).alias("near_from"),
@@ -844,7 +858,7 @@ def _match_windows(ix: pl.DataFrame) -> pl.DataFrame:
         # a margin only over days nobody else had the name
         gap = max([b + timedelta(days=1) for _, b in others], default=x["near_from"])
         near.append(min(x["first"], max(x["near_from"], gap)) if others else max(x["near_from"], e))
-    return ix.with_columns(
+    return ix.drop("oldest").with_columns(
         pl.Series("near_from", near, pl.Date), pl.Series("exact_from", exact, pl.Date)
     )
 
