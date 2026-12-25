@@ -294,7 +294,7 @@ def reaction_split_panel(p, c) -> np.ndarray:
             pa["spy_c_px"].to_numpy() / pa["spy_h_px"].to_numpy()
         )
     cs = np.nan_to_num(np.asarray(cs, dtype=np.float64))
-    lid = c.lr_id
+    lid = np.asarray(c.lr_id, dtype=np.float64)  # a float32 row mean depends on the layout
     mid = np.nanmean(np.where(p.member, lid, np.nan), axis=1)
     oc = lid[r, j] - mid[r]
     from veyra.research import ops
