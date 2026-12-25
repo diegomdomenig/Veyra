@@ -23,6 +23,7 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
+from veyra.research import sources
 from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _fl_data as D
 from veyra.research.panel import LOOKBACK_SESSIONS
@@ -400,8 +401,7 @@ def option_table_cached() -> pl.DataFrame:
         tag = K.tag("fl", D.VERSION)
         path = D.ROOT / f"option_table_v{D.VERSION}_{b.LAST_PERIOD:%Y%m}_{tag}.parquet"
         if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            option_table().write_parquet(path)
+            sources.write_table(option_table(), path)
         _OPT["t"] = pl.read_parquet(path)
     return _OPT["t"]
 
@@ -724,8 +724,7 @@ def filer_quarter_returns(p, rel_lr: np.ndarray) -> pl.DataFrame:
     if path.exists():
         return pl.read_parquet(path)
     d = f()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    d.write_parquet(path)
+    sources.write_table(d, path)
     return d
 
 

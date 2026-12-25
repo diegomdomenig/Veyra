@@ -12,7 +12,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research import ops
+from veyra.research import ops, sources
 from veyra.research import panel as P
 from veyra.research.alphas.base import price_tag
 from veyra.research.alphas.dx import _ev_common as E
@@ -267,8 +267,7 @@ def convertible_events(p) -> np.ndarray:
             from veyra.research.intraday.alphas import r2_edgar
 
             e = r2_edgar.offering_events(date(2004, 1, 1), F9_END)
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            e.write_parquet(cache)
+            sources.write_table(e, cache)
         # about four offerings a day: a month without any means the fetch stopped
         E.require_through(e, "ts", p, "r2_edgar offering events", slack_days=31)
         ny = pl.col("ts").dt.convert_time_zone("America/New_York")

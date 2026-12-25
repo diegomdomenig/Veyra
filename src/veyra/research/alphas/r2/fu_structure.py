@@ -24,7 +24,7 @@ from datetime import date
 import numpy as np
 import polars as pl
 
-from veyra.research import ops
+from veyra.research import ops, sources
 from veyra.research.alphas.base import Ctx, alpha
 
 FAMILY = "FU-S"
@@ -2487,8 +2487,7 @@ def _fs88_switch() -> pl.DataFrame:
                 "tested": pl.Boolean, "sw_tag": pl.String},
         orient="row",
     )  # fmt: skip
-    path.parent.mkdir(parents=True, exist_ok=True)
-    df.write_parquet(path)
+    sources.write_table(df, path)
     _FS88_FR["sw"] = df
     return df
 
@@ -2579,8 +2578,7 @@ def _fs88_switch_in() -> pl.DataFrame:
                 "sw_tag": pl.String},
         orient="row",
     )  # fmt: skip
-    path.parent.mkdir(parents=True, exist_ok=True)
-    df.write_parquet(path)
+    sources.write_table(df, path)
     _FS88_FR["swin"] = df
     return df
 

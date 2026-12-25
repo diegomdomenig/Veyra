@@ -25,6 +25,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
+from veyra.research import sources
 from veyra.research.alphas.dx import _fl_data as D
 
 NEWS = config.DATA_DIR / "clean" / "benzinga" / "news.parquet"
@@ -141,6 +142,5 @@ def edges_path() -> Path:
 def edges() -> pl.DataFrame:
     path = edges_path()
     if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        monthly_edges(broker_actions()).write_parquet(path)
+        sources.write_table(monthly_edges(broker_actions()), path)
     return pl.read_parquet(path)

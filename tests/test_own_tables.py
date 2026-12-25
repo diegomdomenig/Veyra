@@ -1,0 +1,204 @@
+"""The script that builds the alphas' own tables before a run (``veyra.research.own_tables``)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+
+import polars as pl
+import pytest
+
+from veyra.research import own_tables as O
+from veyra.research import panel, sources
+from veyra.research.alphas import REGISTRY
+
+
+@pytest.fixture
+def steps(tmp_path, monkeypatch):
+    """Toy steps: each child writes its name to ``ran`` and ends with the code in ``codes``."""
+    monkeypatch.setattr(panel, "research_dir", lambda: tmp_path)
+    sig = ["one"]
+    monkeypatch.setattr(O, "signature", lambda: sig[0])
+    monkeypatch.setattr(O, "_free", lambda: 50.0)
+    names = ("a", "b", "c", "d")
+    monkeypatch.setattr(O, "STEPS", tuple(
+        O.Step(n, 1, 1, n, lambda: None, ("b",) if n == "c" else ()) for n in names
+    ))  # fmt: skip
+    ran, codes = tmp_path / "ran", {}
+
+    def child(name):
+        code = codes.get(name, [0])
+        code = code.pop(0) if len(code) > 1 else code[0]
+        return [sys.executable, "-c",
+                f"open({str(ran)!r}, 'a').write({name!r}); raise SystemExit({code})"]  # fmt: skip
+
+    def go(only=None):
+        ran.write_text("")
+        return O.build(only, child=child), ran.read_text()
+
+    go.codes, go.sig, go.dir = codes, sig, tmp_path
+    return go
+
+
+def test_steps_run_once_and_again_when_an_input_changed(steps):
+    assert steps() == ([], "abcd")
+    assert steps() == ([], "")
+    steps.sig[0] = "two"
+    assert steps(["b"]) == ([], "b")
+    assert steps() == ([], "acd")
+
+
+def test_a_failed_step_is_done_again_and_holds_back_only_what_needs_it(steps):
+    steps.codes["b"] = [1]
+    assert steps() == (["b", "c"], "abd")
+    steps.codes["b"] = [0]
+    assert steps() == ([], "bc")
+
+
+def test_a_step_that_asks_for_a_new_process_goes_on(steps):
+    steps.codes["a"] = [O.AGAIN, O.AGAIN, 0]
+    assert steps(["a"]) == ([], "aaa")
+
+
+def test_a_damaged_state_means_not_done(steps):
+    steps()
+    (steps.dir / "own_tables" / "steps.json").write_text('{"for": "one", "do')
+    assert steps() == ([], "abcd")
+
+
+def test_unknown_step(steps):
+    with pytest.raises(ValueError, match="no step x"):
+        steps(["x"])
+
+
+def test_the_guard_stops_a_child_and_all_it_started(monkeypatch, tmp_path):
+    """Room at the start, then too little: the child and its own child end."""
+    beats = tmp_path / "beats"
+    beat = (
+        "import time\n"
+        "while True:\n"
+        f"    open({str(beats)!r}, 'a').write('.')\n"
+        "    time.sleep(0.02)\n"
+    )
+    code = (
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {beat!r}])\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(O, "_free", lambda: 2.0 if beats.exists() else 50.0)
+    assert O._guarded([sys.executable, "-c", code], 1) is None
+    time.sleep(0.3)
+    n = beats.stat().st_size
+    time.sleep(0.5)
+    assert beats.stat().st_size == n
+
+
+def test_the_guard_waits_for_room(monkeypatch):
+    monkeypatch.setattr(O, "_free", lambda: 5.0)
+    assert O._guarded([sys.executable, "-c", "print()"], 3, wait=0) is None
+
+
+def test_the_cover_names_alphas_of_the_library():
+    names = [n for v in O.cover().values() for n in v]
+    assert len(names) == len(set(names)) and not set(names) - set(REGISTRY)
+    calls = {s.name.removeprefix("calls_") for s in O.STEPS if s.name.startswith("calls_")}
+    assert calls == set(O.cover())
+    order = [s.name for s in O.STEPS]
+    assert len(order) == len(set(order))
+    for s in O.STEPS:  # what a step needs comes before it
+        assert all(order.index(n) < order.index(s.name) for n in s.needs)
+
+
+def test_calls_go_on_after_the_alphas_that_are_done(tmp_path, monkeypatch):
+    from veyra.research import library
+
+    monkeypatch.setattr(panel, "research_dir", lambda: tmp_path)
+    monkeypatch.setattr(O, "signature", lambda: "s")
+    ran, gb = [], [0.0]
+
+    class Ctx:
+        cached_keys = staticmethod(set)
+        evict = staticmethod(lambda keep: None)
+
+    class Toy:
+        def __init__(self, n, bad=False):
+            self.n, self.bad = n, bad
+
+        def fn(self, p, c):
+            ran.append(self.n)
+            if self.bad:
+                raise RuntimeError("no input")
+
+    names = sorted(REGISTRY)[:3]
+    for n in names:
+        monkeypatch.setitem(REGISTRY, n, Toy(n, bad=n == names[1]))
+    monkeypatch.setattr(library, "_setup", lambda: (None, Ctx, None))
+    monkeypatch.setattr(library, "private_gb", lambda: gb[0])
+    monkeypatch.setattr(O, "cover", lambda: {"ev": names})
+    gb[0] = O.MAX_GB + 1  # too large after the first: a new process goes on
+    with pytest.raises(SystemExit) as e:
+        O._calls("ev")
+    assert e.value.code == O.AGAIN and ran == names[:1]
+    gb[0] = 0.0
+    O._calls("ev")  # the one that fails does not hold the others up
+    assert ran == names
+    done = json.loads((tmp_path / "own_tables" / "calls_ev.json").read_text())["done"]
+    assert set(done) == {names[0], names[2]}
+
+
+def test_write_table_is_whole_or_absent(tmp_path, monkeypatch):
+    f = tmp_path / "x" / "t.parquet"
+    sources.write_table(pl.DataFrame({"a": [1, 2]}), f)
+    assert pl.read_parquet(f)["a"].to_list() == [1, 2]
+
+    class Stopped:
+        def write_parquet(self, path):
+            path.write_bytes(b"half")
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        sources.write_table(Stopped(), f)
+    assert pl.read_parquet(f)["a"].to_list() == [1, 2]
+    with pytest.raises(KeyboardInterrupt):
+        sources.write_table(Stopped(), tmp_path / "new.parquet")
+    assert not (tmp_path / "new.parquet").exists()
+
+
+def test_a_stopped_scan_of_the_filings_counts_nothing_twice(tmp_path, monkeypatch):
+    """``rx_supply``: stopped between its files, it goes on and gives the same word counts."""
+    from collections import Counter
+
+    from veyra.research.alphas.rx import _supply_build as B
+
+    monkeypatch.setattr(B, "aliases", lambda: pl.DataFrame({"key": ["x"]}))
+    monkeypatch.setattr(B, "alias_index", lambda al: ({}, set()))
+    stop = [None]
+
+    def scan(path, idx, singles, lowc, secs):
+        lowc.update({("word", "lo"): 6, (path.parent.name, "cap"): 1})
+        if stop[0] == path.parent.name:
+            raise KeyboardInterrupt
+        return pl.DataFrame({"n": [1]})
+
+    monkeypatch.setattr(B, "scan_file", scan)
+
+    def words(where, stops=()):
+        out = tmp_path / where
+        monkeypatch.setattr(B, "OUT", out)
+        monkeypatch.setattr(B, "MENTIONS_DIR", out / "mentions")
+        for s in stops:
+            stop[0] = s
+            with pytest.raises(KeyboardInterrupt):
+                B.scan_all(range(2004, 2007))
+        stop[0] = None
+        B.scan_all(range(2004, 2007))
+        total: Counter = Counter()
+        import pickle
+
+        for f in out.glob("lowc_*.pkl"):
+            total.update(pickle.loads(f.read_bytes()))
+        return total, B.common_words()
+
+    assert words("whole") == words("stopped", ["year=2005", "year=2006"])
+    assert words("whole")[0][("word", "lo")] == 36

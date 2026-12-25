@@ -32,6 +32,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
+from veyra.research import sources
 
 CACHE = config.DATA_DIR / "research" / "dx_ev2"
 FACTS_DIR = config.RAW_DIR / "sec" / "companyfacts"
@@ -143,8 +144,7 @@ def measures(rebuild: bool = False, workers: int = 2) -> pl.DataFrame:
     # one row per filing (a filing listed under two CIKs keeps the first)
     df = df.sort("cik", "accn").unique("accn", keep="first", maintain_order=True)
     df = add_known(df)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    df.write_parquet(path)
+    sources.write_table(df, path)
     return df
 
 

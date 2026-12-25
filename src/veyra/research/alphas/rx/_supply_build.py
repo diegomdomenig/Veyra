@@ -51,6 +51,7 @@ import polars as pl
 from veyra import config
 from veyra.links import customers as cu
 from veyra.research import panel as P
+from veyra.research import sources
 from veyra.research.alphas.rx import TEXT, cache_dir
 from veyra.sec import ciks as cikmod
 
@@ -490,10 +491,8 @@ def scan_all(years=range(2004, P.DEV_END.year + 1), forms=("10-K", "10-Q")) -> N
 
     MENTIONS_DIR.mkdir(parents=True, exist_ok=True)
     al = aliases()
-    al.write_parquet(OUT / "aliases.parquet")
+    sources.write_table(al, OUT / "aliases.parquet")
     idx, singles = alias_index(al)
-    lowc_path = OUT / "lowc.pkl"
-    lowc: Counter = pickle.loads(lowc_path.read_bytes()) if lowc_path.exists() else Counter()
     secs = {"10-K": ("1", "1A", "7"), "10-Q": ("I-2", "II-1A"), "8-K": ("EX-99",)}
     for y in years:
         for f in forms:
@@ -501,9 +500,12 @@ def scan_all(years=range(2004, P.DEV_END.year + 1), forms=("10-K", "10-Q")) -> N
             if out.exists():
                 continue
             t0 = time.time()
+            lowc: Counter = Counter()
             df = scan_file(SECTIONS / f"year={y}" / f"{f}.parquet", idx, singles, lowc, secs[f])
-            df.write_parquet(out)
-            lowc_path.write_bytes(pickle.dumps(lowc))
+            # the counts first, one file of them per scanned file: a scan stopped between the
+            # two is done again, and counts nothing twice
+            (OUT / f"lowc_{y}_{f}.pkl").write_bytes(pickle.dumps(lowc))
+            sources.write_table(df, out)
             log.warning("scan %s %s: %d mentions in %.0fs", y, f, df.height, time.time() - t0)
 
 
@@ -514,7 +516,9 @@ def common_words(min_ratio: float = 0.5, min_count: int = 5) -> set[str]:
     """Single-word keys written lower case at least ``min_ratio`` as often as capitalised."""
     import pickle
 
-    lowc: Counter = pickle.loads((OUT / "lowc.pkl").read_bytes())
+    lowc: Counter = Counter()
+    for f in sorted(OUT.glob("lowc_*.pkl")):
+        lowc.update(pickle.loads(f.read_bytes()))
     keys = {k for k, _ in lowc}
     out = set()
     for k in keys:
@@ -598,7 +602,7 @@ def resolved_mentions() -> pl.DataFrame:
         pl.col("cls").replace_strict(REL, default=None).alias("rel"),
         (pl.col("flags").str.len_chars() == 1).alias("single"),
     )
-    m.write_parquet(path)
+    sources.write_table(m, path)
     return m
 
 
@@ -656,6 +660,9 @@ def siblings(snap: pl.DataFrame, max_n: int = 40, side: str = "dst") -> pl.DataF
     )
 
 
+LAST = "snap_cocust.parquet"  # the last table ``build_snapshots`` writes
+
+
 def build_snapshots() -> None:
     """Resolve the scanned mentions and write the monthly snapshots the alphas read:
     ``snap_sc`` (supplier -> customer), ``snap_sc_single`` (only sentences with one keyword
@@ -663,16 +670,16 @@ def build_snapshots() -> None:
     ``snap_sib`` (co-suppliers of a customer) and ``snap_cocust`` (co-customers of a
     supplier)."""
     m = resolved_mentions()
-    snapshots(directed(m)).write_parquet(OUT / "snap_sc.parquet")
-    snapshots(directed(m, single=True)).write_parquet(OUT / "snap_sc_single.parquet")
+    sources.write_table(snapshots(directed(m)), OUT / "snap_sc.parquet")
+    sources.write_table(snapshots(directed(m, single=True)), OUT / "snap_sc_single.parquet")
     for rel in ("part", "comp"):
         r = m.filter(pl.col("rel") == rel).select("src_id", "dst_id", "accn", "known", "pct")
-        snapshots(r).write_parquet(OUT / f"snap_{rel}.parquet")
+        sources.write_table(snapshots(r), OUT / f"snap_{rel}.parquet")
     part = m.filter(pl.col("rel") == "part").select("src_id", "dst_id", "accn", "known", "pct")
-    snapshots(part, window_months=39).write_parquet(OUT / "snap_part39.parquet")
+    sources.write_table(snapshots(part, window_months=39), OUT / "snap_part39.parquet")
     sc = pl.read_parquet(OUT / "snap_sc.parquet")
-    siblings(sc, 40, "dst").write_parquet(OUT / "snap_sib.parquet")
-    siblings(sc, 40, "src").write_parquet(OUT / "snap_cocust.parquet")
+    sources.write_table(siblings(sc, 40, "dst"), OUT / "snap_sib.parquet")
+    sources.write_table(siblings(sc, 40, "src"), OUT / LAST)
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
+from veyra.research import sources
 from veyra.research.alphas.dx import _ev_common as E
 
 CACHE = config.DATA_DIR / "research" / "dx_ev2"
@@ -131,8 +132,7 @@ def plan_dates(rebuild: bool = False) -> pl.DataFrame:
         .group_by("accn")
         .agg(pl.col("plan_date").max())
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    df.write_parquet(path)
+    sources.write_table(df, path)
     return df
 
 

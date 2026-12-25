@@ -46,7 +46,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
-from veyra.research import relations
+from veyra.research import relations, sources
 from veyra.research.alphas.rx import TEXT, cache_dir
 from veyra.sec import ciks as cikmod
 
@@ -266,7 +266,7 @@ def aliases(refresh: bool = False) -> pl.DataFrame:
     )  # fmt: skip
     out = pl.concat([one, multi], how="diagonal_relaxed")
     OUT.mkdir(parents=True, exist_ok=True)
-    out.write_parquet(ALIASES)
+    sources.write_table(out, ALIASES)
     return out
 
 
@@ -436,7 +436,7 @@ def build_mentions(years=YEARS, refresh_aliases: bool = False) -> pl.DataFrame:
         "n_lines": pl.Int32, "sections": pl.String,
     })  # fmt: skip
     OUT.mkdir(parents=True, exist_ok=True)
-    out.write_parquet(MENTIONS)
+    sources.write_table(out, MENTIONS)
     return out
 
 

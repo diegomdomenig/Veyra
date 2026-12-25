@@ -148,8 +148,21 @@ def load() -> tuple[pl.DataFrame, pl.DataFrame]:
     if "pos" not in _POS:
         build_positions()
         _POS["pos"] = pl.read_parquet(POS_PATH)
+    return _POS["pos"], _filers()
+
+
+def _filers() -> pl.DataFrame:
+    if "fil" not in _POS:
+        build_positions()
         _POS["fil"] = pl.read_parquet(FILER_PATH)
-    return _POS["pos"], _POS["fil"]
+    return _POS["fil"]
+
+
+def _quarter_rows(q: date) -> pl.DataFrame:
+    """The positions of one quarter: the table of all of them takes several GB."""
+    if "pos" in _POS:
+        return _POS["pos"].filter(pl.col("period") == q)
+    return pl.scan_parquet(POS_PATH).filter(pl.col("period") == q).collect()
 
 
 # --------------------------------------------------------------------------- matrices
@@ -223,7 +236,7 @@ class Quarter:
         key = (kind, which)
         if key in self._cache:
             return self._cache[key]
-        self._cache.clear()  # one matrix at a time: ~15 MB per quarter
+        self._cache.clear()  # one matrix at a time (``quarters`` drops it with the quarter)
         V = self.V[self._rows_of(which)]
         mc = np.where(np.isfinite(self.mc), self.mc, np.inf)
         if kind == "fcap":
@@ -272,16 +285,19 @@ _Q: dict[date, Quarter] = {}
 
 def quarters(p) -> Iterator[tuple[int, int, Quarter]]:
     """(row0, row1, Quarter) per quarter, the Quarter over every column that is a member in
-    the window. Quarters are cached per process."""
-    pos, fil = load()
+    the window. Quarters are cached per process, without their relation matrices: those of all
+    quarters together take some GB."""
+    fil = _filers()
     mcap = ownership.quarter_mcaps()
-    periods = sorted(pos["period"].unique().to_list())
+    have = pl.scan_parquet(POS_PATH).select(pl.col("period").unique()).collect()["period"]
+    periods = sorted(have.to_list())
     for q, r0, r1 in windows(p, periods):
         if q not in _Q:
             cols = np.flatnonzero(p.member[r0:r1].any(axis=0))
             seen = {p.ids[j] for j in np.flatnonzero(p.member[: r0 + 1].any(axis=0))}
-            _Q[q] = Quarter(p, q, pos, fil, mcap, cols, seen)
+            _Q[q] = Quarter(p, q, _quarter_rows(q), fil, mcap, cols, seen)
         yield r0, r1, _Q[q]
+        _Q[q]._cache.clear()
 
 
 def segments(p, kind: str, which: str = "active", exsic: bool = False

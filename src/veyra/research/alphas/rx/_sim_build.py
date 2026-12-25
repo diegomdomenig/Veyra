@@ -30,6 +30,7 @@ import polars as pl
 from veyra import config
 from veyra.research import panel as P
 from veyra.research import relations as R
+from veyra.research import sources
 from veyra.research.alphas.rx import TEXT, cache_dir
 from veyra.research.panel import Panel
 
@@ -83,9 +84,9 @@ def _tokens(year0: int = 2004, year1: int = LAST_MONTH.year) -> None:
                 .group_by("doc", "h").agg(pl.len().cast(pl.UInt32).alias("cnt"))
             )  # fmt: skip
     CACHE.mkdir(parents=True, exist_ok=True)
-    pl.concat(docs).write_parquet(CACHE / "docs.parquet")
+    sources.write_table(pl.concat(docs), CACHE / "docs.parquet")
     for k, v in parts.items():
-        pl.concat(v).write_parquet(CACHE / f"tok_{k}.parquet")
+        sources.write_table(pl.concat(v), CACHE / f"tok_{k}.parquet")
 
 
 def _cik_map() -> pl.DataFrame:
@@ -158,7 +159,7 @@ def build_text_edges(kind: str, K: int = 60) -> pl.DataFrame:
         out.append(e.with_columns(pl.lit(m).alias("period"), pl.lit(m).alias("known")))
     res = pl.concat(out)
     CACHE.mkdir(parents=True, exist_ok=True)
-    res.write_parquet(CACHE / f"edges_{kind}.parquet")
+    sources.write_table(res, CACHE / f"edges_{kind}.parquet")
     return res
 
 
