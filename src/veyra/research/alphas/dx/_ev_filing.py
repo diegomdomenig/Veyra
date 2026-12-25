@@ -119,10 +119,10 @@ def revision_events(items: tuple[str, ...] = FB4_ITEMS, within_days: int = 460,
         .select("cik", "item", "tag", "start", "end", "val", "accn", "filed")
         .collect()
     )
-    assets = (fa.filter(pl.col("item") == "assets").sort("filed", "tag")
+    assets = (fa.filter(pl.col("item") == "assets").sort("filed", "tag", "accn", "val")
               .unique(["cik", "end"], keep="first").select("cik", "end", "val", "filed")
               .rename({"val": "at", "end": "at_end", "filed": "at_filed"}))  # fmt: skip
-    v = fa.filter(pl.col("item").is_in(list(items))).sort("filed", "accn")
+    v = fa.filter(pl.col("item").is_in(list(items))).sort("filed", "accn", "val")
     first = v.unique(["cik", "item", "tag", "start", "end"], keep="first").select(
         "cik", "item", "tag", "start", "end", pl.col("val").alias("v0"), pl.col("filed").alias("f0")
     )
@@ -134,13 +134,15 @@ def revision_events(items: tuple[str, ...] = FB4_ITEMS, within_days: int = 460,
     later = later.filter(pl.col("dv") != 0)
     # total assets known at the later filing
     later = later.sort("filed").join_asof(
-        assets.sort("at_filed"), left_on="filed", right_on="at_filed", by="cik",
+        assets.sort("at_filed", "at_end"), left_on="filed", right_on="at_filed", by="cik",
         strategy="backward")  # fmt: skip
     later = later.filter(pl.col("at") > 0).with_columns(
         (pl.col("dv") / pl.col("at")).clip(-0.1, 0.1).alias("d")
     )
     later = later.filter(pl.col("d").abs() >= min_rel)
-    per = (later.with_columns(pl.col("d").abs().alias("ad")).sort("ad", descending=True)
+    # equal sizes (many sit at the cap): the latest period first, then the downward one
+    per = (later.with_columns(pl.col("d").abs().alias("ad"))
+           .sort("ad", "end", "start", "d", "tag", descending=[True, True, True, False, False])
            .unique(["cik", "accn", "item"], keep="first"))  # fmt: skip
     per = per.with_columns(
         (pl.min_horizontal(pl.col("d"), pl.lit(0.0)) * down_w - pl.col("ad") * abs_w)

@@ -267,6 +267,12 @@ def test_sp500_members_pit_ignores_future_changes(monkeypatch, tmp_path):
     mem2 = E.sp500_members_pit(d, list(p.ids), mcap[:, ::-1].copy(), size=1)
     assert not mem2[:20, 0].any() and mem2[:20, 2].all()  # biggest unknown name filled
     assert mem2[20:, 0].all()
+    # a column that is not in the universe yet neither is a member nor takes a place
+    among = np.ones((30, 3), bool)
+    among[:10, 0] = among[25:, 0] = False
+    mem3 = E.sp500_members_pit(d, list(p.ids), mcap, size=1, among=among)
+    assert mem3[:10, 1].all() and mem3[10:25, 0].all() and mem3[25:, 1].all()
+    assert (mem3.sum(1) == 1).all()
 
 
 # --------------------------------------------------------------------------- decision 12

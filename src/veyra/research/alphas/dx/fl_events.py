@@ -159,13 +159,14 @@ SP500 = config.DATA_DIR / "clean" / "sec" / "events_sp500.parquet"
 
 
 def sp500_members_pit(dates: np.ndarray, ids: list[str], mcap: np.ndarray,
-                      size: int = 500) -> np.ndarray:  # fmt: skip
+                      size: int = 500, among: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
     """(T, N) point-in-time S&P 500 membership estimate: a security's status at t is that of
     its latest change *public* by t (add -> in, delete -> out, from the earlier of the
     ``known`` and ``effective`` sessions); securities with no change public yet are filled
     by market cap at t up to ``size`` members. Unlike ``r2_flows.sp500_members`` (which sets
     the status before a security's first change from that change, i.e. knows which names
-    will be added later), nothing after t is used."""
+    will be added later), nothing after t is used. ``among`` (T, N): only these cells count (the
+    universe of the day: a column that joins it later does not exist yet)."""
     e = pl.read_parquet(SP500).filter(pl.col("security_id").is_not_null())
     e = e.with_columns(pl.min_horizontal(pl.col("known").fill_null(pl.col("effective")),
                                          pl.col("effective")).alias("d")).sort("d")  # fmt: skip
@@ -178,6 +179,9 @@ def sp500_members_pit(dates: np.ndarray, ids: list[str], mcap: np.ndarray,
             continue
         k = np.searchsorted(dates, np.datetime64(r["d"], "D"))
         status[k:, j] = 1 if r["action"] == "add" else 0
+    if among is not None:
+        mcap = np.where(among, mcap, np.nan)
+        status[~among] = 0
     mem = status == 1
     for t in range(T):
         need = size - int(mem[t].sum())
@@ -194,7 +198,7 @@ def sp500_member_panel(p, c) -> np.ndarray:
 
     def f():
         return sp500_members_pit(p.dates.astype("datetime64[D]"), list(p.ids),
-                                 c.fund("mcap")).astype(np.float64)  # fmt: skip
+                                 c.fund("mcap"), among=c.univ).astype(np.float64)  # fmt: skip
 
     return c.get("fl_sp500_mem_pit", lambda: D.cached(p, f"sp500_mem_pit_{price_tag(p)}", f)) > 0.5
 
