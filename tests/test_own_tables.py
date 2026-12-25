@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -97,6 +98,16 @@ def test_the_guard_stops_a_child_and_all_it_started(monkeypatch, tmp_path):
 def test_the_guard_waits_for_room(monkeypatch):
     monkeypatch.setattr(O, "_free", lambda: 5.0)
     assert O._guarded([sys.executable, "-c", "print()"], 3, wait=0) is None
+
+
+def test_the_children_run_this_copy_of_the_code(tmp_path, monkeypatch):
+    out = tmp_path / "where"
+    monkeypatch.setattr(O, "_free", lambda: 50.0)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    code = f"import veyra; open({str(out)!r}, 'w').write(veyra.__file__)"
+    assert O._guarded([sys.executable, "-c", code], 1) == 0
+    assert Path(out.read_text()).parent == sources.PKG_DIR
 
 
 def test_the_cover_names_alphas_of_the_library():

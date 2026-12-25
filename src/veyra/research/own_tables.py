@@ -251,6 +251,13 @@ def _kill(p: subprocess.Popen) -> None:
     p.wait()
 
 
+def _env() -> dict[str, str]:
+    """For the children: this copy of the code, whatever is installed, and few threads."""
+    path = [str(sources.PKG_DIR.parent), os.environ.get("PYTHONPATH", "")]
+    few = {"OPENBLAS_NUM_THREADS": "2", "POLARS_MAX_THREADS": "4", "PYTHONUTF8": "1"}
+    return {**few, **os.environ, "PYTHONPATH": os.pathsep.join(x for x in path if x)}
+
+
 def _guarded(cmd: list[str], gb: float, floor: float = FLOOR, wait: float = 3600.0) -> int | None:
     """Run ``cmd`` when ``gb`` + ``floor`` GB are free: its exit code, None when it was stopped
     for lack of memory (or never found room within ``wait`` seconds)."""
@@ -260,10 +267,7 @@ def _guarded(cmd: list[str], gb: float, floor: float = FLOOR, wait: float = 3600
             log.warning("no %.0f GB free for an hour", gb + floor)
             return None
         time.sleep(2)
-    p = subprocess.Popen(cmd, env=dict(os.environ, **{
-        k: os.environ.get(k, v) for k, v in (
-            ("OPENBLAS_NUM_THREADS", "2"), ("POLARS_MAX_THREADS", "4"), ("PYTHONUTF8", "1"))
-    }))  # fmt: skip
+    p = subprocess.Popen(cmd, env=_env())
     try:
         while p.poll() is None:
             if (free := _free()) < floor:
@@ -333,6 +337,7 @@ def main(argv: list[str] | None = None) -> int:
             done = "done" if state.done(s.name) else "missing"
             print(f"{s.name:18s}{done:9s}{s.gb:4.0f} GB {s.minutes:4.0f} min  {s.what}")
         return 0
+    log.info("tables for %s with the code of %s", config.DATA_DIR, sources.PKG_DIR)
     failed = build(a.only)
     if failed:
         log.error("not built: %s", ", ".join(failed))
