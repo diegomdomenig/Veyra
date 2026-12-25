@@ -121,11 +121,13 @@ Never use a later row, and no fact that was known only later (today's sector, a 
 
 - News, filings and other events of day *t* count if they were public by 15:30. What is only known after 15:30 is used one session later. A stock without a trade by 15:30 has no snapshot that day.
 - About 77% of the volume of the regular session trades by 15:30, and whole-day volume also holds the auctions and the hours outside the session: that is why part-days and whole days don't compare.
-- **Analysts' consensus (Benzinga) was edited afterwards.** An idea on the surprise against consensus must also hold on records last edited within 30 days of the release (`updated_after_days`, for this comparison only: it was not known then). Send a twin without consensus: the change from the year before in the numbers first reported to the SEC, or the price reaction to the release.
+- **Analysts' consensus (Benzinga) was edited afterwards.** Don't pick records by `updated_after_days` or `last_updated`: nobody knew then which would be edited later, and the look-ahead check suspects every such idea. Instead, send a twin without consensus along with every idea on the surprise against consensus: the change from the year before in the numbers first reported to the SEC, or the price reaction to the release. If only the one with consensus works, the edits may be the reason.
 - **Clinical trials**: status, stop and completion dates, enrollment, start date and collaborators are today's, not those of the day. Use only the first-posting date, the phase and the date the results were posted.
 - **Texts of filings** once covered only companies of the old top 1,000. Check that yours exist for the smaller half, and for companies that are gone, before you trust a difference between them.
 
-The lab tests this in two ways when the t of the gross P&L is 2 or more in either direction, or when you add `--leak`: on made-up data, and on the real data cut off at chosen days.
+The lab tests this in two ways when the t of the gross P&L is 2 or more in either direction, or when you add `--leak`: on made-up data, and on the real data cut off at a few chosen days.
+
+**A passed check is no proof.** The real data are cut at a few days only, and scores near these days are compared. Look-ahead that shows only on other days (in one month, on certain weekdays, from one year on, around rare events) can pass, and so can a table whose dates are wrong. If your score follows a calendar rule or a rare event, check your shifts by hand and say so in a note.
 
 ## What an idea may not do
 
@@ -133,13 +135,14 @@ Write files, use the network, start programs or change settings. For random numb
 
 **Imports**: numpy, polars, numba, scipy (not `scipy.io`), veyra, and of the standard library `__future__`, `bisect`, `calendar`, `collections`, `dataclasses`, `datetime`, `enum`, `functools`, `itertools`, `math`, `operator`, `re`, `statistics`, `typing` and `warnings`. For paths `config.DATA_DIR / "clean/..."` is enough: no `os`, no `pathlib`.
 
-**What you get is read-only**: `p` with its arrays and its lists `p.ids` and `p.cik`, arrays from `ctx`, and what the library's helpers keep. A change in place stops with an error. Work on a copy: `x.copy()`, `sorted(p.ids)`, `list(p.ids)`.
+**What you get is read-only**: `p` with its arrays and its lists `p.ids` and `p.cik`, arrays from `ctx`, and what the library's helpers keep. A change in place stops with an error, by whatever way (`list.sort(p.ids)` too). Work on a copy: `x.copy()`, `sorted(p.ids)`, `list(p.ids)`.
 
 **Time**: loading the file may take 30 seconds. That is everything outside your functions, so read tables inside them. Computing the score of one alpha may take 180 seconds. Avoid Python loops over days and stocks.
 
 **`ctx.get("name", lambda: ...)`** computes something slow once and hands it to all alphas of your file.
 
 - The names are your own: `"vol63"` or `"beta_own"` never meets an array of the library or of another idea. So it does not fetch the library's arrays either: use `ctx.vol63` and the like.
+- The library's own caches (`cached`, `memo`, `disk_cached`, `load_or_build` and others in modules like `_fl_data`) are refused: they keep a result under a name all ideas share. `ctx.get` is the way.
 - Everything is dropped when the job ends, and nothing is written to the disk. In the look-ahead check each alpha runs alone and computes it again.
 - The result is read-only. An array of sessions by stocks is kept in float32; `ctx.get("name", fn, double=True)` keeps float64, for a long running sum whose differences you take later.
 
@@ -162,7 +165,9 @@ When one alpha of a file hangs, it fails and the others are still tested; after 
 
 `test ... --wait` ends with exit code 0 when at least one alpha of the file has a result, 1 when none has, and 2 when the job is queued but no service is running (its answer comes later, `show j45`). `show j45 --json` on a job that waits gives `{"job": 45, "state": "queued"}`.
 
-The same code gives the same answer without a new test. Other comments, docstrings or a new name of the function don't make a new idea. A change of the code does, also outside your alpha functions (constants, helpers, imports), and so does a table that was built again: one the idea reads, the fundamentals and the 15:30 snapshot (every answer depends on them), and, with helpers of the library, the tables behind these.
+The same code gives the same answer without a new test. Other comments, docstrings or a new name of the function don't make a new idea. A change of the code does, also outside your alpha functions (constants, helpers, imports), and so does a table that was built again: one the idea reads, the fundamentals and the 15:30 snapshot (every answer depends on them), and, with helpers of the library, the tables behind these. When a table is replaced while your idea is being checked, the check gives no verdict and the idea is tested again by itself: the job then has a newer number.
+
+A lambda, a closure, a class, a `partial` or a function made in a loop hides its values. Such an alpha counts as the whole file: any change of the file makes it a new idea, a new variant too. Plain functions under `@alpha`, with the numbers written inside or at the top of the file, are better.
 
 For whoever runs the PC: `serve [--workers 3]` starts the service (one at a time; it runs until stopped), `stop` ends it after the running tests. Jobs sent while it is down wait for it. Restart it after a change of the library's code. Data built again it notices by itself: the workers start anew once the files have stopped changing. A worker with nothing to do ends after a minute when memory is too short for a job, except the last one. `worker.log` in the lab's folder says why a worker failed.
 
@@ -172,7 +177,7 @@ The first line to read is the verdict. It is information, not a decision: nothin
 
 | Verdict | Meaning |
 |---|---|
-| `clear` | the gross Sharpe is above the luck bar and the look-ahead check on the real data passed (or, with too few events near the days it compares, the one on made-up data) |
+| `clear` | the gross Sharpe is above the luck bar and the look-ahead check on the real data passed (or, with too few events near the days it compares, the one on made-up data). It does not rule out look-ahead that shows only on days far from those compared: see [The time rule](#the-time-rule) |
 | `clear on the numbers, look-ahead not ruled out` | above the bar, but the check on the real data could not judge it: it reads a table without a date of knowledge, stored arrays are out of date, or it did not finish |
 | `look-ahead check pending` | the numbers are there, the checks still run. What follows is the verdict on the numbers only: ask again with `show` |
 | `weak` | t of the P&L of 2 or more, below the luck bar |
@@ -224,7 +229,7 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 | `clean/intraday/trades/parts/YEAR/*.parquet` | order flow and auctions: `open_auction_price, open_auction_volume, close_auction_price, close_auction_volume, close_auction_share, ofi_tick, retail_oib, retail_buy_volume, retail_sell_volume, trf_volume_share, block_volume_share, odd_lot_volume_share, mean_trade_size`, some also with `_1530` or `_first30` | `known` is the session after `session_date`; `_1530`, `_first30` and the opening auction may be used on `session_date` |
 | `clean/intraday/trade_buckets/parts/YEAR/*.parquet` (from 2011), `clean/intraday/retail_prints/parts/YEAR/*.parquet` (from 2012) | the same per five minutes: `bucket` 0 is 9:30 to 9:35, -1 before the open, 78 after the close; `volume, first, high, low, last, vwap, buy_vol, sell_vol, odd_*, block_*, retail_*, trf_vol` | *no date*. By 15:30: `bucket` up to 71, on half days up to 35 |
 | `clean/intraday/quote_spreads_u2000.parquet` | quoted and effective half spreads by `bucket`: `quoted_hs_bps, eff_hs_bps, bid_depth, ask_depth` | *no date* |
-| `raw/dividends.parquet` | `ticker, declaration_date, ex_dividend_date, record_date, pay_date, cash_amount, frequency, distribution_type` (dates are texts) | `declaration_date`: usable the day after |
+| `raw/dividends.parquet` | `ticker, declaration_date, ex_dividend_date, record_date, pay_date, cash_amount, frequency, distribution_type` (dates are texts) | `declaration_date`: usable the day after. 16% of the dividends of 2012-2021 have none: leave them out, or use them from the ex-date on |
 
 ### Names
 
@@ -249,7 +254,7 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 | Table | Rows and columns | Date |
 |---|---|---|
 | `clean/sec/filings.parquet` | every filing: `cik, accn, form, items, filed, report, accepted` | `accepted` before 15:30 of the day, else the day after |
-| `clean/sec/events.parquet` | `security_id, cik, event_type, form, item, event_date, role, counterparty, detail`; types like `8k_5.02`, `offering`, `merger_communication`, `form_144`, `stake_13d` | `known`. Rows of type `ipo` carry the first trading day |
+| `clean/sec/events.parquet` | `security_id, cik, event_type, form, item, event_date, role, counterparty, detail`; types like `8k_5.02`, `offering`, `merger_communication`, `form_144`, `stake_13d` | `known`. Rows of type `ipo` carry the first trading day; about 100 of the 1,634 of type `lockup_expiry` have a `known` up to three days before their prospectus was public: use these rows from the day after `filed`, if that is later |
 | `clean/sec/events_sp500.parquet` | additions and deletions: `security_id, action, announced, effective, reason` | `known`; `trade_day` and its columns only after that day |
 | `clean/sec/events_ipos.parquet` | `security_id, first_date, kind` (IPO, spin-off ...) | `first_date` |
 | `clean/sec/merger_terms.parquet` | from 2012: `security_id, target, acquirer, consideration, cash_per_share, exchange_ratio, premium_pct, expected_close` | `known` |
@@ -283,7 +288,7 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 |---|---|---|
 | `clean/benzinga/news.parquet`, `news_tickers.parquet` | from 2009: `id, published, title, teaser, channels, tags, tickers, n_tickers, body_len`; by stock `id, security_id, n_tickers`. Texts: `news_body/YEAR.parquet` by `id` | `known`. `last_updated` is the last edit, not known then |
 | `clean/news/massive_articles.parquet`, `massive_article_tickers.parquet` | from mid-2016: `id, publisher, title, description, keywords`; by stock `security_id, sentiment` | `known` |
-| `clean/links/edges_*.parquet` | pairs of stocks `src_id, dst_id, weight, period, rank`: `customer` (supplier to customer), `tnic3` and `fic` (similar products), `tenk` (similar reports), `sic`, `own13f` (same owners), `news_bz` and `news_massive` (named together) | `known` |
+| `clean/links/edges_*.parquet` | pairs of stocks `src_id, dst_id, weight, period, rank`: `customer` (supplier to customer), `tnic3` and `fic` (similar products), `tenk` (similar reports), `sic`, `own13f` (same owners), `news_bz` and `news_massive` (named together). `fic` ends in July 2016 | `known` |
 
 ### Economy and other sources
 
@@ -291,7 +296,7 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 |---|---|---|
 | `clean/macro/vintages.parquet` | FRED series as first published and as revised: `series_id, date, value, known, known_end`. `asof` and `panel` in `veyra.macro.asof` pick the right version | `known` to `known_end`. For rows with `backfill`, `known_est` is an estimate, and the value a revised one |
 | `clean/macro/series.parquet` | the list of series: `series_id, title, theme, units, frequency` | today's list |
-| `clean/macro/cboe.parquet`, `cboe_putcall.parquet`, `surveys.parquet` | VIX and its relatives; put/call volumes; GDPNow, SPF, SCE | `known` |
+| `clean/macro/cboe.parquet`, `cboe_putcall.parquet`, `surveys.parquet` | VIX and its relatives; put/call volumes (they end on 2019-10-04); GDPNow, SPF, SCE | `known` |
 | `clean/macro/fomc.parquet`, `releases.parquet` | calendars, published ahead: `statement_date`, `minutes_released`; `release, date, time_et` | the date itself, by the hour |
 | `clean/alt/patents/weekly.parquet`, `patent_firms.parquet` | grants by stock: `patents, claims, xi_real` | `known`; `xi_*` from `xi_known`; `cites_total` is today's |
 | `clean/alt/fda/*.parquet` | `approvals`, `crls`, `recalls`, `device_510k`, `device_pma`, `faers_quarterly` | `known`; `status` and `termination_date` of recalls are today's |
@@ -300,4 +305,4 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 | `clean/alt/wikipedia/pageviews.parquet` | `security_id, date, views, views_desktop` | `known`; `known_lag2` is a day more careful |
 | `clean/alt/bea/io_links.parquet` | which industry buys from which: `supplier, customer, supplier_share, customer_share` | `known_est` |
 
-Files with `before`, `holdout` or a year after 2021 in the name, manifests and `_stage` folders are not for ideas. `raw/` holds what the clean tables are made from, mostly without a date of knowledge.
+Every table ends with 2021 for you: by the date in the last column, or else by the day a row happened or began. Files with `_before_`, `holdout` or a year after 2021 in the name, manifests and `stage` folders are refused. `raw/` holds what the clean tables are made from, mostly without a date of knowledge.

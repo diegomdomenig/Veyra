@@ -80,6 +80,14 @@ NO_MEMORY = re.compile(
 UNITS = {"bytes": 0, "KiB": 1, "MiB": 2, "GiB": 3, "TiB": 4, "PiB": 5, "EiB": 6}
 
 
+class Rebuilt(Exception):
+    """Tables changed under the look-ahead check of ``test``."""
+
+    def __init__(self, test: int, why: str):
+        super().__init__(why)
+        self.test = test
+
+
 def innocent(e: BaseException, held: float) -> bool:
     """Whether the idea did nothing wrong when ``e`` came: the database did not answer, or an
     allocation failed although the worker, which holds ``held`` GB, may have it: the PC is
@@ -195,9 +203,11 @@ class Worker:
         self.pid = os.getpid()
         self.ending = ""  # why the worker ends after this job
         freeze(vars(self.p))
-        for k, v in list(vars(self.p).items()):
-            if type(v) is list:  # ``ids`` and ``cik``
-                setattr(self.p, k, guard.Fixed(v))
+        self.lists = {k: tuple(v) for k, v in vars(self.p).items() if type(v) is list}
+        for k, v in self.lists.items():  # ``ids`` and ``cik``
+            setattr(self.p, k, guard.Fixed(v))
+        guard.keep = store.path.parent / "cache"
+        guard.sweep()
         warm = Alpha("lab_warm", "", "", "", lambda p, c: -ops.delay(c.lr, 1))
         engine.evaluate(warm, two_way=True)  # compiled loops, styles, factors, tickers
         self.keep = self.ctx.cached_keys()
@@ -208,6 +218,14 @@ class Worker:
         self.data, self.looked_at_data = None, 0.0
         guard.read_only_memos()
         self.library = guard.Library()
+
+    def unchanged(self) -> None:
+        """Refuse an idea that changed the panel's lists: ``list.sort(p.ids)`` gets past ``Fixed``.
+        They are put right again."""
+        for k, was in self.lists.items():
+            if tuple(getattr(self.p, k)) != was:
+                setattr(self.p, k, guard.Fixed(was))
+                raise guard.Refused(f"p.{k} is read-only: change a copy of it, list(p.{k})")
 
     def refresh(self) -> None:
         """Take in what the library recorded since the last look."""
@@ -235,6 +253,8 @@ class Worker:
                 time.sleep(POLL)
                 continue
             self.job(job)
+            with contextlib.suppress(guard.Refused):  # after an error, or in a check
+                self.unchanged()
             self.ctx.evict(self.keep)
             self.trim()
             if changed := self.library.changed():
@@ -277,6 +297,10 @@ class Worker:
                     self._alphas(job, alphas, code)
         except (Exception, SystemExit) as e:  # noqa: BLE001 - the file's fault, not the worker's
             why = guard.where(e, code)
+            if isinstance(e, Rebuilt):  # (and what this worker holds in memory is as old)
+                self.ending = why
+                self.store.requeue(job["id"], why, wait=True, forget=e.test)
+                return
             held = memory.private_gb(self.pid)  # (what the idea holds hangs on ``e``)
             if innocent(e, held):
                 self.ending = why
@@ -386,6 +410,7 @@ class Worker:
     def score(self, a: Alpha) -> np.ndarray:
         with guard.fence():
             raw = np.asarray(a.fn(self.p, self.ctx))
+        self.unchanged()
         if raw.shape != self.p.ret.shape:
             raise guard.Refused(f"the score has shape {raw.shape}, the panel {self.p.ret.shape}")
         if raw.dtype.kind not in "fiub":
@@ -396,6 +421,7 @@ class Worker:
         """Both look-ahead checks. A look-back beyond four years is reported, but is no
         look-ahead (decision 16)."""
         look = r["lookahead"]
+        self.same_tables(i, r)
         self.store.stage(self.pid, "look-ahead, synthetic data", a.name)
         library = not code
         run = a if library else guard.again(a, code)
@@ -415,10 +441,18 @@ class Worker:
             if self.innocent(e):
                 raise
             look["real"] = "error: " + guard.where(e, code)
+        self.same_tables(i, r)
         look.pop("stopped", None)
         r["verdict"] = answer.verdict(r)
         self.store.update_result(i, r)
         self.store.tested(job["id"], a.name, i)
+
+    def same_tables(self, i: int, r: dict) -> None:
+        """The check compares scores computed at different times: when a table was built again
+        since the first of them, it says nothing, and the idea is to be tested anew."""
+        moved = [Path(x).name for x, was in r["read"].items() if guard.stamp(x) != was]
+        if moved:
+            raise Rebuilt(i, f"built again while the idea was tested: {', '.join(moved[:3])}")
 
     def _ran(self, found: list[str]) -> list[str]:
         """What a check found; but a check that got no memory did not take place."""

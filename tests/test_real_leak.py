@@ -810,6 +810,10 @@ def test_a_leak_inside_wide_groups_shows_by_the_order():
     for g in (sic * 1e4, sic * 1e6, decile * 1e5, (decile > 7) * 1e7, np.full(1500, 1e9)):
         d = L.compare(g + x, g + y, cells)
         assert d is not None and d.rows.tolist() == [29] and d.cells > 1300
+    # one name that moves does not change those it overtakes
+    a = x.copy()
+    a[3, 7] = 1.0
+    assert L.compare(a, x, cells).cells == 1
     # what rounding does: last digits of large groups, neighbours that change places
     for g in (sic * 1e4, np.zeros(1500), 1.0 * decile):
         a = g + x * (g == 0)

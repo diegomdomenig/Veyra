@@ -1473,14 +1473,15 @@ def _reordered(a: np.ndarray, b: np.ndarray, eps: float, whole: float) -> np.nda
     """Names whose order within the row changes by more than rounding can explain. A score made
     of a wide group term and something small (industry code x 10,000 + tomorrow's return) keeps
     its distances and loses its order inside the groups. Names whose scores differ by the last
-    digits only are equal; rounding swaps neighbours, here and there: a swap counts when the
-    name moves by more than a hundredth of the row, or when one name in twenty is swapped."""
+    digits only are equal, a name that is only overtaken has not changed, and rounding swaps
+    neighbours, here and there: a swap counts when the name moves by more than a hundredth of
+    the row, or when one name in twenty is swapped."""
     n = a.size
     if n < 10 or np.array_equal(a, b):
         return np.zeros(n, dtype=bool)
     last = (32 if eps > 1e-10 else 1024) * eps
     tie = last * np.maximum(np.abs(a), max(float(np.median(np.abs(a))), whole))
-    bad = _swapped(a, b, tie) | _swapped(b, a, tie)
+    bad = (np.abs(a - b) > tie) & (_swapped(a, b, tie) | _swapped(b, a, tie))
     if np.count_nonzero(bad) >= max(5, n / 20):
         return bad
     return bad & (np.abs(rankdata(a) - rankdata(b)) > max(5, n / 100))
@@ -1517,12 +1518,12 @@ def compare(full: np.ndarray, cut: np.ndarray, cells: np.ndarray, start: int = 0
         if size < 1e-3 * whole:
             noise = 32.0 * eps * whole
         med = max(spread, 1e-6 * size)
-        both = np.flatnonzero(fa & fb)
         with np.errstate(invalid="ignore"):
             gap = np.abs(a - b)
             bad = (fa != fb) | (
                 fa & fb & (gap > np.maximum(rtol * np.maximum(np.abs(a - mid), spread), noise))
             )
+        both = np.flatnonzero(fa & fb & ~bad)
         bad[both] |= _reordered(a[both], b[both], eps, whole)
         if bad.any():
             differ += int(bad.sum())
