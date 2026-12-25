@@ -78,3 +78,34 @@ def test_the_environment_leaves_nothing_of_research_behind(monkeypatch):
 
 def test_a_folder_that_is_gone(tmp_path):
     assert F.broken(Path(tmp_path / "none")) == "its folder is missing"
+
+
+def test_the_other_builds_keep_the_tables_that_research_exchanges(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    for name in ("clean/sec/a.parquet", "clean/sec/b.parquet", "clean/sec/c.jsonl", "clean/bars/1.parquet", "raw/x", "live/y", "fix47/z"):
+        (root / "data" / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / "data" / name).write_text("old")
+    (root / "src/veyra").mkdir(parents=True)
+    (root / "src/veyra/m.py").write_text("x = 1")
+    for a in (["init", "-q"], ["add", "src"], ["-c", "user.name=t", "-c", "user.email=t", "commit", "-qm", "t"]):
+        subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
+    monkeypatch.setattr(F, "ROOT", root)
+    monkeypatch.setattr(F, "LIVE", root / "data" / "live")
+    assert "VEYRA_DATA_DIR" not in F.extras_env()
+    v = F.keep({"clean/sec/a.parquet", "clean/sec/new.parquet"})
+    assert "VEYRA_DATA_DIR" not in F.extras_env()  # not before somebody has looked at it
+    (v / "READY").touch()
+    e = F.extras_env()
+    assert e["VEYRA_DATA_DIR"] == str(v / "data") and e["PYTHONPATH"] == str(v / "src")
+    assert (v / "src/veyra/m.py").read_text() == "x = 1" and sorted(p.name for p in (v / "data").iterdir()) == ["clean", "raw"]
+    sec, kept = root / "data/clean/sec", v / "data/clean/sec"
+    for f in ("a.parquet", "b.parquet"):
+        (sec / f).rename(sec / f"{f}.old")
+        (sec / f).write_text("new")
+    with (sec / "c.jsonl").open("a") as f:
+        f.write(" and more")
+    (root / "data/clean/bars/2.parquet").write_text("tomorrow")
+    assert {p.name: p.read_text() for p in kept.iterdir()} == {"a.parquet": "old", "b.parquet": "old", "c.jsonl": "old"}
+    assert (v / "data/clean/bars/2.parquet").read_text() == "tomorrow"
+    with pytest.raises(SystemExit, match="already"):
+        F.keep(set())
