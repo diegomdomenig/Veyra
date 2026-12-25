@@ -531,9 +531,10 @@ def test_two_clients_at_once(lab, tmp_path):
 
 def test_search_notes_and_top(lab):
     t = lab.ask(REVERSAL)["tests"][0]
+    lab.ask(idea("lab_lost", "return p.never_heard_of"))
     st = lab.store
     assert t["id"] in [r["id"] for r in st.search("impatient sell", limit=99)]
-    assert any(r["name"] == "lab_bad" for r in st.search("nothing_like_this"))  # failures too
+    assert any(r["name"] == "lab_lost" for r in st.search("never_heard_of"))  # failures too
     assert st.search("zebra") == []
     st.note(t["id"], "a zebra in the winter quarter", "critic")
     assert [r["id"] for r in st.search("zebra wint")] == [t["id"]]
