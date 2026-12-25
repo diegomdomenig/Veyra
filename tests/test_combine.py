@@ -158,3 +158,16 @@ def test_alphas_that_cannot_be_traded_are_not_combined_by_default():
 
     names = READS_FUTURE | USES_CLOSE
     assert names <= set(combine.REGISTRY) and not names & set(combine.default_names())
+
+
+def test_alphas_that_know_something_too_early_are_named():
+    from veyra.research.not_tradable import NOT_POINT_IN_TIME, READS_FUTURE, not_point_in_time
+
+    diagnoses = {n for n, a in combine.REGISTRY.items() if "the edit lag is known only today" in
+                 a.description or "reads the future, not tradable" in a.description
+                 or "DIAGNOSTIC (decision 2, not tradable" in a.description}  # fmt: skip
+    assert diagnoses == READS_FUTURE
+    assert all(any(n == k or n.startswith(k + "__") for n in combine.REGISTRY)
+               for k in NOT_POINT_IN_TIME)  # fmt: skip
+    assert "volume" in not_point_in_time("dx_sp500_event_path__h21")
+    assert not_point_in_time("mom_12_1") is None

@@ -3350,7 +3350,7 @@ def _w71(p, c: Ctx, k: int = 2) -> np.ndarray:
 def _ea71(p, c: Ctx, k: int = 3, w: int = 2, reg: bool = True, jr: bool = True,
           at1530: bool = False, rv: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
     """EA71 score: RV_k (or ``rv``) on the rows of W(w) (regular reporters only when ``reg``),
-    times 0.5 + the percentile rank of JR among the scored names when ``jr`` (names without
+    times 0.5 + the percentile rank of JR among the scored members when ``jr`` (names without
     JR are dropped); NaN elsewhere and on sessions with fewer than ``MIN_LIVE`` names."""
     on = _w71(p, c, w)
     if reg:
@@ -3358,7 +3358,7 @@ def _ea71(p, c: Ctx, k: int = 3, w: int = 2, reg: bool = True, jr: bool = True,
     s = np.where(on, _rv71(c, k, at1530) if rv is None else rv, np.float32(np.nan))
     if jr:
         j = np.where(np.isfinite(s), _jr71(p, c), np.float32(np.nan))
-        s = s * (np.float32(1.0) + ops.cs_rank(j))  # 0.5 + pct, pct = rank + 0.5
+        s = s * (np.float32(1.0) + ops.cs_rank(j, c.univ))  # 0.5 + pct, pct = rank + 0.5
     s = s.astype(np.float32)
     s[(np.isfinite(s) & c.univ).sum(axis=1) < MIN_LIVE] = np.nan
     return s

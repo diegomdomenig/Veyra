@@ -388,6 +388,17 @@ def test_revision_events(monkeypatch, tmp_path):
     # over the assets of the latest period known, and of the two the latest period's
     assert dict(got[0])["q1b"] == pytest.approx(-0.25 * 20 / 5_000)
 
+    # two revisions at the cap: the later period counts, whatever the order of the rows
+    more = [("9", "net_income", 0, "NetIncomeLoss", date(y, 1, 1), date(y, 3, 31), v, "10-Q",
+             a, day)
+            for y, v1, v2 in ((2014, 9e3, 100.0), (2015, 100.0, 9e3))
+            for a, day, v in (("q1", date(2015, 5, 1), v1), ("q1b", date(2015, 6, 1), v2))]  # fmt: skip
+    capped = pl.concat([fa.filter(pl.col("item") == "assets"),
+                        pl.DataFrame(more, orient="row", schema=fa.schema)])  # fmt: skip
+    for t in (capped, capped.reverse()):
+        t.write_parquet(fp)
+        assert F.revision_events()["s"].to_list() == [pytest.approx(-0.025)]
+
 
 # --------------------------------------------------------------------------- earnings
 

@@ -259,9 +259,9 @@ def build(session: date, cwd: Path, out: IO[str], running: list) -> None:
 
 
 def extras(session: date, cwd: Path, out: IO[str], running: list, evening: bool = False) -> list[str]:
-    """Build what is not whole yet of ``EXTRAS``, with research as it is now; what a program has fetched before, it keeps.
+    """Build what is not whole yet of ``EXTRAS``, with the research of ``freeze.extras_env``; what a program has fetched before, it keeps.
     Returns what failed."""
-    failed, env = [], freeze.env(None) | ({"VEYRA_SEC_RPS": BESIDE} if ny().date() == session else {})
+    failed, env = [], freeze.extras_env() | ({"VEYRA_SEC_RPS": BESIDE} if ny().date() == session else {})
     done = whole(session)
     for name, module, _, at in EXTRAS:
         if name in done or (evening and at < EVENING):

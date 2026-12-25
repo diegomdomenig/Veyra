@@ -60,6 +60,7 @@ import polars as pl
 from veyra import config
 from veyra.research import evaluate, ops, panel, risk, stats, views
 from veyra.research.alphas import REDUNDANT_OF, REGISTRY, Alpha, Ctx, get
+from veyra.research.not_tradable import READS_FUTURE, not_point_in_time
 
 log = logging.getLogger(__name__)
 
@@ -1283,8 +1284,13 @@ def report(window: str = "ex", v: str | None = None, all_panels: bool = False) -
         default = [n.removesuffix(sfx) for n in names]
         L += _comparison(all_summ, window, default, v, "default", v, swap=True)
 
-    # combinations: one representative per redundant cluster
-    names = [n for n in names if n.removesuffix(sfx) not in REDUNDANT_OF]
+    early = {n: why for n in names if (why := not_point_in_time(n.removesuffix(sfx)))}
+    if early:
+        L += ["", "## Not point in time", ""]
+        L += [f"- `{n}`: {why}." for n, why in sorted(early.items())]
+
+    # combinations: one representative per redundant cluster, nothing that reads the future
+    names = [n for n in names if n.removesuffix(sfx) not in {*REDUNDANT_OF, *READS_FUTURE}]
     keep = [i for i, n in enumerate(gross.select(pl.exclude("date")).columns) if n in names]
     G, N = G[:, keep], N[:, keep]
     pos = [n for n in names if summ.filter(pl.col("alpha") == n)["ic_t_nw"][0] > 2]

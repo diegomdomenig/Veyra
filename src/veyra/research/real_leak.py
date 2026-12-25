@@ -121,7 +121,8 @@ class Rule:
     - ``accepted``: ``filings.parquet`` itself, by the same rule;
     - ``via``: rows without a date whose ``col`` is among the rows of ``parent`` known at c;
     - ``vintage``: ``known``, or for backfilled rows ``known_est``; an end after c is unknown;
-    - ``bars``: a daily bar per ``col`` session: through c, and c's own bar moved at 15:30;
+    - ``bars``: a daily bar per ``col`` session: through c, and c's own bar moved at 15:30; of
+      later ones only a dividend that was declared by c;
     - ``session``: intraday sums per ``col`` session: the same, by column name;
     - ``static``: not cut (``why`` says what it is).
 
@@ -695,8 +696,11 @@ class World:
                 pl.when(mr <= d).then(mr).alias("minutes_released"),
             )
         elif k in ("bars", "session"):
+            later = lf
             lf = lf.filter(pl.col(r.col) <= d)
             lf = lf.with_columns(self._moved_columns(schema, r))
+            if k == "bars" and {"security_id", "ticker", "dividend"} <= set(schema.names()):
+                lf = pl.concat([lf, self._declared(later, schema, r.col)])
         elif k != "static":
             raise ValueError(f"unknown rule {k!r} for {rel}")
         if self.drop_edited and rel in EDITED and r.edited[0] in schema.names():
@@ -715,6 +719,26 @@ class World:
         if "active" in schema.names() and "last_date" in r.clip:
             out.append((pl.col("active") | (pl.col("last_date") > d)).alias("active"))
         return lf.with_columns(out) if out else lf
+
+    def _declared(self, lf: pl.LazyFrame, schema, day: str) -> pl.LazyFrame:
+        """The bars after c on which a stock goes ex a dividend declared by c: the company named
+        the day and the amount (an alpha reads them from the bars). Nothing else of these rows."""
+        f = config.DATA_DIR / "raw" / "dividends.parquet"
+        if not f.exists():
+            return lf.filter(False)
+        s = self.day.isoformat()
+        ex = pl.col("ex_dividend_date")
+        known = (
+            _SCAN(f).filter((pl.col("declaration_date") <= s) & (ex > s))
+            .select("ticker", ex.str.to_date(strict=False).alias(day)).unique()
+        )  # fmt: skip
+        keep = (day, "security_id", "ticker", "dividend")
+        return (
+            lf.filter((pl.col(day) > self.day) & (pl.col("dividend") > 0))
+            .join(known, on=["ticker", day], how="semi", maintain_order="left")
+            .select(pl.col(n) if n in keep else pl.lit(None, dtype=t).alias(n)
+                    for n, t in schema.items())
+        )  # fmt: skip
 
     def _unedited(self, schema, r: Rule) -> list[pl.Expr]:
         """The time of the last edit: one after c lies in the future: the day after."""
