@@ -37,7 +37,7 @@ from veyra.research.alphas import REGISTRY, get
 log = logging.getLogger(__name__)
 
 VERSION = 2  # bump to check every alpha again (the checker has learnt something)
-START_GB, WAIT_GB, STOP_GB = 10.0, 5.0, 4.0
+START_GB, WAIT_GB, STOP_GB = 9.0, 4.2, 3.2
 MAX_WAIT = 3600.0  # seconds an alpha waits for memory before it is tried all the same
 
 PASS, FUTURE_MEMBERS = "pass", "future members"

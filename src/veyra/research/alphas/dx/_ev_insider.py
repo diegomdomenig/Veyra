@@ -262,30 +262,32 @@ def opportunistic_trades(years: int = 3) -> pl.DataFrame:
     signed value ``sv``, with the owner's class for the calendar year Y of the trade, from
     their trades in Y-1 .. Y-``years``: ``routine`` (traded in one same calendar month in
     each of those years), ``opportunistic`` (traded in each of those years, never in one
-    common month), else unclassified (dropped). Rows: issuer_cik, owner_cik, known,
+    common month), else unclassified (dropped). The class counts the past trades whose forms
+    were public by the filing's own ``known``: a form filed years late changes no class before
+    it. Rows: issuer_cik, owner_cik, known,
     trans_date, sv, indirect (any line held indirectly), security_id."""
     t = lines(("P", "S"))
     sgn = pl.when(pl.col("code") == "P").then(1.0).otherwise(-1.0)
     t = t.with_columns((sgn * pl.col("value")).alias("sv"),
                        pl.col("trans_date").dt.year().alias("y"),
                        pl.col("trans_date").dt.month().alias("m"))  # fmt: skip
-    om = t.select("owner_cik", "y", "m").unique()
-    oy = om.select("owner_cik", "y").unique()
-    # owner traded in each of Y-1..Y-years
-    cand = oy.with_columns((pl.col("y") + 1).alias("Y")).select("owner_cik", "Y")
-    for k in range(2, years + 1):
-        cand = cand.join(oy.with_columns((pl.col("y") + k).alias("Y")).select("owner_cik", "Y"),
-                         on=["owner_cik", "Y"], how="semi")  # fmt: skip
-    cand = cand.unique()
-    # routine: a month present in each of the years
-    mm = om.with_columns((pl.col("y") + 1).alias("Y")).select("owner_cik", "Y", "m")
-    for k in range(2, years + 1):
-        mm = mm.join(om.with_columns((pl.col("y") + k).alias("Y")).select("owner_cik", "Y", "m"),
-                     on=["owner_cik", "Y", "m"], how="semi")  # fmt: skip
-    routine = mm.select("owner_cik", "Y").unique().with_columns(pl.lit(True).alias("routine"))
-    cls = cand.join(routine, on=["owner_cik", "Y"], how="left").with_columns(
-        pl.col("routine").fill_null(False)
-    )
+    om = t.group_by("owner_cik", "y", "m").agg(pl.col("known").min())
+    oy = om.group_by("owner_cik", "y").agg(pl.col("known").min())
+
+    def each_year(d: pl.DataFrame, keys: list[str], name: str) -> pl.DataFrame:
+        """Keys present in each of Y-1..Y-years; ``name``: when the last of them was public."""
+        out = d.select(*keys, (pl.col("y") + 1).alias("Y"), pl.col("known").alias(name))
+        for k in range(2, years + 1):
+            more = d.select(*keys, (pl.col("y") + k).alias("Y"), pl.col("known").alias("_k"))
+            out = out.join(more, on=[*keys, "Y"], how="inner").select(
+                *keys, "Y", pl.max_horizontal(name, "_k").alias(name)
+            )
+        return out
+
+    active = each_year(oy, ["owner_cik"], "k_active")
+    routine = each_year(om, ["owner_cik", "m"], "k_routine")
+    routine = routine.group_by("owner_cik", "Y").agg(pl.col("k_routine").min())
+    cls = active.join(routine, on=["owner_cik", "Y"], how="left")
     g = t.group_by("accn", "issuer_cik", "owner_cik").agg(
         pl.col("known").first(),
         pl.col("trans_date").max(),
@@ -296,8 +298,9 @@ def opportunistic_trades(years: int = 3) -> pl.DataFrame:
     g = g.with_columns(pl.col("trans_date").dt.year().alias("Y")).join(
         cls, on=["owner_cik", "Y"], how="inner"
     )
-    g = g.filter(~pl.col("routine"))
-    return E.with_security(g, "issuer_cik")
+    is_routine = (pl.col("k_routine") <= pl.col("known")).fill_null(False)
+    g = g.filter((pl.col("k_active") <= pl.col("known")) & ~is_routine)
+    return E.with_security(g.drop("k_active", "k_routine"), "issuer_cik")
 
 
 def indirect_trades() -> pl.DataFrame:

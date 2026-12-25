@@ -106,13 +106,14 @@ def _qroll(col: str, stat: str, q: int, min_samples: int, current: bool) -> pl.E
 
 
 def _ca1_frame(q: int) -> pl.DataFrame:
-    w = D.wide(["cfo_q", "buyback_q"]).filter(pl.col("cfo_q").is_not_null())
-    w = w.with_columns(pl.col("buyback_q").fill_null(0.0).clip(0, None).alias("bb"))
+    w = D.in_order(D.wide(["cfo_q", "buyback_q"]), "cfo_q__av")
+    bb = D.public_by("buyback_q", "cfo_q__av")
+    w = w.with_columns(bb.fill_null(0.0).clip(0, None).alias("bb"))
     w = w.with_columns((pl.col("bb") > 0).cast(pl.Float64).alias("_any"))
     w = w.with_columns(_qroll("_any", "mean", q, max(q // 2, 3), current=False).alias("freq"))
     return w.with_columns(
         (pl.col("bb") * (1.0 - pl.col("freq"))).alias("x"),
-        pl.max_horizontal("cfo_q__av", "buyback_q__av").alias("avail"),
+        pl.col("cfo_q__av").alias("avail"),
     )
 
 
@@ -177,6 +178,7 @@ def org_stock(ends: np.ndarray, sga: np.ndarray, d: int, n_q: int = ORG_Q,
 
 def _org_frame(d: int) -> pl.DataFrame:
     w = D.wide(["sga_q", "assets"]).filter(pl.col("sga_q").is_not_null() & (pl.col("sga_q") > 0))
+    w = D.in_order(w, "sga_q__av")
     out = []
     for _, part in w.group_by(["cik"], maintain_order=True):
         oc = org_stock(part["end"].to_numpy(), part["sga_q"].to_numpy().astype(np.float64), d)
@@ -216,7 +218,9 @@ def _fn5_frame() -> pl.DataFrame:
     )
     return w.with_columns(
         pl.when(pl.col("assets__l") > 0).then(x).otherwise(None).alias("x"),
-        D.max_avail("dta_valuation_allowance__av", "dta_valuation_allowance__av__l").alias("avail"),
+        D.max_avail(
+            "dta_valuation_allowance__av", "dta_valuation_allowance__av__l", "assets__av__l"
+        ).alias("avail"),
     )
 
 
@@ -240,11 +244,17 @@ D.register(
 
 def _fn6_frame(q: int) -> pl.DataFrame:
     w = D.wide(["inv_raw", "inv_wip", "inv_fg", "cogs_ttm"]).filter(pl.col("inv_fg").is_not_null())
+    # known with the finished goods and the first of the two parts; a later part counts as 0
+    first = pl.min_horizontal("inv_raw__av", "inv_wip__av")
     w = w.with_columns(
-        (pl.col("inv_raw").fill_null(0.0) + pl.col("inv_wip").fill_null(0.0)).alias("rw"),
-        pl.when(pl.col("inv_raw").is_null() & pl.col("inv_wip").is_null()).then(None)
-        .otherwise(pl.max_horizontal("inv_raw__av", "inv_wip__av", "inv_fg__av")).alias("rw__av"),
-    )  # fmt: skip
+        pl.when(first.is_not_null()).then(pl.max_horizontal(first, "inv_fg__av")).alias("rw__av")
+    )
+    raw, wip = D.public_by("inv_raw", "rw__av"), D.public_by("inv_wip", "rw__av")
+    w = w.with_columns(
+        pl.when(pl.col("rw__av").is_not_null())
+        .then(raw.fill_null(0.0) + wip.fill_null(0.0))
+        .alias("rw")
+    )
     w = w.rename({"inv_fg": "fg", "inv_fg__av": "fg__av"})
     w = D.lag_join(w, ["rw", "fg"], q)
     x = ((pl.col("rw") - pl.col("rw__l")) - (pl.col("fg") - pl.col("fg__l"))) / pl.col("cogs_ttm")
@@ -357,9 +367,10 @@ D.register(
 
 def _fn13_frame(q: int) -> pl.DataFrame:
     w = D.wide(["op_income_ttm", "assets", "current_liabilities", "cash"])
+    w = w.with_columns(D.max_avail("assets__av", "current_liabilities__av").alias("ic__av"))
+    cash = D.public_by("cash", "ic__av").fill_null(0.0)
     w = w.with_columns(
-        (pl.col("assets") - pl.col("current_liabilities") - pl.col("cash").fill_null(0.0)).alias("ic"),
-        D.max_avail("assets__av", "current_liabilities__av").alias("ic__av"),
+        (pl.col("assets") - pl.col("current_liabilities") - cash).alias("ic"),
         pl.col("op_income_ttm").alias("oi"), pl.col("op_income_ttm__av").alias("oi__av"),
     )  # fmt: skip
     w = D.lag_join(w, ["ic", "oi"], q)
@@ -475,8 +486,9 @@ D.register(
 
 
 def _ca14_frame(q: int) -> pl.DataFrame:
-    w = D.wide(["cfo_q", "option_proceeds_q"]).filter(pl.col("cfo_q").is_not_null())
-    w = w.with_columns(pl.col("option_proceeds_q").fill_null(0.0).clip(0, None).alias("op"))
+    w = D.in_order(D.wide(["cfo_q", "option_proceeds_q"]), "cfo_q__av")
+    op = D.public_by("option_proceeds_q", "cfo_q__av")
+    w = w.with_columns(op.fill_null(0.0).clip(0, None).alias("op"))
     mp = max(q // 2, 4)
     w = w.with_columns(
         _qroll("op", "mean", q, mp, current=False).alias("mu"),
@@ -488,7 +500,7 @@ def _ca14_frame(q: int) -> pl.DataFrame:
         .otherwise(None)
         .clip(-5, 5)
         .alias("x"),
-        pl.max_horizontal("cfo_q__av", "option_proceeds_q__av").alias("avail"),
+        pl.col("cfo_q__av").alias("avail"),
     )
 
 
@@ -538,19 +550,23 @@ def _fn8_frame(q: int) -> pl.DataFrame:
     w = D.lag_join(w, ["ar", "wr"], q)
     d_ar = pl.col("ar") - pl.col("ar__l")
     d_wr = pl.col("wr") - pl.col("wr__l")
-    x = (
-        pl.when(d_ar.is_not_null() & d_wr.is_not_null())
-        .then(d_ar + d_wr)
-        .otherwise(pl.coalesce(d_ar, d_wr))
+    w = w.with_columns(
+        d_ar.alias("d_ar"), D.max_avail("ar__av", "ar__av__l").alias("d_ar__av"),
+        d_wr.alias("d_wr"), D.max_avail("wr__av", "wr__av__l").alias("d_wr__av"),
+    )  # fmt: skip
+    # the quarter as first published: a ratio that came later than the other is left out
+    w = w.with_columns(
+        pl.min_horizontal(
+            *[pl.when(pl.col(c).is_not_null()).then(pl.col(f"{c}__av")) for c in ("d_ar", "d_wr")]
+        ).alias("avail")
     )
-    av = (
-        pl.when(d_ar.is_not_null() & d_wr.is_not_null())
-        .then(pl.max_horizontal("ar__av", "ar__av__l", "wr__av", "wr__av__l"))
-        .when(d_ar.is_not_null())
-        .then(pl.max_horizontal("ar__av", "ar__av__l"))
-        .otherwise(pl.max_horizontal("wr__av", "wr__av__l"))
+    a, b = D.public_by("d_ar", "avail"), D.public_by("d_wr", "avail")
+    return w.with_columns(
+        pl.when(a.is_not_null() & b.is_not_null())
+        .then(a + b)
+        .otherwise(pl.coalesce(a, b))
+        .alias("x")
     )
-    return w.with_columns(x.alias("x"), av.alias("avail"))
 
 
 def reserve_release(p, c, q: int) -> np.ndarray:
@@ -565,6 +581,7 @@ def _gm_vol_frame(q: int) -> pl.DataFrame:
         .alias("gm"),
         D.max_avail("gross_profit_q__av", "revenue_q__av").alias("avail"),
     )
+    w = D.in_order(w, "avail")
     return w.with_columns(_qroll("gm", "std", q, max(q // 2, 4), current=True).alias("x"))
 
 

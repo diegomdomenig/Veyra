@@ -47,13 +47,19 @@ def _sic_ok(c) -> np.ndarray:
 
 def _def_rev_frame(q: int) -> pl.DataFrame:
     w = D.wide(["deferred_rev_cur", "deferred_rev_noncur", "deferred_rev", "revenue_ttm"])
+    # the quarter as first published: a part that came later counts as missing
+    split = pl.col("deferred_rev_cur").is_not_null() & (
+        pl.col("deferred_rev").is_null()
+        | (pl.col("deferred_rev_cur__av") <= pl.col("deferred_rev__av"))
+    )
+    noncur = D.public_by("deferred_rev_noncur", "deferred_rev_cur__av")
     w = w.with_columns(
-        pl.when(pl.col("deferred_rev_cur").is_not_null())
-        .then(pl.col("deferred_rev_cur") + pl.col("deferred_rev_noncur").fill_null(0.0))
+        pl.when(split)
+        .then(pl.col("deferred_rev_cur") + noncur.fill_null(0.0))
         .otherwise(pl.col("deferred_rev"))
         .alias("dr"),
-        pl.when(pl.col("deferred_rev_cur").is_not_null())
-        .then(pl.max_horizontal("deferred_rev_cur__av", "deferred_rev_noncur__av"))
+        pl.when(split)
+        .then(pl.col("deferred_rev_cur__av"))
         .otherwise(pl.col("deferred_rev__av"))
         .alias("dr__av"),
     )

@@ -18,15 +18,18 @@ from veyra.research.alphas.dx import _ev_common as E
 MAX_AGE = 252  # sessions a firm's latest measure stays live without a newer filing
 
 
-def pct_rank(x: np.ndarray) -> np.ndarray:
-    """Cross-sectional percentile rank (0..1) per row over finite values; NaN elsewhere."""
+def pct_rank(x: np.ndarray, among: np.ndarray | None = None) -> np.ndarray:
+    """Cross-sectional percentile (0..1) per row of every finite value, among the finite values
+    of ``among`` (the members of the day; default all): the later members are on the panel too
+    and count for nobody's rank. Ties share their middle rank; NaN elsewhere."""
     out = np.full(x.shape, np.nan)
     for t in range(x.shape[0]):
         ok = np.isfinite(x[t])
-        n = int(ok.sum())
-        if n >= 2:
-            r = np.argsort(np.argsort(x[t, ok], kind="stable"), kind="stable")
-            out[t, ok] = r / (n - 1)
+        ref = np.sort(x[t, ok if among is None else ok & among[t]])
+        if ref.size >= 2:
+            v = x[t, ok]
+            r = np.searchsorted(ref, v, "left") + np.searchsorted(ref, v, "right") - 1
+            out[t, ok] = np.clip(r / 2.0 / (ref.size - 1), 0.0, 1.0)
     return out
 
 
@@ -51,7 +54,8 @@ def _fb6_raw(p, k: int) -> np.ndarray:
     live = np.isfinite(p.ret)
     lt = np.where(live, lt, np.nan)
     bf = np.where(live, bf, np.nan)
-    return 0.5 - 0.5 * (pct_rank(lt) + pct_rank(bf))
+    m = np.asarray(p.member)
+    return 0.5 - 0.5 * (pct_rank(lt, m) + pct_rank(bf, m))
 
 
 def _fb6(p, c, k):
