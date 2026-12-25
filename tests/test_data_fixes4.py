@@ -247,6 +247,15 @@ def test_the_oldest_name_of_an_old_line_leads_back_to_the_first_session():
     assert m.match("Apple Valley Unified School District", D(2004, 3, 17)) is None
 
 
+def test_an_alias_goes_to_the_line_that_has_the_ticker_on_the_day():
+    lo, hi = _LIFE
+    m = _gov(
+        [("OLD", "Ingersoll Rand Plc", lo, D(2020, 2, 28), "edgar", D(1995, 1, 1), lo)],
+        [("OLD", "IR", lo, D(2020, 2, 28)), ("GDI", "IR", D(2020, 3, 2), hi)],
+    )  # fmt: skip
+    assert m.match("Trane U.S. Inc.", D(2020, 2, 20)).security_id == "OLD"
+
+
 def test_no_match_more_than_a_year_from_the_trading_life():
     ix = pl.DataFrame({
         "security_id": ["X"], "key": ["NOVEX WIDGETS"], "first": [D(2006, 1, 2)],

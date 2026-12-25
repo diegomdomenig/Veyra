@@ -534,17 +534,14 @@ class NameMatcher:
     # ---- lookups
 
     def _resolve_ticker(self, ticker: str, on: date) -> str | None:
+        """The line with the ticker on the day, else one within three months of it."""
         k = (ticker, on)
         if k not in self._ticker_cache:
             slack = timedelta(days=SLACK_DAYS // 4)
-            self._ticker_cache[k] = next(
-                (
-                    sid
-                    for sid, a, b in self._segments.get(ticker, [])
-                    if a <= on + slack and b >= on - slack
-                ),
-                None,
-            )
+            rows = self._segments.get(ticker, [])
+            held = [sid for sid, a, b in rows if a <= on <= b]
+            near = [sid for sid, a, b in rows if a <= on + slack and b >= on - slack]
+            self._ticker_cache[k] = next(iter(held + near), None)
         return self._ticker_cache[k]
 
     def _candidates(
