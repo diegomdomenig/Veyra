@@ -2948,7 +2948,7 @@ def _ow73_camps(p, c: Ctx) -> dict[str, np.ndarray]:
     CIK, else the security id), ``k`` (row of ``known``), ``c126`` = AR(k, k + 126) (NaN if the
     window runs past the panel or holds no return), ``c2`` = ar[k] + ar[k + 1] (clout), ``d126``
     = AR(k + 1, k + 126) (the drift after the filing day). One row per (filer, accession), the
-    first panel security of the filing."""
+    first security of the filing that was in the universe at ``k``."""
     key = ("camps", LAST_KNOWN)
     hit = _OW73_MEMO.get(key)
     if hit is not None and hit[0] is p:
@@ -2973,16 +2973,17 @@ def _ow73_camps(p, c: Ctx) -> dict[str, np.ndarray]:
     s = s.with_columns(
         pl.col("security_id").replace_strict(pos, default=-1, return_dtype=pl.Int64).alias("col")
     ).filter(pl.col("col") >= 0)
+    dates = p.dates.astype("datetime64[D]")
+    T = len(dates)
+    k = np.searchsorted(dates, s["known"].to_numpy().astype("datetime64[D]"), "left")
+    # members at k only: another column is in the panel because it joined the universe later
+    mem = (k < T) & p.member[np.minimum(k, T - 1), s["col"].to_numpy()]
+    s = s.with_columns(pl.Series("k", k)).filter(pl.Series(mem, dtype=pl.Boolean))
     s = s.sort("known", "accn", "security_id").unique(["filer_cik", "accn"], keep="first")
     s = s.sort("known", "accn", "security_id")
-    dates = p.dates.astype("datetime64[D]")
-    k = np.searchsorted(dates, s["known"].to_numpy().astype("datetime64[D]"), "left")
-    col = s["col"].to_numpy()
-    T = len(dates)
-    keep = k < T
-    k, col = k[keep], col[keep]
-    filer = s["filer_cik"].to_numpy()[keep]
-    subj = s.select(pl.coalesce("subject_cik", "security_id")).to_series().to_numpy()[keep]
+    k, col = s["k"].to_numpy(), s["col"].to_numpy()
+    filer = s["filer_cik"].to_numpy()
+    subj = s.select(pl.coalesce("subject_cik", "security_id")).to_series().to_numpy()
     ar = _ow73_ar(p, c)
     c126 = np.full(len(k), np.nan)
     c2 = np.full(len(k), np.nan)

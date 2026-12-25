@@ -3403,7 +3403,8 @@ def _nw73(c: Ctx, *, st: str = "st", zmin: float = 0.75, zmax: float | None = No
     ``_nw73_day(c, st)`` defined), scored from row k+1 with DECAY(., k+1, H). ``form``: "mult"
     x = -z sv (catalogue), "none" x = -z on the same events (matched control), "hi" -z on events
     with sv >= ``hi`` only, "lo" +z on events with sv <= ``lo`` only (fresh news continues),
-    "spread" both of those in one book, "cen" -z (sv - the median sv of the session's events).
+    "spread" both of those in one book, "cen" -z (sv - the median sv of the session's events
+    on universe members).
     ``small``: size half at the close of k (row k+1's rule)."""
     import warnings
 
@@ -3432,7 +3433,7 @@ def _nw73(c: Ctx, *, st: str = "st", zmin: float = 0.75, zmax: float | None = No
     else:  # "cen"
         with np.errstate(all="ignore"), warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            med = np.nanmedian(np.where(m, sv, np.nan), axis=1, keepdims=True)
+            med = np.nanmedian(np.where(m & c.univ, sv, np.nan), axis=1, keepdims=True)
         v = -z * (sv - med)
     return _min_live(c, _events(np.asarray(v, dtype=np.float32), m, H, 1, "decay"))
 
