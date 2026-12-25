@@ -541,3 +541,21 @@ def test_no_alpha_multiplies_an_hour_of_8_bits():
     src = Path(__file__).parents[1] / "src" / "veyra"
     bad = re.compile(r"dt\.(hour|minute|second|month|day)\(\)\s*\*")
     assert [f.name for f in src.rglob("*.py") if bad.search(f.read_text(encoding="utf-8"))] == []
+
+
+def test_a_broker_is_not_judged_on_stocks_that_join_later():
+    """AN57: the panel holds a stock's column because it joins the universe one day."""
+    from veyra.research.alphas.r2 import analyst_actions as A
+
+    p = _panel(T=120, N=2)
+    p.member[:60, 1] = False
+    k = np.arange(5, 95)
+    it = pl.DataFrame({"broker": ["b"] * 90, "k": k, "col": k % 2, "cc": k % 2, "a": [1] * 90},
+                      schema_overrides={"k": pl.Int64, "a": pl.Int8})  # fmt: skip
+    c = SimpleNamespace(p=p, _cache={"r2an_it": it, "r2an_ar": None})
+    c.get = lambda name, f: np.full((120, 2), 0.01, np.float32)
+    y = A._g8_rc_events(c, h=5)["y"].to_numpy()
+    counted = p.member[k, k % 2]
+    assert np.isfinite(y).tolist() == counted.tolist() and not counted.all()
+    n = np.array([(counted & (k < t)).sum() for t in range(120)])
+    np.testing.assert_array_equal(A._g8_elig(c, W=200)[:, 0], n >= 30)

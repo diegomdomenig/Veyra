@@ -2610,6 +2610,9 @@ _reg52(
 # - Eligibility (``_g8_elig``): broker b is eligible at row t when at least 30 of its
 #   deduplicated items have k in t-504 .. t-1 (all known before the decision of t). Parse-noise
 #   keys never reach it.
+# - Both the eligibility and the statistics count only items on securities that were in the
+#   universe at k: the panel's other columns are there because they joined it later, which no
+#   one knew at k.
 # - Statistics (``_g8_stat``): every event has a known row ``k``, a value ``y`` and a
 #   realisation row ``r``: the first row whose 15:30 decision may use y (y's last input is the
 #   close of session r-1). It enters its broker's running sums at row r and leaves at row
@@ -2646,13 +2649,15 @@ def _g8_it(c: Ctx):
 
 def _g8_elig(c: Ctx, W: int = _G8_ELIG_W, nmin: int = _G8_ELIG_N) -> np.ndarray:
     """(T, B) bool: broker b is eligible at row t (at least ``nmin`` of its deduplicated items
-    have k in t-W .. t-1). Cached in the context."""
+    on universe members have k in t-W .. t-1). Cached in the context."""
     key = f"r2an_g8_elig_{W}_{nmin}"
     if key not in c._cache:
         it, keys = _g8_it(c)
         T = c.p.T
         k = it["k"].to_numpy().astype(np.int64)
         b = it["bc"].to_numpy().astype(np.int64)
+        mem = c.p.member[k, it["col"].to_numpy().astype(np.int64)]
+        k, b = k[mem], b[mem]
         d = np.zeros((T + 1, len(keys)), dtype=np.int32)
         np.add.at(d, (np.minimum(k + 1, T), b), 1)
         np.add.at(d, (np.minimum(k + W + 1, T), b), -1)
@@ -2689,7 +2694,7 @@ def _g8_rc_events(c: Ctx, h: int = 21, imp: bool = False, yf: str = "car"):
     counts 0), r = k + h + 1; impact (``imp`` True, IM_rc): y = a * ar[k], r = k + 1. ``yf``
     "vol": y / (sigma[k] * sqrt(h)) (sigma[k]: G3, std of ar over k-63 .. k-1; impact: y /
     sigma[k]), events without sigma dropped; "hit": sign(y). y is NaN when the window runs past
-    the panel."""
+    the panel or the security was not in the universe at k."""
     import polars as pl
 
     key = f"r2an_g8_rc_{'im' if imp else h}_{yf}"
@@ -2718,6 +2723,7 @@ def _g8_rc_events(c: Ctx, h: int = 21, imp: bool = False, yf: str = "car"):
         y = np.sign(y)
     elif yf != "car":
         raise ValueError(yf)
+    y = np.where(c.p.member[k, j], y, np.nan)
     out = ev.with_columns(pl.Series("y", y), pl.Series("r", r))
     c._cache[key] = out
     return out
