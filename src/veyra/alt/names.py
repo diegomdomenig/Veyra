@@ -521,13 +521,22 @@ class NameMatcher:
         return None
 
     def match_many(self, names: list[str | None], dates: list[date]) -> list[Match | None]:
-        cache: dict[tuple[str, int], Match | None] = {}
-        out = []
+        """``match`` for each pair. A name is matched on the first and the last day of a block of
+        30 days; when both agree the block has one answer, else every day is matched itself, so
+        the result does not depend on the order of the rows."""
+        cache: dict[tuple[str, int], tuple[bool, Match | None]] = {}
+        out: list[Match | None] = []
         for n, d in zip(names, dates, strict=True):
-            k = (n.upper(), d.toordinal() // 30) if n else ("", 0)
-            if k not in cache:
-                cache[k] = self.match(n, d) if n else None
-            out.append(cache[k])
+            if not n:
+                out.append(None)
+                continue
+            name, block = n.upper(), d.toordinal() // 30
+            if (name, block) not in cache:
+                a = self.match(n, date.fromordinal(max(block * 30, 1)))
+                b = self.match(n, date.fromordinal(block * 30 + 29))
+                cache[name, block] = (a == b, a)
+            one, m = cache[name, block]
+            out.append(m if one else self.match(n, d))
         return out
 
     def frame(self, df: pl.DataFrame, name_col: str, date_col: str) -> pl.DataFrame:

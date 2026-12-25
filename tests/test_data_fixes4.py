@@ -1,6 +1,6 @@
 """The faults of the 2026-12-21 code review, fixed on 2026-12-22."""
 
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import numpy as np
@@ -102,6 +102,20 @@ def test_an_open_cik_row_does_not_keep_a_dead_companys_name_alive():
     a, b = date(2007, 6, 26), date(2008, 5, 1)  # a hand-over inside the life stays as it is
     assert names._cik_window(a, date(2099, 12, 31), s, e) == (a, e)
     assert names._cik_window(date(2000, 1, 1), b, s, e) == (s, b)
+
+
+def test_a_match_does_not_depend_on_the_order_of_the_rows():
+    # the name changes hands on 2015-03-11, inside a 30-day block
+    m = _matcher([("OLD", "NOVEX"), ("NEW", "NOVEX")])
+    rows = m._by_key["NOVEX"]
+    m._by_key["NOVEX"] = [(s, *((date(2010, 1, 1), date(2015, 3, 10)) if s == "OLD" else
+                                (date(2015, 3, 11), date(2020, 1, 1))), c, q)
+                          for s, _, _, c, q in rows]  # fmt: skip
+    days = [date(2015, 3, 1) + timedelta(days=i) for i in range(31)]
+    fwd = m.match_many(["Novex Inc"] * 31, days)
+    back = m.match_many(["Novex Inc"] * 31, days[::-1])[::-1]
+    assert fwd == back
+    assert [x.security_id for x in fwd] == ["OLD"] * 10 + ["NEW"] * 21
 
 
 def test_a_common_word_alone_does_not_name_a_company():
