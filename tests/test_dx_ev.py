@@ -454,6 +454,37 @@ def test_nongaap_dated_at_later_of_release_and_gaap(monkeypatch):
     assert ev["gap"][1] == pytest.approx(0.0)
 
 
+def test_directions_that_cancel_out_sum_to_zero_in_any_order(monkeypatch):
+    from veyra.research.alphas.dx import _ev_news as N
+
+    p = _panel(T=80, N=1, start="2015-01-05")
+    day = p.dates[10].astype("datetime64[D]").astype(object)
+    d = pl.DataFrame({"security_id": [p.ids[0]] * 4, "known": [day] * 4, "mat": [2.0] * 4,
+                      "dir": [0.1, 0.7, -0.6, -0.2]})  # fmt: skip
+    assert sum(d["dir"]) != 0  # a residue of 1e-17 or so
+    for seed in range(8):
+        rows = d.sample(fraction=1.0, shuffle=True, seed=seed)
+        monkeypatch.setattr(N, "jev", lambda rows=rows: rows)
+        assert N.materiality_panels(p)[1][10, 0] == 0
+
+
+def test_accel_places_the_latest_of_the_quarters_known_at_once(monkeypatch):
+    """Late 10-Qs filed together: the last quarter's figure is the one placed, every time."""
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    p = _panel(T=80, N=1, start="2015-01-05")
+    ds = p.dates.astype("datetime64[D]").astype(object)
+    ends = [date(2013 + i // 4, *[(3, 31), (6, 30), (9, 30), (12, 31)][i % 4]) for i in range(8)]
+    fund = pl.DataFrame({"cik": ["9"] * 8, "end": ends, "avail": [ds[20]] * 8,
+                         "value": [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]})  # fmt: skip
+    monkeypatch.setattr(R, "fund", lambda item: fund)
+    monkeypatch.setattr(R.E, "with_security",
+                        lambda d, _: d.with_columns(pl.lit(p.ids[0]).alias("security_id")))  # fmt: skip
+    mcap = np.full((p.T, p.N), 1000.0)
+    got = [R.accel_panel(p, mcap)[20, 0] for _ in range(12)]
+    assert got == [pytest.approx(((128 - 8) - (64 - 4)) / 1000)] * 12
+
+
 def test_nongaap_mean_does_not_depend_on_the_order_of_the_releases(monkeypatch):
     """Two releases of one day, both known with the 10-Q: the same one is placed every time."""
     from veyra.research.alphas.dx import _ev_earn as R

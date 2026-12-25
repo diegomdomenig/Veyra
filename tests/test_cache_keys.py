@@ -183,6 +183,16 @@ def test_rx_cache_dir_follows_identity_and_13f_tables(tmp_path, monkeypatch):
     assert rx.cache_dir("rx_own", "veyra.research.alphas.rx._sim_build").name != d.name
 
 
+@pytest.mark.parametrize("name", ["_comp_build", "_supply_build"])
+def test_rx_builder_run_as_a_script_writes_the_folder_the_alphas_read(name):
+    import importlib
+    import runpy
+
+    mod = f"veyra.research.alphas.rx.{name}"
+    run = runpy.run_module(mod, run_name="not_the_module")  # as ``python -m``, without its main
+    assert run["OUT"] == importlib.import_module(mod).OUT
+
+
 # --------------------------------------------------------------------------- ix
 
 

@@ -387,7 +387,8 @@ def concord_panel(p) -> np.ndarray:
 
 def accel_panel(p, mcap: np.ndarray) -> np.ndarray:
     """EA5: (T, N) NaN except where a quarter's net income becomes available: [(NI_q -
-    NI_q-4) - (NI_q-1 - NI_q-5)] / market cap at that session."""
+    NI_q-4) - (NI_q-1 - NI_q-5)] / market cap at that session (the latest quarter's, when
+    several become available at once)."""
     ni = fund("net_income_q").with_columns(qmonth(pl.col("end")).alias("qm"))
     ni = ni.sort("avail", "end").unique(["cik", "qm"], keep="first")
     base = ni.select("cik", "qm", "value", "avail")
@@ -400,7 +401,7 @@ def accel_panel(p, mcap: np.ndarray) -> np.ndarray:
         ((pl.col("value") - pl.col("v4")) - (pl.col("v1") - pl.col("v5"))).alias("acc"),
         pl.max_horizontal("avail", "a1", "a4", "a5").alias("known"),
     )
-    base = E.with_security(base, "cik")
+    base = E.with_security(base, "cik").sort("cik", "qm")
     r = E.rows(p, base["known"].to_numpy())
     c = E.cols(p, base["security_id"].to_list())
     ok = (r < p.T) & (c >= 0)

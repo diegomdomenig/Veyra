@@ -57,7 +57,7 @@ from veyra.sec import ciks as cikmod
 log = logging.getLogger(__name__)
 
 SECTIONS = config.DATA_DIR / "clean" / "sec" / "text" / "sections"
-OUT = cache_dir("rx_supply", __name__, (*TEXT, "raw/sec/text/lm/*"))
+OUT = cache_dir("rx_supply", __spec__.name, (*TEXT, "raw/sec/text/lm/*"))
 MENTIONS_DIR = OUT / "mentions"
 
 KW = {
