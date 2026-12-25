@@ -31,6 +31,7 @@ Run ``uv run python -m veyra.sec.r2_overnight download 8k|offer|nt``.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import logging
 import re
@@ -98,12 +99,32 @@ def targets(refresh: bool = False) -> pl.DataFrame:
     return out
 
 
+def _events_path() -> Path:
+    return config.DATA_DIR / "clean" / "sec" / "events.parquet"
+
+
+def _offer_source() -> str:
+    """What the offering list is made from: ``YEARS`` and the events table (size and time)."""
+    st = _events_path().stat()
+    return f"{YEARS}|{st.st_size}|{st.st_mtime_ns}"
+
+
 def offering_targets(refresh: bool = False) -> pl.DataFrame:
+    """The 424B prospectuses of ``YEARS``: one row per (filing, security). The list is made
+    again when the events table it was made from has changed (``targets_offer.source`` beside
+    it; a list without that note is made again too). It reads no filing: texts not fetched yet
+    are left to ``download("offer")``."""
     p = _path("offer")
+    note = p.with_suffix(".source")
     if p.exists() and not refresh:
-        return pl.read_parquet(p)
+        if not _events_path().exists():
+            raise FileNotFoundError(f"{p} cannot be checked: no {_events_path()}")
+        if note.exists() and note.read_text(encoding="utf-8") == _offer_source():
+            return pl.read_parquet(p)
+        log.warning("%s is older than the events table: making it again", p.name)
+    source = _offer_source()
     ev = (
-        pl.scan_parquet(config.DATA_DIR / "clean" / "sec" / "events.parquet")
+        pl.scan_parquet(_events_path())
         .filter(
             pl.col("event_type").is_in(["offering", "resale_offering"])
             & pl.col("filed").dt.year().is_between(*YEARS)
@@ -117,7 +138,20 @@ def offering_targets(refresh: bool = False) -> pl.DataFrame:
         .collect()
     )
     write_parquet_atomic(ev, p)
+    note.write_text(source, encoding="utf-8")
     return ev
+
+
+def offering_stamp() -> str:
+    """Hash of the offering list and of which of its texts are on disk, for the names of the
+    tables made from them. The list's content counts, not its time: a new events table with the
+    same prospectuses gives the same stamp."""
+    done = manifest("offer")
+    h = hashlib.blake2b(digest_size=6)
+    cols = ("security_id", "accn", "form", "event_type", "note_program", "filed", "accepted")
+    for row in offering_targets().select(cols).sort("accn", "security_id").iter_rows():
+        h.update(f"{row}|{row[1] in done}\n".encode())
+    return h.hexdigest()
 
 
 def late_targets(refresh: bool = False) -> pl.DataFrame:

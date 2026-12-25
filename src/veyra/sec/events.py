@@ -846,22 +846,23 @@ def ipos(rows: pl.DataFrame, smap: pl.DataFrame, first: pl.DataFrame,
     r = rows.select("cik", "accn", "form", "filed", "accepted")
     j = sec.join(r, on="cik", how="inner")
     lag = (pl.col("filed") - pl.col("first_date")).dt.total_days()
+    order = ["filed", "accepted", "accn"]  # of two prospectuses of one day the first accepted
     pricing = (
         j.filter(pl.col("form").is_in(PRICING_FORMS) & lag.is_between(-7, 3))
-        .sort("filed").unique("security_id", keep="first")
+        .sort(order).unique("security_id", keep="first")
         .select("security_id", pl.col("accn").alias("pricing_accn"),
                 pl.col("cik").alias("pricing_cik"), pl.col("filed").alias("pricing_filed"),
                 pl.col("accepted").alias("pricing_accepted"))
     )  # fmt: skip
     reg = (
         j.filter(pl.col("form").is_in(REG_FORMS) & lag.is_between(-3 * 365, 0))
-        .sort("filed").unique("security_id", keep="first")
+        .sort(order).unique("security_id", keep="first")
         .select("security_id", pl.col("accn").alias("reg_accn"), pl.col("cik").alias("reg_cik"),
                 pl.col("filed").alias("reg_filed"), pl.col("accepted").alias("reg_accepted"))
     )  # fmt: skip
     spin = (
         j.filter(pl.col("form").str.starts_with("10-12") & lag.is_between(-2 * 365, 0))
-        .sort("filed").unique("security_id", keep="first")
+        .sort(order).unique("security_id", keep="first")
         .select("security_id", pl.col("accn").alias("form10_accn"),
                 pl.col("filed").alias("form10_filed"))
     )  # fmt: skip
@@ -895,9 +896,10 @@ def ipo_events(ipo: pl.DataFrame, lockups: pl.DataFrame | None = None) -> pl.Dat
     trading day, known that day) and 'lockup_expiry' (first session the locked-up shares
     can trade: the pricing date, taken as the session before the first trade, plus the
     lock-up length, then the next session; the length is parsed from the final prospectus
-    where ``lockups`` has it, else 180 days, ``estimated``). Lock-up rows are known on the
-    first trading day: the term is in the prospectus. Spin-offs get registration and
-    listing rows ('spinoff_listing'), no lock-up."""
+    where ``lockups`` has it, else 180 days, ``estimated``). Both rows rest on the final
+    prospectus, so they are known on the first trading day or, where it was filed only after
+    that (424B4s often are, by one to three days), once it is public. Spin-offs get
+    registration and listing rows ('spinoff_listing'), no lock-up."""
     from veyra.qa import nyse_calendar as cal
 
     lk = (lockups if lockups is not None else load_documents()).select(
@@ -932,16 +934,13 @@ def ipo_events(ipo: pl.DataFrame, lockups: pl.DataFrame | None = None) -> pl.Dat
         return pl.DataFrame(schema=EVENT_SCHEMA)
     df = pl.DataFrame(out, schema_overrides={k: v for k, v in EVENT_SCHEMA.items()},
                       infer_schema_length=None)  # fmt: skip
-    # A lock-up length parsed from the final prospectus is only known once that prospectus
-    # is public (424B4s are often filed one to three days after the first trade).
-    parsed = (
-        (pl.col("event_type") == "lockup_expiry")
-        & ~pl.col("estimated").fill_null(False)
-        & pl.col("filed").is_not_null()
+    # that it was an IPO, and its lock-up (parsed or assumed), is known from the final prospectus
+    prospectus = (
+        pl.col("event_type").is_in(["ipo", "lockup_expiry"]) & pl.col("filed").is_not_null()
     )
     return df.with_columns(
         pl.col("estimated").fill_null(False),
-        pl.when(parsed)
+        pl.when(prospectus)
         .then(pl.max_horizontal("known", known_expr()))
         .otherwise(pl.col("known"))
         .alias("known"),

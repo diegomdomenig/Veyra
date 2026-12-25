@@ -244,11 +244,15 @@ F9_END = P.IS_END  # offerings read up to the in-sample end (ph.guard refuses la
 
 
 def f9_cache() -> Path:
-    """File of the F9 offering events, named by the code that fetches and types them."""
+    """File of the F9 offering events, named by the code that fetches and types them, the list
+    of prospectuses and the texts on disk (``r2_overnight.offering_stamp``)."""
     from veyra.research.alphas.dx import _cache as K
+    from veyra.sec import r2_overnight
 
     tag = K.stamp((), ("veyra.research.intraday.alphas.r2_edgar",))
-    return D.ROOT / f"f9_offer_events_v1_{F9_END.year}_{tag}.parquet"
+    return (
+        D.ROOT / f"f9_offer_events_v1_{F9_END.year}_{tag}_{r2_overnight.offering_stamp()}.parquet"
+    )
 
 
 def convertible_events(p) -> np.ndarray:
@@ -257,8 +261,9 @@ def convertible_events(p) -> np.ndarray:
     to ``F9_END``; cached), the first per security in 10 days; day 0 = the first session
     that opens after the filing's acceptance (New York time)."""
 
+    cache = f9_cache()
+
     def f():
-        cache = f9_cache()
         if cache.exists():
             e = pl.read_parquet(cache)
         else:
@@ -293,7 +298,7 @@ def convertible_events(p) -> np.ndarray:
             out[r, j] = 1.0
         return out
 
-    return D.cached(p, f"f9_conv_events_{F9_END.year}", f)
+    return D.cached(p, f"f9_conv_events_{cache.stem.removeprefix('f9_offer_events_')}", f)
 
 
 def _f9(p, c, h):
