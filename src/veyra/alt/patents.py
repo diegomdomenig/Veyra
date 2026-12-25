@@ -31,6 +31,8 @@ must also look like a unit (``units``): it resembles a name of the company ("GE 
 Systems", "Googel LLC"), or it has ``BRIDGE_UNIT`` such patents, most of its own patents of
 that time carry the permno, and most are not held together with the company itself. That
 drops small units with a name of their own along with the strangers, which were three in four.
+A name the company took only later does not count before that day (T-Mobile USA's patents are
+not MetroPCS's before the merger of 2013, though the security is one).
 Restrict to the other methods for names alone. The permno<->security agreement rate is
 reported by ``validate``. Co-assigned patents count fractionally (``share`` = 1 / number of
 assignees).
@@ -52,7 +54,11 @@ descriptive work.
   xi_known, cites_total.
 - ``weekly.parquet``: security_id x grant week: patents, patents_frac, claims, xi_nominal,
   xi_real (sum, known at ``xi_known``), cites_received (citations granted that week to the
-  firm's earlier patents), known.
+  firm's earlier patents), known. Ends with the security's last trading day.
+
+**Limit for research.** Patents are matched by names, and a small company bought early is easier
+to miss than its buyer. "This company has no patents" is partly a fact about our matching: do not
+use it as a signal or a filter (``docs/alpha_research/data_fixes/rebuild_runbook.md``, section 7).
 """
 
 from __future__ import annotations
@@ -198,6 +204,18 @@ def _sessions(dates: pl.Series, after: int = 0) -> dict[date, date]:
     return out
 
 
+def _life() -> pl.DataFrame:
+    """The first and last trading day of every security."""
+    return (
+        pl.read_parquet(
+            RAW.parents[2] / "clean" / "ticker_map.parquet",
+            columns=["security_id", "start_date", "end_date"],
+        )
+        .group_by("security_id")
+        .agg(pl.col("start_date").min(), pl.col("end_date").max())
+    )
+
+
 def bridge(pf: pl.DataFrame) -> pl.DataFrame:
     """permno -> security links from name-matched patents: permno, security_id, lo, hi,
     n_matched, purity (share of the permno's matched patent weight on that company). The
@@ -275,10 +293,12 @@ def resembles(key: str, names: set[str], common: Counter) -> bool:
     return False
 
 
-def units(via: pl.DataFrame, pf: pl.DataFrame, names: dict[str, set[str]]) -> pl.DataFrame:
+def units(via: pl.DataFrame, pf: pl.DataFrame, names: dict[str, dict[str, date]]) -> pl.DataFrame:
     """The rows of ``via`` (patents the bridge would give to a company) whose assignee looks
     like a unit of it, see the module docstring. ``pf`` holds every assignee row with the
-    matches by name, ``names`` the names of each company (``Matcher.company_names``)."""
+    matches by name, ``names`` the names of each company with the first day of each
+    (``Matcher.company_names``): a patent granted before every name its assignee resembles
+    is not the company's."""
     orgs = pf["organization"].drop_nulls().unique().to_list()
     keys = pl.DataFrame({"organization": orgs, "_key": [norm(o) for o in orgs]})
     via = via.filter(pl.col("organization").is_not_null()).join(keys, on="organization")
@@ -309,16 +329,22 @@ def units(via: pl.DataFrame, pf: pl.DataFrame, names: dict[str, set[str]]) -> pl
     )
     g = g.join(total, on=link)
     common = Counter(w for ns in names.values() for w in {w for n in ns for w in n.split()})
-    alike = [resembles(k, names.get(c, set()), common) for k, c in g.select(link).iter_rows()]
+    first = [
+        min((a for n, a in names.get(c, {}).items() if resembles(k, {n}, common)), default=None)
+        for k, c in g.select(link).iter_rows()
+    ]
+    g = g.with_columns(pl.Series("_since", first, dtype=pl.Date))
     good = g.filter(
-        pl.Series(alike, dtype=pl.Boolean)
+        pl.col("_since").is_not_null()
         | (
             (pl.col("n") >= BRIDGE_UNIT)
             & (pl.col("n") >= BRIDGE_UNIT_SHARE * pl.col("n_all"))
             & (pl.col("n_with") < 0.5 * pl.col("n"))
         )
     )
-    return via.join(good.select(link), on=link, how="semi").drop("_key")
+    via = via.join(good.select(*link, "_since"), on=link)
+    since = pl.col("_since")
+    return via.filter(since.is_null() | (pl.col("patent_date") >= since)).drop("_key", "_since")
 
 
 def patent_firms(matcher: Matcher | None = None) -> pl.DataFrame:
@@ -371,16 +397,8 @@ def patent_firms(matcher: Matcher | None = None) -> pl.DataFrame:
         .filter(pl.col("patent_date").is_between(pl.col("lo"), pl.col("hi")))
         .drop("lo", "hi")
     )
-    life = (
-        pl.read_parquet(
-            RAW.parents[2] / "clean" / "ticker_map.parquet",
-            columns=["security_id", "start_date", "end_date"],
-        )
-        .group_by("security_id")
-        .agg(pl.col("start_date").min(), pl.col("end_date").max())
-    )
     via = (
-        via.join(life, on="security_id")
+        via.join(_life(), on="security_id")
         .filter(pl.col("patent_date").is_between(pl.col("start_date"), pl.col("end_date")))
         .drop("start_date", "end_date")
         .pipe(units, pf, matcher.company_names())
@@ -472,8 +490,14 @@ def citations(cited: pl.DataFrame) -> pl.DataFrame:
     return out
 
 
-def weekly(pf: pl.DataFrame, cites: pl.DataFrame, grant_dates: pl.DataFrame) -> pl.DataFrame:
-    """security_id x grant week counts (see module docstring)."""
+def weekly(
+    pf: pl.DataFrame,
+    cites: pl.DataFrame,
+    grant_dates: pl.DataFrame,
+    life: pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """security_id x grant week counts (see module docstring), to the last trading day of each
+    security in ``life`` (security_id, end_date): citations go on for ever."""
     m = pf.filter(pl.col("security_id").is_not_null())
     grants = m.group_by("security_id", "patent_date", "known").agg(
         pl.col("patent_id").n_unique().alias("patents"),
@@ -500,6 +524,12 @@ def weekly(pf: pl.DataFrame, cites: pl.DataFrame, grant_dates: pl.DataFrame) -> 
         .agg(pl.col("share").sum().alias("cites_received"))
     )
     out = grants.join(rc, on=["security_id", "patent_date"], how="full", coalesce=True)
+    if life is not None:
+        out = (
+            out.join(life.select("security_id", "end_date"), on="security_id", how="left")
+            .filter(pl.col("end_date").is_null() | (pl.col("patent_date") <= pl.col("end_date")))
+            .drop("end_date")
+        )
     known = _sessions(out["patent_date"])
     return (
         out.with_columns(
@@ -524,7 +554,7 @@ def build(matcher: Matcher | None = None) -> dict[str, pl.DataFrame]:
     )
     cites = citations(cited)
     grant_dates = patents().select("patent_id", "patent_date")
-    wk = weekly(pf, cites, grant_dates)
+    wk = weekly(pf, cites, grant_dates, _life())
     write_parquet_atomic(wk, CLEAN / "weekly.parquet")
     log.info("weekly: %d rows", len(wk))
     return {"patent_firms": pf, "weekly": wk}

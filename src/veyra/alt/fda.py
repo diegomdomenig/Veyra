@@ -31,10 +31,10 @@ recalls, device approvals and adverse-event report counts.
   when it is within 7 days of the action, else the session after action date + 7 days.
   ``known_basis`` records which rule applied. Openly announced events can be known
   earlier than this; none is known later than its rule allows.
-- The **sponsor is the current application holder**, not the holder on the action date: an
-  old Wyeth approval may now be listed under Pfizer. Mapping is done at the action date, so
-  a current holder that acquired the drug later can be credited with an approval it did not
-  own then (``sponsor_current = True`` everywhere; see the report).
+- The **sponsor is the present application holder**, not the holder on the action date
+  (``sponsor_current = True`` everywhere): Celgene's Revlimid of 2005 says Bristol-Myers.
+  Rows are mapped by ``holder_then``, the holder on the action date by the dated list of
+  ``fda_owners``. That list cannot be complete, generics (ANDAs) least of all.
 - *CRLs* (``crls.parquet``). FDA itself published them only from 2025-07-10, so on the
   letter date they were public only if the company disclosed them, which listed companies
   generally do promptly (material event). ``known`` = the session after the letter date is
@@ -47,7 +47,9 @@ recalls, device approvals and adverse-event report counts.
   session after ``decision_date`` for original PMAs (announced); 510(k) clearances and PMA
   supplements are posted in FDA's database weekly, so ``known`` = decision date + 7 days,
   rolled to the next session (conservative; FDA posts 510(k) decisions in the following
-  week's list).
+  week's list). The **PMA applicant is the present holder** too, on every row back to the
+  first ("ABBOTT MEDICAL" on St. Jude's pacemakers of 2005): mapped by ``holder_then`` from
+  ``fda_owners``. A 510(k) keeps the applicant of its day.
 - *FAERS counts* (``faers_quarterly.parquet``). By FDA receipt quarter of the first version
   of each report. openFDA had receipts through 2026-09-30 by 2026-10-28 (a month), but FDA's
   quarterly FAERS extracts historically trailed by two to three months, so ``known`` = the
@@ -56,6 +58,11 @@ recalls, device approvals and adverse-event report counts.
 **Companies.** ``veyra.alt.sponsors.Matcher`` maps sponsor, applicant and recalling-firm
 names to universe securities at the event date (curated aliases for subsidiaries, exact and
 generic-suffix prefix name matches). ``security_id`` is null for firms outside the universe.
+
+**Limit for research.** A former holder that ``fda_owners`` misses leaves a company that was
+bought with too few approvals or PMAs, and only such a company. "None" is therefore not a fact
+of its time: do not use the lack of approvals, PMAs or clearances as a signal or a filter
+(measured in ``docs/alpha_research/data_fixes/rebuild_runbook.md``, section 7).
 """
 
 from __future__ import annotations
@@ -71,6 +78,7 @@ from pathlib import Path
 
 import polars as pl
 
+from veyra.alt import fda_owners
 from veyra.alt.sponsors import (
     CLEAN_ALT,
     RAW_ALT,
@@ -448,15 +456,16 @@ def download_faers(start: date = date(2004, 1, 1), end: date | None = None) -> P
 
 
 def brand_sponsors(apps: pl.DataFrame) -> pl.DataFrame:
-    """brand_name -> sponsor of NDA/BLA applications (brands of several sponsors are
-    dropped: generic names and shared brands are not attributable)."""
+    """brand_name -> sponsor of NDA/BLA applications and its first application number (brands
+    of several sponsors are dropped: generic names and shared brands are not attributable)."""
     b = (
         apps.filter(pl.col("application_type").is_in(["NDA", "BLA"]))
-        .select(pl.col("brand_names").alias("brand"), "sponsor_name")
+        .select(pl.col("brand_names").alias("brand"), "sponsor_name", "application_number")
         .explode("brand")
         .drop_nulls()
         .with_columns(pl.col("brand").str.to_uppercase())
-        .unique()
+        .group_by("brand", "sponsor_name")
+        .agg(pl.col("application_number").min())
     )
     ings = set(
         apps.select(pl.col("active_ingredients").explode().str.to_uppercase()).drop_nulls()[
@@ -510,7 +519,9 @@ def build(matcher: Matcher | None = None, faers: bool = True) -> dict[str, pl.Da
     out: dict[str, pl.DataFrame] = {}
 
     apps = approvals_known(parse_drugsfda())
-    out["approvals"] = matcher.map_events(apps, "sponsor_name", "action_date")
+    out["approvals"] = matcher.map_events(
+        fda_owners.approvals_then(apps), "holder_then", "action_date"
+    )
 
     out["crls"] = matcher.map_events(parse_crls(), "company_name", "letter_date")
 
@@ -519,12 +530,14 @@ def build(matcher: Matcher | None = None, faers: bool = True) -> dict[str, pl.Da
     )
     out["recalls"] = matcher.map_events(rec, "recalling_firm", "report_date")
 
-    out["device_pma"] = matcher.map_events(parse_pma(), "applicant", "decision_date")
+    out["device_pma"] = matcher.map_events(
+        fda_owners.pma_then(parse_pma()), "holder_then", "decision_date"
+    )
     out["device_510k"] = matcher.map_events(parse_510k(), "applicant", "decision_date")
 
     if faers and (RAW / "faers").exists():
-        fa = parse_faers(apps)
-        out["faers_quarterly"] = matcher.map_events(fa, "sponsor_name", "quarter_end")
+        fa = fda_owners.approvals_then(parse_faers(apps), day="quarter_end")
+        out["faers_quarterly"] = matcher.map_events(fa, "holder_then", "quarter_end")
 
     for name, df in out.items():
         write_parquet_atomic(df, CLEAN / f"{name}.parquet")

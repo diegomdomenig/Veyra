@@ -10,6 +10,8 @@ The check runs with the columns of the securities that join the universe after t
 well (``future_members``). An alpha that changes only then sees nothing of later days but compares
 its names with securities picked for what they became: the result is ``FUTURE_MEMBERS``.
 
+An alpha that goes by the calendar (``real_leak.by_calendar``) gets the third cut, in January.
+
 Workers are those of the library's pool: one process, a second when ``START_GB`` are free, none
 starts an alpha with less than ``WAIT_GB`` free, and one above ``library.MAX_WORKER_GB`` is
 replaced."""
@@ -36,7 +38,7 @@ from veyra.research.alphas import REGISTRY, get
 
 log = logging.getLogger(__name__)
 
-VERSION = 2  # bump to check every alpha again (the checker has learnt something)
+VERSION = 3  # bump to check every alpha again (the checker has learnt something)
 START_GB, WAIT_GB, STOP_GB = 9.0, 4.2, 3.2
 MAX_WAIT = 3600.0  # seconds an alpha waits for memory before it is tried all the same
 
@@ -159,7 +161,8 @@ def check(a, p, ctx) -> dict:
         raw = None
     if "keep" in _STATE:
         ctx.evict(_STATE["keep"])
-    probs = real_leak.check(a, p, ctx, raw=raw, future_members=True, info=info)
+    probs = real_leak.check(a, p, ctx, raw=raw, future_members=True, info=info,
+                            new_year=real_leak.by_calendar(a.fn))  # fmt: skip
     kinds = [(m.kind, str(m)) for m in probs]
     if any(k == real_leak.LOOK_AHEAD for k, _ in kinds):
         days = [np.datetime64(d) for d in info["cuts"]]

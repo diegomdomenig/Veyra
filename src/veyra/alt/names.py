@@ -54,6 +54,7 @@ CLEAN_DIR = config.DATA_DIR / "clean" / "alt" / "gov"
 NAME_INDEX = CLEAN_DIR / "name_index.parquet"
 
 SLACK_DAYS = 400  # a name is matched up to this long outside the dates it was seen
+OPEN_FIRST, OPEN_LAST = date(2000, 1, 1), date(2099, 12, 31)  # open ends of security_ciks
 
 
 # --------------------------------------------------------------------------------------
@@ -520,13 +521,22 @@ class NameMatcher:
         return None
 
     def match_many(self, names: list[str | None], dates: list[date]) -> list[Match | None]:
-        cache: dict[tuple[str, int], Match | None] = {}
-        out = []
+        """``match`` for each pair. A name is matched on the first and the last day of a block of
+        30 days; when both agree the block has one answer, else every day is matched itself, so
+        the result does not depend on the order of the rows."""
+        cache: dict[tuple[str, int], tuple[bool, Match | None]] = {}
+        out: list[Match | None] = []
         for n, d in zip(names, dates, strict=True):
-            k = (n.upper(), d.toordinal() // 30) if n else ("", 0)
-            if k not in cache:
-                cache[k] = self.match(n, d) if n else None
-            out.append(cache[k])
+            if not n:
+                out.append(None)
+                continue
+            name, block = n.upper(), d.toordinal() // 30
+            if (name, block) not in cache:
+                a = self.match(n, date.fromordinal(max(block * 30, 1)))
+                b = self.match(n, date.fromordinal(block * 30 + 29))
+                cache[name, block] = (a == b, a)
+            one, m = cache[name, block]
+            out.append(m if one else self.match(n, d))
         return out
 
     def frame(self, df: pl.DataFrame, name_col: str, date_col: str) -> pl.DataFrame:
@@ -571,6 +581,16 @@ def _d(s: str | None) -> date | None:
         return date.fromisoformat(s[:10])
     except ValueError:
         return None
+
+
+def _cik_window(first: date | None, last: date | None, start: date, end: date) -> tuple[date, date]:
+    """The dates a CIK's names may count for a security that was in the universe from
+    ``start`` to ``end``. A row set by hand (``security_ciks.dated``) has open ends
+    (2000-01-01, 2099-12-31): taken as they are, a dead company's name would go on for ever
+    and catch a later company of that name (Frontier Airlines, gone 2009, back 2021)."""
+    lo = start if first is None or first <= OPEN_FIRST else first
+    hi = end if last is None or last >= OPEN_LAST else last
+    return lo, hi
 
 
 def build_index() -> pl.DataFrame:
@@ -621,8 +641,7 @@ def build_index() -> pl.DataFrame:
         s, e = span_m.get(sid, (first, last))
         # a CIK's names apply only around the months it was seen on the security (a new
         # holding company's only name, "Sinclair, Inc.", must not reach back to 2004)
-        lo = first or s
-        hi = last or e
+        lo, hi = _cik_window(first, last, s, e)
         for n, a, b in _edgar_names(cik):
             a2 = max(x for x in (a, lo) if x is not None) if (a or lo) else lo
             b2 = min(x for x in (b, hi) if x is not None) if (b or hi) else hi
@@ -635,11 +654,12 @@ def build_index() -> pl.DataFrame:
     df = df.with_columns(
         pl.col("name").map_elements(name_key, return_dtype=pl.String).alias("key")
     ).filter(pl.col("key").str.len_chars() >= 2)
+    df = df.sort("security_id", "key", "first", "last", "name")  # one pick of ``name`` per build
     master = pl.read_parquet(
         config.DATA_DIR / "clean" / "security_master.parquet", columns=["security_id", "cik"]
     ).with_columns(pl.col("cik").cast(pl.String).str.zfill(10))  # fmt: skip
     out = (
-        df.group_by("security_id", "key")
+        df.group_by("security_id", "key", maintain_order=True)
         .agg(
             pl.col("first").min(),
             pl.col("last").max(),

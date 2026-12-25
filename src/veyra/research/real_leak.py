@@ -81,7 +81,7 @@ import tempfile
 import types
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime, timedelta
@@ -89,6 +89,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+from scipy.stats import rankdata
 
 from veyra import config
 from veyra.research import panel as P
@@ -1339,6 +1340,15 @@ def default_cuts(p: Panel, seed: int = 0) -> list[int]:
     return sorted({int(x[0]) if x.size else p.T // 2, near})
 
 
+def january(p: Panel) -> list[int]:
+    """The second Monday of January 2021, a third cut (none when it is not one of the panel's
+    sessions): a rule that looks ahead in some months, on some days of the week or in late
+    years only passes on all other days. What works in December or before a holiday alone
+    still passes."""
+    k = np.flatnonzero(p.dates.astype("datetime64[D]") == np.datetime64("2021-01-11"))
+    return [int(x) for x in k if 0 < x < p.T - 1]
+
+
 def _mid_week(p: Panel) -> np.ndarray:
     """(T,) sessions inside a calendar week (a Tuesday or Wednesday with a session the day
     before and two after in the same week) and at least three sessions from a month's ends."""
@@ -1380,14 +1390,16 @@ def _changes(x: np.ndarray, univ: np.ndarray, lo: int = 1, hi: int | None = None
     return n
 
 
-def choose_cuts(p: Panel, x: np.ndarray, seed: int = 0) -> list[int]:
+def choose_cuts(p: Panel, x: np.ndarray, seed: int = 0, new_year: bool = False) -> list[int]:
     """``default_cuts``, except that a session on which fewer than ``FEW_CHANGES`` scores move
     gives way to the busiest session of 2012-2021 (an alpha on rare events shows a look-ahead of
-    a day or two only near an event); one inside a week and a month to another such one."""
+    a day or two only near an event); one inside a week and a month to another such one. With ``new_year`` also
+    :func:`january`."""
+    more = january(p) if new_year else []
     cuts = default_cuts(p, seed)
     quiet = [c for c in cuts if _changes(x, p.primary, c, c + 1)[c] < FEW_CHANGES]
     if not quiet:
-        return cuts
+        return sorted({*cuts, *more})
     lo, hi = max(p.index(P.IS_START), 1), p.index(P.EX_END)
     if hi - lo < 20:
         lo, hi = p.T // 2, p.T - 2
@@ -1398,7 +1410,7 @@ def choose_cuts(p: Panel, x: np.ndarray, seed: int = 0) -> list[int]:
         best = int(np.argmax(n * inside)) if inside[c] else int(np.argmax(n))
         out.append(best if n[best] > n[c] else c)
         n[max(best - 21, 0) : best + 22] = 0  # a second one elsewhere
-    return sorted(set(out))
+    return sorted({*out, *more})
 
 
 # --------------------------------------------------------------------------- comparing
@@ -1416,9 +1428,11 @@ class Difference:
     def text(self, p: Panel) -> str:
         t, i, a, b = self.worst
         d = [str(p.dates[r]) for r in (self.rows[0], self.rows[-1])]
+        a, b = (f"{v:.6g}" if f"{self.worst[2]:.6g}" != f"{self.worst[3]:.6g}" else f"{v:.17g}"
+                for v in (a, b))  # fmt: skip
         return (f"{self.cells:,} of {self.compared:,} scores differ, on {len(self.rows):,} sessions "
-                f"from {d[0]} to {d[1]}; e.g. {p.ids[i]} on {p.dates[t]}: {a:.6g} with the full "
-                f"data, {b:.6g} without the later data")  # fmt: skip
+                f"from {d[0]} to {d[1]}; e.g. {p.ids[i]} on {p.dates[t]}: {a} with the full "
+                f"data, {b} without the later data")  # fmt: skip
 
 
 def _spread(v: np.ndarray) -> tuple[float, float, float]:
@@ -1442,6 +1456,36 @@ def _typical(x: np.ndarray, cells: np.ndarray, start: int, stop: int) -> float:
     return float(np.median(out)) if out else 0.0
 
 
+def _swapped(a: np.ndarray, b: np.ndarray, tie: np.ndarray) -> np.ndarray:
+    """Names of a row that stand, by more than ``tie``, above (below) some name in ``a`` and not
+    in ``b``."""
+    n = a.size
+    o = np.argsort(a, kind="stable")
+    s, t = a[o], b[o]
+    top = np.r_[-np.inf, np.maximum.accumulate(t)]  # the largest b of the first k names
+    low = np.r_[np.minimum.accumulate(t[::-1])[::-1], np.inf]  # the smallest from the k-th on
+    under = np.searchsorted(s, a - tie, side="left")  # names below by more than ``tie``
+    over = np.searchsorted(s, a + tie, side="right")
+    return ((under > 0) & (top[under] >= b)) | ((over < n) & (low[over] <= b))
+
+
+def _reordered(a: np.ndarray, b: np.ndarray, eps: float, whole: float) -> np.ndarray:
+    """Names whose order within the row changes by more than rounding can explain. A score made
+    of a wide group term and something small (industry code x 10,000 + tomorrow's return) keeps
+    its distances and loses its order inside the groups. Names whose scores differ by the last
+    digits only are equal; rounding swaps neighbours, here and there: a swap counts when the
+    name moves by more than a hundredth of the row, or when one name in twenty is swapped."""
+    n = a.size
+    if n < 10 or np.array_equal(a, b):
+        return np.zeros(n, dtype=bool)
+    last = (32 if eps > 1e-10 else 1024) * eps
+    tie = last * np.maximum(np.abs(a), max(float(np.median(np.abs(a))), whole))
+    bad = _swapped(a, b, tie) | _swapped(b, a, tie)
+    if np.count_nonzero(bad) >= max(5, n / 20):
+        return bad
+    return bad & (np.abs(rankdata(a) - rankdata(b)) > max(5, n / 100))
+
+
 def compare(full: np.ndarray, cut: np.ndarray, cells: np.ndarray, start: int = 0,
             rtol: float = RTOL) -> Difference | None:  # fmt: skip
     """Where ``cut`` (T' rows) differs from the same rows of ``full`` on the name-sessions
@@ -1449,7 +1493,8 @@ def compare(full: np.ndarray, cut: np.ndarray, cells: np.ndarray, start: int = 0
     them, or away by more than rounding. Scores count by their order and distance within a
     session, so rounding is measured against the row's spread, not its level (1 + a millionth
     of tomorrow's return ranks like tomorrow's return): ``rtol`` x (the value's distance from
-    the median, or the row's typical distance)."""
+    the median, or the row's typical distance). Closer values count where their order changes
+    (:func:`_reordered`)."""
     differ = compared = 0
     single = np.float32 in (full.dtype, cut.dtype)
     eps = float(np.finfo(np.float32 if single else np.float64).eps)
@@ -1472,11 +1517,13 @@ def compare(full: np.ndarray, cut: np.ndarray, cells: np.ndarray, start: int = 0
         if size < 1e-3 * whole:
             noise = 32.0 * eps * whole
         med = max(spread, 1e-6 * size)
+        both = np.flatnonzero(fa & fb)
         with np.errstate(invalid="ignore"):
             gap = np.abs(a - b)
             bad = (fa != fb) | (
                 fa & fb & (gap > np.maximum(rtol * np.maximum(np.abs(a - mid), spread), noise))
             )
+        bad[both] |= _reordered(a[both], b[both], eps, whole)
         if bad.any():
             differ += int(bad.sum())
             rows.append(t)
@@ -1651,6 +1698,7 @@ def check(
     future_members: bool = False,
     rtol: float = RTOL,
     seed: int = 0,
+    new_year: bool = True,
     info: dict | None = None,
 ) -> list[str]:
     """Look-ahead problems of one alpha on the real data: empty when its scores up to each cut
@@ -1659,7 +1707,7 @@ def check(
     Each is a :class:`Problem`, a string with a ``kind``: ``NOT_COVERED`` (some input was not cut,
     so a look-ahead is not ruled out) is another thing than ``NO_SCORE`` (nothing near the cuts).
 
-    ``cuts``: rows or dates (default: ``choose_cuts``). ``raw``: the alpha's score on ``p`` when
+    ``cuts``: rows or dates (default: ``choose_cuts``, ``new_year`` with its third one). ``raw``: the alpha's score on ``p`` when
     the caller has it already (saves one run). ``same_day``: the alpha decides at 15:30
     (default ``decides_at_1530``). ``future_members``: also empty the columns of securities
     that join the universe only after the cut. ``info``: filled with the cuts, the tables read
@@ -1681,7 +1729,7 @@ def check(
     raw = np.asarray(raw)
     if raw.shape != p.ret.shape:
         return [Problem(f"error: score shape {raw.shape}, panel {p.ret.shape}", ERROR)]
-    rows = choose_cuts(p, raw, seed) if cuts is None else _rows(p, cuts)
+    rows = choose_cuts(p, raw, seed, new_year) if cuts is None else _rows(p, cuts)
     info["cuts"] = [str(p.dates[c]) for c in rows]
     out: list[str] = []
     forget()  # what is still held after this was not filled on use
@@ -1746,23 +1794,10 @@ def check(
     return out
 
 
-def _reaches(fn: AlphaFn, words: set[str]) -> bool:
-    """Whether the alpha's function, or one it calls by name in its own module or the alpha
-    library, holds one of ``words`` as a text constant (a column name)."""
-    todo, seen = [fn], set()
-
-    def texts(code) -> set[str]:
-        out = set()
-        for v in code.co_consts:
-            if hasattr(v, "co_consts"):
-                out |= texts(v)
-            elif isinstance(v, str):
-                out.add(v)
-            elif isinstance(v, tuple | frozenset):
-                out |= {x for x in v if isinstance(x, str)}
-        return out
-
-    home = None
+def _codes(fn: AlphaFn) -> Iterator[types.CodeType]:
+    """The code of the alpha's function and of those it calls by name, in its own module or the
+    alpha library (also behind a wrapper: ``functools.partial``, ``__wrapped__``)."""
+    todo, seen, home = [fn], set(), None
     while todo:
         f = todo.pop()
         while isinstance(f, functools.partial) or hasattr(f, "__wrapped__"):
@@ -1773,8 +1808,7 @@ def _reaches(fn: AlphaFn, words: set[str]) -> bool:
         home = home or f.__module__
         if f.__module__ != home and not str(f.__module__).startswith("veyra.research.alphas"):
             continue
-        if words & texts(f.__code__):
-            return True
+        yield f.__code__
         names = _code_names(f.__code__)
         found = [f.__globals__[k] for k in names if k in f.__globals__]
         mods = [m for m in found if isinstance(m, types.ModuleType)]
@@ -1783,7 +1817,36 @@ def _reaches(fn: AlphaFn, words: set[str]) -> bool:
             with suppress(ValueError):  # an empty cell
                 found.append(c.cell_contents)
         todo += found
-    return False
+
+
+def _texts(code: types.CodeType) -> set[str]:
+    """The text constants of a function."""
+    out = set()
+    for v in code.co_consts:
+        if isinstance(v, types.CodeType):
+            out |= _texts(v)
+        elif isinstance(v, str):
+            out.add(v)
+        elif isinstance(v, tuple | frozenset):
+            out |= {x for x in v if isinstance(x, str)}
+    return out
+
+
+def _reaches(fn: AlphaFn, words: set[str]) -> bool:
+    """Whether the alpha holds one of ``words`` as a text constant (a column name)."""
+    return any(words & _texts(c) for c in _codes(fn))
+
+
+CALENDAR = re.compile(r"month|year|holiday|calendar|weekday|season|quarter|january|december|"
+                      r"datetime64\[[MYW]\]", re.I)  # fmt: skip
+
+
+def by_calendar(fn: AlphaFn) -> bool:
+    """Whether the alpha's code goes by the calendar, as far as its names and short constants tell
+    (years, months, holidays): such a rule can look ahead at one time of the year only. The
+    library's ``YEAR`` is a number of sessions."""
+    return any(w != "YEAR" and CALENDAR.search(w) for c in _codes(fn)
+               for w in _code_names(c) | {t for t in _texts(c) if " " not in t})  # fmt: skip
 
 
 def _late_edits(fn, p: Panel, ctx: Ctx, rows, same_day, future_members, raw, rtol) -> set[str]:

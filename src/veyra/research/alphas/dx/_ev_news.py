@@ -70,7 +70,8 @@ def materiality_panels(p) -> np.ndarray:
     sum of direction of articles with materiality >= 2 known at t]."""
     d = jev()
     mx = _lay(p, d.with_columns((pl.col("mat") + 1.0).alias("m1")), "m1", "max") - 1.0
-    md = _lay(p, d.filter(pl.col("mat") >= 2), "dir")
+    # directions that cancel out sum to 0, not to a float residue whose sign NW2 would read
+    md = np.round(_lay(p, d.filter(pl.col("mat") >= 2), "dir"), 9)
     return np.stack([mx, md])
 
 

@@ -571,6 +571,28 @@ ALIASES: list[tuple[str, str | None, date | None, date | None]] = [
     ("VERTEX", "VRTX", None, None),
     ("BIOGEN", "BIIB", None, None),
     ("BIOGEN IDEC", "BIIB", None, None),
+    ("LIFECELL", None, D(2008, 5, 28), D(2017, 1, 31)),  # Kinetic Concepts', then Acelity's
+    ("LIFECELL", "AGN", D(2017, 2, 1), D(2020, 5, 7)),
+    ("LIFECELL", "ABBV", D(2020, 5, 8), None),
+    # units that trade under another name than the listed holding company
+    ("K2M", "KTWO", D(2014, 5, 8), D(2018, 11, 8)),
+    ("K2M", "SYK", D(2018, 11, 9), None),
+    ("ALPHATEC SPINE", "ATEC", D(2006, 6, 2), None),
+    ("LDR SPINE", "LDRH", D(2013, 10, 9), D(2016, 7, 12)),
+    ("LDR SPINE", "ZBH", D(2016, 7, 13), D(2022, 2, 28)),  # then ZimVie's
+    ("LDR MEDICAL", "LDRH", D(2013, 10, 9), D(2016, 7, 12)),
+    ("LDR MEDICAL", "ZBH", D(2016, 7, 13), D(2022, 2, 28)),
+    ("CAMBREX CHARLES CITY", "CBM", None, D(2019, 12, 3)),
+    ("CAMBREX KARLSKOGA", "CBM", None, D(2019, 12, 3)),
+    ("CAMBREX BIO SCIENCE", "CBM", None, D(2019, 12, 3)),
+    ("CONNETICS AUSTRALIA", "CNCT", None, D(2006, 12, 27)),
+    ("BIOENVISION", "GENZ", D(2007, 10, 23), D(2011, 4, 3)),
+    ("K GROUP ALPHA", "ZNTL", D(2020, 4, 3), None),
+    ("K GROUP BETA", "ZNTL", D(2020, 4, 3), None),
+    ("TRILINK BIOTECHNOLOGIES", "MRVI", D(2020, 11, 20), None),
+    # bought around the turn of 2011; KPSS gives all its patents to Qualcomm
+    ("PIXTRONIX", None, None, D(2011, 12, 31)),
+    ("PIXTRONIX", "QCOM", D(2012, 1, 1), None),
     ("ALLERGAN", "AGN", None, D(2015, 3, 16)),
     ("ALLERGAN", "ACT", D(2015, 3, 17), D(2015, 6, 14)),  # Actavis until it took the name
     ("ALLERGAN", "AGN", D(2015, 6, 15), D(2020, 5, 7)),
@@ -1128,6 +1150,13 @@ NOT_OURS = frozenset(
      "CNS COMPANY",  # on CNS Inc., Breathe Right
      "FHC, INC.",  # laboratory tools, on Francesca's last name
      "SI/TKO HOLDINGS, INC.",  # on Sonic Innovations
+     "ACE, LLC",  # on ACE Ltd., the insurer
+     "MDC",  # on M.D.C. Holdings, the builder
+     "SPIRE, INC.", "SPIRE, INC. D/B/A SPIRE HEALTH",  # wearables, on the gas utility
+     "IGT, LLC DBA EIGEN",  # prostate imaging, on International Game Technology
+     "THE WRIGHT GROUP DBA WRIGHT ENRICHMENT, INC.",  # food additives, on Wright Medical
+     # Drugs@FDA's one-word names: Woodward Pharma, Verity Pharma
+     "WOODWARD", "VERITY",
      # given to another by KPSS (``patents.units``)
      "BEHR GMBH & CO.", "BEHR GMBH & CO. KG",  # car coolers, on Cummins
      "MERCK & CIE", "SCHERING OY",  # of Merck KGaA and Schering AG
@@ -1143,6 +1172,15 @@ RAW_NAMES: dict[str, list[tuple[str | None, date | None, date | None]]] = {
         ("CR", D(2018, 1, 10), D(2023, 4, 3)),
         ("CXT", D(2023, 4, 4), None),
     ],
+    # PatentsView's label for ATMI's own patents (275 of the 291 to 2014 have ATMI's permno, the
+    # later ones are its cleaners and vessels); from 2018 on the steel institute of that name
+    "ADVANCED TECHNOLOGY & MATERIALS CO., LTD.": [
+        ("ATMI", None, D(2014, 4, 29)),
+        ("ENTG", D(2014, 4, 30), D(2017, 12, 31)),
+        (None, D(2018, 1, 1), None),
+    ],
+    # drilling fluids, of Smith International (60%) and Schlumberger, not Marshall & Ilsley
+    "M-I L.L.C.": [(None, None, D(2010, 8, 26)), ("SLB", D(2010, 8, 27), None)],
 }
 
 # One word too common to name a company when only generic words follow it: in the prefix
@@ -1162,14 +1200,18 @@ RAW_NAMES: dict[str, list[tuple[str | None, date | None, date | None]]] = {
 # Clinical Research and Horizon Global go through ``ALIASES``). The last lines came from the
 # review of 2026-12-24: Discovery Technology International, Spire Metering, Aqua Medical, Polymer
 # Technology Systems, Skyline Medical, Hancock Medical, Scripps Health, Square Pharmaceuticals
-# (Bangladesh) and others on Discovery, Spire, Aqua America, Polymer Group and so on.
+# (Bangladesh) and others on Discovery, Spire, Aqua America, Polymer Group and so on; ACACIA to
+# RADIANT from a second look: Acacia Pharma on Acacia Research, Aspen Surgical and Aspen Pharmacare
+# on Aspen Technology, Cadence Health on Cadence Pharmaceuticals, Millennium Medical Products,
+# Radiant Medical on Radiant Systems, Validus Pharmaceuticals on Validus Holdings.
 _PREFIX_AMBIGUOUS = """RUBICON NATCO MAGENTA CELADON TOWER BUCKEYE MUELLER
     ASTEC PROGRESSIVE SAGE NOBLE VECTOR CAMERON TITAN RELIANCE INTERFACE ESCO ICON HORIZON
     ACCESS ACUITY ALLIANCE APPAREL AQUA APOLLO AVATAR BERRY BIOTA BLACKSTONE BRILLIAN CARA CELL CHASE
     CLARUS COOL CRESCENT DENALI DISCOVERY EARTH ENCOMPASS EVEREST FLEX FORGE GEMINI GENESIS GIANT GRACE
     HANCOCK HARBINGER HARROW HENDERSON HORTON HUDSON INNOVEX INTERACTIVE JADE KNIGHT LIFE LUMEN
     MERCURY MERITAGE MONTE NOVA OPTION PACER PEOPLE PEOPLES PLATFORM POLARIS POLYMER PUMA RADIANCE EDISON KITE ATI
-    ROCKET SCRIPPS SINCLAIR SIGNET SKYLINE SMART SONUS SPIRE SQUARE STRATEGY SUPPORT TANGO WEST"""
+    ROCKET SCRIPPS SINCLAIR SIGNET SKYLINE SMART SONUS SPIRE SQUARE STRATEGY SUPPORT TANGO WEST
+    ACACIA ASPEN CADENCE MILLENNIUM RADIANT VALIDUS"""
 PREFIX_AMBIGUOUS = AMBIGUOUS | frozenset(_PREFIX_AMBIGUOUS.split())
 # such a word standing alone does not match a longer company name either ("ORION CORPORATION",
 # the Finnish drug maker, is not Orion Group Holdings), but Drugs@FDA's "HORIZON" is Horizon Pharma
@@ -1816,14 +1858,14 @@ class Matcher:
         padded = norm(raw) + " "
         return raw.strip().upper() in NOT_OURS or any(padded.startswith(b + " ") for b in BLOCK)
 
-    def company_names(self) -> dict[str, set[str]]:
-        """company (first line) -> every name we know it or its units by, of any date."""
-        out: dict[str, set[str]] = {}
-        for key, sid in self.spans.select("key", "security_id").iter_rows():
-            out.setdefault(self._company(sid), set()).add(key)
-        for key, sid, *_ in self.alias_rows:
-            if sid:
-                out.setdefault(self._company(sid), set()).add(key)
+    def company_names(self) -> dict[str, dict[str, date]]:
+        """company (first line) -> every name we know it or its units by, with the first day
+        each counts."""
+        out: dict[str, dict[str, date]] = {}
+        rows = list(self.spans.select("key", "security_id", "valid_from").iter_rows())
+        for key, sid, a in rows + [(k, s, a) for k, s, a, _ in self.alias_rows if s]:
+            own = out.setdefault(self._company(sid), {})
+            own[key] = min(own.get(key, a), a)
         return out
 
     def outside(self, names: list[str]) -> pl.DataFrame:

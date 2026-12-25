@@ -104,7 +104,7 @@ def test_the_report_shows_what_failed(lib, pool):
 def test_a_change_from_later_members_alone_has_its_own_name(monkeypatch, lib, plain, kind):
     calls = []
 
-    def check(a, p, ctx, *, raw, future_members, info=None, cuts=None):
+    def check(a, p, ctx, *, raw, future_members, info=None, cuts=None, new_year=None):
         calls.append((future_members, cuts))
         if info is not None:
             info.update(cuts=["2016-02-01"], read={"t": 1}, compared=3)
@@ -119,7 +119,7 @@ def test_a_change_from_later_members_alone_has_its_own_name(monkeypatch, lib, pl
 
 
 def test_an_alpha_waits_for_memory(monkeypatch, lib):
-    free, slept = iter([1.0, 4.9, 6.0]), []
+    free, slept = iter([1.0, Q.WAIT_GB - 0.1, Q.WAIT_GB + 1]), []
     monkeypatch.setattr(library, "free_gb", lambda: next(free))
     monkeypatch.setattr(library, "_same_source", lambda: None)
     monkeypatch.setattr(Q.time, "sleep", slept.append)

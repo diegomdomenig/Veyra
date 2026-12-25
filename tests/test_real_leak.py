@@ -799,6 +799,58 @@ def test_a_tiny_leak_on_a_flat_score_counts_and_rounding_does_not(dtype):
     assert L.compare(a, b, cells) is None
 
 
+def test_a_leak_inside_wide_groups_shows_by_the_order():
+    """Industry first, inside it tomorrow's return: the distances hardly change, the ranks do."""
+    rng = np.random.default_rng(0)
+    x = rng.normal(0, 0.02, (30, 1500))
+    y = x.copy()
+    y[-1] = 0
+    cells = np.ones(x.shape, dtype=bool)
+    sic, decile = rng.integers(0, 70, 1500), np.arange(1500) // 150
+    for g in (sic * 1e4, sic * 1e6, decile * 1e5, (decile > 7) * 1e7, np.full(1500, 1e9)):
+        d = L.compare(g + x, g + y, cells)
+        assert d is not None and d.rows.tolist() == [29] and d.cells > 1300
+    # what rounding does: last digits of large groups, neighbours that change places
+    for g in (sic * 1e4, np.zeros(1500), 1.0 * decile):
+        a = g + x * (g == 0)
+        assert L.compare(a, a * (1 + 2e-16 * rng.integers(-8, 9, x.shape)), cells) is None
+        assert L.compare(a, a + 1e-15 * rng.normal(0, 1, x.shape), cells) is None
+    assert L.compare(x, x + 1e-9 * rng.normal(0, 1, x.shape), cells) is None
+
+
+def test_a_rule_for_january_alone_is_seen():
+    """Tomorrow's return in January, on Mondays or from 2020 on: only the third cut lies there."""
+    dates = leak.sessions("2010-01-04", 3500)
+    q = types.SimpleNamespace(dates=dates, T=len(dates), index=lambda d: int(
+        np.searchsorted(dates, np.datetime64(d), side="right")) - 1)  # fmt: skip
+    (k,) = L.january(q)
+    d = dates[k].astype("datetime64[D]").astype(object)
+    assert (d.month, d.weekday()) == (1, 0) and d.year > 2019
+    q.primary = np.ones((q.T, 30), dtype=bool)
+    x = np.random.default_rng(0).normal(0, 1, q.primary.shape)
+    assert L.by_calendar(lambda p, c: p.dates.astype("datetime64[M]"))
+    assert not L.by_calendar(lambda p, c: p.close / c.lr)
+    two, three = L.choose_cuts(q, x), L.choose_cuts(q, x, new_year=True)
+    assert len(two) == 2 and three == [*two, k]
+
+
+def test_the_edit_time_is_seen_behind_the_labs_guard():
+    """The lab runs an idea's function inside a wrapper with ``__wrapped__``."""
+    import functools
+
+    def idea(p, c):
+        return "last_updated"
+
+    def guarded(p, c):
+        return idea(p, c)
+
+    functools.update_wrapper(guarded, idea)
+    assert L._reaches(guarded, {"last_updated"}) and not L._reaches(guarded, {"nothing"})
+    other = type(guarded)(guarded.__code__, {"__name__": "veyra.lab.guard"}, closure=guarded.__closure__)  # fmt: skip
+    other.__wrapped__ = idea
+    assert L._reaches(other, {"last_updated"})
+
+
 def test_an_article_edited_later_is_not_ruled_out(data):
     """Whether an article will be edited is not known at the cut; waiting for its last edit is
     honest, and so is a score that does not look at the edits."""

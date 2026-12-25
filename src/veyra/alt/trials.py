@@ -26,10 +26,12 @@ day, so every event is known from the session after its date:
   economic timing and ``known`` for tradability.
 - Everything else in the record (phase, conditions, enrollment, sponsor names) is the
   *current* version. Trials of a company bought later show the buyer (Medivation's, Pfizer).
-  Where the study's own id proves whose it was, ``trial_owners`` maps the lead sponsor by the
-  name of the event's date; where the old name was kept, alone or before "a subsidiary of",
-  ``sponsors`` does. The rest, and every collaborator, count for the present name's company
-  before the deal too (``trial_owners.unknown_owners`` counts what looks like it).
+  Where the study's own id (or, for a collaborator, the drug) proves whose it was,
+  ``trial_owners`` maps the sponsor by the name of the event's date; where the old name was
+  kept, alone or before "a subsidiary of", ``sponsors`` does. The rest count for the present
+  name's company before the deal too (``trial_owners.unknown_owners`` counts what looks like
+  it). So a company bought later still shows fewer trials than it ran: having none is not a
+  fact of its time and must not serve as a signal or a filter.
 
 **Clean tables** in ``data/clean/alt/trials/``: ``studies.parquet`` (one row per study,
 latest snapshot), ``study_sponsors.parquet`` (study x industry sponsor role x security, mapped
@@ -286,19 +288,31 @@ def sponsors_long(studies: pl.DataFrame) -> pl.DataFrame:
     return pl.concat([lead, col]).drop_nulls("sponsor").unique()
 
 
+def study_text(studies: pl.DataFrame) -> pl.DataFrame:
+    """nct_id and ``text``: the title and the interventions, by which ``trial_owners`` knows a
+    drug or device."""
+    return studies.select(
+        "nct_id",
+        pl.concat_str(
+            pl.col("title"),
+            pl.col("interventions").list.join("; "),
+            separator=" | ",
+            ignore_nulls=True,
+        ).alias("text"),
+    )
+
+
 def _map_then(matcher, sp: pl.DataFrame, studies: pl.DataFrame, day: str) -> pl.DataFrame:
-    """``matcher.map_events`` of ``sponsors_long`` rows on the date ``day``, the lead sponsor by
-    the name it had then where the study's own id shows that it was bought with its company
-    (``trial_owners``; the study id is the lead's, so collaborators keep their name). ``sponsor``
+    """``matcher.map_events`` of ``sponsors_long`` rows on the date ``day``, by the name of that
+    day where the study shows that it was bought with its company (``trial_owners``): the lead
+    sponsor by the study id, which is the lead's own, a collaborator by the drug. ``sponsor``
     itself stays as the register shows it."""
     x = sp.join(studies.select("nct_id", "org_study_id"), on="nct_id", how="left")
-    x = names_then(x, "sponsor", "org_study_id", day).with_columns(
-        pl.when(pl.col("role") == "lead")
-        .then("sponsor_then")
-        .otherwise("sponsor")
-        .alias("sponsor_then")
+    x = x.join(study_text(studies), on="nct_id", how="left")
+    x = names_then(x, "sponsor", "org_study_id", day, "text", "role")
+    return matcher.map_events(x.drop("text"), "sponsor_then", day).drop(
+        "sponsor_then", "org_study_id"
     )
-    return matcher.map_events(x, "sponsor_then", day).drop("sponsor_then", "org_study_id")
 
 
 def events(studies: pl.DataFrame) -> pl.DataFrame:
