@@ -144,6 +144,7 @@ def nongaap_events(p) -> pl.DataFrame:
             "gap": gap,
             "date": e["date"].to_numpy(),
             "first": np.minimum(r_rel - 1, r_av),
+            "id": e["benzinga_id"],
         }
     ).filter(  # fmt: skip
         pl.Series(~bad & np.isfinite(gap)) & (pl.col("row") < p.T)
@@ -161,8 +162,9 @@ def nongaap_panel(p, q: int, hold: int = 126) -> np.ndarray:
     sessions (``ev_earn``: until the next release, at most 126), so only releases whose
     oldest input (``first``) is at most ``LOOKBACK_SESSIONS - (hold - 1)`` sessions before r
     enter it; a gap in a name's releases never reaches further back. Two releases known on
-    the same row: the later release's mean (which includes both) is the one placed."""
-    ev = nongaap_events(p).sort("col", "row", "date")
+    the same row: the later release's mean (which includes both) is the one placed; of two of one date
+    (a quarter and a year) the one with the higher id."""
+    ev = nongaap_events(p).sort("col", "row", "date", "id")
     lo = pl.col("row") - (LOOKBACK_SESSIONS - (hold - 1))
     gaps, oks = [], []
     for k in range(q):  # the k-th release before (0: this one), within the cap
@@ -434,8 +436,7 @@ def gm_surprise_panel(p, n_std: int = 8, min_std: int = 4) -> np.ndarray:
     prev = d.select("cik", (pl.col("qm") + 12).alias("qm"), pl.col("gm").alias("gm4"),
                     pl.col("known").alias("k4"))  # fmt: skip
     d = (
-        d.join(prev, on=["cik", "qm"], how="inner")
-        .with_columns(
+        d.join(prev, on=["cik", "qm"], how="inner").with_columns(
             (pl.col("gm") - pl.col("gm4")).alias("ds"),
             pl.max_horizontal("known", "k4").alias("known"),
         )  # fmt: skip
