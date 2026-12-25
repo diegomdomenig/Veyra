@@ -168,20 +168,22 @@ def _step(name, gb, minutes, what, run, *needs) -> Step:
     return Step(name, gb, minutes, what, run, needs)
 
 
+# Measured one at a time on 2026-12-24: rx_own, rx_sim_*, rx_comp, filing_measures, plan_dates;
+# rx_supply in a run beside other work. The others are estimates.
 STEPS: tuple[Step, ...] = (
     _step("shared", 4, 2, "fundamentals and 15:30 snapshot on the panel, styles, costs", _shared),
     # first: it writes a table in clean/links, which the names of the rx tables follow
     _step("market_caps", 5, 3, "company market caps on the quarter ends", _caps),
-    _step("rx_own", 5, 5, "13F positions of every quarter", _own, "market_caps"),
-    _step("rx_sim_words", 5, 10, "words of the annual reports", _sim, "market_caps"),
-    *(_step(f"rx_sim_{k}", 5, 10, f"similar companies by text ({k})", lambda k=k: _sim(k),
+    _step("rx_own", 4, 1, "13F positions of every quarter", _own, "market_caps"),
+    _step("rx_sim_words", 7, 3, "words of the annual reports", _sim, "market_caps"),
+    *(_step(f"rx_sim_{k}", 4, 4, f"similar companies by text ({k})", lambda k=k: _sim(k),
             "rx_sim_words") for k in ("bus", "busbin", "risk", "rd")),
-    _step("rx_comp", 5, 20, "competitors named in annual reports", _comp, "market_caps"),
-    _step("rx_supply", 5, 60, "customers, suppliers and partners named in filings", _supply,
+    _step("rx_comp", 3, 15, "competitors named in annual reports", _comp, "market_caps"),
+    _step("rx_supply", 3, 75, "customers, suppliers and partners named in filings", _supply,
           "market_caps"),
-    _step("filing_measures", 5, 10, "measures of the company-facts files", _filing_measures),
-    _step("plan_dates", 5, 5, "dates of the insiders' trading plans", _plan_dates),
-    _step("fs88", 5, 10, "items that move to another tag", _fs88),
+    _step("filing_measures", 4, 3, "measures of the company-facts files", _filing_measures),
+    _step("plan_dates", 1, 1, "dates of the insiders' trading plans", _plan_dates),
+    _step("fs88", 5, 12, "items that move to another tag", _fs88),
     _step("news", 5, 5, "analyst actions and repeated news in the headlines", _news_tables),
     *(_step(f"calls_{g}", 6, 10, f"tables of the group {g}", lambda g=g: _calls(g), "shared",
             "rx_own") for g in ("ix", "px", "fn", "ev", "ev2", "fl", "r2")),

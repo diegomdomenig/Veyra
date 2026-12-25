@@ -11,6 +11,7 @@ import math
 import os
 import pickle
 import sys
+import time
 import types
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
@@ -387,6 +388,9 @@ def test_arrays_and_values_held_by_the_function(w):
 def _put(w, how: str, value: float) -> str:
     d = w.data / "extra"
     d.mkdir(exist_ok=True)
+    now = time.time_ns()  # the clock can stand still for 15 ms: a file of the same size must get
+    while time.time_ns() == now:  # another time than the one it replaces
+        time.sleep(0.001)
     if how in ("numpy", "memo"):
         np.save(d / "a.npy", np.array([value]))
         return str(d / "a.npy")
