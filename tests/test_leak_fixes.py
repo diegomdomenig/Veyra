@@ -502,3 +502,17 @@ def test_two_filings_of_a_day_are_laid_in_a_fixed_order(monkeypatch, tmp_path):
         x.write_parquet(tmp_path / "u.parquet")
         got = X.events(SimpleNamespace(name="risk_new"), X._specific_happened)["x"].to_list()
         assert got == [-float(np.log1p(i)) for i in range(n)]
+
+
+def test_a_release_is_matched_with_the_quarter_public_first(monkeypatch):
+    """EA13: a late filer reports its year on 14 April; the March quarter's report comes in
+    May and says nothing about that release."""
+    from veyra.research.alphas.dx import _ev_earn as R
+
+    q = pl.DataFrame({"cik": ["1"] * 2, "end": [date(2019, 12, 31), date(2020, 3, 31)],
+                      "value": [-0.04, 0.0], "filed": [date(2020, 4, 14), date(2020, 5, 15)],
+                      "avail": [date(2020, 4, 15), date(2020, 5, 16)]})  # fmt: skip
+    e = pl.DataFrame({"benzinga_id": ["x"], "cik": ["1"], "date": [date(2020, 4, 13)]})
+    for t in (q, q.reverse(), q.head(1)):
+        monkeypatch.setattr(R, "fund", lambda item, t=t: t)
+        assert R.gaap_match(e)["gaap"].to_list() == [-0.04]

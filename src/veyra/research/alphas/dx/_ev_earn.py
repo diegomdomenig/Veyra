@@ -99,9 +99,10 @@ def surprise_panel(p) -> np.ndarray:
 
 def gaap_match(e: pl.DataFrame) -> pl.DataFrame:
     """Benzinga releases joined to the SEC quarterly GAAP EPS of the quarter they report
-    (latest quarter ending in the 120 days before the release date, filed between 3 days
-    before and 75 days after it; the rule of ``benzinga.earnings.sec_quarter_eps``) with that
-    value's ``avail`` date."""
+    (a quarter ending in the 120 days before the release date, filed between 3 days before and
+    75 days after it) with that value's ``avail`` date. Of two such quarters the one public
+    first: a late filer's release of April is about the year whose report comes with it, not
+    about the March quarter, which nobody can know of before its report in May."""
     q = fund("eps_q").rename({"value": "gaap", "avail": "gaap_avail"})
     return (
         e.drop_nulls("cik")
@@ -112,8 +113,8 @@ def gaap_match(e: pl.DataFrame) -> pl.DataFrame:
             & (pl.col("filed") >= pl.col("date") - pl.duration(days=3))
             & (pl.col("filed") <= pl.col("date") + pl.duration(days=75))
         )
-        .sort("end")
-        .unique("benzinga_id", keep="last")
+        .sort("gaap_avail", "end", descending=[False, True])
+        .unique("benzinga_id", keep="first", maintain_order=True)
     )
 
 
