@@ -609,3 +609,42 @@ def test_no_rank_over_every_column_of_the_panel():
     found = [f"{f.name}: {m.group()}" for f in sorted(src.rglob("*.py"))
              for m in bare.finditer(f.read_text(encoding="utf-8"))]  # fmt: skip
     assert found == ["px_stat_arb.py: ops.cs_rank(a)", "px_stat_arb.py: ops.cs_rank(b)"]
+
+
+def test_an_activist_is_not_judged_on_stocks_that_join_later(monkeypatch, tmp_path):
+    """OW73: a filer's record counts campaigns on stocks of the universe at that time."""
+    from veyra.research.alphas.r2 import institutional_holdings as H
+
+    p = _panel(T=300, N=2)
+    p.member[:100, 1] = False
+    day = p.dates.astype("datetime64[D]").astype(object)
+    at = [(0, 10), (1, 20), (1, 110)]
+    n = len(at)
+    pl.DataFrame({
+        "security_id": [p.ids[j] for j, _ in at], "accn": [f"a{i}" for i in range(n)],
+        "schedule": ["13D"] * n, "amendment": [False] * n, "known": [day[k] for _, k in at],
+        "subject_cik": [str(j) for j, _ in at], "filer_cik": ["f"] * n, "percent": [6.0] * n,
+        "percent_last": [6.0] * n, "below5": [False] * n, "flag_deal": [False] * n,
+        **{x: [False] * n for x in H._OW67_ACTFLAGS},
+    }).write_parquet(tmp_path / "s.parquet")  # fmt: skip
+    monkeypatch.setattr(H, "_OW67_STAKES", tmp_path / "s.parquet")
+    monkeypatch.setattr(H, "_OW73_MEMO", {})
+    monkeypatch.setattr(H, "_ow73_ar", lambda p, c: np.full((300, 2), 0.01, np.float32))
+    out = H._ow73_camps(p, None)
+    assert out["k"].tolist() == [10, 110] and out["subj"].tolist() == ["0", "1"]
+
+
+def test_the_median_staleness_is_that_of_members(monkeypatch):
+    """NW73 ``cen``: a stock that joins the universe later does not move the median."""
+    from veyra.research.alphas.r2 import news as W
+
+    sv = np.tile(np.float32([0.2, 0.4, 0.9]), (6, 1))
+    univ = np.ones((6, 3), bool)
+    univ[:, 2] = False
+    monkeypatch.setattr(W, "_z", lambda c: np.ones((6, 3), np.float32))
+    monkeypatch.setattr(W, "_nw73_day", lambda c, st: sv)
+    monkeypatch.setattr(W, "_ernx", lambda c: np.zeros((6, 3), bool))
+    monkeypatch.setattr(W, "_events", lambda v, m, H, start, shape: v)
+    monkeypatch.setattr(W, "_min_live", lambda c, s: s)
+    s = W._nw73(SimpleNamespace(univ=univ), form="cen")
+    np.testing.assert_allclose(s[0, :2], [0.1, -0.1], atol=1e-6)
