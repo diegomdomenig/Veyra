@@ -239,3 +239,60 @@ def test_words_counted_in_parts_are_the_same_words(tmp_path, monkeypatch):
         again = tables(docs)
         assert again[0].equals(acc)
         assert all(again[1][k].equals(whole[k]) for k in whole)
+
+
+def test_a_stopped_competitor_graph_goes_on_with_the_next_year(tmp_path, monkeypatch):
+    """``rx_comp``: the years that are done stay, and the table is the same."""
+    from datetime import date
+
+    from veyra.links import common, customers
+    from veyra.research.alphas.rx import _comp_build as B
+
+    ciks = pl.DataFrame({"cik": ["1", "2"], "security_id": ["s1", "s2"]})
+    for y in (2004, 2005, 2006):
+        d = tmp_path / f"year={y}"
+        d.mkdir()
+        pl.DataFrame({
+            "cik": ["1", "1", "9"], "accn": [f"{y}a", f"{y}a", f"{y}b"], "form": ["10-K"] * 3,
+            "known": [date(y, 3, 1)] * 3, "period": [date(y, 1, 1)] * 3,
+            "section": ["1A", "1", "1"], "text": [f"risk {y}", f"business {y}", "other"],
+        }).write_parquet(d / "10-K.parquet")  # fmt: skip
+    seen, stop = [], [None]
+
+    class Matcher:
+        def __init__(self, al):
+            pass
+
+        def resolve(self, a, known):
+            return "Co", ["s2"]
+
+    def found(text, m):
+        if stop[0] and stop[0] in text:
+            raise KeyboardInterrupt
+        seen.append(text)
+        return {text: (1, 2, 3)}
+
+    monkeypatch.setattr(B, "SECTIONS", tmp_path)
+    monkeypatch.setattr(B, "Matcher", Matcher)
+    monkeypatch.setattr(B, "aliases", lambda refresh: None)
+    monkeypatch.setattr(B, "filing_mentions", found)
+    monkeypatch.setattr(common, "security_ciks", lambda: ciks)
+    monkeypatch.setattr(common, "company_pairs", lambda: pl.DataFrame({"a": ["x"], "b": ["y"]}))
+    monkeypatch.setattr(customers, "supplier_ids",
+                        lambda d: d.with_columns(pl.lit("s1").alias("src_id")))  # fmt: skip
+
+    def build(where):
+        monkeypatch.setattr(B, "OUT", tmp_path / where)
+        monkeypatch.setattr(B, "MENTIONS", tmp_path / where / "mentions.parquet")
+        return B.build_mentions(range(2004, 2007))
+
+    whole = build("whole")
+    assert whole["alias"].to_list() == [f"business {y}\nrisk {y}" for y in (2004, 2005, 2006)]
+    seen.clear()
+    stop[0] = "2005"
+    with pytest.raises(KeyboardInterrupt):
+        build("stopped")
+    assert not B.MENTIONS.exists()
+    stop[0] = None
+    assert build("stopped").equals(whole) and B.mentions().equals(whole)
+    assert len(seen) == 3  # 2004 only once

@@ -384,15 +384,21 @@ def filing_mentions(text: str, matcher: Matcher) -> dict[str, tuple[int, int]]:
 
 
 def build_mentions(years=YEARS, refresh_aliases: bool = False) -> pl.DataFrame:
+    """Write ``MENTIONS``. Every year is kept in a file of its own first (``mentions/``), so that a
+    build that was stopped goes on where it was."""
     from veyra.links import common, customers
 
     m = Matcher(aliases(refresh_aliases))
+    parts = OUT / "mentions"
     sc = common.security_ciks()
     ciks = set(sc["cik"].to_list())
     pairs = common.company_pairs()
     same = set(zip(pairs["a"].to_list(), pairs["b"].to_list(), strict=True))
-    rows = []
     for y in years:
+        part = parts / f"{y}.parquet"
+        if part.exists() and not refresh_aliases:
+            continue
+        rows = []
         df = (
             pl.scan_parquet(SECTIONS / f"year={y}" / "10-K.parquet")
             .filter(pl.col("section").is_in(["1", "1A"]) & pl.col("cik").is_in(list(ciks)))
@@ -411,7 +417,6 @@ def build_mentions(years=YEARS, refresh_aliases: bool = False) -> pl.DataFrame:
             .agg(pl.col("src_id"))
         )
         srcs = dict(zip(f["accn"].to_list(), f["src_id"].to_list(), strict=True))
-        n0 = len(rows)
         for r in g.iter_rows(named=True):
             src = srcs.get(r["accn"])
             if not src:
@@ -429,15 +434,14 @@ def build_mentions(years=YEARS, refresh_aliases: bool = False) -> pl.DataFrame:
                     for d in dsts:
                         rows.append((r["accn"], r["cik"], s, d, comp, a, known, r["period"],
                                      r["form"], cr, nc, na, len(dsts), r["section"]))  # fmt: skip
-        log.info("year %d: %d filings, %d mentions", y, g.height, len(rows) - n0)
-        print(y, g.height, len(rows) - n0, flush=True)
-    out = pl.DataFrame(rows, orient="row", schema={
-        "accn": pl.String, "cik": pl.String, "src_id": pl.String, "dst_id": pl.String,
-        "dst_company": pl.String, "alias": pl.String, "known": pl.Date, "period": pl.Date,
-        "form": pl.String, "ctx": pl.Int8, "n_comp": pl.Int32, "n_all": pl.Int32,
-        "n_lines": pl.Int32, "sections": pl.String,
-    })  # fmt: skip
-    OUT.mkdir(parents=True, exist_ok=True)
+        log.info("year %d: %d filings, %d mentions", y, g.height, len(rows))
+        sources.write_table(pl.DataFrame(rows, orient="row", schema={
+            "accn": pl.String, "cik": pl.String, "src_id": pl.String, "dst_id": pl.String,
+            "dst_company": pl.String, "alias": pl.String, "known": pl.Date, "period": pl.Date,
+            "form": pl.String, "ctx": pl.Int8, "n_comp": pl.Int32, "n_all": pl.Int32,
+            "n_lines": pl.Int32, "sections": pl.String,
+        }), part)  # fmt: skip
+    out = pl.concat([pl.read_parquet(parts / f"{y}.parquet") for y in years])
     sources.write_table(out, MENTIONS)
     return out
 
