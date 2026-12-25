@@ -219,8 +219,10 @@ class Ctx:
     # Bound on the private memory of the cached arrays, in bytes (None: no bound). Over it the
     # least recently used ones go and are computed (or mapped) again when asked for (``_bound``).
     max_bytes: int | None = None
-    # Times ``max_bytes`` that nothing passes but the one array just asked for
+    # Times ``max_bytes`` that arrays pass only when they went ``OFTEN`` times; twice this is
+    # passed by nothing but the one array just asked for
     HARD = 2.0
+    OFTEN = 3
 
     def __init__(
         self, p: Panel, start_row: int = 0, fund: dict[str, np.ndarray] | None = None,
@@ -231,7 +233,7 @@ class Ctx:
         self._cache: dict[str, np.ndarray] = {}
         self._sizes: dict[str, int] = {}  # private bytes per key, least recently used first
         self._made: set[str] = set()  # the keys that ``get`` made
-        self._dropped: set[str] = set()  # by ``_bound``, since the last ``evict``
+        self._dropped: dict[str, int] = {}  # times by ``_bound``, since the last ``evict``
         self._again: set[str] = set()  # of these, asked for again: kept until ``evict``
         self._fund = fund  # fundamentals given directly (tests); None reads veyra.research.fund
         # 15:30 snapshot arrays given directly (tests): raw fields, derived ones optional;
@@ -288,7 +290,9 @@ class Ctx:
         ``get`` made go. An array asked for again after it went stays, and so does what an
         alpha put into the cache by hand (slow to make again, and in no store): one that goes
         round more arrays than fit would else compute each of them on every round. Over
-        ``HARD`` times ``max_bytes`` these go, too, the least recently used first."""
+        ``HARD`` times ``max_bytes`` these go, too, the least recently used first; but one that
+        went ``OFTEN`` times is needed in every round of a loop, and making it each time could
+        take hours: it stays up to twice that limit."""
         if len(self._sizes) and not self._sizes.keys() <= self._cache.keys():  # (it was cleared)
             self._sizes = {k: s for k, s in self._sizes.items() if k in self._cache}
         self._made.add(key)
@@ -301,7 +305,8 @@ class Ctx:
         total = sum(self._sizes.values())
         for limit, stay in (
             (self.max_bytes, lambda k: k in self._again or k not in self._made),
-            (self.max_bytes * self.HARD, lambda k: False),
+            (self.max_bytes * self.HARD, lambda k: self._dropped.get(k, 0) >= self.OFTEN),
+            (self.max_bytes * self.HARD * 2, lambda k: False),
         ):
             for k, size in list(self._sizes.items()):
                 if total <= limit:
@@ -309,7 +314,7 @@ class Ctx:
                 if size and k != key and not stay(k):
                     total -= size
                     self._forget(k)
-                    self._dropped.add(k)
+                    self._dropped[k] = self._dropped.get(k, 0) + 1
 
     def _forget(self, key: str) -> None:
         self._cache.pop(key, None)

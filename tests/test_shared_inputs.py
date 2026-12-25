@@ -785,8 +785,8 @@ def test_the_context_keeps_the_most_recent_arrays():
 
 
 def test_the_bound_holds_whatever_is_asked_for():
-    """Arrays asked for again stay, but never more than ``HARD`` times the bound; what comes back
-    is always right."""
+    """Arrays asked for again stay, but never more than twice ``HARD`` times the bound; what comes
+    back is always right."""
     p = _panel(T=60, N=12)
     c = Ctx(p, fund={})
     one = p.ret.nbytes
@@ -802,11 +802,26 @@ def test_the_bound_holds_whatever_is_asked_for():
             got = c.get(f"g{k}", lambda k=k: p.ret + k)
         np.testing.assert_array_equal(got, p.ret + k)
         held = sum(base.private_bytes(v) for v in c._cache.values())
-        assert held <= (c.HARD * 3 + 3) * one, i  # (the three by hand count at the next ``get``)
+        assert held <= (2 * c.HARD * 3 + 3) * one, (
+            i
+        )  # (the three by hand count at the next ``get``)
     assert c._again  # (some did stay)
     c._cache.clear()  # (the lab's worker does)
     c.get("new", lambda: p.ret + 1)
     assert set(c._sizes) == {"new"}
+
+
+def test_a_loop_over_more_arrays_than_fit_makes_each_a_few_times_only():
+    """An alpha that asks for the same nine arrays on every row, with room for six: they are not
+    made anew on every round."""
+    p = _panel(T=60, N=12)
+    c = Ctx(p, fund={})
+    c.max_bytes = 3 * p.ret.nbytes
+    made: list[int] = []
+    for _ in range(200):
+        for k in range(9):
+            c.get(f"g{k}", lambda k=k: made.append(k) or p.ret + k)
+    assert len(made) <= 9 * (c.OFTEN + 2)
 
 
 def test_a_function_that_gives_nothing_is_an_error():
