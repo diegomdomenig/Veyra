@@ -742,6 +742,30 @@ def test_split_adjusted_dividends_and_later_dividends(data):
     assert got["historical_adjustment_factor"].null_count() == 2
 
 
+def test_a_declared_dividend_is_known_before_its_ex_day(data):
+    root, p, _ = data
+    day = p.dates[220].astype("datetime64[D]").item()
+    ex = day + timedelta(days=5)
+    raw = root / "raw/dividends.parquet"
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "ticker": ["A", "B", "C"], "ex_dividend_date": [ex.isoformat()] * 3,
+        "declaration_date": [day.isoformat(), (day + timedelta(days=1)).isoformat(), None],
+    }).write_parquet(raw)  # fmt: skip
+    bars = pl.DataFrame({
+        "date": [day, day, ex, ex, ex], "security_id": ["S1", "S2", "S1", "S2", "S3"],
+        "ticker": ["A", "B", "A", "B", "C"], "close": [9.0] * 5,
+        "dividend": [0.0, 0.0, 0.5, 0.6, 0.7],
+    })  # fmt: skip
+    try:
+        got = _cut(data, "clean/bars/2012/part-0.parquet", bars)
+    finally:
+        raw.unlink()
+    assert got.filter(pl.col("date") == day).height == 2
+    later = got.filter(pl.col("date") > day)
+    assert later.rows() == [(ex, "S1", "A", None, 0.5)]  # not B (declared later), not C (unknown)
+
+
 def test_identity_tables_do_not_tell_how_long_a_stock_lives(data):
     root, p, _ = data
     day = p.dates[220].astype("datetime64[D]").item()
