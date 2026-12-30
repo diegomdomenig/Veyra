@@ -40,7 +40,7 @@ from . import facts_tables as T
 from . import norms as N
 from .facts_store import FilingFacts
 from .news import norm_ticker
-from .settings import NY, ROOT
+from .settings import NY, ROOT, research_keys
 
 log = logging.getLogger(__name__)
 
@@ -169,6 +169,7 @@ def build(night: Night) -> tuple[dict[str, str], bool]:
 
 def main() -> None:
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
+    research_keys()
     logging.getLogger("httpx").setLevel(logging.WARNING)
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--session", type=date.fromisoformat, help="default: the next session")

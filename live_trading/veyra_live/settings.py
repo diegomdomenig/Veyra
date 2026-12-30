@@ -8,7 +8,7 @@ from datetime import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from dotenv import dotenv_values
+from dotenv import dotenv_values, load_dotenv
 
 ROOT = Path(os.environ.get("VEYRA_ROOT") or Path(__file__).resolve().parents[2])  # ``watch`` runs a copy
 LIVE = ROOT / "data" / "live"  # everything this system writes (gitignored)
@@ -97,3 +97,9 @@ def secret(name: str) -> str:
     if not v:
         raise RuntimeError(f"{name} is not set in .env")
     return v
+
+
+def research_keys() -> None:
+    """For a program that calls research's own fetchers: they take their keys from the environment, and a kept copy of research
+    (``freeze.extras_env``) has no ``.env`` of its own."""
+    load_dotenv(ROOT / ".env")

@@ -41,7 +41,7 @@ from veyra.research.intraday import r3_retail
 from . import flow, supervise
 from . import norms as N
 from .build_links import tickers
-from .settings import NY
+from .settings import NY, research_keys
 
 log = logging.getLogger(__name__)
 
@@ -228,6 +228,7 @@ def build(session: date, until: datetime) -> tuple[dict[str, str], bool]:
 
 def main() -> None:
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
+    research_keys()
     log.setLevel(logging.INFO)
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--session", type=date.fromisoformat, help="default: the next session")

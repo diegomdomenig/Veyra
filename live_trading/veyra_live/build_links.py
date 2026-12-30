@@ -56,7 +56,7 @@ from . import norms as N
 from . import prices as px
 from . import sessions, supervise
 from .links import KINDS, LEAST, LINKS, path
-from .settings import NY
+from .settings import NY, research_keys
 
 log = logging.getLogger(__name__)
 
@@ -570,6 +570,7 @@ def make(session: date, notes: dict | None = None) -> pl.DataFrame:
 
 def main() -> None:
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
+    research_keys()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--session", type=date.fromisoformat, help="default: the next session")
     ap.add_argument("--most", type=int, default=MOST, help="annual reports to fetch at most")
