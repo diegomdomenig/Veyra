@@ -115,6 +115,15 @@ SHARE_SPLITS: tuple[tuple[str, str, float, str], ...] = (
     ("VCG@2005-02-09", "2015-04-27", 1 / 6, "Windstream: 1:6 beside the CS&L spin-off"),
     ("DOW@2004-01-02", "2019-06-03", 1 / 3, "DowDuPont: 1:3 beside the Corteva spin-off"),
     ("CLBK@2018-04-20", "2026-07-21", 2.2, "Columbia Financial: 2.2 shares for one"),
+    # share exchanges without a factor in the bars (``clean.prices.UNVALUED_ACTIONS``)
+    ("VRX@2004-01-02", "2010-09-28", 1.7809, "Valeant into Biovail"),
+    ("CFFN@2004-01-02", "2010-12-22", 2.2637, "Capitol Federal: second-step conversion"),
+    ("ISBC@2005-10-12", "2014-05-08", 2.55, "Investors Bancorp: second-step conversion"),
+    ("LMC.B@2004-01-02", "2014-07-24", 3.0, "Liberty Media: two class C shares for each share"),
+    ("LMC.B@2004-01-02", "2016-04-18", 0.25, "Liberty Media: a quarter Media Group share"),
+    ("LMCK@2014-07-24", "2016-04-18", 0.25, "Liberty Media: a quarter Media Group share"),
+    ("IHS@2005-11-11", "2016-07-13", 3.5566, "IHS into Markit"),
+    ("CADE@2017-04-13", "2021-10-29", 0.7, "Cadence into BancorpSouth"),
 )  # fmt: skip
 
 
@@ -335,14 +344,10 @@ def _line(j, day, close, base, priced, held, counts, x, dv, filed, out: Settled)
                 fixed = known[COVER] + late
                 rest = [known[k] for k in (SHEET, WEIGHTED) if k in known and x[k][1][t] == b]
                 just = float(ls[b] - ls[int(np.searchsorted(day, day[b] - JUST_SPLIT))])
-                if (
-                    abs(late) > math.log(1.2)
-                    and abs(known[CARRIED] - fixed) <= SPLIT_TOL
-                    and (
-                        (rest and all(abs(y - fixed) <= SPLIT_TOL for y in rest))
-                        or abs(late - just) < 1e-9  # dated before the ex-date
-                    )
-                ):
+                dated_before = abs(late - just) < 1e-9
+                near = SPLIT_TOL * (2 if dated_before else 1)
+                said = dated_before or (rest and all(abs(y - fixed) <= SPLIT_TOL for y in rest))
+                if abs(late) > math.log(1.2) and abs(known[CARRIED] - fixed) <= near and said:
                     known[COVER] = fixed
         i = bisect.bisect_right(good, t)
         f = good[i - 1] if i else None  # a page with a mistyped class says nothing of the others
@@ -389,8 +394,8 @@ def _line(j, day, close, base, priced, held, counts, x, dv, filed, out: Settled)
 # Counts of each class or tracking stock on cover pages whose tagged data do not give them. The
 # filers of tracking stocks tagged their cover counts only from May 2017 on (Liberty Interactive,
 # Liberty Media), not while a stock tracked LiLAC (Liberty Global), or gave the sum of two stocks
-# (Fidelity National Financial); the first reports of Royalty Pharma and of KKR & Co. Inc. name
-# class A alone on the cover and give class B or C in the text. Read from the text of the filings (2026-12-25).
+# (Fidelity National Financial); some reports of Royalty Pharma and of KKR & Co. Inc. name
+# class A alone on the cover and give class B or C (from 2020 Series II preferred) in the text. Read from the text of the filings (2026-12-25).
 _QVC = (
     "QvcGroupCommonClass",
     "QvcGroupCommonClassB",
@@ -519,10 +524,16 @@ COVER_COUNTS: tuple[tuple[str, str, str, tuple[str, ...], tuple[int, ...]], ...]
      (277_907_550, 92_944_570)),
     ("0001331875", "0001331875-15-000009", "2015-03-02", _FNF,
      (279_934_287, 92_405_120)),
-    ("0001404912", "0001404912-18-000016", "2018-08-06", _A_C,
+    ("0001404912", "0001404912-18-000016", "2018-08-03", _A_C,
      (524_765_893, 304_107_762)),
-    ("0001404912", "0001404912-18-000021", "2018-11-05", _A_C,
+    ("0001404912", "0001404912-18-000021", "2018-11-02", _A_C,
      (529_181_096, 303_106_993)),
+    ("0001404912", "0001404912-21-000008", "2021-02-19", _A_C,
+     (576_611_174, 275_626_493)),
+    ("0001404912", "0001404912-22-000004", "2022-02-28", _A_C,
+     (591_145_410, 258_726_163)),
+    ("0001404912", "0001404912-22-000009", "2022-05-06", _A_C,
+     (592_607_251, 258_726_163)),
     ("0001802768", "0001802768-20-000005", "2020-08-12", _A_B,
      (365_899_235, 241_207_425)),
 )  # fmt: skip

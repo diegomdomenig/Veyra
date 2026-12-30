@@ -502,6 +502,21 @@ def test_an_untagged_count_beside_classes_is_one_more_class_unless_their_sum():
     assert got.filter(pl.col("alone"))["accn"].to_list() == ["d"]
 
 
+def test_a_class_as_large_as_the_others_together_is_no_total():
+    """Google, April 2014: a share of class C for each of A and B. Zeta gives their sum too."""
+    google = (
+        ("CommonClassA", "A", 281e6),
+        ("CommonClassB", "B", 56e6),
+        ("CapitalClassC", "C", 337e6),
+    )
+    zeta = (("CommonClassA", "A", 232e6), ("CommonClassB", "B", 24e6),
+            ("CommonClassAAndCommonClassB", "A", 256e6))  # fmt: skip
+    for page, want in ((google, 674e6), (zeta, 256e6)):
+        assert (
+            F.class_filings(_cover(*(("a", 0, *r) for r in page)), _map())["shares"].sum() == want
+        )
+
+
 def test_no_shares_of_the_owners_are_no_class():
     cs = _cover(*((("a", 0, m, ltr, 1e6)) for m, ltr in (
         ("CommonClassA", "A"), ("SpecialVotingShares", None), ("Warrants", None),

@@ -1287,9 +1287,13 @@ def class_filings(cs: pl.DataFrame, cmap: pl.DataFrame) -> pl.DataFrame:
         .filter(~pl.col("member").str.contains(NOT_SHARES))
         .unique(["accn", "member"], keep="first")
     )  # fmt: skip
+    letter = pl.col("letter")
+    # Google's and Under Armour's new class C was as many shares as the other classes together
+    own_class = letter.is_not_null() & (pl.len().over("accn", "letter") == 1)
     of_class = (
         of_class.with_columns(((2 * pl.col("shares") - pl.col("shares").sum().over("accn")).abs()
                                <= 2e-5 * pl.col("shares")).alias("_sum"))
+        .with_columns(pl.col("_sum") & ~(own_class & (pl.len().over("accn") > 2)))
         .sort("accn", maintain_order=True)
         .filter(~(pl.col("_sum") & pl.col("_sum").cum_sum().over("accn").eq(1)))
         .drop("_sum")
@@ -1310,7 +1314,7 @@ def class_filings(cs: pl.DataFrame, cmap: pl.DataFrame) -> pl.DataFrame:
         .group_by("accn", maintain_order=True)
         .agg(pl.exclude("_each").first(),
              (pl.col("_each") / pl.col("shares") - 1).abs().min().alias("_near"))
-        .filter(pl.col("_near") > 1e-4, (x / total - 1).abs() > 0.01, x > 0.01 * total)
+        .filter(pl.col("_near") > 1e-4, (x / total - 1).abs() > 0.005, x > 0.01 * total)
         .select(keep)
     )  # fmt: skip
     alone = untagged.filter(total.is_null()).select(keep)
