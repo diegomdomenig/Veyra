@@ -18,6 +18,7 @@ import numpy as np
 
 from veyra.research import ops
 from veyra.research.alphas.base import alpha
+from veyra.research.panel import share_splits
 
 YEAR = 252
 EVENT_WINDOW = 63  # sessions an earnings surprise is traded after its 10-Q or 10-K
@@ -132,8 +133,8 @@ def asset_growth(p, c):
 )  # fmt: skip
 def net_issuance(p, c):
     mc, close = c.fund("mcap"), p.close.astype(np.float64)
-    split = p.split.astype(np.float64)
-    logsplit = np.cumsum(np.log(np.where(split > 0, split, 1.0)), axis=0)
+    # the splits a share count follows: the price fall of a spin-off is in the cap as in the price
+    logsplit = np.cumsum(np.log(share_splits(p)), axis=0)
     dshares = (
         _log_ratio(mc, ops.delay(mc, YEAR))
         - _log_ratio(close, ops.delay(close, YEAR))

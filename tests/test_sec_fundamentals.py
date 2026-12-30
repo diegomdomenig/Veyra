@@ -478,3 +478,23 @@ def test_refresh_submissions_fetches_what_changed_and_keeps_what_fails(tmp_path,
     assert read(one) == new[one] and read(x1) == new[x1] and read(x2) == old[x2]
     assert read(two) == old[two] and read(y1) == old[y1]  # the old pair fits together
     assert read(gone) == old[gone]
+
+
+def test_an_amendment_corrects_a_share_count_from_its_own_day():
+    """Kroger: 953.7 million on the cover of 2015-03-31, 491.1 million in the 10-K/A."""
+    end, day = date(2015, 3, 20), lambda d: date(2015, 3, 31) + timedelta(days=d)
+    facts = pl.DataFrame({
+        "cik": ["0000000042"] * 3, "item": ["shares_out"] * 3, "prio": [0] * 3, "end": [end] * 3,
+        "val": [953.7e6, 491.1e6, 491.1e6], "form": ["10-K", "10-K/A", "10-K/A"],
+        "accn": ["a", "b", "c"], "filed": [day(0), day(2), day(9)],
+    })  # fmt: skip
+    am = F.share_amendments(facts)
+    assert am["value"].to_list() == [491.1e6] * 2 and am["avail"].to_list() == [day(3), day(10)]
+    first = pl.DataFrame({"cik": ["0000000042"], "item": ["shares_out"], "end": [end],
+                          "value": [953.7e6], "avail": [day(1)]})  # fmt: skip
+    dates = np.array([day(d) for d in range(6)], dtype="datetime64[D]")
+    v, since = F.asof(first, "shares_out", dates, ["42"], amended=am)
+    assert v[1:, 0].tolist() == [953.7e6, 953.7e6, 491.1e6, 491.1e6, 491.1e6]
+    assert since[1:, 0].tolist() == [1, 1, 3, 3, 3]
+    # one that repeats the first value corrects nothing
+    assert F.share_amendments(facts.with_columns(val=pl.lit(5.0))).is_empty()

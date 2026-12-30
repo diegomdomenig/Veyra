@@ -276,8 +276,10 @@ def share_change(v: A.View, d_now: np.ndarray, d_prev: np.ndarray, shares: np.nd
                  since: np.ndarray, split: np.ndarray) -> np.ndarray:  # fmt: skip
     """(len(d_now), N) relative change in the share count between the counts available at
     rows ``d_prev`` and ``d_now``, in the same split basis (a count is in the units of its
-    availability session; splits in between are taken out)."""
-    ls = np.cumsum(np.log(np.where(np.isfinite(split) & (split > 0), split, 1.0)), axis=0)
+    availability session; splits in between are taken out, spin-offs are none)."""
+    from veyra.sec import caps
+
+    ls = np.cumsum(np.log(caps.share_splits(split, v.dates, list(v.ad.ids))), axis=0)
     N = shares.shape[1]
     cols = np.arange(N)
     a_now = np.clip(since[d_now], 0, None)

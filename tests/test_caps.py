@@ -80,7 +80,7 @@ def test_the_verdict_does_not_change_between_reports():
 # ------------------------------------------------------------------ real changes stay
 
 
-@pytest.mark.parametrize("after", [45 * M, 130 * M, 240 * M])
+@pytest.mark.parametrize("after", [60 * M, 130 * M, 240 * M])
 def test_an_offering_merger_or_buyback_passes_on_the_cover(after):
     r, _, _ = _run([(5, 100 * M), (100, after)], [(5, 100 * M)], [(5, 100 * M)])
     assert (r[100:] == after).all()
@@ -111,8 +111,31 @@ def test_the_count_of_one_class_is_no_count_of_the_company():
 
 
 def test_one_class_beside_a_total_is_kept_where_the_classes_add_up_to_it():
-    r, _, _ = _run([(5, 100 * M)], (), (), _classes(5, [98 * M, 2 * M]))
-    assert (r[5:] == 100 * M).all()
+    r, c, _ = _run([(20, 100 * M)], (), (), _classes(5, [98 * M, 2 * M]))
+    assert (r[20:] == 100 * M).all() and np.isnan(c[20:]).all()  # the later cover
+    # IAC, Liberty Media: an average nearer to the sum than to the large class is no class's
+    ok = C.judge({C.WEIGHTED: np.log(119 * M)}, np.log(100 * M * 0.008),
+                 [np.log(111.7 * M), np.log(9.9 * M)], np.log(121.6 * M))  # fmt: skip
+    assert ok == {C.WEIGHTED}
+
+
+def test_the_sum_over_classes_is_used_before_a_count_of_one_class():
+    """Coca-Cola Consolidated: 7.1 million common shares and 2.2 million of Class B; the sum is
+    under 1.5 times the count of the listed class."""
+    r, c, _ = _run([(5, 7.14 * M)], (), [(5, 9.3 * M)], _classes(5, [7.14 * M, 2.2 * M]),
+                   shares=9.3 * M)  # fmt: skip
+    assert np.isnan(r[5:]).all() and c[5:] == pytest.approx(9.34 * M)
+
+
+def test_a_count_that_fell_while_the_others_stayed_is_refused():
+    """Wells Fargo, August 2023: 1,823 million on the cover for 3,659 million."""
+    same = [(5, 100 * M), (100, 99 * M)]
+    r, _, _ = _run([(5, 100 * M), (100, 50 * M)], same, same)
+    assert (r[100:] == 99 * M).all()
+    fell = [(5, 100 * M), (100, 55 * M)]  # the others fell too
+    assert (_run([(5, 100 * M), (100, 50 * M)], fell, fell)[0][100:] == 50 * M).all()
+    close = np.where(np.arange(T) < 100, PX, 2 * PX)  # the price rose for it
+    assert (_run([(5, 100 * M), (100, 50 * M)], same, same, close=close)[0][100:] == 50 * M).all()
 
 
 def test_one_class_typed_wrong_leaves_the_last_sum():
@@ -124,10 +147,9 @@ def test_one_class_typed_wrong_leaves_the_last_sum():
     _, c, old = _run(classes=(v, s, [counts]), shares=29 * M)
     assert c[5:60] == pytest.approx(29 * M) and c[120:] == pytest.approx(28.5 * M)
     assert np.isnan(c[60:120]).all() and old[60:120] == pytest.approx(29 * M)
-    # William Lyon, August 2019: beside such a page the total on the cover stays, though a class
-    # once had as many shares
-    r, _, _ = _run([(62, 20 * M)], classes=(v, s, [counts]), shares=20 * M)
-    assert (r[62:120] == 20 * M).all()
+    # William Lyon, August 2019: beside such a page the total on the cover stays
+    r, _, _ = _run([(62, 28.6 * M)], classes=(v, s, [counts]), shares=29 * M)
+    assert (r[62:120] == 28.6 * M).all()
 
 
 @pytest.mark.parametrize(
@@ -174,8 +196,26 @@ def test_a_count_goes_through_a_split_but_not_through_a_spin_off():
     n = np.where(np.arange(T) < 80, 100 * M, 200 * M)
     r, _, _ = _run([(5, 100 * M)], split=_split(80, 2.0), shares=n)
     assert (r[5:80] == 100 * M).all() and (r[80:] == 200 * M).all()
-    r, _, _ = _run([(5, 100 * M)], split=_split(80, 1.2847))
+    r, _, _ = _run([(5, 100 * M)], split=C.share_splits(_split(80, 1.2847)))
     assert (r[5:] == 100 * M).all()
+
+
+def test_dated_splits_go_before_the_rule():
+    days = np.array(["2015-08-14", "2015-08-17", "2015-08-18"], dtype="datetime64[D]")
+    f = np.array([[1.0, 1.0], [2.8, 2.8], [2.0, 2.0]])
+    got = C.share_splits(f, days, ["Z@2011-07-20", "X@2011-07-20"])
+    assert got[:, 0].tolist() == [1.0, 3.0, 2.0] and got[:, 1].tolist() == [1.0, 1.0, 2.0]
+    tyco = C.share_splits(np.full((1, 1), 2.0), np.array(["2012-10-01"], dtype="datetime64[D]"),
+                          ["TYC@2004-01-02"])  # fmt: skip
+    assert tyco[0, 0] == 1.0
+
+
+def test_a_cover_count_of_the_split_day_is_in_the_old_shares():
+    """U-Haul, 2022-11-10: 19.6 million shares in the whole report, ten for one that day."""
+    n = np.where(np.arange(T) < 80, 20 * M, 200 * M)
+    steps = [(5, 20 * M), (80, 20 * M)]
+    r, _, _ = _run(steps, (), steps, split=_split(80, 10.0), shares=n)
+    assert r[80:] == pytest.approx(200 * M)
 
 
 def test_a_count_reported_in_the_new_shares_is_not_split_again():
@@ -207,3 +247,20 @@ def test_nothing_known_later_changes_an_earlier_verdict():
                      split=np.where(np.arange(T)[:, None] < cut, kw["split"], 1.0))  # fmt: skip
         for a, b in zip(full, early, strict=True):
             np.testing.assert_array_equal(a[:cut], b[:cut])
+
+
+def test_a_spin_off_is_no_issuance():
+    """Hewlett-Packard, 2015-11-02: the price fell by the factor 2.2 and the share count stayed."""
+    from types import SimpleNamespace
+
+    from veyra.research.alphas.fundamental import net_issuance
+
+    n = 300
+    close = np.where(np.arange(n) < 280, 22.0, 10.0)[:, None] * np.ones((1, 2))
+    split = np.ones((n, 2))
+    split[280] = [2.2, 2.0]  # the second line: a split, two shares for one
+    count = np.where(np.arange(n)[:, None] < 280, 1e9, np.array([[1e9, 2e9]]))
+    p = SimpleNamespace(close=close, split=split, ret=close, ids=["HPQ@1", "X@1"],
+                        dates=np.datetime64("2014-10-01", "D") + np.arange(n))  # fmt: skip
+    got = net_issuance(p, SimpleNamespace(fund=lambda _: count * close))
+    np.testing.assert_allclose(got[-1], 0.0, atol=1e-9)

@@ -38,7 +38,7 @@ from scipy import sparse
 
 from veyra import config
 from veyra.research.alphas.base import Ctx, alpha
-from veyra.research.panel import DEV_END
+from veyra.research.panel import DEV_END, share_splits
 
 FAMILY = "OW"
 # last ``known`` date read: the panel's end (``panel.DEV_END``): 2023-12-31 while the holdout is
@@ -200,8 +200,7 @@ def _ow1_base(p, c: Ctx, last: date | None = None) -> _Ow1Base:
 
     # quarter-end inputs: close, cumulative split factor, market cap, dollar volume
     close = np.asarray(p.close, dtype=np.float64)
-    spl = np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0).astype(np.float64)
-    lspl = np.cumsum(np.log(spl), axis=0)
+    lspl = np.cumsum(np.log(share_splits(p)), axis=0)  # of share counts, not of prices
     mcap = c.fund("mcap")
     dv63 = c.dv_mean(63)
 
@@ -840,8 +839,7 @@ def _ow23_base(p, c: Ctx) -> _Ow23Base:
     snap_row = np.where(np.array(snaps, dtype="datetime64[D]") <= dates[-1], snap_row, T)
 
     close = np.asarray(p.close, dtype=np.float64)
-    spl = np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0).astype(np.float64)
-    lspl = np.cumsum(np.log(spl), axis=0)
+    lspl = np.cumsum(np.log(share_splits(p)), axis=0)  # of share counts, not of prices
     mcap = c.fund("mcap")
     dv63 = c.dv_mean(63)
     car = np.cumsum(np.nan_to_num(_ow1_sector_rel(p, c)), axis=0)
@@ -1461,6 +1459,7 @@ def _ow38_base(p, c: Ctx) -> _Ow38Base:
     # split-adjusted closes (index units): quarter means and quarter-end values
     spl = np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0).astype(np.float64)
     lspl = np.cumsum(np.log(spl), axis=0)
+    lshr = np.cumsum(np.log(share_splits(p)), axis=0)  # of share counts: spin-offs left out
     del spl
     cm, pq, lsq = [], [], []
     nan = np.full(N, np.nan)
@@ -1479,8 +1478,8 @@ def _ow38_base(p, c: Ctx) -> _Ow38Base:
             cm.append(np.where(n > 0, np.where(ok, ap, 0.0).sum(axis=0) / n, np.nan))
         lastok = np.where(ok.any(axis=0), ok.shape[0] - 1 - np.argmax(ok[::-1], axis=0), 0)
         pq.append(np.where(n > 0, ap[lastok, np.arange(N)], np.nan))
-        lsq.append(lspl[r1 - 1].copy())
-    del lspl
+        lsq.append(lshr[r1 - 1].copy())
+    del lspl, lshr
     adv = _ow23_adv(last)
 
     store: dict[int, tuple] = {}  # quarter m -> (sorted keys, shares, sorted filers, known)
@@ -2097,9 +2096,7 @@ def _ow46_base(p, c: Ctx) -> _Ow46Base:
         [q + timedelta(days=_OW1_MAX_AGE + 1) for q in qs], dtype="datetime64[D]"),
         side="left")  # fmt: skip
     close = np.asarray(p.close, dtype=np.float64)
-    spl = np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0).astype(np.float64)
-    lspl = np.cumsum(np.log(spl), axis=0)
-    del spl
+    lspl = np.cumsum(np.log(share_splits(p)), axis=0)  # of share counts, not of prices
     mcap = c.fund("mcap")
     adv = _ow46_adv(last)
     nan = np.full(N, np.nan)
@@ -3781,12 +3778,11 @@ def _ow80_f13(p, c: Ctx, match: str, who: str = "act") -> dict:
     cc = vp["col"].to_numpy()
     mcap = c.fund("mcap")
     mc = np.where(qrow >= 0, mcap[np.maximum(qrow, 0), cc], np.nan).astype(np.float64)
-    spl = np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0)
-    lsp = np.log(spl.astype(np.float64))
+    lsp = np.log(share_splits(p))
     need = sorted(set(qrow.tolist()) | set(prow.tolist()))
     csum = np.cumsum(lsp, axis=0)
     ls_at = {r: (csum[r] if r >= 0 else np.zeros(N)) for r in need}
-    del csum, lsp, spl
+    del csum, lsp
     fac = np.array([np.exp(ls_at[a][j] - ls_at[b][j]) for a, b, j in
                     zip(qrow.tolist(), prow.tolist(), cc.tolist(), strict=True)])  # fmt: skip
     val = vp["value"].to_numpy()

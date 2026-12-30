@@ -1,4 +1,5 @@
 from datetime import date
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -122,11 +123,12 @@ def test_share_change_takes_out_splits():
     since = np.array([[0], [0], [0], [3], [3], [3]])
     split = np.ones((T, N))
     split[2, 0] = 2.0  # 2:1 split at row 2, before the new count (row 3)
-    ds = R.share_change(object(), np.array([4]), np.array([1]), shares, since, split)
+    v = SimpleNamespace(dates=np.datetime64("2020-01-06", "D") + np.arange(T),
+                        ad=SimpleNamespace(ids=["X@1"]))  # fmt: skip
+    ds = R.share_change(v, np.array([4]), np.array([1]), shares, since, split)
     assert np.isclose(ds[0, 0], 210 / 200 - 1)
     since[1, 0] = -1
-    assert np.isnan(R.share_change(object(), np.array([4]), np.array([1]), shares, since,
-                                   split)[0, 0])  # fmt: skip
+    assert np.isnan(R.share_change(v, np.array([4]), np.array([1]), shares, since, split)[0, 0])
 
 
 def test_vol_control_exposure_uses_lagged_returns():

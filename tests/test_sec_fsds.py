@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import io
 import zipfile
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import numpy as np
@@ -446,5 +447,162 @@ def test_class_filings_leave_out_non_economic_classes():
     assert sorted(got.filter(pl.col("cik") == rum)["member"].to_list()) == [
         "CommonClassA", "CommonClassC",
     ]  # fmt: skip
+    # in 2023 the same name was that of the votes-only class
+    early = F.class_filings(cs.with_columns(known=pl.lit(date(2023, 5, 16))), cmap)
+    assert early.filter(pl.col("cik") == rum)["member"].to_list() == ["CommonClassA"]
     # another company's Class D stays
     assert got.filter(pl.col("cik") == CIK)["member"].to_list() == ["CommonClassD"]
+
+
+D0 = date(2020, 1, 1)
+
+
+def _cover(*rows, cik=CIK, form="10-Q"):
+    """Cover-page counts from (accession, days after D0, member or None, letter, shares)."""
+    return pl.DataFrame(
+        [(cik, a, form, F.SHARE_TAGS[0], m, ltr, float(x), D0 + timedelta(days=d),
+          D0 + timedelta(days=d)) for a, d, m, ltr, x in rows],
+        schema={"cik": pl.String, "accn": pl.String, "form": pl.String, "tag": pl.String,
+                "member": pl.String, "letter": pl.String, "shares": pl.Float64, "asof": pl.Date,
+                "known": pl.Date}, orient="row")  # fmt: skip
+
+
+def _map(*rows):
+    return pl.DataFrame(rows, schema={"accn": pl.String, "member": pl.String, "valid": pl.Boolean,
+                                      "security_id": pl.String}, orient="row")  # fmt: skip
+
+
+def _line_panel(close, ids=("A@1",), day0=D0, split=None, turnover=0.01, shares=100e6):
+    close = np.asarray(close, float).reshape(-1, len(ids))
+    T = len(close)
+    return SimpleNamespace(
+        dates=np.datetime64(day0, "D") + np.arange(T), ids=list(ids), close=close, ret=close,
+        dv=np.nan_to_num(close, nan=1.0) * shares * turnover, member=np.ones(close.shape, bool),
+        split=np.ones(close.shape) if split is None else split,
+        company=np.zeros(close.shape, np.int32), cik=[CIK] * len(ids),
+    )  # fmt: skip
+
+
+def _caps(p, cs, cmap, cik=CIK, **kw):
+    return F.class_market_cap(p, F.class_filings(cs, cmap), [[cik]] * len(p.ids), **kw)
+
+
+def test_an_untagged_count_beside_classes_is_one_more_class_unless_their_sum():
+    """HEICO, Coca-Cola Consolidated: the first class of the cover without a member."""
+    cs = _cover(
+        ("a", 0, None, None, 27e6), ("a", 0, "CommonClassA", "A", 40e6),  # one more class
+        ("b", 1, None, None, 67e6), ("b", 1, "CommonClassA", "A", 40e6),
+        ("b", 1, "CommonStock", None, 27e6),  # the total
+        ("c", 2, None, None, 40e6), ("c", 2, "CommonClassA", "A", 40e6),  # the same again
+        ("d", 3, None, None, 67e6),  # the company's count, or one class's
+    )  # fmt: skip
+    got = F.class_filings(cs, _map())
+    n = {k: g["shares"].sum() / 1e6 for (k,), g in got.partition_by("accn", as_dict=True).items()}
+    assert n == {"a": 67.0, "b": 67.0, "c": 40.0, "d": 67.0}
+    assert got.filter(pl.col("alone"))["accn"].to_list() == ["d"]
+
+
+def test_a_class_as_large_as_the_others_together_is_no_total():
+    """Google, April 2014: a share of class C for each of A and B. Zeta gives their sum too."""
+    google = (
+        ("CommonClassA", "A", 281e6),
+        ("CommonClassB", "B", 56e6),
+        ("CapitalClassC", "C", 337e6),
+    )
+    zeta = (("CommonClassA", "A", 232e6), ("CommonClassB", "B", 24e6),
+            ("CommonClassAAndCommonClassB", "A", 256e6))  # fmt: skip
+    for page, want in ((google, 674e6), (zeta, 256e6)):
+        assert (
+            F.class_filings(_cover(*(("a", 0, *r) for r in page)), _map())["shares"].sum() == want
+        )
+
+
+def test_no_shares_of_the_owners_are_no_class():
+    cs = _cover(*((("a", 0, m, ltr, 1e6)) for m, ltr in (
+        ("CommonClassA", "A"), ("SpecialVotingShares", None), ("Warrants", None),
+        ("ClassOneSharesSeriesNine", None))))  # fmt: skip
+    assert F.class_filings(cs, _map())["member"].to_list() == ["CommonClassA"]
+    accenture = cs.with_columns(cik=pl.lit(F.NOT_BY_CLASS[0][0]))
+    assert F.class_filings(accenture, _map()).is_empty()
+
+
+def test_classes_a_page_leaves_out_are_kept_from_the_page_before():
+    """KKR: the annual report counts Class A and C, the quarterly ones Class A alone."""
+    p = _line_panel(np.full(300, 10.0))
+    cs = _cover(
+        ("a", 5, "CommonClassA", "A", 100e6), ("a", 5, "CommonClassC", "C", 50e6),
+        ("b", 100, None, None, 104e6),
+        ("c", 200, None, None, 150e6),  # Class C turned into Class A: the total
+    )  # fmt: skip
+    mc = _caps(p, cs, _map(("a", "CommonClassA", True, "A@1")))[:, 0] / 10
+    assert mc[5:100] == pytest.approx(150e6) and mc[100:200] == pytest.approx(154e6)
+    assert np.isnan(mc[200:]).all()  # one count: ``fundamentals.asof`` has it
+
+
+def test_a_class_without_a_close_keeps_its_last_one_for_some_sessions():
+    """Discovery: a hole of a day in one line took the cap from all."""
+    close = np.column_stack([np.full(60, 10.0), np.full(60, 20.0)])
+    close[20:50, 1] = np.nan
+    p = _line_panel(close, ("A@1", "B@1"))
+    cs = _cover(("a", 0, "CommonClassA", "A", 100e6), ("a", 0, "CommonClassB", "B", 50e6))
+    mc = _caps(p, cs, _map(("a", "CommonClassA", True, "A@1"), ("a", "CommonClassB", True, "B@1")))
+    assert mc[:20, 0] == pytest.approx(2e9)
+    assert mc[20 : 19 + F.CLOSE_SESSIONS, 0] == pytest.approx(2e9)
+    assert mc[35:50, 0] == pytest.approx(1.5e9)  # then at the other line's
+    assert mc[50:, 0] == pytest.approx(2e9)
+
+
+def test_annual_reports_of_foreign_filers_count_for_longer():
+    """Shopify's first years: a 40-F or 20-F a year and no quarterly report."""
+    p = _line_panel(np.full(450, 10.0))
+    rows = (("a", 0, "CommonClassA", "A", 60e6), ("a", 0, "CommonClassB", "B", 40e6))
+    m = _map(("a", "CommonClassA", True, "A@1"))
+    for form, days in (("40-F", F.ANNUAL_STALE_DAYS), ("10-K", F.SHARES_STALE_DAYS)):
+        mc = _caps(p, _cover(*rows, form=form), m)[:, 0]
+        assert np.isfinite(mc[: days + 1]).all() and np.isnan(mc[days + 1 :]).all()
+
+
+def test_units_of_a_class():
+    """Youku Tudou: 18 ordinary shares in one ADS."""
+    k = "0001442596"
+    p = _line_panel(np.full(30, 18.0), shares=10e6)
+    cs = _cover(("a", 0, "CommonClassA", "A", 120e6), ("a", 0, "CommonClassB", "B", 60e6), cik=k)
+    for m in (_map(), _map(("a", "CommonClassA", True, "A@1"))):
+        assert _caps(p, cs, m, k)[:, 0] == pytest.approx(180e6)
+
+
+def test_a_tracking_stock_takes_the_classes_of_its_group():
+    """Liberty Media, 2016-2017: SiriusXM, Braves and Formula One on one cover."""
+    k, day0 = "0001570585", date(2016, 1, 4)
+    ids = ("LBTYA@2004-06-08", "LILA@2015-07-02")
+    p = _line_panel(np.column_stack([np.full(30, 30.0), np.full(30, 40.0)]), ids, day0)
+    p.company = np.tile([0, 1], (30, 1))
+    names = ("LibertyGlobalGroupClassA", "LibertyGlobalGroupClassC", "LilacGroupClassA")
+    cs = _cover(*(("a", 0, m, m[-1], n) for m, n in zip(names, (250e6, 600e6, 12e6), strict=True)),
+                cik=k).with_columns(known=pl.lit(day0), asof=pl.lit(day0))  # fmt: skip
+    got = _caps(p, cs, _map(), k, with_since=True)
+    assert got.mcap[:, 0] == pytest.approx(850e6 * 30) and got.mcap[:, 1] == pytest.approx(
+        12e6 * 40
+    )
+    assert got.grouped.all()
+
+
+def test_an_old_cover_filed_again_is_not_the_latest():
+    p = _line_panel(np.full(60, 10.0))
+    cs = _cover(("a", 0, "CommonClassA", "A", 80e6), ("a", 0, "CommonClassB", "B", 20e6),
+                ("b", 30, "CommonClassA", "A", 70e6), ("b", 30, "CommonClassB", "B", 20e6))  # fmt: skip
+    old = cs.with_columns(asof=pl.when(pl.col("accn") == "b").then(D0 - timedelta(days=300))
+                          .otherwise("asof"))  # fmt: skip
+    m = _map(("a", "CommonClassA", True, "A@1"), ("b", "CommonClassA", True, "A@1"))
+    assert _caps(p, old, m)[40:, 0] == pytest.approx(1e9)
+    assert _caps(p, cs, m)[40:, 0] == pytest.approx(0.9e9)
+
+
+def test_counts_read_from_the_text_take_the_place_of_the_tagged_ones():
+    t = F.cover_counts()
+    assert (t["known"] == t["asof"] + timedelta(days=1)).all() and (t["shares"] > 0).all()
+    assert t.select("accn", "member").is_unique().all()
+    assert (t["cik"].str.len_chars() == 10).all()
+    k, a = "0001802768", "0001802768-20-000005"
+    got = F.class_filings(_cover((a, 0, None, None, 365_899_235.0), cik=k), _map())
+    assert got["shares"].sum() == 365_899_235 + 241_207_425
