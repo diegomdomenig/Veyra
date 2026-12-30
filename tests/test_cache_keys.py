@@ -130,6 +130,17 @@ def test_the_text_tables_do_not_follow_the_market_caps(tmp_path, monkeypatch):
     assert not set(dirs()) & set(before)
 
 
+def test_a_table_is_on_the_disk_before_it_gets_its_name(tmp_path, monkeypatch):
+    import os
+
+    done, sync, replace = [], os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda f: (done.append("flushed"), sync(f)))
+    monkeypatch.setattr(os, "replace", lambda a, b: (done.append("named"), replace(a, b)))
+    sources.write_table(pl.DataFrame({"a": [1]}), tmp_path / "t.parquet")
+    assert done[-2:] == ["flushed", "named"]
+    assert pl.read_parquet(tmp_path / "t.parquet")["a"].to_list() == [1]
+
+
 def test_a_table_another_worker_has_open_stays(tmp_path, monkeypatch):
     """Windows refuses to replace an open file (``PermissionError``)."""
     import os
@@ -370,6 +381,40 @@ def test_ix_code_hash_covers_the_builders():
 
 
 # --------------------------------------------------------------------------- market caps
+
+
+def test_a_changed_share_split_renews_the_alphas_that_use_them(tmp_path, monkeypatch):
+    """``caps.SHARE_SPLITS`` through ``panel.share_splits``, which imports ``caps`` when it runs: the
+    keys of tables and arrays, and the fingerprint of the look-ahead check and of the trials."""
+    from veyra.research import evaluate, panel
+    from veyra.research import shared_inputs as si
+
+    alphas = "veyra.research.alphas."
+    users = [f"{alphas}{f.relative_to(d).with_suffix('').as_posix().replace('/', '.')}"
+             for d in [sources.PKG_DIR / "research" / "alphas"] for f in d.rglob("*.py")
+             if "share_splits" in f.read_text(encoding="utf-8")]  # fmt: skip
+    assert len(users) >= 5
+    for m in users:
+        assert "veyra.sec.caps" in sources.closure((m,)), m
+        assert "veyra.sec.caps" in si._code(frozenset({m})).modules, m
+    share_splits = panel.share_splits
+    by_name, by_module = lambda p, c: share_splits(p), lambda p, c: panel.share_splits(p)  # noqa: E731
+
+    def prints():
+        evaluate._MODULE_SRC.clear()
+        return [evaluate.fn_fingerprint(f) for f in (by_name, by_module)]
+
+    before = prints()
+    assert prints() == before
+    real, caps, edited = sources.module_file, "veyra.sec.caps", tmp_path / "caps.py"
+    text = real(caps).read_text(encoding="utf-8")
+    assert "SHARE_SPLITS" in text
+    edited.write_text(text.replace("SHARE_SPLITS", "SHARE_SPLITS_2"), encoding="utf-8")
+    monkeypatch.setattr(sources, "module_file", lambda m: edited if m == caps else real(m))
+    after = prints()
+    monkeypatch.undo()
+    evaluate._MODULE_SRC.clear()
+    assert all(a != b for a, b in zip(before, after, strict=True))
 
 
 def test_a_changed_rule_of_the_market_caps_renews_every_table_with_caps(monkeypatch):

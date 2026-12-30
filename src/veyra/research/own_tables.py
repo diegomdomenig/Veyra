@@ -168,15 +168,15 @@ def _step(name, gb, minutes, what, run, *needs) -> Step:
     return Step(name, gb, minutes, what, run, needs)
 
 
-# Measured one at a time on 2026-12-24: rx_own, rx_sim_*, rx_comp, filing_measures, plan_dates;
+# Measured one at a time on 2026-12-24: shared to rx_comp, filing_measures, plan_dates;
 # rx_supply in a run beside other work. The others are estimates.
 STEPS: tuple[Step, ...] = (
-    _step("shared", 4, 2, "fundamentals and 15:30 snapshot on the panel, styles, costs", _shared),
+    _step("shared", 6, 1, "fundamentals and 15:30 snapshot on the panel, styles, costs", _shared),
     # first: it writes a table in clean/links, which the names of the rx tables follow
-    _step("market_caps", 5, 3, "company market caps on the quarter ends", _caps),
+    _step("market_caps", 6, 11, "company market caps on the quarter ends", _caps),
     _step("rx_own", 4, 1, "13F positions of every quarter", _own, "market_caps"),
     _step("rx_sim_words", 7, 3, "words of the annual reports", _sim, "market_caps"),
-    *(_step(f"rx_sim_{k}", 4, 4, f"similar companies by text ({k})", lambda k=k: _sim(k),
+    *(_step(f"rx_sim_{k}", 4, 3, f"similar companies by text ({k})", lambda k=k: _sim(k),
             "rx_sim_words") for k in ("bus", "busbin", "risk", "rd")),
     _step("rx_comp", 3, 15, "competitors named in annual reports", _comp, "market_caps"),
     _step("rx_supply", 3, 75, "customers, suppliers and partners named in filings", _supply,

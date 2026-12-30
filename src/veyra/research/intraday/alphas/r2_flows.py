@@ -205,51 +205,16 @@ def sp500_events(v: A.View, window: str = "is") -> pl.DataFrame:
 
 # --------------------------------------------------------------------------- panel extras
 
-# The top-1000 v6 panel file these round-2 modules were written against, pinned when the panel
+# The top-1000 v6 panel file ``r2_earnings`` and ``r2_edgar`` were written against, pinned when the panel
 # cache moved to v7 with an input stamp (2026-12-16) so their behaviour does not change. Note it
 # is the top-1000 panel under ``data/research``, not the current universe's (``P.cache_path()``).
 PANEL_NPZ = config.DATA_DIR / "research" / f"panel_v6_{P.DEV_END.isoformat()}.npz"
 
 
-def _panel_rows(v: A.View) -> np.ndarray:
-    z = np.load(PANEL_NPZ, allow_pickle=False)
-    pd_ = z["dates"]
-    r = np.searchsorted(pd_, v.dates)
-    if not np.array_equal(pd_[np.minimum(r, len(pd_) - 1)], v.dates):
-        raise ValueError("auction sessions missing from the panel")
-    return r
-
-
-def _panel_cols(v: A.View) -> np.ndarray:
-    """(N,) column of each auction-dataset security in the cached panel file, matched by id
-    (the dataset may have been built on another panel)."""
-    z = np.load(PANEL_NPZ, allow_pickle=False)
-    pos = {str(s): i for i, s in enumerate(z["ids"])}
-    miss = sum(s not in pos for s in v.ad.ids)
-    if miss:
-        raise ValueError(f"{miss} auction-dataset securities are not in {PANEL_NPZ.name}: "
-                         "rebuild the auction dataset")  # fmt: skip
-    return np.array([pos[s] for s in v.ad.ids], dtype=np.int64)
-
-
 def panel_slice(v: A.View, names: tuple[str, ...]) -> dict[str, np.ndarray]:
-    """(T, N) arrays of the daily panel (``split``, ``div``, ``volume``, ...) on the auction
-    dataset's sessions and securities, read one array at a time from the cached panel file
-    (rows after the dataset's last session are discarded on read)."""
-    z = np.load(PANEL_NPZ, allow_pickle=False)
-    r, c = _panel_rows(v), _panel_cols(v)
-    return {k: np.asarray(z[k][r][:, c], dtype=np.float64) for k in names}
-
-
-def fund_slice(v: A.View, items: tuple[str, ...] = ("mcap",)) -> dict[str, np.ndarray]:
-    """(T, N) fundamentals laid on the panel (``veyra.research.fund`` cache, e.g. ``mcap``:
-    company market cap from point-in-time share counts), sliced like :func:`panel_slice`."""
-    d = sorted((config.DATA_DIR / "research").glob(f"fund_v2_{P.DEV_END.isoformat()}_*"))
-    if not d:
-        raise FileNotFoundError("no fundamentals cache; run `veyra sec build`")
-    r, c = _panel_rows(v), _panel_cols(v)
-    return {it: np.asarray(np.load(d[-1] / f"{it}.npy", mmap_mode="r")[r][:, c],
-                           dtype=np.float64) for it in items}  # fmt: skip
+    """(T, N) arrays of the daily panel (``split``, ``div``, ``mcap``: company market cap) on the
+    auction dataset's sessions and securities, as the dataset took them from its own panel."""
+    return {k: np.asarray(getattr(v.ad, k), dtype=np.float64) for k in names}
 
 
 def adv(v: A.View, w: int = 21) -> np.ndarray:
@@ -307,7 +272,7 @@ def trueup_table(v: A.View, lead: int = 5) -> pl.DataFrame:
     r_d = r_e - lead
     shares, since = shares_asof(v)
     split = panel_slice(v, ("split",))["split"]
-    mcap = fund_slice(v)["mcap"]
+    mcap = panel_slice(v, ("mcap",))["mcap"]
     av = adv(v)
     ca_vol = np.asarray(v.ad.ca_vol, dtype=np.float64)
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -837,7 +802,7 @@ def paydate_events(v: A.View, q: float = 0.8, retail: bool = True,
     of margin). ``top``: intensity in the top 1 - ``q`` of
     the previous year's events (:func:`pit_top`)."""
     e = dividend_events(v, window)
-    mcap = fund_slice(v)["mcap"]
+    mcap = panel_slice(v, ("mcap",))["mcap"]
     av = adv(v)
     rp, rx, c = e["r_pay"].to_numpy(), e["r_ex"].to_numpy(), e["col"].to_numpy()
     dec = rp - 1

@@ -274,8 +274,9 @@ def test_fund_ensure_names_the_panel_file_once_and_uses_its_own_temp(tmp_path, m
     fund.ensure(p, ("equity", "assets", "cash"))
     assert n["sources"] == 1
     assert saved and all(f".{os.getpid()}.tmp.npy" in s for s in saved)
+    # beside each array what it was made from (``fund._made_from``), and no temporary file
     assert sorted(f.name for f in (tmp_path / "fund").iterdir()) == [
-        "assets.npy", "cash.npy", "equity.npy"]  # fmt: skip
+        "assets.from", "assets.npy", "cash.from", "cash.npy", "equity.from", "equity.npy"]  # fmt: skip
     fund.ensure(p, ("equity", "assets", "cash"))  # all fresh now: nothing rebuilt
     assert n["sources"] == 2 and len(saved) == 3
 
@@ -416,7 +417,7 @@ def test_leak_key_follows_the_code_and_closures_not_the_name_only():
     )
 
 
-def test_run_returns_early_when_every_alpha_is_held_back(monkeypatch, caplog):
+def test_run_returns_early_when_every_alpha_is_held_back(registry, monkeypatch, caplog):
     import logging
 
     monkeypatch.setattr(library, "get", lambda n: n)
@@ -434,6 +435,8 @@ def test_run_returns_early_when_every_alpha_is_held_back(monkeypatch, caplog):
     text = caplog.text
     assert "a_leaky (leak check: same_day: moved)" in text and "b_leaky" in text
     assert "all 2 held back" in text
+    said = library.failed_path("ex").read_text(encoding="utf-8").splitlines()  # and why, to look up
+    assert said == [f"{n}\tleak check: same_day: moved" for n in ("a_leaky", "b_leaky")]
 
 
 def test_run_freezes_the_ix_input_stamp_for_its_workers(monkeypatch):
@@ -445,7 +448,7 @@ def test_run_freezes_the_ix_input_stamp_for_its_workers(monkeypatch):
     monkeypatch.setattr(_ix_data.sources, "files", lambda pats: "stamp-at-start")
     seen = []
 
-    def fake_run(names, leaking, window, workers, v, two_way):
+    def fake_run(names, leaking, window, workers, v, two_way, results, failed):
         # a part rewritten during the run: the files' hash moves, the workers' stamp does not
         monkeypatch.setattr(_ix_data.sources, "files", lambda pats: "stamp-later")
         seen.append((os.environ.get(_ix_data.STAMP_ENV), _ix_data.input_stamp()))

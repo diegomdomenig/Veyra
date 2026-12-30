@@ -57,6 +57,8 @@ CAPS = ("veyra.sec.caps", "veyra.sec.fundamentals", "veyra.sec.fsds")
 WITH = {
     "veyra.research.ops": ("veyra.research.fast_ops",),
     "veyra.research.fund": CAPS,
+    # (for an alpha's fingerprint, ``evaluate._module_source``: ``panel.share_splits``)
+    "veyra.research.panel": CAPS[:1],
     "veyra.links.ownership": CAPS,
 }
 # Folders other jobs write to while they run, and the top-1000 backups: never inputs
@@ -230,8 +232,12 @@ def write_table(df, path: Path) -> None:
 
 
 def put(tmp: Path, path: Path) -> None:
-    """The finished file ``tmp`` as ``path``. When another process has ``path`` open (Windows
-    then refuses), it built the same under the same key: its file stays."""
+    """The finished file ``tmp`` as ``path``, on the disk before it gets the name: after a power
+    cut a file of the right name and size can be empty inside, and builders go on from what is
+    there. When another process has ``path`` open (Windows then refuses), it built the same under
+    the same key: its file stays."""
+    with open(tmp, "rb+") as f:
+        os.fsync(f.fileno())
     try:
         os.replace(tmp, path)
     except PermissionError:

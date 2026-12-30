@@ -319,8 +319,8 @@ def _earnings(
 
 def _fund_slice(p, item: str, ridx: np.ndarray, pcol: np.ndarray) -> np.ndarray:
     """(T, N) float32 slice of a cached ``veyra.research.fund`` array (laid on panel ``p``):
-    rows ``ridx`` (the dataset's sessions), columns ``pcol``. The cache is read as it is (the same
-    file ``r2_flows.fund_slice`` reads), never rebuilt here."""
+    rows ``ridx`` (the dataset's sessions), columns ``pcol``. The cache is read as it is, never
+    rebuilt here."""
     from veyra.research import fund
 
     path = fund._dir(p) / f"{item}.npy"

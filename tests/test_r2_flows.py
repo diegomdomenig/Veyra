@@ -207,6 +207,18 @@ def test_pin_signal_uses_prices_to_decision_only():
     assert (R.pin_signal({date(2015, 1, 16)})(b, None) == sig).all()
 
 
+def test_panel_arrays_come_from_the_auction_dataset():
+    """Not from a panel or fundamentals folder looked for by an old name."""
+    v = _view()
+    v.ad.mcap, v.ad.split = np.full((6, 3), 5.0, np.float32), np.ones((6, 3), np.float32)
+    got = R.panel_slice(v, ("mcap", "split"))
+    assert (
+        got["mcap"].dtype == np.float64 and (got["mcap"] == 5).all() and (got["split"] == 1).all()
+    )
+    with pytest.raises(AttributeError):
+        R.panel_slice(v, ("other",))
+
+
 def test_russell_migrations_banding(monkeypatch, tmp_path):
     p = tmp_path / "ru.parquet"
     pl.DataFrame({"recon": ["2015-06", "2016-06"], "rank_day": [date(2015, 1, 6), date(2015, 1, 8)],
