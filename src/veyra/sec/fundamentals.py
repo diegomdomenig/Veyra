@@ -575,15 +575,17 @@ def build(
 # --------------------------------------------------------------------------- 3. panel
 
 
-def _step_arrays(avail, end, value):
+def _step_arrays(avail, end, value, amended=None):
     """The step function of what was known: at each ``avail`` date, the latest period end
-    known so far (an older period's late arrival does not replace a newer one)."""
-    o = np.lexsort((end, avail))
-    av, en, v = avail[o], end[o], value[o]
+    known so far (an older period's late arrival does not replace a newer one). ``amended``
+    marks values that replace the one of the same period."""
+    amended = np.zeros(len(end), bool) if amended is None else amended
+    o = np.lexsort((amended, end, avail))
+    av, en, v, am = avail[o], end[o], value[o], amended[o]
     keep = en >= np.maximum.accumulate(en)
-    av, en, v = av[keep], en[keep], v[keep]
+    av, en, v, am = av[keep], en[keep], v[keep], am[keep]
     first = np.ones(len(en), bool)
-    first[1:] = en[1:] != en[:-1]  # a period already known keeps its first value
+    first[1:] = (en[1:] != en[:-1]) | am[1:]  # a period already known keeps its first value
     return av[first], en[first], v[first]
 
 
@@ -614,28 +616,62 @@ def _within(part, lo, hi):
     return tuple(a[keep] for a in part)
 
 
+def share_amendments(facts: pl.DataFrame | None = None) -> pl.DataFrame:
+    """(cik, item, end, value, avail) of the cover-page and balance-sheet share counts that an
+    amended report (10-K/A, 10-Q/A) corrected: another value than the first one reported for the
+    date, known from the day after the amendment was filed. Kroger's 10-K of 2015-03-31 gave
+    953.7 million shares, its amendment a day later 491.1 million."""
+    if facts is None:
+        facts = pl.scan_parquet(FACTS_PATH).filter(pl.col("item").is_in(SHARE_ITEMS[:2])).collect()
+    x = drop_dated_ahead(facts.filter(pl.col("item").is_in(SHARE_ITEMS[:2]), pl.col("val") > 0))
+    key = ["cik", "item", "end"]
+    first = (
+        x.sort("filed", pl.col("form").str.contains("/A"), "prio", "accn", "val")
+        .unique(key, keep="first", maintain_order=True)
+        .select(*key, pl.col("val").alias("_v"), pl.col("accn").alias("_a"))
+    )
+    return (
+        x.filter(pl.col("form").str.contains("/A"))
+        .sort("filed", "accn", "prio", "val")
+        .unique([*key, "accn"], keep="first", maintain_order=True)
+        .join(first, on=key)
+        .filter(pl.col("accn") != pl.col("_a"), (pl.col("val") / pl.col("_v") - 1).abs() > 1e-4)
+        .select(*key, pl.col("val").alias("value"),
+                (pl.col("filed") + timedelta(days=1)).alias("avail"))
+    )  # fmt: skip
+
+
 def asof(
-    fund: pl.DataFrame, item: str, dates: np.ndarray, ciks, stale: int = STALE_DAYS
-) -> tuple[np.ndarray, np.ndarray]:
+    fund: pl.DataFrame, item: str, dates: np.ndarray, ciks, stale: int = STALE_DAYS,
+    amended: pl.DataFrame | None = None,
+) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
     """Dense (T, N) values of ``item`` and the session index from which each value was
     available (-1 where none). ``ciks`` gives each security's CIK, or a list of every CIK it
     has filed under, each a CIK or (cik, lo, hi) bounds on when its filings count
     (``veyra.sec.ciks.for_ids``): their filings are merged, latest period winning. Rows whose
     period ends after they became available (a mistyped date) are ignored: they would hide
-    every later period until then."""
+    every later period until then. ``amended`` (``share_amendments``): values that replace the
+    first reported one of the period from their own availability on."""
     T = len(dates)
     lists = _cik_lists(ciks)
     vals = np.full((T, len(lists)), np.nan)
     since = np.full((T, len(lists)), -1, dtype=np.int64)
     want = sorted({b[0] for cs in lists for b in cs})
-    obs = fund.filter(
+    obs = fund.with_columns(pl.lit(False).alias("_am"))
+    if amended is not None:
+        cols = ["cik", "item", "end", "value", "avail", "_am"]
+        obs = pl.concat([
+            obs.select(cols), amended.with_columns(pl.lit(True).alias("_am")).select(cols)
+        ])  # fmt: skip
+    obs = obs.filter(
         (pl.col("item") == item) & pl.col("cik").is_in(want) & (pl.col("end") <= pl.col("avail"))
     )
     if obs.is_empty():
         return vals, since
     groups = {
         k: (g["avail"].to_numpy().astype("datetime64[D]"),
-            g["end"].to_numpy().astype("datetime64[D]"), g["value"].to_numpy())
+            g["end"].to_numpy().astype("datetime64[D]"), g["value"].to_numpy(),
+            g["_am"].to_numpy())
         for (k,), g in obs.partition_by("cik", as_dict=True).items()
     }  # fmt: skip
     d64 = dates.astype("datetime64[D]")
@@ -646,7 +682,7 @@ def asof(
             continue
         if key not in done:
             parts = [_within(groups[k], lo, hi) for k, lo, hi in key]
-            av, en, v = _step_arrays(*(np.concatenate([q[i] for q in parts]) for i in range(3)))
+            av, en, v = _step_arrays(*(np.concatenate([q[i] for q in parts]) for i in range(4)))
             if len(av) == 0:  # every filing outside its CIK's bounds
                 done[key] = (np.full(T, np.nan), np.full(T, -1, dtype=np.int64))
                 vals[:, j], since[:, j] = done[key]
@@ -684,11 +720,12 @@ def panel_arrays(
 SHARE_ITEMS = ("shares_out", "shares_bs", "shares_wavg")  # in order of preference
 
 
-def market_cap(p, fund: pl.DataFrame, ciks=None) -> np.ndarray:
+def market_cap(p, fund: pl.DataFrame, ciks=None, amended: pl.DataFrame | None = None) -> np.ndarray:
     """Company market cap, on every line of the company that session (``Panel.company``):
     the figure of its most liquid line that has a credible one. Classes trade at different
     prices, so a count in one class's units gives a credible figure only on that line. Which
-    counts are credible: ``veyra.sec.caps``. ``ciks`` defaults to ``sec.ciks.for_ids``."""
+    counts are credible: ``veyra.sec.caps``. ``ciks`` defaults to ``sec.ciks.for_ids``,
+    ``amended`` to ``share_amendments`` of the facts on disk."""
     from veyra.research.panel import company_best
     from veyra.sec import caps, fsds
     from veyra.sec import ciks as cik_hist
@@ -697,12 +734,16 @@ def market_cap(p, fund: pl.DataFrame, ciks=None) -> np.ndarray:
     classes = None
     if fsds.CLASS_SHARES_PATH.exists() and fsds.CLASS_MAP_PATH.exists():
         classes = fsds.class_market_cap(p, ciks=ciks, with_since=True)
+    if amended is None and FACTS_PATH.exists():
+        amended = share_amendments()
     dv = caps.mean_dv(p.dv.astype(np.float64))
     mc = np.full(p.ret.shape, np.nan)
-    # In this order, each for the gaps of the one before: the company's reported count; the sum
-    # over the classes of the notes data sets' cover pages (V, STZ, BRK... report one class to
-    # company facts, or none); the last credible count where the latest reports give none.
-    for x in _settled(p, fund, ciks, classes):
+    # In this order, each for the gaps of the one before: the sum over the classes of the notes
+    # data sets' cover pages (V, STZ, BRK... report one class to company facts, or none), where
+    # the latest cover gives one; the company's reported count; the last credible count where the
+    # latest reports give none.
+    got = _settled(p, fund, ciks, classes, amended)
+    for x in (got.classes, got.reported, got.carried):
         liq = np.where(np.isfinite(x), np.nan_to_num(dv), -1.0)
         company_best(p, x, liq, np.isfinite(p.close))
         mc = np.where(np.isfinite(mc), mc, x)
@@ -719,22 +760,26 @@ def line_market_cap(p, fund: pl.DataFrame, ciks=None, classes=None) -> np.ndarra
 BLOCK = 500  # lines settled at a time, to bound memory
 
 
-def _settled(p, fund: pl.DataFrame, ciks, classes):
+def _settled(p, fund: pl.DataFrame, ciks, classes, amended: pl.DataFrame | None = None):
     """``caps.settle`` of the counts in ``fund``."""
     from veyra.sec import caps
 
     fund = fund.filter(pl.col("item").is_in(SHARE_ITEMS))
     ciks = p.cik if ciks is None else ciks
     out = caps.Settled(*(np.full(p.ret.shape, np.nan) for _ in caps.Settled._fields))
+    split = caps.share_splits(p.split, p.dates, p.ids)
     for a in range(0, p.ret.shape[1], BLOCK):
         cols = slice(a, a + BLOCK)
-        counts = [asof(fund, item, p.dates, ciks[cols], stale=SHARES_STALE_DAYS)
+        counts = [asof(fund, item, p.dates, ciks[cols], stale=SHARES_STALE_DAYS, amended=amended)
                   for item in SHARE_ITEMS]  # fmt: skip
+        if classes is not None:  # counts of a company with tracking stocks are not one stock's
+            not_its = classes.grouped[:, cols]
+            counts = [(np.where(not_its, np.nan, v), np.where(not_its, -1, s)) for v, s in counts]
         part = caps.settle(
             p.dates, p.close[:, cols].astype(np.float64),
-            caps.mean_dv(p.dv[:, cols].astype(np.float64)), p.split[:, cols], counts,
-            None if classes is None else (classes[0][:, cols], classes[1][:, cols],
-                                          classes[2][cols]),
+            caps.mean_dv(p.dv[:, cols].astype(np.float64)), split[:, cols], counts,
+            None if classes is None else (classes.mcap[:, cols], classes.since[:, cols],
+                                          classes.pages[cols]),
         )  # fmt: skip
         for whole, x in zip(out, part, strict=True):
             whole[:, cols] = x

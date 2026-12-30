@@ -30,7 +30,7 @@ import polars as pl
 
 from veyra.research import ops
 from veyra.research.alphas.base import Ctx, alpha
-from veyra.research.panel import DEV_END
+from veyra.research.panel import DEV_END, share_splits
 
 FAMILY = "IN"
 # last ``known`` date read: the panel's end (``panel.DEV_END``): 2023-12-31 while the holdout is
@@ -2900,11 +2900,11 @@ def _roster_top27() -> pl.DataFrame:
 
 
 def _scum27(p, c: Ctx) -> np.ndarray:
-    """(T, N) float64 cumulative split factor (new shares per old share) through each row."""
+    """(T, N) float64 cumulative split factor (new shares per old share) through each row, the
+    price factors of spin-offs left out."""
 
     def build():
-        sp = np.asarray(p.split, dtype=np.float64)
-        return np.cumprod(np.where(np.isfinite(sp) & (sp > 0), sp, 1.0), axis=0)
+        return np.cumprod(share_splits(p), axis=0)
 
     return c.get("r2in27_scum", build, double=True)
 

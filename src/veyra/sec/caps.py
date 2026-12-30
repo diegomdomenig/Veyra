@@ -19,11 +19,19 @@ the day they are reported; a real change of more than that passes at once when t
 for it, or when the price moved the other way as much (Wolfspeed's new shares of 2025), else once
 a second count shows it.
 
-A count equal to one class's on a cover page of the last two years is no count of the company if
-the classes of the last page add up to over ``ONE_CLASS`` times as much: it is left out before the
-comparison, whatever agrees with it. So is a weighted average more than ``AGREE`` times below a
-credible sum over the classes, or below the last such sum where the latest filing gives none: an
-average over the listed class, or over a time before the flotation.
+A credible sum over the classes of the latest cover page is used before any other count. A count
+equal to one class's on a cover page of the last two years is no count of the company if the
+classes of the last page add up to more: it is left out before the comparison, whatever agrees
+with it. So is a weighted average more than ``AGREE`` times below a credible sum over the classes,
+or below the last such sum where the latest filing gives none: an average over the listed class, or
+over a time before the flotation.
+
+A cover-page or balance-sheet count over ``FALL`` times below the last credible one is refused while
+the weighted average or the other of the two stays within ``STEADY`` of it, unless the price rose
+for it (Wells Fargo, August 2023: 1,823 million for 3,659 million; Mobileye, whose reports give
+Class A alone). Of the counts reported by members in 2009-2026, all 7 that fell to 0.2-0.55 times
+were wrong. There is no such rule for a rise: of 348 counts 1.3 to 8 times the last with an
+unchanged average, 335 were right (mergers and offerings after the quarter's end).
 
 Counts are carried through splits by the ex-date, but not through spin-offs: the bars give a
 spin-off's price factor in the same field as a split (``share_splits``). A count that had already
@@ -56,7 +64,8 @@ USUAL_TURNOVER = 0.008  # the median over universe members, 2009-2026 (quartiles
 AGREE = 2.5
 FAR = 5.0
 MARGIN = 2.0
-ONE_CLASS = 1.5
+ONE_CLASS = 1.02
+FALL, STEADY = 1.8, 1.1
 SAME_CLASS = {0: 0.02, 1: 0.02, 2: 0.1, 4: 0.1}  # by kind: how near one class's count (log)
 SPLIT_DAYS, SPLIT_TOL = 100, 0.05  # report and split at most this far apart, a match this close
 CARRY_DAYS = 300
@@ -86,18 +95,51 @@ def mean_dv(dv: np.ndarray, w: int = TURNOVER_WINDOW) -> np.ndarray:
         return np.where(c > 0, s / c, np.nan)
 
 
-def share_splits(split: np.ndarray) -> np.ndarray:
+# Where the ratio alone does not tell a change of the share count from a price factor: the shares
+# held after the date for one before it. Each was found by setting every split factor of a member
+# against the share counts reported before and after it (reviewed 2026-12-25).
+SHARE_SPLITS: tuple[tuple[str, str, float, str], ...] = (
+    # spin-offs and special dividends whose price factor happens to be a whole number
+    ("STR@2004-01-02", "2010-07-01", 1.0, "Questar: QEP Resources spun off (factor 3)"),
+    ("TYC@2004-01-02", "2012-10-01", 1.0, "Tyco: ADT and Pentair spun off (factor 2)"),
+    ("DF@2004-01-02", "2013-05-24", 1.0, "Dean Foods: WhiteWave spun off (factor 2)"),
+    ("ENZN@2004-01-02", "2013-06-05", 1.0, "Enzon: special dividend (factor 2)"),
+    ("SNX@2004-01-02", "2020-12-01", 1.0, "Synnex: Concentrix spun off (factor 2)"),
+    ("COMM@2013-10-25", "2026-04-28", 1.0, "CommScope: special dividend (factor 2)"),
+    # dividends of a new class of stock: more shares, though the factor is the price ratio
+    ("Z@2011-07-20", "2015-08-17", 3.0, "Zillow: two class C shares for each share"),
+    ("NYLD@2013-07-17", "2015-05-15", 2.0, "NRG Yield: a class C share for each class A share"),
+    # a reverse split and a spin-off on one date, in one factor
+    ("VCG@2005-02-09", "2015-04-27", 1 / 6, "Windstream: 1:6 beside the CS&L spin-off"),
+    ("DOW@2004-01-02", "2019-06-03", 1 / 3, "DowDuPont: 1:3 beside the Corteva spin-off"),
+    ("CLBK@2018-04-20", "2026-07-21", 2.2, "Columbia Financial: 2.2 shares for one"),
+)  # fmt: skip
+
+
+def share_splits(split: np.ndarray, dates: np.ndarray | None = None,
+                 ids: list[str] | None = None) -> np.ndarray:  # fmt: skip
     """``split`` where it changes the number of shares, 1 where it is a spin-off's price factor.
+    For share counts; prices of different days are compared through ``split`` itself.
 
     Splits are ratios of small whole numbers; spin-off factors (always over 1) are price ratios.
     Against the share counts of the next reports the two are told apart in 95% of the splits and
-    spin-offs of members, 2009-2026; most of the rest are spin-offs worth 1 or 2 times the parent."""
+    spin-offs of members, 2009-2026; most of the rest are spin-offs worth 1 or 2 times the parent.
+    With the sessions ``dates`` and the lines ``ids`` of the array those are put right
+    (``SHARE_SPLITS``). ``panel.share_splits`` is this for a panel."""
     f = np.where(np.isfinite(split) & (split > 0), split, 1.0).astype(np.float64)
     whole = f <= 1.0
     for q, top in ((1, np.inf), (2, np.inf), (3, 2.0), (4, 1.5), (5, 1.5), (10, 1.3), (20, 1.3),
                    (100, 1.1)):  # fmt: skip
         whole |= (np.abs(f * q - np.round(f * q)) < 2e-4 * q) & (f <= top)
-    return np.where(whole, f, 1.0)
+    f = np.where(whole, f, 1.0)
+    if dates is not None and ids is not None:
+        day = np.asarray(dates).astype("datetime64[D]")
+        col = {s: j for j, s in enumerate(ids)}
+        for sid, d, x, _ in SHARE_SPLITS:
+            t = int(np.searchsorted(day, np.datetime64(d)))
+            if sid in col and t < len(day) and day[t] == np.datetime64(d):
+                f[t, col[sid]] = x
+    return f
 
 
 def in_band(cap: np.ndarray, dv: np.ndarray) -> np.ndarray:
@@ -179,6 +221,13 @@ def judge(counts: dict[int, float], turnover_base: float, single: list[float] | 
         ok.discard(WEIGHTED)
     if CARRIED in counts:
         last = counts[CARRIED]
+        for k in (COVER, SHEET):  # a digit wrong, or one class: a company does not shrink so
+            fell = k in counts and last - counts[k] > math.log(FALL)
+            if fell and price_move < math.log(FALL) / 2 and any(
+                o != k and o in counts and abs(counts[o] - last) <= math.log(STEADY)
+                for o in (COVER, SHEET, WEIGHTED)
+            ):  # fmt: skip
+                ok.discard(k)
         # a new share for many old ones without a split on record: the cap goes on, the count jumps
         if COVER in counts and abs(price_move) > agree:
             change = counts[COVER] - last
@@ -204,14 +253,14 @@ def settle(dates: np.ndarray, close: np.ndarray, dv: np.ndarray, split: np.ndarr
            classes: tuple[np.ndarray, np.ndarray, list] | None = None) -> Settled:  # fmt: skip
     """Market caps of each line from the counts that are credible.
 
-    ``dv``: mean dollar volume (``mean_dv``). ``split``: the panel's split factors. ``counts``:
+    ``dv``: mean dollar volume (``mean_dv``). ``split``: ``share_splits`` of the panel's factors. ``counts``:
     for the cover page, the balance sheet and the weighted average, the count known on each
     session as reported and the row since when (-1: none), as ``fundamentals.asof`` gives them.
     ``classes``: the market cap from the counts by class, the row since when, and for each line
     its filings as (row, counts of the classes)."""
     T, N = close.shape
     day = np.asarray(dates).astype("datetime64[D]").astype(np.int64)
-    held = np.cumprod(share_splits(split), axis=0)
+    held = np.cumprod(split, axis=0)
     out = Settled(*(np.full((T, N), np.nan) for _ in range(3)))
     with np.errstate(invalid="ignore", divide="ignore"):
         x = [(np.log(np.where(v > 0, v, np.nan)), s) for v, s in counts]
@@ -302,6 +351,11 @@ def _line(j, day, close, base, priced, held, counts, x, dv, filed, out: Settled)
             move = math.log(close[t] / close[last[1]]) + float(ls[t] - ls[last[1]])
         whole = last is not None and last[2] == CLASSES
         ok = judge(known, float(base[t]), single, total, whole, move, slip)
+        if CLASSES in ok:  # the whole count, unless a later cover gives another
+            if COVER in ok and x[COVER][1][t] > x[CLASSES][1][t]:
+                ok.discard(CLASSES)
+            else:
+                ok = {CLASSES}
         for k in sorted(ok, reverse=True):  # preferred counts overwrite
             if k == CLASSES:  # moves with the prices of all its lines
                 cap = np.exp(x[k][0][r:e]) * close[r:e]
@@ -321,3 +375,137 @@ def _line(j, day, close, base, priced, held, counts, x, dv, filed, out: Settled)
         fresh = ok - {CARRIED}
         if fresh:
             last = (known[min(fresh)], t, min(fresh))
+
+
+# Counts of each class or tracking stock on cover pages whose tagged data do not give them. The
+# filers of tracking stocks tagged their cover counts only from May 2017 on (Liberty Interactive,
+# Liberty Media), not while a stock tracked LiLAC (Liberty Global), or gave the sum of two stocks
+# (Fidelity National Financial); Royalty Pharma's first report names class A alone on its cover and
+# gives class B in its text. Read from the text of the filings (2026-12-25).
+_QVC = (
+    "QvcGroupCommonClass",
+    "QvcGroupCommonClassB",
+    "VenturesGroupCommonClass",
+    "VenturesGroupCommonClassB",
+)
+_SIRIUS = (
+    "LibertySiriusXmGroupCommonClass",
+    "LibertySiriusXmGroupCommonClassB",
+    "LibertySiriusXmGroupCommonClassC",
+    "LibertyBravesGroupCommonClass",
+    "LibertyBravesGroupCommonClassB",
+    "LibertyBravesGroupCommonClassC",
+    "LibertyFormulaOneGroupCommonClass",
+    "LibertyFormulaOneGroupCommonClassB",
+    "LibertyFormulaOneGroupCommonClassC",
+)
+_LILAC = (
+    "LibertyGlobalGroupClassA",
+    "LibertyGlobalGroupClassB",
+    "LibertyGlobalGroupClassC",
+    "LilacGroupClassA",
+    "LilacGroupClassB",
+    "LilacGroupClassC",
+)
+_FNF = (
+    "FNFGroupSegment",
+    "FNFVenturesSegment",
+)
+_A_B = (
+    "CommonClassA",
+    "CommonClassB",
+)
+
+# (CIK, accession number, filed, names of the classes, their counts)
+COVER_COUNTS: tuple[tuple[str, str, str, tuple[str, ...], tuple[int, ...]], ...] = (
+    ("0001355096", "0001355096-12-000062", "2012-11-06", _QVC,
+     (514_845_576, 28_945_353, 34_966_386, 1_448_416)),
+    ("0001355096", "0001355096-13-000007", "2013-02-28", _QVC,
+     (512_746_754, 28_921_353, 35_337_916, 1_444_308)),
+    ("0001355096", "0001355096-13-000025", "2013-05-08", _QVC,
+     (500_786_037, 28_911_353, 35_342_206, 1_442_689)),
+    ("0001355096", "0001355096-13-000045", "2013-08-06", _QVC,
+     (491_514_108, 28_901_353, 35_349_856, 1_442_689)),
+    ("0001355096", "0001355096-13-000063", "2013-11-05", _QVC,
+     (479_504_070, 28_891_103, 35_351_097, 1_442_689)),
+    ("0001355096", "0001355096-14-000015", "2014-02-28", _QVC,
+     (469_105_835, 28_884_103, 35_381_940, 1_442_689)),
+    ("0001355096", "0001355096-14-000036", "2014-05-08", _QVC,
+     (461_939_684, 28_880_870, 70_799_973, 2_885_538)),
+    ("0001355096", "0001355096-14-000052", "2014-08-05", _QVC,
+     (452_664_871, 28_880_770, 70_799_569, 2_885_370)),
+    ("0001355096", "0001355096-14-000081", "2014-11-05", _QVC,
+     (447_102_241, 28_879_268, 134_362_961, 6_991_129)),
+    ("0001355096", "0001558370-15-000204", "2015-02-27", _QVC,
+     (445_514_269, 28_877_554, 134_527_932, 6_991_142)),
+    ("0001355096", "0001558370-15-000837", "2015-05-08", _QVC,
+     (443_321_805, 29_263_775, 134_623_906, 7_092_111)),
+    ("0001355096", "0001558370-15-001408", "2015-08-05", _QVC,
+     (431_719_984, 29_252_683, 134_701_104, 7_092_111)),
+    ("0001355096", "0001558370-15-002274", "2015-11-05", _QVC,
+     (467_611_468, 29_223_910, 134_782_953, 7_092_111)),
+    ("0001355096", "0001558370-16-003621", "2016-02-26", _QVC,
+     (458_219_342, 29_218_527, 135_023_356, 7_092_111)),
+    ("0001355096", "0001558370-16-005655", "2016-05-09", _QVC,
+     (451_545_725, 29_361_638, 135_061_972, 7_103_609)),
+    ("0001355096", "0001558370-16-007515", "2016-08-05", _QVC,
+     (446_645_121, 29_358_638, 135_222_884, 7_119_929)),
+    ("0001355096", "0001558370-16-009662", "2016-11-08", _QVC,
+     (437_590_257, 29_358_638, 135_244_365, 7_119_929)),
+    ("0001355096", "0001558370-17-001150", "2017-02-28", _QVC,
+     (425_210_801, 29_358_638, 81_150_662, 4_271_867)),
+    ("0001560385", "0001558370-16-005688", "2016-05-09", _SIRIUS,
+     (102_276_938, 9_870_966, 222_735_331,
+      10_227_693, 987_096, 22_273_533,
+      25_569_429, 2_467_741, 55_684_235)),
+    ("0001560385", "0001558370-16-007519", "2016-08-05", _SIRIUS,
+     (102_328_903, 9_870_956, 222_776_438,
+      10_230_989, 986_828, 38_214_044,
+      25_570_920, 2_466_821, 55_687_219)),
+    ("0001560385", "0001558370-16-009655", "2016-11-08", _SIRIUS,
+     (102_343_920, 9_870_856, 222_794_159,
+      10_231_328, 986_828, 38_215_519,
+      25_584_175, 2_466_778, 55_706_745)),
+    ("0001560385", "0001558370-17-001148", "2017-02-28", _SIRIUS,
+     (102_480_722, 9_870_856, 223_072_103,
+      10_236_525, 986_791, 38_226_152,
+      25_606_701, 2_466_778, 173_748_673)),
+    ("0001570585", "0001570585-15-000159", "2015-08-04", _LILAC,
+     (252_508_015, 10_472_517, 611_655_865,
+      12_625_362, 523_626, 30_776_883)),
+    ("0001570585", "0001570585-15-000210", "2015-11-05", _LILAC,
+     (252_695_253, 10_472_517, 597_179_863,
+      12_630_532, 523_423, 30_772_736)),
+    ("0001570585", "0001570585-16-000395", "2016-02-16", _LILAC,
+     (252_805_601, 10_472_517, 581_034_556,
+      12_630_744, 523_423, 30_773_233)),
+    ("0001570585", "0001570585-16-000637", "2016-05-09", _LILAC,
+     (253_233_390, 10_805_850, 577_324_169,
+      12_657_509, 540_089, 30_795_947)),
+    ("0001570585", "0001570585-16-000761", "2016-08-04", _LILAC,
+     (264_369_238, 10_805_850, 644_760_940,
+      51_008_927, 1_888_323, 121_161_693)),
+    ("0001570585", "0001570585-16-000860", "2016-11-03", _LILAC,
+     (256_854_989, 10_805_850, 638_673_677,
+      51_037_232, 1_888_323, 121_221_345)),
+    ("0001570585", "0001570585-17-000034", "2017-02-16", _LILAC,
+     (253_429_669, 10_805_850, 630_706_163,
+      50_199_758, 1_888_323, 120_649_072)),
+    ("0001570585", "0001570585-17-000155", "2017-05-08", _LILAC,
+     (237_159_433, 11_139_184, 609_043_649,
+      49_599_951, 1_946_579, 120_698_676)),
+    ("0001570585", "0001570585-17-000256", "2017-08-07", _LILAC,
+     (225_487_900, 11_139_184, 595_562_538,
+      48_662_604, 1_946_579, 120_772_146)),
+    ("0001570585", "0001570585-17-000363", "2017-11-01", _LILAC,
+     (221_090_644, 11_102_619, 588_313_516,
+      48_416_945, 1_940_193, 120_819_385)),
+    ("0001331875", "0001331875-14-000032", "2014-08-01", _FNF,
+     (277_474_875, 91_711_237)),
+    ("0001331875", "0001331875-14-000041", "2014-11-10", _FNF,
+     (277_907_550, 92_944_570)),
+    ("0001331875", "0001331875-15-000009", "2015-03-02", _FNF,
+     (279_934_287, 92_405_120)),
+    ("0001802768", "0001802768-20-000005", "2020-08-12", _A_B,
+     (365_899_235, 241_207_425)),
+)  # fmt: skip

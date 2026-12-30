@@ -54,6 +54,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import shutil
 import tempfile
@@ -62,6 +63,7 @@ import zipfile
 from concurrent.futures import Future, ProcessPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import polars as pl
@@ -499,14 +501,60 @@ def _facts(num: pl.DataFrame) -> pl.DataFrame:
 
 _LETTER = r"(?:Class|Series)([A-Z])(?:[^a-z]|$)"
 NOT_CLASSES = ["PREF", "TOTAL", "OTHER"]  # members left out of class mapping and market cap
-# Share classes with votes but no economic rights, listed on the cover page with the others:
-# (CIK, class letter). ``class_market_cap`` values a class without a listed line at the
-# security's close, so these would count as common stock. Rumble's Class D (95.8 million
-# shares, held by its founder for voting control, about a quarter of the cover count in
-# 2026) is one (reviewed 2026-12-17); Up-C classes paired with exchangeable units (Class B of
-# Shake Shack and the like) are not: each pair is worth one Class A share.
+# Classes on cover pages that are not stock of the owners: (CIK, class letter, reason).
+# ``class_market_cap`` values a class without a listed line at the security's close, so these would
+# count as common stock. Votes without economic rights, or shares the company's own subsidiaries
+# hold (reviewed 2026-12-25 from the filings of every member with a large class that has no line).
+# Up-C classes paired with exchangeable units (Class B of Shake Shack and the like) are not listed:
+# each pair is worth one Class A share. Accenture's Class X is one of them (at most as many as the
+# Class I shares of Accenture SCA, exchangeable one for one).
 NON_ECONOMIC_CLASSES: tuple[tuple[str, str, str], ...] = (
     ("0001830081", "D", "Rumble Inc. Class D: voting only, no economic rights"),
+    ("0001772757", "B", "DraftKings (to 2022-05) Class B: held by the founder for his votes"),
+    ("0001883685", "B", "DraftKings Class B: held by the founder for his votes"),
+    ("0001766363", "Y", "Endeavor Class Y: 20 votes a share beside A or X, no economic rights"),
+    ("0001115836", "B", "Orient-Express Hotels, later Belmond, Class B: held by a subsidiary"),
+    ("0001141982", "A", "Cooper Industries Ltd. Class A held by subsidiaries (2009-08)"),
+    ("0001141982", "B", "Cooper Industries Ltd. Class B: held by subsidiaries"),
+    ("0001024519", "B", "CNH Global: common shares B are in the untagged total (2013-03)"),
+)
+# Members that are no shares of the owners, or shares counted with others already: special voting
+# shares (CNH Industrial), warrants, depositary shares of preferred stock, unvested shares that the
+# cover gives as "including" (Knoll, Ruth's), a diluted total (BlackRock)
+NOT_SHARES = r"(?i)specialvoting|warrant|depositor?ary|^(unvested)?restrictedstock$|fullydiluted"
+# Classes worth another number of the listed line's shares than one: (CIK, class letter or "*" for
+# all classes, shares of the line for one of the class, reason). A letter's figure is used where the
+# class has no line of its own on the panel.
+CLASS_UNITS: tuple[tuple[str, str, float, str], ...] = (
+    ("0001442596", "*", 1 / 18, "Youku Tudou: one ADS is 18 ordinary shares"),
+    ("0001726173", "A", 5.0, "Biglari Holdings: Class A has five times the rights of Class B"),
+    ("0000769218", "B", 1 / 40, "Aegon: common shares B have a fortieth of the rights"),
+)
+# Tracking stocks: which group a class is of, by the name of its member (first match). Lines of a
+# group (``_group_lines``) take the classes of their group only.
+GROUP_MEMBERS: tuple[tuple[str, str, str], ...] = (
+    ("0001355096", "(?i)ventures", "Liberty Ventures"),
+    ("0001355096", "(?i)qvc", "Liberty Interactive"),
+    ("0001560385", "(?i)siri?us", "Liberty SiriusXM"),
+    ("0001560385", "(?i)braves", "Liberty Braves"),
+    ("0001560385", "(?i)formulaone", "Liberty Media Group"),
+    ("0001560385", "(?i)libertylive", "Liberty Live"),
+    ("0001570585", "(?i)lilac", "LiLAC"),
+    ("0001570585", "(?i)libertyglobalgroup", "Liberty Global"),
+    ("0001331875", "(?i)ventures", "FNFV"),
+    ("0001331875", "(?i)^fnfgroup|financialgroup", "FNF"),
+    ("0001571996", "^CommonClassV$", "Dell class V"),
+    ("0001571996", "^CommonClass[ABC]$", "Dell"),
+)
+# Lines of tracking stocks that ``cik_overrides.TRACKING_STOCKS`` does not hold, for they are
+# companies of their own there or the only line of theirs: (security, first, last, group)
+GROUP_LINES: tuple[tuple[str, str, str, str], ...] = (
+    ("LBTYA@2004-06-08", "2015-07-02", "2018-03-31", "Liberty Global"),
+    ("LBTYK@2005-09-07", "2015-07-02", "2018-03-31", "Liberty Global"),
+    ("LILA@2015-07-02", "2015-07-02", "2018-03-31", "LiLAC"),
+    ("LILAK@2015-07-02", "2015-07-02", "2018-03-31", "LiLAC"),
+    ("FNF@2006-10-25", "2014-07-01", "2018-03-31", "FNF"),
+    ("DVMT@2016-09-07", "2016-09-07", "2018-12-28", "Dell class V"),
 )
 
 
@@ -1156,40 +1204,121 @@ def load(table: str = "class_shares") -> pl.DataFrame:
 # ------------------------------------------------------------------------- market cap
 
 SHARES_STALE_DAYS = 200  # as veyra.sec.fundamentals: an older count is treated as missing
+ANNUAL_STALE_DAYS = 400  # for a count of an annual report of a filer without quarterly ones
+ANNUAL_FORMS = r"^(20-F|40-F)"
+CLOSE_SESSIONS = 10  # a class's last close is used for this many sessions without one
+OTHERS_DAYS = 500  # classes a cover page leaves out are taken from an earlier one up to this old
+
+
+def cover_counts() -> pl.DataFrame:
+    """``caps.COVER_COUNTS``, one row per class: (cik, accn, member, shares, asof, known). Known
+    from the day after the filing; ``asof`` is the filing date, some days after the count's."""
+    from veyra.sec.caps import COVER_COUNTS
+
+    rows = [
+        (c, a, n, float(v), date.fromisoformat(d), date.fromisoformat(d) + timedelta(days=1))
+        for c, a, d, names, counts in COVER_COUNTS
+        for n, v in zip(names, counts, strict=True)
+    ]
+    schema = {"cik": pl.String, "accn": pl.String, "member": pl.String, "shares": pl.Float64,
+              "asof": pl.Date, "known": pl.Date}  # fmt: skip
+    return pl.DataFrame(rows, schema=schema, orient="row")
 
 
 def class_filings(cs: pl.DataFrame, cmap: pl.DataFrame) -> pl.DataFrame:
-    """Cover-page filings that give counts by class and no untagged count: one row per
-    (filing, member), preferred and "total" members left out, with the line trading the
-    class where the map found one and its turnover check passed. Filings that also carry an
-    untagged count are left to company facts, which already have that count (and whose
-    meaning, total or one class, is ambiguous: ``mixed_cover_filings``). Classes in
-    ``NON_ECONOMIC_CLASSES`` are left out, and so is a member that is the total under another
-    name: BlackRock's ``FullyDilutedShares``, or a count that is the sum of the filing's others
-    (Zeta's ``CommonClassAAndCommonClassB``, Tronox's total given for each of its classes: one
-    of them is kept)."""
+    """Cover-page counts by class: one row per (filing, member), with the line trading the class
+    where the map found one and its turnover check passed. Left out: preferred and "total"
+    members, those that are no shares of the owners (``NON_ECONOMIC_CLASSES``, ``NOT_SHARES``) and
+    a member that is the total under another name: a count that is the sum of the filing's others
+    (Zeta's ``CommonClassAAndCommonClassB``, Tronox's total given for each of its classes: one of
+    them is kept).
+
+    A filing's untagged count beside counts by class is one more class (Berkshire, Visa, Nike,
+    Heico... left the first class untagged), unless it is their sum, repeats one of them or is
+    next to nothing. Filings with one untagged count alone (``alone``) are the company's count or
+    that of the listed class only: ``class_market_cap`` tells them apart by the page before.
+    ``units``: shares of the listed line for one of the class (``CLASS_UNITS``; ``own_units`` where
+    that holds for a class with a line too). ``group``: the tracking stock a class is of.
+    ``annual``: the filing is one of a foreign filer, who files no quarterly reports. Counts read from the text of filings
+    (``caps.COVER_COUNTS``) take the place of the tagged ones."""
     cover = cs.filter(pl.col("tag") == SHARE_TAGS[0])
-    with_total = cover.filter(pl.col("member").is_null())["accn"].unique().implode()
-    non_economic = pl.DataFrame(
+    text = cover_counts().join(cs.select("cik").unique(), on="cik", how="semi")
+    text = text.with_columns(class_letter(pl.col("member")).alias("letter"))
+    if "form" not in cs.columns:
+        cover = cover.with_columns(pl.lit(None, pl.String).alias("form"))
+    text = text.with_columns(pl.lit(None, pl.String).alias("form"))
+    keep = ["cik", "accn", "form", "member", "shares", "asof", "known", "letter"]
+    cover = pl.concat([
+        cover.join(text, on="accn", how="anti").select(keep),
+        text.select(keep).cast({k: cover.schema[k] for k in keep}),
+    ])  # fmt: skip
+    listed = pl.DataFrame(
         [(c, letter) for c, letter, _ in NON_ECONOMIC_CLASSES],
         schema={"cik": cs.schema["cik"], "letter": cs.schema["letter"]},
         orient="row",
     )
     m = cmap.select("accn", "member", pl.when(pl.col("valid")).then(pl.col("security_id"))
                     .alias("line"))  # fmt: skip
-    return (
-        cover.filter(pl.col("member").is_not_null() & ~pl.col("accn").is_in(with_total)
-                     & ~pl.col("letter").fill_null("").is_in(NOT_CLASSES))
-        .join(non_economic, on=["cik", "letter"], how="anti")
-        .select("cik", "accn", "member", "shares", "asof", "known")
+    tracked = pl.any_horizontal(
+        (pl.col("cik") == c) & pl.col("member").str.contains(x) for c, x, _ in GROUP_MEMBERS
+    )
+    of_class = (
+        cover.filter(pl.col("member").is_not_null(), pl.col("shares") > 0,
+                     tracked | ~pl.col("letter").fill_null("").is_in(NOT_CLASSES))
+        .join(listed, on=["cik", "letter"], how="anti")
+        .filter(~pl.col("member").str.contains(NOT_SHARES))
         .unique(["accn", "member"], keep="first")
-        .join(m, on=["accn", "member"], how="left")
-        .filter(pl.col("shares") > 0, ~pl.col("member").str.contains("(?i)fullydiluted"))
-        .with_columns(((2 * pl.col("shares") - pl.col("shares").sum().over("accn")).abs()
-                       <= 2e-5 * pl.col("shares")).alias("_sum"))
+    )  # fmt: skip
+    of_class = (
+        of_class.with_columns(((2 * pl.col("shares") - pl.col("shares").sum().over("accn")).abs()
+                               <= 2e-5 * pl.col("shares")).alias("_sum"))
+        .sort("accn", maintain_order=True)
         .filter(~(pl.col("_sum") & pl.col("_sum").cum_sum().over("accn").eq(1)))
         .drop("_sum")
-        .sort("cik", "known", "asof", "accn")
+    )  # fmt: skip
+    pages = of_class.group_by("accn").agg(
+        pl.col("shares").sum().alias("_total"), pl.col("shares").alias("_each")
+    )
+    untagged = (
+        cover.filter(pl.col("member").is_null(), pl.col("shares") > 0)
+        .sort("shares", descending=True, maintain_order=True)
+        .unique("accn", keep="first", maintain_order=True)
+        .join(pages, on="accn", how="left")
+    )
+    x, total = pl.col("shares"), pl.col("_total")
+    one_more = (
+        untagged.filter(total.is_not_null())
+        .explode("_each")
+        .group_by("accn", maintain_order=True)
+        .agg(pl.exclude("_each").first(),
+             (pl.col("_each") / pl.col("shares") - 1).abs().min().alias("_near"))
+        .filter(pl.col("_near") > 1e-4, (x / total - 1).abs() > 0.01, x > 0.01 * total)
+        .select(keep)
+    )  # fmt: skip
+    alone = untagged.filter(total.is_null()).select(keep)
+    out = (
+        pl.concat([
+            pl.concat([of_class.select(keep), one_more]).with_columns(pl.lit(False).alias("alone")),
+            alone.with_columns(pl.lit(True).alias("alone")),
+        ])
+        .join(m, on=["accn", "member"], how="left")
+    )  # fmt: skip
+    units, own, group = pl.lit(1.0), pl.lit(False), pl.lit(None, pl.String)
+    for cik, letter, k, _ in CLASS_UNITS:
+        hit = pl.col("cik") == cik
+        if letter != "*":
+            hit = hit & (pl.col("letter") == letter)
+        units = pl.when(hit).then(pl.lit(k)).otherwise(units)
+        own = pl.when(hit).then(pl.lit(letter == "*")).otherwise(own)
+    for cik, member, g in reversed(GROUP_MEMBERS):
+        hit = (pl.col("cik") == cik) & pl.col("member").str.contains(member)
+        group = pl.when(hit.fill_null(False)).then(pl.lit(g)).otherwise(group)
+    annual = pl.col("form").str.contains(ANNUAL_FORMS).fill_null(False)
+    return (
+        out.with_columns(units.alias("units"), own.alias("own_units"), group.alias("group"),
+                         annual.alias("annual"))
+        .drop("letter", "form")
+        .sort("cik", "known", "asof", "accn", maintain_order=True)
     )  # fmt: skip
 
 
@@ -1214,39 +1343,107 @@ def mixed_cover_filings(cs: pl.DataFrame, tol: float = 0.01) -> pl.DataFrame:
     )
 
 
+class ClassCaps(NamedTuple):
+    """``class_market_cap`` with where it comes from."""
+
+    mcap: np.ndarray  # (T, N) the sum over classes, NaN where unknown
+    since: np.ndarray  # (T, N) the row from which the filing was known, -1 for none
+    pages: list[list[tuple[int, list[float]]]]  # by line: (row, counts) of two classes or more
+    grouped: np.ndarray  # (T, N) the line is a tracking stock: counts of the company are not its
+
+
+def _group_lines(ids: list[str]) -> dict[int, list[tuple[np.datetime64, np.datetime64, str]]]:
+    """The columns that are tracking stocks, with (first, last, group) of each spell."""
+    from veyra.clean import cik_overrides
+
+    col = {s: j for j, s in enumerate(ids)}
+    out: dict[int, list] = {}
+    spells = [*cik_overrides.tracking().rows(), *GROUP_LINES]
+    for sid, first, last, group in spells:
+        if sid in col:
+            out.setdefault(col[sid], []).append(
+                (np.datetime64(first, "D"), np.datetime64(last, "D"), group)
+            )
+    return out
+
+
+def _with_others(now: list[tuple], before: tuple | None, held: np.ndarray, t: int, day: int):
+    """The rows of a cover page known from row ``t`` (day number ``day``), completed with the
+    classes that it leaves out. ``before``: the last page of two classes or more, as (row, day
+    of the last page that named them all, rows); a row is (member, count, line, units, own_units, row the count is from). ``held``:
+    shares held today for one of the first day, on the security's line.
+
+    A page of one count (KKR's quarterly reports, whose annual ones give Class C too) that goes on
+    from one class of the page before is that class: the others are kept as they were. If the
+    count grew by over half of the others, they were turned into it, and it is the total."""
+    if len(now) != 1 or before is None or day - before[1] > OTHERS_DAYS:
+        return now
+    _, _, old = before
+    member, count, *_ = now[0]
+    was = [(o[1] * held[t] / held[o[5]], o) for o in old]
+    same = [(x, o) for x, o in was if member is not None and o[0] == member]
+    x, o = same[0] if same else min(was, key=lambda w: abs(math.log(count / w[0])))
+    others = sum(y for y, q in was if q is not o)
+    if not same and abs(math.log(count / x)) > math.log(1.1):
+        return now
+    if count - x > others / 2 or count < x / 2:
+        return now
+    line = now[0][2] if now[0][2] is not None else o[2]
+    return [(o[0], count, line, *now[0][3:]), *[q for q in old if q is not o]]
+
+
 def class_market_cap(p, cf: pl.DataFrame | None = None, ciks=None,
                      stale: int = SHARES_STALE_DAYS, with_since: bool = False):  # fmt: skip
     """Company market cap from cover-page counts by class, (T, N) on panel ``p``.
 
     For each security, the latest filing with class counts known by the session (its CIKs
     bounded as in ``veyra.sec.fundamentals.asof``), if its cover date is at most ``stale``
-    days old: the sum over classes of shares x the close of the line trading the class
-    (``class_map``, turnover-checked), a class without a line (unlisted, or not identified)
-    valued at the security's own close, i.e. one-for-one convertible. Counts are carried
-    through later splits of the line they are priced on. The figure is kept where the
-    security's turnover against it (its own class where mapped) is within ``TURNOVER_OK``;
-    lines of one company then take the figure of the most liquid line, as
+    days old (``ANNUAL_STALE_DAYS`` for annual reports of foreign filers): the sum over classes
+    of shares x the close of the line trading the class (``class_map``, turnover-checked; its
+    last close for up to ``CLOSE_SESSIONS`` sessions without one), a class without a line on the
+    panel (unlisted, or not identified) valued at the security's own close, i.e. one-for-one
+    convertible, or as ``CLASS_UNITS`` has it. A page that names one class only is completed with
+    the others of the page before (``_with_others``). A tracking stock takes the classes of its
+    own group. Counts are carried through later splits of the line they are priced on. The figure
+    is kept where the security's turnover against it (its own class where mapped) is within
+    ``TURNOVER_OK``; lines of one company then take the figure of the most liquid line, as
     ``fundamentals.market_cap`` does. Whether the counts are credible beside the company's
-    others is not judged here but there (``veyra.sec.caps``). ``with_since``: also the row
-    from which each figure's filing was known (-1: none), and for each line its filings of two
-    classes or more as (row, counts)."""
+    others is not judged here but there (``veyra.sec.caps``). ``with_since``: ``ClassCaps``."""
+    from veyra.research.ops import ffill
+    from veyra.research.panel import company_best
     from veyra.sec import caps
     from veyra.sec import ciks as cik_hist
     from veyra.sec.fundamentals import _cik_lists
 
     if cf is None:
         cf = class_filings(load("class_shares"), load("class_map"))
+    if "alone" not in cf.columns:
+        cf = cf.with_columns(
+            pl.lit(False).alias("alone"), pl.lit(1.0).alias("units"),
+            pl.lit(False).alias("own_units"), pl.lit(None, pl.String).alias("group"),
+            pl.lit(False).alias("annual"),
+        )  # fmt: skip
     ciks = cik_hist.for_ids(p.ids) if ciks is None else ciks
     lists = _cik_lists(ciks)
     col = {sid: j for j, sid in enumerate(p.ids)}
     d64 = p.dates.astype("datetime64[D]")
+    dnum = d64.astype(np.int64)
     close = p.close.astype(np.float64)
-    logsplit = np.cumsum(np.log(caps.share_splits(p.split)), axis=0)
+    recent: dict[int, np.ndarray] = {}  # closes carried over a few sessions without one
+    logsplit = np.cumsum(np.log(caps.share_splits(p.split, p.dates, p.ids)), axis=0)
     dv = caps.mean_dv(p.dv.astype(np.float64))
     mc = np.full(p.ret.shape, np.nan)
     since = np.full(p.ret.shape, -1.0)
-    single: list[list[tuple[int, list[float]]]] = [[] for _ in lists]
-    by_cik = {k: g for (k,), g in cf.partition_by("cik", as_dict=True).items()}
+    grouped = np.zeros(p.ret.shape, bool)
+    pages: list[list[tuple[int, list[float]]]] = [[] for _ in lists]
+    groups = _group_lines(list(p.ids))
+    by_class = cf.filter(~pl.col("alone"))["cik"].unique().to_list()  # others need no look
+    cols = ["cik", "accn", "member", "shares", "asof", "known", "line", "units", "own_units",
+            "group", "annual"]  # fmt: skip
+    by_cik = {
+        k: g for (k,), g in cf.filter(pl.col("cik").is_in(by_class)).select(cols)
+        .partition_by("cik", as_dict=True).items()
+    }  # fmt: skip
     for j, bounds in enumerate(lists):
         parts = []
         for k, lo, hi in bounds:
@@ -1260,32 +1457,62 @@ def class_market_cap(p, cf: pl.DataFrame | None = None, ciks=None,
             parts.append(g)
         if not parts:
             continue
-        g = pl.concat(parts).sort("known", "asof")
-        accns = g.unique("accn", keep="last", maintain_order=True)  # filing order by known
-        kn = accns["known"].to_numpy().astype("datetime64[D]")
+        g = pl.concat(parts).sort("known", "asof", maintain_order=True)
+        filings = g.partition_by("accn", maintain_order=True)
+        filings.sort(key=lambda q: (q["known"][-1], q["asof"][-1]))  # stable: filing order
+        kn = np.array([q["known"][-1] for q in filings], dtype="datetime64[D]")
         start = np.searchsorted(d64, kn, side="left")
-        for i, (accn, asof) in enumerate(zip(accns["accn"], accns["asof"], strict=True)):
-            t0 = start[i]
-            t1 = start[i + 1] if i + 1 < len(start) else len(d64)
-            if t0 >= len(d64) or t1 <= t0:
+        held = np.exp(logsplit[:, j])
+        before = None
+        for i, q in enumerate(filings):
+            t0 = int(start[i])
+            t1 = int(start[i + 1]) if i + 1 < len(start) else len(d64)
+            if t0 >= len(d64):
+                break
+            rows = [(m, sh, line, u, own, t0) for m, sh, line, u, own in
+                    q.select("member", "shares", "line", "units", "own_units").rows()]  # fmt: skip
+            of = q["group"].to_list()
+            mine = next((x for a, b, x in groups.get(j, ()) if a <= d64[t0] <= b), None)
+            tracks = mine is not None and any(x is not None for x in of)
+            if tracks:
+                rows = [r for r, x in zip(rows, of, strict=True) if x == mine]
+                grouped[t0:, j] = True
+            else:
+                grouped[t0:, j] = False
+                whole = len(rows) > 1
+                rows = _with_others(rows, before, held, t0, int(dnum[t0]))
+                if len(rows) > 1:
+                    before = (t0, int(dnum[t0]) if whole else before[1], rows)
+                else:
+                    before = None
+            if not rows or (len(rows) == 1 and rows[0][0] is None):  # the company's count
                 continue
-            fresh = (d64[t0:t1] - np.datetime64(asof, "D")).astype(np.int64) <= stale
+            if len(rows) > 1:
+                pages[j].append((t0, [r[1] * held[t0] / held[r[5]] for r in rows]))
+            if t1 <= t0:
+                continue
+            limit = ANNUAL_STALE_DAYS if q["annual"][0] else stale
+            fresh = (d64[t0:t1] - np.datetime64(q["asof"][-1], "D")).astype(np.int64) <= limit
             total = np.zeros(t1 - t0)
             own = np.full(t1 - t0, np.nan)
-            rows = g.filter(pl.col("accn") == accn).select("shares", "line").rows()
-            if len(rows) > 1:
-                single[j].append((int(t0), [float(sh) for sh, _ in rows]))
-            for sh, line in rows:
+            for _, sh, line, units, own_units, r0 in rows:
                 k = col.get(line, j) if line is not None else j
-                adj = np.exp(logsplit[t0:t1, k] - logsplit[t0, k])
-                total += sh * adj * close[t0:t1, k]
+                sh = sh * (units if own_units or col.get(line) is None else 1.0)
+                adj = sh * np.exp(logsplit[t0:t1, k] - logsplit[r0, k])
+                part = adj * close[t0:t1, k]
+                if k != j:
+                    if k not in recent:
+                        recent[k] = ffill(close[:, [k]], CLOSE_SESSIONS)[:, 0]
+                    part = adj * recent[k][t0:t1]
+                    mine_at = sh * np.exp(logsplit[t0:t1, j] - logsplit[r0, j]) * close[t0:t1, j]
+                    part = np.where(np.isfinite(part), part, mine_at)
+                total += part
                 if k == j and line is not None:
-                    own = np.nan_to_num(own) + sh * adj * close[t0:t1, k]
-            of = np.where(np.isfinite(own), own, total)
-            ok = fresh & np.isfinite(total) & caps.in_band(of, dv[t0:t1, j])
+                    own = np.nan_to_num(own) + part
+            of_own = np.where(np.isfinite(own), own, total)
+            ok = fresh & np.isfinite(total) & caps.in_band(of_own, dv[t0:t1, j])
             mc[t0:t1, j] = np.where(ok, total, np.nan)
             since[t0:t1, j] = np.where(ok, t0, -1)
-    from veyra.research.panel import company_best
 
     # lines of one company that session (``Panel.company``) take the most liquid line's figure
     liq = np.where(np.isfinite(mc), np.nan_to_num(dv), -1.0)
@@ -1293,4 +1520,4 @@ def class_market_cap(p, cf: pl.DataFrame | None = None, ciks=None,
         company_best(p, since, liq, np.isfinite(close))
         since = np.where(np.isfinite(since), since, -1).astype(np.int64)
     mc = company_best(p, mc, liq, np.isfinite(close))
-    return (mc, since, single) if with_since else mc
+    return ClassCaps(mc, since, pages, grouped) if with_since else mc

@@ -14,7 +14,7 @@ import numpy as np
 
 from veyra.research import ops
 from veyra.research.alphas.base import Ctx, alpha
-from veyra.research.panel import DEV_END, company_spread, company_spread_df
+from veyra.research.panel import DEV_END, company_spread, company_spread_df, share_splits
 
 FAMILY = "XS"
 # last date read: the panel's end (``panel.DEV_END``): 2023-12-31 while the holdout is sealed
@@ -2637,9 +2637,7 @@ def _crowd110(p, c: Ctx) -> np.ndarray:
         dates = p.dates.astype("datetime64[D]")
         qrow = np.searchsorted(dates, np.array(b.qs, dtype="datetime64[D]"), side="right") - 1
         close = np.asarray(p.close, dtype=np.float64)
-        spl = np.where(np.isfinite(p.split) & (p.split > 0), p.split, 1.0).astype(np.float64)
-        lspl = np.cumsum(np.log(spl), axis=0)
-        del spl
+        lspl = np.cumsum(np.log(share_splits(p)), axis=0)  # the shares held times the price of t
         val = np.full((T, N), np.nan)
         for j, fj in enumerate(b.fil):
             if fj is None or fj.height == 0 or qrow[j] < 0:

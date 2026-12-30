@@ -26,6 +26,7 @@ import polars as pl
 
 from veyra.research import ops, sources
 from veyra.research.alphas.base import Ctx, alpha
+from veyra.research.panel import share_splits
 
 FAMILY = "FU-S"
 
@@ -40,12 +41,10 @@ FS29_QUANTITIES = ("x", "rate", "surp", "cc", "inq", "ni4", "dev", "dev_z", "acc
 
 def _split_events(p) -> pl.DataFrame:
     """(cik, date, ls): log split factor of each split on the price panel, one per company
-    and date (two share classes of one company split together)."""
-    s = p.split
-    if s is None:
-        return pl.DataFrame(schema={"cik": pl.String, "date": pl.Date, "ls": pl.Float64})
-    s = np.asarray(s, dtype=np.float64)
-    ti, jj = np.nonzero(np.isfinite(s) & (s > 0) & (np.abs(s - 1.0) > 1e-6))
+    and date (two share classes of one company split together). Splits of the shares only: the
+    price factor of a spin-off is none."""
+    s = share_splits(p)
+    ti, jj = np.nonzero(np.abs(s - 1.0) > 1e-6)
     cik = [p.cik[j] for j in jj]
     df = pl.DataFrame(
         {"cik": cik, "date": p.dates[ti].astype("datetime64[D]"), "ls": np.log(s[ti, jj])},

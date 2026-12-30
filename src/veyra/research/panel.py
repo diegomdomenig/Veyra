@@ -636,6 +636,16 @@ def company_reduce(p: Panel, x: np.ndarray, how: str = "sum") -> np.ndarray:
     return x
 
 
+def share_splits(p: Panel) -> np.ndarray:
+    """(T, N) float64 factors by which each session changes the number of shares held: 1 where
+    ``Panel.split`` is a spin-off's price factor. Share counts of different sessions are compared
+    through these, prices through ``Panel.split`` (rule and exceptions: ``sec.caps``)."""
+    from veyra.sec import caps
+
+    split = np.ones(p.ret.shape) if p.split is None else p.split
+    return caps.share_splits(split, p.dates, p.ids)
+
+
 def company_best(p: Panel, x: np.ndarray, liq: np.ndarray, has: np.ndarray) -> np.ndarray:
     """In place on (T, N) ``x``: on each session each line of a company of two or more lines
     takes the value of the company's line with the highest ``liq`` that session (the first
