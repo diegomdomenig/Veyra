@@ -501,15 +501,17 @@ def _facts(num: pl.DataFrame) -> pl.DataFrame:
 
 _LETTER = r"(?:Class|Series)([A-Z])(?:[^a-z]|$)"
 NOT_CLASSES = ["PREF", "TOTAL", "OTHER"]  # members left out of class mapping and market cap
-# Classes on cover pages that are not stock of the owners: (CIK, class letter, reason).
+# Classes on cover pages that are not stock of the owners: (CIK, class letter or name of the member,
+# reason, and where a name came to mean another class the first date it did).
 # ``class_market_cap`` values a class without a listed line at the security's close, so these would
 # count as common stock. Votes without economic rights, or shares the company's own subsidiaries
 # hold (reviewed 2026-12-25 from the filings of every member with a large class that has no line).
 # Up-C classes paired with exchangeable units (Class B of Shake Shack and the like) are not listed:
 # each pair is worth one Class A share. Accenture's Class X is one of them (at most as many as the
 # Class I shares of Accenture SCA, exchangeable one for one).
-NON_ECONOMIC_CLASSES: tuple[tuple[str, str, str], ...] = (
+NON_ECONOMIC_CLASSES: tuple[tuple[str, ...], ...] = (
     ("0001830081", "D", "Rumble Inc. Class D: voting only, no economic rights"),
+    ("0001830081", "CommonClassC", "Rumble Inc.: Class D under this name", "2024-01-01"),
     ("0001772757", "B", "DraftKings (to 2022-05) Class B: held by the founder for his votes"),
     ("0001883685", "B", "DraftKings Class B: held by the founder for his votes"),
     ("0001766363", "Y", "Endeavor Class Y: 20 votes a share beside A or X, no economic rights"),
@@ -517,11 +519,24 @@ NON_ECONOMIC_CLASSES: tuple[tuple[str, str, str], ...] = (
     ("0001141982", "A", "Cooper Industries Ltd. Class A held by subsidiaries (2009-08)"),
     ("0001141982", "B", "Cooper Industries Ltd. Class B: held by subsidiaries"),
     ("0001024519", "B", "CNH Global: common shares B are in the untagged total (2013-03)"),
+    ("0001826470", "CommonClassBTwo", "Petco Class B-2: votes for directors only, beside B-1"),
+    ("0001506307", "B", "Kinder Morgan Class B: converted out of the Class P for the Class A"),
+    ("0001506307", "C", "Kinder Morgan Class C: converted out of the Class P for the Class A"),
+)
+# Companies whose cover counts by class are not the shares outstanding: their class counts are left
+# out, and the other counts of the reports (the weighted average) are used: (CIK, reason).
+NOT_BY_CLASS: tuple[tuple[str, str], ...] = (
+    ("0001467373", "Accenture: Class A with the shares the company holds, up to 28% more"),
+    ("0000024545", "Molson Coors: without the exchangeable shares of a subsidiary, 6-15%"),
 )
 # Members that are no shares of the owners, or shares counted with others already: special voting
 # shares (CNH Industrial), warrants, depositary shares of preferred stock, unvested shares that the
-# cover gives as "including" (Knoll, Ruth's), a diluted total (BlackRock)
-NOT_SHARES = r"(?i)specialvoting|warrant|depositor?ary|^(unvested)?restrictedstock$|fullydiluted"
+# cover gives as "including" (Knoll, Ruth's), a diluted total (BlackRock), preferred shares by the
+# names of their series (Manulife)
+NOT_SHARES = (
+    r"(?i)specialvoting|warrant|depositor?ary|^(unvested)?restrictedstock$|fullydiluted"
+    r"|^class(a|one)sharesseries"
+)
 # Classes worth another number of the listed line's shares than one: (CIK, class letter or "*" for
 # all classes, shares of the line for one of the class, reason). A letter's figure is used where the
 # class has no line of its own on the panel.
@@ -529,6 +544,7 @@ CLASS_UNITS: tuple[tuple[str, str, float, str], ...] = (
     ("0001442596", "*", 1 / 18, "Youku Tudou: one ADS is 18 ordinary shares"),
     ("0001726173", "A", 5.0, "Biglari Holdings: Class A has five times the rights of Class B"),
     ("0000769218", "B", 1 / 40, "Aegon: common shares B have a fortieth of the rights"),
+    ("0000922621", "B", 2400.0, "Erie Indemnity: Class B converts into 2,400 Class A shares"),
 )
 # Tracking stocks: which group a class is of, by the name of its member (first match). Lines of a
 # group (``_group_lines``) take the classes of their group only.
@@ -1252,10 +1268,12 @@ def class_filings(cs: pl.DataFrame, cmap: pl.DataFrame) -> pl.DataFrame:
         cover.join(text, on="accn", how="anti").select(keep),
         text.select(keep).cast({k: cover.schema[k] for k in keep}),
     ])  # fmt: skip
-    listed = pl.DataFrame(
-        [(c, letter) for c, letter, _ in NON_ECONOMIC_CLASSES],
-        schema={"cik": cs.schema["cik"], "letter": cs.schema["letter"]},
-        orient="row",
+    cover = cover.filter(~pl.col("cik").is_in([c for c, _ in NOT_BY_CLASS]))
+    no_stock = pl.any_horizontal(
+        (pl.col("cik") == c)
+        & pl.any_horizontal(pl.col("letter", "member") == x)
+        & (pl.col("known") < date.fromisoformat(until[0]) if until else pl.lit(True))
+        for c, x, _, *until in NON_ECONOMIC_CLASSES
     )
     m = cmap.select("accn", "member", pl.when(pl.col("valid")).then(pl.col("security_id"))
                     .alias("line"))  # fmt: skip
@@ -1265,7 +1283,7 @@ def class_filings(cs: pl.DataFrame, cmap: pl.DataFrame) -> pl.DataFrame:
     of_class = (
         cover.filter(pl.col("member").is_not_null(), pl.col("shares") > 0,
                      tracked | ~pl.col("letter").fill_null("").is_in(NOT_CLASSES))
-        .join(listed, on=["cik", "letter"], how="anti")
+        .filter(~no_stock.fill_null(False))
         .filter(~pl.col("member").str.contains(NOT_SHARES))
         .unique(["accn", "member"], keep="first")
     )  # fmt: skip
@@ -1367,6 +1385,18 @@ def _group_lines(ids: list[str]) -> dict[int, list[tuple[np.datetime64, np.datet
     return out
 
 
+def _in_turn(filings: list[pl.DataFrame]) -> list[pl.DataFrame]:
+    """The filings without those whose count is older than one known before (a report filed again
+    in an 8-K with the cover of its time: IAC, December 2012)."""
+    out, newest = [], date.min
+    for q in filings:
+        asof = min(q["asof"][-1], q["known"][-1])
+        if asof >= newest:
+            out.append(q)
+            newest = asof
+    return out
+
+
 def _with_others(now: list[tuple], before: tuple | None, held: np.ndarray, t: int, day: int):
     """The rows of a cover page known from row ``t`` (day number ``day``), completed with the
     classes that it leaves out. ``before``: the last page of two classes or more, as (row, day
@@ -1460,6 +1490,7 @@ def class_market_cap(p, cf: pl.DataFrame | None = None, ciks=None,
         g = pl.concat(parts).sort("known", "asof", maintain_order=True)
         filings = g.partition_by("accn", maintain_order=True)
         filings.sort(key=lambda q: (q["known"][-1], q["asof"][-1]))  # stable: filing order
+        filings = _in_turn(filings)
         kn = np.array([q["known"][-1] for q in filings], dtype="datetime64[D]")
         start = np.searchsorted(d64, kn, side="left")
         held = np.exp(logsplit[:, j])

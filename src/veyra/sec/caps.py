@@ -22,7 +22,7 @@ a second count shows it.
 A credible sum over the classes of the latest cover page is used before any other count. A count
 equal to one class's on a cover page of the last two years is no count of the company if the
 classes of the last page add up to more: it is left out before the comparison, whatever agrees
-with it. So is a weighted average more than ``AGREE`` times below a credible sum over the classes,
+with it, unless it is nearer to that sum. So is a weighted average more than ``AGREE`` times below a credible sum over the classes,
 or below the last such sum where the latest filing gives none: an average over the listed class, or
 over a time before the flotation.
 
@@ -38,7 +38,8 @@ spin-off's price factor in the same field as a split (``share_splits``). A count
 risen by the whole split when it was reported, weeks before the ex-date, is in the new shares and
 is not carried through that split, unless all other counts of its report stayed (Holly's merger of
 2011 doubled the count just before a 2:1 split). A cover count still in the old shares after the
-split is carried through it, when the other counts of its report are in the new ones.
+split is carried through it, when the other counts of its report are in the new ones, or when the
+report came within ``JUST_SPLIT`` days of the split (U-Haul, 2022-11-10).
 
 Where every count of the latest reports is refused, the last credible one is used, for up to
 ``CARRY_DAYS`` after it became known, and only if the refused ones look mistyped against it
@@ -60,7 +61,7 @@ import numpy as np
 # shares priced at BRK.B).
 TURNOVER_OK = (2e-5, 0.5)
 TURNOVER_WINDOW = 63
-USUAL_TURNOVER = 0.008  # the median over universe members, 2009-2026 (quartiles 0.0056, 0.0131)
+USUAL_TURNOVER = 0.008  # the median over universe members, 2009-2023 (quartiles 0.0053, 0.0125)
 AGREE = 2.5
 FAR = 5.0
 MARGIN = 2.0
@@ -68,6 +69,7 @@ ONE_CLASS = 1.02
 FALL, STEADY = 1.8, 1.1
 SAME_CLASS = {0: 0.02, 1: 0.02, 2: 0.1, 4: 0.1}  # by kind: how near one class's count (log)
 SPLIT_DAYS, SPLIT_TOL = 100, 0.05  # report and split at most this far apart, a match this close
+JUST_SPLIT = 7  # a report this many days after a split has a cover count from before it
 CARRY_DAYS = 300
 CLASS_DAYS = 730  # a count equal to one class's on any cover page of this many days is one class's
 CARRY_TURNOVER = 15.0  # a carried count's turnover is within this many times the usual one
@@ -203,7 +205,8 @@ def judge(counts: dict[int, float], turnover_base: float, single: list[float] | 
     if single:
         counts = {k: x for k, x in counts.items()
                   if k == CLASSES or abs(total - x) <= math.log(ONE_CLASS)
-                  or not any(abs(x - y) <= SAME_CLASS[k] for y in single)}  # fmt: skip
+                  or not any(abs(x - y) <= min(SAME_CLASS[k], abs(total - x)) for y in single)
+                  }  # fmt: skip
     if not counts:
         return set()
     off = {k: turnover_base - x - math.log(USUAL_TURNOVER) for k, x in counts.items()}
@@ -331,8 +334,14 @@ def _line(j, day, close, base, priced, held, counts, x, dv, filed, out: Settled)
                 late = float(ls[b] - ls[int(np.searchsorted(day, day[b] - SPLIT_DAYS))])
                 fixed = known[COVER] + late
                 rest = [known[k] for k in (SHEET, WEIGHTED) if k in known and x[k][1][t] == b]
-                if abs(late) > math.log(1.2) and all(
-                    abs(y - fixed) <= SPLIT_TOL for y in (known[CARRIED], *(rest or [np.inf]))
+                just = float(ls[b] - ls[int(np.searchsorted(day, day[b] - JUST_SPLIT))])
+                if (
+                    abs(late) > math.log(1.2)
+                    and abs(known[CARRIED] - fixed) <= SPLIT_TOL
+                    and (
+                        (rest and all(abs(y - fixed) <= SPLIT_TOL for y in rest))
+                        or abs(late - just) < 1e-9  # dated before the ex-date
+                    )
                 ):
                     known[COVER] = fixed
         i = bisect.bisect_right(good, t)
@@ -380,8 +389,8 @@ def _line(j, day, close, base, priced, held, counts, x, dv, filed, out: Settled)
 # Counts of each class or tracking stock on cover pages whose tagged data do not give them. The
 # filers of tracking stocks tagged their cover counts only from May 2017 on (Liberty Interactive,
 # Liberty Media), not while a stock tracked LiLAC (Liberty Global), or gave the sum of two stocks
-# (Fidelity National Financial); Royalty Pharma's first report names class A alone on its cover and
-# gives class B in its text. Read from the text of the filings (2026-12-25).
+# (Fidelity National Financial); the first reports of Royalty Pharma and of KKR & Co. Inc. name
+# class A alone on the cover and give class B or C in the text. Read from the text of the filings (2026-12-25).
 _QVC = (
     "QvcGroupCommonClass",
     "QvcGroupCommonClassB",
@@ -414,6 +423,10 @@ _FNF = (
 _A_B = (
     "CommonClassA",
     "CommonClassB",
+)
+_A_C = (
+    "CommonClassA",
+    "CommonClassC",
 )
 
 # (CIK, accession number, filed, names of the classes, their counts)
@@ -506,6 +519,10 @@ COVER_COUNTS: tuple[tuple[str, str, str, tuple[str, ...], tuple[int, ...]], ...]
      (277_907_550, 92_944_570)),
     ("0001331875", "0001331875-15-000009", "2015-03-02", _FNF,
      (279_934_287, 92_405_120)),
+    ("0001404912", "0001404912-18-000016", "2018-08-06", _A_C,
+     (524_765_893, 304_107_762)),
+    ("0001404912", "0001404912-18-000021", "2018-11-05", _A_C,
+     (529_181_096, 303_106_993)),
     ("0001802768", "0001802768-20-000005", "2020-08-12", _A_B,
      (365_899_235, 241_207_425)),
 )  # fmt: skip
