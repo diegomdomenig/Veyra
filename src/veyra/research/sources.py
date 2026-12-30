@@ -10,10 +10,11 @@ unread (delete it by hand).
   ``panel.input_stamp`` (a rebuilt table has a new modification time). Staging folders and
   the top-1000 backups (``u1000``) are skipped: other jobs write there.
 - :func:`code`: the syntax trees of the given modules, with comments, docstrings and layout
-  left out (editing a comment keeps the caches), plus every ``veyra.research.alphas`` module
-  they import, followed recursively, and the other ``veyra`` modules they import directly
-  (``ops``, ``sec.fundamentals`` ...: not followed further). ``veyra.config`` and
-  ``veyra.research.panel`` are left out: the panel's content is hashed by :func:`panel_tag`.
+  left out (editing a comment keeps the caches), and of every ``veyra`` module they import,
+  followed all the way (until 2026-12-25 only inside ``veyra.research.alphas``: the matching of
+  names in ``sec.ciks`` or the pairs of ``links.common`` were in no key). ``veyra.config`` and
+  ``veyra.research.panel`` are left out (the panel's content is hashed by :func:`panel_tag`), and
+  so are the modules that drive a run (``CUT``).
 - :func:`panel_tag`: the panel's sessions, securities, prices (close, returns, VWAP), dollar
   volume, membership, tradable universe (``primary``), industries (``sic2``) and
   ``panel.CACHE_VERSION``, so the 15:30 panel of ``exec1530`` (same sessions and securities,
@@ -42,9 +43,13 @@ import veyra
 from veyra import config
 
 PKG_DIR = Path(veyra.__file__).resolve().parent
-FOLLOW = "veyra.research.alphas."  # imports followed recursively
 # Not hashed: settings, and the panel module (the panel's content is in ``panel_tag``)
 SKIP = frozenset({"veyra", "veyra.config", "veyra.research.panel"})
+# Modules that drive or judge a run and compute no input: not part of a computation's code
+CUT = frozenset({
+    "veyra.research.shared_inputs", "veyra.research.derived", "veyra.research.library",
+    "veyra.research.views", "veyra.research.slots", "veyra.research.evaluate",
+})  # fmt: skip
 # How a company's market cap is worked out
 CAPS = ("veyra.sec.caps", "veyra.sec.fundamentals", "veyra.sec.fsds")
 # Part of a module wherever that one is hashed: the compiled loops that ``ops`` runs, and the
@@ -112,13 +117,13 @@ def files(patterns: Iterable[str], root: Path | None = None) -> str:
 
 
 @cache
-def _files(patterns: tuple[str, ...], root: Path) -> str:
+def _files(patterns: tuple[str, ...], root: Path, without: tuple[str, ...] = ()) -> str:
     h = hashlib.blake2b(digest_size=8)
     for pat in patterns:
         h.update(f"{pat}\n".encode())
         for f in sorted(root.glob(pat)):
             rel = f.relative_to(root)
-            if _skipped(rel):
+            if _skipped(rel) or rel.as_posix() in without:
                 continue
             try:
                 st = f.stat()
@@ -186,17 +191,14 @@ def _parsed(name: str) -> tuple[str, frozenset[str]]:
 
 def closure(modules: Iterable[str]) -> list[str]:
     """``modules`` and the modules :func:`code` hashes with them, sorted."""
-    modules = tuple(modules)
     seen: set[str] = set()
     todo = [m for m in modules if module_file(m) is not None and m not in SKIP]
     while todo:
         m = todo.pop()
-        if m in seen:
+        if m in seen or m in CUT:
             continue
         seen.add(m)
-        todo.extend(d for d in WITH.get(m, ()) if d not in seen)
-        if m in modules or m.startswith(FOLLOW):
-            todo.extend(d for d in _parsed(m)[1] if d not in seen)
+        todo += [*WITH.get(m, ()), *_parsed(m)[1]]
     return sorted(seen)
 
 
@@ -224,7 +226,18 @@ def write_table(df, path: Path) -> None:
     tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.parquet")
     df.write_parquet(tmp)
     if tmp.exists():  # (not where a test forbids writes)
+        put(tmp, path)
+
+
+def put(tmp: Path, path: Path) -> None:
+    """The finished file ``tmp`` as ``path``. When another process has ``path`` open (Windows
+    then refuses), it built the same under the same key: its file stays."""
+    try:
         os.replace(tmp, path)
+    except PermissionError:
+        tmp.unlink(missing_ok=True)
+        if not path.exists():
+            raise
 
 
 _PANEL_FIELDS = ("ret", "close", "vwap", "dv", "member", "primary", "sic2")

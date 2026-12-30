@@ -365,11 +365,12 @@ def aliases(cands: pl.DataFrame | None = None) -> pl.DataFrame:
             rows.append({"key": "".join(sub), "n": n, "single": n == 1,
                          "kind": "full" if full else "prefix", **base})  # fmt: skip
     df = pl.DataFrame(rows)
-    # a full alias beats a prefix alias of the same key for the same company
+    # a full alias beats a prefix alias of the same key for the same company; of two spellings (BE
+    # Aerospace, B/E Aerospace) the one of fewer words stays, whatever order the names come in
     return (
-        df.sort("kind")
+        df.sort("kind", "n")
         .unique(["key", "company", "security_id", "first_date", "last_date"], keep="first")
-        .sort("key")
+        .sort("key", "company", "security_id", "first_date", "last_date")
     )
 
 
@@ -655,7 +656,8 @@ def siblings(snap: pl.DataFrame, max_n: int = 40, side: str = "dst") -> pl.DataF
     )
     return (
         pairs.group_by("a", "a_b", "period")
-        .agg((1.0 / (pl.col("n") - 1)).sum().alias("weight"), pl.col("known").first())
+        # (added in the order of size: the same to the last bit in every run)
+        .agg((1.0 / (pl.col("n") - 1)).sort().sum().alias("weight"), pl.col("known").first())
         .rename({"a": "src_id", "a_b": "dst_id"})
     )
 

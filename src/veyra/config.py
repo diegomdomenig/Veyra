@@ -12,7 +12,19 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
 
-DATA_DIR = Path(os.environ.get("VEYRA_DATA_DIR", PROJECT_ROOT / "data"))
+
+def spelled(path: str | Path) -> Path:
+    """``path`` as the disk writes it: the stamps of the panel and other caches hold paths, and
+    ``c:\\users`` must not give another one than ``C:\\Users``. A folder that is a link keeps the
+    name it was given."""
+    p = Path(os.path.abspath(path))
+    real = Path(os.path.realpath(p))
+    if os.path.normcase(real) == os.path.normcase(p):
+        return real
+    return Path(p.drive.upper() + str(p)[len(p.drive) :])
+
+
+DATA_DIR = spelled(os.environ.get("VEYRA_DATA_DIR") or PROJECT_ROOT / "data")
 RAW_DIR = DATA_DIR / "raw"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 

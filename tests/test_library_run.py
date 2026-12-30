@@ -4,9 +4,11 @@ survive a dead process or little memory, and going on after a stop."""
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -124,6 +126,113 @@ def test_code_that_changes_during_a_run_ends_it(pool, monkeypatch):
     assert len(pool(["d__source", "a__1"], 1)[0]) == 2
 
 
+def test_a_table_that_changes_during_a_run_ends_it(monkeypatch):
+    monkeypatch.delenv(library.SOURCE_ENV, raising=False)
+    monkeypatch.setattr(library, "table_stamp", lambda: "now")
+    monkeypatch.setenv(library.TABLES_ENV, "now")
+    library._same_source()
+    monkeypatch.setenv(library.TABLES_ENV, "before")
+    with pytest.raises(library.SourceChanged, match="input table"):
+        library._same_source()
+
+
+def _nothing(*args):
+    pass
+
+
+def _fake_work(n, *args):
+    """An alpha in a worker: one without memory at first, one never with enough, one that hangs."""
+    marks = Path(os.environ["VEYRA_TEST_MARKS"])
+    (marks / f"{n}.{os.getpid()}").touch()
+    err = None
+    with library._limited(library.alpha_minutes()):
+        if n == "h__hangs":
+            time.sleep(120)
+        if n == "m__never" or n == "m__once" and len(list(marks.glob("m__once.*"))) == 1:
+            err = "MemoryError: Unable to allocate 2 GiB"
+        if n == "b__bad":
+            err = "ValueError: bad"
+    return None, err, 0.1
+
+
+@pytest.fixture
+def full(monkeypatch, tmp_path):
+    """``library.run`` with worker processes, on made-up alphas."""
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    monkeypatch.setenv("VEYRA_TEST_MARKS", str(marks))
+    monkeypatch.setenv("VEYRA_EVAL_SLOTS", "2")
+    monkeypatch.setenv(library.SKIP_LEAKS_ENV, "1")
+    monkeypatch.setenv(library.MINUTES_ENV, "0.15")
+    monkeypatch.setenv(library.TABLES_ENV, "")
+    monkeypatch.setattr(evaluate, "REGISTRY_DIR", tmp_path / "registry")
+    monkeypatch.setattr(evaluate, "trial_line", lambda w: "")
+    monkeypatch.setattr(library, "get", lambda n: n)
+    monkeypatch.setattr(library, "idea_of", lambda n: n.split("__")[0])
+    monkeypatch.setattr(library, "table_stamp", lambda: "")
+    monkeypatch.setattr(library, "_prepare", _nothing)
+    monkeypatch.setattr(library, "_work_one", _fake_work)
+    monkeypatch.setattr(library, "free_gb", lambda: 50.0)
+
+    def go(names, **more):
+        failed = {}
+        library.run(names, "ex", 2, results=False, failed=failed, **more)
+        return failed, {n: len(list(marks.glob(f"{n}.*"))) for n in names}
+
+    return go
+
+
+def test_what_failed_is_told_and_memory_gets_a_second_try(full):
+    failed, processes = full(["a__1", "a__2", "m__once", "m__never", "b__bad", "b__2"])
+    assert set(failed) == {"m__never", "b__bad"}
+    assert processes["m__once"] == processes["m__never"] == 2 and processes["b__bad"] == 1
+    said = library.failed_path("ex").read_text(encoding="utf-8").splitlines()
+    assert sorted(x.split("\t")[0] for x in said) == ["b__bad", "m__never"]
+    assert "b__bad\tValueError: bad" in said
+    assert full(["a__1", "a__2"])[0] == {} and not library.failed_path("ex").exists()
+
+
+def test_an_alpha_that_hangs_is_given_up_once(full):
+    failed, processes = full(["a__1", "h__hangs", "h__after", "b__2"])
+    assert set(failed) == {"h__hangs"} and failed["h__hangs"].startswith("TooSlow: more than 0.15")
+    assert processes == {"a__1": 1, "h__hangs": 1, "h__after": 1, "b__2": 1}
+
+
+def test_a_run_of_the_library_waits_for_the_tables(full, monkeypatch):
+    from veyra.research import own_tables
+
+    monkeypatch.setattr(own_tables, "open_steps", lambda: ["rx_comp"])
+    monkeypatch.setattr(library, "MANY", 2)
+    names = ["a__1", "a__2", "a__3"]
+    with pytest.raises(library.TablesMissing, match="rx_comp.*own_tables"):
+        full(names)
+    assert full(names[:2])[0] == {}  # somebody's new idea
+    assert full(names, open_steps=True)[0] == {}
+    monkeypatch.setattr(own_tables, "open_steps", list)
+    assert full(names)[0] == {}
+
+
+def test_the_command_ends_with_an_error_when_an_alpha_failed(monkeypatch):
+    from veyra import cli
+
+    bad = {}
+    monkeypatch.setattr(library, "run", lambda *a, failed, **k: failed.update(bad))
+    args = ["alpha", "eval", "x", "--no-report"]
+    monkeypatch.setattr(sys, "argv", ["veyra", *args])
+    cli.main()
+    bad["x"] = "ValueError: bad"
+    with pytest.raises(SystemExit, match="1 alphas not evaluated"):
+        cli.main()
+
+
+def test_the_rows_say_which_tables_and_whether_the_leak_check_ran(monkeypatch):
+    monkeypatch.setenv(library.TABLES_ENV, "t1")
+    monkeypatch.setenv(library.SKIP_LEAKS_ENV, "1")
+    assert library._marks() == {"tables": "t1", "leak_check": "skipped"}
+    monkeypatch.delenv(library.SKIP_LEAKS_ENV)
+    assert library._marks()["leak_check"] == "run"
+
+
 def test_an_alpha_whose_tear_sheet_fails_is_not_a_failure(monkeypatch):
     ctx = SimpleNamespace(cached_keys=set, evict=lambda keep: None)
     monkeypatch.setattr(library, "_setup", lambda: (None, ctx, None))
@@ -143,13 +252,20 @@ def test_since_leaves_out_what_was_evaluated_after_it(monkeypatch, tmp_path):
     assert library._not_since(["a"], "ex", None, "2026-12-24T20:00") == ["a"]
     at = lambda h: datetime(2026, 12, 24, h, tzinfo=UTC).isoformat(timespec="seconds")  # noqa: E731
     monkeypatch.setattr(evaluate, "current_panel", lambda: "new")
-    pl.DataFrame(
+    monkeypatch.setattr(library, "table_stamp", lambda: "t2")
+    rows = pl.DataFrame(
         {
-            "alpha": ["a", "b", "b", "c.plain", "d"],
-            "created": [at(19), at(19), at(21), at(21), at(21)],
-            "panel": ["new", "new", "new", "new", "old"],
+            "alpha": ["a", "b", "b", "c.plain", "d", "e", "f"],
+            "created": [at(19), at(19), at(21), at(21), at(21), at(21), at(21)],
+            "panel": ["new", "new", "new", "new", "old", "new", "new"],
+            "tables": ["t2", "t2", "t2", "t2", "t2", "t1", None],
         }
-    ).write_parquet(tmp_path / "summary_ex.parquet")
+    )
+    rows.drop("tables").write_parquet(tmp_path / "summary_ex.parquet")
+    assert library._not_since(["b"], "ex", None, "2026-12-24T20:00") == ["b"]  # rows without it
+    rows.write_parquet(tmp_path / "summary_ex.parquet")
+    # evaluated on other tables, or on nobody knows which
+    assert library._not_since(["b", "e", "f"], "ex", None, "2026-12-24T20:00") == ["e", "f"]
     assert library._not_since(["d"], "ex", None, "2026-12-24T20:00") == ["d"]  # another panel
     assert library._not_since(["a", "b", "c"], "ex", None, "2026-12-24T20:00") == ["a", "c"]
     assert library._not_since(["a", "c"], "ex", "plain", "2026-12-24T20:00") == ["a"]

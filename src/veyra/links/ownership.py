@@ -193,14 +193,14 @@ def _rules() -> str:
 
 
 def _rules_path() -> Path:
-    """The ``_rules`` that ``MCAP_PATH`` was made with, beside it."""
+    """What ``MCAP_PATH`` was made from (``_made_from``), beside it."""
     return MCAP_PATH.with_suffix(".rules")
 
 
-def _inputs_changed() -> bool:
-    """Whether something the market caps are made from is newer than ``MCAP_PATH`` (the share
-    counts, the security's company numbers, the universe or the prices), or they were made with
-    other rules."""
+def _made_from() -> str:
+    """The rules of the market caps, and name, size and time of every file they are made from (the
+    share counts, the security's company numbers, the universe and the prices). Compared for
+    equality: a table exchanged by renaming can be older than ``MCAP_PATH``."""
     from veyra.clean import delistings, prices
     from veyra.research import panel as panel_mod
     from veyra.sec import ciks, fsds, fundamentals
@@ -210,10 +210,29 @@ def _inputs_changed() -> bool:
     for d in prices.BARS_DIR.glob("*"):
         if d.name.isdigit() and int(d.name) <= panel_mod.DEV_END.year:
             files += d.glob("*.parquet")
-    if not _rules_path().exists() or _rules_path().read_text(encoding="utf-8") != _rules():
+    out = [_rules()]
+    for f in files:
+        if f.exists():
+            st = f.stat()
+            out.append(f"{f.parent.name}/{f.name}|{st.st_size}|{st.st_mtime_ns}")
+    return "\n".join(sorted(out))
+
+
+def _inputs_changed() -> bool:
+    """Whether the market caps were made with other rules or from other files. Prices of years that
+    only one of the two saw do not count: with the holdout open the panel is longer."""
+    try:
+        made = _rules_path().read_text(encoding="utf-8")
+    except OSError:
         return True
-    made = MCAP_PATH.stat().st_mtime
-    return any(f.stat().st_mtime > made for f in files if f.exists())
+
+    def years(lines: list[str]) -> list[int]:
+        return [int(x[:4]) for x in lines if x[:5].rstrip("/").isdigit() and x[4] == "/"]
+
+    a, b = made.split("\n"), _made_from().split("\n")
+    last = min(max(years(x), default=0) for x in (a, b))
+    drop = lambda x: [f for f in x if not (y := years([f])) or y[0] <= last]  # noqa: E731
+    return drop(a) != drop(b)
 
 
 def quarter_mcaps(refresh: bool = False) -> pl.DataFrame:
@@ -223,15 +242,18 @@ def quarter_mcaps(refresh: bool = False) -> pl.DataFrame:
     from a panel (a few minutes, several GB of memory) and cached in ``MCAP_PATH``, until one
     of its inputs changes; quarters past ``DEV_END`` in the cache are neither returned nor
     computed again: they stay as they are."""
+    from veyra.research import fund
     from veyra.research import panel as panel_mod
 
     old = pl.read_parquet(MCAP_PATH) if MCAP_PATH.exists() else pl.DataFrame(schema=MCAP_SCHEMA)
     sealed = pl.col("period") > panel_mod.DEV_END
     if MCAP_PATH.exists() and not refresh and not _inputs_changed():
         return old.filter(~sealed)
+    made = _made_from()
     out = _panel_mcaps()
+    _rules_path().unlink(missing_ok=True)  # (stopped here: made again)
     write_parquet_atomic(pl.concat([out, old.filter(sealed)]), MCAP_PATH)
-    _rules_path().write_text(_rules(), encoding="utf-8")
+    fund.write_text(_rules_path(), made)
     return out
 
 

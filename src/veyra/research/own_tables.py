@@ -193,23 +193,37 @@ STEPS: tuple[Step, ...] = (
 # --------------------------------------------------------------------------- what is done
 
 
-@cache
-def signature() -> str:
-    """Everything a table can depend on: the input tables, the panel's file, the code of all
-    alphas and of what they import."""
+CAPS = "clean/links/mcap_quarter_end.parquet"  # written by a step: no input, wherever it is listed
+
+
+def tables() -> str:
+    """The input tables of the alphas and the panel's file, as they are now (read anew at every
+    call). The library's run stamps its rows with it (``library.TABLES_ENV``)."""
     from veyra.research import shared_inputs as si
     from veyra.research.alphas import rx
     from veyra.research.alphas.rx import _own_build
 
-    files = (*si._patterns(), *rx.TEXT, *_own_build.OWN_INPUTS, "raw/sec/text/lm/*")
+    files = {*si._patterns(), *rx.TEXT, *_own_build.OWN_INPUTS, "raw/sec/text/lm/*"} - {CAPS}
     h = hashlib.blake2b(digest_size=12)
-    h.update(sources.files(tuple(sorted({f for f in files if f != CAPS}))).encode())
-    h.update(str(panel.cache_path()).encode())
-    h.update(si._code(frozenset(si._alpha_modules())).hash.encode())
+    h.update(sources._files.__wrapped__(tuple(sorted(files)), config.DATA_DIR, (CAPS,)).encode())
+    h.update(panel.cache_path().name.encode())
     return h.hexdigest()
 
 
-CAPS = "clean/links/mcap_quarter_end.parquet"  # (written by a step)
+@cache
+def signature() -> str:
+    """Everything a table can depend on: ``tables``, and the code of all alphas and of what they
+    import."""
+    from veyra.research import shared_inputs as si
+
+    code = si._code(frozenset(si._alpha_modules())).hash
+    return hashlib.blake2b(f"{tables()}|{code}".encode(), digest_size=12).hexdigest()
+
+
+def open_steps() -> list[str]:
+    """The steps that are not done for the present tables and code."""
+    state = State()
+    return [s.name for s in STEPS if not state.done(s.name)]
 
 
 class State:

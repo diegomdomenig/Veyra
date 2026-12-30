@@ -266,6 +266,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="evaluation processes (default: the evaluation slots, VEYRA_EVAL_SLOTS)",
     )  # fmt: skip
     ae.add_argument("--no-report", action="store_true", help="skip the library report")
+    ae.add_argument("--open-steps", action="store_true",
+                    help="start a run of the library although tables of its alphas are not built "
+                    "(python -m veyra.research.own_tables --list)")  # fmt: skip
     ae.add_argument(
         "--since", metavar="TIME",
         help="leave out the alphas already evaluated on the window since this UTC time "
@@ -640,14 +643,20 @@ def main(argv: list[str] | None = None) -> None:
             for a in sorted(REGISTRY.values(), key=lambda a: (a.family, a.name)):
                 print(f"{a.name:22s} {a.family} {a.idea:10s} {a.description}")
         elif args.action == "eval":
+            failed: dict[str, str] = {}
             library.run(args.names, args.window, args.workers, v=args.variant,
-                        two_way=args.two_way, since=args.since, results=False)  # fmt: skip
+                        two_way=args.two_way, since=args.since, results=False, failed=failed,
+                        open_steps=args.open_steps)  # fmt: skip
             if args.no_report:
                 pass
             elif args.window == "cf":  # no library report on the confirmation window alone
                 print("no library report for 'cf': see summary_cf in the registry")
             else:
                 print(f"wrote {library.report(args.window, v=args.variant)}")
+            if failed:
+                sys.exit(
+                    f"{len(failed)} alphas not evaluated: see {library.failed_path(args.window)}"
+                )
         elif args.action == "leaks":
             from veyra.research import real_leak_run
 

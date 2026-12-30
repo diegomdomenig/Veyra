@@ -24,6 +24,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import panel as P
+from veyra.research import sources
 from veyra.research.alphas.base import alpha
 from veyra.research.alphas.dx import _cache as K
 from veyra.research.panel import Panel
@@ -45,7 +46,7 @@ def cached(p: Panel, name: str, fn: Callable[[], np.ndarray]) -> np.ndarray:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{name}.{os.getpid()}.tmp.npy")
     np.save(tmp, a)
-    tmp.replace(path)
+    sources.put(tmp, path)
     return a.astype(np.float64)
 
 
