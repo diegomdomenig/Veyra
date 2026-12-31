@@ -18,7 +18,6 @@ from veyra_live.broker import (
     Alpaca,
     Asset,
     BrokerError,
-    Order,
     Rejected,
     State,
     Unknown,
@@ -30,7 +29,7 @@ from veyra_live.model import LAST_OPEN, Decision, Exit
 from veyra_live.outbox import Outbox
 from veyra_live.settings import NY
 from veyra_live.sim import Sim
-from world import DAYS, NORMS, PX, SESSIONS, D, World, norm, ny, trade
+from world import DAYS, NORMS, PX, SESSIONS, D, World, capped, norm, ny, trade
 
 X = DAYS[2]
 SLEEP = guard.time.sleep  # the real one
@@ -194,7 +193,7 @@ def test_an_id_that_is_taken_is_never_called_rejected(monkeypatch):
     a = Alpaca(httpx.MockTransport(lambda r: httpx.Response(422, json={"message": "client_order_id must be unique"})
                                    if r.method == "POST" else httpx.Response(404)), ("PKTEST", "s"))  # fmt: skip
     with pytest.raises(Unknown):
-        a.submit(Order("x", "AAA", 1, 5, OPEN, 10.0))
+        a.submit(capped("x", "AAA", 1, 5, OPEN, 10.0))
 
 
 def test_a_suspended_order_is_not_replaced_while_it_can_come_back(w):
@@ -258,7 +257,7 @@ def test_a_stale_entry_into_a_halt_is_withdrawn(w):
     real, w.sim._trade = w.sim._trade, lambda: None
     w.trades.append(trade(entry="market", t=90))
     day(w, D, (11, 0), (11, 20))
-    assert len(w.sim.all) == 1
+    assert len(w.sim.all) == 3 and all(s.over for s in w.sim.all.values())
     w.sim._trade = real
     w.run(ny(D, 14, 0), ny(D, 14, 5))
     assert w.held == {}
@@ -308,9 +307,9 @@ def test_orders_that_reduce_pass_every_dollar_limit():
 
     g = Guard(B(XLF=-6000, AAA=700))
     g.look()
-    assert g.submit(Order("a", "XLF", 1, 6000, CLOSE, 100.0, True)).qty == 6000
-    assert g.submit(Order("b", "AAA", -1, 900, CLOSE, 100.0, True)).qty == 700
-    for o in (Order("c", "BBB", -1, 5, CLOSE, 100.0, True), Order("d", "AAA", 1, 5, CLOSE, 100.0, True)):
+    assert g.submit(capped("a", "XLF", 1, 6000, CLOSE, 100.0, True)).qty == 6000
+    assert g.submit(capped("b", "AAA", -1, 900, CLOSE, 100.0, True)).qty == 700
+    for o in (capped("c", "BBB", -1, 5, CLOSE, 100.0, True), capped("d", "AAA", 1, 5, CLOSE, 100.0, True)):
         with pytest.raises(Refused, match="nothing left"):
             g.submit(o)
 
@@ -435,7 +434,7 @@ def lot(w, name, symbol, side, q, leaves, hedge="XLF", ratio=1.0, at=None):
     j, x = w.journal, Exit(name, 1.0, 0, at)
     d = Decision(name, symbol, symbol, D, side, 5, "market", hedge, (x,), {}, None, ratio)
     j.decide(d, "traded", "", [leaves], [q], w.at, [1.0])
-    o = Order("o" + name, symbol, side, q, MARKET, w.px[symbol])
+    o = capped("o" + name, symbol, side, q, MARKET, w.px[symbol])
     j.order(o, D, STOCK, {f"{d.id}/{name}": q})
     w.sim.held[symbol] = w.sim.held.get(symbol, 0) + side * q
     s = State(o.id, symbol, side, q, MARKET, "filled", q, w.px[symbol], "b")
@@ -581,7 +580,7 @@ def test_trades_are_cut_to_the_buying_power(w):
 
 def test_kill_goes_on_without_the_network(w, monkeypatch):
     night(w)
-    w.sim.submit(Order("open", "BBB", 1, 5, CLOSE, 20.0))
+    w.sim.submit(capped("open", "BBB", 1, 5, CLOSE, 20.0))
     n = []
 
     def suspend(on):
@@ -604,7 +603,7 @@ def test_flatten_after_kill_and_an_order_that_arrives_late(w, monkeypatch):
     def late(after):
         looks.append(1)
         if len(looks) == 5:  # it passed the guard just before the switch
-            w.sim._submit(Order("late", "BBB", 1, 100, MARKET, 20.0))
+            w.sim._submit(capped("late", "BBB", 1, 100, MARKET, 20.0))
         return orders(after)
 
     monkeypatch.setattr(w.sim, "orders", late)
@@ -639,8 +638,8 @@ def test_orders_that_wait_for_the_request_budget_are_not_looked_up(w):
 def test_a_hedge_that_changes_sides_does_not_wait_behind_the_auction(w):
     """AAA stays (hedge -250 is wanted), BBB leaves in two steps: part of its hedge is in the auction already."""
     both_ways(w, DAYS[3], D)  # XLF +150
-    w.sim.submit(Order("x", "XLF", -1, 60, CLOSE, 100.0))
-    w.journal.order(Order("x", "XLF", -1, 60, CLOSE, 100.0), D, HEDGE)
+    w.sim.submit(capped("x", "XLF", -1, 60, CLOSE, 100.0))
+    w.journal.order(capped("x", "XLF", -1, 60, CLOSE, 100.0), D, HEDGE)
     w.run(ny(D, 15, 39), ny(D, 16, 5))
     assert w.held == {"AAA": 500, "XLF": -250}
 
@@ -694,7 +693,7 @@ def test_a_lot_below_zero_can_be_put_right(w):
     """The same 50 shares left twice in our book: by ``adopt`` and by the fill of an exit."""
     night(w)
     lots = [x for x in w.journal.lots() if x.left]
-    w.journal.order(Order("out", "AAA", -1, 50, MARKET, 100.0, True), D, STOCK, {x.id: x.left for x in lots})
+    w.journal.order(capped("out", "AAA", -1, 50, MARKET, 100.0, True), D, STOCK, {x.id: x.left for x in lots})
     w.journal.adopt(D, {"XLF": -25})
     w.journal.db.execute("update orders set status='filled', filled=qty where id='out'")
     assert w.journal.book()["AAA"] == -50
@@ -854,7 +853,7 @@ def test_giving_up_while_the_order_is_on_its_way_keeps_what_fills(strict):
     w.run(ny(D, 11, 0), ny(D, 11, 0, 5), step=5)
     w.journal.give_up([x.id for x in w.journal.lots()])
     w.run(ny(D, 11, 0, 10), ny(D, 11, 5), step=5)
-    assert w.held == {"AAA": 50, "XLF": -25}
+    assert w.held == {"AAA": 17, "XLF": -8}  # the first of three orders was on its way, the others are not sent
     w.run(ny(D, 15, 38), ny(D, 16, 5), step=20)
     assert w.held == {}
 
@@ -1004,7 +1003,7 @@ def test_the_simulated_broker_ends_orders_as_alpaca_does(w, what):
     price, w.sim.price = w.sim.price, lambda s: (_ for _ in ()).throw(LookupError())
     kind = MARKET if "market" in what else CLOSE
     w.at = ny(D, 15, 49)
-    o = w.sim.submit(Order("a", "AAA", 1, 5, kind, 50.0))
+    o = w.sim.submit(capped("a", "AAA", 1, 5, kind, 50.0))
     if "cancel" in what:
         w.sim.price, w.at = price, ny(D, 15, 50, 30)
         w.sim.cancel(o)
@@ -1069,13 +1068,13 @@ def test_an_order_under_way_counts_however_long_it_takes(lazy):
     lazy.broker.held["AAA"] = 50
     lazy.look()
     lazy.broker.secs = 0.4  # sending takes 1.6 seconds
-    t = threading.Thread(target=lazy.submit, args=(Order("a", "AAA", -1, 50, CLOSE, 50.0, True),))
+    t = threading.Thread(target=lazy.submit, args=(capped("a", "AAA", -1, 50, CLOSE, 50.0, True),))
     t.start()
     SLEEP(1.1)
     lazy.broker.secs = 0.0
     lazy.look()
     with pytest.raises(Refused, match="nothing left"):
-        lazy.check(Order("b", "AAA", -1, 50, MARKET, 50.0, True))
+        lazy.check(capped("b", "AAA", -1, 50, MARKET, 50.0, True))
     t.join()
 
 
@@ -1086,7 +1085,7 @@ def test_refused_orders_do_not_queue_up_for_a_look_each(lazy, broken):
     lazy.broker.looks, lazy.broker.broken = 0, broken
     if broken:
         lazy.picture = replace(lazy.picture, at=lazy.picture.at - 2 * guard.OLD)
-    out = [threading.Thread(target=lambda i=i: _quiet(lazy.check, Order(f"o{i}", "AAA", 1, 1000, MARKET, 50.0))) for i in range(8)]
+    out = [threading.Thread(target=lambda i=i: _quiet(lazy.check, capped(f"o{i}", "AAA", 1, 1000, MARKET, 50.0))) for i in range(8)]
     for t in out:
         t.start()
     for t in out:
@@ -1144,8 +1143,8 @@ def test_what_left_half_bought_does_not_begin_again(strict):
         old()
         for k, s in list(w.sim.all.items()):
             if s.symbol == "AAA" and s.side > 0 and s.status == "filled" and not cut:
-                w.sim.all[k] = replace(s, status="partially_filled", filled=20)
-                w.sim.held["AAA"] -= 30
+                w.sim.all[k] = replace(s, status="partially_filled", filled=10)
+                w.sim.held["AAA"] -= 7
                 cut.append(k)
 
     w.sim._trade = settle
@@ -1153,7 +1152,8 @@ def test_what_left_half_bought_does_not_begin_again(strict):
     w.run(ny(D, 9, 58), ny(D, 10, 0, 20), step=5)
     w.gone = {x.id for x in w.journal.lots()}
     w.run(ny(D, 10, 0, 25), ny(D, 10, 6), step=5)
-    assert w.held == {} and len([o for o in w.journal.orders(D) if o["symbol"] == "AAA"]) == 2
+    assert w.held == {}
+    assert [o["side"] for o in w.journal.orders(D) if o["symbol"] == "AAA"] == [1, -1, -1, -1]  # one of three bought, then out
 
 
 def test_adopt_leaves_alone_what_the_running_program_has_still_to_send(w, monkeypatch):

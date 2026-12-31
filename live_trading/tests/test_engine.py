@@ -73,7 +73,7 @@ def test_an_exit_by_event_and_one_at_a_minute(w):
     w.run(ny(D, 10, 30), ny(D, 10, 40))
     assert w.held == {"AAA": 50, "XLF": -25}
     w.gone = {x.id for x in w.journal.lots()}
-    w.run(ny(D, 10, 41), ny(D, 10, 45))
+    w.run(ny(D, 10, 41), ny(D, 10, 45))  # over three minutes
     assert w.held == {} and w.said == []
 
 
@@ -295,7 +295,7 @@ def test_a_halted_stock_is_given_up_and_a_held_one_keeps_its_hedge(w, monkeypatc
     w.run(ny(D, 9, 20), ny(D, 9, 40))
     monkeypatch.setattr(w.sim, "price", lambda s: {k: v for k, v in w.px.items() if k not in ("AAA", "BBB")}[s])
     w.run(ny(D, 10, 30), ny(D, 10, 40))
-    assert [s.status for s in w.sim.all.values() if s.symbol == "BBB"] == ["canceled"]
+    assert [s.status for s in w.sim.all.values() if s.symbol == "BBB"] == ["canceled"] * 3  # a third each minute
     w.run(ny(D, 15, 38), ny(D, 16, 5))
     assert w.held["AAA"] == 50
 
@@ -315,7 +315,7 @@ def test_partial_fills(w):
     w.engine()
     w.run(ny(D, 9, 20), ny(D, 9, 31, 10), step=5)
     assert w.held["AAA"] == 30 and -15 <= w.held["XLF"] <= -15
-    w.run(ny(D, 9, 31, 15), ny(D, 9, 40))  # the rest at the market
+    w.run(ny(D, 9, 31, 15), ny(D, 9, 40))  # the rest in the market, at the same limit
     assert w.held == {"AAA": 50, "XLF": -25}
     w.run(ny(D, 15, 38), ny(D, 16, 5))
     assert w.held == {}

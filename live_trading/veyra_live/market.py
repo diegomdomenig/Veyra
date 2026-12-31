@@ -72,6 +72,7 @@ class Market:
         self.warning = ""  # why the prices are old, "" if they are not
         self._prices: dict[str, tuple[float, datetime]] = {}
         self._quotes: dict[str, tuple[float, float, datetime]] = {}
+        self._opened: dict[str, float] = {}
         self._board: Board | None = None
         self._asking = threading.Lock()  # one request for the whole market at a time
         self._fails, self._again = 0, -math.inf
@@ -89,6 +90,8 @@ class Market:
                 self._prices[s] = p.price, p.at
             if x.quoted:
                 self._quotes[s] = x.bid, x.ask, x.quoted
+            if math.isfinite(x.open):
+                self._opened[s] = x.open
         self._fails, self.warning = 0, ""
 
     def _failed(self, e: Exception) -> None:
@@ -101,6 +104,10 @@ class Market:
     def seen(self, symbol: str) -> tuple[float, float, datetime] | None:
         """Bid, ask and their time as last seen (NaN: no such side). No request."""
         return self._quotes.get(symbol)
+
+    def opened(self, symbol: str) -> float | None:
+        """The first price of the session, as last seen; nearly always that of the auction. No request."""
+        return self._opened.get(symbol)
 
     def latest(self, symbols: Iterable[str]) -> dict[str, tuple[float, datetime]]:
         """Current prices with their times, in one small request; the last known ones if it fails or failed a moment

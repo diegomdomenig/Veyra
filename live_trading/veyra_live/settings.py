@@ -88,7 +88,23 @@ class Times:
     hedges_close: time | None = time(15, 57)
 
 
-SIZING, LIMITS, TIMES = Sizing(), Limits(), Times()
+@dataclass(frozen=True)
+class Paying:
+    """No order leaves without a limit: the owner's rule since 2026-12-31, when the market took 1.8% more than the opening
+    auction. How far from the price it may be: a share of the stock's normal day, not less than the second number and not more
+    than the third. What enters is never sent after the price; what leaves, and a hedge, is sent again at a new one."""
+
+    opening: tuple[float, float, float] = (0.25, 0.0025, 0.0100)  # from the price it was decided at, in the auction and after it
+    enter: tuple[float, float, float] = (0.10, 0.0010, 0.0050)  # in the session, from the price it was decided at
+    leave: tuple[float, float, float] = (0.10, 0.0010, 0.0050)  # beyond the bid or ask, and twice as far with each new try
+    leave_most: tuple[float, float, float] = (1.0, 0.01, 0.05)  # from the mid, whatever the bid and ask say
+    hedge: float = 0.0005  # beyond the bid or ask, and twice as far with each new try
+    hedge_most: float = 0.01
+    closing: tuple[float, float, float] = (0.5, 0.005, 0.03)
+    auction_out: tuple[float, float, float] = (1.0, 0.02, 0.06)  # wide: what the auction leaves is held over night
+
+
+SIZING, LIMITS, TIMES, PAYING = Sizing(), Limits(), Times(), Paying()
 
 
 def secret(name: str) -> str:

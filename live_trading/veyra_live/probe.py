@@ -53,7 +53,7 @@ class Probe:
 
     def send(self, step: str, symbol: str, side: int, kind: str = MARKET, price: float = 700.0, qty: int = 1,
              id: str | None = None):  # fmt: skip
-        o = Order(id or f"probe-{self.tag}-{step}", symbol, side, qty, kind, price)
+        o = Order(id or f"probe-{self.tag}-{step}", symbol, side, qty, kind, price, limit=price * (1 + 0.3 * side))
         t0 = time.monotonic()
         try:
             s = self.b.submit(o)
@@ -91,7 +91,7 @@ class Probe:
             self.send("id-of-a-cancelled-order", "XLK", 1, MARKET, 300, id=d.id)
         self.b.broker.suspend(True)
         try:  # past the guard, which would stop it itself
-            r = self.b.broker.submit(Order(f"probe-{self.tag}-suspended", "XLV", 1, 1, MARKET, 200))
+            r = self.b.broker.submit(Order(f"probe-{self.tag}-suspended", "XLV", 1, 1, MARKET, 200, limit=260))
             note("order-while-suspended", status=r.status)
             self.b.cancel(r)
         except BrokerError as e:
@@ -112,7 +112,7 @@ class Probe:
         # a long position sold for two shares: does it flip? (past the guard, which forbids it)
         self.wait("long", self.send("long", "XLV", 1, MARKET, 200))
         try:
-            r = self.b.broker.submit(Order(f"probe-{self.tag}-flip", "XLV", -1, 2, MARKET, 200))
+            r = self.b.broker.submit(Order(f"probe-{self.tag}-flip", "XLV", -1, 2, MARKET, 200, limit=140))
             self.wait("flip", r)
         except BrokerError as e:
             note("flip", error=type(e).__name__, why=str(e))
@@ -122,7 +122,7 @@ class Probe:
         """Through the sender that the engine uses."""
         out, t0 = Outbox(self.b), time.monotonic()
         for i, s in enumerate(LIQUID):
-            out.put(Order(f"probe-{self.tag}-speed-{i}", s, 1, 1, OPEN, 700.0), until=now() + timedelta(seconds=60))
+            out.put(Order(f"probe-{self.tag}-speed-{i}", s, 1, 1, OPEN, 700.0, limit=1000.0), until=now() + timedelta(seconds=60))
         got = []
         while len(got) < len(LIQUID) and time.monotonic() - t0 < 75:
             time.sleep(0.05)

@@ -21,7 +21,7 @@ from .settings import PAPER_URL, secret
 
 log = logging.getLogger(__name__)
 
-MARKET, OPEN, CLOSE = "market", "open", "close"  # now, opening auction, closing auction
+MARKET, OPEN, CLOSE = "market", "open", "close"  # in the market now (with a limit, as all), opening auction, closing auction
 DEAD = {"canceled", "expired", "rejected", "done_for_day", "replaced"}  # "suspended" can come back
 
 
@@ -50,7 +50,7 @@ class Order:
     kind: str = MARKET
     price: float = 0.0  # what we think a share costs, for the limits
     reduce: bool = False  # only makes a position smaller: never more than is held is sent
-    limit: float | None = None  # not at a worse price than this; None: at the market
+    limit: float | None = None  # not at a worse price than this; without one it is refused
 
     @property
     def dollars(self) -> float:
@@ -230,13 +230,13 @@ class Alpaca:
 
     def submit(self, order: Order) -> State:
         """Send an order. Raises :class:`Rejected`, :class:`Unsent` or :class:`Unknown`."""
+        if not order.limit:
+            raise Rejected("an order without a limit: none is ever sent")
         body = {
             "symbol": order.symbol, "qty": str(order.qty), "side": "buy" if order.side > 0 else "sell",
-            "type": "market", "time_in_force": {MARKET: "day", OPEN: "opg", CLOSE: "cls"}[order.kind],
+            "type": "limit", "limit_price": tick(order.limit, order.side), "time_in_force": {MARKET: "day", OPEN: "opg", CLOSE: "cls"}[order.kind],
             "client_order_id": order.id,
         }  # fmt: skip
-        if order.limit:
-            body |= {"type": "limit", "limit_price": tick(order.limit, order.side)}
         try:
             r = self._call("POST", "/v2/orders", json=body)
         except httpx.HTTPError as e:

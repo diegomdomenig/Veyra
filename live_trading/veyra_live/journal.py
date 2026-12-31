@@ -340,6 +340,15 @@ class Journal:
             "select lot, kind, count(*) n, max(updated_at) at from orders join parts on order_id=id"
             " where session=? and status='rejected' group by lot, kind", session.isoformat())}  # fmt: skip
 
+    def strict(self, order_id: str) -> bool:
+        """The trade itself has a limit: that it does not fill is a right result."""
+        return bool(self._all("select 1 from parts join lots on lots.id=lot where order_id=? and lim is not null", order_id))
+
+    def decided_at(self, lot: str) -> float | None:
+        """The price on which the lot was decided."""
+        r = self._all("select size from decisions d join lots l on l.decision=d.id where l.id=?", lot)
+        return json.loads(r[0]["size"]).get("price") if r else None
+
     def parts(self, order_id: str) -> dict[str, int]:
         return {p["lot"]: p["qty"] for p in self._all("select * from parts where order_id=?", order_id)}
 

@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from veyra_live import engine, guard, model, outbox, settings, sim  # noqa: E402
-from veyra_live.broker import CLOSE, MARKET, Asset  # noqa: E402
+from veyra_live.broker import CLOSE, MARKET, Asset, Order  # noqa: E402
 from veyra_live.engine import Engine, Found  # noqa: E402
 from veyra_live.guard import Guard  # noqa: E402
 from veyra_live.journal import Journal  # noqa: E402
@@ -38,6 +38,12 @@ def ny(d, h, m, s=0):
 
 def trade(symbol="AAA", side=1, t=LAST_OPEN, entry="open", exits=CLOSE_TODAY, name="T", session=D, hedge="XLF", **kw):
     return Decision(name, symbol, symbol, session, side, t, entry, hedge, exits, kw.pop("inputs", {"edge": 20.0}), **kw)
+
+
+def capped(*a, **kw):
+    """An order as the engine sends them, never without a limit: here one that any price of the test is within."""
+    o = Order(*a, **kw)
+    return replace(o, limit=o.price * (1 + 0.9 * o.side)) if o.limit is None and o.price > 0 else o
 
 
 class World:

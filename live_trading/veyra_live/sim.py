@@ -69,6 +69,8 @@ class Sim:
                         self.all[k] = replace(s, status="expired")
                     continue
                 if s.limit is not None and s.side * (p - s.limit) > 0:
+                    if s.kind == MARKET:
+                        continue  # it waits for a better price
                     self.all[k] = replace(s, status="expired")  # the auction was at a worse price
                     continue
                 self.all[k] = replace(s, status="filled", filled=s.qty, price=p, filled_at=at.isoformat())
@@ -105,6 +107,8 @@ class Sim:
     def _submit(self, order: Order) -> State:
         if order.id in self.all:
             return self.all[order.id]
+        if not order.limit:
+            raise Rejected("an order without a limit: none is ever sent")
         at = self._clock().astimezone(NY)
         m = at.hour * 60 + at.minute
         if (order.kind == OPEN and 568 <= m < 1140) or (order.kind == CLOSE and 950 <= m < 1140):
