@@ -2,7 +2,7 @@
 
 **Who this is for:** an agent (or person) writing about Veyra for Diego's personal website. It explains what the project is, how it was built, what has been found so far, and what may and may not be said publicly. Read it first, then read the code and reports it points to.
 
-**Last updated:** 2026-12-23. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
+**Last updated:** 2026-12-31. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
 
 ---
 
@@ -21,13 +21,13 @@ So far the platform has:
 
 **Reset (2026-12-16).** That holdout result was judged not good enough, so the research restarts on a wider base: the **top 2,000** stocks (same rules), an in-sample window of **2012-2023** checked by walk-forward validation inside it, and a new pure holdout of **2024-2026**. The 2020-21 pseudo-holdout is retired. Note that 2024-26 was already seen at strategy level in the 2022-26 test above, so the new holdout is not untouched; this is logged. Everything in §6-7 is the earlier top-1,000 work and stays as the record (git tag `u1000-final`).
 
-## 2. Status at a glance (2026-12-23)
+## 2. Status at a glance (2026-12-31)
 
 | Area | Status |
 |---|---|
 | Data platform (prices, universe, SEC, news, intraday) | Built and validated |
-| Daily alpha library | About 1,580 registered alpha variants; 70 kept for strategies |
-| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well; rounds 5 and 6 tested about 75 more ideas on held-back years 2018-2021, and their best were checked on 2022-2023: eight of thirteen held; a new backtested book of 22 trades, run once on the 2024-2026 holdout (see §6.2) |
+| Daily alpha library | About 1,580 registered alpha variants; 70 kept for strategies. Closed on 2026-12-31: the daily research starts afresh with a new method |
+| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well; rounds 5 and 6 tested about 75 more ideas on held-back years 2018-2021, and their best were checked on 2022-2023: eight of thirteen held; a new backtested book of 22 trades, run once on the 2024-2026 holdout (see §6.2). Fifteen of them are tracked in paper since 2026-12-24; a paper account trades them since 2026-12-31. The local dashboard shows each one's record since then apart from its backtest |
 | Daily strategies | Built and compared in-sample; two tested on 2020-21 |
 | Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
@@ -364,7 +364,7 @@ What this says:
 - **Machine learning did not beat equal weight.** In-sample, the simple average of the alphas won clearly. Out of sample, all four are within noise of each other.
 - **The edge is out of sample but small.** Net Sharpe 0.3-0.4 over about three years is not statistically distinguishable from zero.
 - **Costs and smoothing.** Unsmoothed, every model's gross Sharpe on the holdout is about 1.2, but trading every signal change costs more than it earns. Smoothing the book (half-life 10 days) cuts trading cost by about three quarters and is what makes the net positive.
-- **How it trades** (equal weight, $10M). It holds about 1,980 stocks, roughly half long and half short, at about $5,000 each. The smoothing nudges almost every position a little each day: about 1,975 names get a trade, but the median trade is about $150. About 430 names make half of a day's traded value, and only about 12 trades a day are $1,000 or more. Daily turnover is about 4% of the book (an average holding of about 50 trading days). Trading costs are about 1% a year and borrow about 0.5%; beta to the market is about zero. A Strategy 1 tab in the local research dashboard shows all of this over time (2026-12-20).
+- **How it trades** (equal weight, $10M). It holds about 1,980 stocks, roughly half long and half short, at about $5,000 each. The smoothing nudges almost every position a little each day: about 1,975 names get a trade, but the median trade is about $150. About 430 names make half of a day's traded value, and only about 12 trades a day are $1,000 or more. Daily turnover is about 4% of the book (an average holding of about 50 trading days). Trading costs are about 1% a year and borrow about 0.5%; beta to the market is about zero.
 
 **Data faults fixed, strategy 1 rescored (2026-12-22).** A code review found eleven faults in the data and alphas, four of them touching strategy 1; all are fixed. On the corrected data the same four frozen models give an in-sample (2016-2023) net Sharpe of 1.24 (equal weight, was 1.23), 0.82 (ridge, 0.80), 0.48 (XGBoost, 0.43) and 0.11 (LightGBM, -0.01 when frozen). The conclusions don't change. 2024-2026 was not looked at again, so the table above is the record. Details: `docs/alpha_research/code_review_2026-12-21.md`.
 

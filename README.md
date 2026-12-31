@@ -466,37 +466,30 @@ uv run veyra dashboard            # serves http://127.0.0.1:8765/ and opens it
 uv run veyra dashboard --build-only
 ```
 
-A local, dark-themed overview with six tabs. It is served on 127.0.0.1 only.
+A local, dark-themed overview with three tabs. It is served on 127.0.0.1 only.
 
-- **Data:** a coverage timeline set against the research windows, and one card per dataset.
+- **Data:** a coverage timeline set against the research years, and one card per dataset.
   Each card shows what the dataset is, its years, the number of securities (in total and per
-  year), rows, size on disk, the point-in-time rule and licence notes.
-- **Alphas:** the "liked" alphas, those with an in-sample **gross** Sharpe of at least 0.2,
-  taken unsmoothed (change `LIKED_MIN_SHARPE` in `veyra/dashboard/build.py`), with a switch
-  to show all of them. Single alphas are judged before costs because costs are handled when
-  alphas are combined. Each
-  alpha shows:
-  - Sharpe, turnover and holding period;
-  - IC IR and IR/√turnover;
-  - deflated Sharpe;
-  - cumulative P&L;
-  - Sharpe by year;
-  - cost sensitivity;
-  - a style-factor check.
+  year), rows, size on disk, the point-in-time rule and licence notes. The **Refresh** button
+  measures it again (`data/dashboard/snapshot.json`). To add a dataset, add an entry to
+  `veyra/dashboard/catalog.py`.
+- **Daily:** empty since 31 December 2026; the daily research starts afresh.
+- **Intraday:** two lists, one of the alphas we are willing to trade and one of the strategies built
+  from them, with a page for each entry.
 
-  A heatmap shows how correlated the visible alphas' P&Ls are.
-- **Alpha map:** the alphas placed by how similar they are.
-- **Round 2 alphas:** the top-2,000 round, exploration (2012-21) beside confirmation (2022-23).
-- **Strategy 1:** performance, costs, turnover and stocks traded, including its one logged
-  2024-2026 holdout run.
-- **Intraday strategy:** the 15 intraday trades in one $1M book, 2012-2026: P&L, Sharpe, drawdown, turnover, stocks and
-  trades a day, order sizes, costs, and every trade's own edge and profit. It reads what `python -m
-  veyra.research.intraday.strategy tilt` (and `equal`) wrote in open mode.
+An alpha is **tracked in paper** from the day it joins the list. From then on its line in the charts
+is green and it has statistics of its own, beside those of its backtest and beside what the paper
+account made with its trades.
 
-The page reads a snapshot, `data/dashboard/snapshot.json`; the **Refresh** button rebuilds it
-from disk in a few seconds. Apart from the Strategy 1 and Intraday strategy tabs, which show results already logged, it
-reads only the in-sample (2012–2023) research results. For the data tab it reads only dates and
-identifiers, so listing holdout coverage does not open the holdout. To add a dataset, add an entry to `veyra/dashboard/catalog.py`.
+The list itself is `src/veyra/research/intraday/tracked.json`: what each alpha does, when it was
+written down, when it was added and since when it is tracked. It holds no results. The numbers come from
+three places, and the page follows them when they change:
+
+```bash
+python -m veyra.research.intraday.strategy tilt   # and vol, equal: the alphas in one $1M book (open mode)
+python -m veyra.research.intraday.alone           # each alpha on its own (open mode)
+python -m veyra_live.compare                      # the paper account; the live program runs it after each close
+```
 
 ## Fundamentals from SEC EDGAR
 

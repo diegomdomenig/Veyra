@@ -329,19 +329,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     lab.add_parser(sub)
 
-    db = sub.add_parser(
-        "dashboard", help="local research dashboard: data coverage, alphas and round 2"
-    )
+    db = sub.add_parser("dashboard", help="local research dashboard: data, daily, intraday")
     db.add_argument("--port", type=int, default=8765)
     db.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
     db.add_argument(
         "--build-only", action="store_true",
-        help="rebuild the snapshots (the main one and round 2) and exit",
-    )  # fmt: skip
-    db.add_argument(
-        "--r2", action="store_true",
-        help="with --build-only: rebuild only the round-2 view (from the trial registry); "
-        "otherwise rebuild it before serving",
+        help="measure the data coverage again and exit",
     )  # fmt: skip
     return p
 
@@ -678,18 +671,12 @@ def main(argv: list[str] | None = None) -> None:
         lab.run(args)
     elif args.command == "dashboard":
         from veyra.dashboard import build as dash_build
-        from veyra.dashboard import r2 as dash_r2
         from veyra.dashboard import server as dash_server
 
-        if args.build_only and not args.r2:
+        if args.build_only:
             snap = dash_build.build()
-            print(f"wrote {dash_build.SNAPSHOT} ({len(snap['datasets'])} datasets, "
-                  f"{len(snap['research']['alphas'])} alphas)")  # fmt: skip
-        if args.build_only or args.r2:
-            r = dash_r2.build()
-            print(f"wrote {dash_r2.SNAPSHOT} ({len(r['theses'])} theses, "
-                  f"{len(r['alphas']['rows'])} expressions, {r['build_seconds']}s)")  # fmt: skip
-        if not args.build_only:
+            print(f"wrote {dash_build.SNAPSHOT} ({len(snap['datasets'])} datasets)")
+        else:
             dash_server.serve(args.port, not args.no_browser)
     elif args.command == "qa":
         from veyra.qa import report

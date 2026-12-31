@@ -10,7 +10,6 @@ import numpy as np
 import polars as pl
 import pytest
 
-from veyra.dashboard import build as dash_build
 from veyra.research import evaluate, library, ops, risk
 from veyra.research.alphas import REGISTRY, Alpha, Ctx, alpha
 from veyra.research.panel import Panel
@@ -230,12 +229,6 @@ def test_records_carry_both_and_old_records_still_load(
         assert c in pnl.columns
     np.testing.assert_allclose(pnl["styled_net_best"], pnl["net_best"])
     assert "plain_net_best" not in pl.read_parquet(reg / "pnl" / "is" / "t_one.parquet").columns
-
-    # the dashboard reads both old and new rows
-    assert dash_build._two_way(old) is None and dash_build._two_way(rows["t_one"]) is None
-    tw = dash_build._two_way(th)
-    assert tw["style_thesis"] and tw["other_neutral"] == "industry+style"
-    assert tw["other_sharpe_gross"] == pytest.approx(thesis.other.summary["sharpe_gross"])
 
     sheet = (tmp_path / "alphas" / "is" / "t_thesis.md").read_text(encoding="utf-8")
     assert "## Two neutralisations" in sheet and "style thesis" in sheet

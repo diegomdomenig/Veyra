@@ -208,12 +208,9 @@ def test_library_report_leaves_out_or_marks_old_panel_alphas(registry, tmp_path,
 def test_window_defaults_are_ex(registry, monkeypatch):
     import inspect
 
-    from veyra.dashboard import build
-
     for fn in (evaluate.evaluate, evaluate.summary, evaluate.trials, evaluate.trial_counts,
                evaluate.trial_line, combine.select, relations.screen):  # fmt: skip
         assert inspect.signature(fn).parameters["window"].default == "ex", fn.__name__
-    assert build.WINDOW == "ex"
     registry.mkdir(parents=True)
     a, b = sorted(combine.default_names())[:2]
     pl.DataFrame({"alpha": [a, b], "sharpe_net": [0.5, -0.5], "panel": ["panel_v9_new"] * 2}

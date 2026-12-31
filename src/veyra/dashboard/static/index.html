@@ -17,24 +17,9 @@
       </div>
     </div>
     <nav class="nav" aria-label="Sections">
-      <a class="nav-item" href="#data" data-tab="data">
-        <span>Data</span><span class="nav-count" id="count-data"></span>
-      </a>
-      <a class="nav-item" href="#alphas" data-tab="alphas">
-        <span>Alphas</span><span class="nav-count" id="count-alphas"></span>
-      </a>
-      <a class="nav-item" href="#map" data-tab="map">
-        <span>Alpha map</span><span class="nav-count" id="count-map"></span>
-      </a>
-      <a class="nav-item" href="#r2" data-tab="r2">
-        <span>Round 2 alphas</span><span class="nav-count" id="count-r2"></span>
-      </a>
-      <a class="nav-item" href="#s1" data-tab="s1">
-        <span>Strategy 1</span><span class="nav-count" id="count-s1"></span>
-      </a>
-      <a class="nav-item" href="#ib" data-tab="ib">
-        <span>Intraday strategy</span><span class="nav-count" id="count-ib"></span>
-      </a>
+      <a class="nav-item" href="#data" data-tab="data"><span>Data</span><span class="nav-count" id="count-data"></span></a>
+      <a class="nav-item" href="#daily" data-tab="daily"><span>Daily</span></a>
+      <a class="nav-item" href="#intraday/alphas" data-tab="intraday"><span>Intraday</span><span class="nav-count" id="count-intraday"></span></a>
     </nav>
     <div class="sidebar-foot">
       <div class="built" id="built">Loading…</div>
@@ -47,9 +32,7 @@
   <main class="main" id="main" tabindex="-1"></main>
   <div class="tooltip" id="tooltip" role="status" aria-live="polite"></div>
   <script src="app.js"></script>
-  <script src="alpha_map.js"></script>
-  <script src="r2.js"></script>
-  <script src="s1.js"></script>
-  <script src="ib.js"></script>
+  <script src="charts.js"></script>
+  <script src="intraday.js"></script>
 </body>
 </html>

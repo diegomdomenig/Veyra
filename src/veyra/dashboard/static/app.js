@@ -1,26 +1,8 @@
 "use strict";
 
 // --------------------------------------------------------------------------- state
-const S = {
-  snap: null,
-  tab: "data",
-  showAll: false,
-  selected: null,
-  sort: { key: "gross_headline", dir: -1 },
-};
+const S = { snap: null, tab: "data" };
 
-const FAMILIES = {
-  A: "Reversal", B: "Lead-lag", C: "Momentum", D: "Fundamental", E: "Events",
-  F: "News and text", G: "Volatility and liquidity", H: "Low risk", I: "Machine learning",
-  J: "Intraday",
-};
-const STYLE_NAMES = {
-  mkt: "Market", beta: "Beta", vol: "Volatility", size: "Size", mom: "Momentum",
-  rev: "Short-term reversal", resvol: "Residual volatility", nlsize: "Non-linear size",
-  ltrev: "Long-term reversal", liqtrend: "Liquidity trend", divyld: "Dividend yield",
-  liquidity: "Liquidity", btop: "Book to price", eyield: "Earnings yield",
-  leverage: "Leverage", growth: "Growth",
-};
 const C = {
   s1: "#338ced", s2: "#e76624", neg: "#eb6263", mid: "#383838", grid: "#303030",
   axis: "#474747", surface: "#191919", text: "#efefef", text2: "#9c9c9c",
@@ -156,95 +138,6 @@ const tipRow = (label, value, color) =>
   `<div class="row"><span>${color ? `<i class="sw" style="background:${color}"></i>` : ""}${label}</span><b>${value}</b></div>`;
 
 // --------------------------------------------------------------------------- charts
-function lineChart(host, dates, series, { height = 300, yfmt = (v) => fmt.pct(v, 0) } = {}) {
-  const W = Math.max(320, host.clientWidth), H = height;
-  const m = { l: 48, r: 16, t: 12, b: 26 };
-  const n = dates.length;
-  const all = series.flatMap((x) => x.values);
-  let lo = Math.min(0, ...all), hi = Math.max(0, ...all);
-  const pad = (hi - lo) * 0.06 || 0.01; lo -= pad; hi += pad;
-  const X = (i) => m.l + (i / Math.max(1, n - 1)) * (W - m.l - m.r);
-  const Y = (v) => m.t + (1 - (v - lo) / (hi - lo)) * (H - m.t - m.b);
-  const svg = s("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
-    "aria-label": series.map((x) => x.name).join(" and ") + " over time" });
-  const g = s("g", { class: "grid" });
-  for (const v of niceTicks(lo, hi, 5)) {
-    g.append(s("line", { x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v) }));
-    svg.append(svgText(m.l - 8, Y(v) + 4, yfmt(v), { "text-anchor": "end" }));
-  }
-  svg.append(g);
-  svg.append(s("line", { class: "axis", x1: m.l, x2: W - m.r, y1: Y(0), y2: Y(0) }));
-  // year ticks
-  let lastYear = null;
-  dates.forEach((d, i) => {
-    const y = d.slice(0, 4);
-    if (y !== lastYear) {
-      lastYear = y;
-      svg.append(svgText(X(i), H - 8, y, { "text-anchor": "middle" }));
-    }
-  });
-  for (const ser of series) {
-    let d = "";
-    ser.values.forEach((v, i) => { d += (i ? "L" : "M") + X(i).toFixed(1) + "," + Y(v).toFixed(1); });
-    svg.append(s("path", { d, fill: "none", stroke: ser.color, "stroke-width": 2,
-      "stroke-linejoin": "round", "stroke-linecap": "round" }));
-  }
-  // crosshair
-  const cross = s("line", { x1: 0, x2: 0, y1: m.t, y2: H - m.b, stroke: C.axis, opacity: 0 });
-  const dots = series.map((ser) => s("circle", { r: 4.5, fill: ser.color, stroke: C.surface,
-    "stroke-width": 2, opacity: 0 }));
-  svg.append(cross, ...dots);
-  const hit = s("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b,
-    fill: "transparent" });
-  hit.addEventListener("mousemove", (e) => {
-    const r = svg.getBoundingClientRect();
-    const i = Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left - m.l) / (W - m.l - m.r)) * (n - 1))));
-    cross.setAttribute("x1", X(i)); cross.setAttribute("x2", X(i)); cross.setAttribute("opacity", 1);
-    series.forEach((ser, k) => {
-      dots[k].setAttribute("cx", X(i)); dots[k].setAttribute("cy", Y(ser.values[i]));
-      dots[k].setAttribute("opacity", 1);
-    });
-    tip.show(e, `<div class="t">${fmt.date(dates[i])}</div>` +
-      series.map((ser) => tipRow(ser.name, yfmt(ser.values[i]), ser.color)).join(""));
-  });
-  hit.addEventListener("mouseleave", () => {
-    cross.setAttribute("opacity", 0); dots.forEach((d) => d.setAttribute("opacity", 0)); tip.hide();
-  });
-  svg.append(hit);
-  host.replaceChildren(svg);
-}
-
-function yearBars(host, rows) {
-  const W = Math.max(260, host.clientWidth), H = 190;
-  const m = { l: 34, r: 8, t: 10, b: 24 };
-  const vals = rows.map((r) => r.sharpe ?? 0);
-  let lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
-  const pad = (hi - lo) * 0.08 || 0.5; lo -= pad; hi += pad;
-  const Y = (v) => m.t + (1 - (v - lo) / (hi - lo)) * (H - m.t - m.b);
-  const bw = (W - m.l - m.r) / rows.length;
-  const svg = s("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img",
-    "aria-label": "Net Sharpe by year" });
-  const g = s("g", { class: "grid" });
-  for (const v of niceTicks(lo, hi, 4)) {
-    g.append(s("line", { x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v) }));
-    svg.append(svgText(m.l - 6, Y(v) + 4, fmt.n(v, 0), { "text-anchor": "end" }));
-  }
-  svg.append(g);
-  rows.forEach((r, i) => {
-    const x = m.l + i * bw + 3, w = bw - 6, v = r.sharpe ?? 0;
-    const p = s("path", { d: barPath(x, Y(0), Y(v), w), fill: v >= 0 ? C.s1 : C.neg });
-    svg.append(p);
-    svg.append(svgText(x + w / 2, H - 7, "’" + String(r.year).slice(2), { "text-anchor": "middle" }));
-    const hit = s("rect", { x: m.l + i * bw, y: m.t, width: bw, height: H - m.t - m.b, fill: "transparent" });
-    hit.addEventListener("mousemove", (e) => tip.show(e, `<div class="t">${r.year}</div>` +
-      tipRow("Net Sharpe", fmt.n(r.sharpe)) + tipRow("Mean IC", r.ic == null ? "–" : (100 * r.ic).toFixed(2) + "%")));
-    hit.addEventListener("mouseleave", () => tip.hide());
-    svg.append(hit);
-  });
-  svg.append(s("line", { class: "axis", x1: m.l, x2: W - m.r, y1: Y(0), y2: Y(0) }));
-  host.replaceChildren(svg);
-}
-
 // horizontal bars with labels on the left and values at the bar ends
 function hbars(host, items, { colorBy = "sign", vfmt = (v) => fmt.n(v), domain = null } = {}) {
   const W = Math.max(260, host.clientWidth);
@@ -274,7 +167,7 @@ function heatmap(host, names, matrix) {
   const cell = Math.max(14, Math.min(52, Math.floor((W - lab - 8) / n)));
   const H = lab + n * cell;
   const svg = s("svg", { width: lab + n * cell + 8, height: H + 4, role: "img",
-    "aria-label": "Correlation of daily net P&L" });
+    "aria-label": "Correlation of daily net profit" });
   names.forEach((nm, i) => {
     svg.append(svgText(lab - 8, lab + i * cell + cell / 2 + 4, nm, { "text-anchor": "end" }));
     const tx = lab + i * cell + cell / 2;
@@ -291,7 +184,7 @@ function heatmap(host, names, matrix) {
         `<div class="t">${names[i]} × ${names[j]}</div>` + tipRow("Correlation", fmt.n(v))));
       r.addEventListener("mouseleave", () => tip.hide());
       svg.append(r);
-      if (n <= 14 && i !== j && cell >= 30) {
+      if (n <= 18 && i !== j && cell >= 30) {
         const t = svgText(x + cell / 2, y + cell / 2 + 4, fmt.n(v, 2).replace("0.", "."), {
           "text-anchor": "middle", "pointer-events": "none",
         });
@@ -326,8 +219,8 @@ function timeline(host, datasets, windows, groups) {
     svg.append(s("rect", { x: xa, y: m.t - 6, width: xb - xa, height: H - m.t - m.b + 6, fill }));
     svg.append(svgText((xa + xb) / 2, 14, label, { "text-anchor": "middle" }));
   };
-  band(windows.in_sample[0], windows.in_sample[1], "rgba(51,140,237,0.08)", "In-sample");
-  band(windows.holdout[0], null, "rgba(255,255,255,0.025)", "Holdout (sealed)");
+  band(windows.in_sample[0], windows.in_sample[1], "rgba(51,140,237,0.08)", "Research years");
+  band(windows.holdout[0], null, "rgba(255,255,255,0.025)", "2024 on");
   for (let y = 2004; y <= today.getFullYear(); y += 2) {
     const x = X(new Date(`${y}-01-01`));
     svg.append(s("line", { x1: x, x2: x, y1: m.t - 6, y2: H - m.b, stroke: C.grid, "stroke-dasharray": "2 4" }));
@@ -460,242 +353,44 @@ function median(a) {
   return b.length % 2 ? b[k] : (b[k - 1] + b[k]) / 2;
 }
 
-// --------------------------------------------------------------------------- alphas page
-const COLS = [
-  { key: "name", label: "Alpha", left: true, fmt: (a) => h("span", { class: "name" }, a.name) },
-  { key: "family", label: "Type", left: true, fmt: (a) => h("span", { class: "fam" }, FAMILIES[a.family] || a.family) },
-  { key: "horizon", label: "Horizon", left: true, fmt: (a) => h("span", { class: "muted" }, a.horizon || "–") },
-  { key: "gross_headline", label: "Gross Sharpe", fmt: (a) => signed(a.gross_headline) },
-  { key: "sharpe_gross_h0", label: "Gross, unsmoothed", fmt: (a) => fmt.n(a.sharpe_gross_h0) },
-  { key: "mr_resid_sharpe", label: "Gross after mom/rev", fmt: (a) => fmt.n(a.mr_resid_sharpe) },
-  { key: "sharpe_gross", label: "Gross, smoothed", fmt: (a) => fmt.n(a.sharpe_gross) },
-  { key: "sharpe_net", label: "Net Sharpe", fmt: (a) => signed(a.sharpe_net) },
-  { key: "turnover", label: "Turnover / day", fmt: (a) => fmt.pct(a.turnover) },
-  { key: "ic_ir", label: "IR (IC)", fmt: (a) => fmt.n(a.ic_ir) },
-  { key: "ir_per_sqrt_tvr", label: "IR / √TVR", fmt: (a) => fmt.n(a.ir_per_sqrt_tvr, 1) },
-  { key: "dsr", label: "Deflated SR", fmt: (a) => fmt.n(a.dsr) },
-];
-const TITLES = {
-  gross_headline: "Annualised Sharpe before costs at the smoothing half-life with the best gross Sharpe: the headline, since costs are handled when alphas are combined (unsmoothed for evaluations before 2026-12-17)",
-  sharpe_gross_h0: "Annualised Sharpe before costs of the raw signal (no smoothing)",
-  mr_resid_sharpe: "Gross Sharpe at the best-gross half-life after removing the P&L explained by momentum (12-1) and 5-day reversal factor books",
-  sharpe_gross: "Annualised Sharpe before costs at the smoothing half-life picked on net",
-  sharpe_net: "Annualised Sharpe after 5 bps a side and 50 bps a year borrow, best smoothing half-life",
-  turnover: "Average daily trading as a share of gross capital",
-  ic_ir: "Information ratio of the signal: mean daily rank IC over its standard deviation, annualised",
-  ir_per_sqrt_tvr: "IR (IC) divided by the square root of daily turnover: signal quality per unit of trading",
-  dsr: "Deflated Sharpe: probability the net Sharpe beats the best of all trials run so far by luck. The bar is 0.95",
-};
-function signed(v) { return h("span", { class: v != null && v < 0 ? "neg" : "" }, fmt.n(v)); }
-
-function visibleAlphas() {
-  const R = S.snap.research;
-  const list = R.alphas.filter((a) => S.showAll || a.liked);
-  const { key, dir } = S.sort;
-  return [...list].sort((a, b) => {
-    const x = a[key], y = b[key];
-    if (typeof x === "string") return dir * x.localeCompare(y);
-    return dir * ((x ?? -Infinity) - (y ?? -Infinity));
-  });
-}
-
-function renderAlphas(main) {
-  const R = S.snap.research;
-  if (!R.alphas.length) {
-    main.replaceChildren(h("div", { class: "page" }, h("div", { class: "empty" },
-      "No alpha evaluations yet. Run `veyra alpha eval`, then refresh.")));
-    return;
-  }
-  const liked = R.alphas.filter((a) => a.liked);
-  const list = visibleAlphas();
-  if (!S.selected || !list.find((a) => a.name === S.selected)) S.selected = list[0] && list[0].name;
-  const best = Math.max(...R.alphas.map((a) => a.dsr ?? 0));
-  const passing = R.alphas.filter((a) => (a.dsr ?? 0) > R.dsr_bar).length;
-
-  const page = h("div", { class: "page" },
-    h("div", { class: "page-head" },
-      h("h1", {}, "Alphas"),
-      h("p", {}, `In-sample ${fmt.date(R.window.start)} to ${fmt.date(R.window.end)}. ` +
-        "Gross Sharpe is before costs, at the smoothing half-life with the best gross Sharpe " +
-        "(unsmoothed for evaluations before 2026-12-17); net is after " +
-        `${R.settings.cost_bps} bps a side and ${R.settings.borrow_bps} bps a year borrow; ` +
-        "the holdout is not shown."),
-    ),
-    h("div", { class: "tiles" },
-      tile("Liked alphas", `${liked.length}`, `of ${R.alphas.length}, gross Sharpe ≥ ${R.liked_min_sharpe}`),
-      tile("Trials logged", fmt.int(R.trials), "every evaluation counts against the deflated Sharpe" +
-        (R.trials_prior_u1000_is ? `; top-1000 research before the reset: ${fmt.int(R.trials_prior_u1000_is)} (not added)` : "")),
-      tile("Best deflated Sharpe", fmt.n(best), `${passing} pass the ${R.dsr_bar} bar`),
-      tile("Best gross Sharpe", fmt.n(Math.max(...R.alphas.map((a) => a.gross_headline ?? -9))),
-        R.alphas[0] ? R.alphas[0].name : ""),
-    ),
-  );
-
-  const seg = h("div", { class: "segmented", role: "group", "aria-label": "Which alphas" },
-    h("button", { class: S.showAll ? "" : "on", onclick: () => { S.showAll = false; render(); } }, `Liked (${liked.length})`),
-    h("button", { class: S.showAll ? "on" : "", onclick: () => { S.showAll = true; render(); } }, `All (${R.alphas.length})`),
-  );
-  const table = h("table", { class: "list" });
-  const thead = h("tr", {}, COLS.map((c) => h("th", {
-    class: (c.left ? "left " : "") + (S.sort.key === c.key ? "sorted" : ""), title: TITLES[c.key] || null,
-    onclick: () => {
-      S.sort = { key: c.key, dir: S.sort.key === c.key ? -S.sort.dir : (c.left ? 1 : -1) };
-      render();
-    },
-  }, c.label + (S.sort.key === c.key ? (S.sort.dir > 0 ? " ↑" : " ↓") : ""))));
-  const tbody = h("tbody");
-  for (const a of list) {
-    const tr = h("tr", {
-      class: a.name === S.selected ? "sel" : "", tabindex: 0,
-      onclick: () => select(a.name),
-      onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(a.name); } },
-    }, COLS.map((c) => h("td", { class: c.left ? "left" : "" }, c.fmt(a))));
-    tbody.append(tr);
-  }
-  table.append(h("thead", {}, thead), tbody);
-  page.append(h("div", { class: "card" },
-    h("div", { class: "toolbar" }, seg, h("span", { class: "hint" }, "Click a row for details. Hover a column header for its definition.")),
-    h("div", { style: "overflow-x:auto;margin-top:14px" }, table)));
-
-  const a = R.alphas.find((x) => x.name === S.selected);
-  if (a) page.append(...detail(a));
-
-  if (list.length >= 2) {
-    page.append(h("div", { class: "card" },
-      h("h2", {}, "How the alphas overlap"),
-      h("p", { class: "sub" }, "Correlation of daily net P&L, in-sample. Blue is positive, red negative; high values mean two alphas are largely the same bet."),
-      h("div", { id: "heat", style: "overflow-x:auto" })));
-  }
-  main.replaceChildren(page);
-
-  if (a) drawDetail(a);
-  if (list.length >= 2) {
-    const names = list.map((x) => x.name);
-    const idx = names.map((n) => R.corr.names.indexOf(n));
-    const M = idx.map((i) => idx.map((j) => (i < 0 || j < 0 ? 0 : R.corr.matrix[i][j])));
-    heatmap($("#heat"), names, M);
-  }
-}
-
-function select(name) {
-  S.selected = name;
-  history.replaceState(null, "", "#alphas/" + name);
-  render();
-  const d = document.getElementById("detail");
-  if (d) d.scrollIntoView({ behavior: "smooth", block: "start" });
-}
-
 const tile = (label, value, note) => h("div", { class: "card tile" },
   h("div", { class: "label" }, label), h("div", { class: "value" }, value), h("div", { class: "note" }, note));
 const kpi = (k, v, title) => h("div", { class: "kpi", title }, h("div", { class: "k" }, k), h("div", { class: "v" }, v));
 
-function detail(a) {
-  const head = h("div", { class: "card", id: "detail" },
-    h("div", { class: "detail-head" },
-      h("div", {},
-        h("h2", {}, a.name),
-        h("div", { class: "pills" },
-          h("span", { class: "pill" }, FAMILIES[a.family] || a.family),
-          h("span", { class: "pill" }, "Idea " + a.idea),
-          a.horizon ? h("span", { class: "pill" }, "Horizon " + a.horizon) : null,
-          h("span", { class: "pill" }, a.neutral.replace("+", " + ") + " neutral"),
-          a.two_way && a.two_way.style_thesis ? h("span", { class: "pill" }, "Style thesis") : null,
-          a.two_way ? h("span", { class: "pill", title: "The same alpha under its other neutralisation, reported beside the headline" },
-            `${a.two_way.other_neutral.replace("+", " + ")}: gross SR ${fmt.n(a.two_way.other_sharpe_gross)}, ` +
-            `net SR ${fmt.n(a.two_way.other_sharpe_net)}`) : null,
-          h("span", { class: "pill" }, "Smoothing half-life " + (a.halflife ? a.halflife + "d" : "none")),
-        ),
-        h("p", { class: "desc" }, a.description),
-      ),
-    ),
-    h("div", { class: "kpis" },
-      kpi("Gross Sharpe", fmt.n(a.gross_headline) + (a.halflife_gross != null ? ` (h ${a.halflife_gross})` : ""), TITLES.gross_headline),
-      kpi("Gross, unsmoothed", fmt.n(a.sharpe_gross_h0), TITLES.sharpe_gross_h0),
-      kpi("Gross after mom/rev", fmt.n(a.mr_resid_sharpe), TITLES.mr_resid_sharpe),
-      kpi("Gross, smoothed", fmt.n(a.sharpe_gross), TITLES.sharpe_gross),
-      kpi("Net Sharpe", fmt.n(a.sharpe_net), TITLES.sharpe_net),
-      kpi("Net return / yr", fmt.pct(a.ann_ret_net), "At gross exposure 1"),
-      kpi("Turnover / day", fmt.pct(a.turnover), TITLES.turnover),
-      kpi("Holding period", a.holding_days ? `${Math.round(a.holding_days)} days` : "–", "2 / daily turnover, for a gross-1 book"),
-      kpi("IR (IC)", fmt.n(a.ic_ir), TITLES.ic_ir),
-      kpi("IR / √TVR", fmt.n(a.ir_per_sqrt_tvr, 1), TITLES.ir_per_sqrt_tvr),
-      kpi("Mean IC", a.ic_mean == null ? "–" : (100 * a.ic_mean).toFixed(2) + "%", "Mean daily rank IC; t-stat " + fmt.n(a.ic_t, 1)),
-      kpi("IC > 0 years", fmt.pct(a.ic_pos_years, 0)),
-      kpi("Max drawdown", fmt.pct(a.max_dd), "Of cumulative net return"),
-      kpi("Deflated SR", fmt.n(a.dsr), TITLES.dsr),
-    ),
-  );
-  const perf = h("div", { class: "card" },
-    h("h2", {}, "In-sample performance"),
-    h("p", { class: "sub" }, "Cumulative return at gross exposure 1 (sum of daily returns)."),
-    h("div", { class: "legend" },
-      h("span", {}, h("i", { style: `background:${C.s1}` }), "Net"),
-      h("span", {}, h("i", { style: `background:${C.s2}` }), "Gross")),
-    h("div", { id: "perf" }));
-  const exp = Object.entries(a.exposures).filter(([, v]) => v != null)
-    .sort((x, y) => Math.abs(y[1]) - Math.abs(x[1])).slice(0, 5);
-  const three = h("div", { class: "three" },
-    h("div", { class: "card" }, h("h2", {}, "Sharpe by year"),
-      h("p", { class: "sub" }, "Net Sharpe each calendar year. Steady beats one great year."),
-      h("div", { id: "years" })),
-    h("div", { class: "card" }, h("h2", {}, "Cost sensitivity"),
-      h("p", { class: "sub" }, "Net Sharpe at different trading costs a side (borrow always charged)."),
-      h("div", { id: "costs" })),
-    h("div", { class: "card" }, h("h2", {}, "Factor check"),
-      h("p", { class: "sub" },
-        `Style factors explain ${fmt.pct(a.style_r2, 0)} of daily P&L; ` +
-        `what is left has a net Sharpe of ${fmt.n(a.sharpe_resid)}. Largest correlations:`),
-      h("div", { id: "expo" }),
-      exp.length ? null : h("p", { class: "muted" }, "No style correlations stored.")),
-  );
-  return [head, perf, three];
-}
-
-function drawDetail(a) {
-  lineChart($("#perf"), a.pnl.dates, [
-    { name: "Net", color: C.s1, values: a.pnl.net },
-    { name: "Gross", color: C.s2, values: a.pnl.gross },
-  ]);
-  yearBars($("#years"), a.by_year);
-  hbars($("#costs"), Object.entries(a.costs).map(([k, v]) => ({ label: k === "cost model" ? "Cost model" : k, value: v })));
-  const exp = Object.entries(a.exposures).filter(([, v]) => v != null)
-    .sort((x, y) => Math.abs(y[1]) - Math.abs(x[1])).slice(0, 5);
-  if (exp.length) hbars($("#expo"), exp.map(([k, v]) => ({ label: STYLE_NAMES[k] || k, value: v })), { domain: [-1, 1] });
+// --------------------------------------------------------------------------- daily page: a fresh start
+function renderDaily(main) {
+  main.replaceChildren(h("div", { class: "page" },
+    h("div", { class: "page-head" }, h("h1", {}, "Daily")),
+    h("div", { class: "card blank" }, h("h2", {}, "No daily alphas yet"), h("p", {}, "Fresh start on 31 December 2026. New daily alphas will appear here."))));
 }
 
 // --------------------------------------------------------------------------- shell
 function render() {
   const main = $("#main");
-  for (const n of document.querySelectorAll(".nav-item")) n.classList.toggle("active", n.dataset.tab === S.tab);
-  if (S.tab === "map") renderMap(main); // has its own data; does not wait for the snapshot
-  if (S.tab === "r2") renderR2(main); // likewise (r2.js)
-  if (S.tab === "s1") renderS1(main); // likewise (s1.js)
-  if (S.tab === "ib") renderIB(main); // likewise (ib.js)
-  if (!S.snap) return;
-  const R = S.snap.research;
-  $("#count-data").textContent = S.snap.datasets.length;
-  $("#count-alphas").textContent = R.alphas.filter((a) => a.liked).length;
-  if (["r2", "s1", "ib"].includes(S.tab)) return; // these views show their own build time
+  tip.hide();
+  for (const n of document.querySelectorAll(".nav-item")) {
+    n.classList.toggle("active", n.dataset.tab === S.tab);
+    if (n.dataset.tab === S.tab) n.setAttribute("aria-current", "page"); else n.removeAttribute("aria-current");
+  }
+  if (S.snap) $("#count-data").textContent = S.snap.datasets.length;
+  if (S.tab === "intraday") { renderIntraday(main); return; } // has its own data (intraday.js)
+  $("#built").textContent = "";
+  if (S.tab === "daily") { renderDaily(main); return; }
+  if (!S.snap) { main.replaceChildren(h("div", { class: "page" }, h("p", { class: "empty" }, "Loading the data overview…"))); return; }
   const t = new Date(S.snap.built);
-  $("#built").textContent = "Snapshot " + t.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  if (S.tab === "alphas") renderAlphas(main);
-  else if (S.tab === "data") renderData(main);
+  $("#built").textContent = "Measured " + t.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  renderData(main);
 }
 
 function route() {
-  const [tab, name, ...rest] = location.hash.replace(/^#/, "").split("/");
-  S.tab = ["alphas", "map", "r2", "s1", "ib"].includes(tab) ? tab : "data";
-  if (S.tab === "r2") r2Route([name, ...rest]);
-  else if (S.tab === "s1") s1Route([name, ...rest]);
-  else if (S.tab === "ib") ibRoute([name, ...rest]);
-  else if (name) S.selected = decodeURIComponent(name);
+  const [tab, ...rest] = location.hash.replace(/^#/, "").split("/").map(decodeURIComponent);
+  S.tab = ["daily", "intraday"].includes(tab) ? tab : "data";
+  if (S.tab === "intraday") intradayRoute(rest);
   render();
 }
 
 async function load(refresh = false) {
-  if (refresh && S.tab === "r2") return r2Load(true); // rebuilds the round-2 view only
-  if (refresh && S.tab === "s1") return s1Load(); // re-reads the strategy files
-  if (refresh && S.tab === "ib") return ibLoad(); // likewise
+  if (refresh && S.tab !== "data") return intradayReload();
   const btn = $("#refresh");
   if (refresh) { btn.disabled = true; btn.classList.add("busy"); btn.lastElementChild.textContent = "Refreshing…"; }
   try {
@@ -703,8 +398,7 @@ async function load(refresh = false) {
     const j = await r.json();
     if (!r.ok || j.error) throw new Error(j.error || r.statusText);
     S.snap = j;
-    if (refresh) M.data = null; // the server rebuilt the alpha map too
-    render();
+    if (S.tab === "data") render(); else $("#count-data").textContent = j.datasets.length;
   } catch (e) {
     $("#built").replaceChildren(h("span", { class: "error" }, "Refresh failed: " + String(e.message || e)));
   } finally {
@@ -712,9 +406,12 @@ async function load(refresh = false) {
   }
 }
 
-let resizeTimer;
-addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(render, 150); });
-addEventListener("hashchange", route);
+let resizeTimer, lastWidth = innerWidth;
+addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (innerWidth !== lastWidth) { lastWidth = innerWidth; const y = scrollY; render(); scrollTo(0, y); } }, 150);
+});
+addEventListener("hashchange", () => { route(); scrollTo(0, 0); });
 addEventListener("DOMContentLoaded", () => {
   tip.el = $("#tooltip");
   $("#refresh").addEventListener("click", () => load(true));

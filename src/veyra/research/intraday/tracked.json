@@ -1,0 +1,361 @@
+{
+ "tracked_since": "2026-12-24",
+ "alphas": [
+  {
+   "name": "LL25",
+   "title": "Smaller peers of an evening reporter",
+   "kind": "Peers and links",
+   "idea": "When a company reports in the evening, its own price adjusts overnight, but smaller companies in the same business hardly trade before the open. Their opening price takes in only part of the news and the rest follows during the day. On the other side are people who trade the smaller stock at the open without having looked at the reporter.",
+   "signal": "A company published results between yesterday's close and 23:30, and by 09:25 it has moved at least 2 normal days against the market. We trade its ten closest peers that are smaller than it, if the move this implies for the peer is at least a quarter of the peer's own normal day.",
+   "stocks": "The 2,000 most traded US stocks. Peers that have reported themselves since the last close or in the session before are left out.",
+   "side": "Long and short",
+   "entry": "Decided at 09:25, market order in the opening auction, in the direction of the reporter's move.",
+   "exit": "Same day, market order in the closing auction.",
+   "hedge": "The stock's sector ETF the other way, for the same dollar amount.",
+   "data": [
+    "Results times",
+    "Pre-market prices",
+    "Peer list from annual reports"
+   ],
+   "limits": "Busy in earnings season, quiet otherwise. Needs the opening auction price and, for falls, shares to borrow. Often trades the same names as L-04 and LL21. The outside peer list ended, so from January 2026 the backtest uses our own list from annual reports.",
+   "created": "2026-12-20",
+   "round": "Round 3",
+   "idea_id": "LL25",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "LL21",
+   "title": "Peers of a large stock that moved after hours",
+   "kind": "Peers and links",
+   "idea": "Everybody sees a big stock jump after hours, but its peers barely trade in the evening. Their opening price is set by orders that were often placed without the news in mind, so the peers go on moving the same way during the day. On the other side are those overnight orders.",
+   "signal": "One of the 300 most traded stocks moved at least 4% after hours (with trades in at least eight 5-minute stretches) and is still on the same side of the close at 09:25, measured against the market. We trade its ten closest peers, if the move this implies for the peer is at least a quarter of the peer's normal day.",
+   "stocks": "The 2,000 most traded US stocks. Peers that have reported themselves since the last close are left out. If LL25 already has the same stock on the same side, LL21 gives way.",
+   "side": "Long and short",
+   "entry": "Decided at 09:25, market order in the opening auction, in the direction of the large stock.",
+   "exit": "Same day, market order in the closing auction.",
+   "hedge": "The stock's sector ETF the other way, for the same dollar amount.",
+   "data": [
+    "After-hours prices",
+    "Pre-market prices",
+    "Results times",
+    "Peer list from annual reports"
+   ],
+   "limits": "One large stock can trigger many trades at once, so a day can hang on a single event. Needs the opening auction price and shares to borrow. Overlaps with LL25 and L-04. From January 2026 the backtest uses our own peer list, because the outside one ended.",
+   "created": "2026-12-20",
+   "round": "Round 3",
+   "idea_id": "LL21",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "EV111",
+   "title": "Insider purchase filed overnight",
+   "kind": "Insiders",
+   "idea": "Officers and directors who buy their own stock with their own money tend to know what they are doing. Most of these forms arrive after the close, when few can trade, so the next opening auction is the first good chance. On the other side are sellers who have not seen the form.",
+   "signal": "An officer or director reported buying at least $50,000 of their company's stock in the open market. The form became public between yesterday's close and 09:25, and the stock is not expected to open more than 3% higher than its sector suggests.",
+   "stocks": "The 2,000 most traded US stocks. Purchases under a pre-arranged plan, corrected forms and pure 10% owners don't count.",
+   "side": "Long",
+   "entry": "Decided at 09:25, market order in the opening auction.",
+   "exit": "Same day, market order in the closing auction.",
+   "hedge": "Short the stock's sector ETF for the same dollar amount.",
+   "data": [
+    "SEC insider forms (Form 4)",
+    "Pre-market prices"
+   ],
+   "limits": "The SEC publishes the insider data used in the backtest once a quarter: it ends on 30 September 2026, so there are no backtest trades after 1 October 2026 until the next set is out. Few purchases just before results, when insiders may not trade. Needs the opening auction price.",
+   "created": "2026-12-20",
+   "round": "Round 3",
+   "idea_id": "EV111",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "EV110",
+   "title": "Insider purchase filed during the day",
+   "kind": "Insiders",
+   "idea": "Fast traders react to an insider's purchase within seconds, but most investors only notice it later that day or in the days after. Getting in a minute or two after the form still catches much of the move. On the other side are sellers who have not seen it yet.",
+   "signal": "An officer or director reported buying at least $50,000 of their company's stock in the open market, and the form became public between 09:35 and 15:30. Only the first such form of a stock in a day counts.",
+   "stocks": "The 2,000 most traded US stocks. Purchases under a pre-arranged plan, corrected forms and pure 10% owners don't count.",
+   "side": "Long",
+   "entry": "In the first full minute after the form is public, at the market, priced over three minutes. This is one half of the position; the other half is EV110 3d.",
+   "exit": "Same day, market order in the closing auction.",
+   "hedge": "Short the stock's sector ETF for the same dollar amount.",
+   "data": [
+    "SEC insider forms (Form 4)",
+    "Minute prices"
+   ],
+   "limits": "The insider data used in the backtest comes once a quarter and ends on 30 September 2026, so there are no later backtest trades until the next set is out. Few trades, and it pays the spread at entry. Every minute of delay matters.",
+   "created": "2026-12-20",
+   "round": "Round 3",
+   "idea_id": "EV110",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "EV110 3d",
+   "title": "Insider purchase during the day, held 3 sessions",
+   "kind": "Insiders",
+   "idea": "The same purchase as EV110, but held longer. Slower investors and stock screens pick up an insider's purchase over the following days, so part of the move comes after the first evening. On the other side are sellers who have not seen the form or give it no weight.",
+   "signal": "Exactly as EV110: an officer or director reported buying at least $50,000 in the open market, and the form became public between 09:35 and 15:30.",
+   "stocks": "As EV110: the 2,000 most traded US stocks, without purchases under a pre-arranged plan, corrected forms and pure 10% owners.",
+   "side": "Long",
+   "entry": "Together with EV110, in the first full minute after the form is public, at the market. This is the second half of the position.",
+   "exit": "Market order in the closing auction three sessions later.",
+   "hedge": "Short the stock's sector ETF for the same dollar amount, held as long as the stock.",
+   "data": [
+    "SEC insider forms (Form 4)",
+    "Minute prices"
+   ],
+   "limits": "The insider data used in the backtest ends on 30 September 2026, so there are no later backtest trades until the next set is out. Few trades, and three nights of risk in a single stock. Not independent of EV110, as both enter together.",
+   "created": "2026-12-20",
+   "round": "Round 3",
+   "idea_id": "EV110",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "EV39",
+   "title": "Overnight change of guidance",
+   "kind": "Company news",
+   "idea": "News about a company's outlook outside the results season comes as a surprise, and fewer investors are prepared for it. Analysts and funds adjust over the next day or two, so the first move goes on. On the other side are people who think the opening jump or fall is overdone.",
+   "signal": "A news story about the company's guidance came out between yesterday's close and 09:25, with no results since the close or in the five sessions before. The stock is expected to open at least one normal night's move away from what its sector suggests; we go with that move.",
+   "stocks": "The 2,000 most traded US stocks. The story must be about one or two companies, not a list or an analyst note.",
+   "side": "Long and short",
+   "entry": "Decided at 09:25, market order in the opening auction.",
+   "exit": "Market order in the closing auction of the next session, so it is held one night.",
+   "hedge": "The stock's sector ETF the other way, for the same dollar amount.",
+   "data": [
+    "Benzinga news",
+    "Results times",
+    "Pre-market prices"
+   ],
+   "limits": "Few trades. The direction comes from the price before the open, not from reading the story, so a story that only confirms the outlook can trigger it too. The backtest leaves out stories that were revised later, which nobody can know in advance. Needs shares to borrow for falls.",
+   "created": "2026-12-20",
+   "round": "Round 3",
+   "idea_id": "EV39",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "EV34",
+   "title": "Dividend raised, started or cut",
+   "kind": "Company news",
+   "idea": "A dividend shows what management believes about future cash. Funds that live on income buy after a first dividend or a large raise and leave after a cut, and they take days to do it. On the other side are investors who treat the news as routine.",
+   "signal": "A news headline reports a dividend raised by at least 10%, a first or resumed dividend, or a cut. Raises and first dividends are bought, cuts are sold short. Special dividends don't count, nor do raises whose size is not known.",
+   "stocks": "The 2,000 most traded US stocks.",
+   "side": "Long and short",
+   "entry": "News from yesterday's close to 09:25: at the market in the first three minutes from 09:30, not in the auction. News from 09:40 to 15:00: at the market, at the next 5-minute mark at least five minutes later. News at other times is not traded.",
+   "exit": "Market order in the closing auction three sessions later.",
+   "hedge": "The stock's sector ETF the other way, for the same dollar amount, held as long as the stock.",
+   "data": [
+    "Benzinga news",
+    "Past dividends"
+   ],
+   "limits": "Few trades. It pays the spread in the first minutes of the day, when it is widest. The news is read from headlines by fixed patterns, so some are misread or missed. Holds three nights, and cuts need shares to borrow.",
+   "created": "2026-12-20",
+   "round": "Round 3",
+   "idea_id": "EV34",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "EV129",
+   "title": "First rating at hold or sell",
+   "kind": "Company news",
+   "idea": "Brokers prefer to start covering a stock with a buy rating. When a broker begins at hold or sell on a stock that few others follow, that is a quiet warning, and it is one of the few opinions investors have. On the other side are holders who read new coverage as good news.",
+   "signal": "Between yesterday's close and 09:25 a broker starts covering a stock at hold or sell. At most three brokers had written about the stock in the past year, and the broker starts on at most three stocks that morning.",
+   "stocks": "The 2,000 most traded US stocks without the top 300.",
+   "side": "Short",
+   "entry": "Decided at 09:25, market order in the opening auction.",
+   "exit": "Market order in the closing auction three sessions later.",
+   "hedge": "Buy the stock's sector ETF for the same dollar amount, held as long as the stock.",
+   "data": [
+    "Benzinga analyst headlines"
+   ],
+   "limits": "Very few trades, about one a week or fewer, so luck plays a large part. Short only, in smaller stocks that can be hard to borrow, and held three nights.",
+   "created": "2026-12-20",
+   "round": "Round 3",
+   "idea_id": "EV129",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "L-04",
+   "title": "Peers of a company with overnight news",
+   "kind": "Peers and links",
+   "idea": "News about one company also says something about the companies tied to it: competitors, suppliers, customers. Those without news of their own open too close to yesterday's price. A limit order makes sure we only buy or sell where the opening has not caught up yet. On the other side are opening orders from people who missed the link.",
+   "signal": "A company with news since yesterday's close (results, guidance, a rating change, a deal or another story or filing) has moved at least 2 normal days against the market by 09:25. We trade companies tied to it in at least two of eight lists, if the move this implies for them is at least a quarter of their normal day.",
+   "stocks": "The 2,000 most traded US stocks. The stock we trade must have no article, filing or rating of its own since the last close, and no results in this session or the one before.",
+   "side": "Long and short",
+   "entry": "Decided at 09:25, limit order in the opening auction. The limit is yesterday's close, adjusted for the market's move before the open, plus a third of the implied move. It fills only if the stock opens better than that.",
+   "exit": "Same day, market order in the closing auction.",
+   "hedge": "The stock's sector ETF the other way, sized by how strongly the stock normally moves with it (between 0 and 3 times the dollars). Placed as soon as the fill is known.",
+   "data": [
+    "Benzinga news and ratings",
+    "SEC filings",
+    "Results times",
+    "Pre-market prices",
+    "Eight lists of linked companies"
+   ],
+   "limits": "By far the most trades of the set, so the whole strategy leans on it. It depends on really getting the opening auction price; a few minutes later much of the edge is gone. Some orders don't fill. Overlaps with LL25 and LL21. Needs shares to borrow.",
+   "created": "2026-12-22",
+   "round": "Round 5",
+   "idea_id": "L-04",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "LW-01",
+   "title": "Results or a conference call today",
+   "kind": "Company news",
+   "idea": "What a company says today is read and discussed until the evening, and many funds and private investors act only the next morning. So the day's move goes on overnight. On the other side are day traders who close their positions before the bell.",
+   "signal": "At 15:40: the company's results came out after 23:30 last night or during today, or a results call started today by 15:30. The stock has moved at least one normal day against its sector since yesterday's close; we go with the move.",
+   "stocks": "The 2,000 most traded US stocks. Results from earlier last evening don't count unless the call is today.",
+   "side": "Long and short",
+   "entry": "Decided at 15:40, market order in the closing auction.",
+   "exit": "Market order in the next opening auction, so it is held one night.",
+   "hedge": "The stock's sector ETF the other way, for the same dollar amount.",
+   "data": [
+    "Results times",
+    "SEC filings",
+    "Times of results calls",
+    "Minute prices"
+   ],
+   "limits": "Many trades on the same days in earnings season, and always a night of risk. The short side has been the weaker one and needs shares to borrow. Needs both auctions.",
+   "created": "2026-12-23",
+   "round": "Round 6",
+   "idea_id": "LW-01",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "LD-12",
+   "title": "Risers without news",
+   "kind": "Large price moves",
+   "idea": "A stock that shoots up during the day without any news has usually met one impatient buyer or a crowd chasing the move. Once they are done, the price sinks back. On the other side are the people chasing it.",
+   "signal": "Checked every five minutes from 10:00 to 15:00: the stock is for the first time today up at least 5%, and at least 3 normal days, since the open after taking off the market's move. It opened within 3% of yesterday's close and there has been no article or company filing since then.",
+   "stocks": "The 1,500 most traded US stocks above $5 that can normally be borrowed. At least four close peers must have a price. Stocks that fell 10% today or the day before are left out, because short selling is restricted then.",
+   "side": "Short",
+   "entry": "At the market right after the check, priced over three minutes.",
+   "exit": "At the market when the next article or company filing on the stock appears, otherwise in the closing auction of the same day.",
+   "hedge": "Buy the ETF of its own industry (XBI for drug developers, XOP for oil producers, otherwise the sector ETF), sized by how strongly the stock normally moves with it.",
+   "data": [
+    "Minute prices",
+    "Benzinga news",
+    "SEC filings",
+    "Peer list from annual reports",
+    "Exchange list of hard-to-borrow stocks"
+   ],
+   "limits": "Short only, in exactly the stocks that can be hard to borrow, and a loss has no upper limit if the rise goes on. Pays the spread at entry. A stock can also rise on news that our sources don't carry.",
+   "created": "2026-12-23",
+   "round": "Round 6",
+   "idea_id": "LD-12",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "FI-13",
+   "title": "Results that left out the cash flow table",
+   "kind": "Company news",
+   "idea": "Some companies publish results without the cash flow table. It appears weeks later in the full report, when nobody is watching any more. Whether the profit really arrived as cash is new information then, and the price takes days to reflect it. On the other side are investors who think the results are old news.",
+   "signal": "A quarterly or annual report comes out between 09:31 and 15:35, 10 to 75 days after results that had no cash flow table. We compare cash flow less profit with the same quarter a year before: if the change is in the best fifth of the last 250 reports we buy, in the worst fifth we sell short.",
+   "stocks": "The 2,000 most traded US stocks.",
+   "side": "Long and short",
+   "entry": "Decided at 15:40, market order in the closing auction of the day the report appears.",
+   "exit": "Market order in the closing auction three sessions later.",
+   "hedge": "The stock's sector ETF the other way, for the same dollar amount, held as long as the stock.",
+   "data": [
+    "SEC quarterly and annual reports",
+    "Text of results releases"
+   ],
+   "limits": "Very few trades, one or two a month, so it will take years to judge. Holds three nights. The worst fifth needs shares to borrow.",
+   "created": "2026-12-23",
+   "round": "Round 6",
+   "idea_id": "FI-13",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "ST-02",
+   "title": "Deepest opening gaps in household names",
+   "kind": "Large price moves",
+   "idea": "In stocks that private investors trade a lot, a deep fall at the open tends to go on during the day. Many buy the dip at the open because the price looks cheap, and there are few large investors below to catch it. On the other side are those dip buyers.",
+   "signal": "At 09:25 we take the 20 stocks that are down the most from yesterday's close, at least 2%. Of these we short only the ones where private investors have a larger share of the trading, over the last 20 days, than in 85% of stocks of similar size. News doesn't matter.",
+   "stocks": "The 1,500 most traded US stocks above $5 that can normally be borrowed. Stocks that fell 10% the day before are left out, because short selling is restricted then.",
+   "side": "Short",
+   "entry": "Decided at 09:25, market order in the opening auction.",
+   "exit": "Same day, market order in the closing auction.",
+   "hedge": "Buy the ETF of its own industry (XBI for drug developers, XOP for oil producers, otherwise the sector ETF), sized by how strongly the stock normally moves with it.",
+   "data": [
+    "Pre-market prices",
+    "Share of private investors in the trading",
+    "Exchange list of hard-to-borrow stocks"
+   ],
+   "limits": "Short only, in stocks that can be hard or expensive to borrow. Single trades can lose a lot when a stock bounces. Why it works only in these names is not fully understood.",
+   "created": "2026-12-23",
+   "round": "Round 6",
+   "idea_id": "ST-02",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "SH-02",
+   "title": "Late fallers of a falling industry",
+   "kind": "Large price moves",
+   "idea": "When several stocks of one industry collapse on the same day without news, it is often a fund that has to sell everything it holds before the close. Once that selling is over, the prices come back. On the other side is the forced seller.",
+   "signal": "A stock falls 8% below yesterday's close for the first time today, at 09:45 or later, and at least three others of its industry have done so earlier today. It opened less than 4% down, and there is no article or company filing on it since yesterday's close.",
+   "stocks": "The 1,000 most traded US stocks above $10. The other fallers are counted among the top 2,000, with or without news.",
+   "side": "Long",
+   "entry": "Five minutes after the fall, until 15:00 at the latest, at the market, priced over three minutes.",
+   "exit": "Same day, market order in the closing auction.",
+   "hedge": "Short the stock's sector ETF, sized by how strongly the stock normally moves with it.",
+   "data": [
+    "Minute prices",
+    "Benzinga news",
+    "SEC filings",
+    "Industry codes"
+   ],
+   "limits": "Trades come in clusters on a few bad days, often in drug or oil stocks, so the result hangs on those days. It buys into falling prices and pays a wide spread. The hedge covers the sector, not the industry that is falling.",
+   "created": "2026-12-23",
+   "round": "Round 6",
+   "idea_id": "SH-02",
+   "added": "2026-12-23"
+  },
+  {
+   "name": "UD-03",
+   "title": "Takeover targets at the open",
+   "kind": "Deals",
+   "idea": "Once a takeover offer is on the table, the stock is worth roughly the offer price and hardly moves. People who read about the deal in the evening sell at the next open at any price, into a very thin auction. A bid slightly below the fair price collects from those hurried sellers.",
+   "signal": "The stock is tied to a takeover offer: either merger or tender papers are public and the stock is very calm, or it opened at least 10% higher one morning and has stood nearly still since. We bid 0.12% below the fair opening price, which is halfway between yesterday's close and the average price of yesterday's last half hour.",
+   "stocks": "The 2,000 most traded US stocks above $5 with over $1 million traded a day. No order if there has been an article or company filing since the last close, or if the stock trades below our limit before the open.",
+   "side": "Long",
+   "entry": "Decided at 09:25, limit order in the opening auction. It fills only if the stock opens below the limit.",
+   "exit": "Same day, market order in the closing auction.",
+   "hedge": "None, as the price hangs on the offer and not on the market.",
+   "data": [
+    "SEC merger and tender filings",
+    "Daily and minute prices",
+    "Benzinga news"
+   ],
+   "limits": "Small: few orders fill, and the auctions are thin. If a deal breaks, a single loss can be large and there is no hedge. Deals found by price alone are not checked against a filing.",
+   "created": "2026-12-23",
+   "round": "Round 6",
+   "idea_id": "UD-03",
+   "added": "2026-12-23"
+  }
+ ],
+ "strategies": [
+  {
+   "key": "all15",
+   "title": "All 15 alphas",
+   "about": "Trades every alpha of the list in one book of $1M. Each position is sized by the stock's volatility and by a weight per alpha that is set again every quarter.",
+   "alphas": [
+    "LL25",
+    "LL21",
+    "EV111",
+    "EV110",
+    "EV110 3d",
+    "EV39",
+    "EV34",
+    "EV129",
+    "L-04",
+    "LW-01",
+    "LD-12",
+    "FI-13",
+    "ST-02",
+    "SH-02",
+    "UD-03"
+   ],
+   "created": "2026-12-23",
+   "tracked_since": "2026-12-24"
+  }
+ ]
+}
