@@ -337,6 +337,12 @@ class Session:
             log.exception("report")
             alert("the session's report could not be written")
         self.save()
+        try:  # last, for it asks Massive for the closing auctions: they are there by now (``AFTER``)
+            from . import compare
+
+            tell(compare.summary(self.today, self.where, beat=self.beat))
+        except Exception:  # noqa: BLE001 - the session is over and must end well all the same
+            log.exception("comparison with our own system")
 
 
 def run(shadow: bool) -> int:

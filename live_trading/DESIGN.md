@@ -68,6 +68,7 @@ What a restart could not find again is in the journal. A restart at any minute g
 | `sessions.py`, `timing.py` | Our own calendar beside the broker's; whether the PC's clock is right |
 | `hands.py` | `status`, `kill`, `adopt`, `release` |
 | `alerts.py`, `report.py`, `backup.py` | Messages, the page about a session, copies of the journal |
+| `compare.py` | After the close: what our own system should have made with the same trades, by Massive's prices, against the paper account's fills. How each price is defined, and how the difference is split, stands at its top |
 | `freeze.py` | A fixed copy of research's code and tables for the norms |
 | `settings.py`, `model.py` | Paths, sizes, limits, clock times; the types the parts exchange |
 
@@ -154,6 +155,7 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 | `adopt` | After closing something by hand at the broker, or a merger: our book follows the broker. Refused while orders are open |
 | `release` | Undo `kill`; refuses while positions and book differ (then `adopt` first) |
 | `report --session D` | Write a session's page again |
+| `python -m veyra_live.compare` | Our system against the paper account again, with all prices there are now: `--session D` until a day, `--since D` from a day on, `--out FOLDER`. The session does it by itself at its end: page and `lots.parquet` in `data/live/paper/compare/`, one line to the phone |
 
 - The PC must stay awake with the lid open and the network on. `watch` keeps Windows from sleeping, not a closed lid
   or an update from restarting it. After a restart somebody has to log on, then the task "Veyra start" goes on: the state is in the journal.
