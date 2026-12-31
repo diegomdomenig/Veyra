@@ -193,6 +193,10 @@ class Past(Market):
         self.warning = ""
         return {s: (self.price(s), NOW[0]) for s in symbols}
 
+    def opened(self, symbol):
+        p = self._px[self._j[symbol], 0] if self._minute() >= 1 else math.nan
+        return float(p) if math.isfinite(p) else None
+
     def recent_volume(self, symbol, at):
         self._up()
         k = max(min(self._minute(), 390), 1)

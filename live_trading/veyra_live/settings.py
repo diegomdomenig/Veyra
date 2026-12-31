@@ -94,13 +94,19 @@ class Paying:
     auction. How far from the price it may be: a share of the stock's normal day, not less than the second number and not more
     than the third. What enters is never sent after the price; what leaves, and a hedge, is sent again at a new one."""
 
-    opening: tuple[float, float, float] = (0.25, 0.0025, 0.0100)  # from the price it was decided at, in the auction and after it
-    enter: tuple[float, float, float] = (0.10, 0.0010, 0.0050)  # in the session, from the price it was decided at
+    # From the price it was decided at, in the auction and after it. The backtest pays the auction's price whatever it is, so the
+    # limit is wide: on 2012-2021 a quarter of a normal day's move would lose 16-36% of the six trades' profit, a whole one 0-8%.
+    opening: tuple[float, float, float] = (1.0, 0.0100, 0.0400)
+    # In the session, three orders over three minutes, from the price it was decided at. On 2012-2021 within 2 bp of the backtest's
+    # VWAP for EV110, SH-02 and LD-12, and 5 bp below it for EV34; half as wide loses 2-9 bp of EV110, EV34 and SH-02.
+    enter: tuple[float, float, float] = (0.25, 0.0025, 0.0100)
     leave: tuple[float, float, float] = (0.10, 0.0010, 0.0050)  # beyond the bid or ask, and twice as far with each new try
     leave_most: tuple[float, float, float] = (1.0, 0.01, 0.05)  # from the mid, whatever the bid and ask say
-    hedge: float = 0.0005  # beyond the bid or ask, and twice as far with each new try
+    # A hedge pays the bid or ask, however far beyond it its limit is: this only says how far the price may run before it is sent
+    # again. Twice as far with each new try, and four times in the last minutes, when there is no time for many.
+    hedge: float = 0.0010
     hedge_most: float = 0.01
-    closing: tuple[float, float, float] = (0.5, 0.005, 0.03)
+    closing: tuple[float, float, float] = (1.0, 0.0100, 0.0400)
     auction_out: tuple[float, float, float] = (1.0, 0.02, 0.06)  # wide: what the auction leaves is held over night
 
 

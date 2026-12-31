@@ -26,7 +26,7 @@ def auction_gives(w, symbol, n, then=None):
             if s.symbol == symbol and s.kind == OPEN and s.status == "filled" and s.filled > n:
                 w.sim.held[symbol] = w.sim.held.get(symbol, 0) - s.side * (s.filled - n)
                 w.sim.all[k] = replace(s, status="expired", filled=n)
-                w.px[symbol] = then or w.px[symbol]
+                w.openings[symbol], w.px[symbol] = w.px[symbol], then or w.px[symbol]
 
     w.sim._trade = trade_
 
@@ -51,11 +51,21 @@ def test_what_the_auction_leaves_is_wanted_at_the_same_limit_and_then_not_at_all
     w.run(ny(D, 9, 20), ny(D, 9, 45), step=5)
     first, rest = of(w, "AAA")
     assert (first["kind"], rest["kind"], rest["qty"]) == (OPEN, MARKET, 40)
-    assert first["lim"] == rest["lim"] == pytest.approx(50 * (1 + side * max(0.25 * 0.02, 0.0025)))
+    assert first["lim"] == pytest.approx(50 * (1 + side * 0.02)) and rest["lim"] == 50.0  # as it opened: not dearer
     assert rest["status"] == "canceled" and rest["filled"] == 0
     assert w.held == {"AAA": 10 * side, "XLF": -5 * side}  # the hedge of what was had
     w.run(ny(D, 15, 38), ny(D, 16, 5))
     assert w.held == {}
+
+
+def test_an_auction_beyond_the_limit_leaves_the_same_limit_in_the_market(w):
+    w.trades = [trade()]
+    w.engine()
+    w.run(ny(D, 9, 20), ny(D, 9, 29), step=5)
+    w.px["AAA"] = 52.0  # 4% dearer
+    w.run(ny(D, 9, 29, 5), ny(D, 9, 45), step=5)
+    first, rest = of(w, "AAA")
+    assert first["lim"] == rest["lim"] == pytest.approx(51.0) and w.held == {} and rest["status"] == "canceled"
 
 
 def test_what_the_auction_leaves_fills_if_the_price_comes_back(w):
@@ -64,20 +74,20 @@ def test_what_the_auction_leaves_fills_if_the_price_comes_back(w):
     w.engine()
     w.run(ny(D, 9, 20), ny(D, 9, 32), step=5)
     assert w.held == {}
-    w.px["AAA"] = 50.1
+    w.px["AAA"] = 49.9
     w.run(ny(D, 9, 32, 5), ny(D, 9, 40), step=5)
     assert w.held == {"AAA": 50, "XLF": -25}
 
 
 @pytest.mark.parametrize("opened, n", [(49.9, 50), (50.4, 0), (None, 0)])
 def test_a_trade_with_its_own_limit_goes_on_only_if_the_auction_was_within_it(w, opened, n):
-    w.opened = lambda s: opened
     w.trades = [trade(limit=50.0)]
-    auction_gives(w, "AAA", 0)
+    auction_gives(w, "AAA", 0, then=49.8)
+    w.opened = lambda s: opened
     w.engine()
     w.run(ny(D, 9, 20), ny(D, 9, 40), step=5)
     assert w.held.get("AAA", 0) == n
-    assert {o["lim"] for o in of(w, "AAA")} == {50.0}
+    assert [o["lim"] for o in of(w, "AAA")] == ([50.0, opened] if n else [50.0])
 
 
 def test_an_entry_of_the_session_goes_out_in_three_parts_and_is_not_sent_after_the_price(w):

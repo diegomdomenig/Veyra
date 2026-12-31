@@ -106,7 +106,16 @@ sender. `probe.py` tests the connection with one-share orders.
   is hedged again. A hedge that is missing for three minutes stops new trades.
 - **ETFs are hedges and nothing else,** so where the broker holds other shares of them than our book says, the book follows. A stock
   in which the two differ is left alone and told.
-- **What the opening auction leaves unfilled is bought at the market,** until 09:35, except orders with a limit (L-04, UD-03): for those
+- **No order goes out without a limit** (the owner's rule of 2026-12-31; `broker.py` refuses one). On the first paper day the paper
+  auction gave most of LL21 back, and the market then took 1.8% more than the real auction. Widths are in `settings.Paying`, tested on 2012-2021.
+  - *Opening auction:* one normal day's move (1-4%) from the price of the decision. The backtest pays the auction whatever it is; a
+    quarter of a day's move would lose 16-36% of the six trades' profit, a whole one 0-8%.
+  - *What the auction leaves* stays wanted at that limit and never dearer than the session opened, until about 09:35. Then it is given up.
+  - *Entries of the session, and exits at a minute or by an event:* three orders, one a minute, for the backtest pays the mean of three
+    minutes. Entries have a cap of a quarter of a normal day's move (0.25-1%) and are never sent after the price.
+  - *Other exits, and hedges:* a limit beyond the bid or ask, sent again at a new one when the price has left it behind.
+  - *`kill --flatten`* is the one exception: Alpaca closes everything at the market, on the owner's word only.
+- **Orders with a limit of their own (L-04, UD-03) go on after the auction only if the session opened within it:** for the others
   "unfilled" is a right result. On 23 December the paper account gave back three of three one-share orders for the opening auction; all
   three were ETFs. How it treats stocks and limits there only the first sessions can show; at 09:32 a message says how many limit orders
   came back although the price was within the limit. Paper results of the opening say nothing about the price of a real auction.

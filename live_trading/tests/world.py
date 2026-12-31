@@ -54,6 +54,7 @@ class World:
             monkeypatch.setattr(m, "TIMES", times)
         self.hedge_kind = CLOSE if auctions else MARKET
         self.at, self.trades, self.said, self.waits = ny(D, 9, 0), [], [], {}
+        self.openings: dict[str, float] = {}  # first prices of the session, where they are not the price of now
         self.known_from: dict[str, datetime] = {}  # when the rules see a decision, if not at once
         self.gone: set[str] = set()  # lots whose exit event came
         self.weight: dict[str, float] = {}
@@ -98,6 +99,9 @@ class World:
     # ---- prices
     def latest(self, symbols):
         return {s: (self.px[s], self.at) for s in symbols}
+
+    def opened(self, symbol):
+        return self.openings.get(symbol, self.px[symbol])
 
     # ---- the program
     def engine(self, session=D, broker=None, **kw):

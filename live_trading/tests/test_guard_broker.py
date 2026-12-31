@@ -226,6 +226,7 @@ def test_a_kill_that_half_worked_is_no_success(monkeypatch):
 def test_limits_that_only_a_bad_day_reaches(sim, monkeypatch):
     g = Guard(sim)
     g.look()
+    monkeypatch.setattr(g, "look", lambda: None)  # a second look, if the clock moved on, would take the shares away again
     g._held["XLF"] = 1150
     with pytest.raises(Refused, match="position would be"):
         g.check(capped("a", "XLF", 1, 100, price=100.0))

@@ -246,7 +246,7 @@ contact the sales team for any TIF marked with a*". The API reference has no suc
 - It fills against the current best quote, ignores order size and gives a random partial fill 10% of the time.
 - It leaves out market impact, regulatory fees, dividends and borrow fees.
 - How it fills auction orders is not documented. Forum users say like ordinary market orders just after the open. **The owner is fine
-  with inaccurate fills.** If auction orders are refused, log them and buy at the market just after 09:30, so that the
+  with inaccurate fills.** If auction orders are refused, log them (until 2026-12-31 the rest was bought at the market; now a limit, see DESIGN.md), so that the
   rest of the day (hedge, exit, reconciliation) still gets exercised.
 
 **Costs, for later**

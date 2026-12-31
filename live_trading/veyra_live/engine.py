@@ -414,20 +414,23 @@ class Engine:
             return p * (1 + side * self._part(symbol, PAYING.auction_out))
         n = sum(r["symbol"] == symbol and r["side"] == side and r["kind"] == MARKET and r["status"] == "canceled"
                 and self.at - datetime.fromisoformat(r["made_at"]) < AGAIN_WITHIN for r in self.j.orders(self.session))  # fmt: skip
+        n += 2 if self._ending() else 0
         far = (PAYING.hedge if etf else self._part(symbol, PAYING.leave)) * 2 ** min(n, 10)
         most = PAYING.hedge_most if etf else self._part(symbol, PAYING.leave_most)
         want = self._touch(symbol, side) * (1 + side * far)
         return min(want, p * (1 + most)) if side > 0 else max(want, p * (1 - most))
 
+    def _ending(self) -> bool:
+        """The last minutes: what does not trade now is held over night."""
+        return self.at >= (self.close - LAST if self.early else self._when(TIMES.out_close))
+
     def _still(self, x: Lot) -> bool:
-        """May what the opening auction left be bought in the minutes after it? A trade with a limit of its own only if the auction
-        was within it, so that a real one would have filled; at the same limit."""
-        if x.limit is None:
-            return True
+        """May what the opening auction left be bought in the minutes after it? At the auction's limit, and never dearer than the
+        session opened: there a real auction would have filled. A trade with a limit of its own only if the opening was within it."""
         if (p := self._opened(x.symbol)) is None:
             self.latest([x.symbol])
             p = self._opened(x.symbol)
-        return p is not None and x.side * (x.limit - p) >= 0
+        return p is not None and (x.limit is None or x.side * (x.limit - p) >= 0)
 
     def _opened(self, symbol: str) -> float | None:
         return getattr(self.px, "opened", lambda _: None)(symbol)
@@ -436,7 +439,7 @@ class Engine:
         """Exits and hedges whose limit the price has left behind are taken back; the next rounds send them again at a new one."""
         entries = self._entries()
         old = [r for r in self.j.open_orders() if r["kind"] == MARKET and r["id"] not in entries and r["lim"] is not None
-               and r["status"] != WAITING and at - datetime.fromisoformat(r["made_at"]) >= REPRICE]  # fmt: skip
+               and r["status"] != WAITING and at - datetime.fromisoformat(r["made_at"]) >= REPRICE / (2 if self._ending() else 1)]  # fmt: skip
         if old:
             self.latest(r["symbol"] for r in old)
         for r in old:
@@ -734,6 +737,8 @@ class Engine:
             how = MARKET if first else kind
             less = held * side < 0
             limit = g.limit or (self._leave(s, side, how) if g.out or less else self._enter_at(s, side, how, g.parts))
+            if how == MARKET and not (g.out or less) and any(x.id in g.parts and x.entry == OPEN for x in self.j.lots()):
+                limit = (min if side > 0 else max)(limit, self._opened(s) or limit)
             o = Order(self._id(s, how), s, side, abs(g.qty), how, g.limit or self._about(s), less, limit)
             new.append(Ready(o, STOCK, g.parts, EXIT if g.out else ENTRY, g.worth))
             way.append(g.qty)

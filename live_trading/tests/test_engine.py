@@ -506,7 +506,8 @@ def test_limit_orders_that_the_auction_does_not_fill_are_told(w):
     w.sim.all = {k: replace(o, status="expired") for k, o in w.sim.all.items()}  # as the paper account does
     w.run(ny(D, 9, 29), ny(D, 9, 40))
     (x,) = [x for x in w.said if "limit orders" in x]
-    assert x.startswith("2 of 2") and "1 of them" in x and "AAA" in x and w.held == {}
+    assert x.startswith("2 of 2") and "1 of them" in x and "AAA" in x
+    assert w.held == {"AAA": 50, "XLF": -25}  # it opened within the limit, so it is had in the minutes after; BBB is not
 
 
 @pytest.mark.parametrize("price", [950.0, 1600.0, 3000.0])
