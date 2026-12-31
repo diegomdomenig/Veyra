@@ -1,6 +1,7 @@
 """The readers of facts for the event trades. Every headline and text here is invented; expectations are what research's own
 functions do (``r3_events_more._dividends``, ``r2_earnings.parse_rating``, ``r4_calls``, ``r4_ft_text``, ``_filings6b``, ``_open6``)."""
 
+import gzip
 import math
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
@@ -126,6 +127,35 @@ def test_the_index_of_a_day():
     assert P.read_index(text).rows() == [(A, "SC TO-T", DAY, "0000000009-19-000001"), (B, "DEFM14A", DAY, "0000000009-19-000002")]
     with pytest.raises(ValueError):
         P.read_index("<html>come back later</html>")
+
+
+def test_a_day_without_an_index_is_read_from_the_quarters(monkeypatch):
+    """The SEC made no index of 29 December 2026, a day with 4,324 filings."""
+    day, eve = date(2026, 12, 29), date(2026, 12, 24)
+    text = ("CIK|Company Name|Form Type|Date Filed|Filename\n-----\n"
+            "1|ACME INC|SC TO-T|2026-12-29|edgar/data/1/0000000009-26-000001.txt\n"
+            "2|BETA|DEFM14A|2026-12-28|edgar/data/2/0000000009-26-000002.txt\n"
+            "3|C|4|2026-12-30|edgar/data/3/0000000009-26-000004.txt\n")  # fmt: skip
+    asked = []
+
+    class Sec:
+        def get(self, url, read, longest):
+            asked.append(url.split("/")[-1])
+            if "daily-index" in url:
+                raise P.edgar.Absent("not there")
+            return read(P.edgar.Answer(gzip.compress(text.encode()), None, None))
+
+    monkeypatch.setattr(P.edgar, "shared", Sec)
+    monkeypatch.setattr(P.edgar, "now", lambda: datetime(2026, 12, 31, 4, tzinfo=UTC))
+    days = [eve, date(2026, 12, 28), day, date(2026, 12, 30)]
+    assert P._index(day, days).rows() == [(A, "SC TO-T", day, "0000000009-26-000001")]
+    assert asked == ["master.20261229.idx", "master.gz"]
+    asked.clear()
+    assert P._index(eve, days).is_empty() and asked == ["master.20261224.idx"]  # known to be closed
+    with pytest.raises(P.edgar.Absent):  # late
+        P._index(date(2026, 12, 30), days)
+    with pytest.raises(ValueError, match="does not reach"):
+        P.from_quarter(text, date(2026, 12, 31))
 
 
 def test_a_header():
@@ -276,6 +306,7 @@ def test_a_missing_index_stops_the_table_unless_edgar_was_closed(tmp_path, monke
     with pytest.raises(P.edgar.Absent):
         P.build(TODAY, bars(), DAYS, [], {"AAA": [A]})
     monkeypatch.setattr(P.edgar, "no_index", lambda day, days: True)
+    monkeypatch.setattr(P.edgar, "shut", lambda day, days: True)
     assert P.build(TODAY, bars(), DAYS, [], {"AAA": [A]}).height == 1
 
 

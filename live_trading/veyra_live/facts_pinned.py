@@ -20,6 +20,8 @@ New York time, and one small page per filing for the time of its acceptance and 
 
 from __future__ import annotations
 
+import gzip
+import logging
 import math
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -35,6 +37,8 @@ from . import prices as px
 from .edgar import SEC
 from .settings import LIVE, NY
 
+log = logging.getLogger(__name__)
+
 HERE = LIVE / "pinned"
 PROXY = ("PREM14A", "DEFM14A", "PREM14C", "DEFM14C")
 TENDER = ("SC 14D9", "SC TO-T")
@@ -46,6 +50,7 @@ JUMP = 0.10, 1.5
 PRICE, DOLLARS = 5.0, 1e6  # previous close and median of 20 days: more than this
 HALF_HOUR = clock(10), clock(10, 30)
 LAST_HALF_HOUR = clock(15, 30), clock(16)
+QUARTER_LONGEST = 90.0  # seconds; the index of a quarter has several megabytes
 INDEX = {"cik": pl.String, "form": pl.String, "filed": pl.Date, "accn": pl.String}
 HEADERS = {"accn": pl.String, "accepted": pl.Datetime("us", "UTC"), "subject": pl.List(pl.String)}
 PINS = {"security_id": pl.String, "s10": pl.Float64, "paper": pl.Boolean, "tape": pl.Boolean}
@@ -61,14 +66,23 @@ class Pin(NamedTuple):
 
 
 def read_index(text: str) -> pl.DataFrame:
-    """The filings that matter here, one row a party, of a daily index (``master.YYYYMMDD.idx``)."""
-    if "CIK|Company Name|Form Type|Date Filed|File Name" not in text:
+    """The filings that matter here, one row a party, of a daily index (``master.YYYYMMDD.idx``) or a quarter's (``master.gz``)."""
+    if not re.search(r"^CIK\|Company Name\|Form Type\|Date Filed\|File ?[Nn]ame", text, re.M):
         raise ValueError("daily index: unknown layout")
     rows = (x.split("|") for x in text.splitlines() if x.count("|") == 4)
     out = [(c.zfill(10), form, day.replace("-", ""), re.search(r"(\d{10}-\d{2}-\d{6})", file)[1])
            for c, _, form, day, file in rows if form in PROXY + TENDER + SHARES]  # fmt: skip
     x = pl.DataFrame(out, schema=INDEX | {"filed": pl.String}, orient="row")
     return x.with_columns(pl.col("filed").str.to_date("%Y%m%d"))
+
+
+def from_quarter(text: str, day: date) -> pl.DataFrame:
+    """The same of one day, out of the index of its quarter. It raises if that does not reach the day yet."""
+    filed = re.findall(r"\|(\d{4}-\d\d-\d\d)\|edgar/", text)
+    if not filed or max(filed) < str(day):
+        raise ValueError(f"the quarter's index does not reach {day}")
+    log.warning("%s out of the quarter's index: %d lines", day, filed.count(str(day)))
+    return read_index(text).filter(pl.col("filed") == day)
 
 
 def read_header(accn: str, doc: str) -> dict:
@@ -162,9 +176,13 @@ def _index(day: date, days: Sequence[date]) -> pl.DataFrame:
     try:
         return edgar.shared().get(url, lambda a: read_index(a.text), edgar.INDEX_LONGEST)
     except edgar.Absent:
-        if edgar.no_index(day, days):  # EDGAR was closed
+        if not edgar.no_index(day, days):
+            raise
+        if edgar.shut(day, days):
             return pl.DataFrame(schema=INDEX)
-        raise
+    # EDGAR was closed, or it was open and made no index of the day (29 December 2026): the quarter's tells
+    url = f"{SEC}/Archives/edgar/full-index/{day.year}/QTR{(day.month + 2) // 3}/master.gz"
+    return edgar.shared().get(url, lambda a: from_quarter(gzip.decompress(a.body).decode("latin-1"), day), QUARTER_LONGEST)
 
 
 def _filings(days: Sequence[date], ciks: Collection[str]) -> tuple[pl.DataFrame, pl.DataFrame]:
