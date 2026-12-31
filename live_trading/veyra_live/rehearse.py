@@ -426,8 +426,9 @@ def bare(j: Journal, day: Day, capital: float) -> dict[str, float]:
         if x.hedge and x.left and x.price:
             goal[x.hedge] -= x.side * x.ratio * x.left * x.price / have.get(x.id, day.market.price(x.hedge))
     # what the closing auction did not fill waits until the next morning
-    left = {o["symbol"] for o in j.orders(day.s) if o["kind"] == CLOSE and o["filled"] < o["qty"] and o["status"] == "canceled"}
-    left |= {x.hedge for x in j.lots() if x.symbol in left}
+    # (from the journal's table: a lot of which nothing was bought is none of ``lots``)
+    left = {o["symbol"] for o in j.orders(day.s) if o["kind"] == CLOSE and o["filled"] < o["qty"] and o["status"] in ("canceled", "expired")}
+    left |= {r["hedge"] for r in j._all("select symbol, hedge from lots where hedge is not null") if r["symbol"] in left}
     off = {k: (book.get(k, 0) - goal[k]) * day.market.price(k) for k in {*goal, *(k for k in book if k in ETFS)} - left}
     return {k: round(v) for k, v in off.items() if abs(v) > 0.005 * capital + 2 * day.market.price(k)}
 

@@ -95,7 +95,8 @@ class Paying:
     than the third. What enters is never sent after the price; what leaves, and a hedge, is sent again at a new one."""
 
     # From the price it was decided at, in the auction and after it. The backtest pays the auction's price whatever it is, so the
-    # limit is wide: on 2012-2021 a quarter of a normal day's move would lose 16-36% of the six trades' profit, a whole one 0-8%.
+    # limit is wide: on 2012-2021 a quarter of a normal day's move would lose 16-36% of the six trades' profit, a whole one
+    # up to 12% (EV39 12%, EV129 8%, the others under 2%).
     opening: tuple[float, float, float] = (1.0, 0.0100, 0.0400)
     # In the session, three orders over three minutes, from the price it was decided at. On 2012-2021 within 2 bp of the backtest's
     # VWAP for EV110, SH-02 and LD-12, and 5 bp below it for EV34; half as wide loses 2-9 bp of EV110, EV34 and SH-02.
@@ -107,7 +108,9 @@ class Paying:
     hedge: float = 0.0010
     hedge_most: float = 0.01
     closing: tuple[float, float, float] = (1.0, 0.0100, 0.0400)
-    auction_out: tuple[float, float, float] = (1.0, 0.02, 0.06)  # wide: what the auction leaves is held over night
+    # Against a price that makes no sense only: the backtest pays the auction, and what it leaves is held over night. With 6% at most
+    # a short in AMC would have stayed on 2021-02-24, with 10% one in CTL on 2021-01-26.
+    auction_out: tuple[float, float, float] = (3.0, 0.20, 0.50)
 
 
 SIZING, LIMITS, TIMES, PAYING = Sizing(), Limits(), Times(), Paying()
