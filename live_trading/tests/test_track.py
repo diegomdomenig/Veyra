@@ -312,7 +312,6 @@ def test_the_releases_of_the_weeks_before_must_be_listed(tmp_path, monkeypatch):
     monkeypatch.setattr(f, "catch_up", lambda again: asked.append(again) or [])
     end = datetime(2026, 12, 1, 16, tzinfo=NY)
     f._db.execute("INSERT INTO companies VALUES ('1', '2026-12-31T03:00:00+00:00')")  # its page tells 80 days, not enough for the first of December
-    assert "not read" in I._covered(f, date(2026, 10, 1), datetime(2026, 10, 1, 16, tzinfo=NY)) and not asked
     assert I._covered(f, end.date(), end) == "" and len(asked) == 1
     assert I._covered(f, end.date(), end) == "" and len(asked) == 1
     f.close()

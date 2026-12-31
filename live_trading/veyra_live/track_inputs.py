@@ -64,7 +64,7 @@ from .model import InsiderBuy, NewsEvent, Norm
 from .news import Filing
 from .settings import LIVE, NY, research_keys
 from .track_build import AT_ONCE, WORK, borrow
-from .track_price import BARS
+from .track_price import BARS, SPECS
 from .track_rules import Facts, near
 
 log = logging.getLogger(__name__)
@@ -83,7 +83,8 @@ OPENS = {"security_id": pl.String, "open": pl.Float64, "open_t": pl.Int32, "open
 CLOSES = {"security_id": pl.String, "close_vol": pl.Float64}
 FROM, TO = clock(4), clock(20)  # of the bars
 CALLS = timedelta(days=62)  # of releases that LW-01 needs; those that FI-13 asks for beyond it are of the quarter before
-PAPERS = date(2026, 11, 20)  # for sessions before it the releases of the weeks before are not read: half an hour of requests for nothing
+WHOLE = date(2026, 11, 20)  # sessions before it are there for the insiders' alphas only, of which research has nothing after September 2026
+OLDER = f"before {WHOLE} only the insiders' alphas are calculated: the backtest has the others"
 REFUSED = 0.02  # of the names may be without minutes: each costs only decisions on itself
 
 
@@ -167,7 +168,7 @@ def ready(day: date, again: bool = False) -> tuple[dict[str, Path], dict[str, st
     folder = {k: LIVE for k, f in PARTS.items() if (LIVE / f.format(day)).exists()}
     ours = lambda f: not again and (WORK / f.format(day)).exists()  # noqa: E731
     at["norms"] = LIVE if _good_norms(day) else WORK
-    lack = [k for k, f in PARTS.items() if k not in folder and not ours(f)]
+    lack = [k for k, f in PARTS.items() if k not in folder and not ours(f)] if day >= WHOLE else []
     if (at["norms"] == WORK and not ours("norms/{}.parquet")) or lack:
         borrow()
         # the tables are made out of what the build of the norms leaves, so it comes first
@@ -546,8 +547,6 @@ def _covered(f: facts_store.FilingFacts, day: date, end: datetime) -> str:
     since += [datetime.fromisoformat(read) - facts_store.RELEASES] if read else []
     if since and min(since) <= end - CALLS:
         return ""
-    if day < PAPERS:
-        return f"the results releases of the weeks before are not read for sessions before {PAPERS}"
     f._db.execute("DELETE FROM companies")
     f._db.commit()
     if len(failed := f.catch_up(timedelta(0))) > 5:
@@ -600,7 +599,7 @@ def _all(read: Callable, raw: list[dict]) -> list:
 def gather(day: date, insiders: bool = True, again: bool = False) -> tuple[Facts, pl.DataFrame, pl.DataFrame]:
     """The facts of ``day``, its norms as a table, and the minutes. ``insiders``: ask for the Forms 4 too, hundreds of requests where
     the live program has not read them."""
-    days, lacks = calendar(day)[-40:], {}
+    days, lacks, whole = calendar(day)[-40:], {}, day >= WHOLE
     t0 = time.monotonic()
 
     def step(what: str) -> None:
@@ -615,7 +614,7 @@ def gather(day: date, insiders: bool = True, again: bool = False) -> tuple[Facts
     _SPLITS.clear()
     _SPLITS.update(table.select("security_id", "split").filter(c("split") != 1).iter_rows())
     linked = None
-    if "links" not in why:
+    if "links" not in why and whole:
         try:
             linked = links.load(day, at["links"] / "links")
         except links.NoLinks as e:
@@ -632,20 +631,21 @@ def gather(day: date, insiders: bool = True, again: bool = False) -> tuple[Facts
     try:
         filed.borrow()
         ciks = set(by_cik)
-        missing = filed.collect(window(days[-3]), end, ciks, FORMS)
+        missing = filed.collect(window(days[-3]), end, ciks, FORMS) if whole else {}
         missing |= filed.collect(window(days[-2]), end, ciks, INSIDERS) if insiders else {"4": "the insiders' filings (Forms 4) of the day have not been read"}
         for form, text in missing.items():
             lacks |= dict.fromkeys(FOR[form], text)
         filings, buys = filed.of(("8-K", "8-K/A"), window(days[-3]).replace(hour=0, minute=0), end), filed.buys(window(days[-2]), end)
         step("filings")
-        releases, reports, unread = papers(day, end, filed, ciks)
+        releases, reports, unread = papers(day, end, filed, ciks) if whole else ([], [], "")
         if unread:
             lacks |= {k: unread for k in ("LW-01", "FI-13") if k not in lacks}
         step("releases and reports")
     finally:
         filed.close()
     tables = facts_tables.Tables(tables.pins, tables.brokers, tables.paid, True, tables.remarks)
-    events = told(day, days, names, by_cik, filings, facts.paid_by(tables.paid) if tables.paid else (lambda name, at: None))
+    events = told(day, days, names, by_cik, filings, facts.paid_by(tables.paid) if tables.paid else (lambda name, at: None)) if whole else []
+    lacks |= {} if whole else dict.fromkeys(sorted(set(SPECS) - set(FOR["4"])), OLDER)
     step("news")
 
     bars, lost = minutes(day, names.values())

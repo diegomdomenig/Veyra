@@ -2,7 +2,7 @@
 
 ``python -m veyra_live.track``                 the evening job: the sessions that are new, and the last one again, whose data are final now
 ``python -m veyra_live.track --session D``     one session, once more
-``python -m veyra_live.track --since D``       every session from ``D`` on
+``python -m veyra_live.track --since D``       every session from ``D`` on, or up to ``--until D``
 ``--no-insiders``                              don't read the insiders' filings (Forms 4) that the live program has not read, about 800 a session:
                                                EV110, EV110 3d and EV111 are then "not complete" there
 ``--again``                                    make our tables of the morning anew as well
@@ -58,7 +58,7 @@ log = logging.getLogger(__name__)
 
 HERE = LIVE / "tracked"
 WORK = I.WORK
-FIRST = date(2026, 11, 20)  # the first session: enough before research's end for whatever it still held
+FIRST = date(2026, 10, 1)  # the first session; until 19 November only for the insiders' alphas (``track_inputs.WHOLE``)
 HELD = 3  # a trade leaves at most so many sessions after its first one
 AT_ONCE = 25  # sessions priced together
 c = pl.col
@@ -312,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--session", type=date.fromisoformat)
     p.add_argument("--since", type=date.fromisoformat)
+    p.add_argument("--until", type=date.fromisoformat)
     p.add_argument("--no-insiders", action="store_true", help="do not read the Forms 4 that the live program has not read")
     p.add_argument("--again", action="store_true", help="make our own tables of the morning anew")
     a = p.parse_args(argv)
@@ -323,10 +324,10 @@ def main(argv: list[str] | None = None) -> int:
     if a.session:
         days = [d for d in days if d == a.session]
     elif a.since:
-        days = [d for d in days if d >= a.since]
+        days = [d for d in days if a.since <= d <= (a.until or today)]
     else:
         have = [d for d in days if done(d)]
-        days = [d for d in days if not have or d >= have[-1] or not done(d)]
+        days = [d for d in days if have and (d >= have[-1] or d > have[0] and not done(d))] or days[-1:]
     if not days:
         print("no such session is over")
         return 2
