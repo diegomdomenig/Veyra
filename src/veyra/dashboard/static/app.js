@@ -134,8 +134,9 @@ const tip = {
   },
   hide() { this.el.classList.remove("on", "wide"); },
 };
+const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const tipRow = (label, value, color) =>
-  `<div class="row"><span>${color ? `<i class="sw" style="background:${color}"></i>` : ""}${label}</span><b>${value}</b></div>`;
+  `<div class="row"><span>${color ? `<i class="sw" style="background:${color}"></i>` : ""}${esc(label)}</span><b>${esc(value)}</b></div>`;
 
 // --------------------------------------------------------------------------- charts
 // horizontal bars with labels on the left and values at the bar ends
@@ -181,7 +182,7 @@ function heatmap(host, names, matrix) {
       const r = s("rect", { x: x + 1, y: y + 1, width: cell - 2, height: cell - 2, rx: 3,
         fill: i === j ? "#2a2a2a" : diverging(v) });
       r.addEventListener("mousemove", (e) => tip.show(e,
-        `<div class="t">${names[i]} × ${names[j]}</div>` + tipRow("Correlation", fmt.n(v))));
+        `<div class="t">${esc(names[i])} × ${esc(names[j])}</div>` + tipRow("Correlation", fmt.n(v))));
       r.addEventListener("mouseleave", () => tip.hide());
       svg.append(r);
       if (n <= 18 && i !== j && cell >= 30) {
@@ -295,7 +296,7 @@ function renderData(main) {
   const tl = h("div", { class: "card" },
     h("h2", {}, "Coverage"),
     h("p", { class: "sub" }, "Years each dataset covers, against the research windows. Hover a row for details; ◂ means history starts before 2003."),
-    h("div", { id: "timeline" }));
+    h("div", { id: "timeline", style: "overflow-x:auto" }));
   page.append(tl);
   for (const g of S.snap.groups) {
     const items = ds.filter((d) => d.group === g);
@@ -383,7 +384,7 @@ function render() {
 }
 
 function route() {
-  const [tab, ...rest] = location.hash.replace(/^#/, "").split("/").map(decodeURIComponent);
+  const [tab, ...rest] = location.hash.replace(/^#/, "").split("/").map((x) => { try { return decodeURIComponent(x); } catch { return x; } });
   S.tab = ["daily", "intraday"].includes(tab) ? tab : "data";
   if (S.tab === "intraday") intradayRoute(rest);
   render();

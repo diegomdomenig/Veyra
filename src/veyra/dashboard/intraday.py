@@ -15,7 +15,9 @@ seven out of 22. Only the sessions since then are new to them.
 from __future__ import annotations
 
 import json
+import logging
 import math
+import re
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -28,6 +30,7 @@ ROOT = config.PROJECT_ROOT / "data" / "ho_book" / "research" / "intraday" / "str
 PAPER = config.PROJECT_ROOT / "data" / "live" / "paper" / "compare" / "lots.parquet"
 REGISTER = Path(__file__).parents[1] / "research" / "intraday" / "tracked.json"
 DAYS = 252
+ENOUGH = 20  # sessions a period needs for a Sharpe ratio, a t or a figure a year; below it there are sums, counts and basis points
 CAPITAL, UNIT = 1e6, 25_000.0
 RECENT, EXTREMES, BINS, SPARK = 25, 10, 41, 160
 SIZINGS = {"tilt": "Volatility + alpha weights", "vol": "Volatility", "equal": "Equal dollars"}
@@ -38,6 +41,7 @@ MONEY = ("gross", "net", "cost", "pnl_long", "pnl_short", "bought", "long", "sho
 COUNTS = ("trades", "names", "n_long", "n_short", "alphas", "n_overnight")
 C = pl.col
 
+log = logging.getLogger(__name__)
 _cache: dict = {}
 
 
@@ -89,7 +93,7 @@ def tstat(session: np.ndarray, weight: np.ndarray, gross: np.ndarray, cal: np.nd
 
 
 def register(path: Path | None = None) -> dict:
-    d = json.loads((path or REGISTER).read_text(encoding="utf-8"))
+    d = {"account": 100_000} | json.loads((path or REGISTER).read_text(encoding="utf-8"))
     for a in d["alphas"]:
         a.setdefault("tracked_since", d["tracked_since"])
     return d
@@ -120,20 +124,21 @@ def spark(dates: list[date], net: np.ndarray, since: date) -> dict:
 # --------------------------------------------------------------------------- one alpha on its own
 
 
-def alpha_stats(d: pl.DataFrame, z: pl.DataFrame, lag: int) -> dict:
-    """One period: ``d`` its sessions, ``z`` the trades entered in it. Profit in dollars, edges in basis points a trade.
+def alpha_stats(d: pl.DataFrame, z: pl.DataFrame, lag: int | None) -> dict:
+    """One period: ``d`` its sessions, ``z`` the trades entered in it. Profit in dollars, edges in basis points a trade. ``lag`` for the t, which is
+    left out when it is not known how long a trade is held.
 
     Edges count every trade by the part of a full unit that could be filled (``w``), like the reports and the strategy's table."""
     g, n = d["gross"].to_numpy(), d["net"].to_numpy()
     out: dict = {"days": d.height, "n": z.height}
     if d.height:
         mdd, under = _mdd(n)
-        out |= {"net_usd": n.sum(), "gross_usd": g.sum(), "cost_usd": d["cost"].sum(), "net_year": n.mean() * DAYS, "gross_year": g.mean() * DAYS,
-                "mdd": mdd, "under": under, "best_day": n.max(), "worst_day": n.min(),
+        out |= {"net_usd": n.sum(), "gross_usd": g.sum(), "cost_usd": d["cost"].sum(), "mdd": mdd, "under": under, "best_day": n.max(), "worst_day": n.min(),
                 "long_usd": (d["gross_long"] - d["cost_long"]).sum(), "short_usd": (d["gross_short"] - d["cost"] + d["cost_long"]).sum()}  # fmt: skip
-        if d.height >= 20:
-            out |= {"sr_net": _sr(n), "sr_gross": _sr(g), "vol": n.std(ddof=1) * math.sqrt(DAYS)}
-            active = n[(d["n"] > 0).to_numpy()]
+        if d.height >= ENOUGH:
+            out |= {"net_year": n.mean() * DAYS, "gross_year": g.mean() * DAYS, "a_year": z.height / d.height * DAYS,
+                    "sr_net": _sr(n), "sr_gross": _sr(g), "vol": n.std(ddof=1) * math.sqrt(DAYS)}  # fmt: skip
+            active = n[(g != 0) | (d["cost"].to_numpy() != 0)]  # something was held or bought
             out |= {"days_active": len(active), "days_up": float((active > 0).mean()) if len(active) else None}
     if z.height:
         w, x, c = (z[k].to_numpy() for k in ("w", "gross", "cost"))
@@ -144,11 +149,11 @@ def alpha_stats(d: pl.DataFrame, z: pl.DataFrame, lag: int) -> dict:
         cash = net * z["usd"].to_numpy()
         lost = -cash[cash < 0].sum()
         out |= {
-            "a_year": z.height / max(1, d.height) * DAYS, "traded_days": int(np.unique(s).size), "busiest": int(np.unique(s, return_counts=True)[1].max()),
+            "traded_days": int(np.unique(s).size), "busiest": int(np.unique(s, return_counts=True)[1].max()),
             "gross": w @ x / w.sum() * 1e4, "cost": w @ c / w.sum() * 1e4, "net": w @ net / w.sum() * 1e4, "median": float(np.median(x)) * 1e4,
-            "t": tstat(s, w, x, cal, lag), "hit": float((x > 0).mean()), "hit_net": float((net > 0).mean()),
+            "t": tstat(s, w, x, cal, lag) if d.height >= ENOUGH and lag is not None else None, "hit": float((x > 0).mean()), "hit_net": float((net > 0).mean()),
             "win": up.mean() * 1e4 if len(up) else None, "loss": down.mean() * 1e4 if len(down) else None,
-            "factor": cash[cash > 0].sum() / lost if lost > 0 else None, "sd": float(x.std(ddof=1)) * 1e4 if len(x) > 1 else None,
+            "factor": cash[cash > 0].sum() / lost if lost > 0 and d.height >= ENOUGH else None, "sd": float(x.std(ddof=1)) * 1e4 if len(x) > 1 else None,
             "size": z["usd"].mean(), "stocks": z["security_id"].n_unique(),
         }  # fmt: skip
         for side, q in (("long", z.filter(C("side") > 0)), ("short", z.filter(C("side") < 0))):
@@ -185,8 +190,16 @@ def histogram(z: pl.DataFrame, spans: dict) -> dict:
             "counts": {p: np.bincount(k[s.is_between(a, b).to_numpy()], minlength=BINS).tolist() for p, (a, b) in spans.items()}}  # fmt: skip
 
 
+def _total(x: pl.Series) -> float | None:
+    """The sum of what is known; None when nothing is."""
+    return float(x.sum()) if x.len() > x.null_count() else None
+
+
 def paper(path: Path, since: dict[str, date]) -> dict:
-    """The paper account by alpha, from the live program's comparison: our own system on the same decisions at the market's prices, and the account."""
+    """The paper account by alpha, from the live program's comparison: our own system on the same decisions at the market's prices, and the account.
+
+    Every decision is one of: ``neither`` (our system would not have traded it either: the auction did not reach the limit), ``unknown`` (a price is
+    missing), ``waiting`` (its moment has not come), ``open`` (valued at the last price) or finished. The sums hold those that can be compared."""
     if not path.exists():
         return {"last": None, "alphas": {}}
     x = pl.read_parquet(path)
@@ -195,14 +208,14 @@ def paper(path: Path, since: dict[str, date]) -> dict:
     out = {}
     for name, a in since.items():
         q = x.filter((C("trade") == name) & (C("session") >= a))
-        known = q.filter(C("difference").is_not_null())
-        wanted = known.filter(C("wanted") > 0)
+        known, state = q.filter(C("difference").is_not_null() & (C("state") != "neither")), q["state"]
+        wanted = q.filter((C("state") != "neither") & (C("wanted") > 0) & C("filled").is_not_null())
         out[name] = _clean({
-            "n": q.height, "open": q.filter(C("state") == "open").height, "unknown": q.height - known.height,
-            "filled": wanted.filter(C("filled") > 0).height, "wanted": wanted.height,
+            "n": q.height, "neither": int((state == "neither").sum()), "unknown": int((state == "unknown").sum()),
+            "open": known.filter(C("state") == "open").height, "waiting": q.filter((C("state") == "open") & C("difference").is_null()).height,
+            "filled": wanted.filter(C("filled") > 0).height, "wanted": wanted.height, "unknown_paper": _total(q.filter(C("difference").is_null() & (C("state") != "neither"))["paper"]),
             "fill": float((wanted["filled"] / wanted["wanted"]).mean()) if wanted.height else None,
-            "value": known["value"].sum(), "model": known["model"].sum(), "paper": known["paper"].sum(), "difference": known["difference"].sum(),
-            "entry": known["entry"].sum(), "exit": known["exit"].sum(), "shares": known["shares"].sum(), "hedge": known["hedge"].sum(),
+            **{k: _total(known[k]) for k in ("value", "model", "paper", "difference", "entry", "exit", "shares", "hedge")},
             "first": str(q["session"].min()) if q.height else None, "last": str(q["session"].max()) if q.height else None,
         }, 2)  # fmt: skip
         out[name]["trades"] = [
@@ -210,6 +223,23 @@ def paper(path: Path, since: dict[str, date]) -> dict:
                                       "difference", "value", "state", "why")} | {"session": str(r["session"]), "exit": str(r["exit_session"])}, 4)
             for r in q.sort("session", "symbol", descending=[True, False]).head(RECENT).iter_rows(named=True)]  # fmt: skip
     return {"first": str(x["session"].min()), "last": str(x["session"].max()), "alphas": out}
+
+
+def whole_account(folder: Path) -> dict | None:
+    """What belongs to no single trade, from the comparison's last page: the remainder of the hedges, stray shares, everything together, and how many
+    decisions were missed that the backtest would have traded. None where the page does not say it."""
+    pages = sorted(folder.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md"))
+    if not pages:
+        return None
+    text = pages[-1].read_text(encoding="utf-8")
+
+    def usd(label: str) -> float | None:
+        m = re.search(rf"^\| (?:\*\*)?{label}[^|]*\| (?:\*\*)?([+-])\$([\d,]+\.\d\d)", text, re.M)
+        return float(m[1] + m[2].replace(",", "")) if m else None
+
+    part = text.partition("\n## Not traded")[2].partition("\n## ")[0]
+    missed = sum(int(m[1]) for m in re.finditer(r"^\| (\d+) \|.*\| yes \|\s*$", part, re.M)) if part else None
+    return {"day": pages[-1].stem, "remainder": usd("hedge remainder"), "stray": usd("stray shares"), "together": usd("together"), "missed": missed}
 
 
 class Alphas:
@@ -220,14 +250,15 @@ class Alphas:
         self.daily = pl.read_parquet(root / "alone_daily.parquet").sort("trade", "date")
         self.trades = pl.read_parquet(root / "alone_trades.parquet").sort("trade", "session", "t")
         self.first, self.last = self.daily["date"].min(), self.daily["date"].max()
-        self.names = [a["name"] for a in self.reg["alphas"]]
         got = set(self.daily["trade"])
-        if missing := [k for k in self.names if k not in got]:
-            raise ValueError(f"no stand-alone results for {missing}: run `python -m veyra.research.intraday.alone` in open mode")
+        self.names = [a["name"] for a in self.reg["alphas"] if a["name"] in got]  # the others have not been computed yet
         self.since = {a["name"]: date.fromisoformat(a["tracked_since"]) for a in self.reg["alphas"]}
         self.paper = paper(lots, self.since)
-        table = root / "table_tilt.json"
-        self.table = {r["trade"]: r for r in json.loads(table.read_text(encoding="utf-8"))} if table.exists() else {}
+        try:
+            self.table = {r["trade"]: r for r in strategy_table(root, "tilt", date.fromisoformat(self.reg["tracked_since"]), self.trades)}
+        except Exception:  # half a file of the strategy: its own page says so, the alphas do without its numbers
+            log.exception("the strategy's table")
+            self.table = {}
         net = self.daily.pivot(on="trade", index="date", values="net").sort("date").select(self.names).to_numpy()
         with np.errstate(invalid="ignore", divide="ignore"):
             self.corr = np.atleast_2d(np.corrcoef(net.T))
@@ -242,18 +273,47 @@ class Alphas:
 
     def _stats(self, name: str) -> dict:
         d, z = self._of(name)
-        lag = 2 * int(self.table.get(name, {}).get("days", 0))
-        return {p: alpha_stats(_within(d, "date", *s), _within(z, "session", *s), lag) for p, s in self._spans(name).items()}
+        days = self.table.get(name, {}).get("days")
+        lag = None if days is None else 2 * int(days)
+        out = {p: alpha_stats(_within(d, "date", *s), _within(z, "session", *s), lag) for p, s in self._spans(name).items()}
+        since = self.since[name]
+        # positions of the backtest whose last days are tracked: their profit is in the sums, though they are no new trades
+        out["tracked"]["carried"] = z.filter((C("session") < since) & (C("x_session") >= since)).height if d["date"].max() >= since else 0
+        return out
+
+    def _without(self, a: dict) -> dict | None:
+        """The trades that the strategy leaves out because another alpha has the same stock, and what the others make."""
+        if (other := a.get("gives_way_to")) not in self.names:
+            return None
+        key = ["security_id", "session", "side"]
+        z = self.trades.filter(C("trade") == a["name"])
+        rest = z.join(self.trades.filter(C("trade") == other).select(key), on=key, how="anti")
+        out = {"to": other, "n": z.height, "shared": z.height - rest.height}
+        for p in ("before", "ho"):
+            for k, q in (("with", z), ("without", rest)):
+                q = _within(q, "session", *self._spans(a["name"])[p])
+                net = (C("gross") - C("cost")) * C("usd")
+                out[f"{p}_{k}"] = _clean({"n": q.height, "gross": (q["gross"] * q["w"]).sum() / q["w"].sum() * 1e4 if q.height else None,
+                                          "net_usd": q.select(net.sum()).item()}, 2)  # fmt: skip
+        return out
+
+    def _missing(self, a: dict) -> dict:
+        return a | {"missing": True, "stats": {}, "paper": self.paper["alphas"].get(a["name"]), "last": str(self.last), "spark": {"v": [], "from": 0}}
 
     def row(self, a: dict) -> dict:
+        if a["name"] not in self.names:
+            return self._missing(a)
         d, z = self._of(a["name"])
         s = self.stats[a["name"]]
         p = {k: v for k, v in self.paper["alphas"].get(a["name"], {}).items() if k != "trades"}
         return a | {"stats": {k: s[k] for k in ("all", "is", "cf", "ho", "before", "tracked")}, "paper": p or None,
                     "last": str(z["session"].max()) if z.height else None, "spark": spark(d["date"].to_list(), d["net"].to_numpy(), self.since[a["name"]])}  # fmt: skip
 
-    def page(self, name: str) -> dict:
-        a = next(x for x in self.reg["alphas"] if x["name"] == name)
+    def page(self, name: str) -> dict | None:
+        """The page of one alpha; None when there is no such alpha."""
+        a = next((x for x in self.reg["alphas"] if x["name"] == name), None)
+        if a is None or name not in self.names:
+            return self._missing(a) if a else None
         d, z = self._of(name)
         i, spans = self.names.index(name), self._spans(name)
         daily = {"date": [str(x) for x in d["date"]]} | {k: [_f(v, 2) for v in d[k]] for k in ("gross", "net", "cost", "gross_long", "cost_long")}
@@ -265,7 +325,7 @@ class Alphas:
             "stats": self.stats[name], "daily": daily, "hist": histogram(z, {k: v for k, v in spans.items() if len(k) != 4}),
             "recent": _rows(z.tail(RECENT).reverse()), "best": _rows(by.sort("p", descending=True).head(EXTREMES)), "worst": _rows(by.sort("p").head(EXTREMES)),
             "corr": [{"name": k, "v": _f(self.corr[i, j], 3)} for j, k in enumerate(self.names) if j != i],
-            "paper": self.paper["alphas"].get(name), "paper_last": self.paper["last"], "book": now,
+            "paper": self.paper["alphas"].get(name), "paper_last": self.paper["last"], "account": self.reg["account"], "book": now, "without": self._without(a),
             "strategies": [{"key": s["key"], "title": s["title"]} for s in self.reg.get("strategies", []) if name in s["alphas"]],
             "first": str(self.first), "last": str(self.last), "last_trade": str(z["session"].max()) if z.height else None, "unit": UNIT,
         }  # fmt: skip
@@ -277,23 +337,26 @@ class Alphas:
 def stats(d: pl.DataFrame) -> dict:
     """Summary of the sessions ``d``: money as a share of the capital a year, counts as means a session."""
     g, n, spy = (d[c].to_numpy() for c in ("gross", "net", "spy"))
-    if len(n) < 3:
+    if not len(n):
         return {}
+    enough = len(n) >= ENOUGH
     mdd, under = _mdd(n)
     bought = d["bought"].to_numpy()
     out = {
-        "days": len(n), "sr_gross": _sr(g), "sr_net": _sr(n), "ret_gross": g.mean() * DAYS, "ret_net": n.mean() * DAYS, "sum_net": n.sum(),
-        "sum_gross": g.sum(), "vol": n.std(ddof=1) * math.sqrt(DAYS), "mdd": mdd, "under": under, "hit": float((n > 0).mean()), "best": n.max(),
-        "worst": n.min(), "cost_ann": d["cost"].mean() * DAYS, "trades_year": d["trades"].mean() * DAYS, "trades_max": d["trades"].max(),
-        "auction_share": d["auction"].sum() / bought.sum() if bought.sum() > 0 else None,
+        "days": len(n), "sum_net": n.sum(), "sum_gross": g.sum(), "sum_cost": d["cost"].sum(), "mdd": mdd, "under": under, "hit": float((n > 0).mean()),
+        "best": n.max(), "worst": n.min(), "trades_max": d["trades"].max(), "auction_share": d["auction"].sum() / bought.sum() if bought.sum() > 0 else None,
+    }  # fmt: skip
+    out |= {
+        "sr_gross": _sr(g), "sr_net": _sr(n), "ret_gross": g.mean() * DAYS, "ret_net": n.mean() * DAYS, "vol": n.std(ddof=1) * math.sqrt(DAYS),
+        "cost_ann": d["cost"].mean() * DAYS, "trades_year": d["trades"].mean() * DAYS,
         "ret_long": d["pnl_long"].mean() * DAYS, "ret_short": d["pnl_short"].mean() * DAYS,
         "sr_long": _sr(d["pnl_long"].to_numpy()), "sr_short": _sr(d["pnl_short"].to_numpy()),
         "beta": float(np.cov(g, spy)[0, 1] / spy.var(ddof=1)) if spy.std() > 0 else None,
         "corr_spy": float(np.corrcoef(g, spy)[0, 1]) if spy.std() > 0 and g.std() > 0 else None,
-    }  # fmt: skip
+    } if enough else {}  # fmt: skip
     for c in ("gross", "cost", "net"):  # basis points per dollar of stock bought or shorted
         out[f"bp_{c}"] = d[c].sum() / bought.sum() * 1e4 if bought.sum() > 0 else None
-    for bp in (5, 10):
+    for bp in (5, 10) if enough else ():
         x = n - bought * bp / 1e4
         out[f"plus{bp}"] = {"ret_net": _f(x.mean() * DAYS, 6), "sr_net": _f(_sr(x), 4), "mdd": _f(_mdd(x)[0], 6)}
     out |= {c: d[c].mean() for c in MEANS}
@@ -301,11 +364,36 @@ def stats(d: pl.DataFrame) -> dict:
     return _clean(out)
 
 
+def strategy_table(root: Path, how: str, since: date, trades: pl.DataFrame | None = None) -> list[dict]:
+    """What ``strategy`` wrote about its trades. Its 2024-26 holds all of these years; once the data has reached the tracked days, this period is counted
+    again up to the day before them, so that it means the same on every page. ``trades``: those of the alphas alone, for the edge at a full unit."""
+    f = root / f"table_{how}.json"
+    if not f.exists():
+        return []
+    rows = json.loads(f.read_text(encoding="utf-8"))
+    a = pl.read_parquet(root / f"alphas_{how}.parquet") if (root / f"alphas_{how}.parquet").exists() else None
+    if a is None or a["date"].max() < since:
+        return rows
+    span = periods(since, a["date"].max())["ho"]
+    if trades is None and (g := root / "alone_trades.parquet").exists():
+        trades = pl.read_parquet(g)
+    for r in rows:
+        q = _within(a.filter(C("trade") == r["trade"]), "date", *span)
+        n = q["net"].to_numpy()
+        r["ho"] = {"ret": float(n.mean() * DAYS), "sharpe": _f(_sr(n), 6)} if len(n) else {}
+        if len(n) and "n" in q.columns:
+            r["ho"] |= {"a_year": q["n"].sum() / len(n) * DAYS, "size": q["usd"].sum() / q["n"].sum() if q["n"].sum() else None}
+        z = _within(trades.filter(C("trade") == r["trade"]), "session", *span) if trades is not None else None
+        if z is not None and z.height:
+            r["ho"] |= {k: round((z[k] * z["w"]).sum() / z["w"].sum() * 1e4, 1) for k in ("gross", "cost")}
+    return rows
+
+
 def book(root: Path, how: str, since: date, titles: dict[str, str]) -> dict:
     """One sizing of the strategy, from the files ``*_{how}``."""
     d = pl.read_parquet(root / f"daily_{how}.parquet").sort("date")
     a = pl.read_parquet(root / f"alphas_{how}.parquet")
-    table = json.loads((root / f"table_{how}.json").read_text(encoding="utf-8"))
+    table = strategy_table(root, how, since)
     names = [r["trade"] for r in table]
     net, gross = (a.pivot(on="trade", index="date", values=c).sort("date").select("date", *names) for c in ("net", "gross"))
     if not np.allclose(net.drop("date").to_numpy().sum(axis=1), d["net"].to_numpy()):
@@ -331,14 +419,15 @@ def _sizings(root: Path) -> list[str]:
     return [k for k in SIZINGS if all((root / f).exists() for f in (f"daily_{k}.parquet", f"alphas_{k}.parquet", f"table_{k}.json"))]
 
 
-def account(p: dict) -> dict | None:
+def account(p: dict, whole: dict | None) -> dict | None:
     """The paper account over all alphas."""
     rows = [v for v in p["alphas"].values() if v["n"]]
     if not rows:
         return None
     return {"first": p["first"], "last": p["last"]} | {
-        k: _f(sum(r[k] or 0 for r in rows), 2) for k in ("n", "open", "unknown", "filled", "wanted", "value", "model", "paper", "difference",
-                                                         "entry", "exit", "shares", "hedge")}  # fmt: skip
+        k: _f(sum(v), 2) if (v := [r[k] for r in rows if r[k] is not None]) else None
+        for k in ("n", "neither", "open", "waiting", "unknown", "unknown_paper", "filled", "wanted", "value", "model", "paper", "difference", "entry",
+                  "exit", "shares", "hedge")} | {"whole": whole}  # fmt: skip
 
 
 def strategy(key: str, root: Path, reg: dict, lots: Path) -> dict | None:
@@ -352,21 +441,23 @@ def strategy(key: str, root: Path, reg: dict, lots: Path) -> dict | None:
     titles = {a["name"]: a["title"] for a in reg["alphas"]}
     books = [book(root, k, since, titles) for k in got]
     dates = books[0]["daily"]["date"]
-    acc = account(paper(lots, dict.fromkeys(s["alphas"], since)))
-    return s | {"capital": CAPITAL, "first": dates[0], "last": dates[-1], "sizings": books, "account": acc}
+    # what belongs to no single trade can only be told of a strategy that trades every alpha
+    whole = whole_account(lots.parent) if set(s["alphas"]) == set(titles) else None
+    acc = account(paper(lots, dict.fromkeys(s["alphas"], since)), whole)
+    return s | {"capital": CAPITAL, "first": dates[0], "last": dates[-1], "sizings": books, "account": acc, "size": reg["account"]}
 
 
 # --------------------------------------------------------------------------- what the page asks for
 
 
 def _stamp(root: Path, lots: Path) -> tuple:
-    files = [*sorted(root.glob("*_*.*")), lots, REGISTER]
+    files = [*sorted(root.glob("*_*.*")), lots, *sorted(lots.parent.glob("*.md")), REGISTER]
     return tuple((p.name, p.stat().st_mtime_ns) for p in files if p.exists() and p.suffix != ".tmp")
 
 
 def _kept(what: str, make):
     """``make()``, kept until one of the files changes."""
-    key = _stamp(ROOT, PAPER)
+    key = _stamp(ROOT, PAPER)  # taken before ``make`` reads: a file that changes meanwhile is read again next time
     if _cache.get("key") != key:
         _cache.clear()
         _cache["key"] = key
@@ -382,27 +473,31 @@ def _alphas() -> Alphas:
 
 
 def overview() -> dict:
-    """The two lists."""
-    a = _alphas()
+    """The two lists. A strategy that can't be read is listed with the reason and leaves the alphas alone."""
 
     def make() -> dict:
+        a = _alphas()
         out = []
         for s in a.reg.get("strategies", []):
-            p = strategy_page(s["key"])
+            try:
+                p = strategy_page(s["key"])
+            except Exception as e:
+                log.exception("strategy %s", s["key"])
+                out.append(s | {"error": str(e) or repr(e), "stats": {}, "capital": CAPITAL, "account": None, "last": None, "spark": {"v": [], "from": 0}})
+                continue
             b = p["sizings"][0]
             days = [date.fromisoformat(x) for x in b["daily"]["date"]]
             out.append(s | {"stats": {k: b["stats"].get(k) for k in ("all", "is", "cf", "ho", "before", "tracked")}, "capital": CAPITAL, "account": p["account"],
                             "last": p["last"], "spark": spark(days, np.array(b["daily"]["net"]), date.fromisoformat(s["tracked_since"]))})  # fmt: skip
         return {"built": datetime.now(UTC).isoformat(timespec="seconds"), "first": str(a.first), "last": str(a.last), "tracked_since": a.reg["tracked_since"],
-                "paper_first": a.paper.get("first"), "paper_last": a.paper["last"], "unit": UNIT, "alphas": [a.row(x) for x in a.reg["alphas"]],
+                "paper_first": a.paper.get("first"), "paper_last": a.paper["last"], "unit": UNIT, "account": a.reg["account"], "alphas": [a.row(x) for x in a.reg["alphas"]],
                 "strategies": out}  # fmt: skip
 
     return _kept("overview", make)
 
 
 def alpha_page(name: str) -> dict | None:
-    a = _alphas()
-    return _kept(f"a:{name}", lambda: a.page(name)) if name in a.names else None
+    return _kept(f"a:{name}", lambda: _alphas().page(name))
 
 
 def strategy_page(key: str) -> dict | None:

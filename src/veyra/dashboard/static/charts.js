@@ -180,7 +180,8 @@ function bars(host, cats, series, { height = 210, yfmt = numAxis, tfmt = (v) => 
 
 // a net profit line without axes, for a table row: blue, and green since it is tracked
 function sparkLine({ v, from }) {
-  const W = 120, H = 28, n = v.length, lo = Math.min(0, ...v), hi = Math.max(0, ...v);
+  if (!v.length) return "–";
+  const W = 96, H = 28, n = v.length, lo = Math.min(0, ...v), hi = Math.max(0, ...v);
   const X = (i) => (i / Math.max(1, n - 1)) * W, Y = (q) => 2 + (1 - (q - lo) / (hi - lo || 1)) * (H - 4);
   const path = (a, b, color) => s("path", { fill: "none", stroke: color, "stroke-width": 1.5,
     d: v.slice(a, b + 1).map((q, i) => (i ? "L" : "M") + X(a + i).toFixed(1) + "," + Y(q).toFixed(1)).join("") });
@@ -214,17 +215,20 @@ function monthly(dates, values, { f, tf, since, sub }) {
       })))));
 }
 
-// a plain table: cols [[title, get, format, tooltip, left?]], rows; o.on marks a row, o.click makes rows buttons
-function grid(cols, rows, { on = () => false, click = null, strong = () => false, sort = null, by = null } = {}) {
-  return h("div", { style: "overflow-x:auto" }, h("table", { class: "list plain" },
-    h("thead", {}, h("tr", {}, cols.map(([t, , , title, left], j) => h("th", { title: title || null, class: (left ? "left " : "") + (by && by.j === j ? "sorted" : ""),
-      style: sort ? null : "cursor:default", onclick: sort ? () => sort(j) : null }, t + (by && by.j === j ? (by.desc ? " ↓" : " ↑") : ""))))),
+// a plain table: cols [[title, get, format, tooltip, left?]], rows; o.on marks a row, o.click makes rows buttons, o.sort the headings (not one whose get is ``fixed``)
+function grid(cols, rows, { cls = "", on = () => false, click = null, strong = () => false, sort = null, by = null } = {}) {
+  return h("div", { style: "overflow-x:auto" }, h("table", { class: "list plain " + cls },
+    h("thead", {}, h("tr", {}, cols.map(([t, get, , title, left], j) => {
+      const text = t + (by && by.j === j ? (by.desc ? " ↓" : " ↑") : "");
+      return h("th", { title: title || null, class: (left ? "left " : "") + (by && by.j === j ? "sorted" : ""), "aria-sort": by && by.j === j ? (by.desc ? "descending" : "ascending") : null },
+        sort && !get.fixed ? h("button", { class: "sort", "data-focus": `sort|${j}`, onclick: () => sort(j) }, text) : text);
+    }))),
     h("tbody", {}, rows.map((r) => h("tr", { class: on(r) ? "on" : "", style: (click ? "" : "cursor:default") + (strong(r) ? ";font-weight:600" : ""), tabindex: click ? 0 : null,
       onclick: click ? () => click(r) : null, onkeydown: click ? (e) => { if (e.key === "Enter") click(r); } : null },
       cols.map(([, get, f, , left]) => { const v = get(r); return h("td", { class: (left ? "left " : "") + (typeof v === "number" ? neg(v) : "") }, v == null ? "–" : f ? f(v) : v); }))))));
 }
 const segmented = (items, cur, set, label = null) => h("div", { class: "segmented", role: "group", "aria-label": label },
-  items.map(([k, t]) => h("button", { class: cur === k ? "on" : "", "aria-pressed": String(cur === k), onclick: () => set(k) }, t)));
+  items.map(([k, t]) => h("button", { class: cur === k ? "on" : "", "data-focus": `${label}|${k}`, "aria-pressed": String(cur === k), onclick: () => set(k) }, t)));
 const card = (title, sub, id, extra = null) => h("div", { class: "card" },
   h("div", { class: "card-head" }, h("div", {}, h("h2", {}, title), sub ? h("p", { class: "sub" }, sub) : null), extra),
   h("div", { id: "leg-" + id }), h("div", { id }));
