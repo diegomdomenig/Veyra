@@ -161,7 +161,12 @@ def test_alphas_that_cannot_be_traded_are_not_combined_by_default():
 
 
 def test_alphas_that_know_something_too_early_are_named():
-    from veyra.research.not_tradable import NOT_POINT_IN_TIME, READS_FUTURE, not_point_in_time
+    from veyra.research.not_tradable import (
+        NOT_POINT_IN_TIME,
+        READS_FUTURE,
+        REJECTIONS_SEEN_LATER,
+        not_point_in_time,
+    )
 
     diagnoses = {n for n, a in combine.REGISTRY.items() if "the edit lag is known only today" in
                  a.description or "reads the future, not tradable" in a.description
@@ -171,3 +176,7 @@ def test_alphas_that_know_something_too_early_are_named():
                for k in NOT_POINT_IN_TIME)  # fmt: skip
     assert "volume" in not_point_in_time("dx_sp500_event_path__h21")
     assert not_point_in_time("mom_12_1") is None
+    assert set(combine.REGISTRY) >= REJECTIONS_SEEN_LATER
+    main = "r2_al1_fda_decision_reaction_drift"
+    assert "FDA" in not_point_in_time(main) and "FDA" in not_point_in_time(main + "__nomap")
+    assert not_point_in_time(main + "__ap") is None  # approvals alone

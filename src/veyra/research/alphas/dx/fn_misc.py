@@ -197,8 +197,13 @@ def recall_cluster(p, c, w: int) -> np.ndarray:
 
     def fr():
         r = pl.read_parquet(config.DATA_DIR / "clean" / "alt" / "fda" / "recalls.parquet",
-                            columns=["security_id", "known", "classification", "event_id"])  # fmt: skip
-        r = r.unique(["security_id", "event_id", "classification"])
+                            columns=["security_id", "known", "classification", "event_id",
+                                     "center_classification_date"])  # fmt: skip
+        # classified after the report: from the day after the classification
+        classed = pl.col("center_classification_date") + pl.duration(days=1)
+        r = r.with_columns(pl.max_horizontal("known", classed).alias("known")).sort("known")
+        r = r.unique(["security_id", "event_id", "classification"], keep="first",
+                     maintain_order=True)  # fmt: skip
         return r.with_columns(
             pl.when(pl.col("classification") == "Class I").then(3.0)
             .when(pl.col("classification") == "Class II").then(1.0).otherwise(0.0).alias("wt")

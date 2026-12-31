@@ -431,3 +431,42 @@ def test_quiet_termination_ignores_news_not_yet_known(monkeypatch, tmp_path):
     monkeypatch.setattr(M, "NEWS", tmp_path / "n.parquet")
     q = E.quiet_terminations()
     assert q["security_id"].to_list() == ["B"]  # A had news before; B's came later
+
+
+def test_a_recall_counts_from_the_day_after_its_classification(monkeypatch, tmp_path):
+    from veyra import config
+    from veyra.research.alphas.dx import fn_alt, fn_misc
+    from veyra.research.alphas.r2 import alternative as R2
+
+    f = tmp_path / "clean" / "alt" / "fda" / "recalls.parquet"
+    f.parent.mkdir(parents=True)
+    pl.DataFrame({
+        "security_id": ["A", "A", "A", "B"],
+        "known": [date(2015, 1, 8)] * 4,
+        "event_id": ["1", "1", "2", "3"],
+        "kind": ["drug"] * 4,
+        "classification": ["Class I", "Class II", "Class I", None],
+        "map_method": ["name"] * 4,
+        "center_classification_date": [date(2015, 1, 2), date(2015, 1, 20), date(2015, 1, 8), None],
+    }).write_parquet(f)  # fmt: skip
+    want = [date(2015, 1, 8), date(2015, 1, 9), date(2015, 1, 21), date(2015, 1, 8)]
+    monkeypatch.setattr(R2, "ALT", tmp_path / "clean" / "alt")
+    R2._recall_rows.cache_clear()
+    try:
+        r = R2._recall_rows()
+    finally:
+        R2._recall_rows.cache_clear()
+    assert sorted(r["known"]) == sorted(want)
+    assert r.filter(pl.col("cls") == 2)["known"].to_list() == [date(2015, 1, 21)]
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    got = {}
+
+    def place(p, c, key, frame, weight):
+        got["df"] = frame()
+        raise StopIteration
+
+    monkeypatch.setattr(fn_alt, "_place", place)
+    with pytest.raises(StopIteration):
+        fn_misc.recall_cluster(None, None, 126)
+    assert sorted(got["df"]["known"]) == sorted(want)

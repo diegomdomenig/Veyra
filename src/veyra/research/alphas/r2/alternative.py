@@ -601,7 +601,8 @@ def al1_ap_avol15_live1(p, c):
 # ``LAST_KNOWN``). A recall event is one ``event_id`` of one company; its class is the most
 # serious ``classification`` among its rows known so far (a row known later with a more
 # serious class adds the difference of the weights on its own row: nothing is changed
-# retroactively). ``known`` is the session after the weekly report and counts from that row
+# retroactively). ``known`` is the session after the weekly report, or the day after the
+# classification where that came later, and counts from that row
 # (catalogue D0/D4: no reaction is used, so the event starts at k). Events are summed per
 # company (columns sharing a CIK) and the score goes to the company's universe line.
 #
@@ -631,11 +632,17 @@ _WCAT = (3.0, 1.0, 0.25)  # catalogue weights of Class I, II, III
 def _recall_rows() -> pl.DataFrame:
     """Mapped recall product rows known by ``LAST_KNOWN``: ``security_id``, ``known``, ``event_id``,
     ``kind`` (drug, device, food), ``map_method`` and ``cls`` (1 Class I, the most serious, ..
-    3; rows without a class count as 3)."""
+    3; rows without a class count as 3). A recall classified after its report counts from the
+    day after the classification."""
     r = pl.read_parquet(
         ALT / "fda" / "recalls.parquet",
-        columns=["security_id", "known", "event_id", "kind", "classification", "map_method"],
-    ).filter(pl.col("known") <= LAST_KNOWN, pl.col("security_id").is_not_null())
+        columns=["security_id", "known", "event_id", "kind", "classification", "map_method",
+                 "center_classification_date"],
+    )  # fmt: skip
+    classed = pl.col("center_classification_date") + pl.duration(days=1)
+    r = r.with_columns(pl.max_horizontal("known", classed).alias("known"))
+    r = r.drop("center_classification_date")
+    r = r.filter(pl.col("known") <= LAST_KNOWN, pl.col("security_id").is_not_null())
     cls = pl.col("classification").replace_strict(_CLS, default=3, return_dtype=pl.Int8)
     return r.with_columns(cls.alias("cls")).drop("classification")
 

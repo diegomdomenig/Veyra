@@ -46,6 +46,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import faulthandler
+import functools
 import hashlib
 import logging
 import os
@@ -271,21 +272,39 @@ def _work(
         eng = _engine(window)
         ev = eng.evaluate(a, raw, two_way=two_way)
         save_packed_score(a.name, eng.x, eng.lay, ctx)
-        ev.meta.update(_marks())
+        ev.meta.update(_marks(a))
         return ev
     t = evaluate.transformed(raw, ctx, a.transform)  # shared by both neutralisations
     x = evaluate.prepare(raw, ctx, a.neutral, a.transform, t, a.gated)
     save_score(a.name, x, ctx)
     ev = evaluate.evaluate(a, p, ctx, window, cost_model=cm, raw=raw, x=x, two_way=two_way, t=t)
-    ev.meta.update(_marks())
+    ev.meta.update(_marks(a))
     return ev
 
 
-def _marks() -> dict[str, str | None]:
-    """What a summary row says of its run: the state of the input tables, and whether the
-    synthetic leak check was left out."""
+def module_of(a: Alpha) -> str:
+    """The module that defines the alpha's function."""
+    f = a.fn
+    while isinstance(f, functools.partial):
+        f = f.func
+    return getattr(f, "__module__", "") or ""
+
+
+def code_key(a: Alpha) -> str:
+    """Hash of the code a result comes from: the alpha's module with what it imports, and the
+    scoring. An edit of another idea's module leaves it as it is."""
+    from veyra.research import sources
+
+    judge = sources.own_code(("veyra.research.evaluate",))
+    return sources.code((module_of(a), "veyra.research.fast_eval")) + judge
+
+
+def _marks(a: Alpha) -> dict[str, str | None]:
+    """What a summary row says of its run: the state of the input tables, the code, and
+    whether the synthetic leak check was left out."""
     skipped = os.environ.get(SKIP_LEAKS_ENV) == "1"
-    return {"tables": os.environ.get(TABLES_ENV), "leak_check": "skipped" if skipped else "run"}
+    return {"tables": os.environ.get(TABLES_ENV), "code": code_key(a),
+            "leak_check": "skipped" if skipped else "run"}  # fmt: skip
 
 
 def _strip(ev: evaluate.Evaluation) -> evaluate.Evaluation:
@@ -432,9 +451,14 @@ def leak_checks_path() -> Path:
 def leak_key(a: Alpha) -> str:
     """What ``leak.check_alpha`` reads of an alpha: its name (the same-day check depends on
     its ``r2_`` prefix), the fingerprint of its function's code, closures and helpers
-    (``evaluate.fn_fingerprint``), and ``LEAK_CHECK_VERSION``. An edited alpha, or a helper
-    it calls, gets a new key and is checked again."""
-    blob = f"{LEAK_CHECK_VERSION}|{a.name}|{evaluate.fn_fingerprint(a.fn)}"
+    (``evaluate.fn_fingerprint``), the code of its module and of all that imports, also inside
+    functions, which the fingerprint does not see (``sources.code``), and
+    ``LEAK_CHECK_VERSION``. An edited alpha, or a helper it calls, gets a new key and is
+    checked again."""
+    from veyra.research import sources
+
+    code = sources.code((module_of(a),))
+    blob = f"{LEAK_CHECK_VERSION}|{a.name}|{evaluate.fn_fingerprint(a.fn)}|{code}"
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
@@ -604,15 +628,18 @@ def _time(t: str) -> datetime:
 
 
 def _not_since(names: list[str], window: str, v: str | None, since: str) -> list[str]:
+    """The names without a result from after ``since`` on this panel, these input tables and
+    the code of now (``code_key``)."""
     path = evaluate.REGISTRY_DIR / f"summary_{window}.parquet"
     if not path.exists():
         return names
-    if "tables" not in pl.read_parquet_schema(path):  # all from before the rows had it
+    if not {"tables", "code"} <= set(pl.read_parquet_schema(path)):  # older than these columns
         return names
     at, now = _time(since), (evaluate.current_panel(), table_stamp())
-    rows = pl.read_parquet(path, columns=["alpha", "created", "panel", "tables"])
-    done = {a for a, c, *on in rows.iter_rows() if c and _time(c) >= at and tuple(on) == now}
-    return [n for n in names if n + suffix(v) not in done]
+    rows = pl.read_parquet(path, columns=["alpha", "created", "panel", "tables", "code"])
+    done = {(a, code) for a, c, *on, code in rows.iter_rows()
+            if c and _time(c) >= at and tuple(on) == now}  # fmt: skip
+    return [n for n in names if (n + suffix(v), code_key(get(n))) not in done]
 
 
 # A worker process is replaced by a new one above MAX_WORKER_GB of private memory. Below

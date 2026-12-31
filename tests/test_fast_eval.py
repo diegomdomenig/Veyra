@@ -96,6 +96,17 @@ def test_a_session_fitted_exactly_gives_no_view(setup):
     np.testing.assert_allclose(new[201], old[201], atol=1e-6)
 
 
+def test_equal_scores_have_no_zscore(setup):
+    """Values that differ by rounding only have no dispersion (as in ``ops.cs_zscore``)."""
+    p, ctx, _, eng = setup
+    x = np.full(p.ret.shape, 0.1) + 1e-17
+    x[:, ::2] = np.nextafter(0.1, 1)
+    assert not np.isfinite(eng.transformed(x, "z")).any()
+    assert not np.isfinite(evaluate.transformed(x, ctx, "z")).any()
+    x = 0.1 + 1e-9 * np.random.default_rng(0).normal(size=x.shape)
+    assert np.isfinite(eng.transformed(x, "z")).any()
+
+
 def test_equal_scores_in_an_industry_leave_exactly_zero(setup):
     p, ctx, _, eng = setup
     g = risk.by_rows(ctx, "sic").astype(np.int64)

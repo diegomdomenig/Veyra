@@ -90,7 +90,7 @@ def z_rows(x, m, q, clip, out):
             if m[t, j]:
                 sd += (w[j] - mu) ** 2
         sd = np.sqrt(sd / n)
-        if sd > 0:
+        if sd > 1e-12 * abs(mu):  # (``ops.FLAT``) else equal values, up to rounding
             for j in range(x.shape[1]):
                 if m[t, j]:
                     out[t, j] = min(max(f((w[j] - mu) / sd), f(-clip)), f(clip))

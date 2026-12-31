@@ -43,9 +43,20 @@ NOT_POINT_IN_TIME = {
 }
 
 
+# These names only, not every variant of theirs (the ``__ap`` ones use approvals alone)
+_AL1 = "r2_al1_fda_decision_reaction_drift"
+REJECTIONS_SEEN_LATER = frozenset(
+    {_AL1, *(f"{_AL1}__{v}" for v in ("hold10", "d40", "crlclear", "nomap", "avol"))}
+)
+
+
 def not_point_in_time(name: str) -> str | None:
-    """Why ``name`` knows something too early (``READS_FUTURE`` or ``NOT_POINT_IN_TIME``)."""
+    """Why ``name`` knows something too early (``READS_FUTURE``, ``REJECTIONS_SEEN_LATER`` or
+    ``NOT_POINT_IN_TIME``)."""
     if name in READS_FUTURE:
         return "reads the future on purpose (a diagnosis)"
+    if name in REJECTIONS_SEEN_LATER:
+        return ("the FDA published its rejection letters in 2025, and through 2023 only those of "
+                "drugs it approved later: the choice of the letters knows the outcome")  # fmt: skip
     return next((why for k, why in NOT_POINT_IN_TIME.items()
                  if name == k or name.startswith(k + "__")), None)  # fmt: skip

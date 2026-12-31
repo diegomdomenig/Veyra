@@ -228,9 +228,36 @@ def test_the_command_ends_with_an_error_when_an_alpha_failed(monkeypatch):
 def test_the_rows_say_which_tables_and_whether_the_leak_check_ran(monkeypatch):
     monkeypatch.setenv(library.TABLES_ENV, "t1")
     monkeypatch.setenv(library.SKIP_LEAKS_ENV, "1")
-    assert library._marks() == {"tables": "t1", "leak_check": "skipped"}
+    a = library.get("mom_12_1")
+    code = library.code_key(a)
+    assert library._marks(a) == {"tables": "t1", "code": code, "leak_check": "skipped"}
     monkeypatch.delenv(library.SKIP_LEAKS_ENV)
-    assert library._marks()["leak_check"] == "run"
+    assert library._marks(a)["leak_check"] == "run"
+
+
+def test_the_code_of_a_result_is_that_of_its_module_and_of_the_scoring(monkeypatch, tmp_path):
+    from veyra.research import sources
+
+    names = ["r2_al1_fda_decision_reaction_drift", "mom_12_1"]
+
+    def keys(edit=None):
+        sources.clear()
+        real = sources.module_file
+        if edit:
+            f = tmp_path / "edited.py"
+            f.write_text(real(edit).read_text(encoding="utf-8") + "\nX_ = 1\n", encoding="utf-8")
+            monkeypatch.setattr(sources, "module_file", lambda m: f if m == edit else real(m))
+        out = [library.code_key(library.get(n)) for n in names]
+        monkeypatch.setattr(sources, "module_file", real)
+        sources.clear()
+        return out
+
+    was, own = keys(), library.module_of(library.get(names[0]))
+    assert own == "veyra.research.alphas.r2.alternative"
+    after = keys(own)
+    assert after[0] != was[0] and after[1] == was[1]  # another idea is not run again
+    for shared in ("ops", "evaluate", "fast_kernels"):
+        assert all(x != y for x, y in zip(was, keys(f"veyra.research.{shared}"), strict=True))
 
 
 def test_an_alpha_whose_tear_sheet_fails_is_not_a_failure(monkeypatch):
@@ -253,20 +280,25 @@ def test_since_leaves_out_what_was_evaluated_after_it(monkeypatch, tmp_path):
     at = lambda h: datetime(2026, 12, 24, h, tzinfo=UTC).isoformat(timespec="seconds")  # noqa: E731
     monkeypatch.setattr(evaluate, "current_panel", lambda: "new")
     monkeypatch.setattr(library, "table_stamp", lambda: "t2")
+    monkeypatch.setattr(library, "get", lambda n: n)
+    monkeypatch.setattr(library, "code_key", lambda n: "edited" if n == "g" else "k")
     rows = pl.DataFrame(
         {
-            "alpha": ["a", "b", "b", "c.plain", "d", "e", "f"],
-            "created": [at(19), at(19), at(21), at(21), at(21), at(21), at(21)],
-            "panel": ["new", "new", "new", "new", "old", "new", "new"],
-            "tables": ["t2", "t2", "t2", "t2", "t2", "t1", None],
+            "alpha": ["a", "b", "b", "c.plain", "d", "e", "f", "g"],
+            "created": [at(19), at(19), at(21), at(21), at(21), at(21), at(21), at(21)],
+            "panel": ["new", "new", "new", "new", "old", "new", "new", "new"],
+            "tables": ["t2", "t2", "t2", "t2", "t2", "t1", None, "t2"],
+            "code": ["k"] * 8,
         }
     )
-    rows.drop("tables").write_parquet(tmp_path / "summary_ex.parquet")
-    assert library._not_since(["b"], "ex", None, "2026-12-24T20:00") == ["b"]  # rows without it
+    for col in ("tables", "code"):  # rows without it
+        rows.drop(col).write_parquet(tmp_path / "summary_ex.parquet")
+        assert library._not_since(["b"], "ex", None, "2026-12-24T20:00") == ["b"]
     rows.write_parquet(tmp_path / "summary_ex.parquet")
     # evaluated on other tables, or on nobody knows which
     assert library._not_since(["b", "e", "f"], "ex", None, "2026-12-24T20:00") == ["e", "f"]
     assert library._not_since(["d"], "ex", None, "2026-12-24T20:00") == ["d"]  # another panel
+    assert library._not_since(["b", "g"], "ex", None, "2026-12-24T20:00") == ["g"]  # edited since
     assert library._not_since(["a", "b", "c"], "ex", None, "2026-12-24T20:00") == ["a", "c"]
     assert library._not_since(["a", "c"], "ex", "plain", "2026-12-24T20:00") == ["a"]
 

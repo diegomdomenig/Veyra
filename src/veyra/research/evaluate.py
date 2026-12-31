@@ -1235,8 +1235,10 @@ def _record(ev: Evaluation, halflives=HALFLIVES) -> str:
         [{"alpha": ev.alpha.name, "family": ev.alpha.family, "idea": ev.alpha.idea,
           "neutral": ev.alpha.neutral, "config": h, "created": now, "git": rev,
           "panel": stamp,
-          # the state of the input tables and whether the synthetic leak check ran (``library.run``)
-          "tables": ev.meta.get("tables"), "leak_check": ev.meta.get("leak_check"),
+          # the state of the input tables, the hash of the code, and whether the synthetic leak
+          # check ran (``library.run``)
+          "tables": ev.meta.get("tables"), "code": ev.meta.get("code"),
+          "leak_check": ev.meta.get("leak_check"),
           **{k: float(v) for k, v in ev.summary.items()},
           **two_way_columns(ev),
           "decay": json.dumps([round(d, 5) for d in ev.decay]),
