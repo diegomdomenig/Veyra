@@ -1,0 +1,136 @@
+"""The norms, links and other tables of one session, for ``track.py``, where the live program did not make them that morning.
+
+``python -m veyra_live.track_build norms|DAY|...`` is only called by ``track_inputs.py``, in the environment of the version of research that the
+live builds use (``freeze.py``). It runs the live builders as they are, but for a session that is over, and in a folder of its own:
+
+- everything is read and written below ``data/live/tracked/work``; what the live builders have kept (daily bars, auctions,
+  articles, filings) is copied there first and saves the requests;
+- Massive's list of tickers is asked for as it was on that day;
+- a stock counts though Alpaca may not have it: research does not ask Alpaca either.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import shutil
+import sys
+from datetime import date, datetime
+from pathlib import Path
+from unittest import mock
+
+from .settings import LIVE, NY, research_keys
+
+WORK = LIVE / "tracked" / "work"
+SHARED = ("norms/universe", "market/bars", "market/opens", "market/closes", "links/articles", "links/lists", "links/words", "links/reports",
+          "pinned/index", "pinned/headers.parquet", "pinned/jumps.parquet", "flow/days")  # fmt: skip
+AT_ONCE = 4  # requests to Massive
+
+
+def borrow(live: Path = LIVE, work: Path = WORK) -> None:
+    """Bring ours up to what the live builders have; a file of ours that is newer stays. The times are kept: they say what is final."""
+    for part in SHARED:
+        a = live / part
+        for f in [a] if a.is_file() else sorted(a.rglob("*")) if a.is_dir() else []:
+            to = work / f.relative_to(live)
+            if f.is_file() and f.suffix != ".tmp" and (not to.exists() or to.stat().st_mtime < f.stat().st_mtime - 1):
+                to.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, tmp := to.with_name(to.name + ".copy"))
+                tmp.replace(to)
+
+
+def _point() -> None:
+    """The builders of this process work in our folder."""
+    from . import build_flow, build_links, facts_pinned, facts_tables, flow, links, norms, prices
+
+    norms.NORMS, norms.MARKET, prices.OPENS, prices.WORKERS = WORK / "norms", WORK / "market", WORK / "market" / "opens", AT_ONCE
+    links.LINKS = build_links.LINKS = WORK / "links"
+    facts_tables.FOLDER, facts_pinned.HERE, flow.FOLDER = WORK / "facts", WORK / "pinned", WORK / "flow"
+    build_flow.PRODUCT = dataclasses.replace(build_flow.PRODUCT, root=WORK / "flow" / "days")
+
+
+class _All(dict):
+    """Every stock can be traded."""
+
+    def get(self, key, default=None):
+        return {"tradable": True}
+
+
+def norms_of(day: date) -> str:
+    from veyra.qa import nyse_calendar as cal
+
+    from . import norms as N
+    from . import prices as px
+
+    pages = px.pages
+
+    def then(path: str, params: dict) -> list[dict]:
+        return pages(path, params | ({"date": str(day)} if path == "/v3/reference/tickers" else {}))
+
+    def open_days(first: date, last: date) -> set[date]:
+        days = (date.fromordinal(k) for k in range(first.toordinal(), last.toordinal() + 1))
+        return {d for d in days if cal.is_session(d)}
+
+    with (mock.patch.object(px, "pages", then), mock.patch.object(N, "_open_days", open_days), mock.patch.object(N, "_alpaca", _All)):
+        notes = N.build(day)
+    return f"{notes['members']} members"
+
+
+def _links(day: date) -> str:
+    from . import build_links as L
+
+    return f"{L.make(day).height} pairs"
+
+
+def _share(day: date) -> str:
+    return _flow("share", day)
+
+
+def _listed(day: date) -> str:
+    return _flow("listed", day)
+
+
+def _flow(part: str, day: date) -> str:
+    import polars as pl
+
+    from . import build_flow as F
+    from . import norms as N
+
+    x = pl.read_parquet(N.norms_path(day), columns=["security_id", "ticker", "rank"])
+    return getattr(F, part)(day, x.filter(pl.col("rank") >= 0), F.sessions(day))
+
+
+def _night(part: str, day: date) -> str:
+    from . import build_facts as F
+
+    return F.PARTS[part](F.Night(day))
+
+
+PARTS = {"links": _links, "brokers": lambda d: _night("brokers", d), "paid": lambda d: _night("paid", d),
+         "pins": lambda d: _night("pins", d), "share": _share, "listed": _listed}  # fmt: skip
+
+
+def main() -> None:
+    """``norms DAY`` or ``tables DAY PART...``: a line of JSON says what became of each."""
+    import logging
+
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    what, day, *parts = sys.argv[1:]
+    day = date.fromisoformat(day)
+    if day > datetime.now(NY).date():
+        raise SystemExit("only for sessions that have begun")
+    research_keys()
+    _point()
+    out = {}
+    for part, make in {"norms": norms_of}.items() if what == "norms" else ((p, PARTS[p]) for p in parts):
+        try:
+            out[part] = {"ok": True, "said": make(day)}
+        except Exception as e:  # noqa: BLE001 - the others are made all the same
+            logging.getLogger(__name__).exception("%s of %s", part, day)
+            out[part] = {"ok": False, "said": f"{type(e).__name__}: {e}"}
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()
