@@ -203,7 +203,7 @@ def folder(tmp_path, monkeypatch):
     monkeypatch.setattr(T, "_actions", lambda d: ({}, {}))
 
     def keep(day, x, lacks=None, rows_too=True):
-        I._write(bars.filter(c("date") == day), tmp_path / "work" / "bars" / f"{day}.parquet")
+        I._write(bars.filter(c("date") == day), tmp_path / "work" / "bars" / f"{day}.parquet", names=json.dumps(list(CLOSE)))
         if rows_too:
             I._write(rows.filter(c("date") == day).drop("close"), T._file("rows", day))
             T.keep_sums(day, bars.filter(c("date") == day))
@@ -272,3 +272,47 @@ def test_the_last_price_before_the_open():
 
 def test_the_fixture_days_are_right():
     assert ny("09:00:00", EVE).date() == EVE
+
+
+def test_a_price_that_could_not_be_had_makes_the_alpha_incomplete(folder, monkeypatch):
+    folder.keep(DAYS[0], pl.concat([frame(("LL25", "AAA", DAYS[0], 1, -5), ("LL25", "BBB", DAYS[0], 1, -5)), frame(("SH-02", "BBB", DAYS[0], 1, 30))]))
+    ask = I.openings
+    monkeypatch.setattr(I, "openings", lambda d, t: ask(d, t).filter(c("security_id") != "BBB"))
+    T.update([DAYS[0]])
+    t, d, s = folder.read()
+    assert t["trade"].to_list() == ["SH-02"] and d.height == 14 and "LL25" not in d["trade"]
+    assert "opening of BBB" in s["sessions"][str(DAYS[0])]["incomplete"]["LL25"]
+    monkeypatch.setattr(I, "openings", ask)  # the next evening it is there
+    T.update([DAYS[0]])
+    t, d, s = folder.read()
+    assert t.height == 3 and d.height == 15 and s["sessions"][str(DAYS[0])]["incomplete"] == {}
+
+
+def test_what_the_last_run_could_not_do_is_told(folder):
+    folder.keep(DAYS[0], frame())
+    T.update([DAYS[0]], {DAYS[1]: "NotReady: no norms"})
+    s = folder.read()[2]
+    assert s["last"] == str(DAYS[0]) and s["missing"] == [] and s["failed"] == {str(DAYS[1]): "NotReady: no norms"}
+
+
+def test_the_evening_is_read_from_the_minutes_of_massives_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(I, "WORK", tmp_path)
+    x = pl.DataFrame([("SRC", DAYS[0], m, p, p, p, 1.0) for m, p in ((389, 100.0), (390, 101.0), (393, 102.0), (396, 103.0), (629, 104.0), (630, 999.0))],
+                     schema=P.BARS, orient="row")  # fmt: skip
+    I._write(x, tmp_path / "bars" / f"{DAYS[0]}.parquet", source="file", names=json.dumps(["SRC", "TWO"]))
+    got = I.evening(DAYS[0], [NAMES["SRC"], NAMES["TWO"], replace(NAMES["PEER"], rank=700)])
+    assert got["SRC"] == (104.0, 100.0, 3) and got["TWO"].last != got["TWO"].last and got["TWO"].active == 0 and "PEER" not in got
+
+
+def test_the_releases_of_the_weeks_before_must_be_listed(tmp_path, monkeypatch):
+    from veyra_live import facts_store
+
+    f = facts_store.FilingFacts({"1"}, sec=object(), folder=tmp_path)
+    asked = []
+    monkeypatch.setattr(f, "catch_up", lambda again: asked.append(again) or [])
+    end = datetime(2026, 12, 1, 16, tzinfo=NY)
+    f._db.execute("INSERT INTO companies VALUES ('1', '2026-12-31T03:00:00+00:00')")  # its page tells 80 days, not enough for the first of December
+    assert "not read" in I._covered(f, date(2026, 10, 1), datetime(2026, 10, 1, 16, tzinfo=NY)) and not asked
+    assert I._covered(f, end.date(), end) == "" and len(asked) == 1
+    assert I._covered(f, end.date(), end) == "" and len(asked) == 1
+    f.close()

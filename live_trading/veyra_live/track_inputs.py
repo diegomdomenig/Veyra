@@ -82,6 +82,8 @@ FOR = {"8-K": tuple(a for a in ("LL25", "LL21", "L-04", "EV39", "UD-03", "SH-02"
 OPENS = {"security_id": pl.String, "open": pl.Float64, "open_t": pl.Int32, "open_vol": pl.Float64}
 CLOSES = {"security_id": pl.String, "close_vol": pl.Float64}
 FROM, TO = clock(4), clock(20)  # of the bars
+CALLS = timedelta(days=62)  # of releases that LW-01 needs; those that FI-13 asks for beyond it are of the quarter before
+PAPERS = date(2026, 11, 20)  # for sessions before it the releases of the weeks before are not read: half an hour of requests for nothing
 REFUSED = 0.02  # of the names may be without minutes: each costs only decisions on itself
 
 
@@ -254,7 +256,7 @@ def openings(day: date, ticker: dict[str, str]) -> pl.DataFrame:
 
     def one(t: str) -> tuple[float, int, float]:
         o = early._opening(t, day, _exchange(t, day))
-        return o.price, o.t, o.shares
+        return o.price, o.t, o.shares if o.auction else math.nan  # without an auction it is the first trade, which research's engine does not take
 
     return _kept("opens", day, OPENS, ticker, one)
 
@@ -311,10 +313,10 @@ def _split(n: Norm) -> float:
 
 
 class Filed:
-    """Filings of the members by EDGAR's day, each read once. A day whose index was read is closed."""
+    """Filings of the members by EDGAR's day, each read once. A day whose index was read is closed, for the companies it was read for."""
 
     TABLES = ("CREATE TABLE IF NOT EXISTS filings (accn TEXT, cik TEXT, form TEXT, at TEXT, items TEXT, buy TEXT, PRIMARY KEY (accn, cik))",
-              "CREATE TABLE IF NOT EXISTS days (day TEXT, form TEXT, PRIMARY KEY (day, form))")  # fmt: skip
+              "CREATE TABLE IF NOT EXISTS indexes (day TEXT, form TEXT, ciks TEXT, PRIMARY KEY (day, form))")  # fmt: skip
 
     def __init__(self, folder: Path = WORK) -> None:
         folder.mkdir(parents=True, exist_ok=True)
@@ -352,14 +354,16 @@ class Filed:
         sec, listed = edgar.shared(), {}
         first = None  # the first day whose index is not there
         for day in sorted(edgar.weekdays(since, until)):
-            if self._db.execute("SELECT 1 FROM days WHERE day = ? AND form = ?", (str(day), form)).fetchone():
+            old = self._db.execute("SELECT ciks FROM indexes WHERE day = ? AND form = ?", (str(day), form)).fetchone()
+            old = set(old[0].split()) if old else None
+            if old is not None and ciks <= old:  # a new month has new members, whose filings were not looked for
                 continue
             x = self._index(sec, day, kinds)
             if x is None:
                 first = first or day
                 continue
             self._read({(a.accn, a.cik.zfill(10)): (a.form, None, None) for a in x if a.cik.zfill(10) in ciks}, form)
-            self._db.execute("INSERT OR IGNORE INTO days VALUES (?, ?)", (str(day), form))
+            self._db.execute("INSERT OR REPLACE INTO indexes VALUES (?, ?, ?)", (str(day), form, " ".join(sorted(ciks | (old or set())))))
             self._db.commit()
         if first:
             # what is accepted after 17:30 has the date of the next day, and the days before have been read from their indexes
@@ -505,6 +509,8 @@ def papers(day: date, end: datetime, filed: Filed, by_cik: Collection[str]) -> t
         f._db.executemany("INSERT OR IGNORE INTO filings (accn, cik, form, at) VALUES (?, ?, ?, ?)", rows)
         f._db.commit()
         with mock.patch.object(facts_store, "now", lambda: end + timedelta(hours=1)):
+            if why := _covered(f, day, end):
+                return [], [], why
             f.note(filed.of(("8-K",), end - facts_store.RELEASES, end))
             f._add([(x.accn, x.cik, x.form, x.at) for x in filed.of(("10-Q", "10-K"), end - facts_store.REPORTS, end)])
             # those filed later wait for their own session
@@ -524,15 +530,31 @@ def papers(day: date, end: datetime, filed: Filed, by_cik: Collection[str]) -> t
     finally:
         f.close()
     n, why = sum(r.c is not None for r in reports), ""
-    if left > max(facts_store_lost(len(releases)), 5):
+    if left > max(0.02 * len(releases), 5):
         why = f"{left} results releases and reports are not read"
     elif n < facts_store.FP.BEFORE:
         why = f"only {n} quarterly reports to compare with"
     return releases, reports, why
 
 
-def facts_store_lost(n: int) -> float:
-    return 0.02 * n
+def _covered(f: facts_store.FilingFacts, day: date, end: datetime) -> str:
+    """Have every release since ``CALLS`` listed. The live program has read each company's page, which tells the 80 days before; for a
+    session further back they are read once more. Why not, if not."""
+    f._db.execute("CREATE TABLE IF NOT EXISTS cover (since TEXT)")
+    since = [datetime.fromisoformat(x) for (x,) in f._db.execute("SELECT since FROM cover")]
+    (read,) = f._db.execute("SELECT max(read) FROM companies").fetchone()
+    since += [datetime.fromisoformat(read) - facts_store.RELEASES] if read else []
+    if since and min(since) <= end - CALLS:
+        return ""
+    if day < PAPERS:
+        return f"the results releases of the weeks before are not read for sessions before {PAPERS}"
+    f._db.execute("DELETE FROM companies")
+    f._db.commit()
+    if len(failed := f.catch_up(timedelta(0))) > 5:
+        return f"the pages of {len(failed)} companies at the SEC could not be read"
+    f._db.execute("INSERT INTO cover VALUES (?)", ((end - facts_store.RELEASES).isoformat(),))
+    f._db.commit()
+    return ""
 
 
 # --------------------------------------------------------------------------- the news

@@ -19,19 +19,20 @@ This has nothing to do with the paper account: a session with the program off co
   calculated. If an alpha could not be calculated but still held something from before, it has the row of what it held (``n`` 0);
 - ``trades.parquet``: as ``alone_trades.parquet``, then ``open`` and more of the engine's columns. A trade that is ``open`` has its gross up to
   the last close; ``x_session`` is the day it is planned to leave;
-- ``status.json``: which sessions are there, which are missing, and which alphas are not complete and why.
+- ``status.json``: which sessions are there, which are missing, which alphas are not complete and why, and what the last run could not calculate.
 
 A run replaces the rows of its sessions and of the three before, whose trades may still have been held; the same data give the same rows.
 
 **When everything is there** (New York time, measured on 2026-12-31):
 
-- 16:00  the session's minutes, auctions, news. Massive's closes come within minutes and are marked final at 11:30 the next day;
-- 20:00  the hours after the close, which LL21 needs for the *next* session only;
-- 22:10  EDGAR's index of the day. Until then its lists of latest filings are read, which have all of the session;
-- next morning  Massive's file of all minutes.
+- 16:15  the session's minutes, auctions, news and filings: a run at 16:59 found every decision that the program had made. EDGAR's lists of
+         latest filings have all of the session; its index of the day comes about 22:10;
+- 11:30 the next day  Massive marks its closes as final, and its file of all minutes is there. The hours after the close, which LL21 needs
+         for the *next* session only, end at 20:00.
 
-So one run in the evening tells the result, and the run of the next evening corrects it. Recommended: 21:05, after the live program's own evening
-work (20:15 to 21:00) and before EDGAR's index and the next jobs (22:15).
+So one run in the evening tells the result, and the run of the next evening, which does the session before once more, corrects it. Recommended:
+17:00. At that hour the program that trades has finished, and its evening work (20:15 to 22:50) has not begun. A session takes 1 to 2
+minutes, two to three more if the program was off that morning, and 5 more if it has not read the insiders' filings.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
 
@@ -94,6 +95,10 @@ def keep_sums(day: date, bars: pl.DataFrame) -> None:
     I._write(P.ar_sums(bars), _file("ar", day))
     x = bars.filter(c("m").is_between(0, 389)).sort("m").group_by("security_id", maintain_order=True).agg(c("date").first(), last=c("close").last())
     I._write(x.sort("security_id"), _file("last", day))
+
+
+def _holes(day: date) -> Path:
+    return WORK / "holes" / f"{day}.json"
 
 
 def done(day: date) -> bool:
@@ -167,8 +172,12 @@ def _table(kind: str, days: Collection[date]) -> pl.DataFrame:
     return pl.concat([old.filter(~c("date").is_in(x["date"].unique().to_list())), x.select(c(k).cast(t) for k, t in old.schema.items())])
 
 
-def price(days: list[date], write: list[date]) -> tuple[pl.DataFrame, pl.DataFrame, list[str]]:
-    """The trades and daily rows of ``write``, the last ones of ``days``: those before are only there for what was still held."""
+Holes = dict[tuple[date, str], str]
+
+
+def price(days: list[date]) -> tuple[pl.DataFrame, pl.DataFrame, Holes, list[str]]:
+    """The trades entered on ``days`` and the daily rows; the alphas of a session of which a price could not be had, so that they are not
+    complete; and what is odd."""
     x = pl.concat([pl.read_parquet(_file("decisions", d)) for d in days if done(d)])
     every = I.calendar(days[-1], 200)
     at = {d: k for k, d in enumerate(every)}
@@ -176,27 +185,33 @@ def price(days: list[date], write: list[date]) -> tuple[pl.DataFrame, pl.DataFra
     fund = {t: i for d in days if _file("rows", d).exists() for t, i in pl.read_parquet(_file("rows", d)).filter(c("etf").is_not_null()).select("etf", "security_id").iter_rows()}
     spans = {k: v.days for k, v in P.SPECS.items()}
     want = {(i, d) for i in fund.values() for d in days}
-    opens, closes = {(fund["SPY"], d) for d in days}, set()
+    opens, closes, uses = {(fund["SPY"], d) for d in days}, set(), []
     for trade, i, d, hedge in x.select("trade", "security_id", "session", "hedge").iter_rows():
         both = [q for q in (i, fund.get(hedge or "")) if q]
         held = [q for q in every[at[d] : at[d] + spans[trade] + 1] if q in at]
         want |= {(q, e) for q in both for e in held}
         spec = P.SPECS[trade]
-        if spec.entry in ("moo", "loo"):
-            opens |= {(q, d) for q in both}
-        if spec.entry == "moc":
-            closes |= {(q, d) for q in both}
-        if spec.exit == "open" and len(held) > 1:
-            opens |= {(q, held[-1]) for q in both}
+        o = {(q, d) for q in both if spec.entry in ("moo", "loo")} | {(q, held[-1]) for q in both if spec.exit == "open" and len(held) > 1}
+        z = {(q, d) for q in both if spec.entry == "moc"}
+        opens, closes = opens | o, closes | z
+        uses.append((trade, d, o, z, {(q, d) for q in both}))
     names = pl.DataFrame(sorted(want), schema={"security_id": pl.String, "date": pl.Date}, orient="row")
     rows, odd = _rows(days, names)
     ticker = {(i, d): t for i, d, t in rows.select("security_id", "date", "ticker").iter_rows()}
-    o, z, bars = [], [], []
+    o, z, bars, minutes = [], [], [], set()
     for d in days:
         o.append(I.openings(d, {i: ticker[i, d] for i, e in opens if e == d and (i, d) in ticker}).with_columns(date=pl.lit(d)))
         z.append(I.closings(d, {i: ticker[i, d] for i, e in closes if e == d and (i, d) in ticker}).with_columns(date=pl.lit(d)))
         if (f := I.WORK / "bars" / f"{d}.parquet").exists():
+            minutes |= {(i, d) for i in json.loads(pl.read_parquet_metadata(f)["names"])}
             bars.append(pl.scan_parquet(f).filter(c("m").is_between(0, 389), c("security_id").is_in(names.filter(c("date") == d)["security_id"].to_list())).collect())
+    got = [{(i, d) for i, d in pl.concat(q).select("security_id", "date").iter_rows()} for q in (o, z)] + [minutes]
+    holes = {}
+    for trade, d, *need in uses:
+        for what, have, asked in zip(("opening", "closing auction", "minutes"), got, need, strict=True):
+            for i, e in asked - have:
+                holes[d, trade] = f"the {what} of {ticker.get((i, e), i)} on {e} could not be had"
+    x = x.join(pl.DataFrame(list(holes), schema={"session": pl.Date, "trade": pl.String}, orient="row"), on=["session", "trade"], how="anti")
     pick = lambda q, s: pl.concat(q).select(c(k).cast(t) for k, t in s.items())  # noqa: E731
     seed, last = P.seed(WORK / "seed"), days[-1]
     world = P.World(rows, pick(o, P.OPENING).with_columns(c("open").fill_nan(None)).drop_nulls("open"), pick(z, P.CLOSING).with_columns(c("close_vol").fill_nan(None)),
@@ -204,9 +219,9 @@ def price(days: list[date], write: list[date]) -> tuple[pl.DataFrame, pl.DataFra
                     pl.read_parquet(seed / "funds.parquet"))  # fmt: skip
     with world():
         t, drops = P.priced(x, world.days[-1])
-        trades, daily = P.results(t, last, write)
+        trades, daily = P.results(t, last, days)
     log.info("not traded: %s", drops)
-    return trades, daily, odd
+    return trades, daily, holes, odd
 
 
 # --------------------------------------------------------------------------- the files
@@ -226,21 +241,22 @@ def _old(name: str, schema: dict) -> pl.DataFrame:
     return pl.read_parquet(path) if path.exists() else pl.DataFrame(schema=schema)
 
 
-def update(changed: Collection[date]) -> None:
-    """Price anew whatever a change of these sessions can move, and write the files."""
+def update(changed: Collection[date], failed: Mapping[date, str] | None = None) -> None:
+    """Price anew whatever a change of these sessions can move, and write the files. ``failed``: for the status."""
     stored = sorted(date.fromisoformat(f.stem) for f in (WORK / "decisions").glob("*.parquet"))
     every = [d for d in I.calendar(stored[-1]) if d >= stored[0]]
     k = max(every.index(min(changed)) - HELD, 0)  # what was open then is priced again: its last closes may not have been final
-    odd = []
+    odd, holes = [], {}
     for i in range(k, len(every), AT_ONCE):
         write = every[i : i + AT_ONCE]
         # what those before hold still counts on the first days; what the last ones hold is seen to its end if that is there
         days = every[max(i - 2 * HELD, 0) : i + AT_ONCE + HELD]
-        t, d, said = price(days, days)
+        t, d, gone, said = price(days)
+        holes |= {q: why for q, why in gone.items() if q[0] in write}
         t, d = t.filter(c("session").is_in(write)), d.filter(c("date").is_in(write))
         odd += said
         # an alpha that could not be calculated has a row only for what it still held
-        none = [(q, a) for q in write for a in (lacks(q) if done(q) else P.alone.NAMES)]
+        none = [(q, a) for q in write for a in (lacks(q) if done(q) else P.alone.NAMES)] + [q for q in gone if q[0] in write]
         none = pl.DataFrame(none, schema={"date": pl.Date, "trade": pl.String}, orient="row")
         d = d.join(none, on=["date", "trade"], how="anti").vstack(d.join(none, on=["date", "trade"], how="semi").filter(c("gross") != 0))
         old = _old("trades", P.TRADES).filter(~c("session").is_in(write)), _old("daily", P.DAILY).filter(~c("date").is_in(write))
@@ -248,14 +264,24 @@ def update(changed: Collection[date]) -> None:
         I._write(pl.concat([old[1], d]).sort("date", "trade"), HERE / "daily.parquet")
     for text in dict.fromkeys(odd):
         log.warning("%s", text)
-    status(every)
+    for q in {q for q, _ in holes} | set(every[k:]):
+        said = {a: why for (d, a), why in holes.items() if d == q}
+        if done(q) and (said or _holes(q).exists()):
+            _swap(json.dumps(said), _holes(q))
+    status(every, failed or {})
 
 
-def status(every: Sequence[date]) -> None:
+def status(every: Sequence[date], failed: Mapping[date, str]) -> None:
+    """``failed``, by session: why the last run could not calculate it (one that was calculated before keeps what it had)."""
+    def incomplete(d: date) -> dict[str, str]:
+        f = _holes(d)
+        return (json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}) | lacks(d)
+
     have = [d for d in every if done(d)]
-    one = {str(d): {"made_at": pl.read_parquet_metadata(_file("decisions", d))["made_at"], "incomplete": lacks(d)} for d in have}
+    one = {str(d): {"made_at": pl.read_parquet_metadata(_file("decisions", d))["made_at"], "incomplete": incomplete(d)} for d in have}
     x = {"written": datetime.now(NY).isoformat(timespec="seconds"), "first": str(every[0]), "last": str(every[-1]),
-         "missing": [str(d) for d in every if d not in have], "sessions": one}  # fmt: skip
+         "missing": [str(d) for d in every if d not in have], "sessions": one,
+         "failed": {str(d): why for d, why in failed.items()}}  # fmt: skip
     _swap(json.dumps(x, indent=1, ensure_ascii=False), HERE / "status.json")
 
 
@@ -314,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
                 log.exception("%s", d)
                 failed[d] = f"{type(e).__name__}: {e}"
         if any((WORK / "decisions").glob("*.parquet")):
-            update(good or days)
+            update(good or days, failed)
     log.info("%d sessions in %.0f s; %d requests to Massive, %d to the SEC", len(good), time.monotonic() - t0, I.COUNT.massive, I.COUNT.sec)
     for d, why in failed.items():
         print(f"{d} is not calculated: {why}")
